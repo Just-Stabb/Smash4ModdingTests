@@ -279,7 +279,8 @@ and the air-run test (87 checks) with its X speed checks changed to the carried,
 - **Every dash starts slow:** Dash's main (`gm_dash_begin`) sets the speed to `gm_dash_start()` **0.18** a frame (his
   walk: 0.6275 at most), for the first dash, a dash-dance re-dash (Dash -> Dash, TurnDash -> Dash) and a dash out of
   the walk.
-- **Constant acceleration, no cap:** Dash's and Run's exec (`gm_dash_step`) add `gm_dash_accel()` **0.03** a frame,
+- **Constant acceleration, no cap:** Dash's and Run's exec (`gm_dash_step`) add `gm_dash_accel()` **0.03** a frame
+  (**v11: 0.01**, "GigaMac v11"),
   through Dash and on into Run (Run's init keeps the speed when it comes from Dash). Frame n's speed is
   0.18 + 0.03 (n - 1): walk speed at frame 16, 1.0 at frame 28, the old top speed 2.8 at frame 88 (1.47 s),
   **5.55 at 3 s, 9.15 at 5 s, 18.15 at 10 s** (MSC numbers; but see the ground cap below). Distance: 64 units in
@@ -486,7 +487,8 @@ scripts): 0x51 below charge 400 (Link's / Toon Link's bombs, the homing missile:
 (Bob-omb, crates, capsules), 0x52 from 900 (X Bomb, Dolphin Bomb, Electrode: the biggest). No volume control from
 MSC; the small steps get the small bomb. The walk's own footstep sounds (its sound script) are kept.
 
-**Screen shake:** the game's camera quake (`CameraModule(0x3, kind)`, ACMD QUAKE; Bob-omb's blast uses 5): XS (1)
+**Screen shake** (**v11: wrong, fixed**: kind 1 is a continuous quake that nothing stopped, "GigaMac v11"; v11 uses
+the one-shot kinds 3 - 7): the game's camera quake (`CameraModule(0x3, kind)`, ACMD QUAKE; Bob-omb's blast uses 5): XS (1)
 below 300, S (2) 300 - 599, M (3) 600 - 899, L (4) 900 - 1199, XL (5) at the full 1200. (Kind 6 also exists in
 Little Mac's own MSC but isn't documented; 5 is the strongest named level.)
 
@@ -875,6 +877,277 @@ The frames move by -1 to +2 (the slower slide). At his next plant the centres ar
   push too (a push is a speed under 0.9 / 2.0, assumed).
 - **The release with nothing left.** When he is stuck after the game's own stun would have ended, the shield acts the
   frame after: it was only still in guard damage because of his hold.
+
+## GigaMac v11: one shield stun, one push; the explosion at the foot; the stride lock; dash, ledge run, momentum
+
+Built on v10 (its executable, `main.pac` and `fighter_param.bin` unchanged). Only `gigamac.mscsb` changes. The user's
+words: "I just want the shieldstun in all cases to be the same number and have the same pushback, pushback in the
+direction he's facing so that if he does continue to walk, he will reach his opponent", "I also want the shieldstun
+pushback to look natural for the opponent", "After an explosion, the screen continues shaking until Giga Mac is KO'd,
+then continues after he respawns", "make the explosion closer to the front of Giga Mac's leading foot during his
+stride and that once he's in the air during the stride, he can't act out of it until after he lands", "make his dash
+accelerate him much slower", "his ledge dash still moves him very fast off stage, not matching his ground dash",
+"make it so he conserves momentum during aerials/jumps out of ledge running (like rolloff does)".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_bomb_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c FIGHTER_PARAM.bin   (172 checks)
+    python3 tools/gigamac_walk_msc_test.py gigamac.mscsb FIGHTER_PARAM.bin                              (stride lock)
+    python3 tools/gigamac_dash_msc_test.py gigamac.mscsb      (build-up, ledge run, momentum)
+    python3 tools/gigamac_airrun_msc_test.py gigamac.mscsb
+
+### Shields: 44 frames of shield stun and a 22-unit push, every time
+
+Every shield an explosion hits (anything below a shield break) gets **44 frames of shield stun** (counted after its
+hitlag; it can act on the 45th) and is **pushed 22 units** the way he faces. The same for every charge, distance,
+tilt, side, and whether he keeps walking or not. v9 / v10's scheme is gone: no per-frame stun count, no give-back when
+he stops, no floor at the game's own stun, no stuck release, no rate measurement (`gm_bomb_eta`, `gm_bomb_dist`,
+`gm_bomb_frame`, `gm_bomb_release` and their globals are removed).
+
+**The mechanism** (`gm_bomb_shield_start` / `gm_bomb_track`, no exe change). A shield the explosion hits is found as
+before: guard damage (0x1E) and in hitlag, in front of where he stood, within reach of the explosion's centre, on his
+level, in his first 4 frames out of hitstop after it. While it is in that hitlag, each frame it gets:
+- its stun left = 44 (position variables q7, 1000 + 44: work int `0x11000009`);
+- its guard pushback energy made again (q7 under 1000: energy 4, type 0xB, as GuardDamage's init `func_460` makes it)
+  with one speed along his facing, the speed that makes the game's own braking stop it after 22 units.
+
+Out of its hitlag it is let go. Nothing writes to it again: the game counts the stun down and brakes the slide.
+
+**Why one write is enough.** In GuardDamage (status 0x1E), only the init (`func_459 -> func_460`) writes
+`0x11000009`. The exec `func_415` only counts it down (frames out of hitstop), and the loop `func_414` leaves for
+Guard (0x1C) / GuardOff (0x1D) when it is 0. The hitlag doesn't count it. So a value written after the init sticks,
+and it is written before the count starts. (Read in his MSC, the same common guard code every fighter has.)
+
+**Why 44.** "Typical" here means right next to him: centres 12 apart when the foot plants (his chest's front against a
+mid-size body). This is inside the main hitbox at every charge that doesn't break a shield. There, at full tilt, he
+arrives (centres 12 apart again) **4 frames after it can act**, at every charge: the stun counts after the hitlag,
+and he waits out his own hitlag of the same length. 46 gave 2, 44 gives 4 (v9's lead). Nearer starts he gets there
+first, farther ones later:
+
+| tilt | where it was (centres apart) | arrives - can act (frames) | his motion frame when he arrives |
+|---|---|---|---|
+| full | 1 (between his body and his foot) | -4 (he is next to it 4 frames before it can act) | 85.7 |
+| full | 6 | 0 | 89.7 |
+| full | **12 (typical)** | **4** | 93.7 |
+| full | 20 | 10 | 99.7 |
+| full | 30 | 17 | 106.7 |
+| full | 35.7 (the sourspot's edge at charge 300) | 24 | 113.7 |
+| full | 45 / 50 (sourspot, charge 600) | 64 / 69 (his second step falls short: the third gets there) | 13 / 18 |
+| half | 1 / 6 / 12 / 20 / 30 / 35.7 | 17 / 25 / 33 / 44 / 60 / 73 | 85 - 113 |
+| half | 45 / 50 | 133 / 142 | 13 / 18 |
+
+Charges 0, 300, 600 and 660 give the same numbers (only the frame everything happens on moves with the hitlag).
+Charge 899 and up breaks a shield anywhere it reaches (54 % at 1200, 42 % + 17 shield damage at 899: unchanged).
+Both update orders give the same numbers. At full tilt from a typical contact he reaches it in his next stride, at
+motion frame 93.7, before that stride's plant (114). So the next explosion goes off right at it (its stun has ended
+by then).
+
+**Why 22.** The push has to stay under the guard statuses' cliff-stop limit (energy 4 faster than common `0x200030F`
+= 2.0 turns the cliff stop off: v10). The highest normal ground_brake in the install is 0.0736 (Lucario, Mega
+Lucario), and 22 units against it takes 1.763 a frame (under v10's 1.8, `gm_bomb_vmax()`). A whole step (46.4)
+would need 2.6. 22 is the most that stays under the limit for every fighter, and he covers it in under half a step.
+
+**Looking natural.** The slide is the game's own shield push: one starting speed, set once in the hitlag, slowed by
+the shielder's ground_brake (fighter_param 7 x common `0x2000121`, 1.0) every frame. That is the same energy and the
+same braking as any shield push in the game, only longer, and it eases out with no steering. To make the distance the
+same for everyone, the starting speed is per fighter: `gm_bomb_brake(kind)` holds every kind's ground_brake from the
+installed `fighter_param.bin` (GigaMac v8's; the bomb test reads the file and compares every kind). The fighter kind
+comes from q5. The speed is `gm_bomb_v0(b) = (-b + sqrt(b^2 + 8 b 22)) / 2` (a frame moves, then brakes: the slide
+is v^2 / 2b + v / 2), at most 1.8.
+
+| ground_brake | starting speed | slide | frames to stop | fighters |
+|---|---|---|---|---|
+| 0.0396 - 0.0736 (every normal value, 27 of them) | 1.30 - 1.76 | **22.00 - 22.01** | 33 - 24 (inside the stun) | everyone but the three below |
+| 0.045 (Mario and 12 more) | 1.385 | 22.00 | 31 | |
+| 0.11 (this install's Pikachu) | 1.80 (capped) | 15.6 | 17 | pikachu |
+| 0.21 (this install's kind 56, bayonetta) | 1.80 (capped) | 8.6 | 9 | bayonetta |
+| 0.01 (this install's Luigi) | 0.66 | 19.9 by the stun's end (22 if the slide outlives the stun) | 66 | luigi |
+
+A kind the table doesn't have gets 0.045. If fighter_param.bin's ground_brake values change, the table needs the
+same change (`gm_bomb_brake`).
+
+**The animation.** GuardDamage plays its motion (0x4a, 21 frames, not looping) at the rate `func_460` gives it from
+the game's own stun: `sys_40(0x10, ...)` (exe `0x2e6abbc`) = the motion's end frame / `0x11000009` at the init. Our
+44 is written after that, so the recoil plays at the game's own speed for that hit (its natural stun: 6 - 22 frames
+for these hits). Then the motion stands on its last frame, which is the shield-hold pose (GuardDamage's last frame is
+GuardOn's: the same in Mario's and Mewtwo's animations). So the opponent recoils normally, then holds its shield up
+while it slides to a stop. No re-start, no flicker, no animation change from us. The alternative was re-timing the
+motion to 44 frames, which would be a slow-motion recoil, so it wasn't done.
+
+**Edges.** An edge (stage or platform) stops the slide early: the speed stays under 2.0, so the guard cliff stop
+holds (v10's rule). The stun stays 44. The bomb test's edge table (edges 0 / 6 / 20 / 40 past it, distances 1 / 12 /
+20, charges 0 / 300 / 600, full and half tilt, both orders) has none leaving the floor, each stopped at its edge or
+after 22, and 44 every time. When an edge stops it next to him, he is there before it can act (e.g. -13 frames at an
+edge right behind it).
+
+**The windbox.** All three hitboxes are part 0: the game hits a fighter once per part, with the lowest id that reaches
+it. So a shield the main hitbox or the sourspot hit is never hit by the windbox, and its push is only ours. A shield
+only the windbox reaches isn't in guard damage from this explosion, so it isn't tracked. It gets v10's capped push
+(set knockback 37 while a shield is in reach: at most 1.80 a frame). That check now measures from the explosion's
+centre (the foot).
+
+**What tracking remains:** the 4-frame window to find the shields, then their slot bits while they are in hitlag
+(`gm_bomb_mask`). Nothing follows him or them after that.
+
+**Hits (not shielded):** unchanged (the same hitboxes, damage, angles, knockback, facing restriction 3, never staled),
+except that they are now centred at his foot (below).
+
+### The explosion at the lead foot's front
+
+All three hitboxes (Z and Z2 on TransN, divided by his scale like the radius) and the effect (world X + offset x
+facing) are centred at the front of the foot that plants:
+- step 1's left toe (LToeN) at its plant (motion frame 44): **6.175** in front of his centre;
+- step 2's right toe (RToeN) at frame 114: **6.42**.
+
+These come from the shipped walk (`main.pac`'s `FitLittlemacBodyMainA01WalkFast.omo`, 141 frames) and his VBN, x 1.09
+(toe heights 0.37 / 0.74, so on the floor). The sound and the quake have no position. Facing restriction 3 is kept.
+Someone between his body and his foot (in front of his centre, behind the explosion's) is still launched / pushed
+forward, away from him, the way he walks. The test's case at 3 in front is tracked and slid 22 forward. Someone behind
+his centre isn't tracked: it gets the game's own stun and push, forward too (restriction 3). Behind him the explosion
+now reaches 6.2 less far.
+
+### The stride lock
+
+From the lead foot's lift-off to its plant he can't act out of Walk at all:
+- **Lift-off:** motion frame **3** for step 1's left foot (its height 2.12 at frame 2, 2.45 at 3), **73** for step 2's
+  right foot.
+- **Plant:** **44** / **114**, the explosion's frames.
+- Phase 3 - 43 of each 70-frame step + pause (`gm_walk_locked`).
+
+In that window Walk's loop (`func_710`) returns right after the game's two forced checks (its flag `0x2000000b` ->
+0xd4, and the floor going -> Fall). It doesn't evaluate any of the following:
+- attack, special, jump, shield, roll / spot dodge, grab, item (`func_694`, `func_43` - `func_52`);
+- turn and dash (`func_694`);
+- stop: WalkBrake (0x2) / Wait (0).
+
+The walk test checks it frame by frame: in the window no stick, button or status call is made, and outside it the
+let-go stick goes to WalkBrake as before. Being hit, grabbed or the floor vanishing still interrupt: those change the
+status from outside the loop, or are the Fall check. v8's edge stop (Walk's ground correction 2) is unchanged.
+
+**The stick during a stride** (`gm_walk_stride`, end of Walk's exec):
+- the stride never slows down before its plant: the walk speed (work float `0x1000006`) is held at the highest it has
+  had since the lift-off, and the rate with it (Little Mac's `func_772` for that speed, as `func_773` sets it);
+- tilting further speeds it up as before;
+- letting go (or tilting back) keeps that rate. Let go, it runs at **0.5 at least** (`gm_walk_rmin()`), so a step
+  started at a tiny tilt doesn't crawl for seconds;
+- past the plant it is the old walk: with the stick let go he slows into WalkBrake.
+
+From a stand at full tilt the rate builds 0.38 -> 0.96 by frame 10 and 1.0 by about frame 20. Let go at frame 10,
+the stride finishes at 0.96, then stops. Let go at frame 30, it finishes at 1.0.
+
+**CPU:** the AI drives the same inputs, so in a stride its presses are ignored until the plant. Walk never waits on
+anything but the motion frame, which always advances (rate 0.5 at least), so it can't get stuck. Not run in game.
+
+### The screen shake (fixed)
+
+**The bug:** v8 asked for `CameraModule(0x3, kind)` with kinds 1 - 5 as if they were sizes XS - XL. **Kind 1 is a
+continuous quake.** In the vanilla ACMD, every QUAKE(1) (Smart Bomb, Entei, Deoxys, Kawashima's shot) is paired with
+its QUAKE_STOP(1), and nothing stopped his. So the first small explosion (below charge 300) started a shake that ran
+until his KO. Each later small one started it again, "after he respawns".
+
+**The fix:** one-shot kinds only, the ones vanilla explosions use, none of them ever stopped in vanilla:
+- 3 (S: Link's bomb, Bullet Bill, Metal Blade) below 300;
+- 4 (M: Sensor Bomb, fruit bomb) 300 - 599;
+- 5 (L: Bob-omb, crates, capsules) 600 - 899;
+- 6 (XL: Arceus) 900 - 1199;
+- 7 (the POW Block) at the full 1200.
+
+Little Mac's own MSC uses 5 / 6 the same way, never stopped. Kind 2 is used nowhere in vanilla.
+
+The bomb test checks:
+- no `CameraModule(0x3, 1 / 2)` anywhere in the source;
+- `gm_bomb_quake()` gives only 3 - 7 over every charge;
+- over 3 walk loops (6 explosions), then Wait to full charge, Dash, Jump, Fall, a KO (tumble, off-stage) and rebirth,
+  there is exactly one quake per explosion and no other camera call.
+
+**The full-charge glow** (`EffectModule(0x1f, 0x19)`, the smash-charge flicker): asked again in each status while the
+charge is full, stopped (`EffectModule(0x20, 0x19)`) as soon as the charge drops (a jump, any air status, a KO). It
+ends off.
+
+### The dash build-up: 0.01 a frame (was 0.03)
+
+`gm_dash_accel()` 0.03 -> **0.01**. `gm_dash_start()` stays 0.18. The air run's build-up (Fall) and Run use it,
+and landing into Run carries the speed as before. Frame n's speed is 0.18 + 0.01 (n - 1):
+
+| after | v10 (0.03) | v11 (0.01) |
+|---|---|---|
+| 1 s (frame 60) | 1.95 | 0.77 |
+| 2 s | 3.75 | 1.37 |
+| 3 s | 5.55 | 1.97 |
+| 5 s | 9.15 | 3.17 |
+| past his walk's average 0.6633 | frame 18 (0.30 s) | frame 50 (0.83 s) |
+
+(Run's old top speed 2.8 at frame 263, 4.4 s; the ground cap 17 is v7's lifted one, reached at 28 s.)
+
+### The ledge run matches the ground run
+
+**The cause:** the air run puts its speed on energy 3 (`gm_ar_apply`, every frame). But in Fall (FALL kinetics) the
+game's air control, energy 2, also adds the stick's drift: `air_accel_x_add` 0.01 + `air_accel_x_mul` 0.04 x the
+stick a frame, up to `air_speed_x_stable` 1.7. The air run needs the stick held forward, so energy 2 grew by 0.05 a
+frame and his X ran up to 1.7 a frame faster than his ground speed. Second, `gm_ar_update` added the frame's
+acceleration before applying it, so the first air frame skipped a step.
+
+**The fix:**
+- in the air run's own frames (family 1: Fall and the moves that keep its speed), energy 2 is set to 0 and switched
+  off (`KineticModule(0x11, 2, 0, ...)`, `KineticModule(0xc, 2)`, as Little Mac's specials do);
+- it is switched back on when the air run ends (`gm_ar_stop`), and in the air dodge;
+- the update applies, then adds the acceleration.
+
+His X off a ledge is the ground's on the frame he left, + 0.01 every frame:
+
+| run before the ledge | last 3 ground frames | first 6 air frames (X a frame, all energies) |
+|---|---|---|
+| v10, 1 s (0.03 build-up) | 1.89 1.92 1.95 | 1.98 2.09 2.17 2.25 2.33 2.41 (energy 2: 0.10 0.15 ... 0.35, on to 1.7) |
+| v11, 1 s | 0.75 0.76 0.77 | 0.78 0.79 0.80 0.81 0.82 0.83 (energy 2: 0) |
+| v11, 3 s | 1.95 1.96 1.97 | 1.98 1.99 2.00 2.01 2.02 2.03 |
+| v11, 5 s | 3.15 3.16 3.17 | 3.18 3.19 3.20 3.21 3.22 3.23 |
+
+`tools/gigamac_dash_msc_test.py` section 9 sums energy 3 + energy 2 frame by frame (its mock now has the air
+control).
+
+### Momentum out of the ledge run (as the roll-off's)
+
+The jump out of the air run (its ground jump: JumpSquat, then Jump) and an aerial out of it keep his air-run X. It
+uses Hero's roll-off mechanism (docs/universal-mechanics.md, Roll-off 4 - 6), in `gm_ar_carry`:
+- energy 3 carries the X;
+- the air cap flag `0x20000044` stays off;
+- the roll-off's mark (`global64` 1, `rolloff_dir` his run's way) is set, so `rolloff_hold_update` treats it exactly
+  as a roll-off.
+
+The carried X is the air run's own speed (energy 3 alone, the value it set that frame: no drift on top). It is set on
+the new status once its kinetics are set up (`gm_ar_carry_set`, the next frame's apply). The jump starts from it: at
+1 s, 0.97 last air-run frame, JumpSquat 0.98, Jump 0.99 1.025 1.06 ..., the same frame by frame as the roll-off's
+reference (`rolloff_ref`). An aerial starts at last + 0.02 (its press frame's Fall step, as the moves out of it).
+
+After that, it behaves as after a roll-off:
+- air friction (`air_brake_x` 0.015) slows the carried X a frame;
+- the stick's drift (up to 1.7) adds on top while held his way, so with the stick held the X grows 0.035 a frame for
+  ~34 frames (carried + up to 1.19), then falls by 0.015 a frame;
+- the stick let go (under 0.3 his way, not on the press frame), landing, or a hit puts the cap back. The X drops to
+  1.7 at once if above it: e.g. an aerial at 2.19 from a 3 s run goes 2.19 -> 1.70.
+
+At high speeds (a 5 s run: 3.17, a 28 s one past 17) the same holds: he keeps flying at about that speed while the
+stick is held his way, losing 0.015 a frame (about 0.9 a second). Letting go caps him at 1.7.
+
+Which moves out of the air run keep it:
+- **jump, aerial:** carried (new).
+- **air dodge:** keeps its X with the cap off (v5 - v10 put the cap back for it).
+- **ground moves out of the air run** (tilts, smashes, dash attack, Straight Lunge's charge, Slip Counter): unchanged,
+  they hold the air run's speed.
+- **the punches, the full-charge lunge, Jolting Haymaker, the counter hit:** their own movement sets X, unchanged.
+- **up special:** his normal recovery, the air run ends without a carry (its own movement).
+
+### Not confirmed in game (v11)
+
+- **The slide's braking order.** Each frame moves, then brakes (the v9 / v10 mock's order, the 22's formula). If the
+  game brakes first, every slide is one starting speed (1.3 - 1.76) shorter: 20.2 - 20.7.
+- **The slide after the stun.** Whether energy 4 keeps moving once GuardDamage ends (only this install's Luigi,
+  ground_brake 0.01, slides longer than 44 frames).
+- **The ground_brake table** is this install's. Kinds added later get 0.045.
+- **The animation hold:** read from the motion table (flag 0, not looping) and the files, not seen.
+- **The stride lock with the CPU,** and how the held rate looks when the stick is let go (0.5 at least).
+- **Bodies.** In the mock his centre walks onto the shield's. In game the bodies push apart, so he walks up against it
+  for the rest of his stride.
+- **Quake kinds 3 - 7's look.** Read from the vanilla items' ACMD, not watched side by side.
 
 ## Select screen
 

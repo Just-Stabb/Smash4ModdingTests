@@ -9,6 +9,11 @@ Checked: the speed curve of a standing dash through Dash into Run (start, the sa
 cap), the kinetic set-up (type 0x6, energy 3's limit lifted, energy 2 at 0), Run's animation rate, the resets (a
 dash-dance re-dash, TurnDash, TurnRun, RunBrake, an attack), the dash exit multiplier, running off a ledge with
 the speed and still accelerating, and landing back into Run keeping it.
+v11: the build-up 0.03 -> 0.01 a frame (the speed table at 1 / 2 / 3 / 5 s, before / after; when he passes his walk);
+the ledge run's X speed summed over the energies the game sums (energy 3 + energy 2, the air control, with the air's
+friction and X cap: the air-run test's Sim.full) equal to the ground's on the frame he leaves and growing by the same
+step; an aerial / the jump out of the air run keep that speed as the roll-off's momentum (compared with a roll-off's
+carried speed in plain Fall, Hero's mechanism: the cap held off while the stick holds the way, air friction).
 
 Mocked (the exe's, not the MSC's): the kinetics (energy 3's X is the speed, no friction; no ground cap: the game's
 ground cap 0x2000289 = 17 is lifted for kind 0x49 by v7's executable, tools/gigamac_ground_cap_cave.py; the air cap
@@ -26,7 +31,9 @@ import rolloff_hold_test as rh  # noqa: E402
 
 f2i, i2f = rh.f2i, rh.i2f
 check, FAILS = ar.check, ar.FAILS
-START, ACC, CAP17, AIRCAP = 0.18, 0.03, 17.0, 100.0
+START, ACC, CAP17, AIRCAP = 0.18, 0.01, 17.0, 100.0   # v11: ACC 0.03 -> 0.01
+ACC_V10 = 0.03
+WALK_AVG = 0.6633                # his walk's average speed (v8: a step 46.43 in 50 + 20 frames)
 DASH_WINDOW = 12                 # mock: Dash's Run transition group opens after this many frames
 RUN_TRANS = 2.8                  # mock: the Run motion's translation a frame (rate 1.0 at 2.8)
 FWD, NEUTRAL, BACK = (1.0, 0.0), (0.0, 0.0), (-1.0, 0.0)
@@ -121,7 +128,8 @@ def main():
     rate = s.rate
     v600 = tr[-1]['vx']
     check('1: Run\'s animation rate follows the speed (speed / its translation a frame), at most 5x (0x2000019)',
-          abs(rate - 5.0) < 1e-4, 'rate %.3f at speed %.2f' % (rate, v600))
+          abs(rate - min(5.0, (v600 - ACC) / RUN_TRANS)) < 0.01 or abs(rate - min(5.0, v600 / RUN_TRANS)) < 0.01,
+          'rate %.3f at speed %.2f' % (rate, v600))
     s2, tr2 = dash(c, 60)
     check('1: Run\'s animation rate at 1 s (speed %.2f): %.3f' % (tr2[-1]['vx'], s2.rate),
           abs(s2.rate - (tr2[-1]['vx'] - ACC) / RUN_TRANS) < 0.02 or abs(s2.rate - tr2[-1]['vx'] / RUN_TRANS) < 0.02)
@@ -194,7 +202,7 @@ def main():
     mv = [s.step(stick=FWD) for _ in range(20)]
     check('5: a move out of the air run (up tilt) keeps the speed it started with, no acceleration',
           all(r['st'] == 0x29 for r in mv) and all(abs(r['vx'] - mv[0]['vx']) < 1e-6 for r in mv) and
-          abs(mv[0]['vx'] - vx) < ACC + 1e-4, '%.3f, %.3f' % (vx, mv[-1]['vx']))
+          abs(mv[0]['vx'] - vx) < 2 * ACC + 1e-4, '%.3f, %.3f' % (vx, mv[-1]['vx']))
     s, tr = dash(c, 20)
     s.sit = 2
     s.step(stick=NEUTRAL)
@@ -227,18 +235,131 @@ def main():
     check('6: Run after anything else (Landing) starts slow', abs(tr[0]['vx'] - START) < 1e-3, '%.3f' % tr[0]['vx'])
 
     # ---- 7: no ground cap (v7): off a ledge past 17 the air run carries the whole speed
-    s, tr = dash(c, 600)
+    s, tr = dash(c, 1700)
     v_ground = tr[-1]['vx']
     s.sit = 2
     tr = [s.step(stick=FWD) for _ in range(4)]
     fall = [r['vx'] for r in tr if r['st'] == 0xE]
     check('7: off a ledge at %.2f (past v6\'s 17): the air run starts from that whole speed, then + %.2f a frame (the '
           'game\'s air cap %g still applies in the exe)' % (v_ground, ACC, AIRCAP),
-          fall and v_ground <= fall[0] <= v_ground + 3 * ACC + 1e-4 and fall[0] > CAP17 + 1,
+          fall and v_ground <= fall[0] <= v_ground + 3 * ACC + 1e-4 and fall[0] > CAP17,
           ', '.join('%.3f' % v for v in fall))
 
+    v11_checks(c)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0
+
+
+def full(c, floor=-1e9):
+    s = new(c, floor)
+    s.full, s.e2x = True, 0.0
+    return s
+
+
+def v11_checks(c):
+    # ---- 8: the build-up's speed table, v10 (0.03) / v11 (0.01): the speed on the frame (n: frames since the dash)
+    print('     the build-up (speed a frame = %.2f + accel x (frame - 1)): v10 accel %.2f | v11 %.2f' % (START, ACC_V10, ACC))
+    s, tr = dash(c, 301)
+    for secs in (1, 2, 3, 5):
+        n = 60 * secs
+        print('       %d s (frame %d): v10 %.2f | v11 %.2f' % (secs, n, START + ACC_V10 * (n - 1), tr[n - 1]['vx']))
+    k_old = next(i for i in range(1, 400) if START + ACC_V10 * (i - 1) > WALK_AVG)
+    k_new = next(i for i, r in enumerate(tr) if r['vx'] > WALK_AVG) + 1
+    print('       past his walk\'s average %.4f: v10 frame %d (%.2f s) | v11 frame %d (%.2f s)' % (
+        WALK_AVG, k_old, k_old / 60.0, k_new, k_new / 60.0))
+    check('8: v11\'s build-up: %.2f a frame from %.2f (frame 60: %.2f, frame 300: %.2f)' % (
+        ACC, START, START + ACC * 59, START + ACC * 299),
+        abs(tr[59]['vx'] - (START + ACC * 59)) < 1e-3 and abs(tr[299]['vx'] - (START + ACC * 299)) < 1e-3)
+
+    # ---- 9: off a ledge: the X speed summed over the energies, the ground's and the air run's
+    print('     the ledge run (stick forward): his X a frame summed over energy 3 + energy 2 (the air control), the last '
+          '3 ground frames | the first 6 air frames')
+    for secs in (0.5, 1, 3, 5):
+        s = full(c)
+        s.shift(0x0)
+        s.shift(0x3)
+        g = [s.step(stick=FWD) for _ in range(int(60 * secs))]
+        s.sit = 2
+        a = [s.step(stick=FWD) for _ in range(40)]
+        tx = [r['tx'] for r in g[-3:] + a]
+        steps = [round(y - x, 4) for x, y in zip(tx, tx[1:])]
+        print('       run %.1f s: %s | %s   (energy 2 in the air: %s)' % (
+            secs, ' '.join('%.2f' % v for v in tx[:3]), ' '.join('%.2f' % v for v in tx[3:9]),
+            ' '.join('%.2f' % r['e2'] for r in a[1:7])))
+        check('9: run %.1f s off a ledge: the air run\'s X (all energies) goes on from the ground\'s, + %.2f every frame '
+              '(no drift on top, no skipped step) for 40 air frames' % (secs, ACC),
+              all(abs(d - ACC) < 1e-4 for d in steps) and s.G('gm_ar_on') == 1, str(steps[:8]))
+
+    # ---- 10: the jump / an aerial out of the air run: the roll-off's momentum
+    def air_run(secs, air):
+        s = full(c)
+        s.shift(0x0)
+        s.shift(0x3)
+        for _ in range(int(60 * secs)):
+            s.step(stick=FWD)
+        s.sit = 2
+        tr = [s.step(stick=FWD) for _ in range(air)]
+        return s, tr
+
+    def rolloff_ref(v, vy, stick, n, flags_from):
+        # a roll-off's carried speed in plain Fall (Hero's: energy 3's X, the cap off, the mark, the way he moves)
+        r = full(c)
+        r.shift(0x2)
+        r.sit, r.vy, r.vx, r.e2x = 2, vy, v, 0.0
+        r.shift(0xE)
+        r.flags.add(0x20000044)
+        r.gset('global64', 1)
+        r.gset('rolloff_dir', f2i(1.0))
+        r.gset('rolloff_last_x', f2i(r.x))
+        return [r.step(stick=stick) for _ in range(n)]
+
+    for secs in (1, 3):
+        s, tr = air_run(secs, 20)
+        last = tr[-1]['tx']
+        jt = [s.step(cmd=0x200000, stick=FWD, held=('jump',))] + [s.step(stick=FWD, held=('jump',)) for _ in range(40)]
+        k = next((i for i, r in enumerate(jt) if r['st'] == 0xB), None)
+        if k is None:
+            check('10: run %d s, the jump out of the air run' % secs, False, str([hex(v) for v in s.status_log[-4:]]))
+            continue
+        jump = jt[k:]
+        cv = i2f(s.G('gm_ar_cv'))
+        ref = rolloff_ref(cv, 0.0, FWD, len(jump), None)
+        print('       run %d s, 20 air frames, jump: X last air-run frame %.3f | JumpSquat %s | Jump %s ... | the '
+              'roll-off reference %s ...' % (secs, last, ' '.join('%.3f' % r['tx'] for r in jt[:k]),
+                                             ' '.join('%.3f' % r['tx'] for r in jump[:5]),
+                                             ' '.join('%.3f' % r['tx'] for r in ref[:5])))
+        check('10: run %d s: the jump keeps the air run\'s X (%.3f: the JumpSquat holds it, Jump\'s first frame starts '
+              'from it), the cap off, the roll-off\'s mark (global64 1, rolloff_dir 1)' % (secs, last),
+              abs(jt[0]['tx'] - last - ACC) < 1e-4 and all(abs(r['tx'] - jt[0]['tx'] - ACC) < 1e-4 for r in jt[1:k])
+              and abs(jump[0]['tx'] - jt[k - 1]['tx']) < 1e-4 and 0x20000044 in s.flags and s.G('global64') == 1,
+              '%.3f / %.3f / %.3f' % (last, jt[0]['tx'], jump[0]['tx']))
+        check('10: run %d s: the jump\'s X frame by frame as a roll-off\'s carried speed (air friction %.3f, the stick\'s '
+              'drift on top, %d frames)' % (secs, ar.AIR_BRAKE, len(jump)),
+              all(abs(a['tx'] - b['tx']) < 1e-4 for a, b in zip(jump, ref)),
+              str([(round(a['tx'], 3), round(b['tx'], 3)) for a, b in zip(jump, ref)][:6]))
+        rel = [s.step(stick=NEUTRAL) for _ in range(3)]
+        check('10: run %d s: letting go of the stick in the jump puts the cap back (rolloff_hold_update), as after a '
+              'roll-off' % secs, 0x20000044 not in s.flags and s.G('global64') == 0 and abs(rel[-1]['vx']) <= ar.AIR_STABLE + 1e-6)
+        # an aerial (A with the stick neutral)
+        s, tr = air_run(secs, 20)
+        last = tr[-1]['tx']
+        at = [s.step(buttons=1, stick=NEUTRAL)] + [s.step(stick=NEUTRAL) for _ in range(10)]
+        k = next((i for i, r in enumerate(at) if r['st'] == 0x34), None)
+        ref = rolloff_ref(i2f(s.G('gm_ar_cv')), 0.0, NEUTRAL, 10, None)
+        check('10: run %d s: an aerial out of the air run starts from its X (%.3f, the press frame + %.2f -> %s, as the '
+              'moves out of it), then as a roll-off\'s carried speed; '
+              'with the stick neutral the next frame puts the cap back, as a roll-off\'s (%s)' % (
+                  secs, last, ACC, '%.3f' % at[k]['tx'] if k is not None else '-',
+                  ' '.join('%.3f' % r['tx'] for r in at[k:k + 3]) if k is not None else '-'),
+              k is not None and abs(at[0]['tx'] - (last + ACC)) < 1e-4 and abs(at[k]['tx'] - (last + 2 * ACC)) < 1e-4
+              and all(abs(a['tx'] - b['tx']) < 1e-4 for a, b in zip(at[k:], ref)),
+              'ref %s' % ' '.join('%.3f' % r['tx'] for r in ref[:3]))
+    # the air dodge keeps it too (cap off: v11), the up special doesn't (its own movement; the air run ends)
+    s, tr = air_run(3, 20)
+    s.step(cmd=0x400000, stick=FWD)
+    dg = [s.step(stick=FWD) for _ in range(5)]
+    check('10: the air dodge out of the air run keeps its X with the cap off (%.3f)' % dg[0]['vx'],
+          all(r['st'] == 0x22 for r in dg) and 0x20000044 in s.flags and dg[0]['vx'] > ar.AIR_STABLE)
 
 
 if __name__ == '__main__':

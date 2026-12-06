@@ -5,7 +5,7 @@ modules mocked:
 
   python3 tools/gigamac_bomb_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [FIGHTER_PARAM.bin]
 
-v9 (README "GigaMac v9"): every hitbox facing restriction 3 (launched / a shield pushed the way he faces); the shields an
+v9 (README "GigaMac v9"; its shield scheme replaced by v11's below): every hitbox facing restriction 3 (launched / a shield pushed the way he faces); the shields an
 explosion hits: found (guard damage 0x1E, in hitlag, in front, on his level), slid one step + gm_bomb_near() on from
 where he stood (the position variables' q 7 speed writes) and their shield stun held (q 7, 1000 + n) until he is
 gm_bomb_lead() frames from arriving; the release (the game's own stun back) when he stops walking; and the timing table:
@@ -42,6 +42,16 @@ slide's speeds 1.8 at most; it acts 3 - 5 frames before he arrives, or when the 
 next to him); the game's own pushback (1.3 at most) held; he stops walking mid-slide (held, the game's stun); a platform;
 his own floor ending first (stuck: the stun still ends); the windbox's set knockback capped at 37 while a fighter in a
 guard status (or holding shield on the ground) is in its reach, on its first frame or its second.
+
+v11 (README "GigaMac v11"): v9 / v10's stun count and release are gone. Every shield hit below a break gets STUN (44)
+frames of stun and PUSH_D (22) of slide, written once in its hitlag (q 7: 1000 + 44, and energy 4 made again with the
+speed its kind's ground_brake stops after 22: gm_bomb_brake / gm_bomb_v0, the brake table checked against
+FIGHTER_PARAM.bin when given); the timing table (charges 0 - 899, distances 1 - the sourspot's edge, full / half tilt,
+both orders: the same stun / speed / slide every time, typical contact (centres 12 apart, full tilt) arriving 3 - 5
+frames after it can act); other kinds' slides; nothing written once out of hitlag (he stops walking); the edge table
+(stopped at the edge, the same stun); the explosion centred at the lead toe's front (6.175 / 6.42: Z of all three
+hitboxes, the effect's X, the windbox's reach); the quakes (one-shot kinds 3 - 7, one per explosion, nothing else over
+walks, a KO and rebirth) and the full-charge glow's stop.
 Exit 1 on a failure.
 """
 import math
@@ -89,8 +99,9 @@ def design(t):
                 y=y, sd=sd, lvl=lvl),
         2: dict(dmg=0.0, ang=20, kbg=100, fkb=rnd(mix(30, 100)), bkb=0, r=r * 1.5, y=y, sd=0, lvl=0),
         'sound': 0x51 if t < 400 else (0x50 if t < 900 else 0x52),
-        'quake': 1 if t < 300 else 2 if t < 600 else 3 if t < 900 else 4 if t < 1200 else 5,
+        'quake': 3 if t < 300 else 4 if t < 600 else 5 if t < 900 else 6 if t < 1200 else 7,   # v11: one-shots
         'fx': r * 1.35 / 8.0,
+        'z': 6.175,                                    # v11: the left toe's front (step 1's plant)
     }
 
 
@@ -124,6 +135,8 @@ class Game:
             return 0
         if sid == 0xF and a == [0]:                                # ControlModuleF(0): stick x
             return f2i(self.stick)
+        if sid == 0x15 and len(a) == 1:                            # PostureModuleF: facing right at 0, 0, 0
+            return f2i(1.0 if a[0] == 0 else 0.0)
         if sid == 0x13 and a == [0x1]:                             # MotionModuleF(1): frame
             return f2i(self.frame)
         if sid == 0x13 and a == [0]:
@@ -237,7 +250,7 @@ def boxes(attacks):
                          effect=v[12], hitlag=i2f(v[14]), sdi=i2f(v[15]), clang=v[16], rebound=v[17], sd=s32(v[18]),
                          lvl=v[19], sfx=v[20], ga=v[21], direct=v[22], type=v[23], hitbits=v[24],
                          shieldable=v[28], rehit=v[31], facing=v[34], team=v[36], nohitlag=v[37], nogfx=v[38],
-                         flinchless=v[39], y2=i2f(v[41]) * SCALE, n=len(a))
+                         flinchless=v[39], y2=i2f(v[41]) * SCALE, z2=i2f(v[42]) * SCALE, n=len(a))
     return out
 
 
@@ -335,9 +348,14 @@ def walk_checks(s, stick):
               len(gaps) == len(det) and all(x == 2 for x in gaps), str(gaps))
         sounds = [a for _f, a in g.sounds]
         quakes = [a for _f, a in g.camera if a[0] == 0x3]
-        check('sound / quake with each: 0x52 + XL (5) for the full one, 0x51 + XS (1) at no charge',
-              sounds[:2] == [(0x2710, 0x52), (0x2710, 0x51)] and quakes[:2] == [(0x3, 5), (0x3, 1)],
+        check('sound / quake with each: 0x52 + the POW Block\'s one-shot (7) for the full one, 0x51 + S (3) at no charge',
+              sounds[:2] == [(0x2710, 0x52), (0x2710, 0x51)] and quakes[:2] == [(0x3, 7), (0x3, 3)],
               '%s %s' % (sounds[:2], quakes[:2]))
+        zs = [round(d[2][0]['z'], 3) for d in det]
+        check('v11: centred at the lead foot\'s front: the left toe (%.3f) at step 1\'s plant, the right (%.3f) at step '
+              '2\'s, all three hitboxes (Z = Z2), the effect there too' % (6.175, 6.42),
+              zs == [6.175, 6.42, 6.175, 6.42] and all(abs(v['z'] - d[2][0]['z']) < 1e-4 and abs(v['z2'] - v['z']) < 1e-4
+                                                      for d in det for v in d[2].values()), str(zs))
         fx = [a for _f, a in g.effects if a[:2] == (0x3, 0x1000017)]
         check('the Bomb Explosion effect (0x1000017) with each', len(fx) == len(det))
 
@@ -360,7 +378,8 @@ def table_checks(s):
                 v['kbg'] == w['kbg'] and v['fkb'] == w['fkb'] and v['bkb'] == w['bkb'] and \
                 abs(v['r'] - w['r']) < 1e-3 and abs(v['y'] - w['y']) < 1e-3 and v['sd'] == w['sd'] and \
                 v['lvl'] == w['lvl'] and v['sd'] >= 0 and v['part'] == 0 and v['bone'] == 0 and v['facing'] == 3 and \
-                v['team'] == 0 and abs(v['y2'] - v['y'] - 0.01 * SCALE) < 1e-3
+                v['team'] == 0 and abs(v['y2'] - v['y'] - 0.01 * SCALE) < 1e-3 and abs(v['z'] - d['z']) < 1e-3 and \
+                abs(v['z2'] - d['z']) < 1e-3
             if i == 2:
                 good = good and v['flinchless'] == 1 and v['nohitlag'] == 1 and v['nogfx'] == 1 and \
                     v['shieldable'] == 0
@@ -378,9 +397,11 @@ def table_checks(s):
         snd = [a for _f, a in g.sounds]
         qk = [a for _f, a in g.camera]
         fx = [a for _f, a in g.effects if a[:2] == (0x3, 0x1000017)]
-        check('charge %4d: sound 0x%X, quake %d, effect size %.2f' % (t, d['sound'], d['quake'], d['fx']),
+        check('charge %4d: sound 0x%X, quake %d, effect size %.2f at the foot (x %.3f ahead)' % (
+            t, d['sound'], d['quake'], d['fx'], d['z']),
               snd == [(0x2710, d['sound'])] and qk == [(0x3, d['quake'])] and len(fx) == 1 and
-              abs(i2f(fx[0][8]) - d['fx']) < 1e-3, '%s %s %s' % (snd, qk, [i2f(x[8]) for x in fx]))
+              abs(i2f(fx[0][8]) - d['fx']) < 1e-3 and abs(i2f(fx[0][2]) - d['z']) < 1e-4,
+              '%s %s %s' % (snd, qk, [(i2f(x[2]), i2f(x[8])) for x in fx]))
         check('charge %4d: the charge is 0 after it' % t, s.G('gm_bomb_t') == 0)
 
 
@@ -449,19 +470,28 @@ def pre_checks(s):
                   d is not None and d[6] == 0, str(d))
 
 
-# ---------------------------------------------------------------- v9: the shields an explosion hits
+# ---------------------------------------------------------------- v11: the shields an explosion hits
 # The game's formulas (README "GigaMac v9", addresses there): hitlag on a shield (0x02C2678C via 0x02E358E0 / the
 # attacker's 0x02E3691C): int((damage x 0.3846154 + 5) x hitlag mul), at most 30 (battle_object 35 - 37); the shield
 # stun (the shielder's func_460): int(damage x 0.58 + 4) (common 0x20000CC / 0x20000CD), counted down by func_415 in
 # frames out of hitstop, func_414 leaving guard damage when it is 0; the pushback (func_460): min(that unrounded x 0.09,
 # 1.3) (0x20000D0 / 0x20000D1) the way the side function gives (-(0x100000C)), energy 4 type 0xB (0x02E83EFC: brake =
 # its ground_brake (fighter_param 7) x common 0x2000121 (1.0)); shield damage (damage + ShieldDamage) x 1.19 against 50.
-NEAR, LEAD, CAP = 12.0, 4, 120
+# v11 (README "GigaMac v11"): every shield hit gets STUN frames and a slide of PUSH_D, written in its hitlag.
+STUN, PUSH_D = 44, 22.0         # gm_bomb_stun(), gm_bomb_push_d()
+NEAR = 12.0                     # "right next to": centres this far apart (his chest's front vs a mid-size body)
+FOOT1, FOOT2 = 6.175, 6.42      # gm_bomb_foot1 / 2: the lead toe's front ahead of TransN at the plants (44 / 114)
 VGUARD = 2.0                    # common 0x200030F: a guard status's cliff stop is off while energy 4 is faster (0x02E780F0)
-VMAX = VGUARD * 0.9             # v10: gm_bomb_vmax(), v9's slide at most (v9: 3.0)
+VMAX = VGUARD * 0.9             # gm_bomb_vmax(): the slide's speed at most (v9: 3.0)
 WIND_SAFE = 37                  # v10: gm_bomb_wind_safe(), the windbox's set knockback while a shield is in its reach
-MARIO_BRAKE, MARIO_SHIELD = 0.045, 9.24 * (0.15 + 1.05 * 0.85)   # fighter_param 7 / 0x2D (x full-HP size, func_456)
-LOW_BRAKE = 0.024                                                 # the lowest ground_brake (fighter_param 7)
+MARIO_SHIELD = 9.24 * (0.15 + 1.05 * 0.85)   # fighter_param 0x2D (x full-HP size, func_456)
+# ground_brake (fighter_param 7) per fighter kind in the installed fighter_param.bin (GigaMac v8's package)
+BRAKES = [0.045, 0.064, 0.045, 0.045, 0.0529, 0.064, 0.0585, 0.0426, 0.0493, 0.06, 0.11, 0.01, 0.05, 0.0546, 0.068,
+          0.0577, 0.054, 0.06, 0.055, 0.06, 0.068, 0.065, 0.07, 0.055, 0.0505, 0.07, 0.06, 0.0484, 0.0484, 0.044, 0.0736,
+          0.06, 0.0547, 0.04, 0.06, 0.0718, 0.045, 0.055, 0.0505, 0.068, 0.06, 0.07, 0.06, 0.068, 0.055, 0.045, 0.045,
+          0.044, 0.045, 0.045, 0.06, 0.04, 0.06, 0.045, 0.06, 0.055, 0.21, 0.065, 0.067, 0.06, 0.07, 0.0736, 0.045, 0.064,
+          0.045, 0.045, 0.054, 0.0513, 0.043, 0.05, 0.0396, 0.05625, 0.045, 0.07]
+MARIO = 0x3
 
 
 def hitlag(dmg):
@@ -474,6 +504,21 @@ def nat_stun(dmg):
 
 def nat_push(dmg):
     return min((dmg * 0.58 + 4.0) * 0.09, 1.3)
+
+
+def v0_for(b):
+    """the speed that slides PUSH_D under brake b (move, then brake), at most VMAX"""
+    return min(VMAX, (math.sqrt(b * b + 8.0 * b * PUSH_D) - b) / 2.0)
+
+
+def slide(v, b, frames=10 ** 6):
+    """how far energy 4 at speed v moves under brake b in so many frames (a frame moves, then brakes)"""
+    d, n = 0.0, 0
+    while v > 0 and n < frames:
+        d += v
+        v = max(0.0, v - b)
+        n += 1
+    return d, n
 
 
 def walk_dist(f):
@@ -490,11 +535,15 @@ class World(Game):
         Game.__init__(self, params)
         self.w[0x20000CC], self.w[0x20000CD] = 0.58, 4.0
         self.x, self.y, self.lr, self.hs = 0.0, 0.0, 1.0, False
-        self.v = dict(x=30.0, y=0.0, lr=-1.0, status=0x1C, hs=0, stun=0, vx=0.0, brake=MARIO_BRAKE, here=True,
+        self.v = dict(x=30.0, y=0.0, lr=-1.0, status=0x1C, hs=0, stun=0, vx=0.0, kind=MARIO, here=True,
                       edge=None, fell=None, vmax=0.0, btn=0.0, sit=0.0)
         self.writes = []          # (frame, 'stun' / 'speed', value) of q 7 on slot 1
         self.t = 0
         self.his_edge = None      # v10: his own floor's end (his Walk's cliff stop holds him there), along his facing
+
+    def brake(self):
+        k = self.v['kind']
+        return BRAKES[k] if 0 <= k < len(BRAKES) else 0.045
 
     def sys(self, sid, a):
         f = i2f
@@ -524,6 +573,8 @@ class World(Game):
                 return f2i(1.0 if v['hs'] > 0 else 0.0)
             if i == 0x0F0000A0 + 8 * 4 + 2:                        # slot 1: status
                 return f2i(float(v['status']))
+            if i == 0x0F0000A0 + 8 * 4 + 5:                        # slot 1: fighter kind
+                return f2i(float(v['kind']))
             if i == 0x0F0000A0 + 8 * 3 + 2:                        # slot 0 (him): Walk
                 return f2i(1.0)
             if i == 0x0F000100 + 0x20 * 4 + 3:                     # slot 1: shield button held
@@ -538,18 +589,18 @@ class World(Game):
             elif i == 0x0F0000A0 + 8 * 4 + 7:                      # slot 1: q 7
                 if val >= 1000.0:
                     v['stun'] = int(val - 1000.0)
-                    self.writes.append((self.t, 'stun', v['stun']))
+                    self.writes.append((self.t, 'stun', v['stun'], v['hs']))
                 else:
                     v['vx'] = val
-                    self.writes.append((self.t, 'speed', val))
+                    self.writes.append((self.t, 'speed', val, v['hs']))
             elif 0x0F0000A0 <= i < 0x0F000100 and (i - 0x0F0000A0) % 8 == 7:
-                self.writes.append((self.t, 'other', i))
+                self.writes.append((self.t, 'other', i, 0))
             return 0
         return Game.sys(self, sid, a)
 
     def victim_frame(self):
         """the shielder's update: hitstop, else func_415's count down, its energy 4 (speed, then the brake), func_414.
-        v10: its floor ends at v['edge'] (None: no end): the guard statuses' cliff stop (ground correction 2) holds it there
+        Its floor ends at v['edge'] (None: no end): the guard statuses' cliff stop (ground correction 2) holds it there
         unless its energy 4 is faster than common 0x200030F (2.0: GroundModule vt +0x5E4 0x02E780F0, asked each frame by
         the correction update 0x02C3443C); then it leaves the floor: GuardDamage's func_414 -> MissFoot 0x7D (fell)"""
         v = self.v
@@ -569,44 +620,45 @@ class World(Game):
                 return
             nx = e                                                     # the cliff stop: held at the floor's end
         v['x'] = nx
-        sp = abs(v['vx']) - v['brake']
+        sp = abs(v['vx']) - self.brake()
         v['vx'] = math.copysign(sp, v['vx']) if sp > 0 else 0.0
         if v['stun'] == 0:
             v['status'] = 0x1C        # Guard (shield held): it can act from the next frame
 
 
-def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BRAKE, stop_at=None, frames=420,
-               edge=None, his_edge=None):
-    """Giga Mac walks from motion frame 0 with this charge; the opponent shields x0 in front (centre to centre). Returns
-    a dict: the hitbox that hit its shield (or None), hitlag, the game's stun / push, the q 7 writes, the frame it can act
-    (first frame out of guard damage), his arrival (first frame his centre is NEAR or less from theirs), the gaps.
-    v10: edge = how far past where it stood when hit its floor ends (None: none), his_edge = where his own floor ends,
-    from where it stood when hit (default: the same floor, the same end); 'fell' the frame it left the floor."""
+def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', kind=MARIO, stop_at=None, frames=420, edge=None,
+               his_edge=None, y=0.0):
+    """Giga Mac walks from motion frame 0 with this charge; the opponent (fighter kind `kind`) shields x0 in front of his
+    centre (centre to centre) when his lead foot plants. Returns a dict: the hitbox that hit its shield (or None; the
+    explosion is centred at the lead toe's front), hitlag, the q 7 writes, its slide, the frame it can act (first frame
+    out of guard damage), his arrival (first frame his centre is NEAR or less from its), the gaps. edge = how far past
+    where it stood when hit its floor ends (None: none), his_edge = where his own floor ends, from where it stood when
+    hit (default: the same floor, the same end); 'fell' the frame it left the floor. y: both on a floor that high."""
     s = Sim(path, cpath, p)
     g = World(p)
     s.vm.game = s.g = g
     v = g.v
-    v['x'], v['brake'] = x0, brake
+    g.y = v['y'] = y
+    v['x'], v['kind'] = x0, kind
     s.gset('gm_bomb_t', charge)
     s.enter_walk(stick)
     out = dict(hit=None, act=None, arr=None, plant2=None, gap_act=None, gap_plant2=None, writes=None)
     unw, gm_hs, t, plants = 0.0, 0, 0, 0
-    x_start = 0.0
     while t < frames:
         g.t = t
-        g.x = x_start + walk_dist(unw)
+        g.x = walk_dist(unw)
         if g.his_edge is not None and g.x > g.his_edge:
             g.x = g.his_edge                            # his Walk's cliff stop (v8): he steps in place there
         gap = v['x'] - g.x
         if out['hit'] is not None and gap > NEAR + 1.0:
             out['away'] = True                          # pushed away from him (a shield hit close starts nearer)
         if out['arr'] is None and out.get('away') and gap <= NEAR:
-            out['arr'] = t
-        if out['arr'] is None and out['hit'] is not None and edge is not None and gap <= NEAR and v['hs'] == 0 and \
-                t > out['t_hit'] and (v['x'] == v['edge'] or v['vx'] == 0.0):
-            out['arr'] = t                              # v10: held at its edge (or stopped) and he is next to it
+            out['arr'], out['arr_f'] = t, g.frame
+        if out['arr'] is None and out['hit'] is not None and gap <= NEAR and v['hs'] == 0 and t > out['t_hit'] and \
+                v['vx'] == 0.0:
+            out['arr'], out['arr_f'] = t, g.frame       # held at its edge (or stopped short) and he is next to it
         if v['status'] != 0x1E and out['hit'] is not None and out['act'] is None and v['hs'] == 0 and v.get('was') == 0x1E:
-            out['act'], out['gap_act'] = t, gap
+            out['act'], out['gap_act'], out['x_act'] = t, gap, v['x']
         v['was'] = v['status']
         g.hs = gm_hs > 0
         if order == 'victim':
@@ -621,7 +673,7 @@ def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BR
             s.call('gm_walk_exec')
             new = [a for _f, a in g.attacks[na:] if a[0] == 0x272C]
             if not any(a[1] == 0 for a in new):
-                new = []                                # v10: the windbox made again alone (capped) isn't a plant
+                new = []                                # the windbox made again alone (capped) isn't a plant
             rate = g.rates[-1] if len(g.rates) > before else 1.0
             g.frame = g.changes[-1][1] if len(g.changes) > nch else g.frame + rate
             unw += g.frame - f0 if g.frame >= f0 else GW.n_frames() - f0 + g.frame
@@ -636,7 +688,9 @@ def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BR
                 out['plant2_reach'] = (b[0]['r'], b[1]['r'], b[2]['r'])
             if plants == 1:
                 v['x'] = g.x + x0 * g.lr                    # it shields x0 in front of him when his foot plants
-                d = abs(v['x'] - g.x)
+                cx = g.x + b[0]['z'] * g.lr                 # the explosion's centre: the lead toe's front
+                d = abs(v['x'] - cx)
+                out['cx'], out['z'] = cx - g.x, b[0]['z']
                 hit = 0 if d <= b[0]['r'] + MARIO_SHIELD else 1 if d <= b[1]['r'] + MARIO_SHIELD else None
                 if hit is not None:
                     dmg, sd = b[hit]['dmg'], b[hit]['sd']
@@ -647,80 +701,141 @@ def shield_run(path, cpath, p, charge, x0, stick=1.0, order='gm', brake=MARIO_BR
                         return out
                     v.update(status=0x1E, hs=hitlag(dmg), stun=nat_stun(dmg), vx=nat_push(dmg) * g.lr)
                     gm_hs = hitlag(dmg)
-                    out['nat'] = s.G('gm_bomb_nat')     # the MSC's own stun (the main hitbox's) for this explosion
                     if edge is not None:
                         v['edge'] = v['x'] + edge * g.lr
                     if edge is not None or his_edge is not None:
                         g.his_edge = v['edge'] if his_edge is None else v['x'] + his_edge * g.lr
         if stop_at is not None and t == stop_at:
             out['stop_writes'] = len(g.writes)
-            s.update(0x2)                               # he leaves Walk (WalkBrake): the tracker lets go
-            out['released'] = g.writes[out['stop_writes']:]
-            for _k in range(60):                        # v10: the shield goes on alone (the game's stun, its speed left)
+            s.update(0x2)                               # he leaves Walk (WalkBrake)
+            for _k in range(80):                        # the shield goes on alone
                 t += 1
                 g.t = t
+                s.update(0x2)
                 g.victim_frame()
                 if v['status'] != 0x1E and out['act'] is None and v['fell'] is None:
                     out['act'] = t + 1
+            out['after_stop'] = g.writes[out['stop_writes']:]
+            out['writes'] = g.writes
             out['fell'], out['vmax'], out['x_end'] = v['fell'], v['vmax'], v['x']
             return out
         t += 1
-        if out['arr'] is not None and out['act'] is not None and out['plant2'] is not None:
+        if out['arr'] is not None and out['act'] is not None and out['plant2'] is not None and v['vx'] == 0.0:
             break
     out['writes'] = g.writes
     out['x_end'] = v['x']
     out['mask'] = s.G('gm_bomb_mask')
     out['fell'], out['vmax'] = v['fell'], v['vmax']
-    out['el'] = s.G('gm_bomb_el')
     return out
 
 
-def shield_checks(path, cpath, p):
-    print('== v9: an explosion on a shield (Mario: ground_brake %.3f, shield %.2f at full HP; "next to" = centres %g '
-          'apart; lead %d)' % (MARIO_BRAKE, MARIO_SHIELD, NEAR, LEAD))
+def outcome(o):
+    """(stun written, speed written, the slide (where it stopped - where it was hit), act - the hitlag's end)"""
+    st = sorted({w[2] for w in o['writes'] if w[1] == 'stun'})
+    sp = sorted({round(w[2], 6) for w in o['writes'] if w[1] == 'speed'})
+    return st, sp, o['x_end'] - o['x_hit'], (o['act'] - o['t_hit'] - o['hl']) if o['act'] is not None else None
+
+
+def quake_checks(path, cpath, p):
+    print('== v11: the screen shake (CameraModule(0x3, kind)) and the full-charge glow')
+    src = open(cpath).read()
+    bad = [ln.strip() for ln in src.splitlines() if 'CameraModule(0x3, 0x1)' in ln or 'CameraModule(0x3, 0x2)' in ln
+           or 'CameraModule(0x3, 1)' in ln or 'CameraModule(0x3, 2)' in ln]
+    check('no continuous quake (kind 1: vanilla always stops it with QUAKE_STOP(1); kind 2: unused) asked anywhere in '
+          'the source', not bad, str(bad))
     s = Sim(path, cpath, p)
-    for name, want in (('gm_bomb_near', NEAR), ('gm_bomb_stepd', GW.STEP_DIST)):
-        got = s.vm.call(s.fn[name])
-        check('%s() = %g' % (name, want), abs(i2f(got) - want) < 1e-3, '%g' % i2f(got))
-    check('gm_bomb_lead() = %d, gm_bomb_cap() = %d' % (LEAD, CAP),
-          s.vm.call(s.fn['gm_bomb_lead']) == LEAD and s.vm.call(s.fn['gm_bomb_cap']) == CAP)
-    # the MSC's walk model against tools/gigamac_walk.py
-    s.vm.game = s.g = World(p)
-    bad = []
-    for f in (0.0, 10.0, 25.0, 44.0, 49.9, 50.0, 60.0, 70.0, 95.0, 114.0, 125.0, 139.0, 150.0, 184.0, 260.0):
-        got = i2f(s.vm.call(s.fn['gm_bomb_dist'], [f2i(f)]))
-        if abs(got - walk_dist(f)) > 1e-3:
-            bad.append((f, got, walk_dist(f)))
-        back = i2f(s.vm.call(s.fn['gm_bomb_frame'], [f2i(walk_dist(f))]))
-        if abs(walk_dist(back) - walk_dist(f)) > 2e-3 or back > f + 1e-3 and walk_dist(back - 0.05) >= walk_dist(f) - 1e-5:
-            bad.append(('inverse', f, back))
-    check('gm_bomb_dist / gm_bomb_frame: his walk\'s displacement and its inverse (the first frame it is reached)',
-          not bad, str(bad))
-    print('     the game\'s own values per charge (no v9): hitbox | damage | shield dmg (x1.19) | hitlag | stun | '
-          'pushback speed (distance at Mario\'s brake)')
-    for t in (0, 300, 600, 660, 900):
+    kinds = {}
+    for t in range(0, 1201):
         s.gset('gm_bomb_t', t)
-        s.g.attacks.clear()
-        s.call('gm_bomb_go')
-        b = boxes(s.g.attacks)
-        for i, nm in ((0, 'main'), (1, 'sourspot')):
-            d, sd = b[i]['dmg'], b[i]['sd']
-            sh = (d + sd) * 1.19
-            pv = nat_push(d)
-            print('     %4d | %-8s | %5.1f | %5.1f %-8s | %2d | %2d | %.2f (%.1f)' % (
-                t, nm, d, sh, '(breaks)' if sh >= 50 else '', hitlag(d), nat_stun(d), pv,
-                sum(max(0.0, pv - MARIO_BRAKE * k) for k in range(60))))
+        kinds.setdefault(s.call('gm_bomb_quake'), []).append(t)
+    check('gm_bomb_quake(): one-shot kinds only, by size: %s' % ', '.join(
+        '%d for %d - %d' % (k, min(v), max(v)) for k, v in sorted(kinds.items())),
+        sorted(kinds) == [3, 4, 5, 6, 7] and kinds[3][-1] == 299 and kinds[4][-1] == 599 and kinds[5][-1] == 899 and
+        kinds[6][-1] == 1199 and kinds[7] == [1200])
+    # a walk with several explosions, then every other status his charge passes through, a KO and his rebirth: one
+    # quake per explosion, nothing else ever asks for or stops one
+    s = Sim(path, cpath, p)
+    g = s.g
+    s.gset('gm_bomb_t', 700)
+    s.enter_walk(1.0)
+    n_ex = 0
+    for _k in range(int(3 * GW.n_frames())):
+        na = len(g.attacks)
+        s.walk_frame()
+        if any(a[0] == 0x272C and a[1] == 0 for _f, a in g.attacks[na:]):
+            n_ex += 1
+    s.call('func_768')
+    for st, sit, n in ((0x0, 0, 1300), (0x3, 0, 30), (0xB, 2, 5), (0xE, 2, 60), (0x4C, 2, 30), (0x0, 2, 200),
+                       (0x0, 0, 1300), (0x47, 2, 20), (0x0, 0, 40)):
+        s.update(st, sit, n)                            # Wait to the full glow, a jump, a KO (tumble, off), rebirth
+    cam = [a for _f, a in g.camera if a[0] not in (0x0, 0x1)]  # (0 / 1: Walk's init / exit, Little Mac's own camera)
+    check('%d explosions over 3 walk loops (charge 700 first), then Wait / Dash / Jump / Fall / a KO / rebirth: one '
+          'quake per explosion, all one-shot, no other camera call (no stop needed, none made): %s' % (n_ex, cam),
+          n_ex >= 4 and len(cam) == n_ex and all(a[0] == 0x3 and 3 <= a[1] <= 7 for a in cam))
+    fx = [e for _f, e in g.effects if e[:2] in ((0x1F, 0x19), (0x20, 0x19))]
+    on = [e for e in fx if e[0] == 0x1F]
+    off = [e for e in fx if e[0] == 0x20]
+    check('the full-charge glow (EffectModule(0x1f, 0x19)) on at each full charge and off (0x20) each time the charge '
+          'drops (the jump, the KO\'s air statuses): %d on, %d off, ending off' % (len(on), len(off)),
+          len(on) >= 2 and len(off) >= 2 and fx[-1][0] == 0x20 and s.G('gm_bomb_cue_s') == -1)
+
+
+def shield_checks(path, cpath, p, fpath):
+    print('== v11: an explosion on a shield: %d frames of stun and a %.0f slide every time ("next to" = centres %g '
+          'apart)' % (STUN, PUSH_D, NEAR))
+    s = Sim(path, cpath, p)
+    s.vm.game = s.g = World(p)
+    check('gm_bomb_stun() = %d, gm_bomb_push_d() = %g, gm_bomb_vmax() = %.2f' % (STUN, PUSH_D, VMAX),
+          s.call('gm_bomb_stun') == STUN and abs(i2f(s.call('gm_bomb_push_d')) - PUSH_D) < 1e-5 and
+          abs(i2f(s.call('gm_bomb_vmax')) - VMAX) < 1e-5)
+    # the brake table against the installed fighter_param.bin (when given) and the test's copy
+    got = [i2f(s.call('gm_bomb_brake', [k])) for k in range(len(BRAKES))]
+    ref = BRAKES
+    if fpath:
+        ref = []
+        for k in range(len(BRAKES)):
+            out = subprocess_get(fpath, k)
+            ref.append(out)
+    check('gm_bomb_brake(kind): every kind 0 - 0x49 the installed ground_brake (%s)' % (
+        'read from ' + os.path.basename(fpath) if fpath else 'the test\'s copy'),
+        all(abs(a - b) < 1e-6 for a, b in zip(got, ref)),
+        str([(k, a, b) for k, (a, b) in enumerate(zip(got, ref)) if abs(a - b) >= 1e-6]))
+    check('  a kind past the table (0x4A, -1): 0.045', abs(i2f(s.call('gm_bomb_brake', [0x4A])) - 0.045) < 1e-6 and
+          abs(i2f(s.call('gm_bomb_brake', [-1 & 0xFFFFFFFF])) - 0.045) < 1e-6)
+    print('     the slide per fighter (energy 4 at v0, braked by its ground_brake a frame; the speed under the guard '
+          'cliff stop\'s %.1f): ground_brake | v0 | slide | frames to stop | kinds' % VGUARD)
+    rows = {}
+    for k, b in enumerate(ref):
+        rows.setdefault(round(b, 6), []).append(k)
+    names_ = list(__import__('fighter_param').KINDS) + ['supamario', 'edge', 'gaogaen', 'pickel', 'brave',
+                                                         'pzenigame', 'master', 'cementoss', 'gigamac']
+    spread = []
+    for b in sorted(rows):
+        v = i2f(s.call('gm_bomb_v0', [f2i(b)]))
+        d, n = slide(v, b)
+        dn, _ = slide(v, b, STUN)
+        spread.append((b, v, d, n, dn))
+        print('     %.4f | %.3f | %5.2f%s | %2d | %s' % (b, v, d, '' if n <= STUN else ' (%.2f by the stun\'s end)' % dn,
+                                                   n, ' '.join(names_[k] for k in rows[b])))
+    usual = [r for r in spread if 0.03 <= r[0] <= 0.08]
+    check('the slide is %.0f +- 0.1 for every ground_brake 0.03 - 0.08 (%d values, %.4f - %.4f), the speed %.2f - %.2f '
+          '(< %.1f), stopped within the stun' % (PUSH_D, len(usual), usual[0][0], usual[-1][0], min(r[1] for r in usual),
+                                                 max(r[1] for r in usual), VMAX),
+          all(abs(r[2] - PUSH_D) <= 0.1 and r[1] <= VMAX + 1e-6 and r[3] <= STUN for r in usual))
+    check('  the formula: v0 = (-b + sqrt(b^2 + 8 b d)) / 2 (move, then brake), capped at %.1f' % VMAX,
+          all(abs(r[1] - v0_for(r[0])) < 1e-4 for r in spread))
     # the timing table
-    print('     the timing table (Mario shielding x0 in front; "acts": its first frame out of guard damage; "arrives": his '
-          'first frame %g from it; frames after the explosion, both update orders)' % NEAR)
-    print('     tilt | charge | x0 | hitbox | hitlag | push to | stun set | acts | arrives | arrive - act | gap when it '
-          'acts | gap at his next plant (frame) | next explosion')
-    rows = []
+    print('     the timing table (Mario shielding x0 in front of his centre when his left foot plants; the explosion '
+          'centred %.3f in front; frames from the walk\'s start; "acts": its first frame out of guard damage; '
+          '"arrives": his first frame %g from it; both update orders)' % (FOOT1, NEAR))
+    print('     tilt | charge | x0 | hitbox | hitlag | stun set | speed | slide | acts | arrives (his motion frame) | '
+          'arrive - act | gap when it acts')
+    table = []
     for stick in (1.0, 0.5):
         for charge in (0, 300, 600, 660, 899):
             r_sour = (4.5 + (47.0 - 4.5) * charge / 1200.0) * 1.35
-            for x0 in sorted({1.0, NEAR, 20.0, 30.0, 45.0, round(r_sour + MARIO_SHIELD - 0.5, 1)}):
-                if x0 > r_sour + MARIO_SHIELD:
+            for x0 in sorted({1.0, 6.0, NEAR, 20.0, 30.0, 45.0, round(FOOT1 + r_sour + MARIO_SHIELD - 0.5, 1)}):
+                if abs(x0 - FOOT1) > r_sour + MARIO_SHIELD:
                     continue
                 res = [shield_run(path, cpath, p, charge, x0, stick, order) for order in ('gm', 'victim')]
                 o = res[0]
@@ -731,33 +846,38 @@ def shield_checks(path, cpath, p):
                         stick, charge, x0, 'main' if o['hit'] == 0 else 'sour', o['dmg'], o['sd'], o['shield']))
                     continue
                 d = [r['arr'] - r['act'] if r['arr'] is not None and r['act'] is not None else None for r in res]
-                stun = [w[2] for w in o['writes'] if w[1] == 'stun']
-                nxt = o.get('plant2_reach')
-                reach = ''
-                if nxt and o['gap_plant2'] is not None:
-                    gp = o['gap_plant2']
-                    reach = 'sourspot reaches a held shield: %s, the body (half width 4): %s; windbox the body: %s' % (
-                        'yes' if gp - MARIO_SHIELD <= nxt[1] else 'no', 'yes' if gp - 4.0 <= nxt[1] else 'no',
-                        'yes' if gp - 4.0 <= nxt[2] else 'no')
-                print('     %.1f | %4d | %4.1f | %s | %2d | %5.1f | %3s | %3s | %3s | %s | %5.1f | %5.1f (%s) | %s' % (
-                    stick, charge, x0, 'main' if o['hit'] == 0 else 'sour', o['hl'], o['x_end'],
-                    stun[0] if stun else '-', o['act'], o['arr'], '/'.join(str(x) for x in d),
-                    o['gap_act'] if o['gap_act'] is not None else float('nan'),
-                    o['gap_plant2'] if o['gap_plant2'] is not None else float('nan'), o['plant2'], reach))
-                rows.append((stick, charge, x0, d, o))
-    good = [r for r in rows if all(x is not None and 3 <= x <= 6 for x in r[3])]
-    check('every shield in front (no break, half and full tilt, both orders): he arrives 3 - 6 frames after it can act',
-          len(good) == len(rows) and rows, '%d of %d' % (len(good), len(rows)))
-    check('  and they are within the lead +- 1 (%d - %d; the update order is worth 1)' % (LEAD - 1, LEAD + 1),
-          all(x is not None and LEAD - 1 <= x <= LEAD + 1 for r in rows for x in r[3]))
-    full = [r for r in rows if r[0] == 1.0 and r[4]['plant2'] is not None]
-    check('  at full tilt he arrives at his next foot plant (the explosion\'s), next to it (centres %g +- 1.5 apart)' % NEAR,
-          full and all(abs(r[4]['gap_plant2'] - NEAR) <= 1.5 for r in full if r[2] < GW.STEP_DIST),
-          str([(r[1], r[2], round(r[4]['gap_plant2'], 2)) for r in full]))
-    # a low-traction shielder (ground_brake 0.024) and one that started past the push's end
-    lo = [shield_run(path, cpath, p, 300, x0, 1.0, 'gm', brake=LOW_BRAKE) for x0 in (5.0, 30.0)]
-    check('a low-traction shielder (ground_brake %.3f): the same timing (%s)' % (
-        LOW_BRAKE, ', '.join(str(r['arr'] - r['act']) for r in lo)), all(3 <= r['arr'] - r['act'] <= 6 for r in lo))
+                st, sp, sl, ac = outcome(o)
+                print('     %.1f | %4d | %4.1f | %s | %2d | %s | %.4f | %5.2f | %3s | %3s (%5.1f) | %s | %5.1f' % (
+                    stick, charge, x0, 'main' if o['hit'] == 0 else 'sour', o['hl'], st, sp[0] if sp else -1, sl,
+                    o['act'], o['arr'], o.get('arr_f', -1), '/'.join(str(x) for x in d),
+                    o['gap_act'] if o['gap_act'] is not None else float('nan')))
+                table.append((stick, charge, x0, d, res))
+    allr = [r for row in table for r in row[4]]
+    outs = [outcome(r) for r in allr]
+    check('every shield hit below a break (%d cases x 2 orders: charges, distances, full / half tilt): stun %d written, '
+          'and only that' % (len(table), STUN), table and all(o[0] == [STUN] for o in outs))
+    check('  one speed written, v0 = %.4f (Mario, ground_brake 0.045), along his facing, only in its hitlag' % v0_for(0.045),
+          all(len(o[1]) == 1 and abs(o[1][0] - v0_for(0.045)) < 1e-5 for o in outs) and
+          all(w[3] > 0 for r in allr for w in r['writes'] if w[1] in ('stun', 'speed')))
+    check('  the slide %.1f (+- 0.05) and it acts %d frames after its hitlag every time' % (PUSH_D, STUN + 1),
+          all(abs(o[2] - PUSH_D) < 0.05 and o[3] == STUN + 1 for o in outs),
+          str(sorted({(round(o[2], 2), o[3]) for o in outs})))
+    typ = [row for row in table if row[0] == 1.0 and row[2] == NEAR]
+    check('typical contact (centres %g apart, full tilt; every charge that hits): he arrives 3 - 5 frames after it can '
+          'act (%s)' % (NEAR, ', '.join('%d: %s' % (r[1], '/'.join(map(str, r[3]))) for r in typ)),
+          typ and all(x is not None and 3 <= x <= 5 for r in typ for x in r[3]))
+    check('  he gets there in his next stride, before its plant (motion frame 73 - 114: %s)' % ', '.join(
+          '%.1f' % r[4][0]['arr_f'] for r in typ), all(73.0 <= r[4][0]['arr_f'] < 114.0 for r in typ))
+    # other fighters: the same stun, their own v0, the same slide
+    for k in (0x1E, 0x46, 0xA, 0xB, 0x38):
+        o = shield_run(path, cpath, p, 300, NEAR, 1.0, 'gm', kind=k)
+        st, sp, sl, ac = outcome(o)
+        b = BRAKES[k]
+        dd, _n = slide(v0_for(b), b, STUN)
+        check('%s (ground_brake %.4f): stun %s, speed %s (v0 %.3f), slide %.2f (%s), acts %s after its hitlag' % (
+            names_[k], b, st, ['%.4f' % x for x in sp], v0_for(b), sl, 'the full %.0f' % PUSH_D if abs(dd - PUSH_D) < 0.1
+            else 'by the stun\'s end: its slide is slower than the stun' if b < 0.03 else 'capped at %.1f' % VMAX, ac),
+            st == [STUN] and len(sp) == 1 and abs(sp[0] - v0_for(b)) < 1e-5 and ac == STUN + 1 and abs(sl - dd) < 0.05)
     # what isn't tracked
     for what, setup in (('behind him', dict(x=-15.0)), ('on a platform above (12 up)', dict(x=20.0, y=12.0))):
         s2 = Sim(path, cpath, p)
@@ -782,26 +902,28 @@ def shield_checks(path, cpath, p):
     for _k in range(6):
         s2.update(0x1)
     check('a fighter already in guard damage, out of hitlag (not this explosion\'s hit), is not tracked',
-          s2.G('gm_bomb_mask') == 0)
-    # he stops walking: the game's own stun, what is left of it
-    o = shield_run(path, cpath, p, 300, 20.0, 1.0, 'gm', stop_at=48 + 11 + 5)
-    rel = [w for w in o.get('released', []) if w[1] == 'stun']
-    el = 48 + 11 + 5 - o['t_hit'] - o['hl']
-    want = max(0, o['stun'] - el)
-    check('he stops walking 5 frames after the hitlag: it gets the game\'s stun back, what is left (%d - ~%d)' % (o['stun'], el),
-          len(rel) == 1 and abs(rel[0][2] - want) <= 1, str(rel))
-    # the stun / push values written, per charge, at its first written frame
-    print('     written at the first tracked frame (full tilt, x0 20 or the sourspot\'s edge): charge | stun set | '
-          'push speed')
-    for charge in (0, 300, 600):
-        o = shield_run(path, cpath, p, charge, min(20.0, (4.5 + 42.5 * charge / 1200.0) * 1.35 + MARIO_SHIELD - 0.5),
-                       1.0, 'gm')
-        st = [w for w in o['writes'] if w[1] == 'stun']
-        sp = [w for w in o['writes'] if w[1] == 'speed']
-        print('     %4d | %s | %s' % (charge, st[0][2] if st else '-', '%.2f' % sp[0][2] if sp else '-'))
-        check('charge %d: the stun set never above %d, the push speeds 0 - %.1f forward (v10: under the guard cliff '
-              'stop\'s %.1f)' % (charge, CAP, VMAX, VGUARD),
-              st and all(0 <= w[2] <= CAP for w in st) and sp and all(0.0 <= w[2] <= VMAX + 1e-4 for w in sp))
+          s2.G('gm_bomb_mask') == 0 and not g.writes)
+    # between his body and his foot: tracked, pushed forward (facing restriction 3)
+    o = shield_run(path, cpath, p, 300, 3.0, 1.0, 'gm')
+    st, sp, sl, ac = outcome(o)
+    check('a shield between his centre and the explosion\'s (3 in front, the toe at %.2f): tracked, slid %.1f forward '
+          '(away from him), stun %s' % (FOOT1, sl, st), st == [STUN] and abs(sl - PUSH_D) < 0.05)
+    # he stops walking: nothing more written; the stun and the slide go on as set
+    for when in (48 + 2, 48 + 11 + 5):
+        o = shield_run(path, cpath, p, 300, NEAR, 1.0, 'gm', stop_at=when)
+        st, sp, sl, ac = outcome(o)
+        late = [w for w in o['after_stop'] if w[1] in ('stun', 'speed') and w[3] == 0]
+        check('he stops walking %d frames after the plant (%s its hitlag): no write once it is out of hitlag, stun %s, '
+              'slide %.2f, acts %s after its hitlag' % (when - 48, 'in' if when - 48 < o['hl'] else 'after', st, sl, ac),
+              not late and st == [STUN] and abs(sl - PUSH_D) < 0.05 and ac == STUN + 1)
+    return table
+
+
+def subprocess_get(fpath, k):
+    import subprocess
+    out = subprocess.run([sys.executable, os.path.join(HERE, 'fighter_param.py'), 'get', fpath, str(k),
+                          'ground_brake'], check=True, capture_output=True, text=True).stdout
+    return float(out.strip().splitlines()[-1].split('=')[1])
 
 
 # ---------------------------------------------------------------- v10: no shield pushed off an edge
@@ -811,13 +933,12 @@ def set_kb(wbkb, weight, kbg=100, bkb=0, rage=1.0):
 
 
 def edge_checks(path, cpath, p):
-    print('== v10: no shield pushed off an edge (its floor ends E past where it stood when hit; the guard statuses\' cliff '
-          'stop holds it while its energy 4 is %.1f or slower, common 0x200030F: 0x02E780F0)' % VGUARD)
+    print('== v10 / v11: no shield pushed off an edge (its floor ends E past where it stood when hit; the guard statuses\' '
+          'cliff stop holds it while its energy 4 is %.1f or slower, common 0x200030F: 0x02E780F0)' % VGUARD)
     s = Sim(path, cpath, p)
     s.vm.game = s.g = World(p)
     check('gm_bomb_vmax() = %.2f (0.9 x the game\'s %.1f), gm_bomb_wind_safe() = %d' % (VMAX, VGUARD, WIND_SAFE),
           abs(i2f(s.call('gm_bomb_vmax')) - VMAX) < 1e-4 and s.call('gm_bomb_wind_safe') == WIND_SAFE)
-    # the model's edge rule (the test's own, against the exe's): 3.0 (v9's and Sephiroth's top speed) goes off, 1.8 holds
     for sp, want in ((3.0, True), (2.05, True), (VMAX, False), (1.3, False)):
         g = World(p)
         g.v.update(x=0.0, edge=1.0, status=0x1E, stun=20, vx=sp)
@@ -825,11 +946,8 @@ def edge_checks(path, cpath, p):
             g.victim_frame()
         check('the model: a shield 1 from its floor\'s end at speed %.2f %s' % (sp, 'goes off (MissFoot)' if want else
               'is held at the end'), (g.v['fell'] is not None) == want and (want or g.v['x'] == 1.0))
-    # the table
-    print('     edge table (Mario shielding x0 in front; its floor ends E past where it was hit (his too: the same floor); '
-          'frames from the walk\'s start, the explosion at 48; "own end": when the game\'s own stun would end)')
-    print('     tilt | charge | x0 | E | hitbox | held at | top speed | fell | acts | own end | arrives | arrive - act '
-          '(gm / victim first) | gap when it acts | rule')
+    print('     edge table (Mario shielding x0 in front; its floor ends E past where it was hit, his too: the same floor): '
+          'tilt | charge | x0 | E | held at | top speed | fell | acts after its hitlag | arrives - acts (gm / victim first)')
     rows = []
     for stick in (1.0, 0.5):
         for charge in (0, 300, 600):
@@ -839,61 +957,42 @@ def edge_checks(path, cpath, p):
                     o = res[0]
                     if o['hit'] is None or o.get('breaks'):
                         continue
-                    own = o['t_hit'] + o['hl'] + o['nat']
                     d = [r['arr'] - r['act'] if r['arr'] is not None and r['act'] is not None else None for r in res]
-                    floor = [r['act'] is not None and r['arr'] is not None and r['act'] >= r['t_hit'] + r['hl'] +
-                             r['nat'] - 1 and r['arr'] - r['act'] < 3 for r in res]
-                    rule = 'own stun (he is there first)' if all(floor) else 'lead' if all(
-                        x is not None and LEAD - 1 <= x <= LEAD + 1 for x in d) else '?'
-                    print('     %.1f | %4d | %4.1f | %4.1f | %s | %6.1f | %.2f | %s | %3s | %3d | %3s | %s | %5.1f | %s' % (
-                        stick, charge, x0, e, 'main' if o['hit'] == 0 else 'sour', o['x_end'] - o['x_hit'],
-                        max(r['vmax'] for r in res), 'no' if all(r['fell'] is None for r in res) else 'YES', o['act'],
-                        own, o['arr'], '/'.join(str(x) for x in d),
-                        o['gap_act'] if o['gap_act'] is not None else float('nan'), rule))
-                    rows.append((stick, charge, x0, e, res, rule, d))
-    check('no shield leaves its floor (%d cases x 2 orders): its top speed %.2f at most, held at the end (or at the '
-          'push\'s end before it)' % (len(rows), VMAX),
-          rows and all(r['fell'] is None and r['vmax'] <= VMAX + 1e-4 and r['x_end'] - r['x_hit'] <= e + 1e-3 and
-                       (abs(r['x_end'] - r['x_hit'] - e) < 1e-3 or r['x_end'] >= walk_dist(44.0) + GW.STEP_DIST + NEAR - 1.0) for (_s, _c, _x, e, res, _r, _d) in rows for r in res))
-    check('every case: he gets to centres %g from it, and it can act' % NEAR,
-          all(r['arr'] is not None and r['act'] is not None for row in rows for r in row[4]))
-    check('it acts %d - %d frames before he arrives, or (he is there before the game\'s own stun ends) when that ends' % (
-          LEAD - 1, LEAD + 1), all(r[5] != '?' for r in rows),
-          str([(r[0], r[1], r[2], r[3], r[6]) for r in rows if r[5] == '?']))
-    lead = [r for r in rows if r[5] == 'lead']
-    check('  edges past %g in front of him keep v9\'s lead (%d of %d cases)' % (NEAR + 2, len(lead), len(rows)),
-          all(r[5] == 'lead' for r in rows if r[2] + r[3] > NEAR + 2.0))
-    # the game's own pushback alone (before his takeover, and when it isn't tracked): 1.3 at most, held
+                    print('     %.1f | %4d | %4.1f | %4.1f | %6.2f | %.2f | %s | %s | %s' % (
+                        stick, charge, x0, e, o['x_end'] - o['x_hit'], max(r['vmax'] for r in res),
+                         'no' if all(r['fell'] is None for r in res) else 'YES', outcome(o)[3],
+                        '/'.join(str(x) for x in d)))
+                    rows.append((stick, charge, x0, e, res))
+    check('no shield leaves its floor (%d cases x 2 orders): top speed %.2f at most; stopped at the end (E < %.0f) or '
+          'after the whole slide' % (len(rows), VMAX, PUSH_D),
+          rows and all(r['fell'] is None and r['vmax'] <= VMAX + 1e-4 and
+                       abs(r['x_end'] - r['x_hit'] - min(e, PUSH_D)) < 0.05 for (_s, _c, _x, e, res) in rows
+                       for r in res))
+    check('  the stun the same at every edge (%d written, it acts %d frames after its hitlag)' % (STUN, STUN + 1),
+          all(outcome(r)[0] == [STUN] and outcome(r)[3] == STUN + 1 for row in rows for r in row[4]))
+    # the game's own pushback alone (when it isn't tracked): 1.3 at most, held
     g = World(p)
     g.v.update(x=0.0, edge=0.5, status=0x1E, stun=30, vx=nat_push(54.0))
     for _k in range(30):
         g.victim_frame()
     check('the game\'s own pushback (at most %.1f, func_460\'s cap 0x20000D1) is held at the end' % nat_push(54.0),
           g.v['fell'] is None and g.v['x'] == 0.5)
-    # he stops walking (WalkBrake) while it slides to an edge: the game's stun back, its speed left under the limit
-    for e in (6.0, 20.0):
-        o = shield_run(path, cpath, p, 300, 12.0, 1.0, 'gm', stop_at=48 + 11 + 3, edge=e)
-        check('he stops walking 3 frames after the hitlag, its floor ending %g on: it slides on alone, held at the end, '
-              'acts' % e, o['fell'] is None and o['vmax'] <= VMAX + 1e-4 and abs(o['x_end'] - o['x_hit'] - e) < 1e-3
-              and o['act'] is not None, 'x %.2f, act %s' % (o['x_end'] - o['x_hit'], o['act']))
-    # a platform (both on it, 30 up): the same (the edge stop is any floor's end; a soft one's too: 0x02D622E4 doesn't
-    # test the passable bit 0x2000)
-    o = shield_run_y(path, cpath, p, 300, 12.0, 6.0, 30.0)
-    check('on a platform (both 30 up), its end 6 on: held there, acts %d - %d frames before he arrives' % (LEAD - 1, LEAD + 1),
-          o['fell'] is None and abs(o['x_end'] - o['x_hit'] - 6.0) < 1e-3 and o['arr'] is not None and
-          o['act'] is not None and LEAD - 1 <= o['arr'] - o['act'] <= LEAD + 1, '%s %s' % (o['act'], o['arr']))
-    # he can't get there: his own floor ends first (another floor, or a wall): stuck, they get the game's stun back
+    # a platform (both on it, 30 up): the same
+    o = shield_run(path, cpath, p, 300, 12.0, 1.0, 'gm', edge=6.0, y=30.0)
+    check('on a platform (both 30 up), its end 6 on: held there, the same stun',
+          o['fell'] is None and abs(o['x_end'] - o['x_hit'] - 6.0) < 1e-3 and outcome(o)[0] == [STUN] and
+          outcome(o)[3] == STUN + 1, '%s' % (outcome(o),))
+    # his own floor ends first (he steps in place at its end): nothing changes for the shield
     o = shield_run(path, cpath, p, 300, 12.0, 1.0, 'gm', his_edge=8.0, frames=200)
-    rel = [w for w in o['writes'] if w[1] == 'stun']
-    check('his floor ends before he can reach it (he steps in place at his edge): the stun still ends (acts at %s, '
-          'last stun written %s)' % (o['act'], rel[-1] if rel else None),
-          o['act'] is not None and o['mask'] == 0 and o['arr'] is None and o['act'] < 48 + 11 + 60)
+    check('his floor ends before he reaches it: the same stun and slide (%s)' % (outcome(o),),
+          outcome(o)[0] == [STUN] and abs(outcome(o)[2] - PUSH_D) < 0.05 and outcome(o)[3] == STUN + 1)
     # the windbox
     print('     the windbox: its set knockback (design 30 -> 100 with the charge) while a shield is in its reach: %d; '
           'push speed (KB x 0.03) on weight 60 at full rage: %.2f (design 100 on weight 100: %.2f; the guard limit %.1f)' % (
               WIND_SAFE, set_kb(WIND_SAFE, 60, rage=1.15) * 0.03, set_kb(100, 100) * 0.03, VGUARD))
     check('the capped windbox\'s push stays under gm_bomb_vmax() (weight 60, rage 1.15); the design\'s full one does not',
           set_kb(WIND_SAFE, 60, rage=1.15) * 0.03 <= VMAX and set_kb(100, 100) * 0.03 > VGUARD)
+    rw = 47.0 * 1.5 + 14.0          # the full windbox's reach to a body's middle, from the explosion's centre
     for what, setup, charge, want in (
             ('a shield (Guard 0x1C) 40 in front', dict(x=40.0, status=0x1C), 1200, WIND_SAFE),
             ('a shield 40 behind', dict(x=-40.0, status=0x1C), 1200, WIND_SAFE),
@@ -901,6 +1000,10 @@ def edge_checks(path, cpath, p):
             ('a shield on a platform 30 up', dict(x=20.0, y=30.0, status=0x1C), 1200, WIND_SAFE),
             ('the shield button held on the ground (Wait)', dict(x=40.0, status=0x0, btn=1.0, sit=0.0), 1200, WIND_SAFE),
             ('the shield button held in the air', dict(x=40.0, status=0xE, btn=1.0, sit=2.0), 1200, 100),
+            ('a shield just in reach of the explosion\'s centre (%.1f in front)' % (FOOT1 + rw - 0.5),
+             dict(x=FOOT1 + rw - 0.5, y=14.0 - 8.0, status=0x1C), 1200, WIND_SAFE),
+            ('a shield as far behind him (%.1f): out of reach (the centre is the foot\'s)' % -(rw - 0.5),
+             dict(x=-(rw - 0.5), y=14.0 - 8.0, status=0x1C), 1200, 100),
             ('a shield out of reach (100 on)', dict(x=100.0, status=0x1C), 1200, 100),
             ('nobody shielding (Wait 40 on)', dict(x=40.0, status=0x0), 1200, 100),
             ('a shield, charge 0 (30: under the cap)', dict(x=8.0, status=0x1C), 0, 30),
@@ -917,7 +1020,6 @@ def edge_checks(path, cpath, p):
         b = boxes(g.attacks)
         check('the windbox with %s: set knockback %d' % (what, want), b[2]['fkb'] == want and b[2]['kbg'] == 100 and
               b[2]['bkb'] == 0, str(b[2]['fkb']))
-    # a shield that comes into its reach on its second frame: the windbox made again, capped, nothing else
     s2 = Sim(path, cpath, p)
     g = World(p)
     s2.vm.game = s2.g = g
@@ -930,25 +1032,12 @@ def edge_checks(path, cpath, p):
     s2.call('gm_bomb_walk', [f2i(45.0)])
     new = [a for _f, a in g.attacks[n0:]]
     b = boxes([(0, a) for a in new])
-    check('a shield in its reach on the windbox\'s second frame: the windbox alone made again at %d' % WIND_SAFE,
-          list(b) == [2] and b[2]['fkb'] == WIND_SAFE and len(new) == 1, str(new))
+    check('a shield in its reach on the windbox\'s second frame: the windbox alone made again at %d, at the foot' % WIND_SAFE,
+          list(b) == [2] and b[2]['fkb'] == WIND_SAFE and len(new) == 1 and abs(b[2]['z'] - FOOT1) < 1e-3, str(new))
     s2.call('gm_bomb_walk', [f2i(46.0)])
     check('  and all cleared the frame after (AttackModule(0x2719))', g.attacks[-1][1] == (0x2719,))
-
-
-def shield_run_y(path, cpath, p, charge, x0, e, y):
-    """shield_run on a platform y up (both on it)"""
-    orig = World.__init__
-
-    def init(self, params):
-        orig(self, params)
-        self.y = y
-        self.v['y'] = y
-    World.__init__ = init
-    try:
-        return shield_run(path, cpath, p, charge, x0, 1.0, 'gm', edge=e)
-    finally:
-        World.__init__ = orig
+    print('     the windbox never moves a shield the main hitbox or the sourspot hit: all three are part 0 (the game hits '
+          'a fighter once per part: the lowest id that reaches it); a shield only the windbox reaches gets its capped push')
 
 
 def main():
@@ -957,7 +1046,8 @@ def main():
         sys.exit(__doc__)
     path = a[0]
     cpath = a[1] if len(a) > 1 else os.path.join(HERE, '..', 'fighters', 'gigamac', 'gigamac.c')
-    p = WT.params(a[2] if len(a) > 2 else None)
+    fpath = a[2] if len(a) > 2 else None
+    p = WT.params(fpath)
     s = Sim(path, cpath, p)
     timer_checks(s)
     for stick in (1.0, 0.5):
@@ -966,7 +1056,8 @@ def main():
     for stick in (1.0, 0.5):
         armor_checks(Sim(path, cpath, p), stick)
     pre_checks(Sim(path, cpath, p))
-    shield_checks(path, cpath, p)
+    quake_checks(path, cpath, p)
+    shield_checks(path, cpath, p, fpath)
     edge_checks(path, cpath, p)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0

@@ -2,7 +2,7 @@
 """Giga Mac's long walk in his compiled MSC (tools/gigamac_walk.py; fighters/gigamac/README.md "Long walk"), run in the
 MSC interpreter of tools/rolloff_hold_test.py:
 
-  python3 tools/gigamac_walk_msc_test.py GIGAMAC.mscsb [FIGHTER_PARAM.bin]
+  python3 tools/gigamac_walk_msc_test.py GIGAMAC.mscsb [FIGHTER_PARAM.bin] [fighters/gigamac/gigamac.c]
 
 - the Walk status's pre (sv_set_mem(1, 0, 1)) sets the MOTION kinetic type 0xF (StatusModule(5, situation 0, 0xF ...));
 - its exec (sv_set_mem(1, 4, 1) = gm_walk_exec), frame by frame over a whole loop with the stick held at full / half /
@@ -12,6 +12,13 @@ MSC interpreter of tools/rolloff_hold_test.py:
   restarted at frame 0 (MotionModule(1, the motion, 0, ...)), never before;
 - the frames a whole cycle takes at each tilt (the animation advanced by the rate the exec leaves): a step takes
   STEP / tilt frames, a delay DELAY_FRAMES.
+- v11 (README "GigaMac v11"), the stride lock: Walk's loop (func_710) frame by frame over a whole cycle with the stick let
+  go (Little Mac's WalkBrake / Wait transitions due): from each lead foot's lift-off (motion frames 3 and 73) to its
+  plant (44, 114) it reads nothing after the floor check (no stick, button or status call: no attack, special, jump,
+  shield, dodge, grab, turn, dash or stop can start) and changes no status; before the lift-off and from the plant on it
+  goes to WalkBrake as before; the floor going (Fall) still ends it in the lock; and Walk's exec: a stride never slows
+  before its plant (the stick let go or tilted less: the rate it had, at least gm_walk_rmin() 0.5 with the stick let
+  go), then slows past it as before; tilted further it speeds up as before.
 The walk stats come from FIGHTER_PARAM.bin's kind 0x49 row when given (else gigamac_walk.py's values).
 Exit 1 on a failure.
 """
@@ -22,6 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gigamac_walk as GW  # noqa: E402
 import rolloff_hold_test as rh  # noqa: E402
+from gigamac_airrun_msc_test import names  # noqa: E402
 
 FAILS = []
 
@@ -42,9 +50,11 @@ class G:
         self.rates = []
         self.changes = []
         self.status = []
+        self.calls = []
 
     def sys(self, sid, a):
         f = rh.i2f
+        self.calls.append((sid, tuple(a)))
         if sid == 0x17 and len(a) == 2 and a[0] == 0:              # WorkModuleF(0, id)
             v = a[1]
             if v in self.w:
@@ -103,11 +113,95 @@ def params(fp):
     return vals
 
 
+def stride_checks(path, cpath, p):
+    print('== v11: the stride lock')
+    fns, gls = names(cpath)
+    vm = rh.VM(path)
+    fn = {n: vm.m.scripts[i] for i, n in enumerate(fns)}
+    gi = {n: i for i, n in enumerate(gls)}
+    gset = lambda n, v: vm.g.__setitem__(gi[n], v & 0xFFFFFFFF)  # noqa: E731
+    addr = {id(sc): a for a, sc in vm.at.items()}
+    # func_16 changes status through global11: point it at func_17 (StatusModule(3, status, ...)) to see each change
+    gset('global11', addr[id(fn['func_17'])])
+    gset('global48', 0)                                      # func_84: the stick along his facing, let go
+    lock_frames = [f for f in range(GW.n_frames()) if 3 <= f % GW.cycle() < 44]
+    rows = {}
+    for f in range(GW.n_frames()):
+        g = G(p, 0.0)
+        vm.game = g
+        g.frame = float(f)
+        gset('global18', 0)
+        vm.call(fn['func_710'])
+        chg = [c for c in g.calls if c[0] == 0x18 and c[1] and c[1][0] == 0x3]
+        reads = [c for c in g.calls if not (c[0] == 0x13 and c[1] == (0x1,)) and not (c[0] == 0x16 and c[1] == (0x10, 0x2000000B))]
+        rows[f] = (chg, reads)
+    inl = [f for f in rows if f in lock_frames]
+    out = [f for f in rows if f not in lock_frames]
+    check('the loop in a stride (motion frames 3 - 43, 73 - 113: %d frames): only the floor checks, no other read, no '
+          'status change' % len(inl), all(not rows[f][0] and not rows[f][1] for f in inl),
+          str([(f, rows[f]) for f in inl if rows[f][0] or rows[f][1]][:3]))
+    check('  outside (0 - 2, 44 - 72, 114 - 140: %d frames) the stick let go goes to WalkBrake (0x2) as before' % len(out),
+          all(rows[f][0] and rows[f][0][0][1][1] == 0x2 for f in out),
+          str([(f, rows[f][0]) for f in out if not (rows[f][0] and rows[f][0][0][1][1] == 0x2)][:3]))
+    print('     locked from motion frame %d to %d and %d to %d (the lead foot\'s lift-off to its plant)' % (
+        min(f for f in inl if f < 70), max(f for f in inl if f < 70), min(f for f in inl if f >= 70), max(inl)))
+    g = G(p, 0.0)
+    vm.game = g
+    g.frame = 20.0
+    gset('global18', 2)
+    vm.call(fn['func_710'])
+    chg = [c for c in g.calls if c[0] == 0x18 and c[1] and c[1][0] == 0x3]
+    check('  the floor going (situation air) in a stride: Fall (0xE) as before', chg and chg[0][1][1] == 0xE, str(chg))
+    gset('global18', 0)
+
+    def walk(start, then, at=10.0, frames=60):
+        """Walk's exec from a stand at tilt start, the stick changed to then at motion frame at: (frame, rate) each frame"""
+        g = G(p, start)
+        vm.game = g
+        vm.call(fn['gm_bomb_walk_begin'])                  # Walk's init (func_765) for v8 / v11: a new walk
+        vm.g[gi['gm_bomb_prev']] = rh.f2i(-1.0)
+        g.frame, out = 0.0, []
+        for _k in range(400):
+            if g.frame >= at:
+                g.stick = then
+            vm.g[gi['global48']] = rh.f2i(abs(g.stick))   # func_84: the stick along his facing
+            before = len(g.rates)
+            vm.call(fn['gm_walk_exec'])
+            r = g.rates[-1] if len(g.rates) > before else 1.0
+            out.append((g.frame, r))
+            g.frame += r
+            if g.frame >= 44.0 + frames:
+                break
+        return out
+
+    for start, then, at, what in ((1.0, 0.0, 10.0, 'full tilt, let go at frame 10'),
+                                  (1.0, 0.0, 30.0, 'full tilt, let go at frame 30'),
+                                  (1.0, 0.5, 10.0, 'full tilt, half tilt from frame 10'),
+                                  (0.5, 1.0, 10.0, 'half tilt, full tilt from frame 10'),
+                                  (0.3, 0.0, 10.0, '0.3 tilt, let go at frame 10'),
+                                  (0.5, 0.0, 30.0, 'half tilt, let go at frame 30')):
+        tr = walk(start, then, at)
+        last = [r for f, r in tr if f < at][-1]                  # the stride's rate when the stick changed
+        mid = [r for f, r in tr if at + 1.0 <= f < 44.0]
+        after = [r for f, r in tr if 44.0 <= f < 50.0]
+        if then > start:
+            check('stride %s: speeds up as before (rate %.2f -> %.2f)' % (what, last, mid[-1]),
+                  abs(mid[-1] - then) < 0.03 and mid == sorted(mid))
+            continue
+        want = max(last, 0.5) if then == 0.0 else last
+        check('stride %s: never slower than its rate then (%.2f%s) to the plant (%s), then slows past it (%s)' % (
+            what, last, ', the stick let go: at least 0.5' if then == 0.0 else '',
+            ' '.join('%.2f' % r for r in mid[::8]), ' '.join('%.2f' % r for r in after[:4])),
+            mid and all(abs(r - want) < 1e-3 for r in mid) and after and after[0] < want)
+    print('%d failed' % len(FAILS))
+
+
 def main():
-    if len(sys.argv) not in (2, 3):
+    if len(sys.argv) not in (2, 3, 4):
         sys.exit(__doc__)
     path = sys.argv[1]
-    p = params(sys.argv[2] if len(sys.argv) == 3 else None)
+    p = params(sys.argv[2] if len(sys.argv) >= 3 else None)
+    cpath = sys.argv[3] if len(sys.argv) == 4 else os.path.join(HERE, '..', 'fighters', 'gigamac', 'gigamac.c')
     print('== %s (walk_speed_max %.4f, walk_fast_ratio %g)' % (path, p[0x3000003], p[0x3000006]))
     vm = rh.VM(path)
     pre, exe = registered(vm, 0, 1), registered(vm, 4, 1)
@@ -146,7 +240,7 @@ def main():
             restart_at is not None and end - 1 <= restart_at < end and g.changes[-1] == (0xC, 0.0))
         print('     tilt %.1f: a cycle (2 steps + 2 delays) in %d frames (steps ~%.0f frames each, delays %d)' % (
             tilt, frames + 1, step / tilt, delay))
-    print('%d failed' % len(FAILS))
+    stride_checks(path, cpath, p)
     return 1 if FAILS else 0
 
 

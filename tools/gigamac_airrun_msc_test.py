@@ -29,7 +29,13 @@ LEN = {0x18: 6, 0x4e: 34, 0x12: 40}
 CANCEL = {0x4e: 30}
 LOOPED = (0x12,)                # the Run motion loops
 GROUND_KINETICS = (0x6, 0x7, 0xE, 0xF, 0x1B, 0x46)   # (mock: no gravity in these)
-ACC = 0.03                      # gm_dash_accel(): the build-up a frame (v6)
+ACC = 0.01                      # gm_dash_accel(): the build-up a frame (v6; v11: 0.03 -> 0.01)
+# v11 (Sim.full): the air's other X energies, as the game sums them (kind 0x49's fighter_param): energy 2, the air control
+# (the stick's drift: + (air_accel_x_add + air_accel_x_mul x |stick|) a frame toward stick x air_speed_x_stable, braked
+# by air_brake_x toward 0 with the stick neutral; KineticModule(0xB / 0xC, 2) on / off, a kinetic type change turns it
+# on), energy 3's air friction (air_brake_x a frame toward 0, after it moves him), the air X cap while flag 0x20000044
+# is clear (energy 3's X held to air_speed_x_stable: the speed the cap applies to, docs/universal-mechanics.md 4)
+AIR_ACC_ADD, AIR_ACC_MUL, AIR_STABLE, AIR_BRAKE = 0.01, 0.04, 1.7, 0.015
 NONE = 0xFFFFFFFF
 
 
@@ -91,6 +97,7 @@ class Sim:
         self.requests, self.redirect, self.loop, self.exec_fn, self.first = [], None, None, None, False
         self.stick, self.held, self.pressed, self.cmd0, self.buttons, self.flick = (0.0, 0.0), set(), set(), 0, 0, 0xFE
         self.tapjump, self.trace, self.calls, self.status_log = 1, [], [], []
+        self.full, self.e2x, self.e2_on = False, 0.0, True   # v11: energy 2 and the air friction / cap (see AIR_*)
         self.ints[0x10000002] = 2          # jumps max
         self.ints[0x10000001] = 1          # one used once he's off the ground
 
@@ -173,13 +180,20 @@ class Sim:
                 self.vy = f(a[2])
             elif op == 0x11 and a[1] == 3:
                 self.vx = f(a[2])
+            elif op == 0x11 and a[1] == 2:
+                self.e2x = f(a[2])
+            elif op == 0xB and a[1] == 2:
+                self.e2_on = True
+            elif op == 0xC and a[1] == 2:
+                self.e2_on = False
             elif op == 0x18:
                 return self.kin
             elif op == 0x4:
                 return int(self.grav_on)
             return 0
         if sid == 0x11:                                                   # KineticModuleF
-            return f2i({(0, 1): self.vx, (1, 1): self.vy, (0xA, 3): self.vx}.get(tuple(a[:2]), 0.0))
+            return f2i({(0, 1): self.vx + (self.e2x if self.e2_on and self.full else 0.0), (1, 1): self.vy,
+                        (0xA, 3): self.vx, (0xA, 2): self.e2x or 0.0}.get(tuple(a[:2]), 0.0))
         if sid == 0x12:                                                   # MotionModule
             if op == 0x1 or op == 0x26:
                 self.motion, self.mframe, self.rate = a[1], f(a[2]), (f(a[3]) if op == 0x1 else 1.0)
@@ -236,6 +250,7 @@ class Sim:
         if t == self.kin:
             return
         self.kin = t
+        self.e2_on = True
         self.accel, self.maxf = -GRAV, MAXF
         self.grav_on = t not in GROUND_KINETICS
         if t == 0x1:                                     # the jump kinetic (exe): the ground jump's take-off
@@ -305,14 +320,27 @@ class Sim:
                 self.vy += self.accel
                 if self.vy < -self.maxf:
                     self.vy = -self.maxf
-        self.x += self.vx
+        tx = self.vx + (self.e2x if self.e2_on and self.full else 0.0)
+        self.x += tx
+        if self.full and self.sit == 2:
+            if self.e2_on:
+                sx = self.stick[0]
+                if abs(sx) > 0.2:
+                    tgt, acc = sx * AIR_STABLE, AIR_ACC_ADD + AIR_ACC_MUL * abs(sx)
+                    self.e2x = min(self.e2x + acc, tgt) if self.e2x < tgt else max(self.e2x - acc, tgt)
+                else:
+                    self.e2x = max(0.0, abs(self.e2x) - AIR_BRAKE) * (1 if self.e2x >= 0 else -1)
+            self.vx = max(0.0, abs(self.vx) - AIR_BRAKE) * (1 if self.vx >= 0 else -1)
+            if 0x20000044 not in self.flags and abs(self.vx) > AIR_STABLE:
+                self.vx = AIR_STABLE * (1 if self.vx > 0 else -1)
         self.y += self.vy
         if self.sit == 2 and self.y <= self.floor:
             self.y, self.vy, self.sit = self.floor, 0.0, 0
         self.mframe += self.rate
         if self.motion in LOOPED and self.mframe >= LEN[self.motion]:
             self.mframe -= LEN[self.motion]
-        rec = dict(st=self.G('global4'), vy=self.vy, vx=self.vx, y=self.y, x=self.x, t=self.G('gm_ar_t'),
+        rec = dict(st=self.G('global4'), vy=self.vy, vx=self.vx, tx=tx, e2=(self.e2x or 0.0) if self.e2_on else 0.0,
+                   y=self.y, x=self.x, t=self.G('gm_ar_t'),
                    on=self.G('gm_ar_on'), mot=self.motion, sit=self.sit, acc=self.accel)
         self.trace.append(rec)
         if self.requests:
@@ -480,9 +508,12 @@ def main():
         s, tr, n, mm, mid = same_curve(name, inp)
         check('E: %s: same vertical speed every frame as the uninterrupted air run (through the move and back)' % name,
               not mm, 'first difference at +%s' % (mm[:1]))
+        # (tr[0] is the press frame, still Fall: the run's speed then; the move holds the run's next one, v11's order:
+        # this frame's speed set, then the build-up added)
         check('E: %s: back into the air run (counter kept; X during the move: the speed it started with, v6)' % name,
-              n is not None and tr[n]['t'] == base[30 + n]['t'] and all(abs(r['vx'] - mid[0]['vx']) < 1e-5 for r in mid)
-              and abs(mid[0]['vx'] - base[30]['vx']) < 1e-5 and abs(tr[n + 1]['vx'] - tr[n]['vx'] - ACC) < 1e-5,
+              n is not None and tr[n]['t'] == base[30 + n]['t'] and all(abs(r['vx'] - mid[1]['vx']) < 1e-5 for r in mid[1:])
+              and abs(mid[0]['vx'] - base[30]['vx']) < 1e-5 and abs(mid[1]['vx'] - base[31]['vx']) < 1e-5
+              and abs(tr[n + 1]['vx'] - tr[n]['vx'] - ACC) < 1e-5,
               'back at +%s, t %s / %s' % (n, tr[n]['t'] if n else '-', base[30 + n]['t'] if n else '-'))
         check('E: %s: played in the air (situation 2, FALL kinetics, air correction)' % name,
               all(r['sit'] == 2 for r in mid))
