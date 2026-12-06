@@ -4296,6 +4296,10 @@ What this can't show here: that the tags' jumps in the clip are these calls fram
 the count; run 76's 0134 line says whether any present still calls another frame's list), and whether anything else on the render side
 reads from another frame. Batches of 4 frames were already built in place (0057's auto) and aren't counted as the last pass's own.
 
+Built with MSVC on Actions: run 47645109255 (commit e425038; every step passed), artifact 15986625253 (`cemu-smash4-windows-x64`,
+sha256 `9acf93c4aa23261f32f8a1f39c0c73bbb7822485ba8311e4ec80ef6997a02edf`). Its `patches-applied.txt` should end with
+`0134-smash4-last-pass-lists-in-place.patch` and `built-from-commit.txt` say e425038.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0134), fix conflicts,
