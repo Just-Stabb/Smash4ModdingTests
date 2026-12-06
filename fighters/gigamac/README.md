@@ -270,8 +270,11 @@ Fall) or jump first.
 model; chr_10 brightened: gamma 0.65, gain 1.12 on luminance). The grid: the user's `ui/lumen/chara/chara.lm` (96
 face slots, 5 rows) with frame num_066 rewritten by `python3 -I tools/chara_layout.py IN OUT --first 66 --last 66
 --style user5c` (rows of 14 / 13 / 14 / 13 / 12, the last row centred, random right after the Mii tile; every other
-frame and their styling kept). `port_check.py` R6 checks the grid the installed database and layout give.
-`gigamac_build.py css-preview` draws it.
+frame and their styling kept). CSS big icons v1 (user: "The CSS is still extremely small") rewrites num_066 again
+with `--style big`: 4 rows of 17 / 16 / 17 / 16 at scale 1.12 (was 0.75; hexagons 76 x 87 px of 1080p), filling the
+screen between the banner and the player panels and between the panels' outer edges, measured on the user's
+screenshot (5 rows reach 1.009; the comparison and margins in `chara_layout.py`'s docstring). `port_check.py` R6
+checks the grid the installed database and layout give. `gigamac_build.py css-preview` draws it.
 
 ## Kirby
 

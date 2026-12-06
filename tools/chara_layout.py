@@ -2,7 +2,8 @@
 """Character select grid arrangements in ui/lumen/chara/chara.lm (Lumen LMB): rewrite the
 `num_NNN` frames of the face-layout sprite so every count from FIRST up has a clean grid.
 
-  python3 tools/chara_layout.py IN.lm OUT.lm [--first 58] [--last N] [--style user4|user5] [--png sheet.png]
+  python3 tools/chara_layout.py IN.lm OUT.lm [--first 58] [--last N] [--style user4|user5|user5c|big|big4|big5|big5v]
+                                [--png sheet.png]
 
 --last: only the counts up to N (the file grows ~3 KB a count; all of 58-96 is +130 KB)
 
@@ -29,6 +30,20 @@ Style user5c (GigaMac v3, `--first 66 --last 66`: the user's own 5-row file): us
 order, the rows full but the last, which is centred and contiguous (on the honeycomb when its free slots are even,
 else half a slot over): the select list's last two entries (the Mii tile, then random) right after the last
 fighter instead of at the row ends.
+
+Style big (CSS big icons v1, `--first 66 --last 66` on the user's file; user: "The CSS is still extremely small"): the
+icons as big as the free screen area allows. The honeycomb of user5c (rows of c / c - 1 filled in list order, the last
+row centred, the Mii tile then random right after the last fighter) with the row count that gives the biggest scale,
+scaled to fill the free area (FREE_X / FREE_Y: measured on the user's Training screenshot, between the banner / back
+button and the player panels' top line, between the panels' outer edges) and centred in it. The footprint is the
+face sprite's own (HEX_* the chr_10 hexagon, FRAME_* the hover frame, AREA_* the hit area). 'tight' spacing (96 x 92 per
+unit of scale) lets hit areas overlap in the gaps between hexagons only; big5v keeps vanilla's rule (no two hit areas
+overlap; dx 120). For 66 entries: 4 rows of 17 / 16 / 17 / 16 at scale 1.12 (dx 107.5, dy 103; the hexagons 76 x 87
+px of 1080p, user5c's 0.75 gave 51 x 59); 5 rows reach 1.009 (height-bound, either spacing), 4 rows with vanilla's
+spacing 0.903, 3 rows 0.824, 6 rows 0.839 (big_table, printed by the big styles). The grid then spans the panels' outer
+edges (x 33-1231 px of the 1254 x 720 screenshot), hex tops at y 103, hover frames' bottoms at 375 (panels at 407).
+Not yet seen in game: the overlapping hit areas (a token dropped in a gap may pick either neighbour; every hexagon is in
+its own area only). If that misbehaves, big5v (5 rows, no overlap, 1.009) is the fallback.
 
 A keyframe that already differs from its frame in the input (the user's num_073) is left as it is; only the
 rewritten frames' must match.
@@ -363,7 +378,77 @@ def user5c(n):
     return [(round(x, 4), round(y, 4), s) for x, y in out]
 
 
-STYLES = {'user4': user4, 'user5': user5, 'user5c': user5c}
+# ---------------------------------------------------------------- big: as big as the free screen area allows
+# The face sprite (char 593 in the user's file) at scale 1, in layout units: the chr_10 hexagon (texels 41-150 x 1-126 of
+# the 192 x 128 icon, every roster icon of the user's; the 190 x 126 quad, face_rep x 0.621 / 0.619, 5 up), the hover
+# frame (592: 192 x 143 x 0.615) and the hit area (535: 32 x 32 x 3.75 / 2.81).
+HEX_W, HEX_H, HEX_Y = 68.1, 78.0, -5.0
+FRAME_W, FRAME_H = 118.1, 87.9
+AREA_W, AREA_H = 120.0, 90.0
+# The free screen area in layout units, measured on the user's 1254 x 720 Training screenshot (48 icon centres of
+# user5c's num_066 fit px = 631.52 + 0.66658 u, py = 248.74 + 0.66712 v, residuals < 0.7 px: a unit is one pixel of
+# 1920 x 1080): the banner ends at y 79 px, the back button (x 34-95) at 81, the P1 / CPU panels start at y 407 at
+# x 33-328 / 937-1231 (their art up to ~398) and every player panel of a 4-player screen sits on that line too.
+# Hexes stay between the panels' outer edges (x 33-1231 px), hex tops 6 px under the banner, hover frames 6 px over
+# the panels' art (y 85-392 px).
+FREE_X = (-897.9, 899.3)
+FREE_Y = (-245.4, 214.7)
+# Spacing per unit of scale. 'tight': hit areas may overlap, but only in the gaps between hexagons: no hexagon reaches
+# into another face's hit area and a hover frame covers no other hexagon (dx > AREA_W / 2 + HEX_W / 2 = 94.05 and
+# > FRAME_W / 2 + HEX_W / 2 = 93.1; dy > AREA_H = 90: the next row's hexagon tip, dy - 44 down, clears this area's edge
+# 45 down past 89, and the rows' areas stay apart). 'vanilla': no two hit areas overlap at all (dx >= AREA_W; vanilla's
+# own spacing is 124.5 x 105.5).
+SPACING = {'tight': (96.0, 92.0), 'vanilla': (120.0, 92.0)}
+
+
+def big_fit(n, rows, spacing='tight'):
+    """(scale, odd-row columns) of the biggest honeycomb of `rows` rows (c / c - 1 icons) holding n faces in FREE_X / FREE_Y"""
+    kx, ky = SPACING[spacing]
+    c = math.ceil((n + rows // 2) / rows)
+    wide = (c - 1) * kx + HEX_W                                      # hex edge to hex edge, a full odd row
+    tall = (rows - 1) * ky + (HEX_H / 2 - HEX_Y) + FRAME_H / 2       # hex top to hover-frame bottom
+    s = min((FREE_X[1] - FREE_X[0]) / wide, (FREE_Y[1] - FREE_Y[0]) / tall)
+    return math.floor(s * 1000) / 1000, c
+
+
+def big(n, rows=None, spacing='tight'):
+    """[(x, y, scale)] for faces 1..n: the honeycomb (rows of c / c - 1, filled in list order, the last row centred) with
+    the row count that gives the biggest icons, scaled to fill FREE_X / FREE_Y, centred in them"""
+    if rows is None:
+        rows = max(range(2, 9), key=lambda r: big_fit(n, r, spacing)[0])
+    s, c = big_fit(n, rows, spacing)
+    dx, dy = SPACING[spacing][0] * s, SPACING[spacing][1] * s
+    top, bottom = HEX_Y - HEX_H / 2, FRAME_H / 2                       # a face's hex top / frame bottom, at scale 1
+    cx, cy = sum(FREE_X) / 2, sum(FREE_Y) / 2 - (top + bottom) * s / 2  # [first hex top, last frame bottom] centred
+    caps = [c - (r % 2) for r in range(rows)]
+    out, left = [], n
+    for r in range(rows):
+        m = min(left, caps[r])
+        x0 = cx - (m - 1) * dx / 2
+        out += [(x0 + k * dx, cy + (r - (rows - 1) / 2) * dy) for k in range(m)]
+        left -= m
+    assert left == 0, (n, rows)
+    return [(round(x, 4), round(y, 4), s) for x, y in out]
+
+
+def big_table(n):
+    """the scale each row count / spacing gives n faces (printed by --style big*)"""
+    out = []
+    for sp in ('tight', 'vanilla'):
+        for r in range(3, 7):
+            s, c = big_fit(n, r, sp)
+            fill, left = [], n
+            for k in range(r):
+                fill.append(min(left, c - k % 2))
+                left -= fill[-1]
+            out.append('%-7s %d rows (%s): scale %.3f, hexagons %.0f x %.0f (1080p px)'
+                       % (sp, r, '/'.join(map(str, fill)), s, HEX_W * s, HEX_H * s))
+    return out
+
+
+STYLES = {'user4': user4, 'user5': user5, 'user5c': user5c, 'big': big,
+          'big4': lambda n: big(n, 4), 'big5': lambda n: big(n, 5),
+          'big5v': lambda n: big(n, 5, 'vanilla')}
 
 
 def relayout(lm, first, style, last=None):
@@ -460,7 +545,8 @@ def main():
     src, dst = a[0], a[1]
     first = int(a[a.index('--first') + 1]) if '--first' in a else 58
     last = int(a[a.index('--last') + 1]) if '--last' in a else None
-    style = STYLES[a[a.index('--style') + 1] if '--style' in a else 'user4']
+    style_name = a[a.index('--style') + 1] if '--style' in a else 'user4'
+    style = STYLES[style_name]
     data = open(src, 'rb').read()
     lm = Lm(data)
     assert lm.data() == data, 'round trip'
@@ -494,6 +580,9 @@ def main():
     print('%s: %d frames rewritten (%s), %d other frames unchanged, %d -> %d bytes' % (
         dst, len(changed), ', '.join('%s +%d' % c for c in changed[:4]) + (' ...' if len(changed) > 4 else ''),
         same, len(data), len(out)))
+    if style_name.startswith('big'):
+        for n in sorted({int(lab[4:]) for lab, _k in changed}):
+            print('num_%03d sizes:\n  %s' % (n, '\n  '.join(big_table(n))))
     if '--png' in a:
         sheet(Lm(out), [57, 58, 59, 60, 62, 66], a[a.index('--png') + 1])
 
