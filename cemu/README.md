@@ -3785,6 +3785,10 @@ with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -W
 against Cemu's headers. With `CEMU_SMASH4_NET` unset or `stress` the pad reads aren't touched (the virtual reads need a game session).
 Run 70 (N1 - N4, `cemu/phase3/`, and `C16_record_p2.bat` in `cemu/phase1/`) is the confirmation (`docs/rollback-phase3.md`, "Run 70").
 
+Built with MSVC on Actions: run 47606531017 (commit 172e33f; every step passed; no warning in the changed files). The artifact's
+`patches-applied.txt` lists 0101 - 0127, `bats-included.txt` has `N1_host` - `N4_join`, `N_replay` and `C16_record_p2` (the same
+bytes as `cemu/phase3/` and `cemu/phase1/`), `built-from-commit.txt` says 172e33f, and `THIRD_PARTY_NOTICES.txt` is in it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0127), fix conflicts,

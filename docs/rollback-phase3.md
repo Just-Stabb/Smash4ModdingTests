@@ -798,6 +798,10 @@ What differs from the plan above, and what isn't sure:
 - **Two Cemus on one PC at 60 fps each** isn't sure; the pacing keeps the sides together, not at 60.
 - **The rebuilt reads** carry the buttons and sticks, not the motion sensors, the touch screen or the pointer
   (`rebuilt reads like the tape's / differing`). Smash 4's battles aren't known to read those.
+- **The hello's hashes** are read once per Cemu run, at the first battle's barrier (the `[net] the hello's hashes` line gives the
+  time): a modpack with many loose files in the update can hold the battle's start a few seconds longer there.
+- **The on-screen messages** use Cemu's notifications overlay (Options, Overlay): with notifications off only the result file and
+  the log say how it went.
 
 Checked here (Linux, g++ 13; no Windows build, no game):
 - `cemu/tests/net_mapping_test.cpp` (Smash4Net alone, real GekkoNet sessions over loopback UDP, two threads):
