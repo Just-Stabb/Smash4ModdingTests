@@ -43,7 +43,7 @@
 // update; the restore's conditions; the guard; the crash report's note; the settings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0131 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0132 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -3459,6 +3459,85 @@ static void NetCmInit(uint32 half)
 	g_cmStale = g_cmDraws = g_cmClobbered = 0;
 	g_cmGarbage = g_cmWrongFrame = g_cmChecked = 0;
 }
+// 0132 (g_cm132, with g_cm131): the half starts with its list heads (0x40 bytes: the head cell at +8, which the command manager's +0x44
+// names; +0x4C the list's tail), the step part after them (raw data of a length that changes every 50 frames, as a KO changes it, then
+// the node the state holds); the live frame's scene render adds its nodes past the write pointer and links them into the list, after the
+// live save (or before it, for the frames in g_rdBeforeSave), and gives a present credit (0040); the draw side's hand-over is presented
+// when there is a credit, the list it hands over is the picture: the render's nodes and their frame. A shown present without them is
+// stale (the picture before it again: run 73's N4 on 0131), one with an older frame's too
+static bool g_cm132 = false;
+static uint64 g_rdRenders = 0, g_rdShown = 0, g_rdEmpty = 0, g_rdOlder = 0, g_rdRepeat = 0, g_rdBadList = 0, g_rdUnshown = 0, g_rdLatest = 0;
+static int g_rdCredit = 0;
+static std::set<uint64> g_rdShownFrames, g_rdBeforeSave;
+constexpr uint32 NET_CM_RENDER = 0x52454E44, NET_CM_HEADS = 0x40;
+static uint32 NetCmLayout(uint64 k)
+{
+	return (uint32)(((k / 50) % 3) * 0x40);
+}
+static void NetRdReset()
+{
+	const uint32 h = memory_readU32(NET_CM + 0x38), base = NET_CMBUF + h * NET_CMHALF;
+	for (uint32 o = 0; o < NET_CM_HEADS; o += 4)
+		memory_writeU32(base + o, 0);                 // the half in use's list heads (after NetCmInit)
+	memory_writeU32(NET_CM + 0x44, base + 8);
+	memory_writeU32(NET_CM + 0x4C, base + 8);
+	memory_writeU32(NET_CM + 0x3C, base + NET_CM_HEADS);
+	g_rdRenders = g_rdShown = g_rdEmpty = g_rdOlder = g_rdRepeat = g_rdBadList = g_rdUnshown = g_rdLatest = 0;
+	g_rdCredit = 0;
+	g_rdShownFrames.clear();
+}
+static void NetRender(uint64 k)
+{
+	if (!g_cm132)
+		return;
+	uint32 wp = memory_readU32(NET_CM + 0x3C);
+	for (int i = 0; i < 3; i++)
+	{
+		const uint32 node = wp;
+		memory_writeU32(node, 0);
+		memory_writeU32(node + 4, NET_CM_RENDER);
+		memory_writeU32(node + 8, (uint32)k);
+		memory_writeU32(memory_readU32(NET_CM + 0x4C), node);  // the tail's next (the head cell's, or the last node's +0)
+		memory_writeU32(NET_CM + 0x4C, node);
+		wp += 0x20;
+	}
+	memory_writeU32(NET_CM + 0x3C, wp);
+	g_rdRenders++;
+	g_rdLatest = k;
+	g_rdCredit = std::min(g_rdCredit + 1, 3);
+}
+// the hand-over of the half in use: its list run, presented when there is a credit
+static void NetHandOver(uint32 base)
+{
+	const uint32 cell = memory_readU32(NET_CM + 0x44);
+	uint32 n = cell ? memory_readU32(cell) : 0;
+	std::set<uint64> frames;
+	bool bad = false;
+	for (int c = 0; n && c < 64; c++)
+	{
+		if (n < base || n >= base + NET_CMHALF || memory_readU32(n + 4) != NET_CM_RENDER)
+		{
+			bad = true;
+			break;
+		}
+		frames.insert(memory_readU32(n + 8));
+		n = memory_readU32(n);
+	}
+	g_rdBadList += bad;
+	if (g_rdCredit <= 0)
+	{
+		g_rdUnshown += !frames.empty();               // a render's nodes run in a present not shown
+		return;
+	}
+	g_rdCredit--;
+	g_rdShown++;
+	if (frames.empty())
+		g_rdEmpty++;
+	else if (frames.size() != 1 || *frames.begin() != g_rdLatest)
+		g_rdOlder++;
+	else if (!g_rdShownFrames.insert(g_rdLatest).second)
+		g_rdRepeat++;
+}
 static void NetDraw(uint64 k)
 {
 	if (!g_netDraw)
@@ -3477,11 +3556,20 @@ static void NetDraw(uint64 k)
 		else if (memory_readU32(held + 4) != memory_readU32(NET_GW + 8))
 			g_cmWrongFrame++;
 	}
-	const uint32 nh = h ^ 1, nb = NET_CMBUF + nh * NET_CMHALF;
-	const uint32 raw = g_cm131 ? (uint32)(((k * 7) % 5) * 0x40) : 0;
-	const uint32 node = g_cm131 ? nb + raw : nb + (uint32)((k * 0x40) % (NET_CMHALF / 2));
+	if (g_cm132)
+		NetHandOver(base);
+	const uint32 nh = h ^ 1, nb = NET_CMBUF + nh * NET_CMHALF, start = g_cm132 ? NET_CM_HEADS : 0;
+	const uint32 raw = g_cm132 ? NetCmLayout(k) : g_cm131 ? (uint32)(((k * 7) % 5) * 0x40) : 0;
+	const uint32 node = g_cm131 ? nb + start + raw : nb + (uint32)((k * 0x40) % (NET_CMHALF / 2));
+	if (g_cm132)
+	{
+		for (uint32 o = 0; o < NET_CM_HEADS; o += 4)
+			memory_writeU32(nb + o, 0);               // the hand-over's list heads: the head cell at +8 empty
+		memory_writeU32(NET_CM + 0x44, nb + 8);
+		memory_writeU32(NET_CM + 0x4C, nb + 8);
+	}
 	for (uint32 o = 0; o < raw; o += 4)
-		memory_writeU32(nb + o, NET_CM_RAW + o);
+		memory_writeU32(nb + start + o, NET_CM_RAW + o);
 	if (g_cm131)
 	{
 		memory_writeU32(node, NET_CM_NODE);
@@ -3513,8 +3601,12 @@ static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 		if (RbHave(k))
 			RbRec(k).kind = RBK_LIVE;
 		NetStep(cpu, k, false);
+		if (g_rdBeforeSave.count(k))
+			NetRender(k);                             // 0132: the live render's nodes in before the step returns
 		RbSave(k + 1, true);
 		NetParked(k + 1, true);                       // 0124
+		if (!g_rdBeforeSave.count(k))
+			NetRender(k);                             // 0132: the live frame's scene render, finished before any restore (0032 / 0035)
 		RbNetAfterSave(k);
 		RbNetBoundary(k);
 		if (!s_rbRerun)
@@ -4585,6 +4677,266 @@ static void TestCmKeep0131()
 	s_replayOn = false;
 	s_frame = 0;
 }
+// 0132: run 73's N4 (0131) was choppy at full speed: the live frame's scene render adds its nodes to the half in use after the live save
+// at the step return (0x1E00 bytes then, 0xD180 at the restore), and 0131's put-back unlinked them: the batch's first hand-over, the
+// present shown, drew no scene. The model (g_cm132): a stress session as long as 0131's, a correction at every update, the render's nodes
+// after the live save (and before it on a few frames), the step part's length changing every 50 frames. With the merge (on): every present
+// shown is the latest render's frame, once, except where the render's nodes reach into the save point's part (the step part shrank) or
+// the live save already held them (put back whole / its lists put back: counted), the restored state's node is the one it expects (0131's
+// crash protection), the state ends as the straight run's. With 0131's put-back (CEMU_SMASH4_RB_CM_MERGE=0): a stale present at every
+// restore (run 73). With the keep off: the presents right, the raw data run (run 72's crash). Then the merge's word rules by hand and the
+// setting
+static void ResetCmm()
+{
+	ResetCmk();
+	s_rbCmmMerged = s_rbCmmPut = s_rbCmmKept = s_rbCmmLiveBytes = s_rbCmmOverlap = s_rbCmmBoth = s_rbCmmNoBase = s_rbCmmEarly = 0;
+	s_rbCmmLogged = 0;
+	s_rbCmkSaveNs = s_rbCmkSaveMaxNs = s_rbCmkRestoreNs = s_rbCmkRestoreMaxNs = 0;
+}
+static void TestCmMerge0132()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 1500;
+	g_netDraw = true;
+	g_cm131 = true;
+	g_cm132 = true;
+	g_rdBeforeSave.clear();
+	NetSetup(N);
+	NetCmInit(0);
+	NetRdReset();
+	s_rbMode = RB_SAVE;
+	for (uint64 k = 1; k <= N; k++)
+	{
+		NetStep(cpu, k, false);
+		RbSave(k + 1, true);
+		NetRender(k);
+		NetDraw(k);
+	}
+	// the straight run: every render shown, at its own frame's present
+	CHECK(g_rdRenders == N && g_rdShown == N && g_rdEmpty == 0 && g_rdOlder == 0 && g_rdRepeat == 0 && g_rdBadList == 0);
+	CHECK(g_cmGarbage == 0 && g_cmWrongFrame == 0 && g_cmStale == 0);
+	const std::vector<uint8> straight = Snap();
+	auto Same = [](const std::vector<uint8>& want) {
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	auto soak = [&](int keep, bool merge, const char* what) {
+		NetSetup(N);
+		NetCmInit(0);
+		NetRdReset();
+		ResetCmm();
+		s_rbCmKeepMode = keep;
+		s_rbCmMergeOn = merge;
+		s_rbEvenMode = RB_EVEN_ON;
+		s_rbNuCm = NET_CM;
+		RbSave(1, true);
+		NetRun(cpu, 1, N);
+		const auto& st = s_net.GetStats();
+		CHECK(s_net.Active() && st.loads == N - 5 && s_netSt.batches == st.loads && s_netSt.desyncs == 0 && s_netSt.tokenBad == 0);
+		printf("0132 (%s): %llu batches; renders %llu, presents shown %llu: stale (no scene) %llu, an older frame's %llu, repeated %llu, a bad list %llu, "
+			"render nodes in a present not shown %llu; the nodes run after a restore: checked %llu, raw data (a crash) %llu, another frame's %llu; "
+			"restores %llu: merged %llu (words put back %llu, kept %llu, %llu live bytes avg past the live save; lists put back %llu), put back whole "
+			"%llu (overlap %llu, both changed %llu, no base %llu)\n", what, (unsigned long long)s_netSt.batches, (unsigned long long)g_rdRenders,
+			(unsigned long long)g_rdShown, (unsigned long long)g_rdEmpty, (unsigned long long)g_rdOlder, (unsigned long long)g_rdRepeat,
+			(unsigned long long)g_rdBadList, (unsigned long long)g_rdUnshown, (unsigned long long)g_cmChecked, (unsigned long long)g_cmGarbage,
+			(unsigned long long)g_cmWrongFrame, (unsigned long long)s_rbCmkRestores, (unsigned long long)s_rbCmmMerged, (unsigned long long)s_rbCmmPut,
+			(unsigned long long)s_rbCmmKept, (unsigned long long)(s_rbCmmMerged ? s_rbCmmLiveBytes / s_rbCmmMerged : 0), (unsigned long long)s_rbCmmEarly,
+			(unsigned long long)(s_rbCmkWritten - s_rbCmmMerged), (unsigned long long)s_rbCmmOverlap, (unsigned long long)s_rbCmmBoth,
+			(unsigned long long)s_rbCmmNoBase);
+		return st.loads;
+	};
+	{
+		const uint64 loads = soak(RB_CMK_ON, true, "merge on, the default");
+		CHECK(s_rbSt.rerunFrames == 4 * loads && s_rbCmkRestores == loads && s_rbCmkOther == 0 && s_rbCmkWritten == s_rbCmkDiffer);
+		CHECK(s_rbCmkDiffer == loads && s_rbCmmBoth == 0 && s_rbCmmNoBase == 0 && s_rbCmmEarly == 0);
+		CHECK(s_rbCmmOverlap > 0 && s_rbCmmOverlap < loads / 20 && s_rbCmmMerged == loads - s_rbCmmOverlap && s_rbCmmLiveBytes == 0x60 * s_rbCmmMerged);
+		// the crash protection kept: every node run after a restore the one the restored state expects
+		CHECK(g_cmGarbage == 0 && g_cmWrongFrame == 0 && g_cmStale == 0 && g_cmChecked + g_cmClobbered == g_cmDraws - 1);
+		// the presents: each render shown once, at the latest frame; stale only where the render's nodes reached into the save point's part
+		CHECK(g_rdRenders == N && g_rdShown == N && g_rdEmpty == s_rbCmmOverlap && g_rdOlder == 0 && g_rdRepeat == 0 && g_rdBadList == 0);
+		CHECK(g_rdUnshown == 0 && g_rdShownFrames.size() == g_rdShown - g_rdEmpty);
+		CHECK(Same(straight));
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_ON, false, "merge off: 0131's put-back");
+		CHECK(s_rbCmkWritten == loads && s_rbCmmMerged == 0 && g_cmGarbage == 0 && g_cmWrongFrame == 0);
+		CHECK(g_rdEmpty == loads && g_rdShown == N && g_rdOlder == 0);   // run 73: the present after every restore stale
+		CHECK(Same(straight));
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_OFF, true, "keep off");
+		CHECK(g_rdEmpty == 0 && g_rdOlder == 0 && s_rbCmkRestores == 0 && g_cmGarbage + g_cmWrongFrame > 0 && loads > 0);
+		RbNetEnd("the test's end");
+	}
+	{
+		// the live render's nodes in before the step returns on some frames: the live save holds its links, the lists are put back
+		for (uint64 k = 100; k < N; k += 97)
+			g_rdBeforeSave.insert(k);
+		const uint64 loads = soak(RB_CMK_ON, true, "merge on, renders before the live save on 15 frames");
+		CHECK(s_rbCmmEarly > 0 && s_rbCmmEarly <= g_rdBeforeSave.size() && g_rdEmpty == s_rbCmmOverlap + s_rbCmmEarly && g_rdOlder == 0);
+		CHECK(g_cmGarbage == 0 && g_cmWrongFrame == 0 && g_rdBadList == 0 && loads > 0);
+		CHECK(Same(straight));
+		RbNetEnd("the test's end");
+		g_rdBeforeSave.clear();
+	}
+	g_netDraw = false;
+	g_cm131 = false;
+	g_cm132 = false;
+	s_rbCmMergeOn = true;
+	// the word rules
+	CHECK(RbCmMergeWord(1, 1, 1) == 0 && RbCmMergeWord(2, 1, 1) == 1 && RbCmMergeWord(1, 1, 3) == 0 && RbCmMergeWord(2, 1, 3) == -1);
+	CHECK(RbCmMergeWord(2, 2, 2) == 0 && RbCmMergeWord(2, 1, 2) == 0);   // already the save point's
+	{
+		auto words = [](std::initializer_list<uint32> v) {
+			std::vector<uint8> b;
+			for (uint32 x : v)
+				b.insert(b.end(), (const uint8*)&x, (const uint8*)&x + 4);
+			return b;
+		};
+		std::vector<uint32> put;
+		uint32 kept = 0, at = 0;
+		// heads (word 0), the step part (1 - 3): the render linked word 0 after the save and added two words past B's write pointer
+		const auto P = words({ 0, 0xA1, 0xA2, 0xA3 }), B = words({ 0, 0xB1, 0xB2, 0xB3 }), L = words({ 0x10, 0xB1, 0xB2, 0xB3, 0xC4, 0xC5 });
+		CHECK(RbCmMergePlan(P.data(), 16, B.data(), 16, L.data(), 24, put, kept, at) == RB_CMM_OK);
+		CHECK(put == std::vector<uint32>({ 4, 8, 12 }) && kept == 1);
+		// the step part shrank since the save point (B's part ends before P's): the render's words where P's part is
+		CHECK(RbCmMergePlan(P.data(), 16, B.data(), 12, L.data(), 24, put, kept, at) == RB_CMM_OVERLAP && at == 12);
+		// no render after the save: P's part longer than the live one, past it P's (free memory)
+		CHECK(RbCmMergePlan(P.data(), 16, B.data(), 12, B.data(), 12, put, kept, at) == RB_CMM_OK && put == std::vector<uint32>({ 4, 8, 12 }));
+		// a word the render changed after the save that differs at the save point too
+		const auto L2 = words({ 0, 0xB1, 0x77, 0xB3, 0xC4 });
+		CHECK(RbCmMergePlan(P.data(), 16, B.data(), 16, L2.data(), 20, put, kept, at) == RB_CMM_BOTH && at == 8);
+		// the save point's part to its end the live one already: nothing put
+		CHECK(RbCmMergePlan(P.data(), 16, B.data(), 16, words({ 0, 0xA1, 0xA2, 0xA3 }).data(), 16, put, kept, at) == RB_CMM_OK && put.empty() && kept == 0);
+	}
+	// one restore by hand: the live save at K + 1 the base, applied in place; then not merged without the base
+	{
+		NetSetup(40);
+		NetCmInit(1);
+		ResetCmm();
+		s_rbEvenMode = RB_EVEN_ON;
+		s_rbCmKeepMode = RB_CMK_ON;
+		s_rbNuCm = NET_CM;
+		const uint32 base = NET_CMBUF + NET_CMHALF;
+		auto part = [&](uint32 tag, uint32 n) {       // the step part: heads (0) and n bytes of nodes
+			for (uint32 o = 0; o < 0x40; o += 4)
+				memory_writeU32(base + o, 0);
+			for (uint32 o = 0x40; o < n; o += 4)
+				memory_writeU32(base + o, tag + o);
+			memory_writeU32(NET_CM + 0x3C, base + n);
+			memory_writeU32(NET_CM + 0x44, base + 8);
+			memory_writeU32(NET_CM + 0x4C, base + 8);
+		};
+		part(0xA0000000, 0x180);
+		RbFrame& r = RbRec(30);
+		r.frame = 30;
+		r.cmHalf = 1;
+		RbCmKeepAtSave(r);
+		part(0xB0000000, 0x1C0);                      // the live step at 33, its save 34
+		RbFrame& b = RbRec(34);
+		b.frame = 34;
+		b.cmHalf = 1;
+		RbCmKeepAtSave(b);
+		CHECK(b.cmkSerial == s_rbCmkSerialNext && r.cmkSerial < b.cmkSerial);
+		auto render = [&]() {                         // the live render after the save: two nodes past 0x1C0, linked
+			memory_writeU32(base + 0x1C0, base + 0x1E0);
+			memory_writeU32(base + 0x1C4, NET_CM_RENDER);
+			memory_writeU32(base + 0x1E0, 0);
+			memory_writeU32(base + 0x1E4, NET_CM_RENDER);
+			memory_writeU32(base + 8, base + 0x1C0);
+			memory_writeU32(NET_CM + 0x4C, base + 0x1E0);
+			memory_writeU32(NET_CM + 0x3C, base + 0x200);
+		};
+		render();
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmkDiffer == 1 && s_rbCmkWritten == 1 && s_rbCmmMerged == 1 && s_rbCmmLiveBytes == 0x40);
+		CHECK(memory_readU32(base + 0x40) == 0xA0000040 && memory_readU32(base + 0x17C) == 0xA000017C);   // the save point's part
+		CHECK(memory_readU32(base + 0x180) == 0xB0000180 && memory_readU32(base + 0x1C4) == NET_CM_RENDER); // the rest as it is
+		CHECK(memory_readU32(base + 8) == base + 0x1C0 && memory_readU32(NET_CM + 0x4C) == base + 0x1E0 && memory_readU32(NET_CM + 0x3C) == base + 0x200);
+		CHECK(s_rbCmkRestoreNs > 0 || s_rbCmkWritten == 1);
+		// another live save since (not this step return's): put back whole
+		part(0xB0000000, 0x1C0);
+		render();
+		s_rbCmkSerialNext++;
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmmNoBase == 1 && s_rbCmmMerged == 1 && s_rbCmkWritten == 2 && memory_readU32(base + 8) == 0 && memory_readU32(NET_CM + 0x3C) == base + 0x180);
+		// merge off: whole
+		b.cmkSerial = s_rbCmkSerialNext;
+		part(0xB0000000, 0x1C0);
+		render();
+		s_rbCmMergeOn = false;
+		RbCmKeepAfterRestore(33, 30);
+		CHECK(s_rbCmmMerged == 1 && s_rbCmkWritten == 3 && memory_readU32(base + 8) == 0);
+		s_rbCmMergeOn = true;
+		RbCmKeepLog("every 600 frames:");
+		CHECK(s_rbCmmMerged == 0 && s_rbCmkSaveNs == 0);
+		memset(memory_base + NET_CM, 0, 0x130);
+		s_rbNuCm = 0;
+	}
+	// the presents' draws (Latte's thread): none after a restore counted apart
+	{
+		const bool active = s_active;
+		const int gd = s_gdMode.load();
+		s_active = true;                              // the guard on (it counts the draws)
+		s_gdMode = 1;
+		for (int i = 0; i < 2; i++)
+			s_ptdN[i] = s_ptdDraws[i] = s_ptdNone[i] = s_ptdThin[i] = 0;
+		g_ptdUsual = 0;
+		s_ptDrawsNow = 200;
+		RbPtDraws(false);
+		s_ptDrawsNow = 0;
+		RbPtDraws(true);
+		s_ptDrawsNow = 30;
+		RbPtDraws(true);
+		s_ptDrawsNow = 210;
+		RbPtDraws(false);
+		CHECK(s_ptdN[0] == 2 && s_ptdN[1] == 2 && s_ptdNone[1] == 1 && s_ptdThin[1] == 1 && s_ptdNone[0] == 0 && s_ptdDraws[0] == 410);
+		CHECK(s_ptDrawsNow == 0);
+		s_gdMode = 0;                                 // CEMU_SMASH4_GPU_GUARD=0: not counted
+		s_ptDrawsNow = 5;
+		RbPtDraws(true);
+		CHECK(s_ptdN[1] == 2 && s_ptDrawsNow == 0);
+		s_active = active;
+		s_gdMode = gd;
+	}
+	// CEMU_SMASH4_RB_CM_MERGE
+	{
+		unsetenv("CEMU_SMASH4_RB_CM_MERGE");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbCmMergeOn);
+		for (const char* v : { "0", "off", "OFF" })
+		{
+			setenv("CEMU_SMASH4_RB_CM_MERGE", v, 1);
+			s_settings.clear();
+			Rb_ReadSettings();
+			CHECK(!s_rbCmMergeOn);
+		}
+		setenv("CEMU_SMASH4_RB_CM_MERGE", "on", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbCmMergeOn);
+		unsetenv("CEMU_SMASH4_RB_CM_MERGE");
+		s_settings.clear();
+		Rb_ReadSettings();
+	}
+	s_rbEvenMode = RB_EVEN_OFF;
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+}
 static void TestGpu0129()
 {
 	unsetenv("CEMU_SMASH4_GPU_GUARD");
@@ -4873,7 +5225,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0131" && build.size() >= 20);
+	CHECK(patches == "0101-0132" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -4887,7 +5239,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0131, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0132, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -5579,6 +5931,7 @@ int main()
 	TestEven0123();                                      // 0123
 	TestEven0124();                                      // 0124
 	TestCmKeep0131();                                    // 0131
+	TestCmMerge0132();                                   // 0132
 	TestGame0127();                                      // 0125 - 0127
 	TestGpu0129();
 	TestGame0128();                                      // 0128

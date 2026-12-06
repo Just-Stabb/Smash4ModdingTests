@@ -1,0 +1,397 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 73's N4 (0101 - 0131): no crash past DK's KOs and no desync, but "drawn extremely
+laggy at 60fps ... very choppy" while the game ran at full speed. Both sides' logs: 0063 59.5 presents a second (as run 72), every
+restore's 0131 line "the write pointer +0xd180 now, +0x1e00 at the save" (the first word different +0xa8: 0 at the save, now a pointer to
++0x1e20), the saves 7.7 KB on average, and 0129's draws checked 37 - 51 thousand per 600 frames in the match against run 72's 135 - 145
+thousand with the same ~410 restores per 600: ~233 draws a frame for the frames without a restore, none for those with one. The main
+loop kicks the scene render right before the step; the render adds its scene nodes (~0xB380 bytes) to NU's command buffer's half in use
+and links them into its lists while the step runs and after it returns, so the live save at the step return (K + 1) holds the step's
+part only and the rollback waits (0032 / 0035) for the render before the restore. 0131's put-back (write pointer, lists, bytes) unlinked
+those nodes and the re-run's draw side wrote over them: the batch's first hand-over, whose present the live render's credit makes the
+one shown (0040), drew no scene, and the screen showed the picture before it again on ~2 frames of 3. Now (CEMU_SMASH4_RB_CM_MERGE, on by
+default; 0 / off: 0131's put-back) a restore merges three copies of the half: the save point's (P), the live save at this step return
+(B, the batch's K + 1, the latest keep) and the half now (L): a word written after B (L != B: the render's links) stays, any other word
+up to P's write pointer takes P's value (0131's protection: the restored state's nodes as it left them), past it the half stays as it is
+(the render's nodes) and the write pointer stays the live one when it is further on; the lists being built (+0x44 .. +0x70) and the small
+allocator at +0x74 the same. Not merged (put back whole as 0131, that frame's scene dropped; counted, the first 8 logged "[rb] 0132: the
+restore at frame K to save point P: ... not merged: ..."): a word both P and the render changed from B, the render's nodes past B's write
+pointer where P's part reaches (the step part shrank: run 72's crash case), no live save B on this half. Every 600 frames and at the end
+"[rb] ... 0132: NU's command buffer at the restores (CEMU_SMASH4_RB_CM_MERGE=on): merged ..., put back whole as 0131 ... ; the keep's
+copies: at the saves ... ms avg (... max), at the restores ...; presents by the GPU's draws since the one before (0129's guard on): right
+after a restore N (D draws avg; none Z, under a quarter of the usual T), the others ..." (the draws counted in 0129's guard on Latte's
+thread, read at each present: a present right after a restore with no draws is a stale picture). Startup line "[rb] 0132: a restore's
+put-back merged with what the live frame's scene render added after the live save (on, the default) ...". Patch list 0101-0132. Applied
+after 0131 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestCmMerge0132: 0131's draw
+model with the live render's nodes added after the live save and linked, a present credit per render and the hand-over's list as the
+picture, the step part's length changing every 50 frames, a correction at every update for 1500 frames: merged, every present shown is
+the latest render's frame once, but 36 where the step part shrank (put back whole), every node run after a restore the one the restored
+state expects, the state the straight run's; 0131's put-back: a stale present after every one of the 1495 restores (run 73); the keep off:
+the presents right, 116 raw-data nodes run (run 72's crash); renders before the live save: those lists put back (counted); the word
+rules, one restore by hand, the presents' draw counts, the setting) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0132",
+docs/rollback-phase3.md "Run 73: N4 passed the KO, but choppy (0132)".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 0e7f24e..8e268ea 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3232,6 +3232,7 @@ namespace Smash4Probe
+ 		uint32 cmkWp = 0, cmk2Wp = 0;
+ 		uint32 cmkWords[8] = {};
+ 		std::vector<uint8> cmkBytes, cmk2Bytes;
++		uint64 cmkSerial = 0;                        // 0132: which keep this is (the live save right before a restore: the latest one)
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+ 		bool merged = false;                         // 0063: its re-run save was merged into an earlier one's: no state of its own
+ 		std::vector<uint32> pages;
+@@ -9358,11 +9359,34 @@ namespace Smash4Probe
+ 	static std::vector<RbLp> s_ptLp;
+ 	static std::atomic<uint64> s_ptFrame{ 0 }, s_ptLpN{ 0 }, s_ptLpDropped{ 0 };   // s_ptLpN: the counter
+ 	static std::atomic<bool> s_ptAttrib{ false };
++	// 0132: the GPU's draws between two presents (0129's guard counts them on Latte's thread, as the presents): a present that draws none
++	// of the scene (or under a quarter of what the presents usually draw) shows the picture before it again, a stale frame. Run 73's N4
++	// (0131) ran at 59.5 presents a second, yet the draws fell to a third of run 72's: the present right after each restore drew nothing.
++	// Counted by whether a restore came since the present before (the batch's own present) or not, logged with 0131's line
++	static std::atomic<uint64> s_ptDrawsNow{ 0 };     // GpuDrawGuard: draws since the last present
++	static std::atomic<uint64> s_ptdN[2] = {}, s_ptdDraws[2] = {}, s_ptdNone[2] = {}, s_ptdThin[2] = {};   // [1]: right after a restore
++	static double g_ptdUsual = 0;                     // Latte's thread: the presents' usual draws (an average of those after no restore)
++	static void RbPtDraws(bool afterRestore)
++	{
++		const uint64 d = s_ptDrawsNow.exchange(0, std::memory_order_relaxed);
++		if (!GpuGuardOn())
++			return;
++		const int i = afterRestore ? 1 : 0;
++		s_ptdN[i].fetch_add(1, std::memory_order_relaxed);
++		s_ptdDraws[i].fetch_add(d, std::memory_order_relaxed);
++		if (!d)
++			s_ptdNone[i].fetch_add(1, std::memory_order_relaxed);
++		else if (g_ptdUsual > 0 && d * 4.0 < g_ptdUsual)
++			s_ptdThin[i].fetch_add(1, std::memory_order_relaxed);
++		if (!afterRestore && d)
++			g_ptdUsual = g_ptdUsual > 0 ? g_ptdUsual * 0.875 + d * 0.125 : (double)d;
++	}
+ 	static void RbPtSwap()
+ 	{
+ 		if (!s_rbSession.load(std::memory_order_relaxed))
+ 		{
+ 			g_ptLast = 0;
++			s_ptDrawsNow.store(0, std::memory_order_relaxed);
+ 			return;
+ 		}
+ 		const sint64 now = NowNs();
+@@ -9374,6 +9398,7 @@ namespace Smash4Probe
+ 		}
+ 		else if (g_ptSinceRestore < 99)
+ 			g_ptSinceRestore++;
++		RbPtDraws(g_ptSinceRestore == 0);            // 0132
+ 		if (g_ptLast && now > g_ptLast)
+ 		{
+ 			const uint64 dt = (uint64)(now - g_ptLast);
+@@ -10629,6 +10654,32 @@ namespace Smash4Probe
+ 	static uint64 s_rbCmkRestores = 0, s_rbCmkSame = 0, s_rbCmkDiffer = 0, s_rbCmkDiffWords = 0, s_rbCmkWpDiffer = 0, s_rbCmkWritten = 0;
+ 	static uint64 s_rbCmkOther = 0, s_rbCmkBusy = 0, s_rbCmkNotKept = 0;
+ 	static uint32 s_rbCmkLogged = 0;
++	// ---- 0132: the restore's put-back merged with what the live frame's scene render added after the save ----
++	// Run 73's N4 (0131): no crash past the KOs, but the picture "extremely laggy at 60fps ... very choppy" while the game ran at full
++	// speed (0063: 59.5 presents a second, as run 72). Both sides' logs: every restore's 0131 line says "the write pointer +0xd180 now,
++	// +0x1e00 at the save" (the first word different +0xa8, 0 at the save, now a pointer to +0x1e20), the saves average 7.7 KB (most
++	// saves hold the step's 0x1e00 bytes), and 0129's draws checked fell from 135 - 145 thousand per 600 frames (run 72, 0129, the same
++	// ~410 restores per 600) to 37 - 51 thousand: about 233 draws a frame for the ~190 frames without a restore, none for the ~410 with
++	// one. The cause: the main loop kicks the scene render (core0_scene_render) right before the step; the render adds the frame's scene
++	// nodes (~0xB380 bytes) to the half in use and links them into its lists while the step runs and after it returns, so the live save
++	// at the step return (K + 1) mostly holds the step's part only, and the rollback (0032 / 0035) then waits for the render to finish.
++	// 0131 put the half back to the save point's (write pointer, lists, bytes): the render K's nodes were unlinked and the re-run's
++	// draw side wrote over them, and the batch's first hand-over (the re-run of p0 - 1's draw side), whose present the live render's
++	// credit makes the one shown (0040), drew no scene: the screen kept the picture before it on ~2 of every 3 frames.
++	// Now (CEMU_SMASH4_RB_CM_MERGE, on by default; 0 / off: 0131's put-back) the restore merges three copies of the half: the save point's
++	// (P, what the restored state points at), the live save made at this step return (B, the batch's K + 1) and the half now (L): a word
++	// the live run wrote after B (L != B: the render's links) stays as it is; any other word up to P's write pointer gets P's value
++	// (the save point's step part, 0131's protection); past P's write pointer the half stays as it is (the render's nodes), and the write
++	// pointer stays the live one when it is further on. The lists being built (+0x44 .. +0x70) and the small allocator at +0x74 the
++	// same. Where they can't be merged (a word both P and the render changed from B, the render's nodes past B's write pointer where P's
++	// step part reaches, no live save B to compare with on the same half) the half is put back whole as 0131 does (that frame's scene
++	// lost, counted, the first 8 logged).
++	static bool s_rbCmMergeOn = true;
++	static uint64 s_rbCmkSerialNext = 0;
++	static uint64 s_rbCmmMerged = 0, s_rbCmmPut = 0, s_rbCmmKept = 0, s_rbCmmLiveBytes = 0;
++	static uint64 s_rbCmmOverlap = 0, s_rbCmmBoth = 0, s_rbCmmNoBase = 0, s_rbCmmEarly = 0;
++	static uint64 s_rbCmkSaveNs = 0, s_rbCmkSaveMaxNs = 0, s_rbCmkRestoreNs = 0, s_rbCmkRestoreMaxNs = 0;
++	static uint32 s_rbCmmLogged = 0;
+ 
+ 	struct RbCmAlloc { uint32 base = 0, size = 0, wp = 0; uint8 half = 0; };
+ 	// NU's double-buffer allocator at cm + o (+8 the half's size, +0xC / +0x10 the halves, +0x14 the half in use, +0x18 its write
+@@ -10656,6 +10707,7 @@ namespace Smash4Probe
+ 		r.cmkOk = r.cmk2Ok = false;
+ 		if (s_rbCmKeepMode == RB_CMK_OFF)
+ 			return;
++		const sint64 t0 = NowNs();                    // 0132: the keep's copy timed
+ 		RbCmAlloc a;
+ 		if (r.cmHalf < 0 || !RbCmAllocRead(s_rbNuCm, 0x24, a))
+ 		{
+@@ -10686,6 +10738,10 @@ namespace Smash4Probe
+ 			r.cmk2Wp = b.wp;
+ 			r.cmk2Ok = true;
+ 		}
++		r.cmkSerial = ++s_rbCmkSerialNext;            // 0132
++		const uint64 dt = (uint64)std::max<sint64>(NowNs() - t0, 0);
++		s_rbCmkSaveNs += dt;
++		s_rbCmkSaveMaxNs = std::max(s_rbCmkSaveMaxNs, dt);
+ 		s_rbCmkSaves++;
+ 		s_rbCmkBytes += n;
+ 		s_rbCmkMaxBytes = std::max<uint64>(s_rbCmkMaxBytes, n);
+@@ -10702,6 +10758,165 @@ namespace Smash4Probe
+ 		return o->state == OSThread_t::THREAD_STATE::STATE_WAITING && o->currentWaitQueue.GetMPTR() == s_rbNuCm + 0x12C;
+ 	}
+ 
++	// 0132: one word of the three-way merge: P the save point's, B the live save's (before the render's later writes), L now. 0: as it is
++	// (L), 1: P's value, -1: both P and the live run changed it from B (can't be merged)
++	static int RbCmMergeWord(uint32 p, uint32 b, uint32 l)
++	{
++		if (l == p)
++			return 0;                                 // the save point's value already
++		if (l != b)
++			return p == b ? 0 : -1;                   // written after the live save (the render's): kept, unless P differs there too
++		return 1;
++	}
++	enum { RB_CMM_OK = 0, RB_CMM_OVERLAP = 1, RB_CMM_BOTH = 2 };
++	// 0132: the plan for one buffer half: the offsets (from its base) that get P's word; P / B / L the bytes to their write pointers (nP /
++	// nB / nL bytes; L is the memory itself). Past B's write pointer L's bytes are new (the render's nodes): where P's part reaches there
++	// too, the two can't both stay (RB_CMM_OVERLAP). Words L has past its own write pointer (inside P's part) are free: P's
++	static int RbCmMergePlan(const uint8* P, uint32 nP, const uint8* B, uint32 nB, const uint8* L, uint32 nL, std::vector<uint32>& put,
++		uint32& kept, uint32& at)
++	{
++		put.clear();
++		kept = 0;
++		at = 0;
++		if (nL > nB && nP > nB)
++		{
++			at = nB;
++			return RB_CMM_OVERLAP;
++		}
++		auto w = [](const uint8* m, uint32 o, uint32 n) {
++			uint32 v = 0;
++			if (o < n)
++				memcpy(&v, m + o, std::min<uint32>(4, n - o));
++			return v;
++		};
++		for (uint32 o = 0; o < nP; o += 4)
++		{
++			const uint32 p = w(P, o, nP);
++			if (o >= nL)
++			{
++				put.push_back(o);                     // past the live write pointer: free memory, P's
++				continue;
++			}
++			const uint32 l = w(L, o, std::min(nL, nP));
++			const int m = o < nB ? RbCmMergeWord(p, w(B, o, std::min(nB, nP)), l) : (l == p ? 0 : 1);
++			if (m < 0)
++			{
++				at = o;
++				return RB_CMM_BOTH;
++			}
++			if (m == 1)
++				put.push_back(o);
++			else if (l != p)
++				kept++;
++		}
++		return RB_CMM_OK;
++	}
++
++	// 0132: the merge for the restore at K to p0 (the half in use a, the save point's keep r); false: not merged (the caller puts the
++	// half back whole, as 0131). Nothing is written unless all of it can be merged
++	static bool RbCmMergeAfterRestore(uint64 K, uint64 p0, const RbFrame& r, const RbCmAlloc& a)
++	{
++		const char* why = nullptr;
++		uint32 at = 0;
++		const RbFrame* bp = RbHave(K + 1) ? &RbRec(K + 1) : nullptr;
++		if (!bp || bp->frame != (sint64)(K + 1) || !bp->cmkOk || bp->cmkSerial != s_rbCmkSerialNext || bp->cmkHalf != a.half ||
++			(r.cmk2Ok && (!bp->cmk2Ok || bp->cmk2Half != r.cmk2Half)))
++		{
++			s_rbCmmNoBase++;                          // no live save at this step return on this half to tell the render's writes by
++			why = "no live save at this step return to compare with";
++		}
++		const uint32 nP = (uint32)r.cmkBytes.size(), nL = a.wp - a.base;
++		std::vector<uint32> put, put2;
++		uint32 kept = 0, kept2 = 0;
++		int res = RB_CMM_OK;
++		uint32 words[8] = {};
++		int wordPut[8] = {};
++		bool early = false;                           // a list word the live save already had another way (the render's links before it)
++		RbCmAlloc b2;
++		bool second = false;
++		if (!why)
++		{
++			const RbFrame& B = *bp;
++			res = RbCmMergePlan(r.cmkBytes.data(), nP, B.cmkBytes.data(), (uint32)B.cmkBytes.size(), memory_base + a.base, nL, put, kept, at);
++			for (int i = 0; i < 8 && res == RB_CMM_OK; i++)
++			{
++				words[i] = memory_readU32(s_rbNuCm + RB_CMK_WORDS[i]);
++				wordPut[i] = RbCmMergeWord(r.cmkWords[i], B.cmkWords[i], words[i]);
++				if (wordPut[i] < 0)
++				{
++					res = RB_CMM_BOTH;
++					at = RB_CMK_WORDS[i] | 0x80000000;  // the command manager's word, not the half's
++				}
++				else if (wordPut[i] == 0 && words[i] != r.cmkWords[i])
++					kept++;
++				else if (wordPut[i] == 1)
++					early = true;
++			}
++			second = res == RB_CMM_OK && r.cmk2Ok && RbCmAllocRead(s_rbNuCm, 0x74, b2) && b2.half == r.cmk2Half;
++			if (second)
++			{
++				res = RbCmMergePlan(r.cmk2Bytes.data(), (uint32)r.cmk2Bytes.size(), B.cmk2Bytes.data(), (uint32)B.cmk2Bytes.size(),
++					memory_base + b2.base, b2.wp - b2.base, put2, kept2, at);
++				if (res != RB_CMM_OK)
++					at |= 0x40000000;                 // in the small allocator's half
++			}
++			if (res == RB_CMM_OVERLAP)
++			{
++				s_rbCmmOverlap++;
++				why = "the scene render's nodes past the live save's write pointer reach into the save point's part";
++			}
++			else if (res == RB_CMM_BOTH)
++			{
++				s_rbCmmBoth++;
++				why = "a word the save point and the live run both changed";
++			}
++		}
++		if (s_rbCmmLogged < 8)
++		{
++			s_rbCmmLogged++;
++			const std::string where = !why || !bp ? std::string() : (at & 0x80000000) ? fmt::format(" (the command manager's +0x{:x})", at & 0xFFFF) :
++				fmt::format(" (+0x{:x}{})", at & 0x3FFFFFFF, (at & 0x40000000) ? " of the small allocator's half" : "");
++			if (why)
++				Log("[rb] 0132: the restore at frame {} to save point {}: NU's command buffer's half {} not merged: {}{}; put back whole as 0131 does (the "
++					"write pointer +0x{:x} now, +0x{:x} at the save point, +0x{:x} at the live save): the live frame's scene nodes past +0x{:x} are dropped",
++					K, p0, a.half, why, where, nL, nP, bp && bp->cmkOk ? (uint32)bp->cmkBytes.size() : 0, nP);
++			else
++				Log("[rb] 0132: the restore at frame {} to save point {}: NU's command buffer's half {} merged: the save point's words put back {} (its part to "
++					"+0x{:x}), the live run's words kept {} (written after the live save, +0x{:x}), the live nodes past it kept (+0x{:x} .. +0x{:x}), the "
++					"write pointer +0x{:x}; the small allocator {}", K, p0, a.half, put.size(), nP, kept, (uint32)bp->cmkBytes.size(),
++					(uint32)bp->cmkBytes.size(), nL, std::max(nL, nP), second ? fmt::format("{} put back, {} kept", put2.size(), kept2) :
++					std::string("not merged (not kept or on another half)"));
++		}
++		if (why)
++			return false;
++		// apply: the save point's words, the write pointer where the live one is short of P's part, the lists being built, the small allocator
++		for (uint32 o : put)
++			memcpy(memory_base + a.base + o, r.cmkBytes.data() + o, std::min<uint32>(4, nP - o));
++		if (nL < nP)
++			memory_writeU32(s_rbNuCm + 0x3C, r.cmkWp);
++		for (int i = 0; i < 8; i++)
++			if (wordPut[i] == 1)
++				memory_writeU32(s_rbNuCm + RB_CMK_WORDS[i], r.cmkWords[i]);
++		if (nP)
++			LatteBufferCache_notifyDCFlush(a.base, (nP + 0x3F) & ~0x3Fu);
++		if (second)
++		{
++			const uint32 n2 = (uint32)r.cmk2Bytes.size();
++			for (uint32 o : put2)
++				memcpy(memory_base + b2.base + o, r.cmk2Bytes.data() + o, std::min<uint32>(4, n2 - o));
++			if (b2.wp - b2.base < n2)
++				memory_writeU32(s_rbNuCm + 0x74 + 0x18, r.cmk2Wp);
++			if (n2)
++				LatteBufferCache_notifyDCFlush(b2.base, (n2 + 0x3F) & ~0x3Fu);
++		}
++		s_rbCmmMerged++;
++		s_rbCmmEarly += early;
++		s_rbCmmPut += put.size() + put2.size();
++		s_rbCmmKept += kept + kept2;
++		s_rbCmmLiveBytes += nL > (uint32)bp->cmkBytes.size() ? nL - (uint32)bp->cmkBytes.size() : 0;
++		return true;
++	}
++
+ 	// after a restore to save point p0: its half put back where the half in use is the save point's (0123 / 0124 see to it)
+ 	static void RbCmKeepAfterRestore(uint64 K, uint64 p0)
+ 	{
+@@ -10771,6 +10986,18 @@ namespace Smash4Probe
+ 		}
+ 		if (s_rbCmKeepMode != RB_CMK_ON)
+ 			return;
++		const sint64 tw = NowNs();                    // 0132: the put-back timed
++		auto timed = [tw]() {
++			const uint64 dt = (uint64)std::max<sint64>(NowNs() - tw, 0);
++			s_rbCmkRestoreNs += dt;
++			s_rbCmkRestoreMaxNs = std::max(s_rbCmkRestoreMaxNs, dt);
++		};
++		if (s_rbCmMergeOn && RbCmMergeAfterRestore(K, p0, r, a))
++		{
++			s_rbCmkWritten++;                         // 0132: merged with the live frame's scene nodes
++			timed();
++			return;
++		}
+ 		if (n)
+ 			memcpy(memory_base + a.base, r.cmkBytes.data(), n);
+ 		memory_writeU32(s_rbNuCm + 0x3C, r.cmkWp);
+@@ -10789,6 +11016,7 @@ namespace Smash4Probe
+ 				LatteBufferCache_notifyDCFlush(b.base, (t2 + 0x3F) & ~0x3Fu);
+ 		}
+ 		s_rbCmkWritten++;
++		timed();
+ 	}
+ 
+ 	// the command manager's node calls: lwz rV, 4(r31) (the vtable) at the site, the call through [vtable + 0xC] after it; a node
+@@ -10910,6 +11138,29 @@ namespace Smash4Probe
+ 			"count" : "off", s_rbCmkSaves, s_rbCmkSaves ? s_rbCmkBytes / s_rbCmkSaves : 0, s_rbCmkMaxBytes, s_rbCmkTooBig, s_rbCmkNone, s_rbCmkRestores,
+ 			s_rbCmkSame, s_rbCmkDiffer, s_rbCmkDiffWords, s_rbCmkWpDiffer, s_rbCmkWritten, s_rbCmkOther, s_rbCmkBusy, s_rbCmkNotKept,
+ 			!s_rbCgOn ? "off" : s_rbCgHooked ? "on" : "not hooked", s_rbCgChecked, s_rbCgSkipped, s_rbCgSkippedAll);
++		// 0132: the merges, the keep's copies' time and the presents' draws (Latte's thread counts those)
++		uint64 pn[2], pd[2], pz[2], pt[2];
++		for (int i = 0; i < 2; i++)
++		{
++			pn[i] = s_ptdN[i].exchange(0);
++			pd[i] = s_ptdDraws[i].exchange(0);
++			pz[i] = s_ptdNone[i].exchange(0);
++			pt[i] = s_ptdThin[i].exchange(0);
++		}
++		Log("[rb] {} session {} frame {}: 0132: NU's command buffer at the restores (CEMU_SMASH4_RB_CM_MERGE={}): merged with the live frame's scene "
++			"nodes {} (the save point's words put back {}, the live run's words kept {}, the live nodes past the live save kept {} bytes avg; a list "
++			"the live save already held another way, put back: its nodes from before the save dropped, {}), put back whole as 0131 (that frame's "
++			"scene dropped) {}: the live nodes reaching into the save point's part {}, a word both changed {}, no live save to compare with {}; "
++			"the keep's copies: at the saves {:.3f} ms avg ({:.3f} max), at the restores {:.3f} ms avg ({:.3f} max); "
++			"presents by the GPU's draws since the one before ({}): right after a restore {} ({:.1f} draws avg; none {}, under a quarter of the usual "
++			"{}), the others {} ({:.1f} avg; none {}, under a quarter {})", when, s_sessionIndex, s_frame, s_rbCmMergeOn ? "on" : "off",
++			s_rbCmmMerged, s_rbCmmPut, s_rbCmmKept, s_rbCmmMerged ? s_rbCmmLiveBytes / s_rbCmmMerged : 0, s_rbCmmEarly,
++			s_rbCmmOverlap + s_rbCmmBoth + s_rbCmmNoBase, s_rbCmmOverlap, s_rbCmmBoth, s_rbCmmNoBase,
++			s_rbCmkSaves ? s_rbCmkSaveNs / 1e6 / s_rbCmkSaves : 0.0, s_rbCmkSaveMaxNs / 1e6, s_rbCmkWritten ? s_rbCmkRestoreNs / 1e6 / s_rbCmkWritten : 0.0,
++			s_rbCmkRestoreMaxNs / 1e6, GpuGuardOn() ? "0129's guard on" : "not counted: CEMU_SMASH4_GPU_GUARD=0", pn[1], pn[1] ? (double)pd[1] / pn[1] : 0.0,
++			pz[1], pt[1], pn[0], pn[0] ? (double)pd[0] / pn[0] : 0.0, pz[0], pt[0]);
++		s_rbCmmMerged = s_rbCmmPut = s_rbCmmKept = s_rbCmmLiveBytes = s_rbCmmOverlap = s_rbCmmBoth = s_rbCmmNoBase = s_rbCmmEarly = 0;
++		s_rbCmkSaveNs = s_rbCmkSaveMaxNs = s_rbCmkRestoreNs = s_rbCmkRestoreMaxNs = 0;
+ 		s_rbCmkSaves = s_rbCmkBytes = s_rbCmkMaxBytes = s_rbCmkTooBig = s_rbCmkNone = 0;
+ 		s_rbCmkRestores = s_rbCmkSame = s_rbCmkDiffer = s_rbCmkDiffWords = s_rbCmkWpDiffer = s_rbCmkWritten = 0;
+ 		s_rbCmkOther = s_rbCmkBusy = s_rbCmkNotKept = 0;
+@@ -11848,6 +12099,7 @@ namespace Smash4Probe
+ 		if (d.stage == 0 && !(v & RB_GD_SKIP))
+ 			return false;                                // recorded at stage 1
+ 		s_gdChecked.fetch_add(1, std::memory_order_relaxed);
++		s_ptDrawsNow.fetch_add(1, std::memory_order_relaxed);   // 0132: this present's draws
+ 		RbAtomicMax(s_gdMaxCount, d.count);
+ 		RbAtomicMax(s_gdMaxInst, d.instances);
+ 		RbAtomicMax(s_gdMaxSpan, span);
+@@ -13045,7 +13297,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0131";
++	static std::string s_netHelloPatches = "0101-0132";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -15302,6 +15554,8 @@ namespace Smash4Probe
+ 			s_rbCmKeepMode = IEq(ck, "count") ? RB_CMK_COUNT : (!strcmp(ck, "0") || IEq(ck, "off")) ? RB_CMK_OFF : RB_CMK_ON;
+ 		s_rbCgOn = !(Setting("CEMU_SMASH4_RB_CM_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_GUARD"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_GUARD"), "off")));     // 0131
++		s_rbCmMergeOn = !(Setting("CEMU_SMASH4_RB_CM_MERGE") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_MERGE"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_CM_MERGE"), "off")));     // 0132
+ 		s_rbDcOn = !(Setting("CEMU_SMASH4_RB_DL_CALL") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_CALL"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_CALL"), "off")));       // 0057
+ 		s_rbRcMode = 2;                               // 0058
+@@ -15467,6 +15721,10 @@ namespace Smash4Probe
+ 				"not kept (off: CEMU_SMASH4_RB_CM_KEEP=0)", !s_rbCgOn ? "not checked (off: CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbCgHooked ?
+ 				"checked before it runs them: one whose vtable isn't the game's is not run, with the rest of its list (on)" :
+ 				"not checked (the code isn't the expected code)");
++			if (s_rbCmKeepMode == RB_CMK_ON)
++				Log("[rb] 0132: a restore's put-back {}; presents counted by the GPU's draws since the one before", s_rbCmMergeOn ?
++					"merged with what the live frame's scene render added after the live save (on, the default): the save point's part put back, the "
++					"render's links and nodes kept" : "whole, as 0131 (off: CEMU_SMASH4_RB_CM_MERGE=0)");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+ 				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?
+ 				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 sets (CEMU_SMASH4_RB_EFT_VIEWBIND=copy)");

@@ -1097,6 +1097,76 @@ its place in the buffer, the frame and the restore: a stale node the keep didn't
 No crash past DK's KOs and no desync: 0131 was it. A crash with "0131: ctr ... isn't code" in its report: a call the guard doesn't
 cover, the note says where its node is.
 
+## Run 73: N4 passed the KO, but choppy (0132)
+
+**What happened.** N4 again on the build with 0101 - 0131 (two Cemus over loopback, the host on the C8 tape, the guest live): the match
+ran to its end (battle frame 3821 / 3822) with no crash and no desync (the G lines agree host and guest through the match; the first
+difference, at 3839, is after it), but "now it's drawn extremely laggy at 60fps. All elements of the game seemed laggy during the
+match" and "The game wasn't running slower, it was very choppy though". Run 72's N4 on 0129 / 0130 had been smooth at 60.
+
+**What the logs say** (N4H / N4J probe logs; run 72's N4J on 0129 for comparison):
+- The presents' pace is run 72's: 0063 59.5 - 59.7 presents a second in every match window, 17 - 38 late (over 20 ms) per 600 frames
+  (run 72: 27 - 33), the longest ~31 ms; 0040 600 presents shown per 600 frames. Not a pacing problem.
+- 0131's keep is cheap and did what it was made to: 380 - 435 restores per 600 frames, every one "different" and "put back", none on
+  the other half, the command manager idle at all but one, no node not run; the saves 7.7 - 8.1 KB on average, 58 KB at most.
+- Every 0131 restore line: "the write pointer +0xd180 now, +0x1e00 at the save", the first word different +0xa8, `0x00000000` at the
+  save and now `0x3a042ba0` (half 1's +0x1e20; half 0's lines `0x39e42ba0`): a list head in the half's first 0x140 bytes now pointing
+  just past the save's write pointer.
+- 0129's draws checked per 600 frames during the match: guest 37,211 / 49,430 / 41,375 / 51,185 / 39,071, host 48,420 / 41,909 /
+  41,459 / 46,575 / 46,895, against run 72's 135,360 / 137,317 / 145,057 with the same rollback rate (run 72: ~403 - 414 restores per
+  600; run 73: 379 - 435). Divided by the frames *without* a restore, run 73 gives 225 - 236 draws a frame in all ten match windows on
+  both sides, run 72's rate per frame (226 - 242): **the frames with a restore drew nothing at all**, the others drew in full.
+
+**The cause.** The main loop runs (0065's marks) save, the draw side's wait for the render, its return, the render's kick, the step,
+the step's return, and the scene render (`core0_scene_render`) works from its kick, during the step and after it. It adds the frame's
+scene nodes to NU's command buffer's half in use (~0xB380 bytes, past the step's ~0x1E00) and links them into the half's lists; the next
+draw side hands the half over and the command manager runs it. Those nodes are all of a frame's draws (re-run passes skip their render,
+0023, and draw nothing: run 72's ~233 draws a frame were the live renders'). The live save at the step return (K + 1) mostly comes
+before the render has added anything (the 0x1E00 at the saves), and a rollback first waits for the render to finish (0032 / 0035): the
+half then holds 0xD180. 0131's restore put the half back to the save point's, write pointer, lists and bytes: the render K's nodes were
+unlinked (+0xa8 back to 0) and the re-run's draw side allocated over them. The batch's first hand-over (the re-run of p0 - 1's draw side)
+is the present that the live render's credit makes the one shown (0040): it drew no scene, so the screen kept the picture before it.
+With a restore on ~2 frames of 3, two of every three presents showed the previous picture again, at a steady 60 presents a second and
+full game speed: choppy, everything at once. The keep's copy cost (8 KB a save) and the presents' pace are not it; 0123 / 0124's halves
+are not involved (no restore on the other half).
+
+Not proven: the frame-by-frame link (the logs count per 600 frames; 0129 doesn't say which present a draw went to). The fit is exact
+across ten windows on two machines and the mechanism follows from the 0131 lines, but it is a fit of counts, not a per-frame reading.
+
+**0132** (`cemu/README.md`, "0132"):
+- `CEMU_SMASH4_RB_CM_MERGE` (on by default; `0` / `off`: 0131's put-back): a restore merges three copies of the half: the save point's (P,
+  what the restored state points at), the live save made at this step return (B: the batch's K + 1, the latest keep, on this half) and
+  the half now (L). A word written after B (L != B: the render's links) stays; any other word up to P's write pointer takes P's value
+  (0131's protection: the save point's step part as it left it, so run 72's crash stays fixed); past P's write pointer the half stays (the
+  render's nodes) with the live write pointer. The lists being built and the small allocator the same. Where it can't merge (a word
+  both P and the render changed from B; the render's nodes past B's write pointer where P's part reaches: the step part shrank, run 72's
+  case, the two can't share the addresses; no live save B) it puts the half back whole as 0131 (that frame's scene dropped, counted).
+- The presents' GPU draws counted: 0129's guard counts each draw on Latte's thread, each present takes the count since the one before,
+  apart for the presents right after a restore: the average, none, under a quarter of the usual. A present with none is a stale picture.
+- The keep's copies timed (at the saves, at the restores).
+- Tests: `rollback_store_test.cpp`'s `TestCmMerge0132` adds the live render to 0131's draw model (its nodes after the live save, linked,
+  a present credit; the hand-over's list is the picture; the step part's length changing every 50 frames). 1495 batches: merged 1459,
+  every present shown is the latest render's frame once but the 36 where the step part shrank, every node run after a restore the right
+  one, the state the straight run's. 0131's put-back in the same model: a stale present after every one of the 1495 restores (run 73).
+  The keep off: the presents right, 116 raw-data nodes run (run 72's crash). Both test files pass (the store test also with
+  AddressSanitizer and UBSan).
+
+**Run 74: what to look for.** N4 again on 0101 - 0132 (`patches-applied.txt` up to `0132-smash4-cm-merge-render-nodes.patch`; no bat
+changed). The picture should be run 72's: smooth at 60, no choppiness, nothing drawn from another frame. In both probe logs:
+- the startup line "[rb] 0132: a restore's put-back merged with what the live frame's scene render added after the live save (on, the
+  default) ...";
+- the 600-frame "0132:" lines: "merged" near the restores' count; "put back whole" small (each is a frame's scene dropped, as 0131: the
+  reason with it: "the live nodes reaching into the save point's part" when the step part shrank across a batch, e.g. at a KO; "a word
+  both changed" or "no live save to compare with" shouldn't happen); "a list the live save already held another way" small (a render
+  that linked before the step returned: its nodes dropped);
+- "presents by the GPU's draws": "right after a restore" with about the same draws avg as "the others" (~230 in a match), "none" no more
+  than "put back whole" plus "a list the live save already held another way";
+- 0129's draws checked back near run 72's (135 thousand or more per 600 frames in the match);
+- 0131's lines as in run 73 ("not run" 0) and no crash past the KOs (0132 keeps 0131's put-back for the save point's part), no desync.
+If it is still choppy with "right after a restore" drawing in full, the cause is elsewhere (send the clip and both logs); if "none"
+right after a restore is high with "merged" high too, the render's nodes aren't the only words it loses (the 0132 restore lines give
+the write pointers: send them).
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
