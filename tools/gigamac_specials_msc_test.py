@@ -29,7 +29,9 @@ floor). Checked:
   caught (the throw's link event goes to the linked fighter); no flag (a fighter in the capture by someone else's grab,
   a fighter in another status): no catch; a flag left from the leap: cleared by the punch's start; the catch window;
 - T: the throw: motion 0x26D (his ThrowLw; v16: the wind-up to motion frame 9 at 0.8 / 3, held 9 frames, the slam to the
-  release (17) at 0.8 / 3, then 0.8: 107 game frames, the release on the 72nd; v15: 0.8 throughout, 56 / 23; the
+  release (17) at 0.8 / 3, then 0.8: 107 game frames, the release on the 72nd; v17: the slam from the pause's end at
+  0.8 (the throw's speed) through the release to the end: 87 game frames, the release on the 52nd; v15: 0.8
+  throughout, 56 / 23; the
   victim's rate in the link event the one that meets him at the release; the quake kind 7 + rumble 0x12 at the release
   and every 12 frames, 5 in all, none after; a KO after the release stops them, a hit before it starts none); in the air his fall speed clamped to
   -0.6 within a few frames (from the punch's dive), no drift; HIGH: stays in the air through the release frame,
@@ -60,7 +62,8 @@ APEX = {}
 THROWN = {}
 LEN = {0x25d: 30, 0x265: 30, 0x269: 47, 0x26d: 45, 0x271: 52}
 JUMP_RATE, BLOW_RATE, THROW_RATE = 0.625, 1.25, 0.8
-WIND_RATE = SLAM_RATE = 0.8 / 3.0  # v16: gm_ss_windup_rate / gm_ss_slam_rate
+WIND_RATE = 0.8 / 3.0             # v16: gm_ss_windup_rate
+SLAM_RATE = 0.8                    # v17: gm_ss_slam_rate (v16: 0.8 / 3): from the pause's end at the throw's speed
 PEAK, PAUSE = 9, 9                 # v16: gm_ss_peak (his hands' highest in ThrowLw) / gm_ss_pause
 QUAKE_KIND, QUAKE_EVERY, QUAKE_N, RUMBLE = 7, 12, 5, 0x12
 VICTIM_RATE = 17.0 / (PEAK / WIND_RATE + PAUSE + (17.0 - PEAK) / SLAM_RATE)
@@ -349,7 +352,7 @@ def catch_checks(c):
     run(s, 2)
     ok = len(s.links) == 1 and s.links[0][1][:3] == (0x271b, 0xb, 0x7f)
     check('C: the link event once on the throw\'s first main frame: ThrownLw (0x7f)', ok, str(s.links))
-    check('C: v16: the thrown rate %.4f in 0x1000006 (the victim\'s ThrownLw reaches the release with him), the victim '
+    check('C: v16 / v17: the thrown rate %.4f in 0x1000006 (the victim\'s ThrownLw reaches the release with him), the victim '
           'id in 0x11000005' % VICTIM_RATE,
           abs(s.floats.get(0x1000006, 0) - VICTIM_RATE) < 1e-5 and s.ints.get(0x11000005) == VICTIM_ID,
           '%.5f' % s.floats.get(0x1000006, 0))
@@ -397,14 +400,21 @@ def throw_checks(c):
           % (PEAK, PAUSE, pk or -1), k_pause is not None and n_pause == PAUSE and
           all(abs(x - WIND_RATE) < 1e-4 for x in rates[:k_pause]) and PEAK <= th[k_pause]['mf'] < PEAK + WIND_RATE + 1e-4
           and len(set(round(r['mf'], 5) for r in th[k_pause:k_slam])) == 1, str(rates[:4]))
-    check('T: v16: the slam at 0.8 / 3 to the release (motion %d), then 0.8 to the end' % RELEASE,
+    check('T: v17: the slam at %.4f from the pause\'s end to the release (motion %d), then 0.8 to the end'
+          % (SLAM_RATE, RELEASE),
           k_rel is not None and all(abs(x - SLAM_RATE) < 1e-4 for x in rates[k_slam:k_rel]) and
           all(abs(x - THROW_RATE) < 1e-4 for x in rates[k_rel + 1:-1]), str(rates[k_slam - 1:k_slam + 2]) + ' ... ' +
           str(rates[k_rel - 1:k_rel + 3]))
     old_rel, old_len = math.ceil(RELEASE / THROW_RATE), math.ceil((LEN[0x26d] - 1) / THROW_RATE)
     THROWN['release'], THROWN['len'], THROWN['old'] = k_rel + 1, len(th), (old_rel + 1, old_len + 1)
+    check('T: v17: from the pause\'s end (his hands start down) every frame at the throw\'s speed 0.8, the release and '
+          'after included (the wind-up and the pause as v16)', k_slam is not None and
+          all(abs(x - THROW_RATE) < 1e-4 for x in rates[k_slam:-1]) and abs(SLAM_RATE - THROW_RATE) < 1e-9,
+          str(sorted(set(rates[k_slam:-1]))))
+    check('T: v17: the release on the throw\'s 52nd game frame (v16: 72), 87 frames in all (v16: 107)',
+          k_rel + 1 == 52 and len(th) == 87, 'release %d, %d frames' % (k_rel + 1, len(th)))
     vic = VICTIM_RATE * (k_rel + 1)
-    check('T: v16: the victim\'s ThrownLw at %.4f reaches the release frame with him (motion %.2f at his release, game '
+    check('T: v16 / v17: the victim\'s ThrownLw at %.4f reaches the release frame with him (motion %.2f at his release, game '
           'frame %d of the throw)' % (VICTIM_RATE, vic, k_rel + 1), abs(vic - RELEASE) <= VICTIM_RATE + 0.1)
     k = first(th, lambda r: r['vy'] >= -0.6 - 0.05)
     check('T: in the air the fall speed clamped to -0.6 within 6 frames (from -7.5)', k is not None and k <= 6,
@@ -592,8 +602,8 @@ def main():
     check('v16: no side special status goes to FallSpecial (no func_16(0x10) in the leap / punch / landing / throw '
           'loops)', all(b and 'func_16(0x10' not in b for b in body.values()), str({k: bool(v) for k, v in body.items()}))
     if THROWN:
-        print('     the throw (from its first frame): the release on game frame %d (v15: %d), %d frames in all (v15: %d)'
-              % (THROWN['release'], THROWN['old'][0], THROWN['len'], THROWN['old'][1]))
+        print('     the throw (from its first frame): the release on game frame %d (v16: 72, v15: %d), %d frames in all '
+              '(v16: 107, v15: %d)' % (THROWN['release'], THROWN['old'][0], THROWN['len'], THROWN['old'][1]))
     print('%d failure(s)' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

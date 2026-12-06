@@ -2,7 +2,7 @@
 """Giga Mac's air run (v5, its X speed v6's; fighters/gigamac/README.md "Air run") in his compiled MSC, run frame by frame in the MSC
 interpreter of tools/rolloff_hold_test.py with the game's modules mocked:
 
-  python3 tools/gigamac_airrun_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c]
+  python3 tools/gigamac_airrun_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--param FIGHTER_PARAM.bin]
 
 The status flow is the game's: a request (func_16 -> func_79 -> StatusModule(3)) is shifted at the next frame (the
 shift's gm_ar_shift as func_6 calls it, the status's pre, its main; func_78's loop registered, not run), then every
@@ -13,6 +13,11 @@ jump take-off speed (kinetic type 1: FULL / SHORT by the jump button), the motio
 CANCEL below) and the ACMD flags of the smash charge (frame 8). Each check prints ok / FAIL; exit 1 on a failure.
 v13 (README "GigaMac v13"): B / J the let-go grace (GRACE frames), K the forward tilt out of the air run by the stick's tilt
 range and the C-stick's tilt setting (as the exe presses it: CSTICK_TILT), a press buffered into a move's cancel window.
+v17 (README "GigaMac v17"): Q the jumpsquat (JS_FRAMES, kind 0x49's jump_squat_frame 14; v3 - v16: 5): out of Wait, Walk,
+Dash, Run, RunBrake, the turns, Squat, the shield, the press on frame 0, off the ground on frame 14 (and on frame 5 with
+v16's 5: the count is the param's), the JumpSquat motion's rate, the air run's ground jump; with --param, the file's
+kind 0x49 row (jump_squat_frame 14, weight 170) and Little Mac's / littlemacg's unchanged. Every jump in the other
+sections uses JS_FRAMES.
 """
 import os
 import re
@@ -27,7 +32,11 @@ FAILS = []
 GRAV, MAXF = 0.12, 2.2          # his air_accel_y / air_speed_y_stable (kind 0x49's fighter_param)
 FULL, SHORT = 3.0, 1.9          # mock take-off speeds of the jump kinetic (type 1)
 DFLT_LEN, DFLT_CANCEL = 34, 30  # mock motion length / cancel frame
-LEN = {0x18: 6, 0x4e: 34, 0x12: 40}
+# v17: kind 0x49's jump_squat_frame (fighter_param 12; v3 - v16: 5, vanilla Giga Mac's / Little Mac's) and the JumpSquat
+# motion's length (main.pac's FitLittlemacBodyMainA03JumpSquat.omo: 3 frames; the count doesn't depend on it: func_584
+# plays it at length / jump_squat_frame)
+JS_FRAMES, JS_FRAMES_OLD = 14, 5
+LEN = {0x18: 3, 0x4e: 34, 0x12: 40}
 CANCEL = {0x4e: 30}
 LOOPED = (0x12,)                # the Run motion loops
 GROUND_KINETICS = (0x6, 0x7, 0xE, 0xF, 0x1B, 0x46)   # (mock: no gravity in these)
@@ -148,7 +157,7 @@ class Sim:
                 self.floats[a[2]] = f(a[1])
             elif op == 0x6:
                 return self.ints.get(a[1], {0x1300005b: 60, 0x1300005c: 60, 0x1300005d: 60, 0x15000001: 40,
-                                            0x15000000: 6, 0x12000027: 3, 0x1300000c: 6}.get(a[1], 0))
+                                            0x15000000: 6, 0x12000027: 3, 0x1300000c: JS_FRAMES}.get(a[1], 0))
             elif op == 0x7:
                 self.ints[a[2]] = a[1]
             elif op == 0x9:
@@ -453,10 +462,16 @@ def vys(tr):
 
 def main():
     global MSC
-    if len(sys.argv) not in (2, 3):
+    argv = sys.argv[1:]
+    fp = None
+    if '--param' in argv:
+        k = argv.index('--param')
+        fp = argv[k + 1]
+        argv = argv[:k] + argv[k + 2:]
+    if len(argv) not in (1, 2):
         sys.exit(__doc__)
-    MSC = sys.argv[1]
-    c = sys.argv[2] if len(sys.argv) == 3 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
+    MSC = argv[0]
+    c = argv[1] if len(argv) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     FWD = (1.0, 0.0)
     N = 150
 
@@ -693,7 +708,7 @@ def main():
         s = fresh(c)
         frames(s, 30, stick=FWD)
         tr = [s.step(cmd=0x200000, stick=FWD, held=held)]
-        tr += frames(s, 10, stick=FWD, held=held)
+        tr += frames(s, JS_FRAMES + 5, stick=FWD, held=held)
         sq = [i for i, r in enumerate(tr) if r['st'] == 0xA]
         ref = base[30:30 + len(tr)]
         up = next(i for i, r in enumerate(tr) if r['vy'] > 0)                  # the take-off frame
@@ -784,6 +799,7 @@ def main():
 
     grace_checks(c, FWD)
     tilt_checks(c, FWD)
+    jumpsquat_checks(c, FWD, fp)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0
 
@@ -842,13 +858,97 @@ def grace_checks(c, FWD):
         frames(s, 30, stick=FWD)
         frames(s, GRACE - 2, stick=st)
         s.step(cmd=0x200000, stick=st, held=('jump',))
-        for _ in range(12):
+        for _ in range(JS_FRAMES + 6):
             s.step(stick=st, held=('jump',))
             if s.G('global4') == 0xB:
                 break
         cv.append(i2f(s.G('gm_ar_cv')) if s.G('global4') == 0xB else 0.0)
     check('J: a jump on let-go frame %d carries the air run\'s speed at that moment (%.3f; the same frame with the stick '
           'held: %.3f)' % (GRACE - 1, cv[0], cv[1]), abs(cv[0] - cv[1]) < 1e-6 and cv[0] > 0)
+
+
+class JSim(Sim):
+    """the Sim with no item held (ItemModule(0x11): none, so Wait's pre doesn't hand over to an item status)"""
+    def sys(self, sid, a):
+        if sid == 0x3E and a and a[0] == 0x11:
+            return NONE
+        return Sim.sys(self, sid, a)
+
+
+def jump_from(c, st, n_js, stick=(0.0, 0.0), warm=0, n=None):
+    """status st on the ground (warm frames before), the jump button on frame 0: the records from frame 0 on (the
+    press on the status's first frame: the mock's stick thresholds are 0, so a neutral stick held turns some of them
+    to Squat)"""
+    s = JSim(MSC, c, floor=0.0)
+    s.ints[0x1300000c] = n_js
+    s.shift(st)
+    s.kinetic(0xE)
+    for _ in range(warm):
+        s.step(stick=stick)
+    return s, [s.step(stick=stick, cmd=0x200000 if i == 0 else 0, held=('jump',)) for i in range(n or n_js + 8)]
+
+
+def js_count(tr):
+    """(the first JumpSquat record, its records on the ground, the record he leaves the ground on, the first Jump)"""
+    k = next((i for i, r in enumerate(tr) if r['st'] == 0xA), None)
+    air = next((i for i, r in enumerate(tr) if r['sit'] == 2), None)
+    j = next((i for i, r in enumerate(tr) if r['st'] == 0xB), None)
+    return k, sum(1 for r in tr if r['st'] == 0xA and r['sit'] == 0), air, j
+
+
+def jumpsquat_checks(c, FWD, fp=None):
+    # ---- Q (v17): the jumpsquat: kind 0x49's jump_squat_frame (fighter_param 12) 14 (v3 - v16: 5, Little Mac's /
+    # vanilla Giga Mac's). JumpSquat (0xA) is Little Mac's: its motion init (func_584) plays the JumpSquat motion at
+    # length / jump_squat_frame (+ 0.001 when under 1), its exec (func_489) takes off (the air, the jump kinetic, flag
+    # 0x1e000099) on the frame the motion's next step reaches its end, its main goes on to Jump (0xB) the frame after.
+    # Every way into it plays the same status, so the count is the param's whatever he jumps out of.
+    if fp:
+        import fighter_param as FPM
+        pf = FPM.ParamFile(fp)
+        row = {k: (pf.entry(k)[12].v, pf.entry(k)[33].v) for k in (0x49, 0x29, 0x3C)}
+        check('Q: %s: kind 0x49 (Giga Mac) jump_squat_frame %d (v17: 14; v3 - v16: 5), weight %g (v17: 170; v3 - v16: '
+              '140); Little Mac (0x29) %d / %g, littlemacg (0x3C) %d / %g unchanged (5 / 82, 5 / 140)' % (
+                  os.path.basename(fp), row[0x49][0], row[0x49][1], row[0x29][0], row[0x29][1], row[0x3C][0],
+                  row[0x3C][1]),
+              row[0x49] == (JS_FRAMES, 170.0) and row[0x29] == (5, 82.0) and row[0x3C] == (5, 140.0))
+    srcs = ((0x0, 'Wait', (0.0, 0.0)), (0x1, 'Walk (its first frame, before the stride lock)', (0.6, 0.0)),
+            (0x3, 'Dash', FWD), (0x4, 'Run', FWD), (0x5, 'RunBrake', (0.0, 0.0)), (0x6, 'Turn', (0.0, 0.0)),
+            (0x7, 'TurnDash', (0.0, 0.0)), (0x8, 'TurnRun', FWD), (0x11, 'Squat', (0.0, 0.0)),
+            (0x12, 'SquatWait', (0.0, 0.0)), (0x1B, 'GuardOn (out of shield)', (0.0, 0.0)),
+            (0x1C, 'Guard (out of shield)', (0.0, 0.0)), (0x1E, 'GuardOff (3 frames in)', (0.0, 0.0)))
+    for n_js, label in ((JS_FRAMES, 'v17'), (JS_FRAMES_OLD, 'v16\'s 5: the same code counts the param')):
+        bad = []
+        for st, name, stick in srcs:
+            s, tr = jump_from(c, st, n_js, stick=stick, warm=3 if st == 0x1E else 0)
+            k, ng, air, j = js_count(tr)
+            if not (k == 1 and ng == n_js - 1 and air == n_js and tr[air]['y'] > 0 and tr[air]['st'] == 0xA
+                    and j == n_js + 2 and all(r['st'] == 0xA for r in tr[1:n_js + 2])):
+                bad.append('%s: JumpSquat from %s, %s on the ground, air at %s, Jump at %s' % (name, k, ng, air, j))
+        check('Q: %s: jump_squat_frame %d: from each of %s: the press on frame 0, JumpSquat from frame 1, on the ground '
+              'through frame %d, off the ground (the take-off: the air, rising) on frame %d (the press + %d), Jump (0xB) '
+              'from frame %d' % (label, n_js, ', '.join(n for _s, n, _t in srcs), n_js - 1, n_js, n_js, n_js + 2),
+              not bad, '; '.join(bad))
+    # the JumpSquat motion's rate: length / 14 (+ 0.001), the motion's end reached on the take-off frame
+    s, tr = jump_from(c, 0x3, JS_FRAMES, stick=FWD)
+    r_js = [r for r in tr if r['st'] == 0xA]
+    want = LEN[0x18] / float(JS_FRAMES) + 0.001
+    rates = [i2f(a[3]) for sid, a in s.calls if sid == 0x12 and a and a[0] == 0x1 and a[1] == 0x18]
+    check('Q: the JumpSquat motion (0x18, %d frames) at %d / %d + 0.001 = %.4f (func_584); still on the ground '
+          'before the take-off frame' % (LEN[0x18], LEN[0x18], JS_FRAMES, want),
+          r_js and r_js[0]['mot'] == 0x18 and len(rates) == 1 and abs(rates[0] - want) < 1e-6 and
+          all(abs(tr[i]['y']) < 1e-9 and tr[i]['sit'] == 0 for i in range(1, JS_FRAMES)), str(rates))
+    # the air run's (ledge run's) ground jump: his JumpSquat in the air, the same count
+    for held, name in ((('jump',), 'full hop'), ((), 'short hop')):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        tr = [s.step(cmd=0x200000, stick=FWD, held=held)] + frames(s, JS_FRAMES + 6, stick=FWD, held=held)
+        sq = [i for i, r in enumerate(tr) if r['st'] == 0xA]
+        up = next((i for i, r in enumerate(tr) if r['vy'] > 0), None)
+        j = next((i for i, r in enumerate(tr) if r['st'] == 0xB), None)
+        check('Q: the air run\'s ground jump (%s): JumpSquat in the air from frame 1, the take-off on frame %d (the press '
+              '+ %d), Jump from frame %d' % (name, JS_FRAMES, JS_FRAMES, JS_FRAMES + 2),
+              sq[:1] == [1] and up == JS_FRAMES and j == JS_FRAMES + 2, 'JumpSquat %s, up %s, Jump %s' % (
+                  sq[:1] + sq[-1:], up, j))
 
 
 def tilt_checks(c, FWD):

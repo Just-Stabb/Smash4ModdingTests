@@ -39807,8 +39807,10 @@ float gm_ss_throw_rate() { return 0.8f; }      // the command throw: his ThrowLw
 // with his arms up"): ThrowLw's motion frames 0 - gm_ss_peak() (the wind-up to his hands' highest, frame 9: LHandN
 // 25.2, RHandN 23.8 up in main.pac's animation) at gm_ss_windup_rate(), held there gm_ss_pause() frames (rate 0), the
 // slam on to the release (Throw_Applier, gm_ss_release()) at gm_ss_slam_rate(), then gm_ss_throw_rate()
+// v17 (the user: "side special's throw begins moving faster from the part where he begins slamming his hands down"):
+// the slam (from the pause's end) at the throw's own speed 0.8 (v16: 0.8 / 3); the wind-up and the pause as v16
 float gm_ss_windup_rate() { return 0.26666667f; } // 0.8 / 3
-float gm_ss_slam_rate() { return 0.26666667f; }   // 0.8 / 3 (the whole startup to the release 3x slower)
+float gm_ss_slam_rate() { return 0.8f; }          // v17: = gm_ss_throw_rate() (v16: 0.8 / 3)
 float gm_ss_peak() { return 9.0f; }
 int gm_ss_pause() { return 9; }
 float gm_ss_release() { return 17.0f; }            // tools/gigamac_side_special.py THROW_RELEASE

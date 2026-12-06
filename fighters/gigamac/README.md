@@ -1758,6 +1758,93 @@ walk only uses the most forward walk speed, rather than having different speeds"
 installed over v15 (keep v15's `cross_f.rpx` `1ed84190`, v14's ACMD / main.pac / vl, fighter_param, v1's littlemacg).
 `port_check.py` over v3 - v16: 0 errors, 16 warnings (as v15).
 
+## GigaMac v17: a 14-frame jumpsquat, weight 170; the command throw's slam at full speed
+
+The user's words (with a screenshot of the arms-up peak of the side special's throw): "Can you make it so Giga Mac has a
+14 frame jumpsquat and that side special's throw begins moving faster from the part where he begins slamming his hands
+down?"; then: "and please adjust his weight to 170". No exe, ACMD, motion or vl change.
+
+    python3 tools/fighter_param.py set V8_FIGHTER_PARAM.bin fighter_param.bin 0x49 jump_squat_frame=14 weight=170
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_airrun_msc_test.py gigamac.mscsb --param fighter_param.bin      (section Q: the jumpsquat)
+    python3 tools/gigamac_specials_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --pac main.pac --vbn model.vbn
+    (and the walk / bomb / tread tests with the same fighter_param.bin, the solid / dash tests, msc_stack_check)
+
+### The jumpsquat: 14 frames (`param/fighter/fighter_param.bin`, kind 0x49's row)
+
+- **Where it comes from:** fighter_param word 12, `jump_squat_frame` (u32, id `0x1300000C`, "Jump Startup Frames" in
+  `reference/fighter_param_attributes.csv`). Kind 0x49's row (added by v3 as a copy of vanilla Giga Mac's, v8's walk
+  stats) had **5** (vanilla Giga Mac's and Little Mac's). His MSC's JumpSquat (status 0xA, Little Mac's code) reads it:
+  the motion init (`func_584`) plays the JumpSquat motion (0x18, `FitLittlemacBodyMainA03JumpSquat.omo`, 3 frames) at
+  length / `jump_squat_frame` (+ 0.001 when under 1), the exec (`func_489`) takes off (the air situation, the jump
+  kinetic, flag `0x1E000099`) on the frame the motion's next step reaches its end, and the main goes on to Jump (0xB).
+  Nothing hard-codes a frame, so the param alone sets it, whatever the motion's length.
+- **The change: 5 -> 14** in kind 0x49's row only (byte offset `0x1F907` of v8's file; Little Mac (0x29) 5 and littlemacg
+  (0x3C) 5 untouched). Shipped as the file, as v8 and GigaMac_params shipped it: v8's (sha1 `80631c60...`, the user's
+  `4a240aa0` + his row) with the two words of this version changed, nothing else (2 bytes differ). The same command on
+  the user's own file gives the same change if it has moved on since.
+- **Measured** (`gigamac_airrun_msc_test.py` section Q, the compiled MSC in the status-flow simulator): the jump pressed
+  on frame 0 (in Wait, Walk before its stride lock, Dash, Run, RunBrake, Turn, TurnDash, TurnRun, Squat, SquatWait,
+  GuardOn / Guard / GuardOff: out of shield), JumpSquat from frame 1, on the ground through frame 13, **off the ground on
+  frame 14** (the take-off: in the air and rising that frame), Jump from frame 16 (the frame after JumpSquat's main sees
+  the take-off flag). With 5 the same run takes off on frame 5: the count is the param's, in the same sense as vanilla's
+  5. The motion's rate 3 / 14 + 0.001 = 0.2153; any motion length (1 - 20 tried) gives the same 14.
+- **What uses it** (none assumes 5): the air run's (ledge run's) ground jump plays his JumpSquat in the air with the
+  ramp's fall, so it now lasts 14 frames there too (falling slowly, the X held) before Jump; the short hop is the jump
+  button let go before the take-off (`func_547`), so its window is now 14 frames; up smash / up special out of JumpSquat
+  (its enable flags) are open through all 14; the explosion charge is 0 from JumpSquat's first frame (as before); the
+  stride lock, the solidity, the tread / footstool rules, the guard point, the dash and the side special don't read it.
+  The tests' mock now uses 14 and the JumpSquat motion's 3 frames (`JS_FRAMES`, `LEN[0x18]`); the air-run / dash /
+  tread jumps pass with it.
+
+### Weight 170 (the same file and row)
+
+- fighter_param word 33, `weight` (float, id `0x03000021`): kind 0x49 **140 -> 170** (vanilla Giga Mac's 140; byte
+  offset `0x1F96E`, `0x430C0000` -> `0x432A0000`). Little Mac 82 and littlemacg 140 unchanged.
+- His MSC doesn't read his weight (no `0x3000021` anywhere in gigamac.c), and none of the tests assume 140: the bomb
+  test's knockback figures are for the fighters he hits (weight 100 / 60), the solidity and the throw's victim handling
+  don't use weight. In game it is the knockback formula's 200 / (weight + 100): its damage-dependent part x 0.741 instead
+  of x 0.833 (about 11 % less), and weight-dependent throws on him play slower, as the game does for any weight.
+
+### The command throw's slam at the throw's speed (`gm_ss_slam_rate()`, 0x15F's loop)
+
+- `gm_ss_slam_rate()` **0.8** (v16: 0.8 / 3): from the end of the pause at the arms-up peak (ThrowLw's motion frame 9, the
+  user's screenshot), when his hands start down, the throw plays at its normal speed 0.8 (v15's) through the release and
+  after. Kept: the wind-up 0 - 9 at 0.8 / 3 (`gm_ss_windup_rate()`), the 9-frame pause (`gm_ss_pause()`), the gentle fall,
+  landing not stopping it, the guard point off, the POW quake x 5 from the release, Fall (no special fall), the charge.
+- **Timing** (game frames from the throw's first, the specials test's run): the wind-up to motion 9.07 on frame 33, held
+  frames 34 - 42, the slam from frame 43 (9.87, then + 0.8 a frame), **the release (motion 17, Throw_Applier, the quake)
+  on frame 52** (v16: 72; v15: 23), **87 frames in all** (v16: 107; v15: 56).
+- **The victim's ThrownLw rate** (the link event's `0x1000006`, `gm_ss_victim_rate()`: release / (peak / wind-up + pause +
+  (release - peak) / slam), the same formula as v16 with the new slam): 17 / (33.75 + 9 + 10) = **0.3223** (v16: 0.2337).
+  Its motion is at 16.76 on his release frame and 17.08 on the next: it meets him within a frame, as v16's (16.83).
+
+### Tests
+
+- `gigamac_specials_msc_test.py` (86 checks): the slam at 0.8 from the pause's end, every frame from there at 0.8 (release
+  and after), the release on frame 52 and 87 frames in all, the victim's 0.3223 reaching the release, the wind-up / pause,
+  quake / rumble, fall and landing checks as v16.
+- `gigamac_airrun_msc_test.py` (118 checks with `--param`): section Q (above), the file's kind 0x49 row (14 / 170) and
+  Little Mac's / littlemacg's unchanged; the G / J jumps with the 14-frame JumpSquat.
+- The walk / bomb / tread tests on v17's fighter_param.bin, the solid / dash tests, `msc_stack_check` (0 of 2482
+  scripts, globals 110 / 128): 0 failures. `port_check.py` over v3 - v17 (CSS icons v2 after v7): 0 errors, 16 warnings
+  (as v16).
+
+### Not confirmed in game (v17)
+
+- The jumpsquat's frame-exact count in game: the simulator's order (the status shift the frame after the request, the
+  exec before the kinetics) is mocked; the code path and the param are the game's, so it is 14 in the sense vanilla's 5 is
+  5. The CPU may time its jumps by the param (it reads the same row).
+- The ledge run's jump now 14 frames of falling JumpSquat before the Jump (the user may want it shorter there).
+- The victim's ThrownLw following the event's rate (as v16).
+
+### Package
+
+`GigaMac_v17.zip`: `fighter/gigamac/script/msc/gigamac.mscsb` (sha1 `f63136aa84ef30c2da723d85876ebc687c024a5a`) and
+`param/fighter/fighter_param.bin` (sha1 `6f933e99baff2b7fb2f49e339f4edc485438cd79`: v8's with kind 0x49's jump_squat_frame
+14 and weight 170), installed over v16 (keep v15's `cross_f.rpx` `1ed84190`, v14's ACMD / main.pac / vl,
+v1's littlemacg).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his
