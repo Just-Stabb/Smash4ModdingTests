@@ -3840,6 +3840,10 @@ Checked here:
   without a wildcard that isn't there printed "The system cannot find the file specified.").
 - Run 71 (N1 - N4 again, `cemu/phase3/`) is the confirmation.
 
+Built with MSVC on Actions: run 47611635087 (commit bc86b74; every step passed; no warning in the changed files). The artifact's
+`patches-applied.txt` lists 0101 - 0128, `bats-included.txt` has `N1_host` - `N4_join` and `N_replay` (the same bytes as
+`cemu/phase3/`), `built-from-commit.txt` says bc86b74, and `THIRD_PARTY_NOTICES.txt` is in it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0128), fix conflicts,
