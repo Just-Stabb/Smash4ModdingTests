@@ -2209,6 +2209,9 @@ static void TestEftRingCopy()
 		const uint32 pk2[9] = { 0xC0076D00, 0x8C7, A + 0x3F000, 0x3F, 0x8000, 0, 0, 0, 0xC0000000 };
 		for (uint32 i = 0; i < 9; i++)
 			w32(a + 0x40 + i * 4, pk2[i]);
+		const uint32 pk3[6] = { 0xC0042701, 0xFFFFFFFF, A + 0x3F020, 0, 36, 0 };   // 0129: GX2DrawIndexedEx's IT_DRAW_INDEX_2
+		for (uint32 i = 0; i < 6; i++)
+			w32(a + 0x80 + i * 4, pk3[i]);
 		OnGpuCommandMemory(a, 0x80000, 1);
 		OnGpuCommandMemory(a, 0x200, 3);
 	};
@@ -2273,10 +2276,22 @@ static void TestEftRingCopy()
 		RbDkAtRestore(34, 33);
 		CHECK(s_rbDrPend.size() == 2 && s_rbRcListWords == lw0 + 4);   // per list: the ring bind and the range's
 		for (auto& r : s_rbDrPend)
+		{
 			CHECK(_swapEndianU32(*(uint32*)(memory_base + r.copy + 0x48)) == cr);
+			CHECK(_swapEndianU32(*(uint32*)(memory_base + r.copy + 0x88)) == cr + 0x20);       // 0129: the index data too
+			CHECK(_swapEndianU32(*(uint32*)(memory_base + r.a + 0x88)) == A + 0x3F020);        // the arena's list untouched
+		}
+		CHECK(s_rbIxListWords == 2);
 		memset(memory_base + A + 0x3F000, 0x11, 0x100);  // the re-runs rewrite it
 		s_logicThread = 1;
 		CHECK(BindAddress(A + 0x3F010) == cr + 0x10 && s_rbRcRangeMoved == 1 && memory_base[cr + 0x10] == 0x7C);
+		// 0129: another thread's indexed draw from the range: its index data from the copy; elsewhere kept
+		const uint64 ix0 = s_rbIxDraws;
+		CHECK(IndexAddress(A + 0x3F030, 72) == cr + 0x30 && s_rbIxMoved == 1 && s_rbIxDraws == ix0 + 1);
+		CHECK(IndexAddress(A + 0x3E000, 72) == A + 0x3E000 && s_rbIxMoved == 1);
+		s_logicThread = 0;
+		CHECK(IndexAddress(A + 0x3F030, 72) == A + 0x3F030 && s_rbIxMoved == 1);   // the logic thread's own
+		s_logicThread = 1;
 		CHECK(BindAddress(A + 0x3F100) == A + 0x3F100 && s_rbRcRangeMoved == 1);   // past it
 		s_logicThread = 0;
 		CHECK(BindAddress(A + 0x3F010) == A + 0x3F010);  // the logic thread's own
@@ -2284,6 +2299,8 @@ static void TestEftRingCopy()
 		RbRcAtBatchEnd();
 		s_logicThread = 1;
 		CHECK(BindAddress(A + 0x3F010) == A + 0x3F010 && s_rbRcRangeMoved == 1);   // after the batch
+		CHECK(IndexAddress(A + 0x3F030, 72) == A + 0x3F030 && s_rbIxMoved == 1);
+		s_rbIxMoved = s_rbIxListWords = s_rbIxDraws = 0;
 		s_logicThread = 0;
 		s_rbPbKeep = keep0;
 	}
@@ -4277,6 +4294,91 @@ static uint64 SameFrames(const GameSide& a, const GameSide& b, uint64 from, uint
 	return same;
 }
 
+// 0129 (run 71's N3: the guest's Vulkan device lost 9 ms after a restore): the draw guard's verdicts (garbage counts, instances, ranges
+// and Cemu's 32-bit sums that wrap skip a draw; past the game's size is counted only; stream-out draws are made), the records and the
+// report when the device is lost (the last command buffers and draws, the frame and the last restore)
+static void TestGpu0129()
+{
+	unsetenv("CEMU_SMASH4_GPU_GUARD");
+	s_gdMode = -1;
+	const bool active0 = s_active;
+	s_active = true;
+	CHECK(GpuGuardOn());
+	GpuDraw d;
+	d.count = 36;
+	d.instances = 1;
+	CHECK(RbGdVerdict(d) == 0);
+	d.count = 0x1000001;
+	CHECK(RbGdVerdict(d) == RB_GD_COUNT);
+	d.count = 36;
+	d.instances = 0x10001;
+	CHECK(RbGdVerdict(d) == RB_GD_INST);
+	d.instances = 1;
+	d.stage = 1;
+	d.indexMax = 35;
+	d.vbStride = 32;
+	d.vbMaxIndex = 35;
+	d.vbAttribRange = 32;
+	d.vbGameSize = 36 * 32;
+	uint64 span = 0;
+	CHECK(RbGdVerdict(d, &span) == 0 && span == 36 * 32);
+	d.vbGameSize = 16 * 32;
+	CHECK(RbGdVerdict(d) == RB_GD_PAST);                           // counted only
+	d.vbGameSize = 0;
+	d.indexMax = 0xFFFFFFF0;
+	d.baseVertex = 0x20;
+	CHECK(RbGdVerdict(d) & RB_GD_WRAP);                            // the index max + the base vertex
+	d.baseVertex = 0;
+	d.indexMax = 0x08000000;                                       // garbage u32 indices: 32 * 128M = 4 GiB, Cemu's range wraps to 32 bytes
+	d.vbMaxIndex = 0x08000000;
+	CHECK(RbGdVerdict(d, &span) == (RB_GD_WRAP | RB_GD_SPAN) && span == 0x100000020ull && (uint32)span == 32);
+	d.vbMaxIndex = 0x300000;                                        // 96 MiB: no wrap, past the limit
+	CHECK(RbGdVerdict(d) == RB_GD_SPAN);
+	d.vbMaxIndex = 0xFFFF;                                          // garbage u16 indices: 2 MiB, made
+	CHECK(RbGdVerdict(d) == 0);
+	// the guard: the records, a skip (logged), stream-out draws made, stage 0 recording only what it skips
+	const uint64 seq0 = GpuDrawSeq(), sk0 = s_gdSkipped;
+	d.vbMaxIndex = 35;
+	d.indexMax = 35;
+	CHECK(!GpuDrawGuard(d) && GpuDrawSeq() == seq0 + 1);
+	d.vbMaxIndex = 0x08000000;
+	CHECK(GpuDrawGuard(d) && GpuDrawSeq() == seq0 + 2 && s_gdSkipped == sk0 + 1 && s_gdRing[(seq0 + 2) % RB_GD_RING].skipped);
+	d.streamout = true;
+	CHECK(!GpuDrawGuard(d) && s_gdNotSkipped == 1);
+	d.streamout = false;
+	GpuDraw d0;
+	d0.count = 36;
+	d0.instances = 1;
+	CHECK(!GpuDrawGuard(d0) && GpuDrawSeq() == seq0 + 3);
+	d0.count = 0xFFFFFFFF;
+	CHECK(GpuDrawGuard(d0) && GpuDrawSeq() == seq0 + 4 && s_gdSkipped == sk0 + 2);
+	CHECK(s_gdMaxCount == 0xFFFFFFFF && s_gdHits[0] == 1 && s_gdHits[3] == 2);
+	// the submissions and the report
+	for (uint32 i = 0; i < 40; i++)
+		OnGpuSubmit(i % 128, 100 + i, 90 + i);
+	CHECK(s_gsN == 40 && s_gsRing[40 % RB_GS_RING].number == 139);
+	OnGpuFatal("vkGetFenceStatus returned unexpected error -4", "device fault: \"test\"; checkpoints reached (1): bottom of pipe (0x2000) draw 5;");
+	RbGdLog("test:");
+	CHECK(s_gdChecked == 0 && s_gdSkipped == 0 && s_gdHits[3] == 0);
+	// log: recorded and logged, made
+	setenv("CEMU_SMASH4_GPU_GUARD", "log", 1);
+	s_gdMode = -1;
+	CHECK(GpuGuardOn() && s_gdMode == 2);
+	d0.count = 0xFFFFFFFF;
+	CHECK(!GpuDrawGuard(d0) && s_gdNotSkipped == 1 && s_gdSkipped == 0 && s_gdHits[0] == 1 && s_gdRing[GpuDrawSeq() % RB_GD_RING].verdict == RB_GD_COUNT);
+	RbGdLog("test:");
+	// off
+	setenv("CEMU_SMASH4_GPU_GUARD", "0", 1);
+	s_gdMode = -1;
+	CHECK(!GpuGuardOn());
+	unsetenv("CEMU_SMASH4_GPU_GUARD");
+	s_gdMode = -1;
+	s_active = active0;
+	CHECK(GpuCheckpoints() == 1 && GpuDiagOn() && GpuRobustAll());   // the defaults (read once)
+	printf("0129: the draw guard: %llu draws recorded, garbage ones not made; %llu submissions recorded; the report written\n",
+		(unsigned long long)GpuDrawSeq(), (unsigned long long)s_gsN.load());
+}
+
 static void TestGame0127()
 {
 	using Smash4Net::Kind;
@@ -4326,6 +4428,35 @@ static void TestGame0127()
 	CHECK(s_netResult.find("differs") == std::string::npos && s_netResult.find("ended") == 0);
 	printf("game (0127): the recording played back (GekkoReplaySession): %llu frames the same as the host's; \"%s\"\n", (unsigned long long)rsame,
 		s_netResult.c_str());
+	// 0129: the recording played back mispredicting (run 71's N3 on one Cemu): port 1's records 1 - 3 frames late, both ports' 2 - 4, then
+	// port 1 late as a checksum log's corrections (its KB lines): loads and re-runs as a game session has them, every frame the recording's
+	const std::string sched = ActiveSettings::GetUserDataPath("rbtest_checksums.log").string();
+	{
+		std::ofstream sf(sched, std::ios::binary);
+		sf << "G 1 40 0 0\nKB 1 50 48 begin\nKR 1 50 48\nKB 1 81 77 begin\nKB 1 120 119 begin\nKB 2 30 28 begin\n";
+	}
+	for (int v = 0; v < 3; v++)
+	{
+		GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
+		s_netCfg.replayPredict = v == 1 ? 3 : 1;
+		s_netCfg.replayLagMin = v == 1 ? 2 : 1;
+		s_netCfg.replayLagMax = v == 1 ? 4 : 3;
+		s_netReplaySchedPath = v == 2 ? fs::path(sched) : fs::path();
+		GameRun(cpu, 1, N);
+		RbNetEnd("the match ended");
+		GameSide pp = ParseGameSide(GameSideText());
+		const uint64 psame = SameFrames(g[0], pp, 3, M);
+		CHECK(psame == M - 2 && s_netSt.desyncs == 0 && pp.k["started"] == 1 && pp.k["loads"] > 0 && pp.k["predicted"] > 0);
+		CHECK(s_netResult.find("differs") == std::string::npos && s_netResult.find("ended") == 0);
+		if (v == 2)
+			CHECK(pp.k["loads"] == 3);                   // session 1's three corrections, in session frames
+		printf("game (0129): the recording played back mispredicting %s: %llu frames the same as the host's; loads %lld, frames run on a "
+			"prediction %lld; \"%s\"\n", v == 0 ? "port 1 (1 - 3 frames late)" : v == 1 ? "both ports (2 - 4 frames late)" :
+			"port 1 (a checksum log's 3 corrections)", (unsigned long long)psame, (long long)pp.k["loads"], (long long)pp.k["predicted"],
+			s_netResult.c_str());
+	}
+	s_netReplaySchedPath.clear();
+	fs::remove(sched, ec);
 	fs::remove(rec, ec);
 	// 3. a gameplay file that differs on the guest: refused at the hello on both sides, no session, the pads live
 	ForkSides([&](bool host) {
@@ -4496,6 +4627,32 @@ static void TestNetSettings()
 	Rb_ReadSettings();
 	RbNetReadSettings();
 	CHECK(s_netCfg.kind == Smash4Net::Kind::Replay && s_netReplayPath.filename() == "N1H_smash4_net_replay.bin" && s_netCfg.peer.empty() && s_netLocalAuto);
+	CHECK(s_netCfg.replayPredict == 0 && s_netReplaySchedPath.empty());
+	// 0129: the replay mispredicting a port: late by a lag (min,max[,seed]) or by a checksum log's corrections
+	setenv("CEMU_SMASH4_NET_REPLAY_PREDICT", "port1", 1);
+	setenv("CEMU_SMASH4_NET_REPLAY_LAG", "2,5,7", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.replayPredict == 1 && s_netCfg.replayLagMin == 2 && s_netCfg.replayLagMax == 5 && s_netCfg.replaySeed == 7 && s_netReplaySchedPath.empty());
+	setenv("CEMU_SMASH4_NET_REPLAY_PREDICT", "both", 1);
+	setenv("CEMU_SMASH4_NET_REPLAY_LAG", "3", 1);
+	setenv("CEMU_SMASH4_NET_REPLAY_SCHEDULE", "N3J_smash4_checksums.log", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.replayPredict == 3 && s_netCfg.replayLagMin == 3 && s_netCfg.replayLagMax == 3 && s_netCfg.replaySeed == 1 &&
+		s_netReplaySchedPath.filename() == "N3J_smash4_checksums.log");
+	setenv("CEMU_SMASH4_NET_REPLAY_PREDICT", "port3", 1);      // not a choice: the plain replay (the schedule unused)
+	setenv("CEMU_SMASH4_NET_REPLAY_LAG", "9,40", 1);           // past 8 frames: 1,3
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.replayPredict == 0 && s_netCfg.replayLagMin == 1 && s_netCfg.replayLagMax == 3 && s_netReplaySchedPath.empty());
+	setenv("CEMU_SMASH4_NET_REPLAY_PREDICT", "port2", 1);
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	CHECK(s_netCfg.replayPredict == 2 && s_netReplaySchedPath.filename() == "N3J_smash4_checksums.log");
+	unsetenv("CEMU_SMASH4_NET_REPLAY_PREDICT");
+	unsetenv("CEMU_SMASH4_NET_REPLAY_LAG");
+	unsetenv("CEMU_SMASH4_NET_REPLAY_SCHEDULE");
 	setenv("CEMU_SMASH4_NET", "lan", 1);              // not a kind: no session
 	Rb_ReadSettings();
 	RbNetReadSettings();
@@ -5024,6 +5181,7 @@ int main()
 	TestEven0123();                                      // 0123
 	TestEven0124();                                      // 0124
 	TestGame0127();                                      // 0125 - 0127
+	TestGpu0129();
 	TestGame0128();                                      // 0128
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

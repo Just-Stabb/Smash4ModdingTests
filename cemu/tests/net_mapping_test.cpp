@@ -37,6 +37,12 @@
 using namespace Smash4Net;
 
 static int s_fail = 0;
+static std::string Fmt0(const char* f, int v)
+{
+	char b[256];
+	snprintf(b, sizeof(b), f, v);
+	return b;
+}
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); s_fail++; } } while (0)
 
 static uint64_t Mix(uint64_t x)
@@ -915,6 +921,103 @@ static void TestReplay(int n)
 	Session s2;
 	g2.s = &s2;
 	CHECK(!s2.Start(c, &g2) && g2.Logged("the replay isn't played"));
+}
+
+// 0129 (run 71's N3): the recording played back with the named ports' records coming late (frames run on GekkoNet's prediction, then
+// corrected), as on a game session's side: every frame last run with its real inputs ends in the recorded state (the checksums the
+// recording's), the window 0 before `from` predicts nothing; a session's own corrections (a checksum log's KB lines) followed;
+// a frame that comes out differently once its real inputs ran is caught at it
+struct PredictGame : PeerGame
+{
+	int liveFrames = 0;
+	int Play(int max)
+	{
+		SaveNow(-1);
+		std::vector<uint8_t> none(PAD_RECORD_SIZE, 0);
+		int k = -1;
+		for (; k < max; k++)
+		{
+			if (windowZeroUntil >= 0)
+				s->SetWindow(k + 1 < windowZeroUntil ? 0 : 6);
+			haveLive = false;
+			const Session::Result r = s->AtBoundary(k, none.data());
+			if (r == Session::Result::Ended)
+				break;
+			if (r != Session::Result::Live || !haveLive || live.frame != k + 1)
+			{
+				CHECK(false);
+				break;
+			}
+			Ran(live);
+			liveFrames++;
+			SaveNow(k + 1);
+		}
+		return k;
+	}
+};
+
+static void TestReplayPredict(int n)
+{
+	const std::string desc = "g=00112233\nf0=aa\nf1=bb\n~v0=f0 kind=1\n";
+	const int from = 100;
+	struct Case { uint32_t ports, lo, hi; bool sched; int corrupt; const char* what; };
+	const Case cases[] = {
+		{ 1, 1, 3, false, -1, "port 1, 1 - 3 frames late" },
+		{ 2, 1, 4, false, -1, "port 2, 1 - 4 frames late" },
+		{ 3, 2, 2, false, -1, "both ports, 2 frames late" },
+		{ 1, 0, 0, true, -1, "port 1, a session's corrections" },
+		{ 1, 1, 3, false, 150, "port 1, frame 150 parting" },
+	};
+	// a checksum log's corrections: every 3rd frame from 120 back 2 (session 1), with lines of another session and other kinds around
+	const long long f0 = 2;
+	std::string log = "# smash4 checksums v1\nKB 2 50 48 begin\nG 1 5 0\n";
+	for (int L = 120; L < 300; L += 3)
+		log += "KB 1 " + std::to_string(L + f0) + " " + std::to_string(L - 2 + f0) + " begin\nKR 1 " + std::to_string(L + f0) + " x\n";
+	int sess = 0;
+	const auto sched = ScheduleFromChecksumLog(log, f0, &sess);
+	CHECK(sess == 2 && sched.size() == 1 && sched[0] == std::make_pair(48, 46));   // the first session the log has KB lines of
+	const auto sched1 = ScheduleFromChecksumLog(log.substr(log.find("G 1 5")), f0, &sess);
+	CHECK(sess == 1 && sched1.size() == 60 && sched1[0] == std::make_pair(120, 118) && sched1.back() == std::make_pair(297, 295));
+	for (const Case& cs : cases)
+	{
+		PredictGame g;
+		Session s;
+		g.s = &s;
+		g.windowZeroUntil = from;
+		g.corruptFrame = cs.corrupt;
+		Config c;
+		c.kind = Kind::Replay;
+		c.window = 6;
+		c.hello = Hello("replay", "none");
+		c.descriptor = desc;
+		c.replay = ReadFile("net_test_host.rec");
+		c.replayPredict = cs.ports;
+		c.replayLagMin = cs.lo;
+		c.replayLagMax = cs.hi;
+		c.replaySeed = 7;
+		if (cs.sched)
+			c.replaySchedule = sched1;
+		CHECK(!c.replay.empty() && s.Start(c, &g));
+		g.Play(n + 50);
+		CHECK(!s.Active() && g.inputsBad == 0 && g.tokensBad == 0 && g.declinedEarly == 0);
+		const Stats& st = s.GetStats();
+		if (cs.corrupt < 0)
+		{
+			CHECK(s.EndReason().find("the replay finished") == 0 && g.desyncFrame == -99);
+			CHECK(g.liveFrames >= n - 8 && g.Final(g.liveFrames - 8));
+			CHECK(st.loads > 0 && g.predicted > 0 && g.corrections == st.loads && st.declined == 0);
+			CHECK(g.firstPredicted >= from);                // the window 0: no prediction before it
+			CHECK(st.maxRolling <= 6);
+			if (cs.sched)
+				CHECK(st.loads == sched1.size() && st.rollingFrames == 2 * sched1.size() && g.firstPredicted == 118);
+		}
+		else
+			CHECK(g.desyncFrame == cs.corrupt && s.EndReason().find(Fmt0("differs from its recording at frame %d", cs.corrupt)) != std::string::npos &&
+				g.liveFrames <= cs.corrupt + 12);
+		printf("replay mispredicting (%s): %d frames, %llu loads re-running %llu frames (%u at most), %llu frames run on a prediction (the first %d); "
+			"%s\n", cs.what, g.liveFrames, (unsigned long long)st.loads, (unsigned long long)st.rollingFrames, st.maxRolling,
+			(unsigned long long)g.predicted, g.firstPredicted, s.EndReason().c_str());
+	}
 	remove("net_test_host.rec");
 	remove("net_test_join.rec");
 }
@@ -1081,6 +1184,7 @@ int main()
 	sim.lossPct = 3;
 	TestPeers(sim, 400, "simulated link 20 ms +- 8, 3 % lost");
 	TestReplay(400);
+	TestReplayPredict(400);                          // 0129
 	TestRefusals();
 	TestPeerDesync();
 	TestPeerLeaves();

@@ -933,6 +933,96 @@ folders (the first Cemu's and `Cemu_guest`, keeping `Cemu_guest\portable`); noth
 plus: both logs have the `[net] 0128:` line with the window 0 until frame 240, and no "declined (before RB_FROM)" line with other
 inputs (`corrections declined that brought other inputs 0` on both sides in N1 - N4).
 
+## Run 71's N3: the guest's device lost (0129)
+
+N1 and N2 passed on 0128 (DK KO'd in both, no crash, no desync). N3 (the C8 tape as DK on the host, port 1; the C16 tape as Mario on
+the guest, port 2; the simulated link 50 ms +- 10, 1 % lost each way) ended with the guest's Cemu gone:
+- **What happened.** DK walked off the bottom left and was KO'd (session frame 592: `f0` changes, the render data's `RD 591` / `RT 592`
+  lines, restores reaching back to the KO for the next frames). At 01:03:52.721 the guest's log.txt ends with "Unrecoverable error in
+  Vulkan renderer / Msg: vkGetFenceStatus returned unexpected error -4" (`VK_ERROR_DEVICE_LOST`), thrown on Latte's thread; the
+  probe's crash reports: the C++ exception, then `abort()` (Windows' entry: BEX64, c0000409, P9 7 = `FAST_FAIL_FATAL_APP_EXIT`, the
+  abort that follows the uncaught exception: a consequence). The NVIDIA driver logged **Event 153** ("Error occurred on GPUID: 100")
+  at 01:03:52 in the System log, with **no 4101** (no "display driver stopped responding and has recovered").
+- **Where the game was.** The probe's state at the crash: "session 1 frame 629; not re-running; outside the step (the draw side /
+  the loop); the last restore: frame 630, 507 pages, 9.0 ms ago; the probe last at: a batch's end". The checksum log's last lines are
+  `KB 1 630 628` and its `K 1 630 628 2 ... 507 corrected 0 9.142`: a correction at 630 back to 628, two frames re-run, done.
+- **The game's state was right.** The host and the guest's G lines are identical on frames 0 - 628; no desync. The host had no crash:
+  its session ended at frame 636 ("the other side left (or sent nothing for 5000 ms)"), it played on offline to the match end.
+- **Rollbacks around it: as many as all match.** The guest corrected at about 35 of every 50 frames from frame 250 on (the link's
+  50 ms against the 2-frame delay; every prediction, the last record repeated, is wrong once DK's pad changes), each going back 2 - 4
+  frames; 32 corrections in the 46 frames 585 - 630, no more than before the KO. The 600-frame line: 252 rollbacks of 534 frames,
+  "GPU drained before a restore 0 times" (restores don't wait for the GPU in a game session). What was new at the end is what the
+  re-runs drew: the KO, its effects and the respawn.
+- **The guest's GPU work.** In 600 frames the guest's game made about 62,000 `GX2DrawEx` and 3,000 `GX2DrawIndexedEx` (about 5 indexed
+  draws a frame: models), the command manager about 121,500 draws; its shader cache had 439 shaders (the host's 3,563), so it was still
+  compiling pipelines in the match. Two 4K Cemus ran on one GPU, as in N1 and N2.
+
+The ranked theories (none proven: no log names the draw):
+1. **A fault from the work submitted: a draw built from rolled-back memory with garbage parameters.** Event 153 without 4101 is the
+   driver reporting a GPU error / reset, not Windows' timeout-and-recover; the loss came 9 ms after a restore, in the stretch of
+   rollbacks after the KO, with the game's state right. The way garbage faults: Cemu fetches vertices with no robustness on NVIDIA
+   (`VK_EXT_pipeline_robustness` only for its full-constant-bank and stream-out shaders, vertex inputs at the device default; the
+   device's `robustBufferAccess` off), and `LatteBufferCache_Sync` sizes the synced range in 32 bits (`stride * maxIndex + range`):
+   garbage u32 indices (or a garbage instance count or base vertex) wrap it to a few bytes while the GPU reads gigabytes past the
+   bound buffer; a garbage count or instance count makes a draw of billions of vertices (a hang). What the GPU reads (display lists,
+   index data, the effect library's buffers) is guest memory the snapshot restores or leaves out, and the GPU thread runs a frame or
+   two behind the restores, which aren't drained.
+2. **Index data isn't protected as binds are.** 0053 / 0058 / 0059 keep or move the attribute and uniform binds into the effect heap
+   and its rings; `GX2DrawIndexedEx`'s index address went to the GPU as given, and `RbRcPatchList` didn't move `IT_DRAW_INDEX_2`'s
+   address in the pending lists' copies. Indexed draws are rare here (models, not effects), which weakens it, but the KO and the
+   respawn change models.
+3. **Overload (two 4K Cemus on one GPU): unlikely.** No 4101; N1 and N2 ran the same two Cemus through a KO without it; the host ran on.
+4. **A driver or Cemu fault with nothing to do with rollback: possible.** The guest's small shader cache means many pipelines compiled
+   during the match. The repro on one Cemu tells this from 1 and 2: the same corrections at the same frames, or random ones.
+
+**0129** (`cemu/README.md`, "0129") is diagnostics with protection, not a proven fix:
+- Latte's draws are checked before Vulkan gets them: a count past 16M, instances past 64K, an attribute range past 64 MiB or a
+  32-bit sum of Cemu's that wraps is not drawn (nor the rest of its sequence) and logged (`[rb] 0129: a garbage draw not made`).
+- Every pipeline gets robust vertex inputs and buffers (an out-of-range read gives zeros, not a fault).
+- `GX2DrawIndexedEx`'s index data is kept and moved as the binds are (0053, 0059), also in the pending lists' copies.
+- The device-lost report: `VK_EXT_device_fault` and `VK_NV_device_diagnostic_checkpoints` (a checkpoint at each command buffer's
+  end; before each draw in the repro), and the probe's `[rb] 0129: GPU FATAL` lines in the probe log and the checksum log: Vulkan's
+  message, the driver's fault, the checkpoints reached, the frame, the last restore, the last 32 command buffers and 48 draws, each
+  with the frame and whether it was made in a re-run or a batch. The 600-frame `0129:` line counts the draws checked, their maxima,
+  the guard's hits and the index data moved.
+- The repro on one Cemu: a recording played back mispredicting (`CEMU_SMASH4_NET_REPLAY_PREDICT` / `_LAG` / `_SCHEDULE`): the
+  chosen players' records arrive late, by a random lag or as a checksum log's corrections (its `KB` lines: the same rollbacks at the
+  same frames back to the same save points, the re-runs on the same mispredicted inputs), every frame still checked against the
+  recording once its real inputs ran.
+
+## Run 72: run 71's N3 on one Cemu, then N3 / N4 again (on 0129)
+
+On the build with 0101 - 0129: `patches-applied.txt` lists up to `0129-smash4-gpu-guard-device-lost.patch`, `bats-included.txt` has
+`N3_repro.bat` with the `N1_` - `N4_` bats and `N_replay.bat`. Unzip it over both folders (the first Cemu's and `Cemu_guest`, keeping
+`Cemu_guest\portable`). The first start compiles the pipelines again (robust now): let the title screen settle.
+
+**1. The repro** (in `Cemu_guest`, the Cemu that crashed):
+1. Copy `N3H_smash4_net_replay.bin` and `N3H_smash4_checksums.log` from the first Cemu's log folder into `Cemu_guest\portable`
+   (where `N3J_smash4_checksums.log` already is).
+2. Double-click `N3_repro.bat` in `Cemu_guest`, answer **A** (the guest's 274 corrections, the GPU protections off: as run 71,
+   checkpoints before every draw), set up N3's match (Smash, 1 minute timed, items off, Kongo Jungle 64, DK and Mario in the same
+   slots with the same controllers as in the host's window), start it, don't touch the controllers. If Cemu stops with a Vulkan
+   error, note the time and the System log's nvlddmkm entry. Else let it play to the main menu, wait a minute, close Cemu.
+3. Then **B** (the same corrections, the protections on).
+4. If A didn't crash: **C** (DK's records 1 - 3 frames late at random) and **D** (both players' 2 - 4), A again once.
+Send every `R72A_` - `R72D_` file (with the Event Viewer entries).
+
+**2. N3 and N4 again** (`N3_host.bat` / `N3_join.bat`, `N4_host.bat` / `N4_join.bat`, as in run 70): the defaults have the guard
+and the robust pipelines on and a checkpoint at each command buffer's end. Send the `N3H_` / `N3J_` / `N4H_` / `N4J_` files.
+
+**What it decides:**
+- A crashes: run 71's crash is reproduced on one Cemu by the corrections; the `[rb] 0129: GPU FATAL` lines (the checkpoints: the
+  last draw the GPU started and finished; the driver's fault address; the last draws with their frames and restores) name the draw
+  and the restore it came after. A crash in C or D too: rollback-made, not N3's exact frames.
+- A crashes and B doesn't: the protections are the fix for it; B's log has `[rb] 0129: a garbage draw not made` lines (theory 1, the
+  draw's numbers say which: a count, instances, a range that wraps) or only the robust pipelines did it (no such line: an
+  out-of-range fetch inside the 32-bit range). B crashing too: the fault isn't a vertex fetch or a draw size (a texture, a shader on
+  bad uniforms, the driver): the report says where.
+- A, C and D don't crash: not reproduced by the corrections alone (theory 4, or something only two Cemus at once bring: timing,
+  pacing, load); N3 / N4 then tell with the protections on.
+- N3 / N4: run 70's list (no crash, no desync, the G lines the same on both sides); the 600-frame `0129:` lines' "not made 0" (else
+  their logged draws say what the guard caught) and "past the limits" counts.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

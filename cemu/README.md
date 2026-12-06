@@ -4,9 +4,9 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0128 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0129 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
-  two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128).
+  two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128 and run 71's diagnostics 0129).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -29,6 +29,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0126-smash4-pad-calls.patch` | Phase 3 stage 2, 2 of 3: `VPADRead` / `KPADRead(Ex)` name their pad to the probe (`OnPadCall`) |
 | `patches/0127-smash4-net-host-join.patch` | Phase 3 stage 2, 3 of 3: `CEMU_SMASH4_NET=host` / `join` / `replay` in the probe: virtual pad reads from both ports' records, predicted frames re-run, the hello's hashes, a desync's V lines and dump, `smash4_net_result.txt` |
 | `patches/0128-smash4-net-window-before-agree.patch` | Run 70's N1 (a desync at GO): the prediction window the probe asks for before the agreement (0 before `RB_FROM`) is handed to GekkoNet when the agreement makes its session, so it waits instead of predicting from its first frame; the agreed line and a `[net] 0128:` line say the window at the start |
+| `patches/0129-smash4-gpu-guard-device-lost.patch` | Run 71's N3 (the guest's Vulkan device lost 9 ms after a restore, 28 frames after a KO): diagnostics with protection. Latte's draws checked before Vulkan gets them (garbage counts, instances, ranges and Cemu's 32-bit sums that wrap: not drawn, logged); every pipeline with robust vertex inputs; GX2DrawIndexedEx's index data kept and moved like the binds; VK_EXT_device_fault, VK_NV_device_diagnostic_checkpoints and the probe's `[rb] 0129: GPU FATAL` report (the frame, the last restore, the last command buffers and draws); the replay mispredicting (`CEMU_SMASH4_NET_REPLAY_PREDICT` / `_LAG` / `_SCHEDULE`): a game session's corrections on one Cemu |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -156,6 +157,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0125-smash4-net-game-session.p
 git apply path\to\Smash4ModdingTests\cemu\patches\0126-smash4-pad-calls.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0127-smash4-net-host-join.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0128-smash4-net-window-before-agree.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0129-smash4-gpu-guard-device-lost.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -3844,8 +3846,87 @@ Built with MSVC on Actions: run 47611635087 (commit bc86b74; every step passed; 
 `patches-applied.txt` lists 0101 - 0128, `bats-included.txt` has `N1_host` - `N4_join` and `N_replay` (the same bytes as
 `cemu/phase3/`), `built-from-commit.txt` says bc86b74, and `THIRD_PARTY_NOTICES.txt` is in it.
 
+### 0129: the GPU guard, the device-lost report, the mispredicting replay (run 71's N3)
+
+Run 71's N3 (the C8 tape as DK on the host, the C16 tape as Mario on the guest, the simulated link 50 ms +- 10, 1 % each way): DK
+walked off the bottom left and was KO'd at session frame 592; at 01:03:52.721 the guest stopped with "Unrecoverable error in Vulkan
+renderer / vkGetFenceStatus returned unexpected error -4" (`VK_ERROR_DEVICE_LOST`), then `abort()` (Windows' BEX64 c0000409, P9 7).
+The NVIDIA driver logged Event 153 ("Error occurred on GPUID: 100") at 01:03:52, with no 4101. The probe's crash report: "session 1
+frame 629; not re-running; outside the step; the last restore: frame 630, 507 pages, 9.0 ms ago; the probe last at: a batch's end";
+the last K line `KB 1 630 628`. The host had no crash and no desync (its session ended at 636, "the other side left"), the G lines
+agree on frames 0 - 628: the game's state was right, what the guest's GPU got was not (`docs/rollback-phase3.md`, "Run 71's N3").
+The cause isn't proven; 0129 is diagnostics with protection, the run 72 repro decides.
+
+- **The draw guard** (`VulkanRenderer::draw_rbGuard`, `Smash4Probe::GpuDrawGuard`, `LatteBufferCache_rbLargestRange`): before
+  `LatteIndices_decode` (stage 0: the count and the instances) and after it (stage 1: the index max and the attribute buffer read
+  furthest), on Latte's thread. A count past 16M, instances past 64K, an attribute range past 64 MiB, or a 32-bit sum of Cemu's that
+  wraps (the index max + the base vertex; `LatteBufferCache_Sync`'s `stride * maxStrideIndex + totalAttribRangeSize`, which for
+  garbage u32 indices syncs a few bytes while the GPU reads gigabytes past the bound buffer: a fault) is not drawn, nor the rest of
+  its sequence (`m_state.drawSequenceSkip`; stream-out draws are made, their operation is under way). The first 16 are logged
+  (`[rb] 0129: a garbage draw not made ...`, with the frame and the last restore). Reading past the size the game gave the buffer is
+  counted only. `CEMU_SMASH4_GPU_GUARD=log` records and logs them but draws them (as before 0129); `=0` turns the guard and the
+  records off.
+- **Robust pipelines**: every pipeline gets `VkPipelineRobustnessCreateInfoEXT` with robust vertex inputs, uniform and storage
+  buffers (Cemu gives it only to its full-constant-bank and stream-out shaders, vertex inputs at the device default, and turns the
+  device's `robustBufferAccess` off): an out-of-range fetch reads zeros instead of faulting. `CEMU_SMASH4_GPU_ROBUST=0`: Cemu's own
+  choice. Read from the environment once (pipelines are made before the probe starts); the first start after it compiles the
+  pipelines again (the driver's cache doesn't have these).
+- **Index data** (`Smash4Probe::IndexAddress` in `GX2DrawIndexedEx` / `Ex2`): counted by where it is; in the effect heap, kept across
+  a restore as a bind is (0053's `RbPbBind`); during a batch another thread's from one of the pending frames' copied ranges goes to
+  0059's copy. `RbRcPatchList` moves `IT_DRAW_INDEX_2`'s index address (`C0042701 FFFFFFFF addr 0 count 0`) in the pending lists'
+  copies as it moves `SET_RESOURCE`'s.
+- **The device-lost report**: `VK_EXT_device_fault` (its feature) and `VK_NV_device_diagnostic_checkpoints` are enabled when the
+  device has them (`CEMU_SMASH4_GPU_DIAG=0`: not). Checkpoints (`CEMU_SMASH4_GPU_CHECKPOINTS`): `submit` (the default) one at each
+  command buffer's end (its number, odd marker), `sequence` also before each sequence's first draw, `draw` before every draw (the draw
+  record's number, even marker); `off`. `VulkanRenderer::UnrecoverableError` (every fence / wait / submit error ends there) calls
+  `rbDeviceLostText` (the driver's fault description, faulting addresses and vendor codes; the checkpoints the queue reached, top and
+  bottom of pipe) and `Smash4Probe::OnGpuFatal`, which writes `[rb] 0129: GPU FATAL: <Vulkan's message>; <the probe's state: frame,
+  re-running or not, the last restore and how long ago, the logic thread's pc>`, the driver's text, the last 32 command buffers (number,
+  its last draw, how many had finished, frame, live / re-running, a batch's moves on, restores so far, ms ago) and the last 48 draws
+  (count, instances, index data and max, the buffer read furthest, the shaders, frame, live / re-running, restores, the guard's
+  verdict) to the probe log and the checksum log (`#` lines), before the exception. Cemu's log.txt has `Vulkan (Smash 4 probe, patch
+  0129): VK_EXT_device_fault on / not available, ...` at the start and the driver's text at the error.
+- **600-frame line**: `[rb] ... 0129: draws checked N (the largest count, instances, attribute range); past the limits: count, instances,
+  range, 32-bit wrap, past the game's size; not made N (made anyway N); GX2DrawIndexedEx's index data: N draws, in the effect heap N,
+  moved to 0059's copy N, moved in the pending lists' copies N; checkpoints ..., robust pipelines ...`.
+- **The mispredicting replay** (`Smash4Net::ReplayPredictSource`, `ScheduleFromChecksumLog`): with `CEMU_SMASH4_NET=replay` and
+  `CEMU_SMASH4_NET_REPLAY_PREDICT=port1` / `port2` / `both`, a recording plays back as a game session would have it: the chosen
+  ports' records arrive late, by `CEMU_SMASH4_NET_REPLAY_LAG=min,max[,seed]` frames (1,3,1 by default; 0 - 8) or as
+  `CEMU_SMASH4_NET_REPLAY_SCHEDULE`'s corrections (a checksum log, e.g. `N3J_smash4_checksums.log`: its first session's `KB s P p0
+  begin` lines, in session frames with F0 the first boundary's frame + 1: the same rollbacks at the same frames back to the same save
+  points). Until then the frames run on a prediction (the last record that arrived, as GekkoNet predicts), and when it arrives a Load
+  of the frame before the first mispredicted one and its re-runs follow, as in a game session (the probe's batches, restores, the
+  0129 records). The window (0 before `RB_FROM`) holds as in a game session. Every frame is still checked against the recording's
+  checksum once it ran on its real inputs (a GekkoReplaySession fed in order); a mismatch ends it as the plain replay's "differs from
+  its recording" does. Log: the `[net] GekkoNet ... drives the rollbacks` line names the mode, `[net] 0129: the corrections of ...
+  (its session 1: 274 KB lines, the first at frame 242 back to 240, ...) made in this replay`; the end line has "0129's mispredicting
+  replay (port ...): loads, re-run frames, predicted, compared".
+- `cemu/phase3/N3_repro.bat` (run 72, `docs/rollback-phase3.md`, "Run 72"): N3's host recording on the guest's Cemu with the guest's
+  corrections, checkpoints before every draw; the GPU protections off (`GUARD=log`, `ROBUST=0`: as run 71) or on, or a random lag.
+
+Checked here:
+- `net_mapping_test.cpp`'s `TestReplayPredict`: a 400-frame recording played back mispredicting port 1 (lag 1 - 3: 185 loads, 433
+  re-run frames), port 2 (1 - 4), both (2), port 1 with a schedule (exactly its 60 loads, 120 re-run frames, the first prediction at
+  118), each with every frame compared and no difference; a recording with frame 150 corrupted: "the replay differs from its
+  recording at frame 150"; `ScheduleFromChecksumLog` (the first session with KB lines, 60 entries, `(120,118)` .. `(297,295)`).
+- `rollback_store_test.cpp`'s `TestGpu0129`: the verdicts (a normal draw 0; a count past 16M; instances past 64K; the index max +
+  the base vertex wrapping; garbage u32 indices with a 32-byte stride: a 4 GiB range Cemu's sum wraps to 32 bytes: wrap and range;
+  96 MiB: range; garbage u16 indices: 2 MiB, drawn; past the game's size: counted only), the records and their numbers, a skip, a
+  stream-out draw made, stage 0 recording only what it skips, `log` mode (recorded, drawn), 40 submissions in the 32-entry ring, the
+  report, the 600-frame line's reset, the defaults. `TestEftRingCopy`: the pending lists' `IT_DRAW_INDEX_2` moved into 0059's copy
+  (the arena's list untouched), `IndexAddress` for another thread during the batch (moved), outside the range / the logic thread /
+  after the batch (kept). `TestNetSettings`: the three replay settings and their bad values. `TestGame0127`: the host's recording
+  played back through the probe mispredicting port 1 (1 - 3: 126 loads), both ports (2 - 4: 125 loads, 439 frames on a prediction)
+  and a checksum log's three corrections (3 loads, 7 frames): the host's checksums on all 168 compared frames, no desync.
+- The tests as they were at 0128 pass on the 0129 tree (nothing they check changed). With 0129's tests: both files pass, also with
+  AddressSanitizer and UBSan;
+  `Smash4Probe.cpp` and `Smash4Net.cpp` have no warning with `-Wall -Wextra`. The Vulkan files (`VulkanRenderer.cpp`,
+  `VulkanRendererCore.cpp`, `VulkanPipelineCompiler.cpp`) and `LatteBufferData.cpp` / `GX2_Draw.cpp` were checked with
+  `g++ -fsyntax-only` here (no error in the changed code; the platform and imgui headers stubbed); MSVC builds them on Actions.
+  0101 - 0129 apply at `29f2f1f` with the workflow's loop (git tree `0ebf05e`).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0128), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0129), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

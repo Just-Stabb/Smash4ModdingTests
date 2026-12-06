@@ -1,0 +1,1352 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 71's N3: the guest's Cemu stopped 28 frames after DK's KO with "vkGetFenceStatus
+returned unexpected error -4" (VK_ERROR_DEVICE_LOST), 9 ms after the restore of session frame 630 (back to 628), with the NVIDIA
+driver's Event 153 (a GPU error / hang on that GPU) at the same second and no 4101 (no timeout-and-recover); the host (no crash,
+no desync) ran on. The G lines agree on frames 0 - 628, so the game state was right: what the GPU got was not. 0129 is diagnostics
+with protection, not a proven fix. (1) Latte's draws are checked before Vulkan gets them (VulkanRenderer::draw_rbGuard,
+Smash4Probe::GpuDrawGuard): a count past 16M, instances past 64K, an attribute range past 64 MiB, or one of Cemu's 32-bit sums
+that wraps (the index max + the base vertex; LatteBufferCache_Sync's stride * max index + range, which syncs a few bytes while the
+GPU reads gigabytes past the bound buffer) is not drawn, nor the rest of its sequence (CEMU_SMASH4_GPU_GUARD=0 off, =log made and
+logged); the first 16 are logged with the frame and the last restore. (2) Every pipeline gets robust vertex inputs and buffers
+through VK_EXT_pipeline_robustness (CEMU_SMASH4_GPU_ROBUST=0: Cemu's own choice): an out-of-range fetch reads zeros instead of
+faulting. (3) GX2DrawIndexedEx / Ex2's index data goes through Smash4Probe::IndexAddress like the binds (0053's keep for the
+effect heap, 0059's move for other threads during a batch), and RbRcPatchList moves IT_DRAW_INDEX_2's index address in the pending
+lists' copies. (4) The device-lost report: VK_EXT_device_fault and VK_NV_device_diagnostic_checkpoints enabled when the device has
+them (CEMU_SMASH4_GPU_DIAG=0: not), a checkpoint at each command buffer's end (CEMU_SMASH4_GPU_CHECKPOINTS=off / submit / sequence
+/ draw); UnrecoverableError writes the driver's fault (description, addresses, vendor codes), the checkpoints reached, and the
+probe's "[rb] 0129: GPU FATAL" lines (the frame, re-running or not, the last restore and how long ago, the last 32 command buffers
+and 48 draws with the frame, the restores and the batch state each was made in) to the probe log and the checksum log. A 600-frame
+"0129:" line counts the draws checked, their maxima, the guard's hits and the index data moved. (5) The repro on one Cemu:
+Kind::Replay with CEMU_SMASH4_NET_REPLAY_PREDICT=port1 / port2 / both plays a recording back through ReplayPredictSource: the
+ports' records arrive late by CEMU_SMASH4_NET_REPLAY_LAG=min,max[,seed] frames, or as a game session's checksum log's corrections
+(CEMU_SMASH4_NET_REPLAY_SCHEDULE: its KB lines, the same rollbacks at the same frames back to the same save points), the
+mispredicted frames re-run after Load events as in a game session, and every frame checked against the recording once its real
+inputs ran (a mismatch is the replay's desync). Applied after 0128 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests:
+cemu/tests/run_net_mapping_test.sh (TestReplayPredict: lag and schedule modes, both ports, a corrupt frame found,
+ScheduleFromChecksumLog) and cemu/tests/run_rollback_store_test.sh (TestGpu0129: the guard's verdicts, records, log mode and
+report; the index data moved in lists and for other threads; the replay-predict settings; TestGame0127's recording played back
+mispredicting port 1, both ports and a checksum log's corrections, the host's checksums on every frame). cemu/README.md "0129",
+docs/rollback-phase3.md "Run 71's N3" and "Run 72", cemu/phase3/N3_repro.bat.
+diff --git a/src/Cafe/HW/Latte/Core/Latte.h b/src/Cafe/HW/Latte/Core/Latte.h
+index 22d2dc0..08a6497 100644
+--- a/src/Cafe/HW/Latte/Core/Latte.h
++++ b/src/Cafe/HW/Latte/Core/Latte.h
+@@ -170,6 +170,7 @@ void LatteCP_ProcessRingbuffer();
+ // buffer cache
+ 
+ void LatteBufferCache_Sync(uint32 maxVtxIndex, uint32 baseInstance, uint32 instanceCount, uint32 attribBufferDirtyMask, uint32 vsUniformBufferDirtyMask, uint32 psUniformBufferDirtyMask, uint32 gsUniformBufferDirtyMask, uint8& stageUniformModifiedMask, bool isIncremental = false);
++bool LatteBufferCache_rbLargestRange(uint32 maxVtxIndex, uint32 baseInstance, uint32 instanceCount, uint32& addr, uint32& stride, uint32& maxIndex, uint32& attribRange, uint32& gameSize); // Smash 4 probe (patch 0129)
+ bool LatteBufferCache_LoadRemappedUniforms(struct LatteDecompilerShader* shader, float* uniformData, bool aluConstDirty, uint32 uniformBufferDirtyMask);
+ 
+ void LatteRenderTarget_updateViewport();
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+index 61ee063..29765b3 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+@@ -294,6 +294,41 @@ static void LatteBufferCache_rbDrawCheck(LatteFetchShader* fetchShader, uint32 m
+ 	Smash4Probe::OnGpuDraw(ranges, n, vs ? vs->baseHash : 0, ps ? ps->baseHash : 0);
+ }
+ 
++// Smash 4 probe (patch 0129): the attribute buffer this draw reads furthest, for the probe's draw guard: its address, stride, the
++// vertex / instance index it's read up to, its attributes' range and the size the game gave it (false: no attribute buffer read)
++bool LatteBufferCache_rbLargestRange(uint32 maxVtxIndex, uint32 baseInstance, uint32 instanceCount, uint32& addr, uint32& stride, uint32& maxIndex,
++	uint32& attribRange, uint32& gameSize)
++{
++	LatteFetchShader* fetchShader = LatteSHRC_GetActiveFetchShader();
++	if (!fetchShader)
++		return false;
++	// no instances: nothing is read (Cemu's baseInstance + instanceCount - 1 would wrap)
++	const uint32 maxInstance = instanceCount ? baseInstance + instanceCount - 1 : baseInstance;
++	const uint32* bufferRegStartPtr = LatteGPUState.contextRegister + mmSQ_VTX_ATTRIBUTE_BLOCK_START;
++	uint64 best = 0;
++	bool any = false;
++	for (auto& bufferGroup : fetchShader->bufferGroups)
++	{
++		const uint32* bufferRegs = bufferRegStartPtr + bufferGroup.attributeBufferIndex * 7;
++		if (bufferRegs[0] == MPTR_NULL)
++			continue;
++		const uint32 s = (bufferRegs[2] >> 11) & 0xFFFF;
++		const uint32 m = std::max<uint32>(bufferGroup.hasVtxIndexAccess ? maxVtxIndex : 0, bufferGroup.hasInstanceIndexAccess ? maxInstance : 0);
++		const uint64 span = (uint64)s * m + bufferGroup.totalAttribRangeSize;
++		if (!any || span > best)
++		{
++			any = true;
++			best = span;
++			addr = bufferRegs[0];
++			stride = s;
++			maxIndex = m;
++			attribRange = bufferGroup.totalAttribRangeSize;
++			gameSize = bufferRegs[1] + 1;
++		}
++	}
++	return any;
++}
++
+ // upload vertex and uniform buffers and update bindings
+ void LatteBufferCache_Sync(uint32 maxVtxIndex, uint32 baseInstance, uint32 instanceCount, uint32 attribBufferDirtyMask, uint32 vsUniformBufferDirtyMask, uint32 psUniformBufferDirtyMask, uint32 gsUniformBufferDirtyMask, uint8& stageUniformModifiedMask, bool isIncremental)
+ {
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h
+index f503c10..b531270 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h
+@@ -157,6 +157,10 @@ VKFUNC_INSTANCE(vkQueuePresentKHR);
+ VKFUNC_DEVICE(vkCreateFence);
+ VKFUNC_DEVICE(vkWaitForFences);
+ VKFUNC_DEVICE(vkGetFenceStatus);
++// Smash 4 probe (patch 0129): the device-lost report
++VKFUNC_DEVICE(vkCmdSetCheckpointNV);
++VKFUNC_DEVICE(vkGetQueueCheckpointDataNV);
++VKFUNC_DEVICE(vkGetDeviceFaultInfoEXT);
+ VKFUNC_DEVICE(vkResetFences);
+ VKFUNC_DEVICE(vkDestroyFence);
+ 
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp
+index 7179087..e99a9a6 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0129: robust pipelines
+ #include "Cafe/HW/Latte/Core/FetchShader.h"
+ #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineCompiler.h"
+ #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanPipelineStableCache.h"
+@@ -973,7 +974,10 @@ bool PipelineCompiler::Compile(bool forceCompile, bool isRenderThread, bool show
+ 	}
+ 
+ 	VkPipelineRobustnessCreateInfoEXT pipelineRobustnessCreateInfo{};
+-	if (vkRenderer->m_featureControl.deviceExtensions.pipeline_robustness && m_requestRobustBufferAccess)
++	// Smash 4 probe (patch 0129): every pipeline robust, vertex inputs too (an out-of-range read gives zeros, not a GPU fault that loses the
++	// device; CEMU_SMASH4_GPU_ROBUST=0: Cemu's own choice)
++	const bool rbRobustAll = Smash4Probe::GpuRobustAll();
++	if (vkRenderer->m_featureControl.deviceExtensions.pipeline_robustness && (m_requestRobustBufferAccess || rbRobustAll))
+ 	{
+ 		// per-pipeline handling of robust buffer access, if the extension is not available then we fall back to device feature robustBufferAccess
+ 		pipelineRobustnessCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_ROBUSTNESS_CREATE_INFO_EXT;
+@@ -981,7 +985,7 @@ bool PipelineCompiler::Compile(bool forceCompile, bool isRenderThread, bool show
+ 		prevStruct = &pipelineRobustnessCreateInfo;
+ 		pipelineRobustnessCreateInfo.storageBuffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_EXT;
+ 		pipelineRobustnessCreateInfo.uniformBuffers = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_EXT;
+-		pipelineRobustnessCreateInfo.vertexInputs = VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DEVICE_DEFAULT_EXT;
++		pipelineRobustnessCreateInfo.vertexInputs = rbRobustAll ? VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_ROBUST_BUFFER_ACCESS_EXT : VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DEVICE_DEFAULT_EXT;
+ 		pipelineRobustnessCreateInfo.images = VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DEVICE_DEFAULT_EXT;
+ 	}
+ 
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp
+index 599190a..0c61569 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp
+@@ -27,6 +27,7 @@
+ #include "Cafe/TitleList/GameInfo.h"
+ 
+ #include "Cafe/HW/Latte/Core/LatteTiming.h" // vsync control
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0129: the device-lost report, the checkpoints
+ 
+ #include <cstdint>
+ #include <glslang/Public/ShaderLang.h>
+@@ -281,6 +282,15 @@ void VulkanRenderer::GetDeviceFeatures()
+ 		prevStruct = &attachmentFeedbackLoopDynamicStateFeature;
+ 	}
+ 
++	// Smash 4 probe (patch 0129): VK_EXT_device_fault's feature
++	VkPhysicalDeviceFaultFeaturesEXT faultFeature{};
++	if (m_featureControl.deviceExtensions.device_fault)
++	{
++		faultFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
++		faultFeature.pNext = prevStruct;
++		prevStruct = &faultFeature;
++	}
++
+ 	VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT attachmentFeedbackLoopLayoutFeature{};
+ 	if (m_featureControl.deviceExtensions.attachment_feedback_loop_layout)
+ 	{
+@@ -348,6 +358,8 @@ void VulkanRenderer::GetDeviceFeatures()
+ 		if ( pprf.pipelineRobustness != VK_TRUE )
+ 			m_featureControl.deviceExtensions.pipeline_robustness = false;
+ 	}
++	if (m_featureControl.deviceExtensions.device_fault && faultFeature.deviceFault != VK_TRUE)
++		m_featureControl.deviceExtensions.device_fault = false; // patch 0129
+ 	if (m_featureControl.deviceExtensions.attachment_feedback_loop_layout)
+ 		m_featureControl.deviceExtensions.attachment_feedback_loop_layout = attachmentFeedbackLoopLayoutFeature.attachmentFeedbackLoopLayout == VK_TRUE;
+ 	if (m_featureControl.deviceExtensions.attachment_feedback_loop_dynamic_state && m_featureControl.deviceExtensions.attachment_feedback_loop_layout)
+@@ -746,6 +758,16 @@ VulkanRenderer::VulkanRenderer() : Renderer(RendererAPI::Vulkan)
+ 		attachmentFeedbackLoopDynamicStateFeature.attachmentFeedbackLoopDynamicState = VK_TRUE;
+ 	}
+ 
++	// Smash 4 probe (patch 0129): VK_EXT_device_fault (the report when the device is lost)
++	VkPhysicalDeviceFaultFeaturesEXT deviceFaultFeature{};
++	if (m_featureControl.deviceExtensions.device_fault)
++	{
++		deviceFaultFeature.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
++		deviceFaultFeature.pNext = deviceExtensionFeatures;
++		deviceExtensionFeatures = &deviceFaultFeature;
++		deviceFaultFeature.deviceFault = VK_TRUE;
++	}
++
+ 	std::vector<const char*> used_extensions;
+ 	VkDeviceCreateInfo createInfo = CreateDeviceCreateInfo(queueCreateInfos, deviceFeatures, deviceExtensionFeatures, used_extensions);
+ 
+@@ -758,6 +780,14 @@ VulkanRenderer::VulkanRenderer() : Renderer(RendererAPI::Vulkan)
+ 
+ 	InitializeDeviceVulkan(m_logicalDevice);
+ 
++	// Smash 4 probe (patch 0129)
++	m_rbCheckpoints = m_featureControl.deviceExtensions.nv_checkpoints && vkCmdSetCheckpointNV && vkGetQueueCheckpointDataNV ? Smash4Probe::GpuCheckpoints() : 0;
++	cemuLog_log(LogType::Force, "Vulkan (Smash 4 probe, patch 0129): VK_EXT_device_fault {}, VK_NV_device_diagnostic_checkpoints {} (checkpoints: {}), robust pipelines {}",
++		m_featureControl.deviceExtensions.device_fault && vkGetDeviceFaultInfoEXT ? "on" : "not available",
++		m_featureControl.deviceExtensions.nv_checkpoints ? "on" : "not available",
++		std::array<const char*, 4>{ "off", "each command buffer", "each draw sequence", "each draw" }[m_rbCheckpoints & 3],
++		Smash4Probe::GpuRobustAll() ? "on" : "Cemu's own");
++
+ 	vkGetDeviceQueue(m_logicalDevice, m_indices.graphicsFamily, 0, &m_graphicsQueue);
+ 	vkGetDeviceQueue(m_logicalDevice, m_indices.graphicsFamily, 0, &m_presentQueue);
+ 
+@@ -1330,6 +1360,10 @@ VkDeviceCreateInfo VulkanRenderer::CreateDeviceCreateInfo(const std::vector<VkDe
+ 	}
+ 	if (m_featureControl.deviceExtensions.pipeline_robustness)
+ 		used_extensions.emplace_back(VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME);
++	if (m_featureControl.deviceExtensions.nv_checkpoints)
++		used_extensions.emplace_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME); // patch 0129
++	if (m_featureControl.deviceExtensions.device_fault)
++		used_extensions.emplace_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME); // patch 0129
+ 	if (UseAttachmentFeedbackLoop())
+ 	{
+ 		used_extensions.emplace_back(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+@@ -1432,6 +1466,9 @@ bool VulkanRenderer::CheckDeviceExtensionSupport(const VkPhysicalDevice device,
+ 	info.deviceExtensions.dynamic_rendering = false; // isExtensionAvailable(VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
+ 	info.deviceExtensions.depth_clip_enable = isExtensionAvailable(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
+ 	info.deviceExtensions.pipeline_robustness = isExtensionAvailable(VK_EXT_PIPELINE_ROBUSTNESS_EXTENSION_NAME);
++	// Smash 4 probe (patch 0129): the device-lost report (CEMU_SMASH4_GPU_DIAG=0: not enabled)
++	info.deviceExtensions.nv_checkpoints = Smash4Probe::GpuDiagOn() && isExtensionAvailable(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
++	info.deviceExtensions.device_fault = Smash4Probe::GpuDiagOn() && isExtensionAvailable(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+ 	info.deviceExtensions.attachment_feedback_loop_layout = isExtensionAvailable(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+ 	info.deviceExtensions.attachment_feedback_loop_dynamic_state = isExtensionAvailable(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME);
+ 	// dynamic rendering doesn't provide any benefits for us right now. Driver implementations are very unoptimized as of Feb 2022
+@@ -1886,9 +1923,90 @@ void VulkanRenderer::UnrecoverableError(const char* errMsg) const
+ {
+ 	cemuLog_log(LogType::Force, "Unrecoverable error in Vulkan renderer");
+ 	cemuLog_log(LogType::Force, "Msg: {}", errMsg);
++	// Smash 4 probe (patch 0129): the device fault / checkpoint report, then the probe's (the frame, the last restore, the last draws)
++	if (Smash4Probe::IsActive())
++	{
++		std::string detail;
++		try
++		{
++			detail = rbDeviceLostText();
++		}
++		catch (...)
++		{
++			detail = "(the device-lost report failed)";
++		}
++		cemuLog_log(LogType::Force, "Vulkan (patch 0129): {}", detail);
++		Smash4Probe::OnGpuFatal(errMsg, detail);
++	}
+ 	throw std::runtime_error(errMsg);
+ }
+ 
++// Smash 4 probe (patch 0129): what the driver says about a lost device (VK_EXT_device_fault) and the last checkpoints the queue reached
++// (VK_NV_device_diagnostic_checkpoints: even markers a draw's number << 1, odd ones a command buffer's number << 1 | 1)
++std::string VulkanRenderer::rbDeviceLostText() const
++{
++	std::string out = fmt::format("command buffers submitted {}, finished {}", m_numSubmittedCmdBuffers, m_countCommandBufferFinished);
++	if (m_featureControl.deviceExtensions.device_fault && vkGetDeviceFaultInfoEXT)
++	{
++		VkDeviceFaultCountsEXT counts{};
++		counts.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT;
++		VkResult r = vkGetDeviceFaultInfoEXT(m_logicalDevice, &counts, nullptr);
++		if (r != VK_SUCCESS)
++			out += fmt::format("; device fault: query {}", (sint32)r);
++		else
++		{
++			std::vector<VkDeviceFaultAddressInfoEXT> addrs(std::min<uint32>(counts.addressInfoCount, 64));
++			std::vector<VkDeviceFaultVendorInfoEXT> vendor(std::min<uint32>(counts.vendorInfoCount, 64));
++			counts.addressInfoCount = (uint32)addrs.size();
++			counts.vendorInfoCount = (uint32)vendor.size();
++			counts.vendorBinarySize = 0;
++			VkDeviceFaultInfoEXT info{};
++			info.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT;
++			info.pAddressInfos = addrs.empty() ? nullptr : addrs.data();
++			info.pVendorInfos = vendor.empty() ? nullptr : vendor.data();
++			r = vkGetDeviceFaultInfoEXT(m_logicalDevice, &counts, &info);
++			if (r != VK_SUCCESS && r != VK_INCOMPLETE)
++				out += fmt::format("; device fault: info {}", (sint32)r);
++			else
++			{
++				out += fmt::format("; device fault: \"{}\"", std::string(info.description, strnlen(info.description, VK_MAX_DESCRIPTION_SIZE)));
++				static const char* kinds[] = { "none", "read invalid", "write invalid", "execute invalid", "instruction pointer unknown",
++					"instruction pointer invalid", "instruction pointer fault" };
++				for (uint32 i = 0; i < counts.addressInfoCount; i++)
++					out += fmt::format("; address {} 0x{:x} (+-0x{:x})", (uint32)addrs[i].addressType < 7 ? kinds[addrs[i].addressType] : "?",
++						(uint64)addrs[i].reportedAddress, (uint64)addrs[i].addressPrecision);
++				for (uint32 i = 0; i < counts.vendorInfoCount; i++)
++					out += fmt::format("; vendor \"{}\" code 0x{:x} data 0x{:x}", std::string(vendor[i].description, strnlen(vendor[i].description,
++						VK_MAX_DESCRIPTION_SIZE)), (uint64)vendor[i].vendorFaultCode, (uint64)vendor[i].vendorFaultData);
++			}
++		}
++	}
++	else
++		out += "; device fault: not available";
++	if (m_rbCheckpoints && vkGetQueueCheckpointDataNV)
++	{
++		uint32 n = 0;
++		vkGetQueueCheckpointDataNV(m_graphicsQueue, &n, nullptr);
++		std::vector<VkCheckpointDataNV> cps(std::min<uint32>(n, 64));
++		for (auto& c : cps)
++			c.sType = VK_STRUCTURE_TYPE_CHECKPOINT_DATA_NV;
++		n = (uint32)cps.size();
++		if (n)
++			vkGetQueueCheckpointDataNV(m_graphicsQueue, &n, cps.data());
++		out += fmt::format("; checkpoints reached ({}):", n);
++		for (uint32 i = 0; i < n; i++)
++		{
++			const uint64 m = (uint64)(uintptr_t)cps[i].pCheckpointMarker;
++			const char* stage = cps[i].stage == VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT ? "top of pipe" : cps[i].stage == VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT ?
++				"bottom of pipe" : "stage";
++			out += fmt::format(" {} (0x{:x}) {} {};", stage, (uint32)cps[i].stage, (m & 1) ? "command buffer" : "draw", m >> 1);
++		}
++	}
++	else
++		out += "; checkpoints: off";
++	return out;
++}
++
+ struct VulkanRequestedFormat_t
+ {
+ 	VkFormat fmt;
+@@ -2204,6 +2322,12 @@ void VulkanRenderer::SubmitCommandBuffer(VkSemaphore signalSemaphore, VkSemaphor
+ 
+ 	occlusionQuery_notifyEndCommandBuffer();
+ 
++	// Smash 4 probe (patch 0129): a checkpoint at the command buffer's end (its number, odd), the submission recorded for the report
++	if (m_rbCheckpoints)
++		vkCmdSetCheckpointNV(m_state.currentCommandBuffer, (void*)(uintptr_t)(((m_numSubmittedCmdBuffers + 1) << 1) | 1));
++	if (Smash4Probe::GpuGuardOn())
++		Smash4Probe::OnGpuSubmit((uint32)m_commandBufferIndex, m_numSubmittedCmdBuffers + 1, m_countCommandBufferFinished);
++
+ 	vkEndCommandBuffer(m_state.currentCommandBuffer);
+ 
+ 	VkSubmitInfo submitInfo = {};
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h
+index d975e11..224d8df 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h
+@@ -193,6 +193,7 @@ public:
+ 	static VulkanRenderer* GetInstance();
+ 
+ 	void UnrecoverableError(const char* errMsg) const;
++	std::string rbDeviceLostText() const; // Smash 4 probe (patch 0129): VK_EXT_device_fault's report and the last checkpoints reached
+ 
+ 	void GetDeviceFeatures();
+ 	void DetermineVendor();
+@@ -468,6 +469,8 @@ private:
+ 			bool present_wait = false; // VK_KHR_present_wait
+ 			bool depth_clip_enable = false; // VK_EXT_depth_clip_enable
+ 			bool pipeline_robustness = false; // VK_EXT_pipeline_robustness
++			bool nv_checkpoints = false; // VK_NV_device_diagnostic_checkpoints (Smash 4 probe, patch 0129)
++			bool device_fault = false; // VK_EXT_device_fault (Smash 4 probe, patch 0129)
+ 			bool attachment_feedback_loop_layout = false; // VK_EXT_attachment_feedback_loop_layout
+ 			bool attachment_feedback_loop_dynamic_state = false; // VK_EXT_attachment_feedback_loop_dynamic_state (this is forced to false if VK_EXT_attachment_feedback_loop_layout is not supported)
+ 		}deviceExtensions;
+@@ -683,6 +686,9 @@ private:
+ 	// drawcall handling
+ 	void draw_execute_first(uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, const LatteDrawcallContext& drawcallContext);
+ 	void draw_execute_continued(uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, const LatteDrawcallContext& drawcallContext);
++	// Smash 4 probe (patch 0129): the draw guard, the checkpoints (0 off, 1 each command buffer, 2 each sequence, 3 each draw; 0 without the extension)
++	bool draw_rbGuard(uint32 stage, bool first, uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, uint32 indexMax);
++	uint32 m_rbCheckpoints{};
+ 
+ 	// tracking for dynamic offsets
+ 	struct
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRendererCore.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRendererCore.cpp
+index 512ebee..58ece14 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRendererCore.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRendererCore.cpp
+@@ -8,6 +8,7 @@
+ #include "Cafe/HW/Latte/Core/LatteShader.h"
+ #include "Cafe/HW/Latte/Core/FetchShader.h"
+ #include "Cafe/HW/Latte/Core/LatteIndices.h"
++#include "Cafe/Smash4/Smash4Probe.h"                // patch 0129: the draw guard
+ #include "Cafe/OS/libs/gx2/GX2.h"
+ #include "imgui/imgui_impl_vulkan.h"
+ #include "Cafe/GameProfile/GameProfile.h"
+@@ -1401,6 +1402,12 @@ void VulkanRenderer::draw_execute_first(uint32 baseVertex, uint32 baseInstance,
+ 	Renderer::IndexAllocation indexAllocation;
+ 	LatteIndices_decode(memory_getPointerFromVirtualOffset(indexDataMPTR), indexType, count, primitiveMode, indexMax, hostIndexType, hostIndexCount, indexAllocation);
+ 	VKRSynchronizedHeapAllocator::AllocatorReservation* indexReservation = (VKRSynchronizedHeapAllocator::AllocatorReservation*)indexAllocation.rendererInternal;
++	// Smash 4 probe (patch 0129): a garbage index max / vertex range isn't handed to the GPU (nor the rest of the sequence)
++	if (Smash4Probe::GpuGuardOn() && draw_rbGuard(1, true, baseVertex, baseInstance, instanceCount, count, indexDataMPTR, indexType, indexMax)) [[unlikely]]
++	{
++		m_state.drawSequenceSkip = true;
++		return;
++	}
+ 	// update index binding
+ 	if (hostIndexType != INDEX_TYPE::NONE)
+ 	{
+@@ -1569,6 +1576,12 @@ void VulkanRenderer::draw_execute_continued(uint32 baseVertex, uint32 baseInstan
+ 	Renderer::IndexAllocation indexAllocation;
+ 	LatteIndices_decode(memory_getPointerFromVirtualOffset(indexDataMPTR), indexType, count, primitiveMode, indexMax, hostIndexType, hostIndexCount, indexAllocation);
+ 	VKRSynchronizedHeapAllocator::AllocatorReservation* indexReservation = (VKRSynchronizedHeapAllocator::AllocatorReservation*)indexAllocation.rendererInternal;
++	// Smash 4 probe (patch 0129): a garbage index max / vertex range isn't handed to the GPU (nor the rest of the sequence)
++	if (Smash4Probe::GpuGuardOn() && draw_rbGuard(1, false, baseVertex, baseInstance, instanceCount, count, indexDataMPTR, indexType, indexMax)) [[unlikely]]
++	{
++		m_state.drawSequenceSkip = true;
++		return;
++	}
+ 	// update index binding
+ 	if (hostIndexType != INDEX_TYPE::NONE)
+ 	{
+@@ -1746,8 +1759,46 @@ void VulkanRenderer::draw_execute_continued(uint32 baseVertex, uint32 baseInstan
+ 	LatteStreamout_FinishDrawcall(m_useHostMemoryForCache);
+ }
+ 
++// Smash 4 probe (patch 0129, run 71's N3): the draw handed to the probe's guard (stage 0 before its index data is read, 1 after); true: it
++// isn't made. A checkpoint (VK_NV_device_diagnostic_checkpoints) before a draw the guard passed, when they're wanted for each draw / sequence
++bool VulkanRenderer::draw_rbGuard(uint32 stage, bool first, uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR,
++	Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, uint32 indexMax)
++{
++	Smash4Probe::GpuDraw d;
++	d.stage = stage;
++	d.first = first;
++	d.streamout = LatteGPUState.contextRegister[mmVGT_STRMOUT_EN] != 0;
++	d.count = count;
++	d.instances = instanceCount;
++	d.baseVertex = baseVertex;
++	d.baseInstance = baseInstance;
++	const bool indexed = indexType != Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE::AUTO;
++	d.indexAddr = indexed ? indexDataMPTR : 0;
++	d.indexType = indexed ? (uint32)indexType : 0;
++	d.cmdBuf = (uint32)m_commandBufferIndex;
++	d.submitted = m_numSubmittedCmdBuffers;
++	if (stage == 1)
++	{
++		d.indexMax = indexMax;
++		LatteBufferCache_rbLargestRange(indexMax + baseVertex, baseInstance, instanceCount, d.vbAddr, d.vbStride, d.vbMaxIndex, d.vbAttribRange, d.vbGameSize);
++		if (LatteDecompilerShader* vs = LatteSHRC_GetActiveVertexShader())
++			d.vsHash = vs->baseHash;
++		if (LatteDecompilerShader* ps = LatteSHRC_GetActivePixelShader())
++			d.psHash = ps->baseHash;
++	}
++	if (Smash4Probe::GpuDrawGuard(d))
++		return true;
++	if (stage == 1 && m_rbCheckpoints >= 2 && (m_rbCheckpoints == 3 || first))
++		vkCmdSetCheckpointNV(m_state.currentCommandBuffer, (void*)(uintptr_t)(Smash4Probe::GpuDrawSeq() << 1));
++	return false;
++}
++
+ void VulkanRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 instanceCount, uint32 count, MPTR indexDataMPTR, Latte::LATTE_VGT_DMA_INDEX_TYPE::E_INDEX_TYPE indexType, const LatteDrawcallContext& drawcallContext)
+ {
++	// Smash 4 probe (patch 0129): a garbage count / instance count isn't decoded or handed to the GPU (nor the rest of the sequence)
++	if (!m_state.drawSequenceSkip && Smash4Probe::GpuGuardOn() &&
++		draw_rbGuard(0, drawcallContext.isFirst, baseVertex, baseInstance, instanceCount, count, indexDataMPTR, indexType, 0)) [[unlikely]]
++		m_state.drawSequenceSkip = true;
+ 	if (drawcallContext.isFirst)
+ 		draw_execute_first(baseVertex, baseInstance, instanceCount, count, indexDataMPTR, indexType, drawcallContext);
+ 	else
+diff --git a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+index a484f0b..a8db127 100644
+--- a/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
++++ b/src/Cafe/OS/libs/gx2/GX2_Draw.cpp
+@@ -52,7 +52,7 @@ namespace GX2
+ 			// IT_DRAW_INDEX_2
+ 			pm4HeaderType3(IT_DRAW_INDEX_2, 5) | 0x00000001,
+ 			-1,
+-			memory_virtualToPhysical(memory_getVirtualOffsetFromPointer(indexData)),
++			memory_virtualToPhysical(Smash4Probe::IndexAddress(memory_getVirtualOffsetFromPointer(indexData), count * (((uint32)indexType & 1) ? 4 : 2))), // patch 0129
+ 			0,
+ 			count,
+ 			0);
+@@ -82,7 +82,7 @@ namespace GX2
+ 			// IT_DRAW_INDEX_2
+ 			pm4HeaderType3(IT_DRAW_INDEX_2, 5) | 0x00000001,
+ 			-1,
+-			memory_virtualToPhysical(memory_getVirtualOffsetFromPointer(indexData)),
++			memory_virtualToPhysical(Smash4Probe::IndexAddress(memory_getVirtualOffsetFromPointer(indexData), count * (((uint32)indexType & 1) ? 4 : 2))), // patch 0129
+ 			0,
+ 			count,
+ 			0,
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index f92383f..c52d1b9 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -1089,8 +1089,360 @@ namespace Smash4Net
+ 		bool m_recording = false, m_left = false;
+ 	};
+ 
++	// ---- 0129: a replay that mispredicts (run 71's N3 on one Cemu) ----
++	std::vector<std::pair<int, int>> ScheduleFromChecksumLog(const std::string& text, long long f0, int* session)
++	{
++		std::vector<std::pair<int, int>> out;
++		int want = 0;
++		size_t at = 0;
++		while (at < text.size())
++		{
++			size_t e = text.find('\n', at);
++			if (e == std::string::npos)
++				e = text.size();
++			if (e - at > 3 && text.compare(at, 3, "KB ") == 0)
++			{
++				int sess = 0;
++				long long P = 0, p0 = 0;
++				char word[16] = {};
++				const std::string line = text.substr(at, e - at);
++				if (sscanf(line.c_str(), "KB %d %lld %lld %15s", &sess, &P, &p0, word) == 4 && strcmp(word, "begin") == 0 && sess > 0 && p0 < P)
++				{
++					if (!want)
++						want = sess;
++					if (sess == want && p0 - f0 >= 1)
++						out.emplace_back((int)(P - f0), (int)(p0 - f0));
++				}
++			}
++			at = e + 1;
++		}
++		std::stable_sort(out.begin(), out.end(), [](const std::pair<int, int>& a, const std::pair<int, int>& b) { return a.first < b.first; });
++		if (session)
++			*session = want;
++		return out;
++	}
++
++	// GekkoNet's replay session over a recording: every frame's inputs (`inputs`, frame by frame) read by playing it without a game
++	static bool ReadReplayInputs(const std::vector<uint8_t>& rec, std::vector<std::vector<uint8_t>>& inputs, std::string& error)
++	{
++		GekkoSession* x = nullptr;
++		if (!gekko_create(&x, GekkoReplaySession) || !x)
++		{
++			error = "gekko_create failed";
++			return false;
++		}
++		bool ok = !rec.empty() && gekko_load_replay(x, rec.data(), (unsigned)rec.size());
++		if (!ok)
++			error = "the recording doesn't load (not a GekkoNet replay, or cut short)";
++		bool finished = false;
++		for (int idle = 0; ok && !finished && idle < 4;)
++		{
++			int n = 0;
++			GekkoGameEvent** ev = gekko_update_session(x, &n);
++			bool adv = false;
++			for (int i = 0; i < n; i++)
++			{
++				const GekkoGameEvent& g = *ev[i];
++				if (g.type == GekkoAdvanceEvent)
++				{
++					if (g.data.adv.frame != (int)inputs.size())
++					{
++						error = Fmt("the recording's frame %d came where %d was next", g.data.adv.frame, (int)inputs.size());
++						ok = false;
++						break;
++					}
++					inputs.emplace_back(g.data.adv.inputs, g.data.adv.inputs + g.data.adv.input_len);
++					adv = true;
++				}
++				else if (g.type == GekkoSaveEvent)
++				{
++					*g.data.save.checksum = 0;
++					*g.data.save.state_len = 0;
++				}
++			}
++			int m = 0;
++			GekkoSessionEvent** se = gekko_session_events(x, &m);
++			for (int i = 0; i < m; i++)
++				finished = finished || se[i]->type == GekkoReplayFinished;
++			idle = adv ? 0 : idle + 1;
++		}
++		gekko_destroy(&x);
++		if (ok && inputs.empty())
++		{
++			error = "the recording holds no frame";
++			ok = false;
++		}
++		return ok;
++	}
++
++	class ReplayPredictSource : public Source
++	{
++	public:
++		~ReplayPredictSource() override
++		{
++			if (m_verify)
++				gekko_destroy(&m_verify);
++		}
++
++		bool Init(const Config& cfg, std::string& error, std::string* replayUserData)
++		{
++			m_cfg = cfg;
++			m_window = cfg.window;
++			if (!ReadReplayInputs(cfg.replay, m_inputs, error))
++				return false;
++			m_rec = (uint32_t)m_inputs[0].size();
++			if (m_rec < 2 * PAD_RECORD_SIZE)
++			{
++				error = Fmt("the recording's inputs are %u bytes a frame, not two pad records", m_rec);
++				return false;
++			}
++			if (!gekko_create(&m_verify, GekkoReplaySession) || !m_verify || !gekko_load_replay(m_verify, cfg.replay.data(), (unsigned)cfg.replay.size()))
++			{
++				error = "the recording doesn't load a second time";
++				return false;
++			}
++			unsigned n = 0;
++			const unsigned char* ud = gekko_replay_user_data(m_verify, &n);
++			if (replayUserData)
++				*replayUserData = ud ? std::string((const char*)ud, n) : std::string();
++			m_slots.resize(m_inputs.size());
++			m_arriveAt.reserve(m_inputs.size());
++			return true;
++		}
++
++		void AddLocalInput(const uint8_t*) override {}
++		void SetWindow(uint32_t w) override { m_window = w; }
++
++		std::vector<SessionEvent> SessionEvents() override
++		{
++			std::vector<SessionEvent> e;
++			e.swap(m_events);
++			return e;
++		}
++
++		std::vector<Event> Update() override
++		{
++			std::vector<Event> out;
++			m_bufs.clear();
++			if (!m_started)
++			{
++				m_started = true;
++				SessionEvent e;
++				e.type = SessionEvent::Started;
++				m_events.push_back(e);
++			}
++			Verify();
++			if (m_over)
++				return out;
++			const int N = (int)m_inputs.size();
++			if (m_next >= N)
++			{
++				Verify(true);
++				if (!m_over)
++				{
++					m_over = true;
++					SessionEvent e;
++					e.type = SessionEvent::ReplayFinished;
++					m_events.push_back(e);
++				}
++				return out;
++			}
++			const int k = m_next - 1;
++			// the records that came by this boundary (the window 0: everything up to the live frame, as GekkoNet's lockstep)
++			int A = m_window == 0 ? m_next : Arrived(m_next);
++			m_arrived = std::max(m_arrived, std::min(A, N - 1));
++			if (m_window && m_next - m_arrived > (int)m_window)
++				m_arrived = m_next - (int)m_window;         // GekkoNet would wait for them instead of predicting past its window
++			// the first frame that ran on a prediction whose real record is here now: loaded back to the frame before it
++			while (m_firstUnreal <= k && m_slots[m_firstUnreal].real)
++				m_firstUnreal++;
++			if (m_firstUnreal <= k && m_firstUnreal <= m_arrived)
++			{
++				const int f = m_firstUnreal;
++				if (f >= 1 && m_slots[f - 1].len == TOKEN_SIZE)
++				{
++					Event l;
++					l.type = Event::Load;
++					l.frame = f - 1;
++					l.loadState = m_slots[f - 1].state;
++					l.loadLen = TOKEN_SIZE;
++					out.push_back(l);
++					m_loads++;
++					m_rolling += (uint64_t)(k - f + 1);
++					m_maxRolling = std::max<uint32_t>(m_maxRolling, (uint32_t)(k - f + 1));
++					for (int g = f; g <= k; g++)
++						Advance(out, g, true);
++				}
++				else
++					m_noLoad++;                             // (frame 0 or an unanswered save: left as it ran)
++			}
++			Advance(out, m_next, false);
++			m_next++;
++			return out;
++		}
++
++		std::string StatsText() override
++		{
++			return Fmt("0129's mispredicting replay (port %s, %s): %llu loads re-running %llu frames (%u at most), %llu frames run on a prediction, "
++				"%llu frames compared with the recording, %llu loads not made%s",
++				m_cfg.replayPredict == 3 ? "1 and 2" : m_cfg.replayPredict == 1 ? "1" : "2",
++				m_cfg.replaySchedule.empty() ? Fmt("%u - %u frames late", m_cfg.replayLagMin, m_cfg.replayLagMax).c_str() :
++				Fmt("a session's %zu corrections", m_cfg.replaySchedule.size()).c_str(), (unsigned long long)m_loads, (unsigned long long)m_rolling,
++				m_maxRolling, (unsigned long long)m_predicted, (unsigned long long)m_verified, (unsigned long long)m_noLoad,
++				m_inputsDiffer ? Fmt("; the recording's inputs differed from its second read %llu times", (unsigned long long)m_inputsDiffer).c_str() : "");
++		}
++
++	private:
++		struct Slot
++		{
++			uint8_t state[TOKEN_SIZE] = {};
++			uint32_t len = 0;                               // TOKEN_SIZE once the game answered the frame's latest save
++			uint32_t cs = 0;
++			bool real = false;                              // its latest run had its real inputs
++		};
++
++		// the last frame whose records came by the boundary before live frame L
++		int Arrived(int L)
++		{
++			if (!m_cfg.replaySchedule.empty())
++			{
++				const auto& sc = m_cfg.replaySchedule;
++				while (m_sched < sc.size() && sc[m_sched].first <= L)
++					m_sched++;                              // the corrections up to L are past (or this one)
++				// a correction at L back to r: what came is up to the frame before the next correction's first re-run frame
++				return m_sched < sc.size() ? sc[m_sched].second - 1 : INT32_MAX / 2;
++			}
++			const uint32_t lo = std::min(m_cfg.replayLagMin, m_cfg.replayLagMax), hi = std::max(m_cfg.replayLagMin, m_cfg.replayLagMax);
++			while ((int)m_arriveAt.size() < (int)m_inputs.size() && (m_arriveAt.empty() || m_arriveAt.back() <= L + (int)hi + 1))
++			{
++				const int x = (int)m_arriveAt.size();
++				uint64_t h = (uint64_t)m_cfg.replaySeed * 0x9E3779B97F4A7C15ull + (uint64_t)x * 0xBF58476D1CE4E5B9ull;
++				h ^= h >> 31;
++				h *= 0x94D049BB133111EBull;
++				h ^= h >> 29;
++				const int lag = (int)(lo + (uint32_t)(h % (uint64_t)(hi - lo + 1)));
++				m_arriveAt.push_back(std::max(m_arriveAt.empty() ? 0 : m_arriveAt.back(), x + lag));
++			}
++			int A = -1;
++			for (int x = std::max(0, m_arrived); x < (int)m_arriveAt.size() && m_arriveAt[x] <= L; x++)
++				A = x;
++			return A;
++		}
++
++		// the frame's inputs as this side has them now: a predicted port's record, past what came, is the last one that came
++		void Inputs(int f, uint8_t* to) const
++		{
++			memcpy(to, m_inputs[f].data(), m_rec);
++			if (f <= m_arrived)
++				return;
++			for (int p = 0; p < 2; p++)
++				if (m_cfg.replayPredict & (1u << p))
++				{
++					if (m_arrived >= 0)
++						memcpy(to + p * PAD_RECORD_SIZE, m_inputs[m_arrived].data() + p * PAD_RECORD_SIZE, PAD_RECORD_SIZE);
++					else
++						memset(to + p * PAD_RECORD_SIZE, 0, PAD_RECORD_SIZE);
++				}
++		}
++
++		void Advance(std::vector<Event>& out, int f, bool rolling)
++		{
++			m_bufs.emplace_back(m_rec);
++			uint8_t* in = m_bufs.back().data();
++			Inputs(f, in);
++			Slot& sl = m_slots[f];
++			sl.real = memcmp(in, m_inputs[f].data(), m_rec) == 0;   // (a prediction that happens to be the record: GekkoNet keeps it)
++			if (!sl.real)
++				m_predicted++;
++			sl.len = 0;
++			Event a;
++			a.type = Event::Advance;
++			a.frame = f;
++			a.rolling = rolling;
++			a.input = in;
++			a.inputLen = m_rec;
++			out.push_back(a);
++			Event s;
++			s.type = Event::Save;
++			s.frame = f;
++			s.checksum = &sl.cs;
++			s.stateLen = &sl.len;
++			s.state = sl.state;
++			out.push_back(s);
++		}
++
++		// the frames that won't run again (below the first one run on a prediction), answered: their checksums to the recording's,
++		// in order (GekkoNet's replay session compares a frame's at its next update); `last`: one more update for the last frame
++		void Verify(bool last = false)
++		{
++			while (!m_over)
++			{
++				const int lim = std::min(m_firstUnreal, m_next);
++				const bool more = m_verified < lim && m_slots[m_verified].real && m_slots[m_verified].len == TOKEN_SIZE;
++				if (!more && !(last && !m_verifyFlushed))
++					break;
++				if (!more)
++					m_verifyFlushed = true;
++				int n = 0;
++				GekkoGameEvent** ev = gekko_update_session(m_verify, &n);
++				for (int i = 0; i < n; i++)
++				{
++					const GekkoGameEvent& g = *ev[i];
++					if (g.type == GekkoAdvanceEvent && more)
++					{
++						if (g.data.adv.frame != m_verified || g.data.adv.input_len != m_rec ||
++							memcmp(g.data.adv.inputs, m_inputs[m_verified].data(), m_rec) != 0)
++							m_inputsDiffer++;
++					}
++					else if (g.type == GekkoSaveEvent && more)
++					{
++						*g.data.save.checksum = m_slots[m_verified].cs;
++						*g.data.save.state_len = 0;
++					}
++				}
++				int m = 0;
++				GekkoSessionEvent** se = gekko_session_events(m_verify, &m);
++				for (int i = 0; i < m; i++)
++					if (se[i]->type == GekkoReplayDesync)
++					{
++						SessionEvent e;
++						e.type = SessionEvent::ReplayDesync;
++						e.frame = se[i]->data.replay_desynced.frame;
++						e.local = se[i]->data.replay_desynced.checksum;
++						e.remote = se[i]->data.replay_desynced.recorded_checksum;
++						m_events.push_back(e);
++						m_over = true;
++					}
++				if (more)
++					m_verified++;
++			}
++		}
++
++		Config m_cfg;
++		std::vector<std::vector<uint8_t>> m_inputs;         // the recording: frame -> both players' records
++		uint32_t m_rec = 0;                                 // their bytes a frame
++		std::vector<Slot> m_slots;                          // frame -> its latest save (fixed size: the events point into it)
++		std::vector<std::vector<uint8_t>> m_bufs;           // this update's advance inputs (the plan copies them)
++		std::vector<int> m_arriveAt;                        // replayLag: the live frame by whose boundary frame x's record came
++		std::vector<SessionEvent> m_events;
++		GekkoSession* m_verify = nullptr;
++		size_t m_sched = 0;
++		uint32_t m_window = 0;
++		int m_next = 0, m_arrived = -1, m_firstUnreal = 0, m_verified = 0;
++		bool m_started = false, m_over = false, m_verifyFlushed = false;
++		uint64_t m_loads = 0, m_rolling = 0, m_predicted = 0, m_noLoad = 0, m_inputsDiffer = 0;
++		uint32_t m_maxRolling = 0;
++	};
++
+ 	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error, Link* link, const std::string& userData, std::string* replayUserData)
+ 	{
++		if (cfg.kind == Kind::Replay && (cfg.replayPredict & 3))
++		{
++			auto r = std::make_unique<ReplayPredictSource>();           // 0129
++			if (!r->Init(cfg, error, replayUserData))
++				return nullptr;
++			return r;
++		}
+ 		auto s = std::make_unique<GekkoSource>();
+ 		if (!s->Init(cfg, error, link, userData, replayUserData))
+ 			return nullptr;
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 6259d90..f98f174 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -24,6 +24,10 @@
+ // GekkoSessionStarted. CEMU_SMASH4_NET_SIM's simulated link (latency, jitter, loss) wraps the UDP socket. Frame-advantage pacing:
+ // the side ahead stretches its frames a little. GekkoNet records the confirmed inputs with every frame's checksum (a file next to
+ // the logs); Kind::Replay plays one back (GekkoReplaySession) and stops at the first checksum that differs.
++// 0129 (run 71's N3: the guest's Vulkan device lost during DK's KO, under corrections that brought other inputs): a Replay can
++// mispredict (Config::replayPredict): the ports named get their records late, so their frames run on GekkoNet's prediction and are
++// corrected, as on a game session's side; on one Cemu, from the host's recording, with the guest's own corrections when its checksum
++// log is given (replaySchedule).
+ #include <chrono>
+ #include <cstdint>
+ #include <functional>
+@@ -88,6 +92,16 @@ namespace Smash4Net
+ 		std::string descriptor;         // the match at the first simulation frame: "key=value" lines
+ 		std::string recordPath;         // Host / Join: the recording (written when the session ends); empty: none
+ 		std::vector<uint8_t> replay;    // Replay: the recording played back
++		// 0129 (run 71's N3): a Replay that mispredicts. The ports in replayPredict (bit 0 port 1, bit 1 port 2) get their records
++		// late, as a game session's remote player does: until a frame's record "comes", the frame runs on GekkoNet's prediction (the
++		// last record that came, its frame tag the old frame's), and when it comes the frames since are loaded back and re-run (a
++		// correction with other inputs). When the records come: replaySchedule, a session's own corrections ((L, r): at the boundary
++		// before live frame L, back to frame r; from a checksum log's KB lines), else replayLag frames late (min .. max, a fixed
++		// pseudo-random pattern from replaySeed). The window 0 (before RB_FROM) predicts nothing. Every frame's checksum is still
++		// compared with the recording's once its real inputs ran (a GekkoReplaySession fed in order). 0: the plain replay
++		uint32_t replayPredict = 0;
++		uint32_t replayLagMin = 1, replayLagMax = 3, replaySeed = 1;
++		std::vector<std::pair<int, int>> replaySchedule;
+ 		uint32_t lingerMs = 300;        // End(.., linger): GekkoNet polled that long before leaving (the other side's last inputs)
+ 	};
+ 
+@@ -95,6 +109,10 @@ namespace Smash4Net
+ 	// '~' are information (shown when they differ, never refused); "role" must differ; "pad" must differ unless one is "none";
+ 	// keys in `skip` aren't compared
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip = {});
++	// 0129: a checksum log's corrections (its "KB session P p0 begin" lines: the rollback at frame P's boundary back to save point
++	// p0, re-running p0 .. P - 1) as Config::replaySchedule pairs (L, r) = (P - f0, p0 - f0) for a session whose frame 0 is battle frame
++	// f0: the first session the log has KB lines of (`session` set to it; 0: none)
++	std::vector<std::pair<int, int>> ScheduleFromChecksumLog(const std::string& text, long long f0, int* session = nullptr);
+ 	std::map<std::string, std::string> ParseKeys(const std::string& text);
+ 
+ 	// ---- the pad record (stage 2): one player's input, 32 bytes, from the frame's read of its pad ----
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 2dfd0f7..b19d27d 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -11213,6 +11213,7 @@ namespace Smash4Probe
+ 		return to;
+ 	}
+ 
++	static void RbIxPatchList(uint8* p, uint32 n);   // 0129
+ 	// a pending list's copy (0057): its buffer binds into the rings moved to the rings' copy
+ 	static void RbRcPatchList(uint32 copy, uint32 n)
+ 	{
+@@ -11231,6 +11232,7 @@ namespace Smash4Probe
+ 			}
+ 			i += 8 * 4;
+ 		}
++		RbIxPatchList(p, n);                          // 0129: the indexed draws' index data too
+ 	}
+ 
+ 	static void RbRcAtBatchEnd()
+@@ -11309,6 +11311,323 @@ namespace Smash4Probe
+ 		return addr;
+ 	}
+ 
++	// ---- patch 0129: run 71's N3 (the guest's Vulkan device lost 9 ms after the restore of frame 630, the driver's GPU error at the
++	// same second, 28 frames after DK's KO). Index data moved like the binds; Latte's draws checked (and skipped on garbage) before
++	// Vulkan gets them; the last draws and command buffers kept for the report when the device is lost
++	static std::atomic<uint64> s_rbIxDraws{ 0 }, s_rbIxEft{ 0 }, s_rbIxMoved{ 0 }, s_rbIxListWords{ 0 };
++
++	// GX2DrawIndexedEx / Ex2's index data: the address the draw hands the GPU
++	uint32 IndexAddress(uint32 addr, uint32 bytes)
++	{
++		if (!s_rbSession.load(std::memory_order_relaxed))
++			return addr;
++		s_rbIxDraws.fetch_add(1, std::memory_order_relaxed);
++		const uint32 lo = s_rbEftLo.load(std::memory_order_relaxed), hi = s_rbEftHi.load(std::memory_order_relaxed);
++		if (addr >= lo && addr < hi)
++		{
++			s_rbIxEft.fetch_add(1, std::memory_order_relaxed);
++			RbPbBind(addr, bytes);                       // 0053: what the frame being recorded reads, kept across a restore
++		}
++		// 0059: another thread's draw during the batch from one of the pending frames' effect-heap ranges
++		if (!s_rbRcActive.load(std::memory_order_relaxed) || CurThreadDet() == s_logicThread)
++			return addr;
++		if (const uint32 to = RbRcMove(addr))
++		{
++			s_rbIxMoved.fetch_add(1, std::memory_order_relaxed);
++			return to;
++		}
++		return addr;
++	}
++
++	// a pending list's copy (0057): its indexed draws' index addresses in the rings / ranges moved too (IT_DRAW_INDEX_2: the header
++	// GX2 writes, -1, the address, 0, the count, 0)
++	static void RbIxPatchList(uint8* p, uint32 n)
++	{
++		for (uint32 i = 0; i + 6 * 4 <= n; i += 4)
++		{
++			if (_swapEndianU32(*(uint32*)(p + i)) != 0xC0042701 || _swapEndianU32(*(uint32*)(p + i + 4)) != 0xFFFFFFFF ||
++				*(uint32*)(p + i + 3 * 4) != 0 || *(uint32*)(p + i + 5 * 4) != 0)
++				continue;
++			const uint32 a = _swapEndianU32(*(uint32*)(p + i + 2 * 4));
++			if (const uint32 to = RbRcMove(a))
++			{
++				*(uint32*)(p + i + 2 * 4) = _swapEndianU32(to);
++				s_rbIxListWords.fetch_add(1, std::memory_order_relaxed);
++			}
++			i += 5 * 4;
++		}
++	}
++
++	// the draw guard's limits (a Smash 4 draw is far below them: the largest seen are a few thousand vertices, instances and a few MiB)
++	static constexpr uint32 RB_GD_MAX_COUNT = 0x1000000, RB_GD_MAX_INST = 0x10000;
++	static constexpr uint64 RB_GD_MAX_SPAN = 64ull << 20;
++	enum : uint32
++	{
++		RB_GD_COUNT = 1,        // the count past 16M
++		RB_GD_INST = 2,         // instances past 64K
++		RB_GD_SPAN = 4,         // the attribute buffer read past 64 MiB
++		RB_GD_WRAP = 8,         // Cemu's 32-bit sums wrap (the index max + the base vertex, the buffer's range): the GPU reads past what was synced
++		RB_GD_PAST = 16,        // read past the size the game gave the buffer (counted only: Cemu syncs what's read)
++		RB_GD_SKIP = RB_GD_COUNT | RB_GD_INST | RB_GD_SPAN | RB_GD_WRAP,
++	};
++	static constexpr const char* RB_GD_NAMES[5] = { "count", "instances", "range", "32-bit wrap", "past the game's size" };
++
++	// the verdict (pure: rollback_store_test checks it). span: the attribute range Cemu would sync, in 64 bits
++	static uint32 RbGdVerdict(const GpuDraw& d, uint64* spanOut = nullptr)
++	{
++		uint32 v = 0;
++		if (d.count > RB_GD_MAX_COUNT)
++			v |= RB_GD_COUNT;
++		if (d.instances > RB_GD_MAX_INST)
++			v |= RB_GD_INST;
++		uint64 span = 0;
++		if (d.stage == 1)
++		{
++			if ((uint64)d.indexMax + d.baseVertex > 0xFFFFFFFFull)
++				v |= RB_GD_WRAP;
++			if (d.vbStride || d.vbAttribRange)
++			{
++				span = (uint64)d.vbStride * d.vbMaxIndex + d.vbAttribRange;
++				if (span + 127 > 0xFFFFFFFFull)
++					v |= RB_GD_WRAP;
++				if (span > RB_GD_MAX_SPAN)
++					v |= RB_GD_SPAN;
++				if (d.vbGameSize && span > d.vbGameSize)
++					v |= RB_GD_PAST;
++			}
++		}
++		if (spanOut)
++			*spanOut = span;
++		return v;
++	}
++
++	static std::atomic<int> s_gdMode{ -1 };           // CEMU_SMASH4_GPU_GUARD: 1 on, 2 log (recorded and logged, made anyway), 0 off; -1 not read yet
++	struct RbGdRec
++	{
++		uint64 seq, submitted, frame, span, vsHash, psHash, restores;
++		uint32 cmdBuf, count, instances, baseVertex, baseInstance, indexAddr, indexType, indexMax, vbAddr, vbStride, vbMaxIndex, verdict;
++		uint8 stage, first, rerun, batch, skipped;
++	};
++	struct RbGsRec
++	{
++		uint64 number, finished, lastSeq, frame, restores;
++		sint64 ns;
++		uint32 cmdBuf;
++		uint8 rerun, batch;
++	};
++	static constexpr uint32 RB_GD_RING = 256, RB_GS_RING = 32;
++	static RbGdRec s_gdRing[RB_GD_RING];
++	static RbGsRec s_gsRing[RB_GS_RING];
++	static std::atomic<uint64> s_gdSeq{ 0 }, s_gsN{ 0 };
++	// the 600-frame counts (Latte's thread writes, the logic thread reads and resets: relaxed atomics)
++	static std::atomic<uint64> s_gdChecked{ 0 }, s_gdSkipped{ 0 }, s_gdHits[5] = {}, s_gdMaxCount{ 0 }, s_gdMaxInst{ 0 }, s_gdMaxSpan{ 0 },
++		s_gdNotSkipped{ 0 };
++	static std::atomic<uint32> s_gdLogged{ 0 };
++
++	bool GpuGuardOn()
++	{
++		int m = s_gdMode.load(std::memory_order_relaxed);
++		if (m < 0)
++		{
++			const char* e = std::getenv("CEMU_SMASH4_GPU_GUARD");
++			m = (e && (strcmp(e, "0") == 0 || IEq(e, "off"))) ? 0 : (e && IEq(e, "log")) ? 2 : 1;
++			s_gdMode.store(m, std::memory_order_relaxed);
++		}
++		return m && s_active;
++	}
++
++	static uint32 RbEnvChoice(const char* name, std::initializer_list<const char*> names, uint32 dflt)
++	{
++		const char* e = std::getenv(name);
++		if (!e || !*e)
++			return dflt;
++		uint32 i = 0;
++		for (const char* n : names)
++		{
++			if (IEq(e, n))
++				return i;
++			i++;
++		}
++		return dflt;
++	}
++
++	uint32 GpuCheckpoints()
++	{
++		static const uint32 m = RbEnvChoice("CEMU_SMASH4_GPU_CHECKPOINTS", { "off", "submit", "sequence", "draw" }, 1);
++		return m;
++	}
++
++	bool GpuDiagOn()
++	{
++		static const bool on = RbEnvChoice("CEMU_SMASH4_GPU_DIAG", { "0", "1", "off", "on" }, 1) % 2 == 1;
++		return on;
++	}
++
++	bool GpuRobustAll()
++	{
++		static const bool on = RbEnvChoice("CEMU_SMASH4_GPU_ROBUST", { "0", "1", "off", "on" }, 1) % 2 == 1;
++		return on;
++	}
++
++	uint64 GpuDrawSeq()
++	{
++		return s_gdSeq.load(std::memory_order_relaxed);
++	}
++
++	static void RbAtomicMax(std::atomic<uint64>& a, uint64 v)
++	{
++		uint64 c = a.load(std::memory_order_relaxed);
++		while (v > c && !a.compare_exchange_weak(c, v, std::memory_order_relaxed))
++			;
++	}
++
++	static std::string RbGdText(const RbGdRec& r)
++	{
++		std::string v;
++		for (uint32 b = 0; b < 5; b++)
++			if (r.verdict & (1u << b))
++				v += (v.empty() ? "" : ", ") + std::string(RB_GD_NAMES[b]);
++		return fmt::format("draw {} (cb {} after {} submitted; stage {}{}): count {}, instances {} from {}, base vertex {}, index data {}, index max {}, "
++			"buffer 0x{:08x} stride {} read to {} ({} bytes); vs {:016x} ps {:016x}; frame {} {}{}, {} restores{}{}", r.seq, r.cmdBuf, r.submitted,
++			r.stage, r.first ? ", the sequence's first" : "", r.count, r.instances, r.baseInstance, r.baseVertex,
++			r.indexAddr ? fmt::format("0x{:08x} type {}", r.indexAddr, r.indexType) : std::string("none"), r.indexMax, r.vbAddr, r.vbStride,
++			r.vbMaxIndex, r.span, r.vsHash, r.psHash, r.frame, r.rerun ? "re-running" : "live", r.batch ? " (a batch's moves on)" : "", r.restores,
++			v.empty() ? "" : "; " + v, r.skipped ? ": NOT MADE" : "");
++	}
++
++	bool GpuDrawGuard(const GpuDraw& d)
++	{
++		uint64 span = 0;
++		const uint32 v = RbGdVerdict(d, &span);
++		bool skip = (v & RB_GD_SKIP) != 0;
++		if (skip && ((d.stage == 1 && d.streamout) || s_gdMode.load(std::memory_order_relaxed) == 2))
++		{
++			skip = false;                                // its stream-out operation is under way, or CEMU_SMASH4_GPU_GUARD=log: made, counted
++			s_gdNotSkipped.fetch_add(1, std::memory_order_relaxed);
++			if (s_gdLogged.fetch_add(1, std::memory_order_relaxed) < 16)
++				Log("[rb] 0129: a garbage draw made anyway ({}): count {}, instances {}, index max {}, base vertex {}, the buffer's stride {} read to {}; {}",
++					d.streamout ? "stream-out" : "CEMU_SMASH4_GPU_GUARD=log", d.count, d.instances, d.indexMax, d.baseVertex, d.vbStride, d.vbMaxIndex,
++					RbStateText());
++		}
++		if (d.stage == 0 && !(v & RB_GD_SKIP))
++			return false;                                // recorded at stage 1
++		s_gdChecked.fetch_add(1, std::memory_order_relaxed);
++		RbAtomicMax(s_gdMaxCount, d.count);
++		RbAtomicMax(s_gdMaxInst, d.instances);
++		RbAtomicMax(s_gdMaxSpan, span);
++		for (uint32 b = 0; b < 5; b++)
++			if (v & (1u << b))
++				s_gdHits[b].fetch_add(1, std::memory_order_relaxed);
++		const uint64 seq = s_gdSeq.load(std::memory_order_relaxed) + 1;
++		RbGdRec& r = s_gdRing[seq % RB_GD_RING];
++		r.seq = seq;
++		r.submitted = d.submitted;
++		r.frame = s_frame;
++		r.span = span;
++		r.vsHash = d.vsHash;
++		r.psHash = d.psHash;
++		r.restores = s_gcRestores.load(std::memory_order_relaxed);
++		r.cmdBuf = d.cmdBuf;
++		r.count = d.count;
++		r.instances = d.instances;
++		r.baseVertex = d.baseVertex;
++		r.baseInstance = d.baseInstance;
++		r.indexAddr = d.indexAddr;
++		r.indexType = d.indexType;
++		r.indexMax = d.indexMax;
++		r.vbAddr = d.vbAddr;
++		r.vbStride = d.vbStride;
++		r.vbMaxIndex = d.vbMaxIndex;
++		r.verdict = v;
++		r.stage = (uint8)d.stage;
++		r.first = d.first;
++		r.rerun = s_rbRerun;
++		r.batch = s_rbRcActive.load(std::memory_order_relaxed);
++		r.skipped = skip;
++		s_gdSeq.store(seq, std::memory_order_release);
++		if (skip)
++		{
++			s_gdSkipped.fetch_add(1, std::memory_order_relaxed);
++			if (s_gdLogged.fetch_add(1, std::memory_order_relaxed) < 16)
++				Log("[rb] 0129: a garbage draw not made (with the rest of its sequence): {}; {}", RbGdText(r), RbStateText());
++		}
++		return skip;
++	}
++
++	void OnGpuSubmit(uint32 cmdBuf, uint64 number, uint64 finished)
++	{
++		const uint64 n = s_gsN.load(std::memory_order_relaxed) + 1;
++		RbGsRec& r = s_gsRing[n % RB_GS_RING];
++		r.number = number;
++		r.finished = finished;
++		r.lastSeq = s_gdSeq.load(std::memory_order_relaxed);
++		r.frame = s_frame;
++		r.restores = s_gcRestores.load(std::memory_order_relaxed);
++		r.ns = NowNs();
++		r.cmdBuf = cmdBuf;
++		r.rerun = s_rbRerun;
++		r.batch = s_rbRcActive.load(std::memory_order_relaxed);
++		s_gsN.store(n, std::memory_order_release);
++	}
++
++	void OnGpuFatal(const std::string& what, const std::string& detail)
++	{
++		static std::atomic<uint32> s_fatals{ 0 };
++		if (s_fatals.fetch_add(1) >= 2)
++			return;
++		std::vector<std::string> lines;
++		lines.push_back(fmt::format("[rb] 0129: GPU FATAL: {}; {}; draws recorded {} (the guard {}: {} checked since the last report, {} not made)", what,
++			RbStateText(), s_gdSeq.load(), GpuGuardOn() ? "on" : "off", s_gdChecked.load(), s_gdSkipped.load()));
++		if (!detail.empty())
++			lines.push_back("[rb] 0129: " + detail);
++		const sint64 now = NowNs();
++		const uint64 gn = s_gsN.load(std::memory_order_acquire);
++		for (uint64 i = gn > RB_GS_RING ? gn - RB_GS_RING + 1 : 1; i <= gn; i++)
++		{
++			const RbGsRec& r = s_gsRing[i % RB_GS_RING];
++			lines.push_back(fmt::format("[rb] 0129: submitted: command buffer {} (cb {}), its draws up to {}, {} finished then; {:.1f} ms ago at frame {} {}{}, "
++				"{} restores", r.number, r.cmdBuf, r.lastSeq, r.finished, (now - r.ns) / 1e6, r.frame, r.rerun ? "re-running" : "live",
++				r.batch ? " (a batch's moves on)" : "", r.restores));
++		}
++		const uint64 dn = s_gdSeq.load(std::memory_order_acquire);
++		for (uint64 i = dn > 48 ? dn - 48 + 1 : 1; i <= dn; i++)
++			lines.push_back("[rb] 0129: " + RbGdText(s_gdRing[i % RB_GD_RING]));
++		auto& m = LogMutex();
++		bool locked = false;
++		for (int i = 0; i < 200 && !(locked = m.try_lock()); i++)
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		if (s_log.is_open())
++		{
++			for (auto& l : lines)
++				s_log << l << '\n';
++			s_log.flush();
++		}
++		if (locked)
++			m.unlock();
++		if (s_csLog.is_open())
++		{
++			for (auto& l : lines)
++				s_csLog << "# " << l << '\n';
++			s_csLog.flush();
++		}
++	}
++
++	static void RbGdLog(const char* when)
++	{
++		if (!GpuGuardOn())
++			return;
++		std::string hits;
++		for (uint32 b = 0; b < 5; b++)
++			hits += fmt::format("{}{} {}", b ? ", " : "", RB_GD_NAMES[b], s_gdHits[b].exchange(0));
++		Log("[rb] {} session {} frame {}: 0129: draws checked {} (the largest count {}, instances {}, attribute range {} bytes); past the limits: {}; not made "
++			"{} (made anyway: stream-out or CEMU_SMASH4_GPU_GUARD=log {}); GX2DrawIndexedEx's index data: {} draws, in the effect heap {}, moved to 0059's copy {}, moved in "
++			"the pending lists' copies {}; checkpoints {}, robust pipelines {}", when, s_sessionIndex, s_frame, s_gdChecked.exchange(0),
++			s_gdMaxCount.exchange(0), s_gdMaxInst.exchange(0), s_gdMaxSpan.exchange(0), hits, s_gdSkipped.exchange(0), s_gdNotSkipped.exchange(0),
++			s_rbIxDraws.exchange(0), s_rbIxEft.exchange(0), s_rbIxMoved.exchange(0), s_rbIxListWords.exchange(0),
++			std::array<const char*, 4>{ "off", "each command buffer", "each draw sequence", "each draw" }[GpuCheckpoints() & 3],
++			GpuRobustAll() ? "on" : "off (CEMU_SMASH4_GPU_ROBUST=0)");
++	}
++
+ 	// just before the restore of a rollback at the step return of frame K: the live lists of K - 2 and K - 1 are the pending ones
+ 	static void RbDkAtRestore(uint64 K, uint64 p0 = 0)
+ 	{
+@@ -11791,6 +12110,7 @@ namespace Smash4Probe
+ 			"reused {}, no room {}, left on the ring {}; fresh copies whose ring bytes changed after the bind {}", when, s_sessionIndex, s_frame,
+ 			s_rbVbMode == 1 ? "fresh" : s_rbVbMode == 2 ? "ring" : "copy", s_rbVbFresh.exchange(0), s_rbVbReused.exchange(0),
+ 			s_rbVbNoRoom.exchange(0), s_rbVbRing.exchange(0), s_rbVbChanged.exchange(0));
++		RbGdLog(when);                                // 0129
+ 		RbRcPublish();
+ 		s_rbDrInPlaceBatches = s_rbDcCopies = s_rbDcCopyBytes = s_rbDcNoRoom = 0;
+ 		s_rbDrRollbacks = s_rbDrNoPend = s_rbDrPendLists = s_rbDrTooBig = s_rbDrWinParked = s_rbDrPatched = 0;
+@@ -12385,6 +12705,7 @@ namespace Smash4Probe
+ 	static std::string s_netHashes;                   // the hello's hashes (once per Cemu run)
+ 	static std::string s_netResult;                   // the result written to smash4_net_result.txt
+ 	static fs::path s_netReplayPath;                  // CEMU_SMASH4_NET_REPLAY (a replay's recording)
++	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	struct RbNetGameStats
+ 	{
+ 		uint64 reads = 0, portReads = 0, restReads = 0, noCtrlReads = 0, noSample = 0, unknownReads = 0, rawReads = 0, predicted = 0;
+@@ -13135,6 +13456,21 @@ namespace Smash4Probe
+ 						RbNetResult("not started: the replay " + s_netReplayPath.string() + " isn't there", true);
+ 						return;
+ 					}
++					if (!s_netReplaySchedPath.empty())
++					{
++						// 0129: the corrections of the side whose checksum log it is (its KB lines), in this session's frames
++						std::ifstream sf(s_netReplaySchedPath, std::ios::binary);
++						const std::string text((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
++						int sess = 0;
++						cfg.replaySchedule = Smash4Net::ScheduleFromChecksumLog(text, (long long)K + 1, &sess);
++						if (cfg.replaySchedule.empty())
++							Log("[net] 0129: {} has no corrections (KB lines){}: its records {} - {} frames late instead", s_netReplaySchedPath.string(),
++								text.empty() ? " (not there, or empty)" : "", cfg.replayLagMin, cfg.replayLagMax);
++						else
++							Log("[net] 0129: the corrections of {} (its session {}: {} KB lines, the first at frame {} back to {}, the last at {} back to {}) "
++								"made in this replay", s_netReplaySchedPath.string(), sess, cfg.replaySchedule.size(), cfg.replaySchedule.front().first + K + 1,
++								cfg.replaySchedule.front().second + K + 1, cfg.replaySchedule.back().first + K + 1, cfg.replaySchedule.back().second + K + 1);
++					}
+ 				}
+ 				cfg.hello = RbNetHello();
+ 				cfg.descriptor = RbNetDescriptor();
+@@ -13283,6 +13619,37 @@ namespace Smash4Probe
+ 				s_netReplayPath = UserFile(Setting("CEMU_SMASH4_NET_REPLAY"), "smash4_net_replay.bin");
+ 				s_netCfg.localPort = 0;
+ 				s_netCfg.peer.clear();
++				// 0129: the replay mispredicting (run 71's N3 on one Cemu): CEMU_SMASH4_NET_REPLAY_PREDICT=port1 / port2 / both (off), its
++				// records late by CEMU_SMASH4_NET_REPLAY_LAG=min,max[,seed] frames (1,3) or as CEMU_SMASH4_NET_REPLAY_SCHEDULE's checksum
++				// log's corrections (a game session's side's own: its KB lines)
++				s_netReplaySchedPath.clear();
++				if (const char* pr = Setting("CEMU_SMASH4_NET_REPLAY_PREDICT"); pr && *pr)
++				{
++					if (IEq(pr, "port1") || IEq(pr, "1"))
++						s_netCfg.replayPredict = 1;
++					else if (IEq(pr, "port2") || IEq(pr, "2"))
++						s_netCfg.replayPredict = 2;
++					else if (IEq(pr, "both") || IEq(pr, "3"))
++						s_netCfg.replayPredict = 3;
++					else if (!IEq(pr, "off") && !IEq(pr, "0"))
++						Log("[net] CEMU_SMASH4_NET_REPLAY_PREDICT={}: not port1, port2, both or off; the plain replay", pr);
++				}
++				if (const char* lg = Setting("CEMU_SMASH4_NET_REPLAY_LAG"); lg && *lg)
++				{
++					unsigned a = 0, b = 0, c = 0;
++					const int got = sscanf(lg, "%u,%u,%u", &a, &b, &c);
++					if (got >= 1 && a <= 8 && (got < 2 || b <= 8))
++					{
++						s_netCfg.replayLagMin = a;
++						s_netCfg.replayLagMax = got >= 2 ? b : a;
++						if (got >= 3)
++							s_netCfg.replaySeed = c;
++					}
++					else
++						Log("[net] CEMU_SMASH4_NET_REPLAY_LAG={}: not min,max[,seed] (0 - 8 frames); 1,3", lg);
++				}
++				if (const char* sc = Setting("CEMU_SMASH4_NET_REPLAY_SCHEDULE"); sc && *sc && s_netCfg.replayPredict)
++					s_netReplaySchedPath = UserFile(sc, "smash4_checksums.log");
+ 			}
+ 			else
+ 			{
+@@ -14828,11 +15195,16 @@ namespace Smash4Probe
+ 			s_rbDrawEx ? "left out" : "restored", [] { std::string p; for (auto& n : s_rbParkNames) p += (p.empty() ? "" : ", ") + n; return p.empty() ? std::string("none") : p; }(),
+ 			s_rbParkMs, s_rbParkAnyWait ? "" : ", only waits on the game's own objects count");
+ 		if (s_rbMode == RB_NET && Smash4Net::IsGame(s_netCfg.kind))
+-			Log("[net] GekkoNet (0120 - 0127, commit {}) drives the rollbacks: CEMU_SMASH4_NET={} ({}), {}; window {} (CEMU_SMASH4_NET_WINDOW), "
++			Log("[net] GekkoNet (0120 - 0129, commit {}) drives the rollbacks: CEMU_SMASH4_NET={} ({}), {}; window {} (CEMU_SMASH4_NET_WINDOW), "
+ 				"input delay {} (CEMU_SMASH4_NET_DELAY), desync detection on, pacing {}, the simulated link {}; corrections from frame {}, the first "
+ 				"attribution at {}; this side's pad {} (CEMU_SMASH4_NET_LOCAL_PAD); the barrier waits {} s (CEMU_SMASH4_NET_WAIT)",
+-				std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 7), Smash4Net::KindName(s_netCfg.kind), s_netCfg.kind == Smash4Net::Kind::Replay ?
+-				"GekkoReplaySession" : "GekkoGameSession", s_netCfg.kind == Smash4Net::Kind::Replay ? "the recording " + s_netReplayPath.string() :
++				std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 7), Smash4Net::KindName(s_netCfg.kind),
++				s_netCfg.kind != Smash4Net::Kind::Replay ? std::string("GekkoGameSession") : !s_netCfg.replayPredict ? std::string("GekkoReplaySession") :
++				fmt::format("0129: mispredicting port {}: its records {} (CEMU_SMASH4_NET_REPLAY_PREDICT / _LAG / _SCHEDULE), every frame still compared with "
++					"the recording's checksum once its real inputs ran", s_netCfg.replayPredict == 3 ? "1 and 2" : s_netCfg.replayPredict == 1 ? "1" : "2",
++					s_netReplaySchedPath.empty() ? fmt::format("{} - {} frames late (seed {})", s_netCfg.replayLagMin, s_netCfg.replayLagMax, s_netCfg.replaySeed) :
++					"late as " + s_netReplaySchedPath.string() + "'s corrections"),
++				s_netCfg.kind == Smash4Net::Kind::Replay ? "the recording " + s_netReplayPath.string() :
+ 				fmt::format("port {} here, the other side at {}, the recording to {}", s_netCfg.localPort, s_netCfg.peer, s_netCfg.recordPath),
+ 				s_netCfg.window, s_netCfg.delay, s_netCfg.pace ? "on" : "off", s_netCfg.sim.Text(), s_rbFrom, s_rbAttribFirst,
+ 				s_netLocalAuto ? std::string("chosen at the barrier") : s_netLocal.Name(), s_netCfg.barrierTimeoutMs / 1000);
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index bf9dc32..3f7eb41 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -96,4 +96,35 @@ namespace Smash4Probe
+ 	bool FwWatching();                            // patch 0063: 0062 watches a released instance (the draws' textures wanted too)
+ 	void OnGpuDraw(const uint32* ranges, uint32 count, uint64 vsHash, uint64 psHash);
+ 	void OnGpuSwap();
++
++	// patch 0129 (run 71's N3: the guest's Vulkan device lost 9 ms after a restore, the driver's GPU error at the same second)
++	// IndexAddress: GX2DrawIndexedEx / Ex2's index data (bytes of it): the address to hand the GPU (during a batch, another thread's index
++	// data in one of the pending frames' effect-heap ranges goes to 0059's copy, as its binds do; the effect heap's kept across a restore, 0053)
++	uint32 IndexAddress(uint32 addr, uint32 bytes);
++	// Latte's draws checked before Vulkan gets them, on Latte's thread. stage 0: before the index data is read (the count and the
++	// instances); stage 1: after (the index max and the attribute buffer read furthest). true: the draw (and the rest of its sequence)
++	// isn't made: a count past 16M, instances past 64K, a vertex range past 64 MiB or one Cemu's 32-bit sums wrap
++	struct GpuDraw
++	{
++		uint32 stage = 0;
++		bool first = false;            // the first draw of a sequence
++		bool streamout = false;        // stream-out on (stage 1 doesn't skip it: its operation is under way)
++		uint32 count = 0, instances = 0, baseVertex = 0, baseInstance = 0;
++		uint32 indexAddr = 0, indexType = 0; // Latte's index type (0 with indexAddr 0: none)
++		uint32 indexMax = 0;           // stage 1: the largest index (count - 1 without index data)
++		uint32 vbAddr = 0, vbStride = 0, vbMaxIndex = 0, vbAttribRange = 0, vbGameSize = 0; // stage 1: the buffer read furthest (0: none)
++		uint64 vsHash = 0, psHash = 0;
++		uint32 cmdBuf = 0;             // Vulkan's command buffer (its index)
++		uint64 submitted = 0;          // command buffers submitted before it
++	};
++	bool GpuGuardOn();                 // the guard and the draw records (the probe active; CEMU_SMASH4_GPU_GUARD=0: off, =log: garbage draws logged, made)
++	bool GpuDrawGuard(const GpuDraw& d);
++	uint64 GpuDrawSeq();               // the last draw recorded (its number: the checkpoints' markers)
++	uint32 GpuCheckpoints();           // VK_NV_device_diagnostic_checkpoints: 0 off, 1 each command buffer, 2 each draw sequence, 3 each draw (CEMU_SMASH4_GPU_CHECKPOINTS)
++	bool GpuDiagOn();                  // VK_EXT_device_fault / the checkpoints enabled when the device has them (CEMU_SMASH4_GPU_DIAG=0: not)
++	bool GpuRobustAll();               // every pipeline with robust vertex inputs and buffers (CEMU_SMASH4_GPU_ROBUST=0: Cemu's own choice)
++	void OnGpuSubmit(uint32 cmdBuf, uint64 number, uint64 finished); // a command buffer submitted (finished: how many finished so far)
++	// the device lost (or another unrecoverable Vulkan error): what Vulkan said, the device fault / checkpoint text; the probe writes the
++	// report (the probe log and the checksum log: the frame, the last restore, the last submissions and draws)
++	void OnGpuFatal(const std::string& what, const std::string& detail);
+ }
