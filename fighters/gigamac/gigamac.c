@@ -2162,7 +2162,7 @@ int func_107(int arg0)
         }
         else if (var1 >= global52 && var1 < global53)
         {
-            var1 += WorkModule(0x6, 0x10000049);
+            var1 += 0; // v14: the side special is always the default slots (Little Mac's custom 2 written there)
         }
         else if (var1 >= global53 && var1 < global54)
         {
@@ -3386,6 +3386,7 @@ void func_116()
     sv_set_mem(0x1, 0x3, 0x11c, func_2061);
     sv_set_mem(0x1, 0x3, 0x142, func_2074);
     sv_set_mem(0x1, 0x3, 0x148, func_2095);
+    sv_set_mem(0x1, 0x3, 0x15f, gm_ss_throw_init); // v14: the command throw's catch hold
 }
 
 void func_117()
@@ -37315,28 +37316,33 @@ void func_2281()
     WorkModule(0x2711, 0x2100000d);
     var0 = 0;
     var1 = 0;
+    // v14: Little Mac's custom 2 (Grounding Blow, its params in his vl rows) with its startup doubled: the jump plays at
+    // gm_ss_jump_rate() (half the custom's 1 / 0.8) and the leap is the same arc slowed down as much (speeds / slow,
+    // gravity and friction / slow^2); the take-off speed (0x6000002 / 3, read but never applied in vanilla) set here
     if (global18 == 0)
     {
-        func_22(0x25d, 0, 1.0f);
+        func_22(0x25d, 0, gm_ss_jump_rate());
         KineticModule(0xe, 0x3, 0, 0, 0, 0, 0, 0);
         var0 = WorkModuleF(0, 0x6000000) * PostureModuleF(0);
         var1 = WorkModuleF(0, 0x6000002);
     }
     else
     {
-        func_22(0x265, 0, 1.0f);
+        func_22(0x265, 0, gm_ss_jump_rate());
         KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
         var0 = WorkModuleF(0, 0x6000001) * PostureModuleF(0);
         var1 = WorkModuleF(0, 0x6000003);
     }
     func_20(0x2);
     KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
-    KineticModule(0x11, 0x3, var0, 0);
+    KineticModule(0x11, 0x3, var0 / gm_ss_slow(), 0);
     var2 = WorkModuleF(0, 0x6000008);
     KineticModule(0xf, 0x3, 0, 0);
-    KineticModule(0x10, 0x3, var2, 0);
+    KineticModule(0x10, 0x3, var2 / (gm_ss_slow() * gm_ss_slow()), 0);
     KineticModule(0xb, 0x3);
-    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x31));
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x31) / (gm_ss_slow() * gm_ss_slow()));
+    KineticModule(0x11, 0x1, var1 / gm_ss_slow());
+    KineticModule(0xb, 0x1); // v14: the gravity energy on for the leap (whatever the status before left)
     KineticModule(0xc, 0x2);
     var3 = (float)WorkModule(0x6, 0x1600000b) + 0;
     WorkModule(0, var3 + 0, 0);
@@ -37400,16 +37406,16 @@ void func_2284()
 
 int func_2285()
 {
+    // v14: SpecialSJumpEnd (never entered in vanilla) is the command throw (gm_ss_throw_*): the catch attributes of
+    // CatchPull / Throw (0x1, 0x4000002) on Little Mac's special's
     StatusModule(0x5, 0xffffffff, 0x32, 0x7, 0, 0x1, 0, 0, 0, 0);
-    StatusModule(0x2713, 0, 0x1, 0, 0, 0, 0x412, 0, 0x200, 0);
+    StatusModule(0x2713, 0, 0x1, 0, 0x1, 0, 0x412, 0x4000002, 0x200, 0);
     return 0;
 }
 
 void func_2286()
 {
-    func_2248();
-    func_22(0x26d, 0, 1.0f);
-    func_78(func_2287);
+    gm_ss_throw_start(); // v14 (vanilla: SpecialSJumpEnd's motion, then Wait / Fall at its end: func_2287)
 }
 
 void func_2287()
@@ -37434,7 +37440,7 @@ void func_2287()
 
 void func_2288()
 {
-    
+    gm_ss_throw_end(); // v14
 }
 
 int func_2289()
@@ -37448,7 +37454,8 @@ void func_2290()
 {
     func_2248();
     KineticModule(0xe, 0, 0x2, 0, 0, 0, 0, 0);
-    func_22(0x269, 0, 1.0f);
+    func_22(0x269, 0, gm_ss_blow_rate()); // v14: the custom's 1 / 0.8
+    gm_ss_blow_start(); // v14: gravity back from the slowed jump, the guard point on
     if (!StopModule(0x1))
     {
         func_2291();
@@ -37464,6 +37471,10 @@ void func_2291()
 
 void func_2292()
 {
+    if (gm_ss_blow()) // v14: the guard point's hitstop / end, the catch -> the command throw
+    {
+        return 0x1;
+    }
     if (func_56())
     {
         return 0x1;
@@ -37485,7 +37496,7 @@ void func_2292()
 
 void func_2293()
 {
-    
+    gm_ss_guard_set(0); // v14
 }
 
 int func_2294()
@@ -39679,4 +39690,260 @@ void gm_bomb_track()
     {
         gm_bomb_mwin -= 1;
     }
+}
+
+// ===================================================================
+// v14 (fighters/gigamac/README.md "GigaMac v14"): his side special is Little Mac's custom 2 (Grounding Blow: the
+// user's scripts and vl row, scaled to him; tools/gigamac_side_special.py) as a command grab. The jump (0x15E) has
+// its startup doubled; the punch (0x160) has grab boxes (TargetStatus 0x3F, the grab's capture) instead of the
+// hitboxes and a guard point (shield group 2, tools/gigamac_guard_cave.py) from its first frame to its last active
+// one; a catch -> 0x15F (SpecialSJumpEnd, never entered in vanilla): the command throw, his ThrowLw animation slowed,
+// held through a landing, the spike and the quake in its game / expression scripts.
+// ===================================================================
+int gm_ss_link;     // 0x15F: the thrown link event sent
+int gm_ss_sit;      // 0x15F: the situation it last set his kinetics for (a landing / the ground going, in place)
+int gm_ss_guard;    // the guard point's shapes on
+int gm_ss_target;   // the slot caught (-1: none)
+
+float gm_ss_slow() { return 2.0f; }           // the startup's slow-down: the jump takes twice as long, the same arc
+float gm_ss_jump_rate() { return 0.625f; }     // the jump's motion rate: the custom's 1 / 0.8 (1.25), / gm_ss_slow()
+float gm_ss_blow_rate() { return 1.25f; }      // the punch's: the custom's 1 / 0.8
+float gm_ss_guard_end() { return 12.0f; }      // the punch's motion frame its grab boxes go (its game script): the
+//                                                guard point is on from frame 0 through 11, the last active frame
+float gm_ss_catch_end() { return 13.0f; }      // the catch is looked for up to this motion frame (the boxes' + 1)
+float gm_ss_find() { return 36.0f; }           // a fighter in the capture within |dx| + |dy| of his grab point
+float gm_ss_grab_x() { return 8.0f; }          // his grab point: forward of him
+float gm_ss_grab_y() { return 6.0f; }          // and up
+float gm_ss_throw_rate() { return 0.8f; }      // the command throw: his ThrowLw animation at 0.8
+float gm_ss_fall() { return 0.6f; }            // the gentle fall while throwing in the air (max fall speed)
+float gm_ss_fall_acc() { return 0.025f; }      // its gravity
+float gm_ss_clamp() { return 0.5f; }           // a frame: his fall speed moves this much of the way to -gm_ss_fall()
+float gm_ss_x_brake() { return 0.06f; }        // his X speed slows by this a frame while throwing in the air
+int gm_ss_thrown() { return 0x7f; }            // the victim's motion: ThrownLw (the Throw status's 0x7c + 3)
+
+// the guard point's three shapes (the cave's group 2: the front of his core, the punching arm's upper arm, its
+// forearm and fist) on / off
+void gm_ss_guard_set(int on)
+{
+    int i;
+    i = 0;
+    while (i < 0x3)
+    {
+        ShieldModule(0, 0x2, i, on, 0x2);
+        i += 1;
+    }
+    gm_ss_guard = on;
+}
+
+// 0x160's main: his gravity back (the slowed jump's was a quarter of it) and the guard point on, on the punch's first
+// frame (the input's frame, or the jump's end)
+void gm_ss_blow_start()
+{
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x31));
+    WorkModule(0x2711, 0x21000010);
+    gm_ss_target = -1;
+    gm_ss_guard_set(0x1);
+}
+
+// 0x160 every frame. A hit on the guard point (the cave's slot 42: flag 0x21000010, float 6 the damage, 7 the hitlag
+// multiplier): his hitstop, the attacker's own on a shield (the game's formula, 0x02C26724); the guard point off after
+// the last active frame; a catch -> the command throw. 1: the status changed
+int gm_ss_blow()
+{
+    int n;
+    float h;
+    if (WorkModule(0x10, 0x21000010))
+    {
+        WorkModule(0x2711, 0x21000010);
+        h = (WorkModuleF(0, 0x1000006) * 0.3846154f + 5.0f) * WorkModuleF(0, 0x1000007);
+        if (h > 30.0f)
+        {
+            h = 30.0f;
+        }
+        n = (int)h;
+        if (n > 0)
+        {
+            StopModule(0x2, n);
+        }
+    }
+    if (gm_ss_guard && MotionModuleF(0x1) >= gm_ss_guard_end())
+    {
+        gm_ss_guard_set(0);
+    }
+    return gm_ss_catch();
+}
+
+// the catch: the grab boxes put a fighter in the capture (0x3F, or 0x40 once it waits); the game moves only the
+// common Catch statuses on to CatchPull (0x02E31F68), so his status asks (as Byleth's up special): the nearest fighter
+// in it near his grab point (position variables). 1: -> 0x15F
+int gm_ss_catch()
+{
+    int s;
+    int best;
+    float x;
+    float y;
+    float st;
+    float d;
+    float bd;
+    float hx;
+    float hy;
+    if (MotionModuleF(0x1) > gm_ss_catch_end())
+    {
+        return 0;
+    }
+    best = -1;
+    bd = gm_ss_find();
+    hx = PostureModuleF(0x1) + gm_ss_grab_x() * PostureModuleF(0);
+    hy = PostureModuleF(0x2) + gm_ss_grab_y();
+    s = 0;
+    while (s < 0x8)
+    {
+        x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+        y = WorkModuleF(0, 0x0f000021 + 0x4 * s);
+        st = WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+        if (WorkModuleF(0, 0x0f000023 + 0x4 * s) != 0.0f && (x != PostureModuleF(0x1) || y != PostureModuleF(0x2))
+            && (st == 63.0f || st == 64.0f))
+        {
+            d = func_13(x - hx) + func_13(y - hy);
+            if (d < bd)
+            {
+                bd = d;
+                best = s;
+            }
+        }
+        s += 1;
+    }
+    if (best < 0)
+    {
+        return 0;
+    }
+    gm_ss_target = best;
+    gm_ss_guard_set(0);
+    func_16(0x15f, 0);
+    return 0x1;
+}
+
+// 0x15F's init (slot 3): the catch hold, so the victim follows his ThrowN (CatchPull's func_1038)
+void gm_ss_throw_init()
+{
+    CatchModule(0x2710);
+}
+
+// 0x15F's kinetics on the ground: the Throw status's (MOTION, the cliff stop)
+void gm_ss_throw_ground()
+{
+    KineticModule(0, 0xf);
+    func_20(0);
+    GroundModule(0x2710, 0x2);
+}
+
+// 0x15F's kinetics in the air: the fall with no drift (energy 2, the stick's, off; energy 0, the motion's, off), his
+// X slowing (energy 3, braked), a gentle gravity and max fall; his fall speed kept (gm_ss_throw_loop clamps it)
+void gm_ss_throw_air()
+{
+    float vx;
+    float vy;
+    vx = KineticModuleF(0, 0x1);
+    vy = KineticModuleF(0x1, 0x1);
+    KineticModule(0, 0x13);
+    func_20(0x2);
+    GroundModule(0x2710, 0x5);
+    KineticModule(0x11, 0x2, 0, 0);
+    KineticModule(0xc, 0x2);
+    KineticModule(0x11, 0, 0, 0);
+    KineticModule(0xc, 0);
+    KineticModule(0x11, 0x3, vx, 0);
+    KineticModule(0x10, 0x3, gm_ss_x_brake(), 0);
+    KineticModule(0xb, 0x3);
+    KineticModule(0xf, 0x1, -gm_ss_fall_acc());
+    KineticModule(0x15, 0x1, gm_ss_fall());
+    KineticModule(0x11, 0x1, vy);
+}
+
+// 0x15F's main: his ThrowLw animation at gm_ss_throw_rate() in this slot (its game script: the spike, its
+// expression: the quake), in the air or on the ground
+void gm_ss_throw_start()
+{
+    func_2248();
+    gm_ss_link = 0;
+    gm_ss_sit = global18;
+    WorkModule(0, gm_ss_throw_rate(), 0x1000006);    // the thrown motion's rate (the Throw status's 0x1000006)
+    func_22(0x26d, 0, gm_ss_throw_rate());
+    if (global18 == 0)
+    {
+        gm_ss_throw_ground();
+    }
+    else
+    {
+        gm_ss_throw_air();
+    }
+    func_78(gm_ss_throw_loop);
+}
+
+// the thrown link event (the Throw status's func_1081, ThrownLw): the victim -> Thrown, held at his ThrowN until the
+// game script's Throw_Applier; its object id and hit group / no in 0x11000005 - 7 (what Throw_Applier reads)
+void gm_ss_send()
+{
+    int v;
+    LinkModule(0x271b, 0xb, gm_ss_thrown(), (0x8 & WorkModule(0x6, 0x13000074)) != 0, 0x11000006, 0x11000007, 0x1000006);
+    v = LinkModule(0x1, 0);
+    WorkModule(0x7, v, 0x11000005);
+    JostleModule(0, v);
+    gm_ss_link = 0x1;
+}
+
+// 0x15F every frame. A landing (or the ground going) changes his kinetics, never the status: the throw plays to its
+// end wherever he is. In the air his fall speed is brought to -gm_ss_fall() quickly. The link event once, on the
+// first frame after the hold (Ganondorf's Dark Dive: at the init it came too early). At the end: Wait on the ground,
+// FallSpecial in the air
+int gm_ss_throw_loop()
+{
+    float vy;
+    if (global18 != gm_ss_sit)
+    {
+        if (global18 == 0)
+        {
+            gm_ss_throw_ground();
+        }
+        else
+        {
+            gm_ss_throw_air();
+        }
+        gm_ss_sit = global18;
+    }
+    if (global18 == 0x2)
+    {
+        vy = KineticModuleF(0x1, 0x1);
+        if (vy < -gm_ss_fall())
+        {
+            KineticModule(0x11, 0x1, vy + (-gm_ss_fall() - vy) * gm_ss_clamp());
+        }
+    }
+    if (gm_ss_link == 0 && global9 >= 1.0f)
+    {
+        gm_ss_send();
+    }
+    if (MotionModule(0x2712))
+    {
+        if (global18 == 0)
+        {
+            func_16(0, 0);
+        }
+        else
+        {
+            func_16(0x10, 0);
+        }
+        return 0x1;
+    }
+    return 0;
+}
+
+// 0x15F's end (any way out: the throw's end, a hit on him, a KO): the catch let go (the Throw status's exit),
+// pushing back on, his own gravity and max fall
+void gm_ss_throw_end()
+{
+    JostleModule(0, 0x50000000);
+    CatchModule(0x2711);
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
 }

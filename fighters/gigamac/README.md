@@ -33,6 +33,9 @@ On the user's gkb23_cem18 + status trail (sha1 `0dd953f0207edf111293bfadfbbbe73e
 5. `kirby_cem_copy_cave.py`: Kirby copies Cementoss (in the same executable).
 6. (v7) `gigamac_ground_cap_cave.py`: no ground H speed cap for kind 0x49 ("GigaMac v7" below). Steps 1-5 give v3's
    be919098 (`step5.rpx`); step 6 gives v7's `1adb66a1712155195a1ea478755d90558b134c88`.
+7. (v14) `hitbox_kb_cave.py`: the knockback limits (commit d6f40fd), giving `90be328cba5b6b7a18e130633cfd9482773ee6de`.
+8. (v14) `gigamac_guard_cave.py`: the side special's guard point ("GigaMac v14" below), giving
+   `d2219851b74c36e0021b2322e1b351c4edd00b48`.
 
 Result: sha1 `be919098576bf1943422ce1d5f11a8a4f717771d` (steps: `726ffd77`, `57fe4512`, `de3a0873`, `5c1f84b1`). Tests
 (each against the right original, `kind_expand_incremental.py test` for the kind_expand family): `gigamac_test.py` 0
@@ -1367,6 +1370,129 @@ Its mock now returns the common params `0x2000007` 0.83 / `0x2000031` 0.25, and 
 - `ControlModule(0x2710, 0)` (pressed this frame) on the C-stick's press frame (the mapping sets the attack bit on its first
   frame only); the order of the per-frame hook and Fall's loop doesn't matter (both record).
 - How the 8 frames feel: the Run motion and the run's speed go on for 8 frames after letting go (about 0.13 s).
+
+## GigaMac v14: Little Mac's custom 2 as a command grab (side special); its guard point (executable)
+
+The user's words: "make it so Giga Mac uses Little Mac's custom 2 and its params as his side special, but scale it up to
+Giga Mac and make it so if Giga Mac hits the opponent with it, he gets his downward speed clamped quickly to gently fall
+while putting the opponent in a grab state and doing his down throw animation, slowed down slightly to emphasize wind-up
+with a spike and a strong screen shake. His side special should be a powerful command grab with double the startup on the
+initial jump that does high damage and has good growth." Then: the throw doesn't stop on landing; a guard point ("like
+invulnerability, but grabbable ... an invisible shield that takes hitstop. Only his front side and front of his core")
+from the punch's first frame, also on his front arm; the early punch input kept ("Little Mac can activate his side
+special's punch in vanilla").
+
+    python3 tools/gigamac_side_special.py ACMD_DIR MAIN.pac VL.bin OUT_DIR
+        ACMD_DIR: his installed script/animcmd/body (v3's game / expression, v4's effect / sound, motion.mtable);
+        MAIN.pac: v8's motion/body/main.pac; VL.bin: v3's param/fighter/fighter_param_vl_gigamac.bin
+        -> game.bin effect.bin sound.bin expression.bin main.pac fighter_param_vl_gigamac.bin
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_exe_build.py BASE.rpx WORK      (steps 7 - 8; or on v7's / the KB-limits exe:)
+    python3 tools/gigamac_guard_cave.py --rpx KB.rpx --out guard.args; python3 tools/rpx_patch.py KB.rpx cross_f.rpx $(cat guard.args)
+    python3 tools/gigamac_specials_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --pac main.pac --vbn model.vbn
+    python3 tools/gigamac_guard_cave_test.py cross_f.rpx KB.rpx;  python3 tools/hitbox_kb_test.py cross_f.rpx v7.rpx
+
+### The move (sources: the user's Little Mac files, read with `python3 -I`)
+
+- **Scripts:** the user's custom 2 (`specialsjump_c2`, `specialairsjump_c2`, `specialairsblow_c2`, the "2" effect
+  folder's) in his vanilla side special's slots (0x25D jump, 0x265 air jump, 0x269 punch; 0x271 landing his own). Sizes and
+  offsets x **1.2782** (the hip-height ratio of `tools/gigamac_acmd.py`). The punch's three hitboxes are grab boxes with
+  the same bones / frames (ID0 bone 0x10 size 6.391 X 3.835 from frame 1; ID1 bone 0xF 3.835 and ID2 bone 0 4.474 at Y 5.752 Z
+  6.391 from frame 2; all `TargetStatus 0x3F`, ground and air), removed at motion frame 12. Its Add/Set_Momentum (1.308,
+  -7.477) dive and the jump's intangibility (frames 5 - 15) are the custom's. Sounds are his own side special's (Little
+  Mac's bank isn't loaded for him); effects are Little Mac's banks (he loads them, v3).
+- **Params:** the user's vl group 14 row 1 (custom 2): H ground 1.2, H air 1.2, V ground 2.8, V air 3.2, 0.03, 1.5,
+  landing check 0, punch input frame 16, friction 0.015, 1.4, 20, landing lag 8. Speeds scaled by Nintendo's own Giga Mac /
+  Little Mac ratios of the default side special's row (H ground 2.0 / 2.0, H air 1.7 / 1.3, V ground 1.9 / 1.4, V air 1.8 /
+  1.3): **1.2, 1.5692, 3.8, 4.4308**, the rest as they are. The game copies the vl row by the custom slot, so rows 0 - 3
+  of group 14 all hold it, and `func_107` adds 0 for the side range (any custom set-up gives this move).
+- **The startup doubled:** the jump's motion at **0.625** (`gm_ss_jump_rate()`, the custom's 1 / 0.8 halved; the ACMD's
+  Set_Frame_Duration dropped, the rates are the MSC's), the leap the same arc in twice the time (`gm_ss_slow()` 2: speeds / 2,
+  gravity and friction / 4, the jump scripts' Add_Momentum / 2). The take-off V speed (0x6000002 / 3) is set by his MSC
+  (vanilla reads it and doesn't set it in MSC). With the frame the status starts as frame 1: the punch comes out on the
+  jump's **27th** frame at the earliest (the motion reaching frame 16; custom 2: the 14th), without an input at its
+  **48th** (the jump's end; custom 2: the 25th). **The early input is kept:** attack / special from the jump's 2nd frame
+  (`global9 > 0`) sets the flag (0x2100000D) and the punch comes out on the first frame the motion reaches 16; a later
+  press, on its next frame. The punch plays at 1.25 (the custom's).
+- **Startup in numbers:** custom 2 at Little Mac's size: 13 + 1 frames to the earliest punch, 24 + 1 to the auto one;
+  v14: 26 + 1, 47 + 1.
+
+### The guard point (executable: `tools/gigamac_guard_cave.py`, region `gigamac_guard` 0x04C17000 - 0x04C18000)
+
+The game's own guard point (Little Mac's straight's: the kind-2 shield module at fighter +0x72F4, five shapes in
+groups; Ultra Instinct's notes proved shapes in game). Kind 0x49 gets **group 2** with 3 capsules (desc bytes 0, 0, 0, 1:
+the attacker takes the shield hitlag and pushback):
+
+| shape | joint | from - to (joint space) | radius |
+|---|---|---|---|
+| 0 the front of his core | 0 (TransN: y up, z forward) | (0, 5, 4) - (0, 11.5, 4) | 3.5 |
+| 1 the punching (left, front) upper arm | 0xE LShoulderJ | (0, 0, 0) - (5.99, 0, 0) | 2.4 |
+| 2 the forearm and fist | 0xF LArmJ | (0, 0, 0) - (9.4, 0, 0) | 3.0 |
+
+Hooks on Little Mac's specializer (vtable 0x10138058; other kinds run Little Mac's code unchanged): slot 0 (set-up,
+0x02F0AF70: Little Mac's, then group 2 built, shapes off), slot 42 (the shield-hit event 0x10, 0x02F0C274: for 0x49 on group 2
+it records the damage in float 6, the hit's hitlag multiplier in float 7 and sets flag 0x21000010), slot 43 (shield damage
+0x12, 0x02F0C534: for 0x49 in 0x160 with the flag, no shield damage, the event handled). The MSC turns the shapes on with
+`ShieldModule(0, 2, shape, on, 2)` in the punch's main (its first frame, by either path) and off when the punch's motion
+reaches **12** (the grab boxes' end: about its first 10 frames at 1.25, `gm_ss_guard_end()`), on a catch and in the
+punch's end. A guard hit gives him the attacker's shield hitstop: `StopModule(2, n)`, n = floor(min((damage x 0.3846154 + 5)
+x multiplier, 30)) (the game's formula, 0x02C26724). Grab boxes never meet shields, so he stays grabbable. Behind him
+(his back, the back arm, the hips' back) nothing guards (the shapes test with his skeleton and the punch's animation).
+
+The exe is **the knockback-limits exe (sha1 90be328c..., commit d6f40fd: v7's 1adb66a1 + region kb_limit) plus this
+cave**: sha1 `d2219851b74c36e0021b2322e1b351c4edd00b48` (`gigamac_exe_build.py` steps 7 - 8). The two don't overlap: kb_limit
+writes 0x04C16000 - 0x04C17000 and 0x02C218EC, 0x04B90034 / 64 / 90 / B4, 0x04B90244 / 48; the guard 0x04C17000 -
+0x04C18000 and 0x02F0AF70, 0x02F0C274, 0x02F0C534 (every other word of the result equals 90be328c's).
+
+### The catch and the command throw (0x15F, SpecialSJumpEnd: never entered in vanilla)
+
+- **The catch** (`gm_ss_catch`, every punch frame up to motion 13): the grab boxes put a fighter in the capture (0x3F /
+  0x40), but the game moves only the common Catch statuses on to CatchPull, so his status looks for the nearest fighter in
+  it within |dx| + |dy| < 36 of his grab point (8 forward, 6 up; the position variables, himself excluded) and goes to
+  0x15F: the catch hold (`CatchModule(0x2710)` at its init, as CatchPull), the guard point off.
+- **The throw:** his ThrowLw animation (slot 0x26D's entry in main.pac is ThrowLw's) at **0.8** (`gm_ss_throw_rate()`: 45
+  motion frames, about 56 game frames), the victim sent ThrownLw (0x7F) at 0.8 by the throw link event (as his
+  throws: `LinkModule(0x271b, 0xb, 0x7f, ...)`, the victim id in 0x11000005, Jostle off for it). Its scripts are his
+  ThrowLw's with: `Throw_Specifier` kind 0 **20% damage, angle 280 (a spike), KBG 95, BKB 50** (WBKB 0, SFX level 2 / type 1);
+  `Throw_Applier` at motion frame **17** (about the 22nd game frame); the quake at the release made **`QUAKE(Kind=6)`
+  (XL, one-shot)** with a strong rumble (0x12); ThrowLw's frame-15 hit on bystanders dropped. Change them in
+  `tools/gigamac_side_special.py` (`THROW_DMG`, `THROW_ANGLE`, `THROW_KBG`, `THROW_BKB`, `QUAKE_KIND`) and rebuild game.bin /
+  expression.bin.
+- **In the air:** the punch's dive is clamped: his fall speed moves half the way (`gm_ss_clamp()` 0.5) to **-0.6**
+  (`gm_ss_fall()`) each frame (from -7.5 it is there within about 6 frames), then a gentle fall (gravity 0.025, max 0.6);
+  his X speed slows by 0.06 a frame (no drift).
+- **Landing doesn't stop it:** the throw has no landing status. When he lands the loop only switches to the ground's
+  kinetics (MOTION, ground correction) and the throw plays on; if the ground goes (an edge, a platform's end) it switches back
+  to the air's. Connect high: throw, spike and quake in the air, FallSpecial at the end; connect low: he lands mid-throw,
+  the throw finishes on the ground, Wait at the end. Only the whiff (the punch, before a catch) lands into 0x161 as
+  vanilla.
+- **The end** (`gm_ss_throw_end`, any way out: the throw's end, a hit on him, a KO): the catch let go (`CatchModule(0x2711)`),
+  Jostle back on, his gravity / max fall restored.
+- **Handled by the game:** team attack and ungrabbable targets (the grab boxes' own rules: nothing caught, the punch
+  whiffs on), shields (a grab box takes a shielding fighter), one victim (the catch takes one), ledges (the punch's ledge
+  grab, as the custom's), others hitting him or the victim (his end lets go; the victim's own damage status leaves the
+  thrown link).
+
+### Tests
+
+- `gigamac_specials_msc_test.py` (new) on the final mscsb: 0 failures (startup S, guard G, catch C, throw T: HIGH / LOW /
+  EDGE / interrupted, whiff W, the shapes on his skeleton through the punch's frames 0 - 11).
+- `gigamac_guard_cave_test.py cross_f.rpx KB.rpx` (Unicorn: the three hooks for 0x49 and for Little Mac): 32 ok, 0
+  failures. `hitbox_kb_test.py cross_f.rpx v7.rpx`: 82 ok, 0 failed (the KB limits unchanged by the guard cave).
+- The bomb / walk / air-run / dash / tread tests and `msc_stack_check` (0 of 2451 scripts, globals 102 / 128) as in v13.
+
+### Not confirmed in game (v14)
+
+- The guard point as a whole: that group 2's shapes block in game for kind 0x49 (Little Mac's group 1 and Ultra
+  Instinct's shapes do), the attacker's pushback, the shapes' joint bindings on his skeleton, the hitstop's feel; a
+  projectile on the guard (the shield event's message for an article).
+- The take-off V speed: set from MSC (energy 1, 3.8 / 2); if the game also sets it natively he would rise faster than the
+  slowed arc.
+- The catch by position: a fighter caught by someone else's grab next to his grab point at the same moment could be
+  taken (36 units).
+- The victim's ThrownLw at 0.8 lining up with his ThrowLw at 0.8 (both his own rate's links, as his throws); the spike's
+  knockback on landing mid-throw (the victim is released on the ground: a spike there bounces).
+- The XL quake's strength (kind 6, Arceus's) against what "strong" means to the user.
 
 ## Select screen
 

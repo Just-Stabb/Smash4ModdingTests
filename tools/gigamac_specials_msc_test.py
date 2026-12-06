@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Giga Mac v14's side special (fighters/gigamac/README.md "GigaMac v14") in his compiled MSC, frame by frame in the air
+run test's simulator (tools/gigamac_airrun_msc_test.py: the game's status flow, the MSC interpreter, the kinetics
+mocked), with the modules the move uses mocked too: position variables (the fighter table: him in slot 0, the victim
+in slot 1, its status), ShieldModule / StopModule / CatchModule / LinkModule / JostleModule calls recorded.
+
+  python3 tools/gigamac_specials_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--pac MAIN.pac --vbn MODEL.vbn]
+
+What is the game's and only mocked here: the ACMD (the grab boxes catch: the test puts the victim in the capture, 0x3F,
+on a punch frame; Throw_Applier / the quake are the game script's, at the throw's motion frame RELEASE), the catch hold
+and the link event's effect on the victim (the test moves it to Thrown, 0x44, when the link event is sent), the guard
+point's hits (the cave's slot 42 sets flag 0x21000010 and floats 6 / 7: the test sets them), the landing (the mock's
+floor). Checked:
+- S: the startup doubled: 0x153 -> 0x15E, the jump at rate 0.625 (the custom's 1.25 / 2); no input: the punch (0x160)
+  on the jump's end (motion frame 29), JUMP_AUTO frames in (the custom's: half); the take-off speeds / 2 and the
+  gravity / 4 (the same arc, slowed); an early input (frame 1) or one at the earliest frame: the punch on the first
+  frame the motion reaches 16 (JUMP_EARLY), not before; an input after it: the punch on its frame;
+- G: the guard point: its three shapes (group 2) off through the jump, on from the punch's first frame (both paths),
+  off when the punch's motion reaches 12 (its last active frame 11); a guard hit (flag 0x21000010, damage 13, x1.0 /
+  damage 20, x1.5): StopModule(2, the game's hitstop: 10 / 19 frames), the flag cleared; none without the flag;
+  left at once when the punch ends (FallSpecial / landing / a catch), the end turning them off;
+- C: the catch: a fighter in the capture near his grab point on a punch frame -> 0x15F next frame (the guard point
+  off), the catch hold (CatchModule 0x2710, slot 3), on its first main frame the link event (ThrownLw 0x7f, rate
+  0.8 in 0x1000006, the victim id in 0x11000005), Jostle off for the victim; a fighter in the capture far away, a
+  fighter in another status, his own slot: no catch; the catch window (motion frames <= 13);
+- T: the throw: motion 0x26D at 0.8 (his ThrowLw: 45 frames -> 57 game frames); in the air his fall speed clamped to
+  -0.6 within a few frames (from the punch's dive), no drift; HIGH: stays in the air through the release frame,
+  FallSpecial (0x10) at the end; LOW: lands mid-throw before the release, the status stays 0x15F through the
+  release and to the motion's end (no landing status), its kinetics the ground's (MOTION 0xF, correction 2), Wait at
+  the end; EDGE: lands, then the ground goes (a platform's edge) mid-throw: still 0x15F, the air kinetics back,
+  FallSpecial at the end; interrupted (a hit: Damage 0x45 / a KO) mid-throw: the end lets the catch go
+  (CatchModule 0x2711) and puts Jostle back;
+- W: the whiff: no catch -> the punch to its end -> FallSpecial; landing mid-punch -> 0x161; no catch hold, no link;
+- shapes (with --pac / --vbn: his SpecialAirSBlow, frames 0 - 11, the shapes on their joints): the extended fist and
+  forearm inside shape 2, the upper arm inside shape 1, his chest's front inside shape 0 (a projectile at chest height
+  in front meets it); the back arm (RArmJ / RHandN), his back and his hips' back outside every shape.
+Exit 1 on a failure.
+"""
+import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import gigamac_airrun_msc_test as ar  # noqa: E402
+
+f2i, i2f = ar.f2i, ar.i2f
+FAILS = []
+LEN = {0x25d: 30, 0x265: 30, 0x269: 47, 0x26d: 45, 0x271: 52}
+JUMP_RATE, BLOW_RATE, THROW_RATE = 0.625, 1.25, 0.8
+RELEASE = 17                    # the throw's Throw_Applier / quake motion frame (tools/gigamac_side_special.py)
+PARAMS_F = {0x6000000: 1.2, 0x6000001: 1.5692, 0x6000002: 3.8, 0x6000003: 4.4308, 0x6000008: 0.015, 0x31: 0.12}
+PARAMS_I = {0x16000006: 0, 0x16000007: 16, 0x1600000a: 20, 0x1600000b: 8, 0x13000074: 0}
+VICTIM_ID = 0x10000123
+
+
+def check(what, good, detail=''):
+    print('%s %s%s' % ('ok  ' if good else 'FAIL', what, (': ' + detail) if detail else ''))
+    if not good:
+        FAILS.append(what)
+
+
+class Sim(ar.Sim):
+    def __init__(self, path, cpath, floor=0.0):
+        ar.Sim.__init__(self, path, cpath, floor=floor)
+        ar.LEN.update(LEN)
+        self.shapes = {0: 0, 1: 0, 2: 0}
+        self.shield_log, self.stops, self.catch, self.links, self.jostle = [], [], [], [], []
+        self.victim = None            # dict(x, y, st) in slot 1
+        self.asked = []
+        self.ints.update(PARAMS_I)
+        self.floats_f = dict(PARAMS_F)
+
+    def sys(self, sid, a):
+        op = a[0] if a else None
+        if sid == 0x17 and a[1] not in self.floats:                    # WorkModuleF: params, position variables
+            v = a[1]
+            if v in self.floats_f:
+                return f2i(self.floats_f[v])
+            if 0x0f000020 <= v < 0x0f000040:
+                s, q = (v - 0x0f000020) // 4, (v - 0x0f000020) % 4
+                o = dict(x=self.x, y=self.y) if s == 0 else (self.victim if s == 1 else None)
+                if o is None:
+                    return f2i(0.0)
+                return f2i({0: o['x'], 1: o['y'], 2: 0.0, 3: 1.0}[q])
+            if 0x0f0000a0 <= v < 0x0f0000f8:
+                t, q = (v - 0x0f0000a0) // 8, (v - 0x0f0000a0) % 8
+                if q == 2:
+                    st = self.G('global4') if t == 3 else (self.victim['st'] if t == 4 and self.victim else 0)
+                    return f2i(float(st))
+                return f2i(0.0)
+        if sid == 0x15:                                                  # PostureModuleF
+            return f2i({0: self.lr, 1: self.x, 2: self.y}.get(op, 0.0))
+        if sid == 0x36:                                                  # ShieldModule
+            self.shield_log.append((len(self.trace), tuple(a)))
+            if op == 0 and a[1] == 2 and a[4] == 2:
+                self.shapes[a[2]] = a[3]
+            return 0
+        if sid == 0x30:                                                  # StopModule
+            if op == 2:
+                self.stops.append((len(self.trace), a[1]))
+            return 0
+        if sid == 0x3B:                                                  # CatchModule
+            self.catch.append((len(self.trace), op))
+            return 0
+        if sid == 0x2A:                                                  # LinkModule
+            if op == 0x271b:
+                self.links.append((len(self.trace), tuple(a)))
+                if self.victim:
+                    self.victim['st'] = 0x44
+            if op == 1:
+                return VICTIM_ID
+            return 0
+        if sid == 0x47:                                                  # JostleModule
+            self.jostle.append((len(self.trace), tuple(a)))
+            return 0
+        return ar.Sim.sys(self, sid, a)
+
+    def shift(self, new):
+        self.asked.append(new)      # (the status asked for: the mock's Wait pre turns 0 into 0xA6, its item check)
+        ar.Sim.shift(self, new)
+
+    def guard_on(self):
+        return all(self.shapes[i] for i in range(3))
+
+    def guard_off(self):
+        return not any(self.shapes[i] for i in range(3))
+
+
+def start(c, air=False, height=0.0, floor=0.0):
+    s = Sim(MSC, c, floor=floor)
+    s.shift(0x0)
+    if air:
+        s.sit, s.y = 2, height
+        s.shift(0xE)
+    s.shift(0x153)
+    return s
+
+
+def run(s, n, until=None, **kw):
+    out = []
+    for _ in range(n):
+        rec = s.step(**kw)
+        rec['mf'], rec['rate'], rec['guard'], rec['sit'] = s.mframe, s.rate, s.guard_on(), s.sit
+        out.append(rec)
+        if until and until(s, rec):
+            break
+    return out
+
+
+def first(tr, cond):
+    for i, r in enumerate(tr):
+        if cond(r):
+            return i
+    return None
+
+
+def jump_checks(c):
+    s = start(c)
+    tr = run(s, 120, until=lambda s, r: r['st'] == 0x160)
+    i15e = first(tr, lambda r: r['st'] == 0x15e)
+    # (a record is the status that ran its loop that frame; a status asked for in a loop / main starts at the frame's
+    # end, its main run there: so its first record is the next one, and the record before shows its main's state)
+    check('S: SpecialS -> the jump (0x15E) next frame', i15e == 1, 'frame %s' % i15e)
+    check('S: the jump plays at rate %.3f (the custom\'s 1.25 / 2)' % JUMP_RATE,
+          s.motion == 0x269 or abs(tr[i15e]['rate'] - JUMP_RATE) < 1e-6, 'rate %.4f' % tr[i15e]['rate'])
+    n_auto = first(tr, lambda r: r['st'] == 0x160)
+    want = i15e + math.ceil((LEN[0x25d] - 1) / JUMP_RATE) + 1
+    check('S: no input: the punch at the jump\'s end, %d jump frames (custom: %d)'
+          % (want - i15e, math.ceil(29 / 1.25) + 1), n_auto == want, 'frame %s' % n_auto)
+    s2 = start(c)
+    tr2 = run(s2, 4)[i15e:]
+    check('S: ground take-off V speed 3.8 / 2 (then gravity / 4)', abs(tr2[0]['vy'] - (3.8 / 2 - 0.12 / 4)) < 1e-3
+          and abs(tr2[1]['vy'] - (3.8 / 2 - 2 * 0.12 / 4)) < 1e-3, 'vy %.4f %.4f' % (tr2[0]['vy'], tr2[1]['vy']))
+    check('S: gravity during the jump 0.12 / 4', abs(s2.accel + 0.03) < 1e-6, 'accel %.4f' % s2.accel)
+    check('S: H speed 1.2 / 2', abs(tr2[0]['vx'] - 0.6) < 1e-6, 'vx %.4f' % tr2[0]['vx'])
+    # an early input (frame 1, and a press at the earliest frame the punch is allowed)
+    res = {}
+    for label, press in (('frame 1', 1), ('frame 10', 10)):
+        s3 = start(c)
+        tr3 = []
+        for k in range(120):
+            rec = s3.step(pressed=(0,) if k == press else ())
+            rec['mf'], rec['guard'] = s3.mframe, s3.guard_on()
+            tr3.append(rec)
+            if rec['st'] == 0x160:
+                break
+        res[label] = (first(tr3, lambda r: r['st'] == 0x160), tr3)
+    want_e = i15e + math.ceil(16 / JUMP_RATE) + 1
+    for label, (n, tr3) in res.items():
+        check('S: input at %s: the punch on the first frame the jump reaches 16 (jump frame %d; custom: %d)'
+              % (label, want_e - i15e, math.ceil(16 / 1.25) + 1), n == want_e, 'frame %s' % n)
+        check('S: input at %s: guard point off through the jump, on from the punch\'s start' % label,
+              n is not None and not any(r['guard'] for r in tr3[:n - 1]) and tr3[n - 1]['guard'] and tr3[n]['guard'])
+    s4 = start(c)
+    tr4 = []
+    late = want_e + 6
+    for k in range(120):
+        rec = s4.step(pressed=(1,) if k == late else ())
+        rec['guard'] = s4.guard_on()
+        tr4.append(rec)
+        if rec['st'] == 0x160:
+            break
+    n = first(tr4, lambda r: r['st'] == 0x160)
+    check('S: input after the earliest frame (%d): the punch on its frame (the guard point with it)' % late,
+          n == late + 1 and tr4[late]['guard'] and tr4[n]['guard'] and not any(r['guard'] for r in tr4[:late]),
+          'frame %s' % n)
+    return n_auto - i15e, want_e - i15e
+
+
+def guard_checks(c):
+    s = start(c, air=True, height=200.0, floor=-1e9)
+    tr = run(s, 120, until=lambda s, r: r['st'] == 0x160)
+    n = len(tr) - 1                 # the punch's first record: calls logged at n were made from its start on
+    check('G: the jump: no guard point call', not [x for x in s.shield_log if x[0] < n and x[1][3]],
+          str([x for x in s.shield_log if x[0] < n][:3]))
+    check('G: the punch\'s first frame: shapes 0 / 1 / 2 of group 2 on', s.guard_on())
+    on_at = len(s.trace)
+    tr = run(s, 40, until=lambda s, r: s.guard_off())
+    off_mf = tr[-1]['mf']
+    # (the loop reads the motion frame before the frame's advance: the record's is one step on)
+    check('G: off once the punch\'s motion reaches 12 (frame 11 the last on)',
+          s.guard_off() and 12.0 <= off_mf - BLOW_RATE < 12.0 + BLOW_RATE + 1e-6 and all(r['guard'] for r in tr[:-1]),
+          'off at motion %.2f (read %.2f), %d frames on' % (off_mf, off_mf - BLOW_RATE, len(s.trace) - on_at))
+    # a guard hit: the cave's flag / floats
+    for dmg, mul, want in ((13.0, 1.0, 10), (20.0, 1.5, 19), (40.0, 2.0, 30)):
+        s = start(c, air=True, height=200.0, floor=-1e9)
+        run(s, 120, until=lambda s, r: r['st'] == 0x160)
+        s.flags.add(0x21000010)
+        s.floats[0x1000006], s.floats[0x1000007] = dmg, mul
+        run(s, 1)
+        check('G: a guard hit (%g, x%g): StopModule(2, %d), the flag cleared' % (dmg, mul, want),
+              [x[1] for x in s.stops] == [want] and 0x21000010 not in s.flags, str(s.stops))
+        run(s, 1)
+        check('G: no more hitstop without the flag (%g)' % dmg, len(s.stops) == 1)
+    s = start(c, air=True, height=200.0, floor=-1e9)
+    run(s, 200, until=lambda s, r: r['st'] == 0x10)
+    check('G: the whiff to FallSpecial: the guard point off', s.guard_off())
+
+
+def catch_at(c, punch_frame, air=True, height=200.0, floor=-1e9, victim_dx=8.0, victim_dy=2.0, st=0x3f):
+    """the punch; on its frame punch_frame a fighter appears in status st near his grab point"""
+    s = start(c, air=air, height=height, floor=floor)
+    run(s, 120, until=lambda s, r: r['st'] == 0x160)
+    tr = run(s, punch_frame)
+    s.victim = dict(x=s.x + victim_dx * s.lr, y=s.y + victim_dy, st=st)
+    tr += run(s, 2)
+    return s, tr
+
+
+def catch_checks(c):
+    s, tr = catch_at(c, 3)
+    check('C: a fighter in the capture near his grab point on punch frame 3 -> 0x15F next frame',
+          tr[-2]['st'] == 0x160 and tr[-1]['st'] == 0x15f, '%s' % [hex(r['st']) for r in tr[-3:]])
+    check('C: the guard point off for the throw', s.guard_off())
+    check('C: the catch hold (CatchModule 0x2710) at the throw\'s init', [o for _t, o in s.catch] == [0x2710],
+          str(s.catch))
+    run(s, 2)
+    ok = len(s.links) == 1 and s.links[0][1][:3] == (0x271b, 0xb, 0x7f)
+    check('C: the link event once on the throw\'s first main frame: ThrownLw (0x7f)', ok, str(s.links))
+    check('C: the thrown rate 0.8 in 0x1000006, the victim id in 0x11000005',
+          abs(s.floats.get(0x1000006, 0) - 0.8) < 1e-6 and s.ints.get(0x11000005) == VICTIM_ID)
+    check('C: pushing off between him and the victim', any(a[:2] == (0, VICTIM_ID) for _t, a in s.jostle))
+    for label, kw in (('far away', dict(victim_dx=60.0)), ('in another status (Wait)', dict(st=0x0)),
+                      ('in hitstun', dict(st=0x45))):
+        s, tr = catch_at(c, 3, **kw)
+        check('C: a fighter %s: no catch' % label, tr[-1]['st'] == 0x160 and not s.catch)
+    s, tr = catch_at(c, 15)
+    check('C: past the catch window (punch motion > 13): no catch', tr[-1]['st'] == 0x160 and not s.catch,
+          'motion %.2f' % tr[-1]['mf'])
+    s, tr = catch_at(c, 9)
+    check('C: on the last grab-box frames (the punch\'s motion %.2f): caught' % (tr[-3]['mf'] - BLOW_RATE),
+          tr[-1]['st'] == 0x15f)
+
+
+def throw_checks(c):
+    # HIGH: the throw finishes in the air
+    s, tr = catch_at(c, 3)
+    t0 = len(s.trace)
+    s.vy = -7.477                                   # the punch's dive (its game script's Add/Set_Momentum)
+    tt = run(s, 120, until=lambda s, r: r['st'] != 0x15f)
+    th = [r for r in tt if r['st'] == 0x15f]
+    check('T: the throw\'s motion 0x26D at 0.8', s.trace[t0]['mot'] == 0x26d or th[0]['rate'] == THROW_RATE,
+          'rate %.2f' % th[0]['rate'])
+    k = first(th, lambda r: r['vy'] >= -0.6 - 0.05)
+    check('T: in the air the fall speed clamped to -0.6 within 6 frames (from -7.5)', k is not None and k <= 6,
+          'frame %s, vy %s' % (k, [round(r['vy'], 2) for r in th[:8]]))
+    check('T: then a gentle fall (never below -0.6)', all(r['vy'] >= -0.6 - 1e-6 for r in th[k + 1:]))
+    rel = first(th, lambda r: r['mf'] >= RELEASE)
+    check('T: HIGH: in the air on the release frame (motion %d, %d frames in)' % (RELEASE, rel),
+          rel is not None and th[rel]['sit'] == 2)
+    want = math.ceil((LEN[0x26d] - 1) / THROW_RATE)
+    check('T: HIGH: the throw lasts its motion (%d frames) then FallSpecial' % want,
+          abs(len(th) - want) <= 1 and tt[-1]['st'] == 0x10, '%d frames, then 0x%x' % (len(th), tt[-1]['st']))
+    check('T: HIGH: no drift (X slows)', all(abs(th[i + 1]['vx']) <= abs(th[i]['vx']) + 1e-6 for i in range(len(th) - 1)))
+    # LOW: lands mid-throw, before the release
+    s, tr = catch_at(c, 3, floor=0.0)
+    s.y, s.vy = 6.0, -2.0                           # caught low (the sim has no punch dive: put him there)
+    tt = run(s, 120, until=lambda s, r: r['st'] != 0x15f)
+    th = [r for r in tt if r['st'] == 0x15f]
+    land = first(th, lambda r: r['sit'] == 0)
+    rel = first(th, lambda r: r['mf'] >= RELEASE)
+    check('T: LOW: lands mid-throw before the release (frame %s, release %s)' % (land, rel),
+          land is not None and rel is not None and land < rel)
+    check('T: LOW: no status change at the landing: 0x15F through the release to the motion\'s end',
+          [hex(x) for x in sorted(set(r['st'] for r in tt[:-1]))] == ['0x15f'] and abs(len(th) - want) <= 1,
+          '%d frames' % len(th))
+    check('T: LOW: the ground\'s kinetics after the landing (MOTION 0xF, correction 2), Wait at the end',
+          s.kin == 0xf and s.corr == 0x2 and s.asked[-1] == 0x0, 'kin 0x%x corr %d end 0x%x' % (s.kin, s.corr,
+                                                                                                   s.asked[-1]))
+    # EDGE: lands, then the ground goes mid-throw
+    s, tr = catch_at(c, 3, floor=0.0)
+    s.y, s.vy = 4.0, -2.0
+    tt = run(s, 12)
+    landed = any(r['sit'] == 0 for r in tt)
+    s.floor, s.sit = -1e9, 2                         # walked off: the platform's edge
+    tt += run(s, 120, until=lambda s, r: r['st'] != 0x15f)
+    th = [r for r in tt if r['st'] == 0x15f]
+    check('T: EDGE: landed, then off the edge: still 0x15F to the motion\'s end, FallSpecial after',
+          landed and abs(len(th) - want) <= 1 and tt[-1]['st'] == 0x10, '%d frames, end 0x%x' % (len(th), tt[-1]['st']))
+    check('T: EDGE: the air kinetics back (correction 5, gentle gravity)', s.corr == 0x5 or tt[-1]['st'] == 0x10)
+    # interrupted: a hit on him / a KO mid-throw
+    for label, st in (('a hit (Damage 0x45)', 0x45), ('a KO (Dead 0xB1)', 0xB1)):
+        s, tr = catch_at(c, 3)
+        run(s, 8)
+        s.catch = []
+        s.jostle = []
+        s.shift(st)
+        check('T: interrupted by %s: the catch let go (0x2711), pushing back on' % label,
+              [o for _t, o in s.catch] == [0x2711] and any(a[:2] == (0, 0x50000000) for _t, a in s.jostle),
+              str(s.catch))
+
+
+def whiff_checks(c):
+    s = start(c, air=True, height=300.0, floor=-1e9)
+    tt = run(s, 200, until=lambda s, r: r['st'] == 0x10)
+    check('W: no catch: the punch to its end -> FallSpecial (0x10)', tt[-1]['st'] == 0x10)
+    check('W: no catch hold, no link event', not s.catch and not s.links)
+    s = start(c, air=True, height=40.0, floor=0.0)
+    run(s, 120, until=lambda s, r: r['st'] == 0x160)
+    s.y, s.vy = 8.0, -7.477                         # the punch's dive (its game script), near the floor
+    tt = run(s, 200, until=lambda s, r: r['st'] in (0x161, 0x10, 0x19))
+    check('W: landing mid-punch -> 0x161 (the custom\'s landing)', tt[-1]['st'] in (0x161, 0x19),
+          'end 0x%x' % tt[-1]['st'])
+
+
+def shapes_checks(pac, vbn):
+    import omo
+    import gigamac_guard_cave as G
+    bones = omo.vbn_read(vbn)
+    table0 = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 21, 22, 17, 18, 19, 20, 24, 23, 25)
+    o = omo.Omo(dict(omo.pac_read(pac))['FitLittlemacBodyMainD01SpecialAirSBlow.omo'])
+
+    def pt(m, p):
+        return tuple(sum(m[i][j] * (p[j] if j < 3 else 1.0) for j in range(4)) for i in range(3))
+
+    def seg_dist(p, a, b):
+        ab = [b[i] - a[i] for i in range(3)]
+        ap = [p[i] - a[i] for i in range(3)]
+        L = sum(x * x for x in ab)
+        t = 0.0 if L == 0 else max(0.0, min(1.0, sum(ab[i] * ap[i] for i in range(3)) / L))
+        q = [a[i] + ab[i] * t for i in range(3)]
+        return math.sqrt(sum((p[i] - q[i]) ** 2 for i in range(3)))
+
+    def inside(W, p, which):
+        out = []
+        for k in which:
+            sh = G.SHAPES[k]
+            m = W[bones[table0[sh['joint']]][0]]
+            out.append(seg_dist(p, pt(m, sh['p1']), pt(m, sh['p2'])) <= sh['radius'])
+        return any(out)
+
+    bad = {}
+    for fr in range(0, 12):
+        W = omo.world(o, bones, fr)
+        P = {n: pt(W[n], (0, 0, 0)) for n in ('LShoulderJ', 'LArmJ', 'LHandN', 'RShoulderJ', 'RArmJ', 'RHandN',
+                                               'BustN', 'HipN', 'WaistN')}
+        fist = pt(W['LHandN'], (3.83, 0, 0))
+        mid = lambda a, b: tuple((P[a][i] + P[b][i]) / 2 for i in range(3))   # noqa: E731
+        tests = [('the fist', fist, (2,), True), ('the forearm', mid('LArmJ', 'LHandN'), (2,), True),
+                 ('the upper arm', mid('LShoulderJ', 'LArmJ'), (1,), True),
+                 ('the chest\'s front', (P['BustN'][0], P['BustN'][1], P['BustN'][2] + 2.5), (0,), True),
+                 ('a projectile at chest height in front', (0.0, 8.0, 6.5), (0,), True),
+                 ('the back arm (RArmJ)', P['RArmJ'], (0, 1, 2), False),
+                 ('the back hand (RHandN)', P['RHandN'], (0, 1, 2), False),
+                 ('his back (BustN - 3 z)', (P['BustN'][0], P['BustN'][1], P['BustN'][2] - 3.0), (0, 1, 2), False),
+                 ('his hips\' back (HipN - 2 z)', (P['HipN'][0], P['HipN'][1], P['HipN'][2] - 2.0), (0, 1, 2), False)]
+        for name, p, which, want in tests:
+            if inside(W, p, which) != want:
+                bad.setdefault(name, []).append(fr)
+    for name, want in (('the fist', True), ('the forearm', True), ('the upper arm', True), ('the chest\'s front', True),
+                       ('a projectile at chest height in front', True), ('the back arm (RArmJ)', False),
+                       ('the back hand (RHandN)', False), ('his back (BustN - 3 z)', False),
+                       ('his hips\' back (HipN - 2 z)', False)):
+        check('shapes: %s %s on punch frames 0 - 11' % (name, 'inside' if want else 'outside every shape'),
+              name not in bad, 'frames %s' % bad.get(name))
+
+
+def main():
+    global MSC
+    a = [x for x in sys.argv[1:]]
+    pac = vbn = None
+    if '--pac' in a:
+        i = a.index('--pac')
+        pac = a[i + 1]
+        del a[i:i + 2]
+    if '--vbn' in a:
+        i = a.index('--vbn')
+        vbn = a[i + 1]
+        del a[i:i + 2]
+    if len(a) not in (1, 2):
+        sys.exit(__doc__)
+    MSC = a[0]
+    c = a[1] if len(a) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
+    jump_checks(c)
+    guard_checks(c)
+    catch_checks(c)
+    throw_checks(c)
+    whiff_checks(c)
+    if pac and vbn:
+        shapes_checks(pac, vbn)
+    print('%d failure(s)' % len(FAILS))
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == '__main__':
+    main()

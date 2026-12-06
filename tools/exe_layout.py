@@ -53,6 +53,9 @@ REGIONS = [
     ('kb_limit', 0x04C16000, 0x04C17000, 'tools/hitbox_kb_cave.py',
      'knockback limits (exe_v46z_ui13 / gkb24 on): Hitbox_KB_Limit and the Extra commands\' KBMin / KBMax: code, then '
      'KBX (128 x 0x10) at 0x04C16800; the text grows to here'),
+    ('gigamac_guard', 0x04C17000, 0x04C18000, 'tools/gigamac_guard_cave.py',
+     'GigaMac v14: the side special punch\'s guard point for kind 0x49 (shield group 2, 3 shapes; Little Mac\'s '
+     'specializer slots 0 / 42 / 43 hooked): code, then the shapes and their desc; the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)
