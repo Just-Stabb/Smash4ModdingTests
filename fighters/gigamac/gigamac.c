@@ -1785,6 +1785,7 @@ void func_82()
         global45 = ControlModule(0xa, 0x3);
     }
     gm_ar_update(); // the air run's counter / ramp (v5)
+    gm_cr_update(); // Crash Run while he runs faster than his walk (v18)
     gm_bomb_update(); // the step explosion's charge (v8)
     gm_solid_update(); // solid while walking (v15)
     gm_ss_quake_update(); // the side special throw's long quake (v16)
@@ -36818,14 +36819,15 @@ void func_2256()
     var1 = KineticModuleF(0x1, 0x1);
     KineticModule(0x3);
     KineticModule(0xc, 0x2);
+    gm_ns_begin(); // v18: the startup, at the charge animation's own speed
     if (global18 == 0)
     {
-        func_22(0x22d, 0, WorkModuleF(0, 0x5000016));
+        func_22(0x22d, 0, 1.0f);
         KineticModule(0xe, 0x3, 0, 0, 0, 0, 0, 0);
     }
     else
     {
-        func_22(0x241, 0, WorkModuleF(0, 0x5000016));
+        func_22(0x241, 0, 1.0f);
         KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
     }
     KineticModule(0x11, 0x3, var0, 0);
@@ -36841,6 +36843,7 @@ void func_2256()
         KineticModule(0xe, 0x1, 0, 0, var1, 0, 0, 0);
         KineticModule(0xb, 0x1);
     }
+    gm_ns_grav(); // v18: the air's lighter gravity in the startup
     KineticModule(0xb, 0);
     DamageModule(0xb, 0x3, WorkModuleF(0, 0x500000d) + 0);
     if (!StopModule(0x1))
@@ -36868,40 +36871,33 @@ void func_2258()
     {
         KineticModule(0x3);
     }
-    var0 = (float)WorkModule(0x6, 0x15000001) + 0;
-    var1 = global20 * 1.0f / var0;
-    WorkModule(0, var1 + 0, 0x1000006);
-    if (global20 >= var0 - 1.0f || global9 >= var0)
+    // v18: no charge (0x158) and no release: the punch on its own at gm_ns_go()
+    if (gm_ns_charge())
     {
-        func_16(0x158, 0);
+        DamageModule(0xb, 0, (float)0 + 0);
+        func_16(0x15b, 0);
         return 0x1;
-    }
-    else if (ControlModule(0x2710, 0x1) && global9 > (float)0)
-    {
-        if (MotionModuleF(0x1) >= (float)WorkModule(0x6, 0x15000000))
-        {
-            DamageModule(0xb, 0, (float)0 + 0);
-            func_16(0x15b, 0);
-            return 0x1;
-        }
     }
     if (global19 != 0 && global18 == 0)
     {
         func_24(0x22d);
+        MotionModule(0x4, 1.0f);
         KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
         KineticModule(0xc, 0x1);
     }
     else if (global19 == 0 && global18 != 0)
     {
         func_24(0x241);
+        MotionModule(0x4, 1.0f);
         KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
         KineticModule(0xb, 0x1);
+        gm_ns_grav(); // v18
     }
 }
 
 void func_2259()
 {
-    
+    gm_ns_end(global6 == 0x15b); // v18: the body boxes go on into the punch only
 }
 
 int func_2260()
@@ -37090,6 +37086,8 @@ void func_2269()
     float var7;
     float var8;
     func_2248();
+    gm_ns_begin(); // v18
+    gm_ns_body_boxes(); // again in the new status
     if (global18 == 0)
     {
         func_22(0x239, 0, 1.0f);
@@ -37122,8 +37120,8 @@ void func_2269()
         var6 = WorkModuleF(0, 0x5000002);
         var7 = var6;
         var7 += var6 * var5 * var3 / var4;
-        var7 *= PostureModuleF(0);
-        var8 = WorkModuleF(0, 0x5000004);
+        var7 = gm_ns_v() * PostureModuleF(0); // v18: barely forward (was the charge's lunge, var7 above)
+        var8 = gm_ns_brake();
         KineticModule(0xe, 0x3, 0, 0, 0, 0, 0, 0);
         KineticModule(0x11, 0x3, var7, 0);
         KineticModule(0x14, 0x3, var7, 0);
@@ -37137,8 +37135,8 @@ void func_2269()
         var6 = WorkModuleF(0, 0x5000003);
         var7 = var6;
         var7 += var6 * var5 * var3 / var4;
-        var7 *= PostureModuleF(0);
-        var8 = WorkModuleF(0, 0x5000005);
+        var7 = gm_ns_v() * PostureModuleF(0); // v18: barely forward
+        var8 = gm_ns_brake();
         KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
         KineticModule(0x11, 0x3, var7, 0);
         KineticModule(0x14, 0x3, var7, 0);
@@ -37151,6 +37149,7 @@ void func_2269()
         KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
         KineticModule(0xc, 0x1);
     }
+    gm_ns_grav(); // v18: the startup's gravity in the air until the release
     func_78(func_2270);
 }
 
@@ -37158,7 +37157,8 @@ void func_2270()
 {
     float var0;
     float var1;
-    if (MotionModule(0x2712))
+    gm_ns_punch(); // v18: the pull, the line, the recovery
+    if (MotionModuleF(0x1) >= gm_ns_end_f())
     {
         if (global18 == 0)
         {
@@ -37173,34 +37173,37 @@ void func_2270()
     if (global19 != 0 && global18 == 0)
     {
         var0 = KineticModuleF(0, 0x1);
-        var1 = WorkModuleF(0, 0x5000004);
+        var1 = gm_ns_brake(); // v18
         KineticModule(0xe, 0x3, 0, 0, 0, 0, 0, 0);
         KineticModule(0x11, 0x3, var0, 0);
         KineticModule(0x14, 0x3, var0, 0);
         KineticModule(0xf, 0x3, 0, 0);
         KineticModule(0x10, 0x3, var1, 0);
         func_24(0x239);
+        gm_ns_rate_again();
         KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
         KineticModule(0xc, 0x1);
     }
     else if (global19 == 0 && global18 != 0)
     {
         var0 = KineticModuleF(0, 0x1);
-        var1 = WorkModuleF(0, 0x5000005);
+        var1 = gm_ns_brake(); // v18
         KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
         KineticModule(0x11, 0x3, var0, 0);
         KineticModule(0x14, 0x3, var0, 0);
         KineticModule(0xf, 0x3, 0, 0);
         KineticModule(0x10, 0x3, var1, 0);
         func_24(0x24d);
+        gm_ns_rate_again();
         KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
         KineticModule(0xb, 0x1);
+        gm_ns_grav(); // v18: the stage of the air's gravity he's at
     }
 }
 
 void func_2271()
 {
-    
+    gm_ns_end(0); // v18
 }
 
 int func_2272()
@@ -38550,6 +38553,10 @@ void gm_ar_stop(int restore)
     }
     gm_ar_on = 0;
     gm_ar_out = 0;
+    if (global4 == 0xe)
+    {
+        gm_cr_stop(); // v18: Crash Run ends with the air run (not a frame later)
+    }
     if (StatusModule(0x1) == 0x2 && gm_ar_e3)
     {
         // v12: the air run's X (energy 3's, as set this frame) handed to energy 2, the air control (as the game's own
@@ -38603,6 +38610,7 @@ void gm_ar_leave()
 // the status shift (func_6), before the new status's pre: a status outside the air run ends it (own gravity back)
 void gm_ar_shift()
 {
+    gm_cr_shift(); // v18: Crash Run off unless the new status can keep it
     gm_ar_e0 = 0; // v12: the new status's kinetic set-up turns energy 0 on or off itself
     if (gm_ar_on && gm_ar_family(global4) == 0)
     {
@@ -39050,6 +39058,8 @@ float gm_bomb_ey;     // his Y at the explosion
 float gm_bomb_cx;     // the explosion's centre X (the front of his lead foot)
 float gm_bomb_reach;  // how far from the explosion's centre a hit shield's owner can be (the windbox's radius + a shield)
 float gm_bomb_wz;     // the explosion's centre ahead of TransN (game units): the lead foot's front at its plant
+int gm_bomb_tst;      // v18: the stun the shields found get (gm_bomb_stun(); the neutral special's line: gm_ns_stun())
+float gm_bomb_tpd;    // v18: the slide they get (gm_bomb_push_d(); the line: gm_ns_push_d())
 
 int gm_bomb_stun() { return 44; }       // every shield it hits: this many frames of shield stun after its hitlag
 float gm_bomb_push_d() { return 22.0f; }    // and slid this far the way he faces
@@ -39347,11 +39357,17 @@ int gm_bomb_wind_safe() { return 37; }
 float gm_bomb_v0(float b)
 {
     float v;
+    float d;
     if (b <= 0)
     {
         b = gm_bomb_brake_x();
     }
-    v = (MathF(0, b * b + 8.0f * b * gm_bomb_push_d()) - b) * 0.5f;
+    d = gm_bomb_tpd; // v18: the slide of the hit being tracked (an explosion's, the neutral special's line)
+    if (d <= 0)
+    {
+        d = gm_bomb_push_d();
+    }
+    v = (MathF(0, b * b + 8.0f * b * d) - b) * 0.5f;
     if (v > gm_bomb_vmax())
     {
         v = gm_bomb_vmax();
@@ -39682,6 +39698,8 @@ void gm_bomb_shield_start(float r)
     gm_bomb_cx = PostureModuleF(0x1) + gm_bomb_wz * gm_bomb_lr;
     gm_bomb_ey = PostureModuleF(0x2);
     gm_bomb_reach = r * gm_bomb_wind() + 20.0f;
+    gm_bomb_tst = gm_bomb_stun();
+    gm_bomb_tpd = gm_bomb_push_d();
 }
 
 // slot s's shield stun left (q 7: 1000 + frames, work int 0x11000009) or pushback speed (q 7 under 1000: energy 4)
@@ -39763,7 +39781,7 @@ void gm_bomb_track()
             }
             k = (int)WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x5);
             gm_bomb_push(s, gm_bomb_v0(gm_bomb_brake(k)) * gm_bomb_lr);
-            gm_bomb_push(s, 1000.0f + (float)gm_bomb_stun());
+            gm_bomb_push(s, 1000.0f + (float)gm_bomb_tst);
         }
         else if (gm_bomb_mask & bit)
         {
@@ -40369,3 +40387,452 @@ void gm_solid_update()
     gm_sl_mx = mx;
 }
 
+
+// ===================================================================
+// GigaMac v18 (fighters/gigamac/README.md "GigaMac v18"): the neutral special is a Flash Fist (Jiren's, DBFZ): no
+// charge and no release. The charge animation (SpecialNStart / SpecialAirNStart, 0x157) plays as the startup and the
+// punch (SpecialNDash / SpecialAirNDash, 0x15B) comes out on its own: on move frame 23 the fist's pull boxes (no
+// damage: windboxes that move a fighter above / below the line onto it, Part 1), on move frame 24 the line (Part 0, id
+// 0: from his front to 1101 units ahead, past any blast zone; half its length on frame 24, all of it on 25 - 27), gone
+// on 28, then 30 frames of recovery (the motion's rest played at gm_ns_rate()). The same on the ground and in the air.
+// From move frame 4 to the recovery's frame 15 the body boxes (Part 2, ids 3 - 7: hit nothing, meet only hitboxes) are
+// out: the executable (tools/gigamac_nspec_cave.py) makes a projectile that meets them or the line lose the clank
+// (removed by the game's own clank loss) and shows the guard mark on the body; the line wins every clank. The game
+// scripts of 0x239 / 0x24D have no hitboxes any more (tools/gigamac_neutral_special.py): every box is made here.
+// Times are move frames: frame 1 is SpecialN's (the B press), 0x157's main runs at its end.
+// ===================================================================
+int gm_ns_ph;     // 0x15B: 0 nothing out yet, 1 the pull boxes, 2 the line (half), 3 the line (full), 4 gone
+int gm_ns_body;   // 1 while the body boxes are out
+int gm_ns_gstate; // the air's gravity: 0 the startup's (lighter), 1 the stall (from the release), 2 the gentle fall
+int gm_ns_stall_t; // the stall's frames left
+int gm_ns_fl_t;   // the flash (white / blue) after the line connects: its loop frames so far (-1: no connection yet)
+
+float gm_ns_go() { return 19.0f; }        // 0x157's motion frame (its loop's read) that starts the punch: move frame 21
+float gm_ns_pull_f() { return 1.0f; }      // 0x15B's motion frame read on move frame 23: the pull boxes (that frame only)
+float gm_ns_line_f() { return 2.0f; }      // move frame 24: the line, half its length (25 - 27: all of it)
+float gm_ns_off_f() { return 6.0f; }       // move frame 28: the line gone; the recovery's rate from here
+float gm_ns_end_f() { return 49.0f; }      // the end (SpecialNDash's last frame): read on move frame 57, actionable 58
+float gm_ns_rate() { return 1.4838f; }     // (49 - 6) / 29: the motion's rest over the recovery (+ a margin: the sum)
+float gm_ns_body_on() { return 2.0f; }     // 0x157's motion frame read on move frame 4: the body boxes out
+float gm_ns_body_off() { return 27.5f; }   // 0x15B's (6 + 14.5 x the rate): gone on move frame 43 (recovery frame 16)
+// the line: 17 %, 48 degrees, KBG 75, BKB 80 (README: ~110 at 0 % and ~170 at 60 % on a 100-weight fighter),
+// hitlag x2 (23 frames of hitstop), SDI 0, Clang 1 (the exe: it wins every clank), shield damage 0 (17 x 1.19 = 20.2
+// shield HP of 50: 2 / 5; exactly 2 / 5 would need -0.19, and it is never negative)
+float gm_ns_dmg() { return 17.0f; }
+int gm_ns_ang() { return 48; }
+int gm_ns_kbg() { return 75; }
+int gm_ns_bkb() { return 80; }
+float gm_ns_hitlag() { return 2.0f; }
+float gm_ns_r() { return 6.0f; }          // its radius (model units, x 1.09 in game: 6.5)
+float gm_ns_z0() { return 8.0f; }         // from his front (bone 0's Z)
+float gm_ns_z1() { return 1010.0f; }      // to 1101 game units ahead (the farthest blast zone from a stage: 1057)
+// its height above bone 0: the fist's on the ground (SpecialNDash frames 3 - 10: RHandN 8.8 - 9.8); in the air the
+// fist is 8.8 - 9.8 above the model's origin and TransN 6.2 - 7.4: 5.5 is inside the line's radius either way
+float gm_ns_y()
+{
+    if (global18 == 0)
+    {
+        return 9.2f;
+    }
+    return 5.5f;
+}
+// the pull: windboxes (no damage / hitstun / hitlag, flinchless) above (270) and, in the air, below (90) the line at
+// the fist: a fighter in them moves ~2.5 a frame onto the line before it goes (README: the reach checked)
+float gm_ns_pull_dy() { return 8.5f; }
+float gm_ns_pull_r() { return 4.6f; }
+float gm_ns_pull_z0() { return 10.0f; }
+float gm_ns_pull_z1() { return 28.0f; }
+int gm_ns_pull_kb() { return 90; }        // weight-based set knockback (KBG 100): 82 on a 100-weight fighter
+// the punch's own movement: barely forward (0.5, braking 0.05 a frame: ~2.8 units), not the charge's lunge
+float gm_ns_v() { return 0.5f; }
+float gm_ns_brake() { return 0.05f; }
+// the air (the user's v18 addition): the startup (and the punch to its release) at gm_ns_grav_mul() of his gravity;
+// at the release (the line's first frame) his vertical speed stops and stays 0 for gm_ns_stall() frames (24 - 31), then
+// a gentle fall (the side special throw's: gravity gm_ns_fall_acc(), at most gm_ns_fall() a frame) to the move's end;
+// his own gravity again whatever ends it (gm_ns_end)
+float gm_ns_grav_mul() { return 0.75f; }
+int gm_ns_stall() { return 8; }
+float gm_ns_fall_acc() { return 0.025f; }
+float gm_ns_fall() { return 0.6f; }
+// the line connecting (a hit or a shield: AttackModule 0x2727 mask 6, read the loop after the collision) flashes it and
+// his arm's outline white / blue: gm_ns_flash_n() loop frames, a colour every gm_ns_flash_every() (white first, blue
+// last), then redrawn blue every 4 frames while the line is out; each connection (a hit or a shield) also plays
+// gm_ns_hit_se() once (each new connection: the flag cleared after it is read)
+int gm_ns_flash_n() { return 12; }
+int gm_ns_flash_every() { return 2; }
+int gm_ns_hit_se() { return 0x82b002c; }   // snd_se_LittlemacG_KOgeuge_Burst (his bank: the KO meter's full burst)
+// a shield the line hits: this much shield stun after its hitlag (17 % gives 13: x ~2.3) and a slight slide
+int gm_ns_stun() { return 30; }
+float gm_ns_push_d() { return 6.0f; }
+
+// 0x157's / 0x15B's main
+void gm_ns_begin()
+{
+    gm_ns_ph = 0;
+    gm_ns_gstate = 0;
+    gm_ns_stall_t = 0;
+    gm_ns_fl_t = -1;
+    WorkModule(0, 1.0f, 0x1000006); // the punch's sound script: the strong punch (a full charge's)
+}
+
+void gm_ns_bbox(int id, int bone, float r, float x, float y, float z, float x2, float y2, float z2)
+{
+    // Part 2, no damage, HitBits 0 (no target), Clang 1 (meets hitboxes only), not shieldable / reflectable /
+    // absorbable, no hitlag / graphic, flinchless
+    AttackModule(0x272c, id, 0x2, bone, 0.0f, 0, 0, 0, 0, r, x, y, z, 0, 0.0f, 0.0f, 0.0f, 0x1, 0, 0, 0, 0, 0x3, 0, 0,
+                 0, 0, 0xf, 0, 0, 0, 0, 0, 0, 0, 0x3, 0, 0, 0x1, 0x1, 0x1, x2, y2, z2);
+}
+
+// his body (SpecialNStart / SpecialNDash / the air ones: main.pac + model.vbn, README): HipN, BustN, HeadN, the
+// punching arm (RArmJ: the vanilla punch's capsule) and the guarding hand (LHandN). Joint ids: model.jtb table 0
+void gm_ns_body_boxes()
+{
+    gm_ns_bbox(0x3, 0x3, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.0f);
+    gm_ns_bbox(0x4, 0xd, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.0f);
+    gm_ns_bbox(0x5, 0x13, 8.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.0f);
+    gm_ns_bbox(0x6, 0x16, 5.0f, 8.0f, 0.0f, 0.0f, -17.0f, 0.0f, 0.0f);
+    gm_ns_bbox(0x7, 0x11, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.0f);
+    gm_ns_body = 0x1;
+}
+
+void gm_ns_body_off_now()
+{
+    if (gm_ns_body)
+    {
+        AttackModule(0x2718, 0x3);
+        AttackModule(0x2718, 0x4);
+        AttackModule(0x2718, 0x5);
+        AttackModule(0x2718, 0x6);
+        AttackModule(0x2718, 0x7);
+        gm_ns_body = 0;
+    }
+}
+
+// the line, k of its length out (0.5 on its first frame, then 1)
+void gm_ns_line(float k)
+{
+    float y;
+    float z1;
+    y = gm_ns_y();
+    z1 = gm_ns_z0() + (gm_ns_z1() - gm_ns_z0()) * k;
+    AttackModule(0x272c, 0, 0, 0, gm_ns_dmg(), gm_ns_ang(), gm_ns_kbg(), 0, gm_ns_bkb(), gm_ns_r(), 0.0f, y, gm_ns_z0(),
+                 0, 0.0f, gm_ns_hitlag(), 0.0f, 0x1, 0, 0, 0x2, 0x1, 0x3, 0x1, 0x4, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0,
+                 0x3, 0x1, 0, 0, 0, 0, 0.0f, y, z1);
+}
+
+void gm_ns_pull1(int id, int ang, int ga, float dy)
+{
+    float y;
+    y = gm_ns_y() + dy;
+    AttackModule(0x272c, id, 0x1, 0, 0.0f, ang, 100, gm_ns_pull_kb(), 0, gm_ns_pull_r(), 0.0f, y, gm_ns_pull_z0(), 0,
+                 0.0f, 1.0f, 0.0f, 0, 0, 0, 0, 0, ga, 0, 0xd, 0x3f, 0, 0xf, 0, 0, 0, 0, 0, 0, 0, 0x3, 0, 0, 0x1, 0x1,
+                 0x1, 0.0f, y, gm_ns_pull_z1());
+}
+
+// the pull boxes: above the line (down, 270; on the ground only fighters in the air: one on the ground is in the
+// line already) and in the air below it too (up, 90)
+void gm_ns_pull()
+{
+    if (global18 == 0)
+    {
+        gm_ns_pull1(0x1, 270, 0x2, gm_ns_pull_dy());
+    }
+    else
+    {
+        gm_ns_pull1(0x1, 270, 0x3, gm_ns_pull_dy());
+        gm_ns_pull1(0x2, 90, 0x3, -gm_ns_pull_dy());
+    }
+}
+
+// the shields the line hits (gm_bomb_track: guard damage, in hitlag, ahead of him within the line's reach, on its
+// level): gm_ns_stun() frames of stun and gm_ns_push_d() of slide each
+void gm_ns_shield_start()
+{
+    gm_bomb_mask = 0;
+    gm_bomb_mwin = 0x4;
+    gm_bomb_lr = PostureModuleF(0);
+    gm_bomb_wz = 0.0f;
+    gm_bomb_cx = PostureModuleF(0x1);
+    gm_bomb_ey = PostureModuleF(0x2) + gm_ns_y() * gm_bomb_scale() - 10.0f;
+    gm_bomb_reach = gm_ns_z1() * gm_bomb_scale();
+    gm_bomb_tst = gm_ns_stun();
+    gm_bomb_tpd = gm_ns_push_d();
+}
+
+// the line's and the arm outline's effects drawn again in white or blue (tools/gigamac_neutral_special.py's: the line's
+// 16 particles on bone 0, the arm's line particle on RShoulderJ / RArmJ along each bone, the glow on RHandN): the old
+// ones ended at once, the new ones plain bone requests (EffectModule 0x272C: the colour's; not following, so they play
+// in the hitlag)
+void gm_ns_fx(int white)
+{
+    float y;
+    float r;
+    float g;
+    float b;
+    int i;
+    y = gm_ns_y();
+    r = 40.0f;
+    g = 120.0f;
+    b = 380.0f;
+    if (white)
+    {
+        r = 280.0f;
+        g = 280.0f;
+        b = 340.0f;
+    }
+    EffectModule(0x2723, 0x3290001, 0x1, 0x1);
+    EffectModule(0x2723, 0x3290002, 0x1, 0x1);
+    i = 0;
+    while (i < 0x10)
+    {
+        EffectModule(0x272c, 0x3290001, 0, 0.0f, y, 40.0f + 70.0f * (float)i, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0x1, r, g, b);
+        i += 1;
+    }
+    EffectModule(0x272c, 0x3290001, 0x15, 3.5f, 0.0f, 0.0f, 0.0f, 90.0f, 0.0f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                 0x1, r, g, b);
+    EffectModule(0x272c, 0x3290001, 0x16, 2.8f, 0.0f, 0.0f, 0.0f, 90.0f, 0.0f, 0.22f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                 0x1, r, g, b);
+    EffectModule(0x272c, 0x3290002, 0x17, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                 0x1, r, g, b);
+}
+
+// 0x15B's loop: a connection of the line (out in the last collision: phase 2 / 3 when the loop began) starts the
+// flash (and on a hit the sound); the flash's frames
+void gm_ns_flash(int was)
+{
+    if ((was == 0x2 || was == 0x3) && AttackModule(0x2727, 0x6))
+    {
+        SoundModule(0x2710, gm_ns_hit_se()); // a hit or a shield (the user: "also play the sound when it's shielded")
+        AttackModule(0x2724);
+        gm_ns_fl_t = 0;
+    }
+    if (gm_ns_fl_t < 0)
+    {
+        return;
+    }
+    if (gm_ns_fl_t < gm_ns_flash_n())
+    {
+        if (gm_ns_fl_t % gm_ns_flash_every() == 0)
+        {
+            gm_ns_fx((gm_ns_fl_t / gm_ns_flash_every()) % 0x2 == 0);
+        }
+    }
+    else if ((gm_ns_ph == 0x2 || gm_ns_ph == 0x3) && (gm_ns_fl_t - gm_ns_flash_n()) % 0x4 == 0x2)
+    {
+        gm_ns_fx(0);
+    }
+    gm_ns_fl_t += 1;
+}
+
+// the air's gravity for the stage he's at (gm_ns_gstate); nothing on the ground (a landing turns gravity off there), nor
+// out of the air run (gm_ar_air(): the move is the ground's, on the air run's own vertical curve, as every move out of
+// it: gm_ar_apply sets that gravity every frame)
+void gm_ns_grav()
+{
+    if (global18 == 0 || gm_ar_air())
+    {
+        return;
+    }
+    if (gm_ns_gstate == 0)
+    {
+        KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018) * gm_ns_grav_mul());
+        KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    }
+    else if (gm_ns_gstate == 0x1)
+    {
+        KineticModule(0x11, 0x1, 0.0f);
+        KineticModule(0xf, 0x1, 0.0f);
+    }
+    else
+    {
+        KineticModule(0xf, 0x1, -gm_ns_fall_acc());
+        KineticModule(0x15, 0x1, gm_ns_fall());
+    }
+}
+
+// 0x157's loop (the startup): the body boxes, then the punch
+int gm_ns_charge()
+{
+    float f;
+    f = MotionModuleF(0x1);
+    WorkModule(0, 1.0f, 0x1000006);
+    if (gm_ns_body == 0 && f >= gm_ns_body_on())
+    {
+        gm_ns_body_boxes();
+    }
+    if (f >= gm_ns_go())
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// 0x15B's loop: the pull, the line, the recovery's rate, the body boxes' end
+void gm_ns_punch()
+{
+    float f;
+    int was;
+    f = MotionModuleF(0x1);
+    was = gm_ns_ph;
+    if (gm_ns_gstate == 0x1)
+    {
+        gm_ns_stall_t -= 1;
+        if (gm_ns_stall_t <= 0)
+        {
+            gm_ns_gstate = 0x2;
+            gm_ns_grav();
+        }
+    }
+    if (gm_ns_ph == 0 && f >= gm_ns_pull_f())
+    {
+        gm_ns_pull();
+        gm_ns_ph = 0x1;
+    }
+    if (gm_ns_ph == 0x1 && f >= gm_ns_line_f())
+    {
+        AttackModule(0x2718, 0x1);
+        AttackModule(0x2718, 0x2);
+        AttackModule(0x2724); // the pull's hits don't count as the line's
+        gm_ns_line(0.5f);
+        gm_ns_shield_start();
+        gm_ns_ph = 0x2;
+        gm_ns_gstate = 0x1; // the air stall from the release
+        gm_ns_stall_t = gm_ns_stall();
+        gm_ns_grav();
+    }
+    else if (gm_ns_ph == 0x2 && f >= gm_ns_line_f() + 1.0f)
+    {
+        gm_ns_line(1.0f);
+        gm_ns_ph = 0x3;
+    }
+    else if (gm_ns_ph == 0x3 && f >= gm_ns_off_f())
+    {
+        AttackModule(0x2718, 0);
+        MotionModule(0x4, gm_ns_rate());
+        gm_ns_ph = 0x4;
+    }
+    if (gm_ns_ph == 0x2 || gm_ns_ph == 0x3)
+    {
+        gm_bomb_mwin = 0x4; // the shields it hits are looked for until 4 of his frames after it goes
+    }
+    if (gm_ns_body && f >= gm_ns_body_off())
+    {
+        gm_ns_body_off_now();
+    }
+    gm_ns_flash(was);
+}
+
+// the motion's rate after a landing / leaving the ground re-motions it (func_24)
+void gm_ns_rate_again()
+{
+    if (gm_ns_ph == 0x4)
+    {
+        MotionModule(0x4, gm_ns_rate());
+    }
+    else
+    {
+        MotionModule(0x4, 1.0f);
+    }
+}
+
+// 0x157's / 0x15B's end: whatever comes next, nothing of the move stays out
+void gm_ns_end(int keep_body)
+{
+    if (keep_body == 0)
+    {
+        gm_ns_body_off_now();
+    }
+    if (gm_ns_ph >= 0x1 && gm_ns_ph <= 0x3)
+    {
+        AttackModule(0x2718, 0);
+        AttackModule(0x2718, 0x1);
+        AttackModule(0x2718, 0x2);
+    }
+    gm_ns_ph = 0;
+    gm_ns_gstate = 0;
+    // his own gravity again (0x15B's main puts the startup's back when it follows)
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+}
+
+// ===================================================================
+// GigaMac v18: Crash Run (README "GigaMac v18"). While he runs (Dash, Run, and the air run's Fall) faster than his walk
+// (gm_dash_v, the build-up's speed, above walk_speed_max, fighter_param 0x3000003), Smash Tour's Crash Run shows on him
+// and hits: the game's own speed-dash effect (common 0x10000EA, PtcCommonSpeedBooster: Smash Tour's Crash Run item is
+// fs_speedbooster) on the joint and offsets the game's own run code puts it (func_746: fighter_param 0x130000CB, his
+// HipN; 0x30000CD - CF), with the Crash Run item's own hitbox (animcmd/item/fs_speedbooster, game "attack"): 1 %,
+// 20 degrees, KBG 100, set KB 22, BKB 5, size 9 on that joint, no hitlag, rebound, shield damage 1, indirect, once a
+// target (rehit 0). Off (the effect killed as the game's func_748 does, the hitbox removed) the moment he is at walk
+// speed or leaves those statuses (a KO's Dead too); a status change that keeps it puts it out again in the new one.
+// ===================================================================
+int gm_cr_s;      // the status the effect / hitbox were put out in (0: off)
+
+int gm_cr_effect() { return 0x10000ea; }
+float gm_cr_dmg() { return 1.0f; }         // the item script's damage (README: its param file's 14 / 19 / 24 / 29 may be
+                                           // per-level damage the game puts over it: unconfirmed)
+float gm_cr_size() { return 9.0f; }        // x 1.09: 9.8, the flare's bright core (30 x 30 billboard, soft edge)
+
+// statuses he runs in: Dash, Run, the air run's Fall
+int gm_cr_status(int s)
+{
+    if (s == 0x3 || s == 0x4 || (s == 0xe && gm_ar_on))
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+void gm_cr_box()
+{
+    AttackModule(0x272c, 0, 0, WorkModule(0x6, 0x130000cb), gm_cr_dmg(), 20, 100, 22, 5, gm_cr_size(), 0.0f, 0.0f,
+                 0.0f, 0, 0.0f, 1.0f, 1.0f, 0, 0x1, 0x1, 0x1, 0xb, 0x3, 0, 0, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0x3, 0,
+                 0, 0x1, 0, 0, 0.0f, 0.01f, 0.0f);
+}
+
+void gm_cr_stop()
+{
+    if (gm_cr_s != 0)
+    {
+        EffectModule(0x9, gm_cr_effect(), 0, 0x1);
+        AttackModule(0x2718, 0);
+        gm_cr_s = 0;
+    }
+}
+
+void gm_cr_start(int s)
+{
+    gm_cr_stop();
+    EffectModule(0x2717, gm_cr_effect(), WorkModule(0x6, 0x130000cb), WorkModuleF(0, 0x30000cd),
+                 WorkModuleF(0, 0x30000ce), WorkModuleF(0, 0x30000cf), 0, 0, 0, 1.0f, 0);
+    gm_cr_box();
+    gm_cr_s = s;
+}
+
+// every frame (func_82, after the air run's update)
+void gm_cr_update()
+{
+    int s;
+    s = global4;
+    if (gm_cr_status(s) && gm_dash_v > WorkModuleF(0, 0x3000003))
+    {
+        if (gm_cr_s != s)
+        {
+            gm_cr_start(s);
+        }
+    }
+    else
+    {
+        gm_cr_stop();
+    }
+}
+
+// a status change (gm_ar_shift, before the new status's pre): off unless the new status can keep it (Fall only as the
+// air run: gm_ar_leave has decided it by then)
+void gm_cr_shift()
+{
+    if (!gm_cr_status(global4))
+    {
+        gm_cr_stop();
+    }
+}

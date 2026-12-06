@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""GigaMac v18: his neutral special's scripts for the Flash Fist (fighters/gigamac/README.md "GigaMac v18"; Jiren's in
+DBFZ). The move itself (no charge, the punch on its own on move frame 24, the line, the pull, the body boxes) is his
+MSC's (fighters/gigamac/gigamac.c gm_ns_*); this writes what the scripts must do around it:
+
+  python3 tools/gigamac_neutral_special.py ACMD_DIR OUT_DIR
+
+  ACMD_DIR: his animcmd/body folder as installed (GigaMac v14's game / effect / sound / expression .bin) with
+            motion.mtable (his v3 one)
+  OUT_DIR:  game.bin and effect.bin (sound.bin / expression.bin are not changed: not written)
+
+- game 0x239 specialndash / 0x24D specialairndash (the punch, status 0x15B): empty. Little Mac's hitboxes (28 % / 24 % /
+  18 % and the air's 20 % / 14 % on RArmJ) are gone (the MSC makes every box), and so are their Set_Frame_Duration(1)
+  (FT_MOTION_RATE): the second one, on motion frame 18, would put the recovery's rate (the MSC's 1.4838) back to 1.
+- effect: blue (LAST_EFFECT_SET_COLOR is 0-255 and multiplies each emitter's own colours, docs/native-notes.md; values
+  over 255 brighten an additive core to white with blue edges). Little Mac's own effects whose emitters are white or
+  cyan (so the set colour makes them blue; PtcLittlemacStraight's flare_add1 starts yellow and ends blue: it goes from
+  dark olive to blue):
+    0x22D / 0x241 (the startup): PtcLittlemacStraightHold (0x3290002, the charge's gather on the fist, RHandN) in
+    HOLD_BLUE; the ground's dash smoke as before (uncoloured: dust).
+    0x239 / 0x24D (the punch; ACMD frame 4 = motion frame 3 = move frame 24, the line's first frame):
+      - PtcLittlemacStraight (0x3290000, the fist's flash and impact rings) at the fist in FIST_BLUE;
+      - the windy shockwave along the fist: common PtcCommonHitNormalShockWave (0x1000001, the hit shock ring and its
+        model) turned to face along the punch (XRot 90) and common PtcCommonMagicpotWind (0x10000B0, the Magic Pot's
+        gust) ahead of the fist, both in WIND_BLUE;
+      - the line: PtcLittlemacStraightLine (0x3290001: a stretched line particle 6 x 20 x the call's size, life 5,
+        along Z) LINE_N times along the hitbox's line (LINE_Z0 to past 1100 units, every LINE_STEP) at size LINE_SIZE,
+        in LINE_BLUE; ended (Terminate_Graphic_Effect) on ACMD frame 8 (move frame 28, the line's last frame
+        27); its particles fade over their 5 frames;
+      - the arm's outline (the user's v18 addition), with the line (ACMD frames 4 - 8: move frames 24 - 27, then its
+        particles' 5-frame fade): the line's own particle (0x3290001, LINE_BLUE) along his punching arm, one on
+        RShoulderJ (0x15) and one on RArmJ (0x16) (each bone's +X points at the next joint: the particle's Z turned
+        onto it, YRot 90, centred half the bone's length out: 7.0 / 5.6 model units), and PtcLittlemacStraightHold's
+        glow on the fist (RHandN 0x17) in LINE_BLUE. Smash 4's colour overlay is the whole model's, so the arm alone
+        takes effects on its bones. On a connection the MSC draws them again white / blue (gigamac.c gm_ns_fx: the
+        same places, ARM below);
+      - the ground's dash smoke / landing dust (0x1000009 / 0x100008C) as before.
+  Heights: the line's (gigamac.c gm_ns_y(): 9.2 on the ground, 5.5 in the air, on bone 0).
+"""
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import acmd  # noqa: E402
+from gigamac_side_special import cmd  # noqa: E402
+
+START_G, START_A, PUNCH_G, PUNCH_A = 0x22D, 0x241, 0x239, 0x24D
+STRAIGHT, LINE, HOLD = 0x3290000, 0x3290001, 0x3290002
+SHOCK, WIND, SMOKE, DUST = 0x1000001, 0x10000B0, 0x1000009, 0x100008C
+HOLD_BLUE = (60, 140, 330)       # 0-255, over 255 brightens
+FIST_BLUE = (50, 130, 360)
+WIND_BLUE = (90, 170, 330)
+LINE_BLUE = (40, 120, 380)
+Y_G, Y_A = 9.2, 5.5              # gigamac.c gm_ns_y()
+FIST_Z = 24.0                    # the vanilla flash's place (bone 0, Z 24: the fist at SpecialNDash frame 4)
+LINE_Z0, LINE_STEP, LINE_N, LINE_SIZE = 40.0, 70.0, 16, 2.0   # 40 - 1090 (+ half a particle: 80 long at size 2)
+LINE_LAST_FRAME = 8              # ACMD frame of the Terminate (move frame 28)
+# the arm's outline: (effect, bone, X along the bone, YRot, size); gigamac.c gm_ns_fx() draws the same
+ARM = ((LINE, 0x15, 3.5, 90.0, 0.25), (LINE, 0x16, 2.8, 90.0, 0.22), (HOLD, 0x17, 2.0, 0.0, 0.8))
+FLASH_WHITE = (280, 280, 340)    # gm_ns_fx's white (the line particle's second colour is pale yellow: a little blue)
+
+
+def color(rgb):
+    return 'LAST_EFFECT_SET_COLOR(Red=%g, Green=%g, Blue=%g)' % rgb
+
+
+def eg(graphic, bone, x, y, z, size, xrot=0, yrot=0, zrot=0, terminate=1):
+    return ('External_Graphic(Graphic=0x%X, Bone=0x%X, X=%g, Y=%g, Z=%g, XRot=%g, YRot=%g, ZRot=%g, Size=%g, '
+            'Terminate=%d)' % (graphic, bone, x, y, z, xrot, yrot, zrot, size, terminate))
+
+
+def ge3(graphic, x, z, size, rx=0, rz=0):
+    return ('Graphic_Effect3(Graphic=0x%X, Bone=0, X=%g, Y=0, Z=%g, XRot=0, YRot=0, ZRot=0, Size=%g, RandomX=%g, '
+            'RandomY=0, RandomZ=%g, RandomXRot=0, RandomYRot=0, RandomZRot=0, Terminate=0)' % (graphic, x, z, size, rx, rz))
+
+
+def line_z():
+    return [LINE_Z0 + LINE_STEP * i for i in range(LINE_N)]
+
+
+def punch(y, ground):
+    out = []
+    if ground:
+        out += ['FRAME(Frames=2)', ge3(SMOKE, -5, 0, 1.6)]
+    out += ['FRAME(Frames=4)',
+            eg(STRAIGHT, 0, 3, y + 0.3, FIST_Z, 1.7), color(FIST_BLUE),
+            eg(SHOCK, 0, 0, y, FIST_Z + 4, 1.4, xrot=90), color(WIND_BLUE),
+            eg(WIND, 0, 0, y, FIST_Z + 10, 1.2), color(WIND_BLUE)]
+    for z in line_z():
+        out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
+    for gfx, bone, x, yrot, size in ARM:
+        out += [eg(gfx, bone, x, 0, 0, size, yrot=yrot), color(LINE_BLUE)]
+    out += ['FRAME(Frames=%d)' % LINE_LAST_FRAME,
+            'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % LINE,
+            'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % HOLD]
+    if ground:
+        out += ['FRAME(Frames=10)', ge3(DUST, 0, 7, 1.2)]
+    out += ['FRAME(Frames=13)',
+            'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % STRAIGHT,
+            'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % WIND]
+    return out
+
+
+def startup(ground):
+    out = [eg(HOLD, 0x17, 0, 0, 0, 1.6), color(HOLD_BLUE)]
+    if ground:
+        out += ['FRAME(Frames=2)',
+                'Set_Loop(Iterations=2)', ge3(SMOKE, -12, 0, 0.9, 2, 4), 'WAIT(Frames=12)', 'Goto(Offset=0xFFFFFFED)']
+    return out
+
+
+def scripts():
+    return {('game', PUNCH_G): [], ('game', PUNCH_A): [],
+            ('effect', START_G): startup(True), ('effect', START_A): startup(False),
+            ('effect', PUNCH_G): punch(Y_G, True), ('effect', PUNCH_A): punch(Y_A, False)}
+
+
+def build(acmd_dir, out_dir):
+    d = open(os.path.join(acmd_dir, 'motion.mtable'), 'rb').read()
+    mt = struct.unpack('>%dI' % (len(d) // 4), d)
+    gm = {k: acmd.ACMDFile.load(os.path.join(acmd_dir, k + '.bin')) for k in ('game', 'effect')}
+    for (kind, slot), lines in scripts().items():
+        assert mt[slot] in gm[kind].scripts or kind == 'game', (kind, hex(slot))
+        gm[kind].scripts[mt[slot]] = [cmd(t) for t in lines] + [acmd.Command(acmd.END)]
+    os.makedirs(out_dir, exist_ok=True)
+    for k, f in gm.items():
+        f.save(os.path.join(out_dir, k + '.bin'))
+    return gm, mt
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    gm, mt = build(*sys.argv[1:])
+    for (kind, slot) in sorted(scripts()):
+        print('== %s 0x%X' % (kind, slot))
+        print(acmd.fmt_script(gm[kind].script(mt[slot])))
+
+
+if __name__ == '__main__':
+    main()

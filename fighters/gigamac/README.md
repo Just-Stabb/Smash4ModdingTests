@@ -1845,6 +1845,197 @@ down?"; then: "and please adjust his weight to 170". No exe, ACMD, motion or vl 
 14 and weight 170), installed over v16 (keep v15's `cross_f.rpx` `1ed84190`, v14's ACMD / main.pac / vl,
 v1's littlemacg).
 
+## GigaMac v18: the neutral special as a Flash Fist (Jiren's, DBFZ); Crash Run
+
+The user's words: "Can you make Giga Mac's neutral special into a move similar to Jiren's Flash Fist in DBFZ? This
+means it isn't chargable any more and the startup for the attack uses the charge animation until around the time of the
+punch, which should activate on its own rather than on a button press. The punch should barely move him forward at all.
+And the punch itself should only have a hitbox that deals no damage that forces the opponent into the line of the main
+hitbox. The punch's main hitbox should be a line that goes from Giga Mac to far past whatever blast zone he's facing
+with an extremely short travel time ... 17% and send at a 48 degree angle with high hitstop and no sdi multiplier ...
+high base knockback and decent growth. The startup of the punch should be 24 frames with about 30 frames of recovery.
+The punch's line/hitbox should win every clank and eliminate any projectile. There should be slight shield push and high
+shieldstun as well as doing 2/5 shield health ... make projectiles eliminate themselves on Giga Mac's body starting from
+frame 4 until partway through the frames of the punch is in its recovery, and when that happens on his body specifically
+show miss large close hit marks on him. I'd like the effect for the punch to be similar to Jiren's with a windy
+shockwave on the release in the direction of the fist and a large line being formed but instead of orange, make it
+blue." Then: "make Giga Mac's run use Crash Run once it begins moving faster than his walk speed" (Smash Tour's), "The
+crash run hitbox should match the effect"; "make neutral special in the air have slightly less gravity and after the
+release of the punch make Giga Mac air stall and then gently fall after a few frames"; "make the punch's line flash
+white and blue when shielded or hit, and add a matching outline to Giga Mac's arm that matches the line color during
+the punch"; "make the line's flash play a sound on hit"; "Also play the sound when it's shielded".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_neutral_special.py V14_ANIMCMD_BODY OUT        (game.bin / effect.bin; motion.mtable: v3's)
+    python3 tools/gigamac_exe_build.py BASE.rpx WORK                     (step 9: tools/gigamac_nspec_cave.py)
+    python3 tools/gigamac_nspecial_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --param fighter_param.bin \
+        --acmd V14_ANIMCMD_BODY OUT --pac main.pac --vbn model.vbn
+    python3 tools/gigamac_nspec_cave_test.py cross_f.rpx
+
+Frames below are move frames: frame 1 is the B press (SpecialN 0x152, whose main asks for 0x157; 0x157's main runs at
+the end of frame 1). Ground and air have the same frames.
+
+### The move (`gigamac.c` "GigaMac v18": `gm_ns_*`, statuses 0x157 / 0x15B)
+
+| frames | what |
+|---|---|
+| 1 | SpecialN (0x152): the KO meter full still gives KO Uppercut (0x15D), as vanilla |
+| 2 - 21 | the startup: status 0x157 playing the charge animation (SpecialNStart / SpecialAirNStart) at rate 1; no charge (0x158 is never entered), no button is read: the punch comes out on its own when 0x157's motion frame reaches 19 (`gm_ns_go`) |
+| 4 - 42 | the body boxes (the projectile nullify window): ids 3 - 7, Part 2 |
+| 22 | the punch status 0x15B (SpecialNDash / SpecialAirNDash; its main at the end of frame 21) |
+| 23 | the pull boxes (that frame only) |
+| 24 | the line, half its length (the "extremely short travel time": 1 frame to reach) |
+| 25 - 27 | the line, all of it |
+| 28 - 57 | the recovery: 30 frames, the motion's rest (frames 6 - 49) at rate 1.4838; Wait (Fall in the air) asked for on 57: actionable on 58 |
+
+- **The line** (id 0, Part 0, bone 0): 17 %, 48 degrees, KBG 75, BKB 80, hitlag x2 (23 frames of hitstop:
+  (17 x 0.3846 + 5) x 2), SDI x0, Clang 1, rebound 0, shield damage 0, shieldable, every target, both situations,
+  facing restriction 3 (launched the way he faces), size 6 (6.5 in game) from Z 8 to Z 1010 (1101 game units ahead, 1107
+  with its radius; the farthest blast zone from a stage edge is 1057), at the fist's height (9.2 above bone 0 on the
+  ground, 5.5 in the air: the fist with the air motion's TransN). Knockback (Mario, weight 100): 110 at 0 %, 140 at 30 %,
+  170 at 60 %, 210 at 100 % (vanilla Straight Lunge's full charge: 119 at 0 %). It goes through walls (no ground /
+  wall check).
+- **Shields:** 17 x 1.19 = 20.2 of a shield's 50: 0.405, the user's 2 / 5 (exactly 0.4 needs shield damage -0.19; it is
+  never negative). Shield stun 30 frames (17 %'s own: 13) and a slide of 6 units (the explosion's 22): the step
+  explosion's shield tracker (`gm_bomb_track`, v11) with this hit's values (`gm_bomb_tst` / `gm_bomb_tpd`): the
+  shields in guard damage and hitlag ahead of him within the line's reach on its level, found from the frame after the
+  line's first and for 4 of his frames after it goes.
+- **The pull** (frame 23, ids 1 (and 2 in the air), Part 1): windboxes, no damage, weight-based set knockback 90 /
+  KBG 100 (82 on a weight-100 fighter: 2.5 units a frame), flinchless, no hitlag / graphic, not shieldable: id 1
+  270 degrees (down) 8.5 above the line, in the air id 2 90 degrees (up) 8.5 below it, size 4.6, Z 10 - 28 (the fist).
+  On the ground id 1 hits only fighters in the air (one on the ground is in the line already). A centre up to 14.3 off
+  the line is moved to within 3.4 (weight 60) - 6.4 (weight 135) of it by the line's last frame: inside its 6.5.
+- **The body boxes** (ids 3 - 7, Part 2): no damage, HitBits 0 (no target: they meet only hitboxes), Clang 1, not
+  shieldable / reflectable / absorbable, flinchless, no hitlag / graphic: HipN r 10, BustN r 10, HeadN r 8, the
+  punching arm RArmJ (the vanilla punch's capsule X 8 -> -17, r 5), the guarding hand LHandN r 5 (joint ids: model.jtb
+  n - 1). On SpecialNStart / SpecialNDash and the air ones (main.pac + model.vbn), every joint is inside one on every frame
+  they are out, but the guarding elbow (LArmJ) and a foot, up to 0.64 model units outside.
+- **Clanks and projectiles: the executable** (`tools/gigamac_nspec_cave.py`, region 0x04C18000, step 9 of
+  `tools/gigamac_exe_build.py`). Two hooks, each a 4-word far call (the cave is out of a `bl`'s reach):
+  - 0x02C0F8EC, the pair test of the hit pass (after the game's own mask test `0x02D42C44`). When one side is his line
+    (Part 0 in 0x15B) or a body box (Part 2 in 0x157 / 0x15B), the other side's category decides: in the clank pass
+    against a weapon (category 1), it is a clank. Otherwise a body box never pairs (it touches no fighter) and the line
+    keeps the game's answer.
+  - 0x02C0A7C0, the clank's priority compare (damage x the rebound factor, with the 9 % window). His marked side always
+    wins (f12 = f29); the other side always loses (f12 = f29 - 1). A body box that beats a weapon also requests the
+    guard mark on him: EffectModule vt +0x44 with common 0x0100001F (PtcCommonGuardMark), size 2.0, at the record's
+    point.
+  - Established (read in the executable, `gigamac_nspec_cave_test.py` 99 checks): the pass order, the masks, the
+    compare, the effect call. Inferred: that a weapon losing a clank is removed by the game's own clank-loss handling
+    (most projectiles are), and that the mark is the user's "miss large close hit marks". Items thrown (category 4) are
+    not covered.
+- **Movement:** energy 3 at 0.5 x his facing, braking 0.05 a frame: 2.75 units over the punch (2.25 if the game
+  brakes before the first move); the motion's own movement (energy 0) off; the startup's is vanilla's (the carried
+  speed with its -0.01 brake).
+- **The air** (the user's addition): the startup and the punch to its release at 0.75 of his gravity (0.09 a frame);
+  at the release (frame 24) his vertical speed 0 and his gravity off for 8 frames (24 - 31: the air stall, whether he
+  was rising or falling); then a gentle fall to the end (the side special throw's: 0.025 a frame, at most 0.6). From a
+  standstill he drops 25.5 in the startup and 8.7 after it (34.2 over the move; 106 with his own gravity throughout).
+  His own gravity again in the Fall after it, and whatever ends the move (a hit, a KO). Landing during the move: the
+  punch carries on on the ground (vanilla's landing branch: no landing status, no landing lag), Wait on frame 57. Off
+  an edge mid-move: the stage of the air's gravity he's at. Out of the air run (v5: running off a ledge) the move keeps the air
+  run's own curve (`gm_ar_apply` sets it every frame; `gm_ns_grav` stands aside while `gm_ar_air()`), with no lighter
+  gravity or stall, as every move out of the air run does.
+- **Armor:** vanilla's (DamageModule 0xB, 3, param 0x500000D) from the startup's main to the punch (frame 21).
+- **Sound:** the punch's sound script plays the strong punch (work float 0x1000006 = 1).
+- **The flash and its sound** (the user's additions): a connection of the line, a hit or a shield, is read from
+  AttackModule 0x2727 mask 6 (the attack module's "since the start" kinds: 2 a hurtbox, 4 a shield; 0x2724 clears it,
+  once at the line's start so the pull's hits don't count, and after each read). The loop after the collision (frame 25
+  for a hit on 24) redraws the line's 16 particles and the arm's outline white (280, 280, 340) and blue in turn every 2
+  frames for 12 frames, white first and blue last. Then it redraws them blue every 4 frames while the line is out, so
+  the line stays through his hitstop. The old effects are ended at once (EffectModule 0x2723 id, 1, 1). The new ones are
+  plain bone requests with colour (EffectModule 0x272C, bone matrix), because a following effect stops in hitlag. Each
+  connection plays snd_se_LittlemacG_KOgeuge_Burst (0x82B002C, his own se bank: the KO meter's full burst) once, on a
+  hit or a shield. A second fighter hit later flashes and sounds again. A clank, the pull's hit, or anything after the
+  line is gone does neither.
+- **The effects** (`tools/gigamac_neutral_special.py`; LAST_EFFECT_SET_COLOR is 0-255 and multiplies the emitters'
+  own colours, over 255 brightens):
+  - The startup: PtcLittlemacStraightHold (0x3290002) on the fist (RHandN) in (60, 140, 330).
+  - The punch, from ACMD frame 4 (move frame 24, the line's first):
+    - PtcLittlemacStraight (0x3290000) at the fist in (50, 130, 360);
+    - the windy shockwave: common PtcCommonHitNormalShockWave (0x1000001) turned along the punch (XRot 90) and
+      PtcCommonMagicpotWind (0x10000B0) ahead of the fist, both (90, 170, 330);
+    - the line: PtcLittlemacStraightLine (0x3290001) x16 from Z 40 to Z 1090 at size 2 in (40, 120, 380), ended on ACMD
+      frame 8 (its particles fade over 5 frames).
+  - The arm's outline (frames 24 - 27, then the same fade): the line's particle along RShoulderJ (0x15, X 3.5, YRot 90,
+    size 0.25) and RArmJ (0x16, X 2.8, size 0.22), and PtcLittlemacStraightHold on the fist (RHandN 0x17, X 2, size 0.8),
+    all (40, 120, 380). Smash 4's colour overlay (FLASH / ColorOverlay) tints the whole model, so the arm alone is drawn
+    by effects on its bones. PtcCommonFinalAura was considered: it emits 0.2 - 0.25 particles a frame, too few for 4
+    frames.
+  - Game 0x239 / 0x24D are empty: the MSC makes every box, and the vanilla Set_Frame_Duration would put the recovery's
+    rate back to 1.
+
+### Crash Run (`gm_cr_*`, every frame from `func_82`; `gm_cr_shift` on a status change, `gm_ar_stop`)
+
+- **When:** while his speed (`gm_dash_v`, the dash build-up's) is past walk_speed_max (fighter_param 0x3000003: 0.6633) in
+  Dash, Run, or the air run's Fall. That is frame 50 of a standing dash, after Run has started (frame 14).
+- **Effect and hitbox:** the effect and its hitbox are put out together and ended together (the effect killed as the
+  game's own run code does, EffectModule 0x9; the hitbox removed). Both are put out again on a status change that keeps
+  them (Dash -> Run, Run -> the air run's Fall), in case a status change clears hitboxes.
+- **Off:** at once on RunBrake, TurnRun, Turn, Walk, a re-dash, a dash attack, a jump squat / jump, shield, a hit, Dead
+  (a KO) and Rebirth, and at walk speed. In the air run it goes off the frame the run ends (the stick let go, its 8-frame
+  grace out). A Fall that isn't the air run never shows it.
+- **Sources:**
+  - The effect: common 0x10000EA, PtcCommonSpeedBooster. Smash Tour's Crash Run item is `fs_speedbooster`; the game's
+    run-dust code (`func_746`) places it on fighter_param 0x130000CB (3, HipN) with offsets 0x30000CD - CF (0), size 1.
+    The item's own model effect (0x800003A) is not a fighter effect.
+  - The hitbox: the item's ACMD (`animcmd/item/fs_speedbooster`, game "attack"): 1 %, 20 degrees, KBG 100, set
+    knockback 22, BKB 5, size 9 (9.8 in game: the flare's bright core, a 30 x 30 billboard at a soft edge) on the
+    effect's joint, hitlag x1, SDI x1, rebound, shield damage 1, SFX 1 / 0xB, indirect, every target, once a target,
+    facing 3, no hitlag on him.
+  - Approximated: the item's param file has 14 / 19 / 24 / 29 that may be per-level damage put over the script's 1. The
+    box's size is matched to the flare by eye from its emitter data. No sound: the game plays none on this path.
+
+### Tests
+
+- `gigamac_nspecial_msc_test.py` (new, 134 checks, 0 failures; the shared simulator with a slot mock for the shield
+  tracker, energy 3's brake and the hitstop freeze): N1 the timeline (no charge, no button read, the KO meter's
+  uppercut), N2 the boxes' windows, none left after the move or a hit / KO in it, N3 the values (the hitbox fields,
+  shield 0.405, hitstop 23, shield stun 30, the knockback table, the reach 1107 against a 1057 blast zone, the pull's
+  reach for weights 60 - 135), N4 movement 2.75, the recovery's rate, the sound variable, the armor, N5 the air and
+  landing, N6 the shield tracker (a shield at 1030 found, Mario's slide v0 0.7127 at brake 0.045), N7 the ACMD (the two
+  files re-encode, every other script unchanged, round-trip, game 0x239 / 0x24D empty, the line on ACMD frames 4 - 8 and
+  its colour, the arm outline), N8 the body boxes' coverage of every joint (main.pac + model.vbn), N9 the air's vertical
+  speed curve frame by frame, N10 the flash and its sound (a hit, a shield, a second target, a clank / the pull / after
+  the line: none), C1 - C4 Crash Run (start on dash frame 50, the off cases, the air run, the box on the effect).
+- `gigamac_nspec_cave_test.py cross_f.rpx` (99 checks): the hooks' words, the far calls, the cave's paths for the line,
+  the body boxes and other boxes, the priority compare, the guard mark call. `gigamac_guard_cave_test` 44, ground cap
+  13, native 20, hitbox_kb 82; kirby_cem_copy (step 5 against step 4) and sound_alias (step 3 against step 2): as
+  before. The chain rebuilt byte-identically (step 5 `be919098`, 6 `1adb66a1`, 8 `1ed84190` = v15's, the new
+  `cross_f.rpx` `12128c25`).
+- The specials (86), walk (24), bomb (215), solid (38), airrun (118), dash (50) and tread (20) tests: 0 failures (the
+  airrun test's section F, the neutral special out of the air run, is why the air run's curve is kept).
+  `msc_stack_check`: 0 of 2539 scripts, globals 118 / 128. The mscsb rebuilt from `gigamac.c` and the ACMD from the
+  script are byte-identical to the package's.
+- `port_check.py` over v3 - v17 (CSS icons v2 after v7), then with v18: 0 errors, 16 warnings, 9 notes both times; the
+  only change is E3's count of common effects (29 / 113 scripts with 0x1000001 and 0x10000B0).
+
+### Not confirmed in game (v18)
+
+- The clank cave's in-game effect: that a projectile beaten on his body or by the line is removed. The game removes most
+  weapons that lose a clank; a weapon with its own clank handling may differ. Items (category 4) are not covered. The
+  guard mark as the "miss" mark.
+- The frame-exact timings: the mock's order (a status's main at the end of the frame that asks for it; the loop before
+  the kinetics); a hit's hitstop holds the motion, so the line's frames stretch in game time.
+- That the MSC loop runs during his hitstop (the flash's 12 frames are counted in loops; if it doesn't, the flash plays
+  after the hitstop), and how the plain bone requests look in hitlag. That 0x272C's colour words are floats like ACMD's.
+- The effects' look in game: the shockwave's and the wind's orientation, the arm outline's sizes / placement (YRot 90
+  onto each bone's +X), the white's tint over the line particle's pale yellow second colour.
+- The air's 5.5 line height (the fist with the air motion's TransN: inside the line's radius either way).
+- Shield stun advantage roughly -3 to -5 on the line's last frames; in 1v1 the game's 1.2x damage makes 20.4 % and
+  48.5 % of a shield.
+- Crash Run: the per-level damage of the item's param; the box's size against the effect; whether a status change
+  clears hitboxes (it is put out again either way).
+
+### Package
+
+`GigaMac_v18.zip` (sha1 `e7bf950ea7923ebf5ac11a5c00bdb19b1213c64a`), installed over v17:
+`fighter/gigamac/script/msc/gigamac.mscsb` (`e4f17ae44539efb8977684d399f0981f45b80b82`),
+`fighter/gigamac/script/animcmd/body/game.bin` (`83da0234f7fff150d9a3383668156a0cbaa53734`) and `effect.bin`
+(`2338af5249775d311767fd13ec54a56d8ecddcc3`), and `code/cross_f.rpx` (`12128c25ce2eb364a46ec75177055a35593197ab`: v15's
+with step 9). Keep v17's `fighter_param.bin`, v14's sound / expression ACMD, main.pac and vl, CSS icons v2, v1's
+littlemacg.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

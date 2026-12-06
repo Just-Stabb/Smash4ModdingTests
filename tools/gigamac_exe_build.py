@@ -24,6 +24,9 @@ Steps (fighters/gigamac/README.md "Executable"):
 7. tools/hitbox_kb_cave.py (knockback limits: Hitbox_KB_Limit, the Extra commands' KBMin / KBMax; sha1 90be328c...).
 8. tools/gigamac_guard_cave.py (GigaMac v14: the side special punch's guard point, shield group 2, for kind 0x49;
    v15: the guard point from the leap's apex too, and the punch's catch: his specializer's slot 38 answers event 8).
+   (step8.rpx: GigaMac v15 - v17's executable, sha1 1ed84190...)
+9. tools/gigamac_nspec_cave.py (GigaMac v18: the neutral special's line wins every clank and meets every projectile,
+   projectiles lose on its body boxes with the guard mark, for kind 0x49).
 The status trail (status_trail_cave.py) and Mewtwo's cave are BASE's and untouched (no step hooks the panel chain).
 """
 import hashlib
@@ -170,8 +173,15 @@ def main():
     # 8. the side special's guard point and the punch's catch (v14 / v15; region gigamac_guard, after kb_limit)
     import gigamac_guard_cave as GP
     args = GP.args(K.Image(s7).w)
+    s8 = os.path.join(work, 'step8.rpx')
+    patch(s7, s8, args, os.path.join(work, 'step8_gigamac_guard.args'))
+    print('step8.rpx (GigaMac v15 - v17) sha1 %s' % sha1(s8))
+
+    # 9. the neutral special's line and body boxes in the clank code (v18; region gigamac_nspec, after gigamac_guard)
+    import gigamac_nspec_cave as NS
+    args = NS.args(K.Image(s8).w)
     final = os.path.join(work, 'cross_f.rpx')
-    patch(s7, final, args, os.path.join(work, 'step8_gigamac_guard.args'))
+    patch(s8, final, args, os.path.join(work, 'step9_gigamac_nspec.args'))
     print('cross_f.rpx sha1 %s' % sha1(final))
 
 

@@ -56,6 +56,10 @@ REGIONS = [
     ('gigamac_guard', 0x04C17000, 0x04C18000, 'tools/gigamac_guard_cave.py',
      'GigaMac v14: the side special punch\'s guard point for kind 0x49 (shield group 2, 3 shapes; Little Mac\'s '
      'specializer slots 0 / 42 / 43 hooked): code, then the shapes and their desc; the text grows to here'),
+    ('gigamac_nspec', 0x04C18000, 0x04C19000, 'tools/gigamac_nspec_cave.py',
+     'GigaMac v18: the neutral special\'s line (wins every clank, meets every projectile) and body boxes (projectiles '
+     'lose on them, the guard mark) for kind 0x49: the clank pass\'s mask test and the clank compare hooked; the text '
+     'grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)
