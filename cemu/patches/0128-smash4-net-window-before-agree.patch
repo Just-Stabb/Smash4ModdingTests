@@ -1,0 +1,85 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 70's N1: the desync at GO. A game session's GekkoNet source is made in Session::Agree
+(the frame-0 barrier, inside the first AtBoundary), but the probe asks for the window before that boundary: 0 before RB_FROM (240).
+Session::SetWindow kept the 0 in m_window and skipped the source (none yet), Agree made GekkoNet's session with the configured window
+(6), and every later SetWindow(0) returned early (the same window), so GekkoNet predicted through the countdown: the guest ran 1196
+frames on a prediction and declined the 201 corrections that brought other inputs ("before RB_FROM"), and the sides parted (GekkoNet's
+desync at frame 220, battle 222; the G lines differ from 237 in f0 / e0). Now Agree hands the source the window asked for before the
+agreement (gekko_set_input_prediction_window right after gekko_start, before GekkoNet's first update; it sets the remote player's
+input buffer at once). GekkoNet's config keeps the configured window as its maximum: a maximum of 0 is its lockstep mode, where no
+later window reaches it, and it sizes the state storage. The "[net] agreed with the other side" line says the window in force from
+GekkoNet's first frame; the probe adds "[net] 0128: GekkoNet's prediction window from its first frame: 0 (before RB_FROM: until frame
+240 (RB_FROM)), 6 from then". No other session setting is asked for before the agreement (the delay is the config's, FrameSaved has
+nothing waiting yet). Applied after 0127 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_net_mapping_test.sh
+(TestWindowBeforeAgreement: two real game sessions over loopback UDP with the simulated link, the window 0 until frame 150 asked for
+before the agreement: no frame before 150 run on a prediction, none declined, the same states; 6 from 150 reaches GekkoNet) and
+cemu/tests/run_rollback_store_test.sh (TestGame0128: the probe in two processes, RB_FROM 60: no correction declined, the same
+checksums on both sides, both log lines). cemu/README.md "0128", docs/rollback-phase3.md "Run 70's N1: the desync at GO".
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index cec462b..f92383f 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -1243,9 +1243,17 @@ namespace Smash4Net
+ 			End("GekkoNet's game session isn't made: " + err);
+ 			return Result::Ended;
+ 		}
++		// 0128: the window asked for before the agreement (the probe's SetWindow at the first boundary, before AtBoundary made the
++		// source: 0 before RB_FROM) reaches GekkoNet now, before its first update. GekkoNet's config keeps the configured window as
++		// its maximum (a maximum of 0 is its lockstep mode: no later SetWindow would reach it, and its state storage is sized by it);
++		// gekko_set_input_prediction_window after gekko_start sets the remote player's input buffer at once (run 70's N1: GekkoNet
++		// kept 6 through the countdown, predicted, and the probe declined every correction before RB_FROM: a desync)
++		if (m_window != m_cfg.window)
++			m_src->SetWindow(m_window);
+ 		m_agreeing = false;
+-		m_game->Log(Fmt("[net] agreed with the other side (%s) in %llu ms: GekkoNet's game session, this side port %d of 2, input delay %u, window %u; "
+-			"the simulated link %s", m_link->PeerAddr().c_str(), (unsigned long long)m_st.agreeMs, host ? 1 : 2, m_cfg.delay, m_cfg.window, m_cfg.sim.Text().c_str()));
++		m_game->Log(Fmt("[net] agreed with the other side (%s) in %llu ms: GekkoNet's game session, this side port %d of 2, input delay %u, window %u "
++			"(%u in force from GekkoNet's first frame%s); the simulated link %s", m_link->PeerAddr().c_str(), (unsigned long long)m_st.agreeMs, host ? 1 : 2,
++			m_cfg.delay, m_cfg.window, m_window, m_window != m_cfg.window ? ", asked for before the agreement" : "", m_cfg.sim.Text().c_str()));
+ 		m_game->Agreed(m_hello[0], m_hello[1]);
+ 		return Result::Live;
+ 	}
+@@ -1476,6 +1484,7 @@ namespace Smash4Net
+ 		m_st.windowChanges++;
+ 		if (m_src)
+ 			m_src->SetWindow(w);
++		// (0128: while agreeing there's no source yet: Agree hands it m_window once it makes it)
+ 	}
+ 
+ 	std::string Session::StatsText() const
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 39e8df8..6259d90 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -286,7 +286,8 @@ namespace Smash4Net
+ 		Result AtBoundary(int k, const uint8_t* localInput);
+ 		// session frame f's state was just saved (a live frame or a re-run frame): answers GekkoNet's Save events waiting for it
+ 		void FrameSaved(int f, const Token& token, uint32_t checksum);
+-		// 0 while a correction can't be made (the attribution, a frame saved with a render thread busy, before RB_FROM)
++		// 0 while a correction can't be made (the attribution, a frame saved with a render thread busy, before RB_FROM); a game
++		// session's window asked for before the agreement is GekkoNet's from its first frame (0128)
+ 		void SetWindow(uint32_t w);
+ 		// lingerMs: GekkoNet polled that long first (the other side's last inputs; the match's end)
+ 		void End(const std::string& why, uint32_t lingerMs = 0);
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index e7e6d54..2dfd0f7 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12994,6 +12994,18 @@ namespace Smash4Probe
+ 		void Agreed(const std::string& port1Hello, const std::string& port2Hello) override
+ 		{
+ 			RbNetSetPorts(port1Hello, port2Hello);     // 0127
++			if (s_netCfg.kind != Smash4Net::Kind::Replay)
++			{
++				// 0128: the window GekkoNet starts with (the one the first boundary asked for before the agreement)
++				const uint32 w = s_net.Window();
++				const char* why = RbNetWindowZeroWhy(s_netK + 1);
++				if (w == s_netCfg.window)
++					Smash4Probe::Log("[net] 0128: GekkoNet's prediction window from its first frame: {} (CEMU_SMASH4_NET_WINDOW)", w);
++				else
++					Smash4Probe::Log("[net] 0128: GekkoNet's prediction window from its first frame: {} ({}{}), {} from then: until then GekkoNet waits for the "
++						"other side's inputs instead of predicting", w, why ? why : "a save point it can't go back to",
++						why && s_netK + 1 < s_rbFrom ? fmt::format(": until frame {} (RB_FROM)", s_rbFrom) : std::string(), s_netCfg.window);
++			}
+ 			if (s_netCfg.kind == Smash4Net::Kind::Replay)
+ 				RbNetResult(fmt::format("replaying {} (port 1 {}, port 2 {})", s_netReplayPath.filename().string(), s_netPort[0].Name(), s_netPort[1].Name()), true);
+ 			else

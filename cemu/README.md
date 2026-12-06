@@ -4,8 +4,9 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0124 (phase 3's fold, "The folded stack
-  (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124).
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0128 (phase 3's fold, "The folded stack
+  (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
+  two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -24,6 +25,10 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0122-smash4-resource-heap-guard.patch` | Run 66's crash: no rollback back past the file resource heap's allocations or frees (its control block is in the snapshot, its blocks aren't), in every mode; net mode's corrections from 240 again |
 | `patches/0123-smash4-even-rerun-passes.patch` | Run 67's crash, garbled HUD and choppy DK: a batch re-runs an even number of draw passes (one frame further back where needed), so NU's command buffer half (outside the snapshot) is the save point's after a restore |
 | `patches/0124-smash4-cm-half-recover.patch` | Run 68's P199 (garbled HUD, choppy DK again): after a batch left odd, the next batches go back past the seam it left (two frames) or one frame further anyway, so the command buffer's half is the save point's again; slips and recoveries counted |
+| `patches/0125-smash4-net-game-session.patch` | Phase 3 stage 2, 1 of 3: Smash4Net's game sessions (the UDP link, the hello and the match agreed at the frame-0 barrier, the simulated link, pacing, GekkoNet's desync check, the recording and its replay, the 32-byte pad record) |
+| `patches/0126-smash4-pad-calls.patch` | Phase 3 stage 2, 2 of 3: `VPADRead` / `KPADRead(Ex)` name their pad to the probe (`OnPadCall`) |
+| `patches/0127-smash4-net-host-join.patch` | Phase 3 stage 2, 3 of 3: `CEMU_SMASH4_NET=host` / `join` / `replay` in the probe: virtual pad reads from both ports' records, predicted frames re-run, the hello's hashes, a desync's V lines and dump, `smash4_net_result.txt` |
+| `patches/0128-smash4-net-window-before-agree.patch` | Run 70's N1 (a desync at GO): the prediction window the probe asks for before the agreement (0 before `RB_FROM`) is handed to GekkoNet when the agreement makes its session, so it waits instead of predicting from its first frame; the agreed line and a `[net] 0128:` line say the window at the start |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -147,6 +152,10 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0121-smash4-net-stress.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0122-smash4-resource-heap-guard.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0123-smash4-even-rerun-passes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0124-smash4-cm-half-recover.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0125-smash4-net-game-session.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0126-smash4-pad-calls.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0127-smash4-net-host-join.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0128-smash4-net-window-before-agree.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -3789,8 +3798,50 @@ Built with MSVC on Actions: run 47606531017 (commit 172e33f; every step passed; 
 `patches-applied.txt` lists 0101 - 0127, `bats-included.txt` has `N1_host` - `N4_join`, `N_replay` and `C16_record_p2` (the same
 bytes as `cemu/phase3/` and `cemu/phase1/`), `built-from-commit.txt` says 172e33f, and `THIRD_PARTY_NOTICES.txt` is in it.
 
+### 0128: the window asked for before the agreement (run 70's N1)
+
+Run 70's N1 parted at GO (`docs/rollback-phase3.md`, "Run 70's N1: the desync at GO"): the guest ran 1,196 frames on a prediction
+and declined the 201 corrections that brought other inputs ("before RB_FROM", from session frame 7); GekkoNet's check found a desync
+at frame 220 (battle 222), and the checksum logs' G lines differ from frame 237 in `f0` (DK) / `e0`. Both sides' end line said "the
+window changed 1 times".
+
+The cause, in 0125 / 0127: a game session (`IsPeer`, no test source) opens the link in `Session::Start` and returns with no GekkoNet
+source; `Session::Agree` (the frame-0 barrier, inside the first `AtBoundary`) makes it through `MakeGekkoSource`, whose config has
+`max_input_prediction_window = cfg.window` (6). The probe calls `SetWindow(0)` (before `RB_FROM`, `RbNetWindowZeroWhy`) before that
+boundary: `Session::SetWindow` kept the 0 and counted the change but skipped the source (none yet), and every later `SetWindow(0)`
+returned early (the same window). GekkoNet predicted with 6 through the countdown, the probe declined every correction before 240.
+
+- `Session::Agree` hands the new source the window asked for before the agreement (`m_src->SetWindow(m_window)` when it isn't the
+  configured one), before GekkoNet's first update. GekkoNet (`game_session.cpp`): `gekko_start` sets the window to the config's
+  maximum and `gekko_add_actor` copies it into the remote player's input buffer; `gekko_set_input_prediction_window` sets every
+  remote's buffer at once, so it is in force from the first frame. The config's maximum stays the configured window: a maximum of 0
+  is GekkoNet's lockstep mode (`IsLockstepActive`), where `gekko_set_input_prediction_window` returns at once (the 6 from `RB_FROM`
+  would never reach it), and it sizes GekkoNet's state storage.
+- Log: `[net] agreed with the other side ...: ..., window 6 (0 in force from GekkoNet's first frame, asked for before the agreement)`,
+  and the probe's `[net] 0128: GekkoNet's prediction window from its first frame: 0 (before RB_FROM: until frame 240 (RB_FROM)), 6
+  from then: until then GekkoNet waits for the other side's inputs instead of predicting`.
+- Nothing else the session holds is lost the same way: the window is the only setting the probe gives before the agreement (the
+  delay, the disconnect timeout and the recording are the config's, given to the source when it is made; `FrameSaved` before it has
+  no Save waiting; `End`, `StatsText` and the recording check for the source).
+
+Checked here:
+- `net_mapping_test.cpp`'s `TestWindowBeforeAgreement`: two real game sessions over loopback UDP with the simulated link (20 ms
+  +- 8, 3 % lost each way), both asking for the window 0 at every boundary before frame 150 (the first before the agreement) and
+  for 6 from it. On 0127 (the test built against the 0127 tree) it fails as N1 did: frames from 2 run on a prediction, their
+  corrections declined, GekkoNet's desync at frame 2 - 4. With 0128: no frame before 150 run on a prediction, no correction
+  declined, every frame last run with its real inputs in the straight run's state, then about 570 frames a side run on a prediction
+  and about 115 loads after 150 (the 6 reached GekkoNet). Three runs in a row and with AddressSanitizer and UBSan.
+- `rollback_store_test.cpp`'s `TestGame0128`: the probe in two processes, `RB_FROM` 60, the simulated link 20 ms (+- 6, 3 %): on
+  0127 "DESYNC at battle frame 4" on both sides (3 / 4 corrections declined); with 0128 the 168 compared checksums the same on both
+  sides, none declined, about 70 loads a side, both log lines there. `TestGame0127` unchanged.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` and `Smash4Net.cpp` have no warning with `-Wall
+  -Wextra`; 0101 - 0128 apply at `29f2f1f` with the workflow's loop (git tree `a392f50`).
+- The N bats: the set-aside loop before `start "" /wait` (`move /Y ... earlier_... >nul`) also sends its errors to nul (a name
+  without a wildcard that isn't there printed "The system cannot find the file specified.").
+- Run 71 (N1 - N4 again, `cemu/phase3/`) is the confirmation.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0127), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0128), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

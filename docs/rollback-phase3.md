@@ -887,6 +887,52 @@ read the same game: check the MLC path), `seed` (a bat edited), `pad` (both side
 (`g.` keys: the menus' setups differ). If it times out ("no agreement with the other side in 600 s"), the guest's battle wasn't
 started within 10 minutes, or a firewall holds UDP on 127.0.0.1 ports 7000 / 7001.
 
+## Run 70's N1: the desync at GO (0128)
+
+N1 (the C8 tape as DK on the host, nobody on the guest, no simulated link) parted at GO. The host's and the guest's logs:
+- **The guest predicted from the start.** Its 600-frame line: "frames run on a prediction 1196", "declined 201 (window 0) + 0
+  (refused), 201 of them with other inputs"; its log has "the correction at frame 7 back to save point 4 brings other inputs and is
+  declined (before RB_FROM)" and the same for every correction after it. The host had 0 frames on a prediction only because port 2's
+  pad is `none` (the guest's records never change, so GekkoNet's predictions of them were right).
+- **GekkoNet then found a desync** at frame 220 (battle 222): "checksum ccef27bc here, b7d45572 on the other side" on the guest. The
+  two checksum logs' G lines agree up to log frame 236 and differ from 237 in `f0` (DK) / `e0`.
+- **Both end lines** say "the window changed 1 times".
+
+The cause (0125 / 0127): a game session's `Session::Start` (`IsPeer`, no test source) opens the link and returns with no GekkoNet
+source; `Session::Agree`, the frame-0 barrier inside the first `AtBoundary`, makes it with `MakeGekkoSource`, whose config sets
+`max_input_prediction_window` to `CEMU_SMASH4_NET_WINDOW` (6). The probe calls `SetWindow(0)` (before `RB_FROM`:
+`RbNetWindowZeroWhy`) right before that boundary. `Session::SetWindow` kept the 0 and counted the change (the 1 change) but skipped
+the source, which didn't exist yet, and every later `SetWindow(0)` returned early (the same window). So GekkoNet kept 6 through the
+countdown and predicted, the probe declined every correction before 240 (as it must: no rollback before `RB_FROM`), and the sides
+parted.
+
+**0128** (`cemu/README.md`, "0128"): `Session::Agree` hands the new source the window asked for before the agreement, before
+GekkoNet's first update. GekkoNet's source (`game_session.cpp` at the pinned commit) honours it from the first frame:
+`gekko_start` sets the window to the config's maximum, `gekko_add_actor` copies it into the remote player's input buffer, and
+`gekko_set_input_prediction_window` sets every remote's buffer at once. The other way (a config whose maximum starts at 0) doesn't
+work: a maximum of 0 is GekkoNet's lockstep mode, where `gekko_set_input_prediction_window` returns at once, so the 6 from 240 would
+never reach it. The window is the only setting the probe gives a session before the agreement. The logs now say the window at the
+start:
+- `[net] agreed with the other side ...: ..., window 6 (0 in force from GekkoNet's first frame, asked for before the agreement)`;
+- `[net] 0128: GekkoNet's prediction window from its first frame: 0 (before RB_FROM: until frame 240 (RB_FROM)), 6 from then: until
+  then GekkoNet waits for the other side's inputs instead of predicting`.
+
+The tests reproduce N1 on the 0127 tree: two real game sessions asking for the window 0 before frame 150 run frames from 2 on a
+prediction and decline the corrections (a desync at frame 2 - 4); the probe in two processes with `RB_FROM` 60 gives "DESYNC at
+battle frame 4" on both sides. With 0128 neither predicts or declines anything before the window opens, the states (the probe's
+checksums) are the same on both sides, and the 6 from then on reaches GekkoNet (loads and predicted frames after it).
+
+The N bats' set-aside loop (the `move /Y ... earlier_...` line before `start "" /wait`) also sends its errors to nul: the result
+file and the recording, named without a wildcard, printed "The system cannot find the file specified." when they weren't there.
+
+## Run 71: N1 - N4 again, on 0128
+
+The same N1 - N4 as run 70 (and `N_replay.bat`), on the build with 0101 - 0128: `patches-applied.txt` lists up to
+`0128-smash4-net-window-before-agree.patch`, `bats-included.txt` the `N1_` - `N4_` bats and `N_replay.bat`. Unzip it over both
+folders (the first Cemu's and `Cemu_guest`, keeping `Cemu_guest\portable`); nothing else changes. What it decides is run 70's list,
+plus: both logs have the `[net] 0128:` line with the window 0 until frame 240, and no "declined (before RB_FROM)" line with other
+inputs (`corrections declined that brought other inputs 0` on both sides in N1 - N4).
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

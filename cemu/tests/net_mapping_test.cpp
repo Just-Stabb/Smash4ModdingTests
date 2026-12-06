@@ -15,10 +15,14 @@
 // link: every frame last run with its real inputs in the straight run's state (the pad records' frame tags tell the predictions);
 // the recording played back (and a corrupted one caught); the hello / descriptor refusals, the barrier's timeout, a port taken; a
 // desync found on both sides; a side that leaves; the pad record's codec
+// 0128: a window of 0 asked for before the agreement (the probe's first boundary, before RB_FROM) is GekkoNet's from its first
+// frame: no frame before "RB_FROM" runs on a prediction, no correction before it, none declined, the same states; the window back
+// to 6 at "RB_FROM" reaches GekkoNet (frames run on a prediction after it)
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -563,6 +567,9 @@ struct PeerGame : Game
 	std::mutex logMu;
 	std::vector<std::string> logs;
 	int msPerFrame = 2;
+	int windowZeroUntil = -1;                        // 0128: the window 0 at the boundaries before this frame, 6 from it (the probe's RB_FROM)
+	int firstPredicted = -1, lastPredicted = -1;     // the first and last frames run on a prediction
+	uint64_t declinedEarly = 0;                      // corrections before windowZeroUntil (declined, as the probe declines them)
 
 	static uint32_t Cs(uint64_t st) { return (uint32_t)(st ^ (st >> 32)); }
 
@@ -592,6 +599,11 @@ struct PeerGame : Game
 			tokensBad++;
 			return false;
 		}
+		if (windowZeroUntil >= 0 && f + 1 < windowZeroUntil)
+		{
+			declinedEarly++;                         // the probe's "declined: before RB_FROM" (the sides part)
+			return false;
+		}
 		corrections++;
 		state = it->second.state;
 		for (auto& in : rolling)
@@ -607,7 +619,12 @@ struct PeerGame : Game
 	{
 		const bool pred = Predicted(in);
 		if (pred)
+		{
 			predicted++;
+			if (firstPredicted < 0 || in.frame < firstPredicted)
+				firstPredicted = in.frame;
+			lastPredicted = std::max(lastPredicted, in.frame);
+		}
 		else
 			(in.bytes == BothOf(in.frame, delay) ? inputsOk : inputsBad)++;
 		state = StepBoth(state, in.bytes.data());
@@ -663,6 +680,8 @@ struct PeerGame : Game
 		for (; k < n - 1; k++)
 		{
 			const std::vector<uint8_t> in = RecordOf(port, k + 1 + (int)delay);
+			if (windowZeroUntil >= 0)
+				s->SetWindow(k + 1 < windowZeroUntil ? 0 : 6);   // the probe's order: the window, then the boundary (the first: the barrier)
 			haveLive = false;
 			const Session::Result r = s->AtBoundary(k, in.data());
 			if (r == Session::Result::Ended)
@@ -768,6 +787,44 @@ static void TestPeers(const SimLink& sim, int n, const char* what)
 		(unsigned long long)a.rollingFrames, (unsigned long long)r.g[0].predicted, (unsigned long long)a.stalls, (unsigned long long)b.loads,
 		(unsigned long long)b.rollingFrames, (unsigned long long)r.g[1].predicted, (unsigned long long)b.stalls, (unsigned long long)a.agreeMs,
 		r.s[0].StatsText().c_str());
+}
+
+// 0128 (run 70's N1): both sides ask for the window 0 at every boundary before frame `from` (the probe's RB_FROM), the first of them
+// before the agreement made GekkoNet's session, and for 6 from `from` on. 0125 - 0127 dropped the first (no source yet) and skipped
+// the rest (the same window): GekkoNet kept 6, predicted through the countdown, and the corrections before `from` were declined
+static void TestWindowBeforeAgreement(int n, int from)
+{
+	PeerRun r;
+	const std::string desc = "g=1\n";
+	SimLink sim;
+	sim.latencyMs = 20;
+	sim.jitterMs = 8;
+	sim.lossPct = 3;
+	for (int p = 0; p < 2; p++)
+		r.g[p].windowZeroUntil = from;
+	RunPeers(r, n, PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, sim, ""), PeerConfig(Kind::Join, Hello("join", "kpad0"), desc, sim, ""));
+	for (int p = 0; p < 2; p++)
+	{
+		const PeerGame& g = r.g[p];
+		CHECK(r.started[p] && r.ran[p] == n && r.s[p].EndReason() == "the test's match end" && g.desyncFrame == -99);
+		CHECK(r.g[p].Logged("window 6 (0 in force from GekkoNet's first frame, asked for before the agreement)"));
+		// GekkoNet's window 0 from its first frame: no frame before `from` run on a prediction, no correction to decline there
+		CHECK(g.firstPredicted == -1 || g.firstPredicted >= from);
+		CHECK(g.declinedEarly == 0);
+		CHECK(r.s[p].GetStats().declined == 0);
+		CHECK(r.g[p].Final(n - 10));
+		CHECK(g.inputsBad == 0 && g.tokensBad == 0);
+		CHECK(r.s[p].Window() == 6 && r.s[p].GetStats().windowChanges == 2);
+	}
+	// the window back to 6 at `from` reached GekkoNet: frames after it run on a prediction (and corrected)
+	CHECK(r.g[0].predicted + r.g[1].predicted > 0 && r.s[0].GetStats().loads + r.s[1].GetStats().loads > 0);
+	CHECK(r.s[0].GetStats().stalls + r.s[1].GetStats().stalls > 0);   // before `from` GekkoNet waited instead
+	printf("window 0 before the agreement (to frame %d), 6 from it: host %llu / guest %llu frames run on a prediction (the first %d / %d), "
+		"%llu / %llu loads, %llu / %llu declined, %llu / %llu stalls; ended: %s | %s\n", from, (unsigned long long)r.g[0].predicted,
+		(unsigned long long)r.g[1].predicted, r.g[0].firstPredicted, r.g[1].firstPredicted, (unsigned long long)r.s[0].GetStats().loads,
+		(unsigned long long)r.s[1].GetStats().loads, (unsigned long long)r.s[0].GetStats().declined,
+		(unsigned long long)r.s[1].GetStats().declined, (unsigned long long)r.s[0].GetStats().stalls,
+		(unsigned long long)r.s[1].GetStats().stalls, r.s[0].EndReason().c_str(), r.s[1].EndReason().c_str());
 }
 
 // the recording played back (GekkoReplaySession): the same frames, no difference; a game that parts at a frame is stopped there
@@ -1027,6 +1084,7 @@ int main()
 	TestRefusals();
 	TestPeerDesync();
 	TestPeerLeaves();
+	TestWindowBeforeAgreement(400, 150);             // 0128
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

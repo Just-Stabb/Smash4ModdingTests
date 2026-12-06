@@ -31,10 +31,12 @@
 // (TestEven0123); 0124: past the seam a batch left odd leaves, re-anchored where no save point has the half in use (TestEven0124).
 // Phase 3, stage 2: 0125 - 0127's game sessions (TestGame0127: two processes over loopback UDP, the probe's virtual pad reads, the
 // same checksums on both sides with the simulated link, the recording played back, a refused hello, a desync on both sides; the
-// game files the hello hashes and the overlay's messages are stubs here) and their settings (TestNetSettings).
+// game files the hello hashes and the overlay's messages are stubs here) and their settings (TestNetSettings). 0128: the window 0
+// the first boundary asks for before the agreement is GekkoNet's from its first frame (TestGame0128: RB_FROM 60, no correction
+// before it, none declined, the same checksums; run 70's N1).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0127 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0128 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -4143,9 +4145,11 @@ static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimL
 	RbNetBattleStart();
 }
 
+static std::string g_gameSideExtra;                   // 0128: a side's own K lines
+
 static std::string GameSideText()
 {
-	std::string t;
+	std::string t = g_gameSideExtra;
 	for (auto& [sp, e] : s_netHist)
 		t += fmt::format("H {} {:08x}\n", sp, e.first);
 	const auto& st = s_net.GetStats();
@@ -4364,6 +4368,73 @@ static void TestGame0127()
 	s_active = false;
 	s_session = false;
 	s_frame = 0;
+	s_netCfg = Smash4Net::Config();
+}
+
+// 0128 (run 70's N1, docs/rollback-phase3.md "Run 70's N1: the desync at GO"): RB_FROM 60, both sides over the simulated link. The
+// first boundary asks for the window 0 (before RB_FROM) before the agreement has made GekkoNet's session; 0125 - 0127 kept it in the
+// session only, so GekkoNet predicted with 6 from its first frame and the probe declined every correction before 60 (the sides
+// parted: a desync). With 0128 GekkoNet waits instead until 60: no correction before it, none declined, every compared checksum the
+// same on both sides; the 6 from 60 on reaches it (loads, predicted frames); both log lines say the window at the start
+static void TestGame0128()
+{
+	using Smash4Net::Kind;
+	g_gamePort = (uint16)(30000 + (getpid() % 2000) * 8 + 4);
+	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+	s_netHashes.clear();
+	PPCInterpreter_t cpu{};
+	const uint64 N = 200, M = N - 30, FROM = 60;
+	Smash4Net::SimLink sim;
+	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
+	GameSide g[2];
+	ForkSides([&](bool host) {
+		GameSetup(host ? Kind::Host : Kind::Join, N, sim, "");
+		s_rbFrom = (uint32)FROM;
+		const std::string lp = ActiveSettings::GetUserDataPath(fmt::format("rbtest_0128_{}.log", host ? "host" : "join")).string();
+		s_log.open(lp, std::ios::trunc);
+		GameRun(cpu, 1, N, 2);
+		RbNetEnd("the match ended");
+		s_log.close();
+		std::ifstream f(lp);
+		const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		std::error_code e;
+		fs::remove(lp, e);
+		g_gameSideExtra = fmt::format("K line0128 {}\nK agreedLine {}\n",
+			all.find("[net] 0128: GekkoNet's prediction window from its first frame: 0 (before RB_FROM: until frame 60 (RB_FROM)), 6 from then") !=
+			std::string::npos ? 1 : 0, all.find("window 6 (0 in force from GekkoNet's first frame, asked for before the agreement)") != std::string::npos ? 1 : 0);
+	}, g);
+	g_gameSideExtra.clear();
+	uint64 diff = 0;
+	const uint64 same = SameFrames(g[0], g[1], 3, M, &diff);
+	CHECK(same == M - 2);
+	if (same != M - 2)
+		printf("  host and guest differ first at save point %llu\n", (unsigned long long)diff);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(g[p].k["started"] == 1 && g[p].k["desyncs"] == 0 && g[p].k["tokenBad"] == 0 && g[p].k["over"] == 1);
+		CHECK(g[p].k["declined"] == 0 && g[p].k["declinedNeeded"] == 0);
+		CHECK(g[p].result.find("with no desync") != std::string::npos);
+		CHECK(g[p].k["line0128"] == 1 && g[p].k["agreedLine"] == 1);
+	}
+	CHECK(g[0].k["loads"] + g[1].k["loads"] > 0 && g[0].k["predicted"] + g[1].k["predicted"] > 0);
+	printf("game (0128): RB_FROM %llu, the window 0 asked for before the agreement: %llu frames the same on both sides; declined %lld / %lld; "
+		"loads %lld / %lld, frames run on a prediction %lld / %lld; host: \"%s\"; guest: \"%s\"\n", (unsigned long long)FROM,
+		(unsigned long long)same, (long long)g[0].k["declined"], (long long)g[1].k["declined"], (long long)g[0].k["loads"], (long long)g[1].k["loads"],
+		(long long)g[0].k["predicted"], (long long)g[1].k["predicted"], g[0].result.c_str(), g[1].result.c_str());
+	std::error_code ec;
+	for (int si = 1; si <= 9; si++)                      // a desync's dumps (without 0128)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_active = false;
+	s_session = false;
+	s_frame = 0;
+	s_rbFrom = 240;
 	s_netCfg = Smash4Net::Config();
 }
 
@@ -4953,6 +5024,7 @@ int main()
 	TestEven0123();                                      // 0123
 	TestEven0124();                                      // 0124
 	TestGame0127();                                      // 0125 - 0127
+	TestGame0128();                                      // 0128
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
