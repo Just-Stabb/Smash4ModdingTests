@@ -3386,7 +3386,7 @@ void func_116()
 
 void func_117()
 {
-    sv_set_mem(0x1, 0x4, 0x1, func_767);
+    sv_set_mem(0x1, 0x4, 0x1, gm_walk_exec);
     sv_set_mem(0x1, 0x4, 0x34, func_340);
     sv_set_mem(0x1, 0x4, 0x72, func_205);
     sv_set_mem(0x1, 0x4, 0x73, func_198);
@@ -13726,7 +13726,9 @@ int func_698(int arg0, int arg1, int arg2)
         StatusModule(0x2711, 0x4);
         return 0x1;
     }
-    StatusModule(0x5, 0, 0xe, 0x3, 0, 0x1, arg0, arg1, arg2, 0);
+    // Giga Mac's long walk: the MOTION kinetic type (0xF, as WalkBrake's), he moves by the walk animation's TransN
+    // (tools/gigamac_walk.py; Little Mac's walk energy is 0xE)
+    StatusModule(0x5, 0, 0xf, 0x3, 0, 0x1, arg0, arg1, arg2, 0);
     StatusModule(0x2713, 0x1, 0, 0x1, 0, 0, 0, 0x1000010, 0, 0x8000000);
     return 0;
 }
@@ -15601,6 +15603,44 @@ void func_766(int arg0, int arg1, int arg2, int arg3)
 void func_767()
 {
     func_766(0xc, 0xb, 0xa);
+}
+
+// Giga Mac's long walk (tools/gigamac_walk.py builds the animation from the same two numbers: keep them equal).
+// The animation: step 1 (gm_walk_step frames), delay (gm_walk_delay), step 2, delay, + the end frame.
+int gm_walk_step()
+{
+    return 50;
+}
+
+int gm_walk_delay()
+{
+    return 24;
+}
+
+// The walk's exec: Little Mac's (func_767: the stick's walk speed, the animation's rate proportional to it), then in
+// a delay the rate 1.0 whatever the tilt (he stands still: TransN is flat there), and in the last delay's last frame
+// the motion restarted at frame 0, so the loop never jumps TransN back (the walk moves by the MOTION kinetic type).
+void gm_walk_exec()
+{
+    float var0;
+    float var1;
+    float var2;
+    func_767();
+    var0 = MotionModuleF(0x1);
+    var1 = (float)gm_walk_step();
+    var2 = (float)(gm_walk_step() + gm_walk_delay());
+    if (var0 >= var1 && var0 < var2)
+    {
+        MotionModule(0x4, 1.0f);
+    }
+    if (var0 >= var2 + var1)
+    {
+        MotionModule(0x4, 1.0f);
+        if (var0 >= var2 + var2 - 1.0f)
+        {
+            func_22(MotionModule(0x7), 0, 1.0f);
+        }
+    }
 }
 
 void func_768()

@@ -14,6 +14,11 @@ the rest from the vanilla littlemac / littlemacg folders and GigaMac_playable_v2
       OUT/fighter/gigamac/sound/: Giga Mac's se / vc banks and soundseq, Little Mac's cheer bank, renamed to
       Gigamac and given their own bank ids (tools/sound_bank_ids.py renumber; reference/port_sound_ids.json
       "gigamac"), and Little Mac's Kirby-copy voices as snd_se_vc_Kirby_copy_Gigamac
+  python3 -I tools/gigamac_build.py portraits LM_CHR GM_CHR OUT
+      (v4) OUT/ui/replace/chr/<set>/<set>_Gigamac_01.nut = Little Mac's own <set>_Littlemac_01.nut (LM_CHR: the
+      ui/replace/chr folder the game shows, the user's) for every set GM_CHR (the shipped Giga Mac portraits, v3's)
+      has, each texture given the id of GM_CHR's file at the same place (Giga Mac's own ids, so Little Mac's and his
+      never share one on a screen showing both); the picture, format, size and mips byte for byte Little Mac's
   python3 -I tools/gigamac_build.py css-preview CHARA_LM CHR_DIRS DB RPX OUT.png [COUNT]
       the select screen as the layout's num_<COUNT> frame places it (its keyframe), each face the chr_10 icon of the
       database's list entry bound to it (CHR_DIRS: ui/replace/chr folders, ":"-separated, the first that has it)
@@ -380,6 +385,37 @@ def css_preview(lm_path, chr_dir, db, rpx, png, count=None):
     print('%s: num_%03d, %d faces; entries %s' % (png, count, len(faces), order[-14:]))
 
 
+def portraits(lm_chr, gm_chr, out):
+    """Little Mac's _01 portraits under Giga Mac's names, with Giga Mac's texture ids (see the usage)"""
+    import zlib
+    from add_stage import texture_ids
+    done = []
+    for st in sorted(os.listdir(gm_chr)):
+        gm = os.path.join(gm_chr, st, '%s_Gigamac_01.nut' % st)
+        lm = os.path.join(lm_chr, st, '%s_Littlemac_01.nut' % st)
+        if not os.path.exists(gm):
+            continue
+        if not os.path.exists(lm):
+            sys.exit('%s: no Little Mac _01 (%s)' % (st, lm))
+        g = open(gm, 'rb').read()
+        g = zlib.decompress(g) if g[:2] == b'\x78\x9c' else g
+        d = open(lm, 'rb').read()
+        packed = d[:2] == b'\x78\x9c'
+        d = bytearray(zlib.decompress(d) if packed else d)
+        gids = [struct.unpack_from('>I', g, off)[0] for off, _t in texture_ids(g)]
+        lofs = texture_ids(bytes(d))
+        if len(gids) != len(lofs):
+            sys.exit('%s: Little Mac\'s has %d textures, Giga Mac\'s %d' % (st, len(lofs), len(gids)))
+        old = [struct.unpack_from('>I', d, off)[0] for off, _t in lofs]
+        for (off, _t), t in zip(lofs, gids):
+            struct.pack_into('>I', d, off, t)
+        dst = os.path.join(out, 'ui', 'replace', 'chr', st, '%s_Gigamac_01.nut' % st)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        open(dst, 'wb').write(zlib.compress(bytes(d)) if packed else bytes(d))
+        done.append('%s (%s -> %s)' % (st, ' '.join('0x%08X' % x for x in old), ' '.join('0x%08X' % x for x in gids)))
+    print('Little Mac\'s _01 portraits as Giga Mac\'s: %s' % '; '.join(done))
+
+
 def main():
     a = sys.argv[1:]
     if not a:
@@ -391,6 +427,8 @@ def main():
         vl(*a[1:])
     elif a[0] == 'sound' and len(a) == 4:
         sound(*a[1:])
+    elif a[0] == 'portraits' and len(a) == 4:
+        portraits(*a[1:])
     elif a[0] == 'css-preview' and len(a) in (6, 7):
         css_preview(*a[1:6], int(a[6]) if len(a) == 7 else None)
     else:

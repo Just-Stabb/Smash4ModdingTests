@@ -45,7 +45,8 @@ base_customs / sound_alias_cave_test: only the known artefacts of testing on an 
     python3 -I tools/gigamac_build.py vl VAN_PARAM_FIGHTER VAN_LITTLEMACG VAN_LITTLEMAC RPX OUT
     python3 -I tools/gigamac_build.py sound VAN_LITTLEMACG VAN_LITTLEMAC OUT
 
-- **Model**: vanilla littlemacg c00 (his only costume), and a copy as the low model l00 (port_check M6).
+- **Model**: vanilla littlemacg c00 (his only costume), and a copy as the low model l00 (port_check M6). v4 puts
+  Little Mac inside it for the intro (below).
 - **Motions**: v2's retargeted packs (body / bodyentry / bodyresult: Little Mac's animations on Giga Mac's skeleton,
   `tools/gigamac_motions.py`) + vanilla littlemacg's bodyroutemap, renamed `FitLittlemacGBody*` -> `FitLittlemacBody*`
   (kind 0x49 plays Little Mac's motion table). The joint tables are the same by bone name, so ACMD bone ids carry over.
@@ -76,8 +77,89 @@ base_customs / sound_alias_cave_test: only the known artefacts of testing on an 
   v1's (motion/camera/result/gigamac/1-3).
 - **MSC** (`gigamac.c`): Little Mac's MSC (Giga Mac's values come from the vl) with the universal mechanics
   (`python3 tools/universal_mechanics.py littlemac.c gigamac.c --name gigamac`): reverse tilts, tilts / down smash /
-  shield out of run, roll-off (Hero's). `msclang` -> `gigamac.mscsb`; msc_stack_check 0 of 2342; rolloff_hold_test as
+  shield out of run, roll-off (Hero's). `msclang` -> `gigamac.mscsb`; msc_stack_check 0 of 2342 (v4: 2345); rolloff_hold_test as
   Hero's.
+
+## GigaMac v4: Little Mac's portraits, the transformation intro, the long walk
+
+Built on v3 (its executable unchanged and still the one to use; the package holds only the files v4 changes).
+Kind `0x3C` keeps v1's littlemacg data fixes as in v3.
+
+### Portraits (`gigamac_build.py portraits LM_CHR GM_CHR OUT`)
+
+Giga Mac shows Little Mac's own portraits and stock icon: every `<set>_Gigamac_01.nut` v3 ships (chr_00 / 10 / 11 /
+12 / 13 / 70 / 90, chrn_11 / 12 / 40, stock_90) is the user's `<set>_Littlemac_01.nut` byte for byte, only its
+texture id set to Giga Mac's (0x28010800 - 0x2801080A) so the two never share an id on a screen showing both. Little
+Mac has no chr_40 / chrn_41 of his own, and Giga Mac ships none (as v3). port_check U1 warns that v3's art is replaced:
+intended.
+
+### Intro: Little Mac transforms into Giga Mac (`tools/gigamac_intro.py`)
+
+    python3 -I tools/gigamac_intro.py model GM_C00 LM_C00 OUT_DIR          (c00; l00 a copy)
+    python3 -I tools/gigamac_intro.py motions GM_BODYENTRY_MAIN LM_BODYENTRY_MAIN LM_BODY_MAIN LMG_BODY_MAIN MERGED_VBN OUT.pac
+    python3 -I tools/gigamac_intro.py scripts ANIMCMD_BODY_DIR OUT_DIR LM_BODY_MAIN LM_VBN
+    python3 -I tools/gigamac_intro.py sound GM_SE_BANK LM_COMMON_BANK OUT.nus3bank
+    python3 -I tools/gigamac_intro.py check MODEL_DIR BODYENTRY_MAIN ANIMCMD_BODY_DIR SE_BANK LM_COMMON_BANK [BODY_MAIN]
+    python3 -I tools/gigamac_intro.py render MODEL_DIR BODYENTRY_MAIN OUT.png [R|L]
+
+Data only. The user's executable has no mesh-visibility command for this, so Little Mac is a second skeleton inside
+Giga Mac's model, hidden by scale: his 40 bones copied as `Lm*` (CRC32 hashes, indices 40-79; Giga Mac's 13 helpers
+move to 80-92), `LmTransN` under Giga Mac's TransN with a bind scale of 0.001, his meshes (gloves / shoes, the
+sweatsuit with its hood, his face: FaceN, FaceNMNormal, Eye, Openblink) appended as `LmIntro_*` with every vertex x
+0.001 (so they draw full size only where an animation scales LmTransN back to 1), their moi entries (`tools/moi.py`),
+his 14 textures appended (ids 0x403301xx; 1024 px ones at 512, one mip). Every animation but the intro leaves the
+copies out, so they stay at their 1/1000 bind (0.014 units: `check` poses Wait1 / WalkFast / AttackS4S).
+
+EntryR (120 frames) / EntryL (121), the same lengths as before (the hand packs and vl entries unchanged):
+- 0-34: Little Mac's own jog-in (his EntryR / EntryL, in the sweatsuit);
+- 34-62: Little Mac's Final Smash animation from 16 (the end of its wind-up) to 51 (where his Final Smash's game
+  script ends his instance) at x 1.25, blended in over 6 frames: the crouching power-up and the rise. His Final
+  Smash's flash `0x3290014` (External_Graphic_Effect2) at its frame 46 = intro frame 58, on bone 0 at his waist's
+  height (5.0; Giga Mac's bones are at 1/1000 then);
+- 62: the swap (Little Mac to 0.001, Giga Mac's RotN to 1); littlemacg's Final Smash animation from 51 at rate 1 to
+  94 (the rise, the slam, the flex, the roar), then blended to its last frame (169, his stance) by the end;
+  littlemacg's Final Smash effects relative to the swap: `0x3290004` on each hand (bone ids 0x19 / 0x18, size 1.5)
+  at +2 / +3, `0x3290017` on WaistN (0xC) at +4, the dust `0x100000A` (size 1.5) at its frame 57 (intro 68),
+  `0x3290004` stopped at 111;
+- sound: Little Mac's Final Smash plays both its sounds at its frame 0 (`IF_SOUND_VARIATION` else branch:
+  Final01_c1 + vc_Littlemac_Final), and its game script slows his animation (Set_Frame_Duration 0.5), so the
+  sound's power-up thump (32 frames in) lands on his animation's frame 16: both start at intro frame 2
+  (`PLAY_SE_REMAIN`), the thump at 34 where the power-up starts, his yell peaking (87 frames in) at Giga Mac's roar.
+  The Final Smash's bank (snd_se_Littlemac_common, row 0x89D) only loads with the Smash Ball, so the two tones are
+  copied into Giga Mac's own se bank in place of labels 0x00 / 0x21 (Special_N04 / N03, which no script, MSC or
+  executable plays for him): `0x082B0000` / `0x082B0021`, no soundlabeltable change. Little Mac's jog sounds before
+  34 as v3's entry; expression as v3's (cursor / tag from 72).
+No new script or motion slot (ModAnimNames unchanged). Sources: vanilla littlemac (bodyentry EntryR / EntryL, body
+D04Final, its final scripts, model c00, snd_se_Littlemac_common), vanilla littlemacg (body D04Final, its final
+effect script), v3's gigamac files.
+
+### Long walk (`tools/gigamac_walk.py`, `tools/gigamac_walk_msc_test.py`)
+
+    python3 tools/gigamac_walk.py build MAIN.pac VBN OUT.pac --fp FIGHTER_PARAM.bin --fp-out OUT.bin
+    python3 tools/gigamac_walk.py check MAIN.pac VBN --lvd XVillage00.lvd --fp FIGHTER_PARAM.bin --msc gigamac.c
+    python3 tools/gigamac_walk_msc_test.py gigamac.mscsb FIGHTER_PARAM.bin
+
+Each step covers a third of Smashville's main platform (XVillage00.lvd: ledges at -69.05 / 70.25, 139.30 wide ->
+46.433 a step; measured 46.434 / 46.433), takes 50 frames (STEP_FRAMES / `gm_walk_step()`), then he holds still for
+24 (DELAY_FRAMES / `gm_walk_delay()`): one constant each, `check` compares the MSC's with the tool's. The Walk status
+runs on the MOTION kinetic type (0xF, `func_698`), so he moves by the animation's TransN x his scale 1.09: no foot
+slide (planted feet move at most 0.0018 a frame), exact distance, speed 0 in the delay. `gm_walk_exec` (after Little
+Mac's `func_767`) forces the rate to 1.0 in the delays and restarts the motion in the last delay. walk_speed_max
+0.6275 (the average speed over a step and its delay: 46.433 / 74) makes the step rate 1.0 at full tilt; at less tilt
+a step takes 50 / tilt frames (0.5: 100, a cycle 250 frames; 0.3: ~167, 382), the delay always 24. One tier (the
+three walk animations the same, walk_fast_ratio 0). Speeds at full tilt: 0.6275 units / frame on average, 0.9287
+within a step, 1.4581 at its peak. Turning, dashing, jumping, attacking and letting go of the stick work throughout
+(Little Mac's walk transitions are untouched); WalkBrakeL is picked inside the left foot's window 43.8-88.3 (the
+three tiers' ground_frame pairs). Dash / run unchanged.
+
+### Not confirmed in game (v4)
+
+- That the game draws a bone the animation leaves out at its bind (Little Mac hidden in every other animation); the
+  intro ends with him at 0.001 either way. That the moi entries of the appended meshes behave (tools/moi.py's hash).
+- The bind-scale hiding as such: skinning with a 0.001-scaled bind (inverse x 1000) in the game's shader precision.
+- The effects at the swap (0x329 is Little Mac's bank, which base_effects loads for 0x49) and the two copied tones'
+  volume / group in Giga Mac's bank; v3's jog sounds are Little Mac's (0x763) as before.
+- The walk: TransN x scale 1.09 on the MOTION kinetic type, at ledges and on slopes; the brake from the wide stance.
 
 ## Select screen
 
