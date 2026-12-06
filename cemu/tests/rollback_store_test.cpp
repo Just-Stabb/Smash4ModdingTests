@@ -43,7 +43,7 @@
 // update; the restore's conditions; the guard; the crash report's note; the settings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0132 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0133 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -3470,6 +3470,20 @@ static uint64 g_rdRenders = 0, g_rdShown = 0, g_rdEmpty = 0, g_rdOlder = 0, g_rd
 static int g_rdCredit = 0;
 static std::set<uint64> g_rdShownFrames, g_rdBeforeSave;
 constexpr uint32 NET_CM_RENDER = 0x52454E44, NET_CM_HEADS = 0x40;
+// 0133 (g_cm133, with g_cm132): each draw pass's node has a draw item at +0x20 (its frame at +4), in the step part as the game's are; a
+// render's node holds the item of the node the state holds (+0xC: the render draws what the step built), and the command manager's walk
+// of a handed-over list follows it: an item that isn't one is run 74's crash (counted whether the present is shown or not), another
+// frame's item a wrong draw. The kick (HLE_RbRenderKick) comes before each step, the render (HLE_RbSceneRender: made or skipped) after
+// it, and a hand-over's present is decided by the probe (RbPresentByRenders: 0040's credits, 0133's owed one) at the hand-over (0, the
+// command manager quick), at the next step return before the save (1) or after the next restore (2: its vsync wait woken by 0026)
+static bool g_cm133 = false;
+static int g_rdPresentAt = 0;
+static uint64 g_rdBadItem = 0, g_rdWrongItem = 0;
+constexpr uint32 NET_CM_ITEM = 0x4954454D;
+struct NetPresentPend { bool have = false, bad = false; uint64 latest = 0; std::set<uint64> frames; };
+static NetPresentPend g_rdPend;
+static std::set<uint64> g_rdSplit;                // 0133: renders allocated before the live save, linked after it
+static uint32 g_rdUnlinkedFirst = 0, g_rdUnlinkedLast = 0;
 static uint32 NetCmLayout(uint64 k)
 {
 	return (uint32)(((k / 50) % 3) * 0x40);
@@ -3485,58 +3499,142 @@ static void NetRdReset()
 	g_rdRenders = g_rdShown = g_rdEmpty = g_rdOlder = g_rdRepeat = g_rdBadList = g_rdUnshown = g_rdLatest = 0;
 	g_rdCredit = 0;
 	g_rdShownFrames.clear();
+	g_rdBadItem = g_rdWrongItem = 0;
+	g_rdPend = NetPresentPend();
+	g_rdUnlinkedFirst = g_rdUnlinkedLast = 0;
 }
-static void NetRender(uint64 k)
+// 0133: a render's nodes allocated before the live save and linked after it (g_rdSplit): its nodes in the live save's part, its link not
+static void NetRenderLink()
+{
+	if (!g_rdUnlinkedFirst)
+		return;
+	memory_writeU32(memory_readU32(NET_CM + 0x4C), g_rdUnlinkedFirst);  // the tail's next (the head cell's, or the last node's +0)
+	memory_writeU32(NET_CM + 0x4C, g_rdUnlinkedLast);
+	g_rdUnlinkedFirst = g_rdUnlinkedLast = 0;
+}
+static void NetRender(uint64 k, bool link = true)
 {
 	if (!g_cm132)
 		return;
 	uint32 wp = memory_readU32(NET_CM + 0x3C);
+	// 0133: the render's own item first (allocated in the half like the step's, between them when the render runs before the save)
+	uint32 held = memory_readU32(NET_GW);
+	if (memory_readU32(NET_GW + 4) != ~held)
+		held = 0;                                     // a step's random write over it (NetDraw counts those)
+	const uint32 own = g_cm133 ? wp : 0;
+	if (g_cm133)
+	{
+		memory_writeU32(own, NET_CM_ITEM);
+		memory_writeU32(own + 4, (uint32)k - 1);
+		wp += 0x10;
+	}
 	for (int i = 0; i < 3; i++)
 	{
 		const uint32 node = wp;
 		memory_writeU32(node, 0);
 		memory_writeU32(node + 4, NET_CM_RENDER);
 		memory_writeU32(node + 8, (uint32)k);
-		memory_writeU32(memory_readU32(NET_CM + 0x4C), node);  // the tail's next (the head cell's, or the last node's +0)
-		memory_writeU32(NET_CM + 0x4C, node);
+		memory_writeU32(node + 0xC, !g_cm133 ? 0 : i ? own : held ? held + 0x20 : 0); // 0133: the step's item the state's node has, its own
+		if (g_rdUnlinkedLast)
+			memory_writeU32(g_rdUnlinkedLast, node);
+		else
+			g_rdUnlinkedFirst = node;
+		g_rdUnlinkedLast = node;
 		wp += 0x20;
 	}
 	memory_writeU32(NET_CM + 0x3C, wp);
+	if (link)
+		NetRenderLink();
 	g_rdRenders++;
 	g_rdLatest = k;
-	g_rdCredit = std::min(g_rdCredit + 1, 3);
+	if (!g_cm133)
+		g_rdCredit = std::min(g_rdCredit + 1, 3);
 }
-// the hand-over of the half in use: its list run, presented when there is a credit
+// 0133: a present decided: shown or not, and what it shows
+static void NetPresent(NetPresentPend& p)
+{
+	if (!p.have)
+		return;
+	p.have = false;
+	bool shown;
+	if (g_cm133)
+		shown = !RbPresentByRenders();
+	else
+	{
+		shown = g_rdCredit > 0;
+		if (shown)
+			g_rdCredit--;
+	}
+	if (!shown)
+	{
+		g_rdUnshown += !p.frames.empty();             // a render's nodes run in a present not shown
+		return;
+	}
+	g_rdShown++;
+	if (p.frames.empty())
+		g_rdEmpty++;
+	else if (p.frames.size() != 1 || *p.frames.begin() != p.latest)
+		g_rdOlder++;
+	else if (!g_rdShownFrames.insert(p.latest).second)
+		g_rdRepeat++;
+}
+// 0133: the kick before a pass's step (frame k), and its render after the step: made or skipped as the probe decides
+static void NetKick(uint64 k)
+{
+	if (!g_cm133)
+		return;
+	if (g_rdPresentAt == 0)
+		NetPresent(g_rdPend);
+	s_frame = k - 1;
+	PPCInterpreter_t kc{};
+	kc.gpr[3] = 0x10490000;
+	HLE_RbRenderKick(&kc);
+}
+static bool NetRenderMade()
+{
+	if (!g_cm133)
+		return true;
+	PPCInterpreter_t rc{};
+	HLE_RbSceneRender(&rc);
+	return rc.instructionPointer == RB_RENDER_FN;
+}
+// the hand-over of the half in use: its list run (0133: and its render nodes' items), presented when there is a credit
 static void NetHandOver(uint32 base)
 {
 	const uint32 cell = memory_readU32(NET_CM + 0x44);
 	uint32 n = cell ? memory_readU32(cell) : 0;
-	std::set<uint64> frames;
-	bool bad = false;
+	NetPresentPend p;
+	p.have = true;
+	p.latest = g_rdLatest;
 	for (int c = 0; n && c < 64; c++)
 	{
 		if (n < base || n >= base + NET_CMHALF || memory_readU32(n + 4) != NET_CM_RENDER)
 		{
-			bad = true;
+			p.bad = true;
 			break;
 		}
-		frames.insert(memory_readU32(n + 8));
+		const uint32 f = memory_readU32(n + 8);
+		p.frames.insert(f);
+		if (g_cm133)
+		{
+			const uint32 item = memory_readU32(n + 0xC);
+			if (!item)
+				;                                     // the first frame's: no node held yet
+			else if (item < base || item >= base + NET_CMHALF || memory_readU32(item) != NET_CM_ITEM)
+				g_rdBadItem++;                        // run 74: the walk reads an item that isn't one
+			else if (memory_readU32(item + 4) + 1 != f)
+				g_rdWrongItem++;
+		}
 		n = memory_readU32(n);
 	}
-	g_rdBadList += bad;
-	if (g_rdCredit <= 0)
+	g_rdBadList += p.bad;
+	if (!g_cm133)
 	{
-		g_rdUnshown += !frames.empty();               // a render's nodes run in a present not shown
+		NetPresent(p);
 		return;
 	}
-	g_rdCredit--;
-	g_rdShown++;
-	if (frames.empty())
-		g_rdEmpty++;
-	else if (frames.size() != 1 || *frames.begin() != g_rdLatest)
-		g_rdOlder++;
-	else if (!g_rdShownFrames.insert(g_rdLatest).second)
-		g_rdRepeat++;
+	NetPresent(g_rdPend);                             // the one before (the command manager presents in order)
+	g_rdPend = p;
 }
 static void NetDraw(uint64 k)
 {
@@ -3576,11 +3674,18 @@ static void NetDraw(uint64 k)
 		memory_writeU32(node + 4, (uint32)k);
 		memory_writeU32(NET_GW + 8, (uint32)k);
 	}
+	if (g_cm133)
+	{
+		memory_writeU32(node + 0x20, NET_CM_ITEM);    // 0133: the node's draw item
+		memory_writeU32(node + 0x24, (uint32)k);
+	}
 	memory_writeU32(NET_CM + 0x38, nh);
 	memory_writeU32(NET_CM + 0x3C, node + 0x40);
 	memory_writeU32(NET_CM + 0x40, nb + NET_CMHALF);
 	memory_writeU32(NET_GW, node);
 	memory_writeU32(NET_GW + 4, ~node);
+	if (g_cm133 && g_rdPresentAt == 0)
+		NetPresent(g_rdPend);                         // 0133: presented after the flip (the command manager runs the half handed over)
 }
 
 // 0124: the live save points taken with a render thread busy (as the attribution's, at the countdown's start in run 68's P199); a
@@ -3600,15 +3705,24 @@ static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 	{
 		if (RbHave(k))
 			RbRec(k).kind = RBK_LIVE;
+		NetKick(k);                                   // 0133
 		NetStep(cpu, k, false);
-		if (g_rdBeforeSave.count(k))
-			NetRender(k);                             // 0132: the live render's nodes in before the step returns
+		const bool made = NetRenderMade();            // 0133: a live kick's render is made
+		CHECK(made);
+		if (g_rdBeforeSave.count(k) || g_rdSplit.count(k))
+			NetRender(k, !g_rdSplit.count(k));        // 0132: the live render's nodes in before the step returns (0133: linked after)
+		if (g_rdPresentAt == 1)
+			NetPresent(g_rdPend);                     // 0133: the command manager's present late
 		RbSave(k + 1, true);
 		NetParked(k + 1, true);                       // 0124
-		if (!g_rdBeforeSave.count(k))
+		if (g_rdSplit.count(k))
+			NetRenderLink();                          // 0133
+		else if (!g_rdBeforeSave.count(k))
 			NetRender(k);                             // 0132: the live frame's scene render, finished before any restore (0032 / 0035)
 		RbNetAfterSave(k);
 		RbNetBoundary(k);
+		if (g_rdPresentAt == 2)
+			NetPresent(g_rdPend);                     // 0133: after the restore (its vsync wait woken)
 		if (!s_rbRerun)
 		{
 			NetDraw(k);
@@ -3619,7 +3733,12 @@ static void NetRun(PPCInterpreter_t& cpu, uint64 first, uint64 last)
 		for (uint64 j = s_rbFromFrame; j <= s_rbToFrame; j++)
 		{
 			RbRec(j).kind = RBK_CORRECTED;
+			NetKick(j);                               // 0133: a re-run pass's kick (the last one's render made)
 			NetStep(cpu, j, true);
+			if (g_cm133 && NetRenderMade())
+				NetRender(j);
+			if (g_rdPresentAt != 0)
+				NetPresent(g_rdPend);
 			RbRec(j).used = RbRec(j).truth;
 			RbSave(j + 1, false);
 			NetParked(j + 1, false);                  // 0124
@@ -4622,8 +4741,8 @@ static void TestCmKeep0131()
 		h.gpr[31] = 0;                                // no node
 		HLE_RbCmGuard<0>(&h);
 		CHECK(h.instructionPointer == 0x0373142C && s_rbCgSkippedAll == skipped + 4);
-		CHECK(RbCgCrashNote(0x037313BC, node).empty());
-		const std::string note = RbCgCrashNote(0x36622640, node);
+		CHECK(RbCgCrashNoteCall(0x037313BC, node).empty());
+		const std::string note = RbCgCrashNoteCall(0x36622640, node);
 		printf("0131: the crash report's note: %s\n", note.c_str());
 		CHECK(note.find("ctr 0x36622640 isn't code") != std::string::npos && note.find("NU's command buffer's half 1 +0x140 (the half being built: 0, "
 			"its write pointer +0x140)") != std::string::npos && note.find("[r3 + 4] 0x10200000") != std::string::npos);
@@ -4754,7 +4873,7 @@ static void TestCmMerge0132()
 		return st.loads;
 	};
 	{
-		const uint64 loads = soak(RB_CMK_ON, true, "merge on, the default");
+		const uint64 loads = soak(RB_CMK_ON, true, "merge on (CEMU_SMASH4_RB_CM_MERGE=1; 0133: off by default)");
 		CHECK(s_rbSt.rerunFrames == 4 * loads && s_rbCmkRestores == loads && s_rbCmkOther == 0 && s_rbCmkWritten == s_rbCmkDiffer);
 		CHECK(s_rbCmkDiffer == loads && s_rbCmmBoth == 0 && s_rbCmmNoBase == 0 && s_rbCmmEarly == 0);
 		CHECK(s_rbCmmOverlap > 0 && s_rbCmmOverlap < loads / 20 && s_rbCmmMerged == loads - s_rbCmmOverlap && s_rbCmmLiveBytes == 0x60 * s_rbCmmMerged);
@@ -4767,7 +4886,7 @@ static void TestCmMerge0132()
 		RbNetEnd("the test's end");
 	}
 	{
-		const uint64 loads = soak(RB_CMK_ON, false, "merge off: 0131's put-back");
+		const uint64 loads = soak(RB_CMK_ON, false, "merge off: 0131's put-back (without 0133's last render)");
 		CHECK(s_rbCmkWritten == loads && s_rbCmmMerged == 0 && g_cmGarbage == 0 && g_cmWrongFrame == 0);
 		CHECK(g_rdEmpty == loads && g_rdShown == N && g_rdOlder == 0);   // run 73: the present after every restore stale
 		CHECK(Same(straight));
@@ -4792,7 +4911,7 @@ static void TestCmMerge0132()
 	g_netDraw = false;
 	g_cm131 = false;
 	g_cm132 = false;
-	s_rbCmMergeOn = true;
+	s_rbCmMergeOn = false;
 	// the word rules
 	CHECK(RbCmMergeWord(1, 1, 1) == 0 && RbCmMergeWord(2, 1, 1) == 1 && RbCmMergeWord(1, 1, 3) == 0 && RbCmMergeWord(2, 1, 3) == -1);
 	CHECK(RbCmMergeWord(2, 2, 2) == 0 && RbCmMergeWord(2, 1, 2) == 0);   // already the save point's
@@ -4827,6 +4946,7 @@ static void TestCmMerge0132()
 		s_rbEvenMode = RB_EVEN_ON;
 		s_rbCmKeepMode = RB_CMK_ON;
 		s_rbNuCm = NET_CM;
+		s_rbCmMergeOn = true;                         // 0133: off by default
 		const uint32 base = NET_CMBUF + NET_CMHALF;
 		auto part = [&](uint32 tag, uint32 n) {       // the step part: heads (0) and n bytes of nodes
 			for (uint32 o = 0; o < 0x40; o += 4)
@@ -4882,6 +5002,7 @@ static void TestCmMerge0132()
 		CHECK(s_rbCmmMerged == 0 && s_rbCmkSaveNs == 0);
 		memset(memory_base + NET_CM, 0, 0x130);
 		s_rbNuCm = 0;
+		s_rbCmMergeOn = false;
 	}
 	// the presents' draws (Latte's thread): none after a restore counted apart
 	{
@@ -4909,27 +5030,368 @@ static void TestCmMerge0132()
 		s_active = active;
 		s_gdMode = gd;
 	}
-	// CEMU_SMASH4_RB_CM_MERGE
+	// CEMU_SMASH4_RB_CM_MERGE (0133: off unless asked for; on, it turns 0133's last render off), CEMU_SMASH4_RB_LAST_RENDER
 	{
 		unsetenv("CEMU_SMASH4_RB_CM_MERGE");
+		unsetenv("CEMU_SMASH4_RB_LAST_RENDER");
 		s_settings.clear();
 		Rb_ReadSettings();
-		CHECK(s_rbCmMergeOn);
+		CHECK(!s_rbCmMergeOn && s_rbLastRenderOn);
 		for (const char* v : { "0", "off", "OFF" })
 		{
 			setenv("CEMU_SMASH4_RB_CM_MERGE", v, 1);
 			s_settings.clear();
 			Rb_ReadSettings();
-			CHECK(!s_rbCmMergeOn);
+			CHECK(!s_rbCmMergeOn && s_rbLastRenderOn);
+			unsetenv("CEMU_SMASH4_RB_CM_MERGE");
+			setenv("CEMU_SMASH4_RB_LAST_RENDER", v, 1);
+			s_settings.clear();
+			Rb_ReadSettings();
+			CHECK(!s_rbCmMergeOn && !s_rbLastRenderOn);
+			unsetenv("CEMU_SMASH4_RB_LAST_RENDER");
 		}
-		setenv("CEMU_SMASH4_RB_CM_MERGE", "on", 1);
-		s_settings.clear();
-		Rb_ReadSettings();
-		CHECK(s_rbCmMergeOn);
+		for (const char* v : { "1", "on", "ON" })
+		{
+			setenv("CEMU_SMASH4_RB_CM_MERGE", v, 1);
+			s_settings.clear();
+			Rb_ReadSettings();
+			CHECK(s_rbCmMergeOn && !s_rbLastRenderOn);
+		}
 		unsetenv("CEMU_SMASH4_RB_CM_MERGE");
 		s_settings.clear();
 		Rb_ReadSettings();
+		s_rbLastRenderOn = false;
 	}
+	s_rbEvenMode = RB_EVEN_OFF;
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+}
+// 0133: run 74's N4 (0132) crashed after GO on both sides: the command manager's draw-item walk read an item 0132's merge had left
+// pointing into other bytes. The model (g_cm133): each draw pass's node has a draw item, each render's node holds the item of the node
+// the state holds, the walk follows it (a bad item: the crash). Soaks as 0132's (1500 frames, a correction at every update, the step
+// part growing and shrinking every 50 frames), the kicks, renders and presents decided by the probe: with 0133 (the half put back whole,
+// the batch's last re-run pass's render made, the live render's present taken back at the restore) no bad item, no stale present, every
+// frame's scene shown once (the corrected one where it was re-run), with the command manager presenting at the hand-over, late, or after
+// the restore, and with renders linked before the live save; the documented fallback (NU's command manager's object not known) counted;
+// 0132's merge: the crash; the keep off: run 72's; the last render off: run 73's stale presents. Then the restore's take-back by hand,
+// the draw-item guard, the crash report's note and the guard's install
+static void TestLastRender0133()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 1500;
+	g_netDraw = true;
+	g_cm131 = true;
+	g_cm132 = true;
+	g_cm133 = true;
+	g_rdBeforeSave.clear();
+	g_rdPresentAt = 0;
+	s_rbSkipPresentOn = true;
+	s_rbSkipRenderOn = true;
+	s_rbPresentRule = RB_PRESENTS_RENDERS;
+	s_rbLastRenderOn = false;
+	s_rbCmMergeOn = false;
+	NetSetup(N);
+	NetCmInit(0);
+	NetRdReset();
+	s_rbMode = RB_SAVE;
+	s_rbPresentCredit = 0;
+	for (uint64 k = 1; k <= N; k++)
+	{
+		NetKick(k);
+		NetStep(cpu, k, false);
+		CHECK(NetRenderMade());
+		RbSave(k + 1, true);
+		NetRender(k);
+		NetDraw(k);
+	}
+	CHECK(g_rdRenders == N && g_rdShown == N && g_rdEmpty == 0 && g_rdOlder == 0 && g_rdRepeat == 0 && g_rdBadItem == 0 && g_rdWrongItem == 0);
+	const std::vector<uint8> straight = Snap();
+	auto Same = [](const std::vector<uint8>& want) {
+		const std::vector<uint8> now = Snap();
+		uint64 bad = 0;
+		for (auto& r : s_rbRegions)
+			for (uint32 a = r.pstart; a < r.pend; a++)
+			{
+				const size_t i = (size_t)(r.firstPage + (a - r.pstart) / RB_PAGE) * RB_PAGE + (a & (RB_PAGE - 1));
+				if (!Excluded(a))
+					bad += now[i] != want[i];
+			}
+		return bad == 0;
+	};
+	auto soak = [&](int keep, bool merge, bool last, int at, bool known, const char* what) {
+		NetSetup(N);
+		NetCmInit(0);
+		NetRdReset();
+		ResetCmm();
+		s_rbCmKeepMode = keep;
+		s_rbCmMergeOn = merge;
+		s_rbLastRenderOn = last;
+		g_rdPresentAt = at;
+		s_rbEvenMode = RB_EVEN_ON;
+		s_rbNuCm = known ? NET_CM : 0;
+		s_rbNuCmFixed = true;
+		s_rbPresentCredit = 0;
+		s_rbPresentOwed = 0;
+		s_rbOwedHalf = -1;
+		s_rbLastMadeCredited = false;
+		RbPresentLog("test:");
+		RbSave(1, true);
+		NetRun(cpu, 1, N);
+		NetPresent(g_rdPend);                         // the last hand-over's present
+		const auto& st = s_net.GetStats();
+		CHECK(s_net.Active() && st.loads == N - 5 && s_netSt.batches == st.loads && s_netSt.desyncs == 0 && s_netSt.tokenBad == 0);
+		printf("0133 (%s): %llu batches; renders %llu (last re-run passes' %llu), presents shown %llu: stale (no scene) %llu, an older frame's "
+			"%llu, repeated %llu, frames shown %llu of %llu; render nodes in a present not shown %llu; the walk: a list into other bytes (a crash) %llu, "
+			"items that aren't (run 74's crash) %llu, another frame's items %llu; the nodes run after a restore: raw data (run 72's crash) %llu, another frame's %llu; presents taken back at "
+			"the restores %llu (a last render's %llu, none %llu), owed given %llu, shown while a batch ran %llu\n", what,
+			(unsigned long long)s_netSt.batches, (unsigned long long)g_rdRenders, (unsigned long long)s_rbLrMade.load(), (unsigned long long)g_rdShown,
+			(unsigned long long)g_rdEmpty, (unsigned long long)g_rdOlder, (unsigned long long)g_rdRepeat, (unsigned long long)g_rdShownFrames.size(),
+			(unsigned long long)N, (unsigned long long)g_rdUnshown, (unsigned long long)g_rdBadList, (unsigned long long)g_rdBadItem, (unsigned long long)g_rdWrongItem,
+			(unsigned long long)g_cmGarbage, (unsigned long long)g_cmWrongFrame, (unsigned long long)s_rbLrTaken.load(),
+			(unsigned long long)s_rbLrTakenOwed.load(), (unsigned long long)s_rbLrNone.load(), (unsigned long long)s_rbLrGiven.load(),
+			(unsigned long long)s_rbLrBatchShown.load());
+		return st.loads;
+	};
+	auto good = [&](uint64 loads) {
+		CHECK(s_rbCmkWritten == loads && s_rbCmmMerged == 0 && s_rbLrKicks == loads && s_rbLrMade == loads && s_rbLrGiven == loads);
+		CHECK(g_rdBadItem == 0 && g_rdWrongItem == 0 && g_cmGarbage == 0 && g_cmWrongFrame == 0 && g_rdBadList == 0);
+		CHECK(g_rdRenders == N + loads && g_rdShown == N && g_rdEmpty == 0 && g_rdOlder == 0 && g_rdRepeat == 0 && g_rdShownFrames.size() == N);
+		CHECK(Same(straight));
+	};
+	{
+		const uint64 loads = soak(RB_CMK_ON, false, true, 0, true, "the default: put back whole, the last render made");
+		good(loads);
+		CHECK(g_rdUnshown == 0 && s_rbLrTaken == loads && s_rbLrBatchShown == 0);
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_ON, false, true, 1, true, "the command manager's presents late");
+		good(loads);
+		CHECK(g_rdUnshown == 0);
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_ON, false, true, 2, true, "a present made after the restore");
+		good(loads);
+		CHECK(g_rdUnshown == 0 && s_rbLrBatchShown > 0);   // the live frame's present, its vsync wait woken: its own credit kept
+		RbNetEnd("the test's end");
+	}
+	{
+		for (uint64 k = 100; k < N; k += 97)
+			g_rdBeforeSave.insert(k);
+		for (int at = 0; at < 3; at++)
+		{
+			const uint64 loads = soak(RB_CMK_ON, false, true, at, true, at == 0 ? "renders before the live save on 15 frames" : at == 1 ?
+				"renders before the live save, presents late" : "renders before the live save, a present after the restore");
+			good(loads);
+			RbNetEnd("the test's end");
+		}
+		g_rdBeforeSave.clear();
+	}
+	{
+		// run 74's pattern: renders before the live save on a third of the frames (frame 250's merge: a fat live save), on another third
+		// allocated before it and linked after it, the step part growing and shrinking under them
+		for (uint64 k = 6; k < N; k += 3)
+		{
+			g_rdBeforeSave.insert(k);
+			g_rdSplit.insert(k + 1);
+		}
+		const uint64 loads = soak(RB_CMK_ON, true, false, 0, true, "0132's merge (CEMU_SMASH4_RB_CM_MERGE=1), renders before / across the save");
+		CHECK(s_rbCmmMerged > 0 && g_rdBadItem + g_rdBadList > 0 && loads > 0);   // a kept link into the save point's part: the crash
+		RbNetEnd("the test's end");
+		for (int at = 0; at < 3; at++)
+		{
+			const uint64 loads2 = soak(RB_CMK_ON, false, true, at, true, at == 0 ? "0133, renders before / across the save" : at == 1 ?
+				"0133, renders before / across the save, presents late" : "0133, renders before / across the save, a present after the restore");
+			good(loads2);
+			RbNetEnd("the test's end");
+		}
+		g_rdBeforeSave.clear();
+		g_rdSplit.clear();
+	}
+	{
+		const uint64 loads = soak(RB_CMK_OFF, false, true, 0, true, "the keep off");
+		CHECK(g_cmGarbage > 0 && loads > 0);           // run 72's crash: the keep stays on
+		RbNetEnd("the test's end");
+	}
+	{
+		const uint64 loads = soak(RB_CMK_ON, false, false, 0, true, "the last render off: 0131's put-back alone");
+		CHECK(g_rdEmpty == loads && g_rdBadItem == 0 && g_cmGarbage == 0 && s_rbLrMade == 0);   // run 73: stale after every restore
+		RbNetEnd("the test's end");
+	}
+	g_netDraw = false;
+	g_cm131 = false;
+	g_cm132 = false;
+	g_cm133 = false;
+	g_rdPresentAt = 0;
+	s_rbCmMergeOn = false;
+	s_rbNuCm = 0;
+	// the take-back by hand: only the render the last kick started, only when it gave a credit
+	{
+		s_rbSession = true;
+		s_rbMode = RB_SYNC;
+		s_rbStopped = false;
+		s_rbLastRenderOn = true;
+		s_rbRerun = false;
+		RbPresentLog("test:");
+		PPCInterpreter_t kc{}, rc{};
+		kc.gpr[3] = 0x10490000;
+		s_rbPresentCredit = 1;                        // an earlier hand-over's present not made yet
+		HLE_RbRenderKick(&kc);
+		HLE_RbSceneRender(&rc);
+		CHECK(s_rbPresentCredit == 2);
+		RbPresentAtRestore();
+		CHECK(s_rbPresentCredit == 1 && s_rbLrTaken == 1);   // that present's credit kept
+		RbPresentAtRestore();                         // no render since the kick: nothing
+		CHECK(s_rbPresentCredit == 1 && s_rbLrNone == 1);
+		s_rbPresentCredit = RB_PRESENT_CREDIT_MAX;    // over the cap: the render gave none, none taken
+		HLE_RbRenderKick(&kc);
+		HLE_RbSceneRender(&rc);
+		RbPresentAtRestore();
+		CHECK(s_rbPresentCredit == RB_PRESENT_CREDIT_MAX && s_rbLrNone == 2);
+		// a batch's last pass: its render owed, not credited; given at the next live kick, or taken back by a restore before it
+		s_rbPresentCredit = 0;
+		s_rbRerun = true;
+		s_rbToFrame = 20;
+		s_frame = 18;
+		HLE_RbRenderKick(&kc);
+		CHECK(s_rbKickRerun && !s_rbKickLast);
+		HLE_RbSceneRender(&rc);
+		CHECK(rc.instructionPointer == RB_RENDER_CALL_SITE + 4 && s_rbPresentOwed == 0);
+		s_frame = 19;
+		HLE_RbRenderKick(&kc);
+		CHECK(!s_rbKickRerun && s_rbKickLast && s_rbLrKicks == 1);
+		HLE_RbSceneRender(&rc);
+		CHECK(rc.instructionPointer == RB_RENDER_FN && s_rbPresentOwed == 1 && s_rbPresentCredit == 0 && s_rbLrMade == 1);
+		CHECK(SkipPresent(0) == false || true);       // (the logic thread's presents aren't decided by the credits)
+		s_logicThread = 1;
+		CHECK(SkipPresent(0));                        // the batch's last hand-over's present: no scene, not shown
+		s_rbRerun = false;
+		HLE_RbRenderKick(&kc);                        // the next live kick: given
+		CHECK(s_rbPresentOwed == 0 && s_rbPresentCredit == 1 && s_rbLrGiven == 1);
+		CHECK(!SkipPresent(0) && s_rbPresentCredit == 0);
+		s_rbRerun = true;
+		s_frame = 19;
+		HLE_RbRenderKick(&kc);
+		HLE_RbSceneRender(&rc);
+		RbPresentAtRestore();                         // a new batch right after the last one: its last render's present taken back
+		CHECK(s_rbPresentOwed == 0 && s_rbPresentCredit == 0 && s_rbLrTakenOwed == 1);
+		// the owed present given at a present of the render's half (the half being built the other one)
+		NetCmInit(1);
+		s_rbNuCm = NET_CM;
+		HLE_RbRenderKick(&kc);
+		HLE_RbSceneRender(&rc);
+		CHECK(s_rbPresentOwed == 1 && s_rbOwedHalf == 1);
+		CHECK(SkipPresent(0) && s_rbPresentOwed == 1);   // the half being built still the render's: an earlier hand-over's
+		memory_writeU32(NET_CM + 0x38, 0);
+		memory_writeU32(NET_CM + 0x3C, NET_CMBUF);
+		memory_writeU32(NET_CM + 0x40, NET_CMBUF + NET_CMHALF);
+		CHECK(!SkipPresent(0) && s_rbPresentOwed == 0 && s_rbLrGiven == 2 && s_rbPresentCredit == 0);
+		s_rbLastRenderOn = false;                     // off: the last pass's render skipped as the others, nothing taken back
+		HLE_RbRenderKick(&kc);
+		CHECK(s_rbKickRerun && !s_rbKickLast);
+		s_rbPresentCredit = 1;
+		RbPresentAtRestore();
+		CHECK(s_rbPresentCredit == 1);
+		RbPresentLog("test:");
+		CHECK(s_rbLrKicks == 0 && s_rbLrTaken == 0);
+		s_rbPresentCredit = 0;
+		s_rbRerun = false;
+		s_rbKickRerun = false;
+		s_rbKickLast = false;
+		s_logicThread = 0;
+		s_rbMode = RB_OFF;
+		s_rbNuCm = 0;
+		memset(memory_base + NET_CM, 0, 0x130);
+	}
+	// the draw-item walk's guard (0x036DED68)
+	{
+		PPCInterpreter_t h{};
+		NetCmInit(1);
+		s_rbNuCm = NET_CM;
+		const uint32 half1 = NET_CMBUF + NET_CMHALF, item = half1 + 0x16A0, item2 = half1 + 0x1700, end = half1 + 0x1CC0, obj = 0x10201000,
+			vt = 0x10200400;
+		memory_writeU32(item + 0x38, 0x77);
+		memory_writeU32(item + 0x1C, obj);
+		memory_writeU32(obj, vt);
+		memory_writeU32(vt + 0x3C, 0x036F4114);
+		const uint64 all = s_rbDiSkippedAll;
+		h.gpr[28] = item;
+		h.gpr[27] = end;
+		h.gpr[1] = 0x115D6D98;
+		HLE_RbCmItemGuard(&h);
+		CHECK(h.instructionPointer == RB_DI_SITE + 4 && h.gpr[0] == 0x77 && s_rbDiSkippedAll == all);
+		memory_writeU32(item2 + 0x1C, 0);             // run 74's: the object word 0
+		h.gpr[28] = item2;
+		h.gpr[0] = 0;
+		HLE_RbCmItemGuard(&h);
+		CHECK(h.instructionPointer == RB_DI_EXIT && h.gpr[0] == 0 && s_rbDiSkippedAll == all + 1);
+		memory_writeU32(item2 + 0x1C, 0x368DF040);    // an address in the rendering area: its word isn't a vtable
+		memory_writeU32(0x368DF040, 0x368DF080);
+		HLE_RbCmItemGuard(&h);
+		CHECK(h.instructionPointer == RB_DI_EXIT && s_rbDiSkippedAll == all + 2);
+		memory_writeU32(item2 + 0x1C, obj);
+		memory_writeU32(vt + 0x3C, 0x36622640);       // a function that isn't code
+		HLE_RbCmItemGuard(&h);
+		CHECK(h.instructionPointer == RB_DI_EXIT && s_rbDiSkippedAll == all + 3);
+		memory_writeU32(vt + 0x3C, 0x036F4114);
+		h.gpr[28] = NET_CMBUF + 0x100;                // in the other half than its list's end
+		memory_writeU32(NET_CMBUF + 0x100 + 0x1C, obj);
+		HLE_RbCmItemGuard(&h);
+		CHECK(h.instructionPointer == RB_DI_EXIT && s_rbDiSkippedAll == all + 4);
+		h.gpr[28] = item2 + 2;                        // unaligned
+		HLE_RbCmItemGuard(&h);
+		CHECK(h.instructionPointer == RB_DI_EXIT && s_rbDiSkippedAll == all + 5);
+		h.gpr[28] = item;                             // a list that doesn't reach its end: ended after 1M items
+		h.gpr[1] = 0x115D6DB0;
+		h.instructionPointer = 0;
+		for (uint32 i = 0; i <= RB_DI_MAX_RUN + 1 && h.instructionPointer != RB_DI_EXIT; i++)
+			HLE_RbCmItemGuard(&h);
+		CHECK(h.instructionPointer == RB_DI_EXIT && s_rbDiSkippedAll == all + 6);
+		HLE_RbCmItemGuard(&h);                        // a new walk after it
+		CHECK(h.instructionPointer == RB_DI_SITE + 4);
+		// the crash report's note: run 74's registers (pc 0x036F3C10 in the slot binder, lr 0x036DED50, ctr an import's entry)
+		PPCInterpreter_t c{};
+		c.instructionPointer = 0x036F3C10;
+		c.spr.LR = 0x036DED50;
+		c.spr.CTR = 0x00E05D44;
+		c.gpr[1] = 0x115D6D98;
+		c.gpr[10] = end;
+		c.gpr[28] = item2;
+		c.gpr[30] = 0x36621E40;
+		const std::string note = RbCgCrashNote(&c);
+		printf("0133: the crash report's note: %s\n", note.c_str());
+		CHECK(note.find("ctr 0x00e05d44 is an import's entry") != std::string::npos && note.find("isn't code") == std::string::npos);
+		CHECK(note.find("in the command manager's draw-item walk (0x036decc4") != std::string::npos);
+		CHECK(note.find("r10 0x" + fmt::format("{:08x}", end) + " (NU's command buffer's half 1 +0x1cc0") != std::string::npos);
+		CHECK(note.find("r28 0x" + fmt::format("{:08x}", item2) + " (NU's command buffer's half 1 +0x1700") != std::string::npos);
+		CHECK(note.find("r30 ") == std::string::npos);
+		c.instructionPointer = 0x03000000;
+		c.spr.LR = 0x03000000;
+		CHECK(RbCgCrashNote(&c).find("draw-item walk") == std::string::npos);
+		RbCmKeepLog("every 600 frames:");
+		CHECK(s_rbDiChecked == 0 && s_rbDiSkipped == 0 && s_rbDiSkippedAll == all + 6);
+		// installed where the code is the expected code (with 0131's or on its own)
+		s_rbCgOn = true;
+		RbCgInstall();
+		CHECK(!s_rbDiHooked);
+		memory_writeU32(RB_DI_SITE, RB_DI_WORD);
+		RbCgInstall();
+		CHECK(s_rbDiHooked && !s_rbCgHooked && memory_readU32(RB_DI_SITE) == (1u << 26));
+		memory_writeU32(RB_DI_SITE, RB_DI_WORD);
+		s_rbCgOn = false;
+		RbCgInstall();
+		CHECK(!s_rbDiHooked);
+		s_rbCgOn = true;
+		memory_writeU32(RB_DI_SITE, 0);
+		memset(memory_base + NET_CM, 0, 0x130);
+		memory_writeU32(0x368DF040, 0);
+		s_rbNuCm = 0;
+	}
+	s_rbLastRenderOn = false;
 	s_rbEvenMode = RB_EVEN_OFF;
 	s_netChecksumFn = nullptr;
 	s_rbMode = RB_OFF;
@@ -5225,7 +5687,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0132" && build.size() >= 20);
+	CHECK(patches == "0101-0133" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -5239,7 +5701,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0132, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0133, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -5932,6 +6394,7 @@ int main()
 	TestEven0124();                                      // 0124
 	TestCmKeep0131();                                    // 0131
 	TestCmMerge0132();                                   // 0132
+	TestLastRender0133();                                // 0133
 	TestGame0127();                                      // 0125 - 0127
 	TestGpu0129();
 	TestGame0128();                                      // 0128

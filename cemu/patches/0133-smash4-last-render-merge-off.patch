@@ -1,0 +1,431 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 74's N4 (0101 - 0132): both games crashed after GO, at the same game frame (guest 278,
+host 277, re-running 279 .. 280 / 278 .. 279, ~0.2 s after a restore), with identical registers: NU::CommandManager (r1 0x115D6D98) in
+its draw-item walk (0x036DECC4: a node's slot binds through [[r30] + 0x64] = 0x036F3AC4, then its draw items from r28 = [node + 0xC] to
+r27 = [[node + 0x10] + 0x34], each's next at +0x34, each's object at +0x1C called through [[object] + 0x3C]) read guest 0 (an item's
+object word 0, read through at 0x036DEDAC); the item 0x3A042420 (half 1 + 0x16A0), the list's end 0x3A042A40 (+0x1CC0); the report's
+pc 0x036F3C10 / lr 0x036DED50 are the binder's last import call and its return into the walk (ctr 0x00E05D44: that import's entry in
+Cemu's trampoline area, not data). The draw items are built in the half's step part; 0132's merge kept the scene render's nodes while
+it put the save point's step part back under them, so where the step part changed (the logs' frame 250 merge: a fat live save, +0xD120,
+nothing kept, 1124 words put back) the nodes it kept pointed into other bytes. Not provable byte by byte (the minidumps hold no guest
+memory); the mechanism, the registers and 0132's restore lines agree, and a model with renders allocated before the live save and linked
+after it shows the merge's crash. Now: CEMU_SMASH4_RB_CM_MERGE is off by default (1 / on: 0132's merge, a test; it turns the next part
+off) and a restore puts the half back whole as 0131. The frame 0131's put-back drops (the live render K's scene, run 73's choppiness)
+comes from the batch instead (CEMU_SMASH4_RB_LAST_RENDER, on by default; 0 / off): the kick of the batch's last re-run pass (s_frame + 1
+>= the batch's last frame) isn't marked a re-run kick, so 0023 doesn't skip its render and the first live pass's hand-over after the batch
+presents the re-run frame K's scene (the corrected one). Its present (0040's credit) is owed until the next live kick or a present made
+while the half being built isn't the one the render began on (NU's command manager presents the half it runs), and at a restore the live
+render's present is taken back (only when the render the last kick started was made and gave a credit; an owed one dropped; an earlier
+hand-over's present still to come keeps its credit). Needs 0023's render hook, 0030's kick hook and 0040's rule (else off, said at start).
+And the walk is checked (CEMU_SMASH4_RB_CM_GUARD, as 0131's): a hook at 0x036DED68 (lwz r0, 0x38(r28): each item, also the loop's back
+edge; installed when the word is 0x801C0038) checks the item (readable, in the half its list's end is in when both are in the buffer,
+its object readable with a vtable in the game's data and a function in the code at +0x3C; a walk over 1M items ends too) and else ends
+the walk at its exit 0x036DEFF8 (the rest of the list not drawn), the first 16 logged "[rb] 0133: the command manager's draw item ... not
+drawn at 0x036ded68 ...". The crash report's 0131 note: a ctr in 0x00E00000 - 0x00FFFFFF is an import's entry; a pc or lr in the walk or
+its binder is named with r28 / r27 and the guard's counts; every register holding an address in NU's command buffer is listed with its
+half / offset and 8 words. Lines: at start "[rb] 0133: a batch's last re-run pass's scene render made, its present the first after the
+batch ...; NU's command buffer at a restore put back whole as 0131 (the merge off, the default); the command manager's draw items checked
+before it draws them (0x036DED68) ..."; every 600 frames "[rb] ... 0133: a batch's last re-run pass's scene render (made, ...): kicked N,
+made N, its present given at the next live kick N; at the restores the live render's present taken back N (...); presents shown while a
+batch ran N" (after 0040's line) and "[rb] ... 0133: the command manager's draw items (0x036ded68, CEMU_SMASH4_RB_CM_GUARD=on): checked N,
+lists ended at a bad item N (N in the session)" (after 0132's). Patch list 0101-0133. Applied after 0132 at Cemu
+29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestLastRender0133: 0132's model with a draw item
+per step node and render nodes holding items (the state's node's and their own), the kick, render and present decided by the probe's own
+functions, 1500 frames with a correction at every update: no bad item, list or node, no stale present, every frame's scene shown once
+(the corrected one where re-run), the state the straight run's, with the command manager presenting at the hand-over, late, or after the
+restore, with renders before the live save and renders allocated before it and linked after it; 0132's merge in the same model: lists
+into other bytes (the crash); the keep off: run 72's raw-data nodes; the last render off: a stale present after every restore (run 73);
+the take-back by hand, the guard, the crash note, the install) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0133",
+docs/rollback-phase3.md "Run 74: 0132 crashed after GO (0133)".
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 8e268ea..e60925f 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -4413,7 +4413,7 @@ namespace Smash4Probe
+ 	}
+ 	static int RbNuCmHalf();                          // 0123: the half of NU's command buffer in use (-1: not known); with 0051's look below
+ 	static void RbCmKeepAtSave(RbFrame& r);           // 0131: the half's step part kept with the save point (below, with 0123)
+-	static std::string RbCgCrashNote(uint32 ctr, uint32 r3); // 0131: a crash report's note on a call into data (below)
++	static std::string RbCgCrashNote(const PPCInterpreter_t* h); // 0131: a crash report's note on a call into data (below); 0133: the item walk
+ 
+ 	static void RbSave(uint64 k, bool live)
+ 	{
+@@ -5668,7 +5668,7 @@ namespace Smash4Probe
+ 					h->spr.CTR);
+ 				for (int i = 0; i < 32; i++)
+ 					guest += fmt::format(" {:x}", h->gpr[i]);
+-				guest += RbCgCrashNote(h->spr.CTR, h->gpr[3]); // 0131: a call through a pointer into data, the object it was read from
++				guest += RbCgCrashNote(h); // 0131: a call through a pointer into data, the object it was read from
+ 			}
+ 			const uint64 at = rec->NumberParameters >= 2 ? (uint64)rec->ExceptionInformation[1] : 0;
+ 			const uint64 base = (uint64)(uintptr_t)memory_base;
+@@ -6368,9 +6368,44 @@ namespace Smash4Probe
+ 	static uint32 s_rbRenderObj = 0, s_rbRenderThread = 0;   // 0032: the render loop's object and thread
+ 	constexpr uint32 RB_KICK_SITE = 0x03302E88, RB_KICK_WORD = 0x3863263C;   // addi r3, r3, 0x263C (then b OSSignalEvent)
+ 	static uint32 s_rbRenderObjKick = 0;
++	// ---- 0133: a batch's last re-run pass's scene render made; the live render's present taken back at the restore ----
++	// Run 74's N4 (0132) crashed on both sides at the same frame (278, the guest's re-running 279 .. 280 0.2 s after the restore of frame
++	// 281): NU's command manager walking a list's draw items (0x036DECC4: the items from [node + 0xC] to [[node + 0x10] + 0x34], each's next
++	// at +0x34, its object at +0x1C called through [[object] + 0x3C]) read an item (0x3A042420, half 1 + 0x16A0) whose object word was 0.
++	// The scene render's nodes hold such items, built in the half's step part; 0132 kept the render's nodes past the save while it put the
++	// save point's step part back under them, so where the step part's layout had changed (a fat live save: the render's links before the
++	// save) the nodes it kept pointed at other bytes. The merge can't be made safe (the nodes' items aren't known without walking every
++	// node kind), so it is off by default now (CEMU_SMASH4_RB_CM_MERGE=1: 0132's merge, a test) and the restore puts the half back whole as
++	// 0131 does. The frame that put-back drops (the live render K's scene) comes from the batch instead: the last re-run pass (the one that
++	// steps K again) kicks a render that is made (0023 skips the others), as a live pass's is, so the first live pass's hand-over after the
++	// batch presents the re-run frame K's scene, the corrected one. The live render K's present (0040's credit) is taken back at the
++	// restore (its nodes are gone), and the last render's present is owed until the next live kick (that pass's hand-over holds its nodes;
++	// before it, the command manager may still present the batch's last hand-over, which holds no scene), or from the first present made
++	// while the half being built isn't the one that render built into (the command manager presents the half it runs: the render's, once
++	// the next hand-over flipped them; NU's command manager's object from 0123). One present shown per live frame as before, each with a
++	// scene. CEMU_SMASH4_RB_LAST_RENDER: on (default; needs 0023's and 0030's hooks and 0040's rule), 0 / off
++	static bool s_rbLastRenderOn = false;             // set by the settings (on unless CEMU_SMASH4_RB_LAST_RENDER=0 or the merge is on)
++	static std::atomic<bool> s_rbKickLast{ false };   // the last kick was a batch's last re-run pass's: its render is made, its present owed
++	static std::atomic<int> s_rbPresentOwed{ 0 };     // that render's present, given at the next live kick (or present of its half)
++	static std::atomic<int> s_rbOwedHalf{ -1 };       // the half of NU's command buffer in use when that render began (-1: not known)
++	static int RbPrCmHalf();                          // the half in use, read only (below, with 0123's)
++	static std::atomic<uint64> s_rbRenderSeq{ 0 };    // the renders made (their render function called)
++	static std::atomic<uint64> s_rbKickSeq{ 0 };      // s_rbRenderSeq at the last kick: more now = the kicked render was made
++	static std::atomic<bool> s_rbLastMadeCredited{ false }; // the latest render made gave a present credit (not owed, not over the cap)
++	static std::atomic<uint64> s_rbLrKicks{ 0 }, s_rbLrMade{ 0 }, s_rbLrGiven{ 0 }, s_rbLrTaken{ 0 }, s_rbLrTakenOwed{ 0 }, s_rbLrNone{ 0 },
++		s_rbLrBatchShown{ 0 };
++	static void RbPresentOwedGive();
+ 	static void HLE_RbRenderKick(PPCInterpreter_t* h)
+ 	{
+-		s_rbKickRerun = s_rbRerun && RbActive();
++		const bool rerun = s_rbRerun && RbActive();
++		const bool last = rerun && s_rbLastRenderOn && s_frame + 1 >= s_rbToFrame;   // 0133: this pass steps the batch's last frame
++		s_rbKickRerun = rerun && !last;
++		s_rbKickLast.store(last);
++		s_rbKickSeq.store(s_rbRenderSeq.load());
++		if (last)
++			s_rbLrKicks.fetch_add(1, std::memory_order_relaxed);
++		else if (!rerun)
++			RbPresentOwedGive();                      // 0133: this live pass's hand-over holds the batch's last render
+ 		RbPsMark(RBPS_KICK);                          // 0065 (0109: 0066's kick image and 0067's kick clock removed)
+ 		s_rbRenderObjKick = h->gpr[3];                // 0032: the render loop's object (its start event at + 0x263C)
+ 		s_rbKickBegun = s_rbRenderBegun.load();       // 0035: the render loop's iterations begun so far
+@@ -6402,15 +6437,69 @@ namespace Smash4Probe
+ 		if (!s_rbSession)
+ 			return;
+ 		s_rbPrRenders.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbKickLast.load())
++		{
++			s_rbLrMade.fetch_add(1, std::memory_order_relaxed);   // 0133: a batch's last render: its present owed until the next live kick
++			s_rbLastMadeCredited.store(false);
++			s_rbOwedHalf.store(RbPrCmHalf());
++			s_rbPresentOwed.store(1);
++			s_rbRenderSeq.fetch_add(1);
++			return;
++		}
+ 		const int c = s_rbPresentCredit.load();
+ 		if (c < RB_PRESENT_CREDIT_MAX)
+ 			s_rbPresentCredit.store(c + 1);
+ 		else
+ 			s_rbPrCapped.fetch_add(1, std::memory_order_relaxed);
++		s_rbLastMadeCredited.store(c < RB_PRESENT_CREDIT_MAX);
++		s_rbRenderSeq.fetch_add(1);
++	}
++	// 0133: the next live kick: the batch's last render's present given
++	static void RbPresentOwedGive()
++	{
++		if (s_rbPresentOwed.exchange(0) <= 0)
++			return;
++		const int c = s_rbPresentCredit.load();
++		if (c < RB_PRESENT_CREDIT_MAX)
++			s_rbPresentCredit.store(c + 1);
++		else
++			s_rbPrCapped.fetch_add(1, std::memory_order_relaxed);
++		s_rbLrGiven.fetch_add(1, std::memory_order_relaxed);
++	}
++	// 0133: a restore (the render the last kick started has called its render function: 0032 / 0035 waited for it) put the half back
++	// without that render's nodes: its present taken back. Only that one: a present of an earlier hand-over the command manager hasn't
++	// made yet (its vsync wait woken by 0026) keeps its credit
++	static void RbPresentAtRestore()
++	{
++		if (!s_rbLastRenderOn)
++			return;
++		const bool made = s_rbRenderSeq.load() != s_rbKickSeq.load();
++		if (s_rbPresentOwed.exchange(0) > 0)
++			s_rbLrTakenOwed.fetch_add(1, std::memory_order_relaxed);   // a batch's last render, a new batch right after it
++		else if (made && s_rbLastMadeCredited.load())
++		{
++			const int c = s_rbPresentCredit.load();
++			if (c > 0)
++			{
++				s_rbPresentCredit.store(c - 1);
++				s_rbLrTaken.fetch_add(1, std::memory_order_relaxed);
++			}
++			else
++				s_rbLrNone.fetch_add(1, std::memory_order_relaxed);    // its present already made (the credit order: render, then present)
++		}
++		else
++			s_rbLrNone.fetch_add(1, std::memory_order_relaxed);
++		s_rbLastMadeCredited.store(false);
+ 	}
+ 	// a present off the logic thread: true = not shown
+ 	static bool RbPresentByRenders()
+ 	{
++		if (s_rbPresentOwed.load() > 0)               // 0133: the half presented is the batch's last render's (the half being built isn't)
++		{
++			const int oh = s_rbOwedHalf.load(), h = oh >= 0 ? RbPrCmHalf() : -1;
++			if (h >= 0 && h != oh)
++				RbPresentOwedGive();
++		}
+ 		const int c = s_rbPresentCredit.load();
+ 		const bool made = c > 0;
+ 		if (made)
+@@ -6430,6 +6519,8 @@ namespace Smash4Probe
+ 			return true;
+ 		}
+ 		s_rbPrShown.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbRerun)
++			s_rbLrBatchShown.fetch_add(1, std::memory_order_relaxed); // 0133: shown while a batch ran (an earlier hand-over's present)
+ 		s_rbFpsPresents++;
+ 		return false;
+ 	}
+@@ -6440,6 +6531,11 @@ namespace Smash4Probe
+ 			when, s_sessionIndex, s_frame, s_rbPresentRule == RB_PRESENTS_RENDERS ? "one per scene render made" : "CEMU_SMASH4_RB_PRESENTS=kick: counted only",
+ 			s_rbPrRenders.exchange(0), s_rbPrShown.exchange(0), s_rbPrSkipped.exchange(0), s_rbPrIdle.exchange(0), RB_PRESENT_CREDIT_MAX,
+ 			s_rbPrCapped.exchange(0), s_rbPrKickDiffer.exchange(0));
++		Log("[rb] {} session {} frame {}: 0133: a batch's last re-run pass's scene render ({}): kicked {}, made {}, its present given at the next "
++			"live kick {}; at the restores the live render's present taken back {} (a batch's last render's, a new batch right after it, {}; none to "
++			"take back {}); presents shown while a batch ran {}", when, s_sessionIndex, s_frame, s_rbLastRenderOn ? "made, CEMU_SMASH4_RB_LAST_RENDER=on" :
++			"off", s_rbLrKicks.exchange(0), s_rbLrMade.exchange(0), s_rbLrGiven.exchange(0), s_rbLrTaken.exchange(0), s_rbLrTakenOwed.exchange(0),
++			s_rbLrNone.exchange(0), s_rbLrBatchShown.exchange(0));
+ 	}
+ 
+ 	bool SkipPresent(uint32 kind)
+@@ -10426,6 +10522,12 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	static int RbPrCmHalf()                           // 0133: off the logic thread too (nothing looked for, nothing written)
++	{
++		const uint32 cm = s_rbNuCm;
++		int h = -1;
++		return cm && RbNuCmValid(cm, &h) ? h : -1;
++	}
+ 	static int RbNuCmHalf()
+ 	{
+ 		if (s_rbEvenMode == RB_EVEN_OFF)
+@@ -10674,7 +10776,8 @@ namespace Smash4Probe
+ 	// same. Where they can't be merged (a word both P and the render changed from B, the render's nodes past B's write pointer where P's
+ 	// step part reaches, no live save B to compare with on the same half) the half is put back whole as 0131 does (that frame's scene
+ 	// lost, counted, the first 8 logged).
+-	static bool s_rbCmMergeOn = true;
++	// 0133: off by default (run 74's crash, above HLE_RbRenderKick): CEMU_SMASH4_RB_CM_MERGE=1 turns it on (and 0133's last render off)
++	static bool s_rbCmMergeOn = false;
+ 	static uint64 s_rbCmkSerialNext = 0;
+ 	static uint64 s_rbCmmMerged = 0, s_rbCmmPut = 0, s_rbCmmKept = 0, s_rbCmmLiveBytes = 0;
+ 	static uint64 s_rbCmmOverlap = 0, s_rbCmmBoth = 0, s_rbCmmNoBase = 0, s_rbCmmEarly = 0;
+@@ -11088,11 +11191,92 @@ namespace Smash4Probe
+ 		h->instructionPointer = c.exit;
+ 	}
+ 
++	// ---- 0133: the command manager's draw-item walk checked ----
++	// Run 74's crash (above HLE_RbRenderKick): the walk at 0x036DECC4 (a node's slot binds through 0x036F3AC4, then its draw items from
++	// r28 = [node + 0xC] to r27 = [[node + 0x10] + 0x34], each's next at +0x34) read the object word (+0x1C) of an item the merge had left
++	// pointing into other bytes: 0, read through at 0x036DEDAC. Each item is checked where the walk reads it (0x036DED68, lwz r0, 0x38(r28),
++	// also the loop's back edge): readable, in the half its list's end is in when both are in NU's command buffer, its object readable with
++	// a vtable in the game's data and a function in the code at +0x3C; else the walk ends there (0x036DEFF8, its own exit: the rest of the
++	// list isn't drawn, the frame's draws lost instead of a crash). A walk over 1M items (a list that doesn't reach its end) ends too.
++	// CEMU_SMASH4_RB_CM_GUARD as 0131's
++	constexpr uint32 RB_DI_SITE = 0x036DED68, RB_DI_WORD = 0x801C0038, RB_DI_EXIT = 0x036DEFF8;   // lwz r0, 0x38(r28); cmpwi r26, 0
++	constexpr uint32 RB_DI_WALK = 0x036DECC4, RB_DI_WALK_END = 0x036DF050, RB_DI_BIND = 0x036F3AC4, RB_DI_BIND_END = 0x036F3CCC;
++	constexpr uint32 RB_DI_MAX_RUN = 1u << 20;
++	static bool s_rbDiHooked = false;
++	static std::atomic<uint64> s_rbDiChecked{ 0 }, s_rbDiSkipped{ 0 }, s_rbDiSkippedAll{ 0 };
++	static std::atomic<uint32> s_rbDiLogged{ 0 };
++	static thread_local uint32 t_rbDiEnd = 0, t_rbDiSp = 0, t_rbDiRun = 0;
++	static const char* const RB_DI_WHY[] = { "", "the item isn't readable", "the item isn't in the half its list's end is in",
++		"its object word isn't a readable object", "its object's vtable isn't the game's", "its object's draw function (+0x3C) isn't code",
++		"the list doesn't reach its end (over 1M items)" };
++	static int RbCgHalfOf(uint32 a)
++	{
++		RbCmAlloc m;
++		if (!s_rbNuCm || !RbCmAllocRead(s_rbNuCm, 0x24, m))
++			return -1;
++		const uint32 b0 = memory_readU32(s_rbNuCm + 0x30), b1 = memory_readU32(s_rbNuCm + 0x34);
++		return a >= b0 && a - b0 < m.size ? 0 : a >= b1 && a - b1 < m.size ? 1 : -1;
++	}
++	static int RbDiItemCheck(uint32 item, uint32 end, uint32& obj, uint32& vt, uint32& fn)
++	{
++		obj = vt = fn = 0;
++		if (item < 0x10000000 || (item & 3) || !memory_isAddressRangeAccessible(item, 0x40))
++			return 1;
++		const int hi = RbCgHalfOf(item), he = RbCgHalfOf(end);
++		if (hi >= 0 && he >= 0 && hi != he)
++			return 2;
++		obj = memory_readU32(item + 0x1C);
++		if (obj < 0x10000000 || (obj & 3) || !memory_isAddressRangeAccessible(obj, 4))
++			return 3;
++		vt = memory_readU32(obj);
++		if (vt < 0x10000000 || vt >= RB_DATA_END || (vt & 3) || !memory_isAddressRangeAccessible(vt + 0x3C, 4))
++			return 4;
++		fn = memory_readU32(vt + 0x3C);
++		return RbCgCode(fn) ? 0 : 5;
++	}
++	static void HLE_RbCmItemGuard(PPCInterpreter_t* h)
++	{
++		const uint32 item = h->gpr[28], end = h->gpr[27];
++		s_rbDiChecked.fetch_add(1, std::memory_order_relaxed);
++		if (end == t_rbDiEnd && h->gpr[1] == t_rbDiSp)
++			t_rbDiRun++;
++		else
++		{
++			t_rbDiEnd = end;
++			t_rbDiSp = h->gpr[1];
++			t_rbDiRun = 0;
++		}
++		uint32 obj = 0, vt = 0, fn = 0;
++		const int why = t_rbDiRun > RB_DI_MAX_RUN ? 6 : RbDiItemCheck(item, end, obj, vt, fn);
++		if (!why)
++		{
++			h->gpr[0] = memory_readU32(item + 0x38);  // the displaced lwz r0, 0x38(r28)
++			h->instructionPointer = RB_DI_SITE + 4;
++			return;
++		}
++		t_rbDiRun = 0;
++		s_rbDiSkipped.fetch_add(1, std::memory_order_relaxed);
++		s_rbDiSkippedAll.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbDiLogged.fetch_add(1) < 16)
++		{
++			const std::string where = RbCgWhere(item), whereEnd = RbCgWhere(end);
++			Log("[rb] 0133: the command manager's draw item 0x{:08x}{} not drawn at 0x{:08x} (the draw-item walk 0x{:08x}, its list's end 0x{:08x}{}): "
++				"{} (object 0x{:08x}, vtable 0x{:08x}, function 0x{:08x}); the rest of its list skipped; frame {}{}, {:.1f} ms after the restore of frame {}",
++				item, where.empty() ? "" : " (" + where + ")", RB_DI_SITE, RB_DI_WALK, end, whereEnd.empty() ? "" : " (" + whereEnd + ")", RB_DI_WHY[why],
++				obj, vt, fn, s_frame, s_rbRerun ? fmt::format(", re-running {} .. {}", s_rbFromFrame, s_rbToFrame) : std::string(),
++				s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e6 : 0.0, s_rbLastRestoreFrame);
++		}
++		h->instructionPointer = RB_DI_EXIT;
++	}
++
+ 	static void RbCgInstall()
+ 	{
+ 		s_rbCgHooked = false;
++		s_rbDiHooked = false;
+ 		if (!s_rbCgOn)
+ 			return;
++		if (memory_readU32(RB_DI_SITE) == RB_DI_WORD)  // 0133: the draw-item walk, on its own
++			s_rbDiHooked = HookExact(RB_DI_SITE, RB_DI_WORD, "rbCmItemGuard", "rollback: the command manager's draw-item walk (0133)");
+ 		bool all = true;
+ 		for (auto& c : RB_CG_SITES)
+ 			all = all && memory_readU32(c.site) == c.word;
+@@ -11107,11 +11291,40 @@ namespace Smash4Probe
+ 		s_rbCgHooked = n == 3;
+ 	}
+ 
+-	// 0131: the crash report's note on a call through a pointer into data (ctr not code) and the object r3 it was made for
+-	static std::string RbCgCrashNote(uint32 ctr, uint32 r3)
++	// 0131: the crash report's note on a call through a pointer into data (ctr not code) and the object r3 it was made for. 0133: a ctr in
++	// Cemu's trampoline / import area (0x00E00000 - 0x00FFFFFF: run 74's 0x00E05D44, a GX2 call's entry) is an import, not data; and
++	// where the crash is in (or returned from a call to) the command manager's draw-item walk (run 74: pc 0x036F3C10 in the slot binder,
++	// lr 0x036DED50), that's said; and every register holding an address in NU's command buffer is listed with 8 words there
++	static std::string RbCgCrashNoteCall(uint32 ctr, uint32 r3);
++	static std::string RbCgCrashNote(const PPCInterpreter_t* h)
++	{
++		std::string s = RbCgCrashNoteCall(h->spr.CTR, h->gpr[3]);
++		const uint32 pc = h->instructionPointer, lr = h->spr.LR;
++		auto in = [](uint32 a, uint32 b, uint32 e) { return a >= b && a < e; };
++		if (in(pc, RB_DI_WALK, RB_DI_WALK_END) || in(lr, RB_DI_WALK, RB_DI_WALK_END) || in(pc, RB_DI_BIND, RB_DI_BIND_END))
++			s += fmt::format("; 0133: in the command manager's draw-item walk (0x{:08x}; its slot binder 0x{:08x}; the item r28 0x{:08x}, the list's end "
++				"r27 0x{:08x}; the guard at 0x{:08x} {}, {} items checked, {} lists ended)", RB_DI_WALK, RB_DI_BIND, h->gpr[28], h->gpr[27], RB_DI_SITE,
++				s_rbDiHooked ? "on" : "not hooked", s_rbDiChecked.load(), s_rbDiSkippedAll.load());
++		uint32 listed = 0;
++		for (uint32 r = 3; r < 32 && listed < 8; r++)
++		{
++			const uint32 a = h->gpr[r];
++			const std::string where = RbCgWhere(a);
++			if (where.empty() || !memory_isAddressRangeAccessible(a & ~3u, 0x20))
++				continue;
++			listed++;
++			s += fmt::format("; 0133: r{} 0x{:08x} ({}):", r, a, where);
++			for (uint32 o = 0; o < 0x20; o += 4)
++				s += fmt::format(" {:08x}", memory_readU32((a & ~3u) + o));
++		}
++		return s;
++	}
++	static std::string RbCgCrashNoteCall(uint32 ctr, uint32 r3)
+ 	{
+ 		if (RbCgCode(ctr))
+ 			return "";
++		if (ctr >= 0x00E00000 && ctr < 0x01000000)
++			return fmt::format("; 0133: ctr 0x{:08x} is an import's entry (Cemu's trampoline area: the last call made through one)", ctr);
+ 		std::string s = fmt::format("; 0131: ctr 0x{:08x} isn't code (a call through a word read from data", ctr);
+ 		const std::string where = RbCgWhere(r3);
+ 		if (r3 >= 0x10000000 && memory_isAddressRangeAccessible(r3, 0x20))
+@@ -11165,6 +11378,9 @@ namespace Smash4Probe
+ 		s_rbCmkRestores = s_rbCmkSame = s_rbCmkDiffer = s_rbCmkDiffWords = s_rbCmkWpDiffer = s_rbCmkWritten = 0;
+ 		s_rbCmkOther = s_rbCmkBusy = s_rbCmkNotKept = 0;
+ 		s_rbCgChecked = s_rbCgSkipped = 0;
++		Log("[rb] {} session {} frame {}: 0133: the command manager's draw items (0x{:08x}, CEMU_SMASH4_RB_CM_GUARD={}): checked {}, lists ended at a bad "
++			"item {} ({} in the session)", when, s_sessionIndex, s_frame, RB_DI_SITE, !s_rbCgOn ? "off" : s_rbDiHooked ? "on" : "not hooked",
++			s_rbDiChecked.exchange(0), s_rbDiSkipped.exchange(0), s_rbDiSkippedAll.load());
+ 	}
+ 
+ 	static void RbEfLog(const char* when)
+@@ -12843,6 +13059,7 @@ namespace Smash4Probe
+ 				RbEvenAfterRestore(K, p0, h == RbRec(p0).cmHalf); // 0124: and the slips
+ 		}
+ 		RbCmKeepAfterRestore(K, p0);                  // 0131: the half's step part (the nodes the restored state points at) the save point's
++		RbPresentAtRestore();                         // 0133: the live render's present taken back (its nodes went with the put-back)
+ 		if (!s_rbEfBlocks.empty())
+ 			s_rbEfRestores++;                         // 0051
+ 		s_gcRestores.fetch_add(1, std::memory_order_relaxed); // 0049
+@@ -13297,7 +13514,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0132";
++	static std::string s_netHelloPatches = "0101-0133";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -15554,8 +15771,10 @@ namespace Smash4Probe
+ 			s_rbCmKeepMode = IEq(ck, "count") ? RB_CMK_COUNT : (!strcmp(ck, "0") || IEq(ck, "off")) ? RB_CMK_OFF : RB_CMK_ON;
+ 		s_rbCgOn = !(Setting("CEMU_SMASH4_RB_CM_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_GUARD"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_GUARD"), "off")));     // 0131
+-		s_rbCmMergeOn = !(Setting("CEMU_SMASH4_RB_CM_MERGE") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_MERGE"), "0") ||
+-			IEq(Setting("CEMU_SMASH4_RB_CM_MERGE"), "off")));     // 0132
++		s_rbCmMergeOn = Setting("CEMU_SMASH4_RB_CM_MERGE") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_MERGE"), "1") ||
++			IEq(Setting("CEMU_SMASH4_RB_CM_MERGE"), "on"));       // 0132; 0133: off unless asked for
++		s_rbLastRenderOn = !s_rbCmMergeOn && !(Setting("CEMU_SMASH4_RB_LAST_RENDER") && (!strcmp(Setting("CEMU_SMASH4_RB_LAST_RENDER"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_LAST_RENDER"), "off")));  // 0133
+ 		s_rbDcOn = !(Setting("CEMU_SMASH4_RB_DL_CALL") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_CALL"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_CALL"), "off")));       // 0057
+ 		s_rbRcMode = 2;                               // 0058
+@@ -15681,6 +15900,15 @@ namespace Smash4Probe
+ 		// 0040: a present is owed per scene render made, which needs 0023's hook on the render call
+ 		if (s_rbPresentRule == RB_PRESENTS_RENDERS && !s_rbSkipRenderHooked)
+ 			s_rbPresentRule = RB_PRESENTS_KICK;
++		const bool lastAsked = s_rbLastRenderOn;      // 0133: the last render needs the render's hook, the kick's and 0040's rule
++		s_rbLastRenderOn = s_rbLastRenderOn && s_rbSkipRenderHooked && kickHooked && s_rbPresentRule == RB_PRESENTS_RENDERS;
++		Log("[rb] 0133: a batch's last re-run pass's scene render {}; NU's command buffer at a restore {}; the command manager's draw items {}",
++			s_rbLastRenderOn ? "made, its present the first after the batch; the live render's present taken back at the restore (on, the default)" :
++			lastAsked ? "skipped as the others (0023's render hook, 0030's kick hook or 0040's rule missing)" : s_rbCmMergeOn ?
++			"skipped as the others (off: CEMU_SMASH4_RB_CM_MERGE=1)" : "skipped as the others (off: CEMU_SMASH4_RB_LAST_RENDER=0)",
++			s_rbCmMergeOn ? "merged with the live render's nodes (CEMU_SMASH4_RB_CM_MERGE=1: 0132's merge, which crashed run 74)" :
++			"put back whole as 0131 (the merge off, the default)", !s_rbCgOn ? "not checked (CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbDiHooked ?
++			"checked before it draws them (0x036DED68): an item whose object isn't one ends its list (on)" : "not checked (the code isn't the expected code)");
+ 		Log("[rb] 0040: the command manager's presents during rollbacks {}; draws from the effect heap's free blocks {}",
+ 			s_rbPresentRule == RB_PRESENTS_RENDERS ? "shown once per scene render made" : Setting("CEMU_SMASH4_RB_PRESENTS") ?
+ 			"follow the kicking pass (CEMU_SMASH4_RB_PRESENTS=kick)" : "follow the kicking pass (0023's render hook isn't installed)",
+@@ -15723,8 +15951,8 @@ namespace Smash4Probe
+ 				"not checked (the code isn't the expected code)");
+ 			if (s_rbCmKeepMode == RB_CMK_ON)
+ 				Log("[rb] 0132: a restore's put-back {}; presents counted by the GPU's draws since the one before", s_rbCmMergeOn ?
+-					"merged with what the live frame's scene render added after the live save (on, the default): the save point's part put back, the "
+-					"render's links and nodes kept" : "whole, as 0131 (off: CEMU_SMASH4_RB_CM_MERGE=0)");
++					"merged with what the live frame's scene render added after the live save (on: CEMU_SMASH4_RB_CM_MERGE=1): the save point's part "
++					"put back, the render's links and nodes kept" : "whole, as 0131 (off, 0133's default)");
+ 			Log("[rb] 0069: other threads' view-ring binds during a batch {}", s_rbVbMode == 1 ?
+ 				"given a copy of the bytes as the bind finds them (CEMU_SMASH4_RB_EFT_VIEWBIND=fresh, 0070's default)" : s_rbVbMode == 2 ?
+ 				"left on the ring (CEMU_SMASH4_RB_EFT_VIEWBIND=ring)" : "as 0058 sets (CEMU_SMASH4_RB_EFT_VIEWBIND=copy)");
+@@ -16382,6 +16610,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[0].hle, HLE_RbCmGuard<0>); // 0131
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[1].hle, HLE_RbCmGuard<1>);
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[2].hle, HLE_RbCmGuard<2>);
++		osLib_addFunction("smash4probe", "rbCmItemGuard", HLE_RbCmItemGuard); // 0133
+ 		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
+ 		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);
+ 		osLib_addFunction("smash4probe", "rbNusCmdAlloc", HLE_RbNusCmdAlloc); // 0036

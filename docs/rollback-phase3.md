@@ -1167,6 +1167,75 @@ If it is still choppy with "right after a restore" drawing in full, the cause is
 right after a restore is high with "merged" high too, the render's nodes aren't the only words it loses (the 0132 restore lines give
 the write pointers: send them).
 
+## Run 74: 0132 crashed after GO (0133)
+
+**What happened.** N4 on the build with 0101 - 0132 (two Cemus over loopback, the host on the C8 tape, the guest live): "Both games
+crashed after GO". Both sides wrote a crash report and a minidump at the same game frame (guest 278, host 277), each re-running two
+frames (279 .. 280 / 278 .. 279) about 0.2 s after a restore, with identical registers.
+
+**What the reports and logs say** (N4J / N4H probe logs and minidumps; untrusted files read as data only):
+- The crash: an access violation on NU::CommandManager's thread (r1 `0x115D6D98`) reading guest `0x00000000`; guest pc `0x036F3C10`,
+  lr `0x036DED50`, ctr `0x00E05D44`; r10 `0x3A042A40`, r28 `0x3A042420`, r30 `0x36621E40`, r31 `0x39E40A80`.
+- The code (the RPX): `0x036DECC4` is the command manager's execution of a draw node. It binds the node's slots through the render
+  context's `[[r30] + 0x64]` (`0x036F3AC4`, the slot binder: slots 0 / 3 / 4, an import call per changed slot) and then walks the node's
+  draw items from r28 = `[node + 0xC]` to r27 = `[[node + 0x10] + 0x34]` (the loop at `0x036DED68` .. `0x036DEFF4`, each item's next at
+  +0x34), calling each item's object (+0x1C) through `[[object] + 0x3C]` (`lwz r3, 0x1C(r28)`; `lwz r12, 0(r3)` at `0x036DEDAC`).
+  `0x036DED50` (lr) is the return from the binder into the walk, where r10 = `[node + 0x10]` is loaded: r10 `0x3A042A40` (half 1 +0x1CC0)
+  and r28 `0x3A042420` (half 1 +0x16A0) are the item list's end and an item, both in NU's command buffer. pc `0x036F3C10` is the return
+  from the binder's last import call (Cemu's registers are as of that call; ctr `0x00E05D44` is that import's entry in Cemu's trampoline
+  area, not data as 0131's note read it). The read of guest 0 is the item's object word, 0, read through at `0x036DEDAC`.
+- 0132's restore lines (the first 8 a side): merges at most restores ("the save point's words put back 96 (its part to +0x1e00), the live
+  run's words kept 4 ..., the live nodes past it kept (+0x1e00 .. +0xcd40)"); three not merged because the step part shrank ("the scene
+  render's nodes past the live save's write pointer reach into the save point's part"); and the guest's frame 250: merged with a live
+  save that already held the render (+0xD120), nothing kept, 1124 words of the save point's part put back.
+- The minidumps hold Cemu's own memory around the crash, not the guest's command buffer: the item's bytes can't be read.
+
+**The cause.** The draw items the walk follows are built in the half's step part, and the scene render's nodes point at them. 0132's
+merge kept the render's nodes (and its links written after the live save) while it put the save point's step part back under them; where
+the step part's contents changed between the save point and the live frame (a different allocation sequence: frame 250's 1124 words),
+the nodes it kept pointed at other bytes, and the command manager's walk read an object word of 0. The merge's own checks (a word both
+sides changed, the render's nodes reaching into the save point's part) look at the half's words, not at what the nodes point to, which
+can't be known without walking every node kind: the merge can't be made safe. Not proven byte by byte (the merge at the crash isn't among
+the 8 logged, and the dumps don't hold the half); the registers, the code and the logged merges agree, and the test's model shows the
+merge's crash with a render allocated before the live save and linked after it.
+
+**0133** (`cemu/README.md`, "0133"):
+- **The merge is off by default** (`CEMU_SMASH4_RB_CM_MERGE=1`: 0132's merge, a test only): a restore puts the half back whole as 0131,
+  which ran run 73's match with no crash. That alone is safe but brings back run 73's choppy picture, so:
+- **The batch's last re-run pass's scene render is made** (`CEMU_SMASH4_RB_LAST_RENDER`, on by default): the kick of the pass that steps K
+  again isn't marked a re-run kick, so 0023 doesn't skip its render; it builds the corrected frame K's scene into the half the first live
+  pass after the batch hands over, and that present shows it. Its present is owed until the next live kick or a present made while the
+  half being built isn't the render's (the batch's last hand-over, which has no scene, doesn't get it). At the restore the live render's
+  present is taken back (its nodes went with the put-back); a present of an earlier hand-over still to come keeps its credit. One
+  present a live frame, each with a scene: run 73's frames without a scene don't come back.
+- **The walk is checked** at `0x036DED68` (each item, the loop's back edge too): an item that isn't readable, is in the other half from its
+  list's end, or whose object isn't one (vtable in the game's data, function in the code) ends the walk at its own exit, logged (16); a
+  walk over 1M items ends too. A frame's draws lost instead of a crash.
+- **The crash note** names the walk and its binder (with r28 / r27 and the guard's counts) when the pc or lr is in them, reads a ctr in
+  Cemu's trampoline area as an import, and lists every register holding an address in NU's command buffer with 8 words.
+- Tests: `TestLastRender0133` (the model: a draw item per step node, render nodes holding items, the probe's kick / render / present code,
+  1495 batches): no bad item or list, no stale present, every frame shown once, with three orders of the command manager's present and
+  with renders before or across the live save; 0132's merge in the same model crashes (18 lists into other bytes); the keep off: run 72's
+  crash; the last render off: run 73's stale presents. Both test files pass, also with AddressSanitizer and UBSan.
+
+**Run 75: what to look for.** N4 again on 0101 - 0133 (`patches-applied.txt` up to `0133-smash4-last-render-merge-off.patch`; no bat
+changed). The picture should be run 72's: smooth at 60, nothing drawn from another frame, no crash after GO or past the KOs. In both probe
+logs:
+- the startup line "[rb] 0133: a batch's last re-run pass's scene render made ... (on, the default); NU's command buffer at a restore put
+  back whole as 0131 (the merge off, the default); the command manager's draw items checked ... (on)" (if it says "skipped as the others"
+  or "not checked", a hook is missing: send the log);
+- the 600-frame "0133:" render line: "kicked" and "made" and "given" all near the restores' count, "taken back" near it too ("none to
+  take back" small), "presents shown while a batch ran" small;
+- 0040's line: presents shown ~600 per 600 frames; 0063's presents a second ~59.5 as in runs 72 / 73;
+- 0132's line: "merged 0" (the merge off), "presents by the GPU's draws: right after a restore" with about the draws avg of "the others"
+  and "none" near 0; 0129's draws checked back near run 72's (135 thousand or more per 600 frames in the match);
+- 0131's lines as in run 73 ("not run" 0) and the "0133: the command manager's draw items" line's "lists ended at a bad item" 0 (any
+  other count: the logged items say where);
+- 0039's draw wait in live passes: the last render's cost lands there (a few ms more a rollback is expected; if 0063's presents a second
+  drop well below 59, say so).
+If it crashes, the report's 0133 note lists the command buffer registers with their words: send both logs and dumps. If it is choppy
+with "right after a restore" drawing in full, send the clip: the cause is elsewhere.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

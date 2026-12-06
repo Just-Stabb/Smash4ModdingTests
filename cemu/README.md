@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0132 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0133 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -33,7 +33,8 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0129-smash4-gpu-guard-device-lost.patch` | Run 71's N3 (the guest's Vulkan device lost 9 ms after a restore, 28 frames after a KO): diagnostics with protection. Latte's draws checked before Vulkan gets them (garbage counts, instances, ranges and Cemu's 32-bit sums that wrap: not drawn, logged); every pipeline with robust vertex inputs; GX2DrawIndexedEx's index data kept and moved like the binds; VK_EXT_device_fault, VK_NV_device_diagnostic_checkpoints and the probe's `[rb] 0129: GPU FATAL` report (the frame, the last restore, the last command buffers and draws); the replay mispredicting (`CEMU_SMASH4_NET_REPLAY_PREDICT` / `_LAG` / `_SCHEDULE`): a game session's corrections on one Cemu |
 | `patches/0130-smash4-net-replay-any-build.patch` | Run 72's repro (N3's recording, made on 0128, refused on 0129: "the recording's build or setup differs: build: ..."): `CEMU_SMASH4_NET_REPLAY_BUILD=any` plays a recording of another build of this series, its hello's `patches` and `build` let through and logged (the result file, the screen, the checksum log); the protocol, GekkoNet's commit, the game's hashes, the window, the input size, the seeds and the match still compared, every frame still checked against the recording; the default stays strict; the hello's patch list 0101-0130 |
 | `patches/0131-smash4-cm-half-keep-guard.patch` | Run 72's N4 retry (both Cemus crashed at frame 2812, 0.2 ms after a restore, after DK's KO: NU's command manager called a node at its buffer half's +0x140 whose vtable word was an address): `CEMU_SMASH4_RB_CM_KEEP` (on by default; `count`; `0` / `off`) keeps the command buffer's half in use (to its write pointer, the lists being built, the small allocator) with each save point and puts it back at a restore on that half with the command manager idle; `CEMU_SMASH4_RB_CM_GUARD` (on; `0` / `off`) checks each node's vtable before the command manager calls it (a bad one is not run, with the rest of its list); the crash report names a ctr that isn't code; the hello's patch list 0101-0131 |
-| `patches/0132-smash4-cm-merge-render-nodes.patch` | Run 73's N4 (0131: no crash, but a choppy picture at full speed; 0129's draws a third of run 72's): 0131's put-back dropped the scene nodes the live frame's render added to the command buffer's half after the live save, so the present after every restore drew no scene. `CEMU_SMASH4_RB_CM_MERGE` (on by default; `0` / `off`: 0131's put-back) merges the save point's half with the live save at the step return and the half now: the save point's part put back, the render's later links and nodes kept (put back whole where they can't be merged, counted); a 600-frame `0132:` line with the merges, the keep's copy times and the presents' GPU draw counts (none right after a restore: a stale picture); the hello's patch list 0101-0132 |
+| `patches/0132-smash4-cm-merge-render-nodes.patch` | Run 73's N4 (0131: no crash, but a choppy picture at full speed; 0129's draws a third of run 72's): 0131's put-back dropped the scene nodes the live frame's render added to the command buffer's half after the live save, so the present after every restore drew no scene. `CEMU_SMASH4_RB_CM_MERGE` (on by default in 0132; 0133 turns it off by default: it crashed run 74) merges the save point's half with the live save at the step return and the half now: the save point's part put back, the render's later links and nodes kept (put back whole where they can't be merged, counted); a 600-frame `0132:` line with the merges, the keep's copy times and the presents' GPU draw counts (none right after a restore: a stale picture); the hello's patch list 0101-0132 |
+| `patches/0133-smash4-last-render-merge-off.patch` | Run 74's N4 (0132): both games crashed after GO at the same frame, NU's command manager's draw-item walk (0x036DECC4) reading an item whose object word was 0: 0132's merge kept the render's nodes over the save point's step part, whose draw items they point at. `CEMU_SMASH4_RB_CM_MERGE` off by default (the half put back whole, as 0131); instead the batch's last re-run pass's scene render is made (`CEMU_SMASH4_RB_LAST_RENDER`, on by default) and its present is the first after the batch, the live render's present taken back at the restore: one present a frame, each with a scene. The walk's items checked at 0x036DED68 (a bad one ends the list, logged; `CEMU_SMASH4_RB_CM_GUARD`); the crash note names the walk and lists the registers pointing into the command buffer; 600-frame `0133:` lines; the hello's patch list 0101-0133 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -165,6 +166,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0129-smash4-gpu-guard-device-l
 git apply path\to\Smash4ModdingTests\cemu\patches\0130-smash4-net-replay-any-build.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0131-smash4-cm-half-keep-guard.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0132-smash4-cm-merge-render-nodes.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0133-smash4-last-render-merge-off.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -4141,8 +4143,88 @@ Built with MSVC on Actions: run 47632087922 (commit 95edeab; every step passed),
 sha256 `d53ab448c1bf390f6eafb3bc19a7fbdfb32e93176dcf68e5f33e2c695fe12b4c`). Its `patches-applied.txt` ends with
 `0132-smash4-cm-merge-render-nodes.patch`, `built-from-commit.txt` says 95edeab, and `THIRD_PARTY_NOTICES.txt` is in it.
 
+### 0133: the merge off, the batch's last re-run render made instead (run 74's crash after GO)
+
+Run 74's N4 (two Cemus over loopback, 0101 - 0132) crashed on both sides right after GO, at the same game frame (guest 278, host 277,
+each re-running two frames ~0.2 s after a restore), with identical registers (`docs/rollback-phase3.md`, "Run 74: 0132 crashed after GO
+(0133)"): NU's command manager (r1 `0x115D6D98`) in its draw-item walk, reading guest 0.
+- The walk (`0x036DECC4`): a node's slots are bound through the render context's `[[r30] + 0x64]` (`0x036F3AC4`, the slot binder), then
+  its draw items run from r28 = `[node + 0xC]` to r27 = `[[node + 0x10] + 0x34]`, each item's next at +0x34, its object at +0x1C called
+  through `[[object] + 0x3C]`. The report's r28 `0x3A042420` (half 1 + 0x16A0) and r10 `0x3A042A40` (+0x1CC0, the list's end) are an item
+  and its list in NU's command buffer; the read of guest 0 is the item's object word (0) read through at `0x036DEDAC`. The report's pc
+  `0x036F3C10` and lr `0x036DED50` are the binder's last import call (ctr `0x00E05D44`, that import's entry in Cemu's trampoline area,
+  not data as 0131's note said) and its return into the walk: Cemu's registers are as of that call.
+- The draw items are built in the half's step part; the scene render's nodes hold them. 0132's merge kept the render's nodes (and its
+  links written after the live save) while it put the save point's step part back under them: where the step part changed between the
+  save point and the live frame, the kept nodes pointed into other bytes. The logs' first 8 merges show it: frame 250's (guest) merged
+  with a live save already holding the render (+0xD120), nothing kept, 1124 words of the save point's part put back; three others not
+  merged because the step part shrank. The merge at the crash itself isn't logged (only the first 8 are).
+- Not provable byte by byte: the minidumps hold no guest memory. The registers, the walk's code and 0132's restore lines agree, and the
+  test's model (below) shows the merge's crash with renders allocated before the live save and linked after it.
+
+The fix:
+- **`CEMU_SMASH4_RB_CM_MERGE` is off by default** (`1` / `on`: 0132's merge, a test only; it turns the last render off): a restore puts
+  the half back whole as 0131 (run 73 ran with it: no crash past the KOs).
+- **`CEMU_SMASH4_RB_LAST_RENDER`** (on, the default; `0` / `off`): the frame 0131's put-back drops (the live render K's scene: run 73's
+  choppiness) comes from the batch. The kick of the batch's last re-run pass (the one that steps K again) isn't marked a re-run kick, so
+  0023 doesn't skip its render: it is made as a live pass's is, into the half the first live pass after the batch hands over, and that
+  hand-over's present shows the re-run frame K's scene (the corrected one). Its present (0040's credit) is owed until the next live kick
+  or a present made while the half being built isn't the one the render began on (the command manager presents the half it runs; the
+  batch's last hand-over, which holds no scene, isn't given it). At the restore the live render's present is taken back (only when the
+  render the last kick started was made and gave a credit; an owed one from a batch right before is dropped; a present of an earlier
+  hand-over the command manager hasn't made yet keeps its credit). One present shown per live frame as before, each with a scene. Needs
+  0023's render hook, 0030's kick hook and 0040's rule; else off (said at start). The render costs the batch's end about what a live
+  render costs (the next live pass's draw wait, 0039, waits for it).
+- **The walk checked** (`CEMU_SMASH4_RB_CM_GUARD`, as 0131's): a hook at `0x036DED68` (`lwz r0, 0x38(r28)`: each item, the loop's back
+  edge too; installed only where the word is `0x801C0038`) checks the item: readable, in the half its list's end is in (when both are in
+  the buffer), its object readable with a vtable in the game's data and a function in the code at +0x3C; a walk over 1M items (a list that
+  doesn't reach its end) too. A bad one ends the walk at its exit (`0x036DEFF8`: the rest of the list not drawn, the frame's draws lost
+  instead of a crash), the first 16 logged.
+- **The crash note**: a ctr in `0x00E00000` - `0x00FFFFFF` is an import's entry; a pc or lr in the walk or its binder is named with r28 /
+  r27 and the guard's counts; every register holding an address in NU's command buffer is listed with its half, offset and 8 words.
+- The hello's patch list is `0101-0133`.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_RB_CM_MERGE` | off (default), `1` / `on` | `on`: 0132's merge (crashed run 74; turns the last render off) |
+| `CEMU_SMASH4_RB_LAST_RENDER` | on (default), `0` / `off` | `off`: the last re-run pass's render skipped as the others (run 73's choppy picture) |
+
+Lines: at start `[rb] 0133: a batch's last re-run pass's scene render made, its present the first after the batch; the live render's
+present taken back at the restore (on, the default); NU's command buffer at a restore put back whole as 0131 (the merge off, the
+default); the command manager's draw items checked before it draws them (0x036DED68): an item whose object isn't one ends its list (on)`;
+a bad item `[rb] 0133: the command manager's draw item 0x... (NU's command buffer's half H +0x...) not drawn at 0x036ded68 (the draw-item
+walk 0x036decc4, its list's end 0x...): <why> (object, vtable, function); the rest of its list skipped; frame F, ... ms after the restore
+of frame R` (16 at most); every 600 frames and at the end, after 0040's line, `[rb] ... 0133: a batch's last re-run pass's scene render
+(made, CEMU_SMASH4_RB_LAST_RENDER=on): kicked N, made N, its present given at the next live kick N; at the restores the live render's
+present taken back N (a batch's last render's, a new batch right after it, N; none to take back N); presents shown while a batch ran N`,
+and after 0132's line `[rb] ... 0133: the command manager's draw items (0x036ded68, CEMU_SMASH4_RB_CM_GUARD=on): checked N, lists ended at
+a bad item N (N in the session)`.
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestLastRender0133`: 0132's model with a draw item per step node (in the step part) and render nodes that
+  hold items (the state's node's, the render's own), the command manager's walk following them (an item that isn't one, or a list into
+  other bytes: the crash); the kick (`HLE_RbRenderKick`), the render (`HLE_RbSceneRender`) and each present (`RbPresentByRenders`)
+  decided by the probe's own code, the restore's take-back in its restore path. 1500 frames, a correction at every update (1495
+  batches), the step part growing and shrinking every 50 frames: no bad item, list or node, no stale present, every frame's scene shown
+  once (1500 of 1500, the corrected one where re-run), 1495 last renders made and given, 1495 presents taken back, the state the straight
+  run's; the same with the command manager presenting at the hand-over, at the next step return, or after the restore (its vsync wait
+  woken), with renders before the live save, and with renders allocated before the live save and linked after it. 0132's merge in that
+  last model: 18 lists into other bytes (the crash) and 917 items of another frame; the keep off: run 72's raw-data nodes; the last
+  render off: a stale present after every restore (run 73). Then the take-back by hand (only the last kick's render, only its credit; an
+  earlier present's credit kept; an owed one dropped; over the cap nothing), the owed present given at the live kick or at a present of
+  the render's half, the guard (good item, run 74's 0 object word, a word that isn't a vtable, a function that isn't code, the other
+  half, unaligned, a list over 1M items), the crash note on run 74's registers, the install, the settings.
+- `TestCmMerge0132` with the merge set on explicitly; `TestGame0130`'s patch list `0101-0133`; `run_net_mapping_test.sh` passes.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0101 - 0133 apply at
+  `29f2f1f` and give the patched tree (git tree `8bcd651`).
+
+What this can't show here: the game's own order of the command manager's present against the next hand-over (the model covers three
+orders; a command manager that presents the batch's last hand-over after the next hand-over flipped the halves would show that frame
+stale and the next one late, counted as "presents shown while a batch ran"), and the render's cost at the batch's end in a real match
+(0039's draw wait and 0063's presents a second say).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0132), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0133), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
