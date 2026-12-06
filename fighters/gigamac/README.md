@@ -31,6 +31,8 @@ On the user's gkb23_cem18 + status trail (sha1 `0dd953f0207edf111293bfadfbbbe73e
    Mac's banks; cheer 6093, Little Mac's): his banks have their own ids (46256-46258) and still play the old rows.
 4. `gigamac_copy_cave.py`: Kirby copies 0x49 as Little Mac's copy (marker 0x49, his Kirby-copy voice bank).
 5. `kirby_cem_copy_cave.py`: Kirby copies Cementoss (in the same executable).
+6. (v7) `gigamac_ground_cap_cave.py`: no ground H speed cap for kind 0x49 ("GigaMac v7" below). Steps 1-5 give v3's
+   be919098 (`step5.rpx`); step 6 gives v7's `1adb66a1712155195a1ea478755d90558b134c88`.
 
 Result: sha1 `be919098576bf1943422ce1d5f11a8a4f717771d` (steps: `726ffd77`, `57fe4512`, `de3a0873`, `5c1f84b1`). Tests
 (each against the right original, `kind_expand_incremental.py test` for the kind_expand family): `gigamac_test.py` 0
@@ -290,7 +292,7 @@ and the air-run test (87 checks) with its X speed checks changed to the carried,
 - **The game's ground speed cap:** every kinetic energy's update holds a grounded speed to common param
   `0x2000289` "Ground H speed cap" = **17** (exe `0x0275FF54`, called from the energies' updates; read from the
   disassembly, not tested in game), for every fighter. So on the ground he should stop speeding up at 17, from
-  9.35 s. Lifting it would need an executable change (the param is shared by all fighters); not done. In the air the
+  9.35 s (v7 lifts it for him: below). In the air the
   cap is 100 (`0x200028a`).
 - **Resets:** only Dash -> Run and an air-run landing into Run carry the speed. Anything else ends the build-up and
   the next Dash / Run starts at 0.18: a dash-dance re-dash, TurnDash, a run's turn (TurnRun -> Run), stopping
@@ -332,6 +334,47 @@ and the air-run test (87 checks) with its X speed checks changed to the carried,
 - High speeds on the ground: ledges should turn into the air run (Dash / Run's ground correction lets him leave
   the ground at any speed); walls, slopes (a convex slope at speed may launch him like an edge) and thin platforms at
   up to 17 units a frame (tunnelling) are not tested; the ground cap 17 is read from the code, not seen in game.
+
+## GigaMac v7: no ground speed cap (executable)
+
+v6's build-up stopped at the game's ground H speed cap (common param `0x2000289` = 17), which the executable applies to
+every fighter. v7 lifts it for kind 0x49 only:
+
+- **Executable:** step 6 of `tools/gigamac_exe_build.py` (`tools/gigamac_ground_cap_cave.py`, region
+  `gigamac_ground_cap` 0x04C15000 - 0x04C16000 in `tools/exe_layout.py`), laid on v3's be919098 (steps 1-5 unchanged:
+  `step5.rpx` is be919098 byte for byte), so the whole executable still rebuilds from 0dd953f0 with one command.
+  - The cap is `0x0275FF54(accessor, energy)`, called right after every fighter kinetic energy's update (20 `bl`s in
+    0x02E80224 - 0x02E853C0; nothing takes its address). On the ground it holds |X| to `WorkModuleF(0x2000289)`; in
+    the air |X| to `0x200028A` (100) and Y to `0x200028B` / `0x200028C`; a status flag (StatusModule vt +0x174, +8 &
+    0x20000) skips it. Its `addi r29, r29, 0x289` is the executable's only read of 0x2000289 (no other instruction
+    with that immediate, no data word with the id); Giga Mac's MSC reads it only as a bound in func_762 / func_774.
+  - The hook: the ground case's first four words (0x02760010 - 0x0276001C) become a far jump to the cave (the region
+    is past a branch's reach). The cave skips the clamp (to the function's end, the energy untouched) when the
+    accessor is a fighter's (StatusModule vtable 0x1012D42C) and its kind (WorkModule +0x18) is 0x49; otherwise it
+    replays the four words and goes back. The air case (100) is untouched. Kind 0x3C (Little Mac's Final Smash),
+    Kirby (also while copying Giga Mac: he is kind 1) and every other fighter keep 17.
+  - Test: `python3 tools/gigamac_ground_cap_test.py cross_f.rpx step5.rpx` (the game's function run in unicorn on
+    both executables; kinds 0x49 / 0x29 / 0x3C / 0x01 / 0x48 and a non-fighter at X 10 / 17 / 30 / 60 / -30, the air
+    caps, the skip flag).
+- **MSC:** the air run carries his whole ground speed (v6 held it to 17 there).
+- **Speeds now:** 0.18 + 0.03 a frame with nothing above it on the ground: **18.15 at 10 s, 27.15 at 15 s, 36.15 at
+  20 s** (5499, 12299, 21798 units covered from a standing dash). In the air the game's cap of 100 still applies (the air run would need
+  about 55 s to reach it).
+
+### What high speed is likely to do (not tested in game; watch for these)
+
+Smash 4 moves a grounded fighter along the floor with its own ground collision each frame; nothing in the game was
+made for 20-40 units a frame (a stage like Battlefield is about 160 units wide, so 36 a frame crosses it in 5 frames).
+- **Ledges:** Dash / Run lose the ground at an edge and go into the air run (v5): expected to work at any speed, but he
+  may leave from well past the edge, and a ledge grab at that speed is unlikely.
+- **Walls / stage sides:** the ground collision should stop him at a wall; at high speed a thin wall or a corner may
+  be passed through (tunnelling) or he may snap to the wrong side.
+- **Slopes:** going over a crest (a convex slope) he may launch off it as off an edge; going into a rising slope he may
+  clip into it or be pushed up and out; going down he may leave the floor.
+- **Thin / pass-through platforms:** the floor under him is found per frame; at high speed he may drop off a moving
+  platform (Smashville) or miss short floors.
+- **Camera / blast zones:** the camera may lag behind him; running off the stage at 30+ a frame reaches the side
+  blast zone quickly in the air run (the air cap 100 would not stop that).
 
 ## Select screen
 

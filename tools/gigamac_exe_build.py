@@ -19,6 +19,8 @@ Steps (fighters/gigamac/README.md "Executable"):
    transformation banks' rows, cheer 6093 Little Mac's): only that row's words differ.
 4. tools/gigamac_copy_cave.py (Kirby copies Giga Mac as Little Mac's copy, marker 0x49).
 5. tools/kirby_cem_copy_cave.py (Kirby copies Cementoss).
+   (steps 1-5: GigaMac v3's executable, sha1 be919098...; step5.rpx)
+6. tools/gigamac_ground_cap_cave.py (GigaMac v7: no ground H speed cap, 17, for kind 0x49).
 The status trail (status_trail_cave.py) and Mewtwo's cave are BASE's and untouched (no step hooks the panel chain).
 """
 import hashlib
@@ -144,8 +146,15 @@ def main():
     # 5. Kirby's copy of Cementoss
     import kirby_cem_copy_cave as KC
     args = KC.args(K.Image(s4).w)
+    s5 = os.path.join(work, 'step5.rpx')
+    patch(s4, s5, args, os.path.join(work, 'step5_kirby_cem_copy.args'))
+    print('step5.rpx (GigaMac v3) sha1 %s' % sha1(s5))
+
+    # 6. no ground H speed cap for Giga Mac (v7)
+    import gigamac_ground_cap_cave as GG
+    args = GG.args(K.Image(s5).w)
     final = os.path.join(work, 'cross_f.rpx')
-    patch(s4, final, args, os.path.join(work, 'step5_kirby_cem_copy.args'))
+    patch(s5, final, args, os.path.join(work, 'step6_gigamac_ground_cap.args'))
     print('cross_f.rpx sha1 %s' % sha1(final))
 
 

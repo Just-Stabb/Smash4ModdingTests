@@ -48,6 +48,8 @@ REGIONS = [
     ('kirby_cem_copy', 0x04C14000, 0x04C15000, 'tools/kirby_cem_copy_cave.py',
      'Kirby copies Cementoss (kind 0x48 granted as Mario\'s copy, marker 0x48): its hooks\' stubs, the names, Mario\'s '
      'copy list with his ball / pillar; on gkb23_cem18 on, with or without gigamac_copy, so the text grows to here'),
+    ('gigamac_ground_cap', 0x04C15000, 0x04C16000, 'tools/gigamac_ground_cap_cave.py',
+     'GigaMac v7: no ground H speed cap (common param 0x2000289, 17) for kind 0x49; the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

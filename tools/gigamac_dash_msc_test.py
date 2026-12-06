@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Giga Mac's dash build-up (v6; fighters/gigamac/README.md "Dash build-up") in his compiled MSC, run frame by
+"""Giga Mac's dash build-up (v6, uncapped on the ground from v7; fighters/gigamac/README.md "Dash build-up") in his compiled MSC, run frame by
 frame with the air-run test's simulator (tools/gigamac_airrun_msc_test.py: the game's status flow in the MSC
 interpreter, the modules mocked):
 
@@ -10,8 +10,9 @@ cap), the kinetic set-up (type 0x6, energy 3's limit lifted, energy 2 at 0), Run
 dash-dance re-dash, TurnDash, TurnRun, RunBrake, an attack), the dash exit multiplier, running off a ledge with
 the speed and still accelerating, and landing back into Run keeping it.
 
-Mocked (the exe's, not the MSC's): the kinetics (energy 3's X is the speed, no friction, no ground cap: the game's
-ground cap 0x2000289 = 17 is printed, not applied), the frame Dash's run window (group 0x1e00000a) opens
+Mocked (the exe's, not the MSC's): the kinetics (energy 3's X is the speed, no friction; no ground cap: the game's
+ground cap 0x2000289 = 17 is lifted for kind 0x49 by v7's executable, tools/gigamac_ground_cap_cave.py; the air cap
+0x200028A = 100 is printed, not applied), the frame Dash's run window (group 0x1e00000a) opens
 (DASH_WINDOW below), the Run motion's translation (RUN_TRANS a frame: rate 1.0 at 2.8, his run_speed_max) and the
 common params set in Dash() below. Each check prints ok / FAIL; exit 1 on a failure.
 """
@@ -25,7 +26,7 @@ import rolloff_hold_test as rh  # noqa: E402
 
 f2i, i2f = rh.f2i, rh.i2f
 check, FAILS = ar.check, ar.FAILS
-START, ACC, CAP17 = 0.18, 0.03, 17.0
+START, ACC, CAP17, AIRCAP = 0.18, 0.03, 17.0, 100.0
 DASH_WINDOW = 12                 # mock: Dash's Run transition group opens after this many frames
 RUN_TRANS = 2.8                  # mock: the Run motion's translation a frame (rate 1.0 at 2.8)
 FWD, NEUTRAL, BACK = (1.0, 0.0), (0.0, 0.0), (-1.0, 0.0)
@@ -91,30 +92,32 @@ def main():
     ar.MSC = MSC
 
     # ---- 1: a standing dash: the curve
-    s, tr = dash(c, 600)
+    s, tr = dash(c, 1200)
     sts = [r['st'] for r in tr]
     k_run = sts.index(0x4) if 0x4 in sts else None
     check('1: Dash -> Run with the stick held (Run from frame %s)' % (k_run + 1 if k_run is not None else '-'),
           k_run is not None and all(v == 0x3 for v in sts[:k_run]) and all(v == 0x4 for v in sts[k_run:]))
     want = [START + ACC * i for i in range(len(tr))]
     bad = [i for i, r in enumerate(tr) if abs(r['vx'] - want[i]) > 1e-3]
-    check('1: speed a frame = %.2f + %.2f x (frame - 1), through Dash and into Run, no cap (600 frames)' % (START, ACC),
+    check('1: speed a frame = %.2f + %.2f x (frame - 1), through Dash and into Run, no cap (1200 frames)' % (START, ACC),
           not bad, 'first off at frame %s: %.4f / %.4f' % ((bad[0] + 1, tr[bad[0]]['vx'], want[bad[0]]) if bad else
                                                              (0, 0, 0)))
     check('1: the first frame is well under his walk (0.6275)', tr[0]['vx'] < 0.3, '%.3f' % tr[0]['vx'])
     check('1: kinetic type 0x6 in Dash and Run', s.kin == 0x6, '0x%x' % s.kin)
     lifts = [cl for cl in s.calls if cl[0] == 0x10 and cl[1][:2] == (0x15, 3)]
     check('1: energy 3\'s limit lifted every frame (KineticModule(0x15, 3, -1, -1))',
-          len(lifts) >= 600 and all(i2f(cl[1][2]) == -1.0 for cl in lifts), '%d calls' % len(lifts))
+          len(lifts) >= 1200 and all(i2f(cl[1][2]) == -1.0 for cl in lifts), '%d calls' % len(lifts))
     check('1: energy 2 (the game\'s dash speed) held at X 0', s.e2x == 0.0, str(s.e2x))
     print('     speed a frame (frame: speed):')
-    for fr in (1, 10, 28, 60, 88, 120, 180, 240, 300, 420, 561, 600):
+    for fr in (1, 10, 28, 60, 88, 120, 180, 240, 300, 420, 561, 600, 900, 1200):
         v = tr[fr - 1]['vx']
-        print('       %4d (%5.2f s): %6.3f%s' % (fr, fr / 60.0, v, '   (the game\'s ground cap: 17)' if v > CAP17 else ''))
+        print('       %4d (%5.2f s): %6.3f%s' % (fr, fr / 60.0, v, '   (v6: the game\'s ground cap held him at 17; v7: '
+                                                                    'none for kind 0x49)' if v > CAP17 else ''))
     d = [0.0]
     for r in tr:
-        d.append(d[-1] + min(r['vx'], CAP17))
-    print('     distance covered: 1 s %.0f, 3 s %.0f, 5 s %.0f, 10 s %.0f units' % (d[60], d[180], d[300], d[600]))
+        d.append(d[-1] + r['vx'])
+    print('     distance covered: 1 s %.0f, 3 s %.0f, 5 s %.0f, 10 s %.0f, 15 s %.0f, 20 s %.0f units' % (
+        d[60], d[180], d[300], d[600], d[900], d[1200]))
     rate = s.rate
     v600 = tr[-1]['vx']
     check('1: Run\'s animation rate follows the speed (speed / its translation a frame), at most 5x (0x2000019)',
@@ -223,13 +226,15 @@ def main():
     tr = [s.step(stick=FWD) for _ in range(2)]
     check('6: Run after anything else (Landing) starts slow', abs(tr[0]['vx'] - START) < 1e-3, '%.3f' % tr[0]['vx'])
 
-    # ---- 7: the ground cap
+    # ---- 7: no ground cap (v7): off a ledge past 17 the air run carries the whole speed
     s, tr = dash(c, 600)
+    v_ground = tr[-1]['vx']
     s.sit = 2
     tr = [s.step(stick=FWD) for _ in range(4)]
     fall = [r['vx'] for r in tr if r['st'] == 0xE]
-    check('7: off a ledge above the game\'s ground cap (MSC speed %.2f): the air run starts from the speed he had '
-          '(17), then + %.2f a frame' % (START + ACC * 600, ACC), fall and CAP17 <= fall[0] <= CAP17 + 3 * ACC + 1e-4,
+    check('7: off a ledge at %.2f (past v6\'s 17): the air run starts from that whole speed, then + %.2f a frame (the '
+          'game\'s air cap %g still applies in the exe)' % (v_ground, ACC, AIRCAP),
+          fall and v_ground <= fall[0] <= v_ground + 3 * ACC + 1e-4 and fall[0] > CAP17 + 1,
           ', '.join('%.3f' % v for v in fall))
 
     print('%d failed' % len(FAILS))

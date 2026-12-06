@@ -38388,11 +38388,7 @@ void gm_ar_leave()
     {
         gm_ar_on = 0x1;
         gm_ar_t = 0;
-        gm_ar_out = 0;
-        if (gm_dash_v > WorkModuleF(0, 0x2000289)) // the speed he had: the game holds ground speed to 0x2000289 (17)
-        {
-            gm_dash_v = WorkModuleF(0, 0x2000289);
-        }
+        gm_ar_out = 0; // the speed: the build-up's, whole (v7: no ground cap for him; the game's air cap 100 applies)
     }
 }
 

@@ -106,6 +106,8 @@ class Sim:
         f = i2f
         op = a[0] if a else None
         if sid == 0x17:                                                   # WorkModuleF
+            # (0x2000289: the common param's value, 17, which his MSC reads only as func_762's bound; the game's
+            # clamp to it is the exe's, lifted for kind 0x49 by v7: the mock has no ground cap)
             v = a[1]
             if v in self.floats:
                 return f2i(self.floats[v])
