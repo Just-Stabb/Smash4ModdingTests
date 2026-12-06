@@ -4223,6 +4223,10 @@ orders; a command manager that presents the batch's last hand-over after the nex
 stale and the next one late, counted as "presents shown while a batch ran"), and the render's cost at the batch's end in a real match
 (0039's draw wait and 0063's presents a second say).
 
+Built with MSVC on Actions: run 47638704041 (commit 903c005; every step passed), artifact 15984000248 (`cemu-smash4-windows-x64`,
+sha256 `8c017eefc0a9a94bf3a625aec68535effa0127561645cd06c28bffde3f7298c0`). Its `patches-applied.txt` should end with
+`0133-smash4-last-render-merge-off.patch` and `built-from-commit.txt` say 903c005.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0133), fix conflicts,
