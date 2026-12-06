@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0134 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0135 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -36,6 +36,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0132-smash4-cm-merge-render-nodes.patch` | Run 73's N4 (0131: no crash, but a choppy picture at full speed; 0129's draws a third of run 72's): 0131's put-back dropped the scene nodes the live frame's render added to the command buffer's half after the live save, so the present after every restore drew no scene. `CEMU_SMASH4_RB_CM_MERGE` (on by default in 0132; 0133 turns it off by default: it crashed run 74) merges the save point's half with the live save at the step return and the half now: the save point's part put back, the render's later links and nodes kept (put back whole where they can't be merged, counted); a 600-frame `0132:` line with the merges, the keep's copy times and the presents' GPU draw counts (none right after a restore: a stale picture); the hello's patch list 0101-0132 |
 | `patches/0133-smash4-last-render-merge-off.patch` | Run 74's N4 (0132): both games crashed after GO at the same frame, NU's command manager's draw-item walk (0x036DECC4) reading an item whose object word was 0: 0132's merge kept the render's nodes over the save point's step part, whose draw items they point at. `CEMU_SMASH4_RB_CM_MERGE` off by default (the half put back whole, as 0131); instead the batch's last re-run pass's scene render is made (`CEMU_SMASH4_RB_LAST_RENDER`, on by default) and its present is the first after the batch, the live render's present taken back at the restore: one present a frame, each with a scene. The walk's items checked at 0x036DED68 (a bad one ends the list, logged; `CEMU_SMASH4_RB_CM_GUARD`); the crash note names the walk and lists the registers pointing into the command buffer; 600-frame `0133:` lines; the hello's patch list 0101-0133 |
 | `patches/0134-smash4-last-pass-lists-in-place.patch` | Run 75's N4 (0133): the stage smooth but the fighters' effects and tags choppy, then a GPU crash on a display list's placeholder word (0xCAFEBEEF, run 50's / 51's registers): 0133's last re-run render called the lists of the frame before its kick at their arena addresses, while the re-run pass had built them in 0055's scratch buffer, so the arena still held the predicted frame's lists (and placeholders no render filled). `CEMU_SMASH4_RB_LAST_LISTS` (on by default): the batch's last re-run pass builds its lists in place; a 600-frame `0134:` line counts the calls and presents after a batch by whose lists they call; the crash note flags 0xCAFEBEEF in a host register; the hello's patch list 0101-0134 |
+| `patches/0135-smash4-redirect-every-depth.patch` | Run 76's N4 (0134): no crash, the pacing right (the clip's timer: 182 game frames over 184 vsyncs), but the fighters and their tags a frame behind on the present right after each batch of 4 frames (matched with the checksum log through the timer), the 2-frame batches clean. The one path the probe takes only for deep batches is 0057's `auto` (every re-run pass built in place); `CEMU_SMASH4_RB_DL_REDIRECT` now defaults to on (the redirect at every depth, the last pass in place by 0134); a 600-frame `0135:` line counts the batches and the presents after them by length; the hello's patch list 0101-0135 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -169,6 +170,7 @@ git apply path\to\Smash4ModdingTests\cemu\patches\0131-smash4-cm-half-keep-guard
 git apply path\to\Smash4ModdingTests\cemu\patches\0132-smash4-cm-merge-render-nodes.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0133-smash4-last-render-merge-off.patch
 git apply path\to\Smash4ModdingTests\cemu\patches\0134-smash4-last-pass-lists-in-place.patch
+git apply path\to\Smash4ModdingTests\cemu\patches\0135-smash4-redirect-every-depth.patch
 git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
@@ -660,7 +662,7 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_EFT_FRAMEBUF` | 0051: (default on, sizes `0xE3800,0x63C00`) the effect heap's used blocks of these sizes, three of a size, found at a live save and left out of the snapshot (the effect library's per-frame buffers: a restore leaves them as they are); a comma-separated list of sizes replaces the default; `0` (or `off`): kept in the snapshot (as 0050). 0052: every used block of these sizes is a candidate, and the ones the draws bind go out (three of a size nobody binds after 60 live saves); a value from `0x10000000` up in the list is a block's data address, that block (any size) going out at the first live save after the look, e.g. `0xE3800,0x63C00,0x47F71A00,0x48055300,0x48138C00` |
 | `CEMU_SMASH4_RB_EFT_KEEP` | 0053: (default `on`) the effect-heap buffers the frame recorded before a restore binds (the last two live frames' attribute / uniform-block binds) are copied before the restore and written back after it where the restore changed them, when the block is the same one at the restored point or the range is in a free block there; `count`: counted, not written back (as 0052); `0` (or `off`): not looked at |
 | `CEMU_SMASH4_RB_DL_KEEP` | 0054: (default `on`) every display list ended in a session is copied with its frame; after a restore to point P the copies of frames P-2 and P-1 that differ from memory are written back, the copies of P on dropped; `count`: compared, not written back; `0` (or `off`): not copied. 0055: copied in live passes only; nothing is written back after the restore; at a batch's end the pending lists (frames K - 2 / K - 1 of a rollback at the step return of K) are compared with their copies and written back where they changed (`count`: compared only; `0`: no copies, so nothing pending and no redirect). 0056: the default is `count`; the comparison and `on`'s write-back use the lists' bytes just before the restore (the game fills placeholder packets after a list's end: writing the end-time copies back crashed run 50's P116) |
-| `CEMU_SMASH4_RB_DL_REDIRECT` | 0055: (default on) a display list the logic thread begins in a re-run pass over one of the pending lists is built into a 512 KiB scratch buffer in Cemu's area instead (the game gets its size as usual); `0` (or `off`): built in place (as 0054). 0057: `auto` (the default) redirects in batches of fewer than 4 frames and builds in place from 4; `1` (or `on`): always |
+| `CEMU_SMASH4_RB_DL_REDIRECT` | 0055: (default on) a display list the logic thread begins in a re-run pass over one of the pending lists is built into a 512 KiB scratch buffer in Cemu's area instead (the game gets its size as usual); `0` (or `off`): built in place (as 0054). 0057: `auto` (its default) redirects in batches of fewer than 4 frames and builds in place from 4; `1` (or `on`): always (0135's default: run 76's fighters lagged after the 4-frame batches built in place) |
 | `CEMU_SMASH4_RB_DL_CALL` | 0057: (default on) at a rollback's restore the pending lists (frames K - 2, K - 1) are copied into a 1 MiB ring in Cemu's area, and during the batch a call into one of them by another thread (the command manager) hands the GPU the copy; `0` (or `off`): the arena, as before |
 | `CEMU_SMASH4_RB_EFT_RINGCOPY` | 0058: (default `auto`) in a rollback 3 frames back or more, the effect library's per-frame rings (0051 / 0052's six blocks) are copied at the restore into a 4 MiB buffer in Cemu's area; the buffer binds into a ring in the pending lists' copies (0057) and those another thread than the logic thread makes during the batch point at the copy; `1` (or `on`): at every rollback; `0` (or `off`): not copied (0057). 0059: `auto` also copies in every correction (any depth), and with the rings the effect-heap ranges the pending frames bind (0053's list), whose binds move the same way |
 | `CEMU_SMASH4_RB_SND_WINDOW` | 0059: (default on) at a restore the recorded sound commands of the batch's frames are counted; a re-run command not in its own frame's recorded list fails while the batch hasn't sent it more often than the recorded run did in those frames (a sound a correction moved by a frame or two); `0`: let through (0039 / 0040) |
@@ -3410,7 +3412,7 @@ misplaced effect in P180, P182 (mispredict 4) or P183 (mispredict 2), at 60 fps;
 | `CEMU_SMASH4_RB_EFT_RINGCOPY` | `auto` (3+ frames back, every correction) | 0058 / 0059 | crashes, flashes, choppy effects (runs 52 - 54) |
 | `CEMU_SMASH4_RB_RD_DEFER` | 4 | 0060 | the black dust (run 56) |
 | `CEMU_SMASH4_RB_SND_WINDOW` | on | 0059 | a sound twice in a correction (run 54) |
-| `CEMU_SMASH4_RB_DL_CALL`, `_DL_REDIRECT`, `_DL_KEEP` | on, `auto`, `count` | 0055 - 0057 | the display lists at depth 4 (runs 49 - 52) |
+| `CEMU_SMASH4_RB_DL_CALL`, `_DL_REDIRECT`, `_DL_KEEP` | on, on (0135; `auto` until 0134), `count` | 0055 - 0057, 0135 | the display lists at depth 4 (runs 49 - 52); run 76's fighters a frame behind after the 4-frame batches |
 | `CEMU_SMASH4_RB_SKIP_STREAM` | `wait` | 0054 | corrections past the music's reads (run 49) |
 | `CEMU_SMASH4_RB_RERUN_SAVES` | `reach` | 0063 | the batch's time (run 57) |
 | `CEMU_SMASH4_RB_HEAP_CHECK` | `restore` | 0067 (0066's `sample` saved nothing) | the batch's time |
@@ -4300,8 +4302,62 @@ Built with MSVC on Actions: run 47645109255 (commit e425038; every step passed),
 sha256 `9acf93c4aa23261f32f8a1f39c0c73bbb7822485ba8311e4ec80ef6997a02edf`). Its `patches-applied.txt` should end with
 `0134-smash4-last-pass-lists-in-place.patch` and `built-from-commit.txt` say e425038.
 
+### 0135: the redirect at every depth (run 76: the fighters a frame behind after the 4-frame batches)
+
+Run 76's N4 (0101 - 0134): no crash, no delay felt, "N4 still looks choppy"; with the host's shader cache copied to the guest, "the
+characters and effects are still choppy" (`docs/rollback-phase3.md`, "Run 76: the fighters a frame behind after the deep batches
+(0135)").
+- The clip (the guest's, 172 frames), measured frame by frame: the match timer read on every frame gives 182 game frames over 184
+  vsyncs (one repeat, one skip; the rest is the recorder's jitter), so the pacing is right (0063: 59.04 presents a second); the stage
+  scrolls smoothly; on single frames the P2 tag and Mario's body (the local fighter) stand about one frame's motion behind the stage and
+  catch up on the next.
+- Matched with the guest's checksum log through the timer (session frame = 220 + 3600 - the frames left, within one or two), those
+  frames are the presents right after the batches of 4 frames (`K` lines 1137, 1140, 1143 against lag frames 1136, 1139, 1142; also
+  near 979 and 1125); the 10 frames 1126 - 1135, each after a batch of 2, show none. 0134's counts agree: every present after a batch
+  calls the last pass's own lists or (the "other 25 %") comes after a batch 0057's auto built in place (54 per 600 frames) or one with
+  no pending list (41).
+- The only path the probe takes for batches of 4 frames or more, and not for shorter ones, is 0057's `CEMU_SMASH4_RB_DL_REDIRECT=auto`:
+  every re-run pass builds in place, the first (the draw side of K - 4) over the arena of the pending live K - 1 list.
+- Established: the pacing, the lag frames and their match with the deep batches. Inferred: that the in-place earlier passes cause it.
+  The mechanism isn't known: Mario's body is drawn by the scene render thread, not by the logic thread's lists, so something those
+  passes write besides the lists (or their order against the render) would have to carry it.
+
+The fix:
+- **`CEMU_SMASH4_RB_DL_REDIRECT` defaults to on**: 0055's redirect at every depth, the batch's last pass in place (0134), so a batch of 4
+  frames or more builds its lists as a 2-frame one does (which run 76 shows clean). `auto`: 0057's (in place from 4 frames); `0` / `off`:
+  never redirected. Run 51's crash with the redirect at 4 frames (P120) was before 0057's copies, which stay on.
+- **Counted** every 600 frames after 0134's line: the batches by the frames re-run (1 / 2 / 3 / 4+), those 0057's auto built in place,
+  and the presents right after them by length, calling the last pass's own lists.
+- The hello's patch list is `0101-0135`.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_RB_DL_REDIRECT` | on (0135's default), `auto`, `0` / `off` | `auto`: 0057's in-place build from 4 frames (run 76's lag frames) |
+
+Lines: at start `[rb] 0135: a batch's re-run passes' display lists over a pending one built in the scratch buffer at every depth, the
+last pass's in place (on, the default); batches and the presents after them counted by the frames re-run`; every 600 frames and at the
+end, after 0134's line, `[rb] ... 0135: batches by the frames re-run 1 / 2 / 3 / 4+: N / N / N / N (CEMU_SMASH4_RB_DL_REDIRECT=on; built in
+place by 0057's auto N); presents right after them 1 / 2 / 3 / 4+: N / N / N / N, calling the last pass's own lists N / N / N / N; after a
+batch built in place N`.
+
+Not changed (`docs/rollback-phase3.md` says why): the rollback rate. On N4's simulated 50 ms link every frame run on a prediction is
+re-run, because the pad record carries its frame's tag and GekkoNet compares whole records; the recordings show the inputs changed on
+34 % (port 1, the tape) and 9 % (port 2) of frames. The batches of 2 frames on every frame present cleanly, so the rate isn't what shows.
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestDepth0135`: 0134's model (LlSoak) with rollbacks of 1 - 4 frames, 2004 batches, 507 of 4 frames.
+  With 0135: no earlier re-run pass writes over a pending list where it lies, at any depth; every present after a batch calls the last
+  pass's own lists (472 / 528 / 497 / 507 by length, as many as the batches); no other frame's list, no placeholder. With `auto`: the deep
+  batches' earlier passes write over the pending lists 2535 times, and the presents after them aren't counted as the last pass's own (507
+  after a batch built in place). The setting. The model holds no fighter data: the lag itself isn't reproduced here (the clip and the
+  log are the evidence).
+- `TestGame0130`'s patch list `0101-0135`; the game tests (two processes, replays, mispredicting) pass with the new default;
+  `run_net_mapping_test.sh` passes.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0101 - 0135 apply at
+  `29f2f1f` and give the patched tree (git tree `1d9f137`).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0134), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0135), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

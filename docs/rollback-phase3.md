@@ -1311,6 +1311,65 @@ crash. In both probe logs:
 If the tags still jump: the 0134 line says whether the presents called another frame's lists; if they didn't, the cause is elsewhere on
 the render side (send the clip and both logs). If it crashes, the crash note says whether a register held 0xCAFEBEEF.
 
+## Run 76: the fighters a frame behind after the deep batches (0135)
+
+Run 76: N4 on 0101 - 0134. The user: "N4 still looks choppy but there was no crash and I didn't feel any delay"; after copying the host's
+shader cache to the guest, "the characters and effects are still choppy". Both sides ended at battle frame 3821 / 3822 with no desync.
+
+**The logs.** 0134 works as meant on both sides: "left in the scratch buffer 0", no present calling another frame's list, no placeholder.
+Batches 262 / 442 / 418 / 445 / 448 / 427 per 600 frames (host 252 / 445 / 424): a rollback on about 3/4 of frames. 0063: 600 presents
+per 600 frames, 59.04 a second. 0131 "not run" 8 times (the guard).
+
+**The clip** (the guest's: Mario local; 172 frames, 158 gaps of 16.7 ms and 13 of 33.3 ms), measured frame by frame:
+- The match timer (its hundredths read on every frame by glyph clustering, its seconds unwrapped) gives 182 game frames over 184 vsyncs:
+  one repeat and one skip (clip frames 66 - 67); every other difference is a pair (two frames in one gap, one in the next) where the
+  recorder's own timing slipped. The pacing is right.
+- The stage scrolls smoothly (frame-to-frame template matching, steady 1 - 3 px a frame, the 33 ms gaps showing double steps).
+- The P2 tag (visible in clip frames 0 - 18 and 139 - 171) moves steadily (+3 .. +3.5 px a frame in x in 152 - 171), except at clip
+  frames 162, 165 and 168, where it moves -1 / -1 / -0.5 (it stands about a frame's motion behind) and +6 on the next. Mario's body (his
+  red pixels) does the same on the same frames. The stage doesn't.
+- Matched with the guest's checksum log through the timer (the V lines: the timer counts from session frame 220, a 60 s match, so the
+  session frame is 220 + 3600 - the frames left, within one or two): in 1126 - 1145 every frame has a batch, of 2 frames except at
+  K + 1 = 1137, 1140 and 1143 (4 frames); the lag frames are 1136, 1139 and 1142, the presents right after those three. The 10 frames
+  1126 - 1135 (batches of 2 on every frame) show none. Near the other batches of 4 in the tracked stretches (978 / 979, 1125) the tag's
+  motion jumps too.
+- So it isn't the pacing (the stage and the timer are right on every frame) nor the rollback rate as such (2-frame batches on every frame
+  look clean): the presents after the batches of 4 frames show the fighters about a frame behind. The user's "the characters and
+  effects" (not the stage) fits.
+
+**Why only the deep batches** (inferred): the one path the probe takes for batches of 4 frames or more, and not for shorter ones, is
+0057's `CEMU_SMASH4_RB_DL_REDIRECT=auto`: every re-run pass builds its display lists in place, the first one (the draw side of K - 4)
+over the arena of the pending live K - 1 list; in a shorter batch the earlier passes over a pending list are redirected and (0134) the
+last one is built in place. 0123 / 0124's added frame and 0058's ring copy behave the same at both lengths. The mechanism isn't known:
+Mario's body is drawn by the scene render thread, not by those lists, so whatever carries the lag is something else those in-place
+passes touch (or their order against the render). Run 77 tests the inference.
+
+**The rollback rate** (not changed): N4's link is simulated at 50 ms +- 10 each way with an input delay of 2, so most frames run on a
+prediction, and every such frame is re-run: the pad record carries its frame's low 6 bits as a tag (0125: how the probe tells a
+prediction) and GekkoNet compares whole records, so a prediction never matches. The two recordings (the same inputs on both sides) show
+the records changed (tag aside) on 1309 of 3821 frames for port 1 (the C8 tape) and 358 for port 2 (the user): a tag that only changes
+with the input would cut the rollbacks to at most a third (guest) and about a tenth (host). Not done here: it changes how predicted
+frames are told apart and closed in the checksum log, and run 76 shows that 2-frame batches on every frame look clean. The shader
+cache: the guest compiled shaders during play (497 cached against the host's 3563); copying the host's cache didn't change the chop.
+
+**0135** (`cemu/README.md`, "0135"): `CEMU_SMASH4_RB_DL_REDIRECT` defaults to on (the redirect at every depth, the last pass in place
+by 0134): a deep batch builds as a 2-frame one does. `auto`: 0057's. A 600-frame "0135:" line counts the batches by length (1 / 2 / 3 /
+4+), those built in place by auto, and the presents after them by length, calling the last pass's own lists. Tests: `TestDepth0135`
+(0134's model, 2004 batches, 507 of 4 frames): with 0135 no earlier re-run pass writes over a pending list where it lies and every
+present after a batch is counted as calling the last pass's own lists; with auto, 2535 such writes in the deep batches. The model holds
+no fighter data, so the lag itself isn't reproduced: the clip and the log are the evidence. Both test files pass, also with
+AddressSanitizer and UBSan.
+
+**Run 77: what to look for.** N4 again on 0101 - 0135 (`patches-applied.txt` up to `0135-smash4-redirect-every-depth.patch`; no bat
+changed). The characters, their tags and effects should move as smoothly as the stage; no crash. In both probe logs:
+- the startup line "[rb] 0135: a batch's re-run passes' display lists over a pending one built in the scratch buffer at every depth, the
+  last pass's in place (on, the default) ..." (if it says "built in place in batches of 4 frames or more", the setting is `auto`);
+- the 600-frame "0135:" line: batches by length (4+ about a tenth of them, as in run 76), "built in place by 0057's auto 0", presents
+  right after them calling the last pass's own lists near their count at every length (minus the batches with no pending list);
+- 0134's line as in run 76 (another frame's 0); 0057's "batches built in place 0"; no new placeholder or crash lines.
+If the fighters still lag on single frames, send a clip with the timer in view (it lets the frames be matched to the log): then the
+in-place passes weren't the cause and the next step is the fighters' render data across a deep batch. If it crashes, send both logs.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

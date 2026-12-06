@@ -43,7 +43,7 @@
 // update; the restore's conditions; the guard; the crash report's note; the settings).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0134 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0135 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -5409,15 +5409,17 @@ static void TestLastRender0133()
 // (RbDkAtRestore / RbDkAtBatchEnd), the last render (HLE_RbRenderKick / HLE_RbSceneRender) and 0134's counters are the probe's own code.
 // Checked: every presented render's lists are its own pass's (the version and the build), no placeholder in them; 0133 (the last pass's
 // lists in the scratch buffer): the batches' first presents call the predicted frame's lists (run 75's tags and effects)
-struct LlRun { uint64 presents = 0, unshown = 0, wrong = 0, beef = 0, afterBatch = 0, wrongAfterBatch = 0, batches = 0; };
-static LlRun LlSoak(bool lastRender, bool lastLists, uint64 N)
+struct LlRun { uint64 presents = 0, unshown = 0, wrong = 0, beef = 0, afterBatch = 0, wrongAfterBatch = 0, batches = 0, batches4 = 0, pendInPlace = 0, pendInPlace4 = 0; };
+// autoInPlace: 0057's auto (batches of 4 frames or more built in place; 0135: no longer the default)
+static LlRun LlSoak(bool lastRender, bool lastLists, uint64 N, bool autoInPlace = true)
 {
 	Setup();
 	s_rbMode = RB_SYNC;
 	s_rbSession = true;
 	s_rbStopped = false;
 	s_rbDkMode = RB_DK_COUNT;
-	s_rbDcOn = s_rbDrOn = s_rbDrAuto = true;
+	s_rbDcOn = s_rbDrOn = true;
+	s_rbDrAuto = autoInPlace;
 	s_rbSkipRenderOn = true;
 	s_rbLastRenderOn = lastRender;
 	s_rbLlOn = lastLists;
@@ -5441,6 +5443,9 @@ static LlRun LlSoak(bool lastRender, bool lastLists, uint64 N)
 		for (uint32 i = 0; i < 16; i++)
 			memory_writeU32(a + i * 4, 0xCAFEBEEF);
 	};
+	std::set<uint32> pendArenas;                      // 0135: the arenas holding the pending lists (K - 2, K - 1) during a batch
+	bool lastPass = false, deep = false;
+	LlRun r;
 	// the draw side of frame f: its lists (the arena's and the fixed one), as the game builds them
 	auto drawSide = [&](uint64 f, uint32 ver, std::vector<std::pair<uint32, Built>>& out) {
 		s_frame = f;
@@ -5450,6 +5455,11 @@ static LlRun LlSoak(bool lastRender, bool lastLists, uint64 N)
 		{
 			OnGpuCommandMemory(L, CAP, 1);
 			const uint32 w = RedirectDisplayList(L, CAP);
+			if (s_rbRerun && !lastPass && w == L && pendArenas.count(L))
+			{
+				r.pendInPlace++;                      // 0135: an earlier re-run pass writes over a pending list where it lies
+				r.pendInPlace4 += deep;
+			}
 			const Built b{ ++seq, ver, f };
 			memory_writeU32(w, LIST);
 			memory_writeU32(w + 4, (uint32)f);
@@ -5464,7 +5474,6 @@ static LlRun LlSoak(bool lastRender, bool lastLists, uint64 N)
 	};
 	struct Render { bool have = false; std::vector<std::pair<uint32, Built>> lists; };
 	Render pend;                                      // the render whose nodes the next hand-over runs
-	LlRun r;
 	bool afterBatch = false;
 	// the hand-over (the draw side's start): the command manager runs the render's nodes (its lists' calls); its present follows the
 	// pass's kick (0133: the owed present given there)
@@ -5549,8 +5558,16 @@ static LlRun LlSoak(bool lastRender, bool lastLists, uint64 N)
 		s_rbRerun = true;
 		s_rbFromFrame = P;
 		s_rbToFrame = K;
+		pendArenas = { AR[(K - 1) % 3], AR[(K - 2) % 3], FX };
+		deep = d >= 4;
+		r.batches4 += deep;
 		for (uint64 j = P; j <= K; j++)
+		{
+			lastPass = j == K;
 			pass(j, 0);
+		}
+		lastPass = false;
+		pendArenas.clear();
 		s_rbRerun = false;
 		RbDkAtBatchEnd();
 		r.batches++;
@@ -5643,6 +5660,109 @@ static void TestLastLists0134()
 	s_rbLastMadeCredited.store(false);
 	s_rbOwedHalf.store(-1);
 	s_rbEvenMode = RB_EVEN_OFF;                         // as TestLastRender0133 leaves them (the settings read again)
+	s_netChecksumFn = nullptr;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_rbRerun = false;
+	s_rbFromFrame = s_rbToFrame = 0;
+	s_frame = 0;
+	s_logicThread = 0;
+}
+
+// 0135: run 76's clip (its match timer read frame by frame against the guest's checksum log): the P2 tag and Mario's body a frame
+// behind on the present right after each batch of 4 frames, the stage and the HUD not; the batches of 2 frames clean. The one path the
+// probe takes only for batches of 4 frames or more is 0057's auto: every re-run pass builds in place, the first one (the draw side of
+// K - 4) over the arena of the pending K - 1 list. 0135 makes the redirect the default at every depth (the last pass in place by 0134),
+// so a deep batch builds as a 2-frame one does. 0134's model (LlSoak): with 0135 no earlier re-run pass writes over a pending list
+// where it lies, at any depth, and the presents after the deep batches call the last pass's own lists, counted so; with auto, the deep
+// batches' earlier passes write over the pending lists (what 0135 takes away; the model holds no fighter data, so the lag itself isn't
+// reproduced here: the clip and the log are the evidence) and the presents after them aren't counted by 0134
+static void TestDepth0135()
+{
+	const int mode0 = s_rbMode;
+	const bool sess0 = s_rbSession, stopped0 = s_rbStopped, skip0 = s_rbSkipRenderOn;
+	const int credit0 = s_rbPresentCredit.load();
+	const auto gcmd0 = s_rbGpuCmd, gcmdNew0 = s_rbGpuCmdNew, dlBlocks0 = s_rbDlBlocks;
+	const auto gcmdPool0 = s_rbGpuCmdPool;
+	const uint64 N = 3000;
+	uint64 b[4], p[4], o[4], ip;
+	auto take = [&]() {
+		for (int i = 0; i < 4; i++)
+		{
+			b[i] = s_rbBlBatches[i];
+			p[i] = s_rbBlPresents[i].load();
+			o[i] = s_rbBlPresentsOwn[i].load();
+		}
+		ip = s_rbBlPresentsInPlace.load();
+	};
+	const LlRun on = LlSoak(true, true, N, false);
+	take();
+	printf("0135 (the default: the redirect at every depth): %llu batches (%llu of 4 frames): by length %llu / %llu / %llu / %llu, presents after them %llu / "
+		"%llu / %llu / %llu, calling the last pass's own lists %llu / %llu / %llu / %llu; another frame's lists %llu, placeholder words %llu; earlier re-run "
+		"passes over a pending list where it lies %llu\n", (unsigned long long)on.batches, (unsigned long long)on.batches4, (unsigned long long)b[0],
+		(unsigned long long)b[1], (unsigned long long)b[2], (unsigned long long)b[3], (unsigned long long)p[0], (unsigned long long)p[1],
+		(unsigned long long)p[2], (unsigned long long)p[3], (unsigned long long)o[0], (unsigned long long)o[1], (unsigned long long)o[2],
+		(unsigned long long)o[3], (unsigned long long)on.wrong, (unsigned long long)on.beef, (unsigned long long)on.pendInPlace);
+	CHECK(on.batches > 1000 && on.batches4 > 200 && on.wrong == 0 && on.beef == 0 && on.pendInPlace == 0 && on.afterBatch == on.batches);
+	CHECK(b[0] + b[1] + b[2] + b[3] == on.batches && b[3] == on.batches4 && p[3] == on.batches4 && o[3] == on.batches4 && ip == 0);
+	CHECK(s_rbLlPresentsOwn == on.batches && s_rbLlPresentsStale == 0 && s_rbLlRedirLast == 0);
+	RbLlLog("test:");
+	const LlRun au = LlSoak(true, true, N, true);
+	take();
+	printf("0135 with CEMU_SMASH4_RB_DL_REDIRECT=auto (0057's, run 76): %llu batches (%llu of 4 frames); earlier re-run passes over a pending list where it lies "
+		"%llu (in the batches of 4 frames %llu); presents after the batches of 4 frames %llu, counted as calling the last pass's own lists %llu, after a "
+		"batch built in place %llu; another frame's lists %llu\n", (unsigned long long)au.batches, (unsigned long long)au.batches4,
+		(unsigned long long)au.pendInPlace, (unsigned long long)au.pendInPlace4, (unsigned long long)p[3], (unsigned long long)o[3],
+		(unsigned long long)ip, (unsigned long long)au.wrong);
+	CHECK(au.batches4 == on.batches4 && au.pendInPlace > 0 && au.pendInPlace == au.pendInPlace4 && au.wrong == 0);
+	CHECK(b[3] == au.batches4 && p[3] == au.batches4 && o[3] == 0 && ip == au.batches4);
+	RbLlLog("test:");
+	// the setting: unset (on: every depth), auto, on / 1, 0 / off
+	unsetenv("CEMU_SMASH4_RB_DL_REDIRECT");
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbDrOn && !s_rbDrAuto);
+	setenv("CEMU_SMASH4_RB_DL_REDIRECT", "auto", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbDrOn && s_rbDrAuto);
+	for (const char* v : { "1", "on" })
+	{
+		setenv("CEMU_SMASH4_RB_DL_REDIRECT", v, 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbDrOn && !s_rbDrAuto);
+	}
+	for (const char* v : { "0", "off" })
+	{
+		setenv("CEMU_SMASH4_RB_DL_REDIRECT", v, 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(!s_rbDrOn);
+	}
+	unsetenv("CEMU_SMASH4_RB_DL_REDIRECT");
+	s_settings.clear();
+	Rb_ReadSettings();
+	RbDkReset();
+	s_rbDk.clear();
+	s_rbDkHeld = 0;
+	s_rbLastRenderOn = false;
+	s_rbMode = mode0;
+	s_rbSession = sess0;
+	s_rbStopped = stopped0;
+	s_rbSkipRenderOn = skip0;
+	s_rbKickRerun = false;
+	s_rbKickLast.store(false);
+	s_rbPresentOwed.store(0);
+	s_rbPresentCredit.store(credit0);
+	s_rbGpuCmd = gcmd0;
+	s_rbGpuCmdNew = gcmdNew0;
+	s_rbDlBlocks = dlBlocks0;
+	s_rbGpuCmdPool = gcmdPool0;
+	s_rbDlBuilding.clear();
+	s_rbLastMadeCredited.store(false);
+	s_rbOwedHalf.store(-1);
+	s_rbEvenMode = RB_EVEN_OFF;
 	s_netChecksumFn = nullptr;
 	s_tapeMode = 0;
 	s_replayOn = false;
@@ -5939,7 +6059,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0134" && build.size() >= 20);
+	CHECK(patches == "0101-0135" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -5953,7 +6073,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0134, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0135, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6648,6 +6768,7 @@ int main()
 	TestCmMerge0132();                                   // 0132
 	TestLastRender0133();                                // 0133
 	TestLastLists0134();                                 // 0134
+	TestDepth0135();                                     // 0135
 	TestGame0127();                                      // 0125 - 0127
 	TestGpu0129();
 	TestGame0128();                                      // 0128

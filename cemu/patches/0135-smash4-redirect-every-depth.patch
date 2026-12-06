@@ -1,0 +1,172 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 76's N4 (0101 - 0134): no crash, no delay felt, "N4 still looks choppy" (also with the
+host's shader cache copied to the guest). The guest's clip, measured frame by frame (172 frames; the match timer read on every frame,
+the stage, the P2 tag and Mario tracked): the pacing is right (182 game frames over 184 vsyncs: one repeat and one skip, the rest of
+the differences the recorder's own jitter; 0063: 59.04 presents a second) and the stage scrolls smoothly, but on single frames the P2
+tag and Mario's body (the local fighter) stand about one frame's motion behind the stage and catch up on the next. Matched with the
+guest's checksum log through the timer (session frame = 220 + 3600 - the frames left, within one or two): those frames are the presents
+right after the batches of 4 frames (K + 1 = 1137, 1140, 1143 against lag frames 1136, 1139, 1142; also near 979 and 1125), while the
+10 frames 1126 - 1135, each after a batch of 2, show none. The only path the probe takes for batches of 4 frames or more and not for
+shorter ones is 0057's CEMU_SMASH4_RB_DL_REDIRECT=auto: every re-run pass builds its display lists in place, the first one (the draw
+side of K - 4) over the arena of the pending live K - 1 list; batches under 4 redirect the earlier passes and (0134) build the last
+pass in place. Established: the pacing, the lag frames and their match with the deep batches. Inferred: that the in-place earlier passes
+cause it (the mechanism isn't known: Mario's body is drawn by the scene render thread, not by those lists). Now CEMU_SMASH4_RB_DL_REDIRECT
+defaults to on (the redirect at every depth, the last pass in place by 0134): a deep batch builds as a 2-frame one does; =auto: 0057's.
+Counted every 600 frames after 0134's line ("0135:"): the batches by the frames re-run (1 / 2 / 3 / 4+), the ones 0057's auto built in
+place, and the presents right after them by length, calling the last pass's own lists. Startup line "[rb] 0135: ...". The rollback rate
+(~3/4 of frames on N4's simulated 50 ms link): every frame run on a prediction is re-run because the pad record carries its frame's
+tag (GekkoNet compares whole records); the recordings show the inputs changed on 34 % (port 1, the tape) and 9 % (port 2) of frames;
+the batches of 2 frames on every frame present cleanly, so the rate isn't what shows; not changed here. Patch list 0101-0135. Applied
+after 0134 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestDepth0135: 0134's model
+with 1 - 4 frame rollbacks, 2004 batches, 507 of 4 frames: with 0135 no earlier re-run pass writes over a pending list where it lies, the
+presents after every batch call the last pass's own lists, counted by length; with auto the deep batches' earlier passes write over the
+pending lists 2535 times and their presents aren't counted as the last pass's; the setting) and cemu/tests/run_net_mapping_test.sh.
+cemu/README.md "0135", docs/rollback-phase3.md "Run 76: the fighters a frame behind after the deep batches (0135)".
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 242e231..ceb6848 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -11704,7 +11704,10 @@ namespace Smash4Probe
+ 	// CEMU_SMASH4_RB_DL_KEEP=on). CEMU_SMASH4_RB_DL_REDIRECT=0 turns the redirect off. Counted: the command manager's calls
+ 	// during batches, into the pending lists or elsewhere, and those not starting with a packet.
+ 	static bool s_rbDrOn = true;                       // CEMU_SMASH4_RB_DL_REDIRECT
+-	static bool s_rbDrAuto = true;                     // 0057: auto (the default): only in batches of fewer than 4 frames
++	// 0135 (run 76: the fighters and their tags a frame behind in the present after every 4-frame batch, the stage and the HUD not;
++	// the batches of 2 frames clean): the redirect at every depth by default (the batch's last pass in place by 0134), so a batch of 4
++	// frames or more builds its lists as one of 2 does; CEMU_SMASH4_RB_DL_REDIRECT=auto: 0057's in place from 4 frames
++	static bool s_rbDrAuto = false;                    // 0057: auto: only in batches of fewer than 4 frames (0135: not the default)
+ 	static bool s_rbDrInPlace = false;                 // 0057: this batch builds in place (auto, 4 frames or more)
+ 	constexpr uint32 RB_DR_SCRATCH = 0x80000;          // one arena's size: a list begun with more isn't redirected
+ 	static uint32 s_rbDrScratch = 0;                   // in Cemu's area (0x0E000000), taken at the first redirect
+@@ -12455,6 +12458,7 @@ namespace Smash4Probe
+ 			GpuRobustAll() ? "on" : "off (CEMU_SMASH4_GPU_ROBUST=0)");
+ 	}
+ 
++	static void RbBlAtRestore(uint64 n);              // 0135: the batches by length
+ 	// just before the restore of a rollback at the step return of frame K: the live lists of K - 2 and K - 1 are the pending ones
+ 	static void RbDkAtRestore(uint64 K, uint64 p0 = 0)
+ 	{
+@@ -12465,6 +12469,7 @@ namespace Smash4Probe
+ 		s_rbDrInPlace = s_rbDrAuto && p0 && K >= p0 + 3;      // 0057: 4 frames or more (K - p0 + 1)
+ 		if (s_rbDrInPlace)
+ 			s_rbDrInPlaceBatches++;
++		RbBlAtRestore(p0 && K >= p0 ? K - p0 + 1 : 0);        // 0135
+ 		if (s_rbDkMode != RB_DK_OFF)
+ 			for (auto& l : s_rbDk)
+ 				if (l.frame + 2 >= K && l.frame < K)
+@@ -12570,6 +12575,33 @@ namespace Smash4Probe
+ 	static std::atomic<uint64> s_rbLlInPlace{ 0 }, s_rbLlRedirLast{ 0 }, s_rbLlBatches{ 0 }, s_rbLlCallsStale{ 0 }, s_rbLlCallsStaleBeef{ 0 },
+ 		s_rbLlCallsOwn{ 0 }, s_rbLlPresents{ 0 }, s_rbLlPresentsStale{ 0 }, s_rbLlPresentsOwn{ 0 }, s_rbLlPresentsLater{ 0 }, s_rbLlCallsStaleAll{ 0 };
+ 	static uint32 s_rbLlLogged = 0;
++	// 0135: the batches by the frames they re-run (1, 2, 3, 4 or more) and the presents right after them: calling the last pass's own
++	// lists, after a batch 0057's auto built in place
++	static uint64 s_rbBlBatches[4] = {}, s_rbBlInPlace = 0;
++	static uint32 s_rbBlLen = 0;
++	static std::atomic<uint32> s_rbBlLastLen{ 0 };
++	static std::atomic<bool> s_rbBlLastInPlace{ false };
++	static std::atomic<uint64> s_rbBlPresents[4] = {}, s_rbBlPresentsOwn[4] = {}, s_rbBlPresentsInPlace{ 0 };
++	static void RbBlAtRestore(uint64 n)              // (under s_rbDkMutex, after 0057's in-place choice)
++	{
++		s_rbBlLen = (uint32)std::min<uint64>(n, 1000);
++		if (n)
++			s_rbBlBatches[std::min<uint64>(n, 4) - 1]++;
++		if (s_rbDrInPlace)
++			s_rbBlInPlace++;
++	}
++	static std::string RbBlLine()
++	{
++		auto ld = [](std::atomic<uint64>& a) { return a.exchange(0); };
++		const std::string s = fmt::format("0135: batches by the frames re-run 1 / 2 / 3 / 4+: {} / {} / {} / {} (CEMU_SMASH4_RB_DL_REDIRECT={}; "
++			"built in place by 0057's auto {}); presents right after them 1 / 2 / 3 / 4+: {} / {} / {} / {}, calling the last pass's own lists "
++			"{} / {} / {} / {}; after a batch built in place {}", s_rbBlBatches[0], s_rbBlBatches[1], s_rbBlBatches[2], s_rbBlBatches[3],
++			!s_rbDrOn ? "0" : s_rbDrAuto ? "auto" : "on", s_rbBlInPlace, ld(s_rbBlPresents[0]), ld(s_rbBlPresents[1]), ld(s_rbBlPresents[2]),
++			ld(s_rbBlPresents[3]), ld(s_rbBlPresentsOwn[0]), ld(s_rbBlPresentsOwn[1]), ld(s_rbBlPresentsOwn[2]), ld(s_rbBlPresentsOwn[3]),
++			ld(s_rbBlPresentsInPlace));
++		s_rbBlBatches[0] = s_rbBlBatches[1] = s_rbBlBatches[2] = s_rbBlBatches[3] = s_rbBlInPlace = 0;
++		return s;
++	}
+ 	// the logic thread in the batch's last re-run pass: its draw side (before the kick 0133 makes a render of; s_frame is the frame before)
+ 	// or its step
+ 	static bool RbLlLastPass()
+@@ -12611,6 +12643,8 @@ namespace Smash4Probe
+ 	static void RbLlAtBatchEnd(const std::vector<std::pair<uint32, uint32>>& redirected)
+ 	{
+ 		s_rbLlStale = redirected;
++		s_rbBlLastLen.store(s_rbBlLen);               // 0135: the presents after it counted by its length
++		s_rbBlLastInPlace.store(s_rbDrInPlace);
+ 		s_rbLlOpen = 0;
+ 		if (!s_rbLastRenderOn)
+ 			return;
+@@ -12666,6 +12700,15 @@ namespace Smash4Probe
+ 		const bool stale = s_rbLlStaleHit.exchange(false), own = s_rbLlOwnHit.exchange(false);
+ 		if (s_rbLlAfterBatch.exchange(false))
+ 		{
++			const uint32 len = std::min<uint32>(s_rbBlLastLen.load(), 4);   // 0135
++			if (len)
++			{
++				s_rbBlPresents[len - 1].fetch_add(1, std::memory_order_relaxed);
++				if (own)
++					s_rbBlPresentsOwn[len - 1].fetch_add(1, std::memory_order_relaxed);
++				if (s_rbBlLastInPlace.load())
++					s_rbBlPresentsInPlace.fetch_add(1, std::memory_order_relaxed);
++			}
+ 			s_rbLlPresents.fetch_add(1, std::memory_order_relaxed);
+ 			if (stale)
+ 				s_rbLlPresentsStale.fetch_add(1, std::memory_order_relaxed);
+@@ -12685,6 +12728,7 @@ namespace Smash4Probe
+ 			s_rbLlRedirLast.exchange(0), s_rbLlBatches.exchange(0), s_rbLlCallsOwn.exchange(0), s_rbLlCallsStale.exchange(0),
+ 			s_rbLlCallsStaleBeef.exchange(0), s_rbLlPresents.exchange(0), s_rbLlPresentsOwn.exchange(0), s_rbLlPresentsStale.exchange(0),
+ 			s_rbLlPresentsLater.exchange(0));
++		Log("[rb] {} session {} frame {}: {}", when, s_sessionIndex, s_frame, RbBlLine());   // 0135
+ 	}
+ 	// the crash report's note (any thread): a register holding 0xCAFEBEEF, as read (0xEFBEFECA) or swapped (run 50's, 51's and 75's GPU crash)
+ 	[[maybe_unused]] static std::string RbLlCrashNote(const uint64* regs, const char* const* names, int n)
+@@ -12969,6 +13013,9 @@ namespace Smash4Probe
+ 		s_rbLlOpen = 0;
+ 		s_rbLlLogged = 0;
+ 		s_rbLlAfterBatch = false;
++		s_rbBlLen = 0;                                // 0135
++		s_rbBlLastLen = 0;
++		s_rbBlLastInPlace = false;
+ 	}
+ 
+ 	// ---- 0054: the sound stream's reads waited for, not skipped ----
+@@ -13720,7 +13767,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0134";
++	static std::string s_netHelloPatches = "0101-0135";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -15968,7 +16015,7 @@ namespace Smash4Probe
+ 			s_rbDkMode = (!strcmp(dk, "0") || IEq(dk, "off")) ? RB_DK_OFF : RB_DK_COUNT;   // 0113: on (removed) is taken as count
+ 		s_rbDrOn = !(Setting("CEMU_SMASH4_RB_DL_REDIRECT") && (!strcmp(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "off")));   // 0055
+-		s_rbDrAuto = !Setting("CEMU_SMASH4_RB_DL_REDIRECT") || IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "auto");   // 0057
++		s_rbDrAuto = Setting("CEMU_SMASH4_RB_DL_REDIRECT") && IEq(Setting("CEMU_SMASH4_RB_DL_REDIRECT"), "auto");    // 0057 (0135: not the default)
+ 		s_rbEvenMode = RB_EVEN_ON;                    // 0123
+ 		if (const char* ev = Setting("CEMU_SMASH4_RB_EVEN"))
+ 			s_rbEvenMode = IEq(ev, "count") ? RB_EVEN_COUNT : (!strcmp(ev, "0") || IEq(ev, "off")) ? RB_EVEN_OFF : RB_EVEN_ON;
+@@ -16121,6 +16168,10 @@ namespace Smash4Probe
+ 			!s_rbLastRenderOn ? "built as 0057 decides (no last render made)" : !s_rbDrOn ? "built in place (0055's redirect off: CEMU_SMASH4_RB_DL_REDIRECT=0)" :
+ 			s_rbLlOn ? "built in place: the render 0133 makes calls them after the batch, so its arenas hold that frame's lists (on, the default)" :
+ 			"built in 0055's scratch buffer over a pending list (off: CEMU_SMASH4_RB_LAST_LISTS=0; the presented render calls the predicted frame's)");
++		Log("[rb] 0135: a batch's re-run passes' display lists over a pending one {}; batches and the presents after them counted by the frames re-run",
++			!s_rbDrOn ? "built in place (CEMU_SMASH4_RB_DL_REDIRECT=0)" : s_rbDrAuto ?
++			"built in place in batches of 4 frames or more (CEMU_SMASH4_RB_DL_REDIRECT=auto, 0057's; run 76: the fighters a frame behind after them)" :
++			"built in the scratch buffer at every depth, the last pass's in place (on, the default)");
+ 		Log("[rb] 0040: the command manager's presents during rollbacks {}; draws from the effect heap's free blocks {}",
+ 			s_rbPresentRule == RB_PRESENTS_RENDERS ? "shown once per scene render made" : Setting("CEMU_SMASH4_RB_PRESENTS") ?
+ 			"follow the kicking pass (CEMU_SMASH4_RB_PRESENTS=kick)" : "follow the kicking pass (0023's render hook isn't installed)",
+@@ -16149,7 +16200,8 @@ namespace Smash4Probe
+ 			Log("[rb] 0055: a re-run pass's display lists over the command manager's pending ones (frames K - 2 / K - 1) {}; at the batch's end "
+ 				"those {}; misprediction windows start only at a parked save point; 0056: the first 12 batches logged, list builders named; 0057: "
+ 				"the command manager's calls into them during a batch {}, placeholder words counted", !s_rbDrOn ? "built in place (off: CEMU_SMASH4_RB_DL_REDIRECT=0)" :
+-				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's default)" : "built in a scratch buffer (on)", s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
++				s_rbDrAuto ? "built in a scratch buffer in batches of fewer than 4 frames, in place from 4 (auto, 0057's)" :
++				"built in a scratch buffer at every depth (on, 0135's default; the batch's last pass in place by 0134)", s_rbDkMode == RB_DK_COUNT ? "compared, not written back (count, 0056's default)" : "not copied (CEMU_SMASH4_RB_DL_KEEP=0)",
+ 				s_rbDcOn ? "given a copy of the list as it was before the restore (on)" : "made into the arena (off: CEMU_SMASH4_RB_DL_CALL=0)");
+ 			Log("[rb] 0123: a batch whose re-run draw passes would leave NU's command buffer (outside the snapshot) on the other half from its "
+ 				"save point's {}", s_rbEvenMode == RB_EVEN_ON ? "goes back one frame further (on, the default; 0124: two past a seam a batch left odd "
