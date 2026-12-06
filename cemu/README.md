@@ -3982,6 +3982,11 @@ Checked here:
 - Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` and `Smash4Net.cpp` have no warning with `-Wall
   -Wextra`; 0101 - 0130 apply at `29f2f1f` with the workflow's loop (git tree `2ef7863`).
 
+Built with MSVC on Actions: run 47624139783 (commit ee1f063; every step passed). The artifact's `patches-applied.txt` lists 0101 -
+0130, `bats-included.txt` has `N3_repro` (with `CEMU_SMASH4_NET_REPLAY_BUILD=any`), `N4_join` / `N4_host` (the C16 tape's pad) with
+`N1_host` - `N4_join` and `N_replay` (the same bytes as `cemu/phase3/`), `built-from-commit.txt` says ee1f063, and
+`THIRD_PARTY_NOTICES.txt` is in it. (Run 47623425595, commit 3a06d0b, was cancelled: it lacked the N4 bats.)
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0130), fix conflicts,
