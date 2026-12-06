@@ -235,8 +235,8 @@ kinetic type and ground correction back), no landing lag; the air run is over.
 
 | Input | Move |
 |---|---|
-| A, stick fully forward (>= 0.7, as running) | dash attack (as out of Run) |
-| A, stick half forward (0.3 - 0.7, the walk range) | forward tilt |
+| A, stick fully forward (>= 0.7, as running; v13: >= 0.83) | dash attack (as out of Run) |
+| A, stick half forward (0.3 - 0.7, the walk range; v13: 0.25 - 0.83, and the C-stick's tilt) | forward tilt |
 | A, stick up (>= 0.5) | up tilt (reverse with the stick up-back: universal reverse tilts) |
 | A, stick down (<= -0.5) | down tilt |
 | A, stick flicked down (within 4 frames) | down smash (as out of Run) |
@@ -247,7 +247,7 @@ kinetic type and ground correction back), no landing lag; the air run is over.
 | up B | his normal up special (the air run ends) |
 | jump / tap jump | ground jump (JumpSquat), once |
 | shield | his normal air dodge, any number of times |
-| stick back to neutral / back > 3 frames, or a fast fall | plain Fall |
+| stick back to neutral / back > 3 frames (v13: 8 frames), or a fast fall | plain Fall |
 | a ledge | ledge grab (Fall's own ledge check, kept) |
 | land, stick forward / not | Run / normal landing |
 
@@ -1274,6 +1274,99 @@ Section 11 checks:
 - Energy 2 above the air cap with the cap off and the stick held (the mock: air friction only). This decides how the
   carried momentum of a jump / aerial out of a fast ledge run fades.
 - The Run motion's animation rate in the air run stays 1.0 (the legs run at full rate while he moves slowly).
+
+## GigaMac v13: an 8-frame grace before the ledge run stops; forward tilt out of it
+
+Built on v12 (its executable, `main.pac` and `fighter_param.bin` unchanged). Only `gigamac.mscsb` changes; no new script or
+motion slot. The user's words: "Can you add a slight delay making the dash stop so that it's easier to do jumps and tilts
+out of the ledge dash? Also please make it so doing a forward tilt input during ledge dash does forward tilt rather than
+dash attack".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_airrun_msc_test.py gigamac.mscsb     (sections B, J, K: the grace and the tilts)
+    (and the bomb / walk / dash / tread tests and msc_stack_check as in v12)
+
+### The let-go grace: 8 frames (`gm_ar_letgo_grace()`)
+
+**Before:** Fall's air-run loop (`gm_ar_fall_update`) ran the air run's inputs (`gm_ar_actions`) first, then counted the
+frames in a row the stick wasn't forward (`gm_ar_fwd()`: stick X x his run's way >= 0.3) in `gm_ar_out` and ended the run
+when it passed `gm_ar_release()` = 3 (`gm_ar_stop`, then the Fall motion). So the inputs worked on the first 4 frames
+after the stick left forward and the run ended at the end of the 4th.
+
+**Now:** `gm_ar_letgo_grace()` = **8**: the run ends at the end of the 8th frame (`gm_ar_out >= 8`). Through those 8 frames
+the air run goes on exactly as with the stick held: the X speed (still building +0.01 a frame), the slow-fall ramp, the
+Run motion, and every input of the air run (the same `gm_ar_actions`: jump, tilts, smashes, dash attack, specials, air
+dodge, the aerials with the momentum carry). Pushing forward again within them resets the count, as before. From the 9th
+frame it is plain Fall (the let-go hand-over of v12: X to energy 2, air friction). To change the delay, change the number
+in `gm_ar_letgo_grace()`.
+
+The jump's / an aerial's carried momentum (v11 / v12, `gm_ar_carry` -> `gm_ar_carry_set`) takes `gm_ar_speed()` at the
+press, so a jump on grace frame 7 carries the same speed as one at the same frame with the stick held (the test: 0.570
+both). Nothing else ends the run on the stick: the other stick reads in the air run are a move's end (`gm_ar_fall_main`:
+stick forward resumes the run, else Fall, as before; not a let-go) and the fast fall (the game's flag `0x21000001`).
+
+### Forward tilt out of the ledge run
+
+**Before (v5 - v12):** `gm_ar_actions`, on the attack trigger (`global38 & 0x1`, the trigger buffer `ControlModule(9)`),
+read this frame's stick: stick Y past 0.5 up / down tilt (a down flick down smash), then X (along his run) >= 0.7 dash
+attack, 0.3 - 0.7 forward tilt, else his aerial. Its C-stick rows (`global24 & 0x2 / 0x4 / 0x8` alone) are never reached
+on a press. In game:
+- **The C-stick's tilt setting** (exe `0x030B6C54`, the input mapping: on its first frame) presses **attack** (`0x1`) with
+  the stick **replaced** by the C-stick's direction at 105 x 0.32 = 33 (fctiwz), which the fighters read as 33 / 118 (battle_object
+  param 0, the stick scale; the dead zone 0.2 only zeroes, `0x02C1B75C`) = **0.28**. The command builder then sets attack +
+  S3 / HI3 / LW3 (`0x3` / `0x5` / `0x9`). So v12 took the C-stick forward as an aerial (0.28 < 0.3), and up / down too (0.28
+  < 0.5).
+- **A buffered press** (made in a move's lag: the trigger and the commands stay 10 frames) was read at the move's cancel
+  window with the stick of that frame, back full forward: dash attack.
+- **A with the stick 0.7 - 0.83** (not full) gave dash attack.
+
+(The ground Run's own decision, `func_717` -> its attack check at `0x1e000054`, is the trigger alone: dash attack whatever
+the stick. Walk / Wait take the tilts by the S3 command.)
+
+**Now:**
+- `gm_ar_press()` records the stick on the frame attack is pressed (`ControlModule(0x2710, 0)`; every air-run frame in
+  `gm_ar_update`, and in `gm_ar_actions`), and the attack branch reads that stick (this frame's if no press was seen this
+  air run), so a buffered press keeps its own direction.
+- The thresholds are the game's own, read from fighter_param_common at run time (as Run / Dash's vanilla code reads
+  `0x2000007`): **dash attack** with the stick forward at least **0.83** (`0x2000007`, "Dash / Fsmash sensitivity", the dash's
+  and the forward smash's stick); **forward tilt** from **0.25** (`0x2000031`, "Ftilt sensitivity", the S3 command's,
+  exe `0x02E71774` / `0x02E71464`) up to that; under 0.25 his aerial, as before. The C-stick's tilt forward (0.28) is a
+  forward tilt; a stick held full forward (1.0, as running) and A is still dash attack; a flick + A is still forward smash
+  (the S4 command, checked first).
+- Up / down by the game's tilt commands: when the stick is under 0.25 forward and the press carries HI3 / LW3
+  (`global24 & 0x4 / 0x8`), up / down tilt. That makes the C-stick's up / down tilt setting give the tilts (README v5's
+  table always said so) and the main stick's up / down from 0.25 (the game's tilt thresholds, `0x2000034` / `0x2000035`)
+  too; the stick past 0.5 up / down is as before.
+- The stick neutral or back with A is still his aerial (neutral / back air, the momentum carried), as v5 - v12.
+
+The forward tilt out of the air run is the existing one (Attack S3, 0x28, family 1): in the air, FALL kinetics, the air run's
+X on energy 3 held through it (the speed it starts with), the ramp's fall, back into the air run at its end with the stick
+forward (else Fall), on the ground if it lands (its own kinetic 0xF and correction), as the other tilts.
+
+### Tests (`tools/gigamac_airrun_msc_test.py`, 87 -> 112 checks)
+
+Its mock now returns the common params `0x2000007` 0.83 / `0x2000031` 0.25, and the C-stick's tilt as the exe gives it
+(attack, `0x3` / `0x5` / `0x9`, the stick at 33 / 118 on the press frame, the stick back the next frame).
+- B: let go / pulled back: plain Fall at the end of the 8th frame; 7 neutral frames then forward keep the run.
+- J: the jump on let-go frame 1 / 7 / 8 is the air run's ground jump (JumpSquat), on frame 9 his double jump; A + up on frame 7
+  up tilt, on frame 9 plain Fall's aerial; through the 8 frames X / Y / the motion are the held run's; forward again within
+  the grace, three times, keeps it; the jump's carried speed on frame 7 = with the stick held.
+- K: A with the stick 1.0 / 0.83 -> dash attack, 0.80 / 0.50 / 0.26 -> forward tilt, 0.20 / neutral -> aerial; the C-stick's
+  tilt forward / up / down -> forward / up / down tilt; flick + A -> forward smash; running left (C-stick left, stick full
+  left); the C-stick's forward tilt in the grace; the forward tilt's X / fall / return to the run; a C-stick forward tilt
+  pressed in a down tilt's lag and buffered to its cancel window -> forward tilt (a full-forward A -> dash attack).
+- The same test on v12's mscsb and source fails 18 of them (the 3-frame end, the C-stick's tilt as an aerial, 0.80 as dash
+  attack, the buffered C-stick tilt as dash attack).
+- `gigamac_dash_msc_test.py` section 11's let-go check takes the grace from the air-run test.
+
+### Not confirmed in game (v13)
+
+- The C-stick's tilt replacement read from the exe (`0x030B6C54`; substick_parameter.bin's length 105 and tilt scale 0.32 as
+  noted in docs/native-notes.md, not re-read from the file); a diagonal C-stick (more than about 30 degrees off forward)
+  reads under 0.25 forward and gives the aerial / the up or down tilt by the builder's command.
+- `ControlModule(0x2710, 0)` (pressed this frame) on the C-stick's press frame (the mapping sets the attack bit on its first
+  frame only); the order of the per-frame hook and Fall's loop doesn't matter (both record).
+- How the 8 frames feel: the Run motion and the run's speed go on for 8 frames after letting go (about 0.13 s).
 
 ## Select screen
 

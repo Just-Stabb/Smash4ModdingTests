@@ -38316,14 +38316,27 @@ int   gm_ar_out;       // frames in a row the stick hasn't held forward
 int   gm_ar_jump;      // the ground jump out of the air run (Jump's main sets the jump count)
 int   gm_ar_e0;        // v12: 1 while gm_ar_apply holds energy 0 (the motion's own movement) off in Fall's air run
 int   gm_ar_e3;        // v12: 1 while his X is energy 3's air-run speed (family 1: Fall and the moves that keep it)
+int   gm_ar_ak;        // v13: 1 once an attack press has been seen in this air run (gm_ar_ax / gm_ar_ay hold its stick)
+float gm_ar_ax;        // v13: the stick X (screen) on the frame attack was last pressed
+float gm_ar_ay;        // v13: the stick Y on that frame
 
 float gm_ar_speed()      { return gm_dash_v; } // air-run X speed a frame: the dash build-up's (v6; v5: run_speed_max, 2.8)
 float gm_ar_grav_start() { return 0.004f; } // gravity while he barely sinks
 int   gm_ar_hover()      { return 20; }     // frames at gm_ar_grav_start()
 int   gm_ar_ramp()       { return 120; }    // frames for the gravity to rise to his own after that
 float gm_ar_hold_x()     { return 0.3f; }   // stick forward past this keeps the run
-float gm_ar_dash_x()     { return 0.7f; }   // A with the stick forward past this: dash attack; under it: forward tilt
-int   gm_ar_release()    { return 3; }      // frames the stick may leave forward before the run ends (a flick)
+// v13: A with the stick forward at least this: dash attack (as out of Run). The game's own "full" stick: fighter_param_common
+// 0x2000007 "Dash / Fsmash sensitivity" 0.83 (the dash's and the forward smash's stick threshold; v5 - v12: 0.7)
+float gm_ar_dash_x()     { return WorkModuleF(0, 0x2000007); }
+// v13: A with the stick forward at least this (and under gm_ar_dash_x()): forward tilt. The game's own tilt threshold:
+// fighter_param_common 0x2000031 "Ftilt sensitivity" 0.25 (the S3 command's, exe 0x02E71774; v5 - v12: 0.3). The C-stick's
+// tilt setting presses attack with the stick at 105 x 0.32 = 33 / 118 = 0.28 its way (exe 0x030B6C54): a forward tilt
+float gm_ar_tilt_x()     { return WorkModuleF(0, 0x2000031); }
+// v13: frames the stick may be out of forward (let go, or pulled back) before the air run ends; the run (its speed, the
+// Run motion, the slow fall) and all its inputs (jump, tilts, smashes, specials, air dodge) go on through them, and
+// pushing forward again within them keeps the run going. The run ends at the end of the last one (v5 - v12: 3, ending
+// on the 4th). Change this number to change the delay.
+int   gm_ar_letgo_grace() { return 8; }
 
 // v11: an aerial or the jump out of the air run keeps its X speed as the roll-off's momentum (Hero's, the universal
 // version: docs/universal-mechanics.md "Roll-off" 4 - 6): energy 3's X (his X in the air run: energy 2 is off there)
@@ -38542,6 +38555,7 @@ void gm_ar_leave()
     gm_ar_on = 0;
     gm_ar_jump = 0;
     gm_ar_dir = PostureModuleF(0);
+    gm_ar_ak = 0; // v13
     if (gm_ar_fwd())
     {
         gm_ar_on = 0x1;
@@ -38580,6 +38594,7 @@ void gm_ar_update()
         gm_ar_stop(0x1);
         return;
     }
+    gm_ar_press(); // v13: the stick of an attack press, for the moves' cancel windows
     if (StatusModule(0x1) == 0x2)
     {
         if (StopModule(0x1) == 0)
@@ -38639,10 +38654,24 @@ int gm_ar_go(int s)
     return 0x1;
 }
 
+// v13: the stick on the frame attack was pressed (the press is buffered: global38 / the commands keep it 10 frames, so a
+// press made during a move's lag is read at its cancel window, when the stick may be elsewhere: the C-stick's tilt
+// replaces the stick on its press frame only). Recorded every frame of the air run (gm_ar_update) and here
+void gm_ar_press()
+{
+    if (ControlModule(0x2710, 0))
+    {
+        gm_ar_ak = 0x1;
+        gm_ar_ax = global48;
+        gm_ar_ay = global32;
+    }
+}
+
 // the air run's inputs (Fall, and the moves' cancel windows): see fighters/gigamac/README.md "Air run" for the table
 int gm_ar_actions()
 {
     float x;
+    float y;
     if (global24 & 0x1000 && func_72(global28))
     {
         return gm_ar_go(0x152); // neutral special (ground Straight Lunge)
@@ -38678,26 +38707,46 @@ int gm_ar_actions()
     }
     if (global38 & 0x1)
     {
-        if (global32 <= -run_tilt_y() && global47 < run_smash_flick())
+        // v13: the stick of the press (gm_ar_press), not of this frame
+        gm_ar_press();
+        x = global48;
+        y = global32;
+        if (gm_ar_ak)
+        {
+            x = gm_ar_ax;
+            y = gm_ar_ay;
+        }
+        if (y <= -run_tilt_y() && global47 < run_smash_flick())
         {
             return gm_ar_go(0x2e); // down smash by a down flick, as out of Run
         }
-        if (global32 >= run_tilt_y())
+        if (y >= run_tilt_y())
         {
             return gm_ar_go(0x29); // up tilt
         }
-        if (global32 <= -run_tilt_y())
+        if (y <= -run_tilt_y())
         {
             return gm_ar_go(0x2a); // down tilt
         }
-        x = global48 * gm_ar_dir;
+        x = x * gm_ar_dir;
         if (x >= gm_ar_dash_x())
         {
-            return gm_ar_go(0x27); // dash attack, as out of Run
+            return gm_ar_go(0x27); // dash attack: the stick full forward (as running), as out of Run
         }
-        if (x >= gm_ar_hold_x())
+        if (x >= gm_ar_tilt_x())
         {
-            return gm_ar_go(0x28); // forward tilt (the stick half forward, as out of a walk)
+            // v13: forward tilt: the stick forward in the tilt range (the game's 0.25 - 0.83), or the C-stick's tilt
+            // setting forward (its press: the stick at 0.28 its way). v5 - v12: 0.3 - 0.7, so the C-stick's tilt gave an
+            // aerial and a stick between 0.7 and 0.83 dash attack
+            return gm_ar_go(0x28);
+        }
+        if (global24 & 0x4)
+        {
+            return gm_ar_go(0x29); // v13: up tilt by the game's own tilt command (the C-stick's tilt setting up: 0.28)
+        }
+        if (global24 & 0x8)
+        {
+            return gm_ar_go(0x2a); // v13: down tilt by the game's own tilt command (the C-stick's tilt setting down)
         }
         gm_ar_carry(); // v11: the air run's speed carried (the roll-off's momentum)
         return gm_ar_go(0x34); // stick neutral / back: his aerial, the air run ends
@@ -38758,7 +38807,7 @@ int gm_ar_fall_update()
     else
     {
         gm_ar_out++;
-        if (gm_ar_out > gm_ar_release())
+        if (gm_ar_out >= gm_ar_letgo_grace()) // v13: 8 frames (v5 - v12: > 3)
         {
             gm_ar_stop(0x1); // let go / pulled back: Fall with the speeds he has
             func_22(0x24, 0, 1.0f);

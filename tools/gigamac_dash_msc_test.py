@@ -408,11 +408,12 @@ def v12_checks(c, v11):
               '(energy 3 alone: energy 0 and 2 off)' % (n_ground, g[-1]['tx'], ACC),
               all(abs(d - ACC) < 1e-4 for d in steps) and all(r['e0'] == 0.0 and r['e2'] == 0.0 for r in a),
               str(steps[:6]))
-    # letting go: the air run ends after gm_ar_release() frames, its X goes to energy 2, the air's own friction
+    # letting go: the air run ends after gm_ar_letgo_grace() frames (v13: 8; v12: gm_ar_release(), 3), its X goes to energy
+    # 2, the air's own friction
     s, g = off(30)
     a = [s.step(stick=FWD) for _ in range(10)]
     v_end = a[-1]['tx']
-    rel = [s.step(stick=NEUTRAL) for _ in range(12)]
+    rel = [s.step(stick=NEUTRAL) for _ in range(ar.GRACE + 9)]
     k = next((i for i, r in enumerate(rel) if r['on'] == 0), None)
     after = rel[k:] if k is not None else []
     print('       let go after 10 air frames (X %.3f): %s' % (v_end, ' '.join('%.3f' % r['tx'] for r in rel)))
@@ -420,7 +421,7 @@ def v12_checks(c, v11):
           'the air friction %.3f a frame, no jump in speed' % ar.AIR_BRAKE,
           k is not None and s.e2_on and s.e0_on and s.vx == 0.0 and all(r['e3'] == 0.0 for r in after)
           and all(abs(y['tx'] - x['tx'] + ar.AIR_BRAKE) < 1e-4 for x, y in zip(after, after[1:]))
-          and abs(after[0]['tx'] - v_end) < 4 * ACC + ar.AIR_BRAKE + 1e-4,
+          and abs(after[0]['tx'] - v_end) < (ar.GRACE + 1) * ACC + ar.AIR_BRAKE + 1e-4,
           'k %s' % k)
     if v11:
         print('     v11 (%s) in the same set-up:' % v11[0])

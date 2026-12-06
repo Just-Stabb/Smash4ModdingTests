@@ -11,6 +11,8 @@ loop, its exec (sv_set_mem(1, 4, ..)), then the mock's kinetics (gravity energy:
 the X speed of energy 3) and the motion's frame. What is the exe's and only mocked: the kinetics themselves, the
 jump take-off speed (kinetic type 1: FULL / SHORT by the jump button), the motion lengths / cancel frames (LEN /
 CANCEL below) and the ACMD flags of the smash charge (frame 8). Each check prints ok / FAIL; exit 1 on a failure.
+v13 (README "GigaMac v13"): B / J the let-go grace (GRACE frames), K the forward tilt out of the air run by the stick's tilt
+range and the C-stick's tilt setting (as the exe presses it: CSTICK_TILT), a press buffered into a move's cancel window.
 """
 import os
 import re
@@ -30,6 +32,14 @@ CANCEL = {0x4e: 30}
 LOOPED = (0x12,)                # the Run motion loops
 GROUND_KINETICS = (0x6, 0x7, 0xE, 0xF, 0x1B, 0x46)   # (mock: no gravity in these)
 ACC = 0.01                      # gm_dash_accel(): the build-up a frame (v6; v11: 0.03 -> 0.01)
+# v13: gm_ar_letgo_grace(): the frames the air run goes on with the stick out of forward (v5 - v12: 3, ending on the 4th);
+# the stick thresholds of A out of it, the game's fighter_param_common (Sm4sh_params.xlsx): 0x2000007 "Dash / Fsmash
+# sensitivity" 0.83 (dash attack at or past it) and 0x2000031 "Ftilt sensitivity" 0.25 (forward tilt from it); the C-stick's
+# tilt setting: attack pressed with the stick at 105 x 0.32 = 33 (fctiwz) / 118 (battle_object param 0) its way, on its
+# press frame only (exe 0x030B6C54, the dead zone 0.2 only zeroes: 0x02C1B75C), and the command builder's S3 / HI3 / LW3
+GRACE = 8
+DASH_X, TILT_X = 0.83, 0.25
+CSTICK_TILT = 33 / 118.0
 # v11 (Sim.full): the air's other X energies, as the game sums them (kind 0x49's fighter_param): energy 2, the air control
 # (the stick's drift: + (air_accel_x_add + air_accel_x_mul x |stick|) a frame toward stick x air_speed_x_stable, braked
 # by air_brake_x toward 0 with the stick neutral; KineticModule(0xB / 0xC, 2) on / off, a kinetic type change turns it
@@ -131,7 +141,8 @@ class Sim:
             if v in self.floats:
                 return f2i(self.floats[v])
             return f2i({0x3000018: GRAV, 0x3000019: MAXF, 0x1: 1.0, 0x0f000000: self.x, 0x0f000260: self.stick[0],
-                        0x30000e1: 1.0, 0x2000289: 17.0, 0x300000b: 2.8, 0x5000016: 1.0}.get(v, 0.0))
+                        0x30000e1: 1.0, 0x2000289: 17.0, 0x300000b: 2.8, 0x5000016: 1.0,
+                        0x2000007: DASH_X, 0x2000031: TILT_X}.get(v, 0.0))
         if sid == 0x16:                                                   # WorkModule
             if op == 0:
                 self.floats[a[2]] = f(a[1])
@@ -477,15 +488,16 @@ def main():
     for name, st in (('let go', (0.0, 0.0)), ('pulled back', (-1.0, 0.0))):
         s = fresh(c)
         frames(s, 40, stick=FWD)
-        tr = frames(s, 5, stick=st)
+        tr = frames(s, GRACE + 2, stick=st)
         ended = next((i for i, r in enumerate(tr) if not r['on']), None)
-        check('B: %s -> plain Fall after the release frames (3), own gravity, Fall motion' % name,
-              ended == 3 and tr[-1]['st'] == 0xE and abs(s.accel + GRAV) < 1e-6 and s.motion == 0x24,
-              'ended at %s, accel %.3f, motion 0x%x' % (ended, s.accel, s.motion or 0))
+        check('B: %s -> plain Fall at the end of the grace (v13: its %dth frame), own gravity, Fall motion' % (
+              name, GRACE), ended == GRACE - 1 and tr[-1]['st'] == 0xE and abs(s.accel + GRAV) < 1e-6
+              and s.motion == 0x24, 'ended at frame %s, accel %.3f, motion 0x%x' % (
+                  ended + 1 if ended is not None else None, s.accel, s.motion or 0))
     s = fresh(c)
     frames(s, 40, stick=FWD)
-    tr = frames(s, 3, stick=(0.0, 0.0)) + frames(s, 3, stick=FWD)
-    check('B: a flick back to neutral (3 frames) keeps the air run', all(r['on'] for r in tr))
+    tr = frames(s, GRACE - 1, stick=(0.0, 0.0)) + frames(s, 3, stick=FWD)
+    check('B: a flick back to neutral (%d frames) keeps the air run' % (GRACE - 1), all(r['on'] for r in tr))
 
     # ---- not from Dash / Run (a drop through a platform: Squat's pass, a walk-off is Walk): no air run
     s = Sim(MSC, c)
@@ -770,8 +782,157 @@ def main():
     s.step(stick=(1.0, -1.0))
     check('I: a fast fall ends the air run (plain Fall)', s.G('gm_ar_on') == 0)
 
+    grace_checks(c, FWD)
+    tilt_checks(c, FWD)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0
+
+
+def grace_checks(c, FWD):
+    # ---- J (v13): the let-go grace, gm_ar_letgo_grace() frames: the run and all its inputs go on with the stick out of
+    # forward; the user: "a slight delay making the dash stop so that it's easier to do jumps and tilts out of the ledge dash"
+    NEU = (0.0, 0.0)
+    for k in (1, GRACE - 1, GRACE, GRACE + 1):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        tr = frames(s, k - 1, stick=NEU)
+        r = s.step(cmd=0x200000, stick=NEU, held=('jump',))
+        s.step(stick=NEU, held=('jump',))
+        got = s.status_log[-2:]
+        want = k <= GRACE
+        check('J: jump on let-go frame %d: %s' % (k, 'the air run\'s ground jump (JumpSquat 0xa)' if want else
+              'the run is over (ended on frame %d): his double jump, plain Fall\'s' % GRACE),
+              (0xA in got) == want and (want or any(v in (0xC, 0xD) for v in got)),
+              'got %s, on %s before the press' % ([hex(v) for v in got], tr[-1]['on'] if tr else 1))
+    for k in (GRACE - 1, GRACE + 1):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        frames(s, k - 1, stick=NEU)
+        s.step(buttons=1, cmd=0x5, stick=(0.0, 0.8), pressed=(0,))    # attack + HI3, as the game's builder sets them
+        s.step(stick=NEU)
+        got = s.status_log[-2:]
+        want = k <= GRACE
+        check('J: A + stick up on let-go frame %d: %s' % (k, 'up tilt out of the air run (0x29)' if want else
+              'plain Fall\'s aerial (0x34): the run is over'),
+              (0x29 in got) == want and (want or 0x34 in got), 'got %s' % [hex(v) for v in got])
+    # the run goes on through the grace: X speed still building (+ACC a frame), the Run motion, the slow fall
+    s = fresh(c)
+    a = frames(s, 30, stick=FWD)
+    g = frames(s, GRACE, stick=NEU)
+    ref = fresh(c)
+    rr = frames(ref, 30 + GRACE, stick=FWD)[30:]
+    check('J: through the %d grace frames the air run goes on as with the stick held (X +%.2f a frame, the ramp, the '
+          'Run motion), ending on the last' % (GRACE, ACC),
+          all(abs(x['vx'] - y['vx']) < 1e-6 and abs(x['vy'] - y['vy']) < 1e-6 for x, y in zip(g[:-1], rr))
+          and all(r['on'] and r['mot'] == 0x12 for r in g[:-1]) and not g[-1]['on'],
+          'X %s' % ' '.join('%.2f' % r['vx'] for r in g))
+    # re-pressing forward within the grace keeps it going, any number of times
+    s = fresh(c)
+    frames(s, 30, stick=FWD)
+    tr = []
+    for _ in range(3):
+        tr += frames(s, GRACE - 1, stick=NEU) + frames(s, 2, stick=FWD)
+    tr += frames(s, 20, stick=FWD)
+    check('J: forward again within the grace (%d neutral frames, 3 times) keeps the run going' % (GRACE - 1),
+          all(r['on'] and r['st'] == 0xE and r['mot'] == 0x12 for r in tr))
+    # the jump's carried momentum (v11 / v12: gm_ar_carry) is the speed at that moment, the same as without letting go
+    cv = []
+    for st in (NEU, FWD):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        frames(s, GRACE - 2, stick=st)
+        s.step(cmd=0x200000, stick=st, held=('jump',))
+        for _ in range(12):
+            s.step(stick=st, held=('jump',))
+            if s.G('global4') == 0xB:
+                break
+        cv.append(i2f(s.G('gm_ar_cv')) if s.G('global4') == 0xB else 0.0)
+    check('J: a jump on let-go frame %d carries the air run\'s speed at that moment (%.3f; the same frame with the stick '
+          'held: %.3f)' % (GRACE - 1, cv[0], cv[1]), abs(cv[0] - cv[1]) < 1e-6 and cv[0] > 0)
+
+
+def tilt_checks(c, FWD):
+    # ---- K (v13): forward tilt out of the air run by a tilt input; dash attack only with the stick full forward
+    NEU = (0.0, 0.0)
+    table = [
+        ('A, stick full forward (1.0, as running)', dict(buttons=1, stick=(1.0, 0.0), pressed=(0,)), 0x27),
+        ('A, stick at the dash threshold (%.2f)' % DASH_X, dict(buttons=1, stick=(DASH_X, 0.0), pressed=(0,)), 0x27),
+        ('A, stick forward 0.80 (tilt range)', dict(buttons=1, stick=(0.80, 0.0), pressed=(0,)), 0x28),
+        ('A, stick forward 0.50 (tilt range)', dict(buttons=1, stick=(0.50, 0.0), pressed=(0,)), 0x28),
+        ('A, stick forward 0.26 (tilt range)', dict(buttons=1, stick=(0.26, 0.0), pressed=(0,)), 0x28),
+        ('A, stick forward 0.20 (under the tilt one)', dict(buttons=1, stick=(0.20, 0.0), pressed=(0,)), 0x34),
+        ('A, stick neutral (an aerial, as v5 - v12)', dict(buttons=1, stick=NEU, pressed=(0,)), 0x34),
+        ('C-stick tilt setting forward (A + stick %.3f, S3)' % CSTICK_TILT,
+         dict(buttons=1, cmd=0x3, stick=(CSTICK_TILT, 0.0), pressed=(0,)), 0x28),
+        ('C-stick tilt setting up (A + stick up %.3f, HI3)' % CSTICK_TILT,
+         dict(buttons=1, cmd=0x5, stick=(0.0, CSTICK_TILT), pressed=(0,)), 0x29),
+        ('C-stick tilt setting down (A + stick down %.3f, LW3)' % CSTICK_TILT,
+         dict(buttons=1, cmd=0x9, stick=(0.0, -CSTICK_TILT), pressed=(0,)), 0x2A),
+        ('flick forward + A (S4): forward smash', dict(buttons=1, cmd=0x11, stick=(1.0, 0.0), pressed=(0,)), 0x2B),
+    ]
+    for name, inp, want in table:
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        s.step(**inp)
+        s.step(stick=FWD)
+        got = s.status_log[-2:]
+        check('K: %-50s -> 0x%x' % (name, want), want in got, 'got %s' % [hex(v) for v in got])
+    # facing left
+    s = Sim(MSC, c)
+    s.lr = -1.0
+    s.run_off(stick=(-1.0, 0.0))
+    frames(s, 30, stick=(-1.0, 0.0))
+    s.step(buttons=1, cmd=0x3, stick=(-CSTICK_TILT, 0.0), pressed=(0,))
+    s.step(stick=(-1.0, 0.0))
+    got1 = s.status_log[-2:]
+    s = Sim(MSC, c)
+    s.lr = -1.0
+    s.run_off(stick=(-1.0, 0.0))
+    frames(s, 30, stick=(-1.0, 0.0))
+    s.step(buttons=1, stick=(-1.0, 0.0), pressed=(0,))
+    s.step(stick=(-1.0, 0.0))
+    got2 = s.status_log[-2:]
+    check('K: running left: the C-stick tilt left -> forward tilt, A with the stick full left -> dash attack',
+          0x28 in got1 and 0x27 in got2, '%s / %s' % ([hex(v) for v in got1], [hex(v) for v in got2]))
+    # in the let-go grace (stick under the run's 0.3 hold: the C-stick's 0.28 itself is)
+    s = fresh(c)
+    frames(s, 30, stick=FWD)
+    frames(s, 4, stick=NEU)
+    s.step(buttons=1, cmd=0x3, stick=(CSTICK_TILT, 0.0), pressed=(0,))
+    s.step(stick=NEU)
+    check('K: the C-stick\'s forward tilt on let-go frame 5 -> forward tilt', 0x28 in s.status_log[-2:],
+          str([hex(v) for v in s.status_log[-2:]]))
+    # the forward tilt out of the air run: in the air, the air run's X held, the ramp, back into the run (as E's tilts)
+    s = fresh(c)
+    frames(s, 30, stick=FWD)
+    tr = [s.step(buttons=1, cmd=0x3, stick=(CSTICK_TILT, 0.0), pressed=(0,))] + frames(s, 60, stick=FWD)
+    base = frames(fresh(c), 30 + len(tr), stick=FWD)[30:]
+    n = next((i for i, r in enumerate(tr) if r['st'] == 0xE and r['mot'] == 0x12 and i > 0), None)
+    mid = tr[1:n] if n else []
+    check('K: the C-stick\'s forward tilt: Attack S3 (0x28) in the air (situation 2), the air run\'s X held (%.3f), the '
+          'same fall as the uninterrupted run, back into the air run with the counter' % (mid[0]['vx'] if mid else 0),
+          n is not None and mid and all(r['st'] == 0x28 and r['sit'] == 2 for r in mid)
+          and all(abs(r['vx'] - base[1]['vx']) < 1e-6 for r in mid)
+          and all(abs(a['vy'] - b['vy']) < 1e-5 for a, b in zip(tr, base)) and tr[n]['t'] == base[n]['t'],
+          'back at +%s' % n)
+    # a press buffered during a move's lag (global38 / the commands keep it 10 frames): read with its own stick at the
+    # cancel window, where the main stick is full forward again (the C-stick's tilt replaced it on its press frame only)
+    for name, press, want in (('C-stick tilt forward', dict(cmd=0x3, stick=(CSTICK_TILT, 0.0)), 0x28),
+                              ('A, stick full forward', dict(cmd=0x3, stick=(1.0, 0.0)), 0x27)):
+        s = fresh(c)
+        frames(s, 30, stick=FWD)
+        s.step(buttons=1, stick=(0.0, -0.8), pressed=(0,))                 # down tilt
+        s.step(stick=FWD)
+        while s.mframe < DFLT_CANCEL - 5:
+            s.step(stick=FWD)
+        s.step(buttons=1, pressed=(0,), **press)
+        for _ in range(8):
+            s.step(buttons=1, cmd=press['cmd'], stick=FWD)                  # still buffered
+            if s.G('global4') != 0x2A:
+                break
+        got = s.status_log[-3:]
+        check('K: %s pressed in the down tilt\'s lag, buffered to its cancel window -> 0x%x' % (name, want),
+              want in got, 'got %s' % [hex(v) for v in got])
 
 
 if __name__ == '__main__':
