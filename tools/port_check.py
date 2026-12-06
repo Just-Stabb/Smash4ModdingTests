@@ -4112,7 +4112,8 @@ def check_css_grid(inst, src, rep):
     non-Mii rows sorted, DLC after, the Mii tile, random: tools/chara_layout.py css_entries), binding face_001 ..
     face_<count> in list order, at that frame's keyframe placements (what the game's goto shows). ERROR: no num_<count>
     frame, a face missing, two faces overlapping, an empty slot inside a row; WARN: random (the last entry) not right
-    after the entry before it. The installed chara.lm (the packages', else the vanilla game's) and database."""
+    after the entry before it, or the frame's face symbol smaller than the previous count's (GigaMac v3, user: "In
+    previous versions all of the icons were connected": num_066's 0x251 is half as wide as num_065's 0x249). The installed chara.lm (the packages', else the vanilla game's) and database."""
     import chara_layout as CL
     db = inst.get('param/ui/ui_character_db.bin')
     lm_data = inst.get('ui/lumen/chara/chara.lm')
@@ -4134,6 +4135,14 @@ def check_css_grid(inst, src, rep):
                 'drawn wrong (tools/chara_layout.py)' % (count, count))
         return
     err, warn = CL.grid_problems(faces, count)
+    lm = CL.Lm(lm_data)
+    states, (_fr, labels) = lm.simulate(), lm.frames()
+    sym, prev = CL.frame_symbol(states, labels, count), CL.frame_symbol(states, labels, count - 1)
+    if sym and prev and sym != prev:
+        h, hp = CL.footprint(lm, sym)['hex'], CL.footprint(lm, prev)['hex']
+        if (h[2] - h[0]) < 0.9 * (hp[2] - hp[0]):
+            warn.append('face symbol 0x%x, its icons %.0f wide where num_%03d\'s 0x%x are %.0f: smaller icons with gaps '
+                        '(CSS icons v2: chara_layout.py --face-char auto)' % (sym, h[2] - h[0], count - 1, prev, hp[2] - hp[0]))
     for e in err:
         rep.add('ERROR', 'R6 css-grid', 'num_%03d: %s (tools/chara_layout.py)' % (count, e))
     for w in warn:

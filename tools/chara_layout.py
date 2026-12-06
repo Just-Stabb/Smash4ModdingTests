@@ -3,7 +3,7 @@
 `num_NNN` frames of the face-layout sprite so every count from FIRST up has a clean grid.
 
   python3 tools/chara_layout.py IN.lm OUT.lm [--first 58] [--last N] [--style user4|user5|user5c|big|big4|big5|big5v]
-                                [--png sheet.png]
+                                [--face-char auto|ID] [--png sheet.png]
 
 --last: only the counts up to N (the file grows ~3 KB a count; all of 58-96 is +130 KB)
 
@@ -31,19 +31,34 @@ order, the rows full but the last, which is centred and contiguous (on the honey
 else half a slot over): the select list's last two entries (the Mii tile, then random) right after the last
 fighter instead of at the row ends.
 
-Style big (CSS big icons v1, `--first 66 --last 66` on the user's file; user: "The CSS is still extremely small"): the
-icons as big as the free screen area allows. The honeycomb of user5c (rows of c / c - 1 filled in list order, the last
-row centred, the Mii tile then random right after the last fighter) with the row count that gives the biggest scale,
-scaled to fill the free area (FREE_X / FREE_Y: measured on the user's Training screenshot, between the banner / back
-button and the player panels' top line, between the panels' outer edges) and centred in it. The footprint is the
-face sprite's own (HEX_* the chr_10 hexagon, FRAME_* the hover frame, AREA_* the hit area). 'tight' spacing (96 x 92 per
-unit of scale) lets hit areas overlap in the gaps between hexagons only; big5v keeps vanilla's rule (no two hit areas
-overlap; dx 120). For 66 entries: 4 rows of 17 / 16 / 17 / 16 at scale 1.12 (dx 107.5, dy 103; the hexagons 76 x 87
-px of 1080p, user5c's 0.75 gave 51 x 59); 5 rows reach 1.009 (height-bound, either spacing), 4 rows with vanilla's
-spacing 0.903, 3 rows 0.824, 6 rows 0.839 (big_table, printed by the big styles). The grid then spans the panels' outer
-edges (x 33-1231 px of the 1254 x 720 screenshot), hex tops at y 103, hover frames' bottoms at 375 (panels at 407).
-Not yet seen in game: the overlapping hit areas (a token dropped in a gap may pick either neighbour; every hexagon is in
-its own area only). If that misbehaves, big5v (5 rows, no overlap, 1.009) is the fallback.
+Face symbols (--face-char): each count range's frames place their faces with their own face sprite, sized for that
+range's grid (the user's file, vanilla's ranges; the chr_10 hexagon, hover frame and hit area at scale 1, footprint()):
+  0x21d (541) num_013-016  hexagon 128 x 147      0x239 (569) num_049-052  hexagon 126 x 142
+  0x225 (549) num_017-027  hexagon 114 x 131      0x241 (577) num_053-056  hexagon 126 x 142
+  0x229 (553) num_028-033  hexagon  92 x 106      0x249 (585) num_057-065  hexagon 126 x 142, area 138 x 90
+  0x231 (561) num_034-048  hexagon  85 x  97      0x251 (593) num_066-075  hexagon  68 x  78, area 120 x 90
+                                                  0x259 (601) num_076-084  67 x 72;  0x261 (609) num_085-096  64 x 72
+A range's first frame removes every face and places them anew with its symbol; the frames after it move them (deltas).
+The user's honeycomb (57-65 at scale 0.75, 124.5 x 105.5 per unit: hexagons touching, hit areas overlapping, which
+works in game) was drawn for 0x249; 0x251's art is half as wide, so at the same placements num_066 showed small icons
+with gaps (GigaMac v3 - CSS big icons v1; user: "In previous versions all of the icons were connected"). --face-char
+auto (the default): a count whose frame places every face anew keeps the previous count's symbol when its own
+hexagon is smaller (num_066 -> 0x249), else its own; an ID forces one. A delta frame can't change symbol here (that
+needs remove + place tags with new placement ids: refused). Only the keyframes are what the game shows (a goto); the
+frames after a switched one (num_067-075) play through with the switched symbol, their keyframes untouched.
+
+CSS icons v2 (`--first 66 --last 66 --style user5c`, auto -> 0x249): num_065's look plus one icon.
+
+Style big (CSS big icons v1; user: "The CSS is still extremely small"): the icons as big as the free screen area
+allows. The honeycomb of user5c (rows of c / c - 1 filled in list order, the last row centred, the Mii tile then
+random right after the last fighter) with the row count that gives the biggest scale, scaled to fill the free area
+(FREE_X / FREE_Y: measured on the user's Training screenshot, between the banner / back button and the player
+panels' top line, between the panels' outer edges) and centred in it, with the chosen face symbol's footprint.
+Spacing (spacing()): 'connected' (124.5 x 105.5, the user's: for a symbol whose hexagon fills it, 0x249), 'tight'
+(hit areas overlap only in the gaps between hexagons) or 'vanilla' (no hit areas overlap). For 66 entries
+(big_table, printed by the big styles): 0x249 connected 4 rows of 17 / 16 / 17 / 16 at 0.848 (hexagons 107 x 121
+px of 1080p, touching; spans the panels' outer edges), 5 rows 0.815; 0x251 tight 4 rows 1.119 (76 x 87, gaps 31:
+CSS big icons v1 shipped this at 1.12, superseded by v2), 5 rows 1.009. num_065 / v2 at 0.75 with 0x249: 95 x 107.
 
 A keyframe that already differs from its frame in the input (the user's num_073) is left as it is; only the
 rewritten frames' must match.
@@ -378,13 +393,84 @@ def user5c(n):
     return [(round(x, 4), round(y, 4), s) for x, y in out]
 
 
+# ---------------------------------------------------------------- face symbols and their footprints
+# The chr_10 icons' hexagon inside the face_rep quad (190 x 126, uv 0.004-0.996 of the 192 x 128 icon): opaque texels
+# 41-150 x 1-126, every roster icon of the user's (Omakase for random, Miiall for the Mii tile too).
+HEX_FRAC = (109.75 / 190.0, 126.07 / 126.0)
+
+
+def char_tags(lm):
+    """{character id: tag index} of the shapes (F022) and sprites (0x27)"""
+    if not hasattr(lm, '_defs'):
+        lm._defs = {}
+        for i, (t, b) in enumerate(lm.tags):
+            if t in (0xF022, T_SPRITE):
+                lm._defs.setdefault(words(b)[0], i)
+    return lm._defs
+
+
+def char_bounds(lm, cid, depth=0):
+    """(x0, y0, x1, y1) of a shape, or of a sprite's first frame (its children's bounds, transformed)"""
+    i = char_tags(lm).get(cid)
+    if i is None or depth > 6:
+        return None
+    t, b = lm.tags[i]
+    if t == 0xF022:
+        return table(lm.tags[lm.ti[0xF004]][1], 4)[words(b)[2]]
+    box = None
+    for _cid, m, _name in first_frame(lm, i):
+        c = char_bounds(lm, _cid, depth + 1)
+        if c and m:
+            xs = [m[0] * x + m[4] for x in (c[0], c[2])]
+            ys = [m[3] * y + m[5] for y in (c[1], c[3])]
+            c = (min(xs), min(ys), max(xs), max(ys))
+            box = c if box is None else (min(box[0], c[0]), min(box[1], c[1]), max(box[2], c[2]), max(box[3], c[3]))
+    return box
+
+
+def first_frame(lm, i):
+    """[(char, matrix, name)] that sprite tag i's first frame places"""
+    pos = table(lm.tags[lm.ti[T_POSITIONS]][1], 2)
+    xf = table(lm.tags[lm.ti[T_TRANSFORMS]][1], 6)
+    out, j = [], i + 1
+    while lm.tags[j][0] != T_FRAME:           # past its labels
+        j += 1
+    n = words(lm.tags[j][1])[1]
+    for k in range(j + 1, j + 1 + n):
+        t, b = lm.tags[k]
+        w = words(b)
+        if t == T_PLACE and w[0] and (w[4] >> 16) == 1:
+            r = w[7]
+            m = None if r == NONE else ((1.0, 0.0, 0.0, 1.0) + tuple(pos[r & 0xFFFF]) if r & POS_FLAG else xf[r])
+            out.append((w[0], m, lm.sy[w[3]] if w[3] else ''))
+    return out
+
+
+def footprint(lm, cid):
+    """a face symbol's parts at scale 1, in layout units: hex (x0, y0, x1, y1: the chr_10 hexagon, from face_rep's
+    transform), frame (the hover frame's bounds), area (the hit area's)"""
+    parts = {name: (c, m) for c, m, name in first_frame(lm, char_tags(lm)[cid])}
+    c, m = parts['face_rep']
+    q = char_bounds(lm, c)
+    hw, hh = (q[2] - q[0]) * HEX_FRAC[0] * m[0] / 2, (q[3] - q[1]) * HEX_FRAC[1] * m[3] / 2
+    out = {'char': cid, 'hex': (m[4] - hw, m[5] - hh, m[4] + hw, m[5] + hh)}
+    for k in ('frame', 'area'):
+        c, m = parts[k]
+        b = char_bounds(lm, c)
+        out[k] = (m[0] * b[0] + m[4], m[3] * b[1] + m[5], m[0] * b[2] + m[4], m[3] * b[3] + m[5])
+    return out
+
+
+def fp_size(fp):
+    return {k: (round(v[2] - v[0], 1), round(v[3] - v[1], 1)) for k, v in fp.items() if k != 'char'}
+
+
+# 0x251 (593), the symbol the user's file gives num_066-075, measured as above (big() without a file)
+FP_593 = {'char': 593, 'hex': (-34.05, -43.99, 34.05, 33.99), 'frame': (-59.05, -43.97, 59.05, 43.97),
+          'area': (-60.0, -45.0, 60.0, 45.0)}
+
+
 # ---------------------------------------------------------------- big: as big as the free screen area allows
-# The face sprite (char 593 in the user's file) at scale 1, in layout units: the chr_10 hexagon (texels 41-150 x 1-126 of
-# the 192 x 128 icon, every roster icon of the user's; the 190 x 126 quad, face_rep x 0.621 / 0.619, 5 up), the hover
-# frame (592: 192 x 143 x 0.615) and the hit area (535: 32 x 32 x 3.75 / 2.81).
-HEX_W, HEX_H, HEX_Y = 68.1, 78.0, -5.0
-FRAME_W, FRAME_H = 118.1, 87.9
-AREA_W, AREA_H = 120.0, 90.0
 # The free screen area in layout units, measured on the user's 1254 x 720 Training screenshot (48 icon centres of
 # user5c's num_066 fit px = 631.52 + 0.66658 u, py = 248.74 + 0.66712 v, residuals < 0.7 px: a unit is one pixel of
 # 1920 x 1080): the banner ends at y 79 px, the back button (x 34-95) at 81, the P1 / CPU panels start at y 407 at
@@ -393,33 +479,57 @@ AREA_W, AREA_H = 120.0, 90.0
 # the panels' art (y 85-392 px).
 FREE_X = (-897.9, 899.3)
 FREE_Y = (-245.4, 214.7)
-# Spacing per unit of scale. 'tight': hit areas may overlap, but only in the gaps between hexagons: no hexagon reaches
-# into another face's hit area and a hover frame covers no other hexagon (dx > AREA_W / 2 + HEX_W / 2 = 94.05 and
-# > FRAME_W / 2 + HEX_W / 2 = 93.1; dy > AREA_H = 90: the next row's hexagon tip, dy - 44 down, clears this area's edge
-# 45 down past 89, and the rows' areas stay apart). 'vanilla': no two hit areas overlap at all (dx >= AREA_W; vanilla's
-# own spacing is 124.5 x 105.5).
-SPACING = {'tight': (96.0, 92.0), 'vanilla': (120.0, 92.0)}
+# The user's own honeycomb for 57-65 (and vanilla's spacing): 124.5 x 105.5 per unit of scale, 0x249's hexagons
+# (126.2 x 142.5) touching.
+CONNECTED = (124.5, 105.5)
 
 
-def big_fit(n, rows, spacing='tight'):
+def spacing(fp, kind):
+    """(dx, dy) per unit of scale. 'connected': CONNECTED, the hexagons touching (for a symbol whose art fills it).
+    'tight': hit areas may overlap, but only in the gaps between hexagons: no hexagon reaches into another face's hit
+    area and a hover frame covers no other hexagon (dx > the area's / the frame's half width + the hexagon's; dy > the
+    area's height: the next row's hexagon tip clears this area's lower edge and the rows' areas stay apart), nor into
+    another hexagon (dx >= its width, dy >= 3/4 of its height), 2 to spare. 'vanilla': no two hit areas overlap at
+    all either."""
+    hw, hh = fp['hex'][2] - fp['hex'][0], fp['hex'][3] - fp['hex'][1]
+    aw, ah = fp['area'][2] - fp['area'][0], fp['area'][3] - fp['area'][1]
+    fw = max(-fp['frame'][0], fp['frame'][2])
+    tight = (max(aw / 2 + hw / 2, fw + hw / 2, hw) + 2, max(ah, 0.75 * hh) + 2)
+    if kind == 'connected':
+        return CONNECTED
+    if kind == 'tight':
+        return tight
+    return (max(aw, tight[0]), tight[1])
+
+
+def default_spacing(fp):
+    """'connected' when the symbol's hexagon fills the honeycomb (0x249: 126 wide), else 'tight' (0x251: 68)"""
+    return 'connected' if fp['hex'][2] - fp['hex'][0] >= 0.95 * CONNECTED[0] else 'tight'
+
+
+def big_fit(n, rows, kind=None, fp=FP_593):
     """(scale, odd-row columns) of the biggest honeycomb of `rows` rows (c / c - 1 icons) holding n faces in FREE_X / FREE_Y"""
-    kx, ky = SPACING[spacing]
+    kx, ky = spacing(fp, kind or default_spacing(fp))
     c = math.ceil((n + rows // 2) / rows)
-    wide = (c - 1) * kx + HEX_W                                      # hex edge to hex edge, a full odd row
-    tall = (rows - 1) * ky + (HEX_H / 2 - HEX_Y) + FRAME_H / 2       # hex top to hover-frame bottom
+    top, bottom = min(fp['hex'][1], fp['frame'][1]), max(fp['hex'][3], fp['frame'][3])
+    wide = (c - 1) * kx + fp['hex'][2] - fp['hex'][0]                # hex edge to hex edge, a full odd row
+    tall = (rows - 1) * ky + bottom - top                            # first row's top to last row's bottom
     s = min((FREE_X[1] - FREE_X[0]) / wide, (FREE_Y[1] - FREE_Y[0]) / tall)
     return math.floor(s * 1000) / 1000, c
 
 
-def big(n, rows=None, spacing='tight'):
+def big(n, rows=None, kind=None, fp=None):
     """[(x, y, scale)] for faces 1..n: the honeycomb (rows of c / c - 1, filled in list order, the last row centred) with
     the row count that gives the biggest icons, scaled to fill FREE_X / FREE_Y, centred in them"""
+    fp = fp or FP_593
+    kind = kind or default_spacing(fp)
     if rows is None:
-        rows = max(range(2, 9), key=lambda r: big_fit(n, r, spacing)[0])
-    s, c = big_fit(n, rows, spacing)
-    dx, dy = SPACING[spacing][0] * s, SPACING[spacing][1] * s
-    top, bottom = HEX_Y - HEX_H / 2, FRAME_H / 2                       # a face's hex top / frame bottom, at scale 1
-    cx, cy = sum(FREE_X) / 2, sum(FREE_Y) / 2 - (top + bottom) * s / 2  # [first hex top, last frame bottom] centred
+        rows = max(range(2, 9), key=lambda r: big_fit(n, r, kind, fp)[0])
+    s, c = big_fit(n, rows, kind, fp)
+    kx, ky = spacing(fp, kind)
+    dx, dy = kx * s, ky * s
+    top, bottom = min(fp['hex'][1], fp['frame'][1]), max(fp['hex'][3], fp['frame'][3])
+    cx, cy = sum(FREE_X) / 2, sum(FREE_Y) / 2 - (top + bottom) * s / 2  # [first row's top, last row's bottom] centred
     caps = [c - (r % 2) for r in range(rows)]
     out, left = [], n
     for r in range(rows):
@@ -431,30 +541,60 @@ def big(n, rows=None, spacing='tight'):
     return [(round(x, 4), round(y, 4), s) for x, y in out]
 
 
-def big_table(n):
-    """the scale each row count / spacing gives n faces (printed by --style big*)"""
+def big_table(n, fp=FP_593):
+    """the scale each row count / spacing gives n faces with face symbol fp (printed by --style big*)"""
     out = []
-    for sp in ('tight', 'vanilla'):
+    hw, hh = fp['hex'][2] - fp['hex'][0], fp['hex'][3] - fp['hex'][1]
+    for sp in ('connected', 'tight', 'vanilla'):
+        kx, ky = spacing(fp, sp)
         for r in range(3, 7):
-            s, c = big_fit(n, r, sp)
+            s, c = big_fit(n, r, sp, fp)
             fill, left = [], n
             for k in range(r):
                 fill.append(min(left, c - k % 2))
                 left -= fill[-1]
-            out.append('%-7s %d rows (%s): scale %.3f, hexagons %.0f x %.0f (1080p px)'
-                       % (sp, r, '/'.join(map(str, fill)), s, HEX_W * s, HEX_H * s))
+            out.append('0x%x %-9s %d rows (%s): scale %.3f, hexagons %.0f x %.0f (1080p px), %s'
+                       % (fp['char'], sp, r, '/'.join(map(str, fill)), s, hw * s, hh * s,
+                          'touching' if abs(kx - hw) < 0.05 * hw else 'gap %.0f' % ((kx - hw) * s) if kx > hw
+                          else 'overlap %.0f' % ((hw - kx) * s)))
     return out
 
 
-STYLES = {'user4': user4, 'user5': user5, 'user5c': user5c, 'big': big,
-          'big4': lambda n: big(n, 4), 'big5': lambda n: big(n, 5),
-          'big5v': lambda n: big(n, 5, 'vanilla')}
+def _big(rows=None, kind=None):
+    f = lambda n, fp=None: big(n, rows, kind, fp)        # noqa: E731
+    f.footprint = True
+    return f
 
 
-def relayout(lm, first, style, last=None):
+STYLES = {'user4': user4, 'user5': user5, 'user5c': user5c, 'big': _big(), 'big4': _big(4), 'big5': _big(5),
+          'big5v': _big(5, 'vanilla')}
+
+
+def frame_symbol(states, labels, n):
+    """the face symbol frame num_<n> shows (its faces' character), or None"""
+    f = {v: k for k, v in labels.items()}.get('num_%03d' % n)
+    if f is None:
+        return None
+    chars = {e['char'] for _d, e in faces(states[f]).values()}
+    return chars.pop() if len(chars) == 1 else None
+
+
+def relayout(lm, first, style, last=None, face_char='auto'):
+    """rewrite frames num_<first>..num_<last>; face_char: the face symbol (character id) their faces get, or 'auto':
+    a count whose frame places every face anew (a symbol range's first count: num_066 ...) keeps the previous count's
+    symbol when its own hexagon is smaller (0x251's in the user's file is half 0x249's), else its own"""
     fr, labels = lm.frames()
     states = lm.simulate()
-    changed = []
+    changed, chosen, fps = [], {}, {}
+
+    def fp_of(c):
+        if c not in fps:
+            fps[c] = footprint(lm, c)
+        return fps[c]
+
+    def hex_area(c):
+        h = fp_of(c)['hex']
+        return (h[2] - h[0]) * (h[3] - h[1])
     for fi in range(len(fr)):
         fr, labels = lm.frames()          # tag indices move with every insert
         ftag, kids = fr[fi]
@@ -466,7 +606,20 @@ def relayout(lm, first, style, last=None):
             continue
         st = faces(states[fi])
         assert sorted(st) == list(range(1, n + 1)), (lab, sorted(st)[:5], len(st))
-        want = style(n)
+        own = frame_symbol(states, labels, n)
+        new_at = {words(lm.tags[i][1])[5] >> 16 for i in kids
+                  if lm.tags[i][0] == T_PLACE and (words(lm.tags[i][1])[4] >> 16) == 1 and words(lm.tags[i][1])[0]}
+        fresh = all(d in new_at for d, _e in st.values())          # every face placed anew in this frame
+        if face_char == 'auto':
+            prev = chosen.get(n - 1) or frame_symbol(states, labels, n - 1)
+            sym = prev if fresh and prev and own and hex_area(prev) > hex_area(own) else own
+        else:
+            sym = int(face_char, 0) if isinstance(face_char, str) else face_char
+        if sym != own and not fresh:
+            raise SystemExit('%s: its faces are moved, not placed anew (a delta on num_%03d): a new face symbol there '
+                             'needs remove + place tags, not written by this tool' % (lab, n - 1))
+        chosen[n] = sym
+        want = style(n, fp_of(sym)) if getattr(style, 'footprint', False) else style(n)
         pos_rows, xf_rows, keys = [], [], []
         for k in range(1, n + 1):
             x, y, s = want[k - 1]
@@ -491,6 +644,8 @@ def relayout(lm, first, style, last=None):
             d = w[5] >> 16
             if d in by_depth:
                 w[7] = ref[by_depth[d]]
+                if (w[4] >> 16) == 1 and w[0]:
+                    w[0] = sym                      # the face symbol (fresh frames only: checked above)
                 lm.tags[i][1] = pack(w)
                 touched.add(d)
         add = []
@@ -510,10 +665,11 @@ def relayout(lm, first, style, last=None):
             w = words(body)
             if t == T_PLACE and (w[5] >> 16) in by_depth:
                 w[7] = ref[by_depth[w[5] >> 16]]
+                w[0] = sym
                 lm.tags[i][1] = pack(w)
                 moved.add(w[5] >> 16)
         assert moved == set(by_depth), (lab, 'faces missing from the keyframe')
-        changed.append((lab, len(add)))
+        changed.append((lab, len(add), sym))
         lm.ti = {t: i for i, (t, _) in reversed(list(enumerate(lm.tags)))}
     return changed
 
@@ -547,6 +703,7 @@ def main():
     last = int(a[a.index('--last') + 1]) if '--last' in a else None
     style_name = a[a.index('--style') + 1] if '--style' in a else 'user4'
     style = STYLES[style_name]
+    face_char = a[a.index('--face-char') + 1] if '--face-char' in a else 'auto'
     data = open(src, 'rb').read()
     lm = Lm(data)
     assert lm.data() == data, 'round trip'
@@ -559,7 +716,7 @@ def main():
     if odd:
         print('input: keyframe != frame already (left as they are): %s' % ', '.join(odd))
     before = lm.simulate()
-    changed = relayout(lm, first, style, last)
+    changed = relayout(lm, first, style, last, face_char)
     out = lm.data()
     open(dst, 'wb').write(out)
     after = Lm(out).simulate()
@@ -575,14 +732,19 @@ def main():
     assert all(before[fi] == after[fi] for fi in below), 'a frame below the range changed'
     upto = [fi for fi in range(len(after)) if (last is None or int(labels[fi][4:]) <= last) and labels[fi] not in odd]
     assert keyframes_match(Lm(out), after, upto), 'a keyframe differs from its frame'
-    assert all(Lm(out).keyframe_state(f) == lm0.keyframe_state(f) for f in range(len(before))
+    lm1 = Lm(out)
+    kf0, kf1 = lm0.keyframes(), lm1.keyframes()
+    assert all([lm0.tags[i] for i in kf0[f]] == [lm1.tags[i] for i in kf1[f]] for f in range(len(before))
                if kept(f)), 'a keyframe outside the range changed'
+    for f in upto:              # the keyframe's face symbols = the frame's (what a goto shows = what plays)
+        kc = {words(lm1.tags[i][1])[5] >> 16: words(lm1.tags[i][1])[0] for i in kf1[f] if lm1.tags[i][0] == T_PLACE}
+        assert all(kc.get(d) == e['char'] for d, e in after[f].items()), (labels[f], 'keyframe symbols differ')
     print('%s: %d frames rewritten (%s), %d other frames unchanged, %d -> %d bytes' % (
-        dst, len(changed), ', '.join('%s +%d' % c for c in changed[:4]) + (' ...' if len(changed) > 4 else ''),
-        same, len(data), len(out)))
+        dst, len(changed), ', '.join('%s +%d face symbol 0x%x' % c for c in changed[:4])
+        + (' ...' if len(changed) > 4 else ''), same, len(data), len(out)))
     if style_name.startswith('big'):
-        for n in sorted({int(lab[4:]) for lab, _k in changed}):
-            print('num_%03d sizes:\n  %s' % (n, '\n  '.join(big_table(n))))
+        for lab, _k, sym in changed:
+            print('%s sizes:\n  %s' % (lab, '\n  '.join(big_table(int(lab[4:]), footprint(lm1, sym)))))
     if '--png' in a:
         sheet(Lm(out), [57, 58, 59, 60, 62, 66], a[a.index('--png') + 1])
 
