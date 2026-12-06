@@ -143,11 +143,11 @@ effect script), v3's gigamac files.
 
 Each step covers a third of Smashville's main platform (XVillage00.lvd: ledges at -69.05 / 70.25, 139.30 wide ->
 46.433 a step; measured 46.434 / 46.433), takes 50 frames (STEP_FRAMES / `gm_walk_step()`), then he holds still for
-24 (DELAY_FRAMES / `gm_walk_delay()`): one constant each, `check` compares the MSC's with the tool's. The Walk status
+24 (DELAY_FRAMES / `gm_walk_delay()`; 20 since v8): one constant each, `check` compares the MSC's with the tool's. The Walk status
 runs on the MOTION kinetic type (0xF, `func_698`), so he moves by the animation's TransN x his scale 1.09: no foot
 slide (planted feet move at most 0.0018 a frame), exact distance, speed 0 in the delay. `gm_walk_exec` (after Little
 Mac's `func_767`) forces the rate to 1.0 in the delays and restarts the motion in the last delay. walk_speed_max
-0.6275 (the average speed over a step and its delay: 46.433 / 74) makes the step rate 1.0 at full tilt; at less tilt
+0.6275 (the average speed over a step and its delay: 46.433 / 74; v8: 0.6633 = 46.433 / 70) makes the step rate 1.0 at full tilt; at less tilt
 a step takes 50 / tilt frames (0.5: 100, a cycle 250 frames; 0.3: ~167, 382), the delay always 24. One tier (the
 three walk animations the same, walk_fast_ratio 0). Speeds at full tilt: 0.6275 units / frame on average, 0.9287
 within a step, 1.4581 at its peak. Turning, dashing, jumping, attacking and letting go of the stick work throughout
@@ -375,6 +375,141 @@ made for 20-40 units a frame (a stage like Battlefield is about 160 units wide, 
   platform (Smashville) or miss short floors.
 - **Camera / blast zones:** the camera may lag behind him; running off the stage at 30+ a frame reaches the side
   blast zone quickly in the air run (the air cap 100 would not stop that).
+
+## GigaMac v8: the step explosion, the walking armor, no walking off edges
+
+Built on v7 (its executable unchanged and still the one to use). Files: `gigamac.mscsb`, `motion/body/main.pac` (the
+walk rebuilt with the shorter pause), `param/fighter/fighter_param.bin` (kind 0x49's walk stats). The user's words:
+"make each step Giga Mac take create an explosion that hits opponents around him based on how long he goes without
+moving for ... cap at three times Giga Mac's size after 20s, shield break and deal extremely high damage and knockback
+and have a sourspot surrounding the explosion, as well as a windbox covering both. The explosion at the smallest
+should be slightly smaller than Kirby and have good knockback and some damage"; then: the timer resets on tumble,
+jumping and air movement; only walk steps use it; 18 % armor while walking (from his first stride, kept through the
+pauses); a shorter pause; no walking off edges; no staling and 54 % for the full explosion; a screen shake and a sound.
+
+    python3 tools/gigamac_walk.py build V3_MAIN.pac V3_VBN OUT.pac --fp V3_FIGHTER_PARAM.bin --fp-out OUT.bin
+    python3 tools/gigamac_walk.py check OUT.pac VBN --lvd XVillage00.lvd --fp OUT.bin --msc fighters/gigamac/gigamac.c
+    python3 tools/gigamac_bomb_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c OUT.bin     (120 checks)
+    python3 tools/gigamac_walk_msc_test.py gigamac.mscsb OUT.bin
+
+(v3's main.pac / fighter_param.bin in, as v4: with DELAY_FRAMES 24 the command gives v4's files byte for byte.)
+
+### The walk: a 20-frame pause
+
+DELAY_FRAMES / `gm_walk_delay()` 24 -> 20; the step stays 50 frames and 46.433 units. walk_speed_max 0.6633 (46.433 /
+70), WalkBrakeL's window 43.8 - 84.3 (`gigamac_walk.py` derives both). A cycle (two steps, two pauses): 140 frames
+(2.33 s) at full tilt, 240 at half, ~373 at 0.3 (a step takes 50 / tilt frames, the pause always 20). Average speed at
+full tilt 0.6633 units / frame (0.9287 within a step, 1.4581 peak). Measured on the rebuilt animation: step 1 moves on
+motion frames 0 - 50, step 2 on 70 - 120 (46.434 / 46.433 units), still 50 - 70 and 120 - 140; the lead foot lands at
+44 (left) and 114 (right).
+
+### No walking off edges or platforms
+
+Walk's pre (`func_698`) uses ground correction 2, "cliff stop" (every dash attack's, `StatusModule(0x5, 0, 0xF, 0x2,
+...)`), instead of 3: on the MOTION kinetic he stops at the end of the ground he's on, stage edge or platform end,
+through the steps and the pauses. WalkBrake (`func_699`) got the same (it also moves him by its animation; the user's
+"cannot walk off"). Dash / Run keep 3 (they still go off into the air run); dropping through a platform (its own
+status) and walking onto connected ground are unaffected. At an edge the step's animation goes on and he stays put:
+he steps in place (the legs stride, his position held; the planted foot may look like it slides back a little), and
+the explosion still goes off at the foot-plant. Not confirmed in game.
+
+### The charge (`gm_bomb_update`, every frame from `func_82`)
+
+`gm_bomb_t`: +1 a frame (60 = 1 s) up to 1200 (20 s) in every grounded status except Walk: Wait, Dash, Run,
+TurnDash, TurnRun, RunBrake, Turn, WalkBrake, rolls and the spot dodge (grounded and not walking: they count),
+attacks and smash charges, specials, grabs, shield, landings, a non-tumble ground flinch (Damage 0x45). Walk neither
+builds nor drops it. Set to 0 by:
+- leaving the ground: any status while the situation isn't the ground (air 2, the ledge 1: jumps, falls, aerials,
+  the air dodge, the air run off a ledge, hanging on the ledge), and JumpSquat 0xA / Jump 0xB even on the ground;
+- tumble, by status on the ground too: 0x47 DamageFly, 0x48 DamageFlyRoll, 0x49 WallDamage, 0x4A CeilingDamage, 0x4B
+  floor bounce, 0x4C DamageFall, 0x4D / 0x4F DownBound, 0x4E DownSpot, 0x50 / 0x51 / 0x53 DownWait, 0x52 DownEat, 0x54
+  DownStand, 0x55 DownForward / Back, 0x56 DownAttack, 0x57 DownDamage, 0x58; the shield-break launch 0x59 / 0x5A and
+  its landing 0x5B; the techs 0x64 - 0x68 (in place, roll, wall, wall jump, ceiling);
+- each explosion.
+At 1200 the smash-charge flicker (`EffectModule(0x1f, 0x19)`, requested again in each status; off with `0x20` when the
+charge drops) shows it's full: `gm_bomb_cue()` 0 turns it off.
+
+### The explosion (`gm_bomb_walk` / `gm_bomb_go`, from Walk's exec)
+
+Each step's lead-foot plant (motion frame 44 into the step: 44 and 114; the first exec at or past it, any tilt, held
+at an edge too) sets one off centred on him, then the charge is 0 (so a step right after an explosion is the
+minimum one). Everything is linear in k = charge / 1200. Three hitboxes (`AttackModule(0x272c)`, bone 0, Part 0: a
+fighter is hit once, by the lowest id that reaches him), out 2 frames, then `AttackModule(0x2719)`:
+- id 0, the explosion: radius 4.5 -> 47 (game units: 9 across, a bit under Kirby's ~10 height (his HeadN, the centre
+  of his body, is at 6.1, his grounded item box 10 tall); 94 across = 3 x Giga Mac's 31.3 height (his model 28.75 x
+  1.09)), centred min(radius, 14) above his feet; damage 6 -> 54 (the hitbox's own value: before the 1v1
+  multiplier); angle Sakurai (361) below charge 300, 45 from 300; KBG 80 -> 65, BKB 40 -> 80; ShieldDamage 30 k^2;
+  fire (5), explosion hit sound (0xB, level 1 / 2 / 3 at < 300 / < 900 / more), explosive type, no clang;
+- id 1, the sourspot ring: radius 1.35 x, damage 0.6 x (3.6 -> 32.4), angle 361 / 40, KBG 70 -> 60, BKB 30 -> 60,
+  the same ShieldDamage;
+- id 2, the windbox: radius 1.5 x (beyond both), damage 0, angle 20, set knockback 30 -> 100 (KBG 100), flinchless,
+  no hitlag / hit graphic, through shields: the game's own windbox (a 0-damage flinchless hitbox, as Latias and
+  Latios' and Sheik's grenade's).
+- all three: facing restriction 5 (launched away from the explosion's centre, as Aether's rising hitbox), the game's
+  team rules (friendly fire off), never himself. Sizes are written / 1.09 (the game multiplies by his scale).
+- the effect: Bomb Explosion (common 0x1000017) at the centre, size sourspot radius / 8 (a Bob-omb's 16 radius blast
+  is size 2); the sound and the quake below.
+
+| charge | hitbox | damage | angle | KBG | set KB | BKB | radius | ShieldDmg | shield damage (x1.19) | knockback at 0 % (weight 100) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | main | 6.0 | 361 | 80 | 0 | 40 | 4.50 | 0 | 7.1 | 57 |
+| 0 | sourspot | 3.6 | 361 | 70 | 0 | 30 | 6.08 | 0 | 4.3 | 44 |
+| 0 | windbox | 0 | 20 | 100 | 30 | 0 | 6.75 | 0 | - | set 30 |
+| 300 (5 s) | main | 18.0 | 45 | 76 | 0 | 50 | 15.12 | 2 | 23.8 | 83 |
+| 300 | sourspot | 10.8 | 40 | 68 | 0 | 38 | 20.42 | 2 | 15.2 | 57 |
+| 300 | windbox | 0 | 20 | 100 | 48 | 0 | 22.69 | 0 | - | set 48 |
+| 600 (10 s) | main | 30.0 | 45 | 73 | 0 | 60 | 25.75 | 8 | 45.2 | 122 |
+| 600 | sourspot | 18.0 | 40 | 65 | 0 | 45 | 34.76 | 8 | 30.9 | 73 |
+| 600 | windbox | 0 | 20 | 100 | 65 | 0 | 38.62 | 0 | - | set 65 |
+| 900 (15 s) | main | 42.0 | 45 | 69 | 0 | 70 | 36.37 | 17 | 70.2 (breaks) | 172 |
+| 900 | sourspot | 25.2 | 40 | 63 | 0 | 53 | 49.11 | 17 | 50.2 (breaks) | 95 |
+| 900 | windbox | 0 | 20 | 100 | 83 | 0 | 54.56 | 0 | - | set 83 |
+| 1200 (20 s) | main | 54.0 | 45 | 65 | 0 | 80 | 47.00 | 30 | 100.0 (breaks) | 229 |
+| 1200 | sourspot | 32.4 | 40 | 60 | 0 | 60 | 63.45 | 30 | 74.3 (breaks) | 118 |
+| 1200 | windbox | 0 | 20 | 100 | 100 | 0 | 70.50 | 0 | - | set 100 |
+
+Centre height: 4.5 at charge 0, 14 from about 115 frames on. Shield damage assumes Smash 4's (damage + ShieldDamage) x
+1.19 against 50 shield HP (common params 0x20000CA / 0x20000C2); the knockback column is Smash 4's formula without
+the 1v1 multiplier or rage: the full one (229 at 0 %) is well past what KOs from mid-stage, the minimum (57) is a
+solid launch that doesn't KO at low %.
+
+**Staling:** none. The hitboxes are made in Walk, whose status data's attack log (the 6th value of
+`StatusModule(0x2713)`) is 0. At each status change the game sets the attack power (AttackModule vt +0x3E4) to
+exactly 1.0 for a status whose log category isn't 2 (`0x02E861F0`, called from the status set-up `0x02E86408`) and
+only for category 2 adds the move to the stale queue and asks the queue for its factor (`0x02E87074`: 1 - the
+matching slots' factors, + the 0.05 freshness bonus for a move not in it; fighter_param_etc g04). So the explosion is
+never staled, gets no freshness bonus and never enters the queue. No new ACMD command, so Sm4shCommand is unchanged.
+
+**Sound:** the common se bank (row 0, ids without a row, which every fighter's scripts play from: his own MSC plays
+0x47 there), so it is always loaded; the ids are the vanilla items' explosions in that bank (read from their sound
+scripts): 0x51 below charge 400 (Link's / Toon Link's bombs, the homing missile: the smallest blast), 0x50 from 400
+(Bob-omb, crates, capsules), 0x52 from 900 (X Bomb, Dolphin Bomb, Electrode: the biggest). No volume control from
+MSC; the small steps get the small bomb. The walk's own footstep sounds (its sound script) are kept.
+
+**Screen shake:** the game's camera quake (`CameraModule(0x3, kind)`, ACMD QUAKE; Bob-omb's blast uses 5): XS (1)
+below 300, S (2) 300 - 599, M (3) 600 - 899, L (4) 900 - 1199, XL (5) at the full 1200. (Kind 6 also exists in
+Little Mac's own MSC but isn't documented; 5 is the strongest named level.)
+
+### The walking armor (18 %)
+
+The game's damage-based armor, as Little Mac's smash attacks set theirs (`DamageModule(0xB, mode, threshold)`, slot
+0; his smashes use mode 2, knockback-based, from his param): mode 3 with threshold 17.99 (`gm_bomb_armor_dmg()`):
+the game's check (`0x02C24C88`, run in unicorn by `tools/edge_armor_test.py`) skips the flinch when the hit's damage
+<= the threshold, so under 18 % no flinch (the damage is still taken; the walk and the next explosion go on), 18 % or
+more as normal. Grabs aren't hits: not stopped. Off when he enters Walk; on (one call) the first frame the walk's
+motion has gone past frame 0, i.e. once his first stride has moved him (the animation's root moves from frame 0); then
+kept for the rest of the walk, steps and pauses; off in Walk's exit (`func_768`: stopping, the brake, turning,
+dashing, jumping, attacking, a flinch). Each new Walk (after WalkBrake, a turn, ...) starts without it. The compared
+damage is the hit record's (+0xC, next to the knockback +0x10 the knockback armor compares) that the DamageModule is
+handed; whether the 1v1 multiplier is already in it isn't traced (most likely yes: the record's knockback is the
+final one).
+
+### Not confirmed in game (v8)
+
+- MSC-made hitboxes (`AttackModule(0x272c)`) outside an ACMD move; the windbox's push; facing restriction 5 on an
+  explosion; the explosion effect's size against the hitbox.
+- Ground correction 2 on the MOTION-kinetic walk (that he stops cleanly at the edge, how the blocked step looks).
+- The sound ids' tiers by ear; the full-charge flicker in every status.
 
 ## Select screen
 

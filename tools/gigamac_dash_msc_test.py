@@ -102,7 +102,7 @@ def main():
     check('1: speed a frame = %.2f + %.2f x (frame - 1), through Dash and into Run, no cap (1200 frames)' % (START, ACC),
           not bad, 'first off at frame %s: %.4f / %.4f' % ((bad[0] + 1, tr[bad[0]]['vx'], want[bad[0]]) if bad else
                                                              (0, 0, 0)))
-    check('1: the first frame is well under his walk (0.6275)', tr[0]['vx'] < 0.3, '%.3f' % tr[0]['vx'])
+    check('1: the first frame is well under his walk (0.6633)', tr[0]['vx'] < 0.3, '%.3f' % tr[0]['vx'])
     check('1: kinetic type 0x6 in Dash and Run', s.kin == 0x6, '0x%x' % s.kin)
     lifts = [cl for cl in s.calls if cl[0] == 0x10 and cl[1][:2] == (0x15, 3)]
     check('1: energy 3\'s limit lifted every frame (KineticModule(0x15, 3, -1, -1))',

@@ -55,7 +55,7 @@ import omo  # noqa: E402
 
 # ---------------------------------------------------------------- the constants (tune here; the MSC's must match)
 STEP_FRAMES = 50              # frames a step takes at full tilt (the animation's)
-DELAY_FRAMES = 24             # frames he stands still after each step (always, whatever the tilt)
+DELAY_FRAMES = 20             # frames he stands still after each step (always, whatever the tilt; v8: 24 -> 20)
 STEP_DIST = 139.30 / 3        # game units a step: Smashville's main platform (ledge to ledge, XVillage00.lvd) / 3
 SCALE = 1.09                  # fighter_param `scale` of kind 0x49 (Giga Mac's; the game scales TransN by it)
 KIND = 0x49

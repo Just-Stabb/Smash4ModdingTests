@@ -1785,6 +1785,7 @@ void func_82()
         global45 = ControlModule(0xa, 0x3);
     }
     gm_ar_update(); // the air run's counter / ramp (v5)
+    gm_bomb_update(); // the step explosion's charge (v8)
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
 }
 
@@ -13841,14 +13842,16 @@ int func_698(int arg0, int arg1, int arg2)
     }
     // Giga Mac's long walk: the MOTION kinetic type (0xF, as WalkBrake's), he moves by the walk animation's TransN
     // (tools/gigamac_walk.py; Little Mac's walk energy is 0xE)
-    StatusModule(0x5, 0, 0xf, 0x3, 0, 0x1, arg0, arg1, arg2, 0);
+    // v8: ground correction 2 ("cliff stop", every dash attack's): he stops at the edge of the ground he's on (was 3:
+    // walks off). The status data's 6th value (the attack log) stays 0: the step explosion is never staled
+    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, arg0, arg1, arg2, 0);
     StatusModule(0x2713, 0x1, 0, 0x1, 0, 0, 0, 0x1000010, 0, 0x8000000);
     return 0;
 }
 
 int func_699()
 {
-    StatusModule(0x5, 0, 0xf, 0x3, 0, 0x1, 0, 0, 0, 0);
+    StatusModule(0x5, 0, 0xf, 0x2, 0, 0x1, 0, 0, 0, 0); // WalkBrake: v8 cliff stop too (was 3: slides off)
     StatusModule(0x2713, 0, 0, 0x1, 0, 0, 0, 0x1000010, 0, 0);
     return 0;
 }
@@ -15680,6 +15683,7 @@ void func_764(int arg0, int arg1, int arg2, int arg3)
 void func_765()
 {
     func_764(0xc, 0xc, 0xb, 0xa);
+    gm_bomb_walk_begin(); // v8: a new walk (no armor until his first stride moves him)
 }
 
 void func_766(int arg0, int arg1, int arg2, int arg3)
@@ -15719,7 +15723,7 @@ int gm_walk_step()
 
 int gm_walk_delay()
 {
-    return 24;
+    return 20; // v8: 24 -> 20
 }
 
 // The walk's exec: Little Mac's (func_767: the stick's walk speed, the animation's rate proportional to it), then in
@@ -15730,6 +15734,7 @@ void gm_walk_exec()
     float var0;
     float var1;
     float var2;
+    gm_bomb_walk(MotionModuleF(0x1)); // v8: the walking armor and the step explosion
     func_767();
     var0 = MotionModuleF(0x1);
     var1 = (float)gm_walk_step();
@@ -15751,6 +15756,7 @@ void gm_walk_exec()
 void func_768()
 {
     CameraModule(0x1);
+    gm_bomb_walk_end(); // v8: leaving Walk: the armor off
 }
 
 void func_769()
@@ -38687,7 +38693,7 @@ int gm_ar_motion(int m)
 float gm_dash_v;     // the build-up's speed a frame, along his facing (the air run: along gm_ar_dir)
 int   gm_dash_keep;  // Run's init keeps gm_dash_v (an air-run landing into Run)
 
-float gm_dash_start() { return 0.18f; } // a dash's first speed (his walk is 0.6275 at most)
+float gm_dash_start() { return 0.18f; } // a dash's first speed (his walk is 0.6633 on average since v8)
 float gm_dash_accel() { return 0.03f; } // added a frame, Dash and Run (and the air run's Fall)
 
 // energy 3's X = the speed along his facing (its Y kept) with no limit, energy 2's X 0, Run's speed ratio
@@ -38744,4 +38750,251 @@ void gm_run_begin()
 void gm_dash_exit(float mul)
 {
     KineticModule(0x11, 0x3, KineticModuleF(0xa, 0x3) * mul, KineticModuleF(0xb, 0x3));
+}
+
+// ===================================================================
+// GigaMac v8: the step explosion and the walking armor (fighters/gigamac/README.md "GigaMac v8").
+// A charge (gm_bomb_t, frames, 0 - gm_bomb_max()) builds while he is on the ground doing anything but walking;
+// leaving the ground (any air status, JumpSquat / Jump), tumble and its landings (gm_bomb_resets) set it to 0; Walk
+// neither builds nor drops it. Each walk step's lead-foot plant sets off an explosion centred on him, sized and
+// powered by the charge (linear from the minimum at 0 to the full one at 20 s), then the charge goes to 0.
+// The hitboxes are made in Walk, a status whose attack log (StatusModule(0x2713)'s 6th value) is 0: the game sets
+// the attack power to exactly 1.0 for it (0x02E861F0) and never looks at the stale queue (0x02E87074 runs only
+// for logged attacks), so the explosion is never staled, gets no freshness bonus and isn't added to the queue.
+// ===================================================================
+int gm_bomb_t;        // the charge: frames on the ground without walking (0 - gm_bomb_max())
+int gm_bomb_live;     // the explosion's hitboxes: Walk frames they have left (0: none out)
+float gm_bomb_prev;   // Walk's motion frame at its last exec (-1: a new walk)
+int gm_bomb_armor;    // 1 once this walk's first stride has moved him: the 18 % armor is on until he leaves Walk
+int gm_bomb_cue_s;    // the status the full-charge glow was last requested in (-1: off)
+
+int gm_bomb_max() { return 1200; }          // 20 s: the full explosion
+int gm_bomb_cue() { return 1; }             // 1: the full-charge glow (the smash-charge flicker, 0x19); 0: none
+float gm_bomb_plant() { return 44.0f; }     // the lead foot's landing, frames into a step (tools/gigamac_walk.py)
+float gm_bomb_armor_dmg() { return 17.99f; } // damage-based armor (mode 3): a hit of this or less: no flinch (< 18 %)
+float gm_bomb_scale() { return 1.09f; }     // his fighter_param scale: the game multiplies hitbox sizes by it
+float gm_bomb_r0() { return 4.5f; }         // the main hitbox's radius (game units) at no charge: Kirby is ~10 tall
+float gm_bomb_r1() { return 47.0f; }        // at the full charge: 3 x his height (28.75 x 1.09 = 31.3) / 2
+float gm_bomb_dmg0() { return 6.0f; }       // the main hitbox's damage at no charge
+float gm_bomb_dmg1() { return 54.0f; }      // at the full charge (the hitbox's own value: before the 1v1 multiplier)
+float gm_bomb_sour() { return 1.35f; }      // the sourspot ring's radius / the main's
+float gm_bomb_wind() { return 1.5f; }       // the windbox's radius / the main's
+float gm_bomb_sour_dmg() { return 0.6f; }   // the sourspot's damage / the main's
+
+float gm_bomb_k()
+{
+    return (float)gm_bomb_t / (float)gm_bomb_max();
+}
+
+float gm_bomb_mix(float a, float b)
+{
+    return a + (b - a) * gm_bomb_k();
+}
+
+int gm_bomb_int(float v)
+{
+    return (int)(v + 0.5f);
+}
+
+// statuses that drop the charge on the ground too (the air ones drop it by the situation)
+int gm_bomb_resets(int s)
+{
+    if (s == 0xa || s == 0xb)
+    {
+        return 0x1; // JumpSquat, Jump
+    }
+    if (s >= 0x47 && s <= 0x5b)
+    {
+        return 0x1; // tumble: DamageFly 0x47 ... DownDamage 0x57, 0x58; shield-break launch 0x59 / 0x5a, its landing 0x5b
+    }
+    if (s >= 0x64 && s <= 0x68)
+    {
+        return 0x1; // techs (in place, roll, wall, wall jump, ceiling)
+    }
+    return 0;
+}
+
+// every frame (func_82): the charge, the full-charge glow
+void gm_bomb_update()
+{
+    int s;
+    s = global4;
+    if (StatusModule(0x1) != 0 || gm_bomb_resets(s))
+    {
+        gm_bomb_t = 0;
+    }
+    else if (s != 0x1 && gm_bomb_t < gm_bomb_max())
+    {
+        gm_bomb_t += 1;
+    }
+    if (gm_bomb_cue() && gm_bomb_t >= gm_bomb_max())
+    {
+        if (gm_bomb_cue_s != s)
+        {
+            EffectModule(0x1f, 0x19, 0); // again in each status (a status change can end it)
+            gm_bomb_cue_s = s;
+        }
+    }
+    else if (gm_bomb_cue_s != -1)
+    {
+        EffectModule(0x20, 0x19);
+        gm_bomb_cue_s = -1;
+    }
+}
+
+// one explosion hitbox: bone 0 (TransN), centred y above his feet, a sphere of radius r (game units); launched away
+// from its centre (facing restriction 5)
+void gm_bomb_box(int id, float dmg, int ang, int kbg, int fkb, int bkb, float r, float y, int sd, int lvl)
+{
+    float sc;
+    sc = gm_bomb_scale();
+    if (dmg <= 0)
+    {
+        // the windbox: no damage, set knockback, flinchless, no hitlag / hit graphic, through shields
+        AttackModule(0x272c, id, 0, 0, 0.0f, ang, kbg, fkb, bkb, r / sc, 0.0f, y / sc, 0.0f, 0, 0.0f, 1.0f, 0.0f,
+                     0, 0, 0, 0, 0, 0x3, 0, 0xd, 0x3f, 0, 0xf, 0, 0, 0, 0, 0, 0, 0, 0x5, 0, 0, 0x1, 0x1, 0x1,
+                     0.0f, y / sc + 0.01f, 0.0f);
+        return;
+    }
+    // fire, explosion hit sound, explosive type, no clang / rebound
+    AttackModule(0x272c, id, 0, 0, dmg, ang, kbg, fkb, bkb, r / sc, 0.0f, y / sc, 0.0f, 0x5, 0.0f, 1.0f, 1.0f,
+                 0, 0, sd, lvl, 0xb, 0x3, 0x1, 0xc, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0x5, 0, 0, 0, 0, 0,
+                 0.0f, y / sc + 0.01f, 0.0f);
+}
+
+int gm_bomb_sound()
+{
+    if (gm_bomb_t < 400)
+    {
+        return 0x51; // common bank: Link's / Toon Link's bomb, the homing missile
+    }
+    if (gm_bomb_t < 900)
+    {
+        return 0x50; // common bank: Bob-omb, crates, capsules
+    }
+    return 0x52; // common bank: X Bomb, Dolphin Bomb, Electrode
+}
+
+int gm_bomb_quake()
+{
+    if (gm_bomb_t < 300)
+    {
+        return 0x1; // XS
+    }
+    if (gm_bomb_t < 600)
+    {
+        return 0x2; // S
+    }
+    if (gm_bomb_t < 900)
+    {
+        return 0x3; // M
+    }
+    if (gm_bomb_t < gm_bomb_max())
+    {
+        return 0x4; // L
+    }
+    return 0x5; // XL: the full explosion
+}
+
+// the explosion: main hitbox (id 0), sourspot ring (1), windbox (2), all part 0 (the lowest id that reaches a fighter
+// hits him, once); out for gm_bomb_live Walk frames
+void gm_bomb_go()
+{
+    float r;
+    float y;
+    float dmg;
+    int ang;
+    int sang;
+    int lvl;
+    int sd;
+    r = gm_bomb_mix(gm_bomb_r0(), gm_bomb_r1());
+    y = r;
+    if (y > 14.0f)
+    {
+        y = 14.0f;
+    }
+    dmg = gm_bomb_mix(gm_bomb_dmg0(), gm_bomb_dmg1());
+    ang = 45;
+    sang = 40;
+    if (gm_bomb_t < 300)
+    {
+        ang = 361;
+        sang = 361;
+    }
+    lvl = 0x3;
+    if (gm_bomb_t < 300)
+    {
+        lvl = 0x1;
+    }
+    else if (gm_bomb_t < 900)
+    {
+        lvl = 0x2;
+    }
+    sd = gm_bomb_int(30.0f * gm_bomb_k() * gm_bomb_k());
+    AttackModule(0x2719);
+    gm_bomb_box(0, dmg, ang, gm_bomb_int(gm_bomb_mix(80.0f, 65.0f)), 0, gm_bomb_int(gm_bomb_mix(40.0f, 80.0f)), r, y,
+                sd, lvl);
+    gm_bomb_box(0x1, dmg * gm_bomb_sour_dmg(), sang, gm_bomb_int(gm_bomb_mix(70.0f, 60.0f)), 0,
+                gm_bomb_int(gm_bomb_mix(30.0f, 60.0f)), r * gm_bomb_sour(), y, sd, lvl);
+    gm_bomb_box(0x2, 0.0f, 20, 100, gm_bomb_int(gm_bomb_mix(30.0f, 100.0f)), 0, r * gm_bomb_wind(), y, 0, 0);
+    gm_bomb_live = 0x2;
+    EffectModule(0x3, 0x1000017, PostureModuleF(0x1), PostureModuleF(0x2) + y, PostureModuleF(0x3), 0, 0, 0,
+                 r * gm_bomb_sour() / 8.0f, 0, 0xffffffff); // Bomb Explosion (common 0x17): size 1 ~ radius 8
+    SoundModule(0x2710, gm_bomb_sound());
+    CameraModule(0x3, gm_bomb_quake());
+    gm_bomb_t = 0;
+}
+
+// Walk's init: a new walk
+void gm_bomb_walk_begin()
+{
+    gm_bomb_prev = -1.0f;
+    gm_bomb_armor = 0;
+}
+
+// Walk's exec, first (f: the motion frame): the hitboxes' time, the armor from his first movement, the explosion at
+// each step's lead-foot plant (crossed this frame; held at an edge he still plants)
+void gm_bomb_walk(float f)
+{
+    float p1;
+    float p2;
+    if (gm_bomb_live > 0)
+    {
+        gm_bomb_live -= 1;
+        if (gm_bomb_live == 0)
+        {
+            AttackModule(0x2719);
+        }
+    }
+    if (gm_bomb_armor == 0 && f > 0)
+    {
+        DamageModule(0xb, 0x3, gm_bomb_armor_dmg()); // his first stride has moved him: on for the rest of this walk
+        gm_bomb_armor = 0x1;
+    }
+    p1 = gm_bomb_plant();
+    p2 = (float)(gm_walk_step() + gm_walk_delay()) + p1;
+    if (gm_bomb_prev >= 0)
+    {
+        if (gm_bomb_prev < p1 && f >= p1 || gm_bomb_prev < p2 && f >= p2)
+        {
+            gm_bomb_go();
+        }
+    }
+    gm_bomb_prev = f;
+}
+
+// Walk's exit: the armor off, the explosion's hitboxes away
+void gm_bomb_walk_end()
+{
+    if (gm_bomb_armor)
+    {
+        DamageModule(0xb, 0, 0);
+        gm_bomb_armor = 0;
+    }
+    if (gm_bomb_live > 0)
+    {
+        AttackModule(0x2719);
+        gm_bomb_live = 0;
+    }
+    gm_bomb_prev = -1.0f;
 }
