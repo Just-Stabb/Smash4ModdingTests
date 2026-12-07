@@ -52,9 +52,12 @@
 // N4's simulated link (50 ms +- 10, 1 % lost, 16 ms frames), auto against a fixed 2: the same frames and final G on both sides, the delay
 // raised on both before the frames the window opens at plus a second, far fewer loads; the corrections counted by what they changed and
 // whether the state changed; the recording played back. The game tests before it keep the fixed delay 2.
+// 0138 (run 79: the window opens at RB_FROM, frame 240 in the game, after GO): the delay decided at the session's first frames as soon as
+// GekkoNet has a round trip (TestGame0137: before s_rbFrom); a correction bringing the same records (the frame tag only) counted as such,
+// not as buttons (TestGame0136's frame mode: the kinds add up to the batches, the same records to its batchesSame).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0137 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0138 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -3491,7 +3494,22 @@ static bool g_cm133 = false;
 static int g_rdPresentAt = 0;
 static uint64 g_rdBadItem = 0, g_rdWrongItem = 0;
 constexpr uint32 NET_CM_ITEM = 0x4954454D;
-struct NetPresentPend { bool have = false, bad = false; uint64 latest = 0; std::set<uint64> frames; };
+struct NetPresentPend { bool have = false, bad = false, dropped = false; uint64 latest = 0; std::set<uint64> frames; };
+// 0138 (g_cm138, with g_cm133): N4K's draw path, run 72's (CEMU_SMASH4_RB_CM_KEEP=0, the last render off) with 0131's node guard and
+// 0133's walk check. The nodes carry a vtable word at +4 (a step node's frame tag then at +0x10, a render node's mark at +0x10) and the
+// items an object at +0x1C, so the probe's own guards (HLE_RbCmGuard, HLE_RbCmItemGuard) judge what the command manager would run: a node
+// they let through that isn't one (raw data), or an item that isn't, is the crash; one they stop costs the rest of that list's draws
+static bool g_cm138 = false;
+static uint64 g_cgStopped = 0, g_cgOtherNode = 0, g_diStopped = 0, g_rdDropped = 0, g_cgHeldStopped = 0;
+constexpr uint32 NET_VT = 0x10200000, NET_OBJ = 0x10200100, NET_OVT = 0x10200200;
+static uint32 NetTagOff() { return g_cm138 ? 0x10 : 4; }
+static void NetVtInit()
+{
+	memory_writeU32(NET_VT + 0xC, 0x037313BC);       // a node's function: code
+	memory_writeU32(NET_OBJ, NET_OVT);               // an item's object, its vtable in the game's data
+	memory_writeU32(NET_OVT + 0x3C, 0x036DF000);     // its draw function: code
+	g_cgStopped = g_cgOtherNode = g_diStopped = g_rdDropped = g_cgHeldStopped = 0;
+}
 static NetPresentPend g_rdPend;
 static std::set<uint64> g_rdSplit;                // 0133: renders allocated before the live save, linked after it
 static uint32 g_rdUnlinkedFirst = 0, g_rdUnlinkedLast = 0;
@@ -3537,13 +3555,17 @@ static void NetRender(uint64 k, bool link = true)
 	{
 		memory_writeU32(own, NET_CM_ITEM);
 		memory_writeU32(own + 4, (uint32)k - 1);
-		wp += 0x10;
+		if (g_cm138)
+			memory_writeU32(own + 0x1C, NET_OBJ);     // 0138: its object
+		wp += g_cm138 ? 0x20 : 0x10;
 	}
 	for (int i = 0; i < 3; i++)
 	{
 		const uint32 node = wp;
 		memory_writeU32(node, 0);
-		memory_writeU32(node + 4, NET_CM_RENDER);
+		memory_writeU32(node + 4, g_cm138 ? NET_VT : NET_CM_RENDER);
+		if (g_cm138)
+			memory_writeU32(node + 0x10, NET_CM_RENDER);   // 0138: the mark past the vtable word
 		memory_writeU32(node + 8, (uint32)k);
 		memory_writeU32(node + 0xC, !g_cm133 ? 0 : i ? own : held ? held + 0x20 : 0); // 0133: the step's item the state's node has, its own
 		if (g_rdUnlinkedLast)
@@ -3582,6 +3604,7 @@ static void NetPresent(NetPresentPend& p)
 		return;
 	}
 	g_rdShown++;
+	g_rdDropped += p.dropped;                         // 0138: a list the guards cut short
 	if (p.frames.empty())
 		g_rdEmpty++;
 	else if (p.frames.size() != 1 || *p.frames.begin() != p.latest)
@@ -3619,7 +3642,19 @@ static void NetHandOver(uint32 base)
 	p.latest = g_rdLatest;
 	for (int c = 0; n && c < 64; c++)
 	{
-		if (n < base || n >= base + NET_CMHALF || memory_readU32(n + 4) != NET_CM_RENDER)
+		if (g_cm138)
+		{
+			PPCInterpreter_t h{};                     // 0138: the command manager's list run, through 0131's guard
+			h.gpr[31] = n;
+			HLE_RbCmGuard<1>(&h);
+			if (h.instructionPointer == RB_CG_SITES[1].exit)
+			{
+				g_cgStopped++;
+				p.dropped = true;
+				break;
+			}
+		}
+		if (n < base || n >= base + NET_CMHALF || memory_readU32(n + (g_cm138 ? 0x10 : 4)) != NET_CM_RENDER)
 		{
 			p.bad = true;
 			break;
@@ -3629,6 +3664,20 @@ static void NetHandOver(uint32 base)
 		if (g_cm133)
 		{
 			const uint32 item = memory_readU32(n + 0xC);
+			if (item && g_cm138)
+			{
+				PPCInterpreter_t h{};                 // 0138: the draw-item walk, through 0133's check
+				h.gpr[28] = item;
+				h.gpr[27] = base;
+				h.gpr[1] = 0x1000 + c;
+				HLE_RbCmItemGuard(&h);
+				if (h.instructionPointer == RB_DI_EXIT)
+				{
+					g_diStopped++;
+					p.dropped = true;
+					break;
+				}
+			}
 			if (!item)
 				;                                     // the first frame's: no node held yet
 			else if (item < base || item >= base + NET_CMHALF || memory_readU32(item) != NET_CM_ITEM)
@@ -3660,9 +3709,25 @@ static void NetDraw(uint64 k)
 	else if (held && g_cm131)
 	{
 		g_cmChecked++;                                // 0131: the node the command manager then runs
-		if (memory_readU32(held) != NET_CM_NODE)
-			g_cmGarbage++;
-		else if (memory_readU32(held + 4) != memory_readU32(NET_GW + 8))
+		bool stopped = false;
+		if (g_cm138)
+		{
+			PPCInterpreter_t h{};                     // 0138: the group node's child call (run 72's crash site), through 0131's guard
+			h.gpr[31] = held;
+			HLE_RbCmGuard<0>(&h);
+			stopped = h.instructionPointer == RB_CG_SITES[0].exit;
+			g_cgHeldStopped += stopped;
+		}
+		if (stopped)
+			;
+		else if (memory_readU32(held) != NET_CM_NODE)
+		{
+			if (g_cm138 && memory_readU32(held + 0x10) == NET_CM_RENDER)
+				g_cgOtherNode++;                      // 0138: a render node run as the child: another node, not raw data
+			else
+				g_cmGarbage++;
+		}
+		else if (memory_readU32(held + NetTagOff()) != memory_readU32(NET_GW + 8))
 			g_cmWrongFrame++;
 	}
 	if (g_cm132)
@@ -3682,13 +3747,17 @@ static void NetDraw(uint64 k)
 	if (g_cm131)
 	{
 		memory_writeU32(node, NET_CM_NODE);
-		memory_writeU32(node + 4, (uint32)k);
+		if (g_cm138)
+			memory_writeU32(node + 4, NET_VT);        // 0138: its vtable word
+		memory_writeU32(node + NetTagOff(), (uint32)k);
 		memory_writeU32(NET_GW + 8, (uint32)k);
 	}
 	if (g_cm133)
 	{
 		memory_writeU32(node + 0x20, NET_CM_ITEM);    // 0133: the node's draw item
 		memory_writeU32(node + 0x24, (uint32)k);
+		if (g_cm138)
+			memory_writeU32(node + 0x3C, NET_OBJ);    // 0138: its object (+0x1C)
 	}
 	memory_writeU32(NET_CM + 0x38, nh);
 	memory_writeU32(NET_CM + 0x3C, node + 0x40);
@@ -4474,10 +4543,10 @@ static std::string GameSideText()
 		t += fmt::format("T {} {:08x}\n", f, cs);
 	{
 		const RbNdStats& d = s_ndSt;                  // 0137
-		t += fmt::format("K delay {}\nK delayAt {}\nK delayDecided {}\nK ndKinds {}\nK ndChanged {}\nK ndButtons {}\nK gRetaken {}\nK gDiffer {}\nK depthSum {}\n",
-			s_netCfg.delay, s_netDelayOpenAt, s_netDelayDecided ? 1 : 0, d.kind[0] + d.kind[1] + d.kind[2] + d.kind[3] + d.kind[4],
-			d.kindChanged[0] + d.kindChanged[1] + d.kindChanged[2] + d.kindChanged[3] + d.kindChanged[4], d.kind[0], d.gRetaken, d.gDiffer,
-			d.depth[0] + d.depth[1] + d.depth[2] + d.depth[3]);
+		t += fmt::format("K delay {}\nK delayAt {}\nK delayDecided {}\nK ndKinds {}\nK ndChanged {}\nK ndButtons {}\nK gRetaken {}\nK gDiffer {}\nK depthSum {}\nK ndSame {}\n",
+			s_netCfg.delay, s_netDelayOpenAt, s_netDelayDecided ? 1 : 0, d.kind[0] + d.kind[1] + d.kind[2] + d.kind[3] + d.kind[4] + d.kind[5],
+			d.kindChanged[0] + d.kindChanged[1] + d.kindChanged[2] + d.kindChanged[3] + d.kindChanged[4] + d.kindChanged[5], d.kind[0], d.gRetaken,
+			d.gDiffer, d.depth[0] + d.depth[1] + d.depth[2] + d.depth[3], d.kind[5]);
 	}
 	t += fmt::format("K batchesOther {}\nK batchesSame {}\nK retaken {}\nK closeTaken {}\nK closeSkipped {}\nK closeCompared {}\nK closeMismatch {}\n",
 		s_ntSt.batchesOther, s_ntSt.batchesSame, s_ntSt.retaken, g_closeTaken, g_closeSkipped, g_closeCompared, g_closeMismatch);
@@ -6127,7 +6196,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0137" && build.size() >= 20);
+	CHECK(patches == "0101-0138" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6141,7 +6210,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0137, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0138, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6261,6 +6330,8 @@ static void TestGame0136()
 			CHECK(s.k.at("started") == 1 && s.k.at("desyncs") == 0 && s.k.at("tokenBad") == 0 && s.k.at("declinedNeeded") == 0);
 			CHECK(s.k.at("closeMismatch") == 0 && s.k.at("closeTaken") >= (sint64)M);
 			CHECK(s.result.find("with no desync") != std::string::npos);
+			// 0138: corrections by kind add up, the same records (the frame tag only) their own count, not buttons
+			CHECK(s.k.at("ndKinds") == s.k.at("batches") && s.k.at("ndSame") == s.k.at("batchesSame") && s.k.at("ndKinds") == s.k.at("batchesSame") + s.k.at("batchesOther"));
 			if (mode == 0)                            // frame: nothing held, the match over at once as before
 				CHECK(s.k.at("held") == 0 && s.k.at("early") == -1 && s.k.at("final") == -1 && s.k.at("over0136") == 0 && s.k.at("retaken") == 0);
 			else
@@ -6391,7 +6462,7 @@ static void TestGame0137()
 			if (mode == 0)
 				CHECK(s.k["delay"] == 2 && s.k["delayDecided"] == 0);
 			else
-				CHECK(s.k["delayDecided"] == 1 && s.k["delay"] >= 3 && s.k["delay"] <= 4 && s.k["delayAt"] >= 60 && s.k["delayAt"] <= 121);
+				CHECK(s.k["delayDecided"] == 1 && s.k["delay"] >= 3 && s.k["delay"] <= 4 && s.k["delayAt"] >= 1 && s.k["delayAt"] < 60);
 		}
 		printf("game (0137): CEMU_SMASH4_NET_DELAY=%s over %s at 16 ms a frame: %llu frames the same on both sides, the final taken G the same %llu; "
 			"delay %lld / %lld (decided at frame %lld / %lld); loads %lld / %lld; corrections changing the state %lld / %lld (buttons %lld / %lld); "
@@ -6597,6 +6668,97 @@ static void TestNetSettings()
 	Rb_ReadSettings();
 	RbNetReadSettings();
 	s_netReach = 4;
+}
+
+// 0138 (run 79's A/B, N4K): run 72's draw path (0130: NU's command buffer not kept, no last render: the live render's present after a
+// batch, as smooth as run 72 was) with today's guards: 0131's node guard (the group node's child call, run 72's crash site 0x0373141c,
+// and the command manager's list runs) and 0133's draw-item walk check (run 74's). The model (g_cm138 over 0133's): 1500 frames, a
+// correction at every update, the step part's length changing every 50 frames (a KO's layout change), the guards the probe's own code.
+// Keep off and the last render off: no node or item run that isn't one (0130's crash stopped by the guards), one present shown per live
+// frame with a scene; counted: the stale nodes the guards stopped (that list's draws dropped), another frame's node or item drawn. Keep
+// off with the last render on: the same, the corrected frame's render shown. The default (keep on, last render on) unchanged, the guards
+// stopping nothing
+static void TestKeepOff0138()
+{
+	PPCInterpreter_t cpu{};
+	const uint64 N = 1500;
+	g_netDraw = true;
+	g_cm131 = g_cm132 = g_cm133 = g_cm138 = true;
+	g_rdBeforeSave.clear();
+	g_rdSplit.clear();
+	g_rdPresentAt = 0;
+	s_rbSkipPresentOn = true;
+	s_rbSkipRenderOn = true;
+	s_rbPresentRule = RB_PRESENTS_RENDERS;
+	s_rbCmMergeOn = false;
+	auto soak = [&](int keep, bool last, const char* what) {
+		NetSetup(N);
+		NetCmInit(0);
+		NetRdReset();
+		NetVtInit();
+		ResetCmm();
+		s_rbCmKeepMode = keep;
+		s_rbLastRenderOn = last;
+		s_rbEvenMode = RB_EVEN_ON;
+		s_rbNuCm = NET_CM;
+		s_rbNuCmFixed = true;
+		s_rbPresentCredit = 0;
+		s_rbPresentOwed = 0;
+		s_rbOwedHalf = -1;
+		s_rbLastMadeCredited = false;
+		RbPresentLog("test:");
+		RbSave(1, true);
+		NetRun(cpu, 1, N);
+		NetPresent(g_rdPend);
+		const auto& st = s_net.GetStats();
+		CHECK(s_net.Active() && st.loads == N - 5 && s_netSt.batches == st.loads && s_netSt.desyncs == 0 && s_netSt.tokenBad == 0);
+		printf("0138 (%s): %llu batches, %llu layout changes; presents shown %llu: stale (no scene) %llu, an older frame's %llu, repeated %llu, frames "
+			"shown %llu of %llu, cut short by a guard %llu; the nodes run after a restore: checked %llu, stopped by 0131's guard at the child call %llu, "
+			"raw data run (a crash) %llu, another node %llu, another frame's %llu; the lists: stopped by 0131's guard %llu, a list into other bytes (a "
+			"crash) %llu; the walk: stopped by 0133's check %llu, items that aren't run (a crash) %llu, another frame's items %llu; restores put back %llu\n",
+			what, (unsigned long long)s_netSt.batches, (unsigned long long)(N / 50), (unsigned long long)g_rdShown, (unsigned long long)g_rdEmpty,
+			(unsigned long long)g_rdOlder, (unsigned long long)g_rdRepeat, (unsigned long long)g_rdShownFrames.size(), (unsigned long long)N,
+			(unsigned long long)g_rdDropped, (unsigned long long)g_cmChecked, (unsigned long long)g_cgHeldStopped, (unsigned long long)g_cmGarbage,
+			(unsigned long long)g_cgOtherNode, (unsigned long long)g_cmWrongFrame, (unsigned long long)g_cgStopped, (unsigned long long)g_rdBadList,
+			(unsigned long long)g_diStopped, (unsigned long long)g_rdBadItem, (unsigned long long)g_rdWrongItem, (unsigned long long)s_rbCmkWritten);
+		const uint64 loads = st.loads;
+		RbNetEnd("the test's end");
+		return loads;
+	};
+	{
+		const uint64 loads = soak(RB_CMK_OFF, false, "N4K: the keep off, the last render off, the guards on");
+		CHECK(loads > 0 && s_rbCmkSaves == 0 && s_rbCmkWritten == 0 && s_rbLrMade == 0);
+		CHECK(g_cmGarbage == 0 && g_rdBadItem == 0 && g_rdBadList == 0);           // nothing run that isn't a node or an item
+		CHECK(g_cgHeldStopped + g_cgStopped + g_diStopped > 0);                     // 0130's stale nodes there, stopped
+		CHECK(g_rdShown == N && g_rdEmpty == 0 && g_rdRepeat == 0);                 // one present per live frame, each with a scene
+	}
+	{
+		g_cm138 = false;                              // the guards off: 0130 (run 72), the crash
+		const uint64 loads = soak(RB_CMK_OFF, false, "0130: the keep off, the last render off, no guard");
+		CHECK(loads > 0 && g_cmGarbage + g_rdBadItem > 0);
+		g_cm138 = true;
+	}
+	{
+		const uint64 loads = soak(RB_CMK_OFF, true, "the keep off, the last render on, the guards on");
+		CHECK(loads > 0 && g_cmGarbage == 0 && g_rdBadItem == 0 && g_rdBadList == 0 && g_rdShown == N && g_rdEmpty == 0 && g_rdRepeat == 0);
+	}
+	{
+		const uint64 loads = soak(RB_CMK_ON, true, "the default: keep on, the last render on, the guards on");
+		CHECK(s_rbCmkWritten == loads && g_cmGarbage == 0 && g_cmWrongFrame == 0 && g_rdBadItem == 0 && g_rdWrongItem == 0 && g_rdBadList == 0);
+		CHECK(g_cgHeldStopped == 0 && g_cgStopped == 0 && g_diStopped == 0 && g_rdDropped == 0);   // the guards stop nothing
+		CHECK(g_rdShown == N && g_rdEmpty == 0 && g_rdOlder == 0 && g_rdRepeat == 0 && g_rdShownFrames.size() == N);
+	}
+	g_netDraw = false;
+	g_cm131 = g_cm132 = g_cm133 = g_cm138 = false;
+	s_rbCmKeepMode = RB_CMK_ON;
+	s_rbLastRenderOn = false;
+	s_rbEvenMode = RB_EVEN_OFF;
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_frame = 0;
+	s_rbNuCm = 0;
 }
 
 int main()
@@ -7115,6 +7277,7 @@ int main()
 	TestCmKeep0131();                                    // 0131
 	TestCmMerge0132();                                   // 0132
 	TestLastRender0133();                                // 0133
+	TestKeepOff0138();                                   // 0138
 	TestLastLists0134();                                 // 0134
 	TestDepth0135();                                     // 0135
 	TestGame0127();                                      // 0125 - 0127

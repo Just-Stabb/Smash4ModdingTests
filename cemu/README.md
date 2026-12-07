@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0137 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0138 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -39,6 +39,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0135-smash4-redirect-every-depth.patch` | Run 76's N4 (0134): no crash, the pacing right (the clip's timer: 182 game frames over 184 vsyncs), but the fighters and their tags a frame behind on the present right after each batch of 4 frames (matched with the checksum log through the timer), the 2-frame batches clean. The one path the probe takes only for deep batches is 0057's `auto` (every re-run pass built in place); `CEMU_SMASH4_RB_DL_REDIRECT` now defaults to on (the redirect at every depth, the last pass in place by 0134); a 600-frame `0135:` line counts the batches and the presents after them by length; the hello's patch list 0101-0135 |
 | `patches/0136-smash4-net-input-tag.patch` | Run 77's N4 (0135): no crash, no desync, 0134's and 0135's counts clean and the pacing run 76's, but "both characters appeared choppy for both the host and the guest": a batch on 63 % of the guest's frames, the local fighter (never predicted) choppy too, so the choppiness goes with the batches. 0125's frame tag in the pad record made GekkoNet re-run every frame run on a prediction (it compares whole records): 43 % of the guest's batches (the host's about 80 %, run 76) re-ran inputs that were right. `CEMU_SMASH4_NET_TAG=input` (the default): the records untagged, so only a real misprediction rolls back; a correction bringing other records takes its frames' G lines again, the match's end is decided once its frame is final; the hello says the mode. `=frame`: 0125's (the A/B). Counted: a `[net] 0136:` line (corrections bringing other inputs / the same, G lines taken again, the match end held) and an `[rb] 0136:` line (the presents after a batch by the display lists they called); the hello's patch list 0101-0136 |
 | `patches/0137-smash4-net-auto-delay.patch` | Run 78's N4 (0136, both sides' files and a clip of the guest's window): no desync, "Mario was somewhat less choppy but DK seemed about the same". 0136 cut the batches to 27 % of the guest's frames (1030) and 10 % of the host's (391), all real mispredictions of the other player (the guest's of DK's tape stick, the host's of Mario), 21 % / 34 % of them changing the game's state; the clip shows the fighters now and then a frame behind at a batch's present (Mario 24 % against 8 %), so Mario (local on the guest) got better with fewer batches while DK, the guest's remote fighter, is corrected by each of them. The rate left is the link's: delay 2 frames against a one-way trip of about 3.5. `CEMU_SMASH4_NET_DELAY=auto` (the default): when the window opens each side raises its delay to its one-way trip in frames (GekkoNet's round trip), 2 - `CEMU_SMASH4_NET_DELAY_MAX` (4); a number fixes it (the A/B: `N4F_host.bat` / `N4F_join.bat`, 2). Counted: `[net] 0137: input delay ...` at the decision and `[net] ... 0137:` every 600 frames (corrections by what the other inputs changed and how many changed the state, G lines taken again / differing, rollbacks by depth); the hello's patch list 0101-0137 |
+| `patches/0138-smash4-delay-before-go-n4k.patch` | Run 79's N4F (delay 2) and N4T (frame tag), both "still choppy", no desync: N4F as run 78 (guest 1030 corrections, host 394), N4T 2512 / 2447. 0137's two faults the logs show: the window opens at RB_FROM (frame 240, 20 frames after GO), so `auto` would raise the delay after GO (2 inputs left out); a correction bringing the same records (frame tag only) was counted as buttons. Now the delay is decided at the session's first frames once GekkoNet has a round trip (before GO), and those corrections have their own count. N4K (`N4K_host.bat` / `N4K_join.bat`): run 72's draw path (`CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`) with 0131's node guard and 0133's walk check on, said at start (`[rb] 0138: the draw path: ...`); the hello's patch list 0101-0138 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3783,7 +3784,7 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET` | `host`, `join`, `replay` (and stage 1's `stress`) | a game session as port 1 / port 2; a recording played back. Other values: a line, no session |
 | `CEMU_SMASH4_NET_PORT` | default 7000 (host), 7001 (join) | this side's UDP port |
 | `CEMU_SMASH4_NET_PEER` | `ip[:port]`, default `127.0.0.1` | the other side (its port defaults to the other role's) |
-| `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | this side's input delay in frames: a number fixes it (2 before 0137); `auto`: 2, raised when the prediction window opens to the one-way trip in frames from GekkoNet's round trip (`ceil(rtt / 2 / 16.7 ms)`), at most `CEMU_SMASH4_NET_DELAY_MAX` |
+| `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | this side's input delay in frames: a number fixes it (2 before 0137); `auto`: 2, raised (0138: at the session's first frames, before GO) to the one-way trip in frames from GekkoNet's round trip (`ceil(rtt / 2 / 16.7 ms)`), at most `CEMU_SMASH4_NET_DELAY_MAX` |
 | `CEMU_SMASH4_NET_DELAY_MAX` | 2 - 8, default 4 | 0137: the most `CEMU_SMASH4_NET_DELAY=auto` raises the delay to |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
@@ -4504,8 +4505,76 @@ Built with MSVC on Actions: run 47895679792 (commit 669c669; every step passed),
 sha256 `c98190ac87233f154dbf7fad2aae88bafe3de4509783a541204fe1159ef1cb5f`). Its `patches-applied.txt` should end with
 `0137-smash4-net-auto-delay.patch`, `built-from-commit.txt` say 669c669, and `bats-included.txt` list `N4F_host.bat` / `N4F_join.bat`.
 
+### 0138: the delay before GO, frame-mode corrections counted, N4K (run 79)
+
+Run 79 (0101 - 0137): N4F (`CEMU_SMASH4_NET_DELAY=2`, the input tag) and N4T (the frame tag; 0137 keeps its delay at 2), both sides'
+files and a clip of N4F's guest window; no desync in either (N4F ended at battle frame 3828, N4T at 3821); the user: "N4F was still
+choppy", "N4T was also choppy" (`docs/rollback-phase3.md`, "Run 79: N4F and N4T both choppy (0138)").
+- **N4F is run 78 again**: corrections bringing other inputs 1030 on the guest (run 78 1030) and 394 on the host (391), the same inputs 0;
+  G lines taken again 620 / 239 (607 / 252). 0137's counters: the guest's by what DK's input changed: buttons 234 (36 changing the
+  state), the stick only by under 0.01 262 (16), under 0.05 160 (24), under 0.2 232 (47), more 142 (38): 161 of 1030 (16 %) changed it;
+  the host's (Mario): buttons 165 (21), the stick by 0.2 or more 229 (95): 116 of 394 (29 %). GekkoNet's rollbacks by frames re-run
+  1 / 2 / 3 / 4+: guest 436 / 569 / 24 / 1, host 165 / 219 / 10 / 0.
+- **N4T** (frame tag): 2512 corrections on the guest (1542 bringing only the tag), 2447 on the host (2163), re-running 4700 / 4114 frames
+  (1 / 2 / 3 / 4+: 781 / 1291 / 424 / 16 and 1002 / 1233 / 203 / 9). So N4F re-ran 2.8x (guest) and 6.5x (host) fewer frames than N4T,
+  and both were choppy: the rate alone at these levels doesn't make it smooth. N4 (auto) takes it to near zero (0137's test: 1 / 6
+  loads against 66 / 23); if N4 is still choppy, the batches aren't the cause.
+- **The clip** (N4F, the guest's window: the overlay says "this side is port 2"; the timer 0:54.16 to 0:41.80, battle frames about
+  570 - 1310; 677 frames, Medal skipping 72): the game showed one repeated frame in 747; no whole-frame freeze. Lined up with the
+  guest's K lines by the timer (read per frame), the camera's step departs from its neighbours' by over 2 px on 14 - 15 % of the
+  presents right after a batch against 8 % of the others; Mario's tag is too noisy here to tell his steps apart (DK was KO'd at the
+  clip's start).
+- **N4TJ's log.txt (489 KB)**: Cemu's "Detected error in GPU command buffer", 25 dumps (each walking on 4 bytes and printing the
+  buffer): 16 in the display list 0x136D1920 - 0x136D24C0 and 9 in 0x13651900 - 0x13653840, about 35 and 38 s into the battle (battle
+  frames about 2100 and 2300). Both are in NU's display-list arenas (blocks 0x136D0F20 / 0x13650F00), the class 0019 counts: the probe
+  logged 15 "a display list called ... not a packet" lines on N4TJ, all while re-running (frames 843 - 3658), 2 on N4TH, 1 on N4FH, 0 on
+  N4FJ (run 78: 0 / 0). They go with the batch rate and depth (frame mode's 4-deep batches), not with 0137; no crash followed.
+- **0137 in both modes**: N4F's 600-frame line says `input delay 2 (fixed)`, its counters add up; N4T's decision line says `input delay 2
+  kept at frame 240 (CEMU_SMASH4_NET_TAG=frame ...)`. Two faults:
+  - **The window opens at RB_FROM**, frame 240 in the real game (the timer's 0 is about frame 220): `auto` would raise the delay 20
+    frames after GO, leaving out 2 of the player's inputs and repeating one over the frames added, not "before the countdown's end" as
+    0137 said. Now the decision is made at the session's first frames (window 0 or not: GekkoNet waits for the other side then) as soon
+    as GekkoNet has a round trip, at most 60 frames after the first try: before GO.
+  - **A correction bringing the same records** (frame mode: the tag only) was counted as buttons (N4TH: buttons 2283, of them 2163 the
+    tag only). Now its own count, `the same records (the frame tag only) N`; in frame mode the "(changing the state)" counts and the G lines
+    taken again are none by design (a re-run is compared with its first run: the Q lines), and the line says so.
+
+N4K (the user's question why run 72 was smooth at any delay: 0130 didn't keep NU's command buffer, so a restore left the live frames'
+scene in it and every live present drew; 0131's put-back for run 72's crash is where the choppiness began):
+- **`N4K_host.bat` / `N4K_join.bat`** (logs `N4KH_` / `N4KJ_`): N4 (the delay auto) with run 72's draw path: `CEMU_SMASH4_RB_CM_KEEP=0`
+  (the half not kept) and `CEMU_SMASH4_RB_LAST_RENDER=0` (no last render: with the half not put back the live render's present is
+  shown, as 0130; 0134's last-pass lists follow it off), `CEMU_SMASH4_RB_CM_GUARD` on. Everything else is today's (0135's redirect,
+  0136's input tag).
+- **The guards cover both crashes**: run 72's was the group node's child call (`0x03731404 lwz r10,4(r31)` .. `0x0373141c bctrl`)
+  through a vtable word that was an address in the rendering area (`0x368DF040`); 0131's guard hooks that load (and the command manager's
+  two list runs) and doesn't call a node whose vtable word isn't in the game's data or whose function isn't code: the rest of that list
+  isn't drawn that frame. Run 74's was the draw-item walk reading an item whose object word was 0; 0133's check at `0x036DED68` ends the
+  walk there. Both are on whatever `CEMU_SMASH4_RB_CM_KEEP` says (`RbCgInstall` reads only `CEMU_SMASH4_RB_CM_GUARD`).
+- **Not covered**: a stale pointer that lands on a real node of another frame passes the guard (a real vtable) and is run: wrong draws
+  for that pass, not a crash, unless that node's own fields point at bytes a later frame rebuilt. The model counts these.
+- **The start line**: `[rb] 0138: the draw path: run 72's (N4K: CEMU_SMASH4_RB_CM_KEEP=0, ...; the last render off (as 0130 ...)); a stale
+  node ... stopped by 0131's guard ..., a stale draw item by 0133's walk check ...` (a warning if a guard isn't in place); otherwise `[rb]
+  0138: the draw path: NU's command buffer kept and put back by a restore (0131, the default), the last render on, the guards on`. The
+  stops are counted in 0131's and 0133's 600-frame lines (`not run N`, `lists ended at a bad item N`) and their first 16 logged.
+- The hello's patch list is `0101-0138`.
+
+Checked here:
+- `TestGame0137` (auto): the delay 4 decided at frame 15 on both sides, before the window opens at 60; loads 2 / 0. `TestGame0136`'s
+  frame mode: the corrections by kind add up to the batches, the same records equal to its corrections bringing only the tag (34 / 70).
+- `TestKeepOff0138`: 0133's model (1500 frames, a correction at every update, the step part's length changing every 50 frames: 30 layout
+  changes like a KO's) with the nodes carrying vtable words and the items objects, the probe's own guards judging them. N4K (keep off,
+  last render off, guards on): 1500 presents shown for 1500 frames, none stale, none repeated, every frame's scene shown once; of 7464
+  nodes run after a restore, 80 raw data stopped by 0131's guard (0130 without it: 80 run, the crash), 36 another node and 1376 another
+  frame's let through (wrong draws in re-run passes, not shown with the last render off); no list or item that isn't one run. Keep off with
+  the last render on: the same counts. The default (keep on): the guards stop nothing, as before.
+- Both test files pass, also with AddressSanitizer and UBSan; `run_net_mapping_test.sh` passes; `Smash4Probe.cpp` has no warning with
+  `-Wall -Wextra`; 0101 - 0138 apply at `29f2f1f` and give the patched tree (git tree `99f6268`).
+- Not reproduced here: the picture. Run 80 is the evidence.
+
+Built with MSVC on Actions: (pending).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0137), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0138), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

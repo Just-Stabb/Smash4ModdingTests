@@ -1506,6 +1506,75 @@ window a clip is). In the probe logs:
   far fewer in N4 than in N4F;
 - the end: "ended ... with no desync" on both sides; `compare_checksums.py` over the two sides' logs finds no differing G line.
 
+## Run 79: N4F and N4T both choppy (0138)
+
+Run 79 on 0101 - 0137: N4F (`N4F_host.bat` / `N4F_join.bat`: the delay fixed at 2, the input tag) and N4T (the frame tag; 0137 keeps the
+delay at 2 there), not N4 (auto). Both sides' files of both, and a clip of N4F's guest window. The user: "N4F was still choppy", "N4T was
+also choppy". Results: N4F "ended at battle frame 3828 with no desync", N4T "ended at battle frame 3821 with no desync".
+
+**N4F reproduces run 78** (the same build path, the delay 2): corrections bringing other inputs 1030 on the guest (run 78: 1030) and 394
+on the host (391), the same inputs 0, G lines taken again 620 / 239 (607 / 252), the match's end held once on each side. 0137's
+counters, per side:
+
+| | buttons | stick < 0.01 | < 0.05 | < 0.2 | more | changed the state | rollbacks 1 / 2 / 3 / 4+ |
+|---|---|---|---|---|---|---|---|
+| guest (DK predicted) | 234 (36) | 262 (16) | 160 (24) | 232 (47) | 142 (38) | 161 of 1030 (16 %) | 436 / 569 / 24 / 1 |
+| host (Mario predicted) | 165 (21) | 0 | 0 | 0 | 229 (95) | 116 of 394 (29 %) | 165 / 219 / 10 / 0 |
+
+Presents right after a batch: the last pass's own lists 833 / other lists only 197 / none 0 (guest), 348 / 46 / 0 (host); late presents
+96 / 106; GekkoNet's stalls 189 / 193.
+
+**N4T** (frame tag): the guest 2512 corrections (1542 only the tag), re-running 4700 frames; the host 2447 (2163 only the tag), 4114 frames;
+by depth 781 / 1291 / 424 / 16 and 1002 / 1233 / 203 / 9. Presents after a batch 2124 / 388 / 0 and 2081 / 366 / 0. So N4F re-ran 2.8x
+(guest) and 6.5x (host) fewer frames than N4T and the user saw both choppy: at these rates fewer batches isn't enough. N4 (auto, about 4
+frames of delay) takes them to near zero; N4K (below) tests the other explanation.
+
+**The clip** (12.5 s, N4F): the guest's window (the overlay: "connected to 127.0.0.1:7000: this side is port 2 on kpad1"); the timer
+0:54.16 to 0:41.80 (read per frame from its centiseconds, battle frames about 570 - 1310); Medal kept 677 of about 747 frames (72 gaps
+of 33 ms). The game repeated one frame in the clip; no frame froze whole. Around the guest's batches (K lines lined up by the timer), the
+camera's step departs from its neighbours' by over 2 px on 14 - 15 % of the presents right after a batch against 8 % of the others. Mario's
+P2 tag was too noisy to separate his steps; DK was KO'd at the clip's start and off screen for most of it.
+
+**N4TJ's log.txt (489 KB, the others 5.9 KB)**: 25 "Detected error in GPU command buffer" dumps, each walking on 4 bytes and printing the
+buffer: 16 in the display list 0x136D1920 - 0x136D24C0, then 9 in 0x13651900 - 0x13653840, about 35 and 38 s into the battle. Both lists are
+in NU's display-list arenas (blocks 0x136D0F20, 0x13650F00): the class 0019 counts. The probe's "a display list called ... not a packet"
+lines: N4TJ 15 (frames 843 - 3658, all while re-running), N4TH 2, N4FH 1, N4FJ 0 (run 78: 0 / 0). They go with frame mode's rate and depth;
+nothing in 0137 touches drawing; no crash.
+
+**0137 in both modes**: N4F's 600-frame line says `input delay 2 (fixed)`; N4T's decision line `input delay 2 kept at frame 240
+(CEMU_SMASH4_NET_TAG=frame ...)`. That frame shows the first fault: the window opens at RB_FROM, frame 240, after GO (about 220), so `auto`
+would have raised the delay after GO and lost 2 of the player's inputs. The second: N4T's corrections bringing only the tag were counted as
+buttons (N4TH: 2283, 2163 of them only the tag).
+
+**0138** (`cemu/README.md`, "0138"):
+- The delay is decided at the session's first frames (window 0 or not) once GekkoNet has a round trip, at most 60 frames after the first
+  try: before GO. The test: decided at frame 15, the window opening at 60.
+- A correction bringing the same records has its own count (`the same records (the frame tag only) N`), and in frame mode the line says
+  the state counts are none by design.
+- **N4K** (`N4K_host.bat` / `N4K_join.bat`, logs `N4KH_` / `N4KJ_`): N4 (the delay auto) with run 72's draw path:
+  `CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, with 0131's node guard and 0133's walk check on
+  (`CEMU_SMASH4_RB_CM_GUARD=1`). The guards hook exactly run 72's crash path (the group node's child call, `0x03731404` .. `0x0373141c`) and
+  run 74's (the draw-item walk, `0x036DED68`), whatever the keep says. Said at start: `[rb] 0138: the draw path: run 72's (N4K: ...)`.
+  The model (`TestKeepOff0138`): 1500 frames, a correction at every update, 30 layout changes: 1500 presents for 1500 frames, none stale
+  or repeated; 80 raw-data nodes stopped by the guard (without it: run 72's crash), 1412 nodes of another frame or kind let through
+  (wrong draws in re-run passes, not presented), nothing run that isn't a node or an item.
+
+**Run 80: what to look for.** The build with 0138 (`patches-applied.txt` up to `0138-smash4-delay-before-go-n4k.patch`). Two sessions on
+the same two Cemus, through the victory screen:
+1. N4 (`N4_host.bat`, then `N4_join.bat`: the delay auto, the default draw path). DK and Mario in each window; how Mario feels (about 4
+   frames of delay).
+2. N4K (`N4K_host.bat`, then `N4K_join.bat`: the delay auto, run 72's draw path with the guards). The same, and whether it gets past DK's
+   KOs.
+Send both sides' files of both sessions (N4H_ / N4J_ / N4KH_ / N4KJ_), and a clip of either window with the timer in view (saying which). In
+the probe logs:
+- `[net] 0137: input delay 4 at frame ... (... at most 4): GekkoNet's round trip ... ms ...; raised from 2`, at a frame before 220;
+- the 600-frame `[net] ... 0137:` line: corrections far fewer than N4F's (1030 / 394);
+- N4K: `[rb] 0138: the draw path: run 72's (N4K ...)` at start; every 600 frames 0131's line (`not run N`: stale nodes the guard stopped)
+  and 0133's (`lists ended at a bad item N`); the first 16 stops logged with their frame; a crash or not past the KOs (a crash writes a
+  report and the result file says so);
+- the end: "ended ... with no desync" on both sides.
+If N4 is smooth, the batch rate was it; if N4K is smooth and N4 isn't, the put-back's draw path is; if neither, the cause is elsewhere.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

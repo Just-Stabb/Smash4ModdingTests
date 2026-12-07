@@ -1,0 +1,141 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 79 (0101 - 0137): N4F (the input delay fixed at 2) and N4T (the frame tag; 0137 keeps
+its delay), both sides' files, a clip of N4F's guest window; no desync in either; the user: N4F "still choppy", N4T "also choppy". N4F
+is run 78 again (guest 1030 corrections, host 394; run 78 1030 / 391); N4T re-ran 2.8x (guest) and 6.5x (host) as many frames, so at
+these rates fewer batches isn't enough on its own. N4TJ's 489 KB log.txt is 25 "Detected error in GPU command buffer" dumps in two
+display lists of NU's arenas while re-running (the class 0019 counts: 15 "not a packet" calls on N4TJ, 2 / 1 / 0 on the others, none in
+run 78), with frame mode's rate and depth, not 0137. 0137's two faults the logs show: the prediction window opens at RB_FROM (frame 240,
+about 20 frames after GO), so CEMU_SMASH4_NET_DELAY=auto would raise the delay after GO and leave out 2 of the player's inputs; and a
+correction bringing the same records (the frame tag only) was counted as buttons. Now the delay is decided at the session's first frames,
+window 0 or not, as soon as GekkoNet has a round trip (at most 60 frames after the first try: before GO), and such a correction has its
+own count ("the same records (the frame tag only) N"; in frame mode the line says the state counts are none by design). And the N4K A/B
+(run 72's draw path: CEMU_SMASH4_RB_CM_KEEP=0, CEMU_SMASH4_RB_LAST_RENDER=0, with 0131's node guard at the group node's child call,
+run 72's crash site, and 0133's draw-item walk check, run 74's, both on whatever the keep says) is said at start: "[rb] 0138: the draw
+path: run 72's (N4K ...)" (a warning if a guard isn't in place; otherwise the default path named). Patch list 0101-0138. Applied after
+0137 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestGame0137: the delay 4 decided
+at frame 15 on both sides, before the window opens at 60; TestGame0136's frame mode: the kinds add up to the batches, the same records
+equal to the corrections bringing only the tag; TestKeepOff0138: 0133's draw model with vtable words and objects judged by the probe's
+own guards, 1500 frames, a correction at every update, 30 layout changes: keep off and the last render off, 1500 presents for 1500
+frames, none stale or repeated, 80 raw-data nodes stopped by the guard (0130 without it: the crash), nothing run that isn't a node or an
+item; the default: the guards stop nothing) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0138", docs/rollback-phase3.md
+"Run 79: N4F and N4T both choppy (0138)".
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 3dd55c0..ce8ea11 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3318,10 +3318,14 @@ namespace Smash4Probe
+ 	static uint32 s_netDelayMax = 4;                   // CEMU_SMASH4_NET_DELAY_MAX
+ 	static uint32 s_netDelayBase = 0;                  // the setting's delay (0: not read: a test sets s_netCfg itself)
+ 	static bool s_netDelayDecided = false;
+-	static uint64 s_netDelayOpenAt = 0;                // the frame the window first opened at (0: not yet)
++	static uint64 s_netDelayOpenAt = 0;                // the frame the decision was first tried at, then the frame it was made at (0: not yet)
++	// 0138 (run 79): the window opens at RB_FROM (frame 240 in the real game, 20 frames after GO), not before the countdown's end: a delay
++	// raised there left 2 of the player's inputs out and repeated one over the frames added just after GO. Now decided at the session's
++	// first frames (window 0: GekkoNet waits for the other side's inputs; nobody can act before GO) as soon as GekkoNet has a round trip.
++	// And a correction bringing the same records (the frame tag only, CEMU_SMASH4_NET_TAG=frame) was counted as buttons: its own count now
+ 	struct RbNdStats
+ 	{
+-		uint64 kind[5] = {}, kindChanged[5] = {};    // buttons, stick < 0.01, < 0.05, < 0.2, larger
++		uint64 kind[6] = {}, kindChanged[6] = {};    // buttons, stick < 0.01, < 0.05, < 0.2, larger; 0138: the same records (the tag only)
+ 		uint64 gRetaken = 0, gDiffer = 0, depth[4] = {};
+ 	};
+ 	static RbNdStats s_ndSt;
+@@ -3334,9 +3338,13 @@ namespace Smash4Probe
+ 		memcpy(&f, &v, 4);
+ 		return f;
+ 	}
++	static bool RbNtSameInputs(const uint8* a, const uint8* b);
+ 	// what a frame's records changed (both ports): 0 buttons (or the kind / flags), 1 - 4 the stick only, by its largest change; -1 nothing
++	// (0138: as 0136's RbNtSameInputs: the same records but for the frame tag)
+ 	static int RbNdKind(const uint8* a, const uint8* b)
+ 	{
++		if (RbNtSameInputs(a, b))
++			return -1;
+ 		bool btn = false;
+ 		float d = 0.f;
+ 		for (uint32 p = 0; p < 2; p++)
+@@ -13939,7 +13947,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0137";
++	static std::string s_netHelloPatches = "0101-0138";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -14508,8 +14516,8 @@ namespace Smash4Probe
+ 			if (RbNetGameKind())
+ 			{
+ 				(other ? s_ntSt.batchesOther : s_ntSt.batchesSame)++;   // 0136
+-				// 0137: by what the other inputs changed (none known: counted as buttons), GekkoNet's depth
+-				s_ndCurKind = ndKind < 0 ? 0 : ndKind;
++				// 0137: by what the other inputs changed, GekkoNet's depth (0138: the same records, the frame tag only, their own count)
++				s_ndCurKind = ndKind < 0 ? 5 : ndKind;
+ 				s_ndCurChanged = false;
+ 				s_ndSt.kind[s_ndCurKind]++;
+ 				s_ndSt.depth[std::min<size_t>(rolling.size(), 4) - 1]++;
+@@ -14687,16 +14695,17 @@ namespace Smash4Probe
+ 				s_ntSt.batchesSame, s_ntSt.retaken, s_ntSt.held);
+ 			const RbNdStats& d = s_ndSt;
+ 			Log("[net] {} frame {}: 0137: input delay {} ({}); corrections by what the other inputs changed (changing the game's state): buttons {} "
+-				"({}), the stick only: under 0.01 {} ({}), under 0.05 {} ({}), under 0.2 {} ({}), more {} ({}); G lines taken again {}, different "
+-				"{}; GekkoNet's rollbacks by the frames re-run 1 / 2 / 3 / 4+: {} / {} / {} / {}", when, s_frame, s_netCfg.delay,
++				"({}), the stick only: under 0.01 {} ({}), under 0.05 {} ({}), under 0.2 {} ({}), more {} ({}); 0138: the same records (the "
++				"frame tag only) {}; G lines taken again {}, different {}{}; GekkoNet's rollbacks by the frames re-run 1 / 2 / 3 / 4+: {} / {} / {} / {}", when, s_frame, s_netCfg.delay,
+ 				s_netTagFrame || !s_netDelayAuto ? "fixed" : s_netDelayDecided ? fmt::format("auto, decided at frame {}", s_netDelayOpenAt) :
+ 				"auto, not decided yet", d.kind[0], d.kindChanged[0], d.kind[1], d.kindChanged[1], d.kind[2], d.kindChanged[2], d.kind[3],
+-				d.kindChanged[3], d.kind[4], d.kindChanged[4], d.gRetaken, d.gDiffer, d.depth[0], d.depth[1], d.depth[2], d.depth[3]);
++				d.kindChanged[3], d.kind[4], d.kindChanged[4], d.kind[5], d.gRetaken, d.gDiffer, s_netTagFrame ? " (none in frame mode: a re-run "
++				"is compared with its first run, the Q lines)" : "", d.depth[0], d.depth[1], d.depth[2], d.depth[3]);
+ 		}
+ 	}
+ 
+-	// 0137: CEMU_SMASH4_NET_DELAY=auto: at the first boundary with the window open (a second more for GekkoNet's first round trip), the
+-	// input delay raised to the one-way trip's frames
++	// 0137: CEMU_SMASH4_NET_DELAY=auto: the input delay raised to the one-way trip's frames; 0138: at the session's first boundary with a
++	// round trip from GekkoNet (at most 60 frames after its first, so before GO at about frame 220), the window open or not
+ 	static void RbNdDecide(uint64 K)
+ 	{
+ 		if (s_netDelayDecided || !s_netDelayAuto || !RbNetGameKind() || s_netCfg.kind == Smash4Net::Kind::Replay || !s_net.Started())
+@@ -14874,8 +14883,8 @@ namespace Smash4Probe
+ 		const bool zero = RbNetWindowZeroWhy(K + 1) || (s_netUnparkedAt && K + 1 <= s_netUnparkedAt + s_netReach)
+ 			|| (s_netResHeapAt && K + 1 <= s_netResHeapAt + s_netReach);
+ 		s_net.SetWindow(zero ? 0 : s_netCfg.window);
+-		if (game && !zero)
+-			RbNdDecide(K);                            // 0137: the input delay from the round trip, once the window opens
++		if (game)
++			RbNdDecide(K);                            // 0137: the input delay from the round trip (0138: before GO, window 0 or not)
+ 		uint8 in[Smash4Net::PAD_RECORD_SIZE];
+ 		if (game)
+ 		{
+@@ -14964,7 +14973,7 @@ namespace Smash4Probe
+ 				s_netCfg.localPort = (uint16)v;
+ 			if (const char* pe = Setting("CEMU_SMASH4_NET_PEER"); pe && *pe)
+ 				s_netCfg.peer = strchr(pe, ':') ? std::string(pe) : std::string(pe) + (k == Kind::Join ? ":7000" : ":7001");
+-			// 0137: CEMU_SMASH4_NET_DELAY=auto (the default: 2, raised from the round trip when the window opens, at most
++			// 0137: CEMU_SMASH4_NET_DELAY=auto (the default: 2, raised from the round trip before GO (0138), at most
+ 			// CEMU_SMASH4_NET_DELAY_MAX, 4 by default) or a number (fixed)
+ 			s_netDelayAuto = true;
+ 			s_netDelayMax = 4;
+@@ -16477,6 +16486,21 @@ namespace Smash4Probe
+ 			s_rbCmMergeOn ? "merged with the live render's nodes (CEMU_SMASH4_RB_CM_MERGE=1: 0132's merge, which crashed run 74)" :
+ 			"put back whole as 0131 (the merge off, the default)", !s_rbCgOn ? "not checked (CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbDiHooked ?
+ 			"checked before it draws them (0x036DED68): an item whose object isn't one ends its list (on)" : "not checked (the code isn't the expected code)");
++		// 0138 (run 79's A/B, N4K): run 72's draw path (0130: the half not kept, no last render) with 0131's and 0133's guards on
++		if (s_rbCmKeepMode == RB_CMK_OFF)
++			Log("[rb] 0138: the draw path: run 72's (N4K: CEMU_SMASH4_RB_CM_KEEP=0, NU's command buffer not kept with the save points, so a restore "
++				"leaves the live frames' scene in it; the last render {}); {}", s_rbLastRenderOn ? "on (CEMU_SMASH4_RB_LAST_RENDER=1: the batch's last "
++				"render shown, the live one's present taken back)" : "off (as 0130: the live render's present shown after a batch)",
++				!s_rbCgOn ? "the guards off (CEMU_SMASH4_RB_CM_GUARD=0): a stale node or draw item is run as 0130 ran it (run 72's crash, run 74's)" :
++				s_rbCgHooked && s_rbDiHooked ? "a stale node the restored state points at is stopped by 0131's guard (the group node's child call "
++				"0x03731404 .. 0x0373141c, run 72's crash, and the command manager's list runs), a stale draw item by 0133's walk check (0x036DED68, "
++				"run 74's): the rest of that list not drawn, counted in their 600-frame lines (\"not run\", \"lists ended at a bad item\")" :
++				fmt::format("the guards not all in place (0131's {}, 0133's {}): a stale node may crash as run 72's did", s_rbCgHooked ? "on" :
++				"not hooked", s_rbDiHooked ? "on" : "not hooked"));
++		else
++			Log("[rb] 0138: the draw path: NU's command buffer {} (CEMU_SMASH4_RB_CM_KEEP), the last render {}, the guards {}", s_rbCmKeepMode == RB_CMK_ON ?
++				"kept and put back by a restore (0131, the default)" : "kept and compared, not put back (count)", s_rbLastRenderOn ? "on" : "off",
++				s_rbCgOn ? "on" : "off");
+ 		Log("[rb] 0134: the display lists of a batch's last re-run pass {}; presents counted by the display lists they call after a batch",
+ 			!s_rbLastRenderOn ? "built as 0057 decides (no last render made)" : !s_rbDrOn ? "built in place (0055's redirect off: CEMU_SMASH4_RB_DL_REDIRECT=0)" :
+ 			s_rbLlOn ? "built in place: the render 0133 makes calls them after the batch, so its arenas hold that frame's lists (on, the default)" :
