@@ -2045,7 +2045,188 @@ at the simulated motion frames and rates), his position and the air curve, every
 `gigamac_nspecial_msc_test.py`'s simulator), the effect scripts' timing and colours and the MSC's flash redraws.
 Approximated (labelled on the image): the particles (Little Mac's / the common bank's own emitters through
 `fx_render.py` stage 1: no shaders or bloom, the dust drawn at 40 %; the alpha source by the texture), the dummy's flight (no DI, gravity 0.087). Drawn
-as the script places it, the Magic Pot wind (0x10000B0, no rotation) stands upright ahead of the fist.
+as the script places it, the Magic Pot wind (0x10000B0, no rotation) stands upright ahead of the fist (v19: its rings
+seen edge-on, blowing forward; README "GigaMac v19").
+
+## GigaMac v19: the punch's line grows with its hitbox; its screen shake; the nair's cancel and its repeats; one jab
+
+The user's words (approved from the offline preview): rotate the Magic Pot gust so it blows along the punch, and
+"match the line effect's growth to the hitbox". Then: "Also please make Giga Mac's nair have the same angles on the
+same hitboxes as modded little mac's and make his neutral air ENABLE_CANCEL() after its active frames and speed up every
+time its used in a row without doing any other action without landing"; "Enable cancel should happen on the frame after
+the hitbox starts"; "the speed up limit should be much higher, up to 1 frame"; "make the speed up reset when he lands or
+gets hit or does any action that isn't falling or another neutral air"; "the neutral airs don't need to be cancelled
+into each other to speed up, just the last used attack with the previous conditions"; "Also please add screen shake for
+a few frames on neutral special's punch"; "also make the shake stronger on hit"; "Also please make Giga Mac only have one
+jab, and make his Jab 3 into his jab".
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_neutral_special.py V14_ANIMCMD_BODY OUT        (game.bin / effect.bin; motion.mtable: v3's)
+    python3 tools/gigamac_nspecial_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --param fighter_param.bin \
+        --acmd V14_ANIMCMD_BODY OUT --pac main.pac --vbn model.vbn
+    python3 tools/gigamac_nair_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --acmd V14_ANIMCMD_BODY OUT \
+        --pac main.pac --lm LITTLEMAC_MOD/script/animcmd/body/game.bin
+    python3 tools/gigamac_jab_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --acmd V14_ANIMCMD_BODY OUT \
+        --pac main.pac --vl fighter_param_vl_gigamac.bin [--old V18.mscsb V18.c]
+
+### The line grows with the hitbox (`tools/gigamac_neutral_special.py`, `gigamac.c` `gm_ns_fx` / `gm_ns_flash`)
+
+- **The effect script** (0x239 / 0x24D): the line's 8 nearest particles (Z 40 - 530, to 570 with half a particle) on
+  ACMD frame 4 (move frame 24: the hitbox's half length, Z 8 - 509, + its radius 6), the far 8 (Z 600 - 1090) on ACMD
+  frame 5 (move frame 25: all of it). The effect's half is half of its own 1130 (the full line is drawn past the
+  hitbox's 1016, as in v18). Colours, the arm's outline (frame 24), the Terminate on ACMD 8 and the 5-frame fade: as v18.
+- **The flash's redraws** (the MSC) draw the part that is out: the 8 nearest particles while the line hitbox is half
+  out (`gm_ns_ph` 2), all 16 after (and after it goes, as v18). In the simulator (and the order v18 established) the
+  flash starts on frame 25 at the earliest, when the line is already whole, so v18's flash is unchanged. If the game
+  holds the motion at the half-length frame through the hitstop (the hit on 24 frozen before the motion moves), the
+  redraws in the hitstop draw the near half, and the frame the line grows (2 -> 3) redraws all 16 at once in the colour
+  of the moment (replacing the script's far half, so it isn't blue in a white frame).
+
+### The gust: not rotated (it already blows along the punch)
+
+The approved fix assumed the Magic Pot wind (common 0x10000B0) blows along its own Y. Its own data says it blows along
+its Z, which on bone 0 is the way he faces:
+- its three emitters (`wind1_out`, `wind1_in`, `wind2_out`) emit along (0, 0, -1) at 2.6 - 3.0, under the emitter's
+  rotation Y 180: along +Z in the effect's frame. Their particles are type 4 (directional polygon: the mesh's Y laid
+  along the particle's motion, from the vertex program, `fx_render.basis`) and the mesh (primitive 30) is a ring of
+  radius 8.5 round its Y (Y +-2.3): a ring facing +Z, travelling +Z, tilted 15 - 20 degrees (its rotate_init X) and
+  spun about its own axis (rotate_init / random Y);
+- the game's own use: `animcmd/item/magicpotwind` puts it on the wind's bone 0 with no rotation, and the wind's
+  windbox is angle 0 (forward, facing restriction 1): the gust blows along the article's facing;
+- fx_render (stage 1) run with the call as the script makes it: the rings face forward and move forward;
+  XRot 90 lays them flat and sends them straight down; YRot -90 turns them to the camera.
+So no rotation is right. In the side view (the preview, and nearly the game's camera) rings facing along the punch are
+seen edge-on: the upright sliver ahead of the fist is the gust blowing forward. Unchanged.
+
+**Found on the way (not changed: the user's "nothing else changes"):** the shockwave (common 0x1000001) blows along its
+Z too: its model (`EffCommonHitNormalShockWave`) is a cone along +Z (Z 3.8 - 97, its `wind1` node moving +Z, no
+rotation in its omo) and its emitters fire along +Z. v18's XRot 90 turns it to straight down (fx_render: its sparks go
+-Y). XRot 0 would put it along the punch; left for the user to decide.
+
+### The neutral special's screen shake (`gigamac.c`: `gm_ns_quake` / `gm_ns_quake_hit` / `gm_ns_rumble`)
+
+- **Every use** (hit or whiff, ground or air): `CameraModule(3, 4)` (quake_camera "m", docs/native-notes.md "Camera
+  quakes") in 0x15B's loop on move frame 24, with the line.
+- **On a hit** (a fighter's hurtbox: AttackModule 0x2727 mask 2, read with the flash in the loop after the collision:
+  frame 25 for a hit on 24; a shield doesn't count, the user said "on hit"): `CameraModule(3, 6)` (quake_camera "xl",
+  the strongest under the side special's POW Block 7) and the strong rumble `ControlModule(0x2714, 0x12, 0)` (the side
+  special spike's), once each connection. Only the strongest running quake shows, so the "xl" takes over from the "m".
+- Both are one-shot kinds (camera animations that end by themselves); no kind 1, nothing to stop. The side special's
+  quake (`gm_ss_*`, kind 7) is untouched and above both. The game ignores a kind asked again within 7 (kind 4) / 11
+  (kind 6) frames of its start: a second fighter hit 2 frames later gets the rumble but no new quake.
+- Their length: the quake_camera animations' (not in the repository's files: not measured).
+
+### The nair (`tools/gigamac_neutral_special.py` `nair()`, `gigamac.c` `gm_nr_*`)
+
+- **Angles:** the user's modded Little Mac attackairn has 3 hitboxes, Giga Mac's (v14) 4. By id they are already the
+  same: id 0 366 -> 366, id 1 80 -> 80, id 2 80 -> 80; Giga Mac's id 3 (80) has no Little Mac id (it is on Little Mac's
+  id 2's bone, 3 (HipN), with the same 80). Nothing changed.
+- **ENABLE_CANCEL** (0x606717F5) on ACMD frame 3: the hitboxes come out on ACMD frame 2 and are removed on 3, so the
+  frame after their first is also their removal (the same as the user's modded Little Mac's nair: Remove_All_Hitboxes,
+  ENABLE_CANCEL). Nothing is out when he cancels. At rate 1 (the script's Set_Frame_Duration(1.25) to frame 3) the
+  hitboxes are out on the nair's frame 2, the window opens on its frame 3 and an action is taken from frame 4
+  (AttackAir's loop, func_318: CancelModule(0x2713) then func_39 / func_41: aerials, jump, specials, air dodge). The vl's
+  cancel frame (16) is unchanged (the script's window comes first). The rest of the script is v14's byte for byte.
+- **Repeats:** a nair while the last action was a nair (the AttackAir that played it, or the Fall straight out of it,
+  however long: cancelled into the next or not) plays at **1.25 ^ n**, n the nairs before it in the row, at most **2.5**
+  (from the 5th repeat: 1, 1.25, 1.5625, 1.953, 2.441, 2.5 ...). The rate is the motion's own (`func_22` in AttackAir's
+  main `func_310`; `gm_nr_loop` in its loop); the script's FT_MOTION_RATE multiplies it as before.
+  - **The hitboxes always come out:** they live one script frame, so a game frame that moved the motion past both
+    would make and remove them together. Until the removal frame (motion frame 3) the rate is held to 1.25 (one motion
+    frame a game frame under the 0.8): the startup is then 1 frame (the hitboxes out on the nair's first frame, the
+    window from its 2nd, an action from its 3rd) for every repeat; the rest of the motion plays at the row's rate.
+    2.5 is the rate that would put the 2.5 game frames of startup (2 script frames / 0.8) in 1; at 2.5 without the hold
+    the hitboxes would be skipped (shown in the test).
+  - **The row ends on anything else** (an allow-list in the status shift, `gm_nr_shift`): only AttackAir playing the nair
+    and Fall (0xE) out of it / out of that Fall keep it; landing (LandingAttackAir, Landing), a hit / grab / capture,
+    a jump or double jump, another aerial (AttackAir with another motion: decided in its main), a special, an air
+    dodge, a ledge grab, a footstool, a KO / Rebirth, FallSpecial / FallAerial and every other status end it.
+
+### Preview
+
+`tools/gigamac_nspecial_preview.py OUT ... [--tag v19]` (as v18; the v19 mscsb and effect.bin): stills of frame 24 (the
+line's near half), 25 (all of it), 27 (the gust ahead of the fist) and the hit, and the screen shake / rumble written on
+the frames from their start (the kind asked: the look of the shake isn't drawn).
+
+### One jab: his Jab 3 (`gigamac.c`: `gm_jab_one` / `gm_jab_hit` / `gm_jab_motion` / `gm_jab_kind`)
+
+**Before:** the jab status (0x25) is Little Mac's own (his table `func_2243`, run after the common one in `func_2242`,
+registers main `func_2246` / loop `func_2247` over the common `func_263` / `func_270`). `func_269` picks the motion by
+the combo count (ComboModule, which carries over between jabs; `func_262` resets it at `attack_1_count` = 3): 1 jab 1
+(`FighterUtil(0x1e)` = attack11, attack kind 1 as a new attack), 2 attack12, 3 attack13. The loop steps the combo
+(`func_269` again on flag 0x21000012, set by attack11 / 12's 0x2100000D when A is pressed) and starts the rapid jab
+(0x26, `attack_100_enable` = 1; attack12's flag 0x21000011); jab type 1 with A held restarts jab 1 (0x2100001A).
+
+**Now:** every jab is the combo's first hit with Jab 3's motion: `func_269` reads the count through `gm_jab_hit` (always 1),
+plays `gm_jab_motion` (attack13, 0x52) and sets `gm_jab_kind` (3, Jab 3's attack kind) as a new attack (jab 1's
+`BattleObject(0xd, 2, kind, 1)`, and jab 1's voice call). The combo step (`func_268`, `func_2247`) and the rapid jab
+(`func_270`, `func_2247`) are off while `gm_jab_one()` is 1 (0 gives the combo back). The motion is played, not copied:
+attack13's game / effect / sound / expression scripts (all v14's, unchanged), its hitboxes (ids 0 - 3: 16 %, angle 60,
+KBG 100, BKB 45 / 48), its length (35 frames) and its vl cancel frame (32) come with it. No new script or motion slot
+(ModAnimNames unchanged). Attack13's script sets none of the combo / rapid / repeat flags, so the guards are a second
+lock.
+
+- One press: jab on that frame, attack13 from frame 0, its hitboxes out on the jab's frames 3 - 4 (Set_Frame_Duration
+  1.25 to ACMD 5), Wait after 36 frames. A held changes nothing.
+- A again before its cancel window: nothing (no jab 2). From the window (the motion's frame 32: the jab's 34th frame,
+  `func_2247`'s `CancelModule(0x2713)` -> `func_39` -> `func_47` -> 0x25): a new jab, Jab 3 again, whatever the combo
+  count. Mashing gives a Jab 3 every 34 frames, never attack11 / 12 or the rapid jab.
+- Every route into the jab is status 0x25 (`func_47`'s A from the ground statuses: Wait, Walk, squat, landing, the shield's
+  end, ...), so all of them play Jab 3. The ledge / air run's A (v13) gives tilts, dash attack and aerials, not the jab:
+  unchanged. Dash / Run's A is the dash attack: unchanged.
+- **CPU AI** (`tools/Sm4shAIEditor`; the package ships no AI, so the game uses vanilla Giga Mac's `script/ai`): its
+  attack_data (ATKD) lists the jab's subactions 0x50 (frames 0 - 1), 0x51 (0 - 1), 0x52 (3 - 4) and the rapid jab 0x54
+  (1 - 23). A CPU that picks its jab gets Jab 3 (hitting about 3 frames later than its table says, in about the same
+  range: x 1.5 - 16 / 2 - 15); one that picks the rapid jab and mashes gets repeated Jab 3s. Nothing breaks; the AI
+  files are not changed.
+
+### Tests
+
+- `gigamac_nspecial_msc_test.py` (146 checks, 0 failures): N7 the line's two halves (frames 4 / 5) and the nair's
+  script round-trip; N10 two new cases (the motion held at the half-length frame: a 23-frame hitstop, the growth in the
+  blue redraws; a 4-frame one, the growth mid-flash between two redraws); N11 the shakes (whiff ground / air, hit,
+  shield, hit + shield, clank, the pull, a second hit, after the line).
+- `gigamac_nair_msc_test.py` (new, 35 checks, 0 failures): R1 the rates over 8 nairs in a row (cancelled), the
+  startup / window frames per repeat, the full rate after the hold, nair -> its whole animation -> Fall 25 frames -> nair
+  (counts), a fair (1.0, ends the row); R2 the hitboxes out on a frame of their own at every rate (and skipped at 2.5
+  without the hold); R3 the resets (hits, grabs, double jump, air dodge (shifted and pressed in the Fall after a nair),
+  ledge, specials, KO / Rebirth, footstool, FallSpecial / FallAerial, a jump pressed in the window, a fair out of the
+  window, landing in the nair and in the Fall after it; Fall to Fall keeps it); R4 the script (v14's + ENABLE_CANCEL on
+  ACMD 3, round-trip) and the angles against the user's Little Mac.
+- `gigamac_jab_msc_test.py` (new, 16 checks, 0 failures): J1 one press (attack13 from frame 0, kind 3, its
+  hitboxes once, Wait at its end; A held); J2 A mashed every frame / every other frame (only attack13s, a new one every
+  34 frames, never jab 2 / 3 / the rapid jab; through Little Mac's main and the common one; v18 with the same inputs:
+  attack11 -> 12 -> 13, and jab 1 again and again with A held); J3 a press before the window (nothing), one in it (a new
+  Jab 3), the combo count left at 2 (still Jab 3); J4 A from Walk; J5 the jab scripts are v14's, round-trip.
+- The other Giga Mac tests on the v19 mscsb: specials 86, walk 24, bomb 215, solid 38, air run 118, dash 50, tread 20
+  checks, 0 failures; `msc_stack_check.py`: 0 of 2556 scripts with stack problems (globals 120 / 128).
+- `port_check.py` over v3 - v18 (CSS icons v2 after v7), then with v19: 0 errors, 16 warnings, 9 notes both times.
+
+### Not confirmed in game (v19)
+
+- The frame mapping of the ACMD against the MSC is the project's model (ACMD frame N when the motion frame reaches
+  N - 1, README v18): if the game runs a script frame one game frame later, the nair's startup at the cap is 2 frames
+  (the hitboxes still never skipped: the hold keeps one motion frame a game frame through both readings).
+- That the status change on a cancel closes the CancelModule window (else a new nair could be cancelled at once) and
+  clears hitboxes (nothing is out at the window here).
+- The shakes' look and length (the game's quake_camera animations), and the rumble's strength.
+- That the game holds the punch's motion before or after its advance in the hitstop (both handled).
+- What `BattleObject(0xd, 2, kind, 1)`'s last argument does (read as "a new attack", as jab 1 uses it): the single jab
+  is logged as attack kind 3 (Jab 3's) with it, each press its own attack.
+
+### Package
+
+`GigaMac_v19.zip` (sha1 192a159c5e5c7fcd8ec0069d4388349de5919973): `GigaMac_v19/README.txt` and, under
+`INSTALL_TO_data/fighter/gigamac/script/`, only the changed files:
+
+| file | sha1 |
+|---|---|
+| `msc/gigamac.mscsb` (341344 bytes) | c3d67bea8d4c6a97020e27054453ea80e7f06706 |
+| `animcmd/body/game.bin` | a39f87d1138cee8878153910550e477ad8c2f905 |
+| `animcmd/body/effect.bin` | 978428407947b7b3187384fb079bc6c2a8e2da55 |
+
+Kept from earlier versions: v18's `code/cross_f.rpx` (the executable is unchanged), v17's `fighter_param.bin`, v14's
+sound / expression scripts, `main.pac` and `fighter_param_vl_gigamac.bin`, the select-screen icons.
 
 ## Select screen
 

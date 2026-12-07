@@ -38,8 +38,10 @@ Checked (N: the neutral special, C: Crash Run):
   frames after; behind him / out of reach / off its level / not in guard damage / not in hitlag / after the window:
   untouched;
 - N7 (--acmd) the scripts: game 0x239 / 0x24D empty, the effect scripts tools/gigamac_neutral_special.py writes (blue,
-  the line on ACMD frame 4 = the hitbox's first frame, ended on 8), every other script as IN_DIR's; each command
-  formats and parses back to the same bytes; the files re-encode to themselves;
+  the line growing with the hitbox (v19): its 8 nearest particles on ACMD frame 4 = the hitbox's first (half-length)
+  frame, the far 8 on 5 = its full-length frame, ended on 8), every other script as IN_DIR's (v19's nair:
+  tools/gigamac_nair_msc_test.py); each command formats and parses back to the same bytes; the files re-encode to
+  themselves;
 - N8 (--pac / --vbn) every joint of his body inside a body box (or within 1 model unit of one: the guarding elbow, the
   feet) on every frame they're out of SpecialNStart / SpecialNDash and the air ones;
 - N9 the air's gravity (the user's v18 addition): the startup (frames 2 - 23) at 0.75 of his gravity (0.09 a frame);
@@ -53,7 +55,13 @@ Checked (N: the neutral special, C: Crash Run):
   particles and the arm's outline (gigamac_neutral_special.py's places) white / blue every 2 frames for 12 frames,
   then blue every 4 while the line is out; each connection (a hit or a shield) also plays
   snd_se_LittlemacG_KOgeuge_Burst (0x82B002C) once; a clank, the pull's hit (0x2724 at the line's start), a connection after the
-  line: nothing; a second fighter hit later: again;
+  line: nothing; a second fighter hit later: again; v19: with the motion held at the line's half-length frame (a game
+  that freezes it before its advance), every redraw while the line is half out draws only its 8 nearest particles, and
+  the frame it grows redraws all 16 at once in the colour of the moment (mid-flash or in the blue redraws);
+- N11 the screen shake (v19, the user's additions): the release's one-shot quake (CameraModule(3, 4): quake_camera
+  "m") on the line's first frame (24) of every use, ground and air, hit or whiff; on a hit (a hurtbox, the flash's
+  read: frame 25 for a hit on 24) the stronger one (kind 6, "xl") and the strong rumble 0x12, once a connection; a
+  shield, a clank, the pull's hit: none of those; nothing else asked (no kind 1, no stop needed);
 - C1 Crash Run: from a standing dash, the effect (common 0x10000EA on joint 0x130000CB, the game's own run offsets) and
   its hitbox (id 0 on that joint: the fs_speedbooster item's attack script's values) out from the first frame his speed
   (gm_dash_v, read before that frame's build-up) is past walk_speed_max, never before; on every frame of Dash and Run
@@ -115,6 +123,7 @@ class Track:
         self.boxes, self.box_log, self.fx, self.fx_log, self.dmg_log = {}, [], {}, [], []
         self.asked, self.in_step, self.cur = [], False, 0
         self.hit_kinds, self.snd_log, self.hitstop = 0, [], 0
+        self.cam_log = []                       # v19: CameraModule (the quakes) and ControlModule 0x2714 (rumble)
 
     def frame(self):
         """the move frame being run (1-based): in a step, its own (its loop, or a main its request runs at its
@@ -158,6 +167,9 @@ class Track:
         if sid == 0x1E:
             self.snd_log.append((n, tuple(a)))
             return 0
+        if sid == 0xD or (sid == 0xE and op == 0x2714):
+            self.cam_log.append((n, sid, tuple(a)))
+            return 0 if sid == 0xD else None
         if sid == 0xA:                                                    # MathF
             if op == 0:
                 return f2i(math.sqrt(max(0.0, i2f(a[1]))))
@@ -628,6 +640,59 @@ def flash_checks(c):
     rd = redraws(s)
     check('N10: in the air: the line redrawn at its air height (%.1f)' % YA,
           rd and all(e[1] == YA for f in rd for e in rd[f]['line']) and len(s.snd_log) == 1)
+    # v19: the line's length in the redraws. The mock's hitstop holds the motion after its advance (the line full on
+    # the next loop); a game that holds it before the advance keeps the line half out through the hitstop
+    lz = [round(z, 4) for z in NSP.line_z()]
+    for hs2, tag in ((hs, 'the whole flash in the hitstop, the growth in the blue redraws'),
+                     (4, 'a short hitstop: the growth mid-flash, between two redraws')):
+        s = ns_start(c)
+        for k in range(1, 70):
+            s.step()
+            if k == LINE0:
+                s.hit_kinds |= 2
+                s.hitstop = hs2
+                s.mframe = 2.0                        # (held at the half-length frame)
+        rd = redraws(s)
+        halfs = [f for f in sorted(rd) if f < LINE0 + hs2 + 2]
+        grow = LINE0 + hs2 + 2                       # the loop after the motion moves on again: the line full
+        line_z2 = {f: [round(e[2], 4) for e in rd[f]['line']] for f in rd}
+        want_col = white if ((grow - (LINE0 + 1)) < FLASH_N and ((grow - (LINE0 + 1)) // FLASH_EVERY) % 2 == 0) else blue
+        ok = halfs and all(line_z2[f] == lz[:NSP.LINE_HALF] for f in halfs) and grow in rd and \
+            line_z2[grow] == lz and rd[grow]['line'][0][5] == want_col and \
+            all(line_z2[f] == lz for f in rd if f > grow) and \
+            sorted(rd[grow]['kills']) == [(LINE_FX, 1, 1), (HOLD_FX, 1, 1)] and len(rd[grow]['arm']) == 3
+        check('N10: v19, the motion held at the line\'s half-length frame (%d-frame hitstop: %s): the redraws on frames %s '
+              'draw its %d nearest particles (and the arm); frame %d (the line full) redraws all %d at once in %s, '
+              'every redraw after it all %d' % (hs2, tag, halfs[:3] + ['...'] if len(halfs) > 3 else halfs, NSP.LINE_HALF,
+                                                 grow, NSP.LINE_N, 'white' if want_col == white else 'blue', NSP.LINE_N),
+              ok, str([(f, len(line_z2[f]), rd[f]['line'][0][5] if rd[f]['line'] else None) for f in sorted(rd)][:14]))
+
+
+def quake_checks(c):
+    cam = lambda s: [(f, sid, a) for f, sid, a in s.cam_log]   # noqa: E731
+    rel = (LINE0, 0xD, (3, 4))
+    for air in (False, True):
+        s = flash_run(c, {}, air=air)
+        check('N11: %s, a whiff: the release\'s quake (kind 4, "m") on frame %d, nothing else' % (
+            'in the air' if air else 'on the ground', LINE0), cam(s) == [rel], str(cam(s)))
+    s = flash_run(c, {LINE0: (2, 23)})
+    want = [rel, (LINE0 + 1, 0xD, (3, 6)), (LINE0 + 1, 0xE, (0x2714, 0x12, 0))]
+    check('N11: a hit on frame %d: the release\'s quake, then on %d (with the flash and the sound) the stronger quake (kind '
+          '6, "xl") and the strong rumble (0x12), once' % (LINE0, LINE0 + 1), cam(s) == want, str(cam(s)))
+    s = flash_run(c, {LINE0: (4, 15)})
+    check('N11: shielded: only the release\'s quake (the user: stronger "on hit")', cam(s) == [rel], str(cam(s)))
+    s = flash_run(c, {LINE0: (6, 23)})
+    check('N11: a hit and a shield together: the hit\'s quake once', cam(s) == want, str(cam(s)))
+    s = flash_run(c, {LINE0: (1, 10)})
+    check('N11: a clank only: the release\'s quake only', cam(s) == [rel], str(cam(s)))
+    s = flash_run(c, {PULL: (2, 0)})
+    check('N11: the pull\'s hit: the release\'s quake only', cam(s) == [rel], str(cam(s)))
+    s = flash_run(c, {LINE0: (2, 0), LINE0 + 2: (2, 0)})
+    check('N11: a second fighter hit later (frame %d): the hit\'s quake and rumble again (the game ignores a kind 6 asked '
+          'again within 11 frames of its start)' % (LINE0 + 2),
+          [x for x in cam(s) if x[2] == (3, 6)] == [(LINE0 + 1, 0xD, (3, 6)), (LINE0 + 3, 0xD, (3, 6))], str(cam(s)))
+    s = flash_run(c, {LINE1 + 2: (2, 0)})
+    check('N11: a connection after the line is gone: the release\'s quake only', cam(s) == [rel], str(cam(s)))
 
 
 def interrupt_checks(c):
@@ -704,7 +769,8 @@ def acmd_checks(din, dout):
             got = f.scripts.get(mt[sl])
             exp = [cmd(t) for t in lines] + [acmd.Command(acmd.END)]
             same = got is not None and b''.join(c.encode() for c in got) == b''.join(c.encode() for c in exp)
-            rt = got is not None and all(cmd(str(c)).encode() == c.encode() for c in got if c.ident != acmd.END)
+            rt = got is not None and all(cmd(str(c).replace('=var ', '=')).encode() == c.encode() for c in got
+                                         if c.ident != acmd.END)   # (a variable prints as 'var 0x...')
             check('N7: %s 0x%X: as written (%d commands), each round-trips (format -> parse -> the same bytes)' % (
                 kind, sl, len(got or [])), same and rt)
     game = acmd.ACMDFile.load(os.path.join(dout, 'game.bin'))
@@ -726,12 +792,20 @@ def acmd_checks(din, dout):
                 term[c.params[0]] = frame
         line = [e for e in eg if e['g'] == NSP.LINE and e['bone'] == 0]
         zs = [e['z'] for e in line]
-        check('N7: effect 0x%X: the line\'s %d particles on ACMD frame %s (the hitbox\'s first: motion frame %d), at its '
-              'height %.1f, Z %g - %g (past %g), each blue %s; ended on ACMD frame %s (its last frame + 1)' % (
-                  sl, len(line), line[0]['f'] if line else None, 2, y, min(zs or [0]), max(zs or [0]), Z1,
-                  line[0]['col'] if line else None, term.get(NSP.LINE)),
-              line and all(e['f'] == 4 and abs(e['y'] - y) < 1e-3 and e['col'] == NSP.LINE_BLUE for e in line) and
-              len(line) == NSP.LINE_N and max(zs) + 40 >= Z1 and term.get(NSP.LINE) == 8)
+        near = [e['z'] for e in line if e['f'] == 4]
+        far = [e['z'] for e in line if e['f'] == 5]
+        half = Z0 + (Z1 - Z0) * 0.5
+        check('N7: effect 0x%X: the line\'s %d particles at its height %.1f, each blue %s, growing with the hitbox (v19): '
+              '%d on ACMD frame 4 (the hitbox\'s half-length frame, motion frame 2: Z %g - %g, to %g with half a particle; '
+              'the hitbox to %g + %g), %d on ACMD frame 5 (its full length: Z %g - %g, past %g); ended on ACMD frame %s '
+              '(its last frame + 1)' % (
+                  sl, len(line), y, line[0]['col'] if line else None, len(near), min(near or [0]), max(near or [0]),
+                  max(near or [0]) + 40, half, R, len(far), min(far or [0]), max(far or [0]), Z1, term.get(NSP.LINE)),
+              line and all(e['f'] in (4, 5) and abs(e['y'] - y) < 1e-3 and e['col'] == NSP.LINE_BLUE for e in line) and
+              len(line) == NSP.LINE_N and near == [round(z, 4) for z in NSP.line_z()[:NSP.LINE_HALF]] and
+              far == [round(z, 4) for z in NSP.line_z()[NSP.LINE_HALF:]] and len(near) == len(far) and
+              max(near) + 40 >= half + R and max(near) - 40 < half and min(far) - 40 <= max(near) + 40 and
+              max(zs) + 40 >= Z1 and term.get(NSP.LINE) == 8)
         arm = [(e['g'], e['bone'], round(e['x'], 4), e['yrot'], round(e['size'], 4)) for e in eg if e['bone'] in (0x15, 0x16, 0x17)
                and e['f'] == 4]
         check('N7: effect 0x%X: the arm\'s outline with the line (ACMD frame 4, ended on 8): the line\'s particle along '
@@ -958,6 +1032,7 @@ def main():
     air_checks(c)
     gravity_checks(c)
     flash_checks(c)
+    quake_checks(c)
     interrupt_checks(c)
     shield_checks(c)
     if '--acmd' in opts:

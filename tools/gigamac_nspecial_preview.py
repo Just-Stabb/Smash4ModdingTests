@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Giga Mac v18's neutral special (the Flash Fist, fighters/gigamac/README.md "GigaMac v18") as an animated preview:
+"""Giga Mac's neutral special (the Flash Fist, fighters/gigamac/README.md "GigaMac v18" / "v19") as an animated preview:
 his model posed frame by frame as his compiled MSC plays the move, its hitboxes, and its effects drawn offline.
 
   python3 tools/gigamac_nspecial_preview.py OUT_DIR --msc gigamac.mscsb --effect-bin effect.bin --pac main.pac \
       --model MODEL_DIR --lm-fx littlemac.010d0000 --common-fx common.010d0000 [--fd End_f_00.lvd] \
-      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4]
+      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4] [--tag v19]
 
   --lm-fx / --common-fx: a .ptcl / .efc pair's path without the extension (Little Mac's bank, the common bank)
-  writes OUT_DIR/GigaMac_v18_nspecial_preview.gif (+ .mp4 with ffmpeg) and key-frame PNGs (_f23_pull / _f25_line / _hit_flash / _hit_launch)
+  writes OUT_DIR/GigaMac_<tag>_nspecial_preview.gif (+ .mp4 with ffmpeg) and key-frame PNGs (_f23_pull / _f24_line_half /
+  _f25_line / _f27_gust / _hit_flash / _hit_launch); v19: the screen shakes (the MSC's quakes) named on the frames they
+  start (their look is the game's quake_camera animations: not drawn)
 
 What is exact and what is drawn:
 - The timeline (status, motion and motion frame, the 1.4838 recovery rate, his position, the air's 0.75 gravity /
   8-frame stall / gentle fall, the hitstop freeze, every hitbox and its fields, the flash's redraws and colours) is
-  the v18 mscsb run frame by frame in tools/gigamac_nspecial_msc_test.py's simulator (the game's status flow mocked).
+  the mscsb run frame by frame in tools/gigamac_nspecial_msc_test.py's simulator (the game's status flow mocked).
 - The model is his c00 posed by main.pac's motions at those frames (fractional frames: the two nearest blended);
   TransN's X / Z (the motion's own travel, which the game takes as movement and his MSC turns off) is not drawn.
   Bone 0 (the line, the pull, the effects on it) is taken as his position.
@@ -59,7 +61,7 @@ def F(a, k):
     return struct.unpack('>f', struct.pack('>I', a[k] & 0xFFFFFFFF))[0]
 
 
-# ------------------------------------------------------------------ the simulation (the v18 MSC)
+# ------------------------------------------------------------------ the simulation (the MSC)
 def simulate_move(msc, air=False, hit_at=None, n=62):
     import gigamac_airrun_msc_test as ar
     import gigamac_dash_msc_test as dt
@@ -71,11 +73,12 @@ def simulate_move(msc, air=False, hit_at=None, n=62):
     out = []
     for k in range(1, n + 1):
         frozen = s.hitstop > 0
-        nlog = len(s.fx_log)
+        nlog, ncam = len(s.fx_log), len(s.cam_log)
         r = s.step()
         out.append(dict(k=k, st=r['st'], mot=s.motion, mf=s.mframe, rate=s.rate, x=r['x'], y=r['y'] - y0, vy=r['vy'],
                         sit=r['sit'], boxes=dict(r['boxes']), frozen=frozen,
-                        fx=[a for f, a in s.fx_log[nlog:]], snd=[a for f, a in s.snd_log if f == k]))
+                        fx=[a for f, a in s.fx_log[nlog:]], snd=[a for f, a in s.snd_log if f == k],
+                        cam=[(sid, a) for f, sid, a in s.cam_log[ncam:]]))
         if hit_at == k:
             s.hit_kinds |= 2
             s.hitstop = HITSTOP
@@ -461,7 +464,7 @@ def phase(k, air, hit=None):
     elif k == PULL:
         s = 'PULL windboxes (frame 23 only)'
     elif k == LINE0:
-        s = 'LINE out: half its length (the 1-frame travel)'
+        s = 'LINE out: half its length (the 1-frame travel); its effect\'s near half'
     elif k <= LINE1:
         s = 'LINE: full length, 1101 units'
     elif k <= END:
@@ -621,6 +624,22 @@ def draw_dummy(dr, v, x, y, shake=0.0, launched=False, font=None):
 
 
 # ------------------------------------------------------------------ frames
+QUAKE_NAME = {2: 's', 3: 's', 4: 'm', 5: 'l', 6: 'xl', 7: 'pow_block'}   # docs/native-notes.md "Camera quakes"
+
+
+def shake_label(dr, sim, k, right_top, font, show=12):
+    """the quakes / rumbles the MSC asked for within the last `show` frames, right-aligned at right_top"""
+    lines = []
+    for r in sim[max(0, k - show):k]:
+        for sid, a in r.get('cam', ()):
+            if sid == 0xD and a[0] == 3:
+                lines.append('SCREEN SHAKE from frame %d: quake kind %d "%s"' % (r['k'], a[1], QUAKE_NAME.get(a[1], '?')))
+            elif sid == 0xE:
+                lines.append('RUMBLE 0x%X from frame %d' % (a[1], r['k']))
+    for i, t in enumerate(lines[-3:]):
+        text(dr, (right_top[0] - dr.textlength(t, font=font), right_top[1] + 15 * i), t, (255, 150, 90), font)
+
+
 def corner_note(dr, font, extra=''):
     """what is approximated, in the bottom-right corner"""
     s = ('APPROXIMATED: effects (the real Little Mac / common particles drawn by a CPU stage-1 renderer: no shaders, '
@@ -654,7 +673,7 @@ def render_frames(args):
         return lm.emitters(g) if (g >> 16) == 0x329 else cmn.emitters(g)
     stage = Stage(args.fd, args.bf)
     note = ('frame = game frame (1 = the B press); GIF at 50 fps (0.83x; the MP4 is 60 fps), replays at 1/4 speed. '
-            'Exact: timing, pose, boxes, position (the v18 MSC simulated).')
+            'Exact: timing, pose, boxes, position (the MSC simulated).')
 
     def prepare(air, hit_at=None, n=62):
         sim = simulate_move(args.msc, air=air, hit_at=hit_at, n=n)
@@ -696,6 +715,7 @@ def render_frames(args):
                 text(dr, (8, H_TOP - 36), 'height: %+.1f from the B press   vy %+.3f / frame' % (r['y'], r['vy']),
                      (150, 210, 255), font)
             text(dr, (8, 6), ('AIR' if air else 'GROUND') + '  frame %d' % k, (255, 255, 255), big)
+            shake_label(dr, sim, k, (W // 2 - 8, 6), font)
             ph = phase(k, air).split(' | ')
             text(dr, (8, 26), ph[0], (215, 225, 240), font)
             if len(ph) > 1:
@@ -759,6 +779,7 @@ def render_frames(args):
         if hsim[k - 1]['frozen']:
             line2 = 'HITSTOP %d / %d (hitlag x2; both frozen; SDI x0)' % (len(hs), HITSTOP)
         text(dr, (8, 6), 'ON HIT (ground)  frame %d' % k, (255, 255, 255), big)
+        shake_label(dr, hsim, k, (W - 8, 6), font)
         text(dr, (8, 26), line2, (215, 225, 240), font)
         if k in flash_frames or any(kk in flash_frames for kk in (k - 1,)):
             f = flash_frames.get(k) or flash_frames.get(k - 1)
@@ -827,18 +848,20 @@ def main():
     ap.add_argument('--bf')
     ap.add_argument('--pct', type=int, default=120)
     ap.add_argument('--no-mp4', action='store_true')
+    ap.add_argument('--tag', default='v19')
     args = ap.parse_args()
     FX.S4_SHADERS = False
     FX.ULT_SHADERS = False
     os.makedirs(args.out, exist_ok=True)
     frames, info = render_frames(args)
-    t1 = title_card('Giga Mac v18: neutral special (Flash Fist)', 'clip 1: whiffed, ground (left) and air (right)')
+    t1 = title_card('Giga Mac %s: neutral special (Flash Fist)' % args.tag, 'clip 1: whiffed, ground (left) and air (right)')
     t2 = title_card('clip 2: on hit', 'a weight-100 dummy at %d%%, 45 units ahead' % args.pct)
     k2 = next(i for i, f in enumerate(frames) if f[2].startswith('h'))
     seq = [(t1, 1400, 't1')] + frames[:k2] + [(t2, 1400, 't2')] + frames[k2:]
-    base = os.path.join(args.out, 'GigaMac_v18_nspecial_preview')
+    base = os.path.join(args.out, 'GigaMac_%s_nspecial_preview' % args.tag)
     save_gif(base + '.gif', seq)
-    stills = {'w23': '_f23_pull', 'w25': '_f25_line', 'h26': '_hit_flash', 'h%d' % (info['launch'] + 12): '_hit_launch'}
+    stills = {'w23': '_f23_pull', 'w24': '_f24_line_half', 'w25': '_f25_line', 'w27': '_f27_gust', 'h26': '_hit_flash',
+              'h%d' % (info['launch'] + 12): '_hit_launch'}
     for im, _d, tag in seq:
         if tag in stills:
             im.save(base + stills.pop(tag) + '.png')
@@ -861,7 +884,7 @@ def main():
     print('kb %.1f hitstun %d ko %s launch frame %d, KO from %s%%' % (info['kb'], info['hitstun'], info['ko'],
                                                                        info['launch'], info['ko_pct']))
     for f in sorted(os.listdir(args.out)):
-        if f.startswith('GigaMac_v18_nspecial_preview'):
+        if f.startswith('GigaMac_%s_nspecial_preview' % args.tag):
             print('%s %d' % (os.path.join(args.out, f), os.path.getsize(os.path.join(args.out, f))))
 
 

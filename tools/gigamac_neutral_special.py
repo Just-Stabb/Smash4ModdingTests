@@ -26,7 +26,10 @@ MSC's (fighters/gigamac/gigamac.c gm_ns_*); this writes what the scripts must do
       - the line: PtcLittlemacStraightLine (0x3290001: a stretched line particle 6 x 20 x the call's size, life 5,
         along Z) LINE_N times along the hitbox's line (LINE_Z0 to past 1100 units, every LINE_STEP) at size LINE_SIZE,
         in LINE_BLUE; ended (Terminate_Graphic_Effect) on ACMD frame 8 (move frame 28, the line's last frame
-        27); its particles fade over their 5 frames;
+        27); its particles fade over their 5 frames. v19: it grows with the hitbox (half its length on move frame 24,
+        all of it from 25): the LINE_HALF nearest particles on ACMD frame 4 (Z 40 - 530, to 570 with half a
+        particle: half of the effect's 1130, the hitbox's half reaching 515), the far ones on ACMD frame 5 (move
+        frame 25); the MSC's flash redraws only the part out (gigamac.c gm_ns_fx);
       - the arm's outline (the user's v18 addition), with the line (ACMD frames 4 - 8: move frames 24 - 27, then its
         particles' 5-frame fade): the line's own particle (0x3290001, LINE_BLUE) along his punching arm, one on
         RShoulderJ (0x15) and one on RArmJ (0x16) (each bone's +X points at the next joint: the particle's Z turned
@@ -36,6 +39,11 @@ MSC's (fighters/gigamac/gigamac.c gm_ns_*); this writes what the scripts must do
         same places, ARM below);
       - the ground's dash smoke / landing dust (0x1000009 / 0x100008C) as before.
   Heights: the line's (gigamac.c gm_ns_y(): 9.2 on the ground, 5.5 in the air, on bone 0).
+- v19: game 0x68 attackairn (his neutral air, README "GigaMac v19"): v14's script with ENABLE_CANCEL() (vanilla
+  0x606717F5: CancelModule's window open, the status's loop then takes any air action) right after the hitboxes are
+  removed (ACMD frame 3, the frame after the active one, as the user's modded Little Mac's nair has it). Its angles are
+  already Little Mac's (the user's modded attackairn: id 0 366, ids 1 / 2 80; Giga Mac's id 3 80): unchanged. The
+  MSC speeds up repeated nairs (gigamac.c gm_nr_*).
 """
 import os
 import struct
@@ -47,6 +55,7 @@ import acmd  # noqa: E402
 from gigamac_side_special import cmd  # noqa: E402
 
 START_G, START_A, PUNCH_G, PUNCH_A = 0x22D, 0x241, 0x239, 0x24D
+NAIR = 0x68                      # attackairn's motion slot (v19)
 STRAIGHT, LINE, HOLD = 0x3290000, 0x3290001, 0x3290002
 SHOCK, WIND, SMOKE, DUST = 0x1000001, 0x10000B0, 0x1000009, 0x100008C
 HOLD_BLUE = (60, 140, 330)       # 0-255, over 255 brightens
@@ -57,6 +66,7 @@ Y_G, Y_A = 9.2, 5.5              # gigamac.c gm_ns_y()
 FIST_Z = 24.0                    # the vanilla flash's place (bone 0, Z 24: the fist at SpecialNDash frame 4)
 LINE_Z0, LINE_STEP, LINE_N, LINE_SIZE = 40.0, 70.0, 16, 2.0   # 40 - 1090 (+ half a particle: 80 long at size 2)
 LINE_LAST_FRAME = 8              # ACMD frame of the Terminate (move frame 28)
+LINE_HALF = 8                    # v19: the particles out on the hitbox's half-length frame (ACMD 4); the rest on ACMD 5
 # the arm's outline: (effect, bone, X along the bone, YRot, size); gigamac.c gm_ns_fx() draws the same
 ARM = ((LINE, 0x15, 3.5, 90.0, 0.25), (LINE, 0x16, 2.8, 90.0, 0.22), (HOLD, 0x17, 2.0, 0.0, 0.8))
 FLASH_WHITE = (280, 280, 340)    # gm_ns_fx's white (the line particle's second colour is pale yellow: a little blue)
@@ -88,10 +98,13 @@ def punch(y, ground):
             eg(STRAIGHT, 0, 3, y + 0.3, FIST_Z, 1.7), color(FIST_BLUE),
             eg(SHOCK, 0, 0, y, FIST_Z + 4, 1.4, xrot=90), color(WIND_BLUE),
             eg(WIND, 0, 0, y, FIST_Z + 10, 1.2), color(WIND_BLUE)]
-    for z in line_z():
+    for z in line_z()[:LINE_HALF]:
         out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
     for gfx, bone, x, yrot, size in ARM:
         out += [eg(gfx, bone, x, 0, 0, size, yrot=yrot), color(LINE_BLUE)]
+    out += ['FRAME(Frames=5)']             # v19: the far half with the hitbox's full length (move frame 25)
+    for z in line_z()[LINE_HALF:]:
+        out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
     out += ['FRAME(Frames=%d)' % LINE_LAST_FRAME,
             'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % LINE,
             'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % HOLD]
@@ -111,8 +124,19 @@ def startup(ground):
     return out
 
 
+def nair():
+    """v19: v14's attackairn (game) with ENABLE_CANCEL() after its hitboxes go (ACMD frame 3)"""
+    hb = ('Hitbox(ID=%d, Part=0, Bone=0x%X, Damage=4, Angle=%d, KBG=100, FKB=%d, BKB=%d, Size=%g, X=%g, Y=0, Z=%g, '
+          'Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=0, ShieldDamage=0, SFXLevel=1, SFXType=1, Ground/Air=3, '
+          'Direct/Indirect=1, Type=4)')
+    return ['Set_Frame_Duration(Speed=1.25)', 'FRAME(Frames=1)', 'ON_FLAG(Variable=0x2100000D)', 'FRAME(Frames=2)',
+            hb % (0, 0x18, 366, 9, 0, 6, 0, 0), hb % (1, 0x10, 80, 0, 5, 5.5, 2, 0), hb % (2, 0xF, 80, 0, 5, 5.5, 2, 0),
+            hb % (3, 3, 80, 0, 5, 5.5, 1, -1), 'WAIT(Frames=1)', 'Remove_All_Hitboxes()', 'Set_Frame_Duration(Speed=1)',
+            'ENABLE_CANCEL()', 'FRAME(Frames=25)', 'OFF_FLAG(Variable=0x2100000D)']
+
+
 def scripts():
-    return {('game', PUNCH_G): [], ('game', PUNCH_A): [],
+    return {('game', PUNCH_G): [], ('game', PUNCH_A): [], ('game', NAIR): nair(),
             ('effect', START_G): startup(True), ('effect', START_A): startup(False),
             ('effect', PUNCH_G): punch(Y_G, True), ('effect', PUNCH_A): punch(Y_A, False)}
 

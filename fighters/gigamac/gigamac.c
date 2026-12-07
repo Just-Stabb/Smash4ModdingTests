@@ -6584,7 +6584,7 @@ void func_268()
     {
         func_269();
     }
-    else if (ComboModule(0) < WorkModule(0x6, 0x13000107) && WorkModule(0x10, 0x21000012) == 0x1)
+    else if (gm_jab_one() == 0 && ComboModule(0) < WorkModule(0x6, 0x13000107) && WorkModule(0x10, 0x21000012) == 0x1) // v19
     {
         func_269();
     }
@@ -6611,14 +6611,14 @@ void func_269()
     WorkModule(0x2711, 0x2100001a);
     WorkModule(0x2711, 0x21000011);
     ComboModule(0x1, 0);
-    var1 = ComboModule(0);
+    var1 = gm_jab_hit(ComboModule(0)); // v19: every jab the first hit (was the combo count: 2 jab 2, 3 jab 3)
     var2 = WorkModule(0x6, 0x13000106);
     if (var1 == 0x1)
     {
-        func_22(FighterUtil(0x1e), 0, 1.0f);
+        func_22(gm_jab_motion(FighterUtil(0x1e)), 0, 1.0f); // v19: Jab 3's motion (attack13, 0x52)
         if (global1 != 0x34)
         {
-            BattleObject(0xd, 0x2, 0x1, 0x1);
+            BattleObject(0xd, 0x2, gm_jab_kind(0x1), 0x1); // v19: Jab 3's attack kind (3)
         }
         var3 = 0x1;
         if (WorkModule(0x10, 0x2100001e) && global5 == 0x25)
@@ -6673,7 +6673,7 @@ void func_270()
     {
         return;
     }
-    if (WorkModule(0x6, 0x13000108) != 0)
+    if (WorkModule(0x6, 0x13000108) != 0 && gm_jab_one() == 0) // v19: no rapid jab
     {
         if (AttackModule(0x2727))
         {
@@ -7487,7 +7487,7 @@ void func_310()
     int var0;
     var0 = 0x68;
     var0 = func_311();
-    func_22(var0, 0, 1.0f);
+    func_22(var0, 0, gm_nr_start(var0)); // v19: a nair after a nair plays faster (was 1.0)
     WorkModule(0x7, var0, 0x11000002);
 }
 
@@ -7606,6 +7606,7 @@ int func_318()
 
 void func_319()
 {
+    gm_nr_loop(); // v19: a repeated nair's rate
     if (func_318())
     {
         return;
@@ -36670,11 +36671,11 @@ void func_2247()
     {
         return;
     }
-    if (StatusModule(0x6) == 0 && ComboModule(0) < WorkModule(0x6, 0x13000107) && WorkModule(0x2712, 0x21000012) == 0x1)
+    if (gm_jab_one() == 0 && StatusModule(0x6) == 0 && ComboModule(0) < WorkModule(0x6, 0x13000107) && WorkModule(0x2712, 0x21000012) == 0x1) // v19
     {
         func_269();
     }
-    if (WorkModule(0x6, 0x13000108) != 0)
+    if (WorkModule(0x6, 0x13000108) != 0 && gm_jab_one() == 0) // v19: no rapid jab
     {
         if (AttackModule(0x2727))
         {
@@ -38611,6 +38612,7 @@ void gm_ar_leave()
 void gm_ar_shift()
 {
     gm_cr_shift(); // v18: Crash Run off unless the new status can keep it
+    gm_nr_shift(); // v19: the nair repeats end on anything but a nair or the Fall out of one
     gm_ar_e0 = 0; // v12: the new status's kinetic set-up turns energy 0 on or off itself
     if (gm_ar_on && gm_ar_family(global4) == 0)
     {
@@ -40461,6 +40463,14 @@ float gm_ns_fall() { return 0.6f; }
 int gm_ns_flash_n() { return 12; }
 int gm_ns_flash_every() { return 2; }
 int gm_ns_hit_se() { return 0x82b002c; }   // snd_se_LittlemacG_KOgeuge_Burst (his bank: the KO meter's full burst)
+// v19: the screen shake (the user: "screen shake for a few frames on neutral special's punch", "stronger on hit"):
+// one-shot camera quakes (docs/native-notes.md "Camera quakes": kinds 2 - 7 are camera animations that end by
+// themselves; only the strongest running one shows): gm_ns_quake() at the release (the line's first frame, every use),
+// gm_ns_quake_hit() and the rumble gm_ns_rumble() when the line hits a fighter (a hurtbox: AttackModule 0x2727 mask 2,
+// read with the flash; not a shield), once each connection
+int gm_ns_quake() { return 4; }        // quake_camera "m"
+int gm_ns_quake_hit() { return 6; }    // quake_camera "xl" (Arceus's; the side special's spike: 7, the POW Block's)
+int gm_ns_rumble() { return 0x12; }    // the strong rumble (the side special's spike's)
 // a shield the line hits: this much shield stun after its hitlag (17 % gives 13: x ~2.3) and a slight slide
 int gm_ns_stun() { return 30; }
 float gm_ns_push_d() { return 6.0f; }
@@ -40562,7 +40572,10 @@ void gm_ns_shield_start()
 // the line's and the arm outline's effects drawn again in white or blue (tools/gigamac_neutral_special.py's: the line's
 // 16 particles on bone 0, the arm's line particle on RShoulderJ / RArmJ along each bone, the glow on RHandN): the old
 // ones ended at once, the new ones plain bone requests (EffectModule 0x272C: the colour's; not following, so they play
-// in the hitlag)
+// in the hitlag). v19: only the part of the line that is out: its gm_ns_fx_half() nearest particles while the line
+// hitbox is half its length (gm_ns_ph 2: the effect script puts the rest out with the full length), all 16 after
+int gm_ns_fx_half() { return 8; }
+
 void gm_ns_fx(int white)
 {
     float y;
@@ -40570,7 +40583,13 @@ void gm_ns_fx(int white)
     float g;
     float b;
     int i;
+    int n;
     y = gm_ns_y();
+    n = 0x10;
+    if (gm_ns_ph == 0x2)
+    {
+        n = gm_ns_fx_half();
+    }
     r = 40.0f;
     g = 120.0f;
     b = 380.0f;
@@ -40583,7 +40602,7 @@ void gm_ns_fx(int white)
     EffectModule(0x2723, 0x3290001, 0x1, 0x1);
     EffectModule(0x2723, 0x3290002, 0x1, 0x1);
     i = 0;
-    while (i < 0x10)
+    while (i < n)
     {
         EffectModule(0x272c, 0x3290001, 0, 0.0f, y, 40.0f + 70.0f * (float)i, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f,
                      0.0f, 0.0f, 0.0f, 0x1, r, g, b);
@@ -40598,11 +40617,20 @@ void gm_ns_fx(int white)
 }
 
 // 0x15B's loop: a connection of the line (out in the last collision: phase 2 / 3 when the loop began) starts the
-// flash (and on a hit the sound); the flash's frames
+// flash (and on a hit the sound); the flash's frames. v19: the line grown to its full length this loop (2 -> 3: the
+// motion held at its half-length frame, e.g. through a hitstop, then moving on) while the flash or its blue redraws go
+// on: drawn again at once in the colour of the moment, all of it (the effect script's far half replaced)
 void gm_ns_flash(int was)
 {
+    int grew;
+    grew = was == 0x2 && gm_ns_ph == 0x3;
     if ((was == 0x2 || was == 0x3) && AttackModule(0x2727, 0x6))
     {
+        if (AttackModule(0x2727, 0x2))
+        {
+            CameraModule(0x3, gm_ns_quake_hit()); // v19: a hit (not a shield): the stronger shake, over the release's
+            ControlModule(0x2714, gm_ns_rumble(), 0);
+        }
         SoundModule(0x2710, gm_ns_hit_se()); // a hit or a shield (the user: "also play the sound when it's shielded")
         AttackModule(0x2724);
         gm_ns_fl_t = 0;
@@ -40613,12 +40641,12 @@ void gm_ns_flash(int was)
     }
     if (gm_ns_fl_t < gm_ns_flash_n())
     {
-        if (gm_ns_fl_t % gm_ns_flash_every() == 0)
+        if (gm_ns_fl_t % gm_ns_flash_every() == 0 || grew)
         {
             gm_ns_fx((gm_ns_fl_t / gm_ns_flash_every()) % 0x2 == 0);
         }
     }
-    else if ((gm_ns_ph == 0x2 || gm_ns_ph == 0x3) && (gm_ns_fl_t - gm_ns_flash_n()) % 0x4 == 0x2)
+    else if ((gm_ns_ph == 0x2 || gm_ns_ph == 0x3) && ((gm_ns_fl_t - gm_ns_flash_n()) % 0x4 == 0x2 || grew))
     {
         gm_ns_fx(0);
     }
@@ -40696,6 +40724,7 @@ void gm_ns_punch()
         AttackModule(0x2724); // the pull's hits don't count as the line's
         gm_ns_line(0.5f);
         gm_ns_shield_start();
+        CameraModule(0x3, gm_ns_quake()); // v19: the punch's shake, hit or whiff
         gm_ns_ph = 0x2;
         gm_ns_gstate = 0x1; // the air stall from the release
         gm_ns_stall_t = gm_ns_stall();
@@ -40754,6 +40783,147 @@ void gm_ns_end(int keep_body)
     // his own gravity again (0x15B's main puts the startup's back when it follows)
     KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
     KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+}
+
+// ===================================================================
+// GigaMac v19: the neutral air used again in a row (README "GigaMac v19"; the user: "speed up every time its used in a
+// row without doing any other action without landing"). AttackAir (0x34) playing the nair (motion 0x68, func_310) right
+// after a nair -- out of its ENABLE_CANCEL window (game attackairn, ACMD frame 3), or out of the Fall its end gave
+// (Fall after Fall too: no action) -- plays at gm_nr_step() ^ n of its rate, n the nairs before it in the row, at most
+// gm_nr_max(). Any other status starts the row again: a landing (LandingAttackAir / Landing), a jump, another aerial
+// (AttackAir with another motion), a special, an air dodge, a hit, a ledge grab, a KO / Rebirth, anything.
+// The rate is the motion's own (MotionModule +0x48, func_22's); the script's Set_Frame_Duration (FT_MOTION_RATE,
+// +0xF0) multiplies it as before; the ACMD runs on the motion's frames, so the hitbox / cancel frames come sooner too.
+// The hitboxes are out one script frame (ACMD 2 -> 3): a frame that moved the motion past both would run their making
+// and their removal together (never out). So until the motion is past them (gm_nr_hold_f()), the rate is at most
+// gm_nr_safe(): one motion frame a game frame under the script's Set_Frame_Duration(1.25): every script frame on a game
+// frame of its own. That is already the fastest startup (the hitbox on the nair's first frame); the rest of the move
+// (from the cancel / removal frame) plays at the full rate.
+// ===================================================================
+int gm_nr_n;      // the nairs in this row before the one playing (0: the first)
+int gm_nr_chain;  // 1 while the last action was a nair: its AttackAir, or the Fall straight out of it
+
+float gm_nr_step() { return 1.25f; }   // +25 % a repeat
+float gm_nr_max() { return 2.5f; }     // the user: "up to 1 frame": the startup's 2 script frames at FT 0.8 (2.5 game
+                                       // frames) in 1; from the 5th repeat on (1.25 ^ 5 = 3.05)
+float gm_nr_safe() { return 1.25f; }   // 1 / 0.8: one motion frame a game frame while gm_nr_hold_f() isn't passed
+float gm_nr_hold_f() { return 3.0f; }  // the script's removal / ENABLE_CANCEL frame (ACMD 3)
+
+float gm_nr_rate()
+{
+    float r;
+    int i;
+    r = 1.0f;
+    i = 0;
+    while (i < gm_nr_n)
+    {
+        r = r * gm_nr_step();
+        i += 1;
+    }
+    if (r > gm_nr_max())
+    {
+        r = gm_nr_max();
+    }
+    return r;
+}
+
+// AttackAir's main (func_310), the aerial picked: its motion's rate
+float gm_nr_start(int motion)
+{
+    if (motion != 0x68)
+    {
+        gm_nr_n = 0;
+        gm_nr_chain = 0;
+        return 1.0f;
+    }
+    if (gm_nr_chain)
+    {
+        if (gm_nr_n < 0x10)
+        {
+            gm_nr_n += 1;
+        }
+    }
+    else
+    {
+        gm_nr_n = 0;
+    }
+    gm_nr_chain = 0x1;
+    return gm_nr_cur(0.0f);
+}
+
+// the rate at this motion frame: the row's, held to gm_nr_safe() until the hitboxes' frames are passed
+float gm_nr_cur(float f)
+{
+    float r;
+    r = gm_nr_rate();
+    if (f < gm_nr_hold_f() && r > gm_nr_safe())
+    {
+        r = gm_nr_safe();
+    }
+    return r;
+}
+
+// AttackAir's loop (func_319), before the frame's motion update: a repeated nair's rate for this frame
+void gm_nr_loop()
+{
+    if (global4 == 0x34 && gm_nr_chain && gm_nr_n > 0)
+    {
+        MotionModule(0x4, gm_nr_cur(MotionModuleF(0x1)));
+    }
+}
+
+// the status shift (gm_ar_shift, global5 the old status, global4 the new): AttackAir is decided in its main; the Fall
+// straight out of a nair (or out of that Fall) keeps the row; anything else ends it
+void gm_nr_shift()
+{
+    if (global4 == 0x34)
+    {
+        return;
+    }
+    if (global4 == 0xe && (global5 == 0x34 || global5 == 0xe) && gm_nr_chain)
+    {
+        return;
+    }
+    gm_nr_n = 0;
+    gm_nr_chain = 0;
+}
+
+// ===================================================================
+// GigaMac v19: one jab, his Jab 3 (README "GigaMac v19"; the user: "make Giga Mac only have one jab, and make his Jab 3
+// into his jab"). The jab status (0x25: Little Mac's main func_2246 / loop func_2247, the common func_263 / func_270)
+// picks its motion in func_269 by the combo count (ComboModule: 1 jab 1 FighterUtil(0x1e) = attack11, 2 attack12, 3
+// attack13). Now every jab is the combo's first hit (a new attack, its voice, as jab 1 was) with Jab 3's motion attack13
+// (0x52: its game / effect / sound / expression scripts, its hitboxes, its vl cancel frame) and attack kind 3; the
+// loops' combo step (func_268 / func_2247 -> func_269 on flag 0x21000012) and rapid jab (-> 0x26 Attack100) are off.
+// A press after its cancel window is a new jab (func_39 -> func_47 -> 0x25), Jab 3 again. 0: the combo as before.
+// ===================================================================
+int gm_jab_one() { return 1; }
+
+int gm_jab_hit(int n)
+{
+    if (gm_jab_one())
+    {
+        return 0x1;
+    }
+    return n;
+}
+
+int gm_jab_motion(int m)
+{
+    if (gm_jab_one())
+    {
+        return 0x52;
+    }
+    return m;
+}
+
+int gm_jab_kind(int k)
+{
+    if (gm_jab_one())
+    {
+        return 0x3;
+    }
+    return k;
 }
 
 // ===================================================================
