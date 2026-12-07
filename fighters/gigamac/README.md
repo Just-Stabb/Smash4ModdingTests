@@ -2228,6 +2228,81 @@ lock.
 Kept from earlier versions: v18's `code/cross_f.rpx` (the executable is unchanged), v17's `fighter_param.bin`, v14's
 sound / expression scripts, `main.pac` and `fighter_param_vl_gigamac.bin`, the select-screen icons.
 
+## GigaMac v20: the punch's shockwave as a white impact cone round the fist and arm
+
+The user's words: "Please point the shockwave towards Giga Mac to form an impact cone around the arm and fist, and make
+it white". Only the neutral special's effect scripts change (`effect.bin` 0x239 / 0x24D: the one shockwave call and its
+colour); the mscsb, `game.bin` and every other file are v19's.
+
+    python3 tools/gigamac_neutral_special.py V14_ANIMCMD_BODY OUT        (effect.bin; game.bin comes out as v19's)
+    python3 tools/gigamac_nspecial_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --param fighter_param.bin \
+        --acmd V14_ANIMCMD_BODY OUT --pac main.pac --vbn model.vbn         (N7: the shockwave's call)
+    python3 tools/gigamac_nspecial_preview.py OUT_DIR ... --tag v20        (+ _f24_cone: the release close up)
+
+### Which way the shockwave points (its own data)
+
+Common effect 0x1000001 (PtcCommonHitNormalShockWave) is three spark emitters (common.ptcl set 128) plus a model
+(its .efc entry 1 -> `model/EffCommonHitNormalShockWave`, animated by its `model.omo` / `model.mta`, 18 frames):
+- `impact1` (a flat card in the model's YZ plane): 11 units across near the origin, widening along +Z to 44 by Z 52
+  (Z 7.8 - 58.2): a cone's outline, apex at the origin, opening along +Z;
+- `impact2` (a 3-D spiky shape, X / Y +-17): from Z 3.8, widest at Z 30 - 50, to 66.7: the cone's core;
+- `wind1` (a flat card): a crescent from Z 16.7 (its edges, Y +-24) to 97 (its middle) that the omo moves +15.5 along Z
+  and grows from 0.41 / 0.19: the wave front travelling along +Z;
+- the sparks fire along +Z (emitter direction (0, 0, 1), spread round it).
+So the cone's apex is the effect's origin and it opens, and its wave travels, along the effect's +Z. v18's XRot 90
+pointed that straight down. **v20: YRot 180** (+Z back along -punch, toward him; XRot / ZRot 0, so its flat cards stay
+in his side plane, facing the game's camera), **its origin (the apex) just ahead of the fist**: bone 0 Z 25 on the
+ground / 27.5 in the air (the fist's centre, RHaveN, is at Z 22.5 / 25.2 on the release frame: the air punch reaches
+further), **Y 9.2** (the fist's height: RHaveN Y 9.8 on the release frame, 7.8 the next; the line stays at its own
+heights), **size 0.25** (x his 1.09: the cone's outline reaches 14 units back, past the elbow, about +-12 across there;
+its core to the shoulder; the wave crescent travels on back over him as it fades).
+
+### White
+
+The shockwave's model is tinted by its own materials (`model.mta` NU_effColorGain per frame): `impact2` yellow (1.58,
+1.4, 0.59) turning orange, `impact1` violet (1.09, 0.82, 1.6), `wind1` white 1.2 going lavender. v20 sets
+**LAST_EFFECT_SET_COLOR(765, 765, 765)** (3 x, the same on every channel): every channel goes past 1 and clamps, so the
+cone draws white (at 255 / 300 it stays yellow / violet: the preview's comparison). The sparks (white with a pale cyan
+edge of their own) keep their cyan edge: a multiply can't add red to it.
+
+The hit flash's redraws (the MSC, `gm_ns_fx`) draw the line and the arm's outline only, never the shockwave: it stays
+white through the flash (no MSC change).
+
+### Preview
+
+`tools/gigamac_nspecial_preview.py` now draws an effect's .efc model too (the shockwave's: its meshes posed by its omo
+at the effect's age, texture x the material's NU_effColorGain from the mta x the set colour, alpha-blended or added as
+the material says; before v20 only the particles were drawn, so the v18 / v19 previews didn't show the model at all),
+and writes `_f24_cone`: the release (frames 24 / 26 / 29), ground and air, from the side with every effect (the arm's
+bones marked) and at 3/4 (50 degrees, the effects' models only). From the side the cone wraps the fist and the
+forearm; at 3/4 its flat cards (`impact1`, `wind1`) foreshorten (the effect is drawn for the side view the game's
+camera has; `impact2` keeps some depth). The ground's dash smoke (0x1000009) has a model too (`EffCommonDashSmoke`), so
+its white streaks behind him show in the v20 preview where the v18 / v19 ones drew only its particles (unchanged in
+the game).
+
+### Tests
+
+- `gigamac_nspecial_msc_test.py` (148 checks, 0 failures): N7 adds the shockwave's call for 0x239 / 0x24D (once on ACMD
+  frame 4, bone 0, XRot 0 / YRot 180 / ZRot 0, Z 2.5 / 2.3 ahead of the fist's centre, Y 9.2, size 0.25, colour 765 x 3);
+  every other effect command and script as v19's.
+- The other Giga Mac tests on the (unchanged) v19 mscsb with the v20 effect.bin: specials 86, walk 24, bomb 215, solid 38,
+  air run 118, dash 50, tread 20, nair 35, jab 16 checks, 0 failures; `msc_stack_check.py`: 0 of 2556 scripts with
+  stack problems (globals 120 / 128).
+- `port_check.py` over v3 - v19 (CSS icons v2 after v7), then with v20: 0 errors, 16 warnings, 9 notes both times.
+
+### Not confirmed in game (v20)
+
+- That LAST_EFFECT_SET_COLOR reaches an effect's model (the preview assumes it multiplies, as on the particles); if it
+  doesn't, the cone keeps its own pale yellow / violet tint (the sparks still go white-cored).
+- That the colour clamps per channel as drawn (the game's shader may tone-map values past 1 differently).
+- How the flat cards look from the game's camera when it is not square to his side (they are in his side plane).
+
+### Package
+
+`GigaMac_v20.zip` (sha1 6d277a1d8fe25babda039e0d3742a7ca34b780c7): `GigaMac_v20/README.txt` and the one changed file,
+`INSTALL_TO_data/fighter/gigamac/script/animcmd/body/effect.bin` (sha1 cfd2cca53bd86a7d7941631fa0f8cb915557345a). Kept: v19's mscsb and game.bin and
+everything v19 kept.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

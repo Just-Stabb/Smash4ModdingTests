@@ -42,6 +42,8 @@ Checked (N: the neutral special, C: Crash Run):
   frame, the far 8 on 5 = its full-length frame, ended on 8), every other script as IN_DIR's (v19's nair:
   tools/gigamac_nair_msc_test.py); each command formats and parses back to the same bytes; the files re-encode to
   themselves;
+  v20: the shockwave (0x1000001) once on ACMD frame 4: YRot 180 (back along the arm), just ahead of the fist, at
+  its height, size 0.25, white (765 x 3);
 - N8 (--pac / --vbn) every joint of his body inside a body box (or within 1 model unit of one: the guarding elbow, the
   feet) on every frame they're out of SpecialNStart / SpecialNDash and the air ones;
 - N9 the air's gravity (the user's v18 addition): the startup (frames 2 - 23) at 0.75 of his gravity (0.09 a frame);
@@ -746,6 +748,9 @@ def shield_checks(c):
           any(sl == 1 for _, sl, _v in sa.pushes))
 
 
+FIST_C_G, FIST_C_A = 22.5, 25.2   # v20: the fist's centre (RHaveN) along bone 0 on the release frame (main.pac, / 1.09)
+
+
 def acmd_checks(din, dout):
     import acmd
     import gigamac_neutral_special as NSP
@@ -785,7 +790,8 @@ def acmd_checks(din, dout):
                 frame = int(c.params[0])
             if n == 'External_Graphic':
                 p = c.params
-                eg.append(dict(f=frame, g=p[0], bone=p[1], x=p[2], y=p[3], z=p[4], yrot=p[6], size=p[8], col=None))
+                eg.append(dict(f=frame, g=p[0], bone=p[1], x=p[2], y=p[3], z=p[4], xrot=p[5], yrot=p[6], zrot=p[7],
+                               size=p[8], col=None))
             if n == 'LAST_EFFECT_SET_COLOR' and eg:
                 eg[-1]['col'] = tuple(c.params)
             if n == 'Terminate_Graphic_Effect':
@@ -813,6 +819,18 @@ def acmd_checks(din, dout):
               arm == [tuple(round(v, 4) if isinstance(v, float) else v for v in a) for a in NSP.ARM] and
               all(e['col'] == NSP.LINE_BLUE for e in eg if e['bone'] in (0x15, 0x16, 0x17) and e['f'] == 4) and
               term.get(NSP.HOLD) == 8, str(arm))
+        # v20: the shockwave turned back toward him round the fist and arm, white
+        sh = [e for e in eg if e['g'] == NSP.SHOCK]
+        fist = FIST_C_G if sl == PUNCH_G else FIST_C_A
+        check('N7: effect 0x%X: the shockwave (0x1000001, v20) once on ACMD frame 4 on bone 0, XRot 0 / YRot 180 / ZRot 0 '
+              '(its +Z, the way its cone opens, back along his arm), its apex at Z %s (the fist\'s centre %.1f: ahead '
+              'of it by %s), Y %s (the fist\'s height), size %s, colour %s (white: every channel x3)' % (
+                  sl, sh[0]['z'] if sh else None, fist, sh and round(sh[0]['z'] - fist, 2), sh and round(sh[0]['y'], 2),
+                  sh and sh[0]['size'], sh and sh[0]['col']),
+              len(sh) == 1 and sh[0]['f'] == 4 and sh[0]['bone'] == 0 and (sh[0]['xrot'], sh[0]['yrot'], sh[0]['zrot'])
+              == (0, 180, 0) and 0 < sh[0]['z'] - fist < 4 and abs(sh[0]['y'] - NSP.SHOCK_Y) < 1e-3 and
+              sh[0]['size'] == NSP.SHOCK_SIZE and sh[0]['col'] == NSP.SHOCK_WHITE and
+              len(set(sh[0]['col'])) == 1 and sh[0]['col'][0] > 255)
 
 
 def coverage_checks(pac, vbn):

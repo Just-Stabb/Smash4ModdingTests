@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Giga Mac's neutral special (the Flash Fist, fighters/gigamac/README.md "GigaMac v18" / "v19") as an animated preview:
+"""Giga Mac's neutral special (the Flash Fist, fighters/gigamac/README.md "GigaMac v18" - "v20") as an animated preview:
 his model posed frame by frame as his compiled MSC plays the move, its hitboxes, and its effects drawn offline.
 
   python3 tools/gigamac_nspecial_preview.py OUT_DIR --msc gigamac.mscsb --effect-bin effect.bin --pac main.pac \
       --model MODEL_DIR --lm-fx littlemac.010d0000 --common-fx common.010d0000 [--fd End_f_00.lvd] \
-      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4] [--tag v19]
+      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4] [--tag v20]
 
   --lm-fx / --common-fx: a .ptcl / .efc pair's path without the extension (Little Mac's bank, the common bank)
   writes OUT_DIR/GigaMac_<tag>_nspecial_preview.gif (+ .mp4 with ffmpeg) and key-frame PNGs (_f23_pull / _f24_line_half /
   _f25_line / _f27_gust / _hit_flash / _hit_launch); v19: the screen shakes (the MSC's quakes) named on the frames they
-  start (their look is the game's quake_camera animations: not drawn)
+  start (their look is the game's quake_camera animations: not drawn); v20: the effects' models (an .efc entry's
+  model/<name>/: the shockwave's EffCommonHitNormalShockWave) drawn too, and a close-up of the release
+  (_f24_cone: frames 24 / 26 / 29, ground and air, side and 3/4)
 
 What is exact and what is drawn:
 - The timeline (status, motion and motion frame, the 1.4838 recovery rate, his position, the air's 0.75 gravity /
@@ -22,6 +24,11 @@ What is exact and what is drawn:
   the recovery's rate and the hitstop shift them) and the MSC's flash requests, each emitter of the real Little Mac /
   common particle banks simulated by tools/fx_render.py stage 1 (colour x texture, alpha / add blending; no shaders,
   no bloom, no distortion), with the scripts' LAST_EFFECT_SET_COLOR; following effects freeze in hitlag.
+- v20: an effect whose .efc entry has a model (the common bank's 0x1000001: EffCommonHitNormalShockWave) draws it
+  too: its meshes posed by its model.omo at the effect's age (gone after the omo's frames), each mesh's texture x its
+  material's NU_effColorGain from model.mta at that frame (alpha its 4th value) x the call's LAST_EFFECT_SET_COLOR
+  (that the game applies the set colour to an effect's model: not confirmed), alpha-blended or added as the
+  material's name / blend says (A_AB / A_ADD), in sort-bias order; no shader beyond that.
 - On hit: a weight-100 dummy at --pct, launched at 48 degrees with the README's knockback formula; its flight (launch
   speed KB x 0.03 decaying 0.051 a frame, gravity 0.087 capped at 1.5, no DI) is an approximation.
 """
@@ -156,6 +163,42 @@ class Bank:
         self.p = ptcl.Ptcl(open(base + '.ptcl', 'rb').read())
         self.e = efc.Efc(open(base + '.efc', 'rb').read())
         self.cache = {}
+        self.base, self.mcache = base, {}
+
+    def model(self, gid):
+        """v20: the effect's .efc model (model/<name>/ next to the bank), or None: {'items', 'bones', 'bind', 'omo',
+        'gain' [per item: [rgba] a frame], 'add' [per item], 'bias' [per item], 'frames'}"""
+        i = gid & 0xFFFF
+        if i in self.mcache:
+            return self.mcache[i]
+        out = None
+        ent = self.e.entries[i] if i < len(self.e.entries) else None
+        d = os.path.join(os.path.dirname(self.base), 'model', self.e.models[ent[2] - 1]) if ent and ent[2] else None
+        if d and os.path.isfile(os.path.join(d, 'model.nud')):
+            import mta
+            import nud
+            items, bones, bind = NP.load(d)
+            o = omo.Omo(open(os.path.join(d, 'model.omo'), 'rb').read())
+            anim = mta.read(open(os.path.join(d, 'model.mta'), 'rb').read()) if os.path.isfile(
+                os.path.join(d, 'model.mta')) else {'mats': []}
+            by_hash = {}
+            for mt in anim['mats']:
+                for pr in mt['props']:
+                    if pr['name'] == 'NU_effColorGain':
+                        by_hash[mt['hash']] = (pr['values'], 'A_ADD' in mt['name'])
+            gain, add, bias = [], [], []
+            for m in nud.read(os.path.join(d, 'model.nud')):       # NP.load's order: meshes, then polygons
+                for pg in m.polygons:
+                    mat = pg.materials[0]
+                    props = dict(mat.props)
+                    h = struct.unpack('>I', struct.pack('>f', props.get('NU_materialHash', [0.0])[0]))[0]
+                    vals, is_add = by_hash.get(h, ([props.get('NU_effColorGain', [1.0, 1.0, 1.0, 1.0])], mat.dst == 2))
+                    gain.append(vals)
+                    add.append(is_add or mat.dst == 2)
+                    bias.append(m.sort_bias)
+            out = dict(items=items, bones=bones, bind=bind, omo=o, gain=gain, add=add, bias=bias, frames=o.frames)
+        self.mcache[i] = out
+        return out
 
     def emitters(self, gid):
         """the effect's emitters; stage 1 takes its colour combiner from the emitter (+0x314, docs/ptcl-format.md: 0
@@ -221,6 +264,7 @@ class Fx:
         self.birth, self.follow = birth, follow
         self.amul = DUST_ALPHA if gid in DUST else 1.0
         self.stop = None          # the display frame emission stops (Terminate / the motion's end)
+        self.mdl = None           # v20: its .efc model (Bank.model), drawn by fx_parts / compose
         self.kill = None          # the display frame its particles go (killed at once)
         self.sims = None
         self.fixed = None         # a non-following one's matrix at its birth
@@ -230,8 +274,9 @@ class Fx:
                      for k, em in enumerate(self.ems)]
 
 
-def build_effects(sim, bank_of, effect_bin, air, model, clock):
-    """the effect scripts (by motion) and the MSC's requests (0x272C / kills 0x2723) -> [Fx]"""
+def build_effects(sim, bank_of, effect_bin, air, model, clock, model_of=None):
+    """the effect scripts (by motion) and the MSC's requests (0x272C / kills 0x2723) -> [Fx] (model_of: gid -> its
+    .efc model or None, v20)"""
     f = acmd.ACMDFile.load(effect_bin)
     fxs, terms = [], []
     # the scripts: each motion segment (the frame whose end set it, to the frame before the next)
@@ -296,6 +341,8 @@ def build_effects(sim, bank_of, effect_bin, air, model, clock):
                         e.stop = kt
     n = len(sim)
     for e in fxs:
+        if model_of is not None:
+            e.mdl = model_of(e.gid)
         if e.follow:
             stop_local = None if e.stop is None else clock[e.stop - 1] - clock[e.birth - 1] if e.stop <= n else None
         else:
@@ -330,7 +377,63 @@ def fx_parts(e, k, clock, mats, shift=0.0):
             q.append((R @ p + t, R @ v, age, sz, rot, alpha * e.amul, np.asarray(rgb) * e.col,
                       None if rgb1 is None else np.asarray(rgb1) * e.col, R @ lin, born, R @ d))
         out.append((em, q, G @ e.cm))
+    if e.mdl is not None and 0 <= local < e.mdl['frames']:
+        out.append(('MODEL', model_tris(e, local, G @ e.cm), None))
     return out
+
+
+def model_tris(e, age, M):
+    """v20: e's .efc model at its age (frames), placed by M (bone x call): [(world pos, uv, img, tri, wrap, rgb,
+    alpha, add, bias)]"""
+    md = e.mdl
+    posed = NP.pose(md['items'], md['bones'], md['bind'], md['omo'], int(min(age, md['frames'] - 1)))
+    out = []
+    for j, it in enumerate(posed):
+        g = md['gain'][j]
+        g = g[int(min(age, len(g) - 1))]
+        P = np.c_[it['pos'], np.ones(len(it['pos']))] @ M.T
+        out.append((P[:, :3], it['uv'], it['img'], it['tri'], it['wrap'], np.array(g[:3]) * e.col,
+                    float(g[3]) if len(g) > 3 else 1.0, md['add'][j], md['bias'][j]))
+    return sorted(out, key=lambda t: t[8])
+
+
+def draw_model_tris(rgb, tris, to_px, depth_axis=None):
+    """v20: rasterise model_tris into rgb [h, w, 3] (0-1): to_px(world [n, 3]) -> (sx, sy); texture x colour, alpha
+    x the gain's; added (A_ADD) or alpha-blended (A_AB) over what is there; no depth test (effects draw after him)"""
+    h, w = rgb.shape[:2]
+    for pos, uv, img, tri, wrap, col, galpha, add, _b in tris:
+        sx, sy = to_px(pos)
+        th, tw = img.shape[:2]
+        for t in tri:
+            x0, y0 = sx[t], sy[t]
+            area = (x0[1] - x0[0]) * (y0[2] - y0[0]) - (x0[2] - x0[0]) * (y0[1] - y0[0])
+            if abs(area) < 1e-9:
+                continue
+            lx, hx = int(max(0, x0.min())), int(min(w - 1, x0.max()) + 1)
+            ly, hy = int(max(0, y0.min())), int(min(h - 1, y0.max()) + 1)
+            if hx <= lx or hy <= ly:
+                continue
+            ys, xs = np.mgrid[ly:hy, lx:hx] + 0.5
+            w0 = ((x0[1] - xs) * (y0[2] - ys) - (x0[2] - xs) * (y0[1] - ys)) / area
+            w1 = ((x0[2] - xs) * (y0[0] - ys) - (x0[0] - xs) * (y0[2] - ys)) / area
+            w2 = 1 - w0 - w1
+            ins = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
+            if not ins.any():
+                continue
+            u = w0 * uv[t[0], 0] + w1 * uv[t[1], 0] + w2 * uv[t[2], 0]
+            v = w0 * uv[t[0], 1] + w1 * uv[t[1], 1] + w2 * uv[t[2], 1]
+            tx = np.clip((NP._wrap(u, wrap[0]) * tw).astype(int), 0, tw - 1)
+            ty = np.clip((NP._wrap(v, wrap[1]) * th).astype(int), 0, th - 1)
+            tex = img[ty, tx].astype(np.float64) / 255.0
+            a = (tex[..., 3] if tex.shape[-1] > 3 else np.ones(tex.shape[:2])) * galpha
+            c = tex[..., :3] * col
+            yi, xi = (ys[ins] - 0.5).astype(int), (xs[ins] - 0.5).astype(int)
+            if add:
+                rgb[yi, xi] = np.clip(rgb[yi, xi] + c[ins] * a[ins][:, None], 0, 1)
+            else:
+                aa = np.clip(a[ins], 0, 1)[:, None]
+                rgb[yi, xi] = rgb[yi, xi] * (1 - aa) + np.clip(c[ins], 0, 1) * aa
+    return rgb
 
 
 # ------------------------------------------------------------------ drawing
@@ -379,6 +482,9 @@ def compose(v, posed, fx_items, grid=True, floor=None):
     cv.x0, cv.y1, cv.ppu, cv.w, cv.h = v.x0, v.y1, v.ppu, v.w, v.h
     cv.rgb = base
     for em, parts, cm in fx_items:
+        if isinstance(em, str):               # v20: an effect's model (fx_parts' 'MODEL' item)
+            draw_model_tris(cv.rgb, parts, lambda p: ((p[:, 2] - v.x0) * v.ppu, (v.y1 - p[:, 1]) * v.ppu))
+            continue
         FX.draw(cv, em, parts, cm)
     return cv.image()
 
@@ -671,6 +777,9 @@ def render_frames(args):
 
     def bank_of(g):
         return lm.emitters(g) if (g >> 16) == 0x329 else cmn.emitters(g)
+
+    def model_of(g):
+        return lm.model(g) if (g >> 16) == 0x329 else cmn.model(g)
     stage = Stage(args.fd, args.bf)
     note = ('frame = game frame (1 = the B press); GIF at 50 fps (0.83x; the MP4 is 60 fps), replays at 1/4 speed. '
             'Exact: timing, pose, boxes, position (the MSC simulated).')
@@ -681,7 +790,7 @@ def render_frames(args):
         for r in sim:
             c += 0 if r['frozen'] else 1
             clock.append(c)
-        fxs = build_effects(sim, bank_of, args.effect_bin, air, model, clock)
+        fxs = build_effects(sim, bank_of, args.effect_bin, air, model, clock, model_of)
         return sim, clock, fxs
 
     def state(sim, k, air, ox=0.0, oy=0.0):
@@ -818,6 +927,77 @@ def title_card(s1, s2):
     return im
 
 
+def release_closeup(args, path, frames=(24, 26, 29), yaw=50.0):
+    """v20: a close-up of the release (ground and air): side views with every effect (his arm's bones marked:
+    RShoulderJ red, RArmJ green, RHandN blue) and 3/4 views (yaw degrees about his Y) with the effects' models only
+    (the particles' renderer draws the side alone)"""
+    from PIL import Image, ImageDraw
+    font = load_font(11)
+    model = Model(args.model, args.pac)
+    NP_BONES[:] = model.names
+    lm, cmn = Bank(args.lm_fx), Bank(args.common_fx)
+
+    def bank_of(g):
+        return lm.emitters(g) if (g >> 16) == 0x329 else cmn.emitters(g)
+
+    def model_of(g):
+        return lm.model(g) if (g >> 16) == 0x329 else cmn.model(g)
+    th = math.radians(yaw)
+    R = np.array([[math.cos(th), 0, math.sin(th)], [0, 1, 0], [-math.sin(th), 0, math.cos(th)]])
+    cols = []
+    for air in (False, True):
+        sim = simulate_move(args.msc, air=air, n=max(frames) + 1)
+        clock, c = [], 0
+        for r in sim:
+            c += 0 if r['frozen'] else 1
+            clock.append(c)
+        fxs = build_effects(sim, bank_of, args.effect_bin, air, model, clock, model_of)
+        rows = []
+        for k in frames:
+            r = sim[k - 1]
+            w = model.world(r['mot'], r['mf'], air)
+            place = place_matrix(r['x'], r['y'])
+
+            def mats(b, w=w, place=place):
+                return bone_matrix(w, b, place)
+            posed = model.posed(w, place)
+            hand = mats(0x17)[:3, 3]
+            v = View(hand[2] - 34, hand[1] + 22, 9.0, 480, 380)
+            im = Image.fromarray(compose(v, posed, [it for e in fxs for it in fx_parts(e, k, clock, mats)]))
+            dr = ImageDraw.Draw(im)
+            for b, cc in ((0x15, (255, 60, 60)), (0x16, (60, 255, 60)), (0x17, (60, 170, 255))):
+                px, py = v.px(mats(b)[2, 3], mats(b)[1, 3])
+                dr.ellipse([px - 3, py - 3, px + 3, py + 3], outline=cc)
+            text(dr, (6, 4), '%s frame %d: side' % ('AIR' if air else 'GROUND', k), (255, 255, 255), font)
+            span, size = 380 / 9.0, 380
+            q = hand @ R.T
+            cx, cy = q[0] - 8, q[1] - 3
+            img = NP.draw(posed, size, (cx, cy, span), yaw=yaw).astype(np.float64) / 255.0
+            for e in fxs:
+                if e.mdl is None or k < e.birth or (e.kill is not None and k >= e.kill):
+                    continue
+                local = (clock[k - 1] - clock[e.birth - 1]) if e.follow else k - e.birth
+                if 0 <= local < e.mdl['frames']:
+                    G = mats(e.bone) if e.follow else e.fixed
+                    draw_model_tris(img, model_tris(e, local, G @ e.cm),
+                                    lambda p: ((((p @ R.T)[:, 0] - cx) / span + 0.5) * size,
+                                               (0.5 - ((p @ R.T)[:, 1] - cy) / span) * size))
+            im2 = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8))
+            text(ImageDraw.Draw(im2), (6, 4), '3/4 (%.0f deg): effect models only' % yaw, (255, 255, 255), font)
+            row = Image.new('RGB', (480 + size, 380), BG)
+            row.paste(im, (0, 0))
+            row.paste(im2, (480, 0))
+            rows.append(row)
+        col = Image.new('RGB', (rows[0].width, 380 * len(rows)), BG)
+        for i, rr in enumerate(rows):
+            col.paste(rr, (0, 380 * i))
+        cols.append(col)
+    out = Image.new('RGB', (cols[0].width * 2 + 4, cols[0].height), (80, 80, 100))
+    out.paste(cols[0], (0, 0))
+    out.paste(cols[1], (cols[0].width + 4, 0))
+    out.save(path)
+
+
 def save_gif(path, seq):
     """one palette for every frame (from a mosaic of them), no dithering: unchanged areas stay byte-identical, so
     each frame stores only what changed"""
@@ -848,7 +1028,7 @@ def main():
     ap.add_argument('--bf')
     ap.add_argument('--pct', type=int, default=120)
     ap.add_argument('--no-mp4', action='store_true')
-    ap.add_argument('--tag', default='v19')
+    ap.add_argument('--tag', default='v20')
     args = ap.parse_args()
     FX.S4_SHADERS = False
     FX.ULT_SHADERS = False
@@ -865,6 +1045,7 @@ def main():
     for im, _d, tag in seq:
         if tag in stills:
             im.save(base + stills.pop(tag) + '.png')
+    release_closeup(args, base + '_f24_cone.png')
     if not args.no_mp4:
         try:
             p = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',

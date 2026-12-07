@@ -22,7 +22,13 @@ MSC's (fighters/gigamac/gigamac.c gm_ns_*); this writes what the scripts must do
       - PtcLittlemacStraight (0x3290000, the fist's flash and impact rings) at the fist in FIST_BLUE;
       - the windy shockwave along the fist: common PtcCommonHitNormalShockWave (0x1000001, the hit shock ring and its
         model) turned to face along the punch (XRot 90) and common PtcCommonMagicpotWind (0x10000B0, the Magic Pot's
-        gust) ahead of the fist, both in WIND_BLUE;
+        gust) ahead of the fist, both in WIND_BLUE. v20 (the user: "point the shockwave towards Giga Mac to form an
+        impact cone around the arm and fist, and make it white"): the shockwave's model (EffCommonHitNormalShockWave:
+        its impact meshes widen along their +Z from the origin, 11 -> 44 units across by Z 52, its wind crescent
+        travels +Z; XRot 90 had pointed it down) turned back toward him (YRot 180), its apex SHOCK_Z_G / SHOCK_Z_A
+        just ahead of the fist at the fist's height SHOCK_Y, size SHOCK_SIZE (the cone back past the elbow, about
+        +-12 across there), in SHOCK_WHITE (3 x: its materials' own yellow / violet gains clamp to white); the gust
+        unchanged;
       - the line: PtcLittlemacStraightLine (0x3290001: a stretched line particle 6 x 20 x the call's size, life 5,
         along Z) LINE_N times along the hitbox's line (LINE_Z0 to past 1100 units, every LINE_STEP) at size LINE_SIZE,
         in LINE_BLUE; ended (Terminate_Graphic_Effect) on ACMD frame 8 (move frame 28, the line's last frame
@@ -67,6 +73,14 @@ FIST_Z = 24.0                    # the vanilla flash's place (bone 0, Z 24: the 
 LINE_Z0, LINE_STEP, LINE_N, LINE_SIZE = 40.0, 70.0, 16, 2.0   # 40 - 1090 (+ half a particle: 80 long at size 2)
 LINE_LAST_FRAME = 8              # ACMD frame of the Terminate (move frame 28)
 LINE_HALF = 8                    # v19: the particles out on the hitbox's half-length frame (ACMD 4); the rest on ACMD 5
+# v20: the shockwave (0x1000001) turned back toward him (YRot 180: its +Z, the way its cone opens and its wave travels,
+# along -punch), its apex just ahead of the fist, at the fist's height (bone 0; the fist's centre, RHaveN, is at Y 9.8
+# / Z 22.5 on the ground and 25.2 in the air on the release frame, 7.8 the next), white
+SHOCK_Y = 9.2
+SHOCK_Z_G, SHOCK_Z_A = 25.0, 27.5
+SHOCK_SIZE = 0.25
+SHOCK_WHITE = (765, 765, 765)    # 3 x: its model's materials tint it (NU_effColorGain, model.mta: yellow 1.58 / 1.4 / 0.59
+                                 # on one mesh, violet 1.09 / 0.82 / 1.6 on the other); every channel past 1: white
 # the arm's outline: (effect, bone, X along the bone, YRot, size); gigamac.c gm_ns_fx() draws the same
 ARM = ((LINE, 0x15, 3.5, 90.0, 0.25), (LINE, 0x16, 2.8, 90.0, 0.22), (HOLD, 0x17, 2.0, 0.0, 0.8))
 FLASH_WHITE = (280, 280, 340)    # gm_ns_fx's white (the line particle's second colour is pale yellow: a little blue)
@@ -96,7 +110,7 @@ def punch(y, ground):
         out += ['FRAME(Frames=2)', ge3(SMOKE, -5, 0, 1.6)]
     out += ['FRAME(Frames=4)',
             eg(STRAIGHT, 0, 3, y + 0.3, FIST_Z, 1.7), color(FIST_BLUE),
-            eg(SHOCK, 0, 0, y, FIST_Z + 4, 1.4, xrot=90), color(WIND_BLUE),
+            eg(SHOCK, 0, 0, SHOCK_Y, SHOCK_Z_G if ground else SHOCK_Z_A, SHOCK_SIZE, yrot=180), color(SHOCK_WHITE),
             eg(WIND, 0, 0, y, FIST_Z + 10, 1.2), color(WIND_BLUE)]
     for z in line_z()[:LINE_HALF]:
         out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
