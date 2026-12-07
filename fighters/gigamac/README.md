@@ -3199,8 +3199,9 @@ All with the final `gigamac.mscsb` (e2627e46) and the user's `fighter_param.bin`
 
 ### Package
 
-`GigaMac_v24.zip` (sha1 6d2a75ee74286095b4c5be37203324c041d7605a), installed over v23 and the user's own `game.bin` / `fighter_param.bin`
-(neither shipped): `GigaMac_v24/README.txt`, `INSTALL_TO_code/cross_f.rpx` (ef77337a5716d84bc7ac070d7ede305bf10195c0),
+`GigaMac_v24.zip` (sha1 fcb2fa8f0d67779f00eed8a46a99769287a483fa), installed over v23 and the user's own `game.bin` / `fighter_param.bin`
+(neither shipped): `GigaMac_v24/README.txt`, `INSTALL_TO_code/cross_f.rpx` (d23e83f5c29906284849831527ecbdb23bd77acd: steps
+1 - 11, v24's ef77337a with exe step 11, status_trail v2, on top, so only the newest exe ships),
 and in `INSTALL_TO_data/fighter/gigamac/`: `script/msc/gigamac.mscsb` (e2627e46536ed163d64b8c5827c2bbeb37570805), `model/body/c00/` and `l00/`
 `material_anime_eye.pac` (da1fadc9a748b01bd65a351361da456171a31c28) and `material_anime_eyelid.pac`
 (2e2d6b5ee27e4a3145e19847909039bc93161e19),
