@@ -101,6 +101,15 @@ namespace Sm4shCommand.GUI
         readonly Label frameLabel = new Label { AutoSize = true, Padding = new Padding(4, 6, 4, 0) };
         readonly Button play = new Button { Text = "Play", Width = 56 };
         readonly Timer timer = new Timer { Interval = 33 };
+        // v1.7.39: the playback speed: game frames a second (60, the game's, by default), or Classic (the old timer above as it
+        // was: 33 ms, one frame a tick); a Stopwatch decides how many frames each tick plays (PlaybackClock)
+        readonly PlaybackClock clock = new PlaybackClock(System.Diagnostics.Stopwatch.Frequency);
+        readonly ComboBox fpsBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Width = 170, MaxDropDownItems = 12 };
+        readonly Label fpsLabel = new Label { AutoSize = true, Padding = new Padding(4, 6, 4, 0) };
+        bool fpsFilling;
+        long meterStart;
+        int meterFrames;
+        double measured = -1;
         readonly Timer editTimer = new Timer { Interval = 400 };
         readonly ComboBox animBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
         readonly CheckBox ifTrue = new CheckBox { Text = "If conditions true", Checked = true, AutoSize = true };
@@ -227,7 +236,7 @@ namespace Sm4shCommand.GUI
                 Rerun();
             };
             LoadEnemy(Runtime.GetSettingText("ViewerEnemyFolder", ""), false);
-            timer.Tick += (o, e) => { bar.Value = bar.Value >= bar.Maximum ? bar.Minimum : bar.Value + 1; };
+            timer.Tick += (o, e) => PlaybackTick(System.Diagnostics.Stopwatch.GetTimestamp());
             editTimer.Tick += (o, e) => { editTimer.Stop(); Rerun(); };
             FormClosed += (o, e) =>
             {
@@ -369,6 +378,115 @@ namespace Sm4shCommand.GUI
             }
         }
 
+        // ---- v1.7.39: the playback speed ----------------------------------------------------------------------------------
+
+        void BuildSpeed()
+        {
+            fpsBox.Items.AddRange(PlaybackClock.Items());
+            new ToolTip().SetToolTip(fpsBox, "How many game frames play in a second (60: the game's speed; lower: slow motion). " +
+                "Pick one or type a number (Enter). Classic: the old playback (a 33 ms timer, a frame per tick: about 21 fps on Windows).");
+            double fps;
+            bool classic;
+            if (PlaybackClock.TryParse(Runtime.GetSettingText("ViewerPlaybackFps", "60"), out fps, out classic) && classic) clock.SetClassic();
+            else clock.SetFps(fps);
+            timer.Interval = clock.TimerInterval;
+            fpsBox.SelectedIndexChanged += (o, e) => { if (!fpsFilling && fpsBox.SelectedIndex >= 0) SetPlaybackSpeed((string)fpsBox.SelectedItem); };
+            fpsBox.KeyDown += (o, e) =>
+            {
+                if (e.KeyCode != Keys.Enter) return;
+                e.Handled = e.SuppressKeyPress = true;
+                SetPlaybackSpeed(fpsBox.Text);
+            };
+            fpsBox.Leave += (o, e) => { if (!fpsFilling) SetPlaybackSpeed(fpsBox.Text); };
+            ShowSpeed();
+        }
+
+        /// <summary>v1.7.39: sets the playback speed from a list entry or a typed value ("45", "45 fps", "classic"),
+        /// remembered in Sm4shCommand.ini (ViewerPlaybackFps). False (nothing changed) when it isn't one.</summary>
+        public bool SetPlaybackSpeed(string text)
+        {
+            double fps;
+            bool classic;
+            if (!PlaybackClock.TryParse(text, out fps, out classic)) { ShowSpeed(); return false; }
+            bool same = classic ? clock.Classic : !clock.Classic && clock.Fps == fps;
+            if (classic) clock.SetClassic(); else clock.SetFps(fps);
+            if (!same)
+            {
+                Runtime.SetSettingText("ViewerPlaybackFps", clock.SettingText);
+                timer.Interval = clock.TimerInterval;
+                if (timer.Enabled) RestartClock(System.Diagnostics.Stopwatch.GetTimestamp());
+            }
+            ShowSpeed();
+            return true;
+        }
+
+        void ShowSpeed()
+        {
+            fpsFilling = true;
+            string item = clock.Classic ? PlaybackClock.ClassicItem : PlaybackClock.Item(clock.Fps);
+            int i = fpsBox.Items.IndexOf(item);
+            if (i >= 0) fpsBox.SelectedIndex = i;
+            else { fpsBox.SelectedIndex = -1; fpsBox.Text = item; }
+            fpsFilling = false;
+            var ic = CultureInfo.InvariantCulture;
+            string rate = clock.Classic
+                ? string.Format(ic, "Classic: a frame per 33 ms tick (~{0:0.0} fps, {1:0.00}\u00D7 on Windows)",
+                                PlaybackClock.ClassicFps(PlaybackClock.WindowsTimerResolution), PlaybackClock.ClassicFps(PlaybackClock.WindowsTimerResolution) / PlaybackClock.GameFps)
+                : PlaybackClock.Describe(clock.Fps);
+            if (timer.Enabled && measured >= 0) rate += string.Format(ic, "   playing at {0:0.0} fps", measured);
+            fpsLabel.Text = rate;
+        }
+
+        void TogglePlay()
+        {
+            if (timer.Enabled) { timer.Stop(); clock.Stop(); }
+            else
+            {
+                timer.Interval = clock.TimerInterval;
+                RestartClock(System.Diagnostics.Stopwatch.GetTimestamp());
+                timer.Start();
+            }
+            measured = -1;
+            play.Text = timer.Enabled ? "Pause" : "Play";
+            ShowSpeed();
+        }
+
+        void RestartClock(long now)
+        {
+            clock.Start(now);
+            meterStart = now;
+            meterFrames = 0;
+        }
+
+        /// <summary>v1.7.39: a timer tick at Stopwatch time now: moves the slider by the frames due (looping at the end, as
+        /// before) and shows only the last of them; every 1 s the frames a second it really played. Returns the frames moved.
+        /// (Public for the tests, which run it with a made-up clock after StartPlaybackAt.)</summary>
+        public int PlaybackTick(long now)
+        {
+            int n = clock.Tick(now);
+            if (n > 0) bar.Value = PlaybackClock.Wrap(bar.Value, bar.Minimum, bar.Maximum, n);
+            meterFrames += n;
+            double secs = (now - meterStart) / (double)System.Diagnostics.Stopwatch.Frequency;
+            if (secs >= 1)
+            {
+                measured = meterFrames / secs;
+                meterStart = now;
+                meterFrames = 0;
+                ShowSpeed();
+            }
+            return n;
+        }
+
+        /// <summary>v1.7.39 (tests): starts the playback clock at a given Stopwatch time without the timer.</summary>
+        public void StartPlaybackAt(long now) { RestartClock(now); }
+        public PlaybackClock Playback { get { return clock; } }
+        public string SpeedBoxText { get { return fpsBox.Text; } }
+        public string SpeedLabelText { get { return fpsLabel.Text; } }
+        public int TimerIntervalUsed { get { return timer.Interval; } }
+        /// <summary>v1.7.39 (tests): the slider (1 .. SliderCount).</summary>
+        public int SliderValue { get { return bar.Value; } set { bar.Value = Math.Max(bar.Minimum, Math.Min(bar.Maximum, value)); } }
+        public int SliderCount { get { return bar.Maximum; } }
+
         void Build()
         {
             var tools = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 58, WrapContents = true };
@@ -383,21 +501,25 @@ namespace Sm4shCommand.GUI
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bottom.Controls.Add(prev, 0, 0);
             bottom.Controls.Add(play, 1, 0);
             bottom.Controls.Add(next, 2, 0);
             bottom.Controls.Add(bar, 3, 0);
             bottom.Controls.Add(frameLabel, 4, 0);
+            // v1.7.39: the playback speed, under the slider
+            var speed = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 30, WrapContents = false };
+            speed.Controls.AddRange(new Control[] { new Label { Text = "Playback speed:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }, fpsBox, fpsLabel });
+            BuildSpeed();
             prev.Click += (o, e) => { if (bar.Value > bar.Minimum) bar.Value--; };
             next.Click += (o, e) => { if (bar.Value < bar.Maximum) bar.Value++; };
-            play.Click += (o, e) => { timer.Enabled = !timer.Enabled; play.Text = timer.Enabled ? "Pause" : "Play"; };
+            play.Click += (o, e) => TogglePlay();
             bar.ValueChanged += (o, e) => { if (!resizing) ShowFrame(); };
 
             var left = new Panel { Dock = DockStyle.Fill };
             left.Controls.Add(view);
             left.Controls.Add(tools);
             left.Controls.Add(bottom);
+            left.Controls.Add(speed);
             left.Controls.Add(status);
 
             var calc = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 4, AutoSize = true, Padding = new Padding(4) };

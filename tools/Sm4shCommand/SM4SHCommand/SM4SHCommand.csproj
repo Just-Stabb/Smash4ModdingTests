@@ -108,6 +108,7 @@
     <Compile Include="Classes\Viewer\TrailNames.cs" />
     <Compile Include="Classes\Viewer\TrailSim.cs" />
     <Compile Include="Classes\Viewer\DummySim.cs" />
+    <Compile Include="Classes\Viewer\PlaybackClock.cs" />
     <Compile Include="Classes\Viewer\ViewportDummy.cs" />
     <Compile Include="Classes\Viewer\ViewerScripts.cs" />
     <Compile Include="Classes\Viewer\MeshVisibility.cs" />
