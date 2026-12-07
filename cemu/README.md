@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0136 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0137 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -38,6 +38,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0134-smash4-last-pass-lists-in-place.patch` | Run 75's N4 (0133): the stage smooth but the fighters' effects and tags choppy, then a GPU crash on a display list's placeholder word (0xCAFEBEEF, run 50's / 51's registers): 0133's last re-run render called the lists of the frame before its kick at their arena addresses, while the re-run pass had built them in 0055's scratch buffer, so the arena still held the predicted frame's lists (and placeholders no render filled). `CEMU_SMASH4_RB_LAST_LISTS` (on by default): the batch's last re-run pass builds its lists in place; a 600-frame `0134:` line counts the calls and presents after a batch by whose lists they call; the crash note flags 0xCAFEBEEF in a host register; the hello's patch list 0101-0134 |
 | `patches/0135-smash4-redirect-every-depth.patch` | Run 76's N4 (0134): no crash, the pacing right (the clip's timer: 182 game frames over 184 vsyncs), but the fighters and their tags a frame behind on the present right after each batch of 4 frames (matched with the checksum log through the timer), the 2-frame batches clean. The one path the probe takes only for deep batches is 0057's `auto` (every re-run pass built in place); `CEMU_SMASH4_RB_DL_REDIRECT` now defaults to on (the redirect at every depth, the last pass in place by 0134); a 600-frame `0135:` line counts the batches and the presents after them by length; the hello's patch list 0101-0135 |
 | `patches/0136-smash4-net-input-tag.patch` | Run 77's N4 (0135): no crash, no desync, 0134's and 0135's counts clean and the pacing run 76's, but "both characters appeared choppy for both the host and the guest": a batch on 63 % of the guest's frames, the local fighter (never predicted) choppy too, so the choppiness goes with the batches. 0125's frame tag in the pad record made GekkoNet re-run every frame run on a prediction (it compares whole records): 43 % of the guest's batches (the host's about 80 %, run 76) re-ran inputs that were right. `CEMU_SMASH4_NET_TAG=input` (the default): the records untagged, so only a real misprediction rolls back; a correction bringing other records takes its frames' G lines again, the match's end is decided once its frame is final; the hello says the mode. `=frame`: 0125's (the A/B). Counted: a `[net] 0136:` line (corrections bringing other inputs / the same, G lines taken again, the match end held) and an `[rb] 0136:` line (the presents after a batch by the display lists they called); the hello's patch list 0101-0136 |
+| `patches/0137-smash4-net-auto-delay.patch` | Run 78's N4 (0136, both sides' files and a clip of the guest's window): no desync, "Mario was somewhat less choppy but DK seemed about the same". 0136 cut the batches to 27 % of the guest's frames (1030) and 10 % of the host's (391), all real mispredictions of the other player (the guest's of DK's tape stick, the host's of Mario), 21 % / 34 % of them changing the game's state; the clip shows the fighters now and then a frame behind at a batch's present (Mario 24 % against 8 %), so Mario (local on the guest) got better with fewer batches while DK, the guest's remote fighter, is corrected by each of them. The rate left is the link's: delay 2 frames against a one-way trip of about 3.5. `CEMU_SMASH4_NET_DELAY=auto` (the default): when the window opens each side raises its delay to its one-way trip in frames (GekkoNet's round trip), 2 - `CEMU_SMASH4_NET_DELAY_MAX` (4); a number fixes it (the A/B: `N4F_host.bat` / `N4F_join.bat`, 2). Counted: `[net] 0137: input delay ...` at the decision and `[net] ... 0137:` every 600 frames (corrections by what the other inputs changed and how many changed the state, G lines taken again / differing, rollbacks by depth); the hello's patch list 0101-0137 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3782,7 +3783,8 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET` | `host`, `join`, `replay` (and stage 1's `stress`) | a game session as port 1 / port 2; a recording played back. Other values: a line, no session |
 | `CEMU_SMASH4_NET_PORT` | default 7000 (host), 7001 (join) | this side's UDP port |
 | `CEMU_SMASH4_NET_PEER` | `ip[:port]`, default `127.0.0.1` | the other side (its port defaults to the other role's) |
-| `CEMU_SMASH4_NET_DELAY` | 0 - 8, default 2 | this side's input delay in frames |
+| `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | this side's input delay in frames: a number fixes it (2 before 0137); `auto`: 2, raised when the prediction window opens to the one-way trip in frames from GekkoNet's round trip (`ceil(rtt / 2 / 16.7 ms)`), at most `CEMU_SMASH4_NET_DELAY_MAX` |
+| `CEMU_SMASH4_NET_DELAY_MAX` | 2 - 8, default 4 | 0137: the most `CEMU_SMASH4_NET_DELAY=auto` raises the delay to |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
 | `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
@@ -4436,8 +4438,72 @@ Built with MSVC on Actions: run 47803163279 (commit 2d57221; every step passed),
 sha256 `aba3a9fb7eda58069a1bc3274201bbaad1eea6714f99a8f7534bb12ec9755c98`). Its `patches-applied.txt` should end with
 `0136-smash4-net-input-tag.patch`, `built-from-commit.txt` say 2d57221, and `bats-included.txt` list `N4T_host.bat` / `N4T_join.bat`.
 
+### 0137: the input delay from the link (run 78: DK still choppy, Mario better)
+
+Run 78's N4 (0101 - 0136, `CEMU_SMASH4_NET_TAG=input`; both sides' files, N4H and N4J, and a clip of the guest's window): no crash,
+no desync (ended at battle frame 3828, the match's end), "Mario was somewhat less choppy but DK seemed about the same as before"
+(`docs/rollback-phase3.md`, "Run 78: DK still choppy, Mario better (0137)").
+- **0136 worked**: a batch on 27 % of the guest's frames (1030; run 77 63 %) and 10 % of the host's (391); corrections bringing the
+  same inputs 0 on both sides. The presents after a batch call the last pass's own lists (guest 935, other lists only 95, none 0; host
+  350 / 41 / 0); pacing 59.7 (guest) / 60.1 (host) presents a second.
+- **What is left are real mispredictions of the other player**, read from the recordings against the K lines (the recording's frame is
+  the session's - 2): on the guest every batch has DK's records changing (port 1, the host's C8 tape, an analog stick): buttons or kind
+  314, the stick only 716 (by under 0.01 145, under 0.05 112, under 0.2 221, more 238); on the host every batch has Mario's (port 2, the
+  guest's live pad): buttons 146, the stick by 0.2 or more 245. Most change nothing: a G line taken again after the batch differs for
+  215 of the guest's (21 %) and 133 of the host's (34 %).
+- **The clip is the guest's window** (Mario is the local fighter, the P2 tag's), the timer as the clock: the stage and camera are
+  smooth; at the present right after a batch the fighters are now and then a frame behind (Mario held still on 24 % of those presents,
+  8 % on the others), for batches that changed nothing too. Mario, local on the guest and never predicted there, got better because
+  the batches fell from 63 % to 27 % of the frames; DK is the guest's remote fighter, corrected by each of its batches (the 21 % that
+  change the state snap him), so he looks the same.
+- **The rate is the link's**: N4's simulated link holds every packet 50 ms (+- 10) each way, a one-way trip of about 3.5 frames, and the
+  input delay is 2: most of the other side's inputs come after their frame ran on a prediction, and the tape's stick moves on 46 % of
+  the frames, so a prediction (the last input repeated) is often wrong.
+
+Confidence: high on the numbers and that the remaining batches are the other side's real input changes arriving late; medium that
+the remaining chop is per batch (the clip's stall at a batch's present, whose render path is still not understood); the delay cuts
+the batches whatever that path is, and run 79's A/B (auto against 2) settles how much it helps.
+
+The fix:
+- **`CEMU_SMASH4_NET_DELAY=auto`** (the default): the session starts at 2 (or the setting's number); when the prediction window opens
+  (after the attribution, about frame 150 in the real game, before the countdown's end at about 220) each side raises its own delay
+  to its one-way trip in frames, `ceil(GekkoNet's average round trip / 2 / 16.7 ms)`, at least 2, at most `CEMU_SMASH4_NET_DELAY_MAX`
+  (default 4, 2 - 8): about 4 on N4's link. It waits up to 60 frames for a round trip (GekkoNet measures it every 500 ms) and keeps 2
+  without one. Through `gekko_set_local_delay`: GekkoNet repeats this side's last input over the frames added and leaves the next
+  old-delay's worth of local inputs out once (before the countdown's end, so no player input is lost); the probe reads the tape's
+  record for frame + delay as before, so the tape stays on its frames. Each side decides its own (a mix runs). Replay sessions and
+  the frame tag mode keep the delay. A raised delay goes back to the setting's at the next battle.
+- `CEMU_SMASH4_NET_DELAY=N`: fixed (runs 70 - 78's 2): the A/B `N4F_host.bat` / `N4F_join.bat` (logs `N4FH_` / `N4FJ_`;
+  `N_replay.bat` plays N4F too). `N4_host.bat` / `N4_join.bat` say `auto`.
+- **Counted**: at the decision `[net] 0137: input delay D at frame F (CEMU_SMASH4_NET_DELAY=auto, at most M): GekkoNet's round trip X ms
+  avg (jitter J ms), a one-way trip Y frames; raised from 2: ...` (or `kept`, or `not measured yet`); every 600 frames and at the end
+  `[net] ... 0137: input delay D (fixed | auto, decided at frame F); corrections by what the other inputs changed (changing the game's
+  state): buttons N (N), the stick only: under 0.01 N (N), under 0.05 ..., under 0.2 ..., more ...; G lines taken again N, different N;
+  GekkoNet's rollbacks by the frames re-run 1 / 2 / 3 / 4+: ...` (a correction's kind is its first frame's: the other side's record
+  against the one predicted; it "changes the state" when a G line it took again differs from the frame's first). Run 79 reads per side
+  what is still mispredicted and whether it matters, live, without the recordings.
+- The hello's patch list is `0101-0137`.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | a number: fixed; `auto`: 2 raised to the one-way trip in frames when the window opens |
+| `CEMU_SMASH4_NET_DELAY_MAX` | 2 - 8, default 4 | the most `auto` raises it to |
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestGame0137`: two processes over loopback UDP (50 ms +- 10, 1 % lost each way, as N4), the guest
+  tapping, frames closed as the scene-step hook closes them, the delay fixed at 2 and auto: 188 frames the same on both sides and the
+  final taken G of every frame the same; fixed 66 / 23 loads, auto 1 / 6 (delay 4 decided at frame 60 on both sides, the window's
+  opening in the test); the counters add up (corrections by kind = batches = rollbacks by depth; G lines taken again = the harness's).
+  The auto recording played back ("ended at battle frame 220 with no desync"). The setting and `AutoDelay` (`TestNetSettings`).
+- `TestGame0130`'s patch list `0101-0137`; the other game tests pass; `run_net_mapping_test.sh` passes.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0101 - 0137 apply at
+  `29f2f1f` and give the patched tree (git tree `ad30aaf`).
+- Not reproduced here: the chop itself (the harness has no renderer) and the feel of 4 frames of delay. Run 79 is the evidence.
+
+Built with MSVC on Actions: (pending).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0136), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0137), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

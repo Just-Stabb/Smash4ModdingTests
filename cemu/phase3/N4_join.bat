@@ -65,6 +65,11 @@ set CEMU_SMASH4_NET_SIM=50,10,1
 rem 0136: the pad records carry no frame tag (the default): GekkoNet rolls back only the frames it mispredicted.
 rem N4T_join.bat is the same session with CEMU_SMASH4_NET_TAG=frame (0125 - 0135's rollback on every predicted frame)
 set CEMU_SMASH4_NET_TAG=input
+rem 0137: the input delay from the link (the default, CEMU_SMASH4_NET_DELAY=auto): at the battle's opening each side sets its
+rem own delay to its one-way trip in frames (GekkoNet's round trip / 2), at least 2, at most 4 (CEMU_SMASH4_NET_DELAY_MAX): about 4
+rem on this simulated link, so the other side's inputs mostly come before their frame and fewer frames are rolled back.
+rem N4F_join.bat is the same session with the delay fixed at 2 (runs 70 - 78)
+set CEMU_SMASH4_NET_DELAY=auto
 echo.
 echo Session N4, the guest (port 2): N3 with you playing Mario by hand in the guest window; the host replays C8 as DK; simulated link 50 ms (+- 10, 1 percent)
 echo Run N4_host.bat in the first Cemu folder first (its Cemu waits at the battle's first frame for this one).
@@ -72,7 +77,7 @@ echo Here: click into this Cemu's window and set up the same match as in the hos
 echo colours, the same controllers in the same slots) and start it: both battles then run together.
 echo You play Mario here with %CTRL% (%PAD%: the controller you played C16 with) during the match, in this window.
 echo After the match: through the victory screen and the results back to the main menu, wait about a minute, then close this Cemu.
-echo What to look for: as N3, and how Mario feels to play (input delay 2 frames plus the simulated 50 ms): does he answer at once, snap after a correction, stutter? Both windows at 60?
+echo What to look for: as N3; are DK and Mario smooth in both windows; and how Mario feels to play (0137: input delay about 4 frames, the probe log's "[net] 0137: input delay" line, plus the simulated 50 ms): does he answer late, snap after a correction, stutter? Both windows at 60?
 echo This window renames the logs when Cemu closes: leave it open.
 echo.
 rem files left from an earlier session would be taken for this one's: set them aside

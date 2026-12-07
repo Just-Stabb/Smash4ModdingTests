@@ -1,0 +1,411 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 78's N4 (0101 - 0136, input mode; both sides' files and a clip of the guest's
+window): no crash, no desync (ended at battle frame 3828), "Mario was somewhat less choppy but DK seemed about the same as before".
+0136 did what it was for: a batch on 27 % of the guest's frames (1030; run 77 63 %) and 10 % of the host's (391), every one bringing
+other inputs. What is left are real mispredictions, and each side's are the other player's: on the guest every batch has DK's
+records changing (port 1, the host's C8 tape, an analog stick: buttons or kind 314, the stick only 716, 257 of them by under 0.05),
+on the host every batch has Mario's (the guest's live pad: buttons 146, the stick by 0.2 or more 245). Most change nothing: a G line
+taken again after the batch differs for 215 of the guest's (21 %) and 133 of the host's (34 %). The presents after a batch call the
+last pass's own lists (guest 935, other lists only 95, none 0; host 350 / 41 / 0) and the pacing is 59.7 / 60.1 presents a second.
+The clip (the guest's window, the timer as the clock): the stage is smooth; at the present after a batch the fighters are now and
+then a frame behind (Mario held still on 24 % of them, 8 % elsewhere), for batches that changed nothing too. So Mario, local on the
+guest and never predicted there, got better with fewer batches; DK is the guest's remote fighter: his own batches are the guest's
+batches, and the 21 % that change the state snap him back on top of the stall. The rate left is the link's: input delay 2 frames
+(33 ms) against a simulated one-way trip of about 58 ms, so most of the other side's inputs come after their frame has run on a
+prediction, and the tape's stick moves on 46 % of the frames. Now CEMU_SMASH4_NET_DELAY=auto (the default): when the prediction
+window opens (about frame 150 in the real game, before the countdown's end), each side raises its own input delay to its one-way
+trip in frames, ceil(GekkoNet's average round trip / 2 / 16.7 ms), at least the setting's 2 and at most CEMU_SMASH4_NET_DELAY_MAX
+(4 by default, 2 - 8), through gekko_set_local_delay (GekkoNet repeats this side's last input over the frames added and leaves the
+next old-delay local inputs out once; the probe's tape record is read for frame + delay, so the tape stays on its frames; it waits
+up to 60 frames for a round trip, keeping 2 without one; the frame tag mode keeps the delay). A number fixes the delay (runs 70 -
+78: 2). Counted: "[net] 0137: input delay ..." at the decision (the round trip, its jitter, the one-way trip in frames, raised or
+kept) and every 600 frames "[net] ... 0137:" (the delay; the corrections by what the other side's inputs changed: buttons, the stick
+only by under 0.01 / 0.05 / 0.2 / more, each with how many changed the game's state; G lines taken again and differing; GekkoNet's
+rollbacks by the frames re-run 1 / 2 / 3 / 4+), so run 79 says per side what is still mispredicted and whether it matters. Patch
+list 0101-0137. Applied after 0136 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh
+(TestGame0137: two processes over loopback UDP, 50 ms +- 10 ms, 1 % lost, the guest tapping, fixed 2 and auto: 188 frames the same
+on both sides and the final taken G lines the same; fixed loads 66 / 23, auto 1 / 6 with the delay 4 decided at frame 60 on both
+sides; the counters add up (kinds = batches = depths, G lines taken again); the auto recording played back; the setting and
+AutoDelay) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0137", docs/rollback-phase3.md "Run 78: DK still choppy, Mario
+better (0137)".
+
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index a83e129..120821d 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3,6 +3,7 @@
+ #include "gekkonet.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <chrono>
+ #include <condition_variable>
+ #include <cstdarg>
+@@ -1047,6 +1048,25 @@ namespace Smash4Net
+ 				gekko_set_input_prediction_window(m_s, (unsigned char)w);
+ 		}
+ 
++		// 0137: GekkoNet's InputBuffer::SetDelay repeats the last input sent over the new delay's frames, then takes the local inputs
++		// again once the frames catch up (the old delay's worth not sent): the same stream reaches both sides
++		void SetLocalDelay(uint32_t d) override
++		{
++			if (IsPeer(m_cfg.kind))
++				gekko_set_local_delay(m_s, m_local, (unsigned char)d);
++		}
++
++		bool Ping(float& avg, float& jitter) override
++		{
++			if (!IsPeer(m_cfg.kind))
++				return false;
++			GekkoNetworkStats ns{};
++			gekko_network_stats(m_s, m_remote, &ns);
++			avg = ns.avg_ping;
++			jitter = ns.jitter;
++			return ns.avg_ping > 0.f;
++		}
++
+ 		float FramesAhead() override { return IsPeer(m_cfg.kind) ? gekko_frames_ahead(m_s) : 0.f; }
+ 
+ 		std::vector<uint8_t> StopRecording() override
+@@ -1860,6 +1880,30 @@ namespace Smash4Net
+ 		}
+ 	}
+ 
++	bool Session::RaiseLocalDelay(uint32_t d)
++	{
++		if (!m_active || !m_started || !m_src || !IsPeer(m_cfg.kind) || d <= m_cfg.delay || d > 8)
++			return false;
++		m_src->SetLocalDelay(d);
++		m_cfg.delay = d;
++		return true;
++	}
++
++	bool Session::Ping(float& avgMs, float& jitterMs)
++	{
++		avgMs = jitterMs = 0.f;
++		return m_active && m_src && IsPeer(m_cfg.kind) && m_src->Ping(avgMs, jitterMs);
++	}
++
++	uint32_t AutoDelay(float avgRttMs, uint32_t lo, uint32_t hi)
++	{
++		hi = std::max(lo, hi);
++		if (!(avgRttMs > 0.f))
++			return lo;
++		const uint32_t f = (uint32_t)std::ceil(avgRttMs / 2.f / (1000.f / 60.f) - 1e-4f);
++		return std::min(hi, std::max(lo, f));
++	}
++
+ 	void Session::SetWindow(uint32_t w)
+ 	{
+ 		w = std::min(w, m_cfg.window);
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index c01b08e..5752947 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -172,6 +172,9 @@ namespace Smash4Net
+ 	{
+ 		return rec[0] == PAD_FILLER ? f >= (int)sideDelay : RecordPredicted(rec, f);
+ 	}
++	// 0137: the input delay CEMU_SMASH4_NET_DELAY=auto picks from the round trip: the frames a one-way trip takes (60 a second),
++	// rounded up, kept within [lo, hi] (no measure: lo)
++	uint32_t AutoDelay(float avgRttMs, uint32_t lo, uint32_t hi);
+ 	// pressed buttons or a stick off centre (more than `dead`)
+ 	bool RecordActive(const uint8_t* rec, float dead = 0.25f);
+ 	// the first byte where `a` and `b` differ (n bytes), or -1
+@@ -258,6 +261,10 @@ namespace Smash4Net
+ 		virtual float FramesAhead() { return 0; }
+ 		virtual std::vector<uint8_t> StopRecording() { return {}; }
+ 		virtual void Leave() {}                     // a game session: the local actor leaves (the other side is told)
++		// 0137: a game session: the local player's input delay raised (GekkoNet repeats its last input over the added frames) / the
++		// round trip GekkoNet measured with the other side (false: none yet)
++		virtual void SetLocalDelay(uint32_t) {}
++		virtual bool Ping(float&, float&) { return false; }
+ 	};
+ 	class Link;
+ 	// a GekkoNet session of the config's kind (nullptr and `error` when it can't be made); Host / Join send through `link`;
+@@ -324,6 +331,10 @@ namespace Smash4Net
+ 		// 0 while a correction can't be made (the attribution, a frame saved with a render thread busy, before RB_FROM); a game
+ 		// session's window asked for before the agreement is GekkoNet's from its first frame (0128)
+ 		void SetWindow(uint32_t w);
++		// 0137: the local input delay raised to d (a game session that has started; GekkoNet can't lower it cleanly); false: not done
++		bool RaiseLocalDelay(uint32_t d);
++		// 0137: GekkoNet's average round trip and jitter with the other side, in ms (false: no measure yet)
++		bool Ping(float& avgMs, float& jitterMs);
+ 		// lingerMs: GekkoNet polled that long first (the other side's last inputs; the match's end)
+ 		void End(const std::string& why, uint32_t lingerMs = 0);
+ 		bool Active() const { return m_active; }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index f38f47b..3dd55c0 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3266,6 +3266,9 @@ namespace Smash4Probe
+ 		// the FighterManager's game-set byte at its last close (-1: not seen), the match's end held until the frame is final
+ 		bool netRetake = false;
+ 		sint8 netGameSet = -1;
++		// 0137: taken again after a correction: its G line before (compared with the new one at Rb_StoreG)
++		bool netCmp = false;
++		std::string netPrevG;
+ 	};
+ 	// ---- 0136: the frame tag out of GekkoNet's input compare ----
+ 	// Run 77's N4 (0101 - 0135, two Cemus over loopback): no crash, no desync, the pacing run 76's (59.0 - 59.2 presents a second), 0134's
+@@ -3291,6 +3294,70 @@ namespace Smash4Probe
+ 	struct RbNtStats { uint64 batchesOther = 0, batchesSame = 0, retaken = 0, held = 0; };
+ 	static RbNtStats s_ntSt;
+ 	// two frames' records (both ports, 64 bytes) the same, their frame tags aside
++	// ---- 0137: the input delay from the round trip; the corrections by what they brought and what they changed ----
++	// Run 78's N4 (0101 - 0136, both sides' files and the guest's clip): no desync; "Mario was somewhat less choppy but DK seemed about
++	// the same". Batches: the guest's 1030 (27 % of its frames; run 77 63 %), the host's 391 (10 %), none bringing the same inputs. The
++	// clip is the guest's window: measured frame by frame (the timer read on every frame: 709 game frames over 696 clip steps, 683 of
++	// one frame, 13 of two at the recorder's 33 ms gaps, none repeated), the stage scrolls smoothly and doesn't follow the batches, while
++	// Mario (the guest's own fighter: no correction ever changes him there) stands still on one frame and catches up on the next about
++	// three times as often around the guest's batches (24 % of them against 8 % of all frames), and not around the host's: every batch's
++	// present still shows the fighters a frame behind now and then, whatever the correction changed. The guest's corrections are all
++	// DK's (port 1, the host's C8 tape, an analog stick: its record changes on 34 % of frames, mostly the stick); 76 % of them changed
++	// nothing in the game's state (the frames' G lines taken again equal the first ones), the host's 66 %. 0136 took away the
++	// corrections that only fixed the tag (both fighters' stalls with them: Mario better); DK's real mispredictions were there before
++	// and stay (DK the same). On N4's simulated link (50 ms +- 10 each way: GekkoNet's round trip 113 - 119 ms) an input delay of 2
++	// frames leaves the other side's input 1 - 3 frames late (GekkoNet's rollbacks 1.6 frames avg, 3 at most). Now
++	// CEMU_SMASH4_NET_DELAY=auto (the default): when the window first opens (before GO) the side raises its input delay to the frames a
++	// one-way trip takes (GekkoNet's average round trip / 2, rounded up), within 2 and CEMU_SMASH4_NET_DELAY_MAX (4 by default);
++	// GekkoNet repeats the last input over the added frames (the old delay's local inputs then left out once: before GO, at rest). A
++	// number: that delay, fixed (2: run 78's). Frame-tag mode (CEMU_SMASH4_NET_TAG=frame) keeps its delay. Counted every 600 frames in a
++	// "[net] ... 0137:" line: the corrections by what the other inputs changed (buttons; the stick only, by the largest change:
++	// < 0.01, < 0.05, < 0.2, more) and how many of each changed the game's state; the G lines taken again and how many differ; GekkoNet's
++	// rollbacks by the frames it re-ran (1 / 2 / 3 / 4+, before 0123's even passes)
++	static bool s_netDelayAuto = true;                 // CEMU_SMASH4_NET_DELAY=auto
++	static uint32 s_netDelayMax = 4;                   // CEMU_SMASH4_NET_DELAY_MAX
++	static uint32 s_netDelayBase = 0;                  // the setting's delay (0: not read: a test sets s_netCfg itself)
++	static bool s_netDelayDecided = false;
++	static uint64 s_netDelayOpenAt = 0;                // the frame the window first opened at (0: not yet)
++	struct RbNdStats
++	{
++		uint64 kind[5] = {}, kindChanged[5] = {};    // buttons, stick < 0.01, < 0.05, < 0.2, larger
++		uint64 gRetaken = 0, gDiffer = 0, depth[4] = {};
++	};
++	static RbNdStats s_ndSt;
++	static int s_ndCurKind = -1;                       // the latest correction's kind (-1: none)
++	static bool s_ndCurChanged = false;
++	static float RbNdBeF32(const uint8* p)
++	{
++		const uint32 v = ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
++		float f;
++		memcpy(&f, &v, 4);
++		return f;
++	}
++	// what a frame's records changed (both ports): 0 buttons (or the kind / flags), 1 - 4 the stick only, by its largest change; -1 nothing
++	static int RbNdKind(const uint8* a, const uint8* b)
++	{
++		bool btn = false;
++		float d = 0.f;
++		for (uint32 p = 0; p < 2; p++)
++		{
++			const uint8* x = a + p * 32;
++			const uint8* y = b + p * 32;
++			if (x[0] != y[0] || (x[1] & 3) != (y[1] & 3) || memcmp(x + 2, y + 2, 14) != 0)
++				btn = true;
++			for (uint32 i = 0; i < 4; i++)
++			{
++				const float u = RbNdBeF32(x + 16 + 4 * i), w = RbNdBeF32(y + 16 + 4 * i);
++				if (memcmp(x + 16 + 4 * i, y + 16 + 4 * i, 4) != 0)
++					d = std::max(d, std::isfinite(u) && std::isfinite(w) ? std::fabs(u - w) : 1.f);
++			}
++		}
++		if (btn)
++			return 0;
++		if (d <= 0.f)
++			return -1;
++		return d < 0.01f ? 1 : d < 0.05f ? 2 : d < 0.2f ? 3 : 4;
++	}
+ 	static bool RbNtSameInputs(const uint8* a, const uint8* b)
+ 	{
+ 		for (uint32 p = 0; p < 2; p++)
+@@ -4568,6 +4635,8 @@ namespace Smash4Probe
+ 				r.netInOk = r.netPredicted = false;  // 0127
+ 				r.netRetake = false;                  // 0136
+ 				r.netGameSet = -1;
++				r.netCmp = false;                     // 0137
++				r.netPrevG.clear();
+ 			}
+ 			r.haveStart = true;
+ 			r.merged = false;
+@@ -13557,7 +13626,11 @@ namespace Smash4Probe
+ 			// (the batch's last live frame closes only here: it wasn't taken before)
+ 			r.netRetake = false;
+ 			if (r.gOk)
++			{
+ 				s_ntSt.retaken++;
++				r.netCmp = true;                      // 0137: compared with the new one at Rb_StoreG
++				r.netPrevG = r.g;
++			}
+ 			r.gOk = false;
+ 			return 0;
+ 		}
+@@ -13615,6 +13688,24 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// the first run's G of the frame that just closed (sync)
++	// 0137: a G line taken again after a correction: did the correction change the frame?
++	static void RbNdTaken(RbFrame& r, const std::string& g)
++	{
++		if (!r.netCmp)
++			return;
++		r.netCmp = false;
++		s_ndSt.gRetaken++;
++		if (g != r.netPrevG)
++		{
++			s_ndSt.gDiffer++;
++			if (s_ndCurKind >= 0 && !s_ndCurChanged)
++			{
++				s_ndCurChanged = true;
++				s_ndSt.kindChanged[s_ndCurKind]++;
++			}
++		}
++		r.netPrevG.clear();
++	}
+ 	static void Rb_StoreG()
+ 	{
+ 		if (!RbActive() || (s_rbMode != RB_SYNC && s_rbMode != RB_NET) || !s_gOn || !RbHave(s_frame)) // 0120: net too
+@@ -13628,6 +13719,7 @@ namespace Smash4Probe
+ 			s_lastG = GFrame(vlines, &s_lastGFields, false);
+ 			s_lastGFrame = (sint64)s_frame;
+ 		}
++		RbNdTaken(r, s_lastG);                        // 0137
+ 		r.g = s_lastG;
+ 		r.gFields = s_lastGFields;
+ 		r.gOk = true;
+@@ -13847,7 +13939,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0136";
++	static std::string s_netHelloPatches = "0101-0137";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -13870,6 +13962,13 @@ namespace Smash4Probe
+ 		s_netHist.clear();
+ 		s_netGs = RbNetGameStats();
+ 		s_ntSt = RbNtStats();                         // 0136
++		s_ndSt = RbNdStats();                         // 0137
++		s_ndCurKind = -1;
++		s_ndCurChanged = false;
++		s_netDelayDecided = false;
++		s_netDelayOpenAt = 0;
++		if (s_netDelayBase)
++			s_netCfg.delay = s_netDelayBase;          // 0137: an earlier battle's raised delay back to the setting's
+ 		s_padCall[0] = RbPadCall();
+ 		s_padCall[1] = RbPadCall();
+ 		s_netSeenFrame = ~0ull;
+@@ -14356,11 +14455,14 @@ namespace Smash4Probe
+ 				return false;
+ 			}
+ 			bool differ = false, other = false;
++			int ndKind = -1;                          // 0137: what the other inputs changed (the first frame that has them)
+ 			for (const auto& in : rolling)
+ 			{
+ 				const uint64 F = (uint64)(s_netF0 + in.frame);
+ 				if (RbNetGameKind())
+ 				{
++					if (ndKind < 0 && RbHave(F) && RbRec(F).netInOk && in.bytes.size() >= 64)
++						ndKind = RbNdKind(RbRec(F).netIn, in.bytes.data());
+ 					// 0127: both ports' records of the frame (the batch re-runs it with them)
+ 					const bool d = !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < 64 || memcmp(RbRec(F).netIn, in.bytes.data(), 64) != 0;
+ 					differ = differ || d;
+@@ -14404,7 +14506,14 @@ namespace Smash4Probe
+ 			}
+ 			s_netSt.batches++;
+ 			if (RbNetGameKind())
++			{
+ 				(other ? s_ntSt.batchesOther : s_ntSt.batchesSame)++;   // 0136
++				// 0137: by what the other inputs changed (none known: counted as buttons), GekkoNet's depth
++				s_ndCurKind = ndKind < 0 ? 0 : ndKind;
++				s_ndCurChanged = false;
++				s_ndSt.kind[s_ndCurKind]++;
++				s_ndSt.depth[std::min<size_t>(rolling.size(), 4) - 1]++;
++			}
+ 			return true;
+ 		}
+ 
+@@ -14576,9 +14685,46 @@ namespace Smash4Probe
+ 				"inputs {}; G lines taken again after a correction with other inputs {}; the match's end held until its frame was final {}", when, s_frame,
+ 				s_netTagFrame ? "in GekkoNet's compare (CEMU_SMASH4_NET_TAG=frame)" : "left out (CEMU_SMASH4_NET_TAG=input)", s_ntSt.batchesOther,
+ 				s_ntSt.batchesSame, s_ntSt.retaken, s_ntSt.held);
++			const RbNdStats& d = s_ndSt;
++			Log("[net] {} frame {}: 0137: input delay {} ({}); corrections by what the other inputs changed (changing the game's state): buttons {} "
++				"({}), the stick only: under 0.01 {} ({}), under 0.05 {} ({}), under 0.2 {} ({}), more {} ({}); G lines taken again {}, different "
++				"{}; GekkoNet's rollbacks by the frames re-run 1 / 2 / 3 / 4+: {} / {} / {} / {}", when, s_frame, s_netCfg.delay,
++				s_netTagFrame || !s_netDelayAuto ? "fixed" : s_netDelayDecided ? fmt::format("auto, decided at frame {}", s_netDelayOpenAt) :
++				"auto, not decided yet", d.kind[0], d.kindChanged[0], d.kind[1], d.kindChanged[1], d.kind[2], d.kindChanged[2], d.kind[3],
++				d.kindChanged[3], d.kind[4], d.kindChanged[4], d.gRetaken, d.gDiffer, d.depth[0], d.depth[1], d.depth[2], d.depth[3]);
+ 		}
+ 	}
+ 
++	// 0137: CEMU_SMASH4_NET_DELAY=auto: at the first boundary with the window open (a second more for GekkoNet's first round trip), the
++	// input delay raised to the one-way trip's frames
++	static void RbNdDecide(uint64 K)
++	{
++		if (s_netDelayDecided || !s_netDelayAuto || !RbNetGameKind() || s_netCfg.kind == Smash4Net::Kind::Replay || !s_net.Started())
++			return;
++		if (!s_netDelayOpenAt)
++			s_netDelayOpenAt = K + 1;
++		float avg = 0.f, jit = 0.f;
++		const bool have = s_net.Ping(avg, jit);
++		if (!have && K + 1 < s_netDelayOpenAt + 60)
++			return;
++		s_netDelayDecided = true;
++		s_netDelayOpenAt = K + 1;
++		const uint32 from = s_netCfg.delay;
++		if (s_netTagFrame)
++		{
++			Log("[net] 0137: input delay {} kept at frame {} (CEMU_SMASH4_NET_TAG=frame: the frame tag can't repeat a record)", from, K + 1);
++			return;
++		}
++		const uint32 want = Smash4Net::AutoDelay(have ? avg : 0.f, from, std::max(from, s_netDelayMax));
++		const bool raised = want > from && s_net.RaiseLocalDelay(want);
++		if (raised)
++			s_netCfg.delay = want;
++		Log("[net] 0137: input delay {} at frame {} (CEMU_SMASH4_NET_DELAY=auto, at most {}): GekkoNet's round trip {}; {}", s_netCfg.delay, K + 1,
++			std::max(from, s_netDelayMax), have ? fmt::format("{:.1f} ms avg (jitter {:.1f} ms), a one-way trip {:.2f} frames", avg, jit, avg / 2.f / (1000.f / 60.f)) :
++			std::string("not measured yet"), raised ? fmt::format("raised from {}: GekkoNet repeats this side's last input over the {} frames added "
++			"(the next {} local inputs left out once)", from, want, from) : "kept");
++	}
++
+ 	// 0136 (CEMU_SMASH4_NET_TAG=input): a frame's game-set byte noted at its close instead of ending the match (the frame may have run on
+ 	// a prediction a correction undoes); decided at the live save once the frame is final
+ 	static bool RbNtHoldMatchEnd()
+@@ -14728,6 +14874,8 @@ namespace Smash4Probe
+ 		const bool zero = RbNetWindowZeroWhy(K + 1) || (s_netUnparkedAt && K + 1 <= s_netUnparkedAt + s_netReach)
+ 			|| (s_netResHeapAt && K + 1 <= s_netResHeapAt + s_netReach);
+ 		s_net.SetWindow(zero ? 0 : s_netCfg.window);
++		if (game && !zero)
++			RbNdDecide(K);                            // 0137: the input delay from the round trip, once the window opens
+ 		uint8 in[Smash4Net::PAD_RECORD_SIZE];
+ 		if (game)
+ 		{
+@@ -14816,8 +14964,25 @@ namespace Smash4Probe
+ 				s_netCfg.localPort = (uint16)v;
+ 			if (const char* pe = Setting("CEMU_SMASH4_NET_PEER"); pe && *pe)
+ 				s_netCfg.peer = strchr(pe, ':') ? std::string(pe) : std::string(pe) + (k == Kind::Join ? ":7000" : ":7001");
+-			if (ParseEnv("CEMU_SMASH4_NET_DELAY", v))
+-				s_netCfg.delay = std::min<uint32>(v, 8);
++			// 0137: CEMU_SMASH4_NET_DELAY=auto (the default: 2, raised from the round trip when the window opens, at most
++			// CEMU_SMASH4_NET_DELAY_MAX, 4 by default) or a number (fixed)
++			s_netDelayAuto = true;
++			s_netDelayMax = 4;
++			if (const char* dl = Setting("CEMU_SMASH4_NET_DELAY"); dl && *dl && !IEq(dl, "auto"))
++			{
++				char* end = nullptr;
++				const unsigned long n = std::strtoul(dl, &end, 0);
++				if (end && end != dl && !*end)
++				{
++					s_netCfg.delay = std::min<uint32>((uint32)n, 8);
++					s_netDelayAuto = false;
++				}
++				else
++					Log("[net] CEMU_SMASH4_NET_DELAY={}: not auto or a number; auto", dl);
++			}
++			if (ParseEnv("CEMU_SMASH4_NET_DELAY_MAX", v))
++				s_netDelayMax = std::min<uint32>(std::max<uint32>(v, 2), 8);
++			s_netDelayBase = s_netCfg.delay;
+ 			if (ParseEnv("CEMU_SMASH4_NET_WINDOW", v))
+ 				s_netCfg.window = std::min<uint32>(v, 8);
+ 			if (const char* sm = Setting("CEMU_SMASH4_NET_SIM"); sm && *sm && !Smash4Net::SimLink::Parse(sm, s_netCfg.sim))

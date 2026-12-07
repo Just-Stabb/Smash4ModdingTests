@@ -47,9 +47,14 @@
 // re-run with the same inputs different from its first run; with input fewer loads, none bringing the same inputs, G lines taken
 // again; the recording played back (mispredicting too); a side in the other mode refused at the hello; the match's end held until its
 // frame is final. TestGame0127 - 0130 run with CEMU_SMASH4_NET_TAG=frame (as they were made).
+// 0137 (run 78: the guest's batches DK's real mispredictions, every batch's present now and then a frame behind): CEMU_SMASH4_NET_DELAY=auto
+// (the input delay raised from GekkoNet's round trip when the window opens; Smash4Net::AutoDelay). TestGame0137: the two processes over
+// N4's simulated link (50 ms +- 10, 1 % lost, 16 ms frames), auto against a fixed 2: the same frames and final G on both sides, the delay
+// raised on both before the frames the window opens at plus a second, far fewer loads; the corrections counted by what they changed and
+// whether the state changed; the recording played back. The game tests before it keep the fixed delay 2.
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0136 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0137 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -4362,6 +4367,7 @@ static void NetGameClose()
 	if (c == 0 && !r.gOk)
 	{
 		g_taken[s_frame] = (uint32)strtoul(cs.c_str(), nullptr, 16);
+		RbNdTaken(r, cs);                             // 0137: as Rb_StoreG
 		r.g = cs;
 		r.gOk = true;
 		g_closeTaken++;
@@ -4417,6 +4423,7 @@ static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msP
 }
 
 static bool g_gameTagFrame = true;                    // 0136: TestGame0127 - 0130 as they were made (CEMU_SMASH4_NET_TAG=frame)
+static bool g_gameDelayAuto = false;                  // 0137: CEMU_SMASH4_NET_DELAY=auto (TestGame0137 only)
 
 static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimLink& sim, const std::string& rec)
 {
@@ -4438,6 +4445,9 @@ static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimL
 	s_netReplayPath = rec;
 	s_netReach = 6;
 	s_netTagFrame = g_gameTagFrame;                   // 0136
+	s_netDelayAuto = g_gameDelayAuto;                 // 0137: the tests before 0137's with the fixed delay 2
+	s_netDelayMax = 4;
+	s_netDelayBase = 0;
 	g_taken.clear();
 	g_closeTaken = g_closeSkipped = g_closeCompared = g_closeMismatch = 0;
 	s_active = true;
@@ -4462,6 +4472,13 @@ static std::string GameSideText()
 		t += fmt::format("H {} {:08x}\n", sp, e.first);
 	for (auto& [f, cs] : g_taken)                     // 0136: each frame's last taken G
 		t += fmt::format("T {} {:08x}\n", f, cs);
+	{
+		const RbNdStats& d = s_ndSt;                  // 0137
+		t += fmt::format("K delay {}\nK delayAt {}\nK delayDecided {}\nK ndKinds {}\nK ndChanged {}\nK ndButtons {}\nK gRetaken {}\nK gDiffer {}\nK depthSum {}\n",
+			s_netCfg.delay, s_netDelayOpenAt, s_netDelayDecided ? 1 : 0, d.kind[0] + d.kind[1] + d.kind[2] + d.kind[3] + d.kind[4],
+			d.kindChanged[0] + d.kindChanged[1] + d.kindChanged[2] + d.kindChanged[3] + d.kindChanged[4], d.kind[0], d.gRetaken, d.gDiffer,
+			d.depth[0] + d.depth[1] + d.depth[2] + d.depth[3]);
+	}
 	t += fmt::format("K batchesOther {}\nK batchesSame {}\nK retaken {}\nK closeTaken {}\nK closeSkipped {}\nK closeCompared {}\nK closeMismatch {}\n",
 		s_ntSt.batchesOther, s_ntSt.batchesSame, s_ntSt.retaken, g_closeTaken, g_closeSkipped, g_closeCompared, g_closeMismatch);
 	const auto& st = s_net.GetStats();
@@ -6110,7 +6127,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0136" && build.size() >= 20);
+	CHECK(patches == "0101-0137" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6124,7 +6141,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0136, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0137, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6331,6 +6348,93 @@ static void TestGame0136()
 	s_netCfg = Smash4Net::Config();
 }
 
+// 0137 (run 78, docs/rollback-phase3.md "Run 78"): CEMU_SMASH4_NET_DELAY=auto against a fixed 2 over N4's simulated link (50 ms +- 10, 1 %
+// lost each way) at 16 ms a frame, the window opening at frame 60 (RB_FROM): both sides raise their delay once, before frame 60 + 60;
+// the same frames and final G on both sides; fewer loads; the corrections counted (by what they changed, whether the state changed;
+// GekkoNet's depth); the auto recording played back
+static void TestGame0137()
+{
+	using Smash4Net::Kind;
+	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+	s_netHashes.clear();
+	PPCInterpreter_t cpu{};
+	const uint64 N = 220, M = N - 30;
+	std::error_code ec;
+	const std::string rec = ActiveSettings::GetUserDataPath("rbtest_0137_auto.bin").string();
+	Smash4Net::SimLink sim;
+	CHECK(Smash4Net::SimLink::Parse("50,10,1", sim));
+	GameSide g[2][2];                                 // [0 fixed 2, 1 auto][host, guest]
+	g_gameTagFrame = false;
+	g_guestTaps = true;
+	const uint32 from0 = s_rbFrom;
+	for (int mode = 0; mode < 2; mode++)
+	{
+		g_gamePort = (uint16)(47600 + (getpid() % 1000) * 8 + mode * 2);
+		g_gameDelayAuto = mode == 1;
+		fs::remove(rec, ec);
+		ForkSides([&](bool host) {
+			GameSetup(host ? Kind::Host : Kind::Join, N, sim, mode ? rec : "");
+			s_rbFrom = 60;
+			GameRun(cpu, 1, N, 16);
+			RbNetEnd("the match ended");
+		}, g[mode]);
+		const uint64 same = SameFrames(g[mode][0], g[mode][1], 3, M), tsame = TakenSame(g[mode][0], g[mode][1], 3, M);
+		CHECK(same == M - 2 && tsame == M - 2);
+		for (int p = 0; p < 2; p++)
+		{
+			GameSide& s = g[mode][p];
+			CHECK(s.k.at("started") == 1 && s.k.at("desyncs") == 0 && s.k.at("tokenBad") == 0 && s.k.at("declinedNeeded") == 0);
+			CHECK(s.k.at("closeMismatch") == 0 && s.result.find("with no desync") != std::string::npos);
+			CHECK(s.k["ndKinds"] == s.k["batches"] && s.k["depthSum"] == s.k["batches"] && s.k["ndChanged"] <= s.k["ndKinds"]);
+			CHECK(s.k["gDiffer"] <= s.k["gRetaken"] && s.k["gRetaken"] == s.k["retaken"]);
+			if (mode == 0)
+				CHECK(s.k["delay"] == 2 && s.k["delayDecided"] == 0);
+			else
+				CHECK(s.k["delayDecided"] == 1 && s.k["delay"] >= 3 && s.k["delay"] <= 4 && s.k["delayAt"] >= 60 && s.k["delayAt"] <= 121);
+		}
+		printf("game (0137): CEMU_SMASH4_NET_DELAY=%s over %s at 16 ms a frame: %llu frames the same on both sides, the final taken G the same %llu; "
+			"delay %lld / %lld (decided at frame %lld / %lld); loads %lld / %lld; corrections changing the state %lld / %lld (buttons %lld / %lld); "
+			"G lines taken again %lld / %lld, different %lld / %lld\n", mode ? "auto" : "2", sim.Text().c_str(), (unsigned long long)same,
+			(unsigned long long)tsame, (long long)g[mode][0].k["delay"], (long long)g[mode][1].k["delay"], (long long)g[mode][0].k["delayAt"],
+			(long long)g[mode][1].k["delayAt"], (long long)g[mode][0].k["loads"], (long long)g[mode][1].k["loads"], (long long)g[mode][0].k["ndChanged"],
+			(long long)g[mode][1].k["ndChanged"], (long long)g[mode][0].k["ndButtons"], (long long)g[mode][1].k["ndButtons"],
+			(long long)g[mode][0].k["gRetaken"], (long long)g[mode][1].k["gRetaken"], (long long)g[mode][0].k["gDiffer"], (long long)g[mode][1].k["gDiffer"]);
+	}
+	const auto sum = [&](int mode, const char* key) { return g[mode][0].k[key] + g[mode][1].k[key]; };
+	CHECK(sum(0, "loads") > 0 && sum(1, "loads") * 2 < sum(0, "loads"));   // auto: under half the loads of the fixed 2
+	CHECK(sum(0, "gRetaken") > 0);
+	// the auto recording played back (GekkoReplaySession: the confirmed inputs, the raised delay's repeats in them)
+	g_gameDelayAuto = false;
+	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
+	GameRun(cpu, 1, N);
+	RbNetEnd("the match ended");
+	{
+		GameSide rp = ParseGameSide(GameSideText());
+		CHECK(SameFrames(g[1][0], rp, 3, M) == M - 2 && TakenSame(g[1][0], rp, 3, M) == M - 2 && s_netSt.desyncs == 0 && rp.k["started"] == 1);
+		CHECK(s_netResult.find("ended") == 0 && s_netResult.find("differs") == std::string::npos);
+		printf("game (0137): the auto recording played back: \"%s\"\n", s_netResult.c_str());
+	}
+	s_rbFrom = from0;
+	g_guestTaps = false;
+	g_gameTagFrame = true;
+	fs::remove(rec, ec);
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_active = false;
+	s_session = false;
+	s_frame = 0;
+	s_matchOver = false;
+	s_netTagFrame = false;
+	s_netCfg = Smash4Net::Config();
+}
+
 static void TestNetSettings()
 {
 	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_CHECK", "CEMU_SMASH4_NET_WINDOW", "CEMU_SMASH4_RB", "CEMU_SMASH4_RB_ATTRIB_AT",
@@ -6428,6 +6532,31 @@ static void TestNetSettings()
 	RbNetReadSettings();
 	CHECK(!s_netTagFrame);
 	unsetenv("CEMU_SMASH4_NET_TAG");
+	unsetenv("CEMU_SMASH4_NET_DELAY");
+	// 0137: the input delay auto (2, raised up to 4) by default; a number fixes it; the maximum 2 - 8
+	RbNetReadSettings();
+	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayMax == 4 && s_netDelayBase == 2);
+	setenv("CEMU_SMASH4_NET_DELAY", "3", 1);
+	RbNetReadSettings();
+	CHECK(!s_netDelayAuto && s_netCfg.delay == 3 && s_netDelayBase == 3);
+	setenv("CEMU_SMASH4_NET_DELAY", "AUTO", 1);
+	setenv("CEMU_SMASH4_NET_DELAY_MAX", "6", 1);
+	RbNetReadSettings();
+	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayMax == 6);
+	setenv("CEMU_SMASH4_NET_DELAY", "soon", 1);
+	setenv("CEMU_SMASH4_NET_DELAY_MAX", "20", 1);
+	RbNetReadSettings();
+	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayMax == 8);
+	setenv("CEMU_SMASH4_NET_DELAY_MAX", "0", 1);
+	RbNetReadSettings();
+	CHECK(s_netDelayMax == 2);
+	unsetenv("CEMU_SMASH4_NET_DELAY");
+	unsetenv("CEMU_SMASH4_NET_DELAY_MAX");
+	s_netDelayBase = 0;
+	// 0137: the delay from the round trip: a one-way trip's frames rounded up, within [lo, hi]
+	CHECK(Smash4Net::AutoDelay(0.f, 2, 4) == 2 && Smash4Net::AutoDelay(16.f, 2, 4) == 2 && Smash4Net::AutoDelay(100.f, 2, 4) == 3 &&
+		Smash4Net::AutoDelay(117.f, 2, 4) == 4 && Smash4Net::AutoDelay(250.f, 2, 4) == 4 && Smash4Net::AutoDelay(250.f, 2, 8) == 8 &&
+		Smash4Net::AutoDelay(140.f, 3, 2) == 3 && Smash4Net::AutoDelay(-5.f, 2, 4) == 2);
 	setenv("CEMU_SMASH4_NET", "replay", 1);
 	RbNetReadSettings();
 	CHECK(!s_netTagFrame);
@@ -6993,6 +7122,7 @@ int main()
 	TestGame0128();                                      // 0128
 	TestGame0130();                                      // 0130
 	TestGame0136();                                      // 0136
+	TestGame0137();                                      // 0137
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

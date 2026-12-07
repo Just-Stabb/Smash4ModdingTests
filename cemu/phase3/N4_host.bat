@@ -54,6 +54,11 @@ set CEMU_SMASH4_NET_SIM=50,10,1
 rem 0136: the pad records carry no frame tag (the default): GekkoNet rolls back only the frames it mispredicted.
 rem N4T_host.bat is the same session with CEMU_SMASH4_NET_TAG=frame (0125 - 0135's rollback on every predicted frame)
 set CEMU_SMASH4_NET_TAG=input
+rem 0137: the input delay from the link (the default, CEMU_SMASH4_NET_DELAY=auto): at the battle's opening each side sets its
+rem own delay to its one-way trip in frames (GekkoNet's round trip / 2), at least 2, at most 4 (CEMU_SMASH4_NET_DELAY_MAX): about 4
+rem on this simulated link, so the other side's inputs mostly come before their frame and fewer frames are rolled back.
+rem N4F_host.bat is the same session with the delay fixed at 2 (runs 70 - 78)
+set CEMU_SMASH4_NET_DELAY=auto
 rem marks this folder as the host's while it runs (the join bat refuses to run here)
 echo host> "%LOGDIR%\smash4_net_host.lock"
 echo.
@@ -67,7 +72,7 @@ echo    In the guest's window you play Mario by hand with the controller you pla
 echo    guest log says the C16 tape is on it; N4_join.bat reads it from N3J_smash4_probe.log). DK's C8 tape is on Cemu's controller 2 (kpad0).
 echo 3. Let it play through the victory screen and the results (press A to go on if a results screen stays) back to the main
 echo    menu in both windows, wait about a minute, then close both Cemus.
-echo What to look for: as N3, and how Mario feels to play (input delay 2 frames plus the simulated 50 ms): does he answer at once, snap after a correction, stutter? Both windows at 60?
+echo What to look for: as N3; are DK and Mario smooth in both windows; and how Mario feels to play (0137: input delay about 4 frames, the probe log's "[net] 0137: input delay" line, plus the simulated 50 ms): does he answer late, snap after a correction, stutter? Both windows at 60?
 echo This window renames the logs when Cemu closes: leave it open.
 echo.
 rem files left from an earlier session would be taken for this one's: set them aside

@@ -13,7 +13,7 @@ if not exist "Cemu.exe" (
 set "LOGDIR=%APPDATA%\Cemu"
 if exist "%~dp0portable\" set "LOGDIR=%~dp0portable"
 set "S="
-set /p "S=Which session's recording to play back (N1, N2, N3, N4 or N4T; Enter: N1)? "
+set /p "S=Which session's recording to play back (N1, N2, N3, N4, N4T or N4F; Enter: N1)? "
 if "%S%"=="" set "S=N1"
 if not exist "%LOGDIR%\%S%H_smash4_net_replay.bin" (
   echo %S%H_smash4_net_replay.bin isn't in Cemu's log folder ^(%LOGDIR%^). Run %S%_host.bat first ^(it writes it when its match ends^).

@@ -1439,6 +1439,73 @@ probe logs:
   live save of frame ...").
 `compare_checksums.py` over N4H_ / N4J_ checksum logs should find no differing G line.
 
+## Run 78: DK still choppy, Mario better (0137)
+
+Run 78: N4 on 0101 - 0136 (`CEMU_SMASH4_NET_TAG=input`, the default); N4T wasn't played. The user: "Mario was somewhat less choppy but
+DK seemed about the same as before". Both sides' files came (the guest's N4J and the host's N4H: smash4_probe.log, smash4_checksums.log,
+smash4_net_replay.bin, smash4_net_result.txt; both log.txt files stop at about 5.9 KB, Cemu's own log, not needed) and one clip. Both
+results: "ended at battle frame 3828 with no desync: the match ended".
+
+**The logs.**
+- 0136 as meant: corrections bringing the same inputs 0 on both sides; corrections bringing other inputs 1030 on the guest (27 % of
+  the frames; run 77 63 %) and 391 on the host (10 %); G lines taken again 607 / 252; the match's end held until final once on each
+  side. Pacing 59.7 (guest) and 60.1 (host) presents a second.
+- `[rb] 0136:` the presents right after a batch called the last pass's own lists 935 times on the guest, other lists only 95, none 0
+  (host 350 / 41 / 0); every other present called some list. So no present after a batch is empty.
+- What the corrections were (the recordings against the K lines; the recording's frame is the session's - 2): every guest batch has
+  port 1's records changing (DK, the host's C8 tape, an analog stick): buttons or kind 314, the stick only 716 (the largest change under
+  0.01 145, under 0.05 112, under 0.2 221, more 238). Every host batch has port 2's (Mario, the guest's live pad): buttons 146, the stick
+  by 0.2 or more 245 (a stick that jumps). Each side predicts the other player only, as it should.
+- Did they matter: a G line taken again after the batch differs from the frame's first for 215 of the guest's batches (21 %) and 133
+  of the host's (34 %). The tape's small stick moves (under 0.05: a quarter of the guest's batches) almost never change the state.
+
+**The clip** (Medal, 1134 frames passed through as recorded, the in-game timer as the clock). It's the guest's window: Mario is the
+fighter under the P2 tag and the local one. The stage and the camera (its scroll, measured on the bottom rows) are smooth. Per frame,
+lined up with the guest's K lines by the timer: at the present right after a batch the fighters are now and then a frame behind; Mario
+holds still on 24 % of those presents against 8 % of the others, also for batches that changed nothing. DK's marker could be tracked on
+too few frames for a share of his own.
+
+**Why Mario got better and DK didn't.** On the guest Mario is local and never predicted; what he shared with DK in run 77 was the
+batch's present, on 63 % of frames, now 27 %. DK is the guest's remote fighter: each of the guest's batches is one of his inputs
+arriving late, and the 21 % that change the state move him back on top of the stall. So the batches that are left are all DK's, and
+DK looks the same. (The host's window, not clipped, would show the mirror: Mario corrected, DK local.)
+
+**Why there are still that many**: the link. N4's simulated link holds each packet 50 ms (+- 10) each way, about 3.5 frames, and the
+input delay is 2 frames: an input reaches the other side after its frame ran on a prediction (the last input repeated), and the tape's
+stick moves on 46 % of the frames (run 77's count), so the prediction is often wrong. The fix is to give the input time to arrive: an
+input delay of the one-way trip.
+
+**0137** (`cemu/README.md`, "0137"): `CEMU_SMASH4_NET_DELAY=auto` (the default). When the prediction window opens (about frame 150,
+before the countdown's end) each side sets its own delay to `ceil(GekkoNet's average round trip / 2 / 16.7 ms)`, at least 2 and at
+most `CEMU_SMASH4_NET_DELAY_MAX` (4), with `gekko_set_local_delay` (GekkoNet repeats the side's last input over the frames added and
+drops the next old-delay's worth of local inputs once; the tape record is read for frame + delay, so the tape keeps its frames). About
+4 on N4's link. A number fixes the delay: `N4F_host.bat` / `N4F_join.bat` keep 2 for the A/B. Counted: `[net] 0137: input delay ...`
+at the decision (the round trip, its jitter, the one-way trip in frames, raised or kept) and every 600 frames `[net] ... 0137:` (the
+delay; corrections by what the other inputs changed, each with how many changed the state; G lines taken again / differing; rollbacks
+by frames re-run), so run 79 has per side, live, what the recordings had to be decoded for here.
+
+Tests: `TestGame0137` (two processes over loopback, 50 ms +- 10, 1 % lost: N4's link; the guest tapping), fixed 2 and auto: the same
+188 frames and final G lines on both sides; loads 66 / 23 fixed, 1 / 6 auto (delay 4, decided at the window's opening, frame 60 in
+the test); the counters add up; the auto recording replays. Both test files pass, also with AddressSanitizer and UBSan.
+
+Confidence: high on the numbers and that the remaining batches are the other side's real input changes arriving late; medium on how
+much smoother fewer batches make DK (the stall at a batch's present is still not understood; its rate is what 0137 cuts). If N4 (auto)
+is smooth and N4F (2) choppy, it was the rate; if N4 is still choppy with batches on a few percent of frames, the next step is the
+present after a batch itself.
+
+**Run 79: what to look for.** The build with 0137 (`patches-applied.txt` up to `0137-smash4-net-auto-delay.patch`). Two sessions on
+the same two Cemus, through the victory screen:
+1. N4 (`N4_host.bat`, then `N4_join.bat`: the delay auto). DK and Mario in each window; how Mario feels to play (about 4 frames of
+   delay plus the simulated link: late, snapping, stuttering?).
+2. N4F (`N4F_host.bat`, then `N4F_join.bat`: the delay fixed at 2, run 78's). The same.
+Send both sides' files of both sessions (N4H_ / N4J_ / N4FH_ / N4FJ_) and clips of both windows with the timer in view (or say which
+window a clip is). In the probe logs:
+- `[net] 0137: input delay 4 at frame ... (CEMU_SMASH4_NET_DELAY=auto, at most 4): GekkoNet's round trip ... ms ...; raised from 2` on
+  both sides in N4 (N4F: the 600-frame line says `2 (fixed)`);
+- the 600-frame `[net] ... 0137:` line: the corrections by kind and how many changed the state, per side; the batches (0135's line)
+  far fewer in N4 than in N4F;
+- the end: "ended ... with no desync" on both sides; `compare_checksums.py` over the two sides' logs finds no differing G line.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
