@@ -4571,7 +4571,10 @@ Checked here:
   `-Wall -Wextra`; 0101 - 0138 apply at `29f2f1f` and give the patched tree (git tree `99f6268`).
 - Not reproduced here: the picture. Run 80 is the evidence.
 
-Built with MSVC on Actions: (pending).
+Built with MSVC on Actions: run 47903889429 (commit b86a272; every step passed), artifact 16099057388 (`cemu-smash4-windows-x64`,
+sha256 `cbd09ac95bedcb5eda18b9da798506cc722b40eff2a9d7b36811978ecb2aeef9`). Checked: `patches-applied.txt` ends with
+`0138-smash4-delay-before-go-n4k.patch`, `built-from-commit.txt` says b86a272, `bats-included.txt` lists `N4K_host.bat` / `N4K_join.bat`
+(the same bytes as `cemu/phase3/`).
 
 ## Updating the base
 

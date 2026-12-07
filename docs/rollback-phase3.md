@@ -1559,7 +1559,7 @@ buttons (N4TH: 2283, 2163 of them only the tag).
   or repeated; 80 raw-data nodes stopped by the guard (without it: run 72's crash), 1412 nodes of another frame or kind let through
   (wrong draws in re-run passes, not presented), nothing run that isn't a node or an item.
 
-**Run 80: what to look for.** The build with 0138 (`patches-applied.txt` up to `0138-smash4-delay-before-go-n4k.patch`). Two sessions on
+**Run 80: what to look for.** The build with 0138 (Actions run 47903889429, artifact 16099057388; `patches-applied.txt` up to `0138-smash4-delay-before-go-n4k.patch`). Two sessions on
 the same two Cemus, through the victory screen:
 1. N4 (`N4_host.bat`, then `N4_join.bat`: the delay auto, the default draw path). DK and Mario in each window; how Mario feels (about 4
    frames of delay).
