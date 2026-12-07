@@ -213,6 +213,12 @@ class HvTest
         Sm4shCommand.Viewer.ScriptModifiers.Apply(res, 1, st.SelectMany(f => f.Writes));
         Check("Hitstun_Set (Target 12) to the preview as LASTHIT_HITSTUN; Status_Set listed",
               res.ScriptNotes.Count(n => n.Contains("Hitstun_Set")) + " " + res.ScriptNotes.Count(n => n.Contains("Status_Set") && n.Contains("listed")), "1 1");
+        // v1.7.40: Status_Set_Hold listed as Status_Set
+        st = Run(Hbx(0, 10) + "\nFRAME(Frames=2)\nStatus_Set_Hold(Target=2, Status=0x59, Hold=1, Frames=0)\n", out r);
+        res = Sm4shCommand.Viewer.KnockbackCalc.Calculate(new Sm4shCommand.Viewer.KnockbackInput { Hitbox = st[0].Hitboxes[0], TargetPercent = 100 });
+        Sm4shCommand.Viewer.ScriptModifiers.Apply(res, 1, st.SelectMany(f => f.Writes));
+        Check("Status_Set_Hold (Target 2) listed with the hit", res.ScriptNotes.Count(n => n.Contains("Status_Set_Hold") && n.Contains("listed")), 1);
+        st = Run(Hbx(0, 10) + "\nFRAME(Frames=2)\nHitstun_Set(Target=12, Frames=5)\nStatus_Set(Target=12, Status=0x5D)\nBody_State_Set(Target=0, State=0, Frames=3)\n", out r);
         Check("Body_State_Set(0, 0, 3) on FRAME 2: intangible game frames 2-4", string.Join("", st.Take(7).Select(f => f.Intangible ? "i" : ".").ToArray()), ".iii...");
     }
 

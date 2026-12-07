@@ -11150,6 +11150,22 @@
 "KBMin",
 "KBMax"
 ]
+},
+"C656BBA0": {
+"size": 5,
+"name": "Status_Set_Hold",
+"format": [
+0,
+0,
+0,
+0
+],
+"syntax": [
+"Target",
+"Status",
+"Hold",
+"Frames"
+]
 }
 }
 }

@@ -39,7 +39,10 @@ Steps (fighters/gigamac/README.md "Executable"):
    same addresses), so step9.rpx is no longer 12128c25 and everything after it changes with it; then
    10c. tools/gigamac_guard_hold_cave.py (GigaMac v24: the side special's guard point through the catch hold and the
    command throw: the guard cave's slot 43 answers 0x15F too; region gigamac_guard, past v15's cave).
-The status trail (status_trail_cave.py) and Mewtwo's cave are BASE's and untouched (no step hooks the panel chain).
+11. tools/status_trail_cave.py --v2 (status_trail v2, not Giga Mac's: Status_Set into a damage reaction 0x45 - 0x48 /
+   0x13A no longer held over the hit's own reaction; the new command Status_Set_Hold (Target, Status, Hold
+   0 auto / 1 always / 2 never, Frames); region status_trail, past v1's tables, which BASE carries). Mewtwo's cave is
+   BASE's and untouched (no step hooks the panel chain).
 """
 import hashlib
 import json
@@ -234,9 +237,17 @@ def main():
     # 10c. v24: the side special's guard point through the catch hold / command throw (slot 43 answers 0x15F too)
     import gigamac_guard_hold_cave as GH
     args = GH.args(K.Image(s10b).w)
-    final = os.path.join(work, 'cross_f.rpx')
-    patch(s10b, final, args, os.path.join(work, 'step10c_gigamac_guard_hold.args'))
+    s10c = os.path.join(work, 'step10c.rpx')
+    patch(s10b, s10c, args, os.path.join(work, 'step10c_gigamac_guard_hold.args'))
     drop(s10b)
+    print('step10c.rpx (GigaMac v24) sha1 %s' % sha1(s10c))
+
+    # 11. status_trail v2: damage reactions not held by default, Status_Set_Hold (region status_trail, past v1's tables)
+    import status_trail_cave as ST
+    args = ST.args_v2(K.Image(s10c).w)
+    final = os.path.join(work, 'cross_f.rpx')
+    patch(s10c, final, args, os.path.join(work, 'step11_status_trail_v2.args'))
+    drop(s10c)
     print('cross_f.rpx sha1 %s' % sha1(final))
 
 

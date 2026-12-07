@@ -321,7 +321,9 @@ namespace Sm4shCommand.Viewer
             THREAD_START = 0x4C0DBE48, THREAD_STOP = 0x1B492AD1,
             // v1.7.37
             HOLD = 0xAB0FC57C, EFFECT_LOOP = 0x17940AFE, STATUS_SET = 0x4F6B304E, HITSTUN_SET = 0x72D266EA, HITSTOP_SET = 0x0F4F6EF4,
-            BODY_STATE_SET = 0x83D8148C, ARMOR_SET = 0xE33213D8, GRAB_CLEAR = 0xF3A464AC, GRAB_DELETE = 0x2F08F54F;
+            BODY_STATE_SET = 0x83D8148C, ARMOR_SET = 0xE33213D8, GRAB_CLEAR = 0xF3A464AC, GRAB_DELETE = 0x2F08F54F,
+            // v1.7.40: Status_Set_Hold(Target, Status, Hold, Frames) (status_trail v2): listed as Status_Set
+            STATUS_SET_HOLD = 0xC656BBA0;
         const int GRAB_KEY = 100000;      // grab boxes' keys in the hitbox list (their own IDs: CatchModule's)
         static readonly HashSet<uint> VanillaHitboxes = new HashSet<uint> {
             0xDBDDC840 /* ATTACK_IND */, 0xBD04BDC3 /* ATTACK_FP_IND */, 0x97E2CEAA /* ATTACK_FP_IGNORE_THROW */,
@@ -1004,6 +1006,7 @@ namespace Sm4shCommand.Viewer
                     if (p.Count >= 3) EffectLoop(I(p[0]), I(p[1]), I(p[2]));
                     return true;
                 case STATUS_SET:
+                case STATUS_SET_HOLD:
                 case HITSTUN_SET:
                 case HITSTOP_SET:
                     {
@@ -1017,7 +1020,7 @@ namespace Sm4shCommand.Viewer
                         { w.Variable = (victim ? 0x0F000050u : 0x0F000040u) + (I(p[2]) != 0 ? 3u : 4u); w.Value = I(p[1]); }
                         else w.Variable = 0;
                         writes.Add(w);
-                        fx.Screen.Add(new ScreenEvent { Frame = gameFrame, Text = Text(cmd) + (target == 0 && cmd.Ident == STATUS_SET ? "  (this object: listed only)" : "  (listed; on a hit: the knockback preview)") });
+                        fx.Screen.Add(new ScreenEvent { Frame = gameFrame, Text = Text(cmd) + (target == 0 && (cmd.Ident == STATUS_SET || cmd.Ident == STATUS_SET_HOLD) ? "  (this object: listed only)" : "  (listed; on a hit: the knockback preview)") });
                         return true;
                     }
                 case BODY_STATE_SET:    // Body_State_Set(0, State, Frames): this object intangible / invincible for Frames

@@ -45,6 +45,11 @@ On the user's gkb23_cem18 + status trail (sha1 `0dd953f0207edf111293bfadfbbbe73e
    `10d74fb14a8ed7e696dc9050e7eb055adc0335bd` ("GigaMac v23" below; step 10a `ce92a8f1`). v24: on the new step 9, 10a
    `e98cfd76`, 10b `5f4ea016`, then 10c `gigamac_guard_hold_cave.py` (the side special's guard point through the hold:
    the guard cave's slot 43 answers 0x15F too), giving `ef77337a5716d84bc7ac070d7ede305bf10195c0` ("GigaMac v24").
+11. `status_trail_cave.py --v2` (not Giga Mac's own: status_trail v2, `docs/acmd-extra-commands.md` "Status_Set_Hold"):
+   a Status_Set into a damage reaction (0x45 - 0x48, 0x13A) is no longer held over the hit's own reaction, and the new
+   command Status_Set_Hold (Hold 0 auto / 1 always / 2 never, Frames). 266 words at 0x04C11F00 - 0x04C1230C (region
+   status_trail, past v1's tables) and 7 re-pointed words, giving `d23e83f5c29906284849831527ecbdb23bd77acd`
+   (`StatusSet_damage_fix.zip`); the same patch applied to v24's own exe gives it byte for byte.
 
 Result: sha1 `be919098576bf1943422ce1d5f11a8a4f717771d` (steps: `726ffd77`, `57fe4512`, `de3a0873`, `5c1f84b1`). Tests
 (each against the right original, `kind_expand_incremental.py test` for the kind_expand family): `gigamac_test.py` 0
