@@ -4500,7 +4500,9 @@ Checked here:
   `29f2f1f` and give the patched tree (git tree `ad30aaf`).
 - Not reproduced here: the chop itself (the harness has no renderer) and the feel of 4 frames of delay. Run 79 is the evidence.
 
-Built with MSVC on Actions: (pending).
+Built with MSVC on Actions: run 47895679792 (commit 669c669; every step passed), artifact 16094819636 (`cemu-smash4-windows-x64`,
+sha256 `c98190ac87233f154dbf7fad2aae88bafe3de4509783a541204fe1159ef1cb5f`). Its `patches-applied.txt` should end with
+`0137-smash4-net-auto-delay.patch`, `built-from-commit.txt` say 669c669, and `bats-included.txt` list `N4F_host.bat` / `N4F_join.bat`.
 
 ## Updating the base
 

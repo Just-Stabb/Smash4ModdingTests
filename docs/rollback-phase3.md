@@ -1493,7 +1493,7 @@ much smoother fewer batches make DK (the stall at a batch's present is still not
 is smooth and N4F (2) choppy, it was the rate; if N4 is still choppy with batches on a few percent of frames, the next step is the
 present after a batch itself.
 
-**Run 79: what to look for.** The build with 0137 (`patches-applied.txt` up to `0137-smash4-net-auto-delay.patch`). Two sessions on
+**Run 79: what to look for.** The build with 0137 (Actions run 47895679792, artifact 16094819636; `patches-applied.txt` up to `0137-smash4-net-auto-delay.patch`). Two sessions on
 the same two Cemus, through the victory screen:
 1. N4 (`N4_host.bat`, then `N4_join.bat`: the delay auto). DK and Mario in each window; how Mario feels to play (about 4 frames of
    delay plus the simulated link: late, snapping, stuttering?).
