@@ -32,7 +32,8 @@ REGIONS = [
     ('cementoss', 0x04BF8000, 0x04BFD000, 'tools/cementoss_cave.py',
      'Cementoss\'s cave, region 1: code (CAVE - LIMIT)'),
     ('weapon_data', 0x04BFD000, 0x04BFE800, 'tools/weapon_expand_append.py',
-     'the appended weapon kinds\' data (--append-at 0x04BFD000 --append-limit 0x04BFE800; used to 0x04BFE258)'),
+     'the appended weapon kinds\' data (--append-at 0x04BFD000 --append-limit 0x04BFE800; used to 0x04BFE258; GigaMac v23\'s Platinum '
+     '0x04BFE260 - 0x04BFE7C0: tools/gigamac_exe_build.py step 10)'),
     ('cementoss_bss', 0x04BFE800, 0x04C00000, 'tools/cementoss_cave.py', 'region 1\'s tables (.bss, zero in the RPX)'),
     ('cementoss2', 0x04C00000, 0x04C0C000, 'tools/cementoss_cave.py',
      'Cementoss\'s cave, region 2: .text.cave2, all its read-only data and .data (CAVE2 - LIMIT2)'),
@@ -59,7 +60,9 @@ REGIONS = [
     ('gigamac_nspec', 0x04C18000, 0x04C19000, 'tools/gigamac_nspec_cave.py',
      'GigaMac v18: the neutral special\'s line (wins every clank, meets every projectile) and body boxes (projectiles '
      'lose on them, the guard mark) for kind 0x49: the clank pass\'s mask test and the clank compare hooked; the text '
-     'grows to here'),
+     'grows to here'),    ('gigamac_dspec', 0x04C19000, 0x04C1A000, 'tools/gigamac_dspec_cave.py',
+     'GigaMac v23: SLOT_FACE (user variable 0x3CE: turn the fighter in a slot right / left; the down special\'s pull), '
+     'hooked on hv_var\'s chain; the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

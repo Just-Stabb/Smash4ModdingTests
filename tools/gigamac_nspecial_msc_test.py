@@ -40,7 +40,7 @@ Checked (N: the neutral special, C: Crash Run):
 - N7 (--acmd) the scripts: game 0x239 / 0x24D empty, the effect scripts tools/gigamac_neutral_special.py writes (blue,
   the line growing with the hitbox (v19): its 8 nearest particles on ACMD frame 4 = the hitbox's first (half-length)
   frame, the far 8 on 5 = its full-length frame, ended on 8), every other script as IN_DIR's (v19's nair:
-  tools/gigamac_nair_msc_test.py); each command formats and parses back to the same bytes; the files re-encode to
+  tools/gigamac_nair_msc_test.py; v23: not the down special's, tools/gigamac_dspecial_msc_test.py); each command formats and parses back to the same bytes; the files re-encode to
   themselves;
   v20: the shockwave (0x1000001) once on ACMD frame 4: YRot 180 (back along the arm), just ahead of the fist, at
   its height, size 0.25, white (765 x 3);
@@ -858,6 +858,7 @@ FIST_C_G, FIST_C_A = 22.5, 25.2   # v20: the fist's centre (RHaveN) along bone 0
 
 def acmd_checks(din, dout):
     import acmd
+    import gigamac_down_special as GD
     import gigamac_neutral_special as NSP
     from gigamac_side_special import cmd
     d = open(os.path.join(din, 'motion.mtable'), 'rb').read()
@@ -869,6 +870,8 @@ def acmd_checks(din, dout):
         g = acmd.ACMDFile.load(os.path.join(din, kind + '.bin'))
         check('N7: %s.bin re-encodes to itself' % kind, f.encode() == raw)
         mine = {mt[sl] for (k, sl) in want if k == kind}
+        # v23: the down special's own scripts (tools/gigamac_down_special.py; checked in gigamac_dspecial_msc_test.py)
+        mine |= {mt[sl] for (k, sl) in GD.body_scripts() if k == kind}
         other = [h for h in set(f.scripts) | set(g.scripts) if h not in mine and
                  (h not in f.scripts or h not in g.scripts or
                   b''.join(c.encode() for c in f.scripts[h]) != b''.join(c.encode() for c in g.scripts[h]))]

@@ -1117,6 +1117,12 @@ A block with a problem is skipped and reported in the log at startup.
   Commands overview and in Float_Var_Compare's / SET_FLOAT's help with examples; rebuilt (xbuild, 0 errors) and
   `new_var_test.cs` (its filter widened to those two commands for the run): every new example compiles and round-trips
   (Float_Var_Compare 3, SET_FLOAT 2, the aliases resolved), 58 commands with help.
+- Giga Mac v23 (data only, no code change: Events.cfg, param_labels.json, Aliases/variables.txt, the position-variable
+  tooltips, ModAnimNames.txt): SLOT_FACE (0x0F0003CE, Giga Mac v23's executable: tools/gigamac_dspec_cave.py) named in
+  the aliases and tooltips and documented in Rotation_Set's help (examples 4 - 6) and the New Commands overview; Giga
+  Mac Platinum's four scripts (PlatinumTapR / HoldR / TapL / HoldL, with their "->" animation lines) and the down
+  special's slots in ModAnimNames.txt. Rebuilt (xbuild, 0 errors); `new_var_test.cs`: every New Commands example compiles
+  and round-trips (Rotation_Set's 7 with SLOT_FACE), 62 commands with help.
 - v1.4.10 (Mono, the same `new_var_test.cs`, counts updated): Events.cfg loads with no errors (620 commands, 36 with help); Gravity_Set's 4 examples (its `GRAVITY` alias included) compile and round-trip; everything below still passes (134 checks, 0 failures).
 - v1.4.9 (Mono, `new_var_test.cs`): Events.cfg loads with no errors (619 commands, 9 group help blocks, 35 commands with
   help); New_Var's bytes, text and round trip; defaults, positional and numeric forms, a name used above its

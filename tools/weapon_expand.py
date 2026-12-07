@@ -165,6 +165,8 @@ def load_weapons(path, img):
                     r.setdefault('spawn_from', {})[nk] = spec['spawn_from']
                 if 'flags_set' in spec:
                     r.setdefault('flags_set', {})[nk] = K.num(spec['flags_set'])
+                if 'params' in spec:            # its param entries (weapon_expand_append: a static getter)
+                    r.setdefault('params', {})[nk] = [K.num(x) for x in spec['params']]
                 if 'on_hit' in spec:
                     r.setdefault('on_hit', {})[nk] = int(spec['on_hit'])
                     r.setdefault('on_hit_bits', {})[nk] = K.num(spec.get('on_hit_bits', HIT_BITS))

@@ -722,8 +722,11 @@ int func_43()
         {
             if (func_72(global27))
             {
-                func_16(0x155, 0x1);
-                return 0x1;
+                if (gm_dl_ok()) // v23: not on the ground while the stand is out
+                {
+                    func_16(0x155, 0x1);
+                    return 0x1;
+                }
             }
         }
     }
@@ -1252,8 +1255,11 @@ int func_58()
         {
             if (func_72(global27))
             {
-                func_16(0x155, 0x1);
-                return 0x1;
+                if (gm_dl_ok()) // v23: not on the ground while the stand is out
+                {
+                    func_16(0x155, 0x1);
+                    return 0x1;
+                }
             }
         }
     }
@@ -1790,6 +1796,7 @@ void func_82()
     gm_solid_update(); // solid while walking (v15)
     gm_ss_quake_update(); // the side special throw's long quake (v16)
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
+    gm_pl_update(); // v23: the down special's stand (its hold / tap, its pull, the lockout)
 }
 
 float func_83()
@@ -13419,8 +13426,11 @@ void func_675()
             {
                 if (global24 & 0x8000)
                 {
-                    func_16(0x155, 0x1);
-                    return 0x1;
+                    if (gm_dl_ok()) // v23: not on the ground while the stand is out
+                    {
+                        func_16(0x155, 0x1);
+                        return 0x1;
+                    }
                 }
             }
         }
@@ -33845,8 +33855,11 @@ void func_1999()
             {
                 if (func_72(global27))
                 {
-                    func_16(0x155, 0x1);
-                    return;
+                    if (gm_dl_ok()) // v23: not on the ground while the stand is out
+                    {
+                        func_16(0x155, 0x1);
+                        return;
+                    }
                 }
             }
         }
@@ -37685,65 +37698,18 @@ int func_2309()
 
 void func_2310()
 {
-    WorkModule(0x2711, 0x2100000d);
+    gm_dl_begin(); // v23: the stand on the ground, the slam in the air
     func_78(func_2311);
 }
 
 void func_2311()
 {
-    if (MotionModule(0x2712))
-    {
-        if (global18 == 0)
-        {
-            func_16(0, 0);
-            return;
-        }
-        if (global18 == 0x2)
-        {
-            func_16(0xe, 0);
-            return;
-        }
-    }
-    if (global18 == 0)
-    {
-        GroundModule(0x2710, 0x2);
-        if (WorkModule(0x10, 0x2100000d))
-        {
-            func_24(0x285);
-            KineticModule(0x3);
-        }
-        else
-        {
-            func_22(0x285, 0, 1.0f);
-            WorkModule(0x2710, 0x2100000d);
-        }
-    }
-    else
-    {
-        GroundModule(0x2710, 0x5);
-        if (WorkModule(0x10, 0x2100000d))
-        {
-            func_24(0x28d);
-        }
-        else
-        {
-            func_22(0x28d, 0, 1.0f);
-            WorkModule(0x2710, 0x2100000d);
-        }
-    }
-    if (WorkModule(0x10, 0x2100000e))
-    {
-        MotionModule(0x4, WorkModuleF(0, 0x8000017));
-    }
-    else
-    {
-        MotionModule(0x4, 1.0f);
-    }
+    gm_dl_loop(); // v23
 }
 
 void func_2312()
 {
-    
+    gm_dl_end(); // v23
 }
 
 int func_2313()
@@ -38432,7 +38398,7 @@ int gm_ar_fwd()
 
 int gm_ar_family(int s)
 {
-    if (s == 0xe || s == 0xa || s >= 0x27 && s <= 0x33 || s == 0x152 || s == 0x157 || s == 0x155)
+    if (s == 0xe || s == 0xa || s >= 0x27 && s <= 0x33 || s == 0x152 || s == 0x157) // v23: not 0x155 (the slam's own)
     {
         return 0x1;
     }
@@ -41144,4 +41110,587 @@ void gm_cr_shift()
     {
         gm_cr_stop();
     }
+}
+
+
+// ===================================================================
+// GigaMac v23 (fighters/gigamac/README.md "GigaMac v23"): the down special.
+// On the ground: Giga Mac Platinum, a semi-transparent purple Giga Mac (his article 4: weapon kind 0x1A9 "platinum",
+// tools/gigamac_down_special.py), comes out in front of him with its back to the camera and breathes in (Star
+// Platinum's "Beat in a single breath!"): a giant area (its hitbox, the article's game script: a capsule from 12 behind
+// it to 64 ahead, 26 round, 24 up, its bottom 2 under his feet) that hits weakly (2 %, set knockback 10 whatever the %:
+// Hitbox_KB_Limit 10 / 10, HitstunMul -24: 28 frames of stun) and pulls every fighter in it toward the stand (here,
+// position writes: through invincibility and shields, never a fighter at the ledge). Tapped (special let go by move
+// frame 8): the hit on the stand's frame 10 and a short pull (14 units toward the point 12 ahead of the stand, over 6
+// frames); held: the hit on its frame 30 and the pull to that point whatever the distance (10 frames). He is actionable
+// after his own animation (SpecialLw at gm_dl_rate(): 30 frames); the stand stays out to its end (40 / 64 frames) and
+// the down special can't be used on the ground again until it is gone (gm_pl_t). A pulled fighter faces him every pull
+// frame (SLOT_FACE, tools/gigamac_dspec_cave.py) and one in hitstun or tumble before the hit is pulled in DamageFly.
+// In the air: no stand; a slam (SpecialAirLw: tools/gigamac_down_special.py's slam animation) with gm_dl_start()
+// frames of startup in a short hop (his X speed x gm_dl_keep() kept), then a fast fall with a body hit (ids 0 / 1:
+// sends away from him, 12 %) out from the slam's first frame to the landing, however long the fall (no ledge grab, no
+// end in the air: off stage it falls to the blast zone); the landing (SpecialLwHit: the landing animation, 40 frames of
+// lag) hits grounded fighters on his floor (ids 2 / 3, Ground/Air 1, 2 up from his feet: on his own ground only) and
+// bounces them toward him.
+// ===================================================================
+// Its state is in his own variables (no globals: the file keeps 128, v22 used 123; VAR_0 - 23 are his MSC's alone, all
+// reset at a KO): VAR_0 frames since the stand was made (1 on its frame; 0: none out), VAR_1 the fighters pulled (bit
+// s: player slot s + 1), VAR_2 of them those in hitstun or tumble before the hit, VAR_3 pull frames done, VAR_4 his
+// facing then; VAR_25 the mode (0 undecided, 1 tapped, 2 held), VAR_26 / 27 the stand's place (world): the article
+// reads those three (VAR_24 - 31: any object can, docs/acmd-extra-commands.md "Shared variables"). The status's: VAR_8
+// the phase, VAR_9 its frames, VAR_10 the landing's frames, VAR_11 the landing hit out, VAR_12 the slam's X speed.
+float gm_v(int n)
+{
+    return WorkModuleF(0, 0x0f000300 + n);
+}
+int gm_vi(int n)
+{
+    return (int)(WorkModuleF(0, 0x0f000300 + n) + 0.5f);
+}
+void gm_vs(int n, float v)
+{
+    WorkModule(0, v + 0, 0x0f000300 + n);
+}
+int gm_pl_t() { return gm_vi(0); }
+int gm_pl_mode() { return gm_vi(25); }
+int gm_pl_tg() { return gm_vi(1); }
+int gm_pl_fly() { return gm_vi(2); }
+int gm_pl_k() { return gm_vi(3); }
+float gm_pl_lr() { return gm_v(4); }
+float gm_pl_x() { return gm_v(26); }
+float gm_pl_y() { return gm_v(27); }
+
+int gm_pl_article() { return 0x4; }        // his article list's index (tools/extra_kinds.json gigamac "platinum")
+float gm_pl_ahead() { return 14.0f; }      // the stand's X ahead of him
+int gm_pl_decide() { return 8; }           // gm_pl_t (= move frame) the special button is read: held -> the hold
+// the stand's hit (its game script's frame: TapR / HoldR 10 / 30)
+int gm_pl_hit(int m)
+{
+    if (m == 0x2)
+    {
+        return 30;
+    }
+    return 10;
+}
+// its motion's length (it removes itself at its end) + 2
+int gm_pl_len(int m)
+{
+    if (m == 0x2)
+    {
+        return 66;
+    }
+    return 42;
+}
+// the area: the stand's hitbox (a capsule along its facing from gm_pl_z0() to gm_pl_z1(), gm_pl_cy() up, radius
+// gm_pl_r()), + gm_pl_margin() for the fighter's body; a fighter's point gm_pl_body() above its feet
+float gm_pl_z0() { return -12.0f; }
+float gm_pl_z1() { return 64.0f; }
+float gm_pl_cy() { return 24.0f; }
+float gm_pl_r() { return 26.0f; }
+float gm_pl_margin() { return 2.0f; }
+float gm_pl_body() { return 6.0f; }
+float gm_pl_front() { return 12.0f; }      // the pull's point: this far ahead of the stand, at its feet
+float gm_pl_tap_d() { return 14.0f; }      // the tap's pull: this far at most
+int gm_pl_tap_n() { return 6; }            // ... over this many frames
+int gm_pl_hold_n() { return 10; }          // the hold's pull: to the point in this many frames
+int gm_pl_fly_st() { return 0x47; }        // DamageFly
+
+float gm_pl_abs(float x)
+{
+    if (x < 0)
+    {
+        return -x;
+    }
+    return x;
+}
+
+// at the ledge: the ledge statuses (catch to the ledge jumps, a tether's hang) or the situation 1
+int gm_pl_ledge(int s)
+{
+    int st;
+    st = (int)WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+    if (st >= 0x72 && st <= 0x7a || st == 0xf3 || st == 0xf4 || st == 0x108)
+    {
+        return 0x1;
+    }
+    return WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + 0x16) == 1.0f;
+}
+
+// a fighter that can be pulled: present, not him (his own place), not KO'd
+int gm_pl_other(int s)
+{
+    int st;
+    if (WorkModuleF(0, 0x0f000023 + 0x4 * s) == 0.0f)
+    {
+        return 0;
+    }
+    if (WorkModuleF(0, 0x0f000020 + 0x4 * s) == PostureModuleF(0x1) && WorkModuleF(0, 0x0f000021 + 0x4 * s) == PostureModuleF(0x2))
+    {
+        return 0;
+    }
+    st = (int)WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+    return st != 0xb1 && st != 0xb2;
+}
+
+// in the area: the fighter's point within gm_pl_r() + gm_pl_margin() of the capsule's segment
+int gm_pl_in(int s)
+{
+    float ax;
+    float bx;
+    float cy;
+    float px;
+    float py;
+    float lo;
+    float hi;
+    float dx;
+    float dy;
+    float r;
+    ax = gm_pl_x() + gm_pl_lr() * gm_pl_z0();
+    bx = gm_pl_x() + gm_pl_lr() * gm_pl_z1();
+    cy = gm_pl_y() + gm_pl_cy();
+    px = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+    py = WorkModuleF(0, 0x0f000021 + 0x4 * s) + gm_pl_body();
+    lo = ax;
+    hi = bx;
+    if (bx < ax)
+    {
+        lo = bx;
+        hi = ax;
+    }
+    dx = 0.0f;
+    if (px < lo)
+    {
+        dx = lo - px;
+    }
+    else if (px > hi)
+    {
+        dx = px - hi;
+    }
+    dy = py - cy;
+    r = gm_pl_r() + gm_pl_margin();
+    return dx * dx + dy * dy <= r * r;
+}
+
+// in hitstun (its frames left) or a damage / tumble status before the hit
+int gm_pl_hurt(int s)
+{
+    int st;
+    if (WorkModuleF(0, 0x0f000040 + 0x8 * (s + 0x3)) > 0.0f)
+    {
+        return 0x1;
+    }
+    st = (int)WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+    return st >= 0x45 && st <= 0x4c;
+}
+
+int gm_pl_bit(int s)
+{
+    int b;
+    int i;
+    b = 0x1;
+    i = 0;
+    while (i < s)
+    {
+        b = b * 0x2;
+        i += 1;
+    }
+    return b;
+}
+
+// the down special's ground move, move frame 1: the stand's place and his facing in VAR_25 - 27 for the article, its
+// spawn code in VAR_24 (taken by the article: fighters/gigamac/weapons/platinum.c), the article made
+void gm_pl_spawn()
+{
+    float lr;
+    lr = PostureModuleF(0);
+    gm_vs(4, lr);
+    gm_vs(26, PostureModuleF(0x1) + lr * gm_pl_ahead());  // VAR_26 / 27: the place
+    gm_vs(27, PostureModuleF(0x2));
+    gm_vs(0, 1.0f);
+    gm_vs(25, 0.0f);                             // VAR_25: the mode (0 undecided, 1 tap, 2 hold)
+    gm_vs(1, 0.0f);
+    gm_vs(2, 0.0f);
+    gm_vs(3, 0.0f);
+    gm_vs(24, 1.0f);                             // VAR_24: the spawn code
+    ArticleModule(0x2710, gm_pl_article());
+}
+
+// the targets, the frame before the stand's hit
+void gm_pl_select()
+{
+    int s;
+    int tg;
+    int fly;
+    s = 0;
+    tg = 0;
+    fly = 0;
+    while (s < 0x8)
+    {
+        if (gm_pl_other(s) && !gm_pl_ledge(s) && gm_pl_in(s))
+        {
+            tg = tg | gm_pl_bit(s);
+            if (gm_pl_hurt(s))
+            {
+                fly = fly | gm_pl_bit(s);
+            }
+        }
+        s += 1;
+    }
+    gm_vs(1, (float)tg);
+    gm_vs(2, (float)fly);
+}
+
+// a pull frame on slot s: toward the point (tap: gm_pl_tap_d() / gm_pl_tap_n() a frame at most; hold: the rest of the
+// way over the frames left), X only on the ground; facing him
+void gm_pl_move(int s, int left)
+{
+    float px;
+    float py;
+    float x;
+    float y;
+    float dx;
+    float dy;
+    float d;
+    float step;
+    float k;
+    int ground;
+    px = gm_pl_x() + gm_pl_lr() * gm_pl_front();
+    py = gm_pl_y();
+    x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+    y = WorkModuleF(0, 0x0f000021 + 0x4 * s);
+    ground = WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + 0x16) == 0.0f;
+    dx = px - x;
+    dy = py - y;
+    if (ground)
+    {
+        dy = 0.0f;
+    }
+    if (gm_pl_mode() == 0x2)
+    {
+        k = 1.0f / (float)left;
+        dx = dx * k;
+        dy = dy * k;
+    }
+    else
+    {
+        d = MathF(0, dx * dx + dy * dy);
+        step = gm_pl_tap_d() / (float)gm_pl_tap_n();
+        if (d > step)
+        {
+            dx = dx * step / d;
+            dy = dy * step / d;
+        }
+    }
+    WorkModule(0, x + dx, 0x0f000020 + 0x4 * s);
+    if (!ground)
+    {
+        WorkModule(0, y + dy, 0x0f000021 + 0x4 * s);
+    }
+    if (PostureModuleF(0x1) >= x + dx)
+    {
+        WorkModule(0, (float)(s + 0x1), 0x0f0003ce);     // SLOT_FACE: + right (toward him)
+    }
+    else
+    {
+        WorkModule(0, (float)(-(s + 0x1)), 0x0f0003ce);
+    }
+}
+
+void gm_pl_reset()
+{
+    gm_vs(0, 0.0f);
+    gm_vs(25, 0.0f);
+    gm_vs(1, 0.0f);
+    gm_vs(2, 0.0f);
+    gm_vs(3, 0.0f);
+}
+
+// per frame (func_82), whatever his status: the hold / tap decision, the targets, the pull, the lockout's end
+void gm_pl_update()
+{
+    int s;
+    int n;
+    int h;
+    int st;
+    int t;
+    int m;
+    int k;
+    int tg;
+    int fly;
+    t = gm_pl_t();
+    if (t <= 0)
+    {
+        return;
+    }
+    st = (int)WorkModuleF(0, 0x0f0000a2);
+    if (st == 0xb1 || st == 0xb2)
+    {
+        gm_pl_reset();                          // KO'd: the stand is gone with him (it removes itself)
+        return;
+    }
+    t += 1;
+    gm_vs(0, (float)t);
+    m = gm_pl_mode();
+    if (m == 0 && t >= gm_pl_decide())
+    {
+        m = 0x1;
+        if (global4 == 0x155 && global18 == 0 && ControlModule(0x2712, 0x1))
+        {
+            m = 0x2;
+        }
+        gm_vs(25, (float)m);
+    }
+    if (m == 0)
+    {
+        return;
+    }
+    h = gm_pl_hit(m);
+    if (t == h - 0x1)
+    {
+        gm_pl_select();
+    }
+    n = gm_pl_tap_n();
+    if (m == 0x2)
+    {
+        n = gm_pl_hold_n();
+    }
+    k = gm_pl_k();
+    tg = gm_pl_tg();
+    fly = gm_pl_fly();
+    if (t > h && k < n && tg)
+    {
+        s = 0;
+        while (s < 0x8)
+        {
+            if (tg & gm_pl_bit(s))
+            {
+                if (!gm_pl_other(s) || gm_pl_ledge(s))
+                {
+                    tg = tg & (0xff - gm_pl_bit(s));    // gone, or caught the ledge: let go
+                }
+                else
+                {
+                    if (k == 0 && fly & gm_pl_bit(s))
+                    {
+                        WorkModule(0, (float)gm_pl_fly_st(), 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+                    }
+                    gm_pl_move(s, n - k);
+                }
+            }
+            s += 1;
+        }
+        gm_vs(1, (float)tg);
+        gm_vs(3, (float)(k + 0x1));
+    }
+    if (t >= gm_pl_len(m))
+    {
+        gm_pl_reset();
+    }
+}
+
+// the entry points' test: on the ground only while no stand is out
+int gm_dl_ok()
+{
+    if (global18 == 0 && gm_pl_t() > 0)
+    {
+        return 0;
+    }
+    return 0x1;
+}
+
+// ---- the status (0x155: pre func_2309, main func_2310, loop func_2311, end func_2312)
+// VAR_8 the phase: 0 the ground move, 1 the slam's startup, 2 the slam's fall (body hit out), 3 the landing; VAR_9 frames
+// in the status (1 on its main's frame); VAR_10 the landing's frames; VAR_11 1 while the landing hit is out; VAR_12 the
+// slam's X speed
+int gm_dl_ph() { return gm_vi(8); }
+
+float gm_dl_rate() { return 2.25f; }         // SpecialLw (63 frames: its end read at frame 62) in 30
+int gm_dl_start() { return 18; }            // the slam's startup: the body hit from this move frame
+float gm_dl_keep() { return 0.6f; }         // the X speed kept into the slam
+float gm_dl_drag() { return 0.985f; }       // ... a frame (the fall: some momentum)
+float gm_dl_hop() { return 1.4f; }          // the startup's hop
+float gm_dl_hop_g() { return 0.15f; }       // ... its gravity
+float gm_dl_fall_g() { return 0.35f; }      // the fall's gravity
+float gm_dl_fall_max() { return 5.0f; }     // ... its speed at most
+float gm_dl_slam_end() { return 26.0f; }    // the slam animation's last frame (held for the fall)
+int gm_dl_land_hit() { return 2; }          // the landing hit's frames
+// the body hit (ids 0 ahead / 1 behind: FacingRestrict 3 / 4, both away from him): 12 %, 45 degrees, KBG 75, BKB 45
+float gm_dl_dmg() { return 12.0f; }
+int gm_dl_ang() { return 45; }
+int gm_dl_kbg() { return 75; }
+int gm_dl_bkb() { return 45; }
+// the landing hit (ids 2 ahead / 3 behind: FacingRestrict 3 / 4 with 120 degrees: up and back toward him), grounded
+// fighters only (Ground/Air 1), 2 up from his feet (radius 4: his own floor)
+float gm_dl_ldmg() { return 6.0f; }
+int gm_dl_lang() { return 120; }
+int gm_dl_lkbg() { return 30; }
+int gm_dl_lbkb() { return 60; }
+float gm_dl_lreach() { return 26.0f; }
+
+void gm_dl_box(int id, float dmg, int ang, int kbg, int bkb, float r, float y, float z, float y2, float z2, int ga, int fr)
+{
+    AttackModule(0x272c, id, 0, 0, dmg, ang, kbg, 0, bkb, r, 0.0f, y, z, 0, 0.0f, 1.0f, 1.0f, 0x1, 0, 0, 0x2, 0x1, ga,
+                 0x1, 0x4, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, fr, 0, 0, 0, 0, 0, 0.0f, y2, z2);
+}
+
+void gm_dl_body()
+{
+    gm_dl_box(0, gm_dl_dmg(), gm_dl_ang(), gm_dl_kbg(), gm_dl_bkb(), 9.0f, 4.0f, 4.0f, 20.0f, 4.0f, 0x3, 0x3);
+    gm_dl_box(0x1, gm_dl_dmg(), gm_dl_ang(), gm_dl_kbg(), gm_dl_bkb(), 9.0f, 4.0f, -4.0f, 20.0f, -4.0f, 0x3, 0x4);
+}
+
+void gm_dl_land()
+{
+    gm_dl_box(0x2, gm_dl_ldmg(), gm_dl_lang(), gm_dl_lkbg(), gm_dl_lbkb(), 4.0f, 2.0f, 2.0f, 2.0f, gm_dl_lreach(), 0x1,
+              0x3);
+    gm_dl_box(0x3, gm_dl_ldmg(), gm_dl_lang(), gm_dl_lkbg(), gm_dl_lbkb(), 4.0f, 2.0f, -2.0f, 2.0f, -gm_dl_lreach(),
+              0x1, 0x4);
+    gm_vs(11, 1.0f);
+}
+
+// the slam's kinetics, every frame: no air control, no motion movement, his X on energy 3 (the X cap off), the hop's /
+// the fall's gravity
+void gm_dl_kin()
+{
+    KineticModule(0x11, 0, 0, 0);
+    KineticModule(0xc, 0);
+    KineticModule(0x11, 0x2, 0, 0);
+    KineticModule(0xc, 0x2);
+    KineticModule(0x11, 0x3, gm_v(12), 0);
+    KineticModule(0xb, 0x3);
+    KineticModule(0xb, 0x1);
+    if (gm_dl_ph() == 0x1)
+    {
+        KineticModule(0xf, 0x1, -gm_dl_hop_g());
+        KineticModule(0x15, 0x1, gm_dl_fall_max());
+    }
+    else
+    {
+        KineticModule(0xf, 0x1, -gm_dl_fall_g());
+        KineticModule(0x15, 0x1, gm_dl_fall_max());
+    }
+}
+
+void gm_dl_begin()
+{
+    gm_vs(9, 1.0f);
+    gm_vs(10, 0.0f);
+    gm_vs(11, 0.0f);
+    if (global18 == 0)
+    {
+        gm_vs(8, 0.0f);
+        GroundModule(0x2710, 0x2);
+        KineticModule(0, 0xf);
+        func_22(0x285, 0, gm_dl_rate());
+        gm_pl_spawn();
+        return;
+    }
+    gm_vs(8, 1.0f);
+    GroundModule(0x2710, 0x5);
+    gm_vs(12, KineticModuleF(0, 0x1) * gm_dl_keep());
+    WorkModule(0x2710, 0x20000044);              // the air X cap off (energy 3 is his X)
+    func_22(0x28d, 0, 1.0f);
+    KineticModule(0x11, 0x1, gm_dl_hop());
+    gm_dl_kin();
+}
+
+void gm_dl_landing()
+{
+    AttackModule(0x2718, 0);
+    AttackModule(0x2718, 0x1);
+    GroundModule(0x2710, 0x2);
+    KineticModule(0, 0xf);
+    KineticModule(0x11, 0x3, 0, 0);
+    func_22(0x289, 0, 1.0f);
+    if (gm_dl_ph() == 0x2)
+    {
+        gm_dl_land();
+    }
+    gm_vs(8, 3.0f);
+    gm_vs(10, 0.0f);
+}
+
+// 1: the status changed
+int gm_dl_loop()
+{
+    int ph;
+    int t;
+    int lt;
+    t = gm_vi(9) + 0x1;
+    gm_vs(9, (float)t);
+    ph = gm_dl_ph();
+    if (ph == 0)
+    {
+        if (global18 != 0)
+        {
+            func_16(0xe, 0);
+            return 0x1;
+        }
+        if (MotionModule(0x2712))
+        {
+            func_16(0, 0);
+            return 0x1;
+        }
+        return 0;
+    }
+    if (ph == 0x3)
+    {
+        lt = gm_vi(10) + 0x1;
+        gm_vs(10, (float)lt);
+        if (gm_vi(11) && lt >= gm_dl_land_hit())
+        {
+            AttackModule(0x2718, 0x2);
+            AttackModule(0x2718, 0x3);
+            gm_vs(11, 0.0f);
+        }
+        if (global18 != 0)
+        {
+            func_16(0xe, 0);
+            return 0x1;
+        }
+        if (MotionModule(0x2712))
+        {
+            func_16(0, 0);
+            return 0x1;
+        }
+        return 0;
+    }
+    if (global18 == 0)
+    {
+        gm_dl_landing();
+        return 0;
+    }
+    if (ph == 0x1 && t >= gm_dl_start())
+    {
+        ph = 0x2;
+        gm_vs(8, 2.0f);
+        gm_dl_body();
+    }
+    if (ph == 0x2)
+    {
+        gm_vs(12, gm_v(12) * gm_dl_drag());
+        if (MotionModuleF(0x1) >= gm_dl_slam_end())
+        {
+            MotionModule(0x4, 0.0f);            // the slam's last pose held for the fall
+        }
+    }
+    gm_dl_kin();
+    return 0;
+}
+
+// any way out of the status: his own air control, gravity and X cap back (the roll-off's own lift keeps the cap off)
+void gm_dl_end()
+{
+    if (gm_dl_ph() == 0)
+    {
+        return;
+    }
+    KineticModule(0xb, 0x2);
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    if (global64 == 0)
+    {
+        WorkModule(0x2711, 0x20000044);
+    }
+    gm_vs(8, 0.0f);
 }

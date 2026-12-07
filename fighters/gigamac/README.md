@@ -37,6 +37,11 @@ On the user's gkb23_cem18 + status trail (sha1 `0dd953f0207edf111293bfadfbbbe73e
 8. (v14) `gigamac_guard_cave.py`: the side special's guard point ("GigaMac v14" below), giving
    `d2219851b74c36e0021b2322e1b351c4edd00b48`; (v15) the same cave grown (guard hits in the leap too, slot 38 answers the
    punch's capture event: "GigaMac v15" below), on step 7's exe, giving `1ed84190c12cda314f18f88ad7f27dc32ffd297b`.
+9. (v18) `gigamac_nspec_cave.py`: the neutral special's clanks ("GigaMac v18" below), giving
+   `12128c25ce2eb364a46ec75177055a35593197ab` (v18 - v22).
+10. (v23) `weapon_expand_append.py` (Giga Mac Platinum, weapon kind 0x1A9; the old spec is steps 1 - 9's, extra_kinds.json
+   without his weapons, appended at 0x04BFE260 - 0x04BFE800), then `gigamac_dspec_cave.py` (SLOT_FACE), giving
+   `10d74fb14a8ed7e696dc9050e7eb055adc0335bd` ("GigaMac v23" below; step 10a `ce92a8f1`).
 
 Result: sha1 `be919098576bf1943422ce1d5f11a8a4f717771d` (steps: `726ffd77`, `57fe4512`, `de3a0873`, `5c1f84b1`). Tests
 (each against the right original, `kind_expand_incremental.py test` for the kind_expand family): `gigamac_test.py` 0
@@ -2635,6 +2640,160 @@ slash-only difference mask at 24, 25 and on hit).
 `.../script/animcmd/body/effect.bin` (fd5e37f36e1f7106233cba766dedb614c6111b43), installed over v21. Kept: v21's
 `main.pac`, v19's game.bin, v18's `cross_f.rpx`, v17's `fighter_param.bin`, v14's sound / expression ACMD and vl, CSS
 icons v2, v1's littlemacg.
+
+## GigaMac v23: the down special (Giga Mac Platinum's pull, and the air slam)
+
+The user's words: "Also for Giga Mac's down special do you think you can make a semi transparent clone of him like Star
+Platinum that appears slightly in front of him and back into the camera like this image (attached) that is recolored
+to purple skin and uses the color palette (2nd image). I want the move to act like like Star Platinum's Inhale/"Beat
+in a single breath!" where it makes a giant area (the hitbox and windbox is bigger than the overall area but should
+barely hit below Giga Mac) that has a weak hitbox that leaves the opponent with almost no kb and somewhat high stun that
+doesn't grow or change with %. It should leave Giga Mac Platinum (the purple giga mac) out during the attack and the
+attack should not be usable again until after it disappears. If the down special input is tapped it should do a much
+smaller pull that just pulls the opponent with stun towards the stand's location slightly, and pulls at a set distance.
+The pull should happen regardless of invul or shielding unless the opponent is at ledge. If Giga Mac holds down
+special down Giga Mac Platinum should take longer to do the pull and Giga Mac should be actionable after his normal
+animation. The held pull should pull directly right in front of the stand regardless of distance. If either pulls hits
+an opponent in hitstun or in tumble, they should be pulled in their sent flying animation. A pulled opponent should be
+forced to face Giga Mac." And for the air: "In the air make it a slam with a fast arc that retains some momentum and
+has high end lag. This doesn't include Giga Mac Platinum. The slam should have a body hit that sends away from Giga Mac
+and is medium strength. The landing from the slam should produce a landing hit that bounces opponents in the direction
+of Giga Mac if they are on the same ground as him.", "The slam should be about 18 frames of start up and if it doesn't
+land off stage it doesn't end", "The body hit should stay active the whole fall". (The two images, a stand behind a
+fighter and a palette: purple skin, white hair, gold trim, read as image data only.)
+
+Changed: the executable (step 10 of `tools/gigamac_exe_build.py`), `gigamac.mscsb`, the body's four ACMD files, the
+body's `main.pac` (two animations), and a new article, Giga Mac Platinum: its model, motions, scripts and MSC.
+
+    python3 tools/gigamac_exe_build.py BASE.rpx WORKDIR      (steps 1 - 9: v18 - v22's 12128c25; step 10: 10d74fb1)
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_down_special.py --acmd V22_ANIMCMD_BODY --pac V21_main.pac --model BODY_MODEL_C00 \
+        --fireball MARIO_FIREBALL_C00 --out OUT/fighter/gigamac --msc
+    python3 tools/gigamac_dspecial_msc_test.py gigamac.mscsb --article OUT/.../platinum.mscsb \
+        --acmd V22_ANIMCMD_BODY OUT/fighter/gigamac --main-pac V21_main.pac
+    python3 tools/gigamac_dspecial_preview.py OUT_DIR --msc gigamac.mscsb --fighter OUT/fighter/gigamac \
+        --model BODY_MODEL_C00
+
+### The stand: a new article, weapon kind 0x1A9 "platinum" (`tools/extra_kinds.json`, step 10a)
+
+- `tools/weapon_expand_append.py` appends it to v22's executable (12128c25) in the weapon data space after Cementoss's
+  (0x04BFE260 - 0x04BFE7C0, `tools/exe_layout.py` 'weapon_data'): a copy of Mario's fireball ("base": "mario/fireball":
+  another fighter's article, its article-list row taken from Mario's list), max 1, its hit method answering nothing
+  (`on_hit` 0, bits 0x1F), the fireball's vtable-2 slots 0x1C / 0x3C made no-ops (`nop2`: its own fireball logic off).
+  Its descriptor 0x04BFE3A8, motion info 0x04BFE278 (4 motions: `anims`), Giga Mac's new article list 0x04BFE768
+  (`descriptor +8`: Little Mac's 4 articles, then the stand as index 4), its singleton's vtable copy 0x04BFE4A4.
+- New in the tool: `"params"` (44 words): a brand-new article's own param block, read by a static getter (the
+  descriptor's +0x18, +0x24 0) instead of the fireball's getter, which reads Mario's vl slot (empty when Mario isn't in
+  the match). `weapon_expand.py` reads `params`; `weapon_expand_test.py` learned "base" from another fighter (its row
+  from that fighter's list) and the static getter.
+- Its files: `model/platinum/c00` (his body model: the 7 expression meshes hidden, every material but the eyes
+  alpha-blended (src / dst 1 / 1), textures recoloured to the palette (skin purple, hair white, trim gold) at alpha 0.55,
+  ids 0x40C94800 + k: `reference/port_bases.json` "_texture_ids"), `motion/platinum/main.pac` (TapR / HoldR / TapL /
+  HoldL from his up taunt AppealHiR, the breath: 40 / 64 frames, RotN turned +60 / -60 about Y so its back is to the
+  camera), `script/animcmd/weapon/platinum` (the hit, the flash / wind / whirlwind effects, its sound), its MSC
+  `fighters/gigamac/weapons/platinum.c` (finds its owner by VAR_24, plays Tap or Hold by its facing and VAR_25, stands at
+  VAR_26 / 27 and Z -6 (behind him in depth, so it never hides him), removes itself at its motion's end or his KO).
+
+### SLOT_FACE: turning another fighter (`tools/gigamac_dspec_cave.py`, step 10b)
+
+Nothing in MSC or ACMD could set another fighter's facing. The variable SLOT_FACE (0x0F0003CE) does: write +n / -n and
+the fighter in player slot n faces right / left (PostureModule set_lr, then update_rot_y_lr, through the MSC
+PostureModule wrapper 0x030B2AB8 on that fighter's accessor: [[0x1035184C]] entries of 0x76B0, accessor +0xC, live when
+byte +0x1E >= 4); reads 0. The hook: hv_var's last test (0x04B97920, its `b` on to the next variable handler) goes to
+the cave (0x04C19000 - 0x04C1A000, 'GMD1'), which answers 0x3CE and hands every other index on. Documented in
+Sm4shCommand (Rotation_Set's help and examples 4 - 6, the New Commands overview, `Aliases/variables.txt`, the tooltip).
+
+### The ground move (`gigamac.c` `gm_pl_*`, `gm_dl_*`)
+
+- Frame 1 (the press): the stand made (ArticleModule(0x2710, 4)), 14 ahead of him at his feet; SpecialLw (0x285, Little
+  Mac's own animation) at rate 2.25: Wait asked for on frame 30, **actionable on 31**, stopped in place.
+- Frame 8: tapped (special let go) or held (still held) decides the mode (VAR_25 1 / 2).
+- The area (`gm_pl_in`, the stand's hit the same capsule): 12 behind the stand to 64 ahead, 24 up, radius 26 (+ 2 for
+  the body; a fighter's point 6 over its feet): from just behind him to ~106 ahead, and only a little under his feet.
+  The fighters in it are chosen the frame before the stand's hit; the hit (stand frame 10 tapped, 30 held): 2 %, set
+  knockback 10 at every % (Hitbox_KB_Limit 10 / 10), HitstunMul -24 (28 frames of stun), shield damage 0,
+  DisableHitlag, Hitbox_Hold mode 2.
+- The pull: position writes (0x0F000020 + 4s + q), so through invincibility and shields; never a fighter at the ledge
+  (CliffWait and the other ledge statuses, a tether hang), and one who catches it mid-pull is let go. Tapped: 14 units
+  toward the point 12 ahead of the stand over 6 frames (a fighter closer stops there). Held: to that point exactly, over
+  10 frames, whatever the distance. Grounded fighters along X only, airborne X and Y.
+- A fighter in hitstun (its HITSTUN > 0) or tumble (0x4C) at the hit: DamageFly (0x47) written to its status on the first
+  pull frame. Every pulled fighter gets SLOT_FACE every pull frame: + its slot when he is to its right.
+- The lockout: `gm_dl_ok()`, before every entry to 0x155 (the 4 of them), is 0 on the ground while the stand is out
+  (42 / 66 frames: its motion + 2) and 1 in the air (the slam has no stand) and after; his KO ends it.
+
+### The air slam
+
+- Startup 18 frames: SpecialAirLw (0x28D: a new 27-frame animation, Little Mac's LwHit retimed, keys 0/0, 17/14, 21/24,
+  26/26) at rate 1; a hop (+1.4, gravity 0.15), his X speed x 0.6 kept (KineticModuleF(0, 1): world X, back on energy 3).
+- From frame 18 the fall: gravity 0.35 to at most 5 a frame, X x 0.985 a frame, the slam's last pose held (rate 0 at its
+  frame 26). The body hit (ids 0 ahead / 1 behind, FacingRestrict 3 / 4: away from him): 12 %, 45 degrees, KBG 75,
+  BKB 45, radius 9 from 4 to 20 up, shield damage 0, made once (each target hit once) and out the whole fall. No time
+  limit, no ledge grab, no special fall: off stage he falls until he lands or is KO'd.
+- Landing: SpecialLwHit (0x289: LandingHeavy retimed to 40 frames), the body hit removed, the landing hit for 2 frames
+  (ids 2 / 3, 6 %, 120 degrees toward him (FacingRestrict 3 / 4), KBG 30, BKB 60, radius 4, flat along his floor 2 up
+  from 2 to 26 each side, Ground/Air 1: grounded fighters on his floor only), then 40 frames of end lag (Wait asked for
+  40 frames after the landing).
+- Its scripts: 0x285 the flash and purple overlay (sound 0x82B001B), 0x28D the wind on frame 17 (0x82B0029 / 0x82B0010),
+  0x289 the landing's smoke, shockwave and quake (0x120 / 0x82B003B, rumble); every hitbox is the MSC's, so the game
+  scripts are empty (0x291 SpecialAirLwHit unused, emptied).
+
+### Preview (`tools/gigamac_dspecial_preview.py --tag v23`)
+
+`GigaMac_v23_dspecial_preview.mp4` and stills `_stand` (frame 8: the stand out), `_tap_pull` (frame 11: the pull area,
+a grounded fighter and a tumbling one pulled, the tumbling one to DamageFly), `_hold_pull` (frame 33: the far fighter
+on its way to the point, the shielding one behind him pulled too), `_slam_fall`, `_slam_landing`: both models posed by the MSC's
+run (the stand at 55 % over the stage), the area, the boxes and the dummies at the places the MSC writes. No effects
+drawn.
+
+### Tests
+
+- `gigamac_dspecial_msc_test.py` (new; 131 checks, 0 failures): G1 - G9 the ground move and pull (the summon, tap,
+  hold, the area, the ledge, shields, facing, hitstun / tumble, the lockout), A1 - A5 the slam (startup, body hit, the
+  600-frame fall, the landing and its same-ground hit, the end lag, the kinetics back), P1 the stand's MSC, S1 / S2 the
+  scripts, motions and model as written (every command round-trips, the files re-encode to themselves).
+- The other tests with the v23 mscsb and ACMD: specials 86, walk 24, bomb 215, solid 38, dash 50, tread 20, airrun 121
+  (its two down special checks rewritten for the slam), nspecial 171 (its "every other script" now leaves out the down
+  special's), nair 35, jab 16 checks, 0 failures; `msc_stack_check.py`: 0 of 2635 scripts with stack problems (globals
+  123 / 128: the state is in his own VARs).
+- The executable: `gigamac_dspec_cave_test.py` 0 failures (SLOT_FACE through hv_var's chain, the article data);
+  `gigamac_nspec_cave_test.py`, `gigamac_guard_cave_test.py`, `hitbox_kb_test.py` 0 failures on it;
+  `weapon_expand_append.py test`: 375 checks, the stand's all but its motion info (its own anim names and the append
+  space: the same check fails for Cementoss's four, by the test's design); its other 22 failures (kinds 0x1A1 - 0x1A3,
+  the old cave range, the whip / arrows' motion info) are on kinds step 10a doesn't touch (its 11 writes outside the
+  append space are 0x1A9's table entries).
+- Sm4shCommand rebuilt (xbuild, 0 errors): every New Commands example compiles and round-trips (Rotation_Set's 7,
+  SLOT_FACE resolved); the names in `ModAnimNames.txt`.
+- `port_check.py` over v3 - v22, then v23: 0 errors, 17 warnings (new: C4 on `gm_dl_kin`, the slam's X speed on energy
+  3: a world-X speed read back from his own (KineticModuleF(0, 1)) and scaled, so it keeps his direction; the check
+  doesn't follow it through VAR_12), 9 notes.
+
+### Not confirmed in game (v23)
+
+- The stand's look: its alpha blending (src / dst 1 / 1 on every material but the eyes, textures at 0.55) and its size
+  (the article drawn at his model scale or its own).
+- The pull is position writes, not a windbox: how a fighter's own status reacts (mid-attack, on a platform edge) can
+  differ; the windbox the user described is approximated by the writes.
+- SLOT_FACE: tested in the emulator only; a status that sets its own facing every frame can turn the fighter back
+  between writes.
+- The landing hit's same-ground test is a flat capsule 2 up along his floor: on a slope it may miss a fighter standing
+  on the same ground; a fighter on a platform above is never hit. Landing within the startup is only possible on a
+  floor that comes up to meet him (from a level floor the hop alone is 18.7 frames): no landing hit then, the same lag.
+- The wind / flash / landing effects are placed from the scripts, not compared in game.
+
+### Package
+
+`GigaMac_v23.zip` (sha1 197bcbcb79af2dd2ffb2c1199f90f8b5064c4e27), installed over v22: `GigaMac_v23/README.txt` and
+`INSTALL_TO_code/cross_f.rpx` (10d74fb14a8ed7e696dc9050e7eb055adc0335bd), and in `INSTALL_TO_data/fighter/gigamac/`:
+`script/msc/gigamac.mscsb` (c45887e9a9c744f3d7897fd1c83c8fea0862ad60), `script/animcmd/body/game.bin`
+(04b3e47e398850590c11ebe442ded7e44adafc82), `effect.bin` (5f8fcc9ab08d0f6c39bc575cea1842e275f31238), `sound.bin`
+(f5fb4dff45adef36e6eed70417cc5392f5a30b90), `expression.bin` (0db22998161dd7746110c883936bb31b2bab447e),
+`motion/body/main.pac` (a2302ae5076037a8af1a95c963a59686d9381519), and the stand's `model/platinum/c00/` (model.nud
+8fe384494f2b9fc6786b073b605ffc62929398ee, model.nut 1f785f9417ec1ec5c096a1ddd461e43814881424, model.vbn
+f00d859d8d1c8e389f8be65a30449c7c2406ba3d, and the fireball's jtb / mta / nhb / sb / xmb), `motion/platinum/main.pac`
+(581d4e660e9946636bcd0b12e930cecaf02feba9), `script/animcmd/weapon/platinum/` (game 5a339dd4, effect a6886a22, sound
+90d72c2a, expression 5e588971, motion.mtable ce1f228b) and `script/msc/platinum/platinum.mscsb`
+(7639eeb0897806276a460fcf63c373e85a8828f7). Kept: v17's `fighter_param.bin`, v14's vl, CSS icons v2, v1's littlemacg.
 
 ## Select screen
 

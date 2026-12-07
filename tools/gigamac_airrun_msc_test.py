@@ -666,9 +666,14 @@ def main():
               s.sit == 0, 'then %s' % [hex(v) for v in nxt])
 
     # ---- F: specials
-    s, tr, n, mm, mid = same_curve('down special', dict(cmd=0x8000, stick=FWD))
-    check('F: down special (Slip Counter, ground motion 0x285): same vertical speed, back into the air run',
-          not mm and n is not None and any(r['mot'] == 0x285 for r in tr), 'diff %s back %s' % (mm[:1], n))
+    # (v23: the down special in the air is the slam, its own movement, out of the air run's family: GigaMac v23;
+    # before, Slip Counter kept the air run's vertical speed. Its own checks: tools/gigamac_dspecial_msc_test.py)
+    s = fresh(c)
+    frames(s, 30, stick=FWD)
+    tr = [s.step(cmd=0x8000, stick=FWD)] + frames(s, 10, stick=FWD)
+    check('F: down special (v23: the air slam, SpecialAirLw 0x28d): its own status 0x155 and movement, the air run off',
+          s.G('global4') == 0x155 and all(r['mot'] == 0x28D for r in tr[1:]) and s.G('gm_ar_on') == 0,
+          'st 0x%x motions %s' % (s.G('global4'), sorted(set('0x%x' % (r['mot'] or 0) for r in tr))))
     # neutral uncharged: released at frame 8
     for name, rel in (('uncharged', 8), ('charged', None)):
         s = fresh(c)
@@ -714,9 +719,10 @@ def main():
     s = fresh(c, floor=-1.3)
     frames(s, 20, stick=FWD)
     s.step(cmd=0x8000, stick=FWD)
-    frames(s, 10, stick=FWD)
-    check('F: landing mid down special: it goes on on the ground (ground motion, its own code)',
-          s.G('global4') == 0x155 and s.sit == 0 and s.motion == 0x285 and s.G('gm_ar_on') == 0)
+    tr = frames(s, 30, stick=FWD)
+    check('F: landing mid down special: the slam\'s landing on the ground (v23: SpecialLwHit 0x289, its own code)',
+          s.G('global4') == 0x155 and s.sit == 0 and s.motion == 0x289 and s.G('gm_ar_on') == 0,
+          'st 0x%x sit %d motion 0x%x' % (s.G('global4'), s.sit, s.motion or 0))
 
     # ---- G: ground jump
     for name, held, want in (('full hop', ('jump',), FULL), ('short hop', (), SHORT)):

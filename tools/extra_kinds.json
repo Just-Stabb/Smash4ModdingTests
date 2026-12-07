@@ -322,6 +322,19 @@
       "motions": {
         "0x295": {"anim": "FitLittlemacBodyMainD00SpecialN2", "flags": "0x4", "motion": "final: the Giga KO Uppercut, Little Mac's KO punch animation (Giga Mac's retarget; moves him, as SpecialN2's 0x4)"},
         "0x297": {"anim": "FitLittlemacBodyMainD00SpecialAirN2", "flags": "0x4", "motion": "finalair: the uppercut in the air (SpecialAirN2)"}
+      },
+      "weapons": {
+        "platinum": {"kind": "0x1A9", "base": "mario/fireball", "max": 1, "on_hit": 0, "on_hit_bits": "0x1F", "nop2": ["0x1C", "0x3C"],
+                     "anims": ["FitGigamacPlatinumTapR", "FitGigamacPlatinumHoldR", "FitGigamacPlatinumTapL",
+                               "FitGigamacPlatinumHoldL"],
+                     "params": ["0x3E99999A", "0x3F000000", "0x41900000", "0x3F800000", "0x3F800000", "0x3F19999A",
+                                 "0x0000001E", "0x3F8CCCCD", "0x3F2B851F", "0x3F000000", "0x3F8A3D71", "0x3E99999A",
+                                 "0x3F000000", "0x41F00000", "0x3F800000", "0x3F800000", "0x3F19999A", "0x00000028",
+                                 "0x3FD33333", "0x3F000000", "0x3F000000", "0x3FC66666", "0x3E99999A", "0x3F000000",
+                                 "0x00000000", "0x3F333333", "0x3F333333", "0x3F19999A", "0x00000028", "0x3F333333",
+                                 "0x00000000", "0x3BA3D70A", "0x3F333333", "0x3E99999A", "0x3F000000", "0x41C00000",
+                                 "0x3F800000", "0x3F800000", "0x3F19999A", "0x0000001E", "0x3FACCCCD", "0x3F2B851F",
+                                 "0x3F333333", "0x3FA00000"]}
       }
     }
   ],

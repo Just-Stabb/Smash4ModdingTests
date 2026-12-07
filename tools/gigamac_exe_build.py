@@ -2,7 +2,8 @@
 """GigaMac v3's executable, reproducibly: kind 0x49 (Giga Mac, fighter/gigamac, base Little Mac) and the caves that
 go with it, laid on the user's gkb23_cem18 + status trail (sha1 0dd953f0...). One command, every step's arguments kept:
 
-  python3 tools/gigamac_exe_build.py BASE.rpx WORKDIR      -> WORKDIR/cross_f.rpx (+ WORKDIR/stepN_*.args, .rpx)
+  python3 tools/gigamac_exe_build.py BASE.rpx WORKDIR [--clean]  -> WORKDIR/cross_f.rpx (+ WORKDIR/stepN_*.args, .rpx;
+                                                                 --clean: each step's .rpx removed once the next is made)
 
 Steps (fighters/gigamac/README.md "Executable"):
 1. kind_expand.py / base_effects_cave.py / base_customs_cave.py with the "gigamac" record of tools/extra_kinds.json, run
@@ -27,6 +28,13 @@ Steps (fighters/gigamac/README.md "Executable"):
    (step8.rpx: GigaMac v15 - v17's executable, sha1 1ed84190...)
 9. tools/gigamac_nspec_cave.py (GigaMac v18: the neutral special's line wins every clank and meets every projectile,
    projectiles lose on its body boxes with the guard mark, for kind 0x49).
+   (step9.rpx: GigaMac v18 - v22's executable, sha1 12128c25...)
+10. GigaMac v23's down special: tools/weapon_expand_append.py adds the "gigamac" record's weapons (Giga Mac Platinum,
+   weapon kind 0x1A9, base Mario's fireball, a static param getter; his article list with it at index 4) in the
+   weapon_data region past Cementoss's (--append-at 0x04BFE260 --append-limit 0x04BFE800), then
+   tools/gigamac_dspec_cave.py (SLOT_FACE, region gigamac_dspec). Steps 1 - 9 run with the spec without the gigamac
+   record's weapons (WORKDIR/kinds_step1.json; kirby_cem_copy_cave.py's owner table too), so they make what they
+   always made (step9.rpx 12128c25).
 The status trail (status_trail_cave.py) and Mewtwo's cave are BASE's and untouched (no step hooks the panel chain).
 """
 import hashlib
@@ -91,9 +99,15 @@ def patch(src, dst, args, argfile):
 
 
 def main():
-    if len(sys.argv) != 3:
+    argv = [x for x in sys.argv[1:] if x != '--clean']
+    clean = len(argv) != len(sys.argv) - 1
+    if len(argv) != 2:
         sys.exit(__doc__)
-    base, work = sys.argv[1:]
+    base, work = argv
+
+    def drop(p):
+        if clean:
+            os.remove(p)
     os.makedirs(work, exist_ok=True)
     if sha1(base) != BASE_SHA1:
         print('warning: %s is not 0dd953f0 (sha1 %s)' % (base, sha1(base)))
@@ -102,12 +116,17 @@ def main():
     assert len(old['kinds']) == len(spec['kinds']) - 1, 'no "%s" record in %s' % (NEW, K.SPEC)
     old_path = os.path.join(work, 'kinds_without_%s.json' % NEW)
     json.dump(old, open(old_path, 'w'), indent=1)
+    # steps 1 - 9: the gigamac record without its weapons (step 10 appends them: kind_expand would lay its article list)
+    s1spec = dict(spec, kinds=[dict((k, v) for k, v in r.items() if not (r['name'] == NEW and k == 'weapons'))
+                               for r in spec['kinds']])
+    s1_path = os.path.join(work, 'kinds_step1.json')
+    json.dump(s1spec, open(s1_path, 'w'), indent=1)
     kind = int([r for r in spec['kinds'] if r['name'] == NEW][0]['kind'], 0)
 
     # 1. kind_expand / base_effects / base_customs
     a1 = os.path.join(work, 'step1_kind_expand.args')
     out = subprocess.run([sys.executable, os.path.join(HERE, 'kind_expand_incremental.py'), 'build', base, old_path,
-                          K.SPEC, a1, '--list'] + LISTS, check=True, capture_output=True, text=True).stdout
+                          s1_path, a1, '--list'] + LISTS, check=True, capture_output=True, text=True).stdout
     print(out.strip())
     s1 = os.path.join(work, 'step1.rpx')
     patch(base, s1, open(a1).read().split(), a1)
@@ -131,6 +150,7 @@ def main():
     assert len(args) == 3, args
     s2 = os.path.join(work, 'step2.rpx')
     patch(s1, s2, args, os.path.join(work, 'step2_moved_words.args'))
+    drop(s1)
 
     # 3. sound alias row
     import sound_alias_cave as SA
@@ -142,18 +162,23 @@ def main():
     assert all(row <= int(x.split('=')[0], 16) < row + 16 for x in args), 'sound alias: more than the 0x%X row' % kind
     s3 = os.path.join(work, 'step3.rpx')
     patch(s2, s3, args, os.path.join(work, 'step3_sound_alias.args'))
+    drop(s2)
 
     # 4. Kirby's copy of Giga Mac
     import gigamac_copy_cave as GC
     args = GC.args(K.Image(s3).w)
     s4 = os.path.join(work, 'step4.rpx')
     patch(s3, s4, args, os.path.join(work, 'step4_gigamac_copy.args'))
+    drop(s3)
 
     # 5. Kirby's copy of Cementoss
     import kirby_cem_copy_cave as KC
+    import kirby_copy_pool_cave as KP
+    KP.new_owners.__defaults__ = (s1_path,)     # its owner table: the weapon kinds of steps 1 - 9's spec (not 0x1A9)
     args = KC.args(K.Image(s4).w)
     s5 = os.path.join(work, 'step5.rpx')
     patch(s4, s5, args, os.path.join(work, 'step5_kirby_cem_copy.args'))
+    drop(s4)
     print('step5.rpx (GigaMac v3) sha1 %s' % sha1(s5))
 
     # 6. no ground H speed cap for Giga Mac (v7)
@@ -162,6 +187,7 @@ def main():
     s6 = os.path.join(work, 'step6.rpx')
     patch(s5, s6, args, os.path.join(work, 'step6_gigamac_ground_cap.args'))
     print('step6.rpx (GigaMac v7) sha1 %s' % sha1(s6))
+    drop(s5)
 
     # 7. knockback limits (tools/hitbox_kb_cave.py; region kb_limit)
     import hitbox_kb_cave as KB
@@ -169,6 +195,7 @@ def main():
     s7 = os.path.join(work, 'step7.rpx')
     patch(s6, s7, args, os.path.join(work, 'step7_kb_limit.args'))
     print('step7.rpx (knockback limits) sha1 %s' % sha1(s7))
+    drop(s6)
 
     # 8. the side special's guard point and the punch's catch (v14 / v15; region gigamac_guard, after kb_limit)
     import gigamac_guard_cave as GP
@@ -176,12 +203,28 @@ def main():
     s8 = os.path.join(work, 'step8.rpx')
     patch(s7, s8, args, os.path.join(work, 'step8_gigamac_guard.args'))
     print('step8.rpx (GigaMac v15 - v17) sha1 %s' % sha1(s8))
+    drop(s7)
 
     # 9. the neutral special's line and body boxes in the clank code (v18; region gigamac_nspec, after gigamac_guard)
     import gigamac_nspec_cave as NS
     args = NS.args(K.Image(s8).w)
+    s9 = os.path.join(work, 'step9.rpx')
+    patch(s8, s9, args, os.path.join(work, 'step9_gigamac_nspec.args'))
+    print('step9.rpx (GigaMac v18 - v22) sha1 %s' % sha1(s9))
+    drop(s8)
+
+    # 10. the down special: Giga Mac Platinum (weapon kind 0x1A9) and SLOT_FACE (v23; regions weapon_data, gigamac_dspec)
+    a10 = os.path.join(work, 'step10a_platinum.args')
+    subprocess.run([sys.executable, os.path.join(HERE, 'weapon_expand_append.py'), s9, s1_path, K.SPEC, a10,
+                    '--append-at', '0x04BFE260', '--append-limit', '0x04BFE800'], check=True, stdout=subprocess.DEVNULL)
+    s10 = os.path.join(work, 'step10a.rpx')
+    patch(s9, s10, open(a10).read().split(), a10)
+    drop(s9)
+    import gigamac_dspec_cave as DS
+    args = DS.args(K.Image(s10).w)
     final = os.path.join(work, 'cross_f.rpx')
-    patch(s8, final, args, os.path.join(work, 'step9_gigamac_nspec.args'))
+    patch(s10, final, args, os.path.join(work, 'step10b_gigamac_dspec.args'))
+    drop(s10)
     print('cross_f.rpx sha1 %s' % sha1(final))
 
 

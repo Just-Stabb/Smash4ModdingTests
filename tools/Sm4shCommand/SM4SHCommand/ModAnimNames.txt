@@ -721,3 +721,17 @@ ShootLegsMiddleB
 // the Giga KO Uppercut, playing Little Mac's KO Uppercut animations (SpecialN2 / SpecialAirN2) from fighter/gigamac's
 // own body pack (tools/extra_kinds.json "gigamac" motions; tools/gigamac_build.py). No "->" line: "Final" is every
 // fighter's script name, and the Hitbox Viewer's arrow lines aren't per fighter.
+// v23: the down special (fighters/gigamac/README.md "GigaMac v23"). His body keeps Little Mac's slot names:
+// SpecialLw (0x285) is the stand's summon (Little Mac's own animation, at 2.25x), SpecialAirLw (0x28D) the air slam
+// and SpecialLwHit (0x289) the slam's landing; the slam and the landing are new animations in those slots' own files
+// (body/FitLittlemacBodyMainD03SpecialAirLw.omo / D03SpecialLwHit.omo: tools/gigamac_down_special.py), so no "->" line.
+// SpecialAirLwHit (0x291) is emptied (unused). The new article Giga Mac Platinum (weapon kind 0x1A9, script/animcmd/
+// weapon/platinum, motion slots 0 - 3): the stand's tap (40 frames) and held (64 frames) pulls, facing right / left
+PlatinumTapR
+PlatinumHoldR
+PlatinumTapL
+PlatinumHoldL
+PlatinumTapR -> platinum/FitGigamacPlatinumTapR.omo
+PlatinumHoldR -> platinum/FitGigamacPlatinumHoldR.omo
+PlatinumTapL -> platinum/FitGigamacPlatinumTapL.omo
+PlatinumHoldL -> platinum/FitGigamacPlatinumHoldL.omo

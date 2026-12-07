@@ -136,7 +136,9 @@ GROUP_HELP = {
         'SPEED_Y (read only), GRAVITY / MAX_FALL (0x0F000337 / 338: a fighter\'s gravity and max fall speed in effect, '
         'Gravity_Set\'s included; read only), STICK_ANGLE / STICK_ANGLE_RAW / STICK_LEN and the C-stick\'s '
         '(0x0F0003C0-3C5: the stick\'s angle along the facing / on screen, in degrees, and how far it is pushed), '
-        'ROT_X / ROT_Y / ROT_Z (0x0F0003C6-3C8: the rotation in degrees; read only; exe_v43). SLOT1_SHARED_0-SLOT8_SHARED_7 are VAR_24-VAR_31 of the fighter in that player slot, '
+        'ROT_X / ROT_Y / ROT_Z (0x0F0003C6-3C8: the rotation in degrees; read only; exe_v43), SLOT_FACE (0x0F0003CE, '
+        'write +n / -n: the fighter in player slot n faces right / left; Giga Mac v23\'s executable: Rotation_Set\'s '
+        'help). SLOT1_SHARED_0-SLOT8_SHARED_7 are VAR_24-VAR_31 of the fighter in that player slot, '
         'so another object can leave values there for it.',
         'More, with your own names: New_Var(Name=charge, Type=int, Initial=0) gives up to 64 more per object (Variables '
         'group), and those work with SET_INT / ADD_INT / INC_INT / Int_Var_Compare too.',
@@ -904,6 +906,26 @@ HELP = {
         '- A fighter\'s status may set its own rotation every frame (rolls, damage flips): set it every frame (a loop '
         'or a thread) to keep it, and back to 0 when done.',
         '- It turns the model, not the movement direction: Track_Target or the projectile\'s MSC steers.',
+        '',
+        '## Turning another fighter round: SLOT_FACE (new variable, Giga Mac\'s executable)',
+        'Rotation_Set tilts a model; it doesn\'t change which way a fighter faces, and nothing else in ACMD or MSC could '
+        'set another fighter\'s facing (Position_Get Axis 3 and the position variables only read it). The variable '
+        'SLOT_FACE (0x0F0003CE, a float; Giga Mac v23\'s executable: tools/gigamac_dspec_cave.py, step 10 of '
+        'tools/gigamac_exe_build.py) does:',
+        '- Write +n: the fighter in player slot n (1-8) faces right. Write -n: it faces left. As the game turns a '
+        'fighter (PostureModule set_lr, then its model turned to the new facing at once, as a turn-around status does).',
+        '- 0, a value past 8 or -8, an empty slot or a fighter that isn\'t in play (KO\'d, not yet entered): nothing.',
+        '- Read: always 0. So SUB_FLOAT_2(Variable=SLOT_FACE, SourceVariable=VAR_n) writes minus VAR_n: with a slot '
+        'from Target_Slot_Get in VAR_n it turns that fighter left; keep the negative of the slot in another variable '
+        '(SET_FLOAT 0, then SUB_FLOAT_2 the slot from it) to turn it right.',
+        '- Any object may write it, for any slot (its own included): a fighter\'s or an article\'s ACMD, or MSC '
+        '(WorkModule(0, value, 0x0F0003CE), as Giga Mac\'s down special turns each fighter its stand pulls toward him, '
+        'every frame of the pull).',
+        '- The fighter\'s own status may turn it again (a turn, a dash back, a damage status that faces the attacker): '
+        'write it every frame for as long as it must hold (a loop or a thread).',
+        '- Only the facing and the model\'s turn are set: the fighter\'s status, motion and speed aren\'t touched.',
+        'Needs Giga Mac\'s executable from v23 (cross_f.rpx built by tools/gigamac_exe_build.py with step 10). On any '
+        'other executable the variable reads 0 and writing it does nothing (no crash, no error).',
         '',
         NOT_VIEWER,
         NEEDS,
@@ -1896,6 +1918,39 @@ EXAMPLES = {
         '',
         '// Example 3: the last fighter hit back upright',
         'Rotation_Set(Target=2, X=0, Y=0, Z=0)',
+        '',
+        '// Example 4 (SLOT_FACE, Giga Mac v23\'s executable): turn player 2 to face left, player 3 to face right',
+        'SET_FLOAT(Value=-2, Variable=SLOT_FACE)',
+        'SET_FLOAT(Value=3, Variable=SLOT_FACE)',
+        '',
+        '// Example 5 (SLOT_FACE): the fighter this attack hit turned to face this one, on the hit frame.',
+        '// VAR_0 = its player slot (0 if it hit nobody: SLOT_FACE then does nothing), VAR_1 = minus that,',
+        '// VAR_2 = its X minus this fighter\'s. SLOT_FACE reads 0, so SUB_FLOAT_2 on it writes minus the source',
+        'FRAME(Frames=9)',
+        'Target_Slot_Get(Target=12, Variable=VAR_0)',
+        'SET_FLOAT(Value=0, Variable=VAR_1)',
+        'SUB_FLOAT_2(Variable=VAR_1, SourceVariable=VAR_0)',
+        'Position_Get(Target=12, Axis=0, Variable=VAR_2)',
+        'Position_Get(Target=0, Axis=0, Variable=VAR_3)',
+        'SUB_FLOAT_2(Variable=VAR_2, SourceVariable=VAR_3)',
+        'Float_Var_Compare(Variable=VAR_2, Method=5, Value=0)',
+        'True(Offset=0){',
+        '    // it is to this fighter\'s right: it faces left (minus its slot)',
+        '    SUB_FLOAT_2(Variable=SLOT_FACE, SourceVariable=VAR_0)',
+        '}',
+        'Else(Offset=0){',
+        '    SUB_FLOAT_2(Variable=SLOT_FACE, SourceVariable=VAR_1)',
+        '}',
+        '',
+        '// Example 6 (SLOT_FACE): held for 20 frames in a thread (its own status would turn it back), player 1',
+        '// facing right',
+        'Thread_Start(Offset=0, ID=6, Flags=0){',
+        '    Set_Loop(Iterations=20){',
+        '        SET_FLOAT(Value=1, Variable=SLOT_FACE)',
+        '        WAIT(Frames=1)',
+        '        Goto(Offset=0)',
+        '    }',
+        '}',
     ],
     'Joint_Position_Get': [
         '// Example: VAR_0-2 = player 1\'s waist (joint 11, WaistN for most fighters); something if it\'s above Y 20',

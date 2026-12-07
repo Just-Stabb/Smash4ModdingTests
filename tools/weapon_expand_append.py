@@ -27,7 +27,10 @@ come after OLD's, as weapon_expand.py numbers them) the way weapon_expand.py's b
   entry) and kind_expand.py's descriptor copy +8 pointing at it;
 all in APPEND (weapon_expand.py's own cave is full), after its last used word, or the space --append-at / --append-limit
 names (Cementoss v2: past the text, grown by the same patch). "on_hit" (+ on_hit_bits / nop / nop2) articles get their
-own singleton as weapon_expand.py makes it, "anims" names each motion slot's animation (Cementoss v2). Not supported (asserted): modules / kirby_copy / spawn_from /
+own singleton as weapon_expand.py makes it, "anims" names each motion slot's animation (Cementoss v2). A base of another
+fighter ("base": "mario/fireball": GigaMac v23's Platinum) takes its list entry from that fighter's list, and its
+"params" (the base's vl entries, raw words) make +0x18 a static getter over a copy of them (+0x24 none): the base's
+getters read its own fighter's vl slot, empty when he isn't in the match. Not supported (asserted): modules / kirby_copy / spawn_from /
 motions articles, a fighter whose list already exists, bases with copies already.
 
 The switch parsers read the patched form: the descriptor getter's original jump table is still in place after the far
@@ -257,6 +260,15 @@ def build(exe, old_spec, new_spec, append=None):
             if not src or not 0x02000000 <= src < 0x10000000:
                 continue
             ws = W.copy_getter(img, src, r['bkind'], own)
+            if ws is None and nk in r.get('params', {}):
+                # another fighter's article (src_owner): its getters read that fighter's vl slot, empty when he isn't in
+                # the match. +0x18 a static getter over the spec's entries ("params"), +0x24 none (both its callers
+                # test it for 0)
+                if off == 0x24:
+                    struct.pack_into('>I', blob, off, 0)
+                    getters.append((off, src, 0))
+                    continue
+                ws = static_getter(img, src, B, nk, r['params'][nk])
             if ws is None:
                 getters.append((off, src, None))
                 continue
@@ -347,8 +359,13 @@ def build(exe, old_spec, new_spec, append=None):
         added = []
         for nk, (_name, mx) in sorted(r.get('new_articles', {}).items()):
             bk = [b for n, b, _a in lst if n == nk][0]
-            found = [i for i in range(count) if (img.w(entries + W.ARTICLE * i) & 0x3FFFFFFF) == bk]
-            e = [img.w(entries + W.ARTICLE * found[0] + 4 * j) for j in range(4)]
+            sents, scount = entries, count
+            if nk in r.get('src_owner', {}):        # another fighter's article: its entry (spawner) from its list
+                sl = img.w(W.fighter_descriptor(img, {'desc_from': r['src_owner'][nk]}) + 8)
+                sents, scount = img.w(sl), img.w(sl + 4)
+            found = [i for i in range(scount) if (img.w(sents + W.ARTICLE * i) & 0x3FFFFFFF) == bk]
+            assert found, 'the base fighter has no article of kind 0x%X' % bk
+            e = [img.w(sents + W.ARTICLE * found[0] + 4 * j) for j in range(4)]
             e[0] = (e[0] & 0xC0000000) | nk
             e[1] = mx
             added.append(e)
@@ -363,6 +380,30 @@ def build(exe, old_spec, new_spec, append=None):
     assert B.pc <= hi, 'append space full'
     info['end'] = B.pc
     return B, info, new
+
+
+# the param getter of Mario's fireball (descriptor +0x18, 0x031B21CC): {vl[3] +0x164 + custom x 0x2C, 0x2C, 1}
+GETTER_SIG = [0x3D801030, 0x818CF448, 0x3920002C, 0x810C1128, 0x1C04002C, 0x80E80164, 0x39400001, 0x91230004,
+              0x7C070214, 0x99430008, 0x90030000, 0x4E800020]
+
+
+def static_getter(img, src, B, nk, words):
+    """a param getter like the source's (GETTER_SIG: {entries + custom x size, size, 1}) over a copy of its entries in
+    the append space: the custom number (r4) kept within them (past their count: & 3, then 0, as clamp_custom)"""
+    assert [img.w(src + 4 * i) for i in range(len(GETTER_SIG))] == GETTER_SIG, \
+        'weapon 0x%X: getter 0x%08X is not the fireball\'s (a static getter knows only that form)' % (nk, src)
+    size = 0x2C
+    assert len(words) % (size // 4) == 0 and words, 'weapon 0x%X: params of %d words' % (nk, len(words))
+    n = len(words) // (size // 4)
+    d_at = B.alloc(4 * len(words), 8)
+    B.data(d_at, struct.pack('>%dI' % len(words), *words), 'weapon 0x%X param entries (%d x 0x%X)' % (nk, n, size))
+    from ppcasm import Asm
+    a = Asm(0)               # position-independent: the caller puts the words where it allocates them
+    a.asm(('cmplwi r4, %d\nblt ok\nclrlwi r4, r4, 30\ncmplwi r4, %d\nblt ok\nli r4, 0\nok:\n'
+           'lis r12, 0x%X\naddi r12, r12, %d\nmulli r0, r4, %d\nli r9, %d\nli r10, 1\nadd r0, r12, r0\n'
+           'stw r9, 4(r3)\nstb r10, 8(r3)\nstw r0, 0(r3)\nblr') % (n, n, ha(d_at), K.slo(d_at), size, size))
+    ws = a.words()
+    return ws
 
 
 def new_fighter_descriptor(img, kind, alist):
@@ -410,7 +451,9 @@ def cmd_test(patched, exe, old, new_spec, append_at=None, append_limit=None):
             src = img.w(d + off) if off + 4 <= size else 0
             if src and 0x02000000 <= src < 0x10000000:
                 at = pimg.w(d1 + off)
-                g.append((off, src, at if at != src else None))
+                # a static getter (another fighter's article with "params") reads no vl slot: its own test
+                # (tools/gigamac_dspec_cave_test.py), not the copy's
+                g.append((off, src, at if at != src and nk not in r.get('params', {}) else None))
         winfo['getters'][nk] = g
     for a in W.SWITCHES:
         sw = parse_patched_switch(img, a)
@@ -478,7 +521,7 @@ def main():
     for nk, (d_at, d, size, g) in sorted(info['descriptors'].items()):
         bk, r, art = new[nk]
         print('  0x%X %s (copy of 0x%X, owner %s): descriptor 0x%08X (0x%X bytes of 0x%08X); getters %s' % (
-            nk, art, bk, r['name'], d_at, size, d, ', '.join('+0x%X %s' % (o, '0x%08X' % x if x else "base's")
+            nk, art, bk, r['name'], d_at, size, d, ', '.join('+0x%X %s' % (o, '0x%08X' % x if x else ('none' if x == 0 else "base's"))
                                                               for o, _s, x in g)))
     for at, k, stb, cs in info.get('kind_compares', []):
         print('  kind compare 0x%08X (0x%X) -> 0x%08X: also %s' % (at, k, stb, ', '.join('0x%X' % c for c in cs)))

@@ -223,7 +223,8 @@ def main():
         diff = [o for o in range(0, size, 4) if b0[o:o + 4] != b1[o:o + 4]]
         own_1c = E0.w(d0 + 0x1C) == bk         # +0x1C: the new kind only where the base held its own
         expect = ([0x1C] if own_1c else []) + ([8] if E0.w(d0 + 8) else []) + \
-            ([0x14] if E0.w(d0 + 0x14) else []) + [off for off, _s, at in info['getters'].get(nk, []) if at]
+            ([0x14] if E0.w(d0 + 0x14) else []) + [off for off, _s, at in info['getters'].get(nk, [])
+                                                    if at or nk in r.get('params', {})]   # (a static getter: "params")
         check('0x%X %s: descriptor 0x%08X differs from the base\'s in %s' % (nk, art, d1, sorted(expect)),
               diff, sorted(expect))
         check('0x%X %s: +0x1C = %s' % (nk, art, 'its kind' if own_1c else "the base's"), E1.w(d1 + 0x1C),
@@ -387,7 +388,12 @@ def main():
         added = []
         for n2, (_aname, mx) in sorted(own.items()):
             b = new[n2][0]
-            src = [e for e in rows0 if e[0] & 0x3FFFFFFF == b][0]
+            srows = rows0
+            so = new[n2][1].get('src_owner', {}).get(n2)
+            if so is not None:          # another fighter's article ("base": "mario/fireball"): its row from that list
+                sl = E0.w(W.fighter_descriptor(img, {'desc_from': so}) + 8)
+                srows = [[E0.w(E0.w(sl) + 16 * i + 4 * j) for j in range(4)] for i in range(E0.w(sl + 4))]
+            src = [e for e in srows if e[0] & 0x3FFFFFFF == b][0]
             e = [(src[0] & 0xC0000000) | n2, mx] + src[2:]
             sk = new[n2][1].get('spawn_from', {}).get(n2)
             if sk is not None:
