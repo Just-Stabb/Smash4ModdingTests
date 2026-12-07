@@ -4432,6 +4432,10 @@ Checked here:
   `29f2f1f` and give the patched tree (git tree `cf1b55e`).
 - Not reproduced here: the chop itself (the harness has no renderer). Run 78 is the evidence.
 
+Built with MSVC on Actions: run 47803163279 (commit 2d57221; every step passed), artifact 16054110505 (`cemu-smash4-windows-x64`,
+sha256 `aba3a9fb7eda58069a1bc3274201bbaad1eea6714f99a8f7534bb12ec9755c98`). Its `patches-applied.txt` should end with
+`0136-smash4-net-input-tag.patch`, `built-from-commit.txt` say 2d57221, and `bats-included.txt` list `N4T_host.bat` / `N4T_join.bat`.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0136), fix conflicts,

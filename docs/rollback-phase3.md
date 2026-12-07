@@ -1423,7 +1423,8 @@ Confidence: high that 0135 didn't regress and that the batches carry the chop; m
 (the render path of a batch's present isn't understood; the new `[rb] 0136:` count is for that). If input mode is smooth and frame mode
 choppy, the rate was it; if both are choppy at about the same batch rate per side, the next step is the present after a batch.
 
-**Run 78: what to look for.** The build with 0136 (`patches-applied.txt` up to `0136-smash4-net-input-tag.patch`). Two sessions on the
+**Run 78: what to look for.** The build with 0136 (Actions run 47803163279, artifact 16054110505; `patches-applied.txt` up to
+`0136-smash4-net-input-tag.patch`). Two sessions on the
 same two Cemus, through the victory screen:
 1. N4 (`N4_host.bat`, then `N4_join.bat`: CEMU_SMASH4_NET_TAG=input). Smoothness of DK and Mario in each window.
 2. N4T (`N4T_host.bat`, then `N4T_join.bat`: =frame, run 77's behaviour). The same.
