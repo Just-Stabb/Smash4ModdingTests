@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Giga Mac's neutral special (the Flash Fist, fighters/gigamac/README.md "GigaMac v18" - "v20") as an animated preview:
+"""Giga Mac's neutral special (the Flash Fist, fighters/gigamac/README.md "GigaMac v18" - "v21") as an animated preview:
 his model posed frame by frame as his compiled MSC plays the move, its hitboxes, and its effects drawn offline.
 
   python3 tools/gigamac_nspecial_preview.py OUT_DIR --msc gigamac.mscsb --effect-bin effect.bin --pac main.pac \
       --model MODEL_DIR --lm-fx littlemac.010d0000 --common-fx common.010d0000 [--fd End_f_00.lvd] \
-      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4] [--tag v20]
+      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4] [--tag v21]
 
   --lm-fx / --common-fx: a .ptcl / .efc pair's path without the extension (Little Mac's bank, the common bank)
   writes OUT_DIR/GigaMac_<tag>_nspecial_preview.gif (+ .mp4 with ffmpeg) and key-frame PNGs (_f23_pull / _f24_line_half /
   _f25_line / _f27_gust / _hit_flash / _hit_launch); v19: the screen shakes (the MSC's quakes) named on the frames they
   start (their look is the game's quake_camera animations: not drawn); v20: the effects' models (an .efc entry's
   model/<name>/: the shockwave's EffCommonHitNormalShockWave) drawn too, and a close-up of the release
-  (_f24_cone: frames 24 / 26 / 29, ground and air, side and 3/4)
+  (_f24_cone: frames 24 / 26 / 29, ground and air, side and 3/4); v21: the beam (the line's blue centre line, common
+  0x1000070) with the line, the 60-frame recovery (rate 0.729, actionable on 88), a _f26_line still
 
 What is exact and what is drawn:
-- The timeline (status, motion and motion frame, the 1.4838 recovery rate, his position, the air's 0.75 gravity /
-  8-frame stall / gentle fall, the hitstop freeze, every hitbox and its fields, the flash's redraws and colours) is
+- The timeline (status, motion and motion frame, the 0.729 recovery rate (v21; v18 - v20 1.4838), his position, the
+  air's 0.75 gravity / 8-frame stall / gentle fall, the hitstop freeze, every hitbox and its fields, the flash's redraws and colours) is
   the mscsb run frame by frame in tools/gigamac_nspecial_msc_test.py's simulator (the game's status flow mocked).
 - The model is his c00 posed by main.pac's motions at those frames (fractional frames: the two nearest blended);
   TransN's X / Z (the motion's own travel, which the game takes as movement and his MSC turns off) is not drawn.
@@ -56,7 +57,7 @@ SCALE = 1.09                       # his fighter_param model scale: positions, o
 T0 = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 21, 22, 17, 18, 19, 20, 24, 23, 25)  # jtb n - 1 -> vbn
 MOT = {0x22d: 'D00SpecialNStart', 0x241: 'D00SpecialAirNStart', 0x239: 'D00SpecialNDash', 0x24d: 'D00SpecialAirNDash'}
 SCRIPT = {0x22d: 'specialnstart', 0x241: 'specialairnstart', 0x239: 'specialndash', 0x24d: 'specialairndash'}
-GO, PULL, LINE0, LINE1, END = 21, 23, 24, 27, 57
+GO, PULL, LINE0, LINE1, END = 21, 23, 24, 27, 87       # v21: END 87 (v18 - v20: 57)
 HITSTOP = 23
 W, H_TOP, H_WIDE, H_BAR = 960, 340, 230, 84
 BG = (22, 24, 32)
@@ -574,9 +575,9 @@ def phase(k, air, hit=None):
     elif k <= LINE1:
         s = 'LINE: full length, 1101 units'
     elif k <= END:
-        s = 'recovery: the rest of the punch at rate 1.4838 (30 frames)'
+        s = 'recovery: the rest of the punch at rate 0.729 (60 frames)'
     else:
-        s = 'actionable (frame 58 on)'
+        s = 'actionable (frame %d on)' % (END + 1)
     if air:
         if 2 <= k < LINE0:
             s += ' | gravity x0.75'
@@ -759,7 +760,7 @@ def legend(im, y, font, gif_note):
     dr.rectangle([0, y, W, y + H_BAR], fill=(14, 15, 20, 255))
     items = ((COL_LINE, 'line (id 0): 17%, 48deg, BKB 80 / KBG 75, hitlag x2, SDI x0, wins clanks; frames 24-27'),
              (COL_PULL, 'pull windboxes (ids 1-2): 0%, WBKB 90, 270deg (+90deg below in the air); frame 23 only'),
-             (COL_BODY, 'body boxes (ids 3-7): projectile nullify (no damage, hit no one); frames 4-42'))
+             (COL_BODY, 'body boxes (ids 3-7): projectile nullify (no damage, hit no one); frames 4-58'))
     for i, (c, s) in enumerate(items):
         yy = y + 5 + i * 15
         dr.rectangle([8, yy + 2, 22, yy + 12], fill=c + (160,), outline=c + (255,))
@@ -784,7 +785,7 @@ def render_frames(args):
     note = ('frame = game frame (1 = the B press); GIF at 50 fps (0.83x; the MP4 is 60 fps), replays at 1/4 speed. '
             'Exact: timing, pose, boxes, position (the MSC simulated).')
 
-    def prepare(air, hit_at=None, n=62):
+    def prepare(air, hit_at=None, n=END + 5):
         sim = simulate_move(args.msc, air=air, hit_at=hit_at, n=n)
         clock, c = [], 0
         for r in sim:
@@ -1028,7 +1029,7 @@ def main():
     ap.add_argument('--bf')
     ap.add_argument('--pct', type=int, default=120)
     ap.add_argument('--no-mp4', action='store_true')
-    ap.add_argument('--tag', default='v20')
+    ap.add_argument('--tag', default='v21')
     args = ap.parse_args()
     FX.S4_SHADERS = False
     FX.ULT_SHADERS = False
@@ -1040,7 +1041,8 @@ def main():
     seq = [(t1, 1400, 't1')] + frames[:k2] + [(t2, 1400, 't2')] + frames[k2:]
     base = os.path.join(args.out, 'GigaMac_%s_nspecial_preview' % args.tag)
     save_gif(base + '.gif', seq)
-    stills = {'w23': '_f23_pull', 'w24': '_f24_line_half', 'w25': '_f25_line', 'w27': '_f27_gust', 'h26': '_hit_flash',
+    stills = {'w23': '_f23_pull', 'w24': '_f24_line_half', 'w25': '_f25_line', 'w26': '_f26_line', 'w27': '_f27_gust',
+              'h26': '_hit_flash',
               'h%d' % (info['launch'] + 12): '_hit_launch'}
     for im, _d, tag in seq:
         if tag in stills:

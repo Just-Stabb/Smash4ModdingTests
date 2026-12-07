@@ -18,10 +18,10 @@ detection (made before it: the scripts run first).
 Checked (N: the neutral special, C: Crash Run):
 - N1 the timeline: 0x157 (the charge animation, rate 1) frames 2 - 21, the punch (0x15B) on its own on frame 22 (its
   main at the end of frame 21), nothing pressed or held; the same with every button held / pressed throughout (no
-  charge: never 0x158 / 0x15C, no release); Wait asked for on frame 57 (actionable 58), Fall in the air; the KO meter
+  charge: never 0x158 / 0x15C, no release); Wait asked for on frame 87 (actionable 88; v21: the recovery doubled, v18: 57), Fall in the air; the KO meter
   full: KO Uppercut (0x15D) as vanilla;
-- N2 the boxes: the body (ids 3 - 7, Part 2) out frames 4 - 42 (the nullify window: frame 4 to the recovery's frame
-  16 of 30); the pull (id 1, and 2 in the air) on frame 23 only; the line (id 0) frames 24 - 27: half its length on
+- N2 the boxes: the body (ids 3 - 7, Part 2) out frames 4 - 58 (v21; v18: 42) (the nullify window: frame 4 to the recovery's frame
+  32 of 60; v18: 16 of 30); the pull (id 1, and 2 in the air) on frame 23 only; the line (id 0) frames 24 - 27: half its length on
   24, all of it on 25 - 27, gone on 28; nothing else; nothing left after the move, nor after a hit / KO mid-move;
 - N3 the values: the line (17 %, 48, KBG 75, BKB 80, hitlag x2, SDI 0, Clang 1, rebound 0, shield damage 0, shieldable,
   every target, from his front to 1101 game units ahead at the fist's height: 9.2 / 5.5 in the air), the pull (no
@@ -29,10 +29,10 @@ Checked (N: the neutral special, C: Crash Run):
   flinchless, their joints); derived: shield damage 2 / 5 (17 x 1.19 of 50), hitstop 23, shield stun 30 (13
   natural), the knockback table, the pull's reach onto the line;
 - N4 the movement: the punch barely forward (0.5 a frame braking 0.05: 2.75), the motion's own movement off; the
-  recovery's rate 1.4838 from frame 28 (30 frames: 28 - 57), the sound variable (the strong punch);
+  recovery's rate 0.729 from frame 28 (v21: 60 frames: 28 - 87; v18: 1.4838, 30), the sound variable (the strong punch);
   the armor (vanilla's) in the startup only;
 - N5 the air: the same frames, the line 5.5 above bone 0, both pulls; landing in the startup / the recovery: the rate
-  kept (1 / 1.4838), the end on frame 57;
+  kept (1 / 0.729), the end on frame 87;
 - N6 shields: the shields the line hits (guard damage, in hitlag, ahead within its reach, on its level) get 30 frames of
   stun (1030) and a slide of 6 (the speed for d = 6 under their brake), from frame 25 while the line is out and 4
   frames after; behind him / out of reach / off its level / not in guard damage / not in hitlag / after the window:
@@ -44,13 +44,16 @@ Checked (N: the neutral special, C: Crash Run):
   themselves;
   v20: the shockwave (0x1000001) once on ACMD frame 4: YRot 180 (back along the arm), just ahead of the fist, at
   its height, size 0.25, white (765 x 3);
+  v21: the beam down the line's middle (common 0x1000070) 8 times on bone 0 at the line's height, size 0.6, its blue:
+  the near 4 on ACMD frame 4 (from the fist past the hitbox's half), the far 4 on 5 (past its end), overlapping, ended
+  on 8 with the line;
 - N8 (--pac / --vbn) every joint of his body inside a body box (or within 1 model unit of one: the guarding elbow, the
   feet) on every frame they're out of SpecialNStart / SpecialNDash and the air ones;
 - N9 the air's gravity (the user's v18 addition): the startup (frames 2 - 23) at 0.75 of his gravity (0.09 a frame);
   the release (frame 24): his vertical speed 0, held 8 frames (24 - 31: the air stall, rising or falling before it);
-  then the gentle fall (the side special throw's: 0.025 a frame, at most 0.6) to the end (57); his own gravity (0.12)
+  then the gentle fall (the side special throw's: 0.025 a frame, at most 0.6) to the end (87); his own gravity (0.12)
   in the Fall after it and after a hit mid-move; nothing on the ground; landing in the stall / the gentle fall: the
-  punch carries on on the ground (no landing lag), Wait on frame 57; off an edge mid-recovery: the gentle fall;
+  punch carries on on the ground (no landing lag), Wait on frame 87; off an edge mid-recovery: the gentle fall;
   the per-frame vertical speed printed;
 - N10 the flash (the user's v18 additions): the line connecting (a hit or a shield: AttackModule 0x2727 mask 6, read in
   the loop after the collision; the mock sets the kinds and freezes him for his hitstop) redraws the line's 16
@@ -73,6 +76,9 @@ Checked (N: the neutral special, C: Crash Run):
 - C3 the air run: off a ledge with the stick forward: on in its Fall; the air run's end (the stick let go, the grace
   out): off; Fall without the air run (off a ledge without the stick, from Wait): never on; the air run landing in
   Run: on;
+- C5 (v21) once a target a run: after the hitbox connects (AttackModule 0x2727 mask 6), a status change in the same
+  run (Dash -> Run) puts the effect out again without the hitbox; the next run has it again; a flag from before the
+  hitbox came out is cleared (0x2724) and ignored;
 - C4 the run unchanged: the dash speed's curve (0.18 + 0.01 a frame) through Dash and Run as before.
 Exit 1 on a failure.
 """
@@ -91,8 +97,8 @@ FAILS = []
 # motion lengths (main.pac: SpecialNStart / SpecialAirNStart 120, SpecialNDash 50, SpecialAirNDash 52)
 LEN = {0x22d: 120, 0x241: 120, 0x239: 50, 0x24d: 52}
 START_G, START_A, PUNCH_G, PUNCH_A = 0x22d, 0x241, 0x239, 0x24d
-GO, PULL, LINE0, LINE1, BODY0, BODY1, ASK_END = 21, 23, 24, 27, 4, 42, 57
-RATE, V, BRAKE = 1.4838, 0.5, 0.05
+GO, PULL, LINE0, LINE1, BODY0, BODY1, ASK_END = 21, 23, 24, 27, 4, 58, 87   # v21: the recovery doubled (v18: 42, 57)
+RATE, V, BRAKE = 0.729, 0.5, 0.05                                        # v21 (v18: 1.4838)
 DMG, ANG, KBG, BKB, HITLAG, R, Z0, Z1, YG, YA = 17.0, 48, 75, 80, 2.0, 6.0, 8.0, 1010.0, 9.2, 5.5
 PULL_DY, PULL_R, PULL_Z0, PULL_Z1, PULL_WBKB = 8.5, 4.6, 10.0, 28.0, 90
 SCALE = 1.09                     # his fighter_param scale: hitbox sizes and offsets x it
@@ -104,6 +110,7 @@ BLAST = 1057.0                   # the farthest blast zone from a stage's edge h
 BODY_IDS = (3, 4, 5, 6, 7)
 BODY_BONES = {3: 0x3, 4: 0xd, 5: 0x13, 6: 0x16, 7: 0x11}      # HipN, BustN, HeadN, RArmJ, LHandN (model.jtb n - 1)
 CR_FX, WALK, CR_JOINT = 0x10000ea, 0.6633, 3
+CR_DMG, CR_ANG, CR_BKB = 2.0, 50, 95      # v21: the hitbox (gigamac.c gm_cr_dmg / ang / bkb), KBG 0
 MARIO = 0x3
 MAXF_ = ar.MAXF
 NOTHING = 0xFFFFFFFF
@@ -294,7 +301,7 @@ def knockback(dmg, kbg, bkb, pct, weight, wbkb=0):
 
 def timeline_checks(c):
     s = ns_start(c)
-    tr = run(s, 70)
+    tr = run(s, ASK_END + 13)
     st = [r['st'] for r in tr]
     check('N1: 0x152 on frame 1, the startup (0x157) frames 2 - %d, the punch (0x15B) from frame %d, nothing pressed'
           % (GO, GO + 1), st[0] == 0x152 and all(v == 0x157 for v in st[1:GO]) and st[GO] == 0x15b,
@@ -310,13 +317,13 @@ def timeline_checks(c):
 
     # every button held and pressed throughout: the same
     s2 = ns_start(c)
-    tr2 = run(s2, 70, held={0, 1, 2, 3, 4, 5, 6, 7, 8}, pressed={0, 1, 2, 3, 4, 5, 6, 7, 8}, buttons=0xFFFF)
+    tr2 = run(s2, ASK_END + 13, held={0, 1, 2, 3, 4, 5, 6, 7, 8}, pressed={0, 1, 2, 3, 4, 5, 6, 7, 8}, buttons=0xFFFF)
     st2 = [r['st'] for r in tr2]
     check('N1: every button held / pressed every frame: the same frames (no charge, no early or late punch)',
           st2[:ASK_END] == st[:ASK_END] and 0x158 not in s2.status_log)
     s3 = ns_start(c)
     tr3 = run(s3, 10, held={1}, pressed={1})
-    tr3 += run(s3, 60)                        # the button let go on frame 11
+    tr3 += run(s3, ASK_END + 3)               # the button let go on frame 11
     check('N1: the button let go mid-startup: the same frames (no release)', [r['st'] for r in tr3][:ASK_END] ==
           st[:ASK_END])
     s4 = ns_start(c, meter=100.0)
@@ -330,8 +337,8 @@ def box_checks(s, tr, air=False):
     tag = 'N5 (air)' if air else 'N2'
     body = frames_where(tr, lambda r: all(i in r['boxes'] for i in BODY_IDS))
     anyb = frames_where(tr, lambda r: any(i in r['boxes'] for i in BODY_IDS))
-    check('%s: the body boxes (ids 3 - 7) out frames %d - %d (the nullify window: the recovery\'s frame 16 of 30 its '
-          'last)' % (tag, BODY0, BODY1), span(body) == (BODY0, BODY1) and body == anyb, str(span(anyb)))
+    check('%s: the body boxes (ids 3 - 7) out frames %d - %d (the nullify window: the recovery\'s frame 32 of 60 its '
+          'last: v21, v18 16 of 30)' % (tag, BODY0, BODY1), span(body) == (BODY0, BODY1) and body == anyb, str(span(anyb)))
     pull = frames_where(tr, lambda r: 1 in r['boxes'] or 2 in r['boxes'])
     check('%s: the pull boxes on frame %d only' % (tag, PULL), pull == [PULL], str(pull))
     line = frames_where(tr, lambda r: 0 in r['boxes'])
@@ -432,7 +439,8 @@ def move_checks(s, tr):
     check('N4: the motion\'s own movement (energy 0) off in the punch', bool(off0))
     rates = [(i + 1, round(r['rate'], 4)) for i, r in enumerate(tr[GO:ASK_END - 1], GO)]
     first = next((f for f, v in rates if v != 1.0), None)
-    check('N4: the recovery: rate %g from frame 28 (the line\'s last 27), 30 frames 28 - 57' % RATE,
+    check('N4: the recovery: rate %g from frame 28 (the line\'s last 27), %d frames 28 - %d (v21: doubled)' % (
+              RATE, ASK_END - 27, ASK_END),
           first == 28 and all(v == RATE for f, v in rates if f >= 28), str(rates[4:9]))
     snd = [cl for cl in s.calls if cl[0] == 0x16 and cl[1][0] == 0 and cl[1][2] == 0x1000006]
     check('N4: the punch\'s sound variable 0x1000006 = 1 (the strong punch, a full charge\'s)',
@@ -445,9 +453,9 @@ def move_checks(s, tr):
 
 def air_checks(c):
     s = ns_start(c, air=True)
-    tr = run(s, 70)
+    tr = run(s, ASK_END + 13)
     st = [r['st'] for r in tr]
-    check('N5: in the air the same frames (0x157 2 - 21, 0x15B 22 - 57) on SpecialAirNStart / SpecialAirNDash',
+    check('N5: in the air the same frames (0x157 2 - 21, 0x15B 22 - %d) on SpecialAirNStart' % ASK_END + ' / SpecialAirNDash',
           all(v == 0x157 for v in st[1:GO]) and all(v == 0x15b for v in st[GO:ASK_END]) and
           tr[2]['mot'] == START_A and tr[GO + 1]['mot'] == PUNCH_A)
     ends = [(f, n) for f, n in s.asked if n in (0x0, 0xE) and f >= GO]
@@ -464,7 +472,7 @@ def air_checks(c):
     for name, h, lo, hi, rate in (('the startup', 4.0, 2, GO, 1.0), ('the recovery', 0.0, 29, ASK_END, RATE)):
         s = ns_start(c, air=True, height=200.0, floor=0.0)
         tr = []
-        for i in range(70):
+        for i in range(ASK_END + 13):
             if i == (8 if lo == 2 else 34):
                 s.y, s.vy = 0.05, -1.0
             tr.append(s.step())
@@ -483,7 +491,7 @@ def gravity_checks(c):
     for v0, label in ((0.0, 'from a standstill in the air'), (2.5, 'rising (a jump\'s 2.5)')):
         s = ns_start(c, air=True, height=500.0)
         s.vy = v0
-        tr = run(s, 66)
+        tr = run(s, ASK_END + 9)
         vy = [r['vy'] for r in tr]
         y = [r['y'] for r in tr]
 
@@ -502,14 +510,14 @@ def gravity_checks(c):
         check('N9 %s: then the gentle fall (frames %d - %d): %g a frame more, at most %g' % (
             label, STALL1 + 1, ASK_END, FALL_ACC, FALL_MAX), all(abs(a - b) < 1e-4 for a, b in zip(got, want)),
             '%.3f -> %.3f' % (got[0], got[-1]))
-        aft = [round(chg(k), 4) for k in range(ASK_END + 2, 66)]
+        aft = [round(chg(k), 4) for k in range(ASK_END + 2, ASK_END + 9)]
         check('N9 %s: his own gravity again in the Fall after it (%.2f a frame)' % (label, g),
               tr[ASK_END]['st'] != 0x15b and all(abs(v + g) < 1e-4 for v in aft), str(sorted(set(aft))))
         x0, x1 = tr[GO - 1]['x'], tr[ASK_END - 1]['x']
         check('N9 %s: the punch barely moves him across (%.2f)' % (label, x1 - x0), abs(x1 - x0) < 3.0)
         if v0 == 0.0:
             print('     the air\'s vertical speed a frame (move frame: speed; height from the B press):')
-            for k in (1, 2, 10, 21, 22, 23, 24, 28, 31, 32, 33, 40, 50, 55, 57, 58, 60):
+            for k in (1, 2, 10, 21, 22, 23, 24, 28, 31, 32, 33, 40, 50, 60, 70, 80, 87, 88, 90):
                 print('       %2d (%s): %7.3f  %7.2f' % (k, {0x152: 'SpecialN', 0x157: 'startup', 0x15b: 'punch',
                                                             0xe: 'Fall'}.get(tr[k - 1]['st'], hex(tr[k - 1]['st'])),
                                                     vy[k - 1], y[k - 1] - 500.0))
@@ -517,7 +525,7 @@ def gravity_checks(c):
                 500.0 - y[ASK_END - 1], sum(min(MAXF_, g * k) for k in range(1, ASK_END + 1))))
     # on the ground: no gravity change during the move
     s = ns_start(c)
-    run(s, 66)
+    run(s, ASK_END + 9)
     bad = [cl for cl in s.calls if cl[0] == 0x10 and cl[1][:2] in ((0xf, 1), (0x11, 1), (0x15, 1)) and
            round(i2f(cl[1][2]), 4) in (round(-g * G_MUL, 4), 0.0, -FALL_ACC, FALL_MAX)]
     check('N9: on the ground none of it (no lighter gravity, stall or gentle fall)', not bad, str(bad[:3]))
@@ -526,7 +534,7 @@ def gravity_checks(c):
         s = ns_start(c, air=True, height=500.0)
         tr = run(s, at - 1)
         s.floor = s.y - (0.0 if push else 1.0)
-        tr += run(s, 66 - at + 1)
+        tr += run(s, ASK_END + 9 - at + 1)
         land = next((i + 1 for i, r in enumerate(tr) if r['sit'] == 0), None)
         st = [r['st'] for r in tr]
         ends = [(f, n) for f, n in s.asked if n in (0x0, 0xE) and f >= GO]
@@ -551,23 +559,35 @@ def gravity_checks(c):
 
 
 LINE_FX, HOLD_FX, HIT_SE = 0x3290001, 0x3290002, 0x82b002c
+BEAM_FX = 0x1000070               # v21: the beam down the line's middle (common PtcCommonDragoonAttack)
 FLASH_N, FLASH_EVERY = 12, 2
 
 
 def redraws(s):
-    """gm_ns_fx's redraws by frame: the kills (EffectModule 0x2723) and the colour requests (0x272C)"""
+    """gm_ns_fx's redraws by frame: the kills (EffectModule 0x2723) and the colour requests (0x272C); v21: the beam's
+    (its kill at once in 'bkill', its copies in 'beam'; its fades (0x2723, 0, 0) are not redraws: beam_fades())"""
     out = {}
+    new = lambda: dict(kills=[], line=[], arm=[], beam=[], bkill=[])   # noqa: E731
     for f, a in s.fx_log:
         if a[0] == 0x2723 and a[1] in (LINE_FX, HOLD_FX):
-            out.setdefault(f, dict(kills=[], line=[], arm=[]))['kills'].append(tuple(a[1:4]))
+            out.setdefault(f, new())['kills'].append(tuple(a[1:4]))
+        elif a[0] == 0x2723 and a[1] == BEAM_FX and tuple(a[2:4]) == (1, 1):
+            out.setdefault(f, new())['bkill'].append(tuple(a[1:4]))
         elif a[0] == 0x272c:
-            d = out.setdefault(f, dict(kills=[], line=[], arm=[]))
+            d = out.setdefault(f, new())
             col = tuple(int(round(F(a, k))) for k in (17, 18, 19))
-            if a[1] == LINE_FX and a[2] == 0:
+            if a[1] == BEAM_FX:
+                d['beam'].append((a[2], F(a, 3), round(F(a, 4), 4), round(F(a, 5), 4), round(F(a, 9), 4), a[16], col))
+            elif a[1] == LINE_FX and a[2] == 0:
                 d['line'].append((F(a, 3), round(F(a, 4), 4), F(a, 5), F(a, 9), a[16], col))
             else:
                 d['arm'].append((a[1], a[2], round(F(a, 3), 4), F(a, 7), round(F(a, 9), 4), a[16], col))
     return out
+
+
+def beam_fades(s):
+    """v21: the frames the beam was faded (EffectModule 0x2723, 0x1000070, 0, 0: gm_ns_beam_end)"""
+    return [f for f, a in s.fx_log if a[0] == 0x2723 and a[1] == BEAM_FX and tuple(a[2:4]) == (0, 0)]
 
 
 def flash_run(c, events, air=False, n=90):
@@ -587,7 +607,8 @@ def flash_checks(c):
     import gigamac_neutral_special as NSP
     blue, white = tuple(NSP.LINE_BLUE), tuple(NSP.FLASH_WHITE)
     s = flash_run(c, {})
-    check('N10: no connection: no redraw, no sound', not redraws(s) and not s.snd_log)
+    check('N10: no connection: no redraw, no sound (v21: no beam fade either: the script ends its own)',
+          not redraws(s) and not s.snd_log and not beam_fades(s))
     hs = 23
     s = flash_run(c, {LINE0: (2, hs)})
     rd = redraws(s)
@@ -617,6 +638,26 @@ def flash_checks(c):
             e[5] == 1 for e in r['arm']) and len(set([e[5] for e in r['line']] + [e[6] for e in r['arm']])) == 1
     check('N10: each redraw: the old line / arm effects ended at once (0x2723, 1, 1), the line\'s 16 particles and the '
           'arm\'s three where the effect script puts them (bone matrix), one colour', ok)
+    bz = [round(z, 4) for z in NSP.beam_z()]
+    ok = bool(rd)
+    bad_b = None
+    for f in sorted(rd):
+        r = rd[f]
+        want_b = tuple(NSP.FLASH_WHITE) if r['line'][0][5] == white else tuple(NSP.BEAM_BLUE)
+        good = r['bkill'] == [(BEAM_FX, 1, 1)] and [e[3] for e in r['beam']] == bz and all(
+            e[0] == 0 and e[1] == 0.0 and e[2] == round(YG, 4) and e[4] == NSP.BEAM_SIZE and e[5] == 1 and e[6] == want_b
+            for e in r['beam'])
+        if not good and bad_b is None:
+            bad_b = (f, r['bkill'], r['beam'][:2])
+        ok = ok and good
+    fades = beam_fades(s)
+    last = max(rd)
+    check('N10: v21, the beam with them: each redraw ends the old beams at once and draws its %d copies where the effect '
+          'script puts them (bone 0, Z %g - %g, the line\'s height, size %g), white with the line\'s white, its own blue '
+          '%s with the line\'s blue; faded once (0x2723, 0, 0) after the last redraw (frame %d) once the line is gone '
+          'and the flash over: frame %s' % (NSP.BEAM_N, bz[0], bz[-1], NSP.BEAM_SIZE, NSP.BEAM_BLUE, last, fades),
+          ok and len(fades) == 1 and fades[0] > last and s.trace[fades[0] - 1]['boxes'].get(0) is None,
+          '%s %s' % (fades, bad_b))
     s = flash_run(c, {LINE0: (4, 15)})
     rd = redraws(s)
     got = [(f, rd[f]['line'][0][5]) for f in sorted(rd)]
@@ -659,13 +700,17 @@ def flash_checks(c):
         grow = LINE0 + hs2 + 2                       # the loop after the motion moves on again: the line full
         line_z2 = {f: [round(e[2], 4) for e in rd[f]['line']] for f in rd}
         want_col = white if ((grow - (LINE0 + 1)) < FLASH_N and ((grow - (LINE0 + 1)) // FLASH_EVERY) % 2 == 0) else blue
-        ok = halfs and all(line_z2[f] == lz[:NSP.LINE_HALF] for f in halfs) and grow in rd and \
+        bz2 = {f: [e[3] for e in rd[f]['beam']] for f in rd}
+        bz = [round(z, 4) for z in NSP.beam_z()]
+        ok = halfs and all(line_z2[f] == lz[:NSP.LINE_HALF] and bz2[f] == bz[:NSP.BEAM_HALF] for f in halfs) and \
+            bz2[grow] == bz and all(bz2[f] == bz for f in rd if f > grow) and grow in rd and \
             line_z2[grow] == lz and rd[grow]['line'][0][5] == want_col and \
             all(line_z2[f] == lz for f in rd if f > grow) and \
             sorted(rd[grow]['kills']) == [(LINE_FX, 1, 1), (HOLD_FX, 1, 1)] and len(rd[grow]['arm']) == 3
         check('N10: v19, the motion held at the line\'s half-length frame (%d-frame hitstop: %s): the redraws on frames %s '
-              'draw its %d nearest particles (and the arm); frame %d (the line full) redraws all %d at once in %s, '
-              'every redraw after it all %d' % (hs2, tag, halfs[:3] + ['...'] if len(halfs) > 3 else halfs, NSP.LINE_HALF,
+              'draw its %d nearest particles (and the arm; v21: the beam\'s near %d); frame %d (the line full) redraws all %d '
+              'at once in %s, every redraw after it all %d' % (hs2, tag, halfs[:3] + ['...'] if len(halfs) > 3 else halfs,
+                                                              NSP.LINE_HALF, NSP.BEAM_HALF,
                                                  grow, NSP.LINE_N, 'white' if want_col == white else 'blue', NSP.LINE_N),
               ok, str([(f, len(line_z2[f]), rd[f]['line'][0][5] if rd[f]['line'] else None) for f in sorted(rd)][:14]))
 
@@ -699,7 +744,7 @@ def quake_checks(c):
 
 def interrupt_checks(c):
     for f, what in ((3, 'the startup before the body boxes'), (10, 'the startup'), (23, 'the pull'),
-                    (25, 'the line'), (35, 'the recovery'), (50, 'the recovery, the body boxes gone')):
+                    (25, 'the line'), (35, 'the recovery'), (BODY1 + 6, 'the recovery, the body boxes gone')):
         for to, name in ((0x45, 'a hit (Damage)'), (0xb1, 'a KO (Dead)')):
             s = ns_start(c)
             run(s, f)
@@ -831,6 +876,25 @@ def acmd_checks(din, dout):
               == (0, 180, 0) and 0 < sh[0]['z'] - fist < 4 and abs(sh[0]['y'] - NSP.SHOCK_Y) < 1e-3 and
               sh[0]['size'] == NSP.SHOCK_SIZE and sh[0]['col'] == NSP.SHOCK_WHITE and
               len(set(sh[0]['col'])) == 1 and sh[0]['col'][0] > 255)
+        # v21: the beam down the line's middle (common 0x1000070: each a 40 x 400 stripe x its size, centred)
+        bm = [e for e in eg if e['g'] == NSP.BEAM]
+        bnear = [round(e['z'], 4) for e in bm if e['f'] == 4]
+        bfar = [round(e['z'], 4) for e in bm if e['f'] == 5]
+        half_len = 200 * NSP.BEAM_SIZE
+        check('N7: effect 0x%X: the beam (v21: common 0x1000070 PtcCommonDragoonAttack, the line\'s middle) %d times on '
+              'bone 0 at the line\'s height %.1f, unturned, size %s (each %g long), blue %s: %d on ACMD frame 4 (Z %s - %s: '
+              'the fist %g to %s, past the hitbox\'s half %g), %d on ACMD 5 (to %s, past %g), each reaching the next; ended '
+              'on ACMD frame %s with the line' % (
+                  sl, len(bm), y, bm and bm[0]['size'], 2 * half_len, bm and bm[0]['col'], len(bnear), min(bnear or [0]),
+                  max(bnear or [0]), NSP.FIST_Z, max(bnear or [0]) + half_len, half, len(bfar), max(bfar or [0]) + half_len,
+                  Z1, term.get(NSP.BEAM)),
+              len(bm) == NSP.BEAM_N and all(e['bone'] == 0 and abs(e['y'] - y) < 1e-3 and abs(e['x']) < 1e-6 and
+                                            (e['xrot'], e['yrot'], e['zrot']) == (0, 0, 0) and
+                                            abs(e['size'] - NSP.BEAM_SIZE) < 1e-6 and e['col'] == NSP.BEAM_BLUE for e in bm)
+              and bnear == [round(z, 4) for z in NSP.beam_z()[:NSP.BEAM_HALF]] and
+              bfar == [round(z, 4) for z in NSP.beam_z()[NSP.BEAM_HALF:]] and
+              min(bnear) - half_len <= NSP.FIST_Z + 1e-3 and max(bnear) + half_len >= half + R and
+              max(bfar) + half_len >= Z1 and NSP.BEAM_STEP < 2 * half_len and term.get(NSP.BEAM) == NSP.LINE_LAST_FRAME)
 
 
 def coverage_checks(pac, vbn):
@@ -931,18 +995,67 @@ def cr_checks(c):
     st2 = [f for f, a in s2.fx_log if a[0] == 0x2717 and a[1] == CR_FX]
     check('C1: past walk in Dash: on in Dash, put out again at Run\'s first frame (a status change keeps it on)',
           all(on(r) and 0 in r['boxes'] for r in tr2) and st2 == [2, k2 + 2], str(st2))
+    # v21: once a target a run: a connection in Dash, then Run (a new status: the game would forget whom it hit)
+    s3 = CR(MSC, c)
+    s3.shift(0x0)
+    s3.shift(0x3)
+    s3.step(stick=dt.FWD)
+    s3.gset('gm_dash_v', f2i(1.0))
+    tr3 = [s3.step(stick=dt.FWD)]
+    s3.hit_kinds |= 2                                     # the hitbox connected (a hurtbox) in that frame's collision
+    tr3 += [s3.step(stick=dt.FWD) for _ in range(19)]
+    k3 = next(i for i, r in enumerate(tr3) if r['st'] == 0x4)
+    check('C5: v21, once a target a run: a hit in Dash (frame 2), then Run (frame %d): the effect put out again, the '
+          'hitbox not (no second hit on whoever it launched); Dash kept it till then' % (k3 + 2),
+          all(0 in r['boxes'] for r in tr3[:k3]) and all(on(r) and 0 not in r['boxes'] for r in tr3[k3:]) and
+          s3.G('gm_cr_hit') == 1, str([(hex(r['st']), on(r), 0 in r['boxes']) for r in tr3[k3 - 1:k3 + 2]]))
+    s3.shift(0x5)                                         # the run's end (RunBrake)
+    s3.step()
+    s3.shift(0x0)
+    s3.shift(0x3)
+    tr4 = [s3.step(stick=dt.FWD) for _ in range(80)]
+    got4 = [(on(r), 0 in r['boxes']) for r in tr4]
+    check('C5: the next run: the hitbox again with the effect (past walk on frame %s)' % (
+        [o for o, _b in got4].index(True) + 1 if (True, True) in got4 else None),
+          (True, True) in got4 and all(o == b_ for o, b_ in got4) and s3.G('gm_cr_hit') == 0)
+    s5 = CR(MSC, c)
+    s5.shift(0x0)
+    s5.shift(0x3)
+    s5.step(stick=dt.FWD)
+    s5.gset('gm_dash_v', f2i(1.0))
+    s5.hit_kinds |= 2                                     # left over from before the box (another move's): cleared
+    tr5 = [s5.step(stick=dt.FWD) for _ in range(20)]
+    check('C5: a connection flag left from before the hitbox came out (0x2724 when it is put out): ignored, the hitbox '
+          'stays and is put out again in Run', all(on(r) and 0 in r['boxes'] for r in tr5), str(s5.G('gm_cr_hit')))
     e = s.fx[CR_FX]
     check('C1: the effect: common 0x10000EA (PtcCommonSpeedBooster) on joint %d (fighter_param 0x130000CB, HipN), '
           'offsets 0x30000CD - CF, size 1' % CR_JOINT, e[2] == CR_JOINT and [F(e, k) for k in (3, 4, 5)] ==
           [0.0, 0.0, 0.0] and F(e, 9) == 1.0, str(e))
     b = s.boxes[0]
-    want = {1: 0, 2: 0, 3: CR_JOINT, 5: 20, 6: 100, 7: 22, 8: 5, 13: 0, 17: 0, 18: 1, 19: 1, 20: 1, 21: 0xb, 22: 3,
-            23: 0, 24: 0, 25: 0x3f, 29: 1, 32: 0, 35: 3, 38: 1}
+    want = {1: 0, 2: 0, 3: CR_JOINT, 5: CR_ANG, 6: 0, 7: 0, 8: CR_BKB, 13: 0, 17: 0, 18: 1, 19: 1, 20: 1, 21: 0xb,
+            22: 3, 23: 0, 24: 0, 25: 0x3f, 29: 1, 32: 0, 35: 3, 38: 0}
     bad = {k: b[k] for k, v in want.items() if b[k] != v}
-    bad.update({k: F(b, k) for k, v in {4: 1.0, 9: 9.0, 15: 1.0, 16: 1.0}.items() if abs(F(b, k) - v) > 1e-6})
-    check('C1: the hitbox: the Crash Run item\'s (fs_speedbooster "attack"): 1 %, 20 degrees, KBG 100, set KB 22, BKB 5, '
-          'size 9 (9.8: the flare\'s core) on the effect\'s joint, rebound, shield damage 1, SFX 1 / 0xB, indirect, '
-          'every target, once a target, facing 3, no hitlag', not bad, str(bad))
+    bad.update({k: F(b, k) for k, v in {4: CR_DMG, 9: 9.0, 15: 1.0, 16: 1.0}.items() if abs(F(b, k) - v) > 1e-6})
+    check('C1: the hitbox (v21, the user: "send opponents into tumble at an angle a moving Giga Mac can combo off of", '
+          '"make it not have growth"): %g %%, %d degrees, KBG 0, no set knockback, BKB %d, size 9 (9.8: the flare\'s '
+          'core) on the effect\'s joint, rebound, shield damage 1, SFX 1 / 0xB, indirect, every target, once a target, '
+          'facing 3 (launched the way he runs), hitlag x1 (on: DisableHitlag 0), SDI x1' % (CR_DMG, CR_ANG, CR_BKB),
+          not bad, str(bad))
+    # the knockback the game makes of those values (KnockbackCalc.cs: Sm4sh-Calculator's formula; KBG 0 multiplies the
+    # percent / weight term away), light / middle / heavy at 0 % and 150 %, no rage, standing and crouch-cancelled
+    dmg, ang, kbg, wbkb, bkb = F(b, 4), b[5], b[6], b[7], b[8]
+
+    def kb(p, w, r=1.0):
+        if wbkb:
+            return ((1 + wbkb / 2.0) * (200.0 / (w + 100)) * 1.4 + 18) * kbg / 100.0 + bkb
+        return (((p + dmg) / 10 + (p + dmg) * dmg / 20) * 1.4 * (200.0 / (w + 100)) + 18) * kbg / 100.0 * r + bkb * r
+    kbs = {(n, p): kb(p, w) for n, w in (('Pikachu', 79), ('Mario', 98), ('Bowser', 130)) for p in (0, 150)}
+    check('C1: v21, its knockback: the same at every percent and weight (no growth): %s; tumble (80+: hitstun %d), '
+          'crouch-cancelled too (x 0.85: %.2f); launch speed %.2f at %d degrees' % (
+              ', '.join('%s %d %%: %.1f' % (n, p, v) for (n, p), v in sorted(kbs.items())),
+              int(CR_BKB * 0.4), CR_BKB * 0.85, CR_BKB * 0.03, ang),
+          len(set(round(v, 6) for v in kbs.values())) == 1 and min(kbs.values()) == CR_BKB and CR_BKB * 0.85 >= 80
+          and kbg == 0 and wbkb == 0 and 1 <= dmg <= 3, str(kbs))
     vx = [r['vx'] for r in tr]
     check('C4: the dash speed as before: 0.18 + 0.01 a frame through Dash and Run (300 frames)',
           all(abs(v - (dt.START + dt.ACC * i)) < 1e-3 for i, v in enumerate(vx)))

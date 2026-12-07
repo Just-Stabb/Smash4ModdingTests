@@ -2303,6 +2303,208 @@ the game).
 `INSTALL_TO_data/fighter/gigamac/script/animcmd/body/effect.bin` (sha1 cfd2cca53bd86a7d7941631fa0f8cb915557345a). Kept: v19's mscsb and game.bin and
 everything v19 kept.
 
+## GigaMac v21: a blue centre line in the punch; Crash Run launches into tumble, no growth; 60-frame recovery; a slow jumpsquat
+
+The user's words: "Can you add a straight blue line in the middle of the neutral special effect?", "also please make
+Crash run's hitbox send opponents into tumble at an angle a moving Giga Mac can combo off of", "and make it not have
+growth", then "Also please double Giga Mac's recovery on neutral special and make his jumpsquat animation slower to
+match his startup". Changed: `gigamac.mscsb`, `effect.bin` (the punch's beam; `game.bin` comes out as v19's) and
+`motion/body/main.pac` (the JumpSquat motion only); everything else is v20's.
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_neutral_special.py V14_ANIMCMD_BODY OUT                (effect.bin; game.bin as v19's)
+    python3 tools/gigamac_jumpsquat.py V14_MAIN.pac main.pac                      (v14's motion/body/main.pac in)
+    python3 tools/gigamac_nspecial_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --param fighter_param.bin \
+        --acmd V14_ANIMCMD_BODY OUT --pac main.pac --vbn model.vbn
+    python3 tools/gigamac_airrun_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --param fighter_param.bin \
+        --pac main.pac                                                            (R: the jumpsquat's motion frames)
+    python3 tools/gigamac_nspecial_preview.py OUT_DIR ... --tag v21
+
+### The blue line in the middle of the punch (`tools/gigamac_neutral_special.py`, `gigamac.c` `gm_ns_fx`)
+
+- **The effect:** common 0x1000070, PtcCommonDragoonAttack (the Dragoon's beam): one stripe emitter (ptype 3, 40 x 400
+  along its Z, a new stripe every 4 frames, each living 15; its second emitter, a flash, starts on its frame 57 and is
+  never reached). Others drawn and rejected: Little Mac's AttackLine (the line's own particle: too thick and busy to read
+  as a line), the ray-gun / light beams (each brings its own flash), GenesisBeam (a wide slab).
+- **Where:** 8 copies on bone 0 at size 0.6 (each 240 long, 24 across), centres Z 144 - 1054 every 130 (each reaching
+  into the next: one unbroken line from the fist, Z 24, to 1174, past the hitbox's far end 1010), at the line hitbox's
+  own height (9.2 on the ground, 5.5 in the air), unturned: straight down the line's axis, in its middle.
+- **It grows and ends with the line:** the near 4 on ACMD frame 4 (move frame 24, the hitbox's half length, Z 24 - 654
+  against its 509 + radius), the far 4 on ACMD frame 5 (move frame 25: the full length), ended on ACMD frame 8 (move
+  frame 28, the line hitbox's last frame + 1) with `Terminate_Graphic_Effect(0x1000070, 0, 0)`: its stripes fade out
+  over their 15-frame life, as the line's particles do.
+- **Colour: (70, 150, 480)**, a brighter, more saturated blue than the line's (40, 120, 380): the same hue family, so it
+  reads as the line's hot core rather than a second effect, and bright enough (blue past 255: the texture's blue
+  channel at x1.9) to stand out as a crisp centre against the line's softer blue.
+- **The hit flash:** each of the MSC's redraws (every 2 frames for 12, then every 4 while the line is out) kills the
+  beams at once and draws its 8 copies again with the line: (280, 280, 340) on the white redraws (the line's white), its
+  own blue on the blue ones, the near 4 only while the line is held at half length; once the redraws are over (the line
+  gone and the flash done) the MSC fades them (`gm_ns_beam_end`, EffectModule 0x2723, 0, 0: as a redraw is an MSC
+  effect, it would otherwise emit for the effect's 111 frames). The punch's end (any way out) fades them too.
+
+### Crash Run: tumble at 50 degrees, no growth, once a target (`gigamac.c` `gm_cr_*`)
+
+The hitbox (on HipN, size 9 x 1.09, while the speed booster flare shows): **2 %, 50 degrees, BKB 95, KBG 0, no set
+knockback** (WBKB 0), hitlag x1 (on: v18's had none), SDI x1, facing restrict 3 (launched the way he runs), rehit 0
+(once a target within a status), rebound, shield damage 1, indirect. **Once a target a run:** once it connects (hit or
+shield: AttackModule 0x2727 mask 6), a status change within the same run (Dash -> Run, Run -> the air run's Fall, ...)
+puts the flare out again but not the hitbox (`gm_cr_hit`, cleared when the run ends); the next run hits again.
+v18: 1 %, 20 degrees, KBG 100, set knockback (WBKB) 22, BKB 5, no hitlag.
+
+**Knockback, no growth.** The game's formula (Sm4shCommand `KnockbackCalc.cs`):
+KB = ((((p + d) / 10 + (p + d) x d / 20) x 1.4 x 200 / (w + 100)) + 18) x KBG / 100 + BKB, then x rage (x1 to x1.15 by
+the attacker's percent, 35 % - 150 %) and x0.85 crouching; with set knockback the (p + d) terms become (1 + WBKB / 2)
+and the percent goes. With **KBG 0** the whole first term (percent, damage and weight) is multiplied by 0: **KB = BKB =
+95 whatever the target's percent and weight** (plain BKB is not weight-dependent; only the KBG-scaled part is). A WBKB
+move with KBG > 0 would not grow with percent either, but would still vary by weight (v18's did: below). What weight
+changes is the flight (gravity, fall speed and the tumble's gravity boost), not the knockback:
+
+| target (weight) | v18 (WBKB 22, KBG 100, BKB 5) | v21 at 0 % | v21 at 150 % |
+|---|---|---|---|
+| Pikachu (79) | 41.8: no tumble | 95.0 | 95.0 |
+| Mario (98) | 40.0: no tumble | 95.0 | 95.0 |
+| Bowser (130) | 37.6: no tumble | 95.0 | 95.0 |
+
+95 is tumble (80 or more) even crouch-cancelled (x0.85: 80.75); hitstun floor(95 x 0.4) = **38**; launch speed 95 x
+0.03 = 2.85 at 50 degrees (1.83 across, 2.18 up, plus the tumble boost 5 x (gravity - 0.075) up); rage raises it to at
+most 109 when Giga Mac is at 150 %. Hitlag: floor((2 x 0.3846 + 5) x 1) - 1 = **4 frames**, both frozen.
+
+**Where they go** (`DummySim.cs` / `KnockbackCalc.cs` rules: the launch decaying 0.051 a frame along itself, gravity its
+own energy from 0, capped at the target's fall speed; Fighters.txt's weight / gravity / fall speed / size). Frame 0 is
+the launch (after the hitlag); "ahead" is the target's position ahead of Giga Mac's origin while he keeps running at
+1.0 a frame (+0.01 a frame, his build-up; 1.0 is about 1.4 s into a run; at speed v subtract (v - 1.0) x frame),
+"up" its feet's height. No DI. They can act from frame 38 (hitstun), still in the air (land: Pikachu / Mario 52,
+Bowser 58):
+
+| frame | Pikachu: ahead / up | Mario: ahead / up | Bowser: ahead / up |
+|---|---|---|---|
+| 0 | 12.1 / 0.0 | 12.7 / 0.0 | 15.8 / 0.0 |
+| 1 | 12.9 / 2.3 | 13.6 / 2.2 | 16.6 / 2.4 |
+| 2 | 13.7 / 4.4 | 14.3 / 4.4 | 17.4 / 4.6 |
+| 3 | 14.4 / 6.4 | 15.1 / 6.4 | 18.1 / 6.6 |
+| 4 | 15.1 / 8.3 | 15.8 / 8.2 | 18.8 / 8.5 |
+| 5 | 15.8 / 10.1 | 16.5 / 10.0 | 19.5 / 10.3 |
+| 6 | 16.4 / 11.7 | 17.1 / 11.6 | 20.1 / 11.9 |
+| 7 | 17.0 / 13.2 | 17.7 / 13.0 | 20.7 / 13.4 |
+| 8 | 17.5 / 14.5 | 18.2 / 14.4 | 21.3 / 14.7 |
+| 9 | 18.0 / 15.7 | 18.7 / 15.6 | 21.8 / 15.8 |
+| 10 | 18.5 / 16.8 | 19.1 / 16.7 | 22.2 / 16.8 |
+| 11 | 18.9 / 17.7 | 19.6 / 17.7 | 22.6 / 17.7 |
+| 12 | 19.3 / 18.5 | 19.9 / 18.6 | 23.0 / 18.4 |
+| 13 | 19.6 / 19.2 | 20.2 / 19.3 | 23.4 / 18.9 |
+| 14 | 19.9 / 19.7 | 20.5 / 19.9 | 23.7 / 19.4 |
+| 15 | 20.1 / 20.1 | 20.8 / 20.4 | 23.9 / 19.8 |
+| 16 | 20.3 / 20.4 | 21.0 / 20.7 | 24.1 / 20.1 |
+| 17 | 20.5 / 20.5 | 21.1 / 20.9 | 24.3 / 20.5 |
+| 18 | 20.6 / 20.5 | 21.2 / 21.0 | 24.4 / 20.8 |
+| 19 | 20.7 / 20.6 | 21.3 / 21.0 | 24.5 / 21.0 |
+| 20 | 20.7 / 20.5 | 21.3 / 21.0 | 24.6 / 21.2 |
+| 21 | 20.7 / 20.5 | 21.3 / 21.0 | 24.6 / 21.4 |
+| 22 | 20.7 / 20.4 | 21.3 / 20.9 | 24.5 / 21.5 |
+| 23 | 20.6 / 20.2 | 21.2 / 20.8 | 24.5 / 21.6 |
+| 24 | 20.4 / 20.0 | 21.0 / 20.6 | 24.3 / 21.6 |
+| 25 | 20.3 / 19.8 | 20.8 / 20.4 | 24.2 / 21.6 |
+| 26 | 20.1 / 19.6 | 20.6 / 20.2 | 24.0 / 21.6 |
+| 27 | 19.8 / 19.3 | 20.4 / 19.9 | 23.7 / 21.5 |
+| 28 | 19.5 / 18.9 | 20.0 / 19.6 | 23.5 / 21.4 |
+| 29 | 19.2 / 18.5 | 19.7 / 19.2 | 23.1 / 21.2 |
+| 30 | 18.8 / 18.1 | 19.3 / 18.8 | 22.8 / 21.0 |
+| 31 | 18.4 / 17.7 | 18.9 / 18.4 | 22.4 / 20.8 |
+| 32 | 17.9 / 17.2 | 18.4 / 17.9 | 21.9 / 20.5 |
+| 33 | 17.4 / 16.6 | 17.9 / 17.4 | 21.4 / 20.2 |
+| 34 | 16.8 / 16.0 | 17.3 / 16.8 | 20.9 / 19.8 |
+| 35 | 16.2 / 15.4 | 16.7 / 16.2 | 20.3 / 19.4 |
+| 36 | 15.6 / 14.8 | 16.1 / 15.6 | 19.7 / 19.0 |
+| 37 | 14.9 / 14.1 | 15.4 / 14.9 | 19.0 / 18.5 |
+| 38 | 14.2 / 13.3 | 14.6 / 14.2 | 18.4 / 18.0 |
+
+They rise to about 21 above him and stay 13 - 25 ahead of his origin at that speed: a running Giga Mac keeps up.
+**Follow-ups that hit before frame 38** (the frame each first hits, counted from the launch; the button on frame 1 at
+once; jumps: the 14-frame squat, Jump on 16, the aerial's own startup; hitboxes from main.pac / game.bin, his scale
+1.09; the targets as capsules):
+
+| target | run speed | up tilt (out of run) | up smash | neutral special | nair | uair | fair |
+|---|---|---|---|---|---|---|---|
+| Pikachu | 0.8 / 1.2 / 1.6 / 2.0 / 2.4 / 2.8 | 6 at every speed | - / 13 / 13 / 13 / 14 / 14 | 34 | 33 / 22 / 19 / 19 / 19 / 19 | - / - / - / 22 / 22 / 22 | 29 to 2.0, then - |
+| Mario | same | 6 | - / 13 / 13 / 13 / 14 / 14 | 35 | 32 / 22 / 19 / 19 / 19 / 19 | - / 26 / 24 / 22 / 22 / 22 | 29 to 2.4, then - |
+| Bowser | same | 6 | - / 14 / 13 / 13 / 13 / 14 | - | 33 / 24 / 19 / 19 / 19 / 19 | 26 / 24 / 23 / 22 / 22 / 22 | 29 |
+
+With DI (the most, 9.74 degrees): DI up (59.7 degrees) keeps up tilt (6), up smash (14), nair (19 - 26), uair (22 -
+26) and fair (29) at nearly every speed; DI in (40.3 degrees, flatter and further) keeps up tilt (6) and the neutral
+special (24) at every speed, nair from 1.2 - 1.6 a frame (and uair / fair on Bowser). The only case without an aerial
+is Pikachu / Mario at 0.8 with DI in (up tilt and the neutral special still reach). Over Pikachu / Mario / Bowser, run
+speeds 0.8 - 3.0 and DI 0 / +-9.74 (54 cases): up tilt 54, nair 51, up smash 48, uair 35, fair 32, neutral special 30.
+
+### The neutral special's recovery doubled
+
+The punch's recovery (after the line's last frame, 27) is **60 frames** (v18 - v20: 30): its motion's rest at rate
+**0.729** (`gm_ns_rate()`; was 1.4838) from frame 28, Wait (Fall in the air) asked for on frame 87, **actionable on
+88** (was 58). The body boxes (projectile nullify) end at the same fraction of it: frame 58 (`gm_ns_body_off()` motion
+frame 28.25), the recovery's 32nd of 60 (v18: 16th of 30). In the air the gentle fall (+0.025 a frame, at most 0.6) runs
+on through the longer recovery (frames 32 - 87); landing in it keeps the punch, its rate and its end. The line, its
+effect and the hit flash are unchanged (all before frame 28).
+
+### The jumpsquat's animation over its 14 frames (`tools/gigamac_jumpsquat.py`, `main.pac`)
+
+**Why it didn't look slowed.** JumpSquat (status 0xA, every way into a jump) plays motion 0x18
+(`FitLittlemacBodyMainA03JumpSquat.omo`) from its init `func_584` at rate = its end frame / jump_squat_frame (+0.001
+under 1) and takes off (`func_489`) on the frame the next step reaches the end. The end frame the game reads is the
+omo's frame count - 1 (`MotionModule(0, m)`, exe 0x02C5E808: fctiwz of 0x033101B0, which reads the omo's u16 count at
++0x10 and subtracts 1.0). v17's 14-frame squat did slow it: 2 / 14 + 0.001 = 0.144 a frame. But the omo has 3 frames
+and only 2 poses: frame 0 (the crouch starting) and frame 1, frame 2 a copy of 1 (26 bones: up to 54 degrees between 0
+and 1, none between 1 and 2). So the crouch was done by motion frame 1, the squat's **8th** frame, and he then stood
+still for the other 6 (with the game's frames not blended, two snaps): it read as vanilla's quick dip and a pause.
+(Vanilla's 5-frame squat plays the same 2 poses in 2.5 frames: the omo was made for 5.)
+
+**v21:** a 15-frame JumpSquat omo in its place: frame k = frame 0 -> frame 1 at k / 13 (quaternions slerped, positions
+and scales linear: 4.1 degrees a frame on the bone that turns most), frames 13 and 14 the deep pose (the vanilla omo's
+held end, kept). End 14 / 14 = **rate 1.0 exactly**: one omo frame a game frame, the crouch going down through the
+whole squat and reaching its deepest on the take-off frame (the squat's 14th: motion frame 13), not before. The 14
+frames don't change (func_584 / func_489 count jump_squat_frame; a 16-frame omo, end 15, would be rate 15 / 14 with no
++0.001 and its float steps reach the end a frame late: a 15-frame squat; the test shows it). Every route is status 0xA
+with this init, so the same motion and rate: standing, walking, dash, run, run brake, the turns, squat, shield (out of
+GuardOn / Guard), and the air run's / ledge run's ground jump (its JumpSquat in the air: the same status).
+
+### Preview
+
+`gigamac_nspecial_preview.py --tag v21` (the v21 mscsb, effect.bin and main.pac): the beam drawn with the line (a thin
+brighter blue stripe down its middle), the 60-frame recovery (rate 0.729, actionable on 88; the timeline runs to 92),
+stills `_f24_line_half`, `_f25_line`, `_f26_line` (new), `_f27_gust`, `_hit_flash`, `_hit_launch` and `_f24_cone`.
+
+### Tests
+
+- `gigamac_nspecial_msc_test.py` (155 checks, 0 failures): N1 / N2 / N4 / N5 / N9 the 60-frame recovery (Wait / Fall
+  on 87, rate 0.729 from 28, the body boxes 4 - 58, the gentle fall to 87, landing in the recovery); N7 the beam's 8 calls
+  (frames 4 / 5, bone 0, the line's height, size 0.6, (70, 150, 480), ended on 8) in 0x239 / 0x24D; N10 the beam with the
+  flash (killed and redrawn with each redraw, white / its blue, the near 4 at half length, faded once after the last
+  redraw, never on a whiff); C1 Crash Run's hitbox (every field) and its knockback (95 for Pikachu / Mario / Bowser at
+  0 % and 150 %, tumble, crouch-cancelled too); C5 once a target a run (a hit in Dash: the flare in Run without the box;
+  the next run's box; a stale connection flag ignored).
+- `gigamac_airrun_msc_test.py --pac main.pac` (121 checks, 0 failures): R the JumpSquat omo (15 frames, deep from
+  13, an even step) and, from Wait, Walk, Dash, Run, RunBrake, TurnDash, TurnRun, SquatWait, GuardOn, Guard and the air
+  run's ground jump, the motion frame each game frame (0, 1, 2, ... 13 on frames 1 - 14), the deep pose first on the
+  take-off frame (14); v20's omo: deep on frame 8, still for 6. Q (v17) the take-off on 14 from every route, unchanged.
+- The other tests (v21 mscsb, effect.bin, main.pac): specials 86, walk 24, bomb 215, solid 38, dash 50, tread 20, nair 35, jab 16 checks,
+  0 failures; `msc_stack_check.py`: 0 of 2562 scripts with stack problems (globals 122 / 128).
+- `port_check.py` over v3 - v20, then with v21: 0 errors, 16 warnings, 9 notes both times (E3, the Smash 4 common
+  effects standing in for sys_ ones, now counts 30: the beam's 0x1000070).
+
+### Not confirmed in game (v21)
+
+- The beam's look in game (drawn offline: stage 1 of the particle renderer, no shaders / bloom); that 8 overlapping
+  stripes read as one line from the game's camera.
+- Crash Run's follow-ups: the flight is DummySim's model (no SDI, a capsule for each target), his moves' boxes from the
+  files; the real game's hurtboxes and the stale-move / 1v1 multipliers shift the frames a little.
+- That the game shows omo frames unblended (either way the v21 omo is played at one frame a game frame).
+
+### Package
+
+`GigaMac_v21.zip` (sha1 2e178d4f966a0786518825748bb354811460a28d): `GigaMac_v21/README.txt` and the three changed files,
+`INSTALL_TO_data/fighter/gigamac/script/msc/gigamac.mscsb` (sha1 1ec5edfe3eb7a084ba9a4f81d1b0089e43c6decf),
+`.../script/animcmd/body/effect.bin` (b50cd760a286082dcd7a3c63b98bdcfc8db7bdaf) and `.../motion/body/main.pac`
+(987d0027f91eb5090002e20bf5585794924b642c; v14's with the JumpSquat omo replaced). Kept: v19's game.bin, v18's
+`cross_f.rpx`, v17's `fighter_param.bin`, v14's sound / expression ACMD and vl, CSS icons v2, v1's littlemacg.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

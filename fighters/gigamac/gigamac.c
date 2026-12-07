@@ -40396,7 +40396,7 @@ void gm_solid_update()
 // punch (SpecialNDash / SpecialAirNDash, 0x15B) comes out on its own: on move frame 23 the fist's pull boxes (no
 // damage: windboxes that move a fighter above / below the line onto it, Part 1), on move frame 24 the line (Part 0, id
 // 0: from his front to 1101 units ahead, past any blast zone; half its length on frame 24, all of it on 25 - 27), gone
-// on 28, then 30 frames of recovery (the motion's rest played at gm_ns_rate()). The same on the ground and in the air.
+// on 28, then 60 frames of recovery (v21; v18: 30) (the motion's rest played at gm_ns_rate()). The same on the ground and in the air.
 // From move frame 4 to the recovery's frame 15 the body boxes (Part 2, ids 3 - 7: hit nothing, meet only hitboxes) are
 // out: the executable (tools/gigamac_nspec_cave.py) makes a projectile that meets them or the line lose the clank
 // (removed by the game's own clank loss) and shows the guard mark on the body; the line wins every clank. The game
@@ -40408,15 +40408,20 @@ int gm_ns_body;   // 1 while the body boxes are out
 int gm_ns_gstate; // the air's gravity: 0 the startup's (lighter), 1 the stall (from the release), 2 the gentle fall
 int gm_ns_stall_t; // the stall's frames left
 int gm_ns_fl_t;   // the flash (white / blue) after the line connects: its loop frames so far (-1: no connection yet)
+int gm_ns_beam;   // v21: 1 once gm_ns_fx has drawn the beam (it emits for 111 frames: gm_ns_beam_end fades it)
 
 float gm_ns_go() { return 19.0f; }        // 0x157's motion frame (its loop's read) that starts the punch: move frame 21
 float gm_ns_pull_f() { return 1.0f; }      // 0x15B's motion frame read on move frame 23: the pull boxes (that frame only)
 float gm_ns_line_f() { return 2.0f; }      // move frame 24: the line, half its length (25 - 27: all of it)
 float gm_ns_off_f() { return 6.0f; }       // move frame 28: the line gone; the recovery's rate from here
-float gm_ns_end_f() { return 49.0f; }      // the end (SpecialNDash's last frame): read on move frame 57, actionable 58
-float gm_ns_rate() { return 1.4838f; }     // (49 - 6) / 29: the motion's rest over the recovery (+ a margin: the sum)
+float gm_ns_end_f() { return 49.0f; }      // the end (SpecialNDash's last frame): read on move frame 87, actionable 88
+// v21 (the user: "double Giga Mac's recovery on neutral special"): 60 frames of recovery (28 - 87; v18 - v20: 30, at
+// 1.4838): (49 - 6) / 59 = 0.72881 (+ a margin: 59 steps reach 49.01, 58 only 48.28)
+float gm_ns_rate() { return 0.729f; }
 float gm_ns_body_on() { return 2.0f; }     // 0x157's motion frame read on move frame 4: the body boxes out
-float gm_ns_body_off() { return 27.5f; }   // 0x15B's (6 + 14.5 x the rate): gone on move frame 43 (recovery frame 16)
+// the body boxes gone at the same point of the recovery as v18's (its frame 16 of 30): frame 32 of 60, move frame 59
+// (6 + 30.5 x the rate: 31 steps reach 28.60, 30 only 27.87)
+float gm_ns_body_off() { return 28.25f; }
 // the line: 17 %, 48 degrees, KBG 75, BKB 80 (README: ~110 at 0 % and ~170 at 60 % on a 100-weight fighter),
 // hitlag x2 (23 frames of hitstop), SDI 0, Clang 1 (the exe: it wins every clank), shield damage 0 (17 x 1.19 = 20.2
 // shield HP of 50: 2 / 5; exactly 2 / 5 would need -0.19, and it is never negative)
@@ -40575,6 +40580,11 @@ void gm_ns_shield_start()
 // in the hitlag). v19: only the part of the line that is out: its gm_ns_fx_half() nearest particles while the line
 // hitbox is half its length (gm_ns_ph 2: the effect script puts the rest out with the full length), all 16 after
 int gm_ns_fx_half() { return 8; }
+// v21 (the user: "add a straight blue line in the middle of the neutral special effect"): the beam down the line's
+// middle, common PtcCommonDragoonAttack (tools/gigamac_neutral_special.py BEAM_*: 8 at size 0.6 from Z 144 every 130,
+// the near 4 while the line is half out), white or its own blue (70, 150, 480) with the line's
+int gm_ns_beam_fx() { return 0x1000070; }
+int gm_ns_beam_half() { return 4; }
 
 void gm_ns_fx(int white)
 {
@@ -40584,23 +40594,30 @@ void gm_ns_fx(int white)
     float b;
     int i;
     int n;
+    int nb;
+    float bb;
     y = gm_ns_y();
     n = 0x10;
+    nb = 0x8;
     if (gm_ns_ph == 0x2)
     {
         n = gm_ns_fx_half();
+        nb = gm_ns_beam_half();
     }
     r = 40.0f;
     g = 120.0f;
     b = 380.0f;
+    bb = 480.0f;
     if (white)
     {
         r = 280.0f;
         g = 280.0f;
         b = 340.0f;
+        bb = 340.0f;
     }
     EffectModule(0x2723, 0x3290001, 0x1, 0x1);
     EffectModule(0x2723, 0x3290002, 0x1, 0x1);
+    EffectModule(0x2723, gm_ns_beam_fx(), 0x1, 0x1);
     i = 0;
     while (i < n)
     {
@@ -40608,12 +40625,39 @@ void gm_ns_fx(int white)
                      0.0f, 0.0f, 0.0f, 0x1, r, g, b);
         i += 1;
     }
+    i = 0;
+    while (i < nb)
+    {
+        if (white)
+        {
+            EffectModule(0x272c, gm_ns_beam_fx(), 0, 0.0f, y, 144.0f + 130.0f * (float)i, 0.0f, 0.0f, 0.0f, 0.6f, 0.0f,
+                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, r, g, bb);
+        }
+        else
+        {
+            EffectModule(0x272c, gm_ns_beam_fx(), 0, 0.0f, y, 144.0f + 130.0f * (float)i, 0.0f, 0.0f, 0.0f, 0.6f, 0.0f,
+                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 70.0f, 150.0f, bb);
+        }
+        i += 1;
+    }
+    gm_ns_beam = 0x1;
     EffectModule(0x272c, 0x3290001, 0x15, 3.5f, 0.0f, 0.0f, 0.0f, 90.0f, 0.0f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                  0x1, r, g, b);
     EffectModule(0x272c, 0x3290001, 0x16, 2.8f, 0.0f, 0.0f, 0.0f, 90.0f, 0.0f, 0.22f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                  0x1, r, g, b);
     EffectModule(0x272c, 0x3290002, 0x17, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                  0x1, r, g, b);
+}
+
+// v21: the beam the flash redrew (it emits for 111 frames): faded (emission stops, its particles play out) once the
+// line is gone and the flash's redraws are over, or at the move's end
+void gm_ns_beam_end()
+{
+    if (gm_ns_beam)
+    {
+        EffectModule(0x2723, gm_ns_beam_fx(), 0, 0);
+        gm_ns_beam = 0;
+    }
 }
 
 // 0x15B's loop: a connection of the line (out in the last collision: phase 2 / 3 when the loop began) starts the
@@ -40750,6 +40794,10 @@ void gm_ns_punch()
         gm_ns_body_off_now();
     }
     gm_ns_flash(was);
+    if (gm_ns_ph == 0x4 && gm_ns_fl_t >= gm_ns_flash_n())
+    {
+        gm_ns_beam_end(); // v21: the flash's redraws over after the line: its beam fades
+    }
 }
 
 // the motion's rate after a landing / leaving the ground re-motions it (func_24)
@@ -40778,6 +40826,7 @@ void gm_ns_end(int keep_body)
         AttackModule(0x2718, 0x1);
         AttackModule(0x2718, 0x2);
     }
+    gm_ns_beam_end();
     gm_ns_ph = 0;
     gm_ns_gstate = 0;
     // his own gravity again (0x15B's main puts the startup's back when it follows)
@@ -40935,12 +40984,20 @@ int gm_jab_kind(int k)
 // 20 degrees, KBG 100, set KB 22, BKB 5, size 9 on that joint, no hitlag, rebound, shield damage 1, indirect, once a
 // target (rehit 0). Off (the effect killed as the game's func_748 does, the hitbox removed) the moment he is at walk
 // speed or leaves those statuses (a KO's Dead too); a status change that keeps it puts it out again in the new one.
+// v21 (README "GigaMac v21"; the user: "make Crash run's hitbox send opponents into tumble at an angle a moving Giga
+// Mac can combo off of", "and make it not have growth"): 2 %, 50 degrees, KBG 0, no set knockback, BKB 95: knockback
+// 95 at every percent and weight (KBG 0 leaves the formula's percent / weight term out: KB = BKB x rage), tumble
+// (80+) even crouch-cancelled (x 0.85: 80.75), hitstun 38; hitlag on (x1: 4 frames for 2 %, both); once a target a run:
+// rehit 0 within a status, and once it has connected (AttackModule 0x2727 mask 6) a status change in the same run puts
+// the effect out again but not the hitbox (gm_cr_hit; a new run starts clean)
 // ===================================================================
 int gm_cr_s;      // the status the effect / hitbox were put out in (0: off)
+int gm_cr_hit;    // v21: the hitbox has connected in this run (cleared when the run ends)
 
 int gm_cr_effect() { return 0x10000ea; }
-float gm_cr_dmg() { return 1.0f; }         // the item script's damage (README: its param file's 14 / 19 / 24 / 29 may be
-                                           // per-level damage the game puts over it: unconfirmed)
+float gm_cr_dmg() { return 2.0f; }         // v21: 2 % (v18: the item script's 1 %)
+int gm_cr_ang() { return 50; }             // v21 (v18: 20)
+int gm_cr_bkb() { return 95; }             // v21: KBG 0, set KB 0 (v18: KBG 100, set KB 22, BKB 5)
 float gm_cr_size() { return 9.0f; }        // x 1.09: 9.8, the flare's bright core (30 x 30 billboard, soft edge)
 
 // statuses he runs in: Dash, Run, the air run's Fall
@@ -40955,12 +41012,13 @@ int gm_cr_status(int s)
 
 void gm_cr_box()
 {
-    AttackModule(0x272c, 0, 0, WorkModule(0x6, 0x130000cb), gm_cr_dmg(), 20, 100, 22, 5, gm_cr_size(), 0.0f, 0.0f,
-                 0.0f, 0, 0.0f, 1.0f, 1.0f, 0, 0x1, 0x1, 0x1, 0xb, 0x3, 0, 0, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0x3, 0,
-                 0, 0x1, 0, 0, 0.0f, 0.01f, 0.0f);
+    AttackModule(0x272c, 0, 0, WorkModule(0x6, 0x130000cb), gm_cr_dmg(), gm_cr_ang(), 0, 0, gm_cr_bkb(), gm_cr_size(),
+                 0.0f, 0.0f, 0.0f, 0, 0.0f, 1.0f, 1.0f, 0, 0x1, 0x1, 0x1, 0xb, 0x3, 0, 0, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0,
+                 0, 0, 0x3, 0, 0, 0, 0, 0, 0.0f, 0.01f, 0.0f);
 }
 
-void gm_cr_stop()
+// the effect and the hitbox off (the run's end, or before a status change puts them out again)
+void gm_cr_off()
 {
     if (gm_cr_s != 0)
     {
@@ -40970,12 +41028,23 @@ void gm_cr_stop()
     }
 }
 
+// the run's end: off, and the next run's hitbox hits again (v21)
+void gm_cr_stop()
+{
+    gm_cr_off();
+    gm_cr_hit = 0;
+}
+
 void gm_cr_start(int s)
 {
-    gm_cr_stop();
+    gm_cr_off();
     EffectModule(0x2717, gm_cr_effect(), WorkModule(0x6, 0x130000cb), WorkModuleF(0, 0x30000cd),
                  WorkModuleF(0, 0x30000ce), WorkModuleF(0, 0x30000cf), 0, 0, 0, 1.0f, 0);
-    gm_cr_box();
+    if (gm_cr_hit == 0)
+    {
+        AttackModule(0x2724); // v21: a connection read from here on is this hitbox's
+        gm_cr_box();
+    }
     gm_cr_s = s;
 }
 
@@ -40989,6 +41058,10 @@ void gm_cr_update()
         if (gm_cr_s != s)
         {
             gm_cr_start(s);
+        }
+        else if (gm_cr_hit == 0 && AttackModule(0x2727, 0x6))
+        {
+            gm_cr_hit = 0x1; // v21: it has hit (or been shielded): not put out again in this run
         }
     }
     else

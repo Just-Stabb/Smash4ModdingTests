@@ -43,6 +43,16 @@ MSC's (fighters/gigamac/gigamac.c gm_ns_*); this writes what the scripts must do
         glow on the fist (RHandN 0x17) in LINE_BLUE. Smash 4's colour overlay is the whole model's, so the arm alone
         takes effects on its bones. On a connection the MSC draws them again white / blue (gigamac.c gm_ns_fx: the
         same places, ARM below);
+      - v21 (the user: "add a straight blue line in the middle of the neutral special effect"): a straight beam down
+        the line's axis, common PtcCommonDragoonAttack (0x1000070: the Dragoon's beam, one ptype-3 stripe 40 x 400 x
+        the call's size along its Z, its texture a thin bright centre line in a streaky glow, emitted every 4 frames
+        for 111; its second emitter, a flash, starts on its frame 57: never reached), BEAM_N copies at size BEAM_SIZE
+        (each 240 long, 24 across) every BEAM_STEP along Z from BEAM_Z0 (the fist to past 1100, overlapping so the
+        centre line runs on), at the line's height, in BEAM_BLUE (a brighter core blue than LINE_BLUE). It grows and
+        ends with the line: the near half on ACMD frame 4 (move frame 24, to Z 594 against the hitbox's half 515), the
+        far half on ACMD 5, Terminate_Graphic_Effect on ACMD 8 (move frame 28; its particles' 15-frame fade). The
+        MSC's flash redraws it with the line (gigamac.c gm_ns_fx: white / BEAM_BLUE, only the near half while the line
+        is half out) and fades it when its redraws are over (gm_ns_beam_end: it would otherwise emit for 111 frames);
       - the ground's dash smoke / landing dust (0x1000009 / 0x100008C) as before.
   Heights: the line's (gigamac.c gm_ns_y(): 9.2 on the ground, 5.5 in the air, on bone 0).
 - v19: game 0x68 attackairn (his neutral air, README "GigaMac v19"): v14's script with ENABLE_CANCEL() (vanilla
@@ -82,6 +92,11 @@ SHOCK_SIZE = 0.25
 SHOCK_WHITE = (765, 765, 765)    # 3 x: its model's materials tint it (NU_effColorGain, model.mta: yellow 1.58 / 1.4 / 0.59
                                  # on one mesh, violet 1.09 / 0.82 / 1.6 on the other); every channel past 1: white
 # the arm's outline: (effect, bone, X along the bone, YRot, size); gigamac.c gm_ns_fx() draws the same
+# v21: the beam down the line's middle (gigamac.c gm_ns_fx() draws the same)
+BEAM = 0x1000070                 # common PtcCommonDragoonAttack
+BEAM_Z0, BEAM_STEP, BEAM_N, BEAM_SIZE = 144.0, 130.0, 8, 0.6     # centres 144 - 1054: Z 24 (the fist) - 1174
+BEAM_HALF = 4                    # out on ACMD 4 (the line's half-length frame); the rest on ACMD 5
+BEAM_BLUE = (70, 150, 480)
 ARM = ((LINE, 0x15, 3.5, 90.0, 0.25), (LINE, 0x16, 2.8, 90.0, 0.22), (HOLD, 0x17, 2.0, 0.0, 0.8))
 FLASH_WHITE = (280, 280, 340)    # gm_ns_fx's white (the line particle's second colour is pale yellow: a little blue)
 
@@ -104,6 +119,10 @@ def line_z():
     return [LINE_Z0 + LINE_STEP * i for i in range(LINE_N)]
 
 
+def beam_z():
+    return [BEAM_Z0 + BEAM_STEP * i for i in range(BEAM_N)]
+
+
 def punch(y, ground):
     out = []
     if ground:
@@ -114,13 +133,18 @@ def punch(y, ground):
             eg(WIND, 0, 0, y, FIST_Z + 10, 1.2), color(WIND_BLUE)]
     for z in line_z()[:LINE_HALF]:
         out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
+    for z in beam_z()[:BEAM_HALF]:
+        out += [eg(BEAM, 0, 0, y, z, BEAM_SIZE), color(BEAM_BLUE)]
     for gfx, bone, x, yrot, size in ARM:
         out += [eg(gfx, bone, x, 0, 0, size, yrot=yrot), color(LINE_BLUE)]
     out += ['FRAME(Frames=5)']             # v19: the far half with the hitbox's full length (move frame 25)
     for z in line_z()[LINE_HALF:]:
         out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
+    for z in beam_z()[BEAM_HALF:]:
+        out += [eg(BEAM, 0, 0, y, z, BEAM_SIZE), color(BEAM_BLUE)]
     out += ['FRAME(Frames=%d)' % LINE_LAST_FRAME,
             'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % LINE,
+            'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % BEAM,
             'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % HOLD]
     if ground:
         out += ['FRAME(Frames=10)', ge3(DUST, 0, 7, 1.2)]

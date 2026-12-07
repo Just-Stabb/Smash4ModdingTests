@@ -2,7 +2,8 @@
 """Giga Mac's air run (v5, its X speed v6's; fighters/gigamac/README.md "Air run") in his compiled MSC, run frame by frame in the MSC
 interpreter of tools/rolloff_hold_test.py with the game's modules mocked:
 
-  python3 tools/gigamac_airrun_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--param FIGHTER_PARAM.bin]
+  python3 tools/gigamac_airrun_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--param FIGHTER_PARAM.bin] \
+      [--pac MAIN.pac]
 
 The status flow is the game's: a request (func_16 -> func_79 -> StatusModule(3)) is shifted at the next frame (the
 shift's gm_ar_shift as func_6 calls it, the status's pre, its main; func_78's loop registered, not run), then every
@@ -18,6 +19,11 @@ Dash, Run, RunBrake, the turns, Squat, the shield, the press on frame 0, off the
 v16's 5: the count is the param's), the JumpSquat motion's rate, the air run's ground jump; with --param, the file's
 kind 0x49 row (jump_squat_frame 14, weight 170) and Little Mac's / littlemacg's unchanged. Every jump in the other
 sections uses JS_FRAMES.
+v21 (README "GigaMac v21"): R the JumpSquat motion frame by frame (--pac MAIN.pac: its JumpSquat omo; v21's 15 frames,
+v3 - v20's 3; the end frame the game reads is the omo's frame count - 1): from every route of Q and the air run's (ledge
+run's) ground jump, the motion frame each game frame (j x the rate from the squat's first frame), the pose (the omo frame
+shown: the deep pose = the first frame equal to its last) reached on the take-off frame (frame 14) and not before; with
+v20's omo the old behaviour (the crouch done on frame 8, still for 6).
 """
 import os
 import re
@@ -33,10 +39,13 @@ GRAV, MAXF = 0.12, 2.2          # his air_accel_y / air_speed_y_stable (kind 0x4
 FULL, SHORT = 3.0, 1.9          # mock take-off speeds of the jump kinetic (type 1)
 DFLT_LEN, DFLT_CANCEL = 34, 30  # mock motion length / cancel frame
 # v17: kind 0x49's jump_squat_frame (fighter_param 12; v3 - v16: 5, vanilla Giga Mac's / Little Mac's) and the JumpSquat
-# motion's length (main.pac's FitLittlemacBodyMainA03JumpSquat.omo: 3 frames; the count doesn't depend on it: func_584
-# plays it at length / jump_squat_frame)
+# motion's end frame (MotionModule(0, 0x18): main.pac's FitLittlemacBodyMainA03JumpSquat.omo's frame count - 1, exe
+# 0x033101B0 (the omo's u16 count at +0x10, minus 1.0) under 0x02C5E808's fctiwz: v3 - v20 3 frames (end 2), v21 15 (end
+# 14, tools/gigamac_jumpsquat.py); with --pac, the pack's; the count doesn't depend on it: func_584 plays it at
+# end / jump_squat_frame)
 JS_FRAMES, JS_FRAMES_OLD = 14, 5
-LEN = {0x18: 3, 0x4e: 34, 0x12: 40}
+JS_OMO = 'FitLittlemacBodyMainA03JumpSquat.omo'
+LEN = {0x18: 14, 0x4e: 34, 0x12: 40}
 CANCEL = {0x4e: 30}
 LOOPED = (0x12,)                # the Run motion loops
 GROUND_KINETICS = (0x6, 0x7, 0xE, 0xF, 0x1B, 0x46)   # (mock: no gravity in these)
@@ -415,10 +424,11 @@ class Sim:
         self.y += self.vy
         if self.sit == 2 and self.y <= self.floor:
             self.y, self.vy, self.sit = self.floor, 0.0, 0
+        mf = self.mframe                                  # the frame the status code saw (v21: R)
         self.mframe += self.rate
         if self.motion in LOOPED and self.mframe >= LEN[self.motion]:
             self.mframe -= LEN[self.motion]
-        rec = dict(st=self.G('global4'), vy=self.vy, vx=self.vx, tx=tx, e2=(self.e2x or 0.0) if self.e2_on else 0.0,
+        rec = dict(st=self.G('global4'), mf=mf, vy=self.vy, vx=self.vx, tx=tx, e2=(self.e2x or 0.0) if self.e2_on else 0.0,
                    e0=self.e0x if self.e0_on else 0.0, e3=self.vx if self.e3_on else 0.0,
                    y=self.y, x=self.x, t=self.G('gm_ar_t'),
                    on=self.G('gm_ar_on'), mot=self.motion, sit=self.sit, acc=self.accel)
@@ -467,6 +477,11 @@ def main():
     if '--param' in argv:
         k = argv.index('--param')
         fp = argv[k + 1]
+        argv = argv[:k] + argv[k + 2:]
+    pac = None
+    if '--pac' in argv:
+        k = argv.index('--pac')
+        pac = argv[k + 1]
         argv = argv[:k] + argv[k + 2:]
     if len(argv) not in (1, 2):
         sys.exit(__doc__)
@@ -800,6 +815,7 @@ def main():
     grace_checks(c, FWD)
     tilt_checks(c, FWD)
     jumpsquat_checks(c, FWD, fp)
+    js_motion_checks(c, FWD, pac)
     print('%d failed' % len(FAILS))
     return 1 if FAILS else 0
 
@@ -931,10 +947,11 @@ def jumpsquat_checks(c, FWD, fp=None):
     # the JumpSquat motion's rate: length / 14 (+ 0.001), the motion's end reached on the take-off frame
     s, tr = jump_from(c, 0x3, JS_FRAMES, stick=FWD)
     r_js = [r for r in tr if r['st'] == 0xA]
-    want = LEN[0x18] / float(JS_FRAMES) + 0.001
+    want = LEN[0x18] / float(JS_FRAMES)
+    want += 0.001 if want < 1.0 else 0.0
     rates = [i2f(a[3]) for sid, a in s.calls if sid == 0x12 and a and a[0] == 0x1 and a[1] == 0x18]
-    check('Q: the JumpSquat motion (0x18, %d frames) at %d / %d + 0.001 = %.4f (func_584); still on the ground '
-          'before the take-off frame' % (LEN[0x18], LEN[0x18], JS_FRAMES, want),
+    check('Q: the JumpSquat motion (0x18, end frame %d) at %d / %d (+ 0.001 under 1) = %.4f (func_584); still on the '
+          'ground before the take-off frame' % (LEN[0x18], LEN[0x18], JS_FRAMES, want),
           r_js and r_js[0]['mot'] == 0x18 and len(rates) == 1 and abs(rates[0] - want) < 1e-6 and
           all(abs(tr[i]['y']) < 1e-9 and tr[i]['sit'] == 0 for i in range(1, JS_FRAMES)), str(rates))
     # the air run's (ledge run's) ground jump: his JumpSquat in the air, the same count
@@ -949,6 +966,84 @@ def jumpsquat_checks(c, FWD, fp=None):
               '+ %d), Jump from frame %d' % (name, JS_FRAMES, JS_FRAMES, JS_FRAMES + 2),
               sq[:1] == [1] and up == JS_FRAMES and j == JS_FRAMES + 2, 'JumpSquat %s, up %s, Jump %s' % (
                   sq[:1] + sq[-1:], up, j))
+
+
+def js_omo(pac):
+    """(frame count, the deep frame: the first equal to the last on every bone) of the pack's JumpSquat omo"""
+    import omo as O
+    om = O.Omo(dict(O.pac_read(pac))[JS_OMO])
+    last = [n[3][-1] for n in om.nodes]
+    deep = next(k for k in range(om.frames) if [n[3][k] for n in om.nodes] == last)
+    return om.frames, deep, om
+
+
+def js_motion_checks(c, FWD, pac=None):
+    # ---- R (v21): the JumpSquat motion over the 14-frame squat. The user: "make his jumpsquat animation slower to match
+    # his startup". func_584 plays motion 0x18 at its end frame (the omo's frame count - 1) / 14 (+ 0.001 under 1); the
+    # omo's pose is shown at the motion frame (min(frame, count - 1)); the deep pose is its first frame equal to its last.
+    # v21's omo is 15 frames (end 14: rate 1.0 exactly): 0 -> 13 the crouch (slerped from the vanilla omo's frame 0 to its
+    # frame 1), 13 and 14 the deep pose: one omo frame a game frame, the deep pose first on the take-off frame, on every
+    # route. (An end of 15 would be rate 15 / 14 > 1, no + 0.001, and float steps that reach 15 a frame late: 15 frames.)
+    if pac:
+        n_omo, deep, om = js_omo(pac)
+    else:
+        n_omo, deep, om = 15, 13, None
+    if om is not None and n_omo > 3:
+        import math
+
+        def ang(a, b):
+            return math.degrees(2 * math.acos(min(1.0, abs(sum(x * y for x, y in zip(a, b))))))
+        steps = [max(ang(om.sample(n[1], k)[1], om.sample(n[1], k + 1)[1]) for n in om.nodes) for k in range(n_omo - 1)]
+        check('R: %s: %s %d frames, the deep pose from frame %d (frames %d - %d the same), the crouch an even step '
+              'a frame before it (the most any bone turns a frame: %s)' % (
+                  os.path.basename(pac), JS_OMO, n_omo, deep, deep, n_omo - 1, ', '.join('%.1f' % x for x in steps)),
+              n_omo == 15 and deep == 13 and max(steps[:deep]) - min(steps[:deep]) < 0.2 and min(steps[:deep]) > 0.5
+              and max(steps[deep:]) < 0.05)
+    srcs = ((0x0, 'Wait', (0.0, 0.0)), (0x1, 'Walk', (0.6, 0.0)), (0x3, 'Dash', FWD), (0x4, 'Run', FWD),
+            (0x5, 'RunBrake', (0.0, 0.0)), (0x7, 'TurnDash', (0.0, 0.0)), (0x8, 'TurnRun', FWD),
+            (0x12, 'SquatWait', (0.0, 0.0)), (0x1B, 'GuardOn (shield)', (0.0, 0.0)), (0x1C, 'Guard (shield)', (0.0, 0.0)))
+    old = LEN[0x18]
+    try:
+        for end in (n_omo - 1,):
+            LEN[0x18] = end
+            rate = end / float(JS_FRAMES) + (0.001 if end < JS_FRAMES else 0.0)
+            bad, rows = [], {}
+            runs = [(name, jump_from(c, st, JS_FRAMES, stick=stick, warm=0)[1]) for st, name, stick in srcs]
+            s = fresh(c)
+            frames(s, 30, stick=FWD)
+            runs.append(('the air run\'s ground jump (the ledge run\'s)',
+                         [s.step(cmd=0x200000, stick=FWD, held=('jump',))] +
+                         frames(s, JS_FRAMES + 6, stick=FWD, held=('jump',))))
+            for name, tr in runs:
+                sq = [i for i, r in enumerate(tr) if r['st'] == 0xA]
+                off = next((i for i, r in enumerate(tr) if r['sit'] == 2 and r['st'] == 0xA and
+                            (r['y'] > 0 or r['vy'] > 0)), None)
+                if name.startswith('the air run'):
+                    off = next((i for i, r in enumerate(tr) if r['vy'] > 0), None)
+                shown = [min(tr[i]['mf'], n_omo - 1) for i in sq]
+                mfs = [round(tr[i]['mf'], 4) for i in sq]
+                first_deep = next((i for i in sq if min(tr[i]['mf'], n_omo - 1) >= deep), None)
+                rows[name] = (mfs, first_deep, off)
+                if not (sq[:1] == [1] and off == JS_FRAMES and first_deep == JS_FRAMES and
+                        all(abs(tr[i]['mf'] - (i - 1) * rate) < 1e-4 for i in sq if i <= JS_FRAMES) and
+                        all(b > a for a, b in zip(shown, shown[1:]) if b < deep)):
+                    bad.append('%s: motion frames %s, the deep pose on %s, take-off %s' % (name, mfs, first_deep, off))
+            w = rows['Wait'][0]
+            check('R: the motion frame a game frame (the game\'s end frame %d: %s), from each of %s: JumpSquat from '
+                  'frame 1 at rate %.4f, motion frames %s ... %s on frames 1 - %d, the deep pose (omo frame %d) first '
+                  'shown on the take-off frame %d and not before' % (
+                      end, 'the omo\'s frame count - 1', ', '.join(rows), rate,
+                      w[:4], w[JS_FRAMES - 1], JS_FRAMES, deep, JS_FRAMES),
+                  not bad, '; '.join(bad))
+        # v3 - v20's omo (3 frames, end 2, its frame 2 a copy of 1: the deep pose from frame 1) at 2 / 14 + 0.001
+        LEN[0x18] = 2
+        s, tr = jump_from(c, 0x0, JS_FRAMES, stick=(0.0, 0.0))
+        fd = next(i for i, r in enumerate(tr) if r['st'] == 0xA and r['mf'] >= 1)
+        check('R: before (v3 - v20: the 3-frame omo, end 2, deep from its frame 1, rate %.4f): the deep pose first on '
+              'frame %d, then still for %d frames to the take-off (%d): why it did not look slowed' % (
+                  2 / 14.0 + 0.001, fd, JS_FRAMES - fd, JS_FRAMES), fd == 8)
+    finally:
+        LEN[0x18] = old
 
 
 def tilt_checks(c, FWD):
