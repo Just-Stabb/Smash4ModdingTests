@@ -14046,7 +14046,12 @@ void func_710()
     }
     if (gm_walk_locked())
     {
-        return; // v11: a stride (lead foot lift-off to plant): no attack, special, jump, shield, dodge, grab, turn, dash, stop
+        // v11: a stride (lead foot lift-off to plant): no attack, jump, shield, dodge, grab, turn, dash, stop. v24 (the
+        // user: "allow Giga Mac to do any special during walk"): the specials only (func_43: neutral, side, up, down
+        // (gm_dl_ok's stand lockout kept), the Final Smash with a Smash Ball), on every frame of it: the stride ends
+        // there (Walk's exit, func_768: no plant, so no explosion; the armor and any explosion hitboxes off)
+        func_43();
+        return;
     }
     if (func_694())
     {
@@ -15752,6 +15757,11 @@ int gm_walk_delay()
     return 20; // v8: 24 -> 20
 }
 
+// v24 (the user: "make the walk stride have 25% less delay"): the delays (motion frames 50 - 70 and 120 - 140, where he
+// stands still between strides) played at this rate instead of 1.0: their 20 motion frames in 15 game frames (25 %
+// less). The animation, its frame numbers (lift-off 3 / 73, plant 44 / 114) and the steps' rate are unchanged
+float gm_walk_drate() { return 1.3333334f; }
+
 // v12: Walk's / WalkBrake's treaded kind (StatusModule(0x2713)'s 2nd value, fighters/gigamac/README.md "GigaMac v12"):
 // 0 a footstool with its reaction (vanilla), 1 a footstool with none, 2 no footstool at all
 int gm_walk_tread() { return 2; }
@@ -15769,8 +15779,9 @@ float gm_walk_full(float x)
 }
 
 // The walk's exec: Little Mac's (func_767: the stick's walk speed, the animation's rate proportional to it), then in
-// a delay the rate 1.0 whatever the tilt (he stands still: TransN is flat there), and in the last delay's last frame
-// the motion restarted at frame 0, so the loop never jumps TransN back (the walk moves by the MOTION kinetic type).
+// a delay the rate gm_walk_drate() whatever the tilt (he stands still: TransN is flat there; v4 - v23: 1.0), and in
+// the last delay's last frame (the one its rate would carry to the end) the motion restarted at frame 0, so the loop
+// never jumps TransN back (the walk moves by the MOTION kinetic type).
 void gm_walk_exec()
 {
     float var0;
@@ -15785,12 +15796,12 @@ void gm_walk_exec()
     var2 = (float)(gm_walk_step() + gm_walk_delay());
     if (var0 >= var1 && var0 < var2)
     {
-        MotionModule(0x4, 1.0f);
+        MotionModule(0x4, gm_walk_drate());
     }
     if (var0 >= var2 + var1)
     {
-        MotionModule(0x4, 1.0f);
-        if (var0 >= var2 + var2 - 1.0f)
+        MotionModule(0x4, gm_walk_drate());
+        if (var0 >= var2 + var2 - gm_walk_drate())
         {
             func_22(MotionModule(0x7), 0, 1.0f);
         }
@@ -36911,7 +36922,8 @@ void func_2258()
 
 void func_2259()
 {
-    gm_ns_end(global6 == 0x15b); // v18: the body boxes go on into the punch only
+    gm_ns_end(global6 == 0x15b, global6 != 0x15b); // v18: the body boxes go on into the punch only; v24: anything else
+                                                   // (a hit, a grab, a KO, a ledge grab ...) cuts every effect
 }
 
 int func_2260()
@@ -37217,7 +37229,8 @@ void func_2270()
 
 void func_2271()
 {
-    gm_ns_end(0); // v18
+    // v18; v24: anything but its own end (Wait / Fall from its end frame, func_2270) is an interrupt: every effect cut
+    gm_ns_end(0, !(MotionModuleF(0x1) >= gm_ns_end_f() && (global6 == 0 || global6 == 0xe)));
 }
 
 int func_2272()
@@ -39029,7 +39042,9 @@ float gm_bomb_wz;     // the explosion's centre ahead of TransN (game units): th
 int gm_bomb_tst;      // v18: the stun the shields found get (gm_bomb_stun(); the neutral special's line: gm_ns_stun())
 float gm_bomb_tpd;    // v18: the slide they get (gm_bomb_push_d(); the line: gm_ns_push_d())
 
-int gm_bomb_stun() { return 44; }       // every shield it hits: this many frames of shield stun after its hitlag
+int gm_bomb_stun() { return 39; }       // every shield it hits: this many frames of shield stun after its hitlag
+                                        // (v24: 44 -> 39 with the walk's delays 5 frames shorter: he still arrives
+                                        // 4 frames after a typical shield can act, README "GigaMac v15" / "v24")
 float gm_bomb_push_d() { return 22.0f; }    // and slid this far the way he faces
 float gm_bomb_brake_x() { return 0.045f; }  // a fighter kind the table below doesn't know: this ground_brake
 // the lead foot's front ahead of TransN at its plant (tools/gigamac_walk.py's animation, the VBN, x 1.09): the left
@@ -39779,6 +39794,7 @@ int gm_ss_target;   // the slot caught (-1: none)
 int gm_ss_ph;       // v16: 0x15F's phase: -1 the wind-up, > 0 the pause (frames left), 0 the slam, -2 after the release
 int gm_ss_qk;       // v16: the release's quake: re-issues left (0: none)
 int gm_ss_qn;       // v16: frames to its next re-issue
+int gm_ss_act;      // v24: 0x15F: he can act (on the ground after the release)
 
 float gm_ss_slow() { return 2.0f; }           // the startup's slow-down: the jump takes twice as long, the same arc
 float gm_ss_jump_rate() { return 0.625f; }     // the jump's motion rate: the custom's 1 / 0.8 (1.25), / gm_ss_slow()
@@ -39942,8 +39958,7 @@ int gm_ss_catch()
         s += 1;
     }
     gm_ss_target = best;
-    gm_ss_guard_set(0);
-    func_16(0x15f, 0);
+    func_16(0x15f, 0); // v24: the guard point stays on (0x160's end turns it off, 0x15F's main back on, the same frame)
     return 0x1;
 }
 
@@ -39992,6 +40007,9 @@ void gm_ss_throw_start()
     gm_ss_link = 0;
     gm_ss_sit = global18;
     gm_ss_ph = -1;
+    gm_ss_act = 0;
+    WorkModule(0x2711, 0x21000010);
+    gm_ss_guard_set(0x1);                            // v24: the guard point through the hold and the throw
     WorkModule(0, gm_ss_victim_rate(), 0x1000006);   // the thrown motion's rate (the Throw status's 0x1000006)
     func_22(0x26d, 0, gm_ss_windup_rate());          // v16: the slow wind-up
     if (global18 == 0)
@@ -40075,6 +40093,46 @@ void gm_ss_quake_update()
     }
 }
 
+// v24 (the user: "give the hold between side special guard point until after the throw"): the guard point (group 2's
+// three shapes) stays on from the catch (0x15F's main: 0x160's end turned it off the same frame) through the hold, the
+// wind-up, the pause and the slam to the release, and on until he can act (gm_ss_hold_act: on the ground the frame
+// after the release; in the air the throw's end, or a landing after the release). Its hits there: the exe (v24 step
+// 10c, tools/gigamac_guard_hold_cave.py) has the guard cave's slot 43 answer 0x15F too, so the game's shield damage /
+// GuardDamage (which would end the throw) never runs; slot 42 already reported a group-2 hit in any status. A hit on
+// it gives him NO hitstop here (the punch / leap give him the attacker's): the victim's ThrownLw plays on through his
+// hitstop (it isn't stopped with him), so a hitstop would put the release frames after the victim's motion has passed
+// the release; the attacker still gets the shield hitlag and pushback. The flag is cleared each frame.
+// v24 (the user: "Can you let Giga Mac act out of Side special's throw immediately on the ground"): on the ground,
+// from the frame after the release (gm_ss_ph -2 is set by gm_ss_throw_phase on the release frame, after this test,
+// so this sees it the next frame: by then the game script's Throw_Applier at the same motion frame has thrown the
+// victim, and the quake / rumble have started: gm_ss_quake_update re-issues them in any status), every action Wait
+// allows: the term groups on and Wait's own action check (Wait's main func_38, its loop's func_685: func_39; not the
+// vanilla Throw's func_41 as well: its landing check, func_55, would put him in a landing on the ground). Nothing
+// pressed: the throw plays on (actionable) to its end, Wait. The air throw is unchanged (Fall at its end);
+// landing after the release makes him actionable there (on the ground). 1: the status changed
+int gm_ss_hold_act()
+{
+    if (WorkModule(0x10, 0x21000010))
+    {
+        WorkModule(0x2711, 0x21000010); // a hit on the guard point: no hitstop in the hold (above)
+    }
+    if (gm_ss_ph != -2 || global18 != 0)
+    {
+        return 0;
+    }
+    if (gm_ss_act == 0)
+    {
+        gm_ss_act = 0x1;
+        gm_ss_guard_set(0);
+        func_38();
+    }
+    if (func_39() != 0)
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
 // the thrown link event (the Throw status's func_1081, ThrownLw): the victim -> Thrown, held at his ThrowN until the
 // game script's Throw_Applier; its object id and hit group / no in 0x11000005 - 7 (what Throw_Applier reads)
 void gm_ss_send()
@@ -40118,6 +40176,10 @@ int gm_ss_throw_loop()
     {
         gm_ss_send();
     }
+    if (gm_ss_hold_act()) // v24: on the ground from the frame after the release: any action, as Wait
+    {
+        return 0x1;
+    }
     gm_ss_throw_phase(); // v16
     if (MotionModule(0x2712))
     {
@@ -40138,6 +40200,8 @@ int gm_ss_throw_loop()
 // pushing back on, his own gravity and max fall
 void gm_ss_throw_end()
 {
+    gm_ss_guard_set(0); // v24: the guard point ends with the throw
+    WorkModule(0x2711, 0x21000010);
     JostleModule(0, 0x50000000);
     CatchModule(0x2711);
     KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
@@ -40844,8 +40908,36 @@ void gm_ns_rate_again()
     }
 }
 
-// 0x157's / 0x15B's end: whatever comes next, nothing of the move stays out
-void gm_ns_end(int keep_body)
+// v24 (the user: "neutral special's effects persist when Giga Mac is hit during the move"): no generic fighter code
+// ends a status's effects (docs/native-notes.md "EffectModule"), and the scripts' Terminate_Graphic_Effects only run
+// if the motion gets to them. Interrupted (any status but the startup's own punch, or the punch's before its end
+// frame), every effect the move's scripts or the MSC put out is ended at once by kind (0x2723 (id, 1, 1): the set and
+// its particles gone), and its scripts' sounds stopped (0x2714). The effects: Little Mac's Straight (0x3290000), the
+// line / the arm's outline (PtcLittlemacStraight 0x3290001), the charge on the fist / the outline's hand
+// (PtcLittlemacStraightHold 0x3290002), the shockwave cone (0x1000001), the wind (0x10000B0), the beam (0x1000070),
+// the slash (0x1000092), the dash smoke and dust (0x1000009, 0x100008C). The sounds: the startup's (0x82B001D) and the
+// punch's (0x82B001F / 0x82B0020); the hit's burst (0x82B002C) plays out (the hit's own sound), the quakes and the
+// rumble are one-shot (the MSC camera handler has no quake stop)
+void gm_ns_cut()
+{
+    EffectModule(0x2723, 0x3290000, 0x1, 0x1);
+    EffectModule(0x2723, 0x3290001, 0x1, 0x1);
+    EffectModule(0x2723, 0x3290002, 0x1, 0x1);
+    EffectModule(0x2723, 0x1000001, 0x1, 0x1);
+    EffectModule(0x2723, 0x10000b0, 0x1, 0x1);
+    EffectModule(0x2723, gm_ns_beam_fx(), 0x1, 0x1);
+    EffectModule(0x2723, gm_ns_slash_fx(), 0x1, 0x1);
+    EffectModule(0x2723, 0x1000009, 0x1, 0x1);
+    EffectModule(0x2723, 0x100008c, 0x1, 0x1);
+    SoundModule(0x2714, 0x82b001d);
+    SoundModule(0x2714, 0x82b001f);
+    SoundModule(0x2714, 0x82b0020);
+    gm_ns_beam = 0;
+    gm_ns_slash = 0;
+}
+
+// 0x157's / 0x15B's end: whatever comes next, nothing of the move stays out (v24: cut: interrupted, gm_ns_cut)
+void gm_ns_end(int keep_body, int cut)
 {
     if (keep_body == 0)
     {
@@ -40857,8 +40949,15 @@ void gm_ns_end(int keep_body)
         AttackModule(0x2718, 0x1);
         AttackModule(0x2718, 0x2);
     }
-    gm_ns_beam_end();
-    gm_ns_slash_end(gm_ns_ph >= 0x2); // v22: the slash ended once the line has come out
+    if (cut)
+    {
+        gm_ns_cut(); // v24
+    }
+    else
+    {
+        gm_ns_beam_end();
+        gm_ns_slash_end(gm_ns_ph >= 0x2); // v22: the slash ended once the line has come out
+    }
     gm_ns_ph = 0;
     gm_ns_gstate = 0;
     // his own gravity again (0x15B's main puts the startup's back when it follows)
@@ -41022,20 +41121,37 @@ int gm_jab_kind(int k)
 // (80+) even crouch-cancelled (x 0.85: 80.75), hitstun 38; hitlag on (x1: 4 frames for 2 %, both); once a target a run:
 // rehit 0 within a status, and once it has connected (AttackModule 0x2727 mask 6) a status change in the same run puts
 // the effect out again but not the hitbox (gm_cr_hit; a new run starts clean)
+// v24 (README "GigaMac v24"; the user: "make Crash Run keep its hitbox during run turn and allow its hitbox to hit the
+// same opponent every 16 frames"): kept through a run's turn (TurnRun 0x8, and TurnRunBrake 0x9 out of it) when it is
+// on going in (it never starts there: gm_dash_v isn't updated in a turn, so the run's speed going in holds it through
+// the turn; Run after the turn starts slow (gm_run_begin, v6) and it is off there until he is past walk again). The
+// launch follows his facing (facing restriction 3, as v21), which TurnRun flips on its first frames (fighter_param
+// 0x13000050: 1): a hit in the turn launches the way he is about to run. Rehit gm_cr_rehit() (16) instead of once a
+// run: the game's own per-target rehit while the hitbox stays (within a status); the game forgets whom it hit when a
+// status change makes the hitbox again, and MSC can't read whom it hit (docs/native-notes.md "MSC AttackModule"), so
+// a hitbox made again within 16 frames of its last connection waits until then (gm_cr_since, counted out of his
+// hitlag, as the hitbox's own rehit is: no module update in hitstop)
 // ===================================================================
 int gm_cr_s;      // the status the effect / hitbox were put out in (0: off)
 int gm_cr_hit;    // v21: the hitbox has connected in this run (cleared when the run ends)
+int gm_cr_since;  // v24: his frames (out of hitlag) since the hitbox last connected (with gm_cr_hit)
+int gm_cr_box_on; // v24: 1 while the hitbox is out (0 while a new one waits for gm_cr_rehit())
 
 int gm_cr_effect() { return 0x10000ea; }
 float gm_cr_dmg() { return 2.0f; }         // v21: 2 % (v18: the item script's 1 %)
 int gm_cr_ang() { return 50; }             // v21 (v18: 20)
 int gm_cr_bkb() { return 95; }             // v21: KBG 0, set KB 0 (v18: KBG 100, set KB 22, BKB 5)
 float gm_cr_size() { return 9.0f; }        // x 1.09: 9.8, the flare's bright core (30 x 30 billboard, soft edge)
+int gm_cr_rehit() { return 16; }           // v24: a target can be hit again this many frames after its last hit
 
-// statuses he runs in: Dash, Run, the air run's Fall
+// statuses he runs in: Dash, Run, the air run's Fall; v24: a run's turn (TurnRun, TurnRunBrake) while it is on
 int gm_cr_status(int s)
 {
     if (s == 0x3 || s == 0x4 || (s == 0xe && gm_ar_on))
+    {
+        return 0x1;
+    }
+    if ((s == 0x8 || s == 0x9) && gm_cr_s != 0)
     {
         return 0x1;
     }
@@ -41045,8 +41161,9 @@ int gm_cr_status(int s)
 void gm_cr_box()
 {
     AttackModule(0x272c, 0, 0, WorkModule(0x6, 0x130000cb), gm_cr_dmg(), gm_cr_ang(), 0, 0, gm_cr_bkb(), gm_cr_size(),
-                 0.0f, 0.0f, 0.0f, 0, 0.0f, 1.0f, 1.0f, 0, 0x1, 0x1, 0x1, 0xb, 0x3, 0, 0, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0,
-                 0, 0, 0x3, 0, 0, 0, 0, 0, 0.0f, 0.01f, 0.0f);
+                 0.0f, 0.0f, 0.0f, 0, 0.0f, 1.0f, 1.0f, 0, 0x1, 0x1, 0x1, 0xb, 0x3, 0, 0, 0x3f, 0, 0xf, 0, 0x1, 0, 0,
+                 gm_cr_rehit(), 0, 0, 0x3, 0, 0, 0, 0, 0, 0.0f, 0.01f, 0.0f); // v24: rehit 16 (v18 - v23: 0)
+    gm_cr_box_on = 0x1;
 }
 
 // the effect and the hitbox off (the run's end, or before a status change puts them out again)
@@ -41057,14 +41174,25 @@ void gm_cr_off()
         EffectModule(0x9, gm_cr_effect(), 0, 0x1);
         AttackModule(0x2718, 0);
         gm_cr_s = 0;
+        gm_cr_box_on = 0;
     }
 }
 
-// the run's end: off, and the next run's hitbox hits again (v21)
+// the run's end: off, and the next run's hitbox hits at once (v21)
 void gm_cr_stop()
 {
     gm_cr_off();
     gm_cr_hit = 0;
+}
+
+// v24: the hitbox may be made now: no connection in this run, or gm_cr_rehit() frames since the last one
+int gm_cr_ready()
+{
+    if (gm_cr_hit == 0 || gm_cr_since >= gm_cr_rehit())
+    {
+        return 0x1;
+    }
+    return 0;
 }
 
 void gm_cr_start(int s)
@@ -41072,10 +41200,10 @@ void gm_cr_start(int s)
     gm_cr_off();
     EffectModule(0x2717, gm_cr_effect(), WorkModule(0x6, 0x130000cb), WorkModuleF(0, 0x30000cd),
                  WorkModuleF(0, 0x30000ce), WorkModuleF(0, 0x30000cf), 0, 0, 0, 1.0f, 0);
-    if (gm_cr_hit == 0)
+    AttackModule(0x2724); // v21: a connection read from here on is this hitbox's
+    if (gm_cr_ready())
     {
-        AttackModule(0x2724); // v21: a connection read from here on is this hitbox's
-        gm_cr_box();
+        gm_cr_box(); // v24: else gm_cr_update makes it once gm_cr_rehit() frames have passed since the last connection
     }
     gm_cr_s = s;
 }
@@ -41085,15 +41213,29 @@ void gm_cr_update()
 {
     int s;
     s = global4;
+    if (gm_cr_hit && !StopModule(0x1))
+    {
+        gm_cr_since += 1; // v24: his frames out of hitlag since the last connection (a status change's frame too)
+    }
     if (gm_cr_status(s) && gm_dash_v > WorkModuleF(0, 0x3000003))
     {
         if (gm_cr_s != s)
         {
             gm_cr_start(s);
         }
-        else if (gm_cr_hit == 0 && AttackModule(0x2727, 0x6))
+        else
         {
-            gm_cr_hit = 0x1; // v21: it has hit (or been shielded): not put out again in this run
+            if (gm_cr_box_on && AttackModule(0x2727, 0x6))
+            {
+                gm_cr_hit = 0x1; // v21: it has hit (or been shielded); v24: the rehit's count starts again
+                gm_cr_since = 0;
+                AttackModule(0x2724);
+            }
+            if (gm_cr_box_on == 0 && gm_cr_ready())
+            {
+                AttackModule(0x2724);
+                gm_cr_box(); // v24: made again after a status change, gm_cr_rehit() frames after the last connection
+            }
         }
     }
     else
@@ -41297,6 +41439,13 @@ int gm_pl_bit(int s)
     return b;
 }
 
+// v24: the stand finds him by these alone (no KIND test: tools/gigamac_down_special.py pl_find_owner): 73 in his
+// VAR_24 (Cementoss's codes are type 1 - 5 + 256 x seq: never 73) and 7349 in VAR_29, so another fighter's VAR_24
+// (Mewtwo's angle, Greninja's clone X, any float) can't pass for his. Nothing of his reads VAR_24 / 29 (the stand
+// clears both when it takes them)
+float gm_pl_code() { return 73.0f; }
+float gm_pl_check() { return 7349.0f; }
+
 // the down special's ground move, move frame 1: the stand's place and his facing in VAR_25 - 27 for the article, its
 // spawn code in VAR_24 (taken by the article: fighters/gigamac/weapons/platinum.c), the article made
 void gm_pl_spawn()
@@ -41311,8 +41460,34 @@ void gm_pl_spawn()
     gm_vs(1, 0.0f);
     gm_vs(2, 0.0f);
     gm_vs(3, 0.0f);
-    gm_vs(24, 1.0f);                             // VAR_24: the spawn code
+    gm_vs(29, gm_pl_check());                    // v24: VAR_29: its check (set before the code)
+    gm_vs(24, gm_pl_code());                     // VAR_24: the spawn code (v24: 73, v23: 1)
+    gm_vs(28, 0.0f);                             // v24: VAR_28: the stand's report (3: it found him and plays its motion)
     ArticleModule(0x2710, gm_pl_article());
+}
+
+// v24 (the user: "Giga Mac Platinum doesn't appear on V23": opponents pulled, never stunned; the stun is only the
+// stand's game script's hit): a safety net while the cause is looked for. The stand writes 3 into his VAR_28 on the
+// frame it finds him and sets its motion (fighters/gigamac/weapons/platinum.c, tools/gigamac_down_special.py); with
+// no report by its hit frame (10 tap / 30 hold, he still in 0x155) he makes its hit himself: the stand's capsule in his
+// own frame (the stand stands gm_pl_ahead() in front of him, facing his way; the world numbers of its script's hit:
+// tools/gigamac_down_special.py HB_Y / HB_Z0 / HB_Z1 / HB_R, the same in v24 at the stand's new scale), 2 %, 361,
+// BKB 10, id 4, removed 2 frames later; HitstunMul / Hitbox_KB_Limit aren't in the MSC hitbox, so the frame after
+// the hit the targets in hitstun get 28 frames (the script's 10 x 0.4 + 24). With the report, nothing of his own (the
+// stand's hit only: no double hit).
+int gm_pl_own() { return gm_v(28) < 2.5f; }
+void gm_pl_own_box()
+{
+    gm_dl_box(0x4, 2.0f, 361, 0, 10, gm_pl_r(), gm_pl_cy(), gm_pl_ahead() + gm_pl_z0(), gm_pl_cy(),
+              gm_pl_ahead() + gm_pl_z1(), 0x3, 0x3);
+}
+// v24: the hold's hit frame (30) is the ground move's last: with no report he stays in 0x155 until his own hit is
+// removed (the hit frame + 2), so it isn't cleared by the change to Wait before it can land
+int gm_pl_own_wait()
+{
+    int m;
+    m = gm_pl_mode();
+    return m != 0 && gm_pl_own() && gm_pl_t() > 0 && gm_pl_t() < gm_pl_hit(m) + 0x2;
 }
 
 // the targets, the frame before the stand's hit
@@ -41448,6 +41623,26 @@ void gm_pl_update()
     if (t == h - 0x1)
     {
         gm_pl_select();
+    }
+    if (gm_pl_own() && global4 == 0x155 && t == h)   // v24: no stand report: his own hit on its frame
+    {
+        gm_pl_own_box();
+    }
+    if (t == h + 0x2)
+    {
+        AttackModule(0x2718, 0x4);
+    }
+    if (gm_pl_own() && t == h + 0x1)             // v24: 28 frames of stun for the targets (as the script's HitstunMul)
+    {
+        s = 0;
+        while (s < 0x8)
+        {
+            if ((gm_pl_tg() & gm_pl_bit(s)) && WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0.5f)   // in hitstun
+            {
+                WorkModule(0, 28.0f, 0x0f000058 + 0x8 * s);
+            }
+            s += 1;
+        }
     }
     n = gm_pl_tap_n();
     if (m == 0x2)
@@ -41626,7 +41821,7 @@ int gm_dl_loop()
             func_16(0xe, 0);
             return 0x1;
         }
-        if (MotionModule(0x2712))
+        if (MotionModule(0x2712) && !gm_pl_own_wait())   // v24: held for the stand-less hold's own hit
         {
             func_16(0, 0);
             return 0x1;

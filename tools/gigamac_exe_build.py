@@ -28,13 +28,17 @@ Steps (fighters/gigamac/README.md "Executable"):
    (step8.rpx: GigaMac v15 - v17's executable, sha1 1ed84190...)
 9. tools/gigamac_nspec_cave.py (GigaMac v18: the neutral special's line wins every clank and meets every projectile,
    projectiles lose on its body boxes with the guard mark, for kind 0x49).
-   (step9.rpx: GigaMac v18 - v22's executable, sha1 12128c25...)
+   (step9.rpx: GigaMac v18 - v22's executable, sha1 12128c25...; v24: the categories as bytes, a new sha1)
 10. GigaMac v23's down special: tools/weapon_expand_append.py adds the "gigamac" record's weapons (Giga Mac Platinum,
    weapon kind 0x1A9, base Mario's fireball, a static param getter; his article list with it at index 4) in the
    weapon_data region past Cementoss's (--append-at 0x04BFE260 --append-limit 0x04BFE800), then
    tools/gigamac_dspec_cave.py (SLOT_FACE, region gigamac_dspec). Steps 1 - 9 run with the spec without the gigamac
    record's weapons (WORKDIR/kinds_step1.json; kirby_cem_copy_cave.py's owner table too), so they make what they
    always made (step9.rpx 12128c25).
+   v24: step 9's cave reads the owner categories as the bytes they are (tools/gigamac_nspec_cave.py: five lwz -> lbz,
+   same addresses), so step9.rpx is no longer 12128c25 and everything after it changes with it; then
+   10c. tools/gigamac_guard_hold_cave.py (GigaMac v24: the side special's guard point through the catch hold and the
+   command throw: the guard cave's slot 43 answers 0x15F too; region gigamac_guard, past v15's cave).
 The status trail (status_trail_cave.py) and Mewtwo's cave are BASE's and untouched (no step hooks the panel chain).
 """
 import hashlib
@@ -210,7 +214,7 @@ def main():
     args = NS.args(K.Image(s8).w)
     s9 = os.path.join(work, 'step9.rpx')
     patch(s8, s9, args, os.path.join(work, 'step9_gigamac_nspec.args'))
-    print('step9.rpx (GigaMac v18 - v22) sha1 %s' % sha1(s9))
+    print('step9.rpx (GigaMac v18 - v22: 12128c25; v24 with the byte fix) sha1 %s' % sha1(s9))
     drop(s8)
 
     # 10. the down special: Giga Mac Platinum (weapon kind 0x1A9) and SLOT_FACE (v23; regions weapon_data, gigamac_dspec)
@@ -222,9 +226,17 @@ def main():
     drop(s9)
     import gigamac_dspec_cave as DS
     args = DS.args(K.Image(s10).w)
-    final = os.path.join(work, 'cross_f.rpx')
-    patch(s10, final, args, os.path.join(work, 'step10b_gigamac_dspec.args'))
+    s10b = os.path.join(work, 'step10b.rpx')
+    patch(s10, s10b, args, os.path.join(work, 'step10b_gigamac_dspec.args'))
     drop(s10)
+    print('step10b.rpx (GigaMac v23 with step 9\'s v24 byte fix) sha1 %s' % sha1(s10b))
+
+    # 10c. v24: the side special's guard point through the catch hold / command throw (slot 43 answers 0x15F too)
+    import gigamac_guard_hold_cave as GH
+    args = GH.args(K.Image(s10b).w)
+    final = os.path.join(work, 'cross_f.rpx')
+    patch(s10b, final, args, os.path.join(work, 'step10c_gigamac_guard_hold.args'))
+    drop(s10b)
     print('cross_f.rpx sha1 %s' % sha1(final))
 
 

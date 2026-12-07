@@ -43,9 +43,9 @@ next to him); the game's own pushback (1.3 at most) held; he stops walking mid-s
 his own floor ending first (stuck: the stun still ends); the windbox's set knockback capped at 37 while a fighter in a
 guard status (or holding shield on the ground) is in its reach, on its first frame or its second.
 
-v11 (README "GigaMac v11"): v9 / v10's stun count and release are gone. Every shield hit below a break gets STUN (44)
-frames of stun and PUSH_D (22) of slide, written once in its hitlag (q 7: 1000 + 44, and energy 4 made again with the
-speed its kind's ground_brake stops after 22: gm_bomb_brake / gm_bomb_v0, the brake table checked against
+v11 (README "GigaMac v11"): v9 / v10's stun count and release are gone. Every shield hit below a break gets STUN (44;
+v24: 39) frames of stun and PUSH_D (22) of slide, written once in its hitlag (q 7: 1000 + STUN, and energy 4 made again
+with the speed its kind's ground_brake stops after 22: gm_bomb_brake / gm_bomb_v0, the brake table checked against
 FIGHTER_PARAM.bin when given); the timing table (charges 0 - 899, distances 1 - the sourspot's edge, full / half tilt,
 both orders: the same stun / speed / slide every time, typical contact (centres 12 apart, full tilt) arriving 3 - 5
 frames after it can act); other kinds' slides; nothing written once out of hitlag (he stops walking); the edge table
@@ -489,7 +489,7 @@ def pre_checks(s):
 # 1.3) (0x20000D0 / 0x20000D1) the way the side function gives (-(0x100000C)), energy 4 type 0xB (0x02E83EFC: brake =
 # its ground_brake (fighter_param 7) x common 0x2000121 (1.0)); shield damage (damage + ShieldDamage) x 1.19 against 50.
 # v11 (README "GigaMac v11"): every shield hit gets STUN frames and a slide of PUSH_D, written in its hitlag.
-STUN, PUSH_D = 44, 22.0         # gm_bomb_stun(), gm_bomb_push_d()
+STUN, PUSH_D = 39, 22.0         # gm_bomb_stun(), gm_bomb_push_d() (v24: 44 -> 39 with the walk's 5-frame shorter delays)
 NEAR = 12.0                     # "right next to": centres this far apart (his chest's front vs a mid-size body)
 FOOT1, FOOT2 = 6.175, 6.42      # gm_bomb_foot1 / 2: the lead toe's front ahead of TransN at the plants (44 / 114)
 VGUARD = 2.0                    # common 0x200030F: a guard status's cliff stop is off while energy 4 is faster (0x02E780F0)

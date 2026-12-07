@@ -210,6 +210,39 @@ def face_gaps(pac, nud_data):
     return out
 
 
+def pac_names(data):
+    """the entry names of a .pac given as bytes"""
+    import omo
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix='.pac', delete=False) as f:
+        f.write(data)
+    try:
+        return [n for n, _d in omo.pac_read(f.name)]
+    finally:
+        os.unlink(f.name)
+
+
+FACE_SPECIAL = ('default.mta', 'display.mta', 'default_temporarily.mta', 'material_anime.lst')
+
+
+def face_name_misses(inst, name, d):
+    """[(pac, motion entries, of them naming one of the fighter's motions, an example)] for model dir d's
+    material_anime_*.pac: an entry is played for the motion of its name (the .omo's name in motion/*/main.pac), so a pac
+    whose entries name none of them never animates (GigaMac v3 - v23: vanilla littlemacg's FitLittlemacGBody* entries
+    for his FitLittlemacBody* motions, only default.mta ever played)"""
+    motions = set()
+    for rel in inst.glob(r'fighter/%s/motion/[^/]+/main\.pac' % re.escape(name)):
+        motions |= {n[:-4] for n in pac_names(inst.get(rel)) if n.endswith('.omo')}
+    out = []
+    if not motions:
+        return out
+    for rel in inst.glob(re.escape(d) + r'/material_anime_[a-z]+\.pac'):
+        ents = [n for n in pac_names(inst.get(rel)) if n.endswith('.mta') and n not in FACE_SPECIAL]
+        hit = [n for n in ents if n[:-4] in motions]
+        out.append((rel.split('/')[-1], len(ents), len(hit), ents[0] if ents else ''))
+    return out
+
+
 def nut_ids(data):
     import nut
     import tempfile
@@ -301,6 +334,12 @@ def check_model(inst, name, rep):
                             'hole / black face: the base\'s keys hide meshes that are part of the port\'s face; drive '
                             'the slots from Ultimate\'s visibility tracks): %s' % (tag, pac, len(gaps), ', '.join(
                                 '%s (%d of %d frames)' % g for g in gaps[:8])))
+        # F5 the face pacs' entries name the fighter's own motions (GigaMac v3 - v23: none did, his face never moved)
+        for pac, n, hit, ex in face_name_misses(inst, name, d):
+            if n and not hit:
+                rep.add('ERROR', 'F5 face-names', '%s %s: none of its %d motion entries names one of the fighter\'s '
+                        'motions (e.g. %s): the face never animates, only default.mta plays (GigaMac v3 - v23: the '
+                        'base\'s pacs kept with its own motion names; tools/gigamac_face.py)' % (tag, pac, n, ex))
     return joints
 
 

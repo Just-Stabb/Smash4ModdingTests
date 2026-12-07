@@ -4,9 +4,11 @@ compiled MSC run frame by frame in the air run test's simulator (tools/gigamac_a
 flow, the MSC interpreter, the kinetics mocked), and the nair's game script (ENABLE_CANCEL).
 
   python3 tools/gigamac_nair_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--acmd IN_DIR OUT_DIR]
-        [--pac MAIN.pac] [--lm LITTLEMAC_GAME.bin]
+        [--pac MAIN.pac] [--lm LITTLEMAC_GAME.bin] [--game-base GAME.bin]
 
   --acmd: IN_DIR his v14 animcmd/body (+ motion.mtable), OUT_DIR tools/gigamac_neutral_special.py's game.bin
+  --game-base: (v24) the game.bin the tool started from instead of IN_DIR's (tools/gigamac_acmd_base.py: the user's
+             hand-edited one): the reference for the scripts the tool doesn't write
   --pac:  his main.pac (the nair motion's length: AttackAirN.omo; else 45)
   --lm:   the user's modded Little Mac game.bin (the nair's angles to compare by hitbox id)
 
@@ -270,8 +272,9 @@ def reset_checks(c):
     check('R3: Fall to Fall: the row kept (no action)', row(s) == (2, 1), str(row(s)))
 
 
-def acmd_checks(din, dout, lm):
+def acmd_checks(din, dout, lm, game_base=None):
     import acmd
+    import gigamac_acmd_base as AB
     import gigamac_neutral_special as NSP
     d = open(os.path.join(din, 'motion.mtable'), 'rb').read()
     mt = struct.unpack('>%dI' % (len(d) // 4), d)
@@ -280,7 +283,9 @@ def acmd_checks(din, dout, lm):
     raw = open(os.path.join(dout, 'game.bin'), 'rb').read()
     g = acmd.ACMDFile.load(os.path.join(dout, 'game.bin'))
     check('R4: game.bin round-trips (load -> encode = its bytes)', g.encode() == raw)
-    old = [c.encode() for c in acmd.ACMDFile.load(os.path.join(din, 'game.bin')).scripts[h]]
+    # the base's attackairn without the cancel: v14's has none; a base the tool wrote before (v24: the user's game.bin,
+    # --game-base) has it already, and the check is that the tool writes it the same way again
+    old = [c.encode() for c in acmd.ACMDFile.load(AB.path(din, 'game', game_base)).scripts[h] if c.ident != 0x606717F5]
     new = g.scripts[h]
     names = [c.name for c in new]
     k = names.index('ENABLE_CANCEL') if 'ENABLE_CANCEL' in names else None
@@ -294,7 +299,7 @@ def acmd_checks(din, dout, lm):
         fr[i] = frame
     hb_f = [fr[i] for i, c in enumerate(new) if c.name == 'Hitbox']
     off_f = [fr[i] for i, c in enumerate(new) if c.name == 'Remove_All_Hitboxes']
-    check('R4: attackairn = v14\'s + ENABLE_CANCEL() (0x%08X) only, on ACMD frame %s: the frame after the hitboxes\' first '
+    check('R4: attackairn = the base\'s (v14\'s) + ENABLE_CANCEL() (0x%08X) only, on ACMD frame %s: the frame after the hitboxes\' first '
           '(%s), with their removal (%s)' % (new[k].ident if k is not None else 0, fr.get(k), sorted(set(hb_f)), off_f),
           k is not None and new[k].ident == 0x606717F5 and rest == old and fr[k] == min(hb_f) + 1 == HB_OFF and
           off_f == [HB_OFF] and min(hb_f) == HB_ON)
@@ -319,7 +324,7 @@ def main():
     global MSC
     args = sys.argv[1:]
     opts = {}
-    for k in ('--acmd', '--pac', '--lm'):
+    for k in ('--acmd', '--pac', '--lm', '--game-base'):
         if k in args:
             i = args.index(k)
             n = 2 if k == '--acmd' else 1
@@ -339,7 +344,7 @@ def main():
     rate_checks(c, nlen)
     reset_checks(c)
     if '--acmd' in opts:
-        acmd_checks(opts['--acmd'][0], opts['--acmd'][1], opts.get('--lm', [None])[0])
+        acmd_checks(opts['--acmd'][0], opts['--acmd'][1], opts.get('--lm', [None])[0], opts.get('--game-base', [None])[0])
     print('\n%d failures' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

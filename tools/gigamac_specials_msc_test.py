@@ -23,8 +23,8 @@ floor). Checked:
   damage 20, x1.5): StopModule(2, the game's hitstop: 10 / 19 frames), the flag cleared; none without the flag;
   left at once when the punch ends (FallSpecial / landing / a catch), the end turning them off;
 - C: the catch (v15: flag 0x21000011, the cave's answer to the capture): the flag and a fighter in the capture near
-  his grab point on a punch frame -> 0x15F next frame (the guard point
-  off), the catch hold (CatchModule 0x2710, slot 3), on its first main frame the link event (ThrownLw 0x7f, rate
+  his grab point on a punch frame -> 0x15F next frame (v24: the guard point
+  stays on), the catch hold (CatchModule 0x2710, slot 3), on its first main frame the link event (ThrownLw 0x7f, rate
   0.8 in 0x1000006, the victim id in 0x11000005), Jostle off for the victim; the flag with nobody seen: still
   caught (the throw's link event goes to the linked fighter); no flag (a fighter in the capture by someone else's grab,
   a fighter in another status): no catch; a flag left from the leap: cleared by the punch's start; the catch window;
@@ -40,6 +40,18 @@ floor). Checked:
   the end; EDGE: lands, then the ground goes (a platform's edge) mid-throw: still 0x15F, the air kinetics back,
   FallSpecial at the end; interrupted (a hit: Damage 0x45 / a KO) mid-throw: the end lets the catch go
   (CatchModule 0x2711) and puts Jostle back;
+- v24, the guard point through the hold: on every throw frame in the air (HIGH: off once the throw ends); on the ground
+  (LOW) on through the MSC's release frame (gm_ss_ph -2), off from the frame after (he can act); a hit on it in the hold
+  (the cave's flag / floats, in the wind-up and in the slam): no hitstop, the flag cleared, still the throw with the
+  guard point on, the release on the same frame as with no hit (the exe's slot 43 answering 0x15F:
+  tools/gigamac_guard_hold_cave_test.py);
+- A (v24, acting out of the throw on the ground): LOW at its release frame; each action (jab, the tilts, the smashes,
+  the four specials, jump, shield, grab, dash, walk: the command bits / held button func_39 reads) pressed on the frame
+  after the release -> the status Wait's check asks for; pressed on the release frame: nothing; nothing pressed: the
+  throw to its end (87 frames, v17's) then Wait; a special held through the throw: out on the frame after the release;
+  the release's quake / rumble on the release frame and the catch let go only at the throw's end (Throw_Applier, the
+  game script's at the release's motion frame, has thrown the victim first), the quake's re-issues kept after acting;
+  in the air (HIGH) inputs after the release do nothing, the throw to its end, Fall;
 - v16: no FallSpecial: the whiff, the throw in the air end in Fall (0xE), and he can act from it (jump, aerial, side /
   up special, air dodge); no func_16(0x10) left in the side special's loops;
 - W: the whiff: no catch -> the punch to its end -> Fall (v16); landing mid-punch -> 0x161; no catch hold, no link;
@@ -68,7 +80,10 @@ PEAK, PAUSE = 9, 9                 # v16: gm_ss_peak (his hands' highest in Thro
 QUAKE_KIND, QUAKE_EVERY, QUAKE_N, RUMBLE = 7, 12, 5, 0x12
 VICTIM_RATE = 17.0 / (PEAK / WIND_RATE + PAUSE + (17.0 - PEAK) / SLAM_RATE)
 RELEASE = 17                    # the throw's Throw_Applier / quake motion frame (tools/gigamac_side_special.py)
-PARAMS_F = {0x6000000: 1.2, 0x6000001: 1.5692, 0x6000002: 3.8, 0x6000003: 4.4308, 0x6000008: 0.015, 0x31: 0.12}
+PARAMS_F = {0x6000000: 1.2, 0x6000001: 1.5692, 0x6000002: 3.8, 0x6000003: 4.4308, 0x6000008: 0.015, 0x31: 0.12,
+            # v24: the common stick thresholds (the ground action checks run in the throw now): squat, walk, dash
+            0x200001A: -0.66, 0x200001B: 0.3, 0x200001C: 0.65, 0x200001D: -0.3, 0x200001E: -0.65, 0x2000001: 0.18,
+            0x2000017: 0.6}
 PARAMS_I = {0x16000006: 0, 0x16000007: 16, 0x1600000a: 20, 0x1600000b: 8, 0x13000074: 0}
 VICTIM_ID = 0x10000123
 CAUGHT = 0x21000011             # v15: the cave's slot 38 sets it when it answers the capture's link event in 0x160
@@ -181,6 +196,7 @@ def run(s, n, until=None, **kw):
     for _ in range(n):
         rec = s.step(**kw)
         rec['mf'], rec['rate'], rec['guard'], rec['sit'] = s.mframe, s.rate, s.guard_on(), s.sit
+        rec['ph'] = s.G('gm_ss_ph') & 0xFFFFFFFF
         out.append(rec)
         if until and until(s, rec):
             break
@@ -346,7 +362,8 @@ def catch_checks(c):
     check('C: the catch flag (0x21000011) and a fighter in the capture near his grab point on punch frame 3 -> 0x15F '
           'next frame, the flag cleared, that fighter the target', tr[-2]['st'] == 0x160 and tr[-1]['st'] == 0x15f and
           CAUGHT not in s.flags and s.G('gm_ss_target') == 1, '%s' % [hex(r['st']) for r in tr[-3:]])
-    check('C: the guard point off for the throw', s.guard_off())
+    check('C: v24: the guard point on for the throw (0x160\'s end turns it off, 0x15F\'s main back on: the same frame)',
+          s.guard_on())
     check('C: the catch hold (CatchModule 0x2710) at the throw\'s init', [o for _t, o in s.catch] == [0x2710],
           str(s.catch))
     run(s, 2)
@@ -429,7 +446,13 @@ def throw_checks(c):
           abs(len(th) - want) <= 1 and tt[-1]['st'] == 0xE, '%d frames, then 0x%x' % (len(th), tt[-1]['st']))
     check('T: HIGH: the gentle fall through the whole longer throw (never below -0.6)',
           all(r['vy'] >= -0.6 - 1e-6 for r in th[k + 1:]) and th[-1]['sit'] == 2)
-    check('T: the guard point off through the whole throw', all(not r['guard'] for r in th))
+    check('T: v24: HIGH (in the air through the release and to the end): the guard point on every throw frame, off '
+          'after (Fall: the throw\'s end turns it off)', all(r['guard'] for r in th[:-1]) and not th[-1]['guard'] and
+          not tt[-1]['guard'],
+          '%d of %d on' % (sum(1 for r in th if r['guard']), len(th)))
+    # (a record's status is the one the frame started in: the last 0x15F record is the frame the throw ended in, its end
+    # having turned the guard point off)
+    check('T: v24: HIGH: no hitstop, the flag not left on', not s.stops and 0x21000010 not in s.flags)
     # v16: the quake / rumble from the release: kind 7 every 12 frames, 5 times, nothing after
     run(s, 80)
     q = [(t - (t0 + k_rel), kd) for t, kd in s.quakes if kd == QUAKE_KIND]
@@ -453,6 +476,10 @@ def throw_checks(c):
           [hex(x) for x in sorted(set(r['st'] for r in tt[:-1]))] == ['0x15f'] and abs(len(th) - want) <= 1,
           '%d frames' % len(th))
     check('T: LOW: the quake at the release on the ground too', [kd for _t, kd in s.quakes][:1] == [QUAKE_KIND])
+    R = first(th, lambda r: r['ph'] == 0xFFFFFFFE)       # the MSC's release frame (gm_ss_ph -2, the quake)
+    check('T: v24: LOW: the guard point on from the catch through the release frame (throw frame %s), off from the frame '
+          'after (he can act)' % R, R is not None and all(r['guard'] for r in th[:R + 1]) and
+          not any(r['guard'] for r in th[R + 1:]), 'on %s' % [i for i, r in enumerate(th) if r['guard']][-3:])
     check('T: LOW: the ground\'s kinetics after the landing (MOTION 0xF, correction 2), Wait at the end',
           s.kin == 0xf and s.corr == 0x2 and s.asked[-1] == 0x0, 'kin 0x%x corr %d end 0x%x' % (s.kin, s.corr,
                                                                                                    s.asked[-1]))
@@ -491,6 +518,122 @@ def throw_checks(c):
         q7 = [x for x in s.quakes if x[1] == QUAKE_KIND]
         check('T: v16: %s after the release: %d release quake(s) in all, none after (%s)' % (label, n_want, s.quakes),
               len(q7) == n_want)
+
+
+def low_catch(c):
+    """the LOW throw (caught low: lands before the release), to its release frame (the frame the MSC sets the release
+    phase, gm_ss_ph -2): (sim, the throw's records)"""
+    s, tr = catch_at(c, 3, floor=0.0)
+    s.y, s.vy = 6.0, -2.0
+    th = run(s, 120, until=lambda s, r: s.G('gm_ss_ph') & 0xFFFFFFFF == 0xFFFFFFFE)
+    return s, th
+
+
+# (name, input (the command bits / the held buttons func_39 reads), the status Wait's check (func_39) asks for:
+# reference/msc-note-sheet/Actions_Fighters.csv)
+ACTIONS = [('jab (A)', dict(cmd=0x1, buttons=1, stick=(0.0, 0.0)), 0x25),
+           ('forward tilt', dict(cmd=0x2, buttons=1, stick=(0.5, 0.0)), 0x28),
+           ('up tilt', dict(cmd=0x4, buttons=1, stick=(0.0, 0.5)), 0x29),
+           ('down tilt', dict(cmd=0x8, buttons=1, stick=(0.0, -0.5)), 0x2A),
+           ('forward smash', dict(cmd=0x10, buttons=1, stick=(1.0, 0.0)), 0x2B),
+           ('up smash', dict(cmd=0x20, buttons=1, stick=(0.0, 1.0)), 0x31),
+           ('down smash', dict(cmd=0x40, buttons=1, stick=(0.0, -1.0)), 0x2E),
+           ('neutral special', dict(cmd=0x1000), 0x152), ('side special', dict(cmd=0x2000, stick=(1.0, 0.0)), 0x153),
+           ('up special', dict(cmd=0x4000), 0x154), ('down special', dict(cmd=0x8000), 0x155),
+           ('jump (button)', dict(cmd=0x200000, held=('jump',)), 0xA), ('shield', dict(cmd=0x400000, held=(0x3,)), 0x1B),
+           ('grab', dict(cmd=0x20000000), 0x35), ('dash', dict(cmd=0x20000, stick=(1.0, 0.0)), 0x3),
+           ('walk', dict(stick=(0.4, 0.0)), 0x1)]
+
+
+def act_checks(c):
+    """v24: act out of the throw on the ground from the frame after the release"""
+    s, th = low_catch(c)
+    rel = len(th)
+    check('A: LOW: on the ground at the release (%d frames after the catch, motion %.2f)' % (rel, th[-1]['mf']),
+          th[-1]['sit'] == 0 and th[-1]['st'] == 0x15f)
+    for name, inp, want in ACTIONS:
+        # pressed on the release frame itself: nothing (the throw goes on)
+        s, th = low_catch(c)
+        n = len(s.asked)
+        # pressed on the frame before the release frame (the slam): nothing
+        s4, _t = catch_at(c, 3, floor=0.0)
+        s4.y, s4.vy = 6.0, -2.0
+        run(s4, len(th) - 1)
+        n4 = len(s4.asked)
+        s4.step(**inp)
+        early = s4.asked[n4:]
+        s.step(**inp)
+        got = s.asked[n:]
+        check('A: %-16s on the frame after the release -> 0x%x (got %s); pressed on the release frame: nothing (%s)'
+              % (name, want, [hex(x) for x in got], [hex(x) for x in early]),
+              got[:1] == [want] and early == [])
+    # nothing pressed: the throw to its end (actionable), then Wait (the length as v17's)
+    s, th = low_catch(c)
+    n = len(s.asked)
+    tt = run(s, 60, until=lambda s, r: r['st'] != 0x15f)
+    check('A: nothing pressed: the throw plays to its end (%d frames in all, v17: 87), then Wait' % (len(th) + len(tt) - 1),
+          s.asked[n:][:1] == [0x0] and len(th) + len(tt) - 1 == 87, str([hex(x) for x in s.asked[n:]]))
+    # held from before the release (mashing): out the first frame it can be
+    s, tr = catch_at(c, 3, floor=0.0)
+    s.y, s.vy = 6.0, -2.0
+    n = len(s.asked)
+    k = 0
+    while len(s.asked) == n and k < 120:
+        s.step(cmd=0x1000)
+        k += 1
+    check('A: the neutral special held through the throw: out on the frame after the release (%d frames after the '
+          'catch; the release %d)' % (k, rel), k == rel + 1 and s.asked[n:][:1] == [0x152],
+          str([hex(x) for x in s.asked[n:]]))
+    # the release's hit / quake come first: the quake started on the release frame, the catch let go only at the end
+    s, th = low_catch(c)
+    q0 = [k for _t, k in s.quakes]
+    catch0 = [o for _t, o in s.catch]
+    s.step(cmd=0x1000)
+    check('A: the release (quake kind 7, rumble 0x12) on the release frame, before he acts; the catch let go (0x2711) '
+          'only at the throw\'s end, after the release frame (Throw_Applier, the game script\'s, at the same motion '
+          'frame: the victim thrown)', q0[:1] == [QUAKE_KIND] and 0x2711 not in catch0 and
+          [o for _t, o in s.catch][-1:] == [0x2711], '%s / %s' % (q0, s.catch))
+    run(s, 70)
+    q7 = [x for x in s.quakes if x[1] == QUAKE_KIND]
+    check('A: acting out of it keeps the release quake\'s re-issues (%d in all)' % QUAKE_N, len(q7) == QUAKE_N, str(q7))
+    # in the air the throw is unchanged: an input after the release does nothing, Fall at its end
+    s, tr = catch_at(c, 3)
+    s.vy = -7.477
+    th = run(s, 120, until=lambda s, r: s.G('gm_ss_ph') & 0xFFFFFFFF == 0xFFFFFFFE)
+    acted = []
+    for name, inp in (('neutral special', dict(cmd=0x1000)), ('A', dict(buttons=1)), ('jump', dict(cmd=0x200000))):
+        n = len(s.asked)
+        s.step(**inp)
+        acted += s.asked[n:]
+    tt = run(s, 60, until=lambda s, r: r['st'] != 0x15f)
+    check('A: in the air (HIGH): inputs after the release do nothing; the throw to its end (87), then Fall (0xE)',
+          acted == [] and len(th) + 3 + len(tt) - 1 == 87 and tt[-1]['st'] == 0xE,
+          '%s, %d frames, end 0x%x' % ([hex(x) for x in acted], len(th) + 3 + len(tt) - 1, tt[-1]['st']))
+    # v24: a hit on the guard point in the hold (the cave's flag / floats): no hitstop, the throw goes on, its timing kept
+    def held(air):
+        if air:
+            s, _tr = catch_at(c, 3)
+            s.vy = -7.477
+        else:
+            s, _tr = catch_at(c, 3, floor=0.0)
+            s.y, s.vy = 6.0, -2.0
+        return s
+    for label, air in (('ground (LOW)', False), ('air (HIGH)', True)):
+        s = held(air)
+        ref = len(run(s, 120, until=lambda s, r: s.G('gm_ss_ph') & 0xFFFFFFFF == 0xFFFFFFFE))
+        s = held(air)
+        tt = run(s, 20)
+        s.flags.add(0x21000010)
+        s.floats[0x1000006], s.floats[0x1000007] = 20.0, 1.5
+        tt += run(s, 1)
+        s.flags.add(0x21000010)                     # and one in the pause / slam
+        tt += run(s, 25)
+        rest = run(s, 120, until=lambda s, r: s.G('gm_ss_ph') & 0xFFFFFFFF == 0xFFFFFFFE)
+        k = len(tt) + len(rest)
+        check('A: %s: guard hits in the hold (20 %%, x1.5; one in the wind-up, one later): no hitstop, the flag cleared, '
+              'still the throw with the guard point on, the release on its frame (%d)' % (label, k),
+              not s.stops and 0x21000010 not in s.flags and all(r['st'] == 0x15f and r['guard'] for r in tt + rest)
+              and k == ref, '%s, release %d (no hit: %d)' % (s.stops, k, ref))
 
 
 def whiff_checks(c):
@@ -590,6 +733,7 @@ def main():
           'punch: no input 48, an early input 27' % (APEX['ground'], APEX['air']))
     catch_checks(c)
     throw_checks(c)
+    act_checks(c)
     whiff_checks(c)
     if pac and vbn:
         shapes_checks(pac, vbn)

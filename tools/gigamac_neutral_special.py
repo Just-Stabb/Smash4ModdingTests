@@ -3,11 +3,13 @@
 DBFZ). The move itself (no charge, the punch on its own on move frame 24, the line, the pull, the body boxes) is his
 MSC's (fighters/gigamac/gigamac.c gm_ns_*); this writes what the scripts must do around it:
 
-  python3 tools/gigamac_neutral_special.py ACMD_DIR OUT_DIR
+  python3 tools/gigamac_neutral_special.py ACMD_DIR OUT_DIR [--game-base GAME.bin]
 
   ACMD_DIR: his animcmd/body folder as installed (GigaMac v14's game / effect / sound / expression .bin) with
             motion.mtable (his v3 one)
   OUT_DIR:  game.bin and effect.bin (sound.bin / expression.bin are not changed: not written)
+  GAME.bin: (v24) the game.bin to start from instead of ACMD_DIR's: the user's hand-edited one keeps their hitbox stats
+            (tools/gigamac_acmd_base.py); each output is checked to differ from its base only in the scripts written
 
 - game 0x239 specialndash / 0x24D specialairndash (the punch, status 0x15B): empty. Little Mac's hitboxes (28 % / 24 % /
   18 % and the air's 20 % / 14 % on RArmJ) are gone (the MSC makes every box), and so are their Set_Frame_Duration(1)
@@ -209,23 +211,29 @@ def scripts():
             ('effect', PUNCH_G): punch(Y_G, True), ('effect', PUNCH_A): punch(Y_A, False)}
 
 
-def build(acmd_dir, out_dir):
+def build(acmd_dir, out_dir, game_base=None):
+    import gigamac_acmd_base as AB
     d = open(os.path.join(acmd_dir, 'motion.mtable'), 'rb').read()
     mt = struct.unpack('>%dI' % (len(d) // 4), d)
-    gm = {k: acmd.ACMDFile.load(os.path.join(acmd_dir, k + '.bin')) for k in ('game', 'effect')}
+    gm = {k: acmd.ACMDFile.load(AB.path(acmd_dir, k, game_base)) for k in ('game', 'effect')}
     for (kind, slot), lines in scripts().items():
         assert mt[slot] in gm[kind].scripts or kind == 'game', (kind, hex(slot))
         gm[kind].scripts[mt[slot]] = [cmd(t) for t in lines] + [acmd.Command(acmd.END)]
     os.makedirs(out_dir, exist_ok=True)
     for k, f in gm.items():
         f.save(os.path.join(out_dir, k + '.bin'))
+        AB.check_only(AB.path(acmd_dir, k, game_base), os.path.join(out_dir, k + '.bin'),
+                      {mt[sl] for kk, sl in scripts() if kk == k}, 'gigamac_neutral_special')
     return gm, mt
 
 
 def main():
-    if len(sys.argv) != 3:
+    import gigamac_acmd_base as AB
+    args = sys.argv[1:]
+    game_base = AB.pop_option(args, '--game-base')
+    if len(args) != 2:
         sys.exit(__doc__)
-    gm, mt = build(*sys.argv[1:])
+    gm, mt = build(args[0], args[1], game_base)
     for (kind, slot) in sorted(scripts()):
         print('== %s 0x%X' % (kind, slot))
         print(acmd.fmt_script(gm[kind].script(mt[slot])))

@@ -63,7 +63,9 @@ CSTICK_TILT = 33 / 118.0
 # by air_brake_x toward 0 with the stick neutral; KineticModule(0xB / 0xC, 2) on / off, a kinetic type change turns it
 # on), energy 3's air friction (air_brake_x a frame toward 0, after it moves him), the air X cap while flag 0x20000044
 # is clear (energy 3's X held to air_speed_x_stable: the speed the cap applies to, docs/universal-mechanics.md 4)
-AIR_ACC_ADD, AIR_ACC_MUL, AIR_STABLE, AIR_BRAKE = 0.01, 0.04, 1.7, 0.015
+# v24: the user's fighter_param base (fighters/gigamac/README.md "GigaMac v24") halves air_accel_x_mul, 0.04 -> 0.02 (v17's
+# 0.04); with --param the four are read from the file (kind 0x49's fighter_param 21 / 20 / 22 / 23)
+AIR_ACC_ADD, AIR_ACC_MUL, AIR_STABLE, AIR_BRAKE = 0.01, 0.02, 1.7, 0.015
 # v12 (Sim.exe, the exe's kinetic set-up as read; fighters/gigamac/README.md "GigaMac v12"): a kinetic type change turns the
 # energies off and resets (and turns on) the ones the type uses with the summed X (0x02E7A4DC; 0x02C5474C turns each reset
 # energy on): FALL 0x13 (0x02E7B5D0) gravity, energy 2 = the summed X, energy 0 (the motion, type 4: moves him by the
@@ -470,6 +472,17 @@ def vys(tr):
     return [round(r['vy'], 6) for r in tr]
 
 
+def air_params(fp):
+    """v24: the air X energies' params from the file (kind 0x49)"""
+    global AIR_ACC_ADD, AIR_ACC_MUL, AIR_STABLE, AIR_BRAKE
+    import fighter_param as FPM
+    e = FPM.ParamFile(fp).entry(0x49)
+    AIR_ACC_ADD, AIR_ACC_MUL, AIR_STABLE, AIR_BRAKE = (round(e[i].v, 6) for i in (21, 20, 22, 23))
+    print('     (--param %s: kind 0x49 air_accel_x_add %g, air_accel_x_mul %g, air_speed_x_stable %g, air_brake_x %g; '
+          'jump_speed_x_max %g, jump_aerial_speed_x_mul %g)' % (os.path.basename(fp), AIR_ACC_ADD, AIR_ACC_MUL, AIR_STABLE,
+                                                              AIR_BRAKE, round(e[15].v, 6), round(e[16].v, 6)))
+
+
 def main():
     global MSC
     argv = sys.argv[1:]
@@ -488,6 +501,8 @@ def main():
     MSC = argv[0]
     c = argv[1] if len(argv) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     FWD = (1.0, 0.0)
+    if fp:
+        air_params(fp)
     N = 150
 
     # ---- A: uninterrupted air run

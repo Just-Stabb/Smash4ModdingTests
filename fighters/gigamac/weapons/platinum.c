@@ -615,11 +615,16 @@ int pl_slot;      // his player slot (0 - 7)
 int pl_mot;       // its motion: 0 TapR, 1 HoldR, 2 TapL, 3 HoldL
 int pl_t;         // frames out
 int pl_len;       // its motion's length
+float pl_lr;      // v24: its facing (his, as it is made)
 
-int pl_wait_max() { return 10; }
+int pl_wait_max() { return 120; }    // v24: a stand that can't find him stays 2 s, still and seen (v23: 10, hidden)
+float pl_code() { return 73.0f; }    // v24: his spawn code (his VAR_24; v23: 1.0 with a KIND test)
+float pl_check() { return 7349.0f; } // v24: and its check (his VAR_29): another object's VAR_24 can't match both
 float pl_z() { return -6.0f; }
 int pl_tap_len() { return 40; }
 int pl_hold_len() { return 64; }
+float pl_scale() { return 1.363f; }   // v24: his model scale x 1.25 (PostureModule 0x2713)
+float pl_lift() { return 9.0f; }     // v24: over his floor (its boots at his knees)
 
 float pl_shared(int k)
 {
@@ -641,7 +646,19 @@ int pl_slot_status(int s)
     return (int)WorkModuleF(0, 0x0f0000a0 + 8 * (s + 3) + 2);
 }
 
-// its owner: the nearest Giga Mac (kind 0x49) with its spawn code (his VAR_24) waiting: the article is made at his body
+// v24: whether slot s holds a value within 0.25 of v in its shared variable k (SLOTn_SHARED_k: its VAR_24 + k)
+int pl_has(int s, int k, float v)
+{
+    float d;
+    d = WorkModuleF(0, 0x0f000340 + 8 * s + k) - v;
+    return d < 0.25f && d > -0.25f;
+}
+
+// its owner: the nearest slot with his spawn code waiting (his VAR_24 73, VAR_29 7349): the article is made at his body.
+// v24: no KIND test (v23: kind 0x49 and VAR_24 > 0.5): the stand never appeared in the user's v23 game, and a KIND read
+// that doesn't give 0x49 would hide it and remove it after 10 frames; the code alone can't come from anyone else
+// (Cementoss's are type 1 - 5 + 256 x seq, never 73; Mewtwo's / Greninja's / Sephiroth's VAR_24 can hold any float but
+// not 73 and 7349 in VAR_29 together)
 int pl_find_owner()
 {
     int s;
@@ -655,7 +672,7 @@ int pl_find_owner()
     s = 0;
     while (s < 8)
     {
-        if (pl_slot_kind(s) == 0x49 && WorkModuleF(0, 0x0f000340 + 8 * s) > 0.5f)
+        if (pl_has(s, 0, pl_code()) && pl_has(s, 5, pl_check()))
         {
             dx = pl_slot_pos(s, 0) - PostureModuleF(0x1);
             dy = pl_slot_pos(s, 1) - PostureModuleF(0x2);
@@ -671,11 +688,13 @@ int pl_find_owner()
     return best;
 }
 
+// gone: KO'd (his status 0xB1 / 0xB2). v24: no KIND test (v23: also gone when his slot's kind isn't 0x49, which with
+// a bad KIND read would remove it the frame it found him); a player who leaves: its motion's end removes it
 int pl_owner_gone()
 {
     int st;
     st = pl_slot_status(pl_slot);
-    return pl_slot_kind(pl_slot) != 0x49 || st == 0xb1 || st == 0xb2;
+    return st == 0xb1 || st == 0xb2;
 }
 
 void pl_remove()
@@ -691,9 +710,25 @@ void pl_still()
     WorkModule(0x7, 9999, 0x10000004);  // the fireball's life count (its base's): never runs out
 }
 
+// v24: facing his way as it is made (his slot's facing: the one his MSC keeps for the pull area, his VAR_4; kept if he
+// turns later, as the area is): set_lr, then update_rot_y_lr (PostureModule 2: an article's facing set here doesn't
+// turn the model by itself). Its motions face +Z (no turn of their own), so the model faces the way he does; its hit
+// and effects (bone 0's +Z) turn with it
+void pl_face()
+{
+    pl_lr = 1.0f;
+    if (pl_slot_pos(pl_slot, 3) < 0)
+    {
+        pl_lr = -1.0f;
+    }
+    PostureModule(0, pl_lr);
+    PostureModule(0x2);
+}
+
 void pl_place()
 {
-    PostureModule(0x3, pl_shared(2), pl_shared(3), pl_z());
+    PostureModule(0x2713, pl_scale());
+    PostureModule(0x3, pl_shared(2), pl_shared(3) + pl_lift(), pl_z());
 }
 
 void pl_frame()
@@ -701,10 +736,18 @@ void pl_frame()
     pl_still();
     if (pl_on == 0)
     {
+        if (pl_wait == 0)
+        {
+            // v24 (a diagnosis in game): shown from its first frame, before the owner search, where it is made (his
+            // hand), in TapR's first pose held (rate 0). Found: as designed below, the same frame. Not found: it stays
+            // so for pl_wait_max() frames (about 2 s), then goes: nothing at all in game = no stand object; a still
+            // stand = the search failed; normal play = fixed
+            VisibilityModule(0x2710, 1);
+            MotionModule(0x1, 0, 0, 0.0f);
+        }
         pl_slot = pl_find_owner();
         if (pl_slot < 0)
         {
-            VisibilityModule(0x2710, 0);
             pl_wait += 1;
             if (pl_wait > pl_wait_max())
             {
@@ -713,10 +756,12 @@ void pl_frame()
             return;
         }
         WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot);     // the code taken
+        WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 5); // v24: and its check
         pl_on = 1;
         pl_t = 0;
+        pl_face();
         pl_mot = 0;
-        if (PostureModuleF(0) < 0)
+        if (pl_lr < 0)
         {
             pl_mot = 2;
         }
@@ -724,6 +769,7 @@ void pl_frame()
         MotionModule(0x1, pl_mot, 0, 1.0f);
         VisibilityModule(0x2710, 1);
         pl_place();
+        WorkModule(0, 3.0f, 0x0f000340 + 8 * pl_slot + 4);  // v24: tell him (his VAR_28): found, motion set
     }
     if (pl_owner_gone())
     {

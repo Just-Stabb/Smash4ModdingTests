@@ -3,14 +3,18 @@
 slam as an animated preview, in the style of tools/gigamac_nspecial_preview.py: his model and the stand's posed frame by
 frame as his compiled MSC plays the move, the pull area, the pulls and the hitboxes.
 
-  python3 tools/gigamac_dspecial_preview.py OUT_DIR --msc gigamac.mscsb --fighter OUT_FIGHTER --model BODY_MODEL_DIR
+  python3 tools/gigamac_dspecial_preview.py OUT_DIR --msc gigamac.mscsb --fighter OUT_FIGHTER --model BODY_MODEL_DIR \
+      --common-fx COMMON_FX
       [--tag v23] [--no-mp4] [--c GIGAMAC_C]
 
   --fighter: tools/gigamac_down_special.py's fighter folder (motion/body/main.pac, motion/platinum/main.pac,
              model/platinum/c00)
   --model:   his body model (model/body/c00)
+  --common-fx: the common bank's .ptcl / .efc path without the extension (v24: the stand's effects)
   writes OUT_DIR/GigaMac_<tag>_dspecial_preview.mp4 (ffmpeg) and stills: _tap_pull (the tap's pull), _hold_pull (the
-  held pull), _stand (the stand out, close), _slam_fall (the body hit in the fall), _slam_landing (the landing hit)
+  held pull), _stand (the stand out, close), _slam_fall (the body hit in the fall), _slam_landing (the landing hit);
+  v24: _closeup (him and the stand facing right / left, idle and at the held pull), _wind_inward (3 frames of the
+  build-up: the streaks moving in), _wind_diff (with / without the effects, and the pixels they change)
 
 What is exact and what is drawn:
 - The timeline (status, motion and its frame, his position, the stand's place / mode / motion frame, every pulled
@@ -18,12 +22,13 @@ What is exact and what is drawn:
   tools/gigamac_dspecial_msc_test.py's simulator (the status flow and kinetics mocked).
 - The models are his c00 and the stand's (model/platinum/c00) posed by their main.pac motions at those frames (TransN's
   X / Z, a motion's own travel, taken out: his MSC moves him), seen from the side camera; the stand is drawn at 55 % over the stage (its textures' alpha, src / dst blending in game),
-  behind him in depth (Z -6). Both at his model scale (1.09: the article's own scale in game is not confirmed).
+  behind him in depth (Z -6). Him at his model scale 1.09; v24: the stand at its own (1.363, 9 over his floor).
 - The pull area is the MSC's (gm_pl_in: the capsule 12 behind to 64 ahead of the stand, 24 up, radius 26 + 2), drawn on
   the stand's hit frames (its ACMD hitbox is the same capsule); the pull point (12 ahead of the stand) is marked.
 - The dummies are boxes at the places the MSC writes; how the game moves them between writes (their own status) is not
   drawn. The body hit / landing hit are drawn as their AttackModule capsules; whom they hit is not simulated.
-- No effects are drawn (the flash, wind and landing smoke of the scripts): the effects preview tool is the nspecial one.
+- v24: the stand's effect scripts are drawn (StandFx: tools/fx_render.py's particles from the emitters' data, as the
+  nspecial preview); his body's (the summon flash, the slam's wind and landing smoke) are not.
 """
 import argparse
 import math
@@ -40,6 +45,7 @@ import nud_preview as NP  # noqa: E402
 import omo  # noqa: E402
 
 SCALE = 1.09
+STAND_S, LIFT = 1.363, 9.0         # v24: the stand's scale (his 1.09 x 1.25) and lift (tools/gigamac_down_special.py)
 W, H = 960, 400
 BG = (22, 24, 32)
 COL_AREA, COL_BODY, COL_LAND, COL_POINT = (235, 80, 235), (250, 215, 60), (255, 140, 60), (255, 255, 255)
@@ -63,7 +69,7 @@ class Rig:
         self.pac = dict(omo.pac_read(pac))
         self.cache = {}
 
-    def posed(self, name, fr, yaw, x, y, z):
+    def posed(self, name, fr, yaw, x, y, z, scale=None):
         o = self.cache.get(name)
         if o is None:
             o = self.cache[name] = omo.Omo(self.pac[name])
@@ -89,7 +95,8 @@ class Rig:
             p.append(dict(it, pos=pos / t, nrm=nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)))
         th = math.radians(yaw)
         R = np.array([[math.cos(th), 0, math.sin(th)], [0, 1, 0], [-math.sin(th), 0, math.cos(th)]])
-        return [dict(it, pos=(it['pos'] @ R.T) * SCALE + np.array([x, y, z]), nrm=it['nrm'] @ R.T) for it in p]
+        sc = SCALE if scale is None else scale
+        return [dict(it, pos=(it['pos'] @ R.T) * sc + np.array([x, y, z]), nrm=it['nrm'] @ R.T) for it in p]
 
 
 class View:
@@ -109,7 +116,7 @@ class View:
         return img, np.any(img != np.array(NP.BG, np.uint8), axis=2)
 
 
-def scene(v, floor, stand, giga):
+def scene(v, floor, stand, giga, fx=None):
     base = np.zeros((H, W, 3)) + np.array(BG, float)
     for gx in range(int((v.cx - W / 2 / v.ppu) // 10) * 10, int(v.cx + W / 2 / v.ppu) + 10, 10):
         px = int(v.px(gx, 0)[0])
@@ -123,6 +130,8 @@ def scene(v, floor, stand, giga):
     if stand:
         img, m = v.render(stand)
         base[m] = base[m] * (1 - STAND_ALPHA) + img[m] * STAND_ALPHA
+    if fx:                              # v24: the stand's effects, at its depth (behind him)
+        base = fx(base)
     if giga:
         img, m = v.render(giga)
         base[m] = img[m]
@@ -167,6 +176,67 @@ def dummy(dr, v, x, y, col, label, fnt, face=None, row=0):
     dr.text((px - 20, py + 3 + 15 * row), label, fill=(210, 210, 220, 255), font=fnt)
 
 
+# ------------------------------------------------------------------ v24: the stand's effects
+class StandFx:
+    """the stand's effect scripts (script/animcmd/weapon/platinum/effect.bin) drawn with tools/fx_render.py as the
+    nspecial preview draws his (gigamac_nspecial_preview: Bank, Fx, fx_parts): each Graphic_Effect on its bone 0
+    (its place: LIFT over his floor, STAND_Z deep, x STAND_S, turned by its facing), placed once at its call (not
+    following), LAST_EFFECT_SET_COLOR on the last; the particles simulated from the emitters' own data"""
+    def __init__(self, common_fx, effect_bin):
+        import acmd
+        import gigamac_nspecial_preview as NSP
+        self.NSP = NSP
+        self.bank = NSP.Bank(common_fx)
+        f = acmd.ACMDFile.load(effect_bin)
+        self.scripts = {m: NSP.parse_script(acmd.fmt_script(f.scripts[acmd.crc('Platinum' + m)]))
+                        for m in ('TapR', 'HoldR', 'TapL', 'HoldL')}
+
+    def calls(self, plan):
+        """plan [(motion, first stand frame, last)]: its scripts' calls in those frames -> [(stand frame, gid, xyz,
+        rot, size, rgb)] (the hold carries on from the tap's frame: the tap's later calls never come)"""
+        out = []
+        for m, f0, f1 in plan:
+            last = None
+            for F_, name, a in self.scripts[m]:
+                if name == 'Graphic_Effect' and f0 <= F_ <= f1:
+                    last = [F_, int(a['Graphic']), [a['X'], a['Y'], a['Z']], [a['XRot'], a['YRot'], a['ZRot']],
+                            a['Size'], (255.0, 255.0, 255.0)]
+                    out.append(last)
+                elif name == 'Graphic_Effect':
+                    last = None
+                elif name == 'LAST_EFFECT_SET_COLOR' and last is not None:
+                    last[5] = (a['Red'], a['Green'], a['Blue'])
+        return out
+
+    def instances(self, calls, sx, sy, lr, n, only=None):
+        """calls -> NSP.Fx placed on the stand at (sx, sy) facing lr, simulated n frames (display frame = stand
+        frame + 1)"""
+        import fx_render as FX
+        G = np.diag([lr * STAND_S, STAND_S, lr * STAND_S, 1.0])   # fx_render's frame: X depth (away), Y up, Z right
+        G[:3, 3] = (-STAND_Z, sy + LIFT, sx)
+        out = []
+        for F_, g, xyz, rot, size, rgb in calls:
+            if only is not None and g not in only:
+                continue
+            e = self.NSP.Fx(g, self.bank.emitters(g), 0, xyz, rot, size, rgb, int(F_) + 1, False)
+            e.fixed = G
+            e.sims = [FX.simulate(em, (0, e.cm, size * STAND_S, None), list(range(n + 2)), seed=k + 1)
+                      for k, em in enumerate(e.ems)]
+            out.append(e)
+        return out
+
+    def draw(self, v, base, fxs, k):
+        """the particles of fxs at display frame k over base (float [H, W, 3] 0-255)"""
+        import fx_render as FX
+        cv = FX.Canvas.__new__(FX.Canvas)
+        cv.x0, cv.y1, cv.ppu, cv.w, cv.h = v.cx - W / 2 / v.ppu, v.cy + H / 2 / v.ppu, v.ppu, W, H
+        cv.rgb = base / 255.0
+        for e in fxs:
+            for em, parts, cm in self.NSP.fx_parts(e, k, None, None):
+                FX.draw(cv, em, parts, cm)
+        return cv.image().astype(float)
+
+
 # ------------------------------------------------------------------ the runs (the MSC)
 def runs(msc, c):
     import gigamac_dspecial_msc_test as T
@@ -206,6 +276,7 @@ def frames(args, data):
     stand = Rig(os.path.join(args.fighter, 'model', 'platinum', 'c00'),
                 os.path.join(args.fighter, 'motion', 'platinum', 'main.pac'))
     fnt, big = font(13), font(17)
+    sfx = StandFx(args.common_fx, os.path.join(args.fighter, 'script', 'animcmd', 'weapon', 'platinum', 'effect.bin'))
     out = []
     for name, rows in (('tap', data['tap']), ('hold', data['hold']), ('slam', data['slam'])):
         v = View(55.0, 40.0, 3.2) if name != 'slam' else View(70.0, 45.0, 3.4)
@@ -214,6 +285,10 @@ def frames(args, data):
         life = T.LEN_TAP if name == 'tap' else T.LEN_HOLD
         hit = T.HIT_TAP if name == 'tap' else T.HIT_HOLD
         land = next((r['k'] for r in rows if r['mot'] == T.SLW_HIT), None)
+        fxs = []
+        if name != 'slam':
+            sx0, sy0, _m = next(r['stand'] for r in rows if r['k'] >= 2)
+            fxs = sfx.instances(sfx.calls(stand_plan(rows, life)), sx0, sy0, 1.0, len(rows) + 2)
         for r in rows:
             k = r['k']
             mot = BODY_MOT.get(r['mot'], 'A04Fall')
@@ -222,8 +297,9 @@ def frames(args, data):
             sx, sy, mode = r['stand']
             if name != 'slam' and k - 1 < life - 2:
                 m = 'HoldR' if mode == 2.0 else 'TapR'
-                st = stand.posed('FitGigamacPlatinum%s.omo' % m, k - 1, 90, sx, sy, STAND_Z)
-            im = Image.fromarray(scene(v, 0.0, st, g)).convert('RGBA')
+                st = stand.posed('FitGigamacPlatinum%s.omo' % m, k - 1, 90, sx, sy + LIFT, STAND_Z, scale=STAND_S)
+            im = Image.fromarray(scene(v, 0.0, st, g, (lambda b, k=k: sfx.draw(v, b, fxs, k)) if fxs else None)
+                                 ).convert('RGBA')
             ov = Image.new('RGBA', im.size, (0, 0, 0, 0))
             dr = ImageDraw.Draw(ov)
             notes = []
@@ -286,6 +362,12 @@ def frames(args, data):
     return out
 
 
+def stand_plan(rows, life):
+    """[(motion, first stand frame, last)]: TapR, then HoldR from the frame the stand switches (its VAR_25 2)"""
+    sw = next((r['k'] - 1 for r in rows if r['stand'][2] == 2.0), None)
+    return [('TapR', 0, life)] if sw is None else [('TapR', 0, sw - 1), ('HoldR', sw, life)]
+
+
 def title(s1, s2):
     from PIL import Image, ImageDraw
     im = Image.new('RGB', (W, H), BG)
@@ -295,12 +377,83 @@ def title(s1, s2):
     return im
 
 
+# ------------------------------------------------------------------ v24: the close-ups, the wind's motion, its diff
+def extras(args, data, base):
+    """_closeup: him (Wait) and the stand from the game camera facing right and left, idle and at the held pull with
+    the wind; _wind_inward: the hold's build-up, 3 frames 2 apart (one gust's streak jumping in); _wind_diff: the pull
+    frames with and without the effects and their difference (printed: the pixels the wind changes)"""
+    from PIL import Image, ImageDraw
+    body = Rig(args.model, os.path.join(args.fighter, 'motion', 'body', 'main.pac'))
+    stand = Rig(os.path.join(args.fighter, 'model', 'platinum', 'c00'),
+                os.path.join(args.fighter, 'motion', 'platinum', 'main.pac'))
+    sfx = StandFx(args.common_fx, os.path.join(args.fighter, 'script', 'animcmd', 'weapon', 'platinum', 'effect.bin'))
+    fnt = font(15)
+    hold_calls = sfx.calls(stand_plan(data['hold'], 66))
+
+    def shot(v, lr, mot, f, calls, k=None, with_fx=True, him=('A00Wait1', 20), sxy=(14.0, 0.0)):
+        sx, sy = sxy
+        g = body.posed('FitLittlemacBodyMain%s.omo' % him[0], him[1], 90 * lr, 0.0, 0.0, 0.0)
+        st = stand.posed('FitGigamacPlatinum%s.omo' % mot, f, 90 * lr, lr * sx, sy + LIFT, STAND_Z, scale=STAND_S)
+        fxs = sfx.instances(calls, lr * sx, sy, lr, f + 4) if with_fx else []
+        k = f + 1 if k is None else k
+        return Image.fromarray(scene(v, 0.0, st, g, (lambda b: sfx.draw(v, b, fxs, k)) if fxs else None))
+
+    # the close-ups (ppu 6: 160 units across, the stand next to him)
+    tiles = []
+    for lr in (1, -1):
+        for f, mot, lab in ((8, 'TapR', 'idle (stand frame 8, the summon flash gone)'),
+                            (33, 'HoldR', 'the held pull (frame 33): the inhale, the wind')):
+            v = View(lr * 16.0, 26.0, 6.0)
+            im = shot(v, lr, mot, f, hold_calls if mot == 'HoldR' else [])
+            ImageDraw.Draw(im).text((10, 8), 'facing %s: %s' % ('right' if lr > 0 else 'left', lab),
+                                    fill=(235, 235, 240), font=fnt)
+            tiles.append(im)
+    sheet = Image.new('RGB', (W * 2, H * 2))
+    for i, t in enumerate(tiles):
+        sheet.paste(t, ((i // 2) * W, (i % 2) * H))
+    sheet.save(base + '_closeup.png')
+    # the wind moving in: the hold's build-up, stand frames 22 / 24 / 26 (the gust from frame 22 ahead, low)
+    v = View(20.0, 26.0, 5.0)
+    strip = Image.new('RGB', (3 * 480, H))
+    for i, f in enumerate((22, 24, 26)):
+        im = shot(v, 1, 'HoldR', f, hold_calls)
+        im = im.crop((W // 2 - 140, 0, W // 2 + 340, H))
+        d = ImageDraw.Draw(im)
+        d.text((10, 8), 'held: stand frame %d' % f, fill=(235, 235, 240), font=fnt)
+        if i:
+            d.text((10, 28), '+%d frames: the streaks %g nearer' % (2 * i, 11.0 * i), fill=(200, 200, 210), font=fnt)
+        strip.paste(im, (i * 480, 0))
+    strip.save(base + '_wind_inward.png')
+    # the difference the effects make (the game camera's distance: the main views' ppu 3.2 / 2.6)
+    rows = []
+    for name, v, f, mot, calls in (('tap', View(55.0, 40.0, 3.2), 11, 'TapR', sfx.calls([('TapR', 0, 40)])),
+                                   ('hold', View(60.0, 40.0, 2.6), 33, 'HoldR', hold_calls)):
+        a = np.asarray(shot(v, 1, mot, f, calls), float)
+        b = np.asarray(shot(v, 1, mot, f, calls, with_fx=False), float)
+        dif = np.abs(a - b).max(axis=2)
+        n = int((dif > 24).sum())
+        lum = float(((a - b).mean(axis=2))[dif > 24].mean()) if n else 0.0
+        print('wind diff %s frame %d: %d pixels changed by > 24 (%.1f %% of the frame), mean brightness +%.0f there'
+              % (name, f, n, 100.0 * n / dif.size, lum))
+        row = Image.new('RGB', (W * 3 // 2, H // 2))
+        for j, img in enumerate((a, b, np.repeat(np.clip(dif * 3, 0, 255)[..., None], 3, axis=2))):
+            t = Image.fromarray(img.astype(np.uint8)).resize((W // 2, H // 2))
+            ImageDraw.Draw(t).text((6, 4), ('%s frame %d: with the wind' % (name, f), 'without', 'difference x 3')[j],
+                                   fill=(235, 235, 240), font=fnt)
+            row.paste(t, (j * W // 2, 0))
+        rows.append(row)
+    dsheet = Image.new('RGB', (W * 3 // 2, H))
+    for i, r in enumerate(rows):
+        dsheet.paste(r, (0, i * H // 2))
+    dsheet.save(base + '_wind_diff.png')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('out')
-    for o in ('--msc', '--fighter', '--model'):
+    for o in ('--msc', '--fighter', '--model', '--common-fx'):
         ap.add_argument(o, required=True)
-    ap.add_argument('--tag', default='v23')
+    ap.add_argument('--tag', default='v24')
     ap.add_argument('--no-mp4', action='store_true')
     ap.add_argument('--c', default=os.path.join(os.path.dirname(HERE), 'fighters', 'gigamac', 'gigamac.c'))
     a = ap.parse_args()
@@ -313,6 +466,7 @@ def main():
     for im, _d, t in seq:
         if t in stills:
             im.save(base + stills.pop(t) + '.png')
+    extras(a, data, base)
     seq = [(title('Giga Mac %s: down special' % a.tag, 'tapped, held, and the air slam'), 1400, 'title')] + seq
     if not a.no_mp4:
         p = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',

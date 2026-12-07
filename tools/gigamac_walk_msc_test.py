@@ -8,13 +8,17 @@ MSC interpreter of tools/rolloff_hold_test.py:
 - its exec (sv_set_mem(1, 4, 1) = gm_walk_exec), frame by frame over a whole loop with the stick held at full / half /
   0.3 tilt, starting from a stand (work float 0x1000006 = 0): in a step the rate it leaves is Little Mac's (the
   normalised walk speed x work float 0x1000007), so at full tilt 1.0 once it has accelerated (2 frames) and at
-  half tilt 0.5; in a delay 1.0 at every tilt; at the last delay's last frame (2 x (step + delay) - 1) the motion is
-  restarted at frame 0 (MotionModule(1, the motion, 0, ...)), never before;
+  half tilt 0.5; in a delay 1.0 at every tilt (v24: gm_walk_drate(), 4 / 3: its 20 motion frames in 15 game frames);
+  at the last delay's last frame (2 x (step + delay) - that rate) the motion is restarted at frame 0 (MotionModule(1,
+  the motion, 0, ...)), never before;
 - v16 (README "GigaMac v16"): every tilt in the walk range (at least the walk threshold, common 0x2000001) walks as at
   full tilt: the step rate is full tilt's at 1.0 / 0.5 / 0.3 / 0.2 tilt, the cycle the same length (the half / 0.3 tilt
   rates above are v4 - v15's);
 - the frames a whole cycle takes at each tilt (the animation advanced by the rate the exec leaves): a step takes
-  STEP / tilt frames, a delay DELAY_FRAMES.
+  STEP / tilt frames, a delay DELAY_FRAMES / DELAY_RATE (v24: 15, v8 - v23: 20; counted as exec frames).
+- v24, the specials in the stride lock: on every lock frame each special's button (global24 0x1000 / 0x2000 / 0x4000 /
+  0x8000) starts it (0x152 / 0x153 / 0x154 / 0x155); every other button bit starts nothing there; the down special not
+  while the stand is out (gm_dl_ok: VAR_0 > 0); outside the lock the specials as before.
 - v11 (README "GigaMac v11"), the stride lock: Walk's loop (func_710) frame by frame over a whole cycle with the stick let
   go (Little Mac's WalkBrake / Wait transitions due): from each lead foot's lift-off (motion frames 3 and 73) to its
   plant (44, 114) it reads nothing after the floor check (no stick, button or status call: no attack, special, jump,
@@ -54,6 +58,7 @@ class G:
         self.changes = []
         self.status = []
         self.calls = []
+        self.enabled = False        # v24: WorkModule(0x15, ...) (a status's transition enabled) answers 1
 
     def sys(self, sid, a):
         f = rh.i2f
@@ -68,6 +73,8 @@ class G:
         if sid == 0x16 and len(a) == 3 and a[0] == 0:              # WorkModule(0, value, id): float set
             self.w[a[2]] = f(a[1])
             return 0
+        if sid == 0x16 and len(a) == 2 and a[0] == 0x15 and self.enabled:   # WorkModule(0x15, id): enabled
+            return 1
         if sid == 0xF and a == [0]:                                # ControlModuleF(0): stick x
             return rh.f2i(self.stick)
         if sid == 0x13 and a == [0x1]:                             # MotionModuleF(1): frame
@@ -136,12 +143,15 @@ def stride_checks(path, cpath, p):
         gset('global18', 0)
         vm.call(fn['func_710'])
         chg = [c for c in g.calls if c[0] == 0x18 and c[1] and c[1][0] == 0x3]
-        reads = [c for c in g.calls if not (c[0] == 0x13 and c[1] == (0x1,)) and not (c[0] == 0x16 and c[1] == (0x10, 0x2000000B))]
+        # v24: func_43's own read with no button pressed (its status-flag hook, WorkModule(0x10, 0x20000074))
+        reads = [c for c in g.calls if not (c[0] == 0x13 and c[1] == (0x1,)) and
+                 c[:2] not in ((0x16, (0x10, 0x2000000B)), (0x16, (0x10, 0x20000074)))]
         rows[f] = (chg, reads)
     inl = [f for f in rows if f in lock_frames]
     out = [f for f in rows if f not in lock_frames]
-    check('the loop in a stride (motion frames 3 - 43, 73 - 113: %d frames): only the floor checks, no other read, no '
-          'status change' % len(inl), all(not rows[f][0] and not rows[f][1] for f in inl),
+    check('the loop in a stride (motion frames 3 - 43, 73 - 113: %d frames): only the floor checks and (v24) the '
+          'specials\' check, no other read, no status change' % len(inl),
+          all(not rows[f][0] and not rows[f][1] for f in inl),
           str([(f, rows[f]) for f in inl if rows[f][0] or rows[f][1]][:3]))
     check('  outside (0 - 2, 44 - 72, 114 - 140: %d frames) the stick let go goes to WalkBrake (0x2) as before' % len(out),
           all(rows[f][0] and rows[f][0][0][1][1] == 0x2 for f in out),
@@ -156,6 +166,34 @@ def stride_checks(path, cpath, p):
     chg = [c for c in g.calls if c[0] == 0x18 and c[1] and c[1][0] == 0x3]
     check('  the floor going (situation air) in a stride: Fall (0xE) as before', chg and chg[0][1][1] == 0xE, str(chg))
     gset('global18', 0)
+
+    # v24: the specials (and nothing else) on every frame of the lock
+    specials = {0x1000: 0x152, 0x2000: 0x153, 0x4000: 0x154, 0x8000: 0x155}
+    others = [1 << b for b in range(32) if (1 << b) not in specials]
+
+    def press(f, bits, stand=0.0):
+        g = G(p, 0.0)
+        g.enabled = True
+        g.w[0x0f000300] = stand                         # the stand's frames out (gm_pl_t, VAR_0)
+        vm.game = g
+        g.frame = float(f)
+        gset('global18', 0)
+        gset('global24', bits)
+        vm.call(fn['func_710'])
+        gset('global24', 0)
+        return [c[1][1] for c in g.calls if c[0] == 0x18 and c[1] and c[1][0] == 0x3]
+    for bit, st in sorted(specials.items()):
+        got = {f: press(f, bit) for f in inl}
+        check('v24: in the lock (%d frames) the special button 0x%X starts 0x%X on every frame' % (len(inl), bit, st),
+              all(got[f] == [st] for f in inl), str([(f, got[f]) for f in inl if got[f] != [st]][:3]))
+    bad = [(f, hex(b), r) for f in inl for b in others for r in [press(f, b)] if r]
+    check('v24: in the lock every other button bit (%d) starts nothing, on every frame' % len(others), not bad,
+          str(bad[:4]))
+    got = [press(f, 0x8000, stand=5.0) for f in inl]
+    check('v24: in the lock the down special not while the stand is out (gm_dl_ok)', not any(got), str(got[:3]))
+    outs = [f for f in out if f % 10 == 5]
+    check('v24: outside the lock (frames %s) the specials as before' % outs,
+          all(press(f, bit) == [st] for f in outs for bit, st in specials.items()))
 
     def walk(start, then, at=10.0, frames=60):
         """Walk's exec from a stand at tilt start, the stick changed to then at motion frame at: (frame, rate) each frame"""
@@ -246,14 +284,17 @@ def main():
         check('tilt %.1f: step rate %.3f (want 1.0: v16, any walk tilt is full tilt)' % (tilt, steps[-1] if steps else -1),
               steps and abs(steps[-1] - 1.0) < 0.02)
         cyc_frames[tilt] = frames
-        check('tilt %.1f: delay rate 1.0 in every delay frame' % tilt, delays and all(abs(r - 1.0) < 1e-6
-                                                                                       for r in delays),
-              '%d frames' % len(delays))
-        check('tilt %.1f: restarted at frame %.2f (the last delay\'s last frame, >= %d)' % (
-            tilt, restart_at if restart_at is not None else -1, end - 1),
-            restart_at is not None and end - 1 <= restart_at < end and g.changes[-1] == (0xC, 0.0))
-        print('     tilt %.1f: a cycle (2 steps + 2 delays) in %d frames (steps ~%.0f frames each, delays %d)' % (
-            tilt, frames + 1, step, delay))
+        d1 = [fr for fr in rate_by if step <= fr < cyc]
+        d2 = [fr for fr in rate_by if cyc + step <= fr]
+        check('tilt %.1f: v24: delay rate %.4f in every delay frame (gm_walk_drate)' % (tilt, GW.DELAY_RATE),
+              delays and all(abs(r - GW.DELAY_RATE) < 1e-6 for r in delays), '%d frames' % len(delays))
+        check('tilt %.1f: v24: each delay 15 game frames (v8 - v23: 20; its 20 motion frames at 4 / 3): %d / %d (the '
+              'second with its restart frame)' % (tilt, len(d1), len(d2)), len(d1) == 15 and len(d2) == 15)
+        check('tilt %.1f: restarted at frame %.2f (the last delay\'s last frame, >= %.2f)' % (
+            tilt, restart_at if restart_at is not None else -1, end - GW.DELAY_RATE),
+            restart_at is not None and end - GW.DELAY_RATE <= restart_at < end and g.changes[-1] == (0xC, 0.0))
+        print('     tilt %.1f: a cycle (2 steps + 2 delays) in %d frames (steps ~%.0f frames each, delays %d / %.4f)' % (
+            tilt, frames + 1, step, delay, GW.DELAY_RATE))
     check('v16: the cycle as long at every walk tilt as at full tilt (%s)' % cyc_frames,
           len(set(cyc_frames.values())) == 1)
     stride_checks(path, cpath, p)

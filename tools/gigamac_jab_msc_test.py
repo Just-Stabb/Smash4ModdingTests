@@ -4,9 +4,11 @@ air run test's simulator (tools/gigamac_airrun_msc_test.py: the game's status fl
 game scripts (attack11 / 12 / 13) run on the motion's frames for their flags, hitboxes and frame speed.
 
   python3 tools/gigamac_jab_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] --acmd IN_DIR OUT_DIR
-        [--pac MAIN.pac] [--vl FIGHTER_PARAM_VL.bin] [--old OLD.mscsb OLD.c]
+        [--pac MAIN.pac] [--vl FIGHTER_PARAM_VL.bin] [--old OLD.mscsb OLD.c] [--game-base GAME.bin]
 
-  --acmd: IN_DIR his v14 animcmd/body (+ motion.mtable), OUT_DIR the package's game.bin (the jab scripts: v14's)
+  --acmd: IN_DIR his v14 animcmd/body (+ motion.mtable), OUT_DIR the package's game.bin (the jab scripts: the base's)
+  --game-base: (v24) the game.bin the tool started from instead of IN_DIR's (tools/gigamac_acmd_base.py: the user's
+             hand-edited one): the reference for the scripts the tool doesn't write
   --pac:  his main.pac (the motions' lengths: Attack11 / 12 / 13.omo; else 26 / 38 / 35)
   --vl:   his fighter_param_vl (the motions' cancel frames, byte 2; else 22 / 22 / 32)
   --old:  a build before v19 (v18) with its source: the same inputs, to show the combo it had
@@ -20,14 +22,16 @@ Hitbox / Remove_All_Hitboxes / Set_Frame_Duration on ACMD frame N when the motio
 v18"); A pressed: the attack command and trigger (global24 / global38 bit 0x1) and button 0 pressed / held.
 Checked:
 - J1 one press from Wait: one jab, motion attack13 (0x52) from frame 0, attack kind 3 (BattleObject(0xd, 2, 3, 1)), its
-  hitboxes (Jab 3's: 16 %, angle 60) out once, then Wait at the motion's end; holding A changes nothing;
+  hitboxes (Jab 3's, as its game script has them: v14's 16 %, angle 60; v24: the user's own with --game-base) out
+  once, then Wait at the motion's end; holding A changes nothing;
 - J2 A mashed (every frame / every other frame): every jab is attack13; a new one starts at the cancel window (motion frame 32), none sooner;
   never attack11 / attack12 / Attack100 (0x26-0x28); (--old: the combo jab 1 -> 2 -> 3 / the rapid jab it replaces);
 - J3 a press in the jab before its cancel window does nothing (no jab 2 on the combo flag); one after it starts a new
   jab (attack13 again) whatever the combo count;
 - J4 the routes in: A from Walk, from the Wait after a jab, and with the C-stick / buffered presses are the same
   status 0x25 -> attack13;
-- J5 (--acmd) the jab scripts (attack11 / 12 / 13: game, effect, sound, expression) are v14's byte for byte; round-trip.
+- J5 (--acmd) the jab scripts (attack11 / 12 / 13: game, effect, sound, expression) are the base's byte for byte (v14's,
+  or --game-base's game.bin: no tool writes them, v24); round-trip.
 Exit 1 on a failure.
 """
 import os
@@ -189,9 +193,12 @@ def new_checks(c, mscsb, main, lens, cancels, tag):
           entered and start == (A13, 0.0) and motions(s) == [A13] and kinds == [(0x2, 0x3, 0x1)],
           'motions %s, kinds %s' % ([NAMES[m] for m in motions(s)], kinds))
     # (the script's Set_Frame_Duration(1.25) to ACMD frame 5: its first 4 motion frames take 5 game frames)
-    check('J1 %s: Jab 3\'s hitboxes once (ids 0-3, 16 %%, angle 60), then Wait at the motion\'s end (%d frames + 1 '
-          'for the script\'s frame speed)' % (tag, lens[A13]),
-          sorted({v[0] for f, v in hbs}) == [0, 1, 2, 3] and {(v[1], v[2]) for f, v in hbs} == {(16.0, 60)} and
+    # v24: the damage / angle are the game.bin's own (attack13's Hitbox commands: v14's 16 % / 60, or the user's own
+    # stats, 9 %, with --game-base): what the MSC plays, not a fixed number
+    want = {(float(p[3]), int(p[4])) for _f, n, p in SCRIPTS[A13] if n == 'Hitbox'}
+    check('J1 %s: Jab 3\'s hitboxes once (ids 0-3, the script\'s %s), then Wait at the motion\'s end (%d frames + 1 '
+          'for the script\'s frame speed)' % (tag, ', '.join('%g %%, angle %d' % w for w in sorted(want)), lens[A13]),
+          sorted({v[0] for f, v in hbs}) == [0, 1, 2, 3] and {(v[1], v[2]) for f, v in hbs} == want and len(want) == 1 and
           len({f for f, v in hbs}) == 1 and s.G('global4') == 0 and s.gf - f0 == lens[A13] + 1,
           'hitboxes on frame %s, %d frames in the jab, then 0x%x' % (sorted({f for f, v in hbs}), s.gf - f0,
                                                                      s.G('global4')))
@@ -270,24 +277,26 @@ def old_checks(c, mscsb, lens, cancels):
               A11 in motions(s) and (len(set(motions(s))) > 1 or set(st) & set(RAPID) or len(motions(s)) > 1))
 
 
-def acmd_checks(din, dout, mt):
+def acmd_checks(din, dout, mt, game_base=None):
     import acmd
-    for kind in ('game', 'effect', 'sound', 'expression'):
-        pi, po = os.path.join(din, kind + '.bin'), os.path.join(dout, kind + '.bin')
+    import gigamac_acmd_base as AB
+    for kind in AB.KINDS:
+        pi, po = AB.path(din, kind, game_base), os.path.join(dout, kind + '.bin')
         if not os.path.exists(po):
             po = pi
         raw = open(po, 'rb').read()
         fo, fi = acmd.ACMDFile.load(po), acmd.ACMDFile.load(pi)
         same = all([c.encode() for c in fo.scripts.get(mt[m], [])] == [c.encode() for c in fi.scripts.get(mt[m], [])]
                    for m in (A11, A12, A13))
-        check('J5: %s: attack11 / 12 / 13 = v14\'s (%s); round-trips' % (kind, os.path.basename(os.path.dirname(po))),
+        check('J5: %s: attack11 / 12 / 13 = the base\'s (%s; %s); round-trips'
+              % (kind, os.path.basename(pi), os.path.basename(os.path.dirname(po))),
               same and fo.encode() == raw)
 
 
 def main():
     args = sys.argv[1:]
     opts = {}
-    for k, n in (('--acmd', 2), ('--pac', 1), ('--vl', 1), ('--old', 2)):
+    for k, n in (('--acmd', 2), ('--pac', 1), ('--vl', 1), ('--old', 2), ('--game-base', 1)):
         if k in args:
             i = args.index(k)
             opts[k] = args[i + 1:i + 1 + n]
@@ -318,7 +327,7 @@ def main():
     common_checks(c, msc, lens, cancels)
     if '--old' in opts:
         old_checks(opts['--old'][1], opts['--old'][0], lens, cancels)
-    acmd_checks(opts['--acmd'][0], opts['--acmd'][1], mt)
+    acmd_checks(opts['--acmd'][0], opts['--acmd'][1], mt, opts.get('--game-base', [None])[0])
     print('\n%d failures' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

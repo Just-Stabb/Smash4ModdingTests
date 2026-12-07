@@ -101,15 +101,20 @@ class Run(Emu):
         cont = am + 8
         self.setw(cont + 0xC, self.alloc(20 * C.ENTRY, b'\0'))
         self.setw(cont + 0x14, ctype)
-        self.setw(cont + 0x1C, cat)
+        self.setcat(cont, cat)
         return am
 
     def container(self, ctype, cat=0):
         c = self.alloc(0x40, b'\0')
         self.setw(c + 0xC, self.alloc(4 * C.ENTRY, b'\0'))
         self.setw(c + 0x14, ctype)
-        self.setw(c + 0x1C, cat)
+        self.setcat(c, cat)
         return c
+
+    def setcat(self, at, cat):
+        """a category as the game stores it (container / record +0x1C: a BYTE, id >> 28; the init 0x02C0EEB4 `stb r7,
+        0x1C(r3)`, the pair pass `stb r18, 0x1C(r15)`); the next three bytes are never written by the game: garbage"""
+        self.mu.mem_write(at + 0x1C, bytes([cat, 0xA5, 0x5A, 0xC3]))
 
     def entry(self, cont, part):
         return self.w(cont + 0xC) + part * C.ENTRY
@@ -142,7 +147,7 @@ class Run(Emu):
         self.prime()
         rec = self.alloc(0x40, b'\0')
         self.mu.mem_write(rec + 8, struct.pack('>fff', 1.5, 2.5, 0.0))
-        self.setw(rec + 0x1C, rec_cat)
+        self.setcat(rec, rec_cat)
         self.mu.mem_write(rec + 0x26, bytes([other_id, own_id]))
         regs = {31: own_am, 26: other_am, 25: rec, 12: self.params}
         for i, v in regs.items():

@@ -4,7 +4,8 @@ tools/gigamac_exe_build.py, the select screen's databases / names / portraits to
 the rest from the vanilla littlemac / littlemacg folders and GigaMac_playable_v2's littlemacg files.
 
   python3 -I tools/gigamac_build.py folder V2_LITTLEMACG VAN_LITTLEMACG VAN_LITTLEMAC RPX OUT
-      OUT/fighter/gigamac/: model (vanilla littlemacg c00, and its copy as the low model l00), motion (v2's body /
+      OUT/fighter/gigamac/: model (vanilla littlemacg c00, and its copy as the low model l00; v24: the face pacs from
+      tools/gigamac_face.py, for the motions built here), motion (v2's body /
       bodyentry / bodyresult packs and the vanilla littlemacg bodyroutemap, their animations renamed
       FitLittlemacGBody* -> FitLittlemacBody*: kind 0x49 plays Little Mac's motion table), script/animcmd/body
       (below), script/ai (Little Mac's: kind 0x49 runs Little Mac's AI code on his motion numbers)
@@ -206,6 +207,12 @@ def folder(v2, van_gm, van_lm, rpx, out):
     # low-models makes for a port without Ultimate's LOD
     copy_tree(os.path.join(van_gm, 'model/body/c00'), os.path.join(root, 'model/body/l00'), log, 'model/body/l00 (c00)')
     motions(v2, van_gm, os.path.join(root), log)
+    # v24: the face pacs for his motion names (vanilla littlemacg's are FitLittlemacGBody*: the face never animated in
+    # v3 - v23), over the copies above (tools/gigamac_face.py)
+    import gigamac_face
+    res = gigamac_face.build(van_gm, van_lm, gigamac_face.fighter_motion_pacs(root))
+    gigamac_face.write(res, os.path.join(root, 'model/body'))
+    log += ['model/body/c00, l00 %s: %d entries (tools/gigamac_face.py)' % (pac, len(e)) for pac, (e, _l) in res.items()]
     scripts(os.path.join(v2, 'script/animcmd/body'), van_lm, van_gm, rpx, os.path.join(root, 'script/animcmd/body'),
             log)
     copy_tree(os.path.join(van_lm, 'script/ai'), os.path.join(root, 'script/ai'), log, 'script/ai (Little Mac\'s)')

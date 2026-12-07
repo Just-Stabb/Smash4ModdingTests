@@ -116,7 +116,7 @@ mark_part:
         lwz r0, 0x14(r3)                # an attack container
         cmpwi r0, 0
         bne mp_no
-        lwz r0, 0x1C(r3)                # a fighter's
+        lbz r0, 0x1C(r3)                # a fighter's (the container's category: a BYTE, id >> 28; +0x1D - 0x1F not ours)
         cmpwi r0, 0
         bne mp_no
         lwz r5, 0xC(r3)
@@ -146,7 +146,7 @@ mp_no:  mtlr r10
 # mark_id(r3 = an AttackModule, r4 = a hitbox id) -> r3 = 1 line, 2 body, 0. Leaf: r0, r3 - r10
 mark_id:
         mflr r10
-        lwz r0, 0x24(r3)                # its container's category: a fighter's
+        lbz r0, 0x24(r3)                # its container's category (AttackModule + 8 + 0x1C: a byte): a fighter's
         cmpwi r0, 0
         bne mi_no
         bl owner_st
@@ -195,10 +195,10 @@ pair:   stwu r1, -0x20(r1)
         cmpwi r28, 0
         beq pr_b
         mr r5, r28
-        lwz r6, 0x1C(r31)               # the other side's category
+        lbz r6, 0x1C(r31)               # the other side's category (a byte)
         b pr_dec
 pr_b:   mr r5, r3
-        lwz r6, 0x1C(r30)
+        lbz r6, 0x1C(r30)
 pr_dec: lwz r7, 0x14(r30)
         lwz r8, 0x14(r31)
         or. r7, r7, r8                  # 0: the clank pass (attack / attack)
@@ -237,7 +237,7 @@ resolve:
         beq rs_other
         cmpwi r3, 2
         bne rs_win
-        lwz r0, 0x1C(r25)               # a body box against a projectile: the mark
+        lbz r0, 0x1C(r25)               # a body box against a projectile: the mark (the record's category: a byte)
         cmpwi r0, %(weapon)d
         bne rs_win
         lwz r3, 4(r31)

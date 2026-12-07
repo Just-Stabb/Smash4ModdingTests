@@ -38,10 +38,13 @@ On the user's gkb23_cem18 + status trail (sha1 `0dd953f0207edf111293bfadfbbbe73e
    `d2219851b74c36e0021b2322e1b351c4edd00b48`; (v15) the same cave grown (guard hits in the leap too, slot 38 answers the
    punch's capture event: "GigaMac v15" below), on step 7's exe, giving `1ed84190c12cda314f18f88ad7f27dc32ffd297b`.
 9. (v18) `gigamac_nspec_cave.py`: the neutral special's clanks ("GigaMac v18" below), giving
-   `12128c25ce2eb364a46ec75177055a35593197ab` (v18 - v22).
+   `12128c25ce2eb364a46ec75177055a35593197ab` (v18 - v22); v24: the owner categories read as the bytes they are (five
+   `lwz` -> `lbz`, "GigaMac v24" below), giving `0813472b`.
 10. (v23) `weapon_expand_append.py` (Giga Mac Platinum, weapon kind 0x1A9; the old spec is steps 1 - 9's, extra_kinds.json
    without his weapons, appended at 0x04BFE260 - 0x04BFE800), then `gigamac_dspec_cave.py` (SLOT_FACE), giving
-   `10d74fb14a8ed7e696dc9050e7eb055adc0335bd` ("GigaMac v23" below; step 10a `ce92a8f1`).
+   `10d74fb14a8ed7e696dc9050e7eb055adc0335bd` ("GigaMac v23" below; step 10a `ce92a8f1`). v24: on the new step 9, 10a
+   `e98cfd76`, 10b `5f4ea016`, then 10c `gigamac_guard_hold_cave.py` (the side special's guard point through the hold:
+   the guard cave's slot 43 answers 0x15F too), giving `ef77337a5716d84bc7ac070d7ede305bf10195c0` ("GigaMac v24").
 
 Result: sha1 `be919098576bf1943422ce1d5f11a8a4f717771d` (steps: `726ffd77`, `57fe4512`, `de3a0873`, `5c1f84b1`). Tests
 (each against the right original, `kind_expand_incremental.py test` for the kind_expand family): `gigamac_test.py` 0
@@ -325,9 +328,10 @@ and the air-run test (87 checks) with its X speed checks changed to the carried,
 
 ### Momentum out of a fast run (the game's, not changed)
 
-- **Jumps:** the jump kinetic takes his ground X speed x `jump_speed_x_mul` 0.8, at most `jump_speed_x_max` **2.1**
-  (his fighter_param; read from the param names, not traced in the exe). So any jump out of a run faster than 2.6
-  leaves at 2.1: a very fast run does not carry into a jump.
+- **Jumps:** the jump kinetic takes his ground X speed x `jump_speed_x_mul` 0.8, at most `jump_speed_x_max` **1.58**
+  (his fighter_param; read from the param names, not traced in the exe; v4 - v23's v17 file had 2.1, the user's v24
+  base 1.58, README "GigaMac v24"). So any jump out of a run faster than about 1.98 (v23: 2.6) leaves at 1.58: a very
+  fast run does not carry into a jump.
 - **RunBrake / TurnRun:** the game brakes from the speed he has with his ground_brake 0.07 a frame (x the common
   RunBrake multiplier 1.0): from 5.5 (3 s) about 80 frames and 220 units of slide, from 9.2 (5 s) about 130 frames and
   600 units, from 17 about 240 frames and 2000 units, before a turn finishes. Not changed (ask for a quicker stop).
@@ -1091,7 +1095,7 @@ and landing into Run carries the speed as before. Frame n's speed is 0.18 + 0.01
 
 **The cause:** the air run puts its speed on energy 3 (`gm_ar_apply`, every frame). But in Fall (FALL kinetics) the
 game's air control, energy 2, also adds the stick's drift: `air_accel_x_add` 0.01 + `air_accel_x_mul` 0.04 x the
-stick a frame, up to `air_speed_x_stable` 1.7. The air run needs the stick held forward, so energy 2 grew by 0.05 a
+stick a frame (0.02 in the user's v24 fighter_param base: README "GigaMac v24"), up to `air_speed_x_stable` 1.7. The air run needs the stick held forward, so energy 2 grew by 0.05 a
 frame and his X ran up to 1.7 a frame faster than his ground speed. Second, `gm_ar_update` added the frame's
 acceleration before applying it, so the first air frame skipped a step.
 
@@ -1130,7 +1134,8 @@ reference (`rolloff_ref`). An aerial starts at last + 0.02 (its press frame's Fa
 After that, it behaves as after a roll-off:
 - air friction (`air_brake_x` 0.015) slows the carried X a frame;
 - the stick's drift (up to 1.7) adds on top while held his way, so with the stick held the X grows 0.035 a frame for
-  ~34 frames (carried + up to 1.19), then falls by 0.015 a frame;
+  ~34 frames (carried + up to 1.19), then falls by 0.015 a frame (v24's base, `air_accel_x_mul` 0.02: 0.015 a frame for
+  ~57 frames, carried + up to 0.85);
 - the stick let go (under 0.3 his way, not on the press frame), landing, or a hit puts the cap back. The X drops to
   1.7 at once if above it: e.g. an aerial at 2.19 from a 3 s run goes 2.19 -> 1.70.
 
@@ -1910,7 +1915,7 @@ the end of frame 1). Ground and air have the same frames.
   270 degrees (down) 8.5 above the line, in the air id 2 90 degrees (up) 8.5 below it, size 4.6, Z 10 - 28 (the fist).
   On the ground id 1 hits only fighters in the air (one on the ground is in the line already). A centre up to 14.3 off
   the line is moved to within 3.4 (weight 60) - 6.4 (weight 135) of it by the line's last frame: inside its 6.5.
-- **The body boxes** (ids 3 - 7, Part 2): no damage, HitBits 0 (no target: they meet only hitboxes), Clang 1, not
+- **The body boxes** (ids 3 - 7, Part 2): no damage, HitBits 0 (no target: they meet nothing unless the cave forces it), Clang 1, not
   shieldable / reflectable / absorbable, flinchless, no hitlag / graphic: HipN r 10, BustN r 10, HeadN r 8, the
   punching arm RArmJ (the vanilla punch's capsule X 8 -> -17, r 5), the guarding hand LHandN r 5 (joint ids: model.jtb
   n - 1). On SpecialNStart / SpecialNDash and the air ones (main.pac + model.vbn), every joint is inside one on every frame
@@ -1929,6 +1934,10 @@ the end of frame 1). Ground and air have the same frames.
     compare, the effect call. Inferred: that a weapon losing a clank is removed by the game's own clank-loss handling
     (most projectiles are), and that the mark is the user's "miss large close hit marks". Items thrown (category 4) are
     not covered.
+  - **v24 correction:** v18 - v23's cave read the owner category, a BYTE (container / record +0x1C: the game's init
+    0x02C0EEB4 `stb r7, 0x1C(r3)`, the pair pass's copy 0x02C0FA68 / 0x02C0FAA0 `lbz` / `stb`), with `lwz`: a weapon's
+    word is 0x01xxxxxx, never 1, so the projectile cases never matched in game ("it doesn't eliminate projectiles on
+    his body or from the hit"). v24's cave reads the byte (five `lwz` -> `lbz`, same addresses); see "GigaMac v24".
 - **Movement:** energy 3 at 0.5 x his facing, braking 0.05 a frame: 2.75 units over the punch (2.25 if the game
   brakes before the first move); the motion's own movement (energy 0) off; the startup's is vanilla's (the carried
   speed with its -0.01 brake).
@@ -2794,6 +2803,407 @@ f00d859d8d1c8e389f8be65a30449c7c2406ba3d, and the fireball's jtb / mta / nhb / s
 (581d4e660e9946636bcd0b12e930cecaf02feba9), `script/animcmd/weapon/platinum/` (game 5a339dd4, effect a6886a22, sound
 90d72c2a, expression 5e588971, motion.mtable ce1f228b) and `script/msc/platinum/platinum.mscsb`
 (7639eeb0897806276a460fcf63c373e85a8828f7). Kept: v17's `fighter_param.bin`, v14's vl, CSS icons v2, v1's littlemacg.
+
+## GigaMac v24: the stand upright and bigger, its hair black; guard point and act-out on the side special throw; the user's game.bin and fighter_param as bases; walk, Crash Run, neutral special fixes
+
+The user's words, in order: "Make the stand float upright and bigger like the image and face the same direction Giga
+Mac is facing", "Also please add wind pulling effects towards Giga Mac Platinum", "The wind should be white and gray
+with streaks like wind" (the image, Star Platinum floating upright beside Jotaro, its boots at his knees and its head
+above his, read as image data only); "make Giga Mac Platinum's hair Black"; "give the hold between side special guard
+point until after the throw"; "make the walk stride have 25% less delay", "allow Giga Mac to do any special during
+walk"; "neutral special's effects persist when Giga Mac is hit during the move"; "make Crash Run keep its hitbox
+during run turn and allow its hitbox to hit the same opponent every 16 frames"; "Can you let Giga Mac act out of Side
+special's throw immediately on the ground"; the neutral special's line "doesn't eliminate projectiles on his body or
+from the hit" (an executable bug, below); "Giga Mac Platinum doesn't appear on V23" (opponents pulled, never stunned);
+"Can you also fix Giga Mac's face not animating in-game?".
+A follow-up on the stand (the user: "The stand never appeared at all"): its owner search without the
+KIND read, and the stand shown from its first frame, so the game shows which cause it was. The user also sent their
+own hand-edited body `game.bin` (hitbox stats) and `fighter_param.bin` (air values): both
+are the bases v24 is built and tested on, and neither is shipped.
+
+Changed: the executable (`ef77337a`: step 9 corrected, step 10c new), `gigamac.mscsb`, his face pacs
+(`model/body/c00` and `l00` `material_anime_eye.pac` / `material_anime_eyelid.pac`), the stand's motions, model
+texture (`model.nut`), game and effect scripts and MSC (`fighters/gigamac/weapons/platinum.c`, generated). Not
+changed / not shipped: the body's four ACMD files (the user's `game.bin` is theirs: v24's tools reproduce it byte for
+byte), `motion/body/main.pac` (the walk change is in the MSC), the stand's `model.nud` / `model.vbn` and other model
+files, `fighter_param.bin` (the user's), the vl. The motion slots are the same (`ModAnimNames.txt` unchanged).
+
+    python3 tools/gigamac_exe_build.py BASE.rpx WORKDIR                     (steps 1 - 10c: ef77337a)
+    python3 tools/gigamac_neutral_special.py V14_ANIMCMD_BODY OUT_NS --game-base USER_GAME.bin
+    python3 tools/gigamac_down_special.py --acmd V22_ANIMCMD_BODY --pac V21_main.pac --model BODY_MODEL_C00 \
+        --fireball MARIO_FIREBALL_C00 --out OUT/fighter/gigamac --game-base USER_GAME.bin --msc
+    python3 tools/gigamac_dspecial_msc_test.py gigamac.mscsb --article OUT/.../platinum.mscsb \
+        --acmd V22_ANIMCMD_BODY OUT/fighter/gigamac --main-pac V21_main.pac --game-base USER_GAME.bin
+    python3 tools/gigamac_dspecial_preview.py OUT_DIR --msc gigamac.mscsb --fighter OUT/fighter/gigamac \
+        --model BODY_MODEL_C00 --common-fx COMMON_FX/common.010d0000 --tag v24
+
+### The pose: an upright float from his own motions (`tools/gigamac_down_special.py` `float_motion`)
+
+v23's stand was his up taunt (AppealHiR, hunched: its spine 82 degrees off vertical at the breath) turned 60 degrees.
+v24's is built bone by bone from three of his animations (`main.pac`, Little Mac's):
+
+- The upper body (HipN, WaistN and up): J01AppealLwR frame 64 (upright, arms folded: the wait) blended to D04FinalEnd
+  frame 30 (chest out, arms spread: the inhale) by a breath weight (smoothstep keys, peak 0.8: the full FinalEnd leans
+  back too far). Each source turned about Y so its chest is 30 degrees off its facing toward the camera (`FRONT`: his
+  Wait's is 33, so it faces the way he does, `front_angle` from the shoulder line) and pitched so its spine (HipN to
+  NeckN) leans 6 degrees back at the wait and 14 at the inhale (`LEAN_IDLE / LEAN_BREATH`, `pitch_to`).
+- The legs: A04FallAerial frame 8 (the aerial fall: knees bent, toes down), kept in model space whatever the hip does
+  (the leg roots' rotations under each frame's hip: `inv(hip) x hip_fall x leg`), so they hang.
+- The head tipped back 16 degrees about the shoulder line at the full breath; a bob of RotN +- 0.35 (model units, x
+  its scale) every 32 frames.
+- The breath: tapped, the wait to frame 9, in by 13, held to 18, out by 30 (the pull is stand frames 10 - 15); held, a
+  slow build from 9 to the pull at 30, held to 40, out by 54. Frames 0 - 9 are the same in both (the switch at frame
+  8 keeps the frame). TapL / HoldL are TapR / HoldR byte for byte: no turn of their own.
+
+### Size, height, facing (`platinum.c`: `pl_place`, `pl_face`)
+
+- **Scale 1.363** = his model scale 1.09 x 1.25 (`STAND_GROW`, chosen by eye in the close-up: clearly bigger than him,
+  as the image's stand is beside Jotaro; v23's was drawn at the article's own 1.0): `PostureModule(0x2713, 1.363)`
+  every frame it is placed (the op fighters' common code uses to set their model scale from fighter_param 0x1000011;
+  PostureModuleF(7) reads it back).
+- **Lift 9** over his floor (`PostureModule(3)` y = VAR_27 + 9): its lowest vertex is 2.4 - 3.2 model units under its
+  origin as it bobs and breathes, so its boots are 4.4 - 5.6 over his floor; his knees in his Wait are 3.9 - 5.3 (x
+  1.09). Its head is 42 - 43 over his floor (his 23: he crouches), inside the pull area (up to 52).
+- **Place:** X as v23 (VAR_26: 14 ahead of him), Z -6 (behind him in depth: he is drawn over it, it never hides him).
+- **Facing:** his slot's facing (0x0F000023 + 4 s) as it is made, set with `PostureModule(0, lr)` and turned with
+  `PostureModule(2)` (update_rot_y_lr: an article's facing set in MSC doesn't turn its model by itself, the stairs'
+  lesson in `cementoss_articles_msc.py`). Kept if he turns later, as his MSC keeps the pull area's (VAR_4). The game
+  turns a model for the left facing (not a mirror), so facing left it shows its other side, as he does.
+- **Its hit in its own frame:** bone 0 is now 9 up and x 1.363, and an object's hitbox offsets and sizes are x its
+  posture scale (NoScale 0: the Mii Gunner flame pillar's shrink, `docs/miigunner-flame-pillar.md`), so the script's
+  capsule is the world one divided out (`local()`): Y 11.005, Z -8.804 to 46.955, radius 19.076 = the MSC's area (24
+  up, 12 behind to 64 ahead, radius 26: just under his feet, over the whole stand). The pull itself is unchanged.
+
+### The wind (`STREAK`, `TAP_GUSTS` / `HOLD_GUSTS`, `gust_streaks`)
+
+- **The effect:** common 0x100008D, PtcCommonAttackLine: straight thin lines (directional particles 8 x 20 and 3 x 18,
+  life 6, emitted on 2 frames: it ends by itself), white additive cores over gray alpha-blended lines (their own colours
+  0.23 / 0.38): wind or speed lines, no puffs or rings, and nothing to terminate. Chosen from the common and Little Mac
+  banks with `fx_render`'s emitters: v23's PtcCommonMagicpotWind (0x10000B0) is a large mesh gust that moves out along
+  its +Z (it blew away from the stand, and fills the area at size 3); the whirlwinds are rings; PtcCommonGenesisHold
+  has inward lines but big flares and a blue ring; PtcCommonSlidingSmoke has smoke puffs; Little Mac's own
+  AttackLine (0x3290011, no glint) is tinted red and blue; his StraightLine (0x3290001) never stops emitting (only a
+  by-kind Terminate ends it). AttackLine's particles barely move (0.01 a frame), so the motion is made by the script:
+- **Gusts:** each gust is 3 streaks on one line toward the stand's chest (`WIND_AIM`: 28 over his floor, at the stand),
+  2 frames apart, each 11 nearer: the streak jumps in along its own line. A streak lies along its effect's +Z (its glint
+  at the +Z end: the front), aimed with XRot / YRot (YRot 180 for the gusts ahead of it, 0 behind; XRot the pitch to the
+  chest) so +Z points at the stand. Lengths vary (size 0.6 - 0.85 in the world), heights 10 - 42, starts 46 - 58 ahead
+  and 32 - 36 behind, all inside the pull area.
+- **Colours** (LAST_EFFECT_SET_COLOR, 0 - 255, multiplying the effect's own): white (255, 255, 255), light gray (200,
+  200, 206), mid gray (140, 140, 148), by gust, so the streaks mix white and gray as asked; no purple (the purple summon
+  flash at its chest on frame 0 stays, v23's purple wind and whirlwinds are gone).
+- **When:** tapped, 8 gusts from frame 9 (after the hold is decided: the stand switches to its hold motion by frame 8 and
+  its script carries on from there, so no tap gust is cut off) to 15, streaks 9 - 19 around the pull (10 - 15); held, 14
+  gusts from frame 10 to 37 through the build-up and the pull (30 - 39), streaks 10 - 41, more often from 26. Both
+  sides in each. 24 / 42 calls; at most 20 / 15 alive at once (8 frames each) out of the shared pool of 100.
+- In the stand's frame like its hit: offsets and sizes divided by 1.363, Y less the lift (the summon flash too: at its
+  chest, size 2 in the world as v23's).
+
+### The stand's hair: black (`tools/gigamac_down_special.py` `HAIR_COLOUR`)
+
+v23's was a flat dark purple (the palette's PURPLE_DARK). v24's is near-black, (30, 26, 36): a touch of the palette's
+violet, not 0, so the hair still shows its shading (his own hair texture is flat too, (57, 64, 57), and gets its
+relief from the hair's normal map, kept, the lighting and the specular). The same material and semi-transparency as
+the rest of the stand (only `model.nut` changes). Seen in the preview's `_closeup`.
+
+### The body game.bin base: the user's own (`tools/gigamac_acmd_base.py`, `--game-base`)
+
+Since v24 the user edits his hitbox stats by hand in their own `game.bin` (lower damage / KBG on the smashes, tilts,
+jab 3 and the dash attack; then AttackHi3 BKB 55 -> 65 and its first wait 2 -> 1, Attack13 angle 60 -> 70, KBG
+100 -> 70, BKB 45 / 48 -> 65 / 68, AttackLw3 angle 45 -> 55). A rebuild from v14's / v19's `game.bin` would undo
+them, so the two tools that write body scripts (`gigamac_neutral_special.py`: attackairn and the neutral special's
+two; `gigamac_down_special.py`: the down special's four) take `--game-base GAME.bin`: that file is the `game.bin` they
+start from (effect / sound / expression still from the folder), and each checks its output differs from the base
+only in the scripts it writes (`gigamac_acmd_base.check_only`; `python3 tools/gigamac_acmd_base.py BASE OUT
+motion.mtable` lists them). On the user's file (sha1 `d39f89488acc179184126a2f986a074dd5c46c81`: their edit with
+v23's four down special scripts merged in) both tools write it back byte for byte: v24 changes no body script, so no
+`game.bin` is shipped; keep your own. The jab / nair / neutral special / down special tests take `--game-base` too and
+check the scripts as the base has them (the jab's damage and angle are read from attack13's Hitbox commands, not a
+fixed 16 % / 60). The user's file is mod data: kept out of git.
+
+### The fighter_param base: the user's own (air values)
+
+v24 is tested on the user's `fighter_param.bin` (sha1 `b7034771`, kept out of git and not shipped: keep yours). It
+differs from v17's (v17 - v23's) only in kind 0x49's air row: `jump_speed_x_max` 2.1 -> **1.58**,
+`jump_aerial_speed_x_mul` 0.9 -> **0.44**, `air_accel_x_mul` 0.04 -> **0.02** (`air_accel_x_add` 0.01,
+`air_speed_x_stable` 1.7, `air_brake_x` 0.015 unchanged). Every MSC test reads its params from it. What that changes:
+- His MSC reads none of the three itself except `jump_speed_x_max` in the vanilla jump take-off (func_1318: the cap on
+  the X he leaves the ground with). So any jump out of a run faster than about 1.98 (1.58 / 0.8) now leaves at 1.58
+  (v23: 2.6 -> 2.1); "Momentum out of a fast run" above is updated.
+- `air_accel_x_mul`: only frames with the game's air control (energy 2) on. The air run turns energy 2 off in its own
+  frames (v6's ledge fix), so the air run's speed is unchanged; after it (a roll-off, the cap put back) the stick's
+  drift grows half as fast (0.015 a frame net of `air_brake_x` instead of 0.035). The air run test's own copy of the
+  value (`gigamac_airrun_msc_test.py` AIR_ACC_MUL) is 0.02 now, and with `--param` it prints the file's.
+- The down special's slam keeps 0.6 of whatever X he has (param-free); the side special's / neutral special's air
+  movement are their own energies (param-free).
+- Assumed: the double jump's X (`jump_aerial_speed_x_mul` 0.44) is the game's own use of the value (no MSC of his reads
+  it); nothing of his depended on the old 0.9.
+
+### The walk: 25 % less delay, any special during it (`gigamac.c` `gm_walk_drate`, `gm_walk_locked`)
+
+- The delays (motion frames 50 - 70 and 120 - 140, where he stands still between strides) play at rate 1.3333334
+  instead of 1.0: their 20 motion frames in 15 game frames (25 % less). The animation, its frame numbers (lift-off 3 /
+  73, plant 44 / 114) and the steps are unchanged (`main.pac` not shipped). The standstill between strides goes 29 ->
+  24 game frames, a whole two-stride cycle 143 -> 133. `tools/gigamac_walk.py` DELAY_RATE (its check reads the value
+  from the MSC).
+- The walking shield stun (the plant's explosion on shields, `gm_bomb_stun`) 44 -> 39 frames, so he still arrives 4
+  frames after a typical shield can act ("GigaMac v15").
+- In a stride (v11: no attack, jump, shield, dodge, grab, turn, dash or stop until the plant) the specials are now
+  allowed on every frame (func_43: neutral, side, up, down with the stand lockout, the Final Smash with a Smash Ball):
+  the stride ends there (Walk's exit, no plant: no explosion; the armor and any explosion hitbox off).
+
+### Neutral special: its effects cut when it is interrupted (`gigamac.c` `gm_ns_cut`)
+
+No generic fighter code ends a status's effects, and the scripts' Terminate_Graphic_Effects only run if the motion
+reaches them. Now any end of the startup (0x157) or the punch (0x15B) but its own (the startup into the punch, the
+punch's end into Wait / Fall) ends every effect of the move at once by kind (EffectModule 0x2723 (id, 1, 1): Little
+Mac's Straight 0x3290000 / 0x3290001 / 0x3290002, the shockwave cone 0x1000001, the wind 0x10000B0, the beam
+0x1000070, the slash 0x1000092, the dash smoke and dust 0x1000009 / 0x100008C) and stops its sounds (SoundModule
+0x2714: 0x82B001D, 0x82B001F, 0x82B0020). The hit's burst sound plays out; the quakes and rumble are one-shot.
+
+### The neutral special's projectiles: the executable bug (`tools/gigamac_nspec_cave.py`, step 9)
+
+The user: the line "doesn't eliminate projectiles on his body or from the hit". The cause, in the executable: v18 -
+v23's cave tested the owner category with `lwz`, but the category is a BYTE (the attack container's / record's +0x1C:
+the game's init 0x02C0EEB4 `stb r7, 0x1C(r3)`, the pair pass's copy 0x02C0FA68 `lbz` / 0x02C0FAA0 `stb`). A weapon's
+word there is 0x01xxxxxx (the byte, then other data), never 1, so the projectile cases never matched in game; the
+unit test laid the word out by hand as 1 and passed. v24 reads the byte: five `lwz` -> `lbz`, same addresses
+(0x04C18064, 0x04C180CC, 0x04C18180, 0x04C1818C, 0x04C18210). The v18 section's claim that a body box with HitBits 0
+meets projectiles on its own is corrected there ("they meet nothing unless the cave forces it").
+- `gigamac_nspec_pass_test.py` (new) builds every container, node and record with the GAME's own constructor / init /
+  node set-up and runs the real pair pass (only the team / hit-log / facing / shape tests and the list insert stubbed),
+  in a heap filled with garbage: 0 failures on the new exe, 9 on v23's (the bug).
+- `gigamac_nspec_cave_test.py`: the category now written as a byte with garbage after it (0 failures).
+- **Known limits:** a weapon with its own clank handling can do its own thing when it loses (Mii Gunner's flame turns
+  into its pillar; possibly some of Supamario's articles); thrown items (category 4) and Smash Run enemies are not
+  removed (the cave matches fighters' weapons only).
+
+### Crash Run: kept through a run's turn, rehit every 16 frames (`gigamac.c` `gm_cr_*`)
+
+- Kept through TurnRun (0x8) and TurnRunBrake (0x9) out of it when it is on going in. It never starts there:
+  `gm_dash_v` isn't updated in a turn, so the run's speed going in holds it through the turn; Run after the turn
+  starts slow (v6's build-up) and it is off until he is past his walk speed again. The launch follows his facing (v21),
+  which TurnRun flips on its first frames: a hit in the turn sends the way he is about to run.
+- Rehit 16 (v18 - v23: 0, once a run): the hitbox's own per-target rehit within a status. A status change makes the
+  hitbox again and the game forgets whom it hit (MSC can't read that), so a hitbox remade within 16 frames of its last
+  connection waits until then (`gm_cr_since`, counted out of his hitlag as the hitbox's own rehit is). v21's "once it
+  has connected, a status change in the same run puts the effect out again but not the hitbox" becomes "...not until
+  16 frames after the connection". Its stats (v21's 2 %, 50 degrees, BKB 95, KBG 0) are unchanged; with the rehit a
+  target in its 38-frame hitstun can be hit again by a run that keeps up with it.
+
+### Side special: the guard point through the hold and throw (`gigamac.c` `gm_ss_*`, exe step 10c)
+
+The guard point (shield group 2's three shapes) now stays on from the catch through the hold, the wind-up, the pause,
+the slam and the release, until he can act: on the ground the frame after the release (below); in the air the
+throw's end, or a landing after the release. Before v24 it went off at the catch (0x160's end).
+
+What the executable does with a hit there (read, not guessed): a hit on a shield shape is two events. Event 0x10
+(0x02E35794) asks his specializer's slot 42, where v15's guard cave records a group-2 hit for kind 0x49 in ANY status
+(flag 0x21000010, the damage in float 6). Event 0x12 (0x02E35EE4, the shield damage) then asks slot 43. v15's slot 43
+answers 0 (skip) only in 0x160 (the punch) and 0x15E (the leap); in any other status it falls through to Little Mac's
+own slot 43 (0x02F0C538), which handles only his counter (0x155 with the flag: status 0x164) and returns 1 everywhere
+else (0x02F0C9A0 `li r3, 1`). With 1 the game runs its shield damage: the hit's shield damage off his shield
+(0x02E36050 - 0x02E3628C) and his status changed to GuardDamage (0x1E: 0x02E36328 `li r5, 0x1E; stw r5, 0x54(r31)`)
+or, on a break, 0x59 (0x02E360B4). In the command throw (0x15F) that would end the throw and drop the victim, so the
+MSC alone can't keep it on there: a third fighter's hit would break the hold. Step 10c
+(`tools/gigamac_guard_hold_cave.py`, magic 'GMH1' at 0x04C177F0, code at 0x04C17800): v15's `bne s43_lm` (0x04C171B0)
+becomes `bne hold`, and `hold` is `cmpwi r11, 0x15F; beq s43_st; b s43_lm`: in 0x15F with the flag on, 0 and the
+handled bit as in the punch; anything else as before. So a third fighter's hit in the hold or throw does no shield
+damage, no GuardDamage, and the throw goes on.
+
+A hit on it gives him no hitstop in the hold (the punch / leap give him the attacker's): the victim's ThrownLw plays on
+through his hitstop (it isn't stopped with him), so a hitstop would put his release after the victim's motion has
+passed it. The attacker still gets the shield hitlag and pushback. The flag is cleared every frame.
+
+### Side special: act out of the throw on the ground (`gigamac.c` `gm_ss_hold_act`)
+
+- On the ground, from the frame after the release, he can do everything Wait allows: the term groups on and Wait's
+  own action check (Wait's main func_38, its loop's func_39: jab, tilts, smashes, specials, jump, shield, dodges, grab,
+  walk / dash / turn, squat, taunts). Not the vanilla Throw's func_41 as well: its landing check (func_55) would put
+  him into a landing on the ground. Nothing pressed: the throw plays on (actionable) to its end, then Wait (87 frames,
+  as before).
+- The release frame: `gm_ss_ph` becomes -2 on it, set by the throw's phase code after this test, so the first frame
+  he can act is release + 1. By then the game script's Throw_Applier (motion frame 17) has thrown the victim, and the
+  quake / rumble have started (`gm_ss_quake_update` re-issues them in any status). The victim's launch is unchanged
+  (script 0x26D untouched: Throw_Specifier 20 % / 280 / 95 / 50, Throw_Applier at 17). His effects (frames 8, 12, 14)
+  and sounds (2, 13) are all before the release and one-shot; acting early skips only the expression's Slope_Full at
+  frame 28. About 35 frames of end lag are gone on the ground (the release is on the throw's 52nd / 53rd frame of 87).
+- Ground vs air: `global18 == 0` (his situation: on the ground) on each frame after the release. In the air the throw
+  is unchanged (Fall at its end); landing after the release makes him actionable there.
+- The guard point ends where he becomes actionable (release + 1 on the ground), so it never carries into the action he
+  picks; in the air it lasts to the throw's end.
+
+### The stand's safety net (`gigamac.c` `gm_pl_own*`, `platinum.c`)
+
+The user: "Giga Mac Platinum doesn't appear on V23": opponents pulled, never stunned. The pull is his MSC's (so it
+worked), the stun is only the stand's game script's hit: the stand (weapon kind 0x1A9) isn't running in their game.
+The cause isn't known yet (the spawn path and the 0x1A9 tables are unchanged here, to be fixed on their own). Until
+then:
+- The stand writes 3 into his VAR_28 (0x0F000340 + 8 x slot + 4) on the frame it finds him and sets its motion
+  (cleared to 0 when he makes it).
+- With no report by its hit frame (10 tapped, 30 held, he still in 0x155) he makes its hit himself: the stand's
+  capsule in his own frame (14 ahead of him, the world numbers of its script's hit: 24 up, 12 behind to 64 ahead,
+  radius 26), 2 %, 361, BKB 10, id 4 (gm_dl_box), removed 2 frames later. HitstunMul / Hitbox_KB_Limit aren't in the
+  MSC hitbox, so on the frame after the hit every target in hitstun (slot variable 0x0F000058 + 8 s) gets 28 frames
+  (the script's 10 x 0.4 + 24).
+- The caveat: the held move's hit frame (30) is his ground move's last, so the change to Wait would clear his own hit
+  the frame it is made. Chosen: with no report he stays in 0x155 until the hit is removed (hit frame + 2: 2 more
+  frames of lag in that case only); with the report the move ends as in v23.
+- No double hit: with the report he makes nothing (the stand's hit only).
+
+### The stand's owner search without the KIND read, and what the game will show (`platinum.c` `pl_find_owner`)
+
+The user confirms the stand "never appeared at all". The request is made (his MSC's ArticleModule(0x2710, 4) runs:
+the pull works), so two causes remain, about even: (a) no stand object is made, or the game removes it before its MSC
+runs; (b) the stand runs but its owner search fails (v23's search needed his slot's KIND, read from the slot block
+0x0F0000A0 + 8 x (s + 3) + 5, to be 0x49: if that read doesn't give 0x49 in game, the stand hid itself and removed
+itself 10 frames later). Which one is not known. v24 fixes (b) and shows which it was:
+- **The search by a code alone.** He writes 73.0 into his VAR_24 (v23: 1.0) and 7349.0 into his VAR_29 (new) as he
+  makes it (`gm_pl_spawn`); the stand takes the nearest slot whose SLOTn_SHARED_0 is 73 +- 0.25 and SLOTn_SHARED_5 7349
+  +- 0.25, with no KIND test, and clears both. Nothing else of his reads VAR_24 or VAR_29. Cementoss's codes in the same
+  variable are type + 256 x seq with types 1 - 5 (`fighters/cementoss/weapons/cemball.c` `cm_take`): never 73. Other
+  fighters keep any float in their own VAR_24 (Mewtwo's ball angle in degrees, Greninja's clone X, Sephiroth's runs),
+  so 73 alone could match one of them; the check in VAR_29 makes that need both at once. The KO test after it found
+  him is his status only (0xB1 / 0xB2): v23's "gone when his slot's kind isn't 0x49" would have removed it the frame it
+  found him with the same bad read; if he leaves the match the stand still ends with its motion (40 / 64 frames).
+- **Seen from its first frame.** Before the search, on its first frame, the stand is shown where the game makes it
+  (his hand) in TapR's first pose, held (motion 0, frame 0, rate 0). Found (the normal case, the same frame): it does
+  everything as designed (scale, lift, facing, wind, hair: TapR / TapL from frame 0 at rate 1). Not found: it stays
+  so, still and seen, 120 frames (about 2 s; v23: 10 frames, hidden), then removes itself.
+
+What the user will see in game with v24 (ground down special, e.g. in Training):
+- **The stand plays normally** (upright, wind, the pull's stun from its hit): fixed; the cause was (b), the KIND read.
+- **A still, see-through purple Giga Mac at his hand for about 2 s, no wind:** the stand runs but still can't find
+  him: the shared variables don't reach it as expected (report this; the safety net gives the pull its stun meanwhile).
+- **Nothing at all** (the pull and, from the safety net, the stun still happen): (a): no stand object, or one removed
+  natively before its MSC ran: the article's tables / spawn path in the executable (left as v23's here, for the fix
+  being prepared separately).
+
+### His face animates (`tools/gigamac_face.py`, `model/body/c00` and `l00`)
+
+The user: "Can you also fix Giga Mac's face not animating in-game?": his eyes never blinked and his face didn't change
+on attacks or hits. The cause: his face is driven only by `material_anime_eye.pac` (the eyes' UV: where they look) and
+`material_anime_eyelid.pac` (which of his 8 face meshes shows: FaceN with an eye piece openblink / Blink / Halfblink1 /
+Halfblink2, or the whole faces TalkA / TalkB / TalkC). v3's `gigamac_build.py` renamed his motions FitLittlemacGBody*
+-> FitLittlemacBody* (kind 0x49 plays Little Mac's motion table) but copied vanilla littlemacg's two face pacs as they
+were: their entries are FitLittlemacGBody*, so none of his 319 motions found its entry and only the static
+`default.mta` (FaceN + openblink, the eyes centred) ever played. v3 shipped them, v4 - v23 never touched them.
+
+`tools/gigamac_face.py` builds both pacs from the vanilla littlemacg and littlemac ones (no game data in the repo;
+`gigamac_build.py`'s folder step now runs it on the motions it builds; v24's were built on v24's motion packs):
+- His own entries (the 95 / 94 motions vanilla Giga Mac had: the specials, attacks, appeals...) renamed to his motion
+  names, the list's shared entries written out under each motion's name (the list ships empty).
+- **Blinking:** the idle face (`default.mta`) is Little Mac's 601-frame loop (5 blinks) on Giga Mac's meshes, and
+  the one static entry Little Mac leaves to it (Wait1) dropped, so he blinks while idle as Little Mac does.
+- **The motions vanilla Giga Mac never had** (107 eye / 105 eyelid entries: damage, knockdown, capture, ledge, items,
+  entry and results: vanilla Giga Mac was only Little Mac's Final Smash) get Little Mac's entries mapped onto his
+  meshes: Little Mac's eye movement on his two eye materials (its height x 0.4, the ratio measured on the 74 motions
+  both have), Little Mac's expressions onto his existing faces: hurt (Ouch / HeavyOuch / HeavyAttack) -> TalkC,
+  shouting (VoiceA / HeavyAttack2 / Hot / DamageFlyFront / Final) -> TalkA, down / captured / dizzy -> TalkB, the rest FaceN
+  with the matching eye piece. **Approximations, no new art:** Giga Mac has no pained or wincing face of his own, so
+  damage faces reuse his three existing open-mouth faces.
+- The results screen's face (`display.mta`): FaceN + openblink; vanilla littlemacg's hides all 8 face meshes (a
+  faceless head; port_check F4's reading).
+- **Motions the mod changed in length:** an entry exactly as long as the vanilla motion it was made for, whose motion
+  in his packs now has another length, is stretched to it: the eyelid's WalkFast 101 -> 141 and WalkMiddle 121 -> 141
+  (v8's walk), and both pacs' SpecialAirLw 62 -> 27 and SpecialLwHit 62 -> 40 (v23's down special motions: vanilla
+  Giga Mac's faces for the old moves there, kept as approximations). Entries of another length than their motion (a
+  loop or a hold: a third of vanilla Little Mac's own) are kept: WalkSlow's eyelid loop (248 against 241 / 141), the
+  side special throw's (30, vanilla motion 3, now 45), JumpSquat (none: the default). AppealLwR and the aerials have
+  their vanilla lengths (v14 / v23 changed their content, not their length): kept.
+- Shipped in c00 and its low model l00 (the same two files).
+
+Checked offline (`tools/gigamac_face_check.py MODEL_DIR MOTION_PACS`): the current install (v4's model, v3's pacs,
+v23's motions) fails 6 checks (N1 names in both pacs: 0 of his 319 motions; N2 the lists; B1 no idle blink; C1 the
+faceless display), v24's 0 (202 eye / 199 eyelid entries, all his motions; every eyelid frame exactly one face, FaceN
+with exactly one eye piece; every mesh, material and texture in his model). `port_check` F5 face-names (new) is an
+ERROR for any fighter whose face pac names none of its motions: on v3 - v23 it fires, with v24 it doesn't. Not
+confirmed in the emulator or in game (the eye height ratio and the expression mapping are read from the data).
+
+### Preview (`tools/gigamac_dspecial_preview.py --tag v24`)
+
+The stand drawn at its scale, lift and facing; its effect scripts drawn with `fx_render` (`StandFx`: the nspecial
+preview's Bank / Fx / fx_parts path, each call on its bone 0, colour applied, the hold's script from the switch frame).
+`GigaMac_v24_dspecial_preview.mp4` and stills `_stand`, `_tap_pull`, `_hold_pull`, `_slam_fall`, `_slam_landing` as v23,
+and new:
+- `_closeup`: him (Wait) and the stand from the game camera facing right and left, at frame 8 (the wait) and the held
+  pull's frame 33 (the inhale and the wind); the hair near-black.
+- `_wind_inward`: the hold's build-up at stand frames 22 / 24 / 26: the gust from ahead, low, and the one from above
+  jumping 11 in each 2 frames.
+- `_wind_diff`: the pull frames at the main views' (game camera) distance with and without the effects and their
+  difference: tap frame 11, 1838 pixels changed by more than 24 (0.5 % of the frame) and the hold's frame 33, 2635
+  (0.7 %), each about +127 brighter: plainly visible (v21's beam was the barely visible one).
+
+### Tests
+
+All with the final `gigamac.mscsb` (e2627e46) and the user's `fighter_param.bin` (b7034771) as `--param`:
+- `gigamac_specials_msc_test.py`: 112 checks, 0 failures (v23's MSC fails the new ones). New: the guard point on from
+  the catch through the throw (high and low catch), off at release + 1 on the ground; no hitstop from guard hits in
+  the hold (the same release frame as with no hit); each action of the act-out (jab, the three tilts, the three
+  smashes, the four specials, jump, shield, grab, dash, walk) comes out at release + 1 and nothing when pressed on the
+  release frame or the slam's; nothing pressed: 87 frames then Wait; a held neutral special comes out at release + 1;
+  the release before any action; 5 quakes as before; the air throw unchanged (87 frames, Fall).
+- `gigamac_dspecial_msc_test.py`: 193 checks, 0 failures, on v14's / v23's base and on the user's (`--game-base`).
+  New: the stand's report (VAR_28 = 3 when it finds him; none with no owner); his code 73 / check 7349; the stand
+  finds him by them whatever his slot's KIND reads (0x49, 0x29, 0x3, 0, 0x48), and not with v23's code 1, 73 without
+  the check, the check alone or 73.4; with no owner shown from frame 1 in TapR's first pose held (rate 0), never
+  hidden, not placed, removed on frame 121; found: the same frame shown, then TapR from frame 0 at rate 1 as before.
+- `gigamac_platinum_hit_test.py` (new): 0 failures (14 checks; v23's MSC: 6 failures): with no report his own hit on
+  the stand's frame (id 4, its capsule, 2 %, 361, BKB 10), removed 2 frames later, the targets' 28 frames of stun;
+  with the report nothing of his own; the held move with no report ends at its hit + 2, with it as before; the tap the
+  same either way.
+- On the user's game.bin (d39f8948): `gigamac_neutral_special.py` and `gigamac_down_special.py` write it back byte for
+  byte (no script differs); jab 16 (Jab 3's 9 % at angle 70: the user's), nair 35, neutral special 172, down special
+  193 checks, 0 failures.
+- The rest: walk 35, bomb 215, solid 38, airrun 121, dash 50, tread 20, neutral special 172, nair 35, jab 16 checks, 0
+  failures; `gigamac_walk.py check` 0 failed (DELAY_RATE read from the MSC); `msc_stack_check.py`: gigamac 0 of 2645
+  scripts with stack problems (globals 126 / 128), platinum 0 of 69.
+- The face: `gigamac_face_check.py` 0 failures on v24's install (6 on the current one); `--no-retime` gives the
+  diagnosis's pacs byte for byte.
+- The executable (ef77337a, built three times from the base byte for byte; against v23 it differs in the 10 words and
+  the file's CRCs only): `gigamac_nspec_pass_test.py` (new) 0 failures (v23's exe: 9); `gigamac_nspec_cave_test.py` 0;
+  `gigamac_guard_hold_cave_test.py` (new) 14 checks, 0 failures; `gigamac_guard_cave_test.py` 0 (it knows step 10c's
+  word); `gigamac_dspec_cave_test.py` 33 checks, 0 failures; `weapon_expand_append.py test`: 375 checks, the same 23
+  known failures as v23 (kinds and checks step 10a doesn't touch).
+- Rebuilt from the commit: `gigamac.mscsb` e2627e46 and `platinum.mscsb` 799141a9 byte for byte; the stand's
+  `main.pac`, model, game and effect the same from a fresh run of the tool; the face pacs from `gigamac_face.py`.
+- `port_check.py` over v3 - v23 (CSS icons v2 after v7), the user's two files, then v24: 0 errors, 17 warnings, 9 notes
+  (v3 - v23 alone: the same, plus the new F5 face-names's 4 errors: c00 / l00, eye / eyelid).
+- No new ACMD command or variable (Sm4shCommand not rebuilt); no new script or motion slot (`ModAnimNames.txt`
+  unchanged).
+
+### Not confirmed in game (v24)
+
+- The guard point in the hold (step 10c) and the byte fix (step 9): tested in unicorn on the executable only.
+- Why the stand didn't appear in the user's v23 game: (a) or (b) above, not known. v24's search fixes (b); what the game
+  shows tells which ("What the user will see in game"). The safety net gives the pull its stun either way; the stand's
+  look, wind and summon flash still need the stand itself.
+- The stand's first-frame pose (shown before the search): where the game makes the article (his hand, the fireball
+  base's spawn point) is assumed, not drawn in the preview (which places the found stand).
+- The scale op on an article: `PostureModule(0x2713)` is the one fighters' common MSC uses for their model scale; that
+  the stand's hit and effects grow with it (their numbers are divided by it) is how the flame pillar's shrink behaves,
+  not tested on this article. If they don't, the hit is 0.73 x the area (the pull, the MSC's, is unchanged) and the
+  wind sits 0.73 x as far out.
+- The tap-to-hold switch (MotionModule with the current frame): that the hold's effect script carries on from that frame
+  (not replaying its earlier calls: the summon flash again) is assumed, as in v23.
+- The wind's look in game: AttackLine has a small round glint ahead of its front (its own flare emitter, 3 frames);
+  drawn from the particle data, not compared with the game.
+- The act-out: in the MSC simulator; whether the victim's launch can be cancelled by an action on the very next frame
+  (it is thrown on the release frame itself, by the game script) is assumed from the script's order.
+- The fighter_param's 0.44 double-jump X multiplier is the game's own use of the value; nothing of his MSC reads it.
+
+### Package
+
+`GigaMac_v24.zip` (sha1 6d2a75ee74286095b4c5be37203324c041d7605a), installed over v23 and the user's own `game.bin` / `fighter_param.bin`
+(neither shipped): `GigaMac_v24/README.txt`, `INSTALL_TO_code/cross_f.rpx` (ef77337a5716d84bc7ac070d7ede305bf10195c0),
+and in `INSTALL_TO_data/fighter/gigamac/`: `script/msc/gigamac.mscsb` (e2627e46536ed163d64b8c5827c2bbeb37570805), `model/body/c00/` and `l00/`
+`material_anime_eye.pac` (da1fadc9a748b01bd65a351361da456171a31c28) and `material_anime_eyelid.pac`
+(2e2d6b5ee27e4a3145e19847909039bc93161e19),
+`model/platinum/c00/model.nut` (d9e4a9d61b1e0df3909b773ea4b471efa8acbdaf), `motion/platinum/main.pac`
+(80fed2b31e93dd8e231c9450e9a2c3b1901a6fd9), `script/animcmd/weapon/platinum/game.bin`
+(97d3f8b03872f1af65eda19a11e8a358eec6f9a5), `effect.bin` (c5fec7ccac2af921dee5f764c02fc8048eb8dc74),
+`script/msc/platinum/platinum.mscsb` (799141a92849f6ed1f82cb383fa47497c73d0dc9). Kept: v23's body ACMD effect / sound /
+expression, `motion/body/main.pac` and the stand's other files, v14's vl, CSS icons v2, v1's littlemacg.
 
 ## Select screen
 

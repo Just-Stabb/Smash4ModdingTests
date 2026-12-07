@@ -21,7 +21,7 @@ Checked:
   and nothing written;
 - slot 43 (0x02F0C534): kind 0x49 in 0x160 or (v15) 0x15E with 0x21000010 on: 0 and message +8 |= 1, Little Mac's
   code not reached; without the flag, in another status (0x15F, 0x153), or kind 0x29: Little Mac's code reached with
-  r1 - 0x70, the message untouched;
+  r1 - 0x70, the message untouched (0x15F not on an executable with v24's step 10c: gigamac_guard_hold_cave_test.py);
 - slot 38 (v15, 0x02F0CF04): kind 0x49 in 0x160, event 8 with TargetStatus 0x3F: 0, the event's +0x18 = 1 (accepted),
   +0x1C = 0x1A (ThrowN), flag 0x21000011 on (the other flags kept), registers and stack kept; another event (4, 0xF),
   TargetStatus (0xBD), status (0x15E, 0x35: the common handler's own), or kind (0x29, 0x3C): 1 (the stub's), the event
@@ -35,6 +35,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gigamac_guard_cave as C  # noqa: E402
+import gigamac_guard_hold_cave as HOLD  # noqa: E402
 import kind_expand as K  # noqa: E402
 from kind_expand_test import Emu, REGS, STACK  # noqa: E402
 from unicorn.ppc_const import UC_PPC_REG_1, UC_PPC_REG_MSR, UC_PPC_REG_0, UC_PPC_REG_LR  # noqa: E402
@@ -141,6 +142,9 @@ class Run(Emu):
 def words_checks(patched, before):
     p = C.patches()
     pimg = K.Image(patched)
+    if HOLD.patched(pimg.w):  # v24's step 10c rewrote v15's `bne s43_lm` (gigamac_guard_hold_cave_test.py checks it)
+        hold = HOLD.patches()
+        p = {a: w for a, w in p.items() if not (a in hold and pimg.w(a) == hold[a][1])}
     check('the patched executable has every word', [hex(a) for a, w in sorted(p.items()) if pimg.w(a) != w][:4], [])
     check('its vtable slots 0 / 42 / 43 / 38 name the hooked words',
           [hex(pimg.w(C.VTABLE + 0xC + 8 * s)) for s in (0, 42, 43, 38)],
@@ -240,10 +244,12 @@ def slot43_checks(e):
     r, kept, sp = e.run(C.SLOT43_HOOK, 0, fk['f'], msg)
     check('slot 43, 0x49 in 0x15E (the leap, v15) with the flag: 0, handled bit, not Little Mac\'s code',
           (r, bytes(e.mu.mem_read(msg + 8, 1))[0], [c[0] for c in e.calls], kept, sp), (0, b8 | 1, [], True, 0))
-    for kind, status, flag, what in ((C.KIND, C.STATUS, 0x0000C00F, 'no flag'), (C.KIND, 0x15F, 0x0001C00F,
-                                                                                  'status 0x15F'),
-                                     (C.KIND, 0x153, 0x0001C00F, 'status 0x153'),
-                                     (0x29, C.STATUS, 0x0001C00F, 'Little Mac')):
+    cases = [(C.KIND, C.STATUS, 0x0000C00F, 'no flag'), (C.KIND, 0x15F, 0x0001C00F, 'status 0x15F'),
+             (C.KIND, 0x153, 0x0001C00F, 'status 0x153'), (0x29, C.STATUS, 0x0001C00F, 'Little Mac')]
+    if HOLD.patched(e.w):     # v24's step 10c answers 0x15F too: tools/gigamac_guard_hold_cave_test.py checks it
+        print('note: v24\'s guard hold (GMH1) is in this executable: 0x15F left to gigamac_guard_hold_cave_test.py')
+        cases = [c for c in cases if c[1] != 0x15F]
+    for kind, status, flag, what in cases:
         fk = e.fighter(kind, status=status)
         e.setw(fk['flags'], flag)
         msg = e.message()

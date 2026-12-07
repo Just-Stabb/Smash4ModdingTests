@@ -5,7 +5,8 @@ unicorn and in the words.
 
   python3 tools/gigamac_dspec_cave_test.py PATCHED.rpx BEFORE.rpx
 
-BEFORE: the executable before step 10 (step9's / 12128c25); PATCHED: after it. Checked:
+BEFORE: the executable before step 10 (step9's: v18 - v23's 12128c25, v24's 0813472b); PATCHED: after it (v24: or the
+final cross_f.rpx, with step 10c's five words, tools/gigamac_guard_hold_cave.py, allowed too). Checked:
 - SLOT_FACE: hvv_zero (hv_var's last test) now branches to gf_var, whose fall-through `b` is the handler hvv_zero went
   to in BEFORE (the rest of the chain unchanged); gf_var run at its place: a write of +n / -n (n = 1 - 8) to 0x3CE
   calls the MSC PostureModule wrapper (stubbed, recording) twice on slot n's accessor: {op 0, lr bits +1.0 / -1.0}
@@ -248,6 +249,9 @@ def test_words(path, before, B):
     b.w = lambda a: raw(b, a)
     want = dict(B.words)
     want.update({a: n for a, (_o, n) in C.words(b.w).items()})
+    import gigamac_guard_hold_cave as GH
+    if GH.patched(p.w):     # v24: PATCHED is the final cross_f.rpx, with step 10c's words too
+        want.update({a: n for a, (_o, n) in GH.patches().items()})
     changed = {}
     for a in range(0x02000000, C.LIMIT, 4):
         try:

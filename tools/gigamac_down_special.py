@@ -1,28 +1,35 @@
 #!/usr/bin/env python3
-"""GigaMac v23's down special (fighters/gigamac/README.md "GigaMac v23"; the MSC: fighters/gigamac/gigamac.c "GigaMac
-v23", the article's: fighters/gigamac/weapons/platinum.c, written by this tool).
+"""GigaMac v23's down special, v24's stand (fighters/gigamac/README.md "GigaMac v23" / "GigaMac v24"; the MSC:
+fighters/gigamac/gigamac.c "GigaMac v23", the article's: fighters/gigamac/weapons/platinum.c, written by this tool).
 
   python3 tools/gigamac_down_special.py --acmd ACMD_IN --pac MAIN.pac --model BODY_C00 --fireball MARIO_FIREBALL_C00 \
-      --out OUT_FIGHTER [--msc]
+      --out OUT_FIGHTER [--msc] [--game-base GAME.bin]
 
   ACMD_IN     his body animcmd (game / effect / sound / expression.bin + motion.mtable: the latest of each, v22's effect)
   MAIN.pac    his motion/body/main.pac (v21's)
   BODY_C00    his model/body/c00 (model.nud / nut / vbn / jtb)
   MARIO_FIREBALL_C00  Mario's model/fireball/c00 (the article base's model.sb / nhb / xmb: no swing bones)
+  GAME.bin    (v24) the body game.bin to start from instead of ACMD_IN's: the user's hand-edited one keeps their
+              hitbox stats (tools/gigamac_acmd_base.py; the output is checked to differ from it only in the down
+              special's 4 scripts)
   OUT_FIGHTER the fighter/gigamac folder to write:
     script/animcmd/body/{game, effect, sound, expression}.bin  the down special's body scripts (below)
     motion/body/main.pac       SpecialAirLw: the slam; SpecialLwHit: the slam's landing (both new, from his own)
     model/platinum/c00/        Giga Mac Platinum: his body model, semi-transparent (every material alpha-blended, the
                                colour textures recoloured to the user's palette at STAND_ALPHA), the face / blink /
                                talk meshes hidden (an article shows every mesh), his skeleton
-    motion/platinum/main.pac   its 4 motions (TapR / HoldR / TapL / HoldL: AppealHiR retimed, turned YAW off the camera)
-    script/animcmd/weapon/platinum/  its scripts (motion.mtable; game: the hit, effect: the summon and the breath)
+    motion/platinum/main.pac   its 4 motions (TapR / HoldR / TapL / HoldL, v24: an upright float blended from his own
+                               motions, float_motion; L = R)
+    script/animcmd/weapon/platinum/  its scripts (motion.mtable; game: the hit, effect: the summon flash and, v24, the
+                               wind: white / gray streaks moving in on it)
     script/msc/platinum/platinum.mscsb  (--msc: compiled from fighters/gigamac/weapons/platinum.c)
 
 The stand (weapon kind 0x1A9 "platinum", Mario's fireball as base: tools/extra_kinds.json, step 10 of
-tools/gigamac_exe_build.py) is made by his MSC (ArticleModule(0x2710, 4)); its MSC finds him (the nearest Giga Mac with
-its spawn code in VAR_24), plays TapR / TapL by its facing, the Hold one at the same frame when his VAR_25 turns 2, puts
-itself at his VAR_26 / 27 (STAND_Z deep) every frame and removes itself at its motion's end or when he is gone.
+tools/gigamac_exe_build.py) is made by his MSC (ArticleModule(0x2710, 4)); its MSC finds him (the nearest slot with
+its spawn code in VAR_24; v24: 73 and its check 7349 in VAR_29, no KIND test; shown from its first frame, 120 frames
+still if it can't find him), faces his way (v24: set_lr + update_rot_y_lr), plays TapR / TapL by it, the Hold one at the
+same frame when his VAR_25 turns 2, puts itself at his VAR_26 / 27 + LIFT (STAND_Z deep, v24: scaled STAND_SCALE) every
+frame and removes itself at its motion's end or when he is gone.
 """
 import argparse
 import math
@@ -51,7 +58,6 @@ PAC_SLAM = 'FitLittlemacBodyMainD03SpecialAirLw.omo'        # 0x28D: the slam
 PAC_LAND = 'FitLittlemacBodyMainD03SpecialLwHit.omo'        # 0x289: the slam's landing
 SRC_SWING = 'FitLittlemacBodyMainD03SpecialLwHit.omo'       # the counter punch's overhead swing (read before replaced)
 SRC_LANDING = 'FitLittlemacBodyMainA05LandingHeavy.omo'
-SRC_STAND = 'FitLittlemacBodyMainJ01AppealHiR.omo'          # the arms-spread up taunt: the breath
 
 # the slam: (new frame, source frame) keys, linear between: the wind-up overhead (LwHit 0 - 14) over the startup (the
 # MSC's gm_dl_start() 18: the body hit on move frame 18 = this motion's frame 17), the swing down (15 - 24) in 4, its
@@ -67,12 +73,36 @@ LAND_KEYS = [(0, 0.0), (LAND_LEN - 1, 35.0)]
 # (gm_pl_hit). Frames 0 - 9 are the same in both (the switch to the hold keeps the frame: no pop)
 TAP_LEN, HOLD_LEN = 40, 64
 TAP_HIT, HOLD_HIT = 10, 30
-TAP_KEYS = [(0, 0.0), (10, 12.0), (TAP_LEN - 1, 16.0)]
-HOLD_KEYS = [(0, 0.0), (10, 12.0), (HOLD_HIT, 16.0), (HOLD_LEN - 1, 14.0)]
-# its yaw off the camera (RotN, about Y), per facing: its back to the camera (the user's picture: Star Platinum seen
-# from behind, ahead of Jotaro); the game turns a fighter's model about Y for the left facing, not a mirror, so the
-# left motions turn the other way
-YAW = 60.0
+# v24 (the user's picture 86: Star Platinum floating upright beside Jotaro, legs hanging, facing his way): an upright
+# float built from his own motions, bone by bone: the upper body (HipN, WaistN and up) blends from UP_IDLE (upright,
+# fists up) to UP_BREATH (chest out, arms spread: the inhale) by the breath weight; the legs hang as in LEGS (the
+# aerial fall: knees bent, toes down), kept in model space whatever the hip does; the whole body turned so its chest
+# faces FRONT degrees off its facing toward the camera (his Wait: 33), the same way he faces (v23's YAW turn gone: the
+# R and L motions are the same, the MSC turns the model by its facing); the head tilted back HEAD_BACK at the full
+# breath; a bob of BOB (model units, x the article's scale) every BOB_PERIOD frames (from frame 0 in both motions)
+UP_IDLE = ('FitLittlemacBodyMainJ01AppealLwR.omo', 64.0)
+UP_BREATH = ('FitLittlemacBodyMainD04FinalEnd.omo', 30.0)
+LEGS = ('FitLittlemacBodyMainA04FallAerial.omo', 8.0)
+LEG_ROOTS = ('LLegJ', 'RLegJ')                  # HipN's leg children (their subtrees: LEGS' own local poses)
+LEG_BONES = ('LKneeJ', 'LFootJ', 'LToeN', 'RKneeJ', 'RFootJ', 'RToeN')
+FRONT = -30.0
+# the spine's lean (HipN to NeckN) off vertical, forward +: upright, a little back
+LEAN_IDLE, LEAN_BREATH = -6.0, -14.0
+HEAD_BACK = 16.0
+BOB, BOB_PERIOD = 0.35, 32
+# the breath weight (0 idle, 1 the inhale) keys (frame, weight), smoothstep between: the tap breathes in for its pull
+# (stand frames 10 - 15) and lets go; the hold builds up slowly to its pull (30 - 39) and lets go after
+BREATH = 0.8                    # the inhale's weight at its height (UP_BREATH in full leans back too far)
+TAP_BREATH = [(0, 0.0), (9, 0.0), (13, BREATH), (18, BREATH), (30, 0.0), (TAP_LEN - 1, 0.0)]
+HOLD_BREATH = [(0, 0.0), (9, 0.0), (HOLD_HIT, BREATH), (HOLD_HIT + 10, BREATH), (HOLD_HIT + 24, 0.0),
+               (HOLD_LEN - 1, 0.0)]
+# the article (the MSC, platinum.c: PostureModule 0x2713 / 3): its scale (his model scale 1.09 x STAND_GROW: the user's
+# "bigger"), lifted LIFT over his floor (its lowest boot, -2.4 to -3.2 model units under its origin as it bobs and
+# breathes, x STAND_SCALE: 4.6 - 5.7 over his floor, at his knees: 3.9 - 5.3 in his Wait), its depth
+STAND_GROW = 1.25
+MODEL_SCALE = 1.09
+STAND_SCALE = round(MODEL_SCALE * STAND_GROW, 3)
+LIFT = 9.0
 STAND_Z = -6.0                  # its depth (the MSC: behind him, PostureModule(3) z)
 STAND_ALPHA = 0.55
 MOTIONS = ['TapR', 'HoldR', 'TapL', 'HoldL']        # motion slots 0 - 3 (tools/extra_kinds.json "anims")
@@ -87,12 +117,19 @@ def script_name(m):
 
 
 # the hit (the stand's game script, on its hit frame): a capsule along its facing (bone 0's Z) from HB_Z0 to HB_Z1,
-# HB_Y up, radius HB_R (bottom 2 under the feet); 2 %, set knockback 10 (Hitbox_KB_Limit 10 / 10: the same at every %),
+# HB_Y up, radius HB_R (bottom 2 under his feet); 2 %, set knockback 10 (Hitbox_KB_Limit 10 / 10: the same at every %),
 # 28 frames of stun (10 x 0.4 = 4, HitstunMul -24 adds 24), no shield damage, no hitlag on the stand (DisableHitlag);
-# Hitbox_Hold mode 2: nobody moved by the hold (the MSC pulls)
+# Hitbox_Hold mode 2: nobody moved by the hold (the MSC pulls). These are the world numbers over his floor (the MSC's
+# pull area, gm_pl_in); v24: the script's are them in the stand's own frame (bone 0: LIFT up, STAND_SCALE: an object's
+# hitbox offsets and sizes are x its posture scale, NoScale 0), local()
 HB_Y, HB_Z0, HB_Z1, HB_R = 24.0, -12.0, 64.0, 26.0
 HB_DMG, HB_BKB, HB_KB, HB_STUN_ADD = 2.0, 10, 10, 24
 HB_FRAMES = 2
+
+
+def local(v, up=0.0):
+    """a world length / offset over his floor -> the stand's bone 0 frame (LIFT up, x STAND_SCALE)"""
+    return round((v - up) / STAND_SCALE, 3)
 
 # ---------------------------------------------------------------- the palette (the user's second picture: 87.png)
 PURPLE = (182, 100, 199)
@@ -118,12 +155,49 @@ ATLAS_MAP = [((60, 160, 50), PURPLE),          # the gloves: his fists purple
 SKIN_MAP = [((147, 123, 98), PURPLE),          # the skin
             ((90, 60, 65), DARK),              # the mouth
             ((245, 245, 245), (245, 245, 245))]   # the teeth
-HAIR_COLOUR = PURPLE_DARK
+# v24: the hair black (the user: "make Giga Mac Platinum's hair Black"; v23's was a flat PURPLE_DARK). Near-black with
+# a touch of the palette's violet: his own hair texture is flat too (57, 64, 57) and gets its shading from the hair's
+# normal map (texture 1, kept), the lighting and its specular, so a near-black (not 0) still shows them
+HAIR_COLOUR = (30, 26, 36)
 NORMAL_SIZE = 512               # his 1024 normal maps at half size (the stand is semi-transparent)
 HIDDEN_MESHES = ('openblink', 'Blink', 'Halfblink1', 'Halfblink2', 'TalkA', 'TalkB', 'TalkC')
 
-FLASH, WIND, WHIRL_L, WHIRL_R, LANDING_SMOKE, QUAKE_FX, SHOCKWAVE = \
-    0x100001C, 0x10000B0, 0x100000D, 0x100000E, 0x1000006, 0x1000038, 0x1000001
+FLASH, WIND, LANDING_SMOKE, QUAKE_FX, SHOCKWAVE = 0x100001C, 0x10000B0, 0x1000006, 0x1000038, 0x1000001
+
+# v24: the stand's wind (the user: "wind pulling effects towards Giga Mac Platinum", "white and gray with streaks like
+# wind"): gusts of the common PtcCommonAttackLine (STREAK: thin straight lines, white additive cores over gray
+# alpha-blended ones, no puffs, no rings; its particles barely move, life 6), each gust GUST_STEPS streaks on one line
+# toward the stand's chest (WIND_AIM over his floor, at the stand), GUST_GAP frames apart, each GUST_STEP nearer: the
+# streak jumps inward along its own line. A streak lies along its effect's +Z, its glint at the +Z end: aimed (XRot /
+# YRot) so +Z points at the stand. In WIND_COLOURS (white, light gray, mid gray; LAST_EFFECT_SET_COLOR, 0-255) by the
+# gust. Gusts: (stand frame, side +1 ahead / -1 behind, start distance ahead / behind, height over his floor, length
+# (the effect's size in the world), colour), world units. The tap's start on frame 9, after the hold is decided (the
+# stand switches to the hold's motion by frame 8 and its script carries on from there: no tap gust is cut off by it)
+STREAK = 0x100008D
+WIND_AIM = (0.0, 28.0)
+WIND_COLOURS = [(255, 255, 255), (200, 200, 206), (140, 140, 148)]
+GUST_STEPS, GUST_GAP, GUST_STEP = 3, 2, 11.0
+TAP_GUSTS = [(9, 1, 52, 30, 0.75, 0), (9, -1, 34, 20, 0.65, 1), (10, 1, 58, 14, 0.7, 2), (11, -1, 34, 34, 0.6, 0),
+             (12, 1, 48, 42, 0.8, 1), (13, -1, 34, 12, 0.65, 2), (14, 1, 54, 22, 0.85, 0), (15, 1, 50, 36, 0.7, 1)]
+HOLD_GUSTS = [(10, 1, 56, 26, 0.7, 1), (13, -1, 34, 34, 0.6, 2), (16, 1, 50, 40, 0.75, 0), (19, -1, 34, 16, 0.65, 1),
+              (22, 1, 58, 14, 0.7, 2), (24, -1, 36, 28, 0.6, 0), (26, 1, 48, 32, 0.8, 1), (28, 1, 54, 10, 0.7, 0),
+              (29, -1, 32, 36, 0.65, 2), (31, 1, 52, 22, 0.85, 0), (33, -1, 34, 20, 0.7, 1), (34, 1, 58, 42, 0.75, 2),
+              (36, 1, 46, 28, 0.8, 0), (37, -1, 36, 32, 0.6, 1)]
+
+
+def gust_streaks(gusts):
+    """[(stand frame, (z, y) over his floor at the stand, aim angle XRot, YRot, size, colour)] for every streak"""
+    out = []
+    for f, side, dist, y, size, col in gusts:
+        z0 = side * dist
+        dz, dy = WIND_AIM[0] - z0, WIND_AIM[1] - y
+        n = math.hypot(dz, dy)
+        xrot = math.degrees(math.atan2(-dy, abs(dz)))
+        for k in range(GUST_STEPS):
+            t = min(k * GUST_STEP / n, 1.0)
+            out.append((f + k * GUST_GAP, (z0 + dz * t, y + dy * t), xrot, 0.0 if dz > 0 else 180.0, size,
+                        WIND_COLOURS[col]))
+    return sorted(out, key=lambda r: r[0])
 
 
 # ================================================================ motions
@@ -191,14 +265,149 @@ def bone_hash(model, name):
     return next(h for n, _p, h in omo.vbn_read(os.path.join(model, 'model.vbn')) if n == name)
 
 
-def stand_motions(pac, model):
-    src = dict(pac)[SRC_STAND]
-    rot = bone_hash(model, 'RotN')
+def smooth_keys(keys, n):
+    """keys [(frame, value)] -> n values, smoothstep between keys"""
     out = []
-    for m in MOTIONS:
-        keys, n = (TAP_KEYS, TAP_LEN) if m.startswith('Tap') else (HOLD_KEYS, HOLD_LEN)
-        out.append((anim_name(m) + '.omo', retime(src, keys, n, rot, YAW if m.endswith('R') else -YAW)))
+    for f in range(n):
+        for (f0, v0), (f1, v1) in zip(keys, keys[1:]):
+            if f0 <= f <= f1:
+                t = (f - f0) / float(f1 - f0) if f1 > f0 else 0.0
+                out.append(v0 + (v1 - v0) * t * t * (3 - 2 * t))
+                break
+        else:
+            out.append(keys[-1][1])
     return out
+
+
+def _q(q):
+    return np.array(q, float)
+
+
+def _qmul(a, b):
+    return _q(quat_mul(tuple(a), tuple(b)))
+
+
+def _qinv(q):
+    return np.array([-q[0], -q[1], -q[2], q[3]])
+
+
+def _qyaw(deg):
+    return np.array([0.0, math.sin(math.radians(deg) / 2), 0.0, math.cos(math.radians(deg) / 2)])
+
+
+def _qaxis(axis, deg):
+    a = np.array(axis, float) / np.linalg.norm(axis)
+    return np.r_[a * math.sin(math.radians(deg) / 2), math.cos(math.radians(deg) / 2)]
+
+
+def _qslerp(a, b, t):
+    if np.dot(a, b) < 0:
+        b = -b
+    q = a * (1 - t) + b * t
+    return q / np.linalg.norm(q)
+
+
+def _rotv(q, v):
+    return np.array(omo.qmat(tuple(q))) @ np.asarray(v, float)
+
+
+def front_angle(o, bones, fr):
+    """the pose's chest direction (up x the left-to-right shoulder line), degrees from +Z (its facing) toward +X"""
+    w = omo.world(o, bones, int(fr))
+    lft, rgt = np.array(w['LShoulderJ'])[:3, 3], np.array(w['RShoulderJ'])[:3, 3]
+    f = np.cross([0.0, 1.0, 0.0], rgt - lft)
+    return math.degrees(math.atan2(f[0], f[2]))
+
+
+def pitch_to(o, bones, fr, q_turn, lean):
+    """the rotation about the pose's shoulder line (once turned by q_turn) that leans its spine (HipN to NeckN) lean
+    degrees off vertical (forward +)"""
+    w = omo.world(o, bones, int(fr))
+    p = {b: _rotv(q_turn, np.array(w[b])[:3, 3]) for b in ('HipN', 'NeckN', 'LShoulderJ', 'RShoulderJ')}
+    lat = p['RShoulderJ'] - p['LShoulderJ']
+    lat = lat - lat[1] * np.array([0.0, 1.0, 0.0])
+    lat /= np.linalg.norm(lat)
+    front = np.cross([0.0, 1.0, 0.0], lat)
+    v = p['NeckN'] - p['HipN']
+    now = math.degrees(math.atan2(np.dot(v, front), v[1]))
+    best = None
+    for sgn in (1.0, -1.0):
+        q = _qaxis(lat, sgn * (now - lean))
+        u = _rotv(q, v)
+        err = abs(math.degrees(math.atan2(np.dot(u, front), u[1])) - lean)
+        if best is None or err < best[0]:
+            best = (err, q)
+    return best[1]
+
+
+def float_motion(pac, bones, n, breath):
+    """the stand's upright float (above), n frames, breath weight keys"""
+    d = dict(pac)
+    srcs = {k: (omo.Omo(d[name]), fr) for k, (name, fr) in (('idle', UP_IDLE), ('breath', UP_BREATH), ('legs', LEGS))}
+    h = {name: hh for name, _p, hh in bones}
+    turn = {k: _qyaw(FRONT - front_angle(o, bones, fr)) for k, (o, fr) in srcs.items()}
+    for k, lean in (('idle', LEAN_IDLE), ('breath', LEAN_BREATH)):
+        turn[k] = _qmul(pitch_to(srcs[k][0], bones, srcs[k][1], turn[k], lean), turn[k])
+
+    def pose(k):
+        o, fr = srcs[k]
+        return {nd[1]: _sample(o, nd[1], fr) for nd in o.nodes}
+    P = {k: pose(k) for k in srcs}
+    hip = h['HipN']
+    hipq = {k: _qmul(turn[k], P[k][hip][1]) for k in srcs}      # HipN's turned rotation (its parents: no rotation)
+    out = omo.Omo(d[UP_IDLE[0]])
+    out.frames = n
+    ws = smooth_keys(breath, n)
+    legs = {h[b] for b in LEG_BONES}
+    roots = {h[b] for b in LEG_ROOTS}
+    tracks = {}
+    for nd in srcs['idle'][0].nodes:
+        hh = nd[1]
+        pos, rot = [], []
+        for f in range(n):
+            w = ws[f]
+            pi, qi, _s = P['idle'][hh]
+            pb, qb, _s = P['breath'][hh]
+            p = np.array(pi) * (1 - w) + np.array(pb) * w
+            if hh == hip:
+                q = _qslerp(hipq['idle'], hipq['breath'], w)
+            elif hh in legs:
+                q = _q(P['legs'][hh][1])
+            elif hh in roots:
+                # the leg hangs as in LEGS in model space: its local rotation under this frame's hip
+                q = _qmul(_qmul(_qinv(_qslerp(hipq['idle'], hipq['breath'], w)), hipq['legs']), P['legs'][hh][1])
+            else:
+                q = _qslerp(_q(qi), _q(qb), w)
+            if hh == h['TransN']:
+                p = np.zeros(3)
+            if hh == h['RotN']:
+                p = p + np.array([0.0, BOB * math.sin(2 * math.pi * f / BOB_PERIOD), 0.0])
+            pos.append(tuple(p))
+            rot.append(tuple(q if q[3] >= 0 else -q))
+        tracks[hh] = (pos, rot)
+    for hh, (pos, rot) in tracks.items():
+        tr = omo.tracks(srcs['idle'][0], hh)
+        omo.set_node(out, hh, pos if 'pos' in tr else None, rot if 'rot' in tr else None, None)
+    # the head back: about the shoulder line (its world left-to-right), in HeadN's own frame
+    o1 = omo.Omo(out.encode())
+    head = h['HeadN']
+    rot = []
+    for f in range(n):
+        w = omo.world(o1, bones, f)
+        lat = np.array(w['RShoulderJ'])[:3, 3] - np.array(w['LShoulderJ'])[:3, 3]
+        hw = np.array(w['HeadN'])[:3, :3]
+        axis = np.linalg.inv(hw / np.cbrt(np.linalg.det(hw))) @ lat
+        q = _qmul(_q(o1.sample(head, f)[1]), _qaxis(axis, -HEAD_BACK * ws[f]))
+        rot.append(tuple(q if q[3] >= 0 else -q))
+    omo.set_node(o1, head, [o1.sample(head, f)[0] for f in range(n)], rot, None)
+    return o1.encode()
+
+
+def stand_motions(pac, model):
+    bones = omo.vbn_read(os.path.join(model, 'model.vbn'))
+    tap = float_motion(pac, bones, TAP_LEN, TAP_BREATH)
+    hold = float_motion(pac, bones, HOLD_LEN, HOLD_BREATH)
+    return [(anim_name(m) + '.omo', tap if m.startswith('Tap') else hold) for m in MOTIONS]
 
 
 def body_pac(pac):
@@ -325,7 +534,8 @@ def stand_hit():
             'Shieldable=1, Reflectable=0, Absorbable=0, Rehit=0, IgnoreInvuln=0, HitAllStates=0, FacingRestrict=3, '
             'NoGrabRelease=0, TeamDamage=0, DisableHitlag=1, NoGFX=0, Flinchless=0, X2=0, Y2=%g, Z2=%g, HitstunMul=%d, '
             'HitstopMul=0, HitstopFrames=0, SelfHitstopMul=0, SelfHitstopFrames=0, DIMul=0)' %
-            (HB_DMG, HB_BKB, HB_R, HB_Y, HB_Z0, HB_Y, HB_Z1, -HB_STUN_ADD))
+            (HB_DMG, HB_BKB, local(HB_R), local(HB_Y, LIFT), local(HB_Z0), local(HB_Y, LIFT), local(HB_Z1),
+             -HB_STUN_ADD))
 
 
 def stand_scripts(m):
@@ -333,13 +543,13 @@ def stand_scripts(m):
     hit = TAP_HIT if m.startswith('Tap') else HOLD_HIT
     game = ['FRAME(Frames=%d)' % hit, stand_hit(), 'Hitbox_KB_Limit(ID=0, KBMin=%d, KBMax=%d)' % (HB_KB, HB_KB),
             'Hitbox_Hold(ID=0, Mode=2)', 'WAIT(Frames=%d)' % HB_FRAMES, 'Remove_All_Hitboxes()']
-    mid = (HB_Z0 + HB_Z1) / 2
-    effect = [ge(FLASH, 0, 0, 14, 0, 2.0), color(FX_PURPLE),
-              'FRAME(Frames=%d)' % (hit - 2),
-              ge(WIND, 0, 0, HB_Y, mid, 3.0), color(FX_PURPLE),
-              ge(WHIRL_R if m.endswith('R') else WHIRL_L, 0, 0, HB_Y, HB_Z1 - 10, 2.0), color(FX_PURPLE),
-              'FRAME(Frames=%d)' % (hit + 12),
-              'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % WIND]
+    effect = [ge(FLASH, 0, 0, local(WIND_AIM[1], LIFT), 0, local(2.0)), color(FX_PURPLE)]    # the summon, at its chest
+    last = 0
+    for f, (z, y), xr, yr, size, col in gust_streaks(TAP_GUSTS if m.startswith('Tap') else HOLD_GUSTS):
+        if f != last:
+            effect.append('FRAME(Frames=%d)' % f)
+            last = f
+        effect += [ge(STREAK, 0, 0, local(y, LIFT), local(z), local(size), 1, round(xr, 2), yr), color(col)]
     sound = ['FRAME(Frames=%d)' % (hit - 3), 'Sound_Effect(SFX=0x82B001D)']
     return {'game': game, 'effect': effect, 'sound': sound, 'expression': []}
 
@@ -368,15 +578,20 @@ def body_scripts():
     }
 
 
-def build_body_acmd(acmd_in, out):
+def build_body_acmd(acmd_in, out, game_base=None):
+    """the body's 4 files: ACMD_IN's (game.bin: game_base when given, tools/gigamac_acmd_base.py) with the down
+    special's scripts written; each checked to differ from its base only in those"""
+    import gigamac_acmd_base as AB
     d = open(os.path.join(acmd_in, 'motion.mtable'), 'rb').read()
     mt = struct.unpack('>%dI' % (len(d) // 4), d)
-    files = {k: acmd.ACMDFile.load(os.path.join(acmd_in, k + '.bin')) for k in ('game', 'effect', 'sound', 'expression')}
+    files = {k: acmd.ACMDFile.load(AB.path(acmd_in, k, game_base)) for k in AB.KINDS}
     for (kind, slot), lines in body_scripts().items():
         files[kind].scripts[mt[slot]] = [cmd(t) for t in lines] + [acmd.Command(acmd.END)]
     os.makedirs(out, exist_ok=True)
     for k, f in files.items():
         f.save(os.path.join(out, k + '.bin'))
+        AB.check_only(AB.path(acmd_in, k, game_base), os.path.join(out, k + '.bin'),
+                      {mt[sl] for kk, sl in body_scripts() if kk == k}, 'gigamac_down_special')
     return files, mt
 
 
@@ -403,11 +618,16 @@ int pl_slot;      // his player slot (0 - 7)
 int pl_mot;       // its motion: 0 TapR, 1 HoldR, 2 TapL, 3 HoldL
 int pl_t;         // frames out
 int pl_len;       // its motion's length
+float pl_lr;      // v24: its facing (his, as it is made)
 
-int pl_wait_max() { return 10; }
+int pl_wait_max() { return 120; }    // v24: a stand that can't find him stays 2 s, still and seen (v23: 10, hidden)
+float pl_code() { return 73.0f; }    // v24: his spawn code (his VAR_24; v23: 1.0 with a KIND test)
+float pl_check() { return 7349.0f; } // v24: and its check (his VAR_29): another object's VAR_24 can't match both
 float pl_z() { return %(z)s; }
 int pl_tap_len() { return %(tap_len)d; }
 int pl_hold_len() { return %(hold_len)d; }
+float pl_scale() { return %(scale)s; }   // v24: his model scale x %(grow)s (PostureModule 0x2713)
+float pl_lift() { return %(lift)s; }     // v24: over his floor (its boots at his knees)
 
 float pl_shared(int k)
 {
@@ -429,7 +649,19 @@ int pl_slot_status(int s)
     return (int)WorkModuleF(0, 0x0f0000a0 + 8 * (s + 3) + 2);
 }
 
-// its owner: the nearest Giga Mac (kind 0x49) with its spawn code (his VAR_24) waiting: the article is made at his body
+// v24: whether slot s holds a value within 0.25 of v in its shared variable k (SLOTn_SHARED_k: its VAR_24 + k)
+int pl_has(int s, int k, float v)
+{
+    float d;
+    d = WorkModuleF(0, 0x0f000340 + 8 * s + k) - v;
+    return d < 0.25f && d > -0.25f;
+}
+
+// its owner: the nearest slot with his spawn code waiting (his VAR_24 73, VAR_29 7349): the article is made at his body.
+// v24: no KIND test (v23: kind 0x49 and VAR_24 > 0.5): the stand never appeared in the user's v23 game, and a KIND read
+// that doesn't give 0x49 would hide it and remove it after 10 frames; the code alone can't come from anyone else
+// (Cementoss's are type 1 - 5 + 256 x seq, never 73; Mewtwo's / Greninja's / Sephiroth's VAR_24 can hold any float but
+// not 73 and 7349 in VAR_29 together)
 int pl_find_owner()
 {
     int s;
@@ -443,7 +675,7 @@ int pl_find_owner()
     s = 0;
     while (s < 8)
     {
-        if (pl_slot_kind(s) == 0x49 && WorkModuleF(0, 0x0f000340 + 8 * s) > 0.5f)
+        if (pl_has(s, 0, pl_code()) && pl_has(s, 5, pl_check()))
         {
             dx = pl_slot_pos(s, 0) - PostureModuleF(0x1);
             dy = pl_slot_pos(s, 1) - PostureModuleF(0x2);
@@ -459,11 +691,13 @@ int pl_find_owner()
     return best;
 }
 
+// gone: KO'd (his status 0xB1 / 0xB2). v24: no KIND test (v23: also gone when his slot's kind isn't 0x49, which with
+// a bad KIND read would remove it the frame it found him); a player who leaves: its motion's end removes it
 int pl_owner_gone()
 {
     int st;
     st = pl_slot_status(pl_slot);
-    return pl_slot_kind(pl_slot) != 0x49 || st == 0xb1 || st == 0xb2;
+    return st == 0xb1 || st == 0xb2;
 }
 
 void pl_remove()
@@ -479,9 +713,25 @@ void pl_still()
     WorkModule(0x7, 9999, 0x10000004);  // the fireball's life count (its base's): never runs out
 }
 
+// v24: facing his way as it is made (his slot's facing: the one his MSC keeps for the pull area, his VAR_4; kept if he
+// turns later, as the area is): set_lr, then update_rot_y_lr (PostureModule 2: an article's facing set here doesn't
+// turn the model by itself). Its motions face +Z (no turn of their own), so the model faces the way he does; its hit
+// and effects (bone 0's +Z) turn with it
+void pl_face()
+{
+    pl_lr = 1.0f;
+    if (pl_slot_pos(pl_slot, 3) < 0)
+    {
+        pl_lr = -1.0f;
+    }
+    PostureModule(0, pl_lr);
+    PostureModule(0x2);
+}
+
 void pl_place()
 {
-    PostureModule(0x3, pl_shared(2), pl_shared(3), pl_z());
+    PostureModule(0x2713, pl_scale());
+    PostureModule(0x3, pl_shared(2), pl_shared(3) + pl_lift(), pl_z());
 }
 
 void pl_frame()
@@ -489,10 +739,18 @@ void pl_frame()
     pl_still();
     if (pl_on == 0)
     {
+        if (pl_wait == 0)
+        {
+            // v24 (a diagnosis in game): shown from its first frame, before the owner search, where it is made (his
+            // hand), in TapR's first pose held (rate 0). Found: as designed below, the same frame. Not found: it stays
+            // so for pl_wait_max() frames (about 2 s), then goes: nothing at all in game = no stand object; a still
+            // stand = the search failed; normal play = fixed
+            VisibilityModule(0x2710, 1);
+            MotionModule(0x1, 0, 0, 0.0f);
+        }
         pl_slot = pl_find_owner();
         if (pl_slot < 0)
         {
-            VisibilityModule(0x2710, 0);
             pl_wait += 1;
             if (pl_wait > pl_wait_max())
             {
@@ -501,10 +759,12 @@ void pl_frame()
             return;
         }
         WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot);     // the code taken
+        WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 5); // v24: and its check
         pl_on = 1;
         pl_t = 0;
+        pl_face();
         pl_mot = 0;
-        if (PostureModuleF(0) < 0)
+        if (pl_lr < 0)
         {
             pl_mot = 2;
         }
@@ -512,6 +772,7 @@ void pl_frame()
         MotionModule(0x1, pl_mot, 0, 1.0f);
         VisibilityModule(0x2710, 1);
         pl_place();
+        WorkModule(0, 3.0f, 0x0f000340 + 8 * pl_slot + 4);  // v24: tell him (his VAR_28): found, motion set
     }
     if (pl_owner_gone())
     {
@@ -539,7 +800,9 @@ def platinum_c():
     head = CA.framework(1).replace('cem_frame', 'pl_frame')
     return ('// Giga Mac: Giga Mac Platinum, his down special\'s stand (weapon kind 0x%X, a copy of Mario\'s fireball: '
             'tools/extra_kinds.json). Generated by tools/gigamac_down_special.py: edit it there.\n' % WEAPON_KIND
-            + head + PLATINUM_C % dict(z='%.1ff' % STAND_Z, tap_len=TAP_LEN, hold_len=HOLD_LEN))
+            + head + PLATINUM_C % dict(z='%.1ff' % STAND_Z, tap_len=TAP_LEN, hold_len=HOLD_LEN,
+                                                    scale='%gf' % STAND_SCALE, grow='%g' % STAND_GROW,
+                                                    lift='%.1ff' % LIFT))
 
 
 def compile_msc(src, out):
@@ -556,9 +819,11 @@ def main():
     ap.add_argument('--fireball', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--msc', action='store_true')
+    ap.add_argument('--game-base', help='the body game.bin to start from instead of ACMD_IN/game.bin (v24: the '
+                    'user\'s hand-edited one, tools/gigamac_acmd_base.py)')
     a = ap.parse_args()
     o = a.out
-    build_body_acmd(a.acmd, os.path.join(o, 'script', 'animcmd', 'body'))
+    build_body_acmd(a.acmd, os.path.join(o, 'script', 'animcmd', 'body'), a.game_base)
     pac = omo.pac_read(a.pac)
     os.makedirs(os.path.join(o, 'motion', 'body'), exist_ok=True)
     omo.pac_write(os.path.join(o, 'motion', 'body', 'main.pac'), body_pac(pac))

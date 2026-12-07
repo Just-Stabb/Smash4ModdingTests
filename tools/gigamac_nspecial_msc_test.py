@@ -6,10 +6,12 @@ effects that are out simulated (0x272C makes / replaces an id, 0x2718 removes on
 0x9 kills it).
 
   python3 tools/gigamac_nspecial_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--param FIGHTER_PARAM.bin]
-        [--acmd IN_DIR OUT_DIR] [--pac MAIN.pac --vbn MODEL.vbn]
+        [--acmd IN_DIR OUT_DIR] [--game-base GAME.bin] [--pac MAIN.pac --vbn MODEL.vbn]
 
   --param: kind 0x49's walk_speed_max (0x3000003) and Crash Run's joint (0x130000CB) from it (else 0.6633 / 3, v17's)
   --acmd:  IN_DIR his v14 animcmd/body (+ motion.mtable), OUT_DIR tools/gigamac_neutral_special.py's game / effect.bin
+  --game-base: (v24) the game.bin the tool started from instead of IN_DIR's (tools/gigamac_acmd_base.py: the user's
+             hand-edited one): the reference for the scripts the tool doesn't write
   --pac / --vbn: his main.pac and model.vbn: the body boxes' coverage on the move's animations
 
 Frames are move frames: frame 1 is SpecialN's (0x152, the B press; its main asks for 0x157, whose main runs at the end of
@@ -71,8 +73,13 @@ Checked (N: the neutral special, C: Crash Run):
   half out) white / in their own blue with the line; once the line is gone and the flash over both are ended by kind
   (0x2723 with 0, 0: their particles play out);
 - N12 (v22) the slash's clean-up: never drawn by the MSC on a whiff; ended by kind (0x2723 0x1000092, 0, 0) at the
-  punch's end whatever ends it once the line has come out (the normal end, a hit, a KO, at the line or in the
-  recovery), not touched before (the startup, the pull);
+  punch's normal end; v24: an interrupt cuts it (N13);
+- N13 (v24, the user: "neutral special's effects persist when Giga Mac is hit during the move"): interrupted on every
+  move frame 1 - 87, ground and air (a hit: Damage 0x45; and on frames 1 / 10 / 23 / 24 / 30 / 60 / 87 a grab
+  (CapturePull 0x3F), a KO (Dead 0xB1), a ledge grab in the air (CliffCatch 0x73)): the status's end ends at once (0x2723
+  with 1, 1) every effect id the move's effect scripts (tools/gigamac_neutral_special.py) or the MSC (0x272C / 0x2717
+  requests) put out, none faded instead, none left out in the simulated set; the scripts' sounds stopped (0x2714); the
+  startup into the punch and the punch's own end (frame 87) cut nothing (as before);
 - N11 the screen shake (v19, the user's additions): the release's one-shot quake (CameraModule(3, 4): quake_camera
   "m") on the line's first frame (24) of every use, ground and air, hit or whiff; on a hit (a hurtbox, the flash's
   read: frame 25 for a hit on 24) the stronger one (kind 6, "xl") and the strong rumble 0x12, once a connection; a
@@ -81,14 +88,22 @@ Checked (N: the neutral special, C: Crash Run):
   its hitbox (id 0 on that joint: the fs_speedbooster item's attack script's values) out from the first frame his speed
   (gm_dash_v, read before that frame's build-up) is past walk_speed_max, never before; on every frame of Dash and Run
   after it (put out again at Run's first frame), the hitbox exactly while the effect shows;
-- C2 off: RunBrake, TurnRun, Turn, a re-dash (the speed back to the dash's start), his speed set under walk in Run,
+- C2 off: RunBrake, Turn, a re-dash (the speed back to the dash's start), his speed set under walk in Run,
   Walk, a dash attack, a jump squat and the jump, shield, Dead (a KO) and Rebirth; on again in a new run past walk;
+  (v24: TurnRun keeps it: C6);
 - C3 the air run: off a ledge with the stick forward: on in its Fall; the air run's end (the stick let go, the grace
   out): off; Fall without the air run (off a ledge without the stick, from Wait): never on; the air run landing in
   Run: on;
-- C5 (v21) once a target a run: after the hitbox connects (AttackModule 0x2727 mask 6), a status change in the same
-  run (Dash -> Run) puts the effect out again without the hitbox; the next run has it again; a flag from before the
-  hitbox came out is cleared (0x2724) and ignored;
+- C5 (v24: rehit 16, v21's once a target a run gone): the hitbox's rehit 16 (the game's own, per target, while it
+  stays: within a status it stays out after a connection, so another target can be hit at once); a status change
+  (Dash -> Run) within 16 of his frames of the last connection (AttackModule 0x2727 mask 6) puts the effect out again
+  and the hitbox only on the 16th frame after the connection (not the 15th), his hitlag frames (StopModule(1)) not
+  counted; at or past 16, at once; the next run has it at once; a flag from before the hitbox came out is cleared
+  (0x2724) and ignored;
+- C6 (v24) a run's turn: Run with it on -> TurnRun (-> TurnRunBrake): the effect and the hitbox put out again and kept
+  every turn frame, his facing flipped by the turn (PostureModule(1) on its count, fighter_param 0x13000050) so the
+  hitbox (facing restriction 3) launches the new way, at either facing; Run after the turn: off (the run's speed
+  starts again at 0.18, v6) until past walk; TurnRun entered with it off: not started;
 - C4 the run unchanged: the dash speed's curve (0.18 + 0.01 a frame) through Dash and Run as before.
 Exit 1 on a failure.
 """
@@ -796,20 +811,61 @@ def quake_checks(c):
     check('N11: a connection after the line is gone: the release\'s quake only', cam(s) == [rel], str(cam(s)))
 
 
+def move_fx_ids():
+    """every effect id the move's effect scripts put out (tools/gigamac_neutral_special.py) and its sounds"""
+    import re
+    import gigamac_neutral_special as NSP
+    ids, snd = set(), set()
+    for (kind, _sl), lines in NSP.scripts().items():
+        for t in lines:
+            m = re.search(r'Graphic=(0x[0-9A-Fa-f]+)', t)
+            if kind == 'effect' and m and not t.startswith('Terminate'):
+                ids.add(int(m.group(1), 16))
+    snd |= {0x82B001D, 0x82B001F, 0x82B0020}      # the startup's / punch's sound scripts (Little Mac's, unchanged)
+    return ids, snd
+
+
 def interrupt_checks(c):
     for f, what in ((3, 'the startup before the body boxes'), (10, 'the startup'), (23, 'the pull'),
                     (25, 'the line'), (35, 'the recovery'), (BODY1 + 6, 'the recovery, the body boxes gone')):
         for to, name in ((0x45, 'a hit (Damage)'), (0xb1, 'a KO (Dead)')):
             s = ns_start(c)
             run(s, f)
-            n0 = len(s.fx_log)
             s.shift(to)
             check('N2: %s on frame %d (%s): nothing left out' % (name, f, what), not s.boxes, str(sorted(s.boxes)))
-            ends = [a for _f, a in s.fx_log[n0:] if a[0] == 0x2723 and a[1] == SLASH_FX]
-            out = f >= LINE0
-            check('N12: %s on frame %d (%s): the slash %s' % (
-                name, f, what, 'ended by kind (0x2723 0x1000092, 0, 0: the script\'s pieces and any redraw), once' if out
-                else 'not touched (not out yet)'), ends == ([(0x2723, SLASH_FX, 0, 0)] if out else []), str(ends))
+    # v24, N13: every effect cut on every interrupt frame
+    ids, snd = move_fx_ids()
+    bad, n = [], 0
+    for air in (False, True):
+        # f: the move frame the interrupt comes on (before its loop: after f - 1 steps; frame 1's own is SpecialN's
+        # main, which asks for 0x157 at once: one step)
+        cases = [(f, 0x45) for f in range(1, ASK_END + 1)]
+        cases += [(f, to) for f in (1, 10, 23, 24, 30, 60, 87) for to in ((0x3F, 0xB1, 0x73) if air else (0x3F, 0xB1))]
+        for f, to in cases:
+            s = ns_start(c, air=air)
+            run(s, max(f - 1, 1))
+            seen = ids | {a[1] for _f, a in s.fx_log if a[0] in (0x272c, 0x2717)}
+            n0, s0 = len(s.fx_log), len(s.snd_log)
+            st = s.G('global4')
+            s.shift(to)
+            cut = {a[1] for _f, a in s.fx_log[n0:] if a[0] == 0x2723 and tuple(a[2:4]) == (1, 1)}
+            fade = {a[1] for _f, a in s.fx_log[n0:] if a[0] == 0x2723 and tuple(a[2:4]) != (1, 1)}
+            stop = {a[1] for _f, a in s.snd_log[s0:] if a[0] == 0x2714}
+            left = {k for k in s.fx if k in seen}
+            n += 1
+            if not (seen <= cut and not fade and snd <= stop and not left and st in (0x157, 0x15B)):
+                bad.append((air, f, hex(to), hex(st), sorted(hex(i) for i in seen - cut), sorted(fade),
+                            sorted(hex(i) for i in snd - stop), sorted(left)))
+    check('N13: v24: interrupted on every frame 1 - %d (ground and air: a hit; a grab, a KO, a ledge grab on 7 frames; '
+          '%d cases): every effect the move put out (%s) ended at once (0x2723, 1, 1), none faded, none left; its '
+          'sounds stopped' % (ASK_END, n, ' '.join('0x%X' % i for i in sorted(ids))), not bad, str(bad[:3]))
+    s = ns_start(c)
+    run(s, GO - 1)
+    n0 = len(s.fx_log)
+    run(s, 3)
+    cut = [a for _f, a in s.fx_log[n0:] if a[0] == 0x2723 and tuple(a[2:4]) == (1, 1) and a[1] in ids]
+    check('N13: v24: the startup going on into the punch cuts nothing (move frames %d - %d)' % (GO, GO + 2),
+          s.G('global4') == 0x15B and not cut, str(cut[:3]))
 
 
 def shield_checks(c):
@@ -856,8 +912,9 @@ def shield_checks(c):
 FIST_C_G, FIST_C_A = 22.5, 25.2   # v20: the fist's centre (RHaveN) along bone 0 on the release frame (main.pac, / 1.09)
 
 
-def acmd_checks(din, dout):
+def acmd_checks(din, dout, game_base=None):
     import acmd
+    import gigamac_acmd_base as AB
     import gigamac_down_special as GD
     import gigamac_neutral_special as NSP
     from gigamac_side_special import cmd
@@ -867,7 +924,7 @@ def acmd_checks(din, dout):
     for kind in ('game', 'effect'):
         raw = open(os.path.join(dout, kind + '.bin'), 'rb').read()
         f = acmd.ACMDFile.load(os.path.join(dout, kind + '.bin'))
-        g = acmd.ACMDFile.load(os.path.join(din, kind + '.bin'))
+        g = acmd.ACMDFile.load(AB.path(din, kind, game_base))
         check('N7: %s.bin re-encodes to itself' % kind, f.encode() == raw)
         mine = {mt[sl] for (k, sl) in want if k == kind}
         # v23: the down special's own scripts (tools/gigamac_down_special.py; checked in gigamac_dspecial_msc_test.py)
@@ -875,7 +932,8 @@ def acmd_checks(din, dout):
         other = [h for h in set(f.scripts) | set(g.scripts) if h not in mine and
                  (h not in f.scripts or h not in g.scripts or
                   b''.join(c.encode() for c in f.scripts[h]) != b''.join(c.encode() for c in g.scripts[h]))]
-        check('N7: %s: every other script as v14\'s' % kind, not other, str([hex(h) for h in other[:5]]))
+        check('N7: %s: every other script as the base\'s (%s)' % (kind, os.path.basename(AB.path(din, kind, game_base))),
+              not other, str([hex(h) for h in other[:5]]))
         for (k, sl), lines in sorted(want.items()):
             if k != kind:
                 continue
@@ -1036,18 +1094,28 @@ class CR(Track, dt.Dash):
         self.track_init()
         self.floats[0x3000003] = WALK
         self.ints[0x130000cb] = CR_JOINT
+        self.ints[0x13000050] = 1                         # v24: TurnRun's frames to its facing flip (his: 1)
+        self.stop = 0                                     # v24 (mock): his hitstop frames left (StopModule(1))
 
     def sys(self, sid, a):
         r = self.track(sid, a)
         if r is not None:
             return r
+        if sid == 0x30 and a and a[0] == 0x1:             # StopModule(1): in hitstop
+            return int(self.stop > 0)
+        if sid == 0x14 and a and a[0] == 0x1:             # PostureModule(1): TurnRun's facing flip
+            self.lr = -self.lr
+            return 0
         return dt.Dash.sys(self, sid, a)
 
     def step(self, *a, **kw):
         dv = i2f(self.G('gm_dash_v'))
         rec = self.stepped(dt.Dash.step, *a, **kw)
+        if self.stop > 0:
+            self.stop -= 1
         rec['dv0'] = dv
         rec['ar'] = self.G('gm_ar_on')
+        rec['lr'] = self.lr
         return self.snap(rec)
 
 
@@ -1085,20 +1153,41 @@ def cr_checks(c):
     st2 = [f for f, a in s2.fx_log if a[0] == 0x2717 and a[1] == CR_FX]
     check('C1: past walk in Dash: on in Dash, put out again at Run\'s first frame (a status change keeps it on)',
           all(on(r) and 0 in r['boxes'] for r in tr2) and st2 == [2, k2 + 2], str(st2))
-    # v21: once a target a run: a connection in Dash, then Run (a new status: the game would forget whom it hit)
-    s3 = CR(MSC, c)
-    s3.shift(0x0)
-    s3.shift(0x3)
-    s3.step(stick=dt.FWD)
-    s3.gset('gm_dash_v', f2i(1.0))
-    tr3 = [s3.step(stick=dt.FWD)]
-    s3.hit_kinds |= 2                                     # the hitbox connected (a hurtbox) in that frame's collision
-    tr3 += [s3.step(stick=dt.FWD) for _ in range(19)]
-    k3 = next(i for i, r in enumerate(tr3) if r['st'] == 0x4)
-    check('C5: v21, once a target a run: a hit in Dash (frame 2), then Run (frame %d): the effect put out again, the '
-          'hitbox not (no second hit on whoever it launched); Dash kept it till then' % (k3 + 2),
-          all(0 in r['boxes'] for r in tr3[:k3]) and all(on(r) and 0 not in r['boxes'] for r in tr3[k3:]) and
-          s3.G('gm_cr_hit') == 1, str([(hex(r['st']), on(r), 0 in r['boxes']) for r in tr3[k3 - 1:k3 + 2]]))
+    # v24: rehit 16: a connection, then a status change (the game forgets whom it hit when the hitbox is made again):
+    # the new hitbox waits for the 16th of his frames out of hitlag after the frame that read the connection (his
+    # hitlag on that frame and after it not counted)
+    for frm, to, stop, gap in ((0x3, 0x4, 0, 5), (0x3, 0x4, 4, 5), (0x4, 0x8, 0, 10), (0x4, 0x8, 3, 13),
+                               (0x4, 0x8, 0, 20)):
+        if frm == 0x3:
+            s3 = CR(MSC, c)
+            s3.shift(0x0)
+            s3.shift(0x3)
+            s3.step(stick=dt.FWD)
+            s3.gset('gm_dash_v', f2i(1.0))
+            s3.step(stick=dt.FWD)
+        else:
+            s3, _tr = cr_dash(c, 120)
+        s3.hit_kinds |= 2                                 # the hitbox connected (a hurtbox) in that frame's collision
+        s3.stop = stop                                    # and his hitlag starts
+        hit_f = len(s3.trace) + 1                         # the frame that reads the connection
+        tr3 = [s3.step(stick=dt.FWD) for _ in range(gap)]
+        stay = all(0 in r['boxes'] and r['st'] == frm for r in tr3)
+        s3.shift(to)
+        tr3 += [s3.step(stick=dt.FWD if to == 0x4 else dt.BACK) for _ in range(25)]
+        f0 = hit_f + gap                                  # the new status's first frame
+        with_box = [hit_f + i for i, r in enumerate(tr3) if i >= gap and 0 in r['boxes']]
+        want = max(hit_f + 16 + max(stop - 1, 0), f0)
+        check('C5: v24, rehit 16: a hit read on frame %d (%d frames of his hitlag from it), %s -> %s on frame %d: the '
+              'hitbox stays till then (another target can be hit at once); after it the effect at once, the hitbox '
+              'from frame %s on (want %d: the 16th of his frames out of hitlag after the read, not the 15th)' % (
+                  hit_f, stop, {3: 'Dash', 4: 'Run'}[frm], {4: 'Run', 8: 'TurnRun'}[to], f0,
+                  with_box[0] if with_box else None, want),
+              stay and with_box == list(range(want, hit_f + len(tr3))) and all(on(r) for r in tr3[gap:]),
+              str([(hex(r['st']), on(r), 0 in r['boxes']) for r in tr3[gap - 1:gap + 3]]))
+    b0 = s3.boxes[0]
+    check('C5: v24, the hitbox\'s rehit 16 (the game\'s own, per target: each target its own 16 frames while it stays '
+          'out)', b0[32] == 16, str(b0[32]))
+    s3.lr = 1.0                                           # (the last case turned him)
     s3.shift(0x5)                                         # the run's end (RunBrake)
     s3.step()
     s3.shift(0x0)
@@ -1123,12 +1212,12 @@ def cr_checks(c):
           [0.0, 0.0, 0.0] and F(e, 9) == 1.0, str(e))
     b = s.boxes[0]
     want = {1: 0, 2: 0, 3: CR_JOINT, 5: CR_ANG, 6: 0, 7: 0, 8: CR_BKB, 13: 0, 17: 0, 18: 1, 19: 1, 20: 1, 21: 0xb,
-            22: 3, 23: 0, 24: 0, 25: 0x3f, 29: 1, 32: 0, 35: 3, 38: 0}
+            22: 3, 23: 0, 24: 0, 25: 0x3f, 29: 1, 32: 16, 35: 3, 38: 0}
     bad = {k: b[k] for k, v in want.items() if b[k] != v}
     bad.update({k: F(b, k) for k, v in {4: CR_DMG, 9: 9.0, 15: 1.0, 16: 1.0}.items() if abs(F(b, k) - v) > 1e-6})
     check('C1: the hitbox (v21, the user: "send opponents into tumble at an angle a moving Giga Mac can combo off of", '
           '"make it not have growth"): %g %%, %d degrees, KBG 0, no set knockback, BKB %d, size 9 (9.8: the flare\'s '
-          'core) on the effect\'s joint, rebound, shield damage 1, SFX 1 / 0xB, indirect, every target, once a target, '
+          'core) on the effect\'s joint, rebound, shield damage 1, SFX 1 / 0xB, indirect, every target, rehit 16 (v24), '
           'facing 3 (launched the way he runs), hitlag x1 (on: DisableHitlag 0), SDI x1' % (CR_DMG, CR_ANG, CR_BKB),
           not bad, str(bad))
     # the knockback the game makes of those values (KnockbackCalc.cs: Sm4sh-Calculator's formula; KBG 0 multiplies the
@@ -1161,7 +1250,7 @@ def cr_checks(c):
               not any(on(r) or 0 in r['boxes'] for r in tr2),
               str([(hex(r['st']), on(r)) for r in tr2]))
         return s
-    for name, st in (('RunBrake', 0x5), ('TurnRun', 0x8), ('Turn', 0x6), ('Walk', 0x1), ('a dash attack', 0x27),
+    for name, st in (('RunBrake', 0x5), ('Turn', 0x6), ('Walk', 0x1), ('a dash attack', 0x27),
                      ('a jump squat', 0xa), ('the jump', 0xb), ('shield (GuardOn)', 0x1b), ('a KO (Dead)', 0xb1),
                      ('the respawn (Rebirth)', 0xb2), ('a hit (Damage)', 0x45)):
         off_after(name, lambda s, st=st: s.shift(st))
@@ -1188,6 +1277,40 @@ def cr_checks(c):
     got = [on(r) for r in tr2]
     check('C2: after a KO, a new run: on again only past walk', got.index(True) == f_on - 1 if True in got else False,
           str(got.index(True) + 1 if True in got else None))
+    # v24, C6: a run's turn keeps it, at either facing
+    for lr0 in (1.0, -1.0):
+        s = CR(MSC, c)
+        s.lr = lr0
+        s.shift(0x0)
+        s.shift(0x3)
+        tr = [s.step(stick=(lr0, 0.0)) for _ in range(120)]
+        assert on(tr[-1]) and s.lr == lr0
+        n0 = len(s.fx_log)
+        s.shift(0x8)                                      # Run -> TurnRun
+        trt = [s.step(stick=(-lr0, 0.0)) for _ in range(12)]
+        again = [f for f, a in s.fx_log[n0:] if a[0] == 0x2717 and a[1] == CR_FX]
+        lrs = sorted({r['lr'] for r in trt})
+        check('C6: v24, facing %+d: TurnRun (12 frames): the effect and the hitbox put out again once, on every frame; '
+              'his facing flipped by the turn (%s): the hitbox (facing restriction 3) launches the new way' % (lr0, lrs),
+              all(on(r) and 0 in r['boxes'] for r in trt) and len(again) == 1 and lrs == [-lr0] and
+              s.boxes[0][35] == 3, str([(hex(r['st']), on(r), 0 in r['boxes'], r['lr']) for r in trt[:3]]))
+        s.shift(0x9)                                      # -> TurnRunBrake (the mock's own loop leaves it at once)
+        check('C6: v24, facing %+d: TurnRun -> TurnRunBrake keeps it (the status change)' % lr0,
+              CR_FX in s.fx and 0 in s.boxes and s.G('gm_cr_s') != 0)
+        s.shift(0x8)
+        s.shift(0x4)                                      # -> Run: the speed starts again at 0.18 (v6)
+        s.vm.call(s.reg[(3, 0x4)])                        # (Run's init, func_750: the game runs it at the change)
+        trr = [s.step(stick=(-lr0, 0.0)) for _ in range(60)]
+        f_back = next((i + 1 for i, r in enumerate(trr) if on(r)), None)
+        check('C6: v24, facing %+d: Run after the turn: off from its first frame (the run\'s speed 0.18 again), on again '
+              'past walk (Run frame %s)' % (lr0, f_back),
+              not on(trr[0]) and 0 not in trr[0]['boxes'] and f_back and trr[f_back - 2]['dv0'] <= WALK)
+    s, tr = cr_dash(c, 5)                                 # Dash at 0.2: under walk, off
+    s.shift(0x4)
+    s.step(stick=dt.FWD)
+    s.shift(0x8)
+    trt = [s.step(stick=dt.BACK) for _ in range(6)]
+    check('C6: v24, TurnRun entered with it off (under walk): never put out there', not any(on(r) for r in trt))
 
     # the air run
     s, tr = cr_dash(c, 120)
@@ -1227,7 +1350,7 @@ def main():
     global MSC
     a = sys.argv[1:]
     opts = {}
-    for o, n in (('--param', 1), ('--acmd', 2), ('--pac', 1), ('--vbn', 1)):
+    for o, n in (('--param', 1), ('--acmd', 2), ('--pac', 1), ('--vbn', 1), ('--game-base', 1)):
         if o in a:
             i = a.index(o)
             opts[o] = a[i + 1:i + 1 + n]
@@ -1257,7 +1380,7 @@ def main():
     interrupt_checks(c)
     shield_checks(c)
     if '--acmd' in opts:
-        acmd_checks(*opts['--acmd'])
+        acmd_checks(*opts['--acmd'], opts.get('--game-base', [None])[0])
     if '--pac' in opts and '--vbn' in opts:
         coverage_checks(opts['--pac'][0], opts['--vbn'][0])
     cr_checks(c)

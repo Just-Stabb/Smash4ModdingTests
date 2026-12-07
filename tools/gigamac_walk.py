@@ -21,7 +21,8 @@ How the walk moves him (fighters/gigamac/README.md "Long walk"):
   animation's TransN length / its end frame). walk_speed_max = the average speed (STEP_DIST / (STEP + DELAY)) makes
   that 1.0 at full tilt; walk_fast_ratio 0 keeps the rate proportional to the stick at every tilt (one tier: the
   three walk motions are the same animation anyway). Giga Mac's own exec (gm_walk_exec in gigamac.c) then forces the
-  rate to 1.0 in the delays (a constant DELAY_FRAMES whatever the tilt) and restarts the motion in the last delay,
+  rate to 1.0 in the delays (a constant DELAY_FRAMES whatever the tilt; v24: DELAY_RATE, the delays' 20 motion
+  frames in 15 game frames, the animation unchanged) and restarts the motion in the last delay,
   before the animation's end, so the loop never jumps TransN back.
 - Little Mac's WalkBrake picks WalkBrakeL inside [walk_fast_ground_frame_1, _2) (Little Mac's: the left foot planted
   in front); set here to this walk's left-foot window (the three tiers' pairs alike).
@@ -56,6 +57,7 @@ import omo  # noqa: E402
 # ---------------------------------------------------------------- the constants (tune here; the MSC's must match)
 STEP_FRAMES = 50              # frames a step takes at full tilt (the animation's)
 DELAY_FRAMES = 20             # frames he stands still after each step (always, whatever the tilt; v8: 24 -> 20)
+DELAY_RATE = 1.3333334        # v24: the rate gm_walk_exec plays the delays at (gm_walk_drate(): 20 motion frames in 15)
 STEP_DIST = 139.30 / 3        # game units a step: Smashville's main platform (ledge to ledge, XVillage00.lvd) / 3
 SCALE = 1.09                  # fighter_param `scale` of kind 0x49 (Giga Mac's; the game scales TransN by it)
 KIND = 0x49
@@ -447,6 +449,10 @@ def check(args):
             m = re.search(r'int\s+%s\(\)\s*\{\s*return\s+([0-9.]+);' % name, src)
             got = float(m.group(1)) if m else None
             ok('%s %s in %s' % (name, got, os.path.basename(args.msc)), got == want, 'want %d' % want)
+        m = re.search(r'float\s+gm_walk_drate\(\)\s*\{\s*return\s+([0-9.]+)f;', src)
+        got = float(m.group(1)) if m else None
+        ok('gm_walk_drate %s in %s (v24)' % (got, os.path.basename(args.msc)), got == DELAY_RATE,
+           'want %g' % DELAY_RATE)
     print('%d failed' % len(bad))
     return 1 if bad else 0
 
