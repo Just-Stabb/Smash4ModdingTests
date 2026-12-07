@@ -150,6 +150,12 @@ namespace Sm4shCommand.Viewer
         // texture coordinates, history length, divisions, start / end alpha, UV scroll, ...)
         public int StripeType, StripeConnect, StripeHistory = 8, StripeDivide = 1;
         public float StripeStartAlpha = 1, StripeEndAlpha = 1;
+        // v1.7.37 (cross_f 0x04A5E290 / 0x04A68730 / 0x04A68D2C): the slices drawn (+0x28), the history / direction
+        // interpolation (+0x2C / +0x30: 1 in every vanilla emitter, not applied), the history kept in the emitter's own
+        // space (flag 0x8C4 bit 0)
+        public int StripeSlices = 8;
+        public float StripeHistInterp = 1, StripeDirInterp = 1;
+        public bool StripeLocal;
         public bool IsStripe { get { return PType == 5 || PType == 6; } }
         public Texture Tex;
         // v1.6.1: texture slot 1 (29 of Mario's 497 emitters: a shape over slot 0's noise), taken as a mask on the colour
@@ -285,8 +291,12 @@ namespace Sm4shCommand.Viewer
                 {
                     d.StripeType = e.I(so); d.StripeConnect = e.I(so + 8);
                     d.StripeHistory = Math.Max(2, Math.Min(256, e.I(so + 0x10)));
-                    d.StripeDivide = Math.Max(1, Math.Min(16, e.I(so + 0x14)));
+                    // v1.7.37: the divisions are the points put between two slices (0 none: 0x04A68730), as eft counts them
+                    d.StripeDivide = Math.Max(0, Math.Min(16, e.I(so + 0x14)));
                     d.StripeStartAlpha = e.F(so + 0x18); d.StripeEndAlpha = e.F(so + 0x1C);
+                    d.StripeSlices = Math.Max(2, Math.Min(256, e.I(so + 0x28)));
+                    d.StripeHistInterp = e.F(so + 0x2C); d.StripeDirInterp = e.F(so + 0x30);
+                    d.StripeLocal = (e.I(0x8C4) & 1) != 0;
                 }
             }
             if (d.Distortion) d.Note += "distortion pass (not drawn); ";
@@ -630,11 +640,26 @@ namespace Sm4shCommand.Viewer
         public Mat4 LastM;
 
         /// <summary>v1.6.3: a stripe particle's history: its place in model space this frame (newest first, as many as the
-        /// stripe's history length) and the emitter's Y axis then.</summary>
-        void Remember(Particle q, Mat4 m, float[] axis)
+        /// stripe's history length) and its side vector. v1.7.37 (eft's push, cross_f 0x04A5E290): the side vector kept with
+        /// each place (+0x40): stripe type 2 the emitter's Z axis, else normalize(Z x the direction from the place before)
+        /// (v1.6.3 took the emitter's Y axis); the history in the emitter's own space when the emitter's flag 0x8C4 bit 0 is
+        /// set (drawn through its live matrix).</summary>
+        void Remember(Particle q, Mat4 m, float[] zAxis)
         {
             if (q.Hist == null) { q.Hist = new List<float[]>(); q.HistAxis = new List<float[]>(); }
-            var w = q.Local ? m.Transform(q.P[0], q.P[1], q.P[2]) : (float[])q.P.Clone();
+            var w = D.StripeLocal && q.Local ? (float[])q.P.Clone() : q.Local ? m.Transform(q.P[0], q.P[1], q.P[2]) : (float[])q.P.Clone();
+            float[] axis = zAxis;
+            if (D.StripeType != 2)
+            {
+                axis = q.HistAxis.Count > 0 ? q.HistAxis[0] : zAxis;
+                if (q.Hist.Count > 0)
+                {
+                    var p0 = q.Hist[0];
+                    var dir = Fx.Norm(new[] { w[0] - p0[0], w[1] - p0[1], w[2] - p0[2] });
+                    var c = Fx.Cross(zAxis, dir);
+                    if (Fx.Len(c) > 1e-6f) axis = Fx.Norm(c);
+                }
+            }
             q.Hist.Insert(0, w);
             q.HistAxis.Insert(0, axis);
             while (q.Hist.Count > D.StripeHistory) { q.Hist.RemoveAt(q.Hist.Count - 1); q.HistAxis.RemoveAt(q.HistAxis.Count - 1); }
@@ -767,7 +792,7 @@ namespace Sm4shCommand.Viewer
             Live = keep;
             if (D.IsStripe)
             {
-                var axis = Fx.Norm(new[] { lin[1], lin[4], lin[7] });
+                var axis = Fx.Norm(new[] { lin[2], lin[5], lin[8] });
                 foreach (var q in Live) Remember(q, m, axis);
             }
             PrevOrg = org;
@@ -822,7 +847,7 @@ namespace Sm4shCommand.Viewer
                     q.Lin = lin;
                 }
                 Live.Add(q);
-                if (D.IsStripe) Remember(q, m, Fx.Norm(new[] { lin[1], lin[4], lin[7] }));
+                if (D.IsStripe) Remember(q, m, Fx.Norm(new[] { lin[2], lin[5], lin[8] }));
             }
         }
     }

@@ -187,9 +187,196 @@ def model_frames(bank_dir, model):
     return n
 
 
+# ---- v1.7.37: sword trails as the game builds them (cross_f.rpx v288), float32, written from the disassembly -------------
+# tick 0x032F6624, the points between two keys 0x032F5F00, the arc point 0x032F5FA8, Terminate 0x032F5DF8, draw 0x032F804C /
+# 0x032F84D0 (docs/native-notes.md "The trail's code"); independent of TrailSim.cs, compared with it row by row
+def trail_reference(blades, blur, end_frame, fade_frames):
+    """blades: [(A, B)] one a game frame (None: no blade); Terminate on end_frame (before that frame's tick). Returns
+    [(frame, fade, [(A, B, t, u)])], each frame's drawn points newest first."""
+    import numpy as np
+    f = np.float32
+    cap = blur * 16 + 1
+    ring = [None] * cap        # [A, B, count, dt, link]
+    st = {'cur': -1, 'keys': 0, 'fade': f(1), 'slide': f(0), 'left': f(0), 'per': f(0), 'fading': False, 'dead': False}
+
+    def acos_c(c):
+        if not np.isfinite(c):
+            return None
+        return f(np.arccos(f(min(max(c, f(-1)), f(1)))))
+
+    def divisions(angle, step):
+        if angle < f(0.049087387) or step < f(0.125):
+            return 0
+        if angle < f(0.09817477) or step < f(0.25):
+            return 1
+        if angle < f(0.19634955) or step < f(0.5):
+            return 3
+        if angle < f(0.3926991) or step < f(1):
+            return 7
+        return 15
+
+    def mid(a, b):
+        va, vb = a[1] - a[0], b[1] - b[0]
+        dot = f(np.dot(vb, va))
+        ln = f(np.sqrt(f(np.dot(vb, vb)) * f(np.dot(va, va))))
+        with np.errstate(all='ignore'):
+            c = f(dot / ln)
+        ac = acos_c(c)
+        h = f(0) if ac is None else f(ac * f(0.5))
+        if abs(h) < f(0.001):
+            return [(b[0] + a[0]) * f(0.5), (b[1] + a[1]) * f(0.5), a[2], f(0), -1]
+        if abs(dot) > f(0.9997):
+            n = vb * f(0.5) + va * f(0.5)
+        else:
+            th = f(np.arccos(f(abs(dot))))
+            s = f(np.sin(f(0.5) * th))
+            wb = -s if dot < 0 else s
+            n = (vb * wb + va * s) * f(f(1) / f(np.sin(th)))
+        l2 = f(np.dot(n, n))
+        if l2 != 0:
+            n = n * f(f(1) / f(np.sqrt(l2)))
+        sh, ch = f(np.sin(h)), f(np.cos(h))
+        out = []
+        for e in (0, 1):
+            k = f(f(np.sqrt(f(np.dot(a[e] - b[e], a[e] - b[e])))) * f(0.5) / sh)
+            k = f(k - k * ch)
+            out.append(n * k + (b[e] + a[e]) * f(0.5))
+        return [out[0], out[1], a[2], f(0), -1]
+
+    def fill(hi, lo):
+        if hi - lo <= 1:
+            return
+        m = (hi + lo) // 2
+        ring[m % cap] = mid(ring[hi % cap], ring[lo % cap])
+        fill(hi, m)
+        fill(m, lo)
+
+    def tick(A, B):
+        s = f(1)
+        if st['fading'] and st['left'] != 0:
+            st['left'] = f(st['left'] - s / f(60))
+            if st['left'] <= 0:
+                st['dead'] = True
+                return
+            st['fade'] = f(st['fade'] - st['per'] * s)
+            st['slide'] = f(st['slide'] + st['per'] * s)
+        if st['cur'] < 0:
+            st['cur'], st['keys'] = 0, 1
+            ring[0] = [A, B, 1, s, -1]
+            return
+        pk = ring[st['cur']]
+        if np.array_equal(pk[0], A) and np.array_equal(pk[1], B):
+            return
+        p, c = pk[1] - pk[0], B - A
+        with np.errstate(all='ignore'):
+            cs = f(f(np.dot(p, c)) / f(np.sqrt(f(np.dot(p, p)) * f(np.dot(c, c)))))
+        ang = acos_c(cs)
+        n = divisions(f(0) if ang is None else ang, s)
+        f0, end, k, newer, keys = s, f(blur - 1), st['cur'], -1, 2
+        while True:
+            if f0 == end:
+                st['keys'] = keys
+                ring[k][4], ring[k][2] = -1, 1
+                break
+            if f0 > end:
+                st['keys'] = keys - 1
+                if newer < 0:
+                    st['dead'] = True
+                    return
+                ring[newer][4], ring[newer][2] = -1, 1
+                break
+            f0 = f(f0 + ring[k][3])
+            if ring[k][4] < 0:
+                st['keys'] = keys
+                break
+            newer, k, keys = k, ring[k][4], keys + 1
+        prev = st['cur']
+        idx = (prev + n + 1) % cap
+        st['cur'] = idx
+        ring[idx] = [A, B, n + 1, s, prev]
+        if n:
+            fill(idx + cap, idx + cap - (n + 1))
+
+    def rows():
+        if st['dead'] or st['cur'] < 0 or st['keys'] < 2:
+            return []
+        total, count, k = f(0), 0, st['cur']
+        while k >= 0:
+            if ring[k][4] >= 0:
+                total = f(total + ring[k][3])
+            count += ring[k][2]
+            k = ring[k][4]
+        if count < 2:
+            return []
+        it, ib = f(f(1) / total), f(f(1) / f(blur - 1))
+        t, pp, k, out = f(0), st['slide'], st['cur'], []
+        while k >= 0:
+            key = ring[k]
+            dt, dp = f(it * key[3] / f(key[2])), f(key[3] * ib / f(key[2]))
+            for j in range(key[2]):
+                sl = ring[(k - j) % cap]
+                out.append((sl[0], sl[1], t, f(1) - min(pp, f(1))))
+                t, pp = f(t + dt), f(pp + dp)
+            k = key[4]
+        return out
+
+    res = []
+    for g, ab in enumerate(blades):
+        if g == end_frame:
+            st['left'], st['fading'], st['per'] = f(f(fade_frames) / f(60)), True, f(f(1) / f(fade_frames))
+        if st['dead']:
+            break
+        if ab is not None:
+            tick(np.array(ab[0], dtype=f), np.array(ab[1], dtype=f))
+        if st['dead']:
+            break
+        res.append((g, st['fade'], rows()))
+    return res
+
+
+def trail_expect(path):
+    """A blade turning about its hilt (0, 10, 0) in the Y-Z plane (1.5 to 14.4 out, Kirby's BraveSword17 offsets), its
+    turn each frame picking 0 / 1 / 3 / 7 / 15 points between keys, a still frame (no key), blur 7, Terminate(4) on frame
+    13. Writes the inputs and the game's points for TrailSim to match."""
+    import numpy as np
+    turns = [0, 5, 10, 20, 30, 40, 40, 40, 0, 0, 25, 12, 3, 2, 1, 6, 8]
+    blades, deg = [], 0.0
+    for t in turns:
+        deg += t
+        r = np.radians(deg)
+        d = np.array([0, np.cos(r), np.sin(r)], dtype=np.float32)
+        hilt = np.array([0, 10, 0], dtype=np.float32)
+        blades.append((hilt + d * np.float32(1.5), hilt + d * np.float32(14.4)))
+    blur, end, fade = 7, 13, 4
+    out = ['trail %d %d %d' % (blur, end, fade)]
+    for g, (a, b) in enumerate(blades):
+        out.append('in %d %s' % (g, ' '.join('%.9g' % x for x in list(a) + list(b))))
+    for g, fd, rs in trail_reference(blades, blur, end, fade):
+        out.append('frame %d %.9g %d' % (g, fd, len(rs)))
+        for a, b, t, u in rs:
+            out.append('row ' + ' '.join('%.9g' % x for x in list(a) + list(b) + [t, u]))
+    open(path, 'w').write('\n'.join(out) + '\n')
+    return path
+
+
 def main():
     a = sys.argv[1:]
     built, work = a[0], a[1]
+    if '--trails-only' in a:
+        # v1.7.37: the trail check alone (no fighter folders): TrailSim against the game's formula
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work)
+        exp_trail = trail_expect(os.path.abspath(os.path.join(work, 'expect_trail.txt')))
+        test = os.path.join(work, 'run')
+        copy(built, test)
+        refs = ['-r:SALT.dll', '-r:SM4SHCommand.exe', '-r:FastColoredTextBox.dll'] + ['-r:%s/%s.dll' % (MONO, n) for n in (
+            'mscorlib', 'System', 'System.Core', 'System.Windows.Forms', 'System.Drawing')]
+        subprocess.check_call(CSC + ['-nologo', '-out:EvTest.exe', '-nostdlib'] + refs +
+                              [os.path.join(HERE, 'effect_viewer_test.cs')], cwd=test)
+        cmd = ['mono', 'EvTest.exe', 'Events.cfg', '-', '-', 'trails=%s' % exp_trail]
+        if not os.environ.get('DISPLAY') and shutil.which('xvfb-run'):
+            cmd = ['xvfb-run', '-a'] + cmd
+        sys.exit(subprocess.run(cmd, cwd=test).returncode)
     fighters = os.path.join(work, 'fighter')
     shutil.rmtree(work, ignore_errors=True)
     sm = os.path.join(fighters, 'supamario')
@@ -256,6 +443,7 @@ def main():
             cmd.append('%s=%s' % (k, os.path.abspath(arg(a, '--' + k))))
     if real_common:
         cmd += ['common=%s' % common, 'commonexp=%s' % exp_common]
+    cmd.append('trails=%s' % trail_expect(os.path.abspath(os.path.join(work, 'expect_trail.txt'))))
     cmd.append('visgroups=%s' % os.path.join(HERE, 'SM4SHCommand', 'VisGroups.txt'))
     if not os.environ.get('DISPLAY') and shutil.which('xvfb-run'):
         cmd = ['xvfb-run', '-a'] + cmd

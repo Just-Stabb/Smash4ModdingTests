@@ -375,7 +375,8 @@ HELP = {
         'hitbox is gone.',
         '- "Since the move started" stays set until the move ends: use Hit_Reset between hitboxes to check a later '
         'one on its own.',
-        '- In the Hitbox Viewer the True / Else branch follows its "If conditions true" setting.',
+        '- Hitbox Viewer (v1.7.37): its Conditions tab lists this test: Auto reads it as the game\'s usual state (or '
+        '"If conditions true" when that can\'t be known), True / False forces it, and the scripts run again.',
         '',
         NEEDS,
     ],
@@ -463,7 +464,8 @@ HELP = {
         'isn\'t a hit\'s (a landing, Wait). On this fighter itself (Target 0) nothing is held, as before.',
         '- Shield break chain: 0x59 launch, 0x5A tumble, 0x5B landing, 0x5C-0x5E dizzy.',
         '',
-        NOT_VIEWER,
+        'Hitbox Viewer (v1.7.37): listed under the frame it runs (a hit\'s knockback preview names it, '
+        '"(listed: not simulated)"); the enemy\'s status itself isn\'t played.',
         NEEDS,
     ],
     'Hitstun_Get': [
@@ -494,7 +496,9 @@ HELP = {
         '- Several Hitstun_Set on one target in a frame: the last one wins. On this fighter itself (Target 0) nothing '
         'is held, as before.',
         '',
-        NOT_VIEWER,
+        'Hitbox Viewer (v1.7.37): Target 2 / 12 (the fighter this attack hit) works as LASTHIT_HITSTUN in the '
+        'knockback preview (the hitstun becomes Frames from the frame it runs, the command shown under the results); '
+        'other targets are listed only.',
         NEEDS,
     ],
     'Hitstop_Set': [
@@ -511,7 +515,9 @@ HELP = {
         'hitbox\'s Hitlag parameter: they are applied by the hit.',
         '- Target 0 freezes this fighter itself (its own script stops counting during the freeze).',
         '',
-        NOT_VIEWER,
+        'Hitbox Viewer (v1.7.37): Target 2 / 12 works as LASTHIT_HITSTOP / _SHAKE and Target 0 as SELF_HITSTOP in '
+        'the knockback preview (the freeze from the frame it runs, the command shown under the results); other '
+        'targets are listed only.',
         NEEDS,
     ],
     'Damage_Get': [
@@ -549,7 +555,8 @@ HELP = {
         'fighters).',
         '- Read it with the input variables: SELF_INTANGIBLE / SELF_INVINCIBLE (or Input_Get Input 27 / 28).',
         '',
-        NOT_VIEWER,
+        'Hitbox Viewer (v1.7.37): Target 0 shows this object intangible / invincible for Frames frames from the '
+        'frame it runs; other targets aren\'t drawn.',
         NEEDS,
     ],
     'Armor_Set': [
@@ -567,7 +574,8 @@ HELP = {
         '- End it yourself (Type 0) where the move\'s armor should end, rather than relying on the move ending.',
         '- The fighter still takes the damage %, only the flinch is skipped.',
         '',
-        NOT_VIEWER,
+        'Hitbox Viewer (v1.7.37): Target 0 with Type 1-3 shows super armor until Armor_Set(Type=0) (the Threshold '
+        'isn\'t checked); other targets aren\'t drawn.',
         NEEDS,
     ],
     'Item_State_Set': [
@@ -775,7 +783,8 @@ HELP = {
         '- An unknown Target or Input compares 0; an unknown Method is false.',
         '- The fighter\'s own buttons (Target 0, inputs 0-15) are read with the game\'s ControlModule, as fighter MSC '
         'reads them; the rest through the input variables (docs/position-variables.md, "Inputs and state").',
-        '- In the Hitbox Viewer the True / Else branch follows its "If conditions true" setting.',
+        '- Hitbox Viewer (v1.7.37): its Conditions tab lists this test: Auto reads it as the game\'s usual state (or '
+        '"If conditions true" when that can\'t be known), True / False forces it, and the scripts run again.',
         '',
         NEEDS,
     ],
@@ -2913,7 +2922,9 @@ HELP['Hitbox_Hold'] = [
     'victim a spike (downward angle) would bounce is held too.',
     '- Projectiles (articles) can use it in their own scripts, on their own hitbox IDs.',
     '',
-    NOT_VIEWER + ' (it draws the hitbox as usual.)',
+    'Hitbox Viewer (v1.7.37): the hitbox\'s Hold row (its info panel, under the list) shows the mode from the '
+    'frame it runs, and the knockback calculator holds the victim (a Hold line; the trajectory is zeroed: Mode 2 always, '
+    'Mode 1 for a grounded victim the hit doesn\'t lift).',
     'Needs exe_v46y_hold (tools/hitbox_hold_cave.py; exe_v46x_whipmot + it). Without it a script that uses this '
     'command won\'t load properly: ship the executable with any script that uses it.',
 ]
@@ -4274,7 +4285,9 @@ HELP['Effect_Loop'] = [
     'interpreter, the Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule entries). Whether Sword_Glow\'s '
     'Graphic flare is held with the trail in Mode 2 (made with it) or made again each cycle is not confirmed.',
     '',
-    NOT_VIEWER + ' The viewer runs the thread\'s block once, as a plain thread.',
+    'Hitbox Viewer (v1.7.37): simulated. Mode 1 / 2 runs the thread\'s block again from the frame after it ends, '
+    'Mode 2 also holds its trail (Terminate_Sword_Glow skipped, no other trail while it is up); Mode 0 ends the loop '
+    'and fades the held trail over FadeTime.',
     'Needs exe_v46z_ui12 / gkb23 / gkb23_cem16 / gkb23_cem18 or later (tools/status_trail_cave.py). Without it a '
     'script that uses this command won\'t load properly: ship the executable with any script that uses it.',
 ]

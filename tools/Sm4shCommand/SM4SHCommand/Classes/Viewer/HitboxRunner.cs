@@ -25,8 +25,23 @@ namespace Sm4shCommand.Viewer
         // fields that take a variable (exe_v43): "Angle=STICK_ANGLE|FOLLOW = 0" (the value used here: the script's
         // last SET_FLOAT of it, else a stand-in)
         public string VarsText = "";
+        // v1.7.37: Hitbox_Hold's mode (0 off, 1 ground hold, 2 always: the hit gives no launch travel), a grab box
+        // (Grab_Collision & co., drawn purple, no knockback), the command that made it and the commands that changed it
+        // since (Change_Hitbox_Size / _Damage, Move_Hitbox, Hitbox_KB_Limit, Hitbox_Hold, ATK_CATEGORY), the game frame it
+        // came out on, and (Show all outcomes) the condition outcomes it comes out under
+        public int Hold;
+        public bool Grab;
+        public ACMDCommand Source;
+        public List<string> Changes = new List<string>();
+        public int MadeFrame;
+        public string Outcome = "";
 
-        public HitboxData Clone() { return (HitboxData)MemberwiseClone(); }
+        public HitboxData Clone()
+        {
+            var h = (HitboxData)MemberwiseClone();
+            h.Changes = new List<string>(Changes);
+            return h;
+        }
 
         /// <summary>Electric hitboxes (effect 3) add hitlag and hitstun.</summary>
         public bool Electric { get { return Effect == 3; } }
@@ -42,7 +57,7 @@ namespace Sm4shCommand.Viewer
         {
             get
             {
-                if (!HasExtras && KBMin <= 0 && KBMax <= 0) return "";
+                if (!HasExtras && KBMin <= 0 && KBMax <= 0 && Hold == 0 && VarsText.Length == 0) return "";
                 var ic = System.Globalization.CultureInfo.InvariantCulture;
                 var o = new List<string>();
                 if (HitstunMultiplier != 1) o.Add("hitstun x" + HitstunMultiplier.ToString("0.###", ic));
@@ -53,6 +68,8 @@ namespace Sm4shCommand.Viewer
                 if (DIMultiplier != 1) o.Add("DI x" + DIMultiplier.ToString("0.###", ic));
                 if (KBMin > 0) o.Add("KB min " + KBMin.ToString("0.###", ic));
                 if (KBMax > 0) o.Add("KB max " + KBMax.ToString("0.###", ic));
+                if (Hold == 1) o.Add("hold: ground");
+                else if (Hold == 2) o.Add("hold: always");
                 if (VarsText.Length > 0) o.Add(VarsText);
                 return string.Join(", ", o.ToArray());
             }
@@ -65,6 +82,7 @@ namespace Sm4shCommand.Viewer
         public int GameFrame;
         public uint Variable;
         public float Value;
+        public string Note;     // v1.7.37: Status_Set / Hitstun_Set / Hitstop_Set (the command, listed with the hit)
     }
 
     /// <summary>The script's state on one in-game frame.</summary>
@@ -298,7 +316,19 @@ namespace Sm4shCommand.Viewer
             EXT_COLLATERAL = 0xED67D5DA, CLEAR = 0x9245E1A8, DELETE = 0xFF379EB6, DEACTIVATE_LAST = 0x7698BB42,
             SIZE = 0x684264C9, DAMAGE = 0xDFA4517A, MOVE = 0x1AFDA8E6, SET_LOOP = 0x0EB375E3, GOTO = 0x38A3EC78,
             BODY = 0xF0D25BDA, SET_FLOAT = 0x1E3AB92A, ANIM_RATE = 0x0F000098, ARMOR = 0x2A25155D, TRUE = 0xA5BD4F32, ELSE = 0x895B9275, FALSE = 0x870CF021, END = 0x5766F889,
-            THREAD_START = 0x4C0DBE48, THREAD_STOP = 0x1B492AD1;
+            THREAD_START = 0x4C0DBE48, THREAD_STOP = 0x1B492AD1,
+            // v1.7.37
+            HOLD = 0xAB0FC57C, EFFECT_LOOP = 0x17940AFE, STATUS_SET = 0x4F6B304E, HITSTUN_SET = 0x72D266EA, HITSTOP_SET = 0x0F4F6EF4,
+            BODY_STATE_SET = 0x83D8148C, ARMOR_SET = 0xE33213D8, GRAB_CLEAR = 0xF3A464AC, GRAB_DELETE = 0x2F08F54F;
+        const int GRAB_KEY = 100000;      // grab boxes' keys in the hitbox list (their own IDs: CatchModule's)
+        static readonly HashSet<uint> VanillaHitboxes = new HashSet<uint> {
+            0xDBDDC840 /* ATTACK_IND */, 0xBD04BDC3 /* ATTACK_FP_IND */, 0x97E2CEAA /* ATTACK_FP_IGNORE_THROW */,
+            0x633DECC0 /* ATTACK_FP_CAPSULE_IGNORE_THROW */, 0x16945ACC /* ATTACK_MOTION_FLIP */, 0xC93DA32A /* Special_Hitbox2 */,
+            0x126AB61D /* Intensity_Special_Hitbox */, 0x3DF66202 /* Intensity_Extended_Special_Hitbox */, 0x7640AEEB /* ATTACK_FP_ATKW */ };
+        static readonly HashSet<uint> GrabBoxes = new HashSet<uint> {
+            0x548F2D4C /* Grab_Collision */, 0x1EAF840C /* Grab_Collision2 */, 0x323FB9D4 /* Grab_Collision3 */,
+            0x46F15F52 /* FT_CATCH_SP */, 0x7B48FE1C /* Extended_Grab_Collision */, 0xEF787D43 /* Extended_Grab_Collision2 */ };
+        int bodyUntil = -1, bodyState = -1;
 
         IList<ICommand> script;
         readonly List<IList<ICommand>> subscripts = new List<IList<ICommand>>();
@@ -338,6 +368,8 @@ namespace Sm4shCommand.Viewer
             public int Id, StartFrame;
             public HitboxRunner Runner;
             public bool First = true;
+            public int Loop;            // v1.7.37: Effect_Loop's mode (1 / 2: the block runs again when it ends)
+            public IList<ICommand> Block;
         }
         readonly List<ScriptThread> threads = new List<ScriptThread>();
         HitboxRunner root;
@@ -352,6 +384,7 @@ namespace Sm4shCommand.Viewer
             th.root = r;
             th.hitboxes = r.hitboxes;
             th.varValues = r.varValues;
+            th.condVars = r.condVars;
             th.overlay = r.overlay;
             th.outline = r.outline;
             th.shell = r.shell;
@@ -359,7 +392,7 @@ namespace Sm4shCommand.Viewer
             th.fx = r.fx;
             th.script = block;
             th.frameSpeed = 1; th.rate = 1; th.syncFrames = -1;
-            r.threads.Add(new ScriptThread { Id = id, StartFrame = r.gameFrame, Runner = th });
+            r.threads.Add(new ScriptThread { Id = id, StartFrame = r.gameFrame, Runner = th, Block = block });
         }
 
         /// <summary>One game frame of every thread started before this frame; ended ones are dropped.</summary>
@@ -380,7 +413,16 @@ namespace Sm4shCommand.Viewer
                 if (r.invincible != v0) invincible = r.invincible;
                 if (r.armor != a0) armor = r.armor;
                 if (r.index >= r.script.Count && r.subscripts.Count == 0)
-                    threads.Remove(th);
+                {
+                    if (th.Loop > 0)
+                    {
+                        // Effect_Loop: re-armed, the block starts again on the next frame (FRAME counted from 0 again)
+                        r.index = 0; r.loopStart = 0; r.loopIterations = 0; r.skipWords = 0; r.syncFrames = -1;
+                        th.First = true; th.StartFrame = gameFrame;
+                    }
+                    else
+                        threads.Remove(th);
+                }
             }
         }
 
@@ -407,6 +449,8 @@ namespace Sm4shCommand.Viewer
         {
             script = commands;
             subscripts.Clear(); states.Clear(); hitboxes.Clear(); threads.Clear(); varValues.Clear();
+            PrepareConditions(commands);
+            cond = null; condHow = ""; bodyUntil = -1; bodyState = -1;
             fx = new EffectState();
             overlay = new OverlayState();
             outline = new OutlineState();
@@ -426,6 +470,7 @@ namespace Sm4shCommand.Viewer
                 pr.root = this;
                 pr.hitboxes = hitboxes;
                 pr.varValues = varValues;
+                pr.condVars = condVars;
                 pr.overlay = overlay;
                 pr.outline = outline;
                 pr.shell = shell;
@@ -470,6 +515,13 @@ namespace Sm4shCommand.Viewer
                 foreach (var pr in parallel)
                     StepParallel(pr, ref guard);
                 StepThreads();
+                if (bodyState >= 0)
+                {
+                    // Body_State_Set on this object (v1.7.37): its frames from the command on, then back to normal
+                    bool on = bodyUntil >= gameFrame;
+                    if (bodyState == 0) intangible = on; else if (bodyState == 1) invincible = on;
+                    if (!on) bodyState = -1;
+                }
                 var st = new FrameState
                 {
                     GameFrame = game + 1,
@@ -685,7 +737,7 @@ namespace Sm4shCommand.Viewer
                 case EXTRA_SPECIAL: case EXTRA_EXT_SPECIAL: case EXTRA_SPECIAL_KB: case EXTRA_EXT_SPECIAL_KB:
                     {
                         if (p.Count < 12) break;
-                        bool kbForm = cmd.Ident == EXTRA_SPECIAL_KB || cmd.Ident == EXTRA_EXT_SPECIAL_KB;
+                                bool kbForm = cmd.Ident == EXTRA_SPECIAL_KB || cmd.Ident == EXTRA_EXT_SPECIAL_KB;
                         bool extExtra = cmd.Ident == EXTRA_EXT_SPECIAL || cmd.Ident == EXTRA_EXT_SPECIAL_KB;
                         bool extra = cmd.Ident == EXTRA_SPECIAL || extExtra || kbForm;
                         bool special = extra || cmd.Ident == SPECIAL || cmd.Ident == EXT_SPECIAL;
@@ -737,6 +789,7 @@ namespace Sm4shCommand.Viewer
                             if (kmin + 1 < p.Count)
                                 KBLimits(h, p[kmin], p[kmin + 1]);
                         }
+                        h.Source = cmd; h.MadeFrame = gameFrame;
                         hitboxes[h.Id] = h;
                         break;
                     }
@@ -748,29 +801,40 @@ namespace Sm4shCommand.Viewer
                         {
                             var h = kv.Value.Clone();       // (earlier frames keep the hitbox as it was)
                             KBLimits(h, p[1], p[2]);
+                            h.Changes.Add("frame " + gameFrame + ": " + Text(cmd));
                             hitboxes[kv.Key] = h;
                         }
                         break;
                     }
-                case CLEAR:
-                    hitboxes.Clear();
+                case CLEAR:     // (v1.7.37: the attack hitboxes; grab boxes are CatchModule's)
+                    foreach (var k in hitboxes.Keys.Where(x => x < GRAB_KEY).ToList()) hitboxes.Remove(k);
                     break;
                 case DELETE:
                     hitboxes.Remove(I(p[0]));
                     break;
                 case DEACTIVATE_LAST:
-                    if (hitboxes.Count > 0) hitboxes.Remove(hitboxes.Keys.Max());
+                    if (p.Count >= 2)
+                    {
+                        // v1.7.37: this word is ATK_CATEGORY(ID, HitBits) (Events.cfg): the hitbox's hit bits, not a removal
+                        HitboxData h;
+                        if (hitboxes.TryGetValue(I(p[0]), out h)) h.Changes.Add("frame " + gameFrame + ": " + Text(cmd));
+                    }
+                    else
+                    {
+                        var keys = hitboxes.Keys.Where(x => x < GRAB_KEY).ToList();
+                        if (keys.Count > 0) hitboxes.Remove(keys.Max());
+                    }
                     break;
-                case SIZE:
+                case SIZE:      // Change_Hitbox_Size(ID, Size): the live hitbox's size (vanilla)
                     {
                         HitboxData h;
-                        if (hitboxes.TryGetValue(I(p[0]), out h)) h.Size = F(p[1]);
+                        if (hitboxes.TryGetValue(I(p[0]), out h)) { h.Size = F(p[1]); h.Changes.Add("frame " + gameFrame + ": " + Text(cmd)); }
                         break;
                     }
                 case DAMAGE:
                     {
                         HitboxData h;
-                        if (hitboxes.TryGetValue(I(p[0]), out h)) h.Damage = F(p[1]);
+                        if (hitboxes.TryGetValue(I(p[0]), out h)) { h.Damage = F(p[1]); h.Changes.Add("frame " + gameFrame + ": " + Text(cmd)); }
                         break;
                     }
                 case MOVE:
@@ -779,6 +843,7 @@ namespace Sm4shCommand.Viewer
                         if (hitboxes.TryGetValue(I(p[0]), out h) && p.Count >= 5)
                         {
                             h.Bone = I(p[1]); h.X = F(p[2]); h.Y = F(p[3]); h.Z = F(p[4]);
+                            h.Changes.Add("frame " + gameFrame + ": " + Text(cmd));
                         }
                         break;
                     }
@@ -803,19 +868,24 @@ namespace Sm4shCommand.Viewer
                 case ARMOR:
                     armor = I(p[0]) == 1;
                     break;
-                case TRUE:
-                    if (!ConditionsTrue)
-                    {
-                        skipWords = I(p[0]) - 4;
-                        if (skipWords == 0) skipWords = 1;
-                    }
+                case TRUE:      // v1.7.37: the game's flow (see "conditions"): into the block when it holds, else past it
+                    if (!Decide(cmd, cond, condHow)) skipWords = Math.Max(0, I(p[0]) - (p.Count + 1));
                     break;
-                case ELSE:      // the else of a True block (Smash Forge's FALSE); some scripts use False there
-                case FALSE:
-                    if (ConditionsTrue)
+                case FALSE:     // the other way round (some scripts close a True block with False: reached, it jumps)
+                    if (Decide(cmd, cond, condHow)) skipWords = Math.Max(0, I(p[0]) - (p.Count + 1));
+                    break;
+                case ELSE:      // reached at the end of a True block that ran: always jumps past its own block
+                    skipWords = Math.Max(0, I(p[0]) - (p.Count + 1));
+                    break;
+                case IS_BOOL:
+                case IS_NOT_BOOL:
+                    if (p.Count >= 2)
                     {
-                        skipWords = I(p[0]) - 2;
-                        if (skipWords == 0) skipWords = 1;
+                        string how = "";
+                        double? b = p[1] is FighterVariable ? ReadVar(p[1], true, out how) : F(p[1]);
+                        if (!(p[1] is FighterVariable)) how = "Bool = " + F(p[1]);
+                        bool? auto = b.HasValue ? (bool?)((b.Value != 0) == (cmd.Ident == IS_BOOL)) : null;
+                        if (!Decide(cmd, auto, how)) skipWords = Math.Max(0, I(p[0]) - (p.Count + 1));
                     }
                     break;
                 case SET_FLOAT:
@@ -847,10 +917,468 @@ namespace Sm4shCommand.Viewer
                 case END:
                     break;
                 default:
+                    if (IsCompare(cmd.Ident)) { cond = Evaluate(cmd, p, out condHow); break; }
+                    if (OtherCommand(cmd, p)) break;
                     EffectCommand(cmd, p);
                     break;
             }
+            TrackVariables(cmd, p);
             return true;
+        }
+
+        /// <summary>v1.7.37: the hitbox, grab and body commands the viewer skipped before: the vanilla hitbox forms (by
+        /// their parameter names: ATTACK_IND, ATTACK_FP_*, Special_Hitbox2, the Intensity forms at their first values,
+        /// ATTACK_FP_ATKW's damage from a variable), grab boxes, Hitbox_Hold, Effect_Loop, Status_Set / Hitstun_Set /
+        /// Hitstop_Set (to the knockback preview), Body_State_Set / Armor_Set on this object. True when handled.</summary>
+        bool OtherCommand(ACMDCommand cmd, IList<object> p)
+        {
+            Func<string, int> at = n => ParamIndex(cmd, n, -1);
+            Func<string, float, float> fl = (n, d) => { int i = at(n); return i >= 0 && i < p.Count ? F(p[i]) : d; };
+            Func<string, int, int> it = (n, d) => { int i = at(n); return i >= 0 && i < p.Count ? I(p[i]) : d; };
+            if (VanillaHitboxes.Contains(cmd.Ident))
+            {
+                if (p.Count < 12) return true;
+                var h = new HitboxData
+                {
+                    Command = cmd.Name, Script = Kind, Id = it("ID", 0), Part = it("Part", 0), Bone = it("Bone", 0), Damage = fl("Damage", 0),
+                    Angle = it("Angle", 0), KBG = it("KBG", 0), WBKB = at("FKB") >= 0 ? it("FKB", 0) : it("WBKB", 0), BKB = it("BKB", 0),
+                    Size = fl("Size", 0), X = fl("X", 0), Y = fl("Y", 0), Z = fl("Z", 0), Effect = it("Effect", 0), Hitlag = fl("Hitlag", 1),
+                    SDI = fl("SDI", 1), ShieldDamage = it("ShieldDamage", 0), Special = at("Flinchless") >= 0,
+                    Source = cmd, MadeFrame = gameFrame,
+                };
+                if (h.Special && it("Flinchless", 0) == 1) h.Windbox = true;
+                if (at("X2") >= 0 && at("Y2") >= 0)
+                {
+                    h.Extended = true;
+                    h.X2 = fl("X2", h.X); h.Y2 = fl("Y2", h.Y); h.Z2 = fl("Z2", h.Z);
+                }
+                if (at("DamageWorkInt") >= 0)
+                    h.VarsText = "Damage from the int variable " + VarName(p[at("DamageWorkInt")]) + " (drawn as 0)";
+                if (at("Damage2") >= 0)
+                    h.Changes.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "Intensity: Damage {0} - {1}, KBG {2} - {3}, BKB {4} - {5}, Size {6} - {7} by {8} (drawn at the first values)",
+                        h.Damage, fl("Damage2", 0), h.KBG, it("KBG2", 0), h.BKB, it("BKB2", 0), h.Size, fl("Size2", 0),
+                        at("IntensityWorkFloat") >= 0 && at("IntensityWorkFloat") < p.Count ? VarName(p[at("IntensityWorkFloat")]) : "its float variable"));
+                hitboxes[h.Id] = h;
+                return true;
+            }
+            if (GrabBoxes.Contains(cmd.Ident))
+            {
+                if (p.Count < 6) return true;
+                var h = new HitboxData
+                {
+                    Command = cmd.Name, Script = Kind, Id = it("ID", 0), Bone = it("Bone", 0), Size = fl("Size", 0),
+                    X = fl("X", 0), Y = fl("Y", 0), Z = fl("Z", 0), Grab = true, Source = cmd, MadeFrame = gameFrame,
+                };
+                if (at("X2") >= 0) { h.Extended = true; h.X2 = fl("X2", h.X); h.Y2 = fl("Y2", h.Y); h.Z2 = fl("Z2", h.Z); }
+                hitboxes[GRAB_KEY + h.Id] = h;
+                return true;
+            }
+            switch (cmd.Ident)
+            {
+                case GRAB_CLEAR:
+                    foreach (var k in hitboxes.Keys.Where(x => x >= GRAB_KEY).ToList()) hitboxes.Remove(k);
+                    return true;
+                case GRAB_DELETE:
+                    if (p.Count >= 1) hitboxes.Remove(GRAB_KEY + I(p[0]));
+                    return true;
+                case HOLD:      // Hitbox_Hold(ID, Mode): the hitbox's hits move nobody (1 on the ground, 2 always)
+                    if (p.Count >= 2)
+                    {
+                        int id = I(p[0]);
+                        foreach (var kv in hitboxes.Where(x => x.Key < GRAB_KEY && (id == -1 || x.Key == id)).ToList())
+                        {
+                            var h = kv.Value.Clone();
+                            h.Hold = Math.Max(0, Math.Min(2, I(p[1])));
+                            h.Changes.Add("frame " + gameFrame + ": " + Text(cmd));
+                            hitboxes[kv.Key] = h;
+                        }
+                    }
+                    return true;
+                case EFFECT_LOOP:
+                    if (p.Count >= 3) EffectLoop(I(p[0]), I(p[1]), I(p[2]));
+                    return true;
+                case STATUS_SET:
+                case HITSTUN_SET:
+                case HITSTOP_SET:
+                    {
+                        // to the knockback preview (ScriptModifiers): Target 2 / 12 (the fighter this attack hit) as LASTHIT_,
+                        // 0 (this object) as SELF_ for hitstop; Status_Set listed with the hit
+                        int target = p.Count > 0 ? I(p[0]) : 0;
+                        bool victim = target == 2 || target == 12;
+                        var w = new VarWrite { GameFrame = gameFrame, Note = Text(cmd) };
+                        if (cmd.Ident == HITSTUN_SET && victim && p.Count >= 2) { w.Variable = 0x0F000050; w.Value = I(p[1]); }
+                        else if (cmd.Ident == HITSTOP_SET && p.Count >= 3 && (victim || target == 0))
+                        { w.Variable = (victim ? 0x0F000050u : 0x0F000040u) + (I(p[2]) != 0 ? 3u : 4u); w.Value = I(p[1]); }
+                        else w.Variable = 0;
+                        writes.Add(w);
+                        fx.Screen.Add(new ScreenEvent { Frame = gameFrame, Text = Text(cmd) + (target == 0 && cmd.Ident == STATUS_SET ? "  (this object: listed only)" : "  (listed; on a hit: the knockback preview)") });
+                        return true;
+                    }
+                case BODY_STATE_SET:    // Body_State_Set(0, State, Frames): this object intangible / invincible for Frames
+                    if (p.Count >= 3 && I(p[0]) == 0)
+                    {
+                        Root.bodyState = I(p[1]);
+                        Root.bodyUntil = gameFrame + Math.Max(0, I(p[2])) - 1;
+                    }
+                    return true;
+                case ARMOR_SET:         // Armor_Set(0, Type, Threshold): super armor (1) / knockback (2) / damage (3) armor
+                    if (p.Count >= 2 && I(p[0]) == 0) armor = I(p[1]) != 0;
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>Effect_Loop(ID, Mode, FadeTime): mode 1 / 2 re-arms the thread(s) (the block runs again from the frame
+        /// after it ends); 2 also holds the trail its block starts (Terminate_Sword_Glow ignored, no other trail while it
+        /// is up); 0 ends the loop and the thread, the held trail fading over FadeTime (-1: left on).</summary>
+        void EffectLoop(int id, int mode, int fade)
+        {
+            var r = Root;
+            foreach (var th in r.threads.Where(x => id == -1 || x.Id == id).ToList())
+            {
+                if (mode == 0)
+                {
+                    r.threads.Remove(th);
+                    foreach (var t in r.fx.Trails.Where(x => x.Held && x.EndFrame < 0))
+                    {
+                        t.Held = false;
+                        if (fade >= 0) { t.EndFrame = gameFrame; t.Fade = fade; }
+                    }
+                }
+                else
+                {
+                    th.Loop = mode;
+                    th.Runner.loopMode = mode;
+                }
+            }
+        }
+
+        // ---- v1.7.37: conditions ------------------------------------------------------------------------------------
+        // The game's flow (the vanilla files, Compiler.cs): a compare command sets the script's condition; True(Offset)
+        // goes on into its block when it holds, else jumps Offset words from the True (past its block and the Else
+        // closing it); False(Offset) the other way round; Else(Offset) always jumps (it is reached at the end of a True
+        // block that ran: its own block is the other outcome); Is_Bool / Is_Not_Bool(Offset, Bool) test their Bool.
+        // Compare methods (0x02BEE010 / 0x02BEE028, tables 0x10351804 / 0x1035181C): 0 ==, 1 !=, 2 <=, 3 >=, 4 <, 5 >.
+
+        /// <summary>A True / False / Is_Bool block of the move's scripts: what it tests and how it came out.</summary>
+        public class ConditionSite
+        {
+            public string Key, Kind, Test, Block;
+            public int Number;
+            public int TimesTrue, TimesFalse;
+            public string LastHow = "not reached";
+            public List<string> Seen = new List<string>();
+        }
+
+        /// <summary>A variable (or game value) the scripts' compares read: its name, the value the run found (null:
+        /// not known: the game sets it) and where that came from.</summary>
+        public class TestedVariable
+        {
+            public uint Id;
+            public string Name, Source = "not set by the scripts";
+            public double? Value;
+            public bool Int;
+        }
+
+        /// <summary>Conditions forced from the Conditions panel (site key -> outcome); the rest are Auto.</summary>
+        public Dictionary<string, bool> ConditionOverrides = new Dictionary<string, bool>();
+        /// <summary>Values given in the Conditions panel for variables / game values the scripts don't set (or read from the
+        /// game with a _Get command).</summary>
+        public Dictionary<uint, double> VariableValues = new Dictionary<uint, double>();
+        public List<ConditionSite> Sites = new List<ConditionSite>();
+        public Dictionary<uint, TestedVariable> Tested = new Dictionary<uint, TestedVariable>();
+        readonly Dictionary<ICommand, ConditionSite> siteOf = new Dictionary<ICommand, ConditionSite>();
+        Dictionary<uint, double?> condVars = new Dictionary<uint, double?>();
+        bool? cond;                 // this script's condition (null: not known)
+        string condHow = "";
+        int loopMode;               // a thread's Effect_Loop mode (1 / 2)
+
+        const uint INT_VAR_CMP = 0x477705C2, FLOAT_VAR_CMP = 0x2DA7E2B6, FLOAT_VAR_CMP_VAR = 0x377D36CB, INT_VAR_CMP_VAR = 0x5DADD1BF,
+            INT_VAR_CMP_TYPE = 0x2AAAE129, FLOAT_VAR_CMP_TYPE = 0x407A065D, INT_CMP = 0x5E6C3483, INT_CMP_VAR = 0x44B6E0FE,
+            INT_CMP_TYPE_TYPE = 0x33B1D068, FLOAT_CMP = 0x34BCD3F7, FLOAT_CMP_VAR = 0x2E66078A, IS_FLAG = 0xA21BC6EA,
+            INT_NONZERO = 0xED4B60E1, CONST_CMP = 0x5961371C, IS_RANDOM = 0xCD0D7079, INPUT_CMP = 0xD41CE3F4,
+            IF_SE_PLAYING = 0xD97D2806, IF_STATUS_SE_PLAYING = 0xA0FA2515, IF_SOUND_VARIATION = 0x7FCE1BCF, IS_PLAYING = 0x372CCA43,
+            IS_PLAYING_STATUS = 0xDE961532, IS_BOOL = 0x47810508, IS_NOT_BOOL = 0xC31DF569,
+            SET_INT = 0xF38E805D, ADD_INT = 0xA873499D, INC_INT = 0x8827F88C, ON_FLAG = 0x661B30DA, OFF_FLAG = 0x17232732,
+            SUB_FLOAT_2 = 0x918F61CD, NEW_VAR = 0xA321746C;
+        // pseudo variables for the game values a compare reads (value kinds, inputs)
+        const uint KIND_INT = 0xFF000000, KIND_FLOAT = 0xFE000000, INPUT = 0xFD000000;
+
+        HitboxRunner Root { get { return root ?? this; } }
+
+        static bool IsCompare(uint id)
+        {
+            switch (id)
+            {
+                case INT_VAR_CMP: case FLOAT_VAR_CMP: case FLOAT_VAR_CMP_VAR: case INT_VAR_CMP_VAR: case INT_VAR_CMP_TYPE:
+                case FLOAT_VAR_CMP_TYPE: case INT_CMP: case INT_CMP_VAR: case INT_CMP_TYPE_TYPE: case FLOAT_CMP: case FLOAT_CMP_VAR:
+                case IS_FLAG: case INT_NONZERO: case CONST_CMP: case IS_RANDOM: case INPUT_CMP: case IF_SE_PLAYING:
+                case IF_STATUS_SE_PLAYING: case IF_SOUND_VARIATION: case IS_PLAYING: case IS_PLAYING_STATUS:
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>Numbers the True / False / Is_Bool blocks of a script (and the scripts it calls) in their written
+        /// order, so a block keeps its key (and its forced outcome) from one run to the next.</summary>
+        void ScanSites(IList<ICommand> list, string prefix, string kind, Func<uint, IList<ICommand>> get, HashSet<object> seen, int depth)
+        {
+            if (list == null || !seen.Add(list) || depth > 8) return;
+            int n = 0;
+            string test = null;
+            foreach (var ic in list)
+            {
+                var c = ic as ACMDCommand;
+                if (c == null) continue;
+                if (IsCompare(c.Ident)) test = Text(c);
+                else if (c.Ident == TRUE || c.Ident == FALSE || c.Ident == IS_BOOL || c.Ident == IS_NOT_BOOL)
+                {
+                    if (siteOf.ContainsKey(c)) continue;
+                    var site = new ConditionSite
+                    {
+                        Key = prefix + "#" + (n++), Kind = kind, Block = Text(c), Number = Sites.Count + 1,
+                        Test = c.Ident == IS_BOOL || c.Ident == IS_NOT_BOOL ? Text(c) : test ?? "(no compare before it)",
+                    };
+                    Sites.Add(site);
+                    siteOf[c] = site;
+                }
+                else if ((c.Ident == CALL1 || c.Ident == CALL2) && get != null && c.Parameters.Count > 0)
+                {
+                    uint crc = (uint)I(c.Parameters[0]);
+                    IList<ICommand> sub = null;
+                    try { sub = get(crc); } catch (Exception) { }
+                    ScanSites(sub, kind + "/0x" + crc.ToString("X8"), kind, get, seen, depth + 1);
+                }
+            }
+        }
+
+        void PrepareConditions(IList<ICommand> commands)
+        {
+            Sites.Clear(); Tested.Clear(); siteOf.Clear(); condVars.Clear();
+            var seen = new HashSet<object>();
+            ScanSites(commands, Kind, Kind, GetScript, seen, 0);
+            foreach (var o in Others)
+                if (o != null && o.Commands != null) ScanSites(o.Commands, o.Kind, o.Kind, o.GetScript, seen, 0);
+        }
+
+        string VarName(object o)
+        {
+            uint id = (uint)I(o);
+            if ((id & 0xFF000000) == KIND_INT) return "int value kind " + (id & 0xFFFF);
+            if ((id & 0xFF000000) == KIND_FLOAT) return "float value kind " + (id & 0xFFFF);
+            if ((id & 0xFF000000) == INPUT) return "input " + (id & 0xFF) + " (target " + ((id >> 8) & 0xFF) + ")";
+            string s = o is FighterVariable ? o.ToString() : null;
+            return string.IsNullOrEmpty(s) ? "0x" + id.ToString("X8") : s;
+        }
+
+        /// <summary>A variable's value now: the scripts' own write, else the panel's value, else not known.</summary>
+        double? Read(uint id, string name, bool isInt, out string how)
+        {
+            var R = Root;
+            TestedVariable tv;
+            if (!R.Tested.TryGetValue(id, out tv)) R.Tested[id] = tv = new TestedVariable { Id = id, Name = name, Int = isInt };
+            double? v;
+            double u;
+            if (condVars.TryGetValue(id, out v) && v.HasValue)
+            {
+                tv.Value = v; tv.Source = "set by the script";
+                how = name + " = " + v.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                return v;
+            }
+            if (R.VariableValues.TryGetValue(id, out u))
+            {
+                tv.Value = u; tv.Source = "given in the panel";
+                how = name + " = " + u.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + " (given)";
+                return u;
+            }
+            if (condVars.ContainsKey(id)) tv.Source = "read from the game (a _Get command)";
+            how = name + " not known";
+            return null;
+        }
+
+        double? ReadVar(object o, bool isInt, out string how)
+        {
+            return Read((uint)I(o), VarName(o), isInt, out how);
+        }
+
+        static bool? Compare(double a, int method, double b)
+        {
+            switch (method)
+            {
+                case 0: return a == b;
+                case 1: return a != b;
+                case 2: return a <= b;
+                case 3: return a >= b;
+                case 4: return a < b;
+                case 5: return a > b;
+            }
+            return null;
+        }
+
+        /// <summary>A compare command's result from the values known (null: not known).</summary>
+        bool? Evaluate(ACMDCommand c, IList<object> p, out string how)
+        {
+            how = "";
+            string h1 = "", h2 = "";
+            double? a = null, b = null;
+            int m = 0;
+            bool isInt = false;
+            Func<int, bool, uint, double?> kind = (i, isI, tag) =>
+            {
+                uint id = tag | ((uint)I(p[i]) & 0xFFFF);
+                string hh;
+                var r = Read(id, VarName(id), isI, out hh);
+                if (h1.Length == 0) h1 = hh; else h2 = hh;
+                return r;
+            };
+            Func<int, bool, double?> rv = (i, isI) =>
+            {
+                string hh;
+                var r = ReadVar(p[i], isI, out hh);
+                if (h1.Length == 0) h1 = hh; else h2 = hh;
+                return r;
+            };
+            switch (c.Ident)
+            {
+                case INT_VAR_CMP: if (p.Count < 3) return null; isInt = true; a = rv(0, true); m = I(p[1]); b = I(p[2]); break;
+                case FLOAT_VAR_CMP: if (p.Count < 3) return null; a = rv(0, false); m = I(p[1]); b = F(p[2]); break;
+                case FLOAT_VAR_CMP_VAR: if (p.Count < 3) return null; a = rv(0, false); m = I(p[1]); b = rv(2, false); break;
+                case INT_VAR_CMP_VAR: if (p.Count < 3) return null; isInt = true; a = rv(0, true); m = I(p[1]); b = rv(2, true); break;
+                case INT_VAR_CMP_TYPE: if (p.Count < 3) return null; isInt = true; a = rv(0, true); m = I(p[1]); b = kind(2, true, KIND_INT); break;
+                case FLOAT_VAR_CMP_TYPE: if (p.Count < 3) return null; a = rv(0, false); m = I(p[1]); b = kind(2, false, KIND_FLOAT); break;
+                case INT_CMP: if (p.Count < 3) return null; isInt = true; a = kind(0, true, KIND_INT); m = I(p[1]); b = F(p[2]); break;
+                case INT_CMP_VAR: if (p.Count < 3) return null; isInt = true; a = kind(0, true, KIND_INT); m = I(p[1]); b = rv(2, true); break;
+                case INT_CMP_TYPE_TYPE: if (p.Count < 3) return null; isInt = true; a = kind(0, true, KIND_INT); m = I(p[1]); b = kind(2, true, KIND_INT); break;
+                case FLOAT_CMP: if (p.Count < 3) return null; a = kind(0, false, KIND_FLOAT); m = I(p[1]); b = F(p[2]); break;
+                case FLOAT_CMP_VAR: if (p.Count < 3) return null; a = kind(0, false, KIND_FLOAT); m = I(p[1]); b = rv(2, false); break;
+                case CONST_CMP: if (p.Count < 3) return null; a = F(p[0]); m = I(p[1]); b = F(p[2]); break;
+                case IS_FLAG:
+                case INT_NONZERO:
+                    if (p.Count < 1) return null;
+                    a = rv(0, true); m = 1; b = 0; isInt = true; break;
+                case INPUT_CMP:
+                    {
+                        if (p.Count < 4) return null;
+                        uint id = INPUT | (((uint)I(p[0]) & 0xFF) << 8) | ((uint)I(p[1]) & 0xFF);
+                        string hh;
+                        a = Read(id, VarName(id), false, out hh); h1 = hh;
+                        m = I(p[2]); b = F(p[3]);
+                        break;
+                    }
+                case IS_RANDOM: how = "random (" + (p.Count > 0 ? F(p[0]).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : "?") + ")"; return null;
+                default: how = "the game's sound state"; return null;
+            }
+            how = h1 + (h2.Length > 0 ? ", " + h2 : "");
+            if (!a.HasValue || !b.HasValue) return null;
+            double x = a.Value, y = b.Value;
+            if (isInt) { x = Math.Truncate(x); y = Math.Truncate(y); }
+            return Compare(x, m, y);
+        }
+
+        /// <summary>A block's outcome: forced in the panel, else the compare's result, else the default (If conditions
+        /// true). Recorded on its site.</summary>
+        bool Decide(ACMDCommand c, bool? auto, string autoHow)
+        {
+            var R = Root;
+            ConditionSite site;
+            R.siteOf.TryGetValue(c, out site);
+            bool forced, outcome;
+            string how;
+            if (site != null && R.ConditionOverrides.TryGetValue(site.Key, out forced)) { outcome = forced; how = "forced " + (forced ? "true" : "false"); }
+            else if (auto.HasValue) { outcome = auto.Value; how = "auto: " + autoHow; }
+            else { outcome = ConditionsTrue; how = "not known (" + (autoHow.Length > 0 ? autoHow : "nothing to read") + "): the default, " + (ConditionsTrue ? "true" : "false"); }
+            if (site != null)
+            {
+                if (outcome) site.TimesTrue++; else site.TimesFalse++;
+                site.LastHow = how;
+                if (site.Seen.Count < 40) site.Seen.Add("frame " + gameFrame + ": " + (outcome ? "true" : "false") + " (" + how + ")");
+            }
+            return outcome;
+        }
+
+        /// <summary>Show all outcomes: the move run once per combination of the reached conditions not forced (the first 6:
+        /// up to 64 runs), each frame's hitboxes (states, from the first run) replaced by the ones of every run, each marked
+        /// with the outcomes it comes out under ("C1 T, C2 F | ..." or "every outcome").</summary>
+        public static void AllOutcomes(List<FrameState> states, List<ConditionSite> sites, Dictionary<string, bool> forced,
+                                       Func<Dictionary<string, bool>, List<FrameState>> run, out string note)
+        {
+            note = "";
+            var free = sites.Where(x => x.TimesTrue + x.TimesFalse > 0 && !forced.ContainsKey(x.Key)).ToList();
+            if (free.Count == 0) return;
+            bool cut = free.Count > 6;
+            if (cut) free = free.Take(6).ToList();
+            int combos = 1 << free.Count;
+            var ic = System.Globalization.CultureInfo.InvariantCulture;
+            var merged = new List<Dictionary<string, Tuple<HitboxData, List<string>>>>();
+            for (int i = 0; i < states.Count; i++) merged.Add(new Dictionary<string, Tuple<HitboxData, List<string>>>());
+            for (int m = 0; m < combos; m++)
+            {
+                var ov = new Dictionary<string, bool>(forced);
+                var label = new List<string>();
+                for (int k = 0; k < free.Count; k++)
+                {
+                    bool v = (m >> k & 1) != 0;
+                    ov[free[k].Key] = v;
+                    label.Add("C" + free[k].Number + (v ? " T" : " F"));
+                }
+                var r = run(ov);
+                for (int i = 0; i < states.Count && i < r.Count; i++)
+                    foreach (var h in r[i].Hitboxes)
+                    {
+                        string sig = string.Format(ic, "{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}|{10}|{11}|{12}|{13}|{14}|{15}|{16}|{17}|{18}",
+                            h.Id, h.Grab, h.Command, h.Bone, h.Damage, h.Angle, h.KBG, h.WBKB, h.BKB, h.Size, h.X, h.Y, h.Z, h.X2, h.Y2, h.Z2, h.KBMin, h.KBMax, h.Hold);
+                        Tuple<HitboxData, List<string>> t;
+                        if (!merged[i].TryGetValue(sig, out t)) merged[i][sig] = t = Tuple.Create(h, new List<string>());
+                        t.Item2.Add(string.Join(", ", label.ToArray()));
+                    }
+            }
+            for (int i = 0; i < states.Count; i++)
+                states[i].Hitboxes = merged[i].Values.Select(t =>
+                {
+                    var h = t.Item1.Clone();
+                    h.Outcome = t.Item2.Count == combos ? "every outcome" : string.Join(" | ", t.Item2.ToArray());
+                    return h;
+                }).ToList();
+            note = string.Format("  All outcomes: {0} runs ({1}){2}.", combos, string.Join(", ", free.Select(x => "C" + x.Number).ToArray()),
+                cut ? "; the conditions after the 6th stay as set" : "");
+        }
+
+        /// <summary>The variable commands' effect on the values the compares read (SET_INT / ADD_INT / INC_INT /
+        /// ON_FLAG / OFF_FLAG / SET_FLOAT / SUB_FLOAT_2, New_Var's initial value; a _Get command's variable: read from the
+        /// game, not known here). ADD_FLOAT does nothing in this game (docs).</summary>
+        void TrackVariables(ACMDCommand c, IList<object> p)
+        {
+            Func<int, uint> id = i => (uint)I(p[i]);
+            double? v;
+            switch (c.Ident)
+            {
+                case SET_INT: if (p.Count >= 2) condVars[id(1)] = I(p[0]); return;
+                case ADD_INT: if (p.Count >= 2) condVars[id(1)] = condVars.TryGetValue(id(1), out v) && v.HasValue ? v + I(p[0]) : null; return;
+                case INC_INT: if (p.Count >= 1) condVars[id(0)] = condVars.TryGetValue(id(0), out v) && v.HasValue ? v + 1 : null; return;
+                case ON_FLAG: if (p.Count >= 1) condVars[id(0)] = 1; return;
+                case OFF_FLAG: if (p.Count >= 1) condVars[id(0)] = 0; return;
+                case SET_FLOAT: if (p.Count >= 2) condVars[id(1)] = F(p[0]); return;
+                case SUB_FLOAT_2:
+                    if (p.Count >= 2)
+                    {
+                        double? s2;
+                        condVars[id(0)] = condVars.TryGetValue(id(0), out v) && v.HasValue && condVars.TryGetValue(id(1), out s2) && s2.HasValue ? v - s2 : null;
+                    }
+                    return;
+                case NEW_VAR: if (p.Count >= 3 && !condVars.ContainsKey(id(0))) condVars[id(0)] = F(p[2]); return;
+            }
+            string name = null;
+            try { name = c.Name; } catch (Exception) { }
+            if (name != null && name.EndsWith("_Get"))
+            {
+                string[] syn = null;
+                try { syn = c.ParamSyntax; } catch (Exception) { }
+                if (syn != null)
+                    for (int i = 0; i < syn.Length && i < p.Count; i++)
+                        if (syn[i].Trim().StartsWith("Variable"))
+                            condVars[(uint)I(p[i])] = null;
+            }
         }
 
         // ---- the effect script's commands (v1.5.0): effects, sword trails, screen events ------------------------------
@@ -1135,13 +1663,15 @@ namespace Sm4shCommand.Viewer
                             Texture1 = d.T1 >= 0 ? it(d.T1) : d.T1W >= 0 ? -1 : 0, Texture2 = d.T2 >= 0 ? it(d.T2) : d.T2W >= 0 ? -1 : 0,
                             Shader = d.Shader >= 0 ? it(d.Shader) : 1,
                         };
+                        if (fs.Trails.Any(x => x.Held && x.EndFrame < 0)) break;     // v1.7.37: Effect_Loop 2 holds one
+                        t.Held = loopMode == 2;
                         foreach (var o in fs.Trails.Where(x => x.EndFrame < 0)) o.EndFrame = r.gameFrame;   // one at a time
                         fs.Trails.Add(t);
                         fs.AllTrails.Add(t);
                         break;
                     }
                 case FxKind.TrailOff:
-                    foreach (var t in fs.Trails.Where(x => x.EndFrame < 0))
+                    foreach (var t in fs.Trails.Where(x => x.EndFrame < 0 && !x.Held))
                     {
                         t.EndFrame = r.gameFrame;
                         t.Fade = Math.Max(0, it(d.Fade));

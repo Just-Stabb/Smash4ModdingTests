@@ -66,6 +66,7 @@ namespace Sm4shCommand.Viewer
     {
         public float Damage, StaleMultiplier, TargetPercentAfter, KB, Angle, LaunchSpeed, LaunchSpeedX, LaunchSpeedY;
         public float KBUnlimited;           // the knockback without the hitbox's KBMin / KBMax (x the launch rate)
+        public string Hold;                 // v1.7.37: Hitbox_Hold's effect on this hit (null: none)
         public string KBLimit;              // null, "raised to KBMin" or "capped at KBMax
         public int Hitstun, Faf, AttackerHitlag, TargetHitlag, ShieldStun, ShieldHitlag, AirdodgeCancel, AerialCancel;
         public bool Tumble, Spike;
@@ -74,6 +75,7 @@ namespace Sm4shCommand.Viewer
         internal double PathAngle, PathX, PathY;   // what the trajectory was made from (Retime redoes it)
         internal FighterAttributes PathTarget;
         internal bool PathElectric;
+        internal bool PathHeldGround;       // v1.7.37: held on the ground (Hitbox_Hold): the path stays at the start
         public List<int[]> TargetStops = new List<int[]>();  // extra hitstop during hitstun: {frame of hitstun, frames}
         public List<int[]> AttackerStops = new List<int[]>(); // the attacker frozen after script frame: {frame, frames} (its hitlag first)
         public List<string> ScriptNotes = new List<string>();
@@ -192,6 +194,16 @@ namespace Sm4shCommand.Viewer
                 hx = Math.Max(-100, Math.Min(total * Math.Cos(angle * Math.PI / 180), 100));
                 vy = Math.Max(-100, Math.Min(total * Math.Sin(angle * Math.PI / 180), 10));
             }
+            // v1.7.37: Hitbox_Hold (exe_v46y_hold): mode 2 moves no victim (gravity still pulls an airborne one), mode 1 a
+            // grounded victim the hit doesn't launch upward; everything else is the hit's own
+            bool held = h.Hold == 2 || (h.Hold == 1 && !aerial && vy <= 0);
+            if (held)
+            {
+                res.Hold = h.Hold == 2 ? "Hitbox_Hold 2: no launch travel" : "Hitbox_Hold 1: grounded, not launched upward: stays put";
+                hx = 0; vy = 0;
+            }
+            else if (h.Hold == 1)
+                res.Hold = "Hitbox_Hold 1: not held (" + (aerial ? "the target is in the air" : "launched upward") + ")";
             res.KB = (float)kb;
             res.Angle = (float)angle;
             res.Tumble = tumble;
@@ -212,6 +224,9 @@ namespace Sm4shCommand.Viewer
             res.PathAngle = angle; res.PathX = Math.Abs(hx); res.PathY = Math.Abs(vy); res.PathTarget = t; res.PathElectric = h.Electric;
             int ad, ae;
             res.Path = Trajectory(res.Hitstun, angle, Math.Abs(hx), Math.Abs(vy), t, h.Electric, out ad, out ae);
+            res.PathHeldGround = held && !aerial;
+            if (res.PathHeldGround)
+                for (int i = 0; i < res.Path.Count; i++) res.Path[i] = new[] { 0f, 0f };     // held on the ground: no travel
             res.AirdodgeCancel = res.FinalAirdodgeCancel = ad;
             res.AerialCancel = res.FinalAerialCancel = ae;
             res.FinalHitstun = res.Hitstun;
@@ -269,6 +284,8 @@ namespace Sm4shCommand.Viewer
             if (r.PathTarget == null) return;
             int ad, ae;
             r.Path = Trajectory(r.FinalHitstun, r.PathAngle, r.PathX, r.PathY, r.PathTarget, r.PathElectric, out ad, out ae);
+            if (r.PathHeldGround)
+                for (int i = 0; i < r.Path.Count; i++) r.Path[i] = new[] { 0f, 0f };
             r.FinalAirdodgeCancel = ad + FrozenBefore(r, ad);
             r.FinalAerialCancel = ae + FrozenBefore(r, ae);
         }
@@ -305,13 +322,19 @@ namespace Sm4shCommand.Viewer
             foreach (var w in writes)
             {
                 uint v = w.Variable;
+                if (v == 0)
+                {
+                    // v1.7.37: Status_Set (and the target forms the preview can't follow) after the hit: listed
+                    if (w.Note != null && w.GameFrame >= hitFrame) r.ScriptNotes.Add("frame " + w.GameFrame + ": " + w.Note + " (listed: not simulated)");
+                    continue;
+                }
                 bool target = v >= OPP && v < OPP + 8 || v >= LASTHIT && v < LASTHIT + 8, self = v >= SELF && v < SELF + 8;
                 if (!target && !self) continue;
                 int q = (int)(v & 7);
                 bool after = w.GameFrame > hitFrame;
                 int real = after ? w.GameFrame + attackerLag + selfExtra : w.GameFrame;
                 string who = v >= LASTHIT && v < LASTHIT + 8 ? "LASTHIT" : v >= OPP && v < OPP + 8 ? "OPP" : "SELF";
-                string at = string.Format(CultureInfo.InvariantCulture, "frame {0}: {1}", w.GameFrame, who);
+                string at = string.Format(CultureInfo.InvariantCulture, "frame {0}: {1}", w.GameFrame, w.Note != null ? w.Note + " as " + who : who);
                 if (self)
                 {
                     if ((q == HITSTOP || q == HITSTOP_SHAKE) && w.Value > 0 && w.GameFrame >= hitFrame)

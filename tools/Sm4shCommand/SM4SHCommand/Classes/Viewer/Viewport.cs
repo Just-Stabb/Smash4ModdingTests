@@ -43,7 +43,6 @@ namespace Sm4shCommand.Viewer
         public bool Flip;                   // the scene turned round (the fighter facing left), as the game turns it
         public int SelectedEffect = -1;     // EffectData.Index
         public Func<EffectData, string> EffectLabel;
-        public List<float> TrailFrames = new List<float>();   // animation frames of the game frames before this one
                                                               // (newest first), for the trails' history
 
         float yaw, pitch, zoom = 9f, panX, panY;
@@ -489,19 +488,25 @@ namespace Sm4shCommand.Viewer
                 var pa = Project(a, r, u, out d);
                 var pb = Project(b, r, u, out d);
                 float rad = Math.Max(1.5f, hb.Size * zoom);
-                var col = hb.Windbox ? Color.FromArgb(255, 255, 255) : HitboxColors[((hb.Id % 8) + 8) % 8];
+                var col = hb.Grab ? Color.FromArgb(150, 60, 200) : hb.Windbox ? Color.FromArgb(255, 255, 255) : HitboxColors[((hb.Id % 8) + 8) % 8];
+                // v1.7.37: a very long capsule (Giga Mac's 1100-unit line: ~10000 pixels) is cut to the view first (GDI+
+                // draws nothing, or slowly, that far out); an end circle off the view is left out
+                var view = new RectangleF(-rad - 4, -rad - 4, Width + 2 * rad + 8, Height + 2 * rad + 8);
+                PointF ca = pa, cb = pb;
+                bool inA = view.Contains(pa), inB = view.Contains(pb);
+                if (hb.Extended ? !ClipSegment(view, ref ca, ref cb) : !inA) continue;
                 using (var path = new GraphicsPath())
                 {
-                    path.AddEllipse(pa.X - rad, pa.Y - rad, rad * 2, rad * 2);
+                    if (inA) path.AddEllipse(pa.X - rad, pa.Y - rad, rad * 2, rad * 2);
                     if (hb.Extended)
                     {
-                        path.AddEllipse(pb.X - rad, pb.Y - rad, rad * 2, rad * 2);
-                        float dx = pb.X - pa.X, dy = pb.Y - pa.Y, l = (float)Math.Sqrt(dx * dx + dy * dy);
+                        if (inB) path.AddEllipse(pb.X - rad, pb.Y - rad, rad * 2, rad * 2);
+                        float dx = cb.X - ca.X, dy = cb.Y - ca.Y, l = (float)Math.Sqrt(dx * dx + dy * dy);
                         if (l > 0.01f)
                         {
                             float nx = -dy / l * rad, ny = dx / l * rad;
-                            path.AddPolygon(new[] { new PointF(pa.X + nx, pa.Y + ny), new PointF(pb.X + nx, pb.Y + ny),
-                                                    new PointF(pb.X - nx, pb.Y - ny), new PointF(pa.X - nx, pa.Y - ny) });
+                            path.AddPolygon(new[] { new PointF(ca.X + nx, ca.Y + ny), new PointF(cb.X + nx, cb.Y + ny),
+                                                    new PointF(cb.X - nx, cb.Y - ny), new PointF(ca.X - nx, ca.Y - ny) });
                         }
                     }
                     path.FillMode = FillMode.Winding;
@@ -510,7 +515,7 @@ namespace Sm4shCommand.Viewer
                     using (var pen = new Pen(Color.FromArgb(hb.Id == SelectedHitbox ? 255 : 170, Darker(col)), hb.Id == SelectedHitbox ? 2.5f : 1f))
                         g.DrawPath(pen, path);
                 }
-                if (ShowAngles)
+                if (ShowAngles && !hb.Grab && inA)
                 {
                     float len = rad + 10;
                     if (hb.Angle == 361)
@@ -525,6 +530,56 @@ namespace Sm4shCommand.Viewer
                     }
                 }
             }
+        }
+
+        /// <summary>(v1.7.37) Liang-Barsky: the part of segment a-b inside rect; false when none of it is.</summary>
+        static bool ClipSegment(RectangleF rect, ref PointF a, ref PointF b)
+        {
+            float t0 = 0, t1 = 1, dx = b.X - a.X, dy = b.Y - a.Y;
+            float[] pp = { -dx, dx, -dy, dy };
+            float[] qq = { a.X - rect.Left, rect.Right - a.X, a.Y - rect.Top, rect.Bottom - a.Y };
+            for (int i = 0; i < 4; i++)
+            {
+                if (pp[i] == 0) { if (qq[i] < 0) return false; continue; }
+                float t = qq[i] / pp[i];
+                if (pp[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+                else { if (t < t0) return false; if (t < t1) t1 = t; }
+            }
+            var a0 = a;
+            a = new PointF(a0.X + dx * t0, a0.Y + dy * t0);
+            b = new PointF(a0.X + dx * t1, a0.Y + dy * t1);
+            return true;
+        }
+
+        /// <summary>(v1.7.37) Zoom and pan so every hitbox of the given frames (ends and size) is in view, the fighter too.
+        /// For very long hitboxes the fighter gets small; the mouse wheel zooms back in (to 1000x farther out than before).</summary>
+        public void FitHitboxes(IEnumerable<FrameState> frames)
+        {
+            if (Assets == null || Width <= 0 || Height <= 0) return;
+            float[] r, u, f;
+            Axes(out r, out u, out f);
+            float x0 = -8, x1 = 8, y0 = 0, y1 = 20;
+            foreach (var fr in frames)
+            {
+                var w = Assets.Skeleton.World(Animation, Math.Max(0, fr.AnimFrame));
+                foreach (var hb in fr.Hitboxes)
+                {
+                    int bi = Assets.Skeleton.ScriptBone(hb.Bone);
+                    if (bi < 0 || bi >= w.Length) continue;
+                    var m = w[bi].ClearScale();
+                    foreach (var p in hb.Extended ? new[] { m.Transform(hb.X, hb.Y, hb.Z), m.Transform(hb.X2, hb.Y2, hb.Z2) } : new[] { m.Transform(hb.X, hb.Y, hb.Z) })
+                    {
+                        float x = p[0] * r[0] + p[1] * r[1] + p[2] * r[2], y = p[0] * u[0] + p[1] * u[1] + p[2] * u[2];
+                        x0 = Math.Min(x0, x - hb.Size); x1 = Math.Max(x1, x + hb.Size);
+                        y0 = Math.Min(y0, y - hb.Size); y1 = Math.Max(y1, y + hb.Size);
+                    }
+                }
+            }
+            zoom = Math.Max(0.01f, Math.Min(80f, 0.9f * Math.Min(Width / (x1 - x0), Height / (y1 - y0))));
+            panX = -(x0 + x1) / 2 * zoom;
+            panY = (y0 + y1) / 2 * zoom - Height * 0.22f;
+            viewMoved = true;
+            Invalidate();
         }
 
         static Color Darker(Color c) { return Color.FromArgb(c.R * 6 / 10, c.G * 6 / 10, c.B * 6 / 10); }
@@ -662,6 +717,8 @@ namespace Sm4shCommand.Viewer
             return true;
         }
 
+        /// <summary>Level 1's trail band (a trail without its textures): the game's points (TrailSim), shaded by the game's
+        /// vertex alpha ((1 - t) x fade), the blade drawn on its newest point.</summary>
         void DrawTrails(Graphics g, float[] r, float[] u)
         {
             if (Frame == null || Frame.Trails == null) return;
@@ -669,24 +726,21 @@ namespace Sm4shCommand.Viewer
             foreach (var t in Frame.Trails)
             {
                 if (ShowParticles && texturedTrails.Contains(t.Index)) continue;     // drawn textured (v1.6.0)
-                float[] a, b;
-                bool fading = t.EndFrame >= 0 && Frame.GameFrame >= t.EndFrame;
-                // the history: the blade on the frames before, back to the trail's start (BlurLength of them, at
-                // least 4, at most 12), fading out
-                int n = Math.Min(Math.Max(4, Math.Min(t.Blur, 12)), Math.Max(0, Frame.GameFrame - t.StartFrame));
+                var sim = SimTrail(t);
+                if (sim == null) continue;
+                var rows = sim.Rows();
                 var pts = new List<PointF[]>();
-                if (!fading && TrailPoints(t, AnimFrame, out a, out b))
-                    pts.Add(new[] { Project(a, r, u, out d), Project(b, r, u, out d) });
-                for (int k = 0; k < n && k < TrailFrames.Count; k++)
-                    if (TrailPoints(t, TrailFrames[k], out a, out b))
-                        pts.Add(new[] { Project(a, r, u, out d), Project(b, r, u, out d) });
+                foreach (var row in rows)
+                    pts.Add(new[] { Project(new[] { row.AX, row.AY, row.AZ }, r, u, out d), Project(new[] { row.BX, row.BY, row.BZ }, r, u, out d) });
                 for (int k = 0; k + 1 < pts.Count; k++)
                 {
-                    int alpha = Math.Max(10, 120 - 110 * k / Math.Max(1, pts.Count - 1));
+                    float va = (1 - (rows[k].T + rows[k + 1].T) / 2) * sim.Fade;
+                    int alpha = Math.Max(0, Math.Min(255, (int)(150 * va)));
+                    if (alpha == 0) continue;
                     using (var br = new SolidBrush(Color.FromArgb(alpha, 255, 200, 60)))
                         g.FillPolygon(br, new[] { pts[k][0], pts[k][1], pts[k + 1][1], pts[k + 1][0] });
                 }
-                if (pts.Count > 0 && !fading)
+                if (pts.Count > 0 && sim.Fade >= 1)
                     using (var pen = new Pen(Color.FromArgb(230, 200, 120, 0), 2.5f))
                         g.DrawLine(pen, pts[0][0], pts[0][1]);
             }
@@ -760,7 +814,7 @@ namespace Sm4shCommand.Viewer
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             viewMoved = true;
-            zoom = Math.Max(1f, Math.Min(80f, zoom * (e.Delta > 0 ? 1.15f : 1 / 1.15f)));
+            zoom = Math.Max(0.01f, Math.Min(80f, zoom * (e.Delta > 0 ? 1.15f : 1 / 1.15f)));
             Invalidate();
         }
 

@@ -145,6 +145,24 @@ namespace Sm4shCommand.GUI
         readonly CheckBox aerial = new CheckBox { Text = "Target in the air", AutoSize = true };
         readonly CheckBox useDI = new CheckBox { Text = "DI at", AutoSize = true };
         readonly TextBox results = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, Font = new Font(FontFamily.GenericMonospace, 8.5f) };
+        // v1.7.37: the picked hitbox's every property; the Conditions tab (each True / False / Is_Bool block the move's scripts
+        // test, Auto / True / False, the variables they read, Show all outcomes)
+        readonly TextBox details = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font(FontFamily.GenericMonospace, 8.5f) };
+        readonly DataGridView condGrid = new DataGridView
+        {
+            Dock = DockStyle.Fill, AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells,
+        };
+        readonly DataGridView varGrid = new DataGridView
+        {
+            Dock = DockStyle.Bottom, Height = 150, AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false,
+            MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells,
+        };
+        readonly CheckBox allOutcomes = new CheckBox { Text = "Show all outcomes", AutoSize = true };
+        readonly Label condNote = new Label { AutoSize = true, Padding = new Padding(4, 6, 4, 0), ForeColor = Color.DimGray };
+        readonly Dictionary<string, bool> condOverrides = new Dictionary<string, bool>();
+        readonly Dictionary<uint, double> varOverrides = new Dictionary<uint, double>();
+        bool condFilling;
 
         static NumericUpDown Num(decimal min, decimal max, decimal val, int dec = 1)
         {
@@ -393,13 +411,21 @@ namespace Sm4shCommand.GUI
             var tabs = new TabControl { Dock = DockStyle.Fill };
             tabsRight = tabs;
             var hbTab = new TabPage("Hitboxes");
-            hbTab.Controls.Add(grid);
+            var hbSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
+            hbSplit.Panel1.Controls.Add(grid);
+            hbSplit.Panel2.Controls.Add(details);
+            hbTab.Controls.Add(hbSplit);
+            hbTab.Layout += (o, e) => { if (hbSplit.Height > 120 && !hbSplit.Tag.Equals(true)) { hbSplit.SplitterDistance = hbSplit.Height / 2; hbSplit.Tag = true; } };
+            hbSplit.Tag = false;
+            var condTab = new TabPage("Conditions");
+            BuildConditions(condTab);
             var fxTab = new TabPage("Effects");
             fxTab.Controls.Add(fxGrid);
             fxTab.Controls.Add(allFx);
             allFx.Dock = DockStyle.Bottom;
             tabs.TabPages.Add(hbTab);
             tabs.TabPages.Add(fxTab);
+            tabs.TabPages.Add(condTab);
             partsTab = new TabPage("Model parts");
             BuildParts(partsTab);
             tabs.TabPages.Add(partsTab);
@@ -420,6 +446,7 @@ namespace Sm4shCommand.GUI
             {
                 if (filling) return;
                 view.SelectedHitbox = grid.SelectedRows.Count > 0 ? (int)grid.SelectedRows[0].Cells[0].Value : -1;
+                details.Text = HitboxDetails(grid.SelectedRows.Count > 0 ? grid.SelectedRows[0].Tag as HitboxData : null);
                 Calc();
             };
 
@@ -468,6 +495,9 @@ namespace Sm4shCommand.GUI
             tools.Controls.Add(meshes);
             tools.Controls.Add(enemyButton);
             tools.Controls.Add(commonButton);
+            var fitButton = new Button { Text = "Fit hitboxes", AutoSize = true };
+            fitButton.Click += (o, e) => view.FitHitboxes(frames);     // v1.7.37: long ones (Giga Mac's line) in view
+            tools.Controls.Add(fitButton);
         }
 
         /// <summary>Meshes..: the Model parts tab (v1.6.2; it replaces the old mesh dialog).</summary>
@@ -621,13 +651,17 @@ namespace Sm4shCommand.GUI
             // v1.7.2: the move's four scripts run together, as the game runs them (HitboxRunner.Others): the hitboxes,
             // body states, effects, trails, overlays and visibility commands of every one of them, each script with its own
             // frame cursor on the motion's rate
-            var runner = new HitboxRunner
+            var others = OtherScripts();
+            Func<Dictionary<string, bool>, HitboxRunner> make = ov => new HitboxRunner
             {
                 ConditionsTrue = ifTrue.Checked, UseFrameSpeed = frameSpeed.Checked, GetScript = getScript, OneShotLife = LifeOf,
-                Others = OtherScripts(),
+                Others = others, ConditionOverrides = ov, VariableValues = varOverrides,
             };
+            var runner = make(condOverrides);
             // enough game frames for the whole animation (slowed down by Set_Frame_Duration), or 120
             probe = runner.Run(cmds ?? new List<ICommand>(), 600);
+            FillConditions(runner);
+            if (allOutcomes.Checked) AllOutcomes(runner, make, cmds ?? new List<ICommand>());
             allEffects = runner.AllEffects;
             allTrails = runner.AllTrails;
             int n = probe.Count;
@@ -668,9 +702,6 @@ namespace Sm4shCommand.GUI
             float af = Math.Max(0, f.AnimFrame);
             if (anim != null && anim.Frames > 0) af = Math.Min(af, anim.Frames - 1);   // holds its last frame after the end
             view.AnimFrame = af;
-            view.TrailFrames = new List<float>();
-            for (int i = ScriptIndex() - 1; i >= 0 && view.TrailFrames.Count < 16; i--)
-                view.TrailFrames.Add(Math.Max(0, frames[i].AnimFrame));
             FillEffects(f);
             ApplyParts(f, af);
             UpdateLabel(f, af);
@@ -679,13 +710,14 @@ namespace Sm4shCommand.GUI
             grid.SuspendLayout();
             grid.Rows.Clear();
             if (grid.Columns.Count == 0)
-                foreach (var c in new[] { "ID", "Damage", "Angle", "KBG", "WBKB", "BKB", "Size", "Bone", "Hitlag", "SDI", "Effect", "Extras", "Command" })
+                foreach (var c in new[] { "ID", "Damage", "Angle", "KBG", "WBKB", "BKB", "Size", "Bone", "Hitlag", "SDI", "Shield", "Effect", "Extras", "Command", "Outcome" })
                     grid.Columns.Add(c, c);
             foreach (var h in f.Hitboxes)
             {
-                int r = grid.Rows.Add(h.Id, h.Damage, h.Angle, h.KBG, h.WBKB, h.BKB, h.Size, "0x" + h.Bone.ToString("X"), h.Hitlag, h.SDI, h.Effect, h.ExtrasText,
-                                     h.Script != "game" ? h.Command + " (" + h.Script + " script)" : h.Command);   // v1.7.2
-                var hc = Viewport.HitboxColors[((h.Id % 8) + 8) % 8];   // a light tint (cells can't be see-through)
+                int r = grid.Rows.Add(h.Id, h.Damage, h.Angle, h.KBG, h.WBKB, h.BKB, h.Size, "0x" + h.Bone.ToString("X"), h.Hitlag, h.SDI, h.ShieldDamage, h.Effect, h.ExtrasText,
+                                     (h.Grab ? "grab box: " : "") + (h.Script != "game" ? h.Command + " (" + h.Script + " script)" : h.Command), h.Outcome);   // v1.7.2
+                grid.Rows[r].Tag = h;
+                var hc = h.Grab ? Color.FromArgb(150, 60, 200) : Viewport.HitboxColors[((h.Id % 8) + 8) % 8];   // a light tint (cells can't be see-through)
                 grid.Rows[r].DefaultCellStyle.BackColor = Color.FromArgb(255 - (255 - hc.R) * 3 / 10, 255 - (255 - hc.G) * 3 / 10, 255 - (255 - hc.B) * 3 / 10);
             }
             grid.ClearSelection();
@@ -696,7 +728,169 @@ namespace Sm4shCommand.GUI
             grid.ResumeLayout();
             filling = false;
             view.SelectedHitbox = grid.SelectedRows.Count > 0 ? (int)grid.SelectedRows[0].Cells[0].Value : sel;
+            details.Text = HitboxDetails(grid.SelectedRows.Count > 0 ? grid.SelectedRows[0].Tag as HitboxData : null);
             Calc();
+        }
+
+        // ---- v1.7.37: conditions ----------------------------------------------------------------------------------------
+
+        /// <summary>The Conditions tab: every True / False / Is_Bool block of the move's scripts (and the scripts they call)
+        /// with what it tests, Auto / True / False, and how it came out; the variables / game values the tests read, each
+        /// with a value to give (blank: not known); Show all outcomes.</summary>
+        void BuildConditions(TabPage page)
+        {
+            foreach (var c in new[] { "#", "Script", "Test", "Block" })
+                condGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = c, HeaderText = c, ReadOnly = true });
+            var mode = new DataGridViewComboBoxColumn { Name = "Outcome", HeaderText = "Outcome", FlatStyle = FlatStyle.Flat, Width = 70 };
+            mode.Items.AddRange("Auto", "True", "False");
+            condGrid.Columns.Add(mode);
+            condGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Result", HeaderText = "Result (last time reached)", ReadOnly = true });
+            condGrid.CurrentCellDirtyStateChanged += (o, e) => { if (condGrid.IsCurrentCellDirty) condGrid.CommitEdit(DataGridViewDataErrorContexts.Commit); };
+            condGrid.CellValueChanged += (o, e) =>
+            {
+                if (condFilling || e.RowIndex < 0 || condGrid.Columns[e.ColumnIndex].Name != "Outcome") return;
+                var row = condGrid.Rows[e.RowIndex];
+                string key = row.Tag as string, v = row.Cells["Outcome"].Value as string;
+                if (key == null) return;
+                if (v == "True") condOverrides[key] = true;
+                else if (v == "False") condOverrides[key] = false;
+                else condOverrides.Remove(key);
+                Rerun();
+            };
+            condGrid.DataError += (o, e) => { e.ThrowException = false; };
+            foreach (var c in new[] { "Variable", "Value", "Read as" })
+                varGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = c, HeaderText = c, ReadOnly = c != "Value" });
+            varGrid.CellEndEdit += (o, e) =>
+            {
+                if (condFilling || e.RowIndex < 0) return;
+                var row = varGrid.Rows[e.RowIndex];
+                if (!(row.Tag is uint)) return;
+                uint id = (uint)row.Tag;
+                string t = (Convert.ToString(row.Cells["Value"].Value) ?? "").Trim();
+                double v;
+                if (t.Length == 0) varOverrides.Remove(id);
+                else if (double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) varOverrides[id] = v;
+                else return;
+                BeginInvoke((Action)Rerun);
+            };
+            var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true };
+            var reset = new Button { Text = "All Auto", AutoSize = true };
+            reset.Click += (o, e) => { condOverrides.Clear(); varOverrides.Clear(); Rerun(); };
+            top.Controls.Add(allOutcomes);
+            top.Controls.Add(reset);
+            top.Controls.Add(condNote);
+            allOutcomes.CheckedChanged += (o, e) => Rerun();
+            var varLabel = new Label { Dock = DockStyle.Bottom, Height = 18, Text = "Values the tests read (blank: not known, the game sets it; type one to use it):" };
+            page.Controls.Add(condGrid);
+            page.Controls.Add(varLabel);
+            page.Controls.Add(varGrid);
+            page.Controls.Add(top);
+        }
+
+        void FillConditions(HitboxRunner runner)
+        {
+            condFilling = true;
+            condGrid.Rows.Clear();
+            foreach (var site in runner.Sites)
+            {
+                bool forced;
+                string mode = condOverrides.TryGetValue(site.Key, out forced) ? (forced ? "True" : "False") : "Auto";
+                int r = condGrid.Rows.Add("C" + site.Number, site.Kind, site.Test, site.Block, mode,
+                    site.TimesTrue + site.TimesFalse == 0 ? "not reached" :
+                    string.Format("{0} ({1}x true, {2}x false)", site.LastHow, site.TimesTrue, site.TimesFalse));
+                condGrid.Rows[r].Tag = site.Key;
+                condGrid.Rows[r].Cells["Result"].ToolTipText = string.Join("\n", site.Seen.ToArray());
+            }
+            varGrid.Rows.Clear();
+            foreach (var tv in runner.Tested.Values.OrderBy(x => x.Name))
+            {
+                double given;
+                int r = varGrid.Rows.Add(tv.Name, varOverrides.TryGetValue(tv.Id, out given) ? given.ToString("R", CultureInfo.InvariantCulture) : "",
+                                         tv.Value.HasValue && !varOverrides.ContainsKey(tv.Id)
+                                             ? tv.Value.Value.ToString("0.###", CultureInfo.InvariantCulture) + " (" + tv.Source + ")" : tv.Source);
+                varGrid.Rows[r].Tag = tv.Id;
+            }
+            condNote.Text = runner.Sites.Count == 0 ? "No conditions in this move's scripts." :
+                string.Format("{0} conditions; not known ones follow \"If conditions true\".", runner.Sites.Count);
+            condFilling = false;
+        }
+
+        /// <summary>Show all outcomes (HitboxRunner.AllOutcomes): each frame's hitboxes from every combination of the
+        /// reached, not forced conditions, each marked with the outcomes it comes out under.</summary>
+        void AllOutcomes(HitboxRunner baseRun, Func<Dictionary<string, bool>, HitboxRunner> make, IList<ICommand> cmds)
+        {
+            string note;
+            HitboxRunner.AllOutcomes(probe, baseRun.Sites, condOverrides, ov => make(ov).Run(cmds, 600), out note);
+            condNote.Text += note;
+        }
+
+        /// <summary>The picked hitbox's every property: what it is now, the command that made it (each parameter with
+        /// its tooltip: special angles, effects...) and what changed it since.</summary>
+        static string HitboxDetails(HitboxData h)
+        {
+            const string msc = "Hitboxes made in MSC (the status scripts' AttackModule calls) aren't in the ACMD scripts: the viewer doesn't show them.";
+            if (h == null) return "Pick a hitbox in the list: every property of it, the command that made it and what changed it since.\r\n\r\n" + msc;
+            var ic = CultureInfo.InvariantCulture;
+            Func<string, string, string, string> tip = (token, cmd, param) =>
+            {
+                string t = "";
+                try { t = Sm4shCommand.Classes.Tooltips.Describe(token, cmd, param, "int"); } catch (Exception) { }
+                var first = t.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (first == null) return "";
+                int c = first.IndexOf(": ");
+                return c >= 0 ? first.Substring(c + 2) : first;
+            };
+            var L = new List<string>();
+            L.Add(string.Format(ic, "{0} {1}: {2} ({3} script), out from game frame {4}", h.Grab ? "Grab box" : "Hitbox", h.Id, h.Command, h.Script, h.MadeFrame));
+            if (h.Outcome.Length > 0) L.Add("Comes out under: " + h.Outcome);
+            L.Add(string.Format(ic, "Bone 0x{0:X}, at ({1:0.###}, {2:0.###}, {3:0.###}){4}, size {5:0.###}", h.Bone, h.X, h.Y, h.Z,
+                h.Extended ? string.Format(ic, " to ({0:0.###}, {1:0.###}, {2:0.###}) (a capsule: {3:0.##} long)", h.X2, h.Y2, h.Z2,
+                    Math.Sqrt((h.X2 - h.X) * (h.X2 - h.X) + (h.Y2 - h.Y) * (h.Y2 - h.Y) + (h.Z2 - h.Z) * (h.Z2 - h.Z))) : "", h.Size));
+            if (!h.Grab)
+            {
+                string at = tip(h.Angle.ToString(ic), h.Command, "Angle");
+                L.Add(string.Format(ic, "Damage {0:0.###}%, angle {1}{2}", h.Damage, h.Angle, at.Length > 0 ? " (" + at + ")" : ""));
+                L.Add(string.Format(ic, "KBG {0}, WBKB {1}{2}, BKB {3}", h.KBG, h.WBKB, h.WBKB != 0 ? " (set knockback)" : "", h.BKB));
+                L.Add(string.Format(ic, "KB limits: {0}", h.KBMin > 0 || h.KBMax > 0
+                    ? (h.KBMin > 0 ? "min " + h.KBMin.ToString("0.###", ic) : "no min") + ", " + (h.KBMax > 0 ? "max " + h.KBMax.ToString("0.###", ic) : "no max") : "none"));
+                L.Add(string.Format(ic, "Hitlag x{0:0.###}, SDI x{1:0.###}, shield damage {2}{3}", h.Hitlag, h.SDI, h.ShieldDamage,
+                    h.ShieldDamage < 0 ? " (negative: read unsigned, breaks a shield)" : ""));
+                string et = tip(h.Effect.ToString(ic), h.Command, "Effect");
+                L.Add(string.Format(ic, "Effect {0}{1}{2}", h.Effect, et.Length > 0 ? " (" + et + ")" : "", h.Windbox ? "; flinchless (windbox)" : ""));
+                if (h.HasExtras)
+                    L.Add(string.Format(ic, "Extras: hitstun x{0:0.###}, hitstop {1}, self hitstop {2}, DI x{3:0.###}", h.HitstunMultiplier,
+                        h.HitstopFrames > 0 ? h.HitstopFrames + " frames" : "x" + h.HitstopMultiplier.ToString("0.###", ic),
+                        h.SelfHitstopFrames > 0 ? h.SelfHitstopFrames + " frames" : "x" + h.SelfHitstopMultiplier.ToString("0.###", ic), h.DIMultiplier));
+                L.Add("Hold: " + (h.Hold == 2 ? "2, always (no victim moved)" : h.Hold == 1 ? "1, ground (a grounded victim not launched upward stays)" : "none"));
+            }
+            if (h.VarsText.Length > 0) L.Add("Variables: " + h.VarsText);
+            if (h.Changes.Count > 0)
+            {
+                L.Add("");
+                L.Add("Changed since (or extra):");
+                L.AddRange(h.Changes.Select(x => "  " + x));
+            }
+            if (h.Source != null)
+            {
+                L.Add("");
+                L.Add("The command's parameters:");
+                string[] syn = null;
+                try { syn = h.Source.ParamSyntax; } catch (Exception) { }
+                for (int i = 0; i < h.Source.Parameters.Count; i++)
+                {
+                    object p = h.Source.Parameters[i];
+                    string name = syn != null && i < syn.Length ? syn[i].Trim() : "P" + i;
+                    string val = p is FighterVariable ? p.ToString() : p is float ? ((float)p).ToString("0.####", ic)
+                        : p is decimal ? ((decimal)p).ToString(ic) : Convert.ToString(p, ic);
+                    if (!(p is float) && !(p is FighterVariable) && ACMDCommand.HexParams.Contains(name))
+                        try { val = "0x" + Convert.ToInt64(p).ToString("X"); } catch (Exception) { }
+                    string t = p is FighterVariable ? "" : tip(val, h.Source.Name, name);
+                    L.Add(string.Format("  {0,-18} {1}{2}", name, val, t.Length > 0 ? "   " + t : ""));
+                }
+            }
+            L.Add("");
+            L.Add(msc);
+            return string.Join("\r\n", L.ToArray());
         }
 
         // ---- effects (v1.5.0) -----------------------------------------------------------------------------------------
@@ -847,12 +1041,12 @@ namespace Sm4shCommand.GUI
             if (id < 0 || frames.Count == 0) return null;
             int at = -1;
             for (int i = Math.Min(current, frames.Count - 1); i >= 0; i--)
-                if (frames[i].Hitboxes.Any(x => x.Id == id)) { at = i; break; }
-            if (at < 0) at = frames.FindIndex(f => f.Hitboxes.Any(x => x.Id == id));
+                if (frames[i].Hitboxes.Any(x => x.Id == id && !x.Grab)) { at = i; break; }
+            if (at < 0) at = frames.FindIndex(f => f.Hitboxes.Any(x => x.Id == id && !x.Grab));
             if (at < 0) return null;
-            while (at > 0 && frames[at - 1].Hitboxes.Any(x => x.Id == id)) at--;
+            while (at > 0 && frames[at - 1].Hitboxes.Any(x => x.Id == id && !x.Grab)) at--;
             hitFrame = at + 1;
-            return frames[at].Hitboxes.Find(x => x.Id == id);
+            return frames[at].Hitboxes.Find(x => x.Id == id && !x.Grab);
         }
 
         void Calc()
@@ -921,6 +1115,8 @@ namespace Sm4shCommand.GUI
                 string.Format(ic, "Distance           {0:0.##} forward, {1:0.##} up at the end of hitstun", end[0], end[1]),
                 string.Format(ic, "Hits on game frame {0}; the enemy can act on game frame {1} of the script ({2} counting the hitlag freeze)", hitFrame, actsFrame, actsReal),
             };
+            if (r.Hold != null)
+                lines.Add("Hold               " + r.Hold);
             if (hb.HasExtras)
                 lines.Add(string.Format(ic, "{0} extras     {1}", hb.Command, hb.ExtrasText.Length > 0 ? hb.ExtrasText : "none (all x1 / computed)"));
             else if (hb.KBMin > 0 || hb.KBMax > 0)

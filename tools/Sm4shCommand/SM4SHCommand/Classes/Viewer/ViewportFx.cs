@@ -31,6 +31,7 @@ namespace Sm4shCommand.Viewer
         public void ResetEffects()
         {
             sims.Clear();
+            trailSims.Clear();
             Invalidate();
         }
 
@@ -406,17 +407,43 @@ namespace Sm4shCommand.Viewer
             {
                 if (q.Hist == null || q.Hist.Count < 2) return null;
                 float w = StripeWidth(sim, D, q);
-                for (int i = 0; i < q.Hist.Count; i++) { pts.Add(q.Hist[i]); axes.Add(q.HistAxis[i]); widths.Add(w); }
+                int count = q.Hist.Count;
+                bool local = D.StripeLocal && q.Local && es.LastM != null;     // kept in the emitter's space: placed by it now
+                Func<int, float[]> at = i => local ? es.LastM.Transform(q.Hist[i][0], q.Hist[i][1], q.Hist[i][2]) : q.Hist[i];
+                Func<int, float[]> ax = i => q.HistAxis[i];      // (the side vector as pushed, model space)
+                if (D.StripeDivide == 0)
+                {
+                    // v1.7.37, eft's builder without divisions (0x04A68730): n = min(slices, history) (at least 3), slice i of
+                    // n - 1 at history index round(i / (n - 2) x (count - 2)) from the newest
+                    int n0 = Math.Min(D.StripeSlices, count);
+                    if (n0 < 3) return null;
+                    for (int i = 0; i <= n0 - 2; i++)
+                    {
+                        int hi = (int)(i / (float)(n0 - 2) * (count - 2) + 0.5f);
+                        pts.Add(at(hi)); axes.Add(ax(hi)); widths.Add(w);
+                    }
+                }
+                else
+                    for (int i = 0; i < Math.Min(count, D.StripeSlices); i++) { pts.Add(at(i)); axes.Add(ax(i)); widths.Add(w); }
             }
             else
             {
                 if (chain == null || chain.Count < 2) return null;
                 head = chain[0];
-                foreach (var c in chain)
+                var z = es.LastM != null ? Fx.Norm(new[] { es.LastM[0, 2], es.LastM[1, 2], es.LastM[2, 2] }) : new[] { 0f, 0f, 1f };
+                for (int i = 0; i < chain.Count; i++)
                 {
+                    var c = chain[i];
                     pts.Add(es.World(c));
-                    axes.Add(es.LastM != null ? Fx.Norm(new[] { es.LastM[0, 1], es.LastM[1, 1], es.LastM[2, 1] }) : new[] { 0f, 1f, 0f });
                     widths.Add(StripeWidth(sim, D, c));
+                }
+                // v1.7.37: the side vector as eft's push makes it: type 2 the emitter's Z axis, else Z x the direction
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    var pa = pts[Math.Min(pts.Count - 1, i + 1)]; var pb = pts[i == pts.Count - 1 ? i - 1 : i];
+                    var dir = Fx.Norm(new[] { pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2] });
+                    var cz = Fx.Cross(z, dir);
+                    axes.Add(D.StripeType == 2 || Fx.Len(cz) < 1e-6f ? z : Fx.Norm(cz));
                 }
             }
             if (D.StripeConnect == 2 && es.LastM != null)
@@ -426,7 +453,9 @@ namespace Sm4shCommand.Viewer
             }
             // smoothed through the points
             var P = new List<float[]>(); var A = new List<float[]>(); var W = new List<float>();
-            int div = Math.Max(1, D.StripeDivide);
+            // v1.7.37: the divisions are the points put between each two (0x04A68D2C: Catmull-Rom, tangents (p2 - p0) / 2),
+            // so div + 1 steps a span (v1.6.3 took div steps)
+            int div = Math.Max(0, D.StripeDivide) + 1;
             for (int i = 0; i + 1 < pts.Count; i++)
             {
                 var p0 = pts[Math.Max(0, i - 1)]; var p1 = pts[i]; var p2 = pts[i + 1]; var p3 = pts[Math.Min(pts.Count - 1, i + 2)];
@@ -687,35 +716,23 @@ namespace Sm4shCommand.Viewer
                 }
         }
 
-        /// <summary>A sword trail as a ribbon: the blade's two points on this frame and the frames before (BlurLength of
-        /// them, 4 steps between each two at the animation frames between), shaded by its trail shader with its two
-        /// textures (FxRaster.TrailTri: U = fade - t along it, t 0 at the blade, 1 at the tail end; V point 1 to point 2).
-        /// Without a texture found, Level 1's band (DrawTrails).</summary>
+        /// <summary>A sword trail as a ribbon (v1.7.37: the game's own points, TrailSim: a key a game frame the blade moved,
+        /// the arc's points between two keys, blur - 1 frames long), shaded by its trail shader with its two textures
+        /// (FxRaster.TrailTri) on the game's vertices (0x032F84D0): U = 1 - min(slide + time / (blur - 1), 1), V 1 at point 1
+        /// and 0 at point 2, t = time / the whole time (alpha (1 - t) x fade). Without a texture found, Level 1's band
+        /// (DrawTrails).</summary>
         void AddTrail(TrailData t, List<FxItem> items, float[] r, float[] u, float[] f, float cx, float cy)
         {
             var tex1 = t.Texture1 > 0 ? GetTrailTexture(t.Texture1) : null;
             var tex2 = t.Texture2 > 0 ? GetTrailTexture(t.Texture2) : null;
             if (tex1 == null && tex2 == null) return;
             texturedTrails.Add(t.Index);
-            int g = Frame.GameFrame;
-            float fade = 1;
-            if (t.EndFrame >= 0 && g >= t.EndFrame) fade = 1 - (g - t.EndFrame + 1) / (float)(Math.Max(0, t.Fade) + 1);
-            if (fade <= 0) return;
-            int n = Math.Min(Math.Max(2, t.Blur), Math.Max(0, g - t.StartFrame));
-            var frames = new List<float> { AnimFrame };
-            for (int k = 0; k < n && k < TrailFrames.Count; k++) frames.Add(TrailFrames[k]);
-            if (frames.Count < 2) return;
-            const int steps = 4;
-            var pts = new List<float[]>();
-            for (int k = 0; k + 1 < frames.Count; k++)
-                for (int s = 0; s < steps || (k + 2 == frames.Count && s == steps); s++)
-                {
-                    float af = frames[k] + (frames[k + 1] - frames[k]) * s / steps;
-                    float[] a, b;
-                    if (TrailPoints(t, af, out a, out b)) pts.Add(new[] { a[0], a[1], a[2], b[0], b[1], b[2] });
-                }
-            if (pts.Count < 2) return;
-            int np = pts.Count;
+            var sim = SimTrail(t);
+            if (sim == null) return;
+            var rows = sim.Rows();
+            float fade = sim.Fade;
+            if (rows.Count < 2 || fade <= 0) return;
+            int np = rows.Count;
             var S = new float[np * 2 * 3];
             var uv = new float[np * 2 * 2];
             var tt = new float[np * 2];
@@ -723,16 +740,16 @@ namespace Sm4shCommand.Viewer
             for (int i = 0; i < np; i++)
                 for (int e = 0; e < 2; e++)
                 {
-                    float wx = pts[i][e * 3], wy = pts[i][e * 3 + 1], wz = pts[i][e * 3 + 2];
+                    var row = rows[i];
+                    float wx = e == 0 ? row.AX : row.BX, wy = e == 0 ? row.AY : row.BY, wz = e == 0 ? row.AZ : row.BZ;
                     int o = (i * 2 + e) * 3;
                     S[o] = cx + (wx * r[0] + wy * r[1] + wz * r[2]) * zoom;
                     S[o + 1] = cy - (wx * u[0] + wy * u[1] + wz * u[2]) * zoom;
                     S[o + 2] = wx * f[0] + wy * f[1] + wz * f[2];
                     depth += S[o + 2];
-                    float ti = i / (float)(np - 1);
-                    tt[i * 2 + e] = ti;
-                    uv[(i * 2 + e) * 2] = Math.Max(0, fade - ti);
-                    uv[(i * 2 + e) * 2 + 1] = e;
+                    tt[i * 2 + e] = row.T;
+                    uv[(i * 2 + e) * 2] = row.U;
+                    uv[(i * 2 + e) * 2 + 1] = 1 - e;
                 }
             var idx = new List<int>();
             for (int i = 0; i + 1 < np; i++)
@@ -742,6 +759,29 @@ namespace Sm4shCommand.Viewer
             }
             items.Add(new FxItem { S = S, UV = uv, T = tt, Idx = idx.ToArray(), Tex = tex1, Tex1 = tex2, Shader = Math.Max(1, t.Shader),
                                    Fade = fade, Depth = depth / (np * 2) });
+        }
+
+        // (v1.7.37) the trails' simulations on the shown frame (cleared with a new run, another animation or frame)
+        readonly Dictionary<long, TrailSim> trailSims = new Dictionary<long, TrailSim>();
+        Omo trailAnim;
+
+        /// <summary>The trail's points on the shown game frame: TrailSim run from its start, a key on each game frame from
+        /// the blade on the animation frame that game frame showed (the run's history). Null without a skeleton.</summary>
+        public TrailSim SimTrail(TrailData t)
+        {
+            if (Frame == null || Assets == null) return null;
+            if (trailAnim != Animation) { trailSims.Clear(); trailAnim = Animation; }
+            long key = ((long)t.Index << 32) | (uint)Frame.GameFrame;
+            TrailSim sim;
+            if (trailSims.TryGetValue(key, out sim)) return sim;
+            if (trailSims.Count > 2000) trailSims.Clear();
+            sim = TrailSim.Run(t, Frame.GameFrame, g =>
+            {
+                float[] a, b;
+                return TrailPoints(t, g == Frame.GameFrame ? AnimFrame : AnimFrameAt(g), out a, out b) ? new[] { a, b } : null;
+            });
+            trailSims[key] = sim;
+            return sim;
         }
 
         readonly HashSet<int> texturedTrails = new HashSet<int>();

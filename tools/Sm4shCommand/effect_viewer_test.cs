@@ -830,10 +830,97 @@ class EvTest
         }
     }
 
+    // ---- v1.7.37: sword trails (TrailSim) against the game's formula (effect_viewer_test.py trail_reference: tick
+    // 0x032F6624, the points between keys 0x032F5F00 / 0x032F5FA8, Terminate 0x032F5DF8, draw 0x032F804C / 0x032F84D0)
+    static void Trails(string path)
+    {
+        var lines = File.ReadAllLines(path);
+        var head = lines[0].Split(' ');
+        int blur = int.Parse(head[1]), end = int.Parse(head[2]), fade = int.Parse(head[3]);
+        var inputs = new Dictionary<int, float[][]>();
+        var want = new List<Tuple<int, float, List<float[]>>>();
+        foreach (var l in lines.Skip(1))
+        {
+            var w = l.Split(' ');
+            Func<int, float> fl = i => float.Parse(w[i], IC);
+            if (w[0] == "in") inputs[int.Parse(w[1])] = new[] { new[] { fl(2), fl(3), fl(4) }, new[] { fl(5), fl(6), fl(7) } };
+            else if (w[0] == "frame") want.Add(Tuple.Create(int.Parse(w[1]), fl(2), new List<float[]>()));
+            else if (w[0] == "row") want[want.Count - 1].Item3.Add(Enumerable.Range(1, 8).Select(i => fl(i)).ToArray());
+        }
+        var sim = new TrailSim(blur);
+        int frames = 0, rowsOk = 0, rowsAll = 0;
+        string firstBad = null;
+        foreach (var fw in want)
+        {
+            int g = fw.Item1;
+            if (g == end) sim.Terminate(fade);
+            var ab = inputs[g];
+            sim.Tick(ab[0], ab[1]);
+            var rows = sim.Rows();
+            frames++;
+            if (Math.Abs(sim.Fade - fw.Item2) > 1e-5 && firstBad == null) firstBad = "frame " + g + " fade " + sim.Fade + " (want " + fw.Item2 + ")";
+            if (rows.Count != fw.Item3.Count && firstBad == null) firstBad = "frame " + g + ": " + rows.Count + " points (want " + fw.Item3.Count + ")";
+            for (int i = 0; i < Math.Min(rows.Count, fw.Item3.Count); i++)
+            {
+                var r = rows[i];
+                var got = new[] { r.AX, r.AY, r.AZ, r.BX, r.BY, r.BZ, r.T, r.U };
+                rowsAll++;
+                bool ok = true;
+                for (int k = 0; k < 8; k++)
+                    if (Math.Abs(got[k] - fw.Item3[i][k]) > 2e-4f * Math.Max(1, Math.Abs(fw.Item3[i][k]))) ok = false;
+                if (ok) rowsOk++;
+                else if (firstBad == null) firstBad = "frame " + g + " point " + i + ": " + string.Join(" ", got.Select(x => x.ToString("0.#####", IC)).ToArray()) +
+                                                        " (want " + string.Join(" ", fw.Item3[i].Select(x => x.ToString("0.#####", IC)).ToArray()) + ")";
+            }
+        }
+        Check("v1.7.37: trails: TrailSim's points on " + frames + " frames (" + rowsAll + " points: the blade, the arc's points between keys, t, U) as the game's formula",
+              firstBad ?? "same", "same");
+        Check("v1.7.37: trails: all points match", rowsOk, rowsAll);
+        // the points between two keys by the blade's turn (0x032F5F00): under pi/64 none, then 1, 3, 7, 15
+        Check("v1.7.37: trails: points between keys at 2, 5, 10, 20, 30 degrees (and 30 at a 0.2 step)",
+              string.Join(",", new[] { 2, 5, 10, 20, 30 }.Select(d => TrailSim.Divisions(d * (float)Math.PI / 180, 1).ToString()).ToArray()) + "," +
+              TrailSim.Divisions(30 * (float)Math.PI / 180, 0.2f), "0,1,3,7,15,1");
+        // the points between keys lie on the blade's circle (the hilt (0, 10, 0), 1.5 and 14.4 out): no corners
+        var s2 = new TrailSim(blur);
+        double worst = 0;
+        for (int g = 0; g < 8; g++)
+        {
+            double a = g * 40 * Math.PI / 180;
+            float cy = (float)Math.Cos(a), sz = (float)Math.Sin(a);
+            s2.Tick(new[] { 0, 10 + cy * 1.5f, sz * 1.5f }, new[] { 0, 10 + cy * 14.4f, sz * 14.4f });
+        }
+        foreach (var r in s2.Rows())
+        {
+            worst = Math.Max(worst, Math.Abs(Math.Sqrt((r.AY - 10) * (r.AY - 10) + r.AZ * r.AZ) - 1.5));
+            worst = Math.Max(worst, Math.Abs(Math.Sqrt((r.BY - 10) * (r.BY - 10) + r.BZ * r.BZ) - 14.4));
+        }
+        Check("v1.7.37: trails: 40 degrees a frame: 15 points between keys, every one on the blade's circle (within 0.001)",
+              s2.Inserted + " " + (worst < 1e-3), "15 True");
+        Check("v1.7.37: trails: 7 frames of 40-degree swing, blur 7: 6 keys of time (blur - 1), 16 points a frame + the end",
+              s2.Rows().Count + " " + s2.Keys, (6 * 16 + 1) + " 7");
+        var rs = s2.Rows();
+        Check("v1.7.37: trails: t 0 at the blade, 1 at the end; U = 1 - time / (blur - 1): 1 at the blade, 0 at the end",
+              string.Format(IC, "{0:0.###} {1:0.###} {2:0.###} {3:0.###}", rs[0].T, rs[rs.Count - 1].T, rs[0].U, rs[rs.Count - 1].U), "0 1 1 0");
+        // a still blade (hitlag, a held frame): no key, nothing ages
+        int before = s2.Rows().Count;
+        s2.Tick(new[] { 0, 10 + (float)Math.Cos(7 * 40 * Math.PI / 180) * 1.5f, (float)Math.Sin(7 * 40 * Math.PI / 180) * 1.5f },
+                new[] { 0, 10 + (float)Math.Cos(7 * 40 * Math.PI / 180) * 14.4f, (float)Math.Sin(7 * 40 * Math.PI / 180) * 14.4f });
+        Check("v1.7.37: trails: the same blade again (hitlag): no key added, nothing aged", s2.Inserted + " " + s2.Rows().Count, "-1 " + before);
+        var s3 = new TrailSim(1);
+        Check("v1.7.37: trails: blur under 2: the game's set-up makes none", s3.Dead, true);
+    }
+
     static int Main(string[] args)
     {
         var errors = new List<string>();
         ACMD_INFO.OverrideInfo(args[0], errors);
+        string trailFile = args.Skip(1).Where(x => x.StartsWith("trails=")).Select(x => x.Substring(7)).FirstOrDefault();
+        if (trailFile != null) Trails(trailFile);
+        if (args[1] == "-")
+        {
+            Console.WriteLine("{0} ok, {1} failures", oks, fails);
+            return fails > 0 ? 1 : 0;
+        }
         string root = args[1];
         foreach (var line in File.ReadAllLines(args[2]))
         {
