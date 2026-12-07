@@ -20,7 +20,7 @@ GROUP = {}
 for _g, _names in (
         ('Hitboxes & hits', ['Extra_Special_Hitbox', 'Extra_Extended_Special_Hitbox', 'Hit_Check', 'Hit_Get',
                              'Hit_Reset', 'Hit_Log_Clear']),
-        ('Fighter state', ['Status_Get', 'Status_Set', 'Hitstun_Get', 'Hitstun_Set', 'Hitstop_Set', 'Damage_Get',
+        ('Fighter state', ['Status_Get', 'Status_Set', 'Status_Set_Hold', 'Hitstun_Get', 'Hitstun_Set', 'Hitstop_Set', 'Damage_Get',
                            'Damage_Set', 'Body_State_Set', 'Armor_Set', 'Item_State_Set', 'Stage_Collision_Set',
                            'Leave_Ground_Cancel', 'Gravity_Set']),
         ('Inputs', ['Input_Compare', 'Input_Get', 'Input_Set', 'Buffer_Clear', 'Buffer_Set']),
@@ -464,6 +464,15 @@ HELP = {
         '- Several Status_Set on one target in a frame: the last one wins. A second hit (another attacker) landing '
         'in the window also becomes your status. Your status itself (e.g. 0x1B) is never replaced, nor a status that '
         'isn\'t a hit\'s (a landing, Wait). On this fighter itself (Target 0) nothing is held, as before.',
+        '- Changed in status_trail v2 (the Giga Mac executable from StatusSet_damage_fix on): a damage reaction '
+        '(0x45 Damage on the ground, 0x46 Damage, 0x47 DamageFly, 0x48 DamageFlyRoll, 0x13A Ryu\'s DamageFly) is no '
+        'longer held: it is still written at once, but a hit\'s own status in the window stands, as before ui12. So '
+        'Status_Set(Target=2, Status=0x46) to free a frozen fighter, with a launcher the same frame, now launches it '
+        '(Example 4; the hold turned the launcher\'s DamageFly into your 0x46). Every other status is held as above '
+        '(shield break 0x59, dizzy, sleep, freeze, bury, trip, ...). A Status_Set 0x46 / 0x47 / 0x48 used to force a '
+        'reaction from a weak hit (tumble from a flinch) no longer replaces the hit\'s own reaction: use '
+        'Status_Set_Hold with Hold=1 for that. Status_Set_Hold also chooses the hold for any status (always / never) '
+        'and how long it lasts. Scripts don\'t change: Status_Set keeps its two parameters.',
         '- Shield break chain: 0x59 launch, 0x5A tumble, 0x5B landing, 0x5C-0x5E dizzy.',
         '',
         'Hitbox Viewer (v1.7.37): listed under the frame it runs (a hit\'s knockback preview names it, '
@@ -1484,6 +1493,23 @@ EXAMPLES = {
         '    WAIT(Frames=9)',
         '    Status_Set(Target=2, Status=0x59)',
         '}',
+        '',
+        '// Example 4 (status_trail v2: changed): freeze, then free the frozen fighter (0x46 Damage) and launch it with a',
+        '// 12% hit the same frame. 0x46 is a damage reaction, so it isn\'t held: the launcher\'s own DamageFly stands',
+        '// and the fighter flies normally (ui12 - Giga Mac v23 held the 0x46 over the launch)',
+        'FRAME(Frames=15)',
+        _hitbox('Hitbox', Damage=4, Angle=361, KBG=40, BKB=30, Size=6, Z=9, Effect=4),
+        'FRAME(Frames=18)',
+        'Remove_All_Hitboxes()',
+        'Hit_Check(Target=0, When=0, Kinds=2)',
+        'True(Offset=0){',
+        '    SET_FLOAT(Value=-18, Variable=LASTHIT_OFFSET_X)',
+        '    SET_FLOAT(Value=4, Variable=LASTHIT_OFFSET_Y)',
+        '    Status_Set(Target=2, Status=0x46)',
+        '}',
+        _hitbox('Special_Hitbox', Damage=12, Angle=361, KBG=80, BKB=60, Size=7, Z=9),
+        'FRAME(Frames=21)',
+        'Remove_All_Hitboxes()',
     ],
     'Hitstun_Get': [
         '// Example: a follow-up only if the fighter just hit still has more than 15 hitstun frames left',
@@ -4395,6 +4421,98 @@ EXAMPLES['Effect_Loop'] = [
     'FRAME(Frames=50)',
     'Effect_Loop(ID=-1, Mode=0, FadeTime=-1)',
 ]
+# --- status_trail v2: Status_Set_Hold (tools/status_trail_cave.py --v2) ---------------------------------------------
+HELP['Status_Set_Hold'] = [
+    '## How it works',
+    'Status_Set with a choice of hold. It changes the target\'s status as Status_Set does (the same code: '
+    'StatusModule(3, status, 0), written at once; every Target), and chooses, for this one request, whether it is held '
+    'against the status a hit gives the target: a hit lands after every script of the frame and the target takes the '
+    'hit\'s own status (Damage, DamageFly, GuardDamage, sleep, freeze, ...) on its next status update, which would '
+    'replace yours. While a request is held (its frame and the next Frames), a status a hit gives the target becomes '
+    'the requested one instead.',
+    '',
+    '## Parameters',
+    '- Target: as Status_Set (0 this object: never held, 1 nearest opponent, 2 the last fighter hit, 3-10 player '
+    'slots 1-8, 11 the last attacker, 12 the fighter this attack hit).',
+    '- Status: the status kind (reference/msc-note-sheet/Actions_Fighters.csv: 0x59 shield break, 0x5D dizzy, 0x47 '
+    'DamageFly, ...).',
+    '- Hold: 0 auto: what Status_Set does: held, unless Status is a damage reaction (0x45 Damage on the ground, 0x46 '
+    'Damage, 0x47 DamageFly, 0x48 DamageFlyRoll, 0x13A Ryu\'s DamageFly: the statuses that take a hit\'s knockback), '
+    'which is written at once and not held, so a launcher\'s own reaction stands. 1 always: held whatever the status, '
+    'the damage reactions too (the exe_v46z_ui12 - Giga Mac v23 rule): a weak hit\'s flinch can be turned into '
+    'tumble. 2 never: written at once and not held (the rule before ui12): a hit in the window gives its own status. '
+    'Any other value: 0.',
+    '- Frames: how long the hold lasts: the request\'s frame and this many after it, 1-255 (more is 255). 0 (or '
+    'negative): the default, 2 frames, which covers the hit frame\'s and the next one\'s status update. Not used '
+    'when the request isn\'t held (Hold 2, or Hold 0 with a damage reaction).',
+    '',
+] + TARGETS + [
+    '',
+    '## Gotchas',
+    '- Give it the frame the hit is known (Hit_Check sees it: the frame after the hit lands) or the frame after, as '
+    'Status_Set.',
+    '- A held request turns every hit\'s status in its window into yours, a second attacker\'s too (4 times a '
+    'request at most); a long Frames holds through later hits. Your status itself, and a status that isn\'t a hit\'s '
+    '(a landing, Wait), are never replaced.',
+    '- Several requests (Status_Set or Status_Set_Hold) on one target in a frame: the last one wins; one that isn\'t '
+    'held ends an earlier one\'s hold.',
+    '- The mode is for this command\'s request only. Status_Set, SET_FLOAT to a STATUS variable and MSC\'s writes '
+    'always use auto (there is no variable for the mode).',
+    '- Hitstun_Set has no setting: it is held 2 frames, as before.',
+    '- New command (5 words): old scripts are unchanged; Status_Set keeps its 2 parameters.',
+    '',
+    'Hitbox Viewer: listed under the frame it runs, as Status_Set; the enemy\'s status itself isn\'t played.',
+    'Needs status_trail v2 (tools/status_trail_cave.py --v2: the Giga Mac executable from StatusSet_damage_fix on). '
+    'Without it a script that uses this command won\'t load properly: ship the executable with any script that uses '
+    'it.',
+]
+EXAMPLES['Status_Set_Hold'] = [
+    '// Example 1: freeze, then free the frozen fighter (0x46) and launch it with a 12% hit the same frame. Hold=0',
+    '// (auto, what Status_Set does) doesn\'t hold a damage reaction: the launcher\'s DamageFly stands',
+    'FRAME(Frames=15)',
+    _hitbox('Hitbox', Damage=4, Angle=361, KBG=40, BKB=30, Size=6, Z=9, Effect=4),
+    'FRAME(Frames=18)',
+    'Remove_All_Hitboxes()',
+    'Hit_Check(Target=0, When=0, Kinds=2)',
+    'True(Offset=0){',
+    '    Status_Set_Hold(Target=2, Status=0x46, Hold=0, Frames=0)',
+    '}',
+    _hitbox('Special_Hitbox', Damage=12, Angle=361, KBG=80, BKB=60, Size=7, Z=9),
+    'FRAME(Frames=21)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 2: a hit that shield-breaks the fighter it hit (0x59) and sticks: the hit\'s damage status becomes',
+    '// 0x59 (Hold=1 says it; auto holds 0x59 too)',
+    'FRAME(Frames=10)',
+    _hitbox('Hitbox', Damage=8, Angle=361, KBG=100, BKB=40, Size=5, Z=8),
+    'WAIT(Frames=1)',
+    'Remove_All_Hitboxes()',
+    'Hit_Check(Target=0, When=0, Kinds=2)',
+    'True(Offset=0){',
+    '    Status_Set_Hold(Target=2, Status=0x59, Hold=1, Frames=0)',
+    '}',
+    '',
+    '// Example 3: tumble forced from a weak jab: Hold=1 holds even a damage reaction, so the jab\'s flinch',
+    '// (0x45 / 0x46) becomes DamageFly (0x47) for the fighter this attack hit',
+    'FRAME(Frames=3)',
+    _hitbox('Hitbox', Damage=3, Angle=361, KBG=30, BKB=20, Size=4, Z=7),
+    'WAIT(Frames=1)',
+    'Remove_All_Hitboxes()',
+    'Hit_Check(Target=0, When=0, Kinds=2)',
+    'True(Offset=0){',
+    '    Status_Set_Hold(Target=12, Status=0x47, Hold=1, Frames=0)',
+    '}',
+    '',
+    '// Example 4: dizzy (0x5D) written at once and not held (Hold=2, before ui12): if a hit lands on the fighter in',
+    '// the next frames, its own status wins',
+    'FRAME(Frames=30)',
+    'Status_Set_Hold(Target=2, Status=0x5D, Hold=2, Frames=0)',
+    '',
+    '// Example 5: a slow multi-hit: the shield break held for 8 frames (Frames=8), so a late hit of the move',
+    '// arriving after the default 2 frames also gives 0x59',
+    'FRAME(Frames=20)',
+    'Status_Set_Hold(Target=2, Status=0x59, Hold=1, Frames=8)',
+]
 _ov = GROUP_HELP[NEW_GROUP]
 _ov[_ov.index('## More'):_ov.index('## More')] = [
     '## Status_Set / Hitstun_Set on the hit frame (exe_v46z_ui12)',
@@ -4402,6 +4520,8 @@ _ov[_ov.index('## More'):_ov.index('## More')] = [
     'the frame after): the request is held for the target 2 more frames, and the hit\'s own damage status / hitstun '
     'in that window become yours. Before ui12 they were overwritten, and had to wait out the hitlag (that still '
     'works). See their help.',
+    '- status_trail v2: a Status_Set into a damage reaction (0x45 / 0x46 / 0x47 / 0x48 / 0x13A) is no longer held, so '
+    'a launcher in the same frame launches; Status_Set_Hold chooses the hold (auto / always / never) and its length.',
     '',
 ]
 

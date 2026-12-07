@@ -4253,6 +4253,21 @@ docs/acmd-extra-commands.md "Notes" (Status_Set / Hitstun_Set) and "Effect_Loop"
   `0x04C11000` (32 MB): `lis/ori; mtctr; bctr` with a dead register (s1 `r12` after the `bl`, s2 `r0` (`r12` holds the
   size, `r11` is live), fetch `r6`; `ctr` unused there).
 - Test: `tools/status_trail_test.py` (unicorn): old executables fail, new pass.
+- **v2 (`status_trail_cave.py --v2`, in place over v1; a fresh build lays both):** code at the first `0x100` past
+  `el_tab_end` (`0x04C11F00` - `0x04C1230C` in every executable of the chain: v1's tables end at `0x04C11F00`).
+  Re-pointed: `ext_status_set + 4` (`0x04B7965C`) `b sh_rst2`, `ext_hitstun_set + 4` (`0x04B79140`) `b sh_rhs2`,
+  `0x02E88B38` `b sh_chg2`, and the `bne` in each of v1's command-table fallbacks (el_lookup `+0xC` `0x04C1100C`,
+  el_size1 / el_size2 / el_fetch `+4`: `0x04C11020` / `0x04C11040` / `0x04C11060`) to `sh2_lookup` / `sh2_size1` /
+  `sh2_size2` / `sh2_fetch` (Status_Set_Hold: CRC `0xC656BBA0`, index 2701, size 5; else on to v1's own fallback
+  path). `sh_rst2`: Target 0 not held; the mode from `sh_nmode` / `sh_nwin` (Status_Set_Hold's, read once and
+  cleared): 1 hold, 2 not, 0 auto = not when the kind is in `SH_DMG` (0x45 / 0x46 / 0x47 / 0x48 / 0x13A: the common
+  statuses whose pre scripts take the damage kinetic types 0x20 / 0x21 / 0x22); not held: the target's entry's
+  status flag `+0x1C` cleared (the last request wins); held: v1's record plus its window in `+0x1F` (default
+  SH_WINDOW). `sh_chg2` / `sh_entry2` are v1's sh_chg / sh_entry with the window from `+0x1F` (a status hold keeps its
+  entry until it is over; the hitstun hold stays 2 frames, `sh_seti` and the hitstun window unchanged). `sh_rhs2` is
+  sh_rhs calling `sh_entry2`. v1's sh_rst / sh_rhs / sh_chg / sh_entry stay in the cave, unreached.
+  `h_sthold` (Status_Set_Hold): `sh_nmode` / `sh_nwin` set (Hold > 2: 0; Frames <= 0: 0, > 255: 255), `bl h_stset`
+  (acmd_ext's Status_Set handler, `0x04B99460`: steps 3 words), both cleared, 2 more words stepped when running.
 - **Not confirmed in game:** the order of the victim's status change against the attacker's script within a frame
   (both orders are covered); that no rescale of the hitstun comes after the window in a damage status that the
   window let through (only Hitstun_Set without Status_Set); `+0xA1` deferring vt `+0x33C`; every caller of vt `+0xF4`;

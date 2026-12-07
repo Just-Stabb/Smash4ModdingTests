@@ -131,6 +131,8 @@ change takes effect on the fighter's next frame. On another fighter a hit lands 
 (`HITSTUN`) written there is held for it that frame and the 2 after (exe_v46z_ui12 / gkb23 and later,
 `tools/status_trail_cave.py`): the hit's own damage status / hitstun in that window become the written ones, so
 writing them the frame the hit is known sticks; before ui12 the hit's overwrote them (write them after the hitlag).
+status_trail v2 (StatusSet_damage_fix on): a damage reaction status (0x45 / 0x46 / 0x47 / 0x48 / 0x13A) written there
+isn't held (the hit's own status in the window stands, as before ui12); `Status_Set_Hold` chooses for one request.
 docs/acmd-extra-commands.md "Notes".
 
 ## Inputs and state

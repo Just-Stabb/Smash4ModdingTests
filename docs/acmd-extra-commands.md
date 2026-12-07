@@ -135,6 +135,25 @@ Extra_Special_Hitbox(ID=0, Part=0, Bone=0, Damage=12.0, Angle=361, KBG=100, FKB=
   them: they had to be given after the hitlag (a `WAIT` past the hit's hitstop, or a thread), which still works.
   Test: `tools/status_trail_test.py` (unicorn, the executable's own code: fails on the old executables, passes on the
   new).
+- **Status_Set into a damage reaction is no longer held (changed in status_trail v2: the Giga Mac executable from
+  StatusSet_damage_fix on, `tools/status_trail_cave.py --v2`):** a Status_Set (or a STATUS variable write, MSC's
+  included) whose status is a damage reaction, **0x45** Damage (ground), **0x46** Damage (air), **0x47** DamageFly,
+  **0x48** DamageFlyRoll or **0x13A** (DamageFly under Ryu's number), is written at once as always but not held:
+  a hit's own status in the next 2 frames stands, exactly as before ui12. Every other status is held as above (shield
+  break 0x59, dizzy, sleep, freeze, bury, trip, GuardOn, a special's status, ...). The user's case: a Dedede move that
+  freezes, then on the frame the freeze hit is known gives `Status_Set(Target=2, Status=0x46)` (frees the frozen
+  fighter) and puts out a 12% launcher the same frame: from ui12 to Giga Mac v23 the launcher's own DamageFly was
+  turned into the held 0x46, so no launch; now the DamageFly stands. **Changed behaviour:** a Status_Set 0x46 / 0x47 /
+  0x48 meant to force a reaction from a weak hit (tumble out of a flinch) no longer turns the hit's own reaction into
+  it; use `Status_Set_Hold(..., Hold=1)` for that ("Status_Set_Hold" below). A later Status_Set on the same target
+  that isn't held ends an earlier one's hold (the last wins, as before). Which statuses: the game's common status
+  table (every fighter's MSC: `sv_set_mem(1, 0, kind, pre)`), whose pre scripts give these five the damage kinetic
+  types (`StatusModule(5, situation, kinetic, ...)`: 0x20 DAMAGE_GROUND for 0x45, 0x21 DAMAGE_AIR for 0x46, 0x22
+  DAMAGE_FLY for 0x47 / 0x48 / 0x13A, `reference/msc-note-sheet/Kinetic_Types.csv`) and the same flags; 0x13A's seven
+  status functions are 0x47's. Not in it: 0x59 (DAMAGE_AIR_S_BREAK: a shield break, not a hit's knockback), 0x84 trip
+  (DAMAGE_GROUND, but a trip), and the guard / capture / down damage, sleep, stun, bury, freeze, plunge and Ryu's
+  ground crumple statuses (their own kinetic types). Smash 4 has no separate meteor status.
+  Hitstun_Set's hold is unchanged.
 
 ### Variables in Extra hitboxes (exe_v43, Sm4shCommand v1.4.11)
 
@@ -890,7 +909,8 @@ variable's own code (the same rules), for any target above.
 
 | Command | The variable it uses |
 |---|---|
-| `Status_Get(Target, Variable)` / `Status_Set(Target, Status)` | `STATUS` (`StatusModule`; the change takes effect on its next frame; exe_v46z_ui12: held for a hit 2 more frames, "Notes" above) |
+| `Status_Get(Target, Variable)` / `Status_Set(Target, Status)` | `STATUS` (`StatusModule`; the change takes effect on its next frame; exe_v46z_ui12: held for a hit 2 more frames, "Notes" above; status_trail v2: not a damage reaction's) |
+| `Status_Set_Hold(Target, Status, Hold, Frames)` | `STATUS`, with the hold chosen ("Status_Set_Hold" below; status_trail v2) |
 | `Hitstun_Get(Target, What, Variable)` | What 0: `HITSTUN` (frames left), 1: `HITSTUN_DEALT` (the last hit's) |
 | `Hitstun_Set(Target, Frames)` | `HITSTUN` (exe_v46z_ui12: held for a hit 2 more frames, "Notes" above) |
 | `Hitstop_Set(Target, Frames, Shake)` | `HITSTOP_SHAKE` (Shake 1) / `HITSTOP` (0) |
@@ -905,6 +925,46 @@ variable's own code (the same rules), for any target above.
 Status_Set(Target=2, Status=0x59)                          // the last fighter hit: shield break
 Hitstop_Set(Target=2, Frames=8, Shake=1)
 Body_State_Set(Target=0, State=0, Frames=0xA)              // intangible for 10 frames
+```
+
+## Status_Set_Hold (status_trail v2: `tools/status_trail_cave.py --v2`)
+
+User: "Do you think you could add a setting to Status Set with the hold?" `Status_Set_Hold(Target, Status, Hold,
+Frames)` is Status_Set (the same handler, so every target, Target 2 and 12 included, and the same write) with the hold
+chosen for its one request:
+
+| Parameter | Meaning |
+|---|---|
+| Target | as Status_Set (0 this object: never held, 1 nearest opponent, 2 last fighter hit, 3-10 slots, 11 last attacker, 12 this attack's hit) |
+| Status | the status kind |
+| Hold | 0 auto: what Status_Set does (held unless Status is a damage reaction 0x45 / 0x46 / 0x47 / 0x48 / 0x13A). 1 always: held whatever the kind (the ui12 rule: a hurt / tumble forced from a weak hit). 2 never: written at once, not held (before ui12: a hit in the window gives its own status). Other values: auto |
+| Frames | the hold: the request's frame and this many after it, 1-255 (more: 255); 0 or negative: the default, 2 |
+
+- **Why a new command:** Status_Set keeps its 2 parameters and its CRC, so every compiled script loads and runs as
+  before (with the auto rule above); a third parameter would change its size in the files. Status_Set_Hold is its own
+  command (CRC `0xC656BBA0`, index 2701, 5 words). The STATUS variables (`0x0F0000A2` + 8 x target, ATKHIT's
+  `0x0F0002D2`; ACMD's SET_FLOAT and MSC alike) take the auto rule: there is no variable for the mode.
+- **How:** its handler (`h_sthold`) puts Hold / Frames in `sh_nmode` / `sh_nwin`, calls Status_Set's own handler
+  (`h_stset`: the target, its STATUS variable, ext_status_set), clears them and steps 2 more words. The request hook
+  (`sh_rst2`, at ext_status_set + 4) reads them once (and clears them): hold, not hold, or auto by `SH_DMG`; a held
+  request records its window in its entry's byte `+0x1F`, which the status change hook (`sh_chg2`) and the entry
+  allocation (`sh_entry2`: a hold keeps its entry until its own window is over) use. A request that isn't held ends
+  an earlier hold of that target (the last wins).
+- **Gotchas:** the hold only matters on a fighter a hit lands on (the hit's own status comes on the target's next
+  status update); Frames longer than the hit's arrival is harmless but also turns a *second* hit's status (another
+  attacker's too) in that time into yours (at most 4 substitutions a request). Hitstun_Set has no setting (its hold is
+  2 frames, as before).
+- Test: `tools/status_trail_test.py` (unicorn, the executable's own code: the command tables, the handler with Status_Set's
+  own handler and ext_status_set, every mode with damage and other kinds, Target 0 / 2 / 3 / 12, the windows, the
+  table, the Dedede sequence). **Not confirmed in game.**
+
+```
+// a shield break that sticks (auto holds 0x59; Hold=1 says so)
+Status_Set_Hold(Target=2, Status=0x59, Hold=1, Frames=0)
+// tumble forced from a weak hit: the hit's flinch (0x45 / 0x46) becomes DamageFly
+Status_Set_Hold(Target=12, Status=0x47, Hold=1, Frames=0)
+// written at once, the hit's own status wins (the pre-ui12 behaviour)
+Status_Set_Hold(Target=2, Status=0x5D, Hold=2, Frames=0)
 ```
 
 ## Leave_Ground_Cancel

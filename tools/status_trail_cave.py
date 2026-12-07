@@ -4,7 +4,11 @@ prints rpx_patch.py arguments for any executable of the release chain built on e
 gkbN, Cementoss's _cemN with Mewtwo's cave laid over); asserts every word it replaces.
 
   python3 tools/rpx_patch.py IN.rpx OUT.rpx $(python3 tools/status_trail_cave.py --rpx IN.rpx)
-  python3 tools/status_trail_cave.py --labels tools/Sm4shCommand/param_labels.json     (Sm4shCommand's entry)
+  python3 tools/rpx_patch.py IN.rpx OUT.rpx $(python3 tools/status_trail_cave.py --v2 --rpx IN.rpx)   (v2 in place)
+  python3 tools/status_trail_cave.py --labels tools/Sm4shCommand/param_labels.json     (Sm4shCommand's entries)
+
+A fresh build (--rpx on a ui11-chain executable) lays v1 and v2; --v2 lays v2 over an executable that has v1 already
+(ui12, gkb23, gkb23_cem16 / 18, the Giga Mac chain: tools/gigamac_exe_build.py).
 
 User: "Can you make it so that Status_Set and Hitstun_Set aren't overwritten and add a new command that allows sword
 trails/glows to be looped?"
@@ -57,6 +61,18 @@ thread (Thread_Start's ID, this object's) as an effect loop:
   slot (EL_TAB: accessor, block start, mode, EffectModule, trail up, effects ended, slot, ID) valid while the slot is
   still that object's, at that block, with the bit (a plain Thread_Start in the slot clears it).
 
+3. v2 (user: "make the exe change so there's no delay"; then "Do you think you could add a setting to Status Set with
+the hold?"; docs/acmd-extra-commands.md "Status_Set into a damage reaction is no longer held", "Status_Set_Hold"):
+  - a Status_Set into a damage reaction (SH_DMG: 0x45 / 0x46 / 0x47 / 0x48 / 0x13A, the statuses that take a hit's
+    knockback) isn't held: written at once, a hit's own status in the window stands (the pre-ui12 behaviour for those
+    kinds). A user's Dedede move frees a frozen fighter with Status_Set 0x46 and launches it with a 12% hit the same
+    frame: with the v1 hold, the launch's DamageFly became the held 0x46. Every other kind is held as in v1;
+  - Status_Set_Hold(Target, Status, Hold, Frames) (index SH_INDEX, 5 words): Status_Set's own handler with the hold
+    chosen for its one request: Hold 0 auto (the rule above), 1 always (v1), 2 never; Frames the window (0: 2);
+  - in place over v1 (find_v1 / build_v2): new code past v1's tables (sh_rst2, sh_rhs2, sh_chg2, sh_entry2: v1's
+    with the mode and a per-request window in the entry's byte +0x1F), the three hooks re-pointed, and the bne in each
+    of v1's command-table fallbacks re-pointed to Status_Set_Hold's test first. Hitstun_Set's hold is unchanged.
+
 Hooks (each word asserted):
   TICK_AT   0x04BD4A0C  bl 0x02BFB97C (tsu_frame)         -> bl sh_tick
   ST_AT     ext_status_set + 4 (mr r22, r3)                -> sh_rst
@@ -96,6 +112,28 @@ SH_N = 16                       # held requests (one per target)
 SH_WINDOW = 2                   # held for the request's frame and the next SH_WINDOW
 SH_MAXSUB = 4                   # substitutions a status request can make (a loop guard)
 SH_HIT = (0x1E, 0x41, 0x45, 0x46, 0x47, 0x48, 0x57, 0x59, 0x5F, 0x61, 0x63, 0x84, 0xC2, 0xC5, 0xDB, 0x139, 0x13A)
+# v2: the damage-reaction statuses (the ones that take a hit's knockback): a Status_Set into one isn't held by default.
+# The common status table (every fighter's MSC, e.g. fighters/kirby/kirby.c sv_set_mem(1, 0, kind, pre)): their pre
+# scripts' init settings StatusModule(5, situation, kinetic, ...) take the damage kinetic types (Kinetic_Types.csv:
+# 0x20 DAMAGE_GROUND for 0x45, 0x21 DAMAGE_AIR for 0x46, 0x22 DAMAGE_FLY for 0x47 / 0x48) with the same 0x80 flag;
+# 0x13A (Ryu's down special in the air) is DamageFly under another number (all seven of its status functions are
+# 0x47's). Not: 0x59 (DAMAGE_AIR_S_BREAK, shield break), 0x84 SlipDown (DAMAGE_GROUND but a trip, no 0x80), 0x1E /
+# 0x41 / 0x57 / 0x5F / 0x61 / 0x63 / 0xC2 / 0xC5 / 0xDB / 0x139 (guard / capture / down damage, sleep, stun, bury,
+# freeze, plunge, Ryu's ground crumple: their own kinetic types). Smash 4 has no separate meteor status.
+SH_DMG = (0x45, 0x46, 0x47, 0x48, 0x13A)
+SH_INDEX = 2701                 # Status_Set_Hold (Effect_Loop 2700)
+SH_NAME = 'Status_Set_Hold'
+SH_CRC = LT.crc(SH_NAME)
+SH_PARAMS = [
+    ('Target', 0, 'Who (as Status_Set): 0 this object, 1 the nearest opponent, 2 the last fighter hit, 3-10 player '
+                  'slots 1-8, 11 the last attacker, 12 the fighter this attack hit.'),
+    ('Status', 0, 'The status kind (as Status_Set: reference/msc-note-sheet/Actions_Fighters.csv).'),
+    ('Hold', 0, 'Whether the request is held against the hit\'s own status (the frame of the request and the next '
+                'Frames): 0 auto (as Status_Set: held unless Status is a damage reaction, 0x45 / 0x46 / 0x47 / 0x48 '
+                '/ 0x13A), 1 always held (any kind, the damage reactions too: a hurt / tumble forced from a weak hit), '
+                '2 never held (written at once: a hit in the window gives its own status).'),
+    ('Frames', 0, 'How long the hold lasts: the request\'s frame and this many after it (1-255); 0 = the default, '
+                  '2. Not used with Hold 2 (or Hold 0 on a damage reaction).')]
 LOOP_BIT = 0x40000000
 EL_INDEX = 2700                 # (acmd_ext 584 + k, Line_Test 1096, Var_Reset_Set 2000, Hitbox_Hold 2100, Effect_Camera 2200,
                                 #  Screen_Invert 2300, Outline_Set 2400, Mesh_Visibility 2500, Outline_Shell 2600)
@@ -116,6 +154,10 @@ NEW_CMDS = [
      'Makes a thread an effect loop: its block (sword trails, glows: Sword_Glow, EFFECT_FOLLOW, ...) runs again each '
      'time it ends, until the move\'s effects end, Effect_Loop(ID, 0) or Thread_Stop; Mode 2 also holds the trail its '
      'block starts unbroken. New command: needs the patched cross_f.rpx (tools/status_trail_cave.py, exe_v46z_ui12).'),
+    (SH_NAME, 'h_sthold', SH_PARAMS,
+     'Status_Set with a choice of hold: whether the requested status is held against the status the target\'s hit '
+     'gives it (auto / always / never) and for how many frames. New command: needs the patched cross_f.rpx '
+     '(tools/status_trail_cave.py v2, StatusSet_damage_fix and later).'),
 ]
 
 
@@ -840,9 +882,454 @@ def build(orig):
     return out, L, s
 
 
+# === v2: damage-reaction kinds not held by default, Status_Set_Hold ===============================================
+def _bc(at, word, to):
+    """the conditional branch `word` (its BO / BI kept) at `at`, retargeted to `to`"""
+    off = to - at
+    assert -0x8000 <= off < 0x8000 and not off & 3, 'bc 0x%08X -> 0x%08X out of reach' % (at, to)
+    return (word & 0xFFFF0003) | (off & 0xFFFC)
+
+
+def _hal(orig, at, hi_word, lo_word):
+    """the address an `lis rX, ha` / `addi|lwz|ori ..., lo` pair at `at` builds (opcodes asserted)"""
+    a, b = orig(at), orig(at + 4)
+    assert a & 0xFFFF0000 == hi_word, '0x%08X: 0x%08X, not lis 0x%08X' % (at, a, hi_word)
+    assert b & 0xFFFF0000 == lo_word, '0x%08X: 0x%08X, not 0x%08X' % (at + 4, b, lo_word)
+    lo = b & 0xFFFF
+    if lo_word >> 26 == 24:                              # ori: unsigned
+        return ((a & 0xFFFF) << 16) | lo
+    return (((a & 0xFFFF) << 16) + (lo - 0x10000 if lo & 0x8000 else lo)) & 0xFFFFFFFF
+
+
+def find_v1(orig):
+    """the v1 cave's places in an executable that has it (a shipped one, or a fresh build seen through XL.View), each
+    word asserted; -> dict"""
+    assert present(orig), 'no status_trail cave (Effect_Loop\'s CRC not at 0x%08X)' % CAVE
+    assert not present_v2(orig), 'status_trail v2 already in (Status_Set\'s hook goes to sh_rst2)'
+    pv = _pv()
+    s = {'st_at': pv['ext_status_set'] + 4, 'hs_at': pv['ext_hitstun_set'] + 4}
+    for k, at in (('sh_rst', s['st_at']), ('sh_rhs', s['hs_at']), ('sh_chg', CHG_AT)):
+        w = orig(at)
+        assert w >> 26 == 18 and not w & 3, '0x%08X: 0x%08X is not the cave\'s b' % (at, w)
+        s[k] = LT.bdecode(at, w)
+        assert CAVE <= s[k] < LIMIT, '0x%08X -> 0x%08X: not into the status_trail cave' % (at, s[k])
+    w = orig(TICK_AT)
+    assert w >> 26 == 18 and w & 3 == 1, 'tsu_frame\'s bl 0x%08X: 0x%08X' % (TICK_AT, w)
+    sh_tick = LT.bdecode(TICK_AT, w & ~1)
+    s['sh_fcount'] = _hal(orig, sh_tick, 0x3D600000, 0x818B0000)             # lis r11 / lwz r12, x(r11)
+    assert orig(s['sh_rst']) == 0x7C18D840 and orig(s['sh_rhs']) == 0x7C18D840, 'sh_rst / sh_rhs: cmplw r24, r27'
+    w = orig(s['sh_rst'] + 12)
+    assert w >> 26 == 18 and w & 3 == 1, 'sh_rst: no bl sh_entry'
+    sh_entry = LT.bdecode(s['sh_rst'] + 12, w & ~1)
+    s['sh_tab'] = _hal(orig, sh_entry, 0x3D600000, 0x396B0000)               # lis r11 / addi r11, r11, x
+    s['v2'] = (s['sh_tab'] + 0x20 * SH_N + 0x20 * _acmd()[1].THREAD_N + 0xFF) & ~0xFF
+    assert s['sh_rst'] < s['sh_tab'], 'sh_rst 0x%08X past the tables (v2 in?)' % s['sh_rst']
+    # the command tables' fallbacks: el_lookup at CAVE (its bne ell_none at +12), el_size1 / el_size2 / el_fetch by
+    # their words (cmplwi r3|r7, EL_INDEX; bne; li r0 | li r12, 4 | lis r6)
+    s['lk_bne'] = CAVE + 12
+    s['ell_none'] = LT.bcdecode(CAVE + 12, orig(CAVE + 12))
+    found = {}
+    for x in range(CAVE, s['sh_tab'], 4):
+        w0 = orig(x)
+        if w0 not in (0x28030000 | EL_INDEX, 0x28070000 | EL_INDEX) or orig(x + 4) >> 16 != 0x4082:
+            continue
+        w2 = orig(x + 8)
+        key = {0x38000004: 's1', 0x39800004: 's2'}.get(w2) if w0 >> 16 == 0x2803 else ('f' if w2 >> 16 == 0x3CC0 else None)
+        if key:
+            assert key not in found, 'el_%s twice' % key
+            found[key] = x
+    assert sorted(found) == ['f', 's1', 's2'], 'el_size1 / el_size2 / el_fetch not found: %r' % found
+    for k, x in found.items():
+        s[k + '_bne'] = x + 4
+        s[k + '_orig'] = LT.bcdecode(x + 4, orig(x + 4))
+    s['s1_back'] = _hal(orig, found['s1'] + 12, 0x3D800000, 0x618C0000)      # lis r12 / ori r12, r12
+    s['s2_back'] = _hal(orig, found['s2'] + 12, 0x3C000000, 0x60000000)      # lis r0 / ori r0, r0
+    s['f_back'] = _hal(orig, found['f'] + 16, 0x3CC00000, 0x60C60000)        # lis r6 / ori r6, r6
+    al, _C = _acmd()
+    s['h_stset'] = al['h_stset']
+    assert orig(s['h_stset']) == 0x9421FFC0 and orig(s['h_stset'] + 0x1C) == 0x3B80000C, \
+        'Status_Set\'s handler 0x%08X: not acmd_ext\'s (stwu r1, -0x40 / li r28, 12)' % s['h_stset']
+    for x in range(s['sh_tab'], LIMIT, 4):
+        try:
+            w = orig(x)
+        except KeyError:
+            continue
+        assert w == 0, 'status_trail tables / v2 space 0x%08X not free (0x%08X): v2 already in?' % (x, w)
+    return s
+
+
+def src_v2(s, hand):
+    D = dict(s, crc_h=SH_CRC >> 16, crc_l=SH_CRC & 0xFFFF, idx=SH_INDEX, size=1 + len(SH_PARAMS), hand_h=hand >> 16,
+             hand_l=hand & 0xFFFF, n=SH_N, w=SH_WINDOW, maxsub=SH_MAXSUB, st_back=s['st_at'] + 4,
+             hs_back=s['hs_at'] + 4, chg_back=CHG_AT + 4, more=4 * (len(SH_PARAMS) - 2))
+    out = """
+# === status_trail v2 ===============================================================================================
+# --- Status_Set_Hold in the command tables (each in front of the v1 fallback's own test)
+sh2_lookup:                             # el_lookup: not Effect_Loop's CRC
+        lis r12, %(crc_h)d
+        ori r12, r12, %(crc_l)d
+        cmplw r3, r12
+        bne sh2l_none
+        li r3, %(idx)d
+        blr
+sh2l_none:
+        b 0x%(ell_none)08X
+sh2_size1:                              # el_size1: r3 not Effect_Loop's index
+        cmplwi r3, %(idx)d
+        bne sh2s1_orig
+        li r0, %(size)d
+""" % D + far(s['s1_back'], 'r12') + """
+sh2s1_orig:
+        b 0x%(s1_orig)08X
+sh2_size2:
+        cmplwi r3, %(idx)d
+        bne sh2s2_orig
+        li r12, %(size)d
+""" % D + far(s['s2_back'], 'r0') + """
+sh2s2_orig:
+        b 0x%(s2_orig)08X
+sh2_fetch:
+        cmplwi r7, %(idx)d
+        bne sh2f_orig
+        lis r6, %(hand_h)d
+        ori r0, r6, %(hand_l)d
+""" % D + far(s['f_back'], 'r6') + """
+sh2f_orig:
+        b 0x%(f_orig)08X
+
+# --- Status_Set_Hold(Target, Status, Hold, Frames): r3 accessor, r4 table, r5 state, r6 ctx, r7 params. The mode for
+#     the one request Status_Set's own handler makes (its path, every target), then Hold / Frames stepped over too
+h_sthold:
+        stwu r1, -0x20(r1)
+        mflr r0
+        stw r0, 0x24(r1)
+        stw r31, 0x1C(r1)
+        stw r30, 0x18(r1)
+        mr r31, r5
+        lbz r0, 8(r6)
+        cmpwi r0, 0
+        beq shd_call
+        lwz r8, 8(r7)                   # Hold: 0 auto, 1 always, 2 never (else auto)
+        cmplwi r8, 2
+        ble shd_mode
+        li r8, 0
+shd_mode:
+        lwz r9, 0xC(r7)                 # Frames: 0 / negative the default; at most 255
+        cmpwi r9, 0
+        bgt shd_fmax
+        li r9, 0
+shd_fmax:
+        cmplwi r9, 255
+        ble shd_set
+        li r9, 255
+shd_set:
+        lis r11, sh_nmode@ha
+        addi r11, r11, sh_nmode@l
+        stw r8, 0(r11)
+        stw r9, 4(r11)
+shd_call:
+        bl 0x%(h_stset)08X
+        mr r30, r3
+        lis r11, sh_nmode@ha
+        addi r11, r11, sh_nmode@l
+        li r0, 0
+        stw r0, 0(r11)
+        stw r0, 4(r11)
+        lwz r0, 8(r31)
+        cmpwi r0, -1
+        bne shd_ret                     # Status_Set's handler stepped over 3 words: and Hold, Frames
+        lwz r11, 4(r31)
+        addi r11, r11, %(more)d
+        stw r11, 4(r31)
+shd_ret:
+        mr r3, r30
+        lwz r30, 0x18(r1)
+        lwz r31, 0x1C(r1)
+        lwz r0, 0x24(r1)
+        mtlr r0
+        addi r1, r1, 0x20
+        blr
+
+# --- sh_rst2: ext_status_set, the kind read (r3), r24 the target's accessor, r27 this fighter's; r22 free (the
+#     replaced mr r22, r3 sets it last), r0 r4-r12 free
+sh_rst2:
+        cmplw r24, r27
+        beq sr2_out                     # this object itself: not held, as before
+        lis r11, sh_nmode@ha
+        addi r11, r11, sh_nmode@l
+        lwz r10, 0(r11)                 # the mode (Status_Set_Hold's; 0 auto for everything else), used once
+        lwz r22, 4(r11)                 # the window (0: SH_WINDOW)
+        li r0, 0
+        stw r0, 0(r11)
+        stw r0, 4(r11)
+        cmpwi r10, 1
+        beq sr2_hold
+        cmpwi r10, 2
+        beq sr2_now
+        lis r8, sh_dmg@ha               # auto: a damage-reaction kind isn't held
+        addi r8, r8, sh_dmg@l
+sr2_dl:
+        lhz r7, 0(r8)
+        cmpwi r7, 0
+        beq sr2_hold
+        cmpw r7, r3
+        beq sr2_now
+        addi r8, r8, 2
+        b sr2_dl
+sr2_now:                                # written at once, not held: an earlier held one for it ends (the last wins)
+        lis r12, %(sh_tab)d@ha
+        addi r12, r12, %(sh_tab)d@l
+        li r10, %(n)d
+        li r0, 0
+sr2_nl:
+        lwz r11, 0(r12)
+        cmplw r11, r24
+        bne sr2_nn
+        stb r0, 0x1C(r12)
+sr2_nn:
+        addi r12, r12, 0x20
+        addi r10, r10, -1
+        cmpwi r10, 0
+        bne sr2_nl
+        b sr2_out
+sr2_hold:
+        cmpwi r22, 0
+        bne sr2_win
+        li r22, %(w)d
+sr2_win:
+        mr r4, r24
+        bl sh_entry2
+        stw r3, 0xC(r12)
+        lis r11, %(sh_fcount)d@ha
+        lwz r0, %(sh_fcount)d@l(r11)
+        stw r0, 0x10(r12)
+        li r0, 1
+        stb r0, 0x1C(r12)
+        li r0, 0
+        stb r0, 0x1E(r12)               # no substitution yet
+        stb r22, 0x1F(r12)              # its window
+sr2_out:
+        mr r22, r3
+        b 0x%(st_back)08X
+
+# --- sh_rhs2: ext_hitstun_set, the frames read (r3): v1's sh_rhs, with sh_entry2
+sh_rhs2:
+        cmplw r24, r27
+        beq shh2_out
+        mr r4, r24
+        bl sh_entry2
+        stw r3, 0x14(r12)
+        lis r11, %(sh_fcount)d@ha
+        lwz r0, %(sh_fcount)d@l(r11)
+        stw r0, 0x18(r12)
+        li r0, 1
+        stb r0, 0x1D(r12)
+shh2_out:
+        mr r5, r3
+        b 0x%(hs_back)08X
+
+# --- sh_entry2(r4 accessor) -> r12 its entry: v1's sh_entry, a status hold expiring after its own window (+0x1F)
+sh_entry2:
+        lis r11, %(sh_tab)d@ha
+        addi r11, r11, %(sh_tab)d@l
+        mr r12, r11
+        li r10, %(n)d
+se2_find:
+        lwz r0, 0(r12)
+        cmplw r0, r4
+        beq se2_have
+        addi r12, r12, 0x20
+        addi r10, r10, -1
+        cmpwi r10, 0
+        bne se2_find
+        lis r9, %(sh_fcount)d@ha
+        lwz r9, %(sh_fcount)d@l(r9)
+        mr r12, r11
+        li r10, %(n)d
+se2_free:
+        lwz r0, 0(r12)
+        cmpwi r0, 0
+        beq se2_take
+        lbz r0, 0x1C(r12)
+        cmpwi r0, 0
+        beq se2_st_done
+        lbz r8, 0x1F(r12)
+        cmpwi r8, 0
+        bne se2_w
+        li r8, %(w)d
+se2_w:
+        lwz r0, 0x10(r12)
+        subf r0, r0, r9
+        cmplw r0, r8
+        ble se2_next
+se2_st_done:
+        lbz r0, 0x1D(r12)
+        cmpwi r0, 0
+        beq se2_take
+        lwz r0, 0x18(r12)
+        subf r0, r0, r9
+        cmplwi r0, %(w)d
+        bgt se2_take
+se2_next:
+        addi r12, r12, 0x20
+        addi r10, r10, -1
+        cmpwi r10, 0
+        bne se2_free
+        lis r10, sh2_rr@ha
+        lwz r0, sh2_rr@l(r10)
+        clrlwi r8, r0, 28
+        addi r0, r0, 1
+        stw r0, sh2_rr@l(r10)
+        slwi r8, r8, 5
+        add r12, r11, r8
+se2_take:
+        li r0, 0
+        stw r0, 0x1C(r12)               # nothing held yet
+        stw r4, 0(r12)
+se2_have:
+        lwz r0, 0x20(r4)                # its StatusModule
+        stw r0, 4(r12)
+        lwz r0, 0x28(r4)                # its WorkModule
+        stw r0, 8(r12)
+        blr
+
+# --- sh_chg2: the status change (r3 StatusModule, r4 the new kind; r0 = its LR, kept): v1's sh_chg, each request
+#     held for its own window (+0x1F)
+sh_chg2:
+        lis r11, %(sh_tab)d@ha
+        addi r11, r11, %(sh_tab)d@l
+        li r10, %(n)d
+        lis r9, %(sh_fcount)d@ha
+        lwz r9, %(sh_fcount)d@l(r9)
+sc2_loop:
+        lwz r12, 4(r11)
+        cmplw r12, r3
+        bne sc2_next
+        lbz r12, 0x1C(r11)
+        cmpwi r12, 0
+        beq sc2_next
+        lbz r8, 0x1F(r11)
+        cmpwi r8, 0
+        bne sc2_w
+        li r8, %(w)d
+sc2_w:
+        lwz r12, 0x10(r11)
+        subf r12, r12, r9
+        cmplw r12, r8
+        ble sc2_have
+sc2_next:
+        addi r11, r11, 0x20
+        addi r10, r10, -1
+        cmpwi r10, 0
+        bne sc2_loop
+        b sc2_out
+sc2_have:
+        lwz r12, 0xC(r11)               # the requested kind
+        cmpw r12, r4
+        beq sc2_out
+        lis r8, sh_hit2@ha
+        addi r8, r8, sh_hit2@l
+sc2_hl:
+        lhz r7, 0(r8)
+        cmpwi r7, 0
+        beq sc2_out                     # not a hit's status: as asked
+        cmpw r7, r4
+        beq sc2_sub
+        addi r8, r8, 2
+        b sc2_hl
+sc2_sub:
+        lbz r7, 0x1E(r11)
+        cmplwi r7, %(maxsub)d
+        bge sc2_out
+        addi r7, r7, 1
+        stb r7, 0x1E(r11)
+        lwz r7, 0x54(r3)                # that kind pending too: dropped (entered once)
+        cmpw r7, r12
+        bne sc2_set
+        li r7, -1
+        stw r7, 0x54(r3)
+sc2_set:
+        mr r4, r12
+sc2_out:
+        mr r28, r4
+        b 0x%(chg_back)08X
+
+# --- data (zero but the lists)
+        .word 0
+sh_nmode:                               # Status_Set_Hold's mode / window for the request it makes (then 0)
+        .word 0
+sh_nwin:
+        .word 0
+sh2_rr:
+        .word 0
+""" % D
+    for lab, kinds in (('sh_dmg', SH_DMG), ('sh_hit2', SH_HIT)):
+        hs = list(kinds) + [0]
+        if len(hs) % 2:
+            hs.append(0)
+        out += '%s:\n' % lab + ''.join('        .word 0x%04X%04X\n' % (hs[i], hs[i + 1]) for i in range(0, len(hs), 2))
+    return out
+
+
+def build_v2(orig):
+    """v2 over an executable with the v1 cave: -> (words, labels, s)"""
+    s = find_v1(orig)
+    hand = 0
+    for _p in range(2):
+        a = Asm(s['v2'])
+        a.asm(src_v2(s, hand))
+        hand = a.addr('h_sthold')
+    words = a.words()
+    assert s['v2'] + 4 * len(words) <= LIMIT, 'v2 too big: 0x%08X' % (s['v2'] + 4 * len(words))
+    out = {s['v2'] + 4 * i: w for i, w in enumerate(words)}
+    L = a.labels
+    out[s['st_at']] = LT.branch(s['st_at'], L['sh_rst2'])
+    out[s['hs_at']] = LT.branch(s['hs_at'], L['sh_rhs2'])
+    out[CHG_AT] = LT.branch(CHG_AT, L['sh_chg2'])
+    for k, to in (('lk', 'sh2_lookup'), ('s1', 'sh2_size1'), ('s2', 'sh2_size2'), ('f', 'sh2_fetch')):
+        at = s[k + '_bne']
+        out[at] = _bc(at, orig(at), L[to])
+    return out, L, s
+
+
+def present_v2(img_w):
+    """the executable has v2 (Status_Set_Hold's CRC at the start of v2's code, which Status_Set's hook reaches)"""
+    try:
+        pv = _pv()
+        at = pv['ext_status_set'] + 4
+        w = img_w(at)
+        if w >> 26 != 18:
+            return False
+        to = LT.bdecode(at, w)
+        return any(img_w(x) == 0x3D800000 | (SH_CRC >> 16) and img_w(x + 4) == 0x618C0000 | (SH_CRC & 0xFFFF)
+                   for x in range(CAVE, to, 4))
+    except Exception:              # noqa: BLE001
+        return False
+
+
 def args(orig):
+    """a fresh build: v1, then v2 over it"""
     words, _L, _s = build(orig)
+    v2, _L2, _s2 = build_v2(XL.View(_Img(orig), words, zero=[(CAVE, LIMIT)]).w)
+    words.update(v2)
     return XL.grow_args(LIMIT) + ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
+
+
+def args_v2(orig):
+    """the upgrade of an executable that already has v1 (ui12, gkb23, gkb23_cem16 / 18, the Giga Mac chain)"""
+    words, _L, _s = build_v2(orig)
+    return XL.grow_args(LIMIT) + ['0x%08X=0x%08X' % kv for kv in sorted(words.items())]
+
+
+class _Img:
+    """orig(addr) as the object XL.View reads (w, and KeyError past the text)"""
+
+    def __init__(self, orig):
+        self.w = orig
+
+    def blob(self, a, n):
+        import struct
+        return b''.join(struct.pack('>I', self.w(x)) for x in range(a & ~3, a + n, 4))[a & 3:(a & 3) + n]
 
 
 def labels(path):
@@ -873,9 +1360,11 @@ def present(img_w):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--rpx', help='an executable of the ui11 release chain (exe_v46z_ui11, gkb22, gkb22_cem16 / 18)')
+    p.add_argument('--rpx', help='an executable of the ui11 release chain (exe_v46z_ui11, gkb22, gkb22_cem16 / 18): v1 '
+                                 'and v2; with --v2, one that has v1 (ui12, gkb23, gkb23_cem16 / 18, the Giga Mac chain)')
+    p.add_argument('--v2', action='store_true', help='only v2, over the v1 cave already in --rpx (in place)')
     p.add_argument('--out', help='write the rpx_patch.py arguments here (else stdout)')
-    p.add_argument('--labels', help='update this param_labels.json with Effect_Loop')
+    p.add_argument('--labels', help='update this param_labels.json with Effect_Loop and Status_Set_Hold')
     a = p.parse_args()
     if a.labels:
         labels(a.labels)
@@ -884,15 +1373,24 @@ def main():
         p.error('--rpx or --labels')
     import kind_expand as K
     img = K.Image(a.rpx)
-    words, L, _s = build(img.w)
-    text = ' '.join(XL.grow_args(LIMIT) + ['0x%08X=0x%08X' % kv for kv in sorted(words.items())])
+    text = ' '.join((args_v2 if a.v2 else args)(img.w))
     if a.out:
         open(a.out, 'w').write(text + '\n')
     else:
         print(text)
-    sys.stderr.write('status trail: %d words, Effect_Loop index %d (0x%08X), h_eloop 0x%08X, sh_tab 0x%08X, '
-                     'el_tab 0x%08X-0x%08X\n' % (len(words), EL_INDEX, CMD_CRC, L['h_eloop'], L['sh_tab'],
-                                                 L['el_tab'], L['el_tab_end']))
+    if not a.v2:
+        words, L, _s = build(img.w)
+        sys.stderr.write('status trail: %d words, Effect_Loop index %d (0x%08X), h_eloop 0x%08X, sh_tab 0x%08X, '
+                         'el_tab 0x%08X-0x%08X\n' % (len(words), EL_INDEX, CMD_CRC, L['h_eloop'], L['sh_tab'],
+                                                     L['el_tab'], L['el_tab_end']))
+        orig = XL.View(_Img(img.w), words, zero=[(CAVE, LIMIT)]).w
+    else:
+        orig = img.w
+    w2, L2, s2 = build_v2(orig)
+    sys.stderr.write('status trail v2: %d words at 0x%08X-0x%08X, Status_Set_Hold index %d (0x%08X), h_sthold 0x%08X, '
+                     'sh_rst2 0x%08X, sh_chg2 0x%08X\n' % (len(w2), s2['v2'], max(w2) + 4 if max(w2) > s2['v2'] else 0,
+                                                         SH_INDEX, SH_CRC, L2['h_sthold'], L2['sh_rst2'],
+                                                         L2['sh_chg2']))
 
 
 if __name__ == '__main__':
