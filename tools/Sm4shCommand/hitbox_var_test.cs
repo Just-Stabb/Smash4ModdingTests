@@ -216,6 +216,42 @@ class HvTest
         Check("Body_State_Set(0, 0, 3) on FRAME 2: intangible game frames 2-4", string.Join("", st.Take(7).Select(f => f.Intangible ? "i" : ".").ToArray()), ".iii...");
     }
 
+    // v1.7.38: the physics dummy reads the hitbox command's own Ground/Air, FacingRestrict, Rehit and DisableHitlag
+    static void V1738()
+    {
+        Sm4shCommand.Viewer.HitboxRunner r;
+        Func<string, string, List<Sm4shCommand.Viewer.FrameState>> sp = (extra, frames) => Run(Cmd("Special_Hitbox", ("ID=0, Damage=5, Angle=45, KBG=0, BKB=0, Size=5, " +
+            "Y=8, Z=6, Hitlag=1, SDI=1, Type=1, " + extra).Split(new[] { ", " }, StringSplitOptions.None)
+            .GroupBy(x => x.Split('=')[0]).Select(g => g.Last()).ToArray()) + "\n" + frames + "\nRemove_All_Hitboxes()\n", out r);
+        Func<List<Sm4shCommand.Viewer.FrameState>, float, float, bool, Sm4shCommand.Viewer.DummyRun> dummy = (fs, z, y, air) =>
+        {
+            var s = new Sm4shCommand.Viewer.DummySetup { Z = z, Y = y, Airborne = air };
+            s.Calc.Target = new Sm4shCommand.Viewer.FighterAttributes { Name = "T", Height = 16, Radius = 4 };
+            return Sm4shCommand.Viewer.DummySim.Run(s, fs.Count, sf => sf > fs.Count ? new List<Sm4shCommand.Viewer.DummyHitbox>()
+                : fs[sf - 1].Hitboxes.Select(h => new Sm4shCommand.Viewer.DummyHitbox { H = h, A = new[] { h.X, h.Y, h.Z }, B = new[] { h.X, h.Y, h.Z } }).ToList(),
+                sf => sf <= fs.Count ? fs[sf - 1].Writes : null, sf => sf <= fs.Count && fs[sf - 1].Cleared);
+        };
+        var ga1 = sp("Ground/Air=1", "FRAME(Frames=2)");
+        Check("dummy: Ground/Air 1 (ground only): hits a standing dummy, not one held in the air",
+              dummy(ga1, 6, 0, false).Hits.Count + " " + dummy(ga1, 6, 0.5f, true).Hits.Count, "1 0");
+        var ga2 = sp("Ground/Air=2", "FRAME(Frames=2)");
+        Check("dummy: Ground/Air 2 (air only): the other way round", dummy(ga2, 6, 0, false).Hits.Count + " " + dummy(ga2, 6, 0.5f, true).Hits.Count, "0 1");
+        var f4 = sp("Ground/Air=3, FacingRestrict=4, KBG=100, BKB=50", "FRAME(Frames=2)");
+        var f3 = sp("Ground/Air=3, FacingRestrict=3, KBG=100, BKB=50, Z=-6", "FRAME(Frames=2)");
+        Check("dummy: FacingRestrict 4 (a back air's) launches against the attacker's facing; 3 (a forward smash's) with it, from behind too",
+              dummy(f4, 6, 0, false).Hits[0].Direction + " " + dummy(f3, -6, 0, false).Hits[0].Direction, "-1 1");
+        var rh = sp("Ground/Air=3, Rehit=4", "FRAME(Frames=13)");
+        Check("dummy: Rehit 4: the hitbox out for 12 frames hits on script frames 1, 5, 9",
+              string.Join(" ", dummy(rh, 6, 0, false).Hits.Select(h => h.Script.ToString()).ToArray()), "1 5 9");
+        var dh = sp("Ground/Air=3, DisableHitlag=1, Damage=20", "FRAME(Frames=2)");
+        var dhr = dummy(dh, 6, 0, false).Hits[0].Result;
+        Check("dummy: DisableHitlag: no hitlag either side", dhr.FinalTargetHitlag + " " + dhr.FinalAttackerHitlag, "0 0");
+        var hs = Run(Hbx(0, 10) + "\nFRAME(Frames=2)\nHitstop_Set(Target=12, Frames=6, Shake=1)\nFRAME(Frames=3)\nRemove_All_Hitboxes()\n", out r);
+        var hsr = dummy(hs, 6, 0, false);
+        Check("dummy: Hitstop_Set (Target 12) after the hit: the dummy's hitlag is the script's",
+              hsr.Hits.Count > 0 ? hsr.Hits[0].Result.ScriptNotes.Any(n => n.Contains("target hitstop 6")).ToString() : "no hit", "True");
+    }
+
     static int Main(string[] args)
     {
         var errors = new List<string>();
@@ -464,6 +500,7 @@ class HvTest
             Check("calc: a cap above the knockback (80): unchanged", (low.KB < 80) + " " + (low.KBLimit == null), "True True");
         }
         V1737();
+        V1738();
         Console.WriteLine($"{exampleBlocks} example blocks");
         Console.WriteLine($"{oks} ok, {fails} failures");
         return fails == 0 ? 0 : 1;

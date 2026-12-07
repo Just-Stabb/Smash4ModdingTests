@@ -1004,6 +1004,7 @@
    "- Target 0 freezes this fighter itself (its own script stops counting during the freeze).",
    "",
    "Hitbox Viewer (v1.7.37): Target 2 / 12 works as LASTHIT_HITSTOP / _SHAKE and Target 0 as SELF_HITSTOP in the knockback preview (the freeze from the frame it runs, the command shown under the results); other targets are listed only.",
+   "Hitbox Viewer (v1.7.38): the physics dummy (Dummy tab) freezes where it is for it (Target 2 / 12) and the attacker stands still for Target 0, frame by frame on the slider.",
    "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
  },
@@ -12070,6 +12071,7 @@
    "- Several Hitstun_Set on one target in a frame: the last one wins. On this fighter itself (Target 0) nothing is held, as before.",
    "",
    "Hitbox Viewer (v1.7.37): Target 2 / 12 (the fighter this attack hit) works as LASTHIT_HITSTUN in the knockback preview (the hitstun becomes Frames from the frame it runs, the command shown under the results); other targets are listed only.",
+   "Hitbox Viewer (v1.7.38): the physics dummy (Dummy tab) takes it the same way: its hitstun ends Frames frames after the frame it runs (its status and the frame it can act follow).",
    "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
  },
@@ -17547,6 +17549,7 @@
    "- Projectiles (articles) can use it in their own scripts, on their own hitbox IDs.",
    "",
    "Hitbox Viewer (v1.7.37): the hitbox's Hold row (its info panel, under the list) shows the mode from the frame it runs, and the knockback calculator holds the victim (a Hold line; the trajectory is zeroed: Mode 2 always, Mode 1 for a grounded victim the hit doesn't lift).",
+   "Hitbox Viewer (v1.7.38): the physics dummy (Dummy tab) is held the same way: it takes each loop hit where it stands (Remove_All_Hitboxes between loops lets the next one hit it), its percent counting up.",
    "Needs exe_v46y_hold (tools/hitbox_hold_cave.py; exe_v46x_whipmot + it). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
  },

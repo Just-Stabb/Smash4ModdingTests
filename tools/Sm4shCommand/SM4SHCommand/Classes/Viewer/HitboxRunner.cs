@@ -110,6 +110,8 @@ namespace Sm4shCommand.Viewer
         // v1.7.14: this object's Outline_Shell band on this frame (r g b 0-1, alpha 0-1, width (pixels of 1280 x 720 when
         // above 0, game units when below) x fade x pulse, blend 0 over / 1 added); null: none
         public float[] Shell;
+        // v1.7.38: Remove_All_Hitboxes ran on this frame (the dummy's hit log is cleared: the move's hitboxes can hit it again)
+        public bool Cleared;
     }
 
     /// <summary>v1.6.2: a script's visibility state: each group's state (Model_Changer / VIS_SET_DEFAULT ...), the defaults
@@ -329,6 +331,7 @@ namespace Sm4shCommand.Viewer
             0x548F2D4C /* Grab_Collision */, 0x1EAF840C /* Grab_Collision2 */, 0x323FB9D4 /* Grab_Collision3 */,
             0x46F15F52 /* FT_CATCH_SP */, 0x7B48FE1C /* Extended_Grab_Collision */, 0xEF787D43 /* Extended_Grab_Collision2 */ };
         int bodyUntil = -1, bodyState = -1;
+        bool cleared;           // v1.7.38: Remove_All_Hitboxes on this frame
 
         IList<ICommand> script;
         readonly List<IList<ICommand>> subscripts = new List<IList<ICommand>>();
@@ -529,8 +532,9 @@ namespace Sm4shCommand.Viewer
                     Intangible = intangible, Invincible = invincible, SuperArmor = armor, Writes = writes,
                     Speed = speedNow, Screen = fx.Screen,
                     Overlay = overlay.At(game + 1), OverlayLight = overlay.Light, Vis = vis.Clone(),
-                    Outline = outline.At(game + 1), Shell = shell.At(game + 1),
+                    Outline = outline.At(game + 1), Shell = shell.At(game + 1), Cleared = cleared,
                 };
+                cleared = false;
                 foreach (var h in hitboxes.Values)
                     st.Hitboxes.Add(h.Clone());
                 ExpireEffects();
@@ -807,6 +811,7 @@ namespace Sm4shCommand.Viewer
                         break;
                     }
                 case CLEAR:     // (v1.7.37: the attack hitboxes; grab boxes are CatchModule's)
+                    Root.cleared = true;
                     foreach (var k in hitboxes.Keys.Where(x => x < GRAB_KEY).ToList()) hitboxes.Remove(k);
                     break;
                 case DELETE:

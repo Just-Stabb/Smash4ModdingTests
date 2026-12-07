@@ -20,6 +20,7 @@ namespace Sm4shCommand.Viewer
         public FighterAssets Assets;
         public Omo Animation;
         public float Frame, Z, Y;
+        public bool FacingAway;             // v1.7.38: turned away from the attacker
     }
 
     public partial class Viewport : Control
@@ -123,7 +124,7 @@ namespace Sm4shCommand.Viewer
                 held = Skin(Held, Held.Skeleton.Attached(world[HeldBone]), 0, 0, false);
             enemy = null;
             if (Enemy != null && Enemy.Assets != null)
-                enemy = Skin(Enemy.Assets, Enemy.Assets.Skeleton.World(Enemy.Animation, Enemy.Frame), Enemy.Z, Enemy.Y, true);
+                enemy = Skin(Enemy.Assets, Enemy.Assets.Skeleton.World(Enemy.Animation, Enemy.Frame), Enemy.Z, Enemy.Y, !Enemy.FacingAway);
             Invalidate();
         }
 
@@ -256,8 +257,10 @@ namespace Sm4shCommand.Viewer
                     if (ShowHitboxes) DrawHitboxes(g, r, u);
                     if (ShowTrails) DrawTrails(g, r, u);
                     if (ShowEffects) DrawEffects(g, r, u);
+                    DrawDummyExtras(g, r, u);
                     DrawTrajectory(g, r, u);
                     DrawStatus(g);
+                    DrawStageInset(g);
                 }
                 e.Graphics.DrawImageUnscaled(bmp, 0, 0);
             }
@@ -791,12 +794,15 @@ namespace Sm4shCommand.Viewer
         {
             dragFrom = e.Location;
             dragButton = e.Button;
+            dragWhat = e.Button == MouseButtons.Left ? DragTarget(e.Location) : 0;     // v1.7.38: the dummy / the stage view
+            if (dragWhat == 3) DragTo(e.Location);                                       // a click in the stage view places the attacker
             Focus();
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             if (dragButton == MouseButtons.None) return;
+            if (dragWhat != 0) { DragTo(e.Location); return; }
             viewMoved = true;
             int dx = e.X - dragFrom.X, dy = e.Y - dragFrom.Y;
             dragFrom = e.Location;
@@ -809,7 +815,7 @@ namespace Sm4shCommand.Viewer
             Invalidate();
         }
 
-        protected override void OnMouseUp(MouseEventArgs e) { dragButton = MouseButtons.None; }
+        protected override void OnMouseUp(MouseEventArgs e) { dragButton = MouseButtons.None; dragWhat = 0; }
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {

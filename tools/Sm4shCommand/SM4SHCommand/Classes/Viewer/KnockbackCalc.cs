@@ -12,6 +12,7 @@ namespace Sm4shCommand.Viewer
     {
         public string Name;
         public float Weight = 100, Gravity = 0.08f, FallSpeed = 1.5f, FastFall = 2.4f, Traction = 0.05f;
+        public float Height, Radius;        // v1.7.38: the dummy's hurtbox (optional columns 7 / 8; 0: from the default)
         public override string ToString() { return Name; }
 
         public static List<FighterAttributes> Load()
@@ -31,7 +32,8 @@ namespace Sm4shCommand.Viewer
                         Func<string, float> p = s => float.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
                         list.Add(new FighterAttributes
                         {
-                            Name = f[0], Weight = p(f[1]), Gravity = p(f[2]), FallSpeed = p(f[3]), FastFall = p(f[4]), Traction = p(f[5])
+                            Name = f[0], Weight = p(f[1]), Gravity = p(f[2]), FallSpeed = p(f[3]), FastFall = p(f[4]), Traction = p(f[5]),
+                            Height = f.Length > 6 ? p(f[6]) : 0, Radius = f.Length > 7 ? p(f[7]) : 0,
                         });
                     }
                     catch (FormatException) { }
@@ -59,6 +61,7 @@ namespace Sm4shCommand.Viewer
         public bool UseDI;
         public float DIAngle;               // stick angle in degrees, full tilt
         public float DIMultiplier = 1;      // how far DI turns the launch (x the hitbox's own DIMul)
+        public KnockbackInput Copy() { return (KnockbackInput)MemberwiseClone(); }
     }
 
     /// <summary>The calculator's results.</summary>

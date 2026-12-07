@@ -16,7 +16,7 @@ namespace Sm4shCommand.GUI
     /// frame by frame, with a knockback / hitstun calculator (Sm4sh-Calculator's formulas) for the
     /// hitbox picked in the list. It follows edits to the script as you type.
     /// </summary>
-    public class HitboxViewer : Form
+    public partial class HitboxViewer : Form
     {
         readonly FighterAssets assets;
         ITS_EDITOR editor;
@@ -163,6 +163,30 @@ namespace Sm4shCommand.GUI
         readonly Dictionary<string, bool> condOverrides = new Dictionary<string, bool>();
         readonly Dictionary<uint, double> varOverrides = new Dictionary<uint, double>();
         bool condFilling;
+        // v1.7.38: the physics dummy (Dummy tab): where it stands, the stage, the percent sweep; the run is cached until a
+        // setting or the script changes
+        readonly CheckBox dummyOn = new CheckBox
+        {
+            Text = "Physics dummy: the move hits it as the game would, frame by frame", AutoSize = true,
+            Checked = Runtime.GetSetting("ViewerDummy", true),
+        };
+        readonly NumericUpDown dummyZ = Num(-999, 999, 14), dummyY = Num(0, 999, 0), attackerX = Num(-999, 999, 0),
+            sweepFrom = Num(0, 999, 0), sweepTo = Num(0, 999, 150), sweepStep = Num(1, 200, 10);
+        readonly ComboBox dummyFacing = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
+        readonly ComboBox stageBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
+        readonly CheckBox showRuler = new CheckBox { Text = "Ruler", AutoSize = true, Checked = Runtime.GetSetting("ViewerRuler", true) };
+        readonly CheckBox showInset = new CheckBox { Text = "Stage view", AutoSize = true, Checked = Runtime.GetSetting("ViewerStageView", true) };
+        readonly CheckBox findKO = new CheckBox { Text = "Find the KO percent", AutoSize = true, Checked = Runtime.GetSetting("ViewerFindKO", true) };
+        readonly CheckBox sweepOn = new CheckBox { Text = "Percent sweep: from", AutoSize = true };
+        readonly Label koLabel = new Label { AutoSize = true, Padding = new Padding(0, 4, 0, 0), ForeColor = Color.DarkRed };
+        DummyRun dummyRun;
+        DummySetup dummySetup;
+        string dummyKey;
+        int probeVersion, koPercent = -1;
+        List<KeyValuePair<float, DummyRun>> sweep;
+        readonly Dictionary<int, List<DummyHitbox>> boxCache = new Dictionary<int, List<DummyHitbox>>();
+        bool dummySync;
+        string enemyDown, enemyFall;
 
         static NumericUpDown Num(decimal min, decimal max, decimal val, int dec = 1)
         {
@@ -295,6 +319,8 @@ namespace Sm4shCommand.GUI
                 enemyStand = enemy.FindAnimation("Wait1", "Wait", "Wait2");
                 enemyHurt = enemy.FindAnimation("DamageN2", "DamageN1", "DamageHi2", "DamageHi1");
                 enemyFly = enemy.FindAnimation("DamageFlyN", "DamageFlyHi", "DamageFlyTop", "DamageFlyLw");
+                enemyDown = enemy.FindAnimation("DownWaitU", "DownBoundU", "DownWaitD");
+                enemyFall = enemy.FindAnimation("Fall", "FallF", "FallN");
                 if (remember) Runtime.SetSettingText("ViewerEnemyFolder", enemy.Root);
                 string key = Simple(enemy.Name);
                 foreach (FighterAttributes f in target.Items)
@@ -429,6 +455,9 @@ namespace Sm4shCommand.GUI
             partsTab = new TabPage("Model parts");
             BuildParts(partsTab);
             tabs.TabPages.Add(partsTab);
+            var dummyTab = new TabPage("Dummy");
+            BuildDummy(dummyTab);
+            tabs.TabPages.Add(dummyTab);
             right.Panel1.Controls.Add(tabs);
             fxGrid.SelectionChanged += (o, e) =>
             {
@@ -660,6 +689,8 @@ namespace Sm4shCommand.GUI
             var runner = make(condOverrides);
             // enough game frames for the whole animation (slowed down by Set_Frame_Duration), or 120
             probe = runner.Run(cmds ?? new List<ICommand>(), 600);
+            probeVersion++;
+            boxCache.Clear();
             FillConditions(runner);
             if (allOutcomes.Checked) AllOutcomes(runner, make, cmds ?? new List<ICommand>());
             allEffects = runner.AllEffects;
@@ -1051,6 +1082,8 @@ namespace Sm4shCommand.GUI
 
         void Calc()
         {
+            if (dummyOn.Checked && probe.Count > 0) { CalcDummy(); return; }
+            ClearDummyView();
             int cur = frames.Count > 0 && timeline.Count > 0 ? ScriptIndex() : -1;
             int real = timeline.Count > 0 ? timeline[Pos()][1] : 0;
             int hitFrame = -1;
@@ -1164,9 +1197,14 @@ namespace Sm4shCommand.GUI
         /// shown again (the caller's work is then done).</summary>
         bool SetTimeline(int count, KnockbackResult r, int hitFrame)
         {
+            return SetTimeline(count, r != null ? r.AttackerStops : new List<int[]>());
+        }
+
+        /// <summary>v1.7.38: the same with the attacker's stops given ({script frame, frames}: the dummy's hits).</summary>
+        bool SetTimeline(int count, List<int[]> stops)
+        {
             if (probe.Count == 0) return false;
             count = Math.Max(1, Math.Min(count, probe.Count));
-            var stops = r != null ? r.AttackerStops : new List<int[]>();
             var t = new List<int[]>();
             int extra = 0;
             for (int sf = 1; sf <= count; sf++)

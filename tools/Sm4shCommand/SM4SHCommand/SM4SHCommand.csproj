@@ -107,6 +107,8 @@
     <Compile Include="Classes\Viewer\Particles.cs" />
     <Compile Include="Classes\Viewer\TrailNames.cs" />
     <Compile Include="Classes\Viewer\TrailSim.cs" />
+    <Compile Include="Classes\Viewer\DummySim.cs" />
+    <Compile Include="Classes\Viewer\ViewportDummy.cs" />
     <Compile Include="Classes\Viewer\ViewerScripts.cs" />
     <Compile Include="Classes\Viewer\MeshVisibility.cs" />
     <Compile Include="Classes\Viewer\ViewportFx.cs">
@@ -121,6 +123,9 @@
     </Compile>
     <Compile Include="GUI\HitboxViewer.cs">
       <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="GUI\HitboxViewerDummy.cs">
+      <DependentUpon>HitboxViewer.cs</DependentUpon>
     </Compile>
     <Compile Include="Classes\VariableAliases.cs" />
     <Compile Include="Classes\Sound\Nus3Bank.cs" />
@@ -234,6 +239,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="Viewer\Fighters.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Viewer\Stages.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="Events.cfg">
