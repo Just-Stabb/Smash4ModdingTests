@@ -1370,6 +1370,74 @@ changed). The characters, their tags and effects should move as smoothly as the 
 If the fighters still lag on single frames, send a clip with the timer in view (it lets the frames be matched to the log): then the
 in-place passes weren't the cause and the next step is the fighters' render data across a deep batch. If it crashes, send both logs.
 
+## Run 77: both fighters choppy on both sides (0136)
+
+Run 77: N4 on 0101 - 0135 (0135's redirect at every depth on by default). The user: "Both characters appeared choppy for both the host
+and the guest. There was no desync but I closed the game early". The files sent (log.txt, smash4_probe.log, smash4_checksums.log,
+smash4_net_replay.bin, smash4_net_result.txt) are the guest's: the probe log's side is `join` (port 2, UDP 7001, its pad kpad1, the C16
+tape's), and the result reads "ended at battle frame 2039: the other side left (or sent nothing for 5000 ms)".
+
+**The logs.**
+- 0135 as meant: "built in place by 0057's auto 0" in every 600-frame line; 0134's "another frame's 0", no placeholder word, no crash
+  line. The pacing as in run 76 (600 presents per 600 frames, 59.0 - 59.2 a second). So nothing points at a regression from the redirect
+  at every depth, and 0134 isn't fighting it (its "left in the scratch buffer 0", every last pass built in place).
+- Batches per 600 frames 251 / 367 / 379 (a batch on 63 % of frames; run 76's guest about 73 %); by length 2 / 4 only (0123's even
+  passes): 185 / 66, 307 / 60, 284 / 95 (4-frame 20 % over the match; run 76 about a tenth). The checksum log's K lines: 1166
+  batches, 932 of 2 frames and 234 of 4, the gaps between them mostly 1 - 3 frames.
+- The presents right after a batch calling the last pass's own lists (0135's count): 2-frame 128 / 185, 196 / 307, 171 / 283 (60 - 69 %;
+  run 76 83 - 91 %); 4-frame 53 / 66, 37 / 60, 22 / 95. 0135 counts a present as "own" only when it called one of the last pass's lists;
+  the rest called another list or none: not told apart (0136 counts it).
+
+**Why both fighters, on both sides.** The local fighter is choppy too, and its inputs are never predicted on its own side: a
+correction changes only the other fighter's past. What both fighters share is the batch itself (a restore, the re-run passes, the
+present right after), and it comes on most frames: 63 % here. Run 76's reading ("2-frame batches on every frame look clean") rested
+on one 10-frame stretch of its clip; the whole-match reports of runs 73 - 77 all say choppy. So the evidence points at the rate (how often
+a batch's present is shown) rather than at what 0135 changed: run 77's 4-frame share is twice run 76's, and the chop is on both fighters
+at once.
+
+**Why the rate is that high** (established): 0125's pad record carries its frame's low 6 bits as a tag (flags bits 2 - 7) so the probe can
+tell a frame run on a prediction (GekkoNet repeats the last record received, which carries the old frame's tag). GekkoNet's
+`InputBuffer::AddInput` compares whole records with `memcmp`, so a prediction never matches and every frame run on one is rolled back.
+The recording (the confirmed records of both ports, decoded): tag aside, port 1's record (the host's C8 tape) changes on 46 % of
+frames, port 2's (the user's Mario) on 4 %. 43 % of the guest's batches re-ran records that were right all along (run 76's host, which
+predicts port 2: about 80 %).
+
+**0136** (`cemu/README.md`, "0136"): `CEMU_SMASH4_NET_TAG=input` (the default) takes the tag out of the records, so only a real
+misprediction rolls back. The probe then can't tell a prediction from a record (a filler past its side's delay still says so): every
+frame closes its G line when it runs; a correction bringing other records takes the G line again of each frame it re-runs from the
+first with other records on (compare_checksums keeps a frame's last G line); frames re-run before it are compared with their first run
+as before. The match's end is decided once its frame is final (window + 2 frames later), so a game set seen on a prediction doesn't end
+the session. The hello says `tag=input`; a side or a recording of the other mode is refused. `frame`: 0125's tag, for the A/B
+(`N4T_host.bat` / `N4T_join.bat`). Counted: `[net] 0136:` at the start; every 600 frames `[net] ... 0136:` (corrections bringing other
+inputs / the same, G lines taken again, match ends held) and `[rb] ... 0136:` (the presents right after a batch: the last pass's own
+lists, other lists only, none; the other presents: some list, none).
+
+Tests: `TestGame0136` (two processes over loopback, 20 ms +- 6, 3 % lost, the guest tapping a button for one frame every 7), both
+modes: the same 168 frames and the same final G lines on both sides and across the modes; frame 101 / 104 loads (33 / 77 bringing
+only the tag), input 61 / 28 (none). A first version took the G line again only for the frames whose own records changed: after a
+one-frame tap the next frame's records match the prediction again but its state doesn't, and 20 final G lines differed; fixed and
+kept as the test's case. The match's end held to `N - 8` in input mode. Replays of the input recording (plain, mispredicting both ports);
+the modes' refusals. Both test files pass, also with AddressSanitizer and UBSan.
+
+Confidence: high that 0135 didn't regress and that the batches carry the chop; medium that fewer batches is enough to make it smooth
+(the render path of a batch's present isn't understood; the new `[rb] 0136:` count is for that). If input mode is smooth and frame mode
+choppy, the rate was it; if both are choppy at about the same batch rate per side, the next step is the present after a batch.
+
+**Run 78: what to look for.** The build with 0136 (`patches-applied.txt` up to `0136-smash4-net-input-tag.patch`). Two sessions on the
+same two Cemus, through the victory screen:
+1. N4 (`N4_host.bat`, then `N4_join.bat`: CEMU_SMASH4_NET_TAG=input). Smoothness of DK and Mario in each window.
+2. N4T (`N4T_host.bat`, then `N4T_join.bat`: =frame, run 77's behaviour). The same.
+Send both sides' files of both sessions (N4H_ / N4J_ / N4TH_ / N4TJ_) and, if either looks choppy, a clip with the timer in view. In the
+probe logs:
+- `[net] 0136: the pad records carry no frame tag (CEMU_SMASH4_NET_TAG=input, the default) ...` (N4T: `... carry their frame's tag`);
+- the 600-frame `[net] ... 0136:` line: in N4, "the same inputs 0", G lines taken again about as many as the frames re-run; the batches
+  (0135's line) far fewer than run 77's (the host's on a few percent of frames, the guest's under half); in N4T, "the same inputs" most
+  of the corrections;
+- the `[rb] ... 0136:` line: after a batch, how many presents called no list at all;
+- the end: "ended ... with no desync" on both sides, the E line of the match end (in N4 with "0136: seen at its close, decided at the
+  live save of frame ...").
+`compare_checksums.py` over N4H_ / N4J_ checksum logs should find no differing G line.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

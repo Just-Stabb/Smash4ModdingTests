@@ -51,6 +51,9 @@ set CEMU_SMASH4_NET_PORT=7000
 set CEMU_SMASH4_NET_PEER=127.0.0.1:7001
 rem the simulated link: every packet this side sends held back 50 ms (+- 10), 1 percent lost (the other side the same): corrections
 set CEMU_SMASH4_NET_SIM=50,10,1
+rem 0136: the pad records carry no frame tag (the default): GekkoNet rolls back only the frames it mispredicted.
+rem N4T_host.bat is the same session with CEMU_SMASH4_NET_TAG=frame (0125 - 0135's rollback on every predicted frame)
+set CEMU_SMASH4_NET_TAG=input
 rem marks this folder as the host's while it runs (the join bat refuses to run here)
 echo host> "%LOGDIR%\smash4_net_host.lock"
 echo.

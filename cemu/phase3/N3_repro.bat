@@ -68,6 +68,8 @@ rem 0130: the recording comes from run 71's build (0101 - 0128): its patch list 
 rem smash4_net_result.txt); the game's files, GekkoNet, the settings and the match still have to agree, and every frame is still checked
 rem against the recording ("the replay differs from its recording at frame N" if this build plays it differently)
 set CEMU_SMASH4_NET_REPLAY_BUILD=any
+rem 0136: N3's recording carries the frame tag in its pad records (0125 - 0135): played in that mode (else refused: "tag: ...")
+set CEMU_SMASH4_NET_TAG=frame
 set CEMU_SMASH4_NET_REPLAY_PREDICT=port1
 if "%V%"=="A" set "CEMU_SMASH4_NET_REPLAY_SCHEDULE=N3J_smash4_checksums.log"
 if "%V%"=="B" set "CEMU_SMASH4_NET_REPLAY_SCHEDULE=N3J_smash4_checksums.log"

@@ -13,7 +13,7 @@ if not exist "Cemu.exe" (
 set "LOGDIR=%APPDATA%\Cemu"
 if exist "%~dp0portable\" set "LOGDIR=%~dp0portable"
 set "S="
-set /p "S=Which session's recording to play back (N1, N2, N3 or N4; Enter: N1)? "
+set /p "S=Which session's recording to play back (N1, N2, N3, N4 or N4T; Enter: N1)? "
 if "%S%"=="" set "S=N1"
 if not exist "%LOGDIR%\%S%H_smash4_net_replay.bin" (
   echo %S%H_smash4_net_replay.bin isn't in Cemu's log folder ^(%LOGDIR%^). Run %S%_host.bat first ^(it writes it when its match ends^).
@@ -37,6 +37,10 @@ if exist "%LOGDIR%\%S%H_smash4_checksums.log" set "CEMU_SMASH4_CHECKSUM_REF=%S%H
 rem 0127: the recording played back (GekkoReplaySession): both players' pads from it; no tape, no other Cemu
 set CEMU_SMASH4_NET=replay
 set "CEMU_SMASH4_NET_REPLAY=%S%H_smash4_net_replay.bin"
+rem 0136: a recording is played in the mode it was made in (a recording of the other mode is refused: "tag: here ..., there ..."):
+rem N4T_host.bat's with the frame tag, the others (0136 and later) without
+set CEMU_SMASH4_NET_TAG=input
+if /i "%S%"=="N4T" set CEMU_SMASH4_NET_TAG=frame
 echo.
 echo Session %S%R: %S%'s recording played back on this Cemu alone
 echo Set up the same match as in %S% (Smash, 1 minute timed, items off, Kongo Jungle 64, DK and Mario in the same slots with the

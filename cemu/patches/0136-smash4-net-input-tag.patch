@@ -1,0 +1,400 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 77's N4 (0101 - 0135, the guest's files): no crash, no desync, "both characters
+appeared choppy for both the host and the guest" (closed early, battle frame 2039). 0134's and 0135's counts are clean (no present
+calling another frame's list, no batch built in place, every present after a batch calling the last pass's own lists by 0135's count)
+and the pacing is run 76's (59.0 - 59.2 presents a second): no sign that 0135's redirect at every depth regressed anything. What both
+runs share is the rollback rate: a batch on 63 % of the guest's frames (run 76: 73 %), and the local fighter is choppy too, whose
+inputs are never predicted, so the choppiness goes with the batches themselves, not with what they correct. The rate is 0125's: the
+pad record carries its frame's low 6 bits (flags bits 2 - 7) so the probe can tell a prediction (GekkoNet repeats the last record
+that came, its tag the old frame's), and GekkoNet compares whole records, so no prediction ever matches and every frame run on one is
+re-run. The recordings: the records (tag aside) change on 46 % of the guest's frames for port 1 (the C8 tape) and 4 % for port 2;
+43 % of the guest's batches re-ran inputs that were right (the host's about 80 %, run 76). Now CEMU_SMASH4_NET_TAG=input (the
+default): the records carry no tag, so GekkoNet re-runs a frame only when the other side's input differs from its prediction. A
+record can't say then whether it was a prediction (a filler past its side's delay still does): every frame closes its G line when it
+runs; a correction that brings other records takes the G line again of each frame it re-runs from the first with other records on
+(compare_checksums keeps a frame's last G line), a re-run before it is compared with its first run as before; the match's end (the game-set byte)
+is decided once its frame is final, the window + 2 frames later, so a game set seen on a prediction a correction undoes doesn't end
+the session. The hello says the mode (tag=input; a side or a recording in the other mode is refused). CEMU_SMASH4_NET_TAG=frame:
+0125's tag (run 77's behaviour), for the A/B. Counted: "[net] 0136:" at the session's start; every 600 frames "[net] ... 0136:"
+(corrections bringing other inputs / the same, G lines taken again, the match's end held) and, after 0135's line, "[rb] ... 0136:"
+(the presents right after a batch by the display lists they called: the last pass's own, other lists only, none; the other presents:
+some list, none), to settle whether the presents after a batch draw the batch's lists. Patch list 0101-0136. Applied after 0135 at
+Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh (TestGame0136: two processes over
+loopback UDP, 20 ms +- 6 ms, 3 % lost, the guest tapping a button for one frame every 7, in both modes: 168 frames the same on both
+sides and the final taken G lines the same; frame mode 101 / 104 loads (33 / 77 bringing the same inputs), input mode 61 / 28 (all
+bringing other inputs; without the taken-again rule for the frames after a tap 20 final G lines differed); re-runs compared differ 0;
+the match's end held until final; the input-mode recording played back plain and mispredicting both ports; a recording or a side
+in the other mode refused; the setting) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0136", docs/rollback-phase3.md
+"Run 77: both fighters choppy on both sides (0136)".
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index ceb6848..f38f47b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -2988,25 +2988,36 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// at the end of every session frame (before the frame counter moves on): the match's end and the re-make's anchor
++	// the match is over at `frame` (its game-set byte seen there; 0136: `how` says when a held end was decided)
++	static void MatchOverAt(uint64 frame, const std::string& how)
++	{
++		s_matchOver = true;
++		s_matchOverFrame = (sint64)frame;
++		const uint32 live = GLiveFighters();
++		Log("[det] match over at session {} frame {}: the FighterManager's game-set byte (+0xA8) is set{}; match clock {} frames, {} live fighters, "
++			"battle world last stepped at frame {}. Netplay's rollback session ends here (E line)", s_sessionIndex, frame, how, GU32(G_MATCH_CLOCK), live,
++			s_lastWorldFrame);
++		if (s_csLog.is_open())
++		{
++			s_csLog << fmt::format("E {} {} match_end game_set timer={} fighters={} last_world_frame={}\n", s_sessionIndex, frame, GU32(G_MATCH_CLOCK),
++				live, s_lastWorldFrame);
++			s_csLog.flush();
++		}
++	}
++
++	static bool GameSetNow()
++	{
++		const uint32 fm = GU32(G_FIGHTER_MGR);
++		return GOk(fm, 0x200) && memory_readU8(fm + FM_GAME_SET);
++	}
++
+ 	static void MatchEndCheck()
+ 	{
+ 		if (!s_matchOver)
+ 		{
+-			const uint32 fm = GU32(G_FIGHTER_MGR);
+-			if (!GOk(fm, 0x200) || !memory_readU8(fm + FM_GAME_SET))
++			if (!GameSetNow())
+ 				return;
+-			s_matchOver = true;
+-			s_matchOverFrame = (sint64)s_frame;
+-			const uint32 live = GLiveFighters();
+-			Log("[det] match over at session {} frame {}: the FighterManager's game-set byte (+0xA8) is set; match clock {} frames, {} live fighters, "
+-				"battle world last stepped at frame {}. Netplay's rollback session ends here (E line)", s_sessionIndex, s_frame, GU32(G_MATCH_CLOCK), live,
+-				s_lastWorldFrame);
+-			if (s_csLog.is_open())
+-			{
+-				s_csLog << fmt::format("E {} {} match_end game_set timer={} fighters={} last_world_frame={}\n", s_sessionIndex, s_frame, GU32(G_MATCH_CLOCK),
+-					live, s_lastWorldFrame);
+-				s_csLog.flush();
+-			}
++			MatchOverAt(s_frame, "");
+ 		}
+ 		if (s_remakeAnchor < 0 && GLiveFighters() == 0)
+ 		{
+@@ -3250,7 +3261,49 @@ namespace Smash4Probe
+ 		// 0127 (two Cemus): the frame's input, both ports' records (GekkoNet's Advance), and whether one is a prediction
+ 		uint8 netIn[64] = {};
+ 		bool netInOk = false, netPredicted = false;
++		// 0136 (CEMU_SMASH4_NET_TAG=input): re-run in a correction with other records than its last run had, or after a frame that had
++		// them (its G line taken again);
++		// the FighterManager's game-set byte at its last close (-1: not seen), the match's end held until the frame is final
++		bool netRetake = false;
++		sint8 netGameSet = -1;
+ 	};
++	// ---- 0136: the frame tag out of GekkoNet's input compare ----
++	// Run 77's N4 (0101 - 0135, two Cemus over loopback): no crash, no desync, the pacing run 76's (59.0 - 59.2 presents a second), 0134's
++	// and 0135's counts clean (no present calling another frame's list, no batch built in place), but "both characters appeared choppy
++	// for both the host and the guest". A batch on 63 % of the guest's frames (run 76: 73 %), and the local fighter choppy too, whose
++	// inputs are never predicted: the choppiness goes with the batches, not with what they correct. 0125's record carries its frame's
++	// low 6 bits (flags bits 2 - 7) so the probe can tell a prediction (GekkoNet repeats the last record that came, its tag the old
++	// frame's); GekkoNet compares whole records, so no prediction ever matches and every frame run on one is re-run. The recordings: the
++	// records (tag aside) change on 46 % of the guest's match frames for port 1 (the C8 tape, its stick) and 4 % for port 2 (run 76: 34 %
++	// and 9 %); 43 % of the guest's batches re-ran inputs that were right (the host's, against port 2: about 80 %, run 76).
++	// CEMU_SMASH4_NET_TAG=input (the default): the records carry no tag, so GekkoNet re-runs a frame only when the other side's input
++	// differs from its prediction. A record can't say then whether it was a prediction (a filler past the delay still does): every frame
++	// closes its G line when it runs; a correction that brings other records takes the G line again of each frame it re-runs from the
++	// first with other records on (the checksum log's last G line of a frame is its final one: compare_checksums keeps the last), a
++	// re-run before it is compared with its first run as before (a Q line on a difference); the match's end (the game-set byte) is decided once its frame is
++	// final, the window + 2 frames later (GekkoNet predicts at most the window's frames: a frame that far back has every input), so a
++	// game set seen on a prediction a correction undoes doesn't end the session. The hello says the mode (tag=input; a side or a recording
++	// in the other mode is refused). CEMU_SMASH4_NET_TAG=frame: 0125's tag (run 77's behaviour). Counted (session totals, every 600 frames
++	// in a "[net] ... 0136:" line): the corrections bringing other inputs (the records, their tag aside) and those bringing the same, the
++	// G lines taken again, the match's end held; per 600 frames in an "[rb] ... 0136:" line after 0135's: the presents right after a batch
++	// by the display lists they called (the last pass's own, other lists only, none) and the other presents (some list, none)
++	static bool s_netTagFrame = false;                 // CEMU_SMASH4_NET_TAG=frame: 0125's frame tag
++	struct RbNtStats { uint64 batchesOther = 0, batchesSame = 0, retaken = 0, held = 0; };
++	static RbNtStats s_ntSt;
++	// two frames' records (both ports, 64 bytes) the same, their frame tags aside
++	static bool RbNtSameInputs(const uint8* a, const uint8* b)
++	{
++		for (uint32 p = 0; p < 2; p++)
++		{
++			const uint8* x = a + p * 32;
++			const uint8* y = b + p * 32;
++			if (x[0] != y[0] || memcmp(x + 2, y + 2, 30) != 0)
++				return false;
++			if ((x[0] ? (x[1] & 3) != (y[1] & 3) : x[1] != y[1]))
++				return false;
++		}
++		return true;
++	}
+ 	static std::vector<RbFrame> s_rbRingBuf;
+ 	static RbFrame& RbRec(uint64 f) { return s_rbRingBuf[f % s_rbRingSize]; }
+ 	static bool RbHave(uint64 f) { return s_rbRingSize && RbRec(f).frame == (sint64)f; }
+@@ -4513,6 +4566,8 @@ namespace Smash4Probe
+ 				r.netV.clear();
+ 				r.netV0.clear();
+ 				r.netInOk = r.netPredicted = false;  // 0127
++				r.netRetake = false;                  // 0136
++				r.netGameSet = -1;
+ 			}
+ 			r.haveStart = true;
+ 			r.merged = false;
+@@ -12582,6 +12637,11 @@ namespace Smash4Probe
+ 	static std::atomic<uint32> s_rbBlLastLen{ 0 };
+ 	static std::atomic<bool> s_rbBlLastInPlace{ false };
+ 	static std::atomic<uint64> s_rbBlPresents[4] = {}, s_rbBlPresentsOwn[4] = {}, s_rbBlPresentsInPlace{ 0 };
++	// 0136: the presents by whether they called any display list (the command manager's calls outside a batch): right after a batch the
++	// last pass's own, other lists only, none; the other presents some, none (run 77: after a batch 31 - 49 % didn't call the last
++	// pass's own, run 76 9 - 17 % of those not built in place)
++	static std::atomic<bool> s_rbNtAnyHit{ false };
++	static std::atomic<uint64> s_rbNtPresOwn{ 0 }, s_rbNtPresOther{ 0 }, s_rbNtPresNone{ 0 }, s_rbNtPresLaterAny{ 0 }, s_rbNtPresLaterNone{ 0 };
+ 	static void RbBlAtRestore(uint64 n)              // (under s_rbDkMutex, after 0057's in-place choice)
+ 	{
+ 		s_rbBlLen = (uint32)std::min<uint64>(n, 1000);
+@@ -12664,6 +12724,7 @@ namespace Smash4Probe
+ 	{
+ 		if (s_rbDrBatch || CurThreadDet() == s_logicThread)
+ 			return;
++		s_rbNtAnyHit.store(true, std::memory_order_relaxed);   // 0136
+ 		bool stale, own;
+ 		{
+ 			std::unique_lock _l(s_rbDkMutex);
+@@ -12698,7 +12759,13 @@ namespace Smash4Probe
+ 	static void RbLlPresent()
+ 	{
+ 		const bool stale = s_rbLlStaleHit.exchange(false), own = s_rbLlOwnHit.exchange(false);
+-		if (s_rbLlAfterBatch.exchange(false))
++		const bool any = s_rbNtAnyHit.exchange(false);   // 0136
++		const bool after = s_rbLlAfterBatch.exchange(false);
++		if (after)
++			(own ? s_rbNtPresOwn : any ? s_rbNtPresOther : s_rbNtPresNone).fetch_add(1, std::memory_order_relaxed);
++		else
++			(any ? s_rbNtPresLaterAny : s_rbNtPresLaterNone).fetch_add(1, std::memory_order_relaxed);
++		if (after)
+ 		{
+ 			const uint32 len = std::min<uint32>(s_rbBlLastLen.load(), 4);   // 0135
+ 			if (len)
+@@ -12729,6 +12796,9 @@ namespace Smash4Probe
+ 			s_rbLlCallsStaleBeef.exchange(0), s_rbLlPresents.exchange(0), s_rbLlPresentsOwn.exchange(0), s_rbLlPresentsStale.exchange(0),
+ 			s_rbLlPresentsLater.exchange(0));
+ 		Log("[rb] {} session {} frame {}: {}", when, s_sessionIndex, s_frame, RbBlLine());   // 0135
++		Log("[rb] {} session {} frame {}: 0136: presents right after a batch by the display lists the command manager called since the one before: the "
++			"last pass's own {}, other lists only {}, none {}; the other presents: some list {}, none {}", when, s_sessionIndex, s_frame,
++			s_rbNtPresOwn.exchange(0), s_rbNtPresOther.exchange(0), s_rbNtPresNone.exchange(0), s_rbNtPresLaterAny.exchange(0), s_rbNtPresLaterNone.exchange(0));
+ 	}
+ 	// the crash report's note (any thread): a register holding 0xCAFEBEEF, as read (0xEFBEFECA) or swapped (run 50's, 51's and 75's GPU crash)
+ 	[[maybe_unused]] static std::string RbLlCrashNote(const uint64* regs, const char* const* names, int n)
+@@ -13480,7 +13550,17 @@ namespace Smash4Probe
+ 		}
+ 		if (!RbActive() || !RbHave(s_frame))
+ 			return 0;
+-		const RbFrame& r = RbRec(s_frame);
++		RbFrame& r = RbRec(s_frame);
++		if (s_rbMode == RB_NET && r.kind == RBK_CORRECTED && r.netRetake)
++		{
++			// 0136 (CEMU_SMASH4_NET_TAG=input): closed on its live run, re-run in a correction with other records: its G line taken again
++			// (the batch's last live frame closes only here: it wasn't taken before)
++			r.netRetake = false;
++			if (r.gOk)
++				s_ntSt.retaken++;
++			r.gOk = false;
++			return 0;
++		}
+ 		if (r.kind == RBK_PREDICTED)
+ 			return 1;
+ 		if (r.kind == RBK_RERUN && r.gOk)
+@@ -13767,7 +13847,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0135";
++	static std::string s_netHelloPatches = "0101-0136";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -13789,6 +13869,7 @@ namespace Smash4Probe
+ 		s_netConnected.clear();
+ 		s_netHist.clear();
+ 		s_netGs = RbNetGameStats();
++		s_ntSt = RbNtStats();                         // 0136
+ 		s_padCall[0] = RbPadCall();
+ 		s_padCall[1] = RbPadCall();
+ 		s_netSeenFrame = ~0ull;
+@@ -14034,7 +14115,10 @@ namespace Smash4Probe
+ 			RestRecord(s_netLocal.kind, s_netLocalDev, s_netLocalFmt, rec);
+ 			s_netGs.localRest++;
+ 		}
+-		TagRecord(rec, f);
++		if (s_netTagFrame)
++			TagRecord(rec, f);
++		else if (rec[0] != PAD_FILLER)
++			rec[1] &= PADF_SAMPLE | PADF_NOCTRL;      // 0136: no frame tag: GekkoNet's compare sees the input alone
+ 	}
+ 
+ 	// this side's pad, chosen at the barrier: CEMU_SMASH4_NET_LOCAL_PAD; else, replaying a tape, the pad its reads press the most
+@@ -14169,7 +14253,8 @@ namespace Smash4Probe
+ 			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\n", s_netHelloPatches, s_netHelloBuild, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
+ 			RbNetHashes(), s_netCfg.window, s_netCfg.inputSize, s_haveSeedOverride ? fmt::format("0x{:08x}", s_seedOverride) : std::string("none"),
+ 			s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string("none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
+-			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text());
++			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text()) +
++			(s_netTagFrame ? "" : "tag=input\n");     // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
+ 	}
+ 
+ 	// the match at the first simulation frame: the state at save point F0 (the G checksum and its fields), the fighters' kinds
+@@ -14234,8 +14319,12 @@ namespace Smash4Probe
+ 		RbFrame& r = RbRec(F);
+ 		memcpy(r.netIn, in.bytes.data(), 2 * Smash4Net::PAD_RECORD_SIZE);
+ 		r.netInOk = true;
+-		r.netPredicted = Smash4Net::InputPredicted(r.netIn, in.frame, s_netPortDelay[0]) ||
+-			Smash4Net::InputPredicted(r.netIn + Smash4Net::PAD_RECORD_SIZE, in.frame, s_netPortDelay[1]);
++		if (s_netTagFrame)
++			r.netPredicted = Smash4Net::InputPredicted(r.netIn, in.frame, s_netPortDelay[0]) ||
++				Smash4Net::InputPredicted(r.netIn + Smash4Net::PAD_RECORD_SIZE, in.frame, s_netPortDelay[1]);
++		else                                          // 0136: an untagged record can't say; a filler past its side's delay still does
++			r.netPredicted = (r.netIn[0] == Smash4Net::PAD_FILLER && in.frame >= (int)s_netPortDelay[0]) ||
++				(r.netIn[Smash4Net::PAD_RECORD_SIZE] == Smash4Net::PAD_FILLER && in.frame >= (int)s_netPortDelay[1]);
+ 		if (r.netPredicted)
+ 			s_netGs.predicted++;
+ 		return true;
+@@ -14266,19 +14355,24 @@ namespace Smash4Probe
+ 				s_net.End("a load's token isn't the save held for its frame");
+ 				return false;
+ 			}
+-			bool differ = false;
++			bool differ = false, other = false;
+ 			for (const auto& in : rolling)
+ 			{
+ 				const uint64 F = (uint64)(s_netF0 + in.frame);
+ 				if (RbNetGameKind())
+ 				{
+ 					// 0127: both ports' records of the frame (the batch re-runs it with them)
+-					differ = differ || !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < 64 || memcmp(RbRec(F).netIn, in.bytes.data(), 64) != 0;
++					const bool d = !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < 64 || memcmp(RbRec(F).netIn, in.bytes.data(), 64) != 0;
++					differ = differ || d;
++					other = other || !RbHave(F) || !RbRec(F).netInOk || in.bytes.size() < 64 || !RbNtSameInputs(RbRec(F).netIn, in.bytes.data()); // 0136
+ 					if (!RbNetGameInput(in, F))
+ 					{
+ 						s_net.End(fmt::format("re-run frame {} isn't held", F));
+ 						return false;
+ 					}
++					// 0136: closed on its last run with other records, or after a frame that had them (another state: a tap's next
++					// frame matches the prediction again): taken again; the frames before the first such one are compared as before
++					RbRec(F).netRetake = !s_netTagFrame && differ;
+ 					continue;
+ 				}
+ 				std::vector<RbPad> pads;
+@@ -14309,6 +14403,8 @@ namespace Smash4Probe
+ 				return false;
+ 			}
+ 			s_netSt.batches++;
++			if (RbNetGameKind())
++				(other ? s_ntSt.batchesOther : s_ntSt.batchesSame)++;   // 0136
+ 			return true;
+ 		}
+ 
+@@ -14317,7 +14413,8 @@ namespace Smash4Probe
+ 			const uint64 F = (uint64)(s_netF0 + in.frame);
+ 			if (RbNetGameKind())
+ 			{
+-				RbNetGameInput(in, F);                // 0127: both ports' records (the pad reads are made from them)
++				if (RbNetGameInput(in, F))            // 0127: both ports' records (the pad reads are made from them)
++					RbRec(F).netRetake = false;
+ 				return;
+ 			}
+ 			if (!RbHave(F))
+@@ -14475,9 +14572,44 @@ namespace Smash4Probe
+ 				"prediction {}; this side's inputs from the tape {} (not in it {}), live {}, at rest {}; rebuilt reads like the tape's {}, differing {}; "
+ 				"corrections declined that brought other inputs {}", when, s_frame, g.reads, g.portReads, g.restReads, g.noCtrlReads, g.noSample, g.unknownReads,
+ 				g.predicted, g.localTape, g.tapeMissing, g.localLive, g.localRest, g.rebuiltSame, g.rebuiltDiffer, g.declinedNeeded);
++			Log("[net] {} frame {}: 0136: the records' frame tag {}; corrections made bringing other inputs (the records, their tag aside) {}, the same "
++				"inputs {}; G lines taken again after a correction with other inputs {}; the match's end held until its frame was final {}", when, s_frame,
++				s_netTagFrame ? "in GekkoNet's compare (CEMU_SMASH4_NET_TAG=frame)" : "left out (CEMU_SMASH4_NET_TAG=input)", s_ntSt.batchesOther,
++				s_ntSt.batchesSame, s_ntSt.retaken, s_ntSt.held);
+ 		}
+ 	}
+ 
++	// 0136 (CEMU_SMASH4_NET_TAG=input): a frame's game-set byte noted at its close instead of ending the match (the frame may have run on
++	// a prediction a correction undoes); decided at the live save once the frame is final
++	static bool RbNtHoldMatchEnd()
++	{
++		return !s_matchOver && !s_netTagFrame && s_rbMode == RB_NET && RbNetGameKind() && s_net.Active() && RbActive() && RbHave(s_frame);
++	}
++	static void RbNtNoteGameSet()
++	{
++		RbRec(s_frame).netGameSet = GameSetNow() ? 1 : 0;
++	}
++	// at the live save of frame k: the frame now final (GekkoNet predicts at most the window's frames past the last input that came,
++	// so every input up to k - window has come; two more for the margin) whose game-set byte its last run saw set, or -1
++	static sint64 RbNtFinalGameSet(uint64 k)
++	{
++		if (s_matchOver || s_netTagFrame || !RbNetGameKind() || !s_net.Active())
++			return -1;
++		const uint64 back = (uint64)s_netCfg.window + 2;
++		if (k < back || !RbHave(k - back))
++			return -1;
++		return RbRec(k - back).netGameSet == 1 ? (sint64)(k - back) : -1;
++	}
++	static void RbNtMatchEndFinal(uint64 k)
++	{
++		const sint64 F = RbNtFinalGameSet(k);
++		if (F < 0)
++			return;
++		s_ntSt.held++;
++		MatchOverAt((uint64)F, fmt::format(" (0136: seen at its close, decided at the live save of frame {}, when it was final: CEMU_SMASH4_NET_TAG=input; "
++			"the match clock and fighters below are frame {}'s)", k, k));
++	}
++
+ 	static void RbNetEnd(const std::string& why)
+ 	{
+ 		if (!RbNetOn() || !s_net.Active())
+@@ -14577,6 +14709,12 @@ namespace Smash4Probe
+ 					"input {} bytes (the tape's reads of the frame: its number and their hash); corrections from frame {}, the first attribution at {}",
+ 					s_sessionIndex, Smash4Net::KindName(s_netCfg.kind), std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 7), s_netF0, s_netCfg.checkDistance,
+ 					s_netCfg.desyncDetection ? "on" : "off", s_netCfg.window, s_netCfg.inputSize, s_rbFrom, s_rbAttribFirst);
++			if (game)
++				Log("[net] 0136: {}", s_netTagFrame ? "the pad records carry their frame's tag (CEMU_SMASH4_NET_TAG=frame, 0125's): GekkoNet re-runs every frame "
++					"run on a prediction; such a frame closes its G line when re-run with the real record" : fmt::format("the pad records carry no frame tag "
++					"(CEMU_SMASH4_NET_TAG=input, the default): GekkoNet re-runs a frame only when the other side's input differs from its prediction; every "
++					"frame closes its G line when it runs, a correction that brings other inputs takes it again (a frame's last G line is its final one); "
++					"the match's end is decided when its frame is final ({} frames later: the window + 2)", s_netCfg.window + 2));
+ 			RbNetAfterSave(K);                        // the state before frame 0 (a game session's first save)
+ 		}
+ 		if (!s_net.Active())
+@@ -14663,6 +14801,15 @@ namespace Smash4Probe
+ 			s_netCfg.players = 2;
+ 			s_netCfg.inputSize = Smash4Net::PAD_RECORD_SIZE;
+ 			s_netCfg.window = 6;
++			// 0136: CEMU_SMASH4_NET_TAG=input (the default: the records untagged, GekkoNet re-runs only what it mispredicted) / frame (0125's)
++			s_netTagFrame = false;
++			if (const char* tg = Setting("CEMU_SMASH4_NET_TAG"); tg && *tg)
++			{
++				if (IEq(tg, "frame"))
++					s_netTagFrame = true;
++				else if (!IEq(tg, "input"))
++					Log("[net] CEMU_SMASH4_NET_TAG={}: not input or frame; input", tg);
++			}
+ 			s_netCfg.localPort = k == Kind::Join ? 7001 : 7000;
+ 			s_netCfg.peer = k == Kind::Join ? "127.0.0.1:7000" : "127.0.0.1:7001";
+ 			if (ParseEnv("CEMU_SMASH4_NET_PORT", v) && v && v < 65536)
+@@ -14841,6 +14988,7 @@ namespace Smash4Probe
+ 		{
+ 			// 0120: the live frame's save answered, then the boundary (GekkoNet's update); the match's end closes the session
+ 			RbNetAfterSave(k);
++			RbNtMatchEndFinal(k);                     // 0136: a held match end, once its frame is final
+ 			if (s_matchOver)
+ 				RbNetEnd("the match ended");
+ 			else
+@@ -16503,7 +16651,10 @@ namespace Smash4Probe
+ 		if (close == 0)
+ 		{
+ 			CsFrame();
+-			MatchEndCheck();                          // 0006
++			if (RbNtHoldMatchEnd())
++				RbNtNoteGameSet();                    // 0136: the match's end decided once the frame is final
++			else
++				MatchEndCheck();                      // 0006
+ 			Rb_StoreG();
+ 		}
+ 		else if (close == 2)

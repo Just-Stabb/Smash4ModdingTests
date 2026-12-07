@@ -62,6 +62,9 @@ if /i not "%PAD%"=="vpad0" set "CTRL=Cemu's controller %CN%"
 set CEMU_SMASH4_NET_LOCAL_PAD=%PAD%
 rem the simulated link: every packet this side sends held back 50 ms (+- 10), 1 percent lost (the other side the same): corrections
 set CEMU_SMASH4_NET_SIM=50,10,1
+rem 0136: the pad records carry no frame tag (the default): GekkoNet rolls back only the frames it mispredicted.
+rem N4T_join.bat is the same session with CEMU_SMASH4_NET_TAG=frame (0125 - 0135's rollback on every predicted frame)
+set CEMU_SMASH4_NET_TAG=input
 echo.
 echo Session N4, the guest (port 2): N3 with you playing Mario by hand in the guest window; the host replays C8 as DK; simulated link 50 ms (+- 10, 1 percent)
 echo Run N4_host.bat in the first Cemu folder first (its Cemu waits at the battle's first frame for this one).

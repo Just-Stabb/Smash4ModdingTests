@@ -41,9 +41,15 @@
 // 0131 (run 72's N4 crash): NU's command buffer's half in use kept with each save point and put back by a restore on that half, the
 // command manager's nodes checked before it runs them (TestCmKeep0131: the draw passes' layouts changing by frame, a correction at every
 // update; the restore's conditions; the guard; the crash report's note; the settings).
+// 0136 (run 77: a batch on two thirds of the frames, most re-running the inputs the frames had): the frame tag out of GekkoNet's input
+// compare (CEMU_SMASH4_NET_TAG=input, the default). TestGame0136: the two processes over the simulated link in both modes, each frame
+// closed as the scene-step hook closes it (Rb_CloseKind): the same checksums on both sides, the same final taken G per frame, no
+// re-run with the same inputs different from its first run; with input fewer loads, none bringing the same inputs, G lines taken
+// again; the recording played back (mispredicting too); a side in the other mode refused at the hello; the match's end held until its
+// frame is final. TestGame0127 - 0130 run with CEMU_SMASH4_NET_TAG=frame (as they were made).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0135 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0136 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -4279,12 +4285,14 @@ static void TestEven0124()
 // gameplay file that differs is refused at the hello; a side whose state differs is GekkoNet's desync on both sides
 static uint16 g_gamePort = 0;
 static bool g_gameHost = true;
+static bool g_guestTaps = false;                     // 0136: a one-frame button press every 7 frames (a frame after a misprediction re-run with the same records)
+
 static void GuestKpad(uint64 k, uint8* buf)
 {
 	memset(buf, 0, KPAD_STATUS_SIZE);
 	buf[0x5C] = 31;                                   // a Pro Controller (Cemu's KPAD_DEV_PRO), its data format
 	buf[0x5F] = 1;
-	const uint32 hold = (k / 9) % 4 ? 1u << ((k / 9) % 4 + 3) : 0;
+	const uint32 hold = ((k / 9) % 4 ? 1u << ((k / 9) % 4 + 3) : 0) | (g_guestTaps && k % 7 == 3 ? 1u << 12 : 0);
 	auto be32 = [&](uint32 at, uint32 v) { buf[at] = (uint8)(v >> 24); buf[at + 1] = (uint8)(v >> 16); buf[at + 2] = (uint8)(v >> 8); buf[at + 3] = (uint8)v; };
 	be32(0x60, hold);
 	be32(0x64, k % 9 == 0 ? hold : 0);
@@ -4337,14 +4345,46 @@ static void NetGameStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
 	s_rbInStepNow = false;
 }
 
+// 0136: the close the scene-step hook makes of the frame that ended before it (s_frame; the frame before a restore is skipped,
+// Rb_CloseKind says so): taken (its checksum the frame's latest G line), skipped (run on a prediction), compared with the one taken
+static std::map<uint64, uint32> g_taken;
+static uint64 g_closeTaken = 0, g_closeSkipped = 0, g_closeCompared = 0, g_closeMismatch = 0;
+static void NetGameClose()
+{
+	if (!RbHave(s_frame) || s_frame < 1)
+	{
+		s_rbSkipClose = false;
+		return;
+	}
+	const int c = Rb_CloseKind();
+	const std::string cs = fmt::format("{:08x}", NetTestChecksum(nullptr));
+	RbFrame& r = RbRec(s_frame);
+	if (c == 0 && !r.gOk)
+	{
+		g_taken[s_frame] = (uint32)strtoul(cs.c_str(), nullptr, 16);
+		r.g = cs;
+		r.gOk = true;
+		g_closeTaken++;
+	}
+	else if (c == 1)
+		g_closeSkipped++;
+	else if (c == 2)
+	{
+		g_closeCompared++;
+		if (r.g != cs)
+			g_closeMismatch++;
+	}
+}
+
 // frames first .. last as Rb_OnStepEnd runs them in the net mode (a batch at once; the boundary again after a batch that came
 // without the next frame's input)
 static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msPerFrame = 0)
 {
 	for (uint64 k = first; k <= last; k++)
 	{
+		NetGameClose();                               // 0136: the frame before (as the scene-step hook does)
 		if (RbHave(k))
-			RbRec(k).kind = RBK_LIVE;
+			RbRec(k).kind = RbRec(k).netInOk && RbRec(k).netPredicted ? RBK_PREDICTED : RBK_LIVE;   // as Rb_OnFrameStart
 		NetGameStep(cpu, k, false);
 		RbSave(k + 1, true);
 		NetParked(k + 1, true);
@@ -4356,7 +4396,8 @@ static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msP
 			CHECK(to == k && s_rbCorrecting);
 			for (uint64 j = from; j <= to; j++)
 			{
-				RbRec(j).kind = RBK_CORRECTED;
+				NetGameClose();                       // 0136
+				RbRec(j).kind = RbRec(j).netInOk && RbRec(j).netPredicted ? RBK_PREDICTED : RBK_CORRECTED;   // as Rb_OnFrameStart
 				NetGameStep(cpu, j, true);
 				RbSave(j + 1, false);
 				NetParked(j + 1, false);
@@ -4372,7 +4413,10 @@ static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msP
 		if (msPerFrame)
 			std::this_thread::sleep_for(std::chrono::milliseconds(msPerFrame));
 	}
+	NetGameClose();
 }
+
+static bool g_gameTagFrame = true;                    // 0136: TestGame0127 - 0130 as they were made (CEMU_SMASH4_NET_TAG=frame)
 
 static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimLink& sim, const std::string& rec)
 {
@@ -4393,6 +4437,9 @@ static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimL
 	s_netCfg.recordPath = kind == Kind::Host ? rec : "";
 	s_netReplayPath = rec;
 	s_netReach = 6;
+	s_netTagFrame = g_gameTagFrame;                   // 0136
+	g_taken.clear();
+	g_closeTaken = g_closeSkipped = g_closeCompared = g_closeMismatch = 0;
 	s_active = true;
 	s_session = true;
 	s_netLocalAuto = kind != Kind::Join;
@@ -4413,6 +4460,10 @@ static std::string GameSideText()
 	std::string t = g_gameSideExtra;
 	for (auto& [sp, e] : s_netHist)
 		t += fmt::format("H {} {:08x}\n", sp, e.first);
+	for (auto& [f, cs] : g_taken)                     // 0136: each frame's last taken G
+		t += fmt::format("T {} {:08x}\n", f, cs);
+	t += fmt::format("K batchesOther {}\nK batchesSame {}\nK retaken {}\nK closeTaken {}\nK closeSkipped {}\nK closeCompared {}\nK closeMismatch {}\n",
+		s_ntSt.batchesOther, s_ntSt.batchesSame, s_ntSt.retaken, g_closeTaken, g_closeSkipped, g_closeCompared, g_closeMismatch);
 	const auto& st = s_net.GetStats();
 	t += fmt::format("K loads {}\nK batches {}\nK desyncs {}\nK tokenBad {}\nK declinedNeeded {}\nK predicted {}\nK portReads {}\nK localTape {}\n"
 		"K localLive {}\nK tapeMissing {}\nK unknownReads {}\nK fails {}\nK over {}\nK f0 {}\nK started {}\nK declined {}\n", st.loads, s_netSt.batches,
@@ -4428,7 +4479,7 @@ static std::string GameSideText()
 
 struct GameSide
 {
-	std::map<uint64, uint32> cs;
+	std::map<uint64, uint32> cs, taken;
 	std::map<std::string, sint64> k;
 	std::string result, notes;
 };
@@ -4446,12 +4497,12 @@ static GameSide ParseGameSide(const std::string& t)
 		at = e + 1;
 		if (line.size() < 2)
 			continue;
-		if (line[0] == 'H')
+		if (line[0] == 'H' || line[0] == 'T')
 		{
 			unsigned long long sp = 0;
 			unsigned cs = 0;
-			if (sscanf(line.c_str(), "H %llu %x", &sp, &cs) == 2)
-				g.cs[sp] = cs;
+			if (sscanf(line.c_str() + 1, " %llu %x", &sp, &cs) == 2)
+				(line[0] == 'H' ? g.cs : g.taken)[sp] = cs;
 		}
 		else if (line[0] == 'K')
 		{
@@ -6059,7 +6110,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0135" && build.size() >= 20);
+	CHECK(patches == "0101-0136" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6073,7 +6124,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0135, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0136, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6128,6 +6179,155 @@ static void TestGame0130()
 	s_active = false;
 	s_session = false;
 	s_frame = 0;
+	s_netCfg = Smash4Net::Config();
+}
+
+// 0136 (run 77, docs/rollback-phase3.md "Run 77"): the frame tag out of GekkoNet's input compare. Both modes over the same simulated
+// link (20 ms +- 6, 3 % lost): the same checksums on both sides and the same final taken G per frame (each frame closed as the scene-step
+// hook closes it), no re-run with the same inputs giving another G than its first run; frame (0125's): corrections bringing only the tag
+// counted; input (the default): no correction brings the same inputs, fewer loads, the G lines a correction changes taken again. The
+// input-mode recording played back (plain and mispredicting both ports); a frame-mode recording refused by an input-mode replay (the
+// hello's tag) and played by a frame-mode one; sides in different modes refused at the hello; the match's end held until its frame is
+// final (the window + 2 frames later), not held in frame mode
+static uint64 TakenSame(const GameSide& a, const GameSide& b, uint64 from, uint64 to)
+{
+	uint64 same = 0;
+	for (uint64 f = from; f <= to; f++)
+	{
+		auto ia = a.taken.find(f), ib = b.taken.find(f);
+		same += ia != a.taken.end() && ib != b.taken.end() && ia->second == ib->second;
+	}
+	return same;
+}
+
+static void TestGame0136()
+{
+	using Smash4Net::Kind;
+	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+	s_netHashes.clear();
+	PPCInterpreter_t cpu{};
+	const uint64 N = 200, M = N - 30;
+	std::error_code ec;
+	const std::string rec[2] = { ActiveSettings::GetUserDataPath("rbtest_0136_frame.bin").string(),
+		ActiveSettings::GetUserDataPath("rbtest_0136_input.bin").string() };
+	Smash4Net::SimLink sim;
+	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
+	GameSide g[2][2];                                 // [0 frame, 1 input][host, guest]
+	g_guestTaps = true;                               // a press for one frame: the next frame's records match the prediction again
+	for (int mode = 0; mode < 2; mode++)
+	{
+		g_gamePort = (uint16)(47000 + (getpid() % 1000) * 8 + mode * 2);
+		g_gameTagFrame = mode == 0;
+		fs::remove(rec[mode], ec);
+		ForkSides([&](bool host) {
+			GameSetup(host ? Kind::Host : Kind::Join, N, sim, rec[mode]);
+			GameRun(cpu, 1, N, 2);
+			// the match's end: a game-set byte noted at a close is decided at the live save `window + 2` frames later (input only)
+			const uint64 k = s_frame, back = s_netCfg.window + 2;
+			const bool held = RbNtHoldMatchEnd();
+			RbRec(k - back + 1).netGameSet = 1;
+			const sint64 early = RbNtFinalGameSet(k);
+			RbRec(k - back).netGameSet = 1;
+			const sint64 fin = RbNtFinalGameSet(k);
+			RbNtMatchEndFinal(k);
+			g_gameSideExtra = fmt::format("K held {}\nK early {}\nK final {}\nK over0136 {}\nK overAt {}\nK heldAfter {}\nK heldCount {}\n", held ? 1 : 0, early,
+				fin, s_matchOver ? 1 : 0, s_matchOverFrame - (sint64)k, RbNtHoldMatchEnd() ? 1 : 0, s_ntSt.held);
+			RbNetEnd("the match ended");
+		}, g[mode]);
+		g_gameSideExtra.clear();
+		const uint64 same = SameFrames(g[mode][0], g[mode][1], 3, M), tsame = TakenSame(g[mode][0], g[mode][1], 3, M);
+		CHECK(same == M - 2 && tsame == M - 2);
+		for (int p = 0; p < 2; p++)
+		{
+			const GameSide& s = g[mode][p];
+			CHECK(s.k.at("started") == 1 && s.k.at("desyncs") == 0 && s.k.at("tokenBad") == 0 && s.k.at("declinedNeeded") == 0);
+			CHECK(s.k.at("closeMismatch") == 0 && s.k.at("closeTaken") >= (sint64)M);
+			CHECK(s.result.find("with no desync") != std::string::npos);
+			if (mode == 0)                            // frame: nothing held, the match over at once as before
+				CHECK(s.k.at("held") == 0 && s.k.at("early") == -1 && s.k.at("final") == -1 && s.k.at("over0136") == 0 && s.k.at("retaken") == 0);
+			else
+				CHECK(s.k.at("held") == 1 && s.k.at("early") == -1 && s.k.at("final") == (sint64)N - 8 && s.k.at("over0136") == 1 &&
+					s.k.at("overAt") == -8 && s.k.at("heldAfter") == 0 && s.k.at("heldCount") == 1);
+		}
+		printf("game (0136): CEMU_SMASH4_NET_TAG=%s over the simulated link %s: %llu frames the same on both sides, the final taken G the same %llu; "
+			"loads %lld / %lld (bringing other inputs %lld / %lld, the same %lld / %lld); frames run on a prediction %lld / %lld; G lines taken again "
+			"%lld / %lld; re-runs compared %lld / %lld, different %lld / %lld\n", mode ? "input" : "frame", sim.Text().c_str(), (unsigned long long)same,
+			(unsigned long long)tsame, (long long)g[mode][0].k["loads"], (long long)g[mode][1].k["loads"], (long long)g[mode][0].k["batchesOther"],
+			(long long)g[mode][1].k["batchesOther"], (long long)g[mode][0].k["batchesSame"], (long long)g[mode][1].k["batchesSame"],
+			(long long)g[mode][0].k["predicted"], (long long)g[mode][1].k["predicted"], (long long)g[mode][0].k["retaken"], (long long)g[mode][1].k["retaken"],
+			(long long)g[mode][0].k["closeCompared"], (long long)g[mode][1].k["closeCompared"], (long long)g[mode][0].k["closeMismatch"],
+			(long long)g[mode][1].k["closeMismatch"]);
+	}
+	const auto sum = [&](int mode, const char* key) { return g[mode][0].k[key] + g[mode][1].k[key]; };
+	CHECK(sum(0, "batchesSame") > 0 && sum(0, "predicted") > 0);  // frame: corrections that only bring the tag
+	CHECK(sum(1, "batchesSame") == 0 && sum(1, "batchesOther") > 0 && sum(1, "retaken") > 0);
+	CHECK(sum(1, "loads") > 0 && sum(1, "loads") < sum(0, "loads"));
+	CHECK(TakenSame(g[0][0], g[1][0], 3, M) == M - 2);    // both modes: the same match, frame by frame
+	// the input-mode recording played back: plain, then mispredicting both ports (2 - 4 frames late)
+	g_gameTagFrame = false;
+	for (int v = 0; v < 2; v++)
+	{
+		GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec[1]);
+		if (v)
+		{
+			s_netCfg.replayPredict = 3;
+			s_netCfg.replayLagMin = 2;
+			s_netCfg.replayLagMax = 4;
+		}
+		GameRun(cpu, 1, N);
+		RbNetEnd("the match ended");
+		GameSide rp = ParseGameSide(GameSideText());
+		const uint64 same = SameFrames(g[1][0], rp, 3, M), tsame = TakenSame(g[1][0], rp, 3, M);
+		CHECK(same == M - 2 && tsame == M - 2 && s_netSt.desyncs == 0 && rp.k["started"] == 1 && rp.k["closeMismatch"] == 0);
+		CHECK(s_netResult.find("differs") == std::string::npos && s_netResult.find("ended") == 0);
+		if (v)
+			CHECK(rp.k["loads"] > 0 && rp.k["batchesSame"] == 0 && rp.k["retaken"] > 0);
+		printf("game (0136): the input-mode recording played back%s: %llu frames the same as the host's, the final taken G %llu; loads %lld, "
+			"G lines taken again %lld; \"%s\"\n", v ? " mispredicting both ports (2 - 4 frames late)" : "", (unsigned long long)same,
+			(unsigned long long)tsame, (long long)rp.k["loads"], (long long)rp.k["retaken"], s_netResult.c_str());
+	}
+	// the frame-mode recording: refused by an input-mode replay (the hello's tag), played by a frame-mode one
+	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec[0]);
+	GameRun(cpu, 1, 30);
+	CHECK(!s_net.Started() && s_netResult.find("not started: ") == 0 && s_netResult.find("tag: here input, there (none)") != std::string::npos);
+	printf("game (0136): the frame-mode recording, replayed with CEMU_SMASH4_NET_TAG=input: \"%s\"\n", s_netResult.c_str());
+	g_gameTagFrame = true;
+	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec[0]);
+	GameRun(cpu, 1, N);
+	RbNetEnd("the match ended");
+	{
+		GameSide rp = ParseGameSide(GameSideText());
+		CHECK(SameFrames(g[0][0], rp, 3, M) == M - 2 && s_netSt.desyncs == 0 && rp.k["started"] == 1);
+	}
+	// sides in different modes: refused at the hello on both, the mode named
+	g_gamePort = (uint16)(47000 + (getpid() % 1000) * 8 + 4);
+	ForkSides([&](bool host) {
+		g_gameTagFrame = host;
+		GameSetup(host ? Kind::Host : Kind::Join, 30, Smash4Net::SimLink(), "");
+		GameRun(cpu, 1, 30, 1);
+		CHECK(!RbNetVirtualOn());
+	}, g[0]);
+	for (int p = 0; p < 2; p++)
+		CHECK(g[0][p].k["started"] == 0 && g[0][p].result.find("refused") != std::string::npos && g[0][p].result.find("tag: here ") != std::string::npos);
+	printf("game (0136): the host with CEMU_SMASH4_NET_TAG=frame, the guest input: host \"%s\"; guest \"%s\"\n", g[0][0].result.c_str(), g[0][1].result.c_str());
+	g_gameTagFrame = true;
+	g_guestTaps = false;
+	for (int m = 0; m < 2; m++)
+		fs::remove(rec[m], ec);
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_active = false;
+	s_session = false;
+	s_frame = 0;
+	s_matchOver = false;
+	s_netTagFrame = false;
 	s_netCfg = Smash4Net::Config();
 }
 
@@ -6212,6 +6412,25 @@ static void TestNetSettings()
 	unsetenv("CEMU_SMASH4_NET_REPLAY_BUILD");
 	RbNetReadSettings();
 	CHECK(!s_netCfg.replayAnyBuild && s_netCfg.kind == Smash4Net::Kind::Replay);
+	// 0136: the frame tag out of GekkoNet's compare by default; frame: 0125's; anything else: the default; read for every game kind
+	CHECK(!s_netTagFrame);
+	setenv("CEMU_SMASH4_NET_TAG", "frame", 1);
+	RbNetReadSettings();
+	CHECK(s_netTagFrame);
+	setenv("CEMU_SMASH4_NET_TAG", "INPUT", 1);
+	RbNetReadSettings();
+	CHECK(!s_netTagFrame);
+	setenv("CEMU_SMASH4_NET_TAG", "Frame", 1);
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	RbNetReadSettings();
+	CHECK(s_netTagFrame && s_netCfg.kind == Smash4Net::Kind::Join);
+	setenv("CEMU_SMASH4_NET_TAG", "both", 1);
+	RbNetReadSettings();
+	CHECK(!s_netTagFrame);
+	unsetenv("CEMU_SMASH4_NET_TAG");
+	setenv("CEMU_SMASH4_NET", "replay", 1);
+	RbNetReadSettings();
+	CHECK(!s_netTagFrame);
 	// 0129: the replay mispredicting a port: late by a lag (min,max[,seed]) or by a checksum log's corrections
 	setenv("CEMU_SMASH4_NET_REPLAY_PREDICT", "port1", 1);
 	setenv("CEMU_SMASH4_NET_REPLAY_LAG", "2,5,7", 1);
@@ -6773,6 +6992,7 @@ int main()
 	TestGpu0129();
 	TestGame0128();                                      // 0128
 	TestGame0130();                                      // 0130
+	TestGame0136();                                      // 0136
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0135 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0136 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -37,6 +37,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0133-smash4-last-render-merge-off.patch` | Run 74's N4 (0132): both games crashed after GO at the same frame, NU's command manager's draw-item walk (0x036DECC4) reading an item whose object word was 0: 0132's merge kept the render's nodes over the save point's step part, whose draw items they point at. `CEMU_SMASH4_RB_CM_MERGE` off by default (the half put back whole, as 0131); instead the batch's last re-run pass's scene render is made (`CEMU_SMASH4_RB_LAST_RENDER`, on by default) and its present is the first after the batch, the live render's present taken back at the restore: one present a frame, each with a scene. The walk's items checked at 0x036DED68 (a bad one ends the list, logged; `CEMU_SMASH4_RB_CM_GUARD`); the crash note names the walk and lists the registers pointing into the command buffer; 600-frame `0133:` lines; the hello's patch list 0101-0133 |
 | `patches/0134-smash4-last-pass-lists-in-place.patch` | Run 75's N4 (0133): the stage smooth but the fighters' effects and tags choppy, then a GPU crash on a display list's placeholder word (0xCAFEBEEF, run 50's / 51's registers): 0133's last re-run render called the lists of the frame before its kick at their arena addresses, while the re-run pass had built them in 0055's scratch buffer, so the arena still held the predicted frame's lists (and placeholders no render filled). `CEMU_SMASH4_RB_LAST_LISTS` (on by default): the batch's last re-run pass builds its lists in place; a 600-frame `0134:` line counts the calls and presents after a batch by whose lists they call; the crash note flags 0xCAFEBEEF in a host register; the hello's patch list 0101-0134 |
 | `patches/0135-smash4-redirect-every-depth.patch` | Run 76's N4 (0134): no crash, the pacing right (the clip's timer: 182 game frames over 184 vsyncs), but the fighters and their tags a frame behind on the present right after each batch of 4 frames (matched with the checksum log through the timer), the 2-frame batches clean. The one path the probe takes only for deep batches is 0057's `auto` (every re-run pass built in place); `CEMU_SMASH4_RB_DL_REDIRECT` now defaults to on (the redirect at every depth, the last pass in place by 0134); a 600-frame `0135:` line counts the batches and the presents after them by length; the hello's patch list 0101-0135 |
+| `patches/0136-smash4-net-input-tag.patch` | Run 77's N4 (0135): no crash, no desync, 0134's and 0135's counts clean and the pacing run 76's, but "both characters appeared choppy for both the host and the guest": a batch on 63 % of the guest's frames, the local fighter (never predicted) choppy too, so the choppiness goes with the batches. 0125's frame tag in the pad record made GekkoNet re-run every frame run on a prediction (it compares whole records): 43 % of the guest's batches (the host's about 80 %, run 76) re-ran inputs that were right. `CEMU_SMASH4_NET_TAG=input` (the default): the records untagged, so only a real misprediction rolls back; a correction bringing other records takes its frames' G lines again, the match's end is decided once its frame is final; the hello says the mode. `=frame`: 0125's (the A/B). Counted: a `[net] 0136:` line (corrections bringing other inputs / the same, G lines taken again, the match end held) and an `[rb] 0136:` line (the presents after a batch by the display lists they called); the hello's patch list 0101-0136 |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3789,6 +3790,7 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET_WAIT` | seconds, default 600 | the barrier's timeout |
 | `CEMU_SMASH4_NET_RECORD` | a file name, default `smash4_net_replay.bin`; `off` | the recording (host / join), in the log folder |
 | `CEMU_SMASH4_NET_REPLAY` | a file name, default `smash4_net_replay.bin` | `replay`: the recording to play back |
+| `CEMU_SMASH4_NET_TAG` | `input` (0136's default), `frame` | 0136: `input`: the pad records carry no frame tag, GekkoNet re-runs only the frames it mispredicted; `frame`: 0125's tag (every frame run on a prediction re-run, runs 70 - 77). Both sides (and a recording and its replay) must agree: the hello refuses a mix. Other values: a line, `input` |
 
 The log: the startup `[net] GekkoNet (0120 - 0127, ...) drives the rollbacks: ...` line, `[net] this side's pad: ...`, the hello's
 hashes, `[net] waiting for the other side ...` every 5 s at the barrier, `[net] agreed with the other side ... in N ms` (or the
@@ -4360,8 +4362,78 @@ Built with MSVC on Actions: run 47677167173 (commit f46cbc0; every step passed),
 sha256 `5864d95d2c6a25edd83ada95f381b9f29fc12e2afa86c1edd7b92fde26f7a211`). Its `patches-applied.txt` should end with
 `0135-smash4-redirect-every-depth.patch` and `built-from-commit.txt` say f46cbc0.
 
+### 0136: the frame tag out of GekkoNet's input compare (run 77: both fighters choppy on both sides)
+
+Run 77's N4 (0101 - 0135; the files sent are the guest's, N4J: `join`, port 2, its pad `kpad1`; it ended at battle frame 2039 when the
+host was closed): no crash, no desync, "both characters appeared choppy for both the host and the guest" (`docs/rollback-phase3.md`,
+"Run 77: both fighters choppy on both sides (0136)").
+- **Not a regression from 0135**: its counts are as meant (built in place by 0057's auto 0; no present calling another frame's list or a
+  placeholder, 0134's "another frame's 0"); the pacing is run 76's (600 presents per 600 frames, 59.0 - 59.2 a second).
+- **What run 76 and 77 share is the rollback rate**: a batch on 63 % of the guest's frames (251 / 367 / 379 per 600; run 76 about 73 %),
+  20 % of them 4 frames long. And the local fighter is choppy too, whose inputs are never predicted (its side has them at once): the
+  choppiness goes with the batches themselves (each re-run and its present), not with what a correction changes. Run 76's "2-frame
+  batches look clean" was one 10-frame stretch of the clip; run 77's report covers the whole match.
+- **The rate is 0125's frame tag**: the pad record carries its frame's low 6 bits (flags bits 2 - 7) so the probe can tell a prediction
+  (GekkoNet repeats the last record that came, its tag the old frame's), and GekkoNet compares whole records (`memcmp`), so no prediction
+  ever matches and every frame run on one is re-run. The recording: the records (tag aside) change on 46 % of the frames for port 1 (the
+  C8 tape) and 4 % for port 2 (the user); 43 % of the guest's batches re-ran inputs that were right (the host's, which predicts port 2,
+  about 80 % in run 76).
+- **Not settled**: why the presents right after a batch called the last pass's own lists less often than in run 76 (0135's count: 2-frame
+  batches 60 - 69 % against run 76's 83 - 91 %; 4-frame 80 / 62 / 23 % over the match). 0136 counts the rest (below).
+
+Confidence: high that 0135 didn't regress and that the batches go with the chop (both fighters, both sides, local inputs included);
+medium that cutting their number is the fix (the render path of a batch's present isn't understood): run 78's A/B settles it.
+
+The fix:
+- **`CEMU_SMASH4_NET_TAG=input`** (the default): the pad records carry no frame tag (flags bits 2 - 7 cleared; a filler unchanged), so
+  GekkoNet re-runs a frame only when the other side's input differs from its prediction. Expected on N4: the guest's batches on at most
+  about 46 % of frames (port 1's changes), the host's on about 4 - 10 %.
+- A record can't say then whether it was a prediction (a filler past its side's delay still does), so the checksum log's G lines work
+  differently: every frame closes its G line when it runs; a correction bringing other records takes the G line again of each frame it
+  re-runs from the first with other records on (`compare_checksums.py` keeps a frame's last G line, the final one); a frame re-run before
+  that is compared with its first run as before (a Q line on a difference). Against a reference (`CEMU_SMASH4_CHECKSUM_REF`, the
+  host's P1 log) a G line is compared when it's taken, so after the window's first frames (window 0 until the attribution: no
+  prediction) the "FIRST MISMATCH with the reference" can name a frame a correction later took again: in N4 it differs anyway (Mario
+  played by hand).
+- **The match's end** (FighterManager's game-set byte) is noted at a frame's close and decided once the frame is final: at the live save
+  `window + 2` frames later (GekkoNet predicts at most the window's frames), so a game set seen on a prediction a correction undoes
+  doesn't end the session. The E line then says `(0136: seen at its close, decided at the live save of frame K ...)`.
+- **The hello** carries `tag=input` (none in frame mode, as 0125 - 0135): two sides in different modes, or a recording played in the
+  other mode, are refused (`tag: here input, there (none)`). `N_replay.bat` plays N4T's recording with `frame`, the others with
+  `input`; `N3_repro.bat` (N3's recording, 0128) with `frame`.
+- `CEMU_SMASH4_NET_TAG=frame`: 0125's tag (runs 70 - 77), for the A/B: `N4T_host.bat` / `N4T_join.bat` (logs `N4TH_` / `N4TJ_`).
+- **Counted**: at the start `[net] 0136: the pad records carry no frame tag (CEMU_SMASH4_NET_TAG=input, the default): GekkoNet re-runs a
+  frame only when the other side's input differs from its prediction; ...` (or `... carry their frame's tag (CEMU_SMASH4_NET_TAG=frame,
+  0125's) ...`); every 600 frames and at the end `[net] ... 0136: the records' frame tag left out (CEMU_SMASH4_NET_TAG=input);
+  corrections made bringing other inputs (the records, their tag aside) N, the same inputs N; G lines taken again after a correction with
+  other inputs N; the match's end held until its frame was final N`; and after 0135's line `[rb] ... 0136: presents right after a batch by
+  the display lists the command manager called since the one before: the last pass's own N, other lists only N, none N; the other
+  presents: some list N, none N` (0135 counted a present as "own" only when it called one of the last pass's lists: this says whether
+  the rest called no list at all).
+- The hello's patch list is `0101-0136`.
+
+| setting | values | what |
+|---|---|---|
+| `CEMU_SMASH4_NET_TAG` | `input` (0136's default), `frame` | `frame`: 0125's frame tag in the records (every frame run on a prediction re-run). Both sides the same |
+
+Checked here:
+- `rollback_store_test.cpp`'s `TestGame0136`: two processes over loopback UDP (20 ms +- 6, 3 % lost each way), the guest tapping a
+  button for one frame every 7, every frame closed as the scene-step hook closes it (`NetGameClose`, `Rb_CloseKind`), in both modes:
+  168 frames the same on both sides and the final taken G of every frame the same on both sides and in both modes; re-runs compared
+  with a different G 0. Frame mode: 101 / 104 loads, 33 / 77 of them bringing only the tag. Input mode: 61 / 28 loads, all bringing
+  other inputs; 237 / 93 G lines taken again. Before the taken-again rule covered the frames after a tap (their records match the
+  prediction again, their state doesn't), 20 final G lines differed: that case is the test's. The match's end held until final (decided
+  at `N - 8`, the window 6 + 2) in input mode, not held in frame mode. The input-mode recording played back plain and mispredicting both
+  ports (2 - 4 frames late: 74 loads, the same final G). A frame-mode recording refused by an input-mode replay and played by a
+  frame-mode one; a frame-mode host and an input-mode guest refused at the hello on both sides. The setting (`TestNetSettings`).
+- The game harness's re-run frames now take `RBK_PREDICTED` when run on a predicted record, as `Rb_OnFrameStart` does.
+- `TestGame0130`'s patch list `0101-0136`; the other game tests pass with the new default; `run_net_mapping_test.sh` passes.
+- Both test files pass, also with AddressSanitizer and UBSan; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0101 - 0136 apply at
+  `29f2f1f` and give the patched tree (git tree `cf1b55e`).
+- Not reproduced here: the chop itself (the harness has no renderer). Run 78 is the evidence.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0135), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0136), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
