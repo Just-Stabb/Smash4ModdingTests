@@ -2036,6 +2036,17 @@ the end of frame 1). Ground and air have the same frames.
 with step 9). Keep v17's `fighter_param.bin`, v14's sound / expression ACMD, main.pac and vl, CSS icons v2, v1's
 littlemacg.
 
+### Preview (offline)
+
+`tools/gigamac_nspecial_preview.py OUT --msc --effect-bin --pac --model --lm-fx --common-fx [--fd --bf --pct]`: a GIF
+(50 fps) / MP4 (60 fps) of the move: the ground and air versions whiffed side by side over FD to scale (blast zones from
+the End_f / BattleField_f LVDs), then a hit on a weight-100 dummy (default 120 %). Exact: the frames, the pose (main.pac
+at the simulated motion frames and rates), his position and the air curve, every hitbox (the v18 mscsb in
+`gigamac_nspecial_msc_test.py`'s simulator), the effect scripts' timing and colours and the MSC's flash redraws.
+Approximated (labelled on the image): the particles (Little Mac's / the common bank's own emitters through
+`fx_render.py` stage 1: no shaders or bloom, the dust drawn at 40 %; the alpha source by the texture), the dummy's flight (no DI, gravity 0.087). Drawn
+as the script places it, the Magic Pot wind (0x10000B0, no rotation) stands upright ahead of the fist.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his
