@@ -6,7 +6,7 @@ slots (their place, status, situation, hitstun; position / status / SLOT_FACE wr
 Platinum's own MSC (fighters/gigamac/weapons/platinum.c) run the same way against a mocked owner.
 
   python3 tools/gigamac_dspecial_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--article PLATINUM.mscsb]
-        [--acmd IN_DIR OUT_FIGHTER] [--game-base GAME.bin] [--main-pac IN_MAIN.pac]
+        [--acmd IN_DIR OUT_FIGHTER] [--game-base GAME.bin] [--main-pac IN_MAIN.pac] [--common-fx COMMON_FX]
 
   --article: the stand's compiled MSC (with fighters/gigamac/weapons/platinum.c)
   --acmd:    IN_DIR his body animcmd before v23 (+ motion.mtable), OUT_FIGHTER tools/gigamac_down_special.py's fighter
@@ -82,6 +82,19 @@ A4 the landing: a box (FacingRestrict 3 ahead / 4 behind, Ground/Air 1, radius 7
 the floor he lands on however far (180 / 150), walked along by the line test (a mock of the exe's: DSim.stage's
 floor segments), none on a platform above, on separate ground past a gap, in the air or at the ledge; facing left
 mirrored; landing on a platform: only who stands on it; up a slope: hit.
+
+v26 (README "GigaMac v26"; the user: "Held down special's pull effect sometimes doesn't happen and seems smaller than
+the pull hitbox"): S1 the stand's 4 effect scripts empty (its flash and wind are its MSC's); P2 (--article) the wind
+made by the stand's MSC (pl_gust, EffectModule 0x272C: PtcCommonMagicpotWind on bone 0, flag 1, coloured) on every
+path: tapped (its schedule exactly, the summon flash once on frame 1, nothing past the pull's last frame 33); held,
+the switch read on frames 5 - 12 (the tap's gusts before it, the hold's from it, every 3 frames from 9 through 67:
+gusts started during the pull 58 - 67); his VAR_25 back to 0 / 1 later (let go, a reset): the same; facing left,
+near the ledge, on a platform: the same requests (bone 0's frame); found late (frames 4 / 8 / 11: its own count, the
+hold's gusts in full); KO'd mid-way: none after; no owner: no effect; a second stand during the first's linger: its
+own full wind, the first's unchanged; at most 12 out at once. P3 the extent: each mode's pieces span the hitbox's
+reach end to end (ahead: Z1 + radius, 122 tapped / 90 held; behind: radius - Z0, 38), set out at their far ends,
+blowing inward, travelling to their near ends, inside the capsule's height, size 1+; with --common-fx (the common
+bank, .ptcl / .efc without the extension) one round's rings simulated by tools/fx_render.py cover 90 %+ of the reach.
 """
 import math
 import os
@@ -115,6 +128,7 @@ START, KEEP, DRAG, HOP, HOP_G, FALL_G, FALL_MAX, SLAM_END = 18, 0.6, 0.985, 1.4,
 LAND_LAG = 40
 SLOT_FACE = 0x0F0003CE
 FLY = 0x47
+FX_BANK = None                      # v26 (--common-fx): common.010d0000 (its .ptcl / .efc): the wind simulated (P3)
 
 
 def check(what, good, detail=''):
@@ -623,6 +637,7 @@ class Art:
         self.t = 0
         self.face, self.scale = [], []      # v24: (frame, set_lr value / 'rot' for update_rot_y_lr), (frame, scale)
         self.olr = lr                       # his facing (his slot's 0x0f000023)
+        self.fx = []                        # v26: EffectModule requests: (frame, its motion frame, args)
 
     def sys(self, sid, a):
         op = a[0] if a else None
@@ -667,6 +682,9 @@ class Art:
         if sid == 0x39:
             self.vis.append((self.t, a[1] if len(a) > 1 else None))
             return 0
+        if sid == 0x1C:
+            self.fx.append((self.t, int(round(self.mframe)), tuple(a)))
+            return 1
         if sid == 0x21 and op == 0x9:
             if self.removed is None:
                 self.removed = self.t
@@ -785,65 +803,241 @@ def cmds_eq(a, b):
 
 
 def fx_checks(w, GD):
-    """v25: the stand's effect scripts: the wind, gusts of PtcCommonMagicpotWind blowing in on the stand (v24: streaks
-    of PtcCommonAttackLine)"""
+    """v26: the stand's effect scripts empty: its effects (the summon flash, the wind) are its MSC's (p2_checks)"""
     import acmd
+    e = acmd.ACMDFile.load(os.path.join(w, 'effect.bin'))
+    for m in GD.MOTIONS:
+        sc = e.scripts.get(acmd.crc('Platinum' + m))
+        check('S1 v26 %s: its effect script empty (v25: the flash and the gusts; now platinum.c pl_gust\'s)' % m,
+              sc is not None and [x.ident for x in sc] == [acmd.END], str(sc and len(sc)))
+
+
+# ---------------------------------------------------------------- v26: the wind (the stand's MSC, pl_gust)
+def gust_req(a):
+    """an EffectModule(0x272C) request -> (id, bone, (x, y, z), (rx, ry, rz), size, flag, rgb)"""
+    f = [i2f(v) for v in a]
+    return (a[1], a[2], tuple(f[3:6]), tuple(f[6:9]), f[9], a[16], tuple(f[17:20]))
+
+
+def gust_world(GD, req):
+    """a request's numbers in the world over his floor at the stand: (z, y) start, the travel's direction (z, y), its
+    length (WIND_TRAVEL x the world size)"""
+    _g, _b, (x, y, z), (rx, ry, rz), size, _fl, _c = req
+    import fx_render as FX
+    d = FX.rot_xyz(np.radians([rx, ry, rz])) @ np.array([0.0, 0.0, 1.0])
+    return (z * STAND_S, y * STAND_S + LIFT), (float(d[2]), float(d[1])), size * STAND_S * GD.WIND_TRAVEL, float(d[0])
+
+
+def gust_run(path, cpath, n, switch=None, found=1, lr=1.0, after=None, place=(20.0, 5.0)):
+    """the stand's MSC for n frames: his VAR_25 2 from frame `switch` (None: tapped), his code there from frame `found`,
+    after: {frame: {var: value}} later writes to his shared variables -> Art"""
+    a = Art(path, cpath, lr=lr)
+    a.f[0x0f000342], a.f[0x0f000343] = place
+    code = a.f[0x0f000340]
+    if found > 1:
+        a.f[0x0f000340] = 0.0
+    for k in range(1, n + 1):
+        if k == found:
+            a.f[0x0f000340], a.f[0x0f000345] = code, 7349.0
+        if switch is not None and k == switch:
+            a.f[0x0f000341] = 2.0
+        for var, v in (after or {}).get(k, {}).items():
+            a.f[var] = v
+        a.step()
+        if a.removed is not None:
+            break
+    return a
+
+
+def gust_expect(GD, hold, i, c, col):
+    """the request pl_gust makes for piece i, height c, colour col (the generator's numbers)"""
+    (z, y), xr, yr, size, _e = GD.gust_piece(hold, i, c)
+    return (GD.WIND, 0, (0.0, f32(GD.local(y, GD.LIFT)), f32(GD.local(z))), (f32(round(xr, 2)), f32(yr), 0.0),
+            f32(GD.local(size)), 1, tuple(float(v) for v in GD.WIND_COLOURS[col]))
+
+
+def p2_checks(path, cpath):
+    """v26: the wind made by the stand's MSC on every path: its gusts by its own frame count, the hold's from the frame
+    it switches, the extent the hitbox's"""
+    import gigamac_down_special as GD
+    tap_s, hold_s = GD.gust_schedule(False), GD.gust_schedule(True)
+
+    def gusts(a):
+        return [(mf, gust_req(r)) for _t, mf, r in a.fx if r[0] == 0x272c and r[1] == GD.WIND]
+
+    def flashes(a):
+        return [(t, mf, gust_req(r)) for t, mf, r in a.fx if r[0] == 0x272c and r[1] == GD.FLASH]
+
+    def exp(lst):
+        """[(frame, 'tap' / 'hold', piece, height, colour)] -> the requests pl_gust should make [(frame, request)]"""
+        return [(f, gust_expect(GD, name == 'hold', i, c, col)) for f, name, i, c, col in lst]
+
+    def tap_w(n=999):
+        return [(f, 'tap', i, c, col) for f, i, c, col in tap_s if f < n]
+
+    def hold_w(n=0):
+        return [(f, 'hold', i, c, col) for f, i, c, col in hold_s if f >= n]
+
+    # the tap: its schedule exactly, the flash on frame 1
+    a = gust_run(path, cpath, 60)
+    got = gusts(a)
+    check('P2 v26 the tap: the wind by the stand\'s MSC (EffectModule 0x272C, PtcCommonMagicpotWind, bone 0, flag 1, '
+          'coloured): on its frames %s, each piece as tools/gigamac_down_special.py sets it'
+          % [f for f, *_r in tap_s],
+          got == exp(tap_w()), str(got[:2]))
+    fl = flashes(a)
+    check('P2 v26 the summon flash on frame 1 (its bone placed), once, at its chest, purple',
+          len(fl) == 1 and fl[0][1] == 1 and near(fl[0][2][2][1] * STAND_S + LIFT, GD.WIND_AIM[1], 0.01) and
+          fl[0][2][6] == tuple(float(v) for v in GD.FX_PURPLE) and fl[0][2][5] == 1, str(fl))
+    check('P2 v26 the tap: nothing but the flash and the gusts, nothing after the pull\'s last frame (%d)'
+          % GD.gust_to(False),
+          all(r[0] == 0x272c and r[1] in (GD.WIND, GD.FLASH) for _t, _m, r in a.fx) and
+          max(mf for mf, _r in gusts(a)) <= GD.gust_to(False))
+    # the hold, decided on each frame it can be (the stand reads his VAR_25 on its frame 6 - 9: his decision on move
+    # frame 8, the stand's frame = his move frame, a frame either side for the update order), and late
+    for sw in (5, 6, 7, 8, 9, 10, 12):
+        a = gust_run(path, cpath, 170, switch=sw)
+        got = gusts(a)
+        mfs = [g[0] for g in got]
+        want = exp(tap_w(sw - 1) + hold_w(sw - 1))
+        check('P2 v26 the hold, switched on frame %d (motion frame %d): every gust made (%d), the hold\'s from the switch '
+              '(%s), every %d frames from %d through its pull\'s last (%d)'
+              % (sw, sw - 1, len(got), 'none of the tap\'s' if sw <= GD.GUST_FROM else 'the tap\'s before it',
+                 GD.GUST_GAP, GD.GUST_FROM, GD.gust_to(True)),
+              got == want and mfs[0] == GD.GUST_FROM and mfs[-1] >= GD.gust_to(True) - GD.GUST_GAP + 1
+              and all(b - a_ == GD.GUST_GAP for a_, b in zip(mfs, mfs[1:])), str(got[:3]))
+    a = gust_run(path, cpath, 170, switch=8)
+    pulls = [mf for mf, _r in gusts(a) if GD.HOLD_HIT <= mf <= GD.gust_to(True)]
+    check('P2 v26 the hold: gusts started during its pull (frames %d - %d: %s; v25: none after 57)'
+          % (GD.HOLD_HIT, GD.gust_to(True), pulls), len(pulls) >= 3)
+    check('P2 v26 the hold: the flash once (frame 1), not again at the switch', len(flashes(a)) == 1)
+    # released / changed after the decision: his VAR_25 back to 0 or 1 (a later down special, a KO's reset) never
+    # undoes the hold's gusts
+    for v in (0.0, 1.0):
+        b = gust_run(path, cpath, 170, switch=8, after={20: {0x0f000341: v}, 40: {0x0f000341: v}})
+        check('P2 v26 the hold: his VAR_25 back to %g on frames 20 / 40 (let go, a reset): the same gusts' % v,
+              gusts(b) == gusts(a))
+    # facing left, placed anywhere (near a ledge: 160 out, on a platform 60 up): the same requests (bone 0's frame)
+    for kw, what in (({'lr': -1.0}, 'facing left'), ({'place': (160.0, 0.0)}, 'near the ledge (160 out)'),
+                     ({'place': (-40.0, 60.0)}, 'on a platform')):
+        b = gust_run(path, cpath, 170, switch=8, **kw)
+        b.olr = kw.get('lr', 1.0)
+        check('P2 v26 the hold %s: the same gusts (in bone 0\'s frame: the model turned / placed)' % what,
+              gusts(b) == gusts(a) and len(flashes(b)) == 1)
+    # found late (his code there on frame 6 / on the decision frame / after it): its own count, the hold's gusts in full
+    for fd in (4, 8, 11):
+        b = gust_run(path, cpath, 190, switch=8, found=fd)
+        got = gusts(b)
+        check('P2 v26 found on frame %d (the hold decided on 8): the gusts by its own frames from its frame %d, every '
+              'piece the hold\'s%s' % (fd, GD.GUST_FROM, ' (TapR and HoldR set the same frame)' if fd >= 8 else ''),
+              got == exp(hold_w()) and len(flashes(b)) == 1, str(got[:2]))
+    # KO'd mid-build-up: removed, no more gusts
+    b2 = Art(path, cpath)
+    b2.f[0x0f000341] = 0.0
+    n_ko = None
+    for k in range(1, 60):
+        if k == 8:
+            b2.f[0x0f000341] = 2.0
+        if k == 30:
+            b2.st = 0xb1
+        b2.step()
+        if b2.removed is not None:
+            n_ko = k
+            break
+    check('P2 v26 KO\'d on frame 30: removed, its last gust before it (%s)' % max(mf for mf, _r in gusts(b2)),
+          n_ko == 30 and max(mf for mf, _r in gusts(b2)) < 30)
+    # no owner: nothing
+    b = Art(path, cpath, owner=False)
+    b.f[0x0f000340] = 0.0
+    for _ in range(130):
+        b.step()
+    check('P2 v26 no owner (the still stand): no effect at all', b.fx == [], str(b.fx[:2]))
+    # a second use during the linger: a second stand (his code again) while the first idles: each its own wind
+    first = gust_run(path, cpath, 100, switch=8)
+    second = Art(path, cpath)
+    second.f = first.f
+    first.f[0x0f000340], first.f[0x0f000345], first.f[0x0f000341] = 73.0, 7349.0, 0.0
+    n0 = len(first.fx)
+    for k in range(1, 80):
+        if k == 8:
+            first.f[0x0f000341] = 2.0
+        second.step()
+        first.step()
+    check('P2 v26 a second stand during the first\'s linger: the second its own full hold wind, the first none more '
+          '(its pull long done) and still its hold',
+          gusts(second) == [g for g in exp(hold_w()) if g[0] < 79] and len(first.fx) == n0 and
+          first.motions[-1][1] == 1, str((len(first.fx), n0)))
+    peak = max(sum(1 for mf, _r in gusts(a) if mf <= k < mf + 29) for k in range(200))
+    check('P2 v26 at most %d gusts out at once (%d: rings born over 7 frames, life 22; the shared pool of 100)'
+          % (12, peak), peak <= 12)
+    extent_checks(GD)
+
+
+def extent_checks(GD):
+    """v26: the wind's extent is the hitbox's: per mode, its pieces span the capsule's reach on both sides end to end,
+    blow inward, sized to their piece; simulated with fx_render (the emitters' own data), the rings of one round of
+    pieces cover the reach"""
     import fx_render as FX
     import gigamac_nspecial_preview as NSP
-    e = acmd.ACMDFile.load(os.path.join(w, 'effect.bin'))
-    # the pull in the scripts' FRAME numbers: FRAME(N) fires on the stand's frame N = his move frame N (README v18 / v25)
-    tap, hold = (HIT_TAP, HIT_TAP + TAP_N - 1), (HIT_HOLD, HIT_HOLD + HOLD_N - 1)
-    for m, (p0, p1) in (('TapR', tap), ('HoldR', hold), ('TapL', tap), ('HoldL', hold)):
-        text = acmd.fmt_script(e.scripts[acmd.crc('Platinum' + m)])
-        calls, last = [], None
-        for F_, name, a in NSP.parse_script(text):
-            if name == 'Graphic_Effect':
-                last = [F_, a, None]
-                calls.append(last)
-            elif name == 'LAST_EFFECT_SET_COLOR' and last is not None:
-                last[2] = (a['Red'], a['Green'], a['Blue'])
-        gids = {int(a['Graphic']) for _f, a, _c in calls}
-        check('S1 %s: effects: the summon flash and the wind gusts (PtcCommonMagicpotWind) only (v24\'s streaks gone)'
-              % m, gids == {GD.FLASH, GD.WIND}, str(sorted(hex(g) for g in gids)))
-        st = [(f, a, c) for f, a, c in calls if int(a['Graphic']) == GD.WIND]
-        cols = {c for _f, _a, c in st}
-        check('S1 %s: every gust white or gray (R = G = B within 8, 120 - 255; no purple): %s' % (m, sorted(cols)),
-              all(c is not None and max(c) - min(c) <= 8 and 120 <= min(c) for c in cols) and (255, 255, 255) in cols
-              and len(cols) >= 3)
-        # in the world: x STAND_S + LIFT (the stand's frame, as the hit); +Z (the gust's travel) from the call's rotation
-        ok_aim, ok_reach, ok_area, sides, frames_ = True, True, True, set(), set()
-        for f, a, c in st:
-            z, y = a['Z'] * STAND_S, a['Y'] * STAND_S + LIFT
-            d = FX.rot_xyz(np.radians([a['XRot'], a['YRot'], a['ZRot']])) @ np.array([0.0, 0.0, 1.0])
-            to = np.array([0.0, GD.WIND_AIM[1] - y, GD.WIND_AIM[0] - z])
-            dist = float(np.linalg.norm(to))
-            ok_aim = ok_aim and float(np.dot(d, to)) / dist > math.cos(math.radians(2.0)) and abs(d[0]) < 1e-6
-            ok_reach = ok_reach and abs(a['Size'] * STAND_S * GD.WIND_TRAVEL - dist) < 1.0 and dist > 25.0
-            ok_area = ok_area and math.hypot(z - min(max(z, Z0), Z1), y - CY) <= R + MARGIN
-            sides.add(1 if z > 0 else -1)
-            frames_.add(int(f))
-        check('S1 %s: each gust blows in: its +Z (the rings\' travel) aimed at the stand\'s chest (within 2 degrees)' % m,
-              ok_aim)
-        check('S1 %s: each gust\'s size its distance to the chest / %g (its rings end there), from 25 out or more' % (
-              m, GD.WIND_TRAVEL), ok_reach)
-        check('S1 %s: from both sides (ahead and behind), inside the pull area, %d gusts' % (m, len(st)),
-              sides == {1, -1} and ok_area and len(st) >= 7)
-        lo, hi = min(frames_), max(frames_)
-        check('S1 %s: the gusts from frame 9 (after the decision, frame %d) through the build-up, at most 3 frames '
-              'apart, the last by the hit (%d) and still blowing through the pull (to %d): %d - %d' % (
-                  m, DECIDE, p0, p1, lo, hi),
-              lo == 9 and p0 - 4 <= hi <= p0 and hi + 24 >= p1 and
-              all(b_ - a_ <= 3 for a_, b_ in zip(sorted(frames_), sorted(frames_)[1:])))
-        life = 29                                   # a call's rings: births over 7 frames, life 22
-        peak = max(sum(1 for f, _a, _c in st if f <= k < f + life) for k in range(0, 200))
-        check('S1 %s: at most %d gusts at once (%d: the shared pool of 100)' % (m, 12, peak), peak <= 12)
-        fl = [(f, a, c) for f, a, c in calls if int(a['Graphic']) == GD.FLASH]
-        check('S1 %s: the summon flash on frame 0 at its chest (%g over his floor), purple' % (m, GD.WIND_AIM[1]),
-              len(fl) == 1 and fl[0][0] == 0 and near(fl[0][1]['Y'] * STAND_S + LIFT, GD.WIND_AIM[1], 0.01) and
-              fl[0][2] == GD.FX_PURPLE)
-    r, l = e.scripts[acmd.crc('PlatinumTapR')], e.scripts[acmd.crc('PlatinumTapL')]
-    check('S1 the L scripts the R ones (the model turned by the MSC: bone 0\'s +Z is its facing either way)',
-          [(x.ident, x.params) for x in r] == [(x.ident, x.params) for x in l])
+    bank = NSP.Bank(FX_BANK) if FX_BANK else None
+    for hold, z1 in ((False, Z1), (True, Z1_HOLD)):
+        name = 'hold' if hold else 'tap'
+        ahead, behind = z1 + R, R - Z0
+        pieces = GD.gust_pieces(hold)
+        check('P3 v26 the %s\'s reach: %g ahead (Z1 %g + radius %g), %g behind (radius - Z0 %g): the hitbox\'s ends'
+              % (name, ahead, z1, R, behind, Z0), GD.gust_reach(hold) == (ahead, behind))
+        for side, d in ((1, ahead), (-1, behind)):
+            ps = sorted([p for p in pieces if p[0] == side], key=lambda p: -p[1])
+            chain = all(abs(a[2] - b[1]) < 1e-6 for a, b in zip(ps, ps[1:]))
+            check('P3 v26 the %s %s: pieces end to end from %g to 0 (%s), each at most %g'
+                  % (name, 'ahead' if side > 0 else 'behind', d, ', '.join('%.1f-%.1f' % p[1:] for p in ps),
+                     GD.GUST_SEG),
+                  abs(ps[0][1] - d) < 1e-6 and abs(ps[-1][2]) < 1e-6 and chain and
+                  all(p[1] - p[2] <= GD.GUST_SEG + 1e-6 for p in ps))
+        ok_in, ok_len, ok_h, ok_size = True, True, True, True
+        for i, (side, far, near_) in enumerate(pieces):
+            for c in range(len(GD.GUST_Y)):
+                rq = gust_expect(GD, hold, i, c, 0)
+                (z, y), (dz, dy), L, dx = gust_world(GD, rq)
+                ok_in = ok_in and dz * side < 0 and abs(dx) < 1e-6 and abs(z - side * far) < 0.05
+                endz = z + dz * L
+                ok_len = ok_len and abs(abs(endz) - near_) < 0.6
+                ok_h = ok_h and abs(y - CY) <= R
+                ok_size = ok_size and rq[4] * STAND_S >= 0.99
+        check('P3 v26 the %s: every piece set out at its far end and blowing inward (toward the stand)' % name, ok_in)
+        check('P3 v26 the %s: every piece\'s rings travel to its near end (WIND_TRAVEL x the size = its length)' % name,
+              ok_len)
+        check('P3 v26 the %s: set out inside the capsule\'s height (%s over his floor; 24 +- 26)' % (name, GD.GUST_Y),
+              ok_h)
+        check('P3 v26 the %s: every piece size 1 or more in the world (fx_render: its rings +-24 across by its end)'
+              % name, ok_size)
+        if bank is None:
+            continue
+        # the rings simulated: one round of pieces (both heights), every particle's place over its life along Z
+        cover = np.zeros(int(ahead + behind) + 1, bool)
+        top, bot = -1e9, 1e9
+        for i in range(len(pieces)):
+            for c in range(len(GD.GUST_Y)):
+                rq = gust_expect(GD, hold, i, c, 0)
+                _g, _b, xyz, rot, size, _fl, _c = rq
+                e = NSP.Fx(GD.WIND, bank.emitters(GD.WIND), 0, list(xyz), list(rot), size, (255, 255, 255), 1, False)
+                G = np.diag([STAND_S, STAND_S, STAND_S, 1.0])
+                G[:3, 3] = (0.0, LIFT, 0.0)
+                e.fixed = G
+                e.sims = [FX.simulate(em, (0, e.cm, size * STAND_S, None), list(range(32)), seed=k + 1)
+                          for k, em in enumerate(e.ems)]
+                for k in range(1, 31):
+                    for _em, q, _cm in NSP.fx_parts(e, k, None, None):
+                        for prt in q:
+                            pz, py = float(prt[0][2]), float(prt[0][1])
+                            j = int(round(pz + behind))
+                            if 0 <= j < len(cover):
+                                cover[j] = True
+                            top, bot = max(top, py), min(bot, py)
+        frac = float(cover.mean())
+        check('P3 v26 the %s simulated (fx_render, the emitters\' own data): one round\'s rings over %.0f %% of the '
+              'reach (-%g to %g), their centres from %.0f to %.0f up (the capsule: %g - %g)'
+              % (name, 100 * frac, behind, ahead, bot, top, CY - R, CY + R), frac >= 0.9)
 
 
 def pose_checks(sp, model, pac_in, GD):
@@ -1027,7 +1221,8 @@ def main():
     global MSC
     a = sys.argv[1:]
     opts = {}
-    for o, n in (('--article', 1), ('--acmd', 2), ('--main-pac', 1), ('--game-base', 1)):
+    global FX_BANK
+    for o, n in (('--article', 1), ('--acmd', 2), ('--main-pac', 1), ('--game-base', 1), ('--common-fx', 1)):
         if o in a:
             i = a.index(o)
             opts[o] = a[i + 1:i + 1 + n]
@@ -1035,12 +1230,14 @@ def main():
     if len(a) not in (1, 2):
         sys.exit(__doc__)
     MSC = a[0]
+    FX_BANK = opts.get('--common-fx', [None])[0]
     c = a[1] if len(a) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     ar.MSC = ns.MSC = MSC
     g_checks(c)
     a_checks(c)
     if '--article' in opts:
         p_checks(opts['--article'][0], os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'))
+        p2_checks(opts['--article'][0], os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'))
     if '--acmd' in opts and '--main-pac' in opts:
         s_checks(opts['--acmd'][0], opts['--acmd'][1], opts['--main-pac'][0], opts.get('--game-base', [None])[0])
     print('%d failure(s)' % len(FAILS))

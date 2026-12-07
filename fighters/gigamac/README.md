@@ -3403,6 +3403,92 @@ All on `gigamac.mscsb` f9fa2083 (rebuilt from the commit byte for byte; `platinu
 (29313f629d5784d0f5dcc0810ff47a7e374e440d). Kept: v24's exe, eyelid pacs and the stand's `model.nut`; v23's other
 stand files and body scripts; v14's vl; CSS icons v2; v1's littlemacg.
 
+## GigaMac v26: the stand's wind made by its MSC and spanning the hitbox; the white of his eyes
+
+The user's v25 reports (relayed): "Held down special's pull effect sometimes doesn't happen and seems smaller than the
+pull hitbox"; the eyes "still aren't fixed in v25" ("Giga Mac's eyes never open", "Only his eyes are wrong, the mouth
+changes fine": the face meshes switch, the eyes always look shut, at idle too).
+
+### The wind: by the stand's MSC, through the pull, over the whole area (`tools/gigamac_down_special.py`, `weapons/platinum.c`)
+
+Why the held gusts could be missing (read offline, not confirmed in game): v25's were in `PlatinumHoldR`'s effect script
+(frames 9 - 57), a motion the stand only switches to mid-move (`pl_frame`: TapR -> HoldR on the frame his VAR_25 reads
+2, `MotionModule(0x1, mot, frame, 1)`). A motion change binds the new game / expression scripts at once and the
+effect / sound ones in the motion module's late update, frame-synced with the change's flags (docs/native-notes.md
+"First test: still Kirby's effects": "continue" skips the earlier events, a fresh start runs them); v25's design
+assumed the effect script "carries on" from the switch frame, which is not what the game does, and how the late bind
+and its sync behave on an article was never seen. Everything else on the path was read and ruled out: the stand's
+requests aren't refused (Graphic_Effect's +0x9F switch is set only by the fighter update, `0x02E26338` / `0x02E263F8`
+-> `0x02C31604`), the neutral special's cut (`gm_ns_cut`, `EffectModule(0x2723, 0x10000B0, 1, 1)` on him) only matches
+his own module's owner key (`0x02005AF0`: key `+0x10` masked `0x01003FFF`), the 4 scripts all exist, and one-shot
+requests aren't hidden by visibility. And it was smaller than the hitbox: its gusts started 32 - 50 out (the area
+reaches 122 / 90 ahead and 38 behind), and none started during the hold's pull (58 - 67).
+
+v26: the stand makes its effects itself, by its own frame count (`pl_gust`, called every frame after it is placed:
+`pl_t` is its motion's frame, the hold's continuing from the switch), whatever motion it plays and on whatever frame
+the switch lands; its 4 effect scripts are empty. `EffectModule(0x272C, id, bone 0, x, y, z, rx, ry, rz, size, 0 x 6,
+flag 1, r, g, b)`: Graphic_Effect's request (vt +0x4C, the same numbers in bone 0's full matrix as v25's
+`Terminate=1` calls) with its colour (vt +0x27C, as LAST_EFFECT_SET_COLOR); weapons' MSC effect requests are
+confirmed in game (Greninja's clone, Link's arrow, Supamario's Kamehameha use 0x2710), the colour variant on a weapon
+not yet.
+- The summon flash: frame 1 (its bone 0 placed by then), purple, at its chest.
+- The wind: each side's reach (ahead the hit's Z1 + its radius: 96 + 26 = 122 tapped, 64 + 26 = 90 held; behind its
+  radius - Z0: 26 + 12 = 38) cut into pieces of at most 40 (`GUST_SEG`: tapped 4 x 30.5 ahead, held 3 x 30, 1 x 38
+  behind), each a PtcCommonMagicpotWind set out at its piece's far end, aimed at the chest (0, 28) and sized so its
+  rings travel to the piece's near end (rings travel 30 x the size in their 24 frames: size = the piece's length /
+  30, about 1.0 - 1.33; fx_render: a size-1 gust is +-10 across where it starts and +-24 by its end), at 16 or 32
+  over his floor by round (the capsule: 24 +- 26). One piece every 3 frames in turn (far ahead, behind, then nearer
+  ahead) from frame 9 (after the decision) through the pull's last frame (tap 33, hold 67): every piece renewed
+  before its last one is gone (renewed every 15 / 12 frames, a gust lives about 29), about 10 out at once (the
+  effect pool is 100 for everyone). Colours white / light / mid gray as v25's.
+- Tests: `gigamac_dspecial_msc_test.py` P2 (the stand's MSC on every path: tapped; held with the switch read on
+  frames 5 - 12; let go / reset after it; facing left, near the ledge, on a platform; found late, TapR and HoldR on
+  one frame; KO'd mid-way; no owner; a second stand during the first's linger) and P3 (the pieces end to end over
+  the reach, inward, sized to their piece; with `--common-fx` the rings simulated by fx_render cover 100 % of
+  -38 .. 122 / -38 .. 90). The air slam and the hold's pull from his side are the G / A checks as before.
+- Preview: `tools/gigamac_dspecial_preview.py --stills-only` `_wind_extent` (the wind over the hitbox outline, tapped
+  frames 28 / 40, held 62 / 75), `_closeup` (the held pull now frame 60), `_wind_diff` (tap 28, hold 62).
+- Unconfirmed: the wind's density and look in game (drawn offline from the effect's own emitters), the colour request
+  on a weapon, and which of the motion-change behaviours dropped v25's held gusts.
+
+### The eyes: the white of the eye no lighter than his skin (`tools/gigamac_eyes.py`, gigamac_face_check E2)
+
+Rendered offline piece by piece (front on, Wait1 frame 0, the textures and UVs applied: openblink, Blink, Halfblink1 /
+2, the Eye mesh, FaceN, TalkA - C; LmIntro_* are 1/1000 size): his face data animates as designed. At rest the eyelid
+pac's default.mta shows FaceN + openblink (Blink / Halfblink only in the blinks, 66 - 71 ...), the Eye mesh has no
+visibility track (always drawn) and sits behind openblink's holes (455 eye pixels drawn at rest, 266 half, 0 at the
+blink), the iris inside the opening on every frame of every entry (E1), no mesh, material or texture missing (T1 -
+T3), the model's eye meshes, materials and textures byte for byte vanilla littlemacg's (v4 only added LmIntro_*).
+What it draws there: the eye material (flags 0x9AE11165) draws its first texture (0x40330004: a small dark-teal iris
+in its alpha disc, r 0.121, black outside) over its second (0x40330005, the white of the eye: its almond where the eye
+is open) - Little Mac's eye is built the same way (his iris texture is black outside its disc too, so his white can
+only come from the second texture) - and Giga Mac's white is a mid gray, 126 on 67, where Little Mac's (0x40330105)
+is 211 on 57; his skin (FaceN, 0x40330008) is a flat 122. So the open eye is no lighter than the skin around it: at
+the game's camera distance (the face about 24 pixels tall) the opening reads as skin in shadow under the brow, the
+eyes shut. This is vanilla littlemacg's own art (the Final Smash's Giga Mac draws the same), so the v24 / v25 face
+fixes couldn't change it.
+
+v26: the Eye material's second texture is a new one, 0x40330110, appended to model.nut: his own 0x40330005 (its
+almond's shape and background) with the almond stretched from 67 - 126 to 67 - 230 (`SCLERA_PEAK`; Little Mac's 211);
+both eye materials (LEye00 / REye00) point at it in model.nud (c00 and l00, the same files). The iris, the lids, the
+blink and the gaze are unchanged. `gigamac_face_check.py` E2 fails a model whose eye white peaks under 180 (v25: 126,
+fails; v26: 229). Stills: `tools/gigamac_eyes.py render` (rest, half blink, blink, hurt; close and at the game's size;
+before / after): the eye pixels' mean 80 -> 125 at rest. model.nud 0229085f, model.nut a0dcffc0.
+
+Not confirmed: the game's own eye shader (the sum above is the project's model, consistent with Little Mac's
+textures), and that the dull white was the user's "never open". The screenshot that settles it: Training, Giga Mac
+idle facing the camera as much as he does, paused, the camera zoomed all the way in on his face; ideally also Little
+Mac's Final Smash Giga Mac, paused and zoomed the same, on the same stage. A pupil and a gray almond visible when
+zoomed = this cause (v26 lightens it); the lids drawn over the eye or a black / empty socket = a drawing order or
+visibility cause, not this.
+
+### Package (GigaMac_v26.zip, over v25)
+
+`script/msc/platinum/platinum.mscsb` (f04e926e; `fighters/gigamac/weapons/platinum.c` rebuilds it byte-identical),
+`script/animcmd/weapon/platinum/effect.bin` (5e588971: 4 empty scripts), `model/body/c00` and `l00` `model.nud` /
+`model.nut`. gigamac.mscsb is v25's (rebuilds byte-identical). Built and tested on the user's game.bin (d39f8948,
+unchanged, not shipped) and fighter_param.bin (b7034771, not shipped). port_check over v3 .. v25 + v26: 0 errors.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

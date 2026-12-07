@@ -21,8 +21,9 @@ fighters/gigamac/gigamac.c "GigaMac v23", the article's: fighters/gigamac/weapon
                                talk meshes hidden (an article shows every mesh), his skeleton
     motion/platinum/main.pac   its 4 motions (TapR / HoldR / TapL / HoldL, v24: an upright float blended from his own
                                motions, float_motion; L = R)
-    script/animcmd/weapon/platinum/  its scripts (motion.mtable; game: the hit, effect: the summon flash and the
-                               wind: v25 gusts pulling in toward it, white / light / mid gray, WIND_COLOURS)
+    script/animcmd/weapon/platinum/  its scripts (motion.mtable; game: the hit; effect: empty since v26, its summon
+                               flash and wind (gusts pulling in toward it, white / light / mid gray, WIND_COLOURS,
+                               spanning the hitbox: gust_pieces) are made by its MSC, pl_gust)
     script/msc/platinum/platinum.mscsb  (--msc: compiled from fighters/gigamac/weapons/platinum.c)
 
 The stand (weapon kind 0x1A9 "platinum", Mario's fireball as base: tools/extra_kinds.json, step 10 of
@@ -191,36 +192,107 @@ FLASH, WIND, LANDING_SMOKE, QUAKE_FX, SHOCKWAVE = 0x100001C, 0x10000B0, 0x100000
 # (WIND, v23's mesh gust: its three emitters' rings travel along the effect's +Z, about WIND_TRAVEL x its size in the
 # 24 frames they live (7 frames of births, life 22: fx_render), growing as they go; README "The gust: not rotated"),
 # each set out ahead of or behind the stand and aimed at its chest (WIND_AIM over his floor, at the stand; YRot 180 for
-# one ahead, 0 behind, XRot the pitch), its size the distance / WIND_TRAVEL: its rings blow in to the chest and end
-# there. In WIND_COLOURS (white, light gray, mid gray; LAST_EFFECT_SET_COLOR, 0-255) by gust. Gusts: (stand frame,
-# side +1 ahead / -1 behind, start distance ahead / behind, height over his floor, colour), world units. From frame 9,
-# after the hold is decided (the stand switches to its hold motion by frame 8 and its script carries on from there:
-# no tap gust is cut off by it), through the build-up to the hit (25 / 57), in turn from both sides
+# one ahead, 0 behind, XRot the pitch). In WIND_COLOURS (white, light gray, mid gray; 0-255) by gust.
+# v26 (the user: "Held down special's pull effect sometimes doesn't happen and seems smaller than the pull hitbox"):
+# - made by the stand's MSC (platinum.c pl_gust, EffectModule 0x272C: Graphic_Effect's request with its colour), by
+#   its own frame count, no longer by its effect scripts (now empty): v25's hold gusts were in HoldR's effect script,
+#   a motion the stand only switches to mid-move (TapR -> HoldR on the decision frame, MotionModule from the same
+#   frame); the game binds a new motion's effect script in the motion module's late update and syncs it to the frame
+#   with the change's flags (docs/native-notes.md "First test: still Kirby's effects"), and whether that runs, skips or
+#   re-runs the earlier events on an article is unconfirmed: the gusts no longer depend on it, nor on which frame the
+#   switch lands;
+# - they span the hitbox: each side's reach (ahead: the hit's Z1 + its radius, 122 tapped / 90 held; behind: its radius
+#   - Z0, 38) cut into pieces of at most GUST_SEG, each set out at its far end and sized to blow in over its own piece
+#   (its rings travel WIND_TRAVEL x the size: the size the piece's length / WIND_TRAVEL; fx_render: 1.0 grows from
+#   +-10 to +-24 across as it goes), the heights alternating GUST_Y by round (the capsule 24 +- 26);
+# - from frame GUST_FROM (after the decision) through the pull's last frame (tap 33, hold 67; v25's last hold gust was
+#   on 57, before the pull), one piece every GUST_GAP frames in turn (far ahead, behind, then nearer ahead): every
+#   piece renewed before its last one is gone, about 10 out at once (the shared pool of 100)
 WIND_AIM = (0.0, 28.0)
 WIND_COLOURS = [(255, 255, 255), (200, 200, 206), (140, 140, 148)]
 WIND_TRAVEL = 30.0
-TAP_GUSTS = [(9, 1, 46, 30, 0), (11, -1, 34, 20, 1), (13, 1, 50, 14, 2), (15, -1, 34, 36, 0), (17, 1, 44, 40, 1),
-             (19, 1, 48, 22, 0), (21, -1, 32, 28, 2), (23, 1, 42, 30, 1)]
-HOLD_GUSTS = [(9, 1, 44, 30, 0), (12, -1, 34, 20, 1), (15, 1, 48, 16, 2), (18, -1, 36, 34, 0), (21, 1, 42, 40, 1),
-              (24, 1, 46, 22, 0), (27, -1, 32, 28, 2), (30, 1, 48, 32, 1), (33, -1, 36, 16, 0), (36, 1, 44, 24, 2),
-              (39, 1, 40, 38, 0), (42, -1, 34, 30, 1), (45, 1, 48, 18, 2), (48, -1, 32, 36, 0), (51, 1, 46, 28, 1),
-              (54, 1, 42, 20, 0), (57, -1, 34, 24, 2)]
+GUST_FROM, GUST_GAP, GUST_SEG = 9, 3, 40.0
+GUST_Y = (16.0, 32.0)
 
 
-def gust_calls(gusts):
-    """[(stand frame, (z, y) over his floor at the stand, aim XRot, YRot, size in the world, colour)] for every gust:
-    its +Z at the chest, its size its distance / WIND_TRAVEL"""
+def gust_to(hold):
+    """the last frame a gust starts: the pull's last (tap 33, hold 67)"""
+    return HOLD_HIT + HOLD_PULL - 1 if hold else TAP_HIT + TAP_PULL - 1
+
+
+def gust_reach(hold):
+    """(ahead, behind): how far the hitbox reaches either side of the stand (world, its capsule's ends + radius)"""
+    return (HB_Z1 if hold else HB_Z1_TAP) + HB_R, HB_R - HB_Z0
+
+
+def gust_pieces(hold):
+    """[(side, far, near)]: each side's reach in pieces of at most GUST_SEG (world |Z|), in emission order: far ahead,
+    behind, then ahead nearer and nearer"""
+    ahead, behind = gust_reach(hold)
     out = []
-    for f, side, dist, y, col in gusts:
-        z0 = side * dist
-        dz, dy = WIND_AIM[0] - z0, WIND_AIM[1] - y
-        n = math.hypot(dz, dy)
-        xrot = math.degrees(math.atan2(-dy, abs(dz)))
-        out.append((f, (z0, y), xrot, 0.0 if dz > 0 else 180.0, round(n / WIND_TRAVEL, 3), WIND_COLOURS[col]))
-    return sorted(out, key=lambda r: r[0])
+    for side, d in ((1, ahead), (-1, behind)):
+        n = int(math.ceil(d / GUST_SEG - 1e-9))
+        out.append([(side, d - i * d / n, d - (i + 1) * d / n) for i in range(n)])
+    front, back = out
+    return front[:1] + back + front[1:]
 
 
-# ================================================================ motions
+def gust_piece(hold, i, c):
+    """piece i at height GUST_Y[c] -> ((z, y) start over his floor at the stand, XRot, YRot, world size, (z, y) end):
+    aimed at the chest, travelling until its |Z| is the piece's near end"""
+    side, far, near_ = gust_pieces(hold)[i]
+    z0, y = side * far, GUST_Y[c]
+    dz, dy = WIND_AIM[0] - z0, WIND_AIM[1] - y
+    n = math.hypot(dz, dy)
+    L = (far - near_) * n / abs(dz)
+    xrot = math.degrees(math.atan2(-dy, abs(dz)))
+    end = (z0 + dz * L / n, y + dy * L / n)
+    return (z0, y), xrot, 0.0 if dz > 0 else 180.0, L / WIND_TRAVEL, end
+
+
+def gust_schedule(hold):
+    """[(stand frame, piece, height index, colour index)]: what pl_gust starts, frame by frame"""
+    n = len(gust_pieces(hold))
+    out = []
+    for f in range(GUST_FROM, gust_to(hold) + 1, GUST_GAP):
+        k = (f - GUST_FROM) // GUST_GAP
+        out.append((f, k % n, (k // n) % 2, k % 3))
+    return out
+
+
+def gust_calls(hold):
+    """[(stand frame, (z, y), XRot, YRot, world size, colour)] for every gust of the tap (hold False) or the hold"""
+    out = []
+    for f, i, c, col in gust_schedule(hold):
+        st, xr, yr, size, _e = gust_piece(hold, i, c)
+        out.append((f, st, xr, yr, round(size, 3), WIND_COLOURS[col]))
+    return out
+
+
+def gust_c():
+    """platinum.c's pl_gust_put (each piece's request, by mode / piece / height) and its numbers"""
+    lines = ['void pl_gust_put(int hold, int i, int c, int col)', '{']
+    for hold in (0, 1):
+        for i in range(len(gust_pieces(hold))):
+            for c in range(len(GUST_Y)):
+                (z, y), xr, yr, size, _e = gust_piece(hold, i, c)
+                lines += ['    if (hold == %d && i == %d && c == %d)' % (hold, i, c), '    {',
+                          '        EffectModule(0x272c, 0x%x, 0, 0.0f, %.3ff, %.3ff, %.2ff, %.1ff, 0.0f, %.3ff, 0.0f, 0.0f, '
+                          '0.0f, 0.0f, 0.0f, 0.0f, 0x1,' % (WIND, local(y, LIFT), local(z), xr, yr, local(size)),
+                          '                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));',
+                          '        return;', '    }']
+    lines.append('}')
+    cols = ['float pl_gust_col(int k, int ch)', '{']
+    for k, rgb in enumerate(WIND_COLOURS):
+        for ch, v in enumerate(rgb):
+            cols.append('    if (k == %d && ch == %d) return %.1ff;' % (k, ch, v))
+    cols += ['    return 255.0f;', '}']
+    return dict(gust_put='\n'.join(lines), gust_col='\n'.join(cols), gust_from=GUST_FROM, gust_gap=GUST_GAP,
+                tap_to=gust_to(False), hold_to=gust_to(True), tap_n=len(gust_pieces(False)),
+                hold_n=len(gust_pieces(True)), flash='0x%x' % FLASH, flash_y='%.3ff' % local(WIND_AIM[1], LIFT),
+                flash_size='%.3ff' % local(2.0), flash_rgb='%.1ff, %.1ff, %.1ff' % FX_PURPLE)
+
+
 def lerp_frames(keys, n):
     out = []
     for f in range(n):
@@ -608,13 +680,7 @@ def stand_scripts(m):
     hit = TAP_HIT if m.startswith('Tap') else HOLD_HIT
     game = ['FRAME(Frames=%d)' % hit, stand_hit(HB_Z1_TAP if m.startswith('Tap') else HB_Z1), 'Hitbox_KB_Limit(ID=0, KBMin=%d, KBMax=%d)' % (HB_KB, HB_KB),
             'Hitbox_Hold(ID=0, Mode=2)', 'WAIT(Frames=%d)' % HB_FRAMES, 'Remove_All_Hitboxes()']
-    effect = [ge(FLASH, 0, 0, local(WIND_AIM[1], LIFT), 0, local(2.0)), color(FX_PURPLE)]    # the summon, at its chest
-    last = 0
-    for f, (z, y), xr, yr, size, col in gust_calls(TAP_GUSTS if m.startswith('Tap') else HOLD_GUSTS):
-        if f != last:
-            effect.append('FRAME(Frames=%d)' % f)
-            last = f
-        effect += [ge(WIND, 0, 0, local(y, LIFT), local(z), local(size), 1, round(xr, 2), yr), color(col)]
+    effect = []          # v26: its effects (the summon flash, the wind) are its MSC's (platinum.c pl_gust)
     sound = ['FRAME(Frames=%d)' % (hit - 3), 'Sound_Effect(SFX=0x82B001D)']
     return {'game': game, 'effect': effect, 'sound': sound, 'expression': []}
 
@@ -803,6 +869,57 @@ void pl_place()
     PostureModule(0x3, pl_shared(2), pl_shared(3) + pl_lift(), pl_z());
 }
 
+// v26: its effects, by its own frame count (pl_t: its motion's frame; the hold's from the frame it switches): the
+// summon flash on frame 1 (its bone 0 placed by then), the wind's gusts from frame %(gust_from)d through the pull's last
+// (tap %(tap_to)d, hold %(hold_to)d), one every %(gust_gap)d frames in turn over the pieces of the hitbox's reach (tap %(tap_n)d, hold %(hold_n)d),
+// the heights alternating by round (tools/gigamac_down_special.py gust_pieces / gust_piece; v25: its effect scripts')
+%(gust_col)s
+
+%(gust_put)s
+
+int pl_gust_to(int hold)
+{
+    if (hold)
+    {
+        return %(hold_to)d;
+    }
+    return %(tap_to)d;
+}
+
+int pl_gust_n(int hold)
+{
+    if (hold)
+    {
+        return %(hold_n)d;
+    }
+    return %(tap_n)d;
+}
+
+void pl_gust()
+{
+    int hold;
+    int k;
+    int n;
+    hold = pl_mot %% 2;
+    if (pl_t == 1)
+    {
+        EffectModule(0x272c, %(flash)s, 0, 0.0f, %(flash_y)s, 0.0f, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
+    }
+    if (pl_t < %(gust_from)d || pl_t > pl_gust_to(hold))
+    {
+        return;
+    }
+    k = pl_t - %(gust_from)d;
+    if (k %% %(gust_gap)d != 0)
+    {
+        return;
+    }
+    k = k / %(gust_gap)d;
+    n = pl_gust_n(hold);
+    pl_gust_put(hold, k %% n, (k / n) %% 2, k %% 3);
+}
+
 void pl_frame()
 {
     pl_still();
@@ -855,6 +972,7 @@ void pl_frame()
         MotionModule(0x1, pl_mot, MotionModuleF(0x1), 1.0f);
     }
     pl_place();
+    pl_gust();
     pl_t += 1;
     if (pl_t >= pl_len)
     {
@@ -871,7 +989,7 @@ def platinum_c():
             'tools/extra_kinds.json). Generated by tools/gigamac_down_special.py: edit it there.\n' % WEAPON_KIND
             + head + PLATINUM_C % dict(z='%.1ff' % STAND_Z, tap_len=TAP_LEN, hold_len=HOLD_LEN,
                                                     scale='%gf' % STAND_SCALE, grow='%g' % STAND_GROW,
-                                                    lift='%.1ff' % LIFT))
+                                                    lift='%.1ff' % LIFT, **gust_c()))
 
 
 def compile_msc(src, out):

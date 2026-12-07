@@ -5,7 +5,7 @@ frame as his compiled MSC plays the move, the pull area, the pulls and the hitbo
 
   python3 tools/gigamac_dspecial_preview.py OUT_DIR --msc gigamac.mscsb --fighter OUT_FIGHTER --model BODY_MODEL_DIR \
       --common-fx COMMON_FX
-      [--tag v23] [--no-mp4] [--c GIGAMAC_C]
+      [--tag v23] [--no-mp4] [--stills-only] [--c GIGAMAC_C]
 
   --fighter: tools/gigamac_down_special.py's fighter folder (motion/body/main.pac, motion/platinum/main.pac,
              model/platinum/c00)
@@ -14,7 +14,10 @@ frame as his compiled MSC plays the move, the pull area, the pulls and the hitbo
   writes OUT_DIR/GigaMac_<tag>_dspecial_preview.mp4 (ffmpeg) and stills: _tap_pull (the tap's pull), _hold_pull (the
   held pull), _stand (the stand out, close), _slam_fall (the body hit in the fall), _slam_landing (the landing hit);
   v24: _closeup (him and the stand facing right / left, idle and at the held pull), _wind_inward (3 frames of the
-  build-up: the streaks moving in), _wind_diff (with / without the effects, and the pixels they change)
+  build-up: the streaks moving in), _wind_diff (with / without the effects, and the pixels they change); v26:
+  _wind_extent (the wind over the hitbox's outline, tapped and held, on a pull frame and a later one), the stand's
+  effects from its MSC's schedule (platinum.c pl_gust: tools/gigamac_down_special.py gust_schedule / gust_piece), the
+  hold's area drawn with its own reach (64; v25 drew the tap's 96); --stills-only: those close-ups and stills only
 
 What is exact and what is drawn:
 - The timeline (status, motion and its frame, his position, the stand's place / mode / motion frame, every pulled
@@ -192,10 +195,21 @@ class StandFx:
                         for m in ('TapR', 'HoldR', 'TapL', 'HoldL')}
 
     def calls(self, plan):
-        """plan [(motion, first stand frame, last)]: its scripts' calls in those frames -> [(stand frame, gid, xyz,
-        rot, size, rgb)] (the hold carries on from the tap's frame: the tap's later calls never come)"""
+        """plan [(motion, first stand frame, last)]: its effects in those frames -> [(stand frame, gid, xyz, rot, size,
+        rgb)] (the hold carries on from the tap's frame: the tap's later calls never come). v26: the MSC's (platinum.c
+        pl_gust: the flash on frame 1, the gusts by tools/gigamac_down_special.py gust_schedule / gust_piece, the
+        stand's frame its motion's), then any its effect scripts still have (none since v26)"""
+        import gigamac_down_special as GD
         out = []
         for m, f0, f1 in plan:
+            hold = m.startswith('Hold')
+            if f0 <= 1 <= f1:
+                out.append([1, GD.FLASH, [0.0, GD.local(GD.WIND_AIM[1], GD.LIFT), 0.0], [0.0, 0.0, 0.0], GD.local(2.0),
+                            tuple(float(v) for v in GD.FX_PURPLE)])
+            for f, (z, y), xr, yr, size, col in GD.gust_calls(hold):
+                if f0 <= f <= f1:
+                    out.append([f, GD.WIND, [0.0, GD.local(y, GD.LIFT), GD.local(z)], [round(xr, 2), yr, 0.0],
+                                GD.local(size), tuple(float(v) for v in col)])
             last = None
             for F_, name, a in self.scripts[m]:
                 if name == 'Graphic_Effect' and f0 <= F_ <= f1:
@@ -206,7 +220,7 @@ class StandFx:
                     last = None
                 elif name == 'LAST_EFFECT_SET_COLOR' and last is not None:
                     last[5] = (a['Red'], a['Green'], a['Blue'])
-        return out
+        return sorted(out, key=lambda r: r[0])
 
     def instances(self, calls, sx, sy, lr, n, only=None):
         """calls -> NSP.Fx placed on the stand at (sx, sy) facing lr, simulated n frames (display frame = stand
@@ -304,8 +318,9 @@ def frames(args, data):
             dr = ImageDraw.Draw(ov)
             notes = []
             if st is not None and hit <= k <= hit + 1:
-                capsule(dr, v, (sx + T.Z0, sy + T.CY), (sx + T.Z1, sy + T.CY), T.R + T.MARGIN, COL_AREA, 45)
-                notes.append(('PULL AREA: 2%, set KB 10, 28 frames of stun', COL_AREA))
+                z1 = T.Z1 if name == 'tap' else T.Z1_HOLD          # v26: the hold's own reach (v25 drew the tap's)
+                capsule(dr, v, (sx + T.Z0, sy + T.CY), (sx + z1, sy + T.CY), T.R + T.MARGIN, COL_AREA, 45)
+                notes.append(('PULL AREA: 2%%, set KB 10, %d frames of stun' % T.STUN, COL_AREA))
             if st is not None:
                 p = v.px(sx + T.FRONT, sy)
                 dr.line([(p[0] - 6, p[1] - 6), (p[0] + 6, p[1] + 6)], fill=COL_POINT + (255,), width=2)
@@ -388,7 +403,7 @@ def extras(args, data, base):
                 os.path.join(args.fighter, 'motion', 'platinum', 'main.pac'))
     sfx = StandFx(args.common_fx, os.path.join(args.fighter, 'script', 'animcmd', 'weapon', 'platinum', 'effect.bin'))
     fnt = font(15)
-    hold_calls = sfx.calls(stand_plan(data['hold'], 66))
+    hold_calls = sfx.calls(stand_plan(data['hold'], 80))
 
     def shot(v, lr, mot, f, calls, k=None, with_fx=True, him=('A00Wait1', 20), sxy=(14.0, 0.0)):
         sx, sy = sxy
@@ -402,7 +417,7 @@ def extras(args, data, base):
     tiles = []
     for lr in (1, -1):
         for f, mot, lab in ((8, 'TapR', 'idle (stand frame 8, the summon flash gone)'),
-                            (33, 'HoldR', 'the held pull (frame 33): the inhale, the wind')):
+                            (60, 'HoldR', 'the held pull (frame 60): the inhale, the wind')):
             v = View(lr * 16.0, 26.0, 6.0)
             im = shot(v, lr, mot, f, hold_calls if mot == 'HoldR' else [])
             ImageDraw.Draw(im).text((10, 8), 'facing %s: %s' % ('right' if lr > 0 else 'left', lab),
@@ -426,8 +441,8 @@ def extras(args, data, base):
     strip.save(base + '_wind_inward.png')
     # the difference the effects make (the game camera's distance: the main views' ppu 3.2 / 2.6)
     rows = []
-    for name, v, f, mot, calls in (('tap', View(55.0, 40.0, 3.2), 11, 'TapR', sfx.calls([('TapR', 0, 40)])),
-                                   ('hold', View(60.0, 40.0, 2.6), 33, 'HoldR', hold_calls)):
+    for name, v, f, mot, calls in (('tap', View(55.0, 40.0, 3.2), 28, 'TapR', sfx.calls([('TapR', 0, 40)])),
+                                   ('hold', View(60.0, 40.0, 2.6), 62, 'HoldR', hold_calls)):
         a = np.asarray(shot(v, 1, mot, f, calls), float)
         b = np.asarray(shot(v, 1, mot, f, calls, with_fx=False), float)
         dif = np.abs(a - b).max(axis=2)
@@ -446,6 +461,34 @@ def extras(args, data, base):
     for i, r in enumerate(rows):
         dsheet.paste(r, (0, i * H // 2))
     dsheet.save(base + '_wind_diff.png')
+    # v26: the wind over the hitbox's outline (its capsule, the pull area's reach), tapped and held, on a pull frame
+    # and the frame its pieces' rings reach furthest (each piece renewed every GUST_GAP x pieces frames)
+    import gigamac_down_special as GD
+    import gigamac_dspecial_msc_test as T
+    tiles = []
+    for name, mot, z1, calls, fs in (('tap', 'TapR', T.Z1, sfx.calls([('TapR', 0, 60)]), (T.HIT_TAP + 2, 40)),
+                                     ('hold', 'HoldR', T.Z1_HOLD, hold_calls, (T.HIT_HOLD + 4, 75))):
+        ahead, behind = GD.gust_reach(name == 'hold')
+        v = View(14.0 + (ahead - behind) / 2, 30.0, W / (ahead + behind + 50.0))
+        for f in fs:
+            im = shot(v, 1, mot, f, calls, him=('A00Wait1', 20)).convert('RGBA')
+            ov = Image.new('RGBA', im.size, (0, 0, 0, 0))
+            dr = ImageDraw.Draw(ov)
+            capsule(dr, v, (14.0 + T.Z0, T.CY), (14.0 + z1, T.CY), T.R, COL_AREA, 0)
+            for x in (14.0 - behind, 14.0 + ahead):
+                px = v.px(x, 0)[0]
+                dr.line([(px, 40), (px, H - 30)], fill=(255, 215, 120, 160), width=1)
+            im = Image.alpha_composite(im, ov).convert('RGB')
+            d = ImageDraw.Draw(im)
+            live = sum(1 for c in calls if c[1] == GD.WIND and c[0] <= f < c[0] + 29)
+            d.text((10, 8), '%s, stand frame %d%s: the wind (%d gusts out) over the hitbox outline (%g behind to %g '
+                   'ahead)' % (name, f, ' (its pull)' if 0 <= f - (T.HIT_TAP if name == 'tap' else T.HIT_HOLD) <
+                               (T.TAP_N if name == 'tap' else T.HOLD_N) else ' (after its pull)', live, behind, ahead), fill=(235, 235, 240), font=fnt)
+            tiles.append(im)
+    sheet = Image.new('RGB', (W * 2, H * 2))
+    for i, t in enumerate(tiles):
+        sheet.paste(t, ((i % 2) * W, (i // 2) * H))
+    sheet.save(base + '_wind_extent.png')
 
 
 def main():
@@ -455,12 +498,16 @@ def main():
         ap.add_argument(o, required=True)
     ap.add_argument('--tag', default='v24')
     ap.add_argument('--no-mp4', action='store_true')
+    ap.add_argument('--stills-only', action='store_true', help='(v26) only the close-ups / wind stills (extras)')
     ap.add_argument('--c', default=os.path.join(os.path.dirname(HERE), 'fighters', 'gigamac', 'gigamac.c'))
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     data = runs(a.msc, a.c)
-    seq = frames(a, data)
     base = os.path.join(a.out, 'GigaMac_%s_dspecial_preview' % a.tag)
+    if a.stills_only:
+        extras(a, data, base)
+        return
+    seq = frames(a, data)
     land = next(r['k'] for r in data['slam'] if r['mot'] == 0x289)
     stills = {'t11': '_tap_pull', 'h33': '_hold_pull', 't8': '_stand', 's30': '_slam_fall', 's%d' % land: '_slam_landing'}
     for im, _d, t in seq:

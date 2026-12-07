@@ -735,6 +735,179 @@ void pl_place()
     PostureModule(0x3, pl_shared(2), pl_shared(3) + pl_lift(), pl_z());
 }
 
+// v26: its effects, by its own frame count (pl_t: its motion's frame; the hold's from the frame it switches): the
+// summon flash on frame 1 (its bone 0 placed by then), the wind's gusts from frame 9 through the pull's last
+// (tap 33, hold 67), one every 3 frames in turn over the pieces of the hitbox's reach (tap 5, hold 4),
+// the heights alternating by round (tools/gigamac_down_special.py gust_pieces / gust_piece; v25: its effect scripts')
+float pl_gust_col(int k, int ch)
+{
+    if (k == 0 && ch == 0) return 255.0f;
+    if (k == 0 && ch == 1) return 255.0f;
+    if (k == 0 && ch == 2) return 255.0f;
+    if (k == 1 && ch == 0) return 200.0f;
+    if (k == 1 && ch == 1) return 200.0f;
+    if (k == 1 && ch == 2) return 206.0f;
+    if (k == 2 && ch == 0) return 140.0f;
+    if (k == 2 && ch == 1) return 140.0f;
+    if (k == 2 && ch == 2) return 148.0f;
+    return 255.0f;
+}
+
+void pl_gust_put(int hold, int i, int c, int col)
+{
+    if (hold == 0 && i == 0 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, 89.508f, -5.62f, 180.0f, 0.0f, 0.750f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 0 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, 89.508f, 1.88f, 180.0f, 0.0f, 0.746f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 1 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, -27.880f, -17.53f, 0.0f, 0.0f, 0.975f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 1 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, -27.880f, 6.01f, 0.0f, 0.0f, 0.934f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 2 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, 67.131f, -7.47f, 180.0f, 0.0f, 0.752f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 2 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, 67.131f, 2.50f, 180.0f, 0.0f, 0.747f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 3 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, 44.754f, -11.13f, 180.0f, 0.0f, 0.760f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 3 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, 44.754f, 3.75f, 180.0f, 0.0f, 0.748f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 4 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, 22.377f, -21.48f, 180.0f, 0.0f, 0.802f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 0 && i == 4 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, 22.377f, 7.47f, 180.0f, 0.0f, 0.752f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 0 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, 66.031f, -7.59f, 180.0f, 0.0f, 0.740f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 0 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, 66.031f, 2.54f, 180.0f, 0.0f, 0.734f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 1 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, -27.880f, -17.53f, 0.0f, 0.0f, 0.975f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 1 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, -27.880f, 6.01f, 0.0f, 0.0f, 0.934f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 2 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, 44.021f, -11.31f, 180.0f, 0.0f, 0.748f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 2 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, 44.021f, 3.81f, 180.0f, 0.0f, 0.735f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 3 && c == 0)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 5.136f, 22.010f, -21.80f, 180.0f, 0.0f, 0.790f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+    if (hold == 1 && i == 3 && c == 1)
+    {
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 16.875f, 22.010f, 7.59f, 180.0f, 0.0f, 0.740f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));
+        return;
+    }
+}
+
+int pl_gust_to(int hold)
+{
+    if (hold)
+    {
+        return 67;
+    }
+    return 33;
+}
+
+int pl_gust_n(int hold)
+{
+    if (hold)
+    {
+        return 4;
+    }
+    return 5;
+}
+
+void pl_gust()
+{
+    int hold;
+    int k;
+    int n;
+    hold = pl_mot % 2;
+    if (pl_t == 1)
+    {
+        EffectModule(0x272c, 0x100001c, 0, 0.0f, 13.940f, 0.0f, 0.0f, 0.0f, 0.0f, 1.467f, 0.0f, 0.0f, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0x1, 200.0f, 110.0f, 235.0f);
+    }
+    if (pl_t < 9 || pl_t > pl_gust_to(hold))
+    {
+        return;
+    }
+    k = pl_t - 9;
+    if (k % 3 != 0)
+    {
+        return;
+    }
+    k = k / 3;
+    n = pl_gust_n(hold);
+    pl_gust_put(hold, k % n, (k / n) % 2, k % 3);
+}
+
 void pl_frame()
 {
     pl_still();
@@ -787,6 +960,7 @@ void pl_frame()
         MotionModule(0x1, pl_mot, MotionModuleF(0x1), 1.0f);
     }
     pl_place();
+    pl_gust();
     pl_t += 1;
     if (pl_t >= pl_len)
     {

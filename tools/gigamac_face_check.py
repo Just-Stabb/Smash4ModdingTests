@@ -20,6 +20,10 @@ FAIL lines (exit 1):
                UV x scale + offset) that puts the iris (the centre of the Eye material's first texture's alpha) outside
                the eye opening (the light region of its second texture, in the mesh's UVs): no pupil drawn, the eye
                reads as blank / not open (v24: Little Mac's pained entries' 1.538 scale and 0.41 offsets, 754 frames)
+  E2 eye white (Giga Mac's Eye mesh, v26) the white of the eye (the Eye material's second texture, its light almond:
+               where the eye is open) under SCLERA_MIN: no lighter than his skin (FaceN's texture, 122), the open eye
+               reads as skin in shadow, shut, at the game's size (v3 - v25: vanilla littlemacg's 0x40330005, 126; Little Mac's 0x40330105: 211;
+               tools/gigamac_eyes.py)
 """
 import os
 import struct
@@ -36,6 +40,24 @@ SPECIAL = ('default.mta', 'display.mta', 'default_temporarily.mta', 'material_an
 WHOLE = ['FaceN', 'TalkA', 'TalkB', 'TalkC']
 EYES = ['openblink', 'Blink', 'Halfblink1', 'Halfblink2']
 G = 'LittlemacG_%s_VIS_O_OBJ'
+
+
+SCLERA_MIN = 180.0
+
+
+def sclera_peak(mdir):
+    """(the Eye mesh's sclera texture id, its almond's brightness: the 99th percentile of its luminance), or None"""
+    import numpy as np
+    meshes = nud.read(os.path.join(mdir, 'model.nud'))
+    eye = [m for m in meshes if m.name == G % 'Eye']
+    if not eye or not eye[0].polygons or len(eye[0].polygons[0].materials[0].textures) < 2:
+        return None
+    h = eye[0].polygons[0].materials[0].textures[1]['hash']
+    d, texs = nut.load(os.path.join(mdir, 'model.nut'))
+    t = [x for x in texs if x.tex_id == h]
+    if not t:
+        return None
+    return h, float(np.percentile(nut.decode(d, t[0])[..., :3].astype(float).mean(2), 99))
 
 
 def state(keys, fr):
@@ -90,6 +112,12 @@ def eye_opening(mdir):
 def check(mdir, motion_pacs):
     fails, notes = [], []
     opening = eye_opening(mdir)
+    sp = sclera_peak(mdir)
+    if sp:
+        notes.append('the white of the eye: texture 0x%08X, its almond %.0f (E2: %g or more)' % (sp[0], sp[1], SCLERA_MIN))
+        if sp[1] < SCLERA_MIN:
+            fails.append('E2 eye white: the Eye material\'s sclera 0x%08X peaks at %.0f, under %g: no lighter than his '
+                         'skin, the open eye reads as shut (tools/gigamac_eyes.py build)' % (sp[0], sp[1], SCLERA_MIN))
     motions = set()
     for p in motion_pacs:
         motions |= {n[:-4] for n, _ in omo.pac_read(p)}
