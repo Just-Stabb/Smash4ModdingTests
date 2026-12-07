@@ -47,6 +47,10 @@ Checked (N: the neutral special, C: Crash Run):
   v21: the beam down the line's middle (common 0x1000070) 8 times on bone 0 at the line's height, size 0.6, its blue:
   the near 4 on ACMD frame 4 (from the fist past the hitbox's half), the far 4 on 5 (past its end), overlapping, ended
   on 8 with the line;
+  v22: the slash down the line's centre (common 0x1000092 PtcCommonAttackLineB) 13 times on bone 0 at the line's
+  height, unturned, blue (90, 170, 560), sizes 2 / 3 / 4 from the fist then 5: the near 7 on ACMD frame 4 (its tail at
+  the fist, its first head in the close view, its head past the hitbox's half), the far 6 on 5 (its head past the
+  hitbox's end on 25, past the line's particles on 26), each piece's tail over the last one's head, ended on 8;
 - N8 (--pac / --vbn) every joint of his body inside a body box (or within 1 model unit of one: the guarding elbow, the
   feet) on every frame they're out of SpecialNStart / SpecialNDash and the air ones;
 - N9 the air's gravity (the user's v18 addition): the startup (frames 2 - 23) at 0.75 of his gravity (0.09 a frame);
@@ -63,6 +67,12 @@ Checked (N: the neutral special, C: Crash Run):
   line: nothing; a second fighter hit later: again; v19: with the motion held at the line's half-length frame (a game
   that freezes it before its advance), every redraw while the line is half out draws only its 8 nearest particles, and
   the frame it grows redraws all 16 at once in the colour of the moment (mid-flash or in the blue redraws);
+  v21 / v22: each redraw ends the beam and the slash at once and draws them again (the near half while the line is
+  half out) white / in their own blue with the line; once the line is gone and the flash over both are ended by kind
+  (0x2723 with 0, 0: their particles play out);
+- N12 (v22) the slash's clean-up: never drawn by the MSC on a whiff; ended by kind (0x2723 0x1000092, 0, 0) at the
+  punch's end whatever ends it once the line has come out (the normal end, a hit, a KO, at the line or in the
+  recovery), not touched before (the startup, the pull);
 - N11 the screen shake (v19, the user's additions): the release's one-shot quake (CameraModule(3, 4): quake_camera
   "m") on the line's first frame (24) of every use, ground and air, hit or whiff; on a hit (a hurtbox, the flash's
   read: frame 25 for a hit on 24) the stronger one (kind 6, "xl") and the strong rumble 0x12, once a connection; a
@@ -560,6 +570,11 @@ def gravity_checks(c):
 
 LINE_FX, HOLD_FX, HIT_SE = 0x3290001, 0x3290002, 0x82b002c
 BEAM_FX = 0x1000070               # v21: the beam down the line's middle (common PtcCommonDragoonAttack)
+SLASH_FX = 0x1000092              # v22: the slash down the line's centre (common PtcCommonAttackLineB)
+# PtcCommonAttackLineB's extent along +Z a size unit (tools/fx_render.py stage 1, its 4 stripes and their size
+# curve: 0.4 -> 1.5 of their length over the first fifth of their 6-frame life): on its first frame -3.8 .. +4.0, once
+# out (from its second) -14 .. +16 (150 long at size 5)
+SLASH_BACK0, SLASH_HEAD0, SLASH_BACK, SLASH_HEAD = 3.8, 4.0, 14.0, 16.0
 FLASH_N, FLASH_EVERY = 12, 2
 
 
@@ -567,22 +582,33 @@ def redraws(s):
     """gm_ns_fx's redraws by frame: the kills (EffectModule 0x2723) and the colour requests (0x272C); v21: the beam's
     (its kill at once in 'bkill', its copies in 'beam'; its fades (0x2723, 0, 0) are not redraws: beam_fades())"""
     out = {}
-    new = lambda: dict(kills=[], line=[], arm=[], beam=[], bkill=[])   # noqa: E731
+    new = lambda: dict(kills=[], line=[], arm=[], beam=[], bkill=[], slash=[], skill=[])   # noqa: E731
     for f, a in s.fx_log:
         if a[0] == 0x2723 and a[1] in (LINE_FX, HOLD_FX):
             out.setdefault(f, new())['kills'].append(tuple(a[1:4]))
         elif a[0] == 0x2723 and a[1] == BEAM_FX and tuple(a[2:4]) == (1, 1):
             out.setdefault(f, new())['bkill'].append(tuple(a[1:4]))
+        elif a[0] == 0x2723 and a[1] == SLASH_FX and tuple(a[2:4]) == (1, 1):
+            out.setdefault(f, new())['skill'].append(tuple(a[1:4]))
         elif a[0] == 0x272c:
             d = out.setdefault(f, new())
             col = tuple(int(round(F(a, k))) for k in (17, 18, 19))
             if a[1] == BEAM_FX:
                 d['beam'].append((a[2], F(a, 3), round(F(a, 4), 4), round(F(a, 5), 4), round(F(a, 9), 4), a[16], col))
+            elif a[1] == SLASH_FX:
+                d['slash'].append((a[2], F(a, 3), round(F(a, 4), 4), round(F(a, 5), 4), tuple(F(a, k) for k in (6, 7, 8)),
+                                   round(F(a, 9), 4), a[16], col))
             elif a[1] == LINE_FX and a[2] == 0:
                 d['line'].append((F(a, 3), round(F(a, 4), 4), F(a, 5), F(a, 9), a[16], col))
             else:
                 d['arm'].append((a[1], a[2], round(F(a, 3), 4), F(a, 7), round(F(a, 9), 4), a[16], col))
     return out
+
+
+def slash_ends(s):
+    """v22: the frames the slash was ended by kind with its particles left to play out (EffectModule 0x2723,
+    0x1000092, 0, 0: gm_ns_slash_end)"""
+    return [f for f, a in s.fx_log if a[0] == 0x2723 and a[1] == SLASH_FX and tuple(a[2:4]) == (0, 0)]
 
 
 def beam_fades(s):
@@ -609,6 +635,9 @@ def flash_checks(c):
     s = flash_run(c, {})
     check('N10: no connection: no redraw, no sound (v21: no beam fade either: the script ends its own)',
           not redraws(s) and not s.snd_log and not beam_fades(s))
+    check('N12: no connection: the MSC draws no slash (v22: the effect script\'s only) and ends it once, by kind, at the '
+          'punch\'s end (frame %d: %s)' % (ASK_END, slash_ends(s)),
+          not any(a[0] == 0x272c and a[1] == SLASH_FX for _f, a in s.fx_log) and slash_ends(s) == [ASK_END])
     hs = 23
     s = flash_run(c, {LINE0: (2, hs)})
     rd = redraws(s)
@@ -658,6 +687,27 @@ def flash_checks(c):
           'and the flash over: frame %s' % (NSP.BEAM_N, bz[0], bz[-1], NSP.BEAM_SIZE, NSP.BEAM_BLUE, last, fades),
           ok and len(fades) == 1 and fades[0] > last and s.trace[fades[0] - 1]['boxes'].get(0) is None,
           '%s %s' % (fades, bad_b))
+    sz = [round(z, 4) for z, _k in NSP.slash_zs()]
+    ok = bool(rd)
+    bad_s = None
+    for f in sorted(rd):
+        r = rd[f]
+        want_s = tuple(NSP.FLASH_WHITE) if r['line'][0][5] == white else tuple(NSP.SLASH_BLUE)
+        good = r['skill'] == [(SLASH_FX, 1, 1)] and [(e[3], e[5]) for e in r['slash']] == [
+            (round(z, 4), round(k, 4)) for z, k in NSP.slash_zs()] and all(
+            e[0] == 0 and e[1] == 0.0 and e[2] == round(YG, 4) and e[4] == (0.0, 0.0, 0.0) and e[6] == 1 and
+            e[7] == want_s for e in r['slash'])
+        if not good and bad_s is None:
+            bad_s = (f, r['skill'], r['slash'][:2])
+        ok = ok and good
+    ends = slash_ends(flash_run(c, {LINE0: (2, hs)}, n=ASK_END + hs + 3))   # (to the punch's end, hs frames later)
+    check('N10: v22, the slash with them: each redraw ends the old slash at once (0x2723, 1, 1: the script\'s and the '
+          'last redraw\'s) and draws its %d pieces where the effect script puts them (bone 0, Z %g - %g, the line\'s '
+          'height, unturned, its sizes %s), white with the line\'s white, its own blue %s with the line\'s blue; ended '
+          '(0x2723, 0, 0) with the beam once the line is gone and the flash over, and again at the punch\'s end: frames %s '
+          '(the beam\'s fade %s)' % (NSP.SLASH_N, sz[0], sz[-1], sorted(set(k for _z, k in NSP.slash_zs())),
+                                     NSP.SLASH_BLUE, ends, fades),
+          ok and ends == [fades[0], ASK_END + hs], '%s %s' % (ends, bad_s))
     s = flash_run(c, {LINE0: (4, 15)})
     rd = redraws(s)
     got = [(f, rd[f]['line'][0][5]) for f in sorted(rd)]
@@ -702,15 +752,19 @@ def flash_checks(c):
         want_col = white if ((grow - (LINE0 + 1)) < FLASH_N and ((grow - (LINE0 + 1)) // FLASH_EVERY) % 2 == 0) else blue
         bz2 = {f: [e[3] for e in rd[f]['beam']] for f in rd}
         bz = [round(z, 4) for z in NSP.beam_z()]
-        ok = halfs and all(line_z2[f] == lz[:NSP.LINE_HALF] and bz2[f] == bz[:NSP.BEAM_HALF] for f in halfs) and \
+        sz2 = {f: [e[3] for e in rd[f]['slash']] for f in rd}
+        sz = [round(z, 4) for z, _k in NSP.slash_zs()]
+        ok = halfs and all(line_z2[f] == lz[:NSP.LINE_HALF] and bz2[f] == bz[:NSP.BEAM_HALF] and
+                           sz2[f] == sz[:NSP.SLASH_HALF] for f in halfs) and \
             bz2[grow] == bz and all(bz2[f] == bz for f in rd if f > grow) and grow in rd and \
+            sz2[grow] == sz and all(sz2[f] == sz for f in rd if f > grow) and \
             line_z2[grow] == lz and rd[grow]['line'][0][5] == want_col and \
             all(line_z2[f] == lz for f in rd if f > grow) and \
             sorted(rd[grow]['kills']) == [(LINE_FX, 1, 1), (HOLD_FX, 1, 1)] and len(rd[grow]['arm']) == 3
         check('N10: v19, the motion held at the line\'s half-length frame (%d-frame hitstop: %s): the redraws on frames %s '
-              'draw its %d nearest particles (and the arm; v21: the beam\'s near %d); frame %d (the line full) redraws all %d '
-              'at once in %s, every redraw after it all %d' % (hs2, tag, halfs[:3] + ['...'] if len(halfs) > 3 else halfs,
-                                                              NSP.LINE_HALF, NSP.BEAM_HALF,
+              'draw its %d nearest particles (and the arm; v21: the beam\'s near %d; v22: the slash\'s near %d); frame %d (the '
+              'line full) redraws all %d at once in %s, every redraw after it all %d' % (
+                  hs2, tag, halfs[:3] + ['...'] if len(halfs) > 3 else halfs, NSP.LINE_HALF, NSP.BEAM_HALF, NSP.SLASH_HALF,
                                                  grow, NSP.LINE_N, 'white' if want_col == white else 'blue', NSP.LINE_N),
               ok, str([(f, len(line_z2[f]), rd[f]['line'][0][5] if rd[f]['line'] else None) for f in sorted(rd)][:14]))
 
@@ -748,8 +802,14 @@ def interrupt_checks(c):
         for to, name in ((0x45, 'a hit (Damage)'), (0xb1, 'a KO (Dead)')):
             s = ns_start(c)
             run(s, f)
+            n0 = len(s.fx_log)
             s.shift(to)
             check('N2: %s on frame %d (%s): nothing left out' % (name, f, what), not s.boxes, str(sorted(s.boxes)))
+            ends = [a for _f, a in s.fx_log[n0:] if a[0] == 0x2723 and a[1] == SLASH_FX]
+            out = f >= LINE0
+            check('N12: %s on frame %d (%s): the slash %s' % (
+                name, f, what, 'ended by kind (0x2723 0x1000092, 0, 0: the script\'s pieces and any redraw), once' if out
+                else 'not touched (not out yet)'), ends == ([(0x2723, SLASH_FX, 0, 0)] if out else []), str(ends))
 
 
 def shield_checks(c):
@@ -895,6 +955,33 @@ def acmd_checks(din, dout):
               bfar == [round(z, 4) for z in NSP.beam_z()[NSP.BEAM_HALF:]] and
               min(bnear) - half_len <= NSP.FIST_Z + 1e-3 and max(bnear) + half_len >= half + R and
               max(bfar) + half_len >= Z1 and NSP.BEAM_STEP < 2 * half_len and term.get(NSP.BEAM) == NSP.LINE_LAST_FRAME)
+        # v22: the slash down the line's centre (common 0x1000092: a streak along +Z, its head forward; on its first frame
+        # SLASH_BACK0 / SLASH_HEAD0 a size unit back / ahead of its centre, from its second SLASH_BACK / SLASH_HEAD)
+        sl_ = [e for e in eg if e['g'] == NSP.SLASH]
+        snear = [(round(e['z'], 4), round(e['size'], 4)) for e in sl_ if e['f'] == 4]
+        sfar = [(round(e['z'], 4), round(e['size'], 4)) for e in sl_ if e['f'] == 5]
+        want = [(round(z, 4), round(k, 4)) for z, k in NSP.slash_zs()]
+        ext = lambda pcs, back, head: (min(z - back * k for z, k in pcs), max(z + head * k for z, k in pcs))  # noqa
+        pcs = snear + sfar or [(0, 0)]
+        tail = ext(pcs, SLASH_BACK, SLASH_HEAD)[0]
+        head24, head25, head26 = ext(snear or [(0, 0)], 0, SLASH_HEAD0)[1], ext(sfar or [(0, 0)], 0, SLASH_HEAD0)[1], \
+            ext(sfar or [(0, 0)], 0, SLASH_HEAD)[1]
+        first_head = pcs[0][0] + SLASH_HEAD * pcs[0][1]
+        joined = all(b[0] - SLASH_BACK * b[1] < a[0] + SLASH_HEAD * a[1] for a, b in zip(pcs, pcs[1:]))
+        check('N7: effect 0x%X: the slash (v22: common 0x1000092 PtcCommonAttackLineB, the line\'s centre) %d times on '
+              'bone 0 at the line\'s height %.1f, unturned (its head along +Z), sizes %s (30 x its size long once out), '
+              'blue %s: %d on ACMD frame 4 (%s: its tail from Z %g at the fist %g, its first head at %g, in the close view, '
+              'its head to %g on move frame 24, past the hitbox\'s half %g + %g), %d on ACMD 5 (its head to %g on 25, '
+              'past the hitbox\'s end %g + %g, and %g on 26, past the line\'s particles\' 1130), each piece\'s tail over '
+              'the last one\'s head; ended on ACMD frame %s with the line' % (
+                  sl, len(sl_), y, sorted(set(k for _z, k in pcs)), sl_ and sl_[0]['col'], len(snear), snear[:3],
+                  tail, NSP.FIST_Z, first_head, head24, half, R, len(sfar), head25, Z1, R, head26, term.get(NSP.SLASH)),
+              len(sl_) == NSP.SLASH_N and all(e['bone'] == 0 and abs(e['y'] - y) < 1e-3 and abs(e['x']) < 1e-6 and
+                                              (e['xrot'], e['yrot'], e['zrot']) == (0, 0, 0) and
+                                              e['col'] == NSP.SLASH_BLUE for e in sl_) and
+              snear == want[:NSP.SLASH_HALF] and sfar == want[NSP.SLASH_HALF:] and
+              0 <= tail <= NSP.FIST_Z and first_head < 74 and head24 >= half + R and head24 < half + 60 and
+              head25 >= Z1 + R and head26 >= 1130 and joined and term.get(NSP.SLASH) == NSP.LINE_LAST_FRAME)
 
 
 def coverage_checks(pac, vbn):

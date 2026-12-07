@@ -2505,6 +2505,137 @@ stills `_f24_line_half`, `_f25_line`, `_f26_line` (new), `_f27_gust`, `_hit_flas
 (987d0027f91eb5090002e20bf5585794924b642c; v14's with the JumpSquat omo replaced). Kept: v19's game.bin, v18's
 `cross_f.rpx`, v17's `fighter_param.bin`, v14's sound / expression ACMD and vl, CSS icons v2, v1's littlemacg.
 
+## GigaMac v22: a blue slash down the punch's line that travels out with it
+
+The user's words: "Can you add a blue slash effect at the center of the line effect that travels with the line?".
+Changed: `gigamac.mscsb` and `effect.bin` (the punch's two effect scripts; `game.bin` comes out as v19's a39f87d1);
+everything else is v21's (`main.pac` included).
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/gigamac/gigamac.c -o gigamac.mscsb
+    python3 tools/gigamac_neutral_special.py V14_ANIMCMD_BODY OUT                (effect.bin; game.bin as v19's)
+    python3 tools/gigamac_nspecial_msc_test.py gigamac.mscsb fighters/gigamac/gigamac.c --param fighter_param.bin \
+        --acmd V14_ANIMCMD_BODY OUT --pac main.pac --vbn model.vbn
+    python3 tools/gigamac_nspecial_preview.py OUT_DIR ... --tag v22
+
+### The effect: common 0x1000092, PtcCommonAttackLineB (the thrust's speed slash)
+
+Drawn offline (`tools/fx_render.py` stage 1) along the line, alone and over the line's particles, at the close and the
+whole-line scales, before choosing:
+
+- **PtcCommonAttackLineB (0x1000092): chosen.** Four ptype-3 stripes (one alpha-blended backing, three added) whose
+  texture is a sharp streak with a white-hot core that tapers back from a pointed head, plus `flare1`, a glint at the
+  head. It is the streak the vanilla attacks put along a forward punch or thrust (Little Mac's effect scripts use its
+  sibling 0x100008D at XRot 3 - 12 for forward hits: unturned it lies along +Z with its head forward, the way the line
+  goes). 30 x its size long once out
+  (-14 .. +16 about its centre), about 5.5 x across with its glow; on its first frame 0.4 of that (its size curve, 0.4 ->
+  1.5 of its length over the first fifth of a 6-frame life): each piece **shoots forward out of its centre**, which is
+  what makes it read as travelling. Emitted once, so it ends by itself (alpha down over its last 2 frames).
+- PtcCommonAttackLine (0x100008D): the same streak with extra random side lines (`line2_add`): busier, softer head.
+- PtcLittlemacAttackLine (0x3290011): rounder, a magenta tinge in its backing; rejected in v21 as too thick for a line.
+- PtcCommonHitCut (0x1000004, the sword hit's slash): its slashes are curved arcs inside a big hit burst (`flare_sub1`,
+  a dark star): a hit mark, not a streak.
+- PtcCommonHitSting (0x10000A0) / PtcCommonHitNormalA3 (0x1000088): sharp forward rays, but each with its hit flare
+  burst (a purple subtractive disc, a spiky star) and wide `line` slabs.
+
+### Where: 13 pieces down the line's centre (`tools/gigamac_neutral_special.py` SLASH_*, `gigamac.c` `gm_ns_fx`)
+
+On bone 0 at the line hitbox's own height (9.2 on the ground, 5.5 in the air), unturned, colour **(90, 170, 560)**:
+sizes **2, 3, 4** at Z **38, 85, 155** (the slash starts thin at the fist, its tail at Z 10 against the fist's 24, its
+first head at 70: in the close view, and widens), then **size 5 every 90 from 245 to 1055**. Each piece's tail lies over
+the last one's head (one streak with a bright head every 90 units), the last head at 1135 once out (past the line's
+particles, 1130, and the hitbox's far end, 1010 + 6).
+
+**It travels out with the line.** The near 7 on ACMD frame 4 (move frame 24, the hitbox's half-length frame): the heads
+to Z 535 on that frame (the hitbox's half 509 + 6, the line's near particles 570), each piece stretching forward the next
+frame; the far 6 on ACMD frame 5 (move frame 25, the full length): the head to 1075 on 25, 1135 on 26. Held with the line
+to 27 (the pieces' full length over frames 25 - 28), then fading (their 6-frame life: the near ones gone after 29, the
+far after 30, as the line's own particles fade out over 28 - 32). A Terminate on ACMD 8 with the line's.
+
+**Colour:** a blue past 255 (the texture's channels x 2.2) with red / green at 0.35 / 0.67: the added stripes' cores
+clamp to white where they overlap and their edges stay blue (the backing stripe, 0.62 x the colour, a deep blue): a
+white-hot slash with blue edges, brighter than the line (40, 120, 380) and its v21 core (70, 150, 480).
+
+**The v21 beam is kept.** It is not redundant: between the slash's heads (every 90) it keeps one straight line down the
+middle, and it lingers (15-frame stripes) after the slash's 6-frame pieces. Effects at once in the punch: 30 in v21
+(the line 16, the beam 8, the arm 3, the fist flash, the shockwave, the gust) + 13 = 43 (the game's pool: 100 instances,
+`docs/native-notes.md` "Effect instances", shared by everyone).
+
+**The hit flash** (`gm_ns_fx`): each of the MSC's redraws (every 2 frames for 12, then every 4 while the line is out)
+ends the slash at once (`EffectModule(0x2723, 0x1000092, 1, 1)`: the script's pieces and the last redraw's) and draws its
+13 again with the line: (280, 280, 340) on the white redraws (the line's white), its own blue on the blue ones; the near 7
+only while the line is half out (the motion held at its half-length frame). A redraw is a fresh piece: each one shoots
+out again from its centre, so through the flash the slash pulses with it.
+
+**Clean-up, every way out** (`gm_ns_slash_end`): once the redraws are over (the line gone, the flash done) the slash is
+ended by kind with the beam (`0x2723, 0x1000092, 0, 0`: emission stopped, the particles play out); and at the punch's end
+(`gm_ns_end`: the normal end, a hit, a KO, anything that changes his status), once the line has come out, ended the
+same way by kind (the effect script's pieces too: an External_Graphic with Terminate 1 also ends with the motion). A piece
+emits once and lives 6 frames, so nothing of it can stay out whatever the game does with the request.
+
+### Preview (`tools/gigamac_nspecial_preview.py --tag v22`)
+
+The slash drawn with the line in every frame and a new still, **`_slash_travel`**: frames 24 / 25 / 26 / 28 / 30 of the
+ground whiff, each at two scales (the near 480 units, his model in it, and the whole line), the line hitbox's edges over
+it; `--c` names the gigamac.c an older `--msc` was built from (the v21r drawing below). The preview itself, for every effect: texture slot 0's UV repeat and wrap baked into its image (`uv_baked`: a flare
+stored as a mirrored quarter at UV x 2, the attack lines' `flare1` and PtcLittlemacStraight's `flare2`, was drawn as that
+quarter, a hard-edged square; now round); an MSC end by kind with 0, 0 stops emission instead of killing (the
+beam's / slash's fades); the wide panel's line hitbox a see-through band with solid edges (it was a solid bar over the
+effects down its middle).
+
+How plainly the slash shows, against v21's published stills and against v21's scripts drawn by the v22 preview
+(`v21r`: the same renderer, so only the slash differs), pixels whose largest channel moved more than 30 (more than 80):
+
+| still | panel | v22 vs v21 published | v22 vs v21r (the slash alone) | v21r vs v21 (the preview's fixes) |
+|---|---|---|---|---|
+| frame 24 | close (ground + air) | 6984 (3593) | 3195 (2511) | 3792 |
+| frame 24 | wide | 3676 (3597) | 907 (714) | 3396 |
+| frame 25 | close | 18313 (12399) | 15299 (11369) | 3087 |
+| frame 25 | wide | 8640 (7734) | 5642 (3796) | 6824 |
+| frame 26 | close | 18279 (13169) | 15710 (12294) | 2612 |
+| frame 26 | wide | 10867 (9107) | 9728 (6535) | 6819 |
+| on hit (frame 26, the flash) | close | 31610 (20494) | 29755 (19858) | 1932 |
+| on hit | wide | 9719 (7840) | 8353 (5072) | 6756 |
+
+(v21's beam against v20 on frame 24: about 60.) On frame 24 the close view (to Z 74) holds only the first piece, on
+its short first frame: a bright white diamond on the line ahead of the fist; from 25 a white-cored slash fills the line
+from the fist to the panel's edge with its first glint; on the hit the whole slash flashes white.
+
+Stills: `GigaMac_v22_nspecial_preview_f24_line_half.png`, `_f25_line`, `_f26_line`, `_hit_flash`, `_slash_travel` (new),
+`_f24_cone`, `_f27_gust`, `_hit_launch`, the mp4, and `GigaMac_v22_slash_diff.png` (zoomed crops: v21 / v22 / the
+slash-only difference mask at 24, 25 and on hit).
+
+### Tests
+
+- `gigamac_nspecial_msc_test.py` (171 checks, 0 failures; v21 155): N7 the slash's 13 calls in 0x239 / 0x24D (bone 0, the
+  line's height, unturned, sizes and places, the near 7 on ACMD 4 and the far 6 on 5, its tail at the fist, its first
+  head in the close view, its head past the hitbox's half on 24 and its end on 25, the pieces joined, its blue, ended on
+  8); N10 the slash in every redraw (killed at once and drawn again, 13 / the near 7 at half length, white / its blue with
+  the line's colour, ended with the beam after the last redraw and again at the punch's end, 23 frames of hitstop later);
+  N12 (new) its clean-up: no MSC slash on a whiff, ended once at the punch's end (frame 87), ended once by a hit or a KO
+  at the line (25) or in the recovery (35, 64), untouched by one before the line (3, 10, 23).
+- The other tests (v22 mscsb, effect.bin, v21's main.pac): specials 86, walk 24, bomb 215, solid 38, dash 50, tread 20,
+  nair 35, airrun 121, jab 14 (16 with `--pac --vl --old`) checks, 0 failures; `msc_stack_check.py`: 0 of 2568 scripts
+  with stack problems (globals 123 / 128: `gm_ns_slash`). Every ACMD file of the install round-trips (game, effect,
+  sound, expression).
+- `port_check.py` over v3 - v21, then with v22: 0 errors, 16 warnings, 9 notes both times (E3 now counts 31 common
+  effects: the slash's 0x1000092).
+
+### Not confirmed in game (v22)
+
+- The slash's look (stage 1 of the particle renderer: no shaders, no bloom); in particular how its `flare1` glints at
+  each head read from the game's camera (offline: a string of bright beads along the whole line in the far view).
+- That each piece's first frame is the short one (0.4 of its length): the renderer's reading of its size curve; if the
+  game shows age 0 at full length the slash appears whole on 24 / 25 instead of shooting out.
+- 43 effects at once in the punch against the game's 100-instance pool (with other fighters' effects on screen).
+
+### Package
+
+`GigaMac_v22.zip` (sha1 586e9b7323b704b704878bb577f2c273aed64c66): `GigaMac_v22/README.txt` and the two changed files,
+`INSTALL_TO_data/fighter/gigamac/script/msc/gigamac.mscsb` (sha1 1e586c60b9a49a811923f83477f5fa6f139d9b89) and
+`.../script/animcmd/body/effect.bin` (fd5e37f36e1f7106233cba766dedb614c6111b43), installed over v21. Kept: v21's
+`main.pac`, v19's game.bin, v18's `cross_f.rpx`, v17's `fighter_param.bin`, v14's sound / expression ACMD and vl, CSS
+icons v2, v1's littlemacg.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

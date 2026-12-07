@@ -40409,6 +40409,7 @@ int gm_ns_gstate; // the air's gravity: 0 the startup's (lighter), 1 the stall (
 int gm_ns_stall_t; // the stall's frames left
 int gm_ns_fl_t;   // the flash (white / blue) after the line connects: its loop frames so far (-1: no connection yet)
 int gm_ns_beam;   // v21: 1 once gm_ns_fx has drawn the beam (it emits for 111 frames: gm_ns_beam_end fades it)
+int gm_ns_slash;  // v22: 1 once gm_ns_fx has drawn the slash (gm_ns_slash_end ends it with the beam)
 
 float gm_ns_go() { return 19.0f; }        // 0x157's motion frame (its loop's read) that starts the punch: move frame 21
 float gm_ns_pull_f() { return 1.0f; }      // 0x15B's motion frame read on move frame 23: the pull boxes (that frame only)
@@ -40585,6 +40586,37 @@ int gm_ns_fx_half() { return 8; }
 // the near 4 while the line is half out), white or its own blue (70, 150, 480) with the line's
 int gm_ns_beam_fx() { return 0x1000070; }
 int gm_ns_beam_half() { return 4; }
+// v22 (the user: "add a blue slash effect at the center of the line effect that travels with the line"): the slash down
+// the line's centre, common PtcCommonAttackLineB (tools/gigamac_neutral_special.py SLASH_*: 13 pieces unturned, sizes
+// 2 / 3 / 4 at Z 38 / 85 / 155, then size 5 every 90 from 245; the near 7 while the line is half out), white or its
+// own blue (90, 170, 560) with the line's
+int gm_ns_slash_fx() { return 0x1000092; }
+int gm_ns_slash_n() { return 13; }
+int gm_ns_slash_half() { return 7; }
+float gm_ns_slash_z(int i)
+{
+    if (i == 0)
+    {
+        return 38.0f;
+    }
+    if (i == 0x1)
+    {
+        return 85.0f;
+    }
+    if (i == 0x2)
+    {
+        return 155.0f;
+    }
+    return 245.0f + 90.0f * (float)(i - 0x3);
+}
+float gm_ns_slash_size(int i)
+{
+    if (i < 0x3)
+    {
+        return 2.0f + (float)i;
+    }
+    return 5.0f;
+}
 
 void gm_ns_fx(int white)
 {
@@ -40595,14 +40627,17 @@ void gm_ns_fx(int white)
     int i;
     int n;
     int nb;
+    int ns;
     float bb;
     y = gm_ns_y();
     n = 0x10;
     nb = 0x8;
+    ns = gm_ns_slash_n();
     if (gm_ns_ph == 0x2)
     {
         n = gm_ns_fx_half();
         nb = gm_ns_beam_half();
+        ns = gm_ns_slash_half();
     }
     r = 40.0f;
     g = 120.0f;
@@ -40618,6 +40653,7 @@ void gm_ns_fx(int white)
     EffectModule(0x2723, 0x3290001, 0x1, 0x1);
     EffectModule(0x2723, 0x3290002, 0x1, 0x1);
     EffectModule(0x2723, gm_ns_beam_fx(), 0x1, 0x1);
+    EffectModule(0x2723, gm_ns_slash_fx(), 0x1, 0x1);
     i = 0;
     while (i < n)
     {
@@ -40641,12 +40677,40 @@ void gm_ns_fx(int white)
         i += 1;
     }
     gm_ns_beam = 0x1;
+    i = 0;
+    while (i < ns)
+    {
+        if (white)
+        {
+            EffectModule(0x272c, gm_ns_slash_fx(), 0, 0.0f, y, gm_ns_slash_z(i), 0.0f, 0.0f, 0.0f, gm_ns_slash_size(i),
+                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, r, g, b);
+        }
+        else
+        {
+            EffectModule(0x272c, gm_ns_slash_fx(), 0, 0.0f, y, gm_ns_slash_z(i), 0.0f, 0.0f, 0.0f, gm_ns_slash_size(i),
+                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 90.0f, 170.0f, 560.0f);
+        }
+        i += 1;
+    }
+    gm_ns_slash = 0x1;
     EffectModule(0x272c, 0x3290001, 0x15, 3.5f, 0.0f, 0.0f, 0.0f, 90.0f, 0.0f, 0.25f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                  0x1, r, g, b);
     EffectModule(0x272c, 0x3290001, 0x16, 2.8f, 0.0f, 0.0f, 0.0f, 90.0f, 0.0f, 0.22f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                  0x1, r, g, b);
     EffectModule(0x272c, 0x3290002, 0x17, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.8f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                  0x1, r, g, b);
+}
+
+// v22: the slash (each piece emits once, its particles live 6 frames: it ends by itself) ended as the beam is, by kind
+// (emission stopped, its particles play out): the MSC's once the flash's redraws are over (gm_ns_slash), and at the
+// punch's end, whatever ends it, once the line has come out (any: the effect script's pieces too)
+void gm_ns_slash_end(int any)
+{
+    if (gm_ns_slash || any)
+    {
+        EffectModule(0x2723, gm_ns_slash_fx(), 0, 0);
+        gm_ns_slash = 0;
+    }
 }
 
 // v21: the beam the flash redrew (it emits for 111 frames): faded (emission stops, its particles play out) once the
@@ -40797,6 +40861,7 @@ void gm_ns_punch()
     if (gm_ns_ph == 0x4 && gm_ns_fl_t >= gm_ns_flash_n())
     {
         gm_ns_beam_end(); // v21: the flash's redraws over after the line: its beam fades
+        gm_ns_slash_end(0); // v22: and the slash
     }
 }
 
@@ -40827,6 +40892,7 @@ void gm_ns_end(int keep_body)
         AttackModule(0x2718, 0x2);
     }
     gm_ns_beam_end();
+    gm_ns_slash_end(gm_ns_ph >= 0x2); // v22: the slash ended once the line has come out
     gm_ns_ph = 0;
     gm_ns_gstate = 0;
     // his own gravity again (0x15B's main puts the startup's back when it follows)

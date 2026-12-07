@@ -4,7 +4,7 @@ his model posed frame by frame as his compiled MSC plays the move, its hitboxes,
 
   python3 tools/gigamac_nspecial_preview.py OUT_DIR --msc gigamac.mscsb --effect-bin effect.bin --pac main.pac \
       --model MODEL_DIR --lm-fx littlemac.010d0000 --common-fx common.010d0000 [--fd End_f_00.lvd] \
-      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4] [--tag v21]
+      [--bf BattleField_f00.lvd] [--pct 120] [--no-mp4] [--tag v22] [--c GIGAMAC_C]
 
   --lm-fx / --common-fx: a .ptcl / .efc pair's path without the extension (Little Mac's bank, the common bank)
   writes OUT_DIR/GigaMac_<tag>_nspecial_preview.gif (+ .mp4 with ffmpeg) and key-frame PNGs (_f23_pull / _f24_line_half /
@@ -12,7 +12,10 @@ his model posed frame by frame as his compiled MSC plays the move, its hitboxes,
   start (their look is the game's quake_camera animations: not drawn); v20: the effects' models (an .efc entry's
   model/<name>/: the shockwave's EffCommonHitNormalShockWave) drawn too, and a close-up of the release
   (_f24_cone: frames 24 / 26 / 29, ground and air, side and 3/4); v21: the beam (the line's blue centre line, common
-  0x1000070) with the line, the 60-frame recovery (rate 0.729, actionable on 88), a _f26_line still
+  0x1000070) with the line, the 60-frame recovery (rate 0.729, actionable on 88), a _f26_line still; v22: the slash
+  (common 0x1000092) with them, a _slash_travel still (frames 24 / 25 / 26 / 28 / 30: the near 480 units and the whole
+  line), texture slot 0's UV repeat / wrap baked in (uv_baked: mirrored quarter flares were drawn as hard squares),
+  an MSC end by kind (0x2723 with 0, 0) stops emission instead of killing, the wide panel's line a see-through band
 
 What is exact and what is drawn:
 - The timeline (status, motion and motion frame, the 0.729 recovery rate (v21; v18 - v20 1.4838), his position, the
@@ -70,12 +73,15 @@ def F(a, k):
 
 
 # ------------------------------------------------------------------ the simulation (the MSC)
+C_SOURCE = None                    # --c: the gigamac.c the --msc was built from (default: the checkout's)
+
+
 def simulate_move(msc, air=False, hit_at=None, n=62):
     import gigamac_airrun_msc_test as ar
     import gigamac_dash_msc_test as dt
     import gigamac_nspecial_msc_test as T
     T.MSC = ar.MSC = dt.MSC = msc
-    c = os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
+    c = C_SOURCE or os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     s = T.ns_start(c, air=air, height=300.0)
     y0 = s.y
     out = []
@@ -215,8 +221,27 @@ class Bank:
                 # alpha: the texture's red where its alpha is a constant 1 (BC4 shapes: R R R 1), else its alpha (the
                 # smokes' RGBA textures hold the shape in alpha)
                 em.alpha_from_red = mode in (0, 2) and em.tex is not None and float(em.tex[..., 3].min()) > 0.99
+                em.tex = uv_baked(em.tex, d)
             self.cache[gid] = ems
         return self.cache[gid]
+
+
+def uv_baked(tex, d):
+    """v22: texture slot 0's UV repeat (tex0_uv_scale, +0x508) and wrap (its texres word's bits 24-27 / 28-31: 0
+    mirror, 1 repeat, 2 clamp) baked into the image, so stage 1 (which samples a quad's 0-1 UVs once) draws what the
+    game samples: a flare stored as a quarter (scale 2, mirrored: PtcLittlemacStraight's flare2, the attack lines'
+    flare1) was drawn as that quarter, a hard-edged square, before"""
+    if tex is None:
+        return tex
+    su, sv = (float(x) for x in struct.unpack_from('>2f', bytes(d), 0x508))
+    word = struct.unpack_from('>I', bytes(d), ptcl.TEXRES + 0x0C)[0]
+    if abs(su - 1) < 1e-6 and abs(sv - 1) < 1e-6 or su <= 0 or sv <= 0:
+        return tex
+    th, tw = tex.shape[:2]
+    W_, H_ = int(round(tw * su)), int(round(th * sv))
+    u = FX._wrap((np.arange(W_) + 0.5) / W_ * su, (word >> 24) & 0xF)
+    v = FX._wrap((np.arange(H_) + 0.5) / H_ * sv, (word >> 28) & 0xF)
+    return tex[(v * th).astype(int).clip(0, th - 1)][:, (u * tw).astype(int).clip(0, tw - 1)]
 
 
 def parse_script(text):
@@ -332,7 +357,11 @@ def build_effects(sim, bank_of, effect_bin, air, model, clock, model_of=None):
             if a[0] == 0x2723:
                 for e in fxs:
                     if e.gid == a[1] and e.birth <= k and e.kill is None:
-                        e.kill = k
+                        if tuple(a[2:4]) == (0, 0):      # v22: ended, its particles left to play out (as the
+                            if e.stop is None or e.stop > k:   # script's Terminate_Graphic_Effect(.., 0, 0))
+                                e.stop = k
+                        else:
+                            e.kill = k
             elif a[0] == 0x272c:
                 e = Fx(a[1], bank_of(a[1]), a[2], [F(a, 3), F(a, 4), F(a, 5)], [F(a, 6), F(a, 7), F(a, 8)], F(a, 9),
                        [F(a, 17), F(a, 18), F(a, 19)], k, False)
@@ -665,7 +694,12 @@ def wide_panel(stage, gm_x, gm_y, posed, fx_items, boxes, mats, dummy=None, trai
             continue
         p1, p2, r = box_world(a, mats)
         (ax, ay), (bx, by) = v.px(*p1), v.px(*p2)
-        dr.line([(ax, ay), (bx, by)], fill=COL_LINE + (230,), width=max(2, int(2 * r * ppu)))
+        # v22: a see-through band (its edges solid): the effects down its middle show through (they were under a
+        # solid bar)
+        w_ = max(2, int(2 * r * ppu))
+        dr.line([(ax, ay), (bx, by)], fill=COL_LINE + (70,), width=w_)
+        for e_ in (-w_ / 2.0, w_ / 2.0):
+            dr.line([(ax, ay + e_), (bx, by + e_)], fill=COL_LINE + (230,), width=1)
         text(dr, (bx - 70, by - 18), 'line end %+.0f' % (p2[0] - gm_x + r), COL_LINE, font)
     if posed is not None:
         mv = View(gm_x - 24, gm_y + 40, ppu * 2.2, 110, 110)
@@ -999,6 +1033,60 @@ def release_closeup(args, path, frames=(24, 26, 29), yaw=50.0):
     out.save(path)
 
 
+def slash_strip(args, path, frames=(24, 25, 26, 28, 30)):
+    """v22: the slash travelling out with the line (ground, a whiff): each frame twice, the near 480 units (2 px a unit)
+    and the whole line (0.8 px a unit), every effect drawn, the line hitbox's edges (red) over them, his model in the
+    near view"""
+    from PIL import Image, ImageDraw
+    font, big = load_font(11), load_font(13)
+    model = Model(args.model, args.pac)
+    NP_BONES[:] = model.names
+    lm, cmn = Bank(args.lm_fx), Bank(args.common_fx)
+
+    def bank_of(g):
+        return lm.emitters(g) if (g >> 16) == 0x329 else cmn.emitters(g)
+    sim = simulate_move(args.msc, air=False, n=max(frames) + 1)
+    clock = list(range(1, len(sim) + 1))
+    fxs = build_effects(sim, bank_of, args.effect_bin, False, model, clock)
+    rows = []
+    for k in frames:
+        r = sim[k - 1]
+        w = model.world(r['mot'], r['mf'], False)
+        place = place_matrix(r['x'], r['y'])
+
+        def mats(b, w=w, place=place):
+            return bone_matrix(w, b, place)
+        posed = model.posed(w, place)
+        items = [it for e in fxs for it in fx_parts(e, k, clock, mats)]
+        for (x0, ppu, h, wide) in ((-30.0, 2.0, 110, False), (-30.0, 0.8, 70, True)):
+            v = View(r['x'] + x0, 9.2 + h / 2.0 / ppu, ppu, W, h)
+            im = Image.fromarray(compose(v, None if wide else posed, items, grid=False))
+            dr = ImageDraw.Draw(im, 'RGBA')
+            for a in r['boxes'].values():
+                if a[2] != 0:
+                    continue
+                p1, p2, rr = box_world(a, mats)
+                for e_ in (-rr, rr):
+                    dr.line([v.px(p1[0], p1[1] + e_), v.px(p2[0], p2[1] + e_)], fill=COL_LINE + (200,), width=1)
+            for z in range(0, 1200, 100):
+                px_ = v.px(r['x'] + z, 0)[0]
+                if 0 <= px_ < W:
+                    dr.line([(px_, h - 6), (px_, h - 1)], fill=(150, 150, 165, 200))
+                    if wide or z % 100 == 0:
+                        text(dr, (px_ + 2, h - 16), '%d' % z, (150, 150, 165), font, shadow=False)
+            ph = 'the line half out (to 509)' if r['boxes'].get(0) and k == LINE0 else \
+                'the line full (to 1010)' if r['boxes'].get(0) else 'the line gone (from 28): the slash playing out'
+            text(dr, (6, 4), 'GROUND frame %d%s: %s' % (k, '  (whole line)' if wide else '  (near 480 units)', ph),
+                 (255, 255, 255), big)
+            rows.append(im)
+    out = Image.new('RGB', (W, sum(i.height for i in rows) + 2 * len(rows)), (80, 80, 100))
+    y = 0
+    for im in rows:
+        out.paste(im, (0, y))
+        y += im.height + 2
+    out.save(path)
+
+
 def save_gif(path, seq):
     """one palette for every frame (from a mosaic of them), no dithering: unchanged areas stay byte-identical, so
     each frame stores only what changed"""
@@ -1029,8 +1117,11 @@ def main():
     ap.add_argument('--bf')
     ap.add_argument('--pct', type=int, default=120)
     ap.add_argument('--no-mp4', action='store_true')
-    ap.add_argument('--tag', default='v21')
+    ap.add_argument('--tag', default='v22')
+    ap.add_argument('--c', help='the gigamac.c the --msc was built from (an older version\'s; default the checkout\'s)')
     args = ap.parse_args()
+    global C_SOURCE
+    C_SOURCE = args.c
     FX.S4_SHADERS = False
     FX.ULT_SHADERS = False
     os.makedirs(args.out, exist_ok=True)
@@ -1048,6 +1139,7 @@ def main():
         if tag in stills:
             im.save(base + stills.pop(tag) + '.png')
     release_closeup(args, base + '_f24_cone.png')
+    slash_strip(args, base + '_slash_travel.png')
     if not args.no_mp4:
         try:
             p = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',

@@ -53,6 +53,20 @@ MSC's (fighters/gigamac/gigamac.c gm_ns_*); this writes what the scripts must do
         far half on ACMD 5, Terminate_Graphic_Effect on ACMD 8 (move frame 28; its particles' 15-frame fade). The
         MSC's flash redraws it with the line (gigamac.c gm_ns_fx: white / BEAM_BLUE, only the near half while the line
         is half out) and fades it when its redraws are over (gm_ns_beam_end: it would otherwise emit for 111 frames);
+      - v22 (the user: "add a blue slash effect at the center of the line effect that travels with the line"): a slash
+        down the line's centre, common PtcCommonAttackLineB (0x1000092: the thrust's speed slash, its 4 ptype-3
+        stripes a sharp white-cored streak that tapers back from a pointed head at +Z, 30 x its size long (-14 ..
+        +16) and about 5.5 x across once out, 8 x long on its first frame: it shoots out from its centre, 0.4 -> 1.5
+        of its length in a frame; its flare1 a glint at the head; emitted once, living 6 frames, fading over the
+        last 2), SLASH_N pieces, unturned (the vanilla jabs' own orientation: along +Z, head forward), on bone 0 at
+        the line's height, in SLASH_BLUE: SLASH_NEAR (sizes 2, 3, 4 from the fist: the slash starts thin at the fist,
+        Z 10, its first head at 70, and widens), then size SLASH_SIZE every SLASH_STEP from SLASH_Z0 (to 1055),
+        each piece's tail over the last one's head. It travels out with the line: the near SLASH_HALF on ACMD frame 4
+        (move frame 24: their heads to Z 535 against the hitbox's half 515 and the line's 570), the far ones on ACMD
+        5 (move frame 25: the head to 1075 on 25, 1135 on 26, past the hitbox's 1016); each piece stretches forward
+        the frame after it appears, so the slash's head runs on ahead; their 6-frame life ends them by move frame
+        30 / 31, with the line's particles' fade (a Terminate on ACMD 8 with the line's too). The MSC's flash redraws it with the line (gigamac.c gm_ns_fx: white / SLASH_BLUE, the near half while
+        the line is half out);
       - the ground's dash smoke / landing dust (0x1000009 / 0x100008C) as before.
   Heights: the line's (gigamac.c gm_ns_y(): 9.2 on the ground, 5.5 in the air, on bone 0).
 - v19: game 0x68 attackairn (his neutral air, README "GigaMac v19"): v14's script with ENABLE_CANCEL() (vanilla
@@ -97,6 +111,12 @@ BEAM = 0x1000070                 # common PtcCommonDragoonAttack
 BEAM_Z0, BEAM_STEP, BEAM_N, BEAM_SIZE = 144.0, 130.0, 8, 0.6     # centres 144 - 1054: Z 24 (the fist) - 1174
 BEAM_HALF = 4                    # out on ACMD 4 (the line's half-length frame); the rest on ACMD 5
 BEAM_BLUE = (70, 150, 480)
+# v22: the slash down the line's centre (gigamac.c gm_ns_fx() draws the same)
+SLASH = 0x1000092                # common PtcCommonAttackLineB
+SLASH_NEAR = ((38.0, 2.0), (85.0, 3.0), (155.0, 4.0))   # (centre Z, size): the first three, growing from the fist
+SLASH_Z0, SLASH_STEP, SLASH_N, SLASH_SIZE = 245.0, 90.0, 13, 5.0  # then size 5 every 90 from 245: to 1055
+SLASH_HALF = 7                   # out on ACMD 4 (the line's half-length frame); the rest on ACMD 5
+SLASH_BLUE = (90, 170, 560)
 ARM = ((LINE, 0x15, 3.5, 90.0, 0.25), (LINE, 0x16, 2.8, 90.0, 0.22), (HOLD, 0x17, 2.0, 0.0, 0.8))
 FLASH_WHITE = (280, 280, 340)    # gm_ns_fx's white (the line particle's second colour is pale yellow: a little blue)
 
@@ -123,6 +143,11 @@ def beam_z():
     return [BEAM_Z0 + BEAM_STEP * i for i in range(BEAM_N)]
 
 
+def slash_zs():
+    """v22: the slash's pieces, (centre Z, size) from the fist out"""
+    return list(SLASH_NEAR) + [(SLASH_Z0 + SLASH_STEP * i, SLASH_SIZE) for i in range(SLASH_N - len(SLASH_NEAR))]
+
+
 def punch(y, ground):
     out = []
     if ground:
@@ -135,6 +160,8 @@ def punch(y, ground):
         out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
     for z in beam_z()[:BEAM_HALF]:
         out += [eg(BEAM, 0, 0, y, z, BEAM_SIZE), color(BEAM_BLUE)]
+    for z, size in slash_zs()[:SLASH_HALF]:
+        out += [eg(SLASH, 0, 0, y, z, size), color(SLASH_BLUE)]
     for gfx, bone, x, yrot, size in ARM:
         out += [eg(gfx, bone, x, 0, 0, size, yrot=yrot), color(LINE_BLUE)]
     out += ['FRAME(Frames=5)']             # v19: the far half with the hitbox's full length (move frame 25)
@@ -142,9 +169,12 @@ def punch(y, ground):
         out += [eg(LINE, 0, 0, y, z, LINE_SIZE), color(LINE_BLUE)]
     for z in beam_z()[BEAM_HALF:]:
         out += [eg(BEAM, 0, 0, y, z, BEAM_SIZE), color(BEAM_BLUE)]
+    for z, size in slash_zs()[SLASH_HALF:]:
+        out += [eg(SLASH, 0, 0, y, z, size), color(SLASH_BLUE)]
     out += ['FRAME(Frames=%d)' % LINE_LAST_FRAME,
             'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % LINE,
             'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % BEAM,
+            'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % SLASH,
             'Terminate_Graphic_Effect(Graphic=0x%X, KillParticles=0, KillImmediately=0)' % HOLD]
     if ground:
         out += ['FRAME(Frames=10)', ge3(DUST, 0, 7, 1.2)]
