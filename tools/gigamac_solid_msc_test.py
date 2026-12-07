@@ -33,7 +33,7 @@ from gigamac_airrun_msc_test import names  # noqa: E402
 
 f2i, i2f = rh.f2i, rh.i2f
 FAILS = []
-W, BELOW, H, FOOT, STUCK = 12.0, 6.0, 30.0, 4.0, 0.5   # gigamac.c gm_sl_w / below / h / foot / stuck
+W, BELOW, H, FOOT, STUCK = 12.0, 6.0, 18.0, 4.0, 0.5   # gigamac.c gm_sl_w / below / h (v25; v15 - v24: 30) / foot / stuck
 WALK = 1.1                                             # his walking speed (about his max walk) a frame
 
 
@@ -219,6 +219,21 @@ def main():
     o = s.w.o[1] = Other(30.0, y=H + 2.0, st=0xE, vx=-2.0)
     tr = s.run(40)
     check('a fighter over his column (its feet %.0f up) passes over' % (H + 2), o.writes == 0 and o.x < tr[-1]['x'])
+    # v25: the common stages' lowest platforms (their .lvd: Lylat Cruise's sides 21.1 over the main floor, Kalos' hilts
+    # 23.9, Battlefield 24.1): a fighter standing there, ahead of him or right over him, is never pushed; on his floor,
+    # standing / crouching (Squat 0x6, SquatWait 0x7) / a short fighter (its feet are what counts: at his) still is
+    for py in (21.1, 23.9, 24.1):
+        for ox, what in ((16.0, 'ahead of him'), (0.0, 'right over him')):
+            s = Sim(MSC, c)
+            o = s.w.o[1] = Other(ox, y=py, st=0x0)
+            s.run(30)
+            check('v25: a fighter standing on a platform %g over his floor, %s: not pushed' % (py, what), o.writes == 0)
+    for st, what in ((0x0, 'standing'), (0x6, 'crouching (Squat)'), (0x7, 'crouching (SquatWait)')):
+        s = Sim(MSC, c)
+        o = s.w.o[1] = Other(16.0, st=st)
+        tr = s.run(30)
+        check('v25: a fighter on his floor in front, %s (feet at his, as a short one\'s): still pushed ahead' % what,
+              o.writes > 0 and o.x >= tr[-1]['x'] + W - 1.5, '%d writes, %.1f ahead' % (o.writes, o.x - tr[-1]['x']))
     s = Sim(MSC, c)
     o = s.w.o[1] = Other(30.0, y=-(BELOW + 3.0), st=0x1, vx=-1.0)
     tr = s.run(40)

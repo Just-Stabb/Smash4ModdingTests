@@ -60,6 +60,12 @@ leap's landing; FallSpecial after it), FallSpecial after another special and a h
 (0x72 / 0x73, from its FallSpecial, the leap, a fall) empties it and turns the glow off; every KO path (Dead in the air /
 on the ground / from the side special, 0x14C, Entry) empties it; Rebirth 400 frames in either situation stays 0, then
 it builds again after landing; the inits of CliffCatchMove / Dead / Rebirth call gm_bomb_clear().
+
+v25 (README "GigaMac v25", the charge's look): no steam and no tint call up to 360 frames of charge (6 s); from 361 the
+tint (ColorBlendModule 0x2711, warm red, priority untouched) every frame with its alpha rising monotonically to 72 at
+1200, and a steam puff (common 0x10000CD, 0x272C) every 24 -> 8 frames growing 0.35 -> 1.0 at four spots on his position (bone 0), at most 6
+alive; the charge dropped (a jump, the explosion): the tint off once and the steam's emission stopped; building again:
+nothing until 360 again; a KO / gm_bomb_clear: the steam killed and the tint off, nothing when already off.
 Exit 1 on a failure.
 """
 import math
@@ -129,6 +135,7 @@ class Game:
         self.w = {0x1000006: 0.0, 0x1000007: 1.0, 0x200030F: 2.0}   # common 0x30F: the guard statuses' cliff-stop speed
         self.rates, self.changes, self.status5, self.status2713 = [], [], [], []
         self.attacks, self.effects, self.sounds, self.camera, self.damage = [], [], [], [], []
+        self.blend = []
         self.armor = (0, 0.0)
 
     def sys(self, sid, a):
@@ -174,6 +181,9 @@ class Game:
             return 0
         if sid == 0x1C:                                            # EffectModule
             self.effects.append((self.frame, tuple(a)))
+            return 0
+        if sid == 0x42:                                            # ColorBlendModule (v25: the charge's tint)
+            self.blend.append((self.frame, tuple(a)))
             return 0
         if sid == 0x1E:                                            # SoundModule
             self.sounds.append((self.frame, tuple(a)))
@@ -1178,11 +1188,97 @@ def v15_checks(s):
         hooks.values()) if src else True, str(hooks))
     s.gset('gm_bomb_t', 900)
     s.gset('gm_bomb_cue_s', 0)
+    s.gset('gm_bomb_fx', 5)
     s.g.effects.clear()
+    s.g.blend.clear()
     s.call('gm_bomb_clear')
-    check('gm_bomb_clear(): the charge 0, the glow off once (EffectModule(0x20, 0x19)), nothing else',
-          s.G('gm_bomb_t') == 0 and s.G('gm_bomb_cue_s') == -1 and [e for _f, e in s.g.effects] == [(0x20, 0x19)],
-          str(s.g.effects))
+    check('gm_bomb_clear(): the charge 0, the steam killed by kind (0x2723, 0x10000CD, 1, 1), the glow off once '
+          '(EffectModule(0x20, 0x19)), nothing else; the tint off (0x2711 0, 0, 0, 0 and 0x2713) (v25)',
+          s.G('gm_bomb_t') == 0 and s.G('gm_bomb_cue_s') == -1 and s.G('gm_bomb_fx') == -1 and
+          [e for _f, e in s.g.effects] == [(0x2723, 0x10000CD, 1, 1), (0x20, 0x19)] and
+          [e for _f, e in s.g.blend] == [(0x2711, 0, 0, 0, 0), (0x2713,)], '%s %s' % (s.g.effects, s.g.blend))
+    s.g.effects.clear()
+    s.g.blend.clear()
+    s.call('gm_bomb_clear')
+    check('  again with the look already off: only the charge (no tint / steam calls)',
+          [e for _f, e in s.g.effects] == [] and s.g.blend == [], '%s %s' % (s.g.effects, s.g.blend))
+
+
+def look_checks(s):
+    """v25 (README "GigaMac v25"): the charge's look: steam (common 0x10000CD) and a warm tint, from 6 s (360 frames)"""
+    print('== the charge\'s look (v25): steam and tint from 6 s')
+    T0, MAX, ID, AMAX = 360, 1200, 0x10000CD, 72.0
+    s.gset('gm_bomb_t', 0)
+    s.gset('gm_bomb_fx', -1)
+    g = s.g
+    g.effects.clear()
+    g.blend.clear()
+    rows = []                                   # (charge after the update, steam puffs, tint alpha or None)
+    for k in range(MAX + 60):
+        ne, nb = len(g.effects), len(g.blend)
+        t = s.update(0x0, 0)
+        puffs = [e for _f, e in g.effects[ne:] if e[:2] == (0x272C, ID)]
+        tint = [e for _f, e in g.blend[nb:] if e[0] == 0x2711]
+        rows.append((t, puffs, i2f(tint[-1][4]) if tint else None, g.blend[nb:], k + 1))
+    before = [r for r in rows if r[0] <= T0]
+    check('nothing up to %d frames of charge (6 s): no steam, no tint call (%d frames)' % (T0, len(before)),
+          all(not r[1] and not r[3] for r in before), str([r for r in before if r[1] or r[3]][:3]))
+    after = [r for r in rows if r[0] > T0]
+    al = [r[2] for r in after]
+    check('the tint from %d: every frame (the overlay op re-set), alpha rising monotonically from ~0 to %.0f at %d, '
+          'never above' % (T0 + 1, AMAX, MAX), all(a is not None for a in al) and al[0] < 0.2 and
+          all(b >= a - 1e-6 for a, b in zip(al, al[1:])) and abs(al[-1] - AMAX) < 1e-3 and max(al) <= AMAX + 1e-3,
+          'first %.3f last %.3f' % (al[0], al[-1]))
+    rgb = {tuple(i2f(x) for x in r[3][-1][1][1:4]) for r in after if r[3]}
+    check('  warm red (255, 70, 40), priority untouched (no 0x271A: the game\'s flashes show over it)',
+          rgb == {(255.0, 70.0, 40.0)} and not any(e[0] == 0x271A for _f, e in g.blend), str(rgb))
+    pf = [(r[4], r[1][0]) for r in after if r[1]]                # (the frame of the run, the puff)
+    gaps = [b[0] - a[0] for a, b in zip(pf, pf[1:])]
+    sizes = [i2f(p[1][9]) for p in pf]
+    check('steam: a puff on the first frame past %d, then every 24 -> 8 frames (gaps never growing, %d -> %d)' % (
+        T0, gaps[0], gaps[-1]), pf[0][0] == T0 + 1 and gaps[0] == 24 and gaps[-1] == 8 and
+        all(b <= a for a, b in zip(gaps, gaps[1:])), str(gaps[:6]) + '...' + str(gaps[-4:]))
+    check('  growing: size 0.35 -> 1.0, monotonic', abs(sizes[0] - 0.35) < 0.01 and abs(sizes[-1] - 1.0) < 1e-3 and
+          all(b >= a - 1e-6 for a, b in zip(sizes, sizes[1:])), '%.3f -> %.3f' % (sizes[0], sizes[-1]))
+    spots = {(p[1][2], round(i2f(p[1][3]), 2), round(i2f(p[1][4]), 2), round(i2f(p[1][5]), 2)) for p in pf}
+    check('  on his position (bone 0, upright: the steam rises straight up) at 4 spots (back, shoulders, head: y 16 - '
+          '21), white with a faint warmth, the 0x272C layout of his other MSC effects (19 words)',
+          spots == {(0, 0.0, 16.0, -3.0), (0, 3.5, 18.0, -1.0), (0, -3.5, 18.0, -1.0), (0, 0.0, 21.0, -1.0)} and
+          all(len(p[1]) == 20 and p[1][16] == 1 and tuple(i2f(x) for x in p[1][17:20]) == (255.0, 248.0, 240.0)
+              for p in pf), str(sorted(spots)))
+    live = max(sum(1 for q in pf if r[4] - 13 - 34 < q[0] <= r[4]) for r in after)
+    check('  the pool: at most %d puffs alive at once (13 frames of emission + 34 of life each)' % live, live <= 6)
+    # both ways: a jump drops the charge -> emission stopped, the tint off, once
+    g.effects.clear()
+    g.blend.clear()
+    s.update(0xB, 2)
+    check('the charge dropped (a jump): the tint off (0x2711 0, 0, 0, 0 + 0x2713) and the steam\'s emission stopped '
+          '(0x2723, 0x10000CD, 0, 0: the puffs out play out), once', [e for _f, e in g.blend] ==
+          [(0x2711, 0, 0, 0, 0), (0x2713,)] and [e for _f, e in g.effects if e[0] == 0x2723] == [(0x2723, ID, 0, 0)],
+          '%s %s' % (g.blend, g.effects))
+    g.effects.clear()
+    g.blend.clear()
+    s.update(0x0, 0, n=T0)
+    check('  building again: nothing until %d again' % T0, not g.blend and not [e for _f, e in g.effects if e[1:2] ==
+                                                                              (ID,)], '%s' % g.blend[:2])
+    s.update(0x0, 0, n=2)
+    check('  then the tint and a puff again', any(e[0] == 0x2711 for _f, e in g.blend) and
+          any(e[:2] == (0x272C, ID) for _f, e in g.effects))
+    # the explosion (gm_bomb_t to 0 in the walk): the next update stops it
+    g.effects.clear()
+    g.blend.clear()
+    s.gset('gm_bomb_t', 0)
+    s.update(0x1, 0)
+    check('the explosion (the charge set to 0 in Walk): off at the next update, the steam stopped (0, 0)',
+          [e for _f, e in g.effects if e[0] == 0x2723] == [(0x2723, ID, 0, 0)] and s.G('gm_bomb_fx') == -1)
+    # a KO: gm_bomb_clear kills the steam
+    s.gset('gm_bomb_t', 900)
+    s.update(0x0, 0, n=3)
+    g.effects.clear()
+    s.update(0xB1, 0)
+    check('a KO (Dead 0xB1): the steam killed (1, 1) and the tint off', [e for _f, e in g.effects if e[0] == 0x2723] ==
+          [(0x2723, ID, 1, 1)] and s.G('gm_bomb_fx') == -1, str(g.effects))
+    return rows
 
 
 def main():
@@ -1196,6 +1292,7 @@ def main():
     s = Sim(path, cpath, p)
     timer_checks(s)
     s.cpath = cpath
+    look_checks(Sim(path, cpath, p))
     v15_checks(s)
     for stick in (1.0, 0.5):
         walk_checks(Sim(path, cpath, p), stick)

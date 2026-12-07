@@ -345,8 +345,57 @@ float func_15(float arg0, float arg1, float arg2)
     return arg0;
 }
 
+// v25, the held down special's window (from his actionable frame to the stand's pull): the user: "make it so Giga Mac
+// cannot grab opponents until after the pull starts for the hold version" and "don't allow Giga Mac to shield until
+// after the pull starts for the hold version". While a held down special's stand is out (his VAR_25 2, VAR_0 =
+// gm_pl_t > 0: README "GigaMac v23") and has reported itself found (VAR_28 3; it clears it when it goes) before its
+// pull's first frame (VAR_0 under gm_pl_hit(2), 58):
+// - his regular grabs (Catch 0x35, CatchDash 0x37, CatchTurn 0x39: the standing, dash, pivot and shield grabs; every
+//   route into them is a status change through func_16) do nothing: the grab input is dropped, the status stays (in a
+//   shield the shield stays up);
+// - no shield (GuardOn 0x1B): func_49, the shield check of every ground status (Wait, walk, dash, run, landing, ...),
+//   doesn't take it and his other options are checked as with no shield button; held through the window (func_50:
+//   the button held, not pressed), the shield comes up on the first frame it is allowed;
+// - spot dodge, rolls (0x1F / 0x20 / 0x21), the air dodge (0x22) and the side special (a command grab, 0x153) stay
+//   usable (the user's choice): gm_hold_block_escape() / gm_hold_block_airdodge() / gm_hold_block_ss() 1 would block
+//   them too.
+// The stand gone (KO'd, removed early, never found) ends the window; the tap never blocks
+int gm_hold_block_escape() { return 0; }
+int gm_hold_block_airdodge() { return 0; }
+int gm_hold_block_ss() { return 0; }
+int gm_hold_blocked(int st)
+{
+    int on;
+    on = st == 0x35 || st == 0x37 || st == 0x39 || st == 0x1b;
+    if (gm_hold_block_escape() && st >= 0x1f && st <= 0x21)
+    {
+        on = 0x1;
+    }
+    if (gm_hold_block_airdodge() && st == 0x22)
+    {
+        on = 0x1;
+    }
+    if (gm_hold_block_ss() && st == 0x153)
+    {
+        on = 0x1;
+    }
+    if (!on)
+    {
+        return 0;
+    }
+    if (WorkModuleF(0, 0x0f000319) < 1.5f || WorkModuleF(0, 0x0f000300) < 0.5f || WorkModuleF(0, 0x0f00031c) < 2.5f)
+    {
+        return 0;
+    }
+    return WorkModuleF(0, 0x0f000300) < 57.5f;
+}
+
 void func_16(int arg0, int arg1)
 {
+    if (gm_hold_blocked(arg0))  // v25: the held down special's window
+    {
+        return;
+    }
     if (global11)
     {
         (*global11)(arg0, arg1);
@@ -1015,7 +1064,7 @@ int func_49()
     }
     if (WorkModule(0x15, 0x1e000029))
     {
-        if (func_50())
+        if (func_50() && !gm_hold_blocked(0x1b))   // v25: no shield in the held down special's window
         {
             func_16(0x1b, 0x1);
             return 0x1;
@@ -39391,11 +39440,120 @@ int gm_bomb_resets(int s)
     return 0;
 }
 
+// ---- v25: the charge's look (the user: "a growing effect like steam ... and a slight gradual tint change as his
+// explosion charges more. There should be no effect or tint until after a few seconds"; then "Make the charge effects
+// begin after 6s"). Read from gm_bomb_t alone (both follow the charge both ways: a reset drops them at once):
+// - nothing until gm_bomb_t passes gm_bomb_fx_t0() (360 frames: 6 s of charge); from there p = the charge's share of
+//   the rest of the way to gm_bomb_max() (0 -> 1 at 1200: 20 s);
+// - steam: the common bank's PtcCommonSteam (0x10000CD: one emitter, 13 frames of emission, puffs rising ~13 units
+//   over their 34-frame life; the looping Steam1 - 3, 0x10000F3 - F5, would need their handles kept), one puff every
+//   gm_bomb_fx_gap() frames (24 -> 8) at size gm_bomb_fx_size() (0.35 -> 1.0, x his model's 1.09 by the bone),
+//   off his back / shoulders / head in turn (on his position, bone 0: gm_bomb_fx_x / y / z), white with a faint
+//   warmth; ends by kind: emission stopped (0, 0: the puffs out play out) when the charge drops under the
+//   start (an explosion, a jump), killed (1, 1) on gm_bomb_clear (a KO, the respawn, a ledge grab). At most ~5
+//   puffs (65 particles) alive at the full rate;
+// - tint: Greninja's overlay op (ColorBlendModule 0x2711 r, g, b, a: the clones' burnout, re-set every frame), warm
+//   red (255, 70, 40) at alpha 0 -> gm_bomb_fx_alpha() (72 of 255: 28 %); its priority left at the game's (no 0x271A:
+//   a hit / charge flash in the game's own slot shows over it); off with (0, 0, 0, 0) + 0x2713, once
+int gm_bomb_fx;       // v25: -1 off; else frames to the next steam puff (the tint is on)
+int gm_bomb_fx_t0() { return 360; }         // 6 s of charge: the look starts after this
+float gm_bomb_fx_alpha() { return 72.0f; }  // the tint's alpha at the full charge (of 255)
+int gm_bomb_fx_id() { return 0x10000cd; }   // common PtcCommonSteam
+
+float gm_bomb_fx_p()
+{
+    float p;
+    p = (float)(gm_bomb_t - gm_bomb_fx_t0()) / (float)(gm_bomb_max() - gm_bomb_fx_t0());
+    if (p < 0)
+    {
+        p = 0.0f;
+    }
+    if (p > 1.0f)
+    {
+        p = 1.0f;
+    }
+    return p;
+}
+
+int gm_bomb_fx_gap() { return 24 - (int)(16.0f * gm_bomb_fx_p()); }
+float gm_bomb_fx_size() { return 0.35f + 0.65f * gm_bomb_fx_p(); }
+
+// v25: where puff n of 4 starts, on his position (bone 0: upright, turned only by his facing, so the steam rises
+// straight up; a body bone's frame tipped it sideways): his back, left / right shoulder, the top of his head in Wait
+// (offsets in his model's units, x 1.09 by the game: x across him, y up, z forward)
+float gm_bomb_fx_x(int n)
+{
+    if (n == 0x1)
+    {
+        return 3.5f;
+    }
+    if (n == 0x2)
+    {
+        return -3.5f;
+    }
+    return 0.0f;
+}
+
+float gm_bomb_fx_y(int n)
+{
+    if (n == 0)
+    {
+        return 16.0f;
+    }
+    if (n == 0x3)
+    {
+        return 21.0f;
+    }
+    return 18.0f;
+}
+
+float gm_bomb_fx_z(int n)
+{
+    if (n == 0)
+    {
+        return -3.0f;
+    }
+    return -1.0f;
+}
+
+// the look off: the tint once, the steam by kind (kill 1: the puffs gone at once; 0: their emission stopped)
+void gm_bomb_fx_off(int kill)
+{
+    if (gm_bomb_fx != -1)
+    {
+        ColorBlendModule(0x2711, 0, 0, 0, 0);
+        ColorBlendModule(0x2713);
+        EffectModule(0x2723, gm_bomb_fx_id(), kill, kill);
+        gm_bomb_fx = -1;
+    }
+}
+
+void gm_bomb_fx_update()
+{
+    int n;
+    if (gm_bomb_t <= gm_bomb_fx_t0())
+    {
+        gm_bomb_fx_off(0);
+        return;
+    }
+    ColorBlendModule(0x2711, 255.0f, 70.0f, 40.0f, gm_bomb_fx_alpha() * gm_bomb_fx_p());
+    if (gm_bomb_fx <= 0)
+    {
+        n = (gm_bomb_t / 7) % 4;
+        EffectModule(0x272c, gm_bomb_fx_id(), 0, gm_bomb_fx_x(n), gm_bomb_fx_y(n), gm_bomb_fx_z(n), 0.0f, 0.0f, 0.0f,
+                     gm_bomb_fx_size(),
+                     0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 248.0f, 240.0f);
+        gm_bomb_fx = gm_bomb_fx_gap();
+    }
+    gm_bomb_fx -= 1;
+}
+
 // v15: the charge emptied with its full-charge glow (a KO, the respawn platform, a ledge grab)
 void gm_bomb_clear()
 {
     gm_bomb_t = 0;
     gm_bomb_ss = 0;
+    gm_bomb_fx_off(0x1); // v25: the charge's look gone with it
     if (gm_bomb_cue_s != -1)
     {
         EffectModule(0x20, 0x19);
@@ -39469,6 +39627,7 @@ void gm_bomb_update()
         EffectModule(0x20, 0x19);
         gm_bomb_cue_s = -1;
     }
+    gm_bomb_fx_update(); // v25: the steam and the tint (from 6 s of charge)
     gm_bomb_track(); // v11: the shields the last explosion hit (their stun and slide, in their hitlag)
 }
 
@@ -40227,7 +40386,14 @@ float gm_sl_mx;     // his X at the end of the last frame's update
 
 float gm_sl_w() { return 12.0f; }      // the X gap kept between his centre and another's (his half width 7.5 + 4.5)
 float gm_sl_below() { return 6.0f; }   // his column: from this far under his feet
-float gm_sl_h() { return 30.0f; }      // to this far over them (his height 28.75 x 1.09 = 31.3)
+// v25 (the user: "make the height of Giga Mac's walk push/walling slightly shorter because it's reaching platforms
+// above him"): 18 (v15 - v24: 30, his height 28.75 x 1.09 = 31.3, which took fighters standing on the common stages'
+// platforms: their .lvd floors over the main one, Lylat Cruise's side platforms 21.1 (the stage rocks), Kalos' sword
+// hilts 23.9, Battlefield 24.1, Duck Hunt's dog 24.6, Kalos / Dream Land / Pokemon Stadium 2 / Duck Hunt's bush 26.8 -
+// 27.3); 3 under the lowest. It is the other's feet that are tested: anyone on his floor, standing, crouching or short,
+// has them at his and stays solid; only a fighter in the air with its feet 18 - 30 over his now passes over his head.
+// The game's own fighter push is untouched (this is the MSC's: gm_solid_update)
+float gm_sl_h() { return 18.0f; }
 float gm_sl_stuck() { return 0.5f; }   // a fighter pushed last frame this much deeper inside than his own advance: it
 //                                        can't go (a wall) or presses on: he doesn't advance into it (never moved back
 //                                        past last frame's X)
@@ -41256,31 +41422,35 @@ void gm_cr_shift()
 
 
 // ===================================================================
-// GigaMac v23 (fighters/gigamac/README.md "GigaMac v23"): the down special.
+// GigaMac v23 (fighters/gigamac/README.md "GigaMac v23"; timings, reach, the wind and the landing: "GigaMac v25"): the
+// down special.
 // On the ground: Giga Mac Platinum, a semi-transparent purple Giga Mac (his article 4: weapon kind 0x1A9 "platinum",
-// tools/gigamac_down_special.py), comes out in front of him with its back to the camera and breathes in (Star
-// Platinum's "Beat in a single breath!"): a giant area (its hitbox, the article's game script: a capsule from 12 behind
-// it to 64 ahead, 26 round, 24 up, its bottom 2 under his feet) that hits weakly (2 %, set knockback 10 whatever the %:
-// Hitbox_KB_Limit 10 / 10, HitstunMul -24: 28 frames of stun) and pulls every fighter in it toward the stand (here,
-// position writes: through invincibility and shields, never a fighter at the ledge). Tapped (special let go by move
-// frame 8): the hit on the stand's frame 10 and a short pull (14 units toward the point 12 ahead of the stand, over 6
-// frames); held: the hit on its frame 30 and the pull to that point whatever the distance (10 frames). He is actionable
-// after his own animation (SpecialLw at gm_dl_rate(): 30 frames); the stand stays out to its end (40 / 64 frames) and
-// the down special can't be used on the ground again until it is gone (gm_pl_t). A pulled fighter faces him every pull
-// frame (SLOT_FACE, tools/gigamac_dspec_cave.py) and one in hitstun or tumble before the hit is pulled in DamageFly.
+// tools/gigamac_down_special.py), comes out in front of him and breathes in (Star Platinum's "Beat in a single
+// breath!"): a giant area (its hitbox, the article's game script: a capsule from 12 behind it to 64 ahead (v25: 96
+// tapped), 26 round, 24 up, its bottom 2 under his feet) that hits weakly (2 %, set knockback 10 whatever the %:
+// Hitbox_KB_Limit 10 / 10, its launch 0: Hitbox_Hold 2, v25: 21 frames of stun (v24: 28), the weak flinch) and pulls
+// every fighter in it toward the stand (here, position writes: through invincibility and shields, never a fighter at
+// the ledge). Tapped (special let go by move frame 8): v25: the hit and the pull's first frame on move frame 26 (v24:
+// 10 / 11), up to 30 units (v24: 14) toward the point 12 ahead of the stand over 8 frames, never past it; his stance
+// held to the hit, actionable on 47 (v24: 31). Held: the hit and the pull on 58, after he is actionable (31: his own
+// animation at gm_dl_rate() as before), to that point whatever the distance (10 frames), the stand out 90 frames more
+// (v24: hit 30, out to 64). The stand runs on its own (gm_pl_update, every frame whatever his status) and the down
+// special can't be used on the ground again until it is gone (gm_pl_t). A pulled fighter faces the stand every pull
+// frame (SLOT_FACE, tools/gigamac_dspec_cave.py; v24: him).
 // In the air: no stand; a slam (SpecialAirLw: tools/gigamac_down_special.py's slam animation) with gm_dl_start()
 // frames of startup in a short hop (his X speed x gm_dl_keep() kept), then a fast fall with a body hit (ids 0 / 1:
 // sends away from him, 12 %) out from the slam's first frame to the landing, however long the fall (no ledge grab, no
 // end in the air: off stage it falls to the blast zone); the landing (SpecialLwHit: the landing animation, 40 frames of
-// lag) hits grounded fighters on his floor (ids 2 / 3, Ground/Air 1, 2 up from his feet: on his own ground only) and
-// bounces them toward him.
+// lag) hits every opponent standing on the floor he lands on, at any distance (v25, gm_dl_land; v23: 26 either side),
+// and bounces them toward him.
 // ===================================================================
 // Its state is in his own variables (no globals: the file keeps 128, v22 used 123; VAR_0 - 23 are his MSC's alone, all
 // reset at a KO): VAR_0 frames since the stand was made (1 on its frame; 0: none out), VAR_1 the fighters pulled (bit
-// s: player slot s + 1), VAR_2 of them those in hitstun or tumble before the hit, VAR_3 pull frames done, VAR_4 his
+// s: player slot s + 1), VAR_2 unused since v25 (v24: those to put in DamageFly), VAR_3 pull frames done, VAR_4 his
 // facing then; VAR_25 the mode (0 undecided, 1 tapped, 2 held), VAR_26 / 27 the stand's place (world): the article
 // reads those three (VAR_24 - 31: any object can, docs/acmd-extra-commands.md "Shared variables"). The status's: VAR_8
 // the phase, VAR_9 its frames, VAR_10 the landing's frames, VAR_11 the landing hit out, VAR_12 the slam's X speed.
+// v25: VAR_5 his own (fallback) hit out, VAR_13 the floor walk's last height, VAR_14 the landing boxes out.
 float gm_v(int n)
 {
     return WorkModuleF(0, 0x0f000300 + n);
@@ -41296,7 +41466,6 @@ void gm_vs(int n, float v)
 int gm_pl_t() { return gm_vi(0); }
 int gm_pl_mode() { return gm_vi(25); }
 int gm_pl_tg() { return gm_vi(1); }
-int gm_pl_fly() { return gm_vi(2); }
 int gm_pl_k() { return gm_vi(3); }
 float gm_pl_lr() { return gm_v(4); }
 float gm_pl_x() { return gm_v(26); }
@@ -41305,37 +41474,53 @@ float gm_pl_y() { return gm_v(27); }
 int gm_pl_article() { return 0x4; }        // his article list's index (tools/extra_kinds.json gigamac "platinum")
 float gm_pl_ahead() { return 14.0f; }      // the stand's X ahead of him
 int gm_pl_decide() { return 8; }           // gm_pl_t (= move frame) the special button is read: held -> the hold
-// the stand's hit (its game script's frame: TapR / HoldR 10 / 30)
+// the stand's hit and the pull's first frame (move frames; v25: the user's "the pull on frame 26 for the tap", and the
+// hold's after he is actionable (31): its build-up to 58). The stand's game script has its hit on the same frames
+// (TapR / HoldR FRAME 26 / 58: the stand made on his frame 1, ACMD frame N on his move frame N, README v18; v24: 10 /
+// 30, the pull from the frame after)
 int gm_pl_hit(int m)
 {
     if (m == 0x2)
     {
-        return 30;
+        return 58;
     }
-    return 10;
+    return 26;
 }
-// its motion's length (it removes itself at its end) + 2
+// its motion's length (it removes itself at its end) + 2 (v25: tap 56 + 2: as v24 30 frames after the hit; hold
+// 156 + 2: the pull to 67, then 90 frames (1.5 s) still out; v24: 42 / 66)
 int gm_pl_len(int m)
 {
     if (m == 0x2)
     {
-        return 66;
+        return 158;
     }
-    return 42;
+    return 58;
 }
+// v25: the stun (the stand's script: 10 x 0.4 + HitstunMul -17; v24: 28; the user: "slightly more stun than Giga
+// Mac's recovery from doing the move but not enough to combo off of", the hold's the same): the tap's hit on 26 (no
+// hitlag), the target actionable on 48, his 47 + 1; his fastest hit, the up special's (on his frame 49), can't land
+// first (tools/gigamac_down_special.py HB_STUN)
+float gm_pl_stun() { return 21.0f; }
 // the area: the stand's hitbox (a capsule along its facing from gm_pl_z0() to gm_pl_z1(), gm_pl_cy() up, radius
 // gm_pl_r()), + gm_pl_margin() for the fighter's body; a fighter's point gm_pl_body() above its feet
 float gm_pl_z0() { return -12.0f; }
-float gm_pl_z1() { return 64.0f; }
+// v25: the tap's reach 1.5 x (the user's "make the tap down special range further"): 96 ahead (the hold's 64, v24's both)
+float gm_pl_z1()
+{
+    if (gm_pl_mode() == 0x1)
+    {
+        return 96.0f;
+    }
+    return 64.0f;
+}
 float gm_pl_cy() { return 24.0f; }
 float gm_pl_r() { return 26.0f; }
 float gm_pl_margin() { return 2.0f; }
 float gm_pl_body() { return 6.0f; }
 float gm_pl_front() { return 12.0f; }      // the pull's point: this far ahead of the stand, at its feet
-float gm_pl_tap_d() { return 14.0f; }      // the tap's pull: this far at most
-int gm_pl_tap_n() { return 6; }            // ... over this many frames
+float gm_pl_tap_d() { return 30.0f; }      // the tap's pull: this far at most (v25: 2.14 x v24's 14, the user's "slightly over 2x")
+int gm_pl_tap_n() { return 8; }            // ... over this many frames (v24: 6)
 int gm_pl_hold_n() { return 10; }          // the hold's pull: to the point in this many frames
-int gm_pl_fly_st() { return 0x47; }        // DamageFly
 
 float gm_pl_abs(float x)
 {
@@ -41413,18 +41598,6 @@ int gm_pl_in(int s)
     return dx * dx + dy * dy <= r * r;
 }
 
-// in hitstun (its frames left) or a damage / tumble status before the hit
-int gm_pl_hurt(int s)
-{
-    int st;
-    if (WorkModuleF(0, 0x0f000040 + 0x8 * (s + 0x3)) > 0.0f)
-    {
-        return 0x1;
-    }
-    st = (int)WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
-    return st >= 0x45 && st <= 0x4c;
-}
-
 int gm_pl_bit(int s)
 {
     int b;
@@ -41460,6 +41633,7 @@ void gm_pl_spawn()
     gm_vs(1, 0.0f);
     gm_vs(2, 0.0f);
     gm_vs(3, 0.0f);
+    gm_vs(5, 0.0f);
     gm_vs(29, gm_pl_check());                    // v24: VAR_29: its check (set before the code)
     gm_vs(24, gm_pl_code());                     // VAR_24: the spawn code (v24: 73, v23: 1)
     gm_vs(28, 0.0f);                             // v24: VAR_28: the stand's report (3: it found him and plays its motion)
@@ -41473,7 +41647,7 @@ void gm_pl_spawn()
 // own frame (the stand stands gm_pl_ahead() in front of him, facing his way; the world numbers of its script's hit:
 // tools/gigamac_down_special.py HB_Y / HB_Z0 / HB_Z1 / HB_R, the same in v24 at the stand's new scale), 2 %, 361,
 // BKB 10, id 4, removed 2 frames later; HitstunMul / Hitbox_KB_Limit aren't in the MSC hitbox, so the frame after
-// the hit the targets in hitstun get 28 frames (the script's 10 x 0.4 + 24). With the report, nothing of his own (the
+// the hit the targets in hitstun get the script's stun (gm_pl_stun(); v24: 28). With the report, nothing of his own (the
 // stand's hit only: no double hit).
 int gm_pl_own() { return gm_v(28) < 2.5f; }
 void gm_pl_own_box()
@@ -41487,32 +41661,42 @@ int gm_pl_own_wait()
 {
     int m;
     m = gm_pl_mode();
-    return m != 0 && gm_pl_own() && gm_pl_t() > 0 && gm_pl_t() < gm_pl_hit(m) + 0x2;
+    return m == 0x1 && gm_pl_own() && gm_pl_t() > 0 && gm_pl_t() < gm_pl_hit(m) + 0x2;
+}
+// v25: the fallback for the tap alone, and only in the ground move (VAR_8 0: not a slam in the air while a stand is
+// out): the hold's hit now comes after he can act (frame 58), and the stand is confirmed in game (the user: "The
+// hitbox works for tap/hold and it pulls/stuns opponents")
+int gm_pl_own_tap(int m)
+{
+    return m == 0x1 && gm_pl_own();
 }
 
-// the targets, the frame before the stand's hit
+// the targets, the frame before the stand's hit. v25 (the user: "Opponents pulled in by down special in tumble are
+// knocked back rather than pulled in a weak hurt state"; their choice: the weak flinch): no status of ours on anyone.
+// v23 / v24 wrote DamageFly (0x47) on the first pull frame to the ones in hitstun or tumble (VAR_2); entering
+// DamageFly starts the damage kinetic from the fighter's damage speed, for them still the earlier launch's (the
+// stand's own hit, Hitbox_Hold mode 2, zeroes only the speed its own hit gives, and lands after the write: the write
+// is at once, the hit known after the frame's collision), and status_trail v2 (exe step 11) no longer turns the hit's
+// own reaction into a written damage status: they flew off at that speed, the pull's 2.3 a frame lost to it. Now every
+// target takes the stand's hit alone: knockback 10 (Hitbox_KB_Limit 10 / 10, under the tumble's 80: the weak flinch,
+// Damage 0x45 on the ground / 0x46 in the air, the hit's own), its launch 0 (Hitbox_Hold 2: the damage energy given
+// 0, the earlier launch's speed gone), gm_pl_stun() frames of stun (HitstunMul), and the same pull as any
 void gm_pl_select()
 {
     int s;
     int tg;
-    int fly;
     s = 0;
     tg = 0;
-    fly = 0;
     while (s < 0x8)
     {
         if (gm_pl_other(s) && !gm_pl_ledge(s) && gm_pl_in(s))
         {
             tg = tg | gm_pl_bit(s);
-            if (gm_pl_hurt(s))
-            {
-                fly = fly | gm_pl_bit(s);
-            }
         }
         s += 1;
     }
     gm_vs(1, (float)tg);
-    gm_vs(2, (float)fly);
+    gm_vs(2, 0.0f);
 }
 
 // a pull frame on slot s: toward the point (tap: gm_pl_tap_d() / gm_pl_tap_n() a frame at most; hold: the rest of the
@@ -41561,9 +41745,9 @@ void gm_pl_move(int s, int left)
     {
         WorkModule(0, y + dy, 0x0f000021 + 0x4 * s);
     }
-    if (PostureModuleF(0x1) >= x + dx)
+    if (gm_pl_x() >= x + dx)                     // v25: toward the stand (v24: him; the hold's pull comes after he can move)
     {
-        WorkModule(0, (float)(s + 0x1), 0x0f0003ce);     // SLOT_FACE: + right (toward him)
+        WorkModule(0, (float)(s + 0x1), 0x0f0003ce);     // SLOT_FACE: + right (toward it)
     }
     else
     {
@@ -41573,6 +41757,7 @@ void gm_pl_move(int s, int left)
 
 void gm_pl_reset()
 {
+    gm_vs(5, 0.0f);
     gm_vs(0, 0.0f);
     gm_vs(25, 0.0f);
     gm_vs(1, 0.0f);
@@ -41591,7 +41776,6 @@ void gm_pl_update()
     int m;
     int k;
     int tg;
-    int fly;
     t = gm_pl_t();
     if (t <= 0)
     {
@@ -41624,22 +41808,25 @@ void gm_pl_update()
     {
         gm_pl_select();
     }
-    if (gm_pl_own() && global4 == 0x155 && t == h)   // v24: no stand report: his own hit on its frame
+    if (gm_pl_own_tap(m) && global4 == 0x155 && gm_vi(8) == 0 && t == h)   // v24: no stand report: his own hit
     {
         gm_pl_own_box();
+        gm_vs(5, 1.0f);                          // v25: VAR_5 his own hit made (removed 2 frames later)
     }
-    if (t == h + 0x2)
+    if (t == h + 0x2 && gm_vi(5))
     {
         AttackModule(0x2718, 0x4);
+        gm_vs(5, 0.0f);
     }
-    if (gm_pl_own() && t == h + 0x1)             // v24: 28 frames of stun for the targets (as the script's HitstunMul)
+    if (gm_pl_own_tap(m) && t == h + 0x1)        // v24: the stun for the targets (as the script's HitstunMul; v25: 21,
+                                                 // less the frame gone)
     {
         s = 0;
         while (s < 0x8)
         {
             if ((gm_pl_tg() & gm_pl_bit(s)) && WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0.5f)   // in hitstun
             {
-                WorkModule(0, 28.0f, 0x0f000058 + 0x8 * s);
+                WorkModule(0, gm_pl_stun() - 1.0f, 0x0f000058 + 0x8 * s);
             }
             s += 1;
         }
@@ -41651,8 +41838,7 @@ void gm_pl_update()
     }
     k = gm_pl_k();
     tg = gm_pl_tg();
-    fly = gm_pl_fly();
-    if (t > h && k < n && tg)
+    if (t >= h && k < n && tg)                   // v25: from the hit's frame (v24: the frame after)
     {
         s = 0;
         while (s < 0x8)
@@ -41665,10 +41851,6 @@ void gm_pl_update()
                 }
                 else
                 {
-                    if (k == 0 && fly & gm_pl_bit(s))
-                    {
-                        WorkModule(0, (float)gm_pl_fly_st(), 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
-                    }
                     gm_pl_move(s, n - k);
                 }
             }
@@ -41700,6 +41882,11 @@ int gm_dl_ok()
 int gm_dl_ph() { return gm_vi(8); }
 
 float gm_dl_rate() { return 2.25f; }         // SpecialLw (63 frames: its end read at frame 62) in 30
+// v25 (the user: "The tap version has too little startup for both Giga Mac and Giga Mac Platinum"): tapped, after the
+// decision (frame 8) his stance (SpecialLw's frames 16 - 20: still within 0.05 a frame) is held at gm_dl_slow() to the
+// stand's hit (frame 26: motion frame 20, as v24's hit on 10 was), then 2.25 again: Wait asked for on frame 46,
+// actionable on 47 (v24's 21 frames after the hit kept: 10 -> 31). Held: 2.25 throughout (actionable on 31)
+float gm_dl_slow() { return 0.25f; }
 int gm_dl_start() { return 18; }            // the slam's startup: the body hit from this move frame
 float gm_dl_keep() { return 0.6f; }         // the X speed kept into the slam
 float gm_dl_drag() { return 0.985f; }       // ... a frame (the fall: some momentum)
@@ -41720,7 +41907,6 @@ float gm_dl_ldmg() { return 6.0f; }
 int gm_dl_lang() { return 120; }
 int gm_dl_lkbg() { return 30; }
 int gm_dl_lbkb() { return 60; }
-float gm_dl_lreach() { return 26.0f; }
 
 void gm_dl_box(int id, float dmg, int ang, int kbg, int bkb, float r, float y, float z, float y2, float z2, int ga, int fr)
 {
@@ -41734,12 +41920,137 @@ void gm_dl_body()
     gm_dl_box(0x1, gm_dl_dmg(), gm_dl_ang(), gm_dl_kbg(), gm_dl_bkb(), 9.0f, 4.0f, -4.0f, 20.0f, -4.0f, 0x3, 0x4);
 }
 
+// v25 (the user: "make it hit the entire floor he's standing on regardless of distance, it should just not hit
+// platforms or other ground he is not landing on"): every opponent standing (situation 0, not at the ledge) on the floor
+// he lands on, at any distance along it, gets its own box on the landing frame (ids gm_dl_lid(n), 2 frames: a normal
+// hitbox of his: his damage, hitlag, effects; intangibility, invincibility and shields as any hit: a shield takes it,
+// 6 % of shield and its pushback); v23's two flat boxes (26 ahead / behind, 2 up) are gone. Toward him as v23's: 120
+// degrees with FacingRestrict 3 for one ahead of him, 4 behind (each box its own). The same floor (gm_dl_same_floor):
+// walked from his feet to the opponent's X in gm_dl_step() steps, a stage line test (tools/line_test_cave.py, LINE_*:
+// world, passable platforms included) down through each step from gm_dl_up() over the last floor height to
+// gm_dl_down() under it must meet a floor (normal Y >= 0.6), and the floor under the opponent must be within
+// gm_dl_ftol() of its feet: a gap, a wall, another ground or a platform over or under the floor ends the walk
+float gm_dl_scale() { return 1.09f; }       // his model scale (the box's offsets and sizes are x it)
+float gm_dl_step() { return 6.0f; }
+float gm_dl_up() { return 6.0f; }
+float gm_dl_down() { return 10.0f; }
+float gm_dl_ftol() { return 3.0f; }
+int gm_dl_walk_max() { return 200; }        // steps (1200 units: past any stage)
+float gm_dl_lsize() { return 7.0f; }        // the box's radius (world), on the opponent
+float gm_dl_lbody() { return 7.0f; }        // ... this far over its feet
+
+// the box ids, in turn: 2 / 3 (v23's), 0 / 1 (the slam's, gone at the landing), 5, 6, then 4 (the stand's fallback
+// hit, only ever out in the ground move)
+int gm_dl_lid(int n)
+{
+    if (n < 0x2)
+    {
+        return n + 0x2;
+    }
+    if (n < 0x4)
+    {
+        return n - 0x2;
+    }
+    if (n < 0x6)
+    {
+        return n + 0x1;
+    }
+    return 0x4;
+}
+
+// the floor under x near y (a ray from y + gm_dl_up() to y - gm_dl_down()): 1 (its height in VAR_13) or 0
+int gm_dl_probe(float x, float y)
+{
+    WorkModule(0, x + 0.0f, 0x0f0003d0);
+    WorkModule(0, y + gm_dl_up(), 0x0f0003d1);
+    WorkModule(0, x + 0.0f, 0x0f0003d2);
+    WorkModule(0, y - gm_dl_down(), 0x0f0003d3);
+    WorkModule(0, 1.0f, 0x0f0003d4);        // LINE_TEST: Space 1 (world) + 2 x Floors 0 (the platforms too)
+    if (WorkModuleF(0, 0x0f0003d4) == 0.0f || WorkModuleF(0, 0x0f0003d8) != 1.0f)
+    {
+        return 0;
+    }
+    gm_vs(13, WorkModuleF(0, 0x0f0003d7));
+    return 0x1;
+}
+
+int gm_dl_same_floor(float x, float y)
+{
+    float cx;
+    float cy;
+    float dir;
+    int n;
+    cx = PostureModuleF(0x1);
+    cy = PostureModuleF(0x2);
+    dir = 1.0f;
+    if (x < cx)
+    {
+        dir = -1.0f;
+    }
+    n = 0;
+    while (gm_pl_abs(x - cx) > gm_dl_step())
+    {
+        n += 1;
+        if (n > gm_dl_walk_max())
+        {
+            return 0;
+        }
+        cx = cx + dir * gm_dl_step();
+        if (!gm_dl_probe(cx, cy))
+        {
+            return 0;
+        }
+        cy = gm_v(13);
+    }
+    if (!gm_dl_probe(x, cy))
+    {
+        return 0;
+    }
+    return gm_pl_abs(gm_v(13) - y) <= gm_dl_ftol();
+}
+
 void gm_dl_land()
 {
-    gm_dl_box(0x2, gm_dl_ldmg(), gm_dl_lang(), gm_dl_lkbg(), gm_dl_lbkb(), 4.0f, 2.0f, 2.0f, 2.0f, gm_dl_lreach(), 0x1,
-              0x3);
-    gm_dl_box(0x3, gm_dl_ldmg(), gm_dl_lang(), gm_dl_lkbg(), gm_dl_lbkb(), 4.0f, 2.0f, -2.0f, 2.0f, -gm_dl_lreach(),
-              0x1, 0x4);
+    int s;
+    int n;
+    int fr;
+    float hx;
+    float hy;
+    float lr;
+    float tx;
+    float ty;
+    float z;
+    float y;
+    hx = PostureModuleF(0x1);
+    hy = PostureModuleF(0x2);
+    lr = PostureModuleF(0);
+    n = 0;
+    s = 0;
+    while (s < 0x8)
+    {
+        if (n < 0x7 && gm_pl_other(s) && WorkModuleF(0, 0x0f000100 + 0x20 * (s + 0x3) + 0x16) == 0.0f &&
+            !gm_pl_ledge(s))
+        {
+            tx = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+            ty = WorkModuleF(0, 0x0f000021 + 0x4 * s);
+            if (gm_dl_same_floor(tx, ty))
+            {
+                z = (tx - hx) * lr;
+                fr = 0x3;
+                if (z < 0)
+                {
+                    fr = 0x4;
+                }
+                z = z / gm_dl_scale();
+                y = (ty - hy + gm_dl_lbody()) / gm_dl_scale();
+                gm_dl_box(gm_dl_lid(n), gm_dl_ldmg(), gm_dl_lang(), gm_dl_lkbg(), gm_dl_lbkb(),
+                          gm_dl_lsize() / gm_dl_scale(), y, z, y, z, 0x1, fr);
+                n += 1;
+            }
+        }
+        s += 1;
+    }
+    gm_vs(14, (float)n);                        // VAR_14: the landing boxes out
     gm_vs(11, 1.0f);
 }
 
@@ -41811,6 +42122,7 @@ int gm_dl_loop()
     int ph;
     int t;
     int lt;
+    int n;
     t = gm_vi(9) + 0x1;
     gm_vs(9, (float)t);
     ph = gm_dl_ph();
@@ -41820,6 +42132,17 @@ int gm_dl_loop()
         {
             func_16(0xe, 0);
             return 0x1;
+        }
+        if (gm_pl_mode() == 0x1)                // v25: the tap's held stance
+        {
+            if (t > gm_pl_decide() && t <= gm_pl_hit(0x1))
+            {
+                MotionModule(0x4, gm_dl_slow());
+            }
+            else
+            {
+                MotionModule(0x4, gm_dl_rate());
+            }
         }
         if (MotionModule(0x2712) && !gm_pl_own_wait())   // v24: held for the stand-less hold's own hit
         {
@@ -41834,8 +42157,12 @@ int gm_dl_loop()
         gm_vs(10, (float)lt);
         if (gm_vi(11) && lt >= gm_dl_land_hit())
         {
-            AttackModule(0x2718, 0x2);
-            AttackModule(0x2718, 0x3);
+            n = 0;
+            while (n < gm_vi(14))
+            {
+                AttackModule(0x2718, gm_dl_lid(n));
+                n += 1;
+            }
             gm_vs(11, 0.0f);
         }
         if (global18 != 0)

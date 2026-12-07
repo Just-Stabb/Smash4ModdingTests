@@ -1174,67 +1174,8 @@ def root_still(m, h):
     return True
 
 
-def rebind(nud, bones, posed):
-    """a model.nud whose rigged vertices on bones not in posed (hashes) are on their nearest posed ancestor instead
-    (bones: omo.vbn_read): (bytes, {bone name: the ancestor's})"""
-    d = bytearray(nud)
-    assert d[:4] == b'NDP3'
-    _, _v, nmesh, _bs, _be, pstart, psize, vsize, vasize = struct.unpack('>IHhhhiiii', bytes(d[4:0x20]))
-    poly_base = 0x30 + pstart
-    va_base = poly_base + psize + vsize
-    target = {}
-    for i, (name, parent, h) in enumerate(bones):
-        j = i
-        while j >= 0 and bones[j][2] not in posed:
-            j = bones[j][1] if 0 <= bones[j][1] < len(bones) else -1
-        target[i] = j
-    moved = {}
-    for i in range(nmesh):
-        o = 0x30 + i * 0x30
-        npoly, obj = struct.unpack('>hi', bytes(d[o + 42:o + 48]))
-        for j in range(npoly):
-            q = obj + j * 0x30
-            _po, _vo, vaoff, nv, vs, _us = struct.unpack('>iiiHBB', bytes(d[q:q + 16]))
-            if vs >> 4 == 0:
-                continue
-            assert vs >> 4 == 4, 'bone type %d' % (vs >> 4)
-            st = 12 + {0: 4, 1: 20, 3: 52, 6: 8, 7: 24}[vs & 0xF] + 8
-            for k in range(nv):
-                at = va_base + vaoff + k * st + st - 8
-                for b in range(4):
-                    bi, w = d[at + b], d[at + 4 + b]
-                    if w and target.get(bi, bi) != bi:
-                        assert target[bi] >= 0, bones[bi][0]
-                        moved[bones[bi][0]] = bones[target[bi]][0]
-                        d[at + b] = target[bi]
-    return bytes(d), moved
-
-
-def posed_bones(pac_entries):
-    """the bone hashes any motion of a pac keys"""
-    import omo as O
-    return {nd[1] for _nm, data in pac_entries for nd in O.Omo(data).nodes}
-
-
-def unswing_sb(sb, bones, keyed):
-    """v10: model.sb with its entries for bones the motions key (keyed: hashes) pointed at no bone: the model library's
-    swing parser (0x036B8040, version 0x10005: 0x8C-byte entries from +0xC, the bone hash first, little-endian) looks
-    each entry's bone up (0x036B0318) and skips one it doesn't find (0x036B8474), and its second pass skips an entry
-    never set up (byte +4 0); the count and size stay (v9's count 0 froze the load). -> (bytes, [bone names unswung])"""
-    assert sb[:4] == b' BWS' and struct.unpack('<HH', sb[4:8]) == (5, 1), sb[:8]
-    n = struct.unpack('<I', sb[8:12])[0]
-    assert len(sb) == 12 + 0x8C * n, len(sb)
-    names = {h: nm for nm, _p, h in bones}
-    out, done = bytearray(sb), []
-    for i in range(n):
-        at = 12 + 0x8C * i
-        h = struct.unpack('<I', sb[at:at + 4])[0]
-        if h in keyed:
-            g = (~h) & 0xFFFFFFFF
-            assert g not in names and g != 0x0FFFFFFF
-            struct.pack_into('<I', out, at, g)
-            done.append(names.get(h, hex(h)))
-    return bytes(out), done
+# the article skinning fixes, shared since Giga Mac v25 (tools/article_skin.py: the same bug on his stand)
+from article_skin import posed_bones, rebind, unswing_sb  # noqa: E402,F401
 
 
 def cmd_data(vanilla_fighter, out_fighter, test_only=None):

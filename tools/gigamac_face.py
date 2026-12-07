@@ -28,6 +28,10 @@ eyes centred) ever played. The face is driven by these two pacs alone (no materi
    entry / results: it was only Little Mac's Final Smash) get Little Mac's entries: the eye UV on Giga Mac's two eye
    materials (the V offset x 0.4, the ratio measured on the 74 motions both have), the eyelid expressions mapped onto
    his 8 face meshes (EXPR below; he has no pained / wince art: damage faces reuse TalkA / TalkB / TalkC, approximate).
+   v25 (the user: "his eyes never open"): v24 copied Little Mac's UV scale and offsets as they were, so 754 frames in
+   52 retargeted entries put the iris outside the eye opening (the Eye material's second texture): the scale is now
+   1 (as on all 3679 of vanilla littlemacg's frames) and the offsets are clamped to the ranges of his own entries
+   (EYE_U / EYE_V). gigamac_face_check E1 fails any frame whose iris centre falls outside the opening.
 4. retime (--no-retime to skip): an entry as long as the motion it was made for (vanilla littlemacg's / littlemac's
    motion of that name) whose motion has another length in Giga Mac's packs (the mod's new walk, jumpsquat, side
    special throw, down special) is stretched to the new length (keys and per-frame values scaled). Entries of another
@@ -46,6 +50,7 @@ import omo  # noqa: E402
 GM, LM = 'FitLittlemacGBody', 'FitLittlemacBody'
 GM_EYE_MATS = (0xC8F3FFD2, 0x1018FA7F)          # LEye00 / REye00 (Giga Mac's model has only these two eye materials)
 EYE_V_SCALE = 0.4
+EYE_U, EYE_V = (-0.247, 0.19), (-0.034, 0.091)   # v25: the offset ranges of Giga Mac's own entries (vanilla littlemacg)
 PACS = ('material_anime_eye.pac', 'material_anime_eyelid.pac')
 WHOLE = ['FaceN', 'TalkA', 'TalkB', 'TalkC']    # Giga Mac's whole-face meshes (TalkA-C carry their own eyes)
 EYES = ['openblink', 'Blink', 'Halfblink1', 'Halfblink2']   # eye pieces over FaceN's eye holes
@@ -159,7 +164,13 @@ def retarget_eye(d):
             vals = [list(v) for v in p['values']]
             if p['name'] == 'NU_colorSamplerUV':
                 for v in vals:
-                    v[3] *= EYE_V_SCALE
+                    # v25: Giga Mac's own entries never scale his eye texture (scale 1 on all of vanilla littlemacg's
+                    # 3679 frames) and keep their offsets within EYE_U / EYE_V; Little Mac's pained entries scale his
+                    # 1.333 - 1.538 and look 0.41 aside, which put Giga Mac's iris outside his eye opening (no
+                    # pupil: blank, unopened eyes on 754 frames of 52 entries in v24; gigamac_face_check E1)
+                    v[0] = v[1] = 1.0
+                    v[2] = min(max(v[2], EYE_U[0]), EYE_U[1])
+                    v[3] = min(max(v[3] * EYE_V_SCALE, EYE_V[0]), EYE_V[1])
             props.append(dict(name=p['name'], values=vals, u1=p['u1'], u2=p['u2'], type=p['type']))
         mats.append(dict(name=mm['name'], hash=mm['hash'], props=props))
     return mta.write(m['frames'], mats, m['rate'], m['unk'])

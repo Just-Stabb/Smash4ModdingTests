@@ -1219,6 +1219,70 @@ def model_articles(inst, name, rec):
     return out
 
 
+FIGHTER_SKELETON = ('TransN', 'HipN', 'HeadN')      # an article skeleton with these came from a fighter model
+
+
+def check_article_skin(inst, name, rep):
+    """A1 article-skin: an article drawn with a fighter's model plays only its motion folder's main.pac (no hand / part
+    packs, no swing, no HLP helpers): every vertex on a bone none of its motions keys is drawn with the bone left at
+    the origin, stretched toward the stage's centre (Greninja's clones v8: the tongue, the water; Giga Mac Platinum
+    v24: the fingers, the elbows / knees / shoulders; docs/ultimate-port-guide.md bug catalogue). For every
+    model/<article>/cNN whose model.vbn has a fighter's skeleton (TransN, HipN, HeadN) and whose motion/<article>/
+    main.pac is installed: ERROR vertices on unkeyed bones (not in model.sb), NaN / infinite values or a zero scale in a
+    track, an empty (count 0) model.sb that a swing-bone model had; NOTE vertices on unkeyed swing bones (right only
+    where the exe steps the article's swing). tools/article_skin.py has the check and the fixes (key the bones, rebind
+    to the nearest keyed ancestor, unswing_sb)"""
+    import tempfile
+    import article_skin
+    import omo
+    seen = set()
+    for vbn in inst.glob(r'fighter/%s/model/([^/]+)/c\d\d/model\.vbn' % re.escape(name)):
+        art, cdir = vbn.split('/')[3], vbn.rsplit('/', 1)[0]
+        if art == 'body' or (art, cdir) in seen:
+            continue
+        seen.add((art, cdir))
+        pac = 'fighter/%s/motion/%s/main.pac' % (name, art)
+        nud = inst.get(cdir + '/model.nud')
+        if pac not in inst.files or not nud:
+            continue
+        with tempfile.TemporaryDirectory() as td:
+            vp, pp = os.path.join(td, 'model.vbn'), os.path.join(td, 'main.pac')
+            open(vp, 'wb').write(inst.get(vbn))
+            open(pp, 'wb').write(inst.get(pac))
+            try:
+                bones = omo.vbn_read(vp)
+                ents = omo.pac_read(pp)
+            except Exception as e:  # noqa: BLE001
+                rep.add('WARN', 'A1 article-skin', '%s: not read (%s)' % (cdir, e))
+                continue
+        if not all(n in {b[0] for b in bones} for n in FIGHTER_SKELETON):
+            continue
+        sb = inst.get(cdir + '/model.sb')
+        try:
+            r = article_skin.check(bones, nud, ents, sb)
+        except Exception as e:  # noqa: BLE001
+            rep.add('WARN', 'A1 article-skin', '%s: not checked (%s)' % (cdir, e))
+            continue
+        where = '%s (%s, %d motions, %d bones)' % (cdir, inst.where(vbn), r['motions'], len(bones))
+        if r['unkeyed']:
+            rep.add('ERROR', 'A1 article-skin', '%s: %d vertices on bones its motions never key, drawn stretched to the '
+                    'origin in game: %s; key them in every motion or rebind them (tools/article_skin.py)' % (
+                        where, sum(r['unkeyed'].values()),
+                        ', '.join('%s %d' % kv for kv in sorted(r['unkeyed'].items(), key=lambda kv: -kv[1])[:12])))
+        for m, h, what in r['faults'][:5]:
+            rep.add('ERROR', 'A1 article-skin', '%s: %s bone 0x%08X: %s' % (where, m, h, what))
+        if r['swing']:
+            rep.add('NOTE', 'A1 article-skin', '%s: %d vertices on unkeyed swing bones (%s): right only if the exe steps '
+                    'this article\'s swing' % (where, sum(r['swing'].values()), ', '.join(sorted(r['swing']))[:200]))
+        if sb is not None and len(sb) >= 12 and sb[:4] == b' BWS' and struct.unpack('<I', sb[8:12])[0] == 0 and \
+                len(sb) > 12:
+            rep.add('ERROR', 'A1 article-skin', '%s: model.sb with count 0 and entries (froze Greninja\'s clones\' '
+                    'match load, clones v9): keep the count, point entries at no bone (article_skin.unswing_sb)' % where)
+        if not r['unkeyed'] and not r['faults']:
+            rep.add('INFO', 'A1 article-skin', '%s: every skinned vertex on a keyed bone%s' % (
+                where, ' (model.sb %d bytes)' % len(sb) if sb is not None else ''))
+
+
 def check_weapon_models(inst, name, rec, rep):
     """W11: model-bearing article instances against the animation heap (exe_v10's 22 MiB: two Sephiroths hung at
     load; tools/effect_heap_patch.py ANIM_GROW_MIB). Counted in bone-instances (an instance's per-bone arrays are
@@ -4345,6 +4409,7 @@ def main():
     check_weapon_owner(inst, a.name, rec, rep)
     check_weapon_instances(a.name, rec, rep)
     check_weapon_models(inst, a.name, rec, rep)
+    check_article_skin(inst, a.name, rep)
     check_flare_targets(a.name, rec, rep)
     check_weapon_custom_clamp(inst, a.name, rec, rep)
     check_weapon_kind_compares(inst, a.name, rep)

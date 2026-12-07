@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GigaMac v24's safety net for the down special's stun (fighters/gigamac/README.md "GigaMac v24"). The v23 bug "Platinum doesn't appear" (opponents pulled, never stunned): the stun is ONLY the stand's ACMD hit,
+"""GigaMac v24's safety net for the down special's stun (fighters/gigamac/README.md "GigaMac v24"; v25: "GigaMac v25"). The v23 bug "Platinum doesn't appear" (opponents pulled, never stunned): the stun is ONLY the stand's ACMD hit,
 so his move silently loses it whenever the stand isn't made / dies before its frame. Checks on his compiled MSC
 (the v23 simulator, tools/gigamac_dspecial_msc_test.py DSim), tap and hold, an opponent inside the area:
   H1 a fighter pulled is one the stun hit must reach (the pull's capsule is the hit's: gm_pl_in)
@@ -11,6 +11,10 @@ so his move silently loses it whenever the stand isn't made / dies before its fr
      the move's last, and the change to Wait would clear the hit first); with the report the move ends as before; tap:
      the move's end the same either way
 v23's MSC fails H2 (nothing makes the stun when the stand is missing); the v24 fallback diff passes.
+v25 (gigamac.c gm_pl_own_tap): the fallback is the tap's alone (the stand is confirmed in game, and the hold's hit, on
+58, now comes after he can act: no move left to make it in): tap: his hit on 26, Z 2 -> 110 (the stand 14 ahead + the
+tap's reach 96), the targets' hitstun 20 the frame after (21 frames of stun less the frame gone); hold: no hit of his
+own with or without the report, its targets still pulled (from 58), the move's end the same either way.
   python3 tools/gigamac_platinum_hit_test.py GIGAMAC.mscsb fighters/gigamac/gigamac.c
 """
 import os
@@ -31,7 +35,7 @@ def check(what, ok, detail=''):
 def run_move(c, held, report):
     s = D.ground(c, held=held, others=[(1, 40.0, 0.0, 0x0, 0, 0.0, 0x3)])   # slot 1: 40 ahead of him
     s.sts, s.made_step = [], None
-    for k in range(40):
+    for k in range(75):
         if report:
             s.floats[0x0f000300 + 28] = 3.0           # the stand's report (its first frame)
         s.others[1]['hs'] = 4.0 if any(a[1] == 4 for _f, a in s.box_log if a[0] == 0x272c) else 0.0
@@ -46,26 +50,30 @@ def run_move(c, held, report):
 def main():
     D.MSC = D.ar.MSC = D.ns.MSC = sys.argv[1]
     c = sys.argv[2]
-    for held, h in ((False, 10), (True, 30)):
+    for held, h in ((False, 26), (True, 58)):
         tag = 'hold' if held else 'tap'
         s = run_move(c, held, report=False)
         pulled = sorted(set(sl for _f, sl, _q, _v in s.writes))
         check('H1 %s: slot 1 pulled' % tag, pulled == [1], str(pulled))
         made = [(f, a) for f, a in s.box_log if a[0] == 0x272c and a[1] == 4]
-        ok = len(made) == 1 and made[0][0] == h
-        check('H2 %s: no stand report -> his own stun hit (id 4) on frame %d' % (tag, h), ok, str([f for f, _a in made]))
-        if made:
-            a = made[0][1]
-            vals = (a[4], a[5], a[6], a[8], a[9], a[11], a[12], a[-2], a[-1])
-            want = (2.0, 361, 0, 10, 26.0, 24.0, 2.0, 24.0, 78.0)
-            got = tuple(D.i2f(v) if isinstance(want[i], float) else v for i, v in enumerate(vals))
-            check('H2 %s: 2 %%, 361, KBG 0, BKB 10, r 26, Y 24, Z 2 -> 78' % tag,
-                  all(abs(g - w) < 1e-4 for g, w in zip(got, want)), str(got))
-        gone = [f for f, a in s.box_log if a[0] == 0x2718 and a[1] == 4]
-        check('H2 %s: removed on frame %d' % (tag, h + 2), gone[:1] == [h + 2], str(gone))
-        hs = s.floats.get(0x0f000060)
-        check('H2 %s: the target hit: hitstun 28 the frame after' % tag, hs is not None and abs(hs - 28.0) < 1e-4,
-              str(hs))
+        if held:
+            check('H2 hold: no stand report -> no hit of his own (v25: the fallback is the tap\'s)', made == [],
+                  str([f for f, _a in made]))
+        else:
+            ok = len(made) == 1 and made[0][0] == h
+            check('H2 tap: no stand report -> his own stun hit (id 4) on frame %d' % h, ok, str([f for f, _a in made]))
+            if made:
+                a = made[0][1]
+                vals = (a[4], a[5], a[6], a[8], a[9], a[11], a[12], a[-2], a[-1])
+                want = (2.0, 361, 0, 10, 26.0, 24.0, 2.0, 24.0, 110.0)
+                got = tuple(D.i2f(v) if isinstance(want[i], float) else v for i, v in enumerate(vals))
+                check('H2 tap: 2 %, 361, KBG 0, BKB 10, r 26, Y 24, Z 2 -> 110',
+                      all(abs(g - w) < 1e-4 for g, w in zip(got, want)), str(got))
+            gone = [f for f, a in s.box_log if a[0] == 0x2718 and a[1] == 4]
+            check('H2 tap: removed on frame %d' % (h + 2), gone[:1] == [h + 2], str(gone))
+            hs = s.floats.get(0x0f000060)
+            check('H2 tap: the target hit: hitstun 20 the frame after (21 frames of stun)',
+                  hs is not None and abs(hs - 20.0) < 1e-4, str(hs))
         wait = [x for x in s.sts if x != 0x155][:1]     # (the mock's Wait: 0xA6, its item check)
         own_end = s.sts.index(wait[0]) + 1 if wait else None
         own_made = s.made_step
@@ -74,16 +82,8 @@ def main():
         check('H3 %s: stand reported -> no hit of his own' % tag, made == [], str(made))
         wait = [x for x in s.sts if x != 0x155][:1]
         end = s.sts.index(wait[0]) + 1 if wait else None
-        if held:
-            # v24: the hold's hit is the ground move's last frame: with no report he stays in 0x155 until his own
-            # hit is removed (hit + 2), so the change to Wait doesn't clear it first; with the report, as before
-            check('H4 hold: no report -> his hit made in 0x155 (step %s) and he stays in it 2 more frames, out (Wait) on the '
-                  'step its removal comes (%s); with the report out on step %s (the stand\'s hit, its frame %d, is the '
-                  'stand\'s whatever his status)' % (own_made, own_end, end, h),
-                  None not in (own_made, own_end, end) and own_end == own_made + 2 and end <= own_made)
-        else:
-            check('H4 tap: the move\'s end the same with or without the report (step %s / %s)' % (own_end, end),
-                  own_end == end)
+        check('H4 %s: the move\'s end the same with or without the report (step %s / %s)' % (tag, own_end, end),
+              own_end is not None and own_end == end)
     print('%d failure(s)' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

@@ -16,6 +16,10 @@ FAIL lines (exit 1):
   C1 coverage  (Giga Mac's 8 face meshes) an eyelid entry frame without exactly one whole face, or FaceN without
                exactly one eye piece (a hole or two faces drawn at once)
   B1 blink     the eyelid pac's default.mta never shows the Blink mesh (no idle blink)
+  E1 eyes open (Giga Mac's Eye mesh, v25) a frame of an eye-material UV track (NU_colorSamplerUV: texture coord = mesh
+               UV x scale + offset) that puts the iris (the centre of the Eye material's first texture's alpha) outside
+               the eye opening (the light region of its second texture, in the mesh's UVs): no pupil drawn, the eye
+               reads as blank / not open (v24: Little Mac's pained entries' 1.538 scale and 0.41 offsets, 754 frames)
 """
 import os
 import struct
@@ -57,8 +61,35 @@ def model_info(mdir):
     return names, mats, {t.tex_id for t in texs}
 
 
+def eye_opening(mdir):
+    """(iris centre (u, v), opening test (u, v) -> bool) from the Eye mesh's material textures, or None"""
+    meshes = nud.read(os.path.join(mdir, 'model.nud'))
+    eye = [m for m in meshes if m.name == G % 'Eye']
+    if not eye or not eye[0].polygons or len(eye[0].polygons[0].materials[0].textures) < 2:
+        return None
+    tex = eye[0].polygons[0].materials[0].textures
+    d, texs = nut.load(os.path.join(mdir, 'model.nut'))
+    by = {t.tex_id: t for t in texs}
+    if tex[0]['hash'] not in by or tex[1]['hash'] not in by:
+        return None
+    a = nut.decode(d, by[tex[0]['hash']])[..., 3]
+    ys, xs = (a > 128).nonzero()
+    if not len(xs):
+        return None
+    h, w = a.shape
+    centre = ((xs.mean() + 0.5) / w, (ys.mean() + 0.5) / h)
+    o = nut.decode(d, by[tex[1]['hash']])[..., 0].astype(float)
+    thr = (o.max() + o.min()) / 2
+    oh, ow = o.shape
+
+    def inside(u, v):
+        return 0 <= u < 1 and 0 <= v < 1 and o[int(v * oh), int(u * ow)] > thr
+    return centre, inside
+
+
 def check(mdir, motion_pacs):
     fails, notes = [], []
+    opening = eye_opening(mdir)
     motions = set()
     for p in motion_pacs:
         motions |= {n[:-4] for n, _ in omo.pac_read(p)}
@@ -95,6 +126,17 @@ def check(mdir, motion_pacs):
                     fails.append('T2 mats %s %s: no material 0x%08X (%s)' % (pac, n, mm['hash'], mm['name']))
                 elif {t for t in mats[mm['hash']] if t >> 24 != 0x10} - texids:      # 0x10xxxxxx: the game's own textures
                     fails.append('T3 textures %s %s: material 0x%08X textures not in model.nut' % (pac, n, mm['hash']))
+            if opening:
+                (cu, cv), inside = opening
+                for mm in m['mats']:
+                    for pr in mm['props']:
+                        if pr['name'] != 'NU_colorSamplerUV':
+                            continue
+                        out = [f for f, (su, sv, ou, ov) in enumerate(pr['values'])
+                               if not su or not sv or not inside((cu - ou) / su, (cv - ov) / sv)]
+                        if out:
+                            fails.append('E1 eyes open %s %s %s: the iris is outside the eye opening on %d of %d frames '
+                                         '(from frame %d)' % (pac, n, mm['name'], len(out), len(pr['values']), out[0]))
             if pac == 'material_anime_eyelid.pac' and G % 'FaceN' in meshes:
                 vis = {v['name']: v['keys'] for v in m['vis']}
                 if not any(G % k in vis for k in WHOLE):

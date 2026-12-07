@@ -621,8 +621,8 @@ int pl_wait_max() { return 120; }    // v24: a stand that can't find him stays 2
 float pl_code() { return 73.0f; }    // v24: his spawn code (his VAR_24; v23: 1.0 with a KIND test)
 float pl_check() { return 7349.0f; } // v24: and its check (his VAR_29): another object's VAR_24 can't match both
 float pl_z() { return -6.0f; }
-int pl_tap_len() { return 40; }
-int pl_hold_len() { return 64; }
+int pl_tap_len() { return 56; }
+int pl_hold_len() { return 156; }
 float pl_scale() { return 1.363f; }   // v24: his model scale x 1.25 (PostureModule 0x2713)
 float pl_lift() { return 9.0f; }     // v24: over his floor (its boots at his knees)
 
@@ -699,6 +699,10 @@ int pl_owner_gone()
 
 void pl_remove()
 {
+    if (pl_on)
+    {
+        WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);  // v25: his VAR_28 0: gone (his grabs / shield back: gm_hold_blocked)
+    }
     AttackModule(0x2719);
     BattleObject(0x9);
 }

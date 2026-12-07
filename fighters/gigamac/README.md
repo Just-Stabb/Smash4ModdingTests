@@ -3211,6 +3211,198 @@ and in `INSTALL_TO_data/fighter/gigamac/`: `script/msc/gigamac.mscsb` (e2627e465
 `script/msc/platinum/platinum.mscsb` (799141a92849f6ed1f82cb383fa47497c73d0dc9). Kept: v23's body ACMD effect / sound /
 expression, `motion/body/main.pac` and the stand's other files, v14's vl, CSS icons v2, v1's littlemacg.
 
+## GigaMac v25: the stand unstretched; the down special's timings, reach, wind, stun and landing; the hold's window; the walk push height; the eyes; the explosion charge's look
+
+The user's v24 report and requests (relayed): the stand had "parts of its body stretched to the center of the stage";
+"change the effect on Giga Mac Platinum to a gust of wind pulling towards him inwards" (white / gray); the tap's range
+further, its pull "slightly over 2x", "the pull happen on frame 26 for the tap version" ("too little startup for both
+Giga Mac and Giga Mac Platinum"); the hold: Giga Mac actionable early, the pull later, the stand staying out after it;
+"Opponents pulled in by down special in tumble are knocked back rather than pulled in a weak hurt state"; "slightly
+more stun than Giga Mac's recovery from doing the move but not enough to combo off of"; the slam's landing to "hit the
+entire floor he's standing on regardless of distance, it should just not hit platforms or other ground he is not
+landing on"; the walk push "slightly shorter because it's reaching platforms above him"; no grab and no shield in the
+hold "until after the pull starts"; "Giga Mac's eyes never open" / "Only his eyes are wrong, the mouth changes fine";
+"a growing effect like steam ... and a slight gradual tint change as his explosion charges more. There should be no
+effect or tint until after a few seconds", then "Make the charge effects begin after 6s".
+
+### The stretch: an article never poses a fighter model's extra bones (`tools/article_skin.py`, port_check A1)
+
+The stand is his body model (`model/platinum/c00`) on an article. A fighter's frame poses every bone of its model:
+main.pac, the part packs (lhand / rhand.pac: the fingers), the swing (model.sb) and the HLP helper bones (elbow / knee /
+shoulder / bust correctives the fighter computes). An article plays only its own motion folder's main.pac (the weapon
+templates call the motion updates 0x02C5C2BC / 0x02C5D2B4 / 0x02C5D464 / 0x02C5C4C8, never the swing or the helpers),
+so a vertex on a bone none of its 4 motions keys is drawn with that bone's matrix at the origin: stretched toward the
+stage's centre. v24's stand: 2411 skinned vertex influences on 25 such bones (HLP_L/RSakotsuJb 228 / 212, HLP_BustJb
+210, HLP_R/LComaneciJb 156 / 145, HLP_L/RSholJb 115, HLP_L/RKneeJb 85, HLP_L/RElbowJb 67, and both hands' FingerBaseN /
+Index1-3N / Thumb1-3N: 463 a hand). The same bug as Greninja's clones v8.
+
+The fix (`tools/gigamac_down_special.py`, new `--hands`: his `motion/body` lhand / rhand.pac, v3's): the fingers are
+keyed in every stand motion from his own hand poses, blended as the upper body is (`float_motion`); the helper bones'
+vertices are rebound to their nearest keyed ancestor (`article_skin.rebind`: exact while the helper would sit at its
+bind offset). `model.nud` 6e2d0b6a, `main.pac` 43a31a55. `model.sb` is v23's 12-byte empty form (count 0, no entries:
+its model has no swing bones on drawn vertices), unchanged and loading in game in v23 / v24.
+
+`tools/article_skin.py` (new) holds the check and the fixes for both fighters (`gekkouga_build.py` now imports
+`rebind` / `unswing_sb` / `posed_bones` from it). `port_check.py` A1 article-skin (new): every installed
+`model/<article>/cNN` with a `motion/<article>/main.pac`: ERROR for vertices on bones no motion keys, NaN / zero-scale
+tracks, a count-0 model.sb that still has entries; NOTE for vertices on unkeyed swing bones; INFO when clean. Bug
+catalogue row in `docs/ultimate-port-guide.md`. The rule over the other fighters' latest packages in the scratchpad:
+Hero (`brave_full`) and Sephiroth (`edge_rebuild`): no article with a fighter skeleton, nothing flagged. Greninja: the
+only clone install in the scratchpad is an old full build (11-23, before clones v9): 8 ERRORs (c00 - c07: 470 vertices
+on HLP_R/LLegA1N, HLP_R/LElbowJb) and a NOTE (swing SWG_LLegB_01 / Lwater01 / RLegB_01 / Rwater01); his current clones
+packages (v9 and later fixes) were not in the scratchpad to check.
+
+### The down special (`gigamac.c` `gm_pl_*`, `gm_dl_*`; `platinum.c`; the stand's scripts)
+
+| | v24 | v25 |
+|---|---|---|
+| Tap: the stand's hit and the pull's first frame | 10 / 11 | 26 / 26 (the stand's ACMD FRAME 26: the stand made on his frame 1, its frame N = his move frame N) |
+| Tap: actionable | 31 | 47 (his stance, SpecialLw frames 16 - 20, held at 0.25 a frame to the hit, motion frame 20 at it; then 2.25: Wait asked on 46) |
+| Tap: reach (`gm_pl_z1`) | 64 ahead of the stand | 96 |
+| Tap: the pull (`gm_pl_tap_d` / `_n`) | 14 over 6 frames | 30 over 8 (frames 26 - 33) |
+| Hold: hit / pull | 30 / 31 - 40 | 58 / 58 - 67 (10 frames to the point) |
+| Hold: actionable | after the hit | 31 (his own animation as before) |
+| Hold: the stand out | to 64 | to 156: 90 frames (1.5 s) after the pull |
+| Stun (both) | 28 | 21 (10 x 0.4 + HitstunMul -17) |
+| A pulled fighter faces | him | the stand (SLOT_FACE every pull frame) |
+| Targets in hitstun / tumble | DamageFly written (0x47) | no status write |
+
+The stun: the tap's hit on 26 (DisableHitlag), the target actionable on 48 against his 47; his fastest hit, the up
+special's (FRAME 3: his frame 49), cannot land first: "slightly more stun than his recovery, not a combo". The hold
+uses the same 21.
+
+The tumble bug: v23 / v24 wrote DamageFly on the first pull frame for targets in hitstun or tumble. Entering DamageFly
+starts the damage kinetic from the fighter's damage speed, still the earlier launch's (the stand's Hitbox_Hold 2 only
+zeroes its own hit's speed, and lands after the write), and status_trail v2 (exe step 11) no longer turns the hit's own
+reaction into a written status: they flew off at the old speed. Now no status of ours on anyone: every target takes
+the stand's hit alone (knockback 10: the weak flinch, Damage 0x45 / 0x46; its launch 0; 21 frames) and the same pull.
+This supersedes v23's "sent flying" line for targets already in tumble.
+
+The safety net (v24's own hit when the stand never reports) is the tap's alone: the stand is confirmed in game (the
+user: "The hitbox works for tap/hold and it pulls/stuns opponents") and the hold's hit, on 58, comes after he can act.
+
+The wind (`gigamac_down_special.py` `TAP_GUSTS` / `HOLD_GUSTS`, `gust_calls`): v24's thin AttackLine streaks are gone;
+gusts of the common PtcCommonMagicpotWind (0x10000B0: its rings travel along the effect's +Z about 30 x its size in
+their 24 frames) set out ahead of and behind the stand, aimed at its chest (28 over his floor), sized so the rings end
+there: they blow in. White / light gray / mid gray (255 / 200,200,206 / 140,140,148, LAST_EFFECT_SET_COLOR) in turn.
+From the stand's frame 9 (after the tap / hold decision) to the hit: 8 tap gusts, 17 hold gusts. The breath build-up
+of the stand's pose follows the new hit frames (16 frames tapped, 48 held). The stand's inhale sound moves with the
+hit (`sound.bin`).
+
+### The hold's window: no grab, no shield until the pull (`gigamac.c` `gm_hold_blocked`)
+
+While a held stand is out and found (his VAR_25 2, VAR_0 > 0, VAR_28 3) and before its pull (VAR_0 under 58): his
+grabs (Catch 0x35, CatchDash 0x37, CatchTurn 0x39: standing, dash, pivot and shield grabs, all through func_16) do
+nothing (the input is dropped, the status kept; in a shield the shield stays up), and func_49 (every ground status's
+shield check) doesn't take the shield (held through, it comes up on the first allowed frame). Spot dodge, rolls (0x1F -
+0x21), the air dodge (0x22) and the side special (0x153) stay usable: the flags `gm_hold_block_escape` /
+`_airdodge` / `_ss` (0) would block them too. The stand gone (KO, removed, never found: `platinum.c` `pl_remove` now
+writes his VAR_28 0) ends the window; the tap never blocks.
+
+### The slam's landing: the whole floor he lands on (`gigamac.c` `gm_dl_land`, `gm_dl_same_floor`)
+
+Every opponent standing (situation 0, not at the ledge) on the floor he lands on, at any distance, gets its own box on
+the landing frame (radius 7, 7 over its feet, 2 frames; 6 %, 120 degrees with FacingRestrict 3 ahead / 4 behind:
+toward him; Ground/Air 1). A normal hitbox of his: hitlag, effects; intangibility, invincibility and shields as any hit
+(a shield takes it, 6 % of shield). "The same floor": walked from his feet to the opponent in 6-unit steps, a stage
+line test (`tools/line_test_cave.py`) down through each step (6 over the last floor height to 10 under) must meet a
+floor (normal Y >= 0.6), and the floor under the opponent must be within 3 of its feet: a gap, a wall, a platform over
+or under it, or other ground ends the walk. v23's two flat boxes (26 either side) are gone.
+
+### The walk push height (`gigamac.c` `gm_sl_h`): 30 -> 18
+
+The push / walling (`gm_solid_update`, the MSC's, not the game's own push) tested others' feet up to 30 over his floor
+(v15 - v24; his height 28.75 x 1.09 = 31.3), which took fighters standing on the common stages' platforms: Lylat
+Cruise's side platforms 21.1, Kalos' sword hilts 23.9, Battlefield 24.1, Duck Hunt's dog 24.6, Kalos / Dream Land /
+Pokemon Stadium 2 / Duck Hunt's bush 26.8 - 27.3 (their .lvd floors). 18 is 3 under the lowest: anyone on his floor
+(standing, crouching, short) still has its feet at his; only a fighter in the air 18 - 30 over his floor now passes.
+
+### The eyes (`tools/gigamac_face.py` `EYE_U` / `EYE_V`, `gigamac_face_check.py` E1)
+
+The eye material's first texture (0x40330004) is the iris (dark RGB, a round alpha: centre at uv 0.467, 0.492, radius
+0.121); its second (0x40330005) is the opening's mask (an almond, mesh u 0.20 - 0.86, v 0.32 - 0.58). The eye
+animation (NU_colorSamplerUV: scale, offset) slides the iris inside the opening. v24 retargeted Little Mac's entries
+for the motions vanilla littlemacg never had (damage, down, capture, ledge, Ottotto, FuraFura, thrown, entry / results)
+with their scale (1.333 - 1.538 on his pained faces) and offsets (0.41 aside) as they were: on 754 frames of 52
+entries the iris centre fell outside his opening (no pupil: blank, "closed" eyes). Every one of vanilla littlemacg's
+own 3679 frames has scale 1. v25: scale 1, the offsets clamped to his own entries' ranges (u -0.247 - 0.19, v -0.034 -
+0.091). E1 (new): FAIL any eye UV frame whose iris centre is outside the opening. v24's pacs: 102 failures; v25's: 0.
+`material_anime_eye.pac` ff6370a7 (c00 = l00); the eyelid pac is unchanged (2e2d6b5e).
+
+The caveat: his common motions (Wait1, walk, attacks) use vanilla littlemacg's own eye / eyelid data, the same as the
+vanilla fighter, and the vis tracks are vanilla's. If his eyes still look closed while idle in game, the cause is not
+in these pacs: candidates are the shader (the sclera drawn where the iris alpha is 0 is assumed), v4's model (its
+LmIntro_Eye mesh shares the eye material hash 0xc8f3ffd2) or the art itself (narrow dark slits). An idle screenshot
+tells.
+
+### The explosion charge's look (`gigamac.c` `gm_bomb_fx_*`)
+
+Read from `gm_bomb_t` alone (a reset drops it at once):
+- nothing up to 360 frames (6 s) of charge; then p = (t - 360) / (1200 - 360), 0 -> 1 at the full charge (20 s);
+- steam: the common bank's PtcCommonSteam (0x10000CD: one emitter, 13 frames of emission, puffs rising about 13 units
+  over a 34-frame life; the looping Steam1 - 3, 0x10000F3 - F5, would need handles kept), one puff every 24 -> 8 frames
+  at size 0.35 -> 1.0, white with a faint warmth (255, 248, 240), in turn off his back, shoulders and head (bone 0 with
+  offsets: a body bone's frame tipped the steam sideways); at most about 6 alive. Stopped by kind (0, 0: the puffs out
+  play out) when the charge drops under 360 (an explosion, a jump); killed (1, 1) on `gm_bomb_clear` (KO, respawn,
+  ledge grab);
+- tint: ColorBlendModule 0x2711 (Greninja's clones' overlay op), warm red (255, 70, 40), alpha 0 -> 72 (28 %), set
+  every frame; its priority left at the game's (no 0x271A) so a hit / charge flash shows over it; off with
+  (0, 0, 0, 0) + 0x2713, once.
+
+Preview: `tools/gigamac_charge_preview.py` (new; his compiled MSC's calls, the puffs drawn by `fx_render.py` on his Wait1
+pose, the tint as lit x (1 - a) + rgb x a), stills at 360 / 400 / 780 / 1200: nothing; tint 1.3 %, 2 puffs; 14 %, 3
+puffs; 28 %, 6 puffs.
+
+### Tests
+
+All on `gigamac.mscsb` f9fa2083 (rebuilt from the commit byte for byte; `platinum.mscsb` 29313f62 likewise):
+- `gigamac_dspecial_msc_test.py`: 217 checks, 0 failures (MSC-only 89). New / changed: G1 the tap's Wait on 46 (stance
+  motion frame 20.25 at the hit), the hold's on 30; G2 the tap's pull 26 - 33, 30 in all; G3 the hold's 58 - 67; G7
+  pulled fighters face the stand; G8 no status writes; G10 the hold's window (grab and shield statuses blocked from his
+  actionable frame to the pull, the dodges / side special not, func_16 / func_49 use it, the stand gone ends it, the tap
+  never blocks); G11 walk / jump / shield after the window, still pulled; A4 the landing on a stage of floor segments
+  (far ahead 180 / behind 150 hit; a platform at 24.1, an island past a gap, the air, the ledge: not; facing left; a
+  platform landing hits only who is on it; a slope; nothing in the startup); P1 the stand removed on 56 / 156 and its
+  report cleared; S1 the hit frames, z1 and HitstunMul -17; S2 the inhale.
+- `gigamac_bomb_msc_test.py`: 228 checks, 0 failures. New: the charge look (nothing to 360; the tint's alpha rising to
+  72, warm red, no 0x271A; puff gaps 24 -> 8 and sizes 0.35 -> 1.0; the 4 spots on bone 0; at most 6 alive; a jump
+  stops the steam and the tint once; a rebuilt charge shows nothing until 360; the explosion stops it; a KO kills it).
+- `gigamac_platinum_hit_test.py`: 11 checks, 0 failures (v25: the tap's fallback hit on 26, Z to 110, hitstun 20 the
+  frame after; the hold none).
+- `gigamac_solid_msc_test.py` 47; specials 112, walk 35, airrun 121, dash 50, tread 20, nair 35 checks, 0 failures;
+  on the user's game.bin (`--game-base`): neutral special 172, jab 16, 0 failures (on v14's base alone their N7 / J5
+  compare with v14's scripts and flag the user's own edits, as in v24).
+- `msc_stack_check.py`: gigamac 0 of 2670 scripts (globals 127 / 128), platinum 0 of 69.
+- On the user's game.bin (d39f8948): `gigamac_down_special.py --game-base` writes it back byte for byte (no body
+  script differs; not shipped).
+- `gigamac_face_check.py`: v25's pacs 0 failures (v24's: 102, all E1).
+- `article_skin.py`: v24's stand 2411 unkeyed influences; v25's 0.
+- `port_check.py` over v3 - v23 (CSS icons v2 after v7), the user's two files, v24: 1 error (the new A1 on v24's
+  stand); then v25: 0 errors, 17 warnings (the same as v24's), A1 INFO.
+- No new ACMD command (Sm4shCommand not rebuilt); no new script or motion slot (`ModAnimNames.txt` unchanged).
+
+### Not confirmed in game (v25)
+
+- The stand's first frame (made on his frame 1, its FRAME N on his move frame N, as measured for v18) and the
+  actionable frames: the simulator's convention; a frame either way in game is possible.
+- The eyes in Wait (above).
+- The charge look: the puffs drawn from the effect data, not compared with the game; the 0x2711 overlay against the
+  game's own flashes (priority untouched) is assumed from Greninja's clones' use.
+- The hold's window in game (the MSC simulator only).
+
+### Package
+
+`GigaMac_v25.zip` (sha1 d585f3a1266464aaa6f01a6557e5e3c39f4ee184), installed over v24 and the user's own `game.bin` /
+`fighter_param.bin` (neither shipped; no new executable): `GigaMac_v25/README.txt` and in
+`INSTALL_TO_data/fighter/gigamac/`: `script/msc/gigamac.mscsb` (f9fa2083712aa5b3c58d0ad0bb27bed0035b8fad),
+`model/body/c00/` and `l00/material_anime_eye.pac` (ff6370a7f200af9b2d27e2247d69fd59282ab454),
+`model/platinum/c00/model.nud` (6e2d0b6a842d6bdfe43903871d0141090459a9a8), `motion/platinum/main.pac`
+(43a31a5579ab0137bb6a78d529903f1db8e1e103), `script/animcmd/weapon/platinum/game.bin`
+(c231cb222e4a23864e3dd06ce8062b919d561002), `effect.bin` (c3af2498b9cad63d58f21666d06adad4288079f5), `sound.bin`
+(59cd64526abd87188373e30139742036f208e235), `script/msc/platinum/platinum.mscsb`
+(29313f629d5784d0f5dcc0810ff47a7e374e440d). Kept: v24's exe, eyelid pacs and the stand's `model.nut`; v23's other
+stand files and body scripts; v14's vl; CSS icons v2; v1's littlemacg.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his
