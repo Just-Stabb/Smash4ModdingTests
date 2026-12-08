@@ -57,7 +57,7 @@
 // not as buttons (TestGame0136's frame mode: the kinds add up to the batches, the same records to its batchesSame).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0140 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0141 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6258,7 +6258,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0140" && build.size() >= 20);
+	CHECK(patches == "0101-0141" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6272,7 +6272,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0140, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0141, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -7123,6 +7123,311 @@ static void TestBoneBuf0140()
 	memory_writeU32(VT2 + 0x14, 0);
 }
 
+
+// 0141: the bone-bound parts' palettes. An ActorObject whose skeleton's SkinningInfo (+0xB4) holds a MatrixPalette (+0x40) stamped with
+// NU::CommandManager's epoch (+0x180 / +0x184): SetBoneMatrices's writer counted by thread and pass, the gate as 0x036EA6FC decides; the
+// parts' reads by render (live, after a batch, the first live one after), rewritten since the render before or not, the age, 0140's
+// "same 64 bytes" split, the wait after a batch (a writer that comes, one that doesn't, the budget, giving up), the log, the install,
+// the settings
+static void TestFace0141()
+{
+	const uint32 X = 0x41800000, RES = 0x41800200, SK = 0x41800300, PAL = 0x41800400, OWN = 0x41800500, CM = 0x41800600;
+	const uint32 X2 = 0x41801000, SK2 = 0x41801300, PAL2 = 0x41801400, P = 0x41802000, E = 0x41802100, M = 0x41802200;
+	auto clear = [](uint32 a, uint32 n) { memset(memory_base + a, 0, n); };
+	for (uint32 a : { X, X2 })
+		clear(a, 0x200);
+	for (uint32 a : { RES, SK, PAL, OWN, CM, SK2, PAL2, P, E, M })
+		clear(a, 0x200);
+	auto setEpoch = [](uint32 a, uint64 v) { memory_writeU32(a, (uint32)(v >> 32)); memory_writeU32(a + 4, (uint32)v); };
+	auto build = [&](uint32 x, uint32 sk, uint32 pal) {
+		memory_writeU32(x, RB_AB_ACTOR_VT);
+		memory_writeU32(x + 0x50, RES);
+		memory_writeU32(x + 0xB4, sk);
+		memory_writeU32(sk, RB_FC_SKIN_VT);
+		memory_writeU32(sk + 0x40, pal);
+		memory_writeU32(pal, RB_FC_PAL_VT);
+		memory_writeU32(pal + 0x2C, OWN);
+	};
+	memory_writeU32(RES + 0x34, 1);                   // the model has a skeleton
+	build(X, SK, PAL);
+	build(X2, SK2, PAL2);
+	memory_writeU32(OWN + 0xC, CM);
+	memory_writeU32(CM, RB_FC_CM_VT);
+	uint64 ep = 0x100000005ull;                       // the command manager's epoch (64 bits: the high word used too)
+	setEpoch(CM + 0x180, ep);
+	setEpoch(PAL + 0x10, ep - 1);
+	setEpoch(PAL2 + 0x10, ep - 1);
+	s_rbSession = true;
+	s_frame = 3000;
+	s_logicThread = 0;                                // CurThreadDet() is 0 here: the logic thread
+	s_rbFcRenderThread = 0x2222;
+	RbFcSessionReset();
+	RbFcLog("test:");
+	RbAbLog("test:");
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0141.log").string();
+	s_log.open(lp, std::ios::trunc);
+	// the writer: SetBoneMatrices's entry (r0 its displaced mflr), who calls it and whether the gate writes
+	PPCInterpreter_t s{};
+	s.gpr[3] = X;
+	s.spr.LR = 0x034236BC;
+	s_rbInStepNow = false;
+	s_rbRerun = false;
+	HLE_RbFcSetBones(&s);                             // the draw side, live: the palette behind the epoch, written
+	CHECK(s.gpr[0] == 0x034236BC && s.instructionPointer == RB_FC_SET_SITE + 4 && s_rbFcSet[1][0] == 1 && s_rbFcSetPass[0][0] == 1);
+	setEpoch(PAL + 0x10, ep);                         // as 0x036EA5C4 stamps it: up to date, a second call skipped
+	HLE_RbFcSetBones(&s);
+	CHECK(s_rbFcSet[1][1] == 1 && s_rbFcSetPass[0][1] == 1);
+	s_rbInStepNow = true;                             // in the step
+	HLE_RbFcSetBones(&s);
+	CHECK(s_rbFcSet[0][1] == 1);
+	s_rbRerun = true;                                 // a re-run pass, then the batch's last (its draw side: s_frame + 1 >= to)
+	s_rbToFrame = 3010;
+	s_frame = 3005;
+	s_rbInStepNow = false;
+	HLE_RbFcSetBones(&s);
+	CHECK(s_rbFcSetPass[1][1] == 1);
+	s_frame = 3009;
+	setEpoch(PAL + 0x10, ep - 1);
+	HLE_RbFcSetBones(&s);
+	CHECK(s_rbFcSetPass[2][0] == 1 && s_rbFcSet[1][0] == 2);
+	s_rbRerun = false;
+	s_logicThread = 0x1111;                           // another thread is the logic thread: this one is the scene render's, then another
+	s_rbFcRenderThread = 0;
+	HLE_RbFcSetBones(&s);
+	CHECK(s_rbFcSet[2][0] == 1);
+	s_rbFcRenderThread = 0x2222;
+	HLE_RbFcSetBones(&s);
+	CHECK(s_rbFcSet[3][0] == 1);
+	memory_writeU32(RES + 0x34, 0);                   // no skeleton: no palette
+	HLE_RbFcSetBones(&s);
+	CHECK(s_rbFcSet[3][2] == 1);
+	memory_writeU32(RES + 0x34, 1);
+	s_logicThread = 0;
+	s_frame = 3000;
+	setEpoch(PAL + 0x10, ep - 1);
+	// the reads: the part (+4 its entry, +0x10 the actor) for 0140's matrix hook too
+	memory_writeU32(P + 4, E);
+	memory_writeU32(P + 0x10, X);
+	for (uint32 i = 0; i < 16; i++)
+		memory_writeU32(M + i * 4, 0x3f800000 + i);
+	s_rbBp.clear();
+	s_rbFaceMode = RB_FACE_COUNT;
+	PPCInterpreter_t r{};
+	r.gpr[3] = X;
+	r.gpr[25] = P;
+	r.gpr[20] = M;
+	auto read = [&](uint32 actor) {
+		r.gpr[3] = actor;
+		HLE_RbFcRead(&r);
+		CHECK(r.spr.LR == RB_FC_SITE + 4 && r.instructionPointer == RB_FC_READ_FN);
+	};
+	auto write = [&](uint32 pal) { ep++; setEpoch(CM + 0x180, ep); setEpoch(pal + 0x10, ep); }; // a hand-over, then SetBoneMatrices stamps it
+	s_rbKickLast = false;
+	RbBpRenderMade();                                 // a live render: no read before
+	read(X);
+	CHECK(s_rbFcReads[RB_FCR_OTHER] == 1 && s_rbFcNoPrev[RB_FCR_OTHER] == 1 && t_rbFcFresh == 1 && s_rbFcAge[RB_FCR_OTHER][1] == 1);
+	CHECK(s_rbFcFirstPal == PAL && s_rbFcFirstCm == CM);
+	HLE_RbBpMatrix(&r);
+	write(PAL);
+	RbBpRenderMade();                                 // the next: rewritten since
+	read(X);
+	CHECK(s_rbFcFreshN[RB_FCR_OTHER] == 1 && t_rbFcFresh == 1);
+	read(X);                                          // a second part of the same actor: not counted again
+	CHECK(s_rbFcReads[RB_FCR_OTHER] == 2 && t_rbFcFresh == 1);
+	HLE_RbBpMatrix(&r);                               // the same 64 bytes, a rewritten palette (the bone didn't move)
+	CHECK(s_rbBpSame[0] == 1 && s_rbFcSameFresh[RB_FCR_OTHER] == 1);
+	write(PAL);
+	RbBpRenderMade();                                 // the live render K (rewritten since: animated)
+	read(X);
+	HLE_RbBpMatrix(&r);
+	CHECK(s_rbFcFreshN[RB_FCR_OTHER] == 2 && s_rbFcSameFresh[RB_FCR_OTHER] == 2);
+	s_rbKickLast = true;                              // the render after a batch, the palette not rewritten since: counted (count)
+	s_rbFromFrame = 2996;
+	s_rbToFrame = 2999;
+	RbBpRenderMade();
+	CHECK(s_rbFcClass == RB_FCR_AFTER);
+	read(X);
+	CHECK(s_rbFcReads[RB_FCR_AFTER] == 1 && s_rbFcStale[RB_FCR_AFTER] == 1 && t_rbFcFresh == 0 && s_rbFcWaits == 0);
+	HLE_RbBpMatrix(&r);                               // the same 64 bytes from a palette not rewritten: the render before's pose
+	CHECK(s_rbBpSame[1] == 1 && s_rbFcSameStale[RB_FCR_AFTER] == 1 && s_rbFcSameFresh[RB_FCR_AFTER] == 0);
+	s_rbKickLast = false;
+	write(PAL);
+	RbBpRenderMade();                                 // the first live render after a batch
+	CHECK(s_rbFcClass == RB_FCR_NEXT);
+	read(X);
+	CHECK(s_rbFcFreshN[RB_FCR_NEXT] == 1);
+	RbBpRenderMade();                                 // others again; the palette not rewritten (not animated now)
+	CHECK(s_rbFcClass == RB_FCR_OTHER);
+	read(X);
+	CHECK(s_rbFcStale[RB_FCR_OTHER] == 1);
+	// on: after a batch, an animated palette not rewritten since the render before is waited for; a writer that comes
+	s_rbFaceMode = RB_FACE_ON;
+	s_rbFaceWaitUs = 8000;
+	write(PAL);
+	RbBpRenderMade();
+	read(X);
+	write(PAL);
+	RbBpRenderMade();
+	read(X);                                          // animated (rewritten between the two renders before)
+	s_rbKickLast = true;
+	RbBpRenderMade();
+	{
+		const uint64 want = ep + 1;                   // the writer: a hand-over and the palette stamped 300 us after the read began
+		std::thread wr([&] { std::this_thread::sleep_for(std::chrono::microseconds(300)); setEpoch(CM + 0x180, want); setEpoch(PAL + 0x10, want); });
+		read(X);
+		wr.join();
+		ep = want;
+	}
+	CHECK(s_rbFcWaits == 1 && s_rbFcGot == 1 && s_rbFcTimeouts == 0 && s_rbFcFreshN[RB_FCR_AFTER] == 1 && t_rbFcFresh == 1);
+	CHECK(s_rbFcWaitNs >= 250'000 && s_rbFcWaitNs < 8'000'000);
+	// one that doesn't come: timed out (the render's budget), and a second palette in the same render finds no budget left
+	s_rbKickLast = false;
+	s_rbFaceWaitUs = 300;
+	for (int i = 0; i < 2; i++)
+	{
+		write(PAL);
+		setEpoch(PAL2 + 0x10, ep - 1);
+		RbBpRenderMade();
+		read(X);
+		read(X2);
+	}
+	s_rbKickLast = true;
+	RbBpRenderMade();
+	read(X);
+	read(X2);
+	CHECK(s_rbFcWaits == 2 && s_rbFcTimeouts == 1 && s_rbFcNoBudget == 1 && s_rbFcStale[RB_FCR_AFTER] == 3 && s_rbFcStaleLogged == 3);
+	// eight in a row time out: no more waits this session
+	for (int i = 0; i < 8; i++)
+	{
+		s_rbKickLast = false;
+		write(PAL);
+		RbBpRenderMade();
+		read(X);
+		write(PAL);
+		RbBpRenderMade();
+		read(X);
+		s_rbKickLast = true;
+		RbBpRenderMade();
+		read(X);
+	}
+	CHECK(s_rbFcGaveUp && s_rbFcTimeouts == 8 && s_rbFcWaits == 9 && s_rbFcStale[RB_FCR_AFTER] == 11);
+	// rewound (an older epoch than the read before: a restore of a palette in the snapshot), ahead of the command manager, not known
+	s_rbKickLast = false;
+	RbBpRenderMade();
+	setEpoch(PAL + 0x10, ep - 3);
+	read(X);
+	CHECK(s_rbFcRewound[RB_FCR_NEXT] == 1 && s_rbFcAge[RB_FCR_NEXT][3] == 1);
+	RbBpRenderMade();
+	setEpoch(PAL + 0x10, ep + 1);
+	read(X);
+	CHECK(s_rbFcAge[RB_FCR_OTHER][4] == 1);
+	memory_writeU32(SK2, 0x10208000);
+	read(X2);
+	CHECK(s_rbFcUnknown == 1 && t_rbFcFresh == -1);
+	memory_writeU32(SK2, RB_FC_SKIN_VT);
+	s_rbFcHooked = true;                              // as installed (below)
+	s_rbFaceMode = RB_FACE_ON;
+	s_rbFaceWaitUs = 1000;
+	RbFcLog("every 600 frames:");
+	CHECK(s_rbFcReads[RB_FCR_AFTER] == 0 && s_rbFcWaits == 0 && s_rbFcSet[1][0] == 0 && s_rbFcGaveUp);
+	s_log.close();
+	{
+		std::ifstream f(lp);
+		const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		std::error_code ec;
+		fs::remove(lp, ec);
+		CHECK(all.find("[rb] 0141: ActorObject::SetBoneMatrices (0x0370f814) called by the logic thread outside the step (the draw side) (0x00000000 "
+			"''), frame 3000, lr 0x034236bc: the ActorObject 0x41800000: its palette 0x41800400 (epoch 4294967300, the command manager 0x41800600's "
+			"4294967301) written") != std::string::npos);
+		CHECK(all.find("called by the logic thread in the step") != std::string::npos);
+		CHECK(all.find("called by the scene render thread") != std::string::npos);
+		CHECK(all.find("called by another thread (0x00000000 ''), frame 3009, lr 0x034236bc: the ActorObject 0x41800000: no skeleton") !=
+			std::string::npos);
+		CHECK(all.find("(the draw side) (0x00000000 ''), frame 3005, re-running, lr") != std::string::npos);
+		CHECK(all.find("(the draw side) (0x00000000 ''), frame 3009, the batch's last re-run pass, lr 0x034236bc: the ActorObject 0x41800000: its "
+			"palette 0x41800400 (epoch 4294967300, the command manager 0x41800600's 4294967301) written") != std::string::npos);
+		CHECK(all.find("[rb] 0141: in the scene render after a batch (frame 3000, re-ran 2996 .. 2999): the palette 0x41800400 of the ActorObject "
+			"0x41800000 wasn't rewritten since the render before") != std::string::npos);
+		CHECK(all.find(": waited, still not") != std::string::npos && all.find(": not waited for (no wait left)") != std::string::npos);
+		CHECK(all.find("[rb] 0141: 8 waits in a row for a bone-bound part's palette after a batch timed out") != std::string::npos);
+		CHECK(all.find("0141: the bone-bound parts' palettes (CEMU_SMASH4_RB_FACE_WAIT=on): written by SetBoneMatrices (0x0370f814; written / "
+			"skipped, already this epoch / no palette): the logic thread in the step 0 / 1 / 0, outside it (the draw side) 2 / 2 / 0, the scene render "
+			"thread 1 / 0 / 0, other threads 1 / 0 / 1; the logic thread's live passes 1 / 2, re-run passes 0 / 1, the batches' last passes 1 / 0") !=
+			std::string::npos);
+		CHECK(all.find("the same 64 bytes as the render before (0140) with the palette rewritten 0 / 0 / 2, not 1 / 0 / 0") != std::string::npos);
+		CHECK(all.find("waits 9 (written meanwhile 1, timed out 8, no budget left 1; given up for the session)") != std::string::npos);
+		CHECK(all.find("not a known palette 1") != std::string::npos);
+		CHECK(all.find("the first palette 0x41800400 (") != std::string::npos && all.find("its command manager 0x41800600 (") != std::string::npos);
+		const size_t at = all.find("0141: the bone-bound parts' palettes (CEMU_SMASH4_RB_FACE_WAIT=on)");
+		if (at != std::string::npos)
+			printf("%s\n", all.substr(at, all.find('\n', at) - at).c_str());
+	}
+	// installed where the code is the expected code
+	memory_writeU32(RB_FC_SITE, 0);
+	memory_writeU32(RB_FC_SET_SITE, 0);
+	s_rbFaceMode = RB_FACE_ON;
+	RbFcInstall();
+	CHECK(!s_rbFcHooked);
+	memory_writeU32(RB_FC_SITE, RB_FC_WORD);
+	memory_writeU32(RB_FC_SET_SITE, RB_FC_SET_WORD);
+	RbFcInstall();
+	CHECK(s_rbFcHooked && memory_readU32(RB_FC_SITE) == (1u << 26) && memory_readU32(RB_FC_SET_SITE) == (1u << 26));
+	memory_writeU32(RB_FC_SITE, RB_FC_WORD);
+	memory_writeU32(RB_FC_SET_SITE, RB_FC_SET_WORD);
+	s_rbFaceMode = RB_FACE_OFF;                       // CEMU_SMASH4_RB_FACE_WAIT=0: not hooked
+	RbFcInstall();
+	CHECK(!s_rbFcHooked && memory_readU32(RB_FC_SITE) == RB_FC_WORD && memory_readU32(RB_FC_SET_SITE) == RB_FC_SET_WORD);
+	memory_writeU32(RB_FC_SITE, 0);
+	memory_writeU32(RB_FC_SET_SITE, 0);
+	// CEMU_SMASH4_RB_FACE_WAIT, CEMU_SMASH4_RB_FACE_WAIT_US
+	{
+		unsetenv("CEMU_SMASH4_RB_FACE_WAIT");
+		unsetenv("CEMU_SMASH4_RB_FACE_WAIT_US");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFaceMode == RB_FACE_ON && s_rbFaceWaitUs == 1000);
+		setenv("CEMU_SMASH4_RB_FACE_WAIT", "count", 1);
+		setenv("CEMU_SMASH4_RB_FACE_WAIT_US", "300", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFaceMode == RB_FACE_COUNT && s_rbFaceWaitUs == 300);
+		setenv("CEMU_SMASH4_RB_FACE_WAIT", "off", 1);
+		setenv("CEMU_SMASH4_RB_FACE_WAIT_US", "99999", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFaceMode == RB_FACE_OFF && s_rbFaceWaitUs == 8000);
+		setenv("CEMU_SMASH4_RB_FACE_WAIT", "0", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFaceMode == RB_FACE_OFF);
+		setenv("CEMU_SMASH4_RB_FACE_WAIT", "on", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFaceMode == RB_FACE_ON);
+		unsetenv("CEMU_SMASH4_RB_FACE_WAIT");
+		unsetenv("CEMU_SMASH4_RB_FACE_WAIT_US");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFaceMode == RB_FACE_ON && s_rbFaceWaitUs == 1000);
+	}
+	RbFcSessionReset();
+	CHECK(!s_rbFcGaveUp && s_rbFc.empty() && s_rbFcStaleLogged == 0);
+	s_rbBp.clear();
+	s_rbKickLast = false;
+	s_rbFcClass = RB_FCR_OTHER;
+	s_rbSession = false;
+	s_rbRerun = false;
+	s_rbInStepNow = false;
+	s_rbFromFrame = s_rbToFrame = 0;
+	s_frame = 0;
+	s_logicThread = 0;
+	s_rbFcRenderThread = 0;
+	for (uint32 a : { X, X2 })
+		clear(a, 0x200);
+	for (uint32 a : { RES, SK, PAL, OWN, CM, SK2, PAL2, P, E, M })
+		clear(a, 0x200);
+}
+
 static void TestNetSettings()
 {
 	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_CHECK", "CEMU_SMASH4_NET_WINDOW", "CEMU_SMASH4_RB", "CEMU_SMASH4_RB_ATTRIB_AT",
@@ -7933,6 +8238,7 @@ int main()
 	TestGame0139();                                      // 0139
 	TestTies0139();                                      // 0139
 	TestBoneBuf0140();                                   // 0140
+	TestFace0141();                                      // 0141
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

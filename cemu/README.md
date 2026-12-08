@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0140 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0141 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -42,6 +42,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0138-smash4-delay-before-go-n4k.patch` | Run 79's N4F (delay 2) and N4T (frame tag), both "still choppy", no desync: N4F as run 78 (guest 1030 corrections, host 394), N4T 2512 / 2447. 0137's two faults the logs show: the window opens at RB_FROM (frame 240, 20 frames after GO), so `auto` would raise the delay after GO (2 inputs left out); a correction bringing the same records (frame tag only) was counted as buttons. Now the delay is decided at the session's first frames once GekkoNet has a round trip (before GO), and those corrections have their own count. N4K (`N4K_host.bat` / `N4K_join.bat`): run 72's draw path (`CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`) with 0131's node guard and 0133's walk check on, said at start (`[rb] 0138: the draw path: ...`); the hello's patch list 0101-0138 |
 | `patches/0139-smash4-orca-delay-press-probe-ties.patch` | Run 82's N6A / N6B (0138, the delay cap raised to 8): no desync, "very smooth visually but the input delay was high" (5 - 7 frames). `CEMU_SMASH4_NET_DELAY=auto` now takes Orca's rule: the fewest frames, `CEMU_SMASH4_NET_DELAY_MIN` (1) - `CEMU_SMASH4_NET_DELAY_MAX` (6, was 4), that leave at most `CEMU_SMASH4_NET_ROLLBACK_MARGIN` (1.75, 0: run 82's rule) frames of the one-way trip to rollbacks (run 82's trips: 4 - 5 instead of 5 - 7), decided before GO as 0138 does. The press-to-use probe (read only): each press from rest this side sends, matched to the frame the game's frames-since-press counter (ControlModule's struct +0x51 + 2 n) goes back to 0 (`[net] 0139: press N: ...`, a 600-frame summary with the path to the screen): delay D gives D + 1 frames plus the game's own. `CEMU_SMASH4_RB_HEAP_CHECK=ties` (the default in a netplay game session): 0023's walk before a restore on the first restore and every `CEMU_SMASH4_RB_HEAP_WALK_EVERY`-th (30), 0025's ties checked at their blocks (about 0.9 ms less a rollback); the hello's patch list 0101-0139; run 83's bats N7A / N7B / N7C |
 | `patches/0140-smash4-actor-bone-buffers.patch` | Run 83's N7A guest (0139) crashed at frame 2874 (pc 0, lr 0x037168CC, at a live save): NU::ActorObject's destructor released its per-bone parameter buffers (+0x9C, the loop 0x03716870) and one had the vtable word 0xFFFFFFFC, at an address that was an instance 0046 tore down at 2712 and 0060 deleted. Guards at the loop's vtable read (0x037168BC) and the whole-model buffer's (0x03716AD0) leave such an object (counted, the first 16 logged; `CEMU_SMASH4_RB_BONEBUF_GUARD`), the probe's own calls into the game are named (crash stage, the call, a ring of the instances they let go), every live save checks the per-bone buffers of the ActorObjects the probe knows (`CEMU_SMASH4_RB_BONEBUF_SCAN`), and run 83's head / face lag is probed: the bone-bound parts' buffer stamps and matrices counted per scene render, after a batch apart (`CEMU_SMASH4_RB_BONE_REDO`: `count`, `on` recomputes them after a batch, `0`). Run 84's bats N8A / N8B / N8C (run 83's N7A / N7B / N7C with 0140). |
+| `patches/0141-smash4-face-palettes.patch` | Run 84 (0140): no crash, every side to the end with no desync, the faces still a frame behind now and then. 0140's counts rule out the stamp cache (none carried after a batch) and show the render after a batch's "same 64 bytes as the render before" (75 - 92 %) is the same game frame drawn twice (the dropped live render K and the batch's last render; lower on the hosts, where the re-run changed the remote fighter more often). The bone-bound parts read their bone from the model's NU::MatrixPalette (0x0370F1C8 from 0x036DAA50), written by ActorObject::SetBoneMatrices (0x0370F814) once per NU::CommandManager epoch (outside the snapshot); where it's called isn't in the code read. 0141 counts SetBoneMatrices by thread, pass and gate, and each part's palette in a render as rewritten since the render before or not (with its age), by render (after a batch, the first live one after, others); after a batch an animated palette not rewritten since the render before is waited for (`CEMU_SMASH4_RB_FACE_WAIT`: `on`, `count` the A / B, `0`; `CEMU_SMASH4_RB_FACE_WAIT_US` 1000). Run 85's bats N9A / N9B / N9C. |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3795,6 +3796,8 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_RB_BONEBUF_GUARD` | on (default), `0` / `off` | 0140: an ActorObject's per-bone / whole-model parameter buffer whose object isn't one is left, not released (run 83's N7A crash), counted and logged |
 | `CEMU_SMASH4_RB_BONEBUF_SCAN` | on (default), `0` / `off` | 0140: the per-bone buffers of the ActorObjects the probe knows checked at every live save (a bad one logged the first time it is seen) |
 | `CEMU_SMASH4_RB_BONE_REDO` | `count` (default), `on`, `0` / `off` | 0140: the bone-bound parts' buffers (face, eyes) counted per scene render; `on`: after a batch, one whose stamp already holds the render's view is computed again; `0`: not hooked |
+| `CEMU_SMASH4_RB_FACE_WAIT` | `on` (default), `count`, `0` / `off` | 0141: the bone-bound parts' palettes measured (their writer, SetBoneMatrices, by thread / pass / gate; their reads, rewritten since the render before or not); `on`: in the render after a batch, an animated palette not rewritten since the render before is waited for; `count`: measured only; `0`: not hooked |
+| `CEMU_SMASH4_RB_FACE_WAIT_US` | 0 - 8000, default 1000 | 0141: the most a render after a batch waits in all for the bone-bound parts' palettes (after 8 waits in a row that time out, no more for the session) |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
 | `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
@@ -4749,8 +4752,90 @@ Checked: `patches-applied.txt` ends with `0140-smash4-actor-bone-buffers.patch`,
 `bats-included.txt` lists `N8A_*` / `N8B_*` / `N8C_*` (the same bytes as `cemu/phase3/`), `Cemu.exe` carries the hello's `0101-0140`
 and the 0140 settings.
 
+### 0141: the head lag: who writes the bone-bound parts' palettes, and a wait after a batch (run 84)
+
+Run 84 (0101 - 0140; N8A / N8B / N8C: every side ended at battle frame 3828 with no desync, no crash, no 0140 guard or scan line):
+DK's and Mario's face or head parts still lag their bodies by a frame now and then. 0140's counts (`docs/rollback-phase3.md`, "Run 84's
+result"):
+- **Candidate 1 (the stamp cache) is ruled out**: no bone-bound buffer already held the render's view at its first draw after a batch,
+  in any of the six logs.
+- **"The same 64 bytes as the render before" after a batch is the same game frame drawn twice**, not a stale pose. In the render after a
+  batch 75 - 86 % (hosts) / 89 - 92 % (guests) of the bone-bound matrices were the same as the render before computed, 4 - 7 % in the
+  others. The render before is the live render K that 0133 drops (its present taken back): it drew the state after step K - 1 as first
+  run, and the batch's last render draws that state again as re-run. The share is lower on the hosts, where the re-run changed the
+  remote fighter more often (the checksum logs' G lines of a re-run frame against its first run: the remote fighter's hash differs in 44 - 50 % of re-run
+  frames on the hosts, 27 - 34 % on the guests, the local one's ~0 %): a stale source would give ~100 % everywhere. The first live
+  render after a batch is with the others (4 - 7 %), so fresh too.
+- **"Computed while the logic thread re-ran a batch" is 100 % after a batch by construction** (the batch's last render runs beside its
+  last re-run step, as every live render runs beside its step), not candidate 2 shown.
+
+Where a bone-bound part reads its pose (from the code):
+- The part's draw (NU::ModelRenderablePart, 0x036DA9C8) calls 0x0370F1C8 (the bl at 0x036DAA50, word 0x48034779): with a skeleton
+  ([[actor + 0x50] + 0x34] != 0), [actor + 0xB4] (NU::SkinningInfo, vtable 0x10202AAC) vt +0x8C = its +0x40, an NU::MatrixPalette
+  (vtable 0x102027EC); vt +0x4C(0) = [palette + 0x34], element 0 (NU::MatrixPaletteElement, vtable 0x102028BC); vt +0x34 = [element +
+  0x14] vt +0x64 (NU::MatrixPaletteBufferCommandBuffer, vtable 0x10208BB0: its base +0x10) + [element + 0x18]. Without a skeleton the
+  ActorObject's own array [actor + 0x74].
+- Both are written by ActorObject::SetBoneMatrices (vt +0xDC, 0x0370F814; the game's model code 0x03423628 calls it at 0x03423680 /
+  0x034236B8 with [model + 0x710] or [model + 0x6F4]). The gate 0x0370F2BC -> 0x036EA6FC skips it when the palette's epoch (+0x10 /
+  +0x14) isn't behind NU::CommandManager's (vtable 0x10202C50, +0x180 / +0x184, vt +0x6C 0x036EDAF8; +1 at every hand-over, 0x036ED144
+  in 0x036ED08C). Otherwise the matrices are copied to [actor + 0x74] and MatrixPalette's update (vt +0x44, 0x036EA5C4) takes a fresh
+  buffer from the command manager (0x0371C05C -> its vt +0x4C) and writes them, stamping the epoch: once per epoch.
+- The command manager is in the rendering area (outside the snapshot) and its epoch only grows, so a palette written before a restore
+  is behind it after: the gate can't keep the pre-rollback pose once the re-run calls SetBoneMatrices. Where SetBoneMatrices runs (the
+  step, the draw side, a job, the scene render; the re-run passes' renders are skipped) isn't in the code read: **the cause of the
+  visible lag isn't pinned statically.**
+
+0141 measures both ends and waits for the one case that would be the lag:
+- **The writer.** SetBoneMatrices hooked at its entry (0x0370F814, `mflr r0`, 0x7C0802A6): every call counted by the thread (the logic
+  thread in the step, the logic thread outside it (the draw side), the scene render thread, another), by the logic thread's pass (live,
+  re-run, the batch's last re-run pass) and by the gate (written; skipped, already this epoch; no palette: no skeleton). The first 2 of
+  each writer kind and the first 2 more in re-run passes logged: `[rb] 0141: ActorObject::SetBoneMatrices (0x0370f814) called by the
+  logic thread outside the step (the draw side) (0x... 'name'), frame F, the batch's last re-run pass, lr 0x...: the ActorObject 0x...:
+  its palette 0x... (epoch E, the command manager 0x...'s C) written`.
+- **The reads.** At each part's read (0x036DAA50), per palette, its first read in a render: rewritten since the render before or not
+  (its epoch against the one it had at the render before), rewound (older), the read before not in the render before, its age in
+  hand-overs (the command manager's epoch minus the palette's: 0 / 1 / 2 / 3+ / ahead), by the render (after a batch, the first live one
+  after it, the others); 0140's "the same 64 bytes as the render before" split by whether the palette was rewritten (rewritten: the
+  same frame unchanged; not: the render before's pose, the lag).
+- **The fix (aimed at the lag, not proven by run 84's files).** In the render after a batch, a palette that was rewritten between the
+  two renders before (an animated one) but not since the render before is waited for before the part reads it: polled every 20 us with
+  the lock let go, at most `CEMU_SMASH4_RB_FACE_WAIT_US` (1000 by default, 8000 at most) in all in one render. After 8 waits in a row
+  that time out it stops for the session (`[rb] 0141: 8 waits in a row ... timed out (frame F): its writer doesn't come ...`). The first
+  8 stale reads after a batch logged: `[rb] 0141: in the scene render after a batch (frame F, re-ran A .. B): the palette 0x... of the
+  ActorObject 0x... wasn't rewritten since the render before (...): waited, written meanwhile` / `: waited, still not` / `: not waited
+  for (no wait left)`.
+- `CEMU_SMASH4_RB_FACE_WAIT`: `on` (the default: measured and waited for), `count` (measured only: the A / B), `0` / `off` (not
+  hooked). 0140's counts and settings are unchanged.
+- **The lines.** At start `[rb] 0141: the bone-bound parts' palettes (face, eyes: the head lag) measured: their writer (SetBoneMatrices
+  0x0370f814) and their reads (0x036daa50); after a batch, one not rewritten since the render before waited for (at most 1000 us a
+  render; ...)`. Every 600 frames: `0141: the bone-bound parts' palettes (CEMU_SMASH4_RB_FACE_WAIT=on): written by SetBoneMatrices
+  (0x0370f814; written / skipped, already this epoch / no palette): the logic thread in the step a / b / c, outside it (the draw side)
+  ..., the scene render thread ..., other threads ...; the logic thread's live passes w / s, re-run passes ..., the batches' last passes
+  ...; read by the parts (0x036daa50; after a batch / the first live render after one / others): reads, none before, rewritten since the
+  render before, not, rewound, the read before not in the render before; age in hand-overs 0 / 1 / 2 / 3+ / ahead: ...; the same 64 bytes
+  as the render before (0140) with the palette rewritten A / N / O, not ...; not a known palette N; waits W (written meanwhile G, timed
+  out T, no budget left B), X ms (Y max); the first palette 0x... (in / outside the snapshot), its command manager 0x... (...)`.
+- The hello's patch list is `0101-0141`. Run 85's bats: `N9A_*` (N8B again: `CEMU_SMASH4_NET_SIM=100,25,2`, delay 3, the wait on),
+  `N9B_*` (the same, `count`: the A / B), `N9C_*` (N8A again: the same link, `auto`, the wait on), with 0140's and 0141's settings
+  written out.
+
+Checked here:
+- `TestFace0141`: SetBoneMatrices from the logic thread in the step and outside it, the scene render thread and another thread, in live,
+  re-run and the batch's last passes, written / skipped by the epoch gate / no skeleton, and its log lines; reads in the render after a
+  batch, the first live one after it and the others: none before, rewritten, not, rewound, ahead, an unknown palette, the age
+  buckets; 0140's same split through `HLE_RbBpMatrix`; the wait with a writer thread stamping the palette 300 us in (written
+  meanwhile), timeouts, no budget left, the give-up after 8 and its line; the stale-read lines; the 600-frame line's text; the install
+  (only on the expected words, not with `off`) and the two settings.
+- Both test files pass, the store test also with AddressSanitizer and UBSan; `run_net_mapping_test.sh` passes (also with ASan);
+  `tools/rollback/*_test.py` pass; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0141 applies after 0101 - 0140 at `29f2f1f`
+  (git tree `3be2e79`).
+- Not confirmed here: where SetBoneMatrices runs (run 85's "written by" counts say); whether the render after a batch ever reads a
+  palette not rewritten since the render before (the "not" count after a batch; 0 with the lag still seen means the lag isn't the
+  palette's age, and the next suspect is the per-bone volatile buffers' GPU side or the body's +0x44 source, not looked at here);
+  whether the wait helps (N9A against N9B) and what it costs (the "ms" in the waits).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0140), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0141), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

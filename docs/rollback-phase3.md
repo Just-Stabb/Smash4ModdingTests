@@ -1840,6 +1840,80 @@ What to look for: does every side reach the end (`ended at battle frame ... with
   still seen: candidate 3, next.
 - The crash report, if there is one: its `0140:` notes (the loop, the destructor, the probe's call).
 
+## Run 84's result: no crash, no desync; the faces still a frame behind now and then
+
+The user ran N8A / N8B / N8C (0140). Every side ended at battle frame 3828 with no desync (`ended at battle frame 3828 with no desync:
+the match ended`, all six result files); no crash report; no `[rb] 0140: ... not released` and no scan line (the stale object of run
+83's N7A crash didn't come back). Delays: N8A 4 / 4 (auto, decided at frame 3), N8B 3 (fixed), N8C 3 / 4 (auto, frame 6). DK's and
+Mario's face or head parts still lag their bodies by a frame now and then.
+
+0140's face counts (the 600-frame `0140:` lines summed over each log; "after a batch" is the batch's last render, 0133):
+
+| log | scene renders after a batch / others | per-bone matrices computed first in their render (after / others) | the same 64 bytes as the render before (after / others) |
+|---|---|---|---|
+| N8AH | 409 / 5677 | 8957 / 90523 | 7465 (83.3 %) / 4722 (5.2 %) |
+| N8AJ | 839 / 6619 | 18000 / 97809 | 16233 (90.2 %) / 5034 (5.1 %) |
+| N8BH | 197 / 6189 | 4471 / 99913 | 3351 (74.9 %) / 5000 (5.0 %) |
+| N8BJ | 812 / 5950 | 17334 / 99234 | 15458 (89.2 %) / 4306 (4.3 %) |
+| N8CH | 451 / 5455 | 10211 / 89459 | 8750 (85.7 %) / 5011 (5.6 %) |
+| N8CJ | 832 / 14158 | 17256 / 97539 | 15804 (91.6 %) / 6461 (6.6 %) |
+
+- **Candidate 1 (the stamp cache) is ruled out**: "already holding the view" after a batch is 0 in every log; no bone-bound buffer was
+  drawn from an earlier render's matrix.
+- **"The same as the render before" after a batch is not a stale pose.** The render before the batch's last render is the live render
+  K that 0133 drops (rendered, its present taken back): it drew the state after step K - 1 as first run; the batch's last render draws
+  the same frame's state again, as re-run. A bone the correction didn't move gives the same 64 bytes. The share is lower on the
+  hosts, where the re-run changed the remote fighter more often: the checksum logs' G lines of a re-run frame against its first run show the remote fighter's
+  hash different in 44 / 50 / 46 % of re-run frames on the hosts (N8A / N8B / N8C: 83.3 / 74.9 / 85.7 % the same) and 27 / 30 / 34 % on
+  the guests (90.2 / 89.2 / 91.6 %), the local fighter's ~0 %. A source left at an old pose would give ~100 % everywhere. The first live
+  render after a batch is counted with the others (4 - 7 %): fresh too.
+- **"Computed while the logic thread re-ran a batch"** is 100 % after a batch by construction (the batch's last render runs beside the
+  last re-run step, as every live render runs beside its step), not candidate 2 shown.
+- **Candidate 3 from the code.** The bone-bound parts don't read the skeleton directly: 0x0370F1C8 (from the part's draw, 0x036DAA50)
+  reads the ActorObject's NU::MatrixPalette (through its NU::SkinningInfo, [actor + 0xB4] vt +0x8C, element 0's command buffer), or
+  without a skeleton its own copy [actor + 0x74]. Both are written by ActorObject::SetBoneMatrices (0x0370F814, called by the game's
+  model code at 0x03423680 / 0x034236B8), once per NU::CommandManager epoch (the gate 0x0370F2BC -> 0x036EA6FC; the epoch +1 at every
+  hand-over, 0x036ED144; MatrixPalette's update 0x036EA5C4 takes a fresh buffer each time). The command manager is outside the snapshot
+  and its epoch only grows, so the gate can't keep a pre-restore palette once the re-run calls SetBoneMatrices. Where SetBoneMatrices
+  is called (the step, the draw side, a job, the scene render; the re-run passes' renders are skipped) isn't in the code read, so the
+  cause of the lag isn't pinned from the code; run 84's counts can't show it either (they compare matrices, not their source).
+
+## Run 85: the faces' palettes measured, a wait after a batch (N9A / N9B / N9C, 0141)
+
+0141 (`cemu/README.md`, "0141"):
+- **The writer**: every ActorObject::SetBoneMatrices call counted by the thread (the logic thread in the step, outside it: the draw
+  side, the scene render thread, another), by the logic thread's pass (live, re-run, the batch's last) and whether it wrote the palette
+  (or skipped it, already this epoch; or had none); the first calls of each kind logged (`[rb] 0141: ActorObject::SetBoneMatrices ...
+  called by ...`).
+- **The reads**: each part's palette in a render, rewritten since the render before or not, its age in hand-overs, by render (after a
+  batch, the first live one after it, the others); 0140's "the same 64 bytes" after a batch split by it.
+- **The wait** (`CEMU_SMASH4_RB_FACE_WAIT=on`, the default; aimed at the lag, not proven): in the render after a batch, an animated
+  palette not rewritten since the render before is waited for (at most 1 ms a render, `CEMU_SMASH4_RB_FACE_WAIT_US`); after 8 waits in
+  a row that time out, no more for the session (logged). `count` measures only.
+
+| session | `CEMU_SMASH4_NET_SIM` | delay | face wait | run 84 |
+|---|---|---|---|---|
+| N9A | `100,25,2` (~200 ms, jitter) | `3` (fixed) | `on` | N8B |
+| N9B | `100,25,2` | `3` | `count` (the A / B with N9A) | N8B |
+| N9C | `100,25,2` | `auto` (4 / 4 in run 84) | `on` | N8A |
+
+The same steps as run 84 (`N9A_host.bat` in the first Cemu folder, then `N9A_join.bat` in Cemu_guest, Mario by hand in the guest's
+window, through the victory screen and the results), then N9B, then N9C. Logs `N9AH_` / `N9AJ_` .. `N9CJ_`. Say for each whether the
+faces lagged (more, less, the same as run 84; a clip of the guest's window helps).
+
+What to look for: every side to the end with no desync, and the faces. In the logs:
+- **The 600-frame `0141:` lines, "written by SetBoneMatrices"**: which thread writes the palettes, and in which passes. Re-run passes'
+  writes nonzero: the re-run rewrites them (the step or its draw side). Only live passes or the scene render thread: the re-run never
+  touches them and the render after a batch draws whatever the last live pass left.
+- **"read by the parts" after a batch, "not"** (not rewritten since the render before; with "the same 64 bytes ... not"): each one a
+  part drawn at the render before's pose while its palette's owner moved, the lag the wait is for. 0 in N9B with the lag still seen:
+  the palettes aren't it; next the per-bone volatile buffers' GPU side or the body's own source (SkinningInfo's +0x44), not looked at
+  yet.
+- **"waits"** (N9A / N9C): "written meanwhile" against "timed out", and the ms: the wait works when most are written meanwhile and the
+  faces keep up; timeouts mean the writer comes later than the render (or never, "given up for the session": then the fix is to have
+  the batch's last pass write them before the render, a build).
+- `[rb] 0141: in the scene render after a batch ...` lines: the frames to look at in the clip.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

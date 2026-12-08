@@ -1,0 +1,457 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 85 (0101 - 0141): the head lag, who writes the bone-bound parts' palettes and whether the
+render after a batch reads a rewritten one. Run 84's 0140 counts ruled out the stamp (candidate 1: no matrix carried by a stamp, every
+log) and found, in the scene render after a batch, 89 - 92 % of the bone-bound parts' matrices (guests; hosts 75 - 86 %) the same 64 bytes as
+the render before computed (others 4 - 7 %). The render before is the live render K that 0133 drops (its present taken back): it drew the
+state after step K - 1 as first run, and the batch's last render draws the same state as re-run, so that share is the same game frame
+drawn twice where the correction didn't move the bone: it is lower on the hosts, where the re-run changed the remote fighter more often
+(the checksum logs' G lines of a re-run frame against its first run: the remote fighter's hash differs in 27 - 34 % on the guests, 44 - 50 % on the hosts,
+the local one's ~0 %), as a stale source can't (~100 % everywhere). From the code: a part's draw (NU::ModelRenderablePart, 0x036DA9C8)
+reads its bone with 0x0370F1C8 (the bl at 0x036DAA50): with a skeleton, [actor + 0xB4] (NU::SkinningInfo) vt +0x8C = its NU::MatrixPalette
+(+0x40), element 0's buffer (NU::MatrixPaletteBufferCommandBuffer, base +0x10) + its offset; without one, [actor + 0x74]. Both are written
+by ActorObject::SetBoneMatrices (vt +0xDC, 0x0370F814; the game's model code calls it at 0x03423680 / 0x034236B8), gated by the palette's
+epoch (0x0370F2BC -> 0x036EA6FC; once per NU::CommandManager epoch, +0x180 / +0x184, +1 at every hand-over 0x036ED144); MatrixPalette's
+update (0x036EA5C4) takes a fresh buffer from the command manager each time. The command manager is outside the snapshot and only grows,
+so the gate can't keep a pre-restore palette once the re-run calls SetBoneMatrices; where it is called (the step, the draw side, a job,
+the scene render) isn't in the code read, so the cause of the visible lag isn't pinned statically. 0141: (1) SetBoneMatrices hooked at
+its entry: counted by the thread (the logic thread in the step / outside it (the draw side), the scene render thread, another), by the
+logic thread's pass (live, re-run, the batch's last), and whether the gate let it write (written / skipped, already this epoch / no
+palette); the first 2 of each writer and the first 2 in re-run passes logged. (2) At each part's read (0x036DAA50), per palette and
+render: rewritten since the render before or not (the palette's epoch), rewound, its age in hand-overs (the command manager's epoch minus
+the palette's: 0 / 1 / 2 / 3+ / ahead), by the render (after a batch, the first live one after it, others); 0140's "the same 64 bytes"
+split by whether the palette was rewritten. (3) The fix, for the one case that would be the lag (aimed at it, not proven by run 84's
+files): in the render after a batch, a palette that was rewritten between the two renders before (animated) but not since the render
+before is waited for, polling every 20 us with the lock let go, at most CEMU_SMASH4_RB_FACE_WAIT_US a render (1000 by default, 8000 at
+most); after 8 waits in a row that time out it stops for the session (logged: the writer isn't coming); the first 8 stale reads after a
+batch logged with the frame, the batch, the palette's epochs and whether it was waited for. CEMU_SMASH4_RB_FACE_WAIT: on (the default),
+count (measured only, no wait: the A / B), 0 / off (not hooked). 0140's counts and settings unchanged. 600-frame "0141:" lines. Patch
+list 0101-0141. Applied after 0140 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests: cemu/tests/run_rollback_store_test.sh
+(TestFace0141: the writer's thread / pass / gate counts and log lines, the reads by render class, rewritten / not / rewound / ahead /
+unknown, the age buckets, 0140's same split, the wait with a writer thread, a timeout, no budget left, the give-up after 8, the log
+lines, the install and the settings) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0141", docs/rollback-phase3.md "Run 84's
+result" and "Run 85".
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 69e47e4..ce9f2dd 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12002,10 +12002,13 @@ namespace Smash4Probe
+ 	static uint64 s_rbBpCompRerun[2] = {};            // computed (the skeleton read) while the logic thread re-ran a batch's frames
+ 	static uint32 s_rbBpLogged = 0, s_rbBpRerunLogged = 0;
+ 
++	static void RbFcRenderMade(bool after);           // 0141 (below)
++	static void RbFcSame(bool same);                  // 0141 (below)
+ 	static void RbBpRenderMade()                      // the scene render thread calls its render function (HLE_RbSceneRender)
+ 	{
+ 		const bool after = s_rbKickLast.load();
+ 		s_rbBpAfter.store(after);
++		RbFcRenderMade(after);                        // 0141: the render's class (after a batch, the first live one after, others)
+ 		s_rbBpEpoch.fetch_add(1);
+ 		std::unique_lock _l(s_rbBpMutex);
+ 		s_rbBpRenders[after]++;
+@@ -12093,10 +12096,342 @@ namespace Smash4Probe
+ 					after ? " after a batch" : "", from, to, s_frame);
+ 			}
+ 		}
+-		if (st.haveM && !memcmp(st.m, w, sizeof(w)))
++		const bool same = st.haveM && !memcmp(st.m, w, sizeof(w));
++		if (same)
+ 			s_rbBpSame[after]++;
+ 		memcpy(st.m, w, sizeof(w));
+ 		st.haveM = true;
++		_l.unlock();
++		RbFcSame(same);                               // 0141: split by whether the palette was rewritten since the render before
++	}
++
++	// ---- 0141: the bone-bound parts' palettes: who writes them and whether the render after a batch reads a rewritten one ----
++	// Run 84's 0140 counts: in the render after a batch ~89 % of the bone-bound parts' matrices (guests; hosts 75 - 86 %) were the same
++	// 64 bytes as the render before computed (others ~5 %), none carried by a stamp. The render before is the live render K 0133 drops
++	// (its present taken back): it drew the state after step K - 1 as first run, and the batch's last render draws the same state as
++	// re-run. So "the same as the render before" there is the same game frame drawn twice, unchanged by the correction where the
++	// correction didn't move that bone: the share goes with how often the re-run changed the remote fighter (the checksum logs' G lines
++	// of a re-run frame against its first run: the remote fighter's hash differs in 27 - 34 % on the guests, 44 - 50 % on the hosts; the
++	// local one's ~0 %), as a stale source can't (it would give ~100 % everywhere). Where the face reads its pose, from the code:
++	// - the part's draw (NU::ModelRenderablePart, 0x036DA9C8) reads the bone with 0x0370F1C8 (bl at 0x036DAA50): with a skeleton
++	//   ([[actor + 0x50] + 0x34]), [actor + 0xB4] (NU::SkinningInfo, vtable 0x10202AAC) vt +0x8C = its +0x40, an NU::MatrixPalette
++	//   (vtable 0x102027EC); vt +0x4C(0) = [+0x34], its element 0; vt +0x34 = [element + 0x14] (the palette buffer) vt +0x64 (its base:
++	//   NU::MatrixPaletteBufferCommandBuffer's +0x10) + [element + 0x18]. Without one, the actor's own array [actor + 0x74].
++	// - both are written by ActorObject::SetBoneMatrices (vt +0xDC, 0x0370F814; the game's model code calls it at 0x03423680 / 0x034236B8
++	//   with its bone matrices, [model + 0x710] or [model + 0x6F4]): unless the palette is already up to date (0x0370F2BC -> 0x036EA6FC:
++	//   the palette's epoch +0x10 / +0x14 not behind the command manager's), the matrices are copied into [actor + 0x74] and
++	//   MatrixPalette's update (vt +0x44, 0x036EA5C4) takes a fresh buffer from the command buffer (MatrixPaletteBufferCommandBuffer vt
++	//   +0x4C, 0x0371C05C -> NU::CommandManager vt +0x4C) and writes them there, stamping the palette with the epoch. Once per epoch:
++	//   a second call in the same epoch changes nothing.
++	// - the epoch is NU::CommandManager's +0x180 / +0x184 (vt +0x6C, 0x036EDAF8), +1 at every hand-over (0x036ED08C, at 0x036ED144),
++	//   re-run passes' included. The command manager is in the rendering area, outside the snapshot: it only grows, so a palette
++	//   written before a restore is behind it after, and the re-run's first SetBoneMatrices writes it.
++	// So from the code the face's source can't be left at the pre-rollback pose by the epoch gate if the re-run passes call
++	// SetBoneMatrices; what the code doesn't say is where it is called (the step, the draw side, a job, the scene render: the re-run
++	// passes' renders are skipped). 0141 measures both ends: (1) every SetBoneMatrices call (hooked at its entry), by the thread (the
++	// logic thread in the step / outside it, the scene render thread, another), by the pass (live, re-run, the batch's last), and
++	// whether the gate let it write the palette; (2) at each part's read (0x036DAA50), the palette's epoch against the one it had at the
++	// render before (rewritten since or not) and against the command manager's (its age in hand-overs), by the render (after a batch,
++	// the first live one after it, the others), and 0140's "the same 64 bytes" after a batch split by whether the palette was rewritten
++	// (the same frame unchanged: rewritten; the previous render's pose: not). (3) The fix for the one case that would be the lag, aimed
++	// at it, not proven here: in the render after a batch, a palette that was rewritten between the two renders before (an animated
++	// one) but not since the render before is waited for (at most CEMU_SMASH4_RB_FACE_WAIT_US a render, 1000 us by default) before the
++	// part reads it; after 8 waits in a row that time out it stops for the session (the writer isn't coming: logged).
++	// CEMU_SMASH4_RB_FACE_WAIT: on (the default: measured, waited), count (measured only: the A / B), 0 / off (not hooked).
++	static bool RbLlLastPass();                       // 0134 (below)
++	constexpr uint32 RB_FC_SITE = 0x036DAA50, RB_FC_WORD = 0x48034779, RB_FC_READ_FN = 0x0370F1C8; // bl 0x0370F1C8: the part's bone read
++	constexpr uint32 RB_FC_SET_SITE = 0x0370F814, RB_FC_SET_WORD = 0x7C0802A6;  // ActorObject::SetBoneMatrices: mflr r0
++	constexpr uint32 RB_FC_SKIN_VT = 0x10202AAC, RB_FC_PAL_VT = 0x102027EC, RB_FC_CM_VT = 0x10202C50; // SkinningInfo, MatrixPalette, CommandManager
++	enum : uint32 { RB_FACE_OFF = 0, RB_FACE_COUNT = 1, RB_FACE_ON = 2 };
++	static uint32 s_rbFaceMode = RB_FACE_ON;
++	static uint32 s_rbFaceWaitUs = 1000;
++	static bool s_rbFcHooked = false;
++	enum : uint32 { RB_FCR_OTHER = 0, RB_FCR_AFTER = 1, RB_FCR_NEXT = 2, RB_FCR_N = 3 }; // the renders: others, after a batch, the first live one after
++	static std::atomic<uint32> s_rbFcClass{ RB_FCR_OTHER };
++	static std::atomic<uint32> s_rbFcRenderThread{ 0 };
++	static std::atomic<uint64> s_rbFcBudgetEpoch{ 0 };
++	static sint64 s_rbFcBudgetNs = 0;                 // waited in this render (its render thread only)
++	struct RbFcState { uint64 seen = 0, stored = 0; bool animated = false, fresh = false; };
++	static std::unordered_map<uint32, RbFcState> s_rbFc; // by the palette
++	static std::mutex s_rbFcMutex;
++	thread_local int t_rbFcFresh = -1;                // the last read's palette rewritten since the render before (1) or not (0), for HLE_RbBpMatrix
++	// SetBoneMatrices: [writer: the step, the draw side (the logic thread outside the step), the scene render, another thread][written,
++	// skipped (already this epoch), no palette]; the logic thread's by pass [live, re-run, the batch's last re-run pass][written, skipped]
++	static uint64 s_rbFcSet[4][3] = {}, s_rbFcSetPass[3][2] = {};
++	static uint32 s_rbFcSetLogged[4] = {}, s_rbFcSetRerunLogged = 0; // the first 2 of each writer, the first 2 more in re-run passes
++	// the reads: [render class] reads, no read before, rewritten since the render before, not, rewound (an older epoch), the read before
++	// not in the render before; the age (the command manager's epoch minus the palette's) 0 / 1 / 2 / 3+ / ahead; not a known palette
++	static uint64 s_rbFcReads[RB_FCR_N] = {}, s_rbFcNoPrev[RB_FCR_N] = {}, s_rbFcFreshN[RB_FCR_N] = {}, s_rbFcStale[RB_FCR_N] = {},
++		s_rbFcRewound[RB_FCR_N] = {}, s_rbFcGap[RB_FCR_N] = {}, s_rbFcAge[RB_FCR_N][5] = {}, s_rbFcUnknown = 0;
++	static uint64 s_rbFcSameFresh[RB_FCR_N] = {}, s_rbFcSameStale[RB_FCR_N] = {}; // 0140's "the same 64 bytes", split
++	static uint64 s_rbFcWaits = 0, s_rbFcGot = 0, s_rbFcTimeouts = 0, s_rbFcWaitNs = 0, s_rbFcWaitMaxNs = 0, s_rbFcNoBudget = 0;
++	static uint32 s_rbFcTimeoutRun = 0, s_rbFcStaleLogged = 0;
++	static bool s_rbFcGaveUp = false;
++	static std::atomic<uint32> s_rbFcFirstPal{ 0 }, s_rbFcFirstCm{ 0 };
++	static const char* const RB_FC_CLASS_NAMES[RB_FCR_N] = { "others", "after a batch", "the first live one after a batch" };
++
++	static void RbFcRenderMade(bool after)            // from RbBpRenderMade (the scene render thread, its render function called)
++	{
++		const uint32 prev = s_rbFcClass.load();
++		s_rbFcClass.store(after ? RB_FCR_AFTER : prev == RB_FCR_AFTER ? RB_FCR_NEXT : RB_FCR_OTHER);
++		s_rbFcRenderThread.store(CurThreadDet());
++	}
++	// the palette an ActorObject's bone-bound parts read (0x0370F1C8's skeleton branch) and its command manager; false: none / not known
++	static bool RbFcPalette(uint32 actor, uint32& pal, uint32& cm, bool& noSkeleton)
++	{
++		noSkeleton = false;
++		pal = cm = 0;
++		if (!GOk(actor, 0xC0))
++			return false;
++		const uint32 res = GU32(actor + 0x50);
++		if (!GOk(res + 0x34) || GU32(res + 0x34) == 0)
++		{
++			noSkeleton = true;                        // drawn from [actor + 0x74]
++			return false;
++		}
++		const uint32 sk = GU32(actor + 0xB4);
++		if (!GOk(sk, 0x50) || GU32(sk) != RB_FC_SKIN_VT)
++			return false;
++		pal = GU32(sk + 0x40);
++		if (!GOk(pal, 0x40) || GU32(pal) != RB_FC_PAL_VT)
++			return false;
++		const uint32 owner = GU32(pal + 0x2C);
++		cm = GOk(owner + 0xC) ? GU32(owner + 0xC) : 0;
++		if (!GOk(cm, 0x188) || GU32(cm) != RB_FC_CM_VT)
++			return false;
++		return true;
++	}
++	static uint64 RbFcEpoch(uint32 a)                 // a 64-bit epoch: +0 the high word, +4 the low
++	{
++		return ((uint64)memory_readU32(a) << 32) | memory_readU32(a + 4);
++	}
++	// ActorObject::SetBoneMatrices's entry (0x0370F814, r3 the actor): who calls it, and whether the gate lets it write the palette
++	static void HLE_RbFcSetBones(PPCInterpreter_t* h)
++	{
++		h->gpr[0] = h->spr.LR;                        // the displaced mflr r0
++		h->instructionPointer = RB_FC_SET_SITE + 4;
++		if (!s_rbSession)
++			return;
++		const uint32 actor = h->gpr[3], th = CurThreadDet();
++		uint32 pal = 0, cm = 0;
++		bool noSk = false;
++		const bool known = RbFcPalette(actor, pal, cm, noSk);
++		const uint64 stored = known ? RbFcEpoch(pal + 0x10) : 0, now = known ? RbFcEpoch(cm + 0x180) : 0;
++		const int gate = !known ? 2 : stored >= now ? 1 : 0;  // 0x036EA6FC: up to date (skipped) when the palette's epoch isn't behind
++		const bool logic = th == s_logicThread;
++		const int who = logic ? (s_rbInStepNow ? 0 : 1) : th == s_rbFcRenderThread.load() ? 2 : 3;
++		const int pass = !logic ? -1 : !s_rbRerun ? 0 : RbLlLastPass() ? 2 : 1;
++		std::unique_lock _l(s_rbFcMutex);
++		s_rbFcSet[who][gate]++;
++		if (pass >= 0 && gate < 2)
++			s_rbFcSetPass[pass][gate]++;
++		if (s_rbFcSetLogged[who] < 2 || (pass >= 1 && s_rbFcSetRerunLogged < 2))
++		{
++			if (s_rbFcSetLogged[who] < 2)
++				s_rbFcSetLogged[who]++;
++			else
++				s_rbFcSetRerunLogged++;
++			static const char* const W[4] = { "the logic thread in the step", "the logic thread outside the step (the draw side)",
++				"the scene render thread", "another thread" };
++			Log("[rb] 0141: ActorObject::SetBoneMatrices (0x{:08x}) called by {} (0x{:08x} '{}'), frame {}{}, lr 0x{:08x}: the ActorObject 0x{:08x}{}",
++				RB_FC_SET_SITE, W[who], th, RbThreadNameOf(th), s_frame, pass == 2 ? ", the batch's last re-run pass" : pass == 1 ? ", re-running" : "",
++				h->spr.LR, actor, !known ? (noSk ? ": no skeleton (its own +0x74 only)" : ": its palette isn't a known one") :
++				fmt::format(": its palette 0x{:08x} (epoch {}, the command manager 0x{:08x}'s {}) {}", pal, stored, cm, now,
++					gate ? "already up to date: nothing written" : "written"));
++		}
++	}
++	// the part's bone read (the bl at 0x036DAA50; r3 the actor): the palette rewritten since the render before or not, its age; the wait
++	static void HLE_RbFcRead(PPCInterpreter_t* h)
++	{
++		h->spr.LR = RB_FC_SITE + 4;                   // the displaced bl 0x0370F1C8
++		h->instructionPointer = RB_FC_READ_FN;
++		t_rbFcFresh = -1;
++		if (!s_rbSession)
++			return;
++		uint32 pal = 0, cm = 0;
++		bool noSk = false;
++		if (!RbFcPalette(h->gpr[3], pal, cm, noSk))
++		{
++			if (!noSk)
++			{
++				std::unique_lock _l(s_rbFcMutex);
++				s_rbFcUnknown++;
++			}
++			return;
++		}
++		if (!s_rbFcFirstPal.load())
++		{
++			s_rbFcFirstPal.store(pal);
++			s_rbFcFirstCm.store(cm);
++		}
++		const uint64 e = s_rbBpEpoch.load();
++		const uint32 cls = s_rbFcClass.load();
++		uint64 stored = RbFcEpoch(pal + 0x10);
++		std::unique_lock _l(s_rbFcMutex);
++		RbFcState& st = s_rbFc[pal];
++		if (st.seen == e)
++		{
++			t_rbFcFresh = st.fresh;                   // evaluated at this render's first read of it
++			return;
++		}
++		const bool havePrev = st.seen != 0;
++		s_rbFcReads[cls]++;
++		bool fresh = true, waited = false;
++		if (!havePrev)
++			s_rbFcNoPrev[cls]++;
++		else
++		{
++			if (st.seen + 1 != e)
++				s_rbFcGap[cls]++;                     // its read before wasn't in the render before (not drawn there)
++			fresh = stored > st.stored;
++			if (!fresh && cls == RB_FCR_AFTER && st.animated && s_rbFaceMode == RB_FACE_ON && !s_rbFcGaveUp && s_rbFaceWaitUs)
++			{
++				// the fix: wait for its writer (at most the render's budget), the lock let go meanwhile
++				if (s_rbFcBudgetEpoch.load() != e)
++				{
++					s_rbFcBudgetEpoch.store(e);
++					s_rbFcBudgetNs = 0;
++				}
++				const sint64 budget = (sint64)s_rbFaceWaitUs * 1000 - s_rbFcBudgetNs;
++				if (budget <= 0)
++					s_rbFcNoBudget++;
++				else
++				{
++					const uint64 before = st.stored;
++					_l.unlock();
++					const sint64 t0 = NowNs();
++					while (NowNs() - t0 < budget)
++					{
++						std::this_thread::sleep_for(std::chrono::microseconds(20));
++						stored = RbFcEpoch(pal + 0x10);
++						if (stored > before)
++							break;
++					}
++					const sint64 dt = NowNs() - t0;
++					_l.lock();
++					waited = true;
++					s_rbFcBudgetNs += dt;
++					s_rbFcWaits++;
++					s_rbFcWaitNs += (uint64)dt;
++					s_rbFcWaitMaxNs = std::max(s_rbFcWaitMaxNs, (uint64)dt);
++					fresh = stored > before;
++					if (fresh)
++					{
++						s_rbFcGot++;
++						s_rbFcTimeoutRun = 0;
++					}
++					else
++					{
++						s_rbFcTimeouts++;
++						if (++s_rbFcTimeoutRun >= 8)
++						{
++							s_rbFcGaveUp = true;
++							Log("[rb] 0141: 8 waits in a row for a bone-bound part's palette after a batch timed out (frame {}): its writer doesn't come "
++								"before the render reads it; no more waits this session (counted only)", s_frame);
++						}
++					}
++				}
++			}
++			if (fresh)
++				s_rbFcFreshN[cls]++;
++			else if (stored < st.stored)
++				s_rbFcRewound[cls]++;
++			else
++				s_rbFcStale[cls]++;
++			if (!fresh && cls == RB_FCR_AFTER && s_rbFcStaleLogged < 8)
++			{
++				s_rbFcStaleLogged++;
++				Log("[rb] 0141: in the scene render after a batch (frame {}, re-ran {} .. {}): the palette 0x{:08x} of the ActorObject 0x{:08x} wasn't "
++					"rewritten since the render before (its epoch {}, then {}; the command manager's {}){}", s_frame, s_rbFromFrame, s_rbToFrame, pal,
++					h->gpr[3], stored, st.stored, RbFcEpoch(cm + 0x180), !st.animated ? " (not rewritten between the two renders before either: "
++					"not waited for)" : waited ? ": waited, still not" : s_rbFaceMode == RB_FACE_ON ? ": not waited for (no wait left)" : "");
++			}
++			st.animated = stored > st.stored;
++		}
++		const uint64 now = RbFcEpoch(cm + 0x180);
++		s_rbFcAge[cls][stored > now ? 4 : std::min<uint64>(now - stored, 3)]++;
++		st.seen = e;
++		st.stored = stored;
++		st.fresh = fresh;
++		t_rbFcFresh = fresh;
++		if (s_rbFc.size() > 4096)
++			s_rbFc.clear();                           // palettes of instances long gone
++	}
++	// HLE_RbBpMatrix's "the same 64 bytes as the render before", split by the read's palette (its first matrix in the render)
++	static void RbFcSame(bool same)
++	{
++		const int f = t_rbFcFresh;
++		t_rbFcFresh = -1;
++		if (!same || f < 0)
++			return;
++		std::unique_lock _l(s_rbFcMutex);
++		(f ? s_rbFcSameFresh : s_rbFcSameStale)[s_rbFcClass.load()]++;
++	}
++	static void RbFcInstall()
++	{
++		s_rbFcHooked = s_rbFaceMode != RB_FACE_OFF && memory_readU32(RB_FC_SITE) == RB_FC_WORD && memory_readU32(RB_FC_SET_SITE) == RB_FC_SET_WORD &&
++			HookExact(RB_FC_SITE, RB_FC_WORD, "rbFcRead", "rollback: a bone-bound part's bone read (0141)") &&
++			HookExact(RB_FC_SET_SITE, RB_FC_SET_WORD, "rbFcSetBones", "rollback: ActorObject::SetBoneMatrices (0141)");
++		Log("[rb] 0141: the bone-bound parts' palettes (face, eyes: the head lag) {}", s_rbFaceMode == RB_FACE_OFF ? "not hooked (CEMU_SMASH4_RB_FACE_WAIT=0)" :
++			!s_rbFcHooked ? "NOT hooked (the code isn't the expected code)" : s_rbFaceMode == RB_FACE_ON ? fmt::format("measured: their writer "
++			"(SetBoneMatrices 0x{:08x}) and their reads (0x{:08x}); after a batch, one not rewritten since the render before waited for (at most {} us "
++			"a render; CEMU_SMASH4_RB_FACE_WAIT=on, the default)", RB_FC_SET_SITE, RB_FC_SITE, s_rbFaceWaitUs) : fmt::format("measured: their writer "
++			"(SetBoneMatrices 0x{:08x}) and their reads (0x{:08x}); not waited for (CEMU_SMASH4_RB_FACE_WAIT=count)", RB_FC_SET_SITE, RB_FC_SITE));
++	}
++	static void RbFcLog(const char* when)
++	{
++		std::unique_lock _l(s_rbFcMutex);
++		uint64 any = s_rbFcUnknown;
++		for (uint32 c = 0; c < RB_FCR_N; c++)
++			any += s_rbFcReads[c];
++		for (auto& w : s_rbFcSet)
++			any += w[0] + w[1] + w[2];
++		if (!any && !s_rbFcHooked)
++			return;
++		auto cls = [](const uint64* v) { return fmt::format("{} / {} / {}", v[RB_FCR_AFTER], v[RB_FCR_NEXT], v[RB_FCR_OTHER]); };
++		auto age = [](uint32 c) { return fmt::format("{} / {} / {} / {} / {}", s_rbFcAge[c][0], s_rbFcAge[c][1], s_rbFcAge[c][2], s_rbFcAge[c][3],
++			s_rbFcAge[c][4]); };
++		const uint32 fp = s_rbFcFirstPal.load(), fc = s_rbFcFirstCm.load();
++		Log("[rb] {} session {} frame {}: 0141: the bone-bound parts' palettes (CEMU_SMASH4_RB_FACE_WAIT={}): written by SetBoneMatrices (0x{:08x}; "
++			"written / skipped, already this epoch / no palette): the logic thread in the step {} / {} / {}, outside it (the draw side) {} / {} / {}, the "
++			"scene render thread {} / {} / {}, other threads {} / {} / {}; the logic thread's live passes {} / {}, re-run passes {} / {}, the batches' last "
++			"passes {} / {}; read by the parts (0x{:08x}; after a batch / the first live render after one / others): reads {}, none before {}, rewritten "
++			"since the render before {}, not {}, rewound {}, the read before not in the render before {}; age in hand-overs 0 / 1 / 2 / 3+ / ahead: after "
++			"a batch {}, the first live after {}, others {}; the same 64 bytes as the render before (0140) with the palette rewritten {}, not {}; not a "
++			"known palette {}; waits {} (written meanwhile {}, timed out {}, no budget left {}{}), {:.3f} ms ({:.3f} max){}", when, s_sessionIndex, s_frame,
++			s_rbFaceMode == RB_FACE_OFF ? "off" : !s_rbFcHooked ? "not hooked" : s_rbFaceMode == RB_FACE_ON ? "on" : "count", RB_FC_SET_SITE,
++			s_rbFcSet[0][0], s_rbFcSet[0][1], s_rbFcSet[0][2], s_rbFcSet[1][0], s_rbFcSet[1][1], s_rbFcSet[1][2], s_rbFcSet[2][0], s_rbFcSet[2][1],
++			s_rbFcSet[2][2], s_rbFcSet[3][0], s_rbFcSet[3][1], s_rbFcSet[3][2], s_rbFcSetPass[0][0], s_rbFcSetPass[0][1], s_rbFcSetPass[1][0],
++			s_rbFcSetPass[1][1], s_rbFcSetPass[2][0], s_rbFcSetPass[2][1], RB_FC_SITE, cls(s_rbFcReads), cls(s_rbFcNoPrev), cls(s_rbFcFreshN),
++			cls(s_rbFcStale), cls(s_rbFcRewound), cls(s_rbFcGap), age(RB_FCR_AFTER), age(RB_FCR_NEXT), age(RB_FCR_OTHER), cls(s_rbFcSameFresh),
++			cls(s_rbFcSameStale), s_rbFcUnknown, s_rbFcWaits, s_rbFcGot, s_rbFcTimeouts, s_rbFcNoBudget, s_rbFcGaveUp ? "; given up for the session" : "",
++			s_rbFcWaitNs / 1e6, s_rbFcWaitMaxNs / 1e6, fp ? fmt::format("; the first palette 0x{:08x} ({}), its command manager 0x{:08x} ({})", fp,
++				RbPageIndex(fp) >= 0 ? "in the snapshot" : "outside the snapshot", fc, RbPageIndex(fc) >= 0 ? "in the snapshot" : "outside the snapshot") :
++				std::string());
++		memset(s_rbFcSet, 0, sizeof(s_rbFcSet));
++		memset(s_rbFcSetPass, 0, sizeof(s_rbFcSetPass));
++		for (uint32 c = 0; c < RB_FCR_N; c++)
++		{
++			s_rbFcReads[c] = s_rbFcNoPrev[c] = s_rbFcFreshN[c] = s_rbFcStale[c] = s_rbFcRewound[c] = s_rbFcGap[c] = 0;
++			s_rbFcSameFresh[c] = s_rbFcSameStale[c] = 0;
++			for (auto& a : s_rbFcAge[c])
++				a = 0;
++		}
++		s_rbFcUnknown = s_rbFcWaits = s_rbFcGot = s_rbFcTimeouts = s_rbFcWaitNs = s_rbFcWaitMaxNs = s_rbFcNoBudget = 0;
++	}
++	static void RbFcSessionReset()                    // at a session's end
++	{
++		std::unique_lock _l(s_rbFcMutex);
++		s_rbFc.clear();
++		memset(s_rbFcSetLogged, 0, sizeof(s_rbFcSetLogged));
++		s_rbFcSetRerunLogged = 0;
++		s_rbFcStaleLogged = s_rbFcTimeoutRun = 0;
++		s_rbFcGaveUp = false;
++		s_rbFcFirstPal.store(0);
++		s_rbFcFirstCm.store(0);
++		s_rbFcClass.store(RB_FCR_OTHER);
++		s_rbFcBudgetEpoch.store(0);
++		s_rbFcBudgetNs = 0;
+ 	}
+ 
+ 	static void RbAbInstall()
+@@ -14621,7 +14956,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0140";
++	static std::string s_netHelloPatches = "0101-0141";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -16654,6 +16989,7 @@ namespace Smash4Probe
+ 		RbEvenLog("end of");                          // 0123
+ 		RbCmKeepLog("end of");                        // 0131
+ 		RbAbLog("end of");                            // 0140
++		RbFcLog("end of");                            // 0141
+ 		if (s_rbResHeapSkips)                         // 0122
+ 			Log("[rb] 0122: {} rollbacks skipped (corrections declined) for the file resource heap's allocations or frees, the first at "
+ 				"frame {}", s_rbResHeapSkips, s_rbResHeapFirst);
+@@ -16753,6 +17089,7 @@ namespace Smash4Probe
+ 			std::unique_lock _bl(s_rbBpMutex);
+ 			s_rbBp.clear();
+ 		}
++		RbFcSessionReset();                           // 0141
+ 		s_rbScTakenNow.clear();                       // 0048
+ 		s_rbScLogged = 0;
+ 		s_gcRestores = 0;                             // 0049
+@@ -16972,6 +17309,7 @@ namespace Smash4Probe
+ 			RbEvenLog("every 600 frames:");          // 0123
+ 			RbCmKeepLog("every 600 frames:");        // 0131
+ 			RbAbLog("every 600 frames:");            // 0140
++			RbFcLog("every 600 frames:");            // 0141
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_NET && s_netCfg.kind == Smash4Net::Kind::Stress)
+@@ -17256,6 +17594,12 @@ namespace Smash4Probe
+ 		s_rbBoneMode = RB_BONE_COUNT;                 // 0140
+ 		if (const char* br = Setting("CEMU_SMASH4_RB_BONE_REDO"))
+ 			s_rbBoneMode = (!strcmp(br, "1") || IEq(br, "on")) ? RB_BONE_ON : (!strcmp(br, "0") || IEq(br, "off")) ? RB_BONE_OFF : RB_BONE_COUNT;
++		s_rbFaceMode = RB_FACE_ON;                    // 0141
++		if (const char* fw = Setting("CEMU_SMASH4_RB_FACE_WAIT"))
++			s_rbFaceMode = (!strcmp(fw, "0") || IEq(fw, "off")) ? RB_FACE_OFF : IEq(fw, "count") ? RB_FACE_COUNT : RB_FACE_ON;
++		s_rbFaceWaitUs = 1000;
++		if (ParseEnv("CEMU_SMASH4_RB_FACE_WAIT_US", v))
++			s_rbFaceWaitUs = std::min<uint32>(v, 8000);
+ 		s_rbCmMergeOn = Setting("CEMU_SMASH4_RB_CM_MERGE") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_MERGE"), "1") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_MERGE"), "on"));       // 0132; 0133: off unless asked for
+ 		s_rbLastRenderOn = !s_rbCmMergeOn && !(Setting("CEMU_SMASH4_RB_LAST_RENDER") && (!strcmp(Setting("CEMU_SMASH4_RB_LAST_RENDER"), "0") ||
+@@ -17368,6 +17712,7 @@ namespace Smash4Probe
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
+ 		RbCgInstall();                                // 0131: the command manager's nodes checked before it runs them
+ 		RbAbInstall();                                // 0140: the per-bone buffers' release checked; the bone-bound parts' buffers counted
++		RbFcInstall();                                // 0141: the bone-bound parts' palettes: their writer and their reads; the wait after a batch
+ 		Log("[rb] 0140: an ActorObject's per-bone parameter buffers' release (0x{:08x}, run 83's N7A crash) {}; their state at the live saves {}; "
+ 			"the bone-bound parts' buffers (face, eyes: run 83's head lag) {}", RB_AB_LOOP, !s_rbAbGuardOn ? "not checked (CEMU_SMASH4_RB_BONEBUF_GUARD=0)" :
+ 			s_rbAbHooked ? "checked: an object that isn't one is left, not released (on, the default)" : "NOT hooked (the code isn't the expected code)",
+@@ -18138,6 +18483,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbBpStamp", HLE_RbBpStamp);         // 0140
+ 		osLib_addFunction("smash4probe", "rbBpMatrix", HLE_RbBpMatrix);       // 0140
+ 		osLib_addFunction("smash4probe", "rbBwStamp", HLE_RbBwStamp);         // 0140
++		osLib_addFunction("smash4probe", "rbFcRead", HLE_RbFcRead);           // 0141
++		osLib_addFunction("smash4probe", "rbFcSetBones", HLE_RbFcSetBones);   // 0141
+ 		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
+ 		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);
+ 		osLib_addFunction("smash4probe", "rbNusCmdAlloc", HLE_RbNusCmdAlloc); // 0036
