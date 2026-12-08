@@ -7,6 +7,7 @@ Platinum's own MSC (fighters/gigamac/weapons/platinum.c) run the same way agains
 
   python3 tools/gigamac_dspecial_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--article PLATINUM.mscsb]
         [--acmd IN_DIR OUT_FIGHTER] [--game-base GAME.bin] [--main-pac IN_MAIN.pac] [--common-fx COMMON_FX]
+        [--own-fx DATA/fighter/gigamac/effect/gigamac]
 
   --article: the stand's compiled MSC (with fighters/gigamac/weapons/platinum.c)
   --acmd:    IN_DIR his body animcmd before v23 (+ motion.mtable), OUT_FIGHTER tools/gigamac_down_special.py's fighter
@@ -128,6 +129,8 @@ stand x 0.85 (1.159, lifted 8.35), its hit's world numbers unchanged, the hold's
 Platinum's hold version have less time before pulling"): the hold's hit / pull's first frame 58 -> 39 (HIT_HOLD; the
 stand's frame 57 -> 38), its pull 39 - 48, the stand out 137 frames (lockout 139); every hold check above runs on it
 (G3 / G10 - G12 / B / E / P2 - P4), the pump landing on the stand's 38 (P2 / S1).
+C (v28.5): the pull's cone his own grey bank's 0x3490000 (tools/gigamac_grey_cone.py); with --own-fx its bank read
+(entry, set, model, the greys, effect_ref_check's model checks) and, with --common-fx, drawn next to 0x1000001.
 """
 import math
 import os
@@ -177,6 +180,7 @@ BKB_BODY, BKB_LAND = 70, 85         # v28.3 (the user: "more knockback (at least
 LAND_LAG = 40
 SLOT_FACE = 0x0F0003CE
 FLY = 0x47
+OWN_FX = None                       # v28.5 (--own-fx DIR): his bank as installed (fighter/gigamac/effect/gigamac/)
 FX_BANK = None                      # v26 (--common-fx): common.010d0000 (its .ptcl / .efc): the wind simulated (P3)
 
 
@@ -1255,7 +1259,7 @@ class Art:
             return 0
         if sid == 0x1C:
             self.fx.append((self.t, int(round(self.mframe)), tuple(a)))
-            if op == 0x272c and a[1] in (0x1000009, 0x1000001):     # v28.4: the pull's dust / cone (v28.2: wind)
+            if op == 0x272c and a[1] in __import__('gigamac_down_special').PULL_FX:     # v28.4: the pull's dust / cone (v28.2: wind; v28.5 the cone 0x3490000)
                 self.seq.append((self.t, 'wind'))
             return 1
         if sid == 0x21 and op == 0x9:
@@ -1482,9 +1486,9 @@ def p2_checks(path, cpath):
     want = wave_expect(GD, False, TAP_N)
     check('P2 v28.4 the tap: the pull in waves on frames %s (its hit\'s %d, the pull\'s first, and every %d to its '
           'last), %d pieces each (EffectModule 0x272C, bone 0, flag 1: %d dash smoke 0x1000009 white, size %g, and the '
-          'cone 0x1000001 grey %s, size %g; no rotation): as tools/gigamac_down_special.py pull_pieces'
+          'cone 0x%X grey %s, size %g; no rotation): as tools/gigamac_down_special.py pull_pieces'
           % ([f for f, _r in want], at_tap, GD.WIND_EVERY, len(want[0][1]), len(GD.DUST_Z[False]), GD.DUST_SIZE,
-             GD.CONE_RGB, GD.CONE_SIZE[False]),
+             GD.CONE, GD.CONE_RGB, GD.CONE_SIZE[False]),
           same_waves(got, want), str([(f, len(r)) for f, r in got]))
     fl = flashes(a)
     check('P2 v26 the summon flash on frame 1 (its bone placed), once, at its chest (v28.2: on the smaller model, %.1f '
@@ -1564,8 +1568,79 @@ def p2_checks(path, cpath):
           same_waves(waves(second, GD), wave_expect(GD, True, HOLD_N)) and len(waves(first, GD)) == n0 and
           first.motions[-1][1] == 1, str((len(waves(first, GD)), n0)))
     extent_checks(GD)
+    own_bank_checks(GD)
     vanish_art_checks(path, cpath, GD)
     follow_art_checks(path, cpath, GD)
+
+
+def own_bank_checks(GD):
+    """v28.5 (the user wanted a GREY cone: 0x1000001 at 150 drew muted yellow / violet): the cone is his own bank's
+    0x3490000 (bank 0x349, which kind 0x49 loads from fighter/gigamac/effect/gigamac/: base_effects' own folder),
+    tools/gigamac_grey_cone.py's copy of 0x1000001 with every material gain and colour key R = G = B; with --own-fx (that
+    folder as installed) the bank is read: its one entry, set and model, the greys, tools/effect_ref_check.py's checks of
+    its model (textures, blends, black, shape, texture-id clashes); with --common-fx too, drawn by fx_render next to
+    0x1000001 (each lit pixel's channel spread)"""
+    check('C1 v28.5 the cone is 0x%X: his own bank (0x%X = 0x300 + kind 0x49), entry %d; not common 0x%X (Little Mac\'s '
+          'and everyone\'s hit shockwave stays untouched); the pull\'s pieces %s'
+          % (GD.CONE, GD.CONE >> 16, GD.CONE & 0xFFFF, GD.CONE_V284, ['0x%X' % g for g in GD.PULL_FX]),
+          GD.CONE >> 16 == 0x349 and GD.CONE_V284 not in GD.PULL_FX and GD.CONE in GD.PULL_FX)
+    if OWN_FX is None:
+        return
+    import efc as E
+    import ptcl as PT
+    import gigamac_grey_cone as GC
+    import effect_ref_check as ERC
+    base = os.path.join(OWN_FX, GC.BANK)
+    f = E.Efc(open(base + '.efc', 'rb').read())
+    p = PT.Ptcl(open(base + '.ptcl', 'rb').read())
+    n = GD.CONE & 0xFFFF
+    ent = f.entries[n] if n < len(f.entries) else None
+    check('C2 v28.5 the bank (%s.efc / .ptcl): entry %d of %d: set %s of %d (%s, %d emitters), model %s (%s)'
+          % (GC.BANK, n, len(f.entries), ent and ent[1], len(p.sets), p.set_name(0) if p.sets else None,
+             len(p.sets[0]['emitters']) if p.sets else 0, ent and ent[2], f.models),
+          ent is not None and 1 <= ent[1] <= len(p.sets) and ent[2] == 1 and f.models == [GC.MODEL] and
+          os.path.isfile(os.path.join(OWN_FX, 'model', GC.MODEL, 'model.nud')) and not p.validate())
+    bad = GC.check(OWN_FX)
+    check('C3 v28.5 its colours grey: every colour key of its %d spark emitters and every NU_effColorGain of its model '
+          '(model.mta per frame, model.nud) R = G = B' % len(p.sets[0]['emitters']), not bad, '; '.join(bad[:4]))
+    root = os.path.join(OWN_FX, *[os.pardir] * 4)
+    out = []
+    ov = ERC.Overlay([os.path.normpath(root)])
+    rep_ = lambda lv, code, msg: out.append((lv, code, msg))     # noqa: E731
+    ERC.check_materials(ov, 'gigamac', GC.MODEL, [GD.CONE], rep_)
+    ERC.check_shape(ov, 'gigamac', GC.MODEL, [GD.CONE], rep_)
+    ERC.check_clashes(ov, 'gigamac', rep_)
+    check('C4 v28.5 tools/effect_ref_check.py on its model (R7 textures, R8 blends, R9 flags, R10 black, R12 / R13 '
+          'shape, R11 texture-id clashes): no ERROR (%d WARN)' % sum(1 for lv, _c, _m in out if lv == 'WARN'),
+          not any(lv == 'ERROR' for lv, _c, _m in out), str(out[:4]))
+    if FX_BANK is None:
+        return
+    import fx_render as FX
+    import gigamac_nspecial_preview as NSP
+    spread = {}
+    for name, b, gid in (('v28.4', NSP.Bank(FX_BANK), GD.CONE_V284), ('v28.5', NSP.Bank(base), GD.CONE)):
+        sp = []
+        for age in (2, 5, 8, 11, 14):
+            e = NSP.Fx(gid, b.emitters(gid), 0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 1.0, GD.CONE_RGB, 1, False)
+            e.mdl = b.model(gid)
+            e.fixed = np.eye(4)
+            e.sims = [FX.simulate(em, (0, e.cm, 1.0, None), list(range(20)), seed=j + 1) for j, em in enumerate(e.ems)]
+            cv = FX.Canvas.__new__(FX.Canvas)
+            cv.x0, cv.y1, cv.ppu, cv.w, cv.h = -15.0, 50.0, 2.0, 300, 200
+            cv.rgb = np.zeros((200, 300, 3))
+            for em, parts, cm in NSP.fx_parts(e, age + 1, None, None):
+                if isinstance(em, str):
+                    NSP.draw_model_tris(cv.rgb, parts, lambda P_: ((P_[:, 2] - cv.x0) * 2.0, (cv.y1 - P_[:, 1]) * 2.0))
+                else:
+                    FX.draw(cv, em, parts, cm)
+            px = cv.image().reshape(-1, 3).astype(float)
+            lit = px[px.max(1) > 25]
+            sp.append(float((lit.max(1) - lit.min(1)).mean()) if len(lit) else 0.0)
+        spread[name] = sp
+    check('C5 v28.5 drawn (fx_render, colour %s, on black, ages 2 - 14): each lit pixel\'s channel spread %s (v28.4 '
+          '0x1000001: %s): grey'
+          % (GD.CONE_RGB, '/'.join('%.1f' % v for v in spread['v28.5']), '/'.join('%.0f' % v for v in spread['v28.4'])),
+          max(spread['v28.5']) <= 3.0 and min(spread['v28.4']) >= 20.0)
 
 
 def extent_checks(GD):
@@ -1595,7 +1670,7 @@ def extent_checks(GD):
               near(dz[-1], reach, 0.5) and dz[0] <= 45.0 and max(b - a for a, b in zip(dz, dz[1:])) <= 51.0, str(dz))
         (_g, _b, (cx, cy, cz), crot, csz, _f, crgb), = cone
         ln = cone_len * csz * STAND_S
-        check('P3 v28.4 the %s\'s cone: one (0x1000001, the v20 hit cone) a wave, its apex %.0f ahead of the stand at %.0f '
+        check('P3 v28.4 the %s\'s cone: one (v28.5 0x3490000, his own grey copy of the v20 hit cone 0x1000001) a wave, its apex %.0f ahead of the stand at %.0f '
               'up (the hitbox\'s height %g), unturned (it opens along +Z: away from Platinum), %.0f long (to %.0f ahead: '
               'over the pull\'s hitbox, %g), grey %s'
               % (name, cz * STAND_S, cy * STAND_S + LIFT, GD.HB_Y, ln, cz * STAND_S + ln, box, crgb),
@@ -1667,7 +1742,7 @@ def vanish_art_checks(path, cpath, GD):
         t0 = a.t
         rm = [t for t, op in a.atk if op == 0x2719]
         check('P4 v28.2 %s (told on frame %d): its hit removed (AttackModule 0x2719) and its pull\'s dust / cone killed '
-              '(v28.4: 0x2723 0x1000009 / 0x1000001, 1, 1) on that frame, the flash there (at its chest), his VAR_28 back to 0 at once'
+              '(v28.4: 0x2723 0x1000009 / the cone (v28.5 0x3490000), 1, 1) on that frame, the flash there (at its chest), his VAR_28 back to 0 at once'
               % (what, t0), rm[-1:] == [t0] and kills(a, GD) == [t0] and
               [t for t, _m, r in a.fx if r[0] == 0x272c and r[1] == GD.FLASH][-1:] == [t0] and
               a.f.get(0x0f000344) == 0.0, str((rm, kills(a, GD), a.f.get(0x0f000344))))
@@ -2090,7 +2165,9 @@ def main():
     a = sys.argv[1:]
     opts = {}
     global FX_BANK
-    for o, n in (('--article', 1), ('--acmd', 2), ('--main-pac', 1), ('--game-base', 1), ('--common-fx', 1)):
+    global OWN_FX
+    for o, n in (('--article', 1), ('--acmd', 2), ('--main-pac', 1), ('--game-base', 1), ('--common-fx', 1),
+                 ('--own-fx', 1)):
         if o in a:
             i = a.index(o)
             opts[o] = a[i + 1:i + 1 + n]
@@ -2099,6 +2176,7 @@ def main():
         sys.exit(__doc__)
     MSC = a[0]
     FX_BANK = opts.get('--common-fx', [None])[0]
+    OWN_FX = opts.get('--own-fx', [None])[0]
     c = a[1] if len(a) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     ar.MSC = ns.MSC = MSC
     g_checks(c)

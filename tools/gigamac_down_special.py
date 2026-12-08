@@ -349,9 +349,15 @@ def wind_live(hold, n):
 #   hold's far pull), coloured CONE_RGB, the request's grey (the call's colour multiplies its model's and particles'
 #   colours: its cards' own tints (material gains: impact2 1.58 / 1.4 / 0.59, impact1 1.09 / 0.82 / 1.6) stay in it,
 #   darker; its blue-tipped sparks come out dark teal).
+#   v28.5 (the user wanted a GREY cone; v28.4's drew muted yellow / violet): the cone is 0x3490000, Giga Mac's own bank
+#   (0x349: fighter/gigamac/effect/gigamac/, which kind 0x49 already loads; tools/gigamac_grey_cone.py builds it): a
+#   copy of 0x1000001 (its model and its three spark emitters) with every material gain and colour key turned to its
+#   luminance (R = G = B), so the same call colour 150 draws it neutral grey. Common 0x1000001 (Little Mac's and
+#   everyone's) is untouched. Its shape, size, timing and place as v28.4's.
 # The v25 - v28.3 wind (WIND, PtcCommonMagicpotWind) is gone from the pull. Both are killed with the stand (its end,
 # his hit, his KO: pl_remove / pl_vanish, EffectModule 0x2723)
-DASH_SMOKE, CONE = 0x1000009, 0x1000001
+DASH_SMOKE, CONE = 0x1000009, 0x3490000          # v28.5: the cone his own grey copy (v28.4 common 0x1000001)
+CONE_V284 = 0x1000001
 DUST_SIZE = 1.2
 DUST_Z = {False: (44.0, 83.0, 122.0), True: (44.0, 94.0, 144.0, 193.0, 243.0, 292.0)}
 CONE_Z = 12.0

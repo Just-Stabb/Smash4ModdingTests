@@ -22,7 +22,8 @@ On the user's gkb23_cem18 + status trail (sha1 `0dd953f0207edf111293bfadfbbbe73e
    (the incremental build: the old spec is extra_kinds.json without it; `--list` Byleth's / Cementoss's article
    lists). The whole kind_expand cave is re-laid (0x04BA0000 - 0x04BAD6FC with nine kinds); id 67 gets its name, save
    record and random-scan entry natively; base_customs maps id 67 to Little Mac's custom moves; base_effects loads
-   Little Mac's effect banks (`0x329`) for kind 0x49 (no effect folder of his own). Motion slots 0x295 / 0x297 (Final /
+   Little Mac's effect banks (`0x329`) for kind 0x49 (no effect folder of his own until v28.5's grey cone, bank
+   `0x349`). Motion slots 0x295 / 0x297 (Final /
    FinalAir) play Little Mac's KO Uppercut animations (`motions` in the record).
 2. The words other caves wrote into that region, at their new places: Greninja's descriptor case (switch table
    0x04BAB614 -> 0x04BACC88, entry 0x30 = 0x04BF49E0) and kirby_copy_pool_cave.py's hooks on Sephiroth's moved vl
@@ -4408,6 +4409,82 @@ then v28.3 / v28.4 both facings at the hit's frame with Marth at the screenshot'
 
 Not confirmed in game: how grey the cone reads (above); the wind's loudness against the voice; the dust's look at the
 hold's far end (drawn from the common file's emitters and model).
+
+## GigaMac v28.5: the down special's pull cone made truly grey (his own effect bank)
+
+The user wanted a GREY cone for the grounded down special's pull. v28.4's (common 0x1000001 at colour 150 / 150 / 150)
+drew a muted yellow / violet cone with blue-edged sparks: the colour call multiplies, and that effect's own colours are
+tinted. v28.5 draws a neutral grey copy of it from Giga Mac's own effect bank. Nothing else changes: the dust, the
+timing, the cone's size, place and call colour are v28.4's. No executable change.
+
+### Where the copy lives: his own bank 0x349 (`tools/gigamac_grey_cone.py`)
+
+- Kind 0x49 already loads an effect folder of its own, natively: the game adds `fighter/gigamac/effect/gigamac/` and
+  registers bank 0x300 + kind = 0x349 from `gigamac.010d0000.efc` / `.ptcl` there. base_effects then repeats both for
+  the base (Little Mac's 0x329, which his ACMD uses). See `tools/base_effects_cave.py` and docs/kind-expansion.md;
+  Supamario's 0x341 works the same way. v3 - v28.4 shipped no file there; v28.5 ships the bank.
+- So the copy touches no shared file. Common 0x1000001 (Little Mac's and everyone's hit shockwave) and Little Mac's
+  bank are unchanged.
+- The bank holds one effect, **0x3490000** (entry 0, flags 0 as common's entry):
+  - emitter set 1, `PtcGigamacShockWaveGrey`: common set 128's three spark emitters, with their shaders, textures and
+    shader parameters (no key animations or primitives: they use none);
+  - model `EffGigamacShockWaveGrey`: a copy of `EffCommonHitNormalShockWave`.
+- The tool builds the bank from the user's common bank: `gigamac_grey_cone.py COMMON/common.010d0000 OUT`.
+
+### The grey
+
+- Every colour in the copy becomes its Rec. 601 luminance (0.299 R + 0.587 G + 0.114 B) on R, G and B, alpha kept, so
+  each part keeps its brightness and loses its hue. That covers:
+  - the model's NU_effColorGain: model.mta per frame and model.nud's static values. impact2 1.58 / 1.4 / 0.59 becomes
+    1.36 grey, impact1 1.09 / 0.82 / 1.6 becomes 1.0, wind1 1.2 stays 1.2 (its lavender end goes grey);
+  - the sparks' two colour tracks. Their cyan / blue second colour, v28.3's "blue marks", becomes grey 0.54 - 0.74.
+- Kept byte for byte: the textures (BC3 0x15000016 / 0x15000017, already grey: at most 7 of 255 between channels,
+  same ids and images as common's, so they don't clash), the vertex colours (127 - 134 grey), the shape and the
+  animation.
+- The MSC (platinum.c `pl_wave`) calls 0x3490000 where v28.4 called 0x1000001. The call is the same: apex 12 ahead
+  of the stand at the hitbox's height, size 0.9 tap / 1.0 hold, colour 150 / 150 / 150, so the cone draws a darker
+  grey. `pl_remove` / `pl_vanish` kill it with the dust.
+- Drawn by fx_render at colour 150 on black, ages 2 - 14, each lit pixel's mean channel spread: 0.8 / 0.8 / 0.8 /
+  0.4 / 0.3 (grey), against v28.4's 86 / 79 / 51 / 53 / 32.
+
+### Files, checks
+
+Package GigaMac_v28.5.zip, over v28.4 (only the changed files):
+- `script/msc/platinum/platinum.mscsb` (3f7dec40: the cone's id), new;
+- `effect/gigamac/gigamac.010d0000.efc` (ac6400b1), new;
+- `effect/gigamac/gigamac.010d0000.ptcl` (3133d96e), new;
+- `effect/gigamac/model/EffGigamacShockWaveGrey/`: model.mta 5ada7fdc and model.nud 77b867cc (greyed); model.nut,
+  .omo, .vbn, .xmb as common's;
+- README.txt and previews.
+
+His MSC, scripts and motions are unchanged. The game files are generated, not committed: the bank from the user's
+common bank, the MSC from the C.
+
+Tests:
+- `gigamac_dspecial_msc_test.py` 370 ok / 0 failed (with `--common-fx` and the new `--own-fx`). New section C:
+  - C1: the cone is 0x3490000, not 0x1000001;
+  - C2: the bank's entry, set and model;
+  - C3: every colour key and gain R = G = B;
+  - C4: `effect_ref_check.py`'s model checks on it: no ERROR; the 4 WARN are the vanilla shape's own (open cone,
+    flat cards, squashed at its last frames);
+  - C5: the drawn spread above.
+  The v28.4 checks (dust, waves, kills, timing) are unchanged and pass.
+- `effect_ref_check.py gigamac` on the install finds no ACMD ids to check (the cone is called from the MSC only),
+  hence C4.
+- `port_check.py gigamac` over v3 - v28.5: 0 errors, 18 warnings, 10 notes (as over v28.4; 190 installed files).
+- The bank rebuilds byte-identical; so does platinum.mscsb.
+
+Previews (`tools/gigamac_v285_preview.py`):
+- `_dspecial_pull`: as v28.4's, with the grey cone; the pull area is outlined only, so the grey isn't tinted by the
+  overlay;
+- `_cone_grey`: v28.4's cone over v28.5's, ages 2 - 14.
+
+`tools/gigamac_v284_preview.py` still draws v28.4's cone (0x1000001) when it isn't given the bank.
+
+Not confirmed in game:
+- that the game loads the new folder (the same native path as Supamario's own bank; with no file there before, the
+  registration had nothing to load);
+- that the copied sparks and model draw as common's do (same shaders, textures, data).
 
 ## Select screen
 

@@ -710,7 +710,7 @@ void pl_remove()
     }
     AttackModule(0x2719);
     EffectModule(0x2723, 0x1000009, 1, 1);
-    EffectModule(0x2723, 0x1000001, 1, 1);    // v28.4: its pull's dust / cone gone with it
+    EffectModule(0x2723, 0x3490000, 1, 1);    // v28.4: its pull's dust / cone gone with it
     BattleObject(0x9);
 }
 
@@ -734,7 +734,7 @@ void pl_vanish()
 {
     AttackModule(0x2719);
     EffectModule(0x2723, 0x1000009, 1, 1);
-    EffectModule(0x2723, 0x1000001, 1, 1);
+    EffectModule(0x2723, 0x3490000, 1, 1);
     pl_flash();
     VisibilityModule(0x2710, 1);                 // v28.3: seen while it shrinks (a hit mid-fade)
     if (pl_on == 1)
@@ -785,7 +785,7 @@ void pl_wave(int hold)
         EffectModule(0x272c, 0x1000009, 0, 0.0f, -7.204f, 37.964f, 0.0f, 0.0f, 0.0f, 1.035f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
         EffectModule(0x272c, 0x1000009, 0, 0.0f, -7.204f, 71.613f, 0.0f, 0.0f, 0.0f, 1.035f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
         EffectModule(0x272c, 0x1000009, 0, 0.0f, -7.204f, 105.263f, 0.0f, 0.0f, 0.0f, 1.035f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
-        EffectModule(0x272c, 0x1000001, 0, 0.0f, 13.503f, 10.354f, 0.0f, 0.0f, 0.0f, 0.777f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 150.0f, 150.0f, 150.0f);
+        EffectModule(0x272c, 0x3490000, 0, 0.0f, 13.503f, 10.354f, 0.0f, 0.0f, 0.0f, 0.777f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 150.0f, 150.0f, 150.0f);
         return;
     }
     if (hold == 1)
@@ -796,7 +796,7 @@ void pl_wave(int hold)
         EffectModule(0x272c, 0x1000009, 0, 0.0f, -7.204f, 166.523f, 0.0f, 0.0f, 0.0f, 1.035f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
         EffectModule(0x272c, 0x1000009, 0, 0.0f, -7.204f, 209.664f, 0.0f, 0.0f, 0.0f, 1.035f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
         EffectModule(0x272c, 0x1000009, 0, 0.0f, -7.204f, 251.941f, 0.0f, 0.0f, 0.0f, 1.035f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
-        EffectModule(0x272c, 0x1000001, 0, 0.0f, 13.503f, 10.354f, 0.0f, 0.0f, 0.0f, 0.863f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 150.0f, 150.0f, 150.0f);
+        EffectModule(0x272c, 0x3490000, 0, 0.0f, 13.503f, 10.354f, 0.0f, 0.0f, 0.0f, 0.863f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 150.0f, 150.0f, 150.0f);
         return;
     }
 }

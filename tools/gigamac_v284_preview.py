@@ -53,7 +53,8 @@ def pull(a, out, fnt):
     body = DP.Rig(a.model, os.path.join(a.fighter, 'motion', 'body', 'main.pac'))
     stand = DP.Rig(os.path.join(a.fighter, 'model', 'platinum', 'c00'),
                    os.path.join(a.fighter, 'motion', 'platinum', 'main.pac'))
-    sfx = DP.StandFx(a.common_fx, a.effect)
+    own = getattr(a, 'own_fx', None)        # v28.5 (tools/gigamac_v285_preview.py): his own bank, the grey cone
+    sfx = DP.StandFx(a.common_fx, a.effect, own)
     M = DP.cam_mat(0.0, 8.0, (0.0, 20.0, 0.0))
     tiles = []
     for hold in (False, True):
@@ -64,6 +65,9 @@ def pull(a, out, fnt):
         for lr in (1.0, -1.0):
             mot = ('Hold' if hold else 'Tap') + ('R' if lr > 0 else 'L')
             calls = [c for c in sfx.calls([(mot, 0, 160)], n=n) if c[1] in GD.PULL_FX]
+            for c in calls:                     # (v28.5 moved the cone to his own grey bank: this draws v28.4's)
+                if c[1] == GD.CONE and not own:
+                    c[1] = GD.CONE_V284
             fxs = sfx.instances(calls, 14.0 * lr, 0.0, lr, at + n + 30, view=M)
             for e in fxs:
                 e.mdl = sfx.bank.model(e.gid)
@@ -85,7 +89,7 @@ def pull(a, out, fnt):
                 z1 = T.Z1_HOLD if hold else T.Z1
                 p1 = DP.cam_pt(M, lr * (14.0 + T.Z0), T.CY)
                 p2 = DP.cam_pt(M, lr * (14.0 + z1), T.CY)
-                DP.capsule(od, v, p1, p2, T.R, DP.COL_AREA, 30)
+                DP.capsule(od, v, p1, p2, T.R, DP.COL_AREA, 0 if own else 30)    # (v28.5: outline only, the grey unmixed)
                 if hold:
                     px, py = v.px(*DP.cam_pt(M, lr * (14.0 + reach), 0.0))
                     od.line([(px, 92), (px, py)], fill=DP.COL_AREA + (200,), width=2)
@@ -97,9 +101,11 @@ def pull(a, out, fnt):
                            % (name, 'right' if lr > 0 else 'left', f, GD.WIND_EVERY, at, live),
                            'dust: 0x1000009 x %d (size %g) on his floor, drifting in to the stand' % (
                                len(GD.DUST_Z[hold]), GD.DUST_SIZE),
-                           'cone: 0x1000001 at %s, size %g (its model keeps its own yellow / violet tint)' % (
-                               '/'.join(str(c) for c in GD.CONE_RGB), GD.CONE_SIZE[hold]),
-                           'magenta: the pull area (the hit capsule)'], fnt)
+                           ('cone: 0x%X (his own grey copy) at %s, size %g' if own else
+                            'cone: 0x%X at %s, size %g (its model keeps its own yellow / violet tint)') % (
+                               GD.CONE if own else GD.CONE_V284, '/'.join(str(c) for c in GD.CONE_RGB),
+                               GD.CONE_SIZE[hold]),
+                           'magenta: the pull area (the hit capsule)%s' % (', outlined' if own else '')], fnt)
                 tiles.append(im)
     sheet(tiles, 2, out + 'dspecial_pull.png')
 

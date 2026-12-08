@@ -183,16 +183,42 @@ def dummy(dr, v, x, y, col, label, fnt, face=None, row=0):
 
 
 # ------------------------------------------------------------------ v24: the stand's effects
+def own_fx(fighter):
+    """v28.5: his own bank in an install-shaped fighter folder (effect/gigamac/gigamac.010d0000), if there"""
+    b = os.path.join(fighter, 'effect', 'gigamac', 'gigamac.010d0000')
+    return b if os.path.isfile(b + '.efc') else None
+
+
+class Banks:
+    """v28.5: an effect id's bank by its bank number: 0x100 common, 0x349 Giga Mac's own (own_fx: .../gigamac.010d0000,
+    the pull's grey cone 0x3490000, tools/gigamac_grey_cone.py)"""
+    def __init__(self, common, own=None):
+        self.common, self.own = common, own
+
+    def of(self, gid):
+        if gid >> 16 == 0x349:
+            if self.own is None:
+                raise KeyError('effect 0x%X: Giga Mac\'s own bank (pass its path)' % gid)
+            return self.own
+        return self.common
+
+    def emitters(self, gid):
+        return self.of(gid).emitters(gid)
+
+    def model(self, gid):
+        return self.of(gid).model(gid)
+
+
 class StandFx:
     """the stand's effect scripts (script/animcmd/weapon/platinum/effect.bin) drawn with tools/fx_render.py as the
     nspecial preview draws his (gigamac_nspecial_preview: Bank, Fx, fx_parts): each Graphic_Effect on its bone 0
     (its place: LIFT over his floor, STAND_Z deep, x STAND_S, turned by its facing), placed once at its call (not
     following), LAST_EFFECT_SET_COLOR on the last; the particles simulated from the emitters' own data"""
-    def __init__(self, common_fx, effect_bin):
+    def __init__(self, common_fx, effect_bin, own_fx=None):
         import acmd
         import gigamac_nspecial_preview as NSP
         self.NSP = NSP
-        self.bank = NSP.Bank(common_fx)
+        self.bank = Banks(NSP.Bank(common_fx), NSP.Bank(own_fx) if own_fx else None)
         f = acmd.ACMDFile.load(effect_bin)
         self.scripts = {m: NSP.parse_script(acmd.fmt_script(f.scripts[acmd.crc('Platinum' + m)]))
                         for m in ('TapR', 'HoldR', 'TapL', 'HoldL')}
@@ -304,7 +330,8 @@ def frames(args, data):
     stand = Rig(os.path.join(args.fighter, 'model', 'platinum', 'c00'),
                 os.path.join(args.fighter, 'motion', 'platinum', 'main.pac'))
     fnt, big = font(13), font(17)
-    sfx = StandFx(args.common_fx, os.path.join(args.fighter, 'script', 'animcmd', 'weapon', 'platinum', 'effect.bin'))
+    sfx = StandFx(args.common_fx, os.path.join(args.fighter, 'script', 'animcmd', 'weapon', 'platinum', 'effect.bin'),
+                  own_fx(args.fighter))
     out = []
     for name, rows in (('tap', data['tap']), ('hold', data['hold']), ('slam', data['slam'])):
         v = View(55.0, 40.0, 3.2) if name != 'slam' else View(70.0, 45.0, 3.4)
@@ -415,7 +442,8 @@ def extras(args, data, base, only_v282=False):
     body = Rig(args.model, os.path.join(args.fighter, 'motion', 'body', 'main.pac'))
     stand = Rig(os.path.join(args.fighter, 'model', 'platinum', 'c00'),
                 os.path.join(args.fighter, 'motion', 'platinum', 'main.pac'))
-    sfx = StandFx(args.common_fx, os.path.join(args.fighter, 'script', 'animcmd', 'weapon', 'platinum', 'effect.bin'))
+    sfx = StandFx(args.common_fx, os.path.join(args.fighter, 'script', 'animcmd', 'weapon', 'platinum', 'effect.bin'),
+                  own_fx(args.fighter))
     fnt = font(15)
     hold_calls = sfx.calls(stand_plan(data['hold'], 80))
 
