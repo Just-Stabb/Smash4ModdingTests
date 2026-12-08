@@ -85,10 +85,10 @@ class NvTest
         var errors = new List<string>();
         int n = ACMD_INFO.OverrideInfo(args[0], errors);
         Check("Events.cfg loads with no errors", string.Join("; ", errors), "");
-        Check("commands", ACMD_INFO.CMD_NAMES.Count, 640);   // v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit and the Extra commands' two KB forms; v1.7.35: + Effect_Loop; v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.4.12: + Position_Place, Position_Offset_Get; v1.4.13: + Buffer_Clear, Buffer_Set; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
+        Check("commands", ACMD_INFO.CMD_NAMES.Count, 642);   // v1.7.41: + Hitbox_KB_Weight, Throw_KB_Weight; v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit and the Extra commands' two KB forms; v1.7.35: + Effect_Loop; v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.4.12: + Position_Place, Position_Offset_Get; v1.4.13: + Buffer_Clear, Buffer_Set; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
         Check("New_Var known: size 11, group", ACMD_INFO.CMD_SIZES[FighterVariable.NewVarIdent] + " " +
               ACMD_INFO.GetCategory(FighterVariable.NewVarIdent), "11 New Commands / Variables");
-        Check("commands with help", ACMD_INFO.CMD_HELP.Count, 63);       // v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit, the two KB forms (the Extra commands' help); v1.7.35: + Effect_Loop; Cementoss v2: + Float_Var_Compare, SET_FLOAT (the CEM_* variables); v1.7.32: + Sound_Effect, Transient_Sound_Effect, Stop_Sound_Effect (sound ids); v1.7.31: + Sword_Glow, Sword_Glow2 (their new trail texture ids); v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
+        Check("commands with help", ACMD_INFO.CMD_HELP.Count, 65);       // v1.7.41: + Hitbox_KB_Weight, Throw_KB_Weight; v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit, the two KB forms (the Extra commands' help); v1.7.35: + Effect_Loop; Cementoss v2: + Float_Var_Compare, SET_FLOAT (the CEM_* variables); v1.7.32: + Sound_Effect, Transient_Sound_Effect, Stop_Sound_Effect (sound ids); v1.7.31: + Sword_Glow, Sword_Glow2 (their new trail texture ids); v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
         Check("group help blocks", ACMD_INFO.GROUP_HELP.Count, 11);      // v1.7.0: + New Commands / Time & stage; v1.7.6: + New Commands / Effects
         LoadAliases(args[1]);
         Check("aliases loaded", FighterVariable.AliasCount > 500, true);
@@ -173,6 +173,20 @@ class NvTest
         Check("Hitbox_KB_Limit round-trips", Hex(Bytes(Compile(s.Deserialize()))), Hex(Bytes(s)));
         Check("Hitbox_KB_Limit shown", s.Deserialize().Split('\n')[0].Trim(), "Hitbox_KB_Limit(ID=0x0, KBMin=30, KBMax=75)");
         Check("Hitbox_KB_Limit: New Commands / Hitboxes & hits", ACMD_INFO.GetCategory(0xE7993974), "New Commands / Hitboxes & hits");
+        // ---- v1.7.41: Hitbox_KB_Weight(ID, Weight) / Throw_KB_Weight(Kind, Weight) (GigaMac v27,
+        //      tools/gigamac_uspec_cave.py): Weight a float or a variable (as Hitbox_KB_Limit's KBMin / KBMax)
+        s = Compile("Hitbox_KB_Weight(ID=2, Weight=100)\nHitbox_KB_Weight(ID=-1, Weight=0)\nThrow_KB_Weight(Kind=0, Weight=100)");
+        Check("Hitbox_KB_Weight / Throw_KB_Weight: 3 words each, their CRCs, the ID / Kind, a float (then the end marker)",
+              Hex(Bytes(s)), "1D8F8EED0000000242C800001D8F8EEDFFFFFFFF00000000209B836A0000000042C800005766F889");
+        Check("Hitbox_KB_Weight / Throw_KB_Weight round-trip", Hex(Bytes(Compile(s.Deserialize()))), Hex(Bytes(s)));
+        Check("Hitbox_KB_Weight shown", s.Deserialize().Split('\n')[0].Trim(), "Hitbox_KB_Weight(ID=0x2, Weight=100)");
+        s = Compile("Hitbox_KB_Weight(ID=2, Weight=VAR_3)\nThrow_KB_Weight(Kind=0, Weight=VAR_3|NEG)");
+        Check("Hitbox_KB_Weight / Throw_KB_Weight: Weight from a variable (VAR_3; |NEG) compiles to the variable's word",
+              ACMDCommand.IsHitboxVarWord(BitConverter.ToUInt32(Bytes(s).Skip(8).Take(4).Reverse().ToArray(), 0)) &&
+              ACMDCommand.IsHitboxVarWord(BitConverter.ToUInt32(Bytes(s).Skip(20).Take(4).Reverse().ToArray(), 0)), true);
+        Check("... and round-trips", Hex(Bytes(Compile(s.Deserialize()))), Hex(Bytes(s)));
+        Check("Hitbox_KB_Weight: New Commands / Hitboxes & hits", ACMD_INFO.GetCategory(0x1D8F8EED), "New Commands / Hitboxes & hits");
+        Check("Throw_KB_Weight: New Commands / Hitboxes & hits", ACMD_INFO.GetCategory(0x209B836A), "New Commands / Hitboxes & hits");
         // ---- v1.7.40: Status_Set_Hold(Target, Status, Hold, Frames) (status_trail v2); Status_Set keeps its 3 words
         s = Compile("Status_Set_Hold(Target=2, Status=0x59, Hold=1, Frames=8)\nStatus_Set(Target=12, Status=0x46)");
         Check("Status_Set_Hold: 5 words, its CRC, Target, Status, Hold, Frames; Status_Set still 3 (then the end marker)",

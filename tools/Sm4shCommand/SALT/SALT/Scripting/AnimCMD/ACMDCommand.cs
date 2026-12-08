@@ -148,6 +148,9 @@ namespace SALT.Moveset.AnimCMD
         // own CRCs, shown under the same names: the compiler picks the form by the parameter count), and
         // Hitbox_KB_Limit(ID, KBMin, KBMax). KBMin / KBMax take a variable too (read when the command runs: |NEG only).
         public const uint ExtraHitboxKBIdent = 0x9E2AF15B, ExtraExtHitboxKBIdent = 0xAA513C20, HitboxKBLimitIdent = 0xE7993974;
+        // v1.7.40 (GigaMac v27, tools/gigamac_uspec_cave.py): Hitbox_KB_Weight(ID, Weight) / Throw_KB_Weight(Kind,
+        // Weight): Weight takes a variable the same way (read when the command runs: |NEG only)
+        public const uint HitboxKBWeightIdent = 0x1D8F8EED, ThrowKBWeightIdent = 0x209B836A;
         public const int HitboxVarFirst = 3, HitboxVarCount = 6;
         public const uint HitboxVarFlagMask = 0x00F00000;
         public static readonly string[] HitboxVarFlags = { "FOLLOW", "WORLD", "NEG" };   // 0x00100000 << i
@@ -162,12 +165,13 @@ namespace SALT.Moveset.AnimCMD
         }
 
         /// <summary>A knockback limit parameter (KBMin / KBMax: the KB forms' last two, Hitbox_KB_Limit's 2nd and
-        /// 3rd): a float, or a variable.</summary>
+        /// 3rd) or a knockback weight (Hitbox_KB_Weight / Throw_KB_Weight's Weight): a float, or a variable.</summary>
         public static bool IsKBLimitField(uint ident, int index)
         {
             return ident == ExtraHitboxKBIdent && (index == 47 || index == 48) ||
                    ident == ExtraExtHitboxKBIdent && (index == 49 || index == 50) ||
-                   ident == HitboxKBLimitIdent && (index == 1 || index == 2);
+                   ident == HitboxKBLimitIdent && (index == 1 || index == 2) ||
+                   (ident == HitboxKBWeightIdent || ident == ThrowKBWeightIdent) && index == 1;
         }
 
         /// <summary>A word such a parameter reads as a variable (with its flags).</summary>

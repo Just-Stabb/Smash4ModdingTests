@@ -9,7 +9,8 @@ lucario_cave.py's args (made in a temporary directory when not given).
   chain's last word -> lk_clear, which ends on 0x02FB349C (outline_cave.clear_tail follows it); the panel chain
   mewtwo -> lucario -> the master's chain under Mewtwo (cementoss -> greninja -> trait badge -> game); the header holds
   the three words as they were; a rebuild over the patched one gives the same args; every other word as in MASTER
-  (but the region, Mewtwo's header word, the three hooks).
+  (but the region, Mewtwo's header word, the three hooks; and on a PATCHED with GigaMac v27's gigamac_uspec cave
+  over Lucario's, exactly that builder's words over MASTER + Lucario's).
 - PLAYER_KEEP through the real user_entry (the acmd_ext cave's, as every WorkModule float get / set reaches it): a
   write then a read gives the value back, per fighter entry; every form object of one entry (Lucario's, Mega
   Lucario's) the same value; another entry its own; a WorkModule no fighter has (an article's): 0, nothing kept;
@@ -74,7 +75,7 @@ def patched(master, out):
     return a
 
 
-def word_checks(mimg, img, a):
+def word_checks(mimg, img, a, limg=None):
     words, info = C.build_all(img)
     syms = info['syms']
     ms = LT.find(M.without(mimg).w)
@@ -95,6 +96,12 @@ def word_checks(mimg, img, a):
           (C.MAGIC, M.without(mimg).w(R.PANEL_VT), ms['hvv_next'], ct))
     check('words: rebuilt over itself, the same args', C.args(words), a)
     allowed = {s['hvv_zero'], ct, R.PANEL_VT}
+    import gigamac_uspec_cave as U
+    if limg is not None and U.present(img.w):     # a later cave over this one (GigaMac v27): exactly its builder's words
+        uw, _L, _s = U.build(limg.w)
+        check('words: GigaMac v27\'s gigamac_uspec over it: its builder\'s words',
+              ['0x%08X' % x for x, w in sorted(uw.items()) if img.w(x) != w][:5], [])
+        allowed |= set(uw)
     diff = []
     for lo, hi in ((0x04B70000, C.CAVE),):
         for x in range(lo, hi, 4):
@@ -322,7 +329,7 @@ def main():
         if len(sys.argv) == 2:
             os.rename(os.path.join(td, 'check.rpx'), out)
         img = K.Image(out)
-        syms, _s = word_checks(mimg, img, a)
+        syms, _s = word_checks(mimg, img, a, K.Image(out if len(sys.argv) == 2 else os.path.join(td, 'check.rpx')))
         var_checks(out, img, syms)
         panel_checks(out, syms)
     print('%d failure(s)' % len(FAILS))

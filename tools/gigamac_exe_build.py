@@ -43,6 +43,12 @@ Steps (fighters/gigamac/README.md "Executable"):
    0x13A no longer held over the hit's own reaction; the new command Status_Set_Hold (Target, Status, Hold
    0 auto / 1 always / 2 never, Frames); region status_trail, past v1's tables, which BASE carries). Mewtwo's cave is
    BASE's and untouched (no step hooks the panel chain).
+   (step11.rpx: GigaMac v24 - v26's executable, sha1 d23e83f5...)
+12. GigaMac v27, over Lucario's executable: 12a. tools/lucario_cave.py (Lucario aura v1.2, not Giga Mac's: step11.rpx
+   d23e83f5 -> 87ba777c, the executable the user runs with Lucario); 12b. tools/gigamac_uspec_cave.py (the knockback
+   weight commands Hitbox_KB_Weight / Throw_KB_Weight, and the up special's catch: the guard cave's slot 38 answers
+   0x162 too; region gigamac_uspec 0x04C1B000 - 0x04C1C000, past Lucario's 0x04C1A000 - 0x04C1B000).
+   (cross_f.rpx: GigaMac v27's executable, sha1 7ff4603c...)
 """
 import hashlib
 import json
@@ -245,10 +251,24 @@ def main():
     # 11. status_trail v2: damage reactions not held by default, Status_Set_Hold (region status_trail, past v1's tables)
     import status_trail_cave as ST
     args = ST.args_v2(K.Image(s10c).w)
-    final = os.path.join(work, 'cross_f.rpx')
-    patch(s10c, final, args, os.path.join(work, 'step11_status_trail_v2.args'))
+    s11 = os.path.join(work, 'step11.rpx')
+    patch(s10c, s11, args, os.path.join(work, 'step11_status_trail_v2.args'))
     drop(s10c)
-    print('cross_f.rpx sha1 %s' % sha1(final))
+    print('step11.rpx (GigaMac v24 - v26: d23e83f5) sha1 %s' % sha1(s11))
+
+    # 12a. Lucario aura v1.2's cave (the executable the user has: 87ba777c); 12b. GigaMac v27 (KB weight, 0x162 catch)
+    import lucario_cave as LC
+    words, _info = LC.build_all(K.Image(s11))
+    s12a = os.path.join(work, 'step12a.rpx')
+    patch(s11, s12a, LC.args(words), os.path.join(work, 'step12a_lucario.args'))
+    drop(s11)
+    print('step12a.rpx (Lucario aura v1.2: 87ba777c) sha1 %s' % sha1(s12a))
+    import gigamac_uspec_cave as U
+    args = U.args(K.Image(s12a).w)
+    final = os.path.join(work, 'cross_f.rpx')
+    patch(s12a, final, args, os.path.join(work, 'step12b_gigamac_uspec.args'))
+    drop(s12a)
+    print('cross_f.rpx (GigaMac v27) sha1 %s' % sha1(final))
 
 
 if __name__ == '__main__':

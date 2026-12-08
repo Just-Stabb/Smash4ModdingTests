@@ -145,6 +145,13 @@ def words_checks(patched, before):
     if HOLD.patched(pimg.w):  # v24's step 10c rewrote v15's `bne s43_lm` (gigamac_guard_hold_cave_test.py checks it)
         hold = HOLD.patches()
         p = {a: w for a, w in p.items() if not (a in hold and pimg.w(a) == hold[a][1])}
+    import gigamac_uspec_cave as U
+    if U.present(pimg.w):  # v27 re-pointed v15's slot-38 `bne s38_one` to its uh_s38 (0x162 accepted too)
+        import line_test_cave as LT
+        at = U._guard()[0]
+        p = {a: w for a, w in p.items() if a != at}
+        check('v27 (gigamac_uspec): slot 38\'s bne s38_one now a bne into its region (uh_s38)',
+              (pimg.w(at) >> 26, U.CAVE <= LT.bcdecode(at, pimg.w(at)) < U.LIMIT), (16, True))
     check('the patched executable has every word', [hex(a) for a, w in sorted(p.items()) if pimg.w(a) != w][:4], [])
     check('its vtable slots 0 / 42 / 43 / 38 name the hooked words',
           [hex(pimg.w(C.VTABLE + 0xC + 8 * s)) for s in (0, 42, 43, 38)],

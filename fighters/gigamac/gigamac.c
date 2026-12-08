@@ -396,6 +396,10 @@ void func_16(int arg0, int arg1)
     {
         return;
     }
+    if (gm_uh_blocked(arg0))    // v27: the up special once per airtime
+    {
+        return;
+    }
     if (global11)
     {
         (*global11)(arg0, arg1);
@@ -1846,6 +1850,7 @@ void func_82()
     gm_ss_quake_update(); // the side special throw's long quake (v16)
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
     gm_pl_update(); // v23: the down special's stand (its hold / tap, its pull, the lockout)
+    gm_uh_update(); // v27: the up special's use back (on the ground, hit, at the ledge, KO'd)
 }
 
 float func_83()
@@ -37682,15 +37687,7 @@ int func_2301()
 
 void func_2302()
 {
-    if (global18 == 0)
-    {
-        func_22(0x279, 0, 1.0f);
-    }
-    else
-    {
-        func_22(0x281, 0, 1.0f);
-    }
-    func_78(func_2303);
+    gm_uh_start(); // v27 (vanilla: SpecialHiStart / SpecialAirHiStart, then 0x163 at their end: func_2303)
 }
 
 void func_2303()
@@ -37704,7 +37701,7 @@ void func_2303()
 
 void func_2304()
 {
-    
+    gm_uh_end(); // v27
 }
 
 int func_2305()
@@ -38758,7 +38755,7 @@ int gm_ar_actions()
     {
         return gm_ar_go(0x155); // down special (ground Slip Counter)
     }
-    if (global24 & 0x4000 && func_72(global26))
+    if (global24 & 0x4000 && func_72(global26) && !gm_uh_blocked(0x154)) // v27: once per airtime
     {
         gm_ar_stop(0x1);
         return gm_ar_go(0x154); // up special: his own recovery, the air run ends
@@ -39988,7 +39985,15 @@ float gm_ss_fall() { return 0.6f; }            // the gentle fall while throwing
 float gm_ss_fall_acc() { return 0.025f; }      // its gravity
 float gm_ss_clamp() { return 0.5f; }           // a frame: his fall speed moves this much of the way to -gm_ss_fall()
 float gm_ss_x_brake() { return 0.06f; }        // his X speed slows by this a frame while throwing in the air
-int gm_ss_thrown() { return 0x7f; }            // the victim's motion: ThrownLw (the Throw status's 0x7c + 3)
+// the victim's motion: ThrownLw (the Throw status's 0x7c + 3); v27: the up special's hold (VAR_16 1): ThrownF (0x7c)
+int gm_ss_thrown()
+{
+    if (gm_uh_mode())
+    {
+        return 0x7c;
+    }
+    return 0x7f;
+}
 
 // the guard point's three shapes (the cave's group 2: the front of his core, the punching arm's upper arm, its
 // forearm and fist) on / off
@@ -40080,6 +40085,21 @@ int gm_ss_blow()
 // -1 if none is seen: the throw needs none, its link event goes to the linked fighter)
 int gm_ss_catch()
 {
+    if (!WorkModule(0x10, 0x21000011))
+    {
+        return 0;
+    }
+    WorkModule(0x2711, 0x21000011);
+    gm_ss_target = gm_ss_nearest(gm_ss_grab_x(), gm_ss_grab_y());
+    gm_vs(16, 0.0f); // v27: VAR_16 0: the side special's throw (1: the up special's hold)
+    func_16(0x15f, 0); // v24: the guard point stays on (0x160's end turns it off, 0x15F's main back on, the same frame)
+    return 0x1;
+}
+
+// the slot caught: the nearest fighter in the capture (0x3F / 0x40) within |dx| + |dy| of gm_ss_find() of the grab
+// point (gx forward of him, gy up); -1: none seen (v27: the side special's search, shared with the up special's catch)
+int gm_ss_nearest(float gx, float gy)
+{
     int s;
     int best;
     float x;
@@ -40089,15 +40109,10 @@ int gm_ss_catch()
     float bd;
     float hx;
     float hy;
-    if (!WorkModule(0x10, 0x21000011))
-    {
-        return 0;
-    }
-    WorkModule(0x2711, 0x21000011);
     best = -1;
     bd = gm_ss_find();
-    hx = PostureModuleF(0x1) + gm_ss_grab_x() * PostureModuleF(0);
-    hy = PostureModuleF(0x2) + gm_ss_grab_y();
+    hx = PostureModuleF(0x1) + gx * PostureModuleF(0);
+    hy = PostureModuleF(0x2) + gy;
     s = 0;
     while (s < 0x8)
     {
@@ -40116,9 +40131,7 @@ int gm_ss_catch()
         }
         s += 1;
     }
-    gm_ss_target = best;
-    func_16(0x15f, 0); // v24: the guard point stays on (0x160's end turns it off, 0x15F's main back on, the same frame)
-    return 0x1;
+    return best;
 }
 
 // 0x15F's init (slot 3): the catch hold, so the victim follows his ThrowN (CatchPull's func_1038)
@@ -40162,6 +40175,11 @@ void gm_ss_throw_air()
 // expression: the quake), in the air or on the ground
 void gm_ss_throw_start()
 {
+    if (gm_uh_mode()) // v27: the up special's hold
+    {
+        gm_uh_hold_start();
+        return;
+    }
     func_2248();
     gm_ss_link = 0;
     gm_ss_sit = global18;
@@ -40311,6 +40329,10 @@ void gm_ss_send()
 int gm_ss_throw_loop()
 {
     float vy;
+    if (gm_uh_mode()) // v27: the up special's hold, its finisher and its weak throw
+    {
+        return gm_uh_hold_loop();
+    }
     if (global18 != gm_ss_sit)
     {
         if (global18 == 0)
@@ -40365,6 +40387,695 @@ void gm_ss_throw_end()
     CatchModule(0x2711);
     KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
     KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    gm_vs(16, 0.0f); // v27: the up special's mode ends with the status
+    gm_vs(21, 0.0f);
+}
+
+// ===================================================================
+// GigaMac v27 (fighters/gigamac/README.md "GigaMac v27"): the up special is a leaping grab. The user: "For Giga Mac's
+// up special, I want him to do his jumpsquat animation blending into the moving portion of his dash grab animation.
+// The grab should be a real grab and the active frames should end once Giga Mac closes his arms in the whiffing
+// segment. The grab should have 3 angles similar to in the clips. The leap should add speed and set similar gravity to
+// the clips, but he should retain a small amount of it and he should not go into special fall from it but it should
+// only be usable once per airtime and come back when he's been hit, grabs ledge or is KO'd. When used on the ground
+// there should be a small area surrounding Giga Mac with dirt shockwaves and dust coming from the ground. When an
+// opponent is in that area they should be sent at a diagonal up angle towards giga mac with extra hitstun and connect
+// into the grab regardless of damage. A grabbed opponent should be held in front of his arm in the down air animation
+// looping while he gains a slight bounce upwards and forward regardless of what angle he started with and do his
+// landing animation to release them with a hit that buries them and a few frames later ends the bury into a hit that
+// sends the opponent at a 45 degree angle ... The final hit should ignore weight. The ground shockwave from the start
+// of the move should be frame 1 and short but able to hit opponents in the air"; "The ground shockwave from Up special
+// should make Giga Mac's grab turn around its direction hit if it hit an opponent behind him and suction the opponent
+// into the grab if they were put into hitstun from it"; "The successful grab should loop until an additional attack
+// input is pressed + forward, which makes Giga Mac do a weaker version of his forward throw with lower gravity and fall
+// speed. This should give him his up special use back if he's in the air"; "Opponents should not be able to mash out
+// of Giga Mac's special grabs".
+// - 0x154 -> 0x162 (func_2298, as vanilla), the whole leap in 0x162 (pre func_2301 kept: the situation and kinetics
+//   as they were, cliff check 4), motion 0x279 (SpecialHiStart's file: his JumpSquat, frames 0 - 13, blending in 3
+//   frames into CatchDash's lunge from its frame 4, its forward drift taken out: tools/gigamac_up_special.py), from
+//   frame 0 on the ground, gm_uh_air_start() in the air (a shorter squat). On the ground, move frame 1 (its main): the
+//   shockwave (gm_uh_wave: ids 0 ahead / 1 behind, 120 degrees with FacingRestrict 3 / 4, both toward him; KBG 0,
+//   BKB gm_uh_wave_bkb(): the same launch at any percent and weight; ground and air; out 2 frames) with dust, the
+//   shockwave and the ground's crack (EffectModule), a sound and a small quake. Move frame 2: the fighters in its area
+//   that are in hitstun (shields, dodges and intangible ones aren't) are its targets (VAR_18), their hitstun raised to
+//   gm_uh_stun(); hit only behind him (none ahead): he turns round (the leap and the grab mirrored).
+// - The suction: from motion frame gm_uh_pull_from() each target is moved toward his grab point (gm_uh_grab_x() ahead,
+//   gm_uh_grab_y() up: inside the grab box), reaching it by motion frame gm_uh_pull_at() and held there while the
+//   box is out; let go when it leaves hitstun, reaches a ledge or is KO'd, when the grab connects (one fighter is
+//   caught; the others keep their hitstun and the launch's speed) and when the box goes.
+// - The leap: motion frame gm_uh_takeoff() (the squat's end): the angle by the stick then (up: gm_uh_ang(1) 60, forward:
+//   gm_uh_ang(2) 32, else gm_uh_ang(0) 45 degrees), gm_uh_speed() along it, his gravity gm_uh_grav() while he rises; at
+//   the apex his X speed x gm_uh_keep() and his own gravity and air control back. VAR_15: used this airtime (set on the
+//   take-off; cleared on the ground, at the ledge, in a hit or the capture, at a KO: gm_uh_update); while it is set in
+//   the air func_16 refuses 0x154 (gm_uh_blocked). No FallSpecial: the motion's end is Fall (Wait on the ground), a
+//   landing after the take-off Landing (0x16).
+// - The grab box: the game script's Extended_Grab_Collision (TargetStatus 0x3F) on motion frames gm_uh_grab_on() -
+//   gm_uh_grab_off() - 1 (CatchDash 8 - 15: the arms closed on 15). The exe (tools/gigamac_uspec_cave.py) answers the
+//   capture in 0x162 as the side special's punch's (flag 0x21000011): gm_uh_catch -> 0x15F with VAR_16 1.
+// - 0x15F with VAR_16 1 (gm_uh_hold_*; the side special's code untouched with VAR_16 0): the victim sent to Thrown
+//   (ThrownF, rate 0: held still) on its first frame, so there is no mash: Thrown has no escape. He bounces (up
+//   gm_uh_bounce_y(), forward gm_uh_bounce_x() whatever the leap's angle) and falls with his own gravity, motion 0x275
+//   (SpecialHi's file: AttackAirLw's frames 10 - 14 back and forth, the victim on ThrowN in front of his fist) looped,
+//   until
+//   - a landing: the finisher (VAR_21 1, motion 0x281: SpecialAirHiStart's file, LandingAirLw): its game script
+//     releases the victim (Throw_Applier, frame 1: no launch), the MSC puts it on his floor in front of him (frame 2),
+//     the bury hit (ground only, frames 2 - 6), then the launch (frame 12: 45 degrees, Hitbox_KB_Weight 100);
+//   - attack + forward (gm_uh_fwd()): the weak forward throw (VAR_21 2, motion 0x291: SpecialAirLwHit's file, his
+//     ThrowF; the game script his forward throw at 0.65 of its damage, KBG and BKB: tools/gigamac_up_special.py WEAK), with gm_uh_weak_g() of his
+//     gravity and max fall while it plays; in the air it gives the up special back (VAR_15 0), once an airtime (VAR_17);
+//   - his being hit / KO'd (0x15F's end lets the catch go), the victim KO'd (Fall).
+// VARs (gm_v: none are globals; all reset at a KO): VAR_6 1 started on the ground, VAR_7 the leap's angle, VAR_15 the
+// use, VAR_16 0x15F's mode, VAR_17 the weak throw's give-back used, VAR_18 the shockwave's targets (bit s: slot s),
+// VAR_19 move frames in 0x162 (1 on its main), VAR_20 the leap's phase (0 squat, 1 rising, 2 past the apex), VAR_21
+// the hold's phase (0 hold, 1 finisher, 2 weak throw), VAR_22 the shockwave's boxes out, VAR_23 the phase's frames
+// ===================================================================
+float gm_uh_air_start() { return 6.0f; }     // the air version's motion start (8 frames of squat: his air jumpsquat)
+float gm_uh_takeoff() { return 14.0f; }      // the leap: motion frame (the end of his 14-frame jumpsquat)
+float gm_uh_speed() { return 5.9f; }         // the leap's speed (the clips: README "GigaMac v27")
+float gm_uh_grav() { return 0.42f; }         // its gravity while he rises: at 45 degrees the apex 9 frames after the
+//                                              take-off, 18.6 up (0.6 of his height; the clips 0.55 - 0.9), 42 ahead
+float gm_uh_keep() { return 0.15f; }         // the X speed kept at the apex
+float gm_uh_stick() { return 0.5f; }         // the stick's tilt that picks the up / forward angle
+int gm_uh_ang(int k)                         // 0 neutral (and back), 1 up, 2 forward (degrees)
+{
+    if (k == 0x1)
+    {
+        return 60;
+    }
+    if (k == 0x2)
+    {
+        return 32;
+    }
+    return 45;
+}
+float gm_uh_cos(int k)
+{
+    if (k == 0x1)
+    {
+        return 0.5f;
+    }
+    if (k == 0x2)
+    {
+        return 0.8480481f;
+    }
+    return 0.70710678f;
+}
+float gm_uh_sin(int k)
+{
+    if (k == 0x1)
+    {
+        return 0.8660254f;
+    }
+    if (k == 0x2)
+    {
+        return 0.5299193f;
+    }
+    return 0.70710678f;
+}
+float gm_uh_air_g() { return 0.04f; }        // the air squat: his fall stopped, this gravity
+float gm_uh_air_brake() { return 0.06f; }    // ... his X speed slowing
+// the shockwave (move frame 1 on the ground, 2 frames): ids 0 ahead (FacingRestrict 3) / 1 behind (4), 120 degrees
+// (up and back: toward him), KBG 0 (knockback = BKB at any percent and weight), capsules along his floor from
+// gm_uh_wave_z0() to gm_uh_wave_z1() each way, gm_uh_wave_y() up, radius gm_uh_wave_r(); ground and air
+float gm_uh_wave_dmg() { return 3.0f; }
+int gm_uh_wave_ang() { return 120; }
+int gm_uh_wave_bkb() { return 40; }          // knockback 40: 1.2 a frame, 16 frames of hitstun (raised below)
+float gm_uh_wave_r() { return 10.0f; }
+float gm_uh_wave_y() { return 6.0f; }
+float gm_uh_wave_z0() { return 3.0f; }
+float gm_uh_wave_z1() { return 18.0f; }      // its reach: 28 each way, 16 up
+float gm_uh_area_x() { return 30.0f; }       // the targets: |dx| <= this
+float gm_uh_area_lo() { return -8.0f; }      // ... their feet from this under his
+float gm_uh_area_hi() { return 22.0f; }      // ... to this over them
+float gm_uh_stun() { return 30.0f; }         // the targets' hitstun from move frame 2 (to the box's end and past it)
+float gm_uh_fx() { return 1.4f; }            // the dust's / shockwave's size
+int gm_uh_quake() { return 2; }
+float gm_uh_pull_from() { return 6.0f; }     // the suction: from this motion frame
+float gm_uh_pull_at() { return 19.0f; }      // ... at the grab point by this one
+float gm_uh_grab_on() { return 18.0f; }      // the grab box (the game script's): motion frames 18 - 25
+float gm_uh_grab_off() { return 26.0f; }
+float gm_uh_grab_x() { return 13.0f; }       // his grab point (a target's feet there: its body in the box)
+float gm_uh_grab_y() { return -2.0f; }
+float gm_uh_hover_y() { return 6.0f; }       // before the take-off the pull's point this far up (in front of his waist:
+//                                              the targets kept off their floor, in the air, until the leap lifts them)
+float gm_uh_find_y() { return 6.0f; }        // the catch's search point (the side special's: 8 ahead, 6 up)
+// the hold
+float gm_uh_bounce_x() { return 0.8f; }
+float gm_uh_bounce_y() { return 1.6f; }
+float gm_uh_fwd() { return 0.5f; }           // attack + the stick this far forward: the weak throw
+float gm_uh_weak_g() { return 0.5f; }        // the weak throw's gravity and max fall (x his)
+float gm_uh_bury_x() { return 14.0f; }       // the finisher: the victim put on his floor this far ahead (frame 2)
+int gm_uh_bury_at() { return 2; }
+
+int gm_uh_mode() { return gm_vi(16) == 0x1; }
+
+// func_16: 0x154 refused in the air while the up special is used (VAR_15)
+int gm_uh_blocked(int st)
+{
+    return st == 0x154 && global18 == 0x2 && gm_vi(15) == 0x1;
+}
+
+// every frame (func_82): the use back (VAR_15, and the weak throw's give-back VAR_17) on the ground (not in 0x162:
+// before the take-off), in a hit (the damage statuses 0x45 - 0x4C, 0x13A) or the capture / a throw (0x3F - 0x44), at the ledge
+// (0x72 - 0x7A), KO'd (0xB1 / 0xB2)
+void gm_uh_update()
+{
+    int st;
+    if (gm_vi(15) == 0 && gm_vi(17) == 0)
+    {
+        return;
+    }
+    st = global4;
+    if ((global18 == 0 && st != 0x162) || (st >= 0x3f && st <= 0x4c) || st == 0x13a || (st >= 0x72 && st <= 0x7a)
+        || st == 0xb1 || st == 0xb2)
+    {
+        gm_vs(15, 0.0f);
+        gm_vs(17, 0.0f);
+    }
+}
+
+// the jab (0x25: his one jab, Jab 3's motion, and its repeats) is solid as the walk (gm_solid_update)
+int gm_sl_jab()
+{
+    return global4 == 0x25;
+}
+
+void gm_uh_box(int id, float z0, float z1, int fr)
+{
+    gm_dl_box(id, gm_uh_wave_dmg(), gm_uh_wave_ang(), 0, gm_uh_wave_bkb(), gm_uh_wave_r(), gm_uh_wave_y(), z0,
+              gm_uh_wave_y(), z1, 0x3, fr);
+}
+
+// move frame 1 on the ground: the shockwave's boxes, its effects (dust, the shockwave, the ground's crack: common 0x6,
+// 0x1 and 0x38, on his feet), its sound and quake
+void gm_uh_wave()
+{
+    float x;
+    float y;
+    gm_uh_box(0, gm_uh_wave_z0(), gm_uh_wave_z1(), 0x3);
+    gm_uh_box(0x1, -gm_uh_wave_z0(), -gm_uh_wave_z1(), 0x4);
+    gm_vs(22, 1.0f);
+    x = PostureModuleF(0x1);
+    y = PostureModuleF(0x2);
+    EffectModule(0x3, 0x1000006, x, y, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);
+    EffectModule(0x3, 0x1000001, x, y + 1.0f, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);
+    EffectModule(0x3, 0x1000038, x, y, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);
+    SoundModule(0x2710, 0x120);
+    CameraModule(0x3, gm_uh_quake());
+}
+
+void gm_uh_wave_off()
+{
+    if (gm_vi(22))
+    {
+        AttackModule(0x2718, 0);
+        AttackModule(0x2718, 0x1);
+        gm_vs(22, 0.0f);
+    }
+}
+
+// in the shockwave's area: its feet within gm_uh_area_x() across and gm_uh_area_lo() - gm_uh_area_hi() up of his
+int gm_uh_in(int s)
+{
+    float dx;
+    float dy;
+    dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1);
+    dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2);
+    return func_13(dx) <= gm_uh_area_x() && dy >= gm_uh_area_lo() && dy <= gm_uh_area_hi();
+}
+
+int gm_uh_stunned(int s)
+{
+    return WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0.5f;
+}
+
+// move frame 2: the targets (in its area, in hitstun: the shockwave's hit), their hitstun raised; only behind him:
+// he turns round (PostureModule 1 / 2: the facing and the model; the leap and the grab box follow the facing)
+void gm_uh_targets()
+{
+    int s;
+    int tg;
+    int ahead;
+    int behind;
+    float dx;
+    s = 0;
+    tg = 0;
+    ahead = 0;
+    behind = 0;
+    while (s < 0x8)
+    {
+        if (gm_pl_other(s) && !gm_pl_ledge(s) && gm_uh_in(s) && gm_uh_stunned(s))
+        {
+            tg = tg | gm_pl_bit(s);
+            if (WorkModuleF(0, 0x0f000058 + 0x8 * s) < gm_uh_stun())
+            {
+                WorkModule(0, gm_uh_stun(), 0x0f000058 + 0x8 * s);
+            }
+            dx = (WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1)) * PostureModuleF(0);
+            if (dx >= 0.0f)
+            {
+                ahead = 0x1;
+            }
+            else
+            {
+                behind = 0x1;
+            }
+        }
+        s += 1;
+    }
+    gm_vs(18, (float)tg);
+    if (behind && !ahead)
+    {
+        PostureModule(0x1);
+        PostureModule(0x2);
+    }
+}
+
+// the suction (motion frame f): each target toward his grab point (where it will be after his move this frame: his
+// speed added), there by gm_uh_pull_at() (1 / the frames left of the way a frame), then held there; before the take-off
+// the point gm_uh_hover_y() up (his grab point is under his floor then: the targets kept in the air, in front of him);
+// facing him. Let go: out of hitstun, at the ledge, gone
+void gm_uh_pull(float f)
+{
+    int s;
+    int tg;
+    float px;
+    float py;
+    float x;
+    float y;
+    float k;
+    tg = gm_vi(18);
+    px = PostureModuleF(0x1) + gm_uh_grab_x() * PostureModuleF(0) + KineticModuleF(0, 0x1);
+    py = PostureModuleF(0x2) + gm_uh_grab_y() + KineticModuleF(0x1, 0x1);
+    if (global18 == 0)
+    {
+        py = PostureModuleF(0x2) + gm_uh_hover_y();
+    }
+    k = 1.0f;
+    if (f < gm_uh_pull_at() - 1.0f)
+    {
+        k = 1.0f / (gm_uh_pull_at() - f);
+    }
+    s = 0;
+    while (s < 0x8)
+    {
+        if (tg & gm_pl_bit(s))
+        {
+            if (!gm_pl_other(s) || gm_pl_ledge(s) || !gm_uh_stunned(s))
+            {
+                tg = tg & (0xff - gm_pl_bit(s));
+            }
+            else
+            {
+                x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+                y = WorkModuleF(0, 0x0f000021 + 0x4 * s);
+                WorkModule(0, x + (px - x) * k, 0x0f000020 + 0x4 * s);
+                WorkModule(0, y + (py - y) * k, 0x0f000021 + 0x4 * s);
+                if (PostureModuleF(0x1) >= x)
+                {
+                    WorkModule(0, (float)(s + 0x1), 0x0f0003ce);     // SLOT_FACE: + right (toward him)
+                }
+                else
+                {
+                    WorkModule(0, (float)(-(s + 0x1)), 0x0f0003ce);
+                }
+            }
+        }
+        s += 1;
+    }
+    gm_vs(18, (float)tg);
+}
+
+// the air squat's kinetics: FALL, no stick drift and no motion speed, his X speed braked, his fall stopped, a light
+// gravity
+void gm_uh_air_squat()
+{
+    KineticModule(0, 0x13);
+    GroundModule(0x2710, 0x5);
+    KineticModule(0x11, 0x2, 0, 0);
+    KineticModule(0xc, 0x2);
+    KineticModule(0x11, 0, 0, 0);
+    KineticModule(0xc, 0);
+    KineticModule(0x11, 0x3, KineticModuleF(0, 0x1), 0);
+    KineticModule(0x10, 0x3, gm_uh_air_brake(), 0);
+    KineticModule(0xb, 0x3);
+    KineticModule(0xf, 0x1, -gm_uh_air_g());
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    KineticModule(0x11, 0x1, 0.0f);
+}
+
+void gm_uh_ground()
+{
+    KineticModule(0, 0xf);
+    func_20(0);
+    GroundModule(0x2710, 0x2);
+}
+
+// 0x162's main (move frame 1)
+void gm_uh_start()
+{
+    sv_set_mem(0x1, 0x3, 0x15f, gm_ss_throw_init); // the catch hold on the way into 0x15F (as 0x160's main)
+    WorkModule(0x2711, 0x21000011);
+    gm_vs(16, 0.0f);
+    gm_vs(18, 0.0f);
+    gm_vs(19, 1.0f);
+    gm_vs(20, 0.0f);
+    gm_vs(22, 0.0f);
+    gm_vs(7, 0.0f);
+    gm_ss_sit = global18;
+    if (global18 == 0)
+    {
+        gm_vs(6, 1.0f);
+        func_22(0x279, 0, 1.0f);
+        gm_uh_ground();
+        gm_uh_wave();
+    }
+    else
+    {
+        gm_vs(6, 0.0f);
+        func_22(0x279, gm_uh_air_start(), 1.0f);
+        gm_uh_air_squat();
+    }
+    func_78(gm_uh_loop);
+}
+
+// the take-off: the angle by the stick, the speed along it, the rising gravity; used this airtime
+void gm_uh_leap()
+{
+    int k;
+    float lr;
+    float sx;
+    float sy;
+    lr = PostureModuleF(0);
+    sx = global48 * lr;
+    sy = ControlModuleF(0x1);
+    k = 0;
+    if (sy > gm_uh_stick() && sy >= sx)
+    {
+        k = 0x1;
+    }
+    else if (sx > gm_uh_stick())
+    {
+        k = 0x2;
+    }
+    gm_vs(7, (float)gm_uh_ang(k));
+    gm_vs(15, 1.0f);
+    gm_vs(20, 1.0f);
+    if (global18 == 0)                           // the take-off's dust (from the ground)
+    {
+        EffectModule(0x3, 0x1000006, PostureModuleF(0x1), PostureModuleF(0x2), 0, 0, 0, 0, 1.0f, 0, 0xffffffff);
+    }
+    func_20(0x2);
+    gm_ss_sit = 0x2;
+    GroundModule(0x2710, 0x5);
+    KineticModule(0, 0x13);
+    KineticModule(0x11, 0x2, 0, 0);
+    KineticModule(0xc, 0x2);
+    KineticModule(0x11, 0, 0, 0);
+    KineticModule(0xc, 0);
+    KineticModule(0x11, 0x3, lr * gm_uh_speed() * gm_uh_cos(k), 0);
+    KineticModule(0x10, 0x3, 0, 0);
+    KineticModule(0xb, 0x3);
+    KineticModule(0xf, 0x1, -gm_uh_grav());
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    KineticModule(0x11, 0x1, gm_uh_speed() * gm_uh_sin(k));
+}
+
+// the apex: X x gm_uh_keep(), his own gravity, his air control (energy 2) back
+void gm_uh_apex()
+{
+    gm_vs(20, 2.0f);
+    KineticModule(0x11, 0x3, KineticModuleF(0xa, 0x3) * gm_uh_keep(), 0);
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    KineticModule(0x11, 0x2, 0, 0);
+    KineticModule(0xb, 0x2);
+}
+
+// the catch (the exe's flag 0x21000011 from the grab box): the nearest fighter in the capture; the others let go;
+// -> 0x15F in the up special's mode
+int gm_uh_catch()
+{
+    if (!WorkModule(0x10, 0x21000011))
+    {
+        return 0;
+    }
+    WorkModule(0x2711, 0x21000011);
+    gm_ss_target = gm_ss_nearest(gm_uh_grab_x(), gm_uh_find_y());
+    gm_vs(18, 0.0f);
+    gm_vs(16, 1.0f);
+    func_16(0x15f, 0);
+    return 0x1;
+}
+
+// 0x162 every frame. 1: the status changed
+int gm_uh_loop()
+{
+    float f;
+    int t;
+    int ph;
+    t = gm_vi(19) + 0x1;
+    gm_vs(19, (float)t);
+    f = MotionModuleF(0x1);
+    ph = gm_vi(20);
+    if (gm_uh_catch())
+    {
+        return 0x1;
+    }
+    if (t == 0x2 && gm_vi(6))
+    {
+        gm_uh_targets();
+    }
+    if (t >= 0x3)
+    {
+        gm_uh_wave_off();
+    }
+    if (global18 != gm_ss_sit)                 // (gm_ss_sit: the situation his kinetics were last set for)
+    {
+        if (ph > 0 && global18 == 0)
+        {
+            func_16(0x16, 0);                     // a landing after the take-off: Landing (no special fall)
+            return 0x1;
+        }
+        if (global18 == 0)                        // the air squat lands / the ground squat's floor goes: the move
+        {                                         // goes on
+            gm_uh_ground();
+        }
+        else if (ph == 0)
+        {
+            gm_uh_air_squat();
+        }
+        gm_ss_sit = global18;
+    }
+    if (ph == 0 && f >= gm_uh_takeoff())
+    {
+        gm_uh_leap();
+        ph = 0x1;
+    }
+    else if (ph == 0x1 && KineticModuleF(0x1, 0x1) <= 0.0f)
+    {
+        gm_uh_apex();
+        ph = 0x2;
+    }
+    if (gm_vi(18))
+    {
+        if (f >= gm_uh_grab_off())
+        {
+            gm_vs(18, 0.0f);                      // the box gone: let go
+        }
+        else if (f >= gm_uh_pull_from())
+        {
+            gm_uh_pull(f);
+        }
+    }
+    if (MotionModule(0x2712))
+    {
+        if (global18 == 0)
+        {
+            func_16(0, 0);
+        }
+        else
+        {
+            func_16(0xe, 0);
+        }
+        return 0x1;
+    }
+    return 0;
+}
+
+// 0x162's end: the shockwave's boxes, the targets, his gravity and air control as Fall's
+void gm_uh_end()
+{
+    gm_uh_wave_off();
+    gm_vs(18, 0.0f);
+    gm_vs(20, 0.0f);
+    WorkModule(0x2711, 0x21000011);
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    KineticModule(0xb, 0x2);
+}
+
+// ---- 0x15F in the up special's mode (VAR_16 1)
+// the hold's air kinetics: no stick drift, the bounce, his gravity (x g) and max fall (x g)
+void gm_uh_hold_air(float vx, float vy, float g)
+{
+    KineticModule(0, 0x13);
+    func_20(0x2);
+    GroundModule(0x2710, 0x5);
+    KineticModule(0x11, 0x2, 0, 0);
+    KineticModule(0xc, 0x2);
+    KineticModule(0x11, 0, 0, 0);
+    KineticModule(0xc, 0);
+    KineticModule(0x11, 0x3, vx, 0);
+    KineticModule(0x10, 0x3, 0, 0);
+    KineticModule(0xb, 0x3);
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018) * g);
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019) * g);
+    KineticModule(0x11, 0x1, vy);
+}
+
+// 0x15F's main: the hold. On the ground too (a catch before leaving it): the bounce takes him up, the landing finishes
+void gm_uh_hold_start()
+{
+    func_2248();
+    gm_ss_link = 0;
+    gm_ss_ph = -3;
+    gm_ss_act = 0;
+    WorkModule(0x2711, 0x21000010);
+    gm_ss_guard_set(0);
+    WorkModule(0, 0.0f, 0x1000006);              // the victim's ThrownF at rate 0: held still
+    gm_vs(21, 0.0f);
+    gm_vs(23, 0.0f);
+    func_22(0x275, 0, 1.0f);
+    gm_uh_hold_air(PostureModuleF(0) * gm_uh_bounce_x(), gm_uh_bounce_y(), 1.0f);
+    gm_ss_sit = 0x2;
+    ControlModule(0x2714, 0x11, 0);
+    func_78(gm_ss_throw_loop);
+}
+
+// the finisher (a landing in the hold): the ground's kinetics, SpecialAirHiStart's file (LandingAirLw): its game
+// script releases, buries and launches
+void gm_uh_finish_start()
+{
+    gm_vs(21, 1.0f);
+    gm_vs(23, 0.0f);
+    gm_ss_throw_ground();
+    gm_ss_sit = 0;
+    func_22(0x281, 0, 1.0f);
+}
+
+// the weak forward throw (attack + forward in the hold): SpecialAirLwHit's file (ThrowF); in the air his gravity and
+// max fall x gm_uh_weak_g() and the up special given back (once an airtime)
+void gm_uh_weak_start()
+{
+    float vy;
+    gm_vs(21, 2.0f);
+    gm_vs(23, 0.0f);
+    func_22(0x291, 0, 1.0f);
+    if (global18 == 0)
+    {
+        gm_ss_throw_ground();
+        gm_ss_sit = 0;
+        return;
+    }
+    vy = KineticModuleF(0x1, 0x1);
+    if (vy < -WorkModuleF(0, 0x3000019) * gm_uh_weak_g())
+    {
+        vy = -WorkModuleF(0, 0x3000019) * gm_uh_weak_g();
+    }
+    gm_uh_hold_air(KineticModuleF(0xa, 0x3), vy, gm_uh_weak_g());
+    gm_ss_sit = 0x2;
+    if (gm_vi(17) == 0)
+    {
+        gm_vs(15, 0.0f);
+        gm_vs(17, 1.0f);
+    }
+}
+
+// the victim (gm_ss_target's slot) KO'd
+int gm_uh_victim_gone()
+{
+    float st;
+    if (gm_ss_target < 0)
+    {
+        return 0;
+    }
+    st = WorkModuleF(0, 0x0f0000a0 + 0x8 * (gm_ss_target + 0x3) + 0x2);
+    return st == 177.0f || st == 178.0f;
+}
+
+// 0x15F every frame in the up special's mode. 1: the status changed
+int gm_uh_hold_loop()
+{
+    int ph;
+    int t;
+    float lr;
+    ph = gm_vi(21);
+    t = gm_vi(23) + 0x1;
+    gm_vs(23, (float)t);
+    if (gm_ss_link == 0 && global9 >= 1.0f)
+    {
+        gm_ss_send();                            // the victim to Thrown (ThrownF, rate 0): no escape from here
+    }
+    lr = PostureModuleF(0);
+    if (ph == 0)
+    {
+        if (gm_uh_victim_gone())
+        {
+            func_16(0xe, 0);
+            return 0x1;
+        }
+        if (global18 == 0 && t > 0x1)
+        {
+            gm_uh_finish_start();
+            return 0;
+        }
+        if (gm_ss_link && ControlModule(0x2710, 0) && global48 * lr >= gm_uh_fwd())
+        {
+            gm_uh_weak_start();
+            return 0;
+        }
+        if (MotionModule(0x2712))
+        {
+            func_22(0x275, 0, 1.0f);             // the loop
+        }
+        return 0;
+    }
+    if (global18 != gm_ss_sit)                   // a landing / the ground going: the status stays
+    {
+        if (global18 == 0)
+        {
+            gm_ss_throw_ground();
+        }
+        else if (ph == 0x2)
+        {
+            gm_uh_hold_air(KineticModuleF(0xa, 0x3), KineticModuleF(0x1, 0x1), gm_uh_weak_g());
+        }
+        else
+        {
+            gm_uh_hold_air(KineticModuleF(0xa, 0x3), KineticModuleF(0x1, 0x1), 1.0f);
+        }
+        gm_ss_sit = global18;
+    }
+    if (ph == 0x1 && t == gm_uh_bury_at() && gm_ss_target >= 0 && !gm_uh_victim_gone())
+    {
+        // the released victim on his floor in front of him, in the bury hit's reach
+        WorkModule(0, PostureModuleF(0x1) + lr * gm_uh_bury_x(), 0x0f000020 + 0x4 * gm_ss_target);
+        WorkModule(0, PostureModuleF(0x2), 0x0f000021 + 0x4 * gm_ss_target);
+    }
+    if (MotionModule(0x2712))
+    {
+        if (global18 == 0)
+        {
+            func_16(0, 0);
+        }
+        else
+        {
+            func_16(0xe, 0);
+        }
+        return 0x1;
+    }
+    return 0;
 }
 
 // ===================================================================
@@ -40482,7 +41193,7 @@ void gm_solid_update()
     float r;
     float t;
     float lim;
-    if (global4 != 0x1 && global4 != 0x2)
+    if (global4 != 0x1 && global4 != 0x2 && !gm_sl_jab()) // v27: the jab too
     {
         gm_sl_seen = 0;
         gm_sl_push = 0;

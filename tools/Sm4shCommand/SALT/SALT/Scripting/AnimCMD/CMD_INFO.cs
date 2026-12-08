@@ -185,7 +185,9 @@ namespace SALT.Moveset.AnimCMD
             {0x9E2AF15B,50},
             {0xAA513C20,52},
             {0xE7993974,4},
-            {0xC656BBA0,5}
+            {0xC656BBA0,5},
+            {0x1D8F8EED,3},
+            {0x209B836A,3}
         };
         #endregion
         #region Names
@@ -831,6 +833,8 @@ namespace SALT.Moveset.AnimCMD
             {0xAA513C20,"Extra_Extended_Special_Hitbox"},
             {0xE7993974,"Hitbox_KB_Limit"},
             {0xC656BBA0,"Status_Set_Hold"},
+            {0x1D8F8EED,"Hitbox_KB_Weight"},
+            {0x209B836A,"Throw_KB_Weight"},
         };
         #endregion
         #region Params
@@ -1478,6 +1482,8 @@ namespace SALT.Moveset.AnimCMD
             {0xAA513C20,"0,0,0,1,0,0,0,0,1,1,1,1,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,0,1,0,1,1,1"},
             {0xE7993974,"0,1,1"},
             {0xC656BBA0,"0,0,0,0"},
+            {0x1D8F8EED,"0,1"},
+            {0x209B836A,"0,1"},
         };
         #endregion
         #region syntax
@@ -2123,6 +2129,8 @@ namespace SALT.Moveset.AnimCMD
             {0xAA513C20,"ID,Part,Bone,Damage,Angle,KBG,FKB,BKB,Size,X,Y,Z,Effect,Trip,Hitlag,SDI,Clang,Rebound,ShieldDamage,SFXLevel,SFXType,Ground/Air,Direct/Indirect,Type,HitBits,Unk41,CollisionPart,NoScale,Shieldable,Reflectable,Absorbable,Rehit,IgnoreInvuln,HitAllStates,FacingRestrict,NoGrabRelease,TeamDamage,DisableHitlag,NoGFX,Flinchless,X2,Y2,Z2,HitstunMul,HitstopMul,HitstopFrames,SelfHitstopMul,SelfHitstopFrames,DIMul,KBMin,KBMax"},
             {0xE7993974,"ID,KBMin,KBMax"},
             {0xC656BBA0,"Target,Status,Hold,Frames"},
+            {0x1D8F8EED,"ID,Weight"},
+            {0x209B836A,"Kind,Weight"},
         };
         #endregion
 
@@ -2770,6 +2778,8 @@ namespace SALT.Moveset.AnimCMD
             {0xAA513C20,"Extra_Extended_Special_Hitbox with KBMin, KBMax at the end (51 parameters): its hits' knockback held between KBMin and KBMax (0 = no limit). Needs exe_v46z_ui13 / gkb24 or later (tools/hitbox_kb_cave.py); the 49-parameter form is unchanged."},
             {0xE7993974,"Sets a knockback minimum and cap for an existing hitbox (any hitbox command's, Extra or not): its hits give between KBMin and KBMax knockback (0 = no limit; 0, 0 clears them). Hitstun and the launch follow. Lasts while that hitbox is out. New command: needs the patched cross_f.rpx (tools/hitbox_kb_cave.py, exe_v46z_ui13 / gkb24)."},
             {0xC656BBA0,"Status_Set with a choice of hold: whether the requested status is held against the status the target's hit gives it (auto / always / never) and for how many frames. New command: needs the patched cross_f.rpx (tools/status_trail_cave.py v2, StatusSet_damage_fix and later)."},
+            {0x1D8F8EED,"Makes an existing hitbox knock back every target as if it weighed Weight (100: ignores weight). Only the weight term changes: damage, KBG, BKB, set knockback, rage, crouch cancel and Hitbox_KB_Limit apply as before. Lasts while the hitbox is out (a new hitbox command with the ID and other numbers ends it), so issue it after the hitbox. New command: needs the patched cross_f.rpx (tools/gigamac_uspec_cave.py, GigaMac v27)."},
+            {0x209B836A,"Makes a throw (the data Throw_Specifier set for Kind) knock back the thrown fighter as if it weighed Weight (100: ignores weight). Issue it after the Throw_Specifier, before the Throw_Applier; the next Throw_Specifier of the Kind with other numbers ends it. New command: needs the patched cross_f.rpx (tools/gigamac_uspec_cave.py, GigaMac v27)."},
         };
         #endregion
         /// <summary>

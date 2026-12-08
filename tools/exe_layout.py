@@ -69,6 +69,10 @@ REGIONS = [
      'Lucario\'s Aura Charges: PLAYER_KEEP (user variable 0x3CF, a float per player kept through KOs and the form '
      'change, on hv_var\'s chain; emptied on the clear-all chain) and the damage panel\'s aura level (under Mewtwo\'s '
      'hook); the text grows to here'),
+    ('gigamac_uspec', 0x04C1B000, 0x04C1C000, 'tools/gigamac_uspec_cave.py',
+     'GigaMac v27: Hitbox_KB_Weight / Throw_KB_Weight (a hitbox / throw knocking back as if every target weighed W: '
+     'the knockback function\'s weight term, set_attack / set_absolute clear) and the up special\'s catch (the guard '
+     'cave\'s slot 38 accepts 0x162 too), over Lucario\'s 87ba777c; the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

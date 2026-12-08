@@ -21,6 +21,9 @@ moves him by his speed (his kinetics after his status). Checked:
 - a fighter pinned against a wall: he is held (no further than his step into it), the fighter stays at the wall;
 - a fighter on his floor in front near its end: never pushed past gm_sl_foot() short of the end (never off the ledge),
   he is held there; behind him (moving away from it) no ledge rule.
+- v27 (the user: "make Giga Mac solid during jab"): in his jab (Attack 0x25: Jab 3, his one jab, and its repeats) the
+  walk's push (18 high): walking / dashing / running fighters from either side stopped, one inside him put out, rolls
+  through, platforms (21.1, 24.1) not reached; once he leaves it (Wait, a hit, a grab, the ledge, a KO) nothing is.
 Exit 1 on a failure.
 """
 import os
@@ -277,6 +280,37 @@ def main():
     tr = s.run(5)
     check('behind him (he walks away from it): pushed out behind on the first frame, then left (he walks away)',
           abs(tr[0]['o'][1][0] - tr[0]['upd'] + W) < 1e-4 and o.writes == 1)
+    print('== v27: solid in the jab (Attack 0x25: Jab 3 and its repeats)')
+    blocked(c, 'v27 jab: a walking fighter from in front', Other(40.0, st=0x1, vx=-1.0), status=0x25)
+    blocked(c, 'v27 jab: a dashing fighter from in front (Dash 2.2)', Other(40.0, st=0x3, vx=-2.2), status=0x25)
+    blocked(c, 'v27 jab: a running fighter from behind (Run 2.0)', Other(-40.0, st=0x4, vx=2.0), status=0x25)
+    blocked(c, 'v27 jab facing left: a dashing fighter from in front', Other(-40.0, st=0x3, vx=2.2), status=0x25,
+            lr=-1.0)
+    s = Sim(MSC, c, status=0x25)
+    o = s.w.o[1] = Other(5.0, st=0x0)
+    tr = s.run(3)
+    check('v27 jab: a fighter standing inside him is put out in front (%.0f)' % W, abs(o.x - tr[-1]['upd'] - W) < 1e-4)
+    for py in (21.1, 24.1):
+        s = Sim(MSC, c, status=0x25)
+        o = s.w.o[1] = Other(10.0, y=py, st=0x0)
+        s.run(20)
+        check('v27 jab: a fighter on a platform %g over his floor: not pushed (the walk\'s height, 18)' % py,
+              o.writes == 0)
+    s = Sim(MSC, c, status=0x25)
+    o = s.w.o[1] = Other(20.0, st=0x20, vx=-2.0)
+    tr = s.run(20)
+    check('v27 jab: a roll passes through', o.writes == 0 and tr[-1]['o'][1][0] < tr[-1]['x'] - W)
+    for st, name in ((0x0, 'Wait (the jab over)'), (0x45, 'Damage (hit out of it)'), (0x3B, 'Catch (a grab)'),
+                     (0x73, 'CliffWait (the ledge)'), (0xB1, 'Dead (KO)')):
+        s = Sim(MSC, c, status=0x25)
+        o = s.w.o[1] = Other(30.0, st=0x3, vx=-2.2)
+        s.run(14)
+        w0 = o.writes
+        s.w.status = st
+        s.run(10)
+        check('v27 jab (it blocked a dash: %d frames held off) then %s (0x%X): no longer solid (the dash passes, not '
+              'moved)' % (w0, name, st), w0 > 0 and o.writes == w0 and o.x < s.w.x,
+              'writes %d -> %d, at %.1f' % (w0, o.writes, o.x))
     print('== two others at once')
     s = Sim(MSC, c)
     s.w.o[1] = Other(40.0, st=0x3, vx=-2.2)

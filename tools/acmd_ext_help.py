@@ -4700,3 +4700,148 @@ EXAMPLES['New_Var'] = EXAMPLES['New_Var'] + [
     '    SET_FLOAT(Value=1, Variable=VAR_1)',
     '}',
 ]
+
+# --- GigaMac v27: Hitbox_KB_Weight / Throw_KB_Weight (tools/gigamac_uspec_cave.py, over Lucario's 87ba777c) -------------
+GROUP['Hitbox_KB_Weight'] = 'Hitboxes & hits'
+GROUP['Throw_KB_Weight'] = 'Hitboxes & hits'
+_KBW_VALUES = [
+    '## The values',
+    '- Weight is a fighter_param weight (Mario 100, Bowser 135, Little Mac 86, Jigglypuff 60). The game\'s knockback '
+    'formula multiplies the damage part by 200 / (weight + 100) (1.0 at 100, 1.25 at 60, about 0.85 at 135); this '
+    'command uses its Weight there instead of the target\'s.',
+    '- Weight 100: "ignores weight" (the factor is exactly 1.0): Jigglypuff, Mario and Bowser are sent the same '
+    'distance and get the same hitstun at the same percent. Any other value works as a "pretend weight" (60: every '
+    'target flies as Jigglypuff does).',
+    '- 0 (or less): cleared, the target\'s own weight again.',
+    '- A variable (VAR_0, a New_Var, |NEG): its value when the command runs (not followed later; below 0: cleared).',
+    '- Only the weight term changes. Damage (staleness, charge), the target\'s percent, KBG, BKB, set knockback '
+    '(WBKB / FKB: the weight term is in that formula too, so it is equalised as well), the attacker\'s rage, crouch '
+    'cancel, Metal Box, the launch rate and Hitbox_KB_Limit\'s limits all apply as before.',
+    '- Hits the game never weighs stay as they are: the sleep, bury and stun elements (the formula leaves the weight '
+    'out for them anyway).',
+]
+_KBW_SNAPSHOT = [
+    '- How it is remembered: the command records the hitbox\'s (throw\'s) damage, angle, KBG, WBKB and BKB as they are '
+    'when it runs. It applies while that place still holds a hitbox with those numbers. A new hitbox command with the '
+    'same ID and other numbers ends it; one with the very same numbers (the same move used again) is weighed again. '
+    'Give the command each time after the hitbox anyway: that is what the scripts below do.',
+    '- 32 hitboxes / throws can carry a weight at once across the whole match (all fighters); a 33rd replaces the '
+    'oldest. ID -1 takes one for every hitbox ID the object has used: prefer explicit IDs in moves that run often.',
+]
+HELP['Hitbox_KB_Weight'] = [
+    '## How it works',
+    'Makes a hitbox that is out (made earlier in the script by Hitbox / Special_Hitbox / Extended_Special_Hitbox / '
+    'Collateral / Extra_... with the same ID) knock back every target as if it weighed Weight. Weight 100 = the hit '
+    'ignores weight: light and heavy fighters take the same knockback. The hitbox itself is not changed (damage, '
+    'angle, KBG / BKB, its effect and sound).',
+    '',
+    '## Parameters',
+    '- ID: the hitbox\'s ID (0-9 on a fighter; Part doesn\'t matter). -1: every hitbox ID this object has used (an '
+    'ID never used is left alone). An ID the object doesn\'t have: nothing.',
+    '- Weight (float): the weight every target is treated as. 100 = ignore weight; 0 or less = clear.',
+    '',
+] + _KBW_VALUES + [
+    '',
+    '## When it ends',
+    '- It belongs to that hitbox: the next hitbox command with the ID and other numbers starts without it; '
+    'Remove_All_Hitboxes / Remove_Hitbox end it with the hitbox. Change_Hitbox_Damage changes the damage: give the '
+    'command again after it. Change_Hitbox_Size keeps it.',
+] + _KBW_SNAPSHOT + [
+    '',
+    '## Gotchas',
+    '- Order: the hitbox command first, then Hitbox_KB_Weight (the same frame or later). Before its hitbox it marks '
+    'the old one.',
+    '- Works with Hitbox_KB_Limit and Hitbox_Hold on the same hitbox (any order after the hitbox).',
+    '- Projectiles (articles) use it in their own scripts, on their own hitbox IDs.',
+    '- Hits only: shield damage and shield push don\'t use weight anyway. Grabs aren\'t hitboxes: for a throw use '
+    'Throw_KB_Weight.',
+    '',
+    NOT_VIEWER + ' (The calculator shows the hit with the target\'s own weight.)',
+    'New command (GigaMac v27, tools/gigamac_uspec_cave.py, built on Lucario\'s executable 87ba777c). Without that '
+    'cross_f.rpx a script that uses it won\'t load properly: ship the executable with any script that uses it.',
+]
+HELP['Throw_KB_Weight'] = [
+    '## How it works',
+    'Makes a throw knock back the thrown fighter as if it weighed Weight. Weight 100 = the throw ignores weight: '
+    'Jigglypuff and Bowser fly the same distance from it. It works on the data Throw_Specifier set for that Kind '
+    '(the one Throw_Applier then launches with), so it changes only the launch: who can be grabbed, the throw\'s animation and its timing are unchanged.',
+    '',
+    '## Parameters',
+    '- Kind: the Throw_Specifier Kind it is for. 0: the throw (what Throw_Applier(Kind=0) launches); 1: the second '
+    'data (the hit the game uses when the throw is broken / for bystanders). 0-7.',
+    '- Weight (float): the weight the thrown fighter is treated as. 100 = ignore weight; 0 or less = clear.',
+    '',
+] + _KBW_VALUES + [
+    '',
+    '## When it ends',
+    '- The next Throw_Specifier of that Kind with other numbers starts without it (the same numbers: kept).',
+] + _KBW_SNAPSHOT + [
+    '',
+    '## Gotchas',
+    '- Order: Throw_Specifier first, then Throw_KB_Weight, then Throw_Applier. After the Throw_Applier it\'s too late '
+    'for that throw.',
+    '- Fighters with a throw table of their own in MSC (a command grab\'s own status) use it the same way, as long as '
+    'the throw\'s data comes from the ACMD\'s Throw_Specifier.',
+    '',
+    NOT_VIEWER,
+    'New command (GigaMac v27, tools/gigamac_uspec_cave.py, built on Lucario\'s executable 87ba777c). Without that '
+    'cross_f.rpx a script that uses it won\'t load properly: ship the executable with any script that uses it.',
+]
+_THROW = ('Throw_Specifier(Kind=0, Part=0, Damage=8, Angle=45, KBG=110, WBKB=0, BKB=45, Effect=0, Trip=0, '
+          'HitlagMult=1, SDIMult=1, SFXLevel=2, SFXType=1, FacingRestriction=0, DisableHitlag=0, NoReaction=0, Type=8)')
+EXAMPLES['Hitbox_KB_Weight'] = [
+    '// Example 1: a jab finisher that ignores weight: Jigglypuff and Bowser are sent the same distance',
+    'FRAME(Frames=6)',
+    _hitbox('Hitbox', ID=0, Damage=5, Angle=361, KBG=110, BKB=50, Size=5, Y=8, Z=9),
+    _hitbox('Hitbox', ID=1, Damage=5, Angle=361, KBG=110, BKB=50, Size=4, Y=8, Z=14),
+    'Hitbox_KB_Weight(ID=0, Weight=100)',
+    'Hitbox_KB_Weight(ID=1, Weight=100)',
+    'WAIT(Frames=3)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 2: every hitbox of the move (ID -1) treats its targets as heavyweights (135: Bowser): light',
+    '// fighters are sent as far as Bowser would be, so the move is a combo starter on everyone',
+    'FRAME(Frames=4)',
+    _hitbox('Special_Hitbox', ID=0, Damage=7, Angle=80, KBG=90, BKB=40, Size=5, Y=12, Z=6),
+    _hitbox('Special_Hitbox', ID=1, Damage=7, Angle=80, KBG=90, BKB=40, Size=4, Y=18, Z=6),
+    'Hitbox_KB_Weight(ID=-1, Weight=135)',
+    'WAIT(Frames=4)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 3: a sweetspot that ignores weight while its sourspot keeps the game\'s weights; the weight',
+    '// taken away again (0) for the late hit, which is a new hitbox with the same ID',
+    'FRAME(Frames=10)',
+    _hitbox('Hitbox', ID=0, Damage=14, Angle=45, KBG=95, BKB=40, Size=4, Y=6, Z=12),
+    _hitbox('Hitbox', ID=1, Damage=9, Angle=60, KBG=95, BKB=30, Size=5, Y=6, Z=6),
+    'Hitbox_KB_Weight(ID=0, Weight=100)',
+    'FRAME(Frames=13)',
+    _hitbox('Hitbox', ID=0, Damage=8, Angle=45, KBG=90, BKB=20, Size=4, Y=6, Z=12),
+    'Hitbox_KB_Weight(ID=0, Weight=0)',
+    'FRAME(Frames=16)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 4: the weight from a variable (VAR_3 = 100 here; set by the MSC when the move is charged, say)',
+    'FRAME(Frames=8)',
+    _hitbox('Hitbox', ID=2, Damage=12, Angle=361, KBG=100, BKB=30, Size=6, Z=10),
+    'Hitbox_KB_Weight(ID=2, Weight=VAR_3)',
+    'WAIT(Frames=2)',
+    'Remove_All_Hitboxes()',
+]
+EXAMPLES['Throw_KB_Weight'] = [
+    '// Example 1: a forward throw that ignores weight (the same launch on Jigglypuff and Bowser)',
+    _THROW,
+    'Throw_KB_Weight(Kind=0, Weight=100)',
+    'FRAME(Frames=17)',
+    'Throw_Applier(Kind=0, Bone=0x1A, TargetObjectVar=0x11000005, TargetHitGroupVar=0x11000006, '
+    'TargetHitNoVar=0x11000007)',
+    '',
+    '// Example 2: a throw that sends everyone as a lightweight (60) and its break hit (Kind 1) as a heavy (135)',
+    _THROW,
+    'Throw_Specifier(Kind=1, Part=0, Damage=3, Angle=361, KBG=100, WBKB=0, BKB=60, Effect=0, Trip=0, HitlagMult=1, '
+    'SDIMult=1, SFXLevel=0, SFXType=0, FacingRestriction=0, DisableHitlag=0, NoReaction=0, Type=8)',
+    'Throw_KB_Weight(Kind=0, Weight=60)',
+    'Throw_KB_Weight(Kind=1, Weight=135)',
+    'FRAME(Frames=15)',
+    'Throw_Applier(Kind=0, Bone=0x1A, TargetObjectVar=0x11000005, TargetHitGroupVar=0x11000006, '
+    'TargetHitNoVar=0x11000007)',
+]

@@ -3489,6 +3489,153 @@ visibility cause, not this.
 `model.nut`. gigamac.mscsb is v25's (rebuilds byte-identical). Built and tested on the user's game.bin (d39f8948,
 unchanged, not shipped) and fighter_param.bin (b7034771, not shipped). port_check over v3 .. v25 + v26: 0 errors.
 
+## GigaMac v27: the up special (a leaping grab), weight-free hits and throws, the jab solid
+
+The user's requests (relayed, verbatim in `fighters/gigamac/gigamac.c` above `gm_uh_air_start`): the up special as a
+jumpsquat blending into the dash grab's lunge, a real grab whose active frames end when his arms close, 3 angles, the
+clips' speed and gravity with a little kept, no special fall but once per airtime (back when hit, at the ledge, KO'd),
+on the ground a frame-1 shockwave (dust, dirt shockwaves, able to hit airborne fighters) sending its targets diagonally
+up toward him with extra hitstun into the grab at any damage, turning round if it hit behind him, sucking hitstun
+targets into the grab; the grabbed fighter held in front of his arm in the down air loop with a slight up / forward
+bounce; the landing releasing with a bury and, a few frames later, a 45-degree weight-free launch (medium strength,
+tumble at 0 %, low growth); attack + forward in the hold a weaker forward throw with lower gravity and fall speed
+that gives the up special back in the air; no mashing out of his special grabs; the side special's throw and the jab
+ignoring weight; Giga Mac solid during the jab.
+
+### The clips (untrusted uploads, read as image data only; `$S/gm27/notes_clips.txt`)
+
+480 x 270 at 60 fps, his standing height about 150 px; the camera zooms and pans in the leap, so the readings are
+approximate.
+
+| clip | squat | lift-off | launch angle | apex (frames after) | height / travel (x his height) | lands |
+|---|---|---|---|---|---|---|
+| 1 | 12 - 30 | 31 | ~45 (38 - 45) | ~40 (9) | 0.6 / 0.6 | 82 |
+| 2 | 40 - 53 | 54 | ~37 | 63 - 67 (~10) | 0.9 / 1.4 | 102 |
+| 3 | 28 - 44 | 45 | ~32 | ~53 (8) | 0.55 / 1.0 | 93 |
+| 4 | the grab connects close (~60), the carry, the slam with an explosion, the victim bounces; lands ~170 - 180 (cuts) |||||
+
+After the ~10-frame rise the horizontal speed drops to about 5 - 15 % (a few px over 30 frames), then a slow sink
+and a fast drop. Built: angles 60 up / 45 neutral (and back) / 32 forward (the stick at the take-off, tilt 0.5,
+`gm_uh_ang`), speed 5.9 (`gm_uh_speed`), rise gravity 0.42 (`gm_uh_grav`): at 45 degrees the apex 9 frames after the
+take-off, 18.6 up (0.6 of his height), 42 ahead (1.3); at the apex X speed x 0.15 (`gm_uh_keep`) and his own gravity,
+max fall and air control back. The squat: his JumpSquat (14 frames; the air version from frame 6, his fall stopped,
+gravity 0.04, X speed braked 0.06).
+
+### The animations (`tools/gigamac_up_special.py`, main.pac and the 4 script files)
+
+- 0x279 SpecialHiStart (the leap, 66 frames): JumpSquat 0 - 13 blending in 3 frames (0.25 / 0.5 / 0.75) into
+  CatchDash from its frame 7 (the lunge) to 55, TransN's drift zeroed. Game: `Extended_Grab_Collision(ID 0, bone 0,
+  size 5, 0 / 8 / 7 -> 0 / 8 / 21, TargetStatus 0x3F, situations 3)` frame 19, `Remove_All_Grab_Collisions` frame 27
+  (motion 18 - 25 = CatchDash 8 - 15: his arms closed on 15). Sound: the take-off 0x82B0022 (15), the grab's swing
+  (19). Expression: rumble at the take-off.
+- 0x275 SpecialHi (the hold, 8 frames looped): AttackAirLw frames 10 - 14 - 11 (the swing back and forth), ThrowN
+  moved in front of his fist (0, -2, 12 in his own frame) so the held fighter hangs there. Scripts empty.
+- 0x281 SpecialAirHiStart (the finisher, LandingAirLw, 31 frames): game frame 2 `Throw_Specifier(Kind 0, 4 %, 270,
+  0, 0)` + `Throw_Applier` (the release, no launch); the bury frames 3 - 7 (6 %, 270, BKB 30, Effect 0xB, Part 0,
+  ground only), the launch frames 13 - 15 (9 %, 45, KBG 40, BKB 72, Part 1, then `Hitbox_KB_Weight(ID 0 / 1, 100)`):
+  at 0 % about 82 knockback (tumble over 80) on every weight. Effect: landing smoke, shockwave, quake, the explosion
+  (0x1000017) at 13; sounds 0x120, 0x82B0015, 0x82B003B and his low voice.
+- 0x291 SpecialAirLwHit (the weak throw, ThrowF, 45 frames): his forward throw's game script with damage, KBG and
+  BKB x 0.65 (`WEAK`: Kind 0 -> 5.2 % / KBG 72 / BKB 29; its Special_Hitbox 5.2 / 65 / 39); effect / sound /
+  expression his forward throw's.
+- attack13 (Jab 3): `Hitbox_KB_Weight(ID 0 - 3, 100)` after its hitboxes. The side special's throw
+  (specialsjumpend): `Throw_KB_Weight(Kind 0, 100)` after the Kind 1 specifier.
+- All built on the user's game.bin (d39f8948) with `--game-base`; `check_only`: only those 6 scripts differ (game.bin
+  d1ad1b52 ships, merged). The new slots' names: ModAnimNames.txt (comment lines; the slot names are vanilla).
+
+### The MSC (`fighters/gigamac/gigamac.c`, `gm_uh_*`; the full design in the comment above `gm_uh_air_start`)
+
+- 0x154 -> 0x162 as vanilla; the whole move in 0x162 (cliff check 4 kept). VAR_15 = used this airtime: set on the
+  take-off, cleared on the ground, at the ledge, in a hit or a capture (statuses 0x3F - 0x4C), at a KO
+  (`gm_uh_update`); while set in the air `func_16` and the air-dodge / jump paths refuse 0x154 (`gm_uh_blocked`). No
+  FallSpecial: the motion's end is Fall (Wait on the ground), a landing after the take-off Landing (0x16).
+- The shockwave (ground only, move frame 1, 2 frames out): ids 0 ahead / 1 behind (FacingRestrict 3 / 4), 3 %, 120
+  degrees (up and back toward him), KBG 0 / BKB 40 (the same launch at any percent and weight), radius 10 at 6 up from
+  3 to 18 each way (reach 28, 16 up): hits airborne fighters too; dust, shockwave and crack effects (common 0x6, 0x1,
+  0x38, size 1.4), a sound, a small quake; take-off dust at the leap.
+- Its targets (move frame 2): fighters with |dx| <= 30, feet -8 .. +22 of his, in hitstun (shields, dodges,
+  intangible: not), their hitstun raised to 30. **Turn rule**: if every target is behind him he turns round (leap and
+  grab mirrored); with targets on both sides he keeps his facing (the one ahead is grabbed; the others released, in
+  hitstun with the launch's speed). The suction: motion 6 - 19 each target moved toward his grab point (13 ahead, 2
+  under his hip line; before the take-off held 6 over his floor so it's airborne and isn't landed), held there while
+  the box is out; let go when out of hitstun, at a ledge, KO'd, when the grab connects (one caught) or when the box
+  goes.
+- The catch: the exe answers the capture in 0x162 (below) with flag 0x21000011 -> 0x15F with VAR_16 1 (the hold mode;
+  the side special's 0x15F code untouched with VAR_16 0).
+- **No mash**: on the hold's first loop frame the victim is sent to Thrown (ThrownF 0x7c, rate 0, held still); Thrown
+  has no escape. It spends 1 - 2 frames in CapturePulled before. The side special's command grab already sends its
+  victim to Thrown (ThrownLw). His normal grabs (0x3B - 0x3E) never reach these senders: vanilla mash (checked
+  statically, `gigamac_uspecial_msc_test.py` N).
+- The hold: a bounce (up 1.6, forward 0.8 whatever the leap's angle), his own gravity, motion 0x275 looped, until
+  - a landing: the finisher (VAR_21 1, 0x281): release frame 2, the victim put on his floor 14 ahead, the bury, the
+    launch;
+  - attack + stick forward >= 0.5: the weak throw (VAR_21 2, 0x291) with half his gravity and max fall while it
+    plays; in the air it clears VAR_15 (the up special back) once per airtime (VAR_17); on the ground it uses the
+    ground kinetics. Back / neutral + attack: nothing;
+  - his being hit / KO'd, or the victim KO'd: the hold ends, the catch let go (Fall).
+- **Ground grab**: the bounce lifts him, so the hold is airborne and its landing gives the finisher (from the ground,
+  35 frames to the landing, 26 up at the top of the bounce in the sim).
+- The jab's solidity: the walk push (`gm_sl_*`, v24 / v25: 18 high) also runs in status 0x25 (`gm_sl_jab`: Jab 3 and
+  its repeats; Jab 1 / 2 aren't 0x25). It ends with the status (hitstun, grab, ledge, KO all leave 0x25).
+- gigamac.mscsb 6f44fb53 (rebuilds byte-identical).
+
+### The executable (`tools/gigamac_uspec_cave.py`, step 12b of `tools/gigamac_exe_build.py`)
+
+Built on Lucario's 87ba777c (step 12a, `tools/lucario_cave.py`), region `gigamac_uspec` 0x04C1B000 - 0x04C1C000
+(clear of Lucario's 0x04C1A000 - 0x04C1B000): cross_f.rpx 7ff4603c.
+- **Hitbox_KB_Weight(ID, Weight)** (index 2900, CRC 0x1D8F8EED) and **Throw_KB_Weight(Kind, Weight)** (2901,
+  0x209B836A): a hook in the knockback function (0x02C217CC) replaces the weight term 200 / (weight + 100) by 200 /
+  (W + 100) for the listed hitbox / throw data (W = 100: "ignores weight"); set knockback, rage, the multipliers and
+  the knockback limits stay the game's. Weight takes a float or a variable. Documented in Sm4shCommand ("New
+  Commands": `tools/acmd_ext_help.py`, Events.cfg 642 commands, v1.7.41; `IsKBLimitField` lets Weight be a variable;
+  `new_var_test.cs` 338 checks, 0 failures, every example compiles and round-trips).
+- The catch: slot 38 (v15's side special punch) accepts the capture event in status 0x162 too.
+- `gigamac_uspec_cave_test.py` (69 ok): the commands, the hook run in unicorn on the game's code (jab 9 % / 70 / 70 /
+  65, the launch 9 / 45 / 40 / 72, the side throw 20 / 280 / 95 / 50 at 10 / 60 / 150 %: weight 70 and 135 give the
+  same knockback = the game's at 100; non-listed data unchanged), the catch's branches. `lucario_cave_test.py`
+  (v24 exe -> this one): 0 failures; the guard / guard-hold / nspecial cave tests: 0 failures.
+
+### Tests (offline)
+
+- `gigamac_uspecial_msc_test.py` (73 ok, 0 failed): L the leap (the 3 angles and back, facing left, the apex, the
+  keep, Landing not FallSpecial, the air version, the air squat landing), U the use (refused after the take-off and in
+  Fall; back from Damage 0x45 / 0x46 / 0x47 / 0x13A, the ledge, KO, a capture, landing; not from Fall, an aerial, an
+  air dodge), W the shockwave (frame 1, 2 frames, its effects), E the targets (ahead, behind -> turned, facing left,
+  both sides, shielded ahead / behind not pulled, out of the area, two ahead: one caught, the other released in
+  hitstun; light / heavy, 0 % / 150 %, at the edge and close; the hitstun raise; the pull ahead / behind; the ground
+  grab to the landing), H the hold (3 angles -> the same bounce, Thrown on the first loop frame and a max-rate masher
+  stays in it, 300 frames without input still held, back / neutral / forward alone / special + forward nothing, the
+  weak throw in the air and its once-per-airtime give-back, on the ground, the finisher on the stage / a platform /
+  a platform's edge, his hit and KO mid-hold, the victim KO'd, facing left), S the side special's no-mash, N the
+  normal grabs' mash untouched (static call graph).
+- `gigamac_solid_msc_test.py` (60 ok): the jab blocks a walk / dash / run, puts out one inside, platforms at 21 / 24
+  not pushed, a roll passes, not solid after Wait / hitstun / grab / ledge / KO.
+- `gigamac_airrun_msc_test.py` (119 ok): up special now 0x162 / motion 0x279 from frame 6 in the air.
+- On the user's game.bin (`ub.sh`): jab 16, nair 35, nspecial 172, dspecial 226 checks, 0 failed.
+- Previews (`tools/gigamac_uspecial_preview.py`): `GigaMac_v27_uspecial_poses` (leap 0 / 13 / 15 / 18 / 22 / 25 with
+  the grab box, the hold, the finisher, the weak throw), `_shockwave` (frame 1 boxes and the targets' area, frame 2:
+  the one in hitstun pulled, the shield not), `_pull`, `_turn` (hit only behind: turned), `_finisher` (the held
+  fighter on ThrowN, the bury, the launch).
+- port_check over v3 .. v26 + v27: 0 errors (C4 on `gm_uh_hold_air` is a false positive: its callers pass vx
+  already x his facing).
+
+### Package (GigaMac_v27.zip, over v26)
+
+`code/cross_f.rpx` (7ff4603c), `script/msc/gigamac.mscsb` (6f44fb53), `motion/body/main.pac` (dc00dda7),
+`script/animcmd/body/game.bin` (d1ad1b52: the user's d39f8948 with the 6 scripts above), `effect.bin` (f03054ed),
+`sound.bin` (4d6b933e), `expression.bin` (ebb7f4db). fighter_param.bin (b7034771) not shipped.
+
+### Not confirmed in game
+
+- Throw_KB_Weight: the throw's data reaching the hook as a copy with the same five words (read from the code, run in
+  unicorn); not seen in a match.
+- The bury on a fighter released one frame before (the thrower's hit immunity on it), and its look.
+- The MSC writing Y positions of grounded targets in the suction (kept airborne 6 up before the take-off).
+- The grab box catching fighters in hitstun / airborne (TargetStatus 0x3F's situations 3).
+- The held fighter's place on ThrowN in front of his fist (drawn offline).
+- The ledge grab from 0x162 (cliff check 4) mid-leap.
+- The clips' camera moves: the angle, height and speed readings are approximate.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

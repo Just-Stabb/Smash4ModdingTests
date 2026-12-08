@@ -726,11 +726,13 @@ def main():
     s = fresh(c)
     frames(s, 30, stick=FWD)
     s.step(cmd=0x4000, stick=FWD)
-    check('F: up special: his own recovery (0x162, the air motion), the air run off, own gravity',
-          s.G('global4') == 0x162 and s.G('gm_ar_on') == 0 and abs(s.accel + GRAV) < 1e-6 and s.motion == 0x281,
+    check('F: up special (v27: the leaping grab, tools/gigamac_uspecial_msc_test.py): 0x162, the air run off, its air '
+          'squat (motion 0x279 from frame 6, gravity 0.04)',
+          s.G('global4') == 0x162 and s.G('gm_ar_on') == 0 and abs(s.accel + 0.04) < 1e-6 and s.motion == 0x279,
           'st 0x%x motion 0x%x' % (s.G('global4'), s.motion or 0))
     tr = frames(s, 80, stick=FWD)
-    check('F: up special ends in its special fall (0x10)', 0x10 in s.status_log, str([hex(v) for v in s.status_log]))
+    check('F: up special (v27) ends in Fall, no special fall (0x10)', 0x10 not in s.status_log and 0xe in
+          s.status_log[s.status_log.index(0x162):], str([hex(v) for v in s.status_log]))
     s = fresh(c, floor=-1.3)
     frames(s, 20, stick=FWD)
     s.step(cmd=0x8000, stick=FWD)

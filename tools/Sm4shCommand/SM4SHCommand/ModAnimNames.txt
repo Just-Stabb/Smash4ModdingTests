@@ -735,3 +735,8 @@ PlatinumTapR -> platinum/FitGigamacPlatinumTapR.omo
 PlatinumHoldR -> platinum/FitGigamacPlatinumHoldR.omo
 PlatinumTapL -> platinum/FitGigamacPlatinumTapL.omo
 PlatinumHoldL -> platinum/FitGigamacPlatinumHoldL.omo
+// v27: the up special (fighters/gigamac/README.md "GigaMac v27"), on Little Mac's up special slots with their own
+// names and files (body/FitLittlemacBodyMain..., tools/gigamac_up_special.py), so no new name and no "->" line:
+// SpecialHiStart (0x279) the leap (JumpSquat into CatchDash's lunge; the grab box), SpecialHi (0x275) the hold (a
+// down air loop), SpecialAirHiStart (0x281) the finisher (LandingAirLw: the release, the bury, the launch) and
+// SpecialAirLwHit (0x291, unused since v23) the weak forward throw (ThrowF).

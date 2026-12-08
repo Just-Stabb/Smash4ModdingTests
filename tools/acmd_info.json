@@ -11166,6 +11166,30 @@
 "Hold",
 "Frames"
 ]
+},
+"1D8F8EED": {
+"size": 3,
+"name": "Hitbox_KB_Weight",
+"format": [
+0,
+1
+],
+"syntax": [
+"ID",
+"Weight"
+]
+},
+"209B836A": {
+"size": 3,
+"name": "Throw_KB_Weight",
+"format": [
+0,
+1
+],
+"syntax": [
+"Kind",
+"Weight"
+]
 }
 }
 }
