@@ -4,10 +4,16 @@ interpreter (the weapons' statuses frame by frame, the fighters' functions), the
 player slots' position variables, hitstun, status, kind, motion frame; the ball's place / scale / VARs / contacts),
 and the built ACMD read back.
 
-  python3 tools/lucario_spiritbomb_test.py [PKG_DIR]
+  python3 tools/lucario_spiritbomb_test.py [PKG_DIR [LUCARIO_DIR LUCARIOM_DIR KIRBY_DIR SOUNDLABELTABLE]]
 
 Without PKG_DIR the four scripts are compiled from fighters/lucario[m]/(lucario[m].c, weapons/auraball.c) and only
-the MSC checks run; with it (tools/lucario_spiritbomb_build.py's OUT_DIR) the ACMD checks run too. Exits 1 on a failure.
+the MSC checks run; with it (tools/lucario_spiritbomb_build.py's OUT_DIR, with tools/lucario_spiritbomb_sound.py's banks
+in it) the ACMD checks run too. With the install (fighter/lucario, fighter/lucariom, fighter/kirby as the user has
+them, and sound/config/soundlabeltable.bin) the sounds are checked: the tones replaced are reached by those IDs only,
+nothing else plays them (every ACMD of the three, the package's over the install's; the MSC sources; the sound
+sequences), every other tone is the install's, their loudness; and the banks are read back by Sm4shCommand's own sound
+code (tools/lucario_spiritbomb_sound_check.cs, Mono): parsed, rebuilt byte for byte, each ID resolved and decoded.
+Exits 1 on a failure.
 """
 import math
 import os
@@ -21,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import rolloff_hold_test as R  # noqa: E402
+import lucario_spiritbomb_sound as SND  # noqa: E402
 
 f2i, i2f, s32 = R.f2i, R.i2f, R.s32
 FAILS = []
@@ -171,6 +178,7 @@ class Ball:
         self.modes = []
         self.ground_calls = set()
         self.prog = None
+        self.sounds = []                # SoundModule (0x2710 play / 0x2714 stop, id)
 
     def sys(self, sid, a):
         if sid == CF3:
@@ -227,6 +235,9 @@ class Ball:
             return 0
         if sid == 0x2C:
             return f2i(BLAST[a[0]])
+        if sid == 0x1E:
+            self.sounds.append((a[0], a[1] if len(a) > 1 else None))
+            return 0
         return 0
 
     @property
@@ -366,6 +377,8 @@ def sb_tests(mscsb):
             ys.append(b7.y)
         check('stage %d: %d small hits, then the final one (%d in all)' % (lvn, nh - 1, nh),
               b7.mode == 3.0 and hits_done == nh - 1, (b7.mode, hits_done))
+        check('stage %d: XV2\'s Shot_Short at each small hit (the MSC: %d)' % (lvn, nh - 1),
+              b7.sounds == [(0x2710, SND.SB_SE_HIT)] * (nh - 1), b7.sounds)
         check('stage %d: the fighter held at its centre, hitstun kept >= 14' % lvn, held and stun)
         check('stage %d: lifted %.1f a hit (it rises to it over 3 frames)' % (lvn, p7.runf('sb_lift_of', lvn)),
               abs(p7.GF('sb_ty') - 10.0 - (nh - 1) * p7.runf('sb_lift_of', lvn)) < 1e-3 and
@@ -393,7 +406,8 @@ def sb_tests(mscsb):
     check('a shield: removed 12 frames later', b8.removed)
     wd, b9, p9 = shot(90)
     b9.frame(contact=16)
-    check('absorbed (an absorber: kind 16): removed', b9.removed)
+    check('absorbed (an absorber: kind 16): removed, its Shot_L stopped', b9.removed and
+          b9.sounds == [(0x2714, SND.SB_SE_SHOT)], b9.sounds)
     wd, b10, p10 = shot(0)
     for _ in range(101):
         b10.frame()
@@ -449,6 +463,8 @@ def ssb_tests(mscsb):
     for _ in range(17):
         b3.frame()
     check('...removed, VAR_31 (SLOT1_SHARED_7) = 1', b3.removed and w3.slots[0].vars.get(0x0F00031F) == 1.0)
+    check('...Fire and Born stopped at its removal', b3.sounds == [(0x2714, SND.SSB_SE_FIRE), (0x2714, SND.SSB_SE_BORN)],
+          b3.sounds)
     # homing: a target behind it after the throw; the turn
     w4, b4, p4 = made({1: Slot(150.0, 37.8)})
     w4.slots[0].frame = 179.0
@@ -490,6 +506,8 @@ def ssb_tests(mscsb):
     for _ in range(50):
         b6.frame()
     check('...the burst, removed, Mega Lucario told (VAR_31)', b6.removed and w6.slots[0].vars.get(0x0F00031F) == 1.0)
+    check('...Fire and Born stopped at its removal (no contact: no Act)', b6.sounds == [
+        (0x2714, SND.SSB_SE_FIRE), (0x2714, SND.SSB_SE_BORN)], b6.sounds)
     # contact: hit -> stops, pulls, explodes
     for kind, label in ((2, 'a hit'), (4, 'a shield')):
         w7, b7, p7 = made({1: Slot(60.0, 20.0)})
@@ -516,6 +534,8 @@ def ssb_tests(mscsb):
             if b7.mode == 9.0:
                 break
         check('%s: it stops there' % label, abs(b7.x - at[0]) < 1e-3 and abs(b7.y - at[1]) < 1e-3)
+        check('%s: XV2\'s Act at the contact (the MSC; the later hits\' from VAR_0 12\'s ACMD)' % label,
+              b7.sounds == [(0x2710, SND.SSB_SE_ACT)], b7.sounds)
         check('%s: 8 small hits (VAR_0 12 every 10 frames after the first), then the explosion (VAR_0 9)' % label,
               b7.modes.count(12.0) == 7 and b7.mode == 9.0, (b7.modes.count(12.0), b7.mode))
         if kind == 2:
@@ -543,6 +563,7 @@ class Body:
         self.keep = 1.0
         self.vars = {}
         self.wm15 = {0x1E000062}
+        self.sounds = []
 
     def sys(self, sid, a):
         if sid == CF3:
@@ -598,6 +619,9 @@ class Body:
             return f2i(3.0 if a[1] == 2 else -1.0 if a[1] == 3 else 0.0)
         if sid == 0x18 and a == [1]:
             return 0
+        if sid == 0x1E:
+            self.sounds.append((a[0], a[1] if len(a) > 1 else None))
+            return 0
         return 0
 
 
@@ -624,10 +648,36 @@ def lucario_tests(mscsb):
         c.append(body.ints[0x10000083])
     check('Hold: the charge (int 0x10000083) +0.8 a frame from the stored 30, capped at 90',
           c[0] == 30 and c[4] == 34 and c[74] == 90 and c[-1] == 90, (c[:6], c[73:76]))
+    body.ints[0x10000083] = 0
+    p.run('func_2271')
+    body.sounds = []
+    ups = []
+    for f in range(120):
+        n = len(body.sounds)
+        p.run('sb_charge')
+        if len(body.sounds) > n:
+            ups.append((f, body.ints[0x10000083]))
+    check('Hold from 0: XV2\'s Charge at each stage up (the charge 23, 45, 68, 90 of 90: quarters), not otherwise',
+          [c for _f, c in ups] == [23, 45, 68, 90] and body.sounds == [(0x2710, SND.SB_SE_CHARGE)] * 4, (ups, body.sounds))
     body.ints[0x10000083] = 52
     p.run('func_2271')
+    body.sounds = []
     p.run('sb_charge')
     check('a cancelled charge is kept: the next Hold goes on from it (52)', body.ints[0x10000083] == 52)
+    for _ in range(60):
+        p.run('sb_charge')
+    check('...its stage ups from there only (4, then full: 2 Charges)', body.sounds == [(0x2710, SND.SB_SE_CHARGE)] * 2,
+          body.sounds)
+    body.sounds = []
+    p.setG('sb_se_t', 0)
+    for _ in range(100):
+        p.run('sb_se_max')
+    check('held at full (Max): Charge every 36 frames (2 in 100)', body.sounds == [(0x2710, SND.SB_SE_CHARGE)] * 2,
+          body.sounds)
+    src0 = open(os.path.join(ROOT, 'fighters', 'lucario', 'lucario.c')).read()
+    mx = src0[src0.index('void func_2276()'):src0.index('void func_2278()')]
+    check('Max (0x158): its main resets the count, its loop ticks it first', 'sb_se_t = 0;' in mx and
+          mx[mx.index('void func_2277()'):].split('{', 1)[1].lstrip().startswith('sb_se_max();'))
     # B-reverse
     for situ, label in ((0, 'ground'), (2, 'air')):
         body.calls = []
@@ -832,6 +882,40 @@ def acmd_tests(pkg):
     lb = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucario/script/animcmd/body/game.bin'))
     sc = lb.scripts[acmd.crc('SpecialNShoot')]
     check('Lucario\'s SpecialNShoot: the release at frame 9', sc[0].params[0] == 9.0)
+    # the sounds (XV2's: tools/lucario_spiritbomb_sound.py)
+    def sounds(blk):
+        return [(c.name, c.params[0]) for c in blk if 'Sound' in c.name or c.name == 'FRAME']
+    ws = blocks('lucario', 'sound')
+    shot, hit = ('Sound_Effect', SND.SB_SE_SHOT), ('Sound_Effect', SND.SB_SE_HIT)
+    stop = ('Stop_Sound_Effect', SND.SB_SE_SHOT)
+    check('Spirit Bomb sounds: Shot_L at the release (VAR_0 2), Shot_Short + Shot_L at the final hit (it stopped '
+          'first), Shot_L stopped and Shot_Short at the pop / fizzle, none in his hand', sounds(ws[2.0]) == [shot] and
+          sounds(ws[3.0]) == [stop, hit, shot] and sounds(ws[5.0]) == sounds(ws[6.0]) == [stop, hit] and
+          not sounds(ws.get(1.0, [])) and 4.0 not in ws, {k: sounds(v) for k, v in ws.items() if k})
+    check('Spirit Bomb: no new sound while VAR_0 is 0 (Kirby\'s copy: the vanilla charge script, silent)',
+          not set(ALL_SE) & {v for _n, v in sounds(ws.get(0.0, []))})
+    wm = blocks('lucariom', 'sound')
+    stops = [('Stop_Sound_Effect', SND.SSB_SE_FIRE), ('Stop_Sound_Effect', SND.SSB_SE_BORN)]
+    check('Super Spirit Bomb sounds: Born at its frame 7 (his 83: XV2 166 x 0.5), Fire from the throw, Act each '
+          'later small hit, Fire / Born stopped then End at the explosion, stopped at the fizzle', sounds(wm[7.0]) == [
+              ('FRAME', 7.0), ('Sound_Effect', SND.SSB_SE_BORN)] and sounds(wm[8.0]) == [('Sound_Effect', SND.SSB_SE_FIRE)]
+          and sounds(wm[12.0]) == [('Sound_Effect', SND.SSB_SE_ACT)] and
+          sounds(wm[9.0]) == stops + [('Sound_Effect', SND.SSB_SE_END)] and sounds(wm[11.0]) == stops and 10.0 not in wm,
+          {k: sounds(v) for k, v in wm.items()})
+    lbs = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucario/script/animcmd/body/sound.bin')).scripts
+    check('Lucario\'s SpecialNStart / SpecialAirNStart: XV2\'s Charge (Aura Sphere\'s charge loop out)', all(
+        sounds(lbs[acmd.crc(n)]) == [('Sound_Effect', SND.SB_SE_CHARGE)] for n in ('SpecialNStart', 'SpecialAirNStart')))
+    check('Lucario\'s SpecialNHold: his voice at frame 2 only (Aura Sphere\'s charge loops A1 / A2 / A3 out)',
+          sounds(lbs[acmd.crc('SpecialNHold')]) == [('FRAME', 2.0), ('Transient_Sound_Effect', 0x560002)])
+    mbs = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucariom/script/animcmd/body/sound.bin')).scripts
+    want = [('Transient_Sound_Effect', SND.SSB_SE_KIDAME), ('FRAME', 40.0), ('Transient_Sound_Effect', SND.SSB_SE_JUMP),
+            ('FRAME', 75.0), ('Transient_Sound_Effect', SND.SSB_SE_ACT), ('Transient_Sound_Effect', 0x91F0002)]
+    check('Mega Lucario\'s SpecialNStart / SpecialAirNStart: Kidame 0, Jump 40, Act 75 (XV2\'s BAC 0 / 80 / 150 x 0.5, '
+          'transient: they end with the move), his voice at the bomb', all(
+              sounds(mbs[acmd.crc(n)]) == want for n in ('SpecialNStart', 'SpecialAirNStart')))
+    for form in ('lucario', 'lucariom'):
+        path = os.path.join(pkg, 'fighter', form, 'script/animcmd/body/sound.bin')
+        check('%s body sound.bin round-trips' % form, acmd.ACMDFile.load(path).encode() == open(path, 'rb').read())
     for form in ('lucario', 'lucariom'):
         for fn in ('game', 'effect', 'sound'):
             path = os.path.join(pkg, 'fighter', form, 'script/animcmd/weapon/auraball', fn + '.bin')
@@ -839,8 +923,198 @@ def acmd_tests(pkg):
             check('%s weapon %s.bin round-trips' % (form, fn), acmd.ACMDFile.load(path).encode() == raw)
 
 
+# ---------------------------------------------------------------- the sounds (the banks)
+ALL_SE = {sid: (form, ti, name, wav, tgt) for form, (_b, ents) in SND.TONES.items()
+          for sid, ti, name, wav, tgt, _k in ents}
+# where each may be played (the package's scripts; the MSC: by its #define)
+SE_USERS = {SND.SB_SE_CHARGE: {('lucario', 'body', 'SpecialNStart'), ('lucario', 'body', 'SpecialAirNStart')},
+            SND.SB_SE_SHOT: {('lucario', 'weapon/auraball', 0x556BA434)},
+            SND.SB_SE_HIT: {('lucario', 'weapon/auraball', 0x556BA434)},
+            SND.SSB_SE_KIDAME: {('lucariom', 'body', 'SpecialNStart'), ('lucariom', 'body', 'SpecialAirNStart')},
+            SND.SSB_SE_JUMP: {('lucariom', 'body', 'SpecialNStart'), ('lucariom', 'body', 'SpecialAirNStart')},
+            SND.SSB_SE_ACT: {('lucariom', 'body', 'SpecialNStart'), ('lucariom', 'body', 'SpecialAirNStart'),
+                             ('lucariom', 'weapon/auraball', 0x556BA434)},
+            SND.SSB_SE_BORN: {('lucariom', 'weapon/auraball', 0x556BA434)},
+            SND.SSB_SE_FIRE: {('lucariom', 'weapon/auraball', 0x556BA434)},
+            SND.SSB_SE_END: {('lucariom', 'weapon/auraball', 0x556BA434)}}
+SE_DEFINES = {'fighters/lucario/lucario.c': {'SB_SE_CHARGE'},
+              'fighters/lucario/weapons/auraball.c': {'SB_SE_SHOT', 'SB_SE_HIT'},
+              'fighters/lucariom/weapons/auraball.c': {'SSB_SE_ACT', 'SSB_SE_BORN', 'SSB_SE_FIRE'}}
+
+
+def msc_sound_ids():
+    """the sound IDs the MSC sources (Lucario's, Mega Lucario's, Kirby's) name: {id: [(file, the #define or None)]}"""
+    out = {}
+    files = []
+    for form in ('lucario', 'lucariom', 'kirby'):
+        d = os.path.join(ROOT, 'fighters', form)
+        for r, _ds, fs in os.walk(d):
+            files += [os.path.join(r, f) for f in fs if f.endswith('.c')]
+    for path in sorted(files):
+        rel = os.path.relpath(path, ROOT)
+        for line in open(path):
+            m = re.match(r'\s*#define\s+(\w+)\s+0x([0-9a-fA-F]+)', line)
+            for h in re.findall(r'0x([0-9a-fA-F]{6,8})\b', line):
+                v = int(h, 16)
+                if v in ALL_SE:
+                    out.setdefault(v, []).append((rel, m.group(1) if m and int(m.group(2), 16) == v else None))
+    return out
+
+
+def msc_sound_tests():
+    print('--- the sounds (the MSC)')
+    ids = msc_sound_ids()
+    named = {rel: {n for v in ids.values() for r, n in v if r == rel} for rel in SE_DEFINES}
+    check('the MSC names the replaced tones\' IDs only in its #defines (SB_SE_* / SSB_SE_*), as '
+          'tools/lucario_spiritbomb_sound.py has them', all(n is not None for v in ids.values() for _r, n in v) and
+          named == SE_DEFINES and all(getattr(SND, n) == v for v, us in ids.items() for _r, n in us), ids)
+    check('Kirby\'s MSC (kirby.c, his weapons) names none of them', not any(
+        r.startswith('fighters/kirby') for v in ids.values() for r, _n in v))
+
+
+def acmd_ids(path):
+    import acmd
+    f = acmd.ACMDFile.load(path)
+    out = {}
+    for h, cs in f.scripts.items():
+        for c in cs:
+            for prm in c.params:
+                if isinstance(prm, int) and prm in ALL_SE:
+                    out.setdefault(prm, set()).add(h)
+    return out
+
+
+def scripts_of(root):
+    out = {}
+    for r, _ds, fs in os.walk(os.path.join(root, 'script', 'animcmd')):
+        for f in fs:
+            if f.endswith('.bin'):
+                out[os.path.relpath(os.path.join(r, f), root)] = os.path.join(r, f)
+    return out
+
+
+def sound_tests(pkg, ldir, mdir, kdir, table_path):
+    import acmd
+    import fighter_own_bank as FB
+    import fighter_sound as FS
+    import minecraft_sound as ms
+    print('--- the sounds (the banks)')
+    table = FB.Table(open(table_path, 'rb').read())
+    names = {acmd.crc(n): n for n in ('SpecialNStart', 'SpecialAirNStart')}
+    # who plays them: every ACMD of Lucario / Mega Lucario (the package's over the install's) and Kirby
+    found = {}
+    for form, src in (('lucario', ldir), ('lucariom', mdir), ('kirby', kdir)):
+        files = scripts_of(src)
+        if form != 'kirby':
+            files.update(scripts_of(os.path.join(pkg, 'fighter', form)))
+        for rel, path in sorted(files.items()):
+            part = os.path.dirname(os.path.relpath(rel, 'script/animcmd'))
+            for sid, hs in acmd_ids(path).items():
+                for h in hs:
+                    found.setdefault(sid, set()).add((form, part, names.get(h, h)))
+    check('the replaced tones\' IDs: played only by the new scripts (Lucario / Mega Lucario / Kirby ACMD, every '
+          'file)', all(found.get(sid, set()) == SE_USERS[sid] for sid in ALL_SE),
+          {hex(k): sorted(map(str, v)) for k, v in found.items() if v != SE_USERS.get(k)})
+    check('Kirby\'s ACMD plays none of them (his copy: Lucario\'s Aura Sphere tones Special_N01 / N01_S / M / L, '
+          'kept)', not any(f == 'kirby' for v in found.values() for f, _p, _n in v))
+    seqs = []
+    for src, nm in ((ldir, 'Lucario'), (mdir, 'LucarioM')):
+        _v, _sid, ss = FS.sqb(open(os.path.join(src, 'sound', 'soundseq_%s.sqb' % nm), 'rb').read())
+        seqs += [ch[0] for q in ss if q for ch in q[2]]
+    check('nor the sound sequences (soundseq_Lucario / LucarioM.sqb)', not set(seqs) & set(ALL_SE))
+    for form, (bank_name, ents) in SND.TONES.items():
+        src = ldir if form == 'lucario' else mdir
+        old = open(os.path.join(src, 'sound', bank_name + '.nus3bank'), 'rb').read()
+        new = open(os.path.join(pkg, 'fighter', form, 'sound', bank_name + '.nus3bank'), 'rb').read()
+        _n, bank_id = FB.binf(old)
+        row = table.row_of(bank_id)
+        labels = table.tones(row)
+        for sid, ti, tname, wav, tgt, keep in ents:
+            check('%s 0x%X: row 0x%X\'s label 0x%X reaches tone %d (%s), no other label does' % (
+                bank_name, sid, row, sid & 0xFFFF, ti, tname), sid >> 16 == row and labels[sid & 0xFFFF] == ti and
+                labels.count(ti) == 1)
+            nm0, _v0, a0 = SND.tone_audio(old, ti)
+            nm1, v1, a1 = SND.tone_audio(new, ti)
+            x = SND.decode_idsp(a1)[:, 0]
+            eff = SND.loudness(x) + v1
+            secs = len(x) / SND.RATE
+            n0 = struct.unpack('>I', a0[0x10:0x14])[0]
+            check('%s: was a silent placeholder (%d samples), now %s (%.2f s, one-shot, volume %+.1f dB <= +1.5, '
+                  'loudness %.1f dB, the target %.1f +- 2.5)' % (tname, n0, wav, secs, v1, eff, tgt),
+                  nm0 == nm1 == tname and n0 <= SND.PLACEHOLDER_MAX * SND.RATE and
+                  not SND.decode_idsp(a0).any() and struct.unpack('>H', a1[0x4C:0x4E])[0] == 0 and
+                  v1 <= 1.5 and abs(eff - tgt) <= 2.5 and secs > 0.5)
+        _s, t_old = ms.tones_of(old)
+        _s, t_new = ms.tones_of(new)
+        mine = {ti for _sid, ti, _n, _w, _t, _k in ents}
+        same = True
+        for i in range(len(t_old)):
+            if i in mine:
+                continue
+            try:
+                h0, n0, r0 = ms.parse_entry(t_old[i])
+                h1, n1, r1 = ms.parse_entry(t_new[i])
+            except (IndexError, AssertionError):
+                same &= t_old[i] == t_new[i]
+                continue
+            same &= (h0, n0, r0[:4], r0[12:]) == (h1, n1, r1[:4], r1[12:]) and \
+                SND.tone_audio(old, i)[2] == SND.tone_audio(new, i)[2]
+        check('%s: %d tones as before, every other tone the install\'s (entry and audio)' % (bank_name, len(t_old)),
+              len(t_old) == len(t_new) and same)
+    # Sm4shCommand's own sound code (v1.7.33+ Nus3Bank / Idsp / SoundLabelTable)
+    cs_check(pkg, ldir, mdir, table_path)
+
+
+def cs_check(pkg, ldir, mdir, table_path):
+    d = os.path.join(HERE, 'Sm4shCommand', 'SM4SHCommand', 'Classes', 'Sound')
+    mono = '/usr/lib/mono/4.5'
+    csc = '/usr/lib/dotnet/sdk/8.0.134/Roslyn/bincore/csc.dll'
+    if not (os.path.isfile(csc) and os.path.isdir(mono)):
+        check('Sm4shCommand\'s sound code: Mono / Roslyn here', False, 'not found: skipped')
+        return
+    tmp = tempfile.mkdtemp()
+    exe = os.path.join(tmp, 'SbSoundCheck.exe')
+    r = subprocess.run(['dotnet', csc, '-nologo', '-out:' + exe, '-nostdlib'] +
+                       ['-r:%s/%s.dll' % (mono, n) for n in ('mscorlib', 'System', 'System.Core')] +
+                       [os.path.join(HERE, 'lucario_spiritbomb_sound_check.cs')] +
+                       [os.path.join(d, f) for f in ('Nus3Bank.cs', 'Idsp.cs', 'SoundLabelTable.cs')],
+                       capture_output=True, text=True)
+    check('lucario_spiritbomb_sound_check.cs compiles with Sm4shCommand\'s Nus3Bank / Idsp / SoundLabelTable',
+          r.returncode == 0, (r.stdout + r.stderr)[-600:])
+    if r.returncode:
+        return
+    keep = [0x23005F, 0x2300A1, 0x2300A2, 0x2300A3, 0x230062, 0x230098, 0x2300C7, 0x8670034, 0x8670065, 0x8670037]
+    ids = sorted(ALL_SE) + keep
+
+    def run(root, sub):
+        banks = [os.path.join(root, *(sub(form) + ['sound', b + '.nus3bank'])) for form, (b, _e) in SND.TONES.items()]
+        return subprocess.run(['mono', exe, table_path] + banks + ['--'] + ['%X' % i for i in ids],
+                              capture_output=True, text=True)
+    r = run(pkg, lambda form: ['fighter', form])
+    r0 = subprocess.run(['mono', exe, table_path, os.path.join(ldir, 'sound', 'snd_se_Lucario.nus3bank'),
+                         os.path.join(mdir, 'sound', 'snd_se_LucarioM.nus3bank'), '--'] + ['%X' % i for i in keep],
+                        capture_output=True, text=True)
+    was = {int(ln.split()[1], 16): ln.split() for ln in r0.stdout.split('\n') if ln.startswith('ID ')}
+    lines = r.stdout.split('\n')
+    bl = [ln.split() for ln in lines if ln.startswith('BANK ')]
+    check('Sm4shCommand\'s Nus3Bank loads both banks and rebuilds them byte for byte (Build)', r.returncode == 0 and
+          len(bl) == 2 and all(b[4] == '1' for b in bl), r.stdout[-400:] + r.stderr[-400:])
+    got = {int(ln.split()[1], 16): ln.split() for ln in lines if ln.startswith('ID ')}
+    ok = True
+    for sid, (form, ti, name, _w, _t) in ALL_SE.items():
+        g = got.get(sid)
+        ok &= g is not None and g[2] != 'NONE' and int(g[3]) == ti and g[4] == name and g[5:9] == [
+            'Audio', 'IDSP', '1', '48000'] and g[10] == '0' and float(g[11]) <= 1.5 and int(g[12]) > 20000
+    check('...each new ID resolved through soundlabeltable to its tone: audio, IDSP, mono 48 kHz, one-shot, decoded '
+          '(Idsp.Decode) at a peak over 20000', ok, {hex(k): v[2:] for k, v in got.items()})
+    check('...Aura Sphere\'s own IDs (Kirby\'s copy, the vanilla auraball, Mega Lucario\'s) reach the same tones as in '
+          'the install (tone, name, length, loop, volume, decoded peak)', len(was) == len(keep) and
+          all(got.get(i) == was[i] for i in keep), {hex(k): (got.get(k), v) for k, v in was.items() if got.get(k) != v})
+
+
 def main():
     pkg = sys.argv[1] if len(sys.argv) > 1 else None
+    inst = sys.argv[2:6] if len(sys.argv) > 5 else None
     tmp = tempfile.mkdtemp()
     built = {}
     for form in ('lucario', 'lucariom'):
@@ -858,8 +1132,11 @@ def main():
     lucario_tests(built['lucario'][0])
     mega_tests(built['lucariom'][0])
     lucario_unaffected(built['lucario'][0])
+    msc_sound_tests()
     if pkg:
         acmd_tests(pkg)
+    if pkg and inst:
+        sound_tests(pkg, *inst)
     print('%d checks, %d failed' % (COUNT[0], len(FAILS)))
     sys.exit(1 if FAILS else 0)
 

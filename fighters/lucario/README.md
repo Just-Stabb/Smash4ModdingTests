@@ -138,15 +138,44 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
 - **Effects** (Lucario's bank 0x31E, `tools/lucario_spiritbomb_fx.py`, XV2's colours: the EMM tints, glare HDR):
   Gkd_Bas model + emp (the ball), Gkd_Bom + Gkd_Plm models + Gkd_Bom emp (the final hit), Gkd_Bom2 (burst / pop),
   Gkd_Aura + Gkd_Fire round him while charging (EEPK effects 1, 2, 5, 6, 7). Ids `0x031E0020`-`0x29`.
-- **Sounds:** Aura Sphere's own (the .acb's SEs are not added: a new tone means rewriting the shared
-  `sound/config/soundlabeltable.bin`, which would clash with other sound mods).
+- **Sounds (v1.1):** XV2's own, `CAR_BTL_S004_GKD_SE.acb`'s three cues, put by `tools/lucario_spiritbomb_sound.py` into
+  tones snd_se_Lucario already has and nothing plays: Special_N02 / N03 / N05 are 0.02 s silent placeholders (with
+  N06 / N07 / L03 and others), their labels played by no ACMD (Lucario's, Mega Lucario's, Kirby's), MSC or sound
+  sequence. The tones, labels and IDs stay: `sound/config/soundlabeltable.bin` is **not** changed (no clash with
+  other sound mods); only `snd_se_Lucario.nus3bank` changes. Kirby's copy plays Lucario's own Aura Sphere tones
+  (Special_N01, N01_S / M / L; the vanilla auraball's N04-N07 _S / _M / _L) from his body and the vanilla auraball
+  scripts: those are kept, so the copy sounds as before.
+
+  | ID (label, tone) | XV2 cue | where | when |
+  |---|---|---|---|
+  | `0x230060` Special_N02 (96) | BRD_S590_ENS_Charge (0.61 s) | SpecialNStart / AirNStart ACMD; the MSC (`sb_charge`, `sb_se_max`) | the charge's start; each stage up (the charge 1/4, 1/2, 3/4, full); every 36 frames held at full (Max) |
+  | `0x230061` Special_N03 (97) | BRD_S590_ENS_Shot_L (1.8 s) | the ball's ACMD | the release (VAR_0 2); again at the final hit (stopped first); stopped at the pop / fizzle and when absorbed (the MSC) |
+  | `0x230063` Special_N05 (8) | BRD_FR4_SP1_DBM_Shot_Short (0.98 s) | the ball's MSC (each hit) and ACMD | each small hit (`sb_loop`), the final hit, the shield pop, the fizzle |
+
+  XV2's timings: its BAC plays Charge once (frame 100 of the gathering), its BSA's ball (entry 0) Shot_L at its start
+  (the throw); Shot_Short is in neither (the hits'). Smash's charge has five stages, so Charge marks each, and the
+  hold at full repeats it (XV2 has no charge loop; every sound here is a one-shot, so nothing keeps playing after the
+  move ends, a cancel or a KO). Aura Sphere's charge loops (0x23005F at the start, 0x2300A1 / A2 / A3 in the Hold)
+  are no longer played by Lucario's Spirit Bomb; the Hold keeps his voice (0x560002), SpecialNShoot its voices.
+  Loudness matched to Aura Sphere's tones (loudness + the tone's volume): Charge -12.5 dB (the charge loops -13.8 /
+  -12.6), Shot_L -8.6 (the releases N05_L / N07_L -7.8 / -7.9), Shot_Short -10.6 (N05_S / M -11.5 / -10.5). The tone
+  volume is kept at +1.5 dB at most (as Lucario's own): the rest is put in the samples, peaks limited to -0.5 dBFS.
+  48 kHz mono DSP-ADPCM one-shots. `tools/lucario_spiritbomb_test.py` (with the install) checks that nothing else
+  plays these IDs, every other tone is the install's, and Sm4shCommand's own sound code (Nus3Bank / Idsp /
+  SoundLabelTable, v1.7.33+) reads the bank, rebuilds it byte for byte and resolves / decodes each ID.
+
+      python3 -I tools/xv2acb.py extract CAR_BTL_S004_GKD_SE.acb HCA 0 1 2
+      python3 -I tools/xv2acb.py extract CAR_BTL_U040_GKD_SE.acb HCA 0 1 2 3 4 5
+      node tools/xv2acb_decode.mjs HCA_JS_DIR HCA WAV
+      python3 -I tools/lucario_spiritbomb_sound.py WAV fighter/lucario fighter/lucariom OUT
 - **Kirby's copy:** unchanged. The weapon's new code runs only for a ball made at Lucario (kind 0x1E) in 0x152; for
   anyone else (Kirby, kind 8) the vanilla mains (`func_48` / `52` / `59`) run and VAR_0 stays 0 (the vanilla ACMD).
 - **Unconfirmed / approximated:** the hit-check kinds of `AttackModule(0x2726)` (2 a hurtbox, 4 a shield, 16 an
   absorber); NoScale 0 sizing the hitbox with the ball's scale (as Mii Gunner's pillar); effects following the
   weapon's scale (as Aura Sphere's own); effect sizes and the models' turn (spheres, none baked) by eye; 5 ConeExtrude ray
   emitters not converted (no Smash 4 equivalent in the converter); the XV2 segments re-timed (start 0.75x, hold 0.7x,
-  release 0.64x); the in-hand ball sits where the vanilla auraball is made (its link bone is the native one).
+  release 0.64x); the in-hand ball sits where the vanilla auraball is made (its link bone is the native one); whether
+  the game cuts a weapon's sounds when it is removed (the final hit's Shot_L may stop with the burst, 24 frames on).
 
 ## Tests
 
@@ -160,9 +189,13 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   panel (shown / hidden / frame / alpha; level 1 frame 2 at full alpha).
 - `tools/lucario_hud_test.py` (v1.2: 30 / 0): the clips, frames (level 1 "1" ... MAX), the number's place, texture,
   other files unchanged.
-- `tools/lucario_spiritbomb_test.py PKG_DIR` (113 checks, 0 failures): Spirit Bomb / Super Spirit Bomb (both balls run
-  frame by frame, both fighters' functions, the built ACMD read back; listed in the move sections).
-- `tools/msc_stack_check.py`: 0 stack problems; globals 75 of 128 (lucariom 76, kirby 118; the auraballs 39 / 33).
+- `tools/lucario_spiritbomb_test.py PKG_DIR LUCARIO_DIR LUCARIOM_DIR KIRBY_DIR SOUNDLABELTABLE` (v1.1: 161 checks, 0
+  failures; 113 in v1): Spirit Bomb / Super Spirit Bomb (both balls run frame by frame, both fighters' functions, the
+  built ACMD read back; listed in the move sections), and v1.1's sounds: the MSC's plays / stops (each small hit,
+  the stage ups, Max every 36 frames, the contact, the removal's stops), the ACMD's, and the banks (above). Run with
+  both the vanilla Kirby and the user's.
+- `tools/msc_stack_check.py`: 0 stack problems; globals 76 of 128 (lucariom 76, kirby 118; the auraballs 39 / 33).
+  v1.1 adds `sb_se_t` and the Max status's (0x158) `func_2276` / `func_2277` two calls (`sb_se_t = 0`, `sb_se_max()`).
 - Byte-identical rebuilds of lucario / lucariom / kirby, and the original scripts' functions unchanged but `func_82`.
 
 ## Unconfirmed (not tried in game)

@@ -111,7 +111,29 @@ he no longer has the regular Spirit Bomb). A charge stored as Lucario is **ignor
 - **Effects** (Lucario's bank, which he draws from): Gkd_Cor model + Gkd_Bas + Gkd_Crg (forming), Gkd_Shot + Gkd_Bas2 +
   Gkd_Tail (flight), Gkd_Hit (each small hit), Gkd_End model + emp + EndPtcl (explosion), Gkd_Crg over his hands at
   75; ids `0x031E002A`-`0x3C`. The Goks_* sets are converted but unused (XV2's camera / body lines).
-- **Sounds:** Aura Sphere's own (see Lucario's README: the .acb's SEs are not added).
+- **Sounds (v1.1):** XV2's own, `CAR_BTL_U040_GKD_SE.acb`'s six cues, in his own bank `snd_se_LucarioM` (row
+  0x867: his auraball's vanilla sounds are on it too), in tones it already has and nothing plays (Special_N02 / N03 /
+  N05 / N06 / N07 / L03: 0.02 s silent placeholders; Kirby has no copy of him). Labels, IDs and
+  `sound/config/soundlabeltable.bin` unchanged; only `snd_se_LucarioM.nus3bank` changes
+  (`tools/lucario_spiritbomb_sound.py`; see Lucario's README for the commands and the checks).
+
+  | ID (label, tone) | XV2 cue | XV2's timing | here |
+  |---|---|---|---|
+  | `0x8670035` Special_N02 (96) | Kidame (2.2 s) | BAC skill SE cue 0, frame 0 | SpecialNStart frame 0 (transient) |
+  | `0x8670036` Special_N03 (97) | Jump (1.6 s) | cue 1, 80 | frame 40 (transient) |
+  | `0x8670008` Special_N05 (8) | Act (1.07 s) | cue 2, 150 | frame 75 (transient, with his voice 0x91F0002 at the bomb); each later small hit (VAR_0 12, ACMD) and the contact (`ssb_contact`, MSC) |
+  | `0x8670009` Special_N06 (9) | Born (4.5 s) | cue 3, 166 | the bomb's frame 7 (his 83: it is made at 75, in its script from 76) |
+  | `0x867000A` Special_N07 (10) | Fire (12.6 s, kept 7.5 s, faded over the last 0.5) | BSA entry 0 (the bomb), its start | the throw (VAR_0 8) |
+  | `0x867000D` Special_L03 (13) | End (3 s) | BSA entry 10 (the explosion): Fire stopped at 59, End at 60 | the explosion (VAR_0 9): Fire and Born stopped, then End |
+
+  XV2's BAC frames x 0.5, as the animation. The body's (Kidame / Jump / Act) are transient: they end with the move (a
+  hit, a KO). Fire and Born (the bomb's, past the move's end) are stopped at the explosion and the fizzle (the ACMD)
+  and at the bomb's removal (`ssb_remove`, the MSC), and Fire is cut to 7.5 s (the flight is at most 320 frames and
+  the contact 80: 6.7 s) so a leftover ends by itself. Aura Sphere's charge loop (0x8670034, itself a silent
+  placeholder in his bank) is no longer in SpecialNStart / SpecialAirNStart. Loudness (loudness + tone volume, the
+  volume +1.5 dB at most, the rest in the samples, limited to -0.5 dBFS): Kidame -12.0 dB, Jump / Act -11.1, Born /
+  Fire -10.1, End -8.2 (Aura Sphere's: charge loops -13.8 / -12.6, releases -7.8 / -7.9, the biggest N06_L -6.1).
+  Unconfirmed: whether the game cuts a removed weapon's sounds (End may stop with the bomb, 44 frames after it starts).
 - **Unconfirmed / approximated:** the motion frame read from his slot (MOTION_FRAME) driving the throw; the rise by
   speeds set every frame; the bomb's effect sizes (the models' bind radius 21.8 scaled to 32.8) by eye; the
   `AttackModule(0x2726, 6)` contact test; his facing turn every 8 frames; four long emitters thinned to the

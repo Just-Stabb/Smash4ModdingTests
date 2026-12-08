@@ -146,8 +146,9 @@ class Acb:
 
     def wave_data(self, w):
         r = self.wav[w]
-        return (self.stream if r['Streaming'] else self.mem).get(r['StreamAwbId'] if r['Streaming'] else
-                                                                 r['MemoryAwbId'])
+        # older ACBs (e.g. the Spirit Bomb skill's CAR_BTL_S004) have one 'Id' column for both
+        key = ('StreamAwbId' if r['Streaming'] else 'MemoryAwbId') if 'MemoryAwbId' in r else 'Id'
+        return (self.stream if r['Streaming'] else self.mem).get(r[key])
 
     def cue_index(self, key):
         if str(key).isdigit():

@@ -730,6 +730,8 @@ void func_61()
 // Anything else (Kirby's copy of the move: kind 8) runs the vanilla scripts (sb_mode 0, VAR_0 0).
 // The ACMD (tools/lucario_spiritbomb_build.py) reads VAR_0 (what it is doing), VAR_1 (its hitbox radius, |FOLLOW),
 // VAR_2 / VAR_3 (small / final damage) and VAR_4 (the stage).
+// Sound (XV2's, tools/lucario_spiritbomb_sound.py): its ACMD plays Shot_L (SB_SE_SHOT) at the release, the final hit
+// and stops it at the pop / fizzle; here, Shot_Short (SB_SE_HIT) at each small hit and Shot_L stopped when absorbed.
 // =====================================================================================================================
 #define SB_KIND 0x1e                // Lucario
 #define SB_STATUS 0x152             // his SpecialNStart
@@ -749,6 +751,8 @@ void func_61()
 #define SB_VAR_DMG 0x0f000302       // VAR_2
 #define SB_VAR_FIN 0x0f000303       // VAR_3
 #define SB_VAR_LV 0x0f000304        // VAR_4
+#define SB_SE_SHOT 0x230061         // XV2's Shot_L (snd_se_Lucario_Special_N03)
+#define SB_SE_HIT 0x230063          // XV2's Shot_Short (snd_se_Lucario_Special_N05)
 
 int sb_mode;        // 0 vanilla (Kirby's copy), 1 Spirit Bomb
 int sb_owner;       // Lucario's player slot (0-7), -1 none
@@ -1159,6 +1163,7 @@ void sb_loop()
     }
     if (AttackModule(0x2726, 0x10))
     {
+        SoundModule(0x2714, SB_SE_SHOT);
         BattleObject(0x9);                              // absorbed
         return;
     }
@@ -1167,6 +1172,7 @@ void sb_loop()
         sb_life += 1;
         if (AttackModule(0x2726, 0x2))
         {
+            SoundModule(0x2710, SB_SE_HIT);
             sb_victim = sb_hit_slot();
             sb_hits = 0x1;
             sb_since = 0;
@@ -1203,6 +1209,7 @@ void sb_loop()
         sb_since += 1;
         if (AttackModule(0x2726, 0x2))
         {
+            SoundModule(0x2710, SB_SE_HIT);
             sb_hits += 1;
             sb_since = 0;
             sb_ty = sb_ty + sb_lift_of(sb_lv);

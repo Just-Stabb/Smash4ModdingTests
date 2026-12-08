@@ -69,9 +69,12 @@ float global66;
 #define SB_SLOW 1.25f
 #define SB_BREV_WINDOW 4.0f
 #define SB_BREV_STICK 0.5f
+#define SB_SE_CHARGE 0x230060       // XV2's Charge (snd_se_Lucario_Special_N02: tools/lucario_spiritbomb_sound.py)
+#define SB_SE_EVERY 36              // frames between its plays while held at full (its 0.61 s)
 
 float sb_acc;       // the charge, slowed (int 0x10000083 = floor of it)
 int sb_brev;        // the B-reverse done this Start
+int sb_se_t;        // frames since the Charge sound (held at full)
 
 void func_0()
 {
@@ -36776,11 +36779,13 @@ void func_2276()
     BattleObject(0x75);
     func_2266();
     func_2278();
+    sb_se_t = 0;
     func_78(func_2277);
 }
 
 void func_2277()
 {
+    sb_se_max();
     if (StatusModule(0x6) == 0 && global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
     {
         func_2278();
@@ -38183,19 +38188,72 @@ void lucario_aura_update()
 // sb_acc every frame of the hold: 90 / SB_SLOW = 112 frames to full; the native counter's own +1 is overwritten), and
 // the B-reverse (sb_brev_check: in Start's first SB_BREV_WINDOW frames the stick held back turns him round once, his
 // air speed turned with him). Cancelling keeps the charge (Aura Sphere's own guard cancel, func_2267).
+// Sound: XV2's Charge (SB_SE_CHARGE) at each stage up (sb_charge) and every SB_SE_EVERY frames held at full (Max:
+// sb_se_max); its SpecialNStart ACMD plays it at the start (tools/lucario_spiritbomb_build.py).
 // =====================================================================================================================
 // (its constants and state: at the top, after the globals)
 
 void sb_charge()
 {
     float m;
+    int lv;
     m = WorkModuleF(0, 0x5000000);
+    lv = sb_stage((int)(sb_acc + 0.001f), m);
     sb_acc = sb_acc + 1.0f / SB_SLOW;
     if (sb_acc > m)
     {
         sb_acc = m;
     }
     WorkModule(0x7, (int)(sb_acc + 0.001f), 0x10000083);
+    if (sb_stage((int)(sb_acc + 0.001f), m) > lv)
+    {
+        sb_se_charge();                                 // a stage up: XV2's Charge
+    }
+}
+
+// the stage of a charge (weapons/auraball.c sb_level_of: quarters of the full charge)
+int sb_stage(int c, float m)
+{
+    float r;
+    if (m <= 0)
+    {
+        return 0x1;
+    }
+    r = (float)c / m;
+    if (r >= 1.0f)
+    {
+        return 0x5;
+    }
+    if (r >= 0.75f)
+    {
+        return 0x4;
+    }
+    if (r >= 0.5f)
+    {
+        return 0x3;
+    }
+    if (r >= 0.25f)
+    {
+        return 0x2;
+    }
+    return 0x1;
+}
+
+// XV2's Charge (its SpecialNStart plays it once: the charge's start); held at full (Max), again every SB_SE_EVERY
+// frames. A one-shot from the MSC: it ends by itself (0.61 s), whatever ends the move
+void sb_se_charge()
+{
+    sb_se_t = 0;
+    SoundModule(0x2710, SB_SE_CHARGE);
+}
+
+void sb_se_max()
+{
+    sb_se_t += 1;
+    if (sb_se_t >= SB_SE_EVERY)
+    {
+        sb_se_charge();
+    }
 }
 
 void sb_brev_check()

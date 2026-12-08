@@ -730,9 +730,15 @@ void func_61()
 // ACMD (tools/lucario_spiritbomb_build.py): VAR_0 what it does (7 forming, 8 flying (its first small hit), 12 each
 // later small hit, 9 the explosion, 10 the burst, 11 the fizzle), VAR_1 its hitbox radius (the scripts' own Size:
 // read by the tests and previews).
+// Sound (XV2's, tools/lucario_spiritbomb_sound.py): its ACMD plays Born (forming), Fire (from the throw), Act (each
+// later small hit) and End (the explosion, Fire and Born stopped there and at the fizzle); here, Act at the contact
+// (ssb_contact) and Fire / Born stopped at its removal (ssb_remove).
 // =====================================================================================================================
 #define SSB_KIND 0x3d               // Mega Lucario
 #define SSB_STATUS 0x152            // his SpecialNStart
+#define SSB_SE_ACT 0x8670008        // XV2's Act (snd_se_LucarioM_Special_N05)
+#define SSB_SE_BORN 0x8670009       // XV2's Born (Special_N06)
+#define SSB_SE_FIRE 0x867000a       // XV2's Fire (Special_N07)
 #define SSB_FORM_AT 76              // his motion frame when it is shot into this script (the ACMD's frame 75 + 1)
 #define SSB_THROW 179               // his motion frame of the throw (XV2 358 x 0.5)
 #define SSB_UP 37.8f                // over his feet: XV2's spawn point 7.5 m up (BAC entry 0 Projectile, x 5.04)
@@ -943,6 +949,8 @@ void ssb_remove()
         ssb_sent = 0x1;
         WorkModule(0, 1.0f, 0x0f000340 + 0x8 * sb_owner + 0x7);
     }
+    SoundModule(0x2714, SSB_SE_FIRE);
+    SoundModule(0x2714, SSB_SE_BORN);
     BattleObject(0x9);
 }
 
@@ -1173,6 +1181,7 @@ void ssb_keep()
 
 void ssb_contact()
 {
+    SoundModule(0x2710, SSB_SE_ACT);
     ssb_set_phase(0x2);
     ssb_hits = 0x1;
     ssb_mark();

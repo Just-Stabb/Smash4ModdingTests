@@ -14,6 +14,8 @@ OUT_DIR/fighter/lucariom with only the files that change:
   script/animcmd/body/{game,effect,sound}.bin: Lucario's SpecialNStart / NHold / NShoot (the release at SB_RELEASE),
     Mega Lucario's SpecialNStart (the bomb made at SSB_GEN, shot into its script the next frame);
   motion/body/*.pac (the retargets); effect/lucario (Lucario's only: Mega Lucario draws from his bank).
+The sound scripts play XV2's own SEs by the IDs tools/lucario_spiritbomb_sound.py puts them in (its banks:
+fighter/lucario[m]/sound/snd_se_Lucario[M].nus3bank, written by that tool, not this one).
 The hitbox fields: reference/spreadsheets (Sm4sh_params Hitbox); the Extra fields: docs/acmd-extra-commands.md.
 """
 import json
@@ -28,6 +30,7 @@ ROOT = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.append(HERE)
 import acmd  # noqa: E402
+import lucario_spiritbomb_sound as SND  # noqa: E402
 
 CHARGE = 0x556BA434                 # the weapon's motion 4 (charge v0): every phase of both moves plays it
 VAR0 = 0x0F000300                   # VAR_0: the weapon's mode (weapons/auraball.c)
@@ -48,6 +51,8 @@ SB_FINAL = [dict(KBG=70, BKB=50, HitstunMul=0.0), dict(KBG=72, BKB=52, HitstunMu
 
 # ---- Super Spirit Bomb (weapons/auraball.c ssb_*; fighters/lucariom/lucariom.c ssb_*)
 SSB_GEN = 75                        # his SpecialNStart frame the bomb is made (XV2 150 x 0.5: its effect 2's frame)
+SSB_SE_AT = [(0, 'KIDAME'), (40, 'JUMP'), (75, 'ACT')]   # his SpecialNStart sounds: XV2's BAC (0, 80, 150) x 0.5
+SSB_BORN = 83                       # Born: XV2 166 x 0.5 (the bomb's script)
 SSB_R = 32.76                       # 6.5 m x 5.04 (BSA entries 0 / 1)
 SSB_BLAST_R = 35.28                 # 7 m x 5.04 (BSA entry 10)
 SSB_SMALL_DMG = 1.2                 # x his aura's power 1.242 = 1.49 a hit
@@ -123,8 +128,12 @@ def sb_weapon(fx):
               4: [eg(g, 0.5, term=0) for g in burst],
               5: kill(allfx) + [eg(g, 0.2, term=0) for g in burst],
               6: kill(allfx) + [eg(g, 0.2, term=0) for g in burst]}
-    sound = {2: [cmd('sound_effect', 0x230098)], 3: [cmd('sound_effect', 0x2300C7)],
-             5: [cmd('sound_effect', 0x2300BF)], 6: [cmd('sound_effect', 0x2300BF)]}
+    # XV2's (tools/lucario_spiritbomb_sound.py): Shot_L at the release (BSA entry 0, the ball: at its start) and the
+    # final hit (with Shot_Short); the pop / fizzle stop it and play Shot_Short. The small hits' Shot_Short: the MSC
+    stop = cmd('stop_sound_effect', SND.SB_SE_SHOT)
+    sound = {2: [cmd('sound_effect', SND.SB_SE_SHOT)],
+             3: [stop, cmd('sound_effect', SND.SB_SE_HIT), cmd('sound_effect', SND.SB_SE_SHOT)],
+             5: [stop, cmd('sound_effect', SND.SB_SE_HIT)], 6: [stop, cmd('sound_effect', SND.SB_SE_HIT)]}
     return game, effect, sound
 
 
@@ -147,8 +156,14 @@ def ssb_weapon(fx):
                                       eg(end[2], 1.5, term=0)],
               10: [],
               11: kill(form + shot) + [eg(end[1], 0.3, term=0)]}
-    sound = {8: [cmd('sound_effect', 0x2300C7)], 12: [cmd('sound_effect', 0x2300BF)],
-             9: [cmd('sound_effect', 0x2300C7), cmd('sound_effect', 0x23009A)]}
+    # XV2's (tools/lucario_spiritbomb_sound.py), all Mega Lucario's own bank (row 0x867, as his auraball's vanilla
+    # sounds): Born at XV2 166 x 0.5 = his frame 83 (made at 75, in this script from 76: its frame 7), Fire from the
+    # throw (BSA entry 0), Act each later small hit (the contact's: the MSC), the explosion stops Fire and Born, then
+    # End (BSA entry 10: Fire stopped, then cue 5); the fizzle stops both
+    stops = [cmd('stop_sound_effect', SND.SSB_SE_FIRE), cmd('stop_sound_effect', SND.SSB_SE_BORN)]
+    sound = {7: [cmd('frame', float(SSB_BORN - SSB_GEN - 1)), cmd('sound_effect', SND.SSB_SE_BORN)],
+             8: [cmd('sound_effect', SND.SSB_SE_FIRE)], 12: [cmd('sound_effect', SND.SSB_SE_ACT)],
+             9: stops + [cmd('sound_effect', SND.SSB_SE_END)], 11: list(stops)}
     return game, effect, sound
 
 
@@ -192,6 +207,15 @@ def lucario_body(src, out, fx):
             old = strip_end(sc[acmd.crc('SpecialNShoot')])
             assert old[0].ident == acmd.BY_NAME['frame']
             sc[acmd.crc('SpecialNShoot')] = [cmd('frame', float(SB_RELEASE))] + old[1:]
+            # XV2's Charge at the start (Aura Sphere's charge loop 0x23005F out), then from the MSC (lucario.c
+            # sb_charge / sb_se_max) at each stage up and every 36 frames held at full; the Hold keeps its voice
+            # (frame 2), Aura Sphere's charge loops (0x2300A1 / A2 / A3) out
+            start = [cmd('sound_effect', SND.SB_SE_CHARGE)]
+            sc[acmd.crc('SpecialNStart')] = start
+            sc[acmd.crc('SpecialAirNStart')] = list(start)
+            hold = strip_end(sc[acmd.crc('SpecialNHold')])
+            assert [c.name for c in hold[:2]] == ['FRAME', 'Transient_Sound_Effect'] and hold[1].params == [0x560002]
+            sc[acmd.crc('SpecialNHold')] = hold[:2]
         for k in list(sc):
             sc[k] = strip_end(sc[k]) + [acmd.Command(acmd.END)]
         f.save(os.path.join(out, fn + '.bin'))
@@ -213,9 +237,17 @@ def lucariom_body(src, out, fx):
                                                  0.0, 0.0, 1.5, 1)]
             sc[acmd.crc('SpecialAirNStart')] = list(sc[acmd.crc('SpecialNStart')])
         else:
-            old = strip_end(sc[acmd.crc('SpecialNStart')])
-            sc[acmd.crc('SpecialNStart')] = old + [cmd('frame', float(SSB_GEN)), cmd('transient_sound_effect',
-                                                                                      0x91F0002)]
+            # XV2's BAC: Kidame (0), Jump (40), Act (75) with his voice (0x91F0002) at the bomb (Aura Sphere's charge
+            # loop 0x8670034 out); transient: they end with the move (a hit, KO); Born, Fire, End: the bomb's
+            seq = []
+            for at, key in SSB_SE_AT:
+                if at:
+                    seq.append(cmd('frame', float(at)))
+                seq.append(cmd('transient_sound_effect', getattr(SND, 'SSB_SE_' + key)))
+                if at == SSB_GEN:
+                    seq.append(cmd('transient_sound_effect', 0x91F0002))
+            sc[acmd.crc('SpecialNStart')] = seq
+            sc[acmd.crc('SpecialAirNStart')] = list(seq)
         for k in list(sc):
             sc[k] = strip_end(sc[k]) + [acmd.Command(acmd.END)]
         f.save(os.path.join(out, fn + '.bin'))
