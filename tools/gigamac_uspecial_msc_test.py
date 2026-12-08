@@ -61,12 +61,29 @@ import gigamac_specials_msc_test as sp  # noqa: E402
 f2i, i2f = ar.f2i, ar.i2f
 FAILS = []
 CAUGHT = 0x21000011
-LEN = {0x279: 66, 0x275: 12, 0x281: 31, 0x291: 45, 0x16: 20, 0x24: 40, 0x2d: 30}
+LEN = {0x279: 71, 0x275: 12, 0x281: 31, 0x291: 45, 0x16: 20, 0x24: 40, 0x2d: 30}
 END_FRAME = {0x2d: 29}       # MotionModule(0, m): the game's end frame (the omo's count - 1; LandingFallSpecial: 30)
-REACH = 1.2                  # v28: the leap's X speed x this (the user: "make the grab move 20% further")
 LAND_LAG = 30                # v28: a whiffed leap's landing: LandingFallSpecial (0x19) this long
 LAUNCH_LAST, END_LAG = 13, 16  # v28: the finisher's launch box's last motion frame, then its end lag
-SPEED, RISE_G, KEEP = 5.9, 0.42, 0.15
+KEEP = 0.15
+# v28.3 (the user: "make it so Giga Mac can't drift during up special during the lunge and increase the duration of the
+# lunge as well as distance by 1.4x"; "adjust the angles slightly on up special's lunge, they all are slightly lower than
+# they should be"): the lunge = the take-off (motion 14) to the arms closing (the grab box's end, motion GRAB_OFF 31):
+# LUNGE_N frames (v28.2: OLD_LUNGE_N), X constant (LUNGE_X[angle] / LUNGE_N a frame: 1.4 x v28.2's X at the box's end,
+# OLD_BOX), the take-off frame's travel along the angle (Y = X tan(a) x N / (N - 1): the frame's gravity comes before
+# the move), the rising gravity Y / N (the peak on the lunge's last frame), no air control, no fast fall
+LUNGE_N, OLD_LUNGE_N = 17, 12
+LUNGE_X = {60: 59.47, 45: 72.19, 32: 72.29}
+OLD_BOX = {60: 42.48, 45: 51.565, 32: 51.636}
+HOLD_MAX = 80                # v28.3 (the user: "force up special to release opponents from the loop into forward throw
+#                              after 80 frames"): the hold's frame (from 0x15F's first) of the forced weak throw
+
+
+def lunge_v(a):
+    """v28.3: the take-off's (X, Y) speeds and the rising gravity for angle a (degrees)"""
+    vx = LUNGE_X[a] / LUNGE_N
+    vy = vx * math.tan(math.radians(a)) * LUNGE_N / (LUNGE_N - 1)
+    return vx, vy, vy / LUNGE_N
 # v28 (the user: "holding up for the high angle, forward, backward or no direction for the mid angle and down for the
 # low angle"): up 60, down 32, the rest 45; up / down: the stick's Y past 0.5 and at least its |X| (a diagonal
 # within 45 degrees of vertical); read at the take-off (motion frame 14)
@@ -79,8 +96,10 @@ STICK = {'neutral': (0.0, 0.0), 'up': (0.0, 1.0), 'forward': (1.0, 0.0), 'back':
          'down, a little forward (-0.7, 0.6)': (0.6, -0.7), 'up, half tilt (0.55)': (0.0, 0.55),
          'up under the tilt (0.45)': (0.0, 0.45)}
 TAKEOFF, AIR_START = 14, 6
-GRAB_ON, GRAB_OFF, GRAB_R, GRAB_Y, GRAB_Z0, GRAB_Z1 = 18, 26, 5.0, 8.0, 7.0, 21.0
-WAVE_REACH, WAVE_UP = 28.0, 16.0             # the boxes' reach (z1 + r) each way, up (y + r)
+GRAB_ON, GRAB_OFF, GRAB_R, GRAB_Y, GRAB_Z0, GRAB_Z1 = 18, 31, 5.0, 8.0, 7.0, 21.0
+WAVE_REACH, WAVE_UP = 23.8, 13.6             # v28.3 the boxes' reach (z1 + r) each way, up (y + r) (v28.2: 28, 16)
+SCALE = 1.09                                 # v28.3: his model scale: the boxes' offsets and sizes x it in the world
+#                                              (the sim takes each build's own boxes from its AttackModule calls)
 WAVE_KB = 40.0
 BODY = 6.0                                   # a fighter's body point over its feet
 LIGHT, HEAVY = 0.11, 0.075                   # the fighters' gravity (a light fighter falls faster)
@@ -245,9 +264,13 @@ class USim(sp.Sim):
             dmg = i2f(boxes[0][4])
             h = hitlag(dmg, i2f(boxes[0][15]))
             hit = False
+            b = boxes[0]
+            reach = (max(abs(i2f(b[12])), abs(i2f(b[-1]))) + i2f(b[9])) * SCALE
+            up = (i2f(b[11]) + i2f(b[9])) * SCALE
+            self.wave_reach = (reach, up)
             for o in self.vics.values():
                 dx, dy = o['x'] - self.x, o['y'] - self.y
-                if abs(dx) > WAVE_REACH or dy > WAVE_UP or dy < -8.0 or o.get('intan'):
+                if abs(dx) > reach or dy > up or dy < -8.0 or o.get('intan'):
                     continue
                 hit = True
                 if o['shield']:
@@ -361,19 +384,20 @@ def leap_checks(c):
         s = ustart(c, height=0.0)
         tr = urun(s, TAKEOFF + 2, stick=stick)
         k = next(i for i, r in enumerate(tr) if r['sit'] == 2)
-        a = math.radians(ANG[name])
-        vx0, vy0 = tr[k]['vx'], tr[k]['vy'] - (-RISE_G)
-        check('L: %s (stick %s): the take-off on motion frame %d, %d degrees: X %.3f Y %.3f (%.2f along it, v28 the X '
-              'x %.1f), VAR_7 %d' % (name, stick, TAKEOFF, ANG[name], vx0, vy0, SPEED, REACH, ANG[name]),
-              abs(tr[k]['mf'] - TAKEOFF) < 1e-6 and abs(vx0 - SPEED * math.cos(a) * REACH) < 1e-3 and
-              abs(vy0 - SPEED * math.sin(a)) < 1e-3 and vi(s, 7) == ANG[name] and abs(tr[k]['acc'] + RISE_G) < 1e-6)
+        ex, ey, eg = lunge_v(ANG[name])
+        vx0, vy0 = tr[k]['vx'], tr[k]['vy'] - tr[k]['acc']
+        check('L: v28.3 %s (stick %s): the take-off on motion frame %d, %d degrees: X %.3f Y %.3f, rising gravity %.4f '
+              '(the lunge: %.2f in %d frames), VAR_7 %d' % (name, stick, TAKEOFF, ANG[name], vx0, vy0, -tr[k]['acc'],
+                                                           LUNGE_X[ANG[name]], LUNGE_N, ANG[name]),
+              abs(tr[k]['mf'] - TAKEOFF) < 1e-6 and abs(vx0 - ex) < 1e-3 and abs(vy0 - ey) < 1e-3 and
+              vi(s, 7) == ANG[name] and abs(tr[k]['acc'] + eg) < 1e-5)
     for stick, ang, what in (((-1.0, 0.0), 45, 'left (forward): 45'), ((1.0, 0.0), 45, 'right (back): 45, no turn'),
                              ((0.0, -1.0), 32, 'down: 32'), ((-0.7071, 0.7071), 60, 'up-left: 60')):
         s = ustart(c, lr=-1.0)
         tr = urun(s, TAKEOFF + 2, stick=stick)
         k = next(i for i, r in enumerate(tr) if r['sit'] == 2)
         check('L: v28 facing left, the stick %s degrees, to the left' % what, vi(s, 7) == ang and s.lr == -1.0 and
-              abs(tr[k]['vx'] + SPEED * math.cos(math.radians(ang)) * REACH) < 1e-3)
+              abs(tr[k]['vx'] + lunge_v(ang)[0]) < 1e-3)
     # read at the take-off, not at the input: up + B held through the squat, then down / forward before motion 14
     for first, then, ang, what in (((0.0, 1.0), (0.0, -1.0), 32, 'up + B, then down by the take-off: 32'),
                                    ((0.0, 1.0), (1.0, 0.0), 45, 'up + B, then forward by the take-off: 45'),
@@ -384,15 +408,16 @@ def leap_checks(c):
         check('L: v28 the angle read at the take-off (motion %d): %s' % (TAKEOFF, what), vi(s, 7) == ang, str(vi(s, 7)))
     s = ustart(c, height=0.0)
     tr = urun(s, 120, until=lambda s, r: r['st'] != 0x162)
-    ap = next(i for i in range(1, len(tr)) if tr[i]['sit'] == 2 and tr[i]['vy'] <= 0)
     k = next(i for i, r in enumerate(tr) if r['sit'] == 2)
-    vx_before = tr[ap]['vx']
+    ho = next(i for i in range(k, len(tr)) if tr[i]['mf'] >= GRAB_OFF)
+    vx_before = tr[ho - 1]['vx']
     top = max(r['y'] for r in tr)
-    check('L: the apex %d frames after the take-off, %.1f up (%.2f of his height 31.3), %.1f ahead; then X x %.2f '
-          '(%.3f -> %.3f), his own gravity back' % (ap - k, top, top / 31.3, tr[ap]['x'], KEEP, vx_before,
-                                                    tr[ap + 1]['vx']),
-          8 <= ap - k <= 10 and abs(tr[ap + 1]['vx'] - vx_before * KEEP) < 1e-3 and
-          abs(tr[ap + 1]['acc'] + ar.GRAV) < 1e-6 and 17.0 <= top <= 20.0)
+    ex, ey, eg = lunge_v(45)
+    check('L: v28.3 the lunge\'s end (motion %d, the arms closed) %d frames after the take-off: the peak there (%.1f up, '
+          '8 x the take-off\'s Y; %.1f ahead), then X x %.2f (%.3f -> %.3f), his own gravity and air control back'
+          % (GRAB_OFF, ho - k, top, tr[ho - 1]['x'], KEEP, vx_before, tr[ho]['vx']),
+          ho - k == LUNGE_N and abs(tr[ho]['vx'] - vx_before * KEEP) < 1e-3 and abs(tr[ho - 1]['vy']) < 1e-4 and
+          abs(tr[ho]['acc'] + ar.GRAV) < 1e-6 and abs(top - 8 * ey) < 1e-2 and abs(tr[ho - 1]['y'] - top) < 1e-6)
     check('L: v28 a landing after the take-off: LandingFallSpecial (0x19, %d frames: section G), not FallSpecial'
           % LAND_LAG, s.G('global4') == 0x19 and 0x10 not in s.status_log, '%s' % [hex(x) for x in s.status_log])
     s = ustart(c, air=True, height=300.0, floor=-1e9)
@@ -469,9 +494,10 @@ def wave_checks(c):
               boxes[0][20], boxes[0][21], hitlag(4.0)), vis)
     gx = sorted(a[1] for t, a in s.fx if a[0] == 0x3 and t == t0)
     dust = sorted(round(i2f(a[2]) - s.x, 1) for t, a in s.fx if a[0] == 0x3 and t == t0 and a[1] == 0x1000006)
-    check('W: its effects (v28: on both sides): dust 0x1000006 at his feet and 14 either side (%s), the shockwave '
-          '0x1000001, the crack 0x1000038; the sound 0x120, a quake' % dust,
-          gx == [0x1000001, 0x1000006, 0x1000006, 0x1000006, 0x1000038] and dust == [-14.0, 0.0, 14.0] and
+    check('W: its effects (v28: on both sides): dust 0x1000006 at his feet and 14 either side (%s), the crack '
+          '0x1000038; v28.3 not the blue hit ring 0x1000001 (the user: "remove the blue marks from the ground start '
+          'shockwave"); the sound 0x120, a quake' % dust,
+          gx == [0x1000006, 0x1000006, 0x1000006, 0x1000038] and dust == [-14.0, 0.0, 14.0] and
           any(a[:2] == (0x2710, 0x120) for _t, a in s.snd) and s.cams, str([hex(g) for g in gx]))
     s2 = ustart(c, lr=-1.0)
     gx2 = sorted(a[1] for t, a in s2.fx if a[0] == 0x3 and t == len(s2.trace))
@@ -483,8 +509,8 @@ def wave_checks(c):
 
 
 # ---------------------------------------------------------------- E: the targets, the suction, the catch
-def target_case(c, vics, lr=1.0, stick=(0.0, 0.0), n=50):
-    s = ustart(c, lr=lr, vics=vics)
+def target_case(c, vics, lr=1.0, stick=(0.0, 0.0), n=50, path=None):
+    s = ustart(c, lr=lr, vics=vics, path=path)
     tr = urun(s, n, stick=stick, until=lambda s, r: s.G('global4') == 0x15f)
     return s, tr
 
@@ -494,7 +520,7 @@ def target_checks(c):
              ('ahead, heavy, 0 %', {1: fighter(20.0, g=HEAVY)}),
              ('ahead, light, the fast launch (150 %: the same knockback, KBG 0; x1.6 as a margin)',
               {1: dict(fighter(20.0, g=LIGHT), kbmul=1.6)}),
-             ('ahead, heavy, at its edge (27 ahead)', {1: fighter(27.0, g=HEAVY)}),
+             ('ahead, heavy, at its edge (v28.3 25.5 ahead; v28.2 27)', {1: fighter(25.5, g=HEAVY)}),
              ('ahead, close (6), heavy', {1: fighter(6.0, g=HEAVY)}),
              ('ahead, on a step 10 up, light', {1: fighter(16.0, y=10.0, g=LIGHT, floor=10.0)})]
     for name, vics in cases:
@@ -569,12 +595,12 @@ def target_checks(c):
 
 
 # ---------------------------------------------------------------- R (v28): the in-game failure, reproduced
-def _caught(c, vics, lr=1.0):
-    s, tr = target_case(c, vics, lr=lr, n=60)
+def _caught(c, vics, lr=1.0, path=None):
+    s, tr = target_case(c, vics, lr=lr, n=60, path=path)
     return s.G('global4') == 0x15f and s.caught_slot is not None, s
 
 
-def repro_checks(c, v27=None):
+def repro_checks(c, v27=None, old=None):
     """the user (v27): "Up special's grounded shockwave doesn't combo into the grab". v27's sim played the hit at once
     (status, hitstun, launch at the end of move frame 1: 'instant'); the game sets the hit's hitstun after its hitlag
     (both fighters frozen 6 frames, his main still run), so v27's one-frame pick on move frame 2 saw no hitstun"""
@@ -611,7 +637,7 @@ def repro_checks(c, v27=None):
                                    ('ground light 150 %', {1: dict(fighter(20.0), kbmul=1.6)}, 1.0),
                                    ('ground heavy 150 %', {1: dict(fighter(20.0, g=HEAVY), kbmul=1.6)}, 1.0),
                                    ('close (6)', {1: fighter(6.0, g=HEAVY)}, 1.0),
-                                   ('edge (27)', {1: fighter(27.0)}, 1.0),
+                                   ('edge (25.5: v28.3; v28.2 27)', {1: fighter(25.5)}, 1.0),
                                    ('air light', {1: fighter(16.0, y=8.0, floor=0.0)}, 1.0),
                                    ('air heavy, high (14 up)', {1: fighter(12.0, y=14.0, g=HEAVY, floor=0.0)}, 1.0),
                                    ('behind (turned)', {1: fighter(-20.0)}, 1.0),
@@ -630,6 +656,30 @@ def repro_checks(c, v27=None):
         ok, s = _caught(c, {1: o})
         check('R: v28 a %s fighter: not a target, not pulled, not caught' % name, not ok and vi(s, 18) == 0 and
               s.vics[1]['writes'] == 0)
+    # v28.3 the smaller shockwave: the spacings hit / caught, v28.2's box against v28.3's (the targets' feet)
+    if old:
+        rows = []
+        for name, y0, fl in (('on the floor', 0.0, 0.0), ('in the air 12 up', 12.0, 0.0), ('in the air 16 up', 16.0,
+                                                                                            0.0)):
+            for dx in (14.0, 18.0, 20.0, 22.0, 24.0, 25.0, 25.5, 26.0, 27.0, 28.0, 29.0, 30.0, 31.0):
+                res = []
+                for path, cc in ((old[0], old[1]), (sp.MSC, c)):
+                    ok, s = _caught(cc, {1: fighter(dx, y=y0, floor=fl)}, path=path)
+                    res.append((s.vics[1].get('hit_at') is not None, ok, getattr(s, 'wave_reach', None)))
+                rows.append((name, dx, res))
+        lost = [(n, dx) for n, dx, r in rows if r[0][0] and not r[1][0]]
+        bad = [(n, dx) for n, dx, r in rows if r[1][0] and not r[1][1]]
+        gained = [(n, dx) for n, dx, r in rows if r[1][0] and not r[0][0]]
+        rch = [r for _n, _d, rr in rows for r in rr if r[2]]
+        check('R: v28.3 the smaller shockwave (reach %.1f each way, %.1f up in the world; v28.2 %.1f / %.1f): every '
+              'spacing it hits is caught; no longer hit (v28.2 hit): %s' %
+              (rch[-1][2][0], rch[-1][2][1], rch[0][2][0], rch[0][2][1],
+               ', '.join('%s %g ahead' % (n, dx) for n, dx in lost) or 'none'),
+              not bad and not gained and lost, 'hit, not caught: %s' % bad)
+        print('   the shockwave by spacing (the target\'s feet; hit / caught): v28.2 -> v28.3')
+        for n, dx, r in rows:
+            print('   %-18s %5.1f ahead: %s -> %s' % (n, dx, '/'.join('yn'[not x] for x in r[0][:2]),
+                                                    '/'.join('yn'[not x] for x in r[1][:2])))
     HIT_MODEL, MAIN_IN_HITLAG, STATUS_AT_HIT = keep[:3]
 
 
@@ -714,11 +764,12 @@ def hold_checks(c):
     check('H: the link event once: ThrownF (0x7c), the victim Thrown (0x44; no escape: a max-rate masher stays in it)',
           len(s.links) == 1 and s.links[0][1][:3] == (0x271b, 0xb, 0x7c) and s.vics[1]['st'] == 0x44, str(s.links))
     check('H: the victim\'s rate 0 (held still)', s.floats.get(0x1000006, 1.0) == 0.0)
-    tr = urun(s, 300)
+    tr = urun(s, HOLD_MAX - 1 - vi(s, 23))
     loops = sum(1 for k in range(1, len(tr)) if tr[k]['mot'] == 0x275 and tr[k]['mf'] < tr[k - 1]['mf'])
-    check('H: no input, 300 frames in the air: still the hold (0x15F, motion 0x275 looped %d times), the victim still '
-          'Thrown, one link event' % loops, all(r['st'] == 0x15f for r in tr) and loops >= 30 and
-          s.vics[1]['st'] == 0x44 and len(s.links) == 1)
+    check('H: no input, %d frames in the air: still the hold (0x15F, motion 0x275 looped %d times), the victim still '
+          'Thrown, one link event (v27 - v28.2: for ever; v28.3 the forced release at hold frame %d: section Q)'
+          % (vi(s, 23), loops, HOLD_MAX), all(r['st'] == 0x15f and r['mot'] == 0x275 for r in tr) and loops >= 8 and
+          s.vics[1]['st'] == 0x44 and len(s.links) == 1 and vi(s, 23) == HOLD_MAX - 1)
     release_checks(c)
     # the landing: the finisher
     for name, fl in (('the stage', 0.0), ('a platform (30 up)', 30.0)):
@@ -855,56 +906,191 @@ def release_checks(c):
     s, tr = hold_from(c, air_floor=0.0, height=12.0)
     _to_fall(s)
     urun(s, 2, pressed=(0,))
+    s.floor = s.y - 15.0                         # v28.3: the higher lunge: the floor 15 under the throw's start
     tr = urun(s, 80, until=lambda s, r: s.G('global4') != 0x15f)
     check('H: v28 a landing in the weak throw: it plays out (the status kept, ground kinetics), Wait at its end; no '
           'landing lag (0x19)', s.G('global4') in (0x0, 0xa6) and 0x19 not in s.status_log and
           any(r['sit'] == 0 for r in tr))
 
 
-# ---------------------------------------------------------------- D (v28): the leap's reach x 1.2
-def leap_path(c, stick, height=0.0):
+# ---------------------------------------------------------------- D (v28.3): the lunge's reach x 1.4 (v28: x 1.2)
+def leap_path(c, stick, height=0.0, box_mf=GRAB_OFF - 1, lr=1.0):
     """a whiffed leap from the ground (floor 0); the stick held until the take-off, then let go (no air drift):
-    {take-off x, x / y at the box's last frame, the peak (x, y, frames after the take-off), the landing x / frame}"""
-    s = ustart(c)
+    {take-off x, x / y at the box's last frame, the peak (x, y, frames after the take-off), the landing x / frame,
+    the take-off frame's own travel's angle (degrees), the take-off speed's direction, the records from the take-off}"""
+    s = ustart(c, lr=lr)
     out = []
     while len(out) < 200 and s.G('global4') == 0x162:
         r = s.ustep(stick=stick if not any(q['sit'] == 2 for q in out) else (0.0, 0.0))
         out.append(r)
     k = next(i for i, r in enumerate(out) if r['sit'] == 2)
     x0 = out[k - 1]['x'] if k else 0.0
-    box = next(r for r in out if r['mot'] == 0x279 and abs(r['mf'] - (GRAB_OFF - 1)) < 1e-6)
+    y0 = out[k - 1]['y'] if k else 0.0
+    box = next(r for r in out if r['mot'] == 0x279 and abs(r['mf'] - box_mf) < 1e-6)
     pk = max(range(len(out)), key=lambda i: out[i]['y'])
     land = len(out) - 1
-    return dict(x0=x0, box=box['x'] - x0, box_y=box['y'], peak=out[pk]['x'] - x0, peak_y=out[pk]['y'],
-                peak_f=pk - k + 1, land=out[land]['x'] - x0, land_f=land - k + 1, st=s.G('global4'))
+    trav = math.degrees(math.atan2(out[k]['y'] - y0, (out[k]['x'] - x0) * lr))
+    vdir = math.degrees(math.atan2(out[k]['vy'] - out[k]['acc'], out[k]['vx'] * lr))
+    return dict(x0=x0, box=(box['x'] - x0) * lr, box_y=box['y'] - y0, peak=(out[pk]['x'] - x0) * lr,
+                peak_y=out[pk]['y'] - y0, peak_f=pk - k + 1, land=(out[land]['x'] - x0) * lr, land_f=land - k + 1,
+                st=s.G('global4'), trav=trav, vdir=vdir, recs=out[k:], dur=int(round(box_mf - TAKEOFF + 1)))
 
 
-def reach_checks(c, v27=None):
-    if not v27:
-        print('   (D needs --v27)')
+ANGLES = ((60, (0.0, 1.0), 'high (up)'), (45, (0.0, 0.0), 'mid (neutral / forward / back)'), (32, (0.0, -1.0),
+                                                                                           'low (down)'))
+
+
+def reach_checks(c, old=None):
+    if not old:
+        print('   (D needs --v282)')
         return
     keep = sp.MSC
     rows = []
-    for name, st28, st27 in (('high (up)', (0.0, 1.0), (0.0, 1.0)), ('mid (neutral / forward / back)', (0.0, 0.0),
-                                                                     (0.0, 0.0)),
-                             ('low (v28 down; v27 forward)', (0.0, -1.0), (1.0, 0.0))):
-        sp.MSC = v27[0]
-        a = leap_path(v27[1], st27)
+    for ang, st, name in ANGLES:
+        sp.MSC = old[0]
+        a = leap_path(old[1], st, box_mf=TAKEOFF + OLD_LUNGE_N - 1)
         sp.MSC = keep
-        b = leap_path(c, st28)
-        rows.append((name, a, b))
-        rat = [b[k] / a[k] for k in ('box', 'peak', 'land')]
-        check('D: v28 %s: 1.2 x v27\'s reach (+- 3 %%): the box\'s end %.1f -> %.1f, the peak %.1f -> %.1f, the landing '
-              '%.1f -> %.1f (x %s); the peak\'s height and frame kept (%.1f up, %d frames after the take-off; v27 %.1f, '
-              '%d)' % (name, a['box'], b['box'], a['peak'], b['peak'], a['land'], b['land'],
-                       ' / '.join('%.3f' % x for x in rat), b['peak_y'], b['peak_f'], a['peak_y'], a['peak_f']),
-              all(abs(x - 1.2) <= 0.036 for x in rat) and abs(a['peak_y'] - b['peak_y']) < 1e-3 and
-              a['peak_f'] == b['peak_f'])
-    print('   the leap (from the ground, the stick let go after the take-off; units from the take-off):')
-    for name, a, b in rows:
-        print('   %-32s box end %5.1f -> %5.1f  peak %5.1f -> %5.1f (%.1f up, frame %d)  landing %5.1f -> %5.1f '
-              '(frame %d -> %d)' % (name, a['box'], b['box'], a['peak'], b['peak'], b['peak_y'], b['peak_f'], a['land'],
-                                    b['land'], a['land_f'], b['land_f']))
+        b = leap_path(c, st)
+        rows.append((ang, name, a, b))
+        check('D: v28.3 %s: the lunge (the take-off to the arms closing, the box\'s end) %d -> %d frames (x %.3f: 1.4 '
+              '+- 3 %%), the distance at its end %.2f -> %.2f (x %.3f: 1.4 +- 3 %%)'
+              % (name, a['dur'], b['dur'], b['dur'] / float(a['dur']), a['box'], b['box'], b['box'] / a['box']),
+              abs(b['dur'] / float(a['dur']) - 1.4) <= 0.042 and abs(b['box'] / a['box'] - 1.4) <= 0.042 and
+              b['dur'] == LUNGE_N and abs(a['box'] - OLD_BOX[ang]) < 0.01)
+        check('D: v28.3 %s: the path\'s angle (the take-off frame\'s travel) %.2f degrees, target %d (+- 1.5; v28.2 '
+              '%.2f; the take-off speed\'s direction %.2f, v28.2 %.2f)' % (name, b['trav'], ang, a['trav'], b['vdir'],
+                                                                           a['vdir']),
+              abs(b['trav'] - ang) <= 1.5)
+        check('D: v28.3 %s: the peak at the lunge\'s end (reached %d frames after the take-off, the last frame level: '
+              'Y speed 0; v28.2 %d), %.1f up' % (name, b['peak_f'], a['peak_f'], b['peak_y']),
+              b['peak_f'] in (LUNGE_N - 1, LUNGE_N) and abs(b['peak_y'] - b['box_y']) < 1e-6)
+    print('   the leap (from the ground, the stick let go after the take-off; units from the take-off point):')
+    print('   %-30s %-13s %-13s %-15s %-15s %-17s %-17s' % ('angle', 'path angle', 'lunge frames', 'box end X',
+                                                         'peak X', 'peak height', 'landing X (frame)'))
+    for ang, name, a, b in rows:
+        print('   %-30s %5.1f -> %4.1f  %2d -> %2d       %5.1f -> %5.1f  %5.1f -> %5.1f  %4.1f -> %4.1f (f%d)  '
+              '%5.1f -> %5.1f (%d -> %d)' % (name, a['trav'], b['trav'], a['dur'], b['dur'], a['box'], b['box'],
+                                             a['peak'], b['peak'], a['peak_y'], b['peak_y'], b['peak_f'], a['land'],
+                                             b['land'], a['land_f'], b['land_f']))
+    return rows
+
+
+# ---------------------------------------------------------------- Q (v28.3): no drift in the lunge, the forced release
+DRIFT = (('left', (-1.0, 0.0), 0xFE), ('right', (1.0, 0.0), 0xFE), ('up', (0.0, 1.0), 0xFE),
+         ('down', (0.0, -1.0), 0xFE), ('down, flicked (the fast fall\'s input)', (0.0, -1.0), 1))
+
+
+def lunge_run(c, take, during, flick=0xFE, n=45, lr=1.0):
+    """a leap from the ground with the air control modelled (Sim.full: energy 2 drifts by the stick when it is on): the
+    stick `take` until the take-off (it picks the angle), then `during` (and `flick`); the records, each with energy
+    2's state and the fast fall's flag"""
+    s = ustart(c, lr=lr)
+    s.full = True
+    out = []
+    while len(out) < n and s.G('global4') == 0x162:
+        took = any(q['sit'] == 2 for q in out)
+        r = s.ustep(stick=during if took else take, flick=flick if took else 0xFE)
+        r['e2on'], r['ff'] = s.e2_on, 0x21000001 in s.flags
+        out.append(r)
+    k = next(i for i, r in enumerate(out) if r['sit'] == 2)
+    return s, out, k
+
+
+def lunge_checks(c, old=None):
+    for ang, take, name in ANGLES:
+        for lr in (1.0, -1.0):
+            s0, base, k = lunge_run(c, take, (0.0, 0.0), lr=lr)
+            ho = k + LUNGE_N                         # the hand-over's record (motion GRAB_OFF)
+            for dname, st, fl in DRIFT:
+                s, tr, k2 = lunge_run(c, take, st, flick=fl, lr=lr)
+                d = max(max(abs(tr[i]['x'] - base[i]['x']), abs(tr[i]['y'] - base[i]['y']),
+                            abs(tr[i]['vx'] - base[i]['vx']), abs(tr[i]['vy'] - base[i]['vy'])) for i in range(k, ho))
+                check('Q: v28.3 %s, facing %s, the stick held %s through the lunge (the take-off to motion %d): his X / '
+                      'Y and speeds as with it let go (largest difference %.1e), no air control (energy 2 off), no '
+                      'fast fall, the angle kept (%d)' % (name, 'right' if lr > 0 else 'left', dname, GRAB_OFF - 1, d,
+                                                         vi(s, 7)),
+                      k2 == k and d < 1e-6 and not any(tr[i]['e2on'] or tr[i]['ff'] for i in range(k, ho)) and
+                      vi(s, 7) == ang and tr[ho]['mf'] == GRAB_OFF)
+            for dname, st in (('forward', (lr, 0.0)), ('back', (-lr, 0.0))):
+                s, tr, k2 = lunge_run(c, take, st, lr=lr)
+                diff = [(tr[i]['x'] - base[i]['x']) * lr for i in range(ho, min(len(tr), len(base), ho + 12))]
+                sgn = 1.0 if dname == 'forward' else -1.0
+                check('Q: v28.3 %s, facing %s: drift back after the lunge: the stick held %s: energy 2 on from the '
+                      'hand-over (motion %d), his X %.2f %s of the let-go path 10 frames later' %
+                      (name, 'right' if lr > 0 else 'left', dname, GRAB_OFF, abs(diff[10]),
+                       'ahead' if sgn > 0 else 'behind'),
+                      tr[ho]['e2on'] and not tr[ho - 1]['e2on'] and abs(diff[0]) < 1e-6 and diff[10] * sgn > 0.3 and
+                      all(x * sgn >= -1e-9 for x in diff))
+    s0 = USim(sp.MSC, c)
+    msc = [s0.vm.call(s0.fn[f], []) for f in ('gm_uh_takeoff', 'gm_uh_grab_on', 'gm_uh_grab_off', 'gm_uh_lunge_n',
+                                              'gm_uh_hold_max')]
+    msc[:3] = [i2f(x) if isinstance(x, int) and x > 1000 else x for x in msc[:3]]
+    import gigamac_up_special as U
+    check('Q: v28.3 the MSC\'s lunge (gm_uh_takeoff %s - gm_uh_grab_off %s: gm_uh_lunge_n %s) and grab box (%s - %s) '
+          'match the game script\'s (GRAB_ON %d - GRAB_OFF %d: motion frames %d - %d; LUNGE_N %d)'
+          % (msc[0], msc[2], msc[3], msc[1], msc[2], U.GRAB_ON, U.GRAB_OFF, U.GRAB_ON, U.GRAB_OFF - 1, U.LUNGE_N),
+          float(msc[2]) - float(msc[0]) == msc[3] == U.LUNGE_N == LUNGE_N and float(msc[1]) == U.GRAB_ON == GRAB_ON
+          and float(msc[2]) == U.GRAB_OFF == GRAB_OFF and msc[4] == HOLD_MAX)
+    if old:
+        keep = sp.MSC
+        sp.MSC = old[0]
+        o = USim(old[0], old[1])
+        oo = [o.vm.call(o.fn[f], []) for f in ('gm_uh_takeoff', 'gm_uh_grab_off')]
+        sp.MSC = keep
+        oo = [i2f(x) if isinstance(x, int) and x > 1000 else x for x in oo]
+        check('Q: v28.2\'s lunge (its MSC: the take-off %s to the box\'s end %s): %d frames' % (oo[0], oo[1],
+                                                                                              OLD_LUNGE_N),
+              float(oo[1]) - float(oo[0]) == OLD_LUNGE_N)
+    # the forced release
+    for lr in (1.0, -1.0):
+        s, tr = hold_from(c, lr=lr)
+        rel = None
+        for _ in range(200):
+            t = vi(s, 23)
+            r = s.ustep()
+            if s.motion == 0x291:
+                rel = (t + 1, r)
+                break
+        s2, tr2 = hold_from(c, lr=lr)
+        _to_fall(s2)
+        urun(s2, 1, pressed=(0,))
+        pressed_mf = s2.mframe
+        same = rel and (s.motion, vi(s, 21), round(s.accel, 6), round(s.maxf, 6), vi(s, 15), s.vics[1]['st']) == \
+            (s2.motion, vi(s2, 21), round(s2.accel, 6), round(s2.maxf, 6), vi(s2, 15), s2.vics[1]['st'])
+        # the weak throw played out both ways: the same MSC calls (the throw itself is 0x291's game script: one script)
+        n1, n2 = len(s.atk), len(s2.atk)
+        f1, f2 = len(s.fx), len(s2.fx)
+        urun(s, 60, until=lambda s, r: s.G('global4') != 0x15f)
+        urun(s2, 60, until=lambda s, r: s.G('global4') != 0x15f)
+        calls = ([a for _t, a in s.atk[n1:]], [a for _t, a in s.fx[f1:]] if s.fx and isinstance(s.fx[0], tuple) else
+                 None) == ([a for _t, a in s2.atk[n2:]], [a for _t, a in s2.fx[f2:]] if s2.fx and isinstance(s2.fx[0],
+                                                                                                           tuple) else
+                           None)
+        check('Q: v28.3 facing %s: a hold that never presses and never lands (300 up): the weak forward throw (0x291, '
+              'VAR_21 2) on hold frame %s (gm_uh_hold_max %d), as a pressed release\'s (the motion from frame %s, his '
+              'gravity x %.1f, the use given back, the victim thrown by 0x291\'s game script: the same knockback; the '
+              'MSC\'s calls through the throw the same), Fall at its end' %
+              ('right' if lr > 0 else 'left', rel and rel[0], HOLD_MAX, pressed_mf, WEAK_G),
+              rel is not None and rel[0] == HOLD_MAX and same and calls and s.G('global4') == 0xe and
+              s2.G('global4') == 0xe)
+    # a landing first: the finisher (as before): the longest hold before a landing, by the drop under the catch
+    rows = []
+    for h in (10.0, 40.0, 80.0, 100.0, 110.0, 115.0, 120.0, 125.0, 130.0, 150.0, 200.0):
+        s, tr = hold_from(c, air_floor=0.0, height=h)
+        y0, n = s.y, 0
+        while n < 200 and s.motion == 0x275:
+            t = vi(s, 23)
+            s.ustep()
+            n += 1
+        rows.append((h, y0, t + 1, s.motion))
+    fin = [r for r in rows if r[3] == 0x281]
+    rel = [r for r in rows if r[3] == 0x291]
+    check('Q: v28.3 a landing before hold frame %d: the finisher (0x281) as before; the hold\'s length by the drop under '
+          'the catch: %s' % (HOLD_MAX, ', '.join('%.0f up: %s %d' % (y0, 'finisher' if m == 0x281 else 'released', t)
+                                                for _h, y0, t, m in rows)),
+          fin and rel and all(t < HOLD_MAX for _h, _y, t, _m in fin) and all(t == HOLD_MAX for _h, _y, t, _m in rel)
+          and max(r[1] for r in fin) < min(r[1] for r in rel))
+    return rows
 
 
 # ---------------------------------------------------------------- G (v28): the whiff's landing lag
@@ -957,10 +1143,10 @@ def landing_checks(c):
     # the first frame after the take-off: rising (3.1+ up a frame at every angle): no landing there
     s = ustart(c)
     tr = urun(s, TAKEOFF + 1)
-    vy = min(SPEED * math.sin(math.radians(a)) for a in (32, 45, 60)) - RISE_G
+    vy = min(lunge_v(a)[1] - lunge_v(a)[2] for a in (32, 45, 60))
     check('G: the frame after the take-off he rises (at least %.2f a frame, the low leap\'s): a floor at his take-off '
           'height can\'t be landed on there; the earliest landing is the first falling frame (above)' % vy,
-          tr[-1]['sit'] == 2 and tr[-1]['vy'] > 3.0)
+          tr[-1]['sit'] == 2 and tr[-1]['vy'] > 2.5)
     # the hand-over to Fall in the air
     s = ustart(c, air=True, height=300.0, floor=-1e9)
     tr = urun(s, 200, until=lambda s, r: s.G('global4') != 0x162)
@@ -1514,7 +1700,11 @@ def main():
             i = a.index('--v28-game')
             weak.append(a[i + 1])
             del a[i:i + 2]
-    old = None
+    old = v282 = None
+    if '--v282' in a:
+        i = a.index('--v282')
+        v282 = a[i + 1:i + 3]
+        del a[i:i + 3]
     if '--v281' in a:
         i = a.index('--v281')
         old = a[i + 1:i + 3]
@@ -1536,11 +1726,13 @@ def main():
     print('== E: the targets, the suction, the catch')
     target_checks(c)
     print('== R: the in-game failure (v28): the shockwave into the grab')
-    repro_checks(c, v27)
+    repro_checks(c, v27, v282)
     print('== T: hit, hitlag, launch, pull, catch (v28)')
     timeline_checks(c)
-    print('== D: the leap\'s reach (v28: x 1.2)')
-    reach_checks(c, v27)
+    print('== D: the lunge\'s reach and angles (v28.3: x 1.4 over v28.2)')
+    reach_checks(c, v282)
+    print('== Q: the lunge without drift, the forced release (v28.3)')
+    lunge_checks(c, v282)
     print('== G: the whiff\'s landing lag (v28)')
     landing_checks(c)
     print('== H: the hold')

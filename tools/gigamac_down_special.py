@@ -89,7 +89,8 @@ TAP_HIT = 26
 HOLD_HIT = 39
 TAP_PULL, HOLD_PULL = 8, 10                     # the MSC's pull frames (gm_pl_tap_n / gm_pl_hold_n)
 HOLD_LINGER = 90
-TAP_LEN = TAP_HIT + 30
+# v28.3: the tap's motion 34 frames past the hit (v25 - v28.2: 30): its fade out (FADE_*) ends on its frame 58
+TAP_LEN = TAP_HIT + 34
 HOLD_LEN = HOLD_HIT + HOLD_PULL + HOLD_LINGER - 2
 # v24 (the user's picture 86: Star Platinum floating upright beside Jotaro, legs hanging, facing his way): an upright
 # float built from his own motions, bone by bone; the legs hang as in LEGS (the aerial fall: knees bent, toes down),
@@ -135,7 +136,13 @@ STAND_SHRINK = 0.85
 BOOT_LOW = 3.2
 STAND_SCALE = round(STAND_SCALE_V28 * STAND_SHRINK, 3)    # 1.159
 LIFT = round(LIFT_V28 - BOOT_LOW * (STAND_SCALE_V28 - STAND_SCALE), 2)   # 8.35
-STAND_Z = -6.0                  # its depth (the MSC: behind him, PostureModule(3) z)
+# v28.3 (the user: "make Platinum moved further into the back layer of the camera, more behind Giga Mac"): the article
+# at Z 0 (PostureModule(3) z; v24 - v28.2: -6), so its bone 0, hit and wind are on the fighters' plane; only its model
+# goes back, STAND_DEPTH world units behind him: its RotN (every bone but TransN hangs from it) moved in its motions
+# (depth_offset: the R motions along model +X, the L ones -X, through TransN's own turn: the facing's 90-degree turn
+# puts model +X at world -Z facing right); the summon / vanish flash (bone 0) offset the same (flash_x)
+STAND_Z = 0.0
+STAND_DEPTH = 16.0
 STAND_ALPHA = 0.55
 MOTIONS = ['TapR', 'HoldR', 'TapL', 'HoldL']        # motion slots 0 - 3 (tools/extra_kinds.json "anims")
 
@@ -345,6 +352,43 @@ def wind_c():
 # summon flash at its chest, its scale down to PL_FADE_TO of it over PL_FADE_N frames, then removed
 PL_FADE_N = 6
 PL_FADE_TO = 0.2
+# v28.3 (the user: "make Platinum fade away shortly after down special finishes the pull"): FADE_AFTER frames after
+# the pull's last frame (its own frame count: the hit's frame - 1 + the pull's frames - 1; tap 32, hold 47 - 77) it
+# fades over FADE_FRAMES frames, then is removed (tap: its frames 42 - 57, removed on 58; hold with the 10-frame pull
+# 57 - 72, removed on 73). No alpha it can set: a fighter / article material's alpha is its texture's x its vertex
+# colour (fighter shaders; NU_finalColorGain is read by the unlit stage shaders only), ColorBlendModule's overlay
+# changes the colour not the alpha, a model.mta plays on its own clock: so a dither in time, VisibilityModule on / off
+# with error diffusion, the share of shown frames falling from FADE_FRAMES / (FADE_FRAMES + 1) to 1 / (FADE_FRAMES +
+# 1) (fade_shown)
+FADE_AFTER = 10
+FADE_FRAMES = 16
+
+
+def fade_shown(n=FADE_FRAMES):
+    """[shown?] for the fade's frames 0 .. n - 1 (platinum.c pl_fade_out): error diffusion from 0.5"""
+    acc, out = 0.5, []
+    for i in range(n):
+        acc += 1.0 - (i + 1.0) / (n + 1.0)
+        out.append(acc >= 1.0)
+        if acc >= 1.0:
+            acc -= 1.0
+    return out
+
+
+def removal_frame(hold, n):
+    """the stand frame (pl_t) it is removed on for a pull of n frames"""
+    return gust_at(hold) + n - 1 + FADE_AFTER + FADE_FRAMES
+
+
+def flash_x(lr):
+    """the summon / vanish flash's offsets on bone 0 (x, z) with the model STAND_DEPTH behind (depth_offset's, for
+    the motions' TransN turn: _TRANS_YAW)"""
+    m = np.array(omo.qmat(_TRANS_Q))
+    v = m.T @ np.array([lr * STAND_DEPTH / STAND_SCALE, 0.0, 0.0])
+    return float(v[0]), float(v[2])
+
+
+_TRANS_Q = (0.0, 0.0685182735323906, 0.0, 0.9976498615206342)   # the stand motions' TransN (checked in build)
 
 
 def lerp_frames(keys, n):
@@ -576,11 +620,38 @@ def float_motion(pac, bones, n, keys, hands=None):
     return o1.encode()
 
 
+def depth_offset(motion, bones, lr):
+    """v28.3: the RotN offset (model units, TransN's frame) that puts the model STAND_DEPTH world units behind the
+    article (world -Z) facing lr: (lr x d, 0, 0) in the article's frame, d = STAND_DEPTH / STAND_SCALE, turned into
+    TransN's frame (its motion's own yaw, the same on every frame)"""
+    o = omo.Omo(motion)
+    q = o.sample(bones[0][2], 0)[1]
+    assert all(max(abs(a - b) for a, b in zip(o.sample(bones[0][2], f)[1], q)) < 1e-6 for f in range(o.frames))
+    m = np.array(omo.qmat(q))[:3, :3]
+    return tuple(float(v) for v in m.T @ np.array([lr * STAND_DEPTH / STAND_SCALE, 0.0, 0.0]))
+
+
+def with_depth(motion, bones, lr):
+    """v28.3: the motion with RotN moved by depth_offset (every frame)"""
+    o = omo.Omo(motion)
+    assert max(abs(a - b) for a, b in zip(o.sample(bones[0][2], 0)[1], _TRANS_Q)) < 1e-6   # flash_x's
+    h = bones[1][2]
+    assert bones[1][0] == 'RotN' and [n for n, p, _h in bones if p == 0] == ['RotN']
+    dx, dy, dz = depth_offset(motion, bones, lr)
+    pos = [tuple(a + b for a, b in zip(o.sample(h, f)[0], (dx, dy, dz))) for f in range(o.frames)]
+    omo.set_node(o, h, pos, None, None)
+    return o.encode()
+
+
 def stand_motions(pac, model, hands=None):
     bones = omo.vbn_read(os.path.join(model, 'model.vbn'))
     tap = float_motion(pac, bones, TAP_LEN, TAP_KEYS, hands)
     hold = float_motion(pac, bones, HOLD_LEN, HOLD_KEYS, hands)
-    return [(anim_name(m) + '.omo', tap if m.startswith('Tap') else hold) for m in MOTIONS]
+    out = []
+    for m in MOTIONS:
+        x = tap if m.startswith('Tap') else hold
+        out.append((anim_name(m) + '.omo', with_depth(x, bones, 1.0 if m.endswith('R') else -1.0)))
+    return out
 
 
 def body_pac(pac):
@@ -743,7 +814,10 @@ def body_scripts():
                                  'Terminate_Overlays()'],
         ('effect', SPECIAL_AIR_LW): ['FRAME(Frames=17)', ge(WIND, 0, 0, 8, 0, 1.4), color(FX_PURPLE)],
         ('effect', SPECIAL_LW_HIT): land_fx,
-        ('sound', SPECIAL_LW): ['Sound_Effect(SFX=0x82B001B)'],
+        # v28.3 (the user: "remove all sounds except for the wind sound from grounded down special"): his summon's
+        # 0x82B001B (Special_L01, Little Mac's counter's 0.28 s chime) gone; the wind (the stand's 0x82B001D,
+        # Special_N01: a 2.25 s rushing whoosh, on its pull) kept
+        ('sound', SPECIAL_LW): [],
         ('sound', SPECIAL_AIR_LW): ['FRAME(Frames=17)', 'Sound_Effect(SFX=0x82B0029)', 'Sound_Effect(SFX=0x82B0010)'],
         ('sound', SPECIAL_LW_HIT): ['Sound_Effect(SFX=0x120)', 'Sound_Effect(SFX=0x82B003B)'],
         ('expression', SPECIAL_LW): [], ('expression', SPECIAL_AIR_LW): [],
@@ -794,6 +868,7 @@ int pl_t;         // frames out
 int pl_len;       // its motion's length
 float pl_lr;      // v24: its facing (his, as it is made)
 int pl_fade;      // v28.2: its vanish's frames (0: none)
+float pl_dither;  // v28.3: its fade's error diffusion
 
 int pl_wait_max() { return 120; }    // v24: a stand that can't find him stays 2 s, still and seen (v23: 10, hidden)
 float pl_code() { return 73.0f; }    // v24: his spawn code (his VAR_24; v23: 1.0 with a KIND test)
@@ -804,6 +879,8 @@ int pl_hold_len() { return %(hold_len)d; }
 float pl_scale() { return %(scale)s; }   // v24: his model scale x %(grow)s (PostureModule 0x2713); v28.2 x %(shrink)s
 float pl_lift() { return %(lift)s; }     // v24: over his floor (its boots at his knees; v28.2: kept there, smaller)
 int pl_fade_n() { return %(fade_n)d; }      // v28.2: its vanish's frames
+int pl_fade_after() { return %(fade_after)d; }  // v28.3: its fade: this many frames after the pull's last
+int pl_fade_frames() { return %(fade_frames)d; }  // ... over this many, then removed
 
 float pl_shared(int k)
 {
@@ -890,12 +967,25 @@ void pl_remove()
 // v28.2 (the user: "make Platinum disappear when Giga Mac is hit"; his MSC writes 9 into his VAR_28, gigamac.c
 // gm_pl_vanish; or he is KO'd): its hit and its wind gone at once, his VAR_28 0 (it no longer reads his variables: a
 // new stand of his can use them), the summon flash at its chest, then pl_fade_n() frames shrinking (pl_frame), removed
+// v28.3: the summon / vanish flash at its chest, where the model is (STAND_DEPTH behind the article: flash_x)
+void pl_flash()
+{
+    if (pl_lr < 0)
+    {
+        EffectModule(0x272c, %(flash)s, 0, %(fxl)s, %(flash_y)s, %(fzl)s, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
+        return;
+    }
+    EffectModule(0x272c, %(flash)s, 0, %(fxr)s, %(flash_y)s, %(fzr)s, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f,
+                 0.0f, 0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
+}
+
 void pl_vanish()
 {
     AttackModule(0x2719);
     EffectModule(0x2723, %(wind)s, 1, 1);
-    EffectModule(0x272c, %(flash)s, 0, 0.0f, %(flash_y)s, 0.0f, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f, 0.0f,
-                 0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
+    pl_flash();
+    VisibilityModule(0x2710, 1);                 // v28.3: seen while it shrinks (a hit mid-fade)
     if (pl_on == 1)
     {
         WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);
@@ -962,8 +1052,7 @@ void pl_gust()
     at = pl_gust_at(hold);
     if (pl_t == 1)
     {
-        EffectModule(0x272c, %(flash)s, 0, 0.0f, %(flash_y)s, 0.0f, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f, 0.0f,
-                     0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
+        pl_flash();
     }
     if (pl_t >= at && pl_t <= at + pl_pull_n() && (pl_t - at) %% %(every)d == 0)
     {
@@ -973,6 +1062,44 @@ void pl_gust()
     {
         AttackModule(0x2719);                    // v28.2: the hold's hit out through its pull, then gone
     }
+}
+
+// v28.3: the pull's last frame (its own frames: tap 32, hold 47 with its 10-frame pull)
+int pl_pull_last()
+{
+    return pl_gust_at(pl_mot %% 2) + pl_pull_n() - 1;
+}
+
+// v28.3 (the user: "make Platinum fade away shortly after down special finishes the pull"): from pl_fade_after()
+// frames after the pull's last, pl_fade_frames() frames of fade, then removed (1). No alpha to set (its materials'
+// alpha is its textures'): shown on a falling share of the frames (error diffusion: 16 / 17 of a frame shown on the
+// first, 1 / 17 on the last), a dither in time
+int pl_fade_out()
+{
+    int i;
+    i = pl_t - pl_pull_last() - pl_fade_after();
+    if (i < 0)
+    {
+        return 0;
+    }
+    if (i >= pl_fade_frames())
+    {
+        pl_remove();
+        return 0x1;
+    }
+    if (i == 0)
+    {
+        pl_dither = 0.5f;
+    }
+    pl_dither += 1.0f - (float)(i + 1) / (float)(pl_fade_frames() + 1);
+    if (pl_dither >= 1.0f)
+    {
+        pl_dither -= 1.0f;
+        VisibilityModule(0x2710, 1);
+        return 0;
+    }
+    VisibilityModule(0x2710, 0);
+    return 0;
 }
 
 void pl_frame()
@@ -1041,6 +1168,10 @@ void pl_frame()
     }
     pl_place();
     pl_gust();
+    if (pl_fade_out())
+    {
+        return;
+    }
     pl_t += 1;
     if (pl_t >= pl_len)
     {
@@ -1056,6 +1187,9 @@ def platinum_c():
     return ('// Giga Mac: Giga Mac Platinum, his down special\'s stand (weapon kind 0x%X, a copy of Mario\'s fireball: '
             'tools/extra_kinds.json). Generated by tools/gigamac_down_special.py: edit it there.\n' % WEAPON_KIND
             + head + PLATINUM_C % dict(z='%.1ff' % STAND_Z, tap_len=TAP_LEN, hold_len=HOLD_LEN,
+                                                    fade_after=FADE_AFTER, fade_frames=FADE_FRAMES,
+                                                    fxr='%.3ff' % flash_x(1.0)[0], fzr='%.3ff' % flash_x(1.0)[1],
+                                                    fxl='%.3ff' % flash_x(-1.0)[0], fzl='%.3ff' % flash_x(-1.0)[1],
                                                     scale='%gf' % STAND_SCALE, grow='%g' % STAND_GROW,
                                                     shrink='%g' % STAND_SHRINK, lift='%.2ff' % LIFT, **wind_c()))
 

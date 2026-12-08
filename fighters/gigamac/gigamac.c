@@ -40425,14 +40425,16 @@ void gm_ss_throw_end()
 //   box is out; let go when it leaves hitstun, reaches a ledge or is KO'd, when the grab connects (one fighter is
 //   caught; the others keep their hitstun and the launch's speed) and when the box goes.
 // - The leap: motion frame gm_uh_takeoff() (the squat's end): the angle by the stick then (up: gm_uh_ang(1) 60, v28 down:
-//   gm_uh_ang(2) 32 (v27: forward), else gm_uh_ang(0) 45 degrees: forward, back, neutral), gm_uh_speed() along it, his gravity gm_uh_grav() while he rises; at
-//   the apex his X speed x gm_uh_keep() and his own gravity and air control back. VAR_15: used this airtime (set on the
+//   gm_uh_ang(2) 32 (v27: forward), else gm_uh_ang(0) 45 degrees: forward, back, neutral); v28.3 the lunge (see
+//   gm_uh_lunge_n: gm_uh_lunge_x(k) in gm_uh_lunge_n() frames along the angle, no air control, the peak at its end;
+//   v27 - v28.2 gm_uh_speed() along it, gravity gm_uh_grav() to the apex); at its end (the apex before v28.3) his X
+//   speed x gm_uh_keep() and his own gravity and air control back. VAR_15: used this airtime (set on the
 //   take-off; cleared on the ground, at the ledge, in a hit or the capture, at a KO: gm_uh_update); while it is set in
 //   the air func_16 refuses 0x154 (gm_uh_blocked). No FallSpecial: the motion's end is Fall (Wait on the ground), a
 //   landing after the take-off (v28) LandingFallSpecial gm_uh_land_lag() frames (v27: Landing 0x16). v28: the X
-//   speed x gm_uh_reach().
+//   speed x 1.2; v28.3 the lunge x 1.4 (17 frames, the distance at the box's end).
 // - The grab box: the game script's Extended_Grab_Collision (TargetStatus 0x3F) on motion frames gm_uh_grab_on() -
-//   gm_uh_grab_off() - 1 (CatchDash 8 - 15: the arms closed on 15). The exe (tools/gigamac_uspec_cave.py) answers the
+//   gm_uh_grab_off() - 1 (18 - 30, v28.3; v27 - v28.2 18 - 25: CatchDash 8 - 15, the arms closed on 15). The exe (tools/gigamac_uspec_cave.py) answers the
 //   capture in 0x162 as the side special's punch's (flag 0x21000011): gm_uh_catch -> 0x15F with VAR_16 1.
 // - 0x15F with VAR_16 1 (gm_uh_hold_*; the side special's code untouched with VAR_16 0): the victim sent to Thrown
 //   (ThrownF, rate 0: held still) on its first frame, so there is no mash: Thrown has no escape. He bounces (up
@@ -40450,18 +40452,40 @@ void gm_ss_throw_end()
 //   - his being hit / KO'd (0x15F's end lets the catch go), the victim KO'd (Fall).
 // VARs (gm_v: none are globals; all reset at a KO): VAR_6 1 started on the ground, VAR_7 the leap's angle, VAR_15 the
 // use, VAR_16 0x15F's mode, VAR_17 the weak throw's give-back used, VAR_18 the shockwave's targets (bit s: slot s),
-// VAR_19 move frames in 0x162 (1 on its main), VAR_20 the leap's phase (0 squat, 1 rising, 2 past the apex), VAR_21
+// VAR_19 move frames in 0x162 (1 on its main), VAR_20 the leap's phase (0 squat, 1 the lunge, 2 past its end), VAR_21
 // the hold's phase (0 hold, 1 finisher, 2 weak throw), VAR_22 the shockwave's boxes out, VAR_23 the phase's frames
 // ===================================================================
 float gm_uh_air_start() { return 6.0f; }     // the air version's motion start (8 frames of squat: his air jumpsquat)
 float gm_uh_takeoff() { return 14.0f; }      // the leap: motion frame (the end of his 14-frame jumpsquat)
-float gm_uh_speed() { return 5.9f; }         // the leap's speed (the clips: README "GigaMac v27")
-float gm_uh_grav() { return 0.42f; }         // its gravity while he rises: at 45 degrees the apex 9 frames after the
-//                                              take-off, 18.6 up (0.6 of his height; the clips 0.55 - 0.9), 42 ahead
-float gm_uh_keep() { return 0.15f; }         // the X speed kept at the apex
-float gm_uh_reach() { return 1.2f; }         // v28 (the user: "make the grab move 20% further"): the leap's X speed x
-//                                              this at every angle (its Y and the rising gravity as v27: the same peak
-//                                              height and frame; the X at the box's end, the peak and the landing x 1.2)
+// v28.3 (the user: "make it so Giga Mac can't drift during up special during the lunge and increase the duration of the
+// lunge as well as distance by 1.4x"; "adjust the angles slightly on up special's lunge, they all are slightly lower
+// than they should be"): the lunge = the take-off (motion gm_uh_takeoff() 14) to the arms closing (the grab box's end,
+// motion gm_uh_grab_off()): v28.2 12 frames, now gm_uh_lunge_n() 17 (x 1.42). Through it no air control (energy 2
+// off), no fast fall (0x162 never runs the fast-fall check), only the leap's own speeds: X constant (gm_uh_lunge_x(k) /
+// gm_uh_lunge_n() a frame: 1.4 x v28.2's X at the box's end), Y along the angle and slowing to 0 on the lunge's last
+// frame (the rising gravity: Y / gm_uh_lunge_n()): the peak at the lunge's end, its height following from the angle.
+// The angle: the take-off frame's own travel (its X and Y moved; the game applies the frame's gravity before the move)
+// is gm_uh_ang(k) exactly: Y = X tan(a) x n / (n - 1) (v28 - v28.2: X x 1.2 with the Y kept flattened the take-off to
+// 55.3 / 39.8 / 27.5 degrees, its first frame's travel to 53.0 / 36.9 / 24.3). Then the hand-over (gm_uh_apex): X x gm_uh_keep(), his own gravity, his air control (v27 - v28.2: at the
+// apex, 12 / 9 / 7 frames after the take-off, so the mid and low leaps drifted in the grab's last frames)
+int gm_uh_lunge_n() { return 17; }
+float gm_uh_lunge_x(int k)                   // 1.4 x v28.2's X at the box's end (42.48 / 51.565 / 51.636: the sim)
+{
+    if (k == 0x1)
+    {
+        return 59.47f;
+    }
+    if (k == 0x2)
+    {
+        return 72.29f;
+    }
+    return 72.19f;
+}
+float gm_uh_keep() { return 0.15f; }         // the X speed kept at the hand-over
+// v28.3 (the user: "force up special to release opponents from the loop into forward throw after 80 frames"): the hold's
+// frames (VAR_23, from 0x15F's first frame in the up special's mode: 1 on its first loop call) at which, still holding
+// in the air (no landing, no press), he does the weak forward throw (gm_uh_weak_start: the pressed release's own)
+int gm_uh_hold_max() { return 80; }
 float gm_uh_land_lag() { return 30.0f; }     // v28 (the user: "make it have 30 frames of landing lag"): a landing in
 //                                              the move after the take-off (no one held): LandingFallSpecial this long
 float gm_uh_stick() { return 0.5f; }         // the stick's tilt that picks the up / forward angle
@@ -40510,10 +40534,13 @@ float gm_uh_wave_dmg() { return 4.0f; }      // v28: 4 % (v27: 3): a hit that re
 //                                              visibly hit before the grab"): its hit effect / sound, hitlag, the flinch
 int gm_uh_wave_ang() { return 120; }
 int gm_uh_wave_bkb() { return 40; }          // knockback 40: 1.2 a frame, 16 frames of hitstun (raised below)
-float gm_uh_wave_r() { return 10.0f; }
-float gm_uh_wave_y() { return 6.0f; }
-float gm_uh_wave_z0() { return 3.0f; }
-float gm_uh_wave_z1() { return 18.0f; }      // its reach: 28 each way, 16 up
+// v28.3 (the user: "make grounded up special's shockwave hitbox slightly smaller, leave the effect the same"): the
+// radius and offsets x 0.85 (v27 - v28.2: radius 10, 6 up, 3 - 18 out: reach 28 each way, 16 up; now 23.8, 13.6; x his
+// scale 1.09 in the world: 30.5 / 17.4 -> 25.9 / 14.8); the effects (gm_uh_fx, gm_uh_side_fx) unchanged
+float gm_uh_wave_r() { return 8.5f; }
+float gm_uh_wave_y() { return 5.1f; }
+float gm_uh_wave_z0() { return 2.55f; }
+float gm_uh_wave_z1() { return 15.3f; }      // its reach: 23.8 each way, 13.6 up (v28.2: 28, 16)
 float gm_uh_area_x() { return 30.0f; }       // the targets: |dx| <= this
 float gm_uh_area_lo() { return -8.0f; }      // ... their feet from this under his
 float gm_uh_area_hi() { return 22.0f; }      // ... to this over them
@@ -40528,8 +40555,8 @@ float gm_uh_pull_from() { return 10.0f; }    // the suction: from this motion fr
 //                                              until then)
 float gm_uh_pull_at() { return 17.0f; }      // ... at the grab point by this one (v28: 17, v27: 19: there from the
 //                                              box's first frame, 18, held there through its last, 25)
-float gm_uh_grab_on() { return 18.0f; }      // the grab box (the game script's): motion frames 18 - 25
-float gm_uh_grab_off() { return 26.0f; }
+float gm_uh_grab_on() { return 18.0f; }      // the grab box (the game script's): motion frames 18 - 30 (v28.2: 25)
+float gm_uh_grab_off() { return 31.0f; }      // v28.3: 31 (v27 - v28.2 26): the lunge's end, the arms closed
 float gm_uh_grab_x() { return 13.0f; }       // his grab point (a target's feet there: its body in the box)
 float gm_uh_grab_y() { return 2.7f; }        // v28: 2.7 (v27: -2): a target's body point (6 over its feet) on the
 //                                              box's axis (8 x 1.09 up), not 4 under it
@@ -40601,7 +40628,6 @@ void gm_uh_wave()
     x = PostureModuleF(0x1);
     y = PostureModuleF(0x2);
     EffectModule(0x3, 0x1000006, x, y, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);
-    EffectModule(0x3, 0x1000001, x, y + 1.0f, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);
     EffectModule(0x3, 0x1000038, x, y, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);
     EffectModule(0x3, 0x1000006, x + gm_uh_side_fx(), y, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);   // v28: dust on
     EffectModule(0x3, 0x1000006, x - gm_uh_side_fx(), y, 0, 0, 0, 0, gm_uh_fx(), 0, 0xffffffff);   // both sides
@@ -40844,6 +40870,8 @@ void gm_uh_leap()
     float lr;
     float sx;
     float sy;
+    float vx;
+    float vy;
     lr = PostureModuleF(0);
     sx = global48 * lr;
     sy = ControlModuleF(0x1);
@@ -40871,15 +40899,17 @@ void gm_uh_leap()
     KineticModule(0xc, 0x2);
     KineticModule(0x11, 0, 0, 0);
     KineticModule(0xc, 0);
-    KineticModule(0x11, 0x3, lr * gm_uh_speed() * gm_uh_cos(k) * gm_uh_reach(), 0);
+    vx = gm_uh_lunge_x(k) / (float)gm_uh_lunge_n();
+    vy = vx * gm_uh_sin(k) / gm_uh_cos(k) * (float)gm_uh_lunge_n() / (float)(gm_uh_lunge_n() - 1);
+    KineticModule(0x11, 0x3, lr * vx, 0);
     KineticModule(0x10, 0x3, 0, 0);
     KineticModule(0xb, 0x3);
-    KineticModule(0xf, 0x1, -gm_uh_grav());
+    KineticModule(0xf, 0x1, -vy / (float)gm_uh_lunge_n());
     KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
-    KineticModule(0x11, 0x1, gm_uh_speed() * gm_uh_sin(k));
+    KineticModule(0x11, 0x1, vy);
 }
 
-// the apex: X x gm_uh_keep(), his own gravity, his air control (energy 2) back
+// the lunge's end (v28.3; v27 - v28.2 the apex): X x gm_uh_keep(), his own gravity, his air control (energy 2) back
 void gm_uh_apex()
 {
     gm_vs(20, 2.0f);
@@ -40951,7 +40981,7 @@ int gm_uh_loop()
         gm_uh_leap();
         ph = 0x1;
     }
-    else if (ph == 0x1 && KineticModuleF(0x1, 0x1) <= 0.0f)
+    else if (ph == 0x1 && f >= gm_uh_grab_off())     // v28.3: the lunge's end (v27 - v28.2: the apex, vy <= 0)
     {
         gm_uh_apex();
         ph = 0x2;
@@ -41226,7 +41256,7 @@ int gm_uh_hold_loop()
             gm_uh_finish_start();
             return 0;
         }
-        if (gm_ss_link && gm_uh_release())
+        if (gm_ss_link && (gm_uh_release() || t >= gm_uh_hold_max()))   // v28.3: forced after gm_uh_hold_max()
         {
             gm_uh_weak_start();
             return 0;
@@ -42411,16 +42441,17 @@ int gm_pl_hit(int m)
     }
     return 26;
 }
-// its motion's length (it removes itself at its end) + 2 (v25: tap 56 + 2: as v24 30 frames after the hit; hold:
-// the pull's 10 frames, then 90 frames (1.5 s) still out: hit + 100 (v28.2 139: the pull 39 - 48; v25 - v28.1 158,
-// the pull 58 - 67); v24: 42 / 66)
+// the frame its stand is gone by (+ 2 after its removal), then the move can be used again (gm_dl_ok). v28.3 (the user:
+// "make Platinum fade away shortly after down special finishes the pull"): the stand fades gm_pl_fade_after() frames
+// after the pull's last frame, over gm_pl_fade_n() frames, then removes itself (platinum.c pl_fade_out): the hit's
+// frame + the pull's frames (VAR_31: tap gm_pl_tap_n() 8, hold 10 - 40) + 27: tap 61 (v28.2 58), hold 76 with the
+// 10-frame pull, 106 with a 40-frame one (v28.2 139: 90 frames still out after the pull; v25 - v28.1 158; v24 42 / 66).
+// Must match tools/gigamac_down_special.py FADE_AFTER / FADE_FRAMES (removal_frame + 3)
+int gm_pl_fade_after() { return 10; }
+int gm_pl_fade_n() { return 16; }
 int gm_pl_len(int m)
 {
-    if (m == 0x2)
-    {
-        return gm_pl_hold_hit() + 100;
-    }
-    return 58;
+    return gm_pl_hit(m) + gm_vi(31) + gm_pl_fade_after() + gm_pl_fade_n() + 0x1;
 }
 // v25: the stun (the stand's script: 10 x 0.4 + HitstunMul -17; v24: 28; the user: "slightly more stun than Giga
 // Mac's recovery from doing the move but not enough to combo off of", the hold's the same): the tap's hit on 26 (no
@@ -43060,7 +43091,14 @@ float gm_dl_rate() { return 2.25f; }         // SpecialLw (63 frames: its end re
 // stand's hit (frame 26: motion frame 20, as v24's hit on 10 was), then 2.25 again: Wait asked for on frame 46,
 // actionable on 47 (v24's 21 frames after the hit kept: 10 -> 31). Held: 2.25 throughout (actionable on 31)
 float gm_dl_slow() { return 0.25f; }
-int gm_dl_start() { return 18; }            // the slam's startup: the body hit from this move frame
+// v28.3 (the user: "make the shockwave only happen after he does the punch in midair. The falling hitbox should also
+// be timed to the punch"): the punch = SpecialAirLw's motion frame 19 (his right fist fully out ahead: the swing
+// passes him on 18, behind him through 17), move frame 20 (v23 - v28.2: 18, motion 17, the fist still behind him). The
+// body hit and the fall from it; a landing before it (no punch yet) has no shockwave: LandingFallSpecial
+// gm_dl_early_lag() frames (gm_dl_loop; v23 - v28.2: the slam's landing, its shockwave effect and quake, no hit)
+int gm_dl_start() { return 20; }            // the slam's startup: the body hit from this move frame
+float gm_dl_early_lag() { return 40.0f; }    // v28.3: a landing before the punch: LandingFallSpecial this long (the
+//                                              slam's landing's own 40)
 float gm_dl_keep() { return 0.6f; }         // the X speed kept into the slam
 float gm_dl_drag() { return 0.985f; }       // ... a frame (the fall: some momentum)
 float gm_dl_hop() { return 1.4f; }          // the startup's hop
@@ -43069,17 +43107,21 @@ float gm_dl_fall_g() { return 0.35f; }      // the fall's gravity
 float gm_dl_fall_max() { return 5.0f; }     // ... its speed at most
 float gm_dl_slam_end() { return 26.0f; }    // the slam animation's last frame (held for the fall)
 int gm_dl_land_hit() { return 2; }          // the landing hit's frames
-// the body hit (ids 0 ahead / 1 behind: FacingRestrict 3 / 4, both away from him): 12 %, 45 degrees, KBG 75, BKB 45
+// the body hit (ids 0 ahead / 1 behind: FacingRestrict 3 / 4, both away from him): 12 %, 45 degrees, KBG 75, BKB 70
+// v28.3 (the user: "give Giga Mac's air down special more knockback (at least a bit more than enough to send into
+// tumble)"): BKB 70 (v23 - v28.2: 45): knockback at 0 % 91.0 on Bowser (weight 135), 92.4 on Mario (98) (v28.2: 66.0 /
+// 67.4): tumble (over 80) at every percent; damage, angle and KBG kept
 float gm_dl_dmg() { return 12.0f; }
 int gm_dl_ang() { return 45; }
 int gm_dl_kbg() { return 75; }
-int gm_dl_bkb() { return 45; }
+int gm_dl_bkb() { return 70; }
 // the landing hit (ids 2 ahead / 3 behind: FacingRestrict 3 / 4 with 120 degrees: up and back toward him), grounded
 // fighters only (Ground/Air 1), 2 up from his feet (radius 4: his own floor)
 float gm_dl_ldmg() { return 6.0f; }
 int gm_dl_lang() { return 120; }
 int gm_dl_lkbg() { return 30; }
-int gm_dl_lbkb() { return 60; }
+int gm_dl_lbkb() { return 85; }              // v28.3: 85 (v23 - v28.2: 60): knockback at 0 % 91.3 on Bowser, 91.4 on
+//                                              Mario (v28.2: 66.3 / 66.4): tumble at every percent
 
 void gm_dl_box(int id, float dmg, int ang, int kbg, int bkb, float r, float y, float z, float y2, float z2, int ga, int fr)
 {
@@ -43352,6 +43394,12 @@ int gm_dl_loop()
     }
     if (global18 == 0)
     {
+        if (ph == 0x1)                           // v28.3: landed before the punch: no shockwave, LandingFallSpecial
+        {
+            WorkModule(0, gm_dl_early_lag(), 0);
+            func_16(0x19, 0);
+            return 0x1;
+        }
         gm_dl_landing();
         return 0;
     }

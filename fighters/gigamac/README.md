@@ -4124,6 +4124,164 @@ Not confirmed in game: the stand following at 0.4 a frame (feel); the wind's loo
 simulation is fx_render's, from the emitters' data); the vanish's shrink (PostureModule 0x2713 on an article every
 frame, as v24's scale); that a grab's capture status reaches his MSC's global4 or 0x0F0000A2 on the grab's frame.
 
+## GigaMac v28.3: the up special's lunge (no drift, 1.4 x, the angles raised, the forced release at 80, a smaller shockwave without its blue marks); the air down special's knockback and punch timing; grounded down special: only the wind sound; Platinum fades and sits further back
+
+The user (relayed): "make it so Giga Mac can't drift during up special during the lunge and increase the duration of
+the lunge as well as distance by 1.4x"; "adjust the angles slightly on up special's lunge, they all are slightly lower
+than they should be"; "force up special to release opponents from the loop into forward throw after 80 frames";
+"make grounded up special's shockwave hitbox slightly smaller, leave the effect the same"; "remove the blue marks from
+the ground start shockwave"; "give Giga Mac's air down special more knockback (at least a bit more than enough to
+send into tumble) and make the shockwave only happen after he does the punch in midair. The falling hitbox should also
+be timed to the punch. Also please remove the invulnerability from all versions of down special and remove all sounds
+except for the wind sound from grounded down special"; "make Platinum fade away shortly after down special finishes
+the pull and make Platinum moved further into the back layer of the camera, more behind Giga Mac". No exe change.
+
+### The up special's lunge (gigamac.c `gm_uh_leap`, `gm_uh_lunge_n`, `gm_uh_lunge_x`; tools/gigamac_up_special.py)
+
+The lunge is the take-off (motion 14) to the arms closing (the grab box's end). v28.2: 12 frames (motion 14 - 25), its
+speed along the angle with a rising gravity to the apex, air control from the apex (12 / 9 / 7 frames after the
+take-off: the mid and low leaps drifted in the grab's last frames). v28.3:
+- 17 frames (motion 14 - 30, x 1.42; `gm_uh_lunge_n`), the distance at its end x 1.400 (`gm_uh_lunge_x`: 59.47 /
+  72.19 / 72.29 for high / mid / low). X constant (distance / 17 a frame); Y along the angle, slowing to 0 on the
+  lunge's last frame (gravity Y / 17): the peak at the lunge's end, its height following from the angle.
+- No air control and no fast fall through it: energy 2 off, and 0x162 never runs the fast-fall check. The stick
+  still picks the angle at the take-off (up 60, neutral / forward / back 45, down 32).
+- The grab box (game script 0x279) on motion 18 - 30 (v28.2 18 - 25): out until the arms close. The leap's motion
+  stretches CatchDash 4 - 16 over the 17 frames (71 frames, v28.2 66); the hold's lead-in, built from the leap's
+  frame 18, is rebuilt with it.
+- The hand-over on motion 31 (v28.2 the apex, motion 26 at most): X x 0.15, his own gravity, his air control back. A
+  whiffed landing is still LandingFallSpecial 30 (the user's v28 value; he lands later now: below). Once an airtime
+  (VAR_15 / VAR_17) unchanged. No landing: Fall 56 frames after the take-off (the motion's end).
+- The angles: the take-off frame's own travel is the angle exactly (Y = X tan(angle) x 17 / 16: the game applies that
+  frame's gravity before the move). v28.2's X x 1.2 (v28) with Y kept had flattened it to 53.0 / 36.8 / 24.3.
+
+From the ground, the stick let go after the take-off (tools/gigamac_uspecial_msc_test.py section D; units from the
+take-off point):
+
+| angle (stick) | path angle v28.2 -> v28.3 | lunge frames | distance at the lunge's end | peak height | landing X (frame after take-off) |
+|---|---|---|---|---|---|
+| high (up) 60 | 53.0 -> 60.0 | 12 -> 17 | 42.5 -> 59.5 (x 1.400) | 28.6 -> 51.5 | 56.6 (33) -> 77.3 (51) |
+| mid (neutral / forward / back) 45 | 36.8 -> 45.0 | 12 -> 17 | 51.6 -> 72.2 (x 1.400) | 18.6 -> 36.1 | 63.6 (28) -> 89.4 (44) |
+| low (down) 32 | 24.3 -> 32.0 | 12 -> 17 | 51.6 -> 72.3 (x 1.400) | 10.1 -> 22.6 | 58.8 (20) -> 85.0 (37) |
+
+The take-off speed's direction is 61.5 / 46.7 / 33.6 (v28.2 55.3 / 39.8 / 27.5). The path curves under the angle's
+line after the take-off (the rising gravity): the straight line from the take-off to the lunge's end is 40.9 / 26.6 /
+17.4 degrees (v28.2, to its apex: 33.9 / 22.4 / 13.5). The angles win over the peak height (51.5 up on the high leap,
+1.8 x v28.2's 28.6). Raising them further was not done: the take-off already matches 60 / 45 / 32.
+
+Tests (section Q): both facings, all three angles, the stick held left, right, up, down or flicked down (the fast
+fall's input) through the lunge: X / Y and speeds identical to the stick let go (difference 0), energy 2 off, no
+fast fall; drift back from motion 31 (1.65 ahead / behind 10 frames later with the stick held forward / back); the
+MSC's lunge and box frames match the game script's. Section D: 17 / 12 = 1.417 and the distance 1.400 (1.4 +- 3 %),
+the angles within 0.01 degrees (+- 1.5 allowed). The link (section R) still catches in all 44 cases.
+
+### The forced release (`gm_uh_hold_max()` = 80)
+
+The hold (0x15F in the up special's mode) counts its frames from its first (VAR_23). On hold frame 80, still in the
+air with no press, he does the weak forward throw (0x291), the pressed release's own path (`gm_uh_weak_start`: the
+motion from frame 1, his gravity x 0.5, the use given back, the victim thrown by 0x291's game script: the same
+knockback, 0.65 x the forward throw's). A landing first plays the finisher (0x281) as before. Tested both facings
+against a pressed release (the same calls through the throw).
+
+Is 80 longer than his usual falls? Yes: the hold's length by the drop under the catch (a leap's catch, no press):
+31 under: the finisher on hold frame 42; 61 under: 55; 101 under: 73; 121 or more under: released on 80. Only a catch
+roughly 105 - 120 or more over the floor below (off stage, or from high over the stage) reaches it.
+
+### The grounded shockwave (gm_uh_wave)
+
+- Its box (ids 0 ahead / 1 behind, 3 / 4 frames) x 0.85, offsets included: radius 10 -> 8.5, Y 6 -> 5.1, Z 3 - 18 ->
+  2.55 - 15.3 (model units). Reach 28 -> 23.8 each way and 16 -> 13.6 up; in the world (his scale 1.09) 30.5 -> 25.9
+  and 17.4 -> 14.8. Damage, angle and knockback unchanged; the effects unchanged in size.
+- The link still holds: every spacing it hits is caught (section R, 44 cases, the edge case now 25.5 ahead; v28.2
+  27). No longer hit (v28.2 hit and caught them): a target's feet 26 - 30 ahead on the floor or 12 up, and anyone 16
+  up at any distance (its top is 14.8 up). Nothing it hits goes uncaught, and nothing new is hit.
+- The blue marks (the user's screenshot 90.png): common effect 0x1000001 PtcCommonHitNormalShockWave, his own
+  EffectModule call at his feet (its streak particles' second colour 0 / 184 / 255, blue). Removed from gm_uh_wave; the
+  dust (0x1000006 at his feet and 14 either side) and the grey quake (0x1000038, colours 117 / 115 / 99 to 33 / 33 /
+  31) stay. Both facings use the same calls (world-placed, unturned). The finisher (0x281) still uses 0x1000001: not
+  the ground start.
+
+### The air down special (0x28D, gm_dl_*)
+
+- Knockback: the body hit (ids 0 / 1, 12 %, 45, KBG 75) BKB 45 -> 70; the landing hits (6 %, 120 toward him, KBG
+  30) BKB 60 -> 85. At 0 % (the knockback formula with the hit's own damage):
+
+  | | body v28.2 -> v28.3 | landing v28.2 -> v28.3 |
+  |---|---|---|
+  | Bowser (weight 135) | 66.0 -> 91.0 | 66.3 -> 91.3 |
+  | Mario (98) | 67.4 -> 92.4 | 66.4 -> 91.4 |
+
+  Tumble (over 80) at every percent and weight; damage, angles and KBG unchanged.
+- The punch: SpecialAirLw's right fist is behind him through motion 17, passes him on 18 and is fully out on motion 19
+  (move frame 20). The falling hitbox and the fall now start there (`gm_dl_start()` 20, v28.2 18 = motion 17).
+- The shockwave only after the punch (read first: the shockwave is the landing's own: SpecialLwHit's effects and
+  quake and the landing boxes, played on any landing in the slam): a landing before move frame 20 (no punch yet)
+  goes to LandingFallSpecial for 40 frames (`gm_dl_early_lag`, the slam landing's own length) with no shockwave, no
+  landing boxes, no quake. From the punch on, the landing is the shockwave as before.
+- Its sounds (0x82B0029 / 0x82B0010 on frame 17, the landing's 0x120 / 0x82B003B) unchanged.
+
+### Invulnerability: none found to remove
+
+Every version (tap 0x285, hold, air 0x28D, its landing 0x289, the stand) was read: the game / effect / sound /
+expression scripts have no Body_Collision, Body_State_Set, Set_Bone_Intangibility, armour or counter flag (the counter
+flag 0x2100000E only in the unused 0x286 / 0x287); status 0x155 (pre / main / loop / end) and the 34 functions it
+reaches make no HitModule / DamageModule call; the stand's MSC none either. The status's pre StatusModule(0x2713, ...,
+0x1432, 0, 0x400, 0x1000) is Little Mac's vanilla (log mask, status attributes, power-up bit: no invincibility). Tests
+I1 / I2 (tools/gigamac_dspecial_msc_test.py) now fail if any of these appear. What may read as invulnerability: the
+summon's purple flash on him, the stand taking no hits (it has no hurtbox) and the side special's guard point (left
+alone).
+
+### Grounded down special: only the wind
+
+Removed: body sound 0x285's Sound_Effect 0x82B001B (Special_L01, a 0.28 s chime on the summon). Kept: the stand's
+0x82B001D (Special_N01, the 2.25 s wind, its sound.bin on the pull). Tap and hold play only that. The MSC plays no
+sound in the move. Not changed: the hit sounds of the stand's hitbox (its hitbox's sound field, played by the game on
+a hit) and the air version's.
+
+### Platinum fades (platinum.c `pl_fade_out`) and sits further back
+
+- The fade: 10 frames after the pull's last frame (`gm_pl_fade_after`), 16 frames (`gm_pl_fade_n`), then removed.
+  No alpha to set on an article's model in Smash 4's MSC / ACMD (its materials' alpha is its textures'; a colour
+  overlay changes its colour, not its opacity), so it is a dither in time: shown on a falling share of the frames
+  (error diffusion: ###.##.#.#..#..., 8 of 16), the closest look. Tap and hold alike.
+
+  | | pull | fade (his frames) | removed (v28.2) | the move free again (`gm_pl_len`; v28.2) |
+  |---|---|---|---|---|
+  | tap | 26 - 33 | 43 - 58 | 59 (56) | 61 (58) |
+  | hold, 10-frame pull | 39 - 48 | 58 - 73 | 74 (137) | 76 (139) |
+  | hold, 40-frame pull | 39 - 78 | 88 - 103 | 104 (137) | 106 (139) |
+
+  The hold no longer stays 1.5 s after the pull. The wind (only in the pull) and the follow (to the removal) are
+  timed from the same frames. Being hit still makes it vanish as v28.2 (the flash and the shrink), also mid-fade.
+- The depth: the article at Z 0 (v28.2 -6) and its model 16 behind it (tools/gigamac_down_special.py STAND_DEPTH: an
+  offset in RotN, TransN's only child, every frame of its four motions; the left motions mirrored): 10 further back
+  than v28.2. X / Y follow unchanged; its hitboxes and wind at Z 0 (on the fighters' plane). Giga Mac draws in front
+  where they overlap (preview _dspecial_depth: one depth buffer, him at 2.6, the stand at -13.7). The summon / vanish
+  flash moved with the model ((13.68, 1.89) on bone 0, mirrored facing left).
+
+### Files, checks
+
+Package GigaMac_v28.3.zip, over v28.2 (only the changed files): `script/msc/gigamac.mscsb` (8026fa55),
+`script/msc/platinum/platinum.mscsb` (eb531d61), `script/animcmd/body/game.bin` (8e90484e: only 0x279's grab box),
+`script/animcmd/body/sound.bin` (4a3093a9: only 0x285's chime gone), `motion/body/main.pac` (60bac214: 0x279 and
+the hold's lead-in), `motion/platinum/main.pac` (ee244c60: the model 16 back), README.txt and previews. Unchanged:
+the stand's scripts and model, his effect / expression scripts.
+
+Tests: `gigamac_uspecial_msc_test.py` 190 ok / 0 failed, `gigamac_dspecial_msc_test.py` 360 / 0 (with
+`--common-fx`; 358 without), `gigamac_platinum_hit_test.py` 11 / 0, `gigamac_airrun_msc_test.py` 122 / 0
+(its F check split: a landing before the punch is LandingFallSpecial, after it the slam's landing), and his other
+suites unchanged and passing (specials 112, walk 35, bomb 228, solid 60, dash 50, tread 20, neutral special 172,
+nair 35, jab 16); `msc_stack_check.py` 0 of 2770 scripts, globals 127 of 128; `port_check.py gigamac` over v3 - v28,
+v28.1, v28.2, v28.3 (30 packages): 0 errors, 18 warnings, 10 notes. Rebuilds byte-identical (the MSC, both
+generators' outputs). Previews (tools/gigamac_v283_preview.py): _uspecial_angles (v28.2 / v28.3 paths with the
+angle lines), _uspecial_wave_box, _uspecial_wave_fx (the game camera, both facings, beside the screenshot),
+_dspecial_depth (game camera both facings, oblique), _dspecial_fade (tap and hold), _dspecial_slam (+ _kb).
+
+Not confirmed in game: the dither's look (a flicker rather than a fade at 60 fps); the stand's depth in the game's
+perspective camera (drawn orthographic: 16 back also draws it slightly smaller and shifted toward the screen's
+centre); that the game draws 0x1000001 as the screenshot's streaks (fx_render draws them as specks); the article
+at Z 0 against v28.2's -6 for its 3D hit overlap (the fighters are at Z 0, so it is nearer them now).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

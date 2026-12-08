@@ -733,13 +733,26 @@ def main():
     tr = frames(s, 80, stick=FWD)
     check('F: up special (v27) ends in Fall, no special fall (0x10)', 0x10 not in s.status_log and 0xe in
           s.status_log[s.status_log.index(0x162):], str([hex(v) for v in s.status_log]))
+    # v28.3 (the user: "make the shockwave only happen after he does the punch in midair"): a landing before the slam's
+    # punch (move frame 20, gigamac.c gm_dl_start) is LandingFallSpecial (0x19, gm_dl_early_lag 40), no shockwave; from
+    # the punch on, the slam's landing (SpecialLwHit 0x289) as v23 - v28.2
     s = fresh(c, floor=-1.3)
     frames(s, 20, stick=FWD)
     s.step(cmd=0x8000, stick=FWD)
     tr = frames(s, 30, stick=FWD)
-    check('F: landing mid down special: the slam\'s landing on the ground (v23: SpecialLwHit 0x289, its own code)',
-          s.G('global4') == 0x155 and s.sit == 0 and s.motion == 0x289 and s.G('gm_ar_on') == 0,
+    check('F: v28.3 landing mid down special before its punch (1.3 under him): LandingFallSpecial (0x19), not the slam\'s '
+          'landing (no SpecialLwHit 0x289)',
+          s.G('global4') == 0x19 and s.sit == 0 and 0x289 not in [r['mot'] for r in tr] and s.G('gm_ar_on') == 0,
           'st 0x%x sit %d motion 0x%x' % (s.G('global4'), s.sit, s.motion or 0))
+    DEEP = 40.0
+    s = fresh(c, floor=-DEEP)
+    frames(s, 20, stick=FWD)
+    s.step(cmd=0x8000, stick=FWD)
+    tr = frames(s, 60, stick=FWD)
+    check('F: landing mid down special after its punch (%g under him): the slam\'s landing on the ground (v23: '
+          'SpecialLwHit 0x289, its own code)' % DEEP,
+          0x289 in [r['mot'] for r in tr] and 0x19 not in [r["st"] for r in tr],
+          'motions %s' % sorted(set('0x%x' % r['mot'] for r in tr if r['mot'] is not None)))
 
     # ---- G: ground jump
     for name, held, want in (('full hop', ('jump',), FULL), ('short hop', (), SHORT)):

@@ -17,7 +17,8 @@ tools/gigamac_uspec_cave.py).
 
 The motions (Little Mac's up special slots, his Rising Uppercut gone since v27):
   0x279 SpecialHiStart (the leap, status 0x162): his JumpSquat frames 0 - 13, blending over frames 14 - 16 (weights
-        BLEND) into CatchDash's lunge from its frame 4, then CatchDash 7 - 55 (66 frames). CatchDash's forward drift
+        BLEND) into CatchDash's lunge from its frame 4; v28.3 the lunge (CatchDash 4 - 16) stretched over LUNGE_N 17
+        frames (motion 14 - 31), then CatchDash 17 - 55 (71 frames; v27 - v28.2: CatchDash 7 - 55 1:1, 66). CatchDash's forward drift
         (TransN z, 0 -> 16 -> 25.5: the dash's root motion) is taken out: the MSC's leap moves him.
   0x275 SpecialHi (the hold, 0x15F; v28 12 frames): a HOLD_IN-frame lead-in (the leap's frame GRAB_ON blending into
         AttackAirLw 10; ThrowN from the MSC's grab point to the glove), then AttackAirLw's frames 10 - 14 and back
@@ -30,7 +31,7 @@ The motions (Little Mac's up special slots, his Rising Uppercut gone since v27):
 
 The scripts:
   0x279  game: the grab box (Extended_Grab_Collision, TargetStatus 0x3F) on motion frames GRAB_ON - GRAB_OFF - 1
-         (CatchDash 8 - 15: the arms closed on 15); sound: the take-off and CatchDash's swing / voice; expression:
+         (v28.3 18 - 30: to the arms closed at the stretched lunge's end; v27 - v28.2 18 - 25, CatchDash 8 - 15); sound: the take-off and CatchDash's swing / voice; expression:
          the take-off's rumble. The shockwave, its dust and the take-off's dust are the MSC's (gm_uh_wave / gm_uh_leap).
   0x275  empty (the hold: no hit).
   0x281  game: Throw_Applier on frame 1 (no knockback: a release), the bury hit (Effect 0xB, Part 0) on frames
@@ -74,10 +75,16 @@ SRC_THROWF = PRE + 'E01ThrowF.omo'
 
 # ---------------------------------------------------------------- the leap's motion
 SQUAT_END = 13            # JumpSquat's frames 0 - 13 (the MSC's take-off: gm_uh_takeoff() 14)
-LUNGE_OFF = 10            # motion frame m >= 14 shows CatchDash frame m - LUNGE_OFF
-BLEND = (0.25, 0.5, 0.75)  # motion frames 14 - 16: JumpSquat 13 -> CatchDash 4 - 6
-LUNGE_LAST = 55           # CatchDash's last frame (56 frames): the motion 66 frames
-GRAB_ON, GRAB_OFF = 18, 26  # the grab box on motion frames 18 - 25 (the MSC's gm_uh_grab_on / gm_uh_grab_off)
+BLEND = (0.25, 0.5, 0.75)  # motion frames 14 - 16: JumpSquat 13 -> the lunge's first CatchDash frames (lunge_src)
+LUNGE_LAST = 55           # CatchDash's last frame (56 frames): the motion 71 frames (v27 - v28.2: 66)
+# v28.3 (the user: "increase the duration of the lunge as well as distance by 1.4x"): the lunge (the take-off, motion
+# 14 = CatchDash 4, to the arms closed, CatchDash 16: v27 - v28.2 motion 26, 12 frames) stretched to LUNGE_N 17 frames
+# (x 1.42: the MSC's gm_uh_lunge_n()), CatchDash sampled between its frames; after it CatchDash 16 - 55 at its own speed
+LUNGE_FROM, LUNGE_TO = 4, 16                    # CatchDash's lunge: the take-off's frame to the arms closed (+1)
+LUNGE_N = 17
+GRAB_ON, GRAB_OFF = 18, 31  # the grab box on motion frames 18 - 30 (v27 - v28.2: 18 - 25; the MSC's gm_uh_grab_on /
+#                             gm_uh_grab_off): out from the same frame (the pulled targets meet it there), to the arms
+#                             closed at the stretched lunge's end
 # its capsule (bone 0: his position; the lunge's drift taken out): CatchDash's hands relative to him on its frames 8 -
 # 15 (z 13 - 18 at the reach, 2 - 5 closed, y 6 - 16), the box from GRAB_Z0 to GRAB_Z1 ahead at GRAB_Y, GRAB_R wide
 GRAB_R, GRAB_Y, GRAB_Z0, GRAB_Z1 = 5.0, 8.0, 7.0, 21.0
@@ -146,13 +153,24 @@ def _blend(a, b, t):
             tuple(np.array(a[2]) * (1 - t) + np.array(b[2]) * t))
 
 
+def lunge_src(m):
+    """v28.3: CatchDash's frame shown on the leap's motion frame m >= SQUAT_END + 1 (the lunge stretched to LUNGE_N
+    frames, then 1:1)"""
+    i = m - (SQUAT_END + 1)
+    if i <= LUNGE_N:
+        return LUNGE_FROM + i * float(LUNGE_TO - LUNGE_FROM) / LUNGE_N
+    return float(LUNGE_TO + i - LUNGE_N)
+
+
 def leap_frames():
     """[(source, frame, blend source frame or None, weight)] for each of the leap motion's frames"""
     out = [('squat', float(m), None, 0.0) for m in range(SQUAT_END + 1)]
     for i, w in enumerate(BLEND):
-        out.append(('blend', float(SQUAT_END), float(SQUAT_END + 1 + i - LUNGE_OFF), w))
-    for m in range(SQUAT_END + 1 + len(BLEND), LUNGE_LAST + LUNGE_OFF + 1):
-        out.append(('lunge', float(m - LUNGE_OFF), None, 0.0))
+        out.append(('blend', float(SQUAT_END), lunge_src(SQUAT_END + 1 + i), w))
+    m = SQUAT_END + 1 + len(BLEND)
+    while lunge_src(m) <= LUNGE_LAST + 1e-9:
+        out.append(('lunge', lunge_src(m), None, 0.0))
+        m += 1
     return out
 
 

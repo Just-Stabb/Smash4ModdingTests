@@ -617,16 +617,19 @@ int pl_t;         // frames out
 int pl_len;       // its motion's length
 float pl_lr;      // v24: its facing (his, as it is made)
 int pl_fade;      // v28.2: its vanish's frames (0: none)
+float pl_dither;  // v28.3: its fade's error diffusion
 
 int pl_wait_max() { return 120; }    // v24: a stand that can't find him stays 2 s, still and seen (v23: 10, hidden)
 float pl_code() { return 73.0f; }    // v24: his spawn code (his VAR_24; v23: 1.0 with a KIND test)
 float pl_check() { return 7349.0f; } // v24: and its check (his VAR_29): another object's VAR_24 can't match both
-float pl_z() { return -6.0f; }
-int pl_tap_len() { return 56; }
+float pl_z() { return 0.0f; }
+int pl_tap_len() { return 60; }
 int pl_hold_len() { return 137; }
 float pl_scale() { return 1.159f; }   // v24: his model scale x 1.25 (PostureModule 0x2713); v28.2 x 0.85
 float pl_lift() { return 8.35f; }     // v24: over his floor (its boots at his knees; v28.2: kept there, smaller)
 int pl_fade_n() { return 6; }      // v28.2: its vanish's frames
+int pl_fade_after() { return 10; }  // v28.3: its fade: this many frames after the pull's last
+int pl_fade_frames() { return 16; }  // ... over this many, then removed
 
 float pl_shared(int k)
 {
@@ -713,12 +716,25 @@ void pl_remove()
 // v28.2 (the user: "make Platinum disappear when Giga Mac is hit"; his MSC writes 9 into his VAR_28, gigamac.c
 // gm_pl_vanish; or he is KO'd): its hit and its wind gone at once, his VAR_28 0 (it no longer reads his variables: a
 // new stand of his can use them), the summon flash at its chest, then pl_fade_n() frames shrinking (pl_frame), removed
+// v28.3: the summon / vanish flash at its chest, where the model is (STAND_DEPTH behind the article: flash_x)
+void pl_flash()
+{
+    if (pl_lr < 0)
+    {
+        EffectModule(0x272c, 0x100001c, 0, -13.675f, 13.940f, -1.887f, 0.0f, 0.0f, 0.0f, 1.467f, 0.0f, 0.0f,
+                     0.0f, 0.0f, 0.0f, 0.0f, 0x1, 200.0f, 110.0f, 235.0f);
+        return;
+    }
+    EffectModule(0x272c, 0x100001c, 0, 13.675f, 13.940f, 1.887f, 0.0f, 0.0f, 0.0f, 1.467f, 0.0f, 0.0f,
+                 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 200.0f, 110.0f, 235.0f);
+}
+
 void pl_vanish()
 {
     AttackModule(0x2719);
     EffectModule(0x2723, 0x10000b0, 1, 1);
-    EffectModule(0x272c, 0x100001c, 0, 0.0f, 13.940f, 0.0f, 0.0f, 0.0f, 0.0f, 1.467f, 0.0f, 0.0f, 0.0f,
-                 0.0f, 0.0f, 0.0f, 0x1, 200.0f, 110.0f, 235.0f);
+    pl_flash();
+    VisibilityModule(0x2710, 1);                 // v28.3: seen while it shrinks (a hit mid-fade)
     if (pl_on == 1)
     {
         WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);
@@ -809,8 +825,7 @@ void pl_gust()
     at = pl_gust_at(hold);
     if (pl_t == 1)
     {
-        EffectModule(0x272c, 0x100001c, 0, 0.0f, 13.940f, 0.0f, 0.0f, 0.0f, 0.0f, 1.467f, 0.0f, 0.0f, 0.0f,
-                     0.0f, 0.0f, 0.0f, 0x1, 200.0f, 110.0f, 235.0f);
+        pl_flash();
     }
     if (pl_t >= at && pl_t <= at + pl_pull_n() && (pl_t - at) % 13 == 0)
     {
@@ -820,6 +835,44 @@ void pl_gust()
     {
         AttackModule(0x2719);                    // v28.2: the hold's hit out through its pull, then gone
     }
+}
+
+// v28.3: the pull's last frame (its own frames: tap 32, hold 47 with its 10-frame pull)
+int pl_pull_last()
+{
+    return pl_gust_at(pl_mot % 2) + pl_pull_n() - 1;
+}
+
+// v28.3 (the user: "make Platinum fade away shortly after down special finishes the pull"): from pl_fade_after()
+// frames after the pull's last, pl_fade_frames() frames of fade, then removed (1). No alpha to set (its materials'
+// alpha is its textures'): shown on a falling share of the frames (error diffusion: 16 / 17 of a frame shown on the
+// first, 1 / 17 on the last), a dither in time
+int pl_fade_out()
+{
+    int i;
+    i = pl_t - pl_pull_last() - pl_fade_after();
+    if (i < 0)
+    {
+        return 0;
+    }
+    if (i >= pl_fade_frames())
+    {
+        pl_remove();
+        return 0x1;
+    }
+    if (i == 0)
+    {
+        pl_dither = 0.5f;
+    }
+    pl_dither += 1.0f - (float)(i + 1) / (float)(pl_fade_frames() + 1);
+    if (pl_dither >= 1.0f)
+    {
+        pl_dither -= 1.0f;
+        VisibilityModule(0x2710, 1);
+        return 0;
+    }
+    VisibilityModule(0x2710, 0);
+    return 0;
 }
 
 void pl_frame()
@@ -888,6 +941,10 @@ void pl_frame()
     }
     pl_place();
     pl_gust();
+    if (pl_fade_out())
+    {
+        return;
+    }
     pl_t += 1;
     if (pl_t >= pl_len)
     {

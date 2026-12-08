@@ -150,8 +150,13 @@ SW, SLW_HIT, SAIR, SAIR_HIT = 0x285, 0x289, 0x28D, 0x291
 LEN = {SW: 63, SLW_HIT: 40, SAIR: 27}
 RATE = 2.25
 AHEAD, FRONT, TAP_D, TAP_N, HOLD_N = 14.0, 12.0, 30.0, 8, 10        # v25: the tap 30 over 8 (v23: 14 over 6)
-DECIDE, HIT_TAP, HIT_HOLD, LEN_TAP, LEN_HOLD = 8, 26, 39, 58, 139  # move frames (v25 - v28.1: 8, 26, 58, 58, 158;
-# v23: 10, 30, 42, 66); v28.2: the hold's hit / pull 58 -> 39 (the user: "less time before pulling")
+DECIDE, HIT_TAP, HIT_HOLD, LEN_TAP, LEN_HOLD = 8, 26, 39, 61, 76  # move frames (v25 - v28.1: 8, 26, 58, 58, 158;
+# v23: 10, 30, 42, 66); v28.2: the hold's hit / pull 58 -> 39 (the user: "less time before pulling"), LEN 58 / 139;
+# v28.3 (the user: "make Platinum fade away shortly after down special finishes the pull"): gm_pl_len = the hit + the
+# pull's frames + FADE_AFTER + FADE_FRAMES + 1: tap 61, hold 76 with its 10-frame pull (106 with 40)
+FADE_AFTER, FADE_FRAMES = 10, 16    # v28.3: the fade (platinum.c pl_fade_out, tools/gigamac_down_special.py)
+TAP_MOT, HOLD_MOT = 60, 137         # v28.3: the stand's motions' frames (v28.2: 56 / 137)
+DEPTH = 16.0                        # v28.3: its model this far behind the article (world -Z); the article at Z 0
 Z0, Z1, CY, R, MARGIN, BODY = -12.0, 96.0, 24.0, 26.0, 2.0, 6.0     # v25: Z1 the tap's (v23: 64, the hold's still)
 Z1_HOLD = 110.0                     # v28: the hold's reach 1.5 x (v23 - v27: 64)
 TAP_ACT, HOLD_ACT = 47, 31          # v25: actionable (Wait asked the frame before)
@@ -163,7 +168,12 @@ STAND_S_V28 = 1.363
 BELOW_MAX, PULL_SPEED, PULL_MAX = 40.0, 12.5, 40   # v28.2: the hold's search / pull (gigamac.c gm_ds_*)
 FOLLOW_K, LAG_MAX = 0.4, 1.5        # v28.2: the stand's follow (gm_pl_follow_k / gm_pl_lag_max)
 FADE_N, FADE_TO = 6, 0.2            # v28.2: its vanish (platinum.c pl_fade_n, tools/gigamac_down_special.py PL_FADE_*)
-START, KEEP, DRAG, HOP, HOP_G, FALL_G, FALL_MAX, SLAM_END = 18, 0.6, 0.985, 1.4, 0.15, 0.35, 5.0, 26.0
+START, KEEP, DRAG, HOP, HOP_G, FALL_G, FALL_MAX, SLAM_END = 20, 0.6, 0.985, 1.4, 0.15, 0.35, 5.0, 26.0
+# v28.3 (the user: "The falling hitbox should also be timed to the punch"): START 20 (v23 - v28.2: 18): the punch,
+# SpecialAirLw's motion frame 19 (his right fist fully out ahead)
+PUNCH_MF = 19
+BKB_BODY, BKB_LAND = 70, 85         # v28.3 (the user: "more knockback (at least a bit more than enough to send into
+#                                     tumble)"; v23 - v28.2: 45 / 60)
 LAND_LAG = 40
 SLOT_FACE = 0x0F0003CE
 FLY = 0x47
@@ -809,7 +819,7 @@ def b_checks(c):
 
 
 # ---------------------------------------------------------------- D (v28.2) the stand follows him
-def follow_run(c, path, lr_at=None, tail=60):
+def follow_run(c, path, lr_at=None, tail=40):
     """the hold (its stand out LEN_HOLD frames), him back in Wait from his actionable frame, then moved along path(k) = (x,
     y) for k = 0.. frames; -> (sim, [(frame, VAR_26, VAR_27, his x, his y)])"""
     s = ground(c, held=True)
@@ -1003,9 +1013,12 @@ def a_checks(c):
     check('A1 the hop: +1.4, gravity 0.15', near(s.vy, HOP) and near(s.accel, -HOP_G), str((s.vy, s.accel)))
     tr = run(s, 600)
     made = [(f, a[1]) for f, a in s.box_log if a[0] == 0x272c]
-    check('A2 the body hit made on frame 18, ids 0 / 1, once', made == [(START, 0), (START, 1)], str(made))
+    first = next((r for r in tr if r['boxes']), {'mf': -1})
+    check('A2 v28.3 the body hit made on frame %d, out from SpecialAirLw\'s motion frame %d (the punch: his fist fully '
+          'out; v23 - v28.2: frame 18, motion 17, the fist still behind him), ids 0 / 1, once' % (START, first['mf']),
+          made == [(START, 0), (START, 1)] and near(first['mf'], PUNCH_MF), str((made, first['mf'])))
     b0, b1 = tr[START - 1]['boxes'].get(0), tr[START - 1]['boxes'].get(1)
-    check('A2 none before frame 18', all(not r['boxes'] for r in tr[:START - 2]))
+    check('A2 none before frame %d' % START, all(not r['boxes'] for r in tr[:START - 2]))
     fields = ['ID', 'Part', 'Bone', 'Damage', 'Angle', 'KBG', 'FKB', 'BKB', 'Size', 'X', 'Y', 'Z', 'Effect', 'Trip',
               'Hitlag', 'SDI', 'Clang', 'Rebound', 'ShieldDamage', 'SFXLevel', 'SFXType', 'Ground/Air',
               'Direct/Indirect', 'Type', 'HitBits', 'Unk41', 'CollisionPart', 'NoScale', 'Shieldable', 'Reflectable',
@@ -1017,14 +1030,15 @@ def a_checks(c):
         return {n: (i2f(v) if n in floats else v) for n, v in zip(fields, b[1:])}
     if b0 and b1:
         f0, f1 = fv(b0), fv(b1)
-        check('A2 12 %, 45, KBG 75, BKB 45', all(near(f[k], v) for f in (f0, f1) for k, v in
-                                                 (('Damage', 12.0), ('Angle', 45), ('KBG', 75), ('BKB', 45))), str(f0))
+        check('A2 12 %%, 45, KBG 75, v28.3 BKB %d (v23 - v28.2: 45)' % BKB_BODY,
+              all(near(f[k], v) for f in (f0, f1) for k, v in (('Damage', 12.0), ('Angle', 45), ('KBG', 75),
+                                                              ('BKB', BKB_BODY))), str(f0))
         check('A2 away from him: ahead FacingRestrict 3, behind 4', f0['FacingRestrict'] == 3 and
               f1['FacingRestrict'] == 4 and f0['Z'] > 0 and f1['Z'] < 0, str((f0['Z'], f1['Z'])))
         check('A2 shield damage 0, no rehit, Ground/Air 3', all(f['ShieldDamage'] == 0 and f['Rehit'] == 0 and
                                                                  f['Ground/Air'] == 3 for f in (f0, f1)))
     else:
-        check('A2 the body boxes out on frame 18', False, str(tr[START - 1]['boxes']))
+        check('A2 the body boxes out on frame %d' % START, False, str(tr[START - 1]['boxes']))
     check('A3 still 0x155 after 600 frames of fall, the body hit still out',
           s.G('global4') == 0x155 and set(tr[-1]['boxes']) == {0, 1}, str((hex(s.G('global4')), tr[-1]['boxes'].keys())))
     check('A3 no status asked for in the fall', [st for f, st in s.asked if f > 1] == [], str(s.asked[:5]))
@@ -1073,6 +1087,9 @@ def a_checks(c):
               all(b['Ground/Air'] == 1 and b['Angle'] == 120 and b['ShieldDamage'] == 0 and
                   near(b['Size'] * 1.09, 7.0, 1e-2) and near(b['Y'] * 1.09, 7.0, 1e-2) for b in bs),
               str([(b['FacingRestrict'], b['Ground/Air'], b['Angle'], b['Size'], b['Y']) for b in bs]))
+        check('A4   v28.3 6 %%, KBG 30, BKB %d (v23 - v28.2: 60)' % BKB_LAND,
+              all(near(b['Damage'], 6.0) and b['KBG'] == 30 and b['BKB'] == BKB_LAND for b in bs),
+              str([(b['Damage'], b['KBG'], b['BKB']) for b in bs]))
         check('A4   shieldable as any hitbox (a shield blocks it: shield damage 0, no push of its own)',
               all(b['Shieldable'] for b in bs), str([b['Shieldable'] for b in bs]))
     on = [i + 1 for i, r in enumerate(tr) if any(k not in (0, 1) for k in r['boxes'])]
@@ -1098,8 +1115,11 @@ def a_checks(c):
     s.add(1, 30.0, 5.0)
     tr = run(s, 80)
     made = [a[1] for f, a in s.box_log if a[0] == 0x272c]
-    check('A4 landing in the startup: no hit, the same lag', made == [] and any(r['mot'] == SLW_HIT for r in tr),
-          str(made))
+    asked = [(f, st) for f, st in s.asked if f > 1]
+    check('A4 v28.3 landing before the punch (frame %d): no hit, no shockwave (not SpecialLwHit, whose effect script '
+          'has it): LandingFallSpecial (0x19) %d frames (work float 0; v23 - v28.2: SpecialLwHit with no hit)'
+          % (START, LAND_LAG), made == [] and not any(r['mot'] == SLW_HIT for r in tr) and asked[:1] and
+          asked[0][1] == 0x19 and s.floats.get(0x0) == float(LAND_LAG), str((made, asked[:2], s.floats.get(0x0))))
     # A5
     s = air(c, height=60.0, floor=0.0)
     run(s, 2)
@@ -1237,14 +1257,17 @@ def p_checks(path, cpath):
     check('P1 v24: its report on that frame: his VAR_28 = 3 (found, its motion set: his fallback hit stays off)',
           a.f.get(0x0f000344) == 3.0, str(a.f.get(0x0f000344)))
     check('P1 TapR facing right, shown', a.motions == [(1, 0, 0.0)] and (1, 1) in a.vis, str(a.motions))
-    check('P1 placed at VAR_26 / VAR_27 + %g (lifted), Z -6' % LIFT, a.place[-1][1:] == (20.0, f32(5.0 + LIFT), -6.0),
+    check('P1 placed at VAR_26 / VAR_27 + %g (lifted), v28.3 Z 0 (its hit and wind on the fighters\' plane; v24 - '
+          'v28.2: -6; the model behind: S2)' % LIFT, a.place[-1][1:] == (20.0, f32(5.0 + LIFT), 0.0),
           str(a.place[-1:]))
     check('P1 facing his way: set_lr(1), then update_rot_y_lr (the model turned), on frame 1',
           a.face == [(1, 1.0), (1, 'rot')], str(a.face))
     check('P1 its scale %g (v28.2: v24\'s his 1.09 x 1.25 x 0.85, the user\'s "smaller by a bit": PostureModule 0x2713) '
           'before it is placed' % STAND_S,
           a.scale[:1] == [(1, f32(STAND_S))], str(a.scale[:2]))
-    RT, RH = LEN_TAP - 2, LEN_HOLD - 2          # its motions' lengths (v28.2 56 / 137; v25: 56 / 156; v23: 40 / 64)
+    # v28.3: removed when its fade ends (the hit + the pull's frames + 25: this sim's his VAR_31 stays the tap's 8;
+    # v28.2 at its motions' ends 56 / 137; v25: 56 / 156; v23: 40 / 64)
+    RT, RH = HIT_TAP + TAP_N + 25, HIT_HOLD + TAP_N + 25
     for _ in range(RT - 2):
         a.step()
     check('P1 placed every frame', len(set(t for t, *_r in a.place)) == RT - 1)
@@ -1280,7 +1303,8 @@ def p_checks(path, cpath):
     check('P1 the hold from the same frame (HoldR)', a.motions[-1] == (8, 1, 7.0), str(a.motions))
     for _ in range(RH - 9):
         a.step()
-    check('P1 the hold: still out on frame %d (v25: %d frames after its pull)' % (RH - 1, HOLD_GAP),
+    check('P1 the hold: still out on frame %d (v28.3: its fade %d - %d frames after its pull; v25 - v28.2: %d frames '
+          'after it)' % (RH - 1, FADE_AFTER, FADE_AFTER + FADE_FRAMES - 1, HOLD_GAP),
           a.removed is None, str(a.removed))
     a.step()
     check('P1 the hold: removed on frame %d' % RH, a.removed == RH, str(a.removed))
@@ -1636,13 +1660,31 @@ def pose_checks(sp, model, pac_in, GD):
     """v24: the stand's motions: an upright float facing its way (no turn of its own)"""
     import omo
     bones = omo.vbn_read(os.path.join(model, 'model.vbn'))
-    check('S2 TapL = TapR, HoldL = HoldR (v23\'s 60 degree turns gone)',
-          sp['FitGigamacPlatinumTapL.omo'] == sp['FitGigamacPlatinumTapR.omo'] and
-          sp['FitGigamacPlatinumHoldL.omo'] == sp['FitGigamacPlatinumHoldR.omo'])
-    tap, hold = omo.Omo(sp['FitGigamacPlatinumTapR.omo']), omo.Omo(sp['FitGigamacPlatinumHoldR.omo'])
 
     def P(o, f, b):
         return np.array(omo.world(o, bones, f)[b], float)[:3, 3]
+    # v28.3: L = R but for RotN, moved back DEPTH (world -Z) by each facing: R along the article's +X, L along -X
+    d = DEPTH / STAND_S
+    for m in ('Tap', 'Hold'):
+        oR, oL = omo.Omo(sp['FitGigamacPlatinum%sR.omo' % m]), omo.Omo(sp['FitGigamacPlatinum%sL.omo' % m])
+        rot = bones[1][2]
+        same, offs = True, []
+        for _n, _p, h in bones:
+            for f in range(0, oR.frames, 7):
+                a_, b_ = oR.sample(h, f), oL.sample(h, f)
+                if a_ is None or b_ is None:
+                    same = same and a_ == b_
+                    continue
+                if h == rot:
+                    offs.append(tuple(np.array(P(oR, f, 'RotN')) - np.array(P(oL, f, 'RotN'))))
+                    same = same and np.allclose(a_[1], b_[1], atol=1e-5)
+                else:
+                    same = same and all(np.allclose(x, y, atol=1e-5) for x, y in zip(a_, b_))
+        check('S2 v28.3 %sL = %sR (v23\'s 60 degree turns gone) but for RotN: moved %g world units back (the article\'s '
+              '+X x %.2f in R: world -Z facing right; -X in L: world -Z facing left; X apart %.2f)'
+              % (m, m, DEPTH, d, offs[0][0] if offs else 0), same and offs and
+              all(np.allclose(o_, (2 * d, 0.0, 0.0), atol=1e-3) for o_ in offs), str(offs[:2]))
+    tap, hold = omo.Omo(sp['FitGigamacPlatinumTapR.omo']), omo.Omo(sp['FitGigamacPlatinumHoldR.omo'])
     up, fronts, low, bob = [], [], [], []
     for f in range(tap.frames):
         hip, neck = P(tap, f, 'HipN'), P(tap, f, 'NeckN')
@@ -1803,8 +1845,8 @@ def s_checks(din, dout, pac_in, game_base=None):
           and set(pin) == set(pout))
     sp = dict(omo.pac_read(os.path.join(dout, 'motion', 'platinum', 'main.pac')))
     lens = [omo.Omo(sp['FitGigamacPlatinum%s.omo' % m]).frames for m in GD.MOTIONS]
-    check('S2 the stand\'s motions 40 / 64 frames (gm_pl_len - 2)', lens == [LEN_TAP - 2, LEN_HOLD - 2, LEN_TAP - 2,
-                                                                            LEN_HOLD - 2], str(lens))
+    check('S2 the stand\'s motions %d / %d frames (v28.3: the tap 4 longer, to its fade\'s end)' % (TAP_MOT, HOLD_MOT),
+          lens == [TAP_MOT, HOLD_MOT, TAP_MOT, HOLD_MOT], str(lens))
     pose_checks(sp, os.path.join(dout, 'model', 'platinum', 'c00'), pac_in, GD)
     # the model
     import nud
@@ -1839,6 +1881,119 @@ def s_checks(din, dout, pac_in, game_base=None):
           'same 55 %% alpha, on the hair polygons (%s)' % (rgb.mean(0).round().tolist(), lum, ', '.join(users)),
           5 < lum < 40 and rgb.max() < 60 and 'Gamemodel' in users)
 
+# ---------------------------------------------------------------- F (v28.3): the stand's fade, its depth
+def f_checks(path, cpath, c):
+    """the user (v28.3): "make Platinum fade away shortly after down special finishes the pull and make Platinum moved
+    further into the back layer of the camera, more behind Giga Mac\""""
+    import gigamac_down_special as GD
+    pat = GD.fade_shown()
+    for what, switch, n in (('the tap', None, TAP_N), ('the hold, its 10-frame pull', 8, HOLD_N),
+                            ('the hold, a 25-frame pull', 8, 25), ('the hold, a 40-frame pull', 8, PULL_MAX)):
+        hold = switch is not None
+        b = gust_run(path, cpath, 200, switch=switch, pull_n=n)
+        at = GD.gust_at(hold)
+        last = at + n - 1                               # the pull's last frame (the stand's pl_t)
+        f0 = last + FADE_AFTER + 1                      # Art.t = pl_t + 1
+        f1 = f0 + FADE_FRAMES - 1
+        vis = {}
+        for t, v in b.vis:
+            vis[t] = v
+        before = [t for t, v in b.vis if v == 0 and t < f0]
+        got = [vis.get(t) == 1 for t in range(f0, f1 + 1)]
+        shown = sum(got)
+        check('F1 v28.3 %s: the pull\'s last frame %d (his %d); the fade on its frames %d - %d (his %d - %d: %d after '
+              'the pull), shown on %d of its %d frames (%s), removed on its frame %d (his %d); not hidden before it'
+              % (what, last, last + 1, f0 - 1, f1 - 1, f0, f1, FADE_AFTER, shown, FADE_FRAMES,
+                 ''.join('#' if g else '.' for g in got), f1, f1 + 1),
+              got == pat and not before and b.removed == f1 + 1 and b.removed == GD.removal_frame(hold, n) + 1,
+              str((got, before[:3], b.removed)))
+        firsts = [got[:4].count(True), got[-4:].count(True)]
+        check('F1   %s: fading: most frames shown at its start (%d of the first 4), few at its end (%d of the last 4)'
+              % (what, firsts[0], firsts[1]), firsts[0] >= 3 and firsts[1] <= 1)
+        zs = {z for _t, _x, _y, z in b.place}
+        check('F2 v28.3 %s: the article (its bone 0: its hit, its wind) at Z 0 on every frame' % what, zs == {0.0},
+              str(zs))
+    # his side: the move free again 2 frames after the stand's removal (gm_pl_len), the hold's by its pull's frames
+    s = ground(c)
+    lens = []
+    for m, n in ((1, TAP_N), (2, HOLD_N), (2, 25), (2, PULL_MAX)):
+        s.floats[0x0f000300 + 31] = float(n)
+        lens.append((m, n, s.vm.call(s.fn['gm_pl_len'], [m])))
+    want = [(m, n, GD.removal_frame(m == 2, n) + 3) for m, n, _l in lens]
+    check('F3 v28.3 gm_pl_len (his frame the move is free again: the stand removed + 2): %s (tools/gigamac_down_special.py '
+          'removal_frame + 3; v28.2 tap 58, hold 139)' % ', '.join('%s %d-frame pull %d' % ('tap' if m == 1 else 'hold',
+                                                                                            n, l) for m, n, l in lens),
+          lens == want and lens[0][2] == LEN_TAP and lens[1][2] == LEN_HOLD, str((lens, want)))
+    # the flash where the model is
+    for lr in (1.0, -1.0):
+        b = gust_run(path, cpath, 3, lr=lr)
+        fl = [gust_req(r) for _t, _mf, r in b.fx if r[0] == 0x272c and r[1] == GD.FLASH]
+        fx, fz = GD.flash_x(lr)
+        check('F4 v28.3 facing %s: the summon flash on bone 0 at (%.2f, %.2f) model units across (x, z): at the model\'s '
+              'chest %g behind' % ('right' if lr > 0 else 'left', fx, fz, DEPTH),
+              fl and near(fl[0][2][0], fx, 1e-3) and near(fl[0][2][2], fz, 1e-3) and
+              near(math.hypot(fx, fz) * STAND_S, DEPTH, 1e-2), str(fl[:1]))
+
+
+# ---------------------------------------------------------------- I (v28.3): no invincibility in the down special
+def i_checks(din, dout, cpath_gm, cpath_pl, game_base=None):
+    """the user (v28.3): "remove the invulnerability from all versions of down special": its scripts (his 0x285 /
+    0x289 / 0x28D, the stand's 4 x 4) and its MSC (status 0x155's functions and all they call; the stand's MSC) set no
+    invincibility / intangibility / armor: no Body_Collision, Body_State_Set, Set_Bone_Intangibility, Armor_Set,
+    Set_Armor, no counter flag (0x2100000E: Little Mac's counter window, his vanilla scripts 0x286 / 0x287 only), no
+    HitModule / DamageModule call"""
+    import re
+    import acmd
+    import gigamac_down_special as GD
+    bad_cmds = {'body_collision', 'body_state_set', 'set_bone_intangibility', 'armor_set', 'set_armor'}
+    d = open(os.path.join(din, 'motion.mtable'), 'rb').read()
+    mt = struct.unpack('>%dI' % (len(d) // 4), d)
+    found, seen = [], 0
+    for k in ('game', 'effect', 'sound', 'expression'):
+        f = acmd.ACMDFile.load(os.path.join(dout, 'script', 'animcmd', 'body', k + '.bin'))
+        for sl in (SW, SLW_HIT, SAIR):
+            for x in f.scripts.get(mt[sl], []):
+                seen += 1
+                nm = acmd.INFO.get(x.ident, {}).get('name', '').lower()
+                if nm in bad_cmds or (nm in ('on_flag', 'off_flag') and 0x2100000E in x.params):
+                    found.append(('body', k, hex(sl), nm))
+        g = acmd.ACMDFile.load(os.path.join(dout, 'script', 'animcmd', 'weapon', GD.ART, k + '.bin'))
+        for h, sc in g.scripts.items():
+            for x in sc:
+                seen += 1
+                nm = acmd.INFO.get(x.ident, {}).get('name', '').lower()
+                if nm in bad_cmds or nm in ('on_flag', 'off_flag'):
+                    found.append(('platinum', k, hex(h), nm))
+    check('I1 v28.3 the down special\'s scripts (his 0x285 / 0x289 / 0x28D, the stand\'s): no Body_Collision / '
+          'Body_State_Set / Set_Bone_Intangibility / armor / counter flag (%d commands read)' % seen, not found,
+          str(found))
+
+    def funcs(path):
+        src = open(path).read()
+        out = {}
+        for m in re.finditer(r'^[a-z][\w ]*?\b(\w+)\(([^)]*)\)\s*\n\{', src, re.M):
+            i = m.end()
+            depth, j = 1, i
+            while depth:
+                depth += {'{': 1, '}': -1}.get(src[j], 0)
+                j += 1
+            out[m.group(1)] = src[i:j]
+        return out
+    gm = funcs(cpath_gm)
+    todo, reach = ['func_2309', 'func_2310', 'func_2311', 'func_2312'], set()
+    while todo:
+        f = todo.pop()
+        if f in reach or f not in gm:
+            continue
+        reach.add(f)
+        todo += [x for x in re.findall(r'\b(\w+)\(', gm[f]) if x in gm]
+    hits = sorted((f, m) for f in reach for m in re.findall(r'\b(HitModule|DamageModule)\w*\(', gm[f]))
+    pl = funcs(cpath_pl)
+    phits = sorted((f, m) for f, b in pl.items() for m in re.findall(r'\b(HitModule|DamageModule)\w*\(', b))
+    check('I2 v28.3 his MSC: status 0x155 (pre / main / loop / end) and the %d functions it reaches call no HitModule / '
+          'DamageModule (no invincibility / intangibility set); the stand\'s MSC none either' % len(reach),
+          len(reach) > 20 and not hits and not phits, str((hits[:5], phits[:5])))
+
 
 def main():
     global MSC
@@ -1865,8 +2020,11 @@ def main():
     if '--article' in opts:
         p_checks(opts['--article'][0], os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'))
         p2_checks(opts['--article'][0], os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'))
+        f_checks(opts['--article'][0], os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'), c)
     if '--acmd' in opts and '--main-pac' in opts:
         s_checks(opts['--acmd'][0], opts['--acmd'][1], opts['--main-pac'][0], opts.get('--game-base', [None])[0])
+        i_checks(opts['--acmd'][0], opts['--acmd'][1], c,
+                 os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'))
     print('%d failure(s)' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 
