@@ -20,7 +20,7 @@ if not exist "%~dp0portable\" (
   echo there, and the folders controllerProfiles and graphicPacks ^(not the logs, tapes or caches^). Start the second Cemu once by
   echo double-clicking its Cemu.exe: if Smash 4 isn't in its game list with its update, set Options, General settings, MLC path to the
   echo first Cemu's mlc01 folder ^(where the update and DLC are installed^) and its game paths as the first one's; then close it. Then
-  echo put this bat in that folder and run it there. Full steps: rollback-phase3.md, "Run 81" (set-up: "Run 70").
+  echo put this bat in that folder and run it there. Full steps: rollback-phase3.md, "Run 81" ^(set-up: "Run 70"^).
   pause
   exit /b 1
 )

@@ -25,6 +25,10 @@ jobs:
         with:
           path: mod
 
+      - name: "Check the bats: no unescaped bracket in an echo inside a ( ) block (run 81's join bats closed at once)"
+        shell: bash
+        run: python mod/tools/bat_paren_check.py mod/cemu
+
       - name: Checkout Cemu
         uses: actions/checkout@v4
         with:

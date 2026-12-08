@@ -1615,6 +1615,11 @@ window in each; in the logs the decision line (`input delay 4 at frame ...`, the
 (1 / 2 / 3 / 4+) and corrections, 0063's late presents, the result line. If N5B feels laggy but smooth, the next lever is
 `CEMU_SMASH4_NET_DELAY_MAX` (up to 8: more delay, fewer and shallower rollbacks); if it stutters, the rollback depth is.
 
+**Run 81's first build: the join bats closed at once.** Their "no portable folder" block (`if not exist ... ( ... )`) had an echo
+ending `"Run 81" (set-up: "Run 70").`: cmd reads the block before running it, the unescaped `)` ended it there, and the bat failed to
+parse. Fixed (`^(` / `^)`) and rebuilt. `tools/bat_paren_check.py` flags any unescaped bracket in an echo inside a block (240 bats: 0;
+the broken one: caught), and the workflow runs it before building.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
