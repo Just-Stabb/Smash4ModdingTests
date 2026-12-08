@@ -1595,7 +1595,25 @@ If N4 is smooth, the batch rate was it; if N4K is smooth and N4 isn't, the put-b
   N4K's 0131 keep off: no saves and no restores of the command buffer, as configured.
 - Presents (N4H): 600 per 600 frames at 58-60 a second, 2-6 late (over 20 ms) per 600 frames, none within 2 presents of a restore.
 
-Next: stage 3 (two PCs), below.
+Next: stage 3 (two PCs), below; the user has one PC, so run 81 takes stage 3's worse links onto the simulated one first.
+
+## Run 81: worse links on one PC (N5A / N5B / N5C)
+
+No new patch: the 0138 build, three new pairs of bats (`cemu/phase3/N5A_*.bat` .. `N5C_*.bat`). Each is N4 (the delay auto, at most 4,
+the default draw path) with a worse `CEMU_SMASH4_NET_SIM` on both sides (each side's own sends; the ping is about twice the
+latency):
+
+| session | `CEMU_SMASH4_NET_SIM` | ping | stands for | expected |
+|---|---|---|---|---|
+| N5A | `75,15,1` | ~150 ms | a far opponent | one-way ~4.5 frames: the delay capped at 4, most rollbacks 1 frame, some 2 |
+| N5B | `100,25,2` | ~200 ms, jitter | another continent, busy Wi-Fi | one-way ~6 frames: the delay at 4 leaves 2-3 frame rollbacks (window 6 holds them) |
+| N5C | `50,10,5` | ~100 ms | bad Wi-Fi (5 % lost) | run 80's delay; the lost packets' frames rolled back deeper now and then |
+
+The same steps as run 80 (`N5A_host.bat` then `N5A_join.bat`, Mario by hand in the guest's window, through the victory screen), one
+session after another. Logs `N5AH_` / `N5AJ_` .. `N5CJ_`. What to look for: how Mario feels and whether DK snaps in the guest's
+window in each; in the logs the decision line (`input delay 4 at frame ...`, the round trip), the 600-frame line's rollbacks by depth
+(1 / 2 / 3 / 4+) and corrections, 0063's late presents, the result line. If N5B feels laggy but smooth, the next lever is
+`CEMU_SMASH4_NET_DELAY_MAX` (up to 8: more delay, fewer and shallower rollbacks); if it stutters, the rollback depth is.
 
 ## Stage 3: two PCs
 
