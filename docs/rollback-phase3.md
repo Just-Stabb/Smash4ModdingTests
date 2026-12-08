@@ -1655,6 +1655,24 @@ but still controlled fine but looked a bit more off"; N5C "seemed completely nor
   `CEMU_SMASH4_NET_DELAY_MAX` (up to 8) lets `auto` pick 5 for N5A and 6 - 7 for N5B, which takes the rollbacks back to 1 - 2 frames
   at the cost of 1 - 3 frames more input delay.
 
+## Run 82: the delay cap raised (N6A / N6B)
+
+No new patch: the 0138 build, two new pairs of bats (`cemu/phase3/N6A_*.bat`, `N6B_*.bat`, made from N5A / N5B): the same simulated
+links with `CEMU_SMASH4_NET_DELAY_MAX=8` on both sides, so 0137's `auto` sets the whole one-way trip as the delay (GekkoNet's input
+buffer holds 128 frames; the delay plus the window 6 fit):
+
+| session | `CEMU_SMASH4_NET_SIM` | ping | the delay expected (run 81) |
+|---|---|---|---|
+| N6A | `75,15,1` | ~150 ms | 5 (4) |
+| N6B | `100,25,2` | ~200 ms, jitter | 6 - 7 (4) |
+
+The same steps as run 81 (`N6A_host.bat` then `N6A_join.bat` in Cemu_guest, Mario by hand in the guest's window, through the victory
+screen), then N6B. Logs `N6AH_` / `N6AJ_` / `N6BH_` / `N6BJ_`. What to look for: DK and Mario smooth in the guest's window (run 81:
+jittery in N5A, more in N5B), and how much later Mario answers (1 - 3 frames more than run 81). In the logs: the decision line (`input
+delay 5` / `6` / `7 at frame ...`), the 600-frame line's rollbacks by depth (expected mostly 1 - 2 frames, against N5B's 184 / 241 / 211 /
+110) and 0063's late presents next to a restore (N5B: 61 - 62). If they're smooth but Mario feels too late, the trade-off between the
+two is a setting for the user to choose (a lower cap: less delay, more rollback).
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
