@@ -3636,6 +3636,288 @@ Built on Lucario's 87ba777c (step 12a, `tools/lucario_cave.py`), region `gigamac
 - The ledge grab from 0x162 (cliff check 4) mid-leap.
 - The clips' camera moves: the angle, height and speed readings are approximate.
 
+## GigaMac v28: the stand's Down Taunt pump, one big gust, the pull on platforms, the hold's reach; the up special
+
+The user (relayed): "Can you make Giga Mac Platinum do the end pump of Down Taunt for its animation and make the wind
+gust one full big gust that extends far and is large? Also the pull doesn't work on opponents on platforms above Giga
+Mac. Also please make the hold version have more range". Then, for the up special: "Can you make Giga Mac hold
+opponents over his arm and hand"; "Up special's grounded shockwave doesn't combo into the grab"; "Also please add the 3
+grab angles by holding up for the high angle, forward, backward or no direction for the mid angle and down for the low
+angle"; "I want the shockwave to visibly hit before the grab"; "Also please make the input for the early up special
+release any attack button after falling and make the forward throw out of it have more knockback, about 3 times
+more"; "Also please make the grab move 20% further"; "And make it have 30 frames of landing lag"; "Give the successful
+hit finisher 16 frames of end lag".
+
+### The pull on platforms (`gigamac.c`: gm_pl_select, gm_pl_move, gm_pl_other_floor, gm_pl_lift, gm_pl_settle)
+
+Root cause: the pull moved a target along X alone whenever it was on the ground (`gm_pl_move`: situation 0 -> dy 0,
+"X only on the ground"), so a grounded fighter on a platform above him stayed on that platform: slid along it toward
+the point under it, or held at its edge by its own ground correction. It was selected and hit (the area reaches 24 +-
+28 over his floor: Battlefield's side platforms at 24.1 are well inside), just never brought down to him.
+
+v28: `gm_pl_select` also marks (VAR_2) the targets standing on another floor than his: grounded (situation 0) with
+their feet more than `gm_pl_ftol()` = 3 above or under his floor's height (the stand's VAR_27). These are pulled as
+grounded ones in X (the tap's 30 a pull at most, the hold all the way to the point) and in Y the rest of the way to
+his floor's height, evenly over the pull's frames, with their collision off while they move (position variables'
+GROUND 0 every pull frame: they pass through the platform, as a grabbed fighter does). On the pull's last frame
+`gm_pl_settle` puts them on the floor under where they end (the line test `gm_dl_probe` from 6 over to 10 under:
+its height, GROUND 1) or, with none there, makes them fall (situation 2, GROUND 5). Their situation stays the
+ground's throughout (no status written: v25's rule). So: an opponent on a platform above leaves it and is pulled
+down to him, not pulled the way an airborne one is (an airborne one is unchanged: X and Y toward the point, its own
+collision). The same works under him: him on a low platform, a fighter on the main floor up to 10 under his floor
+(the area's bottom) is lifted onto his platform; from 24.1 up the main floor is outside the area (as before).
+Same-level targets (his floor, or a platform within 3 of it) are unchanged.
+
+### The hold's reach (`gm_pl_z1`, the stand's hit: `tools/gigamac_down_special.py` HB_Z1)
+
+Z1 64 -> 110 (the capsule's far centre ahead of the stand; with its radius 26 the reach ahead of the stand 90 ->
+136, 1.51x; ahead of him, the fighter's margin 2 included, 106 -> 152). The tap's is unchanged (96 / 122). The hold
+still pulls to the point in 10 frames (from 136 out: up to 12.4 a frame). The stand's hitbox (its game.bin) and the
+MSC's area (gm_pl_in) use the same numbers (S1 / G4 checks).
+
+### One big gust (`weapons/platinum.c` pl_gust_put, `gust()` / `gust_c()`)
+
+v26's pieces (a gust every 3 frames, up to 12 out) are replaced by one PtcCommonMagicpotWind (0x10000B0) on the
+pump's landing (stand frame 25 tapped / 57 held: the hit and the pull's first frame), set out at the hitbox's far end
+on its axis (122 / 136 ahead of the stand, 24 up), blowing back through the stand (YRot 180), size 1.6 (its rings
++-16 across where they start, +-38 at their end), and stretched along its travel with `EffectModule(0x19, h, sx, sy,
+sz)` on the request's handle (`EffectModule(0x30)`: the last request's; 0x19 is the game's set_scale, an absolute
+vec3 on the effect, as vanilla captain.c's `EffectModule(0x19, ...)`; docs/native-notes.md "EffectModule MSC ops by
+handle"): X / Y 1.6, Z 160 / 30 = 5.33 tapped (174 / 30 = 5.80 held) in the world, so its rings travel from the far
+end to 38 behind the stand in their life. Colour white as before. Simulated with fx_render (the emitters' own data,
+the stretch as a per-axis matrix): its rings cover 94 % of -38 .. 122 / 136 over its life; 8 frames out they span
+about 65 .. 122, at frame 19 (its widest) about -5 .. 104, by 23 the rest to -38; gone after about 27 frames. It
+reaches the stand after the pull is over (tap 8 frames, hold 10): the gust sweeps in from the far end. Effects out at
+once: 1 (v26: up to 12).
+
+### The stand's animation: the end of Down Taunt (`float_motion`, PUMP_* / TAP_KEYS / HOLD_KEYS)
+
+Little Mac's Down Taunt (AppealLwR, 130 frames): punches 14 - 26, a two-arm flex facing away 34 - 45, back to the
+front 44 - 47, a last punch 48, the fist raised to the head 50, pulled down to his chin 54 (the pump), a held guard
+with a slow bob 56 - 108, back to his stance 110 - 128. The stand plays 46 - 54 (the front-facing guard to the pump's
+landing) so the pump lands on the hit's motion frame (25 tapped, 57 held: the gust's and the pull's), the guard of
+frame 46 held before it (from frame 0; 17 tapped, 49 held), and after it the taunt's held guard (tapped 54 -> 84 at
+the taunt's speed; held 54 -> 108 slowed over its long linger): the pose is held, not looped. The upper body (every
+bone but the hips, legs and root) is the taunt's own local rotations; the legs hang as in v24 (FallAerial), the bob
+and the upright float are v24's, fingers from the taunt's hands. Turned once about the vertical so the chest faces
+30 off its facing in the held guard (FRONT, measured on taunt frame 84, the same turn on every frame): the guard
+before the pump is 63 off (the taunt's own more side-on guard), the punch swings the chest out to +38 and back.
+
+### The generator and v27's up special
+
+`body_scripts()` no longer writes 0x291 (SpecialAirLwHit): v27's up special uses it for its weak throw
+(`tools/gigamac_up_special.py`), and the down special generator emptied it, so a regen on v27's game.bin would have
+wiped the throw. On v27's game.bin (d1ad1b52) the generator now reproduces it byte for byte; on the user's d39f8948 the
+same.
+
+### Up special: the shockwave into the grab (root cause; `gigamac.c` gm_uh_targets, gm_uh_hold_tg, gm_uh_hurt)
+
+Root cause: v27 picked the shockwave's targets once, on move frame 2, by reading each fighter's hitstun left. In the
+game a hit's hitstun (and its damage status / launch) is set after the frame the hit is known, and after its hitlag:
+both fighters freeze for floor(3 x 0.3846 + 5) = 6 frames while his status main still runs. So on move frame 2 nobody
+had hitstun, nobody became a target, nothing was pulled, and the hit's launch (KBG 0, BKB 40) carried them away from
+the grab box: never caught, at any percent, weight, ground or air. v27's own raise of their hitstun to 30 would have been
+overwritten by the hit's 16 anyway. The v27 tests passed because their simulator played the hit at once (status,
+hitstun and launch at the end of move frame 1).
+
+Reproduced: `gigamac_uspecial_msc_test.py` R now plays the hit as the game does (the hit known after move frame 1's
+collision, 6 frames of hitlag on both, his main run meanwhile, the hit's status / hitstun / launch at its end and the
+hitstun overwriting any written before). v27's mscsb in it: never caught, no target, no pull (ground light 0 %, ground
+heavy, in the air). It needs the hitstun to arrive after move frame 2: with his main skipped in hitlag instead, v27
+would still catch (the game's status_trail notes say it arrives after).
+
+v28: the targets are picked every frame from move frame 2 until the pull (`gm_uh_targets`, accumulating VAR_18; a
+fighter counts when it is in hitstun or in a damage status 0x45 - 0x48: `gm_uh_hurt`; the turn decided on the first
+frame one is found), and every target's hitstun is topped up every frame to the box's frames left + 8
+(`gm_uh_hold_tg`, `gm_uh_stun_pad()`), so the hit's own 16 can't run out before the catch. The pull brings it to his
+grab point (13 ahead, 2.7 up: its body on the box's axis, v27 -2) by motion 17, carried with his speed after the
+take-off (no catch-up jump), and the grab box (kept: normal captures unchanged) catches it on its first frame (motion
+18). A capture without the box isn't possible from MSC (only the grab collision reaches CatchModule and the victim's
+capture; an exe change was avoided), so the target is held in the box's middle on all its frames; Damage (0x46) is
+catchable. Shielding fighters (not hit), dodging / intangible ones (not hit) are never targets. In the test (R): 44
+cases caught (ground / air, light / heavy, 0 / 150 %, close, at the edge, behind, facing left, on a step; his main run
+or skipped in hitlag; the damage status at the hit or after its hitlag), shield and dodge not.
+
+### Up special: the visible hit (gm_uh_wave_dmg 4, gm_uh_pull_from 10, gm_uh_pull_at 17, gm_uh_side_fx 14)
+
+The shockwave is a normal hit now: 4 % (v27 3), its hit effect (Effect 0, NoGFX 0) and sound (SFXLevel 2, SFXType 1),
+hitlag x1 on both (6 frames), the flinch (not flinchless). Nothing is written to the victim on the hit's frame or in its
+hitlag: the 120-degree launch (toward him) shows for 10 frames before the pull starts (motion 10; v27 6), the pull
+reaches the grab point on motion 17 (v27 19). The dust is played at his feet and 14 either side (the two boxes'
+middles), the shockwave ring and the crack as before, on both facings. Frame by frame (move frame = the status's
+frame, 1 on its main; a light fighter 20 ahead, from the test's T table):
+
+| move | his motion | what | the victim (over him) |
+|---|---|---|---|
+| 1 | 0 | the shockwave's boxes out; the hit (4 %, effect, sound, dust x 3, crack, quake) | 20 ahead, Damage 0x45 |
+| 2 - 7 | 0 (frozen) | hitlag: both frozen (6 frames); targets picked, hitstun topped up | 20 ahead |
+| 8 - 17 | 0 - 9 | the launch shown: 120 degrees, 0.6 back and 1.0 up a frame | 20 -> 14.6 ahead, 0 -> 5.4 up |
+| 18 - 21 | 10 - 13 | the pull (1 / the frames left of the way a frame) | 13.9 -> 12.3 ahead, 5.5 up |
+| 22 | 14 | his take-off; the target carried with his speed | 12.1 ahead, 4.7 up |
+| 24 - 26 | 16 - 18 | at the grab point; the grab box on 18 | 13.0 ahead, 3.1 up (2.7 + his fall that frame) |
+| 27 | 19 | caught: 0x15F, the hold | on his fist (below) |
+
+### Up special: the three angles (gm_uh_leap)
+
+Read at the take-off (motion 14, the squat's end), not at the input. Up: the stick's Y over 0.5 and at least its |X|;
+down: the same downward; anything else (forward, back, neutral, a shallow diagonal) is the middle one. So an exact
+diagonal (45 degrees) counts as up / down (the vertical wins ties); 0.45 up is the middle. Back never turns him.
+
+| stick at the take-off | angle (v28) | v27 | the path's angle with the 1.2 reach (below) |
+|---|---|---|---|
+| up (Y > 0.5, Y >= abs(X)) | 60 | 60 | 55.3 |
+| forward, back, neutral, shallow diagonals | 45 | 45 (forward: 32) | 39.8 |
+| down (-Y > 0.5, -Y >= abs(X)) | 32 | - (down was 45) | 27.5 |
+
+### Up special: 20 % further (gm_uh_reach 1.2)
+
+The leap's X speed x 1.2 at every angle; its Y speed and the rising gravity are v27's, so the peak's height and frame
+are the same and the angles still read as high / mid / low (each path a little flatter: the table above). The X kept at
+the apex (x 0.15) follows, so every distance is 1.2 x. Whiffed from the ground, the stick let go after the take-off
+(the test's D, from the take-off):
+
+| angle | box's end (motion 25) v27 -> v28 | peak v27 -> v28 (height, frames after the take-off) | landing v27 -> v28 |
+|---|---|---|---|
+| high (up) | 35.4 -> 42.5 | 35.4 -> 42.5 (28.6 up, 12) | 47.2 -> 56.6 (frame 33) |
+| mid (neutral / forward / back) | 43.0 -> 51.6 | 37.5 -> 45.1 (18.6 up, 9) | 53.0 -> 63.6 (frame 28) |
+| low (v28 down, v27 forward) | 43.0 -> 51.6 | 35.0 -> 42.0 (10.1 up, 7) | 49.0 -> 58.8 (frame 20) |
+
+### Up special: 30 frames of landing lag (gm_uh_land_lag 30)
+
+A landing in the move after the take-off with no one held (a whiffed leap, before or after the peak) is the game's
+special landing: LandingFallSpecial (0x19) with its length (work float 0) 30, its motion (LandingFallSpecial, 30 frames,
+end 29) played at 29 / 30 by the common code (func_586): 30 frames of it, Wait on its 31st (actionable); v27 Landing
+(0x16). Tested on the stage (neutral and low leaps), on a platform 15 up (through it rising, on it falling), on the
+first frame he falls (the earliest possible: he rises at least 2.7 a frame from the take-off at every angle, so a floor
+can't be met on the frame after it) and in the air version. A landing in the squat (before the take-off) still lets
+the move go on; a landing with a fighter held is the finisher (unchanged). The move hands over to Fall 51 frames after
+the take-off (the motion's end, frame 65; the take-off on 14) when he hasn't landed: a landing from that Fall is a
+normal one. A landing in the weak forward throw plays the throw out (as v27: the status kept, ground kinetics, Wait at
+its end), no landing lag: it is a throw, already 45 frames long.
+
+### Up special: the hold on his fist (`tools/gigamac_up_special.py` hold_motion, glove_point)
+
+v27 held the fighter's ThrowN at a fixed (0, -2, 12) in his model: beside his legs, away from the glove (the user's
+screenshot). v28: ThrowN follows his down arm on every frame: AttackAirLw's down punch is the right arm (RHandN); the
+held fighter's body centre is put on the forearm and glove (their vertices' centroid in RHandN's frame, (0.24, -0.99,
+0.07): about 1 up the forearm from the hand bone), its feet 6 under it (ThrowN is the victim's feet), at depth 0 (the
+arm is 8 toward the camera). 0x275 is 12 frames now: a 4-frame lead-in (his body from the leap's frame 18 into
+AttackAirLw 10, ThrowN from the MSC's grab point, 13 ahead and 2.7 up where the catch holds a target, to the glove in 4
+equal steps of 4.9: no snap at the catch) and the loop (AttackAirLw 10 - 14 and back, frames 4 - 11; the MSC restarts
+it at frame 4, `gm_uh_hold_in()`). Being bone-relative it follows the bounce and both facings. In the loop ThrowN is
+11.0 - 11.8 under his feet, 0.2 - 0.5 ahead (game units). The finisher (LandingAirLw) has it on its own glove on frame
+0 and at 14 ahead on his floor from frame 1 (the release; the MSC puts the victim there on frame 2, the bury hit's
+reach as before); the weak throw's ThrowN starts at the hold's (the glove) and moves to ThrowF's over 5 frames.
+Checked (M): the body on the glove on every loop frame (0.00 off, 1.0 from the hand bone), both facings through 40
+frames of the MSC's hold (the bounce up and the fall), the loop restarting at 4, the lead-in, the finisher and the weak
+throw's start. The held fighter's feet are 11 under his: on a landing it is in the floor for the landing's frame 0
+before the release puts it 14 ahead on the floor.
+
+### Up special: the early release (gm_uh_release) and the weak throw's knockback (WEAK_KB 3)
+
+The weak forward throw now comes from a fresh press (this frame's, not held) of attack (button 0: A, and the C-stick
+set to attack or smash, whose input frames carry attack: 0x1 / 0x21), special (1: B) or smash (4: A+B smash, 0x20),
+with any stick, once he falls (his Y speed under 0: past the bounce's peak; v27: attack + forward 0.5 at any time).
+Presses while rising are ignored, and the press must be new: the up + B that started the move, held, never fires it,
+nor does attack pressed while rising and held into the fall (pressed again: it does). Jump, shield, grab and the
+C-stick's own bit don't. The rest as v27: half his gravity and max fall while it plays, the up special back in the air
+(once an airtime).
+
+Its knockback x 3: the throw's KBG 72 -> 216 and BKB 29 -> 87 (v27's 0.65 x his forward throw's 110 / 45, then x 3);
+damage 5.2 and angle 45 kept; the bystander box (its hit on others in the way) the same, KBG 65 -> 195, BKB 39 -> 117;
+the Kind 1 (a hit on the held fighter) unchanged. Weight 100 (the knockback formula's, the throw's damage counted):
+
+| percent before | knockback v27 -> v28 | the launch's X travel (0.03 x KB a frame, slowed 0.051; no DI, no gravity) |
+|---|---|---|
+| 0 % | 43.8 -> 131.5 | 12 -> 109 |
+| 50 % | 62.0 -> 186.0 | 25 -> 218 |
+| 100 % | 80.1 -> 240.4 | 41 -> 363 |
+
+The knockback is 3 x at every percent; the distance grows faster (about 9 x: the launch's travel goes with the square of
+its speed). A 3 x distance instead would be about 1.7 x the knockback (KBG 125, BKB 50).
+
+### Up special: the finisher's end lag (gm_uh_launch_last 13, gm_uh_end_lag 16)
+
+The finisher (LandingAirLw, 31 frames) now ends on a frame count, not the motion's end: 16 frames after the launch box's
+last frame he is in Wait. Finisher frame n shows motion frame n - 1 (the landing frame shows 0):
+
+| motion frame | what |
+|---|---|
+| 0 | the landing (the hold's status kept, ground kinetics; the held fighter on his glove) |
+| 1 | the release (Throw_Applier: no knockback) |
+| 2 | the victim put 14 ahead on his floor; the bury hit (Effect 0xB) on 2 - 6 |
+| 12 - 13 | the launch (45 degrees, KBG 40, BKB 72, knockback weight 100) |
+| 14 - 29 | end lag (16 frames) |
+| 30 | Wait: actionable (the 17th frame after the launch's last); Fall if the ground went |
+
+(v27 ended at the motion's end, also frame 30 in the simulator; the count makes it exact whatever the motion's
+length or the game's end-of-motion frame.)
+
+### Tests, previews
+
+- `gigamac_dspecial_msc_test.py` (253 ok, 0 failed, with `--common-fx`; the same on v27's game.bin): G12 (new)
+  platforms above (24.1 and 40: VAR_2 set the frame before the hit, X as on the ground, Y down evenly, GROUND 0 every
+  pull frame, GROUND 1 and his floor's height at the end, never a situation write), no floor where it ends (falls:
+  situation 2, GROUND 5), him on a platform (24.1: the main floor out of the area; 8: lifted onto it), the same level
+  (his floor, a platform 2 over it: unchanged), 4 over (lifted), the airborne and same-floor targets unchanged,
+  tapped and held; G4 the hold's far end 151 in / 153 out, the tap's unchanged; P2 the one gust on 25 / 57 on every
+  path (switch read on 5 - 12, let go / reset, facing left, ledge, platform, found late, KO'd, no owner, a second
+  stand); P3 its start, axis, direction, stretch, width and the fx_render coverage; S2 the pump (the taunt's local
+  rotations at 46 / 54 / the end on the stand's frames, the fist raised to the head and pulled down 4.4), upright,
+  facing 30 off in the held guard. The 4 body 0x291 checks are gone (0x291 left alone).
+- On the user's game.bin (`ub.sh`): jab 16, nair 35, nspecial 172, dspecial 251 (no `--common-fx`), 0 failed;
+  specials 112, walk 35, bomb 228, solid 60, airrun 121, dash 50, tread 20, platinum_hit 11, 0 failed (on v14's base
+  alone nspecial's N7 / jab's J5 flag the user's own edits, as before); `msc_stack_check.py` 0 of 2746 (globals 127 /
+  128). `port_check.py gigamac` over v3 - v28: 0 errors (19 warnings, v27's).
+- `gigamac_uspecial_msc_test.py` (137 ok, 0 failed, with `--v27 V27.mscsb V27.c --weak GAME.bin V27_GAME.bin
+  motion.mtable --pac main.pac model.vbn`): the hit now played as the game does (hitlag on both, his main run in it,
+  the hit's hitstun after it); L the angles (12 sticks: up / down / diagonals / tilts 0.45 and 0.55, facing left, read
+  at the take-off) and X x 1.2; W the visible hit (4 %, effect / sound, hitlag, dust x 3 both facings); E the pull to
+  the grab point, hitstun kept every frame; R v27's failure reproduced and v28's 44 cases; T the timeline (printed) and
+  a smooth pull; D the reach 1.2 x per angle at the box's end, the peak and the landing; G the landing lag; H the early
+  release (rising: nothing; each accepted button falling, any stick; jump / shield / grab / the C-stick bit: nothing;
+  the held up + B: nothing; held from rising: nothing until pressed again; a landing in the throw plays it out); F the
+  finisher's end lag on the stage, a platform, facing left; K the weak throw's knockback; M the hold on the fist.
+- `tools/gigamac_uspecial_preview.py --tag v28 --v27 V27.mscsb V27.c`: `_hold` (his pose through the hold, the held
+  fighter's box on his fist, both facings, v27's place outlined), `_link` (hit, hitlag, launch, pull, take-off, catch),
+  `_angles` (the three paths, v27 / v28), `_poses` (with the hold's lead-in and loop frames), `_finisher` (its end,
+  frame 30), `_shockwave`, `_pull`, `_turn`.
+- `tools/gigamac_dspecial_preview.py --stills-only --tag v28`: `_pump` (tap 17 / 21 / 23 / 25 / 37, hold 49 / 53 /
+  55 / 57 / 69), `_wind_extent` (the gust over the hitbox, tap / hold 8 and 19 frames out), `_platform` (the path of
+  fighters on platforms at 24.1 and 40, tapped and held), `_closeup`, `_wind_diff`.
+
+### Package (GigaMac_v28.zip, over v27)
+
+`script/msc/gigamac.mscsb` (8d3a48cb), `script/msc/platinum/platinum.mscsb` (7580771e), `motion/platinum/main.pac`
+(24371a60), `script/animcmd/weapon/platinum/game.bin` (64bac14c: the hold's capsule), `motion/body/main.pac`
+(719cd985: v27's dc00dda7 with 0x275 / 0x281 / 0x291's files changed), `script/animcmd/body/game.bin` (e3164119: v27's
+d1ad1b52 with 0x291's game script changed, nothing else), `previews/`. Both mscsb rebuild byte-identical from
+`gigamac.c` / `weapons/platinum.c`; the body pac and game.bin from
+
+    python3 tools/gigamac_up_special.py --acmd ACMD_IN --pac MAIN.pac --model BODY_C00 --out OUT
+
+(the inputs v27 was built from: the same command with v27's generator gives v27's dc00dda7 / d1ad1b52 byte for byte).
+No executable (v27's cross_f.rpx stays); fighter_param.bin not shipped.
+
+### Not confirmed in game
+
+- The stretch: how the game's effect system applies a non-uniform set_scale to this effect's ring meshes (the preview
+  stretches their travel and sizes the rings by X). If it is ignored, the one gust is still there, 48 long from the far
+  end, size 1.6.
+- `EffectModule(0x30)` / `0x19` from a weapon's MSC (read from the code; vanilla uses 0x19 on fighters).
+- Fighters pulled off a platform: a grounded fighter (in the hit's flinch) with its collision off moved by its
+  position each frame, then given GROUND 1 / falling at the end; how its own ground correction reacts in between.
+- The pump's look on the stand (posed offline).
+- The up special's link: tested in the simulator with the game's hit rules (docs/position-variables.md's status_trail:
+  the hit's hitstun after its hitlag) and both ways his main could run in hitlag; not yet in game.
+- The held fighter on his fist: its feet are 11 under his, so on a landing it is in the floor for the finisher's frame
+  0; the hold itself is posed offline (ThrowN is the victim's feet: its own ThrowN at its origin in ThrownF).
+- LandingFallSpecial's 30 frames: the game's own special landing (work float 0 = 30, as vanilla specials set it); the
+  simulator counts 30 frames and Wait on the 31st with the game's float32 motion frame.
+- The C-stick: set to attack or smash it sends attack (the input notes); other settings unchecked.
+- The weak throw's distance: 3 x the knockback is about 9 x the distance (the user said knockback; a 3 x distance
+  would be about 1.7 x the knockback).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

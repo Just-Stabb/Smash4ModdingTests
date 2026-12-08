@@ -55,7 +55,7 @@ Checked (G: the ground move and the stand's pull, A: the air slam, P: the stand'
   the same frame once VAR_25 is 2, removed at its motion's end (40 / 64 frames) or when he is KO'd; v24: his facing as
   it is made (set_lr, update_rot_y_lr; kept when he turns later), scale 1.363 each time it is placed;
   its report (his VAR_28 = 3) on the frame it finds him and sets its motion, none with no owner;
-- S1 (--acmd) the scripts: body 0x285 / 0x289 / 0x28D / 0x291 as tools/gigamac_down_special.py writes them (no hitbox:
+- S1 (--acmd) the scripts: body 0x285 / 0x289 / 0x28D (v23 - v27: and 0x291) as tools/gigamac_down_special.py writes them (no hitbox:
   the MSC's), every other script as IN_DIR's; the stand's 4 (motion.mtable order), its hit (frame 10 / 30, the capsule,
   2 %, BKB 10, KB 10 / 10, HitstunMul -24, shield damage 0 (never negative), DisableHitlag, Hitbox_Hold 2, gone after
   2; v24: in its frame, x 1.363 + 9 up = the area); every command formats and parses back; the files re-encode to
@@ -64,7 +64,8 @@ Checked (G: the ground move and the stand's pull, A: the air slam, P: the stand'
   pull, at most 20 at once; the L scripts the R ones;
 - S2 (--acmd) the motions: the slam (27 frames) and landing (40) in main.pac, the rest as IN's; the stand's 4 (40 / 64
   frames: gm_pl_len - 2), Tap and Hold the same on frames 0 - 9; v24 (pose_checks): L = R, upright, the chest 30
-  off its facing, the legs hanging, the bob, its boots at his knees, the arms spread at the inhale; the model: the
+  off its facing, the legs hanging, the bob, its boots at his knees, the arms spread at the inhale (v28: the pump of
+  his Down Taunt, AppealLwR 46 - 54, landing on the hit's motion frame, then its held guard); the model: the
   expression
   meshes hidden, every material but the eyes' alpha-blended, every texture id the article's (0x40C948xx) and in its
   model.nut, the colour textures semi-transparent; v24: the hair (texture 0) near-black.
@@ -95,6 +96,19 @@ own full wind, the first's unchanged; at most 12 out at once. P3 the extent: eac
 reach end to end (ahead: Z1 + radius, 122 tapped / 90 held; behind: radius - Z0, 38), set out at their far ends,
 blowing inward, travelling to their near ends, inside the capsule's height, size 1+; with --common-fx (the common
 bank, .ptcl / .efc without the extension) one round's rings simulated by tools/fx_render.py cover 90 %+ of the reach.
+
+v28 (README "GigaMac v28"; the user: "make the wind gust one full big gust that extends far and is large", "the pull
+doesn't work on opponents on platforms above Giga Mac", "make the hold version have more range", "do the end pump of
+Down Taunt"): P2 one gust on the pump's landing (the hit's motion frame: tap 25, hold 57), its request then its stretch
+(EffectModule 0x30 for the handle, 0x19 its X / Y / Z scale) on every path; P3 it starts at the area's far end on the
+capsule's axis, blows -Z through the stand, stretched to reach -38 behind, as wide as its request; with --common-fx its
+rings cover 90 %+ of the reach and reach out past the capsule's radius. G12 other floors: VAR_2 the grounded targets
+standing more than 3 above / under his floor (a platform above: 24.1 and 40; him on a platform: one on the main floor
+8 under), pulled X as on the ground (the tap's 30 at most) and Y the rest of the way to his floor evenly, GROUND 0 every
+pull frame, on the last put on the floor under them (GROUND 1, its height) or falling with none (situation 2, GROUND
+5); the same level (his floor, a platform 2 over it), airborne targets and ones out of the area (him 24.1 up: the main
+floor under him) as before; tap and hold. G4 the hold's reach 110 (v23 - v27: 64; the area's far end 151 ahead of
+him). S2 the pump (AppealLwR's own local rotations at 46 / 54 / the end, the fist raised to the head and pulled down).
 """
 import math
 import os
@@ -119,7 +133,7 @@ RATE = 2.25
 AHEAD, FRONT, TAP_D, TAP_N, HOLD_N = 14.0, 12.0, 30.0, 8, 10        # v25: the tap 30 over 8 (v23: 14 over 6)
 DECIDE, HIT_TAP, HIT_HOLD, LEN_TAP, LEN_HOLD = 8, 26, 58, 58, 158  # v25 (v23: 10, 30, 42, 66): move frames
 Z0, Z1, CY, R, MARGIN, BODY = -12.0, 96.0, 24.0, 26.0, 2.0, 6.0     # v25: Z1 the tap's (v23: 64, the hold's still)
-Z1_HOLD = 64.0
+Z1_HOLD = 110.0                     # v28: the hold's reach 1.5 x (v23 - v27: 64)
 TAP_ACT, HOLD_ACT = 47, 31          # v25: actionable (Wait asked the frame before)
 STUN = 21                           # v25: the pull's stun (HitstunMul -17 on KB 10: 10 x 0.4 + 17)
 HOLD_GAP = 90                       # v25: the hold's stand stays this long after its pull
@@ -152,6 +166,7 @@ class DSim(ns.NSim):
         ar.LEN.update(LEN)
         self.others = {}
         self.writes, self.faces, self.status_w, self.articles = [], [], [], []
+        self.gnd_w, self.sit_w = [], []
         self.my_st = None
         # v25: the stage's floors for the line test (exe_v46v_line: LINE_X0 / Y0 / X1 / Y1 0x0f0003d0 - 3d3, LINE_TEST
         # 0x0f0003d4 = Space + 2 x Floors; hit 3d4, distance 3d5, the point 3d6 / 3d7, its kind 3d8 (1 a floor))
@@ -215,6 +230,18 @@ class DSim(ns.NSim):
                 return 0
             if 0x0f0000a0 <= at < 0x0f000100 and (at - 0x0f0000a0) % 8 == 2:
                 self.status_w.append((self.frame(), (at - 0x0f0000a0) // 8 - 3, v))
+                return 0
+            if 0x0f0000a0 <= at < 0x0f000100 and (at - 0x0f0000a0) % 8 == 6:     # v28: GROUND (its collision)
+                sl = (at - 0x0f0000a0) // 8 - 3
+                self.gnd_w.append((self.frame(), sl, v))
+                if sl in self.others:
+                    self.others[sl]['gnd'] = v
+                return 0
+            if 0x0f000100 <= at < 0x0f000200 and (at - 0x0f000100) % 0x20 == 0x16:  # v28: SITUATION
+                sl = (at - 0x0f000100) // 0x20 - 3
+                self.sit_w.append((self.frame(), sl, v))
+                if sl in self.others:
+                    self.others[sl]['sit'] = int(v)
                 return 0
         return ns.NSim.sys(self, sid, a)
 
@@ -491,6 +518,141 @@ def g_checks(c):
               fr1 == list(range(HIT_HOLD, HIT_HOLD + HOLD_N)), str(fr1))
 
 
+# ---------------------------------------------------------------- G12 (v28) other floors, the hold's reach
+PLAT = 24.1                         # Battlefield's side platforms' height in these tests
+
+
+def plat_run(c, stage, others, held=False, my_y=0.0):
+    """him standing at (0, my_y) facing right on `stage` (the line test's floor segments), the others placed; the whole
+    move run; VAR_2 (the lifted targets) read after every frame"""
+    s = DSim(MSC, c, floor=my_y)
+    s.y = my_y
+    s.stage = list(stage)
+    s.shift(0x0)
+    for o in others:
+        s.add(*o)
+    s.held = {1} if held else set()
+    s.trace_from = len(s.trace)
+    s.base = len(s.trace)
+    s.shift(0x155)
+    masks = []
+    for i in range(90):
+        s.step(held={1} if held and i < 7 else set())
+        masks.append(int(s.var(2)))
+    return s, masks
+
+
+def g12_checks(c):
+    hit = {False: HIT_TAP, True: HIT_HOLD}
+    nn = {False: TAP_N, True: HOLD_N}
+    px = AHEAD + FRONT                                       # the point (him at 0 facing right)
+    main = (-80.0, 0.0, 80.0, 0.0)
+    side = (20.0, PLAT, 60.0, PLAT)
+    high = (60.0, 40.0, 100.0, 40.0)
+
+    def path(s, sl):
+        """per pull frame: (frame, x, y) after its first X / Y writes"""
+        out = {}
+        for f, q, v in pulls(s, sl):
+            out.setdefault(f, {}).setdefault(q, v)
+        return [(f, out[f].get(0), out[f].get(1)) for f in sorted(out)]
+
+    for held in (False, True):
+        nm = 'the hold' if held else 'the tap'
+        h, n = hit[held], nn[held]
+        frames = list(range(h, h + n))
+        # above: the side platform (24.1) and a higher one (40), a grounded fighter on each; one on his floor; one in
+        # the air over the platform
+        s, masks = plat_run(c, [main, side, high], [(1, 40.0, PLAT), (2, 80.0, 40.0), (3, 50.0, 0.0),
+                                                    (4, 45.0, PLAT + 10.0, 0xe, 2)], held=held)
+        want = (1 << 1) | (1 << 2)
+        bit = lambda sl: 1 << sl  # noqa: E731
+        check('G12 v28 %s: VAR_2 the grounded fighters on a platform above (24.1, 40), set the frame before the hit '
+              '(%d), cleared at the end; not the one on his floor or the airborne one' % (nm, h - 1),
+              want in masks and set(masks) <= {0, want} and masks.index(want) == h - 3, str(sorted(set(masks))))
+        for sl, y0 in ((1, PLAT), (2, 40.0)):
+            p = path(s, sl)
+            ys = [y0] + [y for f, x, y in p]
+            dy = [ys[i] - ys[i + 1] for i in range(len(ys) - 1)]
+            check('G12 v28 %s: the one on the platform at %g pulled on frames %d - %d, X and Y: Y down evenly to his '
+                  'floor (%s)' % (nm, y0, h, h + n - 1, ', '.join('%.2f' % y for y in ys[1:4]) + ' ...'),
+                  [f for f, x, y in p] == frames and all(x is not None and y is not None for f, x, y in p) and
+                  all(near(d, y0 / n, 1e-3) for d in dy), str(p[:3]))
+            xs = [{1: 40.0, 2: 80.0}[sl]] + [x for f, x, y in p]
+            if held:
+                okx = near(xs[-1], px, 1e-3)
+                what = 'to the point (%g) exactly' % px
+            else:
+                okx = all(near(xs[i] - xs[i + 1], TAP_D / TAP_N, 1e-3) or near(xs[i + 1], px, 1e-3)
+                          for i in range(len(xs) - 1)) and near(xs[-1], max(px, xs[0] - TAP_D), 1e-3)
+                what = 'as a grounded one: %g / %d a frame, %g at most, to %g' % (TAP_D, TAP_N, TAP_D, xs[-1])
+            check('G12 v28 %s: its X %s' % (nm, what), okx, str(xs))
+            g = [(f, v) for f, sl2, v in s.gnd_w if sl2 == sl]
+            check('G12 v28 %s: its collision none (GROUND 0) on every pull frame, GROUND 1 on the last (put on the '
+                  'floor under it: y %g)' % (nm, s.others[sl]['y']),
+                  [f for f, v in g if v == 0.0] == frames and [(f, v) for f, v in g if v != 0.0] == [(h + n - 1, 1.0)]
+                  and near(s.others[sl]['y'], 0.0, 1e-3), str(g))
+            check('G12 v28 %s: its situation never written (it stays on the ground)' % nm,
+                  not [w for w in s.sit_w if w[1] == sl], str(s.sit_w))
+        check('G12 v28 %s: one on his floor as before (X only, its collision and situation untouched)' % nm,
+              [f for f, x, y in path(s, 3)] == frames and all(y is None for f, x, y in path(s, 3)) and
+              not [w for w in s.gnd_w + s.sit_w if w[1] == 3], str(path(s, 3)[:2]))
+        check('G12 v28 %s: the airborne one over the platform as before (X and Y, never lifted: no collision write)'
+              % nm, [f for f, x, y in path(s, 4)] == frames and all(y is not None for f, x, y in path(s, 4)) and
+              not [w for w in s.gnd_w + s.sit_w if w[1] == 4] and near(s.others[4]['y'], 0.0, 1e-3)
+              if held else not [w for w in s.gnd_w + s.sit_w if w[1] == 4], str(s.others[4]))
+        check('G12 v28 %s: no status written to anyone' % nm, not s.status_w, str(s.status_w))
+
+        # above, no floor under where it ends: his floor ends at 20 (the point 26 over a gap): falls (situation 2,
+        # GROUND 5)
+        s, masks = plat_run(c, [(-80.0, 0.0, 20.0, 0.0), side], [(1, 40.0, PLAT)], held=held)
+        g = [(f, v) for f, sl2, v in s.gnd_w if sl2 == 1]
+        check('G12 v28 %s: one taken off the platform with no floor where it ends (x %.1f, past his floor\'s end 20): '
+              'falls on the last pull frame (situation 2, GROUND 5)' % (nm, s.others[1]['x']),
+              s.sit_w == [(h + n - 1, 1, 2.0)] and g[-1] == (h + n - 1, 5.0) and s.others[1]['sit'] == 2,
+              str((s.sit_w, g[-2:])))
+
+        # below: him on a platform. At 24.1 a fighter on the main floor is out of the area (its point 6 up, the
+        # area's 24 +- 28 over his floor: feet 10 under his floor at most); on a low one (8) it is in: lifted to his
+        # floor and put on it
+        s, masks = plat_run(c, [main, (-20.0, PLAT, 40.0, PLAT)], [(1, 60.0, 0.0)], held=held, my_y=PLAT)
+        check('G12 v28 %s: him on a platform at 24.1: one on the main floor under it out of the area (not pulled)'
+              % nm, not pulls(s, 1) and not masks.count(2), str(pulls(s, 1)[:2]))
+        s, masks = plat_run(c, [main, (-20.0, 8.0, 40.0, 8.0)], [(1, 60.0, 0.0), (2, 30.0, 8.0)], held=held,
+                            my_y=8.0)
+        p = path(s, 1)
+        g = [(f, v) for f, sl2, v in s.gnd_w if sl2 == 1]
+        check('G12 v28 %s: him on a low platform (8): one on the main floor in VAR_2, lifted up to 8 evenly, put on '
+              'his platform (GROUND 1, y %.2f, x %.1f); one beside him on it as before' % (
+                  nm, s.others[1]['y'], s.others[1]['x']),
+              2 in masks and set(masks) <= {0, 2} and [f for f, x, y in p] == frames and
+              all(near(p[i][2], 8.0 * (i + 1) / n, 1e-3) for i in range(n)) and g[-1] == (h + n - 1, 1.0) and
+              near(s.others[1]['y'], 8.0, 1e-3) and not [w for w in s.gnd_w if w[1] == 2],
+              str((p[:2], g[-1:], masks.count(2))))
+
+        # the same level: a platform at his floor's height (+- 3: gm_pl_ftol) and his own floor: not lifted
+        s, masks = plat_run(c, [main, (30.0, 2.0, 70.0, 2.0)], [(1, 50.0, 2.0), (2, 40.0, 0.0)], held=held)
+        check('G12 v28 %s: the same level (his floor, a platform 2 over it): not lifted, X only' % nm,
+              set(masks) == {0} and not s.gnd_w and not s.sit_w and
+              all(y is None for sl in (1, 2) for f, x, y in path(s, sl)) and
+              [f for f, x, y in path(s, 1)] == frames, str(path(s, 1)[:2]))
+        # 4 over: lifted (down to his floor)
+        s, masks = plat_run(c, [main, (30.0, 4.0, 70.0, 4.0)], [(1, 50.0, 4.0)], held=held)
+        check('G12 v28 %s: a platform 4 over his floor: lifted (past gm_pl_ftol 3)' % nm,
+              2 in masks and near(s.others[1]['y'], 0.0, 1e-3), str((masks.count(2), s.others[1])))
+
+    # the hold's reach (v28: 1.5 x): its area's far end Z1_HOLD + R + margin ahead of the stand
+    def pulled_at(x, held):
+        s, masks = plat_run(c, [main], [(1, x, CY - BODY, 0xe, 2)], held=held)
+        return bool(pulls(s, 1))
+    far = AHEAD + Z1_HOLD + R + MARGIN
+    check('G4 v28 the hold\'s far end in (%g ahead of him; v23 - v27: %g)' % (far - 1, AHEAD + 64.0 + R + MARGIN),
+          pulled_at(far - 1.0, True))
+    check('G4 v28 the hold: past its reach out (%g)' % (far + 1), not pulled_at(far + 1.0, True))
+    check('G4 v28 the tap\'s unchanged: %g out' % (AHEAD + Z1 + R + MARGIN + 1),
+          not pulled_at(AHEAD + Z1 + R + MARGIN + 1.0, False))
+
+
 # ---------------------------------------------------------------- A
 def air(c, height=300.0, floor=-1e9, vx=2.0):
     s = DSim(MSC, c, floor=floor)
@@ -684,6 +846,8 @@ class Art:
             return 0
         if sid == 0x1C:
             self.fx.append((self.t, int(round(self.mframe)), tuple(a)))
+            if op == 0x30:
+                return HANDLE                       # v28: the last request's handle
             return 1
         if sid == 0x21 and op == 0x9:
             if self.removed is None:
@@ -849,89 +1013,85 @@ def gust_run(path, cpath, n, switch=None, found=1, lr=1.0, after=None, place=(20
     return a
 
 
-def gust_expect(GD, hold, i, c, col):
-    """the request pl_gust makes for piece i, height c, colour col (the generator's numbers)"""
-    (z, y), xr, yr, size, _e = GD.gust_piece(hold, i, c)
-    return (GD.WIND, 0, (0.0, f32(GD.local(y, GD.LIFT)), f32(GD.local(z))), (f32(round(xr, 2)), f32(yr), 0.0),
-            f32(GD.local(size)), 1, tuple(float(v) for v in GD.WIND_COLOURS[col]))
+HANDLE = 0x2A000007                 # v28: the mock's handle for EffectModule 0x30 (the last request's)
+
+
+def gust_expect(GD, hold):
+    """v28: the requests pl_gust makes for its one gust (the generator's numbers): (the 0x272C request, the 0x19
+    stretch on its handle)"""
+    (z, y), xr, yr, size, sc = GD.gust(hold)
+    req = (GD.WIND, 0, (0.0, f32(GD.local(y, GD.LIFT)), f32(GD.local(z))), (f32(round(xr, 2)), f32(yr), 0.0),
+           f32(GD.local(size)), 1, tuple(float(v) for v in GD.WIND_COLOURS[0]))
+    return req, (HANDLE,) + tuple(f32(GD.local(v)) for v in sc)
 
 
 def p2_checks(path, cpath):
-    """v26: the wind made by the stand's MSC on every path: its gusts by its own frame count, the hold's from the frame
-    it switches, the extent the hitbox's"""
+    """v26 / v28: the wind made by the stand's MSC on every path: v28 one gust, on the hit's frame (the pump's landing),
+    stretched over the hitbox's whole reach"""
     import gigamac_down_special as GD
-    tap_s, hold_s = GD.gust_schedule(False), GD.gust_schedule(True)
+    at_tap, at_hold = GD.gust_at(False), GD.gust_at(True)
 
     def gusts(a):
-        return [(mf, gust_req(r)) for _t, mf, r in a.fx if r[0] == 0x272c and r[1] == GD.WIND]
+        """[(motion frame, request, stretch or None)]: each WIND request and the 0x19 that follows it"""
+        out = []
+        for i, (_t, mf, r) in enumerate(a.fx):
+            if r[0] == 0x272c and r[1] == GD.WIND:
+                nxt = [x for _t2, _m2, x in a.fx[i + 1:i + 3] if x[0] == 0x19]
+                st = None
+                if nxt and any(x[0] == 0x30 for _t2, _m2, x in a.fx[i + 1:i + 3]):
+                    st = (nxt[0][1],) + tuple(i2f(v) for v in nxt[0][2:5])
+                out.append((mf, gust_req(r), st))
+        return out
 
     def flashes(a):
         return [(t, mf, gust_req(r)) for t, mf, r in a.fx if r[0] == 0x272c and r[1] == GD.FLASH]
 
-    def exp(lst):
-        """[(frame, 'tap' / 'hold', piece, height, colour)] -> the requests pl_gust should make [(frame, request)]"""
-        return [(f, gust_expect(GD, name == 'hold', i, c, col)) for f, name, i, c, col in lst]
+    def exp(hold):
+        req, st = gust_expect(GD, hold)
+        return [(at_hold if hold else at_tap, req, st)]
 
-    def tap_w(n=999):
-        return [(f, 'tap', i, c, col) for f, i, c, col in tap_s if f < n]
-
-    def hold_w(n=0):
-        return [(f, 'hold', i, c, col) for f, i, c, col in hold_s if f >= n]
-
-    # the tap: its schedule exactly, the flash on frame 1
+    def same(g, w):
+        return len(g) == len(w) and all(a_[0] == b_[0] and a_[1] == b_[1] and a_[2] is not None and
+                                        all(near(x, y, 1e-4) for x, y in zip(a_[2][1:], b_[2][1:])) and
+                                        a_[2][0] == b_[2][0] for a_, b_ in zip(g, w))
+    # the tap: one gust on its hit's frame, the flash on frame 1
     a = gust_run(path, cpath, 60)
     got = gusts(a)
-    check('P2 v26 the tap: the wind by the stand\'s MSC (EffectModule 0x272C, PtcCommonMagicpotWind, bone 0, flag 1, '
-          'coloured): on its frames %s, each piece as tools/gigamac_down_special.py sets it'
-          % [f for f, *_r in tap_s],
-          got == exp(tap_w()), str(got[:2]))
+    check('P2 v28 the tap: ONE gust (EffectModule 0x272C, PtcCommonMagicpotWind, bone 0, flag 1, white) on its frame %d '
+          '(the hit\'s: the pump\'s landing, the pull\'s first), its handle read (0x30) and stretched (0x19) as '
+          'tools/gigamac_down_special.py gust sets it' % at_tap, same(got, exp(False)), str(got))
     fl = flashes(a)
     check('P2 v26 the summon flash on frame 1 (its bone placed), once, at its chest, purple',
           len(fl) == 1 and fl[0][1] == 1 and near(fl[0][2][2][1] * STAND_S + LIFT, GD.WIND_AIM[1], 0.01) and
           fl[0][2][6] == tuple(float(v) for v in GD.FX_PURPLE) and fl[0][2][5] == 1, str(fl))
-    check('P2 v26 the tap: nothing but the flash and the gusts, nothing after the pull\'s last frame (%d)'
-          % GD.gust_to(False),
-          all(r[0] == 0x272c and r[1] in (GD.WIND, GD.FLASH) for _t, _m, r in a.fx) and
-          max(mf for mf, _r in gusts(a)) <= GD.gust_to(False))
+    check('P2 v28 the tap: nothing but the flash, the gust and its stretch',
+          all(r[0] in (0x272c, 0x30, 0x19) and (r[0] != 0x272c or r[1] in (GD.WIND, GD.FLASH)) for _t, _m, r in a.fx),
+          str([r[:2] for _t, _m, r in a.fx]))
     # the hold, decided on each frame it can be (the stand reads his VAR_25 on its frame 6 - 9: his decision on move
-    # frame 8, the stand's frame = his move frame, a frame either side for the update order), and late
+    # frame 8, a frame either side for the update order), and late
     for sw in (5, 6, 7, 8, 9, 10, 12):
         a = gust_run(path, cpath, 170, switch=sw)
         got = gusts(a)
-        mfs = [g[0] for g in got]
-        want = exp(tap_w(sw - 1) + hold_w(sw - 1))
-        check('P2 v26 the hold, switched on frame %d (motion frame %d): every gust made (%d), the hold\'s from the switch '
-              '(%s), every %d frames from %d through its pull\'s last (%d)'
-              % (sw, sw - 1, len(got), 'none of the tap\'s' if sw <= GD.GUST_FROM else 'the tap\'s before it',
-                 GD.GUST_GAP, GD.GUST_FROM, GD.gust_to(True)),
-              got == want and mfs[0] == GD.GUST_FROM and mfs[-1] >= GD.gust_to(True) - GD.GUST_GAP + 1
-              and all(b - a_ == GD.GUST_GAP for a_, b in zip(mfs, mfs[1:])), str(got[:3]))
+        check('P2 v28 the hold, switched on frame %d (motion frame %d): ONE gust, the hold\'s, on its frame %d (the '
+              'tap\'s never)' % (sw, sw - 1, at_hold), same(got, exp(True)), str(got))
     a = gust_run(path, cpath, 170, switch=8)
-    pulls = [mf for mf, _r in gusts(a) if GD.HOLD_HIT <= mf <= GD.gust_to(True)]
-    check('P2 v26 the hold: gusts started during its pull (frames %d - %d: %s; v25: none after 57)'
-          % (GD.HOLD_HIT, GD.gust_to(True), pulls), len(pulls) >= 3)
     check('P2 v26 the hold: the flash once (frame 1), not again at the switch', len(flashes(a)) == 1)
-    # released / changed after the decision: his VAR_25 back to 0 or 1 (a later down special, a KO's reset) never
-    # undoes the hold's gusts
     for v in (0.0, 1.0):
         b = gust_run(path, cpath, 170, switch=8, after={20: {0x0f000341: v}, 40: {0x0f000341: v}})
-        check('P2 v26 the hold: his VAR_25 back to %g on frames 20 / 40 (let go, a reset): the same gusts' % v,
+        check('P2 v26 the hold: his VAR_25 back to %g on frames 20 / 40 (let go, a reset): the same gust' % v,
               gusts(b) == gusts(a))
-    # facing left, placed anywhere (near a ledge: 160 out, on a platform 60 up): the same requests (bone 0's frame)
     for kw, what in (({'lr': -1.0}, 'facing left'), ({'place': (160.0, 0.0)}, 'near the ledge (160 out)'),
                      ({'place': (-40.0, 60.0)}, 'on a platform')):
         b = gust_run(path, cpath, 170, switch=8, **kw)
         b.olr = kw.get('lr', 1.0)
-        check('P2 v26 the hold %s: the same gusts (in bone 0\'s frame: the model turned / placed)' % what,
+        check('P2 v26 the hold %s: the same gust (in bone 0\'s frame: the model turned / placed)' % what,
               gusts(b) == gusts(a) and len(flashes(b)) == 1)
-    # found late (his code there on frame 6 / on the decision frame / after it): its own count, the hold's gusts in full
     for fd in (4, 8, 11):
         b = gust_run(path, cpath, 190, switch=8, found=fd)
         got = gusts(b)
-        check('P2 v26 found on frame %d (the hold decided on 8): the gusts by its own frames from its frame %d, every '
-              'piece the hold\'s%s' % (fd, GD.GUST_FROM, ' (TapR and HoldR set the same frame)' if fd >= 8 else ''),
-              got == exp(hold_w()) and len(flashes(b)) == 1, str(got[:2]))
-    # KO'd mid-build-up: removed, no more gusts
+        check('P2 v28 found on frame %d (the hold decided on 8): the hold\'s gust by its own frame count%s'
+              % (fd, ' (TapR and HoldR set the same frame)' if fd >= 8 else ''),
+              same(got, exp(True)) and len(flashes(b)) == 1, str(got))
     b2 = Art(path, cpath)
     b2.f[0x0f000341] = 0.0
     n_ko = None
@@ -944,15 +1104,13 @@ def p2_checks(path, cpath):
         if b2.removed is not None:
             n_ko = k
             break
-    check('P2 v26 KO\'d on frame 30: removed, its last gust before it (%s)' % max(mf for mf, _r in gusts(b2)),
-          n_ko == 30 and max(mf for mf, _r in gusts(b2)) < 30)
-    # no owner: nothing
+    check('P2 v28 KO\'d on frame 30 (the hold\'s gust due on %d): removed, no gust' % at_hold,
+          n_ko == 30 and gusts(b2) == [])
     b = Art(path, cpath, owner=False)
     b.f[0x0f000340] = 0.0
     for _ in range(130):
         b.step()
     check('P2 v26 no owner (the still stand): no effect at all', b.fx == [], str(b.fx[:2]))
-    # a second use during the linger: a second stand (his code again) while the first idles: each its own wind
     first = gust_run(path, cpath, 100, switch=8)
     second = Art(path, cpath)
     second.f = first.f
@@ -963,81 +1121,71 @@ def p2_checks(path, cpath):
             first.f[0x0f000341] = 2.0
         second.step()
         first.step()
-    check('P2 v26 a second stand during the first\'s linger: the second its own full hold wind, the first none more '
+    check('P2 v28 a second stand during the first\'s linger: the second its own hold gust, the first none more '
           '(its pull long done) and still its hold',
-          gusts(second) == [g for g in exp(hold_w()) if g[0] < 79] and len(first.fx) == n0 and
-          first.motions[-1][1] == 1, str((len(first.fx), n0)))
-    peak = max(sum(1 for mf, _r in gusts(a) if mf <= k < mf + 29) for k in range(200))
-    check('P2 v26 at most %d gusts out at once (%d: rings born over 7 frames, life 22; the shared pool of 100)'
-          % (12, peak), peak <= 12)
+          same(gusts(second), exp(True)) and len(first.fx) == n0 and first.motions[-1][1] == 1,
+          str((len(first.fx), n0)))
     extent_checks(GD)
 
 
 def extent_checks(GD):
-    """v26: the wind's extent is the hitbox's: per mode, its pieces span the capsule's reach on both sides end to end,
-    blow inward, sized to their piece; simulated with fx_render (the emitters' own data), the rings of one round of
-    pieces cover the reach"""
+    """v28: the one gust's extent is the hitbox's: set out at its far end ahead on the capsule's axis, blowing in along
+    it, stretched so its rings travel to its far end behind (WIND_TRAVEL x the Z stretch); with --common-fx, simulated
+    with fx_render (the emitters' own data; the stretch modelled as the call's matrix scaled per axis and the rings'
+    size by its X / Y): its rings over 90 %+ of the reach, as wide as the capsule or wider by their end"""
     import fx_render as FX
     import gigamac_nspecial_preview as NSP
     bank = NSP.Bank(FX_BANK) if FX_BANK else None
     for hold, z1 in ((False, Z1), (True, Z1_HOLD)):
         name = 'hold' if hold else 'tap'
         ahead, behind = z1 + R, R - Z0
-        pieces = GD.gust_pieces(hold)
-        check('P3 v26 the %s\'s reach: %g ahead (Z1 %g + radius %g), %g behind (radius - Z0 %g): the hitbox\'s ends'
+        check('P3 v28 the %s\'s reach: %g ahead (Z1 %g + radius %g), %g behind (radius - Z0 %g): the hitbox\'s ends'
               % (name, ahead, z1, R, behind, Z0), GD.gust_reach(hold) == (ahead, behind))
-        for side, d in ((1, ahead), (-1, behind)):
-            ps = sorted([p for p in pieces if p[0] == side], key=lambda p: -p[1])
-            chain = all(abs(a[2] - b[1]) < 1e-6 for a, b in zip(ps, ps[1:]))
-            check('P3 v26 the %s %s: pieces end to end from %g to 0 (%s), each at most %g'
-                  % (name, 'ahead' if side > 0 else 'behind', d, ', '.join('%.1f-%.1f' % p[1:] for p in ps),
-                     GD.GUST_SEG),
-                  abs(ps[0][1] - d) < 1e-6 and abs(ps[-1][2]) < 1e-6 and chain and
-                  all(p[1] - p[2] <= GD.GUST_SEG + 1e-6 for p in ps))
-        ok_in, ok_len, ok_h, ok_size = True, True, True, True
-        for i, (side, far, near_) in enumerate(pieces):
-            for c in range(len(GD.GUST_Y)):
-                rq = gust_expect(GD, hold, i, c, 0)
-                (z, y), (dz, dy), L, dx = gust_world(GD, rq)
-                ok_in = ok_in and dz * side < 0 and abs(dx) < 1e-6 and abs(z - side * far) < 0.05
-                endz = z + dz * L
-                ok_len = ok_len and abs(abs(endz) - near_) < 0.6
-                ok_h = ok_h and abs(y - CY) <= R
-                ok_size = ok_size and rq[4] * STAND_S >= 0.99
-        check('P3 v26 the %s: every piece set out at its far end and blowing inward (toward the stand)' % name, ok_in)
-        check('P3 v26 the %s: every piece\'s rings travel to its near end (WIND_TRAVEL x the size = its length)' % name,
-              ok_len)
-        check('P3 v26 the %s: set out inside the capsule\'s height (%s over his floor; 24 +- 26)' % (name, GD.GUST_Y),
-              ok_h)
-        check('P3 v26 the %s: every piece size 1 or more in the world (fx_render: its rings +-24 across by its end)'
-              % name, ok_size)
+        req, st = gust_expect(GD, hold)
+        (z, y), (dz, dy), _L, dx = gust_world(GD, req)
+        L = st[3] * STAND_S * GD.WIND_TRAVEL
+        check('P3 v28 the %s: set out at the far end ahead (%.1f), on the capsule\'s axis (%.1f up), blowing in along '
+              'it (-Z), its stretch along its travel %.3f: it travels %.1f, to the far end behind (%.1f)'
+              % (name, z, y, st[3] * STAND_S, L, z - L),
+              near(z, ahead, 0.05) and near(y, CY, 0.05) and dz < -0.999 and abs(dy) < 1e-6 and abs(dx) < 1e-6 and
+              near(z - L, -behind, 0.1))
+        check('P3 v28 the %s: as wide as its request (%.2f across in X / Y: rings +-%.0f to +-%.0f; a game that ignores '
+              'the stretch shows that gust, %.0f long, at the far end)'
+              % (name, st[1] * STAND_S, 10 * st[1] * STAND_S, 24 * st[1] * STAND_S, WIND_LEN * st[1] * STAND_S),
+              near(st[1], st[2], 1e-6) and near(st[1], req[4], 1e-4) and 24 * st[1] * STAND_S >= R)
         if bank is None:
             continue
-        # the rings simulated: one round of pieces (both heights), every particle's place over its life along Z
         cover = np.zeros(int(ahead + behind) + 1, bool)
-        top, bot = -1e9, 1e9
-        for i in range(len(pieces)):
-            for c in range(len(GD.GUST_Y)):
-                rq = gust_expect(GD, hold, i, c, 0)
-                _g, _b, xyz, rot, size, _fl, _c = rq
-                e = NSP.Fx(GD.WIND, bank.emitters(GD.WIND), 0, list(xyz), list(rot), size, (255, 255, 255), 1, False)
-                G = np.diag([STAND_S, STAND_S, STAND_S, 1.0])
-                G[:3, 3] = (0.0, LIFT, 0.0)
-                e.fixed = G
-                e.sims = [FX.simulate(em, (0, e.cm, size * STAND_S, None), list(range(32)), seed=k + 1)
-                          for k, em in enumerate(e.ems)]
-                for k in range(1, 31):
-                    for _em, q, _cm in NSP.fx_parts(e, k, None, None):
-                        for prt in q:
-                            pz, py = float(prt[0][2]), float(prt[0][1])
-                            j = int(round(pz + behind))
-                            if 0 <= j < len(cover):
-                                cover[j] = True
-                            top, bot = max(top, py), min(bot, py)
+        rad = []
+        _g, _b, xyz, rot, size, _fl, _c = req
+        e = NSP.Fx(GD.WIND, bank.emitters(GD.WIND), 0, list(xyz), list(rot), 1.0, (255, 255, 255), 1, False)
+        e.cm = FX.call_matrix(np.array(xyz, float), np.array(rot, float), 1.0) @ np.diag([st[1], st[2], st[3], 1.0])
+        G = np.diag([STAND_S, STAND_S, STAND_S, 1.0])
+        G[:3, 3] = (0.0, LIFT, 0.0)
+        e.fixed = G
+        e.sims = [FX.simulate(em, (0, e.cm, st[1] * STAND_S, None), list(range(40)), seed=k + 1)
+                  for k, em in enumerate(e.ems)]
+        mr = max(float(np.max(np.hypot(em.mesh[0][:, 0], em.mesh[0][:, 2]))) for em in e.ems if em.mesh is not None)
+        for k in range(1, 38):
+            for _em, q, _cm in NSP.fx_parts(e, k, None, None):
+                for prt in q:
+                    pz = float(prt[0][2])
+                    j = int(round(pz + behind))
+                    if 0 <= j < len(cover):
+                        cover[j] = True
+                    rad.append(mr * float(prt[3][0]))
         frac = float(cover.mean())
-        check('P3 v26 the %s simulated (fx_render, the emitters\' own data): one round\'s rings over %.0f %% of the '
-              'reach (-%g to %g), their centres from %.0f to %.0f up (the capsule: %g - %g)'
-              % (name, 100 * frac, behind, ahead, bot, top, CY - R, CY + R), frac >= 0.9)
+        check('P3 v28 the %s simulated (fx_render, the emitters\' own data, the stretch per axis): its rings over '
+              '%.0f %% of the reach (-%g to %g), up to +-%.0f across (the capsule +-%g)'
+              % (name, 100 * frac, behind, ahead, max(rad), R), frac >= 0.9 and max(rad) >= R)
+
+
+WIND_LEN = 30.0                     # a gust's travel at size 1 (tools/gigamac_down_special.py WIND_TRAVEL)
+
+
+def _qn(q):
+    q = np.array(q, float)
+    return q if q[3] >= 0 else -q
 
 
 def pose_checks(sp, model, pac_in, GD):
@@ -1061,8 +1209,17 @@ def pose_checks(sp, model, pac_in, GD):
         bob.append(P(tap, f, 'RotN')[1])
     check('S2 upright: the spine (HipN to NeckN) within 25 degrees of vertical on every frame (max %.0f)' % max(up),
           max(up) <= 25.0)
-    check('S2 facing its way: the chest %d degrees off its facing toward the camera on every frame (his Wait: 33) '
-          '(%.0f - %.0f)' % (-GD.FRONT, min(fronts), max(fronts)), all(abs(a - GD.FRONT) <= 8 for a in fronts))
+    # v28: the taunt's body turns with the pump (its guard before it more side-on, the punch swinging the chest out):
+    # its facing set in the held guard after the landing
+    land = HIT_TAP - 1
+    held = fronts[land + 5:]
+    check('S2 facing its way: the chest %d degrees off its facing toward the camera in the held guard after the pump '
+          '(frames %d - %d: %.0f - %.0f; his Wait: 33); the guard before it steady (%.0f - %.0f), the punch swinging '
+          'it (%.0f - %.0f)' % (-GD.FRONT, land + 5, len(fronts) - 1, min(held), max(held),
+                                min(fronts[:land - GD.PUMP_RUN]), max(fronts[:land - GD.PUMP_RUN]),
+                                min(fronts[land - GD.PUMP_RUN:land + 5]), max(fronts[land - GD.PUMP_RUN:land + 5])),
+          all(abs(a - GD.FRONT) <= 8 for a in held) and
+          max(fronts[:land - GD.PUMP_RUN]) - min(fronts[:land - GD.PUMP_RUN]) < 1.0)
     w = omo.world(tap, bones, 0)
     hipy = np.array(w['HipN'])[1, 3]
     check('S2 the legs hang: both toes under the hip by 6+ (model units)', all(hipy - y >= 6 for y in low[:1]),
@@ -1082,13 +1239,29 @@ def pose_checks(sp, model, pac_in, GD):
     check('S2 its boots at his knees: the lowest vertex x %g + %g up %.1f - %.1f over his floor '
           '(his knees in Wait %.1f - %.1f)' % (STAND_S, LIFT, min(lows), max(lows), min(knee), max(knee)),
           min(knee) - 1.0 <= min(lows) and max(lows) <= max(knee) + 1.0)
-    # the breath: the head back and the arms out at the pull (frame 13 / 33) against frame 0
-    for o, k, name in ((tap, HIT_TAP + 1, 'tap'), (hold, HIT_HOLD + 3, 'hold')):
-        span0 = np.linalg.norm(P(o, 0, 'LHandN') - P(o, 0, 'RHandN'))
-        span1 = np.linalg.norm(P(o, k, 'LHandN') - P(o, k, 'RHandN'))
-        check('S2 the %s\'s inhale on frame %d: the arms spread (hands %.1f apart, %.1f on frame 0)'
-              % (name, k, span1, span0),
-              span1 > span0 * 1.3)
+    # v28: the pump (his Down Taunt's last, AppealLwR): its upper body the taunt's frame by frame, the pump landing
+    # (frame 54: the fist pulled down to his chin) on the hit's motion frame, the guard before it (42) PUMP_RUN
+    # frames earlier, the fist raised over his head between (50), pulled down by the landing
+    src = omo.Omo(d[GD.PUMP])
+    h = {nm: hh for nm, _p, hh in bones}
+    skip = {h[b] for b in GD.LEG_BONES + GD.LEG_ROOTS + ('HipN', 'TransN', 'RotN')}
+
+    def same_local(o, f, sf):
+        return max(max(abs(x - y) for x, y in zip(_qn(o.sample(nd[1], f)[1]), _qn(src.sample(nd[1], sf)[1])))
+                   for nd in o.nodes if nd[1] not in skip and src.node(nd[1]) is not None)
+    for o, hit, name, end in ((tap, HIT_TAP, 'tap', GD.PUMP_LAND + tap.frames - HIT_TAP),
+                              (hold, HIT_HOLD, 'hold', GD.PUMP_HOLD)):
+        land, start = hit - 1, hit - 1 - GD.PUMP_RUN
+        e1, e0, e2 = same_local(o, land, int(GD.PUMP_LAND)), same_local(o, start, int(GD.PUMP_FROM)), \
+            same_local(o, o.frames - 1, int(round(end)))
+        check('S2 v28 the %s: the upper body his Down Taunt\'s: its frame %d (the pump\'s landing) on motion frame %d '
+              '(the hit\'s), its frame %d (the guard) on %d, %d on its last (%d) (local rotations within %.4f / %.4f / '
+              '%.4f)' % (name, GD.PUMP_LAND, land, GD.PUMP_FROM, start, end, o.frames - 1, e1, e0, e2),
+              e1 < 0.01 and e0 < 0.01 and e2 < 0.01)
+        hy = [max(P(o, f, 'LHandN')[1], P(o, f, 'RHandN')[1]) for f in range(start, land + 1)]
+        head = P(o, land - 4, 'HeadN')[1]
+        check('S2 v28 the %s\'s pump: a fist raised to the head (%.1f, the head %.1f) and pulled down by the landing '
+              '(%.1f)' % (name, max(hy), head, hy[-1]), max(hy) >= head - 1.0 and max(hy) - hy[-1] >= 3.0)
     same = all(max(abs(x - y) for u, v in zip(tap.sample(n[1], f), hold.sample(n[1], f)) for x, y in zip(u, v)) < 1e-3
                for n in tap.nodes for f in range(10))
     check('S2 Tap / Hold the same on frames 0 - 9 (the switch keeps the frame)', same)
@@ -1119,8 +1292,9 @@ def s_checks(din, dout, pac_in, game_base=None):
         os.remove(os.path.join(os.path.dirname(MSC), '_rt.bin'))
     hit_names = {'extended_special_hitbox', 'special_hitbox', 'hitbox', 'extra_extended_special_hitbox'}
     g = acmd.ACMDFile.load(os.path.join(b, 'game.bin'))
-    check('S1 no hitbox in the body\'s down special scripts (the MSC makes them)',
-          all(acmd.INFO[x.ident]['name'].lower() not in hit_names for sl in (SW, SLW_HIT, SAIR, SAIR_HIT)
+    check('S1 no hitbox in the body\'s down special scripts (the MSC makes them; v28: 0x291 not the down special\'s, '
+          'v27\'s weak throw)',
+          all(acmd.INFO[x.ident]['name'].lower() not in hit_names for sl in (SW, SLW_HIT, SAIR)
               for x in g.scripts[mt[sl]]))
     w = os.path.join(dout, 'script', 'animcmd', 'weapon', 'platinum')
     d = open(os.path.join(w, 'motion.mtable'), 'rb').read()
@@ -1234,6 +1408,7 @@ def main():
     c = a[1] if len(a) == 2 else os.path.join(os.path.dirname(HERE), 'fighters/gigamac/gigamac.c')
     ar.MSC = ns.MSC = MSC
     g_checks(c)
+    g12_checks(c)
     a_checks(c)
     if '--article' in opts:
         p_checks(opts['--article'][0], os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'))

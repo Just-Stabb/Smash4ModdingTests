@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GigaMac v27's up special, the jab's and the side special throw's weight (fighters/gigamac/README.md "GigaMac v27";
+"""GigaMac v27's up special (v28: the hold on his fist, the weak throw's knockback x 3), the jab's and the side special throw's weight (fighters/gigamac/README.md "GigaMac v27";
 the MSC: fighters/gigamac/gigamac.c "GigaMac v27"; the exe's Hitbox_KB_Weight / Throw_KB_Weight:
 tools/gigamac_uspec_cave.py).
 
@@ -19,11 +19,14 @@ The motions (Little Mac's up special slots, his Rising Uppercut gone since v27):
   0x279 SpecialHiStart (the leap, status 0x162): his JumpSquat frames 0 - 13, blending over frames 14 - 16 (weights
         BLEND) into CatchDash's lunge from its frame 4, then CatchDash 7 - 55 (66 frames). CatchDash's forward drift
         (TransN z, 0 -> 16 -> 25.5: the dash's root motion) is taken out: the MSC's leap moves him.
-  0x275 SpecialHi (the hold, 0x15F): AttackAirLw's frames 10 - 14 and back (HOLD_FRAMES: a loop), ThrowN (the held
-        fighter) at HOLD_THROWN, in front of his down-punching arm.
-  0x281 SpecialAirHiStart (the finisher): LandingAirLw, ThrowN at HOLD_THROWN (the release on its frame 1).
-  0x291 SpecialAirLwHit (the weak forward throw): ThrowF, ThrowN moved from HOLD_THROWN to ThrowF's over WEAK_BLEND
-        frames (no jump at the switch).
+  0x275 SpecialHi (the hold, 0x15F; v28 12 frames): a HOLD_IN-frame lead-in (the leap's frame GRAB_ON blending into
+        AttackAirLw 10; ThrowN from the MSC's grab point to the glove), then AttackAirLw's frames 10 - 14 and back
+        (HOLD_FRAMES: the loop, frames 4 - 11, the MSC's gm_uh_hold_in()), ThrowN (the held fighter's feet) on his
+        down arm every frame: its body centred on the forearm and glove (glove_point; v27: fixed at (0, -2, 12)).
+  0x281 SpecialAirHiStart (the finisher): LandingAirLw, ThrowN on the glove on frame 0, at BURY_POINT from frame 1
+        (the release on frame 1, the MSC's victim 14 ahead on his floor).
+  0x291 SpecialAirLwHit (the weak forward throw): ThrowF, ThrowN moved from the hold's (the glove) to ThrowF's over
+        WEAK_BLEND frames (no jump at the switch).
 
 The scripts:
   0x279  game: the grab box (Extended_Grab_Collision, TargetStatus 0x3F) on motion frames GRAB_ON - GRAB_OFF - 1
@@ -35,7 +38,8 @@ The scripts:
          LAUNCH_ON - LAUNCH_OFF - 1: LAUNCH (45 degrees, KBG 40, BKB 72: tumble at 0 %) with Hitbox_KB_Weight 100 (the
          user: "The final hit should ignore weight"); effect: the landing's smoke, shockwave and crack, the launch's
          explosion; sound / expression: the impact, the quake.
-  0x291  game: his forward throw (the base game.bin's throwf: the user's numbers) at WEAK of its damage, KBG and BKB;
+  0x291  game: his forward throw (the base game.bin's throwf: the user's numbers) at WEAK of its damage, KBG and BKB,
+         v28 KBG and BKB then x WEAK_KB (3);
          effect / sound / expression: throwf's.
   attack13 (Jab 3, his one jab): Hitbox_KB_Weight(ID, 100) on each hitbox (the user: "make his jab ignore weight").
   specialsjumpend (the side special's throw, 0x15F): Throw_KB_Weight(Kind=0, Weight=100) ("make side special's throw
@@ -81,9 +85,26 @@ TAKEOFF_SFX = 0x82B0022   # his old up special's jump sound
 
 # ---------------------------------------------------------------- the hold / finisher / weak throw
 HOLD_FRAMES = (10, 11, 12, 13, 14, 13, 12, 11)   # AttackAirLw: the punch held down, a slight pump (a loop)
-HOLD_THROWN = (0.0, -2.0, 12.0)    # ThrowN's model position (x depth, y up from his feet, z ahead): in front of the arm
-WEAK_BLEND = 5                     # the weak throw's ThrowN: HOLD_THROWN -> ThrowF's over these frames
-WEAK = 0.65                        # the weak throw: his forward throw's damage, KBG and BKB x this
+# v28 (the user: "make Giga Mac hold opponents over his arm and hand"; v27: ThrowN fixed at (0, -2, 12), beside his
+# legs): ThrowN follows his down arm (AttackAirLw's down punch: the right arm, RHandN) every frame, the held fighter's
+# body centred on the forearm and glove. HOLD_CENTRE: the forearm + glove vertices' centroid in RHandN's frame (about
+# 1 up the forearm from the hand bone); ThrowN is the victim's feet (its own ThrowN lined up with his), so it goes
+# VICTIM_BODY (game units) under that point, at depth 0 (the stage's plane; the arm is 8 toward the camera)
+HOLD_BONE = 'RHandN'
+HOLD_CENTRE = (0.236, -0.985, 0.068)
+VICTIM_BODY = 6.0
+MODEL_SCALE = 1.09                 # his model's scale in game (game units = model units x this)
+HOLD_IN = 4                        # 0x275's lead-in (frames 0 - 3, the MSC's gm_uh_hold_in(): the loop is 4 - 11):
+#                                    the body from the leap's frame GRAB_ON to AttackAirLw HOLD_FRAMES[0], ThrowN from
+#                                    the MSC's grab point (where a target is pulled to; the middle of the box) to the
+#                                    glove: no snap at the catch
+GRAB_POINT = (0.0, 2.7, 13.0)      # the MSC's gm_uh_grab_y / gm_uh_grab_x (game units: x depth, y up, z ahead)
+BURY_POINT = (0.0, 0.0, 14.0)      # the finisher's release: the MSC puts the victim 14 ahead on his floor (game units)
+WEAK_BLEND = 5                     # the weak throw's ThrowN: from the hold's (the glove) to ThrowF's over these frames
+WEAK = 0.65                        # the weak throw: his forward throw's damage, KBG and BKB x this (v27)
+WEAK_KB = 3                        # v28 (the user: "make the forward throw out of it have more knockback, about 3 times
+#                                    more"): its KBG and BKB 3 x v27's (each rounded as v27, then x 3: the knockback
+#                                    exactly 3 x at any percent and weight); the damage and angles kept
 
 # the finisher (LandingAirLw, 31 frames; ACMD frame N runs when the motion frame reaches N - 1)
 RELEASE_AT = 2            # Throw_Applier: motion frame 1 (the MSC puts the victim on his floor on frame 2)
@@ -179,41 +200,67 @@ def thrown_at(o, bones, f):
     return tuple(float(v) for v in np.array(omo.world(o, bones, f)['ThrowN'])[:3, 3])
 
 
-def hold_motion(pac, bones):
+def _model(p):
+    """game units -> his model's"""
+    return tuple(float(v) / MODEL_SCALE for v in p)
+
+
+def glove_point(o, bones, f):
+    """ThrowN's model position for frame f of o: the held fighter's body on the forearm and glove (HOLD_CENTRE in
+    HOLD_BONE's frame), its feet VICTIM_BODY under it, depth 0"""
+    p = np.array(omo.world(o, bones, f)[HOLD_BONE]) @ np.array(list(HOLD_CENTRE) + [1.0])
+    return (0.0, float(p[1]) - VICTIM_BODY / MODEL_SCALE, float(p[2]))
+
+
+def hold_motion(pac, bones, leap):
+    """0x275: HOLD_IN lead-in frames (the leap's frame GRAB_ON -> AttackAirLw HOLD_FRAMES[0]), then HOLD_FRAMES (the
+    loop, frames HOLD_IN - HOLD_IN + 7); ThrowN on the glove every loop frame, from the grab point over the lead-in"""
     src = omo.Omo(pac[SRC_DAIR])
+    lp = omo.Omo(leap)
     out = omo.Omo(pac[SRC_DAIR])
-    out.frames = len(HOLD_FRAMES)
-    for node in src.nodes:
-        h = node[1]
-        tr = omo.tracks(src, h)
-        smp = [src.sample(h, f) for f in HOLD_FRAMES]
+    out.frames = HOLD_IN + len(HOLD_FRAMES)
+    hashes = [n[1] for n in src.nodes] + [n[1] for n in lp.nodes if src.node(n[1]) is None]
+    for h in hashes:
+        tr = set(omo.tracks(src, h)) if src.node(h) else set()
+        tr |= set(omo.tracks(lp, h)) if lp.node(h) else set()
+        s1 = src.sample(h, HOLD_FRAMES[0]) if src.node(h) else lp.sample(h, GRAB_ON)
+        s0 = lp.sample(h, GRAB_ON) if lp.node(h) else s1
+        smp = [_blend(s0, s1, i / float(HOLD_IN)) for i in range(HOLD_IN)]
+        smp += [src.sample(h, f) if src.node(h) else s1 for f in HOLD_FRAMES]
         omo.set_node(out, h, [s[0] for s in smp] if 'pos' in tr else None, [s[1] for s in smp] if 'rot' in tr else None,
                      [s[2] for s in smp] if 'scl' in tr else None)
-    set_thrown(out, bones, [HOLD_THROWN] * out.frames)
-    return out.encode()
+    loop = [glove_point(out, bones, f) for f in range(HOLD_IN, out.frames)]
+    g0 = _model(GRAB_POINT)
+    lead = [tuple(g0[k] + (loop[0][k] - g0[k]) * i / float(HOLD_IN) for k in range(3)) for i in range(HOLD_IN)]
+    set_thrown(out, bones, lead + loop)
+    return out.encode(), loop
 
 
 def finish_motion(pac, bones):
+    """0x281: ThrowN on the glove on frame 0 (LandingAirLw's own arm), then at the bury point (the release on frame 1)"""
     o = omo.Omo(pac[SRC_LAND])
-    set_thrown(o, bones, [HOLD_THROWN] * o.frames)
+    set_thrown(o, bones, [glove_point(o, bones, 0)] + [_model(BURY_POINT)] * (o.frames - 1))
     return o.encode()
 
 
-def weak_motion(pac, bones):
+def weak_motion(pac, bones, hold_at):
+    """0x291: ThrowF, ThrowN from the hold's (hold_at: the loop's first frame, on the glove) to ThrowF's own over
+    WEAK_BLEND frames"""
     o = omo.Omo(pac[SRC_THROWF])
     own = [thrown_at(o, bones, f) for f in range(o.frames)]
     tg = []
     for f in range(o.frames):
         t = min(1.0, f / float(WEAK_BLEND))
-        tg.append(tuple(HOLD_THROWN[i] * (1 - t) + own[f][i] * t for i in range(3)))
+        tg.append(tuple(hold_at[i] * (1 - t) + own[f][i] * t for i in range(3)))
     set_thrown(o, bones, tg)
     return o.encode()
 
 
 def body_pac(pac, bones):
     d = dict(pac)
-    new = {PAC_LEAP: leap_motion(d, bones), PAC_HOLD: hold_motion(d, bones), PAC_FINISH: finish_motion(d, bones),
-           PAC_WEAK: weak_motion(d, bones)}
+    leap = leap_motion(d, bones)
+    hold, loop = hold_motion(d, bones, leap)
+    new = {PAC_LEAP: leap, PAC_HOLD: hold, PAC_FINISH: finish_motion(d, bones), PAC_WEAK: weak_motion(d, bones, loop[0])}
     names = [n for n, _x in pac]
     for n in new:
         assert n in names, n
@@ -260,7 +307,7 @@ def finisher_game():
 
 
 def _scaled(text, keys):
-    """a command's text with the named numbers x WEAK (ints rounded)"""
+    """a command's text with the named numbers x WEAK (ints rounded; KBG / BKB then x WEAK_KB)"""
     import re
 
     def one(m):
@@ -269,7 +316,7 @@ def _scaled(text, keys):
             return m.group(0)
         x = float(int(v, 16)) if v.startswith('0x') else float(v)
         y = x * WEAK
-        return '%s=%s' % (k, ('%g' % round(y, 2)) if k == 'Damage' else '%d' % int(round(y)))
+        return '%s=%s' % (k, ('%g' % round(y, 2)) if k == 'Damage' else '%d' % (int(round(y)) * WEAK_KB))
     return re.sub(r'\b(Damage|KBG|BKB)=(0x[0-9A-Fa-f]+|-?[0-9.]+)', one, text)
 
 

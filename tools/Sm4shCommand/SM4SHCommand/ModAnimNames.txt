@@ -727,6 +727,8 @@ ShootLegsMiddleB
 // (body/FitLittlemacBodyMainD03SpecialAirLw.omo / D03SpecialLwHit.omo: tools/gigamac_down_special.py), so no "->" line.
 // SpecialAirLwHit (0x291) is emptied (unused). The new article Giga Mac Platinum (weapon kind 0x1A9, script/animcmd/
 // weapon/platinum, motion slots 0 - 3): the stand's tap (40 frames) and held (64 frames) pulls, facing right / left
+// (v25: 56 / 156 frames; v28: the pump of Little Mac's Down Taunt, AppealLwR frames 46 - 54, landing on the pull's frame,
+// then its held guard)
 PlatinumTapR
 PlatinumHoldR
 PlatinumTapL
@@ -739,4 +741,5 @@ PlatinumHoldL -> platinum/FitGigamacPlatinumHoldL.omo
 // names and files (body/FitLittlemacBodyMain..., tools/gigamac_up_special.py), so no new name and no "->" line:
 // SpecialHiStart (0x279) the leap (JumpSquat into CatchDash's lunge; the grab box), SpecialHi (0x275) the hold (a
 // down air loop), SpecialAirHiStart (0x281) the finisher (LandingAirLw: the release, the bury, the launch) and
-// SpecialAirLwHit (0x291, unused since v23) the weak forward throw (ThrowF).
+// SpecialAirLwHit (0x291, unused since v23) the weak forward throw (ThrowF). v28: the hold 12 frames (a lead-in, then
+// the loop; the held fighter on his down fist), the weak throw's knockback x 3; no new slots.

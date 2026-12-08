@@ -19,11 +19,11 @@ fighters/gigamac/gigamac.c "GigaMac v23", the article's: fighters/gigamac/weapon
     model/platinum/c00/        Giga Mac Platinum: his body model, semi-transparent (every material alpha-blended, the
                                colour textures recoloured to the user's palette at STAND_ALPHA), the face / blink /
                                talk meshes hidden (an article shows every mesh), his skeleton
-    motion/platinum/main.pac   its 4 motions (TapR / HoldR / TapL / HoldL, v24: an upright float blended from his own
-                               motions, float_motion; L = R)
+    motion/platinum/main.pac   its 4 motions (TapR / HoldR / TapL / HoldL, v24: an upright float from his own
+                               motions, float_motion; v28: the upper body his Down Taunt's last pump; L = R)
     script/animcmd/weapon/platinum/  its scripts (motion.mtable; game: the hit; effect: empty since v26, its summon
-                               flash and wind (gusts pulling in toward it, white / light / mid gray, WIND_COLOURS,
-                               spanning the hitbox: gust_pieces) are made by its MSC, pl_gust)
+                               flash and wind (v28: one big white gust blowing in over the hitbox's whole reach,
+                               stretched to it: gust) are made by its MSC, pl_gust)
     script/msc/platinum/platinum.mscsb  (--msc: compiled from fighters/gigamac/weapons/platinum.c)
 
 The stand (weapon kind 0x1A9 "platinum", Mario's fireball as base: tools/extra_kinds.json, step 10 of
@@ -86,32 +86,33 @@ HOLD_LINGER = 90
 TAP_LEN = TAP_HIT + 30
 HOLD_LEN = HOLD_HIT + HOLD_PULL + HOLD_LINGER - 2
 # v24 (the user's picture 86: Star Platinum floating upright beside Jotaro, legs hanging, facing his way): an upright
-# float built from his own motions, bone by bone: the upper body (HipN, WaistN and up) blends from UP_IDLE (upright,
-# fists up) to UP_BREATH (chest out, arms spread: the inhale) by the breath weight; the legs hang as in LEGS (the
-# aerial fall: knees bent, toes down), kept in model space whatever the hip does; the whole body turned so its chest
-# faces FRONT degrees off its facing toward the camera (his Wait: 33), the same way he faces (v23's YAW turn gone: the
-# R and L motions are the same, the MSC turns the model by its facing); the head tilted back HEAD_BACK at the full
-# breath; a bob of BOB (model units, x the article's scale) every BOB_PERIOD frames (from frame 0 in both motions)
-UP_IDLE = ('FitLittlemacBodyMainJ01AppealLwR.omo', 64.0)
-UP_BREATH = ('FitLittlemacBodyMainD04FinalEnd.omo', 30.0)
+# float built from his own motions, bone by bone; the legs hang as in LEGS (the aerial fall: knees bent, toes down),
+# kept in model space whatever the hip does; the whole body turned so its chest faces FRONT degrees off its facing
+# toward the camera (his Wait: 33) and its spine leans LEAN off vertical, the same way he faces (the R and L motions
+# are the same, the MSC turns the model by its facing); a bob of BOB (model units, x the article's scale) every
+# BOB_PERIOD frames (from frame 0 in both motions).
+# v28 (the user: "Can you make Giga Mac Platinum do the end pump of Down Taunt for its animation"): the upper body
+# (HipN, WaistN and up, the fingers) is his Down Taunt's (PUMP, AppealLwR, 130 frames) last pump, frame by frame:
+# from PUMP_FROM (46: turning back to the front out of the two-handed flex, which he does facing away, 34 - 45) his
+# last punch (48), the fist raised (50) and pulled down to his chin (the pump: PUMP_LAND, 54), then the taunt's own held guard after it (56 - 108: the fist at the chin, a slow
+# bob; PUMP_HOLD). Timed so the pump lands on the stand's hit / the pull's first frame (TAP_HIT / HOLD_HIT: its motion
+# frame hit - 1, ACMD frame N on motion frame N - 1): the punch and pump take PUMP_RUN frames (the taunt's speed)
+# before it, the guard before held still (frames 0 - 9 the same in both: the switch to the hold keeps the frame); after
+# it the taunt's held guard plays on at its speed (tap: to 84 by its end) or slowed to the hold's linger (hold: to 108
+# by its end): the pose held, not looped (v24 - v27: an idle blended to a chest-out inhale, D04FinalEnd 30)
+PUMP = 'FitLittlemacBodyMainJ01AppealLwR.omo'
+PUMP_FROM, PUMP_LAND, PUMP_HOLD = 46.0, 54.0, 108.0
+PUMP_REF = 84.0                 # the held guard's frame the stand's facing is set on (FRONT)
+PUMP_RUN = int(PUMP_LAND - PUMP_FROM)
 LEGS = ('FitLittlemacBodyMainA04FallAerial.omo', 8.0)
 LEG_ROOTS = ('LLegJ', 'RLegJ')                  # HipN's leg children (their subtrees: LEGS' own local poses)
 LEG_BONES = ('LKneeJ', 'LFootJ', 'LToeN', 'RKneeJ', 'RFootJ', 'RToeN')
 FRONT = -30.0
-# the spine's lean (HipN to NeckN) off vertical, forward +: upright, a little back
-LEAN_IDLE, LEAN_BREATH = -6.0, -14.0
-HEAD_BACK = 16.0
+LEAN = -6.0                     # the spine's lean (HipN to NeckN) off vertical, forward +: upright, a little back
 BOB, BOB_PERIOD = 0.35, 32
-# the breath weight (0 idle, 1 the inhale) keys (frame, weight), smoothstep between: v25: both build up from frame 9
-# (after the decision) to the hit (the tap's in 16 frames, the hold's in 48), hold the inhale through the pull and let
-# go; the hold then idles to its end, breathing IDLE_BREATH slowly (v24: the tap in by 13, the hold by 30)
-BREATH = 0.8                    # the inhale's weight at its height (UP_BREATH in full leans back too far)
-IDLE_BREATH = 0.2
-TAP_BREATH = [(0, 0.0), (9, 0.0), (TAP_HIT - 1, BREATH), (TAP_HIT + TAP_PULL - 2, BREATH),
-              (TAP_HIT + TAP_PULL + 10, 0.0), (TAP_LEN - 1, 0.0)]
-_HB = HOLD_HIT + HOLD_PULL + 12
-HOLD_BREATH = [(0, 0.0), (9, 0.0), (HOLD_HIT - 1, BREATH), (HOLD_HIT + HOLD_PULL - 2, BREATH), (_HB, 0.0),
-               (_HB + 18, IDLE_BREATH), (_HB + 36, 0.0), (_HB + 54, IDLE_BREATH), (HOLD_LEN - 1, 0.0)]
+TAP_KEYS = [(0, PUMP_FROM), (TAP_HIT - 1 - PUMP_RUN, PUMP_FROM), (TAP_HIT - 1, PUMP_LAND),
+            (TAP_LEN - 1, PUMP_LAND + TAP_LEN - TAP_HIT)]
+HOLD_KEYS = [(0, PUMP_FROM), (HOLD_HIT - 1 - PUMP_RUN, PUMP_FROM), (HOLD_HIT - 1, PUMP_LAND), (HOLD_LEN - 1, PUMP_HOLD)]
 # the article (the MSC, platinum.c: PostureModule 0x2713 / 3): its scale (his model scale 1.09 x STAND_GROW: the user's
 # "bigger"), lifted LIFT over his floor (its lowest boot, -2.4 to -3.2 model units under its origin as it bobs and
 # breathes, x STAND_SCALE: 4.6 - 5.7 over his floor, at his knees: 3.9 - 5.3 in his Wait), its depth
@@ -142,7 +143,10 @@ def script_name(m):
 # Hitbox_Hold mode 2: nobody moved by the hold (the MSC pulls). These are the world numbers over his floor (the MSC's
 # pull area, gm_pl_in); v24: the script's are them in the stand's own frame (bone 0: LIFT up, STAND_SCALE: an object's
 # hitbox offsets and sizes are x its posture scale, NoScale 0), local()
-HB_Y, HB_Z0, HB_Z1, HB_R = 24.0, -12.0, 64.0, 26.0
+HB_Y, HB_Z0, HB_Z1, HB_R = 24.0, -12.0, 110.0, 26.0
+# v28 (the user: "please make the hold version have more range"): the hold's Z1 64 -> 110, its reach ahead of the stand
+# (Z1 + the radius) 90 -> 136 (1.5 x; past the tap's 122); the pull takes a target in it to the point whatever the
+# distance, as before
 HB_Z1_TAP = 96.0                # v25: the tap's reach 1.5 x (the user's "make the tap down special range further")
 HB_DMG, HB_BKB, HB_KB = 2.0, 10, 10
 HB_STUN = 21
@@ -188,36 +192,30 @@ HIDDEN_MESHES = ('openblink', 'Blink', 'Halfblink1', 'Halfblink2', 'TalkA', 'Tal
 FLASH, WIND, LANDING_SMOKE, QUAKE_FX, SHOCKWAVE = 0x100001C, 0x10000B0, 0x1000006, 0x1000038, 0x1000001
 
 # v25: the stand's wind (the user: "change the effect on Giga Mac Platinum to a gust of wind pulling towards him
-# inwards"; v24's thin streaks, common 0x100008D PtcCommonAttackLine, gone): gusts of the common PtcCommonMagicpotWind
-# (WIND, v23's mesh gust: its three emitters' rings travel along the effect's +Z, about WIND_TRAVEL x its size in the
-# 24 frames they live (7 frames of births, life 22: fx_render), growing as they go; README "The gust: not rotated"),
-# each set out ahead of or behind the stand and aimed at its chest (WIND_AIM over his floor, at the stand; YRot 180 for
-# one ahead, 0 behind, XRot the pitch). In WIND_COLOURS (white, light gray, mid gray; 0-255) by gust.
-# v26 (the user: "Held down special's pull effect sometimes doesn't happen and seems smaller than the pull hitbox"):
-# - made by the stand's MSC (platinum.c pl_gust, EffectModule 0x272C: Graphic_Effect's request with its colour), by
-#   its own frame count, no longer by its effect scripts (now empty): v25's hold gusts were in HoldR's effect script,
-#   a motion the stand only switches to mid-move (TapR -> HoldR on the decision frame, MotionModule from the same
-#   frame); the game binds a new motion's effect script in the motion module's late update and syncs it to the frame
-#   with the change's flags (docs/native-notes.md "First test: still Kirby's effects"), and whether that runs, skips or
-#   re-runs the earlier events on an article is unconfirmed: the gusts no longer depend on it, nor on which frame the
-#   switch lands;
-# - they span the hitbox: each side's reach (ahead: the hit's Z1 + its radius, 122 tapped / 90 held; behind: its radius
-#   - Z0, 38) cut into pieces of at most GUST_SEG, each set out at its far end and sized to blow in over its own piece
-#   (its rings travel WIND_TRAVEL x the size: the size the piece's length / WIND_TRAVEL; fx_render: 1.0 grows from
-#   +-10 to +-24 across as it goes), the heights alternating GUST_Y by round (the capsule 24 +- 26);
-# - from frame GUST_FROM (after the decision) through the pull's last frame (tap 33, hold 67; v25's last hold gust was
-#   on 57, before the pull), one piece every GUST_GAP frames in turn (far ahead, behind, then nearer ahead): every
-#   piece renewed before its last one is gone, about 10 out at once (the shared pool of 100)
-WIND_AIM = (0.0, 28.0)
+# inwards"): the common PtcCommonMagicpotWind (WIND: its three emitters' rings (type-4 directional mesh particles)
+# travel along the effect's +Z, about WIND_TRAVEL x its size in the 24 frames they live (7 frames of births, life 22:
+# fx_render), growing as they go: a size-1 gust is +-10 across where it starts and +-24 by its end).
+# v26: made by the stand's MSC (platinum.c pl_gust, EffectModule 0x272C), by its own frame count, no longer by its
+# effect scripts (now empty): pieces of at most 40 every 3 frames over the hitbox's reach.
+# v28 (the user: "make the wind gust one full big gust that extends far and is large"): ONE gust per use, made on the
+# hit's frame (the pump's landing, the pull's first: stand frame hit - 1, gust_at), set out at the hitbox's far end ahead
+# at its height (the capsule's axis, HB_Y) and blowing in along it, through the stand to the hitbox's far end behind:
+# its rings travel the whole reach (gust_reach: ahead the hit's Z1 + its radius, 122 tapped / 136 held; behind its
+# radius - Z0, 38). One effect can't do that at a uniform size (its length and its width grow together: 160 long is
+# size 5.3, rings +-53 to +-128 across), so it is stretched: EffectModule 0x19 (the request's handle, read with 0x30:
+# the game's own set_scale 0x02C2C120 -> 0x032F0A48, which stores the scale vector the request itself keeps (+0xB0 -
+# +0xB8; a non-uniform one flagged 0x2000) and the vanilla MSC uses (Captain's charge effect: EffectModule(0x19, h, s,
+# s, s))): GUST_W across (its X / Y: the rings +-16 to +-38, the capsule +-26) and the reach / WIND_TRAVEL along its Z.
+# Made at size GUST_W, so a game that ignores the stretch still shows the gust (48 long) at the far end. Colour
+# WIND_COLOURS[0] (v25's first, white)
 WIND_COLOURS = [(255, 255, 255), (200, 200, 206), (140, 140, 148)]
 WIND_TRAVEL = 30.0
-GUST_FROM, GUST_GAP, GUST_SEG = 9, 3, 40.0
-GUST_Y = (16.0, 32.0)
+GUST_W = 1.6
 
 
-def gust_to(hold):
-    """the last frame a gust starts: the pull's last (tap 33, hold 67)"""
-    return HOLD_HIT + HOLD_PULL - 1 if hold else TAP_HIT + TAP_PULL - 1
+def gust_at(hold):
+    """the stand frame (its MSC's pl_t) the gust is made on: the hit's (move frame hit = stand frame hit - 1)"""
+    return (HOLD_HIT if hold else TAP_HIT) - 1
 
 
 def gust_reach(hold):
@@ -225,72 +223,39 @@ def gust_reach(hold):
     return (HB_Z1 if hold else HB_Z1_TAP) + HB_R, HB_R - HB_Z0
 
 
-def gust_pieces(hold):
-    """[(side, far, near)]: each side's reach in pieces of at most GUST_SEG (world |Z|), in emission order: far ahead,
-    behind, then ahead nearer and nearer"""
+def gust(hold):
+    """the gust: ((z, y) start over his floor at the stand, XRot, YRot, request size, (sx, sy, sz) its stretch) in the
+    world (x the stand's scale: local()); it travels -Z from z to -behind"""
     ahead, behind = gust_reach(hold)
-    out = []
-    for side, d in ((1, ahead), (-1, behind)):
-        n = int(math.ceil(d / GUST_SEG - 1e-9))
-        out.append([(side, d - i * d / n, d - (i + 1) * d / n) for i in range(n)])
-    front, back = out
-    return front[:1] + back + front[1:]
-
-
-def gust_piece(hold, i, c):
-    """piece i at height GUST_Y[c] -> ((z, y) start over his floor at the stand, XRot, YRot, world size, (z, y) end):
-    aimed at the chest, travelling until its |Z| is the piece's near end"""
-    side, far, near_ = gust_pieces(hold)[i]
-    z0, y = side * far, GUST_Y[c]
-    dz, dy = WIND_AIM[0] - z0, WIND_AIM[1] - y
-    n = math.hypot(dz, dy)
-    L = (far - near_) * n / abs(dz)
-    xrot = math.degrees(math.atan2(-dy, abs(dz)))
-    end = (z0 + dz * L / n, y + dy * L / n)
-    return (z0, y), xrot, 0.0 if dz > 0 else 180.0, L / WIND_TRAVEL, end
-
-
-def gust_schedule(hold):
-    """[(stand frame, piece, height index, colour index)]: what pl_gust starts, frame by frame"""
-    n = len(gust_pieces(hold))
-    out = []
-    for f in range(GUST_FROM, gust_to(hold) + 1, GUST_GAP):
-        k = (f - GUST_FROM) // GUST_GAP
-        out.append((f, k % n, (k // n) % 2, k % 3))
-    return out
+    return (ahead, HB_Y), 0.0, 180.0, GUST_W, (GUST_W, GUST_W, (ahead + behind) / WIND_TRAVEL)
 
 
 def gust_calls(hold):
-    """[(stand frame, (z, y), XRot, YRot, world size, colour)] for every gust of the tap (hold False) or the hold"""
-    out = []
-    for f, i, c, col in gust_schedule(hold):
-        st, xr, yr, size, _e = gust_piece(hold, i, c)
-        out.append((f, st, xr, yr, round(size, 3), WIND_COLOURS[col]))
-    return out
+    """[(stand frame, (z, y), XRot, YRot, world size, colour, (sx, sy, sz) world)] for the tap (hold False) or the
+    hold"""
+    st, xr, yr, size, sc = gust(hold)
+    return [(gust_at(hold), st, xr, yr, size, WIND_COLOURS[0], sc)]
 
 
 def gust_c():
-    """platinum.c's pl_gust_put (each piece's request, by mode / piece / height) and its numbers"""
-    lines = ['void pl_gust_put(int hold, int i, int c, int col)', '{']
+    """platinum.c's pl_gust_put (the request and its stretch, by mode) and its numbers"""
+    lines = ['void pl_gust_put(int hold)', '{', '    int h;']
     for hold in (0, 1):
-        for i in range(len(gust_pieces(hold))):
-            for c in range(len(GUST_Y)):
-                (z, y), xr, yr, size, _e = gust_piece(hold, i, c)
-                lines += ['    if (hold == %d && i == %d && c == %d)' % (hold, i, c), '    {',
-                          '        EffectModule(0x272c, 0x%x, 0, 0.0f, %.3ff, %.3ff, %.2ff, %.1ff, 0.0f, %.3ff, 0.0f, 0.0f, '
-                          '0.0f, 0.0f, 0.0f, 0.0f, 0x1,' % (WIND, local(y, LIFT), local(z), xr, yr, local(size)),
-                          '                     pl_gust_col(col, 0), pl_gust_col(col, 1), pl_gust_col(col, 2));',
-                          '        return;', '    }']
+        (z, y), xr, yr, size, sc = gust(hold)
+        lines += ['    if (hold == %d)' % hold, '    {',
+                  '        EffectModule(0x272c, 0x%x, 0, 0.0f, %.3ff, %.3ff, %.2ff, %.1ff, 0.0f, %.3ff, 0.0f, 0.0f, '
+                  '0.0f, 0.0f, 0.0f, 0.0f, 0x1, %.1ff, %.1ff, %.1ff);'
+                  % ((WIND, local(y, LIFT), local(z), xr, yr, local(size)) + tuple(float(v) for v in WIND_COLOURS[0])),
+                  '        h = EffectModule(0x30);',
+                  '        EffectModule(0x19, h, %.3ff, %.3ff, %.3ff);' % tuple(local(v) for v in sc),
+                  '        return;', '    }']
     lines.append('}')
-    cols = ['float pl_gust_col(int k, int ch)', '{']
-    for k, rgb in enumerate(WIND_COLOURS):
-        for ch, v in enumerate(rgb):
-            cols.append('    if (k == %d && ch == %d) return %.1ff;' % (k, ch, v))
-    cols += ['    return 255.0f;', '}']
-    return dict(gust_put='\n'.join(lines), gust_col='\n'.join(cols), gust_from=GUST_FROM, gust_gap=GUST_GAP,
-                tap_to=gust_to(False), hold_to=gust_to(True), tap_n=len(gust_pieces(False)),
-                hold_n=len(gust_pieces(True)), flash='0x%x' % FLASH, flash_y='%.3ff' % local(WIND_AIM[1], LIFT),
+    return dict(gust_put='\n'.join(lines), tap_at=gust_at(False), hold_at=gust_at(True),
+                flash='0x%x' % FLASH, flash_y='%.3ff' % local(WIND_AIM[1], LIFT),
                 flash_size='%.3ff' % local(2.0), flash_rgb='%.1ff, %.1ff, %.1ff' % FX_PURPLE)
+
+
+WIND_AIM = (0.0, 28.0)          # the summon flash's height (at its chest)
 
 
 def lerp_frames(keys, n):
@@ -445,87 +410,77 @@ def hand_motions(hands_dir):
     return out
 
 
-def float_motion(pac, bones, n, breath, hands=None):
-    """the stand's upright float (above), n frames, breath weight keys. v25: hands ({main name: [hand omo bytes]},
-    hand_motions) adds the finger bones, blended as the upper body is (UP_IDLE's hands to UP_BREATH's); the tracks in
-    the model's bone order"""
+def float_motion(pac, bones, n, keys, hands=None):
+    """the stand's upright float (above), n frames: v28 the upper body PUMP's at the source frame lerp_frames(keys)
+    gives each frame (interpolated), turned / leaned as its pose at PUMP_LAND; hands ({main name: [hand omo bytes]},
+    hand_motions: the finger bones, sampled the same way); the tracks in the model's bone order"""
     d = dict(pac)
-    srcs = {k: (omo.Omo(d[name]), fr) for k, (name, fr) in (('idle', UP_IDLE), ('breath', UP_BREATH), ('legs', LEGS))}
+    src = omo.Omo(d[PUMP])
+    legs_o, legs_fr = omo.Omo(d[LEGS[0]]), LEGS[1]
     h = {name: hh for name, _p, hh in bones}
-    turn = {k: _qyaw(FRONT - front_angle(o, bones, fr)) for k, (o, fr) in srcs.items()}
-    for k, lean in (('idle', LEAN_IDLE), ('breath', LEAN_BREATH)):
-        turn[k] = _qmul(pitch_to(srcs[k][0], bones, srcs[k][1], turn[k], lean), turn[k])
-
-    def pose(k):
-        o, fr = srcs[k]
-        return {nd[1]: _sample(o, nd[1], fr) for nd in o.nodes}
-    P = {k: pose(k) for k in srcs}
+    turn0 = _qyaw(FRONT - front_angle(src, bones, PUMP_LAND))
+    turn0 = _qmul(pitch_to(src, bones, PUMP_LAND, turn0, LEAN), turn0)
+    turn_l = _qyaw(FRONT - front_angle(legs_o, bones, legs_fr))
+    sf = lerp_frames(keys, n)
     hip = h['HipN']
-    hipq = {k: _qmul(turn[k], P[k][hip][1]) for k in srcs}      # HipN's turned rotation (its parents: no rotation)
-    out = omo.Omo(d[UP_IDLE[0]])
-    out.frames = n
-    ws = smooth_keys(breath, n)
+    P_legs = {nd[1]: _sample(legs_o, nd[1], legs_fr) for nd in legs_o.nodes}
+    hipq_legs = _qmul(turn_l, P_legs[hip][1])
     legs = {h[b] for b in LEG_BONES}
     roots = {h[b] for b in LEG_ROOTS}
-    tracks = {}
-    for nd in srcs['idle'][0].nodes:
-        hh = nd[1]
-        pos, rot = [], []
-        for f in range(n):
-            w = ws[f]
-            pi, qi, _s = P['idle'][hh]
-            pb, qb, _s = P['breath'][hh]
-            p = np.array(pi) * (1 - w) + np.array(pb) * w
-            if hh == hip:
-                q = _qslerp(hipq['idle'], hipq['breath'], w)
-            elif hh in legs:
-                q = _q(P['legs'][hh][1])
-            elif hh in roots:
-                # the leg hangs as in LEGS in model space: its local rotation under this frame's hip
-                q = _qmul(_qmul(_qinv(_qslerp(hipq['idle'], hipq['breath'], w)), hipq['legs']), P['legs'][hh][1])
-            else:
-                q = _qslerp(_q(qi), _q(qb), w)
-            if hh == h['TransN']:
-                p = np.zeros(3)
-            if hh == h['RotN']:
-                p = p + np.array([0.0, BOB * math.sin(2 * math.pi * f / BOB_PERIOD), 0.0])
-            pos.append(tuple(p))
-            rot.append(tuple(q if q[3] >= 0 else -q))
-        tracks[hh] = (pos, rot)
-    for hh, (pos, rot) in tracks.items():
-        tr = omo.tracks(srcs['idle'][0], hh)
-        omo.set_node(out, hh, pos if 'pos' in tr else None, rot if 'rot' in tr else None, None)
-    # the head back: about the shoulder line (its world left-to-right), in HeadN's own frame
+
+    def build(turn, sf, n):
+        out = omo.Omo(d[PUMP])
+        out.frames = n
+        tracks = {}
+        for nd in src.nodes:
+            hh = nd[1]
+            pos, rot = [], []
+            for f in range(n):
+                p, q, _s = _sample(src, hh, sf[f])
+                p = np.array(p)
+                hipq = _qmul(turn, _sample(src, hip, sf[f])[1])
+                if hh == hip:
+                    q = hipq
+                elif hh in legs:
+                    q = _q(P_legs[hh][1])
+                elif hh in roots:
+                    # the leg hangs as in LEGS in model space: its local rotation under this frame's hip
+                    q = _qmul(_qmul(_qinv(hipq), hipq_legs), P_legs[hh][1])
+                else:
+                    q = _q(q)
+                if hh == h['TransN']:
+                    p = np.zeros(3)
+                if hh == h['RotN']:
+                    p = p + np.array([0.0, BOB * math.sin(2 * math.pi * f / BOB_PERIOD), 0.0])
+                pos.append(tuple(p))
+                rot.append(tuple(q if q[3] >= 0 else -q))
+            tracks[hh] = (pos, rot)
+        for hh, (pos, rot) in tracks.items():
+            tr = omo.tracks(src, hh)
+            omo.set_node(out, hh, pos if 'pos' in tr else None, rot if 'rot' in tr else None, None)
+        return out
+    # the turn about the vertical that puts the chest FRONT off its facing in the held guard after the pump (PUMP_REF;
+    # the body still turning through the landing), measured on the stand's own pose (the lean's tilt about the shoulder
+    # line moves it: a second pass); the same turn for every motion (frames 0 - 9 the same in both)
+    ref = build(turn0, [PUMP_REF], 1)
+    out = build(_qmul(_qyaw(FRONT - front_angle(omo.Omo(ref.encode()), bones, 0)), turn0), sf, n)
     o1 = omo.Omo(out.encode())
-    head = h['HeadN']
-    rot = []
-    for f in range(n):
-        w = omo.world(o1, bones, f)
-        lat = np.array(w['RShoulderJ'])[:3, 3] - np.array(w['LShoulderJ'])[:3, 3]
-        hw = np.array(w['HeadN'])[:3, :3]
-        axis = np.linalg.inv(hw / np.cbrt(np.linalg.det(hw))) @ lat
-        q = _qmul(_q(o1.sample(head, f)[1]), _qaxis(axis, -HEAD_BACK * ws[f]))
-        rot.append(tuple(q if q[3] >= 0 else -q))
-    omo.set_node(o1, head, [o1.sample(head, f)[0] for f in range(n)], rot, None)
     if hands is not None:
         # v25: the fingers: an article only plays its main.pac (no hand packs), so a bone left out of it stays at the
         # origin and its vertices stretch to the stage's centre (tools/article_skin.py); keyed here like the rest
-        hi, hb = [[omo.Omo(x) for x in hands[nm]] for nm in (UP_IDLE[0], UP_BREATH[0])]
-        fi, fb = UP_IDLE[1], UP_BREATH[1]
-        for oi, ob in zip(hi, hb):
-            for nd in oi.nodes:
+        for x in hands[PUMP]:
+            oh = omo.Omo(x)
+            for nd in oh.nodes:
                 hh = nd[1]
                 if o1.node(hh) is not None:
                     continue
-                pi, qi, _s = oi.sample(hh, int(fi))
-                pb, qb, _s = ob.sample(hh, int(fb))
                 pos, rot = [], []
                 for f in range(n):
-                    w = ws[f]
-                    pos.append(tuple(np.array(pi) * (1 - w) + np.array(pb) * w))
-                    q = _qslerp(_q(qi), _q(qb), w)
+                    p, q, _s = _sample(oh, hh, sf[f])
+                    pos.append(tuple(p))
+                    q = _q(q)
                     rot.append(tuple(q if q[3] >= 0 else -q))
-                tr = omo.tracks(oi, hh)
+                tr = omo.tracks(oh, hh)
                 omo.set_node(o1, hh, pos if 'pos' in tr else None, rot if 'rot' in tr else None, None)
         order = {hh: i for i, (_nm, _p, hh) in enumerate(bones)}
         o1.nodes.sort(key=lambda nd: order.get(nd[1], len(order)))
@@ -534,8 +489,8 @@ def float_motion(pac, bones, n, breath, hands=None):
 
 def stand_motions(pac, model, hands=None):
     bones = omo.vbn_read(os.path.join(model, 'model.vbn'))
-    tap = float_motion(pac, bones, TAP_LEN, TAP_BREATH, hands)
-    hold = float_motion(pac, bones, HOLD_LEN, HOLD_BREATH, hands)
+    tap = float_motion(pac, bones, TAP_LEN, TAP_KEYS, hands)
+    hold = float_motion(pac, bones, HOLD_LEN, HOLD_KEYS, hands)
     return [(anim_name(m) + '.omo', tap if m.startswith('Tap') else hold) for m in MOTIONS]
 
 
@@ -686,26 +641,24 @@ def stand_scripts(m):
 
 
 def body_scripts():
-    """{(kind, slot): lines}: the summon (0x285), the slam (0x28D), its landing (0x289); 0x291 unused"""
+    """{(kind, slot): lines}: the summon (0x285), the slam (0x28D), its landing (0x289). v28: 0x291 (SpecialAirLwHit,
+    unused by the down special) left as its base has it: v27's up special uses it for the weak throw
+    (tools/gigamac_up_special.py); v23 - v27 wrote it empty, wiping that throw when run on v27's game.bin"""
     land_fx = [ge(LANDING_SMOKE, 0, 0, 0, 0, 2.2, 0), ge(SHOCKWAVE, 0, 0, 1, 0, 1.6, 0), color(FX_PURPLE),
                ge(QUAKE_FX, 0, 0, 0, 0, 1.6, 0)]
     return {
         ('game', SPECIAL_LW): [], ('game', SPECIAL_LW_HIT): [], ('game', SPECIAL_AIR_LW): [],
-        ('game', SPECIAL_AIR_LW_HIT): [],
         ('effect', SPECIAL_LW): [ge(FLASH, 0, 0, 14, 14, 1.6), color(FX_PURPLE),
                                  'Color_Overlay(Red=200, Green=110, Blue=235, Alpha=90)', 'WAIT(Frames=4)',
                                  'Terminate_Overlays()'],
         ('effect', SPECIAL_AIR_LW): ['FRAME(Frames=17)', ge(WIND, 0, 0, 8, 0, 1.4), color(FX_PURPLE)],
         ('effect', SPECIAL_LW_HIT): land_fx,
-        ('effect', SPECIAL_AIR_LW_HIT): [],
         ('sound', SPECIAL_LW): ['Sound_Effect(SFX=0x82B001B)'],
         ('sound', SPECIAL_AIR_LW): ['FRAME(Frames=17)', 'Sound_Effect(SFX=0x82B0029)', 'Sound_Effect(SFX=0x82B0010)'],
         ('sound', SPECIAL_LW_HIT): ['Sound_Effect(SFX=0x120)', 'Sound_Effect(SFX=0x82B003B)'],
-        ('sound', SPECIAL_AIR_LW_HIT): [],
         ('expression', SPECIAL_LW): [], ('expression', SPECIAL_AIR_LW): [],
         ('expression', SPECIAL_LW_HIT): ['Rumble(Kind=0x13, StartFrame=0)', 'QUAKE(Kind=4)',
                                          'FRAME(Frames=%d)' % (LAND_LEN - 6), 'Slope_Full(SlopeStatus=6, Frames=6)'],
-        ('expression', SPECIAL_AIR_LW_HIT): [],
     }
 
 
@@ -870,54 +823,33 @@ void pl_place()
 }
 
 // v26: its effects, by its own frame count (pl_t: its motion's frame; the hold's from the frame it switches): the
-// summon flash on frame 1 (its bone 0 placed by then), the wind's gusts from frame %(gust_from)d through the pull's last
-// (tap %(tap_to)d, hold %(hold_to)d), one every %(gust_gap)d frames in turn over the pieces of the hitbox's reach (tap %(tap_n)d, hold %(hold_n)d),
-// the heights alternating by round (tools/gigamac_down_special.py gust_pieces / gust_piece; v25: its effect scripts')
-%(gust_col)s
-
+// summon flash on frame 1 (its bone 0 placed by then); v28: the wind ONE big gust on the hit's frame (tap %(tap_at)d, hold
+// %(hold_at)d: the pump's landing, the pull's first), from the hitbox's far end ahead through to its far end behind, stretched
+// to it (EffectModule 0x19 on its handle: tools/gigamac_down_special.py gust; v26 / v27: pieces every 3 frames)
 %(gust_put)s
 
-int pl_gust_to(int hold)
+int pl_gust_at(int hold)
 {
     if (hold)
     {
-        return %(hold_to)d;
+        return %(hold_at)d;
     }
-    return %(tap_to)d;
-}
-
-int pl_gust_n(int hold)
-{
-    if (hold)
-    {
-        return %(hold_n)d;
-    }
-    return %(tap_n)d;
+    return %(tap_at)d;
 }
 
 void pl_gust()
 {
     int hold;
-    int k;
-    int n;
     hold = pl_mot %% 2;
     if (pl_t == 1)
     {
         EffectModule(0x272c, %(flash)s, 0, 0.0f, %(flash_y)s, 0.0f, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f, 0.0f,
                      0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
     }
-    if (pl_t < %(gust_from)d || pl_t > pl_gust_to(hold))
+    if (pl_t == pl_gust_at(hold))
     {
-        return;
+        pl_gust_put(hold);
     }
-    k = pl_t - %(gust_from)d;
-    if (k %% %(gust_gap)d != 0)
-    {
-        return;
-    }
-    k = k / %(gust_gap)d;
-    n = pl_gust_n(hold);
-    pl_gust_put(hold, k %% n, (k / n) %% 2, k %% 3);
 }
 
 void pl_frame()

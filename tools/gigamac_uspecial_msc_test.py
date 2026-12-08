@@ -5,7 +5,8 @@ interpreter, the kinetics, the catch flag, the link event mocked), with the othe
 situation, status, hitstun: the position variables), the shockwave's hits and the grab box's capture played as the game
 would (below), AttackModule / EffectModule / SoundModule / PostureModule calls recorded.
 
-  python3 tools/gigamac_uspecial_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c]
+  python3 tools/gigamac_uspecial_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--v27 V27.mscsb V27.c]
+      [--weak GAME.bin V27_GAME.bin MOTION.mtable] [--pac MAIN.pac MODEL.vbn]
 
 What is the game's and played here: the shockwave's hit (each fighter in a box's reach, not shielding: launched at
 120 degrees toward him, KBG 0 BKB 40: knockback 40 at any percent and weight, 1.2 a frame, 16 frames of hitstun, Damage
@@ -36,10 +37,20 @@ link event (the victim to Thrown 0x44), the victim held (not moved), his hit / K
   lets the catch go (CatchModule 0x2711); the victim KO'd (the blast zone): Fall;
 - S (the side special, H's other grab): its victim to Thrown on the throw's first frame (no mash), as v15;
 - N (normal grabs): his Catch statuses never send a link event (the victim's own capture: the game's mash rules).
+v28 (fighters/gigamac/README.md "GigaMac v28"): the hit played as the game does (HIT_MODEL 'game', below); L the new
+angles (up 60, down 32, the rest 45; diagonals, tilts, facing left, read at the take-off) and the X x 1.2; R (with
+--v27) v27's failure reproduced in the game's hit model, v28 caught in 44 cases, shield / dodge not; T the hit, hitlag,
+launch, pull and catch frame by frame (printed), the pull smooth; D (with --v27) each angle's reach 1.2 x v27's at the
+box's end, the peak and the landing, the peak's height and frame kept; G the whiff's landing: LandingFallSpecial 30
+frames (stage, platform, the earliest falling frame, the air version), Fall 51 frames after the take-off, a held landing
+the finisher; H the early release (a fresh attack / special / smash press once falling; not rising, not held, not
+other buttons); F the finisher's end at motion frame 30 (16 after the launch's last); K (with --weak) the weak throw's
+KBG / BKB x 3, its knockback 3 x at 0 / 50 / 100 %; M (with --pac) the held fighter on his fist (the built main.pac).
 Exit 1 on a failure.
 """
 import math
 import os
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,10 +61,23 @@ import gigamac_specials_msc_test as sp  # noqa: E402
 f2i, i2f = ar.f2i, ar.i2f
 FAILS = []
 CAUGHT = 0x21000011
-LEN = {0x279: 66, 0x275: 8, 0x281: 31, 0x291: 45, 0x16: 20, 0x24: 40}
+LEN = {0x279: 66, 0x275: 12, 0x281: 31, 0x291: 45, 0x16: 20, 0x24: 40, 0x2d: 30}
+END_FRAME = {0x2d: 29}       # MotionModule(0, m): the game's end frame (the omo's count - 1; LandingFallSpecial: 30)
+REACH = 1.2                  # v28: the leap's X speed x this (the user: "make the grab move 20% further")
+LAND_LAG = 30                # v28: a whiffed leap's landing: LandingFallSpecial (0x19) this long
+LAUNCH_LAST, END_LAG = 13, 16  # v28: the finisher's launch box's last motion frame, then its end lag
 SPEED, RISE_G, KEEP = 5.9, 0.42, 0.15
-ANG = {'neutral': 45, 'up': 60, 'forward': 32, 'back': 45}
-STICK = {'neutral': (0.0, 0.0), 'up': (0.0, 1.0), 'forward': (1.0, 0.0), 'back': (-1.0, 0.0)}
+# v28 (the user: "holding up for the high angle, forward, backward or no direction for the mid angle and down for the
+# low angle"): up 60, down 32, the rest 45; up / down: the stick's Y past 0.5 and at least its |X| (a diagonal
+# within 45 degrees of vertical); read at the take-off (motion frame 14)
+ANG = {'neutral': 45, 'up': 60, 'forward': 45, 'back': 45, 'down': 32, 'up-forward (45 deg)': 60,
+       'down-back (45 deg)': 32, 'up-forward (shallow: 0.45 up)': 45, 'forward, a little down (0.4)': 45,
+       'down, a little forward (-0.7, 0.6)': 32, 'up, half tilt (0.55)': 60, 'up under the tilt (0.45)': 45}
+STICK = {'neutral': (0.0, 0.0), 'up': (0.0, 1.0), 'forward': (1.0, 0.0), 'back': (-1.0, 0.0), 'down': (0.0, -1.0),
+         'up-forward (45 deg)': (0.7071, 0.7071), 'down-back (45 deg)': (-0.7071, -0.7071),
+         'up-forward (shallow: 0.45 up)': (0.89, 0.45), 'forward, a little down (0.4)': (0.9, -0.4),
+         'down, a little forward (-0.7, 0.6)': (0.6, -0.7), 'up, half tilt (0.55)': (0.0, 0.55),
+         'up under the tilt (0.45)': (0.0, 0.45)}
 TAKEOFF, AIR_START = 14, 6
 GRAB_ON, GRAB_OFF, GRAB_R, GRAB_Y, GRAB_Z0, GRAB_Z1 = 18, 26, 5.0, 8.0, 7.0, 21.0
 WAVE_REACH, WAVE_UP = 28.0, 16.0             # the boxes' reach (z1 + r) each way, up (y + r)
@@ -78,6 +102,22 @@ def fighter(x, y=0.0, st=0x0, g=LIGHT, floor=0.0):
                    writes=0, shield=st == 0x1b)
 
 
+# v28: the shockwave's hit as the game plays it (HIT_MODEL 'game'): known after move frame 1's collision; both fighters
+# in hitlag for floor(damage x 0.3846 + 5) frames (Smash 4's hitlag at Hitlag 1.0: 6 at 3 / 4 %); his motion and
+# movement frozen meanwhile, his MSC main still run (MAIN_IN_HITLAG True; False: skipped, the other way the game could
+# do it); the victim's damage status at the hit (STATUS_AT_HIT True; False: after its hitlag), the hit's own hitstun
+# (16) and launch only when its hitlag ends, overwriting any hitstun written before (the game sets the hit's hitstun
+# after the frame the hit is known: docs/position-variables.md, status_trail). 'instant' is v27's sim: the hit's status,
+# hitstun and launch all at once at the end of move frame 1 (so a move frame 2 pick always saw them).
+HIT_MODEL = 'game'
+MAIN_IN_HITLAG = True
+STATUS_AT_HIT = True
+
+
+def hitlag(dmg, mul=1.0):
+    return int((dmg * 0.3846154 + 5.0) * mul)
+
+
 class USim(sp.Sim):
     def __init__(self, path, cpath, floor=0.0):
         sp.Sim.__init__(self, path, cpath, floor=floor)
@@ -86,6 +126,9 @@ class USim(sp.Sim):
         self.atk, self.fx, self.snd, self.post, self.cams = [], [], [], [], []
         self.caught_slot = None
         self.boxes_seen = False
+        self.stop = 0                    # his hitlag frames left
+        self.hit_at = None               # the move frame the shockwave's hit was known after
+        self.last_rec = None
 
     # the other fighters' position variables
     def var(self, v):
@@ -98,6 +141,9 @@ class USim(sp.Sim):
         if 0x0f000058 <= v < 0x0f000098 and (v - 0x0f000058) % 8 == 0:
             o = self.vics.get((v - 0x0f000058) // 8)
             return o['stun'] if o else 0.0
+        if 0x0f000058 <= v < 0x0f000098 and (v - 0x0f000058) % 8 == 3:        # in hitstop
+            o = self.vics.get((v - 0x0f000058) // 8)
+            return 1.0 if o and o.get('stop', 0) > 0 else 0.0
         if 0x0f0000a0 <= v < 0x0f000100 and (v - 0x0f0000a0) % 8 == 2:
             s = (v - 0x0f0000a0) // 8 - 3
             if s == 0:
@@ -126,12 +172,15 @@ class USim(sp.Sim):
                 if o is not None and q in (0, 1):
                     o['xy'[q]] = v
                     o['writes'] += 1
+                    o.setdefault('wlog', []).append(len(self.trace))
                 return 0
             if 0x0f000058 <= i < 0x0f000098 and (i - 0x0f000058) % 8 == 0:
                 o = self.vics.get((i - 0x0f000058) // 8)
                 if o is not None:
                     o['stun'] = v
                 return 0
+        if sid == 0x12 and op == 0 and len(a) >= 2 and a[1] in END_FRAME:  # MotionModule(0, m): its end frame
+            return END_FRAME[a[1]]
         if sid == 0x14:                                                     # PostureModule
             self.post.append((len(self.trace), op))
             if op == 0x1:
@@ -167,6 +216,13 @@ class USim(sp.Sim):
         for o in self.vics.values():
             if o['st'] in (0x3f, 0x40, 0x44, 0xb1, 0xb2):
                 continue
+            if o.get('stop', 0) > 0:                 # in hitlag: frozen; at its end the hit's own status, hitstun, launch
+                o['stop'] -= 1
+                if o['stop'] == 0 and o.get('pend'):
+                    vx, vy, st, stun = o.pop('pend')
+                    o['vx'], o['vy'], o['sit'], o['st'], o['stun'] = vx, vy, 2, st, stun
+                    o['hitlag_end'] = len(self.trace)
+                continue
             o['x'] += o['vx']
             o['y'] += o['vy']
             if o['sit'] == 2:
@@ -183,17 +239,37 @@ class USim(sp.Sim):
         self.capture(rec)
 
     def hits(self):
-        if not self.boxes_seen and any(a[0] == 0x272c for _t, a in self.atk):
+        boxes = [a for _t, a in self.atk if a[0] == 0x272c]
+        if not self.boxes_seen and boxes:
             self.boxes_seen = True
+            dmg = i2f(boxes[0][4])
+            h = hitlag(dmg, i2f(boxes[0][15]))
+            hit = False
             for o in self.vics.values():
                 dx, dy = o['x'] - self.x, o['y'] - self.y
-                if o['shield'] or abs(dx) > WAVE_REACH or dy > WAVE_UP or dy < -8.0:
+                if abs(dx) > WAVE_REACH or dy > WAVE_UP or dy < -8.0 or o.get('intan'):
+                    continue
+                hit = True
+                if o['shield']:
+                    o['stop'] = h                             # its shield's hitstop: no status, no hitstun
                     continue
                 k = math.radians(60.0)
                 d = -1.0 if dx > 0 else 1.0                   # toward him
                 sp_ = WAVE_KB * 0.03 * o.get('kbmul', 1.0)
-                o['vx'], o['vy'], o['sit'], o['st'] = d * sp_ * math.cos(k), sp_ * math.sin(k), 2, 0x46
-                o['stun'] = WAVE_KB * 0.4
+                o['dmg'] = o.get('dmg', 0.0) + dmg
+                o['hit_at'] = len(self.trace)
+                st = 0x46 if o['sit'] == 2 else 0x45
+                if HIT_MODEL == 'instant':
+                    o['vx'], o['vy'], o['sit'], o['st'] = d * sp_ * math.cos(k), sp_ * math.sin(k), 2, 0x46
+                    o['stun'] = WAVE_KB * 0.4
+                    continue
+                o['stop'] = h
+                if STATUS_AT_HIT:
+                    o['st'] = st
+                o['pend'] = (d * sp_ * math.cos(k), sp_ * math.sin(k), 0x46, WAVE_KB * 0.4)
+            if hit and HIT_MODEL == 'game':
+                self.stop = h
+                self.hit_at = len(self.trace)
 
     def capture(self, rec):
         if self.G('global4') == 0x162 and self.motion == 0x279 and GRAB_ON <= rec['mf'] < GRAB_OFF \
@@ -214,9 +290,26 @@ class USim(sp.Sim):
                 self.caught_slot = best
 
     def ustep(self, **kw):
-        rec = self.step(**kw)
+        if self.stop > 0:                            # his hitlag: motion and movement frozen
+            self.stop -= 1
+            if MAIN_IN_HITLAG:
+                keep = (self.x, self.y, self.vx, self.vy, self.e2x, self.mframe, self.motion)
+                rec = self.step(**kw)
+                if self.motion == keep[6]:
+                    self.x, self.y, self.vx, self.vy, self.e2x, self.mframe = keep[:6]
+                    rec = dict(rec, x=self.x, y=self.y, mf=keep[5])
+            else:
+                rec = dict(self.last_rec or {})       # nothing of his runs: the frame as it was
+                rec.update(st=self.G('global4'), mf=self.mframe, mot=self.motion, x=self.x, y=self.y, vx=self.vx, vy=self.vy)
+                self.trace.append(rec)
+            rec['hitlag'] = True
+        else:
+            rec = self.step(**kw)
+        self.mframe = struct.unpack('<f', struct.pack('<f', self.mframe))[0]   # the game's float32 motion frame (a
+        self.last_rec = rec                          # rate like 29 / 30 reaches its end as the game's sum does)
         rec['lr'] = self.lr
         rec['v'] = {s: (o['x'], o['y'], o['st']) for s, o in self.vics.items()}
+        rec['stun'] = {s: o['stun'] for s, o in self.vics.items()}
         rec['sit'] = self.sit
         self.world(rec)
         return rec
@@ -270,15 +363,25 @@ def leap_checks(c):
         k = next(i for i, r in enumerate(tr) if r['sit'] == 2)
         a = math.radians(ANG[name])
         vx0, vy0 = tr[k]['vx'], tr[k]['vy'] - (-RISE_G)
-        check('L: %s (stick %s): the take-off on motion frame %d, %d degrees: X %.3f Y %.3f (%.2f along it), VAR_7 %d'
-              % (name, stick, TAKEOFF, ANG[name], vx0, vy0, SPEED, ANG[name]),
-              abs(tr[k]['mf'] - TAKEOFF) < 1e-6 and abs(vx0 - SPEED * math.cos(a)) < 1e-3 and
+        check('L: %s (stick %s): the take-off on motion frame %d, %d degrees: X %.3f Y %.3f (%.2f along it, v28 the X '
+              'x %.1f), VAR_7 %d' % (name, stick, TAKEOFF, ANG[name], vx0, vy0, SPEED, REACH, ANG[name]),
+              abs(tr[k]['mf'] - TAKEOFF) < 1e-6 and abs(vx0 - SPEED * math.cos(a) * REACH) < 1e-3 and
               abs(vy0 - SPEED * math.sin(a)) < 1e-3 and vi(s, 7) == ANG[name] and abs(tr[k]['acc'] + RISE_G) < 1e-6)
-    s = ustart(c, lr=-1.0)
-    tr = urun(s, TAKEOFF + 2, stick=(-1.0, 0.0))
-    k = next(i for i, r in enumerate(tr) if r['sit'] == 2)
-    check('L: facing left, the stick left (forward): 32 degrees to the left', vi(s, 7) == 32 and
-          abs(tr[k]['vx'] + SPEED * math.cos(math.radians(32))) < 1e-3)
+    for stick, ang, what in (((-1.0, 0.0), 45, 'left (forward): 45'), ((1.0, 0.0), 45, 'right (back): 45, no turn'),
+                             ((0.0, -1.0), 32, 'down: 32'), ((-0.7071, 0.7071), 60, 'up-left: 60')):
+        s = ustart(c, lr=-1.0)
+        tr = urun(s, TAKEOFF + 2, stick=stick)
+        k = next(i for i, r in enumerate(tr) if r['sit'] == 2)
+        check('L: v28 facing left, the stick %s degrees, to the left' % what, vi(s, 7) == ang and s.lr == -1.0 and
+              abs(tr[k]['vx'] + SPEED * math.cos(math.radians(ang)) * REACH) < 1e-3)
+    # read at the take-off, not at the input: up + B held through the squat, then down / forward before motion 14
+    for first, then, ang, what in (((0.0, 1.0), (0.0, -1.0), 32, 'up + B, then down by the take-off: 32'),
+                                   ((0.0, 1.0), (1.0, 0.0), 45, 'up + B, then forward by the take-off: 45'),
+                                   ((0.0, -1.0), (0.0, 1.0), 60, 'down, then up by the take-off: 60')):
+        s = ustart(c)
+        urun(s, TAKEOFF - 2, stick=first)
+        urun(s, 4, stick=then)
+        check('L: v28 the angle read at the take-off (motion %d): %s' % (TAKEOFF, what), vi(s, 7) == ang, str(vi(s, 7)))
     s = ustart(c, height=0.0)
     tr = urun(s, 120, until=lambda s, r: r['st'] != 0x162)
     ap = next(i for i in range(1, len(tr)) if tr[i]['sit'] == 2 and tr[i]['vy'] <= 0)
@@ -290,8 +393,8 @@ def leap_checks(c):
                                                     tr[ap + 1]['vx']),
           8 <= ap - k <= 10 and abs(tr[ap + 1]['vx'] - vx_before * KEEP) < 1e-3 and
           abs(tr[ap + 1]['acc'] + ar.GRAV) < 1e-6 and 17.0 <= top <= 20.0)
-    check('L: a landing after the take-off: Landing (0x16), not FallSpecial', s.G('global4') == 0x16 and
-          0x10 not in s.status_log, '%s' % [hex(x) for x in s.status_log])
+    check('L: v28 a landing after the take-off: LandingFallSpecial (0x19, %d frames: section G), not FallSpecial'
+          % LAND_LAG, s.G('global4') == 0x19 and 0x10 not in s.status_log, '%s' % [hex(x) for x in s.status_log])
     s = ustart(c, air=True, height=300.0, floor=-1e9)
     tr = urun(s, 3)
     check('L: the air version: motion 0x279 from frame %d, the fall stopped, gravity 0.04, no shockwave' % AIR_START,
@@ -358,10 +461,21 @@ def wave_checks(c):
     ok = ok and sorted((b[1], b[35]) for b in boxes) == [(0, 3), (1, 4)]
     check('W: move frame 1 (the main): ids 0 / 1, 120 degrees, KBG 0, BKB 40, ground and air, FacingRestrict 3 / 4',
           ok, '; '.join(det))
+    # v28 (the user: "I want the shockwave to visibly hit before the grab"): a real hit, seen
+    vis = all(abs(i2f(b[4]) - 4.0) < 1e-6 and b[13] == 0 and abs(i2f(b[15]) - 1.0) < 1e-6 and b[20] >= 1 and
+              b[21] >= 1 and b[38] == 0 and b[39] == 0 and b[40] == 0 for b in boxes)
+    check('W: v28 a visible hit: 4 %% (v27: 3), the normal hit effect (Effect 0, NoGFX 0), its sound (SFXLevel %d, '
+          'SFXType %d), hitlag x1 (DisableHitlag 0: %d frames on both), not flinchless' % (
+              boxes[0][20], boxes[0][21], hitlag(4.0)), vis)
     gx = sorted(a[1] for t, a in s.fx if a[0] == 0x3 and t == t0)
-    check('W: its effects on his feet: dust 0x1000006, the shockwave 0x1000001, the crack 0x1000038; the sound 0x120, '
-          'a quake', gx == [0x1000001, 0x1000006, 0x1000038] and any(a[:2] == (0x2710, 0x120) for _t, a in s.snd)
-          and s.cams, str([hex(g) for g in gx]))
+    dust = sorted(round(i2f(a[2]) - s.x, 1) for t, a in s.fx if a[0] == 0x3 and t == t0 and a[1] == 0x1000006)
+    check('W: its effects (v28: on both sides): dust 0x1000006 at his feet and 14 either side (%s), the shockwave '
+          '0x1000001, the crack 0x1000038; the sound 0x120, a quake' % dust,
+          gx == [0x1000001, 0x1000006, 0x1000006, 0x1000006, 0x1000038] and dust == [-14.0, 0.0, 14.0] and
+          any(a[:2] == (0x2710, 0x120) for _t, a in s.snd) and s.cams, str([hex(g) for g in gx]))
+    s2 = ustart(c, lr=-1.0)
+    gx2 = sorted(a[1] for t, a in s2.fx if a[0] == 0x3 and t == len(s2.trace))
+    check('W: v28 the same effects facing left', gx2 == gx, str([hex(g) for g in gx2]))
     urun(s, 3)
     offs = [(t, a[1]) for t, a in s.atk if a[0] == 0x2718]
     check('W: off on move frame 3 (out on frames 1 - 2: short)', sorted(i for _t, i in offs) == [0, 1] and
@@ -369,7 +483,7 @@ def wave_checks(c):
 
 
 # ---------------------------------------------------------------- E: the targets, the suction, the catch
-def target_case(c, vics, lr=1.0, stick=(0.0, 0.0), n=40):
+def target_case(c, vics, lr=1.0, stick=(0.0, 0.0), n=50):
     s = ustart(c, lr=lr, vics=vics)
     tr = urun(s, n, stick=stick, until=lambda s, r: s.G('global4') == 0x15f)
     return s, tr
@@ -433,19 +547,145 @@ def target_checks(c):
     check('E: from the ground, the target caught on motion %d: the hold to the landing %d frames (the bounce to %.1f up)'
           ', then the finisher' % (GRAB_ON, len(s.trace) - n0, top), s.motion == 0x281 and 20 <= len(s.trace) - n0 <= 60)
     s = ustart(c, vics={1: fighter(20.0)})
-    urun(s, 2)
-    check('E: the target\'s hitstun raised to 30 on move frame 2 (16 from the hit)', abs(s.vics[1]['stun'] - 29.0) < 1.01,
-          '%.1f' % s.vics[1]['stun'])
+    tr = urun(s, 40, until=lambda s, r: s.G('global4') == 0x15f)
+    box = [r for r in tr if r['mot'] == 0x279 and not r.get('hitlag') and 10 <= r['mf'] < GRAB_OFF]
+    low = [(round(r['mf']), r['stun'][1]) for r in box if r['stun'][1] < GRAB_OFF - r['mf']]
+    check('E: v28 the target\'s hitstun kept past the box\'s end on every frame from the pull to the catch (the hit\'s '
+          'own 16 comes after its hitlag and overwrites: topped up every frame; v27 wrote 30 once)', not low and box,
+          str(low[:4]))
     # the pull's path: inside the box on the grab frames
     for name, x0 in (('ahead', 25.0), ('behind (turned)', -25.0)):
         s = ustart(c, vics={1: fighter(x0)})
         path = [(round(r['mf']), round((r['v'][1][0] - r['x']) * s.lr, 1), round(r['v'][1][1] - r['y'], 1))
-                for r in urun(s, 40, until=lambda s, r: s.G('global4') == 0x15f) if r['mot'] == 0x279]
+                for r in urun(s, 50, until=lambda s, r: s.G('global4') == 0x15f) if r['mot'] == 0x279 and
+                not r.get('hitlag')]
         at = [p for p in path if p[0] == GRAB_ON]
-        check('E: the pull (%s): the target off its floor before the take-off, at his grab point (13 ahead, 2 under, '
-              'inside the box) on the box\'s first frame (motion %d)' % (name, GRAB_ON), at and
-              abs(at[0][1] - 13.0) < 0.6 and abs(at[0][2] + 2.0) < 0.6 and
-              all(r['v'][1][1] > 0.0 for r in s.trace[1:TAKEOFF] if 1 in r.get('v', {})), str(path[::3]))
+        check('E: the pull (%s): the target off its floor before the take-off (after its hitlag), at his grab point (13 ahead, v28: 2.7 '
+              'up, its body on the box\'s axis; +- 1: his own fall that frame comes after the write) on the box\'s first '
+              'frame (motion %d)' % (name, GRAB_ON), at and
+              abs(at[0][1] - 13.0) < 0.6 and abs(at[0][2] - 2.7) < 1.0 and
+              all(r['v'][1][1] > 0.0 for r in s.trace if 1 in r.get('v', {}) and r.get('mot') == 0x279 and
+                  not r.get('hitlag') and 2.0 <= r['mf'] < TAKEOFF), str(path[::3]))
+
+
+# ---------------------------------------------------------------- R (v28): the in-game failure, reproduced
+def _caught(c, vics, lr=1.0):
+    s, tr = target_case(c, vics, lr=lr, n=60)
+    return s.G('global4') == 0x15f and s.caught_slot is not None, s
+
+
+def repro_checks(c, v27=None):
+    """the user (v27): "Up special's grounded shockwave doesn't combo into the grab". v27's sim played the hit at once
+    (status, hitstun, launch at the end of move frame 1: 'instant'); the game sets the hit's hitstun after its hitlag
+    (both fighters frozen 6 frames, his main still run), so v27's one-frame pick on move frame 2 saw no hitstun"""
+    global HIT_MODEL, MAIN_IN_HITLAG, STATUS_AT_HIT
+    keep = (HIT_MODEL, MAIN_IN_HITLAG, STATUS_AT_HIT, sp.MSC)
+    if v27:
+        sp.MSC = v27[0]
+        HIT_MODEL = 'instant'
+        ok, s = _caught(v27[1], {1: fighter(20.0)})
+        check('R: v27 in v27\'s sim (the hit\'s hitstun at once): caught (why the v27 tests passed)', ok)
+        HIT_MODEL, MAIN_IN_HITLAG = 'game', True
+        res = {}
+        for name, vics in (('ground, light, 0 %', {1: fighter(20.0)}), ('ground, heavy', {1: fighter(20.0, g=HEAVY)}),
+                           ('in the air', {1: fighter(16.0, y=8.0, floor=0.0)})):
+            ok, s = _caught(v27[1], vics)
+            res[name] = (ok, vi(s, 18), s.vics[1]['writes'])
+        check('R: v27 with the game\'s hit (hitlag, the hit\'s hitstun after it): never caught, nobody a target, '
+              'never pulled: the user\'s failure reproduced (%s)' % ', '.join('%s: caught %s, pulled %d frames' % (
+                  k, v[0], v[2]) for k, v in res.items()), not any(v[0] for v in res.values()) and
+              all(v[2] == 0 for v in res.values()))
+        MAIN_IN_HITLAG = False
+        ok, s = _caught(v27[1], {1: fighter(20.0)})
+        check('R: (v27 with his main skipped in his hitlag instead: move frame 2 comes after it, caught %s: the failure '
+              'needs the hitstun after move frame 2, which the game\'s status_trail notes say it is)' % ok, True)
+        sp.MSC = keep[3]
+    HIT_MODEL = 'game'
+    fails = []
+    n = 0
+    for main_in in (True, False):
+        for at_hit in (True, False):
+            MAIN_IN_HITLAG, STATUS_AT_HIT = main_in, at_hit
+            for name, vics, lr in (('ground light 0 %', {1: fighter(20.0)}, 1.0),
+                                   ('ground heavy 0 %', {1: fighter(20.0, g=HEAVY)}, 1.0),
+                                   ('ground light 150 %', {1: dict(fighter(20.0), kbmul=1.6)}, 1.0),
+                                   ('ground heavy 150 %', {1: dict(fighter(20.0, g=HEAVY), kbmul=1.6)}, 1.0),
+                                   ('close (6)', {1: fighter(6.0, g=HEAVY)}, 1.0),
+                                   ('edge (27)', {1: fighter(27.0)}, 1.0),
+                                   ('air light', {1: fighter(16.0, y=8.0, floor=0.0)}, 1.0),
+                                   ('air heavy, high (14 up)', {1: fighter(12.0, y=14.0, g=HEAVY, floor=0.0)}, 1.0),
+                                   ('behind (turned)', {1: fighter(-20.0)}, 1.0),
+                                   ('facing left, ahead', {1: fighter(-20.0)}, -1.0),
+                                   ('on a step 10 up', {1: fighter(16.0, y=10.0, floor=10.0)}, 1.0)):
+                ok, s = _caught(c, vics, lr)
+                n += 1
+                if not ok:
+                    fails.append('%s (main in hitlag %s, status at hit %s)' % (name, main_in, at_hit))
+    check('R: v28 with the game\'s hit: caught in all %d cases (ground / air, light / heavy, 0 / 150 %%, close, edge, '
+          'behind, facing left, a step; his main run or skipped in his hitlag, the damage status at the hit or after '
+          'its hitlag)' % n, not fails, '; '.join(fails[:5]))
+    MAIN_IN_HITLAG, STATUS_AT_HIT = True, True
+    for name, o in (('shielding', fighter(20.0, st=0x1b)), ('dodging (intangible: not hit)', dict(fighter(20.0),
+                                                                                                   intan=True))):
+        ok, s = _caught(c, {1: o})
+        check('R: v28 a %s fighter: not a target, not pulled, not caught' % name, not ok and vi(s, 18) == 0 and
+              s.vics[1]['writes'] == 0)
+    HIT_MODEL, MAIN_IN_HITLAG, STATUS_AT_HIT = keep[:3]
+
+
+# ---------------------------------------------------------------- T (v28): hit, hitlag, launch, pull, catch
+def timeline(c, vics=None, lr=1.0):
+    s = ustart(c, lr=lr, vics=vics or {1: fighter(20.0)})
+    rows = [dict(f=1, mf=0.0, hitlag=False, v=(s.vics[1]['x'], s.vics[1]['y'], s.vics[1]['st']), x=s.x, y=s.y,
+                 stun=s.vics[1]['stun'], w=False)]
+    for k in range(60):
+        n = s.vics[1]['writes']
+        r = s.ustep()
+        rows.append(dict(f=k + 2, mf=r['mf'], hitlag=bool(r.get('hitlag')), v=r['v'][1], x=r['x'], y=r['y'],
+                         stun=r['stun'][1], w=s.vics[1]['writes'] > n, st=s.G('global4'), mot=r['mot'],
+                         vstop=s.vics[1].get('stop', 0)))
+        if s.G('global4') == 0x15f:
+            break
+    return s, rows
+
+
+def timeline_checks(c):
+    s, rows = timeline(c)
+    o = s.vics[1]
+    h = hitlag(4.0)
+    hl = [r['f'] for r in rows if r['hitlag']]
+    check('T: the hit known after move frame 1: 4 %% dealt (%.0f), %d frames of hitlag on both: his motion frozen on '
+          'move frames %s, the victim frozen (its place unchanged)' % (o.get('dmg', 0), h, hl),
+          abs(o.get('dmg', 0) - 4.0) < 1e-6 and hl == list(range(2, 2 + h)) and
+          len(set(r['mf'] for r in rows if r['hitlag'])) == 1 and
+          len(set((round(r['v'][0], 3), round(r['v'][1], 3)) for r in rows[:2 + h])) == 1)
+    end = 2 + h                                        # the first move frame after the hitlag
+    first_w = next(r['f'] for r in rows if r['w'])
+    lau = [r for r in rows if end <= r['f'] < first_w]
+    rise = lau[-1]['v'][1] - lau[0]['v'][1] if lau else 0.0
+    toward = abs(lau[0]['v'][0] - lau[0]['x']) - abs(lau[-1]['v'][0] - lau[-1]['x']) if lau else 0.0
+    check('T: no write to the victim on the hit\'s frame nor in its hitlag; the launch seen for %d frames (move %d - %d: '
+          '%.1f up, %.1f toward him) before the pull\'s first write (move %d, motion %d)' % (
+              len(lau), end, first_w - 1, rise, toward, first_w, next(r['mf'] for r in rows if r['w'])),
+          len(lau) >= 8 and rise > 3.0 and toward > 1.5)
+    caught = next((r for r in rows if r.get('st') == 0x15f), None)
+    box_first = next((r for r in rows if r.get('mot') == 0x279 and r['mf'] >= GRAB_ON and not r['hitlag']), None)
+    check('T: then the pull, the catch on the box\'s first frame (motion %d, move %s): hit (1) < hitlag end (%d) < '
+          'pull (%d) < catch' % (GRAB_ON, box_first and box_first['f'], end, first_w), caught is not None and
+          box_first is not None and caught['f'] == box_first['f'] + 1 and first_w > end)
+    pr = [r for r in rows if first_w - 1 <= r['f'] and r.get('st', 0x15e) != 0x15f]
+    vs = [math.hypot(b['v'][0] - a['v'][0], b['v'][1] - a['v'][1]) for a, b in zip(pr, pr[1:])]
+    hs = [math.hypot(b['x'] - a['x'], b['y'] - a['y']) for a, b in zip(pr, pr[1:])]
+    check('T: v28 the pull smooth: the victim\'s step a frame never more than 2.5 over his own (no catching up in one '
+          'jump after his take-off): victim %s, him %s' % ([round(v, 1) for v in vs], [round(v, 1) for v in hs]),
+          vs and all(v <= h + 2.5 for v, h in zip(vs, hs)))
+    print('   the timeline (move frame: his motion frame, the victim x / y over him, status, hitstun, written; '
+          'his x / y and the victim\'s on the stage):')
+    for r in rows:
+        print('   %3d  mf %5.1f%s  victim %+6.1f %+6.1f  0x%-3X stun %4.1f%s  him %+6.1f %+6.1f  victim %+6.1f %+6.1f' % (
+            r['f'], r['mf'], ' hitlag' if r['hitlag'] else '       ', (r['v'][0] - r['x']) * s.lr, r['v'][1] - r['y'],
+            int(r['v'][2]), r['stun'], ' W' if r['w'] else '  ', r['x'], r['y'], r['v'][0], r['v'][1]))
+    return rows
 
 
 # ---------------------------------------------------------------- H: the hold
@@ -464,7 +704,7 @@ def hold_from(c, stick=(0.0, 0.0), air_floor=-1e9, height=300.0, vics=None, lr=1
 
 
 def hold_checks(c):
-    for name in ('neutral', 'up', 'forward'):
+    for name in ('neutral', 'up', 'forward', 'down'):
         s, tr = hold_from(c, stick=STICK[name])
         r = tr[-1]
         check('H: caught after a %s leap: 0x15F in the hold (VAR_16 1), motion 0x275, the bounce %.1f ahead %.1f up '
@@ -480,30 +720,7 @@ def hold_checks(c):
     check('H: no input, 300 frames in the air: still the hold (0x15F, motion 0x275 looped %d times), the victim still '
           'Thrown, one link event' % loops, all(r['st'] == 0x15f for r in tr) and loops >= 30 and
           s.vics[1]['st'] == 0x44 and len(s.links) == 1)
-    for name, stick, pressed in (('attack + back', (-1.0, 0.0), (0,)), ('attack + neutral', (0.0, 0.0), (0,)),
-                                 ('forward alone', (1.0, 0.0), ()), ('special + forward', (1.0, 0.0), (1,))):
-        s, tr = hold_from(c)
-        tr = urun(s, 10, stick=stick, pressed=pressed)
-        check('H: %s: nothing (still the hold)' % name, all(r['mot'] == 0x275 for r in tr) and vi(s, 21) == 0)
-    s, tr = hold_from(c)
-    urun(s, 5)
-    tr = urun(s, 3, stick=(1.0, 0.0), pressed=(0,))
-    check('H: attack + forward in the air: the weak throw (0x291, VAR_21 2), his gravity and max fall x %.1f, the use '
-          'given back (VAR_15 0)' % WEAK_G, s.motion == 0x291 and vi(s, 21) == 2 and abs(s.accel + ar.GRAV * WEAK_G) <
-          1e-6 and abs(s.maxf - ar.MAXF * WEAK_G) < 1e-6 and vi(s, 15) == 0 and not blocked(s))
-    tr = urun(s, 60, until=lambda s, r: s.G('global4') != 0x15f)
-    check('H: the weak throw\'s end: Fall (0xE)', s.G('global4') == 0xe)
-    # a second weak throw in the same airtime
-    s.shift(0x154)
-    tr = urun(s, GRAB_ON - AIR_START + 1)
-    o = s.vics[1]
-    o['x'], o['y'], o['st'] = s.x + 13.0 * s.lr, s.y - 2.0, 0x3f
-    s.flags.add(CAUGHT)
-    urun(s, 4)
-    urun(s, 2, stick=(1.0, 0.0), pressed=(0,))
-    check('H: the second up special in that airtime, a catch, the weak throw again: no use given back (once an '
-          'airtime: VAR_17)', s.motion == 0x291 and vi(s, 15) == 1 and blocked(s), 'VAR_15 %d VAR_17 %d' %
-          (vi(s, 15), vi(s, 17)))
+    release_checks(c)
     # the landing: the finisher
     for name, fl in (('the stage', 0.0), ('a platform (30 up)', 30.0)):
         s, tr = hold_from(c, air_floor=fl, height=fl + 40.0)
@@ -542,10 +759,10 @@ def hold_checks(c):
     o['x'], o['y'], o['st'] = s.x + 13.0, s.y, 0x3f
     s.flags.add(CAUGHT)
     s.ustep()
-    s.sit = 0
+    s.sit, s.vy = 0, 0.0
     tr = urun(s, 2, stick=(1.0, 0.0), pressed=(0,))
-    check('H: attack + forward on the hold\'s first frame on the ground: the weak throw on the ground (ground '
-          'kinetics)', s.motion == 0x291 and s.kin == 0xf)
+    check('H: v28 attack on the hold\'s first frame on the ground (not falling): no weak throw (the landing\'s '
+          'finisher)', s.motion == 0x281 and vi(s, 21) == 1)
     # ends
     for name, st in (('his being hit (Damage 0x45)', 0x45), ('his KO (the blast zone: Dead 0xB1)', 0xb1)):
         s, tr = hold_from(c)
@@ -562,6 +779,357 @@ def hold_checks(c):
     s, tr = hold_from(c, lr=-1.0)
     check('H: facing left: the bounce to the left', abs(tr[-1]['vx'] + BOUNCE_X) < 1e-4)
 
+
+# ---------------------------------------------------------------- H (v28): the early release
+def _to_fall(s, **kw):
+    """steps until his Y speed is under 0 (the bounce's peak passed); the records"""
+    return urun(s, 60, until=lambda s, r: s.vy < 0.0, **kw)
+
+
+def release_checks(c):
+    """the user (v28): "make the input for the early up special release any attack button after falling": a fresh
+    press (this frame's) of attack (0), special (1) or smash (4: A+B / the C-stick smash), once his Y speed is under 0"""
+    # rising: every accepted button pressed every frame: nothing
+    s, tr = hold_from(c)
+    tr = urun(s, 60, until=lambda s, r: s.vy < 0.0 or s.motion != 0x275, pressed=(0, 1, 4), stick=(1.0, 0.0))
+    rise = len(tr)
+    check('H: v28 rising (the bounce, %d frames): attack / special / smash pressed on every frame (with forward too): '
+          'no weak throw (still the hold, VAR_21 0)' % rise, rise >= 8 and s.motion == 0x275 and vi(s, 21) == 0 and
+          all(r['mot'] == 0x275 for r in tr))
+    for b, what in ((0, 'attack (A; the C-stick set to attack / smash: its 0x1)'), (1, 'special (B)'),
+                    (4, 'smash (A+B smash; the C-stick smash\'s 0x20)')):
+        for stick, sw in (((0.0, 0.0), 'neutral'), ((-1.0, 0.0), 'back'), ((0.0, 1.0), 'up')):
+            s, tr = hold_from(c)
+            _to_fall(s)
+            n = s.vy
+            urun(s, 2, pressed=(b,), stick=stick)
+            check('H: v28 falling (Y speed %.2f): %s, the stick %s: the weak throw (0x291, VAR_21 2)' % (n, what, sw),
+                  s.motion == 0x291 and vi(s, 21) == 2)
+    for b, what in ((2, 'jump'), (3, 'shield'), (9, 'grab (Z)'), (10, 'the C-stick\'s own bit (0x40)')):
+        s, tr = hold_from(c)
+        _to_fall(s)
+        tr = urun(s, 5, pressed=(b,))
+        check('H: v28 falling: %s pressed: nothing (still the hold)' % what, all(r['mot'] == 0x275 for r in tr) and
+              vi(s, 21) == 0)
+    # the up + B held from the move's start through the fall: no fresh press
+    s = ustart(c, air=True, height=300.0, floor=-1e9, vics={1: fighter(0.0, y=-500.0)})
+    urun(s, GRAB_ON - AIR_START + 1, held={1}, stick=(0.0, 1.0))
+    o = s.vics[1]
+    o['x'], o['y'], o['sit'], o['st'] = s.x + 13.0 * s.lr, s.y - 2.0, 2, 0x3f
+    s.flags.add(CAUGHT)
+    s.caught_slot = 1
+    urun(s, 2, held={1}, stick=(0.0, 1.0))
+    _to_fall(s, held={1}, stick=(0.0, 1.0))
+    tr = urun(s, 20, held={1}, stick=(0.0, 1.0))
+    check('H: v28 the up + B that started the move held through the bounce and the fall: no weak throw (a fresh '
+          'press only)', all(r['mot'] == 0x275 for r in tr) and vi(s, 21) == 0)
+    # pressed while rising and held into the fall: nothing until pressed again
+    s, tr = hold_from(c)
+    urun(s, 2, pressed=(0,))
+    _to_fall(s, held={0})
+    tr = urun(s, 10, held={0})
+    ok1 = all(r['mot'] == 0x275 for r in tr)
+    urun(s, 2, pressed=(0,), held={0})
+    check('H: v28 attack pressed while rising, held into the fall: nothing; pressed again: the weak throw',
+          ok1 and s.motion == 0x291)
+    # the rest as v27: his gravity / max fall x 0.5, the use given back once an airtime, Fall at its end
+    s, tr = hold_from(c)
+    _to_fall(s)
+    tr = urun(s, 3, pressed=(0,))
+    check('H: the weak throw in the air: his gravity and max fall x %.1f, the use given back (VAR_15 0)' % WEAK_G,
+          s.motion == 0x291 and vi(s, 21) == 2 and abs(s.accel + ar.GRAV * WEAK_G) < 1e-6 and
+          abs(s.maxf - ar.MAXF * WEAK_G) < 1e-6 and vi(s, 15) == 0 and not blocked(s))
+    tr = urun(s, 60, until=lambda s, r: s.G('global4') != 0x15f)
+    check('H: the weak throw\'s end: Fall (0xE)', s.G('global4') == 0xe)
+    s.shift(0x154)
+    tr = urun(s, GRAB_ON - AIR_START + 1)
+    o = s.vics[1]
+    o['x'], o['y'], o['st'] = s.x + 13.0 * s.lr, s.y - 2.0, 0x3f
+    s.flags.add(CAUGHT)
+    urun(s, 2)
+    _to_fall(s)
+    urun(s, 2, pressed=(1,))
+    check('H: the second up special in that airtime, a catch, the weak throw again: no use given back (once an '
+          'airtime: VAR_17)', s.motion == 0x291 and vi(s, 15) == 1 and blocked(s), 'VAR_15 %d VAR_17 %d' %
+          (vi(s, 15), vi(s, 17)))
+    # a landing in the weak throw: it plays out (no landing lag)
+    s, tr = hold_from(c, air_floor=0.0, height=12.0)
+    _to_fall(s)
+    urun(s, 2, pressed=(0,))
+    tr = urun(s, 80, until=lambda s, r: s.G('global4') != 0x15f)
+    check('H: v28 a landing in the weak throw: it plays out (the status kept, ground kinetics), Wait at its end; no '
+          'landing lag (0x19)', s.G('global4') in (0x0, 0xa6) and 0x19 not in s.status_log and
+          any(r['sit'] == 0 for r in tr))
+
+
+# ---------------------------------------------------------------- D (v28): the leap's reach x 1.2
+def leap_path(c, stick, height=0.0):
+    """a whiffed leap from the ground (floor 0); the stick held until the take-off, then let go (no air drift):
+    {take-off x, x / y at the box's last frame, the peak (x, y, frames after the take-off), the landing x / frame}"""
+    s = ustart(c)
+    out = []
+    while len(out) < 200 and s.G('global4') == 0x162:
+        r = s.ustep(stick=stick if not any(q['sit'] == 2 for q in out) else (0.0, 0.0))
+        out.append(r)
+    k = next(i for i, r in enumerate(out) if r['sit'] == 2)
+    x0 = out[k - 1]['x'] if k else 0.0
+    box = next(r for r in out if r['mot'] == 0x279 and abs(r['mf'] - (GRAB_OFF - 1)) < 1e-6)
+    pk = max(range(len(out)), key=lambda i: out[i]['y'])
+    land = len(out) - 1
+    return dict(x0=x0, box=box['x'] - x0, box_y=box['y'], peak=out[pk]['x'] - x0, peak_y=out[pk]['y'],
+                peak_f=pk - k + 1, land=out[land]['x'] - x0, land_f=land - k + 1, st=s.G('global4'))
+
+
+def reach_checks(c, v27=None):
+    if not v27:
+        print('   (D needs --v27)')
+        return
+    keep = sp.MSC
+    rows = []
+    for name, st28, st27 in (('high (up)', (0.0, 1.0), (0.0, 1.0)), ('mid (neutral / forward / back)', (0.0, 0.0),
+                                                                     (0.0, 0.0)),
+                             ('low (v28 down; v27 forward)', (0.0, -1.0), (1.0, 0.0))):
+        sp.MSC = v27[0]
+        a = leap_path(v27[1], st27)
+        sp.MSC = keep
+        b = leap_path(c, st28)
+        rows.append((name, a, b))
+        rat = [b[k] / a[k] for k in ('box', 'peak', 'land')]
+        check('D: v28 %s: 1.2 x v27\'s reach (+- 3 %%): the box\'s end %.1f -> %.1f, the peak %.1f -> %.1f, the landing '
+              '%.1f -> %.1f (x %s); the peak\'s height and frame kept (%.1f up, %d frames after the take-off; v27 %.1f, '
+              '%d)' % (name, a['box'], b['box'], a['peak'], b['peak'], a['land'], b['land'],
+                       ' / '.join('%.3f' % x for x in rat), b['peak_y'], b['peak_f'], a['peak_y'], a['peak_f']),
+              all(abs(x - 1.2) <= 0.036 for x in rat) and abs(a['peak_y'] - b['peak_y']) < 1e-3 and
+              a['peak_f'] == b['peak_f'])
+    print('   the leap (from the ground, the stick let go after the take-off; units from the take-off):')
+    for name, a, b in rows:
+        print('   %-32s box end %5.1f -> %5.1f  peak %5.1f -> %5.1f (%.1f up, frame %d)  landing %5.1f -> %5.1f '
+              '(frame %d -> %d)' % (name, a['box'], b['box'], a['peak'], b['peak'], b['peak_y'], b['peak_f'], a['land'],
+                                    b['land'], a['land_f'], b['land_f']))
+
+
+# ---------------------------------------------------------------- G (v28): the whiff's landing lag
+def lag_count(s, n=80):
+    """steps from now (the landing frame's next): (LandingFallSpecial's frames before the one that ends it, the
+    status after them)"""
+    k = 0
+    for _ in range(n):
+        s.ustep()
+        if s.G('global4') != 0x19:
+            break
+        k += 1
+    return k, s.G('global4')
+
+
+def landing_checks(c):
+    cases = []
+    s = ustart(c)
+    urun(s, 200, until=lambda s, r: s.G('global4') != 0x162)
+    cases.append(('the stage, a neutral leap (after the peak)', s))
+    s = ustart(c)
+    urun(s, 200, stick=(0.0, -1.0), until=lambda s, r: s.G('global4') != 0x162)
+    cases.append(('the stage, the low leap', s))
+    # a platform 15 up: through it while rising, on it once he falls
+    s = ustart(c)
+    for _ in range(200):
+        if s.y > 15.0 and s.sit == 2:
+            s.floor = 15.0
+        s.ustep()
+        if s.G('global4') != 0x162:
+            break
+    cases.append(('a platform 15 up (through it rising, on it falling)', s))
+    # before the peak: a platform he meets while still rising can't be landed on; the earliest: the first falling frame
+    s = ustart(c)
+    urun(s, 200, until=lambda s, r: r['sit'] == 2 and s.vy <= 0.0)
+    s.floor = s.y + s.vy - 0.01
+    urun(s, 5, until=lambda s, r: s.G('global4') != 0x162)
+    cases.append(('the first frame he falls (a platform right under him: the earliest landing)', s))
+    s = ustart(c, air=True, height=20.0, floor=0.0)
+    urun(s, 200, until=lambda s, r: s.G('global4') != 0x162)
+    cases.append(('the air version (20 up), the stage', s))
+    for name, s in cases:
+        st0 = s.G('global4')
+        lag = s.floats.get(0x0, None)
+        k, after = lag_count(s)
+        check('G: v28 a whiffed leap lands, %s: LandingFallSpecial (0x19; the game\'s special landing, work float 0 = %d: '
+              'its motion 0x2D (30 frames, end 29) at 29 / 30), %d frames of it, Wait on its frame %d (actionable)'
+              % (name, LAND_LAG, k, k + 1), st0 == 0x19 and lag == float(LAND_LAG) and k == LAND_LAG and
+              after in (0x0, 0xa6), 'status 0x%X, work float 0 %s, %d frames, then 0x%X' % (st0, lag, k, after))
+    # the first frame after the take-off: rising (3.1+ up a frame at every angle): no landing there
+    s = ustart(c)
+    tr = urun(s, TAKEOFF + 1)
+    vy = min(SPEED * math.sin(math.radians(a)) for a in (32, 45, 60)) - RISE_G
+    check('G: the frame after the take-off he rises (at least %.2f a frame, the low leap\'s): a floor at his take-off '
+          'height can\'t be landed on there; the earliest landing is the first falling frame (above)' % vy,
+          tr[-1]['sit'] == 2 and tr[-1]['vy'] > 3.0)
+    # the hand-over to Fall in the air
+    s = ustart(c, air=True, height=300.0, floor=-1e9)
+    tr = urun(s, 200, until=lambda s, r: s.G('global4') != 0x162)
+    k = next(i for i, r in enumerate(tr) if r['vy'] > 1.0)
+    check('G: no landing: the move hands over to Fall (0xE) %d frames after the take-off (motion frame %d -> its end %d); '
+          'a landing from that Fall is a normal one' % (len(tr) - 1 - k, TAKEOFF, LEN[0x279] - 1),
+          s.G('global4') == 0xe and len(tr) - 1 - k == LEN[0x279] - 1 - TAKEOFF)
+    # held: the finisher, not the lag
+    s, tr = hold_from(c, air_floor=0.0, height=30.0)
+    tr = urun(s, 200, until=lambda s, r: s.motion == 0x281)
+    check('G: v28 a landing with a fighter held: the finisher (0x15F kept, motion 0x281), not the landing lag',
+          s.G('global4') == 0x15f and s.motion == 0x281 and 0x19 not in s.status_log)
+    # the squat's landing (no take-off yet): the move goes on (L)
+
+
+# ---------------------------------------------------------------- F (v28): the finisher's end lag
+def finisher_checks(c):
+    import gigamac_up_special as U
+    s0 = USim(sp.MSC, c)
+    msc = (s0.vm.call(s0.fn['gm_uh_launch_last'], []), s0.vm.call(s0.fn['gm_uh_end_lag'], []))
+    check('F: the MSC\'s launch box end (gm_uh_launch_last %d) is the game script\'s (LAUNCH_ON %d - LAUNCH_OFF %d: '
+          'motion frames %d - %d); end lag %d' % (msc[0], U.LAUNCH_ON, U.LAUNCH_OFF, U.LAUNCH_ON - 1, U.LAUNCH_OFF - 2,
+                                                  msc[1]),
+          msc == (U.LAUNCH_OFF - 2, END_LAG) and LAUNCH_LAST == U.LAUNCH_OFF - 2)
+    for name, fl, lr in (('the stage', 0.0, 1.0), ('a platform 30 up', 30.0, 1.0), ('facing left', 0.0, -1.0)):
+        s, tr = hold_from(c, air_floor=fl, height=fl + 30.0, lr=lr)
+        urun(s, 200, until=lambda s, r: s.motion == 0x281)
+        rows = []
+        for _ in range(60):
+            r = s.ustep()
+            rows.append((r['mf'], s.G('global4')))
+            if s.G('global4') != 0x15f:
+                break
+        act = rows[-1][0]
+        check('F: v28 %s: the finisher\'s status ends on its motion frame %d (Wait), %d frames after the launch\'s last '
+              '(%d): end lag %d, actionable on the %dth frame after it' % (name, act, act - LAUNCH_LAST, LAUNCH_LAST,
+                                                                          act - LAUNCH_LAST - 1, act - LAUNCH_LAST),
+              act == LAUNCH_LAST + END_LAG + 1 and rows[-1][1] in (0x0, 0xa6) and
+              all(st == 0x15f for _m, st in rows[:-1]), str(rows[-3:]))
+    print('   the finisher (motion 0x281, LandingAirLw; finisher frame n shows motion frame n - 1): landing = frame 1 '
+          '(motion 0), release (Throw_Applier) motion %d, the victim put %d ahead motion %d, bury motion %d - %d, '
+          'launch motion %d - %d, end lag motion %d - %d, actionable (Wait) motion %d' % (
+              U.RELEASE_AT - 1, BURY_X, 2, U.BURY_ON - 1, U.BURY_OFF - 2, U.LAUNCH_ON - 1, U.LAUNCH_OFF - 2,
+              LAUNCH_LAST + 1, LAUNCH_LAST + END_LAG, LAUNCH_LAST + END_LAG + 1))
+
+
+# ---------------------------------------------------------------- K (v28): the weak throw's knockback x 3
+def _kb(p0, d, kbg, bkb, w=100.0):
+    p = p0 + d
+    return ((p / 10.0 + p * d / 20.0) * 200.0 / (w + 100.0) * 1.4 + 18.0) * kbg / 100.0 + bkb
+
+
+def _travel(kb, ang=45.0):
+    """the launch's X travel (Smash 4: speed 0.03 x KB, slowed 0.051 a frame along it; no DI, no gravity)"""
+    v, x = kb * 0.03, 0.0
+    c = math.cos(math.radians(ang))
+    while v > 0:
+        x += v * c
+        v -= 0.051
+    return x
+
+
+def weak_kb_checks(new_game, old_game, mtable):
+    import struct
+    import acmd
+    d = open(mtable, 'rb').read()
+    mt = struct.unpack('>%dI' % (len(d) // 4), d)
+    out = []
+    for g in (old_game, new_game):
+        f = acmd.ACMDFile.load(g)
+        sc = [c for c in f.scripts[mt[0x291]]]
+        th = next(c for c in sc if c.name == 'Throw_Specifier' and int(c.params[0]) == 0)
+        hb = next(c for c in sc if c.name == 'Special_Hitbox')
+        out.append((th, hb))
+    (t0, h0), (t1, h1) = out
+
+    def num(c, k):
+        m = re.search(r'\b%s=(0x[0-9A-Fa-f]+|-?[0-9.]+)' % k, str(c))
+        v = m.group(1)
+        return float(int(v, 16)) if v.startswith('0x') else float(v)
+    import re
+    rows = []
+    for p0 in (0.0, 50.0, 100.0):
+        a = _kb(p0, num(t0, 'Damage'), num(t0, 'KBG'), num(t0, 'BKB'))
+        b = _kb(p0, num(t1, 'Damage'), num(t1, 'KBG'), num(t1, 'BKB'))
+        rows.append((p0, a, b, _travel(a, num(t0, 'Angle')), _travel(b, num(t1, 'Angle'))))
+    check('K: v28 the weak throw (0x291): KBG %d -> %d, BKB %d -> %d (x 3), damage %.1f and angle %d kept; the '
+          'bystander box KBG %d -> %d, BKB %d -> %d; the Kind 1 kept' % (
+              num(t0, 'KBG'), num(t1, 'KBG'), num(t0, 'BKB'), num(t1, 'BKB'), num(t1, 'Damage'), num(t1, 'Angle'),
+              num(h0, 'KBG'), num(h1, 'KBG'), num(h0, 'BKB'), num(h1, 'BKB')),
+          num(t1, 'KBG') == 3 * num(t0, 'KBG') and num(t1, 'BKB') == 3 * num(t0, 'BKB') and
+          num(t1, 'Damage') == num(t0, 'Damage') and num(t1, 'Angle') == num(t0, 'Angle') and
+          num(h1, 'KBG') == 3 * num(h0, 'KBG') and num(h1, 'BKB') == 3 * num(h0, 'BKB'))
+    check('K: v28 its knockback x 3 at 0 / 50 / 100 %% (weight 100): %s' % '; '.join(
+        '%d %%: %.1f -> %.1f (x %.2f), the launch\'s X travel %.0f -> %.0f' % (p, a, b, b / a, x0, x1)
+        for p, a, b, x0, x1 in rows), all(abs(b / a - 3.0) < 0.03 for _p, a, b, _x, _y in rows))
+
+
+# ---------------------------------------------------------------- M (v28): the held fighter on his fist
+def hold_motion_checks(c, pac, vbn):
+    import numpy as np
+    import omo
+    import gigamac_up_special as U
+    d = dict(omo.pac_read(pac))
+    bones = omo.vbn_read(vbn)
+    o = omo.Omo(d[U.PAC_HOLD])
+    sc = U.MODEL_SCALE
+    body = U.VICTIM_BODY / sc
+
+    def at(o, f):
+        w = omo.world(o, bones, f)
+        th = np.array(w['ThrowN'])[:3, 3]
+        g = (np.array(w[U.HOLD_BONE]) @ np.array(list(U.HOLD_CENTRE) + [1.0]))[:3]
+        hb = np.array(w[U.HOLD_BONE])[:3, 3]
+        return th, g, hb
+    check('M: 0x275 %d frames (the lead-in %d + the loop %d), the test\'s LEN %d' % (
+        o.frames, U.HOLD_IN, len(U.HOLD_FRAMES), LEN[0x275]), o.frames == LEN[0x275] == U.HOLD_IN + len(U.HOLD_FRAMES))
+    err, bone = [], []
+    for f in range(U.HOLD_IN, o.frames):
+        th, g, hb = at(o, f)
+        err.append(float(np.hypot(th[1] + body - g[1], th[2] - g[2])) * sc)
+        bone.append(float(np.hypot(th[1] + body - hb[1], th[2] - hb[2])) * sc)
+    check('M: v28 the loop (frames %d - %d): the held fighter\'s body (ThrowN + %.0f) on the forearm and glove every '
+          'frame (off by at most %.3f), %.1f - %.1f from the hand bone %s (in game units; depth 0)' % (
+              U.HOLD_IN, o.frames - 1, U.VICTIM_BODY, max(err), min(bone), max(bone), U.HOLD_BONE),
+          max(err) < 0.05 and max(bone) < 3.0)
+    th0 = at(o, 0)[0] * sc
+    path = [at(o, f)[0] * sc for f in range(U.HOLD_IN + 1)]
+    steps = [float(np.linalg.norm(b - a)) for a, b in zip(path, path[1:])]
+    check('M: v28 the lead-in: ThrowN from the MSC\'s grab point (%.1f ahead, %.1f up: where the catch holds a target) '
+          'to the glove in %d even steps (%s), no snap' % (th0[2], th0[1], U.HOLD_IN,
+                                                          ', '.join('%.1f' % x for x in steps)),
+          abs(th0[2] - 13.0) < 0.05 and abs(th0[1] - 2.7) < 0.05 and max(steps) - min(steps) < 0.5 and
+          max(steps) < 6.0)
+    fo = omo.Omo(d[U.PAC_FINISH])
+    th, g, _hb = at(fo, 0)
+    t1 = at(fo, 1)[0] * sc
+    check('M: v28 the finisher: ThrowN on the glove on frame 0 (%.2f off), at the bury point from frame 1 (%.1f ahead, '
+          '%.1f up: the MSC\'s %.0f on his floor)' % (float(np.hypot(th[1] + body - g[1], th[2] - g[2])) * sc, t1[2],
+                                                    t1[1], BURY_X),
+          float(np.hypot(th[1] + body - g[1], th[2] - g[2])) < 0.05 and abs(t1[2] - BURY_X) < 0.05 and
+          abs(t1[1]) < 0.05 and all(np.allclose(at(fo, f)[0], at(fo, 1)[0], atol=1e-3) for f in range(1, fo.frames)))
+    wo = omo.Omo(d[U.PAC_WEAK])
+    w0 = at(wo, 0)[0]
+    h4 = at(o, U.HOLD_IN)[0]
+    check('M: v28 the weak throw: ThrowN on frame 0 the hold\'s (the glove at the loop\'s first frame), then to ThrowF\'s '
+          'over %d frames' % U.WEAK_BLEND, np.allclose(w0, h4, atol=1e-3))
+    # in the game: his position + facing x ThrowN, frame by frame through the MSC's hold (the bounce, the loop
+    # restarting at gm_uh_hold_in()), both facings
+    for lr in (1.0, -1.0):
+        s, tr = hold_from(c, lr=lr)
+        tr = urun(s, 40)
+        offs, mfs = [], []
+        for r in tr:
+            if r['mot'] != 0x275:
+                continue
+            f = int(round(r['mf']))
+            mfs.append(f)
+            th, g, hb = at(o, f)
+            vx, vy = r['x'] + lr * th[2] * sc, r['y'] + th[1] * sc + U.VICTIM_BODY
+            gx, gy = r['x'] + lr * g[2] * sc, r['y'] + g[1] * sc
+            offs.append(math.hypot(vx - gx, vy - gy))
+        rs = [mfs[i] for i in range(1, len(mfs)) if mfs[i] < mfs[i - 1]]
+        check('M: v28 facing %s, 40 frames of the hold (the bounce up and the fall): the held fighter\'s body within %.2f '
+              'of the glove on every loop frame, the loop restarting at frame %s (never the lead-in again)' % (
+                  'right' if lr > 0 else 'left', max(offs[U.HOLD_IN:]) if len(offs) > U.HOLD_IN else -1,
+                  sorted(set(rs))),
+              len(offs) > 20 and max(offs[U.HOLD_IN:]) < 0.05 and set(rs) == {U.HOLD_IN})
 
 # ---------------------------------------------------------------- S / N: the other grabs
 def other_grab_checks(c):
@@ -590,6 +1158,19 @@ def other_grab_checks(c):
 
 def main():
     a = sys.argv[1:]
+    v27 = weak = pac = None
+    if '--v27' in a:
+        i = a.index('--v27')
+        v27 = a[i + 1:i + 3]
+        del a[i:i + 3]
+    if '--weak' in a:
+        i = a.index('--weak')
+        weak = a[i + 1:i + 4]
+        del a[i:i + 4]
+    if '--pac' in a:
+        i = a.index('--pac')
+        pac = a[i + 1:i + 3]
+        del a[i:i + 3]
     if len(a) not in (1, 2):
         sys.exit(__doc__)
     sp.MSC = a[0]
@@ -602,8 +1183,24 @@ def main():
     wave_checks(c)
     print('== E: the targets, the suction, the catch')
     target_checks(c)
+    print('== R: the in-game failure (v28): the shockwave into the grab')
+    repro_checks(c, v27)
+    print('== T: hit, hitlag, launch, pull, catch (v28)')
+    timeline_checks(c)
+    print('== D: the leap\'s reach (v28: x 1.2)')
+    reach_checks(c, v27)
+    print('== G: the whiff\'s landing lag (v28)')
+    landing_checks(c)
     print('== H: the hold')
     hold_checks(c)
+    print('== F: the finisher\'s end lag (v28)')
+    finisher_checks(c)
+    if weak:
+        print('== K: the weak throw\'s knockback (v28)')
+        weak_kb_checks(*weak)
+    if pac:
+        print('== M: the held fighter on his fist (v28)')
+        hold_motion_checks(c, *pac)
     print('== S / N: the other grabs')
     other_grab_checks(c)
     print('%d failed' % len(FAILS))
