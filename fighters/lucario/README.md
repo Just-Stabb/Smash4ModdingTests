@@ -1,0 +1,112 @@
+# Lucario (`lucario`, kind `0x1E`)
+
+`lucario.c` is decompiled from the user's `lucario.mscsb` (sha1 `55bcaf53...`; mscdec, its strings put back as the
+file has them, the universal mechanics' functions named: `rolloff_start_frame` ... `rolloff_hold_update`). Unchanged it
+compiles back to the user's file byte for byte. Rebuild:
+
+    python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/lucario/lucario.c -o build/lucario.mscsb
+
+Trait **Normal** (`docs/character-traits.md`, `kirby_copy_trait()` in `fighters/kirby/kirby.c`). The user's script
+already has the universal mechanics (roll-off with Hero's momentum, speed 2.2 / air x1.0, reverse tilts, tilts / down
+smash / shield out of run). Mega Lucario (`0x3D`, his transformation): `fighters/lucariom/README.md`.
+
+## Aura Charges: how the user's mod works
+
+Read from his ACMD (`expression.bin` / `game.bin` of the user's mod) and MSC:
+
+- **The count** is int `0x100000AC` = level x 10. Nothing else holds it.
+- **The taunt** (`appealhir`, expression.bin) adds 10 at frame 65. At 100 (level
+  10) it instead sets it to 0 at frame 1 and runs `Terminate_Instance` at frame 36: the kind switch to Mega Lucario
+  (`lucariom`, "Level 11"). His Final Smash (`final`) also transforms.
+- **Every move** tests it (`Int_Var_Compare >=` thresholds) for bigger / stronger versions. The level-4 branch also sets
+  fighter_param values (`0x13000022` jumps +1, `0x300000B` run speed 2.0, `0x1300000C` jumpsquat 3). Left as they are.
+- **Reset:** a KO sets the fighter up again, and with it every int: the count went to 0 at every stock. The switch to
+  Mega Lucario is another object (his own WorkModule, 0x100000AC from 0), and the switch back at his KO is a new
+  Lucario: nothing carried across.
+
+## The changes (`lucario_aura_update()`, end of `lucario.c`, called at the end of `func_82`)
+
+`func_82` is global14, run every frame (hitlag included) after the status shift (global4 the status, global8 1 on the
+frame it changed). The aura block is a few small functions at the end of the file, all marked; the only line changed in
+the original code is that call.
+
+1. **Transform keeps the charges.** The level lives in `aura_level` and is written back to 0x100000AC (x 10) every
+   frame, so the ACMD reads it as before. The taunt's +10 (0x100000AC = 10 x level + 10) raises it; the taunt at 10
+   setting 0 makes it 11 (LVL MAX), kept through the switch: Mega Lucario reads 110. If he is still Lucario 20 frames
+   out of the taunt (the transform was cut off) it goes back to 10.
+2. **Tumble costs charges.** Entering DamageFly (`0x47`) or DamageFlyRoll (`0x48`) counts when he was not in hitstun 5
+   frames before (`aura_hist` bit 4: a damage status `0x45`-`0x4B` with hitstun frames, int `0x1000003E`, left). Every
+   3rd counted tumble: -1 level, not below 0. The count starts again every stock. As Mega Lucario too
+   (`megalucario_aura_update()`): 11 -> 10, he stays Mega.
+3. **Stock loss halves.** In Dead (`0xB1`) / Rebirth (`0xB2`): level / 2 rounded down (11 -> 5, 5 -> 2, 1 -> 0), the
+   tumble count to 0, once per KO (a 10-frame countdown kept with the level, so Mega's Dead and Lucario's Rebirth, or a
+   stale frame between, halve once). Mega Lucario still ends at the stock loss (the game's own).
+4. **HUD:** the damage panel shows the aura image and the level (below).
+
+Settings: `aura_max()` 11, `aura_tumble_every()` 3, `aura_hitstun_mask()` 0x10 (5 frames ago).
+
+### Where the level is kept: PLAYER_KEEP (new user variable 0x0F0003CF, the executable)
+
+Neither a KO nor the kind switch keeps any MSC or ACMD value, so the level, the tumble count and the KO countdown are
+kept by the executable: PLAYER_KEEP, a float per player (fighter manager entry), whatever form asks, kept through KOs
+and the switch, emptied (0) by the game's clear-all (match start, match end or quit, rematch, training reset).
+Encoding: `1 + level + 16 x tumbles + 64 x KO countdown` (0 = nothing kept). `aura_load()` / `aura_save()` read and
+write it (`WorkModuleF(0, 0x0f0003cf)` / `WorkModule(0, value, 0x0f0003cf)`) every frame. On the first frame it writes
+1 if it reads 0 and reads it back: an executable without the cave reads 0 again, and then Lucario's own globals keep the
+level (taunts, tumbles and the halving still work: the globals outlive a KO; Mega Lucario then starts at 0 and leaves
+0x100000AC alone). Documented in Sm4shCommand (New_Var's help, examples 10 - 12) and `docs/acmd-extra-commands.md`.
+
+## Executable (`tools/lucario_cave.py`, `tools/lucario_cave.c`)
+
+Built on GigaMac v24's `cross_f.rpx` (sha1 `d23e83f5...`), the newest shipped executable: it carries Greninja's gkb20
+cave byte for byte (and Mewtwo's panel hook, the clear-all chain, hv_var's variables), so one executable has every
+feature. Region `lucario` `0x04C1A000`-`0x04C1B000` (`tools/exe_layout.py`; the text grown to it).
+
+    python3 tools/lucario_cave.py --rpx d23e83f5.rpx --out args.txt
+    python3 tools/rpx_patch.py d23e83f5.rpx cross_f.rpx $(cat args.txt)    -> sha1 87ba777c...
+
+- hv_var's `hvv_zero` -> `lk_var_hook` (answers 0x3CF, hands the rest on to Giga Mac's `gf_var` 0x04C19010).
+- the clear-all chain's last `b 0x02FB349C` (0x04BF49DC, Greninja's `gk_clear` tail) -> `lk_clear` -> 0x02FB349C.
+- the damage panel update (InfoGadgetDmg vtable +0x3C): Mewtwo 0x04C10010 -> `lk_panel_hook` 0x04C1A078 -> Cementoss
+  0x04BFC580 -> Greninja -> trait badge -> the game's.
+- Every hooked word is asserted before it is replaced; the cave rebuilds over itself to the same words.
+
+## Aura HUD (`tools/lucario_hud_flx.py`)
+
+The light-blue aura image (`aura_blue_glow_v4.png`, 455 x 547, fitted into 80 x 100) with the level beside it, in the
+damage panel, for Lucario and Mega Lucario (a panel that started as Lucario whose fighter is `0x1E` or `0x3D` now).
+Level 0 - 10 as a number, **MAX** at 11 (LVL MAX). Level 0 is drawn at 55% alpha. The panel reads his
+`0x100000AC / 10` with WorkModule get_int (what the MSC writes every frame).
+
+- `dmg.flx`: clip `lkaura_mc` (child `lknum_mc`, 12 frames: 1 - 11 levels 0 - 10, 12 "MAX") in every panel sprite 1 - 4,
+  hidden (alpha 0) unless the executable shows it; texture slot 139 (`img-00139.nut`, BC3 256 x 256, id 0x2800FE34).
+  Built over Mewtwo v1's dmg (`dmg.flx` sha1 `6db641fd...`, the newest shipped: Greninja's, the trait badge's and
+  Cementoss's work in it), every other file unchanged.
+- Number: white to ice blue, dark navy outline, sky-blue glow (the image's colours), the percent's heavy italic.
+
+    python3 tools/lucario_hud_flx.py MEWTWO_V1_DMG_DIR aura_blue_glow_v4.png OUT_DIR
+
+## Tests
+
+- `tools/lucario_msc_test.py` (31 checks, 0 failures): both built scripts run frame by frame in the repo's MSC VM: taunts,
+  the transform (and a cut-off one), tumbles (the 5-frame rule, combos, DamageFlyRoll, the floor, per stock), as Mega,
+  the halving (Dead / Rebirth, Mega -> Lucario, a stale frame), a training reset, no executable.
+- `tools/lucario_cave_test.py MASTER.rpx PATCHED.rpx` (unicorn, 41 / 0): the words, the chains, a rebuild, PLAYER_KEEP
+  through the game's real user_entry, the clear, the panel (shown / hidden / frame / alpha).
+- `tools/lucario_hud_test.py` (27 / 0): the clips, frames, texture, other files unchanged.
+- `tools/msc_stack_check.py`: 0 stack problems; globals 73 of 128 (lucariom 72, kirby 118).
+- Byte-identical rebuilds of lucario / lucariom / kirby, and the original scripts' functions unchanged but `func_82`.
+
+## Unconfirmed (not tried in game)
+
+- The 5-frame rule is applied literally: hitstun exactly 5 frames before blocks the count; hitstun only 1 - 4 frames
+  before (a hit that tumbles him straight out of a short flinch) still counts. The frame order of the status shift and
+  `func_82` (one frame either way) is read from the code, not seen.
+- The kind switch's timing (Lucario's last frame, Mega's first) is covered by the countdown and the taunt check, not
+  watched in game.
+- The level-4 fighter_param bonuses (extra jump, run speed, jumpsquat) are the user's ACMD's: whether they follow the
+  level down after a halving or a tumble cost is up to that ACMD (unchanged).
+- A transform cut off (hit during the taunt at 10) falls back to 10 after 20 frames; Mega Lucario ending without a KO
+  (none known) would also come back at 10.
+- `0x4B` (a floor bounce) is not counted as a tumble.
+- The HUD assumes Mewtwo v1's dmg is the installed one (the package's replaces it, with everything it had).

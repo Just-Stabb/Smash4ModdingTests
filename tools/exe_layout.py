@@ -7,7 +7,8 @@ update chain (docs/runtime-collision.md section 7, docs/native-notes.md "The rel
 
 The release executable is built in this order: the base (exe_v46z_ui10: every older cave, docs/native-notes.md) ->
 Greninja's cave (tools/gekkouga_clone_cave.py: exe_v46z_gkbN) -> kind 0x48, his weapon kinds and Cementoss's cave
-(tools/cementoss_cave.py: _cemN) -> Mewtwo's cave (tools/mewtwo_cave.py). Each builder takes its addresses from REGIONS
+(tools/cementoss_cave.py: _cemN) -> Mewtwo's cave (tools/mewtwo_cave.py) -> ... -> Giga Mac's (tools/gigamac_exe_build.py)
+-> Lucario's (tools/lucario_cave.py, over GigaMac v24's executable). Each builder takes its addresses from REGIONS
 (an import fails when two regions overlap, so a region that grows has to move the next one here, not in its tool).
 
 The damage panel's update (InfoGadgetDmg's vtable 0x100871D8 + 0x3C, a data word with no relocation) is a chain: each
@@ -60,9 +61,14 @@ REGIONS = [
     ('gigamac_nspec', 0x04C18000, 0x04C19000, 'tools/gigamac_nspec_cave.py',
      'GigaMac v18: the neutral special\'s line (wins every clank, meets every projectile) and body boxes (projectiles '
      'lose on them, the guard mark) for kind 0x49: the clank pass\'s mask test and the clank compare hooked; the text '
-     'grows to here'),    ('gigamac_dspec', 0x04C19000, 0x04C1A000, 'tools/gigamac_dspec_cave.py',
+     'grows to here'),
+    ('gigamac_dspec', 0x04C19000, 0x04C1A000, 'tools/gigamac_dspec_cave.py',
      'GigaMac v23: SLOT_FACE (user variable 0x3CE: turn the fighter in a slot right / left; the down special\'s pull), '
      'hooked on hv_var\'s chain; the text grows to here'),
+    ('lucario', 0x04C1A000, 0x04C1B000, 'tools/lucario_cave.py',
+     'Lucario\'s Aura Charges: PLAYER_KEEP (user variable 0x3CF, a float per player kept through KOs and the form '
+     'change, on hv_var\'s chain; emptied on the clear-all chain) and the damage panel\'s aura level (under Mewtwo\'s '
+     'hook); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

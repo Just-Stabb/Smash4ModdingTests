@@ -1125,7 +1125,7 @@ with a name of your own. The name then works in every variable parameter of ever
   `WorkModule(0 / 7, value, ID)` write it. Give the variable a fixed `Slot` for this. MSC needs no `New_Var`: an
   undeclared slot reads 0 until written and keeps what is written (Kirby's Hero copy keeps its state in slots
   0x39B-0x3BF this way); `New_Var` only sets the starting value and the int type.
-- **IDs:** `0x0F000380`–`0x0F0003BF`. `0x0F0003C0`–`0x0F0003C8` are the stick angles and rotation (exe_v43, "Variables in Extra hitboxes"); `0x0F0003C9` `BUFFER_CLEAR` (exe_v46l); `0x0F0003CA`–`3CD` the resets' MSC selection (exe_v46w, "Variable resets"); `0x0F0003D0`–`3DA` Line_Test's (exe_v46v_line); the rest still read 0.
+- **IDs:** `0x0F000380`–`0x0F0003BF`. `0x0F0003C0`–`0x0F0003C8` are the stick angles and rotation (exe_v43, "Variables in Extra hitboxes"); `0x0F0003C9` `BUFFER_CLEAR` (exe_v46l); `0x0F0003CA`–`3CD` the resets' MSC selection (exe_v46w, "Variable resets"); `0x0F0003CF` `PLAYER_KEEP` (Lucario's aura executable, below); `0x0F0003D0`–`3DA` Line_Test's (exe_v46v_line); the rest still read 0.
 
 ### Names in Sm4shCommand
 
@@ -1291,6 +1291,7 @@ nothing in this game: its handler is empty. Add by `SUB_FLOAT_2` of a variable h
 | `0x0F000340`–`37F` | `SLOT1_SHARED_0`–`SLOT8_SHARED_7` | `VAR_24`–`VAR_31` of the fighter in that player slot (below) | set it |
 | `0x0F000380`–`3BF` | your `New_Var` names (slots 0–63; exe_v40) | the value (int or float commands) | set it (an int one keeps whole numbers) |
 | `0x0F0003CA`–`3CD` | `VAR_RESET_ID`, `VAR_RESET_VALUE`, `VAR_RESET_OWNER`, `VAR_RESET` (exe_v46w) | the selection; `VAR_RESET`: the picked variable's reset mask | pick a variable (its index), its value, its owner; `VAR_RESET` sets its reset ("Variable resets") |
+| `0x0F0003CF` | `PLAYER_KEEP` (Lucario's aura executable: `tools/lucario_cave.py`) | the player's kept value: one float per player slot, the same for every form of that fighter (Lucario / Mega Lucario), kept through KOs; 0 after the clear-all (match start / end, rematch, training reset); an article reads 0 | set it (a fighter's only; Lucario's MSC keeps his aura charges in it: `fighters/lucario/README.md`) |
 
 ### Shared variables (another fighter's)
 

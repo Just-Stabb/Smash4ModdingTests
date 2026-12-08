@@ -72889,6 +72889,7 @@ int kirby_copy_trait(int kind)
     if (kind == 0x1c) { return trait_strike(); }    // King Dedede
     if (kind == 0x2d) { return trait_shooter(); }   // Duck Hunt
     if (kind == 0x49) { return trait_juggernaut(); } // Giga Mac (gigamac, new kind, Little Mac base; granted as Little Mac's copy, "Giga Mac copy" at the end)
+    if (kind == 0x1e) { return trait_normal(); }    // Lucario
     return trait_normal();                       // not listed yet
 }
 

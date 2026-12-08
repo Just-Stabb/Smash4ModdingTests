@@ -1,6 +1,8 @@
 # Mega Lucario (lucariom)
 
-`lucariom.c` is decompiled from the user's `lucariom.mscsb` (mscdec) and rebuilt with:
+`lucariom.c` is decompiled from the user's `lucariom.mscsb` (mscdec) and rebuilt with (it now also has the universal
+mechanics, `tools/universal_mechanics.py`, as the user's current file `51c220ef...` has them: unchanged it compiles back
+to that file byte for byte):
 
     python3 tools/msclang/msclang.py -x tools/mscinfo.xml fighters/lucariom/lucariom.c -o build/lucariom.mscsb
 
@@ -59,3 +61,16 @@ Grab immunity: still there with the Final Smash state disabled every frame; not 
 - Grab immunity: native caves from `tools/transform_grab_cave.py` (fighter kinds 0x3A-0x3D
   are grabbable outside the special common statuses 0x139-0x151), confirmed for Mega Lucario.
   See `docs/native-notes.md`.
+
+## Aura Charges (`megalucario_aura_update()`, end of the file, called at the end of `func_82`)
+
+Lucario's aura level carries into Mega Lucario and back (`fighters/lucario/README.md`, "Aura Charges"): the same
+functions as Lucario's (`aura_load` / `aura_save` / `aura_ko_update` / `aura_tumble_update`, marked), the level kept in
+the executable's PLAYER_KEEP (user variable `0x0F0003CF`, one per player, shared by both forms). Every frame he writes
+level x 10 to `0x100000AC` (110 at LVL MAX), so his ACMD and the damage panel read it.
+
+- Tumble: entering DamageFly / DamageFlyRoll when not in hitstun 5 frames before counts; every 3rd -1 level (11 -> 10:
+  he stays Mega Lucario).
+- KO: Dead / Rebirth halve the level once (11 -> 5); Mega Lucario ends there as before, Lucario respawns with it.
+- Without the executable (PLAYER_KEEP reads 0) he leaves `0x100000AC` alone (nothing to carry it in).
+- Tests: `tools/lucario_msc_test.py` (both scripts), `msc_stack_check` 0 problems, globals 72 of 128.

@@ -36,6 +36,7 @@ Traits: **Rush**, **Shooter**, **Strike**, **Juggernaut**, **Normal**, **Technic
 | King Dedede | `0x1C` | Strike |
 | Duck Hunt | `0x2D` | Shooter |
 | Giga Mac (`gigamac`, kind `0x49`, Little Mac base, GigaMac v3; Kirby copies him as Little Mac's copy with his own hitboxes: `fighters/gigamac/README.md`. The transformation kind `0x3C` is Little Mac's Final Smash again, not copyable) | `0x49` | Juggernaut |
+| Lucario (Mega Lucario `0x3D` is his transformation, not copyable) | `0x1E` | Normal |
 
 Kirby himself (no copy) has no trait. A copied character that isn't listed counts as Normal.
 Kind IDs: `reference/fighter_param_attributes.csv` (CharID column) or the copy kind int `0x100000A4`.

@@ -1171,6 +1171,12 @@ A block with a problem is skipped and reported in the log at startup.
   Mac Platinum's four scripts (PlatinumTapR / HoldR / TapL / HoldL, with their "->" animation lines) and the down
   special's slots in ModAnimNames.txt. Rebuilt (xbuild, 0 errors); `new_var_test.cs`: every New Commands example compiles
   and round-trips (Rotation_Set's 7 with SLOT_FACE), 62 commands with help.
+- Lucario's Aura Charges (data only, no code change: Events.cfg, param_labels.json, Aliases/variables.txt, the
+  position-variable tooltips): PLAYER_KEEP (0x0F0003CF, a float per player kept through KOs and form changes; Lucario's
+  aura executable: tools/lucario_cave.py) named in the aliases and tooltips and documented in New_Var's help (examples
+  10 - 12), the Variables overview and the New Commands overview. Rebuilt (xbuild, 0 errors); `new_var_test.cs` (body:
+  Lucario's): every New Commands example compiles and round-trips (New_Var's 12), 324 ok / 1 failure, the effect.bin
+  else-if count, which is the body's (Lucario's effect.bin has none of the 5 chains the check expects).
 - v1.4.10 (Mono, the same `new_var_test.cs`, counts updated): Events.cfg loads with no errors (620 commands, 36 with help); Gravity_Set's 4 examples (its `GRAVITY` alias included) compile and round-trip; everything below still passes (134 checks, 0 failures).
 - v1.4.9 (Mono, `new_var_test.cs`): Events.cfg loads with no errors (619 commands, 9 group help blocks, 35 commands with
   help); New_Var's bytes, text and round trip; defaults, positional and numeric forms, a name used above its

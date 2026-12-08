@@ -138,7 +138,8 @@ GROUP_HELP = {
         '(0x0F0003C0-3C5: the stick\'s angle along the facing / on screen, in degrees, and how far it is pushed), '
         'ROT_X / ROT_Y / ROT_Z (0x0F0003C6-3C8: the rotation in degrees; read only; exe_v43), SLOT_FACE (0x0F0003CE, '
         'write +n / -n: the fighter in player slot n faces right / left; Giga Mac v23\'s executable: Rotation_Set\'s '
-        'help). SLOT1_SHARED_0-SLOT8_SHARED_7 are VAR_24-VAR_31 of the fighter in that player slot, '
+        'help), PLAYER_KEEP (0x0F0003CF, a float per player kept through KOs and form changes; Lucario\'s aura '
+        'executable: New_Var\'s help). SLOT1_SHARED_0-SLOT8_SHARED_7 are VAR_24-VAR_31 of the fighter in that player slot, '
         'so another object can leave values there for it.',
         'More, with your own names: New_Var(Name=charge, Type=int, Initial=0) gives up to 64 more per object (Variables '
         'group), and those work with SET_INT / ADD_INT / INC_INT / Int_Var_Compare too.',
@@ -4625,3 +4626,77 @@ EXAMPLES['Hitbox_KB_Limit'] = [
 for _short in ('Extra_Special_Hitbox', 'Extra_Extended_Special_Hitbox'):
     GROUP[_short + '_KB'] = GROUP[_short]
     HELP[_short + '_KB'] = HELP[_short]
+
+# --- Lucario's Aura Charges (tools/lucario_cave.py, built on GigaMac v24's d23e83f5): PLAYER_KEEP -------------------------
+# No command changed: SET_FLOAT / SUB_FLOAT_2 / Float_Var_Compare (and MSC's WorkModule) take the new ID 0x0F0003CF.
+_ov = GROUP_HELP[NEW_GROUP]
+_ov[_ov.index('## More'):_ov.index('## More')] = [
+    '## PLAYER_KEEP (Lucario\'s aura executable)',
+    'PLAYER_KEEP (0x0F0003CF): a float per player that no KO and no form change resets (Lucario\'s aura charges keep '
+    'their level in it through Mega Lucario and back). SET_FLOAT, SUB_FLOAT_2 and Float_Var_Compare are unchanged: '
+    'they take this ID. See New_Var\'s help (group "Variables").',
+    '',
+]
+HELP['New_Var'][-2:-2] = [
+    '## A value kept through KOs and form changes: PLAYER_KEEP (new variable, Lucario\'s aura executable)',
+    'Every variable above (VAR_n, a New_Var name with any Scope) belongs to one object: a KO sets the fighter up again '
+    '(its variables back to 0 / Initial), and a form change (Lucario into Mega Lucario, a Final Smash transformation) '
+    'is another object with variables of its own. PLAYER_KEEP (0x0F0003CF, a float; tools/lucario_cave.py) is kept '
+    'outside the objects, one per player:',
+    '- Every form of the fighter in that player slot reads and writes the same value: what Lucario writes, Mega Lucario '
+    'reads, and back. (The other kind switches, Bowser / Giga Bowser and Wario / Wario-Man, work the same way: not tested '
+    'in game.)',
+    '- No KO, respawn or status touches it: it holds for the whole match, every stock.',
+    '- It is emptied (0) by the game\'s clear-all: match start, match end or quit, a rematch, a training-mode reset.',
+    '- A fighter\'s only: a script of an article (projectile) reads 0 and its writes do nothing (it isn\'t its owner\'s).',
+    '- Floats: SET_FLOAT writes it, SUB_FLOAT_2 adds to it (a variable holding the negative step), Float_Var_Compare '
+    'tests it. MSC: WorkModule(0, value, 0x0F0003CF) writes, WorkModuleF(0, 0x0F0003CF) reads.',
+    '- Lucario\'s MSC keeps his aura charges in it (1 + level + 16 x tumbles + 64 x a KO countdown: '
+    'fighters/lucario/README.md): leave it alone in Lucario\'s and Mega Lucario\'s scripts. Any other fighter may use it '
+    'freely: each player has his own.',
+    '- On any other executable it reads 0 and a write does nothing (no crash). Lucario\'s MSC uses that to tell: it '
+    'writes 1 and reads it back.',
+    'Needs Lucario\'s aura executable (cross_f.rpx with tools/lucario_cave.py\'s cave: GigaMac v24\'s executable plus '
+    'it). The Hitbox Viewer doesn\'t simulate it (it only acts in game).',
+    '',
+]
+_k = sum(1 for _l in EXAMPLES['New_Var'] if _l.startswith('// Example'))
+EXAMPLES['New_Var'] = EXAMPLES['New_Var'] + [
+    '',
+    '// Example %d (PLAYER_KEEP, Lucario\'s aura executable): a counter kept through every KO. Each taunt adds 1 (VAR_0' % (
+        _k + 1),
+    '// holds -1: SUB_FLOAT_2 of it adds 1), up to 3',
+    'FRAME(Frames=30)',
+    'Float_Var_Compare(Variable=PLAYER_KEEP, Method=4, Value=3)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=-1, Variable=VAR_0)',
+    '    SUB_FLOAT_2(Variable=PLAYER_KEEP, SourceVariable=VAR_0)',
+    '}',
+    '',
+    '// Example %d (PLAYER_KEEP): an attack that grows with that counter (kept from earlier stocks), and spends it' % (
+        _k + 2),
+    'FRAME(Frames=12)',
+    'Float_Var_Compare(Variable=PLAYER_KEEP, Method=3, Value=3)',
+    'True(Offset=0){',
+    '    ' + _hitbox('Hitbox', Damage=18, BKB=60, Size=8, Z=10),
+    '    SET_FLOAT(Value=0, Variable=PLAYER_KEEP)',
+    '}',
+    'Else(Offset=0){',
+    '    ' + _hitbox('Hitbox', Damage=9, Size=6, Z=10),
+    '}',
+    'WAIT(Frames=3)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example %d (PLAYER_KEEP): is the executable there? It reads 0 without it: write 1, read it back (VAR_1 = 1' % (
+        _k + 3),
+    '// with it). A fresh match starts at 0, so 0 can mean "nothing kept yet" as well: keep values 1 and up',
+    'Float_Var_Compare(Variable=PLAYER_KEEP, Method=0, Value=0)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=1, Variable=PLAYER_KEEP)',
+    '}',
+    'SET_FLOAT(Value=0, Variable=VAR_1)',
+    'Float_Var_Compare(Variable=PLAYER_KEEP, Method=5, Value=0)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=1, Variable=VAR_1)',
+    '}',
+]

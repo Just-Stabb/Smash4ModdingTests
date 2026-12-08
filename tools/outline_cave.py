@@ -92,7 +92,7 @@ NC_TARGET = 0x04B98A00          # acmd_ext_cave.py's nc_target(r3 accessor, r4 t
 NC_TARGET_SIG = (0x2C040000, 0x40820008, 0x4E800020, 0x9421FFE0)
 FIGHTER_SM_VT = 0x1012D42C      # the fighters' StatusModule vtable (var_reset_cave.py)
 DEAD = 0xB1                     # the fighters' dead status kind
-CAVES_LO, CAVES_HI = 0x04B70000, 0x04C00000
+CAVES_LO, CAVES_HI = 0x04B70000, 0x04C20000   # the caves' text (tools/exe_layout.py: Lucario's clear at 0x04C1A000)
 DIAG_EVERY = 30
 
 
