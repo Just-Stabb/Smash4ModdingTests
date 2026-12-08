@@ -83,6 +83,9 @@ Level 0 - 10 as a number, **MAX** at 11 (LVL MAX). Level 0 is drawn at 55% alpha
   Built over Mewtwo v1's dmg (`dmg.flx` sha1 `6db641fd...`, the newest shipped: Greninja's, the trait badge's and
   Cementoss's work in it), every other file unchanged.
 - Number: white to ice blue, dark navy outline, sky-blue glow (the image's colours), the percent's heavy italic.
+- v1.1 (the user's feedback: the text closer to the icon and lower, nearer its base): the number's left edge 8 units
+  into the image's right margin (`NUM_GAP` -8, was +2) and its centre 14 below the image's centre (`NUM_Y`, was 4): its
+  bottom near the figure's feet, MAX still clear of the percent in every panel layout. Only `dmg.flx` changes.
 
     python3 tools/lucario_hud_flx.py MEWTWO_V1_DMG_DIR aura_blue_glow_v4.png OUT_DIR
 

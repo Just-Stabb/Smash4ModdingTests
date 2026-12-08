@@ -66,6 +66,11 @@ def main():
     nums = [p for p in kp if f.instance_name(p) == 'lknum_mc']
     check('lkaura_mc: the icon image and lknum_mc', (imgs, len(nums)), (['inf_dmg_lk_icon'], 1))
     ns = nums[0].char
+    nm = f.transforms[nums[0].xform].matrix()
+    check('lknum_mc: placed NUM_GAP right of the image, NUM_Y below its centre (v1.1: -8, 14)',
+          (round(nm[4], 3), round(nm[5], 3)), (round(H.ICON_W / 2 + H.NUM_GAP, 3), round(H.NUM_Y, 3)))
+    check('lknum_mc: the number\'s bottom in the image\'s lower half, above its base (v1.1: nearer the base)',
+          0 < H.NUM_Y + H.NUM_H / 2 <= H.ICON_H / 2, True)
     frames = []
     for fr in range(f.sprites[ns].nframes):
         frames += [f.images[f.places[pi].char] for pi in f.frame_key(ns, fr).places]
