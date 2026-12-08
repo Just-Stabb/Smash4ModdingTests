@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0139 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0140 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -41,6 +41,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0137-smash4-net-auto-delay.patch` | Run 78's N4 (0136, both sides' files and a clip of the guest's window): no desync, "Mario was somewhat less choppy but DK seemed about the same". 0136 cut the batches to 27 % of the guest's frames (1030) and 10 % of the host's (391), all real mispredictions of the other player (the guest's of DK's tape stick, the host's of Mario), 21 % / 34 % of them changing the game's state; the clip shows the fighters now and then a frame behind at a batch's present (Mario 24 % against 8 %), so Mario (local on the guest) got better with fewer batches while DK, the guest's remote fighter, is corrected by each of them. The rate left is the link's: delay 2 frames against a one-way trip of about 3.5. `CEMU_SMASH4_NET_DELAY=auto` (the default): when the window opens each side raises its delay to its one-way trip in frames (GekkoNet's round trip), 2 - `CEMU_SMASH4_NET_DELAY_MAX` (4); a number fixes it (the A/B: `N4F_host.bat` / `N4F_join.bat`, 2). Counted: `[net] 0137: input delay ...` at the decision and `[net] ... 0137:` every 600 frames (corrections by what the other inputs changed and how many changed the state, G lines taken again / differing, rollbacks by depth); the hello's patch list 0101-0137 |
 | `patches/0138-smash4-delay-before-go-n4k.patch` | Run 79's N4F (delay 2) and N4T (frame tag), both "still choppy", no desync: N4F as run 78 (guest 1030 corrections, host 394), N4T 2512 / 2447. 0137's two faults the logs show: the window opens at RB_FROM (frame 240, 20 frames after GO), so `auto` would raise the delay after GO (2 inputs left out); a correction bringing the same records (frame tag only) was counted as buttons. Now the delay is decided at the session's first frames once GekkoNet has a round trip (before GO), and those corrections have their own count. N4K (`N4K_host.bat` / `N4K_join.bat`): run 72's draw path (`CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`) with 0131's node guard and 0133's walk check on, said at start (`[rb] 0138: the draw path: ...`); the hello's patch list 0101-0138 |
 | `patches/0139-smash4-orca-delay-press-probe-ties.patch` | Run 82's N6A / N6B (0138, the delay cap raised to 8): no desync, "very smooth visually but the input delay was high" (5 - 7 frames). `CEMU_SMASH4_NET_DELAY=auto` now takes Orca's rule: the fewest frames, `CEMU_SMASH4_NET_DELAY_MIN` (1) - `CEMU_SMASH4_NET_DELAY_MAX` (6, was 4), that leave at most `CEMU_SMASH4_NET_ROLLBACK_MARGIN` (1.75, 0: run 82's rule) frames of the one-way trip to rollbacks (run 82's trips: 4 - 5 instead of 5 - 7), decided before GO as 0138 does. The press-to-use probe (read only): each press from rest this side sends, matched to the frame the game's frames-since-press counter (ControlModule's struct +0x51 + 2 n) goes back to 0 (`[net] 0139: press N: ...`, a 600-frame summary with the path to the screen): delay D gives D + 1 frames plus the game's own. `CEMU_SMASH4_RB_HEAP_CHECK=ties` (the default in a netplay game session): 0023's walk before a restore on the first restore and every `CEMU_SMASH4_RB_HEAP_WALK_EVERY`-th (30), 0025's ties checked at their blocks (about 0.9 ms less a rollback); the hello's patch list 0101-0139; run 83's bats N7A / N7B / N7C |
+| `patches/0140-smash4-actor-bone-buffers.patch` | Run 83's N7A guest (0139) crashed at frame 2874 (pc 0, lr 0x037168CC, at a live save): NU::ActorObject's destructor released its per-bone parameter buffers (+0x9C, the loop 0x03716870) and one had the vtable word 0xFFFFFFFC, at an address that was an instance 0046 tore down at 2712 and 0060 deleted. Guards at the loop's vtable read (0x037168BC) and the whole-model buffer's (0x03716AD0) leave such an object (counted, the first 16 logged; `CEMU_SMASH4_RB_BONEBUF_GUARD`), the probe's own calls into the game are named (crash stage, the call, a ring of the instances they let go), every live save checks the per-bone buffers of the ActorObjects the probe knows (`CEMU_SMASH4_RB_BONEBUF_SCAN`), and run 83's head / face lag is probed: the bone-bound parts' buffer stamps and matrices counted per scene render, after a batch apart (`CEMU_SMASH4_RB_BONE_REDO`: `count`, `on` recomputes them after a batch, `0`). Run 84's bats N8A / N8B / N8C (run 83's N7A / N7B / N7C with 0140). |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3791,6 +3792,9 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET_ROLLBACK_MARGIN` | 0 - 6 frames (a decimal), default 1.75 | 0139: the frames of the one-way trip `auto` leaves to rollbacks (Orca's 1.75); 0: the delay covers the whole trip, run 82's rule; anything else: a line, 1.75 |
 | `CEMU_SMASH4_RB_HEAP_CHECK` | `ties` (0139: the default in a netplay game session; `restore` elsewhere), `restore`, `on`, `0` | 0139's `ties`: 0023's whole heap walk before a restore runs on the session's first restore and every `CEMU_SMASH4_RB_HEAP_WALK_EVERY`-th after it; in between 0025's left-out ranges are checked at the block each is tied to (a used block of the tied size, linked both ways in the used chain: the walk's verdict); `restore` keeps the walk before every restore everywhere |
 | `CEMU_SMASH4_RB_HEAP_WALK_EVERY` | 1 - 100000, default 30 | 0139: with `ties`, the whole walk before every Nth restore (1: every one, as `restore`) |
+| `CEMU_SMASH4_RB_BONEBUF_GUARD` | on (default), `0` / `off` | 0140: an ActorObject's per-bone / whole-model parameter buffer whose object isn't one is left, not released (run 83's N7A crash), counted and logged |
+| `CEMU_SMASH4_RB_BONEBUF_SCAN` | on (default), `0` / `off` | 0140: the per-bone buffers of the ActorObjects the probe knows checked at every live save (a bad one logged the first time it is seen) |
+| `CEMU_SMASH4_RB_BONE_REDO` | `count` (default), `on`, `0` / `off` | 0140: the bone-bound parts' buffers (face, eyes) counted per scene render; `on`: after a batch, one whose stamp already holds the render's view is computed again; `0`: not hooked |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
 | `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
@@ -4660,8 +4664,87 @@ sha256 `289fda5daf48c57353e4dac6401c785ffdab87408da0a313894168ec72d85147`, sha1 
 Checked: `patches-applied.txt` ends with `0139-smash4-orca-delay-press-probe-ties.patch`, `built-from-commit.txt` says 0c8a073,
 `bats-included.txt` lists `N7A_*` / `N7B_*` / `N7C_*` (the same bytes as `cemu/phase3/`), `Cemu.exe` carries the hello's `0101-0139`.
 
+### 0140: run 83's N7A crash (a model's per-bone buffers), the head / face lag probe (run 83)
+
+Run 83 (0101 - 0139; N7A: N6B's link, `CEMU_SMASH4_NET_SIM=100,25,2`, `auto`: delays 5 / 4): "the guest crashed after using medal
+repeatedly", and on N7A "DK and Mario were very slightly choppy ... face or head parts would sometimes lag behind slightly"
+(`docs/rollback-phase3.md`, "Run 83's N7A result").
+- **The crash.** The guest's crash report: frame 2874, at a live save ("the probe last at: a save", outside the step, not re-running, 8
+  frames after the restore of 2866), pc 0, lr 0x037168CC, r3 0x417E6F40 (`fffffffc 00000001 00000000 00000100 417cd440 3a37fa40`),
+  r30 0x417EFCDC, r31 1. 0x037168CC follows the bctrl of NU::ActorObject's per-bone parameter buffers' release loop (0x03716870, from the
+  array destructor 0x03716A94, from the ActorObject destructor 0x0370DF98 when its refcount (+0x44) reaches 0 through 0x0370E1DC): r30
+  is the ActorObject 0x417EFC40's +0x9C array (entries of 8 bytes: an NU::ShaderParameterBufferTypeVolatile, vtable 0x102024F0, and a
+  stamp; one per bone of the skeleton), r31 the entry. Entry 1's object has a live buffer's words (refcount 1, size 0x100, its GPU
+  handle and manager) but its vtable word is 0xFFFFFFFC: the call through [vt + 0x14] went to 0. The checksum log's RT line for frame
+  2712 shows 0x417E6F40 was an ActorObject instance 0046 took off a render data it tore down before a restore, which 0060 released 4
+  frames later (deleted): the rendering heap (outside the snapshot) later gave the memory to the buffer, and something still holding
+  the old instance, or a second free, wrote its first word. Who isn't in run 83's files (the minidump holds no guest memory; no "0140"
+  lines then). The save at 2874 is where the probe makes 0020's held teardowns (out of reach), 0021's held releases and 0060's
+  deferred releases, so the destructor most likely ran inside one of them.
+- **The guards.** At the loop's vtable read (0x037168BC, `lwz r8, 0(r3)`, word 0x81030000) and the array destructor's whole-model
+  buffer's (0x03716AD0, `lwz r11, 0(r3)`, 0x81630000) the object is checked (readable, a vtable in the game's read-only data, a release
+  that is code); a bad one is left, not released (one buffer leaked instead of a call into data), counted, and the first 16 logged:
+  `[rb] 0140: an ActorObject's per-bone parameter buffer not released at 0x037168bc (the per-bone loop): entry 1 of N of 0x... (the
+  ActorObject 0x..., NU::ActorObject), its object 0x...: <8 words>: its vtable word isn't the game's (vtable word 0xfffffffc); left as it
+  is; the probe's last there: 0x... was <what> at frame F; 0140's scan saw it bad first at the live save of frame K; inside <the probe's
+  call>; frame F, re-running ..., X ms after the restore of frame R`, and a `# 0140:` checksum-log line. `CEMU_SMASH4_RB_BONEBUF_GUARD`
+  (on; `0` / `off`: not hooked).
+- **The probe's own calls named.** 0020's held teardowns and 0021's held releases (out of reach at a save, or 0046's before a restore)
+  and 0060's deferred releases run under a name: the crash stage "a game release / teardown the probe makes (0140 names it)", the call,
+  its object, model, tag and frame in the crash report (`0140: inside ...`); the instances each lets go are kept in a ring (the last
+  512, with the frame and what let them go), which the guard's and the scan's lines and the crash report look up.
+- **The scan.** At every live save, before the probe's releases (`CEMU_SMASH4_RB_BONEBUF_SCAN`, on; `0` / `off`): the per-bone buffers
+  (and the whole-model one) of every ActorObject the probe knows (instances of render data made in the session, of 0020's held
+  teardowns, 0060's waiting) are checked as the guard does; a bad one is logged the first time it is seen (`[rb] 0140: at the live
+  save of frame K: the ActorObject 0x... (...) has a per-bone parameter buffer that isn't one: entry i of N 0x...: <words>: ...`): with
+  the guard's line that brackets when it went bad.
+- **The head / face lag probe.** A mesh part bound to one bone (a face, eyes, a hat: NU::ModelRenderablePart, vtable 0x10200D00, its
+  draw 0x036DA9C8) is drawn with the ActorObject's per-bone buffer, filled at draw time from the skeleton's world matrix ([actor +
+  0xB4], 0x0370F1C8) times [actor + 0x78] and cached by a stamp: `cmplw r31, r10` at 0x036DAA14 (the entry's +4 against the view);
+  equal, the buffer is drawn as an earlier draw filled it. A part with no bone uses the whole-model buffer the same way (`cmplw r31, r0`
+  at 0x0370FB08). The skinned body takes the skeleton's matrix palette instead, so the face and the body can come from different copies
+  of the pose. Hooked at the two compares and at 0x036DAA64 (the part's LocalToWorld just computed, in r20): per scene render (the
+  render after a batch, 0133's last re-run render, apart) each buffer's first draw, how often its stamp already held the render's view
+  at that first draw (an earlier render's matrix drawn), and each per-bone matrix computed first in a render against the one the render
+  before computed (the same 64 bytes: the bone didn't move), and how many were computed while the logic thread re-ran a batch's frames
+  (0030: a batch runs while the live frame renders; if the skeleton's matrices are the re-run step's then, a face drawn from them shows
+  a re-run frame's pose; the first 8 logged: `[rb] 0140: a bone-bound part's matrix ... computed by the scene render ... while the logic
+  thread re-ran frames A .. B`). `CEMU_SMASH4_RB_BONE_REDO`: `count` (the default: the game's behaviour,
+  counted), `on` (after a batch, a buffer already holding the view at its first draw is computed again), `0` / `off` (not hooked). The
+  first 8 carried after a batch are logged.
+- **The lines.** At start: `[rb] 0140: an ActorObject's per-bone parameter buffers' release (0x03716870, run 83's N7A crash) checked
+  ...; their state at the live saves looked at ...; the bone-bound parts' buffers (face, eyes: run 83's head lag) counted ...`. Every
+  600 frames two lines: `0140: ActorObjects' per-bone parameter buffers: the release loop ... checked C, not released S (T in the
+  session); at the live saves ...: scans, instances (of render data made in the session, of held teardowns, waiting for 0060; not an
+  ActorObject, a bad array), buffers, not one B (new N in the session, the first at frame F), another class, ms avg (max); probe calls
+  named P` and `0140: the bone-bound parts' buffers (CEMU_SMASH4_RB_BONE_REDO=count): scene renders after a batch A, others L; per-bone:
+  draws after a batch / others, first in their render, of them already holding the view (an earlier render's matrix), computed again;
+  matrices computed first in their render, the same 64 bytes as the render before; while the logic thread re-ran a batch; whole-model:
+  ...` (each pair: after a batch / the others).
+- The hello's patch list is `0101-0140`. Run 84's bats: `N8A_*` (N7A again: N6B's link, `auto`), `N8B_*` (N7B: the same link, delay 3),
+  `N8C_*` (N7C: N6A's link, `auto`), each with the three 0140 settings at their defaults written out.
+
+Checked here:
+- `TestBoneBuf0140`: run 83's object (its six words) in entry 1 of a modelled ActorObject: the loop's guard leaves it (the next entry),
+  a live buffer goes through (r8 its vtable), the whole-model guard the same; an object outside MEM2 and one whose release isn't code
+  left too. The ring: the latest of two at an address, the 0x400 bytes after it, nothing before it. The scan over render data made in
+  the session, 0060's waiting and another class: 2 ActorObjects, 5 buffers, 1 bad (first seen at that save, not again), 1 of another
+  class; a count no skeleton has not read; off and outside a session nothing. The crash report's note with run 83's registers names the
+  loop, the entry, the words, what let the address go and the probe call it is in. The bone probe: a first draw, a second draw and
+  another view in the same render, the render after a batch with the stamp holding its view (drawn as before with `count`, computed again
+  with `on`), a live render (not computed again), the same 64 bytes counted, a matrix computed while a batch re-ran counted and logged;
+  the whole-model stamp the same (r27 its displaced addi).
+  The log lines, the install (only on the expected words) and the three settings.
+- Both test files pass, the store test also with AddressSanitizer and UBSan; `run_net_mapping_test.sh` passes; `tools/rollback/*_test.py`
+  pass; `Smash4Probe.cpp` has no warning with `-Wall -Wextra`; 0140 applies after 0101 - 0139 at `29f2f1f` (git tree `d23c116`).
+- Not confirmed here: which holder wrote the stale word (run 84's guard, scan and ring lines are the evidence); that a skipped
+  release has no other effect than one leaked buffer in the game (a buffer whose memory was given to another object is left alone);
+  whether the head lag is the stamp cache at all (the counts say whether bone-bound buffers are drawn from an earlier render after a
+  batch; if they are not, the candidates in `docs/rollback-phase3.md`, "Run 84", are next); what Medal (the clip recorder) did beyond
+  longer stalls.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0139), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0140), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

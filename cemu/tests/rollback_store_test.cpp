@@ -57,7 +57,7 @@
 // not as buttons (TestGame0136's frame mode: the kinds add up to the batches, the same records to its batchesSame).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0139 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0140 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6258,7 +6258,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0139" && build.size() >= 20);
+	CHECK(patches == "0101-0140" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6272,7 +6272,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0139, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0140, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6826,6 +6826,301 @@ static void TestTies0139()
 	s_rbHcWalkEvery = 30;
 	s_rbHcBefore = 0;
 	s_rbMode = RB_OFF;
+}
+// 0140: run 83's N7A guest crashed (pc 0, lr 0x037168CC) in an NU::ActorObject's destructor: its per-bone parameter buffers' release loop
+// (0x03716870) called through an entry whose vtable word was 0xFFFFFFFC (r3 0x417e6f40: fffffffc 00000001 00000000 00000100 417cd440
+// 3a37fa40). The guards at 0x037168BC (the loop) and 0x03716AD0 (the whole-model buffer) leave such an object, the scan at the live saves
+// finds it first, the ring of what the probe let go and the probe's call name it, and the crash report says where it is. Then the bone-bound
+// parts' buffer probe (run 83's head lag): the stamps' and matrices' counts by render, after a batch apart, and CEMU_SMASH4_RB_BONE_REDO=on
+static void TestBoneBuf0140()
+{
+	const uint32 X = 0x417efc40, ARR = X + RB_AB_ARRAY, E = 0x417efe80, BAD = 0x417e6f40, GOOD = 0x417e7000, W = 0x417e7100, OTHER = 0x417e7200;
+	const uint32 VT2 = 0x10208000, NOTX = 0x417e8000, X2 = 0x417e9000, E2 = 0x417e9200, O = A + 0x3800;
+	auto clear = [](uint32 a, uint32 n) { memset(memory_base + a, 0, n); };
+	clear(X, 0x400);
+	clear(BAD, 0x40);
+	clear(GOOD, 0x40);
+	clear(W, 0x40);
+	clear(OTHER, 0x40);
+	clear(X2, 0x400);
+	clear(O, 0x40);
+	clear(NOTX, 0x40);
+	memory_writeU32(RB_AB_ACTOR_VT + 0x14, RB_RD_INST_RELEASE);
+	memory_writeU32(RB_AB_VOLATILE_VT + 0x14, 0x036E769C);
+	memory_writeU32(VT2 + 0x14, 0x03700000);
+	memory_writeU32(X, RB_AB_ACTOR_VT);
+	memory_writeU32(ARR, W);                          // the whole-model buffer
+	memory_writeU32(ARR + 8, E);
+	memory_writeU32(ARR + 0xC, 2);
+	memory_writeU32(E, GOOD);
+	memory_writeU32(E + 8, BAD);
+	const uint32 words[6] = { 0xfffffffc, 1, 0, 0x100, 0x417cd440, 0x3a37fa40 };   // run 83's
+	for (uint32 i = 0; i < 6; i++)
+		memory_writeU32(BAD + i * 4, words[i]);
+	memory_writeU32(GOOD, RB_AB_VOLATILE_VT);
+	memory_writeU32(W, RB_AB_VOLATILE_VT);
+	memory_writeU32(OTHER, VT2);
+	memory_writeU32(NOTX, VT2);
+	memory_writeU32(X2, RB_AB_ACTOR_VT);
+	memory_writeU32(X2 + RB_AB_ARRAY + 8, E2);
+	memory_writeU32(X2 + RB_AB_ARRAY + 0xC, 2);
+	memory_writeU32(E2, GOOD);
+	memory_writeU32(E2 + 8, OTHER);
+	memory_writeU32(O, X);                            // a render data's LOD 0 instance
+	memory_writeU32(O + 0x14, NOTX);                  // LOD 1's: another class
+	s_rbSession = true;
+	s_rbAbSkippedAll = 0;
+	s_rbAbLogged = 0;
+	s_rbAbScanLogged = 0;
+	s_rbAbBadSeen.clear();
+	s_rbAbScanBadAll = s_rbAbFirstBadFrame = 0;
+	RbAbLog("test:");
+	// what the probe let go: found at its address and the 0x400 bytes after it, the latest
+	s_frame = 2712;
+	RbPcGoneAdd(BAD, "an instance of a render data 0046 tore down before a restore", 0x1382bdc0);
+	s_frame = 2716;
+	RbPcGoneAdd(BAD, "an instance 0060's deferred release deleted", 0);
+	CHECK(RbPcGoneFind(BAD).find("0x417e6f40 was an instance 0060's deferred release deleted at frame 2716") != std::string::npos);
+	CHECK(RbPcGoneFind(BAD + 0x20).find("(0x417e6f60 - 0x20)") != std::string::npos);
+	CHECK(RbPcGoneFind(BAD + 0x400).empty() && RbPcGoneFind(BAD - 4).empty());
+	// the scan at the live saves: render data made in the session, a held teardown's, 0060's waiting
+	s_rbRd.clear();
+	s_rbRd[O] = RbRdRec{ 1, 0x13a5f540 };
+	s_rbRdDef.clear();
+	s_rbRdDef.push_back({ 2900, X2, RB_RD_INST_RELEASE });
+	s_rbTdHeld.clear();
+	s_rbAbScanOn = true;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0140.log").string();
+	s_log.open(lp, std::ios::trunc);
+	RbAbScanAtSave(2870);
+	CHECK(s_rbAbScans == 1 && s_rbAbScanInst == 2 && s_rbAbScanRd == 1 && s_rbAbScanDef == 1 && s_rbAbScanHeld == 0 && s_rbAbScanNotActor == 1);
+	CHECK(s_rbAbScanBufs == 5 && s_rbAbScanBad == 1 && s_rbAbScanOther == 1 && s_rbAbScanBadAll == 1 && s_rbAbFirstBadFrame == 2870);
+	CHECK(s_rbAbBadSeen.size() == 1 && s_rbAbBadSeen[BAD] == 2870);
+	RbAbScanAtSave(2871);                             // seen again: counted, not new
+	CHECK(s_rbAbScans == 2 && s_rbAbScanBad == 2 && s_rbAbScanBadAll == 1 && s_rbAbBadSeen[BAD] == 2870);
+	memory_writeU32(ARR + 0xC, 5000);                 // a count no skeleton has: the array isn't read
+	RbAbScanAtSave(2872);
+	CHECK(s_rbAbScanBadArray == 1 && s_rbAbScanBad == 2);
+	memory_writeU32(ARR + 0xC, 2);
+	s_rbAbScanOn = false;                             // CEMU_SMASH4_RB_BONEBUF_SCAN=0
+	RbAbScanAtSave(2873);
+	CHECK(s_rbAbScans == 3);
+	s_rbAbScanOn = true;
+	s_rbSession = false;                              // not in a session: nothing
+	RbAbScanAtSave(2873);
+	CHECK(s_rbAbScans == 3);
+	s_rbSession = true;
+	// the guard in the loop: a buffer released as the game does, run 83's object left (the loop's next entry), inside a probe call
+	s_frame = 2874;
+	PPCInterpreter_t h{};
+	h.gpr[30] = ARR;
+	h.gpr[31] = 0;
+	h.gpr[3] = GOOD;
+	HLE_RbAbGuard(&h);
+	CHECK(h.instructionPointer == RB_AB_SITE + 4 && h.gpr[8] == RB_AB_VOLATILE_VT && s_rbAbSkippedAll == 0 && s_rbAbChecked == 1);
+	{
+		RbPcScope sc("0020's held teardown of a render data, made out of reach (0x034786D4)", O, 0x034786D4, 0x13a5f540, 2869);
+		CHECK(s_rbStage.load() == RBS_CALL && s_rbPcCtx.what && s_rbPcCalls >= 1);
+		h.gpr[31] = 1;
+		h.gpr[3] = BAD;
+		h.gpr[8] = 0;
+		HLE_RbAbGuard(&h);
+		CHECK(h.instructionPointer == RB_AB_NEXT && h.gpr[8] == 0 && s_rbAbSkippedAll == 1 && s_rbAbSkipped == 1);
+		// the crash report's note (as run 83's: pc 0, lr 0x037168CC)
+		PPCInterpreter_t c{};
+		c.instructionPointer = 0;
+		c.spr.LR = 0x037168CC;
+		c.gpr[3] = BAD;
+		c.gpr[30] = ARR;
+		c.gpr[31] = 1;
+		const std::string note = RbCgCrashNote(&c);
+		printf("0140: the crash report's note: %s\n", note.c_str());
+		CHECK(note.find("0140: in an ActorObject's per-bone parameter buffers' release (0x03716870") != std::string::npos);
+		CHECK(note.find("the ActorObject 0x417efc40), r31 (the loop's entry) 1 of 2, its object r3 0x417e6f40: fffffffc 00000001") != std::string::npos);
+		CHECK(note.find("the probe's last there: 0x417e6f40 was an instance 0060's deferred release deleted at frame 2716") != std::string::npos);
+		CHECK(note.find("0140: inside 0020's held teardown of a render data") != std::string::npos);
+	}
+	CHECK(!s_rbPcCtx.what && s_rbStage.load() != RBS_CALL);
+	// the whole-model buffer's release in the array's destructor
+	h.gpr[3] = W;
+	h.gpr[11] = 0;
+	HLE_RbAbGuardWhole(&h);
+	CHECK(h.instructionPointer == RB_AB_WSITE + 4 && h.gpr[11] == RB_AB_VOLATILE_VT);
+	h.gpr[3] = 0x3660000;                             // not an address in MEM2
+	HLE_RbAbGuardWhole(&h);
+	CHECK(h.instructionPointer == RB_AB_WNEXT && s_rbAbSkippedAll == 2);
+	memory_writeU32(OTHER + 0x30, 0);
+	memory_writeU32(VT2 + 0x14, 0x36622640);          // a release that isn't code
+	h.gpr[3] = OTHER;
+	HLE_RbAbGuard(&h);
+	CHECK(h.instructionPointer == RB_AB_NEXT && s_rbAbSkippedAll == 3);
+	memory_writeU32(VT2 + 0x14, 0x03700000);
+	PPCInterpreter_t d{};
+	d.instructionPointer = 0x0370E000;
+	d.spr.LR = 0x03000000;
+	CHECK(RbCgCrashNote(&d).find("0140: in NU::ActorObject's destructor") != std::string::npos);
+	d.instructionPointer = 0x03000000;
+	CHECK(RbCgCrashNote(&d).find("0140") == std::string::npos);
+	// the bone-bound parts' buffers: a part (+4 its entry, +0x10 the actor), the stamps at its draws, its matrix
+	const uint32 P = 0x417ea000, M = 0x417ea100, V = 0x115D6E00, V2 = 0x115D6F00;
+	clear(P, 0x20);
+	memory_writeU32(P + 4, E);
+	memory_writeU32(P + 0x10, X);
+	for (uint32 i = 0; i < 16; i++)
+		memory_writeU32(M + i * 4, 0x3f800000 + i);
+	s_rbBoneMode = RB_BONE_COUNT;
+	s_rbBp.clear();
+	s_rbKickLast = false;
+	RbBpRenderMade();                                 // a live render
+	PPCInterpreter_t b{};
+	b.gpr[25] = P;
+	b.gpr[26] = X;
+	b.gpr[31] = V;
+	b.gpr[10] = 0;
+	HLE_RbBpStamp(&b);
+	CHECK(b.instructionPointer == RB_BP_FILL && s_rbBpFirst[0] == 1 && s_rbBpCarried[0] == 0);
+	b.gpr[20] = M;
+	HLE_RbBpMatrix(&b);
+	CHECK(b.instructionPointer == RB_BP_MAT_SITE + 4 && b.gpr[11] == E && s_rbBpComp[0] == 1 && s_rbBpSame[0] == 0);
+	b.gpr[10] = V;                                    // drawn again in the same render (the stamp holds the view): not a first draw
+	HLE_RbBpStamp(&b);
+	CHECK(b.instructionPointer == RB_BP_SAME && s_rbBpCalls[0] == 2 && s_rbBpFirst[0] == 1 && s_rbBpCarried[0] == 0);
+	b.gpr[31] = V2;                                   // another view in the same render: computed, but not first in the render
+	b.gpr[10] = V;
+	HLE_RbBpStamp(&b);
+	HLE_RbBpMatrix(&b);
+	CHECK(b.instructionPointer == RB_BP_MAT_SITE + 4 && s_rbBpComp[0] == 1);
+	s_rbKickLast = true;
+	RbBpRenderMade();                                 // the render after a batch: the stamp already holds its view
+	b.gpr[10] = V2;
+	HLE_RbBpStamp(&b);
+	CHECK(b.instructionPointer == RB_BP_SAME && s_rbBpFirst[1] == 1 && s_rbBpCarried[1] == 1 && s_rbBpRedone == 0);
+	s_rbBoneMode = RB_BONE_ON;                        // CEMU_SMASH4_RB_BONE_REDO=on: computed again
+	RbBpRenderMade();
+	HLE_RbBpStamp(&b);
+	CHECK(b.instructionPointer == RB_BP_FILL && s_rbBpCarried[1] == 2 && s_rbBpRedone == 1);
+	s_rbRerun = true;                                 // the logic thread re-running a batch meanwhile
+	s_rbFromFrame = 2866;
+	s_rbToFrame = 2873;
+	HLE_RbBpMatrix(&b);                               // the same 64 bytes as the render before
+	s_rbRerun = false;
+	CHECK(s_rbBpComp[1] == 1 && s_rbBpSame[1] == 1 && s_rbBpCompRerun[1] == 1 && s_rbBpCompRerun[0] == 0);
+	s_rbKickLast = false;
+	RbBpRenderMade();                                 // a live render: not computed again, only counted
+	HLE_RbBpStamp(&b);
+	CHECK(b.instructionPointer == RB_BP_SAME && s_rbBpCarried[0] == 1 && s_rbBpRedone == 1);
+	// the whole-model buffer: r27 the array (the displaced addi), its stamp at actor +0xA0
+	PPCInterpreter_t w{};
+	w.gpr[30] = X;
+	w.gpr[31] = V;
+	w.gpr[0] = 0;
+	HLE_RbBwStamp(&w);
+	CHECK(w.gpr[27] == ARR && w.instructionPointer == RB_BW_FILL && s_rbBwFirst[0] == 1);
+	s_rbKickLast = true;
+	RbBpRenderMade();
+	w.gpr[0] = V;
+	HLE_RbBwStamp(&w);
+	CHECK(w.instructionPointer == RB_BW_FILL && s_rbBwCarried[1] == 1 && s_rbBwRedone == 1);
+	s_rbBoneMode = RB_BONE_COUNT;
+	RbBpRenderMade();
+	HLE_RbBwStamp(&w);
+	CHECK(w.instructionPointer == RB_BW_SAME && s_rbBwCarried[1] == 2 && s_rbBwRedone == 1);
+	s_rbKickLast = false;
+	s_rbBpHooked = true;                              // as installed (below)
+	RbAbLog("every 600 frames:");
+	CHECK(s_rbAbScans == 0 && s_rbAbChecked == 0 && s_rbAbSkipped == 0 && s_rbAbSkippedAll == 3 && s_rbBpCalls[0] == 0 && s_rbBpRedone == 0 &&
+		s_rbBpCompRerun[1] == 0);
+	s_log.close();
+	{
+		std::ifstream f(lp);
+		const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		std::error_code ec;
+		fs::remove(lp, ec);
+		CHECK(all.find("[rb] 0140: at the live save of frame 2870: the ActorObject 0x417efc40 (of a render data made in the session) has a per-bone "
+			"parameter buffer that isn't one: entry 1 of 2 0x417e6f40: fffffffc 00000001") != std::string::npos);
+		CHECK(all.find("the probe's last there: 0x417e6f40 was an instance 0060's deferred release deleted at frame 2716") != std::string::npos);
+		CHECK(all.find("[rb] 0140: an ActorObject's per-bone parameter buffer not released at 0x037168bc (the per-bone loop): entry 1 of 2 of "
+			"0x417efcdc (the ActorObject 0x417efc40, NU::ActorObject)") != std::string::npos);
+		CHECK(all.find("0140's scan saw it bad first at the live save of frame 2870; inside 0020's held teardown") != std::string::npos);
+		CHECK(all.find("not released at 0x03716ad0 (the array's destructor, its whole-model buffer): the whole-model buffer of") != std::string::npos);
+		CHECK(all.find("in the scene render after a batch (frame 2874): the per-bone entry 0x417efe80 of the ActorObject 0x417efc40 already held") !=
+			std::string::npos);
+		CHECK(all.find("0140: the bone-bound parts' buffers (CEMU_SMASH4_RB_BONE_REDO=count): scene renders after a batch 4, others 2") !=
+			std::string::npos);
+		CHECK(all.find("not released 3 (3 in the session)") != std::string::npos);
+		CHECK(all.find("a bone-bound part's matrix (the per-bone entry 0x417efe80 of the ActorObject 0x417efc40) computed by the scene render after "
+			"a batch while the logic thread re-ran frames 2866 .. 2873 (frame 2874)") != std::string::npos);
+		CHECK(all.find("the same 64 bytes as the render before 1 / 0; while the logic thread re-ran a batch 1 / 0; whole-model") != std::string::npos);
+	}
+	// installed where the code is the expected code
+	for (uint32 a : { RB_AB_SITE, RB_AB_WSITE, RB_BP_SITE, RB_BP_MAT_SITE, RB_BW_SITE })
+		memory_writeU32(a, 0);
+	s_rbAbGuardOn = true;
+	s_rbBoneMode = RB_BONE_COUNT;
+	RbAbInstall();
+	CHECK(!s_rbAbHooked && !s_rbBpHooked);
+	memory_writeU32(RB_AB_SITE, RB_AB_WORD);
+	memory_writeU32(RB_AB_WSITE, RB_AB_WWORD);
+	memory_writeU32(RB_BP_SITE, RB_BP_WORD);
+	memory_writeU32(RB_BP_MAT_SITE, RB_BP_MAT_WORD);
+	memory_writeU32(RB_BW_SITE, RB_BW_WORD);
+	RbAbInstall();
+	CHECK(s_rbAbHooked && s_rbBpHooked && memory_readU32(RB_AB_SITE) == (1u << 26) && memory_readU32(RB_AB_WSITE) == (1u << 26) &&
+		memory_readU32(RB_BP_SITE) == (1u << 26) && memory_readU32(RB_BP_MAT_SITE) == (1u << 26) && memory_readU32(RB_BW_SITE) == (1u << 26));
+	memory_writeU32(RB_AB_SITE, RB_AB_WORD);
+	memory_writeU32(RB_AB_WSITE, RB_AB_WWORD);
+	memory_writeU32(RB_BP_SITE, RB_BP_WORD);
+	memory_writeU32(RB_BP_MAT_SITE, RB_BP_MAT_WORD);
+	memory_writeU32(RB_BW_SITE, RB_BW_WORD);
+	s_rbAbGuardOn = false;                            // CEMU_SMASH4_RB_BONEBUF_GUARD=0, CEMU_SMASH4_RB_BONE_REDO=0: nothing hooked
+	s_rbBoneMode = RB_BONE_OFF;
+	RbAbInstall();
+	CHECK(!s_rbAbHooked && !s_rbBpHooked && memory_readU32(RB_AB_SITE) == RB_AB_WORD && memory_readU32(RB_BP_SITE) == RB_BP_WORD);
+	for (uint32 a : { RB_AB_SITE, RB_AB_WSITE, RB_BP_SITE, RB_BP_MAT_SITE, RB_BW_SITE })
+		memory_writeU32(a, 0);
+	// CEMU_SMASH4_RB_BONEBUF_GUARD, CEMU_SMASH4_RB_BONEBUF_SCAN, CEMU_SMASH4_RB_BONE_REDO
+	{
+		const char* names[] = { "CEMU_SMASH4_RB_BONEBUF_GUARD", "CEMU_SMASH4_RB_BONEBUF_SCAN", "CEMU_SMASH4_RB_BONE_REDO" };
+		for (const char* n : names)
+			unsetenv(n);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbAbGuardOn && s_rbAbScanOn && s_rbBoneMode == RB_BONE_COUNT);
+		setenv("CEMU_SMASH4_RB_BONEBUF_GUARD", "off", 1);
+		setenv("CEMU_SMASH4_RB_BONEBUF_SCAN", "0", 1);
+		setenv("CEMU_SMASH4_RB_BONE_REDO", "on", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(!s_rbAbGuardOn && !s_rbAbScanOn && s_rbBoneMode == RB_BONE_ON);
+		setenv("CEMU_SMASH4_RB_BONE_REDO", "0", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbBoneMode == RB_BONE_OFF);
+		setenv("CEMU_SMASH4_RB_BONE_REDO", "count", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbBoneMode == RB_BONE_COUNT);
+		for (const char* n : names)
+			unsetenv(n);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbAbGuardOn && s_rbAbScanOn && s_rbBoneMode == RB_BONE_COUNT);
+	}
+	s_rbRd.clear();
+	s_rbRdDef.clear();
+	s_rbAbBadSeen.clear();
+	s_rbBp.clear();
+	s_rbSession = false;
+	s_frame = 0;
+	for (uint32 a : { X, X2, NOTX, BAD, GOOD, W, OTHER, P, M, O })
+		clear(a, 0x40);
+	clear(ARR, 0x14);
+	clear(E, 0x10);
+	clear(E2, 0x10);
+	clear(X2 + RB_AB_ARRAY, 0x14);
+	memory_writeU32(RB_AB_ACTOR_VT + 0x14, 0);
+	memory_writeU32(RB_AB_VOLATILE_VT + 0x14, 0);
+	memory_writeU32(VT2 + 0x14, 0);
 }
 
 static void TestNetSettings()
@@ -7637,6 +7932,7 @@ int main()
 	TestGame0137();                                      // 0137
 	TestGame0139();                                      // 0139
 	TestTies0139();                                      // 0139
+	TestBoneBuf0140();                                   // 0140
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

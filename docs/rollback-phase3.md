@@ -1760,6 +1760,86 @@ If N7A / N7C are smooth and Mario answers well, 0139's default is the answer for
 go lower (`CEMU_SMASH4_NET_ROLLBACK_MARGIN`, a setting, no build); if N7A stutters where run 82's N6B didn't, the margin goes up (2 -
 2.5) or the batch's cost is the next lever.
 
+## Run 83's N7A result: the guest crashed at frame 2874; the faces a little behind
+
+The user ran N7A (0139, delays 5 / 4 by Orca's rule): "the guest crashed after using medal repeatedly" (Medal, the clip recorder, saving
+clips while the two Cemus ran), and "DK and Mario were very slightly choppy ... face or head parts would sometimes lag behind slightly"
+(a 5-second clip of the guest's window). The host's result: "ended at battle frame 2884: the other side left"; the guest's: none (the
+crash). The guest's 2400-frame line: rollbacks 227 / 221 / 109 / 13 (1 / 2 / 3 / 4+ frames: deeper than expected), 136 stalls for
+3671 ms, a pad update as late as 1260 ms.
+
+**The crash** (`N7AJ_smash4_probe.log`'s crash report, `N7AJ_smash4_checksums.log`): session 1, frame 2874, at a live save ("the probe
+last at: a save", outside the step, not re-running; the last restore at frame 2866, 8 frames before), pc 0, lr 0x037168CC, r3
+0x417E6F40 (`fffffffc 00000001 00000000 00000100 417cd440 3a37fa40`), r30 0x417EFCDC, r31 1.
+- 0x037168CC is after the bctrl of NU::ActorObject's per-bone parameter buffers' release loop (0x03716870, called by the array's
+  destructor 0x03716A94, called by the ActorObject's destructor 0x0370DF98 when its refcount (+0x44) reaches 0 in 0x0370E1DC; the class
+  names from the executable's RTTI). r30 is the ActorObject 0x417EFC40's +0x9C: one 8-byte entry per bone of its skeleton, each an
+  NU::ShaderParameterBufferTypeVolatile (vtable 0x102024F0; made on a part's first draw, 0x03716730) and a stamp. r31 1 is the entry.
+- Entry 1's object has a live buffer's words (refcount 1, internal count 0, size 0x100, its GPU handle 0x417CD440, its manager
+  0x3A37FA40) except the first: the vtable word is 0xFFFFFFFC. The loop read [0xFFFFFFFC + 0x14] = 0 and called it.
+- The checksum log's RT line for frame 2712 (0046's teardown of render data made after the restore point) lists `417e6f40` as an
+  instance of the render data `1382bdc0` (model `13a5f540`), vtable 0x10207B48 (an ActorObject), released through 0x0370E1DC: 0060
+  deferred that release 4 frames and made it (deleted). The rendering heap (outside the snapshot) later gave that memory to the
+  buffer. Something still holding the old instance, or a second free of it, then wrote its first word. Which is not in run 83's files:
+  the minidump holds no guest memory and the probe had no line for it.
+- The crash was at a live save, which is where the probe makes 0020's held teardowns (out of reach), 0021's held releases and 0060's
+  deferred releases: the ActorObject's last reference most likely went in one of those (the K lines before it: batches 2861 / 2859,
+  2863 / 2861, 2865 / 2861 (4 frames), 2866 / 2864; the RD line at 2873 a live model `13a5f540`'s).
+
+**Medal.** Every frame on the crashing thread is the game's or Cemu's; the call is a stale object's, not Medal's. Medal can matter only
+indirectly: saving a clip makes the PC stall (the guest's 136 stalls, 3.7 s, a 1.26 s late update), late updates make deeper rollbacks
+(4+ frames 13 times) and more restores and teardowns of render data made inside the window (0046 / 0060), which is the path that
+made this stale object. Plausible as a trigger, not the cause.
+
+**The head / face lag.** A mesh part bound to one bone (a face, the eyes, a hat) is drawn with its own matrix, computed when the scene
+render draws it from the skeleton's world matrix and cached by a stamp (the per-bone buffer above); the skinned body takes the
+skeleton's matrix palette. Not measured from the clip. Candidates:
+1. **The stamp cache** carries an earlier render's matrix into the render after a batch (the stamp still holding the view): the
+   face drawn at the old pose while the body is at the new one.
+2. **The overlap with a batch**: 0030 lets a batch re-run while the live frame renders; the skeleton's matrices are rewritten by the
+   re-run steps, so a matrix computed meanwhile may be a re-run frame's pose (older), while the body's palette was taken earlier.
+3. **Two copies of the pose**: the body's matrix palette and the bone-bound parts' matrix (the skeleton's, or the ActorObject's own
+   +0x74 copy when it has none) may come from two copies, one of which the re-run doesn't refresh before the render after a batch.
+
+## Run 84: run 83's crash fixed, the faces probed (N8A / N8B / N8C, 0140)
+
+0140 (`cemu/README.md`, "0140"):
+- **The guards**: the per-bone loop's vtable read (0x037168BC) and the whole-model buffer's (0x03716AD0) check the object; a bad one is
+  left (one buffer leaked), counted and logged (the first 16: `[rb] 0140: an ActorObject's per-bone parameter buffer not released ...`,
+  with what the probe let go at that address before and the probe's call it is in). `CEMU_SMASH4_RB_BONEBUF_GUARD` (on).
+- **The probe's own calls into the game named** (0020 / 0021 / 0046 / 0060): a crash stage, the call and its object in the crash
+  report, the instances they let go kept in a ring (512).
+- **The scan** at every live save (`CEMU_SMASH4_RB_BONEBUF_SCAN`, on): the per-bone buffers of the ActorObjects the probe knows; a bad one
+  logged the first time it is seen.
+- **The face probe** (`CEMU_SMASH4_RB_BONE_REDO=count`): per scene render, the render after a batch apart, the bone-bound buffers' first
+  draws, how many already held the render's view (candidate 1), the matrices computed while a batch re-ran (candidate 2) and those the
+  same as the render before. `on` computes again, after a batch, a buffer that already held the view (candidate 1's fix, if the counts
+  show it).
+
+Three pairs of bats, run 83's again with 0140 (the three settings written out at their defaults):
+
+| session | `CEMU_SMASH4_NET_SIM` | delay | run 83 |
+|---|---|---|---|
+| N8A | `100,25,2` (~200 ms, jitter) | `auto` (5 / 4 in run 83) | N7A: the guest crashed at 2874 |
+| N8B | `100,25,2` | `3` (fixed) | N7B |
+| N8C | `75,15,1` (~150 ms) | `auto` | N7C |
+
+The same steps as run 83 (`N8A_host.bat` in the first Cemu folder, then `N8A_join.bat` in Cemu_guest, Mario by hand in the guest's
+window, through the victory screen and the results), then N8B, then N8C. Logs `N8AH_` / `N8AJ_` .. `N8CJ_`. A clip of the guest's
+window where the faces lag helps (with Medal or without: say which).
+
+What to look for: does every side reach the end (`ended at battle frame ... with no desync`), and do the faces keep up. In the logs:
+- **`[rb] 0140: ... not released`** lines: each one a crash avoided; their "the probe's last there" and "inside" parts say which of the
+  probe's releases left the stale object (the fix then goes there), and "0140's scan saw it bad first at the live save of frame K"
+  brackets when it went bad. **`[rb] 0140: at the live save of frame K: ...`**: found by the scan first. None of either and no crash:
+  the stale object didn't come back this time (run 83 had one, late in N7A).
+- **The 600-frame `0140:` lines**: "not released" and the scan's "not one" totals; for the faces, "already holding the view" after a
+  batch (candidate 1: nonzero means the face is drawn from an earlier render after a batch; then `CEMU_SMASH4_RB_BONE_REDO=on` is the
+  fix to try, a setting, no build), and "while the logic thread re-ran a batch" (candidate 2: nonzero means faces were computed from a
+  skeleton the re-run was rewriting; the fix then is to keep the live frame's pose for the render, a build). Both near 0 with the lag
+  still seen: candidate 3, next.
+- The crash report, if there is one: its `0140:` notes (the loop, the destructor, the probe's call).
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

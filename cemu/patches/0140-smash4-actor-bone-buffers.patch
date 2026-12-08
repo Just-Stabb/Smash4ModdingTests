@@ -1,0 +1,748 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 84 (0101 - 0140): run 83's N7A guest crash and the head-lag probe. Run 83's N7A guest
+(0139, delay 4) crashed at frame 2874 (pc 0, lr 0x037168CC, "the probe last at: a save", 8 frames after a restore): NU::ActorObject's
+destructor (0x0370DF98, refcount +0x44 to 0) released its per-bone parameter buffers (+0x9C: 0x03716A94 -> the loop 0x03716870, each
+entry's object through vt +0x14) and entry 1, 0x417E6F40, had the vtable word 0xFFFFFFFC (its other words a live
+NU::ShaderParameterBufferTypeVolatile's: refcount 1, size 0x100, manager 0x3A37FA40). The checksum log's RT line shows the same address
+was an ActorObject instance 0046 tore down before the restore of frame 2712, which 0060 deleted after: the rendering heap gave the
+memory to the buffer later, and something still holding the old instance (or a second free) wrote its first word. Which holder it is
+isn't in run 83's files. (1) The guards: the loop's vtable read (0x037168BC, `lwz r8, 0(r3)`) and the array destructor's whole-model
+buffer's (0x03716AD0, `lwz r11, 0(r3)`) check the object (readable, a vtable in the game's read-only data, a release that is code);
+a bad one is left, not released (a leak of one buffer, not a call into data), counted ("not released"), the first 16 logged with the
+frame, the ActorObject, the entry, the object's words, what the probe let go at that address before and the probe call it is in.
+CEMU_SMASH4_RB_BONEBUF_GUARD (on; 0 / off). (2) The probe's own calls into the game (0020's held teardowns and 0021's held releases out
+of reach, 0046's before a restore, 0060's deferred releases) are named: a crash stage "a game release / teardown the probe makes", the
+call and its object in the crash report, and the instances they let go kept in a ring (the last 512, with the frame), so a stale object
+found later at one of those addresses says which. (3) The scan (CEMU_SMASH4_RB_BONEBUF_SCAN, on; 0 / off): at every live save, before the
+probe's releases, the per-bone buffers of every ActorObject the probe knows (render data made in the session, 0020's held teardowns',
+0060's waiting) are checked the same way; a bad one is logged the first time it is seen, which brackets when it went bad. (4) Run 83's
+"DK / Mario's face or head parts would sometimes lag behind slightly": a mesh part bound to one bone (NU::ModelRenderablePart's draw
+0x036DA9C8) takes its LocalToWorld from the per-bone buffer, computed at draw time from the skeleton and cached by a stamp
+(`cmplw r31, r10` at 0x036DAA14; the whole-model buffer's at 0x0370FB08), while the skinned body takes the matrix palette: the probe
+counts, per scene render (after a batch apart), each buffer's first draw, how often its stamp already held the view (drawn from an earlier
+render's matrix), each per-bone matrix against the one the render before computed, and how many were computed while the logic thread
+re-ran a batch's frames (the skeleton then holds a re-run frame's pose). CEMU_SMASH4_RB_BONE_REDO: count (the default,
+the game's behaviour), on (after a batch, a buffer already holding the view at its first draw is computed again), 0 / off (not hooked).
+600-frame "0140:" lines. Patch list 0101-0140. Applied after 0139 at Cemu 29f2f1fae4631e2317977debd9eacd55cc28dd7d. Tests:
+cemu/tests/run_rollback_store_test.sh (TestBoneBuf0140: run 83's object left by the loop's guard and the whole-model guard, a buffer
+released as the game does, the ring's lookup, the scan's finds and first-seen frame, the crash report's note as run 83's registers,
+the stamp / matrix counts, the re-run overlap and the redo, the install and the settings) and cemu/tests/run_net_mapping_test.sh. cemu/README.md "0140",
+docs/rollback-phase3.md "Run 83's N7A result" and "Run 84".
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 6b86466..69e47e4 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3130,10 +3130,10 @@ namespace Smash4Probe
+ 	enum RbModeKind : uint32 { RB_OFF = 0, RB_SAVE = 1, RB_SYNC = 2, RB_MISPREDICT = 3, RB_NET = 4 }; // 0120: net (CEMU_SMASH4_NET)
+ 	// 0037: where the probe last was (a breadcrumb crash reports name). Run 30's P53 died at frame 853 with no report from any handler
+ 	enum RbStage : uint32 { RBS_NONE, RBS_SAVE, RBS_BEGIN, RBS_RENDER_WAIT, RBS_RENDER_CHAIN, RBS_RESTORE, RBS_RERUN, RBS_FINISH, RBS_LOG600,
+-		RBS_NUS_ALLOC, RBS_SWAP, RBS_ATTRIB, RBS_COUNT };
++		RBS_NUS_ALLOC, RBS_SWAP, RBS_ATTRIB, RBS_CALL, RBS_COUNT };
+ 	static const char* const RBS_NAMES[RBS_COUNT] = { "none", "a save", "a rollback's start", "the wait for the live render",
+ 		"the render chain's walk", "a restore", "re-run passes", "a batch's end", "the 600-frame lines", "the sound command allocator hook",
+-		"a present's count", "the attribution" };
++		"a present's count", "the attribution", "a game release / teardown the probe makes (0140 names it)" };
+ 	static std::atomic<uint32> s_rbStage{ RBS_NONE };
+ 	static inline void RbStageSet(RbStage st)
+ 	{
+@@ -4605,6 +4605,7 @@ namespace Smash4Probe
+ 		}
+ 	};
+ 	static void RbRdDeferRun(uint64 k, bool all);     // 0060
++	static void RbAbScanAtSave(uint64 k);             // 0140
+ 	static void RbFjDrain();                          // 0061
+ 	static void RbFjLog(const char* when);            // 0061
+ 	static void RbFjLate();                           // 0062
+@@ -4664,6 +4665,7 @@ namespace Smash4Probe
+ 		if (live)
+ 		{
+ 			RbFjLate();                               // 0062: the bytes the last frame's draw calls left, as the game left them
++			RbAbScanAtSave(k);                        // 0140: the per-bone buffers of the instances the probe knows, before it releases any
+ 			RbRdDeferRun(k, false);                   // 0060: the deferred instance releases whose frames are drawn by now
+ 		}
+ 		RbSndOnSave(k);                               // 0017
+@@ -6818,6 +6820,95 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// ---- 0140: the game releases / teardowns the probe makes, named; the rendering-area objects they let go, remembered ----
++	// Run 83's N7A guest crashed at the live save of frame 2874 ("the probe last at: a save", outside the step, not re-running, 8 frames
++	// after a restore): NU::ActorObject's destructor (0x0370DF98, its refcount at +0x44 gone to 0 through 0x0370E1DC) released its
++	// per-bone parameter buffers (+0x9C: 0x03716A94 -> the loop 0x03716870, each entry's object through vt +0x14) and the second one,
++	// 0x417E6F40, had the vtable word 0xFFFFFFFC (its other words a live NU::ShaderParameterBufferTypeVolatile's: refcount 1, size
++	// 0x100, its manager 0x3A37FA40): a call to 0. The same address was an instance of a render data 0046 tore down at frame 2712 (its RT
++	// line), which 0060 then deleted: the rendering heap gave it to the buffer later. The save makes the game's releases the probe holds
++	// or defers (0020's held teardowns out of reach, 0021's held releases, 0060's deferred instance releases); a crash in one of them is
++	// now named (the stage "a game release / teardown the probe makes", the call and its object in the report), and the objects those
++	// calls let go are remembered (the last 512, with the frame), so a stale object found later at one of those addresses says which.
++	struct RbPcCtx { const char* what = nullptr; uint64 frame = 0, tag = 0; uint32 obj = 0, fn = 0, owner = 0; };
++	static RbPcCtx s_rbPcCtx;                         // the call the probe is making into the game now (what null: none)
++	static uint64 s_rbPcCalls = 0;
++	struct RbPcGone { uint64 frame; uint32 addr, obj; const char* what; };
++	constexpr size_t RB_PC_GONE_MAX = 512;
++	static std::vector<RbPcGone> s_rbPcGone;          // a ring of RB_PC_GONE_MAX
++	static size_t s_rbPcGoneAt = 0;
++	static std::mutex s_rbPcMutex;                    // the ring is read by the scene render's and the command manager's threads too
++	static void RbPcGoneAdd(uint32 addr, const char* what, uint32 obj)
++	{
++		if (!addr)
++			return;
++		std::unique_lock _l(s_rbPcMutex);
++		const RbPcGone g{ s_frame, addr, obj, what };
++		if (s_rbPcGone.size() < RB_PC_GONE_MAX)
++			s_rbPcGone.push_back(g);
++		else
++			s_rbPcGone[s_rbPcGoneAt++ % RB_PC_GONE_MAX] = g;
++	}
++	// what the probe let go at or just below a (an object's start, or up to 0x400 bytes before a: an instance's own buffers), the latest
++	static std::string RbPcGoneFind(uint32 a, bool wait = true)
++	{
++		std::unique_lock _l(s_rbPcMutex, std::defer_lock);
++		if (wait)
++			_l.lock();
++		else if (!_l.try_lock())
++			return "";                                // the crash report's path: its thread holds the lock
++		const RbPcGone* best = nullptr;
++		for (auto& g : s_rbPcGone)
++			if (a >= g.addr && a - g.addr < 0x400 && (!best || g.frame >= best->frame))
++				best = &g;
++		if (!best)
++			return "";
++		return fmt::format("0x{:08x}{} was {}{} at frame {}", best->addr, a != best->addr ? fmt::format(" (0x{:08x} - 0x{:x})", a, a - best->addr) :
++			std::string(), best->what, best->obj ? fmt::format(" 0x{:08x}", best->obj) : std::string(), best->frame);
++	}
++	// the call the probe is making now, copied (the crash report's path doesn't wait for the lock: its thread may hold it)
++	static RbPcCtx RbPcCtxNow(bool wait = true)
++	{
++		std::unique_lock _l(s_rbPcMutex, std::defer_lock);
++		if (wait)
++			_l.lock();
++		else if (!_l.try_lock())
++			return RbPcCtx{};
++		return s_rbPcCtx;
++	}
++	static std::string RbPcCtxText(const RbPcCtx& c)
++	{
++		if (!c.what)
++			return "";
++		return fmt::format("{} (object 0x{:08x}, function 0x{:08x}{}{}, at frame {})", c.what, c.obj, c.fn, c.owner ? fmt::format(", model 0x{:08x}",
++			c.owner) : std::string(), c.tag ? fmt::format(", tagged {}", c.tag) : std::string(), c.frame);
++	}
++	// a call the probe makes into the game, named for the crash report and the guards (nested calls keep the outer one's name after)
++	struct RbPcScope
++	{
++		RbPcCtx prev;
++		uint32 prevStage;
++		RbPcScope(const char* what, uint32 obj, uint32 fn, uint32 owner, uint64 tag)
++		{
++			{
++				std::unique_lock _l(s_rbPcMutex);     // read by the guards on other threads (RbPcCtxNow)
++				prev = s_rbPcCtx;
++				s_rbPcCtx = RbPcCtx{ what, s_frame, tag, obj, fn, owner };
++			}
++			prevStage = s_rbStage.load(std::memory_order_relaxed);
++			s_rbPcCalls++;
++			RbStageSet(RBS_CALL);
++		}
++		~RbPcScope()
++		{
++			{
++				std::unique_lock _l(s_rbPcMutex);
++				s_rbPcCtx = prev;
++			}
++			RbStageSet((RbStage)prevStage);
++		}
++	};
++
+ 	// ---- 0020: the model render data's teardown held back while a rollback can reach it ----
+ 	// Run 11 crashed in a re-run's draw side: the model teardown 0x0341EE14 calls 0x034786D4 on [model + 0x6E4] (at 0x0341F154),
+ 	// which releases its 3 x 5 entries (vtable slot +0x14 on +0x0 / +0xC / +0x10, the animation manager on +0x4, [0x1042E94C] on
+@@ -7010,11 +7101,28 @@ namespace Smash4Probe
+ 		return s_rbTdOn && s_rbTdHooked && RbActive() && CurThreadDet() == s_logicThread;
+ 	}
+ 
++	static void RbScInstances(uint32 obj, std::vector<uint32>& out); // 0048 (below)
++	static bool s_rbPcBeforeRestore = false;          // 0140: RbTdRun called by 0046 before a restore (else a save makes it: 0020 / 0021)
+ 	static void RbTdRun(const RbTdHeld& t)
+ 	{
+ 		if (t.site == RB_TD_SITE)
+ 			s_rbRd.erase(t.obj);                      // 0046: torn down
+-		PPCCoreCallback(t.fn, t.obj, t.flags);
++		const char* what = t.site == RB_TD_SITE ? (s_rbPcBeforeRestore ? "0046's teardown of a render data before a restore (0x034786D4)" :
++			"0020's held teardown of a render data, made out of reach (0x034786D4)") : t.site == RB_TD_DEFER_SITE ?
++			"0022's held deferred free, made out of reach" : s_rbPcBeforeRestore ? "0046's held release of a model's render object before a restore" :
++			"0021's held release of a model's render object, made out of reach";
++		std::vector<uint32> inst;                     // 0140: the instances it lets go
++		if (t.site == RB_TD_SITE && t.obj)
++			RbScInstances(t.obj, inst);
++		{
++			RbPcScope sc(what, t.obj, t.fn, t.owner, t.tag);
++			PPCCoreCallback(t.fn, t.obj, t.flags);
++		}
++		for (uint32 a : inst)
++			RbPcGoneAdd(a, s_rbPcBeforeRestore ? "an instance of a render data 0046 tore down before a restore" :
++				"an instance of a render data whose held teardown 0020 made", t.obj);
++		if (t.site != RB_TD_SITE && t.site != RB_TD_DEFER_SITE)
++			RbPcGoneAdd(t.obj, "a model's render object a held release (0021) let go", t.owner);
+ 		s_rbSt.tdApplied++;
+ 	}
+ 
+@@ -7772,8 +7880,16 @@ namespace Smash4Probe
+ 		for (auto& d : run)
+ 		{
+ 			RbFwWatchInst(d.inst, true);              // 0062: the GPU's reads of it after the release
+-			if (PPCCoreCallback(d.fn, d.inst, 3u) == 0)
++			uint32 left;
++			{
++				RbPcScope sc("0060's deferred release of a torn-down render data's instance (0x0370E1DC)", d.inst, d.fn, 0, d.due);
++				left = PPCCoreCallback(d.fn, d.inst, 3u);
++			}
++			if (left == 0)
++			{
+ 				s_rbRdDefDeleted++;                   // the last count: deleted
++				RbPcGoneAdd(d.inst, "an instance 0060's deferred release deleted", 0); // 0140
++			}
+ 			s_rbRdDefReleased++;
+ 			s_rbRdDefFlushed += all;
+ 		}
+@@ -7794,6 +7910,7 @@ namespace Smash4Probe
+ 		RbRdCollect(p0, P, run);
+ 		if (run.empty())
+ 			return;
++		s_rbPcBeforeRestore = true;                   // 0140: RbTdRun names its calls as 0046's
+ 		for (auto& t : run)
+ 		{
+ 			if (s_rbRdLogged < 8)
+@@ -7848,6 +7965,7 @@ namespace Smash4Probe
+ 			RbTdRun(t);
+ 			s_rbRdTorn++;
+ 		}
++		s_rbPcBeforeRestore = false;
+ 		s_rbRdRestores++;
+ 		s_rbRdPages += RbUndoSinceSave();             // 0029's undo: only what lies outside the snapshot keeps the teardowns
+ 		if (!RbHeapsCheck("after 0046's teardowns before a restore"))
+@@ -8373,6 +8491,7 @@ namespace Smash4Probe
+ 		s_rbDwN = s_rbDwNs = s_rbDwMaxNs = s_rbDwPreNs = 0;
+ 	}
+ 
++	static void RbBpRenderMade();                     // 0140 (below)
+ 	static void HLE_RbSceneRender(PPCInterpreter_t* h)
+ 	{
+ 		if (s_rbSkipRenderOn && s_rbKickRerun && RbActive()) // 0030: the pass that kicked this render, not the current one
+@@ -8382,6 +8501,7 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		RbPresentRenderMade();                        // 0040: a present is owed for this render
++		RbBpRenderMade();                             // 0140: a scene render's bone-bound buffers counted apart
+ 		h->spr.LR = RB_RENDER_CALL_SITE + 4;
+ 		h->instructionPointer = RB_RENDER_FN;
+ 	}
+@@ -11599,9 +11719,10 @@ namespace Smash4Probe
+ 	// where the crash is in (or returned from a call to) the command manager's draw-item walk (run 74: pc 0x036F3C10 in the slot binder,
+ 	// lr 0x036DED50), that's said; and every register holding an address in NU's command buffer is listed with 8 words there
+ 	static std::string RbCgCrashNoteCall(uint32 ctr, uint32 r3);
++	static std::string RbAbCrashNote(const PPCInterpreter_t* h); // 0140 (below)
+ 	static std::string RbCgCrashNote(const PPCInterpreter_t* h)
+ 	{
+-		std::string s = RbCgCrashNoteCall(h->spr.CTR, h->gpr[3]);
++		std::string s = RbCgCrashNoteCall(h->spr.CTR, h->gpr[3]) + RbAbCrashNote(h);
+ 		const uint32 pc = h->instructionPointer, lr = h->spr.LR;
+ 		auto in = [](uint32 a, uint32 b, uint32 e) { return a >= b && a < e; };
+ 		if (in(pc, RB_DI_WALK, RB_DI_WALK_END) || in(lr, RB_DI_WALK, RB_DI_WALK_END) || in(pc, RB_DI_BIND, RB_DI_BIND_END))
+@@ -11643,6 +11764,411 @@ namespace Smash4Probe
+ 		return s + ")";
+ 	}
+ 
++	// ---- 0140: NU::ActorObject's per-bone parameter buffers: their release checked, their state looked at every live save ----
++	// Run 83's N7A guest (above RbPcCtx): an ActorObject's destructor called its per-bone buffers' release (the loop 0x03716870: [r3 + 8] the
++	// entries, 8 bytes each, +0 the object, [r3 + 0xC] the count; `lwz r8, 0(r3)` at 0x037168BC, `lwz r12, 0x14(r8)`, bctrl at 0x037168C8)
++	// on an object whose vtable word was 0xFFFFFFFC: pc 0. The array is the ActorObject's +0x9C (0x0370E944 builds it, one entry per bone of
++	// the model's skeleton, [[model + 0x10] + 0x1C]); its entries are NU::ShaderParameterBufferTypeVolatile objects (vtable 0x102024F0, made
++	// on first use by 0x03716730 from the scene render's NU::ModelRenderablePart draw, 0x036D99B4): the LocalToWorld of a mesh part bound to
++	// one bone (eyes, face parts, hats), computed at draw time from the skeleton's world matrix. Both live in the rendering area, outside the
++	// snapshot. Now (CEMU_SMASH4_RB_BONEBUF_GUARD, on; 0 / off) each entry's object is checked where the loop reads its vtable: readable, a
++	// vtable in the game's data, a release (+0x14) that is code; else it isn't released (left: a leak of one buffer, not a call into data),
++	// counted, the first 16 logged with the ActorObject, the entry, the object's words, what the probe let go at that address before (0140's
++	// ring above) and the probe's call it is in. And (CEMU_SMASH4_RB_BONEBUF_SCAN, on; 0 / off) at every live save, before the probe makes any
++	// release, the per-bone buffers of every instance the probe knows (render data made in the session, 0020's held teardowns' render data,
++	// 0060's instances waiting) are looked at the same way: a bad one is logged the first time it is seen (the frame, the last restore),
++	// which brackets when it went bad.
++	constexpr uint32 RB_AB_SITE = 0x037168BC, RB_AB_WORD = 0x81030000, RB_AB_NEXT = 0x037168CC;  // lwz r8, 0(r3); the loop's next entry
++	// and the array's destructor (0x03716A94, from the ActorObject's at 0x0370E064) releases the whole-model buffer (+0x9C's +0) after the loop
++	constexpr uint32 RB_AB_WSITE = 0x03716AD0, RB_AB_WWORD = 0x81630000, RB_AB_WNEXT = 0x03716AE0; // lwz r11, 0(r3); after its bctrl
++	constexpr uint32 RB_AB_ADTOR = 0x03716A94, RB_AB_ADTOR_END = 0x03716B08;
++	constexpr uint32 RB_AB_LOOP = 0x03716870, RB_AB_LOOP_END = 0x03716904, RB_AB_DTOR = 0x0370DF98, RB_AB_DTOR_END = 0x0370E1DC;
++	constexpr uint32 RB_AB_ACTOR_VT = 0x10207B48, RB_AB_VOLATILE_VT = 0x102024F0, RB_AB_ARRAY = 0x9C, RB_AB_MAX_BONES = 1024;
++	static bool s_rbAbGuardOn = true, s_rbAbHooked = false, s_rbAbScanOn = true;
++	static std::atomic<uint64> s_rbAbChecked{ 0 }, s_rbAbSkipped{ 0 }, s_rbAbSkippedAll{ 0 };
++	static std::atomic<uint32> s_rbAbLogged{ 0 };
++	static uint64 s_rbAbScans = 0, s_rbAbScanInst = 0, s_rbAbScanRd = 0, s_rbAbScanHeld = 0, s_rbAbScanDef = 0, s_rbAbScanBufs = 0;
++	static uint64 s_rbAbScanBad = 0, s_rbAbScanOther = 0, s_rbAbScanNotActor = 0, s_rbAbScanBadArray = 0, s_rbAbScanNs = 0, s_rbAbScanMaxNs = 0;
++	static uint64 s_rbAbFirstBadFrame = 0, s_rbAbScanBadAll = 0;
++	static uint32 s_rbAbScanLogged = 0;
++	static std::unordered_map<uint32, uint64> s_rbAbBadSeen;  // a bad buffer's address -> the frame the scan first saw it (read by the guard)
++	static std::vector<std::pair<uint32, uint8>> s_rbAbScanTmp;
++
++	// 0: a buffer (or another object with a release); 1 not readable; 2 its vtable word isn't the game's; 3 its release (+0x14) isn't code
++	static int RbAbObjCheck(uint32 obj, uint32& vt, uint32& fn)
++	{
++		vt = fn = 0;
++		if (obj < 0x10000000 || (obj & 3) || !memory_isAddressRangeAccessible(obj, 0x30))
++			return 1;
++		vt = memory_readU32(obj);
++		if (vt < 0x10000000 || vt >= RB_DATA_START || (vt & 3) || !memory_isAddressRangeAccessible(vt + 0x14, 4))
++			return 2;
++		fn = memory_readU32(vt + 0x14);
++		return RbCgCode(fn) ? 0 : 3;
++	}
++	static const char* const RB_AB_WHY[] = { "", "it isn't readable", "its vtable word isn't the game's", "its release (vt +0x14) isn't code" };
++	static std::string RbAbWords(uint32 a, uint32 n = 0x20)
++	{
++		std::string s;
++		if (a >= 0x10000000 && !(a & 3) && memory_isAddressRangeAccessible(a, n))
++			for (uint32 o = 0; o < n; o += 4)
++				s += fmt::format(" {:08x}", memory_readU32(a + o));
++		return s.empty() ? std::string(" (not readable)") : s;
++	}
++
++	// a buffer's release checked (the loop's, entry idx; or the destructor's whole-model one, idx -1): true if it may be made
++	static bool RbAbGuardOne(uint32 obj, uint32 arr, sint32 idx, uint32& vt)
++	{
++		s_rbAbChecked.fetch_add(1, std::memory_order_relaxed);
++		uint32 fn = 0;
++		const int why = RbAbObjCheck(obj, vt, fn);
++		if (!why)
++			return true;
++		s_rbAbSkipped.fetch_add(1, std::memory_order_relaxed);
++		s_rbAbSkippedAll.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbAbLogged.fetch_add(1) < 16)
++		{
++			const uint32 actor = arr - RB_AB_ARRAY;
++			const std::string gone = RbPcGoneFind(obj), ctx = RbPcCtxText(RbPcCtxNow());
++			uint64 seen = 0;
++			{
++				std::unique_lock _l(s_rbPcMutex);
++				auto it = s_rbAbBadSeen.find(obj);
++				seen = it != s_rbAbBadSeen.end() ? it->second : 0;
++			}
++			Log("[rb] 0140: an ActorObject's per-bone parameter buffer not released at 0x{:08x} ({}): {} of 0x{:08x} (the "
++				"ActorObject 0x{:08x}{}), its object 0x{:08x}:{}: {} (vtable word 0x{:08x}{}); left as it is; {}{}{}; frame {}{}, {:.1f} ms after the "
++				"restore of frame {}", idx < 0 ? RB_AB_WSITE : RB_AB_SITE, idx < 0 ? "the array's destructor, its whole-model buffer" : "the per-bone loop",
++				idx < 0 ? std::string("the whole-model buffer") : fmt::format("entry {} of {}", idx, GU32(arr + 0xC)), arr, actor, GU32(actor) == RB_AB_ACTOR_VT ? ", NU::ActorObject" :
++				fmt::format(", vtable 0x{:08x}", GU32(actor)), obj, RbAbWords(obj), RB_AB_WHY[why], vt, fn ? fmt::format(", release 0x{:08x}", fn) :
++				std::string(), gone.empty() ? std::string("the probe let nothing go there that it remembers") : "the probe's last there: " + gone,
++				seen ? fmt::format("; 0140's scan saw it bad first at the live save of frame {}", seen) : std::string("; 0140's scan never saw it bad"),
++				ctx.empty() ? std::string("; the game's own call (no probe call running)") : "; inside " + ctx, s_frame, s_rbRerun ?
++				fmt::format(", re-running {} .. {}", s_rbFromFrame, s_rbToFrame) : std::string(), s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e6 :
++				0.0, s_rbLastRestoreFrame);
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("# 0140: per-bone buffer 0x{:08x} not released (entry {} of ActorObject 0x{:08x}): vtable word 0x{:08x}, frame {}\n",
++					obj, idx, actor, vt, s_frame);
++		}
++		return false;
++	}
++	static void HLE_RbAbGuard(PPCInterpreter_t* h)
++	{
++		uint32 vt = 0;
++		if (RbAbGuardOne(h->gpr[3], h->gpr[30], (sint32)h->gpr[31], vt))
++		{
++			h->gpr[8] = vt;                           // the displaced lwz r8, 0(r3)
++			h->instructionPointer = RB_AB_SITE + 4;
++		}
++		else
++			h->instructionPointer = RB_AB_NEXT;       // the next entry, this one left
++	}
++	static void HLE_RbAbGuardWhole(PPCInterpreter_t* h)
++	{
++		uint32 vt = 0;
++		if (RbAbGuardOne(h->gpr[3], h->gpr[30], -1, vt))
++		{
++			h->gpr[11] = vt;                          // the displaced lwz r11, 0(r3)
++			h->instructionPointer = RB_AB_WSITE + 4;
++		}
++		else
++			h->instructionPointer = RB_AB_WNEXT;
++	}
++
++	// one ActorObject's per-bone buffers looked at (the scan at a live save); kind: 0 render data made in the session, 1 a held teardown's, 2
++	// 0060's waiting
++	static void RbAbScanActor(uint32 a, uint8 kind, uint64 k)
++	{
++		if (!GOk(a, RB_AB_ARRAY + 0x14) || memory_readU32(a) != RB_AB_ACTOR_VT)
++		{
++			s_rbAbScanNotActor++;
++			return;
++		}
++		s_rbAbScanInst++;
++		(kind == 0 ? s_rbAbScanRd : kind == 1 ? s_rbAbScanHeld : s_rbAbScanDef)++;
++		const uint32 arr = a + RB_AB_ARRAY, whole = memory_readU32(arr), ent = memory_readU32(arr + 8), n = memory_readU32(arr + 0xC);
++		if (n > RB_AB_MAX_BONES || (n && !GOk(ent, n * 8)))
++		{
++			s_rbAbScanBadArray++;
++			return;
++		}
++		auto one = [&](uint32 obj, sint32 idx)
++		{
++			if (!obj)
++				return;
++			s_rbAbScanBufs++;
++			uint32 vt = 0, fn = 0;
++			const int why = RbAbObjCheck(obj, vt, fn);
++			if (!why)
++			{
++				s_rbAbScanOther += vt != RB_AB_VOLATILE_VT;
++				return;
++			}
++			s_rbAbScanBad++;
++			bool fresh;
++			{
++				std::unique_lock _l(s_rbPcMutex);
++				fresh = s_rbAbBadSeen.emplace(obj, k).second;
++			}
++			if (!fresh)
++				return;
++			s_rbAbScanBadAll++;
++			if (!s_rbAbFirstBadFrame)
++				s_rbAbFirstBadFrame = k;
++			if (s_rbAbScanLogged >= 16)
++				return;
++			s_rbAbScanLogged++;
++			const std::string gone = RbPcGoneFind(obj);
++			Log("[rb] 0140: at the live save of frame {}: the ActorObject 0x{:08x} ({}) has a per-bone parameter buffer that isn't one: {} 0x{:08x}:{}: {} "
++				"(vtable word 0x{:08x}); {}; the last restore: frame {}, {:.1f} ms ago", k, a, kind == 0 ? "of a render data made in the session" :
++				kind == 1 ? "of a render data whose teardown 0020 holds" : "waiting for 0060's release", idx < 0 ? std::string("the whole-model buffer") :
++				fmt::format("entry {} of {}", idx, n), obj, RbAbWords(obj), RB_AB_WHY[why], vt, gone.empty() ? std::string("the probe let nothing go "
++				"there that it remembers") : "the probe's last there: " + gone, s_rbLastRestoreFrame, s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) /
++				1e6 : 0.0);
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("# 0140: at the live save of frame {}: ActorObject 0x{:08x} buffer {} 0x{:08x} vtable word 0x{:08x}\n", k, a, idx,
++					obj, vt);
++		};
++		one(whole, -1);
++		for (uint32 i = 0; i < n; i++)
++			one(memory_readU32(ent + i * 8), (sint32)i);
++	}
++
++	// at a live save k (RbSave's top, before 0060's and 0020's releases): every instance the probe knows looked at
++	static void RbAbScanAtSave(uint64 k)
++	{
++		if (!s_rbAbScanOn || !s_rbSession)
++			return;
++		const sint64 t0 = NowNs();
++		auto& v = s_rbAbScanTmp;
++		v.clear();
++		std::vector<uint32> inst;
++		for (auto& [obj, rec] : s_rbRd)
++		{
++			inst.clear();
++			RbScInstances(obj, inst);
++			for (uint32 a : inst)
++				v.push_back({ a, 0 });
++		}
++		for (auto& t : s_rbTdHeld)
++			if (t.site == RB_TD_SITE && t.obj)
++			{
++				inst.clear();
++				RbScInstances(t.obj, inst);
++				for (uint32 a : inst)
++					v.push_back({ a, 1 });
++			}
++		for (auto& d : s_rbRdDef)
++			v.push_back({ d.inst, 2 });
++		std::sort(v.begin(), v.end());
++		v.erase(std::unique(v.begin(), v.end(), [](const auto& x, const auto& y) { return x.first == y.first; }), v.end());
++		for (auto& [a, kind] : v)
++			RbAbScanActor(a, kind, k);
++		s_rbAbScans++;
++		const uint64 dt = (uint64)(NowNs() - t0);
++		s_rbAbScanNs += dt;
++		s_rbAbScanMaxNs = std::max(s_rbAbScanMaxNs, dt);
++	}
++
++	// ---- 0140: the bone-bound parts' matrices (run 83's "DK / Mario's face or head parts would sometimes lag behind slightly") ----
++	// How a part bound to one bone is drawn (NU::ModelRenderablePart, vtable 0x10200D00, draw = vt +0x24 0x036DA9C8, on the scene render):
++	// its +4 is the ActorObject's per-bone entry (above); the entry's +4 a stamp, the view (r31) the buffer was last filled for. When the
++	// stamp isn't the view (`cmplw r31, r10` at 0x036DAA14, `beq` at 0x036DAA18), the bone's world matrix is read from the skeleton
++	// ([actor + 0xB4], 0x0370F1C8; or the actor's own copy at +0x74) and multiplied by the actor's [+0x78] (at 0x036DAA60: the part's
++	// LocalToWorld in r20), the stamp set, and the buffer locked (fresh volatile memory), filled (with the view's matrices), swapped and
++	// unlocked; when it is, the buffer is drawn as it was. A part with no bone uses the whole-model buffer (+0x9C's +0), stamped the same
++	// way at 0x0370FB08 (`cmplw r31, r0`, 0x0370FAEC: [actor + 0x78] copied). ActorObject vt +0x74 (0x0370E5D0 -> 0x037166F4) clears every
++	// stamp. The skinned meshes (the body) take the skeleton's matrix palette instead (the skeleton's vt +0x94 at draw time). So the face
++	// and the body can come from different copies of the pose: what 0140 counts in the scene renders (all of them, live and the batch's
++	// last re-run render apart: "after a batch"): each buffer's first draw in a render, how often its stamp already held the view (the
++	// buffer drawn from an earlier render: the old pose, if the bone moved), and each per-bone matrix computed first in a render against
++	// the one computed in the render before (the same 64 bytes: the bone didn't move). The candidates and what the counts say: the run 84
++	// write-up. CEMU_SMASH4_RB_BONE_REDO: count (the default: counted, the game's behaviour); on (after a batch, a buffer whose stamp
++	// already holds the view at its first draw in the render is computed again); 0 / off (not hooked)
++	constexpr uint32 RB_BP_SITE = 0x036DAA14, RB_BP_WORD = 0x7C1F5040, RB_BP_SAME = 0x036DABC8, RB_BP_FILL = 0x036DAA1C; // cmplw r31, r10; beq
++	constexpr uint32 RB_BP_MAT_SITE = 0x036DAA64, RB_BP_MAT_WORD = 0x81790004;      // lwz r11, 4(r25): r20 the part's LocalToWorld
++	constexpr uint32 RB_BW_SITE = 0x0370FB08, RB_BW_WORD = 0x7C1F0040, RB_BW_SAME = 0x0370FB14, RB_BW_FILL = 0x0370FB2C; // cmplw r31, r0
++	enum : uint32 { RB_BONE_OFF = 0, RB_BONE_COUNT = 1, RB_BONE_ON = 2 };
++	static uint32 s_rbBoneMode = RB_BONE_COUNT;
++	static bool s_rbBpHooked = false;
++	static std::atomic<uint64> s_rbBpEpoch{ 0 };      // the scene renders made (their render function called)
++	static std::atomic<bool> s_rbBpAfter{ false };    // the latest one was a batch's last re-run pass's (the present right after a batch)
++	struct RbBpState { uint64 seen = 0, comp = 0; uint32 m[16] = {}; bool haveM = false; };
++	static std::unordered_map<uint32, RbBpState> s_rbBp;  // by the entry's address (per-bone) or the actor's +0x9C (whole-model)
++	static std::mutex s_rbBpMutex;
++	// [after a batch: 1, others: 0]
++	static uint64 s_rbBpCalls[2] = {}, s_rbBpFirst[2] = {}, s_rbBpCarried[2] = {}, s_rbBwCalls[2] = {}, s_rbBwFirst[2] = {}, s_rbBwCarried[2] = {};
++	static uint64 s_rbBpComp[2] = {}, s_rbBpSame[2] = {}, s_rbBpRedone = 0, s_rbBwRedone = 0, s_rbBpRenders[2] = {};
++	static uint64 s_rbBpCompRerun[2] = {};            // computed (the skeleton read) while the logic thread re-ran a batch's frames
++	static uint32 s_rbBpLogged = 0, s_rbBpRerunLogged = 0;
++
++	static void RbBpRenderMade()                      // the scene render thread calls its render function (HLE_RbSceneRender)
++	{
++		const bool after = s_rbKickLast.load();
++		s_rbBpAfter.store(after);
++		s_rbBpEpoch.fetch_add(1);
++		std::unique_lock _l(s_rbBpMutex);
++		s_rbBpRenders[after]++;
++		if (s_rbBp.size() > 65536)
++			s_rbBp.clear();                           // entries of instances long gone (the addresses are reused): forget them
++	}
++	// a buffer's stamp at its draw: true if its first draw in this render finds the view already there (counted), and whether to fill it again
++	static bool RbBpStamp(uint32 key, bool equal, uint64* calls, uint64* first, uint64* carried, uint64& redone, uint32 entry, uint32 actor, bool whole)
++	{
++		const uint64 e = s_rbBpEpoch.load();
++		const bool after = s_rbBpAfter.load();
++		std::unique_lock _l(s_rbBpMutex);
++		calls[after]++;
++		RbBpState& st = s_rbBp[key];
++		if (st.seen == e)
++			return false;
++		st.seen = e;
++		first[after]++;
++		if (!equal)
++			return false;
++		carried[after]++;
++		if (s_rbBpLogged < 8 && after)
++		{
++			s_rbBpLogged++;
++			Log("[rb] 0140: in the scene render after a batch (frame {}): the {} 0x{:08x} of the ActorObject 0x{:08x} already held this render's view at "
++				"its first draw: drawn as an earlier render filled it{}", s_frame, whole ? "whole-model buffer of" : "per-bone entry", entry, actor,
++				s_rbBoneMode == RB_BONE_ON ? " (computed again: CEMU_SMASH4_RB_BONE_REDO=on)" : "");
++		}
++		if (s_rbBoneMode == RB_BONE_ON && after)
++		{
++			redone++;
++			return true;
++		}
++		return false;
++	}
++	static void HLE_RbBpStamp(PPCInterpreter_t* h)
++	{
++		const uint32 part = h->gpr[25], entry = GU32(part + 4);
++		bool equal = h->gpr[31] == h->gpr[10];
++		if (RbBpStamp(entry, equal, s_rbBpCalls, s_rbBpFirst, s_rbBpCarried, s_rbBpRedone, entry, h->gpr[26], false))
++			equal = false;
++		h->instructionPointer = equal ? RB_BP_SAME : RB_BP_FILL; // the displaced cmplw r31, r10 and its beq
++	}
++	static void HLE_RbBwStamp(PPCInterpreter_t* h)
++	{
++		const uint32 actor = h->gpr[30];
++		h->gpr[27] = actor + RB_AB_ARRAY;             // the displaced addi r27, r30, 0x9C (between the compare and its bne)
++		bool equal = h->gpr[31] == h->gpr[0];
++		if (RbBpStamp(actor + RB_AB_ARRAY, equal, s_rbBwCalls, s_rbBwFirst, s_rbBwCarried, s_rbBwRedone, actor + RB_AB_ARRAY, actor, true))
++			equal = false;
++		h->instructionPointer = equal ? RB_BW_SAME : RB_BW_FILL;
++	}
++	// the part's LocalToWorld just computed (r20, 64 bytes): against the one its entry got first in the render before
++	static void HLE_RbBpMatrix(PPCInterpreter_t* h)
++	{
++		const uint32 part = h->gpr[25], entry = GU32(part + 4), m = h->gpr[20];
++		h->gpr[11] = entry;                           // the displaced lwz r11, 4(r25)
++		h->instructionPointer = RB_BP_MAT_SITE + 4;
++		if (!GOk(m, 0x40))
++			return;
++		uint32 w[16];
++		for (uint32 i = 0; i < 16; i++)
++			w[i] = memory_readU32(m + i * 4);
++		const uint64 e = s_rbBpEpoch.load();
++		const bool after = s_rbBpAfter.load();
++		// the skeleton's matrices are written by the logic step's animation update, the re-run passes' too, while the scene render draws
++		// the live frame (0030): a bone matrix read meanwhile may be a re-run frame's pose, not the drawn frame's (where the skeleton's
++		// matrices live, in the snapshot or not, isn't known: this counts the overlap)
++		const bool rerun = *(volatile bool*)&s_rbRerun;
++		const uint64 from = s_rbFromFrame, to = s_rbToFrame;
++		std::unique_lock _l(s_rbBpMutex);
++		RbBpState& st = s_rbBp[entry];
++		if (st.comp == e)
++			return;                                   // computed already in this render (another view)
++		st.comp = e;
++		s_rbBpComp[after]++;
++		if (rerun)
++		{
++			s_rbBpCompRerun[after]++;
++			if (s_rbBpRerunLogged < 8)
++			{
++				s_rbBpRerunLogged++;
++				Log("[rb] 0140: a bone-bound part's matrix (the per-bone entry 0x{:08x} of the ActorObject 0x{:08x}) computed by the scene render{} "
++					"while the logic thread re-ran frames {} .. {} (frame {}): the skeleton it read holds a re-run frame's pose", entry, GU32(part + 0x10),
++					after ? " after a batch" : "", from, to, s_frame);
++			}
++		}
++		if (st.haveM && !memcmp(st.m, w, sizeof(w)))
++			s_rbBpSame[after]++;
++		memcpy(st.m, w, sizeof(w));
++		st.haveM = true;
++	}
++
++	static void RbAbInstall()
++	{
++		s_rbAbHooked = s_rbAbGuardOn && memory_readU32(RB_AB_SITE) == RB_AB_WORD && memory_readU32(RB_AB_WSITE) == RB_AB_WWORD &&
++			HookExact(RB_AB_SITE, RB_AB_WORD, "rbAbGuard", "rollback: an ActorObject's per-bone buffers' release (0140)") &&
++			HookExact(RB_AB_WSITE, RB_AB_WWORD, "rbAbGuardWhole", "rollback: an ActorObject's whole-model buffer's release (0140)");
++		s_rbBpHooked = false;
++		if (s_rbBoneMode != RB_BONE_OFF && memory_readU32(RB_BP_SITE) == RB_BP_WORD && memory_readU32(RB_BP_MAT_SITE) == RB_BP_MAT_WORD &&
++			memory_readU32(RB_BW_SITE) == RB_BW_WORD)
++			s_rbBpHooked = HookExact(RB_BP_SITE, RB_BP_WORD, "rbBpStamp", "rollback: a bone-bound part's buffer stamp (0140)") &&
++				HookExact(RB_BP_MAT_SITE, RB_BP_MAT_WORD, "rbBpMatrix", "rollback: a bone-bound part's matrix (0140)") &&
++				HookExact(RB_BW_SITE, RB_BW_WORD, "rbBwStamp", "rollback: the whole-model buffer's stamp (0140)");
++	}
++
++	// 0140: the crash report's note when it is in an ActorObject's destructor or its per-bone buffers' release, and the probe's call
++	static std::string RbAbCrashNote(const PPCInterpreter_t* h)
++	{
++		std::string s;
++		const uint32 pc = h->instructionPointer, lr = h->spr.LR;
++		auto in = [](uint32 a, uint32 b, uint32 e) { return a >= b && a < e; };
++		if (in(pc, RB_AB_LOOP, RB_AB_LOOP_END) || in(lr, RB_AB_LOOP, RB_AB_LOOP_END) || in(pc, RB_AB_ADTOR, RB_AB_ADTOR_END) ||
++			in(lr, RB_AB_ADTOR, RB_AB_ADTOR_END))
++		{
++			const uint32 arr = h->gpr[30], obj = h->gpr[3];
++			const std::string gone = RbPcGoneFind(obj, false);
++			s += fmt::format("; 0140: in an ActorObject's per-bone parameter buffers' release (0x{:08x}; the guards at 0x{:08x} / 0x{:08x} {}, {} checked since the last 600-frame line, {} not "
++				"released in the session): the array 0x{:08x} (the ActorObject 0x{:08x}), r31 (the loop's entry) {} of {}, its object r3 0x{:08x}:{}{}",
++				RB_AB_LOOP, RB_AB_SITE, RB_AB_WSITE,
++				s_rbAbHooked ? "on" : "not hooked", s_rbAbChecked.load(), s_rbAbSkippedAll.load(), arr, arr - RB_AB_ARRAY, h->gpr[31], GU32(arr + 0xC),
++				obj, RbAbWords(obj), gone.empty() ? std::string() : "; the probe's last there: " + gone);
++		}
++		else if (in(pc, RB_AB_DTOR, RB_AB_DTOR_END) || in(lr, RB_AB_DTOR, RB_AB_DTOR_END))
++			s += "; 0140: in NU::ActorObject's destructor / release (0x0370DF98 .. 0x0370E1DC)";
++		const std::string ctx = RbPcCtxText(RbPcCtxNow(false));
++		if (!ctx.empty())
++			s += "; 0140: inside " + ctx;
++		return s;
++	}
++
++	static void RbAbLog(const char* when)
++	{
++		const bool any = s_rbAbChecked.load() || s_rbAbScans || s_rbBpRenders[0] || s_rbBpRenders[1];
++		if (!any && !s_rbAbHooked && !s_rbBpHooked)
++			return;
++		Log("[rb] {} session {} frame {}: 0140: ActorObjects' per-bone parameter buffers: the release loop (0x{:08x}, CEMU_SMASH4_RB_BONEBUF_GUARD={}) checked {}, "
++			"not released {} ({} in the session); at the live saves (CEMU_SMASH4_RB_BONEBUF_SCAN={}): scans {}, instances {} (of render data made in the "
++			"session {}, of held teardowns {}, waiting for 0060 {}; not an ActorObject {}, a bad array {}), buffers {}, not one {} (new {} in the "
++			"session, the first at frame {}), another class {}, {:.3f} ms avg ({:.3f} max); probe calls named {}", when, s_sessionIndex, s_frame,
++			RB_AB_LOOP, !s_rbAbGuardOn ? "off" : s_rbAbHooked ? "on" : "not hooked", s_rbAbChecked.exchange(0), s_rbAbSkipped.exchange(0),
++			s_rbAbSkippedAll.load(), s_rbAbScanOn ? "on" : "off", s_rbAbScans, s_rbAbScanInst, s_rbAbScanRd, s_rbAbScanHeld, s_rbAbScanDef,
++			s_rbAbScanNotActor, s_rbAbScanBadArray, s_rbAbScanBufs, s_rbAbScanBad, s_rbAbScanBadAll, s_rbAbFirstBadFrame, s_rbAbScanOther,
++			s_rbAbScans ? s_rbAbScanNs / 1e6 / s_rbAbScans : 0.0, s_rbAbScanMaxNs / 1e6, s_rbPcCalls);
++		s_rbAbScans = s_rbAbScanInst = s_rbAbScanRd = s_rbAbScanHeld = s_rbAbScanDef = s_rbAbScanBufs = s_rbAbScanBad = s_rbAbScanOther = 0;
++		s_rbAbScanNotActor = s_rbAbScanBadArray = s_rbAbScanNs = s_rbAbScanMaxNs = s_rbPcCalls = 0;
++		std::unique_lock _l(s_rbBpMutex);
++		Log("[rb] {} session {} frame {}: 0140: the bone-bound parts' buffers (CEMU_SMASH4_RB_BONE_REDO={}): scene renders after a batch {}, others {}; "
++			"per-bone: draws after a batch {} / others {}, first in their render {} / {}, of them already holding the view (an earlier render's "
++			"matrix) {} / {}, computed again {}; matrices computed first in their render {} / {}, the same 64 bytes as the render before {} / {}; "
++			"while the logic thread re-ran a batch {} / {}; whole-model: draws {} / {}, first {} / {}, already holding the view {} / {}, computed "
++			"again {}", when, s_sessionIndex, s_frame,
++			s_rbBoneMode == RB_BONE_OFF ? "off" : !s_rbBpHooked ? "not hooked" : s_rbBoneMode == RB_BONE_ON ? "on" : "count", s_rbBpRenders[1],
++			s_rbBpRenders[0], s_rbBpCalls[1], s_rbBpCalls[0], s_rbBpFirst[1], s_rbBpFirst[0], s_rbBpCarried[1], s_rbBpCarried[0], s_rbBpRedone,
++			s_rbBpComp[1], s_rbBpComp[0], s_rbBpSame[1], s_rbBpSame[0], s_rbBpCompRerun[1], s_rbBpCompRerun[0], s_rbBwCalls[1], s_rbBwCalls[0], s_rbBwFirst[1], s_rbBwFirst[0],
++			s_rbBwCarried[1], s_rbBwCarried[0], s_rbBwRedone);
++		for (int i = 0; i < 2; i++)
++			s_rbBpCalls[i] = s_rbBpFirst[i] = s_rbBpCarried[i] = s_rbBwCalls[i] = s_rbBwFirst[i] = s_rbBwCarried[i] = s_rbBpComp[i] = s_rbBpSame[i] =
++				s_rbBpCompRerun[i] =
++				s_rbBpRenders[i] = 0;
++		s_rbBpRedone = s_rbBwRedone = 0;
++	}
++
+ 	static void RbCmKeepLog(const char* when)
+ 	{
+ 		if ((s_rbCmKeepMode == RB_CMK_OFF || (!s_rbCmkSaves && !s_rbCmkRestores && !s_rbCmkNone)) && !s_rbCgSkipped && !s_rbCgChecked)
+@@ -14095,7 +14621,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0139";
++	static std::string s_netHelloPatches = "0101-0140";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -16127,6 +16653,7 @@ namespace Smash4Probe
+ 		RbNetLog("end of");
+ 		RbEvenLog("end of");                          // 0123
+ 		RbCmKeepLog("end of");                        // 0131
++		RbAbLog("end of");                            // 0140
+ 		if (s_rbResHeapSkips)                         // 0122
+ 			Log("[rb] 0122: {} rollbacks skipped (corrections declined) for the file resource heap's allocations or frees, the first at "
+ 				"frame {}", s_rbResHeapSkips, s_rbResHeapFirst);
+@@ -16214,6 +16741,18 @@ namespace Smash4Probe
+ 		s_rbRdLogged = 0;
+ 		s_rbRdDefDropped += s_rbRdDef.size();         // 0060: none left after a session's end (its flush)
+ 		s_rbRdDef.clear();
++		s_rbAbSkippedAll = 0;                         // 0140
++		s_rbAbLogged = 0;
++		s_rbAbScanBadAll = s_rbAbFirstBadFrame = 0;
++		s_rbAbScanLogged = s_rbBpLogged = s_rbBpRerunLogged = 0;
++		{
++			std::unique_lock _pl(s_rbPcMutex);
++			s_rbAbBadSeen.clear();
++		}
++		{
++			std::unique_lock _bl(s_rbBpMutex);
++			s_rbBp.clear();
++		}
+ 		s_rbScTakenNow.clear();                       // 0048
+ 		s_rbScLogged = 0;
+ 		s_gcRestores = 0;                             // 0049
+@@ -16432,6 +16971,7 @@ namespace Smash4Probe
+ 			RbNetLog("every 600 frames:");           // 0120
+ 			RbEvenLog("every 600 frames:");          // 0123
+ 			RbCmKeepLog("every 600 frames:");        // 0131
++			RbAbLog("every 600 frames:");            // 0140
+ 			RbStageSet(RBS_NONE);
+ 		}
+ 		if (s_tapeMode == 2 && !s_replayOn && s_rbMode == RB_NET && s_netCfg.kind == Smash4Net::Kind::Stress)
+@@ -16709,6 +17249,13 @@ namespace Smash4Probe
+ 			s_rbCmKeepMode = IEq(ck, "count") ? RB_CMK_COUNT : (!strcmp(ck, "0") || IEq(ck, "off")) ? RB_CMK_OFF : RB_CMK_ON;
+ 		s_rbCgOn = !(Setting("CEMU_SMASH4_RB_CM_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_GUARD"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_GUARD"), "off")));     // 0131
++		s_rbAbGuardOn = !(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD"), "off")));     // 0140
++		s_rbAbScanOn = !(Setting("CEMU_SMASH4_RB_BONEBUF_SCAN") && (!strcmp(Setting("CEMU_SMASH4_RB_BONEBUF_SCAN"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_BONEBUF_SCAN"), "off")));      // 0140
++		s_rbBoneMode = RB_BONE_COUNT;                 // 0140
++		if (const char* br = Setting("CEMU_SMASH4_RB_BONE_REDO"))
++			s_rbBoneMode = (!strcmp(br, "1") || IEq(br, "on")) ? RB_BONE_ON : (!strcmp(br, "0") || IEq(br, "off")) ? RB_BONE_OFF : RB_BONE_COUNT;
+ 		s_rbCmMergeOn = Setting("CEMU_SMASH4_RB_CM_MERGE") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_MERGE"), "1") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_MERGE"), "on"));       // 0132; 0133: off unless asked for
+ 		s_rbLastRenderOn = !s_rbCmMergeOn && !(Setting("CEMU_SMASH4_RB_LAST_RENDER") && (!strcmp(Setting("CEMU_SMASH4_RB_LAST_RENDER"), "0") ||
+@@ -16820,6 +17367,14 @@ namespace Smash4Probe
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
+ 		RbCgInstall();                                // 0131: the command manager's nodes checked before it runs them
++		RbAbInstall();                                // 0140: the per-bone buffers' release checked; the bone-bound parts' buffers counted
++		Log("[rb] 0140: an ActorObject's per-bone parameter buffers' release (0x{:08x}, run 83's N7A crash) {}; their state at the live saves {}; "
++			"the bone-bound parts' buffers (face, eyes: run 83's head lag) {}", RB_AB_LOOP, !s_rbAbGuardOn ? "not checked (CEMU_SMASH4_RB_BONEBUF_GUARD=0)" :
++			s_rbAbHooked ? "checked: an object that isn't one is left, not released (on, the default)" : "NOT hooked (the code isn't the expected code)",
++			s_rbAbScanOn ? "looked at (CEMU_SMASH4_RB_BONEBUF_SCAN, on)" : "not looked at (CEMU_SMASH4_RB_BONEBUF_SCAN=0)", s_rbBoneMode == RB_BONE_OFF ?
++			"not hooked (CEMU_SMASH4_RB_BONE_REDO=0)" : !s_rbBpHooked ? "NOT hooked (the code isn't the expected code)" : s_rbBoneMode == RB_BONE_ON ?
++			"counted, and after a batch one already holding the view is computed again (CEMU_SMASH4_RB_BONE_REDO=on)" :
++			"counted, drawn as the game does (CEMU_SMASH4_RB_BONE_REDO=count, the default)");
+ 		s_rbNusHooked = HookExact(RB_NUS_CMD_ALLOC, RB_NUS_CMD_ALLOC_WORD, "rbNusCmdAlloc", "rollback: the sound engine's command allocator"); // 0036
+ 		Log("[rb] 0036: the sound engine's command allocator {}{}; HLE calls counted during sessions", s_rbNusHooked ? "hooked" : "NOT hooked (the code isn't the expected code)",
+ 			s_rbSndDropOn ? " (CEMU_SMASH4_RB_SND_DROP=1: it fails in re-run passes)" : "");
+@@ -17578,6 +18133,11 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[1].hle, HLE_RbCmGuard<1>);
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[2].hle, HLE_RbCmGuard<2>);
+ 		osLib_addFunction("smash4probe", "rbCmItemGuard", HLE_RbCmItemGuard); // 0133
++		osLib_addFunction("smash4probe", "rbAbGuard", HLE_RbAbGuard);         // 0140
++		osLib_addFunction("smash4probe", "rbAbGuardWhole", HLE_RbAbGuardWhole); // 0140
++		osLib_addFunction("smash4probe", "rbBpStamp", HLE_RbBpStamp);         // 0140
++		osLib_addFunction("smash4probe", "rbBpMatrix", HLE_RbBpMatrix);       // 0140
++		osLib_addFunction("smash4probe", "rbBwStamp", HLE_RbBwStamp);         // 0140
+ 		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
+ 		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);
+ 		osLib_addFunction("smash4probe", "rbNusCmdAlloc", HLE_RbNusCmdAlloc); // 0036
