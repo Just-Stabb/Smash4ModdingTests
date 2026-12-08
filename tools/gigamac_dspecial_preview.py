@@ -201,7 +201,7 @@ class StandFx:
         """plan [(motion, first stand frame, last)]: its effects in those frames -> [(stand frame, gid, xyz, rot, size,
         rgb)] (the hold carries on from the tap's frame: the tap's later calls never come). v26: the MSC's (platinum.c
         pl_gust: the flash on frame 1, the wind, the stand's frame its motion's), then any its effect scripts still have
-        (none since v26). v28.2: the wind's waves (tools/gigamac_down_special.py wind_waves / wind_pieces) for a pull of
+        (none since v26). v28.2: the pull's waves (tools/gigamac_down_special.py wind_waves; v28.4 pull_pieces) for a pull of
         n frames (the tap's 8; the hold's 10 if not given)"""
         out = []
         for m, f0, f1 in plan:
@@ -211,9 +211,10 @@ class StandFx:
                             GD.model_local(2.0), tuple(float(v) for v in GD.FX_PURPLE)])
             for f in GD.wind_waves(hold, (n or 10) if hold else 8):
                 if f0 <= f <= f1:
-                    for (z, y), xr, yr, zr, size in GD.wind_pieces(hold):
-                        out.append([f, GD.WIND, [0.0, GD.local(y, GD.LIFT), GD.local(z)], [xr, yr, zr],
-                                    GD.local(size), tuple(float(v) for v in GD.WIND_COLOURS[0])])
+                    # v28.4: the pull's dust and grey cone (pull_pieces; v28.2 - v28.3: the wind, wind_pieces)
+                    for gid, (z, y), xr, yr, zr, size, rgb in GD.pull_pieces(hold):
+                        out.append([f, gid, [0.0, GD.local(y, GD.LIFT), GD.local(z)], [xr, yr, zr],
+                                    GD.local(size), tuple(float(v) for v in rgb)])
             last = None
             for F_, name, a in self.scripts[m]:
                 if name == 'Graphic_Effect' and f0 <= F_ <= f1:
@@ -470,7 +471,7 @@ def extras(args, data, base, only_v282=False):
                 dr.text((px + 4, 62), 'v28\'s reach', fill=(255, 215, 120, 220), font=fnt)
             im = Image.alpha_composite(im, ov).convert('RGB')
             d = ImageDraw.Draw(im)
-            live = sum(1 for c in calls if c[1] == GD.WIND and c[0] <= f < c[0] + GD.WIND_LIFE)
+            live = sum(1 for c in calls if c[1] in GD.PULL_FX and c[0] <= f < c[0] + GD.WIND_LIFE)
             d.text((10, 8), '%s, stand frame %d (%s): the wind, %d pieces out, waves every %d frames from %d'
                    % (name, f, 'the pull\'s last' if f == at + n else 'its pull', live, GD.WIND_EVERY, at),
                    fill=(235, 235, 240), font=fnt)
@@ -757,7 +758,7 @@ def v282_stills(args, base, stand, body, sfx, fnt):
         hold = name == 'hold'
         at = GD.gust_at(hold)
         plan = stand_plan(T_hold_rows(T, args), 160) if hold else [('TapR', 0, 60)]
-        calls = [c for c in sfx.calls(plan, n=n) if c[1] == GD.WIND]
+        calls = [c for c in sfx.calls(plan, n=n) if c[1] in GD.PULL_FX]
         reach = GD.WIND_Z[hold][-1]
         tiles = []
         for cam, yaw, pitch in (('the game camera (straight on, 8 degrees down)', 0.0, 8.0),

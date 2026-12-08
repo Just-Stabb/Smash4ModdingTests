@@ -912,6 +912,61 @@ def e_run(c, held, hit_at, hit, frames=None):
     return s, out
 
 
+def w_run(c, held, frames=130, hit_at=None, far=False):
+    """v28.4: the down special with a target ahead (far: 200 out, the hold's long pull); -> (sim, [(move frame, SoundModule
+    args)] his MSC's sounds, step by step; hit_at: 12 %% on him before that step)"""
+    s = DSim(MSC, c, floor=0.0)
+    s.stage = [(-1000.0, 0.0, 1000.0, 0.0), (30.0, PLAT, 70.0, PLAT)]
+    s.shift(0x0)
+    s.add(1, 200.0 if far else 50.0, 0.0 if far else PLAT)
+    s.held = {1} if held else set()
+    s.trace_from = len(s.trace)
+    s.base = len(s.trace)
+    n0 = len(s.snd_log)
+    s.shift(0x155)
+    out = [(1, a) for _n, a in s.snd_log[n0:]]
+    for i in range(frames):
+        if i == hit_at:
+            s.dmg += 12.0
+        n0 = len(s.snd_log)
+        s.step(held={1} if held and i < 7 else set())
+        out += [(s.frame(), a) for _n, a in s.snd_log[n0:]]
+    return s, out
+
+
+def w_checks(c):
+    """v28.4 (the user: "remove the sound effects from grounded down special on giga mac and just make it his down smash
+    voiceline and a common wind sound effect"): his MSC plays the common bank's wind (snd_se_common_C_tornado, 0x15E:
+    gigamac.c gm_pl_wind_se) on the pull's first frame (its hit's: the first wave) and stops it (SoundModule 0x2714) 12
+    frames after the pull's last (gm_pl_wind_tail), or with the stand (his hit: gm_pl_reset); no other sound from his
+    MSC in the move (the voice is his sound script's: S1)"""
+    wind, tail = 0x15e, 12
+    for held, hit, n, what in ((False, HIT_TAP, TAP_N, 'the tap'), (True, HIT_HOLD, HOLD_N, 'the hold, a near target')):
+        s, out = w_run(c, held)
+        want = [(hit, (0x2710, wind)), (hit + n + tail, (0x2714, wind))]
+        ln = hit + n + FADE_AFTER + FADE_FRAMES + 1
+        check('W1 v28.4 %s: the common wind 0x15E played on frame %d (the pull\'s first: its first wave), stopped on %d '
+              '(its pull %d frames + %d; again, harmless, as the stand ends on %d), no other sound from his MSC'
+              % (what, hit, hit + n + tail, n, tail, ln),
+              out == want + [(ln, (0x2714, wind))], str(out))
+    s, out = w_run(c, True, far=True, frames=160)
+    ws = [o for o in out if o[1][1] == wind]
+    n = int(round(s.var(31)))
+    check('W1 v28.4 the hold, a far target (200 out: its pull %d frames, his VAR_31): played on %d, stopped %d after '
+          'its pull\'s last (%d)' % (n, HIT_HOLD, tail, HIT_HOLD + n + tail),
+          ws[:2] == [(HIT_HOLD, (0x2710, wind)), (HIT_HOLD + n + tail, (0x2714, wind))] and
+          all(o[1][0] == 0x2714 for o in ws[2:]) and n > HOLD_N, str((ws, n)))
+    for held, at, what in ((False, HIT_TAP + 3, 'the tap'), (True, HIT_HOLD + 4, 'the hold')):
+        s, out = w_run(c, held, hit_at=at)
+        ws = [o for o in out if o[1][1] == wind]
+        check('W2 v28.4 %s, hit mid-pull (before his step %d): the wind stopped as the stand goes (his frame %d), '
+              'not played again' % (what, at, at + 2),
+              ws == [(HIT_TAP if not held else HIT_HOLD, (0x2710, wind)), (at + 2, (0x2714, wind))], str(ws))
+    s, out = w_run(c, False, hit_at=15)
+    check('W2 v28.4 the tap, hit before its pull (step 15): the wind never played (only its harmless stop as the stand '
+          'goes)', not [o for o in out if o[1] == (0x2710, wind)], str(out))
+
+
 def e_checks(c):
     def gone_on(out, f):
         return [g for g, v28, v0 in out if v28 == 9.0][:1] == [f] and all(v0 == 0.0 for g, v28, v0 in out if g >= f)
@@ -1200,7 +1255,7 @@ class Art:
             return 0
         if sid == 0x1C:
             self.fx.append((self.t, int(round(self.mframe)), tuple(a)))
-            if op == 0x272c and a[1] == 0x10000B0:
+            if op == 0x272c and a[1] in (0x1000009, 0x1000001):     # v28.4: the pull's dust / cone (v28.2: wind)
                 self.seq.append((self.t, 'wind'))
             return 1
         if sid == 0x21 and op == 0x9:
@@ -1381,18 +1436,19 @@ def gust_run(path, cpath, n, switch=None, found=1, lr=1.0, after=None, place=(20
 
 def wave_expect(GD, hold, n):
     """v28.2: the requests pl_gust makes over a use with a pull of n frames: [(stand frame, [request, ...])], each request
-    as gust_req gives it (the generator's numbers: wind_pieces in bone 0's frame, local())"""
-    reqs = [(GD.WIND, 0, (0.0, f32(GD.local(y, GD.LIFT)), f32(GD.local(z))), (f32(xr), f32(yr), f32(zr)),
-             f32(GD.local(size)), 1, tuple(float(v) for v in GD.WIND_COLOURS[0]))
-            for (z, y), xr, yr, zr, size in GD.wind_pieces(hold)]
+    as gust_req gives it (the generator's numbers: v28.4 pull_pieces (dust, the grey cone) in bone 0's frame, local())"""
+    reqs = [(gid, 0, (0.0, f32(GD.local(y, GD.LIFT)), f32(GD.local(z))), (f32(xr), f32(yr), f32(zr)),
+             f32(GD.local(size)), 1, tuple(float(v) for v in rgb))
+            for gid, (z, y), xr, yr, zr, size, rgb in GD.pull_pieces(hold)]
     return [(f, reqs) for f in GD.wind_waves(hold, n)]
 
 
 def waves(a, GD):
-    """[(motion frame, [request, ...])]: the WIND requests (0x272C) made, grouped by frame"""
+    """[(motion frame, [request, ...])]: the pull's requests (0x272C; v28.4 its dust / cone, v28.2 WIND) made, grouped by
+    frame"""
     out = {}
     for _t, mf, r in a.fx:
-        if r[0] == 0x272c and r[1] == GD.WIND:
+        if r[0] == 0x272c and r[1] in GD.PULL_FX + (GD.WIND,):
             out.setdefault(mf, []).append(gust_req(r))
     return sorted(out.items())
 
@@ -1405,8 +1461,10 @@ def same_waves(g, w):
 
 
 def kills(a, GD):
-    """the frames the wind is killed on (EffectModule 0x2723 WIND, 1, 1: every one of it on the stand at once)"""
-    return [t for t, _m, r in a.fx if r[0] == 0x2723 and r[1] == GD.WIND and tuple(r[2:4]) == (1, 1)]
+    """the frames the pull's effects are killed on (v28.4: EffectModule 0x2723 id, 1, 1 for its dust and its cone, both on
+    that frame, each once: every one of them on the stand at once)"""
+    k = [(t, r[1]) for t, _m, r in a.fx if r[0] == 0x2723 and tuple(r[2:4]) == (1, 1)]
+    return sorted(t for t in {t for t, _g in k} if sorted(g for u, g in k if u == t) == sorted(GD.PULL_FX))
 
 
 def p2_checks(path, cpath):
@@ -1422,19 +1480,21 @@ def p2_checks(path, cpath):
     a = gust_run(path, cpath, 60)
     got = waves(a, GD)
     want = wave_expect(GD, False, TAP_N)
-    check('P2 v28.2 the tap: the wind in waves on frames %s (its hit\'s %d, the pull\'s first, and every %d to its '
-          'last), %d pieces each (EffectModule 0x272C, PtcCommonMagicpotWind, bone 0, flag 1, white, size %g, rotation '
-          '0 / 180 / %g): as tools/gigamac_down_special.py wind_pieces'
-          % ([f for f, _r in want], at_tap, GD.WIND_EVERY, len(want[0][1]), GD.WIND_SIZE, GD.WIND_ZROT),
+    check('P2 v28.4 the tap: the pull in waves on frames %s (its hit\'s %d, the pull\'s first, and every %d to its '
+          'last), %d pieces each (EffectModule 0x272C, bone 0, flag 1: %d dash smoke 0x1000009 white, size %g, and the '
+          'cone 0x1000001 grey %s, size %g; no rotation): as tools/gigamac_down_special.py pull_pieces'
+          % ([f for f, _r in want], at_tap, GD.WIND_EVERY, len(want[0][1]), len(GD.DUST_Z[False]), GD.DUST_SIZE,
+             GD.CONE_RGB, GD.CONE_SIZE[False]),
           same_waves(got, want), str([(f, len(r)) for f, r in got]))
     fl = flashes(a)
     check('P2 v26 the summon flash on frame 1 (its bone placed), once, at its chest (v28.2: on the smaller model, %.1f '
           'up), purple' % (fl[0][2][2][1] * STAND_S + LIFT if fl else -1),
           len(fl) == 1 and fl[0][1] == 1 and near(fl[0][2][2][1] * STAND_S_V28 + 9.0, GD.WIND_AIM[1], 0.01) and
           fl[0][2][6] == tuple(float(v) for v in GD.FX_PURPLE) and fl[0][2][5] == 1, str(fl))
-    check('P2 v28.2 the tap: nothing but the flash and the wind pieces (no stretch: v28\'s 0x30 / 0x19 gone), the wind '
-          'killed with the stand at its end only',
-          all(r[0] in (0x272c, 0x2723) and (r[0] != 0x272c or r[1] in (GD.WIND, GD.FLASH)) for _t, _m, r in a.fx) and
+    check('P2 v28.4 the tap: nothing but the flash and the pull\'s dust / cone (no wind 0x10000B0: v25 - v28.3\'s, '
+          'gone), both killed with the stand at its end only',
+          all(r[0] in (0x272c, 0x2723) and (r[0] != 0x272c or r[1] in GD.PULL_FX + (GD.FLASH,)) for _t, _m, r in a.fx)
+          and not [r for _t, _m, r in a.fx if r[1] == GD.WIND] and
           kills(a, GD) == [a.removed], str([r[:2] for _t, _m, r in a.fx]))
     # the hold, decided on each frame it can be; its pull 10 frames (a near target) or 40 (the cap): his VAR_31 set by
     # his search on the pull's first frame
@@ -1487,7 +1547,7 @@ def p2_checks(path, cpath):
     b.f[0x0f000340] = 0.0
     for _ in range(130):
         b.step()
-    check('P2 v26 no owner (the still stand): no effect at all (its end\'s wind kill alone)',
+    check('P2 v26 no owner (the still stand): no effect at all (its end\'s dust / cone kill alone)',
           {r[0] for _t, _m, r in b.fx} == {0x2723} and b.fx[0][0] == b.removed, str(b.fx[:2]))
     first = gust_run(path, cpath, 100, switch=8, pull_n=HOLD_N)
     second = Art(path, cpath)
@@ -1509,77 +1569,90 @@ def p2_checks(path, cpath):
 
 
 def extent_checks(GD):
-    """v28.2: the wind's pieces in the world (over his floor at the stand; bone 0's Z ahead along its facing, X the
-    depth): set out ahead at two heights, blowing back along the stage toward the stand (-Z, no Y, no depth), their rings
-    upright on the fighters' plane (the call's ZRot 90 turns the emitters' own 20 degree tilt about the travel into the
-    depth), together over the tap's reach / about the camera's width (the hold); with --common-fx, simulated with
-    fx_render (the emitters' own data)"""
+    """v28.4 (the user: "use a dust effect towards Platinum and a gray cone instead of the current effects for the pull"):
+    the pull's pieces in the world (over his floor at the stand; bone 0's Z ahead along its facing, X the depth): the
+    dash smoke on his floor ahead of the stand, unturned (its plume drifts back along its -Z: toward the stand), over the
+    pull's reach; the cone's apex at the stand's front at the hitbox's height, unturned (it opens along +Z: away from
+    Platinum), grey, its length over the pull's hitbox; with --common-fx, the dust simulated with fx_render (the
+    emitters' own data): drifting in toward the stand along the floor, over the reach"""
     import fx_render as FX
     import gigamac_nspecial_preview as NSP
     bank = NSP.Bank(FX_BANK) if FX_BANK else None
-    tilt = FX.rot_xyz(np.array([0.349, 0.0, 0.0]))      # the emitters' rot_init X (their rings' tilt)
-    for hold, reach in ((False, Z1 + R), (True, GD.WIND_Z[True][-1])):
+    cone_len = 127.0                                    # EffCommonHitNormalShockWave's wave (wind1): out to 127 at size 1
+    for hold, reach, box in ((False, Z1 + R, Z1 + R), (True, GD.WIND_Z[True][-1], Z1_HOLD + R)):
         name = 'hold' if hold else 'tap'
         reqs = wave_expect(GD, hold, HOLD_N if hold else TAP_N)[0][1]
-        spans, rows, ok_dir, ok_up = [], set(), True, True
-        for _g, _b, (x, y, z), rot, size, _fl, _c in reqs:
-            R3 = FX.rot_xyz(np.radians(rot))
-            d = R3 @ np.array([0.0, 0.0, 1.0])
-            nrm = R3 @ tilt @ np.array([0.0, 0.0, 1.0])
-            L = size * STAND_S * GD.WIND_TRAVEL
-            spans.append((z * STAND_S - L, z * STAND_S))
-            rows.add(round(y * STAND_S + LIFT, 2))
-            ok_dir = ok_dir and d[2] < -0.999 and abs(d[1]) < 1e-6 and abs(d[0]) < 1e-6 and x == 0.0
-            ok_up = ok_up and abs(nrm[1]) < 1e-6 and abs(abs(nrm[0]) - math.sin(0.349)) < 1e-3
-        check('P3 v28.2 the %s\'s pieces: %d a wave, at heights %s over his floor (world size %.2f: v28\'s gust %.2f)'
-              % (name, len(reqs), sorted(rows), reqs[0][4] * STAND_S, GD.GUST_W),
-              sorted(rows) == list(GD.WIND_ROWS) and near(reqs[0][4] * STAND_S, GD.WIND_SIZE, 0.01))
-        check('P3 v28.2 the %s: each blows in along the stage toward the stand (its travel -Z: no Y, no depth; the '
-              'fighters\' plane, Z 0 by him)' % name, ok_dir)
-        check('P3 v28.2 the %s: the rings upright on the fighters\' plane (their plane\'s normal: no Y; the emitter\'s '
-              '20 degree tilt into the depth, not a slant across the stage)' % name, ok_up)
-        cover = np.zeros(int(reach) + 1, bool)
-        for z0, z1 in spans:
-            cover[max(0, int(math.ceil(z0 - 0.01))):int(round(z1)) + 1] = True
-        check('P3 v28.2 the %s: together from %.0f to %.0f ahead of the stand (%s; the travel %.0f each): all of 0 - '
-              '%g covered' % (name, min(a for a, _b in spans), max(b for _a, b in spans),
-                              'the tap\'s reach' if not hold else 'about the camera\'s width ahead of him',
-                              spans[0][1] - spans[0][0], reach),
-              bool(cover[3:].all()) and min(a for a, _b in spans) <= 3.0, str(spans))
-        lv = GD.wind_live(hold, HOLD_N if hold else TAP_N), GD.wind_live(hold, PULL_MAX if hold else TAP_N)
-        check('P3 v28.2 the %s: pieces live at once at most %s'
+        dust = [r for r in reqs if r[0] == GD.DASH_SMOKE]
+        cone = [r for r in reqs if r[0] == GD.CONE]
+        dz = [z * STAND_S for _g, _b, (_x, _y, z), _r, _s, _f, _c in dust]
+        dy = {round(y * STAND_S + LIFT, 2) for _g, _b, (_x, y, _z), _r, _s, _f, _c in dust}
+        check('P3 v28.4 the %s\'s dust: %d dash smokes (0x1000009) a wave on his floor (%s up), %s ahead of the stand, '
+              'unturned (their plume\'s -Z toward the stand), on the fighters\' plane, world size %.2f, white'
+              % (name, len(dust), sorted(dy), ', '.join('%.0f' % v for v in dz), dust[0][4] * STAND_S),
+              len(dust) >= 3 and dy == {0.0} and all(r[3] == (0.0, 0.0, 0.0) and r[2][0] == 0.0 and
+                                                       near(r[4] * STAND_S, GD.DUST_SIZE, 0.01) and
+                                                       r[6] == (255.0, 255.0, 255.0) for r in dust) and
+              near(dz[-1], reach, 0.5) and dz[0] <= 45.0 and max(b - a for a, b in zip(dz, dz[1:])) <= 51.0, str(dz))
+        (_g, _b, (cx, cy, cz), crot, csz, _f, crgb), = cone
+        ln = cone_len * csz * STAND_S
+        check('P3 v28.4 the %s\'s cone: one (0x1000001, the v20 hit cone) a wave, its apex %.0f ahead of the stand at %.0f '
+              'up (the hitbox\'s height %g), unturned (it opens along +Z: away from Platinum), %.0f long (to %.0f ahead: '
+              'over the pull\'s hitbox, %g), grey %s'
+              % (name, cz * STAND_S, cy * STAND_S + LIFT, GD.HB_Y, ln, cz * STAND_S + ln, box, crgb),
+              cx == 0.0 and crot == (0.0, 0.0, 0.0) and near(cy * STAND_S + LIFT, GD.HB_Y, 0.01) and
+              near(cz * STAND_S, GD.CONE_Z, 0.01) and cz * STAND_S + ln >= box and
+              crgb == tuple(float(v) for v in GD.CONE_RGB) and len(set(crgb)) == 1 and 100.0 <= crgb[0] <= 200.0)
+        lv = GD.pull_live(hold, HOLD_N if hold else TAP_N), GD.pull_live(hold, PULL_MAX if hold else TAP_N)
+        check('P3 v28.4 the %s: pieces live at once at most %s'
               % (name, '%d (its pull %d frames)' % (lv[0], TAP_N) if not hold else
                  '%d (its shortest pull, %d frames) / %d (its longest, %d)' % (lv[0], HOLD_N, lv[1], PULL_MAX)),
               lv[0] >= len(reqs) and lv[1] >= lv[0])
         if bank is None:
             continue
-        zs, ys, xs, rad = [], [], [], []
-        for k, (_g, _b, xyz, rot, size, _fl, _c) in enumerate(reqs):
-            e = NSP.Fx(GD.WIND, bank.emitters(GD.WIND), 0, list(xyz), list(rot), size, (255, 255, 255), 1, False)
+        zs, ys, xs, drift, spans = [], [], [], [], []
+        import nud_preview as NP
+        md = bank.model(GD.DASH_SMOKE)
+        for k, (gid, _b, xyz, rot, size, _fl, _c) in enumerate(dust):
+            for age in range(md['frames']):        # its model's puffs while at least half seen
+                posed = NP.pose(md['items'], md['bones'], md['bind'], md['omo'], age)
+                for j, it in enumerate(posed):
+                    g = md['gain'][j][min(age, len(md['gain'][j]) - 1)]
+                    if (g[3] if len(g) > 3 else 1.0) >= 0.5:
+                        spans.append((xyz[2] * STAND_S + size * STAND_S * float(it['pos'][:, 2].min()),
+                                      xyz[2] * STAND_S + size * STAND_S * float(it['pos'][:, 2].max())))
+            e = NSP.Fx(gid, bank.emitters(gid), 0, list(xyz), list(rot), size, (255, 255, 255), 1, False)
             G = np.diag([STAND_S, STAND_S, STAND_S, 1.0])
             G[:3, 3] = (0.0, LIFT, 0.0)
             e.fixed = G
             e.sims = [FX.simulate(em, (0, e.cm, size * STAND_S, None), list(range(40)), seed=j + 1)
                       for j, em in enumerate(e.ems)]
-            mr = max(float(np.max(np.hypot(em.mesh[0][:, 0], em.mesh[0][:, 2]))) for em in e.ems if em.mesh is not None)
-            for f in range(1, 38):
+            mean = {}
+            for f in range(1, 36):
+                pz = []
                 for _em, q, _cm in NSP.fx_parts(e, f, None, None):
                     for prt in q:
                         xs.append(float(prt[0][0]))
                         ys.append(float(prt[0][1]))
                         zs.append(float(prt[0][2]))
-                        rad.append(mr * float(prt[3][0]))
+                        pz.append(float(prt[0][2]))
+                if pz:
+                    mean[f] = sum(pz) / len(pz)
+            drift.append(mean[max(mean)] - mean[min(mean)])
         cover = np.zeros(int(reach) + 1, bool)
         for z in zs:
             if 0 <= z <= reach:
                 cover[int(z)] = True
+        for z0, z1 in spans:
+            cover[max(0, int(math.ceil(z0))):max(0, min(int(reach), int(z1)) + 1)] = True
         frac = float(cover.mean())
-        check('P3 v28.2 the %s simulated (fx_render, the emitters\' own data): its rings over %.0f %% of 0 - %g ahead, '
-              'centred %.0f - %.0f up and on the fighters\' plane (depth within %.2f), up to +-%.0f across (%.0f - %.0f '
-              'up together)' % (name, 100 * frac, reach, min(ys), max(ys), max(abs(v) for v in xs), max(rad),
-                                min(ys) - max(rad), max(ys) + max(rad)),
-              frac >= 0.9 and set(round(v, 1) for v in ys) <= set(GD.WIND_ROWS) and max(abs(v) for v in xs) < 0.5 and
-              min(ys) - max(rad) <= 0.0 and max(ys) + max(rad) >= 60.0)
+        lo = min(min(zs), min(a for a, _b in spans))
+        check('P3 v28.4 the %s\'s dust simulated (fx_render, the emitters\' own data, and its model\'s puffs while at '
+              'least half seen): over %.0f %% of 0 - %g ahead (%.0f - %.0f), the particles %.0f - %.0f up, depth within '
+              '%.0f, each drifting %s toward the stand'
+              % (name, 100 * frac, reach, lo, max(zs), min(ys), max(ys), max(abs(v) for v in xs),
+                 '/'.join('%.0f' % -d for d in drift)),
+              frac >= 0.9 and lo <= 5.0 and lo >= -20.0 and min(ys) >= -1.0 and max(ys) <= 50.0 and
+              max(abs(v) for v in xs) <= 30.0 and all(d <= -12.0 for d in drift))
 
 
 def vanish_art_checks(path, cpath, GD):
@@ -1593,8 +1666,8 @@ def vanish_art_checks(path, cpath, GD):
         a.step()
         t0 = a.t
         rm = [t for t, op in a.atk if op == 0x2719]
-        check('P4 v28.2 %s (told on frame %d): its hit removed (AttackModule 0x2719) and its wind killed (0x2723 '
-              'WIND, 1, 1) on that frame, the flash there (at its chest), his VAR_28 back to 0 at once'
+        check('P4 v28.2 %s (told on frame %d): its hit removed (AttackModule 0x2719) and its pull\'s dust / cone killed '
+              '(v28.4: 0x2723 0x1000009 / 0x1000001, 1, 1) on that frame, the flash there (at its chest), his VAR_28 back to 0 at once'
               % (what, t0), rm[-1:] == [t0] and kills(a, GD) == [t0] and
               [t for t, _m, r in a.fx if r[0] == 0x272c and r[1] == GD.FLASH][-1:] == [t0] and
               a.f.get(0x0f000344) == 0.0, str((rm, kills(a, GD), a.f.get(0x0f000344))))
@@ -1821,6 +1894,23 @@ def s_checks(din, dout, pac_in, game_base=None):
               (gone == PULL_MAX + 2 or 'Tap' in m) and
               [x.params[0] for x in sc if acmd.INFO[x.ident]['name'].lower() == 'wait'] == [gone], str((kb, hold)))
     fx_checks(w, GD)
+    # v28.4 (the user: "remove the sound effects from grounded down special ... just make it his down smash voiceline and
+    # a common wind sound effect"): the summon's one sound his down smash's voice; the stand silent; the air's kept
+    snd = acmd.ACMDFile.load(os.path.join(b, 'sound.bin'))
+    sid = [x.params[0] for x in snd.scripts.get(acmd.crc('AttackLw4'), [])
+           if acmd.INFO[x.ident]['name'] == 'Sound_Effect']
+    lw = [(acmd.INFO[x.ident]['name'], list(x.params)) for x in snd.scripts[mt[SW]] if x.ident != acmd.END]
+    check('S3 v28.4 SpecialLw\'s sound (0x%X): his down smash\'s voice alone (Sound_Effect 0x82C0006, AttackLw4\'s first '
+          'of %s; v25 - v28.3 nothing here, the stand\'s wind 0x82B001D)' % (SW, ['0x%X' % v for v in sid]),
+          lw == [('Sound_Effect', [0x82C0006])] and sid[:1] == [0x82C0006], str(lw))
+    ws = acmd.ACMDFile.load(os.path.join(w, 'sound.bin'))
+    check('S3 v28.4 the stand\'s sound.bin: its four motions\' scripts empty (v25 - v28.3: the wind 0x82B001D)',
+          sorted(ws.scripts) == sorted(acmd.crc('Platinum' + m) for m in GD.MOTIONS) and
+          all([x.ident for x in sc] in ([], [acmd.END]) for sc in ws.scripts.values()), str(ws.scripts))
+    si = acmd.ACMDFile.load(AB.path(din, 'sound', game_base))
+    check('S3 v28.4 SpecialAirLw\'s sounds kept (0x%X as in the base)' % SAIR,
+          [(x.ident, x.params) for x in snd.scripts[mt[SAIR]]] == [(x.ident, x.params) for x in si.scripts[mt[SAIR]]] or
+          ('sound', SAIR) in GD.body_scripts())
     for k in ('game', 'effect', 'sound', 'expression'):
         p = os.path.join(w, k + '.bin')
         fo = acmd.ACMDFile.load(p)
@@ -2016,6 +2106,7 @@ def main():
     b_checks(c)
     d_checks(c)
     e_checks(c)
+    w_checks(c)
     a_checks(c)
     if '--article' in opts:
         p_checks(opts['--article'][0], os.path.join(os.path.dirname(HERE), 'fighters/gigamac/weapons/platinum.c'))

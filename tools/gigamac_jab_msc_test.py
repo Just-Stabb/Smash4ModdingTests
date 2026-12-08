@@ -38,6 +38,8 @@ import os
 import struct
 import sys
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gigamac_airrun_msc_test as ar  # noqa: E402
@@ -293,10 +295,245 @@ def acmd_checks(din, dout, mt, game_base=None):
               same and fo.encode() == raw)
 
 
+# ---------------------------------------------------------------- J6 (v28.4): the step forward in the startup
+# The user (v28.4): "make Giga Mac's jab advance him forward during before the attack enough that his body would be
+# touching Marth's" (their screenshot, 91.webp: Smashville, him in his Wait / the jab's start pose, Marth (CPU) ahead).
+# Measured from it at 4.3 px a unit (Smashville's main floor, 139.3 wide (XVillage00.lvd), 625 px along its front
+# edge (4.49 there, 4.25 along its back: 4.3 at the fighters' plane); his own Wait pose agrees: 23.2 tall = 96 px
+# (4.14), 21.7 wide = 93 px (4.29)): his centre at x 490 (his back shoe 454 + 8.4 units, his front 547.5 - 13.3), Marth's
+# body 615 - 640 (centre 627.5, half width 2.9): the centres 32.0 apart, his front (13.3 ahead of his centre in the
+# pose) 15.7 from Marth's back.
+SHOT_GAP = 32.0                  # centre to centre (game units)
+SHOT_FRONT = 13.3                # his body's front ahead of his centre (the Wait pose the screenshot shows)
+MARTH_HALF = 2.9                 # Marth's body: half its width
+JAB_D, JAB_LEAD, SOLID_W = 10.0, 2.2, 12.0     # gigamac.c gm_jab_d / gm_jab_lead, gm_sl_w
+SCALE = 1.09
+HITBOXES = [(0x10, 6.0, 6.0, 1.5, -2.0), (0x10, 5.0, -2.0, -1.0, -1.0), (0xF, 4.0, 0.0, -1.0, 1.0),
+            (0x0, 5.0, 0.0, 8.0, 2.0)]   # attack13's (bone, size, X, Y, Z): the game.bin's, checked in J6 against it
+
+
+def mf_seq(n):
+    """the motion frames his per-frame hook reads on the jab's move frames 2, 3, ...: attack13 at rate 0.8 (the game
+    script's Set_Frame_Duration 1.25) to ACMD frame 5 (motion 4), then 1 (the jab sim: 0, 0.8, 1.6 (the hit out after
+    it), 2.4, 3.2, 4, 5, ...)"""
+    out, mf = [], 0.0
+    for _ in range(n):
+        out.append(round(mf, 6))
+        mf += 0.8 if mf < 4.0 - 1e-9 else 1.0
+    return out
+
+
+class Rig:
+    """attack13's TransN (the MOTION kinetic type moves him by it, x his scale) and its bones (the hitboxes)"""
+    def __init__(self, pac, vbn):
+        import omo
+        self.omo = omo
+        self.o = omo.Omo(dict(omo.pac_read(pac))['FitLittlemacBodyMainC00Attack13.omo'])
+        self.bones = omo.vbn_read(vbn)
+        self.names = [b[0] for b in self.bones]
+        self.w = [{k: np.array(m, float) for k, m in omo.world(self.o, self.bones, f).items()}
+                  for f in range(self.o.frames)]
+
+    def trans(self, mf):
+        f = min(int(mf), self.o.frames - 2)
+        t = mf - f
+        return SCALE * ((1 - t) * self.w[f]['TransN'][2, 3] + t * self.w[f + 1]['TransN'][2, 3])
+
+    def boxes(self, mf):
+        """[(ahead of his centre, up, radius)] of attack13's hitboxes at motion frame mf (the bones' offsets in their
+        own frame, his model's scale; TransN is his centre)"""
+        f = min(int(mf), self.o.frames - 2)
+        t = mf - f
+        out = []
+        for bone, size, x, y, z in HITBOXES:
+            n = self.names[bone]
+            p = [(self.w[k][n] @ np.array([x, y, z, 1.0]))[:3] - self.w[k]['TransN'][:3, 3] for k in (f, f + 1)]
+            q = (1 - t) * p[0] + t * p[1]
+            out.append((SCALE * q[2], SCALE * q[1], SCALE * size))
+        return out
+
+
+class StepWorld:
+    """tools/gigamac_solid_msc_test.py's World (him in slot 0, others in slots 1 - 3, the floor's end) with the jab's
+    motion: MotionModule(0x7) attack13, MotionModuleF(0x1) the frame read; the New_Var slots (0x0F000380 - 3BF: the
+    step's state, gm_jab_nv_done / gm_jab_nv_mf) kept as the game keeps them (each object's own, 0 at the start)"""
+    def __init__(self, SL, **kw):
+        self.w = SL.World(status=JAB, **kw)
+        self.mf, self.mot = 0.0, A13
+        self.nv = {}
+
+    def sys(self, sid, a):
+        if sid == 0x12 and a and a[0] == 0x7:
+            return self.mot
+        if sid == 0x13 and a and a[0] == 0x1:
+            return f2i(self.mf)
+        if sid == 0x17 and len(a) == 2 and a[0] == 0 and 0x0F000380 <= a[1] < 0x0F0003C0:
+            return self.nv.get(a[1], 0)
+        if sid == 0x16 and len(a) == 3 and a[0] == 0 and 0x0F000380 <= a[2] < 0x0F0003C0:
+            self.nv[a[2]] = a[1] & 0xFFFFFFFF
+            return 0
+        return self.w.sys(sid, a)
+
+
+def step_run(mscsb, c, rig, others=(), lr=1.0, edge=None, n=12, air=False, status=JAB, repeat_at=None):
+    """the jab from its move frame 2: each frame the others move, his hook (gm_solid_update, gm_jab_step), then the
+    motion's TransN (stopped at the floor's end: its ground correction) -> rows (frame, mf, his X after the hook, his X
+    at the frame's end, the step's X, the others' X)"""
+    import gigamac_solid_msc_test as SL
+    import rolloff_hold_test as rh
+    fns, gls = ar.names(c)
+    vm = rh.VM(mscsb)
+    fn = {nm: vm.m.scripts[i] for i, nm in enumerate(fns)}
+    gi = {nm: i for i, nm in enumerate(gls)}
+    sw = StepWorld(SL, lr=lr, edge=edge)
+    vm.game = sw
+    w = sw.w
+    for k, o in enumerate(others):
+        w.o[k + 1] = o
+    vm.g[gi['global18']] = 2 if air else 0
+    vm.g[gi['global4']] = status
+    seq = mf_seq(n)
+    if repeat_at:
+        seq = seq[:repeat_at] + mf_seq(n - repeat_at)
+    rows = []
+    for k, mf in enumerate(seq):
+        for o in w.o.values():
+            o.move()
+        sw.mf = mf
+        x0 = w.x
+        vm.steps = 0
+        vm.call(fn['gm_solid_update'], [])
+        xs = w.x
+        vm.call(fn['gm_jab_step'], [])
+        xh = w.x
+        nxt = seq[k + 1] if k + 1 < len(seq) else mf + 1.0
+        d = rig.trans(nxt) - rig.trans(mf) if nxt > mf else 0.0
+        nx = w.x + lr * d
+        if edge is not None and (nx - edge) * lr > 0:
+            nx = edge
+        w.x = nx
+        rows.append(dict(k=k, mf=mf, x0=x0, step=xh - xs, xh=xh, x=w.x, o={i: o.x for i, o in w.o.items()}))
+    return rows
+
+
+def hit_row(rows):
+    """the row whose hook read 1.6: the hit comes out after it (its end: the pose at 2.4)"""
+    return next(r for r in rows if abs(r['mf'] - 1.6) < 1e-6)
+
+
+def step_checks(c, mscsb, pac, vbn, old=None, game_bin=None):
+    import gigamac_solid_msc_test as SL
+    rig = Rig(pac, vbn)
+    if game_bin:
+        import acmd
+        g = acmd.ACMDFile.load(game_bin)
+        hb = [x for x in g.scripts[acmd.crc('Attack13')] if acmd.INFO[x.ident]['name'] == 'Hitbox']
+        got = [(int(p[2]), float(p[8]), float(p[9]), float(p[10]), float(p[11])) for p in (x.params for x in hb)]
+        check('J6 v28.4 attack13\'s hitboxes as the step\'s checks take them (bone, size, X, Y, Z: the game.bin\'s)',
+              got == HITBOXES, str(got))
+    own = (rig.trans(2.4) - rig.trans(0.0))
+    for lr in (1.0, -1.0):
+        rows = step_run(mscsb, c, rig, lr=lr)
+        steps = [r['step'] * lr for r in rows]
+        h = hit_row(rows)
+        tot = (h['x'] - rows[0]['x0']) * lr
+        check('J6 v28.4 facing %s, open floor: the step %s (gm_jab_d %g, eased: smoothstep over the move frames 2 - 4, '
+              'all of it before the hit), none after; with Jab 3\'s own travel (TransN %.1f) %.1f forward by the hit '
+              '(v28.3: %.1f)' % ('right' if lr > 0 else 'left', ' / '.join('%.2f' % v for v in steps[:4]), JAB_D, own,
+                                 tot, own),
+              abs(sum(steps) - JAB_D) < 1e-3 and steps[1] > steps[0] > 0 and steps[1] > steps[2] > 0 and
+              all(v == 0.0 for v in steps[3:]) and abs(tot - JAB_D - own) < 1e-3, str(steps))
+    # the screenshot's spacing: Marth standing (Wait) 32 ahead
+    for lr in (1.0, -1.0):
+        m = SL.Other(lr * SHOT_GAP, st=0x0)
+        rows = step_run(mscsb, c, rig, others=[m], lr=lr)
+        h = hit_row(rows)
+        gap = (h['o'][1] - h['x']) * lr
+        reach = max(z + r for z, _y, r in rig.boxes(2.4))
+        body = gap - SHOT_FRONT - MARTH_HALF
+        check('J6 v28.4 facing %s, Marth standing at the screenshot\'s spacing (centres %.0f apart): at the hit the '
+              'centres %.1f apart (v28.3: %.1f), his body\'s front %.1f from Marth\'s back (v28.3: %.1f: "touching"), '
+              'the hitboxes reaching %.1f ahead of his centre (past Marth\'s back at %.1f: it connects); Marth never '
+              'moved (no shove)' % ('right' if lr > 0 else 'left', SHOT_GAP, gap, SHOT_GAP - own, body,
+                                    SHOT_GAP - own - SHOT_FRONT - MARTH_HALF, reach, gap - MARTH_HALF),
+              abs(body) < 1.5 and reach > gap - MARTH_HALF and all(r['o'][1] == lr * SHOT_GAP for r in rows),
+              str([round(r['x'], 2) for r in rows[:5]]))
+    # close: the step cut to the room (the solid rule's 12 + the motion's own advance that frame), the motion's own
+    # travel held at 12 (gm_solid_update in the jab: held, not a shove)
+    for lr in (1.0, -1.0):
+        for d0, what in ((12.0, 'touching (12)'), (14.0, 'point blank (14: inside 12 + 2.2)'),
+                         (20.0, '20 ahead (5.8 of room)'), (26.0, '26 ahead (11.8)'), (36.0, '36 ahead')):
+            m = SL.Other(lr * d0, st=0x0)
+            rows = step_run(mscsb, c, rig, others=[m], lr=lr)
+            st = sum(r['step'] for r in rows) * lr
+            h = hit_row(rows)
+            reach = max(z + r for z, _y, r in rig.boxes(2.4))
+            near = min((r['o'][1] - r['xh']) * lr for r in rows)
+            gap = (h['o'][1] - h['x']) * lr
+            reach_ok = reach > gap - MARTH_HALF if d0 <= 26.0 else abs(st - JAB_D) < 1e-3
+            check('J6 v28.4 facing %s, Marth standing %s: the step %.2f, after his hook never nearer than %.1f (the '
+                  'solid rule\'s %g: his step cut to the room less the motion\'s own advance to come, %g), at the hit '
+                  '%.1f apart; Marth never moved (no shove: Jab 3\'s own travel held too); %s (%.1f ahead of his '
+                  'centre, Marth\'s back at %.1f)'
+                  % ('right' if lr > 0 else 'left', what, st, near, SOLID_W, JAB_LEAD, gap,
+                     'the hit reaching him' if d0 <= 26.0 else 'the whole step (out of reach: as far as it goes)',
+                     reach, gap - MARTH_HALF),
+                  st <= JAB_D + 1e-4 and near >= SOLID_W - 1e-3 and all(r['o'][1] == lr * d0 for r in rows) and
+                  reach_ok and gap >= SOLID_W - JAB_LEAD - 1e-3, str([round(r['step'], 2) for r in rows[:4]]))
+    # Marth behind, or on a platform over his column, or rolling: no limit
+    for o, what in ((SL.Other(-14.0, st=0x0), 'behind him (14)'), (SL.Other(16.0, y=24.1, st=0x0),
+                                                                    'on a platform 24.1 up, 16 ahead'),
+                    (SL.Other(16.0, st=0x20), 'rolling (EscapeF) 16 ahead')):
+        rows = step_run(mscsb, c, rig, others=[o])
+        check('J6 v28.4 a fighter %s: the whole step (%.2f)' % (what, sum(r['step'] for r in rows)),
+              abs(sum(r['step'] for r in rows) - JAB_D) < 1e-3)
+    # ledges: stops at his floor's end as his walk does (the motion's own travel stopped there too: its ground
+    # correction)
+    for lr in (1.0, -1.0):
+        for e in (4.0, 9.0, 30.0):
+            rows = step_run(mscsb, c, rig, lr=lr, edge=lr * e)
+            st = sum(r['step'] for r in rows) * lr
+            far = max(r['xh'] * lr for r in rows)
+            check('J6 v28.4 facing %s, his floor ending %g ahead: the step %.2f, never past the end (his X at most %.2f)'
+                  % ('right' if lr > 0 else 'left', e, st, far),
+                  far <= e + 1e-4 and st <= min(e, JAB_D) + 1e-4 and (e < JAB_D + 1 or abs(st - JAB_D) < 1e-3),
+                  str([round(r['xh'], 2) for r in rows[:5]]))
+    # a repeat: the motion from 0 again: the step again
+    rows = step_run(mscsb, c, rig, n=50, repeat_at=31)
+    s1 = sum(r['step'] for r in rows[:31])
+    s2 = sum(r['step'] for r in rows[31:])
+    check('J6 v28.4 a repeat (the jab again from its cancel window: the motion from frame 0): the step again (%.2f, '
+          '%.2f), each before its own hit' % (s1, s2), abs(s1 - JAB_D) < 1e-3 and abs(s2 - JAB_D) < 1e-3 and
+          all(r['step'] == 0 for r in rows[4:31]))
+    # the air, other statuses: nothing
+    for kw, what in (({'air': True}, 'in the air (global18 2)'), ({'status': 0x0}, 'in Wait'),
+                     ({'status': 0x1}, 'walking')):
+        rows = step_run(mscsb, c, rig, **kw)
+        check('J6 v28.4 %s: no step' % what, all(r['step'] == 0 for r in rows))
+
+
+def hit_timing_checks(c, mscsb, old):
+    """the step changes no timing: the hit's frame and the cancel window, the same as v28.3's build"""
+    out = []
+    for path, cc in ((mscsb, c), tuple(old)):
+        s = wait(cc, path, 'func_2246')
+        s.step(press=True)
+        f0 = s.gf
+        while s.G('global4') == JAB and s.gf < f0 + 100:
+            s.step(press=True)
+            if len([v for v in statuses(s) if v == JAB]) >= 2:
+                break
+        out.append(([f - f0 for f, k, v in s.log if k == 'hitbox'], [f - f0 for f, k, v in s.log if k == 'removed'],
+                     s.gf - f0))
+    check('J6 v28.4 the hit on the same frames as v28.3 (out %s, removed %s) and A held: the next jab on the same frame '
+          '(%d)' % (sorted(set(out[0][0])), out[0][1], out[0][2]), out[0] == out[1], str(out))
+
+
 def main():
     args = sys.argv[1:]
     opts = {}
-    for k, n in (('--acmd', 2), ('--pac', 1), ('--vl', 1), ('--old', 2), ('--game-base', 1)):
+    for k, n in (('--acmd', 2), ('--pac', 1), ('--vl', 1), ('--old', 2), ('--game-base', 1), ('--vbn', 1),
+                 ('--v283', 2)):
         if k in args:
             i = args.index(k)
             opts[k] = args[i + 1:i + 1 + n]
@@ -328,6 +565,11 @@ def main():
     if '--old' in opts:
         old_checks(opts['--old'][1], opts['--old'][0], lens, cancels)
     acmd_checks(opts['--acmd'][0], opts['--acmd'][1], mt, opts.get('--game-base', [None])[0])
+    if '--pac' in opts and '--vbn' in opts:
+        gb = opts.get('--game-base', [None])[0] or os.path.join(opts['--acmd'][1], 'game.bin')
+        step_checks(c, msc, opts['--pac'][0], opts['--vbn'][0], opts.get('--v283'), gb)
+    if '--v283' in opts:
+        hit_timing_checks(c, msc, opts['--v283'])
     print('\n%d failures' % len(FAILS))
     sys.exit(1 if FAILS else 0)
 

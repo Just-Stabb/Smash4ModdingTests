@@ -375,6 +375,8 @@ class Sim:
                      ('global48', f2i(self.stick[0])), ('global32', f2i(self.stick[1])), ('global47', flick)):
             self.gset(n, v)
         self.gset('global19', self.G('global18'))
+        self.vm.steps = 0           # the runaway guard per frame (v28.4: long runs, e.g. the dash test's 1700 frames,
+        #                             passed the 2,000,000 counted over the whole run as the code grew)
         self.vm.call(self.fn['func_11'])
         if self.loop is not None:
             self.vm.call(self.loop)

@@ -75,8 +75,9 @@ KEEP = 0.15
 LUNGE_N, OLD_LUNGE_N = 17, 12
 LUNGE_X = {60: 59.47, 45: 72.19, 32: 72.29}
 OLD_BOX = {60: 42.48, 45: 51.565, 32: 51.636}
-HOLD_MAX = 80                # v28.3 (the user: "force up special to release opponents from the loop into forward throw
-#                              after 80 frames"): the hold's frame (from 0x15F's first) of the forced weak throw
+HOLD_MAX = 50                # v28.3 (the user: "force up special to release opponents from the loop into forward throw
+#                              after 80 frames"): the hold's frame (from 0x15F's first) of the forced weak throw; v28.4
+#                              (the user: "make Up special's loop force the forward throw after 50 frames"): 50
 
 
 def lunge_v(a):
@@ -768,12 +769,12 @@ def hold_checks(c):
     loops = sum(1 for k in range(1, len(tr)) if tr[k]['mot'] == 0x275 and tr[k]['mf'] < tr[k - 1]['mf'])
     check('H: no input, %d frames in the air: still the hold (0x15F, motion 0x275 looped %d times), the victim still '
           'Thrown, one link event (v27 - v28.2: for ever; v28.3 the forced release at hold frame %d: section Q)'
-          % (vi(s, 23), loops, HOLD_MAX), all(r['st'] == 0x15f and r['mot'] == 0x275 for r in tr) and loops >= 8 and
+          % (vi(s, 23), loops, HOLD_MAX), all(r['st'] == 0x15f and r['mot'] == 0x275 for r in tr) and loops >= 4 and
           s.vics[1]['st'] == 0x44 and len(s.links) == 1 and vi(s, 23) == HOLD_MAX - 1)
     release_checks(c)
     # the landing: the finisher
     for name, fl in (('the stage', 0.0), ('a platform (30 up)', 30.0)):
-        s, tr = hold_from(c, air_floor=fl, height=fl + 40.0)
+        s, tr = hold_from(c, air_floor=fl, height=fl + 15.0)     # v28.4: a drop the hold's 50 frames reach (v28.3: 40)
         tr = urun(s, 200, until=lambda s, r: s.motion == 0x281)
         k = len(tr)
         tr += urun(s, 3)
@@ -785,7 +786,7 @@ def hold_checks(c):
         tr = urun(s, 60, until=lambda s, r: s.G('global4') != 0x15f)
         check('H: the finisher\'s end on %s: Wait' % name, s.G('global4') in (0x0, 0xa6) and
               any(o == 0x2711 for _t, o in s.catch))
-    s, tr = hold_from(c, air_floor=0.0, height=30.0)
+    s, tr = hold_from(c, air_floor=0.0, height=15.0)     # v28.4: (v28.3: 30) under the 50 frames
     urun(s, 200, until=lambda s, r: s.motion == 0x281)
     urun(s, 4)
     s.sit, s.floor = 2, -1e9
@@ -1075,7 +1076,7 @@ def lunge_checks(c, old=None):
               s2.G('global4') == 0xe)
     # a landing first: the finisher (as before): the longest hold before a landing, by the drop under the catch
     rows = []
-    for h in (10.0, 40.0, 80.0, 100.0, 110.0, 115.0, 120.0, 125.0, 130.0, 150.0, 200.0):
+    for h in (0.0, 10.0, 15.0, 20.0, 22.0, 24.0, 26.0, 28.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 200.0):  # v28.4
         s, tr = hold_from(c, air_floor=0.0, height=h)
         y0, n = s.y, 0
         while n < 200 and s.motion == 0x275:
@@ -1085,10 +1086,10 @@ def lunge_checks(c, old=None):
         rows.append((h, y0, t + 1, s.motion))
     fin = [r for r in rows if r[3] == 0x281]
     rel = [r for r in rows if r[3] == 0x291]
-    check('Q: v28.3 a landing before hold frame %d: the finisher (0x281) as before; the hold\'s length by the drop under '
+    check('Q: v28.3 a landing by hold frame %d (v28.4: a landing on that frame too): the finisher (0x281) as before; the hold\'s length by the drop under '
           'the catch: %s' % (HOLD_MAX, ', '.join('%.0f up: %s %d' % (y0, 'finisher' if m == 0x281 else 'released', t)
                                                 for _h, y0, t, m in rows)),
-          fin and rel and all(t < HOLD_MAX for _h, _y, t, _m in fin) and all(t == HOLD_MAX for _h, _y, t, _m in rel)
+          fin and rel and all(t <= HOLD_MAX for _h, _y, t, _m in fin) and all(t == HOLD_MAX for _h, _y, t, _m in rel)
           and max(r[1] for r in fin) < min(r[1] for r in rel))
     return rows
 
@@ -1155,7 +1156,7 @@ def landing_checks(c):
           'a landing from that Fall is a normal one' % (len(tr) - 1 - k, TAKEOFF, LEN[0x279] - 1),
           s.G('global4') == 0xe and len(tr) - 1 - k == LEN[0x279] - 1 - TAKEOFF)
     # held: the finisher, not the lag
-    s, tr = hold_from(c, air_floor=0.0, height=30.0)
+    s, tr = hold_from(c, air_floor=0.0, height=15.0)     # v28.4: (v28.3: 30) under the 50 frames
     tr = urun(s, 200, until=lambda s, r: s.motion == 0x281)
     check('G: v28 a landing with a fighter held: the finisher (0x15F kept, motion 0x281), not the landing lag',
           s.G('global4') == 0x15f and s.motion == 0x281 and 0x19 not in s.status_log)
@@ -1172,7 +1173,7 @@ def finisher_checks(c):
                                                   msc[1]),
           msc == (U.LAUNCH_OFF - 2, END_LAG) and LAUNCH_LAST == U.LAUNCH_OFF - 2)
     for name, fl, lr in (('the stage', 0.0, 1.0), ('a platform 30 up', 30.0, 1.0), ('facing left', 0.0, -1.0)):
-        s, tr = hold_from(c, air_floor=fl, height=fl + 30.0, lr=lr)
+        s, tr = hold_from(c, air_floor=fl, height=fl + 15.0, lr=lr)
         urun(s, 200, until=lambda s, r: s.motion == 0x281)
         rows = []
         for _ in range(60):
@@ -1410,7 +1411,7 @@ def fin_case(path, c, stage, lr=1.0, g=LIGHT, pct=0.0, plan='none', new_boxes=Tr
     """a held landing on stage, the finisher played hit by hit: (sim, rows (motion frame, hitlag, victim status, its
     offset ahead / up from him))"""
     fl, segs = STAGES[stage]
-    f, tr = hold_from(c, air_floor=fl, height=fl + 30.0, lr=lr, cls=FSim, path=path)
+    f, tr = hold_from(c, air_floor=fl, height=fl + 15.0, lr=lr, cls=FSim, path=path)
     f.stage_rel, f.new_boxes = segs, new_boxes
     o = f.vics[1]
     o.update(g=g, dmg=pct, plan=plan, stop=0, gcol=5)
@@ -1492,7 +1493,7 @@ def finisher_hit_checks(c, old=None):
         print('   v28.1 on the stage: ended on motion frame %s, %d end-lag frames after the launch (hitlag %d)' % (
             rows[-1][0], max(0, len(after) - 1), sum(1 for r in rows if r[1])))
     # his hit mid-finisher: the victim's inputs back
-    g, tr = hold_from(c, air_floor=0.0, height=30.0, cls=FSim)
+    g, tr = hold_from(c, air_floor=0.0, height=15.0, cls=FSim)
     g.vics[1].update(stop=0, gcol=5)
     urun(g, 200, until=lambda q, r: q.motion == 0x281)
     urun(g, 5)

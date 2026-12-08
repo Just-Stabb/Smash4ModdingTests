@@ -1847,6 +1847,7 @@ void func_82()
     gm_cr_update(); // Crash Run while he runs faster than his walk (v18)
     gm_bomb_update(); // the step explosion's charge (v8)
     gm_solid_update(); // solid while walking (v15)
+    gm_jab_step(); // v28.4: the jab's step forward in its startup
     gm_ss_quake_update(); // the side special throw's long quake (v16)
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
     gm_pl_update(); // v23: the down special's stand (its hold / tap, its pull, the lockout)
@@ -40485,7 +40486,8 @@ float gm_uh_keep() { return 0.15f; }         // the X speed kept at the hand-ove
 // v28.3 (the user: "force up special to release opponents from the loop into forward throw after 80 frames"): the hold's
 // frames (VAR_23, from 0x15F's first frame in the up special's mode: 1 on its first loop call) at which, still holding
 // in the air (no landing, no press), he does the weak forward throw (gm_uh_weak_start: the pressed release's own)
-int gm_uh_hold_max() { return 80; }
+// v28.4 (the user: "make Up special's loop force the forward throw after 50 frames"): 50 (v28.3 80)
+int gm_uh_hold_max() { return 50; }
 float gm_uh_land_lag() { return 30.0f; }     // v28 (the user: "make it have 30 frames of landing lag"): a landing in
 //                                              the move after the take-off (no one held): LandingFallSpecial this long
 float gm_uh_stick() { return 0.5f; }         // the stick's tilt that picks the up / forward angle
@@ -41497,7 +41499,8 @@ void gm_solid_update()
                 {
                     a = 0.0f;
                 }
-                if (((gm_sl_push & b) != 0 && in - a > gm_sl_stuck()) || (ledge && lim < w))
+                // v28.4: in the jab his own advance (Jab 3's travel, his step) never shoves anyone: held as at a wall
+                if (((gm_sl_push & b) != 0 && in - a > gm_sl_stuck()) || (ledge && lim < w) || (gm_sl_jab() && a > 0.0f))
                 {
                     r = in;
                     if (a < r)
@@ -42219,6 +42222,119 @@ int gm_jab_kind(int k)
         return 0x3;
     }
     return k;
+}
+
+// v28.4 (the user: "make Giga Mac's jab advance him forward during before the attack enough that his body would be
+// touching Marth's"; README "GigaMac v28.4"): in the jab's startup he steps forward gm_jab_d() on top of Jab 3's own
+// travel (its TransN on the MOTION kinetic type: 5.4 by the hit), eased (smoothstep from gm_jab_t0() to
+// gm_jab_hit_mf(), the motion frames his per-frame hook reads: attack13 at rate 0.8 (Set_Frame_Duration 1.25) is read
+// 0 / 0.8 / 1.6 on move frames 2 / 3 / 4, its hit (ACMD frame 3) out on move frame 4 after the hook: 2.6 / 4.8 / 2.6,
+// all of it by the hit; a repeat steps again from its motion's frame 0). Each frame's share
+// is cut so that it never goes into anyone (another fighter in front in his column, as the solid rule's: kept
+// gm_sl_w() from his centre less gm_jab_lead(), the motion's own advance that frame, which comes after) nor past his
+// floor's end (Wait's teeter check, as gm_sl_edge: he stops at the ledge as his walk does); on the ground only. The step
+// is a set_pos (his X), as the solid rule's hold; what a cut leaves isn't made up later
+float gm_jab_d() { return 10.0f; }
+float gm_jab_t0() { return -0.8f; }
+float gm_jab_hit_mf() { return 1.6f; }
+float gm_jab_lead() { return 2.2f; }
+// its state in New_Var slots (gm_nv, as gm_uh_nv_lock; the globals are 127 of 128): 3 the step made so far in this
+// jab (its target: gm_jab_d() x the ease), 4 the motion frame last seen (lower: a new jab)
+int gm_jab_nv_done() { return 3; }
+int gm_jab_nv_mf() { return 4; }
+
+float gm_jab_ease(float u)
+{
+    if (u <= 0.0f)
+    {
+        return 0.0f;
+    }
+    if (u >= 1.0f)
+    {
+        return 1.0f;
+    }
+    return u * u * (3.0f - 2.0f * u);
+}
+
+// how far (<= d) he can step ahead now: not into a fighter in front (in his column, not passing through: gm_sl_*), not
+// off his floor
+float gm_jab_room(float d)
+{
+    int s;
+    float lr;
+    float mx;
+    float my;
+    float ox;
+    float dx;
+    float dy;
+    float st;
+    float r;
+    lr = PostureModuleF(0);
+    mx = PostureModuleF(0x1);
+    my = PostureModuleF(0x2);
+    s = 0;
+    while (s < 0x8)
+    {
+        ox = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+        dx = lr * (ox - mx);
+        dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - my;
+        st = WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+        if (WorkModuleF(0, 0x0f000023 + 0x4 * s) != 0.0f && dx > 0.0f && !gm_sl_passes((int)st) &&
+            dy >= -gm_sl_below() && dy <= gm_sl_h())
+        {
+            r = dx - gm_sl_w() - gm_jab_lead();
+            if (r < d)
+            {
+                d = r;
+            }
+        }
+        s += 1;
+    }
+    if (d > 0.0f && GroundModule(0x2726, d) == 0x1)
+    {
+        r = gm_sl_edge(d);
+        if (r < d)
+        {
+            d = r;
+        }
+    }
+    if (d < 0.0f)
+    {
+        return 0.0f;
+    }
+    return d;
+}
+
+// every frame (func_82, after gm_solid_update)
+void gm_jab_step()
+{
+    float mf;
+    float want;
+    float d;
+    if (!gm_sl_jab() || global18 != 0 || MotionModule(0x7) != gm_jab_motion(0x52))
+    {
+        gm_nvs(gm_jab_nv_done(), 0.0f);
+        gm_nvs(gm_jab_nv_mf(), -1.0f);
+        return;
+    }
+    mf = MotionModuleF(0x1);
+    if (mf < gm_nv(gm_jab_nv_mf()))
+    {
+        gm_nvs(gm_jab_nv_done(), 0.0f);         // a repeat (the motion from its start again)
+    }
+    gm_nvs(gm_jab_nv_mf(), mf);
+    want = gm_jab_d() * gm_jab_ease((mf - gm_jab_t0()) / (gm_jab_hit_mf() - gm_jab_t0()));
+    d = want - gm_nv(gm_jab_nv_done());
+    if (d <= 0.0f)
+    {
+        return;
+    }
+    gm_nvs(gm_jab_nv_done(), want);
+    d = gm_jab_room(d);
+    if (d > 0.0f)
+    {
+        WorkModule(0, PostureModuleF(0x1) + PostureModuleF(0) * d, 0x0f000000);
+    }
 }
 
 // ===================================================================
@@ -42944,8 +43060,19 @@ void gm_pl_move(int s, int left)
     }
 }
 
+// v28.4 (the user: "remove the sound effects from grounded down special ... just make it his down smash voiceline and a
+// common wind sound effect"): the common bank's wind (snd_se_common_C_tornado, label 0x15E of snd_se_joucyu: the
+// resident common bank's only wind, a looped whoosh) from the pull's first frame (the hit's, the first wave) to
+// gm_pl_wind_tail() frames after its last (the last wave's dust still out), stopped with the stand (its end, his hit or
+// KO: gm_pl_reset). Played by him (a fighter plays the common bank, as gm_uh_wave's 0x120); the stand plays nothing
+int gm_pl_wind_se() { return 0x15e; }
+int gm_pl_wind_tail() { return 0xc; }
 void gm_pl_reset()
 {
+    if (gm_pl_t() > 0)
+    {
+        SoundModule(0x2714, gm_pl_wind_se());
+    }
     gm_vs(5, 0.0f);
     gm_vs(0, 0.0f);
     gm_vs(25, 0.0f);
@@ -43035,6 +43162,14 @@ void gm_pl_update()
     if (m == 0x2)
     {
         n = gm_vi(31);                          // v28.2: gm_pl_hold_n() or more (a far target)
+    }
+    if (t == h)
+    {
+        SoundModule(0x2710, gm_pl_wind_se());     // v28.4: the pull's wind (its first wave)
+    }
+    if (t == h + n + gm_pl_wind_tail())
+    {
+        SoundModule(0x2714, gm_pl_wind_se());
     }
     k = gm_pl_k();
     tg = gm_pl_tg();

@@ -4282,6 +4282,133 @@ perspective camera (drawn orthographic: 16 back also draws it slightly smaller a
 centre); that the game draws 0x1000001 as the screenshot's streaks (fx_render draws them as specks); the article
 at Z 0 against v28.2's -6 for its 3D hit overlap (the fighters are at Z 0, so it is nearer them now).
 
+## GigaMac v28.4: grounded down special's sounds (his down smash voice, a common wind) and pull effects (dust toward Platinum, a grey cone); the up special's forced release at 50; the jab steps in to touching range
+
+The user (relayed): "Please remove the sound effects from grounded down special on giga mac and just make it his down
+smash voiceline and a common wind sound effect. Also please use a dust effect towards Platinum and a gray cone instead
+of the current effects for the pull"; "make Up special's loop force the forward throw after 50 frames"; "make Giga
+Mac's jab advance him forward during before the attack enough that his body would be touching Marth's" (screenshot
+91.webp). On v28.3 they also reported "He's a wall during jab": v27's jab solidity (below), kept at their choice.
+No exe change.
+
+### Grounded down special: the sounds
+
+- The summon (body sound 0x285, tap and hold): his down smash's voice alone, `Sound_Effect 0x82C0006` (AttackLw4's
+  first sound, its voice: AttackLw4 plays 0x82C0006, 0x82B003B, 0x82B0009). v25 - v28.3 played nothing there.
+- The pull: the common bank's wind, label 0x15E (`snd_se_common_C_tornado` of snd_se_joucyu: the only wind in the
+  resident common bank, a looped whoosh), played by his MSC (gigamac.c `gm_pl_wind_se`; a fighter plays the common bank,
+  as gm_uh_wave's 0x120 does) from the pull's first frame (the hit's, the first wave) to 12 frames after its last
+  (`gm_pl_wind_tail`: the last wave's dust still out), and stopped early with the stand (its end, his being hit, his KO:
+  `gm_pl_reset`). Tap: played on his frame 26, stopped on 46 (its pull 8 frames + 12); hold:
+  played on 39, stopped 12 after its pull's last (61 for a 10-frame pull, 91 for 40).
+- The stand's sound.bin: its four motions' scripts empty (v25 - v28.3: the wind 0x82B001D, Little Mac's Special_N01).
+- Not changed: the air version's sounds (0x28D, its landing 0x289), the hit sounds of the stand's hitbox (its hitbox's
+  sound field, played by the game on a hit).
+
+### Grounded down special: the pull's effects (tools/gigamac_down_special.py `pull_pieces`; platinum.c `pl_wave`)
+
+Every wave (the same frames as v28.3: every 13 from the pull's first, tap 25, hold 38) now places, from the stand
+(world, unturned: the same calls both facings, mirrored by the article's facing), instead of v25 - v28.3's wind
+(PtcCommonMagicpotWind):
+
+| piece | effect | where (ahead of the stand) | size | colour |
+|---|---|---|---|---|
+| dust | common 0x1000009 (PtcCommonDashSmoke, model EffCommonDashSmoke) | on his floor at 44 / 83 / 122 (tap), 44 / 94 / 144 / 193 / 243 / 292 (hold) | 1.2 | 255 / 255 / 255 (its own grey-white) |
+| cone | common 0x1000001 (PtcCommonHitNormalShockWave, model EffCommonHitNormalShockWave) | its apex 12 ahead at the hitbox's height | 0.9 (tap), 1.0 (hold) | 150 / 150 / 150 |
+
+- Why the dash smoke: its model's three puffs travel along the effect's -Z as they fade (Z -5 .. +6 at age 0, -47 ..
+  -6 at age 6, gone at age 9), so with YRot 0 placed ahead of the stand they blow in toward Platinum, on the floor, in
+  the pull's direction; at 1.2 a puff is seen to 56 behind its origin, so the nearest (44) reaches the stand's front and
+  each overlaps the next. The farthest is at the pull's reach (the tap's hit capsule's end 122; the hold's far pull
+  292, as v28.2's wind). Its materials are neutral (gain 1, 1, 1): it draws its own dust grey.
+- Why the cone: 0x1000001 is the common bank's only cone (its `impact2` a cone from its apex at the origin along +Z,
+  radius 17 at 67 out; `impact1` a flat card +-44 to 58 out; `wind1` a wave arc travelling out to 127) - the v20 one
+  (neutral special) the user saw white. YRot 0 with its apex at the stand: it opens away from Platinum along the pull,
+  its wave reaching the pull's hit capsule's end (tap 12 + 114 = 126 over 122; hold 139 over 136; one cone, not
+  stretched to the hold's far pull: its height grows with its length).
+- **The grey (caveat):** the colour call multiplies the effect's own colours; this cone's materials are tinted
+  (NU_effColorGain per frame: `impact2` 1.58 / 1.4 / 0.59 yellow, `impact1` 1.09 / 0.82 / 1.6 violet, its sparks white
+  with a blue edge). No single colour makes them a neutral grey: 150 / 150 / 150 darkens them evenly (the preview: a
+  muted yellow core, violet cards; the sparks dark teal); per-channel colours that grey the core turn the cards blue;
+  v20's 765 clamps every channel to white. Every neutral-gain model in the common bank (dash / run / action / attack /
+  horizontal / vertical smokes, the whirlwinds, scratch) is a smoke or streak, not a cone. If the in-game look isn't
+  grey enough, the options are 765 (white, like v20's) or a grey smoke fan (0x1000020 attack smoke) in its place.
+- The summon flash and the fade (v28.3) unchanged. Both pieces are killed with the stand (its end, his hit, his KO:
+  `pl_remove` / `pl_vanish`, EffectModule 0x2723). At most 4 (tap) / 7 - 14 (hold) pieces out at once.
+
+### The up special's forced release at 50 (`gm_uh_hold_max()` = 50, v28.3 80)
+
+On hold frame 50, still in the air with no press, he does the weak forward throw (0x291) as before; a landing first is
+still the finisher (0x281, a landing on frame 50 included). Which falls now get the forced throw: the hold's length by
+the drop under the catch (a leap's catch, no press; tools/gigamac_uspecial_msc_test.py section Q):
+
+| drop under the catch | v28.3 (80) | v28.4 (50) |
+|---|---|---|
+| 23 | finisher, hold frame 38 | finisher, 38 |
+| 31 | finisher, 42 | finisher, 42 |
+| 41 | finisher, 46 | finisher, 46 |
+| 49 | finisher, 50 | finisher, 50 (a landing on frame 50 is still the finisher) |
+| 51 | finisher | **forced throw, 50** |
+| 61 | finisher, 55 | **forced throw, 50** |
+| 81 / 101 | finisher (101: 73) | **forced throw, 50** |
+| 121 or more | forced throw, 80 | forced throw, 50 |
+
+So the forced throw now comes on any catch about 50 or more over the floor below (v28.3: about 105 - 120 or more,
+i.e. off stage). From flat ground the mid and low leaps always land first (their peaks 36.1 / 22.6 up); the high
+leap (peak 51.5) is the borderline: caught at its very top he gets the throw instead of the finisher. A catch over a
+lower floor (off a platform, toward the ledge) or off stage gets the throw. Tested both facings (a hold that never
+presses and never lands: the weak forward throw on hold frame 50, the same calls and knockback as a pressed release).
+
+### The jab steps in (gigamac.c `gm_jab_step`, `gm_jab_room`)
+
+- Measured from the screenshot (91.webp, Smashville): 4.3 px a unit (Smashville's main floor, 139.3 wide in
+  XVillage00.lvd, 625 px along its front edge; checked against his Wait pose: 23.2 tall = 96 px, 21.7 wide = 93 px).
+  His centre at x 490, Marth's body 615 - 640: the centres 32.0 apart, his front (13.3 ahead of his centre, the Wait /
+  jab-start pose shown) 15.7 from Marth's back (Marth's half width 2.9).
+- Jab 3 (status 0x25, motion attack13, MOTION kinetics) already moves him 5.4 forward by its hit (its TransN, x his
+  1.09). The step adds 10 (`gm_jab_d`): 15.7 - 5.4 = 10.3, so at the hit his front is 0.4 from Marth's back (the
+  centres 16.6 apart, v28.3 26.6), and the hitboxes reach 15.3 ahead of his centre (past Marth's back at 13.7).
+- Eased (smoothstep on the motion frame, from -0.8 to the hit's 1.6): 2.59 / 4.81 / 2.59 on move frames 2 / 3 / 4, all
+  before the hit (move frame 4); none after. The hitboxes' frames, the hit's timing and the repeat are unchanged (tested
+  against v28.3: out on frame 3 of the game script, removed on 5, the next jab on frame 34 with A held).
+- It stops at ledges (never past his floor's end: `gm_sl_edge`) and at fighters: never nearer than the solid rule's 12
+  between centres (less 2.2 for Jab 3's own travel still to come). It never shoves anyone. Fighters behind him, on a
+  platform, or passing through (rolling, `gm_sl_passes`) don't stop it. Only on the ground, only in the jab; every
+  jab (a repeat steps again from its motion's frame 0).
+- Its step is a set_pos on his X each frame (as the solid rule's hold), after `gm_solid_update` in func_82; its state
+  (the step made so far, the motion frame last seen) in New_Var slots 3 / 4 (`gm_nv`; the globals stay 127 of 128).
+- **The jab solidity (v27, unchanged):** in the jab he is solid (`gm_sl_jab`, the user's v27 request): fighters can't
+  pass through him, the "wall" reported on v28.3. The user chose to keep it. New in v28.4: in the jab his own advance
+  (Jab 3's travel and the step) is held at a fighter (as at a wall) instead of pushing them, so a fighter within reach
+  is no longer shoved forward by Jab 3's 5.4 (v27 - v28.3 pushed them by it).
+
+### Files, checks
+
+Package GigaMac_v28.4.zip, over v28.3 (only the changed files): `script/msc/gigamac.mscsb` (cb468a9c),
+`script/msc/platinum/platinum.mscsb` (45fbac2d: the pull's dust and cone), `script/animcmd/body/sound.bin` (2189948d:
+only 0x285's voice), `script/animcmd/weapon/platinum/sound.bin` (5e588971: emptied), README.txt and previews.
+Unchanged: his game / effect / expression scripts, both main.pac, the stand's model and other scripts, the vl file.
+
+Tests: `gigamac_dspecial_msc_test.py` 365 ok / 0 failed (with `--common-fx`; new: W1 / W2 the wind sound's play /
+stop, S3 the voice and the emptied stand sound.bin, P2 / P3 / E the dust and cone calls, kills and reach),
+`gigamac_uspecial_msc_test.py` 190 / 0 (Q: the release on hold frame 50 both facings, the drop table; the hold tests'
+catches lowered to 15 so they land before 50), `gigamac_jab_msc_test.py` 45 / 0 (J6: the step on open floor both
+facings, the screenshot's spacing, Marth 12 - 36 ahead both facings with no shove, behind / on a platform / rolling,
+ledges 4 / 9 / 30 both facings, a repeat, air / Wait / walk; the hit's frames and the next jab against v28.3), and
+his other suites passing (specials 112, walk 35, bomb 228, solid 60, air run 122, dash 50, tread 20, neutral special
+172, nair 35, platinum hit 11; `gigamac_airrun_msc_test.py`'s Sim now resets its runaway guard every frame: the dash
+test's 1700-frame run had passed the 2,000,000 steps counted over the whole run). `msc_stack_check.py` 0 of 2781
+scripts, globals 127 of 128 (platinum 0 of 80). Rebuilds byte-identical (both MSC files, the generator's outputs).
+`port_check.py gigamac` over v3 - v28, v28.1, v28.2, v28.3, v28.4 (31 packages): 0 errors, 18 warnings, 10
+notes (as over v28.3).
+
+Previews (tools/gigamac_v284_preview.py): `_dspecial_pull` (tap and hold, both facings, the game camera: the stand,
+the dust and cone with their .efc models, the pull area outlined, the hold's far pull), `_jab_step` (the screenshot,
+then v28.3 / v28.4 both facings at the hit's frame with Marth at the screenshot's spacing, the hitboxes).
+
+Not confirmed in game: how grey the cone reads (above); the wind's loudness against the voice; the dust's look at the
+hold's far end (drawn from the common file's emitters and model).
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

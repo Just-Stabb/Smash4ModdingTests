@@ -224,6 +224,7 @@ NORMAL_SIZE = 512               # his 1024 normal maps at half size (the stand i
 HIDDEN_MESHES = ('openblink', 'Blink', 'Halfblink1', 'Halfblink2', 'TalkA', 'TalkB', 'TalkC')
 
 FLASH, WIND, LANDING_SMOKE, QUAKE_FX, SHOCKWAVE = 0x100001C, 0x10000B0, 0x1000006, 0x1000038, 0x1000001
+DSMASH_VOICE = 0x82C0006         # v28.4: his AttackLw4 sound script's voice (snd_vc_Gigamac label 6)
 
 # v25: the stand's wind (the user: "change the effect on Giga Mac Platinum to a gust of wind pulling towards him
 # inwards"): the common PtcCommonMagicpotWind (WIND: its three emitters' rings (type-4 directional mesh particles)
@@ -330,19 +331,63 @@ def wind_live(hold, n):
     return max(sum(1 for f in w if f <= t < f + WIND_LIFE) for t in range(w[0], w[-1] + WIND_LIFE)) * k
 
 
+# v28.4 (the user: "use a dust effect towards Platinum and a gray cone instead of the current effects for the pull"):
+# each wave (the same frames: wind_waves) is now
+# - DUST: the common dash smoke (0x1000009 PtcCommonDashSmoke, its .efc model EffCommonDashSmoke: three puffs that
+#   travel along the effect's -Z as they fade, behind a dasher: Z -5 .. +6 at its age 0, -47 .. -6 at age 6 (alpha
+#   0.5), gone at age 9 by -71; its particles start up to 13 ahead and drift 25 back at this size) on his floor at
+#   DUST_Z ahead of the stand, YRot 0 (its -Z toward the stand): dust blowing in toward Platinum over the pull's
+#   area, DUST_SIZE 1.2 (at 1.2 a puff is seen to 56 behind its origin: the nearest, 44 ahead, reaches the stand's
+#   front; 39 / 50 apart, each overlapping the next), the farthest at the pull's reach (the tap's hit capsule's end 122,
+#   the hold's far pull 292, as v28.2's wind);
+# - CONE: the common hit shockwave (0x1000001 PtcCommonHitNormalShockWave, the v20 cone the user saw white; its .efc
+#   model EffCommonHitNormalShockWave: impact2 a cone from its apex at the origin along +Z, radius 17 at its open end
+#   67 out; impact1 a flat card +-44 to 58 out (shrinking from its age 8); wind1 a wave arc travelling out to 127,
+#   +-24) with its apex CONE_Z ahead of the stand at the hitbox's height (HB_Y), YRot 0: it opens away from Platinum
+#   along the pull axis, impact1 in the fighters' plane; CONE_SIZE world: its wave out to the pull's hit capsule's end
+#   (tap 0.9: 12 + 114 = 126 over 122; hold 1.0: 139 over 136; one cone: its height grows with its length, so not the
+#   hold's far pull), coloured CONE_RGB, the request's grey (the call's colour multiplies its model's and particles'
+#   colours: its cards' own tints (material gains: impact2 1.58 / 1.4 / 0.59, impact1 1.09 / 0.82 / 1.6) stay in it,
+#   darker; its blue-tipped sparks come out dark teal).
+# The v25 - v28.3 wind (WIND, PtcCommonMagicpotWind) is gone from the pull. Both are killed with the stand (its end,
+# his hit, his KO: pl_remove / pl_vanish, EffectModule 0x2723)
+DASH_SMOKE, CONE = 0x1000009, 0x1000001
+DUST_SIZE = 1.2
+DUST_Z = {False: (44.0, 83.0, 122.0), True: (44.0, 94.0, 144.0, 193.0, 243.0, 292.0)}
+CONE_Z = 12.0
+CONE_SIZE = {False: 0.9, True: 1.0}
+CONE_RGB = (150, 150, 150)
+DUST_RGB = (255, 255, 255)
+PULL_FX = (DASH_SMOKE, CONE)
+
+
+def pull_pieces(hold):
+    """[(gid, (z, y) world over his floor at the stand, XRot, YRot, ZRot, world size, rgb)] for one wave"""
+    out = [(DASH_SMOKE, (z, 0.0), 0.0, 0.0, 0.0, DUST_SIZE, DUST_RGB) for z in DUST_Z[hold]]
+    out.append((CONE, (CONE_Z, HB_Y), 0.0, 0.0, 0.0, CONE_SIZE[hold], CONE_RGB))
+    return out
+
+
+def pull_live(hold, n, life=26):
+    """the most pieces out at once over a use (life frames each)"""
+    w = wind_waves(hold, n)
+    k = len(pull_pieces(hold))
+    return max(sum(1 for f in w if f <= t < f + life) for t in range(w[0], w[-1] + life)) * k
+
+
 def wind_c():
     """platinum.c's pl_wave (one wave's requests, by mode) and the numbers the template takes"""
     lines = ['void pl_wave(int hold)', '{']
     for hold in (0, 1):
         lines += ['    if (hold == %d)' % hold, '    {']
-        for (z, y), xr, yr, zr, size in wind_pieces(bool(hold)):
+        for gid, (z, y), xr, yr, zr, size, rgb in pull_pieces(bool(hold)):     # v28.4: dust + the grey cone
             lines.append('        EffectModule(0x272c, 0x%x, 0, 0.0f, %.3ff, %.3ff, %.1ff, %.1ff, %.1ff, %.3ff, 0.0f, '
                          '0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, %.1ff, %.1ff, %.1ff);'
-                         % ((WIND, local(y, LIFT), local(z), xr, yr, zr, local(size)) +
-                            tuple(float(v) for v in WIND_COLOURS[0])))
+                         % ((gid, local(y, LIFT), local(z), xr, yr, zr, local(size)) + tuple(float(v) for v in rgb)))
         lines += ['        return;', '    }']
     lines.append('}')
-    return dict(wave='\n'.join(lines), tap_at=gust_at(False), hold_at=gust_at(True), wind='0x%x' % WIND,
+    kills = '\n    '.join('EffectModule(0x2723, 0x%x, 1, 1);' % g for g in PULL_FX)
+    return dict(wave='\n'.join(lines), tap_at=gust_at(False), hold_at=gust_at(True), kills=kills,
                 every=WIND_EVERY, flash='0x%x' % FLASH, flash_y='%.3ff' % model_local(WIND_AIM[1], LIFT_V28),
                 flash_size='%.3ff' % model_local(2.0), flash_rgb='%.1ff, %.1ff, %.1ff' % FX_PURPLE,
                 fade_n=PL_FADE_N, fade_to=PL_FADE_TO)
@@ -797,7 +842,7 @@ def stand_scripts(m):
             'Hitbox_Hold(ID=0, Mode=2)', 'WAIT(Frames=%d)' % (HB_FRAMES if m.startswith('Tap') else HB_FRAMES_HOLD),
             'Remove_All_Hitboxes()']
     effect = []          # v26: its effects (the summon flash, the wind) are its MSC's (platinum.c pl_gust)
-    sound = ['FRAME(Frames=%d)' % (hit - 3), 'Sound_Effect(SFX=0x82B001D)']
+    sound = []           # v28.4: none (v25 - v28.3 its wind 0x82B001D): his MSC plays the pull's wind (gigamac.c)
     return {'game': game, 'effect': effect, 'sound': sound, 'expression': []}
 
 
@@ -817,7 +862,11 @@ def body_scripts():
         # v28.3 (the user: "remove all sounds except for the wind sound from grounded down special"): his summon's
         # 0x82B001B (Special_L01, Little Mac's counter's 0.28 s chime) gone; the wind (the stand's 0x82B001D,
         # Special_N01: a 2.25 s rushing whoosh, on its pull) kept
-        ('sound', SPECIAL_LW): [],
+        # v28.4 (the user: "remove the sound effects from grounded down special ... just make it his down smash
+        # voiceline and a common wind sound effect"): the summon plays his down smash's voice (AttackLw4's own
+        # Sound_Effect 0x82C0006, snd_vc_Gigamac label 6); the wind is the common bank's, played by his MSC over the
+        # pull (gigamac.c gm_pl_wind_se)
+        ('sound', SPECIAL_LW): ['Sound_Effect(SFX=0x%X)' % DSMASH_VOICE],
         ('sound', SPECIAL_AIR_LW): ['FRAME(Frames=17)', 'Sound_Effect(SFX=0x82B0029)', 'Sound_Effect(SFX=0x82B0010)'],
         ('sound', SPECIAL_LW_HIT): ['Sound_Effect(SFX=0x120)', 'Sound_Effect(SFX=0x82B003B)'],
         ('expression', SPECIAL_LW): [], ('expression', SPECIAL_AIR_LW): [],
@@ -960,7 +1009,7 @@ void pl_remove()
         WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);  // v25: his VAR_28 0: gone (his grabs / shield back: gm_hold_blocked)
     }
     AttackModule(0x2719);
-    EffectModule(0x2723, %(wind)s, 1, 1);                // v28.2: its wind gone with it
+    %(kills)s    // v28.4: its pull's dust / cone gone with it
     BattleObject(0x9);
 }
 
@@ -983,7 +1032,7 @@ void pl_flash()
 void pl_vanish()
 {
     AttackModule(0x2719);
-    EffectModule(0x2723, %(wind)s, 1, 1);
+    %(kills)s
     pl_flash();
     VisibilityModule(0x2710, 1);                 // v28.3: seen while it shrinks (a hit mid-fade)
     if (pl_on == 1)
