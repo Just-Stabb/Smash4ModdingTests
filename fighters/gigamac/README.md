@@ -3918,6 +3918,39 @@ No executable (v27's cross_f.rpx stays); fighter_param.bin not shipped.
 - The weak throw's distance: 3 x the knockback is about 9 x the distance (the user said knockback; a 3 x distance
   would be about 1.7 x the knockback).
 
+## GigaMac v28.1: the weak forward throw at 0.65 x the forward throw's knockback
+
+The user (relayed), after hearing v28's 3 x knockback flies about 9 x as far: "Tone it down but make it 35% weaker
+than original forward throw". The up special's early-release weak forward throw (0x291's game script) now launches with
+0.65 x the knockback of his own forward throw (throwf in his game.bin: the user's numbers, damage 8, angle 45, KBG 110,
+BKB 45) at the same percent and weight. `tools/gigamac_up_special.py` `fit_kb`: Smash 4's knockback (the percent after
+each throw's own damage, weight 100; neither throw has Throw_KB_Weight) is linear in the percent, so one KBG / BKB pair
+can match it at every percent up to rounding: the integers with the smallest worst error over 0 / 50 / 100 / 150 %.
+Its damage stays 5.2 (0.65 x 8), its angle 45, the half gravity / fall speed and the up special's refresh as v28. Its
+bystander box (the throw's hit on others in the way) the same against throwf's (damage 8, angle 80, KBG 100, BKB 60).
+
+| | damage | KBG | BKB | knockback 0 / 50 / 100 / 150 % (x the forward throw's) | X travel |
+|---|---|---|---|---|---|
+| forward throw | 8 | 110 | 45 | 71.0 / 109.5 / 148.0 / 186.5 | 32 / 76 / 138 / 219 |
+| v27 weak throw | 5.2 | 72 | 29 | 43.8 / 62.0 / 80.1 / 98.3 (0.618 / 0.566 / 0.542 / 0.527) | 12 / 25 / 41 / 61 |
+| v28 | 5.2 | 216 | 87 | 131.5 / 186.0 / 240.4 / 294.8 (1.854 / 1.699 / 1.625 / 1.581) | 109 / 218 / 363 / 545 |
+| v28.1 | 5.2 | 99 | 26 | 46.4 / 71.4 / 96.3 / 121.3 (0.654 / 0.652 / 0.651 / 0.650) | 14 / 33 / 59 / 93 |
+
+The bystander box: forward 83.6 / 118.6 / 153.6 / 188.6; v27 (KBG 65, BKB 39) 0.627 / 0.580 / 0.554 / 0.538; v28 (195 /
+117) 1.881 - 1.615; v28.1 KBG 90, BKB 36: 0.653 / 0.651 / 0.651 / 0.650 (worst 0.40 %; the throw's worst 0.63 %).
+(X travel: 0.03 x KB a frame, slowed 0.051 a frame, along the angle; no DI, no gravity.)
+
+v27 was too weak: it scaled the damage, KBG and BKB by 0.65 each, and the lower damage also lowers the percent term
+(the throw's damage is counted into the percent and multiplies it), so its knockback was 0.618 x the forward throw's at
+0 % falling to 0.527 x at 150 % (5 - 19 % under the 0.65 it was meant to be). At other weights the ratio moves a little
+(BKB doesn't scale with weight); it is fitted at 100.
+
+Package GigaMac_v28.1.zip, over v28: `script/animcmd/body/game.bin` (184ca95a: v28's e3164119 with only 0x291's game
+script changed) and README.txt. gigamac.mscsb is v28's (8d3a48cb: the change is a comment; rebuilds byte-identical),
+main.pac v28's (719cd985). Tests: `gigamac_uspecial_msc_test.py` 140 ok, 0 failed (K: the ratio 0.65 +- 0.03 at each
+percent for the throw and its box, the integer fit, v27 too weak, the forward throw unchanged; `--v28-game` adds v28's
+row); `port_check.py gigamac` over v3 - v28.1: 0 errors.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

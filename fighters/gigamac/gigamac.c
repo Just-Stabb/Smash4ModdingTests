@@ -40443,8 +40443,8 @@ void gm_ss_throw_end()
 //     the bury hit (ground only, frames 2 - 6), then the launch (frame 12: 45 degrees, Hitbox_KB_Weight 100);
 //   - v28 a fresh attack / special / smash press once he falls (gm_uh_release; v27: attack + forward 0.5): the weak
 //     forward throw (VAR_21 2, motion 0x291: SpecialAirLwHit's file, his
-//     ThrowF; the game script his forward throw at 0.65 of its damage, its KBG and BKB 3 x v27's 0.65 (v28):
-//     tools/gigamac_up_special.py WEAK / WEAK_KB), with gm_uh_weak_g() of his
+//     ThrowF; the game script his forward throw at 0.65 of its damage and, v28.1, 0.65 of its knockback (KBG / BKB
+//     fitted: tools/gigamac_up_special.py WEAK / fit_kb; v28: v27's x 3), with gm_uh_weak_g() of his
 //     gravity and max fall while it plays; in the air it gives the up special back (VAR_15 0), once an airtime (VAR_17);
 //   - his being hit / KO'd (0x15F's end lets the catch go), the victim KO'd (Fall).
 // VARs (gm_v: none are globals; all reset at a KO): VAR_6 1 started on the ground, VAR_7 the leap's angle, VAR_15 the

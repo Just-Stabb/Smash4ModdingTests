@@ -39,7 +39,7 @@ The scripts:
          user: "The final hit should ignore weight"); effect: the landing's smoke, shockwave and crack, the launch's
          explosion; sound / expression: the impact, the quake.
   0x291  game: his forward throw (the base game.bin's throwf: the user's numbers) at WEAK of its damage, KBG and BKB,
-         v28 KBG and BKB then x WEAK_KB (3);
+         v28.1 KBG and BKB fitted so its knockback is WEAK x throwf's (fit_kb);
          effect / sound / expression: throwf's.
   attack13 (Jab 3, his one jab): Hitbox_KB_Weight(ID, 100) on each hitbox (the user: "make his jab ignore weight").
   specialsjumpend (the side special's throw, 0x15F): Throw_KB_Weight(Kind=0, Weight=100) ("make side special's throw
@@ -101,10 +101,15 @@ HOLD_IN = 4                        # 0x275's lead-in (frames 0 - 3, the MSC's gm
 GRAB_POINT = (0.0, 2.7, 13.0)      # the MSC's gm_uh_grab_y / gm_uh_grab_x (game units: x depth, y up, z ahead)
 BURY_POINT = (0.0, 0.0, 14.0)      # the finisher's release: the MSC puts the victim 14 ahead on his floor (game units)
 WEAK_BLEND = 5                     # the weak throw's ThrowN: from the hold's (the glove) to ThrowF's over these frames
-WEAK = 0.65                        # the weak throw: his forward throw's damage, KBG and BKB x this (v27)
-WEAK_KB = 3                        # v28 (the user: "make the forward throw out of it have more knockback, about 3 times
-#                                    more"): its KBG and BKB 3 x v27's (each rounded as v27, then x 3: the knockback
-#                                    exactly 3 x at any percent and weight); the damage and angles kept
+WEAK = 0.65                        # the weak throw: his forward throw's damage x this; its knockback (v28.1) this x
+#                                    the forward throw's, the real knockback (below)
+# v28.1 (the user: "Tone it down but make it 35% weaker than original forward throw"; v27: KBG / BKB x 0.65 each, which
+# with its lower damage gave 0.62 - 0.53 x the knockback; v28: v27's x 3): KBG / BKB fitted so the launch knockback
+# (Smash 4's formula: the percent after the throw's own damage, weight 100, no Throw_KB_Weight on either) is WEAK x
+# the forward throw's (the base game.bin's throwf: the user's numbers) at each of KB_PERCENTS (the integers with the
+# smallest worst error); the same for its hitbox against throwf's
+KB_PERCENTS = (0.0, 50.0, 100.0, 150.0)
+KB_WEIGHT = 100.0
 
 # the finisher (LandingAirLw, 31 frames; ACMD frame N runs when the motion frame reaches N - 1)
 RELEASE_AT = 2            # Throw_Applier: motion frame 1 (the MSC puts the victim on his floor on frame 2)
@@ -306,23 +311,52 @@ def finisher_game():
     return g
 
 
-def _scaled(text, keys):
-    """a command's text with the named numbers x WEAK (ints rounded; KBG / BKB then x WEAK_KB)"""
+def knockback(p0, damage, kbg, bkb, weight=KB_WEIGHT):
+    """Smash 4's launch knockback of a hit (or a throw) at p0 % before it: its damage counted first"""
+    p = p0 + damage
+    return ((p / 10.0 + p * damage / 20.0) * 200.0 / (weight + 100.0) * 1.4 + 18.0) * kbg / 100.0 + bkb
+
+
+def fit_kb(damage, kbg, bkb, new_damage, ratio=WEAK):
+    """(KBG, BKB, worst error): the integers making knockback(new_damage, KBG, BKB) ratio x knockback(damage, kbg,
+    bkb) at every KB_PERCENTS, the worst relative error smallest"""
+    want = [ratio * knockback(p, damage, kbg, bkb) for p in KB_PERCENTS]
+    best = None
+    for g in range(0, 301):
+        for b in range(0, 301):
+            e = max(abs(knockback(p, new_damage, g, b) / w - 1.0) for p, w in zip(KB_PERCENTS, want))
+            if best is None or e < best[2] - 1e-12:
+                best = (g, b, e)
+    return best
+
+
+def _num(text, k):
     import re
+    m = re.search(r'\b%s=(0x[0-9A-Fa-f]+|-?[0-9.]+)' % k, text)
+    v = m.group(1)
+    return float(int(v, 16)) if v.startswith('0x') else float(v)
+
+
+def _scaled(text, keys):
+    """a command's text: its damage x WEAK (2 places), its KBG / BKB fitted (fit_kb: WEAK x its knockback)"""
+    import re
+    for k in ('WBKB', 'FKB'):
+        assert '%s=' % k not in text or _num(text, k) == 0, 'set knockback: not fitted (%s)' % text
+    d0 = _num(text, 'Damage')
+    d1 = round(d0 * WEAK, 2)
+    g, b, _e = fit_kb(d0, _num(text, 'KBG'), _num(text, 'BKB'), d1)
 
     def one(m):
-        k, v = m.group(1), m.group(2)
+        k = m.group(1)
         if k not in keys:
             return m.group(0)
-        x = float(int(v, 16)) if v.startswith('0x') else float(v)
-        y = x * WEAK
-        return '%s=%s' % (k, ('%g' % round(y, 2)) if k == 'Damage' else '%d' % (int(round(y)) * WEAK_KB))
+        return '%s=%s' % (k, '%g' % d1 if k == 'Damage' else '%d' % (g if k == 'KBG' else b))
     return re.sub(r'\b(Damage|KBG|BKB)=(0x[0-9A-Fa-f]+|-?[0-9.]+)', one, text)
 
 
 def weak_game(base_game):
-    """the base's throwf at WEAK of its damage / KBG / BKB (Throw_Specifier Kind 0 and its hitboxes; the Kind 1 (a hit
-    on the held fighter by another's attack) as it is)"""
+    """the base's throwf at WEAK of its damage, its KBG / BKB fitted to WEAK of its knockback (v28.1) (Throw_Specifier
+    Kind 0 and its hitboxes; the Kind 1 (a hit on the held fighter by another's attack) as it is)"""
     out = []
     for c in base_game.scripts[acmd.crc('throwf')]:
         if c.ident == acmd.END:

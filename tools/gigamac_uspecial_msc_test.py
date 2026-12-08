@@ -6,7 +6,7 @@ situation, status, hitstun: the position variables), the shockwave's hits and th
 would (below), AttackModule / EffectModule / SoundModule / PostureModule calls recorded.
 
   python3 tools/gigamac_uspecial_msc_test.py GIGAMAC.mscsb [fighters/gigamac/gigamac.c] [--v27 V27.mscsb V27.c]
-      [--weak GAME.bin V27_GAME.bin MOTION.mtable] [--pac MAIN.pac MODEL.vbn]
+      [--weak GAME.bin V27_GAME.bin MOTION.mtable [--v28-game V28_GAME.bin]] [--pac MAIN.pac MODEL.vbn]
 
 What is the game's and played here: the shockwave's hit (each fighter in a box's reach, not shielding: launched at
 120 degrees toward him, KBG 0 BKB 40: knockback 40 at any percent and weight, 1.2 a frame, 16 frames of hitstun, Damage
@@ -44,8 +44,8 @@ launch, pull and catch frame by frame (printed), the pull smooth; D (with --v27)
 box's end, the peak and the landing, the peak's height and frame kept; G the whiff's landing: LandingFallSpecial 30
 frames (stage, platform, the earliest falling frame, the air version), Fall 51 frames after the take-off, a held landing
 the finisher; H the early release (a fresh attack / special / smash press once falling; not rising, not held, not
-other buttons); F the finisher's end at motion frame 30 (16 after the launch's last); K (with --weak) the weak throw's
-KBG / BKB x 3, its knockback 3 x at 0 / 50 / 100 %; M (with --pac) the held fighter on his fist (the built main.pac).
+other buttons); F the finisher's end at motion frame 30 (16 after the launch's last); K (with --weak) v28.1 the weak
+throw's knockback (and its box's) 0.65 x the forward throw's at 0 / 50 / 100 / 150 %, v27 / v28 compared; M (with --pac) the held fighter on his fist (the built main.pac).
 Exit 1 on a failure.
 """
 import math
@@ -1024,40 +1024,62 @@ def _travel(kb, ang=45.0):
     return x
 
 
-def weak_kb_checks(new_game, old_game, mtable):
+def weak_kb_checks(new_game, old_game, mtable, v28_game=None):
+    """v28.1 (the user: "Tone it down but make it 35% weaker than original forward throw"): the weak throw's launch
+    knockback 0.65 x his forward throw's (throwf in the same game.bin: the user's numbers) at 0 / 50 / 100 / 150 %,
+    weight 100 (each throw's own damage counted; neither has Throw_KB_Weight), and its bystander box 0.65 x throwf's;
+    v27 (old_game) and v28 (v28_game) compared"""
     import struct
+    import re
     import acmd
+    import gigamac_up_special as U
     d = open(mtable, 'rb').read()
     mt = struct.unpack('>%dI' % (len(d) // 4), d)
-    out = []
-    for g in (old_game, new_game):
-        f = acmd.ACMDFile.load(g)
-        sc = [c for c in f.scripts[mt[0x291]]]
-        th = next(c for c in sc if c.name == 'Throw_Specifier' and int(c.params[0]) == 0)
-        hb = next(c for c in sc if c.name == 'Special_Hitbox')
-        out.append((th, hb))
-    (t0, h0), (t1, h1) = out
 
     def num(c, k):
         m = re.search(r'\b%s=(0x[0-9A-Fa-f]+|-?[0-9.]+)' % k, str(c))
         v = m.group(1)
         return float(int(v, 16)) if v.startswith('0x') else float(v)
-    import re
-    rows = []
-    for p0 in (0.0, 50.0, 100.0):
-        a = _kb(p0, num(t0, 'Damage'), num(t0, 'KBG'), num(t0, 'BKB'))
-        b = _kb(p0, num(t1, 'Damage'), num(t1, 'KBG'), num(t1, 'BKB'))
-        rows.append((p0, a, b, _travel(a, num(t0, 'Angle')), _travel(b, num(t1, 'Angle'))))
-    check('K: v28 the weak throw (0x291): KBG %d -> %d, BKB %d -> %d (x 3), damage %.1f and angle %d kept; the '
-          'bystander box KBG %d -> %d, BKB %d -> %d; the Kind 1 kept' % (
-              num(t0, 'KBG'), num(t1, 'KBG'), num(t0, 'BKB'), num(t1, 'BKB'), num(t1, 'Damage'), num(t1, 'Angle'),
-              num(h0, 'KBG'), num(h1, 'KBG'), num(h0, 'BKB'), num(h1, 'BKB')),
-          num(t1, 'KBG') == 3 * num(t0, 'KBG') and num(t1, 'BKB') == 3 * num(t0, 'BKB') and
-          num(t1, 'Damage') == num(t0, 'Damage') and num(t1, 'Angle') == num(t0, 'Angle') and
-          num(h1, 'KBG') == 3 * num(h0, 'KBG') and num(h1, 'BKB') == 3 * num(h0, 'BKB'))
-    check('K: v28 its knockback x 3 at 0 / 50 / 100 %% (weight 100): %s' % '; '.join(
-        '%d %%: %.1f -> %.1f (x %.2f), the launch\'s X travel %.0f -> %.0f' % (p, a, b, b / a, x0, x1)
-        for p, a, b, x0, x1 in rows), all(abs(b / a - 3.0) < 0.03 for _p, a, b, _x, _y in rows))
+
+    def parts(f, h):
+        sc = f.scripts[h]
+        th = next(c for c in sc if c.name == 'Throw_Specifier' and int(c.params[0]) == 0)
+        hb = next(c for c in sc if c.name == 'Special_Hitbox')
+        return [(num(c, 'Damage'), num(c, 'KBG'), num(c, 'BKB'), num(c, 'Angle'), str(c)) for c in (th, hb)]
+    new = acmd.ACMDFile.load(new_game)
+    fwd = parts(new, acmd.crc('throwf'))
+    vers = [('v27', parts(acmd.ACMDFile.load(old_game), mt[0x291]))]
+    if v28_game:
+        vers.append(('v28', parts(acmd.ACMDFile.load(v28_game), mt[0x291])))
+    vers.append(('v28.1', parts(new, mt[0x291])))
+    check('K: the forward throw (throwf, the user\'s) the same in v27\'s and v28.1\'s game.bin',
+          [x[4] for x in parts(acmd.ACMDFile.load(old_game), acmd.crc('throwf'))] == [x[4] for x in fwd])
+    P = U.KB_PERCENTS
+    for k, what in ((0, 'the throw'), (1, 'its bystander box')):
+        fd, fg, fb, fa, _s = fwd[k]
+        base = [U.knockback(p, fd, fg, fb) for p in P]
+        print('   %s: the forward throw damage %g KBG %d BKB %d angle %d; knockback (weight 100) / its X travel:' % (
+            what, fd, fg, fb, fa))
+        print('     %-7s %s' % ('forward', '  '.join('%3d %%: %6.1f (%4.0f)' % (p, b, _travel(b, fa)) for p, b in
+                                                    zip(P, base))))
+        for name, pr in vers:
+            wd, wg, wb, wa, _s = pr[k]
+            kb = [U.knockback(p, wd, wg, wb) for p in P]
+            print('     %-7s %s   (damage %g KBG %d BKB %d)' % (name, '  '.join(
+                '%3d %%: %6.1f x%.3f (%4.0f)' % (p, x, x / b, _travel(x, wa)) for p, x, b in zip(P, kb, base)), wd,
+                wg, wb))
+            if name == 'v27':
+                check('K: v27\'s %s ("0.65 of his forward throw": damage, KBG and BKB x 0.65 each) gave %s x the '
+                      'forward throw\'s knockback: too weak' % (what, ' / '.join('%.3f' % (x / b) for x, b in
+                                                                                 zip(kb, base))),
+                      all(x / b < 0.65 for x, b in zip(kb, base)))
+            if name == 'v28.1':
+                g, bb, e = U.fit_kb(fd, fg, fb, wd)
+                check('K: v28.1 %s: knockback 0.65 x the forward throw\'s (+- 0.03) at 0 / 50 / 100 / 150 %%: %s '
+                      '(KBG %d BKB %d damage %g angle %d: the best integer fit, worst %.2f %%)' % (
+                          what, ' / '.join('%.4f' % (x / b) for x, b in zip(kb, base)), wg, wb, wd, wa, 100 * e),
+                      all(abs(x / b - 0.65) <= 0.03 for x, b in zip(kb, base)) and (wg, wb) == (g, bb) and
+                      wa == vers[0][1][k][3] and wd == vers[0][1][k][0])
 
 
 # ---------------------------------------------------------------- M (v28): the held fighter on his fist
@@ -1167,6 +1189,10 @@ def main():
         i = a.index('--weak')
         weak = a[i + 1:i + 4]
         del a[i:i + 4]
+        if '--v28-game' in a:
+            i = a.index('--v28-game')
+            weak.append(a[i + 1])
+            del a[i:i + 2]
     if '--pac' in a:
         i = a.index('--pac')
         pac = a[i + 1:i + 3]
@@ -1196,7 +1222,7 @@ def main():
     print('== F: the finisher\'s end lag (v28)')
     finisher_checks(c)
     if weak:
-        print('== K: the weak throw\'s knockback (v28)')
+        print('== K: the weak throw\'s knockback (v28.1: 0.65 x the forward throw\'s)')
         weak_kb_checks(*weak)
     if pac:
         print('== M: the held fighter on his fist (v28)')
