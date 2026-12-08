@@ -1575,6 +1575,28 @@ the probe logs:
 - the end: "ended ... with no desync" on both sides.
 If N4 is smooth, the batch rate was it; if N4K is smooth and N4 isn't, the put-back's draw path is; if neither, the cause is elsewhere.
 
+**Run 80's result: both smooth (the user: "Both tests were smooth").** The batch rate was it: 0137's delay, decided before GO by
+0138, is the fix; the default draw path is fine and stays the default (N4K's path is not needed).
+- All four sides: "ended at battle frame 3828 with no desync: the match ended". No crash (the only "CRASH REPORT" text is the start
+  line saying reports are on).
+- The delay: N4 `input delay 4 at frame 3` (host) / `frame 4` (join), round trip 116 ms; N4K at frames 15 / 17, round trip 101 ms.
+  All before GO (about 220), so no input is lost.
+- Corrections (the last 600-frame line):
+
+  | side | buttons | stick, more than 0.2 | rollbacks re-running 1 / 2 / 3 / 4+ frames |
+  |---|---|---|---|
+  | N4H | 205 | 115 | 317 / 3 / 0 / 0 |
+  | N4J | 1 | 0 | 1 / 0 / 0 / 0 |
+  | N4KH | 2 | 0 | 2 / 0 / 0 / 0 |
+  | N4KJ | 6 | 1 (+14 smaller stick changes) | 21 / 0 / 0 / 0 |
+
+  N4F (delay 2) had 1030 / 394. Rollbacks are now nearly all one frame deep.
+- 0133's walk check: 44913 (N4H) / 19073 (N4J) / 18673 (N4KH) / 38133 (N4KJ) draw items checked, 0 lists ended at a bad item.
+  N4K's 0131 keep off: no saves and no restores of the command buffer, as configured.
+- Presents (N4H): 600 per 600 frames at 58-60 a second, 2-6 late (over 20 ms) per 600 frames, none within 2 presents of a restore.
+
+Next: stage 3 (two PCs), below.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
