@@ -1673,6 +1673,32 @@ delay 5` / `6` / `7 at frame ...`), the 600-frame line's rollbacks by depth (exp
 110) and 0063's late presents next to a restore (N5B: 61 - 62). If they're smooth but Mario feels too late, the trade-off between the
 two is a setting for the user to choose (a lower cap: less delay, more rollback).
 
+**Run 82's result** (both sides' files of N6A and N6B). The user: "N6A and N6B were very smooth visually but the input delay was high.
+The reason for people to use rollback over delay exclusively is to have as low input delay as possible with game smoothness intact
+when possible."
+- All four sides: "ended at battle frame 3828 with no desync: the match ended". No crash.
+- The delay (0137 auto, at most 8), decided at frames 3 - 8, before GO:
+
+  | side | round trip | one-way, frames | delay (run 81) | rollbacks 1 / 2 / 3 / 4+ at the end (run 81) |
+  |---|---|---|---|---|
+  | N6AH | 168 ms | 5.04 | 6 (4) | 41 / 0 / 0 / 0 (166 / 114 / 13 / 0) |
+  | N6AJ | 161 ms | 4.83 | 5 (4) | 9 / 0 / 0 / 0 (493 / 181 / 18 / 0) |
+  | N6BH | 204 ms | 6.12 | 7 (4) | 147 / 10 / 0 / 0 (62 / 103 / 97 / 94) |
+  | N6BJ | 168 ms | 5.04 | 6 (4) | 267 / 16 / 1 / 0 (184 / 241 / 211 / 110) |
+
+- Late presents next to a restore: 0 - 1 a side (N5B: 61 - 62). The other late presents are the loading (the first 600-frame line)
+  and the match's end (frame 4200: one present of 369 - 432 ms, the results screen loading).
+- Batches by wall time, from the 600-frame lines: a 1-frame batch 6 - 9 ms, the longest 14 ms (N6BJ, a 3-frame one). Phase 2's
+  profile (`docs/rollback-phase2.md`, the batch's parts) had about 2.7 ms fixed per batch and about 2 ms per re-run frame against a
+  budget of about 9 ms (16.7 less the logic thread's 7.7); with two Cemus on one PC a 1-frame batch here costs more than that.
+- So the cap did what was expected: the delay covers the whole trip, nearly every rollback is 1 frame, and it is smooth, at 5 - 7
+  frames of input delay. What rollback is for (the user) is the other end: about 2 frames of delay (Slippi's, Orca's), the rest of the
+  trip rolled back, still smooth. Orca (yougame-co/yg-dolphin, ORCA_ARCHITECTURE.md; the netcode Brawl Online credits with
+  GekkoNet) keeps the delay at 2 and re-runs a frame in about 2.2 ms (host drawing skipped; copy-on-write snapshots, about 2 ms) on an
+  M4 Pro: "Short rollbacks of 1 to 3 frames fit easily in a 16.7 ms frame". Ours already skips the draws and copies only written
+  pages, with a similar cost per re-run frame; what differs is Smash 4's own frame in Cemu (about 7.7 ms of the 16.7), the fixed
+  cost per batch, and both Cemus sharing one PC in these tests. Next: the delay chosen by the rollback this PC can afford (below).
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
