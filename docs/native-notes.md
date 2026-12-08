@@ -1046,8 +1046,15 @@ op table `0x02C1C850` for 0-0x1E and `0x02C1C8EC` for 0x2710-0x2727, vtable entr
 - **The trigger buffer**: `cm + 0xB4` (MSC `ControlModule(9)`, `global38`), 8 bits: attack / special / jump / shield
   pressed (`0x1` / `0x4` / `0x10` / `0x40`) and released (`0x2` / `0x8` / `0x20` / `0x80`), timers `+0xB8 + i` = the
   same life, counted down at the builder's end (`0x02E7286C`).
-- **"Pressed within N frames"**: the struct's per-button counters `+0x50 + 2 n` (frames since pressed / released;
-  MSC `ControlModule(0x2723 / 0x2722, button)` -> vt `+0x18C` / `+0x184`), 0xFE = long ago.
+- **"Pressed within N frames"**: the struct's per-button byte pairs at `+0x50 + 2 n`, n the button's bit index (table
+  `0x10000670`, 16 buttons), kept by the update's loop `0x02003CC0` - `0x02003D48` from the pressed word `+0x48`:
+  `+0x51 + 2 n` counts up by 1 each update (capped at 0xFE = long ago) and goes to 0 on a press; on that press
+  `+0x50 + 2 n` takes the old `+0x51 + 2 n`, the frames between the previous press and this one, and holds it until the
+  next press. MSC (handler `0x02C1C7D0`, jump table `0x02C1C8EC`): `ControlModule(0x2722, button)` -> vt `+0x184`
+  (`0x02E737A8`: `lbz +0x51`) = frames since the last press; `ControlModule(0x2723, button)` -> vt `+0x18C`
+  (`0x02E737BC`: `lbz +0x50`) = the gap between the last two presses (the MSC note sheet's "frames since 2nd-to-last press"; common
+  script_801 uses it for the tech lockout when shield is tapped twice, 0x2722 for the tech window). (Corrected: these
+  were written up earlier as "since pressed / released".)
 - **The game's clears**: `0x02E70FB4` clear_command (every category's flags and timers, the trigger buffer) is
   MSC `ControlModule(0x271F, 0)` (vt `+0x244`, `0x02E72BC4`: clear, and `+0x1B4` = 1 to clear once more at the next
   update before the builder); `ControlModule(0x271B)` (vt `+0x94` -> `0x02003568`) is reset_trigger (pressed = 0,
