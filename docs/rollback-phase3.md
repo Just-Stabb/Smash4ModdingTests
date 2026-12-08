@@ -1620,6 +1620,41 @@ ending `"Run 81" (set-up: "Run 70").`: cmd reads the block before running it, th
 parse. Fixed (`^(` / `^)`) and rebuilt. `tools/bat_paren_check.py` flags any unescaped bracket in an echo inside a block (240 bats: 0;
 the broken one: caught), and the workflow runs it before building.
 
+**Run 81's result** (the rebuilt bats, 171fe75; both sides' files of all three, and two clips of the guest's window). The user: N5A
+"slightly jittery but controlled fine and looked mostly fine outside of slight choppiness for DK/Mario"; N5B "more jittery and choppier
+but still controlled fine but looked a bit more off"; N5C "seemed completely normal".
+- All six sides: "ended at battle frame 3828 with no desync: the match ended". No crash.
+- The delay (0137 auto, `ceil(rtt / 2 / 16.7 ms)`, at most 4):
+
+  | session | round trip host / join | one-way, frames | delay host / join |
+  |---|---|---|---|
+  | N5A | 148 / 153 ms | 4.44 / 4.59 | 4 / 4 (capped; 5 wanted) |
+  | N5B | 180 / 221 ms | 5.40 / 6.63 | 4 / 4 (capped; 6 / 7 wanted) |
+  | N5C | 100 / 104 ms | 3.00 / 3.12 | 3 / 4 |
+
+- Rollbacks by the frames re-run (1 / 2 / 3 / 4+) and the 0063 presents that came late (over 20 ms after the one before), summed over the
+  600-frame lines from 1200 on (the first line holds the loading):
+
+  | side | rollbacks 1 / 2 / 3 / 4+ (at frame 3600) | late presents | of them within 2 presents of a restore |
+  |---|---|---|---|
+  | N5AH | 166 / 114 / 13 / 0 | 12 | 4 |
+  | N5AJ | 493 / 181 / 18 / 0 | 15 | 8 |
+  | N5BH | 62 / 103 / 97 / 94 | 69 | 62 |
+  | N5BJ | 184 / 241 / 211 / 110 | 70 | 61 |
+  | N5CH | 157 / 8 / 2 / 0 | 11 | 1 |
+  | N5CJ | 106 / 10 / 1 / 0 | 10 | 0 |
+
+  (Run 80's N4H: 317 / 3 / 0 / 0.) N5C's 5 % loss barely shows: its rollbacks are run 80's, a few deeper ones aside (the lost packets'
+  inputs come with a later packet).
+- **The clips** (Medal's file times against the logs': 04:50 = N5A's end, 20.6 s; 04:54 = N5B's end and the results, 35.4 s): the
+  guest's window. Medal drops repeated frames, so its 33 ms gaps (N5A 147 of 994, N5B 40 of 531 in the battle) are its capture's, as in
+  run 79's clip; no stall in either. The choppiness is the fighters' own movement: a rollback 3-4 frames deep moves the remote fighter
+  where the real inputs put it, and re-running that many frames makes the present after it late (N5B: 60 of its 70 late presents are
+  next to a restore).
+- So: at a one-way trip over the delay cap, the frames the delay doesn't cover become rollback depth. The lever is the cap:
+  `CEMU_SMASH4_NET_DELAY_MAX` (up to 8) lets `auto` pick 5 for N5A and 6 - 7 for N5B, which takes the rollbacks back to 1 - 2 frames
+  at the cost of 1 - 3 frames more input delay.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
