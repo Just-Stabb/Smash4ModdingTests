@@ -125,13 +125,13 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   stage without tracking, a next one curving after half Smashville, a trend of earlier / faster curving, and a final one
   curving almost at once: with one stage a quarter of the charge each, the in-between curve distances fall evenly.
 
-| stage | hits (final included) | speed (u/f, aura 1) | curves after (X from the release) | turn (u/f a frame) | lift a hit | small / final dmg (base) | final hitstun |
-|---|---|---|---|---|---|---|---|
-| 1 | 5 | 1.0 | never | - | 1.5 | 1.0 / 6 | the game's |
-| 2 | 6 | 1.2 | 69.65 (0.5 Smashville) | 0.03 | 1.8 | 1.1 / 8.5 | x1.1 |
-| 3 | 7 | 1.4 | 41.79 (0.3) | 0.06 | 2.5 | 1.2 / 11 | x1.25 |
-| 4 | 8 | 1.6 | 20.90 (0.15) | 0.1 | 2.9 | 1.3 / 13.5 | x1.35 |
-| 5 | 10 | 1.8 | 2.79 (0.02) | 0.2 | 3.5 | 1.4 / 17 | x1.5 |
+| stage | hits (final included) | speed (u/f, aura 1) | curves after (X from the release) | turn (u/f a frame) | lift a hit | small / final dmg (base) | final BKB / KBG (v1.4) | final hitstun |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 5 | 1.0 | never | - | 1.5 | 1.0 / 6 | 78 / 64 | the game's |
+| 2 | 6 | 1.2 | 69.65 (0.5 Smashville) | 0.03 | 1.8 | 1.1 / 8.5 | 84 / 64 | x1.1 |
+| 3 | 7 | 1.4 | 41.79 (0.3) | 0.06 | 2.5 | 1.2 / 11 | 90 / 65 | x1.25 |
+| 4 | 8 | 1.6 | 20.90 (0.15) | 0.1 | 2.9 | 1.3 / 13.5 | 96 / 66 | x1.35 |
+| 5 | 10 | 1.8 | 2.79 (0.02) | 0.2 | 3.5 | 1.4 / 17 | 104 / 66 | x1.5 |
 
   Smashville: `XVillage00.lvd` COL_00_Floor01, x -69.05 to 70.25 = 139.3 units. Tracking is vertical only (toward the
   nearest opponent's middle, its vertical speed up to 0.4 / 0.4 / 0.6 / 0.85 / 1.2 x its speed across).
@@ -178,7 +178,9 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   are no longer played by Lucario's Spirit Bomb; the Hold keeps his voice (0x560002), SpecialNShoot its voices.
   Loudness matched to Aura Sphere's tones (loudness + the tone's volume): Charge -12.5 dB (the charge loops -13.8 /
   -12.6), Shot_L -8.6 (the releases N05_L / N07_L -7.8 / -7.9), Shot_Short -10.6 (N05_S / M -11.5 / -10.5); v1.3
-  (the user: quieter startup and flight): Charge -18.5, Shot_L -14.6 (`SB_QUIETER` 6 dB). The tone
+  (the user: quieter startup and flight): Charge -18.5, Shot_L -14.6 (`SB_QUIETER` 6 dB); v1.4 (the user: "still
+  loud by comparison to other sounds"): every tone 5 dB further (`V14_QUIETER`): Charge -23.5, Shot_L -19.6, Shot_Short
+  -15.5, each peak under every Aura Sphere release's (v1.4 section below). The tone
   volume is kept at +1.5 dB at most (as Lucario's own): the rest is put in the samples, peaks limited to -0.5 dBFS.
   48 kHz mono DSP-ADPCM one-shots. `tools/lucario_spiritbomb_test.py` (with the install) checks that nothing else
   plays these IDs, every other tone is the install's, and Sm4shCommand's own sound code (Nus3Bank / Idsp /
@@ -197,6 +199,60 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   with it set (or in one of those statuses), wherever he is; it asks again in its status 1 (the Hold) and status 2
   (the shot: a stored full charge goes Start -> Shoot, the ball 0 -> 2). Every fire path (tap, early release, partial,
   full, Max, a stored charge, ground / air, B-reversed) gives a Spirit Bomb, stage 1 at least.
+
+### Spirit Bomb v1.4: the bugs and their causes
+
+- **The ball "a round disk", "flat and blocky", an aura sphere "still displays behind the spirit bomb"** (the user's
+  clip 2 of v1.3; Mega Lucario's in `fighters/lucariom/README.md`). Causes, from XV2's data against the converted
+  models (`xv2_to_nud.game_preview`: a perspective game camera, both facings, the hitbox drawn):
+  - the ball's model (Gkd_Bas) is two spheres under a TRS bone scaled 1 / 0.8 / 0.4 and turned by its animation:
+    XV2 shows it as an EEPK AttachmentBone part, Smash draws the squashed ellipsoid, a disc from the side. Now
+    `--uniform-scale TRS` (one scale on every axis, X's): round from every side;
+  - "blocky": its textures are 256 x 128 (DXT5) / 128 x 64 (DXT1) stretched over a ball 2.2 - 5 units across,
+    point-like at Smash's resolution: `--tex-upscale 4` (Lanczos, then a 0.6 x 4 blur: no blocks, no new detail);
+  - "behind the spirit bomb": XV2's subtractive emitters (the 4circle / plasma / kira `_sub` sets of Gkd_Aura, Bas,
+    Bom, Bom2, Crg, Fire) were converted as subtractive: Smash darkens the screen by the colour, so a light blue draws
+    its complement, the purple shell round the ball. Now additive with the complement colour x 0.35
+    (`lucario_spiritbomb_fx.py` SUB_AS_ADD); and the ball's vanilla Aura Sphere scripts (the auraball's own charge /
+    shot looks, 0x31E0012 / 0x31E000F) only run for Kirby's copy (VAR_0 0), every Spirit Bomb phase ends them;
+  - the explosion (Gkd_Bom: two flat domes and two rings) closed into spheres and turned to the camera
+    (`--sphere`, `--billboard`); Gkd_Plm billboarded.
+  Previews (side, both facings, from the front, from above: round at every frame, the hitbox's size): checked before
+  the package. `tools/effect_ref_check.py` R12 squashed / R13 flat-mesh / R15 open-dome / R14 sub-blend report v1.3's
+  12 (ERROR) and none on v1.4.
+- **"Jumping or landing" still cancels the charge into anything and resets it ("likely from an Enable_Cancel").**
+  No Enable_Cancel / Allow_Interrupt in any neutral special script (vanilla's, the user's mod's, ours), and vl group 1
+  byte 2 (the cancel frame) of SpecialN[Air]Start / Hold / Max is 0 (Mega's same-valued Start ran its 238 frames in
+  the user's v1.3 clip: 0 is "none"). The one route left to "anything" is Aura Sphere's own `CancelModule(0x2713)` ->
+  `func_39` / `func_41` (every ground / air action) in Start / Hold / Max: **removed** from all three, so no window can
+  open it, whatever opens one. The landing / take-off (`func_2273`, the motion changed with its frame carried over)
+  now also re-applies Spirit Bomb's slowed rate: it kept Aura Sphere's, so the motion ended 1.25x early and Max came
+  with the charge short (the charge then read as lower). Tests: jump / attack held with the window forced open, Start
+  and Max likewise, a ground charge taking off and landing (never out of Hold, the charge going on, the rate kept).
+  Root cause in game still not seen: if it happens again, the user's input and whether he was in Start or Hold.
+- **"The final hit of each charge has too little hitstun":** v1.3's BKB 50 - 60 / KBG 70 - 80 at angle 87 left
+  stages 1 - 2 under tumble at low percent (Marth at 0 %: KB 67 / 73). Nothing else cut it: the final hit's phase
+  holds no one (`sb_hold_victim` only while latched), Hitbox_Hold is the small hits' (ID 0's next hitbox starts
+  without it), the final hitbox's HitstunMul only adds. Now BKB 78 - 104, KBG 64 - 66 (Smash 4's formula, Marth,
+  weight 90, the stage's small hits taken first, aura 1; hitstun = KB x 0.4 x HitstunMul, tumble at KB >= 80):
+
+  | stage | dmg | angle | BKB / KBG v1.3 -> v1.4 | 0 %: KB, hitstun | 50 % | 100 % |
+  |---|---|---|---|---|---|---|
+  | 1 | 6 | 87 | 50 / 70 -> 78 / 64 | 66.7, 27 -> 93.3, 37 | 87.4, 35 -> 112.2, 45 | 108.0, 43 -> 131.0, 52 |
+  | 2 | 8.5 | 87 | 52 / 72 -> 84 / 64 | 72.8, 32 -> 102.5, 45 | 100.6, 44 -> 127.2, 56 | 128.5, 57 -> 152.0, 67 |
+  | 3 | 11 | 87 | 55 / 75 -> 90 / 65 | 81.6, 41 -> 113.0, 57 | 117.5, 59 -> 144.2, 72 | 153.4, 77 -> 175.3, 88 |
+  | 4 | 13.5 | 87 | 58 / 78 -> 96 / 66 | 92.2, 50 -> 124.9, 68 | 136.7, 74 -> 162.6, 88 | 181.3, 98 -> 200.3, 108 |
+  | 5 | 17 | 87 | 60 / 80 -> 104 / 66 | 107.6, 65 -> 143.2, 86 | 163.6, 98 -> 189.4, 114 | 219.6, 132 -> 235.6, 141 |
+
+  Vanilla Aura Sphere's full charge (25 dmg, 47 degrees, BKB 35 / KBG 69): KB 81.7 / 150.4 / 219.0, hitstun 33 /
+  60 / 88. Super Spirit Bomb's explosion (22.5 x aura, 84, BKB 70 / KBG 85): 133 at 0 % (53 frames), unchanged.
+- **Sounds ("still loud by comparison to other sounds"):** v1.3's loudness was at or under Aura Sphere's tones, but
+  its peaks reached +1.3 dB (samples at -0.5 dBFS and a +1.5 tone volume, Aura Sphere's loudest) and XV2's mixes are
+  denser. Every tone 5 dB down (`V14_QUIETER`); loudness + volume / peak + volume, v1.3 -> v1.4: Charge 0x230060
+  -18.5 / -5.9 -> -23.5 / -10.9; Shot_L 0x230061 -14.6 / -1.9 -> -19.6 / -6.9; Shot_Short 0x230063 -10.6 / +1.3 ->
+  -15.5 / -1.8 (Aura Sphere: the charge loops -17.8 / -15.8 / -13.8 / -12.6, the releases -11.5 to -6.1, their peaks
+  -1.5 to +1.5). Tested: every tone's loudness under the quietest release (N05_S -11.5) and its peak under every
+  release's.
 
 ### Spirit Bomb v1.3: the bugs and their causes
 
@@ -273,7 +329,11 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
 - `tools/lucario_hud_test.py` (v1.2: 30 / 0): the clips, frames (level 1 "1" ... MAX), the number's place, texture,
   other files unchanged.
 - `tools/lucario_spiritbomb_test.py PKG_DIR LUCARIO_DIR LUCARIOM_DIR KIRBY_DIR SOUNDLABELTABLE [--motions SHIPPED
-  VANILLA]` (v1.3: 281 checks, 0 failures, with the install, the vanilla Kirby and Mega's pacs; 157 MSC-only. v1.3
+  VANILLA]` (v1.4: 288 checks, 0 failures, with the install, the vanilla Kirby and Mega's pacs; 161 MSC-only. v1.4
+  adds: no cancel window read in Start / Hold / Max even forced open, jump / attack held, a ground charge taking off
+  and landing (never out of Hold, the charge going on, the slowed rate re-applied), the final hit's knockback on
+  Marth at 0 % per stage (tumble, growing, at least Aura Sphere's full charge), every tone of both moves under Aura
+  Sphere's (loudness under N05_S, peaks under every release's), Born at the new frame. v1.3: 281 / 157. v1.3
   adds: the harness's hit strikes the fighter it reaches (damage status, hitstun) unless invincible; invincible /
   intangible / late-status / normal latches; the SSB pull on an invincible fighter; a wall, the floor, tracking into
   the floor, a platform passed then the floor, flying along it (a stand-in stage answering the LINE_* variables);
@@ -291,9 +351,12 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   built ACMD read back; listed in the move sections), and v1.1's sounds: the MSC's plays / stops (each small hit,
   the stage ups, Max every 36 frames, the contact, the removal's stops), the ACMD's, and the banks (above). Run with
   both the vanilla Kirby and the user's.
-- `tools/msc_stack_check.py`: 0 stack problems; globals 77 of 128 (v1.3; lucariom 77, kirby 118; the auraballs
-  43 / 34).
-- `tools/effect_ref_check.py lucario lucariom --vanilla VANILLA --install V1 V1.1 V1.2 V1.3` (v1.3: 45 effect ids,
+- `tools/msc_stack_check.py`: 0 stack problems; globals 77 of 128 (v1.4 and v1.3; lucariom 77, kirby 118; the
+  auraballs 43 / 34).
+- `tools/effect_ref_check.py lucario lucariom --vanilla VANILLA --install V1 V1.1 V1.2 V1.3 V1.4` (v1.4: 45 effect
+  ids, 0 ERROR, 0 WARN; through v1.3: 12 ERROR, R12 squashed / R15 open-dome on the balls' models, and 20 WARN, R13 /
+  R14 the subtractive emitters; vanilla Zero Suit Samus: R12 / R13 / R15 as WARN only, her models being vanilla).
+  (v1.3: 45 effect ids,
   0 ERROR, 0 WARN; without V1.3: 4 ERROR R10, the black materials; vanilla alone 0 / 0). (v1.2: 45 effect ids, 0 ERROR,
   0 WARN; the same with v1 + v1.1 alone: the v1 bugs weren't wrong ids or paths): every effect id the ACMD names
   resolves in the bank the game loads (Lucario's, for Mega too), its set and model present.

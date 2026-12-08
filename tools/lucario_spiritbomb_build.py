@@ -56,15 +56,20 @@ SB_R0 = 2.2                         # the hitbox at scale 1 (Aura Sphere's; NoSc
 SB_REHIT = 6                        # weapons/auraball.c SB_REHIT
 SB_SMALL = dict(Angle=90, KBG=100, FKB=20, BKB=0)            # held in place (Hitbox_Hold 2): no knockback travel
 SB_FINAL_ANGLE = 87                 # the user's
-# per stage 1-5: the final hit's knockback and hitstun (HitstunMul x; 0 = the game's own)
-SB_FINAL = [dict(KBG=70, BKB=50, HitstunMul=0.0), dict(KBG=72, BKB=52, HitstunMul=1.1),
-            dict(KBG=75, BKB=55, HitstunMul=1.25), dict(KBG=78, BKB=58, HitstunMul=1.35),
-            dict(KBG=80, BKB=60, HitstunMul=1.5)]
+# per stage 1-5: the final hit's knockback and hitstun (HitstunMul x; 0 = the game's own). v1.4 (the user: "the final
+# hit of each charge of spirit bomb has too little hitstun"): v1.3's BKB 50 - 60 / KBG 70 - 80 left stages 1 - 2 out of
+# tumble at low percent (Marth at 0 %: KB 67 / 73, under 80). BKB raised, KBG lowered: every stage tumbles from 0 %
+# (KB 93 - 143 on Marth, hitstun 37 - 86 frames), growing with the charge, the KO power at 100 % +7 - 21 % (vanilla
+# Aura Sphere's full charge: KB 82 at 0 %, 219 at 100 %). lucario_spiritbomb_test.py sb_final_kb_tests
+SB_FINAL = [dict(KBG=64, BKB=78, HitstunMul=0.0), dict(KBG=64, BKB=84, HitstunMul=1.1),
+            dict(KBG=65, BKB=90, HitstunMul=1.25), dict(KBG=66, BKB=96, HitstunMul=1.35),
+            dict(KBG=66, BKB=104, HitstunMul=1.5)]
 
 # ---- Super Spirit Bomb (weapons/auraball.c ssb_*; fighters/lucariom/lucariom.c ssb_*)
-SSB_GEN = 75                        # his SpecialNStart frame the bomb is made (XV2 150 x 0.5: its effect 2's frame)
+SSB_GEN = 75                        # his SpecialNStart frame the bomb is made (v1 - v1.3 XV2 150 x 0.5; v1.4's x1.5
+                                    # rise: the end of the rise, XV2 ~132, the bomb forming as he comes to a stop)
 SSB_SE_AT = [(0, 'KIDAME'), (40, 'JUMP'), (75, 'ACT')]   # his SpecialNStart sounds: XV2's BAC (0, 80, 150) x 0.5
-SSB_BORN = 83                       # Born: XV2 166 x 0.5 (the bomb's script)
+SSB_BORN = 89                       # Born: XV2 166 (v1.4's timing: lucario_spiritbomb_anim.py SEGMENTS; was 83) (the bomb's script)
 SSB_R = 32.76                       # 6.5 m x 5.04 (BSA entries 0 / 1)
 SSB_BLAST_R = 35.28                 # 7 m x 5.04 (BSA entry 10)
 SSB_SMALL_DMG = 1.2                 # x his aura's power 1.242 = 1.49 a hit
@@ -110,7 +115,9 @@ def eg(gid, sz, y=0.0, term=1, bone=0):
 
 
 def kill(gids):
-    return [cmd('terminate_graphic_effect', g, 1, 0) for g in gids]
+    # v1.4: (1, 1), vanilla's pairing for ending a held effect at once (Kirby's / Zero Suit Samus's charges; v1-v1.3's
+    # (1, 0) is on one vanilla call): the forming bomb's glow no longer outlives the swap to the flying one
+    return [cmd('terminate_graphic_effect', g, 1, 1) for g in gids]
 
 
 # ---------------------------------------------------------------- the weapon
@@ -196,6 +203,7 @@ def weapon_files(src_dir, blocks, out_dir):
     """the weapon's game / effect / sound: motions 4 and 5's scripts = each one's vanilla script while VAR_0 is 0, then
     the blocks (the same in both: the MSC plays them in turn)"""
     game, effect, sound = blocks
+    modes = sorted(set(game) | set(effect) | set(sound))
     for fn, bl in (('game', game), ('effect', effect), ('sound', sound)):
         f = acmd.ACMDFile.load(os.path.join(src_dir, fn + '.bin'))
         for h in PHASE_SCRIPTS:
@@ -204,6 +212,18 @@ def weapon_files(src_dir, blocks, out_dir):
             for mode in sorted(bl):
                 if bl[mode]:
                     body += when(VAR0, mode, bl[mode])
+            f.scripts[h] = body + [acmd.Command(acmd.END)]
+        # v1.4: every other motion's vanilla script (Aura Sphere's charge ball 0x31E0012 in motions 6 / 9, its flight
+        # 0x31E000F, hitboxes, sounds) only while VAR_0 is 0 (vanilla: Kirby's copy, a ball that isn't Spirit Bomb's);
+        # in a Spirit Bomb / Super Spirit Bomb mode the effect scripts end Aura Sphere's look instead
+        for h in list(f.scripts):
+            if h in PHASE_SCRIPTS:
+                continue
+            van = [c for c in f.scripts[h] if c.ident != acmd.END]
+            body = when(VAR0, 0, van) if van else []
+            if fn == 'effect':
+                for mode in modes:
+                    body += when(VAR0, mode, kill(VANILLA_FX))
             f.scripts[h] = body + [acmd.Command(acmd.END)]
         f.save(os.path.join(out_dir, fn + '.bin'))
 

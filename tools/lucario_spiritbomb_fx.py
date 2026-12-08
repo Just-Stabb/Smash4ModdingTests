@@ -89,6 +89,53 @@ def _sanitize_long(orig):
 # their biggest mesh's centre on the origin; their full radius (for the ACMD's sizes) goes into spiritbomb_fx.json
 RECENTRE = ('Gkd_Cor', 'Gkd_Shot', 'Gkd_End', 'Gkd_Hit')
 
+# v1.4 ("the move displays as a disk instead of a large round sphere", the textures "flat and blocky"): XV2 draws every
+# Super Spirit Bomb model and Spirit Bomb's explosion (Gkd_Bom / Plm) facing the camera (their EEPK parts' Orientation
+# Camera) and Gkd_Bas on its bone; their meshes are domes (Gkd_Cor / Shot / End / Hit; 67% of the vertices on one side,
+# the rim at the bottom) flattened by ALL's Y scale (0.31 -> 0.15) and turned along +Z by TRS (-90 X): in XV2 the
+# flattening is along the view, a round disc. In Smash 4 the models sit in the bomb's frame (its Z along the throw), so
+# the dome was seen edge-on (the clip's "leaf") or flat (the disc). Each dome is now closed into a round shell on its
+# bone with every axis scaled as its X (tools/xv2_to_nud.py --sphere / --uniform-scale), round from any camera, and
+# every camera-facing model keeps XV2's camera turn as a Wii U billboard bone (--billboard: the game turns a bone named
+# *_BILLBOARD_* to the camera, local Z at it, as vanilla's flat billboards): the domes' apex at the viewer as in XV2
+# (their texture's centre at the ball's; the closing rim on the outline, not across the face), the explosion's flat
+# rings (Gkd_Bom Bas3 / Bas4) face on. The spheres stay round if the turn is not what the game does.
+# Textures: Gkd_Cor / Shot / End's two samplers (T2_VFX_MTN: the texture at 2 x 1 and 3 x 3, the energy detail; v1-v1.3
+# kept only the first) baked into one tile (--bake-t2), Spirit Bomb's 128 x 64 DXT1 noise upscaled x 4 and smoothed
+# (--tex-upscale: its 4 x 4 blocks were the blocky look on a ball a third of the screen). Brightness: SSB's capped lower
+# (SSB_GAIN_CAP: two shell layers add, and the user's clip shows a flat white fill at the old 2.0) with XV2's incidence
+# fall-off (IncidencePower 2) as an angle fade at the rim (--fade), so it reads as a glowing ball, not a flat disc
+SSB_GAIN_CAP = 1.6
+# v1.4: the bomb's own glow sprites ride it (XV2's PBIND parts: PositionUpdate). Converted with follow type 1 (Mario's
+# templates: particles stay where they were emitted), Gkd_Bas2's sprite_LOOP (one glow, 320 frames) stayed at his hand
+# when the bomb flew (the clip's flat disc left at the hand). Follow type 0 (+0x310: on the emitter's live matrices) for
+# their CPU emitters (a GPU one follows only on a live-matrix shader: none here)
+FOLLOW_SETS = ('PtcLucarioSsbGkd_Bas', 'PtcLucarioSsbGkd_Bas2')
+GPU_CALC = 0x00800000
+# v1.4 ("Aura sphere still displays behind the spirit bomb": a dark purple ball with a blue rim and lightning round his
+# hand): XV2 tints its white glows blue by SUBTRACTING yellow / orange (Gkd_Aura's 4circle00_sub (1, 1, 0), Gkd_Fire's
+# aura_01a_sub (0.5, 0.19, 0), Gkd_Crg's 4circle_sub (1, 0.7, 0)...) under a bright, bloomed glow; Smash 4's glows are
+# capped (HDR_CAP), so the subtraction won and left a dark purple-blue ball (the user's clip, 2.0 - 4 s) that reads as
+# Aura Sphere's charge. These sets draw their subtractive emitters additive in the colour the subtraction leaves
+# (1 - c) x SUB_ADD: the blue tint without the darkening. Goks_* (the dark speed lines, unused) keep theirs
+SUB_AS_ADD = ('PtcLucarioSbGkd_Aura', 'PtcLucarioSbGkd_Bas', 'PtcLucarioSbGkd_Bom', 'PtcLucarioSbGkd_Bom2',
+              'PtcLucarioSbGkd_Crg', 'PtcLucarioSbGkd_Fire', 'PtcLucarioSsbGkd_End')
+SUB_ADD = 0.35
+MODEL_OPTS = {
+    'Gkd_Bas': ['--uniform-scale', 'TRS', '--tex-upscale', '4'],
+    'Gkd_Bom': ['--sphere', 'Bas1,Bas2', '--uniform-scale', 'TRS,Bas1,Bas2', '--billboard', 'Gkd_Bom',
+                '--tex-upscale', '2'],
+    'Gkd_Plm': ['--billboard', 'Gkd_Plm'],
+    'Gkd_Cor': ['--billboard', 'Gkd_Cor', '--sphere', 'Cor', '--uniform-scale', 'ALL,Cor', '--bake-t2', '1', '--fade', 'Cor=0,0.7',
+                '--gain-cap', str(SSB_GAIN_CAP)],
+    'Gkd_Shot': ['--billboard', 'Gkd_Shot', '--sphere', 'Cor', '--uniform-scale', 'ALL,Cor', '--bake-t2', '1', '--fade', 'Cor=0,0.7',
+                 '--gain-cap', str(SSB_GAIN_CAP)],
+    'Gkd_End': ['--billboard', 'Gkd_End', '--sphere', 'End,Cor', '--uniform-scale', 'ALL,End,Cor', '--bake-t2', '1',
+                '--fade', 'Cor=0,0.7;End=0,0.7', '--gain-cap', str(SSB_GAIN_CAP)],
+    'Gkd_Hit': ['--billboard', 'Gkd_Hit', '--sphere', 'End', '--uniform-scale', 'ALL,End', '--bake-t2', '1', '--fade', 'End=0,0.7',
+                '--gain-cap', str(SSB_GAIN_CAP)],
+}
+
 
 def mesh_extents(model_dir):
     """[(frame, [(mesh name, centre xyz, radius)])] of an effect model folder, its meshes through its animation"""
@@ -196,7 +243,8 @@ def convert(skills, effect_dir, out_dir, mario_ptcl, hdr='glare'):
                                 # FX.HDR_CAP (SSB's x8 GlareCol tint: the flat saturated cyan blob), each model's
                                 # textures its own IDs (SbBas / SbBom shared 0x151EF010 / 11)
                                 '--matcol', 'lerp', '--gain-cap', str(FX.HDR_CAP), '--tex-exact', '1',
-                                '--tint', ';'.join('%s=%g,%g,%g' % ((m,) + t) for m, t in tints.items())],
+                                '--tint', ';'.join('%s=%g,%g,%g' % ((m,) + t) for m, t in tints.items())]
+                               + MODEL_OPTS.get(name, []),
                                capture_output=True, text=True)
             if r.returncode != 0:
                 mdoc[name + '.emo'] = {'left_out': 'xv2_to_nud: ' + (r.stderr or r.stdout)[-300:]}
@@ -217,6 +265,34 @@ def convert(skills, effect_dir, out_dir, mario_ptcl, hdr='glare'):
             k_model += 1
         doc['skills'][key] = {'dir': os.path.basename(os.path.normpath(skill_dir)), 'sets': sets, 'models': mdoc,
                               'skipped': log, 'emitter_notes': notes, 'thinned': list(LONG_NOTES)}
+    import struct
+    doc['follow'] = []
+    for si in range(len(p.sets)):
+        if p.set_name(si) in FOLLOW_SETS:
+            for em in p.sets[si]['emitters']:
+                d = em['data']
+                if d is None or struct.unpack_from('>I', d, 4)[0] & GPU_CALC:
+                    continue
+                struct.pack_into('>I', d, 0x310, 0)
+                doc['follow'].append('%s/%s' % (p.set_name(si), p.emitter_name(d)))
+    doc['sub_as_add'] = []
+    for si in range(len(p.sets)):
+        if p.set_name(si) in SUB_AS_ADD:
+            for em in p.sets[si]['emitters']:
+                d = em['data']
+                if d is None or p.field(d, 'blend_type') != 2:
+                    continue
+                p.set_field(d, 'blend_type', 1)
+                for ci, off in ((0, 0x384), (1, 0x394)):
+                    if p.field(d, 'color%d_type' % ci) == 2:          # key animation: the keys' RGB
+                        k = list(p.field(d, 'color%d_keys' % ci))
+                        for j in range(0, 32, 4):
+                            k[j:j + 3] = [(1.0 - min(max(c, 0.0), 1.0)) * SUB_ADD for c in k[j:j + 3]]
+                        p.set_field(d, 'color%d_keys' % ci, k)
+                    else:                                              # constant (/ random): colour ci itself
+                        c = struct.unpack_from('>3f', d, off)
+                        struct.pack_into('>3f', d, off, *[(1.0 - min(max(x, 0.0), 1.0)) * SUB_ADD for x in c])
+                doc['sub_as_add'].append('%s/%s' % (p.set_name(si), p.emitter_name(d)))
     out = p.build()
     assert ptcl.Ptcl(out).validate() == []
     open(os.path.join(dst, BASE + '.ptcl'), 'wb').write(out)

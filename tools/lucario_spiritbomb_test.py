@@ -1082,9 +1082,10 @@ def lucario_tests(mscsb):
 
 
 def hold_exit_tests(mscsb):
-    """v1.3: the charge's exits as vanilla Aura Sphere's: Hold's loop (func_2272) frame by frame; func_39 / func_41
-    (every ground / air action) only through the cancel window, which nothing opens in Hold (vl byte 2 of
-    SpecialN[Air]Hold 0, no ENABLE_CANCEL in their scripts: acmd_tests)"""
+    """the charge's exits: Hold's loop (func_2272) frame by frame. v1.4: no cancel window at all in Start / Hold / Max
+    (Aura Sphere's CancelModule(0x2713) -> func_39 / func_41, every ground / air action, removed: "jumping out of
+    spirit bomb or landing with it while charging lets Lucario cancel into anything and resets the charge"), the
+    ground <-> air change keeps the status, the charge and the slowed rate"""
     print('--- Lucario: the charge\'s exits (jump, landing, shield, a hit)')
 
     def hold(situ, charge):
@@ -1106,18 +1107,56 @@ def hold_exit_tests(mscsb):
     body, p, st, free = hold(0, 20)
     p.setG('global24', 0x7FFFFFFF)
     tick(body, p, 30)
-    check('v1.3: ground charge, jump / any input held: still charging (no status asked but the rolls Aura Sphere '
-          'allows), never every action (func_39)', not free and set(st) <= {0x20, 0x21} and body.cancel_asked == 30,
-          (free, st))
+    check('v1.4: ground charge, jump / any input held: still charging (no status asked but the rolls Aura Sphere '
+          'allows), never every action (func_39), the window not even read', not free and set(st) <= {0x20, 0x21} and
+          body.cancel_asked == 0, (free, st, body.cancel_asked))
     body, p, st, free = hold(0, 20)
     tick(body, p, 30)
     check('...no input: the charge goes on from 20 (+0.8 a frame), no status change, VAR_29 tells it (charge + 1)',
           not st and body.ints[0x10000083] == 44 and abs(body.vars.get(0x0F00031D, -1) - (p.GF('sb_acc') + 1.0)) < 1e-4,
           (st, body.ints[0x10000083]))
-    # the window, were it opened (an ACMD ENABLE_CANCEL): vanilla's own check, kept
+    # the window, were it opened (an ACMD ENABLE_CANCEL, a vl cancel frame): v1.4 never reads it in the charge
     body.cancel = 1
+    body.ctrl.add((0x2710, 0x0))
+    c = body.ints[0x10000083]
+    tick(body, p, 5)
+    check('v1.4: the cancel window open, attack / jump held (%d frames): no func_39 / func_41, no status, the charge '
+          'going on (%d -> %d)' % (5, c, body.ints[0x10000083]), not free and not st and body.ints[0x10000083] > c,
+          (free, st))
+    body.ctrl.discard((0x2710, 0x0))
+    for fn, name in (('func_2262', 'Start'), ('func_2277', 'Max')):
+        b2, p2, st2, free2 = hold(0, 20)
+        b2.cancel = 1
+        b2.end = False
+        for situ in (0, 2):
+            p2.setG('global18', situ)
+            p2.setG('global19', situ)
+            p2.run(fn)
+        check('v1.4: %s (%s) with the window open, ground and air: no func_39 / func_41' % (name, fn),
+              not free2 and b2.cancel_asked == 0, (free2, b2.cancel_asked))
+    # a jump mid-charge on the ground, then the landing: the whole round trip in Hold
+    body, p, st, free = hold(0, 25)
+    body.cancel = 1
+    tick(body, p, 5)
+    c0 = body.ints[0x10000083]
+    p.setG('global19', 0)
+    p.setG('global18', 2)                    # off the ground (a jump's take-off / a ledge)
+    body.calls = []
     tick(body, p)
-    check('...vanilla\'s cancel-window check kept (func_39 only with the window open)', free == [39], free)
+    kin_air = [c for c in body.calls if c[0] == 'kinetic']
+    tick(body, p, 8)
+    p.setG('global19', 2)
+    p.setG('global18', 0)                    # the landing
+    body.calls = []
+    tick(body, p)
+    rates = [c for c in body.calls if c[:2] == ('motion', 4)]
+    check('v1.4: ground charge -> airborne -> landing: never out of Hold (no status, no func_39 / 41), air then ground '
+          'kinetics, the charge never reset (%d -> %d)' % (c0, body.ints[0x10000083]),
+          not st and not free and any(k[1:3] == (0, 0xa) for k in kin_air) and body.ints[0x10000083] >= c0 + 7,
+          (st, free, kin_air, body.ints[0x10000083]))
+    check('v1.4: the landing\'s motion change keeps Spirit Bomb\'s slowed rate (MotionModule(0x4) = length / (full x '
+          'SB_SLOW) = %s, not Aura Sphere\'s length / full)' % (rates[0][2] if rates else None),
+          len(rates) == 1 and abs(rates[0][2] - body.len / 112.5) < 1e-4, rates)
     # air charge -> landing: the same status, charge kept, ground kinetics
     body, p, st, free = hold(2, 30)
     tick(body, p, 10)
@@ -1349,6 +1388,20 @@ def acmd_tests(pkg):
     hs = [per[k][0]['HitstunMul'] or 1.0 for k in range(1, 6)]
     check('the final hit\'s hitstun: more at the middle stage, more again at the last', hs[2] > hs[0] and hs[4] > hs[2],
           hs)
+    # v1.4 ("the final hit of each charge has too little hitstun"): Smash 4's knockback on Marth (weight 90) with the
+    # stage's small hits taken first (weapons/auraball.c sb_hits_of / sb_small_dmg / sb_final_dmg, aura 1)
+    def kb(pct, d, kbg, bkb, w=90.0):
+        p = pct + d
+        return ((p / 10.0 + p * d / 20.0) * (200.0 / (w + 100.0)) * 1.4 + 18.0) * kbg / 100.0 + bkb
+    kb0 = []
+    for lv in range(1, 6):
+        h = per[lv][0]
+        hits = {1: 5, 2: 6, 3: 7, 4: 8, 5: 10}[lv]
+        smalls = (0.9 + 0.1 * lv) * (hits - 1)
+        kb0.append(kb(smalls, 3.5 + 2.5 * lv + (lv // 5), h['KBG'], h['BKB']))
+    check('v1.4: the final hit tumbles at every stage from 0 %% (knockback >= 80 on Marth: %s), more each stage, '
+          'at least vanilla Aura Sphere\'s full charge (81.7) from stage 1' % [round(k, 1) for k in kb0],
+          all(k >= 80 for k in kb0) and all(b > a for a, b in zip(kb0, kb0[1:])) and kb0[0] >= 81.7, kb0)
     check('the final hit clears the hit log first (it hits the held fighter)', fin[0].ident == acmd.BY_NAME[
         'hit_log_clear'])
     allsb = [h for m, b in g.items() if m != 0.0 for h in hbs(b)]
@@ -1445,9 +1498,9 @@ def acmd_tests(pkg):
           not set(ALL_SE) & {v for _n, v in sounds(ws.get(0.0, []))})
     wm = blocks('lucariom', 'sound')
     stops = [('Stop_Sound_Effect', SND.SSB_SE_FIRE), ('Stop_Sound_Effect', SND.SSB_SE_BORN)]
-    check('Super Spirit Bomb sounds: Born at its frame 7 (his 83: XV2 166 x 0.5), Fire from the throw, Act each '
-          'later small hit, Fire / Born stopped then End at the explosion, stopped at the fizzle', sounds(wm[7.0]) == [
-              ('FRAME', 7.0), ('Sound_Effect', SND.SSB_SE_BORN)] and sounds(wm[8.0]) == [('Sound_Effect', SND.SSB_SE_FIRE)]
+    check('Super Spirit Bomb sounds: Born at its frame 13 (his 89: XV2 166 in v1.4\'s timing), Fire from the throw, '
+          'Act each later small hit, Fire / Born stopped then End at the explosion, stopped at the fizzle',
+          sounds(wm[7.0]) == [('FRAME', 13.0), ('Sound_Effect', SND.SSB_SE_BORN)] and sounds(wm[8.0]) == [('Sound_Effect', SND.SSB_SE_FIRE)]
           and sounds(wm[12.0]) == [('Sound_Effect', SND.SSB_SE_ACT)] and
           sounds(wm[9.0]) == stops + [('Sound_Effect', SND.SSB_SE_END)] and sounds(wm[11.0]) == stops and 10.0 not in wm,
           {k: sounds(v) for k, v in wm.items()})
@@ -1594,6 +1647,30 @@ def sound_tests(pkg, ldir, mdir, kdir, table_path):
                   nm0 == nm1 == tname and n0 <= SND.PLACEHOLDER_MAX * SND.RATE and
                   not SND.decode_idsp(a0).any() and struct.unpack('>H', a1[0x4C:0x4E])[0] == 0 and
                   v1 <= 1.5 and abs(eff - tgt) <= 2.5 and secs > 0.5)
+        # v1.4 ("still loud by comparison to other sounds"): every tone of the two moves under Aura Sphere's own (the
+        # same bank's Special_N01 / N05 - N07 _S / _M / _L): its loudness + volume under the quietest Aura Sphere
+        # release (N05_S), its peak + volume under every Aura Sphere release's (N05 - N07)
+        refs = []
+        _s, t_all = ms.tones_of(new)
+        for i in range(len(t_all)):
+            try:
+                nm, vv, aa = SND.tone_audio(new, i)
+            except Exception:       # noqa: BLE001
+                continue
+            if re.search(r'_Special_N0[1567]_[SML]$', nm):
+                xx = SND.decode_idsp(aa)[:, 0]
+                refs.append((nm, SND.loudness(xx) + vv, 20 * math.log10(max(1e-9, abs(xx).max())) + vv))
+        rel = min(r[1] for r in refs if r[0].endswith('_N05_S'))
+        pk = min(r[2] for r in refs if not r[0].endswith(('_N01_S', '_N01_M', '_N01_L')))
+        mine_lv = []
+        for sid, ti, tname, _w, _t, _k in ents:
+            _nm, vv, aa = SND.tone_audio(new, ti)
+            xx = SND.decode_idsp(aa)[:, 0]
+            mine_lv.append((tname, round(float(SND.loudness(xx) + vv), 1),
+                            round(float(20 * math.log10(abs(xx).max()) + vv), 1)))
+        check('v1.4: %s: every Spirit Bomb tone quieter than Aura Sphere\'s (loudness under N05_S %.1f, peak under '
+              'every Aura Sphere release\'s, the lowest %.1f dB): %s' % (bank_name, rel, pk, mine_lv),
+              len(refs) >= 12 and all(lv < rel and p_ < pk for _n, lv, p_ in mine_lv), mine_lv)
         _s, t_old = ms.tones_of(old)
         _s, t_new = ms.tones_of(new)
         mine = {ti for _sid, ti, _n, _w, _t, _k in ents}

@@ -23,6 +23,11 @@ model folders (model.nud / .nut / .vbn / .omo / .mta / .xmb), see docs/xv2-model
       as a gain (exact for MatCol2 0, matched at the texture's mean otherwise); default product: MatCol1 x MatCol2.
       --gain-cap C: scale a material's colour gain so its brightest drawn channel (gain x the texture's 98th
       percentile) is at most C. --tex-exact 1: one EMO's textures from --tex-base itself.
+      --sphere PART,...: a dome part (axis Y) closed into a round shell centred on its bone (mirrored at its rim);
+      --sphere-alpha A (default 0.5) its alpha. --uniform-scale BONE,...: the bone's scale its X on every axis.
+      --billboard BONE,...: the bone's VBN name tagged _BILLBOARD_ (the game turns it to the camera, local Z at it;
+      XV2's EEPK Orientation Camera). --tex-upscale N: textures N x larger, smoothed. --bake-t2 1: a material's
+      samplers baked into one tile (their product). --fade 'MAT=x,y;...': angle fade NU_angleFadeParams x, y.
       --subtract-as 'MAT=r,g,b;...': draw subtractive material MAT as normal alpha blend with
       colour gain RGB (r, g, b) (what the subtraction leaves: 1 - its colour) instead of
       additive (--plain) or subtractive.
@@ -222,8 +227,27 @@ class Model:
     """one EMO with its EMM / EMB / obj.ema / mat.ema, converted"""
 
     def __init__(self, src, name, folder, tex_base, scale=SCALE, anim_index=0, matcol1='mean', skip=(),
-                 plain=False, tint=None, rim=None, subtract_as=None, bake_rot=(), matcol='product', gain_cap=None):
+                 plain=False, tint=None, rim=None, subtract_as=None, bake_rot=(), matcol='product', gain_cap=None,
+                 extra=None):
         p = os.path.join(src, name)
+        x = dict(extra or {})
+        # v1.4 (Lucario's Spirit Bomb): XV2 draws its domes / rings facing the camera (EEPK Orientation Camera); Smash 4
+        # draws them in the bone's frame, so a dome turned along the throw is a disc / crescent edge-on. --sphere: a
+        # dome part closed into a round shell (mirrored at its rim, rounded, centred on its bone, radial normals, each
+        # half's alpha x --sphere-alpha so the two layers add up to XV2's one); --uniform-scale: a bone's scale its X on
+        # every axis (the flattening is along the view in XV2); --billboard: a bone's VBN name tagged _BILLBOARD_ (the
+        # game turns that bone's frame to the camera, local Z toward it, as vanilla's flat billboards; hash kept);
+        # --tex-upscale N: textures N x larger (Lanczos, then a light blur over the DXT blocks); --bake-t2 1: a
+        # material's two samplers (T2_* shaders) baked into one tiling texture (their product, the mean kept);
+        # --fade 'MAT=x,y': angle fade (alpha x (1 - mix(x, y, 1 - |n.v|)))
+        self.sphere = set(x.get('sphere', ()))
+        self.sphere_alpha = float(x.get('sphere_alpha', 0.5))
+        self.uniform = set(x.get('uniform', ()))
+        self.billboard = set(x.get('billboard', ()))
+        self.tex_up = int(x.get('tex_up', 1))
+        self.bake_t2 = bool(x.get('bake_t2', False))
+        self.fade = dict(x.get('fade', {}))
+        self.extra_tex = []         # (emb-like index, RGBA) baked textures, ids after the EMB's
         self.name, self.folder, self.scale, self.matcol1 = name, folder, scale, matcol1
         self.matcol, self.gain_cap = matcol, gain_cap
         self.skip, self.plain, self.tint = set(skip), plain, dict(tint or {})
@@ -244,6 +268,10 @@ class Model:
         self.bones = [('TopN', -1)] + [(b.name, (xv2._none(b.parent) + 1) if xv2._none(b.parent) is not None else 0)
                                        for b in sk.bones]
         self.bones = [(n, p, zlib.crc32(n.encode()) & 0xFFFFFFFF) for n, p in self.bones]
+        for b in self.billboard:
+            assert b in [n for n, _p, _h in self.bones], '--billboard: no bone %s' % b
+        # the hash stays the XV2 name's (the OMO's key); only the VBN name carries the tag
+        self.bones = [((n + '_BILLBOARD_') if n in self.billboard else n, p, h) for n, p, h in self.bones]
         self.notes = []
         self.baked = {}         # XV2 bone index -> 3x3 rotation baked into the vertices under it
         for name in self.bake:
@@ -275,6 +303,8 @@ class Model:
         """(pos, quaternion xyzw, scale) of XV2 bone index xbone at frame (Smash units); a baked
         bone without its rotation, its scale axes moved with it (R S R^T)"""
         p, q, s = self._raw_trs(xbone, frame)
+        if self.emo.skeleton.bones[xbone].name in self.uniform:
+            s = [s[0], s[0], s[0]]
         if xbone in self.baked:
             R = self.baked[xbone]
             s = list(np.abs(R) @ np.array(s, float))
@@ -383,7 +413,8 @@ class Model:
         # without it (the closed spheres) back faces culled
         cull = 0 if int(p.get('BackFace', 0)) or int(p.get('TwoSidedRender', 0)) else 1029
         bias = float(p.get('IncidenceAlphaBias', 1.0))
-        flags = FLAG_BASE | (FLAG_ANGLE_FADE if bias < 1.0 else 0)
+        fade = self.fade.get(m['name']) if m else None
+        flags = FLAG_BASE | (FLAG_ANGLE_FADE if bias < 1.0 or fade else 0)
         if self.plain:
             # only what the game's own effect models use: no culling, no alpha test, additive
             # instead of subtractive (no vanilla effect model has dst 3 or an alpha test)
@@ -395,34 +426,85 @@ class Model:
         alpha_test = 0 if self.plain else int(p.get('AlphaTest', 0))
         if alpha_test:
             mat.alpha_func, mat.ref_alpha = 0x204, alpha_test        # GL_GREATER, as the game's 4
+        baked = self.bake_samplers(m, samplers) if m and self.bake_t2 and len(samplers) > 1 else None
         for s in samplers[:1]:
-            mat.textures.append(dict(hash=tex_ids[s.emb_index], map_mode=0, wrap_s=WRAP.get(s.address_u, 1),
-                                     wrap_t=WRAP.get(s.address_v, 1), min_f=3, mag_f=2, mip=6, unk=0, unk2=0))
-        if len(samplers) > 1:
+            mat.textures.append(dict(hash=baked[0] if baked else tex_ids[s.emb_index], map_mode=0,
+                                     wrap_s=WRAP.get(s.address_u, 1), wrap_t=WRAP.get(s.address_v, 1), min_f=3, mag_f=2,
+                                     mip=6, unk=0, unk2=0))
+        if len(samplers) > 1 and not baked:
             self.notes.append('%s: %d samplers, only the first kept' % (m['name'], len(samplers)))
-        stats = self.tex_stats(samplers[0].emb_index) if m and samplers and samplers[0].emb_index < len(self.emb) \
-            else None
+        if baked:
+            img = baked[1].reshape(-1, 4).astype(np.float64) / 255.0
+            stats = ([float(x) for x in img[:, :3].mean(0)], [float(x) for x in np.percentile(img[:, :3], 98, axis=0)])
+        else:
+            stats = self.tex_stats(samplers[0].emb_index) if m and samplers and samplers[0].emb_index < len(self.emb) \
+                else None
         gains, trans = self.material_curves(m, stats) if m else ([[1.0] * 4] * self.frames, [[0.0] * 4] * self.frames)
         su, sv = (samplers[0].scale_u, samplers[0].scale_v) if samplers else (1.0, 1.0)
+        if baked:
+            # the baked tile holds both samplers' repeats: drawn once over the UVs, sampler 0's scroll in tile units
+            trans = [[t[0] / su, t[1] / sv, 0.0, 0.0] for t in trans]
+            su, sv = 1.0, 1.0
         hbits, hval = float_hash('%s/%s' % (self.folder, m['name'] if m else 'none'))
         mat.props = [('NU_effRotUV', [0.0, 0.0, 0.0, 0.0]), ('NU_effScaleUV', [su, sv, 0.0, 0.0]),
                      ('NU_effTransUV', list(trans[0])), ('NU_effColorGain', list(gains[0]))]
         if flags & FLAG_ANGLE_FADE:
-            # alpha x (1 - mix(x, y, fresnel)): facing 1, edge-on IncidenceAlphaBias
-            mat.props.append(('NU_angleFadeParams', [0.0, 1.0 - bias, 0.0, 0.0]))
+            # alpha x (1 - mix(x, y, fresnel)): facing 1, edge-on IncidenceAlphaBias (--fade: given)
+            fx, fy = fade if fade else (0.0, 1.0 - bias)
+            mat.props.append(('NU_angleFadeParams', [float(fx), float(fy), 0.0, 0.0]))
         mat.props.append(('NU_materialHash', [hval, 0.0, 0.0, 0.0]))
         anim = dict(name='%s_%s' % (self.folder, m['name'] if m else 'none'), hash=hbits, gains=gains, trans=trans)
         return mat, anim
 
+    def bake_samplers(self, m, samplers):
+        """--bake-t2: (tex id, RGBA) of material m's samplers baked into one tile: the product of each sampler's
+        texture repeated its (whole-number) scale times over the tile, scaled so its mean is sampler 0's"""
+        from PIL import Image
+        ss = [s for s in samplers if s.emb_index < len(self.emb)]
+        if len(ss) < 2 or any(abs(v - round(v)) > 1e-3 or v < 1 for s in ss for v in (s.scale_u, s.scale_v)):
+            self.notes.append('%s: samplers not bakeable (scales not whole), first kept' % m['name'])
+            return None
+        imgs = [dds_rgba(self.emb[s.emb_index][1]).astype(np.float64) / 255.0 for s in ss]
+        H = max(i.shape[0] for i in imgs) * 2
+        W = max(i.shape[1] for i in imgs) * 2
+        out = np.ones((H, W, 4))
+        yy, xx = np.mgrid[0:H, 0:W]
+        for s, img in zip(ss, imgs):
+            h, w = img.shape[:2]
+            v = ((yy + 0.5) / H * round(s.scale_v)) % 1.0
+            u = ((xx + 0.5) / W * round(s.scale_u)) % 1.0
+            out *= img[(v * h).astype(int), (u * w).astype(int)]
+        mean0 = imgs[0][..., :3].mean()
+        out[..., :3] *= mean0 / max(out[..., :3].mean(), 1e-6)
+        rgba = (np.clip(out, 0, 1) * 255).round().astype(np.uint8)
+        rgba = np.array(Image.fromarray(rgba).filter(__import__('PIL.ImageFilter', fromlist=['x']).GaussianBlur(0.6)))
+        tid = self.tex_base + len(self.emb) + len(self.extra_tex)
+        self.extra_tex.append((tid, rgba))
+        self.notes.append('%s: samplers %s baked into one %dx%d tile 0x%08X (--bake-t2)' % (
+            m['name'], ['emb%d s%gx%g' % (s.emb_index, s.scale_u, s.scale_v) for s in ss], W, H, tid))
+        return tid, rgba
+
     # -- textures
     def textures(self):
-        """[(tex id, GX2 format, RGBA)] for every EMB entry"""
+        """[(tex id, GX2 format, RGBA)] for every EMB entry (x --tex-upscale), then the baked ones"""
         out = []
         for i, (name, d) in enumerate(self.emb):
-            img = dds_rgba(d)
+            img = self.upscale(dds_rgba(d))
             fmt = 0x31 if img[..., 3].min() == 255 else 0x33
             out.append((self.tex_base + i, fmt, img))
+        for tid, img in self.extra_tex:
+            out.append((tid, 0x31 if img[..., 3].min() == 255 else 0x33, img))
         return out
+
+    def upscale(self, img):
+        """--tex-upscale N: N x the size (Lanczos), then a light blur (the source's DXT 4x4 blocks, drawn large on a
+        ball filling a third of the screen, were the blocky look)"""
+        if self.tex_up <= 1:
+            return img
+        from PIL import Image, ImageFilter
+        h, w = img.shape[:2]
+        im = Image.fromarray(img).resize((w * self.tex_up, h * self.tex_up), Image.LANCZOS)
+        return np.array(im.filter(ImageFilter.GaussianBlur(self.tex_up * 0.6)))
 
     # -- meshes
     def meshes(self):
@@ -455,8 +537,14 @@ class Model:
                     groups = {}
                     for s in m.submeshes:
                         groups.setdefault((s.material, s.texture_list), []).append(s)
+                    closing = part['name'] in self.sphere
+                    nv0 = len(pos)
+                    if closing:
+                        pos, nrm, col, uv = self.close_dome(part['name'], pos, col, uv)
                     for (matname, tl), subs in groups.items():
                         tris = np.concatenate([s.triangles(m.strips) for s in subs])
+                        if closing:
+                            tris = np.concatenate([tris, tris[:, [0, 2, 1]] + nv0])
                         if nrm is not None and len(tris):
                             fn = np.cross(pos[tris[:, 1]] - pos[tris[:, 0]], pos[tris[:, 2]] - pos[tris[:, 0]])
                             if ((fn * nrm[tris].sum(1)).sum(1) > 0).mean() < 0.5:
@@ -488,6 +576,26 @@ class Model:
                         mname = part['name'] if len(groups) == 1 and len(g.meshes) == 1 else '%s_%d_%s' % (part['name'], mi, matname)
                         meshes.append(nud.Mesh(mname, [poly], bone=bone, bind=8))
         return meshes, anims
+
+    def close_dome(self, name, pos, col, uv):
+        """--sphere: a dome (its axis Y, its rim its lowest ring) mirrored at the rim into a closed shell, its height
+        scaled to its width, centred on the origin (its bone), radial normals; each vertex's alpha x sphere_alpha (the
+        shell's two layers add up to XV2's one camera-facing dome). Returns pos, nrm, col, uv of the doubled vertices
+        (the mirrored copy after the originals: index + len(pos))"""
+        y0 = pos[:, 1].min()
+        mir = pos.copy()
+        mir[:, 1] = 2 * y0 - mir[:, 1]
+        allp = np.concatenate([pos, mir])
+        lo, hi = allp.min(0), allp.max(0)
+        allp = allp - (lo + hi) / 2
+        width = max(hi[0] - lo[0], hi[2] - lo[2])
+        allp[:, 1] *= width / max(hi[1] - lo[1], 1e-9)
+        nrm = allp / np.maximum(np.linalg.norm(allp, axis=1, keepdims=True), 1e-9)
+        col = np.concatenate([col, col]).copy()
+        col[:, 3] = np.round(col[:, 3] * self.sphere_alpha)
+        self.notes.append('%s: dome closed into a round shell (--sphere: %d -> %d vertices, radius %.2f, alpha x %g)' % (
+            name, len(pos), len(allp), np.linalg.norm(allp, axis=1).max(), self.sphere_alpha))
+        return allp, nrm, col, np.concatenate([uv, uv])
 
     def posed(self, meshes, o):
         """[frames] of [all vertices posed (world)], via the written animation"""
@@ -571,14 +679,19 @@ VIEWS = {'side': (2, 1, np.array([-1.0, 0, 0])),      # camera at -X: screen x =
          'front': (0, 1, np.array([0, 0, 1.0]))}     # camera at +Z: screen x = X, y = Y
 
 
-def render(meshes, tex, o, bones, anim, frame, view, size, bounds, only=None, bg=0.12):
+def render(meshes, tex, o, bones, anim, frame, view, size, bounds, only=None, bg=0.12, camera=None):
     """orthographic preview: effect colour = texture x vertex colour x NU_effColorGain (the
     model.mta's value at frame), UV x NU_effScaleUV + NU_effTransUV, alpha x angle fade; blended
-    additive / alpha / subtractive as the material's dst factor, no depth (as z-write-off effects)"""
-    ax, ay, cam = VIEWS[view]
-    img = np.full((size, size, 3), bg)
-    (x0, y0), span = bounds
-    w = omo.world(o, bones, frame)
+    additive / alpha / subtractive as the material's dst factor, no depth (as z-write-off effects).
+    camera (game_preview): {'world': {bone: matrix} at frame, 'project': world points -> (sx, sy), 'dir': the unit
+    vector toward the camera, 'img': the canvas} instead of view / bounds"""
+    if camera is None:
+        ax, ay, cam = VIEWS[view]
+        img = np.full((size, size, 3), bg)
+        (x0, y0), span = bounds
+        w = omo.world(o, bones, frame)
+    else:
+        cam, img, w = camera['dir'], camera['img'], camera['world']
     hashes = {}
     if anim:
         for e in anim['mats']:
@@ -599,10 +712,13 @@ def render(meshes, tex, o, bones, anim, frame, view, size, bounds, only=None, bg
             t = mat.textures[0] if mat.textures else None
             timg = tex.get(t['hash']) if t else None
             P = p.pos @ M[:3, :3].T + M[:3, 3]
-            N = p.nrm @ np.linalg.inv(M[:3, :3]) if p.nrm is not None else np.zeros_like(P)
+            N = p.nrm @ np.linalg.pinv(M[:3, :3]) if p.nrm is not None else np.zeros_like(P)
             N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
-            sx = (P[:, ax] - x0) / span * size
-            sy = size - (P[:, ay] - y0) / span * size
+            if camera is None:
+                sx = (P[:, ax] - x0) / span * size
+                sy = size - (P[:, ay] - y0) / span * size
+            else:
+                sx, sy = camera['project'](P)
             uv = p.uvs[0] * [su, sv] + [tu, tv]
             col = (p.col / 127.0) if p.col is not None else np.ones((len(P), 4))
             tri = p.idx.reshape(-1, 3)
@@ -652,6 +768,84 @@ def render(meshes, tex, o, bones, anim, frame, view, size, bounds, only=None, bg
                 else:
                     img[ys, xs] = rgba[:, :3]
     return np.clip(img, 0, 1)
+
+
+def game_world(o, bones, frame, root, cam_rot):
+    """{bone: world matrix} at frame under root (4x4: the effect's place, turn and size), bones named *_BILLBOARD_*
+    turned to the camera as the game does (their frame's rotation the camera's (cam_rot: columns right, up, toward
+    the viewer), their axes' scales kept: local Z at the camera)"""
+    out = {}
+    for name, parent, h in bones:
+        s = o.sample(h, frame)
+        local = np.array(omo.trs(*s) if s else omo.trs((0, 0, 0), (0, 0, 0, 1), (1, 1, 1)))
+        par = np.array(out[bones[parent][0]]) if 0 <= parent < len(bones) else root
+        m = par @ local
+        if '_BILLBOARD' in name:
+            sc = np.linalg.norm(m[:3, :3], axis=0)
+            m = m.copy()
+            m[:3, :3] = cam_rot * sc
+        out[name] = m
+    return out
+
+
+def game_preview(d, out_jpg, size=200, size_scale=1.0, frames=None, radius=None, cols=None):
+    """the model as the game camera sees it (perspective, 40 degree field, the camera ~200 units back, a little above):
+    each column a camera (straight, then turned 30 degrees round and 20 down: a moving camera) x a facing (the effect's
+    Z along +X facing right, -X facing left: the bomb's frame), each row a frame; radius: a circle of that radius (the
+    hitbox) drawn yellow. A flat disc / dome shows as an ellipse or crescent in the turned columns"""
+    from PIL import Image, ImageDraw
+    meshes, tex, o, bones, anim = _load_folder(d)
+    frames = frames or sorted({0, o.frames // 4, o.frames // 2, (3 * o.frames) // 4, o.frames - 1})
+    cams = [('straight', 0.0, 5.0), ('turned', 30.0, 20.0)]
+    cols = cols or [(c, f) for c in cams for f in ('R', 'L')]
+    ext = 0.0
+    for fr in frames:
+        w = omo.world(o, bones, fr)
+        for m in meshes:
+            M = np.array(w[bones[m.bone][0]])
+            if abs(np.linalg.det(M[:3, :3])) < 1e-9:
+                continue                    # hidden (scaled to nothing, e.g. parked far away)
+            for p in m.polygons:
+                ext = max(ext, np.linalg.norm(p.pos @ M[:3, :3].T + M[:3, 3], axis=1).max())
+    ext = max(ext * size_scale, radius or 0.0, 1.0)
+    rows, labels = [], []
+    for fr in frames:
+        row = []
+        for (cname, yaw, pitch), facing in cols:
+            yr, pr = np.radians(yaw), np.radians(pitch)
+            back = np.array([np.sin(yr) * np.cos(pr), np.sin(pr), np.cos(yr) * np.cos(pr)])   # toward the viewer
+            right = np.cross([0.0, 1.0, 0.0], back)
+            right /= np.linalg.norm(right)
+            up = np.cross(back, right)
+            R = np.stack([right, up, back], 1)
+            dist = ext / np.tan(np.radians(20)) * 1.25
+            eye = back * dist
+            turn = np.array(omo.trs((0, 0, 0), (0.0, np.sin(np.radians(45)) * (1 if facing == 'R' else -1), 0.0,
+                                                np.cos(np.radians(45))), (size_scale,) * 3))
+            f = size / 2 / np.tan(np.radians(20))
+
+            def project(P, R=R, eye=eye, f=f):
+                q = (P - eye) @ R
+                z = np.maximum(-q[:, 2], 1e-3)
+                return size / 2 + f * q[:, 0] / z, size / 2 - f * q[:, 1] / z
+            img = np.full((size, size, 3), 0.12)
+            cam = dict(dir=back, img=img, project=project, world=game_world(o, bones, fr, turn, R))
+            pic = (render(meshes, tex, o, bones, anim, fr, None, size, None, camera=cam) * 255).astype(np.uint8)
+            if radius:
+                im = Image.fromarray(pic)
+                r = f * radius / dist
+                ImageDraw.Draw(im).ellipse([size / 2 - r, size / 2 - r, size / 2 + r, size / 2 + r], outline=(255, 255, 0))
+                pic = np.array(im)
+            row.append(pic)
+            labels.append('f%d %s %s' % (fr, cname, facing))
+        rows.append(np.concatenate(row, 1))
+    sheet = Image.fromarray(np.concatenate(rows, 0))
+    dr = ImageDraw.Draw(sheet)
+    ncol = len(cols)
+    for i, lab in enumerate(labels):
+        dr.text(((i % ncol) * size + 3, (i // ncol) * size + 2), lab, fill=(255, 255, 0))
+    sheet.save(out_jpg, quality=85)
+    return out_jpg
 
 
 def preview(d, out_png, size=256):
@@ -791,7 +985,7 @@ def folder_name(name, prefix):
 
 def convert(src, pattern, out, prefix=None, scale=SCALE, tex_base=TEX_BASE, anim=0, preview_dir=None, matcol1='mean',
             skip=(), plain=False, tint=None, rim=None, subtract_as=None, bake_rot=(), matcol='product', gain_cap=None,
-            tex_exact=False):
+            tex_exact=False, extra=None):
     emos = sorted(os.path.basename(p)[:-4] for p in glob.glob(os.path.join(src, '*.emo')))
     names = emos if pattern == 'all' else [n for n in emos if fnmatch.fnmatch(n, pattern)]
     if not names:
@@ -803,7 +997,7 @@ def convert(src, pattern, out, prefix=None, scale=SCALE, tex_base=TEX_BASE, anim
         # which can clash with a caller that already offsets --tex-base per model)
         tb = tex_base if tex_exact and len(names) == 1 else tex_base + 0x10 * k
         m = Model(src, name, folder_name(name, prefix), tb, scale, anim, matcol1, skip, plain, tint,
-                  rim, subtract_as, bake_rot, matcol, gain_cap)
+                  rim, subtract_as, bake_rot, matcol, gain_cap, extra)
         d = m.write(out)
         meshes = m.meshes_written
         print('%s -> %s' % (name, d))
@@ -871,7 +1065,14 @@ def main():
             {k: tuple(float(v) for v in rgb.split(',')) for k, rgb in
              (t.split('=') for t in opts.get('subtract-as', '').split(';') if t)},
             [x for x in opts.get('bake-rot', '').split(',') if x], opts.get('matcol', 'product'),
-            float(opts['gain-cap']) if 'gain-cap' in opts else None, opts.get('tex-exact') == '1')
+            float(opts['gain-cap']) if 'gain-cap' in opts else None, opts.get('tex-exact') == '1',
+            dict(sphere=[x for x in opts.get('sphere', '').split(',') if x],
+                 sphere_alpha=float(opts.get('sphere-alpha', 0.5)),
+                 uniform=[x for x in opts.get('uniform-scale', '').split(',') if x],
+                 billboard=[x for x in opts.get('billboard', '').split(',') if x],
+                 tex_up=int(opts.get('tex-upscale', 1)), bake_t2=opts.get('bake-t2') == '1',
+                 fade={k: tuple(float(v) for v in xy.split(',')) for k, xy in
+                       (t.split('=') for t in opts.get('fade', '').split(';') if t)}))
 
 
 if __name__ == '__main__':

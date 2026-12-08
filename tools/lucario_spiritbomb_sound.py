@@ -46,6 +46,13 @@ SSB_SE_FIRE = 0x867000A         # Special_N07 (tone 10) <- Fire (BSA entry 0, th
 SSB_SE_END = 0x867000D          # Special_L03 (tone 13) <- End (BSA entry 10, the explosion: Fire stopped, then cue 5)
 
 SB_QUIETER = 6.0                # v1.3: (Super) Spirit Bomb's startup and flight tones this much quieter (about half as loud)
+# v1.4 (the user: "please make the sounds from spirit bomb and super spirit bomb more quiet. They're still loud by
+# comparison to other sounds"): every tone of both moves V14_QUIETER dB further down. v1.3's loudness + volume was
+# already at or under Aura Sphere's tones it stands in for, but its peaks were up to +1.3 dB (the samples limited to
+# -0.5 dBFS and the tone volume +1.5: as loud as Aura Sphere's loudest, N06_L / N07_L), the XV2 mixes are denser (peak-
+# limited) and longer (Born 4.5 s, End 3 s, Fire 7.5 s against Aura Sphere's ~1 s). Now every peak is under every
+# Aura Sphere tone's and each loudness 4 - 6 dB under its counterpart (README "Sounds")
+V14_QUIETER = 5.0
 FIRE_KEEP = 7.5                 # s of Fire kept (its 12.6 s, faded over the last 0.5 s): the bomb's flight is at most
 FIRE_FADE = 0.5                 # 320 frames and its contact 80 (6.7 s), and a leftover stops by itself
 
@@ -54,19 +61,21 @@ TONES = {
     'lucario': ('snd_se_Lucario', [
         # v1.3 (the user: "the spirit bomb's traveling and startup sounds less loud"): the startup (Charge) and the
         # flight (Shot_L) SB_QUIETER dB under what v1.1 reached: -12.5 / -8.6 (Shot_L's -8.0 stopped at the limiter)
-        (SB_SE_CHARGE, 96, 'snd_se_Lucario_Special_N02', 'BRD_S590_ENS_Charge.wav', -12.5 - SB_QUIETER, None),
-        (SB_SE_SHOT, 97, 'snd_se_Lucario_Special_N03', 'BRD_S590_ENS_Shot_L.wav', -8.6 - SB_QUIETER, None),
-        (SB_SE_HIT, 8, 'snd_se_Lucario_Special_N05', 'BRD_FR4_SP1_DBM_Shot_Short.wav', -10.5, None),
+        (SB_SE_CHARGE, 96, 'snd_se_Lucario_Special_N02', 'BRD_S590_ENS_Charge.wav', -12.5 - SB_QUIETER - V14_QUIETER, None),
+        (SB_SE_SHOT, 97, 'snd_se_Lucario_Special_N03', 'BRD_S590_ENS_Shot_L.wav', -8.6 - SB_QUIETER - V14_QUIETER, None),
+        (SB_SE_HIT, 8, 'snd_se_Lucario_Special_N05', 'BRD_FR4_SP1_DBM_Shot_Short.wav', -10.5 - V14_QUIETER, None),
     ]),
     'lucariom': ('snd_se_LucarioM', [
         # v1.3 (the user: "Do the same to Super Spirit Bomb"): its startup (Kidame, the move's start) and its flight
         # (Fire, from the throw) SB_QUIETER dB under v1.1's -12.0 / -10.0; Jump, Act, Born and End as they were
-        (SSB_SE_KIDAME, 96, 'snd_se_LucarioM_Special_N02', 'CAR_BTL_U040_GKD_Kidame.wav', -12.0 - SB_QUIETER, None),
-        (SSB_SE_JUMP, 97, 'snd_se_LucarioM_Special_N03', 'CAR_BTL_U040_GKD_Jump.wav', -11.0, None),
-        (SSB_SE_ACT, 8, 'snd_se_LucarioM_Special_N05', 'CAR_BTL_U040_GKD_Act.wav', -11.0, None),
-        (SSB_SE_BORN, 9, 'snd_se_LucarioM_Special_N06', 'CAR_BTL_U040_GKD_Born.wav', -10.0, None),
-        (SSB_SE_FIRE, 10, 'snd_se_LucarioM_Special_N07', 'CAR_BTL_U040_GKD_Fire.wav', -10.0 - SB_QUIETER, FIRE_KEEP),
-        (SSB_SE_END, 13, 'snd_se_LucarioM_Special_L03', 'CAR_BTL_U040_GKD_End.wav', -6.5, None),
+        (SSB_SE_KIDAME, 96, 'snd_se_LucarioM_Special_N02', 'CAR_BTL_U040_GKD_Kidame.wav', -12.0 - SB_QUIETER - V14_QUIETER, None),
+        (SSB_SE_JUMP, 97, 'snd_se_LucarioM_Special_N03', 'CAR_BTL_U040_GKD_Jump.wav', -11.0 - V14_QUIETER, None),
+        (SSB_SE_ACT, 8, 'snd_se_LucarioM_Special_N05', 'CAR_BTL_U040_GKD_Act.wav', -11.0 - V14_QUIETER, None),
+        (SSB_SE_BORN, 9, 'snd_se_LucarioM_Special_N06', 'CAR_BTL_U040_GKD_Born.wav', -10.0 - V14_QUIETER, None),
+        (SSB_SE_FIRE, 10, 'snd_se_LucarioM_Special_N07', 'CAR_BTL_U040_GKD_Fire.wav', -10.0 - SB_QUIETER - V14_QUIETER, FIRE_KEEP),
+        (SSB_SE_END, 13, 'snd_se_LucarioM_Special_L03', 'CAR_BTL_U040_GKD_End.wav', -8.2 - V14_QUIETER - 1.3, None),
+        # (End: v1.4 from what v1.3 reached, -8.2: its -6.5 target was never met, held by the limiter; 1.3 dB more so its
+        # peak is under every Aura Sphere release's, N07_S -1.5 the lowest)
     ]),
 }
 PLACEHOLDER_MAX = 0.05          # s: a tone replaced must be one of the silent placeholders (no longer than this)

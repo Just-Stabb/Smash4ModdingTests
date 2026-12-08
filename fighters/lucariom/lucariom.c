@@ -70,8 +70,8 @@ int global64;
 #define SSB_VAR_ON 0x0f00031e       // VAR_30: 1 while in the move (the bomb: SLOTn_SHARED_6), else 0
 #define MEGA_TIMER 0x32             // his transformation timer: instance float 0x32 (the exe's specializer, below)
 #define MEGA_TIMER_FULL 100000.0f   // kept at this every frame: never runs out (v1.2: Mega Lucario until a KO)
-#define SSB_THROW 179.0f            // the throw (XV2 358 x 0.5; weapons/auraball.c SSB_THROW)
-#define SSB_LIFT_AT 39.0f           // airborne from here (the rise: XV2 frame 78)
+#define SSB_THROW 179.0f            // the throw (XV2 358; v1.4: the wind-up and throw at XV2 speed; auraball.c SSB_THROW)
+#define SSB_LIFT_AT 39.0f           // airborne from here (the rise: XV2 frame 78; v1.4 x1.5 rise: 78 is frame 39 still)
 #define SSB_TURN_EVERY 8            // the facing toward the nearest opponent checked this often until the throw
 #define SSB_TURN_DX 4.0f            //   and turned when they are this far behind
 #define SSB_COOLDOWN 600            // frames after the last bomb is gone
@@ -38245,28 +38245,45 @@ float ssb_seg(float f, float f0, float y0, float f1, float y1)
     return y0 + (y1 - y0) * (f - f0) / (f1 - f0);
 }
 
-// his height over the start, units, at motion frame f (key frames of tools/lucario_spiritbomb_anim.py's root table)
+// his height over the start, units, at motion frame f (`lucario_spiritbomb_anim.py rise lucariom`: its root table, v1.4
+// with the rise at x1.5 and the wind-up / throw at XV2's own speed)
 float ssb_rise(float f)
 {
-    if (f < 39.0f) { return 0.0f; }
-    if (f < 40.0f) { return ssb_seg(f, 39.0f, 0.0f, 40.0f, 0.7f); }
-    if (f < 44.0f) { return ssb_seg(f, 40.0f, 0.7f, 44.0f, 12.3f); }
-    if (f < 48.0f) { return ssb_seg(f, 44.0f, 12.3f, 48.0f, 22.1f); }
-    if (f < 52.0f) { return ssb_seg(f, 48.0f, 22.1f, 52.0f, 31.6f); }
-    if (f < 56.0f) { return ssb_seg(f, 52.0f, 31.6f, 56.0f, 39.7f); }
-    if (f < 60.0f) { return ssb_seg(f, 56.0f, 39.7f, 60.0f, 43.6f); }
-    if (f < 64.0f) { return ssb_seg(f, 60.0f, 43.6f, 64.0f, 45.3f); }
-    if (f < 68.0f) { return ssb_seg(f, 64.0f, 45.3f, 68.0f, 46.0f); }
-    if (f < 72.0f) { return ssb_seg(f, 68.0f, 46.0f, 72.0f, 46.2f); }
-    if (f < 164.0f) { return 46.2f; }
-    if (f < 168.0f) { return ssb_seg(f, 164.0f, 46.2f, 168.0f, 46.7f); }
-    if (f < 180.0f) { return 46.7f; }
-    if (f < 184.0f) { return ssb_seg(f, 180.0f, 46.7f, 184.0f, 45.8f); }
-    if (f < 188.0f) { return ssb_seg(f, 184.0f, 45.8f, 188.0f, 44.2f); }
-    if (f < 192.0f) { return ssb_seg(f, 188.0f, 44.2f, 192.0f, 43.5f); }
-    if (f < 200.0f) { return ssb_seg(f, 192.0f, 43.5f, 200.0f, 43.3f); }
-    if (f < 238.0f) { return ssb_seg(f, 200.0f, 43.3f, 238.0f, 42.7f); }
-    return 42.7f;
+    if (f < 40.0f) { return 0.0f; }
+    if (f < 44.0f) { return ssb_seg(f, 40.0f, 0.0f, 44.0f, 7.4f); }
+    if (f < 48.0f) { return ssb_seg(f, 44.0f, 7.4f, 48.0f, 15.6f); }
+    if (f < 52.0f) { return ssb_seg(f, 48.0f, 15.6f, 52.0f, 22.6f); }
+    if (f < 56.0f) { return ssb_seg(f, 52.0f, 22.6f, 56.0f, 29.8f); }
+    if (f < 60.0f) { return ssb_seg(f, 56.0f, 29.8f, 60.0f, 36.7f); }
+    if (f < 64.0f) { return ssb_seg(f, 60.0f, 36.7f, 64.0f, 41.3f); }
+    if (f < 68.0f) { return ssb_seg(f, 64.0f, 41.3f, 68.0f, 43.7f); }
+    if (f < 72.0f) { return ssb_seg(f, 68.0f, 43.7f, 72.0f, 45.0f); }
+    if (f < 76.0f) { return ssb_seg(f, 72.0f, 45.0f, 76.0f, 45.8f); }
+    if (f < 80.0f) { return ssb_seg(f, 76.0f, 45.8f, 80.0f, 46.1f); }
+    if (f < 84.0f) { return ssb_seg(f, 80.0f, 46.1f, 84.0f, 46.2f); }
+    if (f < 148.0f) { return 46.2f; }
+    if (f < 152.0f) { return ssb_seg(f, 148.0f, 46.2f, 152.0f, 46.5f); }
+    if (f < 156.0f) { return ssb_seg(f, 152.0f, 46.5f, 156.0f, 46.6f); }
+    if (f < 160.0f) { return ssb_seg(f, 156.0f, 46.6f, 160.0f, 46.7f); }
+    if (f < 164.0f) { return 46.7f; }
+    if (f < 168.0f) { return ssb_seg(f, 164.0f, 46.7f, 168.0f, 46.8f); }
+    if (f < 176.0f) { return 46.8f; }
+    if (f < 180.0f) { return ssb_seg(f, 176.0f, 46.8f, 180.0f, 46.7f); }
+    if (f < 184.0f) { return ssb_seg(f, 180.0f, 46.7f, 184.0f, 46.5f); }
+    if (f < 188.0f) { return ssb_seg(f, 184.0f, 46.5f, 188.0f, 46.0f); }
+    if (f < 192.0f) { return ssb_seg(f, 188.0f, 46.0f, 192.0f, 45.3f); }
+    if (f < 196.0f) { return ssb_seg(f, 192.0f, 45.3f, 196.0f, 44.4f); }
+    if (f < 200.0f) { return ssb_seg(f, 196.0f, 44.4f, 200.0f, 43.9f); }
+    if (f < 204.0f) { return ssb_seg(f, 200.0f, 43.9f, 204.0f, 43.5f); }
+    if (f < 208.0f) { return ssb_seg(f, 204.0f, 43.5f, 208.0f, 43.4f); }
+    if (f < 212.0f) { return ssb_seg(f, 208.0f, 43.4f, 212.0f, 43.3f); }
+    if (f < 216.0f) { return 43.3f; }
+    if (f < 220.0f) { return ssb_seg(f, 216.0f, 43.3f, 220.0f, 43.2f); }
+    if (f < 228.0f) { return 43.2f; }
+    if (f < 232.0f) { return ssb_seg(f, 228.0f, 43.2f, 232.0f, 43.1f); }
+    if (f < 236.0f) { return ssb_seg(f, 232.0f, 43.1f, 236.0f, 42.7f); }
+    if (f < 238.0f) { return ssb_seg(f, 236.0f, 42.7f, 238.0f, 42.6f); }
+    return 42.6f;
 }
 
 // airborne, his own speeds: none sideways, the rise's vertical speed set every frame (ssb_frame)

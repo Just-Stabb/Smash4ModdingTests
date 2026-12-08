@@ -27,6 +27,24 @@ The materials of every model an effect names (v1.3 of Lucario's Spirit Bomb: its
                            WARN when black on half its frames or more
   ERROR R11 tex-id-clash   one texture id in two model.nut files of the bank's models with different images
                            (size / format / data): the game keeps one, so a model draws another's texture
+The shapes (v1.4 of Lucario's Spirit Bomb: Super Spirit Bomb, an open XV2 dome squashed by its bones' scale, read
+in game as a flat disc; its regular ball the same):
+  ERROR R12 squashed       a mesh drawn flattened by its bones' scale (its thinnest / widest extent under 60% of its
+                           own, on half model.omo's frames or more), in a model with no _BILLBOARD bone: a ball from
+                           the side is an ellipse, a flat one a disc
+  WARN  R13 flat-mesh      a mesh flat in its own space (< 10%) in a model with no _BILLBOARD bone: edge-on from some
+                           angles (right for a ring on the ground, a disc where a ball was meant)
+  ERROR R15 open-dome      a mesh with an open rim as wide as itself (>= 90%: a dome / bowl, XV2's ball halves, the
+                           whole mesh on one side of its rim) in a model with no _BILLBOARD bone: from its open side
+                           or edge-on it reads as a disc
+                           R12 / R15 are ERRORs only for a model the install adds (--vanilla: not in the vanilla bank);
+                           vanilla models do both on purpose (Zero Suit Samus's down smash crowns, up tilt arcs): WARN,
+                           as R12 on under half the frames and R15 for a rim 50 - 90% of the width
+The emitters (with --vanilla: the sets an install adds):
+  WARN  R14 sub-blend      an added set's emitter with subtractive blend (ptcl +0x324 2): it darkens the screen by
+                           its colour (a light colour draws its complement: the purple shell behind Spirit Bomb v1.3,
+                           XV2's subtract converted as is). Vanilla banks keep it for small dark accents (Lucario's 3
+                           of 146 emitters)
 Exits 1 on an ERROR. Lucario's Spirit Bomb v1.2 (fighters/lucario/README.md) added it: the effects the balls named
 were checked against the bank by hand only.
 """
@@ -87,7 +105,7 @@ def effect_ids(path):
     return out
 
 
-def check(fighters, dirs, rep):
+def check(fighters, dirs, rep, vanilla=None):
     ov = Overlay(dirs)
     banks = {}
     used = {}
@@ -136,6 +154,9 @@ def check(fighters, dirs, rep):
             models.setdefault((name, mname), set()).add(g)
     for (name, mname), gs in sorted(models.items()):
         check_materials(ov, name, mname, sorted(gs), rep)
+        check_shape(ov, name, mname, sorted(gs), rep, vanilla)
+    if vanilla:
+        check_sub_blend(ov, vanilla, banks, used, rep)
     for name in sorted({k[0] for k in models}):
         check_clashes(ov, name, rep)
     return len(used)
@@ -220,6 +241,158 @@ def check_materials(ov, name, mname, gs, rep):
                         '(model.mta): black there' % (where, mat.dst, len(black), len(gains)))
 
 
+SQUASH = 0.6
+FLAT = 0.10
+OPEN_RIM = 0.5
+
+
+def _extent_ratio(pts):
+    ext = pts.max(0) - pts.min(0)
+    return (ext.min() / ext.max()) if ext.max() > 1e-6 else None
+
+
+def _triangles(poly):
+    import numpy as np
+    idx = np.asarray(poly.idx, np.int64)
+    if poly.strip == 0x40:
+        return idx[:len(idx) // 3 * 3].reshape(-1, 3)
+    out, run = [], []
+    for v in idx.tolist():
+        if v == 0xFFFF:
+            run = []
+            continue
+        run.append(v)
+        if len(run) >= 3:
+            a, b, c = run[-3:]
+            if a != b and b != c and a != c:
+                out.append((a, b, c) if len(run) % 2 else (b, a, c))
+    return np.array(out, np.int64).reshape(-1, 3)
+
+
+def _open_rim(pts, tris):
+    """the extent of a mesh's open rim (edges of one triangle, vertices welded by position) over its own widest"""
+    import numpy as np
+    key = {}
+    weld = np.array([key.setdefault(tuple(np.round(p, 3)), len(key)) for p in pts.tolist()], np.int64)
+    edges = {}
+    for t in weld[tris].tolist():
+        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            if a != b:
+                e = (min(a, b), max(a, b))
+                edges[e] = edges.get(e, 0) + 1
+    rim = sorted({v for e, n in edges.items() if n == 1 for v in e})
+    if len(rim) < 3:
+        return 0.0
+    first = {}
+    for i, w in enumerate(weld.tolist()):
+        first.setdefault(w, i)
+    rp = pts[[first[v] for v in rim]]
+    ext = pts.max(0) - pts.min(0)
+    width = max(ext.max(), 1e-9)
+    # a seam, not an opening: the mesh goes on past the rim's plane on both sides (a ball of two halves a hair apart)
+    ax = int(np.argmin(rp.max(0) - rp.min(0)))
+    c = rp[:, ax].mean()
+    if (pts[:, ax].max() - c) > 0.25 * width and (c - pts[:, ax].min()) > 0.25 * width:
+        return 0.0
+    return float((rp.max(0) - rp.min(0)).max() / width)
+
+
+def check_shape(ov, name, mname, gs, rep, vanilla=None):
+    """R12 / R13 / R15: a model's meshes seen from the side (no _BILLBOARD bone to turn them to the camera). Vanilla
+    models do all of these on purpose (Zero Suit Samus's down smash crowns, squashed rings; her up tilt's open arcs):
+    an ERROR only for a model the install adds (with --vanilla: not in the vanilla bank), else WARN"""
+    import numpy as np
+    import nud
+    import omo
+    folder = 'fighter/%s/effect/%s/model/%s/' % (name, name, mname)
+    p, vp, op = ov.find(folder + 'model.nud'), ov.find(folder + 'model.vbn'), ov.find(folder + 'model.omo')
+    if not p:
+        return
+    bones = omo.vbn_read(vp) if vp else []
+    if any('_BILLBOARD' in b[0] for b in bones):
+        return
+    try:
+        meshes = nud.read(p)
+        o = omo.Omo(open(op, 'rb').read()) if op and bones else None
+    except Exception:       # noqa: BLE001
+        return
+    who = '%s (effect %s)' % (mname, ', '.join('0x%07X' % g for g in gs[:3]) + (' ...' if len(gs) > 3 else ''))
+    added = bool(vanilla) and not os.path.exists(os.path.join(vanilla, folder, 'model.nud'))
+    frames = list(range(0, o.frames, max(1, o.frames // 32))) if o is not None and o.frames else []
+    worlds = [omo.world(o, bones, f) for f in frames]
+    for mesh in meshes:
+        pts, tris, base = [], [], 0
+        for poly in mesh.polygons:
+            x = poly.pos if poly.pos is not None else getattr(poly, 'rpos', None)
+            if x is None or not len(x):
+                continue
+            x = np.asarray(x, np.float64)[:, :3]
+            t = _triangles(poly)
+            tris.append(t[(t < len(x)).all(1)] + base)
+            pts.append(x)
+            base += len(x)
+        if not pts:
+            continue
+        pts = np.concatenate(pts)
+        tris = np.concatenate(tris) if tris else np.zeros((0, 3), np.int64)
+        r0 = _extent_ratio(pts)
+        if r0 is None:
+            continue
+        if r0 < FLAT:
+            rep('WARN', 'R13 flat-mesh', '%s mesh %s: flat in its own space (thinnest %.0f%% of its widest), no '
+                '_BILLBOARD bone: edge-on from some angles' % (who, mesh.name, 100 * r0))
+            continue
+        rim = _open_rim(pts, tris) if len(tris) else 0.0
+        if rim >= OPEN_RIM:
+            rep('ERROR' if rim >= 0.9 and added else 'WARN', 'R15 open-dome', '%s mesh %s: open, its rim %.0f%% of its width (a dome / bowl), no _BILLBOARD '
+                'bone: a disc from its open side' % (who, mesh.name, 100 * rim))
+        if not worlds:
+            continue
+        b = mesh.bone if 0 <= mesh.bone < len(bones) else 0
+        bad, seen = [], 0
+        for f, w in zip(frames, worlds):
+            m = np.array(w[bones[b][0]], np.float64)
+            if abs(np.linalg.det(m[:3, :3])) < 1e-9:
+                continue                                    # hidden (scaled to 0) at this frame
+            seen += 1
+            r = _extent_ratio(pts @ m[:3, :3].T)
+            if r is not None and r < SQUASH * r0:
+                bad.append((f, r))
+        if bad:
+            lvl = 'ERROR' if len(bad) * 2 >= seen and added else 'WARN'
+            f, r = min(bad, key=lambda t: t[1])
+            rep(lvl, 'R12 squashed', '%s mesh %s: %.0f%% thick in its own space, flattened to %.0f%% by its bones\' '
+                'scale at frame %d (%d of %d frames) and no _BILLBOARD bone: a disc from the side' % (
+                    who, mesh.name, 100 * r0, 100 * r, f, len(bad), seen))
+
+
+def check_sub_blend(ov, vanilla, banks, used, rep):
+    """R14: subtractive emitters in the sets an install adds to a bank (set names not in the vanilla bank)"""
+    import struct as st
+    for kind, (ef, pt) in sorted(banks.items()):
+        if ef is None or pt is None:
+            continue
+        name = KINDS[kind]
+        vp = os.path.join(vanilla, 'fighter/%s/effect/%s/%s.010d0000.ptcl' % (name, name, name))
+        van = set()
+        if os.path.exists(vp):
+            vpt = P.Ptcl(open(vp, 'rb').read())
+            van = {vpt.set_name(i) for i in range(len(vpt.sets))}
+        sets = set()
+        for g in used:
+            n = g & 0xFFFF
+            if (g >> 16) & 0xFF == kind and n < len(ef.entries) and ef.entries[n][1]:
+                sets.add(ef.entries[n][1] - 1)
+        for si in sorted(sets):
+            if si >= len(pt.sets) or pt.set_name(si) in van:
+                continue
+            for em in pt.sets[si]['emitters']:
+                d = em.get('data')
+                if d is not None and len(d) >= 0x328 and st.unpack_from('>I', d, 0x324)[0] == 2:
+                    rep('WARN', 'R14 sub-blend', '%s/%s (bank 0x%X): subtractive blend in an added set: it darkens by '
+                        'its colour (a light one draws its complement)' % (pt.set_name(si), pt.emitter_name(d), kind))
+
+
 def check_clashes(ov, name, rep):
     seen = {}
     for rel, p in sorted(ov.glob('fighter/%s/effect/%s/model/*/model.nut' % (name, name)).items()):
@@ -245,7 +418,7 @@ def main():
     def rep(level, code, msg):
         out.append((level, code, msg))
         print('%-5s %s: %s' % (level, code, msg))
-    n = check(a.fighters, dirs, rep)
+    n = check(a.fighters, dirs, rep, a.vanilla)
     errs = sum(1 for lv, _c, _m in out if lv == 'ERROR')
     print('%d effect ids checked, %d ERROR, %d WARN' % (n, errs, len(out) - errs))
     sys.exit(1 if errs else 0)

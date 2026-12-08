@@ -7,6 +7,7 @@ own proportions kept; XV2's -Z facing mirrored onto Smash's +Z), as Supamario's 
 
   python3 -I tools/lucario_spiritbomb_anim.py build FORM MOTION_DIR MODEL_VBN SKILL.ean OUT_DIR [--json T.json]
   python3 -I tools/lucario_spiritbomb_anim.py sheet FORM MOTION_PAC MODEL_VBN SKILL.ean OUT.png
+  python3 -I tools/lucario_spiritbomb_anim.py rise lucariom SKILL.ean     (prints lucariom.c's ssb_rise())
 
 FORM: lucario (004_GOK_GKD.ean, Spirit Bomb) or lucariom (040_GKG_GKD.ean, Super Spirit Bomb). MOTION_DIR: the form's
 motion/body/ (main / lhand / rhand and Lucario's lucariopt1 / lucariopt2 / lucariosw1 .pac). Writes OUT_DIR/<part>.pac
@@ -47,16 +48,21 @@ SEGMENTS = {
         ('SpecialNShoot', 295, 309, 9, True),        # frame 9: the release (XV2 309)
         ('SpecialNShoot', 309, 358, 61, True),
     ],
-    # Super Spirit Bomb: XV2's own timing at half its length (x0.5): the throw at frame 179 (XV2 358), 59 frames after
+    # Super Spirit Bomb: 238 frames, the throw at 179 (XV2 358). v1 - v1.3 played all of XV2 at x2 (the user, v1.3:
+    # "there is no toss animation and the rise is still stiff": XV2's arm swing, 356-372, was 8 frames, the arms
+    # forward and back in 0.1 s; the rise 0.5 s). v1.4: the rise at x1.5, the wind-up and the throw at XV2's own speed
+    # (the swing over 16 frames from the release), the static float (XV2 135-330: the hands move < 0.2 units) shorter
     'lucariom': [
         ('SpecialNStart', 0, 75, 37, True),          # the crouch
-        ('SpecialNStart', 75, 135, 30, False),       # the rise (the MSC lifts him: ssb rise table)
-        ('SpecialNStart', 135, 330, 98, False),      # floating, the bomb forming over his hands
-        ('SpecialNStart', 330, 358, 14, False),      # the wind-up; frame 179: the throw
-        ('SpecialNStart', 358, 476, 59, False),      # the follow-through
+        ('SpecialNStart', 75, 135, 40, False),       # the rise (the MSC lifts him from 39: ssb_rise, root_table())
+        ('SpecialNStart', 135, 330, 74, False),      # floating, the bomb forming over his hands (made at 75)
+        ('SpecialNStart', 330, 358, 28, False),      # the wind-up (x1); frame 179: the throw
+        ('SpecialNStart', 358, 394, 36, False),      # the throw's swing and follow-through (x1)
+        ('SpecialNStart', 394, 476, 23, False),      # settling
     ],
 }
 LOOPS = {'SpecialNMax'}
+AIR_EASE = 8                # v1.4: the crouch's floor offset let go over this many frames once airborne
 THROW = {'lucario': ('SpecialNShoot', 9), 'lucariom': ('SpecialNStart', 179)}
 PARTS = {'lucario': ('main', 'lhand', 'rhand', 'lucariopt1', 'lucariopt2', 'lucariosw1'),
          'lucariom': ('main', 'lhand', 'rhand')}
@@ -171,7 +177,7 @@ def stand_foot(smash):
 
 def floor_fix(frames, srcs, smash):
     """RotN moved so the lower foot is on the floor on the ground segments (never a joint under FLOOR); in the air
-    the pose as XV2's (its pelvis over the root), eased over 4 frames from the last ground frame"""
+    the pose as XV2's (its pelvis over the root), eased over AIR_EASE frames from the last ground frame"""
     sf = stand_foot(smash)
     offs, last, since = [], 0.0, 99
     for f in range(len(frames)):
@@ -184,7 +190,8 @@ def floor_fix(frames, srcs, smash):
             last, since = v, 0
         else:
             since += 1
-            offs.append(last * max(0.0, 1.0 - since / 4.0))
+            k = min(1.0, since / float(AIR_EASE))
+            offs.append(last * (1.0 - k * k * (3.0 - 2.0 * k)))     # v1.4: smoothstep over AIR_EASE (was 4, linear)
     for f, fr in enumerate(frames):
         p, q, sc = fr['RotN']
         fr['RotN'] = ((p[0], p[1] + offs[f], p[2]), q, sc)
@@ -198,6 +205,30 @@ def root_table(form, ean):
         _s, sf = source(form, 'SpecialNStart', f)
         out.append(round((_local(ean, 'b_C_Base', sf)[1] - _local(ean, 'b_C_Base', 0)[1]) * WORLD_SCALE, 3))
     return out
+
+
+def rise_c(form, ean, step=4, flat=0.05):
+    """lucariom.c ssb_rise() from root_table(): linear 4-frame pieces, flat runs merged"""
+    t = root_table(form, ean)
+    n = len(t)
+    start = next(i for i, v in enumerate(t) if abs(v) > 1e-6) - 1
+    pts = list(range(start, n, step)) + ([n] if (n - start) % step else [])
+    val = lambda f: t[min(f, n - 1)]
+    segs = []
+    for a, b in zip(pts, pts[1:]):
+        va, vb = round(val(a), 1), round(val(b), 1)
+        if segs and abs(vb - va) < flat and segs[-1][4] and abs(segs[-1][3] - va) < flat:
+            segs[-1] = (segs[-1][0], b, va, va, True)
+        else:
+            segs.append((a, b, va, vb, abs(vb - va) < flat))
+    lines = ['float ssb_rise(float f)', '{', '    if (f < %d.0f) { return 0.0f; }' % start]
+    for a, b, va, vb, fl in segs:
+        if fl:
+            lines.append('    if (f < %d.0f) { return %.1ff; }' % (b, va))
+        else:
+            lines.append('    if (f < %d.0f) { return ssb_seg(f, %d.0f, %.1ff, %d.0f, %.1ff); }' % (b, a, va, b, vb))
+    lines += ['    return %.1ff;' % segs[-1][3], '}']
+    return '\n'.join(lines)
 
 
 def joints(frames, smash, names=('RHandN', 'LHandN', 'HeadN', 'HipN')):
@@ -442,6 +473,8 @@ def main():
         if js:
             with open(js, 'w') as fh:
                 json.dump(info, fh)
+    elif len(a) == 3 and a[0] == 'rise':
+        print(rise_c(a[1], X.Ean(open(a[2], 'rb').read(), smash_axes=True)))
     elif len(a) == 6 and a[0] == 'sheet':
         print('%d panels -> %s' % (sheet(a[1], a[2], a[3], a[4], a[5]), a[5]))
     else:

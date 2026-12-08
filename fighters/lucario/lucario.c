@@ -36549,17 +36549,10 @@ void func_2262()
         func_2264();
     }
     sb_brev_check();
-    if (CancelModule(0x2713) == 0x1)
-    {
-        if (global18 == 0 && func_39() != 0)
-        {
-            return;
-        }
-        else if (global18 == 0x2 && func_41() != 0)
-        {
-            return;
-        }
-    }
+    // v1.4 (Spirit Bomb): no cancel window here ("jumping out of spirit bomb or landing with it while charging lets
+    // Lucario cancel into anything"): Aura Sphere's CancelModule(0x2713) -> func_39 / func_41 (every ground / air
+    // action) is gone from Start / Hold / Max, whatever opens the window; the charge's exits are the shield, the
+    // dodges, the release and a hit (sb_hold_exits_test)
     if (MotionModule(0x2712))
     {
         ControlModule(0xd);
@@ -36722,17 +36715,10 @@ void func_2272()
     {
         return;
     }
-    if (CancelModule(0x2713) == 0x1)
-    {
-        if (global18 == 0 && func_39() != 0)
-        {
-            return;
-        }
-        else if (global18 == 0x2 && func_41() != 0)
-        {
-            return;
-        }
-    }
+    // v1.4 (Spirit Bomb): no cancel window here ("jumping out of spirit bomb or landing with it while charging lets
+    // Lucario cancel into anything"): Aura Sphere's CancelModule(0x2713) -> func_39 / func_41 (every ground / air
+    // action) is gone from Start / Hold / Max, whatever opens the window; the charge's exits are the shield, the
+    // dodges, the release and a hit (sb_hold_exits_test)
     if (func_2267())
     {
         return;
@@ -36765,6 +36751,9 @@ void func_2273()
         func_2269();
         KineticModule(0, 0xa);
     }
+    // v1.4: the ground / air motion change (MotionModule(0x25): the frame carried over) keeps Spirit Bomb's slowed rate
+    // (func_2271's), so the motion still ends with the charge full, not 1.25 x early (Max with the charge short)
+    MotionModule(0x4, (float)MotionModule(0) / (WorkModuleF(0, 0x5000000) * SB_SLOW));
 }
 
 void func_2274()
@@ -36806,17 +36795,10 @@ void func_2277()
     {
         return;
     }
-    if (CancelModule(0x2713) == 0x1)
-    {
-        if (global18 == 0 && func_39() != 0)
-        {
-            return;
-        }
-        else if (global18 == 0x2 && func_41() != 0)
-        {
-            return;
-        }
-    }
+    // v1.4 (Spirit Bomb): no cancel window here ("jumping out of spirit bomb or landing with it while charging lets
+    // Lucario cancel into anything"): Aura Sphere's CancelModule(0x2713) -> func_39 / func_41 (every ground / air
+    // action) is gone from Start / Hold / Max, whatever opens the window; the charge's exits are the shield, the
+    // dodges, the release and a hit (sb_hold_exits_test)
     if (func_2267())
     {
         return;

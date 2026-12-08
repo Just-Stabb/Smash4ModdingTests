@@ -103,6 +103,27 @@ repeat wrapping).
 Size at scale 1 (all frames): Fire up to 33 long (+Z) and 32 across; Bas 11 across, the core to
 z 10.7; Hand ball 37 across (the `hand` sphere scales x3.5), tail to z -50.
 
+## Camera-facing balls (Spirit Bomb v1.4: `tools/xv2_to_nud.py` options)
+
+XV2 draws many "balls" as one open dome, squashed by its bones (Super Spirit Bomb's Gkd_Cor: TRS rot X -90, ALL
+scale Y 0.31 -> 0.15, Cor scale up to 1.79 / 8.96 / 1.79), in an EEPK part with Orientation 3 (Camera): XV2 turns it
+to the camera, so it reads as a ball. Smash draws the mesh in the world: a disc from the side. The options (each a
+comma list of mesh parts or bones):
+
+- `--sphere PARTS` (`--sphere-alpha 0.5`): the dome mirrored at its lowest rim into a closed ball, its height scaled to
+  its width, centred, radial normals; each half's alpha x 0.5 (two layers of an additive fill).
+- `--uniform-scale BONES`: the bones' animated scale made uniform (X's on every axis): no flattening.
+- `--billboard BONES`: the bone renamed `NAME_BILLBOARD_` (the OMO keeps the original name's hash): the game turns
+  it to the camera by its name, as vanilla effect models (`docs/smash-run-effects-notes.md`).
+- `--bake-t2 1`: a T2 material's two samplers (the same texture at two tilings, e.g. s2x1 and s3x3) multiplied into
+  one texture (whole-number tiles, 2x the size, its mean kept), its scroll / scale from the first sampler.
+- `--tex-upscale N`: textures Lanczos-upscaled N x and blurred 0.6 x N (no blocks on a small texture spread wide).
+- `--fade 'MAT=x,y;...'` (a material name): angle fade (material flag 0x40000, NU_angleFadeParams): the rim fades instead of a hard edge.
+- `xv2_to_nud.game_preview(dir, out.jpg, ...)`: a perspective game camera (40 degrees), straight and turned 30 / 20,
+  both facings (and custom `cols`), the hitbox radius drawn: the check a disc fails.
+
+`tools/effect_ref_check.py` R12 squashed / R13 flat-mesh / R15 open-dome flag such a model without a billboard bone.
+
 ## Approximated / to check in game
 
 - **MatCol semantics are unknown** (the VFX shaders aren't documented in XV2-Tools; its defaults:
