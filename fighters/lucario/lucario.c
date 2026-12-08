@@ -72,10 +72,14 @@ float global66;
 #define SB_SE_CHARGE 0x230060       // XV2's Charge (snd_se_Lucario_Special_N02: tools/lucario_spiritbomb_sound.py)
 #define SB_SE_EVERY 36              // frames between its plays while held at full (its 0.61 s)
 #define SB_VAR_ON 0x0f00031e        // VAR_30: 1 while in his neutral special (the ball reads it: SLOTn_SHARED_6)
+#define SB_VAR_CHARGE 0x0f00031d    // v1.3: VAR_29: his charge + 1 (the ball in his hand follows it: SLOTn_SHARED_5)
+#define SB_AURA 0x31e0020           // v1.3: XV2's charge aura (Gkd_Aura) and fire (Gkd_Fire) on his right hand
+#define SB_FIRE 0x31e0026           //   (effect scripts): killed here once he is out of Start / Hold / Max
 
 float sb_acc;       // the charge, slowed (int 0x10000083 = floor of it)
 int sb_brev;        // the B-reverse done this Start
 int sb_se_t;        // frames since the Charge sound (held at full)
+int sb_aura_on;     // v1.3: his charge aura may be out (he was in Start / Hold / Max)
 
 void func_0()
 {
@@ -36686,6 +36690,7 @@ void func_2271()
     MotionModule(0x2711, var2 * var1 / var0);
     MotionModule(0x4, var2 / (var0 * SB_SLOW));     // Spirit Bomb: the charge SB_SLOW x Aura Sphere's (sb_charge)
     sb_acc = var1;
+    sb_tell_charge();                               // v1.3: the ball follows his charge from the first frame
     func_2266();
     if (global18 == 0)
     {
@@ -38213,6 +38218,7 @@ void sb_charge()
         sb_acc = m;
     }
     WorkModule(0x7, (int)(sb_acc + 0.001f), 0x10000083);
+    sb_tell_charge();
     if (sb_stage((int)(sb_acc + 0.001f), m) > lv)
     {
         sb_se_charge();                                 // a stage up: XV2's Charge
@@ -38300,4 +38306,22 @@ void sb_flag_update()
     {
         WorkModule(0, 0.0f, SB_VAR_ON);
     }
+    if (global4 == 0x152 || global4 == 0x157 || global4 == 0x158)
+    {
+        sb_aura_on = 0x1;
+    }
+    else if (sb_aura_on != 0)
+    {
+        // v1.3: out of the charge (the shot, a shield, a dodge, a hit, a ledge, a KO): XV2's charge aura and fire
+        // end here (a following effect outlives its status: port_check E12), whatever ended it
+        sb_aura_on = 0;
+        EffectModule(0x2723, SB_AURA, 0x1, 0x1);
+        EffectModule(0x2723, SB_FIRE, 0x1, 0x1);
+    }
+}
+
+// v1.3: his charge (the stored one out of the move) told to the ball in his hand: VAR_29 = the charge + 1
+void sb_tell_charge()
+{
+    WorkModule(0, sb_acc + 1.0f, SB_VAR_CHARGE);
 }

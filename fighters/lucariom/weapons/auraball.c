@@ -712,9 +712,11 @@ void func_61()
 // Super Spirit Bomb (Mega Lucario's neutral special; fighters/lucariom/README.md; tests:
 // tools/lucario_spiritbomb_test.py). Mega Lucario's auraball (weapon kind 0x158, its own native class, the same as
 // Lucario's: a status 0 / 1 auraball is never removed by a hit). v1.2: his MSC (lucariom.c ssb_frame) generates it at
-// his move's frame 75 and shoots it the next frame (the native shot: status 2; v1: his ACMD at motion frames 75 / 76,
-// never reached when the motion played was the 14-frame vanilla one); this script takes it straight back into
-// status 1 for the whole move. Whose it is (sb_mode 1): the nearest Mega Lucario (kind 0x3D) whose VAR_30 is 1 (in
+// his move's frame 75 and shoots it the next frame (v1.3: ArticleModule(0x2719), the game's release of the article
+// held (anchored) at his hand, ACMD Set_ExAnchored_Article_Action's op: v1.2's 0x2713 only asked for a status, so the
+// game kept the bomb at his hand and removed it with him at the move's end, never thrown; v1: his ACMD at motion
+// frames 75 / 76, never reached when the motion played was the 14-frame vanilla one); this script takes it straight
+// back into status 1 for the whole move. Whose it is (sb_mode 1): the nearest Mega Lucario (kind 0x3D) whose VAR_30 is 1 (in
 // the move; SLOTn_SHARED_6) or whose status is 0x152, wherever it is; asked again in statuses 1 / 2 (ssb_retry):
 //   0 forming: over his hands (XV2's spawn point: 7.5 m up, 1.5 m ahead), growing from 0.1 to full size, no hitbox,
 //     until his move's frame SSB_THROW (his VAR_29, SLOTn_SHARED_5: his MSC's count, not his motion frame); it
@@ -726,7 +728,8 @@ void func_61()
 //     there); SSB_LIFE frames at most, then it explodes where it is;
 //   2 contact (the first hit or shield): stopped there; a small hit every SSB_EVERY frames (SSB_HITS in all, the
 //     first the contact), each one pulling the fighters it has hit toward its centre (ssb_pull: a bigger share each
-//     hit), their hitstun / shieldstun kept so they stay in it;
+//     hit), their hitstun / shieldstun kept so they stay in it; v1.3: only fighters its hit really struck (ssb_struck:
+//     a damage status or hitstun) or a shield it met: an invincible / intangible one at the contact is never pulled;
 //   3 the explosion (84 degrees: XV2's BDM 3 knockback), then 4 its burst; removed.
 // Its removal (whatever the reason) tells Mega Lucario (his VAR_31 through SLOTn_SHARED_7): his 600-frame cooldown
 // starts then (lucariom.c ssb_*). Anything else (sb_mode 0) runs the vanilla scripts.
@@ -1144,7 +1147,16 @@ void ssb_steer()
     }
 }
 
-// the fighters it has hit (in hitstun or shielding, within its radius + 12): marked
+// v1.3: struck by a hit: in a damage status (0x45 - 0x4C) or with hitstun left; an invincible / intangible fighter
+// its hitbox touches is neither
+int ssb_struck(int s)
+{
+    float st;
+    st = WorkModuleF(0, 0x0f0000ba + 0x8 * s);
+    return st >= 69.0f && st <= 76.0f || WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0;
+}
+
+// the fighters it has hit (struck: v1.3, or shielding while it hit a shield, within its radius + 12): marked
 void ssb_mark()
 {
     int s;
@@ -1159,8 +1171,8 @@ void ssb_mark()
         {
             dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1);
             dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) + 8.0f - PostureModuleF(0x2);
-            if (dx * dx + dy * dy < r * r &&
-                (WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0 || ssb_shielding(s)) && (ssb_mask / ssb_bit(s)) % 0x2 == 0)
+            if (dx * dx + dy * dy < r * r && (ssb_struck(s) || ssb_shielding(s) && AttackModule(0x2726, 0x4)) &&
+                (ssb_mask / ssb_bit(s)) % 0x2 == 0)
             {
                 ssb_mask = ssb_mask + ssb_bit(s);
             }
@@ -1189,9 +1201,9 @@ void ssb_pull(int k)
     s = 0;
     while (s < 0x8)
     {
-        if ((ssb_mask / ssb_bit(s)) % 0x2 == 0x1 && ssb_alive(s) && !ssb_shielding(s))
+        if ((ssb_mask / ssb_bit(s)) % 0x2 == 0x1 && ssb_alive(s) && !ssb_shielding(s) && ssb_struck(s))
         {
-            x = WorkModuleF(0, 0x0f000020 + 0x4 * s);
+            x = WorkModuleF(0, 0x0f000020 + 0x4 * s);       // v1.3: only one a hit still holds (not invincible)
             y = WorkModuleF(0, 0x0f000021 + 0x4 * s);
             WorkModule(0, x + (PostureModuleF(0x1) - x) * p, 0x0f000020 + 0x4 * s);
             WorkModule(0, y + (PostureModuleF(0x2) - 8.0f - y) * p, 0x0f000021 + 0x4 * s);

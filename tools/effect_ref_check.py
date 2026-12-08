@@ -17,13 +17,26 @@ Lucario's bank 0x31E: fighter/lucario/effect/lucario, not fighter/lucariom).
   WARN  R5 empty-entry     the entry has neither a set nor a model (draws nothing)
   WARN  R6 stray-bank      an efc / ptcl of this kind's bank under a folder the game doesn't load it from
                            (fighter/<other>/effect/<name>: shipped to the wrong path)
+The materials of every model an effect names (v1.3 of Lucario's Spirit Bomb: its sphere drew black):
+  ERROR R7 tex-missing     a material's texture id is neither in the model's own model.nut nor one of the game's
+                           shared ids (GLOBAL_TEX: every vanilla effect model's other textures, 216 uses of 2 ids)
+  ERROR R8 blend-unknown   the material's src / dst blend is none vanilla effect models use (KNOWN_BLENDS)
+  WARN  R9 flags-unknown   its flags are none vanilla effect models use (KNOWN_FLAGS: 19 values, 471 materials)
+  ERROR R10 black          a normal-blend material (dst 0 / 1) whose NU_effColorGain RGB is 0 (< 0.02) at every
+                           frame (its model.mta's, else its own): it draws black (an additive one draws nothing);
+                           WARN when black on half its frames or more
+  ERROR R11 tex-id-clash   one texture id in two model.nut files of the bank's models with different images
+                           (size / format / data): the game keeps one, so a model draws another's texture
 Exits 1 on an ERROR. Lucario's Spirit Bomb v1.2 (fighters/lucario/README.md) added it: the effects the balls named
 were checked against the bank by hand only.
 """
 import argparse
 import glob
+import hashlib
 import os
+import struct
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -33,6 +46,14 @@ import ptcl as P  # noqa: E402
 from fighter_param import KINDS  # noqa: E402
 
 EFFECT_CMDS = ('External_Graphic', 'Graphic_Effect', 'EFFECT', 'Terminate_Graphic', 'LAST_EFFECT')
+# the vanilla effect models' materials (effect/common, Lucario's, Mario's, Corrin's, Zero Suit Samus's, Byleth's base's:
+# 471 materials): their blends, flags and the texture ids they take from outside their own model.nut
+KNOWN_BLENDS = {(0, 0), (5, 1), (5, 2), (5, 3), (5, 130)}
+KNOWN_FLAGS = {0xB0201000, 0x96011069, 0xB0201100, 0x9801106B, 0xB0271100, 0xB0241100, 0xB0241000, 0xA2001101,
+               0xD6090069, 0xB0231000, 0x92001001, 0xB0251100, 0xA2001001, 0xB0261100, 0xD2C01101, 0xB0211000,
+               0xB0200100, 0x92C01101, 0xB0209300}
+GLOBAL_TEX = {0x10080000, 0x10101000}
+BLACK = 0.02
 
 
 class Overlay:
@@ -70,6 +91,7 @@ def check(fighters, dirs, rep):
     ov = Overlay(dirs)
     banks = {}
     used = {}
+    models = {}
     for f in fighters:
         for rel, p in sorted(ov.glob('fighter/%s/script/animcmd/**/effect.bin' % f).items()):
             for g, hs in effect_ids(ov.find(rel)).items():
@@ -110,7 +132,105 @@ def check(fighters, dirs, rep):
                     'model' % (g, m, mname, name, name))
         if not s and not m:
             rep('WARN', 'R5 empty-entry', 'effect 0x%07X: entry %d has no set and no model (%s)' % (g, n, at))
+        if m and mname:
+            models.setdefault((name, mname), set()).add(g)
+    for (name, mname), gs in sorted(models.items()):
+        check_materials(ov, name, mname, sorted(gs), rep)
+    for name in sorted({k[0] for k in models}):
+        check_clashes(ov, name, rep)
     return len(used)
+
+
+def nut_textures(path):
+    """{texture id: signature} of a model.nut (NTWU or NTP3, zlib or not): the GIDX ids, each with the bytes from
+    its texture's header to the next one's (its size, format and, for NTWU, its image) hashed"""
+    d = open(path, 'rb').read()
+    if d[:2] == b'\x78\x9c':
+        d = zlib.decompress(d)
+    out = {}
+    if d[:4] == b'NTWU':
+        import nut
+        _d, texs = nut.load_bytes(d)
+        for t in texs:
+            if t.tex_id is not None:
+                body = d[t.data_off:t.data_off + t.image_size]
+                out[t.tex_id] = hashlib.sha1(struct.pack('>4i', t.w, t.h, t.fmt, t.levels) + body).hexdigest()
+        return out
+    i = d.find(b'GIDX')
+    while i >= 0:
+        j = d.find(b'GIDX', i + 4)
+        out[struct.unpack('>I', d[i + 8:i + 12])[0]] = hashlib.sha1(d[max(0, i - 0x40):i]).hexdigest()
+        i = j
+    return out
+
+
+def check_materials(ov, name, mname, gs, rep):
+    import nud
+    import mta
+    folder = 'fighter/%s/effect/%s/model/%s/' % (name, name, mname)
+    p = ov.find(folder + 'model.nud')
+    if not p:
+        return
+    who = '%s (effect %s)' % (mname, ', '.join('0x%07X' % g for g in gs[:3]) + (' ...' if len(gs) > 3 else ''))
+    try:
+        meshes = nud.read(p)
+    except Exception as e:      # noqa: BLE001
+        rep('ERROR', 'R7 tex-missing', '%s: model.nud unreadable (%s)' % (who, e))
+        return
+    tp = ov.find(folder + 'model.nut')
+    own = nut_textures(tp) if tp else {}
+    mp = ov.find(folder + 'model.mta')
+    anim = {}
+    if mp:
+        try:
+            for mm in mta.read(open(mp, 'rb').read())['mats']:
+                for pr in mm['props']:
+                    if pr['name'] == 'NU_effColorGain':
+                        anim[mm['hash']] = pr['values']
+        except Exception:       # noqa: BLE001
+            anim = {}
+    for mesh in meshes:
+        for k, poly in enumerate(mesh.polygons):
+            for mat in poly.materials:
+                where = '%s mesh %s/%d' % (who, mesh.name, k)
+                for t in mat.textures:
+                    if t['hash'] not in own and t['hash'] not in GLOBAL_TEX:
+                        rep('ERROR', 'R7 tex-missing', '%s: texture 0x%08X in neither its model.nut (%s) nor the '
+                            'game\'s shared ids' % (where, t['hash'], ', '.join('0x%08X' % x for x in sorted(own)) or
+                                                      'none'))
+                if (mat.src, mat.dst) not in KNOWN_BLENDS:
+                    rep('ERROR', 'R8 blend-unknown', '%s: blend src %d / dst %d (vanilla effect models: %s)' % (
+                        where, mat.src, mat.dst, sorted(KNOWN_BLENDS)))
+                if mat.flags not in KNOWN_FLAGS:
+                    rep('WARN', 'R9 flags-unknown', '%s: flags 0x%08X (none of the vanilla effect models\')' % (
+                        where, mat.flags))
+                if mat.dst not in (0, 1):
+                    continue
+                props = dict(mat.props)
+                h = props.get('NU_materialHash', [None])[0]
+                hb = struct.unpack('>I', struct.pack('>f', h))[0] if h is not None else None
+                gains = anim.get(hb) or ([props['NU_effColorGain']] if 'NU_effColorGain' in props else [])
+                black = [g for g in gains if max(g[:3]) < BLACK]
+                if gains and len(black) == len(gains):
+                    rep('ERROR', 'R10 black', '%s: normal blend (dst %d) with NU_effColorGain RGB %s%s: drawn black' % (
+                        where, mat.dst, [round(x, 3) for x in gains[0][:3]],
+                        ' at all %d frames (model.mta)' % len(gains) if len(gains) > 1 else ''))
+                elif gains and len(black) * 2 >= len(gains):
+                    rep('WARN', 'R10 black', '%s: normal blend (dst %d), NU_effColorGain RGB 0 on %d of %d frames '
+                        '(model.mta): black there' % (where, mat.dst, len(black), len(gains)))
+
+
+def check_clashes(ov, name, rep):
+    seen = {}
+    for rel, p in sorted(ov.glob('fighter/%s/effect/%s/model/*/model.nut' % (name, name)).items()):
+        p = ov.find(rel)
+        model = rel.split('/')[-2]
+        for tid, sig in nut_textures(p).items():
+            seen.setdefault(tid, {}).setdefault(sig, []).append(model)
+    for tid, sigs in sorted(seen.items()):
+        if len(sigs) > 1:
+            rep('ERROR', 'R11 tex-id-clash', 'texture 0x%08X: %d different images under one id (%s): the game keeps '
+                'one' % (tid, len(sigs), '; '.join(', '.join(ms) for ms in sigs.values())))
 
 
 def main():

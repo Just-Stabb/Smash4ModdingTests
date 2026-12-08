@@ -103,15 +103,17 @@ he no longer has the regular Spirit Bomb). A charge stored as Lucario is **ignor
   floating, the wind-up, the throw at 179 (XV2 358), 59 frames of follow-through (XV2 358-476), then Wait / Fall.
   v1.2: the move runs on its own count (`ssb_n`, 238 frames, then Wait / Fall), not the motion's end. He faces the nearest opponent (checked every 8 frames) until the throw. No armour (XV2 has invulnerability 0-400:
   not kept).
-- **The bomb:** made at frame 75 (XV2's charge effect, 150; v1.2: by his MSC, `ArticleModule(0x2710, 0)`, shot into its
-  script at 76, `ArticleModule(0x2713, 0, 2)`; his ACMD's game SpecialNStart is now empty), formed over him (XV2's spawn point (0, 7.5, 1.5) m x 5.04 =
+- **The bomb:** made at frame 75 (XV2's charge effect, 150; v1.2: by his MSC, `ArticleModule(0x2710, 0)`, let go at
+  76 with `ArticleModule(0x2719, 0)` (v1.3; v1.2's `ArticleModule(0x2713, 0, 2)` never let go: below); his ACMD's game
+  SpecialNStart is now empty), formed over him (XV2's spawn point (0, 7.5, 1.5) m x 5.04 =
   37.8 up, 7.56 ahead) growing 0.1 -> 1, no hitbox. Thrown at 179 at the nearest opponent (any direction), 1.25 a frame,
   homing on the nearest (re-picked when KO'd): each frame its velocity turns at most by a change equal to its speed
   (60 degrees a frame). Through walls, floors and platforms; kept 12 inside the blast zone (never removed there); 320
   frames of flight at most (XV2 BSA entry 0's life), then it explodes where it is.
 - **Contact** (a hit or a shield): it stops there; 8 small hits 10 frames apart (Rehit 10, Hitbox_Hold 2, extra
   hitstun, SDI 0.1), each pulling the fighters it has hit toward its centre by 0.2, 0.3 ... 0.9 of the way, their
-  hitstun kept at least 18 (shieldstun PUSH 1014: 14 frames) so they stay in it; then the explosion: 84 degrees
+  hitstun kept at least 18 (shieldstun PUSH 1014: 14 frames) so they stay in it (v1.3: only fighters it struck,
+  `ssb_struck`: a damage status or hitstun; an invincible one at the contact is never pulled); then the explosion: 84 degrees
   (XV2 BDM 3: knockback Y 0.2, Z 0.02), KBG 85, BKB 70, 35.3 units (7 m, BSA entry 10). Shield damage 0 added (the
   small hits only their own 1.5%). Not reflectable, not absorbable.
 - **Damage:** base 1.2 a small hit, 22.5 the explosion, x his aura power (vl p00 0.69 x his fixed aura 1.8 = 1.242):
@@ -149,6 +151,22 @@ he no longer has the regular Spirit Bomb). A charge stored as Lucario is **ignor
   volume +1.5 dB at most, the rest in the samples, limited to -0.5 dBFS): Kidame -12.0 dB, Jump / Act -11.1, Born /
   Fire -10.1, End -8.2 (Aura Sphere's: charge loops -13.8 / -12.6, releases -7.8 / -7.9, the biggest N06_L -6.1).
   Unconfirmed: whether the game cuts a removed weapon's sounds (End may stop with the bomb, 44 frames after it starts).
+- **Super Spirit Bomb v1.3: "never throws anything and the effect is odd".** The bomb is an anchored article (the game
+  puts it at his hand every frame and removes it with him); v1.2 "shot" it with `ArticleModule(0x2713, 0, 2)`, a
+  status request that does not release it, so it stayed at his hand and went with the move's end (the user's clip:
+  gone at 4.75-4.8 s, frame 238; DK 0%). The release is op `0x2719` (what ACMD `Set_ExAnchored_Article_Action` and
+  Greninja's vanilla MSC `ArticleModule(0x2719, 0)` use). The tests now model the anchored article
+  (`ssb_coupled_tests`: v1.2's call reproduces the bug, v1.3's reaches an opponent 200 ahead). The look: the same
+  colour bug as Spirit Bomb's sphere (Lucario's README), the models drawn at `SSB_R / 21.8` (a guessed bind radius;
+  their meshes are 63.3 / 63.4 / 52.7 / 71.0) so about 3x the hitbox, and off-centre (XV2's TopN keys put the mesh
+  ~25 units from the effect's origin). Now each sized `r / its measured mesh radius` (Cor / Shot SSB_R 32.8, Hit
+  1.2 x SSB_R, End SSB_BLAST_R 35.3) and recentred (`lucario_spiritbomb_fx.py recentre`: TopN minus the biggest
+  mesh's centre). The float is the move's (TransN 0 in every frame; `ssb_rise` from XV2's root), not root motion.
+  Timings in the clip against the count: start 0.80 s, the rise (39) 1.45, the bomb (75) 2.05, the throw (179)
+  3.78, the end (238) 4.77 s: 60 fps, his 238-frame animation (the crouch and rise show). Stiffness: the right hand's
+  fingers had no rotation track (vanilla's Start has none; XV2's curls dropped): added (Lucario's README).
+  Sounds (the user: quieter startup and flight): Kidame (0x8670035, tone volume +1.5 -> -4.2 dB) and Fire
+  (0x867000A, +1.5 -> -2.1 dB) 6.0 dB quieter in loudness (their samples less raised); Jump, Act, Born, End unchanged.
 - **Super Spirit Bomb v1.2: "doesn't do anything, just switches to an animation that stops instantly"** (the user:
   a short Aura Sphere start, then standing). His MSC's status ran (vanilla would have charged or fired an Aura
   Sphere), but the animation the game played was the 14-frame vanilla `SpecialNStart`, and v1 ended the status at the

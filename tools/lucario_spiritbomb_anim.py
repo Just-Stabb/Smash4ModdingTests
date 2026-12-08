@@ -208,27 +208,70 @@ def joints(frames, smash, names=('RHandN', 'LHandN', 'HeadN', 'HipN')):
     return out
 
 
-def to_omo(frames, base_data, smash):
-    """an OMO with the base motion's node list and order (xv2ean.to_omo); a node the skeleton doesn't name (a part's
-    own helper joints) keeps the base motion's first frame"""
+# v1.3 ("stiffer than it should be"): bones XV2 has no counterpart for whose vanilla motion moves them (Lucario's tail,
+# lucariopt2, and its swing helpers, lucariosw1: rotations up to 80 degrees in vanilla SpecialNHold) were held at their
+# rest / first frame; they now play the vanilla motion of the same name, stretched over the new length (looped for a
+# looping motion)
+SECONDARY = ('Tail',)
+
+
+def base_at(base, h, t, loop):
+    """the base motion's bone h at fractional frame t (pos / scale lerped, rotation slerped)"""
+    n = base.frames
+    if loop:
+        t = t % n
+        a, k = int(t), t - int(t)
+        b = (a + 1) % n
+    else:
+        t = max(0.0, min(n - 1.0, t))
+        a, k = int(t), t - int(t)
+        b = min(a + 1, n - 1)
+    pa, qa, sa = base.sample(h, a)
+    pb, qb, sb = base.sample(h, b)
+    lerp = lambda u, v: tuple(x + (y - x) * k for x, y in zip(u, v))
+    return lerp(pa, pb), X.slerp(qa, qb, k), lerp(sa, sb)
+
+
+def stretched(base, h, count, loop):
+    if loop:
+        return [base_at(base, h, f * base.frames / float(count), True) for f in range(count)]
+    return [base_at(base, h, f * (base.frames - 1) / float(max(1, count - 1)), False) for f in range(count)]
+
+
+def _angle(a, b):
+    import math
+    d = abs(sum(x * y for x, y in zip(a, b)))
+    return 2.0 * math.degrees(math.acos(min(1.0, d)))
+
+
+def to_omo(frames, base_data, smash, loop=False):
+    """an OMO with the base motion's node list and order (xv2ean.to_omo). v1.3: a retargeted bone gets a rotation track
+    whenever its rotation moves or leaves the base's, whatever tracks the base motion has (v1 kept only the base's
+    tracks: the vanilla Start's right-hand fingers have none, so XV2's finger curls were dropped, the hand flat and
+    still for the whole move); a node the skeleton doesn't name (a part's own swing helpers) or a SECONDARY bone (the
+    tail) plays the base motion itself, stretched to the new length (v1: held at its first frame / rest)"""
     o = omo.Omo(base_data)
     base = omo.Omo(base_data)
     o.frames = len(frames)
     for n in o.nodes:
         n[3] = [b''] * o.frames
     byhash = {b[2]: b[0] for b in smash}
-    held = []
+    held, added = [], []
     for n in list(o.nodes):
         name = byhash.get(n[1])
-        tr = omo.tracks(o, n[1])
-        if name is None:
-            vals = [base.sample(n[1], 0)] * len(frames)
-            held.append('0x%08X' % n[1])
+        tr = set(omo.tracks(o, n[1]))
+        if name is None or name.startswith(SECONDARY):
+            vals = stretched(base, n[1], len(frames), loop)
+            held.append(name or '0x%08X' % n[1])
         else:
             vals = [fr[name] for fr in frames]
+            r0 = base.sample(n[1], 0)[1]
+            if 'rot' not in tr and any(_angle(v[1], r0) > 0.5 for v in vals):
+                tr.add('rot')
+                added.append(name)
         omo.set_node(o, n[1], [v[0] for v in vals] if 'pos' in tr else None,
                      [v[1] for v in vals] if 'rot' in tr else None, [v[2] for v in vals] if 'scl' in tr else None)
-    return o, held
+    return o, (held, added)
 
 
 def parents_first(smash):
@@ -259,7 +302,7 @@ def build(form, motion_dir, vbn_path, ean_path, out_dir):
         offs = floor_fix(frames, srcs, smash)
         made[m] = (frames, offs, scale)
     os.makedirs(out_dir, exist_ok=True)
-    out = {}
+    out, notes = {}, {}
     for part in PARTS[form]:
         path = os.path.join(motion_dir, part + '.pac')
         entries = omo.pac_read(path)
@@ -268,7 +311,9 @@ def build(form, motion_dir, vbn_path, ean_path, out_dir):
             for m, (frames, _o, _s) in made.items():
                 for mm in (m, m.replace('SpecialN', 'SpecialAirN')):
                     if name.endswith('D00' + mm + '.omo'):
-                        o, held = to_omo(frames, data, smash)
+                        o, (held, added) = to_omo(frames, data, smash, loop=m in LOOPS)
+                        if held or added:
+                            notes.setdefault(part, {})[mm] = {'vanilla_stretched': held, 'rotation_added': added}
                         assert [n[1] for n in o.nodes] == [n[1] for n in omo.Omo(data).nodes]
                         repl[name] = o.encode()
                         out[(part, mm)] = o
@@ -284,6 +329,7 @@ def build(form, motion_dir, vbn_path, ean_path, out_dir):
                               'rotn_offset_range': [round(min(offs), 2), round(max(offs), 2)],
                               'joints': joints(frames, smash)}
     info['throw'] = THROW[form]
+    info['tracks'] = notes
     if form == 'lucariom':
         info['rise'] = root_table(form, ean)
     return out, info
@@ -388,6 +434,11 @@ def main():
         for m, v in info['motions'].items():
             print('%s: %d frames, body scale %.2f units/m, RotN %s' % (m, v['frames'], v['body_scale'],
                                                                      v['rotn_offset_range']))
+        for part, ms in info['tracks'].items():
+            for mm, v in ms.items():
+                if v['rotation_added'] or mm.startswith('SpecialN') and v['vanilla_stretched']:
+                    print('  %s %s: rotation added %s; vanilla motion stretched %d' % (
+                        part, mm, v['rotation_added'], len(v['vanilla_stretched'])))
         if js:
             with open(js, 'w') as fh:
                 json.dump(info, fh)

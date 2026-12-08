@@ -111,6 +111,9 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
 - **Animations:** XV2's own (004's EAN, retargeted with `tools/lucario_spiritbomb_anim.py`, no fallback needed):
   SpecialNStart 18 frames (XV2 0-24), SpecialNHold 112 (24-184), SpecialNMax 110 (the 184-294 loop), SpecialNShoot 70
   (295-358, the release at frame 9 = XV2 309, the projectile's frame). Comparison sheets beside XV2's skeleton.
+  v1.3: the right hand's fingers curl as XV2's in Start (a rotation track added where vanilla's motion has none), and
+  the tail (`lucariopt2`) and swing helpers (`lucariosw1`, no XV2 counterpart) play vanilla's own motion stretched to
+  the new length (looped in Max) instead of their rest pose.
 - **Slower than Aura Sphere:** the start's 18 frames, the charge SB_SLOW 1.25x (112.5 frames to full, vanilla 90:
   the Hold motion's rate and int `0x10000083` from `sb_acc` every frame), the release at 9 (vanilla 6), 61 frames after.
 - **Cancel / B-reverse:** Aura Sphere's own shield / dodge cancel, the charge kept (the next Hold goes on from it). The
@@ -140,9 +143,17 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   (Rehit 6, Hitbox_Hold 2: no knockback travel) lifting it. The final hit clears the hit log, 87 degrees, grows the ball
   and its hitbox x1.6 over 3 frames (made again each frame at the new scale), detaches, then the burst. Shielded: one
   small hit, a small pop, gone. Not reflectable, absorbable (an absorber removes it). A wall or 100 frames: fizzle.
+  v1.3: it latches only on a fighter its hit struck (`sb_struck`: a damage status 0x45-0x4C or hitstun left, looked
+  for `SB_PEND` 4 frames after the contact), so an invincible one is not lifted; solid ground, a wall or a ceiling
+  in its way (`sb_terrain`: Line_Test's MSC variables, `LINE_TEST` 3 = world space, drop-through platforms left out;
+  the segment to its next place plus half its radius) ends it as a shield does (VAR_0 5, Shot_L stopped), placed half
+  its radius short of the hit point; platforms are passed.
 - **Effects** (Lucario's bank 0x31E, `tools/lucario_spiritbomb_fx.py`, XV2's colours: the EMM tints, glare HDR):
   Gkd_Bas model + emp (the ball), Gkd_Bom + Gkd_Plm models + Gkd_Bom emp (the final hit), Gkd_Bom2 (burst / pop),
-  Gkd_Aura + Gkd_Fire round him while charging (EEPK effects 1, 2, 5, 6, 7). Ids `0x031E0020`-`0x29`. v1.2: the aura
+  Gkd_Aura + Gkd_Fire on his raised right hand while charging (EEPK effects 1, 2, 5, 6, 7). Ids `0x031E0020`-`0x29`.
+  v1.3: XV2's own bone (b_R_Hand -> RHandN 0x14) and scales (0.5 / 0.6), started once in Start, ended at the shot and
+  by his MSC whenever he leaves Start / Hold / Max (`sb_flag_update`: EffectModule 0x2723); Aura Sphere's full-charge
+  ball (0x31E001F, SpecialNMax) removed for Lucario. v1.2 (replaced): the aura
   sits round his middle (Y 8 over bone 0, which is TransN at his feet; v1 had it at his feet, Gkd_Aura at 0.5: r 1-2
   units, "miniscule and in the floor"), Gkd_Aura x2 (its emitters reach ~4.6 units at 1: ~9) and Gkd_Fire x1
   (aura_01a ~10). Every ball block ends Aura Sphere's own look (0x31E0012 charge / 0x31E000F flight) first.
@@ -166,7 +177,8 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   move ends, a cancel or a KO). Aura Sphere's charge loops (0x23005F at the start, 0x2300A1 / A2 / A3 in the Hold)
   are no longer played by Lucario's Spirit Bomb; the Hold keeps his voice (0x560002), SpecialNShoot its voices.
   Loudness matched to Aura Sphere's tones (loudness + the tone's volume): Charge -12.5 dB (the charge loops -13.8 /
-  -12.6), Shot_L -8.6 (the releases N05_L / N07_L -7.8 / -7.9), Shot_Short -10.6 (N05_S / M -11.5 / -10.5). The tone
+  -12.6), Shot_L -8.6 (the releases N05_L / N07_L -7.8 / -7.9), Shot_Short -10.6 (N05_S / M -11.5 / -10.5); v1.3
+  (the user: quieter startup and flight): Charge -18.5, Shot_L -14.6 (`SB_QUIETER` 6 dB). The tone
   volume is kept at +1.5 dB at most (as Lucario's own): the rest is put in the samples, peaks limited to -0.5 dBFS.
   48 kHz mono DSP-ADPCM one-shots. `tools/lucario_spiritbomb_test.py` (with the install) checks that nothing else
   plays these IDs, every other tone is the install's, and Sm4shCommand's own sound code (Nus3Bank / Idsp /
@@ -185,6 +197,43 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   with it set (or in one of those statuses), wherever he is; it asks again in its status 1 (the Hold) and status 2
   (the shot: a stored full charge goes Start -> Shoot, the ball 0 -> 2). Every fire path (tap, early release, partial,
   full, Max, a stored charge, ground / air, B-reversed) gives a Spirit Bomb, stage 1 at least.
+
+### Spirit Bomb v1.3: the bugs and their causes
+
+- **"The spirit bomb's sphere displays as black."** XV2's VFX_MTN materials colour the texture as lerp(MatCol2,
+  MatCol1, texture); `tools/xv2_to_nud.py` multiplied MatCol1 x MatCol2, and MatCol2 is 0 on Gkd_Bas / Bom / Plm:
+  NU_effColorGain 0 on a normal-blend (src 5 / dst 1) material, drawn black (an additive one would draw nothing).
+  Now `--matcol lerp` (the gain matched at the texture's alpha-weighted mean, exact for MatCol2 0), `--gain-cap 2.0`
+  (Smash 4 hazes past ~2.5) and `--tex-exact` (each model's texture ids its own). `tools/effect_ref_check.py` R7-R11
+  (textures in the model's nut, known blends / flags, no black normal-blend material, no texture-id clash): on
+  v1 + v1.1 + v1.2 it reports the four black materials (R10); on v1.3 none.
+- **"An effect lodged in Lucario's core."** v1.2's aura round his middle at 2 / 1, made in Start and again in Hold, and
+  a following effect outlives its status (port_check E12): moved to his hand (above), made once, ended on every exit.
+  The small chest glow at 0.3-0.5 s of the user's clip 2 is most likely vanilla Hold's flash (Graphic_Effect
+  0x1000009 at bone 0), kept.
+- **"A regular aura sphere displaying on full-charge":** vanilla SpecialNMax's External_Graphic 0x31E001F (ThrowN):
+  removed from Lucario's Max; Kirby's copy has its own scripts.
+- **Through walls and floors:** the flight only set its place, and the native wall flag (`GroundModule(0x2722)`)
+  never sees floors: now the line test (above).
+- **"Small hits lift invulnerable opponents":** the latch took the nearest fighter whenever `AttackModule(0x2726, 2)`
+  reported a connection, which an invincible fighter gives too: now `sb_struck` (above).
+- **"Jumping out of spirit bomb or landing with it while charging allows Lucario to cancel into anything and resets
+  the charge": not reproduced; cause unconfirmed.** Read: vl group 1 byte 2 of SpecialN[Air]Start / Hold is 0 and their
+  game scripts have no ENABLE_CANCEL, so Hold's `CancelModule(0x2713)` -> `func_39` / `func_41` never opens; its other
+  exits are vanilla's (func_49 shield, func_62 air dodge, func_2267 rolls, the motion's end -> Max, release ->
+  Shoot); the landing (`func_2273`) changes kinetics only. In the repo's MSC VM (tests below): a ground charge with
+  every input held asks for no status but the rolls, an air charge landing stays in Hold with its charge, shield
+  stores it, a hit leaves it. Hardening: the ball in his hand takes his charge every frame (his VAR_29 = charge + 1,
+  `sb_tell_charge`; it counted its own from its creation, and the shot's stage is the ball's count), the aura ends on
+  every exit. Needs the user's input / situation if it still happens.
+- **"The animation seems a bit more stiff":** `tools/lucario_spiritbomb_anim.py`'s `to_omo` kept only the tracks the
+  vanilla motion had: the vanilla Start has no rotation on RIndex1N / RMiddle1N / RRing1N, so XV2's finger curls were
+  dropped (the hand flat and still), and the tail / swing helpers sat at rest in all four motions (vanilla's tail up
+  to 80 degrees). Fixed (Animations, above). The body matches XV2 joint by joint (elbows, shoulders, knees, spine).
+- **Sounds:** startup (Charge, 0x230060, tone volume +0.5 -> -5.5 dB) and flight (Shot_L, 0x230061, +1.5 -> -1.4 dB,
+  its samples less raised: v1.1 had put +2.3 dB in them past the limiter) 6.0 dB quieter in loudness
+  (`SB_QUIETER`); the hits unchanged.
+- Mega Lucario's "never throws anything": `fighters/lucariom/README.md`.
 
 ### Spirit Bomb v1.2: the bugs and their causes
 
@@ -224,7 +273,15 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
 - `tools/lucario_hud_test.py` (v1.2: 30 / 0): the clips, frames (level 1 "1" ... MAX), the number's place, texture,
   other files unchanged.
 - `tools/lucario_spiritbomb_test.py PKG_DIR LUCARIO_DIR LUCARIOM_DIR KIRBY_DIR SOUNDLABELTABLE [--motions SHIPPED
-  VANILLA]` (v1.2: 245 checks, 0 failures, with the install, the vanilla Kirby and the v1 pacs; 132 MSC-only; v1.1
+  VANILLA]` (v1.3: 281 checks, 0 failures, with the install, the vanilla Kirby and Mega's pacs; 157 MSC-only. v1.3
+  adds: the harness's hit strikes the fighter it reaches (damage status, hitstun) unless invincible; invincible /
+  intangible / late-status / normal latches; the SSB pull on an invincible fighter; a wall, the floor, tracking into
+  the floor, a platform passed then the floor, flying along it (a stand-in stage answering the LINE_* variables);
+  the ball taking his told charge; Hold's exits frame by frame (jump / any input, the cancel window, air -> land,
+  land -> release, shield, a hit: the aura ended once); the aura's bone / sizes, made once, ended at both shots, no
+  0x31E001F in Max; the bomb let go with 0x2719 and, with the game's anchored article modelled, reaching an opponent
+  (v1.2's 0x2713 modelled too: never thrown, gone at 238); the right-hand finger curls (both forms) and the tail /
+  helpers moving. v1.2: 245 checks with the v1 pacs; 132 MSC-only; v1.1
   161, v1 113). v1.2 adds: every fire path (the ball far from him, his status float stale, each status of the move, the retries at the Hold and the shot, tap / early / partial / full,
   B-reversed, Kirby near / far, two Lucarios), the phases alternating motions 4 / 5, every block ending Aura Sphere's
   look and making its own, motion 5's script = motion 4's, the aura's Y / sizes, Mega's count (238 frames on a
@@ -234,8 +291,10 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   built ACMD read back; listed in the move sections), and v1.1's sounds: the MSC's plays / stops (each small hit,
   the stage ups, Max every 36 frames, the contact, the removal's stops), the ACMD's, and the banks (above). Run with
   both the vanilla Kirby and the user's.
-- `tools/msc_stack_check.py`: 0 stack problems; globals 76 of 128 (lucariom 77, kirby 118; the auraballs 40 / 34).
-- `tools/effect_ref_check.py lucario lucariom --vanilla VANILLA --install V1 V1.1 V1.2` (v1.2: 45 effect ids, 0 ERROR,
+- `tools/msc_stack_check.py`: 0 stack problems; globals 77 of 128 (v1.3; lucariom 77, kirby 118; the auraballs
+  43 / 34).
+- `tools/effect_ref_check.py lucario lucariom --vanilla VANILLA --install V1 V1.1 V1.2 V1.3` (v1.3: 45 effect ids,
+  0 ERROR, 0 WARN; without V1.3: 4 ERROR R10, the black materials; vanilla alone 0 / 0). (v1.2: 45 effect ids, 0 ERROR,
   0 WARN; the same with v1 + v1.1 alone: the v1 bugs weren't wrong ids or paths): every effect id the ACMD names
   resolves in the bank the game loads (Lucario's, for Mega too), its set and model present.
   v1.1 adds `sb_se_t` and the Max status's (0x158) `func_2276` / `func_2277` two calls (`sb_se_t = 0`, `sb_se_max()`).

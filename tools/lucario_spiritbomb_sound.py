@@ -45,22 +45,27 @@ SSB_SE_BORN = 0x8670009         # Special_N06 (tone 9)  <- Born (cue 3 at 166)
 SSB_SE_FIRE = 0x867000A         # Special_N07 (tone 10) <- Fire (BSA entry 0, the bomb: cue 4 at its start)
 SSB_SE_END = 0x867000D          # Special_L03 (tone 13) <- End (BSA entry 10, the explosion: Fire stopped, then cue 5)
 
+SB_QUIETER = 6.0                # v1.3: (Super) Spirit Bomb's startup and flight tones this much quieter (about half as loud)
 FIRE_KEEP = 7.5                 # s of Fire kept (its 12.6 s, faded over the last 0.5 s): the bomb's flight is at most
 FIRE_FADE = 0.5                 # 320 frames and its contact 80 (6.7 s), and a leftover stops by itself
 
 # bank -> [(sound ID, tone index, tone name, the .wav, target dB, seconds kept or None)]
 TONES = {
     'lucario': ('snd_se_Lucario', [
-        (SB_SE_CHARGE, 96, 'snd_se_Lucario_Special_N02', 'BRD_S590_ENS_Charge.wav', -12.5, None),
-        (SB_SE_SHOT, 97, 'snd_se_Lucario_Special_N03', 'BRD_S590_ENS_Shot_L.wav', -8.0, None),
+        # v1.3 (the user: "the spirit bomb's traveling and startup sounds less loud"): the startup (Charge) and the
+        # flight (Shot_L) SB_QUIETER dB under what v1.1 reached: -12.5 / -8.6 (Shot_L's -8.0 stopped at the limiter)
+        (SB_SE_CHARGE, 96, 'snd_se_Lucario_Special_N02', 'BRD_S590_ENS_Charge.wav', -12.5 - SB_QUIETER, None),
+        (SB_SE_SHOT, 97, 'snd_se_Lucario_Special_N03', 'BRD_S590_ENS_Shot_L.wav', -8.6 - SB_QUIETER, None),
         (SB_SE_HIT, 8, 'snd_se_Lucario_Special_N05', 'BRD_FR4_SP1_DBM_Shot_Short.wav', -10.5, None),
     ]),
     'lucariom': ('snd_se_LucarioM', [
-        (SSB_SE_KIDAME, 96, 'snd_se_LucarioM_Special_N02', 'CAR_BTL_U040_GKD_Kidame.wav', -12.0, None),
+        # v1.3 (the user: "Do the same to Super Spirit Bomb"): its startup (Kidame, the move's start) and its flight
+        # (Fire, from the throw) SB_QUIETER dB under v1.1's -12.0 / -10.0; Jump, Act, Born and End as they were
+        (SSB_SE_KIDAME, 96, 'snd_se_LucarioM_Special_N02', 'CAR_BTL_U040_GKD_Kidame.wav', -12.0 - SB_QUIETER, None),
         (SSB_SE_JUMP, 97, 'snd_se_LucarioM_Special_N03', 'CAR_BTL_U040_GKD_Jump.wav', -11.0, None),
         (SSB_SE_ACT, 8, 'snd_se_LucarioM_Special_N05', 'CAR_BTL_U040_GKD_Act.wav', -11.0, None),
         (SSB_SE_BORN, 9, 'snd_se_LucarioM_Special_N06', 'CAR_BTL_U040_GKD_Born.wav', -10.0, None),
-        (SSB_SE_FIRE, 10, 'snd_se_LucarioM_Special_N07', 'CAR_BTL_U040_GKD_Fire.wav', -10.0, FIRE_KEEP),
+        (SSB_SE_FIRE, 10, 'snd_se_LucarioM_Special_N07', 'CAR_BTL_U040_GKD_Fire.wav', -10.0 - SB_QUIETER, FIRE_KEEP),
         (SSB_SE_END, 13, 'snd_se_LucarioM_Special_L03', 'CAR_BTL_U040_GKD_End.wav', -6.5, None),
     ]),
 }

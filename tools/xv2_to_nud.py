@@ -19,6 +19,10 @@ model folders (model.nud / .nut / .vbn / .omo / .mta / .xmb), see docs/xv2-model
       the rotation goes into the vertices of the meshes under it (it and its descendants must have
       no other rotation or offset), the bone keeps none and its scale axes follow (Kmh_Fire's TRS X
       -90: in game the cone, along +Z only through that rotation, went into the screen, test 17).
+      --matcol lerp: colour = lerp(MatCol2, MatCol1, texture) (XV2's VFX_MTN shaders: MatCol2 the dark end),
+      as a gain (exact for MatCol2 0, matched at the texture's mean otherwise); default product: MatCol1 x MatCol2.
+      --gain-cap C: scale a material's colour gain so its brightest drawn channel (gain x the texture's 98th
+      percentile) is at most C. --tex-exact 1: one EMO's textures from --tex-base itself.
       --subtract-as 'MAT=r,g,b;...': draw subtractive material MAT as normal alpha blend with
       colour gain RGB (r, g, b) (what the subtraction leaves: 1 - its colour) instead of
       additive (--plain) or subtractive.
@@ -218,9 +222,10 @@ class Model:
     """one EMO with its EMM / EMB / obj.ema / mat.ema, converted"""
 
     def __init__(self, src, name, folder, tex_base, scale=SCALE, anim_index=0, matcol1='mean', skip=(),
-                 plain=False, tint=None, rim=None, subtract_as=None, bake_rot=()):
+                 plain=False, tint=None, rim=None, subtract_as=None, bake_rot=(), matcol='product', gain_cap=None):
         p = os.path.join(src, name)
         self.name, self.folder, self.scale, self.matcol1 = name, folder, scale, matcol1
+        self.matcol, self.gain_cap = matcol, gain_cap
         self.skip, self.plain, self.tint = set(skip), plain, dict(tint or {})
         self.rim, self.subtract_as = dict(rim or {}), dict(subtract_as or {})
         self.bake = set(bake_rot)
@@ -299,16 +304,25 @@ class Model:
         return o
 
     # -- materials
-    def material_curves(self, m):
-        """per frame NU_effColorGain [r g b a] and NU_effTransUV [u v 0 0] of EMM material m"""
+    def tex_stats(self, emb_index):
+        """(per-channel mean RGB weighted by alpha, per-channel 98th percentile RGB) of EMB texture emb_index, 0-1"""
+        img = dds_rgba(self.emb[emb_index][1]).reshape(-1, 4).astype(np.float64) / 255.0
+        w = img[:, 3] if img[:, 3].sum() > 1e-6 else np.ones(len(img))
+        mean = (img[:, :3] * w[:, None]).sum(0) / w.sum()
+        return [float(x) for x in mean], [float(x) for x in np.percentile(img[:, :3], 98, axis=0)]
+
+    def material_curves(self, m, stats=None):
+        """per frame NU_effColorGain [r g b a] and NU_effTransUV [u v 0 0] of EMM material m (stats: tex_stats of
+        its colour texture, for --matcol lerp / --gain-cap)"""
         mi = m['index']             # the mat.ema's bone index is the EMM material index (EMA_File.cs)
         a = self.mat_anim
         col1 = xv2.mat_vector(m, 'MatCol1', (1.0, 1.0, 1.0, 1.0))
         col2 = xv2.mat_vector(m, 'MatCol2', (1.0, 1.0, 1.0, 1.0))
+        lerp = self.matcol == 'lerp'
         # T1_VFX_PRLX_* (Core Breaker's charge orb, Cor_Crg) with MatCol2's RGB 0: that material's colour is MatCol0
         # (core_a 0.5 / 1 / 1); taken as MatCol1 x MatCol2 it came out black (an opaque dark disc in game, Core
         # Breaker v1). MatCol2 0 can't be a tint there: the material glares (Glare 1, GlareCol up to 1.2)
-        prlx0 = 'PRLX' in (m.get('shader') or '').upper() and not any(col2[:3])
+        prlx0 = 'PRLX' in (m.get('shader') or '').upper() and not any(col2[:3]) and not lerp
         if prlx0:
             col0 = xv2.mat_vector(m, 'MatCol0', (1.0, 1.0, 1.0, 1.0))
         scr = xv2.mat_vector(m, 'TexScrl0', (0.0, 0.0))
@@ -328,7 +342,17 @@ class Model:
                 b = (c1[0] + c1[1] + c1[2]) / 3.0
                 c1 = [b, b, b, c1[3]]
             t = self.tint.get(m['name'], (1.0, 1.0, 1.0))
-            g = [c1[k] * c2[k] * (t[k] if k < 3 else 1.0) for k in range(4)]
+            if lerp:
+                # --matcol lerp (Lucario's Spirit Bomb v1.3): XV2's T1 / T2_VFX_MTN colour is the texture taken from
+                # MatCol2 (its dark end) to MatCol1 (its bright end), lerp(MatCol2, MatCol1, tex); MatCol1 x MatCol2
+                # made every MatCol2-0 material black (Gkd_Bas / Bom / Plm: the black sphere in game). Smash 4's
+                # gain only multiplies: exact for MatCol2 0, else matched at the texture's mean. Alpha MatCol1.A
+                # x MatCol2.A (MatCol1.A is the mat.ema's fade)
+                mean = stats[0] if stats else (0.5, 0.5, 0.5)
+                g = [(c2[k] + (c1[k] - c2[k]) * mean[k]) / max(mean[k], 0.02) * t[k] for k in range(3)]
+                g.append(c1[3] * c2[3])
+            else:
+                g = [c1[k] * c2[k] * (t[k] if k < 3 else 1.0) for k in range(4)]
             if m['name'] in self.subtract_as:
                 g[:3] = self.subtract_as[m['name']]
             gains.append(g)
@@ -336,6 +360,15 @@ class Model:
             # a scroll component the mat.ema doesn't animate: the EMM's value read as UV / second
             s = [s[k] if k in animated else scr[k] * fr / 60.0 for k in range(2)]
             trans.append([s[0], s[1], 0.0, 0.0])
+        if self.gain_cap and stats:
+            # --gain-cap C: the brightest drawn channel (gain x the texture's 98th percentile) at most C, the hue and
+            # the animation kept (xv2_smash_fx HDR_CAP: Smash 4 blooms past 1 and hazes far past ~2.5)
+            peak = max(max(g[k] * stats[1][k] for k in range(3)) for g in gains)
+            if peak > self.gain_cap:
+                f = self.gain_cap / peak
+                gains = [[g[0] * f, g[1] * f, g[2] * f, g[3]] for g in gains]
+                self.notes.append('%s: colour gain x %.3f (brightest drawn channel %.2f -> %.2f: --gain-cap)' % (
+                    m['name'], f, peak, self.gain_cap))
         return gains, trans
 
     def material(self, m, samplers, tex_ids):
@@ -367,7 +400,9 @@ class Model:
                                      wrap_t=WRAP.get(s.address_v, 1), min_f=3, mag_f=2, mip=6, unk=0, unk2=0))
         if len(samplers) > 1:
             self.notes.append('%s: %d samplers, only the first kept' % (m['name'], len(samplers)))
-        gains, trans = self.material_curves(m) if m else ([[1.0] * 4] * self.frames, [[0.0] * 4] * self.frames)
+        stats = self.tex_stats(samplers[0].emb_index) if m and samplers and samplers[0].emb_index < len(self.emb) \
+            else None
+        gains, trans = self.material_curves(m, stats) if m else ([[1.0] * 4] * self.frames, [[0.0] * 4] * self.frames)
         su, sv = (samplers[0].scale_u, samplers[0].scale_v) if samplers else (1.0, 1.0)
         hbits, hval = float_hash('%s/%s' % (self.folder, m['name'] if m else 'none'))
         mat.props = [('NU_effRotUV', [0.0, 0.0, 0.0, 0.0]), ('NU_effScaleUV', [su, sv, 0.0, 0.0]),
@@ -755,7 +790,8 @@ def folder_name(name, prefix):
 
 
 def convert(src, pattern, out, prefix=None, scale=SCALE, tex_base=TEX_BASE, anim=0, preview_dir=None, matcol1='mean',
-            skip=(), plain=False, tint=None, rim=None, subtract_as=None, bake_rot=()):
+            skip=(), plain=False, tint=None, rim=None, subtract_as=None, bake_rot=(), matcol='product', gain_cap=None,
+            tex_exact=False):
     emos = sorted(os.path.basename(p)[:-4] for p in glob.glob(os.path.join(src, '*.emo')))
     names = emos if pattern == 'all' else [n for n in emos if fnmatch.fnmatch(n, pattern)]
     if not names:
@@ -763,8 +799,11 @@ def convert(src, pattern, out, prefix=None, scale=SCALE, tex_base=TEX_BASE, anim
     done = []
     for name in names:
         k = emos.index(name)
-        m = Model(src, name, folder_name(name, prefix), tex_base + 0x10 * k, scale, anim, matcol1, skip, plain, tint,
-                  rim, subtract_as, bake_rot)
+        # --tex-exact 1 (one EMO): its textures from --tex-base itself (else + 0x10 x its index among SRC_DIR's EMOs,
+        # which can clash with a caller that already offsets --tex-base per model)
+        tb = tex_base if tex_exact and len(names) == 1 else tex_base + 0x10 * k
+        m = Model(src, name, folder_name(name, prefix), tb, scale, anim, matcol1, skip, plain, tint,
+                  rim, subtract_as, bake_rot, matcol, gain_cap)
         d = m.write(out)
         meshes = m.meshes_written
         print('%s -> %s' % (name, d))
@@ -831,7 +870,8 @@ def main():
              (t.split('=') for t in opts.get('rim', '').split(';') if t)},
             {k: tuple(float(v) for v in rgb.split(',')) for k, rgb in
              (t.split('=') for t in opts.get('subtract-as', '').split(';') if t)},
-            [x for x in opts.get('bake-rot', '').split(',') if x])
+            [x for x in opts.get('bake-rot', '').split(',') if x], opts.get('matcol', 'product'),
+            float(opts['gain-cap']) if 'gain-cap' in opts else None, opts.get('tex-exact') == '1')
 
 
 if __name__ == '__main__':

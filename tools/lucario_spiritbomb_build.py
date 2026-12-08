@@ -39,9 +39,10 @@ CHARGE = 0x556BA434                 # the weapon's motion 4 (charge v0)
 CHARGE1 = 0x2DCF555F                # motion 5 (charge v1): v1.2, the phases play 4 and 5 in turn (the same blocks)
 PHASE_SCRIPTS = (CHARGE, CHARGE1)
 VANILLA_FX = [0x031E0012, 0x031E000F]   # Aura Sphere's own look (charge / flight): never on Spirit Bomb's balls
-BODY_Y = 8.0                        # v1.2: his aura round his middle (bone 0 is TransN, at his feet)
-SB_AURA_SIZE = 2.0                  # Gkd_Aura: ~4.6 units out at 1 (tools: extent of its emitters) -> ~9
-SB_FIRE_SIZE = 1.0                  # Gkd_Fire: aura_01a ~10 out at 1
+BODY_Y = 8.0                        # v1.2: his middle over bone 0 (TransN, at his feet)
+SB_HAND_BONE = 0x14                 # v1.3: RHandN (XV2's b_R_Hand: the hand under the ball)
+SB_AURA_SIZE = 0.5                  # v1.3: XV2's EEPK 1 scale (Gkd_Aura: ~4.6 units out at 1)
+SB_FIRE_SIZE = 0.6                  # v1.3: XV2's EEPK 2 scale (Gkd_Fire: aura_01a ~10 out at 1)
 SB_BALL_SIZE = 1.0                  # Gkd_Bas.emo r 2.42 at 1 = the hitbox (2.2 x the ball's scale): both scale with it
 SB_BALL_PTCL = 1.0                  # Gkd_Bas.emp ~2.5 - 3.3 out at 1
 VAR0 = 0x0F000300                   # VAR_0: the weapon's mode (weapons/auraball.c)
@@ -68,6 +69,7 @@ SSB_R = 32.76                       # 6.5 m x 5.04 (BSA entries 0 / 1)
 SSB_BLAST_R = 35.28                 # 7 m x 5.04 (BSA entry 10)
 SSB_SMALL_DMG = 1.2                 # x his aura's power 1.242 = 1.49 a hit
 SSB_EVERY = 10
+SSB_HIT_DRAWN = 1.2                 # v1.3: a small hit's burst (Gkd_Hit) drawn this much over the hitbox
 SSB_FINAL_DMG = 22.5                # x 1.242 = 27.9 (8 x 1.49 + 27.9 = 39.8)
 SSB_FINAL = dict(Angle=84, KBG=85, FKB=0, BKB=70)            # 84: XV2 BDM 3's knockback (Y 0.2, Z 0.02)
 SSB_SMALL = dict(Angle=90, KBG=100, FKB=10, BKB=0, HitstunMul=-20.0, SDI=0.1)
@@ -103,8 +105,8 @@ def when(var, value, block):
     return [cmd('float_var_compare', var, 0, float(value)), cmd('true', 2 + size(block))] + block
 
 
-def eg(gid, sz, y=0.0, term=1):
-    return cmd('external_graphic', gid, 0, 0.0, float(y), 0.0, 0.0, 0.0, 0.0, float(sz), term)
+def eg(gid, sz, y=0.0, term=1, bone=0):
+    return cmd('external_graphic', gid, bone, 0.0, float(y), 0.0, 0.0, 0.0, 0.0, float(sz), term)
 
 
 def kill(gids):
@@ -163,14 +165,19 @@ def ssb_weapon(fx):
     game = {8: [cmd('hit_log_clear', 0), small, cmd('hitbox_hold', 0, 2)],
             12: [cmd('hit_log_clear', 0), small, cmd('hitbox_hold', 0, 2)],
             9: [cmd('hit_log_clear', 0), blast] + sum(([cmd('frame', float(k)), blast] for k in range(1, 4)), [])}
-    sz = SSB_R / 21.78                  # the models' bind radius (Gkd_Cor / Shot / End: 21.78 units)
-    # v1.2: every block makes its whole look (each phase, each later small hit, is a motion change)
+    # v1.3: sized by each model's own full radius (tools/lucario_spiritbomb_fx.py: XV2 grows Gkd_Cor / Shot / End to
+    # ~63 - 71 units, not v1-v1.2's assumed 21.78 bind radius: x1.5 drew a 95-unit blob, 3 x the hitbox) and drawn
+    # round their own centre (recentred there): the sphere drawn = the hitbox (SSB_R), the explosion = its blast
+    # (SSB_BLAST_R), each small hit's burst SSB_HIT_DRAWN x the hitbox
+    def size(model, r):
+        return round(r / ids.get(model + ':radius', 21.78), 4)
     off = kill(form + shot + VANILLA_FX)
-    flying = [eg(shot[0], sz), eg(shot[1], 1.5), eg(shot[2], 1.5)]
-    effect = {7: kill(end) + off + [eg(ids['Gkd_Cor.emo'], sz), eg(form[1], 1.5), eg(form[2], 1.5)],
+    flying = [eg(shot[0], size('Gkd_Shot.emo', SSB_R)), eg(shot[1], 1.5), eg(shot[2], 1.5)]
+    effect = {7: kill(end) + off + [eg(ids['Gkd_Cor.emo'], size('Gkd_Cor.emo', SSB_R)), eg(form[1], 1.5),
+                                    eg(form[2], 1.5)],
               8: off + flying,
-              12: off + flying + [eg(ids['Gkd_Hit.emo'], 3.0, term=0)],     # v1: the Hit only (the ball gone)
-              9: off + [eg(end[0], SSB_BLAST_R / 21.78, term=0), eg(end[1], 1.2 * 1.5, term=0),
+              12: off + flying + [eg(ids['Gkd_Hit.emo'], size('Gkd_Hit.emo', SSB_R * SSB_HIT_DRAWN), term=0)],
+              9: off + [eg(end[0], size('Gkd_End.emo', SSB_BLAST_R), term=0), eg(end[1], 1.2 * 1.5, term=0),
                         eg(end[2], 1.5, term=0)],
               10: [],
               11: off + [eg(end[1], 0.3, term=0)]}
@@ -219,12 +226,27 @@ def lucario_body(src, out, fx):
             assert old[0].ident == acmd.BY_NAME['frame']
             sc[acmd.crc('SpecialNShoot')] = [cmd('frame', float(SB_RELEASE + 1))] + old[1:]
             # XV2's charge aura round him (EEPK 1 Gkd_Aura, 2 Gkd_Fire) from the start, through the hold
-            # v1.2: round his middle (BODY_Y over bone 0, his feet), sized from the emitters' extents (v1: 0.5 / 0.6
-            # at his feet: small, in the floor)
-            aura = [eg(ids['Gkd_Aura.emp'][0], SB_AURA_SIZE, y=BODY_Y), eg(ids['Gkd_Fire.emp'][0], SB_FIRE_SIZE, y=BODY_Y)]
+            # v1.3: on his right hand (RHandN), the raised one under the ball, at XV2's own scales (its EEPK 1 / 2:
+            # b_R_Hand, 0.5 / 0.6); v1.2 drew them round his middle at 2 / 1 ("an effect lodged in his core"), once in
+            # Start and again in Hold (two of each). Started once: Start (ground / air: any earlier one ended first),
+            # ended at the shot here and by his MSC once he is out of Start / Hold / Max (lucario.c sb_flag_update)
+            aura_ids = [ids['Gkd_Aura.emp'][0], ids['Gkd_Fire.emp'][0]]
+            aura = kill(aura_ids) + [eg(aura_ids[0], SB_AURA_SIZE, bone=SB_HAND_BONE),
+                                     eg(aura_ids[1], SB_FIRE_SIZE, bone=SB_HAND_BONE)]
             sc[acmd.crc('SpecialNStart')] = aura
-            sc[acmd.crc('SpecialAirNStart')] = aura
-            sc[acmd.crc('SpecialNHold')] = aura + strip_end(sc[acmd.crc('SpecialNHold')])
+            sc[acmd.crc('SpecialAirNStart')] = list(aura)
+            # v1.3: Aura Sphere's full-charge ball (0x31E001F on ThrowN, the "regular aura sphere on full charge")
+            # out of Lucario's Max (Air Max JUMPs to it); the rest of Max (the flash loop) kept. Kirby's copy keeps
+            # it: his own scripts
+            mx = strip_end(sc[acmd.crc('SpecialNMax')])
+            assert mx[0].params[0] == 0x31E001F, mx[0]
+            sc[acmd.crc('SpecialNMax')] = mx[1:]
+            # the shot ends the aura (the MSC too: a cancel, a hit)
+            sc[acmd.crc('SpecialNShoot')] = kill(aura_ids) + strip_end(sc[acmd.crc('SpecialNShoot')])
+            if sc.get(acmd.crc('SpecialAirNShoot')) is not None:
+                sc[acmd.crc('SpecialAirNShoot')] = kill(aura_ids) + strip_end(sc[acmd.crc('SpecialAirNShoot')])
+            else:
+                sc[acmd.crc('SpecialAirNShoot')] = kill(aura_ids)
         else:
             old = strip_end(sc[acmd.crc('SpecialNShoot')])
             assert old[0].ident == acmd.BY_NAME['frame']
@@ -285,6 +307,8 @@ def fx_ids(fx_json):
         for m, v in sk['models'].items():
             if 'id' in v:
                 d[m] = int(v['id'], 16)
+            if 'radius' in v:
+                d[m + ':radius'] = float(v['radius'])     # v1.3: its biggest drawn radius at size 1 (recentred)
         out[key] = d
     return out
 

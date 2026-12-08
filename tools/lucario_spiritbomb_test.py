@@ -184,6 +184,34 @@ class Ball:
         self.ground_calls = set()
         self.prog = None
         self.sounds = []                # SoundModule (0x2710 play / 0x2714 stop, id)
+        self.stage = []                 # Line_Test's stage: (x0, y0, x1, y1, passable platform)
+        self.line = {}                  # LINE_* (0x0F0003D0 - 3DA)
+        self.line_runs = []             # LINE_TEST values written
+
+    def line_test(self, code):
+        """exe_v46v_line's LINE_TEST = Space + 2 x Floors (world space here): the first stage line the segment
+        LINE_X0 / Y0 -> X1 / Y1 meets (passable platforms left out with Floors 1); 1 met / 0, its point, its kind"""
+        self.line_runs.append(code)
+        floors = int(code) // 2
+        x0, y0 = self.line.get(0x0F0003D0, 0.0), self.line.get(0x0F0003D1, 0.0)
+        x1, y1 = self.line.get(0x0F0003D2, 0.0), self.line.get(0x0F0003D3, 0.0)
+        best = None
+        for ax, ay, bx, by, plat in self.stage:
+            if plat and floors:
+                continue
+            ex, ey, fx, fy = x1 - x0, y1 - y0, bx - ax, by - ay
+            den = ex * fy - ey * fx
+            if abs(den) < 1e-9:
+                continue
+            t = ((ax - x0) * fy - (ay - y0) * fx) / den
+            u = ((ax - x0) * ey - (ay - y0) * ex) / den
+            if 0.0 <= t <= 1.0 and 0.0 <= u <= 1.0 and (best is None or t < best[0]):
+                ny = abs(fx) / math.hypot(fx, fy)
+                best = (t, 1.0 if ny >= 0.6 else 2.0)
+        L = math.hypot(x1 - x0, y1 - y0)
+        t, kind = best if best else (1.0, 0.0)
+        self.line.update({0x0F0003D4: 1.0 if best else 0.0, 0x0F0003D5: t * L, 0x0F0003D6: x0 + t * (x1 - x0),
+                          0x0F0003D7: y0 + t * (y1 - y0), 0x0F0003D8: kind})
 
     def sys(self, sid, a):
         if sid == CF3:
@@ -195,6 +223,8 @@ class Ball:
                 return f2i(self.aura)
             if 0x0F000300 <= i < 0x0F000320:
                 return f2i(self.vars.get(i, 0.0))
+            if 0x0F0003D0 <= i <= 0x0F0003DA:
+                return f2i(self.line.get(i, 0.0))
             v = self.w.var(i)
             return f2i(v if v is not None else 0.0)
         if sid == 0x16:
@@ -202,6 +232,10 @@ class Ball:
                 v, i = i2f(a[1]), a[2]
                 if 0x0F000300 <= i < 0x0F000320:
                     self.vars[i] = v
+                elif 0x0F0003D0 <= i <= 0x0F0003DA:
+                    self.line[i] = v
+                    if i == 0x0F0003D4:
+                        self.line_test(v)
                 else:
                     self.w.set_var(i, v)
                 return 0
@@ -250,15 +284,36 @@ class Ball:
     def mode(self):
         return self.vars.get(0x0F000300, 0.0)
 
+    def strike(self):
+        """the game's hit: the fighter its hitbox reached (the nearest within 40, not its owner) goes into Damage
+        (0x45) with hitstun, unless invincible / intangible (Slot.invuln): then no hit is taken"""
+        best = None
+        for k, sl in self.w.slots.items():
+            if k == getattr(self, 'owner', -1) or sl.status in (0xB1, 0xB2):
+                continue
+            d = math.hypot(sl.x - self.x, sl.y + 8.0 - self.y)
+            if d < 40.0 and (best is None or d < best[0]):
+                best = (d, sl)
+        if best and not getattr(best[1], 'invuln', False):
+            sl = best[1]
+            if not 0x45 <= sl.status <= 0x4C:
+                sl.status = 0x45
+            sl.hitstun = max(sl.hitstun, 20.0)
+
     def frame(self, contact=0):
+        if contact & 2:
+            self.strike()
         self.contact = contact
         if self.loop and not self.removed:
             self.prog.vm.call(self.prog.vm.at[self.loop])
         self.contact = 0
+        if getattr(self, 'anchor', None) and not self.removed:
+            self.x, self.y = self.anchor()      # the game's: a held (anchored) article is put at his hand each frame
 
 
 def weapon(form, mscsb, world, owner_slot, ball_kw):
     b = Ball(world, **ball_kw)
+    b.owner = owner_slot
     p = Prog(mscsb, os.path.join(ROOT, 'fighters', form, 'weapons', 'auraball.c'), b)
     b.prog = p
     pre = 'sb_' if form == 'lucario' else 'ssb_'
@@ -422,6 +477,92 @@ def sb_tests(mscsb):
     b11.wall = True
     b11.frame()
     check('a wall: the fizzle', b11.mode == 6.0)
+
+    # v1.3: only a hit that struck someone latches (invincible / intangible: it flies on)
+    for label, invuln, kind in (('invincible (the hit connects, nobody is struck)', True, 2),
+                                ('intangible (no contact at all)', False, 0)):
+        wd, bi, pi = shot(90, target=(30.0, 2.0, -1.0, 0, 0x10))
+        wd.slots[1].invuln = invuln
+        bi.x, bi.y = 28.0, 10.0
+        bi.frame(contact=kind)
+        for _ in range(8):
+            bi.frame()
+        v = wd.slots[1]
+        check('v1.3: %s: no latch, it flies on (VAR_0 2), the fighter neither moved nor in hitstun' % label,
+              bi.mode == 2.0 and pi.G('sb_phase') == 1 and bi.x > 40.0 and (v.x, v.y) == (30.0, 2.0) and
+              v.hitstun == 0.0 and SND.SB_SE_HIT not in [q[1] for q in bi.sounds], (bi.mode, bi.x, v.x, v.y))
+    wd, bl, pl = shot(90, target=(30.0, 2.0, -1.0, 0, 0x10))
+    bl.x, bl.y = 28.0, 10.0
+    bl.contact = 0
+    bl.strike = lambda: None
+    bl.frame(contact=2)                 # the hit's damage status a frame later (SB_PEND)
+    wd.slots[1].status, wd.slots[1].hitstun = 0x45, 20.0
+    bl.frame()
+    check('v1.3: a hit whose damage status comes a frame late still latches', pl.G('sb_phase') == 2, pl.G('sb_phase'))
+    wd, bn, pn = shot(90, target=(30.0, 2.0, -1.0, 0, 0x10))
+    bn.x, bn.y = 28.0, 10.0
+    bn.frame(contact=2)
+    check('v1.3: a normal hit: latched on the fighter struck', pn.G('sb_phase') == 2 and
+          abs(wd.slots[1].x - bn.x) < 1e-3)
+
+    # v1.3: the stage (Line_Test: solid ground and walls stop it as a shield does; passable platforms passed)
+    def run_stage(bb, pp, n=150):
+        ys, xs = [], []
+        for _ in range(n):
+            bb.frame()
+            xs.append(bb.x)
+            ys.append(bb.y)
+            if pp.G('sb_phase') != 1:
+                break
+        return xs, ys
+
+    r_half = lambda bb: 2.2 * bb.scale * 0.5
+    wd, bw, pw = shot(90)
+    bw.stage = [(60.0, -50.0, 60.0, 100.0, False)]
+    xs, ys = run_stage(bw, pw)
+    check('v1.3: a wall: it stops there as on a shield (its small pop, VAR_0 5), half its radius off the wall, Shot_L '
+          'stopped, no final hit', bw.mode == 5.0 and max(xs) <= 60.0 and abs(bw.x - (60.0 - r_half(bw))) < 1e-2 and
+          (0x2714, SND.SB_SE_SHOT) in bw.sounds and 4.0 not in bw.modes and 3.0 not in bw.modes,
+          (bw.mode, round(bw.x, 3), bw.sounds))
+    check('v1.3: the line test in world space with the passable platforms left out (LINE_TEST 3)',
+          set(bw.line_runs) == {3.0}, set(bw.line_runs))
+    for _ in range(13):
+        bw.frame()
+    check('v1.3: a wall: removed after its pop', bw.removed)
+    wd, bf, pf = shot(90)
+    bf.stage = [(-500.0, 0.0, 500.0, 0.0, False)]
+    pf.setG('sb_vy', -0.6)
+    xs, ys = run_stage(bf, pf)
+    check('v1.3: the floor (thrown down into it): stopped above it (its pop)', bf.mode == 5.0 and min(ys) >= 0.0 and
+          abs(bf.y - r_half(bf) * 0.6 / math.hypot(1.8, 0.6)) < 1e-2, (bf.mode, round(bf.y, 3)))
+    wd, bt, pt = shot(90, target=(300.0, -90.0, -1.0, 0, 0x10))
+    bt.stage = [(-500.0, -20.0, 500.0, -20.0, False)]
+    xs, ys = run_stage(bt, pt)
+    check('v1.3: tracking an opponent below the floor: it curves down into the floor and stops there, not through',
+          bt.mode == 5.0 and min(ys) >= -20.0 and bt.y < 0.0, (bt.mode, round(min(ys), 3)))
+    wd, bp, pp_ = shot(90, target=(300.0, -90.0, -1.0, 0, 0x10))
+    bp.stage = [(-500.0, 5.0, 500.0, 5.0, True), (-500.0, -40.0, 500.0, -40.0, False)]
+    xs, ys = run_stage(bp, pp_)
+    check('v1.3: a passable platform in the way: passed (below it), then stopped by the solid floor under it',
+          bp.mode == 5.0 and min(ys) < 5.0 and min(ys) >= -40.0 and bp.y < -30.0, (bp.mode, round(min(ys), 3)))
+    wd, bc, pc = shot(90)
+    bc.stage = [(-500.0, 0.0, 500.0, 0.0, False)]
+    xs, ys = run_stage(bc, pc, 60)
+    check('v1.3: flying along above the floor (not into it): flies on', bc.mode == 2.0 and pc.G('sb_phase') == 1)
+
+    # v1.3: the ball's charge is his (VAR_29 = his charge + 1), never its own count apart from his
+    wd = World()
+    wd.slots[0] = Slot(0.0, 0.0, 1.0, NSPECIAL, LUCARIO)
+    bh, ph = weapon('lucario', mscsb, wd, 0, dict(x=6.0, y=10.0))
+    ph.run(bh.main1)
+    wd.slots[0].vars[0x0F00031D] = 61.0
+    bh.frame()
+    c1 = bh.ints[0x10000007]
+    wd.slots[0].vars[0x0F00031D] = 0.0
+    for _ in range(4):
+        bh.frame()
+    check('v1.3: in his hand the ball\'s charge is his own (told: VAR_29 61 -> 60); untold: its own count (5 / 1.25)',
+          c1 == 60 and bh.ints[0x10000007] == 4, (c1, bh.ints[0x10000007]))
 
 
 # ---------------------------------------------------------------- v1.2: every fire path gives a Spirit Bomb
@@ -670,6 +811,94 @@ def ssb_tests(mscsb):
         else:
             check('a shield: its shieldstun kept (PUSH 1014: 14 frames, more than the 10 between hits), not pulled',
                   min(push) >= 1014.0 and abs(v.x - (at[0] + 25.0)) < 1e-3, (min(push), v.x))
+    # v1.3: an invincible / intangible fighter at the contact (the hit connected, nobody struck): never pulled
+    w7, b7, p7 = made({1: Slot(60.0, 20.0)})
+    mega_at(w7, 179.0)
+    for _ in range(6):
+        b7.frame()
+    v = w7.slots[1]
+    v.invuln = True
+    v.x, v.y = b7.x + 25.0, b7.y - 8.0 + 10.0
+    x0, y0 = v.x, v.y
+    b7.frame(contact=2)
+    for _ in range(90):
+        b7.frame()
+        if b7.mode == 9.0:
+            break
+    check('v1.3: an invincible fighter at its contact: not pulled, never held in hitstun (only a hit that struck pulls)',
+          (v.x, v.y) == (x0, y0) and v.hitstun == 0.0 and b7.mode == 9.0, (v.x - x0, v.y - y0, v.hitstun, b7.mode))
+
+
+# ---------------------------------------------------------------- Super Spirit Bomb: his MSC and the bomb together
+def ssb_coupled_tests(built, v12=False):
+    """his move (func_2302 / func_2303) and the bomb's script run together, frame by frame, with the game's article
+    handling as v1.2's clip showed it: an article made by ArticleModule(0x2710) is held (anchored) at his hand, put
+    there by the game every frame, and removed with him leaving the move, until the shot (0x2719: ACMD
+    Set_ExAnchored_Article_Action) lets it go; a bare status request (0x2713) changes its status only"""
+    body, pb, st = fighter('lucariom', built['lucariom'][0])
+    pb.setG('aura_exe', 1)
+    pb.setG('global18', 0)
+    pb.setG('global4', 0x152)
+    pb.setG('ssb_out', 0)
+    pb.setG('ssb_cool', 0)
+    w = World()
+    me = Slot(0.0, 0.0, 1.0, NSPECIAL, MEGA)
+    me.vars = body.vars                             # his VAR_24-31 are his SLOT0_SHARED_0-7
+    w.slots[0] = me
+    w.slots[1] = Slot(200.0, 0.0)                   # an opponent on the ground 200 ahead (the clip's DK)
+    pb.run('func_2302')
+    ball, made_at, shot_at, gone_at, hit_at = None, None, None, None, None
+    for k in range(0, 600):
+        if k < 238:
+            body.calls, body.articles = [], []
+            pb.setG('global18', 0 if k < 39 else 2)
+            pb.run('func_2303')
+            vy = [x[3] for x in body.calls if x[0] == 'kinetic' and x[1:3] == (0x11, 1)]
+            body.y += vy[-1] if vy else 0.0
+            me.y = body.y
+            for a in body.articles:
+                if a == (0x2710, 0):
+                    ball, pw = weapon('lucariom', built['lucariom'][1], w, 0, dict(x=5.0, y=body.y + 20.0))
+                    ball.anchor = lambda: (me.x + 5.0 * me.face, me.y + 20.0)
+                    pw.run(ball.main1)
+                    made_at = pb.G('ssb_n')
+                elif a[0] in (0x2719, 0x2713) and ball is not None:
+                    if a[0] == 0x2719 and not v12:   # v12: as v1.2's bare status request (0x2713)
+                        ball.anchor = None
+                    pw.run(ball.main2)
+                    shot_at = pb.G('ssb_n')
+            if st:                                  # the move's end: out of it
+                pb.setG('global4', 0)
+                pb.run('ssb_update')
+                if ball is not None and getattr(ball, 'anchor', None):
+                    ball.removed = True             # the game: a held article goes with the move
+        if ball is None or ball.removed:
+            if ball is not None and gone_at is None:
+                gone_at = k + 1
+            if k >= 238:
+                break
+            continue
+        v = w.slots[1]
+        near = math.hypot(v.x - ball.x, v.y + 8.0 - ball.y) < 32.76 + 6.0
+        if near and hit_at is None and ball.mode == 8.0:
+            v.hitstun = 30.0
+            hit_at = k + 1
+            ball.frame(contact=2)
+        else:
+            ball.frame()
+    return dict(made=made_at, shot=shot_at, gone=gone_at, hit=hit_at, ball=ball)
+
+
+def ssb_coupled_checks(built):
+    print('--- Super Spirit Bomb: his move and the bomb together (the game\'s held article)')
+    r = ssb_coupled_tests(built)
+    check('made at his frame 75, let go at 76 (0x2719)', r['made'] == 75 and r['shot'] == 76, (r['made'], r['shot']))
+    check('thrown at 179: reaches an opponent 200 units ahead on the ground (contact, VAR_0 8 -> 2) and explodes, '
+          'not removed at his move\'s end (238)', r['hit'] is not None and 179 < r['hit'] < 179 + 320 and
+          (r['gone'] is None or r['gone'] > r['hit']), r)
+    r = ssb_coupled_tests(built, v12=True)
+    check('the model reproduces v1.2\'s clip (a status request only: held at his hand): never thrown, no hit, gone at '
+          'his move\'s end (238)', r['hit'] is None and r['gone'] == 238, r)
 
 
 # ---------------------------------------------------------------- the fighters
@@ -691,6 +920,10 @@ class Body:
         self.inst = {}                      # instance floats written (WorkModule(0, v, id < 0x80))
         self.inst_writes = []
         self.articles = []                  # ArticleModule calls
+        self.ctrl = set()                   # ControlModule (op, arg) answered 1 (0x2712 3: shield held; 0x2710 1: B)
+        self.cancel = 0                     # CancelModule(0x2713): the window (no ACMD / vl opens it in Hold)
+        self.cancel_asked = 0
+        self.effects = []                   # EffectModule calls
 
     def sys(self, sid, a):
         if sid == CF3:
@@ -756,6 +989,14 @@ class Body:
             return 0
         if sid == 0x1E:
             self.sounds.append((a[0], a[1] if len(a) > 1 else None))
+            return 0
+        if sid == 0xE and len(a) == 2:
+            return int((a[0], a[1]) in self.ctrl)
+        if sid == 0x23 and a == [0x2713]:
+            self.cancel_asked += 1
+            return self.cancel
+        if sid == 0x1C:
+            self.effects.append(tuple(a))
             return 0
         return 0
 
@@ -837,6 +1078,95 @@ def lucario_tests(mscsb):
     wsrc = open(os.path.join(ROOT, 'fighters', 'lucario', 'weapons', 'auraball.c')).read()
     check('no armour: no DamageModule in Spirit Bomb\'s code', 'DamageModule' not in sb and
           'DamageModule' not in wsrc[wsrc.index('#define SB_KIND'):])
+    hold_exit_tests(mscsb)
+
+
+def hold_exit_tests(mscsb):
+    """v1.3: the charge's exits as vanilla Aura Sphere's: Hold's loop (func_2272) frame by frame; func_39 / func_41
+    (every ground / air action) only through the cancel window, which nothing opens in Hold (vl byte 2 of
+    SpecialN[Air]Hold 0, no ENABLE_CANCEL in their scripts: acmd_tests)"""
+    print('--- Lucario: the charge\'s exits (jump, landing, shield, a hit)')
+
+    def hold(situ, charge):
+        body, p, st = fighter('lucario', mscsb)
+        free = []
+        p.stub('func_39', lambda *a: free.append(39) or 0)
+        p.stub('func_41', lambda *a: free.append(41) or 0)
+        body.ints[0x10000083] = charge
+        p.setG('global18', situ)
+        p.setG('global19', situ)
+        p.run('func_2271')
+        return body, p, st, free
+
+    def tick(body, p, n=1):
+        for _ in range(n):
+            p.run('func_2272')
+
+    # ground charge, jump pressed (every input: the jump's flags as any other): no free action, the charge goes on
+    body, p, st, free = hold(0, 20)
+    p.setG('global24', 0x7FFFFFFF)
+    tick(body, p, 30)
+    check('v1.3: ground charge, jump / any input held: still charging (no status asked but the rolls Aura Sphere '
+          'allows), never every action (func_39)', not free and set(st) <= {0x20, 0x21} and body.cancel_asked == 30,
+          (free, st))
+    body, p, st, free = hold(0, 20)
+    tick(body, p, 30)
+    check('...no input: the charge goes on from 20 (+0.8 a frame), no status change, VAR_29 tells it (charge + 1)',
+          not st and body.ints[0x10000083] == 44 and abs(body.vars.get(0x0F00031D, -1) - (p.GF('sb_acc') + 1.0)) < 1e-4,
+          (st, body.ints[0x10000083]))
+    # the window, were it opened (an ACMD ENABLE_CANCEL): vanilla's own check, kept
+    body.cancel = 1
+    tick(body, p)
+    check('...vanilla\'s cancel-window check kept (func_39 only with the window open)', free == [39], free)
+    # air charge -> landing: the same status, charge kept, ground kinetics
+    body, p, st, free = hold(2, 30)
+    tick(body, p, 10)
+    c0 = body.ints[0x10000083]
+    p.setG('global19', 2)
+    p.setG('global18', 0)
+    body.calls = []
+    tick(body, p)
+    kin = [c for c in body.calls if c[0] == 'kinetic']
+    check('v1.3: air charge -> landing: still in Hold (no status asked), its charge kept and going on (%d -> %d), '
+          'ground kinetics (KineticModule(0, 6))' % (c0, body.ints[0x10000083]),
+          not st and not free and c0 <= body.ints[0x10000083] <= c0 + 1 and p.GF('sb_acc') > c0 and any(k[1:3] == (0, 6) for k in kin), (st, kin))
+    p.setG('global19', 0)
+    tick(body, p, 10)
+    body.ctrl.add((0x2710, 0x1))
+    c1 = body.ints[0x10000083]
+    tick(body, p)
+    check('...air -> land -> release: the shot (0x159) with the charge it had (%d)' % c1,
+          st == [0x159] and body.ints[0x10000083] in (c1, c1 + 1), (st, body.ints[0x10000083]))
+    # shield cancel (ground): shield (0x1B), the charge stored
+    body, p, st, free = hold(0, 40)
+    tick(body, p, 5)
+    body.wm15.add(0x1E000029)
+    body.ctrl.add((0x2712, 0x3))
+    c2 = body.ints[0x10000083]
+    tick(body, p)
+    check('v1.3: shield cancel: Guard (0x1B), the charge kept (%d) for the next Start' % c2,
+          st == [0x1B] and body.ints[0x10000083] in (c2, c2 + 1) and not free, (st, body.ints[0x10000083]))
+    # a hit during the charge: out of the move; the aura ended by his MSC, the charge never zeroed by it
+    body, p, st, free = hold(0, 40)
+    p.setG('global4', 0x157)
+    p.run('sb_flag_update')
+    body.effects = []
+    c3 = body.ints[0x10000083]
+    p.setG('global4', 0x45)
+    p.run('sb_flag_update')
+    p.run('sb_flag_update')
+    kills = [e for e in body.effects if e[0] == 0x2723]
+    check('v1.3: a hit during the charge (Damage 0x45): XV2\'s aura and fire ended once (EffectModule 0x2723), '
+          'VAR_30 0, the charge (%d) untouched' % c3, sorted(k[1] for k in kills) == [0x31E0020, 0x31E0026] and
+          body.vars.get(0x0F00031E) == 0.0 and body.ints[0x10000083] == c3, (kills, body.vars.get(0x0F00031E)))
+    body2, p2, st2, _f = hold(0, 0)
+    p2.setG('global4', 0x157)
+    p2.run('sb_flag_update')
+    body2.effects = []
+    for g in (0x152, 0x157, 0x158):
+        p2.setG('global4', g)
+        p2.run('sb_flag_update')
+    check('...in Start / Hold / Max: the aura left alone', not body2.effects, body2.effects)
 
 
 def mega_tests(mscsb):
@@ -886,8 +1216,11 @@ def mega_tests(mscsb):
     check('his count, not the motion: 1 a frame from the first, VAR_29 = it, VAR_30 1 (the motion stopped at 14)',
           all(fr == (k + 1, float(k + 1), 1.0) for k, fr in enumerate(frames)), frames[:3])
     check('the status does not end at the short motion\'s end (frame 14): it runs 237 frames on', ends == [], ends)
-    check('the bomb made at his frame 75 (ArticleModule generate 0), shot into its script at 76 (0x2713, 0, 2)',
-          arts == [(75, (0x2710, 0)), (76, (0x2713, 0, 2))], arts)
+    check('the bomb made at his frame 75 (ArticleModule generate 0), shot at 76 with the game\'s shot (0x2719, 0: '
+          'ACMD Set_ExAnchored_Article_Action, vanilla Lucario\'s SpecialNShoot): let go of his hand',
+          arts == [(75, (0x2710, 0)), (76, (0x2719, 0))], arts)
+    check('...never a bare status request (0x2713: v1.2\'s bomb stayed anchored to his hand, never thrown, removed '
+          'at the move\'s end)', not any(a[0] == 0x2713 for _n, a in arts), arts)
     check('he turns toward the nearest opponent behind him (every 8 frames) until the throw (179), not after',
           turns and all(t % 8 == 0 and t < 179 for t in turns), turns[:5])
     check('the rise: 46 units over his start by frame 72 (XV2\'s root), ~43 at the end', 40.0 < body.y < 47.0,
@@ -1070,13 +1403,31 @@ def acmd_tests(pkg):
     check('Spirit Bomb flying (VAR_0 2, the hitbox\'s block): visible (v1: no effects, the ball invisible)',
           hbs(gl[2.0]) and [c for c in el[2.0] if c.name == 'External_Graphic'])
     le = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucario/script/animcmd/body/effect.bin')).scripts
-    for n in ('SpecialNStart', 'SpecialAirNStart', 'SpecialNHold'):
+    aura_ids = None
+    for n in ('SpecialNStart', 'SpecialAirNStart'):
         eg_ = [c for c in le[acmd.crc(n)] if c.name == 'External_Graphic' and c.params[0] >> 16 == 0x31E and
                (c.params[0] & 0xFFFF) >= 0x20]
         syn = acmd.INFO[eg_[0].ident]['syntax'] if eg_ else []
-        check('Lucario\'s %s: XV2\'s aura round his middle (Y 8 over bone 0, his feet; sizes 2 / 1)' % n,
-              len(eg_) == 2 and all(c.params[syn.index('Y')] == 8.0 for c in eg_) and
-              [c.params[syn.index('Size')] for c in eg_] == [2.0, 1.0], [c.params for c in eg_])
+        aura_ids = [c.params[0] for c in eg_]
+        check('v1.3: Lucario\'s %s: XV2\'s aura and fire on his right hand (RHandN 0x14, XV2\'s b_R_Hand) at XV2\'s '
+              'scales 0.5 / 0.6 (v1.2: round his middle at 2 / 1, "lodged in his core")' % n,
+              len(eg_) == 2 and all(c.params[1] == 0x14 and c.params[syn.index('Y')] == 0.0 for c in eg_) and
+              [round(c.params[syn.index('Size')], 3) for c in eg_] == [0.5, 0.6], [c.params for c in eg_])
+    def egs(n):
+        return [c.params[0] for c in le.get(acmd.crc(n)) or [] if c.name == 'External_Graphic']
+    check('v1.3: the aura started once (Start), not again in Hold (v1.2: two of each)',
+          not [g for g in egs('SpecialNHold') if g in aura_ids], egs('SpecialNHold'))
+    kills = lambda n: [c.params[0] for c in le.get(acmd.crc(n)) or [] if c.name.startswith('Terminate_Graphic')]
+    check('v1.3: the shot ends it (SpecialNShoot / SpecialAirNShoot: both terminated)',
+          all(set(aura_ids) <= set(kills(n)) for n in ('SpecialNShoot', 'SpecialAirNShoot')),
+          (kills('SpecialNShoot'), kills('SpecialAirNShoot')))
+    check('v1.3: no Aura Sphere ball (0x31E001F) at full charge (SpecialNMax: the "regular aura sphere on full '
+          'charge")', 0x31E001F not in egs('SpecialNMax') + egs('SpecialAirNMax'),
+          (egs('SpecialNMax'), egs('SpecialAirNMax')))
+    src = open(os.path.join(ROOT, 'fighters', 'lucario', 'lucario.c')).read()
+    check('v1.3: his MSC\'s aura ids are the ACMD\'s (SB_AURA / SB_FIRE)', aura_ids == [
+        int(re.search(r'#define SB_AURA (0x[0-9a-f]+)', src).group(1), 16),
+        int(re.search(r'#define SB_FIRE (0x[0-9a-f]+)', src).group(1), 16)], aura_ids)
     lb = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucario/script/animcmd/body/game.bin'))
     sc = lb.scripts[acmd.crc('SpecialNShoot')]
     check('Lucario\'s SpecialNShoot: the release at frame 9', sc[0].params[0] == 9.0)
@@ -1316,6 +1667,7 @@ def motion_tests(mdir, vdir):
     pacs (his motion table's keys: the RPX's kind 0x3D table names the same FitLucarioBody...SpecialNStart files)"""
     import omo
     print('--- Mega Lucario\'s Super Spirit Bomb animation (the pacs)')
+    lucario = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(mdir))), 'lucario', 'motion', 'body')
     for part in ('main', 'lhand', 'rhand'):
         got = {n: omo.Omo(d).frames for n, d in omo.pac_read(os.path.join(mdir, part + '.pac'))}
         van = {n: omo.Omo(d).frames for n, d in omo.pac_read(os.path.join(vdir, part + '.pac'))}
@@ -1325,6 +1677,31 @@ def motion_tests(mdir, vdir):
                 part, m, want[0] if want else '?', van.get(want[0]) if want else '?'),
                 len(want) == 1 and got.get(want[0]) == 238, {n: f for n, f in got.items() if m in n})
         check('%s.pac: every vanilla entry kept (%d)' % (part, len(van)), set(van) <= set(got), set(van) - set(got))
+    # v1.3 ("stiffer than it should be"): the right hand's fingers curl as XV2's (v1: no rotation track, the vanilla
+    # Start has none: the hand flat and still), for both forms; Lucario's tail and swing helpers move (v1: rest)
+    def moving(pac, motion, names):
+        e = {n: omo.Omo(d) for n, d in omo.pac_read(pac)}
+        o = [v for n, v in e.items() if n.endswith('D00' + motion + '.omo')][0]
+        out = []
+        for nd in o.nodes:
+            if names is None or nd[1] in names:
+                qs = [o.sample(nd[1], f)[1] for f in range(o.frames)]
+                out.append(max(2 * math.degrees(math.acos(min(1.0, abs(sum(a * b for a, b in zip(qs[0], q))))))
+                               for q in qs))
+        return out
+    fing = {0x6A235803, 0xF37522B5, 0xB8A0EB7B}       # RIndex1N, RMiddle1N, RRing1N (both forms' model.vbn)
+    for d, label in ((mdir, 'Mega Lucario'), (lucario, 'Lucario')):
+        for m in ('SpecialNStart', 'SpecialAirNStart'):
+            if os.path.exists(os.path.join(d, 'rhand.pac')):
+                mv = moving(os.path.join(d, 'rhand.pac'), m, fing)
+                check('v1.3: %s %s: the right hand\'s fingers move (XV2\'s curls: %s degrees; v1 none)' % (
+                    label, m, [round(x) for x in mv]), len(mv) == 3 and min(mv) > 20, mv)
+    if os.path.exists(os.path.join(lucario, 'lucariopt2.pac')):
+        for m in ('SpecialNStart', 'SpecialNHold', 'SpecialNMax', 'SpecialNShoot'):
+            mv = moving(os.path.join(lucario, 'lucariopt2.pac'), m, None)
+            sw = moving(os.path.join(lucario, 'lucariosw1.pac'), m, None)
+            check('v1.3: Lucario %s: his tail and swing helpers move (vanilla\'s own, stretched; the tail up to %d '
+                  'degrees; v1 still)' % (m, max(mv)), max(mv) > 5 and max(sw) > 1, (mv, sw))
 
 
 def main():
@@ -1352,6 +1729,7 @@ def main():
     ssb_tests(built['lucariom'][1])
     lucario_tests(built['lucario'][0])
     mega_tests(built['lucariom'][0])
+    ssb_coupled_checks(built)
     lucario_unaffected(built['lucario'][0])
     msc_sound_tests()
     if pkg:

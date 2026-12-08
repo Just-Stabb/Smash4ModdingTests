@@ -38316,7 +38316,11 @@ void ssb_frame()
     }
     if (ssb_n == (int)SSB_GEN_AT + 1)
     {
-        ArticleModule(0x2713, 0, 0x2);  // into its own script (status 2: weapons/auraball.c ssb_shoot_main)
+        // v1.3: the shot itself (op 0x2719: ACMD Set_ExAnchored_Article_Action, vanilla Lucario's SpecialNShoot
+        // frame 6; Greninja's vanilla MSC shot): it lets the bomb go from his hand (status 2: weapons/auraball.c
+        // ssb_shoot_main). v1.2's 0x2713 was only a status request: the bomb stayed anchored to his hand (placed
+        // there by the game each frame, never thrown) and was removed with him leaving the move.
+        ArticleModule(0x2719, 0);
     }
     if (ssb_lifted == 0 && f >= SSB_LIFT_AT)
     {

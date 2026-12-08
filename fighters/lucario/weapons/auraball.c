@@ -717,18 +717,22 @@ void func_61()
 // Hold / Max / Shoot) or whose status is one of them, wherever he is; asked again in statuses 1 and 2 (sb_retry: a
 // stored full charge goes 0 -> 2); a Kirby nearer than him within 20 units: Kirby's copy, vanilla):
 //   - in his hand (status 1, sb_phase 0) the charge grows at 1 / SB_SLOW a frame (Lucario's 112-frame charge), no
-//     hitbox (VAR_0 = 1: its ACMD's hand block has none);
+//     hitbox (VAR_0 = 1: its ACMD's hand block has none); v1.3: his own charge whenever he tells it (his VAR_29 =
+//     charge + 1, SLOTn_SHARED_5: lucario.c sb_tell_charge), so the ball's never runs apart from his;
 //   - the shot (status 2 main) takes it back into status 1 (sb_phase 1: the native hit method never removes a status
 //     0 / 1 auraball, so it multi-hits and latches): its stage from the charge, flying straight ahead (no angle),
 //     its own speed / size / hits by stage, scaled by the aura as Aura Sphere is (power: the native per-frame aura
 //     x 0.69, kept; size: the shot's own scale; speed: SB_AURA_SPEED);
 //   - tracking (vertical only): from SB_TRACK_X(stage) units of X from the release, it turns up / down toward the
 //     nearest opponent at SB_TURN(stage) a frame;
-//   - a hit latches it (sb_phase 2): it stops, holds the fighter it hit at its centre (their hitstun kept), lifts
+//   - a hit that struck a fighter (v1.3: sb_struck, a damage status or hitstun, looked for SB_PEND frames: a hit on an
+//     invincible / intangible one, connected with nobody struck, does not) latches it (sb_phase 2): it stops, holds the fighter it hit at its centre (their hitstun kept), lifts
 //     SB_LIFT(stage) a hit, SB_HITS(stage) - 1 small hits (Rehit SB_REHIT), then the final hit (sb_phase 3: the ball
 //     and its hitbox x SB_FINAL_GROW, 87 degrees, the stage's hitstun), detached, then it bursts (sb_phase 4);
-//   - a shield: one small hit, then it vanishes with a small burst (sb_phase 5); an absorber takes it; a wall, or its
-//     SB_LIFE frames, ends it (sb_phase 6).
+//   - a shield: one small hit, then it vanishes with a small burst (sb_phase 5); v1.3: solid ground, a wall or a
+//     ceiling in its way (sb_terrain: the game's line test, Line_Test's MSC variables, passable platforms left out)
+//     the same, placed short of it; an absorber takes it; the native wall check, or its SB_LIFE frames, ends it
+//     (sb_phase 6).
 // Anything else (Kirby's copy of the move: kind 8) runs the vanilla scripts (sb_mode 0, VAR_0 0).
 // The ACMD (tools/lucario_spiritbomb_build.py): motions 4 and 5 in turn, a phase each (sb_play), each block making
 // its whole look after ending the others and Aura Sphere's own (0x31E0012 / 0x31E000F); it reads VAR_0 (what it is doing), VAR_1 (its hitbox radius, |FOLLOW),
@@ -754,6 +758,15 @@ void func_61()
 #define SB_VAR_DMG 0x0f000302       // VAR_2
 #define SB_VAR_FIN 0x0f000303       // VAR_3
 #define SB_VAR_LV 0x0f000304        // VAR_4
+#define SB_LINE_X0 0x0f0003d0      // v1.3: Line_Test's MSC variables (exe_v46v_line: docs/acmd-extra-commands.md)
+#define SB_LINE_Y0 0x0f0003d1
+#define SB_LINE_X1 0x0f0003d2
+#define SB_LINE_Y1 0x0f0003d3
+#define SB_LINE_TEST 0x0f0003d4     // write Space + 2 x Floors (3: world, platforms left out); read 1 met / 0
+#define SB_LINE_HX 0x0f0003d6
+#define SB_LINE_HY 0x0f0003d7
+#define SB_PEND 4                   // v1.3: frames after a connected hit to find the fighter it struck
+#define SB_SH_CHARGE 0x5            // v1.3: Lucario's VAR_29 (SLOTn_SHARED_5): his charge + 1 (0: not told)
 #define SB_SH_ON 0x6                // v1.2: Lucario's VAR_30 (SLOTn_SHARED_6): 1 while in his neutral special
 #define SB_KIRBY 8                  // Kirby: his copy of the move makes this ball too (vanilla)
 #define SB_KIRBY_D2 400.0f          //   a Kirby this near (20 units, squared) and nearer than the Lucario: his
@@ -775,6 +788,9 @@ int sb_mot;         // v1.2: the motion played last (4 / 5: each phase a real mo
 float sb_x0;        // the release's X
 float sb_vx;        // speed along X (world)
 float sb_vy;
+int sb_pend;        // v1.3: frames left to find who its connected hit struck
+float sb_hx;        // v1.3: where the stage stopped it (sb_terrain)
+float sb_hy;
 float sb_scale;     // the ball's scale (the shot's x SB_BALL)
 float sb_ty;        // where the ball rises to (latched)
 float sb_pre;       // its scale before the final hit
@@ -1016,6 +1032,7 @@ void sb_reset()
     sb_life = 0;
     sb_hits = 0;
     sb_victim = 0xffffffff;
+    sb_pend = 0;
     sb_since = 0;
     sb_c0 = 0;
     sb_ht = 0;
@@ -1092,9 +1109,20 @@ void sb_hand_loop()
 {
     int c;
     int cmax;
+    float told;
     sb_ht += 1;
     cmax = WorkModule(0x6, 0x1000000b);
     c = sb_c0 + (int)((float)sb_ht / SB_SLOW);
+    // v1.3: his own charge when he tells it (his VAR_29 = the charge + 1: lucario.c sb_tell_charge), so the ball's
+    // never runs apart from his (a ball made with its own count from 0, or after a landing, a cancel)
+    if (sb_owner >= 0)
+    {
+        told = WorkModuleF(0, 0x0f000340 + 0x8 * sb_owner + SB_SH_CHARGE);
+        if (told >= 1.0f)
+        {
+            c = (int)(told - 1.0f + 0.001f);
+        }
+    }
     if (c > cmax)
     {
         c = cmax;
@@ -1129,6 +1157,7 @@ void sb_shoot_main()
     sb_life = 0;
     sb_hits = 0;
     sb_victim = 0xffffffff;
+    sb_pend = 0;
     sb_set_phase(0x1);
     StatusModule(0x3, 0x1, 0);
 }
@@ -1156,7 +1185,16 @@ void sb_track()
     sb_vy = sb_vy + sb_clamp(want - sb_vy, -turn, turn);
 }
 
-// the fighter hit: the nearest one (not Lucario) to its centre within its radius + 25
+// v1.3: struck by a hit: in a damage status (Damage 0x45 - 0x4C: a hit's own) or with hitstun left. An invincible or
+// intangible fighter a hitbox touches is neither (no hit taken)
+int sb_struck(int s)
+{
+    float st;
+    st = WorkModuleF(0, 0x0f0000ba + 0x8 * s);
+    return st >= 69.0f && st <= 76.0f || WorkModuleF(0, 0x0f000058 + 0x8 * s) > 0;
+}
+
+// the fighter hit: the nearest one (not Lucario) struck (v1.3) to its centre within its radius + 25
 int sb_hit_slot()
 {
     int s;
@@ -1172,7 +1210,7 @@ int sb_hit_slot()
     s = 0;
     while (s < 0x8)
     {
-        if (s != sb_owner && sb_alive(s))
+        if (s != sb_owner && sb_alive(s) && sb_struck(s))
         {
             dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1);
             dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) + 8.0f - PostureModuleF(0x2);
@@ -1193,9 +1231,9 @@ void sb_hold_victim()
 {
     int s;
     s = sb_victim;
-    if (s < 0 || !sb_alive(s))
+    if (s < 0 || !sb_alive(s) || !sb_struck(s))
     {
-        return;
+        return;                                         // v1.3: never carries one no hit holds (invincible)
     }
     WorkModule(0, PostureModuleF(0x1), 0x0f000020 + 0x4 * s);
     WorkModule(0, PostureModuleF(0x2) - 8.0f, 0x0f000021 + 0x4 * s);
@@ -1203,6 +1241,60 @@ void sb_hold_victim()
     {
         WorkModule(0, SB_HOLD_STUN, 0x0f000058 + 0x8 * s);
     }
+}
+
+// v1.3: the stage between it and its next place (its speed, plus half its radius ahead): the game's own line test
+// (Line_Test's MSC variables, exe_v46v_line and later: docs/acmd-extra-commands.md "Line_Test"; world space, the
+// passable platforms left out: LINE_TEST = 1 + 2). Met: 1, the point backed off along the way by half its radius
+// (sb_hx / sb_hy). An executable without it reads 0: never met (it then passes, as v1.2)
+int sb_terrain(float x, float y)
+{
+    float d;
+    float r;
+    float ux;
+    float uy;
+    d = sb_sqrt(sb_vx * sb_vx + sb_vy * sb_vy);
+    if (d < 0.001f)
+    {
+        return 0;
+    }
+    ux = sb_vx / d;
+    uy = sb_vy / d;
+    r = SB_R0 * sb_scale * 0.5f;
+    WorkModule(0, x, SB_LINE_X0);
+    WorkModule(0, y, SB_LINE_Y0);
+    WorkModule(0, x + sb_vx + ux * r, SB_LINE_X1);
+    WorkModule(0, y + sb_vy + uy * r, SB_LINE_Y1);
+    WorkModule(0, 3.0f, SB_LINE_TEST);
+    if (WorkModuleF(0, SB_LINE_TEST) == 0)
+    {
+        return 0;
+    }
+    sb_hx = WorkModuleF(0, SB_LINE_HX) - ux * r;
+    sb_hy = WorkModuleF(0, SB_LINE_HY) - uy * r;
+    return 0x1;
+}
+
+float sb_sqrt(float v)
+{
+    float g;
+    int k;
+    if (v <= 0)
+    {
+        return 0;
+    }
+    g = v;
+    if (g < 1.0f)
+    {
+        g = 1.0f;
+    }
+    k = 0;
+    while (k < 20)
+    {
+        g = 0.5f * (g + v / g);
+        k += 1;
+    }
+    return g;
 }
 
 void sb_end(int ph, float mode)
@@ -1237,23 +1329,35 @@ void sb_loop()
     if (sb_phase == 0x1)
     {
         sb_life += 1;
+        // v1.3: it latches only on a fighter its hit really struck (sb_struck: in a damage status or hitstun, near
+        // it); a hit on an invincible / intangible one (connected, nobody struck) does not: it flies on, looking a
+        // few frames more (SB_PEND: the victim's status shift can come a frame late)
         if (AttackModule(0x2726, 0x2))
         {
-            SoundModule(0x2710, SB_SE_HIT);
+            sb_pend = SB_PEND;
+        }
+        if (sb_pend > 0)
+        {
+            sb_pend -= 1;
             sb_victim = sb_hit_slot();
-            sb_hits = 0x1;
-            sb_since = 0;
-            sb_vx = 0;
-            sb_vy = 0;
-            sb_set_phase(0x2);
-            sb_ty = y + sb_lift_of(sb_lv);
-            sb_hold_victim();
-            sb_place(x, y);
-            if (sb_hits_of(sb_lv) - 0x1 <= sb_hits)
+            if (sb_victim >= 0)
             {
-                sb_final();
+                sb_pend = 0;
+                SoundModule(0x2710, SB_SE_HIT);
+                sb_hits = 0x1;
+                sb_since = 0;
+                sb_vx = 0;
+                sb_vy = 0;
+                sb_set_phase(0x2);
+                sb_ty = y + sb_lift_of(sb_lv);
+                sb_hold_victim();
+                sb_place(x, y);
+                if (sb_hits_of(sb_lv) - 0x1 <= sb_hits)
+                {
+                    sb_final();
+                }
+                return;
             }
-            return;
         }
         if (AttackModule(0x2726, 0x4))
         {
@@ -1268,6 +1372,15 @@ void sb_loop()
             return;
         }
         sb_track();
+        if (sb_terrain(x, y))
+        {
+            // v1.3: a wall, the floor or a ceiling (solid ground; platforms passed): it ends there as on a shield,
+            // its small pop (VAR_0 5), gone, no final hit
+            SoundModule(0x2714, SB_SE_SHOT);
+            sb_end(0x5, 5.0f);
+            sb_place(sb_hx, sb_hy);
+            return;
+        }
         sb_place(x + sb_vx, y + sb_vy);
         return;
     }

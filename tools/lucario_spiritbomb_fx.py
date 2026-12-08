@@ -83,6 +83,60 @@ def _sanitize_long(orig):
     return run
 
 
+# v1.3: Super Spirit Bomb's models are drawn round their own centre (XV2 draws Gkd_Cor round the user's head bone with
+# its ALL bone 3.3 m down and 3.7 m back: in Smash 4, on the bomb's bone 0, that put the sphere 24 units below and 28
+# behind the bomb, the user's clip). RECENTRE: the models whose root (TopN) gets a translation each frame that puts
+# their biggest mesh's centre on the origin; their full radius (for the ACMD's sizes) goes into spiritbomb_fx.json
+RECENTRE = ('Gkd_Cor', 'Gkd_Shot', 'Gkd_End', 'Gkd_Hit')
+
+
+def mesh_extents(model_dir):
+    """[(frame, [(mesh name, centre xyz, radius)])] of an effect model folder, its meshes through its animation"""
+    import numpy as np
+    import nud
+    import omo
+    bones = omo.vbn_read(os.path.join(model_dir, 'model.vbn'))
+    o = omo.Omo(open(os.path.join(model_dir, 'model.omo'), 'rb').read())
+    ms = nud.read(os.path.join(model_dir, 'model.nud'))
+    out = []
+    for fr in range(o.frames):
+        w = omo.world(o, bones, fr)
+        row = []
+        for m in ms:
+            mat = np.array(w[bones[m.bone][0]])
+            pts = np.array(m.polygons[0].pos)[:, :3]
+            q = (np.c_[pts, np.ones(len(pts))] @ mat.T)[:, :3]
+            c = q.mean(0)
+            row.append((m.name, [float(x) for x in c], float(np.linalg.norm(q - c, axis=1).max())))
+        out.append((fr, row))
+    return out
+
+
+def recentre(model_dir):
+    """TopN translated each frame by minus its biggest mesh's centre (a mesh scaled to nothing: the last centre kept);
+    returns the biggest radius drawn"""
+    import omo
+    bones = omo.vbn_read(os.path.join(model_dir, 'model.vbn'))
+    path = os.path.join(model_dir, 'model.omo')
+    o = omo.Omo(open(path, 'rb').read())
+    h = bones[0][2]
+    assert bones[0][0] == 'TopN' and not 0 <= bones[0][1] < len(bones)          # the root
+    ext = mesh_extents(model_dir)
+    pos, rot, scl, last, rmax = [], [], [], (0.0, 0.0, 0.0), 0.0
+    for fr, row in ext:
+        _n, c, r = max(row, key=lambda t: t[2])
+        if r > 1e-3:
+            last = c
+        rmax = max(rmax, r)
+        p0, q0, s0 = o.sample(h, fr) or ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))
+        pos.append(tuple(p0[k] - last[k] for k in range(3)))       # TopN's translation is in the world: a shift
+        rot.append(tuple(q0))
+        scl.append(tuple(s0))
+    omo.set_node(o, h, pos=pos, rot=rot, scl=scl)
+    open(path, 'wb').write(o.encode())
+    return rmax
+
+
 def convert(skills, effect_dir, out_dir, mario_ptcl, hdr='glare'):
     import efc
     import ptcl
@@ -137,12 +191,18 @@ def convert(skills, effect_dir, out_dir, mario_ptcl, hdr='glare'):
             r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'xv2_to_nud.py'), skill_dir, name,
                                 os.path.join(dst, 'model'), '--prefix', mprefix, '--tex-base',
                                 hex(TEX_BASE + 0x10 * k_model), '--plain', '1', '--scale', str(FX.UNIT),
+                                # v1.3: XV2's MTN colour lerp(MatCol2, MatCol1, tex) (v1-v1.2's MatCol1 x MatCol2 was
+                                # 0 for Gkd_Bas / Bom / Plm: the black sphere), the brightest drawn channel at
+                                # FX.HDR_CAP (SSB's x8 GlareCol tint: the flat saturated cyan blob), each model's
+                                # textures its own IDs (SbBas / SbBom shared 0x151EF010 / 11)
+                                '--matcol', 'lerp', '--gain-cap', str(FX.HDR_CAP), '--tex-exact', '1',
                                 '--tint', ';'.join('%s=%g,%g,%g' % ((m,) + t) for m, t in tints.items())],
                                capture_output=True, text=True)
             if r.returncode != 0:
                 mdoc[name + '.emo'] = {'left_out': 'xv2_to_nud: ' + (r.stderr or r.stdout)[-300:]}
                 continue
             folder = mprefix + name.split('_', 1)[1]
+            radius = recentre(os.path.join(dst, 'model', folder)) if name in RECENTRE else None
             r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'xv2_to_nud.py'), 'verify',
                                 os.path.join(dst, 'model', folder)], capture_output=True, text=True)
             assert r.returncode == 0, (r.stdout + r.stderr)[-2000:]
@@ -152,6 +212,8 @@ def convert(skills, effect_dir, out_dir, mario_ptcl, hdr='glare'):
             idx = e.add(0, folder)
             mdoc[name + '.emo'] = {'folder': folder, 'efc': idx, 'id': '0x%08X' % ((BANK << 16) | idx),
                                    'tex_base': '0x%08X' % (TEX_BASE + 0x10 * k_model), 'tint': tints}
+            if radius is not None:
+                mdoc[name + '.emo'].update(recentred=True, radius=round(radius, 3))
             k_model += 1
         doc['skills'][key] = {'dir': os.path.basename(os.path.normpath(skill_dir)), 'sets': sets, 'models': mdoc,
                               'skipped': log, 'emitter_notes': notes, 'thinned': list(LONG_NOTES)}
