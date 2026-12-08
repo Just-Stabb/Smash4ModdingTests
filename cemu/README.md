@@ -4834,6 +4834,12 @@ Checked here:
   palette's age, and the next suspect is the per-bone volatile buffers' GPU side or the body's +0x44 source, not looked at here);
   whether the wait helps (N9A against N9B) and what it costs (the "ms" in the waits).
 
+Built with MSVC on Actions: run 48173894417 (commit 3699ea0; every step passed), artifact 16225905322 (`cemu-smash4-windows-x64`,
+sha256 `4dc86c51b3f260ac79ec7772d22988b8e103090eac8e6e253d3415c31d616e3b`, sha1 of the zip `132affc58b1909678340bf283776f121c05b50df`).
+Checked: `patches-applied.txt` ends with `0141-smash4-face-palettes.patch`, `built-from-commit.txt` says 3699ea0,
+`bats-included.txt` lists `N9A_*` / `N9B_*` / `N9C_*` (the same bytes as `cemu/phase3/`), `Cemu.exe` carries the hello's `0101-0141`
+and the 0141 settings.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0141), fix conflicts,
