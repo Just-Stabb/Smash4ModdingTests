@@ -11232,6 +11232,80 @@
 "Kinds",
 "From"
 ]
+},
+"721AFDAB": {
+"size": 3,
+"name": "Trail_Stop",
+"format": [
+0,
+0
+],
+"syntax": [
+"ID",
+"FadeTime"
+]
+},
+"FCB475BD": {
+"size": 28,
+"name": "Trail_Start",
+"format": [
+0,
+0,
+0,
+0,
+0,
+1,
+1,
+1,
+0,
+1,
+1,
+1,
+0,
+0,
+0,
+1,
+1,
+1,
+1,
+1,
+1,
+1,
+0,
+0,
+0,
+0,
+0
+],
+"syntax": [
+"ID",
+"Texture1",
+"Texture2",
+"BlurLength",
+"Bone1",
+"X1",
+"Y1",
+"Z1",
+"Bone2",
+"X2",
+"Y2",
+"Z2",
+"Terminate",
+"Graphic",
+"Bone3",
+"X",
+"Y",
+"Z",
+"RotX",
+"RotY",
+"RotZ",
+"Size",
+"TrailMode",
+"Axis",
+"Unused",
+"BlendMode",
+"Shader"
+]
 }
 }
 }

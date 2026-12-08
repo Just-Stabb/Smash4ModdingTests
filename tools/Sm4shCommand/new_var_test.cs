@@ -85,10 +85,10 @@ class NvTest
         var errors = new List<string>();
         int n = ACMD_INFO.OverrideInfo(args[0], errors);
         Check("Events.cfg loads with no errors", string.Join("; ", errors), "");
-        Check("commands", ACMD_INFO.CMD_NAMES.Count, 645);   // v1.7.42: + Got_Hit_Check, Got_Hit_Get, Got_Hit_Reset; v1.7.41: + Hitbox_KB_Weight, Throw_KB_Weight; v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit and the Extra commands' two KB forms; v1.7.35: + Effect_Loop; v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.4.12: + Position_Place, Position_Offset_Get; v1.4.13: + Buffer_Clear, Buffer_Set; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
+        Check("commands", ACMD_INFO.CMD_NAMES.Count, 647);   // v1.7.43: + Trail_Start, Trail_Stop; v1.7.42: + Got_Hit_Check, Got_Hit_Get, Got_Hit_Reset; v1.7.41: + Hitbox_KB_Weight, Throw_KB_Weight; v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit and the Extra commands' two KB forms; v1.7.35: + Effect_Loop; v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.4.12: + Position_Place, Position_Offset_Get; v1.4.13: + Buffer_Clear, Buffer_Set; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
         Check("New_Var known: size 11, group", ACMD_INFO.CMD_SIZES[FighterVariable.NewVarIdent] + " " +
               ACMD_INFO.GetCategory(FighterVariable.NewVarIdent), "11 New Commands / Variables");
-        Check("commands with help", ACMD_INFO.CMD_HELP.Count, 68);       // v1.7.42: + Got_Hit_Check, Got_Hit_Get, Got_Hit_Reset; v1.7.41: + Hitbox_KB_Weight, Throw_KB_Weight; v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit, the two KB forms (the Extra commands' help); v1.7.35: + Effect_Loop; Cementoss v2: + Float_Var_Compare, SET_FLOAT (the CEM_* variables); v1.7.32: + Sound_Effect, Transient_Sound_Effect, Stop_Sound_Effect (sound ids); v1.7.31: + Sword_Glow, Sword_Glow2 (their new trail texture ids); v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
+        Check("commands with help", ACMD_INFO.CMD_HELP.Count, 70);       // v1.7.43: + Trail_Start, Trail_Stop (Motion_Get's replaced); v1.7.42: + Got_Hit_Check, Got_Hit_Get, Got_Hit_Reset; v1.7.41: + Hitbox_KB_Weight, Throw_KB_Weight; v1.7.40: + Status_Set_Hold; v1.7.36: + Hitbox_KB_Limit, the two KB forms (the Extra commands' help); v1.7.35: + Effect_Loop; Cementoss v2: + Float_Var_Compare, SET_FLOAT (the CEM_* variables); v1.7.32: + Sound_Effect, Transient_Sound_Effect, Stop_Sound_Effect (sound ids); v1.7.31: + Sword_Glow, Sword_Glow2 (their new trail texture ids); v1.7.14: + Outline_Shell; v1.7.13: + Outline_Set, Mesh_Visibility; v1.7.12: + Screen_Invert; v1.7.0: + Time_Scale, Target_Time_Scale, Stage_Freeze; v1.7.3: + Line_Test; v1.7.4: + Var_Reset_Set; v1.7.5: + Hitbox_Hold; v1.7.6: + Effect_Camera
         Check("group help blocks", ACMD_INFO.GROUP_HELP.Count, 11);      // v1.7.0: + New Commands / Time & stage; v1.7.6: + New Commands / Effects
         LoadAliases(args[1]);
         Check("aliases loaded", FighterVariable.AliasCount > 500, true);
@@ -339,6 +339,18 @@ class NvTest
               (Hex(Bytes(Compile(s.Deserialize()))) == Hex(Bytes(s))), "00000000 True");
         foreach (var id in new uint[] { 0xE7D4FE23, 0x68451C3B, 0x8BC7ED7D })
             Check(ACMD_INFO.CMD_NAMES[id] + ": New Commands / Hitboxes & hits", ACMD_INFO.GetCategory(id), "New Commands / Hitboxes & hits");
+
+        // ---- v1.7.43 (motion_trail v1): Trail_Start(ID + Sword_Glow's 26) / Trail_Stop(ID, FadeTime), Motion_Get's new targets
+        s = Compile("Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, " +
+                    "Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, " +
+                    "Unused=0, BlendMode=0xB, Shader=1)\nTrail_Stop(ID=-1, FadeTime=8)\nMotion_Get(Target=104, What=1, Variable=VAR_4)");
+        string th = Hex(Bytes(s));
+        Check("Trail_Start: 28 words (CRC 0xFCB475BD, the ID, Sword_Glow's 26: Y1 a float); Trail_Stop: 3 (-1, 8); Motion_Get 104",
+              th.Substring(0, 8) + " " + th.Substring(8, 8) + " " + th.Substring(8 * 7, 8) + " " + th.Substring(8 * 28, 8 * 3) + " " + th.Substring(8 * 31, 8 * 2),
+              "FCB475BD 00000001 3DCCCCCD 721AFDABFFFFFFFF00000008 4BD9E69A00000068");
+        Check("Trail_Start / Trail_Stop / Motion_Get 104 round-trip", Hex(Bytes(Compile(s.Deserialize()))), th);
+        foreach (var id in new uint[] { 0xFCB475BD, 0x721AFDAB })
+            Check(ACMD_INFO.CMD_NAMES[id] + ": New Commands / Effects", ACMD_INFO.GetCategory(id), "New Commands / Effects");
 
         // ---- every new command's examples compile, and come back the same after decompile -> compile
         foreach (var kv in ACMD_INFO.CMD_EXAMPLE.Where(x => ACMD_INFO.GetCategory(x.Key).StartsWith("New Commands")))

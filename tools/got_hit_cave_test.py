@@ -45,6 +45,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import got_hit_cave as G  # noqa: E402
+import exe_layout as XL  # noqa: E402
 import kind_expand as K  # noqa: E402
 import line_test_cave as LT  # noqa: E402
 from kind_expand_test import Emu, REGS, STACK  # noqa: E402
@@ -274,7 +275,17 @@ def main():
     exe, base = sys.argv[1], sys.argv[2]
     img, bimg = K.Image(exe), K.Image(base)
     words, L, s = G.build(bimg.w)
-    check('the patched file holds the builder\'s words over BASE', [hex(a) for a, w in sorted(words.items()) if img.w(a) != w], [])
+    import motion_trail_cave as MT     # a later cave chained in front (motion_trail v1): its words, and only those
+    later = {}
+    if MT.present(img.w):
+        mlo, mhi = XL.span('motion_trail')
+        for a in (s['lk_none'], s['s1'], s['s2'], s['f'], G.WM_RESET):
+            w = img.w(a)
+            if w >> 26 == 18 and (mlo <= LT.bdecode(a, w) < mhi or LT.bdecode(a, w) == MT.MT_TRAMP):
+                later[a] = w
+    check('the patched file holds the builder\'s words over BASE%s' % (
+          ' (motion_trail chained in front at %s)' % ' '.join('0x%08X' % a for a in sorted(later)) if later else ''),
+          [hex(a) for a, w in sorted(words.items()) if img.w(a) != w and a not in later], [])
     check('BASE: the hooked words the game\'s (damage, invincible, shield, pass beq)',
           [hex(bimg.w(a)) for a in sorted(G.ORIGINAL)], [hex(G.ORIGINAL[a]) for a in sorted(G.ORIGINAL)])
     check('BASE: status / frame / set-up words a cave\'s b (var_reset vr_chg, acmd_ext apc_fhook, var_reset vr_wmreset)',
@@ -341,8 +352,16 @@ def main():
     check('every command BASE knows (%d) keeps its index' % len(known_idx),
           [hex(c) for c, i in known_idx.items() if lookup(e, c) != i], [])
     news = sorted(c for c, i in known_idx.items() if i >= COUNT)
-    check('... the earlier caves\' commands (%d) their sizes and handlers' % len(news),
-          [hex(c) for c in news if (size_of(e, c, BUF), fetch(e, known_idx[c])) != (size_of(om, c, obuf), fetch(om, known_idx[c]))], [])
+    wrapped = {}                        # motion_trail v1: Motion_Get's handler is its mg_wrap (on to h_mget)
+    if later:
+        mlo, mhi = XL.span('motion_trail')
+        mg = G.crc('Motion_Get')
+        if mg in known_idx and mlo <= fetch(e, known_idx[mg]) < mhi:
+            wrapped[mg] = fetch(e, known_idx[mg])
+    check('... the earlier caves\' commands (%d) their sizes and handlers%s' % (
+          len(news), ' (Motion_Get\'s: motion_trail\'s mg_wrap 0x%08X)' % wrapped[G.crc('Motion_Get')] if wrapped else ''),
+          [hex(c) for c in news if c not in wrapped and
+           (size_of(e, c, BUF), fetch(e, known_idx[c])) != (size_of(om, c, obuf), fetch(om, known_idx[c]))], [])
     check('... vanilla sizes / handlers', [hex(c) for c, i in pairs[::6] if size_of(e, c, BUF) != size_of(om, c, obuf)
                                            or fetch(e, i) != fetch(om, i)], [])
 

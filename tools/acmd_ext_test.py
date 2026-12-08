@@ -61,22 +61,25 @@ def w32(mu, a, v):
 
 
 def chained_to(mu, at, want):
-    """the word at `at` is `b want`, or a `b` into a later cave's stub (tools/got_hit_cave.py's region, or its
-    trampolines) whose first plain `b` out of it goes on to `want` (a chain: that cave first, then this one's code)"""
+    """the word at `at` is `b want`, or a `b` into a later cave's stub (tools/got_hit_cave.py's or
+    tools/motion_trail_cave.py's region, or their trampolines) whose first plain `b` out of it goes on to `want` (a
+    chain: those caves first, then this one's code)"""
     import exe_layout as XL
-    lo, hi = XL.span('got_hit')
-    for _hop in range(4):
+    spans = [XL.span(n) for n in ('got_hit', 'motion_trail')]
+    for _hop in range(6):
         w = r32(mu, at)
         if w >> 26 != 18 or w & 3:
             return False
         dst = at + ((w & 0x3FFFFFC) - (0x4000000 if w & 0x2000000 else 0))
         if dst == want:
             return True
-        if not (lo <= dst < hi or 0x037EE500 <= dst < 0x037EE520):
+        span = [(lo, hi) for lo, hi in spans if lo <= dst < hi]
+        if not (span or 0x037EE500 <= dst < 0x037EE520):
             return False
         at = dst
-        if lo <= dst < hi:              # its stub: the first plain b out of the region
-            for x in range(dst, dst + 0x80, 4):
+        if span:                        # its stub: the first plain b out of the region
+            lo, hi = span[0]
+            for x in range(dst, dst + 0x200, 4):
                 v = r32(mu, x)
                 if v >> 26 == 18 and not v & 3:
                     t = x + ((v & 0x3FFFFFC) - (0x4000000 if v & 0x2000000 else 0))

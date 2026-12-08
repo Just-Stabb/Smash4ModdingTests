@@ -275,6 +275,21 @@ namespace Sm4shCommand.GUI
             Rerun();
         }
 
+        /// <summary>(v1.7.43) {script hash: animation ID} from the fighter's motion.mtable (null: none): Motion_Get's
+        /// What 0 (the motion kind) in the viewer.</summary>
+        public Dictionary<uint, int> MotionIds
+        {
+            get { return motionIds; }
+            set { motionIds = value; Rerun(); }
+        }
+        Dictionary<uint, int> motionIds;
+
+        int MotionKindOf(uint crc)
+        {
+            int id;
+            return motionIds != null && motionIds.TryGetValue(crc, out id) ? id : -1;
+        }
+
         /// <summary>The game script shown when it was opened for the script being edited (not one
         /// picked through another animation).</summary>
         public uint ScriptCrc { get { return scriptCrc; } }
@@ -807,6 +822,7 @@ namespace Sm4shCommand.GUI
             {
                 ConditionsTrue = ifTrue.Checked, UseFrameSpeed = frameSpeed.Checked, GetScript = getScript, OneShotLife = LifeOf,
                 Others = others, ConditionOverrides = ov, VariableValues = varOverrides,
+                MotionKind = MotionKindOf(currentCrc),
             };
             var runner = make(condOverrides);
             // enough game frames for the whole animation (slowed down by Set_Frame_Duration), or 120

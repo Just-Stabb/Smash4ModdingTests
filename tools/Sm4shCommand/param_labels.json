@@ -7950,7 +7950,7 @@
   ],
   "0": {
    "name": "Target",
-   "desc": "Whose: 0 this object (fighter or article), 1 the nearest opponent, 2 the last fighter this one hit, 3-10 player slots 1-8, 11 the last fighter that hit this one, 12 the fighter this attack hit (exe_v46k: its newest hit, nobody once the attack is over: no fallback). 1, 2, 11 and 12 are found from a fighter's own script.",
+   "desc": "Whose: 0 this object (fighter or article), 1 the nearest opponent, 2 the last fighter this one hit, 3-10 player slots 1-8, 11 the last fighter that hit this one, 12 the fighter this attack hit; motion_trail v1 and later: 13 the owner (an article's fighter, a nested article's parent article; a fighter: itself), 100 + N this object's article N (the newest live one; e.g. 104 = article 4), 200 + N the owner's article N. 1, 2, 11 and 12 are found from a fighter's own script. A 13 / 100+ / 200+ target that is missing gives 0.",
    "confidence": "high"
   },
   "1": {
@@ -7980,15 +7980,53 @@
    "}",
    "",
    "// Example 3 (exe_v46k): Target 12: the motion kind the fighter this attack hit is playing",
-   "Motion_Get(Target=12, What=0, Variable=VAR_0)"
+   "Motion_Get(Target=12, What=0, Variable=VAR_0)",
+   "",
+   "// Example 4 (motion_trail v1): track this fighter's frame in a thread: every frame VAR_3 = the frame; from frame",
+   "// 24 of the animation on, the thread puts out a hitbox once and ends. Flags 1: it reads (the held frame) in hitlag too",
+   "Thread_Start(Offset=0, ID=1, Flags=1){",
+   "    Set_Loop(Iterations=60){",
+   "        Motion_Get(Target=0, What=1, Variable=VAR_3)",
+   "        Float_Var_Compare(Variable=VAR_3, Method=3, Value=24)",
+   "        True(Offset=0){",
+   "            Hitbox(ID=1, Part=0, Bone=0, Damage=6, Angle=361, KBG=100, FKB=0, BKB=40, Size=6, X=0, Y=8, Z=8, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1)",
+   "            WAIT(Frames=2)",
+   "            Remove_Hitbox(ID=1)",
+   "            Thread_Stop(ID=1)",
+   "        }",
+   "        WAIT(Frames=1)",
+   "        Goto(Offset=0)",
+   "    }",
+   "}",
+   "",
+   "// Example 5 (motion_trail v1, Giga Mac): the frame of Platinum (his article 4: 104), the newest one out; 0 when",
+   "// none is out. Past its frame 30: his punch comes out",
+   "Motion_Get(Target=104, What=1, Variable=VAR_4)",
+   "Float_Var_Compare(Variable=VAR_4, Method=5, Value=30)",
+   "True(Offset=0){",
+   "    Hitbox(ID=0, Part=0, Bone=0, Damage=14, Angle=361, KBG=100, FKB=0, BKB=40, Size=8, X=0, Y=8, Z=12, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1)",
+   "}",
+   "",
+   "// Example 6 (motion_trail v1, an article's script, e.g. Platinum's): its owner's (13) motion and frame: only while",
+   "// Giga Mac plays motion 0x5F (his animation ID) and is past its frame 10, the article's hitbox comes out",
+   "Motion_Get(Target=13, What=0, Variable=VAR_5)",
+   "Float_Var_Compare(Variable=VAR_5, Method=0, Value=0x5F)",
+   "True(Offset=0){",
+   "    Motion_Get(Target=13, What=1, Variable=VAR_6)",
+   "    Float_Var_Compare(Variable=VAR_6, Method=5, Value=10)",
+   "    True(Offset=0){",
+   "        Hitbox(ID=0, Part=0, Bone=0, Damage=8, Angle=361, KBG=100, FKB=0, BKB=40, Size=9, X=0, Y=8, Z=0, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=2, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=1)",
+   "    }",
+   "}"
   ],
   "_group": "Animation",
   "_help": [
    "## How it works",
    "Stores what the target's animation is doing in a float variable:",
-   "- What 0: the motion (animation) kind playing (MotionModule(7)): the animation ID, its index in the fighter's motion.mtable (View > Show Animation IDs: 0x5F AttackS4, ...). Numbers are per fighter.",
+   "- What 0: the motion (animation) kind playing (MotionModule(7)): the animation ID, its index in the fighter's motion.mtable (View > Show Animation IDs: 0x5F AttackS4, ...). Numbers are per fighter (an article: its own motion list).",
    "- What 1: its current frame.",
    "- What 2: its rate (speed; 1 = normal).",
+   "- What 3 or more: nothing is written.",
    "",
    "## Target",
    "- 0: this object: the fighter, or the article (projectile) whose script it is.",
@@ -7999,12 +8037,27 @@
    "- 12: the fighter this attack hit (new in exe_v46k): the current attack's newest hit only, with NO fallback: before the attack hits and once it is over, it is nobody (the command does nothing, reads give 0). Target 2 goes on meaning someone after the attack (the fighter whose last attacker is this one, which the game keeps for KO credit and can't be cleared); use 12 when acting on a fighter this attack didn't hit would be wrong.",
    "Targets 1, 2, 11 and 12 are worked out from a fighter's own script; from an article's script they find nobody. A target that isn't there (empty slot, nobody hit yet): the command does nothing and reads give 0.",
    "Changed in exe_v46k: Target 12 works in every command that takes a Target (the input commands too) and has its own variables, ATKHIT_... (0x0F0002C8-0x0F0002FF; docs/position-variables.md). Targets 0-11 are unchanged.",
+   "- 13 (new in motion_trail v1): the owner. From an article's script: the fighter that owns it (a projectile Mario threw: Mario; still Mario after Fox reflects it: the original owner, not the reflector); from a nested article (an article an article made): its parent article. From a fighter's script: the fighter itself. Not the same as Got_Hit_Check's 13 (there always the fighter at the top, its owner's owner for a nested article).",
+   "- 100 + N (new): this object's article N (N is its id in the fighter's article list: 104 = article 4). With several of them out (two fireballs), the newest one. From an article's script: that article's own articles.",
+   "- 200 + N (new): the owner's (13's) article N. From an article: a sibling (Platinum's script reading another of Giga Mac's articles); from a fighter: the same as 100 + N.",
+   "- A 13 / 100+ / 200+ target that isn't there (no such article out, it was removed, no owner) or has no animation (an article with no motion module): the variable gets 0. Note that a real frame or kind can be 0 as well: test the kind (What 0) against the one expected, or keep the article's own flag, when \"not there\" matters. Targets 0-12 are unchanged (a missing one there writes nothing, as before).",
    "",
    "## Where the value goes",
    "Variable is any float variable. The usual choice is this object's own VAR_0-VAR_31 (0x0F000300-0x0F00031F): every object (fighter or article) has its own, they start at 0 and keep their value until the object is set up again (a fighter's KO, a projectile's next shot). Test them with Float_Var_Compare, set them with SET_FLOAT. Floats only: SET_INT and Int_Var_Compare don't work on them, and ADD_FLOAT does nothing in this game (to add, SUB_FLOAT_2 a variable holding the negative step).",
    "",
-   "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
-   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+   "## Tracking a frame in a thread",
+   "- In a Thread_Start block it reads from the thread's object (the fighter or article whose script started it), as the script itself would: Target 0 is that object, 13 its owner, 104 its article 4.",
+   "- The value is the live one each time it runs: a thread that reads it every frame (WAIT(Frames=1) in a loop) follows the frame as it advances, and after a motion change it reads the new motion's kind and frame from the frame it changed. The thread goes on after the script that started it has ended (another move, the same object), and keeps reading the object's current animation.",
+   "- Hitlag: a thread with Flags 0 doesn't run during hitlag (no reads then: it goes on after it); Flags 1 runs through it and reads the frame the animation is held on (it doesn't advance in hitlag).",
+   "",
+   "## What changed in motion_trail v1",
+   "- New targets 13, 100 + N and 200 + N (above): an article's animation from its fighter (Giga Mac reading Platinum's frame), the fighter's from its article (an article timing itself to its owner's move), a sibling article's from another.",
+   "- Usable in threads (Thread_Start) to track a frame over time (Example 4).",
+   "- The Hitbox Viewer simulates it (v1.7.43; before, it didn't).",
+   "- Targets 0-12 behave exactly as before (the same code).",
+   "",
+   "Hitbox Viewer (v1.7.43): simulated for Target 0, in the script and in threads alike: What 0 the shown script's animation ID (from the fighter's motion.mtable; with none, the variable is \"read from the game\"), What 1 the frame the viewer draws the animation at that game frame, What 2 its rate (Set_Frame_Duration / Frame_Speed_Multiplier / the rate variable). The conditions after it decide by it (Auto). Other targets (other fighters, articles, the owner) aren't in the viewer: they read 0.",
+   "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build) for Targets 0-12; Targets 13 / 100+ / 200+ need motion_trail v1's (tools/motion_trail_cave.py, over got_hit's be400445). On an older executable those targets write nothing."
   ]
  },
  "4C0DBE48": {
@@ -12237,6 +12290,65 @@
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
    "Needs the patched cross_f.rpx with tools/line_test_cave.py (exe_v46v_line or later). Without it a script that uses this command won't load properly and the variables read 0."
+  ]
+ },
+ "721AFDAB": {
+  "_command": "Trail_Stop",
+  "_new": true,
+  "_name": "Trail_Stop",
+  "_size": 3,
+  "_desc": "Turns off a persistent trail Trail_Start turned on (this fighter's / article's, by its ID), fading it out. New command: needs the patched cross_f.rpx (tools/motion_trail_cave.py).",
+  "_format": [
+   0,
+   0
+  ],
+  "0": {
+   "name": "ID",
+   "desc": "The ID given to Trail_Start; -1 = every persistent trail of this fighter / article.",
+   "confidence": "high"
+  },
+  "1": {
+   "name": "FadeTime",
+   "desc": "Frames the trail fades out over (like Terminate_Sword_Glow's); 0 = gone at once.",
+   "confidence": "high"
+  },
+  "_example": [
+   "// Example 1: the buff ends: another move's game script (e.g. the up special's) turns off trail 1 of",
+   "// Trail_Start's Example 1, fading over 8 frames",
+   "Trail_Stop(ID=1, FadeTime=8)",
+   "",
+   "// Example 2: every persistent trail of this fighter, gone at once",
+   "Trail_Stop(ID=-1, FadeTime=0)",
+   "",
+   "// Example 3 (with Motion_Get, motion_trail v1): a thread follows the frame of this fighter's article 4 (104)",
+   "// and turns trail 1 off (fading over 5 frames) once that article is past its frame 20",
+   "Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)",
+   "Thread_Start(Offset=0, ID=3, Flags=1){",
+   "    Set_Loop(Iterations=120){",
+   "        Motion_Get(Target=104, What=1, Variable=VAR_7)",
+   "        Float_Var_Compare(Variable=VAR_7, Method=5, Value=20)",
+   "        True(Offset=0){",
+   "            Trail_Stop(ID=1, FadeTime=5)",
+   "            Thread_Stop(ID=3)",
+   "        }",
+   "        WAIT(Frames=1)",
+   "        Goto(Offset=0)",
+   "    }",
+   "}"
+  ],
+  "_group": "Effects",
+  "_help": [
+   "## How it works",
+   "Turns off a persistent trail Trail_Start turned on, by its ID, from any script of the same object (another move, a thread, the same move later).",
+   "- ID: the ID given to Trail_Start. -1: every persistent trail of this object (the fighter's own; an article's own, from its script).",
+   "- FadeTime: frames it fades out over (as Terminate_Sword_Glow's), then it is gone. 0: gone at once.",
+   "- An ID that isn't up: nothing. A trail already fading: left to fade (a second Trail_Stop changes nothing).",
+   "- Only this object's: a fighter's Trail_Stop doesn't end its article's trails (give it in the article's script), nor another fighter's with the same ID.",
+   "",
+   "Not seen in game yet: tested in an emulator on the executable's own code (the game's Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule and the trail manager, the thread runner, the MotionModule wrappers). Untested under rollback (online netplay): the trails are only drawn (no gameplay state), and a trail that a restored state removes or brings back is left alone (dropped from the list, never ended by mistake).",
+   "",
+   "Hitbox Viewer (v1.7.43): simulated: the trail fades over FadeTime from that frame.",
+   "Needs motion_trail v1's cross_f.rpx (tools/motion_trail_cave.py, built on got_hit's executable be400445, which holds Giga Mac's, Lucario's and Got_Hit's caves). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
  },
  "72D266EA": {
@@ -26098,6 +26210,217 @@
    "",
    "The Hitbox Viewer doesn't simulate this command (it only acts in game).",
    "Needs the patched cross_f.rpx (tools/acmd_ext_cave.py, part of the standard build). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
+  ]
+ },
+ "FCB475BD": {
+  "_command": "Trail_Start",
+  "_new": true,
+  "_name": "Trail_Start",
+  "_size": 28,
+  "_desc": "Turns on a sword trail that stays up across moves and status changes until Trail_Stop with the same ID (Sword_Glow's parameters; fighter or article). New command: needs the patched cross_f.rpx (tools/motion_trail_cave.py).",
+  "_format": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   1,
+   1,
+   1,
+   0,
+   1,
+   1,
+   1,
+   0,
+   0,
+   0,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   1,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "0": {
+   "name": "ID",
+   "desc": "Which persistent trail (any number you choose, e.g. 1): Trail_Stop turns it off by it. A Trail_Start with an ID this fighter / article already has up replaces that trail (no stacking).",
+   "confidence": "high"
+  },
+  "1": {
+   "name": "Texture1",
+   "desc": "As Sword_Glow's Texture1: trail texture 1 index (name table -> \"<name>.nut\"; 0 = none)",
+   "confidence": "high"
+  },
+  "2": {
+   "name": "Texture2",
+   "desc": "As Sword_Glow's Texture2: trail texture 2 index (name table -> \"<name>.nut\"; 0 = none)",
+   "confidence": "high"
+  },
+  "3": {
+   "name": "BlurLength",
+   "desc": "As Sword_Glow's BlurLength: trail length in frames (must be >= 2; history buffer = frames*16+1)",
+   "confidence": "high"
+  },
+  "4": {
+   "name": "Bone1",
+   "desc": "As Sword_Glow's Bone1: bone of trail edge point 1",
+   "confidence": "high"
+  },
+  "5": {
+   "name": "X1",
+   "desc": "As Sword_Glow's X1: edge point 1 offset X",
+   "confidence": "high"
+  },
+  "6": {
+   "name": "Y1",
+   "desc": "As Sword_Glow's Y1: edge point 1 offset Y",
+   "confidence": "high"
+  },
+  "7": {
+   "name": "Z1",
+   "desc": "As Sword_Glow's Z1: edge point 1 offset Z",
+   "confidence": "high"
+  },
+  "8": {
+   "name": "Bone2",
+   "desc": "As Sword_Glow's Bone2: bone of trail edge point 2",
+   "confidence": "high"
+  },
+  "9": {
+   "name": "X2",
+   "desc": "As Sword_Glow's X2: edge point 2 offset X",
+   "confidence": "high"
+  },
+  "10": {
+   "name": "Y2",
+   "desc": "As Sword_Glow's Y2: edge point 2 offset Y",
+   "confidence": "high"
+  },
+  "11": {
+   "name": "Z2",
+   "desc": "As Sword_Glow's Z2: edge point 2 offset Z",
+   "confidence": "high"
+  },
+  "12": {
+   "name": "Terminate",
+   "desc": "Ignored (always 0): a persistent trail never ends with the move. It ends at Trail_Stop, the object's KO (fighters) or set-up (respawn, a projectile's next shot) or removal.",
+   "confidence": "high"
+  },
+  "13": {
+   "name": "Graphic",
+   "desc": "As Sword_Glow's Graphic: effect attached to the blade while the trail is on (0 = none); created at Bone3 with the offset/rotation/size below",
+   "confidence": "high"
+  },
+  "14": {
+   "name": "Bone3",
+   "desc": "As Sword_Glow's Bone3: bone of the attached effect",
+   "confidence": "high"
+  },
+  "15": {
+   "name": "X",
+   "desc": "As Sword_Glow's X: offset from the bone, X",
+   "confidence": "high"
+  },
+  "16": {
+   "name": "Y",
+   "desc": "As Sword_Glow's Y: offset from the bone, Y",
+   "confidence": "high"
+  },
+  "17": {
+   "name": "Z",
+   "desc": "As Sword_Glow's Z: offset from the bone, Z",
+   "confidence": "high"
+  },
+  "18": {
+   "name": "RotX",
+   "desc": "As Sword_Glow's RotX: attached-effect rotation (degrees, converted to radians) about X",
+   "confidence": "high"
+  },
+  "19": {
+   "name": "RotY",
+   "desc": "As Sword_Glow's RotY: attached-effect rotation (degrees, converted to radians) about Y",
+   "confidence": "high"
+  },
+  "20": {
+   "name": "RotZ",
+   "desc": "As Sword_Glow's RotZ: attached-effect rotation (degrees, converted to radians) about Z",
+   "confidence": "high"
+  },
+  "21": {
+   "name": "Size",
+   "desc": "As Sword_Glow's Size: attached-effect scale (uniform; also the trail scale vector)",
+   "confidence": "high"
+  },
+  "22": {
+   "name": "TrailMode",
+   "desc": "As Sword_Glow's TrailMode: byte stored at trail+0x14 (word). 0 = default (texture samplers set up with 0x47F7); >2 changes the cull-3 path. Sword_Glow always 0; AFTER_IMAGE2_ON uses 8",
+   "confidence": "high"
+  },
+  "23": {
+   "name": "Axis",
+   "desc": "As Sword_Glow's Axis: trail width axis: 0 = X, 1 = Y, other = Z (Ultimate EFFECT_AXIS_X/Y/Z). Mii Swordfighter uses 1",
+   "confidence": "high"
+  },
+  "24": {
+   "name": "Unused",
+   "desc": "As Sword_Glow's Unused: float passed in f2 to EffectModule vt+0xEC and never read (0 for Sword_Glow, 4.0 for AFTER_IMAGE2_ON)",
+   "confidence": "high"
+  },
+  "25": {
+   "name": "BlendMode",
+   "desc": "As Sword_Glow's BlendMode: trail blend/render state (must be < 14; OR 0x900; Ultimate TRAIL_BLEND_*). 11 almost always, 1 Lucario, 2 one Roy set. AFTER_IMAGE2 forms default to 2",
+   "confidence": "high"
+  },
+  "26": {
+   "name": "Shader",
+   "desc": "As Sword_Glow's Shader: trail shader: loads shader \"0x4F%06x\"; values >= 1000 subtract 1000 and also load a second shader (n+1000). 1 almost always, 1001 Greninja, 0 Lucario",
+   "confidence": "high"
+  },
+  "_example": [
+   "// Example 1: a buff: this move (e.g. the down special's game script) turns on a cyan trail on the sword (ID 1),",
+   "// which stays through every move after it; another move turns it off (Trail_Stop, Example 1). Texture 272 / 273",
+   "// with the additive blend: a cyan-white glow (v1.7.31's trail textures)",
+   "FRAME(Frames=12)",
+   "Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)",
+   "",
+   "// Example 2: an article's own trail (in the article's game script, e.g. a sword it throws: bone 0 its root),",
+   "// up while it flies; it ends with the article (removed, or fired again)",
+   "Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=6, Bone1=0x0, X1=0, Y1=0, Z1=-4, Bone2=0x0, X2=0, Y2=0, Z2=4, Terminate=0, Graphic=0x0, Bone3=0x0, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)",
+   "",
+   "// Example 3: a second trail next to the first (ID 2): both up at once, each turned off by its own ID",
+   "Trail_Start(ID=2, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x14, X1=0, Y1=0.1, Z1=0, Bone2=0x14, X2=0, Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x14, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)"
+  ],
+  "_group": "Effects",
+  "_help": [
+   "## How it works",
+   "Turns on a sword trail that stays up: across moves, status changes, motion changes and hitlag, until Trail_Stop with the same ID turns it off. It is Sword_Glow's trail (the same parameters, the same names, the same look: textures, blur length, the two bone points, the Graphic flare, blend mode, shader) with an ID in front. Works on a fighter or on an article (from its own scripts).",
+   "- ID: any number of yours, per object: the fighter's IDs and each article's are separate. Trail_Start with an ID this object already has up replaces it (the old one ends at once; no stacking). Several IDs can be up at once (two trails: one per sword).",
+   "- The other parameters: as Sword_Glow's (its help and Example; the trail textures: v1.7.31's names).",
+   "- Terminate: ignored (always 0): the move's end must not end it.",
+   "",
+   "## What leaves it up",
+   "- The move's end (a status change: the game ends the move's trails made with Terminate=1), a motion change, Terminate_Sword_Glow, Effect_Loop's stop, the other scripts' Sword_Glows (a move's own trail can be up next to it). Hitlag slows it as it slows the move's trails.",
+   "",
+   "## What ends it",
+   "- Trail_Stop(ID, FadeTime): by its ID, fading out over FadeTime frames (-1: every one of this object's).",
+   "- By itself: the fighter's KO (it is gone when the fighter is in its KO / respawn statuses), the object's set-up (a respawn; an article's next use: a projectile fired again starts with no trail), the article's removal (it disappears, ends, is put away), and anything that ends all of the object's effects at once (the game's \"end every effect\" of the object).",
+   "",
+   "## Gotchas",
+   "- Up to 16 persistent trails at once, across all fighters and articles. A Trail_Start with all 16 up does nothing (no trail, nothing else happens).",
+   "- Effect_Loop Mode 2 (exe_v46z_ui12 and later) is unchanged: while it holds a trail on this object, no other trail of the object starts, Trail_Start's included (nothing happens). Don't give Trail_Start inside an Effect_Loop block: the loop would start it again each cycle (each one replacing the last). Mode 2 doesn't hold a persistent trail (Effect_Loop's Mode 0 doesn't end it).",
+   "- The Graphic flare is made with the trail: it should stay up and end with it (not confirmed in game).",
+   "- Trail_Start in a script that runs again (a move used twice) replaces its own trail (same ID): fine. To keep two up, give them different IDs.",
+   "- A trail is put up only while the script runs it (not on the frames a fast-forward skips): as Sword_Glow.",
+   "- Not seen in game yet: tested in an emulator on the executable's own code (the game's Sword_Glow / Terminate_Sword_Glow handlers, the EffectModule and the trail manager, the thread runner, the MotionModule wrappers). Untested under rollback (online netplay): the trails are only drawn (no gameplay state), and a trail that a restored state removes or brings back is left alone (dropped from the list, never ended by mistake).",
+   "",
+   "Hitbox Viewer (v1.7.43): simulated, like Effect_Loop's held trail: the trail is drawn from Trail_Start on and stays up for the rest of the script (Terminate_Sword_Glow and the other trails leave it); Trail_Stop fades it over FadeTime; the same ID replaces it. A move's end, a KO or another move aren't in the viewer.",
+   "Needs motion_trail v1's cross_f.rpx (tools/motion_trail_cave.py, built on got_hit's executable be400445, which holds Giga Mac's, Lucario's and Got_Hit's caves). Without it a script that uses this command won't load properly: ship the executable with any script that uses it."
   ]
  },
  "FD1F7ECF": {

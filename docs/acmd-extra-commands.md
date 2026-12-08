@@ -790,7 +790,7 @@ Hitstop_Set(Target=2, Frames=8, Shake=1)                   // the last fighter h
 | `Rotation_Set(Target, X, Y, Z)` | sets it (`PostureModule(4, x, y, z)`, degrees, relative to the facing: +X tilts it forward) |
 | `Position_Get(Target, Axis, Variable)` | Axis 0 / 1 / 2: world X / Y / Z; 3: facing (1 right, -1 left) |
 | `Position_Set(Target, X, Y, Z, Mode)` | Mode 0: put it at (X, Y, Z); 1: move it by X (forward, along its facing), Y, Z (`PostureModule(3, ...)`) |
-| `Motion_Get(Target, What, Variable)` | What 0: the motion (animation) kind playing (`MotionModule(7)`), 1: its frame, 2: its rate |
+| `Motion_Get(Target, What, Variable)` | What 0: the motion (animation) kind playing (`MotionModule(7)`), 1: its frame, 2: its rate (motion_trail v1: also Target 13 the owner, 100 + N this object's article N, 200 + N the owner's: below, "Motion_Get's new targets") |
 | `Motion_Set(Target, Motion, Frame, Rate)` | play `Motion` from `Frame` at `Rate` (rate 0 = 1) (`MotionModule(1, ...)`); Motion -1: keep the animation, jump to `Frame` (if it isn't negative) and set `Rate` (if it is above 0) (`MotionModule(0x2713 / 4)`) |
 | `Animation_Rate_Set(Rate)` | this fighter's animation rate multiplier (`SELF_ANIM_RATE`, docs/position-variables.md) |
 
@@ -1923,3 +1923,61 @@ the clear; the diag lines), `tools/mesh_vis_test.py` (v2's multi-part meshes), `
   never past its own colour, however many mesh parts overlap) with a deep colour that stays itself at 2-4x, e.g.
   `Outline_Shell(Target=0, Red=60, Green=40, Blue=255, Alpha=130, Width=1.5, Frames=0, FadeIn=10, FadeOut=10, Flash=0,
   Blend=0)` (Ultra Instinct's blue-violet band). Nothing in the command changed.
+
+## Motion_Get's new targets, Trail_Start / Trail_Stop (motion_trail v1: `tools/motion_trail_cave.py`, Sm4shCommand v1.7.43)
+
+Built on got_hit's cross_f.rpx (sha1 be4004451287f719c4e62ad1d1e86096cd1addfa: Giga Mac v27's 7ff4603c +
+`tools/got_hit_cave.py`); the result is c55242277721c465605b477058a259eb483ee5ec. Region `motion_trail` in
+`tools/exe_layout.py` (0x04C1F000 - 0x04C21000, the text grown to it) and the trampoline word 0x037EE518 (0 in
+be400445, asserted). Tests: `python3 tools/motion_trail_test.py OUT.rpx be400445.rpx` (unicorn on the game's own code:
+90 checks); `got_hit_cave_test.py`, `status_trail_test.py` and `acmd_ext_test.py` know the chain.
+
+### Motion_Get(Target, What, Variable): new targets
+
+Motion_Get's handler-table word points at `mg_wrap`: Targets 0 - 12 (and every value that isn't new) go on to acmd_ext's
+`h_mget` unchanged; the new ones:
+
+| Target | Whose animation |
+|---|---|
+| 13 | the owner: an article's LinkModule link 0 (a projectile's original owner, also after a reflect; a nested article's parent article); a fighter: itself |
+| 100 + N | this object's article N, the newest live one (the ArticleModule's ring, scanned from the newest) |
+| 200 + N | the owner's (13's) article N (a fighter: its own, as 100 + N) |
+
+A new target that is missing (no such article, no owner, not live) or has no motion module the MSC wrappers can call
+gives 0. What 0 / 1 / 2 as before (kind, frame, rate; What > 2 writes nothing). Threads resolve from the thread's own
+object, read the live value (a motion change shows from its frame), and follow the thread's hitlag rule (Flags 0: no
+run in hitlag; Flags 1: the held frame). The Hitbox Viewer simulates Target 0 (What 0 the animation ID from
+motion.mtable, 1 the drawn frame, 2 the rate; scripts and threads); other targets read 0 there.
+
+### Trail_Start(ID, + Sword_Glow's 26) / Trail_Stop(ID, FadeTime)
+
+- **`Trail_Start`** (CRC `0xFCB475BD`, index 3100, 28 words): runs the game's Sword_Glow handler (0x02BDE20C) with
+  Terminate forced to 0, and records the trail the EffectModule makes (hook `0x02C2BF5C`, armed only inside
+  Trail_Start) in a 16-entry table keyed by (object, ID). The same ID replaces (the old one killed); table full: nothing.
+- **`Trail_Stop`** (CRC `0x721AFDAB`, index 3101, 3 words): this object's trails of ID (-1: all), FadeTime > 0
+  terminate-by-handle (it fades, the entry dropped once the manager frees it), else kill-by-handle.
+- Kept up: the trail manager's by-key terminate / kill loops (`0x032F93F8`, `0x032F949C`) skip a recorded trail when
+  the mask covers the object bits (every EffectModule trail end: the action's end, Terminate_Sword_Glow, Effect_Loop's
+  stop). Rate changes (hitlag) still reach it.
+- Ended: the object's end-all (EffectModule vt +0x1C, `0x02C28550` `mflr r0` -> `mt_emend`, which notes the EffectModule
+  around the original, the previous note kept: a recorded trail of the noted one isn't skipped); the object's set-up
+  (`0x02BF5864`, got_hit's chain, through `0x037EE518`); the frame tick (`0x04BD4A0C`): a fighter in Dead / Rebirth
+  (0xB1 / 0xB2), an object no longer live, a trail the manager no longer has (dropped, no call).
+- Never ends a trail it didn't record: handle and pointer are checked together (find 0x032F90D4) before any call; a
+  record whose manager or battle object changed (a new battle, a rollback restore) is dropped without a call.
+- Effect_Loop Mode 2 unchanged: its held trail blocks every trail create of the object, Trail_Start's too.
+- Not seen in game yet; untested under rollback. Viewer: drawn from Trail_Start to the script's end (Terminate_Sword_Glow
+  and other trails leave it), Trail_Stop fades it, the same ID replaces.
+
+| Address | be400445 | motion_trail v1 | What |
+|---|---|---|---|
+| 0x02BF5864 | 0x48BF8CB0 | 0x48BF8CB4 | the set-up's `b` (got_hit's trampoline 0x037EE514 -> 0x037EE518) |
+| 0x02C28550 | 0x7C0802A6 | 0x49FF70EC | EffectModule end-all: `mflr r0` -> `b mt_emend` (replayed: `mflr r0; b 0x02C28554`) |
+| 0x02C2BF5C | 0x7FE3FB78 | 0x49FF35C8 | the trail create's `mr r3, r31` -> `b mt_cap` |
+| 0x032F93F8 | 0x4BFFCA01 | 0x4992615D | terminate-by-key's `bl` -> `bl mt_term` |
+| 0x032F949C | 0x4BFFFA6D | 0x4992612D | kill-by-key's `bl` -> `bl mt_kill` |
+| 0x037EE518 | 0x00000000 | 0x49431898 | `b mt_wmr` (then on to 0x037EE514) |
+| 0x04B90034 / 64 / 90 / B4 | got_hit's | -> motion_trail's | the command tables' fallbacks (lookup, sizes, fetch) |
+| 0x04B99E68 | 0x04B99094 | 0x04C1F0C8 | Motion_Get's handler-table word (`h_mget` -> `mg_wrap`) |
+| 0x04BD4A0C | 0x4803C675 | 0x4804B361 | status_trail's `bl sh_tick` -> `bl mt_tick` (on to sh_tick) |
+| 0x04C1F000 - 0x04C20FFF | (grown) | 932 words | 'MTR1', the code, the data, the table |

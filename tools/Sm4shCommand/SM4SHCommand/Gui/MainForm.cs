@@ -1487,6 +1487,7 @@ namespace Sm4shCommand
                                           EffectEditor(page));
             // v1.6.2 / v1.7.2: the expression and sound scripts (every script of the move runs, as in the game)
             viewer.SetOtherScripts(sources.Getter("expression"), ExpressionEditor(page), sources.Getter("sound"), SoundEditor(page));
+            viewer.MotionIds = MotionIndexesNextTo(gamePath);      // v1.7.43: Motion_Get's What 0 (runs the script again)
             viewer.FormClosed += (o, a) => { if (hitboxViewerForm == viewer) hitboxViewerForm = null; };
             hitboxViewerForm = viewer;
             hitboxViewerGame = gamePath;

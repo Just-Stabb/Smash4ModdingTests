@@ -125,6 +125,85 @@ class HvTest
     // v1.7.42: Got_Hit_Check's True / Else in the Conditions tab: Auto is "not hit" (no one attacks in the viewer), forced
     // True shows the hit branch; Hit_Check no longer takes the result of a compare before it; Got_Hit_Get's two variables
     // are "read from the game" (values can be given in the panel)
+    // ---- v1.7.43 (motion_trail v1): Motion_Get simulated for Target 0 (script and threads), persistent trails ------------
+    static List<Sm4shCommand.Viewer.FrameState> RunK(string text, int kind, out Sm4shCommand.Viewer.HitboxRunner r, bool cond = true)
+    {
+        r = new Sm4shCommand.Viewer.HitboxRunner { ConditionsTrue = cond, MotionKind = kind };
+        return r.Run(Compile(text).Commands, 40);
+    }
+
+    static string WritesOf(List<Sm4shCommand.Viewer.FrameState> st, uint v) =>
+        string.Join(" ", st.SelectMany(f => f.Writes).Where(w => w.Variable == v).Select(w => w.GameFrame + ":" +
+            w.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+
+    static string AnimAt(List<Sm4shCommand.Viewer.FrameState> st, IEnumerable<int> games) =>
+        string.Join(" ", games.Select(g => g + ":" + st[g - 1].AnimFrame.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+
+    const string TRAIL = "Trail_Start(ID=1, Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, " +
+        "Y2=14, Z2=0, Terminate=0, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, " +
+        "Unused=0, BlendMode=0xB, Shader=1)";
+    const string GLOW = "Sword_Glow(Texture1=272, Texture2=273, BlurLength=8, Bone1=0x19, X1=0, Y1=0.1, Z1=0, Bone2=0x19, X2=0, Y2=14, " +
+        "Z2=0, Terminate=1, Graphic=0x3390001, Bone3=0x19, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=1, TrailMode=0, Axis=0, Unused=0, " +
+        "BlendMode=0xB, Shader=1)";
+
+    static string Tr(Sm4shCommand.Viewer.FrameState f) =>
+        string.Join(",", f.Trails.OrderBy(t => t.Index).Select(t => (t.Persistent ? "P" + t.PersistId : "G") + (t.EndFrame >= 0 ? "~" + t.EndFrame + "+" + t.Fade : "")).ToArray());
+
+    static void V1743()
+    {
+        Sm4shCommand.Viewer.HitboxRunner r;
+        // Motion_Get in the script: What 1 the drawn frame, What 0 the animation ID, What 2 the rate
+        var st = RunK("FRAME(Frames=5)\nMotion_Get(Target=0, What=1, Variable=0x1000000A)\nMotion_Get(Target=0, What=0, Variable=0x1000000B)\n" +
+                      "Motion_Get(Target=0, What=2, Variable=0x1000000C)\nSet_Frame_Duration(Speed=2)\nWAIT(Frames=2)\n" +
+                      "Motion_Get(Target=0, What=2, Variable=0x1000000D)\nMotion_Get(Target=0, What=1, Variable=0x1000000E)\n", 0x5F, out r);
+        var w5 = st.SelectMany(f => f.Writes).First(w => w.Variable == 0x1000000A);
+        Check("Motion_Get What 1 (FRAME 5): the frame the viewer draws that game frame", w5.Value == st[w5.GameFrame - 1].AnimFrame && w5.Value > 0, true);
+        Check("Motion_Get What 0: the animation ID given (0x5F); What 2: the rate (1)", WritesOf(st, 0x1000000B).Split(':')[1] + " " + WritesOf(st, 0x1000000C).Split(':')[1], "95 1");
+        var wr = st.SelectMany(f => f.Writes).First(w => w.Variable == 0x1000000D);
+        Check("Motion_Get What 2 after Set_Frame_Duration: the rate the viewer runs the animation at", wr.Value == (float)st[wr.GameFrame - 1].Speed && wr.Value != 1, true);
+        var wf = st.SelectMany(f => f.Writes).First(w => w.Variable == 0x1000000E);
+        Check("... and What 1 then: still the drawn frame", wf.Value == st[wf.GameFrame - 1].AnimFrame, true);
+        var nk = RunK("Motion_Get(Target=0, What=0, Variable=0x1000000B)\n", -1, out r);
+        Check("What 0 with no animation ID known (no motion.mtable): nothing written, the variable 'read from the game'", WritesOf(nk, 0x1000000B), "");
+        var ot = RunK("FRAME(Frames=3)\nMotion_Get(Target=2, What=1, Variable=0x1000000A)\nMotion_Get(Target=104, What=1, Variable=0x1000000B)\n" +
+                      "Motion_Get(Target=13, What=0, Variable=0x1000000C)\nMotion_Get(Target=0, What=3, Variable=0x1000000D)\n", 0x5F, out r);
+        Check("Other targets (2, 104, 13) read 0; What 3 writes nothing",
+              WritesOf(ot, 0x1000000A).Split(':')[1] + " " + WritesOf(ot, 0x1000000B).Split(':')[1] + " " + WritesOf(ot, 0x1000000C).Split(':')[1] + " [" + WritesOf(ot, 0x1000000D) + "]", "0 0 0 []");
+        // in a thread: every frame the live frame
+        var th = RunK("Thread_Start(Offset=0, ID=1, Flags=0){\n    Set_Loop(Iterations=6){\n        Motion_Get(Target=0, What=1, Variable=0x1000000A)\n" +
+                      "        WAIT(Frames=1)\n        Goto(Offset=0)\n    }\n}\nFRAME(Frames=2)\nSet_Frame_Duration(Speed=2)\n", 0x5F, out r);
+        var tw = th.SelectMany(f => f.Writes).Where(w => w.Variable == 0x1000000A).ToList();
+        Check("Motion_Get in a thread: one read a game frame from the frame after Thread_Start, each the frame drawn then (the rate change too)",
+              tw.Count + " " + tw.All(w => w.Value == th[w.GameFrame - 1].AnimFrame) + " " + string.Join(",", tw.Select(w => w.GameFrame.ToString()).ToArray()),
+              "6 True 2,3,4,5,6,7");
+        Check("... the frames it read: " + WritesOf(th, 0x1000000A), tw.Select(w => w.Value).Distinct().Count(), 6);
+        // the condition after it decides by it (Auto): If conditions true off
+        string cond = "FRAME(Frames=8)\nMotion_Get(Target=0, What=1, Variable=0x1000000A)\nFloat_Var_Compare(Variable=0x1000000A, Method=5, Value=3)\n" +
+                      "True(Offset=0){\n    " + Hbx(0, 10) + "\n}\nMotion_Get(Target=0, What=1, Variable=0x1000000B)\nFloat_Var_Compare(Variable=0x1000000B, Method=5, Value=30)\n" +
+                      "True(Offset=0){\n    " + Hbx(1, 10) + "\n}\n";
+        var cs = RunK(cond, 0x5F, out r, false);
+        Check("Float_Var_Compare after Motion_Get: decided by the frame (> 3 true, > 30 false) with If conditions true off", Ids(cs[12]), "0");
+        // persistent trails
+        string fade = TRAIL + "\nFRAME(Frames=3)\n" + GLOW + "\nFRAME(Frames=5)\nTerminate_Sword_Glow(FadeTime=2)\nFRAME(Frames=9)\nTrail_Stop(ID=1, FadeTime=4)\n";
+        var ts = RunK(fade, 0x5F, out r);
+        Check("Trail_Start: up; a Sword_Glow next to it (both); Terminate_Sword_Glow ends the move's only; Trail_Stop(1, 4) fades it",
+              Tr(ts[1]) + " | " + Tr(ts[3]) + " | " + Tr(ts[6]) + " | " + Tr(ts[10]),
+              "P1 | P1,G | P1 | P1~" + (ts.FindIndex(f => f.Trails.Any(t => t.Persistent && t.EndFrame >= 0)) + 1) + "+4");
+        int stopAt = ts.FindIndex(f => f.Trails.Any(t => t.Persistent && t.EndFrame >= 0)) + 1;
+        Check("... gone once faded (4 frames after Trail_Stop); up 'for the rest of the script' without Trail_Stop",
+              (ts[stopAt + 2].Trails.Count == 1) + " " + (ts[stopAt + 4].Trails.Count == 0) + " " + RunK(TRAIL + "\n", 0, out r).Last().Trails.Count, "True True 1");
+        var rs = RunK(TRAIL + "\nFRAME(Frames=4)\n" + TRAIL.Replace("ID=1,", "ID=2,") + "\nFRAME(Frames=6)\n" + TRAIL + "\nFRAME(Frames=8)\nTrail_Stop(ID=-1, FadeTime=0)\nTrail_Stop(ID=5, FadeTime=3)\n", 0, out r);
+        Check("two IDs at once; the same ID again replaces (the old one gone at once); Trail_Stop(-1, 0) ends both at once; an ID not up: nothing",
+              string.Join(" ", rs.Take(9).Select(f => "[" + Tr(f) + "]").ToArray()) + " | " + r.AllTrails.Count, "[P1] [P1] [P1] [P1,P2] [P1,P2] [P2,P1] [P2,P1] [] [] | 3");
+        var full = string.Join("\n", Enumerable.Range(1, 17).Select(i => TRAIL.Replace("ID=1,", "ID=" + i + ","))) + "\n";
+        var fs = RunK(full, 0, out r);
+        Check("16 at most: a 17th Trail_Start does nothing", fs[2].Trails.Count + " " + fs[2].Trails.Any(t => t.PersistId == 17), "16 False");
+        var hold = RunK("Thread_Start(Offset=0, ID=1, Flags=0){\n    " + GLOW + "\n    WAIT(Frames=20)\n}\nEffect_Loop(ID=1, Mode=2, FadeTime=0)\nFRAME(Frames=3)\n" + TRAIL + "\n" +
+                        "FRAME(Frames=6)\nEffect_Loop(ID=1, Mode=0, FadeTime=0)\n" + TRAIL + "\nFRAME(Frames=8)\nEffect_Loop(ID=-1, Mode=0, FadeTime=0)\n", 0, out r);
+        Check("Effect_Loop Mode 2's held trail blocks Trail_Start; once it stops, Trail_Start works; Effect_Loop's stop leaves the persistent one",
+              Tr(hold[4]) + " | " + Tr(hold[7]) + " | " + Tr(hold[9]), "G | P1 | P1");
+    }
+
     static void V1742()
     {
         Sm4shCommand.Viewer.HitboxRunner r;
@@ -527,6 +606,7 @@ class HvTest
             Check("calc: a cap above the knockback (80): unchanged", (low.KB < 80) + " " + (low.KBLimit == null), "True True");
         }
         V1737();
+        V1743();
         V1742();
         V1738();
         Console.WriteLine($"{exampleBlocks} example blocks");

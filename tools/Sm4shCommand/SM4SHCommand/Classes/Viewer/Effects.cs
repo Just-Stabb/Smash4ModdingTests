@@ -60,6 +60,8 @@ namespace Sm4shCommand.Viewer
         public int Shader = 1;              // v1.6.0: the trail shader (effect_trail.nsh: 1, 2, 3; docs/native-notes.md)
         public int StartFrame, EndFrame = -1;
         public bool Held;                   // v1.7.37: held by Effect_Loop mode 2 (Terminate_Sword_Glow ignored)
+        public bool Persistent;             // v1.7.43: Trail_Start's (up until Trail_Stop with its ID)
+        public int PersistId;
         public TrailData Clone() { return (TrailData)MemberwiseClone(); }
     }
 

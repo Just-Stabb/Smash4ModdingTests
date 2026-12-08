@@ -277,6 +277,9 @@ namespace Sm4shCommand.Viewer
         /// <summary>v1.5.0, the effect script: the game script's per-frame speeds (FrameState.Speed), so it runs on the
         /// game script's timeline (its Set_Frame_Duration changes the motion's rate, which every script follows).</summary>
         public double[] SpeedSchedule;
+        /// <summary>(v1.7.43) The motion (animation) kind of the script shown: its motion.mtable index (the animation ID),
+        /// -1 when not known. Motion_Get(Target 0, What 0) reads it.</summary>
+        public int MotionKind = -1;
         /// <summary>A one-shot effect's play time in frames: &gt; 0 that long, 0 not known (DefaultLife), -1 never ends by
         /// itself (on until terminated).</summary>
         public Func<uint, int> OneShotLife;
@@ -323,7 +326,9 @@ namespace Sm4shCommand.Viewer
             HOLD = 0xAB0FC57C, EFFECT_LOOP = 0x17940AFE, STATUS_SET = 0x4F6B304E, HITSTUN_SET = 0x72D266EA, HITSTOP_SET = 0x0F4F6EF4,
             BODY_STATE_SET = 0x83D8148C, ARMOR_SET = 0xE33213D8, GRAB_CLEAR = 0xF3A464AC, GRAB_DELETE = 0x2F08F54F,
             // v1.7.40: Status_Set_Hold(Target, Status, Hold, Frames) (status_trail v2): listed as Status_Set
-            STATUS_SET_HOLD = 0xC656BBA0;
+            STATUS_SET_HOLD = 0xC656BBA0,
+            // v1.7.43: Motion_Get(Target, What, Variable) simulated for Target 0 (motion_trail v1)
+            MOTION_GET = 0x4BD9E69A;
         const int GRAB_KEY = 100000;      // grab boxes' keys in the hitbox list (their own IDs: CatchModule's)
         static readonly HashSet<uint> VanillaHitboxes = new HashSet<uint> {
             0xDBDDC840 /* ATTACK_IND */, 0xBD04BDC3 /* ATTACK_FP_IND */, 0x97E2CEAA /* ATTACK_FP_IGNORE_THROW */,
@@ -1010,6 +1015,9 @@ namespace Sm4shCommand.Viewer
                 case EFFECT_LOOP:
                     if (p.Count >= 3) EffectLoop(I(p[0]), I(p[1]), I(p[2]));
                     return true;
+                case MOTION_GET:
+                    MotionGet(p);
+                    return true;
                 case STATUS_SET:
                 case STATUS_SET_HOLD:
                 case HITSTUN_SET:
@@ -1040,6 +1048,29 @@ namespace Sm4shCommand.Viewer
                     return true;
             }
             return false;
+        }
+
+        /// <summary>(v1.7.43) Motion_Get(Target, What, Variable): Target 0 (this object, from the script or a thread alike)
+        /// reads the shown animation: What 0 its kind (the animation ID, MotionKind; not known: the variable stays
+        /// unknown), 1 the frame the viewer draws it at this game frame, 2 its rate this frame (Set_Frame_Duration /
+        /// Frame_Speed_Multiplier / the rate variable). Other targets (other fighters, articles, the owner) aren't in the
+        /// viewer: 0. What above 2 writes nothing (as in game).</summary>
+        void MotionGet(IList<object> p)
+        {
+            if (p.Count < 3) return;
+            int target = I(p[0]), what = I(p[1]);
+            uint v = (uint)I(p[2]);
+            if (what < 0 || what > 2) return;
+            var r = Root;
+            double? val;
+            if (target != 0) val = 0;
+            else if (what == 0) val = r.MotionKind >= 0 ? (double?)r.MotionKind : null;
+            else if (what == 1) val = Math.Max(0, r.animFrame - 1);
+            else val = r.Speed;
+            condVars[v] = val;
+            if (!val.HasValue) return;
+            writes.Add(new VarWrite { GameFrame = gameFrame, Variable = v, Value = (float)val.Value });
+            varValues[v & 0x0FFFFFFF] = (float)val.Value;
         }
 
         /// <summary>Effect_Loop(ID, Mode, FadeTime): mode 1 / 2 re-arms the thread(s) (the block runs again from the frame
@@ -1381,6 +1412,7 @@ namespace Sm4shCommand.Viewer
                     }
                     return;
                 case NEW_VAR: if (p.Count >= 3 && !condVars.ContainsKey(id(0))) condVars[id(0)] = F(p[2]); return;
+                case MOTION_GET: return;        // v1.7.43: MotionGet set it (or left it as it was: What above 2)
             }
             string name = null;
             try { name = c.Name; } catch (Exception) { }
@@ -1413,7 +1445,7 @@ namespace Sm4shCommand.Viewer
         public List<TrailData> AllTrails { get { return fx.AllTrails; } }
         public List<ScreenEvent> AllScreen { get { return fx.AllScreen; } }
 
-        enum FxKind { None, Spawn, Off, OffAll, OffLast, Detach, Last, Trail, TrailOff, Screen, Note, Overlay, Vis, Outline, Shell }
+        enum FxKind { None, Spawn, Off, OffAll, OffLast, Detach, Last, Trail, TrailOff, TrailStop, Screen, Note, Overlay, Vis, Outline, Shell }
 
         /// <summary>What an effect command does and where its parameters are, from its name and its parameters' names
         /// (Events.cfg's syntax, from the ACMD events sheet: no fixed positions guessed).</summary>
@@ -1426,6 +1458,8 @@ namespace Sm4shCommand.Viewer
             public int Target = -1, Tint = -1, FadeIn = -1, Flash = -1;     // v1.7.13: Outline_Set / Mesh_Visibility
             public int Width = -1, Blend = -1;                              // v1.7.14: Outline_Shell
             public string Op;           // v1.6.2: an overlay / visibility command's operation
+            public bool Persist;        // v1.7.43: Trail_Start (a persistent trail, by its ID: Id)
+            public int Id = -1;
             public int G = -1, GL = -1, Work = -1, Bone = -1, BoneHash = -1, X = -1, Y = -1, Z = -1, RX = -1, RY = -1,
                 RZ = -1, Size = -1, Term = -1, R = -1, Gr = -1, B = -1, Alpha = -1, Rate = -1, Fade = -1,
                 B1 = -1, B2 = -1, Blur = -1, T1 = -1, T2 = -1, T1W = -1, T2W = -1, Shader = -1;
@@ -1542,6 +1576,13 @@ namespace Sm4shCommand.Viewer
                 d.Kind = FxKind.TrailOff;
                 d.Fade = at(new[] { "FadeTime" });
             }
+            else if (n == "Trail_Stop")
+            {
+                // v1.7.43 (motion_trail v1): this object's persistent trails of ID (-1 all) fade over FadeTime
+                d.Kind = FxKind.TrailStop;
+                d.Id = at(new[] { "ID" });
+                d.Fade = at(new[] { "FadeTime" });
+            }
             else if (at(new[] { "Bone1" }) >= 0 && at(new[] { "Bone2" }) >= 0)
             {
                 d.Kind = FxKind.Trail;
@@ -1551,6 +1592,7 @@ namespace Sm4shCommand.Viewer
                 d.T1 = at(new[] { "Texture", "Texture1" }); d.T2 = at(new[] { "Texture2" });
                 d.T1W = at(new[] { "TextureWork", "Texture1Work" }); d.T2W = at(new[] { "Texture2Work" });
                 d.Shader = at(new[] { "Shader" });
+                if (n == "Trail_Start") { d.Persist = true; d.Id = at(new[] { "ID" }); }    // v1.7.43
             }
             else
             {
@@ -1678,19 +1720,42 @@ namespace Sm4shCommand.Viewer
                             Shader = d.Shader >= 0 ? it(d.Shader) : 1,
                         };
                         if (fs.Trails.Any(x => x.Held && x.EndFrame < 0)) break;     // v1.7.37: Effect_Loop 2 holds one
+                        if (d.Persist)
+                        {
+                            // v1.7.43 Trail_Start: up until Trail_Stop with its ID (Terminate_Sword_Glow, the move's end and
+                            // the other trails leave it); the same ID replaces it; 16 at most (a 17th: nothing)
+                            int pid = it(d.Id);
+                            foreach (var o in fs.Trails.Where(x => x.Persistent && x.PersistId == pid && x.EndFrame < 0))
+                            { o.EndFrame = r.gameFrame; o.Fade = 0; }
+                            if (fs.Trails.Count(x => x.Persistent && !(x.EndFrame >= 0 && x.Fade == 0)) >= 16) break;
+                            t.Persistent = true; t.PersistId = pid;
+                            fs.Trails.Add(t);
+                            fs.AllTrails.Add(t);
+                            break;
+                        }
                         t.Held = loopMode == 2;
-                        foreach (var o in fs.Trails.Where(x => x.EndFrame < 0)) o.EndFrame = r.gameFrame;   // one at a time
+                        foreach (var o in fs.Trails.Where(x => x.EndFrame < 0 && !x.Persistent)) o.EndFrame = r.gameFrame;   // one at a time
                         fs.Trails.Add(t);
                         fs.AllTrails.Add(t);
                         break;
                     }
                 case FxKind.TrailOff:
-                    foreach (var t in fs.Trails.Where(x => x.EndFrame < 0 && !x.Held))
+                    foreach (var t in fs.Trails.Where(x => x.EndFrame < 0 && !x.Held && !x.Persistent))
                     {
                         t.EndFrame = r.gameFrame;
                         t.Fade = Math.Max(0, it(d.Fade));
                     }
                     break;
+                case FxKind.TrailStop:
+                    {
+                        int pid = it(d.Id);
+                        foreach (var t in fs.Trails.Where(x => x.Persistent && x.EndFrame < 0 && (pid == -1 || x.PersistId == pid)))
+                        {
+                            t.EndFrame = r.gameFrame;
+                            t.Fade = Math.Max(0, it(d.Fade));
+                        }
+                        break;
+                    }
                 case FxKind.Overlay:
                     {
                         var ov = r.overlay;

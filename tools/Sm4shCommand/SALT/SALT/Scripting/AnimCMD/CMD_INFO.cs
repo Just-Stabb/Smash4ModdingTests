@@ -190,7 +190,9 @@ namespace SALT.Moveset.AnimCMD
             {0x209B836A,3},
             {0x68451C3B,5},
             {0x8BC7ED7D,2},
-            {0xE7D4FE23,5}
+            {0xE7D4FE23,5},
+            {0x721AFDAB,3},
+            {0xFCB475BD,28}
         };
         #endregion
         #region Names
@@ -841,6 +843,8 @@ namespace SALT.Moveset.AnimCMD
             {0x68451C3B,"Got_Hit_Get"},
             {0x8BC7ED7D,"Got_Hit_Reset"},
             {0xE7D4FE23,"Got_Hit_Check"},
+            {0x721AFDAB,"Trail_Stop"},
+            {0xFCB475BD,"Trail_Start"},
         };
         #endregion
         #region Params
@@ -1493,6 +1497,8 @@ namespace SALT.Moveset.AnimCMD
             {0x68451C3B,"0,0,3,3"},
             {0x8BC7ED7D,"0"},
             {0xE7D4FE23,"0,0,0,0"},
+            {0x721AFDAB,"0,0"},
+            {0xFCB475BD,"0,0,0,0,0,1,1,1,0,1,1,1,0,0,0,1,1,1,1,1,1,1,0,0,0,0,0"},
         };
         #endregion
         #region syntax
@@ -2143,6 +2149,8 @@ namespace SALT.Moveset.AnimCMD
             {0x68451C3B,"Target,When,Variable,AttackerVariable"},
             {0x8BC7ED7D,"Target"},
             {0xE7D4FE23,"Target,When,Kinds,From"},
+            {0x721AFDAB,"ID,FadeTime"},
+            {0xFCB475BD,"ID,Texture1,Texture2,BlurLength,Bone1,X1,Y1,Z1,Bone2,X2,Y2,Z2,Terminate,Graphic,Bone3,X,Y,Z,RotX,RotY,RotZ,Size,TrailMode,Axis,Unused,BlendMode,Shader"},
         };
         #endregion
 
@@ -2795,6 +2803,8 @@ namespace SALT.Moveset.AnimCMD
             {0x68451C3B,"Stores how this fighter / article (or another) was hit (the Kinds and source bits) and the player slot of the newest attacker in variables. New command: needs the patched cross_f.rpx (tools/got_hit_cave.py)."},
             {0x8BC7ED7D,"Forgets the hits Got_Hit_Check / Got_Hit_Get When 0 see (this frame's are kept for When 1). New command: needs the patched cross_f.rpx (tools/got_hit_cave.py)."},
             {0xE7D4FE23,"Checks whether this fighter / article (or another: Target) was hit, how (body, armour, shield, counter, while invincible / intangible, grabbed), by what (a fighter, a projectile, a reflected one) and by whom; True / Else after it run on the result. The victim side of Hit_Check. New command: needs the patched cross_f.rpx (tools/got_hit_cave.py)."},
+            {0x721AFDAB,"Turns off a persistent trail Trail_Start turned on (this fighter's / article's, by its ID), fading it out. New command: needs the patched cross_f.rpx (tools/motion_trail_cave.py)."},
+            {0xFCB475BD,"Turns on a sword trail that stays up across moves and status changes until Trail_Stop with the same ID (Sword_Glow's parameters; fighter or article). New command: needs the patched cross_f.rpx (tools/motion_trail_cave.py)."},
         };
         #endregion
         /// <summary>

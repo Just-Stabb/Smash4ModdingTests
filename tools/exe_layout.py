@@ -78,6 +78,12 @@ REGIONS = [
      'intangible, grabbed; by what and by whom): the damage reaction, the hurt records, the shield event, the pair '
      'pass, the status change, the motion step and the set-up hooked; over GigaMac v27\'s 7ff4603c; the text grows '
      'to here (its two trampolines 0x037EE510 / 0x037EE514 in the Havok cave\'s zero run)'),
+    ('motion_trail', 0x04C1F000, 0x04C21000, 'tools/motion_trail_cave.py',
+     'Motion_Get\'s new targets (13 the owner, 100 + N this object\'s article N, 200 + N the owner\'s) and Trail_Start / '
+     'Trail_Stop (persistent trails by ID): Motion_Get\'s handler-table word, the trail create / key loops, the '
+     'EffectModule end-all 0x02C28550 (mflr r0 -> b mt_emend, which replays it from 0x02C28554), '
+     'the frame tick and the set-up hooked; over got_hit\'s be400445; the text grows to here (its trampoline '
+     '0x037EE518, next to got_hit\'s 0x037EE510 / 0x037EE514 in the Havok cave\'s zero run)'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)
