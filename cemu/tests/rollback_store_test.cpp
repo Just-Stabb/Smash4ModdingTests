@@ -57,7 +57,7 @@
 // not as buttons (TestGame0136's frame mode: the kinds add up to the batches, the same records to its batchesSame).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0138 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0139 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -4377,6 +4377,60 @@ static void GuestKpad(uint64 k, uint8* buf)
 	be32(0x80, 1);                                    // the cable word Cemu writes for a Pro Controller
 }
 
+// 0139: the game's controller struct for port 2 (the guest's KPAD 0), as the fighters' update 0x020035FC keeps it: the frames since each
+// button's last press at +0x51 + 2 n (0 on the update that takes a press, + 1 on each other, up to 0xFE), from the held word the frame's
+// KPAD read gave (g_puLag 1: the read of the frame before, a game that steps on last frame's copy). Kept by frame on the host side (a
+// re-run recomputes its frames from the restored one's, as the game's struct in its heap would be) and written to the struct each step
+static bool g_puModel = false;
+static uint32 g_puLag = 0;
+static std::map<uint64, uint32> g_puHeld;
+static std::map<uint64, std::array<uint8, 16>> g_puCnt;
+constexpr uint32 PU_FM = 0x40010000, PU_FE0 = 0x40011000, PU_FE1 = 0x40013000, PU_OBJ0 = 0x40016000, PU_OBJ1 = 0x40016100,
+	PU_ACC0 = 0x40016200, PU_ACC1 = 0x40016300, PU_CM0 = 0x40016400, PU_CM1 = 0x40016600, PU_ST0 = 0x40017000, PU_ST1 = 0x40017100;
+static void PuModelStep(uint64 k, const uint8* kbuf)
+{
+	const uint32 held = ((uint32)kbuf[0x62] << 8) | kbuf[0x63];       // a Pro Controller's held word (+0x60, big-endian): its low 16 bits
+	g_puHeld[k] = held;
+	const uint32 used = g_puHeld.count(k - g_puLag) ? g_puHeld[k - g_puLag] : 0;
+	const uint32 before = k > g_puLag && g_puHeld.count(k - 1 - g_puLag) ? g_puHeld[k - 1 - g_puLag] : 0;
+	std::array<uint8, 16> c;
+	if (g_puCnt.count(k - 1))
+		c = g_puCnt[k - 1];
+	else
+		c.fill(0xFE);
+	if (k >= 30)                                      // the fighter reads its pad from frame 30 (the delay decided by then)
+		for (uint32 n = 0; n < 16; n++)
+			c[n] = ((used & ~before) >> n) & 1 ? 0 : (uint8)std::min<uint32>(c[n] + 1u, 0xFE);
+	g_puCnt[k] = c;
+	for (uint32 n = 0; n < 16; n++)
+		memory_base[PU_ST1 + 0x51 + 2 * n] = c[n];
+}
+static void PuModelSetup(bool on)
+{
+	g_puModel = on;
+	g_puHeld.clear();
+	g_puCnt.clear();
+	memset(memory_base + PU_FM, 0, 0x8000);
+	memory_writeU32(0x102F7024, on ? PU_FM : 0);    // the FighterManager [0x102F7024]
+	if (!on)
+		return;
+	memory_writeU32(PU_FM + 0x18, 2);
+	const uint32 fe[2] = { PU_FE0, PU_FE1 }, obj[2] = { PU_OBJ0, PU_OBJ1 }, acc[2] = { PU_ACC0, PU_ACC1 }, cm[2] = { PU_CM0, PU_CM1 },
+		st[2] = { PU_ST0, PU_ST1 };
+	for (int i = 0; i < 2; i++)
+	{
+		memory_writeU32(PU_FM + 0x24 + 4 * i, fe[i]);
+		memory_writeU32(fe[i] + 0xDB4, 1);
+		memory_base[fe[i] + 0x14E9] = 0;
+		memory_writeU32(fe[i] + 0xDC0, obj[i]);
+		memory_writeU32(obj[i] + 4, i ? 0x1 : 0x2);
+		memory_writeU32(obj[i] + 0xC, acc[i]);
+		memory_writeU32(acc[i] + 0x24, cm[i]);
+		memory_writeU32(cm[i] + 0xA0, st[i]);
+		memset(memory_base + st[i] + 0x50, 0xFE, 0x20);
+	}
+}
+
 // one frame's two reads (VPADRead and KPADReadEx, channel 0) the way Cemu and Det_OnPadResult make them
 static void NetGameStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
 {
@@ -4411,6 +4465,8 @@ static void NetGameStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
 		}
 		if (RbNetVirtualOn())
 			RbNetVirtualPad(&cpu, i, i, addr, len, 0, rerun);
+		if (g_puModel && i == 1)
+			PuModelStep(k, memory_base + addr);       // 0139: the game's counters from this frame's KPAD read (port 2's record)
 		const uint64 h = HashBytes(memory_base + addr, len, cpu.gpr[3]);
 		for (uint32 b = 0; b < 8; b++)
 			memory_base[A + 0x3000 + i * 8 + b] += (uint8)(h >> (8 * b));
@@ -4493,6 +4549,7 @@ static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msP
 
 static bool g_gameTagFrame = true;                    // 0136: TestGame0127 - 0130 as they were made (CEMU_SMASH4_NET_TAG=frame)
 static bool g_gameDelayAuto = false;                  // 0137: CEMU_SMASH4_NET_DELAY=auto (TestGame0137 only)
+static float g_gameMargin = 0.f;                      // 0139: CEMU_SMASH4_NET_ROLLBACK_MARGIN (0: 0137's rule; TestGame0139 1.75)
 
 static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimLink& sim, const std::string& rec)
 {
@@ -4516,6 +4573,8 @@ static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimL
 	s_netTagFrame = g_gameTagFrame;                   // 0136
 	s_netDelayAuto = g_gameDelayAuto;                 // 0137: the tests before 0137's with the fixed delay 2
 	s_netDelayMax = 4;
+	s_netDelayMin = 2;                                // 0139: the tests before 0139's at 0137's rule
+	s_netRbMargin = g_gameMargin;
 	s_netDelayBase = 0;
 	g_taken.clear();
 	g_closeTaken = g_closeSkipped = g_closeCompared = g_closeMismatch = 0;
@@ -4548,6 +4607,9 @@ static std::string GameSideText()
 			d.kindChanged[0] + d.kindChanged[1] + d.kindChanged[2] + d.kindChanged[3] + d.kindChanged[4] + d.kindChanged[5], d.kind[0], d.gRetaken,
 			d.gDiffer, d.depth[0] + d.depth[1] + d.depth[2] + d.depth[3], d.kind[5]);
 	}
+	t += fmt::format("K puPresses {}\nK puMatched {}\nK puUnmatched {}\nK puGameOnly {}\nK puSumGP {}\nK puSumGT {}\nK puMinGP {}\nK puMaxGP {}\n"
+		"K puNoStruct {}\n", s_puSt.presses, s_puSt.matched, s_puSt.unmatched, s_puSt.gameOnly, s_puSt.sumGP, s_puSt.sumGT,
+		s_puSt.matched ? s_puSt.minGP : 0, s_puSt.maxGP, s_puSt.noStruct);   // 0139
 	t += fmt::format("K batchesOther {}\nK batchesSame {}\nK retaken {}\nK closeTaken {}\nK closeSkipped {}\nK closeCompared {}\nK closeMismatch {}\n",
 		s_ntSt.batchesOther, s_ntSt.batchesSame, s_ntSt.retaken, g_closeTaken, g_closeSkipped, g_closeCompared, g_closeMismatch);
 	const auto& st = s_net.GetStats();
@@ -6196,7 +6258,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0138" && build.size() >= 20);
+	CHECK(patches == "0101-0139" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6210,7 +6272,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0138, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0139, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6506,6 +6568,266 @@ static void TestGame0137()
 	s_netCfg = Smash4Net::Config();
 }
 
+// 0139 (run 82: smooth at delay 5 - 7, "the input delay was high"): CEMU_SMASH4_NET_DELAY=auto by Orca's rule (margin 1.75, floor 1, cap 6),
+// the press-to-use probe, the heap check's ties. TestGame0139: the two processes over N4's link (50 ms +- 10, 1 % lost each way: GekkoNet's
+// round trip about 100 - 120 ms, a one-way trip 3 - 3.6 frames: the rule's 2) with a model of the game's controller struct for port 2
+// (PuModelStep): every press the guest's records start from rest is taken by the model's counters at the frame it was sent for (g_puLag
+// 0: the game steps on this frame's read) or the one after (1: on last frame's copy), and the probe reads press-to-use = delay + 1 + lag
+static void TestGame0139()
+{
+	using Smash4Net::Kind;
+	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+	s_netHashes.clear();
+	PPCInterpreter_t cpu{};
+	const uint64 N = 220, M = N - 30;
+	Smash4Net::SimLink sim;
+	CHECK(Smash4Net::SimLink::Parse("50,10,1", sim));
+	GameSide g[2][2];                                 // [lag 0, lag 1][host, guest]
+	g_gameTagFrame = false;
+	g_guestTaps = false;
+	g_gameDelayAuto = true;
+	g_gameMargin = 1.75f;
+	const uint32 from0 = s_rbFrom;
+	for (int mode = 0; mode < 2; mode++)
+	{
+		g_gamePort = (uint16)(47900 + (getpid() % 1000) * 8 + mode * 2);
+		g_puLag = (uint32)mode;
+		ForkSides([&](bool host) {
+			GameSetup(host ? Kind::Host : Kind::Join, N, sim, "");
+			s_netDelayMin = 1;                        // 0139's defaults: auto starts at 1, at most 6
+			s_netDelayMax = 6;
+			s_netCfg.delay = 1;
+			PuModelSetup(true);
+			s_rbFrom = 60;
+			GameRun(cpu, 1, N, 16);
+			RbNetEnd("the match ended");
+		}, g[mode]);
+		const uint64 same = SameFrames(g[mode][0], g[mode][1], 3, M), tsame = TakenSame(g[mode][0], g[mode][1], 3, M);
+		CHECK(same == M - 2 && tsame == M - 2);
+		for (int p = 0; p < 2; p++)
+		{
+			GameSide& s = g[mode][p];
+			CHECK(s.k.at("started") == 1 && s.k.at("desyncs") == 0 && s.k.at("declinedNeeded") == 0 && s.result.find("with no desync") != std::string::npos);
+			CHECK(s.k["delayDecided"] == 1 && s.k["delay"] >= 2 && s.k["delay"] <= 3 && s.k["delayAt"] >= 1 && s.k["delayAt"] < 60);
+			CHECK(s.k["puNoStruct"] == 0);
+		}
+		GameSide& gu = g[mode][1];
+		const sint64 d = gu.k["delay"];
+		// the guest's presses (bit 4 from rest at frames 9, 45, 81, ...): the first not taken (the model's fighter reads its pad from frame 30),
+		// every other one taken at the frame it was sent for + the lag (the last may still be on its way at the end)
+		CHECK(gu.k["puPresses"] >= 5 && gu.k["puUnmatched"] == 1 && gu.k["puMatched"] + 2 >= gu.k["puPresses"]);
+		CHECK(gu.k["puMatched"] >= 4 && gu.k["puMinGP"] == d + 1 + mode && gu.k["puMaxGP"] == d + 1 + mode);
+		CHECK(gu.k["puSumGT"] == (sint64)mode * gu.k["puMatched"] && gu.k["puSumGP"] == (d + 1 + mode) * gu.k["puMatched"]);
+		CHECK(g[mode][0].k["puMatched"] == 0);         // the host's port 1: no press in its struct
+		printf("game (0139): CEMU_SMASH4_NET_DELAY=auto (Orca's rule, margin 1.75) over %s, the game stepping on %s: delay %lld / %lld (decided at "
+			"frame %lld / %lld), loads %lld / %lld; the guest's presses %lld, taken by the model's counters %lld (not within 8 frames %lld, taken with no "
+			"press from rest %lld): press-to-use %lld - %lld frames (delay + 1 + %d), the game's own %lld in all\n", sim.Text().c_str(),
+			mode ? "last frame's read" : "this frame's read", (long long)g[mode][0].k["delay"], (long long)d, (long long)g[mode][0].k["delayAt"],
+			(long long)gu.k["delayAt"], (long long)g[mode][0].k["loads"], (long long)gu.k["loads"], (long long)gu.k["puPresses"],
+			(long long)gu.k["puMatched"], (long long)gu.k["puUnmatched"], (long long)gu.k["puGameOnly"], (long long)gu.k["puMinGP"],
+			(long long)gu.k["puMaxGP"], mode, (long long)gu.k["puSumGT"]);
+	}
+	PuModelSetup(false);
+	g_puLag = 0;
+	g_gameMargin = 0.f;
+	g_gameDelayAuto = false;
+	g_gameTagFrame = true;
+	s_rbFrom = from0;
+	std::error_code ec;
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_active = false;
+	s_session = false;
+	s_frame = 0;
+	s_matchOver = false;
+	s_netTagFrame = false;
+	s_netCfg = Smash4Net::Config();
+}
+
+// 0139: CEMU_SMASH4_RB_HEAP_CHECK=ties: 0025's ranges checked at their tied blocks give the walk's verdict (kept: the same block; put back:
+// freed, another size, unlinked with its header left, the tail gone, the header's tag a free block's), with no walk; a range not tied
+// yet is walked for; the whole walk before the first restore and every Nth. And the time: a heap of 25000 used blocks, 175 ranges
+static void TestTies0139()
+{
+	Setup();
+	s_rbMode = RB_SYNC;
+	s_rbStopped = false;
+	s_rbSt = RbStats();
+	const uint16 UD = 0x5544, FR = 0x4652;
+	const uint32 H = A + 0xA000, lo = A + 0xA100, hi = A + 0xC000;
+	const uint32 c[3] = { A + 0xA100, A + 0xA400, A + 0xA800 };
+	auto build = [&]() {
+		memset(memory_base + H, 0, 0x2000);
+		memory_writeU32(H, RB_EXPH);
+		memory_writeU32(H + 0x18, lo);
+		memory_writeU32(H + 0x1C, hi);
+		memory_writeU32(H + 0x48, c[0]);
+		memory_writeU32(H + 0x4C, c[2]);
+		for (int i = 0; i < 3; i++)
+		{
+			memory_writeU32(c[i] + 4, 0x200);
+			memory_writeU32(c[i] + 8, i ? c[i - 1] : 0);
+			memory_writeU32(c[i] + 0xC, i < 2 ? c[i + 1] : 0);
+			memory_writeU16(c[i] + 0x10, UD);
+		}
+	};
+	build();
+	s_heapsAll.clear();
+	s_heapsAll.push_back({ H, 0x2000, 0x04A49AC4 });
+	s_rbHeapCheckOn = true;
+	s_rbHcLight = false;                              // the list built by a whole check, then restore's / ties' checks before restores
+	s_rbHcTiesAuto = false;
+	s_rbHeapCheckBuilt = false;
+	CHECK(RbHeapsCheck("test") && s_rbHeapCheckList.size() == 1);
+	s_rbHcLight = true;
+	s_rbEx.clear();
+	s_rbExSeen.clear();
+	s_rbExBlock.clear();
+	for (int i = 0; i < 3; i++)
+		s_rbGpuNew.push_back({ c[i] + 0x14 + 0x20, c[i] + 0x14 + 0x80 });
+	RbTakeGpuWrites();
+	CHECK(s_rbEx.size() == 3);
+	// the verdict (the ranges left out after the check before a restore and 0025's) with the walk (restore) or the ties, from the same state
+	auto verdict = [&](bool ties, uint64* walked = nullptr) {
+		const auto ex = s_rbEx;
+		const auto blk = s_rbExBlock;
+		const auto seen = s_rbExSeen;
+		s_rbHcTies = ties;
+		s_rbHcWalkEvery = ties ? 1000 : 1;
+		s_rbHcBefore = 1;                             // not the session's first restore
+		const uint64 w0 = s_rbHcUsedWalked + s_rbHcTiesWalked;
+		CHECK(RbHeapsCheck("before a restore"));
+		RbValidateHeapEx();
+		if (walked)
+			*walked = s_rbHcUsedWalked + s_rbHcTiesWalked - w0;
+		std::set<uint32> out;
+		for (auto& e : s_rbEx)
+			out.insert(e.start);
+		s_rbEx = ex;
+		s_rbExBlock = blk;
+		s_rbExSeen = seen;
+		s_rbExDirty = true;
+		return out;
+	};
+	// the ties made by the first walk (both modes walk for a range not tied yet)
+	uint64 walked = 0;
+	CHECK(verdict(true, &walked).size() == 3 && walked == 1);
+	s_rbHcTies = false;
+	CHECK(RbHeapsCheck("before a restore"));
+	RbValidateHeapEx();
+	CHECK(s_rbExBlock.size() == 3);
+	struct Case { const char* what; std::function<void()> make; size_t kept; };
+	const std::vector<Case> cases = {
+		{ "unchanged", [&] {}, 3 },
+		{ "the middle block freed (unlinked, its tag a free block's)", [&] { memory_writeU32(c[0] + 0xC, c[2]); memory_writeU32(c[2] + 8, c[0]);
+			memory_writeU16(c[1] + 0x10, FR); }, 2 },
+		{ "the middle block freed, its header left as it was (merged into a free block)", [&] { memory_writeU32(c[0] + 0xC, c[2]);
+			memory_writeU32(c[2] + 8, c[0]); }, 2 },
+		{ "the middle block another size (freed and the address reused)", [&] { memory_writeU32(c[1] + 4, 0x100); }, 2 },
+		{ "the middle block freed and made again, the same size", [&] { memory_writeU16(c[1] + 0x10, FR); memory_writeU16(c[1] + 0x10, UD); }, 3 },
+		{ "the tail freed", [&] { memory_writeU32(c[1] + 0xC, 0); memory_writeU32(H + 0x4C, c[1]); }, 2 },
+		{ "the head freed", [&] { memory_writeU32(c[1] + 8, 0); memory_writeU32(H + 0x48, c[1]); }, 2 },
+	};
+	for (auto& cs : cases)
+	{
+		build();
+		cs.make();
+		uint64 wl = 0;
+		const auto w = verdict(false), t = verdict(true, &wl);
+		CHECK(w == t && w.size() == cs.kept && wl == 0);
+		printf("0139 ties: %s: kept %zu of 3 by the walk, %zu by the ties (walks %llu)\n", cs.what, w.size(), t.size(), (unsigned long long)wl);
+	}
+	build();
+	// the whole walk on the first restore and every Nth (damage still found, later)
+	{
+		s_rbHcTies = true;
+		s_rbHcWalkEvery = 3;
+		s_rbHcBefore = 0;
+		const uint64 w0 = s_rbHcTiesWalked, k0 = s_rbHcTiesSkipped;
+		for (int i = 0; i < 7; i++)
+			CHECK(RbHeapsCheck("before a restore"));
+		CHECK(s_rbHcTiesWalked - w0 == 3 && s_rbHcTiesSkipped - k0 == 4);   // restores 1, 4, 7
+		memory_writeU32(c[2] + 8, c[2]);              // a broken back link: found at the next whole walk
+		s_rbHcBefore = 9;
+		CHECK(!RbHeapsCheck("before a restore") && s_rbSt.heapDamage == 1);
+		build();
+	}
+	// the time: 25000 used blocks (0x40 each), 175 ranges tied
+	{
+		const uint32 H3 = A + 0xE000, base = 0x48000000, n = 25000, step = 0x54;
+		memset(memory_base + H3, 0, 0x100);
+		memory_writeU32(H3, RB_EXPH);
+		memory_writeU32(H3 + 0x18, base);
+		memory_writeU32(H3 + 0x1C, base + n * step);
+		for (uint32 i = 0; i < n; i++)
+		{
+			const uint32 b = base + i * step;
+			memory_writeU32(b + 4, 0x40);
+			memory_writeU32(b + 8, i ? b - step : 0);
+			memory_writeU32(b + 0xC, i + 1 < n ? b + step : 0);
+			memory_writeU16(b + 0x10, UD);
+		}
+		memory_writeU32(H3 + 0x48, base);
+		memory_writeU32(H3 + 0x4C, base + (n - 1) * step);
+		s_heapsAll.clear();
+		s_heapsAll.push_back({ H3, n * step, 0x04A49AC4 });
+		s_rbHeapCheckBuilt = false;
+		s_rbHcTies = false;
+		s_rbHcLight = false;
+		CHECK(RbHeapsCheck("test") && s_rbHeapCheckList.size() == 1);
+		s_rbHcLight = true;
+		s_rbEx.clear();
+		s_rbExSeen.clear();
+		s_rbExBlock.clear();
+		for (uint32 i = 0; i < 175; i++)
+		{
+			const uint32 b = base + (i * 137 % n) * step;
+			s_rbGpuNew.push_back({ b + 0x14, b + 0x54 });
+		}
+		RbTakeGpuWrites();
+		CHECK(RbHeapsCheck("before a restore"));
+		RbValidateHeapEx();
+		CHECK(s_rbExBlock.size() == 175);
+		double ms[2] = {};
+		for (int ties = 0; ties < 2; ties++)
+		{
+			s_rbHcTies = ties == 1;
+			s_rbHcWalkEvery = ties ? 1000000 : 1;
+			const sint64 t0 = NowNs();
+			for (int r = 0; r < 50; r++)
+			{
+				s_rbHcBefore = 1;
+				CHECK(RbHeapsCheck("before a restore"));
+				RbValidateHeapEx();
+			}
+			ms[ties] = (NowNs() - t0) / 1e6 / 50;
+			CHECK(s_rbEx.size() == 175);
+		}
+		printf("0139 ties: 25000 used blocks, 175 ranges tied: the check before a restore and 0025's %.3f ms a restore with the walk (restore), "
+			"%.3f ms with the ties\n", ms[0], ms[1]);
+		CHECK(ms[1] < ms[0]);
+	}
+	s_heapsAll.clear();
+	s_rbHeapCheckList.clear();
+	s_rbHeapCheckBuilt = false;
+	s_rbEx.clear();
+	s_rbExSeen.clear();
+	s_rbExBlock.clear();
+	s_rbHcTies = false;
+	s_rbHcTiesAuto = true;
+	s_rbHcLight = false;
+	s_rbHcWalkEvery = 30;
+	s_rbHcBefore = 0;
+	s_rbMode = RB_OFF;
+}
+
 static void TestNetSettings()
 {
 	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_CHECK", "CEMU_SMASH4_NET_WINDOW", "CEMU_SMASH4_RB", "CEMU_SMASH4_RB_ATTRIB_AT",
@@ -6538,7 +6860,7 @@ static void TestNetSettings()
 	Rb_ReadSettings();
 	RbNetReadSettings();
 	CHECK(s_rbMode == RB_NET && s_netCfg.kind == Smash4Net::Kind::Host && s_netCfg.localPort == 7000 && s_netCfg.peer == "127.0.0.1:7001");
-	CHECK(s_netCfg.delay == 2 && s_netCfg.window == 6 && s_netReach == 6 && s_netCfg.inputSize == 32 && s_netCfg.players == 2 && s_netCfg.pace);
+	CHECK(s_netCfg.delay == 1 && s_netCfg.window == 6 && s_netReach == 6 && s_netCfg.inputSize == 32 && s_netCfg.players == 2 && s_netCfg.pace);
 	CHECK(!s_netCfg.sim.On() && s_netLocalAuto && s_netCfg.barrierTimeoutMs == 600000 && s_netCfg.recordPath.find("smash4_net_replay.bin") != std::string::npos);
 	CHECK(s_rbAttribFirst == 100 && s_rbFrom == 240);
 	const char* more[] = { "CEMU_SMASH4_NET_PORT", "CEMU_SMASH4_NET_PEER", "CEMU_SMASH4_NET_DELAY", "CEMU_SMASH4_NET_SIM", "CEMU_SMASH4_NET_PACE",
@@ -6604,26 +6926,53 @@ static void TestNetSettings()
 	CHECK(!s_netTagFrame);
 	unsetenv("CEMU_SMASH4_NET_TAG");
 	unsetenv("CEMU_SMASH4_NET_DELAY");
-	// 0137: the input delay auto (2, raised up to 4) by default; a number fixes it; the maximum 2 - 8
+	// 0137: the input delay auto by default; a number fixes it. 0139: auto starts at CEMU_SMASH4_NET_DELAY_MIN (1; 0 - 8) and is raised up
+	// to CEMU_SMASH4_NET_DELAY_MAX (6; 1 - 8, at least the floor) by Orca's rule, CEMU_SMASH4_NET_ROLLBACK_MARGIN (1.75; 0 - 6) frames left
+	// to rollbacks; s_netDelayBase is the setting's delay + 1
 	RbNetReadSettings();
-	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayMax == 4 && s_netDelayBase == 2);
+	CHECK(s_netDelayAuto && s_netCfg.delay == 1 && s_netDelayMin == 1 && s_netDelayMax == 6 && s_netDelayBase == 2 && s_netRbMargin == 1.75f);
 	setenv("CEMU_SMASH4_NET_DELAY", "3", 1);
 	RbNetReadSettings();
-	CHECK(!s_netDelayAuto && s_netCfg.delay == 3 && s_netDelayBase == 3);
-	setenv("CEMU_SMASH4_NET_DELAY", "AUTO", 1);
-	setenv("CEMU_SMASH4_NET_DELAY_MAX", "6", 1);
+	CHECK(!s_netDelayAuto && s_netCfg.delay == 3 && s_netDelayBase == 4);
+	setenv("CEMU_SMASH4_NET_DELAY", "0", 1);
 	RbNetReadSettings();
-	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayMax == 6);
+	CHECK(!s_netDelayAuto && s_netCfg.delay == 0 && s_netDelayBase == 1);
+	setenv("CEMU_SMASH4_NET_DELAY", "AUTO", 1);
+	setenv("CEMU_SMASH4_NET_DELAY_MAX", "4", 1);
+	setenv("CEMU_SMASH4_NET_DELAY_MIN", "2", 1);
+	setenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN", "0", 1);
+	RbNetReadSettings();
+	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayMax == 4 && s_netDelayMin == 2 && s_netRbMargin == 0.f);   // 0137 - 0138's
 	setenv("CEMU_SMASH4_NET_DELAY", "soon", 1);
 	setenv("CEMU_SMASH4_NET_DELAY_MAX", "20", 1);
+	setenv("CEMU_SMASH4_NET_DELAY_MIN", "0", 1);
+	setenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN", "2.5", 1);
 	RbNetReadSettings();
-	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayMax == 8);
+	CHECK(s_netDelayAuto && s_netCfg.delay == 0 && s_netDelayMax == 8 && s_netDelayMin == 0 && s_netDelayBase == 1 && s_netRbMargin == 2.5f);
 	setenv("CEMU_SMASH4_NET_DELAY_MAX", "0", 1);
+	setenv("CEMU_SMASH4_NET_DELAY_MIN", "3", 1);
+	setenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN", "-1", 1);
 	RbNetReadSettings();
-	CHECK(s_netDelayMax == 2);
+	CHECK(s_netDelayMax == 3 && s_netDelayMin == 3 && s_netCfg.delay == 3 && s_netRbMargin == 1.75f);   // the maximum at least the floor
+	setenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN", "fast", 1);
+	RbNetReadSettings();
+	CHECK(s_netRbMargin == 1.75f);
 	unsetenv("CEMU_SMASH4_NET_DELAY");
 	unsetenv("CEMU_SMASH4_NET_DELAY_MAX");
+	unsetenv("CEMU_SMASH4_NET_DELAY_MIN");
+	unsetenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN");
 	s_netDelayBase = 0;
+	// 0139: Orca's table (ORCA.md: RTT 30 -> 1, 60 -> 1, 100 -> 2, 120 -> 2, 166 -> 4, 200 -> 5, 300 -> 6), floor 1, cap 6, margin 1.75; run 82's
+	// round trips (161 - 204 ms) give 4 - 5 (run 82: 5 - 7); margin 0 is 0137's rule
+	{
+		const float rtt[7] = { 30.f, 60.f, 100.f, 120.f, 166.f, 200.f, 300.f };
+		const uint32 want[7] = { 1, 1, 2, 2, 4, 5, 6 };
+		for (int i = 0; i < 7; i++)
+			CHECK(Smash4Net::AutoDelay(rtt[i], 1, 6, 1.75f) == want[i]);
+		CHECK(Smash4Net::AutoDelay(161.f, 1, 6, 1.75f) == 4 && Smash4Net::AutoDelay(168.f, 1, 6, 1.75f) == 4 && Smash4Net::AutoDelay(204.f, 1, 6, 1.75f) == 5);
+		CHECK(Smash4Net::AutoDelay(20.f, 0, 6, 1.75f) == 0 && Smash4Net::AutoDelay(0.f, 1, 6, 1.75f) == 1 && Smash4Net::AutoDelay(204.f, 1, 8, 0.f) == 7);
+		CHECK(Smash4Net::AutoDelay(204.f, 1, 8, -3.f) == 7 && Smash4Net::AutoDelay(1000.f, 1, 6, 1.75f) == 6);
+	}
 	// 0137: the delay from the round trip: a one-way trip's frames rounded up, within [lo, hi]
 	CHECK(Smash4Net::AutoDelay(0.f, 2, 4) == 2 && Smash4Net::AutoDelay(16.f, 2, 4) == 2 && Smash4Net::AutoDelay(100.f, 2, 4) == 3 &&
 		Smash4Net::AutoDelay(117.f, 2, 4) == 4 && Smash4Net::AutoDelay(250.f, 2, 4) == 4 && Smash4Net::AutoDelay(250.f, 2, 8) == 8 &&
@@ -7286,6 +7635,8 @@ int main()
 	TestGame0130();                                      // 0130
 	TestGame0136();                                      // 0136
 	TestGame0137();                                      // 0137
+	TestGame0139();                                      // 0139
+	TestTies0139();                                      // 0139
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

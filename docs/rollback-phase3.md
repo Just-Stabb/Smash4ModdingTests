@@ -1699,6 +1699,67 @@ when possible."
   pages, with a similar cost per re-run frame; what differs is Smash 4's own frame in Cemu (about 7.7 ms of the 16.7), the fixed
   cost per batch, and both Cemus sharing one PC in these tests. Next: the delay chosen by the rollback this PC can afford (below).
 
+## Run 83: Orca's delay rule (N7A / N7B / N7C, 0139)
+
+Run 82 was smooth at 5 - 7 frames of delay; the user wants as little delay as the link allows with the game still smooth. 0139
+(`cemu/README.md`, "0139") changes three things:
+- **`auto` by Orca's rule**: the delay is the fewest frames that leave at most 1.75 frames of the one-way trip to rollbacks,
+  `ceil(rtt / 2 / 16.667 ms - 1.75)`, 1 - 6 (`CEMU_SMASH4_NET_ROLLBACK_MARGIN`, `CEMU_SMASH4_NET_DELAY_MIN` / `_MAX`; margin 0 is run
+  82's rule). Still decided once, before GO. The window stays 6.
+- **The press-to-use probe**: each press this side sends, from the frame Cemu read it to the frame the game's own frames-since-press
+  counter (the fighter's ControlModule struct, `+0x51 + 2 n`) goes back to 0. By the code a press read in frame P is used at
+  P + D + 1 (GekkoNet fixes a frame's inputs at the boundary before it, ahead of the game's own read): one frame more than the delay,
+  structural, written up and not changed (moving GekkoNet's boundary to the game's poll is a larger change than this run's).
+- **A cheaper rollback batch**: `CEMU_SMASH4_RB_HEAP_CHECK=ties`, the default in a netplay game session: 0023's whole heap walk
+  before a restore (0.87 of run 82's 2.11 ms restore) runs on the first restore and every 30th, and 0025's left-out ranges are
+  checked at the block each is tied to (the walk's verdict, without the walk). 0123's even passes and every other guard stay.
+
+Three pairs of bats (`cemu/phase3/N7A_*.bat` .. `N7C_*.bat`, made from N6B / N6A), the build's defaults otherwise (no
+`CEMU_SMASH4_NET_DELAY_MAX` line now):
+
+| session | `CEMU_SMASH4_NET_SIM` | delay | expected delay host / join (run 82's round trips) | run 82 / run 81 |
+|---|---|---|---|---|
+| N7A | `100,25,2` (~200 ms, jitter) | `auto` | 5 / 4 (204 / 168 ms: one-way 6.12 / 5.04 frames; 4 - 5 either side, as the jitter falls: 159 - 192 ms gives 4, 192 - 225 ms 5) | 7 / 6, 4 / 4 (capped) |
+| N7B | `100,25,2` | `3` (fixed) | 3 / 3 | 7 / 6, 4 / 4 |
+| N7C | `75,15,1` (~150 ms) | `auto` | 4 / 4 (168 / 161 ms: 5.04 / 4.83 frames; 3 below 158 ms, as run 81's 148 / 153 would give) | 6 / 5, 4 / 4 |
+
+N7A is the default on the worst link; N7B is the same link at 3, a frame or two under the rule, so the deeper rollbacks it leaves (2
+- 3 frames and the jitter's) say whether the cheaper batch holds them smooth; N7C is the 150 ms link at the new rule's 3 - 4, about run
+81's N5A delay (4 / 4, "slightly jittery") on the same link, so N7C against N5A shows what 0139's cheaper batch does at about the same
+depth, and N7C against N7A separates the jitter (+- 25 ms against +- 15) from the margin. The same steps as run 82 (`N7A_host.bat`
+in the first Cemu folder, then `N7A_join.bat` in Cemu_guest, Mario by hand in the guest's window, through the victory screen and the
+results), then N7B, then N7C. Logs `N7AH_` / `N7AJ_` .. `N7CJ_`.
+
+What to look for: how soon Mario answers in each (N7A and N7C about 2 frames sooner than run 82's N6B / N6A, N7B 3 - 4 sooner) and
+whether DK and Mario stay smooth in the guest's window. In the logs:
+- **The decision line**, per side (the start unchanged for the report tools): `[net] 0137: input delay 5 at frame 3 (CEMU_SMASH4_NET_DELAY=auto,
+  0139's rule: the fewest frames, 1 - 6, leaving at most 1.75 frames of the one-way trip to rollbacks, CEMU_SMASH4_NET_ROLLBACK_MARGIN):
+  GekkoNet's round trip 204.0 ms avg (jitter ...), a one-way trip 6.12 frames, 1.12 left to rollbacks; raised from 1: ...; a press used 6
+  frames after the game's read of it (GekkoNet's 5 + 1 ...)`; at 168 ms: `input delay 4`, 1.04 left; N7B: `[net] 0139: input delay 3
+  (fixed, CEMU_SMASH4_NET_DELAY)` at the start and no decision line. Every side's start line `[net] 0139: ...` says the heap check is
+  `ties`.
+- **The press-to-use lines** (`[net] 0139: press N: ...`, the first 16, and the 600-frame summary), on the guest (Mario, the live pad):
+  press-to-use = D + 1 + the game's own (N7A 5 - 6 + own, N7B 4 + own, N7C 4 - 5 + own); the game's own (G - T) 0 if Smash 4 takes a
+  press on the step that reads it, 1 if it acts on a frame-old copy. On the host (DK, the tape: P is the tape's frame) the line holds
+  the game's own only. `presses the game took that no record started` counts presses made while another button was held; `not within
+  8 frames` presses the fighter didn't take (a menu button, a frame it doesn't read its pad). The path line: the read -> the step's
+  return about 1 ms, -> the kick about 14 ms, -> the swap a few ms: a frame reaches the swap about one frame after its read, Cemu's
+  presenter after that.
+- **Rollbacks by depth** (the 600-frame line's 1 / 2 / 3 / 4+): N7A expected mostly 1 - 2 with some 3 (the trip past the delay about
+  1.1 frames, the jitter +- 0.75 frames each way), between run 81's N5A (166 / 114 / 13 / 0 at delay 4 over 75 ms) and N5B (184 /
+  241 / 211 / 110); N7B deeper, about N5B's (2 - 3 frames past the delay, 4+ with the jitter); N7C mostly 1, some 2 (about N5A's).
+- **Late presents next to a restore** (0063's, from 1200 on): run 82 0 - 1 a side, run 81's N5A 4 - 8, N5B 61 - 62. Fewer than run 81
+  at the same depth would be the cheaper batch; as many, the depth itself.
+- **Batch wall times** against run 82 (a 1-frame batch 6 - 9 ms, the longest 14 ms on N6BJ; a restore 2.11 ms): about 0.9 ms less a
+  batch expected from the walk (the 0060 line: `ties: the walk before X of Y restores, every 30th (0139), 0025's ranges checked at their
+  block N (0 not the same allocation, ... ms)`, the heap checks' ms about 1 / 30 of run 82's), more batches and longer ones where the
+  delay is lower (N7B).
+- The result line: `ended at battle frame 3828 with no desync` on all six sides.
+
+If N7A / N7C are smooth and Mario answers well, 0139's default is the answer for these links; if N7B is also smooth, the margin can
+go lower (`CEMU_SMASH4_NET_ROLLBACK_MARGIN`, a setting, no build); if N7A stutters where run 82's N6B didn't, the margin goes up (2 -
+2.5) or the batch's cost is the next lever.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
