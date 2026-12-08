@@ -420,7 +420,11 @@ def _emp_keyframed_value(r, o, what):
             exp += [s] * max(ln, 0)
         got = [r.u16(io + 2 * i) for i in range(len(exp))]
         if got != exp:
-            r.err('%s: keyframe index table differs from the times (%s... vs %s...)' % (what, got[:8], exp[:8]))
+            if not getattr(r, 'lenient', False):
+                r.err('%s: keyframe index table differs from the times (%s... vs %s...)' % (what, got[:8], exp[:8]))
+            # non-strict (004_GOK_GKD's Gkd_Bom / Bom2: the table runs past the last key's frame): the table only
+            # repeats the times (the reader keeps Time / Value), so it is noted and the values kept
+            kv['_index_table_mismatch'] = True
         if len(exp) % 2:
             r.zero(io + 2 * len(exp), 2, what + ' index padding')
         kv['_index_table_len'] = len(exp)
@@ -678,6 +682,7 @@ def read_emp(data, strict=True):
     not zero). Returns {Version, Textures (samplers),
     ParticleNodes (tree)}."""
     r = Bin(data, 'EMP')
+    r.lenient = not strict              # non-strict: a redundant keyframe index table that disagrees is noted
     if r.raw(0, 4) != b'#EMP':
         r.err('#EMP file signature not found')
     ver = r.u16(8)

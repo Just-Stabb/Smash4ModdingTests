@@ -65,6 +65,13 @@ int global63;
 int global64;
 float global65;
 float global66;
+// Spirit Bomb (the end of the file)
+#define SB_SLOW 1.25f
+#define SB_BREV_WINDOW 4.0f
+#define SB_BREV_STICK 0.5f
+
+float sb_acc;       // the charge, slowed (int 0x10000083 = floor of it)
+int sb_brev;        // the B-reverse done this Start
 
 void func_0()
 {
@@ -36506,6 +36513,7 @@ void func_2261()
     WorkModule(0x7, 0x211, 0x10000087);
     WorkModule(0x7, 0x215, 0x10000088);
     func_2264();
+    sb_brev = 0;                                    // Spirit Bomb: B-reverse once (sb_brev_check)
     var0 = (int)WorkModuleF(0, 0x5000000);
     if (WorkModule(0x6, 0x10000083) >= var0)
     {
@@ -36530,6 +36538,7 @@ void func_2262()
     {
         func_2264();
     }
+    sb_brev_check();
     if (CancelModule(0x2713) == 0x1)
     {
         if (global18 == 0 && func_39() != 0)
@@ -36669,7 +36678,8 @@ void func_2271()
     var1 = (float)WorkModule(0x6, 0x10000083);
     var2 = (float)MotionModule(0);
     MotionModule(0x2711, var2 * var1 / var0);
-    MotionModule(0x4, var2 / var0);
+    MotionModule(0x4, var2 / (var0 * SB_SLOW));     // Spirit Bomb: the charge SB_SLOW x Aura Sphere's (sb_charge)
+    sb_acc = var1;
     func_2266();
     if (global18 == 0)
     {
@@ -36692,6 +36702,7 @@ void func_2272()
     {
         func_2273();
     }
+    sb_charge();
     if (func_49())
     {
         return;
@@ -38163,4 +38174,49 @@ void lucario_aura_update()
     }
     WorkModule(0x7, aura_level * 10, aura_var());
     aura_save();
+}
+
+// =====================================================================================================================
+// Spirit Bomb (his neutral special, fighters/lucario/README.md "Spirit Bomb"; the ball: weapons/auraball.c; tests:
+// tools/lucario_spiritbomb_test.py). The statuses are Aura Sphere's (0x152 Start, 0x157 Hold, 0x158 Max, 0x159
+// Shoot); here: the charge SB_SLOW x slower (Hold's motion rate and the charge, int 0x10000083, written from
+// sb_acc every frame of the hold: 90 / SB_SLOW = 112 frames to full; the native counter's own +1 is overwritten), and
+// the B-reverse (sb_brev_check: in Start's first SB_BREV_WINDOW frames the stick held back turns him round once, his
+// air speed turned with him). Cancelling keeps the charge (Aura Sphere's own guard cancel, func_2267).
+// =====================================================================================================================
+// (its constants and state: at the top, after the globals)
+
+void sb_charge()
+{
+    float m;
+    m = WorkModuleF(0, 0x5000000);
+    sb_acc = sb_acc + 1.0f / SB_SLOW;
+    if (sb_acc > m)
+    {
+        sb_acc = m;
+    }
+    WorkModule(0x7, (int)(sb_acc + 0.001f), 0x10000083);
+}
+
+void sb_brev_check()
+{
+    float x;
+    if (sb_brev != 0 || MotionModuleF(0x1) >= SB_BREV_WINDOW)
+    {
+        return;
+    }
+    if (WorkModuleF(0, 0x0f000110) >= -SB_BREV_STICK)
+    {
+        return;
+    }
+    sb_brev = 0x1;
+    PostureModule(0x1);
+    PostureModule(0x2);
+    if (global18 != 0)
+    {
+        x = KineticModuleF(0xa, 0x2);
+        KineticModule(0x11, 0x2, -x, KineticModuleF(0xb, 0x2));
+        x = KineticModuleF(0xa, 0x3);
+        KineticModule(0x11, 0x3, -x, KineticModuleF(0xb, 0x3));
+    }
 }

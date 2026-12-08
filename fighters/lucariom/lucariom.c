@@ -63,6 +63,20 @@ int global61;
 int global62;
 int global63;
 int global64;
+// Super Spirit Bomb (the end of the file)
+#define SSB_GEN_AT 75.0f            // his ACMD generates the bomb (and shoots it into its own script the next frame)
+#define SSB_THROW 179.0f            // the throw (XV2 358 x 0.5; weapons/auraball.c SSB_THROW)
+#define SSB_LIFT_AT 39.0f           // airborne from here (the rise: XV2 frame 78)
+#define SSB_TURN_EVERY 8            // the facing toward the nearest opponent checked this often until the throw
+#define SSB_TURN_DX 4.0f            //   and turned when they are this far behind
+#define SSB_COOLDOWN 600            // frames after the last bomb is gone
+#define SSB_FAILSAFE 900            // a bomb out this long with no word from it: counted as gone
+#define SSB_VAR_GONE 0x0f00031f     // VAR_31: 1 from the bomb (SLOTn_SHARED_7) when it is removed
+
+int ssb_cool;       // cooldown frames left
+int ssb_out;        // frames since a bomb was made (0 none out)
+int ssb_lifted;     // airborne in the move (his speeds set every frame)
+float ssb_y0;       // his Y the rise is measured from
 
 void func_0()
 {
@@ -751,7 +765,7 @@ int func_43()
         }
         if (WorkModule(0x15, 0x1e000062))
         {
-            if (func_72(global28))
+            if (func_72(global28) && ssb_ready())   // Super Spirit Bomb: not while one is out or in its cooldown
             {
                 func_16(0x152, 0x1);
                 return 0x1;
@@ -1292,7 +1306,7 @@ int func_58()
         }
         if (WorkModule(0x15, 0x1e000062))
         {
-            if (func_72(global28))
+            if (func_72(global28) && ssb_ready())   // Super Spirit Bomb: not while one is out or in its cooldown
             {
                 func_16(0x152, 0x1);
                 return 0x1;
@@ -1784,6 +1798,7 @@ void func_82()
         global45 = ControlModule(0xa, 0x3);
     }
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
+    ssb_update(); // Super Spirit Bomb's cooldown (before the aura's update: it sees a training reset's PLAYER_KEEP 0)
     megalucario_aura_update(); // Aura Charges (added, see the end of the file)
 }
 
@@ -37134,32 +37149,18 @@ int func_2301()
 
 void func_2302()
 {
-    int var0;
+    // Super Spirit Bomb (the end of the file): no charge (a stored one is left alone, unused), straight into it
     WorkModule(0x2711, 0x20000079);
     WorkModule(0x7, 0x211, 0x10000087);
     WorkModule(0x7, 0x215, 0x10000088);
     func_2305();
-    var0 = (int)WorkModuleF(0, 0x5000000);
-    if (WorkModule(0x6, 0x10000083) >= var0)
-    {
-        WorkModule(0x2710, 0x2100000d);
-    }
-    else
-    {
-        WorkModule(0x16, 0x1e00009a);
-        WorkModule(0x17, 0x1e00009b);
-        if (!StopModule(0x1))
-        {
-            func_2304();
-        }
-        global16 = func_2304;
-    }
+    ssb_start();
     func_78(func_2303);
 }
 
 void func_2303()
 {
-    if (StatusModule(0x6) == 0 && global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
+    if (ssb_lifted == 0 && (StatusModule(0x6) == 0 && global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0))
     {
         func_2305();
     }
@@ -37174,27 +37175,16 @@ void func_2303()
             return;
         }
     }
+    ssb_frame();
     if (MotionModule(0x2712))
     {
-        ControlModule(0xd);
-        if (WorkModule(0x10, 0x2100000d))
+        if (global18 == 0)
         {
-            func_16(0x159, 0);
+            func_16(0, 0);
             return;
         }
-        else
-        {
-            if (WorkModule(0x15, 0x1e00009a))
-            {
-                func_16(0x157, 0);
-                return;
-            }
-            if (WorkModule(0x15, 0x1e00009b))
-            {
-                func_16(0x159, 0);
-                return;
-            }
-        }
+        func_16(0xe, 0);
+        return;
     }
 }
 
@@ -38185,4 +38175,138 @@ void megalucario_aura_update()
     }
     WorkModule(0x7, aura_level * 10, aura_var());
     aura_save();
+}
+
+// =====================================================================================================================
+// Super Spirit Bomb (Mega Lucario's neutral special, fighters/lucariom/README.md; the bomb: weapons/auraball.c; tests:
+// tools/lucario_spiritbomb_test.py). His SpecialNStart status (0x152) is the whole move: no charge, no Hold / Max /
+// Shoot (a charge stored as Lucario is left alone and unused). Its motion is XV2's skill 40 (GKG) animation at half
+// its frame count (238 frames, tools/lucario_spiritbomb_anim.py): crouched to frame 39, the rise to 46 units over his
+// start by frame 72 (the animation's own root height, ssb_rise), floating, the throw at 179, then its follow-through;
+// at the motion's end: Wait on the ground, else Fall. Until the throw he turns to face the nearest opponent (checked
+// every SSB_TURN_EVERY frames). His ACMD makes the bomb at frame 75; it forms over him and the throw sends it.
+// The cooldown: SSB_COOLDOWN frames from the moment the last bomb is gone (it tells him: VAR_31), not from the throw;
+// while a bomb is out or the cooldown runs, the neutral special input does nothing (ssb_ready, both its
+// transitions). A KO (Dead) clears it; a training reset (PLAYER_KEEP read 0 before the aura writes it again) or a
+// new Mega Lucario (the form change: his globals start at 0) starts without one.
+// =====================================================================================================================
+int ssb_ready()
+{
+    return ssb_out == 0 && ssb_cool == 0;
+}
+
+float ssb_seg(float f, float f0, float y0, float f1, float y1)
+{
+    return y0 + (y1 - y0) * (f - f0) / (f1 - f0);
+}
+
+// his height over the start, units, at motion frame f (key frames of tools/lucario_spiritbomb_anim.py's root table)
+float ssb_rise(float f)
+{
+    if (f < 39.0f) { return 0.0f; }
+    if (f < 40.0f) { return ssb_seg(f, 39.0f, 0.0f, 40.0f, 0.7f); }
+    if (f < 44.0f) { return ssb_seg(f, 40.0f, 0.7f, 44.0f, 12.3f); }
+    if (f < 48.0f) { return ssb_seg(f, 44.0f, 12.3f, 48.0f, 22.1f); }
+    if (f < 52.0f) { return ssb_seg(f, 48.0f, 22.1f, 52.0f, 31.6f); }
+    if (f < 56.0f) { return ssb_seg(f, 52.0f, 31.6f, 56.0f, 39.7f); }
+    if (f < 60.0f) { return ssb_seg(f, 56.0f, 39.7f, 60.0f, 43.6f); }
+    if (f < 64.0f) { return ssb_seg(f, 60.0f, 43.6f, 64.0f, 45.3f); }
+    if (f < 68.0f) { return ssb_seg(f, 64.0f, 45.3f, 68.0f, 46.0f); }
+    if (f < 72.0f) { return ssb_seg(f, 68.0f, 46.0f, 72.0f, 46.2f); }
+    if (f < 164.0f) { return 46.2f; }
+    if (f < 168.0f) { return ssb_seg(f, 164.0f, 46.2f, 168.0f, 46.7f); }
+    if (f < 180.0f) { return 46.7f; }
+    if (f < 184.0f) { return ssb_seg(f, 180.0f, 46.7f, 184.0f, 45.8f); }
+    if (f < 188.0f) { return ssb_seg(f, 184.0f, 45.8f, 188.0f, 44.2f); }
+    if (f < 192.0f) { return ssb_seg(f, 188.0f, 44.2f, 192.0f, 43.5f); }
+    if (f < 200.0f) { return ssb_seg(f, 192.0f, 43.5f, 200.0f, 43.3f); }
+    if (f < 238.0f) { return ssb_seg(f, 200.0f, 43.3f, 238.0f, 42.7f); }
+    return 42.7f;
+}
+
+// airborne, his own speeds: none sideways, the rise's vertical speed set every frame (ssb_frame)
+void ssb_air()
+{
+    if (global18 == 0)
+    {
+        func_2298();
+        func_2300();
+    }
+    ssb_lifted = 0x1;
+    KineticModule(0, 0);
+    KineticModule(0x11, 0x2, 0.0f, 0.0f);
+    KineticModule(0x11, 0x3, 0.0f, 0.0f);
+    KineticModule(0x11, 0x1, 0.0f);
+    KineticModule(0xf, 0x1, 0.0f);
+    KineticModule(0x14, 0x1, 30.0f);
+}
+
+void ssb_start()
+{
+    ssb_lifted = 0;
+    ssb_y0 = WorkModuleF(0, 0x0f000001);
+    if (global18 != 0)
+    {
+        ssb_air();          // in the air: held where he is (the rise from there)
+    }
+}
+
+void ssb_frame()
+{
+    float f;
+    float vy;
+    f = MotionModuleF(0x1);
+    if (f < SSB_THROW && (int)f % SSB_TURN_EVERY == 0 && WorkModuleF(0, 0x0f00000b) > 0 &&
+        WorkModuleF(0, 0x0f00000c) < -SSB_TURN_DX)
+    {
+        PostureModule(0x1);
+        PostureModule(0x2);
+    }
+    if (f >= SSB_GEN_AT - 1.0f && ssb_out == 0)
+    {
+        ssb_out = 0x1;      // the ACMD makes it at SSB_GEN_AT (counted from the frame before)
+    }
+    if (ssb_lifted == 0 && f >= SSB_LIFT_AT)
+    {
+        ssb_air();
+    }
+    if (ssb_lifted != 0 && global18 != 0)
+    {
+        vy = ssb_rise(f + 1.0f) - (WorkModuleF(0, 0x0f000001) - ssb_y0);
+        if (vy > 8.0f) { vy = 8.0f; }
+        if (vy < -8.0f) { vy = -8.0f; }
+        KineticModule(0x11, 0x2, 0.0f, 0.0f);
+        KineticModule(0x11, 0x3, 0.0f, 0.0f);
+        KineticModule(0x11, 0x1, vy);
+        KineticModule(0xf, 0x1, 0.0f);
+    }
+}
+
+// every frame (func_82): the bomb's word that it is gone starts the cooldown
+void ssb_update()
+{
+    if (ssb_out > 0)
+    {
+        ssb_out += 1;
+        if (ssb_out > SSB_FAILSAFE)
+        {
+            ssb_out = 0;
+            ssb_cool = SSB_COOLDOWN;
+        }
+    }
+    else if (ssb_cool > 0)
+    {
+        ssb_cool -= 1;
+    }
+    if (WorkModuleF(0, SSB_VAR_GONE) != 0)
+    {
+        WorkModule(0, 0.0f, SSB_VAR_GONE);  // the frame it is gone: 600 from here (ready on the 600th frame after)
+        ssb_out = 0;
+        ssb_cool = SSB_COOLDOWN;
+    }
+    if (global4 == 0xb1 || (aura_exe == 0x1 && WorkModuleF(0, 0x0f0003cf) == 0))
+    {
+        ssb_cool = 0;       // a KO, a training reset
+        ssb_out = 0;
+    }
 }

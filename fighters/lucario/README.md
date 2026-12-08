@@ -96,6 +96,58 @@ executable still, but unused since v1.2: only a stale 0 before his MSC's first w
 
     python3 tools/lucario_hud_flx.py MEWTWO_V1_DMG_DIR aura_blue_glow_v4.png OUT_DIR
 
+## Spirit Bomb (neutral special: XV2 skill 4, `004_GOK_GKD`)
+
+Aura Sphere's statuses (0x152 Start, 0x157 Hold, 0x158 Max, 0x159 Shoot) and its auraball weapon (kind 0x53), with the
+ball's flight rewritten in `weapons/auraball.c` (`sb_*`) and his side in `lucario.c` (`sb_charge`, `sb_brev_check`, the
+end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`, `_fx.py`); tests:
+`tools/lucario_spiritbomb_test.py`; previews: `tools/lucario_spiritbomb_preview.py`.
+
+- **Animations:** XV2's own (004's EAN, retargeted with `tools/lucario_spiritbomb_anim.py`, no fallback needed):
+  SpecialNStart 18 frames (XV2 0-24), SpecialNHold 112 (24-184), SpecialNMax 110 (the 184-294 loop), SpecialNShoot 70
+  (295-358, the release at frame 9 = XV2 309, the projectile's frame). Comparison sheets beside XV2's skeleton.
+- **Slower than Aura Sphere:** the start's 18 frames, the charge SB_SLOW 1.25x (112.5 frames to full, vanilla 90:
+  the Hold motion's rate and int `0x10000083` from `sb_acc` every frame), the release at 9 (vanilla 6), 61 frames after.
+- **Cancel / B-reverse:** Aura Sphere's own shield / dodge cancel, the charge kept (the next Hold goes on from it). The
+  B-reverse: the stick held back (stick X along his facing below -0.5) in Start's first 4 frames turns him once, his
+  air speed turned with him (the Supamario Core Breaker rule). No armour anywhere.
+- **In his hand:** the ball grows (Aura Sphere's native size: `(lerp(1, 4, charge) x aura x 2.6 + 0.5) / 3.5`) with no
+  hitbox (VAR_0 1: its ACMD block is empty).
+- **Stages:** 5, by the charge: < 1/4 stage 1, 1/4 2, 1/2 3, 3/4 4, full 5. Five because the user asked for a lowest
+  stage without tracking, a next one curving after half Smashville, a trend of earlier / faster curving, and a final one
+  curving almost at once: with one stage a quarter of the charge each, the in-between curve distances fall evenly.
+
+| stage | hits (final included) | speed (u/f, aura 1) | curves after (X from the release) | turn (u/f a frame) | lift a hit | small / final dmg (base) | final hitstun |
+|---|---|---|---|---|---|---|---|
+| 1 | 5 | 1.0 | never | - | 1.5 | 1.0 / 6 | the game's |
+| 2 | 6 | 1.2 | 69.65 (0.5 Smashville) | 0.03 | 1.8 | 1.1 / 8.5 | x1.1 |
+| 3 | 7 | 1.4 | 41.79 (0.3) | 0.06 | 2.5 | 1.2 / 11 | x1.25 |
+| 4 | 8 | 1.6 | 20.90 (0.15) | 0.1 | 2.9 | 1.3 / 13.5 | x1.35 |
+| 5 | 10 | 1.8 | 2.79 (0.02) | 0.2 | 3.5 | 1.4 / 17 | x1.5 |
+
+  Smashville: `XVillage00.lvd` COL_00_Floor01, x -69.05 to 70.25 = 139.3 units. Tracking is vertical only (toward the
+  nearest opponent's middle, its vertical speed up to 0.4 / 0.4 / 0.6 / 0.85 / 1.2 x its speed across).
+- **Aura scaling, as Aura Sphere's:** damage x the native per-frame power (aura x 0.69, the auraball's vl p00: kept
+  because the ball stays in status 1), the size from the shot's scale (charge and aura) x 1.15, the speed x (0.85 +
+  0.15 x aura). At aura 1 the totals are 6.9 / 9.7 / 12.6 / 15.6 / 20.4%.
+- **The hits:** thrown straight. A hit latches it (`sb_phase` 2): it stops, holds the fighter at its centre (feet 8
+  under it, hitstun kept at least 14 every frame: the link at any percent / weight, ground or air), each small hit
+  (Rehit 6, Hitbox_Hold 2: no knockback travel) lifting it. The final hit clears the hit log, 87 degrees, grows the ball
+  and its hitbox x1.6 over 3 frames (made again each frame at the new scale), detaches, then the burst. Shielded: one
+  small hit, a small pop, gone. Not reflectable, absorbable (an absorber removes it). A wall or 100 frames: fizzle.
+- **Effects** (Lucario's bank 0x31E, `tools/lucario_spiritbomb_fx.py`, XV2's colours: the EMM tints, glare HDR):
+  Gkd_Bas model + emp (the ball), Gkd_Bom + Gkd_Plm models + Gkd_Bom emp (the final hit), Gkd_Bom2 (burst / pop),
+  Gkd_Aura + Gkd_Fire round him while charging (EEPK effects 1, 2, 5, 6, 7). Ids `0x031E0020`-`0x29`.
+- **Sounds:** Aura Sphere's own (the .acb's SEs are not added: a new tone means rewriting the shared
+  `sound/config/soundlabeltable.bin`, which would clash with other sound mods).
+- **Kirby's copy:** unchanged. The weapon's new code runs only for a ball made at Lucario (kind 0x1E) in 0x152; for
+  anyone else (Kirby, kind 8) the vanilla mains (`func_48` / `52` / `59`) run and VAR_0 stays 0 (the vanilla ACMD).
+- **Unconfirmed / approximated:** the hit-check kinds of `AttackModule(0x2726)` (2 a hurtbox, 4 a shield, 16 an
+  absorber); NoScale 0 sizing the hitbox with the ball's scale (as Mii Gunner's pillar); effects following the
+  weapon's scale (as Aura Sphere's own); effect sizes and the models' turn (spheres, none baked) by eye; 5 ConeExtrude ray
+  emitters not converted (no Smash 4 equivalent in the converter); the XV2 segments re-timed (start 0.75x, hold 0.7x,
+  release 0.64x); the in-hand ball sits where the vanilla auraball is made (its link bone is the native one).
+
 ## Tests
 
 - `tools/lucario_msc_test.py` (v1.2: 43 checks, 0 failures): both built scripts run frame by frame in the repo's MSC VM:
@@ -108,7 +160,9 @@ executable still, but unused since v1.2: only a stale 0 before his MSC's first w
   panel (shown / hidden / frame / alpha; level 1 frame 2 at full alpha).
 - `tools/lucario_hud_test.py` (v1.2: 30 / 0): the clips, frames (level 1 "1" ... MAX), the number's place, texture,
   other files unchanged.
-- `tools/msc_stack_check.py`: 0 stack problems; globals 73 of 128 (lucariom 72, kirby 118).
+- `tools/lucario_spiritbomb_test.py PKG_DIR` (113 checks, 0 failures): Spirit Bomb / Super Spirit Bomb (both balls run
+  frame by frame, both fighters' functions, the built ACMD read back; listed in the move sections).
+- `tools/msc_stack_check.py`: 0 stack problems; globals 75 of 128 (lucariom 76, kirby 118; the auraballs 39 / 33).
 - Byte-identical rebuilds of lucario / lucariom / kirby, and the original scripts' functions unchanged but `func_82`.
 
 ## Unconfirmed (not tried in game)

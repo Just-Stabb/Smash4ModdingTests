@@ -76,3 +76,43 @@ level x 10 to `0x100000AC` (110 at LVL MAX), so his ACMD and the damage panel re
   (v1.2: halved rounded down, then at least 1.)
 - Without the executable (PLAYER_KEEP reads 0) he leaves `0x100000AC` alone (nothing to carry it in).
 - Tests: `tools/lucario_msc_test.py` (both scripts), `msc_stack_check` 0 problems, globals 72 of 128.
+
+## Super Spirit Bomb (neutral special: XV2 skill 40, `040_GKG_GKD`)
+
+His neutral special input starts it directly (SpecialNStart 0x152 is the whole move: no charge, no Hold / Max / Shoot;
+he no longer has the regular Spirit Bomb). A charge stored as Lucario is **ignored** (left in its int, unused). Code:
+`lucariom.c` (`ssb_*`, end of the file), the bomb `weapons/auraball.c` (kind 0x158, `ssb_*`); tests:
+`tools/lucario_spiritbomb_test.py`; previews `tools/lucario_spiritbomb_preview.py`.
+
+- **Animation:** 040's EAN retargeted at half its frames (238): the crouch to 39, the rise (75-135 in XV2) to 46 units
+  by 72 (the animation's root height: `ssb_rise` keyframes, the root taken out of the motion and moved by his speeds),
+  floating, the wind-up, the throw at 179 (XV2 358), 59 frames of follow-through (XV2 358-476), then Wait / Fall.
+  He faces the nearest opponent (checked every 8 frames) until the throw. No armour (XV2 has invulnerability 0-400:
+  not kept).
+- **The bomb:** made at frame 75 (XV2's charge effect, 150), formed over him (XV2's spawn point (0, 7.5, 1.5) m x 5.04 =
+  37.8 up, 7.56 ahead) growing 0.1 -> 1, no hitbox. Thrown at 179 at the nearest opponent (any direction), 1.25 a frame,
+  homing on the nearest (re-picked when KO'd): each frame its velocity turns at most by a change equal to its speed
+  (60 degrees a frame). Through walls, floors and platforms; kept 12 inside the blast zone (never removed there); 320
+  frames of flight at most (XV2 BSA entry 0's life), then it explodes where it is.
+- **Contact** (a hit or a shield): it stops there; 8 small hits 10 frames apart (Rehit 10, Hitbox_Hold 2, extra
+  hitstun, SDI 0.1), each pulling the fighters it has hit toward its centre by 0.2, 0.3 ... 0.9 of the way, their
+  hitstun kept at least 18 (shieldstun PUSH 1014: 14 frames) so they stay in it; then the explosion: 84 degrees
+  (XV2 BDM 3: knockback Y 0.2, Z 0.02), KBG 85, BKB 70, 35.3 units (7 m, BSA entry 10). Shield damage 0 added (the
+  small hits only their own 1.5%). Not reflectable, not absorbable.
+- **Damage:** base 1.2 a small hit, 22.5 the explosion, x his aura power (vl p00 0.69 x his fixed aura 1.8 = 1.242):
+  8 x 1.49 + 27.9 = 39.8%, the explosion 70% of it. XV2's BDM (30 a hit, 70 the explosion) gives the proportion.
+- **Size:** 32.8 units (XV2 6.5 m x 5.04 units a metre, the effects' scale); speed 1.25 (between Spirit Bomb's stage
+  speeds: XV2's 45 / 25 / 35 m/s are too fast at that scale for a homing bomb).
+- **Cooldown:** 600 frames from the moment the last bomb is gone (it writes his VAR_31 through SLOTn_SHARED_7 when it is
+  removed, whatever the reason), not from the throw. While a bomb is out (from his frame 74; a 900-frame failsafe) or
+  the cooldown runs, the input does nothing, ground or air (`ssb_ready` on both transitions). A KO (Dead) clears it; a
+  training reset (PLAYER_KEEP read 0) clears it; a new Mega Lucario object starts without one. Spirit Bomb (Lucario)
+  has none.
+- **Effects** (Lucario's bank, which he draws from): Gkd_Cor model + Gkd_Bas + Gkd_Crg (forming), Gkd_Shot + Gkd_Bas2 +
+  Gkd_Tail (flight), Gkd_Hit (each small hit), Gkd_End model + emp + EndPtcl (explosion), Gkd_Crg over his hands at
+  75; ids `0x031E002A`-`0x3C`. The Goks_* sets are converted but unused (XV2's camera / body lines).
+- **Sounds:** Aura Sphere's own (see Lucario's README: the .acb's SEs are not added).
+- **Unconfirmed / approximated:** the motion frame read from his slot (MOTION_FRAME) driving the throw; the rise by
+  speeds set every frame; the bomb's effect sizes (the models' bind radius 21.8 scaled to 32.8) by eye; the
+  `AttackModule(0x2726, 6)` contact test; his facing turn every 8 frames; four long emitters thinned to the
+  converter's 800-particle buffer (rate 10 -> ~3) and 3 ConeExtrude emitters not converted.
