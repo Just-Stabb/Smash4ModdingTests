@@ -4653,7 +4653,12 @@ Checked here:
   `6fc4c06`).
 - Not confirmed here: the game's own G - T and the path to the screen on real hardware (the probe's lines in run 83 are the evidence;
   the fighter entry index is assumed to be port - 1, the probe logs which struct it reads); that `ties` saves run 82's 0.87 ms in the real
-  heaps (the 0060 line's heap check ms); how 4 - 5 frames (N7A, N7C) and 3 (N7B) feel and whether they stay smooth.
+  heaps (the 0060 line's heap check ms); how 4 - 5 frames (N7A), 3 - 4 (N7C) and 3 (N7B) feel and whether they stay smooth.
+
+Built with MSVC on Actions: run 48085960883 (commit 0c8a073; every step passed), artifact 16180019772 (`cemu-smash4-windows-x64`,
+sha256 `289fda5daf48c57353e4dac6401c785ffdab87408da0a313894168ec72d85147`, sha1 of the zip `f989174472bd225c747cc2481501391ee4f0a39f`).
+Checked: `patches-applied.txt` ends with `0139-smash4-orca-delay-press-probe-ties.patch`, `built-from-commit.txt` says 0c8a073,
+`bats-included.txt` lists `N7A_*` / `N7B_*` / `N7C_*` (the same bytes as `cemu/phase3/`), `Cemu.exe` carries the hello's `0101-0139`.
 
 ## Updating the base
 
