@@ -8,16 +8,17 @@ through KOs and the form change, 0 at a match start) and each form's own WorkMod
 
 Without arguments the two are compiled from fighters/lucario/lucario.c and fighters/lucariom/lucariom.c (msclang).
 
-- the taunt: the ACMD's +10 (frame 65) -> level + 1, 0x100000AC = level x 10 every frame (the damage panel's number);
+- the taunt: from level 1, the ACMD's +10 (frame 65) -> level + 1 (9 taunts to 10, the 10th transforms), 0x100000AC = level x 10 every frame (the damage panel's number);
   at 10 the taunt's 0 (frame 1) -> 11 (LVL MAX), kept through the transform (Mega Lucario reads 11, writes 110); a
   transform cut off (still Lucario 20 frames out of the taunt) -> 10 again (19 frames: still 11).
 - tumble: into DamageFly / DamageFlyRoll counts when he wasn't in hitstun 5 frames before (flinched 5 frames before:
-  not counted; hitstun only 1 - 4 frames before: counted, the rule as given); every 3rd counted -1 level; not below 0;
+  not counted; hitstun only 1 - 4 frames before: counted, the rule as given); every 3rd counted -1 level; not below 1 (v1.2);
   the count from 0 every stock; as Mega Lucario too (11 -> 10, still Mega). A status shift into another status and a
   same-frame hitstun don't count.
-- a stock lost: the level halved once per KO, rounded down (11 -> 5, 5 -> 2, 1 -> 0, 0 -> 0), Dead then Rebirth;
+- a stock lost: the level halved once per KO, rounded down then at least 1 (11 -> 5, 5 -> 2, 3 -> 1, 2 -> 1, 1 -> 1), Dead then Rebirth;
   Mega's Dead then Lucario's Rebirth (and a stale frame of his old status between): once; the next KO halves again.
-- a match start / training reset (PLAYER_KEEP cleared to 0): level 0.
+- a match start / training reset (PLAYER_KEEP cleared to 0): level 1 (v1.2: his real level starts at 1, never below;
+  an old kept level 0 reads as 1); a KO's level read back by a new object from PLAYER_KEEP.
 - no executable (PLAYER_KEEP reads 0, writes do nothing): Lucario's own globals keep it (taunts, tumbles, halving);
   Mega Lucario leaves 0x100000AC alone.
 Exits 1 on a failure.
@@ -187,23 +188,25 @@ def run(luc, lucm):
     # --- the taunts, the transform
     p, f, m = new()
     f.frame(ENTRY, shift=True)
-    check('match start: PLAYER_KEEP written 1 (level 0), the executable found, 0x100000AC = 0',
-          (p.keep, f.G('aura_exe'), f.v) == (1.0, 1, 0), (p.keep, f.G('aura_exe'), f.v))
+    check('match start (v1.2): level 1: PLAYER_KEEP written 2 (1 + 1), the executable found, 0x100000AC = 10',
+          (p.keep, f.G('aura_exe'), level(p, f), f.v) == (2.0, 1, 1, 10), (p.keep, f.G('aura_exe'), f.v))
+    neutral(f, 30)
+    check('match start: still level 1 (10) 30 frames on', (level(p, f), f.v) == (1, 10), (level(p, f), f.v))
     got = []
-    for _ in range(10):
+    for _ in range(9):
         taunt(f)
         got.append((level(p, f), f.v))
-    check('taunts: level 1 - 10, 0x100000AC 10 - 100 (the panel\'s number)', got == [(n, 10 * n) for n in range(1, 11)],
-          got)
-    f.frame(APPEAL, shift=True)
+    check('taunts 1 - 9: level 2 - 10, 0x100000AC 20 - 100 (the panel\'s number)',
+          got == [(n, 10 * n) for n in range(2, 11)], got)
+    f.frame(APPEAL, shift=True)                             # the 10th taunt
     f.form.ints[AURA] = 0                                   # the taunt at 100: 0 at frame 1
     f.frame(APPEAL)
-    check('the taunt at 10 (its 0): level 11 (LVL MAX) kept, 0x100000AC 110', (level(p, f), f.v) == (11, 110),
+    check('the 10th taunt (at 10, its 0): level 11 (LVL MAX) kept, 0x100000AC 110', (level(p, f), f.v) == (11, 110),
           (level(p, f), f.v))
     for _ in range(34):
         f.frame(APPEAL)
-    m.frame(ENTRY, shift=True)                              # Terminate_Instance: Mega Lucario
-    check('transform: Mega Lucario keeps 11, his 0x100000AC 110', (level(p, m), m.v) == (11, 110), (level(p, m), m.v))
+    m.frame(ENTRY, shift=True)                              # Terminate_Instance (frame 36): Mega Lucario
+    check('10 taunts from level 1 -> transform: Mega Lucario keeps 11, his 0x100000AC 110', (level(p, m), m.v) == (11, 110), (level(p, m), m.v))
     neutral(m, 30)
     check('Mega Lucario: still 11 after 30 frames', (level(p, m), m.v) == (11, 110))
 
@@ -260,12 +263,23 @@ def run(luc, lucm):
     neutral(f)
     check('a 4-hit combo of launchers: the first counted only', (tumbles(p, f), level(p, f)) == (1, 3),
           (tumbles(p, f), level(p, f)))
-    # the floor
+    # the floor (v1.2: 1)
     p, f, m = new()
     neutral(f)
     for _ in range(6):
         tumble(f)
-    check('level 0: 6 counted tumbles, still 0 (not below 0)', (level(p, f), f.v) == (0, 0), (level(p, f), f.v))
+    check('level 1: 6 counted tumbles, still 1 (not below 1), 0x100000AC 10', (level(p, f), f.v) == (1, 10),
+          (level(p, f), f.v))
+    p, f, m = new()
+    neutral(f)
+    set_level(p, f, 2)
+    for _ in range(3):
+        tumble(f)
+    check('level 2: the 3rd counted tumble -> 1', (level(p, f), tumbles(p, f), f.v) == (1, 0, 10),
+          (level(p, f), tumbles(p, f), f.v))
+    for _ in range(6):
+        tumble(f)
+    check('...6 more: still 1', (level(p, f), f.v) == (1, 10), (level(p, f), f.v))
     # every stock
     p, f, m = new()
     neutral(f)
@@ -289,17 +303,46 @@ def run(luc, lucm):
           (level(p, m), m.v) == (10, 100), (level(p, m), m.v))
     tumble(m, hit_back=5)
     check('Mega Lucario: a combo\'s tumble not counted', tumbles(p, m) == 0, tumbles(p, m))
+    for _ in range(3 * 12):
+        tumble(m)
+    check('Mega Lucario: 36 more counted tumbles: 10 -> 1, not below (0x100000AC 10)', (level(p, m), m.v) == (1, 10),
+          (level(p, m), m.v))
 
     # --- halving
     got = []
-    for n in (11, 10, 5, 4, 3, 1, 0):
+    for n in (11, 10, 5, 4, 3, 2, 1):
         p, f, m = new()
         neutral(f)
         set_level(p, f, n)
         ko(f)
         got.append((n, level(p, f), f.v))
-    check('a stock lost halves, rounded down (11->5, 10->5, 5->2, 4->2, 3->1, 1->0, 0->0), 0x100000AC rewritten',
-          got == [(n, n // 2, 10 * (n // 2)) for n in (11, 10, 5, 4, 3, 1, 0)], got)
+    want = [(n, max(1, n // 2), 10 * max(1, n // 2)) for n in (11, 10, 5, 4, 3, 2, 1)]
+    check('a stock lost halves, rounded down, then at least 1 (11->5, 10->5, 5->2, 4->2, 3->1, 2->1, 1->1), '
+          '0x100000AC rewritten', got == want, got)
+    p, f, m = new()
+    neutral(f)
+    for _ in range(3):
+        ko(f)
+    check('three KOs at level 1: still 1 (10)', (level(p, f), f.v) == (1, 10), (level(p, f), f.v))
+    # the KO round trip through PLAYER_KEEP: his Dead, then a new Lucario object (empty globals, its WorkModule 0)
+    # from Rebirth on: the level halved once, kept, read back
+    for n, t, want_l in ((6, 2, 3), (1, 1, 1), (2, 0, 1)):
+        p, f, m = new()
+        neutral(f)
+        set_level(p, f, n)
+        for _ in range(t):
+            tumble(f)
+        for _ in range(5):
+            f.frame(DEAD, shift=False)
+        f2 = Fighter(luc, sl, p)
+        for k in range(5):
+            f2.frame(REBIRTH, shift=(k == 0))
+        neutral(f2, 12)
+        kept = p.keep
+        check('KO round trip at level %d (%d tumbles): PLAYER_KEEP %s = 1 + %d, a new Lucario object reads %d (%d)'
+              % (n, t, kept, want_l, want_l, 10 * want_l),
+              (kept, level(p, f2), tumbles(p, f2), f2.v) == (float(1 + want_l), want_l, 0, 10 * want_l),
+              (kept, level(p, f2), tumbles(p, f2), f2.v))
     p, f, m = new()
     neutral(f)
     set_level(p, f, 9)
@@ -342,22 +385,37 @@ def run(luc, lucm):
     tumble(f)
     p.keep = 0.0
     f.frame(WAIT)
-    check('PLAYER_KEEP cleared (match start / training reset): level 0, count 0, 0x100000AC 0',
-          (level(p, f), tumbles(p, f), f.v) == (0, 0, 0), (level(p, f), tumbles(p, f), f.v))
+    check('PLAYER_KEEP cleared (match start / training reset): level 1, count 0, 0x100000AC 10',
+          (level(p, f), tumbles(p, f), f.v) == (1, 0, 10), (level(p, f), tumbles(p, f), f.v))
+    p, f, m = new()
+    neutral(f)
+    p.keep = 1.0                                            # a v1 keep: level 0 (an old save state)
+    f.frame(WAIT)
+    check('an old kept level 0 (PLAYER_KEEP 1): read as 1, written back 2, 0x100000AC 10',
+          (level(p, f), p.keep, f.v) == (1, 2.0, 10), (level(p, f), p.keep, f.v))
+    p, f, m = new()
+    p.keep = 1.0 + 64 * 3                                   # level 0 with a KO countdown
+    m.frame(ENTRY, shift=True)
+    neutral(m, 4)
+    check('Mega Lucario on an old level 0: 1', (level(p, m), m.v) == (1, 10), (level(p, m), m.v))
 
     # --- no executable
     p, f, m = new(exe=False)
     f.frame(ENTRY, shift=True)
     check('no executable: found (aura_exe 2)', f.G('aura_exe') == 2, f.G('aura_exe'))
+    check('no executable: level 1 (0x100000AC 10)', (f.G('aura_level'), f.v) == (1, 10), (f.G('aura_level'), f.v))
     for _ in range(6):
         taunt(f)
     tumble(f)
     tumble(f)
     tumble(f)
-    check('no executable: 6 taunts, 3 tumbles -> 5 (his globals)', (f.G('aura_level'), f.v) == (5, 50),
+    check('no executable: 6 taunts, 3 tumbles -> 6 (his globals)', (f.G('aura_level'), f.v) == (6, 60),
           (f.G('aura_level'), f.v))
     ko(f)
-    check('no executable: a KO halves (5 -> 2)', (f.G('aura_level'), f.v) == (2, 20), (f.G('aura_level'), f.v))
+    check('no executable: a KO halves (6 -> 3)', (f.G('aura_level'), f.v) == (3, 30), (f.G('aura_level'), f.v))
+    ko(f)
+    ko(f)
+    check('no executable: two more KOs (3 -> 1 -> 1)', (f.G('aura_level'), f.v) == (1, 10), (f.G('aura_level'), f.v))
     m.form.ints[AURA] = 7
     m.frame(ENTRY, shift=True)
     neutral(m)

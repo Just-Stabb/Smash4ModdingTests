@@ -71,6 +71,8 @@ level x 10 to `0x100000AC` (110 at LVL MAX), so his ACMD and the damage panel re
 
 - Tumble: entering DamageFly / DamageFlyRoll when not in hitstun 5 frames before counts; every 3rd -1 level (11 -> 10:
   he stays Mega Lucario).
+- Tumbles never take him below level 1 (v1.2: his real level starts at 1; 36 counted tumbles from 10 -> 1).
 - KO: Dead / Rebirth halve the level once (11 -> 5); Mega Lucario ends there as before, Lucario respawns with it.
+  (v1.2: halved rounded down, then at least 1.)
 - Without the executable (PLAYER_KEEP reads 0) he leaves `0x100000AC` alone (nothing to carry it in).
 - Tests: `tools/lucario_msc_test.py` (both scripts), `msc_stack_check` 0 problems, globals 72 of 128.

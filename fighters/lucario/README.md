@@ -30,29 +30,35 @@ Read from his ACMD (`expression.bin` / `game.bin` of the user's mod) and MSC:
 frame it changed). The aura block is a few small functions at the end of the file, all marked; the only line changed in
 the original code is that call.
 
+0. **His real level starts at 1 (v1.2, the user's choice).** At a match start (and after a training reset) the level is
+   1 (0x100000AC 10), and nothing takes it below 1 (`aura_min()`; `aura_load()` lifts anything lower, an old kept 0
+   included). The taunt is unchanged: 9 taunts take level 1 to 10, the 10th (at 10) transforms (11, MAX). Every move's
+   ACMD therefore sees at least 10 (its level-1 version) from the start.
 1. **Transform keeps the charges.** The level lives in `aura_level` and is written back to 0x100000AC (x 10) every
    frame, so the ACMD reads it as before. The taunt's +10 (0x100000AC = 10 x level + 10) raises it; the taunt at 10
    setting 0 makes it 11 (LVL MAX), kept through the switch: Mega Lucario reads 110. If he is still Lucario 20 frames
    out of the taunt (the transform was cut off) it goes back to 10.
 2. **Tumble costs charges.** Entering DamageFly (`0x47`) or DamageFlyRoll (`0x48`) counts when he was not in hitstun 5
    frames before (`aura_hist` bit 4: a damage status `0x45`-`0x4B` with hitstun frames, int `0x1000003E`, left). Every
-   3rd counted tumble: -1 level, not below 0. The count starts again every stock. As Mega Lucario too
+   3rd counted tumble: -1 level, not below 1 (v1.2; was 0). The count starts again every stock. As Mega Lucario too
    (`megalucario_aura_update()`): 11 -> 10, he stays Mega.
-3. **Stock loss halves.** In Dead (`0xB1`) / Rebirth (`0xB2`): level / 2 rounded down (11 -> 5, 5 -> 2, 1 -> 0), the
+3. **Stock loss halves.** In Dead (`0xB1`) / Rebirth (`0xB2`): level / 2 **rounded down, then at least 1**
+   (v1.2: 11 -> 5, 10 -> 5, 5 -> 2, 4 -> 2, 3 -> 1, 2 -> 1, 1 -> 1; v1 had 1 -> 0), the
    tumble count to 0, once per KO (a 10-frame countdown kept with the level, so Mega's Dead and Lucario's Rebirth, or a
    stale frame between, halve once). Mega Lucario still ends at the stock loss (the game's own).
 4. **HUD:** the damage panel shows the aura image and the level (below).
 
-Settings: `aura_max()` 11, `aura_tumble_every()` 3, `aura_hitstun_mask()` 0x10 (5 frames ago).
+Settings: `aura_min()` 1, `aura_max()` 11, `aura_tumble_every()` 3, `aura_hitstun_mask()` 0x10 (5 frames ago).
 
 ### Where the level is kept: PLAYER_KEEP (new user variable 0x0F0003CF, the executable)
 
 Neither a KO nor the kind switch keeps any MSC or ACMD value, so the level, the tumble count and the KO countdown are
 kept by the executable: PLAYER_KEEP, a float per player (fighter manager entry), whatever form asks, kept through KOs
 and the switch, emptied (0) by the game's clear-all (match start, match end or quit, rematch, training reset).
-Encoding: `1 + level + 16 x tumbles + 64 x KO countdown` (0 = nothing kept). `aura_load()` / `aura_save()` read and
+Encoding: `1 + level + 16 x tumbles + 64 x KO countdown` (0 = nothing kept; level 1 alone is 2; v1.2 unchanged, so a
+kept 1 from v1, level 0, reads as level 1). `aura_load()` / `aura_save()` read and
 write it (`WorkModuleF(0, 0x0f0003cf)` / `WorkModule(0, value, 0x0f0003cf)`) every frame. On the first frame it writes
-1 if it reads 0 and reads it back: an executable without the cave reads 0 again, and then Lucario's own globals keep the
+2 (level 1; v1 wrote 1, level 0) if it reads 0 and reads it back: an executable without the cave reads 0 again, and then Lucario's own globals keep the
 level (taunts, tumbles and the halving still work: the globals outlive a KO; Mega Lucario then starts at 0 and leaves
 0x100000AC alone). Documented in Sm4shCommand (New_Var's help, examples 10 - 12) and `docs/acmd-extra-commands.md`.
 
@@ -75,7 +81,8 @@ feature. Region `lucario` `0x04C1A000`-`0x04C1B000` (`tools/exe_layout.py`; the 
 
 The light-blue aura image (`aura_blue_glow_v4.png`, 455 x 547, fitted into 80 x 100) with the level beside it, in the
 damage panel, for Lucario and Mega Lucario (a panel that started as Lucario whose fighter is `0x1E` or `0x3D` now).
-Level 0 - 10 as a number, **MAX** at 11 (LVL MAX). Level 0 is drawn at 55% alpha. The panel reads his
+Level 1 - 10 as a number, **MAX** at 11 (LVL MAX). (Level 0's "0", drawn at 55% alpha, is in the files and the
+executable still, but unused since v1.2: only a stale 0 before his MSC's first write could show it.) The panel reads his
 `0x100000AC / 10` with WorkModule get_int (what the MSC writes every frame).
 
 - `dmg.flx`: clip `lkaura_mc` (child `lknum_mc`, 12 frames: 1 - 11 levels 0 - 10, 12 "MAX") in every panel sprite 1 - 4,
@@ -91,12 +98,16 @@ Level 0 - 10 as a number, **MAX** at 11 (LVL MAX). Level 0 is drawn at 55% alpha
 
 ## Tests
 
-- `tools/lucario_msc_test.py` (31 checks, 0 failures): both built scripts run frame by frame in the repo's MSC VM: taunts,
-  the transform (and a cut-off one), tumbles (the 5-frame rule, combos, DamageFlyRoll, the floor, per stock), as Mega,
-  the halving (Dead / Rebirth, Mega -> Lucario, a stale frame), a training reset, no executable.
-- `tools/lucario_cave_test.py MASTER.rpx PATCHED.rpx` (unicorn, 41 / 0): the words, the chains, a rebuild, PLAYER_KEEP
-  through the game's real user_entry, the clear, the panel (shown / hidden / frame / alpha).
-- `tools/lucario_hud_test.py` (27 / 0): the clips, frames, texture, other files unchanged.
+- `tools/lucario_msc_test.py` (v1.2: 43 checks, 0 failures): both built scripts run frame by frame in the repo's MSC VM:
+  the start at 1, 9 taunts to 10 and the 10th to Mega, the transform (and a cut-off one), tumbles (the 5-frame rule,
+  combos, DamageFlyRoll, the floor at 1, per stock), as Mega (down to 1), the halving and its floor (Dead / Rebirth,
+  Mega -> Lucario, a stale frame, KOs at 1), the KO round trip through PLAYER_KEEP into a new object, a training
+  reset, an old kept 0, no executable.
+- `tools/lucario_cave_test.py MASTER.rpx PATCHED.rpx` (unicorn, v1.2: 46 / 0): the words, the chains, a rebuild,
+  PLAYER_KEEP through the game's real user_entry (the level-1 write, a KO round trip, every encoding), the clear, the
+  panel (shown / hidden / frame / alpha; level 1 frame 2 at full alpha).
+- `tools/lucario_hud_test.py` (v1.2: 30 / 0): the clips, frames (level 1 "1" ... MAX), the number's place, texture,
+  other files unchanged.
 - `tools/msc_stack_check.py`: 0 stack problems; globals 73 of 128 (lucariom 72, kirby 118).
 - Byte-identical rebuilds of lucario / lucariom / kirby, and the original scripts' functions unchanged but `func_82`.
 
@@ -113,3 +124,7 @@ Level 0 - 10 as a number, **MAX** at 11 (LVL MAX). Level 0 is drawn at 55% alpha
   (none known) would also come back at 10.
 - `0x4B` (a floor bounce) is not counted as a tumble.
 - The HUD assumes Mewtwo v1's dmg is the installed one (the package's replaces it, with everything it had).
+- v1.2: the start at 1 assumes nothing else in his ACMD expects 0x100000AC to be 0 at a stock's start (the moves' tests
+  are `>=` thresholds: at 10 they give their level-1 versions from the start, the user's choice). The executable is
+  unchanged (87ba777c): the panel would show a dimmed "0" only if it read his WorkModule before his MSC's first write
+  of a new object (not seen in the tests, not checked in game).

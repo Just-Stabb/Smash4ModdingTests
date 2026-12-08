@@ -4655,7 +4655,7 @@ HELP['New_Var'][-2:-2] = [
     'fighters/lucario/README.md): leave it alone in Lucario\'s and Mega Lucario\'s scripts. Any other fighter may use it '
     'freely: each player has his own.',
     '- On any other executable it reads 0 and a write does nothing (no crash). Lucario\'s MSC uses that to tell: it '
-    'writes 1 and reads it back.',
+    'writes 2 and reads it back (since v1.2 his level starts at 1: 2 is 1 + level 1; v1 wrote 1, level 0).',
     'Needs Lucario\'s aura executable (cross_f.rpx with tools/lucario_cave.py\'s cave: GigaMac v24\'s executable plus '
     'it). The Hitbox Viewer doesn\'t simulate it (it only acts in game).',
     '',

@@ -75,6 +75,8 @@ def main():
     for fr in range(f.sprites[ns].nframes):
         frames += [f.images[f.places[pi].char] for pi in f.frame_key(ns, fr).places]
     check('lknum_mc: 12 frames, the numbers 0 - 10 and MAX', frames, ['inf_dmg_lk_num%d' % d for d in range(12)])
+    check('v1.2: level 1 (the lowest now: lk_panel\'s frame 1 + 1 = 2) shows "1", level 10 "10", 11 "MAX" (frame 12)',
+          [frames[fr - 1] for fr in (2, 11, 12)], ['inf_dmg_lk_num1', 'inf_dmg_lk_num10', 'inf_dmg_lk_num11'])
     lefts = [f.infos[f.places[pi].info].x for fr in range(12) for pi in f.frame_key(ns, fr).places]
     check('lknum_mc: each number left-aligned (its left edge at 0)', set(lefts), {0.0})
     old = [(e.name, e.tex, e.u0, e.v0, e.u1, e.v1) for e in t0.entries]

@@ -37981,11 +37981,14 @@ void rolloff_hold_update()
 // (level 10) the taunt instead sets it to 0 at frame 1 and transforms (Terminate_Instance: Mega
 // Lucario) at frame 36. These functions keep the level in aura_level and write it back to 0x100000AC
 // (x 10) every frame, so:
+//  - his real level starts at 1 (0x100000AC 10) at a match start, and is never below 1 (v1.2): 9 taunts
+//    take it to 10, the 10th transforms;
 //  - the transform keeps the charges: level 11 (LVL MAX) through Mega Lucario (his MSC does the same);
-//  - a stock lost halves the level (rounded down: 11 -> 5, 5 -> 2, 1 -> 0), Mega ends there as before;
+//  - a stock lost halves the level (rounded down, then at least 1: 11 -> 5, 5 -> 2, 3 -> 1, 2 -> 1,
+//    1 -> 1), Mega ends there as before;
 //  - tumble costs charges: going into tumble (DamageFly 0x47 / DamageFlyRoll 0x48) counts when he
 //    wasn't in hitstun 5 frames before (a combo's later hits don't count); every 3rd counted
-//    tumble -1 level (not below 0); the count starts again every stock. As Mega Lucario too.
+//    tumble -1 level (not below 1); the count starts again every stock. As Mega Lucario too.
 // The level, the tumble count and the KO countdown are kept per player by the executable (PLAYER_KEEP,
 // user variable 0x0F0003CF: a float per fighter entry, kept through KOs and the form change, 0 at a
 // match start / rematch / training reset): 1 + level + 16 x tumbles + 64 x KO countdown. Without that
@@ -38004,6 +38007,7 @@ int aura_var()           { return 0x100000ac; } // the level x 10 (the ACMD's)
 int aura_max()           { return 11; }         // LVL MAX
 int aura_tumble_every()  { return 3; }          // counted tumbles a level
 int aura_hitstun_mask()  { return 0x10; }       // aura_hist's bit for 5 frames ago
+int aura_min()           { return 1; }          // the lowest level (v1.2: his real level starts at 1)
 
 // in hitstun: a damage status (Damage .. DamageFlyTop) with hitstun frames left
 int aura_in_hitstun()
@@ -38024,7 +38028,7 @@ void aura_load()
         k = (int)WorkModuleF(0, aura_keep_var());
         if (k == 0)
         {
-            WorkModule(0, 1.0f, aura_keep_var()); // nothing kept yet: level 0 written (also the test)
+            WorkModule(0, 2.0f, aura_keep_var()); // nothing kept yet: level 1 written (also the test)
             k = (int)WorkModuleF(0, aura_keep_var());
         }
         aura_exe = 0x2;
@@ -38038,7 +38042,7 @@ void aura_load()
         k = (int)WorkModuleF(0, aura_keep_var()) - 1;
         if (k < 0)
         {
-            k = 0; // cleared (a match start, a rematch, a training reset): from 0
+            k = 0; // cleared (a match start, a rematch, a training reset): from the lowest level
         }
         aura_level = k & 0xf;
         aura_tumbles = (k >> 0x4) & 0x3;
@@ -38047,6 +38051,10 @@ void aura_load()
         {
             aura_level = aura_max();
         }
+    }
+    if (aura_level < aura_min())
+    {
+        aura_level = aura_min(); // v1.2: never below 1 (a fresh keep, an old 0, no executable)
     }
 }
 
@@ -38058,7 +38066,7 @@ void aura_save()
     }
 }
 
-// a tumble: counted when he wasn't in hitstun 5 frames before; every 3rd -1 level (not below 0)
+// a tumble: counted when he wasn't in hitstun 5 frames before; every 3rd -1 level (not below 1)
 void aura_tumble()
 {
     if (aura_hist & aura_hitstun_mask())
@@ -38069,14 +38077,14 @@ void aura_tumble()
     if (aura_tumbles >= aura_tumble_every())
     {
         aura_tumbles = 0;
-        if (aura_level > 0)
+        if (aura_level > aura_min())
         {
             aura_level -= 1;
         }
     }
 }
 
-// a KO (Dead / Rebirth): the level halved (rounded down), the tumbles from 0, once a stock lost: a
+// a KO (Dead / Rebirth): the level halved (rounded down, then at least 1), the tumbles from 0, once a stock lost: a
 // countdown of 10 from every Dead / Rebirth frame, 1 off every frame out of Dead / Rebirth / Entry
 // (kept with the level: Mega's Dead then Lucario's Rebirth, or a stale frame between, halve once).
 // Returns 1 while dead.
@@ -38087,6 +38095,10 @@ int aura_ko_update()
         if (aura_ko == 0)
         {
             aura_level = aura_level / 2;
+            if (aura_level < aura_min())
+            {
+                aura_level = aura_min(); // v1.2: 2 -> 1, 1 -> 1
+            }
             aura_tumbles = 0;
         }
         aura_ko = 10;

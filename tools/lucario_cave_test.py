@@ -184,6 +184,17 @@ def var_checks(path, img, syms):
           (e.mu.reg_read(KT.REGS[3]), e.mu.reg_read(KT.REGS[10]), e.mu.reg_read(UC_PPC_REG_LR),
            e.mu.reg_read(UC_PPC_REG_1)), (0x3333, 0x1010, 0x0BADBEEF & ~3, sp))
     check('clear: PLAYER_KEEP all 0', (rd(luc), rd(mega), rd(luc2)), (0.0, 0.0, 0.0))
+    # v1.2 (his real level starts at 1): the MSC's values through the real user_entry: level 1 = 1 + 1 (2.0); a KO
+    # round trip (Lucario's write in his Dead, Mega's / the next object's read); every level / count / countdown
+    check('v1.2: match start: 0, then the MSC\'s level-1 test write (2.0) read back', (rd(luc), wr(luc, 2.0), rd(luc)),
+          (0.0, 2.0, 2.0))
+    wr(luc, float(1 + 3 + 64 * 10))                 # his Dead: level 3 (6 halved), KO countdown 10
+    check('v1.2: KO round trip: Lucario\'s Dead writes level 3 + countdown 10, the other form reads it exactly',
+          rd(mega), float(1 + 3 + 64 * 10))
+    vals = [float(1 + lv + 16 * t + 64 * k) for lv in (1, 5, 11) for t in (0, 2) for k in (0, 10)]
+    check('v1.2: every encoding (levels 1 / 5 / 11, tumbles 0 / 2, countdown 0 / 10) kept exactly as a float',
+          [wr(luc, v) == v and rd(mega) == v for v in vals], [True] * len(vals))
+    wr(luc, 0.0)
 
 
 def panel_checks(path, syms):
@@ -290,7 +301,11 @@ def panel_checks(path, syms):
         check('hook: 0x100000AC %d -> frame %d' % (v, want), frame(0, v)[1], [want])
     check('hook: Mega Lucario (the entry\'s 2nd form now) at 110 -> MAX (12)', frame(5, 110, form=1)[1], [12])
     check('hook: Mega Lucario at 100 (a tumble\'s -1) -> 11', frame(5, 100, form=1)[1], [11])
-    check('hook: level 0 dimmed (55)', frame(0, 0)[2], [55])
+    check('hook: level 0 dimmed (55; v1.2: no level 0 any more, only a stale 0 before his MSC writes)', frame(0, 0)[2],
+          [55])
+    check('v1.2: level 1 (10) -> frame 2 ("1"), full alpha (as level 1 was in v1)', frame(0, 10)[1:3], ([2], [100]))
+    check('v1.2: level 1 after a KO halving (Lucario at 10) and on Mega Lucario (his tumbles\' floor) -> frame 2',
+          (frame(0, 10)[1], frame(5, 10, form=1)[1]), ([2], [2]))
     check('hook: the panel faded to 0.2 -> alpha 20', frame(0, 40, 0.2)[2], [20])
     check('hook: a fade that is no number -> shown', frame(0, 20, float('nan'))[2], [100])
     check('hook: the next frame sends it again', (frame(0, 30)[1], frame(0, 30)[1]), ([4], [4]))
