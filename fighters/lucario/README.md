@@ -40,12 +40,17 @@ the original code is that call.
    out of the taunt (the transform was cut off) it goes back to 10.
 2. **Tumble costs charges.** Entering DamageFly (`0x47`) or DamageFlyRoll (`0x48`) counts when he was not in hitstun 5
    frames before (`aura_hist` bit 4: a damage status `0x45`-`0x4B` with hitstun frames, int `0x1000003E`, left). Every
-   3rd counted tumble: -1 level, not below 1 (v1.2; was 0). The count starts again every stock. As Mega Lucario too
-   (`megalucario_aura_update()`): 11 -> 10, he stays Mega.
+   3rd counted tumble: -1 level, not below 1 (v1.2; was 0). The count starts again every stock. **None at LVL MAX
+   (Spirit Bomb v1.2, the user's request):** `aura_tumble()` returns before counting while the level is 11, so Mega
+   Lucario (MAX until a KO, below) loses nothing to tumbles and comes back as Lucario (after the KO) with the count at
+   0; below MAX tumbles cost as before. As Lucario, 11 lasts only through the taunt that transforms (a cut-off one goes
+   back to 10 after 20 frames: a tumble in those frames isn't counted).
 3. **Stock loss halves.** In Dead (`0xB1`) / Rebirth (`0xB2`): level / 2 **rounded down, then at least 1**
    (v1.2: 11 -> 5, 10 -> 5, 5 -> 2, 4 -> 2, 3 -> 1, 2 -> 1, 1 -> 1; v1 had 1 -> 0), the
    tumble count to 0, once per KO (a 10-frame countdown kept with the level, so Mega's Dead and Lucario's Rebirth, or a
-   stale frame between, halve once). Mega Lucario still ends at the stock loss (the game's own).
+   stale frame between, halve once). Mega Lucario ends only at the stock loss (the game's own respawn as Lucario;
+   Spirit Bomb v1.2: his transformation timer no longer runs out, `fighters/lucariom/README.md`), so a KO as Mega gives
+   Lucario at 5 (11 halved), the count 0, and tumbles cost again from there.
 4. **HUD:** the damage panel shows the aura image and the level (below).
 
 Settings: `aura_min()` 1, `aura_max()` 11, `aura_tumble_every()` 3, `aura_hitstun_mask()` 0x10 (5 frames ago).
@@ -137,7 +142,10 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   small hit, a small pop, gone. Not reflectable, absorbable (an absorber removes it). A wall or 100 frames: fizzle.
 - **Effects** (Lucario's bank 0x31E, `tools/lucario_spiritbomb_fx.py`, XV2's colours: the EMM tints, glare HDR):
   Gkd_Bas model + emp (the ball), Gkd_Bom + Gkd_Plm models + Gkd_Bom emp (the final hit), Gkd_Bom2 (burst / pop),
-  Gkd_Aura + Gkd_Fire round him while charging (EEPK effects 1, 2, 5, 6, 7). Ids `0x031E0020`-`0x29`.
+  Gkd_Aura + Gkd_Fire round him while charging (EEPK effects 1, 2, 5, 6, 7). Ids `0x031E0020`-`0x29`. v1.2: the aura
+  sits round his middle (Y 8 over bone 0, which is TransN at his feet; v1 had it at his feet, Gkd_Aura at 0.5: r 1-2
+  units, "miniscule and in the floor"), Gkd_Aura x2 (its emitters reach ~4.6 units at 1: ~9) and Gkd_Fire x1
+  (aura_01a ~10). Every ball block ends Aura Sphere's own look (0x31E0012 charge / 0x31E000F flight) first.
 - **Sounds (v1.1):** XV2's own, `CAR_BTL_S004_GKD_SE.acb`'s three cues, put by `tools/lucario_spiritbomb_sound.py` into
   tones snd_se_Lucario already has and nothing plays: Special_N02 / N03 / N05 are 0.02 s silent placeholders (with
   N06 / N07 / L03 and others), their labels played by no ACMD (Lucario's, Mega Lucario's, Kirby's), MSC or sound
@@ -168,8 +176,31 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
       python3 -I tools/xv2acb.py extract CAR_BTL_U040_GKD_SE.acb HCA 0 1 2 3 4 5
       node tools/xv2acb_decode.mjs HCA_JS_DIR HCA WAV
       python3 -I tools/lucario_spiritbomb_sound.py WAV fighter/lucario fighter/lucariom OUT
-- **Kirby's copy:** unchanged. The weapon's new code runs only for a ball made at Lucario (kind 0x1E) in 0x152; for
-  anyone else (Kirby, kind 8) the vanilla mains (`func_48` / `52` / `59`) run and VAR_0 stays 0 (the vanilla ACMD).
+- **Kirby's copy:** unchanged. The weapon's new code runs only for a Lucario's ball (kind 0x1E, below); for a
+  Kirby's (kind 8: a Kirby nearer the ball than any Lucario in the move, within 20 units) the vanilla mains
+  (`func_48` / `52` / `59`) run and VAR_0 stays 0 (the vanilla ACMD: Aura Sphere's look, kept for the copy).
+- **Whose ball (v1.2).** Lucario's MSC sets his VAR_30 (`SB_VAR_ON`) to 1 in the Start main (ground and air, before
+  his ACMD's `GENERATE_ARTICLE` at frame 0) and every frame of Start / Hold / Max / Shoot (`sb_flag_update`, 0
+  otherwise). The ball reads it through SLOTn_SHARED_6 (`0x0F000340 + 8 x slot + 6`) and takes the nearest Lucario
+  with it set (or in one of those statuses), wherever he is; it asks again in its status 1 (the Hold) and status 2
+  (the shot: a stored full charge goes Start -> Shoot, the ball 0 -> 2). Every fire path (tap, early release, partial,
+  full, Max, a stored charge, ground / air, B-reversed) gives a Spirit Bomb, stage 1 at least.
+
+### Spirit Bomb v1.2: the bugs and their causes
+
+- **"Uses Aura Sphere's model and doesn't have its effects", "when released early the move uses Aura Sphere", "invisible
+  or sometimes looks and acts like Aura Sphere".** v1 decided whose ball it was once, in its creation status, by Lucario
+  being within 40 units of it and in Start (0x152). The vanilla ACMD makes the ball at Start's frame 0, before it is
+  placed at his hand (it is at the world origin or where the last one was), so the test passed or failed by where he
+  stood. A failure ran the whole vanilla weapon: Aura Sphere's charge look (0x31E0012), its native shot and flight
+  (0x31E000F). Fixed by the VAR_30 flag (no distance), the retries, and every block ending Aura Sphere's look.
+- **"Invisible but acts like Spirit Bomb" (full charge).** Each phase replayed motion 4; the motion change ends the
+  previous block's effects (Terminate 1), and the flight block (VAR_0 2) had none of its own, so a ball that hit
+  looked fine but its flight was invisible, and a stored full charge (status 0 -> 2) never showed it. Fixed: the phases
+  play motions 4 and 5 in turn (the same blocks in both scripts) and every block makes its whole look.
+- **"One of the effects is visible but miniscule and in the floor".** The charge aura at bone 0 (TransN: his feet) at
+  0.5; now Y 8 and sized from the emitters' measured extents (above).
+- Mega Lucario's "Super Spirit Bomb doesn't do anything": `fighters/lucariom/README.md`.
 - **Unconfirmed / approximated:** the hit-check kinds of `AttackModule(0x2726)` (2 a hurtbox, 4 a shield, 16 an
   absorber); NoScale 0 sizing the hitbox with the ball's scale (as Mii Gunner's pillar); effects following the
   weapon's scale (as Aura Sphere's own); effect sizes and the models' turn (spheres, none baked) by eye; 5 ConeExtrude ray
@@ -179,22 +210,34 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
 
 ## Tests
 
-- `tools/lucario_msc_test.py` (v1.2: 43 checks, 0 failures): both built scripts run frame by frame in the repo's MSC VM:
+- `tools/lucario_msc_test.py` (Spirit Bomb v1.2: 51 checks, 0 failures; Aura v1.2: 43): both built scripts run frame by frame in the repo's MSC VM:
   the start at 1, 9 taunts to 10 and the 10th to Mega, the transform (and a cut-off one), tumbles (the 5-frame rule,
   combos, DamageFlyRoll, the floor at 1, per stock), as Mega (down to 1), the halving and its floor (Dead / Rebirth,
   Mega -> Lucario, a stale frame, KOs at 1), the KO round trip through PLAYER_KEEP into a new object, a training
-  reset, an old kept 0, no executable.
+  reset, an old kept 0 (Mega: MAX), no executable. Spirit Bomb v1.2: no tumble cost at MAX (Lucario at 11, Mega 90
+  tumbles, Mega forced to MAX whatever was kept), below MAX as before, Mega's timer (float 0x32) set every frame for
+  10 minutes (36000 frames, hits included; not in Dead / Rebirth / 0x161), a KO as Mega -> Lucario at 5, count 0,
+  then tumbles cost.
 - `tools/lucario_cave_test.py MASTER.rpx PATCHED.rpx` (unicorn, v1.2: 46 / 0): the words, the chains, a rebuild,
   PLAYER_KEEP through the game's real user_entry (the level-1 write, a KO round trip, every encoding), the clear, the
   panel (shown / hidden / frame / alpha; level 1 frame 2 at full alpha).
 - `tools/lucario_hud_test.py` (v1.2: 30 / 0): the clips, frames (level 1 "1" ... MAX), the number's place, texture,
   other files unchanged.
-- `tools/lucario_spiritbomb_test.py PKG_DIR LUCARIO_DIR LUCARIOM_DIR KIRBY_DIR SOUNDLABELTABLE` (v1.1: 161 checks, 0
-  failures; 113 in v1): Spirit Bomb / Super Spirit Bomb (both balls run frame by frame, both fighters' functions, the
+- `tools/lucario_spiritbomb_test.py PKG_DIR LUCARIO_DIR LUCARIOM_DIR KIRBY_DIR SOUNDLABELTABLE [--motions SHIPPED
+  VANILLA]` (v1.2: 245 checks, 0 failures, with the install, the vanilla Kirby and the v1 pacs; 132 MSC-only; v1.1
+  161, v1 113). v1.2 adds: every fire path (the ball far from him, his status float stale, each status of the move, the retries at the Hold and the shot, tap / early / partial / full,
+  B-reversed, Kirby near / far, two Lucarios), the phases alternating motions 4 / 5, every block ending Aura Sphere's
+  look and making its own, motion 5's script = motion 4's, the aura's Y / sizes, Mega's count (238 frames on a
+  14-frame motion, the bomb made / shot at 75 / 76, VAR_29 / VAR_30), the bomb following VAR_29, and the shipped
+  pacs (names, 238 frames, every vanilla entry kept; motion 5's script is now one of the balls' sounds' users).
+  Also: Spirit Bomb / Super Spirit Bomb (both balls run frame by frame, both fighters' functions, the
   built ACMD read back; listed in the move sections), and v1.1's sounds: the MSC's plays / stops (each small hit,
   the stage ups, Max every 36 frames, the contact, the removal's stops), the ACMD's, and the banks (above). Run with
   both the vanilla Kirby and the user's.
-- `tools/msc_stack_check.py`: 0 stack problems; globals 76 of 128 (lucariom 76, kirby 118; the auraballs 39 / 33).
+- `tools/msc_stack_check.py`: 0 stack problems; globals 76 of 128 (lucariom 77, kirby 118; the auraballs 40 / 34).
+- `tools/effect_ref_check.py lucario lucariom --vanilla VANILLA --install V1 V1.1 V1.2` (v1.2: 45 effect ids, 0 ERROR,
+  0 WARN; the same with v1 + v1.1 alone: the v1 bugs weren't wrong ids or paths): every effect id the ACMD names
+  resolves in the bank the game loads (Lucario's, for Mega too), its set and model present.
   v1.1 adds `sb_se_t` and the Max status's (0x158) `func_2276` / `func_2277` two calls (`sb_se_t = 0`, `sb_se_max()`).
 - Byte-identical rebuilds of lucario / lucariom / kirby, and the original scripts' functions unchanged but `func_82`.
 

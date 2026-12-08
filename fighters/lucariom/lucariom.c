@@ -64,7 +64,12 @@ int global62;
 int global63;
 int global64;
 // Super Spirit Bomb (the end of the file)
-#define SSB_GEN_AT 75.0f            // his ACMD generates the bomb (and shoots it into its own script the next frame)
+#define SSB_GEN_AT 75.0f            // the bomb made (v1.2: here, ArticleModule; shot into its own script the next frame)
+#define SSB_END 238                 // the move's frames (v1.2: counted here, not the motion's end: XV2 GKG x 0.5)
+#define SSB_VAR_FRAME 0x0f00031d    // VAR_29: the move's frame (the bomb reads it: SLOTn_SHARED_5), 0 out of it
+#define SSB_VAR_ON 0x0f00031e       // VAR_30: 1 while in the move (the bomb: SLOTn_SHARED_6), else 0
+#define MEGA_TIMER 0x32             // his transformation timer: instance float 0x32 (the exe's specializer, below)
+#define MEGA_TIMER_FULL 100000.0f   // kept at this every frame: never runs out (v1.2: Mega Lucario until a KO)
 #define SSB_THROW 179.0f            // the throw (XV2 358 x 0.5; weapons/auraball.c SSB_THROW)
 #define SSB_LIFT_AT 39.0f           // airborne from here (the rise: XV2 frame 78)
 #define SSB_TURN_EVERY 8            // the facing toward the nearest opponent checked this often until the throw
@@ -77,6 +82,7 @@ int ssb_cool;       // cooldown frames left
 int ssb_out;        // frames since a bomb was made (0 none out)
 int ssb_lifted;     // airborne in the move (his speeds set every frame)
 float ssb_y0;       // his Y the rise is measured from
+int ssb_n;          // the move's frame (v1.2: counted, 1 on its first main frame)
 
 void func_0()
 {
@@ -1800,6 +1806,7 @@ void func_82()
     rolloff_hold_update(); // roll-off: the air speed cap off while the stick holds the way he moves (universal mechanics)
     ssb_update(); // Super Spirit Bomb's cooldown (before the aura's update: it sees a training reset's PLAYER_KEEP 0)
     megalucario_aura_update(); // Aura Charges (added, see the end of the file)
+    megalucario_keep_form(); // v1.2: Mega Lucario until a KO (his transformation timer kept full; the end of the file)
 }
 
 float func_83()
@@ -37155,6 +37162,9 @@ void func_2302()
     WorkModule(0x7, 0x215, 0x10000088);
     func_2305();
     ssb_start();
+    ssb_n = 0;
+    WorkModule(0, 1.0f, SSB_VAR_ON);
+    WorkModule(0, 0.0f, SSB_VAR_FRAME);
     func_78(func_2303);
 }
 
@@ -37175,8 +37185,9 @@ void func_2303()
             return;
         }
     }
+    ssb_n += 1;
     ssb_frame();
-    if (MotionModule(0x2712))
+    if (ssb_n >= SSB_END)       // v1.2: the move's own count, not the motion's end (a shorter motion holds its last frame)
     {
         if (global18 == 0)
         {
@@ -37840,6 +37851,28 @@ void megalucario_update()
     }
 }
 
+// v1.2: Mega Lucario until a KO. The executable's Mega Lucario specializer (vtable 0x100977D0) counts his
+// transformation down in instance float 0x32 (WorkModule +8 -> [0] +4, +0xC8): set at the transformation from his
+// fighter_param_vl cat4 0x04000001 (14 s), -1 a frame while flag 0x2000007C is on (0x027A2F28), -(damage x
+// 0x14000003 (10)) a hit (0x027A3674), the warning flash under 0x14000006 (120) frames (0x027A2F90, colour 0x25),
+// and at < 0 status 0x161 (0x027A3058 - 0x027A30A0: the change back to Lucario). Kept full here every frame (not
+// in Dead 0xB1 / Rebirth 0xB2 or that 0x161; from the every-frame hook func_82, slowed frames too), it never runs out: he changes back only through a KO (the game's own,
+// as before). megalucario_forever() 0: the game's own timer.
+int megalucario_forever() { return 1; }
+
+void megalucario_keep_form()
+{
+    int s;
+    if (megalucario_forever())
+    {
+        s = StatusModule(0);
+        if (s != 0xb1 && s != 0xb2 && s != 0x161)
+        {
+            WorkModule(0, MEGA_TIMER_FULL, MEGA_TIMER);
+        }
+    }
+}
+
 // ===================================================================
 // Universal mechanics (docs/universal-mechanics.md), added by tools/universal_mechanics.py; the same
 // code as Hero's (fighters/brave/brave.c, the universal roll-off) and Captain Falcon's / Kirby's /
@@ -38111,6 +38144,10 @@ void aura_tumble()
     {
         return;
     }
+    if (aura_level >= aura_max())
+    {
+        return; // v1.2: none at LVL MAX (Mega Lucario keeps MAX until a KO): not counted
+    }
     aura_tumbles += 1;
     if (aura_tumbles >= aura_tumble_every())
     {
@@ -38171,6 +38208,11 @@ void megalucario_aura_update()
     }
     if (!aura_ko_update())
     {
+        if (aura_ko == 0)
+        {
+            aura_level = aura_max(); // v1.2: Mega Lucario is LVL MAX until a KO (the HUD's MAX), his tumbles not counted
+            aura_tumbles = 0;
+        }
         aura_tumble_update();
     }
     WorkModule(0x7, aura_level * 10, aura_var());
@@ -38183,8 +38225,11 @@ void megalucario_aura_update()
 // Shoot (a charge stored as Lucario is left alone and unused). Its motion is XV2's skill 40 (GKG) animation at half
 // its frame count (238 frames, tools/lucario_spiritbomb_anim.py): crouched to frame 39, the rise to 46 units over his
 // start by frame 72 (the animation's own root height, ssb_rise), floating, the throw at 179, then its follow-through;
-// at the motion's end: Wait on the ground, else Fall. Until the throw he turns to face the nearest opponent (checked
-// every SSB_TURN_EVERY frames). His ACMD makes the bomb at frame 75; it forms over him and the throw sends it.
+// v1.2: the move's frames are counted here (ssb_n, SSB_END 238: Wait on the ground, else Fall), not the motion's
+// (v1 ended at the motion's end: frame 14 when the game played the vanilla SpecialNStart, before the bomb). Until
+// the throw he turns to face the nearest opponent (checked every SSB_TURN_EVERY frames). This MSC makes the bomb at
+// SSB_GEN_AT (ArticleModule) and shoots it into its script the next frame; his VAR_29 (the count) and VAR_30 (in the
+// move) tell it where it is in the move: it forms over him and the throw sends it.
 // The cooldown: SSB_COOLDOWN frames from the moment the last bomb is gone (it tells him: VAR_31), not from the throw;
 // while a bomb is out or the cooldown runs, the neutral special input does nothing (ssb_ready, both its
 // transitions). A KO (Dead) clears it; a training reset (PLAYER_KEEP read 0 before the aura writes it again) or a
@@ -38255,16 +38300,23 @@ void ssb_frame()
 {
     float f;
     float vy;
-    f = MotionModuleF(0x1);
+    f = (float)ssb_n;           // v1.2: the move's frame, counted (the bomb reads it: VAR_29)
+    WorkModule(0, f, SSB_VAR_FRAME);
+    WorkModule(0, 1.0f, SSB_VAR_ON);
     if (f < SSB_THROW && (int)f % SSB_TURN_EVERY == 0 && WorkModuleF(0, 0x0f00000b) > 0 &&
         WorkModuleF(0, 0x0f00000c) < -SSB_TURN_DX)
     {
         PostureModule(0x1);
         PostureModule(0x2);
     }
-    if (f >= SSB_GEN_AT - 1.0f && ssb_out == 0)
+    if (ssb_n == (int)SSB_GEN_AT && ssb_out == 0)
     {
-        ssb_out = 0x1;      // the ACMD makes it at SSB_GEN_AT (counted from the frame before)
+        ArticleModule(0x2710, 0);       // v1.2: the bomb made here (was his ACMD's GENERATE_ARTICLE)
+        ssb_out = 0x1;
+    }
+    if (ssb_n == (int)SSB_GEN_AT + 1)
+    {
+        ArticleModule(0x2713, 0, 0x2);  // into its own script (status 2: weapons/auraball.c ssb_shoot_main)
     }
     if (ssb_lifted == 0 && f >= SSB_LIFT_AT)
     {
@@ -38308,5 +38360,10 @@ void ssb_update()
     {
         ssb_cool = 0;       // a KO, a training reset
         ssb_out = 0;
+    }
+    if (global4 != 0x152)
+    {
+        WorkModule(0, 0.0f, SSB_VAR_ON);    // v1.2: out of the move: the bomb (still forming) fizzles
+        WorkModule(0, 0.0f, SSB_VAR_FRAME);
     }
 }

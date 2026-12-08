@@ -9,10 +9,13 @@ tools/lucario_spiritbomb_fx.py's OUT_DIR (effect/lucario + spiritbomb_fx.json). 
 OUT_DIR/fighter/lucariom with only the files that change:
   script/msc/lucario.mscsb, lucariom.mscsb (fighters/lucario/lucario.c, fighters/lucariom/lucariom.c);
   script/msc/auraball/auraball.mscsb (fighters/lucario[m]/weapons/auraball.c);
-  script/animcmd/weapon/auraball/{game,effect,sound}.bin: the charge script (motion 4, 0x556BA434) as vanilla while
-    VAR_0 is 0 (anything but Lucario / Mega Lucario's own neutral special: Kirby's copy), the moves' blocks by VAR_0;
-  script/animcmd/body/{game,effect,sound}.bin: Lucario's SpecialNStart / NHold / NShoot (the release at SB_RELEASE),
-    Mega Lucario's SpecialNStart (the bomb made at SSB_GEN, shot into its script the next frame);
+  script/animcmd/weapon/auraball/{game,effect,sound}.bin: the charge scripts (motions 4 and 5, 0x556BA434 /
+    0x2DCF555F: v1.2, the phases play them in turn) each as vanilla while VAR_0 is 0 (anything but Lucario / Mega
+    Lucario's own neutral special: Kirby's copy), the moves' blocks by VAR_0 (each block ends every other look and
+    Aura Sphere's own, then makes its own);
+  script/animcmd/body/{game,effect,sound}.bin: Lucario's SpecialNStart / NHold / NShoot (the release at SB_RELEASE;
+    the aura round his middle, BODY_Y), Mega Lucario's SpecialNStart (v1.2: no GENERATE_ARTICLE: his MSC makes the
+    bomb at SSB_GEN by its own count; the effect / sound at their frames);
   motion/body/*.pac (the retargets); effect/lucario (Lucario's only: Mega Lucario draws from his bank).
 The sound scripts play XV2's own SEs by the IDs tools/lucario_spiritbomb_sound.py puts them in (its banks:
 fighter/lucario[m]/sound/snd_se_Lucario[M].nus3bank, written by that tool, not this one).
@@ -32,7 +35,15 @@ if HERE not in sys.path:
 import acmd  # noqa: E402
 import lucario_spiritbomb_sound as SND  # noqa: E402
 
-CHARGE = 0x556BA434                 # the weapon's motion 4 (charge v0): every phase of both moves plays it
+CHARGE = 0x556BA434                 # the weapon's motion 4 (charge v0)
+CHARGE1 = 0x2DCF555F                # motion 5 (charge v1): v1.2, the phases play 4 and 5 in turn (the same blocks)
+PHASE_SCRIPTS = (CHARGE, CHARGE1)
+VANILLA_FX = [0x031E0012, 0x031E000F]   # Aura Sphere's own look (charge / flight): never on Spirit Bomb's balls
+BODY_Y = 8.0                        # v1.2: his aura round his middle (bone 0 is TransN, at his feet)
+SB_AURA_SIZE = 2.0                  # Gkd_Aura: ~4.6 units out at 1 (tools: extent of its emitters) -> ~9
+SB_FIRE_SIZE = 1.0                  # Gkd_Fire: aura_01a ~10 out at 1
+SB_BALL_SIZE = 1.0                  # Gkd_Bas.emo r 2.42 at 1 = the hitbox (2.2 x the ball's scale): both scale with it
+SB_BALL_PTCL = 1.0                  # Gkd_Bas.emp ~2.5 - 3.3 out at 1
 VAR0 = 0x0F000300                   # VAR_0: the weapon's mode (weapons/auraball.c)
 VAR4 = 0x0F000304                   # VAR_4: Spirit Bomb's stage (1-5)
 VAR2, VAR3 = 0x0F000302, 0x0F000303  # small / final damage
@@ -121,13 +132,17 @@ def sb_weapon(fx):
             blk += [cmd('frame', float(k)), hb]
         fin += when(VAR4, lv, blk)
     game[3] = fin
-    effect = {1: kill(allfx) + [eg(ids['Gkd_Bas.emo'], 1.0), eg(ids['Gkd_Bas.emp'][0], 0.6)],
-              2: [],                                           # the hand's ball carries on (the same status)
-              3: kill(ball) + [eg(ids['Gkd_Bom.emo'], 0.235), eg(ids['Gkd_Plm.emo'], 0.25),
-                               eg(ids['Gkd_Bom.emp'][0], 0.3)],
-              4: [eg(g, 0.5, term=0) for g in burst],
-              5: kill(allfx) + [eg(g, 0.2, term=0) for g in burst],
-              6: kill(allfx) + [eg(g, 0.2, term=0) for g in burst]}
+    # v1.2: every block makes its whole look (each phase is a motion change: the last phase's Terminate 1 effects are
+    # gone), after ending all of them and Aura Sphere's own (VANILLA_FX)
+    off = kill(allfx + VANILLA_FX)
+    look = [eg(ids['Gkd_Bas.emo'], SB_BALL_SIZE), eg(ids['Gkd_Bas.emp'][0], SB_BALL_PTCL)]
+    effect = {1: off + look,                                   # in his hand
+              2: off + look,                                   # flying (v1: none: invisible), latched
+              3: off + [eg(ids['Gkd_Bom.emo'], 0.235), eg(ids['Gkd_Plm.emo'], 0.25),
+                        eg(ids['Gkd_Bom.emp'][0], 0.3)],
+              4: off + [eg(g, 0.5, term=0) for g in burst],
+              5: off + [eg(g, 0.2, term=0) for g in burst],
+              6: off + [eg(g, 0.2, term=0) for g in burst]}
     # XV2's (tools/lucario_spiritbomb_sound.py): Shot_L at the release (BSA entry 0, the ball: at its start) and the
     # final hit (with Shot_Short); the pop / fizzle stop it and play Shot_Short. The small hits' Shot_Short: the MSC
     stop = cmd('stop_sound_effect', SND.SB_SE_SHOT)
@@ -149,13 +164,16 @@ def ssb_weapon(fx):
             12: [cmd('hit_log_clear', 0), small, cmd('hitbox_hold', 0, 2)],
             9: [cmd('hit_log_clear', 0), blast] + sum(([cmd('frame', float(k)), blast] for k in range(1, 4)), [])}
     sz = SSB_R / 21.78                  # the models' bind radius (Gkd_Cor / Shot / End: 21.78 units)
-    effect = {7: kill(form + shot + end) + [eg(ids['Gkd_Cor.emo'], sz), eg(form[1], 1.5), eg(form[2], 1.5)],
-              8: kill(form) + [eg(shot[0], sz), eg(shot[1], 1.5), eg(shot[2], 1.5)],
-              12: [eg(ids['Gkd_Hit.emo'], 3.0, term=0)],
-              9: kill(form + shot) + [eg(end[0], SSB_BLAST_R / 21.78, term=0), eg(end[1], 1.2 * 1.5, term=0),
-                                      eg(end[2], 1.5, term=0)],
+    # v1.2: every block makes its whole look (each phase, each later small hit, is a motion change)
+    off = kill(form + shot + VANILLA_FX)
+    flying = [eg(shot[0], sz), eg(shot[1], 1.5), eg(shot[2], 1.5)]
+    effect = {7: kill(end) + off + [eg(ids['Gkd_Cor.emo'], sz), eg(form[1], 1.5), eg(form[2], 1.5)],
+              8: off + flying,
+              12: off + flying + [eg(ids['Gkd_Hit.emo'], 3.0, term=0)],     # v1: the Hit only (the ball gone)
+              9: off + [eg(end[0], SSB_BLAST_R / 21.78, term=0), eg(end[1], 1.2 * 1.5, term=0),
+                        eg(end[2], 1.5, term=0)],
               10: [],
-              11: kill(form + shot) + [eg(end[1], 0.3, term=0)]}
+              11: off + [eg(end[1], 0.3, term=0)]}
     # XV2's (tools/lucario_spiritbomb_sound.py), all Mega Lucario's own bank (row 0x867, as his auraball's vanilla
     # sounds): Born at XV2 166 x 0.5 = his frame 83 (made at 75, in this script from 76: its frame 7), Fire from the
     # throw (BSA entry 0), Act each later small hit (the contact's: the MSC), the explosion stops Fire and Born, then
@@ -168,16 +186,18 @@ def ssb_weapon(fx):
 
 
 def weapon_files(src_dir, blocks, out_dir):
-    """the weapon's game / effect / sound: motion 4's script = its vanilla script while VAR_0 is 0, then the blocks"""
+    """the weapon's game / effect / sound: motions 4 and 5's scripts = each one's vanilla script while VAR_0 is 0, then
+    the blocks (the same in both: the MSC plays them in turn)"""
     game, effect, sound = blocks
     for fn, bl in (('game', game), ('effect', effect), ('sound', sound)):
         f = acmd.ACMDFile.load(os.path.join(src_dir, fn + '.bin'))
-        van = [c for c in f.scripts.get(CHARGE, []) if c.ident != acmd.END]
-        body = when(VAR0, 0, van) if van else []
-        for mode in sorted(bl):
-            if bl[mode]:
-                body += when(VAR0, mode, bl[mode])
-        f.scripts[CHARGE] = body + [acmd.Command(acmd.END)]
+        for h in PHASE_SCRIPTS:
+            van = [c for c in f.scripts.get(h, []) if c.ident != acmd.END]
+            body = when(VAR0, 0, van) if van else []
+            for mode in sorted(bl):
+                if bl[mode]:
+                    body += when(VAR0, mode, bl[mode])
+            f.scripts[h] = body + [acmd.Command(acmd.END)]
         f.save(os.path.join(out_dir, fn + '.bin'))
 
 
@@ -199,7 +219,9 @@ def lucario_body(src, out, fx):
             assert old[0].ident == acmd.BY_NAME['frame']
             sc[acmd.crc('SpecialNShoot')] = [cmd('frame', float(SB_RELEASE + 1))] + old[1:]
             # XV2's charge aura round him (EEPK 1 Gkd_Aura, 2 Gkd_Fire) from the start, through the hold
-            aura = [eg(ids['Gkd_Aura.emp'][0], 0.5), eg(ids['Gkd_Fire.emp'][0], 0.6)]
+            # v1.2: round his middle (BODY_Y over bone 0, his feet), sized from the emitters' extents (v1: 0.5 / 0.6
+            # at his feet: small, in the floor)
+            aura = [eg(ids['Gkd_Aura.emp'][0], SB_AURA_SIZE, y=BODY_Y), eg(ids['Gkd_Fire.emp'][0], SB_FIRE_SIZE, y=BODY_Y)]
             sc[acmd.crc('SpecialNStart')] = aura
             sc[acmd.crc('SpecialAirNStart')] = aura
             sc[acmd.crc('SpecialNHold')] = aura + strip_end(sc[acmd.crc('SpecialNHold')])
@@ -227,9 +249,9 @@ def lucariom_body(src, out, fx):
         f = acmd.ACMDFile.load(os.path.join(src, fn + '.bin'))
         sc = f.scripts
         if fn == 'game':
-            sc[acmd.crc('SpecialNStart')] = [cmd('frame', float(SSB_GEN)), cmd('generate_article', 0),
-                                             cmd('frame', float(SSB_GEN + 1)),
-                                             cmd('set_exanchored_article_action', 0, 2)]
+            # v1.2: nothing here: his MSC makes the bomb at SSB_GEN and shoots it the next frame by its own count
+            # (lucariom.c ssb_frame), not the motion's frame (which stops when a shorter motion ends)
+            sc[acmd.crc('SpecialNStart')] = []
         elif fn == 'effect':
             # XV2's BAC: EEPK 2 (Gkd_Crg) at 150 -> 75 round his raised hands (over him), the rise's aura
             sc[acmd.crc('SpecialNStart')] = [cmd('frame', float(SSB_GEN)),

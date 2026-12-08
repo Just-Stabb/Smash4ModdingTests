@@ -712,8 +712,10 @@ void func_61()
 // The auraball weapon (kind 0x53) as the game makes it: generated in status 0 (in his hand), status 1 while he charges
 // (the native code grows it from int 0x10000007 / 0x1000000B, Aura Sphere's own size formula), his ACMD's
 // Set_ExAnchored_Article_Action(0, 2) runs the native shot (status 2: speed, size, float 9 = his aura, float 0xB =
-// the charge). Spirit Bomb, for Lucario only (sb_mode 1: the fighter it was made at is Lucario, kind 0x1E, in his
-// neutral special 0x152):
+// the charge). Spirit Bomb, for Lucario only (sb_mode 1, v1.2: the nearest Lucario, kind 0x1E, whose VAR_30 is 1
+// (SLOTn_SHARED_6: lucario.c sets it in his Start main, before his ACMD makes the ball, and every frame of Start /
+// Hold / Max / Shoot) or whose status is one of them, wherever he is; asked again in statuses 1 and 2 (sb_retry: a
+// stored full charge goes 0 -> 2); a Kirby nearer than him within 20 units: Kirby's copy, vanilla):
 //   - in his hand (status 1, sb_phase 0) the charge grows at 1 / SB_SLOW a frame (Lucario's 112-frame charge), no
 //     hitbox (VAR_0 = 1: its ACMD's hand block has none);
 //   - the shot (status 2 main) takes it back into status 1 (sb_phase 1: the native hit method never removes a status
@@ -728,7 +730,8 @@ void func_61()
 //   - a shield: one small hit, then it vanishes with a small burst (sb_phase 5); an absorber takes it; a wall, or its
 //     SB_LIFE frames, ends it (sb_phase 6).
 // Anything else (Kirby's copy of the move: kind 8) runs the vanilla scripts (sb_mode 0, VAR_0 0).
-// The ACMD (tools/lucario_spiritbomb_build.py) reads VAR_0 (what it is doing), VAR_1 (its hitbox radius, |FOLLOW),
+// The ACMD (tools/lucario_spiritbomb_build.py): motions 4 and 5 in turn, a phase each (sb_play), each block making
+// its whole look after ending the others and Aura Sphere's own (0x31E0012 / 0x31E000F); it reads VAR_0 (what it is doing), VAR_1 (its hitbox radius, |FOLLOW),
 // VAR_2 / VAR_3 (small / final damage) and VAR_4 (the stage).
 // Sound (XV2's, tools/lucario_spiritbomb_sound.py): its ACMD plays Shot_L (SB_SE_SHOT) at the release, the final hit
 // and stops it at the pop / fizzle; here, Shot_Short (SB_SE_HIT) at each small hit and Shot_L stopped when absorbed.
@@ -751,6 +754,9 @@ void func_61()
 #define SB_VAR_DMG 0x0f000302       // VAR_2
 #define SB_VAR_FIN 0x0f000303       // VAR_3
 #define SB_VAR_LV 0x0f000304        // VAR_4
+#define SB_SH_ON 0x6                // v1.2: Lucario's VAR_30 (SLOTn_SHARED_6): 1 while in his neutral special
+#define SB_KIRBY 8                  // Kirby: his copy of the move makes this ball too (vanilla)
+#define SB_KIRBY_D2 400.0f          //   a Kirby this near (20 units, squared) and nearer than the Lucario: his
 #define SB_SE_SHOT 0x230061         // XV2's Shot_L (snd_se_Lucario_Special_N03)
 #define SB_SE_HIT 0x230063          // XV2's Shot_Short (snd_se_Lucario_Special_N05)
 
@@ -765,6 +771,7 @@ int sb_victim;      // the latched fighter's slot, -1 none
 int sb_since;       // frames since the last hit (latched)
 int sb_c0;          // the charge when the hand phase began (int 0x10000007)
 int sb_ht;          // frames in his hand
+int sb_mot;         // v1.2: the motion played last (4 / 5: each phase a real motion change, its script from the top)
 float sb_x0;        // the release's X
 float sb_vx;        // speed along X (world)
 float sb_vy;
@@ -867,33 +874,65 @@ void sb_var(int id, float v)
     WorkModule(0, v, id);
 }
 
-// the fighter it was made at: the nearest one within 40 whose kind is Lucario's and who is in his neutral special
+// his neutral special: Start 0x152, Hold 0x157, Max 0x158, Shoot 0x159
+int sb_in_nspecial(int s)
+{
+    float st;
+    st = WorkModuleF(0, 0x0f0000ba + 0x8 * s);
+    return st == 338.0f || st == 343.0f || st == 344.0f || st == 345.0f;
+}
+
+float sb_d2(int s)
+{
+    float dx;
+    float dy;
+    dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1);
+    dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2);
+    return dx * dx + dy * dy;
+}
+
+// whose it is (v1.2): the nearest Lucario in his neutral special (his VAR_30 1, set before his ACMD makes it, or his
+// status one of the move's), wherever it is when it asks: v1 wanted him within 40 units of the ball and in Start
+// (0x152) when it was made, and the ball is not at his hand yet then (its place is set after), so the test failed by
+// where he stood: the vanilla Aura Sphere. -1 none, or a Kirby nearer than him within 20 (his copy's ball): vanilla.
 int sb_find_owner()
 {
     int s;
     int best;
+    int kirby;
     float bd;
-    float dx;
-    float dy;
+    float kd;
     float d;
     best = 0xffffffff;
+    kirby = 0xffffffff;
     bd = 0;
+    kd = 0;
     s = 0;
     while (s < 0x8)
     {
-        if (sb_exists(s) && WorkModuleF(0, 0x0f0000bd + 0x8 * s) == (float)SB_KIND &&
-            WorkModuleF(0, 0x0f0000ba + 0x8 * s) == (float)SB_STATUS)
+        if (sb_exists(s))
         {
-            dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1);
-            dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2);
-            d = dx * dx + dy * dy;
-            if (d < 1600.0f && (best < 0 || d < bd))
+            d = sb_d2(s);
+            if (WorkModuleF(0, 0x0f0000bd + 0x8 * s) == (float)SB_KIND &&
+                (WorkModuleF(0, 0x0f000340 + 0x8 * s + SB_SH_ON) != 0 || sb_in_nspecial(s)))
             {
-                best = s;
-                bd = d;
+                if (best < 0 || d < bd)
+                {
+                    best = s;
+                    bd = d;
+                }
+            }
+            else if (WorkModuleF(0, 0x0f0000bd + 0x8 * s) == (float)SB_KIRBY && (kirby < 0 || d < kd))
+            {
+                kirby = s;
+                kd = d;
             }
         }
         s += 1;
+    }
+    if (kirby >= 0 && kd < SB_KIRBY_D2 && (best < 0 || kd < bd))
+    {
+        return 0xffffffff;
     }
     return best;
 }
@@ -928,13 +967,23 @@ int sb_nearest()
     return best;
 }
 
-// the motion (charge v0, index 4: its ACMD's blocks by VAR_0) again from frame 0: a new block's hitboxes / effects.
-// Index 4 as it is (not func_24's custom-slot offset): Lucario's own slot only picks the vanilla variants
+// the next block: motions 4 and 5 (charge v0 / v1, the same blocks by VAR_0 in both scripts) in turn, from frame 0
+// (v1.2: every phase a real motion change, so its script runs from the top and makes its effects again: a phase's
+// Terminate 1 effects end at the change; v1 played 4 again, and the flight's block had none: an invisible ball).
+// Indexes as they are (not func_24's custom-slot offset): Lucario's own slots only pick the vanilla variants
 void sb_play(float mode)
 {
     sb_var(SB_VAR_MODE, mode);
     AttackModule(0x2719);
-    MotionModule(0x1, 0x4, 0, 1.0f);
+    if (sb_mot == 0x4)
+    {
+        sb_mot = 0x5;
+    }
+    else
+    {
+        sb_mot = 0x4;
+    }
+    MotionModule(0x1, sb_mot, 0, 1.0f);
 }
 
 void sb_set_phase(int ph)
@@ -970,10 +1019,26 @@ void sb_reset()
     sb_since = 0;
     sb_c0 = 0;
     sb_ht = 0;
+    sb_mot = 0x5;
     sb_vx = 0;
     sb_vy = 0;
     sb_scale = 1.0f;
     sb_var(SB_VAR_MODE, 0);
+}
+
+// still vanilla: asked again (its status 1 / 2: his Hold, or the shot of a stored charge), in case it was made before
+// he could be found
+void sb_retry()
+{
+    if (sb_mode == 0)
+    {
+        sb_owner = sb_find_owner();
+        if (sb_owner >= 0)
+        {
+            sb_mode = 0x1;
+            sb_var(SB_VAR_MODE, 1.0f);
+        }
+    }
 }
 
 int sb_level_of(int c, int cmax)
@@ -1004,6 +1069,7 @@ void sb_haved_main()
 // ---- status 1: his charge, then (Spirit Bomb) its whole flight ------------------------------------------------------
 void sb_charge_main()
 {
+    sb_retry();
     if (sb_mode == 0)
     {
         func_52();
@@ -1042,6 +1108,7 @@ void sb_shoot_main()
     int c;
     int cmax;
     float aura;
+    sb_retry();
     if (sb_mode == 0)
     {
         func_59();

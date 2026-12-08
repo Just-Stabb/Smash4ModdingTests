@@ -71,6 +71,7 @@ float global66;
 #define SB_BREV_STICK 0.5f
 #define SB_SE_CHARGE 0x230060       // XV2's Charge (snd_se_Lucario_Special_N02: tools/lucario_spiritbomb_sound.py)
 #define SB_SE_EVERY 36              // frames between its plays while held at full (its 0.61 s)
+#define SB_VAR_ON 0x0f00031e        // VAR_30: 1 while in his neutral special (the ball reads it: SLOTn_SHARED_6)
 
 float sb_acc;       // the charge, slowed (int 0x10000083 = floor of it)
 int sb_brev;        // the B-reverse done this Start
@@ -1795,6 +1796,7 @@ void func_82()
         global45 = ControlModule(0xa, 0x3);
     }
     rolloff_hold_update();
+    sb_flag_update(); // Spirit Bomb: his VAR_30 tells the ball whose it is (v1.2, see the end of the file)
     lucario_aura_update(); // Aura Charges (added, see the end of the file)
 }
 
@@ -36515,6 +36517,7 @@ void func_2261()
     WorkModule(0x2711, 0x20000079);
     WorkModule(0x7, 0x211, 0x10000087);
     WorkModule(0x7, 0x215, 0x10000088);
+    WorkModule(0, 1.0f, SB_VAR_ON);                 // Spirit Bomb: on before his ACMD makes the ball (its frame 0)
     func_2264();
     sb_brev = 0;                                    // Spirit Bomb: B-reverse once (sb_brev_check)
     var0 = (int)WorkModuleF(0, 0x5000000);
@@ -38004,7 +38007,8 @@ void rolloff_hold_update()
 //    1 -> 1), Mega ends there as before;
 //  - tumble costs charges: going into tumble (DamageFly 0x47 / DamageFlyRoll 0x48) counts when he
 //    wasn't in hitstun 5 frames before (a combo's later hits don't count); every 3rd counted
-//    tumble -1 level (not below 1); the count starts again every stock. As Mega Lucario too.
+//    tumble -1 level (not below 1); the count starts again every stock. Not at LVL MAX (v1.2: Mega
+//    Lucario keeps MAX until a KO, his tumbles not counted).
 // The level, the tumble count and the KO countdown are kept per player by the executable (PLAYER_KEEP,
 // user variable 0x0F0003CF: a float per fighter entry, kept through KOs and the form change, 0 at a
 // match start / rematch / training reset): 1 + level + 16 x tumbles + 64 x KO countdown. Without that
@@ -38088,6 +38092,10 @@ void aura_tumble()
     if (aura_hist & aura_hitstun_mask())
     {
         return;
+    }
+    if (aura_level >= aura_max())
+    {
+        return; // v1.2: none at LVL MAX (Mega Lucario, the taunt that makes him): not counted
     }
     aura_tumbles += 1;
     if (aura_tumbles >= aura_tumble_every())
@@ -38276,5 +38284,20 @@ void sb_brev_check()
         KineticModule(0x11, 0x2, -x, KineticModuleF(0xb, 0x2));
         x = KineticModuleF(0xa, 0x3);
         KineticModule(0x11, 0x3, -x, KineticModuleF(0xb, 0x3));
+    }
+}
+
+// v1.2: every frame (func_82): his VAR_30 (SB_VAR_ON) 1 while in his neutral special (Start 0x152, Hold 0x157, Max
+// 0x158, Shoot 0x159; Start's init sets it before its ACMD makes the ball), else 0. The ball (weapons/auraball.c
+// sb_find_owner) reads it through SLOTn_SHARED_6: the Lucario whose ball it is, wherever the ball is when it asks.
+void sb_flag_update()
+{
+    if (global4 == 0x152 || global4 == 0x157 || global4 == 0x158 || global4 == 0x159)
+    {
+        WorkModule(0, 1.0f, SB_VAR_ON);
+    }
+    else
+    {
+        WorkModule(0, 0.0f, SB_VAR_ON);
     }
 }

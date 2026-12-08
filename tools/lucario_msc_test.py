@@ -13,8 +13,11 @@ Without arguments the two are compiled from fighters/lucario/lucario.c and fight
   transform cut off (still Lucario 20 frames out of the taunt) -> 10 again (19 frames: still 11).
 - tumble: into DamageFly / DamageFlyRoll counts when he wasn't in hitstun 5 frames before (flinched 5 frames before:
   not counted; hitstun only 1 - 4 frames before: counted, the rule as given); every 3rd counted -1 level; not below 1 (v1.2);
-  the count from 0 every stock; as Mega Lucario too (11 -> 10, still Mega). A status shift into another status and a
-  same-frame hitstun don't count.
+  the count from 0 every stock; none counted at LVL MAX (v1.2: Lucario at 11, Mega Lucario: MAX until a KO, his
+  level forced to 11 while he is Mega). A status shift into another status and a same-frame hitstun don't count.
+- Mega Lucario until a KO (v1.2): his transformation timer (instance float 0x32) set full every frame for 10 minutes
+  (not in Dead / Rebirth / the change back 0x161); KO'd as Mega: Lucario at 5 (halved), the count 0, tumbles cost
+  again.
 - a stock lost: the level halved once per KO, rounded down then at least 1 (11 -> 5, 5 -> 2, 3 -> 1, 2 -> 1, 1 -> 1), Dead then Rebirth;
   Mega's Dead then Lucario's Rebirth (and a stale frame of his old status between): once; the next KO halves again.
 - a match start / training reset (PLAYER_KEEP cleared to 0): level 1 (v1.2: his real level starts at 1, never below;
@@ -38,6 +41,8 @@ f2i, i2f, s32 = R.f2i, R.i2f, R.s32
 KEEP = 0x0F0003CF
 AURA = 0x100000AC
 HITSTUN = 0x1000003E
+MEGA_TIMER = 0x32                   # Mega Lucario's transformation timer (instance float 0x32: lucariom.c)
+CHANGE_BACK = 0x161                 # his change back to Lucario (the timer under 0)
 WAIT, APPEAL, DAMAGE_AIR, FLY, FLY_ROLL, FALL_DMG, DEAD, REBIRTH, ENTRY = 0, 0x14D, 0x46, 0x47, 0x48, 0x4C, 0xB1, \
     0xB2, 0x14F
 FAILS = []
@@ -68,6 +73,8 @@ class Form:
     def __init__(self, player):
         self.p = player
         self.ints = {}
+        self.status = WAIT
+        self.timer = []                 # v1.2: the frames instance float 0x32 (Mega's transformation timer) was set
 
     def sys(self, sid, a):
         if sid == 0x17 and len(a) == 2 and a[0] == 0:                  # WorkModuleF(0, var)
@@ -79,11 +86,16 @@ class Form:
                 if self.p.keep is not None:
                     self.p.keep = i2f(a[1])
                 return 0
+            if a[0] == 0 and len(a) == 3 and a[2] == MEGA_TIMER:
+                self.timer.append((self.status, i2f(a[1])))
+                return 0
             if a[0] == 0x6 and len(a) == 2:
                 return self.ints.get(a[1], 0)
             if a[0] == 0x7 and len(a) == 3:
                 self.ints[a[2]] = s32(a[1])
             return 0
+        if sid == 0x18 and a == [0]:                                    # StatusModule(0)
+            return self.status
         return 0
 
 
@@ -105,6 +117,7 @@ class Fighter:
             status = self.status
         changed = status != self.status if shift is None else shift
         self.status = status
+        self.form.status = status
         self.vm.g[4] = status
         self.vm.g[8] = 1 if changed else 0
         self.form.ints[HITSTUN] = hitstun
@@ -291,7 +304,7 @@ def run(luc, lucm):
           (tumbles(p, f), level(p, f)))
     tumble(f)
     check('after the KO: 1 tumble counted, no level lost', (tumbles(p, f), level(p, f)) == (1, 2))
-    # as Mega
+    # as Mega (v1.2: LVL MAX until a KO, no tumble counted)
     p, f, m = new()
     neutral(f)
     set_level(p, f, 11)
@@ -299,14 +312,79 @@ def run(luc, lucm):
     neutral(m)
     for _ in range(3):
         tumble(m)
-    check('Mega Lucario: 3 counted tumbles, 11 -> 10 (still Mega: his MSC runs on), 0x100000AC 100',
-          (level(p, m), m.v) == (10, 100), (level(p, m), m.v))
-    tumble(m, hit_back=5)
-    check('Mega Lucario: a combo\'s tumble not counted', tumbles(p, m) == 0, tumbles(p, m))
-    for _ in range(3 * 12):
+    check('Mega Lucario: 3 tumbles, none counted: still 11 (MAX), count 0, 0x100000AC 110, PLAYER_KEEP 12 (1 + 11)',
+          (level(p, m), tumbles(p, m), m.v, p.keep) == (11, 0, 110, 12.0), (level(p, m), tumbles(p, m), m.v, p.keep))
+    for _ in range(3 * 30):
         tumble(m)
-    check('Mega Lucario: 36 more counted tumbles: 10 -> 1, not below (0x100000AC 10)', (level(p, m), m.v) == (1, 10),
-          (level(p, m), m.v))
+        if level(p, m) != 11:
+            break
+    check('Mega Lucario: 90 more tumbles: 11 (MAX) all the way', (level(p, m), tumbles(p, m), m.v) == (11, 0, 110),
+          (level(p, m), tumbles(p, m), m.v))
+    p, f, m = new()
+    neutral(f)
+    set_level(p, f, 11)
+    m.frame(ENTRY, shift=True)
+    p.keep = 1.0 + 9 + 16 * 2                               # a stale keep (level 9, 2 tumbles) under Mega
+    neutral(m, 2)
+    check('Mega Lucario: his level forced to MAX (11, count 0) while Mega, whatever was kept (the HUD\'s MAX)',
+          (level(p, m), tumbles(p, m), m.v) == (11, 0, 110), (level(p, m), tumbles(p, m), m.v))
+    # Lucario: no tumble cost at MAX, below it as before
+    p, f, m = new()
+    neutral(f)
+    set_level(p, f, 11)
+    tumble(f)
+    check('Lucario at LVL MAX (11: the taunt that transforms, cut off by a hit): that tumble not counted (then 10 '
+          'again: the cut-off transform)', (level(p, f), tumbles(p, f)) == (10, 0), (level(p, f), tumbles(p, f)))
+    p, f, m = new()
+    neutral(f)
+    set_level(p, f, 10)
+    for _ in range(3):
+        tumble(f)
+    check('Lucario at 10 (below MAX): the 3rd counted tumble -> 9', (level(p, f), tumbles(p, f)) == (9, 0),
+          (level(p, f), tumbles(p, f)))
+    # Mega Lucario until a KO: his transformation timer kept full every frame
+    p, f, m = new()
+    neutral(f)
+    set_level(p, f, 11)
+    m.frame(ENTRY, shift=True)
+    m.form.timer = []
+    n = 36000                                               # 10 minutes at 60 fps
+    for k in range(n):
+        m.vm.steps = 0                                      # (the interpreter's runaway guard: per frame here)
+        m.frame(WAIT if k % 600 else APPEAL)
+    t = m.form.timer
+    check('Mega Lucario: 10 minutes (36000 frames): his timer (float 0x32) set to 100000 every frame, never runs out',
+          len(t) == n and all(v == 100000.0 for _s, v in t), (len(t), t[:2]))
+    check('...still MAX after it (11, 0x100000AC 110)', (level(p, m), m.v) == (11, 110))
+    for k in range(40):
+        m.frame(FLY if k < 30 else WAIT, hitstun=20 if k < 30 else 0, shift=(k in (0, 30)))
+    check('...hit (tumbling: DamageFly 0x47): kept full through it (the game takes damage x 10 off it a hit)',
+          len(t) == n + 40)
+    m.form.timer = []
+    for s_ in (DEAD, REBIRTH, CHANGE_BACK):
+        m.frame(s_, shift=True)
+    check('...not in Dead / Rebirth (0xB1 / 0xB2) or the change back (0x161): the game\'s own then',
+          m.form.timer == [], m.form.timer)
+    # a KO as Mega: Lucario at the halved level, then tumbles cost again
+    p, f, m = new()
+    neutral(f)
+    set_level(p, f, 11)
+    m.frame(ENTRY, shift=True)
+    neutral(m, 12)
+    for _ in range(3):
+        tumble(m)
+    for _ in range(5):
+        m.frame(DEAD, shift=False)
+    f2 = Fighter(luc, sl, p)
+    for k in range(5):
+        f2.frame(REBIRTH, shift=(k == 0))
+    neutral(f2, 12)
+    check('KO\'d as Mega: Lucario (a new object) at 5 (11 halved), count 0, 0x100000AC 50',
+          (level(p, f2), tumbles(p, f2), f2.v) == (5, 0, 50), (level(p, f2), tumbles(p, f2), f2.v))
+    for _ in range(3):
+        tumble(f2)
+    check('...then tumbles cost again: the 3rd -> 4', (level(p, f2), tumbles(p, f2)) == (4, 0),
+          (level(p, f2), tumbles(p, f2)))
 
     # --- halving
     got = []
@@ -394,10 +472,11 @@ def run(luc, lucm):
     check('an old kept level 0 (PLAYER_KEEP 1): read as 1, written back 2, 0x100000AC 10',
           (level(p, f), p.keep, f.v) == (1, 2.0, 10), (level(p, f), p.keep, f.v))
     p, f, m = new()
-    p.keep = 1.0 + 64 * 3                                   # level 0 with a KO countdown
+    p.keep = 1.0                                            # an old kept level 0
     m.frame(ENTRY, shift=True)
     neutral(m, 4)
-    check('Mega Lucario on an old level 0: 1', (level(p, m), m.v) == (1, 10), (level(p, m), m.v))
+    check('Mega Lucario on an old level 0: MAX (11: Mega is MAX until a KO)', (level(p, m), m.v) == (11, 110),
+          (level(p, m), m.v))
 
     # --- no executable
     p, f, m = new(exe=False)

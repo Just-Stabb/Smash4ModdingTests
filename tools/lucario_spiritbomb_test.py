@@ -5,6 +5,7 @@ player slots' position variables, hitstun, status, kind, motion frame; the ball'
 and the built ACMD read back.
 
   python3 tools/lucario_spiritbomb_test.py [PKG_DIR [LUCARIO_DIR LUCARIOM_DIR KIRBY_DIR SOUNDLABELTABLE]]
+                                           [--motions SHIPPED_MOTION_BODY_DIR VANILLA_MOTION_BODY_DIR]
 
 Without PKG_DIR the four scripts are compiled from fighters/lucario[m]/(lucario[m].c, weapons/auraball.c) and only
 the MSC checks run; with it (tools/lucario_spiritbomb_build.py's OUT_DIR, with tools/lucario_spiritbomb_sound.py's banks
@@ -133,6 +134,9 @@ class World:
             if s is None:
                 return 0.0
             return {0: float(s.status), 1: 0.0, 2: s.frame, 3: float(s.kind), 4: 0.0, 5: s.push}.get(q, 0.0)
+        if 0x0F000340 <= i < 0x0F000380:            # SLOTn_SHARED_k: that fighter's VAR_(24 + k)
+            s = self.slots.get((i - 0x0F000340) // 8)
+            return s.vars.get(0x0F000318 + (i - 0x0F000340) % 8, 0.0) if s else 0.0
         return None
 
     def set_var(self, i, v):
@@ -176,6 +180,7 @@ class Ball:
         self.loop = None
         self.status = 0
         self.modes = []
+        self.motions = []               # MotionModule(1, motion, ...) in order
         self.ground_calls = set()
         self.prog = None
         self.sounds = []                # SoundModule (0x2710 play / 0x2714 stop, id)
@@ -220,6 +225,7 @@ class Ball:
             return 0
         if sid == 0x12 and a and a[0] == 1:
             self.modes.append(self.vars.get(0x0F000300, 0.0))
+            self.motions.append(a[1])
             return 0
         if sid == 0x18 and a and a[0] == 3:
             self.status = a[1]
@@ -418,13 +424,129 @@ def sb_tests(mscsb):
     check('a wall: the fizzle', b11.mode == 6.0)
 
 
+# ---------------------------------------------------------------- v1.2: every fire path gives a Spirit Bomb
+def fire_path_tests(built):
+    mscsb = built['lucario'][1]
+    print('--- Spirit Bomb: whose ball (every fire path)')
+
+    def make(lslot, others=None, ball=(0.0, 0.0)):
+        w = World()
+        w.slots[0] = lslot
+        for k, v in (others or {}).items():
+            w.slots[k] = v
+        b, p = weapon('lucario', mscsb, w, 0, dict(x=ball[0], y=ball[1]))
+        return w, b, p
+
+    def lucario(x=150.0, status=0, on=1.0, face=1.0):
+        sl = Slot(x, 0.0, face, status, LUCARIO)
+        sl.vars[0x0F00031E] = on
+        return sl
+    # status 0 (his ACMD's GENERATE_ARTICLE at Start frame 0): the ball not at his hand yet
+    _, b, p = make(lucario(150.0, status=0, on=1.0))
+    check('made 150 units from him (not placed yet), his status float not yet 0x152, his VAR_30 1: Spirit Bomb',
+          p.G('sb_mode') == 1 and p.G('sb_owner') == 0 and b.mode == 1.0)
+    for st, label in ((NSPECIAL, 'Start'), (0x157, 'Hold'), (0x158, 'Max'), (0x159, 'Shoot')):
+        _, b, p = make(lucario(300.0, status=st, on=0.0))
+        check('his status %s (0x%X), VAR_30 0, 300 units away: Spirit Bomb' % (label, st), p.G('sb_mode') == 1)
+    _, b, p = make(lucario(10.0, status=0x47, on=0.0))
+    check('a Lucario out of the move (neither): not his (the vanilla path, VAR_0 0)', p.G('sb_mode') == 0 and
+          b.mode == 0.0)
+    # the retry: not found when made, found at status 1 (Hold) or straight at status 2 (a stored full charge)
+    w, b, p = make(lucario(150.0, status=0, on=0.0))
+    w.slots[0].vars[0x0F00031E] = 1.0
+    p.run(b.main1)
+    check('not found when made, found at its status 1 (his Hold): Spirit Bomb in his hand (VAR_0 1, no vanilla '
+          'status 1)', p.G('sb_mode') == 1 and b.mode == 1.0 and 'func_52' not in b.__dict__.get('vanilla', []),
+          b.__dict__.get('vanilla'))
+    w, b, p = make(lucario(150.0, status=0, on=0.0))
+    w.slots[0].vars[0x0F00031E] = 1.0
+    b.ints[0x10000007] = 90
+    p.run(b.main2)
+    check('a stored full charge (status 0 -> 2, no Hold), found at the shot: Spirit Bomb stage 5 flying',
+          p.G('sb_mode') == 1 and p.G('sb_lv') == 5 and b.mode == 2.0 and b.status == 1 and
+          'func_59' not in b.__dict__.get('vanilla', []))
+    # every path: tap / partial / full, ground / air (the same statuses), B-reversed, at least stage 1
+    for c, lv, label in ((0, 1, 'a tap (charge 0)'), (30, 2, 'released early (30)'), (60, 3, 'partial (60)'),
+                         (90, 5, 'full (Max)')):
+        for face in (1.0, -1.0):
+            w, b, p = make(lucario(0.0, status=NSPECIAL, face=face), ball=(6.0 * face, 10.0))
+            b.face = face
+            p.run(b.main1)
+            w.slots[0].status = 0x159
+            b.ints[0x10000007] = c
+            p.run(b.main2)
+            check('%s%s: Spirit Bomb stage %d, flying %s' % (label, ', B-reversed' if face < 0 else '', lv,
+                                                            'left' if face < 0 else 'right'),
+                  p.G('sb_mode') == 1 and p.G('sb_lv') == lv and b.mode == 2.0 and p.GF('sb_vx') * face > 0 and
+                  not b.__dict__.get('vanilla', [])[1:], (p.G('sb_lv'), b.mode, b.__dict__.get('vanilla')))
+    # Kirby's copy (kind 8): vanilla only when a Kirby is nearer than any Lucario and within 20 units
+    _, b, p = make(lucario(150.0, on=1.0), {1: Slot(3.0, 4.0, 1.0, 0x152, KIRBY)})
+    check('a Kirby 5 units from it, the Lucario 150: Kirby\'s copy (vanilla)', p.G('sb_mode') == 0)
+    _, b, p = make(lucario(150.0, on=1.0), {1: Slot(60.0, 0.0, 1.0, 0x152, KIRBY)})
+    check('a Kirby 60 units from it (beyond 20), the Lucario 150 in his move: Spirit Bomb', p.G('sb_mode') == 1)
+    _, b, p = make(lucario(2.0, on=1.0), {1: Slot(5.0, 0.0, 1.0, 0x152, KIRBY)})
+    check('a Kirby 5 units, the Lucario 2: Spirit Bomb', p.G('sb_mode') == 1)
+    _, b, p = make(lucario(150.0, on=1.0), {1: lucario(40.0, on=1.0)})
+    check('two Lucarios in the move: the nearer\'s (slot 1)', p.G('sb_owner') == 1)
+    # the phases: motions 4 and 5 in turn (each a real motion change: the script from the top, its effects made)
+    w, b, p = make(lucario(0.0, status=NSPECIAL), ball=(6.0, 10.0))
+    p.run(b.main1)
+    b.ints[0x10000007] = 90
+    w.slots[1] = Slot(30.0, 2.0)
+    p.run(b.main2)
+    b.x, b.y = 28.0, 10.0
+    b.frame(contact=2)
+    for f in range(1, 80):
+        b.frame(contact=2 if f % 6 == 0 else 0)
+        if b.removed:
+            break
+    mm = list(zip(b.motions, b.modes))
+    check('each phase another motion (4 / 5 in turn): hand, flight, then the hits, final, burst',
+          len(mm) >= 4 and all(mm[k][0] != mm[k + 1][0] for k in range(len(mm) - 1)) and
+          {m for m, _ in mm} == {4, 5}, mm)
+    # the fighter: his VAR_30
+    body, pf, st = fighter('lucario', built['lucario'][0])
+    body.vars[0x0F00031E] = 0.0
+    pf.run('func_2261')
+    check('Lucario\'s Start main (ground and air: 0x152): VAR_30 1 before his ACMD\'s frame 0',
+          body.vars.get(0x0F00031E) == 1.0)
+    got = {}
+    for g in (0, NSPECIAL, 0x157, 0x158, 0x159, 0x47, 0xB1):
+        pf.setG('global4', g)
+        pf.run('sb_flag_update')
+        got[g] = body.vars.get(0x0F00031E)
+    check('every frame: VAR_30 1 in Start / Hold / Max / Shoot (0x152 / 157 / 158 / 159), 0 otherwise',
+          got == {0: 0.0, NSPECIAL: 1.0, 0x157: 1.0, 0x158: 1.0, 0x159: 1.0, 0x47: 0.0, 0xB1: 0.0}, got)
+    # Super Spirit Bomb's: wherever it is made
+    w = World()
+    w.slots[2] = Slot(200.0, 0.0, 1.0, 0, MEGA)
+    mega_at(w, 75.0, 2)
+    b, p = weapon('lucariom', built['lucariom'][1], w, 2, dict(x=0.0, y=0.0))
+    check('Super Spirit Bomb made 200 units from him, his status float stale, his VAR_30 1: his (slot 2)',
+          p.G('sb_mode') == 1 and p.G('sb_owner') == 2)
+    w.slots[2].vars[0x0F00031E] = 0.0
+    b, p = weapon('lucariom', built['lucariom'][1], w, 2, dict(x=0.0, y=0.0))
+    w.slots[2].vars[0x0F00031E] = 1.0
+    p.run(b.main2)
+    check('...not found when made: found at the shot (into its forming script, VAR_0 7)', p.G('sb_mode') == 1 and
+          b.mode == 7.0 and b.status == 1)
+
+
 # ---------------------------------------------------------------- Super Spirit Bomb (the bomb)
+def mega_at(w, f, slot=0, on=1.0):
+    """Mega Lucario's MSC in the move: his VAR_30 (in it) and VAR_29 (its frame, ssb_n); his motion frame is left
+    where the short vanilla motion stopped (v1.2: the bomb never reads it)"""
+    w.slots[slot].vars[0x0F00031E] = on
+    w.slots[slot].vars[0x0F00031D] = f
+
+
 def ssb_tests(mscsb):
     print('--- Super Spirit Bomb (the bomb)')
 
     def made(opponents, mega=(0.0, 0.0, 1.0), slot=0):
         w = World()
-        w.slots[slot] = Slot(mega[0], mega[1], mega[2], NSPECIAL, MEGA, frame=76.0)
+        w.slots[slot] = Slot(mega[0], mega[1], mega[2], NSPECIAL, MEGA, frame=13.0)
+        mega_at(w, 76.0, slot)
         for k, s in opponents.items():
             w.slots[k] = s
         b, p = weapon('lucariom', mscsb, w, slot, dict(x=mega[0], y=mega[1] + 10.0))
@@ -435,13 +557,13 @@ def ssb_tests(mscsb):
     check('made at Mega Lucario in his neutral special (kind 0x3D): Super Spirit Bomb', p.G('sb_mode') == 1)
     check('the shot takes it back into status 1, forming (VAR_0 7: no hitbox)', b.status == 1 and b.mode == 7.0)
     check('no native growth (int 7 = int 0xB)', b.ints[0x10000007] == b.ints[0x1000000B])
-    w.slots[0].frame = 120.0
+    mega_at(w, 120.0)
     b.frame()
     check('forming over him: 7.5 m up, 1.5 m ahead (37.8, 7.56 units)', abs(b.x - 7.56) < 1e-3 and
           abs(b.y - 37.8) < 1e-3, (b.x, b.y))
     check('growing: scale at his frame 120 = 0.1 + 0.9 x 44 / 103', abs(b.scale - (0.1 + 0.9 * 44 / 103.0)) < 1e-3,
           b.scale)
-    w.slots[0].frame = 179.0
+    mega_at(w, 179.0)
     b.frame()
     vx, vy = p.GF('ssb_vx'), p.GF('ssb_vy')
     dx, dy = -80.0 - 7.56, 38.0 - 37.8
@@ -451,13 +573,14 @@ def ssb_tests(mscsb):
     check('its speed 1.25 a frame', abs(math.hypot(vx, vy) - 1.25) < 1e-4)
     # the nearest: of two
     w2, b2, p2 = made({1: Slot(200.0, 0.0), 2: Slot(0.0, 150.0), 3: Slot(-60.0, 100.0, status=0xB1)})
-    w2.slots[0].frame = 179.0
+    mega_at(w2, 179.0)
     b2.frame()
     check('aimed at the nearest (up here), a KO\'d one (Dead) skipped', p2.G('ssb_target') == 2 and
           p2.GF('ssb_vy') > 1.2, p2.G('ssb_target'))
     # it fizzles when he leaves the move first
     w3, b3, p3 = made({1: Slot(100.0, 0.0)})
     w3.slots[0].status = 0x47
+    mega_at(w3, 100.0, on=0.0)           # his ssb_update clears VAR_30 out of the move
     b3.frame()
     check('he is hit before the throw: it fizzles (VAR_0 11), then gone, his cooldown told', b3.mode == 11.0)
     for _ in range(17):
@@ -467,7 +590,7 @@ def ssb_tests(mscsb):
           b3.sounds)
     # homing: a target behind it after the throw; the turn
     w4, b4, p4 = made({1: Slot(150.0, 37.8)})
-    w4.slots[0].frame = 179.0
+    mega_at(w4, 179.0)
     b4.frame()
     w4.slots[1].x, w4.slots[1].y = -150.0, 37.8 - 8.0
     v0 = (p4.GF('ssb_vx'), p4.GF('ssb_vy'))
@@ -484,7 +607,7 @@ def ssb_tests(mscsb):
           path[:4])
     # re-picked when its target is KO'd
     w5, b5, p5 = made({1: Slot(100.0, 40.0), 2: Slot(-100.0, 40.0)})
-    w5.slots[0].frame = 179.0
+    mega_at(w5, 179.0)
     b5.frame()
     w5.slots[1].status = 0xB1
     b5.frame()
@@ -493,7 +616,7 @@ def ssb_tests(mscsb):
     check('no wall / floor check (only GroundModule 0x2715: through platforms)', b5.ground_calls == {0x2715},
           b5.ground_calls)
     w6, b6, p6 = made({1: Slot(1000.0, 37.8)})
-    w6.slots[0].frame = 179.0
+    mega_at(w6, 179.0)
     b6.frame()
     for _ in range(300):
         b6.frame()
@@ -511,7 +634,7 @@ def ssb_tests(mscsb):
     # contact: hit -> stops, pulls, explodes
     for kind, label in ((2, 'a hit'), (4, 'a shield')):
         w7, b7, p7 = made({1: Slot(60.0, 20.0)})
-        w7.slots[0].frame = 179.0
+        mega_at(w7, 179.0)
         b7.frame()
         for _ in range(5):
             b7.frame()
@@ -564,6 +687,10 @@ class Body:
         self.vars = {}
         self.wm15 = {0x1E000062}
         self.sounds = []
+        self.status = 0x152                 # StatusModule(0)
+        self.inst = {}                      # instance floats written (WorkModule(0, v, id < 0x80))
+        self.inst_writes = []
+        self.articles = []                  # ArticleModule calls
 
     def sys(self, sid, a):
         if sid == CF3:
@@ -595,6 +722,9 @@ class Body:
                     self.vars[a[2]] = i2f(a[1])
                 elif a[2] == 0x0F0003CF:
                     self.keep = i2f(a[1])
+                elif a[2] < 0x80:
+                    self.inst[a[2]] = i2f(a[1])
+                    self.inst_writes.append(a[2])
                 return 0
             if a[0] == 0x15 and len(a) == 2:
                 return int(a[1] in self.wm15)
@@ -618,6 +748,11 @@ class Body:
         if sid == 0x11:
             return f2i(3.0 if a[1] == 2 else -1.0 if a[1] == 3 else 0.0)
         if sid == 0x18 and a == [1]:
+            return 0
+        if sid == 0x18 and a == [0]:
+            return self.status
+        if sid == 0x20:
+            self.articles.append(tuple(a))
             return 0
         if sid == 0x1E:
             self.sounds.append((a[0], a[1] if len(a) > 1 else None))
@@ -725,37 +860,67 @@ def mega_tests(mscsb):
     p.run('func_2302')
     check('a stored charge (90) is ignored: no Hold / Shoot (0x157 / 0x159), no flag for one', 0x159 not in st and
           0x157 not in st)
+    check('the Start main: his VAR_30 1 (in the move), VAR_29 0, the count 0', body.vars.get(0x0F00031E) == 1.0 and
+          body.vars.get(0x0F00031D) == 0.0 and p.G('ssb_n') == 0)
     del st[:]
     p.setG('ssb_out', 0)
     p.setG('ssb_cool', 0)
-    turns, vys = [], []
-    for f in range(0, 238):
-        body.frame = float(f)
+    turns, vys, arts, ends, frames = [], [], [], [], []
+    body.len, body.end = 14, False
+    for k in range(0, 237):
+        # the motion played may be the 14-frame vanilla SpecialNStart (the user's case): it stops at its end
+        body.frame = float(min(k, 13))
+        body.end = k >= 13
         body.opp = (60.0, -30.0)
-        body.calls = []
-        p.setG('global18', 0 if f < 39 else 2)
+        body.calls, body.articles = [], []
+        p.setG('global18', 0 if k < 39 else 2)
         p.run('func_2303')
-        turns += [f for x in body.calls if x[:2] == ('posture', 1)]
-        vys += [(f, x[3]) for x in body.calls if x[0] == 'kinetic' and x[1:3] == (0x11, 1)]
-        body.y += vys[-1][1] if vys and vys[-1][0] == f else 0.0
+        n = p.G('ssb_n')
+        frames.append((n, body.vars.get(0x0F00031D), body.vars.get(0x0F00031E)))
+        turns += [n for x in body.calls if x[:2] == ('posture', 1)]
+        vys += [(k, x[3]) for x in body.calls if x[0] == 'kinetic' and x[1:3] == (0x11, 1)]
+        body.y += vys[-1][1] if vys and vys[-1][0] == k else 0.0
+        arts += [(n, a) for a in body.articles]
+        if st:
+            ends.append(n)
+    check('his count, not the motion: 1 a frame from the first, VAR_29 = it, VAR_30 1 (the motion stopped at 14)',
+          all(fr == (k + 1, float(k + 1), 1.0) for k, fr in enumerate(frames)), frames[:3])
+    check('the status does not end at the short motion\'s end (frame 14): it runs 237 frames on', ends == [], ends)
+    check('the bomb made at his frame 75 (ArticleModule generate 0), shot into its script at 76 (0x2713, 0, 2)',
+          arts == [(75, (0x2710, 0)), (76, (0x2713, 0, 2))], arts)
     check('he turns toward the nearest opponent behind him (every 8 frames) until the throw (179), not after',
           turns and all(t % 8 == 0 and t < 179 for t in turns), turns[:5])
     check('the rise: 46 units over his start by frame 72 (XV2\'s root), ~43 at the end', 40.0 < body.y < 47.0,
           body.y)
     check('no Hold / Shoot from it', 0x157 not in st and 0x159 not in st)
-    body.end, body.frame = True, 237.0
     del st[:]
     p.setG('global18', 2)
     p.run('func_2303')
-    check('the motion\'s end in the air: Fall (0xE)', st == [0xE], st)
+    check('frame 238 (the move\'s end) in the air: Fall (0xE)', st == [0xE] and p.G('ssb_n') == 238, st)
+    p.setG('ssb_n', 237)
+    del st[:]
+    p.setG('global18', 0)
+    p.run('func_2303')
+    check('...on the ground: Wait (0)', st == [0], st)
     body.end = False
+    body.len = 112
+    # out of the move: the bomb is told
+    p.setG('global4', 0x47)
+    p.run('ssb_update')
+    check('out of the move (hit: status 0x47): VAR_30 and VAR_29 cleared (a forming bomb fizzles)',
+          body.vars.get(0x0F00031E) == 0.0 and body.vars.get(0x0F00031D) == 0.0)
+    p.setG('global4', 0x152)
+    body.vars[0x0F00031E] = 1.0
+    p.run('ssb_update')
+    check('...in it: left alone', body.vars.get(0x0F00031E) == 1.0)
+    p.setG('global4', 0)
     # the cooldown
     p.setG('ssb_out', 0)
     p.setG('ssb_cool', 0)
-    body.frame = 74.0
+    p.setG('ssb_n', 75)
     p.setG('global18', 2)
     p.run('ssb_frame')
-    check('the bomb out (from his frame 74): neutral special does nothing', p.G('ssb_out') > 0 and press(0) == [] and
+    check('the bomb out (from his frame 75): neutral special does nothing', p.G('ssb_out') > 0 and press(0) == [] and
           press(2) == [])
     for _ in range(400):
         p.run('ssb_update')
@@ -809,9 +974,9 @@ def acmd_tests(pkg):
     hb_id = acmd.BY_NAME['extra_special_hitbox']
     syn = acmd.INFO[hb_id]['syntax']
 
-    def blocks(form, fn):
+    def blocks(form, fn, h=0x556BA434):
         f = acmd.ACMDFile.load(os.path.join(pkg, 'fighter', form, 'script/animcmd/weapon/auraball', fn + '.bin'))
-        cs = [c for c in f.scripts[0x556BA434] if c.ident != acmd.END]
+        cs = [c for c in f.scripts[h] if c.ident != acmd.END]
         out, k = {}, 0
         while k < len(cs):
             c = cs[k]
@@ -874,11 +1039,44 @@ def acmd_tests(pkg):
     check('the small hits: 32.8 units (6.5 m), extra hitstun, held', all(abs(h['Size'] - 32.76) < 1e-3 and
                                                                          h['HitstunMul'] < 0 for h in sm))
     body = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucariom/script/animcmd/body/game.bin'))
-    sc = body.scripts[acmd.crc('SpecialNStart')]
-    names = [acmd.INFO[c.ident]['name'] for c in sc]
-    check('Mega Lucario\'s SpecialNStart: the bomb made at frame 75, shot into its script at 76',
-          names[:4] == ['FRAME', 'GENERATE_ARTICLE', 'FRAME', 'Set_ExAnchored_Article_Action'] and
-          sc[0].params[0] == 75.0 and sc[2].params[0] == 76.0, names)
+    names = [[acmd.INFO[c.ident]['name'] for c in body.scripts[acmd.crc(n)]] for n in ('SpecialNStart',
+                                                                                       'SpecialAirNStart')]
+    check('Mega Lucario\'s SpecialNStart: no GENERATE_ARTICLE (v1.2: his MSC makes the bomb at its own frame 75)',
+          names[0] == ['Script_End'], names)
+    # v1.2: the phases play motions 4 and 5 in turn: both scripts hold the same blocks
+    van = (0x031E0012, 0x031E000F)
+    for form in ('lucario', 'lucariom'):
+        for fn in ('game', 'effect', 'sound'):
+            a, b = blocks(form, fn), blocks(form, fn, 0x2DCF555F)
+            check('%s weapon %s: motion 5 (0x2DCF555F) has motion 4\'s blocks (VAR_0 > 0)' % (form, fn),
+                  {k: [(c.ident, c.params) for c in v] for k, v in a.items() if k} ==
+                  {k: [(c.ident, c.params) for c in v] for k, v in b.items() if k})
+        eb = blocks(form, 'effect')
+        modes = (1, 2, 3, 4, 5, 6) if form == 'lucario' else (7, 8, 9, 11, 12)
+        for m in modes:
+            blk = eb.get(float(m), [])
+            killed = {c.params[0] for c in blk if c.name == 'Terminate_Graphic_Effect'}
+            made_ = [c for c in blk if c.name == 'External_Graphic']
+            check('%s ball VAR_0 %d: Aura Sphere\'s own look ended (0x31E0012 / 0x31E000F), its own effects made' % (
+                form, m), set(van) <= killed and made_ and not {c.params[0] for c in made_} & set(van),
+                  (sorted(killed), [hex(c.params[0]) for c in made_]))
+        for h in (0x556BA434, 0x2DCF555F):
+            for m, blk in blocks(form, 'effect', h).items():
+                if m:
+                    check('%s ball %08X VAR_0 %d: no Aura Sphere effect made' % (form, h, int(m)), not [
+                        c for c in blk if c.name == 'External_Graphic' and c.params[0] in van])
+    gl = blocks('lucario', 'game')
+    el = blocks('lucario', 'effect')
+    check('Spirit Bomb flying (VAR_0 2, the hitbox\'s block): visible (v1: no effects, the ball invisible)',
+          hbs(gl[2.0]) and [c for c in el[2.0] if c.name == 'External_Graphic'])
+    le = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucario/script/animcmd/body/effect.bin')).scripts
+    for n in ('SpecialNStart', 'SpecialAirNStart', 'SpecialNHold'):
+        eg_ = [c for c in le[acmd.crc(n)] if c.name == 'External_Graphic' and c.params[0] >> 16 == 0x31E and
+               (c.params[0] & 0xFFFF) >= 0x20]
+        syn = acmd.INFO[eg_[0].ident]['syntax'] if eg_ else []
+        check('Lucario\'s %s: XV2\'s aura round his middle (Y 8 over bone 0, his feet; sizes 2 / 1)' % n,
+              len(eg_) == 2 and all(c.params[syn.index('Y')] == 8.0 for c in eg_) and
+              [c.params[syn.index('Size')] for c in eg_] == [2.0, 1.0], [c.params for c in eg_])
     lb = acmd.ACMDFile.load(os.path.join(pkg, 'fighter/lucario/script/animcmd/body/game.bin'))
     sc = lb.scripts[acmd.crc('SpecialNShoot')]
     check('Lucario\'s SpecialNShoot: the release at frame 9', sc[0].params[0] == 9.0)
@@ -927,16 +1125,17 @@ def acmd_tests(pkg):
 ALL_SE = {sid: (form, ti, name, wav, tgt) for form, (_b, ents) in SND.TONES.items()
           for sid, ti, name, wav, tgt, _k in ents}
 # where each may be played (the package's scripts; the MSC: by its #define)
+# (v1.2: the balls' phases play motions 4 and 5 in turn: both scripts hold the blocks)
 SE_USERS = {SND.SB_SE_CHARGE: {('lucario', 'body', 'SpecialNStart'), ('lucario', 'body', 'SpecialAirNStart')},
-            SND.SB_SE_SHOT: {('lucario', 'weapon/auraball', 0x556BA434)},
-            SND.SB_SE_HIT: {('lucario', 'weapon/auraball', 0x556BA434)},
+            SND.SB_SE_SHOT: {('lucario', 'weapon/auraball', 0x556BA434), ('lucario', 'weapon/auraball', 0x2DCF555F)},
+            SND.SB_SE_HIT: {('lucario', 'weapon/auraball', 0x556BA434), ('lucario', 'weapon/auraball', 0x2DCF555F)},
             SND.SSB_SE_KIDAME: {('lucariom', 'body', 'SpecialNStart'), ('lucariom', 'body', 'SpecialAirNStart')},
             SND.SSB_SE_JUMP: {('lucariom', 'body', 'SpecialNStart'), ('lucariom', 'body', 'SpecialAirNStart')},
             SND.SSB_SE_ACT: {('lucariom', 'body', 'SpecialNStart'), ('lucariom', 'body', 'SpecialAirNStart'),
-                             ('lucariom', 'weapon/auraball', 0x556BA434)},
-            SND.SSB_SE_BORN: {('lucariom', 'weapon/auraball', 0x556BA434)},
-            SND.SSB_SE_FIRE: {('lucariom', 'weapon/auraball', 0x556BA434)},
-            SND.SSB_SE_END: {('lucariom', 'weapon/auraball', 0x556BA434)}}
+                             ('lucariom', 'weapon/auraball', 0x556BA434), ('lucariom', 'weapon/auraball', 0x2DCF555F)},
+            SND.SSB_SE_BORN: {('lucariom', 'weapon/auraball', 0x556BA434), ('lucariom', 'weapon/auraball', 0x2DCF555F)},
+            SND.SSB_SE_FIRE: {('lucariom', 'weapon/auraball', 0x556BA434), ('lucariom', 'weapon/auraball', 0x2DCF555F)},
+            SND.SSB_SE_END: {('lucariom', 'weapon/auraball', 0x556BA434), ('lucariom', 'weapon/auraball', 0x2DCF555F)}}
 SE_DEFINES = {'fighters/lucario/lucario.c': {'SB_SE_CHARGE'},
               'fighters/lucario/weapons/auraball.c': {'SB_SE_SHOT', 'SB_SE_HIT'},
               'fighters/lucariom/weapons/auraball.c': {'SSB_SE_ACT', 'SSB_SE_BORN', 'SSB_SE_FIRE'}}
@@ -1112,7 +1311,28 @@ def cs_check(pkg, ldir, mdir, table_path):
           all(got.get(i) == was[i] for i in keep), {hex(k): (got.get(k), v) for k, v in was.items() if got.get(k) != v})
 
 
+def motion_tests(mdir, vdir):
+    """the Super Spirit Bomb animation as shipped (v1: fighter/lucariom/motion/body) against Mega Lucario's vanilla
+    pacs (his motion table's keys: the RPX's kind 0x3D table names the same FitLucarioBody...SpecialNStart files)"""
+    import omo
+    print('--- Mega Lucario\'s Super Spirit Bomb animation (the pacs)')
+    for part in ('main', 'lhand', 'rhand'):
+        got = {n: omo.Omo(d).frames for n, d in omo.pac_read(os.path.join(mdir, part + '.pac'))}
+        van = {n: omo.Omo(d).frames for n, d in omo.pac_read(os.path.join(vdir, part + '.pac'))}
+        for m in ('SpecialNStart', 'SpecialAirNStart'):
+            want = [n for n in van if n.endswith('D00' + m + '.omo')]
+            check('%s.pac: %s under the vanilla name (%s), 238 frames (vanilla %s)' % (
+                part, m, want[0] if want else '?', van.get(want[0]) if want else '?'),
+                len(want) == 1 and got.get(want[0]) == 238, {n: f for n, f in got.items() if m in n})
+        check('%s.pac: every vanilla entry kept (%d)' % (part, len(van)), set(van) <= set(got), set(van) - set(got))
+
+
 def main():
+    mot = None
+    if '--motions' in sys.argv:
+        k = sys.argv.index('--motions')
+        mot = sys.argv[k + 1:k + 3]
+        del sys.argv[k:k + 3]
     pkg = sys.argv[1] if len(sys.argv) > 1 else None
     inst = sys.argv[2:6] if len(sys.argv) > 5 else None
     tmp = tempfile.mkdtemp()
@@ -1128,6 +1348,7 @@ def main():
                          (wout, os.path.join(pkg, 'fighter', form, 'script/msc/auraball/auraball.mscsb'))):
                 check('%s rebuilds byte for byte' % os.path.relpath(b, pkg), open(a, 'rb').read() == open(b, 'rb').read())
     sb_tests(built['lucario'][1])
+    fire_path_tests(built)
     ssb_tests(built['lucariom'][1])
     lucario_tests(built['lucario'][0])
     mega_tests(built['lucariom'][0])
@@ -1137,6 +1358,8 @@ def main():
         acmd_tests(pkg)
     if pkg and inst:
         sound_tests(pkg, *inst)
+    if mot:
+        motion_tests(*mot)
     print('%d checks, %d failed' % (COUNT[0], len(FAILS)))
     sys.exit(1 if FAILS else 0)
 

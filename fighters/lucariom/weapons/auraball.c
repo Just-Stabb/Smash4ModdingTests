@@ -711,11 +711,14 @@ void func_61()
 // =====================================================================================================================
 // Super Spirit Bomb (Mega Lucario's neutral special; fighters/lucariom/README.md; tests:
 // tools/lucario_spiritbomb_test.py). Mega Lucario's auraball (weapon kind 0x158, its own native class, the same as
-// Lucario's: a status 0 / 1 auraball is never removed by a hit). His SpecialNStart ACMD generates it at frame
-// SSB_FORM_AT and shoots it the next frame (the native shot: status 2); this script takes it straight back into
-// status 1 for the whole move (ssb_mode 1: made at Mega Lucario, kind 0x3D, in his neutral special 0x152):
+// Lucario's: a status 0 / 1 auraball is never removed by a hit). v1.2: his MSC (lucariom.c ssb_frame) generates it at
+// his move's frame 75 and shoots it the next frame (the native shot: status 2; v1: his ACMD at motion frames 75 / 76,
+// never reached when the motion played was the 14-frame vanilla one); this script takes it straight back into
+// status 1 for the whole move. Whose it is (sb_mode 1): the nearest Mega Lucario (kind 0x3D) whose VAR_30 is 1 (in
+// the move; SLOTn_SHARED_6) or whose status is 0x152, wherever it is; asked again in statuses 1 / 2 (ssb_retry):
 //   0 forming: over his hands (XV2's spawn point: 7.5 m up, 1.5 m ahead), growing from 0.1 to full size, no hitbox,
-//     until his motion frame SSB_THROW (it fizzles if he leaves the move first);
+//     until his move's frame SSB_THROW (his VAR_29, SLOTn_SHARED_5: his MSC's count, not his motion frame); it
+//     fizzles if he leaves the move first (VAR_30 0);
 //   1 flying: aimed at the nearest opponent in any direction, SSB_SPEED a frame, homing: each frame its velocity turns
 //     toward that opponent (re-picked once KO'd), the change of velocity at most its own speed (60 degrees a frame,
 //     ssb_steer); through walls,
@@ -727,7 +730,9 @@ void func_61()
 //   3 the explosion (84 degrees: XV2's BDM 3 knockback), then 4 its burst; removed.
 // Its removal (whatever the reason) tells Mega Lucario (his VAR_31 through SLOTn_SHARED_7): his 600-frame cooldown
 // starts then (lucariom.c ssb_*). Anything else (sb_mode 0) runs the vanilla scripts.
-// ACMD (tools/lucario_spiritbomb_build.py): VAR_0 what it does (7 forming, 8 flying (its first small hit), 12 each
+// ACMD (tools/lucario_spiritbomb_build.py): motions 4 and 5 in turn, a phase each (ssb_play: a real motion change, so
+// the block runs from the top and makes its whole look; v1 replayed 4, and Terminate 1 effects end at that change),
+// VAR_0 what it does (7 forming, 8 flying (its first small hit), 12 each
 // later small hit, 9 the explosion, 10 the burst, 11 the fizzle), VAR_1 its hitbox radius (the scripts' own Size:
 // read by the tests and previews).
 // Sound (XV2's, tools/lucario_spiritbomb_sound.py): its ACMD plays Born (forming), Fire (from the throw), Act (each
@@ -739,8 +744,8 @@ void func_61()
 #define SSB_SE_ACT 0x8670008        // XV2's Act (snd_se_LucarioM_Special_N05)
 #define SSB_SE_BORN 0x8670009       // XV2's Born (Special_N06)
 #define SSB_SE_FIRE 0x867000a       // XV2's Fire (Special_N07)
-#define SSB_FORM_AT 76              // his motion frame when it is shot into this script (the ACMD's frame 75 + 1)
-#define SSB_THROW 179               // his motion frame of the throw (XV2 358 x 0.5)
+#define SSB_FORM_AT 76              // his move's frame when it is shot into this script (made at 75: lucariom.c)
+#define SSB_THROW 179               // his move's frame of the throw (XV2 358 x 0.5)
 #define SSB_UP 37.8f                // over his feet: XV2's spawn point 7.5 m up (BAC entry 0 Projectile, x 5.04)
 #define SSB_FWD 7.56f               //   and 1.5 m ahead
 #define SSB_R 32.76f                // its radius: XV2 BSA entry 0 / 1 hitbox 6.5 m x 5.04
@@ -757,6 +762,8 @@ void func_61()
 #define SSB_FIZZLE 16
 #define SSB_VAR_MODE 0x0f000300     // VAR_0
 #define SSB_VAR_R 0x0f000301        // VAR_1
+#define SSB_SH_FRAME 0x5            // v1.2: his VAR_29 (SLOTn_SHARED_5): the move's frame (lucariom.c ssb_n)
+#define SSB_SH_ON 0x6               // v1.2: his VAR_30 (SLOTn_SHARED_6): 1 while he is in the move
 
 int sb_mode;
 int sb_owner;
@@ -767,6 +774,7 @@ int ssb_hits;       // small hits so far
 int ssb_mask;       // the player slots it has hit (bit 1 << slot)
 int ssb_target;     // the slot it homes in on, -1 none
 int ssb_sent;       // its removal told to Mega Lucario
+int ssb_mot;        // v1.2: the motion played last (4 / 5: each phase a real motion change, its script from the top)
 float ssb_vx;
 float ssb_vy;
 
@@ -839,6 +847,14 @@ void ssb_var(int id, float v)
     WorkModule(0, v, id);
 }
 
+// his VAR_30 / VAR_29 (SLOTn_SHARED_k of his slot)
+float ssb_shared(int s, int k)
+{
+    return WorkModuleF(0, 0x0f000340 + 0x8 * s + k);
+}
+
+// v1.2: the Mega Lucario in his Super Spirit Bomb (his VAR_30 1, or his status the move's) nearest to it, wherever it
+// is when it asks (no distance limit: v1's 80 units from where it was made failed when it was not placed yet)
 int ssb_find_owner()
 {
     int s;
@@ -853,12 +869,12 @@ int ssb_find_owner()
     while (s < 0x8)
     {
         if (ssb_exists(s) && WorkModuleF(0, 0x0f0000bd + 0x8 * s) == (float)SSB_KIND &&
-            WorkModuleF(0, 0x0f0000ba + 0x8 * s) == (float)SSB_STATUS)
+            (ssb_shared(s, SSB_SH_ON) != 0 || WorkModuleF(0, 0x0f0000ba + 0x8 * s) == (float)SSB_STATUS))
         {
             dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1);
             dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - PostureModuleF(0x2);
             d = dx * dx + dy * dy;
-            if (d < 6400.0f && (best < 0 || d < bd))
+            if (best < 0 || d < bd)
             {
                 best = s;
                 bd = d;
@@ -898,11 +914,21 @@ int ssb_nearest()
     return best;
 }
 
+// v1.2: motions 4 and 5 in turn (the same blocks in both scripts): every phase a real motion change, so its script
+// runs from the top (the block's effects made again: a phase's Terminate 1 effects end at the change)
 void ssb_play(float mode)
 {
     ssb_var(SSB_VAR_MODE, mode);
     AttackModule(0x2719);
-    MotionModule(0x1, 0x4, 0, 1.0f);
+    if (ssb_mot == 0x4)
+    {
+        ssb_mot = 0x5;
+    }
+    else
+    {
+        ssb_mot = 0x4;
+    }
+    MotionModule(0x1, ssb_mot, 0, 1.0f);
 }
 
 void ssb_set_phase(int ph)
@@ -965,9 +991,23 @@ void ssb_reset()
     ssb_mask = 0;
     ssb_target = 0xffffffff;
     ssb_sent = 0;
+    ssb_mot = 0x5;
     ssb_vx = 0;
     ssb_vy = 0;
     ssb_var(SSB_VAR_MODE, 0);
+}
+
+// still vanilla: asked again (its status 1 / 2), in case it was made before he could be found
+void ssb_retry()
+{
+    if (sb_mode == 0)
+    {
+        sb_owner = ssb_find_owner();
+        if (sb_owner >= 0)
+        {
+            sb_mode = 0x1;
+        }
+    }
 }
 
 void ssb_haved_main()
@@ -983,6 +1023,7 @@ void ssb_haved_main()
 
 void ssb_charge_main()
 {
+    ssb_retry();
     if (sb_mode == 0)
     {
         func_52();
@@ -1002,6 +1043,7 @@ void ssb_charge_main()
 
 void ssb_shoot_main()
 {
+    ssb_retry();
     if (sb_mode == 0)
     {
         func_59();
@@ -1013,14 +1055,15 @@ void ssb_shoot_main()
     StatusModule(0x3, 0x1, 0);
 }
 
-// the owner's motion frame (his slot's MOTION_FRAME, docs/position-variables.md), -1 when he left the move
+// the owner's frame in the move (v1.2: his VAR_29, counted by his MSC: the motion's own frame stops when a shorter
+// motion ends), -1 when he left the move (his VAR_30 0)
 float ssb_owner_frame()
 {
-    if (!ssb_exists(sb_owner) || WorkModuleF(0, 0x0f0000ba + 0x8 * sb_owner) != (float)SSB_STATUS)
+    if (!ssb_exists(sb_owner) || ssb_shared(sb_owner, SSB_SH_ON) == 0)
     {
         return -1.0f;
     }
-    return WorkModuleF(0, 0x0f0000bc + 0x8 * sb_owner);
+    return ssb_shared(sb_owner, SSB_SH_FRAME);
 }
 
 // the throw: toward the nearest opponent's middle, any direction (ahead of him when there is none)

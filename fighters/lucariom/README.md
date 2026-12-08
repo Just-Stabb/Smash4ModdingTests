@@ -69,13 +69,27 @@ functions as Lucario's (`aura_load` / `aura_save` / `aura_ko_update` / `aura_tum
 the executable's PLAYER_KEEP (user variable `0x0F0003CF`, one per player, shared by both forms). Every frame he writes
 level x 10 to `0x100000AC` (110 at LVL MAX), so his ACMD and the damage panel read it.
 
-- Tumble: entering DamageFly / DamageFlyRoll when not in hitstun 5 frames before counts; every 3rd -1 level (11 -> 10:
-  he stays Mega Lucario).
-- Tumbles never take him below level 1 (v1.2: his real level starts at 1; 36 counted tumbles from 10 -> 1).
-- KO: Dead / Rebirth halve the level once (11 -> 5); Mega Lucario ends there as before, Lucario respawns with it.
-  (v1.2: halved rounded down, then at least 1.)
+- **Mega Lucario until a KO (Spirit Bomb v1.2, the user's request).** The executable's Mega Lucario specializer
+  (vtable `0x100977D0`) counts his transformation down in instance float `0x32` (WorkModule +8 -> [0] +4, +0xC8): set
+  at the transformation from his `fighter_param_vl` cat4 `0x04000001` (14 s), -1 a frame while flag `0x2000007C` is on
+  (`0x027A2F28`), -(damage x `0x14000003`, 10) a hit (`0x027A3674`), the warning flash under `0x14000006` (120) frames
+  (`0x027A2F90`, colour 0x25), and below 0 status `0x161`, the change back (`0x027A3058`-`0x027A30A0`). No executable
+  change: `megalucario_keep_form()` (from `func_82`, every frame, slowed ones too) writes 100000 to it every frame but
+  in Dead / Rebirth / 0x161, so it never runs out, never flashes. He changes back only through a KO (the game's own
+  respawn as Lucario). `megalucario_forever()` 0 gives the game's timer back. The Final Smash's Mega (the user's
+  up-taunt code makes him through it) lasts the same.
+- **LVL MAX the whole time he is Mega:** while no KO is being counted his level is set to 11 and his tumble count to 0
+  every frame (`megalucario_aura_update`), so the panel shows MAX and PLAYER_KEEP holds 12 (`1 + 11`, the encoding
+  unchanged).
+- Tumble: no cost at LVL MAX (Spirit Bomb v1.2: `aura_tumble()` returns at 11). Below MAX (Lucario) entering DamageFly /
+  DamageFlyRoll when not in hitstun 5 frames before counts; every 3rd -1 level, never below 1.
+- KO: Dead / Rebirth halve the level once (11 -> 5), the tumble count 0; Mega Lucario ends there as before, Lucario
+  respawns with it, and his tumbles cost again. (v1.2: halved rounded down, then at least 1.)
+- Training reset: the game re-creates Lucario (not Mega) and clears PLAYER_KEEP to 0: level 1, count 0 (Lucario's
+  README); the Super Spirit Bomb cooldown is cleared too.
 - Without the executable (PLAYER_KEEP reads 0) he leaves `0x100000AC` alone (nothing to carry it in).
-- Tests: `tools/lucario_msc_test.py` (both scripts), `msc_stack_check` 0 problems, globals 72 of 128.
+- Tests: `tools/lucario_msc_test.py` (both scripts; v1.2: 10 minutes as Mega with the timer kept, 90 tumbles at MAX,
+  a KO as Mega -> 5 then tumbles cost), `msc_stack_check` 0 problems, globals 77 of 128.
 
 ## Super Spirit Bomb (neutral special: XV2 skill 40, `040_GKG_GKD`)
 
@@ -87,9 +101,10 @@ he no longer has the regular Spirit Bomb). A charge stored as Lucario is **ignor
 - **Animation:** 040's EAN retargeted at half its frames (238): the crouch to 39, the rise (75-135 in XV2) to 46 units
   by 72 (the animation's root height: `ssb_rise` keyframes, the root taken out of the motion and moved by his speeds),
   floating, the wind-up, the throw at 179 (XV2 358), 59 frames of follow-through (XV2 358-476), then Wait / Fall.
-  He faces the nearest opponent (checked every 8 frames) until the throw. No armour (XV2 has invulnerability 0-400:
+  v1.2: the move runs on its own count (`ssb_n`, 238 frames, then Wait / Fall), not the motion's end. He faces the nearest opponent (checked every 8 frames) until the throw. No armour (XV2 has invulnerability 0-400:
   not kept).
-- **The bomb:** made at frame 75 (XV2's charge effect, 150), formed over him (XV2's spawn point (0, 7.5, 1.5) m x 5.04 =
+- **The bomb:** made at frame 75 (XV2's charge effect, 150; v1.2: by his MSC, `ArticleModule(0x2710, 0)`, shot into its
+  script at 76, `ArticleModule(0x2713, 0, 2)`; his ACMD's game SpecialNStart is now empty), formed over him (XV2's spawn point (0, 7.5, 1.5) m x 5.04 =
   37.8 up, 7.56 ahead) growing 0.1 -> 1, no hitbox. Thrown at 179 at the nearest opponent (any direction), 1.25 a frame,
   homing on the nearest (re-picked when KO'd): each frame its velocity turns at most by a change equal to its speed
   (60 degrees a frame). Through walls, floors and platforms; kept 12 inside the blast zone (never removed there); 320
@@ -104,7 +119,7 @@ he no longer has the regular Spirit Bomb). A charge stored as Lucario is **ignor
 - **Size:** 32.8 units (XV2 6.5 m x 5.04 units a metre, the effects' scale); speed 1.25 (between Spirit Bomb's stage
   speeds: XV2's 45 / 25 / 35 m/s are too fast at that scale for a homing bomb).
 - **Cooldown:** 600 frames from the moment the last bomb is gone (it writes his VAR_31 through SLOTn_SHARED_7 when it is
-  removed, whatever the reason), not from the throw. While a bomb is out (from his frame 74; a 900-frame failsafe) or
+  removed, whatever the reason), not from the throw. While a bomb is out (from his frame 75; a 900-frame failsafe) or
   the cooldown runs, the input does nothing, ground or air (`ssb_ready` on both transitions). A KO (Dead) clears it; a
   training reset (PLAYER_KEEP read 0) clears it; a new Mega Lucario object starts without one. Spirit Bomb (Lucario)
   has none.
@@ -134,7 +149,26 @@ he no longer has the regular Spirit Bomb). A charge stored as Lucario is **ignor
   volume +1.5 dB at most, the rest in the samples, limited to -0.5 dBFS): Kidame -12.0 dB, Jump / Act -11.1, Born /
   Fire -10.1, End -8.2 (Aura Sphere's: charge loops -13.8 / -12.6, releases -7.8 / -7.9, the biggest N06_L -6.1).
   Unconfirmed: whether the game cuts a removed weapon's sounds (End may stop with the bomb, 44 frames after it starts).
-- **Unconfirmed / approximated:** the motion frame read from his slot (MOTION_FRAME) driving the throw; the rise by
+- **Super Spirit Bomb v1.2: "doesn't do anything, just switches to an animation that stops instantly"** (the user:
+  a short Aura Sphere start, then standing). His MSC's status ran (vanilla would have charged or fired an Aura
+  Sphere), but the animation the game played was the 14-frame vanilla `SpecialNStart`, and v1 ended the status at the
+  motion's end (`MotionModule(0x2712)`): frame 14, long before his ACMD's frame-75 `GENERATE_ARTICLE`, so no bomb. The
+  bomb also took the throw from his motion frame (MOTION_FRAME), which stops at the end of a short motion. Fixed
+  without depending on the animation: the status counts its own 238 frames (`ssb_n`), the MSC makes the bomb at 75 and
+  shoots it at 76, and the bomb follows his VAR_29 (the count, SLOTn_SHARED_5) and VAR_30 (1 in the move, cleared out
+  of it: the bomb fizzles), found wherever it is made (no distance test). His SpecialNStart has no cancel window
+  (vl group 1 byte 2 is 0, no Allow_Interrupt), so nothing ends it before 238 but a hit or a KO.
+  Each of the bomb's phases is another motion (4 / 5 in turn) so its look is made again (v1: its ball vanished at the
+  second small hit).
+  **Still open: why the 14-frame animation.** The shipped pacs are right (`lucario_spiritbomb_test.py --motions`: main /
+  lhand / rhand hold `FitLucarioBodyMainD00SpecialNStart.omo` etc. at 238 frames, every vanilla entry kept, the names
+  the RPX's kind 0x3D motion table keys). But Mega Lucario's animations have **Lucario's file names** (all 307 of his
+  main.pac's are `FitLucarioBody...`, the same hashes in both kinds' tables), so the likeliest cause is the game
+  resolving his `SpecialNStart` to the already-loaded Lucario one by name (Lucario's own is 14 frames in vanilla, 18
+  in Spirit Bomb v1); not confirmed in the executable. In game: if he crouches and rises with his arms up, his pac is
+  used; if he holds Aura Sphere's start pose while he rises, it isn't (the move works either way: his effect at 75
+  and his Jump / Act sounds at 40 / 75 are on his motion's frames, so those would be missing then).
+- **Unconfirmed / approximated:** his move's frame (VAR_29) read from his slot driving the throw; the rise by
   speeds set every frame; the bomb's effect sizes (the models' bind radius 21.8 scaled to 32.8) by eye; the
   `AttackModule(0x2726, 6)` contact test; his facing turn every 8 frames; four long emitters thinned to the
   converter's 800-particle buffer (rate 10 -> ~3) and 3 ConeExtrude emitters not converted.
