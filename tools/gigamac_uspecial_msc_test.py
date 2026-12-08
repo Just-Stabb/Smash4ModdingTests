@@ -315,8 +315,8 @@ class USim(sp.Sim):
         return rec
 
 
-def ustart(c, air=False, height=0.0, floor=0.0, lr=1.0, vics=None, pre=None):
-    s = USim(sp.MSC, c, floor=floor)
+def ustart(c, air=False, height=0.0, floor=0.0, lr=1.0, vics=None, pre=None, cls=None, path=None):
+    s = (cls or USim)(path or sp.MSC, c, floor=floor)
     s.shift(0x0)
     s.lr = lr
     for k, o in (vics or {}).items():
@@ -689,11 +689,10 @@ def timeline_checks(c):
 
 
 # ---------------------------------------------------------------- H: the hold
-def hold_from(c, stick=(0.0, 0.0), air_floor=-1e9, height=300.0, vics=None, lr=1.0):
+def hold_from(c, stick=(0.0, 0.0), air_floor=-1e9, height=300.0, vics=None, lr=1.0, cls=None, path=None):
     """an air up special that catches a fighter (the grab box played: it is put in front at his grab point)"""
-    def pre(s):
-        pass
-    s = ustart(c, air=True, height=height, floor=air_floor, lr=lr, vics=vics or {1: fighter(0.0, y=-500.0)})
+    s = ustart(c, air=True, height=height, floor=air_floor, lr=lr, vics=vics or {1: fighter(0.0, y=-500.0)}, cls=cls,
+               path=path)
     tr = urun(s, GRAB_ON - AIR_START + 1, stick=stick)
     o = s.vics[1]
     o['x'], o['y'], o['sit'], o['st'] = s.x + 13.0 * s.lr, s.y - 2.0, 2, 0x3f
@@ -1008,6 +1007,328 @@ def finisher_checks(c):
               LAUNCH_LAST + 1, LAUNCH_LAST + END_LAG, LAUNCH_LAST + END_LAG + 1))
 
 
+# ---------------------------------------------------------------- A (v28.2): the finisher's bury and launch, hit by hit
+# The game's hit rules for the finisher (the game script's: tools/gigamac_up_special.py finisher_game; motion frame m =
+# ACMD frame m + 1): the release (Throw_Applier, motion RELEASE_AT - 1: 4 %, 0 knockback, NoReaction: the victim free at
+# once, no hitstun) where ThrowN is (BURY_POINT: 14 ahead on his floor); the bury boxes (Part 0) on motion BURY_ON - 1 to
+# BURY_OFF - 2: a grounded victim is buried (Element 0xB: 0xC2 / 0xC3, bury time 10 + 15 x 3 + 1.5 x KB + 0.5 x its %
+# after the hit, KB 30: fighter_param_common 366 - 377, 1 a frame and 8 an input off it; at 0 the escape jump, 1.2 a frame
+# up, actionable from its frame 12), an airborne one spiked (270 degrees, KB 30: 0.9 a frame down, 12 frames of hitstun
+# after the hitlag); the launch boxes (Part 1: tools/gigamac_up_special.py launch_boxes) on motion LAUNCH_ON - 1 to
+# LAUNCH_OFF - 2 (a buried victim launched: KB over 70). Hitlag floor((damage x 0.3846 + 5) x 1.5) on both (10 for the
+# bury, 12 for the launch): his motion frozen, his MSC still run (MAIN_IN_HITLAG), the hit's own reaction after it. A
+# victim's body: its feet to BODY_H over them, radius HURT_R; buried: sunk to BURY_OUT over the floor (a small fighter:
+# the worst case). The victim moves after his MSC each frame (its writes first, then its own speed and gravity: the
+# order that leaves a written fighter a frame's fall under the point), then the boxes are tested. Its choices once free
+# (its inputs on): 'jump' (2.4 up at once, again after any stun), 'dodge' (an air dodge: intangible from its frame 3 for
+# 24 frames, cancelled by a landing), 'mash' (MASH inputs a frame in the bury), 'none'
+BODY_H, HURT_R, BURY_OUT, MASH, SDI_D, SDI_EVERY, ASDI = {LIGHT: 8.0, HEAVY: 16.0}, 2.5, 4.0, 1.5, 2.0, 4, 1.3
+
+
+class FSim(USim):
+    def __init__(self, path, cpath, floor=0.0):
+        USim.__init__(self, path, cpath, floor=floor)
+        self.stage = []                  # floor segments (x0, y0, x1, y1) for the line test and the victim
+        self.fin = None                  # the finisher's record: hits by part, frames
+        self.boxes_seen = True           # (the shockwave's hit model off)
+        self.stage_rel = [(-1e4, 0.0, 1e4, 0.0)]   # the floors from his landing x, facing right (set at the finisher)
+        self.new_boxes = True
+
+    def floor_at(self, x, y, up=0.5, down=1e9):
+        best = None
+        for x0, y0, x1, y1 in self.stage:
+            if min(x0, x1) <= x <= max(x0, x1):
+                h = y0 + (y1 - y0) * (x - x0) / (x1 - x0) if x1 != x0 else y0
+                if y - down <= h <= y + up and (best is None or h > best):
+                    best = h
+        return best
+
+    def sys(self, sid, a):
+        if sid == 0x16 and len(a) == 3 and a[0] == 0:
+            v, i = i2f(a[1]), a[2]
+            if 0x0f0003d0 <= i <= 0x0f0003d4:          # the line test (floors): exe_v46v_line
+                self.floats[i] = v
+                if i == 0x0f0003d4:
+                    x0, y0, x1, y1 = (self.floats.get(0x0f0003d0 + k, 0.0) for k in range(4))
+                    h = self.floor_at(x0, y0, 0.0, y0 - y1)
+                    for k in range(4, 9):
+                        self.floats[0x0f0003d0 + k] = 0.0
+                    if h is not None:
+                        self.floats.update({0x0f0003d4: 1.0, 0x0f0003d6: x0, 0x0f0003d7: h, 0x0f0003d8: 1.0})
+                return 0
+            if 0x0f000100 <= i < 0x0f000200:
+                s, q = divmod(i - 0x0f000100, 0x20)
+                o = self.vics.get(s - 3)
+                if o is not None and q == 0x15:
+                    o['inoff'] = v > 0.5
+                    o.setdefault('inoff_log', []).append((len(self.trace), v))
+                    return 0
+                if o is not None and q == 0x16:
+                    o['sit'] = 0 if v < 0.5 else 2
+                    return 0
+            if 0x0f0000a0 <= i < 0x0f000100 and (i - 0x0f0000a0) % 8 == 6:
+                o = self.vics.get((i - 0x0f0000a0) // 8 - 3)
+                if o is not None:
+                    o['gcol'] = int(v)
+                    return 0
+        return USim.sys(self, sid, a)
+
+    def body(self, o):
+        h = BODY_H[o['g']]
+        if o['st'] in (0xc2, 0xc3):
+            top = o['bfloor'] + BURY_OUT
+            return o['x'], top - h, top
+        return o['x'], o['y'], o['y'] + h
+
+    def touch(self, o, z, y, r):
+        bx, by = self.x + self.lr * z, self.y + y
+        x, lo, hi = self.body(o)
+        py = min(max(by, lo), hi)
+        return math.hypot(bx - x, by - py) <= r + HURT_R
+
+    def act(self, o):
+        """the victim's own choice, when it is free (its inputs on, no hitstun / hitlag, not buried / held)"""
+        if o.get('inoff') or o['stop'] > 0 or o['stun'] > 0 or o['st'] in (0x44, 0xc2, 0xc3, 0x47):
+            return
+        if o['st'] == 0xc4 and o['esc'] < 12:
+            return
+        k = o.get('plan')
+        if k == 'jump' and o.get('jumps', 0) < 2:
+            o['vy'], o['sit'], o['st'] = 2.4, 2, 0xb
+            o['jumps'] = o.get('jumps', 0) + 1
+        elif k == 'dodge' and not o.get('dodged') and o['sit'] == 2:
+            o['dodged'], o['dodge_t'], o['st'] = True, 0, 0x22
+
+    def world(self, rec):
+        if self.fin is None:
+            if self.motion == 0x281:
+                self.fin = {'parts': {}, 'start': len(self.trace)}
+                lr, x0 = self.lr, self.x
+                self.stage = [(x0 + lr * a, b, x0 + lr * cc, d) for a, b, cc, d in self.stage_rel]
+            else:
+                return USim.world(self, rec)
+        f, hl = self.fin, rec.get('hitlag', False)
+        mf = rec['mf'] if self.motion == 0x281 else 99.0
+        for o in self.vics.values():
+            o.setdefault('stop', 0)
+            if o['st'] == 0x44 and self.motion == 0x281 and not hl and mf >= U.RELEASE_AT - 1:
+                o['st'], o['sit'], o['vx'], o['vy'], o['stun'] = 0x46, 2, 0.0, 0.0, 0.0     # the release: free at once
+                o['x'], o['y'] = self.x + self.lr * U.BURY_POINT[2], self.y + U.BURY_POINT[1]
+                f['release'] = len(self.trace)
+                continue
+            if o['st'] in (0x44, 0xb1, 0xb2):
+                continue
+            if o['stop'] > 0:
+                o['stop'] -= 1
+                if o.get('plan') == 'sdi' and not o.get('inoff') and o.get('sdi_ok'):
+                    k = 1.0 if o['x'] >= self.x else -1.0
+                    if o['stop'] % SDI_EVERY == 0 or o['stop'] == 0:
+                        d = SDI_D if o['stop'] else ASDI
+                        if o['st'] in (0xc2, 0xc3) or o['sit'] == 0:
+                            o['x'] += k * d
+                        else:
+                            o['x'] += k * d * 0.7071
+                            o['y'] -= d * 0.7071
+                if o['stop'] == 0 and o.get('pend'):
+                    p = o.pop('pend')
+                    o.update(p)
+                continue
+            self.act(o)
+            if o['st'] in (0xc2, 0xc3):                 # buried: the count (1 a frame, 8 an input)
+                o['st'] = 0xc3
+                o['bury'] -= 1.0 + (8.0 * MASH if o.get('plan') == 'mash' and not o.get('inoff') else 0.0)
+                if o['bury'] <= 0:
+                    o['st'], o['sit'], o['vy'], o['esc'], o['y'] = 0xc4, 2, 1.2, 0, o['bfloor']
+                    f['escaped'] = len(self.trace)
+                continue
+            if o['st'] == 0xc4:
+                o['esc'] += 1
+            if o['st'] == 0x22:
+                o['dodge_t'] += 1
+                o['intan'] = 3 <= o['dodge_t'] < 27
+                if o['dodge_t'] >= 27:
+                    o['st'], o['intan'] = 0xe, False
+            prev = o['y']
+            o['x'] += o['vx']
+            o['y'] += o['vy']
+            if o['sit'] == 2:
+                o['vy'] = max(o['vy'] - o['g'], -2.0)
+                h = self.floor_at(o['x'], prev, 0.5, prev - o['y'] + 0.5) if o.get('gcol', 5) != 0 else None
+                if h is not None and o['y'] <= h:
+                    o['y'], o['vy'], o['vx'], o['sit'] = h, 0.0, 0.0, 0
+                    if o['st'] == 0x22:
+                        o['st'], o['intan'] = 0x0, False
+                    if o['st'] in (0xb, 0xe, 0xc4):
+                        o['st'] = 0x0
+            elif self.floor_at(o['x'], o['y'], 0.5, 0.5) is None and o.get('gcol', 5) != 0:
+                o['sit'] = 2                            # walked / placed off its floor
+            if o['stun'] > 0:
+                o['stun'] -= 1.0
+                if o['stun'] <= 0:
+                    o['stun'] = 0.0
+                    if o['st'] == 0x46:
+                        o['st'] = 0xe if o['sit'] == 2 else 0x0
+        if self.motion != 0x281 or hl:
+            return
+        for part, lo, hi, h in ((0, U.BURY_ON - 1, U.BURY_OFF - 2, U.BURY), (1, U.LAUNCH_ON - 1, U.LAUNCH_OFF - 2,
+                                                                             U.LAUNCH)):
+            if not lo <= mf <= hi:
+                continue
+            boxes = [(U.HIT_Y, z, U.HIT_R) for z in U.HIT_Z] if part == 0 else \
+                [(y, z, r) for _i, y, z, r in (U.launch_boxes() if self.new_boxes else
+                                               [(i, U.HIT_Y, z, U.HIT_R) for i, z in enumerate(U.HIT_Z)])]
+            for sl, o in self.vics.items():
+                if (sl, part) in f['parts'] or o['st'] in (0x44, 0xb1, 0xb2) or o.get('intan'):
+                    continue
+                if not any(self.touch(o, z, y, r) for y, z, r in boxes):
+                    continue
+                d = h['Damage']
+                p0 = o.get('dmg', 0.0)
+                o['dmg'] = p0 + d
+                stop = hitlag(d, h['Hitlag'])
+                f['parts'][(sl, part)] = (len(self.trace), mf, o['st'], o['sit'], round(o['x'] - self.x, 2),
+                                          round(o['y'] - self.y, 2))
+                self.stop = max(self.stop, stop)
+                o['stop'], o['sdi_ok'] = stop, part == 0
+                if part == 0 and o['sit'] == 0:
+                    o['st'], o['bfloor'] = 0xc2, o['y']
+                    o['bury'] = int(10 + 15 * 3 + 1.5 * h['BKB'] + 0.5 * o['dmg'])
+                    o['vx'] = o['vy'] = 0.0
+                elif part == 0:
+                    o['pend'] = dict(vx=0.0, vy=-0.03 * h['BKB'], st=0x46, stun=h['BKB'] * 0.4)
+                    o['st'] = 0x46
+                else:
+                    kb = knockback_v(p0, d, h['KBG'], h['BKB'])
+                    a = math.radians(45.0)
+                    o['pend'] = dict(vx=self.lr * 0.03 * kb * math.cos(a), vy=0.03 * kb * math.sin(a), st=0x47,
+                                     stun=kb * 0.4, sit=2)
+                    o['st'], o['kb'] = 0x47, kb
+
+
+def knockback_v(p0, d, kbg, bkb):
+    return _kb(p0, d, kbg, bkb, 100.0)
+
+
+import gigamac_up_special as U  # noqa: E402
+
+STAGES = {                       # name: (his landing floor height, segments relative to his landing x (facing right))
+    'the stage': (0.0, [(-80.0, 0.0, 80.0, 0.0)]),
+    'a platform (its middle, 27 up)': (27.0, [(-80.0, 0.0, 80.0, 0.0), (-15.0, 27.0, 15.0, 27.0)]),
+    'a platform\'s end (8 ahead)': (27.0, [(-80.0, 0.0, 80.0, 0.0), (-22.0, 27.0, 8.0, 27.0)]),
+    'the ledge (6 ahead)': (0.0, [(-80.0, 0.0, 6.0, 0.0)]),
+    'a slope down (0.25)': (0.0, [(-80.0, 0.0, 0.0, 0.0), (0.0, 0.0, 60.0, -15.0)]),
+}
+
+
+def fin_case(path, c, stage, lr=1.0, g=LIGHT, pct=0.0, plan='none', new_boxes=True):
+    """a held landing on stage, the finisher played hit by hit: (sim, rows (motion frame, hitlag, victim status, its
+    offset ahead / up from him))"""
+    fl, segs = STAGES[stage]
+    f, tr = hold_from(c, air_floor=fl, height=fl + 30.0, lr=lr, cls=FSim, path=path)
+    f.stage_rel, f.new_boxes = segs, new_boxes
+    o = f.vics[1]
+    o.update(g=g, dmg=pct, plan=plan, stop=0, gcol=5)
+    urun(f, 200, until=lambda q, r: q.motion == 0x281)
+    rows = []
+    for _ in range(80):
+        r = f.ustep()
+        rows.append((r['mf'], r.get('hitlag', False), o['st'], round(lr * (o['x'] - f.x), 2), round(o['y'] - f.y, 2)))
+        if f.G('global4') != 0x15f:
+            break
+    return f, rows
+
+
+def fin_hits(f):
+    return (1, 0) in f.fin['parts'], (1, 1) in f.fin['parts']
+
+
+def finisher_hit_checks(c, old=None):
+    """v28.2: the launch connects every time (stage, platform, its end, the ledge, a slope; both facings; light and
+    heavy; 0 - 150 %; the victim's own choices); v28.1 (old: its mscsb and .c) reproduced missing"""
+    cases = [(st, lr, g, pct, plan) for st in STAGES for lr in (1.0, -1.0) for g in (LIGHT, HEAVY)
+             for pct in (0.0, 150.0) for plan in ('none', 'jump', 'dodge', 'mash', 'sdi')]
+    if old:
+        miss = {}
+        for st, lr, g, pct, plan in cases:
+            f, rows = fin_case(old[0], old[1], st, lr, g, pct, plan, new_boxes=False)
+            b, l = fin_hits(f)
+            if not l:
+                miss.setdefault(st, []).append('%s %s %s %d%% %s' % ('R' if lr > 0 else 'L',
+                                                                    'light' if g == LIGHT else 'heavy', plan, pct,
+                                                                    'bury hit' if b else 'bury missed'))
+        n = sum(len(v) for v in miss.values())
+        check('A: v28.1 reproduced: the launch misses in %d of %d cases under the game\'s hit rules' % (n, len(cases)),
+              n > 0)
+        for st in STAGES:
+            print('   v28.1 %-32s misses %2d / %d%s' % (st, len(miss.get(st, [])), len(cases) // len(STAGES),
+                                                      (': ' + '; '.join(miss[st][:4])) if st in miss else ''))
+    bad, lines = [], []
+    for st, lr, g, pct, plan in cases:
+        f, rows = fin_case(sp.MSC, c, st, lr, g, pct, plan)
+        b, l = fin_hits(f)
+        o = f.vics[1]
+        rel = o.get('inoff_log', [])
+        if not (l and o.get('inoff') is False and o.get('kb')):
+            bad.append((st, lr, g, pct, plan, b, l, rows[-30:]))
+        if plan == 'none' and pct == 0.0 and g == LIGHT:
+            lines.append('   v28.2 %-32s %s: bury %s at motion %s (victim %s), launch at motion %s (victim at %s ahead, '
+                         '%s up), KB %.1f; inputs off %d frames' % (
+                             st, 'R' if lr > 0 else 'L', 'buried' if f.fin['parts'][(1, 0)][2] in (0xc2, 0xc3) or
+                             f.fin['parts'][(1, 0)][3] == 0 else 'spiked', f.fin['parts'][(1, 0)][1],
+                             'grounded' if f.fin['parts'][(1, 0)][3] == 0 else 'airborne',
+                             f.fin['parts'][(1, 1)][1], round(lr * f.fin['parts'][(1, 1)][4], 2),
+                             f.fin['parts'][(1, 1)][5], o['kb'], rel[-1][0] - rel[0][0] if len(rel) > 1 else -1))
+    for ln in lines:
+        print(ln)
+    check('A: v28.2 the launch connects in all %d cases (5 floors x both facings x light / heavy x 0 / 150 %% x the '
+          'victim doing nothing / jumping / air dodging / mashing / SDI-ing): its inputs off from the finisher\'s start to after '
+          'the launch, back on after' % len(cases), not bad, str(bad[:2]))
+    # the bury on a floor; held in the air where there is none
+    f, rows = fin_case(sp.MSC, c, 'the stage')
+    check('A: on a floor the bury lands (0xC2) and the launch takes it out of the floor',
+          f.fin['parts'][(1, 0)][3] == 0 and f.vics[1]['st'] == 0x47)
+    f, rows = fin_case(sp.MSC, c, 'the ledge (6 ahead)')
+    ys = [r[4] for r in rows if U.BURY_ON - 1 <= r[0] <= U.LAUNCH_ON - 1]
+    check('A: no floor 14 ahead (the ledge 6 ahead): the bury spikes it but it is held at his feet\' height (%.2f - %.2f) '
+          'to the launch, which connects' % (min(ys), max(ys)), fin_hits(f) == (True, True) and min(ys) > -2.5)
+    # the end lag with the hitlag modelled
+    for st in ('the stage', 'a platform (its middle, 27 up)'):
+        f, rows = fin_case(sp.MSC, c, st)
+        hl = sum(1 for r in rows if r[1])
+        after = [r for r in rows if r[0] > LAUNCH_LAST and not r[1]]
+        check('A: %s: with both hits\' hitlag (%d frames) the status still ends on motion frame %d: %d frames of end lag '
+              'after the launch\'s last (v28 counted the status\'s frames: the hitlag ate them)' % (
+                  st, hl, LAUNCH_LAST + END_LAG + 1, len(after) - 1),
+              rows[-1][0] == LAUNCH_LAST + END_LAG + 1 and len(after) - 1 == END_LAG and hl >= 20, str(rows[-3:]))
+    if old:
+        f, rows = fin_case(old[0], old[1], 'the stage')
+        after = [r for r in rows if r[0] > LAUNCH_LAST and not r[1]]
+        print('   v28.1 on the stage: ended on motion frame %s, %d end-lag frames after the launch (hitlag %d)' % (
+            rows[-1][0], max(0, len(after) - 1), sum(1 for r in rows if r[1])))
+    # his hit mid-finisher: the victim's inputs back
+    g, tr = hold_from(c, air_floor=0.0, height=30.0, cls=FSim)
+    g.vics[1].update(stop=0, gcol=5)
+    urun(g, 200, until=lambda q, r: q.motion == 0x281)
+    urun(g, 5)
+    was = g.vics[1].get('inoff')
+    g.shift(0x45)
+    check('A: his being hit mid-finisher (Damage 0x45): the status\'s end gives the victim its inputs back',
+          was is True and g.vics[1].get('inoff') is False)
+    # the knockback: 1.5 x v28's
+    rat = [knockback_v(p, 9, U.LAUNCH['KBG'], U.LAUNCH['BKB']) / knockback_v(p, 9, 40, 72) for p in KB_PCT]
+    check('A: the launch\'s knockback (KBG %d, BKB %d, damage %g, 45 degrees, weight 100) / v28\'s (KBG 40, BKB 72) at '
+          '0 / 50 / 100 / 150 %%: %s (1.5 +- 0.05)' % (U.LAUNCH['KBG'], U.LAUNCH['BKB'], U.LAUNCH['Damage'],
+                                                     ' / '.join('%.3f' % r for r in rat)),
+          all(abs(r - 1.5) <= 0.05 for r in rat) and U.LAUNCH['Damage'] == 9 and U.LAUNCH['Angle'] == 45)
+    for p in KB_PCT:
+        k0, k1 = knockback_v(p, 9, 40, 72), knockback_v(p, 9, U.LAUNCH['KBG'], U.LAUNCH['BKB'])
+        print('   %3d %%: knockback %.1f -> %.1f, X travel %.0f -> %.0f, hitstun %d -> %d' % (
+            p, k0, k1, _travel(k0), _travel(k1), int(k0 * 0.4), int(k1 * 0.4)))
+
+
+KB_PCT = (0.0, 50.0, 100.0, 150.0)
+
+
 # ---------------------------------------------------------------- K (v28): the weak throw's knockback x 3
 def _kb(p0, d, kbg, bkb, w=100.0):
     p = p0 + d
@@ -1193,6 +1514,11 @@ def main():
             i = a.index('--v28-game')
             weak.append(a[i + 1])
             del a[i:i + 2]
+    old = None
+    if '--v281' in a:
+        i = a.index('--v281')
+        old = a[i + 1:i + 3]
+        del a[i:i + 3]
     if '--pac' in a:
         i = a.index('--pac')
         pac = a[i + 1:i + 3]
@@ -1221,6 +1547,8 @@ def main():
     hold_checks(c)
     print('== F: the finisher\'s end lag (v28)')
     finisher_checks(c)
+    print('== A: the finisher\'s bury and launch, hit by hit (v28.2)')
+    finisher_hit_checks(c, old)
     if weak:
         print('== K: the weak throw\'s knockback (v28.1: 0.65 x the forward throw\'s)')
         weak_kb_checks(*weak)

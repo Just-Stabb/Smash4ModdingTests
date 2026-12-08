@@ -3951,6 +3951,179 @@ main.pac v28's (719cd985). Tests: `gigamac_uspecial_msc_test.py` 140 ok, 0 faile
 percent for the throw and its box, the integer fit, v27 too weak, the forward throw unchanged; `--v28-game` adds v28's
 row); `port_check.py gigamac` over v3 - v28.1: 0 errors.
 
+## GigaMac v28.2: the up special's launch always connects (1.5 x); the held down special takes anyone ahead; the stand follows him, is smaller and vanishes when he is hit; its wind in waves; the hold pulls sooner
+
+The user (relayed): "increase the knockback of the final hit of Giga Mac's up special and make it more consistent"
+("Sometimes misses", "About 1.5x"); "make the held down special hit from anywhere in front of Giga Mac", "Except for far
+below him"; "make Giga Mac Platinum follow Giga Mac", "and make it smaller by a bit"; "make Platinum disappear when Giga
+Mac is hit"; "make Platinum's pull have more and larger wind on the same axis as fighters that covers a large area (not
+matching the visual)"; "make Platinum's hold version have less time before pulling". No exe change: all of it runs on exe 7ff4603c (New_Var slots, exe_v40, are the only extra
+variables read; the new "was hit" command is not used).
+
+### The up special's finisher (0x281, the held landing): why it missed, and the fix
+
+Reproduced in `tools/gigamac_uspecial_msc_test.py` section A (the game's hit rules: the release frees the victim, the
+bury buries a grounded victim and spikes an airborne one, hitlag freezes his motion while his MSC still runs, the
+victim's SDI / mash / jump / air dodge, light and heavy bodies): v28.1 misses in 32 of 200 cases, all light victims
+landed on a platform's end (8 ahead) or near the ledge (6 ahead). Three causes:
+- the victim is put 14 ahead (the release point). With no floor there the bury's 270-degree hit spikes it instead of
+  burying it, and a small fighter falls under the two launch boxes (5 up, radius 7) before they come out (motion 12);
+- the release (Throw_Applier, no knockback) frees it with no hitstun: its inputs work until the launch (an air dodge, a
+  jump, SDI out of the boxes);
+- v28's 16 frames of end lag were counted in the status's frames, and the loop also runs in hitlag (MAIN_IN_HITLAG): the
+  bury's 10 + the launch's 12 frames ate them, so it ended on motion frame 13 with no end lag at all.
+
+The fix (gigamac.c `gm_uh_finish_start`, `gm_uh_lock`, `gm_uh_unlock`; tools/gigamac_up_special.py):
+- the victim's inputs off (its INPUT_OFF position variable) from the finisher's start until after the launch (motion
+  13), back on at the status's end, when he is hit, or when the victim is gone;
+- its place held 14 ahead every frame from motion 2 to 12 (not while it is buried: the bury holds it): on the floor
+  there (a line test; its situation ground, GROUND 1) or, with none, at his feet' height in the air (GROUND 0, its air
+  collision given back after);
+- a third launch box, low (ID 2: 3 under his feet, 14 ahead, radius 8), so a victim at or under his feet' height is
+  caught too;
+- the end lag timed by the motion frame (frozen in hitlag): actionable on motion frame 30, 16 frames after the launch's
+  last, whatever the hitlag;
+- the launch 1.5 x at every percent and weight: damage 9, angle 45 as before, KBG 60 / BKB 108 (v28: 40 / 72;
+  `fit_kb`, exact), Hitbox_KB_Weight on all three boxes (the knockback ignores weight).
+
+| % | knockback v28.1 -> v28.2 | X travel | hitstun |
+|---|---|---|---|
+| 0 | 82.0 -> 123.0 | 43 -> 96 | 32 -> 49 |
+| 50 | 97.4 -> 146.1 | 60 -> 135 | 38 -> 58 |
+| 100 | 112.8 -> 169.2 | 81 -> 180 | 45 -> 67 |
+| 150 | 128.2 -> 192.3 | 104 -> 233 | 51 -> 76 |
+
+(The victim's percent after the hit's own damage, weight 100; X travel 0.03 x KB a frame, slowed 0.051 a frame, no DI.)
+With the fix the launch connects in 200 of 200 cases (5 floors: the stage, a platform's middle, its end, the ledge, a
+slope down; both facings; light / heavy; 0 / 150 %; the victim doing nothing, jumping, air dodging, mashing, SDI-ing),
+and the ratio to v28.1's knockback is 1.500 at 0 / 50 / 100 / 150 %. No bury is possible without the launch following:
+the victim can't act between them.
+
+Not confirmed in game: the order of the victim's own update against his MSC's writes in a frame (the test assumes
+his writes come first, the worst case); that INPUT_OFF holds a fighter in a damage status; the sink depth of a buried
+small fighter (4 over the floor assumed).
+
+### The held down special takes anyone ahead of him (B, C)
+
+`gm_pl_ahead_of` (held only; the tap keeps its area, `gm_pl_in`): every fighter whose X is ahead of his, by the way
+he faces on the pull's first frame (move frame 39, v28.1 58: H below) and his place then, at any distance (to the blast zone). Exactly
+level with him or behind: not. Not more than `gm_ds_below_max()` = 40 under his feet (30 under: taken; 50 under, or
+far under offstage: not). The exclusions kept: KO'd, on the ledge, tether hangs, the ledge situation. A per-fighter
+search over the 8 slots, no big hitbox.
+
+The pull to the point (12 ahead of the stand) takes 10 frames as before, or longer for a far fighter: all targets
+share `VAR_31` = ceil(the farthest's distance / `gm_ds_pull_speed()` 12.5) frames, at least 10, at most
+`gm_ds_pull_max()` 40 (the choice: the time is capped, so a fighter more than 526 away comes faster than 12.5 a frame;
+the pull always ends by move frame 78, inside the stand's 137 frames). Examples: 50 or 136 ahead 10 frames, 200 ahead
+14, 300 ahead 22, 800 ahead 40.
+
+The hold's hit (the stand's script) now stays out through the pull (`HB_FRAMES_HOLD` 42 frames in the script; the
+stand's MSC removes it on the pull's last frame + 2), so a fighter pulled in from beyond its reach takes the same hit
+(2 %, the weak flinch, 21 frames of stun) when it reaches the capsule: pulled first, hit on arrival (one hit each: a
+hitbox kept out keeps its hit record). A fighter on a platform above or under (within 40) is lifted through the floors
+and put on the floor under the point, as v28.
+
+### The stand follows him (D)
+
+`gm_pl_follow` (every frame of its life, in his MSC): its place (VAR_26 / 27, read by the stand every frame) eases 0.4
+of the way toward 14 ahead of him along its own facing (the one it was made with, VAR_4: it doesn't turn when he
+does) at his feet' height, and never more than 1.5 x 14 = 21 from him. Its hit is its own (bone 0) and moves with it;
+the pull's point is its place + 12 each frame; each wind wave is set out where it is on that frame (pieces already out
+stay where they were made). The hold's search uses his place and facing on the pull's first frame.
+
+### The stand smaller (S)
+
+`STAND_SHRINK` 0.85 (tools/gigamac_down_special.py): the stand's model scale (its MSC's PostureModule 0x2713,
+`pl_scale()`) 1.363 -> 1.159; its lift over his floor 9 -> 8.35, so its lowest boot (3.2 model units under its origin)
+stays at his knees (4.6 - 5.7 over his floor). Its hit and the wind are given in the world (`local()` divides by the
+scale), so their reach is unchanged; the summon / vanish flash is the model's (`model_local()`: at its chest, shrunk
+with it). Its model and textures are unchanged (its motions change only for H).
+
+### The stand vanishes when he is hit (E)
+
+His MSC (`gm_pl_was_hit`, called first in every frame, hitlag included) sees a hit on his first frame after it lands
+(the hit is resolved after his MSC in its own frame), not after its hitlag:
+- his damage % up since the frame before (New_Var 2 holds it): any hit that does damage, through armour too (no status
+  change needed), a pummel, a throw;
+- a status (his MSC's global4 or the exe's SELF_STATUS 0x0F0000A2): grabbed / held / thrown (0x3F - 0x44, the command
+  grabs' 0xB8 - 0xC1, 0xDF, 0xEC - 0xEF, 0xF6, 0xF7, 0x100, 0x114, 0x124), a damage reaction (0x45 - 0x48, 0x13A), KO'd
+  (0xB1 / 0xB2);
+- a hit on the side special's guard point (its flag 0x21000010 while the guard point is out).
+Not: a shield's hit (GuardDamage: no damage), an intangible / invincible dodge (nothing lands), healing. Any damage
+counts, so a stage hazard or a damage-over-time effect removes it too.
+
+Then `gm_pl_vanish`: the pull stops at once (a target lifted off its floor is put on the floor under it or let fall),
+his own fallback hit is removed, his VAR_28 9 tells the stand, his state is cleared (the move can be used again once
+he can act). The stand (`pl_vanish`): its hit removed and its wind killed on that frame, the summon flash at its chest,
+his VAR_28 back to 0, then 6 frames shrinking (to 0.2 of its size) and removed: a quick fade, not a pop. A KO does the
+same (v28: removed at once). A hit before the move starts doesn't remove the stand made after it; a hit landing on the
+move's first frame removes it on the second. If he was hit before the stand found him, it doesn't report and vanishes
+on the frame it finds him.
+
+### The hold pulls sooner (H)
+
+The user: "make Platinum's hold version have less time before pulling". The hold's hit and the pull's first frame,
+`gm_pl_hold_hit()` (gigamac.c) = `HOLD_HIT` (tools/gigamac_down_special.py, the stand's HoldR script and motion; the
+two must match), cut by a third:
+
+| the hold's pull starts | v25 - v28.1 | v28.2 |
+|---|---|---|
+| his move frame, from the special button's press | 58 | 39 |
+| the stand's own frame, from its spawn (made on his frame 1, its frame 0 there) | 57 | 38 |
+| frames after the hold is decided (the button still held on frame 8) | 50 | 31 |
+
+Still after he can act (31) and still slower than the tap (its hit on 26, pulled 26 - 33, unchanged). Retimed with it
+(all derived from the one constant; the old column is v28.2's other changes on the old timing):
+
+| the hold | hit on 58 | hit on 39 (v28.2) |
+|---|---|---|
+| the pump (the stand's HoldR: Down Taunt 46 -> 54) | guard held to stand frame 49, the punch 49 - 57, landing on 57 | guard to 30, the punch 30 - 38, landing on 38 |
+| the wind's first wave (stand frame), then every 13 | 57 | 38 |
+| the stand's sound (SFX 0x82B001D, its script's FRAME hit - 3) | his frame 55 | 36 |
+| the pull (a near target: 10 frames; the 40-frame cap) | 58 - 67 (58 - 97) | 39 - 48 (39 - 78) |
+| its hit out (42 frames at most, removed at the pull's end + 2) | 58 - 99 | 39 - 80 |
+| no grab / no shield window (from his actionable frame to the pull) | 31 - 57 | 31 - 38 |
+| the stand out (HoldR's length), 90 frames (1.5 s) after a 10-frame pull | 156 frames | 137 frames |
+| gone; the ground move usable again (`gm_pl_len`) | his frame 158 | 139 |
+
+### The wind (F)
+
+v28's one stretched gust becomes waves of pieces (platinum.c `pl_wave`; tools/gigamac_down_special.py `wind_pieces` /
+`wind_waves`): each piece the same common wind (PtcCommonMagicpotWind, white) at size 2.2 (v28's 1.6), set out ahead of
+the stand at two heights (10 and 40 over his floor) in the fighters' plane (no depth offset), blowing back toward the
+stand along the stage (YRot 180) over 66, each piece living 26 frames. Tapped: 4 a wave, at 68 / 125 ahead (together
+2 - 125: the tap's reach); held: 10 a wave, at 68 / 124 / 180 / 236 / 292 (together 2 - 292 ahead of the stand: about
+the camera's width). A wave on the hit's frame (the pull's first) and every 13 frames to the pull's last, each where
+the stand is then; live at once: tapped 4, held 10 (a 10-frame pull) to 20 (two waves overlapping, up to the 40-frame
+pull's 4 waves). Killed with the stand (its end, his hit, his KO). Size 2.6 with a wave every 9 frames was tried first:
+seen from the game camera the rings merged into a white wall over the stage, so it is 2.2 every 13.
+
+From the effect file (common.010d0000 .ptcl, read in v26 / v28): its particles are rings around their travel (type-4
+directional mesh particles), and each emitter tilts them 20 degrees about the effect's X (rot_init 0.349). They can't
+be streaks lying along their travel. With ZRot 90 on the call that tilt turns into the depth, so the rings stand
+upright on the fighters' plane (no slant across the stage) and sweep in side-on along X; seen from the game camera they
+are tall arcs travelling toward the stand. Tested: the travel has no Y or depth part, the rings' plane no Y part; the
+fx_render simulation (`--common-fx`) has their centres on the plane at 10 / 40 up, rings up to +-59 across by the end of
+their travel, covering the reach.
+
+### Files, checks
+
+Package GigaMac_v28.2.zip, over v28.1 (only the changed files):
+`script/msc/gigamac.mscsb` (4b2c26d9), `script/msc/platinum/platinum.mscsb` (bd62bb48),
+`script/animcmd/body/game.bin` (33b7d177: v28.1's 184ca95a with only 0x281, the finisher, changed),
+`script/animcmd/weapon/platinum/game.bin` (420829de: the four scripts' hit numbers for the smaller scale, the hold's
+42 frames, the hold's hit on 39), `motion/platinum/main.pac` (308571e1: HoldR / HoldL retimed for H, 137 frames; v28's
+24371a60; TapR / TapL unchanged), `script/animcmd/weapon/platinum/sound.bin` (8f2dd78b: the hold's sound on 36; v25's
+59cd6452), README.txt and previews. Unchanged: main.pac (719cd985) and the stand's model.
+
+Tests: `gigamac_dspecial_msc_test.py` 339 ok / 0 failed (341 with `--common-fx`), `gigamac_uspecial_msc_test.py` 136 / 0, `gigamac_platinum_hit_test.py` 11 / 0, and his other suites unchanged and passing (specials 112, walk 35, bomb 228, solid 60, air run 121, dash 50, tread 20, neutral special 172, nair 35, jab 16); `msc_stack_check.py` 0 of 2767 scripts, globals 127 of 128; `port_check.py gigamac` over v3 - v28, v28.1, v28.2: 0 errors. Previews: _floors (the finisher on each floor, v28.1 / v28.2), _reach (who the hold takes, the
+cutoff), _follow, _size (before / after by him), _vanish, _pump (the pump landing on the pull: tap 25, hold 38), _wind_game_tap / _hold (the game camera and an oblique view
+at the pull's start / middle / end), _wind_extent.
+
+Not confirmed in game: the stand following at 0.4 a frame (feel); the wind's look at size 2.6 with ZRot 90 (the
+simulation is fx_render's, from the emitters' data); the vanish's shrink (PostureModule 0x2713 on an article every
+frame, as v24's scale); that a grab's capture status reaches his MSC's global4 or 0x0F0000A2 on the grab's frame.
+
 ## Select screen
 
 `tools/gigamac_css_data.py` (rows 67 kind 0x49, melee.msbt `MmelChara*_01_Gigamac`, portraits rendered from his

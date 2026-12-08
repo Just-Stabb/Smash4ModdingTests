@@ -14,7 +14,8 @@ v23's MSC fails H2 (nothing makes the stun when the stand is missing); the v24 f
 v25 (gigamac.c gm_pl_own_tap): the fallback is the tap's alone (the stand is confirmed in game, and the hold's hit, on
 58, now comes after he can act: no move left to make it in): tap: his hit on 26, Z 2 -> 110 (the stand 14 ahead + the
 tap's reach 96), the targets' hitstun 20 the frame after (21 frames of stun less the frame gone); hold: no hit of his
-own with or without the report, its targets still pulled (from 58), the move's end the same either way.
+own with or without the report, its targets still pulled (from 58; v28.2: 39, gigamac.c gm_pl_hold_hit), the move's
+end the same either way.
   python3 tools/gigamac_platinum_hit_test.py GIGAMAC.mscsb fighters/gigamac/gigamac.c
 """
 import os
@@ -50,7 +51,7 @@ def run_move(c, held, report):
 def main():
     D.MSC = D.ar.MSC = D.ns.MSC = sys.argv[1]
     c = sys.argv[2]
-    for held, h in ((False, 26), (True, 58)):
+    for held, h in ((False, D.HIT_TAP), (True, D.HIT_HOLD)):
         tag = 'hold' if held else 'tap'
         s = run_move(c, held, report=False)
         pulled = sorted(set(sl for _f, sl, _q, _v in s.writes))

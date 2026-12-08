@@ -112,6 +112,7 @@ def main():
     ap.add_argument('--tag', default='v27')
     ap.add_argument('--c', default=os.path.join(os.path.dirname(HERE), 'fighters', 'gigamac', 'gigamac.c'))
     ap.add_argument('--v27', nargs=2, help='v27\'s mscsb and gigamac.c (the angles\' v27 paths)')
+    ap.add_argument('--v281', nargs=2, help='(v28.2) v28.1\'s mscsb and gigamac.c (_floors: the finisher then and now)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     DP.W, DP.H = 480, 360
@@ -213,11 +214,14 @@ def main():
         shots.append(panel(body, mot, fr, 0.0, 0.0, 1.0, vh, floor=None, extra=ex, title=t, fnt=fnt))
     for fr, t, boxes, col in ((3, 'finisher frames 2 - 6: the bury (Effect 0xB, Part 0); the victim put 14 ahead',
                                'bury', COL_BURY),
-                              (12, 'finisher frames 12 - 13: the launch (45 deg, KBG 40, BKB 72, KB weight 100; Part 1)',
+                              (12, 'finisher frames 12 - 13: the launch (45 deg, KBG %d, BKB %d, KB weight 100; Part '
+                                   '1; v28.2: 1.5 x, + the low box)' % (UP.LAUNCH['KBG'], UP.LAUNCH['BKB']),
                                'launch', COL_LAUNCH)):
         def ex(dr, col=col):
-            for z in UP.HIT_Z:
-                DP.capsule(dr, vh, (z * S, UP.HIT_Y * S), (z * S, UP.HIT_Y * S), UP.HIT_R * S, col)
+            bx = [(UP.HIT_Y, z, UP.HIT_R) for z in UP.HIT_Z] if col == COL_BURY else \
+                [(y, z, r) for _i, y, z, r in UP.launch_boxes()]
+            for y, z, r in bx:
+                DP.capsule(dr, vh, (z * S, y * S), (z * S, y * S), r * S, col)
             DP.dummy(dr, vh, UP_BURY_X, -6.0 if col == COL_BURY else 0.0, (240, 200, 90),
                      'buried' if col == COL_BURY else 'launched', fnt)
         shots.append(panel(body, 0x281, fr, 0.0, 0.0, 1.0, vh, extra=ex, title=t, fnt=fnt))
@@ -225,6 +229,7 @@ def main():
                        '14 - 29)', fnt=fnt))
     grid(shots, 2).save(pre + 'finisher.png')
     v28_stills(a, body, pre, fnt, big)
+    floors_still(a, body, pre, fnt)
     for f in sorted(os.listdir(a.out)):
         if f.startswith('GigaMac_%s_uspecial_' % a.tag):
             print(os.path.join(a.out, f))
@@ -353,6 +358,47 @@ def v28_stills(a, body, pre, fnt, big):
     hold_still(body, pre, fnt)
     link_still(a, body, pre, fnt)
     angles_still(a, body, pre, fnt)
+
+
+def floors_still(a, body, pre, fnt):
+    """v28.2: _floors.png: the finisher's bury and launch on each floor (the stage, a platform's middle, its end 8 ahead,
+    the ledge 6 ahead), the victim light and doing nothing (v28.1's worst case), in tools/gigamac_uspecial_msc_test.py's
+    hit model (section A: FSim, fin_case): his pose and the launch's boxes on its first frame, the victim's place from
+    the release to then (its trail) and on the launch's frame; v28.1 (--v281) beside v28.2"""
+    import gigamac_specials_msc_test as sp
+    import gigamac_uspecial_msc_test as T
+    vers = [('v28.2', a.msc, a.c, True)]          # (not sp.MSC: _angles leaves v27's there)
+    if a.v281:
+        vers.insert(0, ('v28.1', a.v281[0], a.v281[1], False))
+    shots = []
+    for st in ('the stage', 'a platform (its middle, 27 up)', 'a platform\'s end (8 ahead)', 'the ledge (6 ahead)'):
+        fl, segs = T.STAGES[st]
+        for name, msc, c, new in vers:
+            f, rows = T.fin_case(msc, c, st, new_boxes=new)
+            b, l = T.fin_hits(f)
+            hit = f.fin['parts'].get((1, 1))
+            lf = hit[1] if hit else UP.LAUNCH_ON - 1
+            at = [r for r in rows if r[0] >= UP.RELEASE_AT - 1 and r[0] <= lf]
+            vic = [r for r in rows if r[0] == lf]
+            vx, vy = (vic[0][3], fl + vic[0][4]) if vic else (at[-1][3], fl + at[-1][4])
+            v = DP.View(12.0, fl + 2.0, 6.0)
+            launch = [(y, z, r) for _i, y, z, r in (UP.launch_boxes() if new else
+                                                     [(i, UP.HIT_Y, z, UP.HIT_R) for i, z in enumerate(UP.HIT_Z)])]
+
+            def ex(dr, at=at, vx=vx, vy=vy, launch=launch, fl=fl, segs=segs, l=l, b=b):
+                for x0, y0, x1, y1 in segs:
+                    p0, p1 = v.px(x0, y0), v.px(x1, y1)
+                    dr.line([p0, p1], fill=(120, 200, 110, 255), width=3)
+                for y, z, r in launch:
+                    DP.capsule(dr, v, (z * S, fl + y * S), (z * S, fl + y * S), r * S, COL_LAUNCH)
+                pts = [v.px(r[3], fl + r[4]) for r in at]
+                if len(pts) > 1:
+                    dr.line(pts, fill=(255, 230, 90, 160), width=1)
+                DP.dummy(dr, v, vx, vy, (120, 230, 120) if l else (240, 90, 90),
+                         'launched' if l else ('missed (%s)' % ('buried, then free' if b else 'fell')), fnt)
+            t = '%s, %s: %s' % (name, st, 'bury + launch connect' if l else 'the launch MISSES')
+            shots.append(panel(body, 0x281, max(lf - 1, 0), 0.0, fl, 1.0, v, floor=None, extra=ex, title=t, fnt=fnt))
+    grid(shots, len(vers)).save(pre + 'floors.png')
 
 if __name__ == '__main__':
     main()

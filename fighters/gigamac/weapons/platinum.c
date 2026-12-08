@@ -616,15 +616,17 @@ int pl_mot;       // its motion: 0 TapR, 1 HoldR, 2 TapL, 3 HoldL
 int pl_t;         // frames out
 int pl_len;       // its motion's length
 float pl_lr;      // v24: its facing (his, as it is made)
+int pl_fade;      // v28.2: its vanish's frames (0: none)
 
 int pl_wait_max() { return 120; }    // v24: a stand that can't find him stays 2 s, still and seen (v23: 10, hidden)
 float pl_code() { return 73.0f; }    // v24: his spawn code (his VAR_24; v23: 1.0 with a KIND test)
 float pl_check() { return 7349.0f; } // v24: and its check (his VAR_29): another object's VAR_24 can't match both
 float pl_z() { return -6.0f; }
 int pl_tap_len() { return 56; }
-int pl_hold_len() { return 156; }
-float pl_scale() { return 1.363f; }   // v24: his model scale x 1.25 (PostureModule 0x2713)
-float pl_lift() { return 9.0f; }     // v24: over his floor (its boots at his knees)
+int pl_hold_len() { return 137; }
+float pl_scale() { return 1.159f; }   // v24: his model scale x 1.25 (PostureModule 0x2713); v28.2 x 0.85
+float pl_lift() { return 8.35f; }     // v24: over his floor (its boots at his knees; v28.2: kept there, smaller)
+int pl_fade_n() { return 6; }      // v28.2: its vanish's frames
 
 float pl_shared(int k)
 {
@@ -699,12 +701,30 @@ int pl_owner_gone()
 
 void pl_remove()
 {
-    if (pl_on)
+    if (pl_on == 1)
     {
         WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);  // v25: his VAR_28 0: gone (his grabs / shield back: gm_hold_blocked)
     }
     AttackModule(0x2719);
+    EffectModule(0x2723, 0x10000b0, 1, 1);                // v28.2: its wind gone with it
     BattleObject(0x9);
+}
+
+// v28.2 (the user: "make Platinum disappear when Giga Mac is hit"; his MSC writes 9 into his VAR_28, gigamac.c
+// gm_pl_vanish; or he is KO'd): its hit and its wind gone at once, his VAR_28 0 (it no longer reads his variables: a
+// new stand of his can use them), the summon flash at its chest, then pl_fade_n() frames shrinking (pl_frame), removed
+void pl_vanish()
+{
+    AttackModule(0x2719);
+    EffectModule(0x2723, 0x10000b0, 1, 1);
+    EffectModule(0x272c, 0x100001c, 0, 0.0f, 13.940f, 0.0f, 0.0f, 0.0f, 0.0f, 1.467f, 0.0f, 0.0f, 0.0f,
+                 0.0f, 0.0f, 0.0f, 0x1, 200.0f, 110.0f, 235.0f);
+    if (pl_on == 1)
+    {
+        WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);
+    }
+    pl_on = 2;
+    pl_fade = 1;
 }
 
 void pl_still()
@@ -736,24 +756,32 @@ void pl_place()
 }
 
 // v26: its effects, by its own frame count (pl_t: its motion's frame; the hold's from the frame it switches): the
-// summon flash on frame 1 (its bone 0 placed by then); v28: the wind ONE big gust on the hit's frame (tap 25, hold
-// 57: the pump's landing, the pull's first), from the hitbox's far end ahead through to its far end behind, stretched
-// to it (EffectModule 0x19 on its handle: tools/gigamac_down_special.py gust; v26 / v27: pieces every 3 frames)
-void pl_gust_put(int hold)
+// summon flash on frame 1 (its bone 0 placed by then). v28.2 the wind in waves (tools/gigamac_down_special.py
+// wind_pieces / wind_waves): one on the hit's frame (tap 25, hold 38: the pump's landing, the pull's first)
+// and every 13 frames to the pull's last (its frames: his VAR_31), each piece set out ahead of the stand where it is
+// then, blowing in toward it, its rings upright on the fighters' plane (v26 - v28: one gust stretched over the reach)
+void pl_wave(int hold)
 {
-    int h;
     if (hold == 0)
     {
-        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 11.005f, 89.508f, 0.00f, 180.0f, 0.0f, 1.174f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
-        h = EffectModule(0x30);
-        EffectModule(0x19, h, 1.174f, 1.174f, 3.913f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 1.424f, 58.671f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 27.308f, 58.671f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 1.424f, 107.852f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 27.308f, 107.852f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
         return;
     }
     if (hold == 1)
     {
-        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 11.005f, 99.780f, 0.00f, 180.0f, 0.0f, 1.174f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
-        h = EffectModule(0x30);
-        EffectModule(0x19, h, 1.174f, 1.174f, 4.255f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 1.424f, 58.671f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 27.308f, 58.671f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 1.424f, 106.989f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 27.308f, 106.989f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 1.424f, 155.306f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 27.308f, 155.306f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 1.424f, 203.624f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 27.308f, 203.624f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 1.424f, 251.941f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
+        EffectModule(0x272c, 0x10000b0, 0, 0.0f, 27.308f, 251.941f, 0.0f, 180.0f, 90.0f, 1.898f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, 255.0f, 255.0f, 255.0f);
         return;
     }
 }
@@ -762,23 +790,35 @@ int pl_gust_at(int hold)
 {
     if (hold)
     {
-        return 57;
+        return 38;
     }
     return 25;
+}
+
+// v28.2: the pull's frames (his VAR_31: the tap's 8, the hold's 10 - 40)
+int pl_pull_n()
+{
+    return (int)(pl_shared(7) + 0.5f);
 }
 
 void pl_gust()
 {
     int hold;
+    int at;
     hold = pl_mot % 2;
+    at = pl_gust_at(hold);
     if (pl_t == 1)
     {
         EffectModule(0x272c, 0x100001c, 0, 0.0f, 13.940f, 0.0f, 0.0f, 0.0f, 0.0f, 1.467f, 0.0f, 0.0f, 0.0f,
                      0.0f, 0.0f, 0.0f, 0x1, 200.0f, 110.0f, 235.0f);
     }
-    if (pl_t == pl_gust_at(hold))
+    if (pl_t >= at && pl_t <= at + pl_pull_n() && (pl_t - at) % 13 == 0)
     {
-        pl_gust_put(hold);
+        pl_wave(hold);
+    }
+    if (hold && pl_t == at + pl_pull_n() + 2)
+    {
+        AttackModule(0x2719);                    // v28.2: the hold's hit out through its pull, then gone
     }
 }
 
@@ -820,11 +860,24 @@ void pl_frame()
         MotionModule(0x1, pl_mot, 0, 1.0f);
         VisibilityModule(0x2710, 1);
         pl_place();
-        WorkModule(0, 3.0f, 0x0f000340 + 8 * pl_slot + 4);  // v24: tell him (his VAR_28): found, motion set
+        if (pl_shared(4) < 8.5f)                             // v28.2: not when he was hit before it found him (9)
+        {
+            WorkModule(0, 3.0f, 0x0f000340 + 8 * pl_slot + 4);  // v24: tell him (his VAR_28): found, motion set
+        }
     }
-    if (pl_owner_gone())
+    if (pl_on == 2)
     {
-        pl_remove();
+        pl_fade += 1;                                        // v28.2: its vanish: shrinking where it is, then gone
+        PostureModule(0x2713, pl_scale() * (1.0f - (1.0f - 0.2f) * (float)pl_fade / (float)pl_fade_n()));
+        if (pl_fade >= pl_fade_n())
+        {
+            pl_remove();
+        }
+        return;
+    }
+    if (pl_owner_gone() || pl_shared(4) > 8.5f)
+    {
+        pl_vanish();                                         // v28.2: he is hit or KO'd (v28: KO'd: removed at once)
         return;
     }
     if (pl_shared(1) > 1.5f && pl_mot % 2 == 0)

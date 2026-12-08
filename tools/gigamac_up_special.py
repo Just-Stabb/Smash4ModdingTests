@@ -35,7 +35,7 @@ The scripts:
   0x275  empty (the hold: no hit).
   0x281  game: Throw_Applier on frame 1 (no knockback: a release), the bury hit (Effect 0xB, Part 0) on frames
          BURY_ON - BURY_OFF - 1, the launch (Part 1: its own hit record, so it lands on the buried fighter) on frames
-         LAUNCH_ON - LAUNCH_OFF - 1: LAUNCH (45 degrees, KBG 40, BKB 72: tumble at 0 %) with Hitbox_KB_Weight 100 (the
+         LAUNCH_ON - LAUNCH_OFF - 1: LAUNCH (45 degrees; v28.2 KBG 60, BKB 108, 1.5 x v28's 40 / 72) with Hitbox_KB_Weight 100 (the
          user: "The final hit should ignore weight"); effect: the landing's smoke, shockwave and crack, the launch's
          explosion; sound / expression: the impact, the quake.
   0x291  game: his forward throw (the base game.bin's throwf: the user's numbers) at WEAK of its damage, KBG and BKB,
@@ -117,8 +117,15 @@ RELEASE = dict(Damage=4, Angle=270, KBG=0, BKB=0)
 BURY_ON, BURY_OFF = 3, 8  # motion frames 2 - 6
 BURY = dict(Damage=6, Angle=270, KBG=0, BKB=30, Effect=0xB, Hitlag=1.5, SFXLevel=2)
 LAUNCH_ON, LAUNCH_OFF = 13, 15   # motion frames 12 - 13
-LAUNCH = dict(Damage=9, Angle=45, KBG=40, BKB=72, Effect=0, Hitlag=1.5, SFXLevel=2)
+LAUNCH_V28 = dict(Damage=9, Angle=45, KBG=40, BKB=72, Effect=0, Hitlag=1.5, SFXLevel=2)
+# v28.2 (the user: "increase the knockback of the final hit of Giga Mac's up special", "About 1.5x"): KBG / BKB fitted
+# (fit_kb) so the launch knockback is STRONG x v28's at every KB_PERCENTS, the damage (9), angle (45) and
+# Hitbox_KB_Weight 100 kept: with the same damage the exact answer is both x 1.5 (KBG 60, BKB 108)
+STRONG = 1.5
 HIT_Y, HIT_R, HIT_Z = 5.0, 7.0, (8.0, 18.0)       # the two boxes ahead on his floor (the victim put at 14 ahead)
+# v28.2: a third launch box, low, round the point the victim is held at (14 ahead): a buried fighter's body sunk in the
+# floor still meets the launch whatever its size (the two at HIT_Y reach 2 under his feet)
+LOW_Y, LOW_R, LOW_Z = -3.0, 8.0, 14.0
 WEIGHT = 100              # Hitbox_KB_Weight / Throw_KB_Weight: every fighter takes a 100-weight fighter's knockback
 EXPLOSION, LANDING_SMOKE, SHOCKWAVE, QUAKE_FX = 0x1000017, 0x1000006, 0x1000001, 0x1000038
 THROW_BONE = 0x1A
@@ -285,11 +292,16 @@ def throw_spec(kind, damage, angle, kbg, bkb, sfx_level=0, sfx_type=0):
             'Type=8)' % (kind, damage, angle, kbg, bkb, sfx_level, sfx_type))
 
 
-def hitbox(i, part, z, h):
+def hitbox(i, part, z, h, y=HIT_Y, r=HIT_R):
     return ('Hitbox(ID=%d, Part=%d, Bone=0, Damage=%g, Angle=%d, KBG=%d, FKB=0, BKB=%d, Size=%g, X=0, Y=%g, Z=%g, '
             'Effect=%d, Trip=0, Hitlag=%g, SDI=1, Clang=1, Rebound=0, ShieldDamage=0, SFXLevel=%d, SFXType=1, '
-            'Ground/Air=3, Direct/Indirect=1, Type=4)' % (i, part, h['Damage'], h['Angle'], h['KBG'], h['BKB'], HIT_R,
-                                                          HIT_Y, z, h['Effect'], h['Hitlag'], h['SFXLevel']))
+            'Ground/Air=3, Direct/Indirect=1, Type=4)' % (i, part, h['Damage'], h['Angle'], h['KBG'], h['BKB'], r,
+                                                          y, z, h['Effect'], h['Hitlag'], h['SFXLevel']))
+
+
+def launch_boxes():
+    """[(id, y, z, r)]: the launch's boxes (v28's two, v28.2's low one)"""
+    return [(i, HIT_Y, z, HIT_R) for i, z in enumerate(HIT_Z)] + [(len(HIT_Z), LOW_Y, LOW_Z, LOW_R)]
 
 
 def grab_box():
@@ -305,8 +317,8 @@ def finisher_game():
          'FRAME(Frames=%d)' % BURY_ON]
     g += [hitbox(i, 0, z, BURY) for i, z in enumerate(HIT_Z)]
     g += ['FRAME(Frames=%d)' % BURY_OFF, 'Remove_All_Hitboxes()', 'FRAME(Frames=%d)' % LAUNCH_ON]
-    g += [hitbox(i, 1, z, LAUNCH) for i, z in enumerate(HIT_Z)]
-    g += ['Hitbox_KB_Weight(ID=%d, Weight=%d)' % (i, WEIGHT) for i in range(len(HIT_Z))]
+    g += [hitbox(i, 1, z, LAUNCH, y, r) for i, y, z, r in launch_boxes()]
+    g += ['Hitbox_KB_Weight(ID=%d, Weight=%d)' % (i, WEIGHT) for i, _y, _z, _r in launch_boxes()]
     g += ['FRAME(Frames=%d)' % LAUNCH_OFF, 'Remove_All_Hitboxes()']
     return g
 
@@ -328,6 +340,14 @@ def fit_kb(damage, kbg, bkb, new_damage, ratio=WEAK):
             if best is None or e < best[2] - 1e-12:
                 best = (g, b, e)
     return best
+
+
+def _launch():
+    g, b, _e = fit_kb(LAUNCH_V28['Damage'], LAUNCH_V28['KBG'], LAUNCH_V28['BKB'], LAUNCH_V28['Damage'], STRONG)
+    return dict(LAUNCH_V28, KBG=g, BKB=b)
+
+
+LAUNCH = _launch()      # v28.2: KBG 60, BKB 108
 
 
 def _num(text, k):

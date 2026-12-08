@@ -80,7 +80,13 @@ LAND_KEYS = [(0, 0.0), (LAND_LEN - 1, 35.0)]
 # its hit as v24's did (v24: 40 / 64, hit 10 / 30); the hold stays HOLD_LINGER frames (1.5 s, the user's "leave Giga
 # Mac Platinum out for about 1.5s after the pull is finished") after its pull's last frame, idling (the bob and a slow
 # breath), then goes
-TAP_HIT, HOLD_HIT = 26, 58
+# v28.2 (the user: "make Platinum's hold version have less time before pulling"): HOLD_HIT 58 -> 39 (his move frame
+# from the press; the stand's own frame from its spawn on his frame 1: 57 -> 38, a third less; 31 frames after the
+# decision on 8, was 50): still after he is actionable (31) and slower than the tap (26). Everything tied to it follows:
+# the pump (HOLD_KEYS: lands on 38), the wind (gust_at / the waves from 38), the pull 39 - 48, HOLD_LEN 137 (was 156),
+# the MSC's gm_pl_hold_hit() (fighters/gigamac/gigamac.c: must match)
+TAP_HIT = 26
+HOLD_HIT = 39
 TAP_PULL, HOLD_PULL = 8, 10                     # the MSC's pull frames (gm_pl_tap_n / gm_pl_hold_n)
 HOLD_LINGER = 90
 TAP_LEN = TAP_HIT + 30
@@ -118,8 +124,17 @@ HOLD_KEYS = [(0, PUMP_FROM), (HOLD_HIT - 1 - PUMP_RUN, PUMP_FROM), (HOLD_HIT - 1
 # breathes, x STAND_SCALE: 4.6 - 5.7 over his floor, at his knees: 3.9 - 5.3 in his Wait), its depth
 STAND_GROW = 1.25
 MODEL_SCALE = 1.09
-STAND_SCALE = round(MODEL_SCALE * STAND_GROW, 3)
-LIFT = 9.0
+STAND_SCALE_V28 = round(MODEL_SCALE * STAND_GROW, 3)      # 1.363 (v24 - v28.1)
+LIFT_V28 = 9.0
+# v28.2 (the user: "make it smaller by a bit"): the stand's model x STAND_SHRINK (the article's own scale, PostureModule
+# 0x2713: its motions untouched); its boots kept where they were by him: LIFT lowered by its lowest boot's depth under
+# its origin (BOOT_LOW model units) x the scale's drop. Its hit and wind are given in the world (local() divides by the
+# scale in effect) so their reach doesn't shrink; the summon / vanish flash is the model's (model_local(): at its chest,
+# its size, shrunk with it)
+STAND_SHRINK = 0.85
+BOOT_LOW = 3.2
+STAND_SCALE = round(STAND_SCALE_V28 * STAND_SHRINK, 3)    # 1.159
+LIFT = round(LIFT_V28 - BOOT_LOW * (STAND_SCALE_V28 - STAND_SCALE), 2)   # 8.35
 STAND_Z = -6.0                  # its depth (the MSC: behind him, PostureModule(3) z)
 STAND_ALPHA = 0.55
 MOTIONS = ['TapR', 'HoldR', 'TapL', 'HoldL']        # motion slots 0 - 3 (tools/extra_kinds.json "anims")
@@ -152,11 +167,23 @@ HB_DMG, HB_BKB, HB_KB = 2.0, 10, 10
 HB_STUN = 21
 HB_STUN_ADD = HB_STUN - int(HB_KB * 0.4)
 HB_FRAMES = 2
+# v28.2 (the hold takes anyone ahead of him at any distance: gigamac.c gm_pl_ahead_of): the hold's hit stays out through
+# the pull (to its last frame + 2; the stand's MSC removes it then: its frames in his VAR_31, gm_ds_pull_max() 40 at
+# most), so a fighter pulled in from beyond its reach takes the same hit (the flinch, the stun) once it is pulled into
+# it; one hit each (a hitbox kept out keeps its hit record)
+HOLD_PULL_MAX = 40
+HB_FRAMES_HOLD = HOLD_PULL_MAX + 2
 
 
 def local(v, up=0.0):
     """a world length / offset over his floor -> the stand's bone 0 frame (LIFT up, x STAND_SCALE)"""
     return round((v - up) / STAND_SCALE, 3)
+
+
+def model_local(v, up=0.0):
+    """v28.2: a length / offset on the stand's model as v28 had it in the world (v28's scale and lift: its chest, ...)
+    -> its bone 0 frame (so it scales with the model)"""
+    return round((v - up) / STAND_SCALE_V28, 3)
 
 # ---------------------------------------------------------------- the palette (the user's second picture: 87.png)
 PURPLE = (182, 100, 199)
@@ -256,6 +283,68 @@ def gust_c():
 
 
 WIND_AIM = (0.0, 28.0)          # the summon flash's height (at its chest)
+
+# v28.2 (the user: "make Platinum's pull have more and larger wind on the same axis as fighters that covers a large
+# area"): waves of wind pieces instead of v28's one stretched gust. Each piece is the same common wind (WIND, white) at
+# WIND_SIZE (v28: 1.6), set out WIND_Z ahead of the stand at WIND_ROWS heights over his floor and blowing back toward it
+# (YRot 180) over WIND_TRAVEL x its size (66): together the tap's reach (122 ahead) or, held, from the stand out to
+# WIND_Z's last (292: about the camera's width ahead of him; the hold takes anyone ahead of him). Its particles are
+# rings round their travel (ptcl: type 4, directional, the ring mesh's plane across it), each tilted 20 degrees by its
+# own emitter (rot_init X 0.349): blowing along X they read as rings leaning into the depth (v28's look); WIND_ZROT 90
+# about the travel turns that tilt into the depth so the rings stand upright on the fighters' plane and sweep in side-on
+# along the stage. A wave on the hit's frame (gust_at) and every WIND_EVERY frames to the pull's last (the tap's 8
+# frames; the hold's his VAR_31: 10 - 40), each where the stand is then (the wind follows it wave by wave); its hit gone
+# or he hit: killed with it (EffectModule 0x2723, 1, 1). Its rings grow to +-24 x its size as they go: 2.2 (not more)
+# and a wave every 13 frames (two live at most) keep the fighters seen through it (2.6 every 9 frames, drawn in the
+# previews, put a white wall over the whole camera)
+WIND_SIZE = 2.2
+WIND_ZROT = 90.0
+WIND_ROWS = (10.0, 40.0)
+WIND_Z = {False: (68.0, 125.0), True: (68.0, 124.0, 180.0, 236.0, 292.0)}
+WIND_EVERY = 13
+WIND_LIFE = 26                  # a piece's life (its emitters: 7 frames of births, life 22 + 4 random)
+
+
+def wind_pieces(hold):
+    """[((z, y) world over his floor at the stand, XRot, YRot, ZRot, world size)] for one wave"""
+    return [((z, y), 0.0, 180.0, WIND_ZROT, WIND_SIZE) for z in WIND_Z[hold] for y in WIND_ROWS]
+
+
+def wind_waves(hold, n):
+    """the stand frames (its MSC's pl_t) a wave is made on, for a pull of n frames"""
+    at = gust_at(hold)
+    return [f for f in range(at, at + n + 1) if (f - at) % WIND_EVERY == 0]
+
+
+def wind_live(hold, n):
+    """the most pieces out at once over a use (WIND_LIFE frames each)"""
+    w = wind_waves(hold, n)
+    k = len(wind_pieces(hold))
+    return max(sum(1 for f in w if f <= t < f + WIND_LIFE) for t in range(w[0], w[-1] + WIND_LIFE)) * k
+
+
+def wind_c():
+    """platinum.c's pl_wave (one wave's requests, by mode) and the numbers the template takes"""
+    lines = ['void pl_wave(int hold)', '{']
+    for hold in (0, 1):
+        lines += ['    if (hold == %d)' % hold, '    {']
+        for (z, y), xr, yr, zr, size in wind_pieces(bool(hold)):
+            lines.append('        EffectModule(0x272c, 0x%x, 0, 0.0f, %.3ff, %.3ff, %.1ff, %.1ff, %.1ff, %.3ff, 0.0f, '
+                         '0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, %.1ff, %.1ff, %.1ff);'
+                         % ((WIND, local(y, LIFT), local(z), xr, yr, zr, local(size)) +
+                            tuple(float(v) for v in WIND_COLOURS[0])))
+        lines += ['        return;', '    }']
+    lines.append('}')
+    return dict(wave='\n'.join(lines), tap_at=gust_at(False), hold_at=gust_at(True), wind='0x%x' % WIND,
+                every=WIND_EVERY, flash='0x%x' % FLASH, flash_y='%.3ff' % model_local(WIND_AIM[1], LIFT_V28),
+                flash_size='%.3ff' % model_local(2.0), flash_rgb='%.1ff, %.1ff, %.1ff' % FX_PURPLE,
+                fade_n=PL_FADE_N, fade_to=PL_FADE_TO)
+
+
+# v28.2 (the user: "make Platinum disappear when Giga Mac is hit"): its vanish: its hit and wind gone at once, the
+# summon flash at its chest, its scale down to PL_FADE_TO of it over PL_FADE_N frames, then removed
+PL_FADE_N = 6
+PL_FADE_TO = 0.2
 
 
 def lerp_frames(keys, n):
@@ -634,7 +723,8 @@ def stand_scripts(m):
     """the stand's game / effect / sound / expression for motion m"""
     hit = TAP_HIT if m.startswith('Tap') else HOLD_HIT
     game = ['FRAME(Frames=%d)' % hit, stand_hit(HB_Z1_TAP if m.startswith('Tap') else HB_Z1), 'Hitbox_KB_Limit(ID=0, KBMin=%d, KBMax=%d)' % (HB_KB, HB_KB),
-            'Hitbox_Hold(ID=0, Mode=2)', 'WAIT(Frames=%d)' % HB_FRAMES, 'Remove_All_Hitboxes()']
+            'Hitbox_Hold(ID=0, Mode=2)', 'WAIT(Frames=%d)' % (HB_FRAMES if m.startswith('Tap') else HB_FRAMES_HOLD),
+            'Remove_All_Hitboxes()']
     effect = []          # v26: its effects (the summon flash, the wind) are its MSC's (platinum.c pl_gust)
     sound = ['FRAME(Frames=%d)' % (hit - 3), 'Sound_Effect(SFX=0x82B001D)']
     return {'game': game, 'effect': effect, 'sound': sound, 'expression': []}
@@ -703,6 +793,7 @@ int pl_mot;       // its motion: 0 TapR, 1 HoldR, 2 TapL, 3 HoldL
 int pl_t;         // frames out
 int pl_len;       // its motion's length
 float pl_lr;      // v24: its facing (his, as it is made)
+int pl_fade;      // v28.2: its vanish's frames (0: none)
 
 int pl_wait_max() { return 120; }    // v24: a stand that can't find him stays 2 s, still and seen (v23: 10, hidden)
 float pl_code() { return 73.0f; }    // v24: his spawn code (his VAR_24; v23: 1.0 with a KIND test)
@@ -710,8 +801,9 @@ float pl_check() { return 7349.0f; } // v24: and its check (his VAR_29): another
 float pl_z() { return %(z)s; }
 int pl_tap_len() { return %(tap_len)d; }
 int pl_hold_len() { return %(hold_len)d; }
-float pl_scale() { return %(scale)s; }   // v24: his model scale x %(grow)s (PostureModule 0x2713)
-float pl_lift() { return %(lift)s; }     // v24: over his floor (its boots at his knees)
+float pl_scale() { return %(scale)s; }   // v24: his model scale x %(grow)s (PostureModule 0x2713); v28.2 x %(shrink)s
+float pl_lift() { return %(lift)s; }     // v24: over his floor (its boots at his knees; v28.2: kept there, smaller)
+int pl_fade_n() { return %(fade_n)d; }      // v28.2: its vanish's frames
 
 float pl_shared(int k)
 {
@@ -786,12 +878,30 @@ int pl_owner_gone()
 
 void pl_remove()
 {
-    if (pl_on)
+    if (pl_on == 1)
     {
         WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);  // v25: his VAR_28 0: gone (his grabs / shield back: gm_hold_blocked)
     }
     AttackModule(0x2719);
+    EffectModule(0x2723, %(wind)s, 1, 1);                // v28.2: its wind gone with it
     BattleObject(0x9);
+}
+
+// v28.2 (the user: "make Platinum disappear when Giga Mac is hit"; his MSC writes 9 into his VAR_28, gigamac.c
+// gm_pl_vanish; or he is KO'd): its hit and its wind gone at once, his VAR_28 0 (it no longer reads his variables: a
+// new stand of his can use them), the summon flash at its chest, then pl_fade_n() frames shrinking (pl_frame), removed
+void pl_vanish()
+{
+    AttackModule(0x2719);
+    EffectModule(0x2723, %(wind)s, 1, 1);
+    EffectModule(0x272c, %(flash)s, 0, 0.0f, %(flash_y)s, 0.0f, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f, 0.0f,
+                 0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
+    if (pl_on == 1)
+    {
+        WorkModule(0, 0.0f, 0x0f000340 + 8 * pl_slot + 4);
+    }
+    pl_on = 2;
+    pl_fade = 1;
 }
 
 void pl_still()
@@ -823,10 +933,11 @@ void pl_place()
 }
 
 // v26: its effects, by its own frame count (pl_t: its motion's frame; the hold's from the frame it switches): the
-// summon flash on frame 1 (its bone 0 placed by then); v28: the wind ONE big gust on the hit's frame (tap %(tap_at)d, hold
-// %(hold_at)d: the pump's landing, the pull's first), from the hitbox's far end ahead through to its far end behind, stretched
-// to it (EffectModule 0x19 on its handle: tools/gigamac_down_special.py gust; v26 / v27: pieces every 3 frames)
-%(gust_put)s
+// summon flash on frame 1 (its bone 0 placed by then). v28.2 the wind in waves (tools/gigamac_down_special.py
+// wind_pieces / wind_waves): one on the hit's frame (tap %(tap_at)d, hold %(hold_at)d: the pump's landing, the pull's first)
+// and every %(every)d frames to the pull's last (its frames: his VAR_31), each piece set out ahead of the stand where it is
+// then, blowing in toward it, its rings upright on the fighters' plane (v26 - v28: one gust stretched over the reach)
+%(wave)s
 
 int pl_gust_at(int hold)
 {
@@ -837,18 +948,30 @@ int pl_gust_at(int hold)
     return %(tap_at)d;
 }
 
+// v28.2: the pull's frames (his VAR_31: the tap's 8, the hold's 10 - 40)
+int pl_pull_n()
+{
+    return (int)(pl_shared(7) + 0.5f);
+}
+
 void pl_gust()
 {
     int hold;
+    int at;
     hold = pl_mot %% 2;
+    at = pl_gust_at(hold);
     if (pl_t == 1)
     {
         EffectModule(0x272c, %(flash)s, 0, 0.0f, %(flash_y)s, 0.0f, 0.0f, 0.0f, 0.0f, %(flash_size)s, 0.0f, 0.0f, 0.0f,
                      0.0f, 0.0f, 0.0f, 0x1, %(flash_rgb)s);
     }
-    if (pl_t == pl_gust_at(hold))
+    if (pl_t >= at && pl_t <= at + pl_pull_n() && (pl_t - at) %% %(every)d == 0)
     {
-        pl_gust_put(hold);
+        pl_wave(hold);
+    }
+    if (hold && pl_t == at + pl_pull_n() + 2)
+    {
+        AttackModule(0x2719);                    // v28.2: the hold's hit out through its pull, then gone
     }
 }
 
@@ -890,11 +1013,24 @@ void pl_frame()
         MotionModule(0x1, pl_mot, 0, 1.0f);
         VisibilityModule(0x2710, 1);
         pl_place();
-        WorkModule(0, 3.0f, 0x0f000340 + 8 * pl_slot + 4);  // v24: tell him (his VAR_28): found, motion set
+        if (pl_shared(4) < 8.5f)                             // v28.2: not when he was hit before it found him (9)
+        {
+            WorkModule(0, 3.0f, 0x0f000340 + 8 * pl_slot + 4);  // v24: tell him (his VAR_28): found, motion set
+        }
     }
-    if (pl_owner_gone())
+    if (pl_on == 2)
     {
-        pl_remove();
+        pl_fade += 1;                                        // v28.2: its vanish: shrinking where it is, then gone
+        PostureModule(0x2713, pl_scale() * (1.0f - (1.0f - %(fade_to)sf) * (float)pl_fade / (float)pl_fade_n()));
+        if (pl_fade >= pl_fade_n())
+        {
+            pl_remove();
+        }
+        return;
+    }
+    if (pl_owner_gone() || pl_shared(4) > 8.5f)
+    {
+        pl_vanish();                                         // v28.2: he is hit or KO'd (v28: KO'd: removed at once)
         return;
     }
     if (pl_shared(1) > 1.5f && pl_mot %% 2 == 0)
@@ -921,7 +1057,7 @@ def platinum_c():
             'tools/extra_kinds.json). Generated by tools/gigamac_down_special.py: edit it there.\n' % WEAPON_KIND
             + head + PLATINUM_C % dict(z='%.1ff' % STAND_Z, tap_len=TAP_LEN, hold_len=HOLD_LEN,
                                                     scale='%gf' % STAND_SCALE, grow='%g' % STAND_GROW,
-                                                    lift='%.1ff' % LIFT, **gust_c()))
+                                                    shrink='%g' % STAND_SHRINK, lift='%.2ff' % LIFT, **wind_c()))
 
 
 def compile_msc(src, out):

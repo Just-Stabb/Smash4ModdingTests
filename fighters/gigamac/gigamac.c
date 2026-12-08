@@ -349,7 +349,7 @@ float func_15(float arg0, float arg1, float arg2)
 // cannot grab opponents until after the pull starts for the hold version" and "don't allow Giga Mac to shield until
 // after the pull starts for the hold version". While a held down special's stand is out (his VAR_25 2, VAR_0 =
 // gm_pl_t > 0: README "GigaMac v23") and has reported itself found (VAR_28 3; it clears it when it goes) before its
-// pull's first frame (VAR_0 under gm_pl_hit(2), 58):
+// pull's first frame (VAR_0 under gm_pl_hit(2), gm_pl_hold_hit(): v28.2 39, v25 - v28.1 58):
 // - his regular grabs (Catch 0x35, CatchDash 0x37, CatchTurn 0x39: the standing, dash, pivot and shield grabs; every
 //   route into them is a status change through func_16) do nothing: the grab input is dropped, the status stays (in a
 //   shield the shield stays up);
@@ -387,7 +387,7 @@ int gm_hold_blocked(int st)
     {
         return 0;
     }
-    return WorkModuleF(0, 0x0f000300) < 57.5f;
+    return WorkModuleF(0, 0x0f000300) < (float)gm_pl_hold_hit() - 0.5f;
 }
 
 void func_16(int arg0, int arg1)
@@ -40387,6 +40387,7 @@ void gm_ss_throw_end()
     CatchModule(0x2711);
     KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
     KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    gm_uh_unlock(); // v28.2: the finisher's victim let go (its inputs back), whatever ended it
     gm_vs(16, 0.0f); // v27: the up special's mode ends with the status
     gm_vs(21, 0.0f);
 }
@@ -41045,6 +41046,12 @@ void gm_uh_finish_start()
     gm_ss_throw_ground();
     gm_ss_sit = 0;
     func_22(0x281, 0, 1.0f);
+    if (gm_ss_target >= 0 && !gm_uh_victim_gone())   // v28.2: the victim's own inputs off to the launch (gm_uh_lock)
+    {
+        WorkModule(0, 1.0f, 0x0f000100 + 0x20 * (gm_ss_target + 0x3) + 0x15);
+        gm_nvs(gm_uh_nv_lock(), 1.0f);
+        gm_nvs(gm_uh_nv_air(), 0.0f);
+    }
 }
 
 // the weak forward throw (v28: gm_uh_release() in the hold): SpecialAirLwHit's file (ThrowF); in the air his gravity and
@@ -41104,6 +41111,95 @@ int gm_uh_victim_gone()
     return st == 177.0f || st == 178.0f;
 }
 
+// v28.2: New_Var slots (0x0F000380 + n: each object's own 64, docs/acmd-extra-commands.md "New_Var"; none of his were
+// used) for the new state: VAR_0 - 31 are all taken and the globals 127 of 128
+float gm_nv(int n) { return WorkModuleF(0, 0x0f000380 + n); }
+void gm_nvs(int n, float v) { WorkModule(0, v + 0, 0x0f000380 + n); }
+
+// v28.2 (the user: "increase the knockback of the final hit ... and make it more consistent", "Sometimes misses"): the
+// finisher's victim held in the launch's reach until it lands. The causes found (tools/gigamac_uspecial_msc_test.py
+// "A", README "GigaMac v28.2"): the release (Throw_Applier, 0 knockback) left it free to act at once (no hitstun: an
+// air dodge's intangibility or a jump out of the bury's and the launch's reach; mashing out of the bury), and 14 ahead
+// off a platform's or the stage's end there is no floor (no bury: the 270-degree hit spikes it down, under the launch
+// box). Now from the finisher's start its own inputs are off (INPUT_OFF 1: no dodge, jump or mash; back to 0 after the
+// launch's last frame or whenever the status ends), and from motion frame gm_uh_bury_at() to the launch's first
+// (gm_uh_lock_last()) it is put gm_uh_bury_x() ahead of him every frame: on the floor under that point when there is
+// one (its height, situation ground, ground collision 1: the bury lands), else at his feet' height in the air (its
+// collision none: held there, spiked or not); buried (0xC2 / 0xC3) only its X (it stays in its floor). On the
+// launch's frame not once it is in the launch's hitlag (its launch untouched). Timing by his motion frame: his MSC
+// runs in hitlag too (v28's frame count ran on through the bury's and the launch's hitlag)
+int gm_uh_nv_lock() { return 0; }            // New_Var 0: 1 while the victim's inputs are ours (set by the finisher)
+int gm_uh_nv_air() { return 1; }             // New_Var 1: 1 while its collision is written none (no floor there)
+int gm_uh_lock_last() { return 12; }         // the launch's first motion frame (LAUNCH_ON - 1)
+
+void gm_uh_unlock()
+{
+    int s;
+    s = gm_ss_target;
+    if (gm_nv(gm_uh_nv_lock()) > 0.5f && s >= 0)
+    {
+        WorkModule(0, 0.0f, 0x0f000100 + 0x20 * (s + 0x3) + 0x15);         // its inputs back
+        if (gm_nv(gm_uh_nv_air()) > 0.5f)
+        {
+            WorkModule(0, 5.0f, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x6);       // its air collision back
+        }
+    }
+    gm_nvs(gm_uh_nv_lock(), 0.0f);
+    gm_nvs(gm_uh_nv_air(), 0.0f);
+}
+
+void gm_uh_lock(float lr)
+{
+    int s;
+    float mf;
+    float x;
+    float y;
+    float st;
+    s = gm_ss_target;
+    if (s < 0 || gm_nv(gm_uh_nv_lock()) < 0.5f)
+    {
+        return;
+    }
+    mf = MotionModuleF(0x1);
+    if (gm_uh_victim_gone() || mf > (float)gm_uh_launch_last() + 0.5f)
+    {
+        gm_uh_unlock();
+        return;
+    }
+    if (mf < (float)gm_uh_bury_at() - 0.5f || mf > (float)gm_uh_lock_last() + 0.5f)
+    {
+        return;
+    }
+    if (mf > (float)gm_uh_lock_last() - 0.5f && WorkModuleF(0, 0x0f000058 + 0x8 * s + 0x3) > 0.5f)
+    {
+        return;                                  // the launch landed: its hitlag, then its flight, untouched
+    }
+    x = PostureModuleF(0x1) + lr * gm_uh_bury_x();
+    WorkModule(0, x, 0x0f000020 + 0x4 * s);
+    st = WorkModuleF(0, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x2);
+    if (st == 194.0f || st == 195.0f)
+    {
+        return;                                  // buried: in its floor
+    }
+    y = PostureModuleF(0x2);
+    if (gm_dl_probe(x, y))
+    {
+        WorkModule(0, gm_v(13), 0x0f000021 + 0x4 * s);
+        WorkModule(0, 0.0f, 0x0f000100 + 0x20 * (s + 0x3) + 0x16);        // situation ground
+        WorkModule(0, 1.0f, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x6);          // ground collision
+        if (gm_nv(gm_uh_nv_air()) > 0.5f)
+        {
+            gm_nvs(gm_uh_nv_air(), 0.0f);
+        }
+    }
+    else
+    {
+        WorkModule(0, y, 0x0f000021 + 0x4 * s);
+        WorkModule(0, 0.0f, 0x0f0000a0 + 0x8 * (s + 0x3) + 0x6);          // no floor: none (held in the air)
+        gm_nvs(gm_uh_nv_air(), 1.0f);
+    }
+}
+
 // 0x15F every frame in the up special's mode. 1: the status changed
 int gm_uh_hold_loop()
 {
@@ -41157,8 +41253,10 @@ int gm_uh_hold_loop()
         }
         gm_ss_sit = global18;
     }
-    if (ph == 0x1 && t > gm_uh_launch_last() + gm_uh_end_lag())   // v28: the finisher's end lag over (t: its motion
-    {                                                             // frame)
+    // v28: the finisher's end lag over; v28.2 by its motion frame (v28 counted the status's frames, hitlag included:
+    // the bury's and the launch's hitlag ate the end lag)
+    if (ph == 0x1 && MotionModuleF(0x1) > (float)(gm_uh_launch_last() + gm_uh_end_lag()) + 0.5f)
+    {
         if (global18 == 0)
         {
             func_16(0, 0);
@@ -41169,11 +41267,9 @@ int gm_uh_hold_loop()
         }
         return 0x1;
     }
-    if (ph == 0x1 && t == gm_uh_bury_at() && gm_ss_target >= 0 && !gm_uh_victim_gone())
+    if (ph == 0x1)
     {
-        // the released victim on his floor in front of him, in the bury hit's reach
-        WorkModule(0, PostureModuleF(0x1) + lr * gm_uh_bury_x(), 0x0f000020 + 0x4 * gm_ss_target);
-        WorkModule(0, PostureModuleF(0x2), 0x0f000021 + 0x4 * gm_ss_target);
+        gm_uh_lock(lr);                          // v28.2: the victim held in the bury's and the launch's reach
     }
     if (MotionModule(0x2712))
     {
@@ -42255,7 +42351,8 @@ void gm_cr_shift()
 // every fighter in it toward the stand (here, position writes: through invincibility and shields, never a fighter at
 // the ledge). Tapped (special let go by move frame 8): v25: the hit and the pull's first frame on move frame 26 (v24:
 // 10 / 11), up to 30 units (v24: 14) toward the point 12 ahead of the stand over 8 frames, never past it; his stance
-// held to the hit, actionable on 47 (v24: 31). Held: the hit and the pull on 58, after he is actionable (31: his own
+// held to the hit, actionable on 47 (v24: 31). Held: the hit and the pull on gm_pl_hold_hit() (v28.2 39; v25 - v28.1
+// 58), after he is actionable (31: his own
 // animation at gm_dl_rate() as before), to that point whatever the distance (10 frames), the stand out 90 frames more
 // (v24: hit 30, out to 64). The stand runs on its own (gm_pl_update, every frame whatever his status) and the down
 // special can't be used on the ground again until it is gone (gm_pl_t). A pulled fighter faces the stand every pull
@@ -42298,24 +42395,30 @@ int gm_pl_article() { return 0x4; }        // his article list's index (tools/ex
 float gm_pl_ahead() { return 14.0f; }      // the stand's X ahead of him
 int gm_pl_decide() { return 8; }           // gm_pl_t (= move frame) the special button is read: held -> the hold
 // the stand's hit and the pull's first frame (move frames; v25: the user's "the pull on frame 26 for the tap", and the
-// hold's after he is actionable (31): its build-up to 58). The stand's game script has its hit on the same frames
-// (TapR / HoldR FRAME 26 / 58: the stand made on his frame 1, ACMD frame N on his move frame N, README v18; v24: 10 /
-// 30, the pull from the frame after)
+// hold's after he is actionable (31): its build-up to gm_pl_hold_hit()). The stand's game script has its hit on the
+// same frames (TapR / HoldR FRAME 26 / 39: the stand made on his frame 1, ACMD frame N on his move frame N, README v18;
+// v24: 10 / 30, the pull from the frame after)
+// v28.2 (the user: "make Platinum's hold version have less time before pulling"): the hold's hit / pull's first frame
+// 58 -> 39 from the press (the stand's own frame, from its spawn on his frame 1: 57 -> 38, a third less; from the
+// decision on frame 8: 50 -> 31 frames); still after he is actionable (31) and the tap's (26, its pull to 33). Must
+// match tools/gigamac_down_special.py HOLD_HIT (the stand's HoldR script and motion)
+int gm_pl_hold_hit() { return 39; }
 int gm_pl_hit(int m)
 {
     if (m == 0x2)
     {
-        return 58;
+        return gm_pl_hold_hit();
     }
     return 26;
 }
-// its motion's length (it removes itself at its end) + 2 (v25: tap 56 + 2: as v24 30 frames after the hit; hold
-// 156 + 2: the pull to 67, then 90 frames (1.5 s) still out; v24: 42 / 66)
+// its motion's length (it removes itself at its end) + 2 (v25: tap 56 + 2: as v24 30 frames after the hit; hold:
+// the pull's 10 frames, then 90 frames (1.5 s) still out: hit + 100 (v28.2 139: the pull 39 - 48; v25 - v28.1 158,
+// the pull 58 - 67); v24: 42 / 66)
 int gm_pl_len(int m)
 {
     if (m == 0x2)
     {
-        return 158;
+        return gm_pl_hold_hit() + 100;
     }
     return 58;
 }
@@ -42347,6 +42450,21 @@ float gm_pl_tap_d() { return 30.0f; }      // the tap's pull: this far at most (
 int gm_pl_tap_n() { return 8; }            // ... over this many frames (v24: 6)
 int gm_pl_hold_n() { return 10; }          // the hold's pull: to the point in this many frames
 float gm_pl_ftol() { return 3.0f; }        // v28: a grounded target's feet this near his floor: on his floor
+// v28.2 (the user: "make the held down special hit from anywhere in front of Giga Mac", "Except for far below him"):
+// the hold takes every fighter whose X is ahead of his (by the way he faces when the pull comes out, his place then;
+// level with him or behind: not), at any distance, unless its feet are more than gm_ds_below_max() under his; the
+// existing exclusions kept (gm_pl_other: present, not KO'd; gm_pl_ledge). Its pull to the point takes
+// gm_pl_hold_n() frames, or longer for a far one: at most gm_ds_pull_speed() a frame (the v28 hold's own at its reach's
+// end, 124 in 10) for the farthest, and gm_ds_pull_max() frames at most (VAR_31: the stand reads it)
+float gm_ds_below_max() { return 40.0f; }
+float gm_ds_pull_speed() { return 12.5f; }
+int gm_ds_pull_max() { return 40; }
+// v28.2 (the user: "make Giga Mac Platinum follow Giga Mac"): the stand's place (VAR_26 / 27) eases each frame
+// gm_pl_follow_k() of the way to its spawn offset from him (gm_pl_ahead() along its facing then, VAR_4: kept when he
+// turns; his feet' height), never more than gm_pl_lag_max() x that offset (21) from him
+float gm_pl_follow_k() { return 0.4f; }
+float gm_pl_lag_max() { return 1.5f; }
+int gm_pl_nv_dmg() { return 2; }           // New_Var 2: his damage % last frame (gm_pl_was_hit)
 
 float gm_pl_abs(float x)
 {
@@ -42463,7 +42581,110 @@ void gm_pl_spawn()
     gm_vs(29, gm_pl_check());                    // v24: VAR_29: its check (set before the code)
     gm_vs(24, gm_pl_code());                     // VAR_24: the spawn code (v24: 73, v23: 1)
     gm_vs(28, 0.0f);                             // v24: VAR_28: the stand's report (3: it found him and plays its motion)
+    gm_vs(31, (float)gm_pl_tap_n());             // v28.2: VAR_31: the pull's frames (the hold's set by its search)
     ArticleModule(0x2710, gm_pl_article());
+}
+
+// v28.2: the stand eases toward its place by him (above)
+void gm_pl_follow()
+{
+    float hx;
+    float hy;
+    float x;
+    float y;
+    float dx;
+    float dy;
+    float d;
+    float m;
+    hx = PostureModuleF(0x1);
+    hy = PostureModuleF(0x2);
+    x = gm_pl_x();
+    y = gm_pl_y();
+    x = x + (hx + gm_pl_lr() * gm_pl_ahead() - x) * gm_pl_follow_k();
+    y = y + (hy - y) * gm_pl_follow_k();
+    dx = x - hx;
+    dy = y - hy;
+    d = MathF(0, dx * dx + dy * dy);
+    m = gm_pl_ahead() * gm_pl_lag_max();
+    if (d > m)
+    {
+        x = hx + dx * m / d;
+        y = hy + dy * m / d;
+    }
+    gm_vs(26, x);
+    gm_vs(27, y);
+}
+
+// v28.2 (the user: "make Platinum disappear when Giga Mac is hit"): a hit on him, seen on his first frame after it
+// connects (func_82 runs first in his frame, hitlag too: the hit's own frame is the one before, after his MSC): his
+// damage % up since last frame (any hit that does damage: through armour, a pummel, a throw), a capture / thrown
+// status (a grab: his own 0x3F - 0x44, the command grabs' 0xB8 - 0xC1, 0xDF, 0xEC - 0xEF, 0xF6, 0xF7, 0x100, 0x114,
+// 0x124), a damage reaction (0x45 - 0x48, 0x13A), a hit on the side special's guard point (the guard cave's flag
+// 0x21000010, gm_ss_guard on), a KO (0xB1 / 0xB2). Not a shield's hit (no damage, GuardDamage) nor a hit that doesn't
+// connect (intangible / invincible: no damage)
+int gm_pl_hit_status(int st)
+{
+    if (st >= 0x3f && st <= 0x48 || st >= 0xb8 && st <= 0xc1 || st >= 0xec && st <= 0xef)
+    {
+        return 0x1;
+    }
+    if (st == 0xdf || st == 0xf6 || st == 0xf7 || st == 0x100 || st == 0x114 || st == 0x124 || st == 0x13a)
+    {
+        return 0x1;
+    }
+    return st == 0xb1 || st == 0xb2;
+}
+
+// his damage % up since last frame (kept every frame: New_Var 2)
+int gm_pl_dmg_up()
+{
+    float d;
+    float d0;
+    d = WorkModuleF(0, 0x0f000117);              // SELF_DAMAGE
+    d0 = gm_nv(gm_pl_nv_dmg());
+    gm_nvs(gm_pl_nv_dmg(), d);
+    return d > d0 + 0.05f;
+}
+
+// the rest (read only while a stand is out)
+int gm_pl_was_hit()
+{
+    // his status: his MSC's (global4) or the exe's (SELF_STATUS 0x0f0000a2: set by the hit / grab before his MSC
+    // knows it)
+    if (gm_pl_hit_status(global4) || gm_pl_hit_status((int)WorkModuleF(0, 0x0f0000a2)))
+    {
+        return 0x1;
+    }
+    if (gm_ss_guard && WorkModule(0x10, 0x21000010))
+    {
+        return 0x1;
+    }
+    return 0;
+}
+
+// v28.2: the stand told to go (VAR_28 9: its vanish, platinum.c pl_vanish: its hit and wind gone at once, a flash and
+// a quick shrink), the pull stopped (a target taken off its floor put on the floor under it or let fall: its
+// collision back), his own fallback hit removed, his state cleared (the move usable again)
+void gm_pl_vanish()
+{
+    int s;
+    int tg;
+    tg = gm_pl_tg();
+    s = 0;
+    while (s < 0x8)
+    {
+        if ((tg & gm_pl_bit(s)) && gm_pl_lift(s) && gm_pl_other(s))
+        {
+            gm_pl_settle(s);
+        }
+        s += 1;
+    }
+    if (gm_vi(5))
+    {
+        AttackModule(0x2718, 0x4);
+    }
+    gm_vs(28, 9.0f);
+    gm_pl_reset();
 }
 
 // v24 (the user: "Giga Mac Platinum doesn't appear on V23": opponents pulled, never stunned; the stun is only the
@@ -42490,7 +42711,7 @@ int gm_pl_own_wait()
     return m == 0x1 && gm_pl_own() && gm_pl_t() > 0 && gm_pl_t() < gm_pl_hit(m) + 0x2;
 }
 // v25: the fallback for the tap alone, and only in the ground move (VAR_8 0: not a slam in the air while a stand is
-// out): the hold's hit now comes after he can act (frame 58), and the stand is confirmed in game (the user: "The
+// out): the hold's hit now comes after he can act (frame 39; v25 - v28.1 58), and the stand is confirmed in game (the user: "The
 // hitbox works for tap/hold and it pulls/stuns opponents")
 int gm_pl_own_tap(int m)
 {
@@ -42553,14 +42774,30 @@ void gm_pl_select()
     int s;
     int tg;
     int lf;
+    int n;
+    float dx;
+    float dy;
+    float d;
+    float far;
     s = 0;
     tg = 0;
     lf = 0;
+    far = 0.0f;
     while (s < 0x8)
     {
-        if (gm_pl_other(s) && !gm_pl_ledge(s) && gm_pl_in(s))
+        if (gm_pl_other(s) && !gm_pl_ledge(s) && gm_pl_catch(s))
         {
             tg = tg | gm_pl_bit(s);
+            if (gm_pl_mode() == 0x2)
+            {
+                dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - (gm_pl_x() + gm_pl_lr() * gm_pl_front());
+                dy = WorkModuleF(0, 0x0f000021 + 0x4 * s) - gm_pl_y();
+                d = MathF(0, dx * dx + dy * dy);
+                if (d > far)
+                {
+                    far = d;
+                }
+            }
             if (gm_pl_other_floor(s))
             {
                 lf = lf | gm_pl_bit(s);
@@ -42570,6 +42807,43 @@ void gm_pl_select()
     }
     gm_vs(1, (float)tg);
     gm_vs(2, (float)lf);
+    if (gm_pl_mode() == 0x2)                     // v28.2: the hold's pull frames (a far one: at most the speed cap)
+    {
+        n = (int)(far / gm_ds_pull_speed() + 0.999f);
+        if (n < gm_pl_hold_n())
+        {
+            n = gm_pl_hold_n();
+        }
+        if (n > gm_ds_pull_max())
+        {
+            n = gm_ds_pull_max();
+        }
+        gm_vs(31, (float)n);
+    }
+}
+
+// v28.2: who the pull takes: tapped, the stand's area (gm_pl_in: its hitbox's capsule); held, anything ahead of him
+// (gm_pl_ahead_of)
+int gm_pl_catch(int s)
+{
+    if (gm_pl_mode() == 0x2)
+    {
+        return gm_pl_ahead_of(s);
+    }
+    return gm_pl_in(s);
+}
+
+// v28.2: slot s's X ahead of his along his facing now (level or behind: not), its feet not more than gm_ds_below_max()
+// under his
+int gm_pl_ahead_of(int s)
+{
+    float dx;
+    dx = WorkModuleF(0, 0x0f000020 + 0x4 * s) - PostureModuleF(0x1);
+    if (PostureModuleF(0) * dx <= 0.0f)
+    {
+        return 0;
+    }
+    return WorkModuleF(0, 0x0f000021 + 0x4 * s) >= PostureModuleF(0x2) - gm_ds_below_max();
 }
 
 // a pull frame on slot s: toward the point (tap: gm_pl_tap_d() / gm_pl_tap_n() a frame at most; hold: the rest of the
@@ -42661,18 +42935,29 @@ void gm_pl_update()
     int k;
     int tg;
     t = gm_pl_t();
+    k = gm_pl_dmg_up();                         // v28.2 (every frame: his damage last frame kept)
     if (t <= 0)
     {
         return;
     }
+    if (!k)
+    {
+        k = gm_pl_was_hit();
+    }
     st = (int)WorkModuleF(0, 0x0f0000a2);
     if (st == 0xb1 || st == 0xb2)
     {
-        gm_pl_reset();                          // KO'd: the stand is gone with him (it removes itself)
+        gm_pl_vanish();                         // KO'd: the stand is gone with him (v28.2: its vanish)
+        return;
+    }
+    if (k)
+    {
+        gm_pl_vanish();                         // v28.2: he is hit: the stand goes at once
         return;
     }
     t += 1;
     gm_vs(0, (float)t);
+    gm_pl_follow();                             // v28.2: it follows him
     m = gm_pl_mode();
     if (m == 0 && t >= gm_pl_decide())
     {
@@ -42688,7 +42973,7 @@ void gm_pl_update()
         return;
     }
     h = gm_pl_hit(m);
-    if (t == h - 0x1)
+    if (t == h - 0x1 && m == 0x1 || t == h && m == 0x2)    // v28.2: the hold's search on its pull's first frame
     {
         gm_pl_select();
     }
@@ -42718,7 +43003,7 @@ void gm_pl_update()
     n = gm_pl_tap_n();
     if (m == 0x2)
     {
-        n = gm_pl_hold_n();
+        n = gm_vi(31);                          // v28.2: gm_pl_hold_n() or more (a far target)
     }
     k = gm_pl_k();
     tg = gm_pl_tg();
