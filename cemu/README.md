@@ -4743,6 +4743,12 @@ Checked here:
   batch; if they are not, the candidates in `docs/rollback-phase3.md`, "Run 84", are next); what Medal (the clip recorder) did beyond
   longer stalls.
 
+Built with MSVC on Actions: run 48159576984 (commit c344c4c; every step passed), artifact 16213599379 (`cemu-smash4-windows-x64`,
+sha256 `e5d6702588d8303650bb4ebd9f3c74b6c6fc12cec9d925a08533465b9f70aac2`, sha1 of the zip `d65b1ad93826a627a7964e4323e290cacea76aac`).
+Checked: `patches-applied.txt` ends with `0140-smash4-actor-bone-buffers.patch`, `built-from-commit.txt` says c344c4c,
+`bats-included.txt` lists `N8A_*` / `N8B_*` / `N8C_*` (the same bytes as `cemu/phase3/`), `Cemu.exe` carries the hello's `0101-0140`
+and the 0140 settings.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0140), fix conflicts,
