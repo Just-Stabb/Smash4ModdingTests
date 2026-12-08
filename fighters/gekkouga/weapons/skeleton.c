@@ -636,7 +636,10 @@ float sk_hit_x;        // sk_line()'s point
 float sk_hit_y;
 
 int sk_fuse() { return 180; }             // 3 s: the explosion (the user)
-float sk_hp() { return 25.0f; }           // its HP (the user); the executable's SK_HP the same
+float sk_hp() { return 17.0f; }           // its HP (the user): VAR_4 (the damage the executable's sk_hits adds) reaching
+                                          // it -> the smoke. Charge tune v1 (the user: "reduce Greninja's skeleton health
+                                          // to 17"): 25 -> 17. The executable's SK_HP (25) only feeds the TEST_ONLY diag's
+                                          // S4SH "HP left" figure, not the game
 float sk_speed() { return 0.58f; }        // slow: units a frame (Greninja walks 1.43 / runs 2.08); skeleton v1.7 (the
                                           // user: "slightly slower"): 0.7 -> 0.58 (17 % slower; its run flipbook
                                           // slowed as much: tools/gekkouga_fx.py SK_RUN_RATE)

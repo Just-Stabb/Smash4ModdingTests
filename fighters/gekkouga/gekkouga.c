@@ -39874,6 +39874,7 @@ int gk_pb_cd;          // parabeetle v1: frames left on his up special's cooldow
 int gk_pb_req_t;       // ... frames his parabeetle request (his VAR_12) stays up for the executable's claim
 int gk_pb_q;           // ... the clones' parabeetles still to ask for (1 the left-spawned, 2 the right; + 4 on the ground)
 int gk_pb_ride;        // ... frames his own parabeetle still counts him on it (its heartbeat: bit 8 of his VAR_30)
+int gk_hit_was;        // charge tune v1: his attack's "hit a hurtbox this frame" (AttackModule 0x2726 kind 2) last frame
 
 int gk_lw_full() { return 300; }          // 5 seconds held (the user)
 int gk_ability_frames() { return 840; }   // 14 seconds (usmash spike v2 / trail dim v1, the user: "increase the clone
@@ -39882,7 +39883,16 @@ int gk_burnout_frames() { return 480; }   // 8 seconds
 float gk_gap() { return 14.0f; }          // the clones' spacing (tools/gekkouga_clone_cave.py GAP)
 int gk_lw_hold_frame() { return 14; }     // the stance's frame held while charging (its counter window 8 - 30)
 int gk_pip_count() { return 10; }         // the charge bar: one pip a 30 frames
-int gk_smash_full() { return 120; }       // v3: the full smash charge (the user; Smash 4's own hold is 60)
+int gk_smash_full() { return 300; }       // v3: the full smash charge (the user; Smash 4's own hold is 60). Charge tune
+                                          // v1 (the user: "increase the time required to charge to use the smash attacks
+                                          // and have the effect growth match"): 120 -> 300 (3 s more); the hold's effect
+                                          // sizes (gk_sm_size), the clones' (weapons/clone.c cl_sm_full) and the panel's
+                                          // waveform (gk_ui) grow over the 300
+int gk_ui_full() { return 120; }          // charge tune v1: the executable's waveform full (gekkouga_clone_cave.py UI_FULL:
+                                          // in the exe since UI radar / waveform v1); gk_ui scales the charge to it
+int gk_lw_hit_gain() { return 12; }       // charge tune v1 (the user: "make his clone charge slightly with each hit he
+                                          // does"): each landed hit of his own adds 12 frames to the down special's
+                                          // charge: 4 % of gk_lw_full() 300 (25 hits from empty)
 float gk_smash_grow() { return 5.0f; }    // v4: the smashes' hitbox size at full charge, as their effects (ACMD:
                                           // gekkouga_build.py GROW; sword-bone hitboxes' offsets too)
 float gk_smash_fx_max() { return 5.0f; }  // v3: their effects' size at full charge (ACMD EFFECT_GROW; the hold: gk_sm_fx)
@@ -40011,6 +40021,7 @@ void gekkouga_frame()
         gk_lw_charge = 0;                 // the match's start (Entry): every kept charge from 0
         gk_smash = 0;
     }
+    gk_lw_hits(st);                       // charge tune v1: his landed hits add to the down special's charge
     if (st != 0x161 && (StatusModule(0x1) == 0 || gk_on_ledge(st)))
     {
         gk_svi(9, 0);                     // aligned kick v1: once an airtime (landed, or on a ledge)
@@ -41136,8 +41147,65 @@ void gk_gauge()
     WorkModule(0, (float)g + 0, 0x0f000313);
 }
 
+// charge tune v1 (fighters/gekkouga/README.md "Charge tune v1"; the user: "make his clone charge slightly with each hit he
+// does"): every hit of his own that lands on a hurtbox adds gk_lw_hit_gain() (12 frames: 4 %) to the down special's
+// charge (gk_lw_charge, the hold's own store: 300 full):
+// - his attacks: his AttackModule's "hit this frame" (op 0x2726, kind 2: a hurtbox; 4, a shield, not counted; the game's
+//   0x02C09C0C zeroes it and ORs in the kinds of the records new since its last walk), counted on its rising edge (a
+//   frame with it after one without: a hit held over his hitlag counts once). Each hit of a multi-hit move is a new record:
+//   each counts; one frame that lands on two fighters counts once.
+// - his own Water Shuriken: its MSC (weapons/shuriken.c sh_hit) puts bit 32 in his VAR_30 (SLOTn_SHARED_6) on the rising
+//   edge of its own 0x2726 kind 2; taken out here every frame. Its clone copies (sh_clone) never report.
+// - not counted: his clones' hits (their own AttackModules), the skeletons', the fire trails' (articles of their own;
+//   nothing reports them), shields.
+// Rules: nothing while the ability runs, in the burnout or with a clone out (the down special can't charge then: gk_lw_press),
+// nor in his KO / Entry statuses (the charge reset there, above); capped at full; a hit that fills it outside the stance
+// gives the stance's full-charge star flash (in the stance its loop does: gk_lw_loop). The hold itself is unchanged
+// (gk_lw_tick: 1 a frame).
+void gk_lw_hits(int st)
+{
+    int beat;
+    int n;
+    int now;
+    n = 0;
+    beat = (int)(WorkModuleF(0, 0x0f00031e) + 0.5f);
+    if (beat & 0x20)
+    {
+        WorkModule(0, (float)(beat - 0x20) + 0, 0x0f00031e);
+        n = 0x1;                          // his own shuriken landed (weapons/shuriken.c sh_hit)
+    }
+    now = 0;
+    if (AttackModule(0x2726, 0x2))
+    {
+        now = 0x1;
+    }
+    if (now && gk_hit_was == 0)
+    {
+        n += 1;                           // his attack landed (a new hit this frame)
+    }
+    gk_hit_was = now;
+    if (n == 0 || gk_ability > 0 || gk_burnout > 0 || gk_alive != 0)
+    {
+        return;
+    }
+    if (st == 0xb1 || st == 0xb2 || st == 0x14f || gk_lw_charge >= gk_lw_full())
+    {
+        return;
+    }
+    gk_lw_charge += n * gk_lw_hit_gain();
+    if (gk_lw_charge >= gk_lw_full())
+    {
+        gk_lw_charge = gk_lw_full();
+        if (st != 0x155)
+        {
+            EffectModule(0x2710, 0x1000069, 0, 0, 12.0f, 0, 0, 0, 0, 1.0f, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+}
+
 // UI radar / waveform v1 (fighters/gekkouga/README.md "UI radar / waveform v1"): New_Var slot 58 = the Parabeetle's
-// cooldown left (gk_pb_cd, 0 - 450) x 1000 + the shared smash charge (gk_smash, 0 - 120), every frame; the executable
+// cooldown left (gk_pb_cd, 0 - 450) x 1000 + the shared smash charge (gk_smash; charge tune v1: 0 - 300 scaled to the
+// executable's 0 - 120, gk_ui_full), every frame; the executable
 // (tools/gekkouga_clone_cave.py gk_ui) turns his panel's radar (slowly while the cooldown runs, the beetle hidden) and
 // picks the waveform's frame (its amplitude by the charge; rainbow and fast at full). A KO / reset clears both (gk_pb_clear,
 // gk_smash = 0): the panel follows the next frame
@@ -41159,7 +41227,8 @@ void gk_ui()
     {
         c = gk_smash_full();
     }
-    gk_svi(58, cd * 1000 + c);
+    c = c * gk_ui_full() / gk_smash_full();   // charge tune v1: 0 - 300 shown on the executable's 0 - 120 (the
+    gk_svi(58, cd * 1000 + c);                // waveform's level c x 6 / 120 = charge x 6 / 300; full only at 300)
 }
 
 // time left as 1 - 99 (100 is the meter's "full / ready" frame: only the charge's)

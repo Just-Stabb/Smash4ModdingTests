@@ -2505,3 +2505,62 @@ Tests:
 - The diag build over `exe_v46z_ui10_diag.rpx`: 436 / 0. A `--no-mewtwo` build: 393 / 0 (its chain without Mewtwo).
 - `mewtwo_chain_test.py ... --ui10 exe_v46z_ui10.rpx`: the build is the same file as `--no-mewtwo` followed by
   `mewtwo_cave.py`, and Mewtwo's builder over it changes nothing.
+
+## Charge tune v1 (`greninja_charge_tune_v1.zip`, over beetle safety v1; data only, exe_v46z_gkb20)
+
+The user: "Can you reduce Greninja's skeleton health to 17 and make his clone charge slightly with each hit he does and
+increase the charge time on his smash attacks by 3 seconds"; on the smash charge: "His smash attacks currently share a
+single charge to use the actual attacks. Please increase the time required to charge to use the smash attacks and have
+the effect growth match." MSC only: no new executable (gkb20 stays the newest Greninja exe), no new ACMD command or script
+name. Nothing here is confirmed in game.
+
+**Skeleton HP 25 -> 17** (`weapons/skeleton.c` `sk_hp()`): it smokes on the frame its damage reaches 17 (16 runs on; 9 + 8
+smokes, 9 + 7 doesn't). `tools/gekkouga_clone_cave.py` `SK_HP` stays 25: it only feeds the TEST_ONLY diag build's S4SH log
+line, and changing it would stop the shipped executables rebuilding byte for byte.
+
+**The clone charge gains from his hits** (`clones.c` `gk_lw_hits()`, called every frame from `gekkouga_frame()`):
+- +12 frames a hit = 4 % of the 300-frame full (`gk_lw_hit_gain()`, `gk_lw_full()`): 25 hits fill it from empty.
+- What counts: his own attack hitting a hurtbox, read with `AttackModule(0x2726, 0x2)` (the module's "hit this frame",
+  kind 1 = a hurtbox). Read from the exe (`0x02C09C0C`): +0xC4 is zeroed on every call and gets `1 << kind` for each record
+  newly processed (records already processed are skipped), then is ORed into +0xC8 ("hit since start", 0x2727). It is
+  counted on its rising edge, so a hit held over the hitlag counts once whether or not the update runs during hitlag.
+  Every hit of a multi-hit move counts. Shield hits (kind 2, mask 0x4) don't.
+- His shurikens (`weapons/shuriken.c` `sh_hit()`, `sh_owner()`): a shuriken that is not a clone's copy, from its 4th
+  frame, sets bit 32 (0x20) of its owner's heartbeat word (VAR_30, SLOTn_SHARED_6; bit 32 was free: 1 / 2 clones, 4
+  skeleton, 8 / 16 beetle, 64 / 128 claims, 256+ reports) on the rising edge of its own `AttackModule(0x2726, 0x2)`.
+  The owner is the slot with Greninja's kind (0x30) nearest to it on its first frame. He takes the bit out each frame
+  (other bits kept) and adds 12.
+- What doesn't count: the clones' hits (their own MSC, which never writes bit 32), the skeleton's (bit 4), the fire
+  trails, Hydro Pump's water, the Parabeetle (source-scanned in the tests: only shuriken.c writes bit 32).
+- The existing rules hold: no gain while the clones are out (`gk_alive`), during the ability or the burnout, at KO
+  (0xB1 / 0xB2) or Entry (0x14F), or once full; capped at full. A fill outside the stance plays the "full" flash once (as
+  the held charge does); a fill while holding the stance plays no extra flash. Holding is still +1 a frame.
+- Limits: a frame hitting two fighters counts once; hits on back-to-back frames with no hitlag between them merge into
+  one; a hit on a non-fighter hurtbox counts; in a ditto a shuriken made right on top of the other Greninja may report
+  to him.
+
+**The shared smash charge 120 -> 300 frames** (`clones.c` `gk_smash_full()`, `weapons/clone.c` `cl_sm_full()`): it
+becomes usable 180 frames (3 s) later. The effect growth is spread over the new time and reaches its full look exactly at
+300: size `1 + 4 x c / 300` (his `gk_sm_size`, the clone's `cl_sm_size`), the dust / sparkle steps, the split clone's
+hold. The gauge / waveform word (New_Var 58, read by the exe's gkui feature on a 0 - 120 scale) is now
+`c x 120 / 300` (`gk_ui_full()`), so the waveform fills at the same pace as the charge without an exe change. Everything
+else about the shared charge (the flash and Wait at full, the next smash's auto release, the store emptied, KO clearing
+it) is unchanged.
+
+**Tests**:
+- `gekkouga_clones_test.py` `charge_tune_tests` (46 checks): the skeleton's 16 / 17 / 9 + 8 / 9 + 7 / 25; the gain, the
+  rising edge over hitlag, multi-hit, shields, the shuriken bit (other bits kept, attack + shuriken on one frame = +24),
+  the clones' / skeleton's hits ignored, the hold kept, the cap and its one flash, KO / Entry / ability / burnout; the
+  shuriken owner (a copy never reports, nothing in the first 3 frames, the other Greninja's slot); the source scan; the
+  smash charge still holding at 60 / 120 / 121 / 240 / 299 and full at 300, sizes 1 / 2 / 2.6 / 3 / 4 / 5 at 0 / 75 /
+  120 / 150 / 225 / 300, the clone's size equal to his, the split clone, the UI word 0 / 20 / 48 / 60 / 119 / 120. The
+  earlier tests now use `SMASH_FULL` / `UI_FULL`; `MSC.__call__` resets the VM's step guard per call.
+- Run over the built MSCs: 692 checks, 3 failures, the same 3 as on the baseline before the change (the user's original
+  animcmd isn't in this checkout: `ice_tests` and two tuning checks need it). The full `main()` / `package_tests` couldn't
+  run here (most earlier packages are gone from the scratch).
+- msc_stack_check 0 problems (his globals 127 <= 128; clone, shuriken, skeleton); `gekkouga_clone_cave_test` gkb20 393 /
+  0, diag 435 / 0 (the builder still gives gkb20 and its diag byte for byte); import_call_check 0. gekkouga.c regenerates
+  and compiles to the same bytes twice; firetrail / parabeetle unchanged.
+
+**Not confirmed in game**: everything; in particular that `AttackModule(0x2726)` reads as above from the fighter's and the
+shuriken's MSC, the shuriken's owner, and how 4 % a hit and the 300-frame smash charge feel.

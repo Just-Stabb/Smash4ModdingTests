@@ -59,6 +59,9 @@ def check(what, got, want):
 
 
 f2i, i2f = R.f2i, R.i2f
+SMASH_FULL = 300       # the shared smash charge's full (his gk_smash_full(); 120 from clones v3 to beetle safety v1, 300 from
+                       # charge tune v1: fighters/gekkouga/README.md "Charge tune v1")
+UI_FULL = 120          # the executable's waveform full (gekkouga_clone_cave.py UI_FULL): gk_ui scales the charge to it
 
 
 def fv(v):
@@ -91,6 +94,7 @@ class Game:
         self.line_tests = 0
         self.air_kind = 0          # aerial chain v1: ControlModule(0x10): the air attack the input asks for (1 n - 5 d)
         self.atk_hit = 0           # AttackModule(0x2727, kinds): what his attack hit since it started (2 hurtbox, 4 shield)
+        self.atk_now = 0           # charge tune v1: AttackModule(0x2726, kinds): what it hit this frame (new records)
         self.tap_jump = True       # smash tune v1: ControlModule(0x271C): his Tap Jump setting (the game's default on)
 
     def line_test(self):
@@ -226,6 +230,8 @@ class Game:
         if sid == 0x2E:                                       # AttackModule
             if a[0] == 0x2727:
                 return int(self.atk_hit & a[1] != 0)
+            if a[0] == 0x2726:
+                return int(self.atk_now & a[1] != 0)
             if a[0] == 0x2724:
                 self.log.append(('atk_clear',))
                 self.atk_hit = 0
@@ -253,6 +259,7 @@ class MSC:
         self.vm.game = self.game
 
     def __call__(self, name, *args):
+        self.vm.steps = 0          # the VM's runaway guard (2,000,000 steps) per top-level call, not over the test's life
         r = self.vm.call(self.fn[name], [a & 0xFFFFFFFF for a in args])
         return R.s32(r) if r is not None else None
 
@@ -303,9 +310,10 @@ def msc_tests(mscsb, src):
     # ---- the charge: accumulation, kept, threshold
     m = fresh(mscsb, src)
     g = m.game
-    check('constants: 300 / 840 (usmash spike v2 / trail dim v1: 14 s; 720 before) / 480 / gap 14 / smash full 120 (v3) / hitbox growth 5 (v4)',
+    check('constants: 300 / 840 (usmash spike v2 / trail dim v1: 14 s; 720 before) / 480 / gap 14 / smash full 120 (v3; '
+          'charge tune v1: %d) / hitbox growth 5 (v4)' % SMASH_FULL,
           (m('gk_lw_full'), m('gk_ability_frames'), m('gk_burnout_frames'), round(i2f(m('gk_gap') & 0xFFFFFFFF), 3),
-           m('gk_smash_full'), round(i2f(m('gk_smash_grow') & 0xFFFFFFFF), 3)), (300, 840, 480, 14.0, 120, 5.0))
+           m('gk_smash_full'), round(i2f(m('gk_smash_grow') & 0xFFFFFFFF), 3)), (300, 840, 480, 14.0, SMASH_FULL, 5.0))
     r = m('gk_lw_press')
     check('down special, not charged: the stance (status 0x155)', (r, g.status_req), (1, [(0x155, 1)]))
     g.status_req = []
@@ -538,11 +546,11 @@ def msc_tests(mscsb, src):
     g.status_req = []
     for _ in range(40):
         m('gk_sm_hold_tick')
-    check('v3: 30 + 40 frames: 70 (full is 120 now): not full, still holding', (m.g('gk_smash'), m('gk_sm_hold_loop', 1), g.status_req), (70, 0, []))
-    for _ in range(60):
+    check('v3: 30 + 40 frames: 70 (full is %d now): not full, still holding' % SMASH_FULL, (m.g('gk_smash'), m('gk_sm_hold_loop', 1), g.status_req), (70, 0, []))
+    for _ in range(SMASH_FULL - 70 + 60):
         m('gk_sm_hold_tick')
-    check('70 + 60 frames: capped at 120', m.g('gk_smash'), 120)
-    check('full while held: ready (flash), Wait, no attack', (m('gk_sm_hold_loop', 1), g.status_req, m.g('gk_smash')), (1, [(0, 0)], 120))
+    check('70 + %d frames: capped at %d' % (SMASH_FULL - 70 + 60, SMASH_FULL), m.g('gk_smash'), SMASH_FULL)
+    check('full while held: ready (flash), Wait, no attack', (m('gk_sm_hold_loop', 1), g.status_req, m.g('gk_smash')), (1, [(0, 0)], SMASH_FULL))
     g.status_req = []
     m.vm.g[4] = 0x2B
     m('gk_sm_start_main', 1)
@@ -631,22 +639,26 @@ def msc_tests(mscsb, src):
     check('v3: the resumed hold\'s first frame: its effects at once: sparkle, flash (over his feet), the sword killed and '
           'made again on both hands (25, 24)', [(x[1], x[2]) for x in fx],
           [(0x2710, 0x1000019), (0x2710, 0x1000010), (0x2723, 0x3300007), (0x2712, 0x3300007), (0x2712, 0x3300007)])
-    check('... the sword at the kept charge\'s size: 1 + 4 x 50 / 120 = 2.667 (aerial chain v1 package: the dust and sparkle '
-          'at their vanilla 1)', [x[4] for x in g4.log if x[0] == 'fxsize'], [1.0, 1.0, 2.667, 2.667])
+    sz = lambda v: round(1 + 4.0 * v / SMASH_FULL, 3)
+    check('... the sword at the kept charge\'s size: 1 + 4 x 50 / %d = %g (aerial chain v1 package: the dust and sparkle '
+          'at their vanilla 1)' % (SMASH_FULL, sz(50)), [x[4] for x in g4.log if x[0] == 'fxsize'], [1.0, 1.0, sz(50), sz(50)])
     g4.log = []
     for _ in range(69):
         m4('gk_sm_hold_tick')
     sizes = [x[4] for x in g4.log if x[0] == 'fxsize' and x[2] == 0x3300007]
-    check('v3: the sword made again every 10 frames (60 - 110, both hands: 12), growing (its last: 1 + 4 x 110 / 120 = 4.667)',
-          (len(sizes), sizes[-1], sizes == sorted(sizes)), (12, 4.667, True))
-    check('v3: 120: full -> ready, Wait; the next up smash releases at once', (m4('gk_sm_hold_loop', 4), m4.g('gk_smash')), (1, 120))
+    check('v3: the sword made again every 10 frames (60 - 110, both hands: 12), growing (its last: 1 + 4 x 110 / %d = %g)'
+          % (SMASH_FULL, sz(110)), (len(sizes), sizes[-1], sizes == sorted(sizes)), (12, sz(110), True))
+    for _ in range(SMASH_FULL - 120):
+        m4('gk_sm_hold_tick')
+    check('v3: %d: full -> ready, Wait; the next up smash releases at once' % SMASH_FULL, (m4('gk_sm_hold_loop', 4), m4.g('gk_smash')), (1, SMASH_FULL))
     m4('gk_sm_start_main', 2)
     check('... automatic (1: the stored full charge)', m4.g('gk_sm_auto'), 1)
     m4.game.status_req = []
     m4('gk_sm_start_loop', 2)
     check('... released (0x33): the shared store emptied (the chain carries the full charge)', (m4.game.status_req, m4.g('gk_smash')), ([(0x33, 1)], 0))
-    check('v3 effect size curve: 1 at 0, 3 at 60, 5 at 120 (linear)',
-          [round(i2f(m4('gk_sm_size', v) & 0xFFFFFFFF), 3) for v in (0, 30, 60, 120)], [1.0, 2.0, 3.0, 5.0])
+    check('v3 effect size curve: 1 at 0, 3 at half, 5 at full (%d; linear)' % SMASH_FULL,
+          [round(i2f(m4('gk_sm_size', v) & 0xFFFFFFFF), 3) for v in (0, SMASH_FULL // 4, SMASH_FULL // 2, SMASH_FULL)],
+          [1.0, 2.0, 3.0, 5.0])
     # down smash out of run: the same start status (0x2E), so the same rules
     m3 = fresh(mscsb, src)
     m3.game.held = {0}
@@ -1288,9 +1300,9 @@ def split_tests(mscsb, src):
           'effects): %s at the hold\'s start, then 30' % (c8,), (c8[0] == c8[1], ak_cmd(g, 1)[1], m('gk_bvi', 1, 10)),
           (True, 30, 30))
     ak_frame(m, g, st=0)
-    check('... released before full (31 frames of 120): no attack, Wait1; its charge kept (31)',
+    check('... released before full (31 frames of %d): no attack, Wait1; its charge kept (31)' % SMASH_FULL,
           (ak_cmd(g, 1)[0], m('gk_bvi', 1, 10)), (0, 31))
-    m('gk_bsi', 1, 10, 120)
+    m('gk_bsi', 1, 10, SMASH_FULL)
     ak_frame(m, g, st=0x2B, cmd=0x20)
     s0 = ak_cmd(g, 1)
     for _ in range(9):
@@ -2740,15 +2752,16 @@ def clone_free_tests(mscsb, src):
     def fx(op=None):
         return [(x[1], x[2], x[3], round(x[4], 3)) for x in g.log if x[0] == 'fxsize'] + \
             [('kill', x[2]) for x in g.log if x[0] == 'effect' and x[1] == 0x2723]
+    csz = lambda v: round(1 + 4.0 * v / SMASH_FULL, 3)         # charge tune v1: the size over the 300-frame charge
     g.log, g.calls2 = [], []
     chan(3 + 128, 0x62 + 1024 * 30 + (1 << 23))               # forward smash's hold, its charge 30
     m('cl_frame')
     check('clone fix v3: split, a forward smash hold (0x62) with its charge 30: the hold motion from 0 (not from 30), its '
           'old move\'s effects faded; its charge effects as his: dust (0x1000019, root, 1), sparkle at the sword (0x1000010, '
-          'its hand 0x7E8, 1), the water sword made again at the charge\'s size (1 + 4 x 30 / 120 = 2)',
+          'its hand 0x7E8, 1), the water sword made again at the charge\'s size (1 + 4 x 30 / %d = %g)' % (SMASH_FULL, csz(30)),
           ([c for c in g.calls2 if c[0] in ('fade', 'motion')][-2:], sorted(fx(), key=str)),
           ([('fade',), ('motion', 1, 0x62, 0.0, 1.0)],
-           sorted([(0x2710, 0x1000019, 0, 1.0), (0x2712, 0x1000010, 0x7E8, 1.0), (0x2712, 0x3300007, 0x7E8, 2.0),
+           sorted([(0x2710, 0x1000019, 0, 1.0), (0x2712, 0x1000010, 0x7E8, 1.0), (0x2712, 0x3300007, 0x7E8, csz(30)),
                    ('kill', 0x3300007)], key=str)))
     seen = []
     for v in (31, 32, 35, 35, 40):
@@ -2756,14 +2769,13 @@ def clone_free_tests(mscsb, src):
         chan(3 + 128, 0x62 + 1024 * v + (1 << 23))
         m('cl_frame')
         seen.append((v, sorted(fx(), key=str)))
-    check('... its charge growing: every 5 the dust and sparkle, every 10 the sword at the new size (40: 2.333); nothing '
-          'while it doesn\'t change (35 twice: frozen) or between',
-          seen, [(31, []), (32, []), (35, sorted([(0x2710, 0x1000019, 0, 1.0), (0x2712, 0x1000010, 0x7E8, 1.0)], key=str)),
+    check('... its charge growing: every 5 the dust and sparkle, every 10 the sword at the new size (40: %g); nothing '
+          'while it doesn\'t change (35 twice: frozen) or between' % csz(40), seen, [(31, []), (32, []), (35, sorted([(0x2710, 0x1000019, 0, 1.0), (0x2712, 0x1000010, 0x7E8, 1.0)], key=str)),
                  (35, []), (40, sorted([(0x2710, 0x1000019, 0, 1.0), (0x2712, 0x1000010, 0x7E8, 1.0),
-                                        (0x2712, 0x3300007, 0x7E8, 2.333), ('kill', 0x3300007)], key=str))])
+                                        (0x2712, 0x3300007, 0x7E8, csz(40)), ('kill', 0x3300007)], key=str))])
     for kind, t, spark in ((0x64, 'up', (0x2710, 0x1000010, 0, 1.0)), (0x67, 'down', (0x2710, 0x1000010, 0, 1.0))):
         g.log = []
-        chan(3 + 128, kind + 1024 * 120 + (1 << 20))
+        chan(3 + 128, kind + 1024 * SMASH_FULL + (1 << 20))
         m('cl_frame')
         check('... %s smash\'s hold (0x%X), full: the sparkle over it / at its feet (root), the sword at 5' % (t, kind),
               (spark in fx(), (0x2712, 0x3300007, 0x7E8, 5.0) in fx()), (True, True))
@@ -3259,7 +3271,7 @@ def aerial_chain_tests(mscsb, src):
     # ---- the smash charge's dust / sparkle at size 1 at every charge level; the water sword still the charge's size
     bad = []
     for t in (0x1, 0x2, 0x4):
-        for v in range(0, 121, 10):
+        for v in range(0, SMASH_FULL + 1, 10):
             g.log = []
             m('gk_sm_fx', t, v, 1)
             sz = [(x[2], x[4]) for x in g.log if x[0] == 'fxsize']
@@ -3268,7 +3280,8 @@ def aerial_chain_tests(mscsb, src):
             sw = [z for i_, z in sz if i_ == 0x3300007]
             if ds != [1.0, 1.0] or not sw or any(z != want_sw for z in sw):
                 bad.append((t, v, sz))
-    check('smash charge (forward / up / down, charge 0 - 120 every 10): the dust (0x1000019) and sparkle (0x1000010) at '
+    check('smash charge (forward / up / down, charge 0 - %d every 10): the dust (0x1000019) and sparkle (0x1000010) at '
+          % SMASH_FULL + 
           'size 1, the water sword at the charge\'s (1 - 5)', bad, [])
 
 
@@ -3874,17 +3887,17 @@ def skeleton_tests(mscsb, src):
     g.vars.update({0x0F000309: 1.0, 0x0F000307: 50.0, 0x0F000308: 20.0, 0x0F000304: 9.0})
     g.log = []
     run(m, 1)
-    check('skeleton hit (the executable: VAR_9 1, at VAR_7 / 8): v1.2: the impact sparks flipbook (0x3300018) there; 9 of 25: '
+    check('skeleton hit (the executable: VAR_9 1, at VAR_7 / 8): v1.2: the impact sparks flipbook (0x3300018) there; 9 of 17: '
           'still running',
           ([x[:5] for x in g.log if x[0] == 'effect'], g.vars.get(0x0F000305)), ([('effect', 3, 0x3300018, 50.0, 20.0)], 1.0))
     g.log = []
     run(m, 1)
     check('skeleton hit: no new hit: no spark', [x for x in g.log if x[0] == 'effect'], [])
-    g.vars.update({0x0F000309: 3.0, 0x0F000304: 25.0})
+    g.vars.update({0x0F000309: 3.0, 0x0F000304: 17.0})
     g.log = []
     x0, y0 = g.x, g.y
     run(m, 1)
-    check('skeleton at 0 HP (25 damage): smoked: phase 3, the smoke at its middle, motion 2 (no hitbox), no explosion',
+    check('skeleton at 0 HP (17 damage: charge tune v1, 25 before): smoked: phase 3, the smoke at its middle, motion 2 (no hitbox), no explosion',
           (g.vars.get(0x0F000305), [x[:5] for x in g.log if x[0] == 'effect' and x[1] != 0x2723],
            [x[:3] for x in g.log if x[0] == 'effect' and x[1] == 0x2723], [x for x in g.log if x[0] == 'motion']),
           (3.0, [('effect', 3, 0x3300018, 50.0, 20.0), ('effect', 3, 0x1000021, round(x0, 3), round(y0 + 14.0, 3))],
@@ -3977,7 +3990,7 @@ def skeleton_sound_tests(mscsb, src, out=None):
     inv3 = {v: k for k, v in sid3.items()}
     for _ in range(20):
         m3('sk_frame')
-    g3.vars[0x0F000304] = 30.0                    # its VAR_4: 30 damage (25 HP)
+    g3.vars[0x0F000304] = 30.0                    # its VAR_4: 30 damage (17 HP: charge tune v1; 25 before)
     g3.log = []
     m3('sk_frame')
     end = [(x[1], inv3.get(x[2] & 0xFFFFFFFF)) for x in g3.log if x[0] == 'snd']
@@ -4572,7 +4585,7 @@ def package_tests(out, pkg, base, base_diag, v1=None, earlier=()):
     if len(earlier) in (42, 44, 45, 46, 47, 48, 49, 50):   # beetle safety / radar v2: the exes (ice4), his / the beetle's MSC, dmg.flx; parabeetle v2: the exes (ice3, ccol) and his / the beetle's MSC; parabeetle v1: the exes (pbeetle), data (+ Sm4shCommand); usmash spike v2 / trail dim v1: the exes (ice2, bgrav) and data; ice detonation v1: the exes, data (+ Sm4shCommand); tuning v1: the exes (the gauge's ready state, the skeleton's bottom) and data; smash
         # tune v1: the exes (the half shield damage) and data
         want_top = ['INSTALL_TO_code', 'INSTALL_TO_data', 'README.txt', 'TEST_ONLY_INSTALL_TO_code']
-    if len(earlier) in (41, 43):   # clone moves v1, nair / fair v1: data only
+    if len(earlier) in (41, 43, 51):   # clone moves v1, nair / fair v1, charge tune v1: data only
         want_top = ['INSTALL_TO_data', 'README.txt']
     if len(earlier) == 40:   # round gauge v1.1: the panel file and the exes
         want_top = ['INSTALL_TO_code', 'INSTALL_TO_data', 'README.txt', 'TEST_ONLY_INSTALL_TO_code']
@@ -4631,7 +4644,7 @@ def package_tests(out, pkg, base, base_diag, v1=None, earlier=()):
                    z.read('INSTALL_TO_data/sound/config/soundlabeltable.bin') !=
                    z1.read('INSTALL_TO_data/sound/config/soundlabeltable.bin')), (True, True))
         if len(earlier) in (18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-                            43, 48, 49, 50):
+                            43, 48, 49, 50, 51):
             check('update: no Sm4shCommand (no script or slot changed)', [t for t in top if t.startswith('Sm4shCommand_v')], [])
         elif len(earlier) == 47:
             check('parabeetle v1: Sm4shCommand v1.7.30 (ParabeetleWait / Rise / Ridden in ModAnimNames.txt, with -> lines)',
@@ -5205,7 +5218,7 @@ def package_tests(out, pkg, base, base_diag, v1=None, earlier=()):
 
 def exe_members(base, base_diag, v4, skeleton=False, v14=False, v15=False, sk12=False, b2=False, gkb5=False, gkb6=False,
                 gkb7=False, gkb8=False, gkb9=False, gkb10=False, gkb11=False, gkb12=False, gkb13=False, gkb14=False,
-                gkb15=False, gkb16=False, gkb17=False, gkb18=False, gkb19=False):
+                gkb15=False, gkb16=False, gkb17=False, gkb18=False, gkb19=False, gkb20=False):
     """(member, base, diag, features): v4+ ships the safe release exe and a TEST_ONLY exe per variant; skeleton v1 the
     release and TEST_ONLY A_release (as the burn packages)"""
     import gekkouga_clone_cave as C
@@ -5243,6 +5256,9 @@ def exe_members(base, base_diag, v4, skeleton=False, v14=False, v15=False, sk12=
             or gkb14 or gkb15 or gkb16 or gkb17 or gkb18 else set()   # (UI radar / waveform v1's gkb19)
         drop |= {'ice4'} if sk12 or b2 or gkb5 or gkb6 or gkb7 or gkb8 or gkb9 or gkb10 or gkb11 or gkb12 or gkb13 \
             or gkb14 or gkb15 or gkb16 or gkb17 or gkb18 or gkb19 else set()   # (beetle safety / radar v2's gkb20)
+        drop |= {'ktrail'} if sk12 or b2 or gkb5 or gkb6 or gkb7 or gkb8 or gkb9 or gkb10 or gkb11 or gkb12 or gkb13 \
+            or gkb14 or gkb15 or gkb16 or gkb17 or gkb18 or gkb19 or gkb20 else set()   # (Corrin trail v1's gkb21: beetle
+        # safety's gkb20 is the newest Greninja package exe; charge tune v1 ships none)
         variants = C.VARIANTS if not (sk12 or b2 or gkb5 or gkb6 or gkb7) else \
             C.VARIANTS + (('G_pose', (C.RELEASE - {'sway'}) | {'pose'}),)       # (up to v1.5: + G_pose)
         return [('INSTALL_TO_code/cross_f.rpx', base, False, C.RELEASE - drop)] + \
@@ -5282,7 +5298,7 @@ def tool_tests(out, base, base_diag, pkg, v4=False, earlier=()):
                                                 len(earlier) in (34, 35), len(earlier) in (36, 37, 38, 39),
                                                 len(earlier) in (40, 41), len(earlier) in (42, 43), len(earlier) == 44,
                                                 len(earlier) == 45, len(earlier) == 46, len(earlier) == 47,
-                                                len(earlier) == 48, len(earlier) == 49):
+                                                len(earlier) == 48, len(earlier) == 49, len(earlier) in (50, 51)):
             if not b:
                 continue
             p = os.path.join(td, 'x.rpx')
@@ -5745,9 +5761,300 @@ PB_SRC_DIR = None
 UI_SRC_DIR = None                         # UI radar / waveform v1: the user's radar.webp / parabeetle_icon.webp (--ui-src=)
 
 
+def charge_tune_tests(mscsb, src, sk_mscsb, sk_src, sh_mscsb, sh_src, cl_mscsb, cl_src):
+    """charge tune v1 (README "Charge tune v1"): the skeleton's HP 17; his landed hits charge the down special (12 frames =
+    4 % a hit: his attack's new hurtbox hits, his own shuriken's; not shields, not the clones' / skeleton's; capped; the
+    ability / burnout / KO rules); the shared smash charge full at 300 (was 120), its effects, the clones' and the panel's
+    waveform over the 300"""
+    VAR30 = 0x0F00031E
+    FLASH = 0x1000069
+    # ---- 1. the skeleton's HP: 17
+    k = MSC(sk_mscsb, sk_src)
+    check('charge tune v1: the skeleton\'s HP (sk_hp) 17 (the user; 25 before)', round(i2f(k('sk_hp') & 0xFFFFFFFF), 3), 17.0)
+
+    def skel(dmg_steps):
+        k = MSC(sk_mscsb, sk_src)
+        kg = k.game
+        kg.floors = [(-1000.0, 1000.0, 10.0)]
+        kg.x, kg.y = 0.0, 0.0
+        kg.vars.update({0x0F000300: 3.0, 0x0F000301: 40.0, 0x0F000302: 10.0, 0x0F000303: -1.0})
+        for _ in range(5):
+            k('sk_frame')
+        phases = []
+        hits = 0
+        for d in dmg_steps:
+            hits += 1
+            kg.vars.update({0x0F000309: float(hits), 0x0F000307: 40.0, 0x0F000308: 20.0,
+                            0x0F000304: kg.vars.get(0x0F000304, 0.0) + d})
+            k('sk_frame')
+            phases.append(kg.vars.get(0x0F000305))
+        return phases
+    check('charge tune v1: the skeleton at 16 damage (one short of 17) still runs (phase 1); 17 (16 + 1) smokes it (phase 3: '
+          'the puff, no hitbox)', skel([16.0, 1.0]), [1.0, 3.0])
+    check('... 9 + 8 = 17 (two hits): smoked at the second; 9 + 7 = 16: still running', (skel([9.0, 8.0]), skel([9.0, 7.0])),
+          ([1.0, 3.0], [1.0, 1.0]))
+    check('... 25 damage in one hit (the old HP): smoked at once', skel([25.0]), [3.0])
+    # ---- 2. his hits charge the down special
+    m = fresh(mscsb, src)
+    g = m.game
+    full = m('gk_lw_full')
+    gain = m('gk_lw_hit_gain')
+    check('charge tune v1: a hit adds gk_lw_hit_gain() = 12 frames of the down special\'s 300-frame charge (4 %)',
+          (gain, full, 100.0 * gain / full), (12, 300, 4.0))
+
+    def step(st=0, now=0, beat=0.0):
+        g.atk_now = now
+        g.vars[VAR30] = beat
+        g.log = []
+        g.press = set()
+        m.vm.g[4] = st
+        m('gekkouga_frame')
+        return m.g('gk_lw_charge')
+    step()
+    seq = [step(now=2), step(now=2), step(now=2), step(now=2), step(now=0), step(now=2), step(now=0)]
+    check('his attack lands (AttackModule 0x2726 kind 2: a hurtbox this frame): + 12; still on through his hitlag (3 more '
+          'frames): counted once; off a frame, on again (a multi-hit move\'s next hit): + 12', seq, [12, 12, 12, 12, 12, 24, 24])
+    check('... the gauge follows (VAR_19 1000 + charge x 100 / 300: 1008)', g.vars.get(0x0F000313), 1008.0)
+    seq = [step(now=4), step(now=0), step(now=4)]
+    check('a shield hit (kind 4 only): nothing', seq, [24, 24, 24])
+    seq = [step(now=6), step(now=0)]
+    check('... a frame with a hurtbox and a shield hit (kinds 2 | 4): + 12 (once)', seq, [36, 36])
+    c0 = step(beat=32.0)
+    check('his own shuriken landed (bit 32 in his VAR_30, weapons/shuriken.c sh_hit): + 12, the bit taken out',
+          (c0, g.vars.get(VAR30)), (48, 0.0))
+    c1 = step(beat=32.0 + 4 + 8 + 64)
+    check('... with other bits in VAR_30 (the skeleton\'s 4, the beetle\'s 8, a claim 64): + 12, only bit 32 taken out (the '
+          'skeleton / beetle heartbeats take theirs first)', (c1, g.vars.get(VAR30)), (60, 64.0))
+    c2 = step(now=2, beat=32.0)
+    check('his attack and his shuriken on the same frame: + 24', c2, 84)
+    step()
+    # the clones' hits: the executable's VAR_22 (a clone's hit landed): nothing; the skeleton's: only its heartbeat bit 4
+    g.vars[0x0F000316] = 1.0
+    c3 = step()
+    c4 = step(beat=4.0)
+    g.vars[0x0F000316] = 0.0
+    check('a clone\'s hit (the executable\'s VAR_22 = 1) and the skeleton\'s heartbeat (bit 4): nothing', (c3, c4), (84, 84))
+    # the hold still +1 a frame, hits on top
+    m.vm.g[4] = 0x155
+    for _ in range(10):
+        m('gk_lw_tick')
+    check('the down special\'s hold unchanged (1 a frame: 84 + 10 = 94)', m.g('gk_lw_charge'), 94)
+    # the cap and the flash
+    m.setg('gk_lw_charge', 295)
+    c5 = step(now=2)
+    fl = [x for x in g.log if x[0] == 'effect' and x[2] == FLASH]
+    check('the cap: 295 + 12 -> 300 (full: ready), the stance\'s full-charge star flash (0x1000069) once',
+          (c5, len(fl), int(g.vars.get(0x0F000314)) & 8), (300, 1, 8))
+    step()
+    c6 = step(now=2)
+    check('... full: more hits add nothing, no flash again', (c6, [x for x in g.log if x[0] == 'effect' and x[2] == FLASH]), (300, []))
+    m.setg('gk_lw_charge', 290)
+    step()
+    c7 = step(st=0x155, now=2)
+    check('... filled in the stance (a shuriken hit while holding): capped, no flash of its own (the stance\'s loop gives it)',
+          (c7, [x for x in g.log if x[0] == 'effect' and x[2] == FLASH]), (300, []))
+    # the KO / Entry reset
+    m.setg('gk_lw_charge', 150)
+    step()
+    c8 = step(st=0xB1, now=2)
+    c9 = step(st=0xB2, beat=32.0)
+    check('a KO (0xB1 / 0xB2): the charge 0 and a hit then adds nothing (the bit still taken out)', (c8, c9, g.vars.get(VAR30)),
+          (0, 0, 0.0))
+    step(st=0x14F, now=2)
+    check('the match\'s Entry (0x14F): 0, nothing added', m.g('gk_lw_charge'), 0)
+    step()
+    check('... back in play: a hit adds 12 again', step(now=2), 12)
+    # the ability, the burnout: nothing
+    m = fresh(mscsb, src)
+    g = m.game
+    m.setg('gk_lw_charge', 300)
+    m('gk_lw_press')
+    frames(m, 5)
+    ch = []
+    for t in range(6):
+        g.atk_now = 2 if t % 2 == 0 else 0
+        g.vars[VAR30] = float(m.g('gk_alive') & g.beat) + (32.0 if t == 1 else 0.0)
+        m.vm.g[4] = 0
+        m('gekkouga_frame')
+        ch.append(m.g('gk_lw_charge'))
+    check('the ability running (clones out): hits add nothing (the charge used: 0)', (m.g('gk_ability') > 0, m.g('gk_alive'), ch),
+          (True, 3, [0] * 6))
+    m.setg('gk_ability', 1)
+    frames(m, 1)
+    g.atk_now = 0
+    frames(m, 1)
+    ch = []
+    for t in range(6):
+        g.atk_now = 2 if t % 2 == 0 else 0
+        frames(m, 1)
+        ch.append(m.g('gk_lw_charge'))
+    check('the burnout: hits add nothing', (m.g('gk_burnout') > 0, ch), (True, [0] * 6))
+    m.setg('gk_burnout', 1)
+    frames(m, 1)
+    g.atk_now = 0
+    frames(m, 1)
+    g.atk_now = 2
+    frames(m, 1)
+    check('... after it: a hit adds 12', (m.g('gk_burnout'), m.g('gk_lw_charge')), (0, 12))
+    # his own shuriken's report (weapons/shuriken.c): its owner the nearest Greninja at its first frame
+    def shur(copy_wait=0, own_slot=2):
+        sm = MSC(sh_mscsb, sh_src)
+        sg = sm.game
+        sh = {}
+        for s_ in range(1, 9):
+            sh[0x0F0000A0 + 8 * (s_ + 2) + 5] = -1.0
+            sh[0x0F000340 + 8 * (s_ - 1) + 6] = 0.0
+        sh[0x0F0000A0 + 8 * (1 + 2) + 5] = 3.0                  # slot 1: Mario, right at its hand
+        sh[0x0F0000A0 + 8 * (2 + 2) + 5] = 48.0                 # slot 2: Greninja (0x30), 3 away
+        sh[0x0F0000A0 + 8 * (3 + 2) + 5] = 48.0                 # slot 3: another Greninja, 60 away
+        pos = {1: (3.0, 18.0), 2: (0.0, 10.0), 3: (60.0, 10.0)}
+        if own_slot == 3:
+            pos = {1: (3.0, 18.0), 2: (60.0, 10.0), 3: (0.0, 10.0)}
+        for s_, (x, y) in pos.items():
+            sh[0x0F000020 + 4 * (s_ - 1)], sh[0x0F000020 + 4 * (s_ - 1) + 1] = x, y
+        if copy_wait:
+            sh[0x0F000340 + 8 + 7] = 4747003.0 + 512 * copy_wait
+            sh[0x0F000340 + 8 + 0], sh[0x0F000340 + 8 + 1] = -14.0, 10.0
+
+        def sysf(sid, a, old=sg.sys):
+            if sid == 0x17 and a[0] == 0 and a[1] in sh:
+                return f2i(sh[a[1]])
+            if sid == 0x16 and a[0] == 0 and a[2] in sh:
+                sh[a[2]] = fv(a[1])
+                return 0
+            return old(sid, a)
+        sg.sys = sysf
+        sg.x, sg.y = 3.0, 18.0
+        return sm, sg, sh
+
+    def shoot(sm, sg, sh, hits, own=2):
+        out_ = []
+        for h in hits:
+            sg.atk_now = h
+            sm.vm.g[4] = 2
+            sm('sh_frame')
+            out_.append(int(sh[0x0F000340 + 8 * (own - 1) + 6]))
+            sh[0x0F000340 + 8 * (own - 1) + 6] = 0.0 if out_[-1] & 32 else sh[0x0F000340 + 8 * (own - 1) + 6]
+        return out_
+    sm, sg, sh = shur()
+    sm.vm.g[4] = 0
+    for _ in range(5):
+        sm('sh_frame')                                     # his hold: made at his hand, held
+    check('his shuriken: its owner the nearest Greninja at its first frame (slot 2, 3 away; not Mario in slot 1, nearer; '
+          'not slot 3\'s Greninja); not a copy', (sm.g('sh_own'), sm.g('sh_clone')), (2, 0))
+    r = shoot(sm, sg, sh, [0, 2, 2, 2, 0, 2, 0, 4, 0, 6])
+    check('... shot: each new hurtbox hit (0x2726 kind 2, its rising edge) puts bit 32 in its owner\'s VAR_30 once; held '
+          'over its hitlag once; a multi-hit\'s next hit again; a shield hit (4) not; hurtbox + shield (6) once',
+          r, [0, 32, 0, 0, 0, 32, 0, 0, 0, 32])
+    check('... nothing in the other Greninja\'s VAR_30', sh[0x0F000340 + 8 * 2 + 6], 0.0)
+    sm, sg, sh = shur(own_slot=3)
+    sm.vm.g[4] = 0
+    for _ in range(5):
+        sm('sh_frame')
+    check('... the other Greninja\'s (slot 3 at its hand): its owner slot 3, reported there',
+          (sm.g('sh_own'), shoot(sm, sg, sh, [2], own=3), sh[0x0F000340 + 8 + 6]), (3, [32], 0.0))
+    sm, sg, sh = shur(copy_wait=1)
+    sm.vm.g[4] = 0
+    sm('sh_frame')
+    r = shoot(sm, sg, sh, [0, 0, 0, 2, 0, 2])
+    check('a clone\'s copy (claimed: sh_clone 1, claim bit 64): its hits never put bit 32 in his VAR_30 (a clone\'s hit)',
+          (sm.g('sh_clone'), [v & (64 + 32) for v in r]), (1, [64] * 6))
+    sm, sg, sh = shur()
+    r = shoot(sm, sg, sh, [2, 0, 2, 0, 2])
+    check('... nor anything in its first 3 frames (a copy\'s claim window): its 5th frame\'s hit reports', r, [0, 0, 0, 0, 32])
+    # the clone article and the skeleton never write bit 32 into his VAR_30
+    for nm, path in (('clone.c', cl_src), ('skeleton.c', sk_src), ('parabeetle.c', os.path.join(os.path.dirname(sk_src), 'parabeetle.c')),
+                     ('firetrail.c', os.path.join(os.path.dirname(sk_src), 'firetrail.c'))):
+        code = re.sub(r'//[^\n]*', '', open(path).read())
+        check('charge tune v1: %s never writes bit 32 (0x20) into an owner\'s VAR_30 (its hits are not his: only his '
+              'shuriken reports)' % nm, re.findall(r'beat \+ (?:0x20|32)\b', code), [])
+    code = re.sub(r'//[^\n]*', '', open(sh_src).read())
+    check('... shuriken.c: one write of bit 32 (sh_hit)', len(re.findall(r'beat \+ 0x20\b', code)), 1)
+    # ---- 3. the shared smash charge: full at 300 (3 s more), the effects over the 300
+    m = fresh(mscsb, src)
+    g = m.game
+    FULLS = m('gk_smash_full')
+    check('charge tune v1: the shared smash charge full at 300 frames (120 + 180: 3 s more)', FULLS, 120 + 180)
+    g.held = {0}
+    g.flags.add(0x2100001B)
+    m.vm.g[4] = 0x2B
+    m('gk_sm_start_main', 1)
+    m('gk_sm_start_loop', 1)
+    m.vm.g[4] = 0x2C
+    g.status_req = []
+    at = {}
+    for t in range(1, 301):
+        m('gk_sm_hold_tick')
+        if t in (60, 120, 121, 240, 299, 300):
+            g.log = []
+            at[t] = (m.g('gk_smash'), m('gk_sm_hold_loop', 1), list(g.status_req),
+                     [x[2] for x in g.log if x[0] == 'effect' and x[1] == 0x2710 and x[2] == FLASH])
+            g.status_req = []
+            if at[t][1]:
+                break
+    check('a forward smash held from 0: still charging (no status, no flash) at 60 (Smash 4\'s own hold), 120 (the old full), '
+          '121, 240 and 299', [at[t] for t in (60, 120, 121, 240, 299)],
+          [(60, 0, [], []), (120, 0, [], []), (121, 0, [], []), (240, 0, [], []), (299, 0, [], [])])
+    check('... 300: full: the star flash, Wait (no attack): ready', at[300], (300, 1, [(0, 0)], [FLASH]))
+    m.vm.g[4] = 0x31
+    m('gk_sm_start_main', 2)
+    g.held = set()
+    g.status_req = []
+    m('gk_sm_start_loop', 2)
+    check('... the next smash (up, not even held) releases on its own at its hold point (automatic 1), the store emptied',
+          (g.status_req, m.g('gk_smash')), ([(0x33, 1)], 0))
+    m = fresh(mscsb, src)
+    m.setg('gk_smash', 120)
+    m.vm.g[4] = 0x2B
+    m('gk_sm_start_main', 1)
+    check('a stored 120 (the old full) is no longer automatic', m.g('gk_sm_auto'), 0)
+    sz = [round(i2f(m('gk_sm_size', v) & 0xFFFFFFFF), 3) for v in (0, 75, 120, 150, 225, 300)]
+    check('the hold\'s effect size over the 300: 1 / 2 / 2.6 / 3 / 4 / 5 at 0 / 75 / 120 / 150 / 225 / 300 (at the old full '
+          '120: 2.6, was 5)', sz, [1.0, 2.0, 2.6, 3.0, 4.0, 5.0])
+    m.game.log = []
+    m('gk_sm_fx', 1, 120, 1)
+    check('... the water sword drawn at 120: 2.6; the dust / sparkle 1', sorted(x[4] for x in m.game.log if x[0] == 'fxsize'),
+          [1.0, 1.0, 2.6])
+    c = MSC(cl_mscsb, cl_src)
+    check('the clones\' hold effects (cl_sm_size) = his (gk_sm_size) at every charge 0 - 300, full at cl_sm_full() 300',
+          ([v for v in range(0, 301, 5) if round(i2f(c('cl_sm_size', v) & 0xFFFFFFFF), 4) !=
+            round(i2f(m('gk_sm_size', v) & 0xFFFFFFFF), 4)], c('cl_sm_full')), ([], 300))
+    # the split clones' own store
+    m = fresh(mscsb, src)
+    vals = []
+    m('gk_bsi', 1, 10, 0)
+    for t in range(1, 321):
+        v0 = m('gk_bvi', 1, 10)
+        m('gk_bsi', 1, 10, min(v0 + 1, FULLS))       # (gk_fsmh's step, without its idle side effects)
+    m('gk_bsi', 1, 10, 0)
+    for t in range(310):
+        m('gk_fsmh', 1, 1)
+        if t + 1 in (120, 299, 300, 310):
+            vals.append(m('gk_bvi', 1, 10))
+    check('a split clone\'s own hold (gk_fsmh): 120, 299, 300, then capped at 300', vals, [120, 299, 300, 300])
+    # the panel's waveform word: the charge scaled to the executable's 0 - 120
+    m = fresh(mscsb, src)
+    g = m.game
+    ws = []
+    for v in (0, 50, 120, 150, 299, 300):
+        m.setg('gk_smash', v)
+        m('gk_ui')
+        ws.append(g.vars.get(0x0F000380 + 58))
+    check('the panel word (New_Var 58): the charge x 120 / 300 (the executable\'s full 120 only at 300; its 6 levels change '
+          'every 50 frames: 0 / 50 / 120 / 150 / 299 / 300 -> 0 / 20 / 48 / 60 / 119 / 120)', ws,
+          [0.0, 20.0, 48.0, 60.0, 119.0, 120.0])
+    lv = [min(int(w) * 6 // 120, 5) for w in ws[:5]]
+    check('... the waveform\'s amplitude level (charge x 6 / 120 on the word) = charge x 6 / 300', lv,
+          [v * 6 // 300 for v in (0, 50, 120, 150, 299)])
+    m.setg('gk_smash', 250)
+    frames(m, 1, 0xB1)
+    check('a KO clears the stored smash charge (250 -> 0) and the word', (m.g('gk_smash'), g.vars.get(0x0F000380 + 58)), (0, 0.0))
+
+
 def ui_msc_tests(mscsb, src):
     """UI radar / waveform v1 (README "UI radar / waveform v1"): his MSC's gk_ui every frame: New_Var 58 = the Parabeetle's
-    cooldown left x 1000 + the smash charge (0 - 120); a KO / reset clears both (the panel follows); the shuriken copies'
+    cooldown left x 1000 + the smash charge (0 - 120: charge tune v1, the charge's 0 - 300 scaled to it); a KO / reset clears
+    both (the panel follows); the shuriken copies'
     bits and frames packed into 57 (58 freed) with their 3-frame window as before"""
     import gekkouga_clone_cave as C
     NV58 = 0x0F000380 + 58
@@ -5758,26 +6065,27 @@ def ui_msc_tests(mscsb, src):
           C.UI_VAR == NV58), (g.vars.get(NV58), C.UI_VAR), (0.0, NV58))
     m.setg('gk_smash', 70)
     frames(m, 1)
-    check('UI v1 MSC: the smash charge 70 -> 70', g.vars.get(NV58), 70.0)
+    u70 = float(70 * UI_FULL // SMASH_FULL)
+    check('UI v1 MSC: the smash charge 70 -> %g (charge tune v1: x %d / %d)' % (u70, UI_FULL, SMASH_FULL), g.vars.get(NV58), u70)
     m.setg('gk_pb_cd', m('gk_pb_cooldown'))
     ws = []
     for _ in range(3):
         frames(m, 1)
         ws.append(g.vars.get(NV58))
     check('UI v1 MSC: a Parabeetle out (its 450-frame cooldown): 1000 x the frames left + the charge, counting down with it',
-          ws, [449070.0, 448070.0, 447070.0])
+          ws, [449000.0 + u70, 448000.0 + u70, 447000.0 + u70])
     m.setg('gk_pb_cd', 1)
     frames(m, 1)
-    check('UI v1 MSC: the cooldown over: back to the charge alone (the beetle icon back, the normal spin)', g.vars.get(NV58), 70.0)
-    m.setg('gk_smash', 120)
+    check('UI v1 MSC: the cooldown over: back to the charge alone (the beetle icon back, the normal spin)', g.vars.get(NV58), u70)
+    m.setg('gk_smash', SMASH_FULL)
     m.setg('gk_pb_cd', 200)
     frames(m, 1)
-    check('UI v1 MSC: full (120) and a cooldown together', g.vars.get(NV58), 199120.0)
+    check('UI v1 MSC: full (%d -> the executable\'s %d) and a cooldown together' % (SMASH_FULL, UI_FULL), g.vars.get(NV58), 199000.0 + UI_FULL)
     m.setg('gk_smash', 500)
     m.setg('gk_pb_cd', 0)
     frames(m, 1)
-    check('UI v1 MSC: a charge over full clamped to 120', g.vars.get(NV58), 120.0)
-    m.setg('gk_smash', 120)
+    check('UI v1 MSC: a charge over full clamped to %d' % UI_FULL, g.vars.get(NV58), float(UI_FULL))
+    m.setg('gk_smash', SMASH_FULL)
     m.setg('gk_pb_cd', 300)
     frames(m, 1, 0xB1)
     check('UI v1 MSC: a KO (0xB1): the charge and the cooldown 0 (as the gameplay: gk_smash = 0, gk_pb_clear), the word 0 '
@@ -5795,15 +6103,16 @@ def ui_msc_tests(mscsb, src):
     # the hold grows the charge: the word follows it frame by frame
     m = fresh(mscsb, src)
     g = m.game
-    m.setg('gk_smash', 117)
+    m.setg('gk_smash', SMASH_FULL - 3)
     ws = []
     for _ in range(4):
         m.vm.g[4] = 0x2C
         m('gk_sm_hold_tick')
         m('gk_ui')
         ws.append(g.vars.get(NV58))
-    check('UI v1 MSC: a smash held: the word follows the charge each frame up to full (118, 119, 120, 120)', ws,
-          [118.0, 119.0, 120.0, 120.0])
+    want = [float(min(v, SMASH_FULL) * UI_FULL // SMASH_FULL) for v in range(SMASH_FULL - 2, SMASH_FULL + 2)]
+    check('UI v1 MSC: a smash held: the word follows the charge each frame up to full (%s; the executable\'s full %d only '
+          'at the charge\'s full)' % (want, UI_FULL), ws, want)
     # the shuriken copies: bits + 4 x frames in 57, their 3-frame window as before; 58 untouched
     m = fresh(mscsb, src)
     g = m.game
@@ -6732,7 +7041,7 @@ def main():
     a = [x for x in sys.argv[1:] if not x.startswith('--v') and not x.startswith('--fx=') and not x.startswith('--gauge-')
          and not x.startswith('--ice-clip=') and not x.startswith('--pb-src=') and not x.startswith('--ui-src=')]
     earlier = [x[len('--v%s=' % k):] for k in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '91', '10', '11', '12', '13', 'b1',
-                                               'b11', 'b12', 's1', '14', '15', 's12', 'b2', 'b21', 'b22', 'b23', 'ac', 's13', 'cf', 'ft', 's14', 's15', 's16', 'tc', 'bt', 's17', 'ak', 'ca', 'rg', 'cf3', 'ff', 'rg11', 'cm', 'tu', 'nr', 'st', 'id', 'ut', 'pb', 'pb2', 'ui') for x in sys.argv[1:]
+                                               'b11', 'b12', 's1', '14', '15', 's12', 'b2', 'b21', 'b22', 'b23', 'ac', 's13', 'cf', 'ft', 's14', 's15', 's16', 'tc', 'bt', 's17', 'ak', 'ca', 'rg', 'cf3', 'ff', 'rg11', 'cm', 'tu', 'nr', 'st', 'id', 'ut', 'pb', 'pb2', 'ui', 'bs') for x in sys.argv[1:]
                if x.startswith('--v%s=' % k)]
     v1 = None
     out, pkg, user, base = a[0], a[1], a[2], a[3]
@@ -6762,6 +7071,11 @@ def main():
         parabeetle_data_tests(out)
         parabeetle_side_tests(os.path.join(msc, 'gekkouga.mscsb'), os.path.join(ROOT, 'fighters', 'gekkouga', 'gekkouga.c'))
         parabeetle_tests(os.path.join(msc, 'parabeetle', 'parabeetle.mscsb'), GB.PARABEETLE_MSC)
+    if len(earlier) >= 51:
+        charge_tune_tests(os.path.join(msc, 'gekkouga.mscsb'), os.path.join(ROOT, 'fighters', 'gekkouga', 'gekkouga.c'),
+                          os.path.join(msc, 'skeleton', 'skeleton.mscsb'), GB.SKELETON_MSC,
+                          os.path.join(msc, 'shuriken', 'shuriken.mscsb'), GB.SHURIKEN_MSC,
+                          os.path.join(msc, 'clone', 'clone.mscsb'), GB.CLONE_MSC)
     if len(earlier) >= 50:
         lw_air_tests(os.path.join(msc, 'gekkouga.mscsb'), os.path.join(ROOT, 'fighters', 'gekkouga', 'gekkouga.c'))
         beetle_safety_tests(os.path.join(msc, 'parabeetle', 'parabeetle.mscsb'), GB.PARABEETLE_MSC)

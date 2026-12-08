@@ -1066,8 +1066,9 @@ void cl_moves()
 
 // ---- clone fix v3 (the user: "after using the clone kick and landing, clones don't have some of their effects show (ex.
 // smash attack charging/release)"): his smash holds' effects are drawn by his MSC on him (clones.c gk_sm_fx; their effect
-// scripts loop, so the clone has none). Split, the clone's hold command carries its own charge (0 - 120, in the start
-// frame's place: a hold starts at 0) and it draws them itself as his: every 5 of its charge the dust (0x1000019) and
+// scripts loop, so the clone has none). Split, the clone's hold command carries its own charge (0 - his gk_smash_full(),
+// 300 since charge tune v1, in the start frame's place: a hold starts at 0) and it draws them itself as his: every 5 of
+// its charge the dust (0x1000019) and
 // sparkle (0x1000010: at the sword / over it / at its feet) at size 1, every 10 the water sword (0x3300007) made again at
 // the charge's size (1 at 0 to 5 at full: gk_sm_size); its joints as its scripts' (his hands 24 / 25: 0x7E8, the root 0)
 int cl_sm_hold_type(int kind)
@@ -1088,7 +1089,8 @@ int cl_sm_hold_type(int kind)
 }
 
 int cl_hand() { return 0x7e8; }
-float cl_sm_size(int v) { return 1.0f + 4.0f * (float)v / 120.0f; }   // (clones.c gk_sm_size: gk_smash_fx_max 5, full 120)
+int cl_sm_full() { return 300; }          // charge tune v1: his gk_smash_full() (120 before): the hold's effects grow over it
+float cl_sm_size(int v) { return 1.0f + 4.0f * (float)v / (float)cl_sm_full(); }   // (clones.c gk_sm_size: gk_smash_fx_max 5)
 
 void cl_sm_fx(int t, int v, int first)
 {

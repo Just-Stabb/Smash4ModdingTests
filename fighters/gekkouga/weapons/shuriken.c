@@ -854,8 +854,11 @@ float sh_ly;
 int sh_rep;            // ... a report waiting (1 first set, 2 set again)
 float sh_rx;           // ... its place minus the clone's, at that set
 float sh_ry;
+int sh_own;            // charge tune v1: its owner's slot (1 - 8) for the hit report (0 not looked for yet; 9 none)
+int sh_hit_was;        // ... its "hit a hurtbox this frame" (AttackModule 0x2726 kind 2) last frame
 
 int sh_fix_frames() { return 8; }
+int sh_kind_greninja() { return 0x30; }   // charge tune v1: his fighter kind (the slots' kind variable)
 
 float sh_shared(int slot, int k)
 {
@@ -976,6 +979,61 @@ void sh_set(float x, float y, int kind)
     sh_report();
 }
 
+// charge tune v1 (fighters/gekkouga/README.md "Charge tune v1"; the user: "make his clone charge slightly with each hit he
+// does", his own projectiles included): its owner is the nearest Greninja (the slots' kind variable 0x30) on its first
+// frame (it is made at his hand); each new hit of its own on a hurtbox (AttackModule 0x2726 kind 2, on its rising edge: a
+// shield, kind 4, isn't counted) puts bit 32 in his VAR_30 (SLOTn_SHARED_6), which his MSC takes out every frame and turns
+// into a charge gain (clones.c gk_lw_hits). A clone's copy (sh_clone) never reports, nor anything in its first 3 frames
+// (a copy's claim window)
+int sh_owner()
+{
+    int s;
+    int best;
+    float d;
+    float bd;
+    best = 9;
+    bd = 1000000.0f;
+    s = 1;
+    while (s <= 8)
+    {
+        if ((int)(WorkModuleF(0, 0x0f0000a0 + 8 * (s + 2) + 5) + 0.5f) == sh_kind_greninja())
+        {
+            d = sh_abs(sh_slot_pos(s, 0) - PostureModuleF(0x1)) + sh_abs(sh_slot_pos(s, 1) - PostureModuleF(0x2));
+            if (d < bd)
+            {
+                bd = d;
+                best = s;
+            }
+        }
+        s += 1;
+    }
+    return best;
+}
+
+void sh_hit()
+{
+    int now;
+    int beat;
+    if (sh_own == 0)
+    {
+        sh_own = sh_owner();
+    }
+    now = 0;
+    if (AttackModule(0x2726, 0x2))
+    {
+        now = 0x1;
+    }
+    if (now && sh_hit_was == 0 && sh_clone == 0 && sh_t > 3 && sh_own >= 1 && sh_own <= 8)
+    {
+        beat = (int)(sh_shared(sh_own, 6) + 0.5f);
+        if ((beat & 0x20) == 0)
+        {
+            WorkModule(0, (float)(beat + 0x20) + 0, 0x0f000340 + 8 * (sh_own - 1) + 6);
+        }
+    }
+    sh_hit_was = now;
+}
+
 void sh_frame()
 {
     float x;
@@ -987,6 +1045,7 @@ void sh_frame()
     {
         sh_claim();
     }
+    sh_hit();
     if (sh_rep != 0)
     {
         sh_report();

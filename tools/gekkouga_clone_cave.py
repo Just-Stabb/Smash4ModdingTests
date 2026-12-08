@@ -503,7 +503,9 @@ def sk_verts(feats):
     if 'skbot' in feats:                # tuning v1 (the user: "make it so skeletons have solid collision from the
         return ((-w, b), (-w, h), (w, h), (w, b), (-w, b))   # bottom"): the box closed: a ceiling under it, right to left
     return ((-w, b), (-w, h), (w, h), (w, b))
-SK_HP = 25.0
+SK_HP = 25.0                      # only the TEST_ONLY diag's S4SH "HP left" figure (the game never reads it): the
+                                  # skeleton's HP is its MSC's sk_hp() (weapons/skeleton.c: 17 since charge tune v1); kept
+                                  # 25 so every shipped exe (gkb20 / gkb21 ...) rebuilds byte for byte
 SK_SCALE = 1.0                    # its scale while it runs; 1.0 from its explosion / smoke on (its hitbox unscaled). v1 -
                                   # v1.1: 2.0 (the carrier model, the hydrant, was its stand-in body: its top at 14.09 x 2);
                                   # v1.2: the carrier is hidden and the body is a flipbook following its joint 0, which
