@@ -48,7 +48,10 @@ Steps (fighters/gigamac/README.md "Executable"):
    d23e83f5 -> 87ba777c, the executable the user runs with Lucario); 12b. tools/gigamac_uspec_cave.py (the knockback
    weight commands Hitbox_KB_Weight / Throw_KB_Weight, and the up special's catch: the guard cave's slot 38 answers
    0x162 too; region gigamac_uspec 0x04C1B000 - 0x04C1C000, past Lucario's 0x04C1A000 - 0x04C1B000).
-   (cross_f.rpx: GigaMac v27's executable, sha1 7ff4603c...)
+   (step12b.rpx: GigaMac v27's executable, sha1 7ff4603c...)
+   12c. tools/got_hit_cave.py (Got_Hit_Check / Got_Hit_Get / Got_Hit_Reset: was this object hit, how, by what, by whom;
+   region got_hit 0x04C1C000 - 0x04C1F000, its trampolines 0x037EE510 / 0x037EE514).
+   (cross_f.rpx: the executable with Got_Hit_Check, docs/acmd-extra-commands.md "Got_Hit_Check")
 """
 import hashlib
 import json
@@ -265,10 +268,17 @@ def main():
     print('step12a.rpx (Lucario aura v1.2: 87ba777c) sha1 %s' % sha1(s12a))
     import gigamac_uspec_cave as U
     args = U.args(K.Image(s12a).w)
-    final = os.path.join(work, 'cross_f.rpx')
-    patch(s12a, final, args, os.path.join(work, 'step12b_gigamac_uspec.args'))
+    s12b = os.path.join(work, 'step12b.rpx')
+    patch(s12a, s12b, args, os.path.join(work, 'step12b_gigamac_uspec.args'))
     drop(s12a)
-    print('cross_f.rpx (GigaMac v27) sha1 %s' % sha1(final))
+    print('step12b.rpx (GigaMac v27: 7ff4603c) sha1 %s' % sha1(s12b))
+    # 12c. Got_Hit_Check / Got_Hit_Get / Got_Hit_Reset (region got_hit)
+    import got_hit_cave as GH
+    args = GH.args(K.Image(s12b).w)
+    final = os.path.join(work, 'cross_f.rpx')
+    patch(s12b, final, args, os.path.join(work, 'step12c_got_hit.args'))
+    drop(s12b)
+    print('cross_f.rpx (GigaMac v27 + Got_Hit_Check) sha1 %s' % sha1(final))
 
 
 if __name__ == '__main__':

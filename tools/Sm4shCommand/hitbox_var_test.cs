@@ -122,6 +122,27 @@ class HvTest
 
     static string Ids(Sm4shCommand.Viewer.FrameState f) => string.Join(",", f.Hitboxes.Select(h => (h.Grab ? "g" : "") + h.Id).ToArray());
 
+    // v1.7.42: Got_Hit_Check's True / Else in the Conditions tab: Auto is "not hit" (no one attacks in the viewer), forced
+    // True shows the hit branch; Hit_Check no longer takes the result of a compare before it; Got_Hit_Get's two variables
+    // are "read from the game" (values can be given in the panel)
+    static void V1742()
+    {
+        Sm4shCommand.Viewer.HitboxRunner r;
+        string got = "Got_Hit_Check(Target=0, When=0, Kinds=207, From=0)\nTrue(Offset=0){\n    " + Hbx(0, 10) + "\n}\nElse(Offset=0){\n    " + Hbx(1, 20) + "\n}\n";
+        var a = Run(got, out r);
+        Check("Got_Hit_Check: one block, its test the command", string.Join(" | ", r.Sites.Select(x => x.Key + " " + x.Test).ToArray()),
+              "game#0 Got_Hit_Check(Target=0x0, When=0x0, Kinds=0xCF, From=0x0)");
+        Check("Got_Hit_Check Auto: not hit (its Else block), even with If conditions true on", Ids(a[0]) + " " + r.Sites[0].LastHow.StartsWith("auto: Got_Hit_Check"), "1 True");
+        var b = Run(got, out r, true, new Dictionary<string, bool> { { "game#0", true } });
+        Check("Got_Hit_Check forced True: the hit branch", Ids(b[0]), "0");
+        string hit = "SET_INT(Value=2, Variable=0x10000005)\nInt_Var_Compare(Variable=0x10000005, Method=0, Value=3)\nHit_Check(Target=0, When=0, Kinds=2)\nTrue(Offset=0){\n    " + Hbx(2, 10) + "\n}\n";
+        var c = Run(hit, out r);
+        Check("Hit_Check after a false compare: not that compare's result (not known: the default, true)", Ids(c[0]) + " " + r.Sites[0].LastHow.StartsWith("not known"), "2 True");
+        var d = Run("Got_Hit_Get(Target=0, When=0, Variable=0x10000008, AttackerVariable=0x10000009)\nInt_Var_Compare(Variable=0x10000009, Method=0, Value=2)\nTrue(Offset=0){\n    " + Hbx(3, 10) + "\n}\n",
+                    out r, false, null, new Dictionary<uint, double> { { 0x10000009, 2 } });
+        Check("Got_Hit_Get's AttackerVariable read from the game; a value given (2) decides", Ids(d[0]) + " " + r.Tested[0x10000009].Source, "3 given in the panel");
+    }
+
     static void V1737()
     {
         var ic = System.Globalization.CultureInfo.InvariantCulture;
@@ -506,6 +527,7 @@ class HvTest
             Check("calc: a cap above the knockback (80): unchanged", (low.KB < 80) + " " + (low.KBLimit == null), "True True");
         }
         V1737();
+        V1742();
         V1738();
         Console.WriteLine($"{exampleBlocks} example blocks");
         Console.WriteLine($"{oks} ok, {fails} failures");

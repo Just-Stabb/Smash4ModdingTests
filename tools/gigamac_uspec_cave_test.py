@@ -73,7 +73,13 @@ def main():
     exe, base = sys.argv[1], sys.argv[2]
     img, bimg = K.Image(exe), K.Image(base)
     words, L, s = U.build(bimg.w)
-    check('the patched file holds the builder\'s words', [hex(a) for a, w in sorted(words.items()) if img.w(a) != w], [])
+    import got_hit_cave as G
+    gw = {}
+    if G.present(img.w):                # got_hit over it (re-points the chain words: its builder's words there)
+        gw, _GL, _gs = G.build(lambda x: words[x] if x in words else bimg.w(x))
+        check('got_hit over it: its builder\'s words', [hex(a) for a, w in sorted(gw.items()) if img.w(a) != w], [])
+    check('the patched file holds the builder\'s words', [hex(a) for a, w in sorted(words.items())
+                                                          if img.w(a) != w and a not in gw], [])
     check('... and around the knockback hook the game\'s words', [hex(a) for a in range(0x02C21700, 0x02C21940, 4)
                                                                   if a != U.KB_HOOK and img.w(a) != bimg.w(a)], [])
     check('WT past the code, inside the region', (L['wt_hands'] + 8 <= U.WT_AT, U.WT_AT + U.WT_N * U.WT_ENTRY),

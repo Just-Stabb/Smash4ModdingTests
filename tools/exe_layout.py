@@ -73,6 +73,11 @@ REGIONS = [
      'GigaMac v27: Hitbox_KB_Weight / Throw_KB_Weight (a hitbox / throw knocking back as if every target weighed W: '
      'the knockback function\'s weight term, set_attack / set_absolute clear) and the up special\'s catch (the guard '
      'cave\'s slot 38 accepts 0x162 too), over Lucario\'s 87ba777c; the text grows to here'),
+    ('got_hit', 0x04C1C000, 0x04C1F000, 'tools/got_hit_cave.py',
+     'Got_Hit_Check / Got_Hit_Get / Got_Hit_Reset (was this object hit: body, armour, shield, counter, invincible, '
+     'intangible, grabbed; by what and by whom): the damage reaction, the hurt records, the shield event, the pair '
+     'pass, the status change, the motion step and the set-up hooked; over GigaMac v27\'s 7ff4603c; the text grows '
+     'to here (its two trampolines 0x037EE510 / 0x037EE514 in the Havok cave\'s zero run)'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

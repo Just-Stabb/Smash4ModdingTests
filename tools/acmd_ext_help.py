@@ -4845,3 +4845,258 @@ EXAMPLES['Throw_KB_Weight'] = [
     'Throw_Applier(Kind=0, Bone=0x1A, TargetObjectVar=0x11000005, TargetHitGroupVar=0x11000006, '
     'TargetHitNoVar=0x11000007)',
 ]
+
+
+# --- Got_Hit_Check / Got_Hit_Get / Got_Hit_Reset (tools/got_hit_cave.py, over GigaMac v27's 7ff4603c) --------------------
+for _n in ('Got_Hit_Check', 'Got_Hit_Get', 'Got_Hit_Reset'):
+    GROUP[_n] = 'Hitboxes & hits'
+_GOT_NEEDS = ('New command (tools/got_hit_cave.py, built on GigaMac v27\'s executable 7ff4603c: the package\'s '
+              'cross_f.rpx, which still holds Giga Mac\'s and Lucario\'s caves). Without that cross_f.rpx a script that '
+              'uses it won\'t load properly: ship the executable with any script that uses it.')
+_GOT_KINDS = [
+    '## Kinds: how it was hit (bits 1-128: add them)',
+    '- 1 HURT: its body took a hit (the game\'s damage reaction ran: damage taken, armoured or not, any hit with knockback '
+    'or damage). Every hit that gives 2 or 4 also gives 1.',
+    '- 2 FLINCH: ... and it reacted: knockback, hitstun or a flinch (the game\'s reaction decision said "react").',
+    '- 4 ARMOR: ... and it didn\'t react: super armour, heavy armour (Bowser\'s), Armor_Set / the armour MSC sets, or the '
+    'fighter\'s own no-reaction. The damage is still taken.',
+    '- 8 SHIELD: its shield (guard bubble) was hit: in GuardOn / Guard / GuardOff / GuardDamage (0x1B - 0x1E). Fighters only.',
+    '- 16 INVINCIBLE: an attack connected while that part of it was invincible (Body_State_Set State 1, respawn invincibility, '
+    'a move\'s invincible frames, the ledge\'s): the game shows the hit (the attacker has hit) but nothing is taken. Not 1.',
+    '- 32 INTANGIBLE: a hitbox overlapped it while that part was intangible (Body_State_Set State 0, dodges, the ledge '
+    'grab\'s, a move\'s intangible frames): the game itself records nothing then (the hit simply passes through); this '
+    'command checks the overlap the game skipped. Set on EVERY frame of the overlap (the game keeps no "already hit" record '
+    'for it). Not for a hitbox that can\'t hit this kind of hurtbox anyway (the game\'s own rules, teams included), nor '
+    'for HitAllStates hitboxes (those meet intangible parts by the game\'s own rules: a real hit or not, the game decides).',
+    '- 64 GRABBED: it was grabbed: it went into CapturePull (0x3F) or the first status of a command grab (Ganondorf\'s up / '
+    'side special, Falcon\'s up special, Bowser\'s side special, DK\'s cargo throw, an inhale, Yoshi\'s egg lay, Diddy\'s side '
+    'special, Nosferatu, the Beetle / Galaga / Nabbit, ...: the community status list). Not again for the grab\'s next '
+    'statuses (CaptureWait, pummels, Thrown). Who grabbed it isn\'t known: slot 0, source 256.',
+    '- 128 COUNTER: a shield shape that isn\'t the guard bubble was hit (it wasn\'t guarding): a counter\'s (Marth, Ike, '
+    'Lucina, Roy, Shulk, Peach, Palutena, Corrin, Greninja, Little Mac ...), Link\'s / Toon Link\'s Hylian shield. Whether '
+    'the counter then triggers is the move\'s own business.',
+    '- 0 = 207: every real hit (1 2 4 8 64 128). INVINCIBLE and INTANGIBLE are "near misses": they count only when their '
+    'bits are asked for.',
+    '',
+    '## Kinds: by what (bits 256-2048: add them to the above; none = any)',
+    '- 256: a fighter\'s own hitbox (its body, its sword: not an article), and grabs.',
+    '- 512: a projectile (a weapon article: a fireball, an arrow, a bomb), not reflected.',
+    '- 1024: a reflected projectile (reflected at least once: who it counts as is the reflector).',
+    '- 2048: anything else: items, stage hazards, enemies, an attack with no attacker.',
+    '- E.g. 1 + 512 = 513: its body hit by a projectile. 2 + 256 = 258: knocked back by a fighter\'s own attack. 8 + 1536 = '
+    '1544: its shield hit by a projectile, reflected or not.',
+]
+_GOT_WHEN = [
+    '## When',
+    '- 0: since this fighter\'s status (move) started, or since the last Got_Hit_Reset. The hits of the frame the status '
+    'started in count as the new status\'s (a damage status sees the hit that put it there; a hit in the move\'s last frame '
+    'shows in the next move). An article: since it was made (or the last Got_Hit_Reset).',
+    '- 1: this frame: the hits the game registered since the script last ran. True on the first frame the script runs '
+    'after the hit, i.e. after the hitlag (the damage, the knockback and the hitstun are applied once the hitlag is over); '
+    'false again the frame after. A thread with Flags 1 (runs during hitlag) sees it on every hitlag frame.',
+]
+_GOT_FROM = [
+    '## From: who hit it',
+    '- 0: anyone.',
+    '- 3-10: player slot 1-8 (Target-style: player 1 is 3).',
+    '- 1, 2, 11, 12, 13: that Target\'s player slot (1 the nearest opponent, 2 the last fighter this one hit, 11 the last '
+    'fighter that hit this one, 12 the fighter this attack hit, 13 the owner: an article\'s fighter). A Target that is '
+    'nobody: False.',
+    '- 14: no fighter: an item / stage hazard no fighter owns, or a grab (the grabber isn\'t known).',
+    '- A projectile, an item or an article counts as its owner\'s (its owner\'s owner\'s: a Killer Eye\'s shot is the player '
+    'who placed it); a reflected projectile as the reflector\'s. A projectile whose owner has gone: nobody (14).',
+    '- Not available: "not a teammate" (teams aren\'t read), and the grabber of a grab.',
+]
+_GOT_GOTCHAS = [
+    '## Gotchas',
+    '- A hit that makes a fighter react (2) ends its move: the damage status\'s scripts run, not the move\'s. So a move '
+    'can see 2 only through armour (it\'s 4 then), from a thread with Flags 1 in the same frame\'s hitlag, or from '
+    'another object (its article, the attacker: Target 12). A move under armour, shielding, dodging or invincible goes on.',
+    '- The check runs where it is in the script: to react on whichever frame it happens, check When=1 every frame '
+    '(a Set_Loop of WAIT(Frames=1), or a thread), or When=0 later.',
+    '- Intangible (32) repeats every frame of the overlap and doesn\'t mark the hitbox as having hit: the same attack can '
+    'connect for real once the intangibility is over.',
+    '- Invincible (16): the attacker\'s hitbox did "hit" (it won\'t hit again, Hit_Check on the attacker says 2), nothing '
+    'was taken.',
+    '- A hit is the game\'s: a hitbox that clanked, was absorbed or was shielded is not 1. Damage from a status (a pummel '
+    'goes through the body: 1; poison floor, falling off: no hit).',
+    '- Works for every fighter and article with a hurtbox (16 / 32 / 1 / 2 / 4); 8 / 128 and 64 are fighters\' only.',
+    '- At most 48 objects are tracked at once (each gets an entry when first hit; an object set up again starts with none).',
+    '- Hitbox Viewer: its Conditions tab lists Got_Hit_Check: Auto reads it as "not hit" (the viewer has no opponent), True / '
+    'False force it.',
+]
+HELP['Got_Hit_Check'] = [
+    '## How it works',
+    'A condition, like Hit_Check from the other side: the True(...){ } block after it runs when the Target (this fighter or '
+    'article by default) was hit in any of the ways in Kinds, by any of the sources in Kinds, by From; an Else(...){ } after '
+    'it runs when it wasn\'t. It reads what the game itself did with the hit: the damage reaction, the armour, the shield, '
+    'the invincibility, the grab.',
+    '',
+    '## Parameters',
+    '- Target: whose hits (as the other commands\' Target; 13 = the owner, for an article\'s script). 0 = this object.',
+    '- When: 0 since the move started, 1 this frame.',
+    '- Kinds: how (1-128) + by what (256-2048); 0 = every real hit by anything.',
+    '- From: who (0 anyone, 3-10 a slot, a Target code, 14 no fighter).',
+    '',
+] + _GOT_KINDS + [''] + _GOT_WHEN + [''] + _GOT_FROM + [''] + TARGETS + [
+    '13: the owner: for an article (a projectile, a summon), the fighter that owns it (its owner\'s owner if an article '
+    'made it); for a fighter, itself.',
+    '',
+] + _GOT_GOTCHAS + [
+    '',
+    'Confirmed by reading the game\'s code and testing it in an emulator with the game\'s own functions (tools/got_hit_cave_test.py); '
+    'not yet tested in game. Read the addresses in docs/acmd-extra-commands.md "Got_Hit_Check".',
+    _GOT_NEEDS,
+]
+HELP['Got_Hit_Get'] = [
+    '## How it works',
+    'Stores how the Target was hit in a float variable, as Got_Hit_Check\'s Kinds bits, plus one source bit for each kind '
+    'of attacker seen: 1 body, 2 reacted, 4 armour, 8 shield, 16 invincible, 32 intangible, 64 grabbed, 128 counter; 256 '
+    'a fighter, 512 a projectile, 1024 a reflected projectile, 2048 anything else. 0 = not hit. AttackerVariable gets the '
+    'player slot (1-8) of the newest attacker (0: none, or no fighter: an item, a stage hazard, a grab).',
+    '',
+    '## Parameters',
+    '- Target: whose hits (13 = the owner). When: 0 since the move started, 1 this frame.',
+    '- Variable: float variable for the bits (always stored: 0 when not hit, or when the Target is nobody).',
+    '- AttackerVariable: float variable for the newest attacker\'s slot; 0x0 (no variable) = don\'t store it.',
+    '',
+] + _GOT_WHEN + [''] + VARS + [
+    '',
+    '## Gotchas',
+    '- The value is a sum of bits stored as a float: test it with Float_Var_Compare against exact values only when you '
+    'know which bits can occur (a fighter\'s plain hit is 259 = 1 + 2 + 256). For "any body hit", Got_Hit_Check is simpler.',
+    '- The newest attacker is the newest hit\'s, whatever its kind.',
+    '- The rest as Got_Hit_Check (its help: the kinds, timing, gotchas).',
+    _GOT_NEEDS,
+]
+HELP['Got_Hit_Reset'] = [
+    '## How it works',
+    'Forgets the hits the Target has had since its move started (Got_Hit_Check / Got_Hit_Get with When 0 are false / 0 '
+    'again); this frame\'s (When 1) are kept. Use it between two parts of a move to check the later one on its own.',
+    '',
+    '## Parameters',
+    '- Target: whose (0 this object; 13 the owner; any Target).',
+    '',
+    '- A fighter\'s hits are also forgotten when its status changes (except the ones of that very frame); an article\'s '
+    'only by this command and by the article being made again.',
+    _GOT_NEEDS,
+]
+EXAMPLES['Got_Hit_Check'] = [
+    '// Example 1: a counter window: super armour from frame 5 to 25; the first frame a hit lands on the body',
+    '// (through the armour: 4), the counterattack comes out and the window ends',
+    'FRAME(Frames=5)',
+    'Armor_Set(Target=0, Type=1, Threshold=0)',
+    'Set_Loop(Iterations=20){',
+    '    Got_Hit_Check(Target=0, When=1, Kinds=4, From=0)',
+    '    True(Offset=0){',
+    '        Armor_Set(Target=0, Type=0, Threshold=0)',
+    '        Body_State_Set(Target=0, State=1, Frames=12)',
+    '        ' + _hitbox('Hitbox', ID=0, Damage=14, Angle=40, KBG=95, BKB=60, Size=9, Y=9, Z=10),
+    '        WAIT(Frames=4)',
+    '        Remove_All_Hitboxes()',
+    '    }',
+    '    WAIT(Frames=1)',
+    '    Goto(Offset=0)',
+    '}',
+    'Armor_Set(Target=0, Type=0, Threshold=0)',
+    '',
+    '// Example 2: a super armour charge that hits harder if something hit it while armoured',
+    'FRAME(Frames=3)',
+    'Armor_Set(Target=0, Type=1, Threshold=0)',
+    'FRAME(Frames=18)',
+    'Armor_Set(Target=0, Type=0, Threshold=0)',
+    'Got_Hit_Check(Target=0, When=0, Kinds=4, From=0)',
+    'True(Offset=0){',
+    '    ' + _hitbox('Hitbox', ID=0, Damage=20, Angle=45, KBG=100, BKB=60, Size=8, Y=8, Z=11),
+    '}',
+    'Else(Offset=0){',
+    '    ' + _hitbox('Hitbox', ID=0, Damage=13, Angle=45, KBG=95, BKB=45, Size=7, Y=8, Z=11),
+    '}',
+    'WAIT(Frames=3)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example 3: a trade: this attack hit someone (Hit_Check 2) AND that same fighter (From 12) hit us back',
+    'FRAME(Frames=12)',
+    'Hit_Check(Target=0, When=0, Kinds=2)',
+    'True(Offset=0){',
+    '    Got_Hit_Check(Target=0, When=0, Kinds=1, From=12)',
+    '    True(Offset=0){',
+    '        Hitstop_Set(Target=12, Frames=12, Shake=1)',
+    '    }',
+    '}',
+    '',
+    '// Example 4: in an article\'s (a turret\'s) script: it explodes the frame its owner is hit by anything',
+    '// but a grab (13 = its owner)',
+    'Set_Loop(Iterations=600){',
+    '    Got_Hit_Check(Target=13, When=1, Kinds=1, From=0)',
+    '    True(Offset=0){',
+    '        ' + _hitbox('Hitbox', ID=0, Damage=10, Angle=361, KBG=80, BKB=50, Size=12, Y=4, Z=0),
+    '        WAIT(Frames=3)',
+    '        Remove_All_Hitboxes()',
+    '    }',
+    '    WAIT(Frames=1)',
+    '    Goto(Offset=0)',
+    '}',
+    '',
+    '// Example 5: a dodge counter (in the spot dodge\'s script, intangible from frame 3 to 17): an attack passing',
+    '// through it slows the game down ("witch time") for 90 frames',
+    'FRAME(Frames=3)',
+    'Set_Loop(Iterations=15){',
+    '    Got_Hit_Check(Target=0, When=1, Kinds=32, From=0)',
+    '    True(Offset=0){',
+    '        Time_Scale(Rate=0.5, Frames=90)',
+    '    }',
+    '    WAIT(Frames=1)',
+    '    Goto(Offset=0)',
+    '}',
+    '',
+    '// Example 6: respawn invincibility: an attack that bounced off it (16) makes the respawned fighter flash',
+    '// back with a hitbox of its own (in its Wait script, say)',
+    'Got_Hit_Check(Target=0, When=1, Kinds=16, From=0)',
+    'True(Offset=0){',
+    '    ' + _hitbox('Hitbox', ID=0, Damage=3, Angle=361, KBG=50, BKB=60, Size=10, Y=8, Z=0),
+    '    WAIT(Frames=2)',
+    '    Remove_All_Hitboxes()',
+    '}',
+    '',
+    '// Example 7: only a projectile on its shield (8 + 512 + 1024), from player 2 (From 4): a perfect-shield',
+    '// style reflect window opens (a variable the MSC reads)',
+    'Got_Hit_Check(Target=0, When=1, Kinds=1544, From=4)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=1, Variable=VAR_0)',
+    '}',
+]
+EXAMPLES['Got_Hit_Get'] = [
+    '// Example 1: how this fighter was hit during the move (VAR_0) and by which player (VAR_1)',
+    'FRAME(Frames=20)',
+    'Got_Hit_Get(Target=0, When=0, Variable=VAR_0, AttackerVariable=VAR_1)',
+    '// VAR_0 = 261 (1 + 4 + 256): a fighter\'s hit through the armour',
+    'Float_Var_Compare(Variable=VAR_0, Method=0, Value=261)',
+    'True(Offset=0){',
+    '    Hitstop_Set(Target=0, Frames=6, Shake=1)',
+    '}',
+    '',
+    '// Example 2: this frame\'s hits on the fighter this attack hit (Target 12), no attacker stored',
+    'Got_Hit_Get(Target=12, When=1, Variable=VAR_2, AttackerVariable=0x0)',
+]
+EXAMPLES['Got_Hit_Reset'] = [
+    '// Example: two armoured hits in one move, each checked on its own',
+    'FRAME(Frames=4)',
+    'Armor_Set(Target=0, Type=1, Threshold=0)',
+    'FRAME(Frames=14)',
+    'Got_Hit_Check(Target=0, When=0, Kinds=4, From=0)',
+    'True(Offset=0){',
+    '    ' + _hitbox('Hitbox', ID=0, Damage=9, Size=7, Z=9),
+    '    WAIT(Frames=2)',
+    '    Remove_All_Hitboxes()',
+    '}',
+    'Got_Hit_Reset(Target=0)',
+    'FRAME(Frames=30)',
+    'Got_Hit_Check(Target=0, When=0, Kinds=4, From=0)',
+    'True(Offset=0){',
+    '    ' + _hitbox('Hitbox', ID=0, Damage=12, Size=8, Z=10),
+    '    WAIT(Frames=2)',
+    '    Remove_All_Hitboxes()',
+    '}',
+    'Armor_Set(Target=0, Type=0, Threshold=0)',
+]

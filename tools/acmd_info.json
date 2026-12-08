@@ -11190,6 +11190,48 @@
 "Kind",
 "Weight"
 ]
+},
+"68451C3B": {
+"size": 5,
+"name": "Got_Hit_Get",
+"format": [
+0,
+0,
+3,
+3
+],
+"syntax": [
+"Target",
+"When",
+"Variable",
+"AttackerVariable"
+]
+},
+"8BC7ED7D": {
+"size": 2,
+"name": "Got_Hit_Reset",
+"format": [
+0
+],
+"syntax": [
+"Target"
+]
+},
+"E7D4FE23": {
+"size": 5,
+"name": "Got_Hit_Check",
+"format": [
+0,
+0,
+0,
+0
+],
+"syntax": [
+"Target",
+"When",
+"Kinds",
+"From"
+]
 }
 }
 }

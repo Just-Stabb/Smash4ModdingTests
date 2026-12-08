@@ -60,8 +60,20 @@ namespace Sm4shCommand.Nodes
                 Text = $"[unlisted] {label}";
             else
                 Text = label;
-            ToolTipText = $"0x{Identifier:X8}" + (MotionIndex >= 0 ? $" - animation ID 0x{MotionIndex:X} ({MotionIndex})" : "") + (Unlisted ? " - not in motion.mtable (reached through JUMP/CALL, or unused)" : "");
+            if (NoScript)
+                Text += " (no script)";
+            ToolTipText = $"0x{Identifier:X8}" + (MotionIndex >= 0 ? $" - animation ID 0x{MotionIndex:X} ({MotionIndex})" : "") +
+                (Unlisted ? (NoScript ? " - not in motion.mtable (a name the fighter knows: its animation, or ModAnimNames.txt)" : " - not in motion.mtable (reached through JUMP/CALL, or unused)") : "") +
+                (MissingKinds.Count > 0 ? "\n(no script) in: " + string.Join(", ", MissingKinds) + " - open it and type in that tab, or right-click > Create Script / Add Script File" : "");
         }
+
+        /// <summary>v1.7.42: the files (of game / effect / sound / expression, or "Script" for the one file open alone) that
+        /// have no script for this hash; shown as "(no script)" tabs when it is opened.</summary>
+        public List<string> MissingKinds { get; set; } = new List<string>();
+
+        /// <summary>v1.7.42: no file has a script for this hash (a motion.mtable entry, or a name the fighter knows): listed
+        /// greyed "(no script)".</summary>
+        public bool NoScript { get { return Scripts.Count == 0 && Identifier != 0; } }   // (0: an empty motion.mtable slot)
 
         /// <summary>
         /// True for a fighter's script that isn't in motion.mtable.

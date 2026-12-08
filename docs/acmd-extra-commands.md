@@ -1531,6 +1531,68 @@ All in region `kb_limit` 0x04C16000 - 0x04C17000 (`tools/exe_layout.py`; the tex
   victim's multiplier, the 2500 hold); `tools/Sm4shCommand/hitbox_var_test.cs` (the compiler, the viewer, the
   calculator).
 
+## Got_Hit_Check, Got_Hit_Get, Got_Hit_Reset (got_hit v1: `tools/got_hit_cave.py`, Sm4shCommand v1.7.42)
+
+The victim side of Hit_Check: was this fighter / article (or another) hit, how, by what and by whom. Built on Giga Mac
+v27's cross_f.rpx (sha1 7ff4603c: v24's + Lucario's + gigamac_uspec; `tools/gigamac_exe_build.py` step 12c), so the
+exe with it replaces Giga Mac v27's and Lucario's.
+
+- **`Got_Hit_Check(Target, When, Kinds, From)`** (CRC `0xE7D4FE23`, index 3000, 5 words): a condition; the True / Else
+  after it run on the result.
+- **`Got_Hit_Get(Target, When, Variable, AttackerVariable)`** (`0x68451C3B`, index 3001, 5 words): Variable (a float
+  variable, always written) = the Kinds bits seen + one source bit per source seen (0 = not hit); AttackerVariable = the
+  newest attacker's player slot (1 - 8; 0 none / not a fighter's), `0x0` = don't store it.
+- **`Got_Hit_Reset(Target)`** (`0x8BC7ED7D`, index 3002, 2 words): forgets the When 0 hits (this frame's stay for When 1).
+
+| Parameter | Values |
+|---|---|
+| Target | acmd_ext's TARGETS (0 this object, 1 nearest, 2 last hit, 3 - 10 slots 1 - 8, 11 last attacker, 12 the one this attack hit) + **13 the owner** (an article's fighter; a fighter: itself) |
+| When | 0 since the move started (a fighter's status change; an article: its set-up or Got_Hit_Reset), 1 this frame (the first script run after the game registered the hit: after the hitlag; a thread with Thread Flags 1 sees it through the hitlag) |
+| Kinds | bits, any of them: 1 body (the hit reached the hurtbox), 2 reacted (flinch / hitstun / launch), 4 through armour (damage taken, no reaction), 8 shield, 16 while invincible (the hitbox connected, nothing taken), 32 intangible (a hitbox passed through an intangible part), 64 grabbed (a grab or a command grab's first status), 128 countered (a counter's / Hylian shield's shape was hit); + sources 256 a fighter's own hitbox, 512 a projectile (weapon article), 1024 a reflected projectile, 2048 anything else (items, stage hazards, enemies). No source bit = any source. **0 = 207** (0xCF: every real hit, not 16 / 32) |
+| From | 0 anyone, 1 - 13 that Target's player slot (an article: its owner's), 14 no fighter (items without a fighter owner, stage hazards, grabs) |
+
+What counts: every hit the game registers (projectiles, items, hazards, teammates' hits with team attack on). Not: an
+attack that misses, the object's own hitboxes, and "hits" on intangible / invincible parts unless 32 / 16 are asked for.
+
+| Kind | Where in the executable (v288 addresses) | Confirmed |
+|---|---|---|
+| 1 / 2 / 4 | DamageModule vt +0x94 (0x02C22EF0), after the armour check 0x02C24C88 and the owner's reaction decision (vt +0x14C, 0x02E76BB4 for fighters): hook `0x02C22F48` (`lwz r0, 0x14(r1)`); decision 0 = reacted (2), else armour (4) | static reading, unicorn on the game's code |
+| 8 / 128 | the shield-hit event 0x10's fighter handler 0x02E35794: hook `0x02E35804` (`lwz r0, 8(r29)`, replayed); status 0x1B - 0x1E (guard) = 8, any other = 128 (counters, Hylian shield, Ultra Instinct's counter). Fighters only | as above |
+| 16 | the hurt-record pass's handler 2 0x02C4235C: r27 = 1 exactly in the invincible case (attacker AttackModule vt +0xA4 0 and HitModule vt +0x104 1): hook `0x02C423CC` | as above |
+| 32 | the pair pass 0x02C0F6F0's mask test fails for intangible parts (hurt node w0 bits 8 - 11 = 1 << state: 1 normal, 2 invincible, 4 intangible): hook `0x02C0F8FC` (through the trampoline 0x037EE510) reruns the masks with the node marked normal (through the call at 0x02C0F8EC, gigamac_nspec's `pair`) and the game's shape tests 0x02D42CEC / 0x02D430D8. Every frame of the overlap. HitAllStates attacks (attack w1 7) are the game's own business: not 32 | as above |
+| 64 | the StatusModule change at `0x02E88D00` (var_reset's `vr_chg` chained): into CapturePull 0x3F or a command grab's first status from outside the capture statuses. The grabber isn't read (slot 0) | as above |
+
+Per object: a table of 48 entries (0x60 bytes) keyed by the module accessor at the end of region `got_hit`
+(0x04C1C000 - 0x04C1F000, `tools/exe_layout.py`; table at 0x04C1DE00): per source and slot the bits since / this frame,
+the newest attacker. This frame's are cleared at the motion step after the ACMD (`0x02C5F430`, acmd_ext's `apc_fhook`
+chained; not run in hitlag); "since" is set to this frame's on a status change of a different kind; the object's set-up
+(`0x02BF5864`, var_reset's `vr_wmreset` chained through the trampoline 0x037EE514) frees its entry. Who: the fighter
+table [[0x1035184C]] (entries 0x76B0, +0 id); for an article, its owner chain (owner module [acc +0x6C] +0x34, else
+LinkModule link 0, 4 steps). Reflected: the reflect module (accessor +0x7C, vtable 0x1010B00C) counts a reflect.
+
+Not available / not confirmed: everything is static reading plus unicorn runs of the game's own code around each hook
+(`tools/got_hit_cave_test.py PATCHED BASE`: 83 checks), **not yet run in game**; no "not a teammate" filter; who grabbed
+(slot 0); "countered" only from the victim's side (the counter's own fighter sees 128 on itself, not the attacker); a
+projectile whose owner is gone gives slot 0; the reflected check depends on the reflect module's vtable.
+
+Sm4shCommand v1.7.42 lists the three under New Commands > Hitboxes & hits with 10 examples (a counter window, a super
+armour charge, a trade, an article watching its owner, a dodge counter (32), respawn invincibility (16), a projectile on
+the shield from player 2); the Hitbox Viewer's Conditions tab takes a Got_Hit_Check block as "not hit" on Auto (force
+it True for the hit branch).
+
+```
+// a dodge counter: an attack passing through the intangible spot dodge slows the game
+FRAME(Frames=3)
+Set_Loop(Iterations=15){
+    Got_Hit_Check(Target=0, When=1, Kinds=32, From=0)
+    True(Offset=0){
+        Time_Scale(Rate=0.5, Frames=90)
+    }
+    WAIT(Frames=1)
+    Goto(Offset=0)
+}
+```
+
 ## Effect_Camera (exe_v46z_camfx, Sm4shCommand v1.7.6)
 
 `Effect_Camera(Graphic, X, Y, Z, XRot, YRot, ZRot, Size, Mode, Frames, Flags)` starts an effect (the fighter's bank or

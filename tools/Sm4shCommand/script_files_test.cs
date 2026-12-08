@@ -164,7 +164,179 @@ class SfTest
         var le = File.ReadAllBytes(Path.Combine(d4, "effect.bin"));
         Check("its new effect.bin: little-endian header (version word 02 00 00 00, as game.bin's)", le.Skip(4).Take(4).SequenceEqual(File.ReadAllBytes(Path.Combine(d4, "game.bin")).Skip(4).Take(4)) && le[4] == 2, true);
         Check("read back: little-endian, the motion's script", Read(Path.Combine(d4, "effect.bin")).Endian + " " + Read(Path.Combine(d4, "effect.bin")).Scripts.ContainsKey(crc), "Little True");
+        Scriptless(src, work);
         Console.WriteLine(oks + " ok, " + fails + " failed");
         return fails == 0 ? 0 : 1;
+    }
+
+    static uint W(byte[] b, int at, bool little)
+    {
+        return little ? (uint)(b[at] | b[at + 1] << 8 | b[at + 2] << 16 | b[at + 3] << 24) : (uint)(b[at] << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at + 3]);
+    }
+
+    /// <summary>An ACMD file's layout as the game reads it: "ACMD", version 2, the script count, the command count (every
+    /// script's commands), the hash / offset table in ascending hash order (the game's lookup), each offset right after the
+    /// previous script (the first right after the table), every script ending in Script_End where the next begins, the
+    /// last at the end of the file. Empty when it holds; else what's wrong.</summary>
+    static string Layout(string path)
+    {
+        var b = File.ReadAllBytes(path);
+        if (b.Length < 16 || b[0] != 'A' || b[1] != 'C' || b[2] != 'M' || b[3] != 'D') return "no ACMD header";
+        bool le = b[4] == 2;
+        if (W(b, 4, le) != 2) return "version " + W(b, 4, le);
+        int n = (int)W(b, 8, le);
+        uint cmds = W(b, 12, le);
+        var hashes = new List<uint>();
+        var offs = new List<int>();
+        for (int i = 0; i < n; i++) { hashes.Add(W(b, 0x10 + i * 8, le)); offs.Add((int)W(b, 0x14 + i * 8, le)); }
+        for (int i = 1; i < n; i++) if (hashes[i] <= hashes[i - 1]) return "hashes not ascending at entry " + i;
+        // scripts in the file in offset order (the table's order is the hashes'; SALT writes them in that order too)
+        var order = Enumerable.Range(0, n).OrderBy(i => offs[i]).ToList();
+        if (n > 0 && offs[order[0]] != 0x10 + 8 * n) return "first script at 0x" + offs[order[0]].ToString("X") + ", not right after the table";
+        long total = 0;
+        for (int k = 0; k < n; k++)
+        {
+            int start = offs[order[k]], end = k + 1 < n ? offs[order[k + 1]] : b.Length;
+            if (end <= start || (end - start) % 4 != 0) return "script 0x" + hashes[order[k]].ToString("X8") + " size " + (end - start);
+            if (W(b, end - 4, le) != ACMDScript.ScriptEnd) return "script 0x" + hashes[order[k]].ToString("X8") + " doesn't end in Script_End";
+            // its commands: walk the words by each command's size
+            int at = start;
+            while (at < end)
+            {
+                uint id = W(b, at, le);
+                int size;
+                if (!ACMD_INFO.CMD_SIZES.TryGetValue(id, out size)) return "unknown command 0x" + id.ToString("X8") + " in 0x" + hashes[order[k]].ToString("X8");
+                at += size * 4;
+                total++;
+            }
+            if (at != end) return "script 0x" + hashes[order[k]].ToString("X8") + " commands run past its end";
+        }
+        if (total != cmds) return "command count " + cmds + ", the scripts have " + total;
+        return "";
+    }
+
+    /// <summary>v1.7.42: scripts given to hashes that have none, in all four files: motion.mtable entries a file has no
+    /// script for, a hash with no script anywhere, the fighter's known names; Add Script..'s choice (only the missing ones,
+    /// never a second entry); a "(no script)" tab's own script put in the file; one typed into and left empty not written;
+    /// saved, read back: the layout the game reads, the new scripts' bytes, the others byte for byte; the Hitbox Viewer
+    /// playing the new game script.</summary>
+    static void Scriptless(string src, string work)
+    {
+        string d = Path.Combine(work, "scriptless");
+        CopyDir(src, d);
+        var files = Open(d);
+        var game = (ACMDFile)files.First(x => Path.GetFileName(x.Key) == "game.bin").Value;
+        bool little = game.Endian == Endianness.Little;
+        var mt = new MTable(Path.Combine(d, "motion.mtable"), game.Endian).ToList();
+        var K = Sm4shCommand.ScriptFileSet.Kinds;
+        var before = K.ToDictionary(k => k, k => Read(Path.Combine(src, k + ".bin")));
+        // one motion.mtable hash per file that the file has no script for (a different hash each)
+        var pick = new Dictionary<string, uint>();
+        foreach (var k in K)
+            pick[k] = mt.First(h => h != 0 && !before[k].Scripts.ContainsKey(h) && !pick.ContainsValue(h));
+        Console.WriteLine("scriptless: " + string.Join(", ", K.Select(k => k + " 0x" + pick[k].ToString("X8")).ToArray()));
+        foreach (var k in K)
+            Check(k + ": its hash is in motion.mtable, listed as missing its " + k + " script",
+                  mt.Contains(pick[k]) && Sm4shCommand.ScriptFileSet.Missing(files, d, pick[k]).Contains(k), true);
+        // the list's hashes: motion.mtable, the four files, the names (a name of the fighter's own: here a made-up one)
+        uint named = Sm4shCommand.ScriptFileSet.Hash("Sm4shCommandScriptlessTest");
+        var known = Sm4shCommand.ScriptFileSet.KnownHashes(mt, files, new[] { "Sm4shCommandScriptlessTest" });
+        Check("the list's hashes: every motion.mtable entry, every file's scripts, the names", mt.Where(h => h != 0).All(known.Contains) &&
+              K.All(k => before[k].Scripts.Keys.All(known.Contains)) && known.Contains(named), true);
+        Check("a known name with no script anywhere: missing in all four", string.Join(",", Sm4shCommand.ScriptFileSet.Missing(files, d, named).ToArray()),
+              "game,effect,sound,expression");
+        // Add Script.. on that name, all four ticked: four new scripts; again: nothing (never a second entry)
+        var endian = Sm4shCommand.ScriptFileSet.EndianOf(files, Endianness.Big);
+        Check("Add Script.. (all four) on a hash with no script anywhere: one each", string.Join(",", Sm4shCommand.ScriptFileSet.AddScripts(files, d, named, K, endian).ToArray()),
+              "game,effect,sound,expression");
+        int count = files.Values.Sum(f => f.Scripts.Count);
+        Check("Add Script.. again: nothing made (each file has one)", Sm4shCommand.ScriptFileSet.AddScripts(files, d, named, K, endian).Count + " " + files.Values.Sum(f => f.Scripts.Count), "0 " + count);
+        // Add Script.. on an mtable hash that has scripts in some files: only the files picked, only where missing
+        uint part = mt.First(h => h != 0 && K.Count(k => before[k].Scripts.ContainsKey(h)) == 2 && !pick.ContainsValue(h));
+        var partMissing = Sm4shCommand.ScriptFileSet.Missing(files, d, part);
+        var partPicked = Sm4shCommand.ScriptFileSet.AddScripts(files, d, part, new[] { "game", "effect", "sound", "expression" }.Where(k => k == partMissing[0]).ToArray(), endian);
+        Check("Add Script.. on 0x" + part.ToString("X8") + " (scripts in 2 files), one file picked: only that one", string.Join(",", partPicked.ToArray()) + " " +
+              Sm4shCommand.ScriptFileSet.Missing(files, d, part).Count, partMissing[0] + " 1");
+        // the "(no script)" tabs: their own scripts (typed into) put in the files, the same objects
+        var tabScripts = new Dictionary<string, ACMDScript>();
+        string text = "";
+        var texts = new Dictionary<string, string>
+        {
+            { "game", "FRAME(Frames=4)\nHitbox(ID=0, Part=0, Bone=0, Damage=7, Angle=361, KBG=100, FKB=0, BKB=30, Size=4, X=0, Y=6, Z=4, Effect=0, Trip=0, Hitlag=1, SDI=1, Clang=1, Rebound=1, ShieldDamage=0, SFXLevel=1, SFXType=1, Ground/Air=3, Direct/Indirect=1, Type=0)\nWAIT(Frames=3)\nRemove_All_Hitboxes()" },
+            { "effect", "FRAME(Frames=3)\nGraphic_Effect2(Graphic=0x1000002, Bone=0, X=0, Y=5, Z=0, XRot=0, YRot=0, ZRot=0, Size=1, RandomX=0, RandomY=0, RandomZ=0, RandomXRot=0, RandomYRot=0, RandomZRot=0, Terminate=0)" },
+            { "sound", "FRAME(Frames=2)\nSound_Effect(SFX=0x51)" },
+            { "expression", "FRAME(Frames=1)\nWAIT(Frames=5)" },
+        };
+        var typed = new HashSet<IScript>();
+        foreach (var k in K)
+        {
+            var s = ACMDScript.CreateEmpty(pick[k]);
+            bool made;
+            Sm4shCommand.ScriptFileSet.Add(files, d, pick[k], k, endian, s, out made);
+            s.Serialize(texts[k]);          // the tab's editor compiling into its script
+            typed.Add(s);
+            tabScripts[k] = s;
+            Check(k + ": the tab's own script is the file's (same object), no file made", ReferenceEquals(Sm4shCommand.ScriptFileSet.Find(files, d, k, out text).Scripts[pick[k]], s) + " " + made, "True False");
+        }
+        // a hash typed into and emptied again (game), and a "(no script)" tab never typed into (effect: not in the file)
+        uint emptied = mt.First(h => h != 0 && !before["game"].Scripts.ContainsKey(h) && !pick.ContainsValue(h) && h != part);
+        var e1 = ACMDScript.CreateEmpty(emptied);
+        bool m2;
+        Sm4shCommand.ScriptFileSet.Add(files, d, emptied, "game", endian, e1, out m2);
+        e1.Serialize("FRAME(Frames=2)");
+        e1.Serialize("");
+        typed.Add(e1);
+        // an explicit empty one (Create Script / Add Script File): kept
+        uint keptEmpty = mt.First(h => h != 0 && !before["sound"].Scripts.ContainsKey(h) && !pick.ContainsValue(h) && h != emptied && h != part);
+        Sm4shCommand.ScriptFileSet.Add(files, d, keptEmpty, "sound", endian, out m2);
+        var gone = Sm4shCommand.ScriptFileSet.DropEmptyTyped(files, typed);
+        Check("on save: the typed-then-emptied script taken out (only it)", string.Join(",", gone.Select(g => g.Key + " 0x" + g.Value.ToString("X8")).ToArray()), "game 0x" + emptied.ToString("X8"));
+        // the Hitbox Viewer plays the new game script (unsaved: from the open files)
+        var vs = new ViewerScripts(d, () => files);
+        var gs = vs.Get("game", pick["game"]);
+        var r = new HitboxRunner { GetScript = vs.Getter("game"), OneShotLife = id => 10 };
+        var fs = r.Run(gs, 12);
+        Check("the Hitbox Viewer plays the new game script: hitbox 0 on frames 4-6", string.Join(",", fs.Where(f => f.Hitboxes.Any(h => h.Id == 0)).Select(f => f.GameFrame.ToString()).ToArray()), "4,5,6");
+        var want = K.ToDictionary(k => k, k => Bytes(tabScripts[k], game.Endian));
+        var mtBytes = File.ReadAllBytes(Path.Combine(d, "motion.mtable"));
+        Save(files);
+        // read back
+        var after = K.ToDictionary(k => k, k => Read(Path.Combine(d, k + ".bin")));
+        foreach (var k in K)
+        {
+            int more = 2 + (k == partMissing[0] ? 1 : 0) + (k == "sound" ? 1 : 0);   // the name's, the pick's (+ the partial hash's, the kept empty one)
+            Check(k + ".bin: the game's layout (header, ascending hash table, offsets, Script_End, command count)", Layout(Path.Combine(d, k + ".bin")), "");
+            Check(k + ".bin: " + more + " more scripts", after[k].Scripts.Count, before[k].Scripts.Count + more);
+            Check(k + ".bin: the new script's bytes", after[k].Scripts.ContainsKey(pick[k]) ? Bytes(after[k].Scripts[pick[k]], after[k].Endian) : "missing", want[k]);
+            Check(k + ".bin: the name's script (Script_End)", after[k].Scripts.ContainsKey(named) ? ((ACMDScript)after[k].Scripts[named]).Count : -1, 1);
+            Check(k + ".bin: every other script byte-identical", before[k].Scripts.Keys.Count(h => after[k].Scripts.ContainsKey(h) &&
+                  Bytes(before[k].Scripts[h], before[k].Endian) == Bytes(after[k].Scripts[h], after[k].Endian)), before[k].Scripts.Count);
+        }
+        Check("the emptied script not written", after["game"].Scripts.ContainsKey(emptied), false);
+        Check("the explicit empty one written", after["sound"].Scripts.ContainsKey(keptEmpty), true);
+        Check("motion.mtable untouched", File.ReadAllBytes(Path.Combine(d, "motion.mtable")).SequenceEqual(File.ReadAllBytes(Path.Combine(src, "motion.mtable"))) &&
+              mtBytes.SequenceEqual(File.ReadAllBytes(Path.Combine(src, "motion.mtable"))), true);
+        // reopened: nothing missing for the picks; saved again unchanged: the same bytes
+        files = Open(d);
+        Check("reopened: each pick has its script", K.All(k => Sm4shCommand.ScriptFileSet.Has(files, d, pick[k], k)), true);
+        var saved = K.ToDictionary(k => k, k => File.ReadAllBytes(Path.Combine(d, k + ".bin")));
+        Save(files);
+        Check("saved again with no change: byte-identical", K.All(k => File.ReadAllBytes(Path.Combine(d, k + ".bin")).SequenceEqual(saved[k])), true);
+        Check("the original files' layout too (the check itself)", string.Join("", K.Select(k => Layout(Path.Combine(src, k + ".bin"))).ToArray()), "");
+        // names: a motion folder's animations; ModAnimNames.txt's fighter section (body / article)
+        string mod = Path.Combine(work, "ModAnimNames_test.txt");
+        File.WriteAllLines(mod, new[] { "// ---- Other", "OtherName", "// ---- Test Fighter (tfighter)", "BodyName", "ShotName", "ShotName -> shot/FitShot.omo", "0x12345678 = label", "// ---- Next", "NextName" });
+        string tf = Path.Combine(work, "fighter", "tfighter", "script", "animcmd");
+        Directory.CreateDirectory(Path.Combine(tf, "body"));
+        Directory.CreateDirectory(Path.Combine(tf, "weapon", "shot"));
+        var lines = File.ReadAllLines(mod);
+        Check("ModAnimNames: the body's names (its section, not the article's)", string.Join(",", Sm4shCommand.ScriptFileSet.ModNames(lines, Path.Combine(tf, "body")).ToArray()), "BodyName");
+        Check("ModAnimNames: the article's names", string.Join(",", Sm4shCommand.ScriptFileSet.ModNames(lines, Path.Combine(tf, "weapon", "shot")).ToArray()), "ShotName");
+        Check("the fighter of a script folder", Sm4shCommand.ScriptFileSet.FighterOf(Path.Combine(tf, "weapon", "shot")), "tfighter");
+        var mn = Sm4shCommand.ScriptFileSet.MotionNames(src);
+        Console.WriteLine("motion names next to the source folder: " + mn.Count);
+        if (mn.Count > 0)
+            Check("motion names: hashes of the fighter's own animations, AttackS4S also AttackS4, no _C2 / L / R guesses",
+                  mn.Any(x => x.EndsWith("_C2") || x == "AttackS4SL") + " " + (!mn.Contains("AttackS4S") || mn.Contains("AttackS4")), "False True");
     }
 }

@@ -4316,3 +4316,20 @@ docs/acmd-extra-commands.md "Notes" (Status_Set / Hitstun_Set) and "Effect_Loop"
 - The update (`0x02D38F8C` on) plays only the highest active kind (kind 2 scaled by 0.5): quakes don't add up.
 - ACMD `Rumble(Kind, StartFrame)` (0x406D24BC, `0x02BD9664`) is `ControlModule(0x2714, kind, frame)` (ControlModule's MSC
   handler vt `+0x2F4`).
+
+## Getting hit: where the game decides (got_hit v1: `tools/got_hit_cave.py`)
+
+Read from v288 for Got_Hit_Check (docs/acmd-extra-commands.md); all static reading, run in unicorn, not yet in game.
+- Body hits: DamageModule vt +0x94 = 0x02C22EF0 for every class (fighters' vtable 0x1012B6C8). After the armour check
+  0x02C24C88 (armour container +0 == 1: armoured) it asks the owner's vt +0x14C (0x02E76BB4 for fighters): 0 = it
+  reacts. The dispatcher 0x02C25100 sends every hit there except one with no knockback and hit info +0xC <= 0.
+- Invincible parts: the hurt-record pass 0x02C43348, handler 2 0x02C4235C: r27 = 1 when the attacker's AttackModule
+  vt +0xA4(id, part) is 0 and the HitModule vt +0x104(part) is 1; handler 1 0x02C42060 then returns before the damage
+  event.
+- Intangible parts never meet: the pair pass 0x02C0F6F0 tests masks 0x02D42C44 first: an attack node's w1 bits 8 - 11 are
+  3 (normal + invincible; 7 with HitAllStates), a hurt node's w0 bits 8 - 11 are 1 << its state (0x02C443E8: 1 normal,
+  2 invincible, 4 intangible). The shape tests are 0x02D42CEC / 0x02D430D8.
+- Shield hits: event 0x10's fighter handler 0x02E35794 (r29 the fighter, r30 the message: +0x10 the collision record,
+  +0x18 the attacker's id). A shield shape hit outside the guard statuses 0x1B - 0x1E is a counter's (ShieldModule group 1)
+  or Link's shield.
+

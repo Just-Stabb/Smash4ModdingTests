@@ -925,6 +925,11 @@ namespace Sm4shCommand.Viewer
                     break;
                 default:
                     if (IsCompare(cmd.Ident)) { cond = Evaluate(cmd, p, out condHow); break; }
+                    // v1.7.42: Got_Hit_Check (the fighter was hit): no one attacks in the viewer, so Auto is "not hit" (force
+                    // the block True in the Conditions tab to see the hit branch). Hit_Check (what the attack hit) is the
+                    // game's: not known (the default); it used to keep the compare before it's result.
+                    if (cmd.Ident == GOT_HIT_CHECK) { cond = false; condHow = "Got_Hit_Check: nothing hits the fighter in the viewer (not hit)"; break; }
+                    if (cmd.Ident == HIT_CHECK) { cond = null; condHow = "Hit_Check: what the attack connects with (the game's)"; break; }
                     if (OtherCommand(cmd, p)) break;
                     EffectCommand(cmd, p);
                     break;
@@ -1109,7 +1114,8 @@ namespace Sm4shCommand.Viewer
             IF_SE_PLAYING = 0xD97D2806, IF_STATUS_SE_PLAYING = 0xA0FA2515, IF_SOUND_VARIATION = 0x7FCE1BCF, IS_PLAYING = 0x372CCA43,
             IS_PLAYING_STATUS = 0xDE961532, IS_BOOL = 0x47810508, IS_NOT_BOOL = 0xC31DF569,
             SET_INT = 0xF38E805D, ADD_INT = 0xA873499D, INC_INT = 0x8827F88C, ON_FLAG = 0x661B30DA, OFF_FLAG = 0x17232732,
-            SUB_FLOAT_2 = 0x918F61CD, NEW_VAR = 0xA321746C;
+            SUB_FLOAT_2 = 0x918F61CD, NEW_VAR = 0xA321746C,
+            HIT_CHECK = 0x92753431, GOT_HIT_CHECK = 0xE7D4FE23;     // v1.7.42: the hit checks are a block's test too
         // pseudo variables for the game values a compare reads (value kinds, inputs)
         const uint KIND_INT = 0xFF000000, KIND_FLOAT = 0xFE000000, INPUT = 0xFD000000;
 
@@ -1139,7 +1145,7 @@ namespace Sm4shCommand.Viewer
             {
                 var c = ic as ACMDCommand;
                 if (c == null) continue;
-                if (IsCompare(c.Ident)) test = Text(c);
+                if (IsCompare(c.Ident) || c.Ident == HIT_CHECK || c.Ident == GOT_HIT_CHECK) test = Text(c);
                 else if (c.Ident == TRUE || c.Ident == FALSE || c.Ident == IS_BOOL || c.Ident == IS_NOT_BOOL)
                 {
                     if (siteOf.ContainsKey(c)) continue;
@@ -1384,7 +1390,7 @@ namespace Sm4shCommand.Viewer
                 try { syn = c.ParamSyntax; } catch (Exception) { }
                 if (syn != null)
                     for (int i = 0; i < syn.Length && i < p.Count; i++)
-                        if (syn[i].Trim().StartsWith("Variable"))
+                        if (syn[i].Trim().StartsWith("Variable") || syn[i].Trim().EndsWith("Variable"))   // Got_Hit_Get's AttackerVariable
                             condVars[(uint)I(p[i])] = null;
             }
         }

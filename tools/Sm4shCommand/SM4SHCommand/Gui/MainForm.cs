@@ -235,9 +235,13 @@ namespace Sm4shCommand
                 catch (Exception ex) { LogMessage($"Couldn't open {VariableAliases.Folder}: {ex.Message}"); }
             }));
 
-            var treeMenu = new ContextMenuStrip();
+            var treeMenu = new ContextMenuStrip { ShowItemToolTips = true };
             treeMenu.Items.Add(new ToolStripMenuItem("Open", null, (o, e) => { if (FileTree.SelectedNode != null) OpenNode(FileTree.SelectedNode); }));
-            treeMenu.Items.Add(new ToolStripMenuItem("Add Script..", null, addScript_Click));
+            treeMenu.Items.Add(new ToolStripMenuItem("Add Script..", null, addScript_Click)
+            {
+                ToolTipText = "A script for an animation name or 0xHASH, also one already in motion.mtable or in another of the files: " +
+                              "pick the files (game / effect / sound / expression, or all four); only the missing scripts are made.",
+            });
             // v1.7.2: a motion's script in one more of the four files (or out of one), the file made on save if missing
             var addTo = new ToolStripMenuItem("Add Script File");
             var removeFrom = new ToolStripMenuItem("Remove Script File");
@@ -391,6 +395,17 @@ namespace Sm4shCommand
                             sn.UpdateText();
                             nodes.Add(sn);
                         }
+                        // v1.7.42: the hashes the fighter knows that this file has no script for (motion.mtable's, the other
+                        // three files', its animations' and ModAnimNames.txt's names): listed greyed "(no script)", to give one
+                        foreach (var crc in FileModeKnown(fileName, f))
+                        {
+                            var sn = new ScriptNode(crc, "") { ForeColor = Color.DimGray };
+                            int id;
+                            if (ids != null && ids.TryGetValue(crc, out id)) sn.MotionIndex = id; else sn.Unlisted = true;
+                            sn.MissingKinds.Add(Path.GetFileNameWithoutExtension(fileName));
+                            sn.UpdateText();
+                            nodes.Add(sn);
+                        }
                         // With motion.mtable: in animation ID order, then the unlisted scripts (as in fighter mode).
                         if (ids != null)
                             nodes = nodes.OrderBy(x => x.MotionIndex < 0 ? int.MaxValue : x.MotionIndex)
@@ -491,6 +506,13 @@ namespace Sm4shCommand
                         unlisted.Add(crc);
             foreach (var crc in unlisted.OrderBy(x => Runtime.ScriptLabel(x), StringComparer.OrdinalIgnoreCase))
                 acmdnode.Nodes.Add(MakeFighterNode(crc, -1, true));
+            // v1.7.42: then the names the fighter knows (its animations, its ModAnimNames.txt names) that no file has a script
+            // for and motion.mtable hasn't: greyed "(no script)", to give them scripts
+            var known = ScriptFileSet.KnownHashes(null, null, KnownNamesOf(FighterFolder));
+            known.ExceptWith(listed);
+            known.ExceptWith(unlisted);
+            foreach (var crc in known.OrderBy(x => Runtime.ScriptLabel(x), StringComparer.OrdinalIgnoreCase))
+                acmdnode.Nodes.Add(MakeFighterNode(crc, -1, true));
             FileTree.EndUpdate();
             _nodeCache = null;
         }
@@ -503,10 +525,42 @@ namespace Sm4shCommand
                 if (keypair.Value.Scripts.Keys.Contains(crc))
                     node.Scripts.Add(Path.GetFileNameWithoutExtension(keypair.Key), keypair.Value.Scripts[crc]);
             }
-            if (unlisted)
+            node.MissingKinds = crc != 0 ? ScriptFileSet.Missing(ScriptFiles, FighterFolder, crc) : new List<string>();
+            if (unlisted || node.NoScript)
                 node.ForeColor = Color.DimGray;
             node.UpdateText();
             return node;
+        }
+
+        /// <summary>v1.7.42: a script folder's names (its animations, ModAnimNames.txt), read once per folder per session (the
+        /// list is made again on every add / remove).</summary>
+        readonly Dictionary<string, List<string>> knownNames = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        List<string> KnownNamesOf(string folder)
+        {
+            if (string.IsNullOrEmpty(folder)) return new List<string>();
+            List<string> l;
+            if (!knownNames.TryGetValue(folder, out l))
+                knownNames[folder] = l = ScriptFileSet.KnownNames(folder, Runtime.ModAnimNamesPath);
+            return l;
+        }
+
+        /// <summary>v1.7.42 (single-file mode): the hashes the fighter knows that the open file has no script for: motion.mtable
+        /// next to it, the other ACMD files there (game / effect / sound / expression.bin), its animations' and
+        /// ModAnimNames.txt's names.</summary>
+        IEnumerable<uint> FileModeKnown(string fileName, ACMDFile f)
+        {
+            string folder = Path.GetDirectoryName(fileName);
+            var ids = MotionIndexesNextTo(fileName);
+            var known = ScriptFileSet.KnownHashes(ids != null ? ids.Keys : null, null, KnownNamesOf(folder));
+            foreach (var kind in ScriptFileSet.Kinds)
+            {
+                string other = Path.Combine(folder, kind + ".bin");
+                if (!string.Equals(Path.GetFullPath(other), Path.GetFullPath(fileName), StringComparison.OrdinalIgnoreCase) && File.Exists(other))
+                    known.UnionWith(ScriptFileSet.HashesIn(other));
+            }
+            known.Remove(0);
+            known.ExceptWith(f.Scripts.Keys);
+            return known;
         }
         private void projOpen_Click(object sender, EventArgs e)
         {
@@ -525,6 +579,7 @@ namespace Sm4shCommand
             // only when their tab was closed, so saving with tabs open saved nothing new.
             if (!ApplyOpenEditors())
                 return;
+            DropEmptyTypedScripts();
 
             if (IDEMode == IDE_MODE.Project)
             {
@@ -560,6 +615,38 @@ namespace Sm4shCommand
             LogMessage("Saved.");
         }
 
+        /// <summary>v1.7.42: before a save, a script made by typing in a "(no script)" tab and left empty is taken out of its
+        /// file again (nothing written for it); its tab shows "(no script)" again.</summary>
+        void DropEmptyTypedScripts()
+        {
+            if (typedScripts.Count == 0) return;
+            var gone = ScriptFileSet.DropEmptyTyped(ScriptFiles, typedScripts);
+            if (gone.Count == 0) return;
+            foreach (var g in gone)
+                LogMessage($"Not written: the {(IDEMode == IDE_MODE.File ? "" : g.Key + " ")}script of 0x{g.Value:X8} ({Runtime.ScriptLabel(g.Value)}) was made by typing in its \"(no script)\" tab and is empty.");
+            var selected = Viewport.SelectedTab;
+            var reopen = new List<uint>();
+            foreach (var crc in gone.Select(x => x.Value).Distinct())
+            {
+                var tab = Viewport.TabPages[$"script_{crc:X8}"];
+                if (tab != null) { Viewport.TabPages.Remove(tab); reopen.Add(crc); }
+            }
+            if (IDEMode == IDE_MODE.Fighter)
+                PopulateFighterScripts();
+            else
+                foreach (var crc in gone.Select(x => x.Value).Distinct())
+                {
+                    var node = AllNodes(FileTree.Nodes).OfType<ScriptNode>().FirstOrDefault(x => x.Identifier == crc && IsAcmdNode(x));
+                    if (node == null) continue;
+                    node.Scripts.Clear();
+                    node.MissingKinds = new List<string> { Path.GetFileNameWithoutExtension(ScriptFiles.Keys[0]) };
+                    node.ForeColor = Color.DimGray;
+                    node.UpdateText();
+                }
+            foreach (var crc in reopen)
+                OpenScriptByHash(crc);
+        }
+
         /// <summary>
         /// Compiles every open script tab into its script. On an error, shows that tab and the line
         /// and returns false (nothing should be saved then).
@@ -593,6 +680,7 @@ namespace Sm4shCommand
         {
             if (!ApplyOpenEditors())
                 return;
+            DropEmptyTypedScripts();
 
             if (IDEMode == IDE_MODE.Project)
             {
@@ -669,18 +757,34 @@ namespace Sm4shCommand
 
                 if (root?.Name == "nACMD")
                 {
-                    p = new CodeEditor(node as ScriptNode, ACMD_INFO.CMD_NAMES.Values.ToArray());
+                    // v1.7.42: a "(no script)" tab for each file without a script for the hash (fighter mode: of the four;
+                    // single-file mode: the file, when it has none): typing in it or Create Script gives it one
+                    var sn = (ScriptNode)node;
+                    var missing = IDEMode == IDE_MODE.Fighter && sn.Identifier != 0 ? ScriptFileSet.Missing(ScriptFiles, FighterFolder, sn.Identifier) :
+                                  IDEMode == IDE_MODE.File && sn.NoScript && sn.Identifier != 0 ? new List<string> { "Script" } : new List<string>();
+                    var ce = new CodeEditor(sn, ACMD_INFO.CMD_NAMES.Values.ToArray(), missing);
+                    ce.CreateRequested += CreateFromTab;
+                    p = ce;
                     // v1.7.2: right-click the script tabs to add the motion's script to another file (or remove one)
-                    if (IDEMode == IDE_MODE.Fighter)
+                    if (IDEMode == IDE_MODE.Fighter || IDEMode == IDE_MODE.File)
                     {
-                        uint crc = ((ScriptNode)node).Identifier;
+                        uint crc = sn.Identifier;
                         var menu = new ContextMenuStrip();
+                        var create = new ToolStripMenuItem("Create Script", null, (o, e) => ce.Request(null, false));
                         var addTo = new ToolStripMenuItem("Add Script File");
                         var removeFrom = new ToolStripMenuItem("Remove Script File");
+                        menu.Items.Add(create);
+                        menu.Items.Add(new ToolStripSeparator());
                         menu.Items.Add(addTo);
                         menu.Items.Add(removeFrom);
-                        menu.Opening += (o, e) => FillKindMenus(addTo, removeFrom, crc);
-                        ((CodeEditor)p).Tabs.ContextMenuStrip = menu;
+                        menu.Opening += (o, e) =>
+                        {
+                            var ph = ce.SelectedPlaceholder;
+                            create.Enabled = ph != null;
+                            create.Text = ph != null ? "Create Script (" + CodeEditor.KindOf(ph) + ")" : "Create Script (pick a \"(no script)\" tab)";
+                            FillKindMenus(addTo, removeFrom, crc);
+                        };
+                        ce.Tabs.ContextMenuStrip = menu;
                     }
                 }
                 else if (root?.Name == "nMSC")
@@ -922,7 +1026,7 @@ namespace Sm4shCommand
             string name;
             using (var dlg = new RenameForm(""))
             {
-                dlg.Text = "Add script: animation name or 0xHASH";
+                dlg.Text = "Add script: animation name or 0xHASH (also one in motion.mtable or another file)";
                 if (dlg.ShowDialog(this) != DialogResult.OK)
                     return;
                 name = dlg.NewName.Trim();
@@ -944,21 +1048,41 @@ namespace Sm4shCommand
                     Runtime.SaveAnimName(crc, name);
             }
 
-            if (acmdFiles.All(x => x.Value.Scripts.ContainsKey(crc)))
+            if (crc == 0)
             {
-                MessageBox.Show(this, $"0x{crc:X8} ({Runtime.ScriptLabel(crc)}) already has a script.", "Add script", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "0x00000000 is motion.mtable's empty slot, not a script hash.", "Add script", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            // v1.7.42: a hash already in motion.mtable, or with a script in some of the four files, is fine: only the missing
+            // scripts are made, in the files picked (never a second entry for a hash)
+            var missing = IDEMode == IDE_MODE.Fighter ? ScriptFileSet.Missing(ScriptFiles, FighterFolder, crc) :
+                          acmdFiles.Where(x => !x.Value.Scripts.ContainsKey(crc)).Select(x => x.Key).ToList();
+            if (missing.Count == 0)
+            {
+                MessageBox.Show(this, $"0x{crc:X8} ({Runtime.ScriptLabel(crc)}) already has a script" + (IDEMode == IDE_MODE.Fighter ? " in all four files." : "."),
+                    "Add script", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 OpenScriptByHash(crc);
                 return;
             }
+            if (IDEMode == IDE_MODE.File)
+            {
+                AddFileModeScript(crc, name);
+                return;
+            }
+            var kinds = ChooseKinds(crc, missing);
+            if (kinds == null || kinds.Count == 0)
+                return;
+            if (!ApplyTab(crc))
+                return;
 
             if (textBox1.Text.Length > 0)
                 textBox1.Text = "";
 
-            // A new script (just Script_End) in every ACMD file that doesn't have one yet
-            // (in a fighter folder: game, effect, sound and expression).
-            foreach (var pair in acmdFiles)
-                if (!pair.Value.Scripts.ContainsKey(crc))
-                    pair.Value.Scripts.Add(crc, ACMDScript.CreateEmpty(crc));
+            // A new script (just Script_End) in each file picked that doesn't have one yet (a file the folder hasn't got
+            // is made, as with Add Script File)
+            var added = ScriptFileSet.AddScripts(ScriptFiles, FighterFolder, crc, kinds, ScriptFileSet.EndianOf(ScriptFiles, Runtime.WorkingEndian));
+            var oldTab = Viewport.TabPages[$"script_{crc:X8}"];
+            if (oldTab != null) Viewport.TabPages.Remove(oldTab);
 
             if (IDEMode == IDE_MODE.Fighter)
             {
@@ -973,15 +1097,7 @@ namespace Sm4shCommand
                 }
                 PopulateFighterScripts();
             }
-            else
-            {
-                var file = acmdFiles[0].Value;
-                var sn = new ScriptNode(crc, "", file.Scripts[crc]);
-                sn.UpdateText();
-                acmdnode.Nodes.Add(sn);
-                _nodeCache = null;
-            }
-            LogMessage($"Added script 0x{crc:X8} ({Runtime.ScriptLabel(crc)}). Save to write it to the file.");
+            LogMessage($"Added script 0x{crc:X8} ({Runtime.ScriptLabel(crc)}) to {string.Join(", ", added)}. Save to write it to the files.");
             OpenScriptByHash(crc);
         }
 
@@ -1001,7 +1117,17 @@ namespace Sm4shCommand
         {
             addTo.DropDownItems.Clear();
             removeFrom.DropDownItems.Clear();
-            bool ok = IDEMode == IDE_MODE.Fighter && crc.HasValue;
+            // v1.7.42: single-file mode: the open file's script for a hash it has none for
+            var single = IDEMode == IDE_MODE.File && crc.HasValue && crc.Value != 0 ? ScriptFiles.Values.FirstOrDefault() as ACMDFile : null;
+            if (single != null)
+            {
+                removeFrom.Enabled = false;
+                if (!single.Scripts.ContainsKey(crc.Value))
+                    addTo.DropDownItems.Add(new ToolStripMenuItem("Script (" + Path.GetFileName(ScriptFiles.Keys[0]) + ")", null, (o, e) => AddFileModeScript(crc.Value, null)));
+                addTo.Enabled = addTo.DropDownItems.Count > 0;
+                return;
+            }
+            bool ok = IDEMode == IDE_MODE.Fighter && crc.HasValue && crc.Value != 0;
             addTo.Enabled = removeFrom.Enabled = ok;
             if (!ok)
             {
@@ -1020,8 +1146,146 @@ namespace Sm4shCommand
                 else
                     removeFrom.DropDownItems.Add(new ToolStripMenuItem(kind + " script", null, (o, e) => RemoveKindScript(crc.Value, k)));
             }
+            // v1.7.42: every file at once
+            var missing = ScriptFileSet.Missing(ScriptFiles, FighterFolder, crc.Value);
+            if (missing.Count > 1)
+            {
+                addTo.DropDownItems.Add(new ToolStripSeparator());
+                addTo.DropDownItems.Add(new ToolStripMenuItem("All " + missing.Count + " missing (" + string.Join(", ", missing) + ")", null,
+                    (o, e) => AddKindScripts(crc.Value, missing)));
+            }
             addTo.Enabled = addTo.DropDownItems.Count > 0;
             removeFrom.Enabled = removeFrom.DropDownItems.Count > 0;
+        }
+
+        // ---- v1.7.42: scripts for the hashes that have none ----------------------------------------------------------------
+
+        /// <summary>Scripts made by typing in a "(no script)" tab this session: taken out again on save when they are empty
+        /// (ScriptFileSet.DropEmptyTyped), so opening a hash and typing nothing that stays writes nothing.</summary>
+        readonly HashSet<IScript> typedScripts = new HashSet<IScript>();
+
+        /// <summary>A "(no script)" tab's script made (typing in it, its link, Create Script): the tab's own script put in its
+        /// file as the hash's new entry (the file made when the folder hasn't one), the tab made a script tab, the list
+        /// entry updated, the Hitbox Viewer following it.</summary>
+        void CreateFromTab(CodeEditor page, string kind, ITS_EDITOR box, bool typed)
+        {
+            uint crc = page.Crc;
+            var script = box.Script as ACMDScript;
+            if (script == null || crc == 0) return;
+            string where;
+            if (IDEMode == IDE_MODE.Fighter && FighterFolder != null)
+            {
+                if (ScriptFileSet.Has(ScriptFiles, FighterFolder, crc, kind)) { page.Promote(kind); return; }  // (never a second entry)
+                bool made;
+                string path = ScriptFileSet.Add(ScriptFiles, FighterFolder, crc, kind, ScriptFileSet.EndianOf(ScriptFiles, Runtime.WorkingEndian), script, out made);
+                where = Path.GetFileName(path) + (made ? " (a new file, made when you save)" : "");
+            }
+            else if (IDEMode == IDE_MODE.File && ScriptFiles.Count > 0 && ScriptFiles.Values[0] is ACMDFile)
+            {
+                var f = (ACMDFile)ScriptFiles.Values[0];
+                if (!f.Scripts.ContainsKey(crc)) f.Scripts.Add(crc, script);
+                where = Path.GetFileName(ScriptFiles.Keys[0]);
+            }
+            else return;
+            if (typed) typedScripts.Add(script); else typedScripts.Remove(script);
+            page.Promote(kind);
+            var node = AllNodes(FileTree.Nodes).OfType<ScriptNode>().FirstOrDefault(x => x.Identifier == crc && IsAcmdNode(x));
+            if (node != null)
+            {
+                node.Scripts[kind] = script;
+                node.MissingKinds.Remove(kind);
+                if (!node.Unlisted) node.ForeColor = FileTree.ForeColor;
+                node.UpdateText();
+            }
+            LogMessage($"Made the {(kind == "Script" ? "" : kind + " ")}script of 0x{crc:X8} ({Runtime.ScriptLabel(crc)}): a new entry in {where}; written when you save" +
+                       (typed ? " (left empty, it isn't)." : "."));
+            FollowTabInViewer(true);
+        }
+
+        /// <summary>Add Script File > All missing: a script for the hash in each of these files.</summary>
+        void AddKindScripts(uint crc, IList<string> kinds)
+        {
+            if (!ApplyTab(crc)) return;
+            var added = ScriptFileSet.AddScripts(ScriptFiles, FighterFolder, crc, kinds, ScriptFileSet.EndianOf(ScriptFiles, Runtime.WorkingEndian));
+            RefreshMotion(crc, added.FirstOrDefault());
+            LogMessage($"Added {string.Join(", ", added)} scripts for 0x{crc:X8} ({Runtime.ScriptLabel(crc)}). Save to write them.");
+        }
+
+        /// <summary>Single-file mode: the open file's (empty) script for a hash it has none for, the list and its tab again.</summary>
+        void AddFileModeScript(uint crc, string name)
+        {
+            var f = ScriptFiles.Values.FirstOrDefault() as ACMDFile;
+            if (f == null) return;
+            if (!ApplyTab(crc)) return;
+            if (!f.Scripts.ContainsKey(crc)) f.Scripts.Add(crc, ACMDScript.CreateEmpty(crc));
+            var acmdnode = FileTree.Nodes.Find("nACMD", false).FirstOrDefault();
+            var old = Viewport.TabPages[$"script_{crc:X8}"];
+            if (old != null) Viewport.TabPages.Remove(old);
+            if (textBox1.Text.Length > 0) textBox1.Text = "";
+            var node = AllNodes(FileTree.Nodes).OfType<ScriptNode>().FirstOrDefault(x => x.Identifier == crc && IsAcmdNode(x));
+            if (node == null && acmdnode != null)
+            {
+                node = new ScriptNode(crc, "");
+                acmdnode.Nodes.Add(node);
+                _nodeCache = null;
+            }
+            if (node != null)
+            {
+                node.Scripts.Clear();
+                node.Scripts.Add("Script", f.Scripts[crc]);
+                node.MissingKinds.Clear();
+                node.ForeColor = node.Unlisted ? Color.DimGray : FileTree.ForeColor;
+                node.UpdateText();
+            }
+            LogMessage($"Added script 0x{crc:X8} ({Runtime.ScriptLabel(crc)}). Save to write it to the file.");
+            OpenScriptByHash(crc);
+        }
+
+        /// <summary>Add Script..'s choice of files: a box per file (those that already have a script for the hash ticked and
+        /// greyed), and "All four"; null when cancelled.</summary>
+        List<string> ChooseKinds(uint crc, IList<string> missing)
+        {
+            using (var dlg = new Form
+            {
+                Text = $"Add script 0x{crc:X8} ({Runtime.ScriptLabel(crc)})", FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false, MaximizeBox = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(10),
+            })
+            {
+                var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Location = new Point(10, 10) };
+                flow.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(380, 0), Text = "Make an empty script for it in (each file keeps its other scripts; a file the folder hasn't got is made; written when you save):" });
+                var boxes = new List<CheckBox>();
+                foreach (var kind in ScriptFileSet.Kinds)
+                {
+                    string path;
+                    var f = ScriptFileSet.Find(ScriptFiles, FighterFolder, kind, out path);
+                    bool has = !missing.Contains(kind);
+                    var cb = new CheckBox
+                    {
+                        AutoSize = true, Tag = kind, Checked = true, Enabled = !has,
+                        Text = kind + ".bin" + (has ? " (has a script for it already)" : f == null ? " (new file)" : ""),
+                    };
+                    boxes.Add(cb);
+                    flow.Controls.Add(cb);
+                }
+                var all = new CheckBox { AutoSize = true, Text = "All four", Checked = true };
+                bool sync = false;
+                all.CheckedChanged += (o, e) => { if (sync) return; sync = true; foreach (var b in boxes) if (b.Enabled) b.Checked = all.Checked; sync = false; };
+                foreach (var b in boxes)
+                    b.CheckedChanged += (o, e) => { if (sync) return; sync = true; all.Checked = boxes.All(x => x.Checked); sync = false; };
+                flow.Controls.Add(all);
+                var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight };
+                var okb = new Button { Text = "OK", DialogResult = DialogResult.OK };
+                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel };
+                buttons.Controls.Add(okb);
+                buttons.Controls.Add(cancel);
+                flow.Controls.Add(buttons);
+                dlg.Controls.Add(flow);
+                dlg.AcceptButton = okb;
+                dlg.CancelButton = cancel;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+                return boxes.Where(b => b.Enabled && b.Checked).Select(b => (string)b.Tag).ToList();
+            }
         }
 
         /// <summary>
@@ -1301,7 +1565,7 @@ namespace Sm4shCommand
         }
 
         /// <summary>The open hitbox viewer switches to the script of the tab picked here.</summary>
-        void FollowTabInViewer()
+        void FollowTabInViewer(bool force = false)
         {
             if (hitboxViewerForm == null || hitboxViewerForm.IsDisposed) return;
             var page = Viewport.SelectedTab as CodeEditor;
@@ -1309,7 +1573,8 @@ namespace Sm4shCommand
             if (crc == 0) return;
             var editor = GameEditor(page);
             var fxEditor = EffectEditor(page);
-            if (crc == hitboxViewerForm.ScriptCrc && editor == hitboxViewerForm.Editor && fxEditor == hitboxViewerForm.EffectEditorShown) return;
+            // (force, v1.7.42: a "(no script)" tab given its script: the viewer takes its editor now)
+            if (!force && crc == hitboxViewerForm.ScriptCrc && editor == hitboxViewerForm.Editor && fxEditor == hitboxViewerForm.EffectEditorShown) return;
             // v1.6.1: the tab's effect editor too (the viewer kept the first tab's effect editor while following others)
             hitboxViewerForm.SetOtherScripts(hitboxViewerExpr, ExpressionEditor(page), hitboxViewerSound, SoundEditor(page));
             hitboxViewerForm.ShowScript(crc, editor, TabTitle(page, crc), fxEditor);

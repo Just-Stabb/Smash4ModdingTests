@@ -99,9 +99,15 @@ def word_checks(mimg, img, a, limg=None):
     import gigamac_uspec_cave as U
     if limg is not None and U.present(img.w):     # a later cave over this one (GigaMac v27): exactly its builder's words
         uw, _L, _s = U.build(limg.w)
+        import got_hit_cave as G
+        gw = {}
+        if G.present(img.w):                      # and got_hit over GigaMac v27 (it re-points uspec's chain words)
+            gw, _GL, _gs = G.build(lambda x: uw[x] if x in uw else limg.w(x))
+            check('words: got_hit over GigaMac v27: its builder\'s words',
+                  ['0x%08X' % x for x, w in sorted(gw.items()) if img.w(x) != w][:5], [])
         check('words: GigaMac v27\'s gigamac_uspec over it: its builder\'s words',
-              ['0x%08X' % x for x, w in sorted(uw.items()) if img.w(x) != w][:5], [])
-        allowed |= set(uw)
+              ['0x%08X' % x for x, w in sorted(uw.items()) if img.w(x) != w and x not in gw][:5], [])
+        allowed |= set(uw) | set(gw)
     diff = []
     for lo, hi in ((0x04B70000, C.CAVE),):
         for x in range(lo, hi, 4):

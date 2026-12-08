@@ -187,7 +187,10 @@ namespace SALT.Moveset.AnimCMD
             {0xE7993974,4},
             {0xC656BBA0,5},
             {0x1D8F8EED,3},
-            {0x209B836A,3}
+            {0x209B836A,3},
+            {0x68451C3B,5},
+            {0x8BC7ED7D,2},
+            {0xE7D4FE23,5}
         };
         #endregion
         #region Names
@@ -835,6 +838,9 @@ namespace SALT.Moveset.AnimCMD
             {0xC656BBA0,"Status_Set_Hold"},
             {0x1D8F8EED,"Hitbox_KB_Weight"},
             {0x209B836A,"Throw_KB_Weight"},
+            {0x68451C3B,"Got_Hit_Get"},
+            {0x8BC7ED7D,"Got_Hit_Reset"},
+            {0xE7D4FE23,"Got_Hit_Check"},
         };
         #endregion
         #region Params
@@ -1484,6 +1490,9 @@ namespace SALT.Moveset.AnimCMD
             {0xC656BBA0,"0,0,0,0"},
             {0x1D8F8EED,"0,1"},
             {0x209B836A,"0,1"},
+            {0x68451C3B,"0,0,3,3"},
+            {0x8BC7ED7D,"0"},
+            {0xE7D4FE23,"0,0,0,0"},
         };
         #endregion
         #region syntax
@@ -2131,6 +2140,9 @@ namespace SALT.Moveset.AnimCMD
             {0xC656BBA0,"Target,Status,Hold,Frames"},
             {0x1D8F8EED,"ID,Weight"},
             {0x209B836A,"Kind,Weight"},
+            {0x68451C3B,"Target,When,Variable,AttackerVariable"},
+            {0x8BC7ED7D,"Target"},
+            {0xE7D4FE23,"Target,When,Kinds,From"},
         };
         #endregion
 
@@ -2780,6 +2792,9 @@ namespace SALT.Moveset.AnimCMD
             {0xC656BBA0,"Status_Set with a choice of hold: whether the requested status is held against the status the target's hit gives it (auto / always / never) and for how many frames. New command: needs the patched cross_f.rpx (tools/status_trail_cave.py v2, StatusSet_damage_fix and later)."},
             {0x1D8F8EED,"Makes an existing hitbox knock back every target as if it weighed Weight (100: ignores weight). Only the weight term changes: damage, KBG, BKB, set knockback, rage, crouch cancel and Hitbox_KB_Limit apply as before. Lasts while the hitbox is out (a new hitbox command with the ID and other numbers ends it), so issue it after the hitbox. New command: needs the patched cross_f.rpx (tools/gigamac_uspec_cave.py, GigaMac v27)."},
             {0x209B836A,"Makes a throw (the data Throw_Specifier set for Kind) knock back the thrown fighter as if it weighed Weight (100: ignores weight). Issue it after the Throw_Specifier, before the Throw_Applier; the next Throw_Specifier of the Kind with other numbers ends it. New command: needs the patched cross_f.rpx (tools/gigamac_uspec_cave.py, GigaMac v27)."},
+            {0x68451C3B,"Stores how this fighter / article (or another) was hit (the Kinds and source bits) and the player slot of the newest attacker in variables. New command: needs the patched cross_f.rpx (tools/got_hit_cave.py)."},
+            {0x8BC7ED7D,"Forgets the hits Got_Hit_Check / Got_Hit_Get When 0 see (this frame's are kept for When 1). New command: needs the patched cross_f.rpx (tools/got_hit_cave.py)."},
+            {0xE7D4FE23,"Checks whether this fighter / article (or another: Target) was hit, how (body, armour, shield, counter, while invincible / intangible, grabbed), by what (a fighter, a projectile, a reflected one) and by whom; True / Else after it run on the result. The victim side of Hit_Check. New command: needs the patched cross_f.rpx (tools/got_hit_cave.py)."},
         };
         #endregion
         /// <summary>

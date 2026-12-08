@@ -60,6 +60,34 @@ def w32(mu, a, v):
     mu.mem_write(a, struct.pack('>I', v & 0xFFFFFFFF))
 
 
+def chained_to(mu, at, want):
+    """the word at `at` is `b want`, or a `b` into a later cave's stub (tools/got_hit_cave.py's region, or its
+    trampolines) whose first plain `b` out of it goes on to `want` (a chain: that cave first, then this one's code)"""
+    import exe_layout as XL
+    lo, hi = XL.span('got_hit')
+    for _hop in range(4):
+        w = r32(mu, at)
+        if w >> 26 != 18 or w & 3:
+            return False
+        dst = at + ((w & 0x3FFFFFC) - (0x4000000 if w & 0x2000000 else 0))
+        if dst == want:
+            return True
+        if not (lo <= dst < hi or 0x037EE500 <= dst < 0x037EE520):
+            return False
+        at = dst
+        if lo <= dst < hi:              # its stub: the first plain b out of the region
+            for x in range(dst, dst + 0x80, 4):
+                v = r32(mu, x)
+                if v >> 26 == 18 and not v & 3:
+                    t = x + ((v & 0x3FFFFFC) - (0x4000000 if v & 0x2000000 else 0))
+                    if not lo <= t < hi:
+                        at = x
+                        break
+            else:
+                return False
+    return False
+
+
 def run(mu, start, stop, regs, count=200000):
     mu.reg_write(UC_PPC_REG_1, 0x7F00F000)
     for r, v in regs.items():
@@ -1390,7 +1418,7 @@ def apc_tests(pm, a, cmd, me, M, LOG, fb):
     mm = M + 0x80000                    # a MotionModule: +4 the accessor (FRAME_HOOK's r31)
     w32(pm, mm + 4, me)
     check('FRAME_HOOK -> apc_fhook (then hv_fhook), WM_RESET -> apc_wmreset (then hv_wmreset)',
-          (r32(pm, C.FRAME_HOOK) == C.b(C.FRAME_HOOK, a.addr('apc_fhook')), r32(pm, C.WM_RESET) == C.b(C.WM_RESET, a.addr('apc_wmreset')),
+          (chained_to(pm, C.FRAME_HOOK, a.addr('apc_fhook')), r32(pm, C.WM_RESET) == C.b(C.WM_RESET, a.addr('apc_wmreset')),
            r32(pm, a.addr('apc_fhook') + 8) == C.b(a.addr('apc_fhook') + 8, a.addr('hv_fhook'))), (True, True, True))
     saved = {k: r32(pm, a.addr(k)) for k in ('hv_wmreset',)}
     for k in saved:                     # (the chained code: a blr, so a run ends at RET; its translated code dropped)

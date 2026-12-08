@@ -263,61 +263,19 @@ namespace Sm4shCommand
         }
         public static void ParseAnim(string path, ref Dictionary<uint, string> dict)
         {
-            if (path.EndsWith(".pac"))
+            // v1.7.42: the names are read by ScriptFileSet.AnimFileNames (also the motion's own names, without the guesses below)
+            foreach (var AnimName in ScriptFileSet.AnimFileNames(path))
             {
-                byte[] filebytes = File.ReadAllBytes(path);
-                int count = (int)Util.GetWord(filebytes, 8, Endianness.Big);
-
-                for (int i = 0; i < count; i++)
-                {
-                    uint off = (uint)Util.GetWord(filebytes, 0x10 + (i * 4), Endianness.Big);
-                    string FileName = Util.GetString(filebytes, off, Endianness.Big);
-                    string AnimName = Regex.Match(FileName, @"(.*)([A-Z])([0-9][0-9])(.*)\.omo").Groups[4].ToString();
-                    if (string.IsNullOrEmpty(AnimName))
-                        continue;
-
-                    AddAnimHash(AnimName, ref dict);
-                    AddAnimHash(AnimName + "_C2", ref dict);
-                    AddAnimHash(AnimName + "_C3", ref dict);
-                    AddAnimHash(AnimName + "L", ref dict);
-                    AddAnimHash(AnimName + "R", ref dict);
+                AddAnimHash(AnimName, ref dict);
+                AddAnimHash(AnimName + "_C2", ref dict);
+                AddAnimHash(AnimName + "_C3", ref dict);
+                AddAnimHash(AnimName + "L", ref dict);
+                AddAnimHash(AnimName + "R", ref dict);
 
 
-                    if (AnimName.EndsWith("s4s", StringComparison.InvariantCultureIgnoreCase) ||
-                       AnimName.EndsWith("s3s", StringComparison.InvariantCultureIgnoreCase))
-                        AddAnimHash(AnimName.Substring(0, AnimName.Length - 1), ref dict);
-                }
-            }
-            else if (path.EndsWith(".bch"))
-            {
-                using (var stream = File.Open(path, FileMode.Open, FileAccess.Read))
-                using (var reader = new BinaryReader(stream))
-                {
-                    stream.Seek(0xC, SeekOrigin.Begin);
-                    int off = reader.ReadInt32();
-                    stream.Seek(off, SeekOrigin.Begin);
-
-                    while (reader.PeekChar() != '\0')
-                    {
-                        var tmp = reader.ReadStringNT();
-                        string AnimName = Regex.Match(tmp, @"(.*)([A-Z])([0-9][0-9])(.*)").Groups[4].ToString();
-                        if (string.IsNullOrEmpty(AnimName))
-                        {
-                            continue;
-                        }
-
-                        AddAnimHash(AnimName, ref dict);
-                        AddAnimHash(AnimName + "_C2", ref dict);
-                        AddAnimHash(AnimName + "_C3", ref dict);
-                        AddAnimHash(AnimName + "L", ref dict);
-                        AddAnimHash(AnimName + "R", ref dict);
-
-
-                        if (AnimName.EndsWith("s4s", StringComparison.InvariantCultureIgnoreCase) ||
-                           AnimName.EndsWith("s3s", StringComparison.InvariantCultureIgnoreCase))
-                            AddAnimHash(AnimName.Substring(0, AnimName.Length - 1), ref dict);
-                    }
-                }
+                if (AnimName.EndsWith("s4s", StringComparison.InvariantCultureIgnoreCase) ||
+                   AnimName.EndsWith("s3s", StringComparison.InvariantCultureIgnoreCase))
+                    AddAnimHash(AnimName.Substring(0, AnimName.Length - 1), ref dict);
             }
         }
         public static void AddAnimHash(string name, ref Dictionary<uint, string> dict)
