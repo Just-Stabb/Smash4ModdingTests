@@ -4963,6 +4963,13 @@ Checked here:
   (`CEMU_SMASH4_RB_QUARANTINE=keep` leaves the bytes); whether 0142 stops run 85's crash (a "not released" line or a quarantine line
   where it would have crashed).
 
+Built with MSVC on Actions: run 48193251381 (commit 7de6ee8; every step passed), artifact 16232732055 (`cemu-smash4-windows-x64`,
+sha256 `80a90d4d47c65b675c996a271b1c3411535628806d01f4451a9c0a7c788b9df6`, sha1 of the zip `3722669b2b8aea9f8768723edcc155de5a5c253a`).
+Checked: `patches-applied.txt` ends with `0142-smash4-teardown-quarantine.patch`, `built-from-commit.txt` says 7de6ee8,
+`bats-included.txt` lists `N10A_*` / `N10B_*` (the same bytes as `cemu/phase3/`), `Cemu.exe` carries the 0142 settings and log lines.
+Tests rerun on 0101-0142 applied from scratch at 29f2f1f: the store test and the net mapping test pass (also with ASan + UBSan),
+`tools/rollback/*_test.py` pass, `check_gameplay_sites.py` on the v288 rpx: 0 of 338 sites differ.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0142), fix conflicts,
