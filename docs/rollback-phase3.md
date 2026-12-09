@@ -2166,6 +2166,33 @@ updates past the window (N12A against N12B); 0063's late presents and the batche
 frame); retired again 0. If N12C is smooth, delay 2 is the default for the beta's links; if N12A stutters where N12B doesn't, the
 window goes to 8; if both stutter, a far link raises the delay (the auto rule with a higher margin) or the batch gets cheaper.
 
+## Run 88's result: delay 2 smooth; deep rollbacks cost frames on one PC; the countdown runs in lockstep
+
+The user: "N12A was smooth and I felt little delay. ... the framerate was between 55-58 fps and the "3,2,1, GO!" was very laggy. The
+countdown could be addressed the way Slippi does by simply holding both players until it's stable then begin the countdown." "N12B
+felt and looked almost the same as N12A." "N12C felt great and looked identical to offline play. The countdown was still laggy but far
+less than N12A and N12B. The framerate was consistently 58-60."
+- All six sides ended the match with no desync (N12B at 3830), no crash; 0144's retired again 0; press-to-use 2.00 on every guest
+  press (43 / 68 / 57).
+- Rollbacks (GekkoNet's, the guest): N12A 825, 4.68 frames avg, 6 max; N12B 777, 4.64 avg, 8 max; N12C 938, 2.59 avg, 5 max (run 87's
+  N11A at delay 4: 3.13).
+- **The frame rate** (0063's presents a second, the guest, from 1200 on): N12A 56.1 - 57.7, N12B 56.5 - 57.8, N12C 59.4 - 59.9 (N11A
+  59.5). Batches by wall time at frame 3600: N12BJ 21 of 64 at 16 ms or more (the longest 24.5 ms), N12AJ 9 of 76 (20.2 ms), N12CJ 0 of
+  77 (13.0 ms). A re-run frame costs about 1.9 ms (its step 0.75, its kick / display lists 0.86, its save 0.32) and a restore 1.5:
+  4 - 6-frame batches don't fit the frame next to the live frame's own work, with both Cemus on one PC (each doing the same). N12B's
+  window 8 took the in-battle stalls away (7 after frame 600 against N12A's 429) but not the frame rate: the batch cost is it, not the
+  stalls. Two PCs (stage 3) halve the load on each; not measured yet.
+- **The countdown** (battle frames 0 - 240): 0122 set GekkoNet's prediction window to 0 before `RB_FROM` (240) after run 66's crash
+  at a correction in the countdown, so the countdown runs in lockstep: each frame waits for the other side's input of that frame.
+  Lockstep runs at about D frames per round trip: delay 2 on a 200 ms link is about 10 frames a second, on a 120 ms link about 17; the
+  stalls in the first 600 frames: N12A 12.0 s, N12B 11.9 s, N12C 5.6 s (run 87 at delay 4: about 5.4 s). Run 85's write-up's
+  "in the countdown nobody moves, so it costs nothing" was wrong for this reason.
+
+Next (0145): the countdown without lockstep (Slippi's way: hold both sides at the start until the link is measured and the clocks
+agree, then run the countdown on both without waiting for each other's inputs, pads at rest where nobody can move), the delay rule
+for far links (2 by default, raised just enough to keep rollbacks about as deep as N11A's / N12C's, which held 60), and a cheaper
+re-run frame (its kick and display lists are nearly half of it).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
