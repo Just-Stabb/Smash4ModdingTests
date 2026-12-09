@@ -2012,7 +2012,11 @@ Milestones, in order (each a run the user plays, each gated on the one before):
      faces), since each frame taken off the delay becomes a rollback frame on a deep link.
    - deep rollbacks shown from an older picture and caught up (the user's idea, run 86's write-up time): a setting with a depth
      threshold, A / B against the snap, if the above leaves deep rollbacks the main visual cost.
-3. **Two PCs on a LAN**, then **over the internet** with the host's port forwarded (stage 3 below).
+3. **Two PCs on a LAN**, then **over the internet** with the host's port forwarded (stage 3 below). The forward made for the
+   player: UPnP IGD (miniupnpc) and NAT-PMP / PCP (libnatpmp), both BSD-licensed, ask the host's router to map the UDP port and
+   report the public address (Dolphin's netplay does the same); a clear message when the router refuses or the host is behind
+   carrier-grade NAT. The fallback in the guide: a virtual LAN (Tailscale, ZeroTier, Radmin VPN), nothing to forward. Later: a
+   small traversal server for hole punching and join codes, and a relay for the NATs that defeat it.
 4. **The launcher and the rules**: host / join and the address in Cemu's menu (or a launcher that writes the settings), the delay
    shown, a stats overlay (ping, rollback frames), the desync / disconnect message, items and Final Smashes forced off, the stage
    list; a one-page guide.
