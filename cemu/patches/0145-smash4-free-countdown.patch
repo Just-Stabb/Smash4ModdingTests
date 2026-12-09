@@ -1,0 +1,1033 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 89 (0101 - 0145): the countdown without lockstep, the start held and agreed, the hold's
+auto delay. Run 88 (the delay fixed at 2): N12A / N12B (~200 ms) smooth after GO but 55 - 58 fps and a laggy "3, 2, 1, GO!", N12C (~120
+ms) like offline play but its countdown laggy too: 0144's countdown ran in lockstep (the window 0 before RB_FROM), each frame waiting a
+round trip for the other side's input. (1) The free countdown (Slippi's way; CEMU_SMASH4_NET_COUNTDOWN=free, the default for host /
+join; lockstep: 0144's): the players get control in battle frame 221 (CEMU_SMASH4_NET_CONTROL_AT): FighterManager::start_battle
+(0x02E4FBDC) sets FighterManager (0x102F7024) +0xA7 (stb r9, 0xa7(r3) at 0x02E4FC04) and the fighters read their pads only with it set
+(0x0274FE18: lwz r11, 0x7024(r11) at 0x0274FEFC, lbz r0, 0xa7(r11) at 0x0274FF04); in every run 87 / 88 session the G line's fm and
+the match timer change in frame 221. Every record landing before it (session frames below Config::realFrom, C - F0) is the filler on
+both sides: every port reads at rest there, GekkoNet's prediction (the filler) is always right, so nothing is corrected, the window
+is open (6) and neither side waits. From the control frame to RB_FROM the window is 0 (lockstep); RB_FROM defaults to 232 with the free
+countdown: run 66's countdown crash was a correction going back past the file resource heap's changes at the countdown's end (about
+frames 219, 227, 229 / 230: the heap's control block at 0x10577064 is in the snapshot, its blocks aren't), and a heap change at or
+before RB_FROM keeps the window 0 for RB_REACH_EVEN (2) frames after it, not the window's 6 (a save point then has the 2 frames 0123 /
+0124 may add): lockstep 221 - 231 (11 frames), 13 if the last change comes in frame 230. A button held into frame 221 is a press there
+(in the press-to-use counters). (2) The hold (Smash4Net Session::Hold, Config::holdMs, CEMU_SMASH4_NET_HOLD_MS 750, at most 10000; 0: 0144's
+start): at the battle's first boundary, after the agreement, GekkoNet is started without a local input (no frame runs) and the link
+pings ('P' / 'Q' control messages every 20 ms through the simulated link) until the round trip is stable (16 samples, the median of the
+last 8 within max(8 ms, 10 %) of the last 64's; 10 s at most: then with what there is); the guest sends its median ('R'), the host
+decides the delay, plans the start max(80, 1.5 round trip + 40) ms ahead and sends the time left every 10 ms ('S'); the guest starts at
+the earliest arrival + the time left - half the least round trip and answers ('s'; after its hold its link still answers a late 'S');
+the host replans when no answer comes. Both sides decide the same delay (Game::HoldDelay on the larger median), set it before the first
+add, and send frame 0's fillers in the hold (the first remote datagram otherwise takes a one-way trip after the start: a stall on far
+links). The barrier's timeout ends a hold with no start ("0145: no start agreed ..."). "[net] 0145: the start: ..." gives the hold, the
+round trip, the delay and the free / lockstep spans; the 600-frame "0145: the free countdown: ..." line the frames, stalls, stretches,
+corrections and GekkoNet's loads before the control frame (0 expected), the lockstep's, GekkoNet's frames ahead over the countdown, the
+frame FighterManager +0xA7 was first seen set in and the heap's changes. The hello carries "countdown=free:C" (a mix refused); a replay
+plays its recording's. (3) The auto delay in the hold (CEMU_SMASH4_NET_DELAY=auto, the default for host / join): 0139's rule on the
+hold's round trip with CEMU_SMASH4_NET_DELAY_MIN 2 (was 1) and CEMU_SMASH4_NET_ROLLBACK_MARGIN 2.4 (was 1.75): ceil(rtt / 2 / 16.67 -
+2.4) within 2 - 6: 2 up to a round trip of 146.7 ms, 3 to 180, 4 to 213.3, 5 to 246.7; fitted to runs 87 / 88's average rollback depth
+(0.705 (one-way frames - D) + 1.80: N12A 4.68 / 4.77 at D 2, N11A 3.13 / 3.25 at 4, N11B 2.50 / 2.55 at 5, N12C 2.59 / 2.17 at 2):
+about 3 frames at most predicted. 0143's decision at frames 180 - 200 is then not made. The hello's patch list is 0101-0145. Tests:
+net_mapping_test.cpp (the delay rule's values; the hold and start agreement, the free countdown at rest with no stall and no load,
+the lockstep span, over loopback with N12A's / N12C's links, auto and fixed delays, against 0144's lockstep countdown);
+rollback_store_test.cpp (TestGame0145: two processes over N12A's link with heap changes in the countdown: the delay, the hold, the free
+frames' records and stalls, the lockstep span, the window's opening, the replay; TestNetSettings: the new settings and defaults).
+cemu/README.md "0145", docs/rollback-phase3.md "Run 89".
+
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 3dc102cc..7470f623 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -639,6 +639,15 @@ namespace Smash4Net
+ 		std::vector<uint8_t> armed;
+ 		bool isArmed = false;
+ 		std::map<int, SideRec> side;
++		// 0145: the hold's pings (round trips in ms), its start messages while it's open, the guest's start for late 'S' messages
++		std::vector<float> rtts;
++		std::chrono::steady_clock::time_point lastPing{};
++		std::vector<HoldMsg> hold;
++		bool holdOpen = false, startReply = false;
++		int startPlan = 0;
++		std::chrono::steady_clock::time_point startAt{};
++		uint32_t startDelay = 0;
++		float startMedian = 0;
+ 
+ 		void RawSend(const uint8_t* d, size_t n)
+ 		{
+@@ -738,6 +747,36 @@ namespace Smash4Net
+ 				OnSide(text);                          // 0143: the side channel (unacknowledged; not a control message's count)
+ 				return;
+ 			}
++			if (type == 'P')
++			{
++				Control('Q', text);                    // 0145: a ping answered whenever it comes (its time sent back)
++				return;
++			}
++			if (type == 'Q')
++			{
++				const long long sent = atoll(text.c_str());
++				const long long us = (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - sent;
++				if (us > 0 && us < 30000000ll && rtts.size() < 100000)
++				{
++					rtts.push_back((float)(us / 1000.0));
++					st.pongs++;
++				}
++				return;
++			}
++			if (type == 'R' || type == 'S' || type == 's')
++			{
++				st.holdReceived++;
++				if (holdOpen && hold.size() < 4096)
++					hold.push_back({ type, text, std::chrono::steady_clock::now() });
++				else if (type == 'S' && startReply)
++				{
++					// 0145: the guest started already: the host's late plan answered with this side's start (its time left, negative)
++					const long long rem = (long long)std::chrono::duration_cast<std::chrono::microseconds>(startAt - std::chrono::steady_clock::now()).count();
++					st.holdSent++;
++					Control('s', Fmt("%d %lld %u %.0f", startPlan, rem, startDelay, startMedian * 1000.0));
++				}
++				return;
++			}
+ 			st.controlReceived++;
+ 			switch (type)
+ 			{
+@@ -1005,6 +1044,51 @@ namespace Smash4Net
+ 		m->Drain();
+ 	}
+ 
++	void Link::PingTick(uint32_t everyMs)
++	{
++		if (m->sock == BAD_SOCK)
++			return;
++		const auto now = std::chrono::steady_clock::now();
++		if (now - m->lastPing < std::chrono::milliseconds(everyMs ? everyMs : 1))
++			return;
++		m->lastPing = now;
++		m->st.pingsSent++;
++		m->Control('P', Fmt("%lld", (long long)std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count()));
++	}
++
++	std::vector<float> Link::PingSamples() const { return m->rtts; }
++
++	void Link::HoldSend(char type, const std::string& text)
++	{
++		if (m->sock == BAD_SOCK)
++			return;
++		m->st.holdSent++;
++		m->Control(type, text);
++	}
++
++	void Link::SetHoldOpen(bool open)
++	{
++		m->holdOpen = open;
++		if (!open)
++			m->hold.clear();
++	}
++
++	std::vector<Link::HoldMsg> Link::TakeHold()
++	{
++		std::vector<HoldMsg> out;
++		out.swap(m->hold);
++		return out;
++	}
++
++	void Link::StartReply(int plan, std::chrono::steady_clock::time_point start, uint32_t delay, float medianMs)
++	{
++		m->startReply = true;
++		m->startPlan = plan;
++		m->startAt = start;
++		m->startDelay = delay;
++		m->startMedian = medianMs;
++	}
++
+ 	bool Link::SideRecord(int frame, uint8_t* rec) const
+ 	{
+ 		auto it = m->side.find(frame);
+@@ -1748,6 +1832,8 @@ namespace Smash4Net
+ 		m_catches.clear();
+ 		m_held.clear();
+ 		m_lst = LateStats();
++		m_holdPending = m_holdDone = false;             // 0145
++		m_holdInfo = HoldInfo();
+ 		m_pending.clear();
+ 		m_st = Stats();
+ 		m_endWhy.clear();
+@@ -1797,7 +1883,7 @@ namespace Smash4Net
+ 			}
+ 			// 0130: the build's own keys (the patch list, the compile time) apart: with replayAnyBuild they're let through (logged),
+ 			// everything else still has to agree
+-			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late" };
++			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late", "countdown" };   // 0145: countdown
+ 			const std::string bd = Compare(OnlyKeys(cfg.hello, ReplayBuildKeys()), OnlyKeys(m_hello[0], ReplayBuildKeys()));
+ 			const std::string hd = Compare(cfg.hello, m_hello[0], skip);
+ 			skip.insert(skip.end(), ReplayBuildKeys().begin(), ReplayBuildKeys().end());
+@@ -1914,6 +2000,245 @@ namespace Smash4Net
+ 			GekkoLocalDelay(), m_cfg.late == Late::On ? "the local record added at the game's read in the step, a frame after the boundary" :
+ 			m_cfg.late == Late::Count ? "added at the boundary as 0142; the side channel counts what would have been caught" : "added at the boundary as 0142"));
+ 		m_game->Agreed(m_hello[0], m_hello[1]);
++		m_holdPending = m_cfg.holdMs > 0;               // 0145: the hold before the first input
++		return Result::Live;
++	}
++
++	// 0145: the median of `v` (0 when empty) and the stability test: the last 8's median within 10 % (8 ms at least) of all of them
++	static float HoldMedian(std::vector<float> v)
++	{
++		return MedianMs(std::move(v));
++	}
++
++	static bool HoldStable(const std::vector<float>& s)
++	{
++		if (s.size() < 8)
++			return false;
++		const std::vector<float> all(s.size() > 64 ? s.end() - 64 : s.begin(), s.end());
++		const std::vector<float> last(s.end() - 8, s.end());
++		const float m = HoldMedian(all), l = HoldMedian(last);
++		return std::fabs(m - l) <= std::max(8.f, 0.1f * m);
++	}
++
++	void Session::SetDelayBeforeStart(uint32_t d)
++	{
++		if (!d || d > 8 || d == m_cfg.delay)
++			return;
++		m_cfg.delay = d;
++		m_src->SetLocalDelay(GekkoLocalDelay());      // (GekkoNet's SetDelay before the first add only sets it: the fillers come then)
++		m_mirror.Init(GekkoLocalDelay(), m_cfg.inputSize);
++	}
++
++	// 0145: the hold at GekkoNet's start (Config::holdMs): GekkoNet started (its updates without a local input make no frame), a stable
++	// round trip from the link's pings, the delay decided, the start agreed (the host plans it, the guest starts at its estimate of
++	// the host's time): both sides then add their first inputs at about the same moment, so neither waits for the other in the countdown
++	Session::Result Session::Hold()
++	{
++		using Clock = std::chrono::steady_clock;
++		const auto t0 = Clock::now();
++		auto lastWait = t0, lastLog = t0, lastR = t0, lastS = t0;
++		const bool host = m_cfg.kind == Kind::Host;
++		HoldInfo& h = m_holdInfo;
++		h = HoldInfo();
++		h.delayBefore = m_cfg.delay;
++		m_link->SetHoldOpen(true);
++		Clock::time_point startedAt{}, readyAt{};
++		bool ready = false, decided = false, haveR = false, haveS = false, acked = false, guestGone = false;
++		float myMedian = 0, myMin = 0, myMax = 0, peerMin = 0;
++		uint32_t delay = m_cfg.delay;
++		// the host's plan; the guest's estimate of it
++		int plan = 0, gPlan = 0;
++		Clock::time_point planAt{}, gEarliest = Clock::time_point::max(), gStart = Clock::time_point::max();
++		Clock::time_point ackEarliest = Clock::time_point::max();
++		auto us = [](Clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
++		auto decide = [&]() {
++			h.rttUsed = std::max(myMedian, h.peerMedian);
++			const uint32_t d = m_game->HoldDelay(h.rttUsed);
++			delay = d && d <= 8 ? d : m_cfg.delay;
++			decided = true;
++			SetDelayBeforeStart(delay);
++			if (m_cfg.realFrom > (int)GekkoLocalDelay())
++			{
++				// the first add now (frame 0's: the fillers of the delay's frames and the filler at the delay, all before realFrom), sent at
++				// once: the other side has them about the lead before the start, so its first frames don't wait for this side's first datagram
++				// (the window + these frames cover the one-way trip from the start); the boundary's add for frame 0 is then left out
++				const std::vector<uint8_t> filler(m_cfg.inputSize, 0);
++				LocalAdd(0, filler.data(), false);
++				m_src->Poll();
++				h.present = true;
++			}
++		};
++		while (true)
++		{
++			m_link->Pump();
++			m_link->PingTick(m_cfg.pingEveryMs);
++			if (!m_started)
++				(void)m_src->Update();                // (no local input: no frame; GekkoNet's handshake and its start)
++			else
++				m_src->Poll();                         // (its health messages: the other side's disconnect timer)
++			if (!SessionEvents(-1, t0))
++				return Result::Ended;
++			const auto now = Clock::now();
++			if (m_started && startedAt == Clock::time_point{})
++				startedAt = now;
++			const std::vector<float> samples = m_link->PingSamples();
++			if (!ready && m_started)
++			{
++				const bool enough = now - startedAt >= std::chrono::milliseconds(m_cfg.holdMs) && samples.size() >= m_cfg.holdPings && HoldStable(samples);
++				if (enough || now - t0 >= std::chrono::milliseconds(m_cfg.holdMaxMs))
++				{
++					ready = true;
++					readyAt = now;
++					h.timedOut = !enough;
++					const std::vector<float> win(samples.size() > 64 ? samples.end() - 64 : samples.begin(), samples.end());
++					myMedian = HoldMedian(win);
++					myMin = win.empty() ? 0.f : *std::min_element(win.begin(), win.end());
++					myMax = win.empty() ? 0.f : *std::max_element(win.begin(), win.end());
++				}
++			}
++			bool newS = false;
++			for (const Link::HoldMsg& msg : m_link->TakeHold())
++			{
++				if (host && msg.type == 'R')
++				{
++					float med = 0, mn = 0;
++					if (sscanf(msg.text.c_str(), "%f %f", &med, &mn) == 2)
++					{
++						h.peerMedian = med / 1000.f;
++						peerMin = mn / 1000.f;
++						haveR = true;
++					}
++				}
++				else if (!host && msg.type == 'S')
++				{
++					int p = 0;
++					long long rem = 0;
++					float med = 0, mn = 0;
++					unsigned d = 0;
++					if (sscanf(msg.text.c_str(), "%d %lld %f %f %u", &p, &rem, &med, &mn, &d) != 5 || p < gPlan)
++						continue;
++					if (p > gPlan)
++					{
++						gPlan = p;
++						gEarliest = Clock::time_point::max();
++					}
++					gEarliest = std::min(gEarliest, msg.at + std::chrono::microseconds(rem));
++					h.peerMedian = med / 1000.f;
++					peerMin = mn / 1000.f;
++					h.peerDelay = d;
++					haveS = newS = true;
++				}
++				else if (host && msg.type == 's')
++				{
++					int p = 0;
++					long long rem = 0;
++					unsigned d = 0;
++					float med = 0;
++					if (sscanf(msg.text.c_str(), "%d %lld %u %f", &p, &rem, &d, &med) < 3 || p > plan || p < 1)
++						continue;
++					h.peerDelay = d;
++					if (p == plan)
++					{
++						acked = true;
++						ackEarliest = std::min(ackEarliest, msg.at + std::chrono::microseconds(rem));
++					}
++					else if (rem <= 0)
++						guestGone = true;              // an earlier plan's start, passed: the guest started then
++				}
++			}
++			if (host)
++			{
++				if (ready && haveR && !plan)
++				{
++					decide();
++					h.leadMs = (uint32_t)std::max(80.f, 1.5f * h.rttUsed + 40.f);   // (time for the answers to most of its messages)
++					plan = 1;
++					planAt = now + std::chrono::milliseconds(h.leadMs);
++				}
++				if (plan && (now - lastS >= std::chrono::milliseconds(10) || lastS < planAt - std::chrono::milliseconds(h.leadMs)) && now < planAt)
++				{
++					lastS = now;
++					m_link->HoldSend('S', Fmt("%d %lld %.0f %.0f %u", plan, us(planAt - now), myMedian * 1000.0, myMin * 1000.0, delay));
++				}
++				if (guestGone)
++					break;                             // (the guest is playing: start now)
++				if (plan && now >= planAt)
++				{
++					if (acked)
++						break;
++					plan++;                            // no answer to this plan: another
++					h.plans++;
++					planAt = now + std::chrono::milliseconds(h.leadMs);
++				}
++			}
++			else
++			{
++				if (ready && !haveS && now - lastR >= std::chrono::milliseconds(15))
++				{
++					lastR = now;
++					m_link->HoldSend('R', Fmt("%.0f %.0f %u", myMedian * 1000.0, myMin * 1000.0, (unsigned)samples.size()));
++				}
++				if (haveS && ready)
++				{
++					if (!decided)
++						decide();
++					const float ow = std::min(myMin > 0 ? myMin : 1e9f, peerMin > 0 ? peerMin : 1e9f) / 2.f;
++					gStart = gEarliest - std::chrono::microseconds((long long)((ow < 1e8f ? ow : 0.f) * 1000.0));
++					if (newS)
++						m_link->HoldSend('s', Fmt("%d %lld %u %.0f", gPlan, us(gStart - now), delay, myMedian * 1000.0));
++					if (now >= gStart)
++						break;
++				}
++			}
++			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
++			if (ms >= (long long)m_cfg.barrierTimeoutMs)
++			{
++				End(Fmt("0145: no start agreed with the other side in %u s (%s; %zu round trips measured%s)", m_cfg.barrierTimeoutMs / 1000,
++					!m_started ? "GekkoNet didn't start" : !ready ? "no stable round trip" : host ? (haveR ? "no answer to the start" : "the other side isn't ready") :
++					"no start from the host", samples.size(), ready ? Fmt(", median %.1f ms", myMedian).c_str() : ""));
++				return Result::Ended;
++			}
++			if (now - lastWait >= std::chrono::milliseconds(250))
++			{
++				lastWait = now;
++				m_game->Waiting((uint32_t)ms);
++			}
++			if (now - lastLog >= std::chrono::seconds(5))
++			{
++				lastLog = now;
++				m_game->Log(Fmt("[net] 0145: holding the start (%lld s): GekkoNet %s, %zu round trips measured, %s", (long long)(ms / 1000),
++					m_started ? "started" : "not started", samples.size(), host ? (plan ? "the start planned, waiting for its answer" : haveR ?
++					"the other side ready" : "waiting for the other side's ready") : (haveS ? "the start known" : "waiting for the host's start")));
++			}
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		}
++		const auto end = Clock::now();
++		if (!decided)
++			decide();
++		m_link->SetHoldOpen(false);
++		if (!host)
++			m_link->StartReply(gPlan, gStart, delay, myMedian);
++		h.heldMs = (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(end - t0).count();
++		h.startedMs = startedAt == Clock::time_point{} ? 0 : (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(startedAt - t0).count();
++		h.readyMs = ready ? (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(readyAt - t0).count() : 0;
++		h.pings = (uint32_t)m_link->PingSamples().size();
++		h.rttMedian = myMedian;
++		h.rttMin = myMin;
++		h.rttMax = myMax;
++		h.delay = m_cfg.delay;
++		h.plans = host ? (uint32_t)std::max(plan, 1) : (uint32_t)gPlan;
++		if (host && acked && ackEarliest != Clock::time_point::max())
++		{
++			// the guest's start: its earliest answer's arrival + the time it had left - half this side's least round trip
++			const auto g = ackEarliest - std::chrono::microseconds((long long)(myMin / 2.f * 1000.0));
++			h.startDiffMs = (float)(us(g - planAt) / 1000.0);
++			h.startDiffKnown = true;
++		}
++		float avg = 0, jit = 0;
++		if (m_src->Ping(avg, jit))
++			h.gekkoAvg = avg;
++		m_holdDone = true;
++		m_game->Held(h);
+ 		return Result::Live;
+ 	}
+ 
+@@ -1972,6 +2297,12 @@ namespace Smash4Net
+ 			return Result::Ended;
+ 		if (m_agreeing && Agree() == Result::Ended)
+ 			return Result::Ended;
++		if (m_holdPending)
++		{
++			m_holdPending = false;
++			if (Hold() == Result::Ended)               // 0145
++				return Result::Ended;
++		}
+ 		const auto t0 = std::chrono::steady_clock::now();
+ 		auto lastWait = t0, lastLog = t0;
+ 		bool stalled = false;
+@@ -2008,6 +2339,8 @@ namespace Smash4Net
+ 			}
+ 			if (p.load)
+ 			{
++				if (m_cfg.realFrom > 0 && p.loadFrame + 1 < m_cfg.realFrom)
++					m_st.freeLoads++;                  // 0145: a frame before realFrom mispredicted (0 expected)
+ 				if (!p.tokenOk)
+ 				{
+ 					End(Fmt("the load of frame %d has no token", p.loadFrame));
+@@ -2185,6 +2518,17 @@ namespace Smash4Net
+ 
+ 	int Session::LocalAdd(int current, const uint8_t* input, bool late)
+ 	{
++		std::vector<uint8_t> filler;
++		if (m_cfg.realFrom > 0)
++		{
++			// 0145: a record landing before realFrom is the filler (the countdown: GekkoNet's prediction is then always right)
++			const int at = m_mirror.WouldLand(current);
++			if (at >= 0 && at < m_cfg.realFrom)
++			{
++				filler.assign(m_cfg.inputSize, 0);
++				input = filler.data();
++			}
++		}
+ 		std::vector<int> taken;
+ 		const int f = m_mirror.AddLocal(current, input, &taken);
+ 		m_src->AddLocalInput(input);
+@@ -2399,6 +2743,12 @@ namespace Smash4Net
+ 				(unsigned long long)l.differed, (unsigned long long)l.unconfirmed, (unsigned long long)l.noopLoads, (unsigned long long)l.noopFrames,
+ 				(unsigned long long)l.sideSent);
+ 		}
++		if (m_holdDone)
++		{
++			const HoldInfo& h = m_holdInfo;
++			s += Fmt("; 0145: held %u ms (round trip %.1f ms, input delay %u), GekkoNet's loads in the free countdown %llu", h.heldMs, h.rttUsed, h.delay,
++				(unsigned long long)m_st.freeLoads);
++		}
+ 		if (m_src)
+ 			s += "; " + m_src->StatsText();
+ 		return s;
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index e8e499a1..60b7a3ae 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -132,6 +132,36 @@ namespace Smash4Net
+ 		// 0143: the late input (Host / Join only; delay stays the press-to-use, GekkoNet gets GekkoDelay(delay, late))
+ 		Late late = Late::Off;
+ 		int sideCorruptFrom = -1;       // tests only: the side channel's records of frames from here sent with a byte flipped (a lie)
++		// 0145 (Host / Join): the countdown without lockstep. Every local record that lands before session frame realFrom is the filler
++		// (all zeros: what GekkoNet predicts before anything came and repeats after a filler), so no frame before it is ever mispredicted
++		// and the window can stay open there; 0: off (0144's)
++		int realFrom = 0;
++		// 0145: the hold at GekkoNet's start (Host / Join; holdMs 0: no hold, 0144's start). Both sides wait until GekkoNet started, at
++		// least holdMs after that, at least holdPings round trips measured with the link's own pings (one every pingEveryMs), the median
++		// of the last 8 within 10 % (8 ms at least) of all of them; at most holdMaxMs (then with what there is). Then the input delay
++		// (Game::HoldDelay, before the first input) and the start: the host plans it (a lead of 1.5 round trips + 40 ms, 80 ms at least)
++		// and sends the time left in 'S' messages; the guest starts at the earliest arrival + the time left - half the least round trip
++		uint32_t holdMs = 0, holdPings = 16, holdMaxMs = 10000, pingEveryMs = 20;
++	};
++
++	// 0145: what the hold measured and agreed (Game::Held)
++	struct HoldInfo
++	{
++		uint32_t heldMs = 0;            // the agreement's end to the start
++		uint32_t startedMs = 0;         // the agreement's end to GekkoNet's start
++		uint32_t readyMs = 0;           // ... to this side's round trip being ready (stable, or holdMaxMs)
++		bool timedOut = false;          // ready at holdMaxMs without a stable round trip
++		uint32_t pings = 0;             // round trips measured (the link's pings)
++		float rttMedian = 0, rttMin = 0, rttMax = 0;     // this side's (ms)
++		float peerMedian = 0;           // the other side's median (its 'R' / 'S')
++		float rttUsed = 0;              // the delay's round trip: the larger median
++		float gekkoAvg = 0;             // GekkoNet's own average at the start (0: none yet)
++		uint32_t delay = 0, peerDelay = 0, delayBefore = 0;   // the press-to-use from the start, the other side's, before the hold
++		uint32_t leadMs = 0;            // the host's planned lead (the last plan)
++		uint32_t plans = 0;             // the host's plans (more than 1: an 'S' or its answer lost)
++		float startDiffMs = 0;          // the host: the other side's start estimate minus this side's (ms; + later); the guest: 0
++		bool startDiffKnown = false;
++		bool present = false;           // frame 0's add (the delay's fillers) made and sent in the hold, before the start
+ 	};
+ 
+ 	// 0143: GekkoNet's InputBuffer (input.cpp at the pinned commit) for the local player, replayed: an add at GekkoNet's current frame
+@@ -270,6 +300,11 @@ namespace Smash4Net
+ 		// 0143: a frame whose other port's record a late catch replaced and no load covered in time (the side channel lied): the frames
+ 		// since ran on a record GekkoNet doesn't have; the session ends after this
+ 		virtual void LateUnconfirmed(int f, int port, const std::string& why) { (void)f; (void)port; (void)why; }
++		// 0145: the hold's round trip (the larger of the two sides' medians, ms; 0: none measured): the press-to-use this side plays with
++		// from frame 0 (0: the configured one). Called on both sides before the first input
++		virtual uint32_t HoldDelay(float rttMs) { (void)rttMs; return 0; }
++		// 0145: the hold is over (the start agreed); the first boundary's update follows
++		virtual void Held(const HoldInfo& h) { (void)h; }
+ 	};
+ 
+ 	// one game event, as the mapping reads it (GekkoNet's, or a test's)
+@@ -344,6 +379,7 @@ namespace Smash4Net
+ 		// 0143: the side channel: datagrams sent (with GekkoNet's next datagram's draw / on their own), dropped by the simulated link,
+ 		// received, the records they carried, datagrams that aren't one
+ 		uint64_t sideSent = 0, sideWithGekko = 0, sideOwnDraw = 0, sideDropped = 0, sideReceived = 0, sideRecords = 0, sideBad = 0;
++		uint64_t pingsSent = 0, pongs = 0, holdSent = 0, holdReceived = 0;   // 0145
+ 	};
+ 	class Link
+ 	{
+@@ -374,6 +410,16 @@ namespace Smash4Net
+ 		void FlushSide();
+ 		void Poll();                                // the socket read (control messages, the side channel; GekkoNet's datagrams queued)
+ 		bool SideRecord(int frame, uint8_t* rec) const; // the other side's record of `frame` as its side channel sent it
++		// 0145: the hold. PingTick: a ping ('P', answered 'Q' by the other side whenever it comes) if everyMs went by; PingSamples: the
++		// round trips measured (ms, in order). HoldSend: a start message ('R', 'S', 's'); while the hold is open the other side's are
++		// kept (TakeHold, with their arrival). After the guest's hold, StartReply answers the host's late 'S' messages with its start
++		struct HoldMsg { char type = 0; std::string text; std::chrono::steady_clock::time_point at; };
++		void PingTick(uint32_t everyMs);
++		std::vector<float> PingSamples() const;
++		void HoldSend(char type, const std::string& text);
++		void SetHoldOpen(bool open);
++		std::vector<HoldMsg> TakeHold();
++		void StartReply(int plan, std::chrono::steady_clock::time_point start, uint32_t delay, float medianMs);
+ 	private:
+ 		struct Impl;
+ 		std::unique_ptr<Impl> m;
+@@ -387,6 +433,8 @@ namespace Smash4Net
+ 		// stage 2
+ 		uint64_t paced = 0, paceHolds = 0, paceUs = 0, agreeMs = 0, startMs = 0;
+ 		float aheadMax = 0;
++		// 0145: GekkoNet's loads re-running a frame before Config::realFrom (0 expected: every record there is the filler)
++		uint64_t freeLoads = 0;
+ 	};
+ 
+ 	// 0143: the late input's counters (Session::GetLateStats)
+@@ -460,6 +508,10 @@ namespace Smash4Net
+ 		// 0130: a Replay with replayAnyBuild: the build's keys that differ from the recording's and were let through ("patches: here X,
+ 		// there Y; build: ..."); empty: none (the same build, or not a replay)
+ 		const std::string& ReplayLetThrough() const { return m_letThrough; }
++		// 0145: GekkoNet's frames ahead now (0: no session); the hold's result (Held() false: no hold yet)
++		float FramesAhead() { return m_src && m_active ? m_src->FramesAhead() : 0.f; }
++		bool Held() const { return m_holdDone; }
++		const HoldInfo& GetHold() const { return m_holdInfo; }
+ 
+ 	private:
+ 		struct PendingSave
+@@ -479,6 +531,8 @@ namespace Smash4Net
+ 		bool LateCheck(int k);                                         // 0143: the catches no load covered in time (false: ended)
+ 		void HoldEvents();                                             // 0143: a poll's session events kept for the boundary
+ 		Result Agree();
++		Result Hold();                                                 // 0145
++		void SetDelayBeforeStart(uint32_t d);                          // 0145: before the first add
+ 		bool SessionEvents(int k, std::chrono::steady_clock::time_point t0);
+ 		void Pace();
+ 		void SaveRecording();
+@@ -505,5 +559,8 @@ namespace Smash4Net
+ 		std::map<int, Catch> m_catches;
+ 		std::vector<SessionEvent> m_held;
+ 		LateStats m_lst;
++		// 0145
++		bool m_holdPending = false, m_holdDone = false;
++		HoldInfo m_holdInfo;
+ 	};
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index ec7eaefd..9e7b52ec 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3399,6 +3399,35 @@ namespace Smash4Probe
+ 	static uint32 s_netDelayBase = 0;                  // the setting's delay + 1 (0: not read: a test sets s_netCfg itself; 0139: + 1, delay 0 can be set)
+ 	static bool s_netDelayDecided = false;
+ 	static uint64 s_netDelayOpenAt = 0;                // the frame the decision was first tried at, then the frame it was made at (0: not yet)
++	// 0145 (run 88: the countdown laggy on every link, lockstep before RB_FROM): the countdown without lockstep, Slippi's way
++	// (CEMU_SMASH4_NET_COUNTDOWN=free, the default for host / join; lockstep: 0144's start). The players get control in battle frame 221
++	// (CEMU_SMASH4_NET_CONTROL_AT): FighterManager::start_battle (0x02E4FBDC) sets FighterManager +0xA7 there (0x02E4FC04) in every run
++	// 87 / 88 session (the G line's fm and the match timer change in frame 221), and the fighters read input only with it set (0x0274FF04).
++	// Every record landing before it is the filler on both sides (Smash4Net's Config::realFrom), so every port reads at rest there and
++	// GekkoNet's prediction (the filler) is always right: the window is open, nothing is ever corrected, neither side waits. From the
++	// control frame to RB_FROM (232 by default with it: the start's file resource heap changes end by about frame 230, 0122) the window is
++	// 0 (lockstep: a correction there would go back past them), then as before. GekkoNet's start is held until a stable round trip, the
++	// delay is decided in the hold (before the first input) and the start agreed (Smash4Net's Session::Hold)
++	static bool s_cdOn = false;                        // this session's countdown is free (host / join)
++	static uint64 s_cdControlAt = 221;                 // the first battle frame whose records are real
++	static bool s_cdRbFromDefault = false;             // RB_FROM is 0145's default (232)
++	static uint32 s_cdHoldMs = 750;                    // CEMU_SMASH4_NET_HOLD_MS: the hold after GekkoNet's start, at least
++	static uint64 s_cdFillerUntil = 0;                 // records before this battle frame are fillers on both sides (port 1's hello; a replay's recording's)
++	struct RbCdStats
++	{
++		uint64 freeFrames = 0, freeStalls = 0, freeStallMs = 0, freePaced = 0, freeCorr = 0;   // frames before the control frame
++		uint64 lockFrames = 0, lockStalls = 0, lockStallMs = 0, lockPaced = 0, lockCorr = 0;   // the control frame to the window's opening
++		uint64 afterStalls = 0, afterStallMs = 0, afterFrames = 0;                             // since then (each 600-frame line: since the last)
++		uint64 aheadN = 0;
++		double aheadSum = 0;
++		float aheadMin = 0, aheadMax = 0;
++		uint64 firstOpen = 0;                         // the first frame from the control frame on run with the window open
++		uint64 a7At = 0;                              // the frame FighterManager +0xA7 was first seen set in (at its boundary)
++		uint64 heapN = 0, heapLast = 0, heapAfterOpen = 0;
++		std::vector<uint64> heap;                     // the session's first heap changes (the frames they happened in)
++		uint64 predBefore = 0;                        // frames before the control frame run on a prediction (0 expected)
++	};
++	static RbCdStats s_cdSt;
+ 	// 0143 (run 87): the auto delay decided on GekkoNet's round trips sampled from the session's start (a sample: GekkoNet's last round
+ 	// trip, each time its measure (last, average, jitter) changes, or 600 ms on), at the first boundary from battle frame s_ndFrom (180) with
+ 	// s_ndMinSamples (5) of them, at s_ndBy (200) with what there is (none: the floor kept); their median. Before GO (about 220) and the
+@@ -16682,7 +16711,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0144";
++	static std::string s_netHelloPatches = "0101-0145";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -16710,6 +16739,8 @@ namespace Smash4Probe
+ 		s_ndCurChanged = false;
+ 		s_netDelayDecided = false;
+ 		s_netDelayOpenAt = 0;
++		s_cdSt = RbCdStats();                         // 0145
++		s_cdFillerUntil = 0;
+ 		RbPuReset();                                  // 0139
+ 		s_ndSamples.clear();                          // 0143
+ 		s_ndLastNs = 0;
+@@ -17105,7 +17136,8 @@ namespace Smash4Probe
+ 			s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string("none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
+ 			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text()) +
+ 			(s_netTagFrame ? "" : "tag=input\n") +   // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
+-			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()); // 0143: a mix refused
++			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()) + // 0143: a mix refused
++			(s_cdOn ? fmt::format("countdown=free:{}\n", s_cdControlAt) : std::string());   // 0145: a mix refused (a replay skips it)
+ 	}
+ 
+ 	// the match at the first simulation frame: the state at save point F0 (the G checksum and its fields), the fighters' kinds
+@@ -17160,6 +17192,13 @@ namespace Smash4Probe
+ 			Smash4Net::RestRecord(id.kind ? id.kind : (uint8)Smash4Net::PAD_NONE, (uint8)dev, (uint8)fmtv, s_netRest[p]);
+ 		}
+ 		s_netPortsSet = true;
++		{
++			// 0145: the free countdown's control frame (port 1's hello; both sides agreed on it, a replay plays its recording's)
++			const auto keys = Smash4Net::ParseKeys(h1);
++			auto cd = keys.find("countdown");
++			unsigned c = 0;
++			s_cdFillerUntil = cd != keys.end() && sscanf(cd->second.c_str(), "free:%u", &c) == 1 ? (uint64)c : 0;
++		}
+ 		Log("[net] port 1 plays on {} (GekkoNet's delay {}), port 2 on {} (GekkoNet's delay {}); this side is port {}", s_netPort[0].Name(), s_netPortDelay[0], s_netPort[1].Name(),
+ 			s_netPortDelay[1], s_netCfg.kind == Smash4Net::Kind::Host ? "1" : s_netCfg.kind == Smash4Net::Kind::Join ? "2" : "- (a replay)");
+ 	}
+@@ -17172,17 +17211,154 @@ namespace Smash4Probe
+ 		RbFrame& r = RbRec(F);
+ 		memcpy(r.netIn, in.bytes.data(), 2 * Smash4Net::PAD_RECORD_SIZE);
+ 		r.netInOk = true;
+-		if (s_netTagFrame)
+-			r.netPredicted = Smash4Net::InputPredicted(r.netIn, in.frame, s_netPortDelay[0]) ||
+-				Smash4Net::InputPredicted(r.netIn + Smash4Net::PAD_RECORD_SIZE, in.frame, s_netPortDelay[1]);
+-		else                                          // 0136: an untagged record can't say; a filler past its side's delay still does
+-			r.netPredicted = (r.netIn[0] == Smash4Net::PAD_FILLER && in.frame >= (int)s_netPortDelay[0]) ||
+-				(r.netIn[Smash4Net::PAD_RECORD_SIZE] == Smash4Net::PAD_FILLER && in.frame >= (int)s_netPortDelay[1]);
++		// 0145: a filler before the free countdown's control frame is every side's record there, not a prediction
++		const bool cdFiller = s_cdFillerUntil && F < s_cdFillerUntil;
++		auto predicted = [&](const uint8* rec, uint32 sideDelay) {
++			if (rec[0] == Smash4Net::PAD_FILLER && cdFiller)
++				return false;
++			if (s_netTagFrame)
++				return Smash4Net::InputPredicted(rec, in.frame, sideDelay);
++			return rec[0] == Smash4Net::PAD_FILLER && in.frame >= (int)sideDelay;   // 0136: an untagged record can't say; a filler past its side's delay still does
++		};
++		r.netPredicted = predicted(r.netIn, s_netPortDelay[0]) || predicted(r.netIn + Smash4Net::PAD_RECORD_SIZE, s_netPortDelay[1]);
+ 		if (r.netPredicted)
+ 			s_netGs.predicted++;
++		if (r.netPredicted && cdFiller)
++			s_cdSt.predBefore++;                      // 0145: 0 expected
+ 		return true;
+ 	}
+ 
++	// ---- 0145: the countdown without lockstep (s_cdOn above) ----
++	// 0145's fit of runs 87 / 88's average rollback depth to the one-way trip (frames, from the hold's round trip) less the press-to-use:
++	// N12A 4.68 / 4.77 (D 2), N11A 3.13 / 3.25 (D 4), N11B 2.50 / 2.55 (D 5) on 200 ms, N12C 2.59 / 2.17 (D 2) on 100 ms
++	static float RbCdDepthFit(float rttMs, uint32 d)
++	{
++		const float ow = rttMs / 2.f / (1000.f / 60.f);
++		return 0.705f * std::max(0.f, ow - (float)d) + 1.80f;
++	}
++
++	static void RbCdHeld(const Smash4Net::HoldInfo& h)
++	{
++		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++		s_netCfg.delay = h.delay;                     // the session's from frame 0
++		s_netDelayDecided = true;                     // (0137 - 0143's decision at frames 180 - 200 not made)
++		s_netDelayOpenAt = (uint64)s_netF0;
++		s_netPortDelay[host ? 0 : 1] = Smash4Net::GekkoDelay(h.delay, s_netCfg.late);
++		if (h.peerDelay)
++			s_netPortDelay[host ? 1 : 0] = Smash4Net::GekkoDelay(h.peerDelay, s_netCfg.late);
++		const uint64 F0 = (uint64)s_netF0, C = s_cdOn ? std::max(s_cdControlAt, F0) : F0;
++		const float ow = h.rttUsed / 2.f / (1000.f / 60.f);
++		Log("[net] 0145: the start: held {} ms (GekkoNet started after {} ms, the round trip ready after {} ms{}), round trip {:.1f} ms (the larger "
++			"median: this side's {:.1f}, {:.1f} - {:.1f}, of its last {} link pings, the other side's {:.1f}; GekkoNet's own average {}), input delay "
++			"{} from frame 0, decided in the hold ({}; the other side's {}), the start agreed ({}); {}", h.heldMs, h.startedMs, h.readyMs,
++			h.timedOut ? ", NOT stable: at the hold's limit, with what there was" : "", h.rttUsed, h.rttMedian, h.rttMin, h.rttMax,
++			std::min<uint32>(h.pings, 64), h.peerMedian, h.gekkoAvg > 0.f ? fmt::format("{:.1f} ms", h.gekkoAvg) : std::string("none yet"), h.delay,
++			s_netDelayAuto ? fmt::format("auto: the fewest frames, {} - {}, leaving at most {:.2f} of the one-way trip's {:.2f} frames to rollbacks, "
++			"CEMU_SMASH4_NET_ROLLBACK_MARGIN; the average rollback depth this predicts {:.1f} frames (0145's fit to runs 87 / 88){}", s_netDelayMin,
++			std::max(s_netDelayMin, s_netDelayMax), s_netRbMargin, ow, RbCdDepthFit(h.rttUsed, h.delay), h.delayBefore != h.delay ?
++			fmt::format(", {} before the hold", h.delayBefore) : "") : std::string("fixed, CEMU_SMASH4_NET_DELAY"), h.peerDelay ? std::to_string(h.peerDelay) :
++			std::string("not known"), host ? fmt::format("planned {} ms ahead{}; the other side's start {} this side's", h.leadMs, h.plans > 1 ?
++			fmt::format(", {} plans (an answer lost)", h.plans) : "", h.startDiffKnown ? fmt::format("{:+.1f} ms from", h.startDiffMs) :
++			std::string("not estimated against")) : fmt::format("at the host's planned time as estimated here: the earliest of its messages + the "
++			"time left - half the least round trip (plan {})", h.plans), s_cdOn ? fmt::format("the countdown free from frame {} to {} ({} frames: "
++			"every record the filler, every port at rest, the window {}), lockstep {} - {} ({} frames: the window 0 through the start's file "
++			"resource heap changes; longer if one comes later, the 600-frame 0145 line), rollbacks from {}", F0, C - 1, C - F0, s_netCfg.window, C,
++			s_rbFrom - 1, s_rbFrom > C ? s_rbFrom - C : 0, s_rbFrom) : std::string("the countdown in lockstep (CEMU_SMASH4_NET_COUNTDOWN=lockstep)"));
++	}
++
++	// a game session's boundary after frame K: the window's zone of frame K + 1 (0 free, 1 lockstep, 2 after); the control check
++	static int RbCdZone(uint64 K)
++	{
++		if (!s_cdOn)
++			return 2;
++		if (K + 1 < s_cdControlAt)
++			return 0;
++		return !s_cdSt.firstOpen || K + 1 < s_cdSt.firstOpen ? 1 : 2;
++	}
++
++	static void RbCdHeap(uint64 K)
++	{
++		s_cdSt.heapN++;
++		s_cdSt.heapLast = K;
++		if (s_cdSt.heap.size() < 12)
++			s_cdSt.heap.push_back(K);
++		if (s_cdSt.firstOpen && K + 1 >= s_cdSt.firstOpen)
++			s_cdSt.heapAfterOpen++;
++	}
++
++	static void RbCdAfterBoundary(uint64 K, int zone, uint64 stalls0, uint64 stallMs0, uint64 paced0, bool live)
++	{
++		if (!RbNetGameKind())
++			return;
++		if (!s_cdSt.a7At)
++		{
++			const uint32 fm = GU32(G_FIGHTER_MGR);   // FighterManager +0xA7: set by start_battle (0x02E4FC04), the fighters' input on (0x0274FF04)
++			if (GOk(fm, 0xA8) && memory_readU8(fm + 0xA7))
++				s_cdSt.a7At = K;
++		}
++		if (!s_cdOn || !Smash4Net::IsPeer(s_netCfg.kind))
++			return;
++		const auto& st = s_net.GetStats();
++		const uint64 stalls = st.stalls - stalls0, ms = st.stallMs - stallMs0, paced = st.paced - paced0;
++		if (zone == 0)
++		{
++			s_cdSt.freeFrames++;
++			s_cdSt.freeStalls += stalls;
++			s_cdSt.freeStallMs += ms;
++			s_cdSt.freePaced += paced;
++		}
++		else if (zone == 1)
++		{
++			s_cdSt.lockFrames++;
++			s_cdSt.lockStalls += stalls;
++			s_cdSt.lockStallMs += ms;
++			s_cdSt.lockPaced += paced;
++		}
++		else
++		{
++			s_cdSt.afterFrames++;
++			s_cdSt.afterStalls += stalls;
++			s_cdSt.afterStallMs += ms;
++		}
++		if (zone < 2 && live && s_net.Active())
++		{
++			const float a = s_net.FramesAhead();
++			s_cdSt.aheadMin = s_cdSt.aheadN ? std::min(s_cdSt.aheadMin, a) : a;
++			s_cdSt.aheadMax = s_cdSt.aheadN ? std::max(s_cdSt.aheadMax, a) : a;
++			s_cdSt.aheadSum += a;
++			s_cdSt.aheadN++;
++		}
++	}
++
++	static void RbCdLog(const char* when)
++	{
++		if (!Smash4Net::IsPeer(s_netCfg.kind) || (!s_cdOn && !s_cdSt.a7At))
++			return;
++		RbCdStats& c = s_cdSt;
++		std::string heap;
++		for (size_t i = 0; i < c.heap.size(); i++)
++			heap += fmt::format("{}{}", i ? ", " : "", c.heap[i]);
++		const std::string control = !c.a7At ? std::string("not seen set yet") : fmt::format("set in frame {}{}", c.a7At, !s_cdOn ? std::string() :
++			c.a7At < s_cdControlAt ? fmt::format(": WARNING, before the control frame {} (CEMU_SMASH4_NET_CONTROL_AT): the records of frames {} - {} "
++			"were the filler", s_cdControlAt, c.a7At, s_cdControlAt - 1) : c.a7At > s_cdControlAt ? fmt::format(", after the control frame {} "
++			"(nothing lost; the lockstep could start later)", s_cdControlAt) : std::string(", the control frame"));
++		if (!s_cdOn)
++		{
++			Log("[net] {} frame {}: 0145: the countdown in lockstep (CEMU_SMASH4_NET_COUNTDOWN=lockstep); FighterManager +0xA7 {}", when, s_frame, control);
++			return;
++		}
++		Log("[net] {} frame {}: 0145: the free countdown: {} frames before the control frame {} (stalls {}, {} ms; stretched {}; corrections asked "
++			"for {}, 0 expected; GekkoNet's loads there {}; run on a prediction {}), lockstep {} frames{} (stalls {}, {} ms; stretched {}; corrections asked for {}); after it {} "
++			"frames, {} stalls ({} ms) since the last line; GekkoNet's frames ahead in the countdown {:.2f} / {:.2f} / {:.2f} (min / avg / max, {} "
++			"frames); the control: FighterManager +0xA7 {}; the file resource heap's changes {} (in frames {}{}; {} at or after the window opened)",
++			when, s_frame, c.freeFrames, s_cdControlAt, c.freeStalls, c.freeStallMs, c.freePaced, c.freeCorr, s_net.GetStats().freeLoads, c.predBefore,
++			c.lockFrames, c.firstOpen ? fmt::format(" ({} - {}, the window open from {})", s_cdControlAt, c.firstOpen - 1, c.firstOpen) :
++			std::string(" (the window not open yet)"), c.lockStalls, c.lockStallMs, c.lockPaced, c.lockCorr, c.afterFrames, c.afterStalls, c.afterStallMs,
++			c.aheadMin, c.aheadN ? c.aheadSum / c.aheadN : 0.0, c.aheadMax, c.aheadN, control, c.heapN, heap.empty() ? std::string("none") : heap,
++			c.heapN > c.heap.size() ? fmt::format(" ... the last {}", c.heapLast) : std::string(), c.heapAfterOpen);
++		c.afterFrames = c.afterStalls = c.afterStallMs = 0;
++	}
++
+ 	class RbNetGame : public Smash4Net::Game
+ 	{
+ 	public:
+@@ -17242,6 +17418,10 @@ namespace Smash4Probe
+ 			}
+ 			if (rolling.empty())
+ 				return true;                          // a load of the frame that ran last: nothing to re-run
++			if (s_cdOn && p0 < s_cdControlAt)
++				s_cdSt.freeCorr++;                    // 0145: 0 expected (every record there the filler)
++			else if (s_cdOn && (!s_cdSt.firstOpen || p0 < s_cdSt.firstOpen))
++				s_cdSt.lockCorr++;                    // 0145: 0 expected (the window 0)
+ 			const char* why = RbNetWindowZeroWhy(p0);
+ 			if (why || !RbBegin(p0, K, true))
+ 			{
+@@ -17416,6 +17596,20 @@ namespace Smash4Probe
+ 					"inputs (a late catch); their saves answer GekkoNet (an LN line)", s_netK, p0, rolling.size());
+ 		}
+ 
++		// 0145: the hold's delay (CEMU_SMASH4_NET_DELAY=auto: 0139's rule on the hold's round trip, 0145's floor 2 and margin 2.4; a number:
++		// that), set before the first input
++		uint32_t HoldDelay(float rttMs) override
++		{
++			if (!Smash4Net::IsPeer(s_netCfg.kind))
++				return 0;
++			return s_netDelayAuto ? Smash4Net::AutoDelay(rttMs, s_netDelayMin, std::max(s_netDelayMin, s_netDelayMax), s_netRbMargin) : s_netCfg.delay;
++		}
++
++		void Held(const Smash4Net::HoldInfo& h) override
++		{
++			RbCdHeld(h);
++		}
++
+ 		void LateUnconfirmed(int f, int port, const std::string& why) override
+ 		{
+ 			const uint64 F = (uint64)(s_netF0 + f);
+@@ -17502,6 +17696,7 @@ namespace Smash4Probe
+ 			RbPuLog(when);                            // 0139
+ 			RbLtLog(when);                            // 0143
+ 			DpLog(when);                              // 0143
++			RbCdLog(when);                            // 0145
+ 		}
+ 	}
+ 
+@@ -17693,6 +17888,12 @@ namespace Smash4Probe
+ 	static void RbPuSent(uint64 P, uint64 K, uint64 T, const uint8* rec, bool tape, bool atRead)
+ 	{
+ 		using namespace Smash4Net;
++		if (s_cdOn && T < s_cdControlAt)
++		{
++			s_puPrevHeld = 0;                         // 0145: the filler went instead (nothing pressed): a button held into the control frame is a press there
++			s_puPrevOk = true;
++			return;
++		}
+ 		if ((rec[0] == PAD_VPAD || rec[0] == PAD_KPAD) && (rec[1] & PADF_SAMPLE))
+ 		{
+ 			const uint32 held = (((uint32)rec[6] << 8) | rec[7]);    // the held word's low 16 bits (big-endian at +4): the buttons
+@@ -17962,6 +18163,12 @@ namespace Smash4Probe
+ 				}
+ 				cfg.hello = RbNetHello();
+ 				cfg.descriptor = RbNetDescriptor();
++				if (s_cdOn)
++				{
++					// 0145: the records before the control frame the filler (session frames from K + 1); the hold at GekkoNet's start
++					cfg.realFrom = s_cdControlAt > K + 1 ? (int)(s_cdControlAt - (K + 1)) : 0;
++					cfg.holdMs = s_cdHoldMs;
++				}
+ 				s_netLastLog.clear();
+ 				if (cfg.kind != Smash4Net::Kind::Replay)
+ 					RbNetResult(fmt::format("waiting for the other side ({}) at battle frame {}", cfg.peer, K + 1), false);
+@@ -18009,10 +18216,21 @@ namespace Smash4Probe
+ 		if (!s_rbParkNames.empty() && RbHave(K + 1) && !RbRec(K + 1).parked)
+ 			s_netUnparkedAt = K + 1;
+ 		if (RbHave(K) && RbHave(K + 1) && RbRec(K).resHeapAtStart != RbRec(K + 1).resHeapAtStart)
++		{
+ 			s_netResHeapAt = K + 1;                   // 0122: the file resource heap changed in frame K: no correction back past it
+-		const bool zero = RbNetWindowZeroWhy(K + 1) || (s_netUnparkedAt && K + 1 <= s_netUnparkedAt + s_netReach)
+-			|| (s_netResHeapAt && K + 1 <= s_netResHeapAt + s_netReach);
++			if (game)
++				RbCdHeap(K);                          // 0145
++		}
++		// 0145: the free countdown's window is open before the control frame (every record there the filler: nothing is ever corrected, so
++		// the reasons below can't apply); a heap change before RB_FROM keeps it 0 for 0123's 2 frames after it (a correction's save point
++		// then has the 2 frames 0123 / 0124 may add after the change), not the window's 6
++		const bool cdFree = s_cdOn && K + 1 < s_cdControlAt;
++		const uint64 heapReach = s_cdOn && s_netResHeapAt <= s_rbFrom ? RB_REACH_EVEN : s_netReach;
++		const bool zero = !cdFree && (RbNetWindowZeroWhy(K + 1) || (s_netUnparkedAt && K + 1 <= s_netUnparkedAt + s_netReach)
++			|| (s_netResHeapAt && K + 1 <= s_netResHeapAt + heapReach));
+ 		s_net.SetWindow(zero ? 0 : s_netCfg.window);
++		if (s_cdOn && !cdFree && !zero && !s_cdSt.firstOpen)
++			s_cdSt.firstOpen = K + 1;                 // 0145: the lockstep's end
+ 		if (game)
+ 		{
+ 			RbNdDecide(K);                            // 0137: the input delay from the round trip (0143: decided at about frame 180 - 200)
+@@ -18033,9 +18251,13 @@ namespace Smash4Probe
+ 		else
+ 			RbNetEncode(K + 1, in);
+ 		s_netNeedBoundary = false;
++		const int cdZone = RbCdZone(K);               // 0145
++		const uint64 cdStalls = s_net.GetStats().stalls, cdStallMs = s_net.GetStats().stallMs, cdPaced = s_net.GetStats().paced;
+ 		const sint64 t0 = NowNs();
+ 		const auto r = s_net.AtBoundary((int)((sint64)K - s_netF0), in);
+ 		const sint64 dt = NowNs() - t0;
++		if (game)
++			RbCdAfterBoundary(K, cdZone, cdStalls, cdStallMs, cdPaced, r == Smash4Net::Session::Result::Live);
+ 		s_netSt.updNs += dt;
+ 		s_netSt.updMaxNs = std::max(s_netSt.updMaxNs, dt);
+ 		if (r == Smash4Net::Session::Result::AfterBatch)
+@@ -18083,6 +18305,7 @@ namespace Smash4Probe
+ 	static void RbNetReadSettings()
+ 	{
+ 		s_netCfg = Smash4Net::Config();
++		s_cdOn = s_cdRbFromDefault = false;           // 0145
+ 		const char* m = Setting("CEMU_SMASH4_NET");
+ 		if (!m || !*m || IEq(m, "0") || IEq(m, "off"))
+ 			return;
+@@ -18131,8 +18354,8 @@ namespace Smash4Probe
+ 			// CEMU_SMASH4_NET_DELAY_MAX, 4 by default) or a number (fixed)
+ 			s_netDelayAuto = true;
+ 			s_netDelayMax = 6;                        // 0139: Orca's 6 (0137 - 0138: 4)
+-			s_netDelayMin = 1;
+-			s_netRbMargin = 1.75f;
++			s_netDelayMin = 2;                        // 0145: 2 (0139 - 0144: 1)
++			s_netRbMargin = 2.4f;                     // 0145: runs 87 / 88's depths: about 3.5 frames at most predicted (0139 - 0144: 1.75)
+ 			if (const char* dl = Setting("CEMU_SMASH4_NET_DELAY"); dl && *dl && !IEq(dl, "auto"))
+ 			{
+ 				char* end = nullptr;
+@@ -18147,8 +18370,8 @@ namespace Smash4Probe
+ 			}
+ 			if (ParseEnv("CEMU_SMASH4_NET_DELAY_MAX", v))
+ 				s_netDelayMax = std::min<uint32>(std::max<uint32>(v, 1), 8);
+-			// 0139: CEMU_SMASH4_NET_DELAY_MIN (0 - 8, 1): auto's floor, the delay the session starts at; CEMU_SMASH4_NET_ROLLBACK_MARGIN
+-			// (0 - 6 frames, 1.75): the one-way trip's frames left to rollbacks
++			// 0139: CEMU_SMASH4_NET_DELAY_MIN (0 - 8; 0145: 2): auto's floor, the delay the session starts at; CEMU_SMASH4_NET_ROLLBACK_MARGIN
++			// (0 - 6 frames; 0145: 2.4): the one-way trip's frames left to rollbacks
+ 			if (ParseEnv("CEMU_SMASH4_NET_DELAY_MIN", v))
+ 				s_netDelayMin = std::min<uint32>(v, 8);
+ 			if (const char* mg = Setting("CEMU_SMASH4_NET_ROLLBACK_MARGIN"); mg && *mg)
+@@ -18158,7 +18381,7 @@ namespace Smash4Probe
+ 				if (end && end != mg && !*end && m >= 0.f && m <= 6.f)
+ 					s_netRbMargin = m;
+ 				else
+-					Log("[net] CEMU_SMASH4_NET_ROLLBACK_MARGIN={}: not a number of frames 0 - 6; 1.75", mg);
++					Log("[net] CEMU_SMASH4_NET_ROLLBACK_MARGIN={}: not a number of frames 0 - 6; 2.4", mg);
+ 			}
+ 			if (s_netCfg.late == Smash4Net::Late::On)
+ 			{
+@@ -18256,6 +18479,34 @@ namespace Smash4Probe
+ 					s_netCfg.recordPath = UserFile(rec, "smash4_net_replay.bin").string();
+ 			}
+ 			s_netReach = s_netCfg.window;
++			// 0145: CEMU_SMASH4_NET_COUNTDOWN=free (the default for host / join) / lockstep (0144's); CEMU_SMASH4_NET_CONTROL_AT (the
++			// battle frame the players get control, 221); CEMU_SMASH4_NET_HOLD_MS (the hold after GekkoNet's start, 0 - 10000, 750; 0: no
++			// hold); RB_FROM's default 232 with the free countdown
++			s_cdOn = k != Kind::Replay;
++			if (const char* cd = Setting("CEMU_SMASH4_NET_COUNTDOWN"); cd && *cd)
++			{
++				if (IEq(cd, "lockstep") || IEq(cd, "0") || IEq(cd, "off"))
++					s_cdOn = false;
++				else if (!IEq(cd, "free"))
++					Log("[net] CEMU_SMASH4_NET_COUNTDOWN={}: not free or lockstep; {}", cd, s_cdOn ? "free" : "lockstep (a replay plays its recording's)");
++			}
++			s_cdControlAt = 221;
++			if (ParseEnv("CEMU_SMASH4_NET_CONTROL_AT", v))
++			{
++				if (v >= 3 && v <= 100000)
++					s_cdControlAt = v;
++				else
++					Log("[net] CEMU_SMASH4_NET_CONTROL_AT={}: not a battle frame 3 - 100000; 221", v);
++			}
++			s_cdHoldMs = 750;
++			if (ParseEnv("CEMU_SMASH4_NET_HOLD_MS", v))
++				s_cdHoldMs = std::min<uint32>(v, 10000);
++			s_cdRbFromDefault = false;
++			if (s_cdOn && !Setting("CEMU_SMASH4_RB_FROM"))
++			{
++				s_rbFrom = 232;
++				s_cdRbFromDefault = true;
++			}
+ 		}
+ 		else if (IEq(m, "stress"))
+ 		{
+@@ -19697,6 +19948,24 @@ namespace Smash4Probe
+ 			(s_rb144QzDefault ? "keep: not poisoned (0144's default for host / join sessions; CEMU_SMASH4_RB_QUARANTINE=on poisons)" :
+ 			"keep: not poisoned (CEMU_SMASH4_RB_QUARANTINE=keep)") : "on: poisoned (CEMU_SMASH4_RB_QUARANTINE=on)");
+ 	}
++	// 0145: the countdown, the hold and the delay's rule (host / join)
++	static void Rb145InstallLog()
++	{
++		if (s_rbMode != RB_NET || !Smash4Net::IsPeer(s_netCfg.kind))
++			return;
++		Log("[net] 0145: the countdown {}; the input delay {} (CEMU_SMASH4_NET_DELAY{}){}", s_cdOn ? fmt::format("free (CEMU_SMASH4_NET_COUNTDOWN=free, "
++			"the default): every record before the control frame {} (CEMU_SMASH4_NET_CONTROL_AT) the filler, every port at rest there, the window open "
++			"there; lockstep from it to RB_FROM {} ({}); GekkoNet's start held {} (CEMU_SMASH4_NET_HOLD_MS) until a stable round trip, then the "
++			"delay decided and the start agreed", s_cdControlAt, s_rbFrom, s_cdRbFromDefault ? "0145's default with it" : "CEMU_SMASH4_RB_FROM",
++			s_cdHoldMs ? fmt::format("{} ms at least", s_cdHoldMs) : std::string("0 ms: no hold, 0144's start")) :
++			std::string("in lockstep before RB_FROM (CEMU_SMASH4_NET_COUNTDOWN=lockstep: 0144's start)"), s_netDelayAuto ? fmt::format("auto: {} - {} "
++			"frames, the fewest leaving at most {:.2f} frames of the one-way trip to rollbacks (2 up to a round trip of about {:.0f} ms, 3 to {:.0f}, "
++			"4 to {:.0f}, 5 to {:.0f})", s_netDelayMin, std::max(s_netDelayMin, s_netDelayMax), s_netRbMargin, (2.f + s_netRbMargin) * 2000.f / 60.f,
++			(3.f + s_netRbMargin) * 2000.f / 60.f, (4.f + s_netRbMargin) * 2000.f / 60.f, (5.f + s_netRbMargin) * 2000.f / 60.f) :
++			fmt::format("{}, fixed", s_netCfg.delay), s_netDelayAuto ? "=auto, the default; _MIN, _MAX, _ROLLBACK_MARGIN" : "",
++			!s_netDelayAuto ? std::string() : s_cdOn && s_cdHoldMs ? std::string(", decided in the hold from the link's round trip") :
++			std::string(", decided at about frame 180 - 200 from GekkoNet's round trip (0143)"));
++	}
+ 	static void Rb144Log(const char* when)
+ 	{
+ 		std::unique_lock _l(s_rbRtMutex);
+@@ -19792,6 +20061,7 @@ namespace Smash4Probe
+ 		s_rbFgActive.store(s_rbFgHooked);
+ 		Rb142InstallLog();
+ 		Rb144InstallLog();
++		Rb145InstallLog();
+ 		Log("[rb] 0140: an ActorObject's per-bone parameter buffers' release (0x{:08x}, run 83's N7A crash) {}; their state at the live saves {}; "
+ 			"the bone-bound parts' buffers (face, eyes: run 83's head lag) {}", RB_AB_LOOP, !s_rbAbGuardOn ? "not checked (CEMU_SMASH4_RB_BONEBUF_GUARD=0)" :
+ 			s_rbAbHooked ? "checked: an object that isn't one is left, not released (on, the default)" : "NOT hooked (the code isn't the expected code)",

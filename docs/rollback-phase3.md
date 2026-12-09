@@ -2193,6 +2193,50 @@ agree, then run the countdown on both without waiting for each other's inputs, p
 for far links (2 by default, raised just enough to keep rollbacks about as deep as N11A's / N12C's, which held 60), and a cheaper
 re-run frame (its kick and display lists are nearly half of it).
 
+## Run 89: the countdown without lockstep, the auto delay (N13A / N13B / N13C)
+
+Patch 0145 (`cemu/README.md`, "0145"; the build: the Actions run of the commit that added it, its ids at the end of the README's
+"0145"; `patches-applied.txt` up to `0145-smash4-free-countdown.patch`). What it changes for host / join, by default:
+- **The countdown runs free.** The players get control in battle frame 221 (FighterManager::start_battle sets FighterManager +0xA7
+  there; the fighters read their pads only with it set). Every pad record before frame 221 is "at rest" on both sides, so GekkoNet's
+  prediction there is always right: neither side waits for the other and nothing is rolled back. From frame 221 to about 232 the two
+  sides run in lockstep (the window 0: the start's file resource heap changes end about frame 230, and run 66's crash was a rollback
+  across them); rollbacks from frame 232 (`CEMU_SMASH4_RB_FROM`'s default with the free countdown), or from the last heap change's frame
+  + 4 if that is later. `CEMU_SMASH4_NET_COUNTDOWN=lockstep` is 0144's countdown.
+- **The start is held and agreed.** At the battle's first frame, after the two sides agree on the match, GekkoNet is started and both
+  sides ping each other for at least 750 ms (`CEMU_SMASH4_NET_HOLD_MS`) until the round trip is steady (a second or two in the tests);
+  the host then plans the start and both begin the countdown at the same moment (within about 10 ms in the tests).
+- **The input delay is decided in the hold** (`CEMU_SMASH4_NET_DELAY=auto`): 2 up to a round trip of about 147 ms, 3 to 180, 4 to 213,
+  5 to 247, 6 above (`CEMU_SMASH4_NET_DELAY_MIN` 2, `CEMU_SMASH4_NET_ROLLBACK_MARGIN` 2.4: rollbacks about 3 frames deep on average or
+  less, from runs 87 / 88's depths). The match runs at it from its first frame.
+- The re-run frame isn't made cheaper (README "0145": skipping its draw side can't be shown safe without the game).
+
+Three new pairs of bats (`cemu/phase3/N13A_*.bat` .. `N13C_*.bat`) made from N12A (the late input on, run 72's draw path, the
+quarantine on, Cemu's own VSync):
+
+| session | `CEMU_SMASH4_NET_SIM` | ping | delay | what it shows |
+|---|---|---|---|---|
+| N13A | `100,25,2` | ~200 ms, jitter | auto (4 expected) | 0145's defaults on N12A's link: the countdown at 60, the delay the rule picks |
+| N13B | `50,10,1` | ~100 - 120 ms | auto (2 expected) | 0145's defaults on N12C's link: the countdown at 60, the match as N12C's |
+| N13C | `100,25,2` | ~200 ms, jitter | 2 (fixed) | N13A at run 88's delay: the free countdown at the delay with the longest lockstep after it |
+
+The same steps as run 88 (`N13A_host.bat` in the first Cemu folder, then `N13A_join.bat` in Cemu_guest, Mario by hand in the guest's
+window, through the victory screen and the results), then N13B, then N13C. Logs `N13AH_` / `N13AJ_` .. `N13CJ_`.
+
+What to look for:
+- **The countdown**: "3, 2, 1, GO!" at a steady 60 in both windows, the two windows counting down together, on all three. At GO: no
+  hitch on N13A / N13B; on N13C a short one is expected (the lockstep after frame 221 at delay 2 on this link took about 0.4 s in the
+  tests).
+- **After GO**: the first moves arrive as before (no extra delay); N13A at delay 4 against N12A's 2 (how Mario feels, and whether the
+  frame rate holds 60 with the shallower rollbacks: N11A at 4 held 59.5); N13B as N12C; N13C as N12A.
+- No desync, no crash on any side.
+- In the probe log: the line `[net] 0145: the start: held N ms (...), round trip X ms (...), input delay D from frame 0, decided in the
+  hold (...)` (N13A: D 4, N13B: 2, N13C: 2, fixed; the round trip about 200 / 100 - 120 ms; "the other side's start" a few ms from this
+  side's), and the 600-frame line `0145: the free countdown: N frames before the control frame 221 (stalls 0 expected; corrections 0;
+  GekkoNet's loads 0; run on a prediction 0), lockstep N frames (221 - .., the window open from ..) (stalls, ms) ...; GekkoNet's frames
+  ahead in the countdown ...; the control: FighterManager +0xA7 set in frame 221, the control frame; the file resource heap's changes ...
+  (0 at or after the window opened)`. A WARNING that +0xA7 was set before frame 221 means the control frame is wrong for this match.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

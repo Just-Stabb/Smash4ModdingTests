@@ -22,6 +22,10 @@
 // 0130 (run 72): a recording of another build (its hello's patches / build differ) refused by default, played with
 // replayAnyBuild (the keys let through logged, every frame still checked against the recording's checksums), still refused when
 // the game's hashes, GekkoNet's commit, the protocol, the window, the input size, the seeds or the match differ
+// 0145 (run 89): the delay rule's values (TestDelayRule0145: CEMU_SMASH4_NET_DELAY_MIN 2, the margin 2.4); the countdown (TestCountdown):
+// two game sessions over loopback with no link, 40 ms and N12A's link, the hold (a stable round trip, the delay decided on both sides,
+// the start agreed: the sides' first frames ms apart), the free countdown (every record before the control frame the filler, every
+// port at rest, no stall, no correction), the lockstep span from the control frame (its stalls), against 0144's lockstep countdown
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -29,6 +33,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -581,6 +586,14 @@ struct PeerGame : Game
 	int windowZeroUntil = -1;                        // 0128: the window 0 at the boundaries before this frame, 6 from it (the probe's RB_FROM)
 	int firstPredicted = -1, lastPredicted = -1;     // the first and last frames run on a prediction
 	uint64_t declinedEarly = 0;                      // corrections before windowZeroUntil (declined, as the probe declines them)
+	// 0145: the free countdown: records before realFrom the filler (both ports at rest), the window 6 before lockFrom, 0 from it to
+	// windowZeroUntil, 6 after; the stalls by zone (free, lockstep, after); the hold's delay rule and result; the first frame's time
+	int realFrom = 0, lockFrom = -1;
+	uint64_t restBad = 0, zoneFrames[3] = {}, zoneStalls[3] = {}, zoneStallMs[3] = {};
+	bool holdAuto = false, held = false;
+	HoldInfo hold;
+	float aheadMax = 0;
+	std::chrono::steady_clock::time_point firstLive{};
 
 	static uint32_t Cs(uint64_t st) { return (uint32_t)(st ^ (st >> 32)); }
 
@@ -626,9 +639,16 @@ struct PeerGame : Game
 		return true;
 	}
 	// a frame run: its inputs are the real ones unless its records are predictions (their frame tags)
+	std::vector<uint8_t> Expected(int f) const
+	{
+		return f < realFrom ? std::vector<uint8_t>(2 * PAD_RECORD_SIZE, 0) : BothOf(f, delay);
+	}
 	void Ran(const FrameInput& in)
 	{
-		const bool pred = Predicted(in);
+		const bool filler = in.frame < realFrom;       // 0145: every record there the filler: a real input, not a prediction
+		if (filler && in.bytes != std::vector<uint8_t>(2 * PAD_RECORD_SIZE, 0))
+			restBad++;
+		const bool pred = !filler && Predicted(in);
 		if (pred)
 		{
 			predicted++;
@@ -637,7 +657,7 @@ struct PeerGame : Game
 			lastPredicted = std::max(lastPredicted, in.frame);
 		}
 		else
-			(in.bytes == BothOf(in.frame, delay) ? inputsOk : inputsBad)++;
+			(in.bytes == Expected(in.frame) ? inputsOk : inputsBad)++;
 		state = StepBoth(state, in.bytes.data());
 		runs[in.frame] = { state, !pred };
 	}
@@ -647,7 +667,7 @@ struct PeerGame : Game
 		uint64_t st = 0x5EED;
 		for (int f = 0; f <= last; f++)
 		{
-			st = StepBoth(st, BothOf(f, delay).data());
+			st = StepBoth(st, Expected(f).data());
 			auto it = runs.find(f);
 			if (it == runs.end() || !it->second.second || it->second.first != st)
 			{
@@ -674,6 +694,13 @@ struct PeerGame : Game
 		hello2 = h2;
 	}
 	void Waiting(uint32_t) override { waits++; }
+	uint32_t HoldDelay(float rttMs) override { return holdAuto ? AutoDelay(rttMs, 2, 6, 2.4f) : 0; }
+	void Held(const HoldInfo& h) override
+	{
+		held = true;
+		hold = h;
+		delay = h.delay;
+	}
 	bool Logged(const std::string& part)
 	{
 		std::lock_guard<std::mutex> l(logMu);
@@ -692,9 +719,18 @@ struct PeerGame : Game
 		{
 			const std::vector<uint8_t> in = RecordOf(port, k + 1 + (int)delay);
 			if (windowZeroUntil >= 0)
-				s->SetWindow(k + 1 < windowZeroUntil ? 0 : 6);   // the probe's order: the window, then the boundary (the first: the barrier)
+				s->SetWindow(k + 1 < lockFrom || k + 1 >= windowZeroUntil ? 6 : 0);   // the probe's order: the window, then the boundary (the first: the barrier)
 			haveLive = false;
+			const uint64_t st0 = s->GetStats().stalls, ms0 = s->GetStats().stallMs;
 			const Session::Result r = s->AtBoundary(k, in.data());
+			const int zone = k + 1 < lockFrom ? 0 : k + 1 < windowZeroUntil ? 1 : 2;
+			zoneFrames[zone]++;
+			zoneStalls[zone] += s->GetStats().stalls - st0;
+			zoneStallMs[zone] += s->GetStats().stallMs - ms0;
+			if (r == Session::Result::Live && k == -1)
+				firstLive = std::chrono::steady_clock::now();
+			if (r == Session::Result::Live && zone < 2)
+				aheadMax = std::max(aheadMax, s->FramesAhead());
 			if (r == Session::Result::Ended)
 				break;
 			if (r != Session::Result::Live || !haveLive || live.frame != k + 1)
@@ -836,6 +872,116 @@ static void TestWindowBeforeAgreement(int n, int from)
 		(unsigned long long)r.s[1].GetStats().loads, (unsigned long long)r.s[0].GetStats().declined,
 		(unsigned long long)r.s[1].GetStats().declined, (unsigned long long)r.s[0].GetStats().stalls,
 		(unsigned long long)r.s[1].GetStats().stalls, r.s[0].EndReason().c_str(), r.s[1].EndReason().c_str());
+}
+
+// 0145 (run 88: the countdown laggy on every link, the window 0 before RB_FROM): the countdown without lockstep. Both sides run at the
+// game's pace (frameMs a frame); every record before `realFrom` is the filler (Config::realFrom), the window 6 there, 0 from it to
+// `lockTo` (the control frame to RB_FROM), 6 after. free: GekkoNet's start held (Config::holdMs) until a stable round trip from the
+// link's pings, the delay decided there (Game::HoldDelay: 0145's rule when autoDelay), the start agreed; lockstep: 0144's start (no
+// filler, no hold, the window 0 to lockTo)
+struct CdResult
+{
+	uint64_t stalls[3] = {}, stallMs[3] = {}, frames[3] = {};
+	double startApartMs = 0;
+	float aheadMax = 0;
+};
+static CdResult TestCountdown(const SimLink& sim, int n, int realFrom, int lockTo, bool free, bool autoDelay, uint32_t wantDelay, int frameMs,
+	const char* what, bool noFreeStall = true)
+{
+	PeerRun r;
+	const std::string desc = "g=1\n";
+	Config c[2];
+	for (int p = 0; p < 2; p++)
+	{
+		c[p] = PeerConfig(p ? Kind::Join : Kind::Host, Hello(p ? "join" : "host", p ? "kpad0" : "vpad0"), desc, sim, "");
+		c[p].barrierTimeoutMs = 8000;
+		if (free)
+		{
+			c[p].realFrom = realFrom;
+			c[p].holdMs = 300;
+			c[p].holdPings = 12;
+			c[p].pingEveryMs = 10;
+			c[p].holdMaxMs = 4000;
+		}
+		r.g[p].realFrom = free ? realFrom : 0;
+		r.g[p].lockFrom = free ? realFrom : -1;
+		r.g[p].windowZeroUntil = lockTo;
+		r.g[p].holdAuto = autoDelay;
+		r.g[p].msPerFrame = frameMs;
+	}
+	RunPeers(r, n, c[0], c[1], 400);
+	CdResult out;
+	for (int p = 0; p < 2; p++)
+	{
+		const PeerGame& g = r.g[p];
+		CHECK(r.started[p] && r.ran[p] == n && r.s[p].EndReason() == "the test's match end" && g.desyncFrame == -99);
+		CHECK(r.g[p].Final(n - 10));
+		CHECK(g.inputsBad == 0 && g.tokensBad == 0 && g.restBad == 0);
+		CHECK(g.declinedEarly == 0 && r.s[p].GetStats().declined == 0 && r.s[p].GetStats().freeLoads == 0);
+		// no frame before lockTo run on a prediction (before realFrom every record is the filler; from it the window is 0)
+		CHECK(g.firstPredicted == -1 || g.firstPredicted >= lockTo);
+		CHECK(g.held == free && r.s[p].Held() == free);
+		if (free)
+		{
+			CHECK(g.hold.delay == wantDelay && r.s[p].GetConfig().delay == wantDelay && g.delay == wantDelay);
+			CHECK(g.hold.pings >= 12 && !g.hold.timedOut);
+			const float lo = 2.f * (sim.latencyMs - sim.jitterMs) - 2.f, hi = 2.f * (sim.latencyMs + sim.jitterMs) + 12.f;
+			CHECK(g.hold.rttMedian >= lo && g.hold.rttMedian <= hi && g.hold.rttUsed >= g.hold.rttMedian);
+			CHECK(g.hold.peerDelay == wantDelay);
+			// the free countdown: neither side waits for the other (a one-way trip more than the window + GekkoNet's delay frames can: the
+			// delay 2 on N12A's link, 6 +- 1.5 frames)
+			CHECK(g.zoneStalls[0] == 0 || !noFreeStall);
+		}
+		for (int z = 0; z < 3; z++)
+		{
+			out.stalls[z] += g.zoneStalls[z];
+			out.stallMs[z] += g.zoneStallMs[z];
+			out.frames[z] += g.zoneFrames[z];
+		}
+		out.aheadMax = std::max(out.aheadMax, g.aheadMax);
+	}
+	out.startApartMs = std::chrono::duration<double, std::milli>(r.g[0].firstLive - r.g[1].firstLive).count();
+	if (free)
+	{
+		// the two sides' first frames about together: the host's plan, the guest's estimate (the simulated jitter is the error)
+		CHECK(std::fabs(out.startApartMs) <= 2.0 * sim.jitterMs + 15.0);
+		CHECK(r.g[0].hold.startDiffKnown && std::fabs(r.g[0].hold.startDiffMs) <= 2.f * sim.jitterMs + 15.f);
+	}
+	const HoldInfo& h = r.g[0].hold;
+	printf("countdown %s (%s, %d frames at %d ms, records real from %d, lockstep to %d): before the control frame %llu frames, %llu stalls (%llu ms); "
+		"lockstep %llu frames, %llu stalls (%llu ms); after %llu frames, %llu stalls (%llu ms) (both sides); frames ahead %.2f at most in the "
+		"countdown; the first frames %.1f ms apart%s\n", free ? "free" : "in lockstep (0144)", what, n, frameMs, free ? realFrom : 0, lockTo,
+		(unsigned long long)out.frames[0], (unsigned long long)out.stalls[0], (unsigned long long)out.stallMs[0], (unsigned long long)out.frames[1],
+		(unsigned long long)out.stalls[1], (unsigned long long)out.stallMs[1], (unsigned long long)out.frames[2], (unsigned long long)out.stalls[2],
+		(unsigned long long)out.stallMs[2], out.aheadMax, out.startApartMs, !free ? "" : Fmt0("; host: held %d ms", (int)h.heldMs).c_str());
+	if (free)
+		printf("  hold: GekkoNet started after %u ms, ready after %u ms, %u pings, round trip %.1f ms (%.1f - %.1f; the guest's %.1f; GekkoNet's %.1f), "
+			"delay %u (the guest's %u), the lead %u ms in %u plan(s), the guest's start %+.1f ms from the host's (estimated)\n", h.startedMs, h.readyMs,
+			h.pings, h.rttMedian, h.rttMin, h.rttMax, h.peerMedian, h.gekkoAvg, h.delay, h.peerDelay, h.leadMs, h.plans, h.startDiffMs);
+	return out;
+}
+
+// 0145: the auto delay's rule on the hold's round trip (CEMU_SMASH4_NET_DELAY_MIN 2, the margin 2.4, the max 6): runs 87 / 88's links
+static void TestDelayRule0145()
+{
+	struct { float rtt; uint32_t want; const char* what; } t[] = {
+		{ 0.f, 2, "none measured: the floor" }, { 0.2f, 2, "loopback" }, { 102.f, 2, "N12C's link (50,10,1) in the hold" },
+		{ 115.f, 2, "N12C's GekkoNet average" }, { 120.f, 2, "120 ms" }, { 146.f, 2, "146 ms" }, { 147.f, 3, "147 ms" }, { 180.f, 3, "180 ms" },
+		{ 181.f, 4, "181 ms" }, { 200.f, 4, "200 ms" }, { 202.f, 4, "N12A's link (100,25,2) in the hold" }, { 213.f, 4, "213 ms" },
+		{ 214.f, 5, "214 ms" }, { 217.f, 5, "N12B's GekkoNet average (its frame polling on top)" }, { 246.f, 5, "246 ms" }, { 247.f, 6, "247 ms" },
+		{ 400.f, 6, "400 ms: the max" } };
+	std::string line;
+	for (auto& x : t)
+	{
+		const uint32_t d = AutoDelay(x.rtt, 2, 6, 2.4f);
+		if (d != x.want)
+			printf("  the rule at %.1f ms (%s): %u, not %u\n", x.rtt, x.what, d, x.want);
+		CHECK(d == x.want);
+	}
+	// 0139 - 0144's rule (min 1, margin 1.75) is still what those settings give
+	CHECK(AutoDelay(115.f, 1, 6, 1.75f) == 2 && AutoDelay(202.f, 1, 6, 1.75f) == 5 && AutoDelay(30.f, 1, 6, 1.75f) == 1);
+	printf("0145's delay rule: 2 up to 146.7 ms (N12C's link: 102 ms in the hold, 115 GekkoNet's), 3 to 180, 4 to 213.3 (N12A's: 202 in the hold), "
+		"5 to 246.7, 6 above\n");
 }
 
 // the recording played back (GekkoReplaySession): the same frames, no difference; a game that parts at a frame is stopped there
@@ -1865,6 +2011,27 @@ int main()
 	TestLateInput(Late::On, 500);
 	TestLateInput(Late::Count, 300);
 	TestLateBadSideChannel();
+	// 0145: the free countdown, the hold, the delay rule
+	TestDelayRule0145();
+	{
+		SimLink none, near, far;
+		near.latencyMs = 40;
+		near.jitterMs = 5;
+		near.lossPct = 2;
+		far.latencyMs = 100;
+		far.jitterMs = 25;
+		far.lossPct = 2;
+		TestCountdown(none, 160, 80, 91, true, true, 2, 16, "no simulated link");
+		TestCountdown(near, 200, 100, 111, true, true, 2, 16, "simulated link 40 ms +- 5, 2 % lost");
+		const CdResult f = TestCountdown(far, 220, 110, 121, true, true, 4, 16, "N12A's link: 100 ms +- 25, 2 % lost, auto delay");
+		const CdResult f2 = TestCountdown(far, 220, 110, 121, true, false, 2, 16, "N12A's link, the delay fixed at 2", false);
+		const CdResult l = TestCountdown(far, 220, 110, 121, false, false, 2, 16, "N12A's link, the delay fixed at 2");
+		// 0144's lockstep countdown stalls at every few frames; 0145's not with the auto delay, rarely with 2
+		CHECK(f.stalls[0] == 0 && l.stalls[1] > 20 && f2.stallMs[0] * 10 < l.stallMs[1]);
+		printf("  N12A's link: the countdown before the control frame stalled %llu ms (auto delay) / %llu ms (delay 2) with 0145, %llu ms in 0144's "
+			"lockstep; the lockstep span (11 frames) %llu / %llu ms\n", (unsigned long long)f.stallMs[0], (unsigned long long)f2.stallMs[0],
+			(unsigned long long)l.stallMs[1], (unsigned long long)f.stallMs[1], (unsigned long long)f2.stallMs[1]);
+	}
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
