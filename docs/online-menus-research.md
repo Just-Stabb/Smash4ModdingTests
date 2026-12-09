@@ -1,5 +1,11 @@
 # Smash 4's online lobby and menus: research for hosting / joining (2026-12-09)
 
+**Decision (the user, 2026-12-09): design (c), our own room on the local Smash menus, with With Friends' rules** (the
+creator sets the first match's rules, then the last-placed player; each player picks their own fighter and a stage, the
+stage drawn from the picks with a shared seed; ready states; back to the character select after each match), and no
+console online files. The game-side findings, the corrected set-up address (not `0x02FF69AC`: the character select's
+confirm `0x02176C04`) and the patch plan are in `docs/room-design.md`.
+
 Question: can Smash 4's own online lobby and menus be used for hosting and joining our rollback netplay matches,
 so that it works like the real online mode or Slippi? That means a host's room, the host's rules and stage, a
 one-sided character select with ready states, and rematches back in the room. Today a match is set up by hand: both
