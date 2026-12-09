@@ -5180,6 +5180,15 @@ Checked here:
   stream-out draws read the palettes from a uniform block or the registers (the first run's lines say); whether run 72's path is smooth
   enough with 0143's late input (the user's verdict).
 
+Built with MSVC on Actions: run 48240825232 (commit 605525d; every step passed), artifact 16256220482 (`cemu-smash4-windows-x64`,
+sha256 `dad1b3947b3d7d06cecdec1c5041720e2cad7a49b253966d2c94f4b2ff03e5ac`, sha1 of the zip `6314aee87fd243b07fdbff6611064920814462f8`).
+Checked: `patches-applied.txt` ends with `0144-smash4-retire-lists.patch` (44 patches), `built-from-commit.txt` says 605525d,
+`bats-included.txt` lists `N11A_*` / `N11B_*` / `N11C_*` (every bat the same bytes as `cemu/phase1` - `phase3`), `Cemu.exe` carries
+the hello's `0101-0144`, `CEMU_SMASH4_RB_CM_RETIRE_FIX`, the hooks `rbRtRetire` / `rbRtCtor` and the 0144 log lines (the draw path, the
+retire again, the `# 0144:` checksums line, the stream-out draws, the faces' measurement, 0131's / 0133's "0144's default for host /
+join"). Tests rerun on 0101-0144 applied from scratch at 29f2f1f: the store test and the net mapping test pass (also with ASan + UBSan),
+`tools/rollback/*_test.py` pass, `check_gameplay_sites.py` on the v288 rpx: 0 of 347 sites differ.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0144), fix conflicts,
