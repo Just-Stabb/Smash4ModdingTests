@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -404,6 +404,18 @@ SITES = [
     # 0142: the faces on the GPU (measured): a bone-bound part's matrix block handed to the GPU, a matrix palette's update's end
     (0x036DAB84, "lwz r7, 0(r24)", "the part's draw 0x036DA9C8 after the swap (r23 the block, r26 the actor): HOOK SITE (0142)"),
     (0x036EA6D8, "li r3, 0", "MatrixPalette's update 0x036EA5C4's end (r30 the palette): HOOK SITE (0142)"),
+    # 0144: NU's command manager's update nodes (NU::CommandUpdateConstantBuffer, vtable 0x102016B8): the retire (vt +0x24) and the
+    # constructor (HOOK SITES: the retire counter), the hand-over's retire walk over +0x54 (0x036ECD78, called at 0x036ED0D8), the
+    # CommandInitialState's retire (vt 0x1020811C +0x24: nothing); the face hook (0142's site) reads the block at r21 (the mapping)
+    (0x036DF964, "mflr r0", "the update node's retire (lwz r3, 0xC(r3); the buffer's vt +0x54 after it): HOOK SITE (0144)"),
+    (0x036DF998, "mflr r0", "the update node's constructor (node r3, buffer r4): HOOK SITE (0144)"),
+    (0x036ECD90, "lwz r12, 4(r31)", "the hand-over's retire walk 0x036ECD78: the node's vtable ..."),
+    (0x036ECD94, "lwz r0, 0x24(r12)", "... its retire (vt +0x24) ..."),
+    (0x036ECD98, "mtctr r0", "..."),
+    (0x036ECD9C, "mr r3, r31", "..."),
+    (0x036ECDA0, "bctrl", "... called (the next node at node +8) (0144)"),
+    (0x03718884, "li r3, 0", "NU::CommandInitialState's retire: li r3, 0 ..."),
+    (0x03718888, "blr", "... blr: nothing to retire (0144's put-back keeps the list's head)"),
 ]
 
 

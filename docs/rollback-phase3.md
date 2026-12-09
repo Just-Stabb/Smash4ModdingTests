@@ -2013,7 +2013,7 @@ What to look for: every side to the end with no desync. In the logs:
 - **So**: run 87's bats use N10B's draw path; the crash family's cause (the default path keeping references to render data the game
   or the probe releases) is being traced; N10B's path becomes the friends beta's default if run 87's sessions run clean on it.
 
-## Run 87: less delay (N11A / N11B / N11C, 0143)
+## Run 87: less delay (N11A / N11B / N11C, 0143 and 0144)
 
 The friends beta's second milestone. 0143 (`cemu/README.md`, "0143") changes three things:
 - **The late input** (`CEMU_SMASH4_NET_LATE`, `on` by default): the structural + 1 of run 83's write-up removed. A press read in frame P
@@ -2078,6 +2078,42 @@ What to look for: every side to the end with no desync. In the logs:
 If N11A plays smooth and answers a frame sooner than N11B, the late input stays on (the default); if N11A is choppier at the same depth,
 the catches aren't covering the frame and `CEMU_SMASH4_NET_LATE=count` keeps 0142's path while it's looked at. If N11C saves a frame
 with no tearing worth the name, `CEMU_SMASH4_VSYNC=immediate` (or mailbox) goes into the beta's defaults; then the draw's phase shift.
+
+### 0144, added to run 87 (the bats unchanged but for their comments)
+
+The N11 bats hadn't gone out yet, so run 87 ships with 0144 (`cemu/README.md`, "0144") on top of 0143. Reading run 86's N10A crash
+family (N7A, N9A, N10A: a NU::ShaderParameterBuffer deleted while an entry still held it) against the code: 0131's put-back writes the
+command manager's retire list being built (+0x50 / +0x58) back at a restore, so the save point's constant-buffer update nodes, which the
+timeline that went on had already retired, are retired a second time by the re-run's hand-overs: one internal release too many per
+buffer. Run 72's path (N10B) never rewinds the command manager and ran clean. So:
+- **Run 72's path is now the default** for host / join sessions (`CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`,
+  `CEMU_SMASH4_RB_CM_GUARD=1` unless the bat sets them; the N11 bats write them out, as before). `CEMU_SMASH4_RB_CM_KEEP=1` is the old
+  path for a later A / B, with 0144's fix for it (`CEMU_SMASH4_RB_CM_RETIRE_FIX=on`: each node retired once).
+- **A retire counter** on every path: an update node retired again with no construction in between (the first 16 logged with the
+  buffer's counts).
+- 0142's quarantine `keep` by default for host / join (the N11 bats keep `on`); a restore's reach for the held frees GekkoNet's window
+  + 4 (10); 0142's face measurement fixed (it looked at r23, the locked-cache staging block (0xFFC00000 on core 0), which the GPU never reads
+  and the measurement doesn't record, so no part was recorded), and the GPU skinning's draws logged against the palettes.
+
+What to look for, besides 0143's list above:
+- **The start**: `[rb] 0144: the draw path: run 72's (CEMU_SMASH4_RB_CM_KEEP=0, ...): as the bat sets it (...)`; the counter
+  `counted (0x036DF964 / 0x036DF998 ...)` (not `NOT counted`); the reach `10 frames (GekkoNet's window 6 + 0123's 2 + 2)`; the
+  quarantine `on: poisoned`.
+- **The 600-frame `0144:` line**: update nodes made and retired in step (about the same counts), **retired again 0** (and no
+  `[rb] 0144: frame ...: ... retires its update node ... again` line, no `# 0144:` line in the checksums log); the put-back counts all 0
+  (the keep is off).
+- **0140's and 0142's lines clean**: 0140's guard and scan finding no bad buffer, 0142's teardown guard leaving nothing (`not released`
+  0), the quarantine with no double free and no `written after its free`, few or no blocks given back; no crash report.
+- **The faces' measurement now recording**: 0142's 600-frame line's `0144: the faces' measurement:` parts at r21 (not 0; at r23 and
+  none 0), and 0142's face lines with parts recorded and read by the GPU: the same epoch as the body, behind 1 / 2+, ahead. The first 16 `[rb] 0144: stream-out draw N ...` lines say where the skinning reads the palettes (a uniform-block slot with a
+  palette element in it, or the uniform registers); the measurement's ms per 600 frames small next to the frame (16.7 ms a frame).
+- **Your verdict, for each of N11A / N11B / N11C**: do the faces stay with their bodies (no face a frame behind after a rollback), and
+  is it smooth on run 72's path (no jitter, no choppy picture after the batches)? Run 86's N10B looked smooth; with 0143's late input
+  and 0144 the same is expected.
+
+If the counter shows a retire again on run 72's path, the double retire has another source (the line names the node and its buffer); if
+it stays 0 and nothing crashes, run 72's path stays the default and 0131's put-back with 0144's fix waits for an A / B
+(`CEMU_SMASH4_RB_CM_KEEP=1`) once the faces are settled.
 
 ## The friends beta (the target, 2026-12-09)
 

@@ -3,7 +3,7 @@
 # (0143: GekkoNet's private input.h is included too, -iquote: the local input mirror is checked against GekkoNet's own InputBuffer.)
 # RB_TEST_ASAN=1: built with AddressSanitizer and UBSan
 #   run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR
-# CEMU_TREE: a Cemu checkout with cemu/patches/0*.patch (0101 - 0143) applied; GEKKONET_DIR: HeatXD/GekkoNet at the commit
+# CEMU_TREE: a Cemu checkout with cemu/patches/0*.patch (0101 - 0144) applied; GEKKONET_DIR: HeatXD/GekkoNet at the commit
 # Smash4Net.h pins (GEKKONET_COMMIT; the workflow clones the same one).
 set -euo pipefail
 C=$(cd "$1" && pwd)

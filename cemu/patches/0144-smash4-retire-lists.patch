@@ -1,0 +1,915 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 87 (0101 - 0144): NU's command manager's update nodes retired twice (run 86's N10A crash
+family). The command manager links each frame's NU::CommandUpdateConstantBuffer nodes (vtable 0x102016B8, made by 0x036DF998, each owning
+one internal reference of its NU::ShaderParameterBuffer at +0xC) into the retire list being built (+0x50, +0x58 its last node, the links
+at node +8); the hand-over 0x036ED08C retires +0x54 (0x036ECD78 at 0x036ED0D8: vt +0x24, the update node's 0x036DF964 drops the buffer's
++8 through its vt +0x54), moves +0x50 to +0x54, flips the halves and starts the next list with a NU::CommandInitialState (vtable
+0x1020811C, its retire 0x03718884 li r3, 0; blr: nothing). 0131's put-back writes +0x50 / +0x58 and the half's bytes back at a restore:
+the save point's list, whose nodes the timeline that went on already retired, goes back to be retired by the re-run's hand-overs again (a
+buffer's internal reference released twice: deleted while an ActorObject's entry still holds it), and the live list it replaces is never
+retired. (1) Host / join sessions run run 72's draw path by default (N10B ran clean on it): CEMU_SMASH4_RB_CM_KEEP=0,
+CEMU_SMASH4_RB_LAST_RENDER=0 (unset: on only with the keep set on), CEMU_SMASH4_RB_CM_GUARD=1 unless the bat sets them; the startup line
+"[rb] 0144: the draw path: ..." says which and why. Replay, stress and no netplay keep 0131's defaults; the old path stays selectable
+(CEMU_SMASH4_RB_CM_KEEP=1) for an A / B. (2) The retire counter on every path: the retire's and the constructor's entries hooked (both mflr
+r0; the vtable's +0x24 checked), each construction a serial; a node retired a second time with no construction at its address in between
+is counted with its buffer's +4 / +8 (the first 16 logged, "# 0144:" in the checksums log); a put-back puts the save point's constructions
+back at their addresses (kept with the save point). 600-frame "0144:" line (made, retired, retired again, never seen made; the fix's
+counts). (3) The fix for the old path (CEMU_SMASH4_RB_CM_RETIRE_FIX, on by default; 0 / off: 0131's put-back as it was): before the bytes
+go back the live list's nodes the put-back drops are retired as the hand-over would (their vt +0x24 through PPCCoreCallback; no guest
+thread: counted as leaked), after it the save point's list is relinked with only its nodes not retired since and not on +0x54 (the
+CommandInitialState head kept); 0132's merge path isn't covered. (4) A restore's reach for the held teardowns and frees (0020, 0142's
+quarantine) in a net session is GekkoNet's window + 2 (0123) + 2 (RbTdReach: 10 at window 6). (5) 0142's quarantine defaults to keep (not
+poisoned) for host / join without CEMU_SMASH4_RB_QUARANTINE (the N11 bats set on). (6) 0142's face measurement records the block at r21
+(the volatile buffer's mapping LCStoreDMABlocks copied it to), not r23 (the locked-cache staging); a stream-out draw (the GPU skinning)
+while it measures passes its vertex uniform-block slots whole (kind 5) and its vertex textures (kind 6) to 0049's ranges, and the first 16
+are logged against the palette records (with the VS's uniform registers in FULL_CFILE mode); the measurement's time on the game's threads
+and Latte's in 0142's 600-frame line. The hello's patch list is 0101-0144. Tests: rollback_store_test.cpp (TestRetire0144: the retire
+lists modelled over 1 - 6 hand-overs back, 0131's put-back retiring nodes twice and deleting a held buffer, the fix retiring each node once,
+the leaked count, CEMU_SMASH4_RB_CM_KEEP=0 and count unaffected, the hook words, the counter, a kept node relinked, a bad link;
+TestDefaults0144: the reach, the defaults and the bats' settings over them; TestFace0144: the record from a DMA'd block, the stream-out
+draw's palette lookup and uniform registers). cemu/README.md "0144", docs/rollback-phase3.md "Run 87".
+
+diff --git a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+index 29765b3..6a2b1e5 100644
+--- a/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteBufferData.cpp
+@@ -291,6 +291,38 @@ static void LatteBufferCache_rbDrawCheck(LatteFetchShader* fetchShader, uint32 m
+ 			}
+ 		}
+ 	}
++	// patch 0144: a stream-out draw (the GPU skinning) while the probe measures the faces: its vertex shader's resources whole: every
++	// vertex uniform-block slot set (kind 5: the size the game gave, not the shader's analysed range) and its textures (kind 6); the
++	// probe logs the first ones against its palette records (with the uniform registers when the shader reads those)
++	if (LatteGPUState.contextRegister[mmVGT_STRMOUT_EN] != 0 && Smash4Probe::FaceGpuOn())
++	{
++		for (uint32 i = 0; i < 16 && n < 64; i++)
++		{
++			const MPTR addr = LatteGPUState.contextRegister[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7 + 0];
++			if (addr == MPTR_NULL)
++				continue;
++			ranges[3 * n] = addr;
++			ranges[3 * n + 1] = std::min<uint32>(LatteGPUState.contextRegister[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7 + 1] + 1, 0x10000);
++			ranges[3 * n + 2] = 5;
++			n++;
++		}
++		if (vs)
++		{
++			for (sint32 z = 0; z < vs->textureUnitListCount && n < 64; z++)
++			{
++				const auto& t = LatteGPUState.contextNew.SQ_TEX_START_VS[vs->textureUnitList[z]];
++				const MPTR addr = t.word2.get_BASE_ADDRESS() << 8;
++				if (addr == MPTR_NULL)
++					continue;
++				const uint64 bytes = (uint64)((t.word0.get_PITCH() + 1) << 3) * (t.word1.get_HEIGHT() + 1) * 4;
++				ranges[3 * n] = addr;
++				ranges[3 * n + 1] = (uint32)std::min<uint64>(bytes, 0x400000);
++				ranges[3 * n + 2] = 6;
++				n++;
++			}
++		}
++		Smash4Probe::OnGpuStreamOutDraw(ranges, n, vs ? vs->uniformMode : 0, LatteGPUState.contextRegister + mmSQ_ALU_CONSTANT0_0 + 0x400);
++	}
+ 	Smash4Probe::OnGpuDraw(ranges, n, vs ? vs->baseHash : 0, ps ? ps->baseHash : 0);
+ }
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 64ac0a6..ec7eaef 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3245,6 +3245,8 @@ namespace Smash4Probe
+ 		uint32 cmkWords[8] = {};
+ 		std::vector<uint8> cmkBytes, cmk2Bytes;
+ 		uint64 cmkSerial = 0;                        // 0132: which keep this is (the live save right before a restore: the latest one)
++		uint64 rtSerial = 0;                         // 0144: the retire lists' node constructions counted when it was kept
++		std::vector<std::pair<uint32, uint64>> rtNodes; // 0144: the retire list being built's update nodes then (address, construction)
+ 		bool deltaValid = false;                     // pages / pre: what the frame wrote, as pre-images (taken at the next save)
+ 		bool merged = false;                         // 0063: its re-run save was merged into an earlier one's: no state of its own
+ 		std::vector<uint32> pages;
+@@ -4670,6 +4672,8 @@ namespace Smash4Probe
+ 	static void RbFgSwap();                           // 0142
+ 	static void Rb142Log(const char* when);           // 0142
+ 	static void Rb142SessionReset();                  // 0142
++	static void Rb144Log(const char* when);           // 0144
++	static void Rb144SessionReset();                  // 0144
+ 	static std::atomic<bool> s_rbFgActive{ false };   // 0142: the faces' GPU measurement hooked (Latte's draws looked at)
+ 	static std::atomic<bool> s_rbFgBatchEnded{ false }; // 0142: a batch ended since the last scene render
+ 
+@@ -7143,9 +7147,14 @@ namespace Smash4Probe
+ 	static uint32 s_rbScLogged = 0;
+ 	static std::vector<uint32> s_rbScTakenNow;        // the instances taken out before the restore being made (looked for after it)
+ 
++	// 0144: in a netplay session (RB_NET) a restore goes back as far as GekkoNet's prediction window (s_netReach: the game sessions'
++	// CEMU_SMASH4_NET_WINDOW, 6) and 0123 / 0124 one or two frames further to keep NU's command buffer's half; RB_DEPTH / RB_DELAY (2 / 4:
++	// 0142's reach of 6) don't bound it (run 86's N10A's batches reached K - p0 = 6, the edge). Then the margin of 2 as before
++	constexpr uint64 RB_REACH_EVEN = 2;
+ 	static uint64 RbTdReach()
+ 	{
+-		return (uint64)std::max(s_rbDepth, s_rbDelay) + 2;
++		const uint64 base = (uint64)std::max(s_rbDepth, s_rbDelay);
++		return (s_rbMode == RB_NET ? std::max<uint64>(base, s_netReach + RB_REACH_EVEN) : base) + 2;
+ 	}
+ 
+ 	// 0044: what save k's top made, for a restore that goes back past it
+@@ -11447,9 +11456,354 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// ---- 0144: NU's command manager's retire lists (runs 83 / 85 / 86's guest crashes) ----
++	// NU::ShaderParameterBuffer (Volatile vtable 0x102024F0, Static 0x10202440) is counted twice: its holders at +4 (AddRef 0x036E7668,
++	// Release 0x036E769C) and an internal count at +8 (vt +0x4C 0x036E7844 adds, vt +0x54 0x036E7878 drops it; at 0 vt +0x64 deletes the
++	// buffer through NU's graphics allocator, 0x03724BCC -> the free 0x036D3D5C). Unmap (0x036F0D38 -> 0x036E7D10) puts a buffer on its
++	// manager's dirty list with an internal reference; the flush 0x036E7BE4 makes a NU::CommandUpdateConstantBuffer node per dirty buffer
++	// (the factory 0x036DDE40, its constructor 0x036DF998, vtable 0x102016B8: +0xC the buffer) that owns that reference: the command
++	// manager queues it to run (its vt +0x9C, the list at +0x44) and links it into the retire list being built (vt +0xB4 0x036ED210 ->
++	// 0x0371826C: +0x50 the head, +0x58 the last node, the links at node +8). The hand-over 0x036ED08C (the logic thread's draw side) calls
++	// 0x036ECD78(cm, [cm + 0x54]) at 0x036ED0D8: every node on +0x54 is retired (lwz r12, 4(r31); lwz r0, 0x24(r12); bctrl at 0x036ECDA0:
++	// the update node's retire 0x036DF964 drops its buffer's internal reference through the buffer's vt +0x54), +0x50 moves to +0x54, both
++	// allocators flip (0x03717C9C) and 0x036ECE9C starts the next list with a NU::CommandInitialState (vtable 0x1020811C; its retire, vt
++	// +0x24, is 0x03718884: li r3, 0; blr, nothing). 0131's put-back writes +0x50 / +0x58 and the half's bytes back at every restore: the
++	// save point's list, whose update nodes the timeline that went on already retired (a restore is two hand-overs or more back: 0123), so
++	// the re-run's hand-overs retire them again, an internal release too many per buffer: a buffer deleted while an ActorObject's per-bone
++	// entry, a binder slot or a model's +0x2A0 still holds it (N7A, N9A, N10A). The live list it replaces is never retired (its buffers'
++	// references leak). Run 72's draw path (CEMU_SMASH4_RB_CM_KEEP=0) never rewinds the command manager: run 86's N10B ran clean.
++	// (1) The counter (every draw path): the update node's retire (0x036DF964's entry) and constructor (0x036DF998's) are hooked (both
++	// mflr r0; with the vtable's +0x24 the retire); a node retired a second time with no construction at its address in between is counted
++	// with its buffer's +4 / +8 (the first 16 logged, a "# 0144:" line in the checksums log); a construction is a serial, and 0131's
++	// put-back puts the save point's constructions back at their addresses (their bytes are back: kept with the save point), so a node the
++	// timeline that went on retired and the re-run retires again is counted though the address was built on since. (2) The fix for 0131's put-back
++	// (CEMU_SMASH4_RB_CM_RETIRE_FIX, on by default; 0 / off: the put-back as 0131 made it): before the bytes go back, each node of the live
++	// list being built that the put-back drops is retired as the hand-over would (its own vt +0x24; no guest thread: counted as leaked);
++	// after it, the save point's list is put back with only the nodes not retired since the save (and not on the list retired next, +0x54),
++	// relinked; the CommandInitialState head stays (its retire is nothing), so the list stays one the game can append to.
++	constexpr uint32 RB_RT_RETIRE = 0x036DF964, RB_RT_CTOR = 0x036DF998, RB_RT_MFLR = 0x7C0802A6; // both entries: mflr r0
++	constexpr uint32 RB_RT_VT = 0x102016B8;           // NU::CommandUpdateConstantBuffer's vtable (+0x24: RB_RT_RETIRE)
++	constexpr uint32 RB_RT_NOOP = 0x03718884;         // NU::CommandInitialState's retire (vt 0x1020811C +0x24): li r3, 0; blr
++	constexpr uint32 RB_RT_WALK = 0x036ECD78, RB_RT_WALK_CALL = 0x036ECDA0, RB_RT_HANDOVER_CALL = 0x036ED0D8;
++	constexpr uint32 RB_RT_LIST_MAX = 4096;           // a list longer than this isn't one (a bad link)
++	constexpr size_t RB_RT_MAP_MAX = 1u << 20;
++	constexpr uint64 RB_RT_GENS = 1u << 18;           // the constructions remembered by serial (a ring: ~70 s of the game's ~60 a frame)
++	struct RbRtNode { uint64 serial = 0; uint64 retiredAt = 0; bool retired = false; };
++	struct RbRtGen { uint64 serial = 0; uint64 retiredAt = 0; bool retired = false; };
++	static std::mutex s_rbRtMutex;
++	// a node's address -> the construction its bytes hold (serial; 0131's put-back puts the save point's back) and whether it was retired
++	static std::unordered_map<uint32, RbRtNode> s_rbRt;
++	static std::vector<RbRtGen> s_rbRtGens;           // serial % RB_RT_GENS -> that construction's retire
++	static uint64 s_rbRtSerial = 0;
++	static bool s_rbRtHooked = false, s_rbRtFixOn = true;
++	static uint64 s_rbRtMade = 0, s_rbRtRetired = 0, s_rbRtTwice = 0, s_rbRtTwiceAll = 0, s_rbRtUnseen = 0;
++	static uint32 s_rbRtLogged = 0;
++	// the fix: put-backs looked at; the save point's update nodes kept / dropped (retired since, on +0x54, their memory made again since,
++	// not known); the head kept; other kinds kept; lists left empty; the live list's nodes the put-back drops retired (update nodes, other
++	// kinds), leaked (no guest thread); lists not walked (a bad link)
++	static uint64 s_rbRfPuts = 0, s_rbRfSaveNodes = 0, s_rbRfKept = 0, s_rbRfRetired = 0, s_rbRfOn54 = 0, s_rbRfReused = 0, s_rbRfUnknown = 0,
++		s_rbRfHead = 0, s_rbRfOther = 0, s_rbRfEmpty = 0, s_rbRfLive = 0, s_rbRfLiveOther = 0, s_rbRfLeaked = 0, s_rbRfBad = 0;
++	static bool RbRtCallGuest(uint32 fn, uint32 node)
++	{
++		if (!PPCInterpreter_getCurrentInstance())
++			return false;
++		RbPcScope sc("0144's retire of a node 0131's put-back drops (its vt +0x24, as the hand-over would)", node, fn, 0, s_frame);
++		PPCCoreCallback(fn, node);
++		return true;
++	}
++	static bool (*s_rbRtCall)(uint32, uint32) = RbRtCallGuest; // the tests replace it
++
++	static uint64 RbRtSerialNow()
++	{
++		std::unique_lock _l(s_rbRtMutex);
++		return s_rbRtSerial;
++	}
++	static void RbRtNoteMade(uint32 node)
++	{
++		std::unique_lock _l(s_rbRtMutex);
++		if (s_rbRt.size() >= RB_RT_MAP_MAX)
++			s_rbRt.clear();                           // (2 halves of NU's command buffer hold far fewer nodes)
++		RbRtNode& n = s_rbRt[node];
++		n.serial = ++s_rbRtSerial;
++		n.retired = false;
++		n.retiredAt = 0;
++		if (s_rbRtGens.empty())
++			s_rbRtGens.resize(RB_RT_GENS);
++		s_rbRtGens[n.serial % RB_RT_GENS] = RbRtGen{ n.serial, 0, false };
++		s_rbRtMade++;
++	}
++	// a construction's retire as remembered: false when it fell out of the ring
++	static bool RbRtGenOf(uint64 serial, RbRtGen& g)
++	{
++		if (!serial || s_rbRtGens.empty() || s_rbRtGens[serial % RB_RT_GENS].serial != serial)
++			return false;
++		g = s_rbRtGens[serial % RB_RT_GENS];
++		return true;
++	}
++	static void RbRtGenRetired(uint64 serial, uint64 at)
++	{
++		if (serial && !s_rbRtGens.empty() && s_rbRtGens[serial % RB_RT_GENS].serial == serial)
++		{
++			s_rbRtGens[serial % RB_RT_GENS].retired = true;
++			s_rbRtGens[serial % RB_RT_GENS].retiredAt = at;
++		}
++	}
++	static void RbRtNoteRetired(uint32 node)
++	{
++		std::unique_lock _l(s_rbRtMutex);
++		s_rbRtRetired++;
++		auto it = s_rbRt.find(node);
++		if (it == s_rbRt.end())
++		{
++			s_rbRtUnseen++;                           // made before the hook (or the map dropped)
++			RbRtNode& n = s_rbRt[node];
++			n.retired = true;
++			n.retiredAt = s_frame;
++			return;
++		}
++		if (!it->second.retired)
++		{
++			it->second.retired = true;
++			it->second.retiredAt = s_frame;
++			RbRtGenRetired(it->second.serial, s_frame);
++			return;
++		}
++		s_rbRtTwice++;
++		s_rbRtTwiceAll++;
++		if (s_rbRtLogged >= 16)
++			return;
++		s_rbRtLogged++;
++		const uint32 buf = GOk(node + 0xC) ? GU32(node + 0xC) : 0;
++		const bool bufOk = buf && GOk(buf, 0xC);
++		Log("[rb] 0144: frame {}{}: NU's command manager retires its update node 0x{:08x} (CommandUpdateConstantBuffer, vtable 0x{:08x}) again: no "
++			"construction there since its retire at frame {}; its buffer 0x{:08x} (vtable 0x{:08x}; before this retire +4 {}, +8 {}) loses an internal "
++			"reference too many (runs 83 / 85 / 86's crashes); the draw path: NU's command buffer {} (CEMU_SMASH4_RB_CM_KEEP), the retire fix {}",
++			s_frame, s_rbRerun ? fmt::format(" (re-running {} .. {})", s_rbFromFrame, s_rbToFrame) : std::string(), node, GOk(node + 4) ?
++			GU32(node + 4) : 0, it->second.retiredAt, buf, bufOk ? GU32(buf) : 0, bufOk ? GU32(buf + 4) : 0, bufOk ? GU32(buf + 8) : 0,
++			s_rbCmKeepMode == RB_CMK_ON ? "put back at the restores" : s_rbCmKeepMode == RB_CMK_COUNT ? "compared only" : "not kept",
++			s_rbRtFixOn ? "on" : "off");
++		if (s_csLog.is_open())
++			s_csLog << fmt::format("# 0144: update node 0x{:08x} retired again at frame {} (its last retire at frame {}), buffer 0x{:08x} +4 {} +8 {}\n",
++				node, s_frame, it->second.retiredAt, buf, bufOk ? GU32(buf + 4) : 0, bufOk ? GU32(buf + 8) : 0);
++		it->second.retiredAt = s_frame;
++	}
++	// 0x036DF998's entry: NU::CommandUpdateConstantBuffer(node r3, buffer r4)
++	static void HLE_RbRtCtor(PPCInterpreter_t* h)
++	{
++		h->gpr[0] = h->spr.LR;                        // the displaced mflr r0
++		h->instructionPointer = RB_RT_CTOR + 4;
++		RbRtNoteMade(h->gpr[3]);
++	}
++	// 0x036DF964's entry: the update node r3's retire (its buffer's internal reference dropped after it)
++	static void HLE_RbRtRetire(PPCInterpreter_t* h)
++	{
++		h->gpr[0] = h->spr.LR;                        // the displaced mflr r0
++		h->instructionPointer = RB_RT_RETIRE + 4;
++		RbRtNoteRetired(h->gpr[3]);
++	}
++	static void RbRtInstall()
++	{
++		s_rbRtHooked = memory_readU32(RB_RT_RETIRE) == RB_RT_MFLR && memory_readU32(RB_RT_CTOR) == RB_RT_MFLR &&
++			memory_readU32(RB_RT_VT + 0x24) == RB_RT_RETIRE && HookExact(RB_RT_RETIRE, RB_RT_MFLR, "rbRtRetire",
++			"rollback: NU's command manager retires an update node (0144)") && HookExact(RB_RT_CTOR, RB_RT_MFLR, "rbRtCtor",
++			"rollback: NU's command manager's update node made (0144)");
++		if (!s_rbRtHooked)
++			Log("[det] 0144: the retire counter not hooked: 0x{:08x} holds 0x{:08x}, 0x{:08x} 0x{:08x} (both expected 0x{:08x}), the vtable's +0x24 "
++				"0x{:08x} (expected 0x{:08x})", RB_RT_RETIRE, memory_readU32(RB_RT_RETIRE), RB_RT_CTOR, memory_readU32(RB_RT_CTOR), RB_RT_MFLR,
++				memory_readU32(RB_RT_VT + 0x24), RB_RT_RETIRE);
++	}
++	// a node's retire function as its vtable (node +4) names it: 0 when the vtable isn't the game's or the slot isn't code
++	static uint32 RbRtFn(uint32 vt)
++	{
++		if (vt < 0x10000000 || vt >= 0x102F6C00 || (vt & 3))
++			return 0;
++		const uint32 fn = memory_readU32(vt + 0x24);
++		return fn >= 0x01000000 && fn < 0x10000000 && !(fn & 3) ? fn : 0;
++	}
++	// a retire list from its head through node +8 (rd reads a node's word), to its last node: false on a link that isn't a node
++	template<typename F>
++	static bool RbRtWalk(uint32 head, uint32 last, F rd, std::vector<uint32>& out)
++	{
++		out.clear();
++		for (uint32 n = head; n; n = rd(n + 8))
++		{
++			if (n < 0x10000000 || (n & 3) || !memory_isAddressRangeAccessible(n, 0x10) || out.size() >= RB_RT_LIST_MAX)
++				return false;
++			out.push_back(n);
++			if (n == last)
++				break;
++		}
++		return true;
++	}
++	// at a save point's keep (0131): the retire list being built's update nodes with their constructions (sorted by address)
++	static void RbRtAtSave(RbFrame& r)
++	{
++		r.rtNodes.clear();
++		std::vector<uint32> nodes;
++		if (!RbRtWalk(memory_readU32(s_rbNuCm + 0x50), memory_readU32(s_rbNuCm + 0x58), [](uint32 x) { return memory_readU32(x); }, nodes))
++			return;
++		std::unique_lock _l(s_rbRtMutex);
++		for (uint32 x : nodes)
++		{
++			auto it = s_rbRt.find(x);
++			if (it != s_rbRt.end() && RbRtFn(memory_readU32(x + 4)) == RB_RT_RETIRE)
++				r.rtNodes.push_back({ x, it->second.serial });
++		}
++		std::sort(r.rtNodes.begin(), r.rtNodes.end());
++	}
++	// after 0131's put-back (fix on or off): the save point's nodes' bytes are back, so their addresses hold its constructions again (a
++	// retire of one the timeline that went on retired is then a second retire, counted)
++	static void RbRtRelabel(const RbFrame& r)
++	{
++		std::unique_lock _l(s_rbRtMutex);
++		for (auto& [x, serial] : r.rtNodes)
++		{
++			RbRtGen g;
++			if (!RbRtGenOf(serial, g))
++				continue;
++			RbRtNode& n = s_rbRt[x];
++			n.serial = serial;
++			n.retired = g.retired;
++			n.retiredAt = g.retiredAt;
++		}
++	}
++	struct RbRfPlan { bool ok = false; uint32 head = 0; std::vector<uint32> keep; };
++	// before 0131's put-back at the restore to save point r (the half a): the live list being built walked, the nodes the put-back drops
++	// retired; which of the save point's list's nodes go back
++	static RbRfPlan RbRfBefore(const RbFrame& r, const RbCmAlloc& a)
++	{
++		RbRfPlan p;
++		const uint32 n = (uint32)r.cmkBytes.size();
++		RbCmAlloc b2;
++		const bool small = r.cmk2Ok && RbCmAllocRead(s_rbNuCm, 0x74, b2) && b2.half == r.cmk2Half;
++		auto rdSave = [&](uint32 x) -> uint32 {         // a word as the save point left it (the kept bytes; else memory)
++			if (x >= a.base && x + 4 <= a.base + n)
++				return (uint32)r.cmkBytes[x - a.base] << 24 | (uint32)r.cmkBytes[x - a.base + 1] << 16 | (uint32)r.cmkBytes[x - a.base + 2] << 8 |
++					r.cmkBytes[x - a.base + 3];
++			if (small && x >= b2.base && x + 4 <= b2.base + (uint32)r.cmk2Bytes.size())
++				return (uint32)r.cmk2Bytes[x - b2.base] << 24 | (uint32)r.cmk2Bytes[x - b2.base + 1] << 16 | (uint32)r.cmk2Bytes[x - b2.base + 2] << 8 |
++					r.cmk2Bytes[x - b2.base + 3];
++			return memory_readU32(x);
++		};
++		auto rdNow = [](uint32 x) { return memory_readU32(x); };
++		std::vector<uint32> saved, live, next;
++		s_rbRfPuts++;
++		const uint32 nowHead = memory_readU32(s_rbNuCm + 0x50), nowLast = memory_readU32(s_rbNuCm + 0x58);
++		if (!RbRtWalk(r.cmkWords[2], r.cmkWords[3], rdSave, saved) || !RbRtWalk(nowHead, nowLast, rdNow, live) ||
++			!RbRtWalk(memory_readU32(s_rbNuCm + 0x54), 0, rdNow, next))
++		{
++			s_rbRfBad++;                              // not walked: 0131's put-back as it was
++			return p;
++		}
++		p.ok = true;
++		p.head = r.cmkWords[2];
++		const std::set<uint32> onNext(next.begin(), next.end());
++		std::set<uint32> kept;
++		{
++			std::unique_lock _l(s_rbRtMutex);
++			for (uint32 x : saved)
++			{
++				const uint32 fn = RbRtFn(rdSave(x + 4));
++				if (fn == RB_RT_NOOP)
++				{
++					s_rbRfHead += x == r.cmkWords[2];
++					p.keep.push_back(x);              // a CommandInitialState: retiring it again is nothing
++					continue;
++				}
++				if (fn == RB_RT_RETIRE)
++					s_rbRfSaveNodes++;
++				if (onNext.count(x))
++				{
++					s_rbRfOn54++;                     // the next hand-over retires it
++					continue;
++				}
++				if (fn != RB_RT_RETIRE)
++				{
++					s_rbRfOther++;                    // another kind (not followed): as 0131
++					p.keep.push_back(x);
++					continue;
++				}
++				// the save point's construction there (kept with it): retired since or not; else by the address's latest construction
++				auto at = std::lower_bound(r.rtNodes.begin(), r.rtNodes.end(), std::make_pair(x, (uint64)0));
++				RbRtGen g;
++				auto it = s_rbRt.find(x);
++				if (at != r.rtNodes.end() && at->first == x && RbRtGenOf(at->second, g))
++				{
++					s_rbRfReused += it != s_rbRt.end() && it->second.serial != at->second; // (made again there since)
++					if (g.retired)
++						s_rbRfRetired++;
++					else
++					{
++						s_rbRfKept++;
++						p.keep.push_back(x);
++					}
++				}
++				else if (it == s_rbRt.end())
++					s_rbRfUnknown++;                  // never seen made (the hook missing): a restore is 2+ hand-overs back, retired
++				else if (it->second.serial > r.rtSerial)
++					s_rbRfReused++;                   // made again there since the save: the save point's node was retired before
++				else if (it->second.retired)
++					s_rbRfRetired++;
++				else
++				{
++					s_rbRfKept++;
++					p.keep.push_back(x);
++				}
++			}
++			kept.insert(p.keep.begin(), p.keep.end());
++		}
++		// the live list's nodes the put-back drops (not kept, not on +0x54): retired now, as the hand-over would have
++		std::vector<std::pair<uint32, uint32>> retire;
++		{
++			std::unique_lock _l(s_rbRtMutex);
++			for (uint32 x : live)
++			{
++				if (kept.count(x) || onNext.count(x))
++					continue;
++				const uint32 fn = RbRtFn(memory_readU32(x + 4));
++				if (!fn || fn == RB_RT_NOOP)
++					continue;                         // nothing to retire (or not a node: not called)
++				if (fn == RB_RT_RETIRE)
++				{
++					auto it = s_rbRt.find(x);
++					if (it != s_rbRt.end() && it->second.retired)
++						continue;
++				}
++				retire.push_back({ fn, x });
++			}
++		}
++		for (auto& [fn, x] : retire)
++		{
++			if (!s_rbRtCall(fn, x))
++				s_rbRfLeaked++;                       // no guest thread: its reference stays (a leak, not a crash)
++			else
++				(fn == RB_RT_RETIRE ? s_rbRfLive : s_rbRfLiveOther)++;
++		}
++		return p;
++	}
++	// after the put-back: the save point's list as planned (relinked; empty when nothing of it is left)
++	static void RbRfAfter(const RbRfPlan& p)
++	{
++		if (!p.ok || !p.head)
++			return;
++		if (p.keep.empty())
++		{
++			s_rbRfEmpty++;
++			memory_writeU32(s_rbNuCm + 0x50, 0);      // as the hand-over leaves it
++			memory_writeU32(s_rbNuCm + 0x58, 0);
++			return;
++		}
++		for (size_t i = 0; i < p.keep.size(); i++)
++			memory_writeU32(p.keep[i] + 8, i + 1 < p.keep.size() ? p.keep[i + 1] : 0);
++		memory_writeU32(s_rbNuCm + 0x50, p.keep.front());
++		memory_writeU32(s_rbNuCm + 0x58, p.keep.back());
++	}
++
+ 	static void RbCmKeepAtSave(RbFrame& r)
+ 	{
+ 		r.cmkOk = r.cmk2Ok = false;
++		r.rtSerial = RbRtSerialNow();                 // 0144
++		r.rtNodes.clear();
+ 		if (s_rbCmKeepMode == RB_CMK_OFF)
+ 			return;
+ 		const sint64 t0 = NowNs();                    // 0132: the keep's copy timed
+@@ -11484,6 +11838,7 @@ namespace Smash4Probe
+ 			r.cmk2Ok = true;
+ 		}
+ 		r.cmkSerial = ++s_rbCmkSerialNext;            // 0132
++		RbRtAtSave(r);                                // 0144
+ 		const uint64 dt = (uint64)std::max<sint64>(NowNs() - t0, 0);
+ 		s_rbCmkSaveNs += dt;
+ 		s_rbCmkSaveMaxNs = std::max(s_rbCmkSaveMaxNs, dt);
+@@ -11663,12 +12018,12 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// after a restore to save point p0: its half put back where the half in use is the save point's (0123 / 0124 see to it)
+-	static void RbCmKeepAfterRestore(uint64 K, uint64 p0)
++	// (0144: the keep r given: the tests' own)
++	static void RbCmKeepAfterRestoreFrom(uint64 K, uint64 p0, const RbFrame& r)
+ 	{
+ 		if (s_rbCmKeepMode == RB_CMK_OFF)
+ 			return;
+ 		s_rbCmkRestores++;
+-		const RbFrame& r = RbRec(p0);
+ 		RbCmAlloc a;
+ 		if (!r.cmkOk || !RbCmAllocRead(s_rbNuCm, 0x24, a))
+ 		{
+@@ -11743,6 +12098,9 @@ namespace Smash4Probe
+ 			timed();
+ 			return;
+ 		}
++		// 0144: the live list being built's nodes the put-back drops retired first, the save point's list put back with its nodes not
++		// retired since (CEMU_SMASH4_RB_CM_RETIRE_FIX=on; off: as 0131)
++		const RbRfPlan plan = s_rbRtFixOn ? RbRfBefore(r, a) : RbRfPlan();
+ 		if (n)
+ 			memcpy(memory_base + a.base, r.cmkBytes.data(), n);
+ 		memory_writeU32(s_rbNuCm + 0x3C, r.cmkWp);
+@@ -11760,9 +12118,15 @@ namespace Smash4Probe
+ 			if (t2)
+ 				LatteBufferCache_notifyDCFlush(b.base, (t2 + 0x3F) & ~0x3Fu);
+ 		}
++		RbRtRelabel(r);                               // 0144: the save point's constructions back at their addresses
++		RbRfAfter(plan);                              // 0144: after both halves' bytes (the links it writes are the last word)
+ 		s_rbCmkWritten++;
+ 		timed();
+ 	}
++	static void RbCmKeepAfterRestore(uint64 K, uint64 p0)
++	{
++		RbCmKeepAfterRestoreFrom(K, p0, RbRec(p0));
++	}
+ 
+ 	// the command manager's node calls: lwz rV, 4(r31) (the vtable) at the site, the call through [vtable + 0xC] after it; a node
+ 	// that isn't one ends its loop (the exit: the code after the loop, its own epilogue or the group's end call)
+@@ -13366,6 +13730,16 @@ namespace Smash4Probe
+ 	static uint64 s_rbFgPalRec = 0, s_rbFgPalRead = 0, s_rbFgPalChanged = 0, s_rbFgPalUnread = 0, s_rbFgBodyOnly = 0, s_rbFgGpuFrames = 0,
+ 		s_rbFgDrawsLooked = 0, s_rbFgNoEpoch = 0;
+ 	static uint32 s_rbFgLogged = 0;
++	// 0144: run 86 recorded no part: at 0x036DAB84 r23 is the locked-cache staging block (LCAlloc through the buffer's vt +0x154: Cemu's
++	// locked cache at 0xFFC00000 up, which RbFgAddrOk refuses); the game DMAs it to r21 (the volatile buffer's mapping, its vt +0x3C at
++	// 0x036DAA88 .. 0x036DAA94) with LCStoreDMABlocks(r21, r23, 6) at 0x036DAB78 and waits (LCWaitDMAQueue, 0x036DAB80). Cemu's DMA is a
++	// memcpy made at the call (coreinit_LockedCache.cpp: "we don't emulate the DMAQueue"), and r21 is a saved register no instruction
++	// between 0x036DAA94 and here writes: the part is recorded at r21, the bytes the GPU reads. The parts at r21 / r23 (not the locked
++	// cache) / not recorded counted; the stream-out (GPU skinning) draws' resources looked at; the measurement's own time counted
++	static uint64 s_rbFgAtR21 = 0, s_rbFgAtR23 = 0, s_rbFgNoBlock = 0, s_rbFgSoDraws = 0, s_rbFgSoPal = 0, s_rbFgSoRegs = 0;
++	static uint32 s_rbFgSoLogged = 0;
++	constexpr uint32 RB_FG_SO_LOG = 16;               // stream-out draws logged a session
++	static std::atomic<uint64> s_rbFgGuestNs{ 0 }, s_rbFgGpuNs{ 0 }, s_rbFgGpuCalls{ 0 };
+ 
+ 	static void RbFgRenderMade(bool after, uint32 prevClass)  // from RbFcRenderMade (the scene render thread, its render function called)
+ 	{
+@@ -13412,9 +13786,17 @@ namespace Smash4Probe
+ 		h->instructionPointer = RB_FG_SITE + 4;
+ 		if (!s_rbSession || !s_rbFgOn)
+ 			return;
+-		const uint32 b = h->gpr[23], actor = h->gpr[26];
++		const sint64 t0 = NowNs();
++		// 0144: the block as DMA'd to the buffer's mapping (r21), not the locked-cache staging block (r23)
++		const bool at21 = RbFgAddrOk(h->gpr[21]) && memory_isAddressRangeAccessible(h->gpr[21], RB_FG_FACE_BYTES);
++		const uint32 b = at21 ? h->gpr[21] : h->gpr[23], actor = h->gpr[26];
+ 		if (!RbFgAddrOk(b) || !memory_isAddressRangeAccessible(b, RB_FG_FACE_BYTES))
++		{
++			std::unique_lock _l(s_rbFgMutex);
++			s_rbFgNoBlock++;
++			s_rbFgGuestNs += (uint64)std::max<sint64>(NowNs() - t0, 0);
+ 			return;
++		}
+ 		RbFgRec r;
+ 		r.base = b;
+ 		r.len = RB_FG_FACE_BYTES;
+@@ -13441,7 +13823,9 @@ namespace Smash4Probe
+ 		if (r.pal)
+ 			s_rbFgPalActor[r.pal] = actor;
+ 		s_rbFgFaceRec[r.cls]++;
++		(at21 ? s_rbFgAtR21 : s_rbFgAtR23)++;
+ 		RbFgPut(std::move(r));
++		s_rbFgGuestNs += (uint64)std::max<sint64>(NowNs() - t0, 0);
+ 	}
+ 	// MatrixPalette's update, its end (0x036EA6D8; r30 the palette): each element's buffer as written for the palette's epoch
+ 	static void HLE_RbFgPalette(PPCInterpreter_t* h)
+@@ -13453,9 +13837,11 @@ namespace Smash4Probe
+ 		const uint32 pal = h->gpr[30];
+ 		if (!GOk(pal, 0x48) || memory_readU32(pal) != RB_FC_PAL_VT)
+ 			return;
++		const sint64 t0 = NowNs();                    // 0144: the measurement's time
+ 		const uint64 epoch = RbFcEpoch(pal + 0x10);
+ 		const uint32 n = std::min<uint32>(memory_readU8(pal + 0x20), 4);
+ 		std::unique_lock _l(s_rbFgMutex);
++		struct Timed { sint64 t0; ~Timed() { s_rbFgGuestNs += (uint64)std::max<sint64>(NowNs() - t0, 0); } } timed{ t0 };
+ 		for (uint32 i = 0; i < n; i++)
+ 		{
+ 			const uint32 el = GU32(pal + 0x34 + 4 * i);
+@@ -13489,8 +13875,13 @@ namespace Smash4Probe
+ 	// Latte's thread: a draw's buffers (address, size, kind) after they were synced
+ 	static void RbFgGpuDraw(const uint32* rg, uint32 n)
+ 	{
++		const sint64 t0 = NowNs();                    // 0144: the measurement's time on Latte's thread
++		s_rbFgGpuCalls.fetch_add(1, std::memory_order_relaxed);
+ 		std::unique_lock _l(s_rbFgMutex);
++		struct Timed { sint64 t0; ~Timed() { s_rbFgGpuNs += (uint64)std::max<sint64>(NowNs() - t0, 0); } } timed{ t0 };
+ 		s_rbFgDrawsLooked++;
++		if (s_rbFgRecs.empty())
++			return;
+ 		for (uint32 i = 0; i < n; i++)
+ 		{
+ 			const uint32 a = rg[3 * i], sz = rg[3 * i + 1];
+@@ -13543,7 +13934,9 @@ namespace Smash4Probe
+ 	// Latte presents a frame: each actor's face against its body in it
+ 	static void RbFgSwap()
+ 	{
++		const sint64 t0 = NowNs();                    // 0144
+ 		std::unique_lock _l(s_rbFgMutex);
++		struct Timed { sint64 t0; ~Timed() { s_rbFgGpuNs += (uint64)std::max<sint64>(NowNs() - t0, 0); } } timed{ t0 };
+ 		if (s_rbFgAcc.empty())
+ 			return;
+ 		s_rbFgGpuFrames++;
+@@ -13576,6 +13969,99 @@ namespace Smash4Probe
+ 		}
+ 		s_rbFgAcc.clear();
+ 	}
++	// 0144: the palettes, never found in a draw's ranges in run 85 / 86. The body is skinned on the GPU by stream-out draws (NU's
++	// CommandDrawSkinningGPUStreamOut, vtable 0x1020AD5C, its run 0x03731484; Latte: VGT_STRMOUT_EN set). What a vertex shader reads in
++	// Latte (LatteDecompilerAnalyzer, LatteBufferCache_Sync, VulkanRenderer's uniform data): its fetch shader's attribute buffers (0049's
++	// kind 0), its uniform blocks (FULL_CBANK: VFETCH from the blocks 0x80 - 0x8F, the range Cemu's analyser found; REMAPPED: the kcache
++	// entries read; kind 1), its uniform registers (FULL_CFILE: the ALU constants the command buffer's SET_ALU_CONST packets wrote, no memory
++	// read at the draw) and its textures (0049: only with 0062's watch). For a stream-out draw while the faces are measured the draw check
++	// now adds every vertex uniform-block slot set (the size the game gave, kind 5) and the vertex shader's textures (kind 6), and the first
++	// 16 of a session are logged with every range and the palette element in it; with FULL_CFILE, whether a palette element's first 16 bytes
++	// are in the shader's uniform registers
++	bool FaceGpuOn()
++	{
++		return s_rbFgActive.load(std::memory_order_relaxed) && s_rbSession.load(std::memory_order_relaxed);
++	}
++	void OnGpuStreamOutDraw(const uint32* r, uint32 n, uint32 vsUniformMode, const uint32* vsRegs)
++	{
++		if (!FaceGpuOn())
++			return;
++		const sint64 t0 = NowNs();
++		std::unique_lock _l(s_rbFgMutex);
++		struct Timed { sint64 t0; ~Timed() { s_rbFgGpuNs += (uint64)std::max<sint64>(NowNs() - t0, 0); } } timed{ t0 };
++		s_rbFgSoDraws++;
++		const bool log = s_rbFgSoLogged < RB_FG_SO_LOG;
++		static const char* const KIND[7] = { "attribute buffer", "VS uniform block (the shader's range)", "PS uniform block", "GS uniform block",
++			"texture", "VS uniform-block slot (whole)", "VS texture" };
++		bool pal = false;
++		std::string s;
++		for (uint32 i = 0; i < n; i++)
++		{
++			const uint32 a = r[3 * i], sz = r[3 * i + 1], k = r[3 * i + 2];
++			const RbFgRec* hit = nullptr;
++			if (RbFgAddrOk(a) && sz)
++			{
++				auto it = s_rbFgRecs.upper_bound(a);
++				if (it != s_rbFgRecs.begin())
++				{
++					auto pv = std::prev(it);
++					if (pv->first + pv->second.len > a)
++						it = pv;
++				}
++				for (int c = 0; c < 64 && it != s_rbFgRecs.end() && it->first < a + sz; c++, ++it)
++					if (!it->second.face)
++					{
++						hit = &it->second;
++						break;
++					}
++			}
++			pal = pal || hit;
++			if (log)
++				s += fmt::format("{}{} 0x{:08x} +0x{:x}{}", i ? "; " : "", k < 7 ? KIND[k] : "?", a, sz, hit ? fmt::format(" (a palette element "
++					"at +0x{:x}: palette 0x{:08x}, epoch {})", hit->base > a ? hit->base - a : 0, hit->pal, hit->epoch) : std::string());
++		}
++		s_rbFgSoPal += pal;
++		if (!log)
++			return;
++		s_rbFgSoLogged++;
++		std::string regs;
++		if (vsRegs && vsUniformMode == 2)             // LATTE_DECOMPILER_UNIFORM_MODE_FULL_CFILE: the VS's 256 uniform registers
++		{
++			uint32 found = 0;
++			for (auto& [base, rec] : s_rbFgRecs)
++			{
++				if (rec.face || rec.bytes.size() < 16)
++					continue;
++				uint32 w[4];
++				for (int j = 0; j < 4; j++)
++					w[j] = (uint32)rec.bytes[4 * j] << 24 | (uint32)rec.bytes[4 * j + 1] << 16 | (uint32)rec.bytes[4 * j + 2] << 8 | rec.bytes[4 * j + 3];
++				for (uint32 c = 0; c < 256; c++)
++				{
++					bool same = true, swapped = true;
++					for (int j = 0; j < 4; j++)
++					{
++						same = same && vsRegs[4 * c + j] == w[j];
++						swapped = swapped && vsRegs[4 * c + j] == _swapEndianU32(w[j]);
++					}
++					if (same || swapped)
++					{
++						if (found++ < 4)
++							regs += fmt::format("{}c{} = the element at 0x{:08x} (palette 0x{:08x}, epoch {}{})", regs.empty() ? "" : ", ", c, base,
++								rec.pal, rec.epoch, same ? "" : ", byte-swapped");
++						break;
++					}
++				}
++			}
++			s_rbFgSoRegs += found != 0;
++			regs = found ? fmt::format("; in its uniform registers: {} element(s): {}", found, regs) : std::string("; no palette element in its "
++				"uniform registers");
++		}
++		static const char* const MODE[4] = { "none", "REMAPPED (kcache from its uniform blocks)", "FULL_CFILE (uniform registers)",
++			"FULL_CBANK (uniform blocks)" };
++		Log("[rb] 0144: stream-out draw {} of the session (the GPU skinning; frame {}; its vertex shader's uniforms: {}): {}{}{}", s_rbFgSoLogged,
++			s_frame, vsUniformMode < 4 ? MODE[vsUniformMode] : "?", s.empty() ? std::string("no ranges") : s, pal ? "" : "; no palette element in "
++			"its ranges", regs);
++	}
+ 	static void RbFgInstall()
+ 	{
+ 		s_rbFgHooked = s_rbFgOn && memory_readU32(RB_FG_SITE) == RB_FG_WORD && memory_readU32(RB_FG_PAL_SITE) == RB_FG_PAL_WORD &&
+@@ -13589,6 +14075,7 @@ namespace Smash4Probe
+ 		s_rbFgPalActor.clear();
+ 		s_rbFgAcc.clear();
+ 		s_rbFgLogged = 0;
++		s_rbFgSoLogged = 0;                           // 0144
+ 		s_rbFgClassNow.store(RB_FCR_OTHER);
+ 		s_rbFgBatchEnded.store(false);
+ 	}
+@@ -13636,6 +14123,13 @@ namespace Smash4Probe
+ 			"not hooked", cls(s_rbFgFaceRec), cls(s_rbFgFaceRead), cls(s_rbFgFaceChanged), cls(s_rbFgFaceUnread), s_rbFgPalRec, s_rbFgPalRead,
+ 			s_rbFgPalChanged, s_rbFgPalUnread, s_rbFgGpuFrames, s_rbFgDrawsLooked, cls(s_rbFgSame), cls(s_rbFgBehind1), cls(s_rbFgBehind2),
+ 			cls(s_rbFgAhead), cls(s_rbFgFaceOnly), cls(s_rbFgMixed), s_rbFgBodyOnly, s_rbFgNoEpoch);
++		const uint64 gNs = s_rbFgGuestNs.exchange(0), lNs = s_rbFgGpuNs.exchange(0), lN = s_rbFgGpuCalls.exchange(0);
++		Log("[rb] {} session {} frame {}: 0144: the faces' measurement: the parts recorded as DMA'd to the buffer's mapping (r21) {}, at r23 (not "
++			"the locked cache) {}, not recorded (neither readable) {}; stream-out draws (the GPU skinning) {}: a palette element in their ranges {}, "
++			"in the uniform registers of those logged {}; its time: the game's threads {:.2f} ms, Latte's thread {:.2f} ms ({} draws, {:.2f} us "
++			"each)", when, s_sessionIndex, s_frame, s_rbFgAtR21, s_rbFgAtR23, s_rbFgNoBlock, s_rbFgSoDraws, s_rbFgSoPal, s_rbFgSoRegs, gNs / 1e6,
++			lNs / 1e6, lN, lN ? lNs / 1e3 / lN : 0.0);
++		s_rbFgAtR21 = s_rbFgAtR23 = s_rbFgNoBlock = s_rbFgSoDraws = s_rbFgSoPal = s_rbFgSoRegs = 0;
+ 		for (uint32 c = 0; c < RB_FCR_N; c++)
+ 			s_rbFgFaceRec[c] = s_rbFgFaceRead[c] = s_rbFgFaceChanged[c] = s_rbFgFaceUnread[c] = s_rbFgSame[c] = s_rbFgBehind1[c] = s_rbFgBehind2[c] =
+ 				s_rbFgAhead[c] = s_rbFgFaceOnly[c] = s_rbFgMixed[c] = 0;
+@@ -16188,7 +16682,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0143";
++	static std::string s_netHelloPatches = "0101-0144";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -18466,6 +18960,7 @@ namespace Smash4Probe
+ 		RbNetLog("end of");
+ 		RbEvenLog("end of");                          // 0123
+ 		RbCmKeepLog("end of");                        // 0131
++		Rb144Log("end of");                           // 0144
+ 		RbAbLog("end of");                            // 0140
+ 		RbFcLog("end of");                            // 0141
+ 		Rb142Log("end of");                           // 0142
+@@ -18570,6 +19065,7 @@ namespace Smash4Probe
+ 		}
+ 		RbFcSessionReset();                           // 0141
+ 		Rb142SessionReset();                          // 0142
++		Rb144SessionReset();                          // 0144
+ 		s_rbScTakenNow.clear();                       // 0048
+ 		s_rbScLogged = 0;
+ 		s_gcRestores = 0;                             // 0049
+@@ -18788,6 +19284,7 @@ namespace Smash4Probe
+ 			RbNetLog("every 600 frames:");           // 0120
+ 			RbEvenLog("every 600 frames:");          // 0123
+ 			RbCmKeepLog("every 600 frames:");        // 0131
++			Rb144Log("every 600 frames:");           // 0144
+ 			RbAbLog("every 600 frames:");            // 0140
+ 			RbFcLog("every 600 frames:");            // 0141
+ 			Rb142Log("every 600 frames:");           // 0142
+@@ -19068,6 +19565,8 @@ namespace Smash4Probe
+ 			s_rbCmKeepMode = IEq(ck, "count") ? RB_CMK_COUNT : (!strcmp(ck, "0") || IEq(ck, "off")) ? RB_CMK_OFF : RB_CMK_ON;
+ 		s_rbCgOn = !(Setting("CEMU_SMASH4_RB_CM_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_GUARD"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_GUARD"), "off")));     // 0131
++		s_rbRtFixOn = !(Setting("CEMU_SMASH4_RB_CM_RETIRE_FIX") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_RETIRE_FIX"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_CM_RETIRE_FIX"), "off")));  // 0144
+ 		s_rbAbGuardOn = !(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD"), "off")));     // 0140
+ 		s_rbAbScanOn = !(Setting("CEMU_SMASH4_RB_BONEBUF_SCAN") && (!strcmp(Setting("CEMU_SMASH4_RB_BONEBUF_SCAN"), "0") ||
+@@ -19142,10 +19641,92 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	// ---- 0144: host / join sessions' defaults, the lines ----
++	// Run 86: N10A on the default draw path (0131's put-back, 0133's last render) crashed on the guest and looked more jittery; N10B on
++	// run 72's ran both sides to the end, no jitter seen; 0131's put-back retires the command manager's update nodes twice (RbRfBefore).
++	// Host / join sessions now run run 72's path unless the bat sets it: CEMU_SMASH4_RB_CM_KEEP=0, CEMU_SMASH4_RB_LAST_RENDER=0 (when
++	// unset: on only with the keep set on, 0133's pair), CEMU_SMASH4_RB_CM_GUARD=1; and 0142's quarantine at keep (no poison: N10A's own
++	// crash was the poison read inside 0021's release) unless CEMU_SMASH4_RB_QUARANTINE is set. Replay, stress, no netplay: as before
++	enum { RB_144_NONE = 0, RB_144_DEFAULT = 1, RB_144_SET = 2 };
++	static int s_rb144Path = RB_144_NONE;             // the draw path: not a host / join session, 0144's default, the bat's settings
++	static bool s_rb144QzDefault = false;             // the quarantine's keep from 0144's default
++	static void Rb144Defaults()
++	{
++		using Smash4Net::Kind;
++		s_rb144Path = RB_144_NONE;
++		s_rb144QzDefault = false;
++		if (s_netCfg.kind != Kind::Host && s_netCfg.kind != Kind::Join)
++			return;
++		const bool keepSet = Setting("CEMU_SMASH4_RB_CM_KEEP") != nullptr, lastSet = Setting("CEMU_SMASH4_RB_LAST_RENDER") != nullptr,
++			guardSet = Setting("CEMU_SMASH4_RB_CM_GUARD") != nullptr;
++		s_rb144Path = keepSet || lastSet || guardSet ? RB_144_SET : RB_144_DEFAULT;
++		if (!keepSet)
++			s_rbCmKeepMode = RB_CMK_OFF;
++		if (!lastSet)
++			s_rbLastRenderOn = !s_rbCmMergeOn && s_rbCmKeepMode == RB_CMK_ON;
++		if (!guardSet)
++			s_rbCgOn = true;
++		if (!Setting("CEMU_SMASH4_RB_QUARANTINE"))
++		{
++			s_rbQzMode = RB_QZ_KEEP;
++			s_rb144QzDefault = true;
++		}
++	}
++	static std::string Rb144ReachText()
++	{
++		return s_rbMode == RB_NET ? fmt::format("{} frames (GekkoNet's window {} + 0123's {} + 2)", RbTdReach(), s_netReach, RB_REACH_EVEN) :
++			fmt::format("{} frames (max(RB_DEPTH {}, RB_DELAY {}) + 2)", RbTdReach(), s_rbDepth, s_rbDelay);
++	}
++	static void Rb144InstallLog()
++	{
++		const bool run72 = s_rbCmKeepMode == RB_CMK_OFF;
++		Log("[rb] 0144: the draw path: {} (CEMU_SMASH4_RB_CM_KEEP={}, CEMU_SMASH4_RB_LAST_RENDER={}, CEMU_SMASH4_RB_CM_GUARD={}): {}; {}; the "
++			"update nodes' retires {}; a restore's reach for the held teardowns and frees (0020, 0142's quarantine) {}; 0142's quarantine {}",
++			run72 ? "run 72's" : s_rbCmKeepMode == RB_CMK_ON ? "0131's put-back" : "0131's keep compared only", s_rbCmKeepMode == RB_CMK_ON ? "1" :
++			s_rbCmKeepMode == RB_CMK_COUNT ? "count" : "0", s_rbLastRenderOn ? 1 : 0, s_rbCgOn ? 1 : 0, s_rb144Path == RB_144_DEFAULT ?
++			"the default for host / join sessions since 0144 (on 0131's put-back the command manager's retire list went back with update nodes the "
++			"timeline that went on had retired, so their buffers lost an internal reference too many: run 86's N10A crash family; run 86's N10B ran "
++			"clean on run 72's path)" : s_rb144Path == RB_144_SET ? "as the bat sets it (0144's default for host / join sessions is run 72's: "
++			"CEMU_SMASH4_RB_CM_KEEP=0, CEMU_SMASH4_RB_LAST_RENDER=0, CEMU_SMASH4_RB_CM_GUARD=1)" : "not a host / join session: 0131's defaults",
++			s_rbCmKeepMode != RB_CMK_ON ? std::string("the command manager is never rewound (each update node retired once)") : s_rbRtFixOn ?
++			std::string("0144's retire fix on (CEMU_SMASH4_RB_CM_RETIRE_FIX: the live list's nodes the put-back drops retired first, the save "
++			"point's list put back with only the nodes not retired since)") : std::string("the retire fix off (CEMU_SMASH4_RB_CM_RETIRE_FIX=0: "
++			"0131's put-back as it was, its update nodes retired twice)"), s_rbRtHooked ? fmt::format("counted (0x{:08x} / 0x{:08x}: a node "
++			"retired again with no construction between, 0 expected)", RB_RT_RETIRE, RB_RT_CTOR) : std::string("NOT counted (the code isn't the "
++			"expected code)"), Rb144ReachText(), s_rbQzMode == RB_QZ_OFF ? "off (CEMU_SMASH4_RB_QUARANTINE=0)" : s_rbQzMode == RB_QZ_KEEP ?
++			(s_rb144QzDefault ? "keep: not poisoned (0144's default for host / join sessions; CEMU_SMASH4_RB_QUARANTINE=on poisons)" :
++			"keep: not poisoned (CEMU_SMASH4_RB_QUARANTINE=keep)") : "on: poisoned (CEMU_SMASH4_RB_QUARANTINE=on)");
++	}
++	static void Rb144Log(const char* when)
++	{
++		std::unique_lock _l(s_rbRtMutex);
++		if (!s_rbRtHooked && !s_rbRtMade && !s_rbRtRetired && !s_rbRfPuts)
++			return;
++		Log("[rb] {} session {} frame {}: 0144: NU's command manager's update nodes (CommandUpdateConstantBuffer, made at 0x{:08x}, retired at "
++			"0x{:08x}: {}): made {}, retired {}, retired again with no construction between {} ({} in the session; 0 expected), retired never seen "
++			"made {}; 0131's put-back of the retire list being built (CEMU_SMASH4_RB_CM_KEEP={}, CEMU_SMASH4_RB_CM_RETIRE_FIX={}): put-backs {}, the "
++			"save point's update nodes {}: put back {}, dropped: retired since {}, on the list retired next {}, made again since {}, not known {}; "
++			"its head kept {}, other kinds kept {}, lists left empty {}, not walked {}; the live list's nodes it drops: retired then {} (other kinds "
++			"{}), leaked (no guest thread) {}", when, s_sessionIndex, s_frame, RB_RT_CTOR, RB_RT_RETIRE, s_rbRtHooked ? "hooked" : "not hooked",
++			s_rbRtMade, s_rbRtRetired, s_rbRtTwice, s_rbRtTwiceAll, s_rbRtUnseen, s_rbCmKeepMode == RB_CMK_ON ? "on" : s_rbCmKeepMode == RB_CMK_COUNT ?
++			"count" : "off", s_rbRtFixOn ? "on" : "off", s_rbRfPuts, s_rbRfSaveNodes, s_rbRfKept, s_rbRfRetired, s_rbRfOn54, s_rbRfReused,
++			s_rbRfUnknown, s_rbRfHead, s_rbRfOther, s_rbRfEmpty, s_rbRfBad, s_rbRfLive, s_rbRfLiveOther, s_rbRfLeaked);
++		s_rbRtMade = s_rbRtRetired = s_rbRtTwice = s_rbRtUnseen = 0;
++		s_rbRfPuts = s_rbRfSaveNodes = s_rbRfKept = s_rbRfRetired = s_rbRfOn54 = s_rbRfReused = s_rbRfUnknown = s_rbRfHead = s_rbRfOther = 0;
++		s_rbRfEmpty = s_rbRfBad = s_rbRfLive = s_rbRfLiveOther = s_rbRfLeaked = 0;
++	}
++	static void Rb144SessionReset()                   // at a session's end (the nodes' map kept: the command manager runs on)
++	{
++		std::unique_lock _l(s_rbRtMutex);
++		s_rbRtTwiceAll = 0;
++		s_rbRtLogged = 0;
++	}
++
+ 	static void Rb_Install()
+ 	{
+ 		Rb_ReadSettings();
+ 		RbNetReadSettings();                          // 0120
++		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+ 		s_rbEverRolled = s_rbFlushAll = false;
+@@ -19202,6 +19783,7 @@ namespace Smash4Probe
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
+ 		RbCgInstall();                                // 0131: the command manager's nodes checked before it runs them
++		RbRtInstall();                                // 0144: the update nodes' retires counted
+ 		RbAbInstall();                                // 0140: the per-bone buffers' release checked; the bone-bound parts' buffers counted
+ 		RbFcInstall();                                // 0141: the bone-bound parts' palettes: their writer and their reads; the wait after a batch
+ 		RbTgInstall();                                // 0142: the model destructors' vtable loads checked
+@@ -19209,6 +19791,7 @@ namespace Smash4Probe
+ 		RbFgInstall();                                // 0142: the faces on the GPU measured
+ 		s_rbFgActive.store(s_rbFgHooked);
+ 		Rb142InstallLog();
++		Rb144InstallLog();
+ 		Log("[rb] 0140: an ActorObject's per-bone parameter buffers' release (0x{:08x}, run 83's N7A crash) {}; their state at the live saves {}; "
+ 			"the bone-bound parts' buffers (face, eyes: run 83's head lag) {}", RB_AB_LOOP, !s_rbAbGuardOn ? "not checked (CEMU_SMASH4_RB_BONEBUF_GUARD=0)" :
+ 			s_rbAbHooked ? "checked: an object that isn't one is left, not released (on, the default)" : "NOT hooked (the code isn't the expected code)",
+@@ -19241,7 +19824,8 @@ namespace Smash4Probe
+ 		Log("[rb] 0133: a batch's last re-run pass's scene render {}; NU's command buffer at a restore {}; the command manager's draw items {}",
+ 			s_rbLastRenderOn ? "made, its present the first after the batch; the live render's present taken back at the restore (on, the default)" :
+ 			lastAsked ? "skipped as the others (0023's render hook, 0030's kick hook or 0040's rule missing)" : s_rbCmMergeOn ?
+-			"skipped as the others (off: CEMU_SMASH4_RB_CM_MERGE=1)" : "skipped as the others (off: CEMU_SMASH4_RB_LAST_RENDER=0)",
++			"skipped as the others (off: CEMU_SMASH4_RB_CM_MERGE=1)" : s_rb144Path == RB_144_DEFAULT ? "skipped as the others (off: 0144's default "
++			"for host / join)" : "skipped as the others (off: CEMU_SMASH4_RB_LAST_RENDER=0)",
+ 			s_rbCmMergeOn ? "merged with the live render's nodes (CEMU_SMASH4_RB_CM_MERGE=1: 0132's merge, which crashed run 74)" :
+ 			"put back whole as 0131 (the merge off, the default)", !s_rbCgOn ? "not checked (CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbDiHooked ?
+ 			"checked before it draws them (0x036DED68): an item whose object isn't one ends its list (on)" : "not checked (the code isn't the expected code)");
+@@ -19306,7 +19890,8 @@ namespace Smash4Probe
+ 			Log("[rb] 0131: NU's command buffer's half in use at each save (the list heads and the step's nodes, to its write pointer) {}; the "
+ 				"command manager's nodes {}", s_rbCmKeepMode == RB_CMK_ON ? "kept with the save point and put back by a restore on that half "
+ 				"(on, the default)" : s_rbCmKeepMode == RB_CMK_COUNT ? "kept and compared at the restores, not put back (CEMU_SMASH4_RB_CM_KEEP=count)" :
+-				"not kept (off: CEMU_SMASH4_RB_CM_KEEP=0)", !s_rbCgOn ? "not checked (off: CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbCgHooked ?
++				s_rb144Path == RB_144_DEFAULT ? "not kept (off: 0144's default for host / join)" : "not kept (off: CEMU_SMASH4_RB_CM_KEEP=0)",
++				!s_rbCgOn ? "not checked (off: CEMU_SMASH4_RB_CM_GUARD=0)" : s_rbCgHooked ?
+ 				"checked before it runs them: one whose vtable isn't the game's is not run, with the rest of its list (on)" :
+ 				"not checked (the code isn't the expected code)");
+ 			if (s_rbCmKeepMode == RB_CMK_ON)
+@@ -19987,6 +20572,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbQzAllocRet", HLE_RbQzAllocRet);   // 0142
+ 		osLib_addFunction("smash4probe", "rbFgFace", HLE_RbFgFace);           // 0142
+ 		osLib_addFunction("smash4probe", "rbFgPalette", HLE_RbFgPalette);     // 0142
++		osLib_addFunction("smash4probe", "rbRtCtor", HLE_RbRtCtor);           // 0144
++		osLib_addFunction("smash4probe", "rbRtRetire", HLE_RbRtRetire);       // 0144
+ 		osLib_addFunction("smash4probe", "rbRenderBegin0", HLE_RbRenderBegin<0>); // 0035
+ 		osLib_addFunction("smash4probe", "rbRenderBegin1", HLE_RbRenderBegin<1>);
+ 		osLib_addFunction("smash4probe", "rbNusCmdAlloc", HLE_RbNusCmdAlloc); // 0036
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 243d965..f2dda3a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -96,6 +96,11 @@ namespace Smash4Probe
+ 	bool FwWatching();                            // patch 0063: 0062 watches a released instance (the draws' textures wanted too)
+ 	void OnGpuDraw(const uint32* ranges, uint32 count, uint64 vsHash, uint64 psHash);
+ 	void OnGpuSwap();
++	// patch 0144: 0142's faces measured (a stream-out draw's vertex resources wanted: kind 5 every vertex uniform-block slot set, whole,
++	// kind 6 the vertex shader's textures); OnGpuStreamOutDraw: a stream-out draw's ranges (before OnGpuDraw), its vertex shader's
++	// uniform mode (LATTE_DECOMPILER_UNIFORM_MODE_*) and its 256 uniform registers (4 words each)
++	bool FaceGpuOn();
++	void OnGpuStreamOutDraw(const uint32* ranges, uint32 count, uint32 vsUniformMode, const uint32* vsUniformRegs);
+ 
+ 	// patch 0129 (run 71's N3: the guest's Vulkan device lost 9 ms after a restore, the driver's GPU error at the same second)
+ 	// IndexAddress: GX2DrawIndexedEx / Ex2's index data (bytes of it): the address to hand the GPU (during a batch, another thread's index

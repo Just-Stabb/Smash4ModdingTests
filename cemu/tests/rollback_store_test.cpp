@@ -64,7 +64,12 @@
 // earlier, the recording played back, a mix refused at the hello. The game tests before it run with 0142's input path (Config's late off);
 // the auto delay's samples (s_ndFrom ..) shortened to the tests' frames. TestNetSettings: CEMU_SMASH4_NET_LATE, the delay 0 -> 1,
 // CEMU_SMASH4_VSYNC, the decision's samples.
-// Build and run against a Cemu tree with patches 0101-0143 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0144 (run 86's N10A crash family): NU's command manager's retire lists modelled (TestRetire0144: 0131's put-back over 1 - 6 hand-overs
+// back retires the save point's update nodes a second time and deletes a buffer an entry holds; 0144's fix retires every node once; the
+// leaked count; CEMU_SMASH4_RB_CM_KEEP=0 / count unaffected; the hook words, the counter); TestDefaults0144: a restore's reach from
+// GekkoNet's window, run 72's draw path and the quarantine's keep by default for host / join, the bats' settings over them;
+// TestFace0144: the face record from the block DMA'd to the mapping (r21), a stream-out draw's palette lookup and uniform registers.
+// Build and run against a Cemu tree with patches 0101-0144 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6308,7 +6313,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0143" && build.size() >= 20);
+	CHECK(patches == "0101-0144" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6322,7 +6327,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0143, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0144, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8605,7 +8610,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0143, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0144, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8618,7 +8623,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0143\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0144\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
 		CHECK(diff.find("late: here on, there count") != std::string::npos);
@@ -8795,6 +8800,557 @@ static void TestKeepOff0138()
 	s_replayOn = false;
 	s_frame = 0;
 	s_rbNuCm = 0;
+}
+
+// 0144: NU's command manager's retire lists modelled (run 86's N10A crash family). The command manager (NET_CM, its big allocator's two
+// halves as NetCmInit lays them out) builds the retire list at +0x50 (+0x58 its last node, links at node +8): the hand-over's begin-frame
+// starts it with a CommandInitialState (vtable RT_NOOP_VT, its retire nothing), each render adds CommandUpdateConstantBuffer nodes (vtable
+// RB_RT_VT: +0xC the buffer, +0x10 the model's construction id) through the constructor's hooked entry, each owning one internal
+// reference of its buffer (+8; +4 the external one an ActorObject's entry holds); the hand-over retires +0x54 (the hooked retire; the
+// buffer's +8 dropped, deleted at 0), moves +0x50 to +0x54, flips the halves and begins the next list. Frame k: the hand-over of k - 1,
+// the render of k (its nodes after raw data of a length changing by frame, its 3 - 5 buffers rotating), the save point k + 1 (0131's keep,
+// the half's bytes and the lists' words). A restore at K back n frames (1 - 6 hand-overs) puts the half back through 0131 (only for even
+// n: the half in use is the save point's) and re-runs the frames, then 6 live frames. The model's ledger: each construction's retires.
+constexpr uint32 RT_NOOP_VT = 0x1020811C, RT_BUFVT = 0x10201000, RT_BUF = 0x41900000, RT_NBUF = 64;
+struct RtModel
+{
+	uint64 deleted = 0, deletedHeld = 0, afterDelete = 0;
+	std::vector<uint32> retires;                      // by construction id
+	std::vector<uint32> node;                         // the construction's address
+	std::set<uint32> dead;                            // buffers deleted
+};
+static RtModel g_rt;
+static uint32 RtBuf(uint32 i) { return RT_BUF + i * 0x20; }
+static uint32 RtAlloc(uint32 size)
+{
+	const uint32 wp = memory_readU32(NET_CM + 0x3C);
+	CHECK(wp + size <= memory_readU32(NET_CM + 0x40));
+	memory_writeU32(NET_CM + 0x3C, wp + size);
+	memset(memory_base + wp, 0, size);
+	return wp;
+}
+static void RtBeginFrame()                            // 0x036ECE9C: the CommandInitialState head
+{
+	const uint32 s = RtAlloc(0x10);
+	memory_writeU32(s + 4, RT_NOOP_VT);
+	memory_writeU32(NET_CM + 0x50, s);
+	memory_writeU32(NET_CM + 0x58, s);
+}
+static void RtInit()
+{
+	NetCmInit(0);
+	memset(memory_base + RT_BUF, 0, RT_NBUF * 0x20);
+	for (uint32 i = 0; i < RT_NBUF; i++)
+	{
+		memory_writeU32(RtBuf(i), RT_BUFVT);
+		memory_writeU32(RtBuf(i) + 4, 1);             // an entry holds it
+		memory_writeU32(RtBuf(i) + 8, 1);             // the entry's internal reference
+	}
+	memory_writeU32(RB_RT_VT + 0x24, RB_RT_RETIRE);
+	memory_writeU32(RT_NOOP_VT + 0x24, RB_RT_NOOP);
+	g_rt = RtModel();
+	{
+		std::unique_lock _l(s_rbRtMutex);
+		s_rbRt.clear();
+		s_rbRtGens.clear();
+		s_rbRtSerial = 0;
+		s_rbRtMade = s_rbRtRetired = s_rbRtTwice = s_rbRtTwiceAll = s_rbRtUnseen = 0;
+		s_rbRtLogged = 0;
+		s_rbRfPuts = s_rbRfSaveNodes = s_rbRfKept = s_rbRfRetired = s_rbRfOn54 = s_rbRfReused = s_rbRfUnknown = s_rbRfHead = s_rbRfOther = 0;
+		s_rbRfEmpty = s_rbRfBad = s_rbRfLive = s_rbRfLiveOther = s_rbRfLeaked = 0;
+	}
+	ResetCmk();
+	RtBeginFrame();
+}
+// the update node's retire (0x036DF964 through its vt +0x24): its buffer's internal reference dropped
+static void RtRetire(uint32 n)
+{
+	PPCInterpreter_t p{};
+	p.gpr[3] = n;
+	p.spr.LR = RB_RT_WALK_CALL + 4;
+	HLE_RbRtRetire(&p);
+	CHECK(p.gpr[0] == RB_RT_WALK_CALL + 4 && p.instructionPointer == RB_RT_RETIRE + 4);
+	const uint32 id = memory_readU32(n + 0x10), buf = memory_readU32(n + 0xC);
+	if (id < g_rt.retires.size())
+		g_rt.retires[id]++;
+	if (g_rt.dead.count(buf))
+	{
+		g_rt.afterDelete++;                           // a deleted buffer's reference dropped (its memory reused in the game)
+		return;
+	}
+	const uint32 refs = memory_readU32(buf + 8) - 1;
+	memory_writeU32(buf + 8, refs);
+	if (refs == 0)
+	{
+		g_rt.deleted++;
+		g_rt.deletedHeld += memory_readU32(buf + 4) != 0; // deleted while an entry holds it: N10A's crash
+		g_rt.dead.insert(buf);
+	}
+}
+static void RtHandOver()                              // 0x036ED08C
+{
+	uint32 c = 0;
+	for (uint32 n = memory_readU32(NET_CM + 0x54); n && c < 4096; n = memory_readU32(n + 8), c++)
+	{
+		const uint32 fn = memory_readU32(memory_readU32(n + 4) + 0x24);
+		CHECK(fn == RB_RT_RETIRE || fn == RB_RT_NOOP);
+		if (fn == RB_RT_RETIRE)
+			RtRetire(n);
+	}
+	memory_writeU32(NET_CM + 0x54, memory_readU32(NET_CM + 0x50));
+	memory_writeU32(NET_CM + 0x50, 0);
+	memory_writeU32(NET_CM + 0x58, 0);
+	const uint32 h = memory_readU32(NET_CM + 0x38) ^ 1;
+	memory_writeU32(NET_CM + 0x38, h);
+	memory_writeU32(NET_CM + 0x3C, NET_CMBUF + h * NET_CMHALF);
+	memory_writeU32(NET_CM + 0x40, NET_CMBUF + (h + 1) * NET_CMHALF);
+	RtBeginFrame();
+}
+static void RtRender(uint64 k)
+{
+	RtAlloc((uint32)((k % 4) * 0x10));                // the step's other commands before the render's
+	const uint32 m = 3 + (uint32)(k % 3);
+	for (uint32 j = 0; j < m; j++)
+	{
+		const uint32 buf = RtBuf((uint32)((k * 5 + j * 7) % RT_NBUF)), n = RtAlloc(0x20);
+		PPCInterpreter_t p{};
+		p.gpr[3] = n;
+		p.gpr[4] = buf;
+		p.spr.LR = 0x036DDE80;
+		HLE_RbRtCtor(&p);
+		CHECK(p.gpr[0] == 0x036DDE80 && p.instructionPointer == RB_RT_CTOR + 4);
+		memory_writeU32(n + 4, RB_RT_VT);
+		memory_writeU32(n + 0xC, buf);
+		memory_writeU32(n + 0x10, (uint32)g_rt.retires.size());
+		g_rt.retires.push_back(0);
+		g_rt.node.push_back(n);
+		if (!g_rt.dead.count(buf))
+			memory_writeU32(buf + 8, memory_readU32(buf + 8) + 1);
+		const uint32 tail = memory_readU32(NET_CM + 0x58);   // 0x0371826C
+		memory_writeU32(tail + 8, n);
+		memory_writeU32(NET_CM + 0x58, n);
+	}
+}
+static bool RtCall(uint32 fn, uint32 n)               // the guest call 0144's fix makes (PPCCoreCallback in the game)
+{
+	CHECK(fn == RB_RT_RETIRE);
+	RtRetire(n);
+	return true;
+}
+static bool RtNoCall(uint32, uint32) { return false; } // no guest thread
+struct RtRun { uint64 twice = 0, deletedHeld = 0, afterDelete = 0, once = 0, never = 0, more = 0, liveNodes = 0, puts = 0, other = 0; };
+// frames 1 .. 20 live, the restore after the render of 19 (K = 20) back n, the re-run, 6 live frames; the ledger: constructions retired
+// once, never (outside the two lists still pending at the end: leaked), more than once
+static RtRun RtSoak(int keep, bool fix, uint32 n, bool (*call)(uint32, uint32) = RtCall)
+{
+	RtInit();
+	s_rbCmKeepMode = keep;
+	s_rbRtFixOn = fix;
+	s_rbRtCall = call;
+	std::map<uint64, RbFrame> saves;
+	auto frame = [&](uint64 k) {
+		RtHandOver();
+		RtRender(k);
+		RbFrame& r = saves[k + 1];
+		r.cmHalf = (sint32)memory_readU32(NET_CM + 0x38);
+		RbCmKeepAtSave(r);
+	};
+	const uint64 K = 20, p0 = K - n;
+	for (uint64 k = 1; k < K; k++)
+		frame(k);
+	s_frame = K;
+	RbCmKeepAfterRestoreFrom(K, p0, saves[p0]);
+	for (uint64 k = p0; k < K + 6; k++)
+	{
+		s_frame = k;
+		frame(k);
+	}
+	RtRun r;
+	std::set<uint32> pending;                         // the lists not retired yet
+	for (uint32 o : { 0x50u, 0x54u })
+		for (uint32 x = memory_readU32(NET_CM + o), c = 0; x && c < 4096; x = memory_readU32(x + 8), c++)
+			if (memory_readU32(x + 4) == RB_RT_VT)
+				pending.insert(memory_readU32(x + 0x10));
+	for (uint32 id = 0; id < g_rt.retires.size(); id++)
+	{
+		if (pending.count(id))
+		{
+			r.liveNodes++;
+			continue;
+		}
+		r.once += g_rt.retires[id] == 1;
+		r.never += g_rt.retires[id] == 0;
+		r.more += g_rt.retires[id] > 1;
+	}
+	r.twice = s_rbRtTwiceAll;
+	r.deletedHeld = g_rt.deletedHeld;
+	r.afterDelete = g_rt.afterDelete;
+	r.puts = s_rbCmkWritten;
+	r.other = s_rbCmkOther;
+	return r;
+}
+static void TestRetire0144()
+{
+	const int keep0 = s_rbCmKeepMode;
+	const bool merge0 = s_rbCmMergeOn, fix0 = s_rbRtFixOn;
+	NetSetup(40);
+	s_rbNuCm = NET_CM;
+	s_rbNuCmFixed = true;
+	s_rbCmMergeOn = false;
+	// the hook words: both entries mflr r0, the update node's vtable +0x24 the retire; anything else: not hooked, nothing written
+	{
+		memory_writeU32(RB_RT_RETIRE, RB_RT_MFLR);
+		memory_writeU32(RB_RT_CTOR, RB_RT_MFLR);
+		memory_writeU32(RB_RT_VT + 0x24, RB_RT_CTOR);
+		RbRtInstall();
+		CHECK(!s_rbRtHooked && memory_readU32(RB_RT_RETIRE) == RB_RT_MFLR && memory_readU32(RB_RT_CTOR) == RB_RT_MFLR);
+		memory_writeU32(RB_RT_VT + 0x24, RB_RT_RETIRE);
+		memory_writeU32(RB_RT_CTOR, 0x9421FFF0);
+		RbRtInstall();
+		CHECK(!s_rbRtHooked && memory_readU32(RB_RT_RETIRE) == RB_RT_MFLR);
+		memory_writeU32(RB_RT_CTOR, RB_RT_MFLR);
+		RbRtInstall();
+		CHECK(s_rbRtHooked && memory_readU32(RB_RT_RETIRE) == (1u << 26) && memory_readU32(RB_RT_CTOR) == (1u << 26));
+		memory_writeU32(RB_RT_RETIRE, RB_RT_MFLR);
+		memory_writeU32(RB_RT_CTOR, RB_RT_MFLR);
+	}
+	// the counter alone: made, retired, retired again (counted, logged), made again there (a new construction: not counted)
+	{
+		RtInit();
+		RtRender(1);
+		const uint32 n = g_rt.node[0];
+		RtRetire(n);
+		CHECK(s_rbRtTwice == 0 && s_rbRtMade == 4 && s_rbRtRetired == 1);
+		RtRetire(n);
+		CHECK(s_rbRtTwice == 1 && s_rbRtTwiceAll == 1 && s_rbRtLogged == 1);
+		PPCInterpreter_t p{};
+		p.gpr[3] = n;
+		HLE_RbRtCtor(&p);
+		RtRetire(n);
+		CHECK(s_rbRtTwice == 1 && s_rbRtMade == 5);
+		RtRetire(0x41A00000);                         // never seen made
+		CHECK(s_rbRtUnseen == 1 && s_rbRtTwice == 1);
+		Rb144Log("every 600 frames:");
+		CHECK(s_rbRtTwice == 0 && s_rbRtTwiceAll == 1 && s_rbRtMade == 0);
+		Rb144SessionReset();
+		CHECK(s_rbRtTwiceAll == 0 && s_rbRtLogged == 0);
+	}
+	auto show = [](const char* what, uint32 n, const RtRun& r) {
+		printf("0144 (%s, %u hand-over(s) back): put back %llu, the other half %llu; retired again (the counter) %llu; the ledger: once %llu, "
+			"never %llu, more %llu (pending %llu); buffers deleted while held %llu, a deleted buffer released %llu; the fix: the save point's nodes "
+			"%llu (kept %llu, retired since %llu, made again there %llu), the live list's retired %llu, leaked %llu, lists left empty %llu\n", what, n,
+			(unsigned long long)r.puts, (unsigned long long)r.other, (unsigned long long)r.twice, (unsigned long long)r.once,
+			(unsigned long long)r.never, (unsigned long long)r.more, (unsigned long long)r.liveNodes, (unsigned long long)r.deletedHeld,
+			(unsigned long long)r.afterDelete, (unsigned long long)s_rbRfSaveNodes, (unsigned long long)s_rbRfKept, (unsigned long long)s_rbRfRetired,
+			(unsigned long long)s_rbRfReused, (unsigned long long)s_rbRfLive, (unsigned long long)s_rbRfLeaked, (unsigned long long)s_rbRfEmpty);
+	};
+	for (uint32 n = 1; n <= 6; n++)
+	{
+		// 0131's put-back as it was: on the save point's half (even n) its update nodes go back to be retired a second time, the live list's
+		// never are; a buffer is deleted while its entry holds it
+		const RtRun off = RtSoak(RB_CMK_ON, false, n);
+		show("0131's put-back, the fix off", n, off);
+		if (n % 2 == 0)
+		{
+			CHECK(off.puts == 1 && off.twice > 0 && off.more == off.twice && off.never > 0 && off.deletedHeld > 0);
+		}
+		else
+			CHECK(off.puts == 0 && off.other == 1 && off.twice == 0 && off.more == 0 && off.never == 0 && off.deletedHeld == 0);
+		// 0144's fix: every construction retired exactly once, nothing deleted, every buffer's internal count back at its entry's alone
+		// plus the pending lists' nodes
+		const RtRun on = RtSoak(RB_CMK_ON, true, n);
+		show("0131's put-back, 0144's fix on", n, on);
+		CHECK(on.twice == 0 && on.more == 0 && on.never == 0 && on.deletedHeld == 0 && on.afterDelete == 0 && on.once > 0);
+		if (n % 2 == 0)
+		{
+			CHECK(on.puts == 1 && s_rbRfPuts == 1 && s_rbRfBad == 0 && s_rbRfHead == 1 && s_rbRfSaveNodes > 0);
+			CHECK(s_rbRfRetired == s_rbRfSaveNodes && s_rbRfKept == 0 && s_rbRfLive > 0 && s_rbRfLeaked == 0 && s_rbRfReused > 0);
+		}
+		else
+			CHECK(on.puts == 0 && s_rbRfPuts == 0);
+		{
+			std::map<uint32, uint32> want;
+			for (uint32 i = 0; i < RT_NBUF; i++)
+				want[RtBuf(i)] = 1;
+			for (uint32 o : { 0x50u, 0x54u })
+				for (uint32 x = memory_readU32(NET_CM + o), c = 0; x && c < 4096; x = memory_readU32(x + 8), c++)
+					if (memory_readU32(x + 4) == RB_RT_VT)
+						want[memory_readU32(x + 0xC)]++;
+			bool same = true;
+			for (auto& [b, v] : want)
+				same = same && memory_readU32(b + 8) == v;
+			CHECK(same);
+		}
+		// no guest thread for the live list's retires: counted as leaked (references kept: nothing deleted, nothing retired twice)
+		const RtRun leak = RtSoak(RB_CMK_ON, true, n, RtNoCall);
+		show("0144's fix, no guest thread", n, leak);
+		CHECK(leak.twice == 0 && leak.more == 0 && leak.deletedHeld == 0 && leak.afterDelete == 0);
+		if (n % 2 == 0)
+			CHECK(s_rbRfLeaked > 0 && s_rbRfLive == 0 && leak.never == s_rbRfLeaked);
+		// run 72's path (CEMU_SMASH4_RB_CM_KEEP=0): never rewound, each retired once, the fix not involved
+		const RtRun k0 = RtSoak(RB_CMK_OFF, true, n);
+		show("CEMU_SMASH4_RB_CM_KEEP=0", n, k0);
+		CHECK(k0.puts == 0 && k0.twice == 0 && k0.more == 0 && k0.never == 0 && k0.deletedHeld == 0 && s_rbRfPuts == 0);
+		const RtRun k0off = RtSoak(RB_CMK_OFF, false, n);
+		CHECK(k0off.twice == 0 && k0off.more == 0 && k0off.never == 0 && k0off.deletedHeld == 0 && k0off.once == k0.once);
+		// compared only: nothing written
+		const RtRun cnt = RtSoak(RB_CMK_COUNT, true, n);
+		CHECK(cnt.puts == 0 && cnt.twice == 0 && cnt.more == 0 && s_rbRfPuts == 0);
+	}
+	// a save point whose list still has an update node not retired (a restore before the hand-over that retires it): put back, relinked
+	{
+		RtInit();
+		s_rbCmKeepMode = RB_CMK_ON;
+		s_rbRtFixOn = true;
+		s_rbRtCall = RtCall;
+		RtHandOver();
+		RtRender(1);
+		RbFrame r;
+		r.cmHalf = (sint32)memory_readU32(NET_CM + 0x38);
+		RbCmKeepAtSave(r);
+		CHECK(r.cmkOk && r.rtNodes.size() == 4);
+		RtRender(2);                                  // more of the render after the save
+		RbCmKeepAfterRestoreFrom(2, 1, r);
+		CHECK(s_rbCmkWritten == 1 && s_rbRfKept == 4 && s_rbRfRetired == 0 && s_rbRfLive == 5 && s_rbRtTwiceAll == 0);
+		std::vector<uint32> l;
+		for (uint32 x = memory_readU32(NET_CM + 0x50), c = 0; x && c < 64; x = memory_readU32(x + 8), c++)
+			l.push_back(x);
+		CHECK(l.size() == 5 && memory_readU32(NET_CM + 0x58) == l.back() && l.front() == r.cmkWords[2]);
+		RtHandOver();
+		RtHandOver();
+		CHECK(s_rbRtTwiceAll == 0 && g_rt.deletedHeld == 0);
+		uint64 once = 0;
+		for (uint32 v : g_rt.retires)
+			once += v == 1;
+		CHECK(once == 9);
+	}
+	// a bad link in the live list: not walked (0131's put-back as it was), counted
+	{
+		RtInit();
+		s_rbCmKeepMode = RB_CMK_ON;
+		s_rbRtFixOn = true;
+		RtHandOver();
+		RtRender(1);
+		RbFrame r;
+		r.cmHalf = (sint32)memory_readU32(NET_CM + 0x38);
+		RbCmKeepAtSave(r);
+		RtRender(2);
+		memory_writeU32(g_rt.node[g_rt.node.size() - 2] + 8, 0x00001233); // (the walk stops at +0x58: the link before it)
+		RbCmKeepAfterRestoreFrom(2, 1, r);
+		CHECK(s_rbCmkWritten == 1 && s_rbRfBad == 1 && s_rbRfLive == 0);
+	}
+	Rb144Log("end of");
+	// the setting
+	{
+		unsetenv("CEMU_SMASH4_RB_CM_RETIRE_FIX");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbRtFixOn);
+		const char* v[] = { "0", "off", "OFF", "1", "on", "x" };
+		const bool w[] = { false, false, false, true, true, true };
+		for (int i = 0; i < 6; i++)
+		{
+			setenv("CEMU_SMASH4_RB_CM_RETIRE_FIX", v[i], 1);
+			s_settings.clear();
+			Rb_ReadSettings();
+			CHECK(s_rbRtFixOn == w[i]);
+		}
+		unsetenv("CEMU_SMASH4_RB_CM_RETIRE_FIX");
+		s_settings.clear();
+		Rb_ReadSettings();
+	}
+	s_rbRtCall = RbRtCallGuest;
+	s_rbCmKeepMode = keep0;
+	s_rbCmMergeOn = merge0;
+	s_rbRtFixOn = fix0;
+	s_rbNuCmFixed = false;
+	s_rbNuCm = 0;
+	s_frame = 0;
+}
+
+// 0144: a restore's reach from GekkoNet's window (net sessions); host / join's defaults (run 72's draw path, the quarantine's keep) and
+// the bat's settings over them; replay / stress / no netplay as before
+static void TestDefaults0144()
+{
+	const uint32 depth0 = s_rbDepth, delay0 = s_rbDelay;
+	const int mode0 = s_rbMode;
+	const uint64 reach0 = s_netReach;
+	s_rbDepth = 2;
+	s_rbDelay = 4;
+	s_rbMode = RB_SYNC;
+	CHECK(RbTdReach() == 6);
+	s_rbDepth = 12;
+	CHECK(RbTdReach() == 14);
+	s_rbMode = RB_NET;
+	s_rbDepth = 2;
+	s_netReach = 6;
+	CHECK(RbTdReach() == 10);                         // GekkoNet's window 6 + 0123's 2 + 2
+	s_netReach = 8;
+	CHECK(RbTdReach() == 12);
+	s_netReach = 1;
+	CHECK(RbTdReach() == 6);                          // never below max(depth, delay) + 2
+	s_netReach = 6;
+	printf("0144: %s\n", Rb144ReachText().c_str());
+	s_rbDepth = depth0;
+	s_rbDelay = delay0;
+	s_rbMode = mode0;
+	s_netReach = reach0;
+	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_RB_CM_KEEP", "CEMU_SMASH4_RB_LAST_RENDER", "CEMU_SMASH4_RB_CM_GUARD",
+		"CEMU_SMASH4_RB_QUARANTINE", "CEMU_SMASH4_RB_CM_MERGE", "CEMU_SMASH4_NET_REPLAY" };
+	for (const char* n : names)
+		unsetenv(n);
+	auto read = [](const char* net) {
+		if (net)
+			setenv("CEMU_SMASH4_NET", net, 1);
+		else
+			unsetenv("CEMU_SMASH4_NET");
+		s_settings.clear();
+		Rb_ReadSettings();
+		RbNetReadSettings();
+		Rb144Defaults();
+	};
+	for (const char* k : { "host", "join" })
+	{
+		read(k);
+		CHECK(s_rb144Path == RB_144_DEFAULT && s_rbCmKeepMode == RB_CMK_OFF && !s_rbLastRenderOn && s_rbCgOn && s_rbQzMode == RB_QZ_KEEP &&
+			s_rb144QzDefault && s_rbRtFixOn);
+		Rb144InstallLog();
+	}
+	// the N11 bats: run 72's path written out, the quarantine poisoned
+	setenv("CEMU_SMASH4_RB_CM_KEEP", "0", 1);
+	setenv("CEMU_SMASH4_RB_LAST_RENDER", "0", 1);
+	setenv("CEMU_SMASH4_RB_CM_GUARD", "1", 1);
+	setenv("CEMU_SMASH4_RB_QUARANTINE", "on", 1);
+	read("host");
+	CHECK(s_rb144Path == RB_144_SET && s_rbCmKeepMode == RB_CMK_OFF && !s_rbLastRenderOn && s_rbCgOn && s_rbQzMode == RB_QZ_ON && !s_rb144QzDefault);
+	Rb144InstallLog();
+	// the old path for an A / B: the keep on alone (the last render follows it, as 0133 paired them; the guard 0144's default)
+	unsetenv("CEMU_SMASH4_RB_LAST_RENDER");
+	unsetenv("CEMU_SMASH4_RB_CM_GUARD");
+	unsetenv("CEMU_SMASH4_RB_QUARANTINE");
+	setenv("CEMU_SMASH4_RB_CM_KEEP", "1", 1);
+	read("join");
+	CHECK(s_rb144Path == RB_144_SET && s_rbCmKeepMode == RB_CMK_ON && s_rbLastRenderOn && s_rbCgOn && s_rbQzMode == RB_QZ_KEEP && s_rb144QzDefault);
+	Rb144InstallLog();
+	setenv("CEMU_SMASH4_RB_LAST_RENDER", "0", 1);
+	setenv("CEMU_SMASH4_RB_QUARANTINE", "0", 1);
+	read("join");
+	CHECK(s_rbCmKeepMode == RB_CMK_ON && !s_rbLastRenderOn && s_rbQzMode == RB_QZ_OFF);
+	setenv("CEMU_SMASH4_RB_CM_GUARD", "0", 1);
+	unsetenv("CEMU_SMASH4_RB_CM_KEEP");
+	unsetenv("CEMU_SMASH4_RB_LAST_RENDER");
+	unsetenv("CEMU_SMASH4_RB_QUARANTINE");
+	read("host");                                     // the guard set alone: the keep still 0144's default
+	CHECK(s_rb144Path == RB_144_SET && s_rbCmKeepMode == RB_CMK_OFF && !s_rbLastRenderOn && !s_rbCgOn && s_rbQzMode == RB_QZ_KEEP);
+	unsetenv("CEMU_SMASH4_RB_CM_GUARD");
+	// replay, stress, no netplay: 0131's defaults (the keep on, the last render on, the quarantine poisoned)
+	for (const char* k : { "replay", "stress", (const char*)nullptr })
+	{
+		read(k);
+		CHECK(s_rb144Path == RB_144_NONE && s_rbCmKeepMode == RB_CMK_ON && s_rbLastRenderOn && s_rbCgOn && s_rbQzMode == RB_QZ_ON && !s_rb144QzDefault);
+	}
+	read(nullptr);
+	Rb144InstallLog();
+	s_settings.clear();
+	Rb_ReadSettings();
+	RbNetReadSettings();
+	s_rb144Path = RB_144_NONE;
+}
+
+// 0144: the faces' measurement records the block as DMA'd to the buffer's mapping (r21), not the locked-cache staging (r23); a stream-out
+// draw's vertex resources looked up against the palette records (its uniform-block slots, kind 5; its uniform registers in FULL_CFILE)
+static void TestFace0144()
+{
+	const uint32 MAP = 0x41840000, LC = 0xFFC00100, PB = 0x41841000, PALBUF = 0x41850000;
+	const bool session0 = s_rbSession, on0 = s_rbFgOn, act0 = s_rbFgActive.load();
+	s_rbSession = true;
+	s_rbFgOn = true;
+	RbFgSessionReset();
+	s_rbFgAtR21 = s_rbFgAtR23 = s_rbFgNoBlock = s_rbFgSoDraws = s_rbFgSoPal = s_rbFgSoRegs = 0;
+	memory_writeU32(PB, 0x1234);
+	for (uint32 o = 0; o < RB_FG_FACE_BYTES; o += 4)
+		memory_writeU32(LC + o, 0xFACE0000 + o);      // the swapped block in the locked cache
+	memset(memory_base + MAP, 0, RB_FG_FACE_BYTES);
+	memcpy(memory_base + MAP, memory_base + LC, RB_FG_FACE_BYTES); // LCStoreDMABlocks(r21, r23, 6) + LCWaitDMAQueue (Cemu: a memcpy)
+	memset(memory_base + LC, 0xEE, RB_FG_FACE_BYTES);  // the staging reused after the wait
+	auto face = [&](uint32 r21, uint32 r23) {
+		PPCInterpreter_t p{};
+		p.gpr[21] = r21;
+		p.gpr[23] = r23;
+		p.gpr[24] = PB;
+		p.gpr[26] = 0;
+		HLE_RbFgFace(&p);
+		CHECK(p.gpr[7] == 0x1234 && p.instructionPointer == RB_FG_SITE + 4);
+	};
+	face(MAP, LC);
+	{
+		std::unique_lock _l(s_rbFgMutex);
+		CHECK(s_rbFgAtR21 == 1 && s_rbFgAtR23 == 0 && s_rbFgRecs.count(MAP) == 1 && s_rbFgRecs.count(LC) == 0);
+		CHECK(s_rbFgRecs.count(MAP) && s_rbFgRecs[MAP].face && s_rbFgRecs[MAP].len == RB_FG_FACE_BYTES &&
+			s_rbFgRecs[MAP].bytes.size() == RB_FG_FACE_BYTES && s_rbFgRecs[MAP].bytes[0] == 0xFA && s_rbFgRecs[MAP].bytes[3] == 0x00 &&
+			s_rbFgRecs[MAP].bytes[RB_FG_FACE_BYTES - 1] == (uint8)(RB_FG_FACE_BYTES - 4));
+	}
+	face(0, LC);                                      // no mapping and the locked cache: nothing recorded
+	CHECK(s_rbFgNoBlock == 1 && s_rbFgAtR21 == 1);
+	face(0, MAP + 0x100);                             // 0142's r23 when it is memory: still recorded (the fallback)
+	CHECK(s_rbFgAtR23 == 1);
+	s_rbSession = false;
+	face(MAP, LC);
+	CHECK(s_rbFgAtR21 == 1 && s_rbFgGuestNs > 0);
+	s_rbSession = true;
+	// a palette element's buffer recorded (as 0142's palette hook records it)
+	{
+		RbFgRec r;
+		r.base = PALBUF + 0x40;
+		r.len = 0x60;
+		r.pal = 0x41860000;
+		r.epoch = 77;
+		r.face = false;
+		for (uint32 o = 0; o < 0x60; o += 4)
+			memory_writeU32(r.base + o, 0x3F800000 + o);
+		r.bytes.assign(memory_base + r.base, memory_base + r.base + 0x60);
+		std::unique_lock _l(s_rbFgMutex);
+		RbFgPut(std::move(r));
+	}
+	std::vector<uint32> regs(256 * 4, 0);
+	auto so = [&](std::initializer_list<std::array<uint32, 3>> rg, uint32 mode) {
+		std::vector<uint32> v;
+		for (auto& x : rg)
+			v.insert(v.end(), x.begin(), x.end());
+		OnGpuStreamOutDraw(v.data(), (uint32)rg.size(), mode, regs.data());
+	};
+	s_rbFgActive = false;
+	so({ { PALBUF, 0x1000, 5 } }, 3);
+	CHECK(s_rbFgSoDraws == 0 && !FaceGpuOn());        // the measurement not on: nothing looked at
+	s_rbFgActive = true;
+	CHECK(FaceGpuOn());
+	so({ { 0x41870000, 0x200, 0 }, { PALBUF, 0x1000, 5 }, { 0x41880000, 0x8000, 6 } }, 3); // the slot holding the palette's buffer
+	CHECK(s_rbFgSoDraws == 1 && s_rbFgSoPal == 1 && s_rbFgSoLogged == 1);
+	so({ { PALBUF + 0xA0, 0x100, 5 } }, 3);           // past it
+	CHECK(s_rbFgSoDraws == 2 && s_rbFgSoPal == 1);
+	so({ { PALBUF + 0x80, 0x10, 1 } }, 1);            // inside it (the shader's range)
+	CHECK(s_rbFgSoPal == 2);
+	for (int j = 0; j < 4; j++)                       // FULL_CFILE: the element's first 16 bytes in c17 (as Latte holds them: swapped)
+		regs[17 * 4 + j] = _swapEndianU32(0x3F800000 + 4 * j);
+	so({}, 2);
+	CHECK(s_rbFgSoRegs == 1 && s_rbFgSoPal == 2);
+	for (int j = 0; j < 4; j++)
+		regs[17 * 4 + j] = 0x3F800000 + 4 * j;
+	so({}, 2);
+	CHECK(s_rbFgSoRegs == 2);
+	regs.assign(256 * 4, 0);
+	so({}, 2);
+	CHECK(s_rbFgSoRegs == 2 && s_rbFgSoLogged == 6);
+	for (int i = 0; i < 20; i++)
+		so({ { PALBUF, 0x1000, 5 } }, 3);
+	CHECK(s_rbFgSoLogged == RB_FG_SO_LOG && s_rbFgSoDraws == 26 && s_rbFgSoPal == 22);
+	Rb142Log("every 600 frames:");
+	CHECK(s_rbFgSoDraws == 0 && s_rbFgAtR21 == 0 && s_rbFgGuestNs == 0);
+	RbFgSessionReset();
+	CHECK(s_rbFgSoLogged == 0);
+	s_rbFgActive = act0;
+	s_rbFgOn = on0;
+	s_rbSession = session0;
 }
 
 int main()
@@ -9330,6 +9886,9 @@ int main()
 	TestTeardown0142();                                  // 0142
 	TestQuarantine0142();                                // 0142
 	TestFace0142();                                      // 0142
+	TestRetire0144();                                    // 0144
+	TestDefaults0144();                                  // 0144
+	TestFace0144();                                      // 0144
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

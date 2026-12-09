@@ -1,6 +1,6 @@
 @echo off
 rem Rollback phase 3 stage 2 (two Cemus on one PC), run 87, session N11B (less delay's A / B: N11A with 0142's input path, CEMU_SMASH4_NET_LATE=count: the same input delay setting 4, a press used 5 frames after the game's read of it; the late catches counted only; N10B's draw path, as run 86 decided; run 80's N4 over a worse simulated link: a ping of about 200 ms with jitter (another continent, a busy Wi-Fi)), the guest's side (port 2): N3 with you playing Mario by hand in the guest window; the host replays C8 as DK; simulated link 100 ms (+- 25, 2 percent)
-rem Put this file in the second Cemu folder (a portable copy of the new Cemu.exe, the build with patches 0101 to 0143; its own
+rem Put this file in the second Cemu folder (a portable copy of the new Cemu.exe, the build with patches 0101 to 0144; its own
 rem folder named portable next to Cemu.exe) and double-click it after N11B_host.bat. It starts that Cemu with the test settings, waits
 rem for you to close it, then renames its logs to N11BJ_... for you. Full steps: rollback-phase3.md, "Run 87" (set-up: "Run 70").
 setlocal
@@ -90,7 +90,8 @@ rem rollback can reach them, their bytes poisoned (0xDEADB10C) and compared when
 rem stale writer); a second free is a double free, not made; a free a restore took back that the re-run doesn't make again is
 rem given back to the game. The crash report lists the objects the registers point at and the guest's call chain; the checksums
 rem log gets a TD line for every release the probe makes. The faces: which palette epoch the GPU drew each face part with against
-rem its body (the 600-frame "0142:" lines). All at their defaults.
+rem its body (the 600-frame "0142:" lines). All at their defaults but the quarantine: poisoned here (on); 0144 made keep
+rem (not poisoned) the default for host / join sessions, so it is written out.
 set CEMU_SMASH4_RB_TEARDOWN_GUARD=on
 set CEMU_SMASH4_RB_QUARANTINE=on
 set CEMU_SMASH4_RB_QUARANTINE_MB=16
@@ -100,10 +101,16 @@ rem on the guest at frame 2366 and looked more jittery; N10B finished on both si
 rem and its 0131 / 0133 guards stopped nothing. NU's command buffer isn't kept with the save points (CEMU_SMASH4_RB_CM_KEEP=0: a
 rem restore leaves the live frames' scene in it, so every live frame's present draws), the batch's last re-run render isn't made
 rem (CEMU_SMASH4_RB_LAST_RENDER=0), and a stale node or draw item is stopped by 0131's / 0133's guards (CEMU_SMASH4_RB_CM_GUARD=1).
+rem 0144: this is now the default for host / join sessions (the three lines below are those defaults, written out): 0131's
+rem put-back made NU's command manager retire its constant-buffer update nodes a second time (a buffer released once too
+rem often and deleted while still in use: the N7A / N9A / N10A crashes). The probe counts such retires on every path (the
+rem 600-frame "0144:" lines, "retired again": 0 expected here).
 rem The same in N11A, N11B and N11C (both sides)
 set CEMU_SMASH4_RB_CM_KEEP=0
 set CEMU_SMASH4_RB_LAST_RENDER=0
 set CEMU_SMASH4_RB_CM_GUARD=1
+rem 0144's fix for 0131's put-back (each update node retired once), at its default: used only with CEMU_SMASH4_RB_CM_KEEP=1
+set CEMU_SMASH4_RB_CM_RETIRE_FIX=on
 echo.
 echo Session N11B, the guest (port 2): N3 with you playing Mario by hand in the guest window; the host replays C8 as DK; simulated link 100 ms (+- 25, 2 percent)
 echo Run N11B_host.bat in the first Cemu folder first (its Cemu waits at the battle's first frame for this one).
@@ -111,7 +118,7 @@ echo Here: click into this Cemu's window and set up the same match as in the hos
 echo colours, the same controllers in the same slots) and start it: both battles then run together.
 echo You play Mario here with %CTRL% (%PAD%: the controller you played C16 with) during the match, in this window.
 echo After the match: through the victory screen and the results back to the main menu, wait about a minute, then close this Cemu.
-echo What to look for: as N10B; how Mario feels to play (0142's input path: each press used 5 frames after its read, one frame later than N11A at the same delay setting; the probe log's "[net] 0139: press" lines say how many frames each press took): does he answer later than in N11A? Is either smoother? Both windows at 60, both sides to the end with no desync. A clip of the guest's window helps
+echo What to look for: as N10B; how Mario feels to play (0142's input path: each press used 5 frames after its read, one frame later than N11A at the same delay setting; the probe log's "[net] 0139: press" lines say how many frames each press took): does he answer later than in N11A? Is either smoother? Both windows at 60, both sides to the end with no desync. A clip of the guest's window helps. 0144: the probe log's 600-frame "0144:" lines should count 0 update nodes retired again.
 echo This window renames the logs when Cemu closes: leave it open.
 echo.
 rem files left from an earlier session would be taken for this one's: set them aside

@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0143 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0144 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -45,6 +45,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0141-smash4-face-palettes.patch` | Run 84 (0140): no crash, every side to the end with no desync, the faces still a frame behind now and then. 0140's counts rule out the stamp cache (none carried after a batch) and show the render after a batch's "same 64 bytes as the render before" (75 - 92 %) is the same game frame drawn twice (the dropped live render K and the batch's last render; lower on the hosts, where the re-run changed the remote fighter more often). The bone-bound parts read their bone from the model's NU::MatrixPalette (0x0370F1C8 from 0x036DAA50), written by ActorObject::SetBoneMatrices (0x0370F814) once per NU::CommandManager epoch (outside the snapshot); where it's called isn't in the code read. 0141 counts SetBoneMatrices by thread, pass and gate, and each part's palette in a render as rewritten since the render before or not (with its age), by render (after a batch, the first live one after, others); after a batch an animated palette not rewritten since the render before is waited for (`CEMU_SMASH4_RB_FACE_WAIT`: `on`, `count` the A / B, `0`; `CEMU_SMASH4_RB_FACE_WAIT_US` 1000). Run 85's bats N9A / N9B / N9C. |
 | `patches/0142-smash4-teardown-quarantine.patch` | Run 85's N9A (0141): the guest crashed at frame 2671 in the model teardown 0x0341EE14 (the model 0x13A616C0's +0x2A0, an NU::ShaderParameterBuffer at 0x41858840 in the rendering area, had word 0 = 1; read at 0x0341F18C); the faces' palettes were rewritten before every render after a batch (waits 0), the lag still seen. 0142 checks the teardown's and the model destructors' vtable loads (15 sites; a bad member left, not released: `CEMU_SMASH4_RB_TEARDOWN_GUARD`), quarantines the rendering heap's frees made while rollbacks run or in the probe's calls (NU::ThreadSafeTLSFHeapAllocator's free 0x036D3D5C: held until out of reach and 4 saves past the last batch, poisoned, compared at the release; a double free not made; a taken-back free the re-run doesn't make given back: `CEMU_SMASH4_RB_QUARANTINE`, `CEMU_SMASH4_RB_QUARANTINE_MB`), checks the +0x2A0 / +0x790 of the models 0046 handled after each batch, adds the registers' objects and the back chain to the crash report and TD lines to the checksums log, and measures which palette epoch the GPU drew each face part with against its body (`CEMU_SMASH4_RB_FACE_GPU`). 0141's wait defaults to `count`. Run 86's bats N10A / N10B. |
 | `patches/0143-smash4-late-input.patch` | Run 87, less delay (Brawl Online's / Orca's latency cuts). The late input (`CEMU_SMASH4_NET_LATE`: `on`, the default for host / join with `CEMU_SMASH4_NET_TAG=input`; `count`; `off`): `CEMU_SMASH4_NET_DELAY` is the press-to-use D, GekkoNet's local delay D - 1, this side's record added and sent at the game's live read in step P (lands at P + D; 0142: P + D + 1), a tape's or no pad's at the scene step, the boundary's add a fallback; a mirror of GekkoNet's InputBuffer rules; the records also on the link's side channel (a control datagram sharing GekkoNet's datagram's simulated draw), the other side's read at the scene step before each live frame: a record GekkoNet mispredicted replaced before the step (a late catch, LC lines), GekkoNet's later correction with the same records answered from the held saves (a no-op load, LN lines), a catch never confirmed ends the session as a desync. `count`: 0142's path, the catches counted. The hello refuses a mix. The display path measured (the guest's swap to Latte's, `SwapBuffer`'s parts, presents shown within 1 / 2 / 3+ presents via `VK_KHR_present_wait`), the swapchain's line, `CEMU_SMASH4_VSYNC` (the Vulkan present mode). The auto delay decided at battle frame 180 - 200 on the median of the round trips sampled since the session's start. Run 87's bats N11A / N11B / N11C (run 86's N10B draw path). |
+| `patches/0144-smash4-retire-lists.patch` | Run 86's N10A crash family (N7A, N9A, N10A: a NU::ShaderParameterBuffer deleted while held): 0131's put-back wrote the command manager's retire list being built (+0x50 / +0x58) and the half's bytes back at a restore, so the save point's CommandUpdateConstantBuffer nodes, already retired by the timeline that went on, were retired again by the re-run's hand-overs (an internal reference released twice), and the live list was never retired. Host / join sessions now run run 72's draw path unless the bat sets it (`CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`; a startup line says which and why); the retire counter on every path (0x036DF964 / 0x036DF998 hooked: a node retired again with no construction between, 0 expected; the 600-frame "0144:" line); the fix for the old path (`CEMU_SMASH4_RB_CM_RETIRE_FIX`, on: the live list's dropped nodes retired first, the save point's list relinked with its nodes not retired since); a restore's reach in a net session GekkoNet's window + 4 (10); 0142's quarantine `keep` by default for host / join; 0142's face measurement records the block at r21 (the buffer's mapping), not r23 (the locked cache), and logs the first stream-out draws' vertex resources against the palette records (kinds 5 / 6 in 0049's ranges), its time in the 600-frame line. Run 87's bats unchanged but for the comments and `CEMU_SMASH4_RB_CM_RETIRE_FIX=on` |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3801,9 +3802,11 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_RB_FACE_WAIT` | `count` (default since 0142; `on` before), `on` / `1`, `0` / `off` | 0141: the bone-bound parts' palettes measured (their writer, SetBoneMatrices, by thread / pass / gate; their reads, rewritten since the render before or not); `on`: in the render after a batch, an animated palette not rewritten since the render before is waited for; `count`: measured only; `0`: not hooked |
 | `CEMU_SMASH4_RB_FACE_WAIT_US` | 0 - 8000, default 1000 | 0141: the most a render after a batch waits in all for the bone-bound parts' palettes (after 8 waits in a row that time out, no more for the session) |
 | `CEMU_SMASH4_RB_TEARDOWN_GUARD` | on (default), `0` / `off` | 0142: the model teardown's and destructors' vtable loads (15 sites) checked in a session: a member whose object isn't readable, whose vtable isn't in the game's read-only data or whose release isn't code is left, not released (leaked; counted, the first 16 logged) |
-| `CEMU_SMASH4_RB_QUARANTINE` | `on` (default), `keep`, `0` / `off` | 0142: NU's graphics allocator's frees of rendering-area blocks by the logic thread while rollbacks run, or in the probe's calls, held until out of reach and 4 saves past the last batch that went back past them, then made; `on`: the held bytes poisoned (0xDEADB10C) and compared at the release; `keep`: left as they are, a copy compared; a second free not made (a double free); a taken-back free the re-run doesn't make given back to the game; `0`: the frees are the game's |
+| `CEMU_SMASH4_RB_QUARANTINE` | `on` (default; 0144: `keep` for host / join when unset), `keep`, `0` / `off` | 0142: NU's graphics allocator's frees of rendering-area blocks by the logic thread while rollbacks run, or in the probe's calls, held until out of reach and 4 saves past the last batch that went back past them, then made; `on`: the held bytes poisoned (0xDEADB10C) and compared at the release; `keep`: left as they are, a copy compared; a second free not made (a double free); a taken-back free the re-run doesn't make given back to the game; `0`: the frees are the game's |
 | `CEMU_SMASH4_RB_QUARANTINE_MB` | 1 - 256, default 16 | 0142: the most bytes the quarantine holds; past it the oldest are freed early (logged) |
 | `CEMU_SMASH4_RB_FACE_GPU` | on (default), `0` / `off` | 0142: the bone-bound parts' matrix blocks and the palettes' elements recorded and looked up in Latte's draws: which palette epoch the GPU drew each actor's parts with against its body (measured only) |
+| `CEMU_SMASH4_RB_CM_KEEP`, `CEMU_SMASH4_RB_LAST_RENDER`, `CEMU_SMASH4_RB_CM_GUARD` | host / join, when unset (0144): `0`, `0` (on only with the keep set on), `1`; elsewhere 0131's / 0133's defaults (on, on, on) | 0144: run 72's draw path (run 86's N10B) by default in a game session: NU's command buffer not kept with the save points, the batch's last re-run render not made, the node / item guards on. Any of the three set: the bat's settings (the rest 0144's); `CEMU_SMASH4_RB_CM_KEEP=1` is the old path for an A / B. The startup line `[rb] 0144: the draw path: ...` says which and why |
+| `CEMU_SMASH4_RB_CM_RETIRE_FIX` | on (default), `0` / `off` | 0144: with `CEMU_SMASH4_RB_CM_KEEP=1`, 0131's put-back retires the live list's nodes it drops first (their vt +0x24, as the hand-over would; no guest thread: counted as leaked) and puts the save point's retire list back with only its nodes not retired since (relinked, the CommandInitialState head kept); `off`: 0131's put-back as it was (its update nodes retired twice). The retire counter runs on every path either way |
 | `CEMU_SMASH4_NET_LATE` | `on` (the default for host / join with `CEMU_SMASH4_NET_TAG=input`), `count`, `0` / `off` | 0143: `on`: `CEMU_SMASH4_NET_DELAY` is the press-to-use; this side's record added to GekkoNet (delay - 1) at the game's live read (a tape's / no pad's at the scene step), the records also sent on a side channel, the other side's read before each live step and a record GekkoNet mispredicted replaced (a late catch; GekkoNet's later correction with the same records a no-op load; a catch never confirmed within the window + 2 frames ends the session as a desync); `count`: 0142's input path (the record added at the boundary, press-to-use delay + 1), the side channel counting what would have been caught; `off`: 0142's, no side channel. Both sides must agree (the hello refuses a mix). Replay, stress and `CEMU_SMASH4_NET_TAG=frame`: off (a setting other than `off` logged). Other values: a line, the default |
 | `CEMU_SMASH4_VSYNC` | `immediate` / `off` / `0`, `fifo` / `on` / `1`, `mailbox` / `2`; unset: Cemu's VSync setting | 0143: the Vulkan present mode of the swapchains (`fifo` with Cemu's queue limit of 1, the others none) instead of the one Cemu's VSync setting picks; one the surface doesn't offer: Cemu's own (logged). The game's pacing stays the setting's (Cemu's timer, or the display's vblank with "match emulated display"). Other values: logged, Cemu's own. Not read by OpenGL |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
@@ -4059,8 +4062,8 @@ The fix:
 
 | setting | values | what |
 |---|---|---|
-| `CEMU_SMASH4_RB_CM_KEEP` | `on` (default), `count`, `off` / `0` | `count`: kept and compared at the restores, not put back; `off`: not kept |
-| `CEMU_SMASH4_RB_CM_GUARD` | on (default), `off` / `0` | `off`: the command manager's node calls not hooked |
+| `CEMU_SMASH4_RB_CM_KEEP` | `on` (default; 0144: `off` for host / join when unset), `count`, `off` / `0` | `count`: kept and compared at the restores, not put back; `off`: not kept |
+| `CEMU_SMASH4_RB_CM_GUARD` | on (default; 0144: on for host / join when unset, whatever else is set), `off` / `0` | `off`: the command manager's node calls not hooked |
 
 Lines: at start `[rb] 0131: NU's command buffer's half in use at each save ... kept with the save point and put back by a restore on
 that half (on, the default); the command manager's nodes checked before it runs them ...`; the first 8 restores that differ `[rb]
@@ -4216,7 +4219,7 @@ The fix:
 | setting | values | what |
 |---|---|---|
 | `CEMU_SMASH4_RB_CM_MERGE` | off (default), `1` / `on` | `on`: 0132's merge (crashed run 74; turns the last render off) |
-| `CEMU_SMASH4_RB_LAST_RENDER` | on (default), `0` / `off` | `off`: the last re-run pass's render skipped as the others (run 73's choppy picture) |
+| `CEMU_SMASH4_RB_LAST_RENDER` | on (default; 0144: for host / join when unset, on only with `CEMU_SMASH4_RB_CM_KEEP` set on), `0` / `off` | `off`: the last re-run pass's render skipped as the others (run 73's choppy picture) |
 
 Lines: at start `[rb] 0133: a batch's last re-run pass's scene render made, its present the first after the batch; the live render's
 present taken back at the restore (on, the default); NU's command buffer at a restore put back whole as 0131 (the merge off, the
@@ -5083,8 +5086,102 @@ catch, the swapchain, the display path, the decision's samples). Tests rerun on 
 and the net mapping test pass (also with ASan + UBSan), `tools/rollback/*_test.py` pass, `check_gameplay_sites.py` on the v288 rpx: 0 of
 338 sites differ.
 
+### 0144: run 87, run 72's draw path by default, NU's command manager's update nodes retired once
+
+Run 86's N10A (the default draw path: 0131's put-back, 0133's last render) crashed on the guest, as N7A and N9A had: a
+NU::ShaderParameterBuffer deleted while an ActorObject's per-bone entry, a binder slot or a model's +0x2A0 still held it. N10B (run 72's
+draw path: `CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`), which never rewinds the command
+manager, ran clean. The likely mechanism (read from the code, medium-high confidence): the buffer's flush makes a
+NU::CommandUpdateConstantBuffer node per dirty buffer (the constructor 0x036DF998, vtable 0x102016B8, the buffer at +0xC) that owns one
+internal reference of it (+8); the command manager links the node into the retire list being built (+0x50 the head, +0x58 the last node,
+the links at node +8, through vt +0xB4 0x036ED210 → 0x0371826C). The hand-over 0x036ED08C calls 0x036ECD78(cm, [cm + 0x54]) at
+0x036ED0D8: each node on +0x54 is retired through its vt +0x24 (`lwz r12, 4(r31); lwz r0, 0x24(r12); bctrl` at 0x036ECDA0; the update
+node's 0x036DF964 drops its buffer's +8 through the buffer's vt +0x54; at 0 the buffer is deleted), then +0x50 moves to +0x54, the halves
+flip and 0x036ECE9C starts the next list with a NU::CommandInitialState (vtable 0x1020811C, its retire 0x03718884 `li r3, 0; blr`: nothing).
+0131's put-back writes +0x50 / +0x58 and the half's bytes back at a restore (an even number of hand-overs back, 0123): the save point's
+list, whose update nodes the timeline that went on already retired, goes back to be retired again by the re-run's hand-overs, and the
+live list it replaces is never retired.
+
+0144:
+- **Run 72's draw path by default** in host / join sessions: `CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0` (when unset: on
+  only with the keep set on, 0133's pair), `CEMU_SMASH4_RB_CM_GUARD=1`, each unless the bat sets it (`Rb144Defaults`, after the settings
+  are read). The startup line `[rb] 0144: the draw path: run 72's (...)` says which path, why (0144's default, the bat's settings, not a
+  host / join session), the retire fix, whether the counter is hooked, a restore's reach and the quarantine's mode. Replay, stress and no
+  netplay keep 0131's defaults. The old path stays selectable (`CEMU_SMASH4_RB_CM_KEEP=1`) for an A / B; 0131's and 0133's lines say
+  "0144's default for host / join" when the default put them off.
+- **The retire counter** (every path): the update node's retire (0x036DF964) and constructor (0x036DF998) entries hooked (both `mflr r0`,
+  checked with the vtable's +0x24; else a `[det] 0144` line and nothing hooked). Each construction is a serial; a node retired a second
+  time with no construction at its address in between is counted with its buffer and the buffer's +4 / +8 before that retire (the first
+  16 logged `[rb] 0144: frame F ...: NU's command manager retires its update node ... again`, a `# 0144:` line in the checksums log). A
+  put-back puts the save point's constructions back at their addresses (they are kept with the save point: the half's bytes are back), so
+  a re-run's second retire is counted though the timeline that went on built on those addresses since. The 600-frame line `[rb] ...
+  0144: NU's command manager's update nodes ...`: made, retired, retired again (0 expected on run 72's path), never seen made, and the
+  fix's counts.
+- **The fix for the old path** (`CEMU_SMASH4_RB_CM_RETIRE_FIX`, on by default; `0` / `off`: 0131's put-back as it was): before the bytes
+  go back, the live list being built is walked and each node the put-back drops (not kept, not on +0x54, not already retired) is retired
+  as the hand-over would (its vt +0x24 through `PPCCoreCallback`; no guest thread: counted as leaked, its reference kept); after the
+  bytes, the save point's list is relinked with only its update nodes not retired since and not on the list retired next (+0x54), and its
+  CommandInitialState head (other kinds kept as 0131 had them); nothing left: +0x50 / +0x58 = 0, as the hand-over leaves them. A list that
+  can't be walked (a link that isn't a node, more than 4096 nodes) is left to 0131's put-back (counted). 0132's merge path isn't covered.
+- **A restore's reach** (`RbTdReach`: how far back the held teardowns and frees, 0020 and 0142's quarantine, must stay held): in a net
+  session max(RB_DEPTH, RB_DELAY, GekkoNet's window + 2 for 0123's even restores) + 2: 10 at the game sessions' window of 6 (0142's 6
+  was RB_DEPTH / RB_DELAY's; run 86's batches reached 6 back).
+- **The quarantine** (0142) defaults to `keep` (not poisoned) for host / join when `CEMU_SMASH4_RB_QUARANTINE` is unset (N10A's own crash
+  was a poison read inside 0021's release). The N11 bats set `on`. The "given back" path stays a zombie risk on either mode: a free a
+  restore took back that the re-run doesn't make again is left to the game, not freed (the timeline that went on is taken to hold it),
+  so a block nothing references any more stays in use (a leak), and a stale holder reading it gets its old bytes; with `keep` such a read
+  is silent where `on` would show 0xDEADB10C. 0142's lines count the blocks given back (the first 4 logged).
+- **The faces' measurement** (0142, `CEMU_SMASH4_RB_FACE_GPU`): the part's record is the block at r21 (the volatile buffer's mapping
+  `[r22]` vt +0x3C gave; LCStoreDMABlocks(r21, r23, 6) at 0x036DAB78 and LCWaitDMAQueue at 0x036DAB80 copied it there, a synchronous
+  memcpy in Cemu), not r23 (the locked-cache staging at 0xFFC00000 + ..., which Latte never reads and 0142 didn't record: no part was
+  recorded). r23 stays the fallback when r21 isn't memory. The palettes: Latte's stream-out draws (`VGT_STRMOUT_EN`, the GPU skinning) while the measurement runs add their
+  vertex uniform-block slots whole (kind 5, the size the game set) and their vertex textures (kind 6) to 0049's ranges (the other
+  consumers skip kinds above 3); the first 16 are logged `[rb] 0144: stream-out draw N of the session ...` with each range, its kind and any
+  palette element in it, and, for a FULL_CFILE vertex shader, the uniform registers holding a palette element's first 16 bytes (as written
+  or byte-swapped). 0142's 600-frame line gains `0144: the faces' measurement: ...` (parts at r21 / r23 / none, stream-out draws and those
+  with a palette element, register hits, the measurement's ms on the game's threads and on Latte's with its draws and µs each).
+- The hello's patch list is `0101-0144`. Run 87's bats (`N11A_*`, `N11B_*`, `N11C_*`) keep their 0143 settings (run 72's path written
+  out, `CEMU_SMASH4_RB_QUARANTINE=on`) and add `CEMU_SMASH4_RB_CM_RETIRE_FIX=on` (its default) with 0144's comments.
+
+Where the design was changed by the code:
+- The counter's "no construction in between" is per construction (a serial), and a put-back relabels the save point's nodes' addresses
+  with their constructions: by address alone, the re-run's second retire of a node whose address the live list reused would read as the
+  live node's first.
+- The fix classifies the save point's nodes by the construction kept with it (retired since or not); a node without one (made before the
+  hook) by its address's latest construction (made again since the save: dropped).
+- The fix's retire of the live list's nodes runs before the bytes go back (they overwrite those nodes); the save point's head is kept, so
+  the list stays one the game appends to.
+
+Checked here:
+- `rollback_store_test.cpp`: `TestRetire0144` models the retire lists (the command manager at `NET_CM` with its two halves; 64 buffers,
+  each held by an entry, the renders using 3 - 5 of them by frame, rotating; the CommandInitialState head; the hand-over retiring +0x54
+  through the hooked retire; a ledger of each construction's retires). A restore 1 - 6 hand-overs back after 19 frames, the re-run and 6
+  live frames: with 0131's put-back as it was, the even distances (the save point's half) retire 5 / 3 / 4 nodes again (2 / 4 / 6 back;
+  the counter and the ledger agree), delete as many buffers while their entries hold them and never retire the live list's 4; the odd
+  ones are the other half (not put back, nothing wrong). With the fix every construction is retired exactly once, nothing is deleted and
+  every buffer's +8 is its entry's plus the pending lists' nodes; the save point's nodes dropped as retired since, the live list's retired
+  then; with no guest thread they are counted as leaked (never retired, nothing deleted). `CEMU_SMASH4_RB_CM_KEEP=0` and `count`: no
+  put-back, every node retired once, fix on or off. Also the hook words (a wrong vtable slot or constructor word: not hooked, nothing
+  written), the counter alone (retired again counted and logged; made again there: not), a save point whose node isn't retired yet
+  (kept, relinked, retired once later), a bad link (not walked, counted). `TestDefaults0144`: the reach (10 at window 6, never under
+  RB_DEPTH / RB_DELAY + 2), host / join's defaults, the N11 bats' settings, the old path with the keep alone (the last render follows
+  it), the guard alone, replay / stress / no netplay unchanged, `CEMU_SMASH4_RB_CM_RETIRE_FIX`'s values. `TestFace0144`: the record from
+  a block DMA'd from the locked cache to the mapping (r21; r23 a locked-cache address: nothing at r23), the fallback, the stream-out
+  draw's palette lookup (kind 5 over the element, past it, the shader's range), the FULL_CFILE registers (byte-swapped and as written),
+  the first 16 logged, the counts reset by the 600-frame line.
+- Both test files pass, the store test also with AddressSanitizer and UBSan; `run_net_mapping_test.sh` passes (also with ASan);
+  `tools/rollback/*_test.py` pass; no new `-Wall -Wextra` warning on a line 0144 touches (`Smash4Probe.cpp` through the store test,
+  `LatteBufferData.cpp` syntax-checked against the tree); 0101 - 0144 apply from scratch at `29f2f1f`; `check_gameplay_sites.py` on the
+  vanilla v288 rpx: 0 of 347 differ (0144's 9 sites added: the two hooked entries, the retire walk, the CommandInitialState's retire).
+- Not confirmed here: that the buffers' counts live outside the snapshot (the model keeps them live, as the crash family says; if a
+  restore rewound them, every path would be off by the lists' different buffers and the fix's immediate retire of the live list would
+  release references the restored counts don't hold); that the restored run list (+0x44) doesn't run the save point's update nodes the
+  fix drops (their buffers read after the timeline that went on released them; 0131's guard checks only the node's vtable); that the
+  stream-out draws read the palettes from a uniform block or the registers (the first run's lines say); whether run 72's path is smooth
+  enough with 0143's late input (the user's verdict).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0143), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0144), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
