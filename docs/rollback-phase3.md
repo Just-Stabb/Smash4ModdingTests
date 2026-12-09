@@ -2109,6 +2109,12 @@ Milestones, in order (each a run the user plays, each gated on the one before):
 5. **Coverage for the list**: each listed stage and fighter through the sync test (the phase 2 harness, CPU vs CPU, unattended)
    and one played match.
 
+After the beta (the user's wish, 2026-12-09): spectators (GekkoNet's spectator sessions), then up to 4 players (2v2, free-for-all).
+GekkoNet takes more than two players; the snapshot / re-run core is player-count agnostic. What changes: rollbacks from any of three
+remote inputs (more of them), the delay and depth set by the worst of six links, every pair connected (the relay first, so no
+player forwards a port), the re-run cost of four fighters (to measure against the 16.7 ms frame), and our two-player assumptions
+(the pad mapping, the hello, the recording, the desync check, the barrier). Tested on two or more PCs.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
