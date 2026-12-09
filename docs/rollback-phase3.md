@@ -2238,6 +2238,27 @@ What to look for:
   ahead in the countdown ...; the control: FighterManager +0xA7 set in frame 221, the control frame; the file resource heap's changes ...
   (0 at or after the window opened)`. A WARNING that +0xA7 was set before frame 221 means the control frame is wrong for this match.
 
+## Run 89's result: the countdown fixed; N13C's guest crashed on the GPU at frame 1685
+
+The user: "N13A was about the same as in run 88 but with the countdown running smoothly and no noticeable lag on "GO!". The delay felt
+like 4 frames (slightly worse than 2 frames)." N13B (written "N12B"): "felt like offline play, didn't have lag on "GO!" or countdown.
+Frame rate felt mostly at 60 with slight drops." "N13C felt like N12B with less frames near the start of the match. It froze for the
+guest about 30s in. I had to close the guest's emulator with Task Manager."
+- N13A and N13B: both sides "ended at battle frame 3828 with no desync". The hold: about 1.6 - 1.8 s, round trips 201.7 ms (N13A) and
+  103.7 ms (N13B), the auto delay 4 and 2 (decided in the hold, as 0145's rule gives). Session stalls on the guest: N13A 854 ms, N13B
+  1280 ms, N13C 1869 ms (run 88: 12 - 17 s). The free countdown: no corrections, no loads, no predicted frame; the guest's stalls there
+  (N13AJ 48 / 492 ms, N13BJ 94 / 926 ms) are GekkoNet's frames-ahead pacing (the guest started ahead: frames ahead up to 4.9); the GO
+  lockstep 13 - 14 frames, 232 - 625 ms. Rollbacks: N13A 2.82 frames avg (delay 4), N13B 2.27 (delay 2), N13C 4.21 (delay 2, ~200 ms).
+  Presents a second (the guest): N13A 57.3 - 59.3, N13B 58.6 - 60.2.
+- **N13C's guest crashed at frame 1685** (host: "ended at battle frame 1695: the other side left"). Cemu's Latte command processor:
+  "Detected error in GPU command buffer ... Buffer 0x48768500 Size 0x747180bc ... Error at 0x48768644": a command buffer run from
+  0x48768500 with a size of 0x747180bc (text bytes) whose words are the effect library's data (shader uniform-block names:
+  "emitterStaticUniformBlock", "viewUniformBlock", ...), not GPU commands. Latte then read past the end of guest memory (guest
+  0x50000000) on the GPU thread: an access violation, heap corruption, abort(); the logic thread waited on the command manager forever
+  (the freeze). The probe: re-running 1684 - 1687, the last restore at frame 1688. Not seen in runs 87 - 88 (N12A ran the same delay and
+  link to the end). Cemu's crash dump of guest memory made the guest's log 505 MB. The 24 "GX2RSetAttributeBuffer(): Offset exceeds
+  buffer size" lines at the session's start are in every session's log (runs 88 and 89), not this crash's.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
