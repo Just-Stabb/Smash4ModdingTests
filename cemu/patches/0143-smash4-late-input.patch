@@ -1,0 +1,2001 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 87 (0101 - 0143): less delay (Brawl Online's / Orca's latency cuts). (1) The late input
+(CEMU_SMASH4_NET_LATE: on, the default for host / join with CEMU_SMASH4_NET_TAG=input; count; off). GekkoNet fixed a frame's inputs at the
+boundary before the step that reads the pad, so a press read in frame P was used at P + D + 1 (0139's press lines). With it on,
+CEMU_SMASH4_NET_DELAY is the press-to-use D: GekkoNet's local delay is D - 1 (Smash4Net::GekkoDelay; D 0 becomes 1, logged; DELAY_MIN 0
+too) and this side's record is added to GekkoNet at the game's live read in step P (RbNetVirtualPad -> RbNetLateRead ->
+Session::AddLocalLate: GekkoNet's current frame is P + 1 after the live advance, so it lands at P + D) and sent at once (a poll; the
+session events it brings are held for the boundary). A side replaying a tape, or with no pad (CEMU_SMASH4_NET_LOCAL_PAD=none), adds frame
+s_frame + D's record at the scene step (Det_OnSceneStep -> RbNetSceneStep), the same frame 0142's boundary add gave it. The boundary still
+adds (a fallback: the first frame, the fillers, a step that read no pad; GekkoNet refuses a frame already there). LocalInputMirror replays
+GekkoNet's InputBuffer rules for the local player (the fillers 0 .. delay - 1, frames only in order, a raised delay's repeats over last + 1
+.. last + the new delay) so the side knows each record GekkoNet takes; those (the last 4 frames) go on the link's side channel too: a
+control datagram 'L' (first frame, count, 32 bytes each), not acknowledged, armed and carried by GekkoNet's next datagram with the same
+simulated loss and delay draw (CEMU_SMASH4_NET_SIM), else sent on its own draw. The other side's records are read at the scene step before
+each live frame (Session::LateCatch): the other port's record of the frame, when it isn't what GekkoNet predicted at the boundary, replaces
+it before the step reads it (a late catch: logged (the first 8), an LC line in the checksums log, 0065's mark "late catch"). GekkoNet's own
+correction of such frames comes later with the same records: Game::RanWith finds every frame already ran with them, so the load is answered
+from the held saves with no restore and no re-run (a no-op load; an LN line); a correction with other records is a batch as before. A
+caught frame no load covers within the window + 2 frames (the side channel lied) ends the session as a desync (the report, the dump). The
+channel opens the window + 2 frames after the delay is final (fixed: from the session's frame 0; auto: its decision). count: 0142's input
+path (the boundary add, GekkoNet's delay D, press-to-use D + 1) with the side channel counting what would have been caught; off: 0142. The
+hello's patch list is 0101-0143 with a late=on / count / off line (host / join with TAG=input): a mix is refused; a replay skips it.
+Replay, stress and TAG=frame sessions are as before (late off). The probe's press-to-use lines know the read-time add ("(0143) at the read
+in frame P"); 0139's boundary hook is split into its counters and the sent record. 600-frame "0143:" line: the adds (at the read, at the
+scene step, at the boundary, left out), GekkoNet's polls, frames looked at, late catches, would have caught, the side record as predicted /
+not there, caught then confirmed / re-run, never confirmed, no-op loads, the side datagrams (with GekkoNet's, on their own, dropped by the
+simulation, received, bad). (2) The display path, measured (a line per 600 frames, "[display] ... 0143: the host's display path"): the
+guest's GX2SwapScanBuffers -> Latte's HLE swap (LatteRenderTarget_itHLESwapScanBuffer) -> VulkanRenderer::SwapBuffer and its parts (the
+image's acquire, the previous frame's command buffer, the present wait, vkQueuePresentKHR) and, with VK_KHR_present_wait, when each present
+is seen shown (vkWaitForPresentKHR with timeout 0 at the next presents: within 1 / 2 / 3+ presents, not seen); OpenGL: the canvas's swap
+only. The swapchain's line at its creation (Cemu's log and the probe's: the VSync setting, CEMU_SMASH4_VSYNC, the present mode, images,
+present wait, the queue limit, fullscreen, the pacing source). CEMU_SMASH4_VSYNC=immediate / mailbox / fifo picks the Vulkan present mode
+in SwapchainInfoVk::ChoosePresentMode (fifo with Cemu's queue limit 1; the surface's lack of it logged, Cemu's own then); the game's pacing
+stays the VSync setting's. "Draw right after the logic" (shifting the scene render's phase) isn't done: a later experiment. (3) The auto
+delay decided on GekkoNet's round trips sampled from the session's start (each new measure or every 600 ms), at the first boundary from
+battle frame 180 with 5 or more, else at 200 with what there is, on their median (Orca's rule, margin 1.75 and 0139's settings unchanged);
+the samples logged. Tests: cemu/tests/net_mapping_test.cpp (TestLocalMirror against GekkoNet's InputBuffer, TestLateInput on / count,
+TestLateBadSideChannel, TestLateSimSameDelay) and rollback_store_test.cpp (TestGame0143: on / count at the same delay, press-to-use D
+against D + 1, the same records and final G on both sides, the tape side's records the same frames in both modes and the live side's a
+frame earlier, run 86's N10B draw path, the recording played back, a mix refused at the hello; TestNetSettings: CEMU_SMASH4_NET_LATE, the
+delay 0 -> 1, the hello, CEMU_SMASH4_VSYNC, the decision's samples) with their scripts. cemu/README.md "0143", docs/rollback-phase3.md "Run
+87".
+
+diff --git a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+index f1556f8..3962b5a 100644
+--- a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+@@ -1,4 +1,5 @@
+ #include "Cafe/HW/Latte/ISA/RegDefines.h"
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0143: the display path
+ 
+ #include "Cafe/HW/Latte/Core/Latte.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+@@ -679,6 +680,7 @@ void LatteRenderTarget_trackUpdates()
+ 
+ void LatteRenderTarget_itHLESwapScanBuffer()
+ {
++	Smash4Probe::OnLatteSwap(); // patch 0143: the guest's present reaches Latte's HLE swap
+ 	performanceMonitor.cycle[performanceMonitor.cycleIndex].frameCounter++;
+ 	if(LatteGPUState.frameCounter > 5)
+ 		performanceMonitor.gpuTime_frameTime.endMeasuring();
+diff --git a/src/Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.cpp b/src/Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.cpp
+index 2fafda3..486f666 100644
+--- a/src/Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.cpp
++++ b/src/Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.cpp
+@@ -1,5 +1,6 @@
+ #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
+ #include "WindowSystem.h"
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0143: the display path
+ 
+ #include "Cafe/HW/Latte/Core/LatteRingBuffer.h"
+ #include "Cafe/HW/Latte/Core/LatteDraw.h"
+@@ -502,7 +503,17 @@ void OpenGLRenderer::EnableDebugMode()
+ 
+ void OpenGLRenderer::SwapBuffers(bool swapTV, bool swapDRC)
+ {
++	// patch 0143: the canvas's swap timed (the Smash 4 probe active); when a frame is shown isn't measurable here
++	const bool rbDp = swapTV && Smash4Probe::DisplayProbeOn();
++	Smash4Probe::HostPresent rbHp;
++	rbHp.opengl = true;
++	rbHp.startNs = rbDp ? Smash4Probe::DisplayNowNs() : 0;
+ 	GLCanvas_SwapBuffers(swapTV, swapDRC);
++	if (rbDp)
++	{
++		rbHp.totalNs = Smash4Probe::DisplayNowNs() - rbHp.startNs;
++		Smash4Probe::OnHostPresent(rbHp);
++	}
+ 
+ 	if (swapTV)
+ 		cleanupAfterFrame();
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp
+index b27aae0..677e2e8 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp
+@@ -6,6 +6,9 @@
+ #include "Cafe/HW/Latte/Core/LatteTiming.h"
+ #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanAPI.h"
+ #include "Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h"
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0143: CEMU_SMASH4_VSYNC, the swapchain's line
++
++bool LatteTiming_IsUsingHostDrivenVSync(); // LatteTiming.cpp
+ 
+ SwapchainInfoVk::SwapchainInfoVk(bool mainWindow, Vector2i size) : mainWindow(mainWindow), m_desiredExtent(size)
+ {
+@@ -157,6 +160,25 @@ void SwapchainInfoVk::Create()
+ 	hasDefinedSwapchainImage = false;
+ 
+ 	m_queueDepth = 0;
++
++	// patch 0143: what the main window's swapchain is (Cemu's log, and the Smash 4 probe's display lines)
++	if (mainWindow)
++	{
++		const sint32 vs = (sint32)GetConfig().vsync.GetValue();
++		const int ov = Smash4Probe::VsyncOverride();
++		const auto modeName = [](VkPresentModeKHR m) {
++			return m == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" : m == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : m == VK_PRESENT_MODE_FIFO_KHR ? "fifo" :
++				m == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo relaxed" : "other";
++		};
++		const std::string line = fmt::format("Cemu's VSync setting {} ({}); CEMU_SMASH4_VSYNC {}; present mode {}; {} swapchain images; present wait {}; "
++			"frames queued at most {} ({}); {}; the emulated vsync from {}", vs, vs == 0 ? "off" : vs == 1 ? "double buffering" : vs == 2 ? "triple buffering" :
++			vs == 3 ? "match emulated display" : "?", ov == -1 ? "unset" : ov == -2 ? "not a choice (unset)" : ov == 0 ? "immediate" : ov == 1 ? "fifo" : "mailbox",
++			modeName(create_info.presentMode), image_count, VulkanRenderer::GetInstance()->HasPresentWait() ? "supported" : "not supported", m_maxQueued,
++			m_maxQueued == 0 ? "no limit" : "a present waits for the one before it to be shown", WindowSystem::IsFullScreen() ? "fullscreen" : "windowed",
++			LatteTiming_IsUsingHostDrivenVSync() ? "the host's vsync (Cemu's \"match emulated display\")" : "Cemu's own timer");
++		cemuLog_log(LogType::Force, "Smash 4 (0143): the swapchain: {}", line);
++		Smash4Probe::OnSwapchain(line);
++	}
+ }
+ 
+ void SwapchainInfoVk::Cleanup()
+@@ -341,6 +363,27 @@ VkPresentModeKHR SwapchainInfoVk::ChoosePresentMode(const std::vector<VkPresentM
+ {
+ 	m_maxQueued = 0;
+ 	const auto vsyncState = (VSync)GetConfig().vsync.GetValue();
++	// patch 0143: CEMU_SMASH4_VSYNC=immediate / fifo / mailbox: this present mode instead of Cemu's VSync setting's (fifo: Cemu's double
++	// buffering, a present waiting for the one before it; the others no limit), Cemu's own when the surface doesn't offer it (logged).
++	// Only the present mode: the game's pacing stays the setting's (Cemu's timer; "match emulated display": the display's vblank)
++	if (const int ov = Smash4Probe::VsyncOverride(); ov >= 0 || ov == -2)
++	{
++		const VkPresentModeKHR want = ov == 0 ? VK_PRESENT_MODE_IMMEDIATE_KHR : ov == 2 ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
++		if (ov == -2)
++			cemuLog_log(LogType::Force, "Smash 4 (0143): CEMU_SMASH4_VSYNC isn't immediate, fifo or mailbox: Cemu's VSync setting");
++		else if (std::find(modes.cbegin(), modes.cend(), want) != modes.cend())
++		{
++			m_maxQueued = ov == 1 ? 1 : 0;
++			if (vsyncState == VSync::SYNC_AND_LIMIT)
++				LatteTiming_EnableHostDrivenVSync();      // (the pacing unchanged: "match emulated display" still paces by the display's vblank)
++			cemuLog_log(LogType::Force, "Smash 4 (0143): CEMU_SMASH4_VSYNC={}: that present mode (Cemu's VSync setting {} not used)",
++				ov == 0 ? "immediate" : ov == 1 ? "fifo" : "mailbox", (sint32)vsyncState);
++			return want;
++		}
++		else
++			cemuLog_log(LogType::Force, "Smash 4 (0143): CEMU_SMASH4_VSYNC={}: the surface doesn't offer that present mode: Cemu's VSync setting {}",
++				ov == 0 ? "immediate" : "mailbox", (sint32)vsyncState);
++	}
+ 	if (vsyncState == VSync::MAILBOX)
+ 	{
+ 		if (std::find(modes.cbegin(), modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) != modes.cend())
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp
+index 0c61569..3cde291 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp
+@@ -30,6 +30,7 @@
+ #include "Cafe/Smash4/Smash4Probe.h" // patch 0129: the device-lost report, the checkpoints
+ 
+ #include <cstdint>
++#include <deque> // patch 0143
+ #include <glslang/Public/ShaderLang.h>
+ 
+ #ifndef VK_API_VERSION_MAJOR
+@@ -3146,10 +3147,27 @@ bool VulkanRenderer::UpdateSwapchainProperties(bool mainWindow)
+ 	return true;
+ }
+ 
++// patch 0143: the presents not seen shown yet (their present ids) on the main window's swapchain
++static std::deque<uint64> s_rbPresentIds;
++static VkSwapchainKHR s_rbPresentChain = VK_NULL_HANDLE;
++
+ void VulkanRenderer::SwapBuffer(bool mainWindow)
+ {
++	// patch 0143: the display path measured (the Smash 4 probe active): the parts' times, when each present is seen shown
++	const bool rbDp = mainWindow && Smash4Probe::DisplayProbeOn();
++	Smash4Probe::HostPresent rbHp;
++	sint64 rbT = rbDp ? Smash4Probe::DisplayNowNs() : 0;
++	rbHp.startNs = rbT;
++	const auto rbLap = [&](sint64& into) {
++		if (!rbDp)
++			return;
++		const sint64 n = Smash4Probe::DisplayNowNs();
++		into += n - rbT;
++		rbT = n;
++	};
+ 	if(!AcquireNextSwapchainImage(mainWindow))
+ 		return;
++	rbLap(rbHp.acquireNs);
+ 
+ 	auto& chainInfo = GetChainInfo(mainWindow);
+ 
+@@ -3167,11 +3185,15 @@ void VulkanRenderer::SwapBuffer(bool mainWindow)
+ 
+ 	cemu_assert_debug(m_numSubmittedCmdBuffers > 0);
+ 
++	if (rbDp)
++		rbT = Smash4Probe::DisplayNowNs();          // (the clear and the submit aside)
+ 	// wait for the previous frame to finish rendering
+ 	WaitCommandBufferFinished(m_commandBufferIDOfPrevFrame);
+ 	m_commandBufferIDOfPrevFrame = currentFrameCmdBufferID;
++	rbLap(rbHp.cmdWaitNs);
+ 
+ 	chainInfo.WaitAvailableFence();
++	rbLap(rbHp.acquireNs);                          // (the acquire's fence)
+ 
+ 	VkPresentIdKHR presentId = {};
+ 
+@@ -3186,7 +3208,9 @@ void VulkanRenderer::SwapBuffer(bool mainWindow)
+ 
+ 	// if present_wait is available and enabled, add frame markers to present requests
+ 	// and limit the number of queued present operations
+-	if (m_featureControl.deviceExtensions.present_wait && chainInfo.m_maxQueued > 0)
++	// (patch 0143: the markers also with no limit while the display path is measured)
++	const bool rbIds = m_featureControl.deviceExtensions.present_wait && (chainInfo.m_maxQueued > 0 || rbDp);
++	if (rbIds)
+ 	{
+ 		presentId.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+ 		presentId.swapchainCount = 1;
+@@ -3194,15 +3218,53 @@ void VulkanRenderer::SwapBuffer(bool mainWindow)
+ 
+ 		presentInfo.pNext = &presentId;
+ 
+-		if(chainInfo.m_queueDepth >= chainInfo.m_maxQueued)
++		if(chainInfo.m_maxQueued > 0 && chainInfo.m_queueDepth >= chainInfo.m_maxQueued)
+ 		{
+ 			uint64 waitFrameId = chainInfo.m_presentId - chainInfo.m_queueDepth;
+ 			vkWaitForPresentKHR(m_logicalDevice, chainInfo.m_swapchain, waitFrameId, 40'000'000);
+ 			chainInfo.m_queueDepth--;
+ 		}
+ 	}
++	rbLap(rbHp.presentWaitNs);
++	if (rbDp && rbIds)
++	{
++		// patch 0143: the earlier presents shown by now (timeout 0: nothing waits), by how many presents were queued after each
++		rbHp.shownMeasured = true;
++		if (s_rbPresentChain != chainInfo.m_swapchain)
++		{
++			rbHp.neverSeen += (uint32)s_rbPresentIds.size();
++			s_rbPresentIds.clear();
++			s_rbPresentChain = chainInfo.m_swapchain;
++		}
++		while (!s_rbPresentIds.empty())
++		{
++			const uint64 id = s_rbPresentIds.front();
++			const VkResult w = vkWaitForPresentKHR(m_logicalDevice, chainInfo.m_swapchain, id, 0);
++			if (w == VK_TIMEOUT)
++				break;
++			if (w != VK_SUCCESS)
++			{
++				rbHp.neverSeen += (uint32)s_rbPresentIds.size();
++				s_rbPresentIds.clear();
++				break;
++			}
++			const uint64 d = chainInfo.m_presentId - id;
++			rbHp.shown[d <= 1 ? 0 : d == 2 ? 1 : 2]++;
++			s_rbPresentIds.pop_front();
++		}
++		while (s_rbPresentIds.size() >= 8)
++		{
++			rbHp.neverSeen++;
++			s_rbPresentIds.pop_front();
++		}
++		rbT = Smash4Probe::DisplayNowNs();          // (the polls aside)
++	}
++	const uint64 rbThisId = chainInfo.m_presentId;
+ 
+ 	VkResult result = vkQueuePresentKHR(m_presentQueue, &presentInfo);
++	rbLap(rbHp.queuePresentNs);
++	if (rbDp && rbIds && result >= 0)
++		s_rbPresentIds.push_back(rbThisId);
+ 	if (result < 0 && result != VK_ERROR_OUT_OF_DATE_KHR)
+ 	{
+ 		throw std::runtime_error(fmt::format("Failed to present image: {}", result));
+@@ -3219,6 +3281,11 @@ void VulkanRenderer::SwapBuffer(bool mainWindow)
+ 	chainInfo.hasDefinedSwapchainImage = false;
+ 
+ 	chainInfo.swapchainImageIndex = -1;
++	if (rbDp)
++	{
++		rbHp.totalNs = Smash4Probe::DisplayNowNs() - rbHp.startNs;
++		Smash4Probe::OnHostPresent(rbHp);             // patch 0143
++	}
+ }
+ 
+ void VulkanRenderer::Flush(bool waitIdle)
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h
+index 224d8df..9c0573c 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.h
+@@ -964,6 +964,7 @@ public:
+ 	bool IsDebugMarkersEnabled() const { return m_featureControl.usingDebugMarkerTool; }
+ 	bool IsTracingToolEnabled() const { return m_featureControl.usingTracingTool; }
+ 	bool UseAttachmentFeedbackLoop() const { return m_featureControl.deviceExtensions.attachment_feedback_loop_dynamic_state; }
++	bool HasPresentWait() const { return m_featureControl.deviceExtensions.present_wait; } // patch 0143
+ 
+ private:
+ 
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 4a7a80f..3dc102c 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -66,6 +66,152 @@ namespace Smash4Net
+ 		}
+ 	}
+ 
++	const char* LateName(Late l)
++	{
++		return l == Late::On ? "on" : l == Late::Count ? "count" : "off";
++	}
++
++	bool ParseLate(const std::string& text, Late& out)
++	{
++		std::string t;
++		for (char c : text)
++			t += (char)tolower((unsigned char)c);
++		if (t == "on" || t == "1")
++			out = Late::On;
++		else if (t == "count")
++			out = Late::Count;
++		else if (t == "off" || t == "0")
++			out = Late::Off;
++		else
++			return false;
++		return true;
++	}
++
++	// ---- 0143: GekkoNet's local input buffer replayed (input.cpp, InputBuffer::AddLocalInput / AddInput / SetDelay) ----
++	void LocalInputMirror::Init(uint32_t delay, uint32_t inputSize)
++	{
++		m_size = inputSize;
++		m_delay = delay & 0xFF;                       // (GekkoNet's delay is a u8)
++		m_last = -1;
++		m_frame.assign(SLOTS, -1);
++		m_rec.assign((size_t)SLOTS * inputSize, 0);
++	}
++
++	bool LocalInputMirror::Add(int frame, const uint8_t* input)
++	{
++		if (frame != m_last + 1 || m_frame.empty())
++			return false;                             // only the next frame in order
++		const size_t i = (size_t)frame % SLOTS;
++		m_frame[i] = frame;
++		memcpy(m_rec.data() + i * m_size, input, m_size);
++		m_last++;
++		return true;
++	}
++
++	int LocalInputMirror::AddLocal(int current, const uint8_t* input, std::vector<int>* taken)
++	{
++		if (m_frame.empty() || current < 0)
++			return -1;
++		if (m_frame[(size_t)current % SLOTS] == -1 && m_delay > 0)
++		{
++			const std::vector<uint8_t> zero(m_size, 0);
++			for (uint32_t i = 0; i < m_delay; i++)
++				if (Add((int)i, zero.data()) && taken)
++					taken->push_back((int)i);
++		}
++		const int f = current + (int)m_delay;
++		if (!Add(f, input))
++			return -1;
++		if (taken)
++			taken->push_back(f);
++		return f;
++	}
++
++	int LocalInputMirror::WouldLand(int current) const
++	{
++		if (m_frame.empty() || current < 0)
++			return -1;
++		int last = m_last;
++		if (m_frame[(size_t)current % SLOTS] == -1 && m_delay > 0)
++			for (uint32_t i = 0; i < m_delay; i++)
++				if ((int)i == last + 1)
++					last++;
++		const int f = current + (int)m_delay;
++		return f == last + 1 ? f : -1;
++	}
++
++	void LocalInputMirror::SetDelay(uint32_t delay, std::vector<int>* taken)
++	{
++		delay &= 0xFF;
++		if (m_last == -1 || m_delay == delay)
++		{
++			m_delay = delay;
++			return;
++		}
++		if (m_delay < delay)
++		{
++			// the new delay's frames, each the last record taken (GekkoNet: AddInput(last + i, prev) for i = 1 .. delay)
++			m_delay = delay;
++			const int last = m_last;
++			const std::vector<uint8_t> prev(m_rec.begin() + (size_t)((size_t)last % SLOTS) * m_size,
++				m_rec.begin() + (size_t)((size_t)last % SLOTS + 1) * m_size);
++			for (uint32_t i = 1; i <= m_delay; i++)
++				if (Add(last + (int)i, prev.data()) && taken)
++					taken->push_back(last + (int)i);
++			return;
++		}
++		m_delay = delay;                              // lowered: the local inputs are left out until the frames catch up
++	}
++
++	bool LocalInputMirror::Get(int frame, uint8_t* out) const
++	{
++		if (m_frame.empty() || frame < 0 || frame > m_last || m_frame[(size_t)frame % SLOTS] != frame)
++			return false;
++		memcpy(out, m_rec.data() + ((size_t)frame % SLOTS) * m_size, m_size);
++		return true;
++	}
++
++	std::vector<uint8_t> SideEncode(int first, const std::vector<SideRec>& recs)
++	{
++		std::vector<uint8_t> d(5);
++		for (int i = 0; i < 4; i++)
++			d[i] = (uint8_t)((uint32_t)first >> (8 * i));
++		d[4] = (uint8_t)std::min<size_t>(recs.size(), 4);
++		for (size_t i = 0; i < d[4]; i++)
++			d.insert(d.end(), recs[i].begin(), recs[i].end());
++		return d;
++	}
++
++	bool SideDecode(const uint8_t* d, size_t n, int& first, std::vector<SideRec>& recs)
++	{
++		recs.clear();
++		if (n < 5 || d[4] < 1 || d[4] > 4 || n != 5 + (size_t)d[4] * PAD_RECORD_SIZE)
++			return false;
++		uint32_t f = 0;
++		for (int i = 0; i < 4; i++)
++			f |= (uint32_t)d[i] << (8 * i);
++		first = (int)f;
++		if (first < 0)
++			return false;
++		for (size_t i = 0; i < d[4]; i++)
++		{
++			SideRec r;
++			memcpy(r.data(), d + 5 + i * PAD_RECORD_SIZE, PAD_RECORD_SIZE);
++			recs.push_back(r);
++		}
++		return true;
++	}
++
++	float MedianMs(std::vector<float> s)
++	{
++		s.erase(std::remove_if(s.begin(), s.end(), [](float v) { return !(v > 0.f); }), s.end());
++		if (s.empty())
++			return 0.f;
++		std::sort(s.begin(), s.end());
++		const size_t n = s.size();
++		return n % 2 ? s[n / 2] : (s[n / 2 - 1] + s[n / 2]) / 2.f;
++	}
++
+ 	static std::string Fmt(const char* f, ...)
+ 	{
+ 		char buf[1024];
+@@ -489,23 +635,38 @@ namespace Smash4Net
+ 		uint64_t helloSent = 0, descSent = 0;
+ 		std::chrono::steady_clock::time_point lastHello{}, lastDesc{};
+ 		std::vector<Packet> queue;                  // GekkoNet's datagrams not taken yet
++		// 0143: the side channel: a datagram waiting for GekkoNet's next one (the simulated link), the other side's records by frame
++		std::vector<uint8_t> armed;
++		bool isArmed = false;
++		std::map<int, SideRec> side;
+ 
+ 		void RawSend(const uint8_t* d, size_t n)
+ 		{
+ 			sendto(sock, (const char*)d, (int)n, 0, (const sockaddr*)&peer, sizeof(peer));
+ 		}
+ 
+-		void SendNow(const uint8_t* d, size_t n)
++		// withSide: GekkoNet's datagram; a side channel datagram waiting goes with it (the same drop, the same delay)
++		void SendNow(const uint8_t* d, size_t n, bool withSide = false)
+ 		{
++			const bool carry = withSide && isArmed;
++			if (carry)
++			{
++				isArmed = false;
++				st.sideWithGekko++;
++			}
+ 			if (!sim.On())
+ 			{
+ 				RawSend(d, n);
++				if (carry)
++					RawSend(armed.data(), armed.size());
+ 				return;
+ 			}
+ 			std::unique_lock<std::mutex> l(mu);
+ 			if (sim.lossPct > 0 && std::uniform_real_distribution<double>(0, 100)(rng) < sim.lossPct)
+ 			{
+ 				st.simDropped++;
++				if (carry)
++					st.sideDropped++;
+ 				return;
+ 			}
+ 			int64_t ms = sim.latencyMs;
+@@ -513,9 +674,28 @@ namespace Smash4Net
+ 				ms += std::uniform_int_distribution<int64_t>(-(int64_t)sim.jitterMs, (int64_t)sim.jitterMs)(rng);
+ 			const auto t = std::chrono::steady_clock::now() + std::chrono::microseconds(std::max<int64_t>(ms, 0) * 1000);
+ 			due.emplace(t, std::vector<uint8_t>(d, d + n));
++			if (carry)
++				due.emplace(t, armed);                 // (after GekkoNet's: the same time, in the order sent)
+ 			cv.notify_one();
+ 		}
+ 
++		void OnSide(const std::string& text)
++		{
++			int first = 0;
++			std::vector<SideRec> recs;
++			if (!SideDecode((const uint8_t*)text.data(), text.size(), first, recs))
++			{
++				st.sideBad++;
++				return;
++			}
++			st.sideReceived++;
++			st.sideRecords += recs.size();
++			for (size_t i = 0; i < recs.size(); i++)
++				side[first + (int)i] = recs[i];
++			while (!side.empty() && side.begin()->first + 64 < side.rbegin()->first)
++				side.erase(side.begin());
++		}
++
+ 		void SenderLoop()
+ 		{
+ 			std::unique_lock<std::mutex> l(mu);
+@@ -553,6 +733,11 @@ namespace Smash4Net
+ 
+ 		void OnControl(char type, const std::string& text)
+ 		{
++			if (type == 'L')
++			{
++				OnSide(text);                          // 0143: the side channel (unacknowledged; not a control message's count)
++				return;
++			}
+ 			st.controlReceived++;
+ 			switch (type)
+ 			{
+@@ -784,7 +969,49 @@ namespace Smash4Net
+ 		if (m->sock == BAD_SOCK)
+ 			return;
+ 		m->st.sent++;
+-		m->SendNow(data, len);
++		m->SendNow(data, len, true);
++	}
++
++	void Link::SendSide(const uint8_t* data, size_t len)
++	{
++		if (m->sock == BAD_SOCK)
++			return;
++		m->st.sideSent++;
++		std::vector<uint8_t> d(CTL_MAGIC, CTL_MAGIC + 4);
++		d.push_back((uint8_t)'L');
++		d.insert(d.end(), data, data + len);
++		if (!m->sim.On())
++		{
++			m->RawSend(d.data(), d.size());
++			return;
++		}
++		if (m->isArmed)
++			FlushSide();                               // (one waiting at most)
++		m->armed = std::move(d);
++		m->isArmed = true;
++	}
++
++	void Link::FlushSide()
++	{
++		if (!m->isArmed)
++			return;
++		m->isArmed = false;
++		m->st.sideOwnDraw++;
++		m->SendNow(m->armed.data(), m->armed.size());
++	}
++
++	void Link::Poll()
++	{
++		m->Drain();
++	}
++
++	bool Link::SideRecord(int frame, uint8_t* rec) const
++	{
++		auto it = m->side.find(frame);
++		if (it == m->side.end())
++			return false;
++		memcpy(rec, it->second.data(), PAD_RECORD_SIZE);
++		return true;
+ 	}
+ 
+ 	std::vector<Link::Packet> Link::Receive()
+@@ -933,7 +1160,7 @@ namespace Smash4Net
+ 			}
+ 			m_local = host ? 0 : 1;
+ 			m_remote = host ? 1 : 0;
+-			gekko_set_local_delay(m_s, m_local, (unsigned char)cfg.delay);
++			gekko_set_local_delay(m_s, m_local, (unsigned char)GekkoDelay(cfg.delay, cfg.late)); // 0143: d - 1 with the late input
+ 			gekko_set_disconnect_timeout(m_s, cfg.stallTimeoutMs);
+ 			m_recording = gekko_start_recording(m_s, false, false) && gekko_record_checksums(m_s, 1);
+ 			if (m_recording && !userData.empty())
+@@ -959,6 +1186,7 @@ namespace Smash4Net
+ 			LinkScope ls(m_link);
+ 			int n = 0;
+ 			GekkoGameEvent** ev = gekko_update_session(m_s, &n);
++			m_eventsRead = 0;                          // 0143: the update reset GekkoNet's session events
+ 			std::vector<Event> out;
+ 			out.reserve(n);
+ 			for (int i = 0; i < n; i++)
+@@ -1000,7 +1228,10 @@ namespace Smash4Net
+ 			int n = 0;
+ 			GekkoSessionEvent** ev = gekko_session_events(m_s, &n);
+ 			std::vector<SessionEvent> out;
+-			for (int i = 0; i < n; i++)
++			// 0143: GekkoNet keeps a poll's events until its next update resets them: the ones read already aren't given again
++			const int from = m_eventsRead <= n ? m_eventsRead : 0;
++			m_eventsRead = n;
++			for (int i = from; i < n; i++)
+ 			{
+ 				SessionEvent e;
+ 				switch (ev[i]->type)
+@@ -1067,6 +1298,15 @@ namespace Smash4Net
+ 			return ns.avg_ping > 0.f;
+ 		}
+ 
++		float LastPing() override
++		{
++			if (!IsPeer(m_cfg.kind))
++				return 0.f;
++			GekkoNetworkStats ns{};
++			gekko_network_stats(m_s, m_remote, &ns);
++			return ns.avg_ping > 0.f ? (float)ns.last_ping : 0.f;
++		}
++
+ 		float FramesAhead() override { return IsPeer(m_cfg.kind) ? gekko_frames_ahead(m_s) : 0.f; }
+ 
+ 		std::vector<uint8_t> StopRecording() override
+@@ -1116,6 +1356,7 @@ namespace Smash4Net
+ 		std::vector<int> m_handles;
+ 		int m_local = 0, m_remote = 1;
+ 		bool m_recording = false, m_left = false;
++		int m_eventsRead = 0;                           // 0143: GekkoNet's session events given since its last update
+ 	};
+ 
+ 	// ---- 0129: a replay that mispredicts (run 71's N3 on one Cemu) ----
+@@ -1498,7 +1739,15 @@ namespace Smash4Net
+ 	bool Session::Start(const Config& cfg, Game* game, std::unique_ptr<Source> source)
+ 	{
+ 		m_cfg = cfg;
++		if (!IsPeer(cfg.kind))
++			m_cfg.late = Late::Off;                 // 0143: the late input is a game session's (a replay or a stress session: 0142's)
+ 		m_game = game;
++		m_mirror = LocalInputMirror();
++		m_lateChannel = false;
++		m_liveFrame = m_lateAddedIn = -1;
++		m_catches.clear();
++		m_held.clear();
++		m_lst = LateStats();
+ 		m_pending.clear();
+ 		m_st = Stats();
+ 		m_endWhy.clear();
+@@ -1532,7 +1781,7 @@ namespace Smash4Net
+ 		if (cfg.kind == Kind::Replay && !source)
+ 		{
+ 			std::string err, ud;
+-			source = MakeGekkoSource(cfg, err, nullptr, std::string(), &ud);
++			source = MakeGekkoSource(m_cfg, err, nullptr, std::string(), &ud);
+ 			if (!source)
+ 			{
+ 				game->Log("[net] the replay isn't played: " + err);
+@@ -1548,7 +1797,7 @@ namespace Smash4Net
+ 			}
+ 			// 0130: the build's own keys (the patch list, the compile time) apart: with replayAnyBuild they're let through (logged),
+ 			// everything else still has to agree
+-			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local" };
++			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late" };
+ 			const std::string bd = Compare(OnlyKeys(cfg.hello, ReplayBuildKeys()), OnlyKeys(m_hello[0], ReplayBuildKeys()));
+ 			const std::string hd = Compare(cfg.hello, m_hello[0], skip);
+ 			skip.insert(skip.end(), ReplayBuildKeys().begin(), ReplayBuildKeys().end());
+@@ -1585,7 +1834,7 @@ namespace Smash4Net
+ 		if (!source)
+ 		{
+ 			std::string err;
+-			source = MakeGekkoSource(cfg, err);
++			source = MakeGekkoSource(m_cfg, err);
+ 			if (!source)
+ 			{
+ 				game->Log("[net] GekkoNet session not started: " + err);
+@@ -1594,6 +1843,7 @@ namespace Smash4Net
+ 		}
+ 		m_src = std::move(source);
+ 		m_active = true;
++		InitLate();
+ 		if (IsGame(cfg.kind))
+ 			game->Agreed(cfg.hello, cfg.hello);     // a test's source
+ 		return true;
+@@ -1656,9 +1906,13 @@ namespace Smash4Net
+ 		if (m_window != m_cfg.window)
+ 			m_src->SetWindow(m_window);
+ 		m_agreeing = false;
++		InitLate();
+ 		m_game->Log(Fmt("[net] agreed with the other side (%s) in %llu ms: GekkoNet's game session, this side port %d of 2, input delay %u, window %u "
+ 			"(%u in force from GekkoNet's first frame%s); the simulated link %s", m_link->PeerAddr().c_str(), (unsigned long long)m_st.agreeMs, host ? 1 : 2,
+ 			m_cfg.delay, m_cfg.window, m_window, m_window != m_cfg.window ? ", asked for before the agreement" : "", m_cfg.sim.Text().c_str()));
++		m_game->Log(Fmt("[net] 0143: the late input %s: press-to-use %u, GekkoNet's local delay %u (%s)", LateName(m_cfg.late), m_cfg.delay,
++			GekkoLocalDelay(), m_cfg.late == Late::On ? "the local record added at the game's read in the step, a frame after the boundary" :
++			m_cfg.late == Late::Count ? "added at the boundary as 0142; the side channel counts what would have been caught" : "added at the boundary as 0142"));
+ 		m_game->Agreed(m_hello[0], m_hello[1]);
+ 		return Result::Live;
+ 	}
+@@ -1721,11 +1975,14 @@ namespace Smash4Net
+ 		const auto t0 = std::chrono::steady_clock::now();
+ 		auto lastWait = t0, lastLog = t0;
+ 		bool stalled = false;
++		m_liveFrame = -1;
+ 		while (true)
+ 		{
+-			m_src->AddLocalInput(localInput);
++			LocalAdd(k + 1, localInput, false);        // (GekkoNet's current frame: k + 1)
+ 			const std::vector<Event> events = m_src->Update();
+ 			m_st.updates++;
++			if (m_link)
++				m_link->FlushSide();                   // 0143: a side datagram GekkoNet's update sent nothing with
+ 			if (!SessionEvents(k, t0))
+ 				return Result::Ended;
+ 			Plan p = MakePlan(k, events);
+@@ -1756,35 +2013,25 @@ namespace Smash4Net
+ 					End(Fmt("the load of frame %d has no token", p.loadFrame));
+ 					return Result::Ended;
+ 				}
+-				m_st.loads++;
+-				m_st.rollingFrames += p.rolling.size();
+-				m_st.maxRolling = std::max<uint32_t>(m_st.maxRolling, (uint32_t)p.rolling.size());
+-				const bool done = m_game->Correct(p.loadFrame, p.loadToken, p.rolling);
+-				if (!m_active)
+-					return Result::Ended;                  // the game ended it (a token that isn't its save)
+-				if (!done)
++				LateRolling(p.rolling);
++				if (m_cfg.late == Late::On && !p.rolling.empty() && m_game->RanWith(p.loadFrame, p.rolling))
+ 				{
+-					// declined: the frames stay as they ran, their held saves answer
+-					m_st.declined++;
+-					m_st.declinedFrames += p.rolling.size();
+-					for (const FrameInput& in : p.rolling)
+-					{
+-						Token t;
+-						uint32_t cs = 0;
+-						if (!m_game->HeldSave(in.frame, t, cs))
+-						{
+-							End(Fmt("a declined correction's frame %d isn't held", in.frame));
+-							return Result::Ended;
+-						}
+-						FrameSaved(in.frame, t, cs);
+-					}
++					// 0143: every re-run frame already ran with these inputs (a late catch): nothing to re-run; their held saves answer
++					m_lst.noopLoads++;
++					m_lst.noopFrames += p.rolling.size();
++					m_game->AlreadyRan(p.loadFrame, p.rolling);
++					if (!AnswerHeldFrames(p.rolling, "an already-run load's"))
++						return Result::Ended;
+ 				}
+-				else if (!p.live)
+-					return Result::AfterBatch;             // the batch first; the boundary is asked again after it
++				else if (!Correction(p))
++					return m_active ? Result::AfterBatch : Result::Ended;
+ 			}
++			if (!LateCheck(k))
++				return Result::Ended;
+ 			if (p.live)
+ 			{
+ 				m_st.liveFrames++;
++				m_liveFrame = p.liveIn.frame;              // 0143: the late add's frame (in its step)
+ 				m_game->Live(p.liveIn);
+ 				if (stalled)
+ 					m_st.stallMs += (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+@@ -1824,10 +2071,34 @@ namespace Smash4Net
+ 		}
+ 	}
+ 
+-	// GekkoNet's session events since the last update or poll; false: the session ended
++	// a load the game corrects or declines: true when the boundary goes on (declined: the held saves answered; made with a live frame after
++	// it); false: the batch first (or the session ended)
++	bool Session::Correction(const Plan& p)
++	{
++		m_st.loads++;
++		m_st.rollingFrames += p.rolling.size();
++		m_st.maxRolling = std::max<uint32_t>(m_st.maxRolling, (uint32_t)p.rolling.size());
++		const bool done = m_game->Correct(p.loadFrame, p.loadToken, p.rolling);
++		if (!m_active)
++			return false;                              // the game ended it (a token that isn't its save)
++		if (!done)
++		{
++			// declined: the frames stay as they ran, their held saves answer
++			m_st.declined++;
++			m_st.declinedFrames += p.rolling.size();
++			return AnswerHeldFrames(p.rolling, "a declined correction's");
++		}
++		return p.live;                                 // (no live frame: the batch first; the boundary is asked again after it)
++	}
++
++	// GekkoNet's session events since the last update or poll (0143: and those a poll in the step kept); false: the session ended
+ 	bool Session::SessionEvents(int k, std::chrono::steady_clock::time_point t0)
+ 	{
++		std::vector<SessionEvent> events;
++		events.swap(m_held);
+ 		for (const SessionEvent& se : m_src->SessionEvents())
++			events.push_back(se);
++		for (const SessionEvent& se : events)
+ 			if (se.type == SessionEvent::Desync)
+ 			{
+ 				m_game->Desync(se.frame, se.local, se.remote);
+@@ -1884,15 +2155,201 @@ namespace Smash4Net
+ 	{
+ 		if (!m_active || !m_started || !m_src || !IsPeer(m_cfg.kind) || d <= m_cfg.delay || d > 8)
+ 			return false;
+-		m_src->SetLocalDelay(d);
++		const uint32_t g = GekkoDelay(d, m_cfg.late);  // 0143: GekkoNet's local delay (d - 1 with the late input)
++		m_src->SetLocalDelay(g);
++		std::vector<int> taken;
++		m_mirror.SetDelay(g, &taken);
+ 		m_cfg.delay = d;
++		SideSend(taken);                               // (the repeats are records GekkoNet sends too)
+ 		return true;
+ 	}
+ 
+-	bool Session::Ping(float& avgMs, float& jitterMs)
++	bool Session::Ping(float& avgMs, float& jitterMs, float* lastMs)
+ 	{
+ 		avgMs = jitterMs = 0.f;
+-		return m_active && m_src && IsPeer(m_cfg.kind) && m_src->Ping(avgMs, jitterMs);
++		if (lastMs)
++			*lastMs = 0.f;
++		if (!m_active || !m_src || !IsPeer(m_cfg.kind) || !m_src->Ping(avgMs, jitterMs))
++			return false;
++		if (lastMs)
++			*lastMs = m_src->LastPing();
++		return true;
++	}
++
++	// ---- 0143: the late input ----
++	void Session::InitLate()
++	{
++		if (IsPeer(m_cfg.kind))
++			m_mirror.Init(GekkoLocalDelay(), m_cfg.inputSize);
++	}
++
++	int Session::LocalAdd(int current, const uint8_t* input, bool late)
++	{
++		std::vector<int> taken;
++		const int f = m_mirror.AddLocal(current, input, &taken);
++		m_src->AddLocalInput(input);
++		if (late)
++			(f >= 0 ? m_lst.addsRead : m_lst.addsReadLeft)++;
++		else if (f >= 0)
++			m_lst.addsBoundary++;
++		SideSend(taken);
++		return f;
++	}
++
++	void Session::SideSend(const std::vector<int>& taken)
++	{
++		if (taken.empty() || !m_lateChannel || m_cfg.late == Late::Off || !m_link || m_cfg.inputSize != PAD_RECORD_SIZE)
++			return;
++		const int last = m_mirror.Last();
++		int first = std::max(0, last - 3);
++		std::vector<SideRec> recs;
++		for (int f = first; f <= last; f++)
++		{
++			SideRec r{};
++			if (!m_mirror.Get(f, r.data()))
++			{
++				recs.clear();
++				first = f + 1;
++				continue;
++			}
++			if (m_cfg.sideCorruptFrom >= 0 && f >= m_cfg.sideCorruptFrom)
++				r[8] ^= 0x5A;                          // (tests: a lie)
++			recs.push_back(r);
++		}
++		if (recs.empty())
++			return;
++		const std::vector<uint8_t> d = SideEncode(first, recs);
++		m_link->SendSide(d.data(), d.size());
++		m_lst.sideSent++;
++	}
++
++	void Session::HoldEvents()
++	{
++		for (const SessionEvent& se : m_src->SessionEvents())
++		{
++			m_held.push_back(se);
++			m_lst.heldEvents++;
++		}
++	}
++
++	int Session::AddLocalLate(const uint8_t* input)
++	{
++		if (!m_active || !m_src || m_cfg.late != Late::On || m_liveFrame < 0 || m_lateAddedIn == m_liveFrame)
++			return -1;
++		m_lateAddedIn = m_liveFrame;
++		const int f = LocalAdd(m_liveFrame + 1, input, true);   // (GekkoNet's current frame after the live advance)
++		m_src->Poll();                                 // the record goes out now (GekkoNet sends the unacknowledged inputs)
++		m_lst.polls++;
++		HoldEvents();
++		if (m_link)
++			m_link->FlushSide();
++		return f;
++	}
++
++	int Session::LocalLandsAt(int k) const
++	{
++		return m_mirror.WouldLand(k + 1);
++	}
++
++	bool Session::LateCatch(int f, uint8_t* both, CatchInfo* info)
++	{
++		if (info)
++			*info = CatchInfo();
++		if (!m_active || !m_src || !m_link || m_cfg.late == Late::Off || !m_lateChannel || f != m_liveFrame || m_cfg.inputSize != PAD_RECORD_SIZE)
++			return false;
++		if (m_cfg.late == Late::On)
++		{
++			m_src->Poll();                             // GekkoNet's datagrams taken (its own correction follows at the boundary)
++			m_lst.polls++;
++			HoldEvents();
++			m_link->FlushSide();
++		}
++		else
++			m_link->Poll();                            // Count: the socket read only (GekkoNet's datagrams queued for its next poll)
++		const int port = m_cfg.kind == Kind::Host ? 1 : 0;   // the other side's port (0: port 1)
++		m_lst.looked++;
++		SideRec rec{};
++		if (info)
++			info->port = port;
++		if (!m_link->SideRecord(f, rec.data()))
++		{
++			m_lst.sideMissing++;
++			return false;
++		}
++		uint8_t* half = both + (size_t)port * PAD_RECORD_SIZE;
++		const int diff = FirstDiff(half, rec.data(), PAD_RECORD_SIZE);
++		if (info)
++		{
++			info->had = true;
++			info->same = diff < 0;
++			info->firstDiff = diff;
++		}
++		if (diff < 0)
++		{
++			m_lst.sideSame++;
++			return false;
++		}
++		Catch& c = m_catches[f];
++		c.rec = rec;
++		c.port = port;
++		c.replaced = m_cfg.late == Late::On;
++		if (!c.replaced)
++		{
++			m_lst.wouldCatch++;
++			return false;
++		}
++		m_lst.catches++;
++		memcpy(half, rec.data(), PAD_RECORD_SIZE);
++		return true;
++	}
++
++	void Session::LateRolling(const std::vector<FrameInput>& rolling)
++	{
++		for (const FrameInput& in : rolling)
++		{
++			auto it = m_catches.find(in.frame);
++			if (it == m_catches.end())
++				continue;
++			const size_t at = (size_t)it->second.port * PAD_RECORD_SIZE;
++			const bool same = in.bytes.size() >= at + PAD_RECORD_SIZE && memcmp(in.bytes.data() + at, it->second.rec.data(), PAD_RECORD_SIZE) == 0;
++			(same ? m_lst.confirmed : m_lst.differed)++;
++			m_catches.erase(it);
++		}
++	}
++
++	bool Session::LateCheck(int k)
++	{
++		while (!m_catches.empty() && m_catches.begin()->first + (int)m_cfg.window + 2 <= k)
++		{
++			const int f = m_catches.begin()->first;
++			const Catch c = m_catches.begin()->second;
++			m_catches.erase(m_catches.begin());
++			m_lst.unconfirmed++;
++			if (!c.replaced)
++				continue;                              // (Count: counted only)
++			const std::string why = Fmt("port %d's record of frame %d came on the side channel and no GekkoNet load re-ran the frame by frame %d "
++				"(the window %u + 2): GekkoNet never had that record (the side channel's record is wrong)", c.port + 1, f, k, m_cfg.window);
++			m_game->LateUnconfirmed(f, c.port, why);
++			End("0143: a late catch GekkoNet never confirmed: " + why);
++			return false;
++		}
++		return true;
++	}
++
++	bool Session::AnswerHeldFrames(const std::vector<FrameInput>& frames, const char* what)
++	{
++		for (const FrameInput& in : frames)
++		{
++			Token t;
++			uint32_t cs = 0;
++			if (!m_game->HeldSave(in.frame, t, cs))
++			{
++				End(Fmt("%s frame %d isn't held", what, in.frame));
++				return false;
++			}
++			FrameSaved(in.frame, t, cs);
++		}
++		return true;
+ 	}
+ 
+ 	uint32_t AutoDelay(float avgRttMs, uint32_t lo, uint32_t hi, float margin)
+@@ -1930,6 +2387,18 @@ namespace Smash4Net
+ 		if (IsPeer(m_cfg.kind))
+ 			s += Fmt("; pacing: %llu frames stretched (%.1f ms in all), %llu held whole, frames ahead %.2f at most", (unsigned long long)m_st.paced,
+ 				m_st.paceUs / 1000.0, (unsigned long long)m_st.paceHolds, m_st.aheadMax);
++		if (m_cfg.late != Late::Off)
++		{
++			const LateStats& l = m_lst;
++			s += Fmt("; 0143 late input %s: adds at the read %llu (%llu left out), at the boundary %llu; polls in the step %llu (%llu session events kept); "
++				"frames looked at %llu: caught %llu, would have caught %llu, as predicted %llu, no side record %llu; caught then confirmed %llu, "
++				"re-run otherwise %llu, never confirmed %llu; no-op loads %llu (%llu frames); side datagrams %llu",
++				LateName(m_cfg.late), (unsigned long long)l.addsRead, (unsigned long long)l.addsReadLeft, (unsigned long long)l.addsBoundary,
++				(unsigned long long)l.polls, (unsigned long long)l.heldEvents, (unsigned long long)l.looked, (unsigned long long)l.catches,
++				(unsigned long long)l.wouldCatch, (unsigned long long)l.sideSame, (unsigned long long)l.sideMissing, (unsigned long long)l.confirmed,
++				(unsigned long long)l.differed, (unsigned long long)l.unconfirmed, (unsigned long long)l.noopLoads, (unsigned long long)l.noopFrames,
++				(unsigned long long)l.sideSent);
++		}
+ 		if (m_src)
+ 			s += "; " + m_src->StatsText();
+ 		return s;
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index f523b8e..e8e499a 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -32,6 +32,17 @@
+ // and refuses any difference; Config::replayAnyBuild (CEMU_SMASH4_NET_REPLAY_BUILD=any) lets the build's own keys through
+ // (REPLAY_BUILD_KEYS: the patch list and the compile time), logged; the protocol, GekkoNet's commit, the game's hashes, the window,
+ // the input size, the seeds and the match still have to agree, and every frame is still checked against the recording.
++// 0143 (run 87, "less delay"): the local input taken at the game's own read (Late::On). GekkoNet fixed a frame's inputs at the
++// boundary before the step that reads the pad, so a press read in frame P was used at P + D + 1. Now GekkoNet's local delay is
++// D - 1 (GekkoDelay) and the record is added (and sent) at the read in step P, when GekkoNet's current frame is P + 1: it lands at
++// P + D. LocalInputMirror replays GekkoNet's InputBuffer rules for the local player (which frame an add lands at, the fillers, a
++// raised delay's repeats), so the side knows the records GekkoNet sends; those are also sent on the link's side channel (a control
++// datagram, the last 4 frames, unacknowledged) and read at the scene step before each live frame (LateCatch): the other port's
++// record of the frame, when it differs from what GekkoNet predicted at the boundary, replaces it before the step reads it. GekkoNet's
++// own correction comes later with the same inputs: Game::RanWith says the frames already ran with them, no batch (a "no-op load").
++// A replaced frame no load covers within the window + 2 frames means the side channel lied: the session ends (a desync). Late::Count
++// is 0142's behaviour (the add at the boundary, nothing replaced) with the side channel counting what would have been caught.
++#include <array>
+ #include <chrono>
+ #include <cstdint>
+ #include <functional>
+@@ -58,6 +69,12 @@ namespace Smash4Net
+ 	};
+ 
+ 	enum class Kind { Off, Stress, Host, Join, Replay };
++	// 0143: the late input (CEMU_SMASH4_NET_LATE): On, Count (0142's input path, the side channel counting), Off (0142 exactly)
++	enum class Late { Off, Count, On };
++	const char* LateName(Late l);
++	bool ParseLate(const std::string& text, Late& out);
++	// GekkoNet's local delay for an input delay (press-to-use) d: d - 1 with the late input (the add a frame later), else d
++	inline uint32_t GekkoDelay(uint32_t d, Late l) { return l == Late::On ? (d ? d - 1 : 0) : d; }
+ 	const char* KindName(Kind k);
+ 	inline bool IsPeer(Kind k) { return k == Kind::Host || k == Kind::Join; }          // stage 2: two Cemus
+ 	inline bool IsGame(Kind k) { return IsPeer(k) || k == Kind::Replay; }               // the 32-byte pad records
+@@ -112,8 +129,45 @@ namespace Smash4Net
+ 		// refuses it (the default)
+ 		bool replayAnyBuild = false;
+ 		uint32_t lingerMs = 300;        // End(.., linger): GekkoNet polled that long before leaving (the other side's last inputs)
++		// 0143: the late input (Host / Join only; delay stays the press-to-use, GekkoNet gets GekkoDelay(delay, late))
++		Late late = Late::Off;
++		int sideCorruptFrom = -1;       // tests only: the side channel's records of frames from here sent with a byte flipped (a lie)
+ 	};
+ 
++	// 0143: GekkoNet's InputBuffer (input.cpp at the pinned commit) for the local player, replayed: an add at GekkoNet's current frame
++	// c lands at c + delay, only the next frame in order is taken (else left out); the first add (its slot never used) first fills
++	// frames 0 .. delay - 1 with zeros (fillers); a raised delay repeats the last record over the new delay's frames (so the next adds
++	// are left out until the frames catch up: 0137's "left out once"); a lowered one is only noted. The local buffer never predicts
++	class LocalInputMirror
++	{
++	public:
++		static constexpr uint32_t SLOTS = 128;      // InputBuffer::DEFAULT_BUFF_SIZE
++		void Init(uint32_t delay, uint32_t inputSize);
++		// GekkoNet's AddLocalInput at its current frame `current`: the frame the record landed at (-1: left out); `taken` gets every
++		// frame taken (the fillers too)
++		int AddLocal(int current, const uint8_t* input, std::vector<int>* taken = nullptr);
++		// where an add at `current` would land (-1: left out), nothing changed
++		int WouldLand(int current) const;
++		// GekkoNet's SetDelay; `taken`: the repeated frames
++		void SetDelay(uint32_t delay, std::vector<int>* taken = nullptr);
++		uint32_t Delay() const { return m_delay; }
++		int Last() const { return m_last; }          // the last frame taken (-1: none)
++		bool Get(int frame, uint8_t* out) const;     // the record taken for `frame` (false: none, or let go of)
++	private:
++		bool Add(int frame, const uint8_t* input);
++		uint32_t m_size = 0, m_delay = 0;
++		int m_last = -1;
++		std::vector<int> m_frame;
++		std::vector<uint8_t> m_rec;
++	};
++	// 0143: the side channel's datagram: the records of frames first .. first + n - 1 (n 1 - 4), PAD_RECORD_SIZE bytes each
++	using SideRec = std::array<uint8_t, 32>;
++	std::vector<uint8_t> SideEncode(int first, const std::vector<SideRec>& recs);
++	bool SideDecode(const uint8_t* d, size_t n, int& first, std::vector<SideRec>& recs);
++	// 0143: the auto delay's round trip from its samples (CEMU_SMASH4_NET_DELAY=auto, decided at about frame 180): their median (the
++	// mean of the two middle ones for an even count; 0 without samples)
++	float MedianMs(std::vector<float> samples);
++
+ 	// two "key=value" texts: "" when they agree, else every key that differs ("key: here X, there Y; ..."). Keys starting with
+ 	// '~' are information (shown when they differ, never refused); "role" must differ; "pad" must differ unless one is "none";
+ 	// keys in `skip` aren't compared
+@@ -208,6 +262,14 @@ namespace Smash4Net
+ 		virtual void Agreed(const std::string& port1Hello, const std::string& port2Hello) { (void)port1Hello; (void)port2Hello; }
+ 		// stage 2: the boundary is waiting (the barrier, a stall): every ~250 ms
+ 		virtual void Waiting(uint32_t ms) { (void)ms; }
++		// 0143 (Late::On): GekkoNet loads the state after frame f and re-runs `rolling`: true when every one of those frames last ran with
++		// exactly these inputs (a late catch put them in before GekkoNet had them): nothing is re-run, their held saves answer
++		virtual bool RanWith(int f, const std::vector<FrameInput>& rolling) { (void)f; (void)rolling; return false; }
++		// 0143: such a load, not made (logged: the LN line)
++		virtual void AlreadyRan(int f, const std::vector<FrameInput>& rolling) { (void)f; (void)rolling; }
++		// 0143: a frame whose other port's record a late catch replaced and no load covered in time (the side channel lied): the frames
++		// since ran on a record GekkoNet doesn't have; the session ends after this
++		virtual void LateUnconfirmed(int f, int port, const std::string& why) { (void)f; (void)port; (void)why; }
+ 	};
+ 
+ 	// one game event, as the mapping reads it (GekkoNet's, or a test's)
+@@ -267,6 +329,7 @@ namespace Smash4Net
+ 		// round trip GekkoNet measured with the other side (false: none yet)
+ 		virtual void SetLocalDelay(uint32_t) {}
+ 		virtual bool Ping(float&, float&) { return false; }
++		virtual float LastPing() { return 0.f; }    // 0143: GekkoNet's last round trip (0: none)
+ 	};
+ 	class Link;
+ 	// a GekkoNet session of the config's kind (nullptr and `error` when it can't be made); Host / Join send through `link`;
+@@ -278,6 +341,9 @@ namespace Smash4Net
+ 	struct LinkStats
+ 	{
+ 		uint64_t sent = 0, received = 0, simDropped = 0, controlSent = 0, controlReceived = 0, strangers = 0, queuedDropped = 0;
++		// 0143: the side channel: datagrams sent (with GekkoNet's next datagram's draw / on their own), dropped by the simulated link,
++		// received, the records they carried, datagrams that aren't one
++		uint64_t sideSent = 0, sideWithGekko = 0, sideOwnDraw = 0, sideDropped = 0, sideReceived = 0, sideRecords = 0, sideBad = 0;
+ 	};
+ 	class Link
+ 	{
+@@ -302,6 +368,12 @@ namespace Smash4Net
+ 		struct Packet { std::string from; std::vector<uint8_t> data; };
+ 		std::vector<Packet> Receive();
+ 		const LinkStats& Stats() const;
++		// 0143: the side channel. SendSide: at once without the simulated link; with it, with GekkoNet's next datagram (the same delay,
++		// dropped with it: the next Send), or on its own draw at FlushSide if GekkoNet sent none
++		void SendSide(const uint8_t* data, size_t len);
++		void FlushSide();
++		void Poll();                                // the socket read (control messages, the side channel; GekkoNet's datagrams queued)
++		bool SideRecord(int frame, uint8_t* rec) const; // the other side's record of `frame` as its side channel sent it
+ 	private:
+ 		struct Impl;
+ 		std::unique_ptr<Impl> m;
+@@ -317,6 +389,23 @@ namespace Smash4Net
+ 		float aheadMax = 0;
+ 	};
+ 
++	// 0143: the late input's counters (Session::GetLateStats)
++	struct LateStats
++	{
++		uint64_t addsRead = 0;          // added at the read (AddLocalLate) and taken
++		uint64_t addsReadLeft = 0;      // AddLocalLate calls GekkoNet left out (the frame was there already)
++		uint64_t addsBoundary = 0;      // added at the boundary and taken (the first add, the fillers, frames whose step read no pad)
++		uint64_t polls = 0, heldEvents = 0;          // GekkoNet polled outside its update; session events kept for the boundary
++		uint64_t catches = 0;           // On: the other port's record replaced before the step
++		uint64_t wouldCatch = 0;        // Count: the same, counted only
++		uint64_t looked = 0, sideMissing = 0, sideSame = 0;   // frames looked at; no side record there; the record as predicted
++		uint64_t confirmed = 0;         // a later load re-ran the frame with the record caught
++		uint64_t differed = 0;          // ... with another record (the batch corrected it)
++		uint64_t unconfirmed = 0;       // no load covered it within the window + 2 frames (On: the session ends)
++		uint64_t noopLoads = 0, noopFrames = 0;      // GekkoNet's loads whose frames already ran with their inputs (no batch)
++		uint64_t sideSent = 0;          // side channel datagrams handed to the link
++	};
++
+ 	class Session
+ 	{
+ 	public:
+@@ -335,8 +424,25 @@ namespace Smash4Net
+ 		void SetWindow(uint32_t w);
+ 		// 0137: the local input delay raised to d (a game session that has started; GekkoNet can't lower it cleanly); false: not done
+ 		bool RaiseLocalDelay(uint32_t d);
+-		// 0137: GekkoNet's average round trip and jitter with the other side, in ms (false: no measure yet)
+-		bool Ping(float& avgMs, float& jitterMs);
++		// 0137: GekkoNet's average round trip and jitter with the other side, in ms (false: no measure yet); 0143: its last one
++		bool Ping(float& avgMs, float& jitterMs, float* lastMs = nullptr);
++		// 0143 (Late::On): the local record added at the game's read in the step of the frame the last boundary made live (GekkoNet's
++		// current frame is that frame + 1), GekkoNet polled at once (the record sent): the session frame it landed at (-1: left out, or
++		// not now). The poll's session events are kept for the next boundary
++		int AddLocalLate(const uint8_t* input);
++		// 0143: where a local add would land at the boundary after frame k (GekkoNet's current frame k + 1); -1: left out
++		int LocalLandsAt(int k) const;
++		// 0143: the scene step before live session frame f: `both` its two records as the game has them. On: GekkoNet polled, the other
++		// port's side record replaces its half when it differs (true). Count: the link read only, counted
++		struct CatchInfo { int port = -1, firstDiff = -1; bool had = false, same = false; };
++		bool LateCatch(int f, uint8_t* both, CatchInfo* info = nullptr);
++		// 0143: the side channel sends from now (after the delay's decision + the window + 2 frames)
++		void SetLateChannel(bool on) { m_lateChannel = on; }
++		bool LateChannel() const { return m_lateChannel; }
++		int LiveFrame() const { return m_liveFrame; }   // 0143: the frame the last boundary made live (-1: none)
++		const LateStats& GetLateStats() const { return m_lst; }
++		const LinkStats* GetLinkStats() const { return m_link ? &m_link->Stats() : nullptr; }
++		uint32_t GekkoLocalDelay() const { return GekkoDelay(m_cfg.delay, m_cfg.late); }
+ 		// lingerMs: GekkoNet polled that long first (the other side's last inputs; the match's end)
+ 		void End(const std::string& why, uint32_t lingerMs = 0);
+ 		bool Active() const { return m_active; }
+@@ -364,6 +470,14 @@ namespace Smash4Net
+ 			uint8_t* state;
+ 		};
+ 		bool AnswerHeld(const Event& e);
++		bool AnswerHeldFrames(const std::vector<FrameInput>& frames, const char* what);   // 0143: as a declined correction
++		int LocalAdd(int current, const uint8_t* input, bool late);   // 0143: GekkoNet's add, the mirror, the side channel
++		void SideSend(const std::vector<int>& taken);                  // 0143: the last 4 frames' records, after frames were taken
++		void InitLate();                                               // 0143: the mirror, once the source is made
++		bool Correction(const Plan& p);
++		void LateRolling(const std::vector<FrameInput>& rolling);      // 0143: the catches a load covers
++		bool LateCheck(int k);                                         // 0143: the catches no load covered in time (false: ended)
++		void HoldEvents();                                             // 0143: a poll's session events kept for the boundary
+ 		Result Agree();
+ 		bool SessionEvents(int k, std::chrono::steady_clock::time_point t0);
+ 		void Pace();
+@@ -382,5 +496,14 @@ namespace Smash4Net
+ 		bool m_active = false;
+ 		uint32_t m_window = 0;
+ 		std::string m_endWhy;
++		// 0143
++		LocalInputMirror m_mirror;
++		bool m_lateChannel = false;
++		int m_liveFrame = -1;                           // the frame the last boundary made live (-1: the last boundary didn't)
++		int m_lateAddedIn = -1;                         // the live frame a late add was made in
++		struct Catch { SideRec rec{}; int port = 0; bool replaced = false; };
++		std::map<int, Catch> m_catches;
++		std::vector<SessionEvent> m_held;
++		LateStats m_lst;
+ 	};
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index d3b17a2..64ac0a6 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -124,6 +124,7 @@ namespace Smash4Probe
+ 	static void Rb_PadLive(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr);
+ 	static void Rb_PadRerun(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr);
+ 	static bool RbNetVirtualOn();                                                   // 0127
++	static void RbNetLateRead();                                                    // 0143
+ 	static void RbNetVirtualPad(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr, bool rerun);
+ 
+ 	// one lock for every Log (0011: 0009's was a static inside the template, so one per argument list, not one in all)
+@@ -3261,6 +3262,10 @@ namespace Smash4Probe
+ 		// 0127 (two Cemus): the frame's input, both ports' records (GekkoNet's Advance), and whether one is a prediction
+ 		uint8 netIn[64] = {};
+ 		bool netInOk = false, netPredicted = false;
++		// 0143: the records the frame last ran with (its scene step, live or re-run; a late catch's record in): GekkoNet's load whose
++		// frames all ran with its inputs is a no-op (RbNetGame::RanWith)
++		uint8 netRan[64] = {};
++		bool netRanOk = false;
+ 		// 0136 (CEMU_SMASH4_NET_TAG=input): re-run in a correction with other records than its last run had, or after a frame that had
+ 		// them (its G line taken again);
+ 		// the FighterManager's game-set byte at its last close (-1: not seen), the match's end held until the frame is final
+@@ -3340,7 +3345,7 @@ namespace Smash4Probe
+ 	// before GekkoNet's update; re-run passes never read it). And the frame's path to the screen: the live read of this side's pad, the
+ 	// step's return, the draw side's kick of the frame's render (0030's), the render side's next GX2SwapScanBuffers (Cemu's presenter after
+ 	// it: not seen from here)
+-	struct RbPuPress { uint64 P = 0, K = 0, T = 0; uint32 held = 0; bool tape = false; };
++	struct RbPuPress { uint64 P = 0, K = 0, T = 0; uint32 held = 0; bool tape = false, atRead = false; };   // 0143: atRead
+ 	struct RbPuStats
+ 	{
+ 		uint64 presses = 0, matched = 0, unmatched = 0, gameOnly = 0, sumGP = 0, sumGT = 0, minGP = ~0ull, maxGP = 0, hist[8] = {};
+@@ -3392,6 +3397,44 @@ namespace Smash4Probe
+ 	static uint32 s_netDelayBase = 0;                  // the setting's delay + 1 (0: not read: a test sets s_netCfg itself; 0139: + 1, delay 0 can be set)
+ 	static bool s_netDelayDecided = false;
+ 	static uint64 s_netDelayOpenAt = 0;                // the frame the decision was first tried at, then the frame it was made at (0: not yet)
++	// 0143 (run 87): the auto delay decided on GekkoNet's round trips sampled from the session's start (a sample: GekkoNet's last round
++	// trip, each time its measure (last, average, jitter) changes, or 600 ms on), at the first boundary from battle frame s_ndFrom (180) with
++	// s_ndMinSamples (5) of them, at s_ndBy (200) with what there is (none: the floor kept); their median. Before GO (about 220) and the
++	// window (240); the side channel opens the window + 2 frames after the decision. Variables: the tests make them shorter
++	static uint64 s_ndFrom = 180, s_ndBy = 200;
++	static size_t s_ndMinSamples = 5;
++	static std::vector<float> s_ndSamples;
++	static float s_ndLast[3] = {};
++	static sint64 s_ndLastNs = 0;
++	static void RbNdSample(float last, float avg, float jitter, sint64 nowNs)
++	{
++		if (!(last > 0.f))
++			return;
++		const bool changed = s_ndSamples.empty() || last != s_ndLast[0] || avg != s_ndLast[1] || jitter != s_ndLast[2];
++		if (!changed && nowNs - s_ndLastNs < 600'000'000)
++			return;
++		s_ndSamples.push_back(last);
++		s_ndLast[0] = last;
++		s_ndLast[1] = avg;
++		s_ndLast[2] = jitter;
++		s_ndLastNs = nowNs;
++	}
++	static bool RbNdDue(uint64 frame, size_t samples)
++	{
++		return frame >= s_ndBy || (frame >= s_ndFrom && samples >= s_ndMinSamples);
++	}
++	// 0143: the late input (CEMU_SMASH4_NET_LATE, Smash4Net.h): the side channel's opening frame (0: not open), what the probe did with it
++	static uint64 s_netLateChannelAt = 0;
++	static uint64 s_netLateReadFrame = ~0ull;         // the frame whose read added this side's record (one a frame)
++	struct RbLtStats
++	{
++		uint64 readAdds = 0, readLeft = 0, stepAdds = 0, stepLeft = 0, lcLines = 0, lnLines = 0, lnFrames = 0;
++		uint32 loggedLc = 0, loggedLn = 0;
++	};
++	static RbLtStats s_ltSt;
++	static bool RbNetLateOn();
++	static void RbLtLog(const char* when);
++	static void DpLog(const char* when);              // 0143: the display path's host line
+ 	// 0138 (run 79): the window opens at RB_FROM (frame 240 in the real game, 20 frames after GO), not before the countdown's end: a delay
+ 	// raised there left 2 of the player's inputs out and repeated one over the frames added just after GO. Now decided at the session's
+ 	// first frames (window 0: GekkoNet waits for the other side's inputs; nobody can act before GO) as soon as GekkoNet has a round trip.
+@@ -4612,7 +4655,7 @@ namespace Smash4Probe
+ 	static void RbFdFlush();                          // 0063
+ 	static void RbPtLog(const char* when);            // 0063
+ 	static void RbPtBatch(sint64 ns);                 // 0063
+-	enum { RBPS_RESTORED, RBPS_SAVED, RBPS_DWCALL, RBPS_DWRET, RBPS_KICK, RBPS_STEP, RBPS_STEPRET, RBPS_N };
++	enum { RBPS_RESTORED, RBPS_SAVED, RBPS_DWCALL, RBPS_DWRET, RBPS_KICK, RBPS_STEP, RBPS_STEPRET, RBPS_LATE, RBPS_N };   // 0143: RBPS_LATE
+ 	static void RbPsMark(int point);                  // 0065
+ 	static void RbPsLog(const char* when);            // 0065
+ 	static void RbFwWatchInst(uint32 inst, bool deferred); // 0062
+@@ -4761,6 +4804,7 @@ namespace Smash4Probe
+ 				r.netV.clear();
+ 				r.netV0.clear();
+ 				r.netInOk = r.netPredicted = false;  // 0127
++				r.netRanOk = false;                   // 0143
+ 				r.netRetake = false;                  // 0136
+ 				r.netGameSet = -1;
+ 				r.netCmp = false;                     // 0137
+@@ -9436,8 +9480,10 @@ namespace Smash4Probe
+ 		s_dvLiveFrame.store(k, std::memory_order_relaxed);
+ 	}
+ 
++	static void DpGuestSwap();                        // 0143
+ 	void OnPresentShown()
+ 	{
++		DpGuestSwap();                                // 0143: the guest's present, for Latte's HLE swap of it
+ 		if (!s_rbSession)
+ 			return;
+ 		std::unique_lock _l(s_dvMutex);
+@@ -10007,7 +10053,7 @@ namespace Smash4Probe
+ 	// 0065: where a pass's time goes, live and in re-runs: the logic thread's time between consecutive marks (the restore's end, the
+ 	// step return's work done, the draw side's wait for the render called / returned, the render kick, the scene step's start, the step's
+ 	// return), summed by (from, to) and by live / re-run pass, logged every 600 frames. Timestamps only: nothing in the game changes
+-	static const char* const RBPS_NAMES[RBPS_N] = { "restored", "saved", "draw wait", "its return", "kick", "step", "step return" };
++	static const char* const RBPS_NAMES[RBPS_N] = { "restored", "saved", "draw wait", "its return", "kick", "step", "step return", "late catch" };
+ 	static uint64 s_psNs[2][RBPS_N][RBPS_N] = {}, s_psN[2][RBPS_N][RBPS_N] = {}, s_psMaxNs[2][RBPS_N][RBPS_N] = {};
+ 	static sint64 s_psLastT = 0;
+ 	static int s_psLast = -1, s_psLastKind = 0;
+@@ -10070,6 +10116,157 @@ namespace Smash4Probe
+ 			RbFgGpuDraw(r, n);                        // 0142
+ 	}
+ 
++	// ---- 0143: the display path on the host (Smash4Probe.h) ----
++	// The guest's GX2SwapScanBuffers (OnPresentShown, a present not skipped) queues a timestamp that Latte's HLE swap of it takes (the GPU
++	// thread runs the swap commands in order: one present each); VulkanRenderer::SwapBuffer reports its parts; every 600 frames a host line
++	// (DpLog, from RbNetLog) and the swapchain's own line once. Measures only: nothing changes but the present mode CEMU_SMASH4_VSYNC asks for
++	static std::atomic<bool> s_dpOn{ false };
++	static std::mutex s_dpMutex;
++	static std::string s_dpSwapchain;                 // the main window's last swapchain (its line)
++	static bool s_dpSwapchainLogged = true;
++	static std::atomic<sint64> s_dpRing[64];
++	static std::atomic<uint32> s_dpHead{ 0 }, s_dpTail{ 0 };
++	static std::atomic<sint64> s_dpLatteNs{ 0 };
++	struct DpSum
++	{
++		std::atomic<uint64> n{ 0 }, sum{ 0 }, max{ 0 };
++		void Add(sint64 v)
++		{
++			const uint64 u = v > 0 ? (uint64)v : 0;
++			n.fetch_add(1, std::memory_order_relaxed);
++			sum.fetch_add(u, std::memory_order_relaxed);
++			uint64 m = max.load(std::memory_order_relaxed);
++			while (u > m && !max.compare_exchange_weak(m, u, std::memory_order_relaxed))
++				;
++		}
++		std::string Take()
++		{
++			const uint64 c = n.exchange(0), s = sum.exchange(0), m = max.exchange(0);
++			return c ? fmt::format("{:.3f} ms avg ({:.3f} max)", s / 1e6 / c, m / 1e6) : std::string("none");
++		}
++	};
++	static DpSum s_dpGuestToLatte, s_dpLatteToSwap, s_dpSwap, s_dpAcquire, s_dpCmdWait, s_dpPresentWait, s_dpQueuePresent;
++	static std::atomic<uint64> s_dpGuestSwaps{ 0 }, s_dpRingLost{ 0 }, s_dpLatteSwaps{ 0 }, s_dpUnmatched{ 0 }, s_dpPresents{ 0 }, s_dpShown[3] = {},
++		s_dpNever{ 0 };
++	static std::atomic<bool> s_dpShownMeasured{ false }, s_dpOpenGl{ false };
++
++	int ParseVsync(const char* v)
++	{
++		if (!v || !*v)
++			return -1;
++		if (IEq(v, "immediate") || IEq(v, "off") || IEq(v, "0"))
++			return 0;
++		if (IEq(v, "fifo") || IEq(v, "on") || IEq(v, "1"))
++			return 1;
++		if (IEq(v, "mailbox") || IEq(v, "2"))
++			return 2;
++		return -2;
++	}
++	int VsyncOverride()
++	{
++		return ParseVsync(Setting("CEMU_SMASH4_VSYNC"));
++	}
++	bool DisplayProbeOn()
++	{
++		return s_dpOn.load(std::memory_order_relaxed);
++	}
++	sint64 DisplayNowNs()
++	{
++		return NowNs();
++	}
++	static void DpLogSwapchain()
++	{
++		std::string t;
++		{
++			std::unique_lock _l(s_dpMutex);
++			if (s_dpSwapchainLogged || s_dpSwapchain.empty())
++				return;
++			s_dpSwapchainLogged = true;
++			t = s_dpSwapchain;
++		}
++		Log("[display] 0143: the swapchain: {}", t);
++	}
++	void OnSwapchain(const std::string& text)
++	{
++		{
++			std::unique_lock _l(s_dpMutex);
++			s_dpSwapchain = text;
++			s_dpSwapchainLogged = false;
++		}
++		if (s_dpOn.load(std::memory_order_relaxed))
++			DpLogSwapchain();
++	}
++	static void DpGuestSwap()
++	{
++		if (!s_dpOn.load(std::memory_order_relaxed))
++			return;
++		s_dpGuestSwaps.fetch_add(1, std::memory_order_relaxed);
++		const uint32 h = s_dpHead.load(std::memory_order_relaxed), t = s_dpTail.load(std::memory_order_acquire);
++		if (h - t >= 64)
++		{
++			s_dpRingLost.fetch_add(1, std::memory_order_relaxed);
++			return;
++		}
++		s_dpRing[h % 64].store(NowNs(), std::memory_order_relaxed);
++		s_dpHead.store(h + 1, std::memory_order_release);
++	}
++	void OnLatteSwap()
++	{
++		if (!s_dpOn.load(std::memory_order_relaxed))
++			return;
++		const sint64 now = NowNs();
++		s_dpLatteNs.store(now, std::memory_order_relaxed);
++		s_dpLatteSwaps.fetch_add(1, std::memory_order_relaxed);
++		const uint32 t = s_dpTail.load(std::memory_order_relaxed), h = s_dpHead.load(std::memory_order_acquire);
++		if (t == h)
++		{
++			s_dpUnmatched.fetch_add(1, std::memory_order_relaxed);   // (a swap the guest's GX2SwapScanBuffers didn't queue: before the probe)
++			return;
++		}
++		const sint64 g = s_dpRing[t % 64].load(std::memory_order_relaxed);
++		s_dpTail.store(t + 1, std::memory_order_release);
++		s_dpGuestToLatte.Add(now - g);
++	}
++	void OnHostPresent(const HostPresent& p)
++	{
++		if (!s_dpOn.load(std::memory_order_relaxed))
++			return;
++		s_dpOpenGl.store(p.opengl, std::memory_order_relaxed);
++		s_dpPresents.fetch_add(1, std::memory_order_relaxed);
++		const sint64 l = s_dpLatteNs.exchange(0, std::memory_order_relaxed);
++		if (l && p.startNs >= l)
++			s_dpLatteToSwap.Add(p.startNs - l);
++		s_dpSwap.Add(p.totalNs);
++		if (p.opengl)
++			return;
++		s_dpAcquire.Add(p.acquireNs);
++		s_dpCmdWait.Add(p.cmdWaitNs);
++		s_dpPresentWait.Add(p.presentWaitNs);
++		s_dpQueuePresent.Add(p.queuePresentNs);
++		s_dpShownMeasured.store(p.shownMeasured, std::memory_order_relaxed);
++		for (int i = 0; i < 3; i++)
++			s_dpShown[i].fetch_add(p.shown[i], std::memory_order_relaxed);
++		s_dpNever.fetch_add(p.neverSeen, std::memory_order_relaxed);
++	}
++	static void DpLog(const char* when)
++	{
++		if (!s_dpOn.load(std::memory_order_relaxed))
++			return;
++		DpLogSwapchain();
++		const bool gl = s_dpOpenGl.load(std::memory_order_relaxed);
++		const uint64 s1 = s_dpShown[0].exchange(0), s2 = s_dpShown[1].exchange(0), s3 = s_dpShown[2].exchange(0), nv = s_dpNever.exchange(0);
++		const std::string g2l = s_dpGuestToLatte.Take(), l2s = s_dpLatteToSwap.Take(), sw = s_dpSwap.Take();
++		const std::string acq = s_dpAcquire.Take(), cmd = s_dpCmdWait.Take(), pw = s_dpPresentWait.Take(), qp = s_dpQueuePresent.Take();
++		Log("[display] {} frame {}: 0143: the host's display path ({}): the guest's GX2SwapScanBuffers {} ({} past the queue), Latte's HLE swaps {} ({} "
++			"with no guest swap queued); guest swap -> Latte's HLE swap {}; -> {} {}; {} {}{}; presents {}: {}", when, s_frame, gl ? "OpenGL" : "Vulkan",
++			s_dpGuestSwaps.exchange(0), s_dpRingLost.exchange(0), s_dpLatteSwaps.exchange(0), s_dpUnmatched.exchange(0), g2l, gl ? "the canvas's swap" :
++			"VulkanRenderer::SwapBuffer", l2s, gl ? "GLCanvas_SwapBuffers" : "SwapBuffer", sw, gl ? std::string() : fmt::format(" (the image's acquire "
++			"{}; the previous frame's command buffer {}; the present wait (the queue depth) {}; vkQueuePresentKHR {})", acq, cmd, pw, qp),
++			s_dpPresents.exchange(0), gl ? std::string("when a frame is shown isn't measurable here with OpenGL (no present id)") :
++			s_dpShownMeasured.load() ? fmt::format("shown within 1 present {}, within 2 {}, 3 or more {}, not seen shown {} (vkWaitForPresentKHR(id, 0) "
++			"at each present, on the presenting thread)", s1, s2, s3, nv) : std::string("when a frame is shown isn't measured (no present wait)"));
++	}
++
+ 	void OnGpuSwap()
+ 	{
+ 		RbPtSwap();                                   // 0063
+@@ -15991,7 +16188,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0142";
++	static std::string s_netHelloPatches = "0101-0143";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -16020,6 +16217,11 @@ namespace Smash4Probe
+ 		s_netDelayDecided = false;
+ 		s_netDelayOpenAt = 0;
+ 		RbPuReset();                                  // 0139
++		s_ndSamples.clear();                          // 0143
++		s_ndLastNs = 0;
++		s_netLateChannelAt = 0;
++		s_ltSt = RbLtStats();
++		s_netLateReadFrame = ~0ull;
+ 		if (s_netDelayBase)
+ 			s_netCfg.delay = s_netDelayBase - 1;      // 0137: an earlier battle's raised delay back to the setting's
+ 		s_padCall[0] = RbPadCall();
+@@ -16106,6 +16308,7 @@ namespace Smash4Probe
+ 				s_netLocalDev = buf[0x5C];
+ 				s_netLocalFmt = buf[0x5F];
+ 			}
++			RbNetLateRead();                          // 0143: the record added now (it lands at this frame + the delay)
+ 		}
+ 		// the frame's record for this pad
+ 		const uint8* rec = nullptr;
+@@ -16407,7 +16610,8 @@ namespace Smash4Probe
+ 			RbNetHashes(), s_netCfg.window, s_netCfg.inputSize, s_haveSeedOverride ? fmt::format("0x{:08x}", s_seedOverride) : std::string("none"),
+ 			s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string("none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
+ 			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text()) +
+-			(s_netTagFrame ? "" : "tag=input\n");     // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
++			(s_netTagFrame ? "" : "tag=input\n") +   // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
++			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()); // 0143: a mix refused
+ 	}
+ 
+ 	// the match at the first simulation frame: the state at save point F0 (the G checksum and its fields), the fighters' kinds
+@@ -16456,11 +16660,13 @@ namespace Smash4Probe
+ 				sscanf(t->second.c_str(), "%u,%u", &dev, &fmtv);
+ 			auto dl = keys.find("~delay");
+ 			s_netPortDelay[p] = dl != keys.end() ? (uint32)atoi(dl->second.c_str()) : 2;
++			// 0143: GekkoNet's delay frames (the fillers): the press-to-use - 1 with the late input (both sides the same: the hello's "late")
++			s_netPortDelay[p] = Smash4Net::GekkoDelay(s_netPortDelay[p], s_netCfg.late);
+ 			s_netPort[p] = id;
+ 			Smash4Net::RestRecord(id.kind ? id.kind : (uint8)Smash4Net::PAD_NONE, (uint8)dev, (uint8)fmtv, s_netRest[p]);
+ 		}
+ 		s_netPortsSet = true;
+-		Log("[net] port 1 plays on {} (delay {}), port 2 on {} (delay {}); this side is port {}", s_netPort[0].Name(), s_netPortDelay[0], s_netPort[1].Name(),
++		Log("[net] port 1 plays on {} (GekkoNet's delay {}), port 2 on {} (GekkoNet's delay {}); this side is port {}", s_netPort[0].Name(), s_netPortDelay[0], s_netPort[1].Name(),
+ 			s_netPortDelay[1], s_netCfg.kind == Smash4Net::Kind::Host ? "1" : s_netCfg.kind == Smash4Net::Kind::Join ? "2" : "- (a replay)");
+ 	}
+ 
+@@ -16678,6 +16884,58 @@ namespace Smash4Probe
+ 			(void)ms;
+ 			RbProgress();                             // 0127: the barrier, a stall: not the watchdog's hang
+ 		}
++
++		// 0143: every frame of GekkoNet's correction last ran with its inputs (a late catch put the other port's record in before its
++		// step): nothing to re-run
++		bool RanWith(int f, const std::vector<Smash4Net::FrameInput>& rolling) override
++		{
++			(void)f;
++			if (!RbNetGameKind())
++				return false;
++			for (const auto& in : rolling)
++			{
++				const uint64 F = (uint64)(s_netF0 + in.frame);
++				if (!RbHave(F) || !RbRec(F).netRanOk || in.bytes.size() < 64 || memcmp(RbRec(F).netRan, in.bytes.data(), 64) != 0)
++					return false;
++			}
++			return true;
++		}
++
++		void AlreadyRan(int f, const std::vector<Smash4Net::FrameInput>& rolling) override
++		{
++			const uint64 p0 = (uint64)(s_netF0 + f + 1);
++			for (const auto& in : rolling)
++			{
++				RbFrame& r = RbRec((uint64)(s_netF0 + in.frame));
++				memcpy(r.netIn, in.bytes.data(), 64);    // (the same records: the frame's input as GekkoNet now has it)
++				r.netInOk = true;
++			}
++			s_ltSt.lnLines++;
++			s_ltSt.lnFrames += rolling.size();
++			if (s_csLog.is_open())
++			{
++				s_csLog << fmt::format("LN {} {} {} {}\n", s_sessionIndex, s_netK, p0, rolling.size());
++				s_csLog.flush();
++			}
++			if (s_ltSt.loggedLn++ < 8)
++				Smash4Probe::Log("[net] 0143: GekkoNet's correction at frame {} back to save point {} ({} frames) not made: the frames already ran with its "
++					"inputs (a late catch); their saves answer GekkoNet (an LN line)", s_netK, p0, rolling.size());
++		}
++
++		void LateUnconfirmed(int f, int port, const std::string& why) override
++		{
++			const uint64 F = (uint64)(s_netF0 + f);
++			s_netSt.desyncs++;
++			Smash4Probe::Log("[net] DESYNC (0143) at session frame {} (battle frame {}): port {}'s record a late catch put in never came from GekkoNet: {}",
++				f, F, port + 1, why);
++			if (s_csLog.is_open())
++			{
++				s_csLog << fmt::format("# 0143: a late catch never confirmed at session {} frame {} (port {}): {}\n", s_sessionIndex, F, port + 1, why);
++				s_csLog.flush();
++			}
++			CsDump("0143: a late catch never confirmed (the state now)");
++			RbNetResult(fmt::format("DESYNC at battle frame {} (0143: port {}'s record from the side channel never confirmed by GekkoNet)", F, port + 1), true);
++		}
+ 	};
+ 	static RbNetGame s_netGame;
+ 
+@@ -16748,6 +17006,8 @@ namespace Smash4Probe
+ 				d.kindChanged[3], d.kind[4], d.kindChanged[4], d.kind[5], d.gRetaken, d.gDiffer, s_netTagFrame ? " (none in frame mode: a re-run "
+ 				"is compared with its first run, the Q lines)" : "", d.depth[0], d.depth[1], d.depth[2], d.depth[3]);
+ 			RbPuLog(when);                            // 0139
++			RbLtLog(when);                            // 0143
++			DpLog(when);                              // 0143
+ 		}
+ 	}
+ 
+@@ -16759,9 +17019,10 @@ namespace Smash4Probe
+ 			return;
+ 		if (!s_netDelayOpenAt)
+ 			s_netDelayOpenAt = K + 1;
+-		float avg = 0.f, jit = 0.f;
+-		const bool have = s_net.Ping(avg, jit);
+-		if (!have && K + 1 < s_netDelayOpenAt + 60)
++		float avg = 0.f, jit = 0.f, last = 0.f;
++		if (s_net.Ping(avg, jit, &last))
++			RbNdSample(last, avg, jit, NowNs());     // 0143: GekkoNet's round trips from the session's start
++		if (!RbNdDue(K + 1, s_ndSamples.size()))
+ 			return;
+ 		s_netDelayDecided = true;
+ 		s_netDelayOpenAt = K + 1;
+@@ -16771,20 +17032,30 @@ namespace Smash4Probe
+ 			Log("[net] 0137: input delay {} kept at frame {} (CEMU_SMASH4_NET_TAG=frame: the frame tag can't repeat a record)", from, K + 1);
+ 			return;
+ 		}
+-		const uint32 want = Smash4Net::AutoDelay(have ? avg : 0.f, from, std::max(from, s_netDelayMax), s_netRbMargin);
++		const float rtt = Smash4Net::MedianMs(s_ndSamples);
++		const uint32 want = Smash4Net::AutoDelay(rtt, from, std::max(from, s_netDelayMax), s_netRbMargin);
+ 		const bool raised = want > from && s_net.RaiseLocalDelay(want);
+ 		if (raised)
+ 			s_netCfg.delay = want;
+-		const float oneWay = avg / 2.f / (1000.f / 60.f);
+-		// 0139: the rule and its margin, what is left to the rollbacks, and the press-to-use this gives (the probe's lines measure it)
++		const float oneWay = rtt / 2.f / (1000.f / 60.f);
++		std::string samples;
++		for (size_t i = 0; i < s_ndSamples.size(); i++)
++			samples += fmt::format("{}{:.1f}", i ? ", " : "", s_ndSamples[i]);
++		const bool late = RbNetLateOn();
++		const uint32 g = Smash4Net::GekkoDelay(s_netCfg.delay, s_netCfg.late);
++		// 0139: the rule and its margin, what is left to the rollbacks, and the press-to-use this gives (the probe's lines measure it);
++		// 0143: the median of the round trips sampled since the session's start (logged), decided at about frame 180 - 200
+ 		Log("[net] 0137: input delay {} at frame {} (CEMU_SMASH4_NET_DELAY=auto, 0139's rule: the fewest frames, {} - {}, leaving at most {:.2f} frames "
+ 			"of the one-way trip to rollbacks, CEMU_SMASH4_NET_ROLLBACK_MARGIN{}): GekkoNet's round trip {}; {}; a press used {} frames after the "
+-			"game's read of it (GekkoNet's {} + 1: the boundary after the read's frame; the game's own on top, the 0139 press lines)", s_netCfg.delay, K + 1,
+-			from, std::max(from, s_netDelayMax), s_netRbMargin, s_netRbMargin == 0.f ? ": 0, run 82's rule" : "",
+-			have ? fmt::format("{:.1f} ms avg (jitter {:.1f} ms), a one-way trip {:.2f} frames, {:.2f} left to rollbacks", avg, jit, oneWay,
+-			std::max(0.f, oneWay - (float)s_netCfg.delay)) : std::string("not measured yet"), raised ? fmt::format("raised from {}: GekkoNet repeats "
+-			"this side's last input over the {} frames added (the next {} local inputs left out once)", from, want - from, from) : "kept",
+-			s_netCfg.delay + 1, s_netCfg.delay);
++			"game's read of it ({}; the game's own on top, the 0139 press lines)", s_netCfg.delay, K + 1, from, std::max(from, s_netDelayMax),
++			s_netRbMargin, s_netRbMargin == 0.f ? ": 0, run 82's rule" : "",
++			rtt > 0.f ? fmt::format("{:.1f} ms, the median of {} samples since the session's start (0143: decided at the first boundary from frame {} "
++			"with {} or more, else at {}; ms: {}; GekkoNet's average now {:.1f}, jitter {:.1f}), a one-way trip {:.2f} frames, {:.2f} left to rollbacks",
++			rtt, s_ndSamples.size(), s_ndFrom, s_ndMinSamples, s_ndBy, samples, avg, jit, oneWay, std::max(0.f, oneWay - (float)s_netCfg.delay)) :
++			fmt::format("not measured by frame {} (no sample): the floor kept", K + 1), raised ? fmt::format("raised from {}: GekkoNet repeats "
++			"this side's last input over the {} frames of its new delay (the next local inputs left out until the frames catch up)", from, g) : "kept",
++			late ? s_netCfg.delay : s_netCfg.delay + 1, late ? fmt::format("0143's late input: added at the read, GekkoNet's delay {}", g) :
++			fmt::format("GekkoNet's {} + 1: the boundary after the read's frame", s_netCfg.delay));
+ 	}
+ 
+ 	// ---- 0139: the press-to-use probe (above, by s_puSt) ----
+@@ -16841,12 +17112,13 @@ namespace Smash4Probe
+ 			*cmOut = cm;
+ 		return st;
+ 	}
+-	// the live boundary after frame K, before GekkoNet's update: the game's counters after step K, then the record sent for frame T
+-	static void RbPuBoundary(uint64 K, uint64 T, const uint8* rec)
++	// the live boundary after frame K, before GekkoNet's update: the game's counters after step K (0143: split from the record sent,
++	// RbPuSent); false: not a live boundary's first time
++	static bool RbPuCounters(uint64 K)
+ 	{
+ 		using namespace Smash4Net;
+ 		if (K == s_puLastK || s_rbRerun)
+-			return;
++			return false;
+ 		s_puLastK = K;
+ 		if (const sint64 r = s_puReadNs[K & 7].load(std::memory_order_relaxed); r && s_puLiveFrame == K)
+ 		{
+@@ -16903,10 +17175,11 @@ namespace Smash4Probe
+ 					if (s_puSt.logged < 16)
+ 					{
+ 						s_puSt.logged++;
+-						Log("[net] 0139: press {}: buttons 0x{:04x} {} frame {}, sent to GekkoNet at the boundary after frame {} for frame {} (input delay "
++						Log("[net] 0139: press {}: buttons 0x{:04x} {} frame {}, sent to GekkoNet {} {} for frame {} (input delay "
+ 							"{}); the game's counter of button {} (struct +0x{:x}) back to 0 at frame {}: press-to-use {} frames ({} to the frame it was "
+ 							"sent for, {} the game's own)", s_puSt.matched, p.held, p.tape ? "the tape's record for" : "read by Cemu (this side's live "
+-							"VPAD / KPAD read) at", p.P, p.K, p.T, s_netCfg.delay, btn, 0x51 + 2 * btn, K, gp, p.T - p.P, gt);
++							"VPAD / KPAD read) at", p.P, p.atRead ? "(0143) at the read in frame" : "at the boundary after frame", p.K, p.T,
++							s_netCfg.delay, btn, 0x51 + 2 * btn, K, gp, p.T - p.P, gt);
+ 					}
+ 				}
+ 				else
+@@ -16919,17 +17192,24 @@ namespace Smash4Probe
+ 			s_puSt.unmatched++;
+ 			s_puPending.erase(s_puPending.begin());
+ 		}
+-		// the record handed GekkoNet now (for frame T): a press from rest
++		return true;
++	}
++	// the record handed GekkoNet (for frame T): a press from rest. K: the boundary after frame K (atRead (0143): the read in frame K);
++	// P: the frame whose read it is (a tape's: T)
++	static void RbPuSent(uint64 P, uint64 K, uint64 T, const uint8* rec, bool tape, bool atRead)
++	{
++		using namespace Smash4Net;
+ 		if ((rec[0] == PAD_VPAD || rec[0] == PAD_KPAD) && (rec[1] & PADF_SAMPLE))
+ 		{
+ 			const uint32 held = (((uint32)rec[6] << 8) | rec[7]);    // the held word's low 16 bits (big-endian at +4): the buttons
+ 			if (s_puPrevOk && !s_puPrevHeld && held)
+ 			{
+ 				RbPuPress p;
+-				p.tape = s_netLocalTape && s_replayOn;
++				p.tape = tape;
++				p.atRead = atRead;
+ 				p.K = K;
+ 				p.T = T;
+-				p.P = p.tape ? T : s_puLiveFrame;
++				p.P = tape ? T : P;
+ 				p.held = held;
+ 				s_puSt.presses++;
+ 				if (s_puPending.size() < 64)
+@@ -16988,6 +17268,131 @@ namespace Smash4Probe
+ 			"the match clock and fighters below are frame {}'s)", k, k));
+ 	}
+ 
++	// ---- 0143: the late input (Smash4Net.h) ----
++	static bool RbNetLateOn()
++	{
++		return s_netCfg.late == Smash4Net::Late::On && Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame;
++	}
++
++	// this side's live pad read in a live step (RbNetVirtualPad): its record added to GekkoNet now, sent at once (it lands at this frame +
++	// the delay); a tape's side and a side with no pad add theirs at the scene step instead (RbNetSceneStep)
++	static void RbNetLateRead()
++	{
++		if (!RbNetLateOn() || (s_netLocalTape && s_replayOn) || s_rbRerun || s_netF0 < 0 || !s_net.Active() || s_netLateReadFrame == s_frame)
++			return;
++		const int live = s_net.LiveFrame();
++		if (live < 0 || (sint64)s_frame - s_netF0 != live)
++			return;
++		s_netLateReadFrame = s_frame;                 // (the frame's first read of the pad)
++		uint8 rec[Smash4Net::PAD_RECORD_SIZE];
++		memcpy(rec, s_netLiveRec, sizeof(rec));
++		if (rec[0] != Smash4Net::PAD_FILLER)
++			rec[1] &= Smash4Net::PADF_SAMPLE | Smash4Net::PADF_NOCTRL;   // as RbNetLocalRecord (no frame tag with the late input)
++		const int f = s_net.AddLocalLate(rec);
++		if (f < 0)
++		{
++			s_ltSt.readLeft++;
++			return;
++		}
++		s_ltSt.readAdds++;
++		RbPuSent(s_frame, s_frame, (uint64)(s_netF0 + f), rec, false, true);
++	}
++
++	// the side channel opens the window + 2 frames after the delay is final (fixed: from the session's frame 0; auto: its decision)
++	static void RbNetLateChannel(uint64 K)
++	{
++		if (s_netCfg.late == Smash4Net::Late::Off || !Smash4Net::IsPeer(s_netCfg.kind) || !s_net.Active() || !s_net.Started() || s_net.LateChannel())
++			return;
++		const bool autoDelay = s_netDelayAuto && !s_netTagFrame;
++		if (!s_netLateChannelAt)
++		{
++			if (autoDelay && !s_netDelayDecided)
++				return;
++			s_netLateChannelAt = (autoDelay ? s_netDelayOpenAt : (uint64)s_netF0) + s_netCfg.window + 2;
++		}
++		if (K + 1 < s_netLateChannelAt)
++			return;
++		s_net.SetLateChannel(true);
++		Log("[net] 0143: the side channel open at frame {} ({} + the window {} + 2): this side's records sent on it as GekkoNet takes them, the other "
++			"side's looked at before each live step ({})", K + 1, autoDelay ? fmt::format("the delay's decision at frame {}", s_netDelayOpenAt) :
++			fmt::format("the session's frame 0 at {}", s_netF0), s_netCfg.window, RbNetLateOn() ? "a record GekkoNet predicted otherwise replaces it: a "
++			"late catch" : "CEMU_SMASH4_NET_LATE=count: counted only");
++	}
++
++	// the scene step before frame s_frame's step (Det_OnSceneStep, every pass): a live frame's late catch (the other side's record from the
++	// side channel where GekkoNet predicted another), a tape's / no pad's record for frame s_frame + delay added; then the records the
++	// frame runs with noted (RanWith)
++	static void RbNetSceneStep()
++	{
++		if (!RbNetOn() || !RbNetGameKind() || s_netF0 < 0 || !RbHave(s_frame))
++			return;
++		RbFrame& r = RbRec(s_frame);
++		if (!s_rbRerun && s_net.Active() && Smash4Net::IsPeer(s_netCfg.kind) && r.netInOk && s_net.LiveFrame() == (int)((sint64)s_frame - s_netF0))
++		{
++			const int live = s_net.LiveFrame();
++			if (s_net.LateChannel())
++			{
++				Smash4Net::Session::CatchInfo ci;
++				const bool caught = s_net.LateCatch(live, r.netIn, &ci);
++				RbPsMark(RBPS_LATE);                  // 0065
++				if (caught)
++				{
++					r.netPredicted = (r.netIn[0] == Smash4Net::PAD_FILLER && live >= (int)s_netPortDelay[0]) ||
++						(r.netIn[Smash4Net::PAD_RECORD_SIZE] == Smash4Net::PAD_FILLER && live >= (int)s_netPortDelay[1]);
++					s_ltSt.lcLines++;
++					if (s_csLog.is_open())
++					{
++						s_csLog << fmt::format("LC {} {} {} {}\n", s_sessionIndex, s_frame, ci.port + 1, ci.firstDiff);
++						s_csLog.flush();
++					}
++					if (s_ltSt.loggedLc++ < 8)
++						Log("[net] 0143: late catch at frame {}: port {}'s record came on the side channel after the boundary, where GekkoNet had "
++							"predicted another (from byte {}): the step reads it; GekkoNet's own correction finds the frame already ran with it (an LC line)",
++							s_frame, ci.port + 1, ci.firstDiff);
++				}
++			}
++			if (RbNetLateOn() && (!s_netLocal.kind || (s_netLocalTape && s_replayOn)))
++			{
++				uint8 rec[Smash4Net::PAD_RECORD_SIZE];
++				const uint64 T = s_frame + s_netCfg.delay;
++				RbNetLocalRecord(T, (int)((sint64)T - s_netF0), rec);
++				const int f = s_net.AddLocalLate(rec);
++				if (f >= 0)
++				{
++					s_ltSt.stepAdds++;
++					RbPuSent(T, s_frame, (uint64)(s_netF0 + f), rec, s_netLocal.kind != 0, true);
++				}
++				else
++					s_ltSt.stepLeft++;
++			}
++		}
++		r.netRanOk = r.netInOk;
++		if (r.netInOk)
++			memcpy(r.netRan, r.netIn, sizeof(r.netRan));
++	}
++
++	static void RbLtLog(const char* when)
++	{
++		if (s_netCfg.late == Smash4Net::Late::Off || !Smash4Net::IsPeer(s_netCfg.kind))
++			return;
++		const Smash4Net::LateStats& l = s_net.GetLateStats();
++		const Smash4Net::LinkStats* ls = s_net.GetLinkStats();
++		const RbLtStats& t = s_ltSt;
++		Log("[net] {} frame {}: 0143: the late input {} (press-to-use {}, GekkoNet's local delay {}); the side channel {}; this side's records added at "
++			"the game's read {}, at the scene step (a tape's / no pad's) {} (left out {}), at the boundary {}, GekkoNet left out {}; GekkoNet polled in "
++			"the step {} ({} session events kept for the boundary); live frames looked at {}: late catches {} (LC lines {}), would have caught {}, the "
++			"side record as GekkoNet had it {}, none there {}; caught then confirmed by GekkoNet's load {}, re-run otherwise {}, caught but never "
++			"confirmed {} (0, or the session ended); no-op loads {} ({} frames; LN lines {}); side datagrams sent {}{}", when, s_frame,
++			Smash4Net::LateName(s_netCfg.late), RbNetLateOn() ? s_netCfg.delay : s_netCfg.delay + 1, Smash4Net::GekkoDelay(s_netCfg.delay, s_netCfg.late),
++			s_net.LateChannel() ? fmt::format("open from frame {}", s_netLateChannelAt) : std::string("not open yet"), t.readAdds, t.stepAdds,
++			t.stepLeft, l.addsBoundary, l.addsReadLeft, l.polls, l.heldEvents, l.looked, l.catches, t.lcLines, l.wouldCatch, l.sideSame, l.sideMissing,
++			l.confirmed, l.differed, l.unconfirmed, l.noopLoads, l.noopFrames, t.lnLines, l.sideSent, !ls ? std::string(" (the link closed)") :
++			fmt::format(" (with GekkoNet's datagram {}, on their own {}, dropped by the simulated link {}), received {} ({} records, {} not one); the "
++			"other side's records there in time for their frame's step {} (when they came relative to GekkoNet's own datagram isn't seen: GekkoNet "
++			"reads its datagrams itself)", ls->sideWithGekko, ls->sideOwnDraw, ls->sideDropped, ls->sideReceived, ls->sideRecords, ls->sideBad,
++			l.looked - l.sideMissing));
++	}
++
+ 	static void RbNetEnd(const std::string& why)
+ 	{
+ 		if (!RbNetOn() || !s_net.Active())
+@@ -17115,14 +17520,21 @@ namespace Smash4Probe
+ 			|| (s_netResHeapAt && K + 1 <= s_netResHeapAt + s_netReach);
+ 		s_net.SetWindow(zero ? 0 : s_netCfg.window);
+ 		if (game)
+-			RbNdDecide(K);                            // 0137: the input delay from the round trip (0138: before GO, window 0 or not)
++		{
++			RbNdDecide(K);                            // 0137: the input delay from the round trip (0143: decided at about frame 180 - 200)
++			RbNetLateChannel(K);                      // 0143: the side channel from the decision + the window + 2 frames
++		}
+ 		uint8 in[Smash4Net::PAD_RECORD_SIZE];
+ 		if (game)
+ 		{
+-			// 0127: this side's record for the frame its delay puts it at (GekkoNet adds the input `delay` frames on)
+-			const uint64 T = K + 1 + s_netCfg.delay;
++			// 0127: this side's record for the frame its delay puts it at (GekkoNet adds the input its delay frames on: 0143, with the late
++			// input, delay - 1: the fallback for a frame whose step didn't add one, at the read or the scene step)
++			const bool lateOn = RbNetLateOn();
++			const uint64 T = K + 1 + Smash4Net::GekkoDelay(s_netCfg.delay, s_netCfg.late);
+ 			RbNetLocalRecord(T, (int)((sint64)T - s_netF0), in);
+-			RbPuBoundary(K, T, in);                   // 0139: the game's counters after step K, a press in the record sent for T
++			// 0139: the game's counters after step K, a press in the record sent for T (0143: with the late input, only when GekkoNet takes it)
++			if (RbPuCounters(K) && (!lateOn || s_net.LocalLandsAt((int)((sint64)K - s_netF0)) == (int)((sint64)T - s_netF0)))
++				RbPuSent(s_puLiveFrame, K, T, in, s_netLocalTape && s_replayOn, false);
+ 		}
+ 		else
+ 			RbNetEncode(K + 1, in);
+@@ -17199,6 +17611,22 @@ namespace Smash4Probe
+ 				else if (!IEq(tg, "input"))
+ 					Log("[net] CEMU_SMASH4_NET_TAG={}: not input or frame; input", tg);
+ 			}
++			// 0143: CEMU_SMASH4_NET_LATE=on (the default for host / join with TAG=input: the local record added at the game's read, a late
++			// catch from the side channel), count (0142's input path, the side channel counting what would have been caught), off (0142)
++			s_netCfg.late = k != Kind::Replay && !s_netTagFrame ? Smash4Net::Late::On : Smash4Net::Late::Off;
++			if (const char* la = Setting("CEMU_SMASH4_NET_LATE"); la && *la)
++			{
++				Smash4Net::Late l = Smash4Net::Late::Off;
++				if (!Smash4Net::ParseLate(la, l))
++					Log("[net] CEMU_SMASH4_NET_LATE={}: not on, count or off; {}", la, Smash4Net::LateName(s_netCfg.late));
++				else if (k == Kind::Replay || s_netTagFrame)
++				{
++					if (l != Smash4Net::Late::Off)
++						Log("[net] CEMU_SMASH4_NET_LATE={}: a host / join session's with CEMU_SMASH4_NET_TAG=input only; off", la);
++				}
++				else
++					s_netCfg.late = l;
++			}
+ 			s_netCfg.localPort = k == Kind::Join ? 7001 : 7000;
+ 			s_netCfg.peer = k == Kind::Join ? "127.0.0.1:7000" : "127.0.0.1:7001";
+ 			if (ParseEnv("CEMU_SMASH4_NET_PORT", v) && v && v < 65536)
+@@ -17238,6 +17666,20 @@ namespace Smash4Probe
+ 				else
+ 					Log("[net] CEMU_SMASH4_NET_ROLLBACK_MARGIN={}: not a number of frames 0 - 6; 1.75", mg);
+ 			}
++			if (s_netCfg.late == Smash4Net::Late::On)
++			{
++				// 0143: the press-to-use is at least 1 (the record taken at the read in step P lands at P + delay: GekkoNet's delay is delay - 1)
++				if (!s_netDelayAuto && s_netCfg.delay == 0)
++				{
++					s_netCfg.delay = 1;
++					Log("[net] 0143: CEMU_SMASH4_NET_DELAY=0 with the late input: 1 (a press used the frame after its read, the fewest it can be)");
++				}
++				if (s_netDelayMin == 0)
++				{
++					s_netDelayMin = 1;
++					Log("[net] 0143: CEMU_SMASH4_NET_DELAY_MIN=0 with the late input: 1 (a press used the frame after its read, the fewest it can be)");
++				}
++			}
+ 			if (s_netDelayAuto)
+ 			{
+ 				s_netDelayMax = std::max(s_netDelayMax, s_netDelayMin);
+@@ -19178,6 +19620,7 @@ namespace Smash4Probe
+ 			TapeFlush();
+ 		if (s_frame % 600 == 0 && !Rb_InRerun())
+ 			Det_LogStats("every 600 frames:");
++		RbNetSceneStep();                             // 0143: the late catch, a tape's / no pad's late add, the records the frame runs with
+ 		Rb_OnFrameStart(hCPU);                        // 0007 / 0008: the frame's start (its kind, attribution, mispredict windows)
+ 		s_rbInStepNow = true;                         // 0008: the scene step runs next (until its return, 0x033FA7E8)
+ 	}
+@@ -19769,6 +20212,8 @@ namespace Smash4Probe
+ 		s_active = true;
+ 		Log("Smash 4 probe installed: battle seed hook 0x{:08x}, clock seed hook 0x{:08x}, MEM2 0x{:08x}+0x{:x}, hash every {} reads",
+ 			SEED_SITE, CLOCKSEED_SITE, mmuRange_MEM2.getBase(), mmuRange_MEM2.getSize(), s_hashEvery);
++		s_dpOn.store(true);                           // 0143: the display path's measures
++		DpLogSwapchain();
+ 		InstallProbe2();
+ 		InstallDeterminism();
+ 	}
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 3f7eb41..243d965 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -127,4 +127,26 @@ namespace Smash4Probe
+ 	// the device lost (or another unrecoverable Vulkan error): what Vulkan said, the device fault / checkpoint text; the probe writes the
+ 	// report (the probe log and the checksum log: the frame, the last restore, the last submissions and draws)
+ 	void OnGpuFatal(const std::string& what, const std::string& detail);
++
++	// patch 0143 (run 87): the display path on the host. VsyncOverride: CEMU_SMASH4_VSYNC (the environment, or smash4_rollback.ini once the
++	// probe has read it): -1 unset (Cemu's VSync setting), -2 not a choice (logged by the caller; Cemu's), 0 immediate, 1 fifo, 2 mailbox.
++	// OnSwapchain: the main window's swapchain was made (a line saying what it is: the probe log has it at its start, or when it comes).
++	// DisplayProbeOn: the probe is active (the measures below are wanted). OnLatteSwap: Latte's HLE swap (LatteRenderTarget_itHLESwapScanBuffer)
++	// starts. OnHostPresent: the TV's present done (VulkanRenderer::SwapBuffer's parts; OpenGL: GLCanvas_SwapBuffers only)
++	int VsyncOverride();
++	int ParseVsync(const char* value);
++	void OnSwapchain(const std::string& text);
++	bool DisplayProbeOn();
++	sint64 DisplayNowNs();
++	void OnLatteSwap();
++	struct HostPresent
++	{
++		bool opengl = false;
++		sint64 startNs = 0;                       // SwapBuffer's start
++		sint64 acquireNs = 0, cmdWaitNs = 0, presentWaitNs = 0, queuePresentNs = 0, totalNs = 0;
++		bool shownMeasured = false;               // vkWaitForPresentKHR(id, 0) polled (present wait there)
++		uint32 shown[3] = {};                     // presents seen shown since the last one: within 1, 2, 3+ presents
++		uint32 neverSeen = 0;                     // presents given up on (a new swapchain, more than 8 outstanding)
++	};
++	void OnHostPresent(const HostPresent& p);
+ }

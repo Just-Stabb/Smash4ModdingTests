@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0142 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0143 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -44,6 +44,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0140-smash4-actor-bone-buffers.patch` | Run 83's N7A guest (0139) crashed at frame 2874 (pc 0, lr 0x037168CC, at a live save): NU::ActorObject's destructor released its per-bone parameter buffers (+0x9C, the loop 0x03716870) and one had the vtable word 0xFFFFFFFC, at an address that was an instance 0046 tore down at 2712 and 0060 deleted. Guards at the loop's vtable read (0x037168BC) and the whole-model buffer's (0x03716AD0) leave such an object (counted, the first 16 logged; `CEMU_SMASH4_RB_BONEBUF_GUARD`), the probe's own calls into the game are named (crash stage, the call, a ring of the instances they let go), every live save checks the per-bone buffers of the ActorObjects the probe knows (`CEMU_SMASH4_RB_BONEBUF_SCAN`), and run 83's head / face lag is probed: the bone-bound parts' buffer stamps and matrices counted per scene render, after a batch apart (`CEMU_SMASH4_RB_BONE_REDO`: `count`, `on` recomputes them after a batch, `0`). Run 84's bats N8A / N8B / N8C (run 83's N7A / N7B / N7C with 0140). |
 | `patches/0141-smash4-face-palettes.patch` | Run 84 (0140): no crash, every side to the end with no desync, the faces still a frame behind now and then. 0140's counts rule out the stamp cache (none carried after a batch) and show the render after a batch's "same 64 bytes as the render before" (75 - 92 %) is the same game frame drawn twice (the dropped live render K and the batch's last render; lower on the hosts, where the re-run changed the remote fighter more often). The bone-bound parts read their bone from the model's NU::MatrixPalette (0x0370F1C8 from 0x036DAA50), written by ActorObject::SetBoneMatrices (0x0370F814) once per NU::CommandManager epoch (outside the snapshot); where it's called isn't in the code read. 0141 counts SetBoneMatrices by thread, pass and gate, and each part's palette in a render as rewritten since the render before or not (with its age), by render (after a batch, the first live one after, others); after a batch an animated palette not rewritten since the render before is waited for (`CEMU_SMASH4_RB_FACE_WAIT`: `on`, `count` the A / B, `0`; `CEMU_SMASH4_RB_FACE_WAIT_US` 1000). Run 85's bats N9A / N9B / N9C. |
 | `patches/0142-smash4-teardown-quarantine.patch` | Run 85's N9A (0141): the guest crashed at frame 2671 in the model teardown 0x0341EE14 (the model 0x13A616C0's +0x2A0, an NU::ShaderParameterBuffer at 0x41858840 in the rendering area, had word 0 = 1; read at 0x0341F18C); the faces' palettes were rewritten before every render after a batch (waits 0), the lag still seen. 0142 checks the teardown's and the model destructors' vtable loads (15 sites; a bad member left, not released: `CEMU_SMASH4_RB_TEARDOWN_GUARD`), quarantines the rendering heap's frees made while rollbacks run or in the probe's calls (NU::ThreadSafeTLSFHeapAllocator's free 0x036D3D5C: held until out of reach and 4 saves past the last batch, poisoned, compared at the release; a double free not made; a taken-back free the re-run doesn't make given back: `CEMU_SMASH4_RB_QUARANTINE`, `CEMU_SMASH4_RB_QUARANTINE_MB`), checks the +0x2A0 / +0x790 of the models 0046 handled after each batch, adds the registers' objects and the back chain to the crash report and TD lines to the checksums log, and measures which palette epoch the GPU drew each face part with against its body (`CEMU_SMASH4_RB_FACE_GPU`). 0141's wait defaults to `count`. Run 86's bats N10A / N10B. |
+| `patches/0143-smash4-late-input.patch` | Run 87, less delay (Brawl Online's / Orca's latency cuts). The late input (`CEMU_SMASH4_NET_LATE`: `on`, the default for host / join with `CEMU_SMASH4_NET_TAG=input`; `count`; `off`): `CEMU_SMASH4_NET_DELAY` is the press-to-use D, GekkoNet's local delay D - 1, this side's record added and sent at the game's live read in step P (lands at P + D; 0142: P + D + 1), a tape's or no pad's at the scene step, the boundary's add a fallback; a mirror of GekkoNet's InputBuffer rules; the records also on the link's side channel (a control datagram sharing GekkoNet's datagram's simulated draw), the other side's read at the scene step before each live frame: a record GekkoNet mispredicted replaced before the step (a late catch, LC lines), GekkoNet's later correction with the same records answered from the held saves (a no-op load, LN lines), a catch never confirmed ends the session as a desync. `count`: 0142's path, the catches counted. The hello refuses a mix. The display path measured (the guest's swap to Latte's, `SwapBuffer`'s parts, presents shown within 1 / 2 / 3+ presents via `VK_KHR_present_wait`), the swapchain's line, `CEMU_SMASH4_VSYNC` (the Vulkan present mode). The auto delay decided at battle frame 180 - 200 on the median of the round trips sampled since the session's start. Run 87's bats N11A / N11B / N11C (run 86's N10B draw path). |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3788,9 +3789,9 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET` | `host`, `join`, `replay` (and stage 1's `stress`) | a game session as port 1 / port 2; a recording played back. Other values: a line, no session |
 | `CEMU_SMASH4_NET_PORT` | default 7000 (host), 7001 (join) | this side's UDP port |
 | `CEMU_SMASH4_NET_PEER` | `ip[:port]`, default `127.0.0.1` | the other side (its port defaults to the other role's) |
-| `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | this side's input delay in frames: a number fixes it (2 before 0137; 0 allowed since 0139); `auto` (0139): starts at `CEMU_SMASH4_NET_DELAY_MIN` and is set at the session's first frames, before GO (0138), by Orca's rule: the fewest frames that leave at most `CEMU_SMASH4_NET_ROLLBACK_MARGIN` frames of the one-way trip (GekkoNet's round trip / 2 / 16.7 ms) to rollbacks, `ceil(one-way - margin)`, between the floor and `CEMU_SMASH4_NET_DELAY_MAX` (0137 - 0138: `ceil(one-way)`, at least 2). A press read in frame P is used at P + delay + 1 (0139's press lines) |
+| `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | this side's input delay in frames: a number fixes it (2 before 0137; 0 allowed since 0139); `auto` (0139): starts at `CEMU_SMASH4_NET_DELAY_MIN` and is set at the session's first frames, before GO (0138), by Orca's rule: the fewest frames that leave at most `CEMU_SMASH4_NET_ROLLBACK_MARGIN` frames of the one-way trip (GekkoNet's round trip / 2 / 16.7 ms) to rollbacks, `ceil(one-way - margin)`, between the floor and `CEMU_SMASH4_NET_DELAY_MAX` (0137 - 0138: `ceil(one-way)`, at least 2). A press read in frame P is used at P + delay + 1 (0139's press lines). 0143: with `CEMU_SMASH4_NET_LATE=on` (host / join's default) the delay is the press-to-use: a press read in frame P is used at P + delay (GekkoNet's own delay is the delay - 1), and 0 becomes 1 (logged); `auto` is decided on the median of GekkoNet's round trips sampled since the session's start, at the first boundary from battle frame 180 with 5 or more samples, else at 200 (the samples logged) |
 | `CEMU_SMASH4_NET_DELAY_MAX` | 1 - 8, default 6 (4 before 0139) | 0137: the most `CEMU_SMASH4_NET_DELAY=auto` sets the delay to |
-| `CEMU_SMASH4_NET_DELAY_MIN` | 0 - 8, default 1 | 0139: the least `auto` sets the delay to, and the delay the session starts at until it's decided (0 would leave every input change to a rollback at 1 frame or more; the maximum is raised to it if lower) |
+| `CEMU_SMASH4_NET_DELAY_MIN` | 0 - 8, default 1 | 0139: the least `auto` sets the delay to, and the delay the session starts at until it's decided (0 would leave every input change to a rollback at 1 frame or more; the maximum is raised to it if lower). 0143: 0 becomes 1 with the late input on (logged) |
 | `CEMU_SMASH4_NET_ROLLBACK_MARGIN` | 0 - 6 frames (a decimal), default 1.75 | 0139: the frames of the one-way trip `auto` leaves to rollbacks (Orca's 1.75); 0: the delay covers the whole trip, run 82's rule; anything else: a line, 1.75 |
 | `CEMU_SMASH4_RB_HEAP_CHECK` | `ties` (0139: the default in a netplay game session; `restore` elsewhere), `restore`, `on`, `0` | 0139's `ties`: 0023's whole heap walk before a restore runs on the session's first restore and every `CEMU_SMASH4_RB_HEAP_WALK_EVERY`-th after it; in between 0025's left-out ranges are checked at the block each is tied to (a used block of the tied size, linked both ways in the used chain: the walk's verdict); `restore` keeps the walk before every restore everywhere |
 | `CEMU_SMASH4_RB_HEAP_WALK_EVERY` | 1 - 100000, default 30 | 0139: with `ties`, the whole walk before every Nth restore (1: every one, as `restore`) |
@@ -3803,6 +3804,8 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_RB_QUARANTINE` | `on` (default), `keep`, `0` / `off` | 0142: NU's graphics allocator's frees of rendering-area blocks by the logic thread while rollbacks run, or in the probe's calls, held until out of reach and 4 saves past the last batch that went back past them, then made; `on`: the held bytes poisoned (0xDEADB10C) and compared at the release; `keep`: left as they are, a copy compared; a second free not made (a double free); a taken-back free the re-run doesn't make given back to the game; `0`: the frees are the game's |
 | `CEMU_SMASH4_RB_QUARANTINE_MB` | 1 - 256, default 16 | 0142: the most bytes the quarantine holds; past it the oldest are freed early (logged) |
 | `CEMU_SMASH4_RB_FACE_GPU` | on (default), `0` / `off` | 0142: the bone-bound parts' matrix blocks and the palettes' elements recorded and looked up in Latte's draws: which palette epoch the GPU drew each actor's parts with against its body (measured only) |
+| `CEMU_SMASH4_NET_LATE` | `on` (the default for host / join with `CEMU_SMASH4_NET_TAG=input`), `count`, `0` / `off` | 0143: `on`: `CEMU_SMASH4_NET_DELAY` is the press-to-use; this side's record added to GekkoNet (delay - 1) at the game's live read (a tape's / no pad's at the scene step), the records also sent on a side channel, the other side's read before each live step and a record GekkoNet mispredicted replaced (a late catch; GekkoNet's later correction with the same records a no-op load; a catch never confirmed within the window + 2 frames ends the session as a desync); `count`: 0142's input path (the record added at the boundary, press-to-use delay + 1), the side channel counting what would have been caught; `off`: 0142's, no side channel. Both sides must agree (the hello refuses a mix). Replay, stress and `CEMU_SMASH4_NET_TAG=frame`: off (a setting other than `off` logged). Other values: a line, the default |
+| `CEMU_SMASH4_VSYNC` | `immediate` / `off` / `0`, `fifo` / `on` / `1`, `mailbox` / `2`; unset: Cemu's VSync setting | 0143: the Vulkan present mode of the swapchains (`fifo` with Cemu's queue limit of 1, the others none) instead of the one Cemu's VSync setting picks; one the surface doesn't offer: Cemu's own (logged). The game's pacing stays the setting's (Cemu's timer, or the display's vblank with "match emulated display"). Other values: logged, Cemu's own. Not read by OpenGL |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
 | `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
@@ -4970,8 +4973,109 @@ Checked: `patches-applied.txt` ends with `0142-smash4-teardown-quarantine.patch`
 Tests rerun on 0101-0142 applied from scratch at 29f2f1f: the store test and the net mapping test pass (also with ASan + UBSan),
 `tools/rollback/*_test.py` pass, `check_gameplay_sites.py` on the v288 rpx: 0 of 338 sites differ.
 
+### 0143: run 87, less delay (the local input at the game's read, late catches, the display path)
+
+Run 86 (0101 - 0142): N10A (the default draw path) crashed on the guest at frame 2366 and looked more jittery; N10B (run 72's draw
+path) ran both sides to the end with no desync (`docs/rollback-phase3.md`, "Run 86's result"). The friends beta's second milestone is
+less delay (Brawl Online's and Orca's latency cuts). 0139's press lines measured a press read in frame P used at P + D + 1: GekkoNet
+fixes a frame's inputs at the boundary before the step that reads the pad, so this side's read of frame P went to GekkoNet at the
+boundary after P, as frame P + 1 + D. 0143 takes it at the read.
+
+0143:
+- **The late input** (`CEMU_SMASH4_NET_LATE`, `on` by default for host / join with `CEMU_SMASH4_NET_TAG=input`; `Smash4Net::Late`).
+  `CEMU_SMASH4_NET_DELAY` is now the press-to-use D: GekkoNet's local delay is D - 1 (`GekkoDelay`; a fixed 0 and `DELAY_MIN` 0 become 1,
+  logged). In a live step, this side's live pad read (`RbNetVirtualPad` → `RbNetLateRead` → `Session::AddLocalLate`) adds the record to
+  GekkoNet at once: after the live advance GekkoNet's current frame is P + 1 (`AddLocalInput` adds at the current frame + its delay), so it
+  lands at P + D, and a poll sends it at once (the session events that poll brings are held for the boundary, GekkoNet's `UpdateSession`
+  would drop them). A side replaying a tape, or with no pad (`CEMU_SMASH4_NET_LOCAL_PAD=none`), adds frame s_frame + D's record at the
+  scene step (`Det_OnSceneStep` → `RbNetSceneStep`), the frame 0142's boundary add gave it. The boundary still adds (the first frame and
+  its fillers, a step that read no pad); GekkoNet refuses a frame already there. One add a frame (the frame's first read).
+- **The mirror** (`LocalInputMirror`): GekkoNet's `InputBuffer` rules for the local player (fillers 0 .. delay - 1 when the slot was never
+  used, frames only in order, a raised delay repeating the last record over last + 1 .. last + the new delay, a lowered one only noted):
+  which frame each add lands at and the records GekkoNet now has, so the probe's press lines and the side channel know them.
+- **The side channel**: the mirror's last 4 records (first frame, count, 32 bytes each) in a control datagram `L` on the link, not
+  acknowledged; armed by each add and carried right after GekkoNet's next datagram with the same simulated loss and delay draw
+  (`CEMU_SMASH4_NET_SIM`), else sent on its own draw. It opens the window + 2 frames after the delay is final (fixed: the session's frame
+  0; auto: the decision), logged.
+- **The late catch**: at the scene step before each live frame (`Session::LateCatch`), the other port's record of the frame from the side
+  channel, when GekkoNet predicted another at the boundary, replaces it before the step reads it (logged, the first 8; an `LC session
+  frame port first-byte` line in the checksums log; 0065's mark "late catch"). GekkoNet's own correction comes later with the same records:
+  `Game::RanWith` finds every frame of the load already ran with them, so nothing is restored or re-run and the load's save events are
+  answered from the held saves (a no-op load; an `LN session frame save-point frames` line). A correction with other records is a batch as
+  before. The safety net: a caught frame no load has covered by its frame + the window + 2 (the side channel lied, or GekkoNet never had
+  that record) ends the session as a desync (the report, the dump, `# 0143:` in the checksums log).
+- **`count`**: 0142's input path (the add at the boundary, GekkoNet's delay D, press-to-use D + 1) with the side channel running and the
+  catches counted only ("would have caught"); `off`: 0142's (no side channel). Replay, stress and `CEMU_SMASH4_NET_TAG=frame`: off.
+- **The hello**: the patch list `0101-0143`, a `late=on` / `count` / `off` line for host / join with `TAG=input`: a mix is refused (`late:
+  here on, there count`); a replay skips the key.
+- **The press lines** (0139): 0139's boundary hook is split into its counters and the sent record; a record added at the read says so
+  (`(0143) at the read in frame P`), and the boundary's sent record is taken only when the mirror says it landed there.
+- **The display path, measured** (both sides; the PC's path, "the host" of the emulation): the guest's `GX2SwapScanBuffers` (a present not
+  skipped) → Latte's HLE swap (`LatteRenderTarget_itHLESwapScanBuffer`) → `VulkanRenderer::SwapBuffer` and its parts (the image's acquire
+  and its fence, the previous frame's command buffer, the present wait of Cemu's queue limit, `vkQueuePresentKHR`); with
+  `VK_KHR_present_wait`, present ids on every present while the probe runs, and at each present `vkWaitForPresentKHR(id, 0)` (a poll, no
+  wait) on the earlier ones: shown within 1 / 2 / 3+ presents, not seen shown. OpenGL: the canvas's swap only (no present id). The
+  swapchain's line when it's made (Cemu's log `Smash 4 (0143): the swapchain: ...` and the probe's `[display] 0143: the swapchain: ...`:
+  Cemu's VSync setting, `CEMU_SMASH4_VSYNC`, the present mode, the images, present wait, the queue limit, fullscreen, the pacing source).
+- **`CEMU_SMASH4_VSYNC`** (`immediate` / `mailbox` / `fifo`) picks the Vulkan present mode in `SwapchainInfoVk::ChoosePresentMode`
+  instead of Cemu's VSync setting's (fifo with Cemu's queue limit 1, the others none; a mode the surface doesn't offer: Cemu's own,
+  logged). The game's pacing stays the setting's (with "match emulated display" the display's vblank thread still paces it).
+- **Not done: "draw right after the logic"** (Orca's phase shift of the scene render to just after the step): a later experiment, once
+  run 87 says what the display path costs.
+- **The auto delay's decision** (0137 - 0139): GekkoNet's round trip sampled from the session's start (its last measure, each time its
+  measure (last, average, jitter) changes, or 600 ms on; GekkoNet measures one every 500 ms at most), decided at the first boundary from
+  battle frame 180 with 5 samples or more, else at 200 with what there is (none: the floor kept), on their median; Orca's rule, the
+  margin 1.75 and 0139's settings unchanged. The decision's line lists the samples and the press-to-use (on: D; else D + 1). Before GO
+  (about 220) and the window (240).
+- **The lines.** At the agreement `[net] 0143: the late input on: press-to-use D, GekkoNet's local delay D - 1 (...)`; the channel's
+  opening; every 600 frames `[net] ... 0143: the late input ...` (the adds at the read / at the scene step / left out / at the boundary,
+  GekkoNet's polls and the events held, frames looked at, late catches (LC lines), would have caught, the side record as GekkoNet had it /
+  not there, caught then confirmed / re-run otherwise / never confirmed, no-op loads (frames, LN lines), the side datagrams (with
+  GekkoNet's, on their own, dropped by the simulation, received, records, bad), the other side's records there in time for their frame's
+  step) and `[display] ... 0143: the host's display path (Vulkan): ...` (the swaps, the times, presents and when they were shown).
+- Run 87's bats (run 86's N10B draw path, `CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`,
+  because of run 86; `CEMU_SMASH4_NET_SIM=100,25,2`, delay 4 fixed; 0142's other settings at their defaults): `N11A_*` (late on,
+  press-to-use 4), `N11B_*` (late `count`, press-to-use 5), `N11C_*` (N11A with `CEMU_SMASH4_VSYNC=immediate` on both sides).
+
+Where the design was changed by the code:
+- Whether a side record came before GekkoNet's own datagram of that frame isn't seen (GekkoNet reads its datagrams itself; its wire
+  format isn't parsed): the line counts the other side's records there in time for their frame's step instead.
+- The safety net uses the configured window (its maximum), not the window of the moment.
+- `count` only drains the socket at the scene step (`Link::Poll`): GekkoNet is polled as in 0142.
+- With `CEMU_SMASH4_VSYNC` set and Cemu's "match emulated display", the vblank thread is still started (the pacing unchanged).
+- The decision's thresholds are variables (`s_ndFrom`, `s_ndBy`, `s_ndMinSamples`): the game tests decide from frame 20 on one sample.
+
+Checked here:
+- `net_mapping_test.cpp`: `TestLocalMirror` (the mirror against GekkoNet's own `InputBuffer`, 7 cases: local delays 0, 1 and 3, a raise
+  1 → 4 and a lowering 4 → 2, adds that skip and repeat frames, a first add past frame 0: the same frames taken, left out and repeated, the
+  same records; the side datagram's codec, the median); `TestLateSimSameDelay` (the side channel on a simulated link, 30 ms +- 10, 20 %
+  lost: a side datagram goes through exactly when its GekkoNet datagram does, within 4 ms of it); `TestLateInput` on (500 frames, press-to-use 3 raised
+  to 4: the same inputs and states on both sides, late catches, no-op loads, nothing caught left unconfirmed) and count (would have
+  caught, nothing replaced); `TestLateBadSideChannel` (a side channel that lies from frame 100: the safety net ends the session by frame
+  109; with GekkoNet's desync detection on, either ends it).
+- `rollback_store_test.cpp`: `TestGame0143` (the two processes over N4's link, 50 ms +- 10, 1 % lost, the delay fixed at 3, the game's
+  controller struct modelled): with the late input on, on N10B's draw path, and counting, the same frames, records and final G on both
+  sides; the guest's presses used 3 frames after the read on, 4 counting; GekkoNet's delay 2 / 3; the host's tape records added at the
+  scene step, the guest's at the read; the tape side's records at the same frames in both modes, the guest's a frame earlier on; every
+  late catch confirmed (none unconfirmed); N10B's draw path the same records and final G per frame as the default's; the recording
+  played back with no desync; a host on and a guest counting refused at the hello with `late:` named. (One run: late catches 39 / 13 (host /
+  guest), all confirmed, no-op loads 31 / 8; counting: would have caught 27 / 13, loads 27 / 13 against 16 / 18.) `TestNetSettings`:
+  `CEMU_SMASH4_NET_LATE` (the defaults, count, off, other values, replay / stress / `TAG=frame` off), the delay 0 → 1 and `DELAY_MIN`
+  0 → 1 with it on (not with count / off), `GekkoDelay`, the hello's line and a mix's refusal, `CEMU_SMASH4_VSYNC`'s parsing, the
+  decision's sampling, due rule and median. The game tests before 0143's run with 0142's input path (late off).
+- Both test files pass, the store test also with AddressSanitizer and UBSan; `run_net_mapping_test.sh` passes (also with ASan; it now
+  adds GekkoNet's `include/private` for the mirror's reference); `tools/rollback/*_test.py` pass; no new `-Wall -Wextra` warning on a
+  line 0143 touches (`Smash4Probe.cpp`, `Smash4Net.cpp`, the four renderer files syntax-checked with g++ against the tree, glslang
+  stubbed); 0101 - 0143 apply from scratch at `29f2f1f` (git tree `f826f2c`); `check_gameplay_sites.py` on the vanilla v288 rpx: 0 of
+  338 differ (0143 hooks no game code). `TestGame0139`'s auto-delay check now allows a delay of 1: it decides on one round trip there,
+  and one over 50 +- 10 ms each way can be under 92 ms, where the rule gives 1 (the timing-dependent failure 0142's notes mention).
+- Not confirmed here: the renderer changes are built by MSVC on Actions only (g++ syntax checks here); whether the user's driver offers
+  `VK_KHR_present_wait` and answers `vkWaitForPresentKHR` with a timeout of 0 without waiting; how long the game's dead window between
+  the boundary and the step is in Cemu (how many late records it catches); that GekkoNet's 500 ms health checks give 5 round trips by
+  battle frame 180 (else the decision waits for 200); OpenGL's "shown" isn't measured.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0142), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0143), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

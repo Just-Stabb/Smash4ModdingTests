@@ -57,7 +57,14 @@
 // not as buttons (TestGame0136's frame mode: the kinds add up to the batches, the same records to its batchesSame).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0142 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0143 (run 87, less delay): the late input (CEMU_SMASH4_NET_LATE): this side's record added at the game's read and landing at the read's
+// frame + the delay (GekkoNet's delay - 1), the other side's taken off the side channel at the scene step (a late catch). TestGame0143:
+// the two processes over N4's link at the same delay with the late input on and counting: the same frames and final G on both sides,
+// press-to-use D against D + 1 (the model's counters), the tape side's records at the same frames in both modes and the live side's a frame
+// earlier, the recording played back, a mix refused at the hello. The game tests before it run with 0142's input path (Config's late off);
+// the auto delay's samples (s_ndFrom ..) shortened to the tests' frames. TestNetSettings: CEMU_SMASH4_NET_LATE, the delay 0 -> 1,
+// CEMU_SMASH4_VSYNC, the decision's samples.
+// Build and run against a Cemu tree with patches 0101-0143 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -4507,6 +4514,16 @@ static void NetGameClose()
 	}
 }
 
+// 0143: the records each frame last ran with (RbFrame::netRan, noted at the scene step), each port's half hashed
+static std::map<uint64, std::pair<uint32, uint32>> g_ran;
+static void GameRan(uint64 k)
+{
+	if (!RbHave(k) || !RbRec(k).netRanOk)
+		return;
+	const uint8* r = RbRec(k).netRan;
+	g_ran[k] = { (uint32)HashBytes(r, Smash4Net::PAD_RECORD_SIZE, 0), (uint32)HashBytes(r + Smash4Net::PAD_RECORD_SIZE, Smash4Net::PAD_RECORD_SIZE, 0) };
+}
+
 // frames first .. last as Rb_OnStepEnd runs them in the net mode (a batch at once; the boundary again after a batch that came
 // without the next frame's input)
 static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msPerFrame = 0)
@@ -4514,9 +4531,12 @@ static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msP
 	for (uint64 k = first; k <= last; k++)
 	{
 		NetGameClose();                               // 0136: the frame before (as the scene-step hook does)
+		s_frame = k;
+		RbNetSceneStep();                             // 0143: as Det_OnSceneStep (a late catch, a tape's add, the records noted)
 		if (RbHave(k))
 			RbRec(k).kind = RbRec(k).netInOk && RbRec(k).netPredicted ? RBK_PREDICTED : RBK_LIVE;   // as Rb_OnFrameStart
 		NetGameStep(cpu, k, false);
+		GameRan(k);
 		RbSave(k + 1, true);
 		NetParked(k + 1, true);
 		RbNetAfterSave(k);
@@ -4528,8 +4548,11 @@ static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msP
 			for (uint64 j = from; j <= to; j++)
 			{
 				NetGameClose();                       // 0136
+				s_frame = j;
+				RbNetSceneStep();                     // 0143
 				RbRec(j).kind = RbRec(j).netInOk && RbRec(j).netPredicted ? RBK_PREDICTED : RBK_CORRECTED;   // as Rb_OnFrameStart
 				NetGameStep(cpu, j, true);
+				GameRan(j);
 				RbSave(j + 1, false);
 				NetParked(j + 1, false);
 				RbNetAfterSave(j);
@@ -4550,6 +4573,7 @@ static void GameRun(PPCInterpreter_t& cpu, uint64 first, uint64 last, uint32 msP
 static bool g_gameTagFrame = true;                    // 0136: TestGame0127 - 0130 as they were made (CEMU_SMASH4_NET_TAG=frame)
 static bool g_gameDelayAuto = false;                  // 0137: CEMU_SMASH4_NET_DELAY=auto (TestGame0137 only)
 static float g_gameMargin = 0.f;                      // 0139: CEMU_SMASH4_NET_ROLLBACK_MARGIN (0: 0137's rule; TestGame0139 1.75)
+static Smash4Net::Late g_gameLate = Smash4Net::Late::Off;   // 0143: CEMU_SMASH4_NET_LATE (the tests before 0143's with 0142's input path)
 
 static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimLink& sim, const std::string& rec)
 {
@@ -4576,6 +4600,11 @@ static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimL
 	s_netDelayMin = 2;                                // 0139: the tests before 0139's at 0137's rule
 	s_netRbMargin = g_gameMargin;
 	s_netDelayBase = 0;
+	s_netCfg.late = g_gameLate;                       // 0143
+	s_ndFrom = 20;                                    // 0143: the decision's samples from frame 20 (one is enough), at 50 with what there is
+	s_ndBy = 50;
+	s_ndMinSamples = 1;
+	g_ran.clear();
 	g_taken.clear();
 	g_closeTaken = g_closeSkipped = g_closeCompared = g_closeMismatch = 0;
 	s_active = true;
@@ -4612,6 +4641,16 @@ static std::string GameSideText()
 		s_puSt.matched ? s_puSt.minGP : 0, s_puSt.maxGP, s_puSt.noStruct);   // 0139
 	t += fmt::format("K batchesOther {}\nK batchesSame {}\nK retaken {}\nK closeTaken {}\nK closeSkipped {}\nK closeCompared {}\nK closeMismatch {}\n",
 		s_ntSt.batchesOther, s_ntSt.batchesSame, s_ntSt.retaken, g_closeTaken, g_closeSkipped, g_closeCompared, g_closeMismatch);
+	{
+		const Smash4Net::LateStats& l = s_net.GetLateStats();   // 0143
+		t += fmt::format("K ltReadAdds {}\nK ltReadLeft {}\nK ltStepAdds {}\nK ltStepLeft {}\nK ltLc {}\nK ltLn {}\nK ltLnFrames {}\nK ltAddsBoundary {}\n"
+			"K ltCatches {}\nK ltWould {}\nK ltLooked {}\nK ltSideMissing {}\nK ltSideSame {}\nK ltConfirmed {}\nK ltDiffered {}\nK ltUnconfirmed {}\n"
+			"K ltNoopLoads {}\nK ltNoopFrames {}\nK ltSideSent {}\nK ltChannelAt {}\nK ltGekkoDelay {}\n", s_ltSt.readAdds, s_ltSt.readLeft, s_ltSt.stepAdds,
+			s_ltSt.stepLeft, s_ltSt.lcLines, s_ltSt.lnLines, s_ltSt.lnFrames, l.addsBoundary, l.catches, l.wouldCatch, l.looked, l.sideMissing, l.sideSame,
+			l.confirmed, l.differed, l.unconfirmed, l.noopLoads, l.noopFrames, l.sideSent, s_netLateChannelAt, Smash4Net::GekkoDelay(s_netCfg.delay, s_netCfg.late));
+	}
+	for (auto& [f, h] : g_ran)
+		t += fmt::format("L {} {:08x} {:08x}\n", f, h.first, h.second);
 	const auto& st = s_net.GetStats();
 	t += fmt::format("K loads {}\nK batches {}\nK desyncs {}\nK tokenBad {}\nK declinedNeeded {}\nK predicted {}\nK portReads {}\nK localTape {}\n"
 		"K localLive {}\nK tapeMissing {}\nK unknownReads {}\nK fails {}\nK over {}\nK f0 {}\nK started {}\nK declined {}\n", st.loads, s_netSt.batches,
@@ -4628,6 +4667,7 @@ static std::string GameSideText()
 struct GameSide
 {
 	std::map<uint64, uint32> cs, taken;
+	std::map<uint64, uint32> ran[2];                  // 0143: each frame's records (port 1, port 2 hashed)
 	std::map<std::string, sint64> k;
 	std::string result, notes;
 };
@@ -4658,6 +4698,16 @@ static GameSide ParseGameSide(const std::string& t)
 			long long v = 0;
 			if (sscanf(line.c_str(), "K %63s %lld", name, &v) == 2)
 				g.k[name] = v;
+		}
+		else if (line[0] == 'L')
+		{
+			unsigned long long f = 0;
+			unsigned a = 0, b = 0;
+			if (sscanf(line.c_str() + 1, " %llu %x %x", &f, &a, &b) == 3)
+			{
+				g.ran[0][f] = a;
+				g.ran[1][f] = b;
+			}
 		}
 		else if (line[0] == 'R')
 			g.result = line.substr(2);
@@ -6258,7 +6308,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0142" && build.size() >= 20);
+	CHECK(patches == "0101-0143" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6272,7 +6322,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0142, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0143, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6609,7 +6659,9 @@ static void TestGame0139()
 		{
 			GameSide& s = g[mode][p];
 			CHECK(s.k.at("started") == 1 && s.k.at("desyncs") == 0 && s.k.at("declinedNeeded") == 0 && s.result.find("with no desync") != std::string::npos);
-			CHECK(s.k["delayDecided"] == 1 && s.k["delay"] >= 2 && s.k["delay"] <= 3 && s.k["delayAt"] >= 1 && s.k["delayAt"] < 60);
+			// (1 - 3: the decision here is on the side's first round trip (GameSetup: one sample from frame 20), and one round trip over
+			// 50 +- 10 ms each way can be under 92 ms, where the rule gives 1; the press lines below follow the delay decided)
+			CHECK(s.k["delayDecided"] == 1 && s.k["delay"] >= 1 && s.k["delay"] <= 3 && s.k["delayAt"] >= 1 && s.k["delayAt"] < 60);
 			CHECK(s.k["puNoStruct"] == 0);
 		}
 		GameSide& gu = g[mode][1];
@@ -6635,6 +6687,177 @@ static void TestGame0139()
 	g_gameTagFrame = true;
 	s_rbFrom = from0;
 	std::error_code ec;
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+	s_tapeMode = 0;
+	s_replayOn = false;
+	s_active = false;
+	s_session = false;
+	s_frame = 0;
+	s_matchOver = false;
+	s_netTagFrame = false;
+	s_netCfg = Smash4Net::Config();
+}
+
+// 0143 (run 87, less delay): the late input. The two processes over N4's link (50 ms +- 10, 1 % lost each way) at the same fixed delay D
+// (3) with CEMU_SMASH4_NET_LATE=on and =count, the game's controller struct modelled for port 2 (PuModelStep, the game stepping on this
+// frame's read): the same frames and final G on both sides in both; the guest's presses used D frames after the game's read of them with
+// the late input, D + 1 counting (0142's); the host's tape records (added at the scene step with the late input, at the boundary
+// counting) at the same frames in both modes, the guest's live ones a frame earlier with the late input; every late catch confirmed by
+// GekkoNet (no frame caught and never covered); the late input's recording played back with no desync; then a host with the late input
+// and a guest counting: refused at the hello on both, the setting named. Run 87's sessions use run 86's N10B draw path (run 72's:
+// CEMU_SMASH4_RB_CM_KEEP=0, CEMU_SMASH4_RB_LAST_RENDER=0, CEMU_SMASH4_RB_CM_GUARD=1): the late input on that path too, the same records
+// and final G per frame as on the default path (a late catch and a no-op load make no restore and no batch: nothing the draw path does
+// at a restore or after a batch runs for them; these sessions don't model the draw passes, TestKeepOff0138 does)
+static void TestGame0143()
+{
+	using Smash4Net::Kind;
+	using Smash4Net::Late;
+	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+	s_netHashes.clear();
+	PPCInterpreter_t cpu{};
+	const uint64 N = 240, M = N - 30;
+	const sint64 D = 3;
+	std::error_code ec;
+	const std::string rec = ActiveSettings::GetUserDataPath("rbtest_0143_late.bin").string();
+	Smash4Net::SimLink sim;
+	CHECK(Smash4Net::SimLink::Parse("50,10,1", sim));
+	GameSide g[3][2];                                 // [late on, count, on with N10B's draw path][host, guest]
+	g_gameTagFrame = false;
+	g_guestTaps = false;
+	g_gameDelayAuto = false;
+	g_puLag = 0;
+	const uint32 from0 = s_rbFrom;
+	const int cmk0 = s_rbCmKeepMode;
+	const bool lr0 = s_rbLastRenderOn, cg0 = s_rbCgOn;
+	for (int mode = 0; mode < 3; mode++)
+	{
+		g_gamePort = (uint16)(48200 + (getpid() % 1000) * 8 + (mode == 2 ? 6 : mode * 2));
+		g_gameLate = mode == 1 ? Late::Count : Late::On;
+		if (mode == 0)
+			fs::remove(rec, ec);
+		ForkSides([&](bool host) {
+			GameSetup(host ? Kind::Host : Kind::Join, N, sim, mode == 0 ? rec : "");
+			s_netCfg.delay = (uint32)D;
+			if (mode == 2)
+			{
+				s_rbCmKeepMode = RB_CMK_OFF;          // run 86's N10B (run 72's draw path), run 87's N11A - N11C
+				s_rbLastRenderOn = false;
+				s_rbCgOn = true;
+			}
+			PuModelSetup(true);
+			s_rbFrom = 60;
+			GameRun(cpu, 1, N, 16);
+			RbNetEnd("the match ended");
+		}, g[mode]);
+		const uint64 same = SameFrames(g[mode][0], g[mode][1], 3, M), tsame = TakenSame(g[mode][0], g[mode][1], 3, M);
+		CHECK(same == M - 2 && tsame == M - 2);
+		for (int p = 0; p < 2; p++)
+		{
+			GameSide& s = g[mode][p];
+			CHECK(s.k.at("started") == 1 && s.k.at("desyncs") == 0 && s.k.at("declinedNeeded") == 0 && s.k.at("closeMismatch") == 0);
+			CHECK(s.result.find("with no desync") != std::string::npos && s.k["delay"] == D && s.k["puNoStruct"] == 0);
+			CHECK(s.k["ltGekkoDelay"] == (mode == 1 ? D : D - 1) && s.k["ltUnconfirmed"] == 0 && s.k["ltChannelAt"] == s.k["f0"] + 6 + 2);
+			CHECK(s.k["ltLooked"] > 0 && s.k["ltSideMissing"] < s.k["ltLooked"]);
+			if (mode != 1)
+				CHECK(s.k["ltWould"] == 0 && s.k["ltLc"] == s.k["ltCatches"] && s.k["ltConfirmed"] + s.k["ltDiffered"] <= s.k["ltCatches"]);
+			else
+				CHECK(s.k["ltCatches"] == 0 && s.k["ltReadAdds"] == 0 && s.k["ltStepAdds"] == 0 && s.k["ltNoopLoads"] == 0 && s.k["ltLn"] == 0);
+			// the records each frame ran with the same on both sides
+			uint64 rs = 0;
+			for (uint64 f = 3; f <= M; f++)
+				rs += g[mode][0].ran[0].count(f) && g[mode][1].ran[0].count(f) && g[mode][0].ran[0][f] == g[mode][1].ran[0][f] &&
+					g[mode][0].ran[1][f] == g[mode][1].ran[1][f];
+			CHECK(rs == M - 2);
+		}
+		GameSide& ho = g[mode][0];
+		GameSide& gu = g[mode][1];
+		if (mode != 1)
+		{
+			// the host's tape records added at the scene step (none at the read), the guest's live ones at the read (the first frames
+			// and any frame whose read didn't add at the boundary)
+			CHECK(ho.k["ltStepAdds"] >= (sint64)N - 10 && ho.k["ltReadAdds"] == 0 && gu.k["ltReadAdds"] >= (sint64)N - 10 && gu.k["ltStepAdds"] == 0);
+			CHECK(ho.k["ltStepLeft"] == 0 && gu.k["ltReadLeft"] == 0);
+		}
+		const sint64 ptu = mode == 1 ? D + 1 : D;
+		CHECK(gu.k["puPresses"] >= 5 && gu.k["puUnmatched"] == 1 && gu.k["puMatched"] + 2 >= gu.k["puPresses"] && gu.k["puMatched"] >= 4);
+		CHECK(gu.k["puMinGP"] == ptu && gu.k["puMaxGP"] == ptu && gu.k["puSumGP"] == ptu * gu.k["puMatched"] && gu.k["puSumGT"] == 0);
+		printf("game (0143): CEMU_SMASH4_NET_LATE=%s at delay %lld over %s: %llu frames the same on both sides; GekkoNet's delay %lld; press-to-use "
+			"%lld - %lld (%lld presses taken); loads %lld / %lld; late catches %lld / %lld (would have caught %lld / %lld; confirmed by GekkoNet %lld / %lld, "
+			"re-run otherwise %lld / %lld); no-op loads %lld / %lld (%lld / %lld frames); side records looked at %lld / %lld, none there %lld / %lld, as "
+			"predicted %lld / %lld; adds at the read %lld / %lld, at the scene step %lld / %lld, at the boundary %lld / %lld\n",
+			mode == 0 ? "on" : mode == 1 ? "count" : "on, N10B's draw path (CM_KEEP=0, LAST_RENDER=0, CM_GUARD=1)", (long long)D, sim.Text().c_str(), (unsigned long long)same, (long long)ho.k["ltGekkoDelay"],
+			(long long)gu.k["puMinGP"], (long long)gu.k["puMaxGP"], (long long)gu.k["puMatched"], (long long)ho.k["loads"], (long long)gu.k["loads"],
+			(long long)ho.k["ltCatches"], (long long)gu.k["ltCatches"], (long long)ho.k["ltWould"], (long long)gu.k["ltWould"],
+			(long long)ho.k["ltConfirmed"], (long long)gu.k["ltConfirmed"], (long long)ho.k["ltDiffered"], (long long)gu.k["ltDiffered"],
+			(long long)ho.k["ltNoopLoads"], (long long)gu.k["ltNoopLoads"], (long long)ho.k["ltNoopFrames"], (long long)gu.k["ltNoopFrames"],
+			(long long)ho.k["ltLooked"], (long long)gu.k["ltLooked"], (long long)ho.k["ltSideMissing"], (long long)gu.k["ltSideMissing"],
+			(long long)ho.k["ltSideSame"], (long long)gu.k["ltSideSame"], (long long)ho.k["ltReadAdds"], (long long)gu.k["ltReadAdds"],
+			(long long)ho.k["ltStepAdds"], (long long)gu.k["ltStepAdds"], (long long)ho.k["ltAddsBoundary"], (long long)gu.k["ltAddsBoundary"]);
+	}
+	// the tape side's (port 1) records at the same frames in both modes; the guest's live ones (port 2) a frame earlier with the late input
+	{
+		uint64 tapeSame = 0, liveEarlier = 0, liveSameFrame = 0;
+		const uint64 from = 3 + (uint64)D + 1;
+		for (uint64 f = from; f <= M; f++)
+		{
+			tapeSame += g[0][0].ran[0].count(f) && g[1][0].ran[0].count(f) && g[0][0].ran[0][f] == g[1][0].ran[0][f];
+			liveEarlier += g[0][0].ran[1].count(f) && g[1][0].ran[1].count(f + 1) && g[0][0].ran[1][f] == g[1][0].ran[1][f + 1];
+			liveSameFrame += g[0][0].ran[1].count(f) && g[1][0].ran[1].count(f) && g[0][0].ran[1][f] == g[1][0].ran[1][f];
+		}
+		CHECK(tapeSame == M - from + 1 && liveEarlier == M - from + 1 && liveSameFrame < M - from + 1);
+		printf("game (0143): frames %llu - %llu: the tape side's records the same frame in both modes %llu; the live side's a frame earlier with the late "
+			"input %llu (at the same frame %llu)\n", (unsigned long long)from, (unsigned long long)M, (unsigned long long)tapeSame,
+			(unsigned long long)liveEarlier, (unsigned long long)liveSameFrame);
+	}
+	CHECK(g[0][0].k["ltCatches"] + g[0][1].k["ltCatches"] > 0 && g[1][0].k["ltWould"] + g[1][1].k["ltWould"] > 0);
+	// N10B's draw path: the same records and final G per frame as the default path's (another run of the link: other catches and loads)
+	{
+		uint64 sameRan = 0, sameTaken = TakenSame(g[0][0], g[2][0], 3, M);
+		for (uint64 f = 3; f <= M; f++)
+			sameRan += g[0][0].ran[0].count(f) && g[2][0].ran[0].count(f) && g[0][0].ran[0][f] == g[2][0].ran[0][f] &&
+				g[0][0].ran[1][f] == g[2][0].ran[1][f];
+		CHECK(sameRan == M - 2 && sameTaken == M - 2 && g[2][0].k["ltCatches"] + g[2][1].k["ltCatches"] > 0);
+		printf("game (0143): N10B's draw path against the default: frames %d - %llu with the same records %llu, the same final G %llu\n", 3,
+			(unsigned long long)M, (unsigned long long)sameRan, (unsigned long long)sameTaken);
+	}
+	s_rbCmKeepMode = cmk0;
+	s_rbLastRenderOn = lr0;
+	s_rbCgOn = cg0;
+	// the late input's recording played back (GekkoReplaySession: the confirmed inputs, as the frames ran)
+	g_gameLate = Late::Off;
+	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
+	PuModelSetup(true);                               // (the match as the sides had it)
+	s_rbFrom = 60;
+	GameRun(cpu, 1, N);
+	RbNetEnd("the match ended");
+	{
+		GameSide rp = ParseGameSide(GameSideText());
+		CHECK(SameFrames(g[0][0], rp, 3, M) == M - 2 && TakenSame(g[0][0], rp, 3, M) == M - 2 && s_netSt.desyncs == 0 && rp.k["started"] == 1);
+		CHECK(s_netResult.find("ended") == 0 && s_netResult.find("with no desync") != std::string::npos);
+		printf("game (0143): the late input's recording played back: \"%s\"\n", s_netResult.c_str());
+	}
+	// a host with the late input, a guest counting: refused at the hello on both, the setting named
+	g_gamePort = (uint16)(48200 + (getpid() % 1000) * 8 + 4);
+	ForkSides([&](bool host) {
+		g_gameLate = host ? Late::On : Late::Count;
+		GameSetup(host ? Kind::Host : Kind::Join, 30, Smash4Net::SimLink(), "");
+		GameRun(cpu, 1, 30, 1);
+		CHECK(!RbNetVirtualOn());
+	}, g[0]);
+	for (int p = 0; p < 2; p++)
+		CHECK(g[0][p].k["started"] == 0 && g[0][p].result.find("refused") != std::string::npos && g[0][p].result.find("late: here ") != std::string::npos);
+	printf("game (0143): the host with CEMU_SMASH4_NET_LATE=on, the guest count: host \"%s\"; guest \"%s\"\n", g[0][0].result.c_str(), g[0][1].result.c_str());
+	PuModelSetup(false);
+	g_gameLate = Late::Off;
+	g_gameTagFrame = true;
+	s_rbFrom = from0;
+	fs::remove(rec, ec);
 	for (int si = 1; si <= 9; si++)
 		for (uint64 f = 0; f <= N; f++)
 			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
@@ -8312,7 +8535,14 @@ static void TestNetSettings()
 	CHECK(!s_netDelayAuto && s_netCfg.delay == 3 && s_netDelayBase == 4);
 	setenv("CEMU_SMASH4_NET_DELAY", "0", 1);
 	RbNetReadSettings();
-	CHECK(!s_netDelayAuto && s_netCfg.delay == 0 && s_netDelayBase == 1);
+	CHECK(!s_netDelayAuto && s_netCfg.delay == 1 && s_netDelayBase == 2);   // 0143: 1 with the late input (the default here: join, TAG=input)
+	setenv("CEMU_SMASH4_NET_LATE", "off", 1);
+	RbNetReadSettings();
+	CHECK(!s_netDelayAuto && s_netCfg.delay == 0 && s_netDelayBase == 1 && s_netCfg.late == Smash4Net::Late::Off);
+	setenv("CEMU_SMASH4_NET_LATE", "count", 1);
+	RbNetReadSettings();
+	CHECK(!s_netDelayAuto && s_netCfg.delay == 0 && s_netDelayBase == 1 && s_netCfg.late == Smash4Net::Late::Count);
+	unsetenv("CEMU_SMASH4_NET_LATE");
 	setenv("CEMU_SMASH4_NET_DELAY", "AUTO", 1);
 	setenv("CEMU_SMASH4_NET_DELAY_MAX", "4", 1);
 	setenv("CEMU_SMASH4_NET_DELAY_MIN", "2", 1);
@@ -8324,7 +8554,11 @@ static void TestNetSettings()
 	setenv("CEMU_SMASH4_NET_DELAY_MIN", "0", 1);
 	setenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN", "2.5", 1);
 	RbNetReadSettings();
+	CHECK(s_netDelayAuto && s_netCfg.delay == 1 && s_netDelayMax == 8 && s_netDelayMin == 1 && s_netDelayBase == 2 && s_netRbMargin == 2.5f);   // 0143
+	setenv("CEMU_SMASH4_NET_LATE", "OFF", 1);
+	RbNetReadSettings();
 	CHECK(s_netDelayAuto && s_netCfg.delay == 0 && s_netDelayMax == 8 && s_netDelayMin == 0 && s_netDelayBase == 1 && s_netRbMargin == 2.5f);
+	unsetenv("CEMU_SMASH4_NET_LATE");
 	setenv("CEMU_SMASH4_NET_DELAY_MAX", "0", 1);
 	setenv("CEMU_SMASH4_NET_DELAY_MIN", "3", 1);
 	setenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN", "-1", 1);
@@ -8338,6 +8572,83 @@ static void TestNetSettings()
 	unsetenv("CEMU_SMASH4_NET_DELAY_MIN");
 	unsetenv("CEMU_SMASH4_NET_ROLLBACK_MARGIN");
 	s_netDelayBase = 0;
+	// 0143: CEMU_SMASH4_NET_LATE: on by default for host / join with TAG=input; count; off; anything else the default; off for a replay and
+	// with TAG=frame (and set there: off, logged); GekkoNet's delay the press-to-use - 1 with it on
+	{
+		using Smash4Net::Late;
+		setenv("CEMU_SMASH4_NET", "host", 1);
+		RbNetReadSettings();
+		CHECK(s_netCfg.late == Late::On && s_netCfg.delay == 1 && Smash4Net::GekkoDelay(s_netCfg.delay, s_netCfg.late) == 0);
+		const char* lv[] = { "on", "COUNT", "off", "sometimes", "" };
+		const Late lw[] = { Late::On, Late::Count, Late::Off, Late::On, Late::On };
+		for (int i = 0; i < 5; i++)
+		{
+			setenv("CEMU_SMASH4_NET_LATE", lv[i], 1);
+			RbNetReadSettings();
+			CHECK(s_netCfg.late == lw[i]);
+		}
+		setenv("CEMU_SMASH4_NET_LATE", "on", 1);
+		setenv("CEMU_SMASH4_NET_TAG", "frame", 1);
+		RbNetReadSettings();
+		CHECK(s_netCfg.late == Late::Off && s_netTagFrame);
+		unsetenv("CEMU_SMASH4_NET_TAG");
+		setenv("CEMU_SMASH4_NET", "replay", 1);
+		RbNetReadSettings();
+		CHECK(s_netCfg.late == Late::Off);
+		setenv("CEMU_SMASH4_NET", "stress", 1);
+		RbNetReadSettings();
+		CHECK(s_netCfg.late == Late::Off);
+		unsetenv("CEMU_SMASH4_NET_LATE");
+		CHECK(Smash4Net::GekkoDelay(3, Late::On) == 2 && Smash4Net::GekkoDelay(1, Late::On) == 0 && Smash4Net::GekkoDelay(0, Late::On) == 0);
+		CHECK(Smash4Net::GekkoDelay(3, Late::Count) == 3 && Smash4Net::GekkoDelay(3, Late::Off) == 3 && Smash4Net::GekkoDelay(0, Late::Off) == 0);
+		Late l = Late::Off;
+		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
+		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
+			std::string(Smash4Net::LateName(Late::Off)) == "off");
+		// the hello: the patches 0101-0143, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		s_netHashes = "rpx=0\n";
+		setenv("CEMU_SMASH4_NET", "join", 1);
+		RbNetReadSettings();
+		const std::string hOn = RbNetHello();
+		setenv("CEMU_SMASH4_NET_LATE", "count", 1);
+		RbNetReadSettings();
+		const std::string hCount = RbNetHello();
+		setenv("CEMU_SMASH4_NET_TAG", "frame", 1);
+		RbNetReadSettings();
+		const std::string hFrame = RbNetHello();
+		unsetenv("CEMU_SMASH4_NET_TAG");
+		unsetenv("CEMU_SMASH4_NET_LATE");
+		CHECK(hOn.find("patches=0101-0143\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
+		const std::string diff = Smash4Net::Compare(hOn, hCount);
+		CHECK(diff.find("late: here on, there count") != std::string::npos);
+		printf("0143: the hello with the late input against one counting: %s\n", diff.c_str());
+		s_netHashes.clear();
+		// the auto delay's samples: a new one when GekkoNet's measure changes or 600 ms on; none before a round trip; their median
+		s_ndSamples.clear();
+		RbNdSample(0.f, 0.f, 0.f, 0);
+		RbNdSample(120.f, 120.f, 0.f, 1'000'000);
+		RbNdSample(120.f, 120.f, 0.f, 2'000'000);       // the same, 1 ms on: not a sample
+		RbNdSample(120.f, 120.f, 0.f, 700'000'000);     // 600 ms on: a sample
+		RbNdSample(180.f, 150.f, 30.f, 701'000'000);
+		RbNdSample(90.f, 130.f, 35.f, 702'000'000);
+		CHECK(s_ndSamples.size() == 4 && Smash4Net::MedianMs(s_ndSamples) == 120.f);
+		CHECK(Smash4Net::MedianMs({}) == 0.f && Smash4Net::MedianMs({ 100.f, 0.f, 120.f, -4.f }) == 110.f && Smash4Net::MedianMs({ 3.f, 1.f, 2.f }) == 2.f);
+		CHECK(s_ndFrom == 180 && s_ndBy == 200 && s_ndMinSamples == 5);
+		CHECK(!RbNdDue(179, 9) && !RbNdDue(180, 4) && RbNdDue(180, 5) && RbNdDue(195, 6) && RbNdDue(200, 0) && !RbNdDue(60, 50));
+		s_ndSamples.clear();
+	}
+	// 0143: CEMU_SMASH4_VSYNC (the Vulkan present mode): immediate / mailbox / fifo, unset the game's own, anything else logged and unused
+	{
+		const char* vv[] = { "immediate", "OFF", "0", "fifo", "on", "1", "Mailbox", "2", "", nullptr, "fast", "3" };
+		const int vw[] = { 0, 0, 0, 1, 1, 1, 2, 2, -1, -1, -2, -2 };
+		for (int i = 0; i < 12; i++)
+			CHECK(Smash4Probe::ParseVsync(vv[i]) == vw[i]);
+		setenv("CEMU_SMASH4_VSYNC", "mailbox", 1);
+		CHECK(Smash4Probe::VsyncOverride() == 2);
+		unsetenv("CEMU_SMASH4_VSYNC");
+		CHECK(Smash4Probe::VsyncOverride() == -1);
+	}
 	// 0139: Orca's table (ORCA.md: RTT 30 -> 1, 60 -> 1, 100 -> 2, 120 -> 2, 166 -> 4, 200 -> 5, 300 -> 6), floor 1, cap 6, margin 1.75; run 82's
 	// round trips (161 - 204 ms) give 4 - 5 (run 82: 5 - 7); margin 0 is 0137's rule
 	{
@@ -9012,6 +9323,7 @@ int main()
 	TestGame0136();                                      // 0136
 	TestGame0137();                                      // 0137
 	TestGame0139();                                      // 0139
+	TestGame0143();                                      // 0143
 	TestTies0139();                                      // 0139
 	TestBoneBuf0140();                                   // 0140
 	TestFace0141();                                      // 0141

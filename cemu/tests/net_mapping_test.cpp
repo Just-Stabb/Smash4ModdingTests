@@ -25,6 +25,7 @@
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
+#include "input.h"                               // 0143: GekkoNet's InputBuffer (include/private), the mirror's reference
 
 #include <algorithm>
 #include <chrono>
@@ -1279,6 +1280,560 @@ static void TestCodec()
 	printf("pad records: VPAD, KPAD (Pro, no controller, Nunchuk) round trips; Compare's rules\n");
 }
 
+// ---- 0143: the late input ----
+// LocalInputMirror against GekkoNet's own InputBuffer (input.cpp, built here): the same frames taken, left out and repeated, the
+// same records, for local delays 0, 1 and 3, a raise 1 -> 4 and a lowering 4 -> 2, adds at frames that skip and repeat
+static std::vector<uint8_t> Rec8(int v)
+{
+	std::vector<uint8_t> r(8);
+	for (int i = 0; i < 8; i++)
+		r[i] = (uint8_t)(Mix((uint64_t)v * 7919 + 1) >> (8 * i));
+	return r;
+}
+
+static bool MirrorSame(Gekko::InputBuffer& g, const LocalInputMirror& m, const char* what)
+{
+	if (g.GetLastReceivedFrame() != m.Last())
+	{
+		printf("mirror (%s): GekkoNet's last frame %d, the mirror's %d\n", what, g.GetLastReceivedFrame(), m.Last());
+		return false;
+	}
+	for (int f = std::max(0, m.Last() - 127); f <= m.Last(); f++)
+	{
+		auto gi = g.GetInput(f, false);
+		uint8_t mine[8];
+		const bool have = m.Get(f, mine);
+		if (gi->frame != f || !have || memcmp(gi->input.get(), mine, 8) != 0)
+		{
+			printf("mirror (%s): frame %d differs (GekkoNet's frame %d, the mirror %s)\n", what, f, gi->frame, have ? "has another record" : "has none");
+			return false;
+		}
+	}
+	return true;
+}
+
+static void TestLocalMirror()
+{
+	int cases = 0, adds = 0, left = 0;
+	auto run = [&](uint8_t delay, int raiseAt, uint8_t raiseTo, int n, const char* what) {
+		Gekko::InputBuffer g;
+		g.Init(0, 6, 8);
+		g.SetDelay(delay);                           // (gekko_set_local_delay before the first add)
+		LocalInputMirror m;
+		m.Init(delay, 8);
+		int current = 0;
+		for (int i = 0; i < n; i++)
+		{
+			if (i == raiseAt)
+			{
+				g.SetDelay(raiseTo);
+				std::vector<int> taken;
+				m.SetDelay(raiseTo, &taken);
+				CHECK(m.Delay() == raiseTo);
+				if (raiseTo > delay)
+					CHECK((int)taken.size() == raiseTo);   // GekkoNet repeats the new delay's frames, not the difference
+				else
+					CHECK(taken.empty());
+			}
+			// a boundary's add, sometimes the same frame again (a stall's), sometimes a late add a frame on (the read in the step)
+			const std::vector<uint8_t> r = Rec8(i);
+			const int would = m.WouldLand(current);
+			const int before = g.GetLastReceivedFrame();
+			g.AddLocalInput(current, (u8*)r.data());
+			const int f = m.AddLocal(current, r.data());
+			CHECK(would == f);
+			CHECK((f >= 0) == (g.GetLastReceivedFrame() > before));
+			(f >= 0 ? adds : left)++;
+			if (!MirrorSame(g, m, what))
+			{
+				CHECK(false);
+				return;
+			}
+			if (i % 7 != 3)                          // (every 7th: the same frame added again)
+				current++;
+		}
+		cases++;
+	};
+	run(0, -1, 0, 300, "delay 0");
+	run(1, -1, 0, 300, "delay 1");
+	run(3, -1, 0, 300, "delay 3");
+	run(1, 100, 4, 300, "a raise 1 -> 4");
+	run(4, 100, 2, 300, "a lowering 4 -> 2");
+	run(0, 50, 2, 300, "a raise 0 -> 2");
+	// the first add at a frame other than 0: no fillers past the slot rule (GekkoNet's: the add's own slot unused)
+	{
+		Gekko::InputBuffer g;
+		g.Init(0, 6, 8);
+		g.SetDelay(2);
+		LocalInputMirror m;
+		m.Init(2, 8);
+		const std::vector<uint8_t> r = Rec8(5);
+		g.AddLocalInput(5, (u8*)r.data());
+		CHECK(m.AddLocal(5, r.data()) == -1);
+		CHECK(MirrorSame(g, m, "a first add at frame 5"));
+		cases++;
+	}
+	// the side channel's datagram
+	std::vector<SideRec> recs(3);
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 32; j++)
+			recs[i][j] = (uint8_t)(i * 40 + j);
+	const std::vector<uint8_t> d = SideEncode(1234, recs);
+	int first = 0;
+	std::vector<SideRec> back;
+	CHECK(d.size() == 5 + 3 * 32 && SideDecode(d.data(), d.size(), first, back) && first == 1234 && back.size() == 3 && back[2] == recs[2]);
+	CHECK(!SideDecode(d.data(), d.size() - 1, first, back) && back.empty());
+	CHECK(!SideDecode(d.data(), 4, first, back));
+	std::vector<uint8_t> bad = d;
+	bad[4] = 5;
+	CHECK(!SideDecode(bad.data(), bad.size(), first, back));
+	CHECK(MedianMs({}) == 0.f && MedianMs({ 30.f, 10.f, 20.f }) == 20.f && MedianMs({ 10.f, 40.f, 20.f, 30.f }) == 25.f && MedianMs({ 0.f, 50.f }) == 50.f);
+	CHECK(GekkoDelay(4, Late::On) == 3 && GekkoDelay(4, Late::Count) == 4 && GekkoDelay(4, Late::Off) == 4 && GekkoDelay(0, Late::On) == 0);
+	Late l = Late::Off;
+	CHECK(ParseLate("ON", l) && l == Late::On && ParseLate("count", l) && l == Late::Count && ParseLate("off", l) && l == Late::Off && !ParseLate("yes", l));
+	printf("local input mirror: %d cases against GekkoNet's InputBuffer, %d adds taken, %d left out, every frame's record the same; the side "
+		"channel's datagram; the median\n", cases, adds, left);
+}
+
+// two sides over loopback with the late input: each frame's step reads the pad (the record read in step P: Press(port, P)) after a
+// dead window (the draw, the wait) that follows the boundary; the scene step before the step looks at the side channel (LateCatch)
+struct LateGame : Game
+{
+	static constexpr int F0 = 3;
+	struct Save { uint64_t state; uint32_t gen, cs; };
+	Session* s = nullptr;
+	int port = 0;
+	uint32_t D = 3;                                  // the press-to-use (the session's delay)
+	Late late = Late::On;
+	uint64_t state = 0x5EED;
+	std::map<uint32_t, Save> saves;
+	uint32_t genNext = 1;
+	bool haveLive = false;
+	FrameInput live;
+	std::map<int, std::vector<uint8_t>> ranWith;     // frame -> the inputs it last ran with
+	std::map<int, uint64_t> stateAfter;
+	std::map<int, std::vector<uint8_t>> own;         // frame -> this side's record GekkoNet took for it (the mirror's view)
+	int lastOwn = -1;
+	int channelAt = 20, raiseAt = -1, deadMs = 5, restMs = 3;
+	uint32_t raiseTo = 0;
+	int raisedAt = -1;
+	uint64_t corrections = 0, tokensBad = 0, noop = 0, ranWithTrue = 0, caught = 0, lateAtD = 0, lateElse = 0, lateLeft = 0;
+	int unconfirmedFrame = -1;
+	std::string unconfirmedWhy;
+	int desyncFrame = -99;
+	std::mutex logMu;
+	std::vector<std::string> logs;
+
+	static uint32_t Cs(uint64_t st) { return (uint32_t)(st ^ (st >> 32)); }
+	static std::vector<uint8_t> Press(int port, int p)
+	{
+		std::vector<uint8_t> r(PAD_RECORD_SIZE, 0);
+		if (p < 0)
+			return r;
+		const uint64_t v = Mix(0x4C415445ull * (uint64_t)(port + 1) + (uint64_t)(p / 3) * 15485863);
+		r[0] = PAD_VPAD + (uint8_t)port;
+		r[1] = PADF_SAMPLE;
+		for (int i = 0; i < 8; i++)
+			r[4 + i] = (uint8_t)(v >> (8 * i));
+		return r;
+	}
+	void Own(int f, const std::vector<uint8_t>& r)
+	{
+		if (own.empty())
+			for (int i = 0; i < f; i++)
+				own[i] = std::vector<uint8_t>(PAD_RECORD_SIZE, 0);   // GekkoNet's fillers
+		own[f] = r;
+		lastOwn = std::max(lastOwn, f);
+	}
+	void SaveNow(int f)
+	{
+		const uint32_t sp = (uint32_t)(F0 + f + 1);
+		Save r{ state, genNext++, Cs(state) };
+		saves[sp] = r;
+		s->FrameSaved(f, Token{ sp, r.gen }, r.cs);
+	}
+	bool HeldSave(int f, Token& token, uint32_t& checksum) override
+	{
+		auto it = saves.find((uint32_t)(F0 + f + 1));
+		if (it == saves.end())
+			return false;
+		token = Token{ it->first, it->second.gen };
+		checksum = it->second.cs;
+		return true;
+	}
+	void Ran(const FrameInput& in)
+	{
+		state = StepBoth(state, in.bytes.data());
+		ranWith[in.frame] = in.bytes;
+		stateAfter[in.frame] = state;
+	}
+	bool Correct(int f, const Token& token, const std::vector<FrameInput>& rolling) override
+	{
+		auto it = saves.find((uint32_t)(F0 + f + 1));
+		if (it == saves.end() || !(Token{ it->first, it->second.gen } == token))
+		{
+			tokensBad++;
+			return false;
+		}
+		corrections++;
+		state = it->second.state;
+		for (auto& in : rolling)
+		{
+			Ran(in);
+			SaveNow(in.frame);
+		}
+		return true;
+	}
+	bool RanWith(int, const std::vector<FrameInput>& rolling) override
+	{
+		for (auto& in : rolling)
+		{
+			auto it = ranWith.find(in.frame);
+			if (it == ranWith.end() || it->second != in.bytes)
+				return false;
+		}
+		ranWithTrue++;
+		return true;
+	}
+	void AlreadyRan(int, const std::vector<FrameInput>&) override { noop++; }
+	void LateUnconfirmed(int f, int, const std::string& why) override
+	{
+		unconfirmedFrame = f;
+		unconfirmedWhy = why;
+	}
+	void Live(const FrameInput& in) override
+	{
+		haveLive = true;
+		live = in;
+	}
+	void Desync(int f, uint32_t, uint32_t) override { desyncFrame = f; }
+	void Log(const std::string& line) override
+	{
+		std::lock_guard<std::mutex> l(logMu);
+		logs.push_back(line);
+	}
+	bool Logged(const std::string& part)
+	{
+		std::lock_guard<std::mutex> l(logMu);
+		for (auto& x : logs)
+			if (x.find(part) != std::string::npos)
+				return true;
+		return false;
+	}
+	int Run(int n)
+	{
+		SaveNow(-1);
+		int k = -1;
+		for (; k < n - 1; k++)
+		{
+			if (k + 1 == channelAt)
+				s->SetLateChannel(true);
+			if (k + 1 == raiseAt && s->RaiseLocalDelay(raiseTo))
+			{
+				// GekkoNet repeats the last record taken over the new local delay's frames
+				const uint32_t g = GekkoDelay(raiseTo, late);
+				const std::vector<uint8_t> last = own[lastOwn];
+				const int from = lastOwn;
+				for (uint32_t i = 1; i <= g; i++)
+					Own(from + (int)i, last);
+				D = raiseTo;
+				raisedAt = k + 1;
+			}
+			const std::vector<uint8_t> bin = Press(port, k);   // the last step's read
+			const int lands = s->LocalLandsAt(k);
+			haveLive = false;
+			Session::Result r = s->AtBoundary(k, bin.data());
+			while (r == Session::Result::AfterBatch)
+				r = s->AtBoundary(k, bin.data());      // (the batch ran inside Correct)
+			if (r == Session::Result::Ended)
+				break;
+			if (r != Session::Result::Live || !haveLive || live.frame != k + 1)
+			{
+				CHECK(false);
+				break;
+			}
+			if (lands >= 0)
+				Own(lands, bin);
+			std::this_thread::sleep_for(std::chrono::milliseconds(deadMs));   // the dead window
+			if (s->LateCatch(k + 1, live.bytes.data()))
+				caught++;
+			if (!s->Active())
+				break;
+			if (late == Late::On)
+			{
+				const std::vector<uint8_t> rec = Press(port, k + 1);   // the read in step k + 1
+				const int f = s->AddLocalLate(rec.data());
+				if (f >= 0)
+				{
+					Own(f, rec);
+					(f == k + 1 + (int)D ? lateAtD : lateElse)++;
+				}
+				else
+					lateLeft++;
+			}
+			Ran(live);
+			SaveNow(k + 1);
+			std::this_thread::sleep_for(std::chrono::milliseconds(restMs));
+		}
+		if (s->Active())
+			s->End("the test's match end", 300);
+		return k + 1;
+	}
+};
+
+struct LateRun
+{
+	LateGame g[2];
+	Session s[2];
+	int ran[2] = { 0, 0 };
+	bool started[2] = { false, false };
+};
+
+static void RunLate(LateRun& r, int n, const Config& c0, const Config& c1)
+{
+	for (int p = 0; p < 2; p++)
+	{
+		r.g[p].s = &r.s[p];
+		r.g[p].port = p;
+		r.g[p].D = (p ? c1 : c0).delay;
+		r.g[p].late = (p ? c1 : c0).late;
+	}
+	std::thread t[2];
+	for (int p = 0; p < 2; p++)
+		t[p] = std::thread([&r, p, n, &c0, &c1] {
+			r.started[p] = r.s[p].Start(p ? c1 : c0, &r.g[p]);
+			if (r.started[p])
+				r.ran[p] = r.g[p].Run(n);
+		});
+	for (auto& x : t)
+		x.join();
+	s_portBase += 2;
+}
+
+// both sides ran every frame (but the last few) last with the same inputs, each side's half the record its GekkoNet took, in the
+// straight run's state
+static bool LateSame(LateRun& r, int last)
+{
+	uint64_t st = 0x5EED;
+	for (int f = 0; f <= last; f++)
+	{
+		std::vector<uint8_t> both(2 * PAD_RECORD_SIZE, 0);
+		for (int p = 0; p < 2; p++)
+		{
+			auto o = r.g[p].own.find(f);
+			if (o == r.g[p].own.end())
+			{
+				printf("late: frame %d: port %d's record never taken\n", f, p + 1);
+				return false;
+			}
+			memcpy(both.data() + p * PAD_RECORD_SIZE, o->second.data(), PAD_RECORD_SIZE);
+		}
+		st = StepBoth(st, both.data());
+		for (int p = 0; p < 2; p++)
+		{
+			auto a = r.g[p].ranWith.find(f);
+			auto b = r.g[p].stateAfter.find(f);
+			if (a == r.g[p].ranWith.end() || a->second != both || b->second != st)
+			{
+				printf("late: port %d: frame %d %s\n", p + 1, f, a == r.g[p].ranWith.end() ? "not run" : a->second != both ? "ran with other inputs" : "in another state");
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static void TestLateInput(Late mode, int n)
+{
+	LateRun r;
+	SimLink sim;
+	sim.latencyMs = 22;
+	sim.jitterMs = 5;
+	sim.lossPct = 2;
+	Config c0 = PeerConfig(Kind::Host, Hello("host", "vpad0"), "g=1\n", sim, "");
+	Config c1 = PeerConfig(Kind::Join, Hello("join", "kpad0"), "g=1\n", sim, "");
+	for (Config* c : { &c0, &c1 })
+	{
+		c->delay = 3;
+		c->late = mode;
+	}
+	const int raiseAt = n / 2;
+	for (int p = 0; p < 2; p++)
+	{
+		r.g[p].raiseAt = raiseAt;                    // the auto delay's raise (both sides decide the same)
+		r.g[p].raiseTo = 4;
+	}
+	RunLate(r, n, c0, c1);
+	uint64_t catches = 0, would = 0, noop = 0;
+	for (int p = 0; p < 2; p++)
+	{
+		LateGame& g = r.g[p];
+		const LateStats& l = r.s[p].GetLateStats();
+		const LinkStats* ls = r.s[p].GetLinkStats();
+		CHECK(r.started[p] && r.ran[p] == n && r.s[p].EndReason() == "the test's match end");
+		CHECK(g.tokensBad == 0 && g.desyncFrame == -99 && g.unconfirmedFrame == -1);
+		CHECK(g.raisedAt == raiseAt && r.s[p].GetConfig().delay == 4);
+		CHECK(r.g[p].Logged(Fmt0("GekkoNet's local delay %d", mode == Late::On ? 2 : 3)));
+		// the corrections the game made are GekkoNet's loads but the no-op ones (no batch for those)
+		CHECK(g.corrections == r.s[p].GetStats().loads && g.noop == l.noopLoads && g.ranWithTrue == l.noopLoads);
+		CHECK(l.unconfirmed == 0);
+		CHECK(l.confirmed + l.differed <= l.catches + l.wouldCatch);
+		CHECK(ls == nullptr);                        // (the link is gone once the session ended)
+		if (mode == Late::On)
+		{
+			// press-to-use D: each read's record taken lands at P + D (but the raise's frames, left out until the frames catch up)
+			CHECK(g.lateAtD > (uint64_t)(n - 20) && g.lateElse == 0 && g.lateLeft >= 1 && g.lateLeft <= 4);
+			CHECK(l.addsRead == g.lateAtD && l.addsReadLeft == g.lateLeft && l.wouldCatch == 0);
+			CHECK(l.catches == g.caught && l.polls >= (uint64_t)n);
+		}
+		else
+			CHECK(l.addsRead == 0 && l.catches == 0 && l.noopLoads == 0 && g.caught == 0 && l.addsBoundary >= (uint64_t)(n - 10));
+		catches += l.catches;
+		would += l.wouldCatch;
+		noop += l.noopLoads;
+	}
+	CHECK(LateSame(r, n - 12));
+	if (mode == Late::On)
+		CHECK(catches > 0 && noop > 0);
+	else
+		CHECK(would > 0);
+	printf("late input %s (press-to-use 3, raised to 4 at frame %d; 22 ms +- 5, 2 %% lost): %d frames, the same inputs and states on both sides; "
+		"caught %llu, would have caught %llu, no-op loads %llu; host: %s\n", LateName(mode), raiseAt, n, (unsigned long long)catches,
+		(unsigned long long)would, (unsigned long long)noop, r.s[0].StatsText().c_str());
+}
+
+// a side channel that lies (the host's records from frame 100 sent with a byte flipped): the guest's catches never confirmed: it
+// ends the session (no frame runs on for long with a record GekkoNet never had). GekkoNet's desync detection off here, so the safety
+// net is what ends it (on, as the probe has it, whichever finds it first ends the session: checked after)
+static void TestLateBadSideChannel()
+{
+	LateRun r;
+	Config c0 = PeerConfig(Kind::Host, Hello("host", "vpad0"), "g=1\n", SimLink(), "");
+	Config c1 = PeerConfig(Kind::Join, Hello("join", "kpad0"), "g=1\n", SimLink(), "");
+	for (Config* c : { &c0, &c1 })
+	{
+		c->delay = 3;
+		c->late = Late::On;
+		c->stallTimeoutMs = 1500;
+		c->desyncDetection = false;
+	}
+	c0.sideCorruptFrom = 100;
+	RunLate(r, 400, c0, c1);
+	const LateGame& g = r.g[1];
+	const LateStats& l = r.s[1].GetLateStats();
+	CHECK(r.started[0] && r.started[1]);
+	CHECK(g.unconfirmedFrame >= 100 && g.unconfirmedFrame < 120 && !g.unconfirmedWhy.empty());
+	CHECK(r.s[1].EndReason().find("0143: a late catch GekkoNet never confirmed") == 0);
+	CHECK(l.unconfirmed >= 1 && l.catches >= 1);
+	CHECK(r.ran[1] < 140 && r.ran[1] >= 100);
+	CHECK(r.s[0].EndReason() != "the test's match end");    // the host: the other side left
+	CHECK(r.g[0].unconfirmedFrame == -1);
+	CHECK(LateSame(r, 95));
+	printf("late input, a lying side channel: the guest caught frame %d's record, never confirmed: ended at frame %d (%s); the host: %s\n",
+		g.unconfirmedFrame, r.ran[1], r.s[1].EndReason().c_str(), r.s[0].EndReason().c_str());
+	// GekkoNet's desync detection on: the session still ends within a few frames of the lie, by one or the other
+	LateRun r2;
+	for (Config* c : { &c0, &c1 })
+	{
+		c->desyncDetection = true;
+		c->localPort = (uint16_t)(s_portBase + (c == &c0 ? 0 : 1));
+		c->peer = "127.0.0.1:" + std::to_string(s_portBase + (c == &c0 ? 1 : 0));
+	}
+	RunLate(r2, 400, c0, c1);
+	const std::string why = r2.s[1].EndReason();
+	CHECK(why.find("0143: a late catch GekkoNet never confirmed") == 0 || why.find("GekkoNet found a desync at frame 1") == 0);
+	CHECK(r2.ran[1] >= 100 && r2.ran[1] < 140 && r2.ran[0] < 400);
+	printf("  with GekkoNet's desync detection: the guest ended at frame %d (%s)\n", r2.ran[1], why.c_str());
+}
+
+// the side channel's datagram goes with GekkoNet's next one through the simulated link: dropped with it, delayed the same, and
+// GekkoNet's datagrams see the same losses and delays as without the side channel (no draw of its own)
+static void TestLateSimSameDelay()
+{
+	SimLink sim;
+	sim.latencyMs = 30;
+	sim.jitterMs = 10;
+	sim.lossPct = 20;
+	const uint16_t pa = s_portBase, pb = (uint16_t)(s_portBase + 1);
+	const std::string toB = "127.0.0.1:" + std::to_string(pb), toA = "127.0.0.1:" + std::to_string(pa);
+	std::vector<int> gotPlain, gotWith;
+	uint64_t sideRecv = 0, pairsSameTime = 0, pairs = 0, sideAlone = 0;
+	for (int withSide = 0; withSide < 2; withSide++)
+	{
+		Link a, b;
+		std::string err;
+		CHECK(a.Open(pa, toB, sim, 7, err));
+		CHECK(b.Open(pb, toA, SimLink(), 8, err));
+		std::map<int, std::chrono::steady_clock::time_point> gk, sd;
+		const int N = 200;
+		for (int i = 0; i < N; i++)
+		{
+			if (withSide)
+			{
+				std::vector<SideRec> recs(1);
+				recs[0][0] = (uint8_t)i;
+				recs[0][1] = (uint8_t)(i >> 8);
+				const auto d = SideEncode(i, recs);
+				a.SendSide(d.data(), d.size());
+			}
+			uint8_t pkt[8] = { 'g', 'k', (uint8_t)i, (uint8_t)(i >> 8), 0, 0, 0, 0 };
+			a.Send(pkt, sizeof(pkt));
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			for (auto& p : b.Receive())
+				if (p.data.size() == 8)
+					gk.emplace(p.data[2] | (p.data[3] << 8), std::chrono::steady_clock::now());
+			uint8_t rec[PAD_RECORD_SIZE];
+			for (int j = std::max(0, i - 60); j <= i; j++)
+				if (!sd.count(j) && b.SideRecord(j, rec))
+					sd.emplace(j, std::chrono::steady_clock::now());
+		}
+		const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+		while (std::chrono::steady_clock::now() < end)
+		{
+			for (auto& p : b.Receive())
+				if (p.data.size() == 8)
+					gk.emplace(p.data[2] | (p.data[3] << 8), std::chrono::steady_clock::now());
+			uint8_t rec[PAD_RECORD_SIZE];
+			for (int j = std::max(0, N - 120); j < N; j++)
+				if (!sd.count(j) && b.SideRecord(j, rec))
+					sd.emplace(j, std::chrono::steady_clock::now());
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		std::vector<int>& got = withSide ? gotWith : gotPlain;
+		for (auto& [i, t] : gk)
+			got.push_back(i);
+		if (withSide)
+		{
+			const LinkStats& st = a.Stats();
+			CHECK(st.sideSent == (uint64_t)N && st.sideWithGekko == (uint64_t)N && st.sideOwnDraw == 0);
+			CHECK(st.sideDropped == st.simDropped && st.simDropped > 0);
+			sideRecv = b.Stats().sideReceived;
+			CHECK(sideRecv == (uint64_t)N - st.sideDropped);
+			for (auto& [i, t] : sd)
+			{
+				auto it = gk.find(i);
+				if (it == gk.end())
+					sideAlone++;
+				else
+				{
+					pairs++;
+					const auto dt = it->second > t ? it->second - t : t - it->second;
+					if (dt <= std::chrono::milliseconds(4))
+						pairsSameTime++;
+				}
+			}
+		}
+		a.Close();
+		b.Close();
+	}
+	CHECK(gotPlain == gotWith);                      // GekkoNet's datagrams: the same ones through
+	CHECK(sideAlone == 0 && pairs == sideRecv && pairsSameTime >= pairs * 9 / 10);
+	s_portBase += 2;
+	printf("side channel on the simulated link (30 ms +- 10, 20 %% lost): %zu of 200 GekkoNet datagrams through, the same with the side channel; "
+		"%llu side datagrams through, each with its GekkoNet datagram (%llu of them within 4 ms of it)\n", gotPlain.size(),
+		(unsigned long long)sideRecv, (unsigned long long)pairsSameTime);
+}
+
 int main()
 {
 	TestPlans();
@@ -1305,6 +1860,11 @@ int main()
 	TestPeerDesync();
 	TestPeerLeaves();
 	TestWindowBeforeAgreement(400, 150);             // 0128
+	TestLocalMirror();                               // 0143
+	TestLateSimSameDelay();
+	TestLateInput(Late::On, 500);
+	TestLateInput(Late::Count, 300);
+	TestLateBadSideChannel();
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

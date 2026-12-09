@@ -2013,6 +2013,72 @@ What to look for: every side to the end with no desync. In the logs:
 - **So**: run 87's bats use N10B's draw path; the crash family's cause (the default path keeping references to render data the game
   or the probe releases) is being traced; N10B's path becomes the friends beta's default if run 87's sessions run clean on it.
 
+## Run 87: less delay (N11A / N11B / N11C, 0143)
+
+The friends beta's second milestone. 0143 (`cemu/README.md`, "0143") changes three things:
+- **The late input** (`CEMU_SMASH4_NET_LATE`, `on` by default): the structural + 1 of run 83's write-up removed. A press read in frame P
+  was used at P + D + 1 because GekkoNet fixed the frame's inputs at the boundary before the step that reads the pad. Now this side's
+  record goes to GekkoNet at the game's own read, in the step (GekkoNet's delay D - 1, the record landing at P + D), so
+  `CEMU_SMASH4_NET_DELAY` is the press-to-use. That frame less of delay is a frame less for the other side's record to arrive before it
+  is needed; the other side's records that arrive after the boundary but before the step (the dead window: the draw, the wait) are taken
+  off a side channel (the same datagram draw as GekkoNet's) and replace GekkoNet's prediction before the step reads it: a **late catch**.
+  GekkoNet's own correction then finds the frame already ran with those records and re-runs nothing (a **no-op load**). So the rollbacks
+  should be about as deep as with the extra frame of delay. A catch GekkoNet never confirms ends the session as a desync (it can't
+  happen unless the side channel is wrong). `count`: 0142's input path, the catches counted only.
+- **The display path measured**: from the game's present to the screen on each PC (the guest's swap → Latte's HLE swap →
+  `SwapBuffer`'s parts → shown within 1 / 2 / 3+ presents), and `CEMU_SMASH4_VSYNC` (`immediate` / `mailbox` / `fifo`: the Vulkan present
+  mode, the game's pacing unchanged).
+- **The auto delay's decision** on the median of GekkoNet's round trips from the session's start, at battle frame 180 - 200 (a fixed
+  delay in all three sessions here).
+
+Not done in 0143, a later experiment: Orca's "draw right after the logic" (the scene render moved to just after the step), once these
+lines say what the display path costs.
+
+The draw path is run 86's N10B's (run 72's: `CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`) in
+all three, on both sides: in run 86 the default path (N10A) crashed on the guest at frame 2366 and looked more jittery, N10B ran both
+sides to the end with no desync and no crash, no jitter seen, its 0131 / 0133 guards counting 0. A late catch and a no-op load make no
+restore and no batch, so nothing the draw path does at a restore or after a batch runs for them (`TestGame0143` runs the late input on
+N10B's path settings too: the same records and final G per frame). 0142's other settings at their defaults.
+
+| session | `CEMU_SMASH4_NET_SIM` | delay | `CEMU_SMASH4_NET_LATE` | `CEMU_SMASH4_VSYNC` | press-to-use expected (the guest's Mario) |
+|---|---|---|---|---|---|
+| N11A | `100,25,2` (~200 ms, jitter) | `4` (fixed) | `on` (GekkoNet's delay 3) | unset (Cemu's VSync setting) | 4 + the game's own |
+| N11B | `100,25,2` | `4` | `count` (0142's path, GekkoNet's delay 4) | unset | 5 + the game's own |
+| N11C | `100,25,2` | `4` | `on` | `immediate` (both sides) | 4 + the game's own |
+
+N11A against N11B is the input path alone (the same delay setting, one frame of press-to-use apart); N11C against N11A is the display
+alone. The same steps as run 86 (`N11A_host.bat` in the first Cemu folder, then `N11A_join.bat` in Cemu_guest, Mario by hand in the
+guest's window, through the victory screen and the results), then N11B, then N11C. Logs `N11AH_` / `N11AJ_` .. `N11CJ_`. Say for each
+how soon Mario answered (N11A against N11B), whether it looked smooth, and for N11C whether the windows tore.
+
+What to look for: every side to the end with no desync. In the logs:
+- **The start**: `[net] 0143: the late input on: press-to-use 4, GekkoNet's local delay 3 (...)` (N11B: `count`, 5 and 4), then
+  `[net] 0143: the side channel open at frame ...` (the session's frame 0 + the window + 2). Cemu's log and the probe log:
+  `the swapchain: ...` (the present mode: N11C `immediate`, unless the line says the surface doesn't offer it).
+- **The press-to-use lines** (0139: `[net] 0139: press N: ...` and the 600-frame `0139: presses` summary), the guest's: N11A and N11C
+  press-to-use 4 + the game's own, N11B 5 + the game's own; the game's own (G - T) 0 as in run 83 (Smash 4 takes a press on the step
+  that reads it). The guest's press lines say `(0143) at the read in frame P` with the late input on.
+- **The 600-frame `0143:` line**: the adds at the read (the guest: one a live frame) and at the scene step (the host: the tape's), few
+  at the boundary; late catches (N11A / N11C) or "would have caught" (N11B) a share of the frames GekkoNet mispredicted; caught then
+  confirmed by GekkoNet's load as many as the catches (re-run otherwise: a later correction brought another record), **caught but never
+  confirmed 0**; no-op loads (each an `LN` line in the checksums log, each a batch that wasn't needed); the side datagrams sent and
+  received, bad 0.
+- **Rollbacks by depth** (0137's 600-frame line, 1 / 2 / 3 / 4+, and the loads): N11A about N11B's mix (a frame less of delay, made up
+  by the catches), not N11B's shifted a frame deeper. N11A clearly deeper (more 3 / 4+) would say the dead window is shorter than the
+  frame the delay lost.
+- **Pacing** (the session's 600-frame `pacing:` part, the stalls): as run 86's N10B in all three; **late presents** (0063's, next to a
+  restore) about N10B's 16 - 21 per 600 frames, fewer in N11A if the no-op loads replace batches.
+- **The display line** (`[display] ... 0143: the host's display path (Vulkan): ...`, each side, every 600 frames): the guest's swap →
+  Latte's HLE swap, → `SwapBuffer`, its parts (the acquire, the previous frame's command buffer, the present wait of the queue limit,
+  `vkQueuePresentKHR`), and presents shown within 1 / 2 / 3+ presents. N11C against N11A: the present wait near 0 and more shown within
+  1 present is the display's frame saved; "when a frame is shown isn't measured (no present wait)" means the driver doesn't offer
+  `VK_KHR_present_wait` (the times still count).
+- The result line: `ended at battle frame ... with no desync` on all six sides.
+
+If N11A plays smooth and answers a frame sooner than N11B, the late input stays on (the default); if N11A is choppier at the same depth,
+the catches aren't covering the frame and `CEMU_SMASH4_NET_LATE=count` keeps 0142's path while it's looked at. If N11C saves a frame
+with no tearing worth the name, `CEMU_SMASH4_VSYNC=immediate` (or mailbox) goes into the beta's defaults; then the draw's phase shift.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
