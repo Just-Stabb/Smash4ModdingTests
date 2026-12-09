@@ -1993,6 +1993,26 @@ What to look for: every side to the end with no desync. In the logs:
   next step is Latte's uniform buffer path). All "the same" with the lag still seen: not the palettes' epochs at all.
 - The crash report, if any: its `0142:` notes.
 
+## Run 86's result: the default draw path crashed and jittered, run 72's ran clean
+
+- **N10A** (the default draw path: 0131's command buffer kept with the save points, 0133's last render): the guest crashed at frame
+  2366, the user saw more jitter than run 85. The crash is 0142's own poison read: inside 0021's held release of a model's
+  ShaderParameterBufferBinder (0x41821E40; Release 0x0371B32C → its array destructor 0x04AD7B9C → the element destructor 0x0371B6DC →
+  0x03724BF0, `lwz r12, 0(r3)` of 0x41820D40), a block the quarantine had just held and poisoned in the same call (0xDEADB10C, the
+  fault at 0xDEADB120). What it caught first matters more: 0140's scan at the live saves of frames 1976 and 2356 found live
+  ActorObjects (0x41804080, 0x41820100) holding per-bone parameter buffers already freed (poisoned), and 0140's loop guard skipped one
+  of them (0x41822540, then an allocator header) at 2366 inside 0020's held teardown: buffers freed while a live object still points
+  at them, the dangling reference behind N7A / N9A / N10A. "Written after their free" stayed 0 (no stale writer). Late presents 9 -
+  14 per 600 frames (N9A 4 - 12); rollbacks as N9A.
+- **N10B** (run 72's draw path: `CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`): both sides to
+  frame 3828 with no desync and no crash; the user saw no jitter. The quarantine held thousands of frees a window with the poison on,
+  0140's scan found no freed buffer in a live object, 0131's and 0133's guards counted 0 ("not run 0", "lists ended at a bad item 0").
+  Late presents 16 - 21 per 600 frames on both sides (not seen as jitter); guest rollbacks 127 - 181 per 600 frames (as N10A).
+- **The faces on the GPU** (0142): recorded nothing in either session (the parts' blocks 0, "GPU frames 0"): the measurement is broken,
+  being looked at.
+- **So**: run 87's bats use N10B's draw path; the crash family's cause (the default path keeping references to render data the game
+  or the probe releases) is being traced; N10B's path becomes the friends beta's default if run 87's sessions run clean on it.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
