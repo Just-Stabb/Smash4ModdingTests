@@ -2115,6 +2115,57 @@ If the counter shows a retire again on run 72's path, the double retire has anot
 it stays 0 and nothing crashes, run 72's path stays the default and 0131's put-back with 0144's fix waits for an A / B
 (`CEMU_SMASH4_RB_CM_KEEP=1`) once the faces are settled.
 
+## Run 87's result: no crash, no desync, no jitter; the late input works (N11A best)
+
+The user: "N11A felt fine and there was no jittering or lag. N11B felt noticeably worse in terms of delay. Still no jittering or lag.
+N11C felt bad in terms of delay but there were no noticed bugs." All six sides' files (the logs, probe logs, checksums, results).
+- **All six sides: "ended at battle frame 3828 with no desync: the match ended"**; no crash report (the only "CRASH REPORT" text is
+  the start line). Every side started on run 72's draw path (`[rb] 0144: the draw path: run 72's`).
+- **0144's counter: retired again 0** on all six sides (about 100,000 update nodes made and retired per side); 0140's guard / scan and
+  0142's teardown guard found nothing; the quarantine no double free, nothing written after its free.
+- **The press-to-use** (the guest, Mario, the live pad; 0139's probe): N11A 4.00 (53 presses, all 4), N11B 5.00 (59, all 5), N11C
+  4.14 (49 at 4, one at 11). So 0143's late input takes the structural frame off as designed; the user felt N11B's extra frame.
+- **The late input**: N11A's guest 112 late catches, all 112 confirmed by GekkoNet's load (never confirmed 0), 50 no-op loads; the host
+  37 / 19. N11C 81 / 24 and 44 / 16.
+- **Rollbacks** (GekkoNet's, the guest, the session): N11A 765 (3.13 frames avg, 6 max; 1 / 2 / 3 / 4+: 15 / 150 / 289 / 311), N11B
+  799 (2.50 avg), N11C 770 (3.25 avg). Deeper than run 82's (nearly all 1 frame at delay 5 - 7), and **no jitter seen**: on run 72's
+  draw path, rollbacks of 3 - 6 frames look smooth. Late presents (over 20 ms) 10 - 23 per 600 frames, the longest 30 - 38 ms (one
+  missed refresh); batches by wall time under 16 ms (N11AJ the longest 15.8 ms).
+- **Stalls** (171 / 5.5 s on N11AJ) are nearly all in the first 600 frames (the loading and the start), as before.
+- **The display path**: read -> swap about 32 ms on every side; every present shown within one present (N11B one within 2). N11C's
+  `immediate` present mode was in force (the swapchain line) and measured the same as N11A's on the probe's side (the swap, SwapBuffer
+  under 0.2 ms); the user felt N11C as more delayed. In a window the desktop compositor shows the frame at its own refresh, so
+  `immediate` gains nothing there and can make the frame's age at the screen uneven (0 - 16.7 ms), which may be what was felt; the
+  probe can't see past the present. **`CEMU_SMASH4_VSYNC` stays unset** (Cemu's own) for the beta; fullscreen may differ, untested.
+- **The faces**: no lag seen in any session. 0144's measurement records the parts now (13,394 at r21 on N11AJ, 0 unrecorded), and
+  the GPU skinning's (stream-out) draws read their palettes from one uniform block (0x368DF100, 0x31C0 bytes, FULL_CBANK), not from
+  the ranges the palette records are matched against (no palette element found in them), so the parts-against-body epoch comparison
+  is still empty; with no lag seen on run 72's path it is not pursued further now. Its cost: 12 ms on the game's threads and 33 ms on
+  Latte's per 600 frames.
+
+So: run 72's draw path with 0144 is the default; the late input stays on; deep rollbacks are smooth, which is what the delay-2 policy
+(below) needs.
+
+## Run 88: the delay 2 policy (N12A / N12B / N12C)
+
+No new patch: the 0144 build again (Actions), three new pairs of bats (`cemu/phase3/N12A_*.bat` .. `N12C_*.bat`) made from N11A (the
+late input on, run 72's draw path, the quarantine on, Cemu's own VSync), the delay fixed at 2 (a press used 2 frames after its read):
+
+| session | `CEMU_SMASH4_NET_SIM` | ping | window | what it shows |
+|---|---|---|---|---|
+| N12A | `100,25,2` | ~200 ms, jitter | 6 | N11A at delay 2: rollbacks about 4 - 6 frames deep, at the window |
+| N12B | `100,25,2` | ~200 ms, jitter | 8 | N12A with room for the deepest rollbacks (GekkoNet waits less) |
+| N12C | `50,10,1` | ~100 ms | 6 | a far friend in the same region: rollbacks about 1 - 3 frames |
+
+The same steps as run 87 (`N12A_host.bat` in the first Cemu folder, then `N12A_join.bat` in Cemu_guest, Mario by hand in the guest's
+window, through the victory screen and the results), then N12B, then N12C. Logs `N12AH_` / `N12AJ_` .. `N12CJ_`.
+
+What to look for: how Mario feels (2 frames from press to use, against N11A's 4) and whether DK and Mario stay smooth. In the logs:
+the press-to-use 2.00; GekkoNet's rollbacks by depth (N12A / N12B deeper than N11A's 3.13 average, N12C shallower) and the stalled
+updates past the window (N12A against N12B); 0063's late presents and the batches' wall times (a 6-frame batch near the 16.7 ms
+frame); retired again 0. If N12C is smooth, delay 2 is the default for the beta's links; if N12A stutters where N12B doesn't, the
+window goes to 8; if both stutter, a far link raises the delay (the auto rule with a higher margin) or the batch gets cheaper.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
