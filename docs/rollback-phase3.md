@@ -1993,6 +1993,32 @@ What to look for: every side to the end with no desync. In the logs:
   next step is Latte's uniform buffer path). All "the same" with the lag still seen: not the palettes' epochs at all.
 - The crash report, if any: its `0142:` notes.
 
+## The friends beta (the target, 2026-12-09)
+
+The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
+the host forwarding one UDP port, 1v1 with items and Final Smashes off, a short list of tested stages and fighters, a launcher that
+asks host / join and an address (no .bat settings to edit), a clear message on a desync or a lost connection. Not in it: a relay or
+hole punching, every stage and fighter, items, the modpack's own fighters until their caves pass a sync test.
+
+Milestones, in order (each a run the user plays, each gated on the one before):
+1. **No crashes** (runs 86+): run 83's and 85's guest crashes (a rendering-area object's word overwritten after rollbacks) found and
+   fixed at their source; then several full matches in a row on the simulated 200 ms link with no crash and no desync.
+2. **Less delay** (same link, A / B against the run before; nothing else changed in the run):
+   - the structural +1: a press read in frame P is used at P + D + 1 (0139's probe; GekkoNet fixes a frame's inputs at the boundary
+     before the game's own poll). Taking the local input at the game's poll instead removes one frame at no rollback cost.
+   - the display path: a frame reaches the swap about one frame after its read (0139's path line), then Cemu's presenter. Orca's
+     fixes (draw right after the logic, present at once, the swap interval) to be measured on this build.
+   - the rollback margin (`CEMU_SMASH4_NET_ROLLBACK_MARGIN`, 1.75): raised only once the picture after a rollback is clean (the
+     faces), since each frame taken off the delay becomes a rollback frame on a deep link.
+   - deep rollbacks shown from an older picture and caught up (the user's idea, run 86's write-up time): a setting with a depth
+     threshold, A / B against the snap, if the above leaves deep rollbacks the main visual cost.
+3. **Two PCs on a LAN**, then **over the internet** with the host's port forwarded (stage 3 below).
+4. **The launcher and the rules**: host / join and the address in Cemu's menu (or a launcher that writes the settings), the delay
+   shown, a stats overlay (ping, rollback frames), the desync / disconnect message, items and Final Smashes forced off, the stage
+   list; a one-page guide.
+5. **Coverage for the list**: each listed stage and fighter through the sync test (the phase 2 harness, CPU vs CPU, unattended)
+   and one played match.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching
