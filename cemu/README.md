@@ -5401,6 +5401,15 @@ Checked here:
   on a slow PC (a GPU busy that long would end the session; `CEMU_SMASH4_RB_GPU_STALL_MS` raises it); after the GPU is taken as failed, TCLWaitForRBSpace no longer
   waits, so the ring's unread words can be overwritten (the session is ending then).
 
+Built with MSVC on Actions: run 48278338540 (commit d891adc; every step passed), artifact 16273095129 (`cemu-smash4-windows-x64`,
+sha256 `2d0ad5daa8b6299cfdf01c01ed1a84500baedce56b03ac9f572e362e9ac215c1`, sha1 of the zip `6b4ef4ae72ccd85d74de51fe147dccba965c9a10`).
+Checked: `patches-applied.txt` ends with `0146-smash4-eft-marker-gpu-guard.patch` (46 patches), `built-from-commit.txt` says d891adc,
+`bats-included.txt` lists `N14A_*` / `N14B_*` (every bat in the zip the same bytes as `cemu/phase1` - `phase3`), `Cemu.exe` carries the
+hello's `0101-0146`, `CEMU_SMASH4_RB_MARKER`, `CEMU_SMASH4_GPU_IB_GUARD`, `CEMU_SMASH4_RB_GPU_STALL_MS`, the `rbEftMarker` hook and the
+0146 log lines (the marker, a refused indirect buffer, a command buffer error, the GPU stopped) and Latte's 0146 dump line. Tests run on
+0101-0146 applied from scratch at 29f2f1f: the store test and the net mapping test pass (also with ASan + UBSan),
+`tools/rollback/*_test.py` pass, `check_gameplay_sites.py` on the v288 rpx: 0 of 362 sites differ.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0146), fix conflicts,

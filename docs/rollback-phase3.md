@@ -2280,7 +2280,9 @@ has no timeout; the logic thread waited on the command manager.
 
 ## Run 90: the effect manager's marker kept off the pending lists, the GPU checked (N14A / N14B)
 
-Patch 0146 (`cemu/README.md`, "0146"; the build: see "0146" there). What it changes for host / join, by default:
+Patch 0146 (`cemu/README.md`, "0146"; the build: Actions run 48278338540 from d891adc, artifact 16273095129, zip sha1
+6b4ef4ae72ccd85d74de51fe147dccba965c9a10, sha256 2d0ad5daa8b6299cfdf01c01ed1a84500baedce56b03ac9f572e362e9ac215c1;
+`patches-applied.txt` up to `0146-smash4-eft-marker-gpu-guard.patch`, the N14 bats in the zip the same bytes as the repo's). What it changes for host / join, by default:
 - **The marker** (`CEMU_SMASH4_RB_MARKER`): the probe writes the effect manager's 16 words itself, and in a re-run pass not where they
   would land inside a pending display list. Nothing reads them (the next list overwrites them; the GPU stops at each list's size).
 - **The GPU's display list calls checked** (`CEMU_SMASH4_GPU_IB_GUARD`): every display list the game begins is noted; a call the GPU is
