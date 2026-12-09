@@ -2148,7 +2148,7 @@ So: run 72's draw path with 0144 is the default; the late input stays on; deep r
 
 ## Run 88: the delay 2 policy (N12A / N12B / N12C)
 
-No new patch: the 0144 build again (Actions), three new pairs of bats (`cemu/phase3/N12A_*.bat` .. `N12C_*.bat`) made from N11A (the
+No new patch: the 0144 build again (Actions run 48247596437 from 8ae5817, artifact 16257298076, zip sha1 4c9f227bb21c29c11e326b108038521f0714cd6f, sha256 19724dec5538fca5bedf5b80b40d68446688611805239f4970b75c64c0485399; `patches-applied.txt` up to `0144-smash4-retire-lists.patch`, the N12 bats in the zip the same bytes as the repo's), three new pairs of bats (`cemu/phase3/N12A_*.bat` .. `N12C_*.bat`) made from N11A (the
 late input on, run 72's draw path, the quarantine on, Cemu's own VSync), the delay fixed at 2 (a press used 2 frames after its read):
 
 | session | `CEMU_SMASH4_NET_SIM` | ping | window | what it shows |
