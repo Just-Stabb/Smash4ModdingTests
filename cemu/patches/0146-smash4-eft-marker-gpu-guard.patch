@@ -1,0 +1,988 @@
+Smash 4 rollback netplay, phase 3 stage 2, run 90 (0101 - 0146): the effect manager's end marker kept off the pending display lists,
+the GPU's indirect buffers checked, the GPU waits bounded. Run 89's N13C guest (delay 2, ~200 ms) froze at battle frame 1685 and Cemu
+died on the GPU thread: Latte's "Detected error in GPU command buffer", "Buffer 0x48768500 Size 0x747180bc" (Cemu prints the buffer's
+end there: 0x48768500 + 4 x 0xCAFEBEEF, mod 2^32) and a 13 GB dump (4.3 s, a 505 MB log) that read past 0x50000000; the logic thread
+waited on the command manager's condition (OSWaitCond at 0x036D5128) and the command manager in GX2WaitTimeStamp (Cemu's
+TCLWaitTimestamp has no timeout). The cause: an INDIRECT_BUFFER packet calling one of the effect library's shader display lists
+(0x48768500, 0x140 bytes of SET_CONTEXT_REG packets) had the size word 0xCAFEBEEF. The game's only writer of 0xCAFEBEEF is the effect
+manager's per-frame function (0x032EFD04): after the frame's effect lists (0x032EF034: each locks its arena's pointer, 0x032F3CEC,
+GX2BeginDisplayListEx over the rest of the arena, GX2EndDisplayList, the pointer advanced by the used size, 0x032F3D24) it writes 16
+words of 0xCAFEBEEF at the arena's pointer (0x032EFE00 .. 0x032EFE18), the pointer not advanced, and invalidates them for the GPU.
+In a re-run pass whose list 0055 builds in the scratch buffer (over a pending list: the arenas of K - 2 and K - 1) the arena's pointer
+still moves by the re-run list's size, so the marker lands inside the pending live list wherever the re-run's list is shorter (0057's
+H2; run 89's 0056 lines: 64 bytes at +0x8c0 of the 0xda0-byte pending list of frame 245 after a 0x8c0-byte re-run list; thousands of
+such words in every session of runs 88 / 89). The GPU reads them when the pending list is called after the batch (a render running
+late: run 89's "0034: the wait for the live frame's render ran out (20 ms) at frame 1687", eight 0140 lines of the scene render
+running through the next batch) or through 0057's copy taken at the next restore (it copies the list as it is): run 89 had two 4-frame
+batches back to back (the restores at 1687 and 1688), the crash in the second's re-run 1685. (1) The marker written by the probe
+(0x032EFE00 hooked, the seven words checked; CEMU_SMASH4_RB_MARKER: on, the default: in a re-run pass not written where its 64 bytes
+overlap a pending list; count: written as the game does, counted; off: not hooked); counted: live, in re-runs, over a pending list, not
+written; the calls into the last batch's pending lists after it and those handing the GPU placeholder words. (2) Latte's indirect
+buffers (the ring's and the nested display list calls) checked before they're run (CEMU_SMASH4_GPU_IB_GUARD: on, the default; log;
+off): over 32 MiB, not readable guest memory, or past the display list its address is in (every GX2BeginDisplayList(Ex) noted with its
+capacity, frame, pass and thread; a CPU call past one drops it), GX2's command pool, 0055's scratch buffer or 0057's copies (noted
+with their restore): not run, counted, the first 16 logged with what the probe knows (the list holding the packet, the list it calls,
+their frames and passes, the pending lists, the copy's restore, a 0xCAFEBEEF size word); with log only those past their list are run.
+A GPU command buffer error (an invalid packet, a packet past its buffer's end) skips the rest of that buffer, a packet setting
+registers past Latte's is skipped, the dump is 64 words around the error for the first 8 (Cemu dumps the whole buffer and goes on).
+(3) TCL's waits for the GPU in a session (GX2WaitTimeStamp, GX2DrawDone, the command ring's room) wait in 100 ms slices: a GPU that
+finishes nothing (moves no ring word) for CEMU_SMASH4_RB_GPU_STALL_MS (10000; 0: Cemu's endless wait) is taken as failed, the waits
+end, and at the logic thread's next frame (after a batch under way) the session ends with "the GPU stopped (0146: ...)" in the result
+file and the overlay; the watchdog writes the result when the logic thread doesn't get there in 5 s. "[rb] 0146: ..." lines: the
+install line, the first 8 markers over a pending list, the first 8 late calls, the first 16 refused buffers, the first 8 command
+buffer errors, the GPU's stop, a 600-frame line. The hello's patch list is 0101-0146. Tests: rollback_store_test.cpp (TestMarker0146:
+NU's arenas by frame, one effect list a draw side with IB packets, the redirect, 0057's copies, a command manager now and then a pass
+late, a PM4 walker in Latte's place: with the game's marker the GPU is handed IB packets of size 0xCAFEBEEF and the guard refuses each,
+with 0146 none and no placeholder word reaches the GPU; the hook's words and the setting; TestGuard0146: the guard's cases, log / off,
+the errors' answers, the GPU waits' slices, the give-up, the session's end after a batch, the watchdog's result, the settings;
+TestGame0137's loads check as the depth rule has it, the pair run once more when outside it); tools/rollback/check_gameplay_sites.py
+(the marker's code). cemu/README.md "0146", docs/rollback-phase3.md "Run 89's result", "Run 90".
+
+diff --git a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+index 95022ae5..c247848e 100644
+--- a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+@@ -247,7 +247,7 @@ void LatteCP_itIndirectBufferDepr(LatteCMDPtr cmd, uint32 nWords)
+ 		LatteCP_DebugPrintCmdBuffer(MEMPTR<uint32be>(physicalAddress), displayListSize);
+ #endif
+ 
+-	if (sizeInU32s > 0)
++	if (sizeInU32s > 0 && Smash4Probe::GpuIndirectBufferOk(physicalAddress, sizeInU32s, 0)) // patch 0146: a bad buffer isn't run
+ 	{
+ 		DrawPassContext drawPassCtx;
+ 		uint32be* buf = MEMPTR<uint32be>(physicalAddress).GetPtr();
+@@ -266,7 +266,7 @@ void LatteCP_itIndirectBuffer(LatteCMDPtr cmd, uint32 nWords, DrawPassContext& d
+ 	uint32 physicalAddress = LatteReadCMD();
+ 	uint32 physicalAddressHigh = LatteReadCMD(); // unused
+ 	uint32 sizeInDWords = LatteReadCMD();
+-	if (sizeInDWords > 0)
++	if (sizeInDWords > 0 && Smash4Probe::GpuIndirectBufferOk(physicalAddress, sizeInDWords, memory_getVirtualOffsetFromPointer(cmd - 4))) // patch 0146
+ 	{
+ 		uint32 displayListSize = sizeInDWords * 4;
+ 		uint32be* buf = MEMPTR<uint32be>(physicalAddress).GetPtr();
+@@ -331,6 +331,8 @@ LatteCMDPtr LatteCP_itSetRegistersGeneric(LatteCMDPtr cmd, uint32 nWords)
+ 	uint32 registerIndex = TRegisterBase + registerOffset;
+ 	uint32 registerStartIndex = registerIndex;
+ 	uint32 registerEndIndex = registerStartIndex + nWords;
++	if ((uint64)registerOffset + TRegisterBase + nWords > LATTE_MAX_REGISTER && Smash4Probe::GpuCommandError(2, 0, 0, memory_getVirtualOffsetFromPointer(cmd - 2))) // patch 0146
++		return cmd + nWords;
+ #ifdef CEMU_DEBUG_ASSERT
+ 	cemu_assert_debug((registerIndex + nWords) <= LATTE_MAX_REGISTER);
+ #endif
+@@ -391,6 +393,8 @@ bool LatteCP_itSetRegistersGeneric2(LatteCMDPtr cmd, uint32 nWords, TRegRangeCal
+ 	const uint32 registerIndex = TRegisterBase + registerOffset;
+ 	const uint32 registerStartIndex = registerIndex;
+ 	const uint32 registerEndIndex = registerStartIndex + nWords - 1;
++	if ((uint64)registerOffset + TRegisterBase + nWords > LATTE_MAX_REGISTER && Smash4Probe::GpuCommandError(2, 0, 0, memory_getVirtualOffsetFromPointer(cmd - 2))) // patch 0146
++		return false;
+ 	cemu_assert_debug((registerIndex + nWords) <= LATTE_MAX_REGISTER);
+ 
+ 	uint32* outputReg = (uint32*)(LatteGPUState.contextRegister + registerIndex);
+@@ -1020,8 +1024,27 @@ LatteCMDPtr LatteCP_itHLECopyColorBufferToScanBuffer(LatteCMDPtr cmd, uint32 nWo
+ 	return cmd;
+ }
+ 
+-void LatteCP_dumpCommandBufferError(LatteCMDPtr cmdStart, LatteCMDPtr cmdEnd, LatteCMDPtr cmdError)
++// patch 0146: returns true when the rest of the buffer is to be skipped (the probe's guard on: the dump bounded to 64 words around the
++// error, for the first 8 errors); false: Cemu's own (the whole buffer dumped, processing goes on)
++bool LatteCP_dumpCommandBufferError(LatteCMDPtr cmdStart, LatteCMDPtr cmdEnd, LatteCMDPtr cmdError, uint32 s4Kind = 0)
+ {
++	if (const uint32 s4 = Smash4Probe::GpuCommandError(s4Kind, memory_getVirtualOffsetFromPointer(cmdStart), memory_getVirtualOffsetFromPointer(cmdEnd),
++		memory_getVirtualOffsetFromPointer(cmdError)))
++	{
++		if (s4 == 1)
++		{
++			cemuLog_log(LogType::Force, "Detected error in GPU command buffer (patch 0146: the rest of the buffer skipped; 64 words around the error)");
++			cemuLog_log(LogType::Force, "Buffer 0x{0:08x} End 0x{1:08x}", memory_getVirtualOffsetFromPointer(cmdStart), memory_getVirtualOffsetFromPointer(cmdEnd));
++			cemuLog_log(LogType::Force, "Error at 0x{0:08x}", memory_getVirtualOffsetFromPointer(cmdError));
++			LatteCMDPtr from = cmdError - std::min<ptrdiff_t>(std::max<ptrdiff_t>(cmdError - cmdStart, 0), 32);
++			LatteCMDPtr to = cmdError + std::min<ptrdiff_t>(std::max<ptrdiff_t>(cmdEnd - cmdError, 0), 32);
++			if (to > from && memory_isAddressRangeAccessible(memory_getVirtualOffsetFromPointer(from), (uint32)((to - from) * 4)))
++				for (LatteCMDPtr p = from; p < to; p++)
++					cemuLog_log(LogType::Force, "0x{0:08x}: {1:08x}{2}", memory_getVirtualOffsetFromPointer(p), (uint32)*p, p == cmdError ? " <<<<<" : "");
++			cemuLog_waitForFlush();
++		}
++		return true;
++	}
+ 	cemuLog_log(LogType::Force, "Detected error in GPU command buffer");
+ 	cemuLog_log(LogType::Force, "Dumping contents and info");
+ 	cemuLog_log(LogType::Force, "Buffer 0x{0:08x} Size 0x{1:08x}", memory_getVirtualOffsetFromPointer(cmdStart), memory_getVirtualOffsetFromPointer(cmdEnd));
+@@ -1035,6 +1058,7 @@ void LatteCP_dumpCommandBufferError(LatteCMDPtr cmdStart, LatteCMDPtr cmdEnd, La
+ 	}
+ 	cemuLog_waitForFlush();
+ 	cemu_assert_debug(false);
++	return false;
+ }
+ 
+ // any drawcalls issued without changing textures, framebuffers, shader or other complex states can be done quickly without having to reinitialize the entire pipeline state
+@@ -1070,6 +1094,12 @@ void LatteCP_processCommandBuffer_continuousDrawPass(DrawPassContext& drawPassCt
+ 				uint32 nWords = ((itHeader >> 16) & 0x3FFF) + 1;
+ 				LatteCMDPtr cmdData = cmd;
+ 				cmd += nWords;
++				if (cmd > cmdEnd && Smash4Probe::GpuIbGuardOn()) // patch 0146: a packet past its buffer: the general loop reports it
++				{
++					drawPassCtx.endDrawPass();
++					drawPassCtx.PushCurrentCommandQueuePos(cmdBeforeCommand, cmdStart, cmdEnd);
++					return;
++				}
+ 				switch (itCode)
+ 				{
+ 				case IT_SET_RESOURCE: // attribute buffers, uniform buffers or texture units
+@@ -1222,6 +1252,11 @@ void LatteCP_processCommandBuffer(DrawPassContext& drawPassCtx)
+ 				uint32 nWords = ((itHeader >> 16) & 0x3FFF) + 1;
+ 				LatteCMDPtr cmdData = cmd;
+ 				cmd += nWords;
++				if (cmd > cmdEnd && LatteCP_dumpCommandBufferError(cmdStart, cmdEnd, cmdData - 1, 1)) // patch 0146: a packet past its buffer
++				{
++					cmd = cmdEnd;
++					break;
++				}
+ 				switch (itCode)
+ 				{
+ 				case IT_SET_CONTEXT_REG:
+@@ -1468,14 +1503,22 @@ void LatteCP_processCommandBuffer(DrawPassContext& drawPassCtx)
+ 				}
+ 				else
+ 				{
+-					LatteCP_dumpCommandBufferError(cmdStart, cmdEnd, cmd);
++					if (LatteCP_dumpCommandBufferError(cmdStart, cmdEnd, cmd)) // patch 0146: the rest of a bad buffer skipped
++					{
++						cmd = cmdEnd;
++						break;
++					}
+ 					cemu_assert_debug(false);
+ 				}
+ 			}
+ 			else
+ 			{
+ 				debug_printf("invalid itHeaderType %08x\n", itHeaderType);
+-				LatteCP_dumpCommandBufferError(cmdStart, cmdEnd, cmd);
++				if (LatteCP_dumpCommandBufferError(cmdStart, cmdEnd, cmd)) // patch 0146: the rest of a bad buffer skipped
++				{
++					cmd = cmdEnd;
++					break;
++				}
+ 				cemu_assert_debug(false);
+ 			}
+ 		}
+diff --git a/src/Cafe/OS/libs/TCL/TCL.cpp b/src/Cafe/OS/libs/TCL/TCL.cpp
+index b697ceca..b78fd908 100644
+--- a/src/Cafe/OS/libs/TCL/TCL.cpp
++++ b/src/Cafe/OS/libs/TCL/TCL.cpp
+@@ -3,6 +3,8 @@
+ 
+ #include "HW/Latte/Core/LattePM4.h"
+ #include "OS/libs/coreinit/coreinit_Time.h"
++#include "Cafe/Smash4/Smash4Probe.h"                  // patch 0146: the GPU waits bounded in a session
++#include <chrono>
+ 
+ namespace TCL
+ {
+@@ -47,12 +49,28 @@ namespace TCL
+ 	{
+ 		if (id == TCLTimestampId::TIMESTAMP_LAST_BUFFER_RETIRED)
+ 		{
++			uint64 s4Last = ~0ull; // patch 0146: the retired timestamp and when it last moved
++			auto s4Since = std::chrono::steady_clock::now();
+ 			while ( true )
+ 			{
+ 				stdx::atomic_ref<uint64be> retireTimestamp(s_tclStatePPC->gpuRetireMarker);
+ 				uint64 currentTimestamp = retireTimestamp.load();
+ 				if (currentTimestamp >= waitTs)
+ 					return 0;
++				// patch 0146: in a Smash 4 session the wait goes in slices; a GPU retiring nothing for CEMU_SMASH4_RB_GPU_STALL_MS ends it
++				if (const uint32 s4Slice = Smash4Probe::GpuWaitSliceMs())
++				{
++					const auto now = std::chrono::steady_clock::now();
++					if (currentTimestamp != s4Last)
++					{
++						s4Last = currentTimestamp;
++						s4Since = now;
++					}
++					if (Smash4Probe::GpuWaitGiveUp((uint64)std::chrono::duration_cast<std::chrono::milliseconds>(now - s4Since).count(), 0))
++						return 0;
++					coreinit::OSWaitEventWithTimeout(s_updateRetirementEvent.GetPtr(), (uint64)s4Slice * 1000000ull);
++					continue;
++				}
+ 				coreinit::OSWaitEvent(s_updateRetirementEvent.GetPtr());
+ 			}
+ 		}
+@@ -84,6 +102,8 @@ namespace TCL
+ 	void TCLWaitForRBSpace(uint32be numU32s)
+ 	{
+ 		uint32 writeIndex = tclRingBufferA_writeIndex.load(std::memory_order::relaxed);
++		uint32 s4Read = ~0u; // patch 0146: the GPU's read index and when it last moved
++		auto s4Since = std::chrono::steady_clock::now();
+ 		while (true)
+ 		{
+ 			uint32 readIndex = tclRingBufferA_readIndex.load(std::memory_order::acquire);
+@@ -92,6 +112,17 @@ namespace TCL
+ 				distance = TCL_RING_BUFFER_SIZE;
+ 			if (distance >= numU32s + 1) // assume distance minus one, because we are never allowed to completely wrap around
+ 				break;
++			if (Smash4Probe::GpuWaitSliceMs()) // patch 0146: a GPU reading nothing for CEMU_SMASH4_RB_GPU_STALL_MS in a session: no more waiting
++			{
++				const auto now = std::chrono::steady_clock::now();
++				if (readIndex != s4Read)
++				{
++					s4Read = readIndex;
++					s4Since = now;
++				}
++				if (Smash4Probe::GpuWaitGiveUp((uint64)std::chrono::duration_cast<std::chrono::milliseconds>(now - s4Since).count(), 1))
++					break;
++			}
+ 			coreinit::OSSleepTicks(coreinit::EspressoTime::ConvertNsToTimerTicks(500000)); // sleep 0.5ms
+ 		}
+ 	}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 9e7b52ec..a30b160e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -35,6 +35,7 @@
+ #include <mutex>
+ #include <set>
+ #include <deque>                                     // patch 0054
++#include <shared_mutex>                              // patch 0146: the display lists noted for the GPU's indirect buffers
+ #include <vector>
+ 
+ // What it logs (smash4_probe.log in Cemu's user folder):
+@@ -3585,6 +3586,9 @@ namespace Smash4Probe
+ 	static void RbDrCall(uint32 addr, uint32 size, bool bad); // 0055: a display list called during a batch
+ 	static void RbDrEnded(uint32 a, uint32 n);             // 0055: a redirected list's used size
+ 	static uint32 RbDcMap(uint32 addr, uint32 size);       // 0057: a call into a pending list during a batch: its copy
++	static void RbIbPool(uint32 lo, uint32 hi);       // 0146: GX2's command pool
++	static void RbIbCall(uint32 addr, uint32 at, uint32 size); // 0146: a display list call (the game's size)
++	static void RbIbEnded(uint32 game, uint32 used);  // 0146
+ 	static void RbCbCall(uint32 addr, uint32 at, uint32 size); // 0057: placeholder words in what a call hands the GPU
+ 	static void RbCbEnded(uint32 a, uint32 n);             // 0057: placeholder words in a list as it ends
+ 	static void RbLlCall(uint32 addr, uint32 at, uint32 size); // 0134: a list called after a batch: the batch's own or another frame's
+@@ -4159,6 +4163,10 @@ namespace Smash4Probe
+ 			RbCbCall(addr, at, size);                 // 0057
+ 			RbLlCall(addr, at, size);                 // 0134
+ 		}
++		if (kind == 2)
++			RbIbCall(addr, t_rbDcCall.first == addr ? t_rbDcCall.second : addr, size); // 0146
++		if (kind == 0)
++			RbIbPool(addr, (uint32)std::min<uint64>((uint64)addr + size, 0xFFFFFFFFull)); // 0146
+ 		if (kind == 1 && s_rbSession)
+ 			RbLlBegun(addr, size);                    // 0134
+ 		if (kind == 1 && s_rbSession && CurThreadDet() == s_logicThread)
+@@ -4179,6 +4187,7 @@ namespace Smash4Probe
+ 			RbDrEnded(addr, size);                    // 0055
+ 			RbLlEnded(addr, size);                    // 0134
+ 			RbDkEnded(addr, size);                    // 0054: copied with its frame
++			RbIbEnded(addr, size);                    // 0146
+ 			_l.lock();
+ 		}
+ 		std::pair<uint32, uint32> r{ addr & ~3u, (uint32)std::min<uint64>(((uint64)addr + size + 3) & ~3ull, 0xFFFFFFFCull) };
+@@ -4703,6 +4712,14 @@ namespace Smash4Probe
+ 	static void Rb142SessionReset();                  // 0142
+ 	static void Rb144Log(const char* when);           // 0144
+ 	static void Rb144SessionReset();                  // 0144
++	static void RbMkAtRestore(uint64 K);              // 0146
++	static void RbMkAtBatchEnd();                     // 0146
++	static void RbIbCopy(uint32 copy, uint32 n, uint32 game, uint64 frame, uint64 K); // 0146
++	static void RbGsAtStep();                         // 0146: the GPU stopped: the session ends
++	static void RbGsDog();                            // 0146
++	static void Rb146Log(const char* when);           // 0146
++	static void Rb146SessionReset();                  // 0146
++	static void RbNetEnd(const std::string& why);     // 0120 (0146 calls it)
+ 	static std::atomic<bool> s_rbFgActive{ false };   // 0142: the faces' GPU measurement hooked (Latte's draws looked at)
+ 	static std::atomic<bool> s_rbFgBatchEnded{ false }; // 0142: a batch ended since the last scene render
+ 
+@@ -5531,6 +5548,7 @@ namespace Smash4Probe
+ 		while (true)
+ 		{
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
++			RbGsDog();                                // 0146: the GPU stopped and the logic thread didn't end the session
+ 			if (!s_rbSession || !s_rbEverRolled)
+ 			{
+ 				dumps = 0;
+@@ -15357,6 +15375,7 @@ namespace Smash4Probe
+ 	{
+ 		std::unique_lock _l(s_rbDkMutex);
+ 		s_rbDrPend.clear();
++		RbMkAtRestore(K);                             // 0146
+ 		RbLlAtRestore();                              // 0134
+ 		s_rbDrRollbacks++;
+ 		s_rbDrInPlace = s_rbDrAuto && p0 && K >= p0 + 3;      // 0057: 4 frames or more (K - p0 + 1)
+@@ -15417,6 +15436,7 @@ namespace Smash4Probe
+ 			s_rbDcPos += need;
+ 			memcpy(memory_base + r.copy, r.now.data(), r.n);
+ 			RbRcPatchList(r.copy, r.n);               // 0058: its binds into the effect rings moved to their copy
++			RbIbCopy(r.copy, r.n, r.a, r.frame, K);   // 0146
+ 			s_rbDcCopies++;
+ 			s_rbDcCopyBytes += r.n;
+ 		}
+@@ -15656,7 +15676,7 @@ namespace Smash4Probe
+ 			" as read (byte-swapped)" : "", s_rbLlCallsStaleAll.load(), last ? fmt::format(", the last at 0x{:08x}", last) : std::string(), s_rbLlOn ? "on" : "off");
+ 	}
+ 
+-	uint32 RedirectDisplayList(uint32 addr, uint32 size)
++	static uint32 RbDrRedirect(uint32 addr, uint32 size)   // 0146: RedirectDisplayList (below) notes the list
+ 	{
+ 		if (!s_rbDrOn || !s_rbSession || !s_rbRerun || !addr || CurThreadDet() != s_logicThread)
+ 			return addr;
+@@ -15700,6 +15720,549 @@ namespace Smash4Probe
+ 		return at;
+ 	}
+ 
++	// ---- 0146: the effect manager's end marker kept off the pending lists; the GPU's indirect buffers checked; the GPU waits bounded ----
++	// Run 89's N13C guest (delay 2, ~200 ms) froze at battle frame 1685, then Cemu died on the GPU thread: Latte's "Detected error in GPU
++	// command buffer" with "Buffer 0x48768500 Size 0x747180bc" (Cemu prints the buffer's END there: 0x48768500 + 4 x 0xCAFEBEEF, mod 2^32)
++	// and a 13 GB dump (4.3 s, a 505 MB log) that read past 0x50000000. 0x48768500 is one of the effect library's shader display lists
++	// (0x140 bytes of SET_CONTEXT_REG packets, its size kept at 0x48768700): an INDIRECT_BUFFER packet calling it had its header and
++	// address intact and 0xCAFEBEEF as its size word. The game's only writer of 0xCAFEBEEF is the effect manager's per-frame function
++	// (0x032EFD04): after the frame's effect lists (0x032EF034: each list locks its arena's pointer (0x032F3CEC), GX2BeginDisplayListEx
++	// over the rest of the arena, the effects drawn, GX2EndDisplayList, the pointer advanced by the list's used size (0x032F3D24)), it
++	// writes 16 words of 0xCAFEBEEF at the arena's pointer (0x032EFE00 .. 0x032EFE18: li r0, 0x10; lis r9, 0xCAFF; addi r10, r3, -4;
++	// mtctr r0; addi r9, r9, -0x4111; stwu r9, 4(r10); bdnz) without advancing it, and invalidates them for the GPU (GX2Invalidate at
++	// 0x032EFE3C). Live, those 64 bytes follow the frame's last list (nothing calls them). In a re-run pass whose lists 0055 builds in
++	// the scratch buffer (over a pending list: the arenas of K - 2 and K - 1), the arena's pointer still advances by the re-run lists'
++	// sizes, so the 64 bytes land inside the pending live list wherever the re-run's lists are shorter (0057's H2): run 89's 0056 lines
++	// "0x135d0ee0+0xda0 of frame 245 (64 bytes, the first at +0x8c0)" with a re-run list of 0x8c0 bytes; thousands of such words in
++	// every session of runs 88 / 89 (0057's census). They are read only when the GPU reads the pending list after the marker landed: a
++	// call made after the batch (a render running late: run 89's "0034: the wait for the live frame's render ran out (20 ms) at frame
++	// 1687" and eight 0140 lines of the scene render running through the next batch), or 0057's copy taken at the next restore (it
++	// copies the list as it is: a marker an earlier batch wrote is in it). Run 89 had two 4-frame batches back to back (the restores at
++	// 1687 and 1688, re-running 1683 .. 1686 and 1684 .. 1687), the first one's re-run draw side of 1683 marking 1686's list in arena 0,
++	// the crash in the second's re-run 1685. Now:
++	//  - the marker is written by the probe (0x032EFE00 hooked, the seven words checked): live as the game writes it; in a re-run pass
++	//    not written where its 64 bytes overlap a pending list (CEMU_SMASH4_RB_MARKER: on, the default; count: written as the game
++	//    does, counted; off: not hooked). Nothing reads it (the code after it reloads r3 and calls; r0, r9, r10 and ctr are left as the
++	//    loop leaves them), and the arenas are outside the snapshot;
++	//  - counted: the markers live / in re-runs / over a pending list / not written; the last batch's pending lists called after it
++	//    (until a list is begun over one or the next restore) and those calls handing the GPU placeholder words;
++	//  - Latte's indirect buffers (the ring's and the nested display list calls) checked before they're run (CEMU_SMASH4_GPU_IB_GUARD:
++	//    on, the default; log; off): over 32 MiB, not readable guest memory, or running past the display list or region its address is
++	//    in (every GX2BeginDisplayList(Ex) noted with its capacity, frame, pass and thread; GX2's command pool; 0055's scratch buffer;
++	//    0057's copies and their ring): not run, counted, the first 16 logged with what the probe knows (the list the packet is in,
++	//    the list it calls, their frames and passes, the pending lists, the copy's restore, a 0xCAFEBEEF size word); with log only
++	//    those past their list are run. A GPU command buffer error (an invalid packet, a packet running past its buffer, registers past
++	//    Latte's) skips the rest of that buffer, the dump 64 words around the error for the first 8 (Cemu's dumps the whole buffer);
++	//  - TCL's waits for the GPU (GX2WaitTimeStamp, GX2DrawDone, the command ring's room) in a session wait in 100 ms slices: when the
++	//    GPU retires nothing (moves no ring word) for CEMU_SMASH4_RB_GPU_STALL_MS (10000; 0: Cemu's endless wait), the GPU is taken as
++	//    failed, the waits end, and at the logic thread's next frame the session ends with "the GPU stopped ..." (the result file and
++	//    the overlay; the watchdog writes the result file when the logic thread doesn't get there in 5 s).
++	constexpr uint32 RB_MK_FN = 0x032EFD04, RB_MK_SITE = 0x032EFE00, RB_MK_NEXT = 0x032EFE1C;
++	static const uint32 RB_MK_WORDS[7] = { 0x38000010, 0x3D20CAFF, 0x3943FFFC, 0x7C0903A6, 0x3929BEEF, 0x952A0004, 0x4200FFFC };
++	enum { RB_MK_OFF = 0, RB_MK_COUNT = 1, RB_MK_ON = 2 };
++	static int s_rbMkMode = RB_MK_ON;                 // CEMU_SMASH4_RB_MARKER
++	static bool s_rbMkHooked = false;
++	static std::atomic<uint64> s_rbMkLive{ 0 }, s_rbMkRerun{ 0 }, s_rbMkOverPend{ 0 }, s_rbMkSkipped{ 0 };
++	static std::atomic<uint32> s_rbMkLogged{ 0 };
++	struct RbMkLate
++	{
++		uint32 a = 0, n = 0;
++		uint64 frame = 0, K = 0;                       // the list's frame, the restore whose batch it was pending in
++	};
++	static std::vector<RbMkLate> s_rbMkLate;           // (under s_rbDkMutex) the last batch's pending lists
++	static std::atomic<bool> s_rbMkLateAny{ false };
++	static std::atomic<uint64> s_rbMkLateCalls{ 0 }, s_rbMkLateBeef{ 0 };
++	static std::atomic<uint32> s_rbMkLateLogged{ 0 };
++	static uint64 s_rbMkRestoreK = 0;                  // the last restore (frame K) whose pending lists were copied
++
++	static void HLE_RbEftMarker(PPCInterpreter_t* h)
++	{
++		const uint32 p = h->gpr[3];
++		bool write = true;
++		if (s_rbSession && s_rbRerun && CurThreadDet() == s_logicThread)
++		{
++			s_rbMkRerun.fetch_add(1, std::memory_order_relaxed);
++			uint32 pa = 0, pn = 0;
++			uint64 pf = 0;
++			{
++				std::unique_lock _l(s_rbDkMutex);
++				for (auto& r : s_rbDrPend)
++					if (p < r.a + r.n && r.a < p + 0x40)
++					{
++						pa = r.a;
++						pn = r.n;
++						pf = r.frame;
++						break;
++					}
++			}
++			if (pn)
++			{
++				s_rbMkOverPend.fetch_add(1, std::memory_order_relaxed);
++				write = s_rbMkMode != RB_MK_ON;
++				if (!write)
++					s_rbMkSkipped.fetch_add(1, std::memory_order_relaxed);
++				if (s_rbMkLogged.fetch_add(1) < 8)
++					Log("[rb] 0146: the effect manager's end marker (16 words of 0xCAFEBEEF at 0x{:08x}) in the re-run pass of frame {} (the batch {} .. {}) "
++						"lands in the pending list 0x{:08x}+0x{:x} of frame {} at +0x{:x}: {}", p, s_frame, s_rbFromFrame, s_rbToFrame, pa, pn, pf, p - pa,
++						write ? "written as the game does (CEMU_SMASH4_RB_MARKER=count)" : "not written");
++			}
++		}
++		else
++			s_rbMkLive.fetch_add(1, std::memory_order_relaxed);
++		if (write && memory_isAddressRangeAccessible(p, 0x40))
++			for (uint32 i = 0; i < 16; i++)
++				memory_writeU32(p + 4 * i, 0xCAFEBEEF);
++		h->gpr[0] = 0x10;                             // as the loop leaves them
++		h->gpr[9] = 0xCAFEBEEF;
++		h->gpr[10] = p + 0x3C;
++		h->spr.CTR = 0;
++		h->instructionPointer = RB_MK_NEXT;
++	}
++
++	static void RbMkInstall()
++	{
++		s_rbMkHooked = false;
++		if (s_rbMkMode == RB_MK_OFF)
++			return;
++		for (uint32 i = 1; i < 7; i++)
++			if (memory_readU32(RB_MK_SITE + 4 * i) != RB_MK_WORDS[i])
++			{
++				Log("[det] no hook at 0x{:08x} (the effect manager's end marker, 0146): its word +{} is 0x{:08x}, expected 0x{:08x}", RB_MK_SITE, 4 * i,
++					memory_readU32(RB_MK_SITE + 4 * i), RB_MK_WORDS[i]);
++				return;
++			}
++		s_rbMkHooked = HookExact(RB_MK_SITE, RB_MK_WORDS[0], "rbEftMarker", "rollback: the effect manager's end marker (0146)");
++	}
++
++	// at a restore (under s_rbDkMutex): the last batch's lists aren't late any more
++	static void RbMkAtRestore(uint64 K)
++	{
++		s_rbMkLate.clear();
++		s_rbMkLateAny = false;
++		s_rbMkRestoreK = K;
++	}
++	// at a batch's end (under s_rbDkMutex): its pending lists, for the calls after it
++	static void RbMkAtBatchEnd()
++	{
++		s_rbMkLate.clear();
++		for (auto& r : s_rbDrPend)
++			s_rbMkLate.push_back({ r.a, r.n, r.frame, s_rbMkRestoreK });
++		s_rbMkLateAny = !s_rbMkLate.empty();
++	}
++
++	// ---- 0146: the display lists and command regions Latte's indirect buffers are checked against ----
++	enum { RB_IB_OFF = 0, RB_IB_LOG = 1, RB_IB_ON = 2 };
++	static std::atomic<int> s_ibMode{ RB_IB_ON };      // CEMU_SMASH4_GPU_IB_GUARD
++	constexpr uint64 RB_IB_MAX = 0x2000000;            // 32 MiB: no display list or command buffer is larger
++	constexpr size_t RB_IB_LISTS = 16384;              // the lists noted (cleared when full)
++	enum { RB_IBL_LIST = 0, RB_IBL_SCRATCH = 1, RB_IBL_COPY = 2 };
++	struct RbIbList
++	{
++		uint32 cap = 0, used = 0;                      // GX2BeginDisplayList's size; GX2EndDisplayList's (0 until then)
++		uint32 game = 0;                               // the game's address (a list 0055 built in the scratch buffer, a copy's list)
++		uint32 thread = 0;
++		uint64 frame = 0, K = 0;                       // the frame it was begun in; a copy's restore
++		uint8 kind = RB_IBL_LIST;
++		bool rerun = false;
++	};
++	static std::shared_mutex s_ibMutex;
++	static std::map<uint32, RbIbList> s_ibLists;       // by where the list is
++	static std::atomic<uint32> s_ibPoolLo{ 0 }, s_ibPoolHi{ 0 };   // GX2's command pool
++	static std::atomic<uint64> s_ibChecked{ 0 }, s_ibUnknown{ 0 }, s_ibRefused{ 0 }, s_ibRun{ 0 }, s_ibDropped{ 0 };
++	static std::atomic<uint64> s_ibWhy[5] = {};
++	static std::atomic<uint64> s_ibErrors{ 0 }, s_ibOverruns{ 0 }, s_ibBadRegs{ 0 };
++	static std::atomic<uint32> s_ibLogged{ 0 }, s_ibErrLogged{ 0 };
++	static std::atomic<uint64> s_ibLastFrame{ 0 };     // the frame of the last refusal or error
++	static const char* const RB_IB_WHY[] = { "", "over 32 MiB", "not readable guest memory", "running past the display list its address is in",
++		"running past the command region its address is in" };
++
++	static void RbIbAdd(uint32 at, const RbIbList& e)
++	{
++		std::unique_lock _l(s_ibMutex);
++		if (s_ibLists.size() >= RB_IB_LISTS)
++			s_ibLists.clear();
++		const uint64 end = (uint64)at + e.cap;
++		for (auto it = s_ibLists.lower_bound(at); it != s_ibLists.end() && it->first < end;)
++			it = s_ibLists.erase(it);                 // lists begun inside it: gone
++		s_ibLists[at] = e;
++	}
++	// GX2BeginDisplayList(Ex): the list (at: where GX2 writes it, 0055's scratch buffer or the game's address)
++	static void RbIbBegun(uint32 game, uint32 at, uint32 cap)
++	{
++		if (!at || !cap || !s_active || s_ibMode.load(std::memory_order_relaxed) == RB_IB_OFF)
++			return;
++		RbIbList e;
++		e.cap = cap;
++		e.game = game;
++		e.thread = CurThreadDet();
++		e.frame = s_frame;
++		e.rerun = s_rbRerun && e.thread == s_logicThread;
++		e.kind = at != game ? RB_IBL_SCRATCH : RB_IBL_LIST;
++		RbIbAdd(at, e);
++		if (s_rbMkLateAny.load(std::memory_order_relaxed))
++		{
++			std::unique_lock _l(s_rbDkMutex);     // a list begun over a late one: its arena holds another frame's now
++			std::erase_if(s_rbMkLate, [&](const RbMkLate& l) { return game < l.a + l.n && l.a < game + cap; });
++			s_rbMkLateAny = !s_rbMkLate.empty();
++		}
++	}
++	static void RbIbEnded(uint32 game, uint32 used)
++	{
++		if (!s_active || s_ibMode.load(std::memory_order_relaxed) == RB_IB_OFF)
++			return;
++		std::unique_lock _l(s_ibMutex);
++		auto it = s_ibLists.find(game);
++		if (it == s_ibLists.end() && s_rbDrScratch)
++			it = s_ibLists.find(s_rbDrScratch);
++		if (it != s_ibLists.end() && it->second.game == game)
++			it->second.used = used;
++	}
++	// 0057's copy of a pending list, taken at the restore at K
++	static void RbIbCopy(uint32 copy, uint32 n, uint32 game, uint64 frame, uint64 K)
++	{
++		if (!copy || !n || s_ibMode.load(std::memory_order_relaxed) == RB_IB_OFF)
++			return;
++		RbIbList e;
++		e.cap = e.used = n;
++		e.game = game;
++		e.frame = frame;
++		e.K = K;
++		e.kind = RB_IBL_COPY;
++		RbIbAdd(copy, e);
++	}
++	// the list noted at or before a (its entry when a is inside its capacity)
++	static bool RbIbFind(uint32 a, uint32& start, RbIbList& e)
++	{
++		std::shared_lock _l(s_ibMutex);
++		auto it = s_ibLists.upper_bound(a);
++		if (it == s_ibLists.begin())
++			return false;
++		--it;
++		if ((uint64)a >= (uint64)it->first + it->second.cap)
++			return false;
++		start = it->first;
++		e = it->second;
++		return true;
++	}
++	// a CPU call (GX2CallDisplayList, GX2DirectCallDisplayList: the game's own size) past the list noted there: that list is stale
++	// (the memory holds another one now); and the calls into the last batch's pending lists after it
++	static void RbIbCall(uint32 addr, uint32 at, uint32 size)
++	{
++		if (s_active && s_ibMode.load(std::memory_order_relaxed) != RB_IB_OFF)
++		{
++			uint32 start = 0;
++			RbIbList e;
++			if (RbIbFind(at, start, e) && (uint64)at + size > (uint64)start + e.cap)
++			{
++				std::unique_lock _l(s_ibMutex);
++				s_ibLists.erase(start);
++				s_ibDropped.fetch_add(1, std::memory_order_relaxed);
++			}
++		}
++		if (!s_rbSession || !s_rbMkLateAny.load(std::memory_order_relaxed) || s_rbDrBatch.load())
++			return;
++		RbMkLate hit;
++		{
++			std::unique_lock _l(s_rbDkMutex);
++			for (auto& l : s_rbMkLate)
++				if (addr < l.a + l.n && l.a < addr + std::max<uint32>(size, 4))
++				{
++					hit = l;
++					break;
++				}
++		}
++		if (!hit.n)
++			return;
++		s_rbMkLateCalls.fetch_add(1, std::memory_order_relaxed);
++		uint32 first = 0;
++		const uint32 beef = RbBeefAt(at, size, &first);
++		if (beef)
++			s_rbMkLateBeef.fetch_add(1, std::memory_order_relaxed);
++		if (s_rbMkLateLogged.fetch_add(1) < 8)
++		{
++			const uint32 t = CurThreadDet();
++			Log("[rb] 0146: a call after the batch of the restore at {} into its pending list 0x{:08x}+0x{:x} of frame {}: 0x{:08x} (0x{:x} bytes) by thread "
++				"0x{:08x} {} at frame {}{}", hit.K, hit.a, hit.n, hit.frame, addr, size, t, RbThreadName(t), s_frame, beef ? fmt::format(", {} placeholder "
++				"words (0xCAFEBEEF) in it, the first at +0x{:x}", beef, first) : std::string(", no placeholder word in it"));
++		}
++	}
++
++	// where an address is, as the probe knows it
++	static std::string RbIbWhere(uint32 a)
++	{
++		std::string s;
++		uint32 start = 0;
++		RbIbList e;
++		if (RbIbFind(a, start, e))
++		{
++			const uint32 t = e.thread;
++			s = e.kind == RB_IBL_COPY ? fmt::format("in 0057's copy 0x{:08x}+0x{:x} of the pending list 0x{:08x} of frame {}, taken at the restore at {}",
++				start, e.cap, e.game, e.frame, e.K) : fmt::format("in the display list 0x{:08x} (capacity 0x{:x}, used 0x{:x}{}) begun at frame {} {} by "
++				"thread 0x{:08x} {}{}", start, e.cap, e.used, e.used ? "" : " (not ended)", e.frame, e.rerun ? "in a re-run pass" : "live", t,
++				RbThreadName(t), e.kind == RB_IBL_SCRATCH ? fmt::format(", built in 0055's scratch buffer for 0x{:08x}", e.game) : std::string());
++			if (a != start)
++				s += fmt::format(" at +0x{:x}", a - start);
++		}
++		else
++		{
++			const uint32 lo = s_ibPoolLo.load(), hi = s_ibPoolHi.load();
++			s = a >= lo && a < hi ? fmt::format("in GX2's command pool (0x{:08x} .. 0x{:08x})", lo, hi) : s_rbDrScratch && a - s_rbDrScratch < RB_DR_SCRATCH ?
++				"in 0055's scratch buffer" : s_rbDcRing && a - s_rbDcRing < RB_DC_RING ? "in 0057's copies' ring" : "in no display list or region the probe knows";
++		}
++		std::unique_lock _l(s_rbDkMutex, std::try_to_lock);
++		if (_l.owns_lock())
++		{
++			for (auto& r : s_rbDrPend)
++				if (a >= r.a && a - r.a < r.n)
++					s += fmt::format("; in the pending list 0x{:08x}+0x{:x} of frame {} (the batch of the restore at {})", r.a, r.n, r.frame, s_rbMkRestoreK);
++			for (auto& l : s_rbMkLate)
++				if (a >= l.a && a - l.a < l.n)
++					s += fmt::format("; in the list 0x{:08x}+0x{:x} of frame {}, pending in the last batch (the restore at {})", l.a, l.n, l.frame, l.K);
++			for (auto it = s_rbDk.rbegin(); it != s_rbDk.rend(); ++it)
++				if (a >= it->a && a - it->a < it->b.size())
++				{
++					s += fmt::format("; the live list there last ended at frame {}", it->frame);
++					break;
++				}
++		}
++		return s;
++	}
++
++	static std::string RbIbWhen()
++	{
++		return fmt::format("frame {}{}; the last restore: frame {}, {:.1f} ms before", s_frame, s_rbRerun ? fmt::format(" (re-running {} .. {})", s_rbFromFrame,
++			s_rbToFrame) : std::string(), s_rbLastRestoreFrame, s_rbLastRestoreNs ? (NowNs() - s_rbLastRestoreNs) / 1e6 : 0.0);
++	}
++
++	// the check: 0 run it; else RB_IB_WHY's index. known: in a list or region the probe knows
++	static int RbIbCheck(uint32 a, uint32 words, bool& known)
++	{
++		known = false;
++		const uint64 bytes = (uint64)words * 4;
++		if (bytes > RB_IB_MAX)
++			return 1;
++		if (!memory_isAddressRangeAccessible(a, (uint32)bytes))
++			return 2;
++		const uint64 end = (uint64)a + bytes;
++		uint32 start = 0;
++		RbIbList e;
++		if (RbIbFind(a, start, e))
++		{
++			known = true;
++			return end > (uint64)start + e.cap ? 3 : 0;
++		}
++		auto region = [&](uint32 lo, uint64 n) {
++			if (!lo || a < lo || a - lo >= n)
++				return 0;
++			known = true;
++			return end > lo + n ? 4 : 0;
++		};
++		const uint32 plo = s_ibPoolLo.load(std::memory_order_relaxed), phi = s_ibPoolHi.load(std::memory_order_relaxed);
++		if (int w = region(plo, phi > plo ? phi - plo : 0))
++			return w;
++		if (int w = region(s_rbDrScratch, RB_DR_SCRATCH))
++			return w;
++		if (int w = region(s_rbDcRing, RB_DC_RING))
++			return w;
++		return 0;
++	}
++
++	bool GpuIndirectBufferOk(uint32 addr, uint32 words, uint32 packet)
++	{
++		const int mode = s_ibMode.load(std::memory_order_relaxed);
++		if (mode == RB_IB_OFF || !s_active)
++			return true;
++		s_ibChecked.fetch_add(1, std::memory_order_relaxed);
++		bool known = false;
++		const int why = RbIbCheck(addr, words, known);
++		if (!why)
++		{
++			if (!known)
++				s_ibUnknown.fetch_add(1, std::memory_order_relaxed);
++			return true;
++		}
++		const bool refuse = mode == RB_IB_ON || why <= 2;   // log: only what can't be read is refused
++		(refuse ? s_ibRefused : s_ibRun).fetch_add(1, std::memory_order_relaxed);
++		s_ibWhy[why].fetch_add(1, std::memory_order_relaxed);
++		s_ibLastFrame.store(s_frame, std::memory_order_relaxed);
++		if (s_ibLogged.fetch_add(1) < 16)
++		{
++			std::string pk;
++			if (packet && memory_isAddressRangeAccessible(packet, 16))
++				pk = fmt::format(" (its words {:08x} {:08x} {:08x} {:08x})", memory_readU32(packet), memory_readU32(packet + 4), memory_readU32(packet + 8),
++					memory_readU32(packet + 12));
++			Log("[rb] 0146: an indirect buffer the GPU was handed {}: 0x{:08x} for 0x{:x} words{}: {}; the packet {}{}; the buffer {}; {}",
++				refuse ? "not run" : "run (CEMU_SMASH4_GPU_IB_GUARD=log)", addr, words, words == 0xCAFEBEEF ? " (its size word 0xCAFEBEEF: the effect "
++				"manager's end marker over a display list call)" : "", RB_IB_WHY[why], packet ? fmt::format("at 0x{:08x}", packet) : std::string("in "
++				"the command ring"), packet ? pk + ": " + RbIbWhere(packet) : std::string(), RbIbWhere(addr), RbIbWhen());
++		}
++		return !refuse;
++	}
++
++	// a GPU command buffer error: kind 0 an invalid packet, 1 a packet running past its buffer's end, 2 registers past Latte's. 0: Cemu's
++	// own (the guard off: the whole buffer dumped, processing goes on); 1: the rest of the buffer skipped, 64 words dumped; 2: skipped
++	uint32 GpuCommandError(uint32 kind, uint32 start, uint32 end, uint32 at)
++	{
++		if (s_ibMode.load(std::memory_order_relaxed) == RB_IB_OFF || !s_active)
++			return 0;
++		s_ibErrors.fetch_add(1, std::memory_order_relaxed);
++		if (kind == 1)
++			s_ibOverruns.fetch_add(1, std::memory_order_relaxed);
++		if (kind == 2)
++			s_ibBadRegs.fetch_add(1, std::memory_order_relaxed);
++		s_ibLastFrame.store(s_frame, std::memory_order_relaxed);
++		const uint32 n = s_ibErrLogged.fetch_add(1);
++		if (n < 8 && kind == 2)
++			Log("[rb] 0146: a GPU command packet at 0x{:08x} setting registers past Latte's: the packet skipped; {}", at, RbIbWhen());
++		else if (n < 8)
++			Log("[rb] 0146: a GPU command buffer error ({}) at 0x{:08x} in the buffer 0x{:08x} .. 0x{:08x}: the rest of that buffer skipped (64 words around "
++				"it in Cemu's log); the buffer {}; {}", kind ? "a packet running past the buffer's end" : "an invalid packet", at, start, end, RbIbWhere(start),
++				RbIbWhen());
++		return n < 8 ? 1 : 2;
++	}
++
++	bool GpuIbGuardOn()
++	{
++		return s_ibMode.load(std::memory_order_relaxed) != RB_IB_OFF && s_active;
++	}
++
++	uint32 RedirectDisplayList(uint32 addr, uint32 size)
++	{
++		const uint32 at = RbDrRedirect(addr, size);
++		RbIbBegun(addr, at, size);                    // 0146
++		return at;
++	}
++
++	// ---- 0146: the GPU waits bounded ----
++	static uint32 s_gsStallMs = 10000;                 // CEMU_SMASH4_RB_GPU_STALL_MS (0: Cemu's endless wait)
++	static std::atomic<bool> s_gsFailed{ false };
++	static std::atomic<uint64> s_gsFailedMs{ 0 }, s_gsFailedNs{ 0 };
++	static std::atomic<uint32> s_gsFailedWhat{ 0 }, s_gsFailedThread{ 0 };
++	static std::atomic<uint64> s_gsFailedFrame{ 0 };
++	static bool s_gsEnded = false;                     // the logic thread ended the session for it
++	static std::atomic<bool> s_gsDogWrote{ false };
++	constexpr uint32 RB_GS_SLICE_MS = 100;
++	constexpr sint64 RB_GS_DOG_NS = 5000000000ll;      // the watchdog writes the result when the logic thread hasn't in 5 s
++
++	uint32 GpuWaitSliceMs()
++	{
++		return s_active && s_rbSession && s_gsStallMs ? RB_GS_SLICE_MS : 0;
++	}
++
++	// what: 0 a retired timestamp (GX2WaitTimeStamp, GX2DrawDone), 1 room in the command ring
++	bool GpuWaitGiveUp(uint64 stalledMs, uint32 what)
++	{
++		if (s_gsFailed.load())
++			return true;
++		if (!s_gsStallMs || stalledMs < s_gsStallMs)
++			return false;
++		bool f = false;
++		if (!s_gsFailed.compare_exchange_strong(f, true))
++			return true;
++		const uint32 t = CurThreadDet();
++		s_gsFailedMs = stalledMs;
++		s_gsFailedNs = NowNs();
++		s_gsFailedWhat = what;
++		s_gsFailedThread = t;
++		s_gsFailedFrame = s_frame;
++		Log("[rb] 0146: the GPU retired nothing for {} ms while thread 0x{:08x} {} waited for {} (CEMU_SMASH4_RB_GPU_STALL_MS {}): taken as failed; the "
++			"GPU waits end from now; {}; 0146's guard: indirect buffers not run {}, command buffer errors {}", stalledMs, t, RbThreadName(t), what ?
++			"room in the command ring" : "a retired timestamp", s_gsStallMs, RbIbWhen(), s_ibRefused.load(), s_ibErrors.load());
++		return true;
++	}
++
++	static std::string RbGsText()
++	{
++		return fmt::format("the GPU stopped (0146: no command buffer finished for {} s, at frame {}{}); Cemu's log has the GPU's errors",
++			(s_gsFailedMs.load() + 500) / 1000, s_gsFailedFrame.load(), s_ibRefused.load() || s_ibErrors.load() ? fmt::format("; bad GPU command "
++			"buffers before it: {} not run, {} errors", s_ibRefused.load(), s_ibErrors.load()) : std::string());
++	}
++
++	// the logic thread's step return: the session ends (after the batch when one is under way)
++	static void RbGsAtStep()
++	{
++		if (!s_gsFailed.load(std::memory_order_relaxed) || s_gsEnded || !s_rbSession)
++			return;
++		const std::string why = RbGsText();
++		if (s_rbRerun)
++		{
++			RbStopAfterBatch(why);
++			return;
++		}
++		s_gsEnded = true;
++		Log("[rb] 0146: {}: the session ends at frame {}", why, s_frame);
++		RbStopNow(why);
++		RbNetEnd(why);
++	}
++
++	// the watchdog (every 250 ms): the logic thread didn't get to its next frame in 5 s after the GPU failed: the result written here
++	static void RbGsDog()
++	{
++		if (!s_gsFailed.load() || s_gsEnded || s_gsDogWrote.load() || NowNs() - (sint64)s_gsFailedNs.load() < RB_GS_DOG_NS)
++			return;
++		s_gsDogWrote = true;
++		const std::string text = RbGsText() + "; the game's logic thread didn't reach its next frame (the watchdog wrote this)";
++		Log("[rb] 0146: {}", text);
++		std::ofstream f(UserFile(nullptr, "smash4_net_result.txt"), std::ios::trunc);
++		if (f.is_open())
++			f << "ended: " << text << "\n";
++		LatteOverlay_pushNotification("Netplay: ended: " + text, 12000);
++	}
++
++	static void Rb146SessionReset()
++	{
++		s_rbMkLive = s_rbMkRerun = s_rbMkOverPend = s_rbMkSkipped = 0;
++		s_rbMkLogged = 0;
++		s_rbMkLateCalls = s_rbMkLateBeef = 0;
++		s_rbMkLateLogged = 0;
++		{
++			std::unique_lock _l(s_rbDkMutex);
++			s_rbMkLate.clear();
++			s_rbMkLateAny = false;
++		}
++		s_ibChecked = s_ibUnknown = s_ibRefused = s_ibRun = s_ibDropped = s_ibErrors = s_ibOverruns = s_ibBadRegs = 0;
++		for (auto& w : s_ibWhy)
++			w = 0;
++		s_gsFailed = false;
++		s_gsEnded = false;
++		s_gsDogWrote = false;
++	}
++
++	static void Rb146Log(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: 0146: the effect manager's end marker (0x{:08x}, CEMU_SMASH4_RB_MARKER={}{}): written live {}, in re-run passes {}, "
++			"over a pending list {} (not written {}); calls into the last batch's pending lists after it {} (handing the GPU placeholder words {}); "
++			"the GPU's indirect buffers (CEMU_SMASH4_GPU_IB_GUARD={}): checked {}, in no list or region known {}, not run {} (over 32 MiB {}, not "
++			"readable {}, past their list {}, past their region {}), run past their list {}; command buffer errors {} (packets past their buffer {}, "
++			"registers past Latte's {}); lists noted {}, dropped by a call past them {}; the GPU {}", when, s_sessionIndex, s_frame, RB_MK_SITE,
++			s_rbMkMode == RB_MK_ON ? "on" : s_rbMkMode == RB_MK_COUNT ? "count" : "off", s_rbMkHooked || s_rbMkMode == RB_MK_OFF ? "" : ", NOT hooked",
++			s_rbMkLive.load(), s_rbMkRerun.load(), s_rbMkOverPend.load(), s_rbMkSkipped.load(), s_rbMkLateCalls.load(), s_rbMkLateBeef.load(),
++			std::array<const char*, 3>{ "off", "log", "on" }[s_ibMode.load()], s_ibChecked.load(), s_ibUnknown.load(), s_ibRefused.load(), s_ibWhy[1].load(),
++			s_ibWhy[2].load(), s_ibWhy[3].load(), s_ibWhy[4].load(), s_ibRun.load(), s_ibErrors.load(), s_ibOverruns.load(), s_ibBadRegs.load(),
++			[] { std::shared_lock _l(s_ibMutex); return s_ibLists.size(); }(), s_ibDropped.load(), s_gsFailed.load() ? "STOPPED: " + RbGsText() :
++			s_gsStallMs ? fmt::format("waited for in 100 ms slices (stopped after {} ms without progress)", s_gsStallMs) :
++			std::string("waited for as Cemu does (CEMU_SMASH4_RB_GPU_STALL_MS=0)"));
++	}
++
++	static void Rb146InstallLog()
++	{
++		Log("[rb] 0146: the effect manager's end marker (16 words of 0xCAFEBEEF at 0x{:08x}, in 0x{:08x}, after the frame's effect lists) {}; the GPU's "
++			"indirect buffers {}; GPU command buffer errors {}; the GPU waits in a session {}", RB_MK_SITE, RB_MK_FN, s_rbMkMode == RB_MK_OFF ?
++			"as the game writes it (CEMU_SMASH4_RB_MARKER=0: not hooked)" : !s_rbMkHooked ? "as the game writes it (NOT hooked: the code isn't the "
++			"expected code)" : s_rbMkMode == RB_MK_ON ? "not written over a pending list in a re-run pass (on, the default)" :
++			"written as the game does, counted (CEMU_SMASH4_RB_MARKER=count)", s_ibMode.load() == RB_IB_ON ? "checked before they're run: over 32 MiB, "
++			"not readable or past the display list or region they're in: not run (on, the default)" : s_ibMode.load() == RB_IB_LOG ? "checked: over "
++			"32 MiB or not readable: not run; past their list: logged, run (CEMU_SMASH4_GPU_IB_GUARD=log)" : "not checked (CEMU_SMASH4_GPU_IB_GUARD=0)",
++			s_ibMode.load() == RB_IB_OFF ? "as Cemu handles them" : "skip the rest of their buffer (64 words dumped for the first 8)", s_gsStallMs ?
++			fmt::format("in 100 ms slices: a GPU finishing nothing for {} ms (CEMU_SMASH4_RB_GPU_STALL_MS) ends the session", s_gsStallMs) :
++			std::string("as Cemu waits (CEMU_SMASH4_RB_GPU_STALL_MS=0: no end)"));
++	}
++	static void RbIbPool(uint32 lo, uint32 hi)
++	{
++		s_ibPoolLo = lo;
++		s_ibPoolHi = hi;
++	}
++
+ 	static void RbDrEnded(uint32 a, uint32 n)
+ 	{
+ 		if (!s_rbDrOpen || a != s_rbDrOpen || CurThreadDet() != s_logicThread)
+@@ -15895,6 +16458,7 @@ namespace Smash4Probe
+ 			}
+ 		}
+ 		RbLlAtBatchEnd(s_rbDrDone);                   // 0134
++		RbMkAtBatchEnd();                             // 0146: its pending lists, for the calls after it
+ 		s_rbDrPend.clear();
+ 		s_rbDrDone.clear();
+ 		s_rbDrOpen = 0;
+@@ -16711,7 +17275,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0145";
++	static std::string s_netHelloPatches = "0101-0146";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -18541,6 +19105,7 @@ namespace Smash4Probe
+ 		if (s_rbAttrib)
+ 			Rb_AttribSwitch(s_logicThread);           // the step's writes
+ 		s_rbInStepNow = false;
++		RbGsAtStep();                                 // 0146: the GPU stopped: the session ends (after a batch under way)
+ 		if (!RbActive())
+ 		{
+ 			if (s_rbSession && !s_rbRerun)
+@@ -19212,6 +19777,7 @@ namespace Smash4Probe
+ 		RbEvenLog("end of");                          // 0123
+ 		RbCmKeepLog("end of");                        // 0131
+ 		Rb144Log("end of");                           // 0144
++		Rb146Log("end of");                           // 0146
+ 		RbAbLog("end of");                            // 0140
+ 		RbFcLog("end of");                            // 0141
+ 		Rb142Log("end of");                           // 0142
+@@ -19317,6 +19883,7 @@ namespace Smash4Probe
+ 		RbFcSessionReset();                           // 0141
+ 		Rb142SessionReset();                          // 0142
+ 		Rb144SessionReset();                          // 0144
++		Rb146SessionReset();                          // 0146
+ 		s_rbScTakenNow.clear();                       // 0048
+ 		s_rbScLogged = 0;
+ 		s_gcRestores = 0;                             // 0049
+@@ -19536,6 +20103,7 @@ namespace Smash4Probe
+ 			RbEvenLog("every 600 frames:");          // 0123
+ 			RbCmKeepLog("every 600 frames:");        // 0131
+ 			Rb144Log("every 600 frames:");           // 0144
++			Rb146Log("every 600 frames:");           // 0146
+ 			RbAbLog("every 600 frames:");            // 0140
+ 			RbFcLog("every 600 frames:");            // 0141
+ 			Rb142Log("every 600 frames:");           // 0142
+@@ -19816,6 +20384,16 @@ namespace Smash4Probe
+ 			s_rbCmKeepMode = IEq(ck, "count") ? RB_CMK_COUNT : (!strcmp(ck, "0") || IEq(ck, "off")) ? RB_CMK_OFF : RB_CMK_ON;
+ 		s_rbCgOn = !(Setting("CEMU_SMASH4_RB_CM_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_GUARD"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_GUARD"), "off")));     // 0131
++		{
++			// 0146: the effect manager's end marker, the GPU's indirect buffers, the GPU waits
++			const char* mk = Setting("CEMU_SMASH4_RB_MARKER");
++			s_rbMkMode = !mk ? RB_MK_ON : !strcmp(mk, "0") || IEq(mk, "off") ? RB_MK_OFF : IEq(mk, "count") ? RB_MK_COUNT : RB_MK_ON;
++			const char* ib = Setting("CEMU_SMASH4_GPU_IB_GUARD");
++			s_ibMode = !ib ? RB_IB_ON : !strcmp(ib, "0") || IEq(ib, "off") ? RB_IB_OFF : IEq(ib, "log") ? RB_IB_LOG : RB_IB_ON;
++			s_gsStallMs = 10000;
++			if (ParseEnv("CEMU_SMASH4_RB_GPU_STALL_MS", v))
++				s_gsStallMs = std::min<uint32>(v, 600000);
++		}
+ 		s_rbRtFixOn = !(Setting("CEMU_SMASH4_RB_CM_RETIRE_FIX") && (!strcmp(Setting("CEMU_SMASH4_RB_CM_RETIRE_FIX"), "0") ||
+ 			IEq(Setting("CEMU_SMASH4_RB_CM_RETIRE_FIX"), "off")));  // 0144
+ 		s_rbAbGuardOn = !(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD") && (!strcmp(Setting("CEMU_SMASH4_RB_BONEBUF_GUARD"), "0") ||
+@@ -20052,6 +20630,7 @@ namespace Smash4Probe
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
+ 		RbCgInstall();                                // 0131: the command manager's nodes checked before it runs them
++		RbMkInstall();                                // 0146: the effect manager's end marker
+ 		RbRtInstall();                                // 0144: the update nodes' retires counted
+ 		RbAbInstall();                                // 0140: the per-bone buffers' release checked; the bone-bound parts' buffers counted
+ 		RbFcInstall();                                // 0141: the bone-bound parts' palettes: their writer and their reads; the wait after a batch
+@@ -20062,6 +20641,7 @@ namespace Smash4Probe
+ 		Rb142InstallLog();
+ 		Rb144InstallLog();
+ 		Rb145InstallLog();
++		Rb146InstallLog();
+ 		Log("[rb] 0140: an ActorObject's per-bone parameter buffers' release (0x{:08x}, run 83's N7A crash) {}; their state at the live saves {}; "
+ 			"the bone-bound parts' buffers (face, eyes: run 83's head lag) {}", RB_AB_LOOP, !s_rbAbGuardOn ? "not checked (CEMU_SMASH4_RB_BONEBUF_GUARD=0)" :
+ 			s_rbAbHooked ? "checked: an object that isn't one is left, not released (on, the default)" : "NOT hooked (the code isn't the expected code)",
+@@ -20830,6 +21410,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[1].hle, HLE_RbCmGuard<1>);
+ 		osLib_addFunction("smash4probe", RB_CG_SITES[2].hle, HLE_RbCmGuard<2>);
+ 		osLib_addFunction("smash4probe", "rbCmItemGuard", HLE_RbCmItemGuard); // 0133
++		osLib_addFunction("smash4probe", "rbEftMarker", HLE_RbEftMarker);     // 0146
+ 		osLib_addFunction("smash4probe", "rbAbGuard", HLE_RbAbGuard);         // 0140
+ 		osLib_addFunction("smash4probe", "rbAbGuardWhole", HLE_RbAbGuardWhole); // 0140
+ 		osLib_addFunction("smash4probe", "rbBpStamp", HLE_RbBpStamp);         // 0140
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index f2dda3a8..efeb595b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -68,6 +68,18 @@ namespace Smash4Probe
+ 	// patch 0057: GX2CallDisplayList / GX2DirectCallDisplayList, right after OnGpuCommandMemory(kind 2): the address to hand the GPU
+ 	// (during a rollback's batch, a call into a list the command manager hadn't called before the restore gets a copy of it as it was)
+ 	uint32 CalledDisplayListAddress(uint32 addr);
++	// patch 0146 (run 89's N13C crash: an indirect buffer whose size word was the effect manager's end marker, 0xCAFEBEEF). Latte, before
++	// it runs an indirect buffer (the ring's or a nested display list call; packet: the packet's guest address, 0 in the ring): false
++	// when it isn't to be run (over 32 MiB, not readable, past the display list or command region it's in; CEMU_SMASH4_GPU_IB_GUARD)
++	bool GpuIndirectBufferOk(uint32 addr, uint32 words, uint32 packet);
++	// a GPU command buffer error (kind 0 an invalid packet, 1 a packet past the buffer's end, 2 registers past Latte's): 0 Cemu's own
++	// handling (the guard off), 1 the rest of the buffer skipped and 64 words dumped, 2 skipped without a dump
++	uint32 GpuCommandError(uint32 kind, uint32 start, uint32 end, uint32 at);
++	bool GpuIbGuardOn();
++	// TCL's waits for the GPU: the slice to wait in (ms; 0: Cemu's endless wait), and whether to give up after stalledMs without
++	// progress (what: 0 a retired timestamp, 1 room in the command ring): true once the GPU is taken as failed
++	uint32 GpuWaitSliceMs();
++	bool GpuWaitGiveUp(uint64 stalledMs, uint32 what);
+ 	// patch 0058: GX2SetAttribBuffer / the uniform-block binds: the address to hand the GPU (during a batch 3+ frames back, another
+ 	// thread's bind into the effect library's per-frame rings goes to their copy taken at the restore)
+ 	uint32 BindAddress(uint32 addr, uint32 size = 0);   // 0069: the size (uniform blocks)

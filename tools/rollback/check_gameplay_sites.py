@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -421,6 +421,21 @@ SITES = [
     (0x02E4FC04, "stb r9, 0xa7(r3)", "start_battle 0x02E4FBDC: FighterManager +0xA7 = 1, the players' control (0145)"),
     (0x0274FEFC, "lwz r11, 0x7024(r11)", "a fighter's input code (0x0274FE18): the FighterManager [0x102F7024] ..."),
     (0x0274FF04, "lbz r0, 0xa7(r11)", "... its +0xA7 (input only once set; +0xA8 clear) (0145)"),
+    # 0146: the effect manager's per-frame function 0x032EFD04: the frame's effect lists (0x032EF034), then its end marker, 16 words of
+    # 0xCAFEBEEF at the arena's pointer (0x032F3CEC's), not advanced (0x032F3D24 with 0), invalidated for the GPU (run 89's crash: in a
+    # re-run pass built in the scratch buffer the pointer runs short and the marker lands in a pending list)
+    (0x032EFDF4, "bl 0x32ef034", "the per-frame function 0x032EFD04: the frame's effect lists built ..."),
+    (0x032EFDFC, "bl 0x32f3cec", "... the arena's pointer (r28 + 0x44) ..."),
+    (0x032EFE00, "li r0, 0x10", "... the end marker's loop: HOOK SITE (0146) ..."),
+    (0x032EFE04, "lis r9, -0x3501", "... 0xCAFF0000 ..."),
+    (0x032EFE08, "addi r10, r3, -4", "..."),
+    (0x032EFE0C, "mtctr r0", "... 16 words ..."),
+    (0x032EFE10, "addi r9, r9, -0x4111", "... 0xCAFEBEEF ..."),
+    (0x032EFE14, "stwu r9, 4(r10)", "..."),
+    (0x032EFE18, "bdnz 0x32efe14", "... (0146's HLE goes on at 0x032EFE1C)"),
+    (0x032EFE1C, "addi r3, r28, 0x44", "... r3 reloaded: r0, r9, r10 and ctr not read again ..."),
+    (0x032EFE24, "bl 0x32f3d24", "... the pointer not advanced (r4 = 0) ..."),
+    (0x032EFE3C, "bl 0x4b7b710", "... GX2Invalidate(0x40, the marker, 0x40) (0146)"),
 ]
 
 

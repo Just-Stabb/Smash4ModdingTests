@@ -2252,12 +2252,67 @@ guest about 30s in. I had to close the guest's emulator with Task Manager."
   Presents a second (the guest): N13A 57.3 - 59.3, N13B 58.6 - 60.2.
 - **N13C's guest crashed at frame 1685** (host: "ended at battle frame 1695: the other side left"). Cemu's Latte command processor:
   "Detected error in GPU command buffer ... Buffer 0x48768500 Size 0x747180bc ... Error at 0x48768644": a command buffer run from
-  0x48768500 with a size of 0x747180bc (text bytes) whose words are the effect library's data (shader uniform-block names:
-  "emitterStaticUniformBlock", "viewUniformBlock", ...), not GPU commands. Latte then read past the end of guest memory (guest
+  0x48768500, read on past its end into the effect library's data (shader uniform-block names: "emitterStaticUniformBlock",
+  "viewUniformBlock", ...), not GPU commands. (First read here as a size of 0x747180bc "text bytes"; it is the end Latte computed: see
+  the cause below.) Latte then read past the end of guest memory (guest
   0x50000000) on the GPU thread: an access violation, heap corruption, abort(); the logic thread waited on the command manager forever
   (the freeze). The probe: re-running 1684 - 1687, the last restore at frame 1688. Not seen in runs 87 - 88 (N12A ran the same delay and
   link to the end). Cemu's crash dump of guest memory made the guest's log 505 MB. The 24 "GX2RSetAttributeBuffer(): Offset exceeds
   buffer size" lines at the session's start are in every session's log (runs 88 and 89), not this crash's.
+
+**The cause (found for 0146; README "0146").** Latte prints the buffer's end as its "Size": 0x48768500 + 4 x 0xCAFEBEEF = 0x747180bc
+(mod 2^32), so an INDIRECT_BUFFER packet called 0x48768500 with the size word 0xCAFEBEEF. 0x48768500 itself is a valid display list
+(one of the effect library's shader lists, 0x140 bytes of register writes); with a size four billion words long Latte ran it, then the
+data after it, then off the end of guest memory. The game's only writer of 0xCAFEBEEF is the effect manager (0x032EFD04): after each
+frame's effect display lists it writes 16 words of 0xCAFEBEEF at its arena's pointer (0x032EFE00), a placeholder the next frame's list
+overwrites. In a re-run pass the draw side's list is built in 0055's scratch buffer, but the arena's pointer still moves by the re-run
+list's size, while the arena still holds the pending live list: wherever the re-run's list is shorter, the marker lands inside the
+pending list (0057's "H2", logged in every session of runs 88 / 89: N13CJ's census 352 placeholder words in the pending lists before
+the restores, 992 new at the batches' ends). Normally nothing calls those words (the batch calls 0057's clean copy taken at the
+restore). In N13C two things came together at frame 1687 / 1688: the render ran late ("0034: the wait for the live frame's render ran
+out (20 ms) at frame 1687", eight 0140 lines of the scene render running through the next batch) and two 4-frame batches ran back to
+back (the restores at 1687 and 1688). The first batch's re-run of 1683 marked 1686's list in arena 0; the restore at 1688 copied that
+list (pending again) with the marker in it, and the command manager called it: one of its calls to the effect shaders' lists had the
+size word 0xCAFEBEEF. The crash came in the second batch's re-run of 1685. Confidence: high on the mechanism, medium-high on the path
+(the call itself isn't in the log: the session died before the 600-frame line, and 0057's "in a display list called" lines were used
+up; the dump has no guest memory). The freeze: the command manager waited in GX2WaitTimeStamp for a GPU that had died, and Cemu's wait
+has no timeout; the logic thread waited on the command manager.
+
+## Run 90: the effect manager's marker kept off the pending lists, the GPU checked (N14A / N14B)
+
+Patch 0146 (`cemu/README.md`, "0146"; the build: see "0146" there). What it changes for host / join, by default:
+- **The marker** (`CEMU_SMASH4_RB_MARKER`): the probe writes the effect manager's 16 words itself, and in a re-run pass not where they
+  would land inside a pending display list. Nothing reads them (the next list overwrites them; the GPU stops at each list's size).
+- **The GPU's display list calls checked** (`CEMU_SMASH4_GPU_IB_GUARD`): every display list the game begins is noted; a call the GPU is
+  handed that runs past its list (or GX2's command pool, 0055's scratch buffer, 0057's copies), is over 32 MiB or isn't readable is not
+  run, counted and logged (the first 16). A bad command buffer's rest is skipped (Cemu went on reading it).
+- **The GPU waits bounded** (`CEMU_SMASH4_RB_GPU_STALL_MS`, 10 s): if the GPU finishes nothing for 10 s in a session, the waits for it
+  end and the session ends with "the GPU stopped (0146: ...)" in `smash4_net_result.txt` and on screen, instead of a freeze.
+
+Two new pairs of bats (`cemu/phase3/N14A_*.bat`, `N14B_*.bat`), N13C and N13A again with 0146 (its three settings on, written in the
+bats):
+
+| session | `CEMU_SMASH4_NET_SIM` | ping | delay | what it shows |
+|---|---|---|---|---|
+| N14A | `100,25,2` | ~200 ms, jitter | 2 (fixed) | N13C again: the session whose guest crashed, the deepest rollbacks (4.2 frames) and the most re-run passes |
+| N14B | `100,25,2` | ~200 ms, jitter | auto (4 expected) | N13A again: the same link at the auto delay, for comparison |
+
+The same steps as run 89 (`N14A_host.bat` in the first Cemu folder, then `N14A_join.bat` in Cemu_guest, Mario by hand in the guest's
+window, through the victory screen and the results), then N14B. Logs `N14AH_` / `N14AJ_` and `N14BH_` / `N14BJ_`. N14A is the one that
+matters: play it to the end (3828 frames, about a minute); if it runs to the end once, a second N14A is worth more than N14B.
+
+What to look for:
+- **No crash and no freeze** on either side; "ended at battle frame 3828 with no desync" on both. If a side stops, its
+  `smash4_net_result.txt` says why: "the GPU stopped (0146: ...)" means the GPU failed (send both logs), not a freeze.
+- In the probe log, the 600-frame and end lines `0146: the effect manager's end marker (0x032efe00, CEMU_SMASH4_RB_MARKER=on): written
+  live N, in re-run passes N, over a pending list N (not written N); calls into the last batch's pending lists after it N (handing the
+  GPU placeholder words 0); the GPU's indirect buffers (CEMU_SMASH4_GPU_IB_GUARD=on): checked N, ... not run 0 ...; command buffer errors
+  0 ...`: "over a pending list" and "not written" the same and above 0 on N14A (that is the run 89 case, now avoided), "handing the GPU
+  placeholder words 0", "not run 0", "command buffer errors 0".
+- 0057's census: "placeholder words in the pending lists before the restores 0, new at the batches' ends 0" (run 89: 352 / 992).
+- No `[rb] 0146: an indirect buffer the GPU was handed ...` and no `[rb] 0146: a GPU command buffer error` line, and no "Detected error
+  in GPU command buffer" in Cemu's log. One of them would be a second source of bad GPU commands: send the logs.
+- As run 89 otherwise: the countdown at 60, no hitch at GO on N14B (a short one on N14A at delay 2), the frame rate after GO.
 
 ## The friends beta (the target, 2026-12-09)
 

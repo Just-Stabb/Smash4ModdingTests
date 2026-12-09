@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0145 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0146 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -47,6 +47,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0143-smash4-late-input.patch` | Run 87, less delay (Brawl Online's / Orca's latency cuts). The late input (`CEMU_SMASH4_NET_LATE`: `on`, the default for host / join with `CEMU_SMASH4_NET_TAG=input`; `count`; `off`): `CEMU_SMASH4_NET_DELAY` is the press-to-use D, GekkoNet's local delay D - 1, this side's record added and sent at the game's live read in step P (lands at P + D; 0142: P + D + 1), a tape's or no pad's at the scene step, the boundary's add a fallback; a mirror of GekkoNet's InputBuffer rules; the records also on the link's side channel (a control datagram sharing GekkoNet's datagram's simulated draw), the other side's read at the scene step before each live frame: a record GekkoNet mispredicted replaced before the step (a late catch, LC lines), GekkoNet's later correction with the same records answered from the held saves (a no-op load, LN lines), a catch never confirmed ends the session as a desync. `count`: 0142's path, the catches counted. The hello refuses a mix. The display path measured (the guest's swap to Latte's, `SwapBuffer`'s parts, presents shown within 1 / 2 / 3+ presents via `VK_KHR_present_wait`), the swapchain's line, `CEMU_SMASH4_VSYNC` (the Vulkan present mode). The auto delay decided at battle frame 180 - 200 on the median of the round trips sampled since the session's start. Run 87's bats N11A / N11B / N11C (run 86's N10B draw path). |
 | `patches/0144-smash4-retire-lists.patch` | Run 86's N10A crash family (N7A, N9A, N10A: a NU::ShaderParameterBuffer deleted while held): 0131's put-back wrote the command manager's retire list being built (+0x50 / +0x58) and the half's bytes back at a restore, so the save point's CommandUpdateConstantBuffer nodes, already retired by the timeline that went on, were retired again by the re-run's hand-overs (an internal reference released twice), and the live list was never retired. Host / join sessions now run run 72's draw path unless the bat sets it (`CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`; a startup line says which and why); the retire counter on every path (0x036DF964 / 0x036DF998 hooked: a node retired again with no construction between, 0 expected; the 600-frame "0144:" line); the fix for the old path (`CEMU_SMASH4_RB_CM_RETIRE_FIX`, on: the live list's dropped nodes retired first, the save point's list relinked with its nodes not retired since); a restore's reach in a net session GekkoNet's window + 4 (10); 0142's quarantine `keep` by default for host / join; 0142's face measurement records the block at r21 (the buffer's mapping), not r23 (the locked cache), and logs the first stream-out draws' vertex resources against the palette records (kinds 5 / 6 in 0049's ranges), its time in the 600-frame line. Run 87's bats unchanged but for the comments and `CEMU_SMASH4_RB_CM_RETIRE_FIX=on` |
 | `patches/0145-smash4-free-countdown.patch` | Run 88 (the delay fixed at 2): smooth after GO, but the "3, 2, 1, GO!" laggy on every link (55 - 58 fps on N12A / N12B's ~200 ms): 0144's countdown ran in lockstep (the window 0 before `RB_FROM`), every frame waiting a round trip. The countdown without lockstep (Slippi's way; `CEMU_SMASH4_NET_COUNTDOWN=free`, the default for host / join): the players get control in battle frame 221 (`CEMU_SMASH4_NET_CONTROL_AT`; FighterManager::start_battle 0x02E4FBDC sets FighterManager +0xA7 at 0x02E4FC04, the fighters' input code reads it at 0x0274FF04), every pad record before it is the filler (every port at rest) on both sides, so GekkoNet's prediction is always right there: the window open, nothing corrected, neither side waiting; lockstep from 221 to `RB_FROM` (232 by default with it; a file resource heap change before it keeps the window 0 for 2 frames after it, not 6: 11 - 13 frames). GekkoNet's start held (`CEMU_SMASH4_NET_HOLD_MS`, 750 ms at least) until the link's round trip is stable, the delay decided there, frame 0's records sent and the start agreed (the host plans it, the guest starts at its estimate of the host's time). `CEMU_SMASH4_NET_DELAY=auto` on the hold's round trip with the floor 2 and the margin 2.4: 2 up to 146.7 ms, 3 to 180, 4 to 213.3, 5 to 246.7, 6 above (fitted to runs 87 / 88's rollback depths). The re-run's draw side not skipped (why: "0145" below) |
+| `patches/0146-smash4-eft-marker-gpu-guard.patch` | Run 89's N13C guest (delay 2, ~200 ms) froze at frame 1685 and Cemu died on the GPU thread: an indirect buffer calling the effect library's shader display list 0x48768500 with the size word 0xCAFEBEEF (Latte's "Size 0x747180bc" is the end it computed), then reads past guest memory and a 13 GB dump. The effect manager writes 16 words of 0xCAFEBEEF at its arena's pointer after each frame's effect lists (0x032EFE00); in a re-run pass 0055 redirects, the pointer runs short and the marker lands inside a pending display list, which the GPU reads when it's called late or through 0057's copy at the next restore (run 89: a render running late and two batches back to back). The marker written by the probe and not over a pending list in a re-run pass (`CEMU_SMASH4_RB_MARKER`); Latte's indirect buffers checked against the display lists begun, GX2's pool and the probe's buffers, a bad one not run (`CEMU_SMASH4_GPU_IB_GUARD`), a command buffer error skipping the rest of its buffer with a bounded dump; TCL's waits for the GPU in a session bounded: a GPU finishing nothing for `CEMU_SMASH4_RB_GPU_STALL_MS` (10 s) ends the session with "the GPU stopped" (run 89's freeze). Run 90's bats N14A / N14B (why: "0146" below) |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3812,6 +3813,9 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_RB_FACE_GPU` | on (default), `0` / `off` | 0142: the bone-bound parts' matrix blocks and the palettes' elements recorded and looked up in Latte's draws: which palette epoch the GPU drew each actor's parts with against its body (measured only) |
 | `CEMU_SMASH4_RB_CM_KEEP`, `CEMU_SMASH4_RB_LAST_RENDER`, `CEMU_SMASH4_RB_CM_GUARD` | host / join, when unset (0144): `0`, `0` (on only with the keep set on), `1`; elsewhere 0131's / 0133's defaults (on, on, on) | 0144: run 72's draw path (run 86's N10B) by default in a game session: NU's command buffer not kept with the save points, the batch's last re-run render not made, the node / item guards on. Any of the three set: the bat's settings (the rest 0144's); `CEMU_SMASH4_RB_CM_KEEP=1` is the old path for an A / B. The startup line `[rb] 0144: the draw path: ...` says which and why |
 | `CEMU_SMASH4_RB_CM_RETIRE_FIX` | on (default), `0` / `off` | 0144: with `CEMU_SMASH4_RB_CM_KEEP=1`, 0131's put-back retires the live list's nodes it drops first (their vt +0x24, as the hand-over would; no guest thread: counted as leaked) and puts the save point's retire list back with only its nodes not retired since (relinked, the CommandInitialState head kept); `off`: 0131's put-back as it was (its update nodes retired twice). The retire counter runs on every path either way |
+| `CEMU_SMASH4_RB_MARKER` | on (default), `count`, `0` / `off` | 0146: the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists, 0x032EFE00) written by the probe: in a session's re-run pass not where its 64 bytes overlap a pending display list (run 89's N13C crash); `count`: written as the game does, counted; `0`: not hooked |
+| `CEMU_SMASH4_GPU_IB_GUARD` | on (default), `log`, `0` / `off` | 0146: Latte's indirect buffers (the ring's command buffers, display list calls) checked before they're run: over 32 MiB, not readable guest memory, or past the display list (every GX2BeginDisplayList(Ex) noted), GX2's command pool, 0055's scratch buffer or 0057's copy they're in: not run, counted, the first 16 logged; a command buffer error skips the rest of its buffer (64 words dumped for the first 8); `log`: only what's over 32 MiB or can't be read isn't run; `0`: Cemu's own |
+| `CEMU_SMASH4_RB_GPU_STALL_MS` | 0 - 600000, default 10000 | 0146: in a session TCL's waits for the GPU (GX2WaitTimeStamp, GX2DrawDone, the command ring's room) go in 100 ms slices; a GPU that finishes nothing for this long is taken as failed, the waits end and the session ends at the logic thread's next frame ("the GPU stopped" in `smash4_net_result.txt` and on screen; the watchdog writes it after 5 s otherwise); `0`: Cemu's endless wait |
 | `CEMU_SMASH4_NET_LATE` | `on` (the default for host / join with `CEMU_SMASH4_NET_TAG=input`), `count`, `0` / `off` | 0143: `on`: `CEMU_SMASH4_NET_DELAY` is the press-to-use; this side's record added to GekkoNet (delay - 1) at the game's live read (a tape's / no pad's at the scene step), the records also sent on a side channel, the other side's read before each live step and a record GekkoNet mispredicted replaced (a late catch; GekkoNet's later correction with the same records a no-op load; a catch never confirmed within the window + 2 frames ends the session as a desync); `count`: 0142's input path (the record added at the boundary, press-to-use delay + 1), the side channel counting what would have been caught; `off`: 0142's, no side channel. Both sides must agree (the hello refuses a mix). Replay, stress and `CEMU_SMASH4_NET_TAG=frame`: off (a setting other than `off` logged). Other values: a line, the default |
 | `CEMU_SMASH4_VSYNC` | `immediate` / `off` / `0`, `fifo` / `on` / `1`, `mailbox` / `2`; unset: Cemu's VSync setting | 0143: the Vulkan present mode of the swapchains (`fifo` with Cemu's queue limit of 1, the others none) instead of the one Cemu's VSync setting picks; one the surface doesn't offer: Cemu's own (logged). The game's pacing stays the setting's (Cemu's timer, or the display's vblank with "match emulated display"). Other values: logged, Cemu's own. Not read by OpenGL |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
@@ -5305,8 +5309,100 @@ the hello's `0101-0145`, `CEMU_SMASH4_NET_COUNTDOWN`, `CEMU_SMASH4_NET_CONTROL_A
 scratch at 29f2f1f: the store test and the net mapping test pass (also with ASan + UBSan), `tools/rollback/*_test.py` pass,
 `check_gameplay_sites.py` on the v288 rpx: 0 of 350 sites differ.
 
+### 0146: run 90, the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded
+
+Run 89's N13C guest (delay 2, ~200 ms) froze at battle frame 1685 and the user closed it with Task Manager. Its log: Latte's
+"Detected error in GPU command buffer", "Buffer 0x48768500 Size 0x747180bc ... Error at 0x48768644", then an access violation on the GPU
+thread reading guest 0x50000000 (past the end of guest memory), heap corruption, abort(), and a 13 GB dump; the logic thread waited on
+the command manager's condition (OSWaitCond at 0x036D5128), the command manager in GX2WaitTimeStamp (pc 0x00e060e0, lr 0x036f4f5c).
+
+**The cause.** Latte prints the buffer's end as "Size": 0x48768500 + 4 x 0xCAFEBEEF = 0x747180bc (mod 2^32), so an INDIRECT_BUFFER
+packet calling 0x48768500 had the size word 0xCAFEBEEF. 0x48768500 is a valid display list: one of the effect library's shader lists,
+0x140 bytes of SET_CONTEXT_REG packets padded with 0x80000000 fillers, its size 0x140 stored at 0x48768700; Latte ran it, went on past
+its end (the zero words, then the library's data: the uniform-block names run 89's notes took for "text bytes") and read off the end
+of guest memory. The game's only writer of 0xCAFEBEEF is the effect manager's per-frame function 0x032EFD04: after the frame's effect
+lists (0x032EF034; each list locks its arena's pointer, 0x032F3CEC, GX2BeginDisplayListEx over the rest of the arena, GX2EndDisplayList,
+unlock with the used size, 0x032F3D24, which advances the pointer) it writes 16 words of 0xCAFEBEEF at the arena's pointer
+(0x032EFE00 .. 0x032EFE18: `li r0,16; lis r9,0xCAFF; addi r10,r3,-4; mtctr r0; addi r9,r9,-0x4111; stwu r9,4(r10); bdnz`), unlocks with 0
+(the pointer not advanced) and invalidates the 64 bytes for the GPU (0x032EFE3C). A placeholder the next frame's list overwrites. In a
+re-run pass whose draw side 0055 redirects into its scratch buffer (every depth since 0135), the arena's pointer still moves by the
+re-run list's size, but the arena still holds the pending live list (K - 1's or K - 2's); wherever the re-run list is shorter than the
+pending one, the marker lands inside the pending list (0057's "H2"). Run 89's 0056 lines show it: 64 bytes at +0x8c0 of frame 245's
+0xda0-byte pending list after a 0x8c0-byte re-run list; N13CJ's 0057 census: 352 placeholder words in the pending lists before the
+restores, 992 new at the batches' ends. Normally nobody calls those words: K - 1's list is called during the batch from 0057's clean copy
+taken at the restore ("calls handing the GPU some: 0" in every window of runs 88 / 89). Two things together make the GPU read them:
+- **a render running late**: "0034: the wait for the live frame's render ran out (20 ms) at frame 1687" and eight 0140 lines of the
+  scene render running through the next batch (re-running 1684 .. 1687);
+- **back-to-back restores**: the batch of the restore at 1687 (re-running 1683 .. 1686) marked 1686's list in arena 0 through 1683's
+  re-run draw side; the restore at 1688 copied 1686's list (pending again, as K - 2) with the marker in it, and the command manager
+  called it (from the copy, or from the arena running late). One of the list's INDIRECT_BUFFER packets to the effect shaders' lists
+  had its size word overwritten by the marker: the address 0x48768500 kept, the size 0xCAFEBEEF. The crash came in the second batch's re-run 1685.
+
+Confidence: high on the mechanism (the size word is exactly the marker, the only writer is the effect manager, the marker's place over the
+pending lists is logged in every session), medium-high on the path: the call that handed the GPU the bad packet isn't in the log (the
+session died before the 600-frame line, and 0057's "in a display list called" line shares its 12-line budget with the restore lines,
+used up by then), and the minidump has no guest memory. What confirms it: run 90's 0146 lines (markers over a pending list not written
+> 0), 0057's census at 0 ("placeholder words in the pending lists before the restores 0, new at the batches' ends 0"), the late calls
+handing the GPU placeholder words 0, no GPU command buffer error; and if wanted, an A/B with `CEMU_SMASH4_RB_MARKER=count`, where the
+guard's refusal lines name a 0xCAFEBEEF size word in a copy or a pending list.
+
+0146:
+- **The marker** (`CEMU_SMASH4_RB_MARKER`): 0x032EFE00 hooked after its seven words are checked (`[det] no hook` otherwise). The probe
+  writes the 16 words as the game does (r0, r9, r10 and ctr left as the loop leaves them, back at 0x032EFE1C), except, in a session's
+  re-run pass, where its 64 bytes overlap a pending display list (0057's list of the last restore's pending lists): there it isn't
+  written. Nothing reads it: the next list overwrites it, and the GPU stops at each list's own size. `count`: written as the game does,
+  counted; `0`: not hooked.
+- **Latte's indirect buffers checked** (`CEMU_SMASH4_GPU_IB_GUARD`): every GX2BeginDisplayList(Ex) is noted (address, capacity, frame,
+  pass, thread; its used size at the end), with GX2's command pool, 0055's scratch buffer and 0057's copies (with their restore). An
+  indirect buffer (the ring's command buffers and the nested display list calls) over 32 MiB, not readable guest memory, or past the
+  list, pool, scratch buffer or copy its address is in is not run: counted, the first 16 logged with what the probe knows (the packet's
+  place, the list it calls, their frames and passes, the pending lists, a 0xCAFEBEEF size). `log`: only an unreadable or over-32-MiB one
+  is refused. A command buffer error (an invalid packet, a packet past its buffer's end) skips the rest of that buffer, with 64 words
+  dumped around it for the first 8 (Cemu dumps the whole buffer and goes on); a packet setting registers past Latte's is skipped.
+- **The GPU waits bounded** (`CEMU_SMASH4_RB_GPU_STALL_MS`, 10000): in a session TCL's waits for the GPU (GX2WaitTimeStamp, GX2DrawDone,
+  the command ring's room) go in 100 ms slices; a GPU that retires nothing for that long is taken as failed, the waits end, and the
+  session ends at the logic thread's next frame (after a batch under way): "the GPU stopped (0146: no command buffer finished for N s,
+  at frame F; bad GPU command buffers before it: ...); Cemu's log has the GPU's errors" in `smash4_net_result.txt` and on screen. The
+  watchdog writes the result when the logic thread doesn't get there in 5 s. Cemu's TCLWaitTimestamp had no timeout (run 89's freeze).
+- The hello's patch list is `0101-0146`.
+
+Logs: `[rb] 0146: the effect manager's end marker (16 words of 0xCAFEBEEF at 0x032efe00, in 0x032efd04, after the frame's effect lists)
+...` at the start; the first 8 markers over a pending list (`in the re-run pass of frame F (the batch ..): over the pending list ...: not
+written`); the first 8 calls into the last batch's pending lists after it; the first 16 refused buffers (`an indirect buffer the GPU was
+handed ...: not run`); the first 8 command buffer errors; the GPU's stop. Every 600 frames (and at the session's end): `0146: the effect manager's end
+marker (0x032efe00, CEMU_SMASH4_RB_MARKER=on): written live N, in re-run passes N, over a pending list N (not written N); calls into the
+last batch's pending lists after it N (handing the GPU placeholder words N); the GPU's indirect buffers (CEMU_SMASH4_GPU_IB_GUARD=on):
+checked N, in no list or region known N, not run N (over 32 MiB, not readable, past their list, past their region), run past their list
+N; command buffer errors N (...); lists noted N, dropped by a call past them N; the GPU waited for in 100 ms slices (...)` (`STOPPED:
+...` once it stopped).
+
+Checked here:
+- `rollback_store_test.cpp`: `TestMarker0146`, a model of NU's arenas by frame (one effect list per frame: a filler word and the IB
+  packets to the shaders' lists, a re-run's list its IB packets only, so shorter), 0055's redirect at every depth, 0057's copies, the
+  marker through the HLE, a command manager calling the lists during the batch and now and then a pass late, GX2's pool, and a PM4 walker
+  in Latte's place calling `GpuIndirectBufferOk`; 1481 batches over 3000 frames. With the game's marker (`count`): 1515 markers over a
+  pending list, 6454 placeholder words in the pending lists at the restores, 126 late calls (78 handing the GPU placeholder words), 154
+  calls reading them, 154 indirect buffers of size 0xCAFEBEEF, every one refused by the guard (over 32 MiB), 152 packets past their
+  buffer. With 0146 (`on`): the same 1515 not written, 0 placeholder words, 0 such calls, 0 refused, 0 errors. Run 89's case
+  reproduced in the copy's description ("in 0057's copy 0x0e300000+0x300 of the pending list 0x13650f00 of frame 1686, taken at the
+  restore at 1688"). The hook's seven words and the setting. `TestGuard0146`: the guard's cases (a list's end, the pool, the scratch
+  buffer, a copy, unreadable memory, over 32 MiB, a stale entry dropped by a CPU call past it), `log` / `0`, the command errors'
+  answers, the GPU waits' slices and the give-up, the session's end after a batch ("the GPU stopped (0146: no command buffer finished
+  for 10 s, at frame 1685; bad GPU command buffers before it: 8 not run, 10 errors)"), the watchdog's result, the settings.
+- `TestGame0137`'s loads check made robust: it asked for the auto delay's loads to be under half the fixed delay 2's, which a quiet run
+  meets (0 vs 62) but a busy machine's GekkoNet timing sometimes doesn't. Now: the auto delay has fewer loads than delay 2, under half
+  only when both sides' auto delay is 4 or more, and a pair outside that runs once more (logged) before the check.
+- The store test and the net mapping test pass, also with AddressSanitizer and UBSan; `tools/rollback/*_test.py` pass; 0101 - 0146
+  apply from scratch at `29f2f1f`; `check_gameplay_sites.py` on the vanilla v288 rpx: 0 of 362 differ (0146's 12 sites added:
+  0x032EFDF4 .. 0x032EFE3C, the marker's loop and the invalidate).
+- Not confirmed here: the exact path in run 89 (0057's copy at 1688 or the arena called late: both are covered); the Latte and TCL
+  changes are syntax-checked here and built by MSVC on Actions, not run by the tests (the test's PM4 walker stands in for Latte's);
+  garbage inside a well-formed packet's payload isn't caught beyond 0129's draw guard; the 10 s stall against a very long shader compile
+  on a slow PC (a GPU busy that long would end the session; `CEMU_SMASH4_RB_GPU_STALL_MS` raises it); after the GPU is taken as failed, TCLWaitForRBSpace no longer
+  waits, so the ring's unread words can be overwritten (the session is ending then).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0145), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0146), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

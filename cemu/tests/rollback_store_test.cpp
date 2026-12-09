@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0145 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0146 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -187,7 +187,8 @@ namespace coreinit
 }
 uint8* memory_getPointerFromVirtualOffset(uint32 v) { return memory_base + v; }
 uint32 memory_getVirtualOffsetFromPointer(void* p) { return (uint32)((uint8*)p - memory_base); }
-bool memory_isAddressRangeAccessible(MPTR, uint32) { return true; }
+static uint32 g_unmappedLo = 0, g_unmappedHi = 0;     // 0146: a range of guest memory that isn't there (none by default)
+bool memory_isAddressRangeAccessible(MPTR a, uint32 n) { return (uint64)a + n <= 0x100000000ull && !((uint64)a + n > g_unmappedLo && a < g_unmappedHi); }
 uint8 memory_readU8(uint32 a) { return memory_base[a]; }
 uint16 memory_readU16(uint32 a) { return (uint16)((memory_base[a] << 8) | memory_base[a + 1]); }
 uint32 memory_readU32(uint32 a) { return ((uint32)memory_base[a] << 24) | ((uint32)memory_base[a + 1] << 16) | ((uint32)memory_base[a + 2] << 8) | memory_base[a + 3]; }
@@ -6347,7 +6348,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0145" && build.size() >= 20);
+	CHECK(patches == "0101-0146" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6361,7 +6362,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0145, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0146, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6590,9 +6591,13 @@ static void TestGame0137()
 	g_gameTagFrame = false;
 	g_guestTaps = true;
 	const uint32 from0 = s_rbFrom;
+	// 0146: the loads compare as the depth rule has them (run 89's store test failed it once in four: auto at 3 against the fixed 2,
+	// 56 loads against 77): fewer at any auto delay, under half when both sides went to 4; a pair outside that is run once more (the link
+	// is random: jitter and losses move the loads), the second pair's result checked
+	const auto runPair = [&](int attempt) {
 	for (int mode = 0; mode < 2; mode++)
 	{
-		g_gamePort = (uint16)(47600 + (getpid() % 1000) * 8 + mode * 2);
+		g_gamePort = (uint16)(47600 + (getpid() % 1000) * 8 + mode * 2 + attempt * 4);
 		g_gameDelayAuto = mode == 1;
 		fs::remove(rec, ec);
 		ForkSides([&](bool host) {
@@ -6623,8 +6628,20 @@ static void TestGame0137()
 			(long long)g[mode][1].k["ndChanged"], (long long)g[mode][0].k["ndButtons"], (long long)g[mode][1].k["ndButtons"],
 			(long long)g[mode][0].k["gRetaken"], (long long)g[mode][1].k["gRetaken"], (long long)g[mode][0].k["gDiffer"], (long long)g[mode][1].k["gDiffer"]);
 	}
+	};
 	const auto sum = [&](int mode, const char* key) { return g[mode][0].k[key] + g[mode][1].k[key]; };
-	CHECK(sum(0, "loads") > 0 && sum(1, "loads") * 2 < sum(0, "loads"));   // auto: under half the loads of the fixed 2
+	const auto loadsOk = [&]() {
+		const bool four = g[1][0].k["delay"] >= 4 && g[1][1].k["delay"] >= 4;
+		return sum(0, "loads") > 0 && sum(1, "loads") < sum(0, "loads") && (!four || sum(1, "loads") * 2 < sum(0, "loads"));
+	};
+	runPair(0);
+	if (!loadsOk())
+	{
+		printf("game (0137): loads %lld (auto, delay %lld / %lld) against %lld (fixed 2): outside the depth rule's; the pair run once more\n",
+			(long long)sum(1, "loads"), (long long)g[1][0].k["delay"], (long long)g[1][1].k["delay"], (long long)sum(0, "loads"));
+		runPair(1);
+	}
+	CHECK(loadsOk());   // auto: fewer loads than the fixed 2; under half with the delay 4 on both sides
 	CHECK(sum(0, "gRetaken") > 0);
 	// the auto recording played back (GekkoReplaySession: the confirmed inputs, the raised delay's repeats in them)
 	g_gameDelayAuto = false;
@@ -8815,7 +8832,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0145, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0146, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8828,7 +8845,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0145\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0146\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -9576,6 +9593,469 @@ static void TestFace0144()
 	s_rbSession = session0;
 }
 
+// 0146: run 89's N13C guest crash. The effect manager's per-frame function writes 16 words of 0xCAFEBEEF at its arena's pointer after
+// the frame's effect list (0x032EFE00); in a re-run pass whose list 0055 builds in the scratch buffer the arena's pointer still moves
+// by the re-run list's size, so the marker lands inside the pending live list when the re-run's list is shorter, over an indirect
+// buffer packet's size word when the list's layout puts one there (run 89: a call of the effect library's shader list 0x48768500 with
+// the size 0xCAFEBEEF). The model (MkSoak): NU's three arenas by frame (one effect list a draw side, the live list a filler word then
+// IB packets calling 16 shader lists, a re-run's IB packets only, so the marker's first word falls on a size word), the command
+// manager calling the live lists at the next pass, now and then a pass or two late (into a batch: 0057's copy; after it: the arena),
+// GX2's command buffer holding its calls, a PM4 walker in Latte's place calling GpuIndirectBufferOk for every indirect buffer. The
+// probe's own code throughout: the redirect, 0057's copies, the marker's hook (HLE_RbEftMarker), the registry and the guard
+struct MkRun
+{
+	uint64 batches = 0, calls = 0, callsInBatch = 0, callsLate = 0, beefCalls = 0, beefSize = 0, ibs = 0, refused = 0, refusedBeef = 0, badOps = 0,
+		overruns = 0, walked = 0;
+};
+static MkRun MkSoak(int markerMode, uint64 N, uint64 seed)
+{
+	Setup();
+	s_rbMode = RB_SYNC;
+	s_rbSession = true;
+	s_rbStopped = false;
+	s_rbRerun = false;
+	s_rbDkMode = RB_DK_COUNT;
+	s_rbDcOn = s_rbDrOn = true;
+	s_rbDrAuto = false;
+	s_rbLastRenderOn = false;
+	s_logicThread = 0;
+	s_rbMkMode = markerMode;
+	s_ibMode = RB_IB_ON;
+	RbDkReset();
+	s_rbDk.clear();
+	s_rbDkHeld = 0;
+	Rb146SessionReset();
+	{
+		std::unique_lock _l(s_ibMutex);
+		s_ibLists.clear();
+	}
+	s_rbCbAtRestore = 0;
+	const uint32 AR[3] = { 0x38000000, 0x38004000, 0x38008000 }, ARENA = 0x4000, SH = 0x38100000, POOL = 0x38200000, POOLN = 0x10000;
+	constexpr uint32 IT_INDIRECT_BUFFER_PRIV = 0x32;  // LattePM4.h's
+	const uint32 IBH = 0xC0000000 | (IT_INDIRECT_BUFFER_PRIV << 8) | (2u << 16), NOPH = 0xC0000000 | (0x10u << 8) | (78u << 16);
+	OnGpuCommandMemory(POOL, POOLN, 0);              // GX2's command pool
+	for (uint32 k = 0; k < 16; k++)                   // the effect library's shader lists (built once)
+	{
+		const uint32 L = SH + k * 0x200;
+		OnGpuCommandMemory(L, 0x200, 1);
+		const uint32 w = RedirectDisplayList(L, 0x200);
+		memory_writeU32(w, NOPH);
+		for (uint32 o = 4; o < 0x140; o += 4)
+			memory_writeU32(w + o, 0);
+		OnGpuCommandMemory(L, 0x140, 3);
+	}
+	MkRun r;
+	uint64 rng = seed;
+	auto rnd = [&](uint32 n) {
+		rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+		return (uint32)((rng >> 33) % n);
+	};
+	// the draw side of frame f (ver 1 live, 0 re-run): one list over the rest of its arena, the marker after it through the hook
+	auto drawSide = [&](uint64 f, uint32 ver) {
+		s_frame = f;
+		const uint32 L = AR[f % 3];
+		OnGpuCommandMemory(L, ARENA, 1);
+		const uint32 w = RedirectDisplayList(L, ARENA);
+		const uint32 m = 8 + (uint32)(((f * 2654435761ull) >> (ver ? 7 : 13)) % 24);
+		uint32 o = 0;
+		if (ver)
+			memory_writeU32(w + (o += 4) - 4, 0x80000000);   // a filler word: the IB packets at 4 + 16 j
+		for (uint32 j = 0; j < m; j++, o += 16)
+		{
+			memory_writeU32(w + o, IBH);
+			memory_writeU32(w + o + 4, SH + ((uint32)(f + j) % 16) * 0x200);
+			memory_writeU32(w + o + 8, 0);
+			memory_writeU32(w + o + 12, 0x140 / 4);
+		}
+		OnGpuCommandMemory(L, o, 3);
+		PPCInterpreter_t h{};
+		h.gpr[3] = L + o;                             // the arena's pointer: advanced by the list's used size, redirected or not
+		HLE_RbEftMarker(&h);
+		CHECK(h.instructionPointer == RB_MK_NEXT && h.gpr[10] == L + o + 0x3C && h.gpr[9] == 0xCAFEBEEF);
+		return std::pair<uint32, uint32>{ L, o };
+	};
+	// Latte with the guard: a buffer's packets, the nested calls checked first
+	std::function<void(uint32, uint32, int)> walk = [&](uint32 a, uint32 words, int depth) {
+		r.walked++;
+		const uint64 end = (uint64)a + (uint64)words * 4;
+		for (uint64 p = a; p < end;)
+		{
+			const uint32 hdr = memory_readU32((uint32)p);
+			if ((hdr >> 30) == 2)
+			{
+				p += 4;
+				continue;
+			}
+			if ((hdr >> 30) != 3)
+			{
+				r.badOps++;                           // an invalid packet: the rest of the buffer skipped
+				return;
+			}
+			const uint32 n = ((hdr >> 16) & 0x3FFF) + 1, op = (hdr >> 8) & 0xFF;
+			if (p + 4 + 4ull * n > end)
+			{
+				r.overruns++;                         // past its buffer: the rest skipped
+				return;
+			}
+			if (op == IT_INDIRECT_BUFFER_PRIV && n == 3)
+			{
+				const uint32 to = memory_readU32((uint32)p + 4), sz = memory_readU32((uint32)p + 12);
+				r.ibs++;
+				r.beefSize += sz == 0xCAFEBEEF;
+				if (GpuIndirectBufferOk(to, sz, (uint32)p))
+				{
+					if (depth < 2 && sz)
+						walk(to, sz, depth + 1);
+				}
+				else
+				{
+					r.refused++;
+					r.refusedBeef += sz == 0xCAFEBEEF;
+				}
+			}
+			else if (op != 0x10)
+				r.badOps++;
+			p += 4 + 4ull * n;
+		}
+	};
+	uint32 poolAt = 0;
+	struct Q { uint32 L = 0, n = 0; uint64 pass = 0; bool lag = false; };
+	std::deque<Q> q;                                  // the live lists the command manager hasn't called yet
+	// the command manager (another thread): calls the lists due (GX2CallDisplayList: its packet in GX2's buffer), the GPU reads them.
+	// A list built in pass K is due at the next call it makes (in K's batch, else at K + 1's hand-over); a late one a pass later (in
+	// the batch of K + 1 or after it, else at K + 2's hand-over): at a restore the lists not called yet are the pending ones (K - 2, K - 1).
+	// where: 0 the pass's hand-over, 1 during a batch, 2 right after it
+	auto cm = [&](uint64 pass, int where, bool all) {
+		s_logicThread = 1;
+		for (auto it = q.begin(); it != q.end();)
+		{
+			const bool due = all || (!it->lag ? pass > it->pass || where > 0 : pass > it->pass + 1 || (pass == it->pass + 1 && where > 0));
+			if (!due)
+			{
+				++it;
+				continue;
+			}
+			OnGpuCommandMemory(it->L, it->n, 2);
+			const uint32 at = CalledDisplayListAddress(it->L);
+			SkipDisplayListCall();
+			r.calls++;
+			r.callsInBatch += where == 1;
+			r.callsLate += where == 2;
+			r.beefCalls += RbBeefAt(at, it->n) != 0;
+			const uint32 pk = POOL + poolAt;
+			poolAt = (poolAt + 16) % POOLN;
+			memory_writeU32(pk, IBH);
+			memory_writeU32(pk + 4, at);
+			memory_writeU32(pk + 8, 0);
+			memory_writeU32(pk + 12, it->n / 4);
+			walk(pk, 4, 0);                           // the command buffer's packet
+			it = q.erase(it);
+		}
+		s_logicThread = 0;
+	};
+	for (uint64 K = 2; K <= N; K++)
+	{
+		s_rbRerun = false;
+		cm(K, 0, false);                              // the pass's hand-over
+		const auto [L, n] = drawSide(K - 1, 1);       // live
+		q.push_back({ L, n, K, rnd(6) == 0 });       // now and then a pass late (a render running late)
+		if (K < 8 || rnd(2))
+			continue;
+		const uint32 d = 1 + rnd(4);                  // 1 .. 4 frames re-run
+		const uint64 P = K - d + 1;
+		RbDkAtRestore(K, P);
+		s_rbRerun = true;
+		s_rbFromFrame = P;
+		s_rbToFrame = K;
+		for (uint64 j = P; j <= K; j++)
+		{
+			drawSide(j - 1, 0);                       // re-run: built in the scratch buffer over a pending list, never called
+			if (j == P)
+				cm(K, 1, false);                      // the command manager during the batch (0057's copies)
+		}
+		s_rbRerun = false;
+		RbDkAtBatchEnd();
+		r.batches++;
+		cm(K, 2, false);                              // right after it (a late list: its arena)
+	}
+	cm(N + 1, 0, true);
+	s_rbRerun = false;
+	return r;
+}
+static void TestMarker0146()
+{
+	const int mode0 = s_rbMode;
+	const bool sess0 = s_rbSession, stopped0 = s_rbStopped, active0 = s_active;
+	const auto gcmd0 = s_rbGpuCmd, gcmdNew0 = s_rbGpuCmdNew, dlBlocks0 = s_rbDlBlocks;
+	const auto gcmdPool0 = s_rbGpuCmdPool;
+	s_active = true;
+	const MkRun cnt = MkSoak(RB_MK_COUNT, 3000, 0x146);
+	const uint64 cntOver = s_rbMkOverPend, cntSkipped = s_rbMkSkipped, cntRestore = s_rbCbAtRestore, cntLate = s_rbMkLateCalls, cntLateBeef = s_rbMkLateBeef,
+		cntRefused = s_ibRefused, cntWhy1 = s_ibWhy[1];
+	printf("0146 (CEMU_SMASH4_RB_MARKER=count, the game's marker): %llu batches; markers over a pending list %llu (not written %llu); placeholder words "
+		"in the pending lists at the restores %llu; the command manager's calls %llu (during batches %llu, right after them %llu, after a batch into its "
+		"pending lists %llu, handing the GPU placeholder words %llu); calls reading placeholder words %llu; indirect buffers %llu, with the size "
+		"0xCAFEBEEF %llu, not run %llu (the guard: %llu, over 32 MiB %llu); invalid packets %llu, past their buffer %llu\n", (unsigned long long)cnt.batches,
+		(unsigned long long)cntOver, (unsigned long long)cntSkipped, (unsigned long long)cntRestore, (unsigned long long)cnt.calls,
+		(unsigned long long)cnt.callsInBatch, (unsigned long long)cnt.callsLate, (unsigned long long)cntLate, (unsigned long long)cntLateBeef,
+		(unsigned long long)cnt.beefCalls, (unsigned long long)cnt.ibs, (unsigned long long)cnt.beefSize, (unsigned long long)cnt.refused,
+		(unsigned long long)cntRefused, (unsigned long long)cntWhy1, (unsigned long long)cnt.badOps, (unsigned long long)cnt.overruns);
+	// the game's marker: run 89's crash reproduced (a call of a pending list handing the GPU an IB packet whose size is 0xCAFEBEEF), the
+	// guard refusing every such buffer
+	CHECK(cnt.batches > 1000 && cntOver > 0 && cntSkipped == 0 && cntRestore > 0);
+	CHECK(cnt.callsInBatch > 0 && cntLate > 0 && cntLateBeef > 0 && cnt.beefCalls > cntLateBeef && cnt.overruns > 0);   // the copies and the late calls
+	CHECK(cnt.beefSize > 0 && cnt.refusedBeef == cnt.beefSize && cntWhy1 >= cnt.beefSize && cntRefused == cnt.refused);
+	const MkRun on = MkSoak(RB_MK_ON, 3000, 0x146);
+	printf("0146 (on, the default): %llu batches; markers live %llu, in re-run passes %llu, over a pending list %llu (not written %llu); placeholder "
+		"words in the pending lists at the restores %llu; the command manager's calls %llu (during batches %llu, right after them %llu, after a batch into "
+		"its pending lists %llu, handing the GPU placeholder words %llu); calls reading placeholder words %llu; indirect buffers %llu (size 0xCAFEBEEF %llu), "
+		"not run %llu; invalid packets %llu, past their buffer %llu; lists noted %zu\n", (unsigned long long)on.batches, (unsigned long long)s_rbMkLive.load(),
+		(unsigned long long)s_rbMkRerun.load(), (unsigned long long)s_rbMkOverPend.load(), (unsigned long long)s_rbMkSkipped.load(),
+		(unsigned long long)s_rbCbAtRestore.load(), (unsigned long long)on.calls, (unsigned long long)on.callsInBatch, (unsigned long long)on.callsLate,
+		(unsigned long long)s_rbMkLateCalls.load(), (unsigned long long)s_rbMkLateBeef.load(), (unsigned long long)on.beefCalls, (unsigned long long)on.ibs,
+		(unsigned long long)on.beefSize, (unsigned long long)on.refused, (unsigned long long)on.badOps, (unsigned long long)on.overruns, s_ibLists.size());
+	CHECK(on.batches == cnt.batches && on.calls == cnt.calls && on.callsLate == cnt.callsLate);   // the same run (the same seed)
+	CHECK(s_rbMkOverPend == cntOver && s_rbMkSkipped == s_rbMkOverPend && s_rbCbAtRestore == 0 && s_rbMkLateCalls == cntLate && s_rbMkLateBeef == 0);
+	CHECK(on.beefCalls == 0 && on.beefSize == 0 && on.refused == 0 && on.badOps == 0 && on.overruns == 0 && s_ibRefused == 0 && s_ibErrors == 0);
+	CHECK(on.ibs > 10000 && s_ibChecked == on.ibs && s_ibUnknown == 0 && s_rbMkLive > 2000 && s_rbMkRerun > s_rbMkOverPend);
+	Rb146Log("test:");
+	// the hook: the seven words checked, installed with the setting
+	for (uint32 i = 0; i < 7; i++)
+		memory_writeU32(RB_MK_SITE + 4 * i, RB_MK_WORDS[i]);
+	s_rbMkMode = RB_MK_ON;
+	RbMkInstall();
+	CHECK(s_rbMkHooked && memory_readU32(RB_MK_SITE) == (1u << 26));
+	memory_writeU32(RB_MK_SITE, RB_MK_WORDS[0]);
+	memory_writeU32(RB_MK_SITE + 0x10, 0x3929BEEE);  // another word: not the expected code
+	RbMkInstall();
+	CHECK(!s_rbMkHooked && memory_readU32(RB_MK_SITE) == RB_MK_WORDS[0]);
+	memory_writeU32(RB_MK_SITE + 0x10, RB_MK_WORDS[4]);
+	s_rbMkMode = RB_MK_OFF;
+	RbMkInstall();
+	CHECK(!s_rbMkHooked && memory_readU32(RB_MK_SITE) == RB_MK_WORDS[0]);
+	s_rbMkMode = RB_MK_COUNT;
+	RbMkInstall();
+	CHECK(s_rbMkHooked);
+	for (uint32 i = 0; i < 7; i++)
+		memory_writeU32(RB_MK_SITE + 4 * i, 0);
+	// the setting
+	unsetenv("CEMU_SMASH4_RB_MARKER");
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbMkMode == RB_MK_ON);
+	setenv("CEMU_SMASH4_RB_MARKER", "count", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbMkMode == RB_MK_COUNT);
+	setenv("CEMU_SMASH4_RB_MARKER", "0", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbMkMode == RB_MK_OFF);
+	unsetenv("CEMU_SMASH4_RB_MARKER");
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbMkMode == RB_MK_ON);
+	RbDkReset();
+	s_rbDk.clear();
+	s_rbDkHeld = 0;
+	Rb146SessionReset();
+	{
+		std::unique_lock _l(s_ibMutex);
+		s_ibLists.clear();
+	}
+	s_ibPoolLo = s_ibPoolHi = 0;
+	s_rbMode = mode0;
+	s_rbSession = sess0;
+	s_rbStopped = stopped0;
+	s_active = active0;
+	s_rbGpuCmd = gcmd0;
+	s_rbGpuCmdNew = gcmdNew0;
+	s_rbDlBlocks = dlBlocks0;
+	s_rbGpuCmdPool = gcmdPool0;
+	s_rbDlBuilding.clear();
+	s_rbRerun = false;
+	s_rbFromFrame = s_rbToFrame = 0;
+	s_frame = 0;
+	s_logicThread = 0;
+}
+
+// 0146: the guard's cases one by one (the lists noted, GX2's pool, the scratch buffer, 0057's copies; log and off), the command
+// buffer errors' answers, and the GPU waits: the slice, the give-up, the session's end at the next step (after a batch), the watchdog's
+// result, the settings
+static void TestGuard0146()
+{
+	const bool sess0 = s_rbSession, stopped0 = s_rbStopped, active0 = s_active;
+	const int mode0 = s_rbMode;
+	const auto gcmd0 = s_rbGpuCmd, gcmdNew0 = s_rbGpuCmdNew;
+	const auto gcmdPool0 = s_rbGpuCmdPool;
+	s_active = true;
+	s_rbSession = false;
+	s_ibMode = RB_IB_ON;
+	Rb146SessionReset();
+	{
+		std::unique_lock _l(s_ibMutex);
+		s_ibLists.clear();
+	}
+	const uint32 L = 0x39000000, P = 0x39100000;
+	auto begin = [](uint32 a, uint32 cap, uint32 used) {
+		OnGpuCommandMemory(a, cap, 1);
+		CHECK(RedirectDisplayList(a, cap) == a);
+		OnGpuCommandMemory(a, used, 3);
+	};
+	begin(L, 0x1000, 0x200);
+	CHECK(GpuIndirectBufferOk(L, 0x200 / 4, 0) && GpuIndirectBufferOk(L + 0x100, (0x1000 - 0x100) / 4, 0));
+	CHECK(s_ibChecked == 2 && s_ibUnknown == 0 && s_ibRefused == 0);
+	CHECK(!GpuIndirectBufferOk(L, 0x1000 / 4 + 1, 0) && s_ibWhy[3] == 1);        // past its list's capacity
+	CHECK(!GpuIndirectBufferOk(L, 0xCAFEBEEF, L + 0x40) && s_ibWhy[1] == 1);     // run 89's size word
+	g_unmappedLo = 0x39800000;
+	g_unmappedHi = 0x39900000;
+	CHECK(!GpuIndirectBufferOk(0x397FFF00, 0x200 / 4, 0) && s_ibWhy[2] == 1);   // into memory that isn't there
+	CHECK(GpuIndirectBufferOk(0x397FFF00, 0x100 / 4, 0) && s_ibUnknown == 1);    // up to it, in no list: run, counted
+	g_unmappedLo = g_unmappedHi = 0;
+	OnGpuCommandMemory(P, 0x10000, 0);               // GX2's command pool
+	CHECK(GpuIndirectBufferOk(P + 0xFF00, 0x100 / 4, 0) && !GpuIndirectBufferOk(P + 0xFF00, 0x200 / 4, 0) && s_ibWhy[4] == 1);
+	// a list begun inside an older one's capacity: its own bound; one begun over both: they're gone
+	begin(L + 0x400, 0xC00, 0x100);
+	{
+		uint32 st = 0;
+		RbIbList e;
+		CHECK(RbIbFind(L + 0x500, st, e) && st == L + 0x400 && e.cap == 0xC00 && e.used == 0x100 && !e.rerun);
+		CHECK(RbIbFind(L + 0x100, st, e) && st == L);
+		begin(L, 0x2000, 0x300);
+		CHECK(RbIbFind(L + 0x500, st, e) && st == L && e.cap == 0x2000 && e.used == 0x300);
+		std::shared_lock _l(s_ibMutex);
+		CHECK(!s_ibLists.count(L + 0x400));
+	}
+	// a CPU call past a list noted there (its memory holds another list now): the entry dropped, the call's buffer run
+	begin(L + 0x8000, 0x100, 0x80);
+	CHECK(!GpuIndirectBufferOk(L + 0x8000, 0x400 / 4, 0));
+	OnGpuCommandMemory(L + 0x8000, 0x400, 2);
+	SkipDisplayListCall();
+	CHECK(s_ibDropped == 1 && GpuIndirectBufferOk(L + 0x8000, 0x400 / 4, 0));
+	// 0057's copies and 0055's scratch buffer
+	RbIbCopy(0x0E300000, 0x300, 0x13650F00, 1686, 1688);
+	CHECK(GpuIndirectBufferOk(0x0E300000, 0x300 / 4, 0) && !GpuIndirectBufferOk(0x0E300000 + 0x100, 0x300 / 4, 0));
+	const std::string where = RbIbWhere(0x0E300010);
+	printf("0146: a copy's place: %s\n", where.c_str());
+	CHECK(where.find("in 0057's copy 0x0e300000+0x300 of the pending list 0x13650f00 of frame 1686, taken at the restore at 1688 at +0x10") == 0);
+	const std::string wl = RbIbWhere(L + 0x10);
+	CHECK(wl.find("in the display list 0x39000000 (capacity 0x2000, used 0x300) begun at frame 0 live by thread") == 0 && wl.find("at +0x10") != std::string::npos);
+	CHECK(RbIbWhere(0x3A000000) == "in no display list or region the probe knows");
+	const uint32 scr0 = s_rbDrScratch;
+	if (!s_rbDrScratch)
+		s_rbDrScratch = coreinit_allocFromSysArea(RB_DR_SCRATCH, 0x100);
+	CHECK(!GpuIndirectBufferOk(s_rbDrScratch + RB_DR_SCRATCH - 0x100, 0x200 / 4, 0) && s_ibWhy[4] == 2);
+	CHECK(RbIbWhere(s_rbDrScratch + 8) == "in 0055's scratch buffer");
+	s_rbDrScratch = scr0;
+	// log: past a list run (counted), what can't be read not run; off: nothing checked
+	s_ibMode = RB_IB_LOG;
+	const uint64 run0 = s_ibRun, ref0 = s_ibRefused, chk0 = s_ibChecked;
+	CHECK(GpuIndirectBufferOk(L, 0x2000 / 4 + 1, 0) && s_ibRun == run0 + 1);
+	CHECK(!GpuIndirectBufferOk(L, 0xCAFEBEEF, 0) && s_ibRefused == ref0 + 1);
+	s_ibMode = RB_IB_OFF;
+	CHECK(GpuIndirectBufferOk(L, 0xCAFEBEEF, 0) && s_ibChecked == chk0 + 2 && !GpuIbGuardOn() && GpuCommandError(0, L, L + 0x100, L + 0x40) == 0);
+	s_ibMode = RB_IB_ON;
+	CHECK(GpuIbGuardOn());
+	s_active = false;
+	CHECK(GpuIndirectBufferOk(L, 0xCAFEBEEF, 0) && !GpuIbGuardOn());          // not Smash 4: Cemu's own
+	s_active = true;
+	// command buffer errors: the first 8 dumped (64 words), then skipped without a dump
+	for (uint32 i = 0; i < 10; i++)
+		CHECK(GpuCommandError(i % 3, L, L + 0x300, L + 0x40) == (i < 8 ? 1u : 2u));
+	CHECK(s_ibErrors == 10 && s_ibOverruns == 3 && s_ibBadRegs == 3);
+	Rb146Log("test:");
+	// the GPU waits
+	s_rbSession = false;
+	s_gsStallMs = 10000;
+	CHECK(GpuWaitSliceMs() == 0);                     // not in a session: Cemu's endless wait
+	s_rbSession = true;
+	CHECK(GpuWaitSliceMs() == 100);
+	s_gsStallMs = 0;
+	CHECK(GpuWaitSliceMs() == 0 && !GpuWaitGiveUp(1000000, 0));
+	s_gsStallMs = 10000;
+	CHECK(!GpuWaitGiveUp(0, 0) && !GpuWaitGiveUp(9999, 0) && !s_gsFailed);
+	s_frame = 1685;
+	CHECK(GpuWaitGiveUp(10000, 0) && s_gsFailed && GpuWaitGiveUp(0, 1));
+	const std::string text = RbGsText();
+	printf("0146: the session's end: %s\n", text.c_str());
+	CHECK(text.find("the GPU stopped (0146: no command buffer finished for 10 s, at frame 1685; bad GPU command buffers before it: ") == 0);
+	s_rbStopped = false;
+	s_rbStopAfter.clear();
+	s_rbRerun = true;                                 // in a batch: it stops after it
+	s_rbFromFrame = 1683;
+	s_rbToFrame = 1687;
+	RbGsAtStep();
+	CHECK(!s_rbStopped && s_rbStopAfter == text && !s_gsEnded);
+	s_rbRerun = false;
+	s_rbStopAfter.clear();
+	RbGsAtStep();
+	CHECK(s_rbStopped && s_gsEnded);
+	RbGsAtStep();                                     // once
+	// the watchdog: the logic thread didn't get there in 5 s
+	s_gsEnded = false;
+	const size_t notes0 = g_notes.size();
+	RbGsDog();
+	CHECK(g_notes.size() == notes0 && !s_gsDogWrote);  // not 5 s yet
+	s_gsFailedNs = (uint64)(NowNs() - 6000000000ll);
+	RbGsDog();
+	RbGsDog();
+	CHECK(g_notes.size() == notes0 + 1 && s_gsDogWrote && g_notes.back().find("Netplay: ended: the GPU stopped") == 0 &&
+		g_notes.back().find("the watchdog wrote this") != std::string::npos);
+	{
+		std::ifstream f(UserFile(nullptr, "smash4_net_result.txt"));
+		std::string line;
+		std::getline(f, line);
+		CHECK(line.find("ended: the GPU stopped (0146") == 0);
+	}
+	std::error_code ec;
+	fs::remove(UserFile(nullptr, "smash4_net_result.txt"), ec);
+	Rb146SessionReset();
+	CHECK(!s_gsFailed && !s_gsEnded && !s_gsDogWrote && s_ibErrors == 0 && s_ibRefused == 0 && s_ibWhy[1] == 0);
+	// the settings
+	for (const char* n : { "CEMU_SMASH4_GPU_IB_GUARD", "CEMU_SMASH4_RB_GPU_STALL_MS" })
+		unsetenv(n);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_ibMode == RB_IB_ON && s_gsStallMs == 10000);
+	setenv("CEMU_SMASH4_GPU_IB_GUARD", "log", 1);
+	setenv("CEMU_SMASH4_RB_GPU_STALL_MS", "2500", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_ibMode == RB_IB_LOG && s_gsStallMs == 2500);
+	setenv("CEMU_SMASH4_GPU_IB_GUARD", "off", 1);
+	setenv("CEMU_SMASH4_RB_GPU_STALL_MS", "0", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_ibMode == RB_IB_OFF && s_gsStallMs == 0);
+	setenv("CEMU_SMASH4_GPU_IB_GUARD", "0", 1);
+	setenv("CEMU_SMASH4_RB_GPU_STALL_MS", "9999999", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_ibMode == RB_IB_OFF && s_gsStallMs == 600000);
+	for (const char* n : { "CEMU_SMASH4_GPU_IB_GUARD", "CEMU_SMASH4_RB_GPU_STALL_MS" })
+		unsetenv(n);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_ibMode == RB_IB_ON && s_gsStallMs == 10000);
+	Rb146InstallLog();
+	{
+		std::unique_lock _l(s_ibMutex);
+		s_ibLists.clear();
+	}
+	s_ibPoolLo = s_ibPoolHi = 0;
+	s_rbGpuCmd = gcmd0;
+	s_rbGpuCmdNew = gcmdNew0;
+	s_rbGpuCmdPool = gcmdPool0;
+	s_rbDlBuilding.clear();
+	s_rbStopped = stopped0;
+	s_rbStopAfter.clear();
+	s_rbSession = sess0;
+	s_rbMode = mode0;
+	s_active = active0;
+	s_rbFromFrame = s_rbToFrame = 0;
+	s_frame = 0;
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -10113,6 +10593,8 @@ int main()
 	TestRetire0144();                                    // 0144
 	TestDefaults0144();                                  // 0144
 	TestFace0144();                                      // 0144
+	TestMarker0146();                                    // 0146
+	TestGuard0146();                                     // 0146
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
