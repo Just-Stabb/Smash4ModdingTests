@@ -2316,6 +2316,28 @@ What to look for:
   in GPU command buffer" in Cemu's log. One of them would be a second source of bad GPU commands: send the logs.
 - As run 89 otherwise: the countdown at 60, no hitch at GO on N14B (a short one on N14A at delay 2), the frame rate after GO.
 
+## Run 90's result: no crash, no freeze; the frame rate is the batches' cost on one PC
+
+The user: "Both tests felt good and didn't crash. The fps was still 56-59 fps though."
+- All four sides ended the match at battle frame 3828 with no desync. N14B's auto delay picked 4 (the link's ~200 ms round trip),
+  N14A ran at 2.
+- 0146's marker: "over a pending list" N14AH 222, N14AJ 392, N14BH 113, N14BJ 161, every one "not written": the run 89 case
+  happened hundreds of times and was avoided each time. Calls handing the GPU placeholder words 0, indirect buffers not run 0 on all
+  four.
+- **One GPU command buffer error on N14AJ** (frame 660, the batch of the restore at 662), caught by 0146 instead of crashing: the
+  command manager called the display list 0x136d0f20 with 0xb40 bytes while it held 0xae0 (0057 counted that one call). The words past
+  0xae0 were the live pass's 16 marker words (the live write, which 0146 allows) and 8 more; Latte stopped at the first marker word and
+  skipped the rest of that buffer. The list's own commands (ending in type-2 filler at +0xad0) all ran, so nothing drawn was lost. The
+  route: a call size longer than the list's last end (a size kept from an earlier pass), not a re-run's marker. 0146's guard covers it;
+  the clean fix (a call into a pending list cut at that list's last end) goes in with the friend kit.
+- **The frame rate** (0063's presents a second, from 600 on): N14A 56.7 - 57.6 on both sides (40 - 70 presents a 600-frame window
+  over 20 ms after the one before), N14B 59.0 - 59.6 (7 - 30). The same as run 88 (N12A 56.1 - 57.7 at delay 2 on this link,
+  N12C 59.4 - 59.9 on a ~100 ms link): the late presents are rollback batches (restore 1.4 ms, a re-run pass about 1.9 ms with its
+  save, 8.7 - 12.3 ms a rollback from restore to check) landing next to a live frame, with both Cemus on one PC. The auto delay halves
+  them on a 200 ms link; a same-country link (Radmin, a ~30 - 80 ms round trip) gets delay 2 and rollbacks of 0 - 2 frames. The two-PC
+  number comes from the friend test's logs; cheaper batches stay on the list after the beta's kit.
+- Verdict: 0146 holds; the friend kit starts.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
