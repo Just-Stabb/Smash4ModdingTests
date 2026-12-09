@@ -2134,6 +2134,13 @@ Milestones, in order (each a run the user plays, each gated on the one before):
      faces), since each frame taken off the delay becomes a rollback frame on a deep link.
    - deep rollbacks shown from an older picture and caught up (the user's idea, run 86's write-up time): a setting with a depth
      threshold, A / B against the snap, if the above leaves deep rollbacks the main visual cost.
+   - **The default delay policy (the user, 2026-12-09): 2 frames press-to-use (0143's D) by default, worse links taken by deeper
+     rollbacks rather than more delay** (Slippi's / Orca's fixed 2). The delay raised only past what the window holds (one-way trip
+     minus 2 over the window, then the window or the delay goes up). What it needs from us: deep rollbacks (3 - 5 frames) smooth and
+     cheap, i.e. the batch cost (run 82: a 1-frame batch 6 - 9 ms, about 2 ms per re-run frame, two Cemus on one PC) and the picture
+     after a deep rollback (the faces, the old-picture catch-up above); the window (6) checked against a 200 ms link at delay 2 (one-way
+     about 6 frames: rollbacks 4 + the jitter). First test after run 87: the delay fixed at 2 on near (~50 ms), mid (~100 ms) and far
+     (~200 ms) simulated links, against `auto`.
 3. **Two PCs on a LAN**, then **over the internet** with the host's port forwarded (stage 3 below). The forward made for the
    player: UPnP IGD (miniupnpc) and NAT-PMP / PCP (libnatpmp), both BSD-licensed, ask the host's router to map the UDP port and
    report the public address (Dolphin's netplay does the same); a clear message when the router refuses or the host is behind
