@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -436,6 +436,21 @@ SITES = [
     (0x032EFE1C, "addi r3, r28, 0x44", "... r3 reloaded: r0, r9, r10 and ctr not read again ..."),
     (0x032EFE24, "bl 0x32f3d24", "... the pointer not advanced (r4 = 0) ..."),
     (0x032EFE3C, "bl 0x4b7b710", "... GX2Invalidate(0x40, the marker, 0x40) (0146)"),
+    # 0147: the results screen's panel builder 0x02180C54 (its slot loop: r17 the PLAYERINFO entry, r22 the panel + 0x14, r10 the panel,
+    # r30 the results scene): a human's "confirms here" = PLAYERINFO +0x54 bit 31, its pad +9 only then (and results +0x150 clear)
+    (0x02181040, "mr r17, r18", "the slot loop's PLAYERINFO entry (r17) ..."),
+    (0x02181054, "lbz r9, 2(r17)", "... its kind (+2: 0 human, 1 CPU, 2 none) ..."),
+    (0x02181174, "li r12, 1", "... a CPU confirms ..."),
+    (0x02181178, "bne 0x2181184", "... a human:"),
+    (0x0218117C, "lwz r12, 0x54(r17)", "the human's +0x54: HOOK SITE (0147, the other side's bit cleared first; r12 = the word) ..."),
+    (0x02181180, "srwi r12, r12, 0x1f", "... bit 31 (the HLE goes on here) ..."),
+    (0x02181188, "stb r12, 0x18(r22)", "... panel +0x2C ..."),
+    (0x02181190, "lbz r12, 0x150(r30)", "... results +0x150 ..."),
+    (0x0218119C, "lbz r12, 9(r17)", "... the pad index +9 ..."),
+    (0x021811AC, "stw r12, 0x344(r10)", "... panel +0x344: the pad it waits for (-1: none) (0147)"),
+    # 0147: the one other reader of the 8 slots' bit 31: Tournament mode's popups only (0x02858B58, 0x0285A13C call it)
+    (0x02FFD750, "lwz r0, 0x54(r12)", "0x02FFD734 (the humans that confirm, counted): +0x54 ..."),
+    (0x02FFD754, "rlwinm. r0, r0, 0, 0, 0", "... bit 31 (0147: called from Tournament mode's popups only)"),
 ]
 
 

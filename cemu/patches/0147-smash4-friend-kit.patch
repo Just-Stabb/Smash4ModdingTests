@@ -1,0 +1,1459 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit (F1, run 91; 0101 - 0147): two PCs over a VPN, each side's own controller,
+the results screen confirming only the local player, a hello that checks the exe and the mod files the game really loaded, run 90's
+bad GPU call cut at its list's end. (1) The results (Rres, docs/room-design.md 1.6): after a session that started (not refused, not a
+replay) ends, the other side's player's slot (the human PLAYERINFO entry, 0x10472888 + slot x 0x3A0, whose pad index +9 is the other
+port's pad here: the GamePad 0, KPAD channel N 2 + N; else, when this side's pad is on exactly one human, the other humans) is marked
+and its "confirms here" bit (+0x54 bit 31) is cleared at the results screen's builder read of it (0x0218117C, lwz r12, 0x54(r17) in
+0x02180C54, hooked: the HLE clears a marked slot's bit, loads r12 and goes on at 0x02181180), so its panel neither waits nor reads that
+pad; with the read not hooked, at the session's end. Every human panel the builder makes is logged (the slot, the pad index it read,
+the bit, the pad the panel waits for). Read in the code: from the results scene's functions (its vtable 0x10022994, the builder, the
+per-frame loop) and the match records at state 6 (0x021773A8, 0x030087D0) no other reader of that bit is reached; the one other
+reader of the 8 slots' bit (0x02FFD734) is called only from Tournament mode's popups; the next character-select confirm sets it again
+(0x0301491C), checked at the next battle's start. The fallback (no slot found, or CEMU_SMASH4_NET_RESULTS=unplug): the other side's pad
+reads as unplugged for 5 s from the builder's read (a panel whose reader is invalid for 30 frames confirms). CEMU_SMASH4_NET_RESULTS:
+auto (the default for host / join), unplug, off. (2) The hello's hashes (run 90's read /vol/code, which Cemu doesn't mount: the exe was
+never compared): read in a thread started with the game (the hello waits for it at the barrier, logged): exe = the RPX Cemu loaded
+(CafeSystem's _pathToExecutable through the file system: the base's, the update's or a graphic pack's replacement): the first 8
+hex digits of its SHA-1 (the modpack's exe names: be400445), its size, Cemu's own hash of it (its log's "RPX hash (updated)") and the
+probe's hash; files = the update's content/patch folder
+without its regions' folders (data(us_en), ...): every path and size, the bytes of the files up to 1 MiB, the first and last 64 KiB of
+bigger ones; ~files_regional, ~code (the code folder's other files: its xml names the title's region), ~content (the base content's
+paths and sizes) information only. A refusal says it plainly ("the game's exe differs: here be400445 (N bytes), there ...", "the mod
+files differ ..."), and for the mod files each side sends its patch folder's parts (the folders three deep, hashed apart; 'p' control
+messages in chunks) so both name the folders that differ ("the mod folders: different in data/fighter/mario; only here: ..."). (3) A
+GPU call (the ring's or a nested indirect buffer) into a pending display list (0055's live lists of the restore's batch, or 0057's copy
+of one; 0146's pending lists of the last batch) that runs past where that list ended is cut there (run 90's N14B guest: 0xb40 bytes
+into a list of 0xae0, the last packet stale, cut off by 0146's command buffer error); counted, the first 8 logged with 0146's
+where / when and a 0xCAFEBEEF past the end; the 600-frame 0146 line counts them; 0146's checks run after it (the backstop). Latte calls
+GpuIndirectBufferCheck (the size by reference). (4) Two PCs: CEMU_SMASH4_NET_PEER=any (the host): the socket on every interface, the
+peer the first hello's sender (logged); a loopback peer still binds loopback only. CEMU_SMASH4_NET_PADS=remap (default same): each
+side's own pad (Cemu's Controller 1 on both PCs) plays its own port and its stand-in (CEMU_SMASH4_NET_OTHER_PAD, auto: the next pad
+Cemu has a controller on) the other side's; the hellos carry pads=remap, standin, ~standintype and the two-sides-on-one-pad rule is
+replaced by a check that each stand-in is the kind of controller the other side's own is (a refusal names both and says to set both
+controllers to "Wii U Pro Controller"); the descriptor's slots key names which slot each player is in on each side ("P1:host,
+P2:guest"; '?' where a pad is neither: not refused); a replay plays a remapped recording on its host's layout. The descriptor's
+refusal says what must match. The hello's patch list is 0101-0147. Tests: rollback_store_test.cpp (TestResults0147, TestCut0147,
+TestHello0147, TestGame0147: two Cemus refusing another exe and a fighter's file with the folder named; a remapped match, both sides
+on kpad0, the same checksums on both sides, each side's results clearing the other's slot; the slots the wrong way round refused);
+net_mapping_test.cpp (TestFriend0147: the plain refusals, the host on any address, the mod folders); tools/rollback/
+check_gameplay_sites.py (the builder's read and the other reader). cemu/README.md "0147", docs/rollback-phase3.md "Run 91",
+docs/friend-beta-guide.md, cemu/phase3/F1_host.bat, F1_join.bat.
+
+diff --git a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+index c247848e..267e8559 100644
+--- a/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteCommandProcessor.cpp
+@@ -247,7 +247,7 @@ void LatteCP_itIndirectBufferDepr(LatteCMDPtr cmd, uint32 nWords)
+ 		LatteCP_DebugPrintCmdBuffer(MEMPTR<uint32be>(physicalAddress), displayListSize);
+ #endif
+ 
+-	if (sizeInU32s > 0 && Smash4Probe::GpuIndirectBufferOk(physicalAddress, sizeInU32s, 0)) // patch 0146: a bad buffer isn't run
++	if (sizeInU32s > 0 && Smash4Probe::GpuIndirectBufferCheck(physicalAddress, sizeInU32s, 0)) // patch 0146: a bad buffer isn't run; 0147: cut at its pending list's end
+ 	{
+ 		DrawPassContext drawPassCtx;
+ 		uint32be* buf = MEMPTR<uint32be>(physicalAddress).GetPtr();
+@@ -266,7 +266,7 @@ void LatteCP_itIndirectBuffer(LatteCMDPtr cmd, uint32 nWords, DrawPassContext& d
+ 	uint32 physicalAddress = LatteReadCMD();
+ 	uint32 physicalAddressHigh = LatteReadCMD(); // unused
+ 	uint32 sizeInDWords = LatteReadCMD();
+-	if (sizeInDWords > 0 && Smash4Probe::GpuIndirectBufferOk(physicalAddress, sizeInDWords, memory_getVirtualOffsetFromPointer(cmd - 4))) // patch 0146
++	if (sizeInDWords > 0 && Smash4Probe::GpuIndirectBufferCheck(physicalAddress, sizeInDWords, memory_getVirtualOffsetFromPointer(cmd - 4))) // patch 0146; 0147: the size may be cut
+ 	{
+ 		uint32 displayListSize = sizeInDWords * 4;
+ 		uint32be* buf = MEMPTR<uint32be>(physicalAddress).GetPtr();
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 7470f623..187e9361 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -353,9 +353,106 @@ namespace Smash4Net
+ 		return out;
+ 	}
+ 
++	// 0147: the friend kit's plain words for what differs
++	static std::string PadWords(const std::string& pad, const std::string& type)
++	{
++		unsigned dev = 0, f = 0;
++		const bool known = sscanf(type.c_str(), "%u,%u", &dev, &f) >= 1;
++		if (pad.compare(0, 4, "vpad") == 0)
++			return "a Wii U GamePad (" + pad + ")";
++		if (pad.compare(0, 4, "kpad") != 0)
++			return "no controller (" + pad + ")";
++		if (!known || (!dev && !f))
++			return "a Wii U Pro Controller or Wii Remote (" + pad + ")";
++		return std::string(dev == KPAD_DEV_PRO ? "a Wii U Pro Controller" : dev == KPAD_DEV_CLASSIC ? "a Classic Controller" : "a Wii Remote") + " (" + pad + ")";
++	}
++
++	// the patch folder's parts ("name:hash,name:hash,..."): the names that differ, only here, only there
++	static std::string PartsWords(const std::string& mine, const std::string& theirs)
++	{
++		auto parse = [](const std::string& t) {
++			std::map<std::string, std::string> m;
++			size_t at = 0;
++			while (at < t.size())
++			{
++				size_t e = t.find(',', at);
++				if (e == std::string::npos)
++					e = t.size();
++				const std::string item = t.substr(at, e - at);
++				const size_t c = item.rfind(':');
++				if (c != std::string::npos && c > 0)
++					m[item.substr(0, c)] = item.substr(c + 1);
++				at = e + 1;
++			}
++			return m;
++		};
++		const auto a = parse(mine), b = parse(theirs);
++		std::vector<std::string> differ, onlyHere, onlyThere;
++		for (auto& [k, v] : a)
++		{
++			auto it = b.find(k);
++			if (it == b.end())
++				onlyHere.push_back(k);
++			else if (it->second != v)
++				differ.push_back(k);
++		}
++		for (auto& [k, v] : b)
++			if (!a.count(k))
++				onlyThere.push_back(k);
++		auto list = [](const std::vector<std::string>& v) {
++			std::string o;
++			for (size_t i = 0; i < v.size() && i < 12; i++)
++				o += (i ? ", " : "") + v[i];
++			if (v.size() > 12)
++				o += Fmt(" and %u more", (unsigned)(v.size() - 12));
++			return o;
++		};
++		std::string out;
++		if (!differ.empty())
++			out += "different in " + list(differ);
++		if (!onlyHere.empty())
++			out += std::string(out.empty() ? "" : "; ") + "only here: " + list(onlyHere);
++		if (!onlyThere.empty())
++			out += std::string(out.empty() ? "" : "; ") + "only there: " + list(onlyThere);
++		return out;
++	}
++
++	// 0147: CEMU_SMASH4_NET_PADS=remap: each side's own pad plays its own port and its stand-in the other's, so the stand-in has to be
++	// the same kind of controller as the other side's own (the records are that kind's reads)
++	static std::string RemapWords(const std::map<std::string, std::string>& a, const std::map<std::string, std::string>& b)
++	{
++		auto get = [](const std::map<std::string, std::string>& m, const char* k) {
++			auto it = m.find(k);
++			return it == m.end() ? std::string("none") : it->second;
++		};
++		std::string out;
++		auto one = [&](const std::map<std::string, std::string>& own, const std::map<std::string, std::string>& other, const char* ownSide,
++			const char* otherSide) {
++			const std::string pad = get(own, "pad"), stand = get(other, "standin");
++			const std::string padType = get(own, "~padtype"), standType = get(other, "~standintype");
++			unsigned d1 = 0, f1 = 0, d2 = 0, f2 = 0;
++			sscanf(padType.c_str(), "%u,%u", &d1, &f1);
++			sscanf(standType.c_str(), "%u,%u", &d2, &f2);
++			const bool kindDiffers = pad.substr(0, 4) != stand.substr(0, 4) || pad == "none" || stand == "none";
++			// a KPAD's device type: known once it read a sample (0,0: not yet; 0 with a data format: a Wii Remote)
++			const bool devDiffers = !kindDiffers && pad.compare(0, 4, "kpad") == 0 && (d1 || f1) && (d2 || f2) && d1 != d2;
++			if (!kindDiffers && !devDiffers)
++				return;
++			out += std::string(out.empty() ? "" : "; ") + otherSide + "'s stand-in for " + ownSide + "'s player is " + PadWords(stand, standType) +
++				" but " + ownSide + "'s own controller is " + PadWords(pad, padType);
++		};
++		one(a, b, "this side", "the other side");
++		one(b, a, "the other side", "this side");
++		if (!out.empty())
++			out = "the controllers don't match (" + out + "): on both PCs, Controller 1 (your own controller) and Controller 2 (the "
++				"keyboard stand-in for the other player) must both be \"Wii U Pro Controller\" in Cemu's input settings";
++		return out;
++	}
++
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip)
+ 	{
+ 		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
++		const bool remap = a.count("pads") && b.count("pads") && a.at("pads") == "remap" && b.at("pads") == "remap";
+ 		std::vector<std::string> keys;
+ 		for (auto& [k, v] : a)
+ 			keys.push_back(k);
+@@ -371,22 +468,65 @@ namespace Smash4Net
+ 			const auto ia = a.find(k), ib = b.find(k);
+ 			const std::string va = ia == a.end() ? "(none)" : ia->second, vb = ib == b.end() ? "(none)" : ib->second;
+ 			std::string why;
+-			if (k == "role")
++			std::string plain;                         // 0147: a whole sentence, without the key's name
++			if (k == "standin" || k == "~standintype" || (remap && k == "~padtype"))
++				continue;                              // 0147: in "files" / the pads' check below
++			if (k == "exe")
++			{
++				// 0147: the RPX Cemu loaded: its SHA-1's first 8 hex digits (the modpack's exe names), size, Cemu's own hash, the probe's hash
++				if (va != vb)
++				{
++					auto words = [](const std::string& v) {
++						unsigned long long size = 0;
++						char h[16] = {};
++						if (sscanf(v.c_str(), "%8[0-9a-fA-F]:%llu", h, &size) == 2)
++							return Fmt("%s (%llu bytes)", h, size);
++						return v;
++					};
++					plain = "the game's exe differs: here " + words(va) + ", there " + words(vb) + " (both sides need the same exe: the modpack's)";
++				}
++			}
++			else if (k == "files" && va != vb)
++			{
++				plain = "the mod files differ (the update's content/patch folder: here " + va + ", there " + vb + "; both sides need the same "
++					"modpack installed)";
++			}
++			else if (k == "code" && va != vb)
++				plain = "the game's code folder differs (its other files than the exe: here " + va + ", there " + vb + ")";
++			else if (k == "slots")
++			{
++				// 0147: which slot each side's player is in (the descriptor; '?' where a side couldn't tell: not refused)
++				if (va != vb && va.find('?') == std::string::npos && vb.find('?') == std::string::npos)
++					plain = "the players are in different slots (here " + va + ", there " + vb + "): on both PCs the host's fighter goes in "
++						"P1 and the guest's in P2";
++			}
++			else if (k == "pads")
++			{
++				if (va != vb)
++					plain = "the two sides map their controllers differently (CEMU_SMASH4_NET_PADS: here " + va + ", there " + vb + "): use the same bats on both PCs";
++			}
++			else if (k == "role")
+ 			{
+ 				if (va == vb)
+ 					why = "both sides are " + va + " (one hosts, the other joins)";
+ 			}
+ 			else if (k == "pad")
+ 			{
+-				if (va == vb && va != "none")
++				if (!remap && va == vb && va != "none")
+ 					why = "both sides play on " + va + " (the two players need two different pads: set CEMU_SMASH4_NET_LOCAL_PAD on one side)";
+ 			}
+ 			else if (va != vb)
+ 				why = "here " + va + ", there " + vb;
+-			if (why.empty())
++			if (why.empty() && plain.empty())
+ 				continue;
+ 			std::string& to = k[0] == '~' ? info : out;
+-			to += (to.empty() ? "" : "; ") + (k[0] == '~' ? k.substr(1) : k) + ": " + why;
++			to += (to.empty() ? "" : "; ") + (!plain.empty() ? plain : (k[0] == '~' ? k.substr(1) : k) + ": " + why);
++		}
++		if (remap && std::find(skip.begin(), skip.end(), "pad") == skip.end())
++		{
++			const std::string w = RemapWords(a, b);
++			if (!w.empty())
++				out += (out.empty() ? "" : "; ") + w;
+ 		}
+ 		if (!out.empty() && !info.empty())
+ 			out += " (also: " + info + ")";
+@@ -619,6 +759,8 @@ namespace Smash4Net
+ 		SockT sock = BAD_SOCK;
+ 		sockaddr_in peer{};
+ 		std::string peerText;
++		bool learn = false, learned = false;          // 0147: CEMU_SMASH4_NET_PEER=any: the peer is the first hello's sender
++		uint16_t localPort = 0;
+ 		bool wsa = false;
+ 		LinkStats st;
+ 		// the simulated link: datagrams waiting for their time (a thread sends them)
+@@ -631,6 +773,11 @@ namespace Smash4Net
+ 		std::thread sender;
+ 		// the agreement
+ 		std::string hello, desc, peerHello, peerDesc, refused, peerRefused;
++		// 0147: the patch folder's parts ("name:hash,..."), sent in chunks ('p') with a refusal; the other side's as they come
++		std::string parts;
++		std::vector<std::string> peerChunks;
++		size_t peerChunksGot = 0;
++		std::string peerParts;
+ 		bool helloAcked = false, descAcked = false, peerHelloOk = false, peerDescOk = false;
+ 		uint64_t helloSent = 0, descSent = 0;
+ 		std::chrono::steady_clock::time_point lastHello{}, lastDesc{};
+@@ -651,6 +798,8 @@ namespace Smash4Net
+ 
+ 		void RawSend(const uint8_t* d, size_t n)
+ 		{
++			if (learn && !learned)
++				return;                                // 0147: no peer yet
+ 			sendto(sock, (const char*)d, (int)n, 0, (const sockaddr*)&peer, sizeof(peer));
+ 		}
+ 
+@@ -731,6 +880,29 @@ namespace Smash4Net
+ 			}
+ 		}
+ 
++		// 0147: this side's patch parts in chunks of at most 900 bytes (each a whole "name:hash" item; a lost one: no detail)
++		void SendParts()
++		{
++			if (parts.empty())
++				return;
++			std::vector<std::string> chunks;
++			size_t at = 0;
++			while (at < parts.size() && chunks.size() < 256)
++			{
++				size_t end = std::min(parts.size(), at + 900);
++				if (end < parts.size())
++				{
++					const size_t c = parts.rfind(',', end);
++					if (c != std::string::npos && c > at)
++						end = c + 1;
++				}
++				chunks.push_back(parts.substr(at, end - at));
++				at = end;
++			}
++			for (size_t i = 0; i < chunks.size(); i++)
++				Control('p', Fmt("%u/%u ", (unsigned)i, (unsigned)chunks.size()) + chunks[i]);
++		}
++
+ 		void Control(char type, const std::string& text)
+ 		{
+ 			std::vector<uint8_t> d(CTL_MAGIC, CTL_MAGIC + 4);
+@@ -792,8 +964,11 @@ namespace Smash4Net
+ 				const std::string diff = Compare(ours, text);
+ 				if (!diff.empty())
+ 				{
++					if (isHello)
++						SendParts();                   // 0147: the other side names the mod folders that differ
+ 					if (refused.empty())
+-						refused = std::string(isHello ? "the builds or setups differ: " : "the matches differ: ") + diff;
++						refused = std::string(isHello ? "the builds or setups differ: " : "the matches differ (0147: on both PCs the same stage and rules, "
++							"the host's fighter in P1 and the guest's in P2, the same fighters and colours): ") + diff;
+ 					Control('X', refused);
+ 					return;
+ 				}
+@@ -810,7 +985,33 @@ namespace Smash4Net
+ 			case 'X':
+ 				if (peerRefused.empty())
+ 					peerRefused = text;
++				SendParts();                           // 0147
+ 				break;
++			case 'p':
++			{
++				// 0147: "index/count text": a chunk of the other side's patch parts
++				unsigned idx = 0, cnt = 0;
++				int used = 0;
++				if (sscanf(text.c_str(), "%u/%u %n", &idx, &cnt, &used) >= 2 && cnt && cnt <= 256 && idx < cnt && used > 0)
++				{
++					if (peerChunks.size() != cnt)
++					{
++						peerChunks.assign(cnt, std::string());
++						peerChunksGot = 0;
++					}
++					if (peerChunks[idx].empty())
++					{
++						peerChunks[idx] = text.substr((size_t)used) + "\x01";
++						if (++peerChunksGot == cnt)
++						{
++							peerParts.clear();
++							for (auto& c : peerChunks)
++								peerParts += c.substr(0, c.size() - 1);
++						}
++					}
++				}
++				break;
++			}
+ 			default:
+ 				break;
+ 			}
+@@ -832,7 +1033,17 @@ namespace Smash4Net
+ 						break;
+ 					continue;                          // (Windows: an ICMP "port unreachable" from an earlier send)
+ 				}
+-				if (from.sin_addr.s_addr != peer.sin_addr.s_addr || from.sin_port != peer.sin_port)
++				if (learn && !learned && got >= 5 && memcmp(buf, CTL_MAGIC, 4) == 0 && buf[4] == 'H')
++				{
++					// 0147: the first hello from anywhere: its sender is the other side from now on (no other address is answered)
++					peer = from;
++					char ip[64] = {};
++					inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
++					peerText = Fmt("%s:%u", ip, (unsigned)ntohs(from.sin_port));
++					learned = true;
++					lastHello = {};
++				}
++				if (from.sin_addr.s_addr != peer.sin_addr.s_addr || from.sin_port != peer.sin_port || (learn && !learned))
+ 				{
+ 					st.strangers++;
+ 					continue;
+@@ -878,6 +1089,12 @@ namespace Smash4Net
+ 	Link::Link() : m(std::make_unique<Impl>()) {}
+ 	Link::~Link() { Close(); }
+ 
++	bool IsAnyPeer(const std::string& peer)
++	{
++		const std::string h = peer.substr(0, peer.find(':'));
++		return h.empty() || h == "any" || h == "ANY" || h == "Any" || h == "0.0.0.0";
++	}
++
+ 	bool Link::Open(uint16_t localPort, const std::string& peer, const SimLink& sim, uint32_t simSeed, std::string& error)
+ 	{
+ 		Close();
+@@ -890,26 +1107,39 @@ namespace Smash4Net
+ 		}
+ 		m->wsa = true;
+ #endif
++		m->learn = m->learned = false;
++		m->localPort = localPort;
++		const bool learn = IsAnyPeer(peer);
+ 		const size_t colon = peer.rfind(':');
+-		if (colon == std::string::npos || colon == 0)
++		if (!learn && (colon == std::string::npos || colon == 0))
+ 		{
+ 			error = "the peer \"" + peer + "\" isn't ip:port";
+ 			return false;
+ 		}
+-		const std::string host = peer.substr(0, colon), port = peer.substr(colon + 1);
+-		addrinfo hints{}, *res = nullptr;
+-		hints.ai_family = AF_INET;
+-		hints.ai_socktype = SOCK_DGRAM;
+-		if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0 || !res)
++		if (learn)
+ 		{
+-			error = "the peer \"" + peer + "\" doesn't resolve (an IPv4 address and a port)";
+-			return false;
++			// 0147: the host with no peer given (CEMU_SMASH4_NET_PEER=any): every interface, the peer from the first hello
++			m->learn = true;
++			m->peer = sockaddr_in{};
++			m->peerText = Fmt("any address (UDP port %u: the first hello that comes)", (unsigned)localPort);
++		}
++		else
++		{
++			const std::string host = peer.substr(0, colon), port = peer.substr(colon + 1);
++			addrinfo hints{}, *res = nullptr;
++			hints.ai_family = AF_INET;
++			hints.ai_socktype = SOCK_DGRAM;
++			if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0 || !res)
++			{
++				error = "the peer \"" + peer + "\" doesn't resolve (an IPv4 address and a port)";
++				return false;
++			}
++			memcpy(&m->peer, res->ai_addr, sizeof(sockaddr_in));
++			freeaddrinfo(res);
++			char ip[64] = {};
++			inet_ntop(AF_INET, &m->peer.sin_addr, ip, sizeof(ip));
++			m->peerText = Fmt("%s:%u", ip, (unsigned)ntohs(m->peer.sin_port));
+ 		}
+-		memcpy(&m->peer, res->ai_addr, sizeof(sockaddr_in));
+-		freeaddrinfo(res);
+-		char ip[64] = {};
+-		inet_ntop(AF_INET, &m->peer.sin_addr, ip, sizeof(ip));
+-		m->peerText = Fmt("%s:%u", ip, (unsigned)ntohs(m->peer.sin_port));
+ 		m->sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+ 		if (m->sock == BAD_SOCK)
+ 		{
+@@ -920,7 +1150,7 @@ namespace Smash4Net
+ 		me.sin_family = AF_INET;
+ 		me.sin_port = htons(localPort);
+ 		// a loopback peer: bound to loopback only (no firewall prompt); else every interface
+-		const bool loop = (ntohl(m->peer.sin_addr.s_addr) >> 24) == 127;
++		const bool loop = !learn && (ntohl(m->peer.sin_addr.s_addr) >> 24) == 127;
+ 		me.sin_addr.s_addr = htonl(loop ? INADDR_LOOPBACK : INADDR_ANY);
+ 		if (bind(m->sock, (const sockaddr*)&me, sizeof(me)) != 0)
+ 		{
+@@ -964,6 +1194,12 @@ namespace Smash4Net
+ 	bool Link::IsOpen() const { return m->sock != BAD_SOCK; }
+ 	const std::string& Link::PeerAddr() const { return m->peerText; }
+ 
++	void Link::SetParts(const std::string& parts) { m->parts = parts; }
++	std::string Link::PartsDetail() const
++	{
++		return m->parts.empty() || m->peerParts.empty() ? std::string() : PartsWords(m->parts, m->peerParts);
++	}
++
+ 	void Link::SetTexts(const std::string& hello, const std::string& descriptor)
+ 	{
+ 		m->hello = hello;
+@@ -994,8 +1230,13 @@ namespace Smash4Net
+ 	std::string Link::PeerRefused() const { return m->peerRefused; }
+ 	const std::string& Link::PeerHello() const { return m->peerHello; }
+ 
++	bool Link::PeerLearned() const { return m->learn && m->learned; }
++
+ 	std::string Link::Progress() const
+ 	{
++		if (m->learn && !m->learned)
++			return Fmt("nothing from the other side yet (waiting on UDP port %u for its hello from any address: has the other player started "
++				"F1_join.bat with this PC's address, and is Cemu allowed through Windows Firewall?)", (unsigned)m->localPort);
+ 		if (m->peerHello.empty())
+ 			return Fmt("nothing from %s yet (the hello sent %llu times): is the other Cemu running, in a match, with the right ports?", m->peerText.c_str(),
+ 				(unsigned long long)m->helloSent);
+@@ -1860,6 +2101,7 @@ namespace Smash4Net
+ 				return false;
+ 			}
+ 			m_link->SetTexts(cfg.hello, cfg.descriptor);
++			m_link->SetParts(cfg.parts);              // 0147
+ 			m_agreeing = true;
+ 			m_active = true;
+ 			return true;
+@@ -1883,7 +2125,8 @@ namespace Smash4Net
+ 			}
+ 			// 0130: the build's own keys (the patch list, the compile time) apart: with replayAnyBuild they're let through (logged),
+ 			// everything else still has to agree
+-			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late", "countdown" };   // 0145: countdown
++			std::vector<std::string> skip = { "role", "pad", "padtype", "~delay", "~sim", "~pace", "~local", "late", "countdown",   // 0145: countdown
++				"pads", "standin" };                   // 0147: the recording's controller mapping (the replay plays its ports on its own pads)
+ 			const std::string bd = Compare(OnlyKeys(cfg.hello, ReplayBuildKeys()), OnlyKeys(m_hello[0], ReplayBuildKeys()));
+ 			const std::string hd = Compare(cfg.hello, m_hello[0], skip);
+ 			skip.insert(skip.end(), ReplayBuildKeys().begin(), ReplayBuildKeys().end());
+@@ -1939,17 +2182,31 @@ namespace Smash4Net
+ 	{
+ 		const auto t0 = std::chrono::steady_clock::now();
+ 		auto lastLog = t0, lastWait = t0;
++		bool learnedLogged = false;
+ 		while (true)
+ 		{
+ 			m_link->Pump();
+-			if (!m_link->Refused().empty())
++			if (!learnedLogged && m_link->PeerLearned())
+ 			{
+-				End("this side refused the other's: " + m_link->Refused());
+-				return Result::Ended;
++				learnedLogged = true;                  // 0147
++				m_game->Log("[net] 0147: the other side's hello came from " + m_link->PeerAddr() + ": the other side from now on (CEMU_SMASH4_NET_PEER=any)");
+ 			}
+-			if (!m_link->PeerRefused().empty())
++			if (!m_link->Refused().empty() || !m_link->PeerRefused().empty())
+ 			{
+-				End("the other side refused this one's: " + m_link->PeerRefused());
++				// 0147: when the mod files differ, the other side's folders (a second at most) name which
++				const std::string why = !m_link->Refused().empty() ? "this side refused the other's: " + m_link->Refused() :
++					"the other side refused this one's: " + m_link->PeerRefused();
++				std::string detail;
++				if (why.find("the mod files differ") != std::string::npos && !m_cfg.parts.empty())
++				{
++					const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
++					while ((detail = m_link->PartsDetail()).empty() && std::chrono::steady_clock::now() < until)
++					{
++						std::this_thread::sleep_for(std::chrono::milliseconds(5));
++						m_link->Pump();
++					}
++				}
++				End(why + (detail.empty() ? std::string() : "; the mod folders: " + detail));
+ 				return Result::Ended;
+ 			}
+ 			if (m_link->Agreed())
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 60b7a3ae..2fcf3487 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -111,6 +111,7 @@ namespace Smash4Net
+ 		double frameMs = 1000.0 / 60.0; // a frame's time (the pacing's unit)
+ 		std::string hello;              // this side's hello: "key=value" lines (Compare's rules)
+ 		std::string descriptor;         // the match at the first simulation frame: "key=value" lines
++		std::string parts;              // 0147: the mod folders' hashes ("name:hash,...": a refusal for "files" names those that differ)
+ 		std::string recordPath;         // Host / Join: the recording (written when the session ends); empty: none
+ 		std::vector<uint8_t> replay;    // Replay: the recording played back
+ 		// 0129 (run 71's N3): a Replay that mispredicts. The ports in replayPredict (bit 0 port 1, bit 1 port 2) get their records
+@@ -201,7 +202,12 @@ namespace Smash4Net
+ 	// two "key=value" texts: "" when they agree, else every key that differs ("key: here X, there Y; ..."). Keys starting with
+ 	// '~' are information (shown when they differ, never refused); "role" must differ; "pad" must differ unless one is "none";
+ 	// keys in `skip` aren't compared
++	// 0147: plain words for the friend kit: "exe" (the game's exe differs: here H (N bytes), there ...), "files" with "~patchparts" (the
++	// mod files differ: the content/patch folders that differ, only here, only there), "code", "slots" (the descriptor's: a '?' on either
++	// side isn't refused), "pads" (CEMU_SMASH4_NET_PADS); with "pads=remap" on both sides "pad" may be the same, and each side's
++	// "standin" has to be the other side's "pad"'s kind of controller ("~standintype" / "~padtype": a KPAD's device type)
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip = {});
++	bool IsAnyPeer(const std::string& peer);   // 0147: "any", "0.0.0.0", "" (with or without a port): the host learns its peer
+ 	// 0129: a checksum log's corrections (its "KB session P p0 begin" lines: the rollback at frame P's boundary back to save point
+ 	// p0, re-running p0 .. P - 1) as Config::replaySchedule pairs (L, r) = (P - f0, p0 - f0) for a session whose frame 0 is battle frame
+ 	// f0: the first session the log has KB lines of (`session` set to it; 0: none)
+@@ -390,9 +396,16 @@ namespace Smash4Net
+ 		void Close();
+ 		bool IsOpen() const;
+ 		const std::string& PeerAddr() const;        // the peer as "a.b.c.d:port" (GekkoNet's remote address)
++		// 0147: a peer "any" (CEMU_SMASH4_NET_PEER=any, the friend kit's host): bound to every interface, the peer is the first hello's
++		// sender (nothing is sent before it; datagrams from other addresses are dropped after it, as before)
++		bool PeerLearned() const;
+ 		// the agreement: this side's texts (the descriptor may come later); Pump receives (control messages answered, GekkoNet's
+ 		// datagrams queued) and resends what isn't acknowledged (every 100 ms)
+ 		void SetTexts(const std::string& hello, const std::string& descriptor);
++		// 0147: this side's mod folders ("name:hash,..."): sent in chunks with a refusal; PartsDetail: the folders that differ, only
++		// here, only there, once the other side's came (empty before)
++		void SetParts(const std::string& parts);
++		std::string PartsDetail() const;
+ 		void Pump();
+ 		bool Agreed() const;
+ 		std::string Refused() const;                // why this side refused (empty: it didn't)
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index a30b160e..3f936251 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -35,6 +35,7 @@
+ #include <mutex>
+ #include <set>
+ #include <deque>                                     // patch 0054
++#include <condition_variable>                        // patch 0147: the hello's hashes' thread
+ #include <shared_mutex>                              // patch 0146: the display lists noted for the GPU's indirect buffers
+ #include <vector>
+ 
+@@ -65,6 +66,7 @@
+ 
+ uint32 coreinit_allocFromSysArea(uint32 size, uint32 alignment); // patch 0055: the redirected lists' scratch buffer
+ extern MPTR sysAreaAllocatorOffset;                              // patch 0058: the room left in Cemu's area
++extern std::string _pathToExecutable;                            // patch 0147: the RPX Cemu loaded (CafeSystem.cpp)
+ 
+ namespace coreinit
+ {
+@@ -127,6 +129,8 @@ namespace Smash4Probe
+ 	static bool RbNetVirtualOn();                                                   // 0127
+ 	static void RbNetLateRead();                                                    // 0143
+ 	static void RbNetVirtualPad(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr, bool rerun);
++	static bool RbRresUnplugRead(PPCInterpreter_t* hCPU, uint32 kind, uint32 addr);  // 0147
++	static void RbRresBattleStart();                                                // 0147
+ 
+ 	// one lock for every Log (0011: 0009's was a static inside the template, so one per argument list, not one in all)
+ 	static std::recursive_mutex& LogMutex()
+@@ -1681,6 +1685,8 @@ namespace Smash4Probe
+ 	{
+ 		if (!s_session)
+ 		{
++			if (RbRresUnplugRead(hCPU, kind, kind == 0 ? hCPU->gpr[31] + 0x10 : kind == 1 ? hCPU->gpr[30] : 0))
++				return;                               // 0147: the other side's pad at the results screen, read as unplugged (the fallback)
+ 			MtPad(hCPU, kind);                        // 0064: the menus' reads (the menu tape)
+ 			return;
+ 		}
+@@ -16067,12 +16073,86 @@ namespace Smash4Probe
+ 		return 0;
+ 	}
+ 
++	// 0147 (run 90's N14B guest: a call 0x60 bytes past the end of a list pending in the batch, its last packet stale, cut off by
++	// 0146's command buffer error): a call into a pending list (0055's live lists of the restore's batch, 0146's pending lists of the
++	// last batch; or 0057's copy of one) that runs past where that list last ended is cut there; counted, the first 8 logged
++	static std::atomic<uint64> s_ibCut{ 0 }, s_ibCutWords{ 0 }, s_ibCutBeef{ 0 }, s_ibCutUnsure{ 0 };
++	static std::atomic<uint32> s_ibCutLogged{ 0 };
++	static void RbIbCut(uint32 addr, uint32& words, uint32 packet)
++	{
++		const uint64 end = (uint64)addr + (uint64)words * 4;
++		uint32 at = 0, n = 0;
++		uint64 frame = 0;
++		const char* what = nullptr;
++		{
++			std::unique_lock _l(s_rbDkMutex, std::try_to_lock);
++			if (!_l.owns_lock())
++			{
++				if (s_rbMkLateAny.load(std::memory_order_relaxed))
++					s_ibCutUnsure.fetch_add(1, std::memory_order_relaxed);   // the lists are being changed: run as handed
++				return;
++			}
++			auto in = [&](uint32 a, uint32 len) { return len && addr >= a && addr - a < len && end > (uint64)a + len; };
++			for (auto& r : s_rbDrPend)
++			{
++				if (in(r.a, r.n))
++				{
++					at = r.a, n = r.n, frame = r.frame, what = "a live list pending in the batch";
++					break;
++				}
++				if (r.copy && in(r.copy, r.n))
++				{
++					at = r.copy, n = r.n, frame = r.frame, what = "the copy of a live list pending in the batch";
++					break;
++				}
++			}
++			if (!what)
++				for (auto& l : s_rbMkLate)
++					if (in(l.a, l.n))
++					{
++						at = l.a, n = l.n, frame = l.frame, what = "a list pending in the last batch";
++						break;
++					}
++		}
++		if (!what)
++			return;
++		const uint32 was = words;
++		words = (uint32)(((uint64)at + n - addr) / 4);
++		s_ibCut.fetch_add(1, std::memory_order_relaxed);
++		s_ibCutWords.fetch_add(was - words, std::memory_order_relaxed);
++		s_ibLastFrame.store(s_frame, std::memory_order_relaxed);
++		uint32 beef = ~0u;
++		for (uint64 a = (uint64)addr + (uint64)words * 4; a + 4 <= end && a - addr < RB_IB_MAX; a += 4)
++			if (memory_isAddressRangeAccessible((uint32)a, 4) && memory_readU32((uint32)a) == 0xCAFEBEEF)
++			{
++				beef = (uint32)(a - addr);
++				break;
++			}
++		if (beef != ~0u)
++			s_ibCutBeef.fetch_add(1, std::memory_order_relaxed);
++		if (s_ibCutLogged.fetch_add(1) < 8)
++			Log("[rb] 0147: a GPU call into {} cut at that list's end: 0x{:08x} for 0x{:x} words -> 0x{:x} (the list 0x{:08x}+0x{:x} of frame {}){}; the packet "
++				"{}; the buffer {}; {}", what, addr, was, words, at, n, frame, beef != ~0u ? fmt::format("; 0xCAFEBEEF past its end at +0x{:x}", beef) :
++				std::string(), packet ? fmt::format("at 0x{:08x}", packet) : std::string("in the command ring"), RbIbWhere(addr), RbIbWhen());
++	}
++
+ 	bool GpuIndirectBufferOk(uint32 addr, uint32 words, uint32 packet)
++	{
++		return GpuIndirectBufferCheck(addr, words, packet);
++	}
++
++	bool GpuIndirectBufferCheck(uint32 addr, uint32& words, uint32 packet)
+ 	{
+ 		const int mode = s_ibMode.load(std::memory_order_relaxed);
+ 		if (mode == RB_IB_OFF || !s_active)
+ 			return true;
+ 		s_ibChecked.fetch_add(1, std::memory_order_relaxed);
++		if (mode == RB_IB_ON && words <= RB_IB_MAX / 4)
++		{
++			RbIbCut(addr, words, packet);              // 0147
++			if (!words)
++				return false;
++		}
+ 		bool known = false;
+ 		const int why = RbIbCheck(addr, words, known);
+ 		if (!why)
+@@ -16221,6 +16301,8 @@ namespace Smash4Probe
+ 			s_rbMkLateAny = false;
+ 		}
+ 		s_ibChecked = s_ibUnknown = s_ibRefused = s_ibRun = s_ibDropped = s_ibErrors = s_ibOverruns = s_ibBadRegs = 0;
++		s_ibCut = s_ibCutWords = s_ibCutBeef = s_ibCutUnsure = 0;   // 0147
++		s_ibCutLogged = 0;
+ 		for (auto& w : s_ibWhy)
+ 			w = 0;
+ 		s_gsFailed = false;
+@@ -16234,11 +16316,13 @@ namespace Smash4Probe
+ 			"over a pending list {} (not written {}); calls into the last batch's pending lists after it {} (handing the GPU placeholder words {}); "
+ 			"the GPU's indirect buffers (CEMU_SMASH4_GPU_IB_GUARD={}): checked {}, in no list or region known {}, not run {} (over 32 MiB {}, not "
+ 			"readable {}, past their list {}, past their region {}), run past their list {}; command buffer errors {} (packets past their buffer {}, "
+-			"registers past Latte's {}); lists noted {}, dropped by a call past them {}; the GPU {}", when, s_sessionIndex, s_frame, RB_MK_SITE,
++			"registers past Latte's {}); 0147: calls cut at their pending list's end {} ({} words, 0xCAFEBEEF past the end in {}; not looked at while the "
++			"lists changed {}); lists noted {}, dropped by a call past them {}; the GPU {}", when, s_sessionIndex, s_frame, RB_MK_SITE,
+ 			s_rbMkMode == RB_MK_ON ? "on" : s_rbMkMode == RB_MK_COUNT ? "count" : "off", s_rbMkHooked || s_rbMkMode == RB_MK_OFF ? "" : ", NOT hooked",
+ 			s_rbMkLive.load(), s_rbMkRerun.load(), s_rbMkOverPend.load(), s_rbMkSkipped.load(), s_rbMkLateCalls.load(), s_rbMkLateBeef.load(),
+ 			std::array<const char*, 3>{ "off", "log", "on" }[s_ibMode.load()], s_ibChecked.load(), s_ibUnknown.load(), s_ibRefused.load(), s_ibWhy[1].load(),
+ 			s_ibWhy[2].load(), s_ibWhy[3].load(), s_ibWhy[4].load(), s_ibRun.load(), s_ibErrors.load(), s_ibOverruns.load(), s_ibBadRegs.load(),
++			s_ibCut.load(), s_ibCutWords.load(), s_ibCutBeef.load(), s_ibCutUnsure.load(),
+ 			[] { std::shared_lock _l(s_ibMutex); return s_ibLists.size(); }(), s_ibDropped.load(), s_gsFailed.load() ? "STOPPED: " + RbGsText() :
+ 			s_gsStallMs ? fmt::format("waited for in 100 ms slices (stopped after {} ms without progress)", s_gsStallMs) :
+ 			std::string("waited for as Cemu does (CEMU_SMASH4_RB_GPU_STALL_MS=0)"));
+@@ -17262,6 +17346,24 @@ namespace Smash4Probe
+ 	static Smash4Net::PadId s_netLocal;               // this side's pad (CEMU_SMASH4_NET_LOCAL_PAD, else chosen at the barrier)
+ 	static bool s_netLocalAuto = true, s_netLocalTape = false;
+ 	static uint8 s_netLocalDev = 0, s_netLocalFmt = 0;
++	// 0147: CEMU_SMASH4_NET_PADS=remap (the friend kit's two PCs: each side's own controller is Cemu's Controller 1 on both): this
++	// side's pad plays its own port, its stand-in (CEMU_SMASH4_NET_OTHER_PAD, auto: the next pad Cemu has a controller on) the other
++	// side's; both sides' hellos say so (pads=remap, standin=, ~standintype=) and the descriptor names which slot each player is in
++	static bool s_netRemap = false;
++	static Smash4Net::PadId s_netStandin;
++	static bool s_netStandinAuto = true;
++	static uint8 s_netStandinDev = 0, s_netStandinFmt = 0;
++	// 0147: the results screen (CEMU_SMASH4_NET_RESULTS): each side confirms only for its own player
++	enum { RB_RRES_OFF = 0, RB_RRES_AUTO = 1, RB_RRES_UNPLUG = 2 };
++	static int s_rresMode = RB_RRES_AUTO;
++	static bool s_rresHooked = false;
++	static uint8 s_rresPending = 0;                   // the slots whose bit the builder's read clears
++	static uint8 s_rresCleared = 0;                   // the slots cleared (looked at again at the next battle's start)
++	static Smash4Net::PadId s_rresRemote;             // the other side's pad here (the fallback reads it as unplugged)
++	static sint64 s_rresEndNs = 0, s_rresUnplugUntil = 0;
++	static bool s_rresUnplugArmed = false;            // the fallback starts at the builder's read (5 s from it)
++	static uint64 s_rresUnplugReads = 0;
++	static uint32 s_rresPanelLogged = 0;
+ 	static uint8 s_netLiveRec[Smash4Net::PAD_RECORD_SIZE];
+ 	static bool s_netLiveRecOk = false;
+ 	static std::map<uint32, uint32> s_netReadPad;     // a read's index in its frame -> its pad (kind << 8 | channel), learned live
+@@ -17275,7 +17377,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0146";
++	static std::string s_netHelloPatches = "0101-0147";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -17323,6 +17425,10 @@ namespace Smash4Probe
+ 			s_netLocal = Smash4Net::PadId();
+ 			s_netLocalDev = s_netLocalFmt = 0;
+ 		}
++		if (s_netStandinAuto)
++			s_netStandin = Smash4Net::PadId();
++		s_netStandinDev = s_netStandinFmt = 0;
++		RbRresBattleStart();                          // 0147
+ 	}
+ 
+ 	static uint32 PadKey(const Smash4Net::PadId& p) { return (uint32)p.kind << 8 | p.channel; }
+@@ -17399,6 +17505,11 @@ namespace Smash4Probe
+ 			}
+ 			RbNetLateRead();                          // 0143: the record added now (it lands at this frame + the delay)
+ 		}
++		if (!rerun && s_netRemap && id == s_netStandin && kind == 1 && rawRet > 0)
++		{
++			s_netStandinDev = buf[0x5C];              // 0147: the stand-in's device type (the hello's ~standintype)
++			s_netStandinFmt = buf[0x5F];
++		}
+ 		// the frame's record for this pad
+ 		const uint8* rec = nullptr;
+ 		int port = -1;
+@@ -17635,11 +17746,102 @@ namespace Smash4Probe
+ 		if (!s_netLocal.kind && how.empty())
+ 			how = "no controller in Cemu";
+ 		Log("[net] this side's pad: {} ({})", s_netLocal.Name(), how);
++		if (s_netRemap)
++		{
++			// 0147: the stand-in for the other side's player: CEMU_SMASH4_NET_OTHER_PAD, else the first other pad Cemu has a controller on
++			std::string sh = "CEMU_SMASH4_NET_OTHER_PAD";
++			if (s_netStandinAuto)
++			{
++				s_netStandin = Smash4Net::PadId();
++				for (uint32 k : s_netConnected)
++					if (k != PadKey(s_netLocal))
++					{
++						s_netStandin = PadOfKey(k);
++						break;
++					}
++				sh = s_netStandin.kind ? "the next pad Cemu has a controller on" : "no other controller in Cemu: set Controller 2 in Cemu's input settings";
++			}
++			Log("[net] 0147: the other side's player plays here on {} (the stand-in: {}); this side's own on {} (CEMU_SMASH4_NET_PADS=remap)",
++				s_netStandin.Name(), sh, s_netLocal.Name());
++		}
++	}
++
++	// 0147: the game's pad index for a pad (PLAYERINFO +9; docs/room-design.md 1.4: the GamePad 0, KPAD channel N 2 + N); -1: none
++	static int RbPadIndex(const Smash4Net::PadId& p)
++	{
++		return p.kind == Smash4Net::PAD_VPAD ? 0 : p.kind == Smash4Net::PAD_KPAD ? 2 + (int)p.channel : -1;
++	}
++	constexpr uint32 RB_PLAYERINFO = 0x10472888, RB_PLAYERINFO_STRIDE = 0x3A0;
++
++	// the hashes the hello compares (0147: run 90's hello read /vol/code, which Cemu doesn't mount: 0 files, the exe never compared; and
++	// its 10611 patch files took 41.6 s at the battle's first frame). Now, in a thread started with the game (RbNetHashStart), once per
++	// Cemu run:
++	//  - exe: the RPX Cemu loaded (_pathToExecutable: the base's, the update's or a graphic pack's code replacement, whichever Cemu ran):
++	//    the first 8 hex digits of its SHA-1 (what the modpack's exes are named by: be400445), its size, Cemu's own hash of it (its log's
++	//    "RPX hash (updated)") and the probe's hash;
++	//  - code: the rest of the code folder Cemu mounted (/internal/current_title/code/: the RPLs, the xml files);
++	//  - files: the update's content/patch folder (the modpack's files, and a graphic pack's content replacement there): every path and
++	//    size, the bytes of every file up to 1 MiB, the first and last 64 KiB of bigger ones; its parts (the folders three deep, e.g.
++	//    data/fighter/mario) hashed apart, sent with a refusal so it names the folders that differ;
++	//  - ~content: the rest of /vol/content (the base game's files: path and size; information: another region's dump differs there).
++	// The hello waits for the thread at the barrier (logged) if it hasn't finished.
++	constexpr uint64 RB_HASH_SMALL = 1ull << 20, RB_HASH_EDGE = 64ull << 10;
++	// SHA-1 (FIPS 180-1): the exe's id as the modpack names its exes (the first 8 hex digits of the RPX's SHA-1, e.g. be400445)
++	static std::string RbSha1Hex(const uint8* p, size_t n)
++	{
++		uint32 h[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
++		auto rol = [](uint32 x, int k) { return (x << k) | (x >> (32 - k)); };
++		auto block = [&](const uint8* b) {
++			uint32 w[80];
++			for (int i = 0; i < 16; i++)
++				w[i] = ((uint32)b[i * 4] << 24) | ((uint32)b[i * 4 + 1] << 16) | ((uint32)b[i * 4 + 2] << 8) | b[i * 4 + 3];
++			for (int i = 16; i < 80; i++)
++				w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
++			uint32 a = h[0], bb = h[1], c = h[2], d = h[3], e = h[4];
++			for (int i = 0; i < 80; i++)
++			{
++				uint32 f, k;
++				if (i < 20) { f = (bb & c) | (~bb & d); k = 0x5A827999; }
++				else if (i < 40) { f = bb ^ c ^ d; k = 0x6ED9EBA1; }
++				else if (i < 60) { f = (bb & c) | (bb & d) | (c & d); k = 0x8F1BBCDC; }
++				else { f = bb ^ c ^ d; k = 0xCA62C1D6; }
++				const uint32 t = rol(a, 5) + f + e + k + w[i];
++				e = d; d = c; c = rol(bb, 30); bb = a; a = t;
++			}
++			h[0] += a; h[1] += bb; h[2] += c; h[3] += d; h[4] += e;
++		};
++		size_t i = 0;
++		for (; i + 64 <= n; i += 64)
++			block(p + i);
++		uint8 last[128] = {};
++		const size_t rest = n - i;
++		if (rest)
++			memcpy(last, p + i, rest);
++		last[rest] = 0x80;
++		const size_t len = rest < 56 ? 64 : 128;
++		const uint64 bits = (uint64)n * 8;
++		for (int k = 0; k < 8; k++)
++			last[len - 1 - k] = (uint8)(bits >> (8 * k));
++		block(last);
++		if (len == 128)
++			block(last + 64);
++		return fmt::format("{:08x}{:08x}{:08x}{:08x}{:08x}", h[0], h[1], h[2], h[3], h[4]);
++	}
++	struct RbNetHashAcc
++	{
++		uint64 h = 0, files = 0, bytes = 0;
++		std::map<std::string, uint64> parts;           // a part (the path's first three folders) -> its hash
++	};
++	// skipTop: the root's entries left out ("*" before a name: every one starting with it)
++	static bool RbNetHashSkip(const char* skipTop, const std::string& name)
++	{
++		if (!skipTop)
++			return false;
++		if (skipTop[0] == '*')
++			return name.compare(0, strlen(skipTop + 1), skipTop + 1) == 0;
++		return name == skipTop;
+ 	}
+-
+-	// the hashes the hello compares: the game's code files (/vol/code) and its gameplay files (/vol/content/patch: every path and
+-	// size, the bytes of the files up to 1 MiB), once per Cemu run
+-	static void RbNetHashDir(const std::string& dir, const std::string& rel, uint64& h, uint64& files, uint64& bytes, uint64 maxFile, int depth)
++	static void RbNetHashDir(const std::string& dir, const std::string& rel, RbNetHashAcc& acc, bool bytes, int depth, const char* skipTop = nullptr)
+ 	{
+ 		if (depth > 24)
+ 			return;
+@@ -17653,41 +17855,185 @@ namespace Smash4Probe
+ 			entries.emplace_back(std::string(e.GetPath()), e.isDirectory, e.fileSize);
+ 		fsc_close(it);
+ 		std::sort(entries.begin(), entries.end());   // the host's directory order isn't the same everywhere
++		entries.erase(std::unique(entries.begin(), entries.end()), entries.end());   // a folder in two mounts (base, update) listed twice
+ 		std::vector<uint8> data;
+ 		for (auto& [name, isDir, size] : entries)
+ 		{
++			if (depth == 0 && RbNetHashSkip(skipTop, name))
++				continue;
+ 			const std::string r = rel + "/" + name;
+-			h = Mix64(h ^ HashBytes((const uint8*)r.data(), r.size(), isDir ? 0x444952 : size));
++			std::string part = isDir ? r : rel;      // the part: the first three folders of the path ("(top)" for the root's files)
++			{
++				size_t at = 0;
++				for (int n = 0; n < 4 && at != std::string::npos; n++)
++					at = part.find('/', at + 1);
++				if (at != std::string::npos)
++					part = part.substr(0, at);
++				part = part.empty() ? "(top)" : part.substr(1);
++			}
++			const uint64 eh = HashBytes((const uint8*)r.data(), r.size(), isDir ? 0x444952 : size);
++			acc.h = Mix64(acc.h ^ eh);
++			uint64& ph = acc.parts[part];
++			ph = Mix64(ph ^ eh);
+ 			if (isDir)
+ 			{
+-				RbNetHashDir(dir + "/" + name, r, h, files, bytes, maxFile, depth + 1);
++				RbNetHashDir(dir + "/" + name, r, acc, bytes, depth + 1);
+ 				continue;
+ 			}
+-			files++;
+-			if (size > maxFile)
++			acc.files++;
++			if (!bytes)
+ 				continue;
+ 			FSCVirtualFile* f = fsc_open((dir + "/" + name).c_str(), FSC_ACCESS_FLAG::OPEN_FILE | FSC_ACCESS_FLAG::READ_PERMISSION, &st);
+ 			if (!f)
+ 				continue;
+-			data.resize(size);
+-			const uint32 got = size ? fsc_readFile(f, data.data(), size) : 0;
++			uint64 fh = 0;
++			if (size <= RB_HASH_SMALL)
++			{
++				data.resize(size);
++				const uint32 got = size ? fsc_readFile(f, data.data(), size) : 0;
++				fh = HashBytes(data.data(), got, size);
++				acc.bytes += got;
++			}
++			else
++			{
++				// a big file: its first and last 64 KiB
++				data.resize((size_t)RB_HASH_EDGE);
++				uint32 got = fsc_readFile(f, data.data(), (uint32)RB_HASH_EDGE);
++				fh = HashBytes(data.data(), got, size);
++				acc.bytes += got;
++				fsc_setFileSeek(f, size - (uint32)RB_HASH_EDGE);
++				got = fsc_readFile(f, data.data(), (uint32)RB_HASH_EDGE);
++				fh = Mix64(fh ^ HashBytes(data.data(), got, size + 1));
++				acc.bytes += got;
++			}
+ 			fsc_close(f);
+-			h = Mix64(h ^ HashBytes(data.data(), got, size));
+-			bytes += got;
++			acc.h = Mix64(acc.h ^ fh);
++			ph = Mix64(ph ^ fh);
+ 		}
+ 	}
+ 
++	static std::mutex s_netHashMutex;
++	static std::condition_variable s_netHashCv;
++	static bool s_netHashBusy = false;                 // the thread runs
++	static std::string s_netParts;                     // the patch folder's parts ("name:hash,..."; Config::parts)
++	static std::string s_netExeText;                   // "be400445 (22210721 bytes)" for the logs
++	static std::string RbNetHashesCompute()
++	{
++		const sint64 t0 = NowNs();
++		std::string exePath = _pathToExecutable;
++		uint64 exeHash = 0x455845, exeSize = 0;
++		uint32 cemuHash = 0x3416DCBF;                 // CafeSystem.cpp's generateHashFromRawRPXData: what Cemu's log and the exes' names say
++		std::string exeName = "?", exeSha = "?";
++		if (!exePath.empty())
++		{
++			sint32 st = 0;
++			if (FSCVirtualFile* f = fsc_open(exePath.c_str(), FSC_ACCESS_FLAG::OPEN_FILE | FSC_ACCESS_FLAG::READ_PERMISSION, &st))
++			{
++				std::vector<uint8> data, chunk(1 << 16);
++				uint32 got;
++				while ((got = fsc_readFile(f, chunk.data(), (uint32)chunk.size())) > 0)
++				{
++					data.insert(data.end(), chunk.begin(), chunk.begin() + got);
++					if (data.size() > (512ull << 20))
++						break;
++				}
++				fsc_close(f);
++				for (uint8 c : data)
++					cemuHash = ((cemuHash << 3) | (cemuHash >> 29)) + c;
++				exeSize = data.size();
++				exeHash = HashBytes(data.data(), data.size(), exeSize);
++				exeSha = RbSha1Hex(data.data(), data.size());
++				exeName = exePath.substr(exePath.find_last_of('/') + 1);
++			}
++		}
++		RbNetHashAcc code, patch, local, content;
++		code.h = 0x434F4445;
++		patch.h = 0x46494C45;
++		local.h = 0x4C4F43;
++		content.h = 0x434F4E54;
++		{
++			// the code folder without the exe (it's hashed above): its xml files name the title (its region): information
++			RbNetHashDir("/internal/current_title/code", "", code, true, 0, exeName.c_str());
++		}
++		// the patch folder: data/ (the gameplay files) compared; the regions' folders (data(us_en), data(eu_fr), ...: the languages' text
++		// and pictures, a US and a European dump differ there) information
++		RbNetHashDir("/vol/content/patch", "", patch, true, 0, "*data(");
++		{
++			sint32 st = 0;
++			std::vector<std::string> regional;
++			if (FSCVirtualFile* it = fsc_openDirIterator("/vol/content/patch", &st))
++			{
++				FSCDirEntry e;
++				while (fsc_nextDir(it, &e))
++					if (e.isDirectory && RbNetHashSkip("*data(", std::string(e.GetPath())))
++						regional.push_back(std::string(e.GetPath()));
++				fsc_close(it);
++			}
++			std::sort(regional.begin(), regional.end());
++			regional.erase(std::unique(regional.begin(), regional.end()), regional.end());
++			for (const std::string& r : regional)
++			{
++				local.h = Mix64(local.h ^ HashBytes((const uint8*)r.data(), r.size(), 0x444952));
++				RbNetHashDir("/vol/content/patch/" + r, "/" + r, local, true, 1);
++			}
++		}
++		RbNetHashDir("/vol/content", "", content, false, 0, "patch");
++		std::string parts;
++		for (auto& [k, v] : patch.parts)
++			parts += fmt::format("{}{}:{:08x}", parts.empty() ? "" : ",", k, (uint32)(v ^ (v >> 32)));
++		const std::string exeKey = exeSize ? fmt::format("{}:{}:{:08x}:{:016x}", exeSha.substr(0, 8), exeSize, cemuHash, exeHash) : std::string("none");
++		const std::string text = fmt::format("exe={}\nfiles={:016x}\n~code={:016x}\n~files_regional={:016x}\n~content={:016x}\n~code_files={}\n"
++			"~patch_files={}\n", exeKey, patch.h, code.h, local.h, content.h, code.files, patch.files);
++		Log("[net] 0147: the hello's hashes: the exe {} ({}: SHA-1 {}, {} bytes, Cemu's hash {:08x} (its log's \"RPX hash (updated)\")){}; the code "
++			"folder's other files {} ({} KiB) {:016x}; "
++			"/vol/content/patch {} files ({} KiB read: the files up to 1 MiB, 64 KiB at each end of the bigger ones) {:016x} in {} parts; its regions' "
++			"folders (data(..), information) {} files {:016x}; the base content {} files {:016x} (paths and sizes; information); {:.0f} ms, in a thread "
++			"started with the game", exeSize ? exeSha.substr(0, 8) : std::string("NOT READ"), exePath.empty() ? std::string("no path: Cemu "
++			"didn't say which RPX it ran") : exePath, exeSha, exeSize, cemuHash, exeSize ? std::string() : " (the hello's exe is \"none\" on this side)",
++			code.files, code.bytes >> 10, code.h, patch.files, patch.bytes >> 10, patch.h, patch.parts.size(), local.files, local.h, content.files,
++			content.h, (NowNs() - t0) / 1e6);
++		{
++			std::unique_lock _l(s_netHashMutex);
++			s_netParts = parts;
++			s_netExeText = exeSize ? fmt::format("{} ({} bytes)", exeSha.substr(0, 8), exeSize) : std::string("none");
++		}
++		return text;
++	}
++
++	// started when the game starts (a host / join / replay session is configured); the hello waits for it
++	static void RbNetHashStart()
++	{
++		{
++			std::unique_lock _l(s_netHashMutex);
++			if (s_netHashBusy || !s_netHashes.empty())
++				return;
++			s_netHashBusy = true;
++		}
++		std::thread([] {
++			std::string t = RbNetHashesCompute();
++			std::unique_lock _l(s_netHashMutex);
++			s_netHashes = t;
++			s_netHashBusy = false;
++			s_netHashCv.notify_all();
++		}).detach();
++	}
++
+ 	static const std::string& RbNetHashes()
+ 	{
++		std::unique_lock _l(s_netHashMutex);
+ 		if (!s_netHashes.empty())
+ 			return s_netHashes;
+-		const sint64 t0 = NowNs();
+-		uint64 code = 0x434F4445, files = 0x46494C45, nCode = 0, nFiles = 0, bCode = 0, bFiles = 0;
+-		RbNetHashDir("/vol/code", "", code, nCode, bCode, 256ull << 20, 0);
+-		RbNetHashDir("/vol/content/patch", "", files, nFiles, bFiles, 1ull << 20, 0);
+-		s_netHashes = fmt::format("rpx={:016x}\nfiles={:016x}\n~code_files={}\n~patch_files={}\n", code, files, nCode, nFiles);
+-		Log("[net] the hello's hashes: /vol/code {} files ({} KiB read) {:016x}, /vol/content/patch {} files ({} KiB of the ones up to 1 MiB) {:016x}; "
+-			"{:.0f} ms", nCode, bCode >> 10, code, nFiles, bFiles >> 10, files, (NowNs() - t0) / 1e6);
++		if (s_netHashBusy)
++		{
++			const sint64 t0 = NowNs();
++			s_netHashCv.wait(_l, [] { return !s_netHashBusy; });
++			Log("[net] 0147: the hello waited {:.0f} ms for the hashes' thread (it hadn't finished when the battle started)", (NowNs() - t0) / 1e6);
++			return s_netHashes;
++		}
++		_l.unlock();
++		const std::string t = RbNetHashesCompute();   // no thread was started: here, now
++		_l.lock();
++		s_netHashes = t;
+ 		return s_netHashes;
+ 	}
+ 
+@@ -17701,7 +18047,28 @@ namespace Smash4Probe
+ 			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text()) +
+ 			(s_netTagFrame ? "" : "tag=input\n") +   // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
+ 			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()) + // 0143: a mix refused
+-			(s_cdOn ? fmt::format("countdown=free:{}\n", s_cdControlAt) : std::string());   // 0145: a mix refused (a replay skips it)
++			(s_cdOn ? fmt::format("countdown=free:{}\n", s_cdControlAt) : std::string()) +  // 0145: a mix refused (a replay skips it)
++			(s_netRemap ? fmt::format("pads=remap\nstandin={}\n~standintype={},{}\n", s_netStandin.Name(), s_netStandinDev, s_netStandinFmt) :
++			std::string());                       // 0147: each side's own controller on its own port (a mix refused)
++	}
++
++	// 0147: which slot each human player is in, as this side sees it ("P1:host,P2:guest"): a slot's pad index (PLAYERINFO +9) is this
++	// side's own pad (its role) or the stand-in (the other's); '?' a pad that is neither (not refused: the pad mapping is medium)
++	static std::string RbNetSlotsText()
++	{
++		const bool host = s_netCfg.kind != Smash4Net::Kind::Join;
++		const int mi = RbPadIndex(s_netLocal), si = RbPadIndex(s_netStandin);
++		std::string out;
++		for (uint32 slot = 0; slot < 8; slot++)
++		{
++			const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++			if (memory_readU8(e + 2) != 0)
++				continue;                              // a CPU or no one
++			const int pad = (sint8)memory_readU8(e + 9);
++			const char* who = pad >= 0 && pad == mi ? (host ? "host" : "guest") : pad >= 0 && pad == si ? (host ? "guest" : "host") : "?";
++			out += fmt::format("{}P{}:{}", out.empty() ? "" : ",", slot + 1, who);
++		}
++		return out.empty() ? "?" : out;
+ 	}
+ 
+ 	// the match at the first simulation frame: the state at save point F0 (the G checksum and its fields), the fighters' kinds
+@@ -17731,6 +18098,8 @@ namespace Smash4Probe
+ 				const size_t ke = k == std::string::npos ? k : line.find(' ', k + 6);
+ 				d += "~" + line.substr(0, line.find(' ')) + "=" + (k == std::string::npos ? std::string("?") : line.substr(k + 1, ke - k - 1)) + "\n";
+ 			}
++		if (s_netRemap && s_netCfg.kind != Smash4Net::Kind::Replay)
++			d += "slots=" + RbNetSlotsText() + "\n";   // 0147
+ 		return d;
+ 	}
+ 
+@@ -17755,6 +18124,28 @@ namespace Smash4Probe
+ 			s_netPort[p] = id;
+ 			Smash4Net::RestRecord(id.kind ? id.kind : (uint8)Smash4Net::PAD_NONE, (uint8)dev, (uint8)fmtv, s_netRest[p]);
+ 		}
++		{
++			// 0147: CEMU_SMASH4_NET_PADS=remap (both hellos say so: agreed): this side's own pad plays its own port, its stand-in the other
++			// side's (a replay: the recording's host's layout, port 1 on its pad, port 2 on its stand-in). The rest records stay the hellos'
++			// (the same on both sides)
++			const auto k1 = Smash4Net::ParseKeys(h1), k2 = Smash4Net::ParseKeys(h2);
++			auto remapOf = [](const std::map<std::string, std::string>& k) { auto it = k.find("pads"); return it != k.end() && it->second == "remap"; };
++			if (remapOf(k1) && remapOf(k2))
++			{
++				const int own = s_netCfg.kind == Smash4Net::Kind::Join ? 1 : 0;
++				const auto& mine = own ? k2 : k1;
++				Smash4Net::PadId pad, stand;
++				auto pi = mine.find("pad"), si = mine.find("standin");
++				if (pi == mine.end() || !Smash4Net::PadId::Parse(pi->second, pad))
++					pad = Smash4Net::PadId();
++				if (si == mine.end() || !Smash4Net::PadId::Parse(si->second, stand))
++					stand = Smash4Net::PadId();
++				s_netPort[own] = pad;
++				s_netPort[1 - own] = stand;
++				Log("[net] 0147: the controllers remapped (CEMU_SMASH4_NET_PADS=remap{}): port 1 (the host's player) plays here on {}, port 2 (the "
++					"guest's) on {}", s_netCfg.kind == Smash4Net::Kind::Replay ? ", the recording's host's layout" : "", s_netPort[0].Name(), s_netPort[1].Name());
++			}
++		}
+ 		s_netPortsSet = true;
+ 		{
+ 			// 0145: the free countdown's control frame (port 1's hello; both sides agreed on it, a replay plays its recording's)
+@@ -18652,6 +19043,200 @@ namespace Smash4Probe
+ 			l.looked - l.sideMissing));
+ 	}
+ 
++	// ---- 0147: the results screen confirms only the local player (Rres; docs/room-design.md 1.6) ----
++	// The results screen's builder (0x02180C54) gives each human's panel "confirms here" from PLAYERINFO[slot] +0x54 bit 31 (its read at
++	// 0x0218117C), and its pad (+9) only then; the screen waits for every such panel's decide button. After a netplay session, the
++	// other side's player is a human on a pad nobody presses here. When a session that started ends, the other side's slot (the human
++	// whose pad index is the other port's pad here) is marked, and its bit is cleared at the builder's read (the hook below: the read
++	// itself), so its panel neither waits nor reads that pad; each side confirms for itself. Nothing else after the battle reads the
++	// bit (read in the code: the results scene's functions and the match records at state 6 reach no other reader; the one other
++	// reader of the 8 slots' bit, 0x02FFD734, is called only from Tournament mode's popups), and the next character-select confirm sets
++	// it again (0x0301491C, checked at the next battle's start). The fallback (CEMU_SMASH4_NET_RESULTS=unplug, or no slot found): the
++	// other side's pad reads as unplugged for 5 s from the builder's read (a panel whose pad reads unplugged for 30 frames confirms).
++	constexpr uint32 RB_RRES_SITE = 0x0218117C, RB_RRES_WORD = 0x81910054;   // lwz r12, 0x54(r17) in 0x02180C54
++	constexpr uint32 RB_RRES_NEXT_SITE = 0x02181180, RB_RRES_NEXT_WORD = 0x558C0FFE; // srwi r12, r12, 31
++	constexpr sint64 RB_RRES_UNPLUG_NS = 5000000000ll, RB_RRES_UNPLUG_MAX_NS = 120000000000ll;
++
++	static void RbRresBattleStart()
++	{
++		if (s_rresCleared)
++		{
++			std::string back;
++			for (uint32 slot = 0; slot < 8; slot++)
++				if (s_rresCleared >> slot & 1)
++					back += fmt::format("{}P{} {}", back.empty() ? "" : ", ", slot + 1, memory_readU32(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 0x54) >> 31 ?
++						"back" : "NOT back");
++			Log("[net] 0147: the results' cleared \"confirms here\" bits at this battle's start (the character select's confirm sets them again): {}", back);
++		}
++		s_rresPending = s_rresCleared = 0;
++		s_rresUnplugUntil = 0;
++		s_rresUnplugArmed = false;
++		s_rresRemote = Smash4Net::PadId();
++		s_rresPanelLogged = 0;
++	}
++
++	static void RbRresClear(uint32 slot, const char* when)
++	{
++		const uint32 a = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 0x54;
++		const uint32 w = memory_readU32(a);
++		memory_writeU32(a, w & 0x7FFFFFFF);
++		s_rresCleared |= (uint8)(1u << slot);
++		Log("[net] 0147: the results: slot P{}'s \"confirms here\" bit (PLAYERINFO +0x54 bit 31, 0x{:08x}: 0x{:08x} -> 0x{:08x}) cleared {}, {:.1f} s after the "
++			"session's end", slot + 1, a, w, w & 0x7FFFFFFF, when, s_rresEndNs ? (NowNs() - s_rresEndNs) / 1e9 : 0.0);
++	}
++
++	// a session that started has ended (RbNetEnd): the other side's slot(s) marked
++	static void RbRresArm(const std::string& why)
++	{
++		s_rresPending = 0;
++		s_rresUnplugUntil = 0;
++		s_rresUnplugArmed = false;
++		s_rresEndNs = NowNs();
++		if (s_rresMode == RB_RRES_OFF || s_netCfg.kind == Smash4Net::Kind::Replay)
++			return;
++		const int own = s_netCfg.kind == Smash4Net::Kind::Join ? 1 : 0;
++		const Smash4Net::PadId mine = s_netPortsSet ? s_netPort[own] : s_netLocal;
++		s_rresRemote = s_netPortsSet ? s_netPort[1 - own] : Smash4Net::PadId();
++		const int ri = RbPadIndex(s_rresRemote), mi = RbPadIndex(mine);
++		uint8 found = 0, others = 0;
++		int ownSeen = 0;
++		std::string humans;
++		for (uint32 slot = 0; slot < 8; slot++)
++		{
++			const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++			if (memory_readU8(e + 2) != 0)
++				continue;
++			const int pad = (sint8)memory_readU8(e + 9);
++			humans += fmt::format("{}P{} pad {}", humans.empty() ? "" : ", ", slot + 1, pad);
++			if (ri >= 0 && pad == ri)
++				found |= (uint8)(1u << slot);
++			else if (mi >= 0 && pad == mi)
++				ownSeen++;
++			else
++				others |= (uint8)(1u << slot);
++		}
++		std::string how = fmt::format("the human whose pad index is {} ({}, the other side's port here)", ri, s_rresRemote.Name());
++		if (!found && ownSeen == 1 && others)
++		{
++			found = others;
++			how = fmt::format("no human on pad index {} ({}): the humans not on this side's pad index {}", ri, s_rresRemote.Name(), mi);
++		}
++		std::string slots;
++		for (uint32 slot = 0; slot < 8; slot++)
++			if (found >> slot & 1)
++				slots += fmt::format("{}P{}", slots.empty() ? "" : ", ", slot + 1);
++		if (s_rresMode == RB_RRES_UNPLUG || !found)
++		{
++			if (!s_rresRemote.kind)
++			{
++				Log("[net] 0147: the results: the other side's slot isn't known ({}; humans: {}) and neither is its pad: its panel waits as the game "
++					"does (press A for it)", how, humans.empty() ? "none" : humans);
++				return;
++			}
++			s_rresUnplugArmed = true;
++			if (!s_rresHooked)
++				s_rresUnplugUntil = s_rresEndNs + RB_RRES_UNPLUG_MAX_NS;
++			Log("[net] 0147: the results: {} the other side's pad {} reads as unplugged here {} (its panel confirms itself after 30 frames)",
++				s_rresMode == RB_RRES_UNPLUG ? "CEMU_SMASH4_NET_RESULTS=unplug:" : fmt::format("no slot found ({}; humans: {}):", how, humans.empty() ? "none" :
++				humans), s_rresRemote.Name(), s_rresHooked ? "for 5 s from the results screen's build" : "for up to 120 s from now (the builder's read isn't "
++				"hooked)");
++			return;
++		}
++		Log("[net] 0147: the results (CEMU_SMASH4_NET_RESULTS=auto): the other side's player is in {} ({}; humans: {}); the session ended at battle "
++			"frame {} ({}): its \"confirms here\" bit is cleared {}", slots, how, humans, s_frame, why, s_rresHooked ? "at the results screen's build" :
++			"now (the builder's read isn't hooked)");
++		if (s_rresHooked)
++			s_rresPending = found;
++		else
++			for (uint32 slot = 0; slot < 8; slot++)
++				if (found >> slot & 1)
++					RbRresClear(slot, "at the session's end");
++	}
++
++	// the builder's read of PLAYERINFO[slot] +0x54 (a human's panel): a marked slot's bit cleared first; every panel logged
++	static void HLE_RresRead(PPCInterpreter_t* hCPU)
++	{
++		const uint32 entry = hCPU->gpr[17];
++		const uint32 off = entry - RB_PLAYERINFO;
++		const uint32 slot = entry >= RB_PLAYERINFO && off % RB_PLAYERINFO_STRIDE == 0 && off / RB_PLAYERINFO_STRIDE < 8 ? off / RB_PLAYERINFO_STRIDE : ~0u;
++		if (slot < 8 && (s_rresPending >> slot & 1))
++		{
++			s_rresPending &= (uint8)~(1u << slot);
++			RbRresClear(slot, "at the results screen's build (its read at 0x0218117C)");
++		}
++		const uint32 w = memory_readU32(entry + 0x54);
++		hCPU->gpr[12] = w;
++		if (s_rresUnplugArmed && s_rresRemote.kind)
++		{
++			s_rresUnplugArmed = false;
++			s_rresUnplugUntil = NowNs() + RB_RRES_UNPLUG_NS;
++			Log("[net] 0147: the results screen's build: the other side's pad {} reads as unplugged for 5 s from now (the fallback)", s_rresRemote.Name());
++		}
++		if (s_rresPanelLogged++ < 16)
++		{
++			const uint32 results = hCPU->gpr[30], panel = hCPU->gpr[10];
++			const uint32 panels = memory_readU32(results + 0x158);
++			const int pad = (sint8)memory_readU8(entry + 9);
++			const bool noPads = memory_readU8(results + 0x150) != 0;
++			const bool confirms = (w >> 31) != 0;
++			Log("[net] 0147: the results screen's panel {} is slot {} (a human): pad index {} (PLAYERINFO +9){}; confirms here {} -> the panel waits for "
++				"{}", panel >= panels ? (panel - panels) / 0x384 : ~0u, slot < 8 ? fmt::format("P{}", slot + 1) : fmt::format("at 0x{:08x}", entry), pad,
++				pad == RbPadIndex(s_rresRemote) && s_rresRemote.kind ? fmt::format(" = the other side's pad {}", s_rresRemote.Name()) : std::string(),
++				confirms ? "yes" : "no", !confirms ? "nobody (it doesn't confirm here)" : noPads ? "no pad (results +0x150 set)" : fmt::format("pad index {}", pad));
++		}
++		hCPU->instructionPointer = RB_RRES_NEXT_SITE;
++	}
++
++	// the fallback: the other side's pad read as unplugged (outside the battle session: the results screen)
++	static bool RbRresUnplugRead(PPCInterpreter_t* hCPU, uint32 kind, uint32 addr)
++	{
++		if (!s_rresUnplugUntil || kind > 1 || !s_rresRemote.kind)
++			return false;
++		if (NowNs() > s_rresUnplugUntil)
++		{
++			Log("[net] 0147: the other side's pad {} reads as Cemu has it again ({} reads unplugged)", s_rresRemote.Name(), s_rresUnplugReads);
++			s_rresUnplugUntil = 0;
++			return false;
++		}
++		RbPadCall& c = s_padCall[kind];
++		if (!c.valid || c.buf != addr)
++			return false;
++		const Smash4Net::PadId id{ (uint8)(kind == 0 ? Smash4Net::PAD_VPAD : Smash4Net::PAD_KPAD), (uint8)c.channel };
++		if (!(id == s_rresRemote))
++			return false;
++		c.valid = false;
++		if (kind == 0)
++		{
++			hCPU->gpr[3] = 0;
++			memory_writeU32(hCPU->gpr[31] + 4, (uint32)-2);       // VPAD_READ_ERR_NO_CONTROLLER (VPADRead's error word, r31 + 4)
++		}
++		else
++		{
++			memcpy(memory_base + addr, c.snap, KPAD_STATUS_SIZE);
++			hCPU->gpr[3] = 0;
++			if (c.err)
++				memory_writeU32(c.err, (uint32)-2);               // KPAD_ERROR_NO_CONTROLLER
++		}
++		if (s_rresUnplugReads++ == 0)
++			Log("[net] 0147: the other side's pad {} read as unplugged (the results' fallback)", s_rresRemote.Name());
++		return true;
++	}
++
++	static void RbRresInstall()
++	{
++		s_rresHooked = false;
++		if (s_rresMode == RB_RRES_OFF || !RbNetGameKind() || s_netCfg.kind == Smash4Net::Kind::Replay)
++			return;
++		if (memory_readU32(RB_RRES_NEXT_SITE) != RB_RRES_NEXT_WORD)
++			Log("[net] 0147: no hook at 0x{:08x} (the results screen's \"confirms here\" read): the word after it is 0x{:08x}, expected 0x{:08x}",
++				RB_RRES_SITE, memory_readU32(RB_RRES_NEXT_SITE), RB_RRES_NEXT_WORD);
++		else
++			s_rresHooked = HookExact(RB_RRES_SITE, RB_RRES_WORD, "rresRead", "the results screen's \"confirms here\" read");
++		Log("[net] 0147: the results screen (CEMU_SMASH4_NET_RESULTS={}): {}", s_rresMode == RB_RRES_UNPLUG ? "unplug" : "auto", s_rresHooked ?
++			"after a session that started, the other side's player doesn't confirm here (its bit cleared at the results' build, 0x0218117C hooked)" :
++			"the builder's read isn't hooked: the bit is cleared at the session's end instead");
++	}
++
+ 	static void RbNetEnd(const std::string& why)
+ 	{
+ 		if (!RbNetOn() || !s_net.Active())
+@@ -18660,6 +19245,8 @@ namespace Smash4Probe
+ 		const bool started = s_net.Started();
+ 		// 0127: a game session lingers (the other side's last inputs, its desync check) before it leaves
+ 		s_net.End(why, game ? s_netCfg.lingerMs : 0);
++		if (game && started)
++			RbRresArm(why);                           // 0147
+ 		if (game)
+ 		{
+ 			s_netGameOver = true;
+@@ -18727,6 +19314,10 @@ namespace Smash4Probe
+ 				}
+ 				cfg.hello = RbNetHello();
+ 				cfg.descriptor = RbNetDescriptor();
++				{
++					std::unique_lock _l(s_netHashMutex);
++					cfg.parts = s_netParts;           // 0147: a refusal for the mod files names the folders that differ
++				}
+ 				if (s_cdOn)
+ 				{
+ 					// 0145: the records before the control frame the filler (session frames from K + 1); the hold at GekkoNet's start
+@@ -18913,7 +19504,12 @@ namespace Smash4Probe
+ 			if (ParseEnv("CEMU_SMASH4_NET_PORT", v) && v && v < 65536)
+ 				s_netCfg.localPort = (uint16)v;
+ 			if (const char* pe = Setting("CEMU_SMASH4_NET_PEER"); pe && *pe)
+-				s_netCfg.peer = strchr(pe, ':') ? std::string(pe) : std::string(pe) + (k == Kind::Join ? ":7000" : ":7001");
++			{
++				if (Smash4Net::IsAnyPeer(pe))
++					s_netCfg.peer = "any";            // 0147: the host on two PCs: the other side is whoever sends the first hello
++				else
++					s_netCfg.peer = strchr(pe, ':') ? std::string(pe) : std::string(pe) + (k == Kind::Join ? ":7000" : ":7001");
++			}
+ 			// 0137: CEMU_SMASH4_NET_DELAY=auto (the default: 2, raised from the round trip before GO (0138), at most
+ 			// CEMU_SMASH4_NET_DELAY_MAX, 4 by default) or a number (fixed)
+ 			s_netDelayAuto = true;
+@@ -18989,6 +19585,41 @@ namespace Smash4Probe
+ 				else
+ 					Log("[net] CEMU_SMASH4_NET_LOCAL_PAD={}: not none, vpad0, kpad0 - kpad6 or auto; chosen at the barrier", lp);
+ 			}
++			// 0147: CEMU_SMASH4_NET_PADS=same (the default: each side names its own pad, the two must differ: one PC) / remap (two PCs:
++			// each side's own controller on its own port, the stand-in, CEMU_SMASH4_NET_OTHER_PAD, auto by default, on the other's)
++			s_netRemap = false;
++			s_netStandinAuto = true;
++			s_netStandin = Smash4Net::PadId();
++			if (const char* pd = Setting("CEMU_SMASH4_NET_PADS"); pd && *pd)
++			{
++				if (IEq(pd, "remap"))
++					s_netRemap = k != Kind::Replay;   // a replay takes its recording's layout
++				else if (!IEq(pd, "same"))
++					Log("[net] CEMU_SMASH4_NET_PADS={}: not same or remap; same", pd);
++			}
++			if (const char* op = Setting("CEMU_SMASH4_NET_OTHER_PAD"); op && *op && !IEq(op, "auto") && s_netRemap)
++			{
++				Smash4Net::PadId id;
++				if (Smash4Net::PadId::Parse(op, id))
++				{
++					s_netStandin = id;
++					s_netStandinAuto = false;
++				}
++				else
++					Log("[net] CEMU_SMASH4_NET_OTHER_PAD={}: not vpad0, kpad0 - kpad6 or auto; chosen at the barrier", op);
++			}
++			// 0147: CEMU_SMASH4_NET_RESULTS=auto (the default: after a session that started, the other side's player doesn't confirm on
++			// this side's results screen), unplug (its pad reads as unplugged there instead: the fallback), off (as the game does)
++			s_rresMode = k == Kind::Replay ? RB_RRES_OFF : RB_RRES_AUTO;
++			if (const char* rr = Setting("CEMU_SMASH4_NET_RESULTS"); rr && *rr && k != Kind::Replay)
++			{
++				if (IEq(rr, "off") || IEq(rr, "0"))
++					s_rresMode = RB_RRES_OFF;
++				else if (IEq(rr, "unplug"))
++					s_rresMode = RB_RRES_UNPLUG;
++				else if (!IEq(rr, "auto"))
++					Log("[net] CEMU_SMASH4_NET_RESULTS={}: not auto, unplug or off; auto", rr);
++			}
+ 			if (k == Kind::Replay)
+ 			{
+ 				s_netReplayPath = UserFile(Setting("CEMU_SMASH4_NET_REPLAY"), "smash4_net_replay.bin");
+@@ -20573,6 +21204,9 @@ namespace Smash4Probe
+ 	{
+ 		Rb_ReadSettings();
+ 		RbNetReadSettings();                          // 0120
++		if (RbNetGameKind())
++			RbNetHashStart();                         // 0147: the hello's hashes read while the menus run
++		RbRresInstall();                              // 0147
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+@@ -21436,6 +22070,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbTdGuard2", HLE_RbTeardownGuard<2>);
+ 		osLib_addFunction("smash4probe", "rbFxReturnOk", HLE_RbFxReturn<0>);
+ 		osLib_addFunction("smash4probe", "rbFxReturnFail", HLE_RbFxReturn<1>);
++		osLib_addFunction("smash4probe", "rresRead", HLE_RresRead);   // 0147
+ 	}
+ 
+ 	static void InstallDeterminism()
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index efeb595b..2171ad61 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -72,6 +72,8 @@ namespace Smash4Probe
+ 	// it runs an indirect buffer (the ring's or a nested display list call; packet: the packet's guest address, 0 in the ring): false
+ 	// when it isn't to be run (over 32 MiB, not readable, past the display list or command region it's in; CEMU_SMASH4_GPU_IB_GUARD)
+ 	bool GpuIndirectBufferOk(uint32 addr, uint32 words, uint32 packet);
++	// patch 0147: the same check, a call into a pending display list cut at that list's end first (words: the size run)
++	bool GpuIndirectBufferCheck(uint32 addr, uint32& words, uint32 packet);
+ 	// a GPU command buffer error (kind 0 an invalid packet, 1 a packet past the buffer's end, 2 registers past Latte's): 0 Cemu's own
+ 	// handling (the guard off), 1 the rest of the buffer skipped and 64 words dumped, 2 skipped without a dump
+ 	uint32 GpuCommandError(uint32 kind, uint32 start, uint32 end, uint32 at);

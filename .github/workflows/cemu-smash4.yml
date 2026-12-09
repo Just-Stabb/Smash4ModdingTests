@@ -129,9 +129,23 @@ jobs:
           # which commit and bats this build carries (the newest session bats must be in the list)
           git -C mod rev-parse HEAD | Out-File -Encoding ascii out/built-from-commit.txt
           Get-ChildItem out/*.bat | Sort-Object Name | ForEach-Object { $_.Name } | Out-File -Encoding ascii out/bats-included.txt
+          # 0147: the friend kit's guide next to its bats (CRLF, for Notepad)
+          (Get-Content mod/docs/friend-beta-guide.md) -join "`r`n" | Out-File -Encoding utf8 out/friend-beta-guide.txt
+          # 0147: the friend kit alone (what a friend needs: Cemu, its data folders, the two F1 bats, the guide, the notices)
+          New-Item -ItemType Directory -Force friend | Out-Null
+          Copy-Item out/Cemu.exe friend/Cemu.exe
+          Copy-Item -Recurse out/gameProfiles friend/gameProfiles
+          Copy-Item -Recurse out/resources friend/resources
+          Copy-Item out/F1_host.bat, out/F1_join.bat, out/friend-beta-guide.txt, out/THIRD_PARTY_NOTICES.txt, out/patches-applied.txt, out/built-from-commit.txt friend/
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: cemu-smash4-windows-x64
           path: out/
+
+      - name: Upload the friend kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: cemu-smash4-friend-kit-windows-x64
+          path: friend/

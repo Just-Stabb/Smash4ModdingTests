@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0146 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0147 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -109,7 +109,10 @@ PPCInterpreter_t* PPCCore_executeCallbackInternal(uint32) { return nullptr; }
 // overlay's notifications
 static std::map<std::string, std::string> g_fakeFiles;
 static std::vector<std::string> g_notes;
-struct FakeDir { std::vector<std::tuple<std::string, bool, uint32>> names; size_t at = 0; std::string file; };
+struct FakeDir { std::vector<std::tuple<std::string, bool, uint32>> names; size_t at = 0; std::string file; size_t pos = 0; };
+// 0147: the RPX Cemu loaded (CafeSystem's global; the hello hashes it) and how many reads the fake files had
+std::string _pathToExecutable = "/internal/current_title/code/cross_f.rpx";
+static uint64 g_fakeReads = 0;
 FSCVirtualFile* fsc_openDirIterator(const char* path, sint32* st)
 {
 	const std::string d = std::string(path) + "/";
@@ -160,10 +163,13 @@ FSCVirtualFile* fsc_open(const char* path, FSC_ACCESS_FLAG, sint32* st, sint32)
 uint32 fsc_readFile(FSCVirtualFile* f, void* buf, uint32 size)
 {
 	auto* it = (FakeDir*)f;
-	const uint32 n = std::min<uint32>(size, (uint32)it->file.size());
-	memcpy(buf, it->file.data(), n);
+	const uint32 n = it->pos >= it->file.size() ? 0 : std::min<uint32>(size, (uint32)(it->file.size() - it->pos));
+	memcpy(buf, it->file.data() + it->pos, n);
+	it->pos += n;
+	g_fakeReads++;
 	return n;
 }
+void fsc_setFileSeek(FSCVirtualFile* f, uint32 at) { ((FakeDir*)f)->pos = at; }
 void LatteOverlay_pushNotification(const std::string& text, sint32) { g_notes.push_back(text); }
 PPCInterpreter_t* PPCInterpreter_getCurrentInstance() { return nullptr; }
 void PPCInterpreter_relinquishTimeslice() {}
@@ -4455,9 +4461,69 @@ static void PuModelSetup(bool on)
 static uint64 g_gameA7At = 0;
 static std::set<uint64> g_gameHeapBumps;
 
+// 0147: the friend kit's two PCs (CEMU_SMASH4_NET_PADS=remap): each side's own player on KPAD channel 0 (Cemu's Controller 1, a Pro
+// Controller: different presses on the two sides), a stand-in on channel 1 (a Pro Controller nobody plays: noise); the game gives each
+// slot the read of the pad its PLAYERINFO entry names (+9: 2 + channel): the host's P1 on its channel 0, the guest's P1 on its channel 1
+static bool g_remapGame = false;
+constexpr uint32 NET_KBUF1 = 0x40002000;
+static void RemapPlayerInfo(bool host, bool swap)
+{
+	for (uint32 s = 0; s < 8; s++)
+	{
+		const uint32 e = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+		memory_base[e + 2] = s < 2 ? 0 : 2;
+		memory_base[e + 9] = 0xFF;
+		memory_writeU32(e + 0x54, s < 2 ? 0x80000123u : 0x123u);
+	}
+	const bool p1OnOwn = host != swap;
+	memory_base[RB_PLAYERINFO + 9] = p1OnOwn ? 2 : 3;
+	memory_base[RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + 9] = p1OnOwn ? 3 : 2;
+}
+static void RemapGameStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
+{
+	s_frame = k;
+	s_rbInStepNow = true;
+	uint64 h[2];
+	for (uint32 c = 0; c < 2; c++)
+	{
+		const uint32 addr = c ? NET_KBUF1 : NET_KBUF;
+		uint8* buf = memory_base + addr;
+		memset(buf, 0x11, KPAD_STATUS_SIZE);
+		Smash4Probe::OnPadCall(1, c, addr, 0, true);
+		if (rerun)
+			memset(buf, 0xEE, KPAD_STATUS_SIZE);
+		else if (c == 0)
+			GuestKpad(k + (g_gameHost ? 0 : 5), buf);   // this side's own player
+		else
+		{
+			memset(buf, (uint8)(0x33 + k), KPAD_STATUS_SIZE);
+			buf[0x5C] = 31;                           // the stand-in: a Pro Controller too
+			buf[0x5F] = 1;
+		}
+		cpu.gpr[3] = 1;
+		if (RbNetVirtualOn())
+			RbNetVirtualPad(&cpu, 1, c, addr, KPAD_STATUS_SIZE, 0, rerun);
+		h[c] = HashBytes(buf, KPAD_STATUS_SIZE, cpu.gpr[3]);
+	}
+	for (uint32 s = 0; s < 2; s++)
+	{
+		const int pad = (sint8)memory_base[RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE + 9];
+		const uint64 v = pad == 2 ? h[0] : pad == 3 ? h[1] : 0;
+		for (uint32 b = 0; b < 8; b++)
+			memory_base[A + 0x3000 + s * 8 + b] += (uint8)(v >> (8 * b));
+	}
+	Frame(9, k);
+	s_rbInStepNow = false;
+}
+
 // one frame's two reads (VPADRead and KPADReadEx, channel 0) the way Cemu and Det_OnPadResult make them
 static void NetGameStep(PPCInterpreter_t& cpu, uint64 k, bool rerun)
 {
+	if (g_remapGame)
+	{
+		RemapGameStep(cpu, k, rerun);
+		return;
+	}
 	s_frame = k;
 	if (!rerun && g_gameHeapBumps.count(k))
 	{
@@ -6146,7 +6212,7 @@ static void TestGame0127()
 {
 	using Smash4Net::Kind;
 	g_gamePort = (uint16)(30000 + (getpid() % 2000) * 8);
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -6274,7 +6340,7 @@ static void TestGame0128()
 {
 	using Smash4Net::Kind;
 	g_gamePort = (uint16)(30000 + (getpid() % 2000) * 8 + 4);
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -6339,7 +6405,7 @@ static void TestGame0130()
 {
 	using Smash4Net::Kind;
 	g_gamePort = (uint16)(30000 + (getpid() % 2000) * 8 + 6);
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -6348,7 +6414,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0146" && build.size() >= 20);
+	CHECK(patches == "0101-0147" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6362,7 +6428,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0146, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0147, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -6401,7 +6467,7 @@ static void TestGame0130()
 	s_netCfg.replayAnyBuild = true;
 	GameRun(cpu, 1, 30);
 	CHECK(!s_net.Started() && !RbNetVirtualOn());
-	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: files: here ") == 0);
+	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: the mod files differ (the update's content/patch folder: here ") == 0);
 	CHECK(s_netResult.find("CEMU_SMASH4_NET_REPLAY_BUILD=any lets the build through (" + let + "), not these") != std::string::npos);
 	printf("game (0130): another build's recording with a gameplay file that differs, CEMU_SMASH4_NET_REPLAY_BUILD=any: \"%s\"\n", s_netResult.c_str());
 	s_netHashes.clear();
@@ -6441,7 +6507,7 @@ static uint64 TakenSame(const GameSide& a, const GameSide& b, uint64 from, uint6
 static void TestGame0136()
 {
 	using Smash4Net::Kind;
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -6578,7 +6644,7 @@ static void TestGame0136()
 static void TestGame0137()
 {
 	using Smash4Net::Kind;
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -6682,7 +6748,7 @@ static void TestGame0137()
 static void TestGame0139()
 {
 	using Smash4Net::Kind;
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -6773,7 +6839,7 @@ static void TestGame0143()
 {
 	using Smash4Net::Kind;
 	using Smash4Net::Late;
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -6945,7 +7011,7 @@ static void TestGame0145()
 {
 	using Smash4Net::Kind;
 	using Smash4Net::Late;
-	g_fakeFiles = { { "/vol/code/cross_f.rpx", std::string(5000, 'r') }, { "/vol/code/app.xml", "<app/>" },
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
 		{ "/vol/content/patch/data/fighter/donkey.bin", std::string(300, 'd') }, { "/vol/content/patch/data/stage.bin", "stage" } };
 	s_netHashes.clear();
 	PPCInterpreter_t cpu{};
@@ -8832,7 +8898,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0146, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0147, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8845,7 +8911,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0146\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0147\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -9699,10 +9765,11 @@ static MkRun MkSoak(int markerMode, uint64 N, uint64 seed)
 			}
 			if (op == IT_INDIRECT_BUFFER_PRIV && n == 3)
 			{
-				const uint32 to = memory_readU32((uint32)p + 4), sz = memory_readU32((uint32)p + 12);
+				const uint32 to = memory_readU32((uint32)p + 4);
+				uint32 sz = memory_readU32((uint32)p + 12);
 				r.ibs++;
 				r.beefSize += sz == 0xCAFEBEEF;
-				if (GpuIndirectBufferOk(to, sz, (uint32)p))
+				if (GpuIndirectBufferCheck(to, sz, (uint32)p))   // 0147: as Latte: a call into a pending list cut at its end
 				{
 					if (depth < 2 && sz)
 						walk(to, sz, depth + 1);
@@ -9881,6 +9948,409 @@ static void TestMarker0146()
 
 // 0146: the guard's cases one by one (the lists noted, GX2's pool, the scratch buffer, 0057's copies; log and off), the command
 // buffer errors' answers, and the GPU waits: the slice, the give-up, the session's end at the next step (after a batch), the watchdog's
+
+// ---- 0147: the friend kit ----
+// the results (Rres): the other side's slot's "confirms here" bit cleared at the builder's read; the local player's and a CPU's kept;
+// the fallbacks (another pad index, the pad unplugged); off / a replay: nothing
+static void PiSet(uint32 slot, uint8 kind, sint8 pad, bool bit)
+{
+	const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
+	memory_base[e + 2] = kind;
+	memory_base[e + 9] = (uint8)pad;
+	memory_writeU32(e + 0x54, (bit ? 0x80000000u : 0u) | 0x1234u);
+}
+static uint32 PiWord(uint32 slot) { return memory_readU32(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 0x54); }
+constexpr uint32 RR_RESULTS = 0x40005000, RR_PANELS = 0x40006000;
+static uint32 RresBuild(PPCInterpreter_t& cpu, uint32 slot, uint32 panel)
+{
+	memory_writeU32(RR_RESULTS + 0x158, RR_PANELS);
+	memory_base[RR_RESULTS + 0x150] = 0;
+	cpu.gpr[17] = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
+	cpu.gpr[30] = RR_RESULTS;
+	cpu.gpr[10] = RR_PANELS + panel * 0x384;
+	cpu.gpr[12] = 0xDEAD;
+	cpu.instructionPointer = RB_RRES_SITE;
+	HLE_RresRead(&cpu);
+	CHECK(cpu.instructionPointer == RB_RRES_NEXT_SITE);
+	return cpu.gpr[12];
+}
+static void TestResults0147()
+{
+	using Smash4Net::Kind;
+	using Smash4Net::PadId;
+	const auto cfg0 = s_netCfg;
+	const bool set0 = s_netPortsSet, sess0 = s_session, active0 = s_active;
+	PPCInterpreter_t cpu{};
+	auto layout = [] {
+		for (uint32 s = 0; s < 8; s++)
+			PiSet(s, 2, -1, false);
+		PiSet(0, 0, 2, true);                         // P1: a human on kpad0
+		PiSet(1, 0, 3, true);                         // P2: a human on kpad1
+		PiSet(2, 1, -1, true);                        // P3: a CPU
+	};
+	auto ports = [](Kind k, PadId p0, PadId p1) {
+		s_netCfg.kind = k;
+		s_netPort[0] = p0;
+		s_netPort[1] = p1;
+		s_netPortsSet = true;
+	};
+	const PadId k0{ Smash4Net::PAD_KPAD, 0 }, k1{ Smash4Net::PAD_KPAD, 1 }, k3{ Smash4Net::PAD_KPAD, 3 };
+	s_rresMode = RB_RRES_AUTO;
+	// the host, hooked: marked at the session's end, cleared at the builder's read of that slot (its other bits kept)
+	layout();
+	ports(Kind::Host, k0, k1);
+	s_rresHooked = true;
+	RbRresArm("the match ended");
+	CHECK(s_rresPending == 2 && PiWord(1) == 0x80001234u);
+	CHECK(RresBuild(cpu, 0, 0) == 0x80001234u && PiWord(0) == 0x80001234u);
+	CHECK(RresBuild(cpu, 1, 1) == 0x1234u && PiWord(1) == 0x1234u && s_rresPending == 0 && s_rresCleared == 2);
+	CHECK(PiWord(2) == 0x80001234u && s_rresUnplugUntil == 0);
+	CHECK(RresBuild(cpu, 1, 1) == 0x1234u);           // a second build (the screen made again): the same
+	RbRresBattleStart();                              // the next battle: logged NOT back (the test's character select didn't run)
+	CHECK(s_rresCleared == 0 && s_rresPending == 0);
+	// the guest: the host's player (port 1, kpad0 here) is the other side's
+	layout();
+	ports(Kind::Join, k0, k1);
+	RbRresArm("a desync");
+	CHECK(s_rresPending == 1);
+	CHECK(RresBuild(cpu, 0, 0) == 0x1234u && RresBuild(cpu, 1, 1) == 0x80001234u);
+	// not hooked: cleared at the session's end
+	layout();
+	s_rresHooked = false;
+	RbRresArm("the match ended");
+	CHECK(s_rresPending == 0 && PiWord(0) == 0x1234u && PiWord(1) == 0x80001234u && s_rresCleared == 1);
+	RbRresBattleStart();
+	// the remote's pad index on no human, this side's on one: the other humans are the other side's
+	s_rresHooked = true;
+	layout();
+	PiSet(1, 0, 5, true);
+	ports(Kind::Host, k0, k1);
+	RbRresArm("the match ended");
+	CHECK(s_rresPending == 2 && s_rresUnplugArmed == false);
+	RbRresBattleStart();
+	// nothing found (neither pad index): the fallback, the other side's pad unplugged for 5 s from the builder's read
+	layout();
+	PiSet(0, 0, 7, true);
+	PiSet(1, 0, 8, true);
+	ports(Kind::Host, k0, k1);
+	RbRresArm("the match ended");
+	CHECK(s_rresPending == 0 && s_rresUnplugArmed && s_rresUnplugUntil == 0);
+	CHECK(RresBuild(cpu, 0, 0) == 0x80001234u && s_rresUnplugUntil > NowNs() && !s_rresUnplugArmed);
+	{
+		s_active = true;
+		s_session = false;
+		const uint32 kb = 0x40007000;
+		memset(memory_base + kb, 0x5A, KPAD_STATUS_SIZE);
+		OnPadCall(1, 1, kb, 0, true);                 // kpad1's read: Cemu's KPADReadEx (the buffer kept before it)
+		memset(memory_base + kb, 0x77, KPAD_STATUS_SIZE);
+		cpu.gpr[3] = 1;
+		cpu.gpr[30] = kb;
+		Det_OnPadResult(&cpu, 1);                     // as the hook: outside the battle session
+		CHECK(cpu.gpr[3] == 0 && memory_base[kb] == 0x5A && memory_base[kb + KPAD_STATUS_SIZE - 1] == 0x5A && s_rresUnplugReads == 1);
+		OnPadCall(1, 0, kb, 0, true);                 // kpad0 (this side's): as read
+		memset(memory_base + kb, 0x77, KPAD_STATUS_SIZE);
+		cpu.gpr[3] = 1;
+		Det_OnPadResult(&cpu, 1);
+		CHECK(cpu.gpr[3] == 1 && memory_base[kb] == 0x77 && s_rresUnplugReads == 1);
+		s_rresUnplugUntil = NowNs() - 1;              // 5 s later: as Cemu has it
+		OnPadCall(1, 1, kb, 0, true);
+		memset(memory_base + kb, 0x77, KPAD_STATUS_SIZE);
+		cpu.gpr[3] = 1;
+		Det_OnPadResult(&cpu, 1);
+		CHECK(cpu.gpr[3] == 1 && memory_base[kb] == 0x77 && s_rresUnplugUntil == 0);
+	}
+	RbRresBattleStart();
+	// CEMU_SMASH4_NET_RESULTS=unplug: no bit cleared, the pad unplugged
+	layout();
+	s_rresMode = RB_RRES_UNPLUG;
+	ports(Kind::Host, k0, k3);
+	RbRresArm("the match ended");
+	CHECK(s_rresPending == 0 && s_rresUnplugArmed && s_rresRemote == k3);
+	RbRresBattleStart();
+	// off, a replay: nothing
+	layout();
+	s_rresMode = RB_RRES_OFF;
+	ports(Kind::Host, k0, k1);
+	RbRresArm("the match ended");
+	CHECK(s_rresPending == 0 && !s_rresUnplugArmed && PiWord(1) == 0x80001234u);
+	s_rresMode = RB_RRES_AUTO;
+	ports(Kind::Replay, k0, k1);
+	RbRresArm("the match ended");
+	CHECK(s_rresPending == 0 && !s_rresUnplugArmed);
+	// a builder read of a slot nobody marked, results +0x150 set: logged, the word as it is
+	memory_base[RR_RESULTS + 0x150] = 1;
+	cpu.gpr[17] = RB_PLAYERINFO;
+	cpu.gpr[30] = RR_RESULTS;
+	HLE_RresRead(&cpu);
+	CHECK(cpu.gpr[12] == 0x80001234u);
+	// the settings
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	setenv("CEMU_SMASH4_NET_PADS", "remap", 1);
+	setenv("CEMU_SMASH4_NET_PEER", "any", 1);
+	RbNetReadSettings();
+	CHECK(s_netRemap && s_netStandinAuto && s_netCfg.peer == "any" && s_rresMode == RB_RRES_AUTO && s_netCfg.localPort == 7000);
+	setenv("CEMU_SMASH4_NET_RESULTS", "unplug", 1);
+	setenv("CEMU_SMASH4_NET_OTHER_PAD", "kpad2", 1);
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	setenv("CEMU_SMASH4_NET_PEER", "26.12.34.56", 1);
+	RbNetReadSettings();
+	CHECK(s_rresMode == RB_RRES_UNPLUG && !s_netStandinAuto && s_netStandin == (PadId{ Smash4Net::PAD_KPAD, 2 }) && s_netCfg.peer == "26.12.34.56:7000" &&
+		s_netCfg.localPort == 7001);
+	setenv("CEMU_SMASH4_NET_RESULTS", "off", 1);
+	RbNetReadSettings();
+	CHECK(s_rresMode == RB_RRES_OFF);
+	setenv("CEMU_SMASH4_NET", "replay", 1);
+	unsetenv("CEMU_SMASH4_NET_RESULTS");
+	RbNetReadSettings();
+	CHECK(!s_netRemap && s_rresMode == RB_RRES_OFF);
+	for (const char* v : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_PADS", "CEMU_SMASH4_NET_PEER", "CEMU_SMASH4_NET_OTHER_PAD" })
+		unsetenv(v);
+	RbNetReadSettings();
+	s_netRemap = false;
+	s_netStandinAuto = true;
+	s_rresMode = RB_RRES_AUTO;
+	s_rresHooked = false;
+	RbRresBattleStart();
+	s_netCfg = cfg0;
+	s_netPortsSet = set0;
+	s_session = sess0;
+	s_active = active0;
+	printf("0147: the results: the other side's slot cleared at the builder's read, the fallbacks and the settings checked\n");
+}
+
+// run 90's bad call: into a pending list past where it ended, cut there (counted; 0xCAFEBEEF past it found); inside it, not; a list
+// begun over a late one takes it off the late lists
+static void TestCut0147()
+{
+	const bool active0 = s_active;
+	s_active = true;
+	s_ibMode = RB_IB_ON;
+	Rb146SessionReset();
+	const uint32 L = 0x136D0F20, C = 0x39400000, M = 0x39500000;
+	for (uint32 i = 0; i < 0x40; i++)
+		memory_writeU32(L + 0xAE0 + 4 * i, i == 4 ? 0xCAFEBEEF : 0x80000000u);
+	{
+		std::unique_lock _l(s_rbDkMutex);
+		s_rbDrPend.clear();
+		RbDrRange r;
+		r.a = L;
+		r.n = 0xAE0;
+		r.frame = 660;
+		r.copy = C;
+		s_rbDrPend.push_back(std::move(r));
+		s_rbMkLate = { { M, 0x200, 650, 655 } };
+		s_rbMkLateAny = true;
+	}
+	uint32 w = 0xB40 / 4;
+	CHECK(GpuIndirectBufferCheck(L, w, 0) && w == 0xAE0 / 4 && s_ibCut == 1 && s_ibCutWords == 0x60 / 4 && s_ibCutBeef == 1);
+	w = 0x100 / 4;
+	CHECK(GpuIndirectBufferCheck(L + 0x200, w, 0) && w == 0x100 / 4 && s_ibCut == 1);           // inside it: as handed
+	w = 0x40 / 4;
+	CHECK(GpuIndirectBufferCheck(L + 0xAE0, w, 0) && w == 0x40 / 4 && s_ibCut == 1);            // after its end: not in it
+	w = 0xB00 / 4;
+	CHECK(GpuIndirectBufferCheck(C + 0x20, w, 0) && w == (0xAE0 - 0x20) / 4 && s_ibCut == 2);    // its copy
+	w = 0x300 / 4;
+	CHECK(GpuIndirectBufferCheck(M + 0x100, w, 0) && w == 0x100 / 4 && s_ibCut == 3);           // a late list
+	CHECK(GpuIndirectBufferOk(L, 0xB40 / 4, 0) && s_ibCut == 4);                                // the old call: its own copy of the size
+	s_ibMode = RB_IB_LOG;                                                                         // log: not cut
+	w = 0xB40 / 4;
+	CHECK(GpuIndirectBufferCheck(L, w, 0) && w == 0xB40 / 4 && s_ibCut == 4);
+	s_ibMode = RB_IB_ON;
+	RbIbBegun(M, M, 0x400);                           // a list begun over the late one: it isn't late any more
+	CHECK(!s_rbMkLateAny);
+	w = 0x300 / 4;
+	CHECK(GpuIndirectBufferCheck(M + 0x100, w, 0) && w == 0x300 / 4 && s_ibCut == 4);
+	Rb146Log("test (0147):");
+	{
+		std::unique_lock _l(s_rbDkMutex);
+		s_rbDrPend.clear();
+		s_rbMkLate.clear();
+		s_rbMkLateAny = false;
+	}
+	{
+		std::unique_lock _l(s_ibMutex);
+		s_ibLists.clear();
+	}
+	Rb146SessionReset();
+	s_active = active0;
+	printf("0147: a call past its pending list's end cut there (run 90's 0x136d0f20: 0xb40 bytes -> 0xae0)\n");
+}
+
+// the hello's hashes: the RPX Cemu loaded (its SHA-1's first 8 hex digits, as the modpack's exes are named; Cemu's own hash), the patch folder's data (compared, by part), its regions' folders and the
+// code folder's xml (information), read in a thread; the plain refusal
+static void TestHello0147()
+{
+	const std::string exe0 = _pathToExecutable;
+	std::string big(0x280000, 'b');
+	big[0x100000] = 'x';
+	g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
+		{ "/vol/content/patch/data/fighter/mario/m.bin", std::string(300, 'm') }, { "/vol/content/patch/data/sound/big.bin", big },
+		{ "/vol/content/patch/data(us_en)/ui/msg.bin", "hello" }, { "/vol/content/base.bin", "b" } };
+	_pathToExecutable = "/internal/current_title/code/cross_f.rpx";
+	auto cemuHash = [](const std::string& d) {
+		uint32 h = 0x3416DCBF;
+		for (unsigned char c : d)
+			h = ((h << 3) | (h >> 29)) + c;
+		return h;
+	};
+	auto keys = [](const std::string& t) { return Smash4Net::ParseKeys(t); };
+	auto again = [] {
+		s_netHashes.clear();
+		RbNetHashStart();                             // the thread, as at the game's start
+		return RbNetHashes();                         // waits for it
+	};
+	const std::string h0 = again();
+	auto k0 = keys(h0);
+	// the exe's id: its SHA-1's first 8 hex digits (the modpack's exe names), then its size and Cemu's hash (hashlib's SHA-1s)
+	CHECK(RbSha1Hex((const uint8*)"abc", 3) == "a9993e364706816aba3e25717850c26c9cd0d89d");
+	CHECK(RbSha1Hex((const uint8*)"", 0) == "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+	{
+		const std::string m(1000000, 'a');
+		CHECK(RbSha1Hex((const uint8*)m.data(), m.size()) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+		std::string r;
+		for (int i = 0; i < 300; i++)
+			for (int c = 0; c < 256; c++)
+				r += (char)c;
+		CHECK(RbSha1Hex((const uint8*)r.data(), r.size()) == "a95b7b1b4576c981b236d7dbfc57c0baeeaf04ec");
+		for (size_t n : { 55, 56, 63, 64, 65, 119, 120 })   // the padding's edges
+			CHECK(RbSha1Hex((const uint8*)m.data(), n).size() == 40);
+		CHECK(RbSha1Hex((const uint8*)m.data(), 55) == "c1c8bbdc22796e28c0e15163d20899b65621d65a");
+		CHECK(RbSha1Hex((const uint8*)m.data(), 56) == "c2db330f6083854c99d4b5bfb6e8f29f201be699");
+		CHECK(RbSha1Hex((const uint8*)m.data(), 64) == "0098ba824b5c16427bd7a1122a5a442a25ec644d");
+	}
+	CHECK(k0["exe"].find(fmt::format("1c6828de:5000:{:08x}:", cemuHash(std::string(5000, 'r')))) == 0);
+	CHECK(k0.count("files") && k0.count("~code") && k0.count("~files_regional") && k0.count("~content") && !k0.count("code") && k0["~patch_files"] == "2");
+	CHECK(s_netParts.find("data/fighter/mario:") != std::string::npos && s_netParts.find("data/sound:") != std::string::npos &&
+		s_netParts.find("data(") == std::string::npos);
+	const std::string parts0 = s_netParts;
+	// the region's folder, the code folder's xml: information only
+	g_fakeFiles["/vol/content/patch/data(us_en)/ui/msg.bin"] = "bonjour";
+	g_fakeFiles["/internal/current_title/code/app.xml"] = "<app eu/>";
+	auto k1 = keys(again());
+	CHECK(k1["files"] == k0["files"] && k1["~files_regional"] != k0["~files_regional"] && k1["~code"] != k0["~code"] && k1["exe"] == k0["exe"]);
+	CHECK(Smash4Net::Compare(h0, RbNetHashes()).empty());
+	// a big file's middle isn't read (its first and last 64 KiB are); its end is
+	big[0x100000] = 'y';
+	g_fakeFiles["/vol/content/patch/data/sound/big.bin"] = big;
+	CHECK(keys(again())["files"] == k0["files"]);
+	big[big.size() - 1] = 'z';
+	g_fakeFiles["/vol/content/patch/data/sound/big.bin"] = big;
+	auto k2 = keys(again());
+	CHECK(k2["files"] != k0["files"]);
+	const std::string d = Smash4Net::Compare(h0, RbNetHashes());
+	CHECK(d.find("the mod files differ (the update's content/patch folder: here " + k0["files"] + ", there " + k2["files"]) == 0);
+	CHECK(s_netParts != parts0 && s_netParts.find("data/fighter/mario:") != std::string::npos);
+	// another exe (a graphic pack's replacement, the path Cemu ran)
+	g_fakeFiles["/vol/content/rpx_mod/cross_f.rpx"] = std::string(6000, 'q');
+	_pathToExecutable = "/vol/content/rpx_mod/cross_f.rpx";
+	const std::string hx = again();
+	const std::string dx = Smash4Net::Compare(h0, hx);
+	CHECK(dx.find("the game's exe differs: here 1c6828de (5000 bytes), there 09c81e82 (6000 bytes) (both sides need the same exe: the modpack's)") == 0);
+	printf("0147: %s\n", dx.c_str());
+	_pathToExecutable.clear();
+	CHECK(keys(again())["exe"] == "none");
+	_pathToExecutable = exe0;
+	g_fakeFiles.erase("/vol/content/rpx_mod/cross_f.rpx");
+	s_netHashes.clear();
+}
+
+// two Cemus: a refused hello names the exe and the mod folders; CEMU_SMASH4_NET_PADS=remap (both sides' own player on kpad0, the other on
+// the stand-in kpad1, the slots the other way round on the guest) plays the same match on both sides, and each side's results clear the
+// other's slot; the slots the wrong way round on one side: the match refused
+static void TestGame0147()
+{
+	using Smash4Net::Kind;
+	g_gamePort = (uint16)(49200 + (getpid() % 1000) * 8);
+	auto files = [] {
+		g_fakeFiles = { { "/internal/current_title/code/cross_f.rpx", std::string(5000, 'r') }, { "/internal/current_title/code/app.xml", "<app/>" },
+			{ "/vol/content/patch/data/fighter/mario/m.bin", std::string(300, 'm') }, { "/vol/content/patch/data/stage.bin", "stage" } };
+		_pathToExecutable = "/internal/current_title/code/cross_f.rpx";
+		s_netHashes.clear();
+	};
+	files();
+	PPCInterpreter_t cpu{};
+	GameSide g[2];
+	const bool tag0 = g_gameTagFrame;
+	g_gameTagFrame = false;
+	// 1. the guest's exe and a fighter's file differ
+	ForkSides([&](bool host) {
+		if (!host)
+		{
+			g_fakeFiles["/internal/current_title/code/cross_f.rpx"] = std::string(5000, 'q');
+			g_fakeFiles["/vol/content/patch/data/fighter/mario/m.bin"] = std::string(301, 'm');
+			s_netHashes.clear();
+		}
+		GameSetup(host ? Kind::Host : Kind::Join, 30, Smash4Net::SimLink(), "");
+		GameRun(cpu, 1, 30, 1);
+	}, g);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(g[p].k["started"] == 0 && g[p].result.find("not started at battle frame 1: ") == 0);
+		CHECK(g[p].result.find("the game's exe differs: here ") != std::string::npos && g[p].result.find("the mod files differ") != std::string::npos);
+		CHECK(g[p].result.find("; the mod folders: different in data/fighter/mario") != std::string::npos);
+	}
+	printf("game (0147): the exe and a fighter differ: host \"%s\"\n", g[0].result.c_str());
+	// 2. remap: the same match on both sides; the results
+	const uint64 N = 120, M = N - 30;
+	auto remapSide = [&](bool host, bool swap) {
+		g_remapGame = true;
+		GameSetup(host ? Kind::Host : Kind::Join, N, Smash4Net::SimLink(), "");
+		s_tapeMode = 0;
+		s_replayOn = false;
+		s_netLocalAuto = true;
+		s_netLocal = Smash4Net::PadId();
+		s_netRemap = true;
+		s_netStandinAuto = true;
+		s_rresMode = RB_RRES_AUTO;
+		s_rresHooked = host;                          // the host's builder read hooked, the guest's not (cleared at the end)
+		RemapPlayerInfo(host, swap);
+	};
+	ForkSides([&](bool host) {
+		remapSide(host, false);
+		GameRun(cpu, 1, N, 2);
+		RbNetEnd("the match ended");
+		std::string x = fmt::format("K port0 {}\nK port1 {}\nK local {}\nK standin {}\nK pending {}\n", PadKey(s_netPort[0]), PadKey(s_netPort[1]),
+			PadKey(s_netLocal), PadKey(s_netStandin), s_rresPending);
+		PPCInterpreter_t c2{};
+		RresBuild(c2, 0, 0);
+		RresBuild(c2, 1, 1);
+		x += fmt::format("K bit0 {}\nK bit1 {}\n", PiWord(0) >> 31, PiWord(1) >> 31);
+		g_gameSideExtra = x;
+	}, g);
+	g_gameSideExtra.clear();
+	const uint32 K0 = Smash4Net::PAD_KPAD << 8, K1 = K0 | 1;
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(g[p].k["started"] == 1 && g[p].k["desyncs"] == 0 && g[p].k["local"] == K0 && g[p].k["standin"] == K1);
+		CHECK(g[p].k["port0"] == (p ? K1 : K0) && g[p].k["port1"] == (p ? K0 : K1));
+		CHECK(g[p].k["bit0"] == (p ? 0 : 1) && g[p].k["bit1"] == (p ? 1 : 0));   // each side: the other's player doesn't confirm
+		CHECK(g[p].k["pending"] == (p ? 0 : 2));
+	}
+	const uint64 same = SameFrames(g[0], g[1], 3, M);
+	CHECK(same == M - 2);
+	printf("game (0147): CEMU_SMASH4_NET_PADS=remap, both sides' own player on kpad0: %llu frames the same on both sides; host \"%s\"\n",
+		(unsigned long long)same, g[0].result.c_str());
+	// 3. the guest's slots the wrong way round: the match refused, the slots named
+	ForkSides([&](bool host) {
+		remapSide(host, !host);
+		GameRun(cpu, 1, 30, 1);
+	}, g);
+	for (int p = 0; p < 2; p++)
+		CHECK(g[p].k["started"] == 0 && g[p].result.find("the players are in different slots (here ") != std::string::npos);
+	CHECK(g[0].result.find("here P1:host,P2:guest, there P1:guest,P2:host") != std::string::npos);
+	printf("game (0147): the guest's slots the wrong way round: host \"%s\"\n", g[0].result.c_str());
+	g_gameTagFrame = tag0;
+	g_remapGame = false;
+	s_netRemap = false;
+	s_rresHooked = false;
+	std::error_code ec;
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_netChecksumFn = nullptr;
+	s_rbMode = RB_OFF;
+}
 // result, the settings
 static void TestGuard0146()
 {
@@ -10595,6 +11065,10 @@ int main()
 	TestFace0144();                                      // 0144
 	TestMarker0146();                                    // 0146
 	TestGuard0146();                                     // 0146
+	TestResults0147();                                   // 0147
+	TestCut0147();
+	TestHello0147();
+	TestGame0147();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

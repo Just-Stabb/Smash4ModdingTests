@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0146 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0147 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142, and run 87's less delay (the local input taken at the game's read, the other side's late records caught off a side channel, the display path measured), 0143, and run 86's crash family's fix (run 72's draw path by default for host / join, NU's command manager's update nodes retired once, the faces' measurement at the DMA'd block), 0144, and run 88's countdown without lockstep (the start held until a stable round trip and agreed, the auto delay decided there), 0145, and run 89's N13C crash fix (the effect manager's end marker kept off the pending display lists, the GPU's indirect buffers checked, the GPU waits bounded), 0146, and the friend kit for run 91 (two PCs over a VPN: each side's own controller, the results screen confirming only the local player, the hello's exe and mod files check, run 90's bad GPU call cut at its list's end), 0147).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -48,6 +48,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0144-smash4-retire-lists.patch` | Run 86's N10A crash family (N7A, N9A, N10A: a NU::ShaderParameterBuffer deleted while held): 0131's put-back wrote the command manager's retire list being built (+0x50 / +0x58) and the half's bytes back at a restore, so the save point's CommandUpdateConstantBuffer nodes, already retired by the timeline that went on, were retired again by the re-run's hand-overs (an internal reference released twice), and the live list was never retired. Host / join sessions now run run 72's draw path unless the bat sets it (`CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`; a startup line says which and why); the retire counter on every path (0x036DF964 / 0x036DF998 hooked: a node retired again with no construction between, 0 expected; the 600-frame "0144:" line); the fix for the old path (`CEMU_SMASH4_RB_CM_RETIRE_FIX`, on: the live list's dropped nodes retired first, the save point's list relinked with its nodes not retired since); a restore's reach in a net session GekkoNet's window + 4 (10); 0142's quarantine `keep` by default for host / join; 0142's face measurement records the block at r21 (the buffer's mapping), not r23 (the locked cache), and logs the first stream-out draws' vertex resources against the palette records (kinds 5 / 6 in 0049's ranges), its time in the 600-frame line. Run 87's bats unchanged but for the comments and `CEMU_SMASH4_RB_CM_RETIRE_FIX=on` |
 | `patches/0145-smash4-free-countdown.patch` | Run 88 (the delay fixed at 2): smooth after GO, but the "3, 2, 1, GO!" laggy on every link (55 - 58 fps on N12A / N12B's ~200 ms): 0144's countdown ran in lockstep (the window 0 before `RB_FROM`), every frame waiting a round trip. The countdown without lockstep (Slippi's way; `CEMU_SMASH4_NET_COUNTDOWN=free`, the default for host / join): the players get control in battle frame 221 (`CEMU_SMASH4_NET_CONTROL_AT`; FighterManager::start_battle 0x02E4FBDC sets FighterManager +0xA7 at 0x02E4FC04, the fighters' input code reads it at 0x0274FF04), every pad record before it is the filler (every port at rest) on both sides, so GekkoNet's prediction is always right there: the window open, nothing corrected, neither side waiting; lockstep from 221 to `RB_FROM` (232 by default with it; a file resource heap change before it keeps the window 0 for 2 frames after it, not 6: 11 - 13 frames). GekkoNet's start held (`CEMU_SMASH4_NET_HOLD_MS`, 750 ms at least) until the link's round trip is stable, the delay decided there, frame 0's records sent and the start agreed (the host plans it, the guest starts at its estimate of the host's time). `CEMU_SMASH4_NET_DELAY=auto` on the hold's round trip with the floor 2 and the margin 2.4: 2 up to 146.7 ms, 3 to 180, 4 to 213.3, 5 to 246.7, 6 above (fitted to runs 87 / 88's rollback depths). The re-run's draw side not skipped (why: "0145" below) |
 | `patches/0146-smash4-eft-marker-gpu-guard.patch` | Run 89's N13C guest (delay 2, ~200 ms) froze at frame 1685 and Cemu died on the GPU thread: an indirect buffer calling the effect library's shader display list 0x48768500 with the size word 0xCAFEBEEF (Latte's "Size 0x747180bc" is the end it computed), then reads past guest memory and a 13 GB dump. The effect manager writes 16 words of 0xCAFEBEEF at its arena's pointer after each frame's effect lists (0x032EFE00); in a re-run pass 0055 redirects, the pointer runs short and the marker lands inside a pending display list, which the GPU reads when it's called late or through 0057's copy at the next restore (run 89: a render running late and two batches back to back). The marker written by the probe and not over a pending list in a re-run pass (`CEMU_SMASH4_RB_MARKER`); Latte's indirect buffers checked against the display lists begun, GX2's pool and the probe's buffers, a bad one not run (`CEMU_SMASH4_GPU_IB_GUARD`), a command buffer error skipping the rest of its buffer with a bounded dump; TCL's waits for the GPU in a session bounded: a GPU finishing nothing for `CEMU_SMASH4_RB_GPU_STALL_MS` (10 s) ends the session with "the GPU stopped" (run 89's freeze). Run 90's bats N14A / N14B (why: "0146" below) |
+| `patches/0147-smash4-friend-kit.patch` | The friend kit (F1, run 91): two PCs over Radmin VPN, each player on their own controller. `CEMU_SMASH4_NET_PADS=remap`: each side's Controller 1 plays its own port, a stand-in pad (`CEMU_SMASH4_NET_OTHER_PAD`, auto: the next controller Cemu has) the other side's; the hellos compare the stand-in's controller type with the other side's own. `CEMU_SMASH4_NET_PEER=any` (the host): the socket on every interface, the peer learned from the first hello. The results screen (`CEMU_SMASH4_NET_RESULTS`, auto): the other side's slot's "confirms here" bit (PLAYERINFO 0x10472888 + slot x 0x3A0 + 0x54, bit 31) cleared at the builder's read (0x0218117C), so only the local player confirms; the fallback reads the other side's pad as unplugged. The hello's hashes: the RPX Cemu loaded (run 90 hashed /vol/code, which Cemu doesn't mount) and the update's patch folder, with plain refusals naming the folders that differ. Run 90's N14AJ command buffer error: a GPU call into a pending display list cut at that list's end (0146's guard kept behind it). Bats `cemu/phase3/F1_host.bat` / `F1_join.bat`, guide `docs/friend-beta-guide.md` (why: "0147" below) |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3791,7 +3792,7 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 |---|---|---|
 | `CEMU_SMASH4_NET` | `host`, `join`, `replay` (and stage 1's `stress`) | a game session as port 1 / port 2; a recording played back. Other values: a line, no session |
 | `CEMU_SMASH4_NET_PORT` | default 7000 (host), 7001 (join) | this side's UDP port |
-| `CEMU_SMASH4_NET_PEER` | `ip[:port]`, default `127.0.0.1` | the other side (its port defaults to the other role's) |
+| `CEMU_SMASH4_NET_PEER` | `ip[:port]`, `any` (0147, the host), default `127.0.0.1` | the other side (its port defaults to the other role's); `any`: the host's socket on every interface, the peer the first hello's sender (a loopback peer still binds loopback only) |
 | `CEMU_SMASH4_NET_DELAY` | `auto` (0137's default), 0 - 8 | this side's input delay in frames: a number fixes it (2 before 0137; 0 allowed since 0139); `auto` (0139): starts at `CEMU_SMASH4_NET_DELAY_MIN` and is set at the session's first frames, before GO (0138), by Orca's rule: the fewest frames that leave at most `CEMU_SMASH4_NET_ROLLBACK_MARGIN` frames of the one-way trip (GekkoNet's round trip / 2 / 16.7 ms) to rollbacks, `ceil(one-way - margin)`, between the floor and `CEMU_SMASH4_NET_DELAY_MAX` (0137 - 0138: `ceil(one-way)`, at least 2). A press read in frame P is used at P + delay + 1 (0139's press lines). 0143: with `CEMU_SMASH4_NET_LATE=on` (host / join's default) the delay is the press-to-use: a press read in frame P is used at P + delay (GekkoNet's own delay is the delay - 1), and 0 becomes 1 (logged); `auto` is decided on the median of GekkoNet's round trips sampled since the session's start, at the first boundary from battle frame 180 with 5 or more samples, else at 200 (the samples logged). 0145: with the free countdown (host / join's default) `auto` is decided in the hold before the first input, on the larger of the two sides' median link round trips (GekkoNet's own reads about 13 - 20 ms more), and the session runs at it from frame 0 (0143's decision at frames 180 - 200 not made); a number is set there too |
 | `CEMU_SMASH4_NET_DELAY_MAX` | 1 - 8, default 6 (4 before 0139) | 0137: the most `CEMU_SMASH4_NET_DELAY=auto` sets the delay to |
 | `CEMU_SMASH4_NET_DELAY_MIN` | 0 - 8, default 2 (0145; 1 before) | 0139: the least `auto` sets the delay to, and the delay the session starts at until it's decided (0 would leave every input change to a rollback at 1 frame or more; the maximum is raised to it if lower). 0143: 0 becomes 1 with the late input on (logged) |
@@ -3822,6 +3823,9 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
 | `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
 | `CEMU_SMASH4_NET_LOCAL_PAD` | `auto` (default), `none`, `vpad0`, `kpad0` - `kpad6` | this side's pad; auto: the replayed tape's most pressed pad, else the first pad Cemu has a controller on |
+| `CEMU_SMASH4_NET_PADS` | `same` (default), `remap` | 0147: `same`: both sides' players on their own pads as before (the two sides on one pad refused); `remap`: each side's own pad plays its own port and the stand-in plays the other side's (two PCs, both on Controller 1); both hellos must say it; a replay plays on its host's layout |
+| `CEMU_SMASH4_NET_OTHER_PAD` | `auto` (default), `vpad0`, `kpad0` - `kpad6` | 0147, with `remap`: the stand-in pad for the other side's player; auto: the first pad Cemu has a controller on that isn't this side's own. Its controller type must be the other side's own controller's ("Wii U Pro Controller" on both) |
+| `CEMU_SMASH4_NET_RESULTS` | `auto` (default for host / join), `unplug`, `off` | 0147: the results screen after a session that started: `auto`: the other side's player's "confirms here" bit cleared at the builder's read, the unplug fallback when its slot isn't known; `unplug`: only the fallback (the other side's pad reads as unplugged for 5 s from the builder's read); `off`: the game's own (every human panel waits for its pad); a replay: off |
 | `CEMU_SMASH4_NET_WAIT` | seconds, default 600 | the barrier's timeout |
 | `CEMU_SMASH4_NET_RECORD` | a file name, default `smash4_net_replay.bin`; `off` | the recording (host / join), in the log folder |
 | `CEMU_SMASH4_NET_REPLAY` | a file name, default `smash4_net_replay.bin` | `replay`: the recording to play back |
@@ -5410,8 +5414,116 @@ hello's `0101-0146`, `CEMU_SMASH4_RB_MARKER`, `CEMU_SMASH4_GPU_IB_GUARD`, `CEMU_
 0101-0146 applied from scratch at 29f2f1f: the store test and the net mapping test pass (also with ASan + UBSan),
 `tools/rollback/*_test.py` pass, `check_gameplay_sites.py` on the v288 rpx: 0 of 362 sites differ.
 
+### 0147: run 91, the friend kit: two PCs, each side's own controller, the results screen, the hello's exe and mod files, run 90's bad GPU call cut
+
+Run 90 (0146) was clean on one PC: no crash, no freeze, no desync on all four sides; 56 - 59 fps from the batches' cost with both
+Cemus on one PC. The next test is the friend kit: the user (Windows) and a friend in the US on two PCs over Radmin VPN (26.x
+addresses, nothing forwarded), both on the modpack's exe be400445. What that needs, and what run 90's logs showed:
+- **Each player on their own controller.** Until 0146 both Cemus ran on one PC, each side's player on its own pad (the host on
+  Controller 1, the guest on Controller 2), and the hello refused two sides on one pad. On two PCs both players are on Controller 1.
+- **The results screen.** Every human panel waits for its own pad's A (docs/room-design.md 1.6); on two PCs the other side's pad is a
+  stand-in nobody presses, so the screen never finishes.
+- **The exe check never ran.** Run 90's hello hashed `/vol/code/*.rpx`, which Cemu doesn't mount: "exe" was the hash of nothing on
+  both sides, so two different exes would have met. Its "files" key mixed in the regional folders and the code folder's xml, which
+  differ between a US and an EU dump with the same modpack.
+- **N14AJ's GPU command buffer error** (run 90, frame 660): the command manager called the pending display list 0x136d0f20 with 0xb40
+  bytes while the list held 0xae0; Latte read on into the live marker and 0146 stopped there.
+
+0147:
+- **The pads** (`CEMU_SMASH4_NET_PADS=remap`, both hellos must say it): this side's own pad (`CEMU_SMASH4_NET_LOCAL_PAD`, auto: Cemu's
+  Controller 1) plays its own port, a stand-in pad (`CEMU_SMASH4_NET_OTHER_PAD`, auto: the next pad Cemu has a controller on, kpad1
+  with Controller 2 set) the other side's: what the game reads from the stand-in is the other side's player's records. The
+  two-sides-on-one-pad rule stays for `same` (the default; the one-PC bats) and is replaced for `remap` by a check that each side's
+  stand-in is the kind of controller the other side's own is (the device type and format bytes of the KPAD read; a refusal names both
+  and says to set both controllers to "Wii U Pro Controller"). The descriptor's `slots=` key names whose player is in each slot
+  ("P1:host,P2:guest"; '?' for a slot on neither pad, not refused); the two sides' slots must agree, so the host's fighter is P1 and the
+  guest's P2 on both PCs (the guide gives the A-press order). A replay plays a remapped recording on its host's layout.
+- **The host on every interface** (`CEMU_SMASH4_NET_PEER=any`): the socket binds 0.0.0.0, the peer is the first hello's sender
+  (logged: "the other side's hello came from"); a loopback peer still binds loopback only. The join gives the host's address.
+- **The results screen** (`CEMU_SMASH4_NET_RESULTS`, auto for host / join): after a session that started (not refused, not a
+  replay) ends, the other side's player's slot is found: the human PLAYERINFO entry (0x10472888 + slot x 0x3A0) whose pad index (+9)
+  is the other port's pad (the GamePad 0, KPAD channel N 2 + N), else, when this side's pad is on exactly one human, the other humans.
+  Its "confirms here" bit (+0x54 bit 31) is cleared at the results builder's read of it (0x0218117C, `lwz r12,0x54(r17)` in
+  0x02180C54: hooked after the read's and the next word are checked; the HLE clears a marked slot's bit, loads r12 and goes on at
+  0x02181180), so that panel neither waits nor reads that pad; with the read not hooked, the bit is cleared at the session's end.
+  Read in the code (direct calls, 8 deep): from the results scene's functions (its vtable 0x10022994, the builder, the per-frame loop)
+  and the match records at state 6 (0x021773A8, 0x030087D0) no other reader of the bit is reached; the one other reader of the 8
+  slots' bit (0x02FFD734, counting the humans with it) is called only from Tournament mode's popups (0x02858B58, 0x0285A13C); the next
+  character select's confirm sets it again (0x0301491C), checked at the next battle's start (logged). The fallback (no slot found, or
+  `unplug`): the other side's pad reads as unplugged for 5 s from the builder's read (a panel whose reader is invalid for 30 frames
+  confirms itself), 120 s from the session's end when the read isn't hooked. `off`: the game's own.
+- **The hello's hashes**, in a thread started with the game (the hello waits for it at the barrier; the wait is logged):
+  - `exe`: the RPX Cemu loaded (CafeSystem's `_pathToExecutable` through Cemu's file system: the base's, the update's or a graphic
+    pack's replacement): the first 8 hex digits of its SHA-1 (what the modpack's exes are named by: be400445_got_hit.rpx's SHA-1 starts
+    be4004451287), its size, Cemu's own hash of it (its log's "RPX hash (updated)": f3f8810d for be400445) and the probe's 64-bit hash.
+    Run 90's logs say "RPX hash (updated): f86510a2" (TitleVersion v304) on all four sides: none of the modpack exes kept here
+    (be400445's is f3f8810d), so the file the user's Cemu loads is another build or another packing of it; the dry run's hello line
+    names it, and both PCs need that same file.
+  - `files`: the update's content/patch folder without its regions' folders (`data(us_en)` ...): every path and size, the bytes of
+    files up to 1 MiB, the first and last 64 KiB of bigger ones.
+  - Information only (named in a refusal's "also", never a refusal by themselves): `~files_regional`, `~code` (the code folder's other
+    files: its xml names the region), `~content` (the base content's paths and sizes), the file counts.
+  - A refusal says it plainly: "the game's exe differs: here be400445 (N bytes), there ... (both sides need the same exe: the
+    modpack's)", "the mod files differ (the update's content/patch folder: ...; both sides need the same modpack installed)", and for
+    the mod files each side sends its patch folder's parts (the folders three deep, hashed apart, in 'p' control messages) so both
+    name the folders: "the mod folders: different in data/fighter/mario; only here: ...; only there: ...". The descriptor's refusal says
+    what must match ("on both PCs the same stage and rules, the host's fighter in P1 and the guest's in P2, the same fighters and
+    colours").
+- **A GPU call cut at its pending list's end**: a call (the ring's or a nested indirect buffer) into a pending display list (0055's
+  live lists of the restore's batch, 0057's copy of one, 0146's pending lists of the last batch) that runs past where that list ended
+  is cut there; counted, the first 8 logged with 0146's where / when and a 0xCAFEBEEF past the end; 0146's checks run after it (the
+  backstop). Latte calls `GpuIndirectBufferCheck` (the size by reference). Not looked at while the probe's list lock is held elsewhere.
+- The hello's patch list is `0101-0147`.
+
+Logs (`[net] 0147: ...`): the hello's hashes ("the exe XXXXXXXX (path: SHA-1 ..., N bytes, Cemu's hash ...) ..."), "the other side's hello came from",
+"the other side's player plays here on kpad1 (the stand-in: ...)", "the controllers remapped (CEMU_SMASH4_NET_PADS=remap): port 1 (the
+host's player) plays here on ..., port 2 ...", at the end "the results (CEMU_SMASH4_NET_RESULTS=auto): the other side's player is in
+P2 ...", a line per human panel the builder makes ("the results screen's panel N is slot S (a human): pad index I (PLAYERINFO +9);
+confirms here 1 -> 0 ...: the panel waits for ..."), "the results' cleared ..." / the fallback's unplug lines, and at the next battle
+whether the bits came back. `[rb] 0147: a GPU call into ... cut at that list's end ...` (the first 8); the 600-frame 0146 line gains
+"0147: calls cut at their pending list's end N (N words, 0xCAFEBEEF past the end in N ...)".
+
+The bats (`cemu/phase3/F1_host.bat`, `F1_join.bat`, CRLF; the guide `docs/friend-beta-guide.md`, `friend-beta-guide.txt` in the
+zips): no settings file read (`CEMU_SMASH4_INI` points at a missing one), the seeds fixed (0x12345678 / 0x9ABCDEF0), run 90's checksum,
+dump and guard settings (0140 - 0146 as run 90 ran them), no tape, no reference, no simulated link, no replay; `PADS=remap`,
+`LOCAL_PAD=auto`, `OTHER_PAD=auto`, `RESULTS=auto`, `TAG=input`, `COUNTDOWN=free`, `HOLD_MS=750`, `DELAY=auto`, `WINDOW=6`, `LATE=on`,
+the recording on. The host: port 7000, `PEER=any`, shows this PC's Radmin (26.x) address from ipconfig. The join: asks for the host's
+address (`set /p`, IPv4 checked, four numbers 0 - 255; 127.0.0.1 allowed; a note when it isn't 26.x), port 7001, `PEER=<address>:7000`;
+it refuses to start in a folder where the host's bat is running (a lock file). Both: the log folder found as Cemu finds it (the
+`portable` folder next to Cemu.exe, else `settings.xml` next to it, else `%APPDATA%\Cemu`), a warning when `controller0.xml` /
+`controller1.xml` aren't Wii U Pro Controllers, earlier logs moved to `earlier_`, the logs renamed `F1H_` / `F1J_` and zipped
+(`F1H_logs.zip` / `F1J_logs.zip`, dumps and zips left out), the folder opened with the zip selected. The one-PC dry run: `F1_host.bat`
+in one Cemu folder, `F1_join.bat` in a second with a `portable` folder, 127.0.0.1 (docs/rollback-phase3.md "Run 91").
+
+The Actions build also uploads `cemu-smash4-friend-kit-windows-x64`: Cemu.exe, gameProfiles, resources, the two F1 bats, the guide,
+THIRD_PARTY_NOTICES, patches-applied and built-from-commit (what a friend needs, without the test bats and docs).
+
+Checked here:
+- `rollback_store_test.cpp`: `TestResults0147` (the builder's read through the HLE: the other side's slot cleared with its other
+  bits kept, the local slot and a CPU untouched, a second build the same; host and guest; hooked and not hooked; the slot by pad index
+  and by "this side's pad on exactly one human"; the fallback: the other side's pad unplugged for 5 s from the builder's read, then as
+  Cemu has it; `unplug`, `off`, a replay; a read of a slot nobody marked; the next battle's check; the settings), `TestCut0147` (run
+  90's case: a call 0xb40 bytes into a pending list of 0xae0 -> cut at 0xae0; a call inside the list and one past it as handed; 0057's
+  copy and a late list cut; a late list begun over again no longer cut; `log` not cutting), `TestHello0147` (the exe through `_pathToExecutable`, the patch folder without its regions, the refusals' text: "the game's exe
+  differs: here 1c6828de (5000 bytes), there 09c81e82 (6000 bytes) ..."; the SHA-1 against hashlib's on FIPS 180's vectors and the
+  padding's edges), `TestGame0147` (two Cemus: another exe and a fighter's file
+  refused with "the mod folders: different in data/fighter/mario"; a remapped match with both sides' own player on kpad0: 88 frames
+  the same on both sides, "ended at battle frame 120 with no desync", each side's results clearing the other's slot; the guest's slots
+  the wrong way round refused: "the players are in different slots (here P1:host,P2:guest, there P1:guest,P2:host)").
+- `net_mapping_test.cpp`: `TestFriend0147` (the plain refusals, the stand-in check's text, the slots, the host on any address: 120
+  frames on both sides with the guest learned from its hello, the mod folders' parts: "different in data/fighter/mario; only here:
+  data/stage/s1; only there: data/param/p").
+- The store test and the net mapping test pass, also with AddressSanitizer and UBSan; `tools/rollback/*_test.py` pass; 0101 - 0147
+  apply from scratch at `29f2f1f`; `check_gameplay_sites.py`: 0 of 374 sites differ on the vanilla v288 rpx and on the modpack's
+  be400445 (0147's sites added: the builder's read and its neighbours 0x02181040 .. 0x021811AC, the other reader 0x02FFD750 / 54).
+  `tools/bat_paren_check.py` passes on the F1 bats (0 ERROR).
+- Not confirmed here: the pad index of a KPAD channel (2 + N, from the code; the panel lines log it); Smash 4's slots by A-press
+  order with two pads; the bats on Windows (ipconfig's lines, the controller files' check, PowerShell's zip); the firewall's prompt;
+  a real two-PC link; the results' clear in the real game; whether N14AJ's long call recurs (cut when it does); the bit's readers
+  through virtual calls (not followed); the hashes' time on a full modpack folder (logged as the hello's wait).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0146), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0147), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

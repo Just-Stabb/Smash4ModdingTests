@@ -2338,6 +2338,78 @@ The user: "Both tests felt good and didn't crash. The fps was still 56-59 fps th
   number comes from the friend test's logs; cheaper batches stay on the list after the beta's kit.
 - Verdict: 0146 holds; the friend kit starts.
 
+## Run 91: the friend kit (F1)
+
+Patch 0147 (`cemu/README.md`, "0147"; the build: see "Run 91's build" below). The first test on two PCs: the user (Windows) and a
+friend in the US over Radmin VPN (26.x addresses, nothing forwarded), both on the modpack's exe be400445. The user dry-runs it on one
+PC first. What changes:
+- **Each player on their own controller** (`CEMU_SMASH4_NET_PADS=remap`): on both PCs Cemu's Controller 1 (a Wii U Pro Controller,
+  the player's own pad) plays this side's player; Controller 2 (a Wii U Pro Controller on the keyboard) stands in for the other
+  side's, whose inputs come over the network. The hellos check that each side's stand-in is the same kind of controller as the other
+  side's own, and that both PCs have the host's fighter in P1 and the guest's in P2 ("the players are in different slots" otherwise).
+- **The host listens on every address** (`CEMU_SMASH4_NET_PEER=any`) and learns the guest from its hello; the guest types the host's
+  26.x address.
+- **The results screen confirms only the local player** (`CEMU_SMASH4_NET_RESULTS=auto`): the other side's slot's "confirms here"
+  bit is cleared at the results builder's read of it, so its panel doesn't wait for the stand-in. The fallback (its slot not found):
+  the stand-in reads as unplugged for 5 s from the build, and the panel confirms itself after 30 frames.
+- **The exe and the mod files really compared**: run 90's hello hashed a folder Cemu doesn't mount, so the exe was never checked.
+  Now: the RPX Cemu loaded (the first 8 hex digits of its SHA-1, as the modpack's exes are named, and Cemu's own hash) and the
+  update's patch folder (its regions' folders apart, so a US and an EU dump with the same modpack meet). Run 90's Cemu logs say "RPX
+  hash (updated): f86510a2" (TitleVersion v304): not the hash of be400445_got_hit.rpx (f3f8810d), so the exe the user's Cemu runs is
+  another file; the dry run's hello line names it, and the friend needs that same file. A refusal says what differs in plain words and names the mod folders.
+- **Run 90's N14AJ GPU error**: a call 0xb40 bytes into a pending display list of 0xae0 is now cut at the list's end (counted and
+  logged); 0146's guard stays behind it.
+
+The bats: `F1_host.bat` and `F1_join.bat` (in the main zip and the friend kit's zip, with `friend-beta-guide.txt`, the guide
+`docs/friend-beta-guide.md`). No settings to edit: no settings file read, the seeds fixed, run 90's checksum / guard settings, no
+simulated link, the delay auto, the recording on. The host shows this PC's Radmin address; the join asks for the host's (`set /p`,
+checked; 127.0.0.1 for the one-PC dry run). Logs `F1H_` / `F1J_`, zipped as `F1H_logs.zip` / `F1J_logs.zip` (dumps left out; run 90's
+logs were 3 - 4 MB a side).
+
+**The one-PC dry run** (two Cemu folders, as runs 65 - 90):
+1. Unzip the build into the first Cemu folder (over the old build) and into `Cemu_guest` (keeping `Cemu_guest\portable`).
+2. In **both** Cemus' input settings: Controller 1 a Wii U Pro Controller on your pad, Controller 2 a Wii U Pro Controller on the
+   keyboard, Controllers 3 - 8 none (no GamePad). (Runs 65 - 90 had the guest on Controller 2: change `Cemu_guest`'s.)
+3. `F1_host.bat` in the first folder. Start Smash 4: Smash, Time 2 minutes, items off, Kongo Jungle 64; press A on the **pad** first
+   (P1: DK, the host's fighter), then on the **keyboard** (P2: Mario). Start: the window holds at the battle's first frame.
+4. `F1_join.bat` in `Cemu_guest`: type `127.0.0.1`, Enter. Click into its window, the same match: A on the **keyboard** first (P1:
+   DK, the host's fighter), then on the **pad** (P2: Mario). Start: both run.
+5. Play with the pad: on one PC the pad reaches both windows, so DK (the host's own) and Mario (the guest's own) move together;
+   that's expected. Through the victory screen to the results: press A **once** on the pad. Each window's results should finish
+   without the keyboard (the other panel confirmed). Back to the menu, close both Cemus. Send `F1H_logs.zip` and `F1J_logs.zip`.
+6. Worth one more each, if there's time: the join typing a wrong address (`1.2.3`: asked again), and the slots the wrong way round
+   in the guest's window (pad first: refused, "the players are in different slots").
+
+**The two-PC test** (the guide's steps; the friend reads only the guide):
+1. Both: Radmin VPN on the same network; the kit unzipped into a new folder (the friend kit's zip has only what's needed); the
+   controllers as above; Windows Firewall: allow this Cemu on Private and Public networks.
+2. The host (the user): `F1_host.bat`, tell the friend the 26.x address it shows; the match set up as in step 3 above, the friend's
+   fighter picked with the keyboard. The guest: `F1_join.bat`, the address, the same match (keyboard first for the host's fighter, then
+   their pad).
+3. Mario and DK on Kongo Jungle 64 first; then other original fighters and stages. One match per start of the bats.
+4. Both send their zip, with a line on how it felt (lag, stutters, wrong moves, when).
+
+**What to look for in the logs:**
+- `smash4_net_result.txt`: "ended at battle frame ... with no desync" on both sides; a refusal names its cause (the exe, the mod
+  folders, the controllers, the slots, the match).
+- The hello: `[net] 0147: the hello's hashes: the exe XXXXXXXX (path: SHA-1 ..., N bytes, Cemu's hash H (its log's "RPX hash
+  (updated)"))` the same on both sides (H the same as Cemu's own "RPX hash (updated)" line in its log; the path the RPX Cemu ran),
+  the patch folder's hash the same, `~files_regional` /
+  `~code` maybe not (US vs EU); "the hello waited N ms for the hashes' thread" (only when it hadn't finished: the time to hash the
+  modpack).
+- `[net] 0147: the other side's hello came from 26.x.x.x:7001` on the host; `the other side's player plays here on kpad1 (...); this
+  side's own on kpad0` and `the controllers remapped (CEMU_SMASH4_NET_PADS=remap): port 1 (the host's player) plays here on kpad0 /
+  kpad1 ...` on both.
+- The link: the auto delay chosen at the hold and the round trip (a same-continent Radmin link should give delay 2), the 600-frame
+  lines' rollbacks and 0063's presents a second (run 90: 56 - 59 fps with both Cemus on one PC; each PC alone should be at 60).
+- The results: `the results (CEMU_SMASH4_NET_RESULTS=auto): the other side's player is in P2 ...` at the end, then a line per human
+  panel (`the results screen's panel N is slot S (a human): pad index I (PLAYERINFO +9); confirms here 1 -> 0 ...` for the other side's,
+  `1` kept for this side's): the pad index of each panel checks 0147's reading of KPAD channel N as 2 + N. A fallback line ("isn't
+  known", "reads as unplugged") means the slot wasn't found: send the logs.
+- `[rb] 0147: a GPU call into ... cut at that list's end` (the first 8) and the 600-frame 0146 line's "0147: calls cut at their pending
+  list's end N": run 90's case if above 0; 0146's "not run 0" and "command buffer errors 0" as in run 90.
+- As run 90: no "Detected error in GPU command buffer" in Cemu's log, no desync, no crash.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

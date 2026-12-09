@@ -1,0 +1,155 @@
+@echo off
+rem The friend kit (F1, patch 0147): netplay on two PCs over Radmin VPN, this PC hosts. Put this file in the same folder as the
+rem new Cemu.exe (the build with patches 0101 to 0147) and double-click it before the other player starts F1_join.bat. It shows
+rem this PC's Radmin VPN address (give it to the other player), starts Cemu with the netplay settings, waits for you to close it,
+rem then renames the logs to F1H_... and zips them (F1H_logs.zip) for you to send. The guide: friend-beta-guide.txt (in the same
+rem download) or docs/friend-beta-guide.md. A dry run on one PC: this bat in one Cemu folder, F1_join.bat in a second one (with a
+rem "portable" folder), the address 127.0.0.1 (docs/rollback-phase3.md, "Run 91").
+setlocal
+cd /d "%~dp0"
+if not exist "Cemu.exe" (
+  echo This file has to be in the same folder as Cemu.exe. Move it there and double-click it again.
+  pause
+  exit /b 1
+)
+rem Cemu's settings and logs folder: "portable" next to Cemu.exe; else this folder if it has settings.xml (an install from before
+rem Cemu 2.0-89); else %APPDATA%\Cemu
+set "LOGDIR=%APPDATA%\Cemu"
+if exist "%~dp0settings.xml" set "LOGDIR=%~dp0"
+if exist "%~dp0settings.xml" set "LOGDIR=%LOGDIR:~0,-1%"
+if exist "%~dp0portable\" set "LOGDIR=%~dp0portable"
+if not exist "%LOGDIR%\" mkdir "%LOGDIR%"
+rem ---- the match's settings: the same on both PCs (F1_host.bat and F1_join.bat set the same lines but the role, port and peer) ----
+rem no settings file (smash4_rollback.ini) next to Cemu.exe is read: only these lines
+set "CEMU_SMASH4_INI=%~dp0F1_no_settings_file.ini"
+rem the battle's seeds, fixed: both sides the same (the hello compares them)
+set CEMU_SMASH4_SEED=0x12345678
+set CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0
+set CEMU_SMASH4_PROBE2_OFF=1
+set CEMU_SMASH4_HASH_EVERY=0
+rem the gameplay checksum every frame (what GekkoNet compares to find a desync), the memory checksum over the RNG only
+set CEMU_SMASH4_CHECKSUM=1
+set CEMU_SMASH4_REGIONS=rng:0x105759C0:0x40
+set CEMU_SMASH4_CHECKSUM_BLOCKS=0
+rem a desync's dump: the gameplay objects only (a few MB)
+set CEMU_SMASH4_DUMP_GAMEPLAY=1
+set CEMU_SMASH4_GAMEPLAY_VALUES=60
+set CEMU_SMASH4_RB_ATTRIB_AT=120
+set CEMU_SMASH4_RB_EFFECTS=rewind
+rem nothing from the phase 2 / 3 test bats: no tape, no reference checksums, no simulated link
+set CEMU_SMASH4_TAPE=
+set CEMU_SMASH4_TAPE_FILE=
+set CEMU_SMASH4_CHECKSUM_REF=
+set CEMU_SMASH4_NET_SIM=
+set CEMU_SMASH4_NET_REPLAY=
+rem 0147: each PC's own controller (Cemu's Controller 1) plays its own player; Controller 2 (the keyboard) stands in for the other
+rem PC's player, whose inputs come over the network (CEMU_SMASH4_NET_PADS=remap; the stand-in: the next controller Cemu has, auto)
+set CEMU_SMASH4_NET_PADS=remap
+set CEMU_SMASH4_NET_LOCAL_PAD=auto
+set CEMU_SMASH4_NET_OTHER_PAD=auto
+rem 0147: the results screen: each side confirms only for its own player (the other's panel doesn't wait)
+set CEMU_SMASH4_NET_RESULTS=auto
+rem run 90's netplay settings (0136 - 0146's defaults, written out): the records untagged, the free countdown, the start held until
+rem the link's round trip is steady, the input delay decided there (auto: 2 to 6 frames), the prediction window 6, the late input
+set CEMU_SMASH4_NET_TAG=input
+set CEMU_SMASH4_NET_COUNTDOWN=free
+set CEMU_SMASH4_NET_HOLD_MS=750
+set CEMU_SMASH4_NET_DELAY=auto
+set CEMU_SMASH4_NET_WINDOW=6
+set CEMU_SMASH4_NET_LATE=on
+rem the replay of the match (smash4_net_replay.bin), recorded on both sides
+set CEMU_SMASH4_NET_RECORD=
+rem run 84 - 90's guards and fixes at run 90's settings (0140 - 0146): the per-bone buffers, the teardowns, the freed memory held
+rem while rollbacks can reach it, the faces, NU's command buffer path, the effect manager's end marker, the GPU's display list calls
+rem checked (0147: a call into a pending list cut at that list's end), a stopped GPU ending the session after 10 s
+set CEMU_SMASH4_RB_BONEBUF_GUARD=on
+set CEMU_SMASH4_RB_BONEBUF_SCAN=on
+set CEMU_SMASH4_RB_BONE_REDO=count
+set CEMU_SMASH4_RB_FACE_WAIT=count
+set CEMU_SMASH4_RB_TEARDOWN_GUARD=on
+set CEMU_SMASH4_RB_QUARANTINE=on
+set CEMU_SMASH4_RB_QUARANTINE_MB=16
+set CEMU_SMASH4_RB_FACE_GPU=on
+set CEMU_SMASH4_RB_CM_KEEP=0
+set CEMU_SMASH4_RB_LAST_RENDER=0
+set CEMU_SMASH4_RB_CM_GUARD=1
+set CEMU_SMASH4_RB_CM_RETIRE_FIX=on
+set CEMU_SMASH4_RB_MARKER=on
+set CEMU_SMASH4_GPU_IB_GUARD=on
+set CEMU_SMASH4_RB_GPU_STALL_MS=10000
+rem ---- this side: the host (port 1, the P1 player), UDP port 7000 on every network, the other side the first hello that comes ----
+set CEMU_SMASH4_NET=host
+set CEMU_SMASH4_NET_PORT=7000
+set CEMU_SMASH4_NET_PEER=any
+rem the controllers (Cemu's input settings): Controller 1 your own, Controller 2 the keyboard, both "Wii U Pro Controller"
+set "PADS=ok"
+for %%N in (0 1) do (
+  findstr /C:"Wii U Pro Controller" "%LOGDIR%\controllerProfiles\controller%%N.xml" >nul 2>nul || set "PADS="
+)
+if not defined PADS (
+  echo.
+  echo WARNING: in Cemu's input settings Controller 1 and Controller 2 should both be "Wii U Pro Controller":
+  echo Controller 1 your own controller, Controller 2 the keyboard ^(it stands in for the other player^).
+  echo They don't look set that way here ^(%LOGDIR%\controllerProfiles^). Set them in Cemu: Options, Input settings.
+  echo If they don't match the other side's, the match is refused with a message saying which.
+)
+rem marks this folder as the host's while it runs (F1_join.bat refuses to run in it)
+echo host> "%LOGDIR%\smash4_net_host.lock"
+echo.
+echo ================================================================================
+echo  Smash 4 netplay, friend kit F1: YOU HOST
+echo ================================================================================
+echo.
+echo Your Radmin VPN address - tell it to the other player:
+set "FOUND="
+for /f "tokens=2 delims=:" %%A in ('ipconfig ^| findstr /R /C:"IPv4.*: 26\.[0-9]"') do (
+  echo      %%A
+  set "FOUND=1"
+)
+if not defined FOUND (
+  echo      none found. Is Radmin VPN running, and are you both in the same Radmin network?
+  echo      A Radmin VPN address starts with 26. For a test on this PC alone, the other side types 127.0.0.1
+)
+echo.
+echo 1. Start Super Smash Bros. for Wii U in the Cemu window that opens now.
+echo 2. Smash, the rules in the guide: Time 2 minutes, items off, no custom fighters. Your fighter in P1 with your
+echo    own controller, the other player's fighter in P2 with the keyboard. No name tags. A stage from the guide.
+echo 3. Start the match. At the battle's first frame this Cemu waits for the other player ^(up to 10 minutes; the
+echo    picture stands still^). Netplay messages show at the top of the window.
+echo 4. Play. After the results ^(press A for your own player only^) go back to the menu, then close Cemu.
+echo This window renames and zips the logs when Cemu closes: leave it open.
+echo.
+rem files left from an earlier session would be taken for this one's: set them aside
+for %%D in ("%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR%\smash4_crash_*.dmp" "%LOGDIR%\smash4_gpuseq_*.txt" "%LOGDIR%\smash4_net_result.txt" "%LOGDIR%\smash4_net_replay.bin" "%LOGDIR%\F1H_*") do move /Y "%%~fD" "%LOGDIR%\earlier_%%~nxD" >nul 2>nul
+start "" /wait "%~dp0Cemu.exe"
+del "%LOGDIR%\smash4_net_host.lock" >nul 2>&1
+echo Cemu closed. Renaming the logs in %LOGDIR% ...
+for %%F in (smash4_probe.log smash4_checksums.log log.txt smash4_net_result.txt smash4_net_replay.bin) do (
+  if exist "%LOGDIR%\%%F" (
+    move /Y "%LOGDIR%\%%F" "%LOGDIR%\F1H_%%F" >nul
+    echo   F1H_%%F
+  ) else (
+    echo   %%F not found
+  )
+)
+for %%D in ("%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR%\smash4_crash_*.dmp" "%LOGDIR%\smash4_gpuseq_*.txt") do (
+  move /Y "%%~fD" "%LOGDIR%\F1H_%%~nxD" >nul
+  echo   F1H_%%~nxD
+)
+echo.
+if exist "%LOGDIR%\F1H_smash4_net_result.txt" (
+  echo How the netplay session went ^(F1H_smash4_net_result.txt^):
+  type "%LOGDIR%\F1H_smash4_net_result.txt"
+  echo.
+)
+rem the logs zipped for sending (a crash's .dmp left out: it can be large; we ask for it if we need it)
+del "%LOGDIR%\F1H_logs.zip" >nul 2>nul
+powershell -NoProfile -Command "Get-ChildItem -LiteralPath '%LOGDIR%' -Filter 'F1H_*' | Where-Object { $_.Extension -ne '.dmp' -and $_.Extension -ne '.zip' } | Compress-Archive -DestinationPath '%LOGDIR%\F1H_logs.zip' -Force" >nul 2>nul
+if exist "%LOGDIR%\F1H_logs.zip" (
+  echo Send this file: %LOGDIR%\F1H_logs.zip
+  explorer /select,"%LOGDIR%\F1H_logs.zip"
+) else (
+  echo Couldn't zip the logs. Send the F1H_ files in %LOGDIR% ^(not the .dmp ones unless asked^).
+)
+echo Done.
+pause

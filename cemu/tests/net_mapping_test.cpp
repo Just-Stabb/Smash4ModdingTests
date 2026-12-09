@@ -1217,7 +1217,7 @@ static void TestReplayOtherBuild(int n)
 		{ "any build, frame 120 parting", true, now, desc, 0, 120, nullptr },
 		{ "any build, the same build", true, {}, desc, 0, -1, nullptr },
 		{ "any build, /vol/code differs", true, with(now, "rpx", "8a1f00c3d2e4b598"), desc, 0, -1, "rpx: here 8a1f00c3d2e4b598, there 8a1f00c3d2e4b597" },
-		{ "any build, /vol/content/patch differs", true, with(now, "files", "41c0ffee00000000"), desc, 0, -1, "files: here 41c0ffee00000000" },
+		{ "any build, /vol/content/patch differs", true, with(now, "files", "41c0ffee00000000"), desc, 0, -1, "the mod files differ (the update's content/patch folder: here 41c0ffee00000000" },
 		{ "any build, GekkoNet's commit differs", true, with(now, "gekkonet", "0123456789ab"), desc, 0, -1, "gekkonet: here 0123456789ab, there 5d7b05cd8cc0" },
 		{ "any build, the protocol differs", true, with(now, "proto", "s4net3"), desc, 0, -1, "proto: here s4net3" },
 		{ "any build, the window differs", true, with(now, "window", "4"), desc, 0, -1, "window: here 4, there 6" },
@@ -1292,7 +1292,7 @@ static void TestRefusals()
 	struct Case { std::string h0, h1, d0, d1, want; };
 	const Case cases[] = {
 		{ Hello("host", "vpad0", "b1"), Hello("join", "kpad0", "b2"), desc, desc, "build: here b" },
-		{ Hello("host", "vpad0"), Hello("join", "kpad0"), desc, desc2, "the matches differ: g: here 001122" },
+		{ Hello("host", "vpad0"), Hello("join", "kpad0"), desc, desc2, "the guest's in P2, the same fighters and colours): g: here 001122" },
 		{ Hello("host", "vpad0"), Hello("host", "kpad0"), desc, desc, "role: both sides are host" },
 		{ Hello("host", "kpad1"), Hello("join", "kpad1"), desc, desc, "pad: both sides play on kpad1" },
 	};
@@ -1327,6 +1327,89 @@ static void TestRefusals()
 	CHECK(hold.Open(c.localPort, c.peer, none, 1, err));
 	CHECK(!s2.Start(c2, &g2) && g2.Logged("is taken"));
 	printf("barrier: %s\n", s.EndReason().c_str());
+}
+
+// 0147 (the friend kit): the plain refusals (the exe, the mod files and their folders, the controllers' mapping, the slots), the
+// host that learns its peer from the first hello (CEMU_SMASH4_NET_PEER=any: two PCs), a remapped pair agreeing on the same pad
+static std::string Hello147(const char* role, const char* exe, const char* files, const char* pad, const char* stand, const char* standType = "31,1")
+{
+	return std::string("proto=s4net2\nbuild=b1\nexe=") + exe + "\nfiles=" + files + "\n~code=c0\nrole=" + role + "\npad=" + pad +
+		"\n~padtype=31,1\n~delay=2\npads=remap\nstandin=" + stand + "\n~standintype=" + standType + "\n";
+}
+static void TestFriend0147()
+{
+	const std::string ex1 = "be400445:22210721:00112233aabbccdd", ex2 = "0dd953f0:22200000:99887766aabbccdd";
+	// the plain sentences
+	const std::string dExe = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), Hello147("join", ex2.c_str(), "f1", "kpad0", "kpad1"));
+	CHECK(dExe == "the game's exe differs: here be400445 (22210721 bytes), there 0dd953f0 (22200000 bytes) (both sides need the same exe: the modpack's)");
+	const std::string dFiles = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), Hello147("join", ex1.c_str(), "f2", "kpad0", "kpad1"));
+	CHECK(dFiles.find("the mod files differ (the update's content/patch folder: here f1, there f2; both sides need the same modpack installed)") == 0);
+	// remap: both sides on kpad0 agree; the region's folders / the code folder's xml are information only
+	CHECK(Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1")).empty());
+	CHECK(Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1") + "~files_regional=1\n",
+		Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1") + "~files_regional=2\n") == "");
+	// a stand-in that isn't the other side's kind of controller: the GamePad standing in for a Pro Controller; a Wii Remote for one
+	const std::string dKind = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "vpad0"), Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1"));
+	CHECK(dKind.find("the controllers don't match (this side's stand-in for the other side's player is a Wii U GamePad (vpad0) but the other "
+		"side's own controller is a Wii U Pro Controller (kpad0))") == 0);
+	CHECK(dKind.find("the controllers don't match (") == 0 && dKind.find("a Wii U GamePad (vpad0)") != std::string::npos &&
+		dKind.find("must both be \"Wii U Pro Controller\" in Cemu's input settings") != std::string::npos);
+	const std::string dDev = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1", "0,0"), Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1"));
+	CHECK(dDev.empty());                              // a stand-in that read no sample yet: its type unknown, not refused
+	const std::string dDev2 = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1", "0,2"), Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1"));
+	CHECK(dDev2.find("a Wii Remote (kpad1)") != std::string::npos && dDev2.find("a Wii U Pro Controller (kpad0)") != std::string::npos);
+	const std::string dNone = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "none"), Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1"));
+	CHECK(dNone.find("no controller (none)") != std::string::npos);
+	// one side remapping, the other not
+	std::string same = Hello147("join", ex1.c_str(), "f1", "kpad1", "kpad1");
+	same = same.substr(0, same.find("pads=remap"));
+	const std::string dMix = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), same);
+	CHECK(dMix.find("the two sides map their controllers differently (CEMU_SMASH4_NET_PADS: here remap, there (none)): use the same bats on both PCs") != std::string::npos);
+	// the slots (the descriptor): the same, different, '?' not refused
+	CHECK(Compare("g=1\nslots=P1:host,P2:guest\n", "g=1\nslots=P1:host,P2:guest\n").empty());
+	CHECK(Compare("g=1\nslots=P1:host,P2:guest\n", "g=1\nslots=P1:guest,P2:host\n") == "the players are in different slots (here P1:host,P2:guest, there "
+		"P1:guest,P2:host): on both PCs the host's fighter goes in P1 and the guest's in P2");
+	CHECK(Compare("g=1\nslots=P1:host,P2:?\n", "g=1\nslots=P1:guest,P2:host\n").empty());
+	printf("0147: %s\n  %s\n  %s\n  %s\n", dExe.c_str(), dFiles.c_str(), dKind.c_str(), dMix.c_str());
+	// two "PCs": the host learns the guest from its first hello (peer any), both on kpad0, the session runs
+	{
+		PeerRun r;
+		const std::string desc = "g=00112233\nf0=aa\nslots=P1:host,P2:guest\n";
+		Config c0 = PeerConfig(Kind::Host, Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), desc, SimLink(), "");
+		Config c1 = PeerConfig(Kind::Join, Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1"), desc, SimLink(), "");
+		const uint16_t joinPort = c1.localPort;
+		c0.peer = "any";
+		RunPeers(r, 120, c0, c1, 300);
+		for (int p = 0; p < 2; p++)
+			CHECK(r.started[p] && r.ran[p] == 120 && r.g[p].inputsBad == 0 && r.g[p].desyncFrame == -99);
+		CHECK(r.g[0].Logged("[net] 0147: the other side's hello came from 127.0.0.1:" + std::to_string(joinPort)));
+		printf("0147: the host on any address: %d frames on both sides; the guest at 127.0.0.1:%u\n", r.ran[0], (unsigned)joinPort);
+	}
+	// the host learning: a refusal for the mod files names the folders (each side's parts)
+	{
+		PeerRun r;
+		const std::string desc = "g=00112233\nf0=aa\n";
+		Config c0 = PeerConfig(Kind::Host, Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), desc, SimLink(), "");
+		Config c1 = PeerConfig(Kind::Join, Hello147("join", ex1.c_str(), "f2", "kpad0", "kpad1"), desc, SimLink(), "");
+		c0.peer = "any";
+		std::string many;
+		for (int i = 0; i < 120; i++)
+			many += ",data/fighter/f" + std::to_string(i) + ":0000" + std::to_string(1000 + i);   // several chunks
+		c0.parts = "(top):11111111,data/fighter/mario:22222222,data/stage/s1:33333333" + many;
+		c1.parts = "(top):11111111,data/fighter/mario:2222aaaa,data/param/p:44444444" + many;
+		RunPeers(r, 50, c0, c1, 200);
+		for (int p = 0; p < 2; p++)
+		{
+			CHECK(r.started[p] && r.ran[p] == 0 && !r.s[p].Active());
+			CHECK(r.s[p].EndReason().find("the mod files differ") != std::string::npos);
+			CHECK(r.s[p].EndReason().find("; the mod folders: different in data/fighter/mario; only here: data/") != std::string::npos);
+		}
+		CHECK(r.s[0].EndReason().find("only here: data/stage/s1; only there: data/param/p") != std::string::npos);
+		CHECK(r.s[1].EndReason().find("only here: data/param/p; only there: data/stage/s1") != std::string::npos);
+		printf("0147: the mod files refused: host \"%s\"\n", r.s[0].EndReason().c_str());
+	}
+	// IsAnyPeer
+	CHECK(IsAnyPeer("any") && IsAnyPeer("0.0.0.0:7001") && IsAnyPeer("") && !IsAnyPeer("26.1.2.3:7000") && !IsAnyPeer("127.0.0.1"));
 }
 
 // a side whose checksum parts at frame 60: GekkoNet's desync check finds it on both sides, both sessions end
@@ -2003,6 +2086,7 @@ int main()
 	TestReplayPredict(400);                          // 0129
 	TestReplayOtherBuild(300);                       // 0130
 	TestRefusals();
+	TestFriend0147();                                // 0147
 	TestPeerDesync();
 	TestPeerLeaves();
 	TestWindowBeforeAgreement(400, 150);             // 0128
