@@ -5074,6 +5074,15 @@ Checked here:
   the boundary and the step is in Cemu (how many late records it catches); that GekkoNet's 500 ms health checks give 5 round trips by
   battle frame 180 (else the decision waits for 200); OpenGL's "shown" isn't measured.
 
+Built with MSVC on Actions: run 48233392287 (commit 45bd3a3; every step passed), artifact 16251307769 (`cemu-smash4-windows-x64`,
+sha256 `17224a6b33d1c53ff1e1a8336a8a309308fecd656c6aacaf59178990d0d0a821`, sha1 of the zip `e3ea3ca92ee6cc5c06b9298ec1d469f0192c7d59`).
+Checked: `patches-applied.txt` ends with `0143-smash4-late-input.patch` (43 patches), `built-from-commit.txt` says 45bd3a3,
+`bats-included.txt` lists `N11A_*` / `N11B_*` / `N11C_*` (every bat the same bytes as `cemu/phase1` - `phase3`), `Cemu.exe` carries
+the hello's `0101-0143`, `CEMU_SMASH4_NET_LATE`, `CEMU_SMASH4_VSYNC` and the 0143 log lines (the late input, the side channel, the late
+catch, the swapchain, the display path, the decision's samples). Tests rerun on 0101-0143 applied from scratch at 29f2f1f: the store test
+and the net mapping test pass (also with ASan + UBSan), `tools/rollback/*_test.py` pass, `check_gameplay_sites.py` on the v288 rpx: 0 of
+338 sites differ.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0143), fix conflicts,
