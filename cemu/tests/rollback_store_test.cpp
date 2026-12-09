@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0147 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0148 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6414,7 +6414,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0147" && build.size() >= 20);
+	CHECK(patches == "0101-0148" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6428,7 +6428,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0147, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0148, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8898,7 +8898,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0147, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0148, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8911,7 +8911,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0147\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0148\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -10526,6 +10526,219 @@ static void TestGuard0146()
 	s_frame = 0;
 }
 
+// 0148 (F2): the host's match copied to the guest. The hooks placed only over the code words read in both exes (an unknown exe: no
+// hook, nothing opened); the host's set-up read at its hooks and sent over a real match link (loopback); the guest, with its own
+// different picks, rules, switches, stage and its pads joined the other way round, holds at its confirm, then gets the host's slots,
+// rules, SETTINGS switches and stage written (names off, the pad entries moved into the host's slots); the hold's timeout and a set-up
+// that comes during the hold; the settings
+static void F2Code(bool good)
+{
+	for (const RbF2Word& w : s_f2Words)
+		memory_writeU32(w.a, w.w);
+	memory_writeU32(RB_F2_LIMIT, 0x281F0096);
+	if (!good)
+		memory_writeU32(0x02176C68, 0x48000001);      // another exe: the set-up's PLAYERINFO call elsewhere
+}
+static void F2Side(uint8 f1, uint8 f2, uint8 costume, uint8 rule, uint8 stage, sint8 pad1, sint8 pad2, uint8 switches)
+{
+	memset(memory_base + RB_F2_D, 0, 0x490);
+	for (uint32 s = 0; s < 8; s++)
+	{
+		uint8* r = memory_base + RB_F2_D + s * 0x80;
+		r[0x1E] = 1;                                  // none
+		r[0x1F] = 0xFF;
+		for (uint32 i = 0x28; i < 0x40; i++)
+			r[i] = (uint8)(rule + s + i);             // the rest of the record (equipment, the Mii name): the side's own
+		uint8* e = memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE;
+		e[0] = 0xFF;
+		for (uint32 k = 1; k < RB_F2_PAD_STRIDE; k++)
+			e[k] = (uint8)(0x40 + s * 0x10 + k);
+	}
+	uint8* p1 = memory_base + RB_F2_D;
+	uint8* p2 = memory_base + RB_F2_D + 0x80;
+	p1[0x1E] = p2[0x1E] = 2;                          // humans
+	p1[0x1F] = f1, p2[0x1F] = f2;
+	p1[0x20] = costume, p2[0x20] = (uint8)(costume + 1);
+	p1[0x19] = 3;                                     // P1 has a name (this console's save list)
+	p1[0x21] = 1;
+	memory_base[RB_F2_PADS] = (uint8)pad1;
+	memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] = (uint8)pad2;
+	for (uint32 i = 0; i < 0x18; i++)
+		memory_base[RB_F2_D + 0x458 + i] = (uint8)(rule * 3 + i);
+	memory_base[RB_F2_D + 0x404] = rule;
+	for (uint32 i = 0; i < 0x1B; i++)
+		memory_base[RB_F2_MODE + i] = (uint8)(rule + 2 * i);
+	for (uint32 i = 0; i < 12; i++)
+		memory_base[RB_F2_D + 0x470 + i] = (uint8)(stage + i);
+	for (uint32 i = 0; i < RB_F2_SETTINGS_SIZE; i++)
+		memory_base[RB_F2_SETTINGS + i] = (uint8)i;   // what the game builds from the rules (the same rules here: the same bytes)
+	for (uint32 i = 0x70; i < 0xA0; i++)
+		memory_base[RB_F2_SETTINGS + i] = (uint8)(switches ^ i);   // the stage and item switches (each console's save)
+	memory_base[RB_F2_SETTINGS + 0xA8] = rule;        // the seed (netplay's own)
+}
+
+static void TestF2_0148()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	PPCInterpreter_t cpu{};
+	// the settings
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	setenv("CEMU_SMASH4_NET_MATCH", "copy", 1);
+	setenv("CEMU_SMASH4_NET_MATCH_WAIT", "30", 1);
+	RbNetReadSettings();
+	CHECK(s_f2Mode == RB_F2_COPY && s_f2WaitMs == 30000);
+	setenv("CEMU_SMASH4_NET_MATCH", "bogus", 1);
+	unsetenv("CEMU_SMASH4_NET_MATCH_WAIT");
+	RbNetReadSettings();
+	CHECK(s_f2Mode == RB_F2_OFF && s_f2WaitMs == 120000);
+	setenv("CEMU_SMASH4_NET_MATCH", "copy", 1);
+	setenv("CEMU_SMASH4_NET", "replay", 1);
+	RbNetReadSettings();
+	CHECK(s_f2Mode == RB_F2_OFF);
+	unsetenv("CEMU_SMASH4_NET");
+	RbNetReadSettings();
+	CHECK(s_f2Mode == RB_F2_OFF);
+	for (const char* v : { "CEMU_SMASH4_NET_MATCH", "CEMU_SMASH4_NET_MATCH_WAIT" })
+		unsetenv(v);
+	// an unknown exe: no hook, no link, the code as it was
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.localPort = 47400;
+	s_netCfg.peer = "any";
+	s_f2Mode = RB_F2_COPY;
+	F2Code(false);
+	RbF2Install();
+	CHECK(!s_f2Hooked && !s_f2Link && memory_readU32(RB_F2_ENTRY) == 0x7C0802A6 && memory_readU32(RB_F2_STAGE) == 0x38630470);
+	// off: nothing
+	F2Code(true);
+	s_f2Mode = RB_F2_OFF;
+	RbF2Install();
+	CHECK(!s_f2Hooked && !s_f2Link && memory_readU32(RB_F2_ENTRY) == 0x7C0802A6);
+	// the host: hooked, the link open (port 47402, any)
+	s_f2Mode = RB_F2_COPY;
+	RbF2Install();
+	CHECK(s_f2Hooked && s_f2Link && s_f2StageKinds == 0x96 && s_f2Port == 47402);
+	CHECK(memory_readU32(RB_F2_ENTRY) == 0x04000000 && memory_readU32(RB_F2_RULES) == 0x04000000 && memory_readU32(RB_F2_STAGE) == 0x04000000);
+	// the host's match: Mario (0x12) and DK (0x0C), costume 2, its own pad on P1 (kpad0, 2), the keyboard stand-in on P2 (kpad1, 3)
+	F2Side(0x12, 0x0C, 2, 0x21, 0x2A, 2, 3, 0x0F);
+	cpu.spr.LR = 0x02176D20;
+	HLE_F2Entry(&cpu);
+	CHECK(cpu.gpr[0] == 0x02176D20 && cpu.instructionPointer == RB_F2_ENTRY + 4);
+	HLE_F2Rules(&cpu);
+	CHECK(cpu.spr.LR == RB_F2_RULES + 4 && cpu.instructionPointer == RB_F2_RULES_CALL && s_f2Seq == 1);
+	CHECK(memory_base[RB_F2_D + 0x19] == 0);          // the host's own name off too
+	cpu.gpr[3] = RB_F2_D;
+	HLE_F2Stage(&cpu);
+	CHECK(cpu.gpr[3] == RB_F2_D + 0x470 && cpu.instructionPointer == RB_F2_STAGE + 4 && s_f2StageSeq == 1);
+	std::vector<uint8> hD(memory_base + RB_F2_D, memory_base + RB_F2_D + 0x490), hMode(memory_base + RB_F2_MODE, memory_base + RB_F2_MODE + 0x1B),
+		hSet(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+	Smash4Net::MatchLink* host = s_f2Link;
+	s_f2Link = nullptr;
+	// the guest: its own picks (Link 0x13 and Pikachu 0x1A, costume 0, other rules, switches and stage), joined with its controller first
+	// (P1 kpad0, P2 the keyboard kpad1): the host's P1 (the host's own pad) is the stand-in here, its P2 this side's own
+	s_netCfg.kind = Kind::Join;
+	s_netCfg.localPort = 47401;
+	s_netCfg.peer = "127.0.0.1:47400";
+	F2Code(true);
+	RbF2Install();
+	CHECK(s_f2Hooked && s_f2Link && s_f2Port == 47403);
+	F2Side(0x13, 0x1A, 0, 0x10, 0x05, 2, 3, 0x30);
+	std::vector<uint8> gPad0(memory_base + RB_F2_PADS, memory_base + RB_F2_PADS + RB_F2_PAD_STRIDE),
+		gPad1(memory_base + RB_F2_PADS + RB_F2_PAD_STRIDE, memory_base + RB_F2_PADS + 2 * RB_F2_PAD_STRIDE);
+	g_notes.clear();
+	const sint64 t0 = NowNs();
+	HLE_F2Entry(&cpu);                                // holds until the link has the host's set-up
+	CHECK(s_f2Copied && s_f2Seq == 1 && (NowNs() - t0) < 5000000000ll);
+	bool same = true;
+	for (uint32 i = 0; i < 0x400; i++)
+		same &= memory_base[RB_F2_D + i] == ((i & 0x7F) == 0x19 ? 0 : hD[i]);
+	CHECK(same);                                      // every slot the host's, the names off
+	CHECK(memcmp(memory_base + RB_F2_D + 0x448, hD.data() + 0x448, 0x28) == 0 && memory_base[RB_F2_D + 0x404] == hD[0x404]);
+	CHECK(memcmp(memory_base + RB_F2_MODE, hMode.data(), 0x1B) == 0);
+	CHECK(memory_base[RB_F2_D + 0x1F] == 0x12 && memory_base[RB_F2_D + 0x9F] == 0x0C && memory_base[RB_F2_D + 0x20] == 2);
+	// the pads: P1 (the host) on the stand-in 3, P2 (the guest) on this side's own 2: the whole entries moved
+	CHECK(memcmp(memory_base + RB_F2_PADS, gPad1.data(), RB_F2_PAD_STRIDE) == 0 && memcmp(memory_base + RB_F2_PADS + RB_F2_PAD_STRIDE, gPad0.data(),
+		RB_F2_PAD_STRIDE) == 0);
+	HLE_F2Rules(&cpu);
+	bool setSame = true;
+	for (uint32 i = 0; i < RB_F2_SETTINGS_SIZE; i++)
+		setSame &= (i >= 0xA8 && i < 0xAC) || memory_base[RB_F2_SETTINGS + i] == hSet[i];
+	CHECK(setSame && memory_base[RB_F2_SETTINGS + 0xA8] == 0x10);   // the switches the host's; the seed this side's (netplay's)
+	cpu.gpr[3] = RB_F2_D;
+	HLE_F2Stage(&cpu);
+	CHECK(memcmp(memory_base + RB_F2_D + 0x470, hD.data() + 0x470, 12) == 0 && !s_f2Copied && s_f2StageSeq == 1);
+	// the battle's inputs on both sides: what 0x0301491C / 0x0301347C / 0x03013858 / 0x03014E28 read is the host's (the slots' pads mapped)
+	CHECK(memcmp(memory_base + RB_F2_D + 0x18, hD.data() + 0x18, 1) == 0 && memory_base[RB_F2_PADS] == 3 && memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == 2);
+	// the next match: the guest confirms first; the host's new set-up (seq 2) comes 300 ms into the hold
+	F2Side(0x13, 0x1A, 0, 0x10, 0x05, 3, 2, 0x30);
+	std::thread later([&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		std::vector<uint8> m(RB_F2_M_SIZE), t(hSet);
+		memcpy(m.data(), hD.data(), 0x400);
+		m[0x1F] = 0x05;                               // the host's P1 now Link... (0x05)
+		m[0x400] = hD[0x404];
+		memcpy(m.data() + 0x401, hD.data() + 0x448, 0x28);
+		memcpy(m.data() + 0x429, hMode.data(), 0x1B);
+		m[0x444] = 2;
+		m[0x444 + RB_F2_PAD_STRIDE] = 3;
+		for (uint32 s = 2; s < 8; s++)
+			m[0x444 + s * RB_F2_PAD_STRIDE] = 0xFF;
+		m[0x4A4] = 2;
+		m[0x4A5] = 3;
+		host->Post('T', 2, t);
+		host->Post('M', 2, m);
+	});
+	g_notes.clear();
+	const sint64 t1 = NowNs();
+	HLE_F2Entry(&cpu);
+	later.join();
+	CHECK(s_f2Copied && s_f2Seq == 2 && memory_base[RB_F2_D + 0x1F] == 0x05 && NowNs() - t1 >= 250000000ll);
+	bool noted = false;
+	for (auto& n : g_notes)
+		noted |= n.find("Netplay: waiting for the host's match") == 0;
+	CHECK(noted);
+	CHECK(memory_base[RB_F2_PADS] == 3 && memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == 2);   // joined the right way: left as they were
+	// the stage didn't come (the host hasn't picked it yet) within the hold: this side's own stage, a message
+	s_f2WaitMs = 300;
+	g_notes.clear();
+	cpu.gpr[3] = RB_F2_D;
+	HLE_F2Stage(&cpu);
+	CHECK(memory_base[RB_F2_D + 0x470] == 0x05 && s_f2StageSeq == 2);
+	noted = false;
+	for (auto& n : g_notes)
+		noted |= n.find("didn't come in 0 s") != std::string::npos;
+	CHECK(noted);
+	// the set-up didn't come: the timeout; this side's own picks left
+	F2Side(0x13, 0x1A, 0, 0x10, 0x05, 3, 2, 0x30);
+	HLE_F2Entry(&cpu);
+	CHECK(!s_f2Copied && memory_base[RB_F2_D + 0x1F] == 0x13 && memory_base[RB_F2_D + 0x19] == 3);
+	HLE_F2Rules(&cpu);
+	CHECK(memory_base[RB_F2_SETTINGS + 0x70] == (0x30 ^ 0x70));
+	// the host's hello says another stage kinds' limit (another exe): refused, no hold
+	host->SetHello("f2=1\nrole=host\nmatch=copy\npatches=0101-0148\nstagekinds=0x80\nhooks=on\n");
+	s_f2PeerLogged = false;
+	const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < until && s_f2Link->PeerHello().find("0x80") == std::string::npos)
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	s_f2WaitMs = 5000;
+	const sint64 t2 = NowNs();
+	host->Post('M', 3, std::vector<uint8>(RB_F2_M_SIZE));
+	HLE_F2Entry(&cpu);
+	CHECK(!s_f2Copied && !s_f2Refused.empty() && NowNs() - t2 < 2000000000ll && memory_base[RB_F2_D + 0x1F] == 0x13);
+	host->Close();
+	delete host;
+	s_f2Link->Close();
+	delete s_f2Link;
+	s_f2Link = nullptr;
+	s_f2Mode = RB_F2_OFF;
+	s_f2Hooked = false;
+	s_f2WaitMs = 120000;
+	s_netCfg = cfg0;
+	printf("0148: the match copy: no hook on another exe; the host's set-up and stage sent at its hooks, the guest's own picks, rules, switches "
+		"and stage overwritten with them (names off, pads moved into the host's slots), its hold until the set-up came, the timeouts, a "
+		"refused hello\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -11066,6 +11279,7 @@ int main()
 	TestMarker0146();                                    // 0146
 	TestGuard0146();                                     // 0146
 	TestResults0147();                                   // 0147
+	TestF2_0148();                                       // 0148
 	TestCut0147();
 	TestHello0147();
 	TestGame0147();

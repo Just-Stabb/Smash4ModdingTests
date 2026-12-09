@@ -2415,6 +2415,51 @@ logs were 3 - 4 MB a side).
   list's end N": run 90's case if above 0; 0146's "not run 0" and "command buffer errors 0" as in run 90.
 - As run 90: no "Detected error in GPU command buffer" in Cemu's log, no desync, no crash.
 
+## Run 92: the guest's match copied from the host (F2)
+
+Patch 0148 (`cemu/README.md`, "0148"; the build: see the end of this section). Run 91's guest found setting up the same match on
+his PC too hard. Now the host sets the whole match up (rules, both fighters and colours, the stage) and the guest's game takes it at
+its own character select's confirm, over a match link open from the game's start (UDP 7002 on the host, 7003 on the guest). The
+guest presses A on the keyboard and on his controller (either order), picks anything, starts, picks any stage; the battle that loads is
+the host's, host in P1, guest in P2 on his own controller. 0147's descriptor stays the safety net. The bats: `F2_host.bat` /
+`F2_join.bat` (`CEMU_SMASH4_NET_MATCH=copy`), logs `F2H_` / `F2J_`, zipped as `F2H_logs.zip` / `F2J_logs.zip`; the friend kit carries
+F2, the main zip both.
+
+**The one-PC dry run** (two Cemu folders, as run 91):
+1. Unzip the build into the first Cemu folder and into `Cemu_guest` (keeping `Cemu_guest\portable`). Both Cemus' input settings as
+   run 91: Controller 1 a Wii U Pro Controller on your pad, Controller 2 a Wii U Pro Controller on the keyboard.
+2. `F2_host.bat` in the first folder. Start Smash 4: Smash, Time 2 minutes, items off; A on the **pad** (P1: DK), A on the
+   **keyboard** (P2: Mario, costume 2); start; Kongo Jungle 64. The window holds at the battle's first frame.
+3. `F2_join.bat` in `Cemu_guest`: `127.0.0.1`, Enter. Start Smash 4, Smash; on purpose a **different** set-up: A on the **pad** first
+   this time (P1), A on the keyboard (P2), pick Link and Pikachu, change the rules to Stock, start, pick Battlefield.
+4. Expected: the guest's battle is the host's: Time 2 minutes, Kongo Jungle 64, DK (P1) and Mario in costume 2 (P2), both start (no
+   refusal). Play with the pad as run 91; through the results (A once), back to the menu, close both. Send both zips.
+5. Worth once more: start the guest first and confirm before the host: "Netplay: waiting for the host's match" until the host confirms,
+   then it goes on; and the guest's stage step waiting for the host's stage. And once with the host not started at all: after 120 s
+   "the host's match didn't come in 120 s", then the guest's own match (refused at the barrier, as expected).
+
+**What to look for in the logs:**
+- Both: `[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH=copy): hooked at 0x02176c04 ..., 0x02176c60 ... and 0x03014e68 ..., 34 code
+  words checked, the stage kinds' limit 0x96; the match link on UDP port 7002 / 7003`. A `no hook (the match copy): ...` line names the
+  words that differ (another exe): the match is then set up by hand as in F1.
+- `the match link: the other side's hello came from 127.0.0.1:7003 (or the guest's 26.x:7003): they go together`; a "they don't go
+  together (...)" line says why nothing is copied.
+- The host: `the match set-up 1 sent to the guest (...): P1 human fighter ... costume ... pad 2; P2 human ... pad 3; the rules (D +0x458)
+  ...`, then `the stage (D +0x470: ...) sent with set-up 1`; maybe `this side's name indexes (D slot +0x19) set to 0`.
+- The guest: `the character select confirmed (0x02176C04)`, (`the guest holds for the host's match set-up` and `came after N s`),
+  `the host's match (set-up 1) written into this side's D ... : N bytes changed; P1: fighter a -> b, ...`, `the pads: ... moved P1 <- P2's
+  (pad 3), P2 <- P1's (pad 2)` in the dry run's step 3 (or "already are"), `SETTINGS (...): ... every other byte the same as the host's
+  (the seed +0xA8 aside)` (other bytes listed otherwise: a rule field not copied), `the host's stage written (D +0x470): ... -> ...`.
+- Then as run 91: the hellos agree, the descriptor agrees (`slots=P1:host,P2:guest` on both), "ended at battle frame ... with no desync".
+
+**If something fails, the Cemu debugger probes** (docs/room-design.md section 5; one Cemu, a local match, no netplay):
+- The written fighters load: a breakpoint at `0x02176C04`; change D slot 1's fighter (`0x1048BE6B`) to another UI id; continue. The
+  battle should have that fighter. If not, D isn't what `0x03014D3C` builds from at that point.
+- The pads: read PLAYERINFO `+9` (`0x10472891`, `0x10472C31`) in a local match with P1 on the pad and P2 on the keyboard (expected 2 and
+  3), and the pad entries `0x10488D98` / `0x10488DA4` (byte 0 the same values).
+- The stage pick: a breakpoint at `0x03014E68`, read `r3 + 0x470` .. `+0x47B` after picking Battlefield, Omega and Random.
+- The rules: a breakpoint at `0x02176C60`, read SETTINGS `0x10470D30` `+0x60` (time), `+0x64` (stock), `+0x6C` (items) on both sides.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

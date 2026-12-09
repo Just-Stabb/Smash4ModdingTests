@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit; 0148 the match copy's three hook sites (the match set-up's entry 0x02176C04, its SETTINGS step 0x02176C60, the stage step 0x03014E68), the getters of MENUSAVE / MODE / SETTINGS and the fields the copy writes (the stage kinds' limit 0x03014720 differs between the exes by design and is read at run time). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -451,6 +451,41 @@ SITES = [
     # 0147: the one other reader of the 8 slots' bit 31: Tournament mode's popups only (0x02858B58, 0x0285A13C call it)
     (0x02FFD750, "lwz r0, 0x54(r12)", "0x02FFD734 (the humans that confirm, counted): +0x54 ..."),
     (0x02FFD754, "rlwinm. r0, r0, 0, 0, 0", "... bit 31 (0147: called from Tournament mode's popups only)"),
+    # 0148: the match copy (F2): its three hook sites and the code around them, the structures' getters and the fields it writes
+    (0x02176C04, "mflr r0", "the match set-up's entry (MeleeLocalSequenceScene, the CSS confirmed): HOOK SITE (0148, the guest's hold and copy into D / MODE)"),
+    (0x02176C08, "stw r0, 4(r1)", "..."),
+    (0x02176C0C, "stwu r1, -0x38(r1)", "..."),
+    (0x02176C14, "bl 0x30144e4", "... the rule object"),
+    (0x02176C1C, "bl 0x301347c", "... the rules from MODE +0x00 - +0x1A and D +0x458"),
+    (0x02176C5C, "bl 0x3013858", "... SETTINGS built"),
+    (0x02176C60, "bl 0x30133fc", "... HOOK SITE (0148: the host sends its set-up; the guest's SETTINGS switches)"),
+    (0x02176C64, "li r3, 0", "..."),
+    (0x02176C68, "bl 0x3014d3c", "... PLAYERINFO from D (after the hooks)"),
+    (0x03014E60, "bl 0x300266c", "0x03014E28 (state 4's stage): MENUSAVE"),
+    (0x03014E64, "bl 0x2868080", "... D"),
+    (0x03014E68, "addi r3, r3, 0x470", "... D +0x470, the stage pick: HOOK SITE (0148: the host sends it, the guest writes the host's)"),
+    (0x03014E6C, "bl 0x301480c", "... the stage from it"),
+    (0x03014824, "lbz r6, 8(r31)", "0x0301480C: the pick's form at +8"),
+    (0x0300268C, "lis r28, 2", "MENUSAVE (D offline) = 0x10470D00 + 0x1B0CC"),
+    (0x03002694, "addi r28, r28, -0x4f34", "..."),
+    (0x03002A54, "add r3, r31, r28", "..."),
+    (0x03001774, "addi r28, r28, 0x27ec", "MODE = 0x10470D00 + 0x127EC + 0x4D54"),
+    (0x03001AF8, "addi r12, r28, 0x4d54", "..."),
+    (0x03000334, "addi r3, r31, 0x30", "SETTINGS = 0x10470D00 + 0x30"),
+    (0x02FFB46C, "addi r3, r3, 0xb58", "MODE +0xB58: the slots' pad entries"),
+    (0x0301496C, "mulli r12, r27, 0xc", "0x0301491C: a pad entry 0xC bytes"),
+    (0x030149A0, "slwi r12, r27, 7", "... D + slot x 0x80"),
+    (0x030149E8, "lbz r12, 0(r25)", "... the pad entry's byte 0"),
+    (0x030149F0, "stw r12, 0x9c(r29)", "... PSEL +0x9C (-> PLAYERINFO +9)"),
+    (0x030149D4, "addi r4, r26, 0x458", "... D's rules into PSEL +0x74"),
+    (0x03014A18, "lhz r12, 0x448(r12)", "... D +0x448 + slot x 2"),
+    (0x030134D0, "li r5, 0xa", "0x0301347C: MODE +0x00, 10 bytes"),
+    (0x030134E8, "li r5, 8", "... MODE +0x0A, 8 bytes"),
+    (0x03013500, "li r5, 9", "... MODE +0x12, 9 bytes"),
+    (0x03013530, "lbz r11, 0x45b(r3)", "... D +0x45B, the rule type"),
+    (0x028E210C, "lbz r31, 1(r31)", "SEL +1, the name index (0x028E20C0)"),
+    (0x02FFC8E4, "cmpwi r4, 0", "0x02FFC8E4: name index 0 = no name"),
+    (0x02FFC908, "li r3, 0", "..."),
 ]
 
 

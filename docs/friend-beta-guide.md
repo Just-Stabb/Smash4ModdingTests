@@ -1,4 +1,4 @@
-# Smash 4 netplay: the friend beta (F1)
+# Smash 4 netplay: the friend beta (F2)
 
 A test build of Cemu that plays Super Smash Bros. for Wii U online with rollback, between two PCs over Radmin VPN. It is a
 beta: a match may refuse to start, go out of sync or crash. The logs it writes tell us why, so please send them every time.
@@ -10,7 +10,7 @@ beta: a match may refuse to start, go out of sync or crash. The logs it writes t
 - **Radmin VPN** (free, radmin-vpn.com). Install it, then both join the same network (Network > Join network, with the name and
   password the host made). Each PC gets an address that starts with `26.`.
 - A controller for yourself, and your keyboard.
-- Voice chat, to agree on fighters and to start together.
+- Voice chat, to tell the host your fighter and to start together.
 
 ## 2. Install the build
 
@@ -22,36 +22,56 @@ beta: a match may refuse to start, go out of sync or crash. The logs it writes t
 
 ## 3. Windows Firewall
 
-The first time a match starts, Windows asks whether Cemu may use the network. Tick **both Private and Public** (Radmin's network
+The first time Smash 4 starts with the bat (F2 connects the two games from the start), Windows asks whether Cemu may use the network. Tick **both Private and Public** (Radmin's network
 counts as Public) and click Allow. If you missed it: Windows Security > Firewall & network protection > Allow an app through
 firewall > Change settings > tick Private and Public for this Cemu (or "Allow another app" and pick the new `Cemu.exe`).
 
 ## 4. Controllers (Cemu: Options > Input settings)
 
 - **Controller 1**: emulated controller **Wii U Pro Controller**, your own controller. Map the buttons, save.
-- **Controller 2**: emulated controller **Wii U Pro Controller**, the **keyboard**. It only picks the other player's fighter.
+- **Controller 2**: emulated controller **Wii U Pro Controller**, the **keyboard**. It stands in for the other player (the host
+  picks the guest's fighter with it; the guest only presses A on it once).
 - Controllers 3 to 8: none (no Wii U GamePad).
 
 Both PCs the same way. If they don't match, the match is refused and the message says which controller is wrong.
 
-## 5. The match (both PCs exactly the same)
+## 5. The guest's steps (the player who joins)
 
-- **Smash** (not 8-Player). Rules: **Time, 2 minutes**; **items off**; **custom fighters off**; the rest as the game sets it.
-- **Fighters from the original game** (not the modpack's new ones), the same colours on both PCs. For the first matches:
-  **Mario and Donkey Kong on Kongo Jungle 64** (what we tested). Then try others and tell us which.
-- **No name tags** (keep the default P1 / P2 names: default controls).
-- **The host's fighter is P1, the guest's is P2, on both PCs.** The order you press A in the character select gives the slots:
-  - the host presses A on their **controller** first (P1), then on the **keyboard** (P2) and picks the guest's fighter there;
-  - the guest presses A on the **keyboard** first (P1) and picks the host's fighter there, then on their **controller** (P2).
+The host sets up the whole match. Your game copies it. You only do this:
 
-## 6. Playing
+1. Double-click **`F2_join.bat`** in the new folder.
+2. Type the host's address (`26.x.x.x`, the host tells you) and press **Enter**.
+3. In Cemu, start **Super Smash Bros. for Wii U**.
+4. Choose **Smash**.
+5. Press **A** on the **keyboard**.
+6. Press **A** on **your controller**.
+7. Pick **any** fighter for each (it doesn't matter which).
+8. Press **Start** (or "Ready to fight").
+9. Pick **any** stage.
+10. Wait. The match that loads is the host's: you play **P2** with your controller.
+11. After the match, on the results screen, press **A** once. Go back to the menu and **close Cemu**.
+12. Send the file that opens (`F2J_logs.zip`) to the host.
 
-1. **Host:** double-click `F1_host.bat` in the new folder. Its window shows your Radmin address (`26.x.x.x`): tell it to the
-   other player. Cemu opens: start Smash 4, set up the match, start it. The picture stops on the first frame: it is waiting.
-2. **Guest:** double-click `F1_join.bat`, type the host's `26.x.x.x` address, press Enter. Start Smash 4, the same match, start it.
-3. A second or two after both are in, the match starts on both PCs. Play.
-4. On the results screen, press A for **your own** player only. Go back to the menu and **close Cemu**. One match per start:
-   for another match, start both bats again.
+If you see **"Netplay: waiting for the host's match"**, the host isn't ready yet: just wait (2 minutes at most).
+Tell the host by voice which fighter and colour you want: the host picks it for you.
+
+## 6. The host's steps (the player who hosts)
+
+You set **everything**; the guest's game takes it from yours.
+
+1. Double-click **`F2_host.bat`**. Its window shows your Radmin address (`26.x.x.x`): tell it to the guest.
+2. In Cemu, start Smash 4, choose **Smash**.
+3. Rules: **Time, 2 minutes**; **items off**; **custom fighters off**.
+4. Press **A** on **your controller** first (P1) and pick **your** fighter and colour.
+5. Press **A** on the **keyboard** (P2) and pick **the guest's** fighter and colour (ask them).
+6. **No name tags** (default P1 / P2 names).
+7. Start, then pick the stage (**not Random**). For the first matches: **Mario and Donkey Kong on Kongo Jungle 64**, fighters
+   from the original game (not the modpack's new ones).
+8. The picture stops on the first frame: it waits for the guest. A second or two after both are in, the match starts. Play.
+9. On the results screen press A for **your own** player only. Go back to the menu and **close Cemu**. One match per start:
+   for another match, both start the bats again.
+
+The guest can confirm before or after you: his game waits for your match at his confirm, and for your stage at his stage step.
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
@@ -62,8 +82,11 @@ Both PCs the same way. If they don't match, the match is refused and the message
 | `refused: ... the game's exe differs` | not the same modpack exe on both PCs |
 | `refused: ... the mod files differ ... the mod folders: ...` | the modpack's files differ; the folders named are the ones to compare |
 | `refused: ... the controllers don't match` | section 4 isn't the same on both PCs |
-| `refused: ... the players are in different slots` | section 5: host P1, guest P2, on both PCs |
-| `refused: ... the matches differ` | the stage, rules, fighters or colours aren't the same |
+| `refused: ... the players are in different slots` | the guest's controllers: both pressed A in the character select (section 5) |
+| `refused: ... the matches differ` | the host's match didn't reach the guest's game (see the waiting messages below) |
+| `waiting for the host's match` | the guest: the host hasn't confirmed yet; it goes on by itself |
+| `the host's match didn't come in 120 s` | the guest: nothing came from the host; check the address, Radmin and the firewall, start both again |
+| `the match can't be copied: ...` | the two PCs don't run the same build or bats (use F2 on both) |
 | `no agreement with the other side in ... s` | nothing came from the other PC: Radmin, the address, the firewall |
 | `the other side left` | the other PC stopped answering (closed, crashed or lost the connection) |
 | `DESYNC at battle frame ...` | the two games went apart: the logs show where |
@@ -71,8 +94,8 @@ Both PCs the same way. If they don't match, the match is refused and the message
 
 ## 8. Sending the logs
 
-When Cemu closes, the bat window zips the logs and opens the folder with the zip selected: **`F1H_logs.zip`** (host) or
-**`F1J_logs.zip`** (guest), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
+When Cemu closes, the bat window zips the logs and opens the folder with the zip selected: **`F2H_logs.zip`** (host) or
+**`F2J_logs.zip`** (guest), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
 with a line on what happened (lag, stutters, a freeze, a move that came out wrong, and roughly when). If Cemu crashed, close
 everything normally: the bat still zips what is there. A large `..._crash_....dmp` file is left out of the zip: keep it, we
 may ask for it.

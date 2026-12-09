@@ -1,0 +1,995 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F2 (run 92; 0101 - 0148): the host's match copied to the guest. With
+CEMU_SMASH4_NET_MATCH=copy (host / join; off by default, so the earlier bats behave as before) a match link (Smash4Net::MatchLink: its
+own UDP socket on the battle's port + 2, open from the game's start, the host on every address learning the guest from its first
+hello) carries each side's early hello (the version, the role, the patch list, the stage kinds' limit, whether the hooks are in) and
+then the host's match set-up ('M': D's 8 slot records, +0x404, +0x448 - +0x46F, MODE +0x00 - +0x1A, the pad entries; 'T': SETTINGS)
+and stage ('S': D +0x470 - +0x47B); each message has the run's nonce, a type and a sequence number, and is resent every 100 ms until
+acknowledged. Three hooks, placed only when 34 code words around them (the same in cross_f v288 and be400445) and the stage kinds'
+limit's cmplwi at 0x03014720 read as expected (else "no hook" and 0147's set-up by hand): 0x02176C04 (the match set-up's entry, the
+character select confirmed: the guest holds there, a notification every 4 s, up to CEMU_SMASH4_NET_MATCH_WAIT seconds (120), for the
+host's set-up, then writes D and MODE's rules with every slot's name index 0, and moves its own pad entries (MODE +0xB58) into the
+host's slots when they were joined in another order); 0x02176C60 (its bl 0x030133FC, SETTINGS built, PLAYERINFO not yet: the host
+forces its own name indexes to 0 and sends; the guest writes SETTINGS' stage and item switches +0x70 - +0x9F and logs any other byte
+that differs from the host's); 0x03014E68 (addi r3, r3, 0x470 in 0x03014E28, r3 = D: the host sends its stage pick, the guest holds
+for it and writes it). Every write is logged (old -> new). 0147's descriptor stays the check at the battle.
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 187e9361..877f69ee 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3,6 +3,7 @@
+ #include "gekkonet.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <chrono>
+ #include <condition_variable>
+@@ -3057,4 +3058,370 @@ namespace Smash4Net
+ 		if (s_logGame == m_game)
+ 			s_logGame = nullptr;
+ 	}
++
++	// ---- 0148 (F2): the match link ----
++	static const char MATCH_MAGIC[4] = { 'S', '4', 'N', 'M' };
++	// a datagram: magic (4), version (1), type (1), nonce (4, LE), seq (4, LE), payload; an ack 'a': payload = the type (1), seq (4)
++	struct MatchLink::Impl
++	{
++		mutable std::mutex mu;
++		SockT sock = BAD_SOCK;
++		sockaddr_in peer{};
++		std::string peerText;
++		bool learn = false, learned = false;
++		bool wsa = false;
++		uint32_t nonce = 0, peerNonce = 0;
++		struct Out { uint32_t seq = 0; std::vector<uint8_t> payload; bool acked = false; uint32_t attempts = 0;
++			std::chrono::steady_clock::time_point last{}; };
++		std::map<char, Out> out;
++		struct In { uint32_t seq = 0; std::vector<uint8_t> payload; };
++		std::map<char, In> in;
++		std::string hello, peerHello;
++		uint32_t helloSeq = 0;
++		MatchLinkStats st;
++		std::function<bool(char, uint32_t, uint32_t)> drop;
++		std::thread thread;
++		std::atomic<bool> stop{ false };
++
++		void Raw(char type, uint32_t seq, const uint8_t* p, size_t n, uint32_t attempt)
++		{
++			if (sock == BAD_SOCK || (learn && !learned))
++				return;
++			if (drop && drop(type, seq, attempt))
++			{
++				st.dropped++;
++				return;
++			}
++			std::vector<uint8_t> d(MATCH_MAGIC, MATCH_MAGIC + 4);
++			d.push_back(VERSION);
++			d.push_back((uint8_t)type);
++			for (int k = 0; k < 4; k++)
++				d.push_back((uint8_t)(nonce >> (8 * k)));
++			for (int k = 0; k < 4; k++)
++				d.push_back((uint8_t)(seq >> (8 * k)));
++			d.insert(d.end(), p, p + n);
++			sendto(sock, (const char*)d.data(), (int)d.size(), 0, (const sockaddr*)&peer, sizeof(peer));
++			st.sent++;
++		}
++
++		void SendDue(bool all)
++		{
++			const auto now = std::chrono::steady_clock::now();
++			for (auto& [t, o] : out)
++			{
++				if (o.acked)
++					continue;
++				if (!all && o.attempts && now - o.last < std::chrono::milliseconds(100))
++					continue;
++				if (o.attempts)
++					st.resent++;
++				Raw(t, o.seq, o.payload.data(), o.payload.size(), o.attempts);
++				if (!(learn && !learned))
++				{
++					o.attempts++;
++					o.last = now;
++				}
++			}
++		}
++
++		void Receive()
++		{
++			if (sock == BAD_SOCK)
++				return;
++			uint8_t buf[2048];
++			for (int guard = 0; guard < 512; guard++)
++			{
++				sockaddr_in from{};
++				socklen_t fl = sizeof(from);
++				const int got = (int)recvfrom(sock, (char*)buf, sizeof(buf), 0, (sockaddr*)&from, &fl);
++				if (got < 0)
++				{
++#ifdef _WIN32
++					if (WSAGetLastError() == WSAEWOULDBLOCK)
++						break;
++					continue;
++#else
++					break;
++#endif
++				}
++				if (got < 14 || memcmp(buf, MATCH_MAGIC, 4) != 0 || buf[4] != VERSION)
++				{
++					st.bad++;
++					continue;
++				}
++				const char type = (char)buf[5];
++				uint32_t n = 0, seq = 0;
++				for (int k = 0; k < 4; k++)
++				{
++					n |= (uint32_t)buf[6 + k] << (8 * k);
++					seq |= (uint32_t)buf[10 + k] << (8 * k);
++				}
++				if (learn && !learned && type == 'H')
++				{
++					peer = from;
++					char ip[64] = {};
++					inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
++					peerText = Fmt("%s:%u", ip, (unsigned)ntohs(from.sin_port));
++					learned = true;
++					for (auto& [t, o] : out)
++						o.attempts = 0;                // sent at once now
++				}
++				if ((learn && !learned) || from.sin_addr.s_addr != peer.sin_addr.s_addr || from.sin_port != peer.sin_port)
++				{
++					st.strangers++;
++					continue;
++				}
++				st.received++;
++				if (type == 'a')
++				{
++					if (got >= 19 && n == nonce)
++					{
++						const char at = (char)buf[14];
++						uint32_t as = 0;
++						for (int k = 0; k < 4; k++)
++							as |= (uint32_t)buf[15 + k] << (8 * k);
++						auto it = out.find(at);
++						if (it != out.end() && it->second.seq == as)
++							it->second.acked = true;
++						st.acksReceived++;
++					}
++					continue;
++				}
++				if (n != peerNonce)
++				{
++					in.clear();                        // the other side started again: its numbers start over
++					peerHello.clear();
++					peerNonce = n;
++				}
++				uint8_t ack[5] = { (uint8_t)type, (uint8_t)seq, (uint8_t)(seq >> 8), (uint8_t)(seq >> 16), (uint8_t)(seq >> 24) };
++				{
++					// the ack carries the other side's nonce (in the nonce field): it acknowledges that run's message
++					const uint32_t mine = nonce;
++					nonce = n;
++					Raw('a', 0, ack, 5, 0);
++					nonce = mine;
++					st.acksSent++;
++				}
++				auto it = in.find(type);
++				if (it != in.end() && seq <= it->second.seq)
++				{
++					st.dupes++;
++					continue;
++				}
++				In& e = in[type];
++				e.seq = seq;
++				e.payload.assign(buf + 14, buf + got);
++				if (type == 'H')
++					peerHello.assign((const char*)buf + 14, (size_t)(got - 14));
++			}
++		}
++	};
++
++	MatchLink::MatchLink() : m(std::make_unique<Impl>()) {}
++	MatchLink::~MatchLink() { Close(); }
++
++	bool MatchLink::Open(uint16_t localPort, const std::string& peer, std::string& error)
++	{
++		Close();
++		std::unique_lock _l(m->mu);
++#ifdef _WIN32
++		WSADATA wd;
++		if (WSAStartup(MAKEWORD(2, 2), &wd) != 0)
++		{
++			error = "WSAStartup failed";
++			return false;
++		}
++		m->wsa = true;
++#endif
++		m->learn = IsAnyPeer(peer);
++		m->learned = false;
++		m->out.clear();
++		m->in.clear();
++		m->peerHello.clear();
++		m->peerNonce = 0;
++		m->st = MatchLinkStats();
++		m->nonce = (uint32_t)std::random_device{}() ^ (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count() ^ ((uint32_t)localPort << 16);
++		if (!m->nonce)
++			m->nonce = 1;
++		if (m->learn)
++		{
++			m->peer = sockaddr_in{};
++			m->peerText = Fmt("any address (UDP port %u: the first hello that comes)", (unsigned)localPort);
++		}
++		else
++		{
++			const size_t colon = peer.rfind(':');
++			if (colon == std::string::npos || colon == 0)
++			{
++				error = "the peer \"" + peer + "\" isn't ip:port";
++				return false;
++			}
++			addrinfo hints{}, *res = nullptr;
++			hints.ai_family = AF_INET;
++			hints.ai_socktype = SOCK_DGRAM;
++			if (getaddrinfo(peer.substr(0, colon).c_str(), peer.substr(colon + 1).c_str(), &hints, &res) != 0 || !res)
++			{
++				error = "the peer \"" + peer + "\" doesn't resolve (an IPv4 address and a port)";
++				return false;
++			}
++			memcpy(&m->peer, res->ai_addr, sizeof(sockaddr_in));
++			freeaddrinfo(res);
++			char ip[64] = {};
++			inet_ntop(AF_INET, &m->peer.sin_addr, ip, sizeof(ip));
++			m->peerText = Fmt("%s:%u", ip, (unsigned)ntohs(m->peer.sin_port));
++		}
++		m->sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++		if (m->sock == BAD_SOCK)
++		{
++			error = "no UDP socket";
++			return false;
++		}
++		sockaddr_in me{};
++		me.sin_family = AF_INET;
++		me.sin_port = htons(localPort);
++		const bool loop = !m->learn && (ntohl(m->peer.sin_addr.s_addr) >> 24) == 127;
++		me.sin_addr.s_addr = htonl(loop ? INADDR_LOOPBACK : INADDR_ANY);
++		if (bind(m->sock, (const sockaddr*)&me, sizeof(me)) != 0)
++		{
++			error = Fmt("UDP port %u is taken (another Cemu with the same CEMU_SMASH4_NET_PORT?)", (unsigned)localPort);
++			CloseSock(m->sock);
++			m->sock = BAD_SOCK;
++			return false;
++		}
++#ifdef _WIN32
++		u_long nb = 1;
++		ioctlsocket(m->sock, FIONBIO, &nb);
++		BOOL no = FALSE;
++		DWORD gotb = 0;
++		WSAIoctl(m->sock, SIO_UDP_CONNRESET, &no, sizeof(no), nullptr, 0, &gotb, nullptr, nullptr);
++#else
++		fcntl(m->sock, F_SETFL, fcntl(m->sock, F_GETFL, 0) | O_NONBLOCK);
++#endif
++		m->stop = false;
++		m->thread = std::thread([this] {
++			while (!m->stop)
++			{
++				Pump();
++				std::this_thread::sleep_for(std::chrono::milliseconds(5));
++			}
++		});
++		return true;
++	}
++
++	void MatchLink::Close()
++	{
++		if (!m)
++			return;
++		m->stop = true;
++		if (m->thread.joinable())
++			m->thread.join();
++		std::unique_lock _l(m->mu);
++		if (m->sock != BAD_SOCK)
++			CloseSock(m->sock);
++		m->sock = BAD_SOCK;
++#ifdef _WIN32
++		if (m->wsa)
++			WSACleanup();
++#endif
++		m->wsa = false;
++	}
++
++	bool MatchLink::IsOpen() const { std::unique_lock _l(m->mu); return m->sock != BAD_SOCK; }
++	std::string MatchLink::PeerAddr() const { std::unique_lock _l(m->mu); return m->peerText; }
++	bool MatchLink::PeerKnown() const { std::unique_lock _l(m->mu); return !m->learn || m->learned; }
++
++	void MatchLink::SetHello(const std::string& text)
++	{
++		std::unique_lock _l(m->mu);
++		if (text == m->hello)
++			return;
++		m->hello = text;
++		Impl::Out& o = m->out['H'];
++		o.seq = ++m->helloSeq;
++		o.payload.assign(text.begin(), text.end());
++		if (o.payload.size() > MAX_PAYLOAD)
++			o.payload.resize(MAX_PAYLOAD);
++		o.acked = false;
++		o.attempts = 0;
++		m->SendDue(false);
++	}
++
++	std::string MatchLink::PeerHello() const { std::unique_lock _l(m->mu); return m->peerHello; }
++	bool MatchLink::HelloAcked() const
++	{
++		std::unique_lock _l(m->mu);
++		auto it = m->out.find('H');
++		return it != m->out.end() && it->second.acked;
++	}
++
++	bool MatchLink::Post(char type, uint32_t seq, const std::vector<uint8_t>& payload)
++	{
++		if (payload.size() > MAX_PAYLOAD || type == 'a' || type == 'H')
++			return false;
++		std::unique_lock _l(m->mu);
++		Impl::Out& o = m->out[type];
++		o.seq = seq;
++		o.payload = payload;
++		o.acked = false;
++		o.attempts = 0;
++		m->SendDue(false);
++		return true;
++	}
++
++	bool MatchLink::Acked(char type, uint32_t seq) const
++	{
++		std::unique_lock _l(m->mu);
++		auto it = m->out.find(type);
++		return it != m->out.end() && it->second.seq == seq && it->second.acked;
++	}
++
++	bool MatchLink::Latest(char type, uint32_t& seq, std::vector<uint8_t>& payload) const
++	{
++		std::unique_lock _l(m->mu);
++		auto it = m->in.find(type);
++		if (it == m->in.end())
++			return false;
++		seq = it->second.seq;
++		payload = it->second.payload;
++		return true;
++	}
++
++	MatchLinkStats MatchLink::Stats() const { std::unique_lock _l(m->mu); return m->st; }
++
++	void MatchLink::SetDropFilter(std::function<bool(char, uint32_t, uint32_t)> f)
++	{
++		std::unique_lock _l(m->mu);
++		m->drop = std::move(f);
++	}
++
++	void MatchLink::Pump()
++	{
++		std::unique_lock _l(m->mu);
++		m->Receive();
++		m->SendDue(false);
++	}
++
++	std::string MatchHelloCompare(const std::string& mine, const std::string& theirs)
++	{
++		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
++		auto get = [](const std::map<std::string, std::string>& k, const char* n) {
++			auto it = k.find(n);
++			return it == k.end() ? std::string("(none)") : it->second;
++		};
++		std::string out;
++		auto add = [&](const std::string& s) { out += (out.empty() ? "" : "; ") + s; };
++		if (get(a, "f2") != get(b, "f2"))
++			add("the match link's version: here " + get(a, "f2") + ", there " + get(b, "f2"));
++		if (get(a, "role") == get(b, "role"))
++			add("both sides are " + get(a, "role") + " (one hosts, the other joins)");
++		if (get(a, "match") != get(b, "match"))
++			add("CEMU_SMASH4_NET_MATCH: here " + get(a, "match") + ", there " + get(b, "match") + " (use the F2 bats on both PCs)");
++		if (get(a, "patches") != get(b, "patches"))
++			add("the builds: here " + get(a, "patches") + ", there " + get(b, "patches") + " (both PCs need the same build)");
++		if (get(a, "stagekinds") != get(b, "stagekinds"))
++			add("the stage kinds' limit: here " + get(a, "stagekinds") + ", there " + get(b, "stagekinds") + " (not the same exe)");
++		if (get(a, "hooks") != "on" || get(b, "hooks") != "on")
++			add("the match copy's hooks: here " + get(a, "hooks") + ", there " + get(b, "hooks"));
++		return out;
++	}
+ }
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 2fcf3487..d1a0c07c 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -576,4 +576,48 @@ namespace Smash4Net
+ 		bool m_holdPending = false, m_holdDone = false;
+ 		HoldInfo m_holdInfo;
+ 	};
++
++	// ---- 0148 (F2): the match link, open from the game's start (before any battle) ----
++	// A light UDP link of its own (the battle's port + 2: the host 7002, the guest 7003) between the two sides' menus: each side's
++	// early hello ('H': "key=value" lines), then the host's match set-up ('M', 'T') and its stage ('S'). Every message carries this
++	// run's nonce, a type and a sequence number, and is resent every 100 ms until the other side acknowledges that type and sequence
++	// ('a'); the receiver keeps the latest of each type (a resent or older one is acknowledged and dropped; a new nonce, the other side
++	// started again, starts the numbers over). A thread pumps it. The host (peer "any") learns the guest from its first hello. The
++	// battle's session (Link) is untouched: it opens at the battle's first frame on its own port as before.
++	struct MatchLinkStats
++	{
++		uint64_t sent = 0, resent = 0, received = 0, acksSent = 0, acksReceived = 0, dupes = 0, strangers = 0, dropped = 0, bad = 0;
++	};
++	class MatchLink
++	{
++	public:
++		static constexpr uint8_t VERSION = 1;
++		static constexpr size_t MAX_PAYLOAD = 1300;     // one datagram under a 1400-byte MTU (the payload, the header 14 bytes)
++		MatchLink();
++		~MatchLink();
++		// peer: "ip:port", or "any" (the host: every interface, the peer is the first hello's sender)
++		bool Open(uint16_t localPort, const std::string& peer, std::string& error);
++		void Close();
++		bool IsOpen() const;
++		std::string PeerAddr() const;
++		bool PeerKnown() const;                         // a peer given, or learned from its hello
++		void SetHello(const std::string& text);         // this side's hello (sent until acknowledged; a new text is sent again)
++		std::string PeerHello() const;                  // the other side's (empty: not yet)
++		bool HelloAcked() const;
++		// post a message (the latest of its type replaces an older unacknowledged one); payload at most MAX_PAYLOAD bytes
++		bool Post(char type, uint32_t seq, const std::vector<uint8_t>& payload);
++		bool Acked(char type, uint32_t seq) const;
++		// the other side's latest message of a type (false: none yet)
++		bool Latest(char type, uint32_t& seq, std::vector<uint8_t>& payload) const;
++		MatchLinkStats Stats() const;
++		// tests: drop this side's outgoing datagrams for which the filter says true (type, seq, attempt from 0)
++		void SetDropFilter(std::function<bool(char type, uint32_t seq, uint32_t attempt)> f);
++		void Pump();                                    // receive and resend (the thread calls it every 5 ms; tests may too)
++	private:
++		struct Impl;
++		std::unique_ptr<Impl> m;
++	};
++	// 0148: the early hellos compared ("" when they go together): the version, the roles (one host, one join), the patch list and
++	// the stage kinds' limit
++	std::string MatchHelloCompare(const std::string& mine, const std::string& theirs);
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 3f936251..8ccd7672 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17377,7 +17377,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0147";
++	static std::string s_netHelloPatches = "0101-0148";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -19237,6 +19237,485 @@ namespace Smash4Probe
+ 			"the builder's read isn't hooked: the bit is cleared at the session's end instead");
+ 	}
+ 
++	// ---- 0148 (F2): the host's match copied to the guest (docs/room-design.md 1.2 - 1.4; docs/rollback-phase3.md "Run 92") ----
++	// CEMU_SMASH4_NET_MATCH=copy (host / join; off by default). From the game's start a match link (Smash4Net::MatchLink, the battle's
++	// port + 2) carries each side's early hello, then the host's match set-up and stage. Three hooks, each placed only when the game's
++	// code words around it are the ones read in cross_f v288 and the modpack's be400445 (else "no hook" and 0147's by-hand set-up):
++	//  - 0x02176C04, the match set-up's entry (MeleeLocalSequenceScene, the character select confirmed; mflr r0): the guest holds here
++	//    for the host's set-up ('M', 'T'), then writes its D (0x1048BDCC: the 8 slots' 0x80-byte records, +0x404, +0x448 - +0x46F: the
++	//    per-slot words, the rules +0x458 and the stage choice mode +0x464) and MODE's rules (0x10488240 +0x00 - +0x1A) before the game
++	//    reads them (0x0301347C, 0x0301491C), with every slot's name index (SEL +1) 0 (no name: it indexes each player's own save);
++	//  - 0x02176C60, its "bl 0x030133FC" (SETTINGS 0x10470D30 built by 0x03013858, PLAYERINFO not yet by 0x03014D3C): the host forces its
++	//    own slots' name index to 0 too, reads D / MODE / SETTINGS and sends them; the guest writes SETTINGS' stage and item switches
++	//    (+0x70 - +0x9F, built from this console's save) from the host's, and logs every other SETTINGS byte that differs;
++	//  - 0x03014E68, "addi r3, r3, 0x470" in 0x03014E28 (state 4: the stage from D +0x470, r3 = D): the host sends D +0x470 - +0x47B,
++	//    the guest holds for it and writes it.
++	// The guest's own picks are overwritten; its pads are its own joins (MODE +0xB58 + slot x 0xC: PSEL +0x9C -> PLAYERINFO +9): when the
++	// host's humans' pads, mapped to this side (the host's own pad -> the guest's stand-in, the host's stand-in -> the guest's own), are
++	// joined here in other slots, the whole entries are put in the host's slots. 0147's descriptor stays the check at the battle.
++	enum { RB_F2_OFF = 0, RB_F2_COPY = 1 };
++	static int s_f2Mode = RB_F2_OFF;
++	static bool s_f2Hooked = false;
++	static uint32 s_f2StageKinds = 0;                 // the stage kinds' limit (0x03014720's cmplwi: 0x80 vanilla, 0x96 the modpack's)
++	static Smash4Net::MatchLink* s_f2Link = nullptr;
++	static std::string s_f2Hello, s_f2Refused;
++	static bool s_f2PeerLogged = false;
++	static uint32 s_f2Seq = 0;                        // the host: its set-ups sent; the guest: the set-up copied in this menu flow
++	static uint32 s_f2StageSeq = 0;                   // the host: the set-up its last stage went with; the guest: the last set-up taken to a battle
++	static bool s_f2Copied = false;                   // the guest: this flow's set-up written (the stage step follows it)
++	static std::vector<uint8> s_f2HostSettings;       // the guest: the host's SETTINGS of the set-up copied
++	static uint32 s_f2WaitMs = 120000;                // CEMU_SMASH4_NET_MATCH_WAIT (seconds): the guest's hold at most
++	static uint16 s_f2Port = 0;
++	constexpr uint32 RB_F2_D = 0x1048BDCC, RB_F2_MODE = 0x10488240, RB_F2_SETTINGS = 0x10470D30, RB_F2_SETTINGS_SIZE = 0x23C;
++	constexpr uint32 RB_F2_PADS = RB_F2_MODE + 0xB58, RB_F2_PAD_STRIDE = 0xC;
++	constexpr uint32 RB_F2_ENTRY = 0x02176C04, RB_F2_RULES = 0x02176C60, RB_F2_RULES_CALL = 0x030133FC, RB_F2_STAGE = 0x03014E68;
++	constexpr uint32 RB_F2_LIMIT = 0x03014720;
++	constexpr uint32 RB_F2_M_SIZE = 0x400 + 1 + 0x28 + 0x1B + 8 * RB_F2_PAD_STRIDE + 2 + 8;
++	struct RbF2Word { uint32 a, w; const char* what; };
++	// the code words the hooks rely on (the same in cross_f v288 and be400445; tools/rollback/check_gameplay_sites.py checks them)
++	static const RbF2Word s_f2Words[] = {
++		{ 0x02176C04, 0x7C0802A6, "the match set-up's entry: mflr r0 (HOOK)" },
++		{ 0x02176C08, 0x90010004, "stw r0, 4(r1)" },
++		{ 0x02176C0C, 0x9421FFC8, "stwu r1, -0x38(r1)" },
++		{ 0x02176C14, 0x48E9D8D1, "bl 0x030144E4 (the rule object)" },
++		{ 0x02176C1C, 0x48E9C861, "bl 0x0301347C (the rules from MODE and D +0x458)" },
++		{ 0x02176C5C, 0x48E9CBFD, "bl 0x03013858 (SETTINGS)" },
++		{ 0x02176C60, 0x48E9C79D, "bl 0x030133FC (HOOK)" },
++		{ 0x02176C64, 0x38600000, "li r3, 0" },
++		{ 0x02176C68, 0x48E9E0D5, "bl 0x03014D3C (PLAYERINFO from D)" },
++		{ 0x03014E60, 0x4BFED80D, "bl 0x0300266C (MENUSAVE)" },
++		{ 0x03014E64, 0x4B85321D, "bl 0x02868080 (D)" },
++		{ 0x03014E68, 0x38630470, "addi r3, r3, 0x470 (HOOK: the stage pick)" },
++		{ 0x03014E6C, 0x4BFFF9A1, "bl 0x0301480C (the stage)" },
++		{ 0x03014824, 0x88DF0008, "lbz r6, 8(r31): the stage's form at +8" },
++		{ 0x0300268C, 0x3F800002, "MENUSAVE = 0x10470D00 + 0x1B0CC: lis r28, 2" },
++		{ 0x03002694, 0x3B9CB0CC, "addi r28, r28, -0x4f34" },
++		{ 0x03002A54, 0x7C7FE214, "add r3, r31, r28" },
++		{ 0x03001774, 0x3B9C27EC, "MODE = 0x10470D00 + 0x127EC + 0x4D54" },
++		{ 0x03001AF8, 0x399C4D54, "addi r12, r28, 0x4d54" },
++		{ 0x03000334, 0x387F0030, "SETTINGS = 0x10470D00 + 0x30" },
++		{ 0x02FFB46C, 0x38630B58, "MODE +0xB58: the pad entries" },
++		{ 0x0301496C, 0x1D9B000C, "mulli r12, r27, 0xc: a pad entry" },
++		{ 0x030149A0, 0x576C3830, "slwi r12, r27, 7: D + slot x 0x80" },
++		{ 0x030149E8, 0x89990000, "lbz r12, 0(r25): the pad entry's byte 0" },
++		{ 0x030149F0, 0x919D009C, "stw r12, 0x9c(r29): PSEL +0x9C" },
++		{ 0x030149D4, 0x389A0458, "addi r4, r26, 0x458: D's rules" },
++		{ 0x03014A18, 0xA18C0448, "lhz r12, 0x448(r12): D +0x448 + slot x 2" },
++		{ 0x030134D0, 0x38A0000A, "MODE +0x00: 10 bytes" },
++		{ 0x030134E8, 0x38A00008, "MODE +0x0A: 8 bytes" },
++		{ 0x03013500, 0x38A00009, "MODE +0x12: 9 bytes" },
++		{ 0x03013530, 0x8963045B, "lbz r11, 0x45b(r3): the rule type" },
++		{ 0x028E210C, 0x8BFF0001, "lbz r31, 1(r31): SEL +1, the name index" },
++		{ 0x02FFC8E4, 0x2C040000, "cmpwi r4, 0: name index 0 is no name" },
++		{ 0x02FFC908, 0x38600000, "li r3, 0" },
++	};
++
++	static std::string RbF2Hex(const uint8* p, size_t n)
++	{
++		std::string s;
++		for (size_t i = 0; i < n; i++)
++			s += fmt::format("{:02x}", p[i]);
++		return s;
++	}
++
++	// this side's pad indexes (PLAYERINFO +9): its own (CEMU_SMASH4_NET_LOCAL_PAD, auto: Controller 1, kpad0 -> 2) and its stand-in for
++	// the other side's player (CEMU_SMASH4_NET_OTHER_PAD, auto: Controller 2, kpad1 -> 3)
++	static int RbF2OwnIndex() { return !s_netLocalAuto && s_netLocal.kind ? RbPadIndex(s_netLocal) : 2; }
++	static int RbF2StandinIndex() { return !s_netStandinAuto && s_netStandin.kind ? RbPadIndex(s_netStandin) : 3; }
++
++	static void RbF2Notify(const std::string& text, uint32 ms = 8000)
++	{
++		LatteOverlay_pushNotification("Netplay: " + text, ms);
++	}
++
++	static bool RbF2PeerOk()
++	{
++		if (!s_f2Link)
++			return false;
++		const std::string ph = s_f2Link->PeerHello();
++		if (ph.empty())
++			return false;
++		if (!s_f2PeerLogged)
++		{
++			s_f2PeerLogged = true;
++			s_f2Refused = Smash4Net::MatchHelloCompare(s_f2Hello, ph);
++			Log("[net] 0148: the match link: the other side's hello came from {}{}", s_f2Link->PeerAddr(), s_f2Refused.empty() ? std::string(": they go "
++				"together (the host's match is copied to the guest)") : ": they don't go together, no copy (" + s_f2Refused + ")");
++			if (!s_f2Refused.empty())
++				RbF2Notify("the match can't be copied: " + s_f2Refused, 15000);
++		}
++		return s_f2Refused.empty();
++	}
++
++	// the guest: wait for the other side's message of a type with a sequence at least `minSeq` (the hold: the game thread waits here,
++	// as at the battle's barrier); false at the timeout
++	static bool RbF2Wait(char type, uint32 minSeq, uint32& seq, std::vector<uint8>& payload, const char* what)
++	{
++		const sint64 t0 = NowNs();
++		sint64 lastNote = 0;
++		bool held = false;
++		while (true)
++		{
++			if (s_f2Link->Latest(type, seq, payload) && seq >= minSeq && RbF2PeerOk())
++			{
++				if (held)
++					Log("[net] 0148: the {} came after {:.1f} s (the guest held)", what, (NowNs() - t0) / 1e9);
++				return true;
++			}
++			if (s_f2Link->PeerHello().size() && !RbF2PeerOk())
++				return false;
++			const sint64 now = NowNs();
++			if ((now - t0) / 1000000 >= (sint64)s_f2WaitMs)
++			{
++				Log("[net] 0148: the {} didn't come in {} s ({}): this match is this side's own set-up (the battle's check refuses it unless "
++					"it is the same as the host's)", what, s_f2WaitMs / 1000, s_f2Link->PeerHello().empty() ? "nothing from the host on the match link" :
++					"the host's hello came");
++				RbF2Notify(fmt::format("the host's match didn't come in {} s: this match is your own set-up (it starts only if it is the same as the "
++					"host's)", s_f2WaitMs / 1000), 15000);
++				return false;
++			}
++			if (!held || now - lastNote >= 4000000000ll)
++			{
++				if (!held)
++					Log("[net] 0148: the guest holds for the {} (the match link: {})", what, s_f2Link->PeerHello().empty() ? "nothing from the host yet" :
++						"the host's hello came");
++				held = true;
++				lastNote = now;
++				RbF2Notify(fmt::format("waiting for the host's match ({} s; the host picks it and starts){}", (now - t0) / 1000000000ll,
++					s_f2Link->PeerHello().empty() ? " - nothing from the host yet: is its F2_host.bat running and the address right?" : ""), 4500);
++			}
++			std::this_thread::sleep_for(std::chrono::milliseconds(20));
++		}
++	}
++
++	// the guest: the host's set-up written into D and MODE (before the game reads them)
++	static void RbF2Write(const std::vector<uint8>& m, uint32 seq)
++	{
++		const uint8* p = m.data();
++		const uint8* slots = p;                       // 0x400
++		const uint8 d404 = p[0x400];
++		const uint8* d448 = p + 0x401;                // 0x28
++		const uint8* rules = p + 0x429;               // MODE +0x00 - +0x1A
++		const uint8* pads = p + 0x444;                // the host's 8 pad entries
++		const int hOwn = (sint8)p[0x4A4], hStand = (sint8)p[0x4A5];
++		const int gOwn = RbF2OwnIndex(), gStand = RbF2StandinIndex();
++		std::string changes;
++		uint32 bytes = 0;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			const uint32 a = RB_F2_D + s * 0x80;
++			uint8 rec[0x80];
++			memcpy(rec, slots + s * 0x80, 0x80);
++			rec[0x19] = 0;                            // the name index: no name (it indexes each player's own save)
++			const uint8* old = memory_base + a;
++			std::string f;
++			auto field = [&](const char* n, uint32 off) {
++				if (old[off] != rec[off])
++					f += fmt::format("{}{} {} -> {}", f.empty() ? "" : ", ", n, old[off], rec[off]);
++			};
++			field("type", 0x1E);
++			field("fighter", 0x1F);
++			field("costume", 0x20);
++			field("team", 0x1D);
++			field("handicap", 0x18);
++			field("name", 0x19);
++			field("custom preset", 0x21);
++			uint32 n = 0;
++			for (uint32 i = 0; i < 0x80; i++)
++				n += old[i] != rec[i];
++			bytes += n;
++			if (n)
++				changes += fmt::format("; P{}: {}{} bytes", s + 1, f.empty() ? std::string() : f + "; ", n);
++			memcpy(memory_base + a, rec, 0x80);
++		}
++		auto copy = [&](uint32 a, const uint8* src, uint32 n, const char* what) {
++			uint32 d = 0;
++			for (uint32 i = 0; i < n; i++)
++				d += memory_base[a + i] != src[i];
++			if (d)
++				changes += fmt::format("; {} ({} bytes): {} -> {}", what, d, RbF2Hex(memory_base + a, n), RbF2Hex(src, n));
++			memcpy(memory_base + a, src, n);
++			bytes += d;
++		};
++		copy(RB_F2_D + 0x404, &d404, 1, "D +0x404");
++		copy(RB_F2_D + 0x448, d448, 0x10, "D +0x448 (the slots' words)");
++		copy(RB_F2_D + 0x458, d448 + 0x10, 0x18, "D +0x458 (the rules, the stage choice mode)");
++		copy(RB_F2_MODE, rules, 0x1B, "MODE +0x00 (the rules)");
++		Log("[net] 0148: the host's match (set-up {}) written into this side's D (0x{:08x}) and MODE (0x{:08x}): {} bytes changed{}", seq, RB_F2_D,
++			RB_F2_MODE, bytes, changes.empty() ? std::string(" (already the host's)") : changes);
++		// the pads: the host's humans' pads mapped to this side; the entries joined here put in the host's slots
++		int want[8];
++		std::string wantText, haveText;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			want[s] = -2;
++			if (slots[s * 0x80 + 0x1E] != 2)
++				continue;                             // not a human (SEL +6: 2 human)
++			const int hp = (sint8)pads[s * RB_F2_PAD_STRIDE];
++			want[s] = hp == hOwn ? gStand : hp == hStand ? gOwn : hp;
++			wantText += fmt::format("{}P{} pad {} ({}'s)", wantText.empty() ? "" : ", ", s + 1, want[s], hp == hOwn ? "the host" : hp == hStand ? "the guest" : "?");
++		}
++		uint8 cur[8][RB_F2_PAD_STRIDE];
++		for (uint32 s = 0; s < 8; s++)
++		{
++			memcpy(cur[s], memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE, RB_F2_PAD_STRIDE);
++			haveText += fmt::format("{}{}", s ? "," : "", (sint8)cur[s][0]);
++		}
++		int src[8];
++		bool used[8] = {}, ok = true, same = true;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			src[s] = -1;
++			if (want[s] == -2)
++				continue;
++			for (uint32 g = 0; g < 8; g++)
++				if (!used[g] && (sint8)cur[g][0] == want[s])
++				{
++					src[s] = (int)g;
++					break;
++				}
++			if (src[s] < 0)
++			{
++				ok = false;
++				break;
++			}
++			used[src[s]] = true;
++			same &= src[s] == (int)s;
++		}
++		if (!ok)
++		{
++			Log("[net] 0148: the pads: the host's humans need {} here, but this side's pad entries (MODE +0xB58) are {}: not all joined here, "
++				"left as they are (the battle's check refuses the slots if they differ)", wantText, haveText);
++			RbF2Notify("the host's match is copied, but your controllers aren't both in: press A on your controller and on the keyboard "
++				"in the character select", 15000);
++			return;
++		}
++		if (same)
++		{
++			Log("[net] 0148: the pads: the host's humans need {} here: this side's entries ({}) already are", wantText, haveText);
++			return;
++		}
++		// a permutation: the needed entries into the host's slots, the others into the slots left (in order)
++		int perm[8];
++		for (uint32 s = 0; s < 8; s++)
++			perm[s] = src[s];
++		uint32 nextFree = 0;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			if (perm[s] >= 0)
++				continue;
++			while (nextFree < 8 && used[nextFree])
++				nextFree++;
++			perm[s] = (int)nextFree;
++			used[nextFree] = true;
++		}
++		std::string moved;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			memcpy(memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE, cur[perm[s]], RB_F2_PAD_STRIDE);
++			if (perm[s] != (int)s)
++				moved += fmt::format("{}P{} <- P{}'s (pad {})", moved.empty() ? "" : ", ", s + 1, perm[s] + 1, (sint8)cur[perm[s]][0]);
++		}
++		Log("[net] 0148: the pads: the host's humans need {} here; this side's entries were {}: moved {}", wantText, haveText, moved);
++	}
++
++	// 0x02176C04: the match set-up's entry
++	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_F2_ENTRY + 4;
++		if (s_f2Mode != RB_F2_COPY || !s_f2Link || s_netCfg.kind != Smash4Net::Kind::Join)
++			return;
++		s_f2Copied = false;
++		uint32 seq = 0, tseq = 0;
++		std::vector<uint8> m, t;
++		Log("[net] 0148: the character select confirmed (0x02176C04): the host's match is taken (newer than set-up {})", s_f2StageSeq);
++		if (!RbF2Wait('M', s_f2StageSeq + 1, seq, m, "host's match set-up"))
++			return;
++		// its SETTINGS ('T') goes with it (the same sequence: sent together)
++		if (!RbF2Wait('T', seq, tseq, t, "host's match settings") || tseq != seq || m.size() != RB_F2_M_SIZE || t.size() != RB_F2_SETTINGS_SIZE)
++		{
++			Log("[net] 0148: the host's set-up {} isn't whole (its size {}, settings {} of set-up {}): not copied", seq, m.size(), t.size(), tseq);
++			return;
++		}
++		RbF2Write(m, seq);
++		s_f2HostSettings = t;
++		s_f2Seq = seq;
++		s_f2Copied = true;
++	}
++
++	// 0x02176C60: SETTINGS built, PLAYERINFO not yet
++	static void HLE_F2Rules(PPCInterpreter_t* hCPU)
++	{
++		hCPU->spr.LR = RB_F2_RULES + 4;               // the displaced bl 0x030133FC
++		hCPU->instructionPointer = RB_F2_RULES_CALL;
++		if (s_f2Mode != RB_F2_COPY || !s_f2Link)
++			return;
++		RbF2PeerOk();                                 // logs the other side's hello once
++		if (s_netCfg.kind == Smash4Net::Kind::Host)
++		{
++			// the names off on this side too (the guest's game can't look the host's up)
++			std::string names;
++			for (uint32 s = 0; s < 8; s++)
++			{
++				const uint32 a = RB_F2_D + s * 0x80 + 0x19;
++				if (memory_base[a])
++				{
++					names += fmt::format("{}P{} {} -> 0", names.empty() ? "" : ", ", s + 1, memory_base[a]);
++					memory_base[a] = 0;
++				}
++			}
++			if (!names.empty())
++				Log("[net] 0148: this side's name indexes (D slot +0x19) set to 0, no name (the guest's game has no such name): {}", names);
++			std::vector<uint8> m(RB_F2_M_SIZE), t(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
++			memcpy(m.data(), memory_base + RB_F2_D, 0x400);
++			m[0x400] = memory_base[RB_F2_D + 0x404];
++			memcpy(m.data() + 0x401, memory_base + RB_F2_D + 0x448, 0x28);
++			memcpy(m.data() + 0x429, memory_base + RB_F2_MODE, 0x1B);
++			memcpy(m.data() + 0x444, memory_base + RB_F2_PADS, 8 * RB_F2_PAD_STRIDE);
++			m[0x4A4] = (uint8)(sint8)RbF2OwnIndex();
++			m[0x4A5] = (uint8)(sint8)RbF2StandinIndex();
++			for (uint32 s = 0; s < 8; s++)
++				m[0x4A6 + s] = memory_base[RB_F2_D + 0x490 + (sint8)memory_base[RB_F2_D + s * 0x80 + 0x21]];   // the preset's table byte (logged)
++			s_f2Seq++;
++			s_f2Link->Post('T', s_f2Seq, t);
++			s_f2Link->Post('M', s_f2Seq, m);
++			std::string slots;
++			for (uint32 s = 0; s < 8; s++)
++			{
++				const uint8* r = memory_base + RB_F2_D + s * 0x80;
++				if (r[0x1E] == 1)
++					continue;                         // none
++				slots += fmt::format("{}P{} {} fighter {} costume {} team {} handicap {} pad {}", slots.empty() ? "" : "; ", s + 1, r[0x1E] == 2 ? "human" :
++					r[0x1E] == 0 ? "CPU" : r[0x1E] == 3 ? "amiibo" : "?", r[0x1F], r[0x20], r[0x1D], r[0x18], (sint8)memory_base[RB_F2_PADS + s * RB_F2_PAD_STRIDE]);
++			}
++			Log("[net] 0148: the match set-up {} sent to the guest ({}): {}; the rules (D +0x458) {}, MODE +0x00 {}; SETTINGS hash {:016x}; this side's "
++				"own pad index {}, its stand-in's {}", s_f2Seq, s_f2Link->PeerKnown() ? s_f2Link->PeerAddr() : std::string("the guest not heard from yet: "
++				"sent when it is"), slots.empty() ? std::string("no players") : slots, RbF2Hex(memory_base + RB_F2_D + 0x458, 0x18),
++				RbF2Hex(memory_base + RB_F2_MODE, 0x1B), HashBytes(t.data(), t.size(), 0), RbF2OwnIndex(), RbF2StandinIndex());
++			return;
++		}
++		if (s_netCfg.kind != Smash4Net::Kind::Join || !s_f2Copied || s_f2HostSettings.size() != RB_F2_SETTINGS_SIZE)
++			return;
++		uint8* st = memory_base + RB_F2_SETTINGS;
++		std::string sw;
++		if (memcmp(st + 0x70, s_f2HostSettings.data() + 0x70, 0x30) != 0)
++			sw = fmt::format(" (were {})", RbF2Hex(st + 0x70, 0x30));
++		memcpy(st + 0x70, s_f2HostSettings.data() + 0x70, 0x30);
++		std::string diff;
++		uint32 nd = 0;
++		for (uint32 i = 0; i < RB_F2_SETTINGS_SIZE; i++)
++			if (st[i] != s_f2HostSettings[i] && !(i >= 0xA8 && i < 0xAC))
++			{
++				if (nd++ < 16)
++					diff += fmt::format("{}+0x{:x} here {:02x} there {:02x}", diff.empty() ? "" : ", ", i, st[i], s_f2HostSettings[i]);
++			}
++		Log("[net] 0148: SETTINGS (0x{:08x}): the stage and item switches (+0x70 - +0x9F) written from the host's{}; {}", RB_F2_SETTINGS, sw,
++			nd ? fmt::format("{} other bytes differ from the host's (the seed +0xA8 aside): {}", nd, diff) :
++			std::string("every other byte the same as the host's (the seed +0xA8 aside)"));
++	}
++
++	// 0x03014E68: the stage pick (r3 = D)
++	static void HLE_F2Stage(PPCInterpreter_t* hCPU)
++	{
++		const uint32 d = hCPU->gpr[3];
++		hCPU->gpr[3] = d + 0x470;                     // the displaced addi r3, r3, 0x470
++		hCPU->instructionPointer = RB_F2_STAGE + 4;
++		if (s_f2Mode != RB_F2_COPY || !s_f2Link)
++			return;
++		if (d != RB_F2_D)
++		{
++			Log("[net] 0148: the stage step's D is 0x{:08x} (not the local one, 0x{:08x}): left alone", d, RB_F2_D);
++			return;
++		}
++		uint8* pick = memory_base + d + 0x470;
++		if (s_netCfg.kind == Smash4Net::Kind::Host)
++		{
++			if (!s_f2Seq || s_f2StageSeq == s_f2Seq)
++				return;                               // no set-up sent in this flow
++			s_f2StageSeq = s_f2Seq;
++			s_f2Link->Post('S', s_f2Seq, std::vector<uint8>(pick, pick + 12));
++			Log("[net] 0148: the stage (D +0x470: {}) sent with set-up {}", RbF2Hex(pick, 12), s_f2Seq);
++			return;
++		}
++		if (s_netCfg.kind != Smash4Net::Kind::Join || !s_f2Copied)
++			return;
++		s_f2Copied = false;
++		s_f2StageSeq = s_f2Seq;
++		uint32 seq = 0;
++		std::vector<uint8> sp;
++		if (!RbF2Wait('S', s_f2Seq, seq, sp, "host's stage") || sp.size() != 12)
++			return;
++		if (seq != s_f2Seq)
++			Log("[net] 0148: the host's stage came with set-up {}, this side copied set-up {} (the host confirmed again since): the fighters may "
++				"differ (the battle's check decides)", seq, s_f2Seq);
++		Log("[net] 0148: the host's stage written (D +0x470): {} -> {}{}", RbF2Hex(pick, 12), RbF2Hex(sp.data(), 12), sp[1] >= s_f2StageKinds &&
++			s_f2StageKinds ? fmt::format(" (its pick {} is past the stage kinds' limit 0x{:x}: the game turns it into Battlefield on both sides)", sp[1],
++			s_f2StageKinds) : std::string());
++		memcpy(pick, sp.data(), 12);
++		s_f2StageSeq = seq > s_f2Seq ? seq : s_f2Seq;
++	}
++
++	static void RbF2Install()
++	{
++		s_f2Hooked = false;
++		s_f2Refused.clear();
++		s_f2PeerLogged = false;
++		s_f2Seq = s_f2StageSeq = 0;
++		s_f2Copied = false;
++		if (s_f2Mode != RB_F2_COPY)
++			return;
++		if (s_netCfg.kind != Smash4Net::Kind::Host && s_netCfg.kind != Smash4Net::Kind::Join)
++		{
++			Log("[net] 0148: CEMU_SMASH4_NET_MATCH=copy is for host / join: off");
++			return;
++		}
++		std::string bad;
++		for (const RbF2Word& w : s_f2Words)
++			if (memory_readU32(w.a) != w.w)
++				bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", bad.empty() ? "" : "; ", w.a, memory_readU32(w.a), w.w, w.what);
++		const uint32 lim = memory_readU32(RB_F2_LIMIT);
++		s_f2StageKinds = (lim & 0xFFFF0000) == 0x281F0000 ? (lim & 0xFFFF) : 0;
++		if (!s_f2StageKinds)
++			bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected cmplwi r31, kinds (0x281Fxxxx)", bad.empty() ? "" : "; ", RB_F2_LIMIT, lim);
++		if (!bad.empty())
++			Log("[net] 0148: no hook (the match copy): this exe's code isn't the one read ({}): the match is set up by hand on both sides, as 0147", bad);
++		else
++			s_f2Hooked = HookExact(RB_F2_ENTRY, 0x7C0802A6, "f2Entry", "the match set-up's entry") &&
++				HookExact(RB_F2_RULES, 0x48E9C79D, "f2Rules", "the match set-up's SETTINGS step") &&
++				HookExact(RB_F2_STAGE, 0x38630470, "f2Stage", "the stage step");
++		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch=copy\npatches={}\nstagekinds=0x{:x}\nhooks={}\n", Smash4Net::MatchLink::VERSION, host ? "host" : "join",
++			s_netHelloPatches, s_f2StageKinds, s_f2Hooked ? "on" : "off");
++		if (!s_f2Hooked)
++			return;
++		// the match link: the battle's port + 2; the guest's peer the host's address at its port + 2
++		s_f2Port = (uint16)(s_netCfg.localPort + 2);
++		std::string peer = "any";
++		if (!host || !Smash4Net::IsAnyPeer(s_netCfg.peer))
++		{
++			const size_t c = s_netCfg.peer.rfind(':');
++			const uint32 pp = c == std::string::npos ? 0 : (uint32)atoi(s_netCfg.peer.c_str() + c + 1);
++			peer = c == std::string::npos ? s_netCfg.peer : fmt::format("{}:{}", s_netCfg.peer.substr(0, c), pp + 2);
++		}
++		if (!s_f2Link)
++			s_f2Link = new Smash4Net::MatchLink();
++		std::string err;
++		if (!s_f2Link->Open(s_f2Port, peer, err))
++		{
++			Log("[net] 0148: the match link didn't open (UDP port {}, the other side {}): {}; the match is set up by hand, as 0147", s_f2Port, peer, err);
++			RbF2Notify("the match link didn't open: " + err, 15000);
++			delete s_f2Link;
++			s_f2Link = nullptr;
++			return;
++		}
++		s_f2Link->SetHello(s_f2Hello);
++		Log("[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH=copy): hooked at 0x{:08x} (the set-up's entry), 0x{:08x} (SETTINGS built) and 0x{:08x} "
++			"(the stage), {} code words checked, the stage kinds' limit 0x{:x}; the match link on UDP port {}, the other side {}; {}; the guest holds "
++			"at most {} s", RB_F2_ENTRY, RB_F2_RULES, RB_F2_STAGE, std::size(s_f2Words), s_f2StageKinds, s_f2Port, s_f2Link->PeerAddr(), host ?
++			"this side sets the match up and sends it" : "this side takes the host's match at its character select's confirm", s_f2WaitMs / 1000);
++	}
++
+ 	static void RbNetEnd(const std::string& why)
+ 	{
+ 		if (!RbNetOn() || !s_net.Active())
+@@ -19461,6 +19940,7 @@ namespace Smash4Probe
+ 	{
+ 		s_netCfg = Smash4Net::Config();
+ 		s_cdOn = s_cdRbFromDefault = false;           // 0145
++		s_f2Mode = RB_F2_OFF;                         // 0148
+ 		const char* m = Setting("CEMU_SMASH4_NET");
+ 		if (!m || !*m || IEq(m, "0") || IEq(m, "off"))
+ 			return;
+@@ -19610,6 +20090,19 @@ namespace Smash4Probe
+ 			}
+ 			// 0147: CEMU_SMASH4_NET_RESULTS=auto (the default: after a session that started, the other side's player doesn't confirm on
+ 			// this side's results screen), unplug (its pad reads as unplugged there instead: the fallback), off (as the game does)
++			// 0148: CEMU_SMASH4_NET_MATCH=copy (the F2 bats: the guest's match taken from the host's at its character select's confirm) /
++			// off (the default: each side sets the match up by hand, as 0147); CEMU_SMASH4_NET_MATCH_WAIT: the guest's hold at most (s, 120)
++			s_f2Mode = RB_F2_OFF;
++			s_f2WaitMs = 120000;
++			if (const char* mc = Setting("CEMU_SMASH4_NET_MATCH"); mc && *mc)
++			{
++				if (IEq(mc, "copy"))
++					s_f2Mode = k == Kind::Replay ? RB_F2_OFF : RB_F2_COPY;
++				else if (!IEq(mc, "off") && !IEq(mc, "0"))
++					Log("[net] CEMU_SMASH4_NET_MATCH={}: not copy or off; off", mc);
++			}
++			if (ParseEnv("CEMU_SMASH4_NET_MATCH_WAIT", v) && v)
++				s_f2WaitMs = std::min<uint32>(v, 3600) * 1000;
+ 			s_rresMode = k == Kind::Replay ? RB_RRES_OFF : RB_RRES_AUTO;
+ 			if (const char* rr = Setting("CEMU_SMASH4_NET_RESULTS"); rr && *rr && k != Kind::Replay)
+ 			{
+@@ -21207,6 +21700,7 @@ namespace Smash4Probe
+ 		if (RbNetGameKind())
+ 			RbNetHashStart();                         // 0147: the hello's hashes read while the menus run
+ 		RbRresInstall();                              // 0147
++		RbF2Install();                                // 0148: the host's match copied to the guest
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+@@ -22071,6 +22565,9 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbFxReturnOk", HLE_RbFxReturn<0>);
+ 		osLib_addFunction("smash4probe", "rbFxReturnFail", HLE_RbFxReturn<1>);
+ 		osLib_addFunction("smash4probe", "rresRead", HLE_RresRead);   // 0147
++		osLib_addFunction("smash4probe", "f2Entry", HLE_F2Entry);     // 0148
++		osLib_addFunction("smash4probe", "f2Rules", HLE_F2Rules);
++		osLib_addFunction("smash4probe", "f2Stage", HLE_F2Stage);
+ 	}
+ 
+ 	static void InstallDeterminism()

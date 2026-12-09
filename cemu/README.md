@@ -5533,8 +5533,79 @@ resources, the two F1 bats, the guide, THIRD_PARTY_NOTICES, patches-applied and 
 hook and the 0147 log lines (the hashes with the SHA-1, the hello's sender, the controllers remapped, the results' panels, the cut
 call) and refusals (the exe, the mod folders, the slots).
 
+### 0148: run 92, the friend kit F2: the host's match copied to the guest
+
+Run 91's guest (the user's friend) found setting up the exact same match on his PC too hard: both players had to pick the same rules,
+stage, both fighters, costumes and slot order, and 0147's descriptor refused any mismatch. 0148: **the host sets the match up and the
+guest's game takes it from the host** (`CEMU_SMASH4_NET_MATCH=copy`, the F2 bats; `off`, the default, keeps 0147's by-hand set-up, so
+the earlier bats behave as before). docs/room-design.md's readings (made from code only) were checked by disassembling both exes
+(cross_f v288 and be400445) at every address used; all the words are the same in both but the stage kinds' limit at 0x03014720 (0x80 /
+0x96), which is read at run time.
+
+- **The match link** (Smash4Net::MatchLink): its own UDP socket on the battle's port + 2 (the host 7002, the guest 7003; the battle's
+  session on 7000 / 7001 is untouched), open from the game's start. The host (`PEER=any`) learns the guest from its first hello. Each
+  side's early hello: `f2` (the link's version), `role`, `match=copy`, `patches` (0101-0148), `stagekinds` (0x03014720's cmplwi), `hooks`
+  (on / off); a mismatch (`Smash4Net::MatchHelloCompare`) is logged and notified and nothing is copied (the guest doesn't hold). Messages:
+  'M' the set-up (1198 bytes: D's 8 slot records 0x400, D +0x404, D +0x448 - +0x46F, MODE +0x00 - +0x1A, MODE's 8 pad entries, the host's
+  own and stand-in pad indexes, the custom preset table bytes), 'T' SETTINGS (0x23C), 'S' the stage (D +0x470 - +0x47B). Each carries the
+  run's nonce, a type and a sequence number (the set-up's count), is resent every 100 ms until acknowledged ('a'), and the receiver keeps
+  the latest per type (a resent or older one acknowledged and dropped; a new nonce, the other side started again, starts over).
+- **Three hooks**, placed only when 34 code words (`s_f2Words`, also in `check_gameplay_sites.py`) and the limit's cmplwi read as
+  expected; otherwise `[net] 0148: no hook (the match copy): ...` naming the words, no link, 0147's behaviour:
+  - **0x02176C04** (`mflr r0`, the match set-up's entry: MeleeLocalSequenceScene, the character select confirmed with result 2): the
+    guest holds here (the game thread waits, as at the battle's barrier; "Netplay: waiting for the host's match (N s ...)" every 4 s;
+    at most `CEMU_SMASH4_NET_MATCH_WAIT` s, 120) for a set-up newer than the last one taken to a battle, then writes D (0x1048BDCC,
+    MENUSAVE = 0x10470D00 + 0x1B0CC, read in 0x0300266C) slot records (every slot's name index SEL +1 = 0: no name, 0x02FFC8E4 returns 0
+    for it), D +0x404, D +0x448 - +0x46F (the slots' words, the rules +0x458 read by 0x0301347C, the stage choice mode) and MODE +0x00 -
+    +0x1A (0x10488240 = 0x10470D00 + 0x127EC + 0x4D54; the rules 0x0301347C copies: 10, 8, 9 bytes) before the game reads them. Holding
+    inside this hook avoids room-design's risk at 0x030CB3C8 (the scene's result is already taken; nothing re-reads it).
+  - **The pads:** PSEL +0x9C (-> PLAYERINFO +9) is byte 0 of MODE +0xB58 + slot x 0xC (0x0301491C at 0x030149E8 / 0x030149F0). The host's
+    human slots' pads are mapped to this side (the host's own pad -> the guest's stand-in, the host's stand-in -> the guest's own; auto:
+    Controller 1 kpad0 = 2, Controller 2 kpad1 = 3). When the guest joined them in other slots, the whole 12-byte entries are moved into
+    the host's slots (logged "moved P1 <- P2's ..."); when one isn't joined at all, nothing is moved and a notification asks for both A
+    presses. So the guest still presses A on the keyboard and on his controller, **in either order**, and picks anything.
+  - **0x02176C60** (`bl 0x030133FC`: SETTINGS 0x10470D30 built by 0x03013858, PLAYERINFO not yet by 0x03014D3C): the host sets its own
+    name indexes to 0 (logged) and posts 'M' / 'T' (logged: every slot's type, fighter, costume, team, handicap, pad; the rules; a SETTINGS
+    hash); the guest writes SETTINGS +0x70 - +0x9F (the stage and item switches, from each console's save) from the host's and logs every
+    other SETTINGS byte that differs (the seed +0xA8 aside: netplay's own).
+  - **0x03014E68** (`addi r3, r3, 0x470` in 0x03014E28, state 4, r3 = D): the host posts its stage pick; the guest (when it copied a
+    set-up in this flow) holds for it and writes it (logged old -> new; a pick past the limit noted). Only for D = 0x1048BDCC (offline).
+- Every write is logged with its old and new bytes. The guest's own picks are overwritten; 0147's descriptor stays the check at the
+  battle (a set-up that didn't arrive in time means the guest's own set-up, refused unless it is the host's).
+- The hello's patch list is `0101-0148`.
+
+Logs (`[net] 0148: ...`): "the match copy (CEMU_SMASH4_NET_MATCH=copy): hooked at ...", "the match link: the other side's hello came
+from ...: they go together", the host's "the match set-up N sent to the guest (...): P1 human fighter F costume C ... pad 2; P2 ...", "the
+stage (D +0x470: ...) sent with set-up N"; the guest's "the character select confirmed (0x02176C04) ...", "the guest holds for the
+host's match set-up", "the host's match (set-up N) written into this side's D ... and MODE ...: N bytes changed; P1: fighter a -> b, ...",
+"the pads: ...", "SETTINGS (...): the stage and item switches ... written from the host's; every other byte the same as the host's", "the
+host's stage written (D +0x470): ... -> ...".
+
+The bats `cemu/phase3/F2_host.bat` / `F2_join.bat` (CRLF; from F1's, F1's kept): `CEMU_SMASH4_NET_MATCH=copy`,
+`CEMU_SMASH4_NET_MATCH_WAIT=120`, the logs `F2H_` / `F2J_`, zipped as `F2H_logs.zip` / `F2J_logs.zip`; the steps they print: the host
+sets everything (his fighter on his controller in P1, the guest's on the keyboard in P2, the stage not Random), the guest presses A on the
+keyboard and on his controller, picks anything, starts, picks any stage. The friend kit's artifact now carries the F2 bats (F1's stay in
+the main zip). The guide (`docs/friend-beta-guide.md`) has the guest's steps as 12 numbered one-action lines and the host's as 9.
+
+Checked here:
+- `net_mapping_test.cpp`: `TestMatchLink0148` (the host learning the guest from its hello, the guest's first two hellos lost and resent,
+  a 1198-byte set-up posted before the guest was heard from, a message lost three times and an ack lost: both delivered once, a newer
+  set-up kept over a late older one, the host started again (a new nonce) and its numbering taken, the hellos' compare text).
+- `rollback_store_test.cpp`: `TestF2_0148` (the settings; an unknown exe: no hook, no link, the code words untouched; `off`; the host
+  hooked, its set-up and stage read at its hooks and sent over a real match link on loopback; the guest with its own different fighters,
+  costumes, rules, switches, stage, names and its pads joined the other way round: after its hooks D's slots (names 0), rules, MODE's rules,
+  SETTINGS (but the seed) and the stage are the host's and its pad entries moved into the host's slots; a second match with the host's
+  set-up coming 300 ms into the guest's hold (the notification shown); the stage and the set-up timeouts leaving this side's own; a host
+  hello with another stage kinds' limit: refused, no hold).
+- Both tests pass; `tools/rollback/*_test.py` pass; `check_gameplay_sites.py`: 0 of 408 sites differ on cross_f v288 and on be400445
+  (0148's 34 sites added); `tools/bat_paren_check.py cemu`: 0 ERROR; 0148 applies on 0101 - 0147.
+- Not confirmed here (needs the game): that D written at 0x02176C04 loads the written fighters (room-design's probe 3); the pad entries'
+  other 11 bytes moved with byte 0 (byte 1 -> PLAYERINFO +0x26, low); the custom preset index (SEL +9) copied verbatim (its table byte on
+  each side is logged); the stage pick's encoding for Random (the guide says not Random); whether blocking the game thread in the
+  character select's confirm shows the notification (the barrier's hold does).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0147), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0148), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

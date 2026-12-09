@@ -2063,6 +2063,79 @@ static void TestLateSimSameDelay()
 		(unsigned long long)sideRecv, (unsigned long long)pairsSameTime);
 }
 
+// 0148 (F2): the match link: the hellos (the host learning the guest), a message resent until acknowledged, a lost message and a
+// lost ack, the latest of a type kept (an older or resent one dropped), the other side started again (a new nonce), the hellos compared
+static void TestMatchLink0148()
+{
+	using Smash4Net::MatchLink;
+	auto waitFor = [](auto cond, int ms) {
+		const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+		while (!cond() && std::chrono::steady_clock::now() < until)
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		return cond();
+	};
+	MatchLink host, guest;
+	std::string err;
+	CHECK(host.Open(47302, "any", err));
+	CHECK(!host.PeerKnown());
+	// the host posts its set-up before the guest is heard from: kept until the guest's hello
+	std::vector<uint8_t> m(1198);
+	for (size_t i = 0; i < m.size(); i++)
+		m[i] = (uint8_t)(i * 7);
+	CHECK(host.Post('M', 1, m));
+	CHECK(!host.Post('M', 2, std::vector<uint8_t>(MatchLink::MAX_PAYLOAD + 1)));    // too big for one datagram
+	host.SetHello("f2=1\nrole=host\nmatch=copy\npatches=0101-0148\nstagekinds=0x96\nhooks=on\n");
+	// the guest's first two hellos lost: resent every 100 ms
+	guest.SetDropFilter([](char t, uint32_t, uint32_t attempt) { return t == 'H' && attempt < 2; });
+	CHECK(guest.Open(47303, "127.0.0.1:47302", err));
+	guest.SetHello("f2=1\nrole=join\nmatch=copy\npatches=0101-0148\nstagekinds=0x96\nhooks=on\n");
+	CHECK(waitFor([&] { return host.PeerKnown() && guest.HelloAcked() && host.HelloAcked(); }, 3000));
+	CHECK(host.PeerAddr() == "127.0.0.1:47303");
+	CHECK(guest.Stats().dropped >= 2 && guest.Stats().resent >= 2);
+	CHECK(Smash4Net::MatchHelloCompare(host.PeerHello(), guest.PeerHello()).empty());
+	uint32_t seq = 0;
+	std::vector<uint8_t> got;
+	CHECK(waitFor([&] { return guest.Latest('M', seq, got); }, 2000) && seq == 1 && got == m && host.Acked('M', 1));
+	// a lost message ('S' dropped three times) and a lost ack (the guest's first ack of 'T' dropped): both still arrive, once each
+	host.SetDropFilter([](char t, uint32_t, uint32_t attempt) { return t == 'S' && attempt < 3; });
+	guest.SetDropFilter([](char t, uint32_t, uint32_t) { static int n = 0; return t == 'a' && n++ == 0; });
+	const auto t0 = std::chrono::steady_clock::now();
+	CHECK(host.Post('S', 1, { 1, 0x2A, 0, 0, 0, 0, 0, 0, 0xFF, 0, 0, 0 }));
+	CHECK(host.Post('T', 1, std::vector<uint8_t>(0x23C, 0x11)));
+	CHECK(waitFor([&] { return host.Acked('S', 1) && host.Acked('T', 1); }, 3000));
+	CHECK(std::chrono::steady_clock::now() - t0 >= std::chrono::milliseconds(250));     // three resends at least 100 ms apart
+	CHECK(guest.Latest('S', seq, got) && seq == 1 && got.size() == 12 && got[1] == 0x2A);
+	CHECK(guest.Latest('T', seq, got) && got.size() == 0x23C);
+	CHECK(guest.Stats().dupes >= 1);                   // the 'T' resent after its lost ack: acknowledged again, dropped
+	// a newer set-up replaces it; an older one (late) is dropped
+	host.SetDropFilter(nullptr);
+	guest.SetDropFilter(nullptr);
+	m[0] = 0x55;
+	CHECK(host.Post('M', 2, m));
+	CHECK(waitFor([&] { return guest.Latest('M', seq, got) && seq == 2; }, 2000) && got[0] == 0x55);
+	CHECK(host.Post('M', 1, std::vector<uint8_t>(4, 9)));
+	CHECK(waitFor([&] { return host.Acked('M', 1); }, 2000));
+	CHECK(guest.Latest('M', seq, got) && seq == 2 && got[0] == 0x55);
+	// the host started again (a new run: a new nonce): its numbers start over and are taken
+	host.Close();
+	MatchLink host2;
+	CHECK(host2.Open(47302, "any", err));
+	host2.SetHello("f2=1\nrole=host\nmatch=copy\npatches=0101-0148\nstagekinds=0x96\nhooks=on\n");
+	CHECK(host2.Post('M', 1, std::vector<uint8_t>(8, 3)));
+	guest.SetHello("f2=1\nrole=join\nmatch=copy\npatches=0101-0148\nstagekinds=0x96\nhooks=on\n ");   // a new text: sent again (the new host learns it)
+	CHECK(waitFor([&] { return guest.Latest('M', seq, got) && seq == 1 && got.size() == 8; }, 3000));
+	// the hellos compared
+	CHECK(Smash4Net::MatchHelloCompare("f2=1\nrole=host\nmatch=copy\npatches=0101-0148\nstagekinds=0x96\nhooks=on\n",
+		"f2=1\nrole=host\nmatch=copy\npatches=0101-0147\nstagekinds=0x80\nhooks=off\n") == "both sides are host (one hosts, the other joins); the builds: "
+		"here 0101-0148, there 0101-0147 (both PCs need the same build); the stage kinds' limit: here 0x96, there 0x80 (not the same exe); the match "
+		"copy's hooks: here on, there off");
+	const auto st = guest.Stats();
+	printf("0148: the match link: hellos (two lost) and the host learning the guest, a set-up of %u bytes, a message lost three times and an "
+		"ack lost, a newer set-up kept over a late older one, the host started again; the guest sent %llu (resent %llu, dropped %llu), received "
+		"%llu (dupes %llu)\n", (unsigned)m.size(), (unsigned long long)st.sent, (unsigned long long)st.resent, (unsigned long long)st.dropped,
+		(unsigned long long)st.received, (unsigned long long)st.dupes);
+}
+
 int main()
 {
 	TestPlans();
@@ -2087,6 +2160,7 @@ int main()
 	TestReplayOtherBuild(300);                       // 0130
 	TestRefusals();
 	TestFriend0147();                                // 0147
+	TestMatchLink0148();                             // 0148
 	TestPeerDesync();
 	TestPeerLeaves();
 	TestWindowBeforeAgreement(400, 150);             // 0128
