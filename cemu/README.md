@@ -5296,7 +5296,14 @@ Checked here:
   600-frame line lists them, a change after the window opened is counted, and 0122 still declines a correction across one); the hold's
   round trip against a real Internet link (the tests use the simulated one); the depth fit beyond runs 87 / 88's two links.
 
-Built with MSVC on Actions: pending (this paragraph gets the run, the artifact and its hashes once the build has passed).
+Built with MSVC on Actions: run 48261815240 (commit cdde376; every step passed), artifact 16264312396 (`cemu-smash4-windows-x64`,
+sha256 `80e0a6276a540b08fc79bd981103ada8516da036b7190afbb6ca68f1cabac80b`, sha1 of the zip `b4c651889467cb5a18007e6e6762fd6c7fbae870`).
+Checked: `patches-applied.txt` ends with `0145-smash4-free-countdown.patch` (45 patches), `built-from-commit.txt` says cdde376,
+`bats-included.txt` lists `N13A_*` / `N13B_*` / `N13C_*` (every bat the same bytes as `cemu/phase1` - `phase3`), `Cemu.exe` carries
+the hello's `0101-0145`, `CEMU_SMASH4_NET_COUNTDOWN`, `CEMU_SMASH4_NET_CONTROL_AT`, `CEMU_SMASH4_NET_HOLD_MS`, the hello's
+`countdown=free` and the 0145 log lines (the start, the free countdown, the hold, no start agreed). Tests run on 0101-0145 applied from
+scratch at 29f2f1f: the store test and the net mapping test pass (also with ASan + UBSan), `tools/rollback/*_test.py` pass,
+`check_gameplay_sites.py` on the v288 rpx: 0 of 350 sites differ.
 
 ## Updating the base
 

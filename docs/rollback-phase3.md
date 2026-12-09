@@ -2195,8 +2195,9 @@ re-run frame (its kick and display lists are nearly half of it).
 
 ## Run 89: the countdown without lockstep, the auto delay (N13A / N13B / N13C)
 
-Patch 0145 (`cemu/README.md`, "0145"; the build: the Actions run of the commit that added it, its ids at the end of the README's
-"0145"; `patches-applied.txt` up to `0145-smash4-free-countdown.patch`). What it changes for host / join, by default:
+Patch 0145 (`cemu/README.md`, "0145"; the build: Actions run 48261815240 from cdde376, artifact 16264312396, zip sha1
+b4c651889467cb5a18007e6e6762fd6c7fbae870, sha256 80e0a6276a540b08fc79bd981103ada8516da036b7190afbb6ca68f1cabac80b;
+`patches-applied.txt` up to `0145-smash4-free-countdown.patch`, the N13 bats in the zip the same bytes as the repo's). What it changes for host / join, by default:
 - **The countdown runs free.** The players get control in battle frame 221 (FighterManager::start_battle sets FighterManager +0xA7
   there; the fighters read their pads only with it set). Every pad record before frame 221 is "at rest" on both sides, so GekkoNet's
   prediction there is always right: neither side waits for the other and nothing is rolled back. From frame 221 to about 232 the two
