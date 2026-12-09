@@ -2340,7 +2340,12 @@ The user: "Both tests felt good and didn't crash. The fps was still 56-59 fps th
 
 ## Run 91: the friend kit (F1)
 
-Patch 0147 (`cemu/README.md`, "0147"; the build: see "Run 91's build" below). The first test on two PCs: the user (Windows) and a
+Patch 0147 (`cemu/README.md`, "0147"; the build: Actions run 48377197807 from b38d2d6, artifact 16322949150
+`cemu-smash4-windows-x64`, zip sha1 b7935c73186f5bd502d2e7f63a589e9257f29175, sha256
+81e97ec8f941ade83e33297c64d030bce5124230986924b5acf17eb00aabd830; the friend kit alone: artifact 16322692748
+`cemu-smash4-friend-kit-windows-x64`, zip sha1 9952fedacd31eb2916ee72541acc15cb22c07a64, sha256
+00adc3bfb3075fc5c6ba3adb2cef7849aa4c5e1d52977449931999ff2995470d; `patches-applied.txt` up to `0147-smash4-friend-kit.patch`, the F1
+bats in both zips the same bytes as the repo's). The first test on two PCs: the user (Windows) and a
 friend in the US over Radmin VPN (26.x addresses, nothing forwarded), both on the modpack's exe be400445. The user dry-runs it on one
 PC first. What changes:
 - **Each player on their own controller** (`CEMU_SMASH4_NET_PADS=remap`): on both PCs Cemu's Controller 1 (a Wii U Pro Controller,

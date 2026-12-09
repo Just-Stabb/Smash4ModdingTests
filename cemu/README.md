@@ -5522,6 +5522,17 @@ Checked here:
   a real two-PC link; the results' clear in the real game; whether N14AJ's long call recurs (cut when it does); the bit's readers
   through virtual calls (not followed); the hashes' time on a full modpack folder (logged as the hello's wait).
 
+Built with MSVC on Actions: run 48377197807 (commit b38d2d6; every step passed), artifacts 16322949150 (`cemu-smash4-windows-x64`,
+sha256 `81e97ec8f941ade83e33297c64d030bce5124230986924b5acf17eb00aabd830`, sha1 of the zip `b7935c73186f5bd502d2e7f63a589e9257f29175`)
+and 16322692748 (`cemu-smash4-friend-kit-windows-x64`, sha256 `00adc3bfb3075fc5c6ba3adb2cef7849aa4c5e1d52977449931999ff2995470d`,
+sha1 of the zip `9952fedacd31eb2916ee72541acc15cb22c07a64`). Checked: `patches-applied.txt` ends with `0147-smash4-friend-kit.patch`
+(47 patches), `built-from-commit.txt` says b38d2d6, `bats-included.txt` lists `F1_host.bat` / `F1_join.bat` (every bat in the zip the
+same bytes as `cemu/phase1` - `phase3`), `friend-beta-guide.txt` the guide with CRLF; the friend kit holds Cemu.exe, gameProfiles,
+resources, the two F1 bats, the guide, THIRD_PARTY_NOTICES, patches-applied and built-from-commit, each the same bytes as the main zip's;
+`Cemu.exe` carries the hello's `0101-0147`, `CEMU_SMASH4_NET_PADS`, `CEMU_SMASH4_NET_OTHER_PAD`, `CEMU_SMASH4_NET_RESULTS`, the `rresRead`
+hook and the 0147 log lines (the hashes with the SHA-1, the hello's sender, the controllers remapped, the results' panels, the cut
+call) and refusals (the exe, the mod folders, the slots).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0147), fix conflicts,
