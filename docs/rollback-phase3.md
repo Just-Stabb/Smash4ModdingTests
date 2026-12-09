@@ -1914,6 +1914,85 @@ What to look for: every side to the end with no desync, and the faces. In the lo
   the batch's last pass write them before the render, a build).
 - `[rb] 0141: in the scene render after a batch ...` lines: the frames to look at in the clip.
 
+## Run 85's N9A result: the guest crashed at frame 2671; the palettes always fresh (waits 0)
+
+The user ran N9A (0141, the face wait on). The guest crashed at frame 2671 (`N9AJ_smash4_crash_s1_f2671.dmp`; its result file stops
+at "connected"); the host ended at frame 2681 with "the other side left (or sent nothing for 5000 ms)". No desync before it, no 0140
+"not released" or scan line on either side.
+
+**The crash.** An access violation reading 0x00000015 on the CPU thread: guest pc 0x0341f178, lr 0x0341ef44, ctr 0x0371b32c, r3
+0x41858840, r31 0x13a616c0, r1 0x0e2070b8; not re-running, outside the step (the draw side / the loop), 5 frames after the restore of
+frame 2666; the probe last at "a save". From the code: the model teardown 0x0341EE14 (r31 the model) released the model's +0x790 (an
+NU::ShaderParameterBufferBinder; ctr its release 0x0371B32C, 0x0341F178 the block after it), loaded its +0x2A0 (an
+NU::ShaderParameterBuffer at 0x41858840, in the rendering area, outside the snapshot) and read its vtable: word 0 was 1, and `lwz r11,
+0x14(r10)` at 0x0341F18C read 0x15. Run 83's N7A crash was the same kind (a word 0xFFFFFFFC in an object of that area that the game
+still held). 0021 holds the teardown's bctrls, not the vtable loads before them. The guest's checksums log has the model's history:
+0046 saw its render data made at frame 2656 (`RD 2656 2656 live 2 13a616c0 13912f80`), then four batches went back past 2656 (`RT 2656
+2651`, `RT 2657 2652`, `RT 2658 2655`, `RT 2659 2656`: the render data torn down before each restore) and each re-run made it again
+(`RD 2656 2656 rerun ...`). The model's own memory is restored with the snapshot; the objects it made in the rendering area are not.
+Which object +0x2A0 pointed at by 2671 (one made in a timeline a restore took back, or a block freed and handed to someone else) the
+files can't say.
+
+**The faces.** 0141's 600-frame lines (the host's five, the guest's four before the crash), "after a batch / the first live render after
+one / others":
+
+| log | palette reads | rewritten since the render before | not | waits | SetBoneMatrices: who writes (written / skipped / no palette) |
+|---|---|---|---|---|---|
+| N9AH | 450 / 450 / 5305 | 450 / 450 / 5299 | 0 / 0 / 4 | 0 | the logic thread's draw side only: 7781 / 23343 / 65800 (live passes 5877 written, re-run passes 1454, the batches' last passes 450); the step, the scene render thread, other threads 0 |
+| N9AJ | 1272 / 1272 / 3344 | 1272 / 1272 / 3338 | 0 / 0 / 4 | 0 | the draw side only: 9142 / 27426 / 76840 (re-run passes 3132, the batches' last passes 1272) |
+
+Every palette read in the render after a batch was rewritten since the render before, at age 0 (the command manager's epoch): the
+re-run's draw side (its last pass) writes them before that render. So the wait never ran (waits 0), and 0140's "the same 64 bytes as
+the render before" after a batch is all "with the palette rewritten" (host 1016, guest 4104; "not" 0): the same frame drawn twice, as
+run 84's reading said. The palettes' age isn't the lag. What's left is the GPU side: which render's matrices the GPU actually draws a
+part with against its body.
+
+## Run 86: run 85's crash guarded and quarantined, the faces on the GPU (N10A / N10B, 0142)
+
+0142 (`cemu/README.md`, "0142"):
+- **The teardown's vtable loads guarded** (`CEMU_SMASH4_RB_TEARDOWN_GUARD`, on): the model teardown's 7 sites, the base destructor's and
+  the derived destructors' 7, each checked (the object readable, its vtable the game's, the slot code); a bad member left, not released
+  (`[rb] 0142: a model's member not released at ...`, with what the probe let go there and the quarantine's entry).
+- **The rendering heap's frees quarantined** (`CEMU_SMASH4_RB_QUARANTINE`, on; `CEMU_SMASH4_RB_QUARANTINE_MB`, 16): NU's graphics
+  allocator's frees by the logic thread while rollbacks run, and every free inside the probe's own calls, held until no rollback can reach
+  them and 4 saves past the last batch, poisoned (0xDEADB10C) and compared when made; a double free not made; a free a restore took back
+  that the re-run doesn't make again given back to the game (not freed). After each batch the +0x2A0 / +0x790 of the models 0046 handled
+  are looked up: made in frames a restore took back or not.
+- **The crash report**: the registers' objects (r3, r31, the rendering area's) with the ring and the quarantine, the guest's back chain.
+  **TD lines** in the checksums log for every release the probe makes.
+- **The faces on the GPU** (`CEMU_SMASH4_RB_FACE_GPU`, on, measured only): each part's matrix block as handed to the GPU and each
+  palette element as written, looked up in Latte's draws; at each present, each actor's parts' palette epoch against its body's (the
+  same, behind 1, behind 2+, ahead) by the parts' render class. 0141's wait is `count` now.
+
+| session | `CEMU_SMASH4_NET_SIM` | delay | draw path | run 85 |
+|---|---|---|---|---|
+| N10A | `100,25,2` (~200 ms, jitter) | `3` (fixed) | the default (0131's put-back, 0133's last render) | N9A |
+| N10B | `100,25,2` | `3` | run 72's: `CEMU_SMASH4_RB_CM_KEEP=0`, `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1` (run 80's N4K) | - |
+
+N10B is the A / B for the faces: with no render after a batch (the live renders' presents shown, NU's command buffer not put back), a
+face that still lags isn't from the render after a batch. It was smooth in run 80 on a 50 ms link and hasn't been tried on one this deep:
+choppiness there is a finding too. `CEMU_SMASH4_RB_LAST_RENDER=0` alone (with the command buffer kept) isn't offered: 0133 made the last
+render because a restored command buffer without it drops scenes.
+
+The same steps as run 85 (`N10A_host.bat` in the first Cemu folder, then `N10A_join.bat` in Cemu_guest, Mario by hand in the guest's
+window, through the victory screen and the results), then N10B. Logs `N10AH_` / `N10AJ_` / `N10BH_` / `N10BJ_`. Say for each whether
+the faces lagged and whether N10B looked smoother or choppier than N10A (a clip of the guest's window helps).
+
+What to look for: every side to the end with no desync. In the logs:
+- **`[rb] 0142: a model's member not released`**: each one a crash like run 85's avoided; its "the probe's last there" and "0142's
+  quarantine" parts say what the object was.
+- **`[rb] 0142: a double free`** and **`written after its free`**: who frees or writes a block of the rendering heap late (the frame, the
+  origin, the offset).
+- **`[rb] 0142: after the batch ... made ... in frames the restore of frame R took back`**: a model holding an object from a discarded
+  timeline (run 85's other reading); the 600-frame "made in frames a restore took back" count.
+- **The 600-frame `0142:` quarantine line**: held / freed / held now (the cap not reached), given back; the first hold's allocator and
+  heap range (the static reading confirmed).
+- **The 600-frame `0142:` faces line**: "the parts N epoch behind" per class. Nonzero after a batch (or on the first live render after
+  one) with the lag seen: the GPU drew the face from an older palette than the body (the fix then goes there); "read changed": the face's
+  block overwritten before the GPU read it; "never read" on every part: the measurement doesn't see the parts' uniform blocks (then the
+  next step is Latte's uniform buffer path). All "the same" with the lag still seen: not the palettes' epochs at all.
+- The crash report, if any: its `0142:` notes.
+
 ## Stage 3: two PCs
 
 - LAN first (no NAT): the same bats with the peer's address; then the internet with the host's UDP port forwarded. Hole punching

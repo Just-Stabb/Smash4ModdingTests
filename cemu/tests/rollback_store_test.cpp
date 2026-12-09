@@ -57,7 +57,7 @@
 // not as buttons (TestGame0136's frame mode: the kinds add up to the batches, the same records to its batchesSame).
 // Linux / g++ (it maps a 4 GiB guest space lazily); RB_TEST_ASAN=1 builds it with AddressSanitizer
 // and UBSan.
-// Build and run against a Cemu tree with patches 0101-0141 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0142 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -5567,7 +5567,7 @@ static void TestLastRender0133()
 		CHECK(note.find("in the command manager's draw-item walk (0x036decc4") != std::string::npos);
 		CHECK(note.find("r10 0x" + fmt::format("{:08x}", end) + " (NU's command buffer's half 1 +0x1cc0") != std::string::npos);
 		CHECK(note.find("r28 0x" + fmt::format("{:08x}", item2) + " (NU's command buffer's half 1 +0x1700") != std::string::npos);
-		CHECK(note.find("r30 ") == std::string::npos);
+		CHECK(note.find("0133: r30 ") == std::string::npos);  // (0142 lists it: the rendering area)
 		c.instructionPointer = 0x03000000;
 		c.spr.LR = 0x03000000;
 		CHECK(RbCgCrashNote(&c).find("draw-item walk") == std::string::npos);
@@ -6258,7 +6258,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0141" && build.size() >= 20);
+	CHECK(patches == "0101-0142" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6272,7 +6272,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0141, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0142, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -7385,7 +7385,7 @@ static void TestFace0141()
 		unsetenv("CEMU_SMASH4_RB_FACE_WAIT_US");
 		s_settings.clear();
 		Rb_ReadSettings();
-		CHECK(s_rbFaceMode == RB_FACE_ON && s_rbFaceWaitUs == 1000);
+		CHECK(s_rbFaceMode == RB_FACE_COUNT && s_rbFaceWaitUs == 1000);  // 0142: count by default
 		setenv("CEMU_SMASH4_RB_FACE_WAIT", "count", 1);
 		setenv("CEMU_SMASH4_RB_FACE_WAIT_US", "300", 1);
 		s_settings.clear();
@@ -7404,11 +7404,15 @@ static void TestFace0141()
 		s_settings.clear();
 		Rb_ReadSettings();
 		CHECK(s_rbFaceMode == RB_FACE_ON);
+		setenv("CEMU_SMASH4_RB_FACE_WAIT", "1", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFaceMode == RB_FACE_ON);
 		unsetenv("CEMU_SMASH4_RB_FACE_WAIT");
 		unsetenv("CEMU_SMASH4_RB_FACE_WAIT_US");
 		s_settings.clear();
 		Rb_ReadSettings();
-		CHECK(s_rbFaceMode == RB_FACE_ON && s_rbFaceWaitUs == 1000);
+		CHECK(s_rbFaceMode == RB_FACE_COUNT && s_rbFaceWaitUs == 1000);
 	}
 	RbFcSessionReset();
 	CHECK(!s_rbFcGaveUp && s_rbFc.empty() && s_rbFcStaleLogged == 0);
@@ -7426,6 +7430,778 @@ static void TestFace0141()
 		clear(a, 0x200);
 	for (uint32 a : { RES, SK, PAL, OWN, CM, SK2, PAL2, P, E, M })
 		clear(a, 0x200);
+}
+
+// 0142: run 85's N9A guest crash: the model teardown's vtable loads guarded. Run 85's registers: the model r31 0x13A616C0, its +0x2A0
+// 0x41858840 (a ShaderParameterBuffer in the rendering area) whose first word is 1: not released (the code goes on at the store that
+// zeroes the member), logged with what the probe let go there (0140's ring); a member whose vtable is the game's released as the game
+// does; outside a session (and with the setting off) the load is the game's; the crash report's note from run 85's registers.
+static std::string ReadLogFile(const std::string& lp)
+{
+	std::ifstream f(lp);
+	const std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	std::error_code ec;
+	fs::remove(lp, ec);
+	return all;
+}
+static void TestTeardown0142()
+{
+	const uint32 MODEL = 0x13A616C0, SPB = 0x41858840, BINDER = 0x41858900, VT = 0x10208100, VTBAD = 0x10208200, REL = 0x0371B32C;
+	auto clear = [](uint32 a, uint32 n) { memset(memory_base + a, 0, n); };
+	clear(MODEL, 0x800);
+	clear(SPB, 0x40);
+	clear(BINDER, 0x40);
+	clear(VT, 0x40);
+	clear(VTBAD, 0x40);
+	memory_writeU32(MODEL, 0x101A0128);
+	memory_writeU32(MODEL + 0x2A0, SPB);
+	memory_writeU32(MODEL + 0x790, BINDER);
+	const uint32 words[4] = { 1, 0, 0x41858900, 0x3f800000 };
+	for (uint32 i = 0; i < 4; i++)
+		memory_writeU32(SPB + i * 4, words[i]);
+	memory_writeU32(BINDER, VT);
+	memory_writeU32(VT + 0x14, REL);
+	memory_writeU32(VTBAD + 0x14, 0x41858840);        // a vtable in the game's read-only data whose slot isn't code
+	// install: every word as the rpx has it, or none hooked
+	for (auto& s : RB_TG_SITES)
+		memory_writeU32(s.site, s.word);
+	memory_writeU32(RB_TG_SITES[3].site, 0x60000000);
+	s_rbTgOn = true;
+	RbTgInstall();
+	CHECK(!s_rbTgHooked && s_rbTgHookedN == 0 && memory_readU32(RB_TG_SITES[0].site) == RB_TG_SITES[0].word);
+	memory_writeU32(RB_TG_SITES[3].site, RB_TG_SITES[3].word);
+	RbTgInstall();
+	CHECK(s_rbTgHooked && s_rbTgHookedN == RB_TG_N);
+	for (auto& s : RB_TG_SITES)
+		CHECK(memory_readU32(s.site) == (1u << 26));
+	for (auto& s : RB_TG_SITES)
+		memory_writeU32(s.site, s.word);
+	s_rbTgOn = false;                                 // CEMU_SMASH4_RB_TEARDOWN_GUARD=0: not hooked
+	RbTgInstall();
+	CHECK(!s_rbTgHooked && memory_readU32(RB_TG_SITES[5].site) == RB_TG_SITES[5].word);
+	s_rbTgOn = true;
+	RbTgInstall();
+	CHECK(s_rbTgHooked);
+	for (auto& s : RB_TG_SITES)
+		CHECK(s.slot == 0x14 || (s.site == 0x0341F11C && s.slot == 0x1C));
+	CHECK(RB_TG_SITES[5].site == 0x0341F188 && RB_TG_SITES[5].reg == 10 && RB_TG_SITES[5].modelReg == 31);
+	CHECK(RB_TG_SITES[7].site == 0x0341F3C0 && RB_TG_SITES[7].reg == 8 && RB_TG_SITES[7].modelReg == 30);
+
+	// run 85: the restore of frame 2666; 0021's held release of +0x790 let go at 2669, the probe let 0x41858840 go before
+	s_rbSession = true;
+	s_rbTgChecked = s_rbTgSkipped = s_rbTgSkippedAll = 0;
+	s_rbTgLogged = 0;
+	s_frame = 2669;
+	RbPcGoneAdd(SPB, "a model's render object a held release (0021) let go", MODEL);
+	s_frame = 2671;
+	s_rbLastRestoreFrame = 2666;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0142_tg.log").string();
+	const std::string cp = ActiveSettings::GetUserDataPath("rbtest_0142_tg.cs").string();
+	s_log.open(lp, std::ios::trunc);
+	s_csLog.open(cp, std::ios::trunc);
+	PPCInterpreter_t h{};
+	h.gpr[3] = BINDER;                                // +0x790 first (the game's: released)
+	h.gpr[31] = MODEL;
+	h.gpr[8] = 0xAAAA;
+	HLE_RbTgGuard<4>(&h);
+	CHECK(h.instructionPointer == 0x0341F16C && h.gpr[8] == VT && s_rbTgChecked == 1 && s_rbTgSkipped == 0);
+	h.gpr[3] = SPB;                                   // +0x2A0: word 0 is 1
+	h.gpr[10] = 0xBBBB;
+	HLE_RbTgGuard<5>(&h);
+	CHECK(h.instructionPointer == 0x0341F198 && h.gpr[10] == 0xBBBB && s_rbTgChecked == 2 && s_rbTgSkipped == 1 && s_rbTgSkippedAll == 1);
+	// the base destructor's (model r30): a vtable whose slot isn't code; an unreadable object (below MEM2)
+	memory_writeU32(SPB, VTBAD);
+	h.gpr[3] = SPB;
+	h.gpr[30] = MODEL;
+	HLE_RbTgGuard<7>(&h);
+	CHECK(h.instructionPointer == 0x0341F3D0 && s_rbTgSkipped == 2);
+	h.gpr[3] = 0x00001000;
+	HLE_RbTgGuard<3>(&h);                             // slot +0x1C
+	CHECK(h.instructionPointer == 0x0341F12C && s_rbTgSkipped == 3);
+	uint32 vt = 0, fn = 0;
+	CHECK(RbTgCheck(BINDER, 0x14, vt, fn) == 0 && vt == VT && fn == REL);
+	CHECK(RbTgCheck(SPB, 0x14, vt, fn) == 3 && RbTgCheck(0x00001000, 0x14, vt, fn) == 1);
+	memory_writeU32(SPB, 1);
+	CHECK(RbTgCheck(SPB, 0x14, vt, fn) == 2 && vt == 1);
+	memory_writeU32(SPB, RB_DATA_START);              // .data isn't read-only data
+	CHECK(RbTgCheck(SPB, 0x14, vt, fn) == 2);
+	memory_writeU32(SPB, 1);
+	// the array loops: the next element (their count's reload)
+	h.gpr[3] = SPB;
+	HLE_RbTgGuard<0>(&h);
+	CHECK(h.instructionPointer == 0x0341EF98);
+	// outside a session, and with the setting off: the game's load, whatever the word
+	s_rbSession = false;
+	h.gpr[10] = 0;
+	HLE_RbTgGuard<5>(&h);
+	CHECK(h.instructionPointer == 0x0341F18C && h.gpr[10] == 1 && s_rbTgSkipped == 4);
+	s_rbSession = true;
+	s_rbTgOn = false;
+	h.gpr[10] = 0;
+	HLE_RbTgGuard<5>(&h);
+	CHECK(h.instructionPointer == 0x0341F18C && h.gpr[10] == 1 && s_rbTgSkipped == 4);
+	s_rbTgOn = true;
+	// the crash report: run 85's registers (pc 0x0341f178 after the release of +0x790, lr 0x0341ef44, ctr the binder's release)
+	PPCInterpreter_t c{};
+	const uint32 R1 = 0x0E2070B8;
+	clear(R1, 0x100);
+	memory_writeU32(R1, R1 + 0x40);
+	memory_writeU32(R1 + 0x44, 0x0341F31C);           // the base destructor's call of the teardown
+	memory_writeU32(R1 + 0x40, R1 + 0x80);
+	memory_writeU32(R1 + 0x84, 0x0370E1A0);
+	c.instructionPointer = 0x0341F178;
+	c.spr.LR = 0x0341EF44;
+	c.spr.CTR = REL;
+	c.gpr[1] = R1;
+	c.gpr[3] = SPB;
+	c.gpr[31] = MODEL;
+	c.gpr[12] = 0x41858900;
+	const std::string note = RbCgCrashNote(&c);
+	printf("0142: the crash report's note: %s\n", note.c_str());
+	CHECK(note.find("; 0142: in the model teardown 0x0341EE14 / the base destructor 0x0341F2EC (the guards on, ") != std::string::npos);
+	CHECK(note.find("the model 0x13a616c0, its +0x2A0 0x41858840, +0x790 0x41858900") != std::string::npos);
+	CHECK(note.find("; 0142: r3 0x41858840: 00000001 00000000 41858900 3f800000 00000000 00000000 00000000 00000000; the probe's last there: "
+		"0x41858840 was a model's render object a held release (0021) let go 0x13a616c0 at frame 2669") != std::string::npos);
+	CHECK(note.find("; r31 0x13a616c0: 101a0128 ") != std::string::npos);
+	CHECK(note.find("; 0142: r12 0x41858900 (the rendering area): ") != std::string::npos);
+	CHECK(note.find("; 0142: the guest's back chain from r1 0x0e2070b8: 0x0341f31c 0x0370e1a0") != std::string::npos);
+	c.gpr[1] = 0;
+	CHECK(RbCgCrashNote(&c).find("back chain from r1 0x00000000: (not readable)") != std::string::npos);
+	c.instructionPointer = c.spr.LR = 0x03000000;
+	CHECK(RbCgCrashNote(&c).find("in the model teardown") == std::string::npos);
+	Rb142Log("every 600 frames:");
+	CHECK(s_rbTgChecked == 0 && s_rbTgSkipped == 0 && s_rbTgSkippedAll == 4);
+	s_log.close();
+	s_csLog.close();
+	const std::string all = ReadLogFile(lp), cs = ReadLogFile(cp);
+	CHECK(all.find("[rb] 0142: a model's member not released at 0x0341f188 (the model teardown 0x0341EE14, its +0x2A0 (NU::ShaderParameterBuffer)): "
+		"the model 0x13a616c0 (vtable 0x101a0128), the member 0x41858840: 00000001 00000000 41858900 3f800000") != std::string::npos);
+	CHECK(all.find("its vtable word isn't the game's (vtable word 0x00000001); not called: the code "
+		"goes on after the release (the member zeroed, or the loop's next element), the object left (leaked); the probe's last there: 0x41858840 was "
+		"a model's render object a held release (0021) let go 0x13a616c0 at frame 2669") != std::string::npos);
+	CHECK(all.find("the game's own call (no probe call running); frame 2671, ") != std::string::npos);
+	CHECK(all.find("after the restore of frame 2666") != std::string::npos);
+	CHECK(all.find("not released at 0x0341f3c0 (the model base destructor 0x0341F2EC") != std::string::npos &&
+		all.find("the release it calls isn't code (vtable word 0x10208200, slot +0x14 0x41858840)") != std::string::npos);
+	CHECK(all.find("not released at 0x0341f11c") != std::string::npos && all.find("it isn't readable") != std::string::npos);
+	CHECK(all.find("every 600 frames: session ") != std::string::npos && all.find("0142: the model destructors' vtable loads "
+		"(CEMU_SMASH4_RB_TEARDOWN_GUARD=on, 15 sites): checked 5, not released 4 (4 in the session)") != std::string::npos);
+	CHECK(cs.find("# 0142: member 0x41858840 of model 0x13a616c0 not released at 0x0341f188: vtable word 0x00000001, frame 2671\n") != std::string::npos);
+	printf("0142: the guard's first line: %s\n", all.substr(0, all.find('\n')).c_str());
+	// at most 16 logged
+	for (int i = 0; i < 20; i++)
+	{
+		h.gpr[3] = SPB;
+		HLE_RbTgGuard<5>(&h);
+	}
+	CHECK(s_rbTgLogged == 24 && s_rbTgSkippedAll == 24);
+	Rb142SessionReset();
+	CHECK(s_rbTgSkippedAll == 0 && s_rbTgLogged == 0);
+	// CEMU_SMASH4_RB_TEARDOWN_GUARD
+	{
+		unsetenv("CEMU_SMASH4_RB_TEARDOWN_GUARD");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbTgOn);
+		for (const char* v : { "0", "off", "OFF" })
+		{
+			setenv("CEMU_SMASH4_RB_TEARDOWN_GUARD", v, 1);
+			s_settings.clear();
+			Rb_ReadSettings();
+			CHECK(!s_rbTgOn);
+		}
+		setenv("CEMU_SMASH4_RB_TEARDOWN_GUARD", "on", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbTgOn);
+		unsetenv("CEMU_SMASH4_RB_TEARDOWN_GUARD");
+		s_settings.clear();
+		Rb_ReadSettings();
+	}
+	for (auto& s : RB_TG_SITES)
+		memory_writeU32(s.site, 0);
+	s_rbTgHooked = false;
+	s_rbTgHookedN = 0;
+	s_rbTgChecked = s_rbTgSkipped = 0;
+	s_rbSession = false;
+	s_frame = 0;
+	s_rbLastRestoreFrame = 0;
+	clear(MODEL, 0x800);
+	clear(SPB, 0x40);
+	clear(BINDER, 0x40);
+	clear(VT, 0x40);
+	clear(VTBAD, 0x40);
+	clear(R1, 0x100);
+}
+
+// 0142: the rendering heap's frees quarantined. NU's graphics allocator (a ThreadSafeTLSFHeapAllocator: its vtable, the heap {start,
+// size} at +0x44) and its blocks (the 0x40-byte header before each: +0x10 the size, +0x14 2 in use). Held while a rollback can reach
+// the free and 4 frames past the last batch that went back past it; a restore drops nothing; a game's free a restore takes back gets
+// its bytes back until the re-run frees it again; a second free is a double free (not made); poisoned words changed by the release are
+// reported with their offset; the cap; keep; the logic thread's allocations and the members of 0046's models; the session's end.
+static std::vector<std::array<uint32, 3>> s_qzFreed;
+static bool QzFakeCall(uint32 fn, uint32 a, uint32 p)
+{
+	// the quarantine's own free reaches the hook and is let through, as the game's free would run
+	PPCInterpreter_t h{};
+	h.gpr[3] = a;
+	h.gpr[4] = p;
+	h.spr.LR = 0x0370E1A0;
+	HLE_RbQzFree(&h);
+	CHECK(t_rbQzReleasing && h.instructionPointer == RB_QZ_FREE + 4 && h.gpr[0] == 0x0370E1A0);
+	memory_writeU32(p - 0x40 + 0x14, 1);              // the TLSF marks it free
+	s_qzFreed.push_back({ fn, a, p });
+	return true;
+}
+static void TestQuarantine0142()
+{
+	const uint32 ALLOC = 0x41900000, START = 0x41A00000, SIZE = 0x100000, LR = 0x0370E1A0;
+	auto clear = [](uint32 a, uint32 n) { memset(memory_base + a, 0, n); };
+	clear(ALLOC, 0x100);
+	clear(START, 0x4000);
+	memory_writeU32(ALLOC, RB_QZ_ALLOC_VT);
+	memory_writeU32(ALLOC + 0x44, START);
+	memory_writeU32(ALLOC + 0x48, SIZE);
+	auto blk = [&](uint32 i) { return START + 0x40 + i * 0xC0; };
+	auto make = [&](uint32 i) {
+		const uint32 b = blk(i);
+		memory_writeU32(b - 0x40 + 0x10, 0x80);
+		memory_writeU32(b - 0x40 + 0x14, 2);
+		for (uint32 o = 0; o < 0x80; o += 4)
+			memory_writeU32(b + o, 0x1000000 * (i + 1) + o);
+		return b;
+	};
+	auto intact = [&](uint32 i) {
+		bool ok = memory_readU32(blk(i) - 0x40 + 0x10) == 0x80;
+		for (uint32 o = 0; o < 0x80; o += 4)
+			ok = ok && memory_readU32(blk(i) + o) == 0x1000000 * (i + 1) + o;
+		return ok;
+	};
+	auto poisoned = [&](uint32 i) {
+		bool ok = memory_readU32(blk(i) - 0x40 + 0x10) == 0x80 && memory_readU32(blk(i) - 0x40 + 0x14) == 2; // the header left
+		for (uint32 o = 0; o < 0x80; o += 4)
+			ok = ok && memory_readU32(blk(i) + o) == RB_QZ_POISON;
+		return ok;
+	};
+	PPCInterpreter_t h{};
+	auto fr = [&](uint32 p, uint32 alloc = 0x41900000) {
+		h = PPCInterpreter_t{};
+		h.gpr[3] = alloc;
+		h.gpr[4] = p;
+		h.spr.LR = LR;
+		HLE_RbQzFree(&h);
+		return h.instructionPointer == LR;            // true: not made now
+	};
+	// install: the free's entry, the allocation's blr, the vtable's slots
+	memory_writeU32(RB_QZ_FREE, RB_QZ_FREE_WORD);
+	memory_writeU32(RB_QZ_ALLOC_RET, RB_QZ_ALLOC_RET_WORD);
+	memory_writeU32(RB_QZ_ALLOC_VT + 0x1C, RB_QZ_ALLOC);
+	memory_writeU32(RB_QZ_ALLOC_VT + 0x24, 0x036D3D00);
+	s_rbQzMode = RB_QZ_ON;
+	RbQzInstall();
+	CHECK(!s_rbQzHooked && memory_readU32(RB_QZ_FREE) == RB_QZ_FREE_WORD);
+	memory_writeU32(RB_QZ_ALLOC_VT + 0x24, RB_QZ_FREE);
+	s_rbQzMode = RB_QZ_OFF;
+	RbQzInstall();
+	CHECK(!s_rbQzHooked && memory_readU32(RB_QZ_FREE) == RB_QZ_FREE_WORD);
+	s_rbQzMode = RB_QZ_ON;
+	RbQzInstall();
+	CHECK(s_rbQzHooked && s_rbQzAllocHooked && memory_readU32(RB_QZ_FREE) == (1u << 26) && memory_readU32(RB_QZ_ALLOC_RET) == (1u << 26));
+	s_rbQzCall = QzFakeCall;
+	s_qzFreed.clear();
+	s_rbMode = RB_SYNC;
+	s_rbSession = true;
+	s_rbStopped = false;
+	s_logicThread = 0;
+	const uint32 depth = s_rbDepth, delay = s_rbDelay;
+	s_rbDepth = 2;
+	s_rbDelay = 4;                                    // reach 6
+	CHECK(RbTdReach() == 6);
+	s_frame = 2660;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0142_qz.log").string();
+	const std::string cp = ActiveSettings::GetUserDataPath("rbtest_0142_qz.cs").string();
+	s_log.open(lp, std::ios::trunc);
+	s_csLog.open(cp, std::ios::trunc);
+	Rb142SessionReset();
+	RbQzAtSave(100, true);
+	CHECK(s_rbQzLiveK == 100);
+	for (uint32 i = 0; i < 12; i++)
+		make(i);
+	// a game's free while rollbacks run: held, poisoned (its header left)
+	s_rbTdTag = 100;
+	CHECK(fr(blk(0)));
+	CHECK(s_rbQz.size() == 1 && poisoned(0) && s_rbQzHeld == 1 && s_rbQzHeldBytes == 0x80 && s_rbQzBytes == 0x80);
+	CHECK(RbQzFind(blk(0) + 0x10).find("0x41a00040 (+0x10) held (a free not made yet: the game's free (lr 0x0370e1a0") != std::string::npos);
+	CHECK(RbQzFind(blk(0) + 0x80).empty() && RbQzFind(blk(0) - 4).empty());
+	// a second free: a double free, not made
+	CHECK(fr(blk(0)));
+	CHECK(s_rbQzDouble == 1 && s_rbQzDoubleAll == 1 && s_rbQz.at(blk(0)).frees == 2 && s_rbQz.size() == 1);
+	// let through: another thread; outside the session; outside the rendering area; not rollbacks running and no probe call
+	s_logicThread = 0x1111;
+	CHECK(!fr(blk(1)) && h.instructionPointer == RB_QZ_FREE + 4 && h.gpr[0] == LR);
+	s_logicThread = 0;
+	s_rbSession = false;
+	CHECK(!fr(blk(1)));
+	s_rbSession = true;
+	CHECK(!fr(0x20000040) && s_rbQzNotInUse == 0 && s_rbQzOther == 0);
+	s_rbMode = RB_OFF;
+	CHECK(!fr(blk(1)));
+	{
+		RbPcScope sc("0021's held release of a model's render object, made out of reach", 0x41858840, 0x0371B32C, 0x13A616C0, 99);
+		CHECK(fr(blk(1)));                            // inside the probe's call: held even outside rollbacks
+	}
+	s_rbMode = RB_SYNC;
+	CHECK(s_rbQz.size() == 2 && s_rbQzHeldProbe == 1 && poisoned(1));
+	CHECK(RbQzFind(blk(1)).find("0021's held release of a model's render object, made out of reach (object 0x41858840)") != std::string::npos);
+	memory_writeU32(blk(2) - 0x40 + 0x14, 1);         // not in use: let through, counted
+	CHECK(!fr(blk(2)) && s_rbQzNotInUse == 1);
+	memory_writeU32(blk(2) - 0x40 + 0x14, 2);
+	CHECK(!fr(blk(2), ALLOC + 0x80) && s_rbQzOther == 1); // another allocator
+	// a stale write into a held block
+	memory_writeU32(blk(0) + 0x18, 0x12345678);
+	// held until out of reach (tag 100 + 6 < k) and 4 frames past the save it was held at (104)
+	for (uint64 k = 101; k <= 106; k++)
+		RbQzAtSave(k, true);
+	RbQzAtSave(200, false);                           // a re-run's save: nothing
+	CHECK(s_rbQz.size() == 2 && s_qzFreed.empty());
+	s_frame = 2667;
+	RbQzAtSave(107, true);
+	CHECK(s_rbQz.empty() && s_qzFreed.size() == 2 && s_rbQzReleased == 2 && s_rbQzBytes == 0);
+	CHECK(s_qzFreed[0] == (std::array<uint32, 3>{ RB_QZ_FREE, ALLOC, blk(0) }) && s_qzFreed[1][2] == blk(1));
+	CHECK(intact(0) && intact(1));                    // the bytes as the free would have left them
+	CHECK(s_rbQzChanged == 1 && s_rbQzChangedWords == 1);
+	CHECK(RbPcGoneFind(blk(0)).find("a block 0142's quarantine freed") != std::string::npos);
+	// a restore: nothing dropped; the game's free it takes back gets its bytes back; held 4 frames past the batch
+	s_rbTdTag = 110;
+	RbQzAtSave(110, true);
+	CHECK(fr(blk(2)));                                // the game's
+	{
+		RbPcScope sc("0046's held release of a model's render object before a restore", 0x41858840, 0x0371B32C, 0x13A616C0, 110);
+		CHECK(fr(blk(3)));                            // the probe's
+	}
+	RbQzAtSave(111, true);
+	RbQzOnRestore(110, 112);
+	CHECK(s_rbQz.size() == 2 && s_rbQzExposed == 1 && intact(2) && poisoned(3));
+	CHECK(s_rbQz.at(blk(2)).exposed && s_rbQz.at(blk(2)).due == 116 && s_rbQz.at(blk(3)).due == 116);
+	CHECK(RbQzFind(blk(2)).find("its bytes put back by a restore") != std::string::npos);
+	CHECK(fr(blk(2)));                                // the re-run frees it again: held, poisoned again, not a double free
+	CHECK(s_rbQzRefreed == 1 && s_rbQzDouble == 1 && poisoned(2) && !s_rbQz.at(blk(2)).exposed && s_rbQz.at(blk(2)).frees == 2);
+	for (uint64 k = 112; k <= 116; k++)
+		RbQzAtSave(k, true);
+	CHECK(s_rbQz.size() == 2);
+	RbQzAtSave(117, true);
+	CHECK(s_rbQz.empty() && intact(2) && intact(3) && s_rbQzChanged == 1);
+	// 4 frames past the batch when that's later than the reach: held at tag 120, a batch whose live save is 130
+	make(2);
+	s_rbTdTag = 120;
+	RbQzAtSave(120, true);
+	CHECK(fr(blk(2)));
+	RbQzOnRestore(118, 130);
+	CHECK(fr(blk(2)));
+	for (uint64 k = 121; k <= 133; k++)
+		RbQzAtSave(k, true);
+	CHECK(s_rbQz.size() == 1);
+	RbQzAtSave(134, true);
+	CHECK(s_rbQz.empty() && intact(2));
+	// a game's free a restore takes back that the re-run doesn't make again (run 85's case: the timeline that went on still holds the
+	// block): given back to the game, not freed, not compared; its later free is an ordinary one
+	make(4);
+	s_rbTdTag = 140;
+	RbQzAtSave(140, true);
+	CHECK(fr(blk(4)));
+	RbQzOnRestore(140, 141);
+	memory_writeU32(blk(4) + 8, 0x55555555);          // the restored frames' own write: not a stale writer
+	const size_t freedBefore = s_qzFreed.size();
+	RbQzAtSave(150, true);
+	CHECK(s_rbQz.empty() && s_rbQzGivenBack == 1 && s_rbQzChanged == 1 && s_qzFreed.size() == freedBefore);
+	CHECK(memory_readU32(blk(4) - 0x40 + 0x14) == 2 && memory_readU32(blk(4) + 8) == 0x55555555 && memory_readU32(blk(4) + 0xC) == 0x0500000c);
+	// the cap: the oldest freed early
+	s_rbQzCapBytes = 0x100;
+	s_rbTdTag = 150;
+	for (uint32 i = 5; i < 8; i++)
+		CHECK(fr(make(i)));
+	CHECK(s_rbQzBytes == 0x180);
+	RbQzAtSave(151, true);
+	CHECK(s_rbQz.size() == 2 && s_rbQzEvicted == 1 && s_qzFreed.back()[2] == blk(5) && s_rbQzBytes == 0x100);
+	s_rbQzCapBytes = 16ull << 20;
+	s_rbTdTag = 152;
+	CHECK(fr(blk(4)));                                // blk(4)'s own free, later: held as any other
+	RbQzOnRestore(152, 153);                          // taken back: at the session's end it is the game's (not freed)
+	RbQzFlush();                                      // the session's end: everything held freed
+	CHECK(s_rbQz.empty() && s_rbQzBytes == 0 && intact(6) && intact(7) && s_rbQzGivenBack == 2 && s_qzFreed.back()[2] == blk(7));
+	// keep: a copy, not poisoned; a change reported with the word it had
+	s_rbQzMode = RB_QZ_KEEP;
+	s_rbTdTag = 160;
+	RbQzAtSave(160, true);
+	CHECK(fr(make(8)) && intact(8) && s_rbQz.at(blk(8)).copied && !s_rbQz.at(blk(8)).poisoned);
+	memory_writeU32(blk(8) + 0x40, 0xFFFFFFFC);
+	RbQzAtSave(170, true);
+	CHECK(s_rbQz.empty() && s_rbQzChanged == 2);
+	s_rbQzMode = RB_QZ_ON;
+	// the logic thread's allocations, a restore that takes them back, the members of a model 0046 handled
+	const uint32 MD = 0x13A616C0, M1 = blk(9), M2 = blk(10);
+	clear(MD, 0x800);
+	memory_writeU32(MD + 0x2A0, M1);
+	memory_writeU32(MD + 0x790, M2);
+	s_rbTdTag = 180;
+	RbQzAtSave(180, true);
+	h = PPCInterpreter_t{};
+	h.gpr[3] = M1;
+	h.spr.LR = 0x0370EA40;
+	HLE_RbQzAllocRet(&h);
+	CHECK(h.instructionPointer == 0x0370EA40 && s_rbQzAllocs.size() == 1 && s_rbQzAllocs.at(M1).tag == 180);
+	s_logicThread = 0x1111;
+	h.gpr[3] = M2;
+	HLE_RbQzAllocRet(&h);                             // another thread's: not recorded
+	s_logicThread = 0;
+	CHECK(s_rbQzAllocs.size() == 1);
+	RbQzNoteModel(MD, 179);
+	RbQzNoteModel(MD, 179);
+	CHECK(s_rbQzModels.size() == 1);
+	RbQzOnRestore(179, 182);
+	CHECK(s_rbQzAllocs.at(M1).discarded == 182 && s_rbQzAllocsDiscarded == 1);
+	s_frame = 2683;
+	RbQzAtBatchEnd();
+	CHECK(s_rbQzModels.empty() && s_rbQzMemChecked == 2 && s_rbQzMemDiscarded == 1 && s_rbQzMemUnknown == 1 && s_rbQzMemDiscardedAll == 1);
+	CHECK(fr(make(9)) && s_rbQzAllocs.empty());       // its free forgets it
+	// the probe's release lines
+	s_frame = 2671;
+	memory_writeU32(0x41858840, 1);
+	RbQzTdLine(2669, 0x0341F194, 0x41858840, MD, "0021");
+	memory_writeU32(0x41858840, 0);
+	Rb142Log("every 600 frames:");
+	CHECK(s_rbQzHeld == 0 && s_rbQzDouble == 0 && s_rbQzDoubleAll == 1 && s_rbQzChangedAll == 2 && s_rbQz.size() == 1);
+	RbQzFlush();
+	CHECK(s_rbQz.empty() && s_rbQzAllocs.empty() && intact(9));
+	s_log.close();
+	s_csLog.close();
+	const std::string all = ReadLogFile(lp), cs = ReadLogFile(cp);
+	CHECK(all.find("[rb] 0142: held a free of 0x41a00040 (0x80 bytes; the allocator 0x41900000, its heap 0x41a00000 .. 0x41b00000) by the game's free "
+		"(lr 0x0370e1a0, thread 0x00000000 ''), frame 2660 (tag 100), poisoned") != std::string::npos);
+	CHECK(all.find("[rb] 0142: a double free of 0x41a00040 (0x80 bytes, held since frame 2660: the game's free (lr 0x0370e1a0, thread 0x00000000 '')) "
+		"by the game (lr 0x0370e1a0, thread 0x00000000 '', the logic thread), frame 2660: not made") != std::string::npos);
+	CHECK(all.find("[rb] 0142: a held block written after its free: 0x41a00040 (0x80 bytes, freed by the game's free (lr 0x0370e1a0, thread 0x00000000 "
+		"'') at frame 2660, tag 100), 1 word(s) changed by frame 2667 (the live save of frame 107), the first at +0x18: +0x18 = 0x12345678 (was "
+		"0x01000018); freed 2 times") != std::string::npos);
+	CHECK(all.find("written after its free: 0x41a00640 (0x80 bytes") != std::string::npos && all.find("+0x40 = 0xfffffffc (was 0x09000040)") !=
+		std::string::npos);
+	CHECK(all.find("[rb] 0142: the quarantine holds 0x180 bytes, over its cap (0x100, CEMU_SMASH4_RB_QUARANTINE_MB): 0x41a00400 (0x80 bytes, held since "
+		"frame 2667, tag 150) freed early at the live save of frame 151") != std::string::npos);
+	CHECK(all.find("[rb] 0142: after the batch (frame 2683): the model 0x13a616c0 (0046 handled it before the restore to 179) holds at +0x2a0 0x41a00700, "
+		"made by the logic thread at the live save of frame 180 (tag 180) in frames the restore of frame 182 took back") != std::string::npos);
+	CHECK(all.find("[rb] 0142: 0x41a00340 (0x80 bytes) given back to the game at the live save of frame 150: a restore took back its free (the "
+		"game's free (lr 0x0370e1a0, thread 0x00000000 ''), frame 2667, tag 140) and the re-run didn't free it again: the timeline that went on still "
+		"holds it (not freed)") != std::string::npos);
+	CHECK(all.find("0142: the rendering heap's frees (CEMU_SMASH4_RB_QUARANTINE=on): held 12 (2 in the probe's calls, 0x600 bytes), freed 9 (8.7 "
+		"frames held on average when out of reach), held now 1 (0x80 bytes; at most 3 / 0x180); ") != std::string::npos);
+	CHECK(all.find("double frees 1 (1 in the session), freed again by a re-run after a restore took the first back 2, bytes put back by a restore 4 (of "
+		"them not freed again by the re-run: given back to the game, not freed 2); written after their free 2 (2 words; 2 in the session); freed early over the cap 1; not held: not in use "
+		"1, another allocator 1; too big to poison 0; leaked (no guest thread) 0; the logic thread's allocations 1 (taken back by a restore 1); after the "
+		"batches the members +0x2A0 / +0x790 of the models 0046 handled: 2 looked at, made in frames a restore took back 1 (1 in the session), in this "
+		"timeline 0, not known 1; the allocator 0x41900000, its heap 0x41a00000 .. 0x41b00000") != std::string::npos);
+	CHECK(cs.find("# 0142: double free of 0x41a00040 (held since frame 2660) at frame 2660, lr 0x0370e1a0\n") != std::string::npos);
+	CHECK(cs.find("# 0142: block 0x41a00040 written after its free (frame 2660): 1 words, the first at +0x18\n") != std::string::npos);
+	CHECK(cs.find("# 0142: model 0x13a616c0 +0x2a0 0x41a00700 made in a discarded timeline (tag 180, taken back at 182)\n") != std::string::npos);
+	CHECK(cs.find("TD 2671 2669 0341f194 41858840 13a616c0 00000001 0021\n") != std::string::npos);
+	printf("0142: the quarantine's 600-frame line: %s\n", all.substr(all.find("every 600 frames: session")).c_str());
+	// no guest thread for the release (the real call outside the tests' fake): leaked, counted
+	s_rbQzCall = RbQzCallGuest;
+	s_rbTdTag = 190;
+	RbQzAtSave(190, true);
+	CHECK(fr(make(11)));
+	RbQzFlush();
+	CHECK(s_rbQzDropped == 1 && s_rbQz.empty());
+	// CEMU_SMASH4_RB_RENDER=1: held, not poisoned (the area is the snapshot's)
+	s_rbRenderOn = true;
+	CHECK(fr(make(11)) && intact(11) && !s_rbQz.at(blk(11)).copied);
+	s_rbRenderOn = false;
+	s_rbQzCall = QzFakeCall;
+	RbQzFlush();
+	Rb142SessionReset();
+	CHECK(s_rbQzDoubleAll == 0 && s_rbQzChangedAll == 0 && s_rbQzLiveK == 0);
+	// off: the frees are the game's
+	s_rbQzMode = RB_QZ_OFF;
+	CHECK(!fr(make(11)) && s_rbQz.empty());
+	s_rbQzMode = RB_QZ_ON;
+	// CEMU_SMASH4_RB_QUARANTINE, CEMU_SMASH4_RB_QUARANTINE_MB
+	{
+		unsetenv("CEMU_SMASH4_RB_QUARANTINE");
+		unsetenv("CEMU_SMASH4_RB_QUARANTINE_MB");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbQzMode == RB_QZ_ON && s_rbQzCapBytes == (16ull << 20));
+		setenv("CEMU_SMASH4_RB_QUARANTINE", "keep", 1);
+		setenv("CEMU_SMASH4_RB_QUARANTINE_MB", "4", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbQzMode == RB_QZ_KEEP && s_rbQzCapBytes == (4ull << 20));
+		setenv("CEMU_SMASH4_RB_QUARANTINE", "off", 1);
+		setenv("CEMU_SMASH4_RB_QUARANTINE_MB", "999", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbQzMode == RB_QZ_OFF && s_rbQzCapBytes == (256ull << 20));
+		setenv("CEMU_SMASH4_RB_QUARANTINE", "0", 1);
+		setenv("CEMU_SMASH4_RB_QUARANTINE_MB", "0", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbQzMode == RB_QZ_OFF && s_rbQzCapBytes == (1ull << 20));
+		setenv("CEMU_SMASH4_RB_QUARANTINE", "on", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbQzMode == RB_QZ_ON);
+		unsetenv("CEMU_SMASH4_RB_QUARANTINE");
+		unsetenv("CEMU_SMASH4_RB_QUARANTINE_MB");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbQzMode == RB_QZ_ON && s_rbQzCapBytes == (16ull << 20));
+	}
+	s_rbQzCall = RbQzCallGuest;
+	s_rbQzHooked = s_rbQzAllocHooked = false;
+	memory_writeU32(RB_QZ_FREE, 0);
+	memory_writeU32(RB_QZ_ALLOC_RET, 0);
+	memory_writeU32(RB_QZ_ALLOC_VT + 0x1C, 0);
+	memory_writeU32(RB_QZ_ALLOC_VT + 0x24, 0);
+	s_rbDepth = depth;
+	s_rbDelay = delay;
+	s_rbTdTag = 0;
+	s_rbMode = RB_OFF;
+	s_rbSession = false;
+	s_frame = 0;
+	Rb142Log("test:");
+	clear(ALLOC, 0x100);
+	clear(START, 0x4000);
+	clear(MD, 0x800);
+}
+
+// 0142: the faces on the GPU. A part's 0xC0 bytes recorded at its draw (the render, its class, the palette epoch its bone read found), the
+// palette's element at MatrixPalette's update's end (its epoch); Latte's draws look them up: read as written or changed; at the present,
+// each actor's parts against its body: the same epoch, behind, ahead.
+static void TestFace0142()
+{
+	const uint32 X = 0x41810000, RES = 0x41810200, SK = 0x41810300, PAL = 0x41810400, OWN = 0x41810500, CM = 0x41810600;
+	const uint32 EL = 0x41810700, BUF = 0x41810800, CB = 0x41820000, F = 0x41830000, PB = 0x41831000;
+	auto clear = [](uint32 a, uint32 n) { memset(memory_base + a, 0, n); };
+	clear(X, 0x1000);
+	clear(CB, 0x1000);
+	clear(F, 0x2000);
+	auto setEpoch = [](uint32 a, uint64 v) { memory_writeU32(a, (uint32)(v >> 32)); memory_writeU32(a + 4, (uint32)v); };
+	memory_writeU32(X, RB_AB_ACTOR_VT);
+	memory_writeU32(X + 0x50, RES);
+	memory_writeU32(RES + 0x34, 1);
+	memory_writeU32(X + 0xB4, SK);
+	memory_writeU32(SK, RB_FC_SKIN_VT);
+	memory_writeU32(SK + 0x40, PAL);
+	memory_writeU32(PAL, RB_FC_PAL_VT);
+	memory_writeU32(PAL + 0x2C, OWN);
+	memory_base[PAL + 0x20] = 1;
+	memory_writeU32(PAL + 0x34, EL);
+	memory_writeU32(OWN + 0xC, CM);
+	memory_writeU32(CM, RB_FC_CM_VT);
+	memory_writeU32(EL, RB_FG_ELEM_VT);
+	memory_writeU32(EL + 0x10, 2);                    // 2 matrices: 0x60 bytes
+	memory_writeU32(EL + 0x14, BUF);
+	memory_writeU32(EL + 0x18, 0x100);
+	memory_writeU32(BUF, RB_FG_CMDBUF_VT);
+	memory_writeU32(BUF + 0x10, CB);
+	memory_writeU32(PB, 0x1234);
+	const uint32 BODY = CB + 0x100;
+	uint64 ep = 0x100000010ull;
+	auto palette = [&](uint64 e) {                    // SetBoneMatrices: the palette written for epoch e
+		setEpoch(CM + 0x180, e);
+		setEpoch(PAL + 0x10, e);
+		for (uint32 o = 0; o < 0x60; o += 4)
+			memory_writeU32(BODY + o, (uint32)e * 0x100 + o);
+		PPCInterpreter_t p{};
+		p.gpr[30] = PAL;
+		p.gpr[3] = 7;
+		HLE_RbFgPalette(&p);
+		CHECK(p.gpr[3] == 0 && p.instructionPointer == RB_FG_PAL_SITE + 4);
+	};
+	PPCInterpreter_t r{};
+	auto partRead = [&]() {                           // the part's bone read (0141's hook)
+		r.gpr[3] = X;
+		HLE_RbFcRead(&r);
+	};
+	auto partDraw = [&](uint32 b, uint32 tagWord) {   // its block swapped and handed to the GPU
+		for (uint32 o = 0; o < RB_FG_FACE_BYTES; o += 4)
+			memory_writeU32(b + o, tagWord + o);
+		PPCInterpreter_t p{};
+		p.gpr[23] = b;
+		p.gpr[24] = PB;
+		p.gpr[26] = X;
+		HLE_RbFgFace(&p);
+		CHECK(p.gpr[7] == 0x1234 && p.instructionPointer == RB_FG_SITE + 4);
+	};
+	auto gpu = [&](std::initializer_list<uint32> addrs) {
+		std::vector<uint32> rg;
+		for (uint32 a : addrs)
+		{
+			rg.push_back(a);
+			rg.push_back(a == BODY ? 0x60 : 0x100);
+			rg.push_back(0);
+		}
+		OnGpuDraw(rg.data(), (uint32)addrs.size(), 0, 0);
+	};
+	// install, settings
+	memory_writeU32(RB_FG_SITE, RB_FG_WORD);
+	memory_writeU32(RB_FG_PAL_SITE, 0);
+	s_rbFgOn = true;
+	RbFgInstall();
+	CHECK(!s_rbFgHooked && memory_readU32(RB_FG_SITE) == RB_FG_WORD);
+	memory_writeU32(RB_FG_PAL_SITE, RB_FG_PAL_WORD);
+	s_rbFgOn = false;
+	RbFgInstall();
+	CHECK(!s_rbFgHooked && memory_readU32(RB_FG_SITE) == RB_FG_WORD);
+	s_rbFgOn = true;
+	RbFgInstall();
+	CHECK(s_rbFgHooked && memory_readU32(RB_FG_SITE) == (1u << 26) && memory_readU32(RB_FG_PAL_SITE) == (1u << 26));
+	{
+		unsetenv("CEMU_SMASH4_RB_FACE_GPU");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFgOn);
+		setenv("CEMU_SMASH4_RB_FACE_GPU", "0", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(!s_rbFgOn);
+		setenv("CEMU_SMASH4_RB_FACE_GPU", "off", 1);
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(!s_rbFgOn);
+		unsetenv("CEMU_SMASH4_RB_FACE_GPU");
+		s_settings.clear();
+		Rb_ReadSettings();
+		CHECK(s_rbFgOn);
+	}
+	// the draw check is on for the measurement alone (0061 / 0063 off)
+	const bool fj = s_fjOn.load();
+	const uint32 fdN = s_fdN;
+	s_fjOn = false;
+	s_fdN = 0;
+	s_rbSession = true;
+	s_rbFgActive = false;
+	CHECK(!GpuDrawCheckOn());
+	s_rbFgActive = true;
+	CHECK(GpuDrawCheckOn());
+	s_rbFgActive = false;
+	// outside a session: the game's load, nothing recorded
+	s_rbSession = false;
+	partDraw(F, 0x10000);
+	CHECK(s_rbFgRecs.empty());
+	s_rbSession = true;
+	s_rbFgActive = true;
+	s_frame = 3100;
+	s_logicThread = 0;
+	RbFcSessionReset();
+	RbFgSessionReset();
+	Rb142Log("test:");
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0142_fg.log").string();
+	s_log.open(lp, std::ios::trunc);
+	// 1. a live render: body and parts from the same epoch
+	s_rbKickLast = false;
+	RbBpRenderMade();
+	CHECK(s_rbFgClassNow == RB_FCR_OTHER);
+	palette(ep);
+	partRead();
+	CHECK(t_rbFgPal == PAL && t_rbFgPalEpoch == ep);
+	partDraw(F, 0x10000);
+	CHECK(t_rbFgPal == 0 && s_rbFgFaceRec[RB_FCR_OTHER] == 1 && s_rbFgPalRec == 1 && s_rbFgRecs.size() == 2);
+	palette(ep);                                      // the update's early exit: the same epoch, not recorded again
+	CHECK(s_rbFgPalRec == 1);
+	gpu({ BODY, F });
+	CHECK(s_rbFgFaceRead[RB_FCR_OTHER] == 1 && s_rbFgPalRead == 1 && s_rbFgDrawsLooked == 1);
+	gpu({ F });                                       // read again: counted once
+	CHECK(s_rbFgFaceRead[RB_FCR_OTHER] == 1);
+	RbFgSwap();
+	CHECK(s_rbFgSame[RB_FCR_OTHER] == 1 && s_rbFgGpuFrames == 1 && s_rbFgAcc.empty());
+	// 2. the render after a batch: the part's bone read before the palette's rewrite: the GPU draws the parts 1 epoch behind the body
+	s_rbKickLast = true;
+	RbBpRenderMade();
+	CHECK(s_rbFgClassNow == RB_FCR_AFTER);
+	partRead();
+	partDraw(F + 0x100, 0x20000);
+	palette(++ep);
+	gpu({ BODY, F + 0x100 });
+	RbFgSwap();
+	CHECK(s_rbFgBehind1[RB_FCR_AFTER] == 1 && s_rbFgSame[RB_FCR_AFTER] == 0);
+	// 3. the first live render after a batch: the part's block overwritten before the GPU read it (the slot reused); and 2 behind
+	s_rbKickLast = false;
+	RbBpRenderMade();
+	CHECK(s_rbFgClassNow == RB_FCR_NEXT);
+	partRead();
+	partDraw(F + 0x200, 0x30000);
+	memory_writeU32(F + 0x200 + 0x10, 0xDEAD);
+	palette(ep += 2);
+	gpu({ BODY, F + 0x200 });
+	CHECK(s_rbFgFaceChanged[RB_FCR_NEXT] == 1);
+	partRead();
+	CHECK(t_rbFgPalEpoch == ep);
+	setEpoch(PAL + 0x10, ep - 2);                     // a part that read an older epoch (as a stale palette)
+	partRead();
+	partDraw(F + 0x300, 0x40000);
+	gpu({ F + 0x300 });
+	RbFgSwap();
+	CHECK(s_rbFgBehind2[RB_FCR_NEXT] == 1);
+	setEpoch(PAL + 0x10, ep);
+	// 4. others: the parts only (the body not drawn this frame), ahead, two epochs in one frame; a batch ended with no render after it
+	RbBpRenderMade();
+	CHECK(s_rbFgClassNow == RB_FCR_OTHER);
+	partRead();
+	partDraw(F + 0x400, 0x50000);
+	gpu({ F + 0x400 });
+	RbFgSwap();
+	CHECK(s_rbFgFaceOnly[RB_FCR_OTHER] == 1);
+	partRead();
+	partDraw(F + 0x500, 0x60000);
+	setEpoch(PAL + 0x10, ep + 1);
+	partRead();
+	partDraw(F + 0x600, 0x70000);
+	setEpoch(PAL + 0x10, ep);
+	gpu({ BODY, F + 0x500, F + 0x600 });
+	RbFgSwap();
+	CHECK(s_rbFgAhead[RB_FCR_OTHER] == 1 && s_rbFgMixed[RB_FCR_OTHER] == 1);
+	gpu({ BODY });
+	RbFgSwap();
+	CHECK(s_rbFgBodyOnly == 1);
+	s_rbFgBatchEnded = true;
+	RbBpRenderMade();
+	CHECK(s_rbFgClassNow == RB_FCR_NEXT && !s_rbFgBatchEnded);
+	// a part whose block is never read: counted when a record replaces it; a part with no bone read before: the palette from the actor
+	partDraw(F + 0x700, 0x80000);
+	CHECK(s_rbFgRecs.at(F + 0x700).pal == PAL && s_rbFgRecs.at(F + 0x700).epoch == ep);
+	partDraw(F + 0x700, 0x90000);
+	CHECK(s_rbFgFaceUnread[RB_FCR_NEXT] == 1);
+	s_frame = 3150;
+	Rb142Log("every 600 frames:");
+	CHECK(s_rbFgFaceRec[RB_FCR_NEXT] == 0 && s_rbFgGpuFrames == 0 && s_rbFgBodyOnly == 0);
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find("[rb] 0142: a GPU frame drew the ActorObject 0x41810000's bone-bound parts from the palette epoch 4294967312 and its body from epoch "
+		"4294967313 (the parts' render: after a batch; guest frame 3100)") != std::string::npos);
+	CHECK(all.find("0142: the faces on the GPU (CEMU_SMASH4_RB_FACE_GPU=on; after a batch / the first live render after one / others): the parts' "
+		"blocks recorded 1 / 4 / 4, read by the GPU as written 1 / 1 / 4, read changed (the slot overwritten before the GPU read it) 0 / 1 / 0, never "
+		"read 0 / 1 / 0; the palettes' elements recorded 3, read as written 3, read changed 0, never read 0; GPU frames 6 (draws looked at 8): each "
+		"actor's parts against its body: the same palette epoch 0 / 0 / 1, the parts 1 epoch behind 1 / 0 / 0, 2+ behind 0 / 1 / 0, ahead 0 / 0 / 1, "
+		"parts only 0 / 0 / 1, parts from two epochs 0 / 0 / 1, the body only 1; parts with no palette known 0") != std::string::npos);
+	printf("0142: the faces' 600-frame line: %s\n", all.substr(all.find("every 600 frames:")).c_str());
+	RbFgSessionReset();
+	CHECK(s_rbFgRecs.empty() && s_rbFgAcc.empty() && s_rbFgPalActor.empty());
+	s_rbFgActive = false;
+	s_fjOn = fj;
+	s_fdN = fdN;
+	s_rbFgHooked = false;
+	memory_writeU32(RB_FG_SITE, 0);
+	memory_writeU32(RB_FG_PAL_SITE, 0);
+	RbFcSessionReset();
+	s_rbBp.clear();
+	s_rbKickLast = false;
+	s_rbFcClass = RB_FCR_OTHER;
+	s_rbFgClassNow = RB_FCR_OTHER;
+	s_rbSession = false;
+	s_frame = 0;
+	clear(X, 0x1000);
+	clear(CB, 0x1000);
+	clear(F, 0x2000);
 }
 
 static void TestNetSettings()
@@ -8239,6 +9015,9 @@ int main()
 	TestTies0139();                                      // 0139
 	TestBoneBuf0140();                                   // 0140
 	TestFace0141();                                      // 0141
+	TestTeardown0142();                                  // 0142
+	TestQuarantine0142();                                // 0142
+	TestFace0142();                                      // 0142
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

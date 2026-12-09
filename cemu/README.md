@@ -4,10 +4,10 @@ Rollback netplay for Smash 4 runs in Cemu (docs/rollback-netplay.md). The Cemu c
 as patches against one pinned Cemu commit; you build Cemu yourself.
 
 - Base: `cemu-project/Cemu` commit `29f2f1fae4631e2317977debd9eacd55cc28dd7d` (2026-10-22).
-- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0141 (phase 3's fold, "The folded stack
+- Patches, applied in order: every `patches/0*.patch` at the top level, 0101 - 0142 (phase 3's fold, "The folded stack
   (0101 - 0119)" below, and GekkoNet, "GekkoNet (0120 - 0121)" below, with run 66's fix 0122, run 67's 0123 and run 68's 0124; stage 2's
   two Cemus, "Two Cemus (0125 - 0127)" below, with run 70's fix 0128, run 71's diagnostics 0129, run 72's replay fix 0130 and run 72's
-  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141).
+  N4 crash fix 0131, with run 73's fix for its choppy picture, 0132, and run 74's fix for 0132's crash, 0133, and run 75's fix for its choppy tags and effects and its GPU crash, 0134, and run 76's fix for the fighters a frame behind after the 4-frame batches, 0135, and run 77's fix for its rollback rate (both fighters choppy on both sides), 0136, and run 78's input delay from the link (DK still choppy), 0137, and run 79's fixes to it with the N4K A/B (run 72's draw path), 0138, and run 82's lower delay (Orca's rule), the press-to-use probe and a cheaper heap check per rollback, 0139, and run 83's N7A crash fix (a model's per-bone buffers) with the head / face lag probe, 0140, and run 84's head lag measurement with a wait for the faces' palettes after a batch, 0141, and run 85's N9A crash fix (a model's member in the rendering area) with the rendering heap's frees quarantined and the faces measured on the GPU, 0142).
 - GekkoNet (`HeatXD/GekkoNet`, BSD-2-Clause) commit `5d7b05cd8cc067e890b34d3c7757c707145fd408` (2026-12-02), cloned into
   `dependencies/GekkoNet` (0120 builds it; not a patch). Its licence and its libraries' (asio, zpp_bits) are in
   `THIRD_PARTY_NOTICES.txt`, which the artifact carries.
@@ -43,6 +43,7 @@ as patches against one pinned Cemu commit; you build Cemu yourself.
 | `patches/0139-smash4-orca-delay-press-probe-ties.patch` | Run 82's N6A / N6B (0138, the delay cap raised to 8): no desync, "very smooth visually but the input delay was high" (5 - 7 frames). `CEMU_SMASH4_NET_DELAY=auto` now takes Orca's rule: the fewest frames, `CEMU_SMASH4_NET_DELAY_MIN` (1) - `CEMU_SMASH4_NET_DELAY_MAX` (6, was 4), that leave at most `CEMU_SMASH4_NET_ROLLBACK_MARGIN` (1.75, 0: run 82's rule) frames of the one-way trip to rollbacks (run 82's trips: 4 - 5 instead of 5 - 7), decided before GO as 0138 does. The press-to-use probe (read only): each press from rest this side sends, matched to the frame the game's frames-since-press counter (ControlModule's struct +0x51 + 2 n) goes back to 0 (`[net] 0139: press N: ...`, a 600-frame summary with the path to the screen): delay D gives D + 1 frames plus the game's own. `CEMU_SMASH4_RB_HEAP_CHECK=ties` (the default in a netplay game session): 0023's walk before a restore on the first restore and every `CEMU_SMASH4_RB_HEAP_WALK_EVERY`-th (30), 0025's ties checked at their blocks (about 0.9 ms less a rollback); the hello's patch list 0101-0139; run 83's bats N7A / N7B / N7C |
 | `patches/0140-smash4-actor-bone-buffers.patch` | Run 83's N7A guest (0139) crashed at frame 2874 (pc 0, lr 0x037168CC, at a live save): NU::ActorObject's destructor released its per-bone parameter buffers (+0x9C, the loop 0x03716870) and one had the vtable word 0xFFFFFFFC, at an address that was an instance 0046 tore down at 2712 and 0060 deleted. Guards at the loop's vtable read (0x037168BC) and the whole-model buffer's (0x03716AD0) leave such an object (counted, the first 16 logged; `CEMU_SMASH4_RB_BONEBUF_GUARD`), the probe's own calls into the game are named (crash stage, the call, a ring of the instances they let go), every live save checks the per-bone buffers of the ActorObjects the probe knows (`CEMU_SMASH4_RB_BONEBUF_SCAN`), and run 83's head / face lag is probed: the bone-bound parts' buffer stamps and matrices counted per scene render, after a batch apart (`CEMU_SMASH4_RB_BONE_REDO`: `count`, `on` recomputes them after a batch, `0`). Run 84's bats N8A / N8B / N8C (run 83's N7A / N7B / N7C with 0140). |
 | `patches/0141-smash4-face-palettes.patch` | Run 84 (0140): no crash, every side to the end with no desync, the faces still a frame behind now and then. 0140's counts rule out the stamp cache (none carried after a batch) and show the render after a batch's "same 64 bytes as the render before" (75 - 92 %) is the same game frame drawn twice (the dropped live render K and the batch's last render; lower on the hosts, where the re-run changed the remote fighter more often). The bone-bound parts read their bone from the model's NU::MatrixPalette (0x0370F1C8 from 0x036DAA50), written by ActorObject::SetBoneMatrices (0x0370F814) once per NU::CommandManager epoch (outside the snapshot); where it's called isn't in the code read. 0141 counts SetBoneMatrices by thread, pass and gate, and each part's palette in a render as rewritten since the render before or not (with its age), by render (after a batch, the first live one after, others); after a batch an animated palette not rewritten since the render before is waited for (`CEMU_SMASH4_RB_FACE_WAIT`: `on`, `count` the A / B, `0`; `CEMU_SMASH4_RB_FACE_WAIT_US` 1000). Run 85's bats N9A / N9B / N9C. |
+| `patches/0142-smash4-teardown-quarantine.patch` | Run 85's N9A (0141): the guest crashed at frame 2671 in the model teardown 0x0341EE14 (the model 0x13A616C0's +0x2A0, an NU::ShaderParameterBuffer at 0x41858840 in the rendering area, had word 0 = 1; read at 0x0341F18C); the faces' palettes were rewritten before every render after a batch (waits 0), the lag still seen. 0142 checks the teardown's and the model destructors' vtable loads (15 sites; a bad member left, not released: `CEMU_SMASH4_RB_TEARDOWN_GUARD`), quarantines the rendering heap's frees made while rollbacks run or in the probe's calls (NU::ThreadSafeTLSFHeapAllocator's free 0x036D3D5C: held until out of reach and 4 saves past the last batch, poisoned, compared at the release; a double free not made; a taken-back free the re-run doesn't make given back: `CEMU_SMASH4_RB_QUARANTINE`, `CEMU_SMASH4_RB_QUARANTINE_MB`), checks the +0x2A0 / +0x790 of the models 0046 handled after each batch, adds the registers' objects and the back chain to the crash report and TD lines to the checksums log, and measures which palette epoch the GPU drew each face part with against its body (`CEMU_SMASH4_RB_FACE_GPU`). 0141's wait defaults to `count`. Run 86's bats N10A / N10B. |
 
 Phase 2's patches (0001 - 0070) are in `patches/phase2-history/` as text: the workflow doesn't apply them; 0101 - 0106 are the same
 tree. Each one's section below stays as its history:
@@ -3796,8 +3797,12 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_RB_BONEBUF_GUARD` | on (default), `0` / `off` | 0140: an ActorObject's per-bone / whole-model parameter buffer whose object isn't one is left, not released (run 83's N7A crash), counted and logged |
 | `CEMU_SMASH4_RB_BONEBUF_SCAN` | on (default), `0` / `off` | 0140: the per-bone buffers of the ActorObjects the probe knows checked at every live save (a bad one logged the first time it is seen) |
 | `CEMU_SMASH4_RB_BONE_REDO` | `count` (default), `on`, `0` / `off` | 0140: the bone-bound parts' buffers (face, eyes) counted per scene render; `on`: after a batch, one whose stamp already holds the render's view is computed again; `0`: not hooked |
-| `CEMU_SMASH4_RB_FACE_WAIT` | `on` (default), `count`, `0` / `off` | 0141: the bone-bound parts' palettes measured (their writer, SetBoneMatrices, by thread / pass / gate; their reads, rewritten since the render before or not); `on`: in the render after a batch, an animated palette not rewritten since the render before is waited for; `count`: measured only; `0`: not hooked |
+| `CEMU_SMASH4_RB_FACE_WAIT` | `count` (default since 0142; `on` before), `on` / `1`, `0` / `off` | 0141: the bone-bound parts' palettes measured (their writer, SetBoneMatrices, by thread / pass / gate; their reads, rewritten since the render before or not); `on`: in the render after a batch, an animated palette not rewritten since the render before is waited for; `count`: measured only; `0`: not hooked |
 | `CEMU_SMASH4_RB_FACE_WAIT_US` | 0 - 8000, default 1000 | 0141: the most a render after a batch waits in all for the bone-bound parts' palettes (after 8 waits in a row that time out, no more for the session) |
+| `CEMU_SMASH4_RB_TEARDOWN_GUARD` | on (default), `0` / `off` | 0142: the model teardown's and destructors' vtable loads (15 sites) checked in a session: a member whose object isn't readable, whose vtable isn't in the game's read-only data or whose release isn't code is left, not released (leaked; counted, the first 16 logged) |
+| `CEMU_SMASH4_RB_QUARANTINE` | `on` (default), `keep`, `0` / `off` | 0142: NU's graphics allocator's frees of rendering-area blocks by the logic thread while rollbacks run, or in the probe's calls, held until out of reach and 4 saves past the last batch that went back past them, then made; `on`: the held bytes poisoned (0xDEADB10C) and compared at the release; `keep`: left as they are, a copy compared; a second free not made (a double free); a taken-back free the re-run doesn't make given back to the game; `0`: the frees are the game's |
+| `CEMU_SMASH4_RB_QUARANTINE_MB` | 1 - 256, default 16 | 0142: the most bytes the quarantine holds; past it the oldest are freed early (logged) |
+| `CEMU_SMASH4_RB_FACE_GPU` | on (default), `0` / `off` | 0142: the bone-bound parts' matrix blocks and the palettes' elements recorded and looked up in Latte's draws: which palette epoch the GPU drew each actor's parts with against its body (measured only) |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
 | `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
@@ -4840,8 +4845,126 @@ Checked: `patches-applied.txt` ends with `0141-smash4-face-palettes.patch`, `bui
 `bats-included.txt` lists `N9A_*` / `N9B_*` / `N9C_*` (the same bytes as `cemu/phase3/`), `Cemu.exe` carries the hello's `0101-0141`
 and the 0141 settings.
 
+### 0142: run 85's N9A guest crash (a model's member in the rendering area), the rendering heap's frees quarantined, the faces on the GPU
+
+Run 85 (0101 - 0141; N9A only): the guest crashed at frame 2671 (`N9AJ_smash4_crash_s1_f2671.dmp`), the host ended at 2681 ("the
+other side left"). The crash: an access violation reading 0x00000015 on the CPU thread, guest pc 0x0341f178 (the block after the
+release of the model's +0x790) lr 0x0341ef44 ctr 0x0371b32c, r3 0x41858840, r31 0x13a616c0, not re-running, outside the step, 5
+frames after the restore of frame 2666, the probe last at "a save". That is the model teardown 0x0341EE14 (vt +0x4C of the model
+classes; the base destructor 0x0341F2EC calls it at 0x0341F318) on the model r31 0x13A616C0 (root heap, in the snapshot): it released
+its +0x790 (an NU::ShaderParameterBufferBinder) and read the vtable of its +0x2A0 (an NU::ShaderParameterBuffer at 0x41858840, in the
+rendering area, outside the snapshot): its word 0 was 1, so `lwz r11, 0x14(r10)` at 0x0341F18C read 0x15. Run 83's crash was the same
+kind (a word 0xFFFFFFFC in an object of that area still held). 0021 holds the teardown's bctrls (0x0341F174 / 0x0341F194 ...), not the
+vtable loads before them. The guest's checksums log shows the model's history: `RD 2656 2656 live 2 13a616c0 13912f80` (0046: its
+render data made at frame 2656), then four batches that went back past 2656 (`RT 2656 2651`, `RT 2657 2652`, `RT 2658 2655`, `RT 2659
+2656`: 0046 tore its render data down before each restore) and re-made it in each re-run (`RD 2656 2656 rerun ...`): a model whose
+creation was re-run four times, with the rendering-area objects of each discarded timeline left where they were. Which object its
++0x2A0 pointed at by 2671 (one made in a timeline a restore took back, or a block freed and reused) the files can't say: 0142 records
+both.
+
+0142:
+- **The teardown's vtable loads guarded.** 15 sites, every word checked against the vanilla v288 rpx (and `tools/rollback/
+  check_gameplay_sites.py`), hooked only when all 15 match, each `lwz rX, 0(r3)` before `lwz rY, slot(rX)`, `mtctr rY`, `bctrl`: the
+  teardown's 0x0341EF88 / 0x0341F00C / 0x0341F084 (the arrays at +0x750 .. +0x75C, +0x760 / +0x764, +0x774 / +0x778), 0x0341F11C (+0x7A8,
+  slot +0x1C), 0x0341F168 (+0x790), 0x0341F188 (+0x2A0), 0x0341F1A8 (+0x748); the base destructor's 0x0341F3C0 (+0x2A0, the model in
+  r30); the derived destructors 0x0341DE7C (0x0341DEEC: +0x10880, 4 of them), 0x03429824 (0x03429864 / 0x03429884 / 0x034298A4 /
+  0x034298C4: +0x860 / +0x864 / +0x86C / +0x868), 0x03429D44 (0x03429D90) and 0x0342E328 (0x0342E374: +0x14880, 4). In a session the
+  object must be readable (at 0x10000000 or above), its word 0 in the game's read-only data (0x10000000 - 0x102F6C00) and the slot it
+  calls code; otherwise the code goes on at the load + 0x10: the store that zeroes the member (or, in the arrays' loops, the count's
+  reload: the next element). The object is leaked, not called through garbage. Outside a session (or `CEMU_SMASH4_RB_TEARDOWN_GUARD=0`)
+  the load is the game's. Counted; the first 16 logged: `[rb] 0142: a model's member not released at 0x0341f188 (the model teardown
+  0x0341EE14, its +0x2A0 (NU::ShaderParameterBuffer)): the model 0x13a616c0 (vtable 0x101a0128), the member 0x41858840: 00000001 ...: its
+  vtable word isn't the game's (vtable word 0x00000001); not called: the code goes on after the release (the member zeroed, or the loop's
+  next element), the object left (leaked); the probe's last there: ... (0140's ring); 0142's quarantine: ...; the game's own call (no probe
+  call running) / inside ...; frame F, X ms after the restore of frame R`, and `# 0142: member ... of model ... not released at ...` in
+  the checksums log.
+- **The rendering heap's frees quarantined.** The rendering area's objects come from NU's graphics allocator: the ActorObjects' creator
+  0x0370E9F8 allocates through its allocator's vt +0x1C (size, 0x40), NU::ActorObject's delete 0x0370E164 frees through [+0x48]'s vt
+  +0x24; 0x0372E9F0 makes that allocator's heap ("nuGraphicsAllocator/Mem2", options +8 = 1: thread-safe) through 0x036D18F0 ->
+  0x036D3E90 -> NU::ThreadSafeTLSFHeapAllocator (vtable 0x1020012C; vt +0x1C 0x036D3CF4 the allocation, vt +0x24 0x036D3D5C the free:
+  its lock, then the TLSF at +0x44 frees the block when it's in {start, size} (0x036D47D4) and its 0x40-byte header (+0x10 the size, +0x14
+  2: in use) says in use (0x036D4800)). The free's entry (`mflr r0`, 0x7C0802A6) and the allocation's `blr` (0x036D3D58) are hooked when
+  their words and the vtable's two slots match. A free by the logic thread while rollbacks run, or inside one of the probe's calls into
+  the game (0020 / 0021 / 0022 / 0046 / 0060), of a block of that heap in the rendering area isn't made at once: the block stays in use
+  (nothing else can get it), its bytes (not the header) are poisoned with 0xDEADB10C (`keep`: left as they are, a copy kept), and it is
+  freed at a live save once out of reach (its tag + max(depth, delay) + 2 < k) and at least 4 saves after the live save of the last batch
+  that went back past it, its bytes put back first. A restore drops nothing (the area isn't restored). One that takes back a game's free
+  puts its bytes back (the restored frames may read them) until the re-run frees the block again (held and poisoned again, not a double
+  free); a block the re-run doesn't free again is **given back to the game** when out of reach, not freed: the timeline that went on still
+  holds it (as run 85's model may have held its +0x2A0). A second free of a held block (any thread) is a double free: not made, counted,
+  logged (`[rb] 0142: a double free of 0x... (... held since frame F: ...) by ... : not made`). At the release the bytes are compared: a
+  changed word is a stale writer (`[rb] 0142: a held block written after its free: 0x... (0x... bytes, freed by ... at frame F, tag T), N
+  word(s) changed by frame G (the live save of frame K), the first at +0xO: +0xO = 0x... (was 0x...)`). Held bytes are capped
+  (`CEMU_SMASH4_RB_QUARANTINE_MB`, 16 MiB): past it the oldest are freed early, logged. Everything held is freed at the session's end
+  (the given-back ones left to the game). With `CEMU_SMASH4_RB_RENDER=1` (the area in the snapshot) nothing is poisoned or copied. The
+  first two holds log the allocator and its heap's range (a run's confirmation of the static reading).
+- **The members of the models 0046 handled.** The logic thread's allocations in the session are recorded (the allocation's return); a
+  restore marks those it takes back; after each batch the +0x2A0 / +0x790 of the models 0046 tore down or released before its restore are
+  looked up: made in frames a restore took back (logged: `[rb] 0142: after the batch (frame F): the model 0x... (0046 handled it before
+  the restore to P) holds at +0x2a0 0x..., made by the logic thread at the live save of frame K (tag T) in frames the restore of frame R
+  took back`, and a `# 0142: model ...` line), made in this timeline, or not known (made before the session or by another thread).
+- **The crash report.** The teardown's context when the crash is in it (the model, its +0x2A0 / +0x790, the guards' counts), the 8 words
+  at r3 and at r31 and at up to 8 more registers pointing into the rendering area, each with 0140's ring and the quarantine's entry, and
+  the guest's back chain from r1 (up to 8 return addresses).
+- **TD lines** in the checksums log for every release the probe makes into the game: `TD frame tag site object owner word0 kind` (kind
+  0020 / 0021 / 0022 / 0046 / 0060; word0 the object's first word before the call).
+- **The faces on the GPU (measured; nothing changed).** Run 85: the bone-bound parts' palettes were rewritten before every render after
+  a batch (waits 0), and the lag was still seen. What's left is the GPU side. A part's draw (0x036DA9C8) fills a 0x180-byte block from
+  NU's command buffer (r23: the world, world-view and world-view-projection matrices, byte-swapped in place) and hands it to the GPU
+  (0x04B7F718) before its unlock; the body is skinned on the GPU (NU::GPUStreamOutSkinningManagerWiiU) from the palette's elements. 0142
+  records each part's first 0xC0 bytes at 0x036DAB84 (`lwz r7, 0(r24)`, after the swap: the render, its class, the palette epoch its bone
+  read found) and each palette element's matrices (at most 0x400 bytes) at the update's end 0x036EA6D8 (`li r3, 0`, r30 the palette: its
+  epoch). Each Latte draw's buffers (0049's ranges, after they are synced) are looked up: a record whose bytes the GPU reads unchanged gives
+  the epoch it drew with; changed bytes: the slot was overwritten before the GPU read it. At each present, each actor's parts' epoch
+  against its body's: the same, 1 behind, 2+ behind, ahead, parts only, parts from two epochs, body only, by the parts' render class (after
+  a batch, the first live one after it, others). The first 8 "behind" logged: `[rb] 0142: a GPU frame drew the ActorObject 0x...'s
+  bone-bound parts from the palette epoch E and its body from epoch B (the parts' render: ...; guest frame F)`.
+- `CEMU_SMASH4_RB_FACE_WAIT` (0141) defaults to `count` now (run 85: waits 0); `on` / `1` waits as before. 0140's and 0141's counts stay.
+- **The lines.** At start `[rb] 0142: the model destructors' vtable loads checked (15 sites); the rendering heap's frees quarantined (the
+  free 0x036d3d5c, poisoned with 0xDEADB10C; at most 16 MiB held; the allocations recorded); the faces on the GPU measured (...)`. Every
+  600 frames three `0142:` lines: the guards (checked, not released); the quarantine (held (in the probe's calls, bytes), freed (frames
+  held on average), held now (at most), double frees, freed again by a re-run, bytes put back by a restore (given back to the game),
+  written after their free, freed early over the cap, not held (not in use, another allocator), too big to poison, leaked, the logic
+  thread's allocations (taken back), the models' members (made in frames a restore took back / in this timeline / not known), the
+  allocator and its heap); the faces (the parts' blocks recorded / read as written / read changed / never read, the palettes' elements
+  the same, GPU frames, and per class the same / behind 1 / behind 2+ / ahead / parts only / two epochs, body only).
+- The hello's patch list is `0101-0142`. Run 86's bats: `N10A_*` (N9A again: `CEMU_SMASH4_NET_SIM=100,25,2`, delay 3, 0142 at its
+  defaults, 0141's wait `count`) and `N10B_*` (the same on run 72's draw path, run 80's N4K settings `CEMU_SMASH4_RB_CM_KEEP=0`,
+  `CEMU_SMASH4_RB_LAST_RENDER=0`, `CEMU_SMASH4_RB_CM_GUARD=1`: no render after a batch, the A / B for the faces).
+
+Checked here:
+- `TestTeardown0142`: run 85's registers (the model 0x13A616C0, its +0x2A0 0x41858840 with word 0 = 1): not released, the code on at the
+  zeroing store, logged with the ring's entry (0021's release at frame 2669) and in the checksums log; the binder at +0x790 released as
+  the game does; the base destructor's site (a slot that isn't code), +0x7A8's (an unreadable object), an array's (the loop's next
+  element); outside a session and with the setting off the game's load; the crash note from run 85's registers (the teardown, r3, r31, a
+  rendering-area register, the back chain from r1 0x0E2070B8); at most 16 logged; the install (all 15 words or none; not with `off`);
+  the setting.
+- `TestQuarantine0142` (a fake allocator and heap, the free replaced by one that runs the hook as the game's free would): a game's free
+  held and poisoned with the header left; a double free not made; let through on another thread, outside the session, outside the area,
+  outside rollbacks; held inside the probe's call; not in use, another allocator; held until out of reach and 4 saves past the save it
+  was held at, then freed with its bytes put back and a stale word reported with its offset; a restore dropping nothing, a game's free it
+  takes back getting its bytes back and the re-run's free held again; 4 saves past a batch when that's later than the reach; a taken-back
+  free the re-run doesn't make given back (not freed, also at the session's end); the cap; `keep`; the logic thread's allocations (not
+  another thread's), a restore taking one back and the model's members after the batch; the TD line; no guest thread (leaked, counted);
+  `CEMU_SMASH4_RB_RENDER=1`; off; the 600-frame line's text; the install; the two settings.
+- `TestFace0142`: records at the palette's update (once per epoch) and the part's draw (with the bone read's epoch, or the actor's palette
+  without one); the GPU's reads as written / changed / never; the same, 1 behind (after a batch), 2+ behind, ahead, parts only, two
+  epochs, body only, by class; the class after a batch with no render after it; the draw check on for the measurement alone; outside a
+  session nothing; the 600-frame line; the install; the setting. `TestFace0141` takes the new default.
+- Both test files pass, the store test also with AddressSanitizer and UBSan; `run_net_mapping_test.sh` passes (also with ASan);
+  `tools/rollback/*_test.py` pass; `Smash4Probe.cpp` has no new warning with `-Wall -Wextra` (the three unused-function warnings are
+  older); 0142 applies after 0101 - 0141 at `29f2f1f` (git tree `0d83f1f`); `check_gameplay_sites.py` on the vanilla v288 rpx: 0 of 338
+  differ (the 0142 sites included). `TestGame0139`'s auto-delay check is timing-dependent (it failed in 2 of 3 runs of the unchanged
+  0141 test too).
+- Not confirmed here: that NU's graphics allocator is the only allocator of the rendering area's model objects (the first hold logs the
+  heap's range; frees through another allocator are counted as "another allocator"); that the parts' 0xC0-byte blocks reach Latte as
+  a buffer range 0049 sees (0x04B7F718 is an import; "never read" on every part would say no); Cemu's own buffer cache isn't compared
+  (the compare is against guest memory when the draw's buffers are synced); a held block the GPU still draws from shows the poison
+  (`CEMU_SMASH4_RB_QUARANTINE=keep` leaves the bytes); whether 0142 stops run 85's crash (a "not released" line or a quarantine line
+  where it would have crashed).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0141), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0142), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

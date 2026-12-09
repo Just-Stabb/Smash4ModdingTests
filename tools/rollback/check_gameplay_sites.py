@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return. Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -348,6 +348,62 @@ SITES = [
     (0x0334095C, "mflr r0", "the holds-it test 0x0334095C (scene, instance)"),
     (0x03340988, "lwz r0, 0x74(r12)", "... walks the scene: vt +0x74 the first instance ..."),
     (0x033409C8, "lwz r12, 0x7c(r11)", "... vt +0x7C the next (0048's census walks it the same way)"),
+    # 0142: the model destructors' vtable loads (HOOK SITES: the object, its vtable and the slot checked; a bad one skipped to +0x10)
+    (0x0341EF88, "lwz r10, 0(r3)", "the model teardown 0x0341EE14's arrays at +0x750 .. +0x75C: HOOK SITE (0142)"),
+    (0x0341EF8C, "lwz r0, 0x14(r10)", "... the release's slot"),
+    (0x0341EF98, "lwz r12, 0x76c(r31)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341F00C, "lwz r5, 0(r3)", "... its arrays at +0x760 / +0x764: HOOK SITE (0142)"),
+    (0x0341F010, "lwz r0, 0x14(r5)", "... the release's slot"),
+    (0x0341F01C, "lwz r7, 0x76c(r31)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341F084, "lwz r10, 0(r3)", "... its arrays at +0x774 / +0x778: HOOK SITE (0142)"),
+    (0x0341F088, "lwz r11, 0x14(r10)", "... the release's slot"),
+    (0x0341F094, "lwz r12, 0x77c(r31)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341F11C, "lwz r6, 0(r3)", "... its +0x7A8 (slot +0x1C): HOOK SITE (0142)"),
+    (0x0341F120, "lwz r7, 0x1c(r6)", "... the release's slot"),
+    (0x0341F12C, "stw r30, 0x7a8(r31)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341F168, "lwz r8, 0(r3)", "... its +0x790 (NU::ShaderParameterBufferBinder): HOOK SITE (0142)"),
+    (0x0341F16C, "lwz r0, 0x14(r8)", "... the release's slot"),
+    (0x0341F178, "stw r30, 0x790(r31)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341F188, "lwz r10, 0(r3)", "... its +0x2A0 (NU::ShaderParameterBuffer; run 85's crash read its vtable): HOOK SITE (0142)"),
+    (0x0341F18C, "lwz r11, 0x14(r10)", "... the release's slot"),
+    (0x0341F198, "stw r30, 0x2a0(r31)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341F1A8, "lwz r12, 0(r3)", "... its +0x748: HOOK SITE (0142)"),
+    (0x0341F1AC, "lwz r0, 0x14(r12)", "... the release's slot"),
+    (0x0341F1B8, "stw r30, 0x748(r31)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341F3C0, "lwz r8, 0(r3)", "the model base destructor 0x0341F2EC's +0x2A0 (model r30): HOOK SITE (0142)"),
+    (0x0341F3C4, "lwz r9, 0x14(r8)", "... the release's slot"),
+    (0x0341F3D0, "stw r29, 0x2a0(r30)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0341DEEC, "lwz r12, 0(r3)", "a model destructor 0x0341DE7C's +0x10880 (x4): HOOK SITE (0142)"),
+    (0x0341DEF0, "lwz r0, 0x14(r12)", "... the release's slot"),
+    (0x0341DEFC, "stw r24, 0(r25)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x03429864, "lwz r11, 0(r3)", "a model destructor 0x03429824's +0x860: HOOK SITE (0142)"),
+    (0x03429868, "lwz r11, 0x14(r11)", "... the release's slot"),
+    (0x03429874, "stw r29, 0x860(r30)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x03429884, "lwz r12, 0(r3)", "... its +0x864: HOOK SITE (0142)"),
+    (0x03429888, "lwz r0, 0x14(r12)", "... the release's slot"),
+    (0x03429894, "stw r29, 0x864(r30)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x034298A4, "lwz r9, 0(r3)", "... its +0x86C: HOOK SITE (0142)"),
+    (0x034298A8, "lwz r10, 0x14(r9)", "... the release's slot"),
+    (0x034298B4, "stw r29, 0x86c(r30)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x034298C4, "lwz r12, 0(r3)", "... its +0x868: HOOK SITE (0142)"),
+    (0x034298C8, "lwz r0, 0x14(r12)", "... the release's slot"),
+    (0x034298D4, "stw r29, 0x868(r30)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x03429D90, "lwz r12, 0(r3)", "a model destructor 0x03429D44's +0x860 .. +0x868: HOOK SITE (0142)"),
+    (0x03429D94, "lwz r0, 0x14(r12)", "... the release's slot"),
+    (0x03429DA0, "stwx r25, r27, r24", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    (0x0342E374, "lwz r12, 0(r3)", "a model destructor 0x0342E328's +0x14880 (x4): HOOK SITE (0142)"),
+    (0x0342E378, "lwz r0, 0x14(r12)", "... the release's slot"),
+    (0x0342E384, "stw r25, 0x4000(r27)", "... where a skipped release goes on (the store that zeroes the member, or the loop's count)"),
+    # 0142: NU's graphics allocator (NU::ThreadSafeTLSFHeapAllocator, vtable 0x1020012C) and the ActorObject's delete that frees through it
+    (0x036D3D5C, "mflr r0", "its free (vt +0x24): HOOK SITE (0142's quarantine)"),
+    (0x036D3D98, "addi r3, r31, 0x44", "... the TLSF at +0x44 ({start, size})"),
+    (0x036D3DB4, "bl 0x36d4800", "... the TLSF's free (the block's header: the 0x40 bytes before it)"),
+    (0x036D3D58, "blr", "its allocation's (vt +0x1C) return: HOOK SITE (0142)"),
+    (0x0370E178, "lwz r30, 0x48(r3)", "NU::ActorObject's delete 0x0370E164: its allocator +0x48 ..."),
+    (0x0370E19C, "lwz r0, 0x24(r12)", "... frees through its vt +0x24"),
+    # 0142: the faces on the GPU (measured): a bone-bound part's matrix block handed to the GPU, a matrix palette's update's end
+    (0x036DAB84, "lwz r7, 0(r24)", "the part's draw 0x036DA9C8 after the swap (r23 the block, r26 the actor): HOOK SITE (0142)"),
+    (0x036EA6D8, "li r3, 0", "MatrixPalette's update 0x036EA5C4's end (r30 the palette): HOOK SITE (0142)"),
 ]
 
 
