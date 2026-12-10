@@ -1,6 +1,6 @@
 @echo off
 rem The friend kit (F2, patches 0148 - 0156: one controller on each PC (0155 / 0156: the other player's place a CPU panel, no Controller 2); each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC joins the host. Put this file in the same folder
-rem as the new Cemu.exe (the build with patches 0101 to 0156) and double-click it after the host started F2_host.bat. It asks for
+rem as the new Cemu.exe (the build with patches 0101 to 0158) and double-click it after the host started F2_host.bat. It asks for
 rem the host's Radmin VPN address (26.x.x.x; 127.0.0.1 for a dry run on one PC), starts Cemu with the netplay settings, waits for
 rem you to close it, then renames the logs to F2J_... and zips them (F2J_logs.zip) for you to send. The guide:
 rem friend-beta-guide.txt (in the same download) or docs/friend-beta-guide.md.

@@ -1,0 +1,412 @@
+Smash 4 rollback netplay, phase 3 stage 3: Sudden Death played over netplay (0101 - 0158). The user: "Sudden Death doesn't allow
+players to move because netplay ends with the timer", and "the fix must cover every path into Sudden Death: Time ties and timed Stock
+ties ... Key it on the game's own Sudden Death transition, not on the rule type". Read in both exes (cross_f v288, be400445: the same
+words; check_gameplay_sites.py's 0158 sites):
+- The netplay session ends at the first frame whose end finds the FighterManager's game-set byte ([0x102F7024] +0xA8) set. A tie at
+  time-up sets it too (0x02E4FC4C, stb at 0x02E4FC60, from the battle object's game set 0x02FF86BC), so the session ended at the timer
+  and the game then went into Sudden Death in the same battle: no new battle seed (0x02D87E00 / 0x02FF69A8 aren't reached from it), so
+  no new session; the pads read as Cemu has them (the other player's stand-in kpad1 virtual, reading nothing; the guest's own player on
+  that index after the merge): nobody could move.
+- The battle's sequence runs its states from tables of (enter, update, exit) member functions (0x1014B344 .. and 0x1014B964 ..). State
+  3's enter 0x02FB8C30 (its only references: the data words 0x1014B38C / 0x1014B9AC) calls 0x02FB8604: SETTINGS copied to the sequence
+  +0x13C, SETTINGS +0x14 |= 0x00100000 (the Sudden Death bit, 0x02FB8760 - 0x02FB876C), each fighter re-made at 300 % (0x02FB8884
+  li r22, 0x12c); then 0x02FB89DC. Every way into Sudden Death (a Time tie, a timed Stock tie, a simultaneous last KO if the game sends
+  it there) goes through this enter: the hook (0x02FB8C30) keys on it, not on the rules.
+- The game-set byte's only clear (0x02E4FC8C: +0xA7 / +0xA8 / +0xA9; its callers 0x025ED088, 0x025ED130, 0x0282764C, 0x0285C410) isn't
+  reached from state 3's enter, update or exit: in Sudden Death's session a set byte counts only after it has been seen clear
+  (GameSetFresh; logged when it clears, a WARNING at frame 600 if it never does).
+At the enter, after a netplay match's session ended at its end: at that frame's end the det session ends and the next one is armed (as a
+battle seed arms one); it starts at the next logic step and its first boundary starts a new GekkoNet session (the hello, the barrier),
+the pads virtual again, the exchanged controls (0150) armed again. No free countdown (0145's filler would freeze both players for 3.7 s);
+the window from CEMU_SMASH4_NET_SD_FROM (0 - 600, 60; lockstep before it). Its end, its own game set, closes it as any match: 0147's
+results armed again. A battle that wasn't a netplay match, a re-run inside a correction, a replay, or CEMU_SMASH4_NET_SUDDEN_DEATH=off:
+as before (logged). The session's recording goes to <recording>_sudden_death.<ext>. 17 code words checked at the install (another exe:
+no hook, logged). The hello carries patches=0101-0158.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 3440ff1..68eb167 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3085,11 +3085,41 @@ namespace Smash4Probe
+ 		return GOk(fm, 0x200) && memory_readU8(fm + FM_GAME_SET);
+ 	}
+ 
++	// 0158: a Sudden Death session (see 0158 below) ends at a game set of its own: the byte the timed match's end set (0x02E4FC4C) is cleared
++	// only by 0x02E4FC8C, which the Sudden Death state's code (0x02FB8C30 / 0x02FB8C64 / 0x02FB9498 and their calls, five deep) doesn't
++	// reach: until a frame of the session's sees it clear, a set byte is the timed match's (WARNING logged if it stays set)
++	static bool s_sdSession = false;                  // this det session is Sudden Death's
++	static bool s_sdA8Clear = false, s_sdA8Warned = false;
++	static bool GameSetFresh()
++	{
++		const bool set = GameSetNow();
++		if (!s_sdSession)
++			return set;
++		if (!set)
++		{
++			if (!s_sdA8Clear)
++				Log("[det] 0158: Sudden Death's session frame {}: the game-set byte (FighterManager +0xA8) clear: its next set ends Sudden Death", s_frame);
++			s_sdA8Clear = true;
++			return false;
++		}
++		if (!s_sdA8Clear)
++		{
++			if (!s_sdA8Warned && s_frame >= 600)
++			{
++				s_sdA8Warned = true;
++				Log("[det] 0158: WARNING: Sudden Death's session frame {}: the game-set byte (FighterManager +0xA8) has been set since the timed "
++					"match's end (never cleared): Sudden Death's own end can't be told from it; the session ends with the battle", s_frame);
++			}
++			return false;
++		}
++		return true;
++	}
++
+ 	static void MatchEndCheck()
+ 	{
+ 		if (!s_matchOver)
+ 		{
+-			if (!GameSetNow())
++			if (!GameSetFresh())                      // 0158: in Sudden Death's session, a set of its own
+ 				return;
+ 			MatchOverAt(s_frame, "");
+ 		}
+@@ -17550,6 +17580,7 @@ namespace Smash4Probe
+ 	static int s_rresMode = RB_RRES_AUTO;
+ 	static bool s_rresHooked = false;
+ 	static uint8 s_rresPending = 0;                   // the slots whose bit the builder's read clears
++	static uint32 s_rresArms = 0;                     // 0158: RbRresArm calls (a match and its Sudden Death: two)
+ 	static uint8 s_rresCleared = 0;                   // the slots cleared (looked at again at the next battle's start)
+ 	static Smash4Net::PadId s_rresRemote;             // the other side's pad here (the fallback reads it as unplugged)
+ 	static sint64 s_rresEndNs = 0, s_rresUnplugUntil = 0;
+@@ -17569,7 +17600,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0157";
++	static std::string s_netHelloPatches = "0101-0158";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -19355,7 +19386,7 @@ namespace Smash4Probe
+ 	}
+ 	static void RbNtNoteGameSet()
+ 	{
+-		RbRec(s_frame).netGameSet = GameSetNow() ? 1 : 0;
++		RbRec(s_frame).netGameSet = GameSetFresh() ? 1 : 0;   // 0158: in Sudden Death's session, a set of its own
+ 	}
+ 	// at the live save of frame k: the frame now final (GekkoNet predicts at most the window's frames past the last input that came,
+ 	// so every input up to k - window has come; two more for the margin) whose game-set byte its last run saw set, or -1
+@@ -19548,6 +19579,7 @@ namespace Smash4Probe
+ 	// a session that started has ended (RbNetEnd): the other side's slot(s) marked
+ 	static void RbRresArm(const std::string& why)
+ 	{
++		s_rresArms++;                                 // 0158
+ 		s_rresPending = 0;
+ 		s_rresUnplugUntil = 0;
+ 		s_rresUnplugArmed = false;
+@@ -21678,6 +21710,217 @@ namespace Smash4Probe
+ 			RbOlSceneText(RbOlSceneName()), std::size(s_olWords));
+ 	}
+ 
++	// ---- 0158: Sudden Death is played with rollback (a new netplay session for it) ----
++	// The user: "Sudden Death doesn't allow players to move because netplay ends with the timer". The netplay session ends at the match's
++	// end: the first frame whose end finds the FighterManager's game-set byte (+0xA8) set (0006; 0136: once that frame is final). A tie at
++	// time-up sets it too (0x02E4FC4C, from the battle object's 0x02FF86BC; run 96 / 97's "ended at battle frame 7428 ... the match ended"
++	// for a 2-minute match), and the game then goes into Sudden Death in the same battle: no new battle seed (0x02FF6A0C's 0x02D87E00 isn't
++	// reached from it), so no new session: the det session went on with the pads as Cemu has them (the virtual reads off: the other
++	// player's stand-in, kpad1, read as Cemu has it, nothing; the guest's own player is on that pad index too after the merge), and 0153's
++	// "a re-seed inside a marked match still syncs" never applied. Read in both exes (the same words; check_gameplay_sites.py's 0158 sites):
++	//  - the battle's sequence runs states from a table of (enter, update, exit) member functions (0x1014B344 .. and a second one at
++	//    0x1014B964 ..): state 3's enter is 0x02FB8C30 (the only references to it: the two tables' 0x1014B38C / 0x1014B9AC), which calls
++	//    0x02FB8604 (SETTINGS copied into the sequence +0x13C; SETTINGS +0x14 |= 0x00100000, the Sudden Death bit (0x02FB8764 - 0x02FB876C,
++	//    the bit Mario Maker's course set-up reads at 0x0247F248 for its SuddenDeath layouts); each fighter re-made at 300 % (0x02FB8884
++	//    li r22, 0x12c)) then 0x02FB89DC. Whatever sends the match there (a Time tie, a timed Stock tie, a simultaneous last KO if the game
++	//    does) goes through this enter: the hook keys on it, not on the rules
++	//  - the game-set byte isn't cleared on the way (0x02E4FC8C, its only clear, isn't reached from state 3's functions): see GameSetFresh
++	// At the enter (live; hook 0x02FB8C30) after a netplay match's session ended at its end: at the frame's end the det session ends and a
++	// new one is armed (as a battle seed arms one): at the next logic step it starts, and its first boundary starts a new GekkoNet session
++	// (the hello, the barrier: both PCs are at the same enter, the match before it the same on both), the pads virtual again (the remap,
++	// the stand-in), the exchanged controls (0150) armed again. Its start is Sudden Death's, not a battle's: no free countdown (0145's
++	// records before the control frame 221 are the filler: nobody could move for 3.7 s), the window from CEMU_SMASH4_NET_SD_FROM (60)
++	// frames (lockstep until then; 0122's heap guard after). Its end (a game set of its own) closes it as any match (0147's results armed
++	// again). With CEMU_SMASH4_NET_SUDDEN_DEATH=off, or a replay (its recording is the match's): as before (logged). The session's
++	// recording goes to <recording>_sudden_death.<ext>
++	enum { RB_SD_OFF = 0, RB_SD_SESSION = 1 };
++	static int s_sdMode = RB_SD_SESSION;              // CEMU_SMASH4_NET_SUDDEN_DEATH
++	static uint32 s_sdFrom = 60;                      // CEMU_SMASH4_NET_SD_FROM: the Sudden Death session's RB_FROM
++	static bool s_sdHooked = false;
++	static bool s_sdAfterMatch = false;               // a netplay match's session ended at its end in this battle
++	static bool s_sdPending = false;                  // the enter came: a new session at the frame's end
++	static bool s_sdNext = false;                     // the next det session is Sudden Death's
++	static uint32 s_sdEnters = 0, s_sdRestarts = 0;
++	static bool s_sdSaved = false, s_sdCdOn0 = false; // the settings the Sudden Death session overrides (put back at the next battle seed)
++	static uint32 s_sdRbFrom0 = 0;
++	static RbF2Ctl s_sdCtl[8];                        // the exchanged controls the match's session had armed (0150)
++	static bool s_sdCtlSaved = false;
++	constexpr uint32 RB_SD_ENTER = 0x02FB8C30;        // "mflr r0": the battle sequence's state 3 enter (Sudden Death)
++	constexpr uint32 RB_SD_BIT = 0x00100000;          // SETTINGS +0x14: Sudden Death
++	static const RbF2Word s_sdWords[] = {
++		{ 0x02FB8C30, 0x7C0802A6, "mflr r0: the battle sequence's state 3 enter, Sudden Death (HOOK)" },
++		{ 0x02FB8C34, 0x9421FFF0, "stwu r1, -0x10(r1)" },
++		{ 0x02FB8C40, 0x7C7F1B78, "mr r31, r3: the sequence" },
++		{ 0x02FB8C44, 0x4BFFF9C1, "bl 0x2fb8604: Sudden Death's set-up" },
++		{ 0x02FB8C4C, 0x4BFFFD91, "bl 0x2fb89dc" },
++		{ 0x02FB8760, 0x480477ED, "bl 0x2ffff4c: SETTINGS" },
++		{ 0x02FB8764, 0x80030014, "lwz r0, 0x14(r3)" },
++		{ 0x02FB8768, 0x64000010, "oris r0, r0, 0x10: the Sudden Death bit" },
++		{ 0x02FB876C, 0x90030014, "stw r0, 0x14(r3)" },
++		{ 0x02FB8884, 0x3AC0012C, "li r22, 0x12c: each fighter at 300 %" },
++		{ 0x1014B38C, 0x02FB8C30, "the battle sequence's state table: state 3's enter" },
++		{ 0x1014B394, 0x02FB8C64, "its update" },
++		{ 0x1014B39C, 0x02FB9498, "its exit" },
++		{ 0x1014B9AC, 0x02FB8C30, "the second state table: state 3's enter" },
++		{ 0x02E4FC60, 0x980300A8, "stb r0, 0xa8(r3): 0x02E4FC4C sets the game-set byte" },
++		{ 0x02E4FC94, 0x980300A8, "stb r0, 0xa8(r3): 0x02E4FC8C, its only clear" },
++		{ 0x02FF86BC, 0x4BE57591, "bl 0x2e4fc4c: the battle object's game set" },
++	};
++	static void Det_EndSession(const char* why);      // (below)
++
++	// RbNetEnd (a game session ending): its end at the match's end makes the battle's Sudden Death a netplay one; the armed controls kept
++	static void RbSdOnNetEnd(bool started)
++	{
++		if (!started || !s_matchOver)
++			return;
++		s_sdAfterMatch = true;
++		s_sdCtlSaved = s_f2CtlArmed;
++		if (s_f2CtlArmed)
++			for (uint32 i = 0; i < 8; i++)
++				s_sdCtl[i] = s_f2Ctl[i];
++	}
++
++	static std::string RbSdRules()
++	{
++		const uint32 st = memory_readU32(RB_F2_SETTINGS + 0x14);
++		return fmt::format("SETTINGS +0x14 0x{:08x} (battle mode 0x{:02x}{}), the rules toggle D +0x458 {}", st, st >> 24, st & RB_SD_BIT ?
++			", the Sudden Death bit set already" : "", memory_readU8(RB_F2_D + 0x458));
++	}
++
++	// state 3's enter (r3 the battle sequence)
++	static void RbSdOnEnter(uint32 seq)
++	{
++		if (s_rbRerun)
++			return;                                   // (a re-run of the enter: its live run decided)
++		s_sdEnters++;
++		const std::string rules = RbSdRules();
++		if (s_sdMode == RB_SD_OFF)
++		{
++			Log("[net] 0158: Sudden Death (0x02FB8C30, the sequence 0x{:08x}; {}): CEMU_SMASH4_NET_SUDDEN_DEATH=off: no session (each PC plays it "
++				"alone, as before 0158)", seq, rules);
++			return;
++		}
++		if (s_net.Active() && !s_matchOver)
++		{
++			s_sdSession = true;                       // the session goes on through it: its end a game set of its own
++			s_sdA8Clear = !GameSetNow();
++			Log("[net] 0158: Sudden Death (0x02FB8C30, the sequence 0x{:08x}; {}) with the netplay session still running (no game set before "
++				"it): the session goes on through it", seq, rules);
++			return;
++		}
++		if (!s_sdAfterMatch && !(s_net.Active() && s_matchOver && s_net.Started()))   // (the match's end seen, its session ending at this step)
++		{
++			Log("[net] 0158: Sudden Death (0x02FB8C30, the sequence 0x{:08x}; {}) in a battle that wasn't a netplay match (or its session didn't "
++				"end at its end): played locally", seq, rules);
++			return;
++		}
++		if (s_netCfg.kind == Smash4Net::Kind::Replay)
++		{
++			Log("[net] 0158: Sudden Death (0x02FB8C30; {}) in a replay: the recording is the match's; not replayed", rules);
++			return;
++		}
++		s_sdAfterMatch = false;
++		s_sdPending = true;
++		Log("[net] 0158: Sudden Death (0x02FB8C30, the sequence 0x{:08x}, session {} frame {}; {}): the match's netplay session ended at its "
++			"end; a new one for Sudden Death from the next frame (the det session ended at this frame's end, the next armed)", seq, s_sessionIndex,
++			s_frame, rules);
++		if (!s_session)
++		{
++			// the det session over already (the battle world idle): armed now
++			s_sdPending = false;
++			s_sdNext = true;
++			s_detArmed = true;
++			s_sdRestarts++;
++		}
++	}
++
++	static void HLE_SdEnter(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_SD_ENTER + 4;
++		RbSdOnEnter(hCPU->gpr[3]);
++	}
++
++	// the scene step's close of the frame the enter came in: the det session ended, the next armed (Det_OnLogicStep starts it)
++	static bool RbSdAtFrameEnd()
++	{
++		if (!s_sdPending)
++			return false;
++		s_sdPending = false;
++		s_sdRestarts++;
++		Det_EndSession("0158: Sudden Death: a new netplay session for it");
++		s_sdNext = true;
++		s_detArmed = true;
++		Log("[det] 0158: armed for Sudden Death: the session starts at the next battle logic step");
++		return true;
++	}
++
++	// Det_StartSession: Sudden Death's session gets its own start (no free countdown, the window from SD_FROM), the controls armed again
++	static void RbSdSessionStart()
++	{
++		if (!s_sdNext)
++			return;
++		s_sdNext = false;
++		s_sdSession = true;
++		s_sdA8Clear = s_sdA8Warned = false;
++		if (!s_sdSaved)
++		{
++			s_sdSaved = true;
++			s_sdCdOn0 = s_cdOn;
++			s_sdRbFrom0 = s_rbFrom;
++		}
++		s_cdOn = false;
++		s_rbFrom = s_sdFrom;
++		std::string ctl = "no exchanged controls (the defaults)";
++		if (s_sdCtlSaved)
++		{
++			for (uint32 i = 0; i < 8; i++)
++				s_f2Ctl[i] = s_sdCtl[i];
++			s_f2CtlArmed = true;
++			ctl = "the match's exchanged controls armed again (0150)";
++		}
++		Log("[net] 0158: Sudden Death's session: no free countdown (CEMU_SMASH4_NET_COUNTDOWN's records before the control frame would be the "
++			"filler), rollbacks from its frame {} (CEMU_SMASH4_NET_SD_FROM; lockstep until then), {}; its end a game set of its own", s_rbFrom, ctl);
++	}
++
++	// a battle seed: Sudden Death's overrides put back, its state cleared
++	static void RbSdBattleSeed()
++	{
++		if (s_sdSaved)
++		{
++			s_cdOn = s_sdCdOn0;
++			s_rbFrom = s_sdRbFrom0;
++			s_sdSaved = false;
++		}
++		s_sdSession = s_sdAfterMatch = s_sdPending = s_sdNext = s_sdCtlSaved = false;
++	}
++
++	// at the probe's install, after 0157's: host / join / replay
++	static void RbSdInstall()
++	{
++		s_sdHooked = false;
++		RbSdBattleSeed();
++		s_sdEnters = s_sdRestarts = 0;
++		if (!RbNetOn() || !RbNetGameKind())
++			return;
++		if (s_sdMode == RB_SD_OFF)
++		{
++			Log("[net] 0158: CEMU_SMASH4_NET_SUDDEN_DEATH=off: Sudden Death is played on each PC alone (the session ends at the timed match's end)");
++			return;
++		}
++		std::string bad;
++		if (!RbNgWordsOk(s_sdWords, std::size(s_sdWords), bad) || !(s_sdHooked = HookExact(RB_SD_ENTER, 0x7C0802A6, "sdEnter",
++			"the battle sequence's Sudden Death state (0158)")))
++		{
++			Log("[net] 0158: NO Sudden Death session ({}): after a tie the netplay session is over (each PC plays Sudden Death alone)", bad.empty() ?
++				std::string("the hook wasn't placed") : bad);
++			return;
++		}
++		Log("[net] 0158: Sudden Death (the battle sequence's state 3, 0x02FB8C30) gets a netplay session of its own after a netplay match's end "
++			"(a Time or timed Stock tie: whatever the game sends there); its window from frame {} (CEMU_SMASH4_NET_SD_FROM); {} code words checked",
++			s_sdFrom, std::size(s_sdWords));
++	}
++
+ 	// 0x02176C04: the match set-up's entry
+ 	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
+ 	{
+@@ -22655,6 +22898,8 @@ namespace Smash4Probe
+ 	{
+ 		if (!RbNetOn() || !s_net.Active())
+ 			return;
++		if (RbNetGameKind())
++			RbSdOnNetEnd(s_net.Started());            // 0158: before the controls are put away
+ 		RbF2Disarm(("the battle's netplay session ended: " + why).c_str(), true);   // 0150: past it the two games needn't agree
+ 		const bool game = RbNetGameKind();
+ 		const bool started = s_net.Started();
+@@ -22727,6 +22972,12 @@ namespace Smash4Probe
+ 								cfg.replaySchedule.front().second + K + 1, cfg.replaySchedule.back().first + K + 1, cfg.replaySchedule.back().second + K + 1);
+ 					}
+ 				}
++				if (s_sdSession && !cfg.recordPath.empty())
++				{
++					// 0158: Sudden Death's recording beside the match's
++					const fs::path rp(cfg.recordPath);
++					cfg.recordPath = (rp.parent_path() / (rp.stem().string() + "_sudden_death" + rp.extension().string())).string();
++				}
+ 				cfg.hello = RbNetHello();
+ 				cfg.descriptor = RbNetDescriptor();
+ 				{
+@@ -23077,6 +23328,24 @@ namespace Smash4Probe
+ 				else if (!IEq(cs, "1on1"))
+ 					Log("[net] CEMU_SMASH4_NET_CSS={}: not 1on1, internet or normal; 1on1", cs);
+ 			}
++			// 0158: CEMU_SMASH4_NET_SUDDEN_DEATH=session (the default: a netplay session of its own after a netplay match's tie) / off (each PC
++			// plays it alone, as before); CEMU_SMASH4_NET_SD_FROM: that session's RB_FROM (0 - 600, 60)
++			s_sdMode = RB_SD_SESSION;
++			if (const char* sd = Setting("CEMU_SMASH4_NET_SUDDEN_DEATH"); sd && *sd)
++			{
++				if (IEq(sd, "off") || IEq(sd, "0"))
++					s_sdMode = RB_SD_OFF;
++				else if (!IEq(sd, "session"))
++					Log("[net] CEMU_SMASH4_NET_SUDDEN_DEATH={}: not session or off; session", sd);
++			}
++			s_sdFrom = 60;
++			if (ParseEnv("CEMU_SMASH4_NET_SD_FROM", v))
++			{
++				if (v <= 600)
++					s_sdFrom = v;
++				else
++					Log("[net] CEMU_SMASH4_NET_SD_FROM={}: not a frame 0 - 600; 60", v);
++			}
+ 			// 0157: with ENTRY=online the placeholder is on by default: the select's start needs two entrants (0x0290CDFC: D +0x6BC, 0 from the
+ 			// D init at MeleeLocal's start 0x02176908; the 1on1 scene doesn't write it), one human per PC
+ 			s_f2PanelMode = s_olEntry == RB_OL_ONLINE ? RB_F2_PANEL_CPU : RB_F2_PANEL_OFF;
+@@ -24728,6 +24997,7 @@ namespace Smash4Probe
+ 		RbF2Install();                                // 0148: the host's match copied to the guest
+ 		RbNgInstall();                                // 0153: only the Smash mode's matches are netplay matches
+ 		RbOlInstall();                                // 0157: the Online button enters netplay (CEMU_SMASH4_NET_ENTRY=online)
++		RbSdInstall();                                // 0158: Sudden Death played with rollback
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+@@ -25093,6 +25363,7 @@ namespace Smash4Probe
+ 	static void Det_StartSession(uint32 self)
+ 	{
+ 		AutoSession(true);                            // 0064
++		RbSdSessionStart();                           // 0158: Sudden Death's own start
+ 		RbNetBattleStart();                           // 0127
+ 		s_session = true;
+ 		s_detArmed = false;
+@@ -25144,6 +25415,7 @@ namespace Smash4Probe
+ 			return;
+ 		if (s_session)
+ 			Det_EndSession("a new battle seed");
++		RbSdBattleSeed();                             // 0158
+ 		s_battleSeed = s_haveSeedOverride ? s_seedOverride : seed;
+ 		RbGpuCmdBattleStart();                        // 0016: display lists from before this battle aren't GPU memory any more
+ 		if (!RbNgNetplayBattle())
+@@ -25202,6 +25474,8 @@ namespace Smash4Probe
+ 		}
+ 		else if (close == 2)
+ 			Rb_CompareG();
++		if (RbSdAtFrameEnd())
++			return;                                   // 0158: Sudden Death: the session ended, the next armed
+ 		if (s_frame - s_lastWorldFrame >= s_idleFrames)
+ 		{
+ 			Det_EndSession(fmt::format("the battle world hasn't stepped for {} frames", s_idleFrames).c_str());
+@@ -25609,6 +25883,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "olScene", HLE_OlScene);
+ 		osLib_addFunction("smash4probe", "olMenu", HLE_OlMenu);
+ 		osLib_addFunction("smash4probe", "olBar", HLE_OlBar);
++		osLib_addFunction("smash4probe", "sdEnter", HLE_SdEnter);     // 0158
+ 	}
+ 
+ 	static void InstallDeterminism()

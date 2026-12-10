@@ -1,4 +1,4 @@
-# Smash 4 netplay: the friend beta (F2)
+# Smash 4 netplay: the friend beta (F2, F3)
 
 A test build of Cemu that plays Super Smash Bros. for Wii U online with rollback, between two PCs over Radmin VPN. It is a
 beta: a match may refuse to start, go out of sync or crash. The logs it writes tell us why, so please send them every time.
@@ -105,8 +105,28 @@ Either of you can be first: nobody waits at the character select; after both sta
 other, then both games load the same match (your rules, both fighters, the drawn stage). Back at the character select after a match,
 each PC shows its own picks again.
 
-Only **Smash** matches are played online: the Controls test (Options > Controls), Training and the other modes (Classic, All-Star,
+With the F2 bats only **Smash** matches are played online (with the F3 bats only **Online** ones, section 6b): the Controls test (Options > Controls), Training and the other modes (Classic, All-Star,
 Home-Run Contest, Multi-Man, ...) are played on your PC alone, with no waiting for the other player.
+
+## 6b. The F3 bats: the Online button (the Smash button stays yours)
+
+The kit also has **`F3_host.bat`** and **`F3_join.bat`**. They are the F2 bats with one difference in where netplay starts:
+
+- **Netplay matches start from the main menu's Online button.** Press **Online**: no "Connect to Nintendo Network?" message, no login,
+  no online menu. It goes straight to a **1on1 character select** (two places: yours, and P2 the other player's CPU panel as in F2),
+  then your stage select and the match, exactly as in sections 5 and 6 (the host's rules, each player's own fighter and stage, the
+  stage drawn from the two picks). Back (B) out of that select returns to the **main menu**.
+- **The Smash button stays your own local game**: CPUs, friends on the same PC, any rules, with nothing sent to the other PC. Only
+  matches started from Online are netplay matches.
+- **Sudden Death works over netplay**: a tie (Time, or Stock with a time limit) goes to Sudden Death, played on both PCs together (it
+  used to stop at the timer, with nobody able to move). Its first second plays a little stiffer (no rollback yet), then as in the match.
+
+Both players use the **same** bats: F3 on one side and F2 on the other is refused (`CEMU_SMASH4_NET_ENTRY: here online, there smash`).
+The steps are those of sections 5 and 6 with **`F3_join.bat`** / **`F3_host.bat`**, and **Online** in place of Smash. The 1on1 select
+has no rules button (its bar at the top only shows them): **the host sets the rules first in Smash** (Smash, the rules, then back out to
+the main menu), then presses Online; the match uses those rules. (This is the first run of it: tell us if the match's rules aren't the
+ones you set.) The logs zip is **`F3H_logs.zip`** /
+**`F3J_logs.zip`**.
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
@@ -135,13 +155,17 @@ Home-Run Contest, Multi-Man, ...) are played on your PC alone, with no waiting f
 | `the match can't be copied: ...` | the two PCs don't run the same build or bats (use F2 on both) |
 | `no agreement with the other side in ... s` | nothing came from the other PC: Radmin, the address, the firewall |
 | `the other side left` | the other PC stopped answering (closed, crashed or lost the connection) |
+| `Online: the netplay match's select (back out of it to return to the main menu)` | F3: you pressed Online; this select is the netplay one |
+| `A Smash-mode battle is played locally (netplay matches start from the Online button)` | F3: a match started from the Smash button: your own, local |
+| `the Online button can't be used for netplay with this game (see the log): use the Smash button` | F3: this game's exe isn't the one the build knows; Smash is the netplay one, as with F2 |
+| `refused: ... CEMU_SMASH4_NET_ENTRY: here online, there smash` (or the other way round) | one PC runs the F3 bats, the other the F2 bats: the same bats on both |
 | `DESYNC at battle frame ...` | the two games went apart: the logs show where |
 | `the GPU stopped` | the graphics froze; the build ended the match instead of hanging |
 
 ## 8. Sending the logs
 
 When Cemu closes, the bat window zips the logs and opens the folder with the zip selected: **`F2H_logs.zip`** (host) or
-**`F2J_logs.zip`** (guest), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
+**`F2J_logs.zip`** (guest; with the F3 bats `F3H_logs.zip` / `F3J_logs.zip`), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
 with a line on what happened (lag, stutters, a freeze, a move that came out wrong, and roughly when). If Cemu crashed, close
 everything normally: the bat still zips what is there. A large `..._crash_....dmp` file is left out of the zip: keep it, we
 may ask for it.

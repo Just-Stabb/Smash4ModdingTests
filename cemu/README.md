@@ -6221,8 +6221,107 @@ friend kit's F2 bats and guide the same as 344b1b5's; its Cemu.exe the same byte
 a fresh tree (29f2f1f + 0101 - 0156): the store test and the net mapping test pass; the site checks 0 BAD on cross_f v288 and on
 be400445; the bats' bracket check 0 ERROR.
 
+### 0157: the Online button enters netplay (the F3 bats); the Smash button stays local
+
+The user, after run 97: "make the Online mode button skip to a different screen so that offline play is intact". With
+`CEMU_SMASH4_NET_ENTRY=online` (the F3 bats) the main menu's **Online** button starts the netplay flow: no Nintendo Network prompt, no
+login, no Online menu, straight to the 1on1 character select (`CEMU_SMASH4_NET_CSS=1on1`, the default; `internet` / `normal`), then
+the stage select, the draw (0152) and the match. The **Smash** button and everything under it stay the game's own and local, with the
+F3 bats too. A Cemu runtime hook like the others: the rpx on disk isn't changed. Read in both exes (the same words; `docs/room-design.md`
+1.11):
+- The main menu is MenuButtonSequenceScene's page 0; its results go through 0x0218AAA0. Online (result 4) -> 0x0218ABD8 `li r5, 0;
+  li r4, 9; mr r3, r31; bl 0x029ACFC0`, the key 9 posted to the root; the Smash page's result 3 posts the key 3 the same way
+  (0x0218AD78). The root maps 3 -> state 0x23 (0x02C8648C) and 9 -> 0x2A (0x02C8752C); its launcher starts 0x23 as menu mode 1
+  (0x02C884FC), MENUSAVE +9 = 0 and MeleeLocalSequenceScene (0x02C8856C), and 0x2A as WifiViewTopScene. Nothing else is read on the
+  way, so posting 3 for the Online button runs the Smash sequence exactly as the Smash button does (MODE +0x68 = 1, Smash's).
+- **The hooks.** 0x0218ABDC (`li r4, 9`): r4 = 3 and the "from Online" flag set. 0x02176FC0 (`addi r31, r31, 0xc8c` in 0x02176FAC, the
+  select's name, called only by MeleeLocal: state 1's entry, state 9's preload, 0x0217783C): on the Online path CharacterSelect1on1Scene
+  (0x10020F54; Internet 0x10020F34, Normal 0x10020C8C). 0x02C87D30 (`li r9, 3`, the root after the Smash sequence ends: the Smash page):
+  on the Online path 2, the main menu (as the Online menu's own back, 0x02C87E98); the flag cleared. 0x02189EEC (`mflr r0`,
+  MenuButtonSequenceScene's init): the flag and F2's state cleared whenever the menu comes back (the title too). Optional, logging only:
+  0x02047C54 (the select's btn_03 builder).
+- **Only the Online path's battles are netplay matches**: 0153's mark is set only there. On the Smash button's path every F2 hook runs
+  its displaced word only: no CPU placeholder, no lobby, no merge, no hello, no session (`[net] 0157: the Smash button's match set-up
+  (0x02176C04): a local match ...`); 0153's note for it names the Online button.
+- **The top bar.** btn_02's refresh 0x028AD950 reads D +0x458 itself (mode_2 when set, else mode_<argument>; the 1on1 scene passes
+  1), so it follows the host's rules toggle with no change: logged at the select's start with the scene's +0x154 / +0x158 and D +0x6BC
+  (`[net] 0157: the select's start (the Online path at 0x..., from 0x02034B70: CharacterSelect1on1Scene): local panels +0x154 ..,
+  places +0x158 ..; the top bar mode_1 (D +0x458 0 ...); D +0x6BC 0: the start needs 2 entrants (0x0290CDFC); the placeholder in P2`).
+- **The placeholder (0156's CPU panel) defaults on with ENTRY=online.** The select's start (0x0290CDFC) needs two entrants unless D
+  (MENUSAVE 0x1048BDCC) +0x6BC is set; MeleeLocal's start runs the D init (0x02176908 -> 0x02867ACC stores 0 there) and the 1on1 scene
+  never writes it, so with one human per PC the second place must be filled. `CEMU_SMASH4_NET_OTHER_PANEL` stays overridable (`off`).
+- The logs: the Online press, the select's name, the select's start (above), the confirm (`[net] 0157: the CharacterSelect1on1Scene
+  confirmed (the set-up 0x02176C04, from 0x02176D90): this side's stage select next`), the stage select (`[net] 0157: the stage select
+  done on the Online path ...`), the back (`[net] 0157: back out of the ...: the main menu (the root's menu state 2, not the Smash
+  page's 3)`).
+- **Another exe, or no 0153 mark:** 40 code words and the three names checked at the install; a mismatch means no redirect (`[net] 0157:
+  CEMU_SMASH4_NET_ENTRY=online: NO REDIRECT (...)`, shown: "the Online button can't be used for netplay with this game"), and F2 on the
+  Smash button as before. The hello carries `entry=` (a side with the F2 bats against one with the F3 bats is refused, named) and
+  `patches=0101-0157`.
+
+`check_gameplay_sites.py`: 38 sites added for 0157 (the data words, the names and the root's table, are checked at the install only).
+
+### 0158: Sudden Death played over netplay (a new session at the game's own Sudden Death transition)
+
+The user (run 97): "Sudden Death doesn't allow players to move because netplay ends with the timer", and "the fix must cover every
+path into Sudden Death: Time ties and timed Stock ties ... Key it on the game's own Sudden Death transition, not on the rule type".
+Read in both exes (the same words; `docs/room-design.md` 1.12):
+- The netplay session ends at the first frame whose end finds the FighterManager's game-set byte (`[0x102F7024] +0xA8`) set. A tie at
+  time-up sets it too (0x02E4FC4C, from the battle object's game set 0x02FF86BC): the session ended at the timer, then the game went into
+  Sudden Death **in the same battle** (no battle seed: 0x02D87E00 / 0x02FF69A8 not reached), so no new session, and the pads read as
+  Cemu has them: the other player's stand-in (virtual) reads nothing, and the guest's own player sits on that pad index after the merge.
+- **The transition.** The battle's sequence runs its states from (enter, update, exit) tables (0x1014B344 .., 0x1014B964 ..). State 3's
+  enter **0x02FB8C30** (referenced only by the data words 0x1014B38C / 0x1014B9AC) calls 0x02FB8604: SETTINGS copied to the sequence
+  +0x13C, **SETTINGS +0x14 |= 0x00100000** (the Sudden Death bit), each fighter re-made at 300 % (0x02FB8884 `li r22, 0x12c`). Every
+  way into Sudden Death (a Time tie, a timed Stock tie, a simultaneous last KO if the game sends it there) goes through it: the hook
+  keys on it, not on the rules.
+- **The game-set byte isn't cleared on the way**: its only clear (0x02E4FC8C) isn't reached from state 3's enter / update / exit. In
+  Sudden Death's session a set byte counts only after it has been seen clear (logged when it clears; a WARNING at the session's frame
+  600 if it never does).
+- **0158.** At the enter (live), after a netplay match's session ended at its end: at the frame's end the det session ends and the next
+  is armed; it starts at the next logic step and its first boundary starts a new GekkoNet session (the hello, the barrier: both PCs are
+  at the same enter after the same match), the pads virtual again, the exchanged controls (0150) armed again. **No free countdown**
+  (0145's records before the control frame are the filler: nobody could move for 3.7 s); the rollback window from
+  `CEMU_SMASH4_NET_SD_FROM` (0 - 600, 60; lockstep before it). Its end, Sudden Death's own game set, closes it as any match: 0147's
+  results armed again. The recording goes to `<recording>_sudden_death.<ext>`. A battle that wasn't a netplay match, a re-run inside a
+  correction, a replay, or `CEMU_SMASH4_NET_SUDDEN_DEATH=off`: as before (logged). 17 code words checked at the install (another exe:
+  `[net] 0158: NO Sudden Death session (...)`). The hello's `patches=0101-0158`.
+- The logs: `[net] 0158: Sudden Death (the battle sequence's state 3, 0x02FB8C30) gets a netplay session of its own ...` at boot; at the
+  tie `[net] 0158: Sudden Death (0x02FB8C30, the sequence 0x..., session N frame F; ...): the match's netplay session ended at its end;
+  a new one for Sudden Death from the next frame ...`, `[det] 0158: armed for Sudden Death ...`, `[net] 0158: Sudden Death's session:
+  no free countdown ..., rollbacks from its frame 60 ...`, `[det] 0158: Sudden Death's session frame F: the game-set byte
+  (FighterManager +0xA8) clear: its next set ends Sudden Death`.
+
+`check_gameplay_sites.py`: 12 sites added for 0158 (738 in all; 0 differ on cross_f v288 and on be400445).
+
+Checked here (0157, 0158):
+- `rollback_store_test.cpp`, `TestOnline0157`: the settings (ENTRY, CSS, OTHER_PANEL's default with ENTRY=online and `off`); ENTRY=smash:
+  nothing placed; ENTRY=online: the 4 hooks; **the Smash button's path untouched** (no placeholder, no lobby, no mark, no memory write,
+  its back the Smash page 3, its select's name the game's); **the Online path** (the key 3 for 9, the flag, the 1on1 name and the
+  internet / normal ones, the placeholder, 0153's mark set, the battle a netplay match); **the swap only on the Online path**; **back
+  returns to the main menu** (r9 2, the flag and the mark cleared, then the Smash button local again); the title / the menu's init
+  clearing it; the fallbacks (a word, a name, no 0153 mark: no redirect, logged and shown, F2 on the Smash button as before); the
+  hellos' `entry` compared.
+- `TestSuddenDeath0158`: the settings; the install (another exe's word, off, a stress run: no hook); the enter in a local battle, with
+  off, in a replay, in a re-run: no session; with the det session idle: armed at once; the session start's overrides (no free countdown,
+  RB_FROM from SD_FROM, the controls armed again) and their restore at the next seed; the game-set byte left set from the timed match
+  isn't Sudden Death's end, cleared then set is; **two Cemus (two processes over loopback), a Time tie (D +0x458 0) and a timed Stock
+  tie (1)**: the match's session ends at the game set, the enter, a new session with rollbacks to its own game set, the same frames on
+  both sides, no desync, the results armed again (twice).
+- Without the patches the new tests don't compile (their symbols are 0157's / 0158's). The whole suite: `all passed` (the two Sudden
+  Death runs: 58 frames the same on both sides each, "ended at battle frame 90 with no desync").
+- `run_net_mapping_test.sh`, `tools/rollback/*_test.py`, `tools/bat_paren_check.py cemu`: pass; 0157 and 0158 apply on 0101 - 0156 (a
+  fresh 29f2f1f tree, the same bytes as the tree tested).
+
+Not confirmed here (needs the game): that CharacterSelect1on1Scene runs in MeleeLocal's sequence like the Normal one (its confirm and
+back codes, the "Left: N" countdown and what it does at 0, a popup watchdog; `docs/room-design.md` 1.10's probe list) and hands over to
+the stage select; that the match then has the rules last set in the Smash menu's Normal select (the 1on1 select has no rules button;
+MeleeLocal builds the rules from what the menu holds, `docs/room-design.md` 1.10); that the Sudden Death session's hello / barrier meet in time on both PCs and its first 60 lockstep frames play
+smoothly; whether the game-set byte clears in Sudden Death (the WARNING says if not); whether a simultaneous last KO goes to Sudden
+Death (any route goes through the hooked enter).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0156), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0158), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

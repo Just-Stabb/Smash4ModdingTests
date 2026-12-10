@@ -1,0 +1,528 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F3 (the Online button enters netplay; 0101 - 0157). The user: "make the Online
+mode button skip to a different screen so that offline play is intact". With CEMU_SMASH4_NET_ENTRY=online (the F3 bats) the main menu's
+Online button starts the netplay flow and the Smash button and everything under it stay the game's own. Read in both exes (cross_f v288,
+be400445: the same words; docs/room-design.md 1.11):
+- The main menu is MenuButtonSequenceScene's page 0 (MenuViewMainScene); its results go through 0x0218AAA0: Online (result 4) ->
+  0x0218ABD8 "li r5, 0; li r4, 9; mr r3, r31; bl 0x029ACFC0", the key 9 posted to the root; the Smash page's result 3 posts the key 3
+  the same way (0x0218AD78). The root maps key 3 -> state 0x23 (0x02C8648C) and key 9 -> 0x2A (0x02C8752C); its launcher starts 0x23 as
+  the menu mode 1 (0x02C884FC, MODE +0x68 = 1), MENUSAVE +9 = 0 and MeleeLocalSequenceScene (0x02C8856C), and 0x2A as WifiViewTopScene
+  (the "Connect to Nintendo Network?" prompt and the login). Nothing else is read on the way.
+- The Online case's key is the Smash key 3 (hook 0x0218ABDC, the "from Online" flag set): the Smash sequence runs exactly as the Smash
+  button's. Its select is named by 0x02176FAC (called only by MeleeLocalSequenceScene: state 1's entry, state 9's preload, 0x0217783C):
+  on the Online path "CharacterSelect1on1Scene" (0x10020F54; CEMU_SMASH4_NET_CSS=internet 0x10020F34 / normal 0x10020C8C), hook
+  0x02176FC0. Its end (back out of the select) at the root's 0x02C87D30 "li r9, 3" (the Smash page) gives the state 2 on the Online path
+  (the main menu, as the Online menu's own back 0x02C87E98); the flag is cleared there and at MenuButtonSequenceScene's init 0x02189EEC.
+- Only battles set up on the Online path are netplay matches (0153's mark is set only there); on the Smash button's path every F2 hook
+  does its displaced instruction only (no placeholder, merge, lobby, session). 0153's note for those battles names the Online button.
+- The top bar: btn_02's refresh (0x028AD950) reads D +0x458 itself (mode_2 when set, else mode_<the argument>, 1 from the 1on1 scene):
+  it follows the rules toggle with no change. Logged at the select's start (hook 0x02047C54) with +0x154 / +0x158 and D +0x6BC.
+- The placeholder: the select's start (0x0290CDFC) needs two entrants unless D +0x6BC is set; MeleeLocal's start runs the D init
+  (0x02176908 -> 0x02867ACC: 0) and the 1on1 scene never writes it: CEMU_SMASH4_NET_OTHER_PANEL defaults to cpu with ENTRY=online
+  (overridable).
+- 40 code words and the three names checked at the install; another exe, or no 0153 mark, gets no redirect (logged, shown). The hello
+  carries entry= (compared) and patches=0101-0157.
+
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 1f44099..b8283e5 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3627,6 +3627,9 @@ namespace Smash4Net
+ 		if (a.count("stage") && b.count("stage") && get(a, "stage") != get(b, "stage"))   // 0152 (a side without it: another build, "patches")
+ 			add("CEMU_SMASH4_NET_STAGE: here " + get(a, "stage") + ", there " + get(b, "stage") + " (each player picks a stage on both PCs, or the "
+ 				"host's stage on both: use the same F2 bats on both PCs)");
++		if (a.count("entry") && b.count("entry") && get(a, "entry") != get(b, "entry"))   // 0157 (a side without it: another build, "patches")
++			add("CEMU_SMASH4_NET_ENTRY: here " + get(a, "entry") + ", there " + get(b, "entry") + " (the netplay match starts from the Online button "
++				"with the F3 bats, from the Smash button with the F2 bats: use the same bats on both PCs)");
+ 		if (get(a, "stagekinds") != get(b, "stagekinds"))
+ 			add("the stage kinds' limit: here " + get(a, "stagekinds") + ", there " + get(b, "stagekinds") + " (not the same exe)");
+ 		if (get(a, "hooks") != "on" || get(b, "hooks") != "on")
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 831f19b..3440ff1 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17569,7 +17569,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0156";
++	static std::string s_netHelloPatches = "0101-0157";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -20960,6 +20960,103 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// ---- 0157: the Online button enters netplay (CEMU_SMASH4_NET_ENTRY=online, the F3 bats); the Smash button stays local ----
++	// Read in both exes (cross_f v288, be400445: the same words; tools/rollback/check_gameplay_sites.py's 0157 sites; docs/room-design.md 1.11):
++	//  - the main menu is MenuButtonSequenceScene's page 0 (MenuViewMainScene: ctor 0x02C8A214, its buttons 0..7 give the results 3..10). Its
++	//    results go through 0x0218AAA0 (jump table 0x0218AB84): 3 (Smash) -> page 1 (the Smash page: 0x029ACEA4(this, 1)), 4 (Online) ->
++	//    0x0218ABD8 "li r5, 0; li r4, 9; mr r3, r31; bl 0x029ACFC0": the key 9 posted to the root. The Smash page's 1-on-1 / Smash result 3 posts
++	//    the key 3 the same way (0x0218AD78 "li r5, 0; li r4, 3; mr r3, r31", the same call)
++	//  - the root (MenuSequenceScene) maps a key to a state (its map +0xB4, built in 0x02C841E4: key 3 -> 0x23 at 0x02C8648C, key 9 -> 0x2A at
++	//    0x02C8752C) and its launcher 0x02C881D4 starts the state's sequence (switch 0x02C882AC): 0x23 (and 0x24 / 0x25) -> 0x02C884C0: the
++	//    menu mode 1 (0x02C884FC "li r3, 1; bl 0x02C840CC": MODE +0x68 = 1, run 96's mode), MENUSAVE +9 = 0, and "MeleeLocalSequenceScene"
++	//    (0x1010DB80) pushed (0x02C8856C); 0x2A -> 0x02C88728: "WifiViewTopScene" (0x1010DDE8: the "Connect to Nintendo Network?" prompt and the
++	//    login, 0x022BDCB4 -> 0x029ED408). Nothing else is read on the way: the Smash sequence started with the key 3 is the Smash button's,
++	//    whichever page posted it
++	//  - the sequence's end (back out of the character select) comes to the root's 0x02C876E4 (switch 0x02C8779C): 0x23 - 0x25 ->
++	//    0x02C87D30 "li r9, 3; mr r3, r31; stw r9, 0x8c(r31)": the menu state 3 (the root's +0xA8 map: 3 -> 2 -> the Smash page); the Online
++	//    sequence's back (0x02C87E98 "li r0, 2") gives the state 2 (not in the map: 1 -> page 0, the main menu)
++	//  - the select's scene is named by 0x02176FAC ("lis r31, 0x1002; addi r31, r31, 0xc8c" "CharacterSelectNormalScene"; "cmpwi r3, 0x32" ->
++	//    "CharacterSelectMelee8Scene"), called only by MeleeLocalSequenceScene (0x02177538 state 1's entry, 0x021776B0 state 9's preload,
++	//    0x0217783C): "CharacterSelect1on1Scene" is 0x10020F54, "CharacterSelectInternetScene" 0x10020F34 (the same page)
++	// So with ENTRY=online: the Online case's key is the Smash key 3 (0x0218ABDC, the "from Online" flag set), the Smash sequence runs as the
++	// Smash button's (the mode 1, MELEE's set-up), its select named CharacterSelect1on1Scene (CEMU_SMASH4_NET_CSS=1on1, the default; internet /
++	// normal), its end gives the main menu (state 2, as the Online menu's back) and clears the flag (and the main menu's making, 0x02189EEC,
++	// clears it too: a title return). Only battles set up with the flag are netplay matches (0153's mark is set only then); every F2 hook does
++	// its displaced instruction only on the Smash button's path (no placeholder, no merge, no lobby, no session). The words are checked: another
++	// exe, or without 0153's mark (its hooks not placed), gets no redirect (logged), the Online button the game's own
++	enum { RB_OL_SMASH = 0, RB_OL_ONLINE = 1 };
++	enum { RB_OL_CSS_1ON1 = 0, RB_OL_CSS_INTERNET = 1, RB_OL_CSS_NORMAL = 2 };
++	static int s_olEntry = RB_OL_SMASH;               // CEMU_SMASH4_NET_ENTRY
++	static int s_olCss = RB_OL_CSS_1ON1;              // CEMU_SMASH4_NET_CSS (the Online path's select)
++	static bool s_olOn = false;                       // the redirect's hooks placed
++	static bool s_olFrom = false;                     // in the Smash sequence the Online button started
++	static bool s_olBarHooked = false;                // 0x02047C54's log hook
++	static bool s_olSmashSetup = false;               // the Smash button's set-up ran since its select was entered (0153's note)
++	static uint32 s_olPresses = 0, s_olBacks = 0, s_olMenus = 0, s_olScenes = 0, s_olSmashCss = 0, s_olBars = 0, s_olConfirms = 0, s_olGos = 0;
++	static uint32 s_olLastScene = 0;                  // the name 0x02176FAC gave last (the tests)
++	constexpr uint32 RB_OL_PRESS = 0x0218ABDC;        // "li r4, 9": the main menu's Online case
++	constexpr uint32 RB_OL_BACK = 0x02C87D30;         // "li r9, 3": the Smash sequence's end -> the Smash page
++	constexpr uint32 RB_OL_SCENE = 0x02176FC0;        // "addi r31, r31, 0xc8c": the select's name
++	constexpr uint32 RB_OL_MENU = 0x02189EEC;         // "mflr r0": MenuButtonSequenceScene's init (vtable 0x10022AE4 +0x2C)
++	constexpr uint32 RB_OL_BAR = 0x02047C54;          // "mflr r0": the select's btn_03 builder (1on1 0x02034B70; Internet 0x02040CFC / 0x02040D34)
++	constexpr uint32 RB_OL_NAME_PAGE = 0x10020000;    // lis r31, 0x1002
++	constexpr uint32 RB_OL_NAME_NORMAL = 0x10020C8C, RB_OL_NAME_1ON1 = 0x10020F54, RB_OL_NAME_INTERNET = 0x10020F34, RB_OL_NAME_MELEE8 = 0x10020C70;
++	static const RbF2Word s_olWords[] = {
++		{ 0x0218ABD8, 0x38A00000, "li r5, 0: the main menu's Online case (0x0218AAA0's result 4)" },
++		{ 0x0218ABDC, 0x38800009, "li r4, 9: the key 9 (HOOK: the key 3)" },
++		{ 0x0218ABE0, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x0218ABE4, 0x488223DD, "bl 0x29acfc0: the key posted" },
++		{ 0x0218AD78, 0x38A00000, "li r5, 0: the Smash page's result 3" },
++		{ 0x0218AD7C, 0x38800003, "li r4, 3: the key 3 (the Smash button's)" },
++		{ 0x0218AD80, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02C8648C, 0x39800003, "li r12, 3: the root's map, key 3" },
++		{ 0x02C86494, 0x38E00023, "li r7, 0x23: -> the state 0x23" },
++		{ 0x02C8752C, 0x39000009, "li r8, 9: the root's map, key 9" },
++		{ 0x02C87534, 0x3940002A, "li r10, 0x2a: -> the state 0x2a (WifiViewTopScene)" },
++		{ 0x02C884E8, 0x280B0024, "cmplwi r11, 0x24: the launcher's 0x23 - 0x25" },
++		{ 0x02C884F4, 0x280B0025, "cmplwi r11, 0x25" },
++		{ 0x02C884FC, 0x38600001, "li r3, 1: the state 0x23's menu mode 1" },
++		{ 0x02C88500, 0x4BFFBBCD, "bl 0x2c840cc: MODE +0x68" },
++		{ 0x02C8855C, 0x3884DB80, "addi r4, r4, -0x2480: MeleeLocalSequenceScene" },
++		{ 0x02C8856C, 0x487319AD, "bl 0x33b9f18: pushed" },
++		{ 0x02C87D30, 0x39200003, "li r9, 3: the Smash sequence's end (HOOK)" },
++		{ 0x02C87D34, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02C87D38, 0x913F008C, "stw r9, 0x8c(r31): the root's menu state" },
++		{ 0x02C87E98, 0x38000002, "li r0, 2: the Online sequence's back: the state 2 (the main menu)" },
++		{ 0x02176FBC, 0x3FE01002, "lis r31, 0x1002: 0x02176FAC, the select's name" },
++		{ 0x02176FC0, 0x3BFF0C8C, "addi r31, r31, 0xc8c: CharacterSelectNormalScene (HOOK)" },
++		{ 0x02176FC4, 0x4BFFFB9D, "bl 0x2176b60: the menu mode" },
++		{ 0x02176FC8, 0x2C030032, "cmpwi r3, 0x32: 8-Player" },
++		{ 0x02176FD4, 0x3BFF0C70, "addi r31, r31, 0xc70: CharacterSelectMelee8Scene" },
++		{ 0x02176FD8, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02189EEC, 0x7C0802A6, "mflr r0: MenuButtonSequenceScene's init (HOOK)" },
++		{ 0x02189EF0, 0x9421FEF0, "stwu r1, -0x110(r1)" },
++	};
++	// the select's top bar and the entrants the start needs (logged only: tools/rollback/check_gameplay_sites.py's 0157 sites)
++	static const RbF2Word s_olBarWords[] = {
++		{ 0x02047C54, 0x7C0802A6, "mflr r0: btn_03's builder (HOOK, logs)" },
++		{ 0x02047C58, 0x9421FFE0, "stwu r1, -0x20(r1)" },
++		{ 0x02047C60, 0x7C7F1B78, "mr r31, r3: the scene" },
++		{ 0x02034B60, 0x38800001, "li r4, 1: the 1on1 scene's btn_02 (the top bar) argument" },
++		{ 0x02034B70, 0x480130E5, "bl 0x2047c54: the 1on1 scene's call" },
++		{ 0x028AD9CC, 0x38A00002, "li r5, 2: the bar's refresh: mode_2 when D +0x458 != 0" },
++		{ 0x028AD9D8, 0x80BF0028, "lwz r5, 0x28(r31): else mode_<the argument>" },
++		{ 0x0290CDFC, 0x899E06BC, "lbz r12, 0x6bc(r30): the start's check: D +0x6BC" },
++		{ 0x0290CE04, 0x3BE00002, "li r31, 2: two entrants (1 when D +0x6BC != 0)" },
++		{ 0x02867ACC, 0x9BBE06BC, "stb r29, 0x6bc(r30): the D init's 0 (MeleeLocal's start 0x02176908)" },
++		{ 0x02176908, 0x486F116D, "bl 0x2867a74: MeleeLocal's start, the D init" },
++	};
++	static bool RbOlLocal() { return s_olOn && !s_olFrom; }   // the Smash button's path with ENTRY=online: F2's hooks do nothing
++	static uint32 RbOlSceneName()
++	{
++		return s_olCss == RB_OL_CSS_INTERNET ? RB_OL_NAME_INTERNET : s_olCss == RB_OL_CSS_NORMAL ? RB_OL_NAME_NORMAL : RB_OL_NAME_1ON1;
++	}
++	static const char* RbOlSceneText(uint32 name)
++	{
++		return name == RB_OL_NAME_1ON1 ? "CharacterSelect1on1Scene" : name == RB_OL_NAME_INTERNET ? "CharacterSelectInternetScene" :
++			name == RB_OL_NAME_MELEE8 ? "CharacterSelectMelee8Scene" : "CharacterSelectNormalScene";
++	}
++
+ 	// ---- 0153: only the Smash mode's matches are netplay matches (the Controls test and the other modes played locally) ----
+ 	// A battle session (0003) starts at the first battle logic step after any battle seed (0x02D87E00: every mode's battle seeds there,
+ 	// through the battle object's 0x02FF69A8), and with host / join / replay its first boundary started the netplay session (the hello,
+@@ -21106,6 +21203,8 @@ namespace Smash4Probe
+ 			else if (s_ngMark)
+ 				why = "the Smash set-up (0x02176C04) ran, but this battle's SETTINGS were built by another mode since (WARNING: a set-up whose "
+ 					"battle never came)";
++			else if (s_olOn && s_olSmashSetup)
++				why = "set up through the Smash button (0157: CEMU_SMASH4_NET_ENTRY=online: netplay matches start from the Online button)";
+ 			else
+ 				why = fmt::format("not set up through the Smash mode's character select (0x02176C04){}", smashMode ?
+ 					" (WARNING: a Smash battle mode without the set-up)" : "");
+@@ -21128,9 +21227,10 @@ namespace Smash4Probe
+ 		}
+ 		s_ngLocal++;
+ 		RbF2Disarm("0153: a battle that isn't a netplay match");
+-		Log("[net] 0153: {} ({}; {}) isn't a netplay match: played locally (no hello, no hold, no session; netplay is for the Smash mode's matches)",
+-			name, desc, why);
+-		RbF2Notify(RbNgCap(name) + " is played locally (netplay is for Smash matches)", 5000);
++		Log("[net] 0153: {} ({}; {}) isn't a netplay match: played locally (no hello, no hold, no session; netplay is for the {})",
++			name, desc, why, s_olOn ? "matches the Online button starts (0157)" : "Smash mode's matches");
++		RbF2Notify(RbNgCap(name) + (s_olOn ? " is played locally (netplay matches start from the Online button)" :
++			" is played locally (netplay is for Smash matches)"), 5000);
+ 		return false;
+ 	}
+ 
+@@ -21262,7 +21362,7 @@ namespace Smash4Probe
+ 	// the game thread, at each GamePad read (OnPadRead): every 15th, this side's player sent while in the character select, the other's taken
+ 	static void RbF2LobbyTick()
+ 	{
+-		if (s_f2Mode != RB_F2_PICK || !s_f2Link || ++s_f2LobbyTicks % 15)
++		if (s_f2Mode != RB_F2_PICK || !s_f2Link || RbOlLocal() || ++s_f2LobbyTicks % 15)   // 0157: not on the Smash button's path
+ 			return;
+ 		if (s_f2InCss)
+ 			RbF2LobbyPost(RB_F2_L_CHOOSING, "the character select");
+@@ -21304,6 +21404,8 @@ namespace Smash4Probe
+ 	// 0156: the scene the Smash sequence's state 1 makes in this menu mode (0x02176FAC)
+ 	static const char* RbF2SceneName(uint32 menu)
+ 	{
++		if (s_olFrom)
++			return RbOlSceneText(RbOlSceneName());    // 0157: the Online path's (0x02176FC0)
+ 		return menu == 0x32 ? "CharacterSelectMelee8Scene" : "CharacterSelectNormalScene";
+ 	}
+ 
+@@ -21426,12 +21528,175 @@ namespace Smash4Probe
+ 			s_f2PanelTicks * 15, RbF2PanelFields(slot));
+ 	}
+ 
++	// ---- 0157: the Online button's hooks (see 0157 above) ----
++	// the Online path left (the sequence's end, or the menu made again): the flag cleared, this side out of the lobby, what the merge / the
++	// copy wrote put back (0152's snapshot: MODE's rules and the pad entries outlive the sequence; D is the D init's at the next sequence's
++	// start, 0x02176908), the mark and the armed controls dropped
++	static void RbOlLeave(const char* why)
++	{
++		if (!s_olFrom)
++			return;
++		s_olFrom = false;
++		s_f2InCss = false;
++		s_f2PanelSlot = -1;
++		s_ngMark = false;
++		RbF2LobbyPost(RB_F2_L_NONE, why);
++		RbF2Restore(why);
++		RbF2Disarm(why);
++		Log("[net] 0157: {}: the Online path is over (the Smash button's matches are local again)", why);
++	}
++
++	// 0x0218ABDC: "li r4, 9" in the main menu's Online case: the Smash key 3 instead (the root starts the Smash sequence: the state 0x23, the
++	// menu mode 1, MeleeLocalSequenceScene), the Online path's flag set
++	static void HLE_OlPress(PPCInterpreter_t* hCPU)
++	{
++		hCPU->instructionPointer = RB_OL_PRESS + 4;
++		hCPU->gpr[4] = 9;                             // the displaced li r4, 9
++		if (!s_olOn)
++			return;
++		hCPU->gpr[4] = 3;
++		s_olFrom = true;
++		s_olSmashSetup = false;
++		s_olPresses++;
++		Log("[net] 0157: the main menu's Online button (0x0218ABDC): the key 3 posted (the Smash sequence, menu mode 1) instead of 9 (WifiViewTopScene: "
++			"no Nintendo Network prompt, no login, no Online menu); its select {} (CEMU_SMASH4_NET_CSS); the next matches are netplay matches",
++			RbOlSceneText(RbOlSceneName()));
++		if (s_olPresses == 1)
++			RbF2Notify("Online: the netplay match's select (back out of it to return to the main menu)", 8000);
++	}
++
++	// 0x02C87D30: "li r9, 3" at the Smash sequence's end: the Online path's back gives the main menu (the state 2, as the Online menu's back
++	// 0x02C87E98), the Smash button's the Smash page (3, the game's)
++	static void HLE_OlBack(PPCInterpreter_t* hCPU)
++	{
++		hCPU->instructionPointer = RB_OL_BACK + 4;
++		hCPU->gpr[9] = 3;                             // the displaced li r9, 3
++		if (!s_olFrom)
++			return;
++		hCPU->gpr[9] = 2;
++		s_olBacks++;
++		Log("[net] 0157: back out of the {} (the sequence's end, 0x02C87D30): the main menu (the root's menu state 2, not the Smash page's 3)",
++			RbOlSceneText(RbOlSceneName()));
++		RbOlLeave("0157: back to the main menu");
++	}
++
++	// 0x02176FC0: "addi r31, r31, 0xc8c" in 0x02176FAC (the select's name): the Online path's select
++	static void HLE_OlScene(PPCInterpreter_t* hCPU)
++	{
++		static_assert(RB_OL_NAME_1ON1 - RB_OL_NAME_PAGE < 0x8000 && RB_OL_NAME_INTERNET - RB_OL_NAME_PAGE < 0x8000, "addi's offset");
++		hCPU->instructionPointer = RB_OL_SCENE + 4;
++		const uint32 name = s_olFrom ? RbOlSceneName() : RB_OL_NAME_NORMAL;
++		hCPU->gpr[31] += name - RB_OL_NAME_PAGE;      // the displaced addi r31, r31, 0xc8c (the Online path: 0xf54 / 0xf34)
++		s_olLastScene = name;
++		if (!s_olFrom)
++			return;
++		const uint32 from = hCPU->spr.LR - 4;
++		if (s_olScenes++ < 16)
++			Log("[net] 0157: the select's name (0x02176FAC from 0x{:08x}{}): {} (0x{:08x}; menu mode 0x{:x}: 8-Player's 0x32 would name "
++				"CharacterSelectMelee8Scene)", from, from == 0x02177538 ? ": state 1's entry" : from == 0x021776B0 ? ": state 9's preload" : "",
++				RbOlSceneText(name), name, memory_readU32(RB_F2_MENU));
++	}
++
++	// 0x02189EEC: "mflr r0", MenuButtonSequenceScene's init (the menu made: after a sequence, the title): the flag cleared
++	static void HLE_OlMenu(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_OL_MENU + 4;
++		s_olMenus++;
++		RbOlLeave("0157: the menu made (0x02189EEC) with the Online path's flag still set");
++	}
++
++	// 0x02047C54: "mflr r0", the select's btn_03 builder at its start (r3 the scene): logs what the select starts with
++	static void HLE_OlBar(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_OL_BAR + 4;
++		const uint32 sc = hCPU->gpr[3], from = hCPU->spr.LR - 4;
++		if (!s_olOn || s_olBars++ >= 16)
++			return;
++		const bool readable = memory_isAddressRangeAccessible(sc + 0x154, 8);
++		const uint8 rules = memory_readU8(RB_F2_D + 0x458), solo = memory_readU8(RB_F2_D + 0x6BC);
++		Log("[net] 0157: the select's start ({} at 0x{:08x}, from 0x{:08x}{}): local panels +0x154 {}, places +0x158 {}; the top bar {} (D +0x458 {}: "
++			"the bar's refresh 0x028AD950 reads it, as the rules toggle sets it); D +0x6BC {}: the start needs {} entrant{} (0x0290CDFC){}", s_olFrom ?
++			"the Online path" : "the Smash button's path", sc, from, from == 0x02034B70 ? ": CharacterSelect1on1Scene" : from == 0x02040CFC ||
++			from == 0x02040D34 ? ": CharacterSelectInternetScene" : "", readable ? (sint32)memory_readU32(sc + 0x154) : -1, readable ?
++			(sint32)memory_readU32(sc + 0x158) : -1, rules ? "mode_2" : "mode_1", rules, solo, solo ? 1 : 2, solo ? "" : "s", s_f2PanelSlot >= 0 ?
++			fmt::format("; the placeholder in P{}", s_f2PanelSlot + 1) : std::string("; no placeholder"));
++	}
++
++	// at the probe's install, after 0153's: ENTRY=online with 0153's mark and the words as read
++	static void RbOlInstall()
++	{
++		s_olOn = s_olFrom = s_olBarHooked = s_olSmashSetup = false;
++		s_olPresses = s_olBacks = s_olMenus = s_olScenes = s_olSmashCss = s_olBars = s_olConfirms = s_olGos = 0;
++		s_olLastScene = 0;
++		if (!RbNetOn() || !RbNetGameKind() || s_olEntry != RB_OL_ONLINE)
++			return;
++		std::string bad;
++		if (s_ngGate != RB_NG_MARK)
++			bad = "0153's mark isn't placed (the set-up's / the select's entry hooks)";
++		else
++			RbNgWordsOk(s_olWords, std::size(s_olWords), bad);
++		for (const auto& [a, t] : { std::pair<uint32, const char*>{ RB_OL_NAME_NORMAL, "CharacterSelectNormalScene" },
++			{ RB_OL_NAME_1ON1, "CharacterSelect1on1Scene" }, { RB_OL_NAME_INTERNET, "CharacterSelectInternetScene" } })
++			if (!memory_isAddressRangeAccessible(a, (uint32)strlen(t) + 1) || memcmp(memory_base + a, t, strlen(t) + 1) != 0)
++				bad += fmt::format("{}0x{:08x} isn't \"{}\"", bad.empty() ? "" : "; ", a, t);
++		if (bad.empty())
++		{
++			const uint32 sites[] = { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU };
++			const uint32 words[] = { 0x38800009, 0x39200003, 0x3BFF0C8C, 0x7C0802A6 };
++			const char* names[] = { "olPress", "olBack", "olScene", "olMenu" };
++			const char* whats[] = { "the main menu's Online case (0157)", "the Smash sequence's end (0157)", "the select's name (0157)",
++				"the menu's init (0157)" };
++			size_t placed = 0;
++			while (placed < 4 && HookExact(sites[placed], words[placed], names[placed], whats[placed]))
++				placed++;
++			if (placed < 4)
++			{
++				for (size_t i = 0; i < placed; i++)
++					memory_writeU32(sites[i], words[i]);
++				bad = "a hook wasn't placed";
++			}
++		}
++		if (!bad.empty())
++		{
++			Log("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: NO REDIRECT ({}): the Online button is the game's own (it connects to Nintendo Network: "
++				"don't press it); netplay matches are set up through the Smash button, as F2", bad);
++			RbF2Notify("the Online button can't be used for netplay with this game (see the log): use the Smash button", 15000);
++			return;
++		}
++		s_olOn = true;
++		std::string bbad;
++		if (RbNgWordsOk(s_olBarWords, std::size(s_olBarWords), bbad))
++			s_olBarHooked = HookExact(RB_OL_BAR, 0x7C0802A6, "olBar", "the select's start (0157, logs)");
++		else
++			Log("[net] 0157: the select's start not logged (this exe's code isn't the one read: {})", bbad);
++		Log("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: the main menu's Online button starts the netplay flow: the key 3 at 0x0218ABDC (the Smash "
++			"sequence, menu mode 1, as the Smash button's), its select {} (0x02176FC0, CEMU_SMASH4_NET_CSS), its back the main menu (0x02C87D30), "
++			"the flag cleared there and at the menu's init (0x02189EEC); {} code words checked. Only matches set up on that path are netplay "
++			"matches; the Smash button and everything under it stay the game's own (no placeholder, no merge, no lobby, no session)",
++			RbOlSceneText(RbOlSceneName()), std::size(s_olWords));
++	}
++
+ 	// 0x02176C04: the match set-up's entry
+ 	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
+ 	{
+ 		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
+ 		hCPU->instructionPointer = RB_F2_ENTRY + 4;
++		if (RbOlLocal())
++		{
++			// 0157: the Smash button's set-up with ENTRY=online: a local match (nothing marked, sent, held or written)
++			if (!s_olSmashSetup)
++				Log("[net] 0157: the Smash button's match set-up (0x02176C04): a local match (netplay matches start from the Online button)");
++			s_olSmashSetup = true;
++			return;
++		}
+ 		RbNgOnSetup();                                // 0153: the next battle is a Smash match (a netplay one)
++		if (s_olFrom && !s_f2Rerun)
++		{
++			s_olConfirms++;
++			Log("[net] 0157: the {} confirmed (the set-up 0x02176C04, from 0x02176D90): this side's stage select next", RbOlSceneText(RbOlSceneName()));
++		}
+ 		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+ 			return;
+ 		if (s_f2Rerun)
+@@ -21604,6 +21869,8 @@ namespace Smash4Probe
+ 	{
+ 		hCPU->spr.LR = RB_F2_PRE + 4;                 // the displaced bl 0x03014584
+ 		hCPU->instructionPointer = RB_F2_PRE_CALL;
++		if (RbOlLocal())
++			return;                                   // 0157: the Smash button's path
+ 		if (s_f2Mode != RB_F2_PICK || s_f2StageMode != RB_F2_STAGE_EACH || !s_f2Link)
+ 			return;
+ 		const uint32 pi = hCPU->gpr[3], r1 = hCPU->gpr[1];
+@@ -21689,7 +21956,7 @@ namespace Smash4Probe
+ 	{
+ 		hCPU->spr.LR = RB_F2_RULES + 4;               // the displaced bl 0x030133FC
+ 		hCPU->instructionPointer = RB_F2_RULES_CALL;
+-		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
++		if (s_f2Mode == RB_F2_OFF || !s_f2Link || RbOlLocal())   // 0157: the Smash button's path
+ 			return;
+ 		if (s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH && !s_f2InRerun)
+ 		{
+@@ -21707,7 +21974,7 @@ namespace Smash4Probe
+ 		const uint32 d = hCPU->gpr[3];
+ 		hCPU->gpr[3] = d + 0x470;                     // the displaced addi r3, r3, 0x470
+ 		hCPU->instructionPointer = RB_F2_STAGE + 4;
+-		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
++		if (s_f2Mode == RB_F2_OFF || !s_f2Link || RbOlLocal())   // 0157: the Smash button's path
+ 			return;
+ 		if (!RbNgStageStepOk(hCPU->gpr[1]))
+ 			return;                                   // 0153: Training's / the online practice's stage step
+@@ -21962,6 +22229,8 @@ namespace Smash4Probe
+ 	{
+ 		hCPU->spr.LR = RB_F2_GO + 4;                  // the displaced bl 0x03014E28
+ 		hCPU->instructionPointer = RB_F2_GO_CALL;
++		if (RbOlLocal())
++			return;                                   // 0157: the Smash button's path
+ 		if (s_f2Rerun)
+ 		{
+ 			// back from the set-up's second run (0x02176C04 returned here)
+@@ -21971,6 +22240,9 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		s_f2ConfirmPass = false;                      // 0154
++		if (s_olFrom && s_olGos++ < 16)
++			Log("[net] 0157: the stage select done on the Online path (the stage step's call 0x{:08x}): the stages drawn and the set-up run again "
++				"next (0152)", RB_F2_GO);
+ 		if (s_f2Mode != RB_F2_PICK || s_f2StageMode != RB_F2_STAGE_EACH || !s_f2Link)
+ 			return;
+ 		if (!RbF2GoExchange())
+@@ -21995,6 +22267,15 @@ namespace Smash4Probe
+ 		hCPU->spr.LR = RB_F2_CSS + 4;                 // the displaced bl 0x02A4C6F0
+ 		hCPU->instructionPointer = RB_F2_CSS_CALL;
+ 		s_f2Rerun = s_f2InRerun = false;
++		if (RbOlLocal())
++		{
++			// 0157: the Smash button's select with ENTRY=online: the game's own (no placeholder, no lobby, nothing put back)
++			s_olSmashSetup = false;
++			if (s_olSmashCss++ < 4)
++				Log("[net] 0157: the Smash button's character select entered (0x0217750C): the game's own (local matches; netplay starts from the "
++					"Online button)");
++			return;
++		}
+ 		RbNgOnCss();                                  // 0153: a set-up before it is over
+ 		s_f2ConfirmPass = false;                      // 0154
+ 		s_f2PreSkipped = 0;
+@@ -22013,6 +22294,8 @@ namespace Smash4Probe
+ 	{
+ 		hCPU->spr.LR = RB_F2_CTL_HOOK + 4;            // the displaced bl 0x030B6B74
+ 		hCPU->instructionPointer = RB_F2_CTL_CALL;
++		if (RbOlLocal())
++			return;                                   // 0157: the Smash button's path
+ 		const uint32 cfg = hCPU->gpr[3], slot = hCPU->gpr[4], r1 = hCPU->gpr[1], from = hCPU->gpr[5];
+ 		if (!s_f2CtlArmed || slot >= 8 || !s_f2Ctl[slot].on)
+ 			return;
+@@ -22159,10 +22442,10 @@ namespace Smash4Probe
+ 				s_f2CtlHooked = HookExact(RB_F2_CTL_HOOK, 0x4BFFD3D5, "f2Ctl", "the controls' install");
+ 		}
+ 		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
+-		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\nmem2={}\nstage={}\n",
++		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\nmem2={}\nstage={}\nentry={}\n",
+ 			Smash4Net::MatchLink::VERSION, host ? "host" : "join", s_f2Mode == RB_F2_PICK ? "pick" : "copy", s_netHelloPatches, s_f2StageKinds,
+ 			s_f2Hooked ? "on" : "off", s_f2CtlHooked ? "on" : "off", Mem2Text(), s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH ? "each" :
+-			"host");   // 0152: stage (both sides the same)  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
++			"host", s_olEntry == RB_OL_ONLINE ? "online" : "smash");   // 0157: entry (both sides the same)   // 0152: stage (both sides the same)  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
+ 		if (!s_f2Hooked)
+ 			return;
+ 		// the match link: the battle's port + 2; the guest's peer the host's address at its port + 2
+@@ -22596,6 +22879,7 @@ namespace Smash4Probe
+ 		s_netCfg = Smash4Net::Config();
+ 		s_cdOn = s_cdRbFromDefault = false;           // 0145
+ 		s_f2Mode = RB_F2_OFF;                         // 0148
++		s_olEntry = RB_OL_SMASH;                      // 0157
+ 		const char* m = Setting("CEMU_SMASH4_NET");
+ 		if (!m || !*m || IEq(m, "0") || IEq(m, "off"))
+ 			return;
+@@ -22772,15 +23056,40 @@ namespace Smash4Probe
+ 			// 0155: CEMU_SMASH4_NET_OTHER_PANEL=cpu (the F2 bats: the other player's place a CPU panel showing its latest pick) / plain (the
+ 			// default fighter always) / off (the default: none, two humans join as before); CEMU_SMASH4_NET_VIRTUAL_PAD=auto (the default:
+ 			// Cemu's Controller 2 made with no device when the stand-in's channel has none) / off
+-			s_f2PanelMode = RB_F2_PANEL_OFF;
++			// 0157: CEMU_SMASH4_NET_ENTRY=online (the F3 bats: the main menu's Online button starts the netplay flow, the Smash button stays
++			// local) / smash (the default: F2's, the Smash button's matches are netplay ones); CEMU_SMASH4_NET_CSS=1on1 (the default) /
++			// internet / normal: the Online path's character select
++			s_olEntry = RB_OL_SMASH;
++			if (const char* en = Setting("CEMU_SMASH4_NET_ENTRY"); en && *en)
++			{
++				if (IEq(en, "online"))
++					s_olEntry = RB_OL_ONLINE;
++				else if (!IEq(en, "smash"))
++					Log("[net] CEMU_SMASH4_NET_ENTRY={}: not online or smash; smash", en);
++			}
++			s_olCss = RB_OL_CSS_1ON1;
++			if (const char* cs = Setting("CEMU_SMASH4_NET_CSS"); cs && *cs)
++			{
++				if (IEq(cs, "internet"))
++					s_olCss = RB_OL_CSS_INTERNET;
++				else if (IEq(cs, "normal"))
++					s_olCss = RB_OL_CSS_NORMAL;
++				else if (!IEq(cs, "1on1"))
++					Log("[net] CEMU_SMASH4_NET_CSS={}: not 1on1, internet or normal; 1on1", cs);
++			}
++			// 0157: with ENTRY=online the placeholder is on by default: the select's start needs two entrants (0x0290CDFC: D +0x6BC, 0 from the
++			// D init at MeleeLocal's start 0x02176908; the 1on1 scene doesn't write it), one human per PC
++			s_f2PanelMode = s_olEntry == RB_OL_ONLINE ? RB_F2_PANEL_CPU : RB_F2_PANEL_OFF;
+ 			if (const char* op = Setting("CEMU_SMASH4_NET_OTHER_PANEL"); op && *op)
+ 			{
+ 				if (IEq(op, "cpu"))
+ 					s_f2PanelMode = RB_F2_PANEL_CPU;
+ 				else if (IEq(op, "plain"))
+ 					s_f2PanelMode = RB_F2_PANEL_PLAIN;
+-				else if (!IEq(op, "off") && !IEq(op, "0"))
+-					Log("[net] CEMU_SMASH4_NET_OTHER_PANEL={}: not cpu, plain or off; off", op);
++				else if (IEq(op, "off") || IEq(op, "0"))
++					s_f2PanelMode = RB_F2_PANEL_OFF;
++				else
++					Log("[net] CEMU_SMASH4_NET_OTHER_PANEL={}: not cpu, plain or off; {}", op, s_f2PanelMode == RB_F2_PANEL_CPU ? "cpu (ENTRY=online)" : "off");
+ 			}
+ 			s_vpadOn = true;
+ 			if (const char* vp = Setting("CEMU_SMASH4_NET_VIRTUAL_PAD"); vp && *vp)
+@@ -24418,6 +24727,7 @@ namespace Smash4Probe
+ 		RbRresInstall();                              // 0147
+ 		RbF2Install();                                // 0148: the host's match copied to the guest
+ 		RbNgInstall();                                // 0153: only the Smash mode's matches are netplay matches
++		RbOlInstall();                                // 0157: the Online button enters netplay (CEMU_SMASH4_NET_ENTRY=online)
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+@@ -25294,6 +25604,11 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "f2Go", HLE_F2Go);           // 0152
+ 		osLib_addFunction("smash4probe", "f2Pre", HLE_F2Pre);         // 0154
+ 		osLib_addFunction("smash4probe", "f2Css", HLE_F2Css);
++		osLib_addFunction("smash4probe", "olPress", HLE_OlPress);     // 0157
++		osLib_addFunction("smash4probe", "olBack", HLE_OlBack);
++		osLib_addFunction("smash4probe", "olScene", HLE_OlScene);
++		osLib_addFunction("smash4probe", "olMenu", HLE_OlMenu);
++		osLib_addFunction("smash4probe", "olBar", HLE_OlBar);
+ 	}
+ 
+ 	static void InstallDeterminism()

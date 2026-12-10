@@ -2837,6 +2837,77 @@ Next: 0157 (the Online button leads to the netplay flow with the 1on1 select; th
 Later the same day, on the same kit, the user ran a one-PC dry run with two modpack fighters, **Cementoss and Sephiroth on Smashville**
 (the moving platform): "No desync or lag" (no logs sent).
 
+## Run 98: the 1on1 select (probe)
+
+Patches 0157 and 0158 (`cemu/README.md`, "0157" and "0158"; the build: the push's Actions run). New bats: **`F3_host.bat` /
+`F3_join.bat`** (the F2 bats' settings plus `CEMU_SMASH4_NET_ENTRY=online`, `CEMU_SMASH4_NET_CSS=1on1`,
+`CEMU_SMASH4_NET_SUDDEN_DEATH=session`, `CEMU_SMASH4_NET_SD_FROM=60`; logs `F3H_` / `F3J_`). The F2 bats are unchanged (their matches
+still start from the Smash button). What changed:
+- **The Online button enters netplay (0157).** On the main menu, **Online** skips the Nintendo Network prompt, the login and the Online
+  menu: it runs the Smash button's own sequence (menu mode 1, MeleeLocal's own rules build) with the **1on1 character select**
+  (CharacterSelect1on1Scene) in place of the Normal one, then each side's stage select, the draw and the match. Back out of that select
+  goes to the **main menu**. Only matches started this way are netplay matches.
+- **The Smash button stays the game's own, local**, with the F3 bats too: its select, CPUs, rules and battles as in a plain Cemu (no CPU
+  placeholder, no lobby, no hello).
+- **Sudden Death over netplay (0158).** A tie (Time, or Stock with a time limit; whatever the game sends to Sudden Death) used to end the
+  netplay session with the timer, and then nobody could move. Now, when the game enters Sudden Death (the battle sequence's state 3,
+  0x02FB8C30), a new netplay session starts for it: no countdown filler, lockstep for its first 60 frames, then rollbacks as in the match,
+  to Sudden Death's own game set; then the results as after any match.
+
+**The one-PC dry run** (as run 97: one controller each, Controller 2 Disabled in both Cemus; the host's Cemu folder and a second one
+with a `portable` folder for the guest):
+1. `F3_host.bat`. Start Smash 4. **First check the Smash button stays local:** Smash -> the usual select with P2 empty (no CPU panel,
+   no "Netplay:" message at the top); back out to the main menu.
+2. On the main menu press **Online**. Expected: no "Connect to Nintendo Network?" prompt; the note "Online: the netplay match's select
+   (back out of it to return to the main menu)"; the **1on1 select** with P2 a CPU panel (Mario until the guest picks). Note what the
+   screen shows: the panels, the title, a countdown ("Left: N") or not, the top bar (rules: it should read the rules you set in Smash).
+3. **Back out once** (B): expected the main menu (not the Smash page). Press Online again.
+4. `F3_join.bat` (`127.0.0.1`): Online on the main menu too, join with the keyboard, pick Mario. The host: DK.
+5. Start on each; each picks a stage. The match: DK "HOST" vs Mario "GUEST", no CPU.
+6. **Sudden Death, Time:** the 1on1 select has no rules button (its top bar is display only, `docs/room-design.md` 1.10), so the host
+   sets the rules in **Smash** first (the Normal select's rules: **Time, 1 minute**), backs out to the main menu, then Online (does the
+   match use them? MeleeLocal builds the rules from what the menu holds: tell me if not). Don't hit each other (or take one KO
+   each): the timer ends tied -> Sudden Death. Expected: both players move at 300 %, the picture on both PCs the same; the first KO
+   ends it; the results.
+7. **Sudden Death, timed Stock:** the host sets **Stock, 2 stocks, time limit 1 minute** the same way (Smash, rules, back, Online).
+   Let the timer run out with the same stocks (no KO): Sudden Death as in 6.
+8. If you can, a **simultaneous last KO** (both on the last stock, both blasted at once): does the game give Sudden Death? (Either way
+   0158 follows the game.)
+9. Results (A for your own player), back to the select, then back out: the main menu. Close Cemu; send both zips.
+
+**What to look for in the logs:**
+- At boot: `[net] 0157: CEMU_SMASH4_NET_ENTRY=online: the main menu's Online button starts the netplay flow: the key 3 at 0x0218ABDC
+  ...` (not `NO REDIRECT`), and `[net] 0158: Sudden Death (the battle sequence's state 3, 0x02FB8C30) gets a netplay session of its own
+  ...` (not `NO Sudden Death session`).
+- Smash (step 1): `[net] 0157: the Smash button's character select entered (0x0217750C): the game's own ...`; any battle there:
+  `[net] 0153: ... isn't a netplay match: played locally ... (0157: ... netplay matches start from the Online button)`.
+- Online (step 2): `[net] 0157: the main menu's Online button (0x0218ABDC): the key 3 posted ...`, `[net] 0157: the select's name
+  (0x02176FAC ...): CharacterSelect1on1Scene (0x10020f54 ...`, `[net] 0157: the select's start (the Online path at 0x..., from
+  0x02034b70: CharacterSelect1on1Scene): local panels +0x154 N, places +0x158 M; the top bar mode_1 (D +0x458 0 ...); D +0x6BC 0: the
+  start needs 2 entrants (0x0290CDFC); the placeholder in P2` (the scene's +0x154 / +0x158: tell me the numbers), then 0156's CPU panel
+  lines as in run 97.
+- The back (step 3): `[net] 0157: back out of the CharacterSelect1on1Scene (the sequence's end, 0x02C87D30): the main menu ...`.
+- The confirm and stage select: `[net] 0157: the CharacterSelect1on1Scene confirmed (the set-up 0x02176C04, from 0x02176D90): this side's
+  stage select next`, `[net] 0157: the stage select done on the Online path ...`, 0152's draw lines, `[net] 0153: ... a netplay match`.
+- Sudden Death: `[net] 0158: Sudden Death (0x02FB8C30, the sequence 0x..., session 1 frame F; ...): the match's netplay session ended at
+  its end; a new one for Sudden Death ...`, `[det] 0158: armed for Sudden Death ...`, `[net] 0158: Sudden Death's session: no free
+  countdown ..., rollbacks from its frame 60 ...`, the new session's hello, `[det] 0158: Sudden Death's session frame F: the game-set
+  byte (FighterManager +0xA8) clear ...` (if instead `WARNING: ... has been set since the timed match`, Sudden Death won't end the
+  session by itself: tell me), then `ended at battle frame ... with no desync: the match ended` a second time. The recording of Sudden
+  Death: `smash4_net_replay_sudden_death.bin` (if recording).
+
+**Debugger checks:**
+- The Online press: a breakpoint at `0x0218ABDC`: after it r4 = 3 (0157's hook). The select's name: at `0x02176FC4`, r31 =
+  `0x10020F54` (1on1).
+- The back: at `0x02C87D34`, r9 = 2 (main menu) on the Online path, 3 on the Smash button's.
+- The select's start check `0x0290CDFC`: D +0x6BC is `0x1048C488` (0: two entrants needed).
+- Sudden Death: a breakpoint at `0x02FB8C30` (state 3's enter); after `0x02FB876C` SETTINGS +0x14 has bit `0x00100000`; the game-set
+  byte is `[0x102F7024] + 0xA8`.
+
+**If it misbehaves:** the 1on1 select doesn't run right -> `CEMU_SMASH4_NET_CSS=normal` in both F3 bats (the Online button then opens
+the Normal select, still the netplay flow); or `internet`. Sudden Death desyncs or hangs -> `CEMU_SMASH4_NET_SUDDEN_DEATH=off` (each PC
+plays it alone, as before), or `CEMU_SMASH4_NET_SD_FROM=0` / a larger value. The F2 bats are run 97's flow.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

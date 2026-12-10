@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0156 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0158 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6424,7 +6424,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0156" && build.size() >= 20);
+	CHECK(patches == "0101-0158" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6438,7 +6438,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0156, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0158, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8909,7 +8909,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0156, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0158, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8922,7 +8922,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0156\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0158\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12069,7 +12069,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0156\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0158\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12792,7 +12792,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0156\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0158\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13111,7 +13111,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0156\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0158\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13205,6 +13205,557 @@ static void TestCpuPanel0156()
 	s_netCfg = cfg0;
 	printf("0156: the placeholder in the Smash menu's select (mode 0x1, run 96) with the game's own CPU path's fields, shown by the scene's "
 		"panel update (D +0x1E against the type shown), put back once when the select's start clears it, kept in 0x31 / 0x32, none on another exe\n");
+}
+
+// 0157: the Online button enters netplay (CEMU_SMASH4_NET_ENTRY=online); the Smash button and everything under it stay the game's own. The
+// game's code words the redirect reads (both exes the same) and the three select names
+static void OlCode()
+{
+	NgCode();
+	for (const RbF2Word& w : s_olWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_olBarWords)
+		memory_writeU32(w.a, w.w);
+	for (const auto& [a, t] : { std::pair<uint32, const char*>{ RB_OL_NAME_NORMAL, "CharacterSelectNormalScene" },
+		{ RB_OL_NAME_1ON1, "CharacterSelect1on1Scene" }, { RB_OL_NAME_INTERNET, "CharacterSelectInternetScene" } })
+		memcpy(memory_base + a, t, strlen(t) + 1);
+}
+// 0x02176FAC from state 1's entry: "lis r31, 0x1002" then the hooked addi; the name it gives
+static uint32 OlSceneName(PPCInterpreter_t& cpu)
+{
+	cpu.gpr[31] = RB_OL_NAME_PAGE;
+	cpu.spr.LR = 0x0217753C;
+	HLE_OlScene(&cpu);
+	CHECK(cpu.instructionPointer == RB_OL_SCENE + 4);
+	return cpu.gpr[31];
+}
+static void OlInstall()
+{
+	OlCode();
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	RbF2Install();
+	RbNgInstall();
+	RbOlInstall();
+}
+
+static void TestOnline0157()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode;
+	const bool detOn0 = s_detOn, sess0 = s_session;
+	PPCInterpreter_t cpu{};
+	const std::string logPath = ActiveSettings::GetUserDataPath("smash4_test_0157.log").string();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	CtlGame();
+	// 1. the settings: the F3 bats' ENTRY=online (the placeholder on by default with it), CSS 1on1 by default / internet / normal; the F2 bats'
+	// (no ENTRY): smash, the placeholder off by default (the F2 bats set OTHER_PANEL=cpu)
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	setenv("CEMU_SMASH4_NET_MATCH", "pick", 1);
+	setenv("CEMU_SMASH4_NET_STAGE", "each", 1);
+	unsetenv("CEMU_SMASH4_NET_OTHER_PANEL");
+	unsetenv("CEMU_SMASH4_NET_CSS");
+	setenv("CEMU_SMASH4_NET_ENTRY", "online", 1);
+	RbNetReadSettings();
+	CHECK(s_olEntry == RB_OL_ONLINE && s_olCss == RB_OL_CSS_1ON1 && s_f2PanelMode == RB_F2_PANEL_CPU && s_f2Mode == RB_F2_PICK);
+	setenv("CEMU_SMASH4_NET_OTHER_PANEL", "off", 1);  // overridable
+	setenv("CEMU_SMASH4_NET_CSS", "internet", 1);
+	RbNetReadSettings();
+	CHECK(s_f2PanelMode == RB_F2_PANEL_OFF && s_olCss == RB_OL_CSS_INTERNET);
+	setenv("CEMU_SMASH4_NET_OTHER_PANEL", "bogus", 1);
+	setenv("CEMU_SMASH4_NET_CSS", "normal", 1);
+	RbNetReadSettings();
+	CHECK(s_f2PanelMode == RB_F2_PANEL_CPU && s_olCss == RB_OL_CSS_NORMAL);
+	setenv("CEMU_SMASH4_NET_CSS", "bogus", 1);
+	setenv("CEMU_SMASH4_NET_ENTRY", "bogus", 1);
+	RbNetReadSettings();
+	CHECK(s_olEntry == RB_OL_SMASH && s_olCss == RB_OL_CSS_1ON1 && s_f2PanelMode == RB_F2_PANEL_OFF);
+	unsetenv("CEMU_SMASH4_NET_ENTRY");
+	unsetenv("CEMU_SMASH4_NET_CSS");
+	unsetenv("CEMU_SMASH4_NET_OTHER_PANEL");
+	RbNetReadSettings();
+	CHECK(s_olEntry == RB_OL_SMASH && s_f2PanelMode == RB_F2_PANEL_OFF);
+	setenv("CEMU_SMASH4_NET", "off", 1);
+	setenv("CEMU_SMASH4_NET_ENTRY", "online", 1);
+	RbNetReadSettings();
+	CHECK(s_olEntry == RB_OL_SMASH);                  // netplay off: the Online button is the game's
+	unsetenv("CEMU_SMASH4_NET_ENTRY");
+	unsetenv("CEMU_SMASH4_NET");
+	unsetenv("CEMU_SMASH4_NET_MATCH");
+	unsetenv("CEMU_SMASH4_NET_STAGE");
+
+	// 2. ENTRY=smash (the F2 bats): nothing placed, the sites the game's
+	s_rbMode = RB_NET;
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.localPort = 47520;
+	s_netCfg.peer = "any";
+	s_f2Mode = RB_F2_PICK;
+	s_f2StageMode = RB_F2_STAGE_EACH;
+	s_f2PanelMode = RB_F2_PANEL_CPU;
+	s_olEntry = RB_OL_SMASH;
+	OlInstall();
+	CHECK(s_f2Hooked && s_ngGate == RB_NG_MARK && !s_olOn && s_f2Hello.find("\nentry=smash\n") != std::string::npos);
+	for (const RbF2Word& w : s_olWords)
+		CHECK(memory_readU32(w.a) == w.w);
+	CHECK(memory_readU32(RB_OL_BAR) == 0x7C0802A6);
+	CHECK(OlSceneName(cpu) == RB_OL_NAME_NORMAL);      // (the hook's handler, were it placed: the Smash button's name)
+
+	// 3. ENTRY=online: the four hooks and the log hook placed, the hello says so
+	s_olEntry = RB_OL_ONLINE;
+	s_olCss = RB_OL_CSS_1ON1;
+	OlInstall();
+	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
+		s_f2Hello.find("patches=0101-0158\n") != std::string::npos);
+	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR })
+		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0)
+	CHECK(logText().find("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: the main menu's Online button starts the netplay flow") != std::string::npos);
+	F2DrySide(0x21, 0x04, 0, 0x15, 1, 0x1C, 0x0F, 5, "HOST");
+	for (uint32 i = 0; i < 8 * RB_PLAYERINFO_STRIDE; i++)
+		memory_base[RB_PLAYERINFO + i] = (uint8)(i * 7 + 3);
+	s_detOn = true;
+	s_session = s_detArmed = false;
+
+	// 4. the Smash button's path (the main menu's Smash, the Smash page's result 3: the key 3 posted by the game itself): the select is the
+	// game's CharacterSelectNormalScene, no placeholder, no lobby, the set-up not marked, nothing written; its battle local; its back the Smash
+	// page (the root's state 3)
+	{
+		F2PanelSelect(0x1);
+		const std::vector<uint8> menu = NgMenuState();
+		const uint32 lobby0 = s_f2LobbyTicks, panels0 = s_f2Panels, seq0 = s_f2LobbySeq;
+		g_notes.clear();
+		CHECK(OlSceneName(cpu) == RB_OL_NAME_NORMAL && s_olLastScene == RB_OL_NAME_NORMAL);
+		HLE_F2Css(&cpu);
+		CHECK(cpu.instructionPointer == RB_F2_CSS_CALL && cpu.spr.LR == RB_F2_CSS + 4);
+		CHECK(!s_f2InCss && s_f2PanelSlot == -1 && s_f2Panels == panels0 && s_f2LobbySeq == seq0);
+		F2Ticks(60);
+		CHECK(s_f2LobbyTicks == lobby0 && s_f2LobbySeq == seq0);
+		cpu.spr.LR = 0x02176D94;
+		HLE_F2Entry(&cpu);
+		CHECK(cpu.instructionPointer == RB_F2_ENTRY + 4 && cpu.gpr[0] == 0x02176D94 && !s_ngMark && s_olSmashSetup);
+		HLE_F2Rules(&cpu);
+		CHECK(cpu.instructionPointer == RB_F2_RULES_CALL);
+		cpu.gpr[3] = RB_F2_D;
+		HLE_F2Stage(&cpu);
+		CHECK(cpu.gpr[3] == RB_F2_D + 0x470 && cpu.instructionPointer == RB_F2_STAGE + 4);
+		HLE_F2Go(&cpu);
+		CHECK(cpu.instructionPointer == RB_F2_GO_CALL && !s_f2Rerun);
+		CHECK(NgMenuState() == menu);
+		CHECK(!NgBattle(cpu, 0) && s_ngLastLocal && !s_session && !s_net.Active());
+		CHECK(logText().find("set up through the Smash button (0157: CEMU_SMASH4_NET_ENTRY=online: netplay matches start from the Online button)") !=
+			std::string::npos);
+		CHECK(!g_notes.empty() && g_notes.back() == "Netplay: A Smash-mode battle is played locally (netplay matches start from the Online button)");
+		cpu.gpr[9] = 0x77;
+		HLE_OlBack(&cpu);
+		CHECK(cpu.gpr[9] == 3 && cpu.instructionPointer == RB_OL_BACK + 4 && s_olBacks == 0);
+	}
+
+	// 5. the Online button: the key 3 instead of 9 (the Smash sequence: the root's state 0x23, menu mode 1, MeleeLocalSequenceScene), the
+	// flag set; the select named CharacterSelect1on1Scene (every lookup of the sequence: state 1's entry, state 9's preload)
+	cpu.gpr[4] = 0x55;
+	HLE_OlPress(&cpu);
+	CHECK(cpu.gpr[4] == 3 && cpu.instructionPointer == RB_OL_PRESS + 4 && s_olFrom && s_olPresses == 1);
+	CHECK(OlSceneName(cpu) == RB_OL_NAME_1ON1);
+	cpu.gpr[31] = RB_OL_NAME_PAGE;
+	cpu.spr.LR = 0x021776B4;                          // state 9's preload
+	HLE_OlScene(&cpu);
+	CHECK(cpu.gpr[31] == RB_OL_NAME_1ON1 && memcmp(memory_base + cpu.gpr[31], "CharacterSelect1on1Scene", 25) == 0);
+	s_olCss = RB_OL_CSS_INTERNET;
+	CHECK(OlSceneName(cpu) == RB_OL_NAME_INTERNET);
+	s_olCss = RB_OL_CSS_NORMAL;
+	CHECK(OlSceneName(cpu) == RB_OL_NAME_NORMAL);
+	s_olCss = RB_OL_CSS_1ON1;
+	CHECK(logText().find("[net] 0157: the select's name (0x02176FAC from 0x02177538: state 1's entry): CharacterSelect1on1Scene") != std::string::npos);
+	// the select entered: the placeholder (two entrants needed: D +0x6BC 0), the lobby; its start logged (the top bar from D +0x458)
+	F2PanelSelect(0x1);
+	HLE_F2Css(&cpu);
+	CHECK(s_f2InCss && s_f2PanelSlot == 1 && memory_base[RB_F2_D + 0x80 + 0x1E] == 0);
+	CHECK(logText().find("(the Smash sequence's select: CharacterSelect1on1Scene)") != std::string::npos);
+	{
+		const uint32 sc = 0x10650000;
+		memory_writeU32(sc + 0x154, 1);
+		memory_writeU32(sc + 0x158, 2);
+		memory_base[RB_F2_D + 0x458] = 0;
+		memory_base[RB_F2_D + 0x6BC] = 0;
+		cpu.gpr[3] = sc;
+		cpu.spr.LR = 0x02034B74;
+		HLE_OlBar(&cpu);
+		CHECK(cpu.gpr[0] == 0x02034B74 && cpu.instructionPointer == RB_OL_BAR + 4);
+		CHECK(logText().find("[net] 0157: the select's start (the Online path at 0x10650000, from 0x02034b70: CharacterSelect1on1Scene): local panels "
+			"+0x154 1, places +0x158 2; the top bar mode_1 (D +0x458 0") != std::string::npos);
+		CHECK(logText().find("D +0x6BC 0: the start needs 2 entrants (0x0290CDFC); the placeholder in P2") != std::string::npos);
+		memory_base[RB_F2_D + 0x458] = 1;
+		HLE_OlBar(&cpu);
+		CHECK(logText().find("the top bar mode_2 (D +0x458 1") != std::string::npos);
+		memory_base[RB_F2_D + 0x458] = 0;
+	}
+	// the confirm: marked; its battle a netplay match
+	cpu.spr.LR = 0x02176D94;
+	HLE_F2Entry(&cpu);
+	CHECK(s_ngMark && s_olConfirms == 1 && logText().find("[net] 0157: the CharacterSelect1on1Scene confirmed") != std::string::npos);
+	CHECK(NgBattle(cpu, 0) && !s_ngLastLocal);
+	s_detArmed = false;
+	// after the results: back in the select (still the Online path: the same name, the placeholder again)
+	HLE_F2Css(&cpu);
+	CHECK(s_olFrom && s_f2InCss && OlSceneName(cpu) == RB_OL_NAME_1ON1);
+	// 6. back out of the 1on1 select: the sequence's end gives the main menu (state 2), the flag cleared, out of the lobby; the next Smash
+	// button's battle local again
+	cpu.gpr[9] = 0x77;
+	HLE_OlBack(&cpu);
+	CHECK(cpu.gpr[9] == 2 && !s_olFrom && !s_f2InCss && !s_ngMark && s_olBacks == 1);
+	CHECK(s_f2LobbySent.size() == RB_F2_L_SIZE && s_f2LobbySent[1] == RB_F2_L_NONE);
+	CHECK(logText().find("[net] 0157: back out of the CharacterSelect1on1Scene (the sequence's end, 0x02C87D30): the main menu") != std::string::npos);
+	cpu.spr.LR = 0x0218A000;
+	HLE_OlMenu(&cpu);
+	CHECK(cpu.gpr[0] == 0x0218A000 && cpu.instructionPointer == RB_OL_MENU + 4 && !s_olFrom);
+	CHECK(OlSceneName(cpu) == RB_OL_NAME_NORMAL);
+	cpu.spr.LR = 0x02176D94;
+	HLE_F2Css(&cpu);
+	HLE_F2Entry(&cpu);
+	CHECK(!s_ngMark && !NgBattle(cpu, 5) && s_ngLastLocal);
+	// 7. the menu made with the flag set (a title return out of the sequence): cleared there
+	HLE_OlPress(&cpu);
+	CHECK(s_olFrom);
+	HLE_OlMenu(&cpu);
+	CHECK(!s_olFrom && s_olMenus == 2);
+	cpu.gpr[9] = 0x77;
+	HLE_OlBack(&cpu);
+	CHECK(cpu.gpr[9] == 3);
+
+	// 8. the fallbacks: a word not as read (another exe), a name not there, or 0153's mark not placed: no redirect (logged), the words left as
+	// the game has them, the Smash button's matches netplay ones as F2's
+	for (int k = 0; k < 3; k++)
+	{
+		OlCode();
+		if (k == 0)
+			memory_writeU32(0x0218ABE4, 0x48000001);
+		else if (k == 1)
+			memory_base[RB_OL_NAME_1ON1 + 3] = 'x';
+		else
+			memory_writeU32(0x02176D90, 0x48000001);  // 0153: the set-up's call elsewhere (its gate the battle mode alone)
+		const uint32 back = memory_readU32(RB_OL_BACK), sc = memory_readU32(RB_OL_SCENE);
+		if (s_f2Link)
+		{
+			s_f2Link->Close();
+			delete s_f2Link;
+			s_f2Link = nullptr;
+		}
+		RbF2Install();
+		RbNgInstall();
+		g_notes.clear();
+		RbOlInstall();
+		CHECK(!s_olOn && memory_readU32(RB_OL_PRESS) == 0x38800009 && memory_readU32(RB_OL_BACK) == back && memory_readU32(RB_OL_SCENE) == sc &&
+			memory_readU32(RB_OL_MENU) == 0x7C0802A6);
+		CHECK(!g_notes.empty() && g_notes.back().find("the Online button can't be used for netplay") != std::string::npos);
+	}
+	CHECK(logText().find("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: NO REDIRECT (0x0218abe4 is 0x48000001") != std::string::npos);
+	CHECK(logText().find("NO REDIRECT (0x10020f54 isn't \"CharacterSelect1on1Scene\")") != std::string::npos);
+	CHECK(logText().find("NO REDIRECT (0153's mark isn't placed") != std::string::npos);
+	{
+		// no redirect: F2 on the Smash button as before (the placeholder in its select)
+		OlCode();
+		OlInstall();
+		CHECK(s_olOn);
+		s_olOn = false;
+		F2PanelSelect(0x1);
+		HLE_F2Css(&cpu);
+		CHECK(s_f2InCss && s_f2PanelSlot == 1);
+		HLE_F2Entry(&cpu);
+		CHECK(s_ngMark);
+		HLE_F2Css(&cpu);
+		s_olOn = true;
+	}
+
+	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
+	{
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0158\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0158\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
+		g.replace(g.find("entry=online"), 12, "entry=smash");
+		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
+	}
+
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	s_olOn = s_olFrom = false;
+	s_olEntry = RB_OL_SMASH;
+	s_f2Mode = RB_F2_OFF;
+	s_f2StageMode = RB_F2_STAGE_HOST;
+	s_f2PanelMode = RB_F2_PANEL_OFF;
+	s_f2Hooked = false;
+	s_ngGate = RB_NG_NONE;
+	s_ngMark = false;
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_detOn = detOn0;
+	s_session = sess0;
+	s_detArmed = false;
+	s_log.close();
+	std::remove(logPath.c_str());
+	printf("0157: the Online button (CEMU_SMASH4_NET_ENTRY=online): the key 3 for its 9, the select CharacterSelect1on1Scene (internet / normal), "
+		"back to the main menu (state 2), only its matches netplay ones; the Smash button's path the game's (no placeholder, lobby, mark or "
+		"writes; its back the Smash page); the fallbacks (a word, a name, 0153's mark); the hellos' entry compared\n");
+}
+
+// 0158: Sudden Death played with rollback. The game's code words the hook reads (both exes the same)
+static void SdCode()
+{
+	for (const RbF2Word& w : s_sdWords)
+		memory_writeU32(w.a, w.w);
+}
+// a tie and its Sudden Death, on both sides (two processes over loopback): the timed match's session to its end (the game set), the
+// state 3 enter (0x02FB8C30) on the TIME! frames after it, the frame's end (the det session ended, the next armed), Sudden Death's
+// session from the next logic step (the store and the model as the session's start makes them) to its own game set. rule: the rules
+// toggle (D +0x458: 0 Time, 1 Stock) and the SETTINGS word the match had (the hook doesn't read them: logged)
+static void SdTie(GameSide g[2], uint8 rule, uint64 N1, uint64 N2)
+{
+	using Smash4Net::Kind;
+	ForkSides([&](bool host) {
+		const Kind kind = host ? Kind::Host : Kind::Join;
+		PPCInterpreter_t c{};
+		const uint32 rres0 = s_rresArms, restarts0 = s_sdRestarts;
+		GameSetup(kind, N1, Smash4Net::SimLink(), "");
+		s_sdMode = RB_SD_SESSION;
+		s_sdFrom = 30;
+		RbSdBattleSeed();
+		SdCode();
+		memory_base[RB_F2_D + 0x458] = rule;
+		memory_writeU32(RB_F2_SETTINGS + 0x14, 0x00000000u | (rule ? 0x00000001u : 0));
+		s_f2CtlArmed = true;                          // 0150: the match's exchanged controls (P2's)
+		s_f2Ctl[1] = RbF2Ctl();
+		s_f2Ctl[1].on = true;
+		GameRun(c, 1, N1, 1);
+		std::string x = fmt::format("K m1Started {}\nK m1Desyncs {}\n", s_net.Started() ? 1 : 0, s_netSt.desyncs);
+		s_matchOver = true;                           // the time-up's game set (MatchOverAt), final
+		RbNetEnd("the match ended");
+		x += fmt::format("K afterMatch {}\nK ctlAfterEnd {}\nK m1Over {}\n", s_sdAfterMatch ? 1 : 0, s_f2CtlArmed ? 1 : 0, s_netGameOver ? 1 : 0);
+		c.gpr[3] = 0x10700000;                        // the battle sequence
+		c.spr.LR = 0x02FB9000;
+		HLE_SdEnter(&c);
+		x += fmt::format("K enterIp {}\nK pending {}\n", c.instructionPointer == RB_SD_ENTER + 4 && c.gpr[0] == 0x02FB9000 ? 1 : 0, s_sdPending ? 1 : 0);
+		const bool rs = RbSdAtFrameEnd();
+		x += fmt::format("K restarted {}\nK armed {}\nK detSession {}\nK matchOverAfter {}\nK sdNext {}\n", rs ? 1 : 0, s_detArmed ? 1 : 0,
+			s_session ? 1 : 0, s_matchOver ? 1 : 0, s_sdNext ? 1 : 0);
+		// Det_StartSession at the next logic step: RbSdSessionStart, RbNetBattleStart (GameSetup's), the store from the session's start
+		s_detArmed = false;
+		GameSetup(kind, N2, Smash4Net::SimLink(), "");
+		RbSdSessionStart();
+		x += fmt::format("K sdSession {}\nK rbFrom {}\nK cdOn {}\nK ctlArmed {}\n", s_sdSession ? 1 : 0, s_rbFrom, s_cdOn ? 1 : 0,
+			s_f2CtlArmed && s_f2Ctl[1].on ? 1 : 0);
+		GameRun(c, 1, N2, 1);
+		s_matchOver = true;                           // Sudden Death's own game set
+		RbNetEnd("the match ended");
+		x += fmt::format("K rresArms {}\nK sdRestarts {}\n", s_rresArms - rres0, s_sdRestarts - restarts0);
+		RbSdBattleSeed();
+		s_f2CtlArmed = false;
+		s_f2Ctl[1] = RbF2Ctl();
+		g_gameSideExtra = x;
+	}, g);
+	g_gameSideExtra.clear();
+}
+
+static void TestSuddenDeath0158()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode;
+	const bool detOn0 = s_detOn, sess0 = s_session;
+	const uint32 rbFrom0 = s_rbFrom;
+	const bool cdOn0 = s_cdOn;
+	PPCInterpreter_t cpu{};
+	const std::string logPath = ActiveSettings::GetUserDataPath("smash4_test_0158.log").string();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	// 1. the settings: a session of its own by default (window from 60); off; SD_FROM
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	unsetenv("CEMU_SMASH4_NET_SUDDEN_DEATH");
+	unsetenv("CEMU_SMASH4_NET_SD_FROM");
+	RbNetReadSettings();
+	CHECK(s_sdMode == RB_SD_SESSION && s_sdFrom == 60);
+	setenv("CEMU_SMASH4_NET_SUDDEN_DEATH", "off", 1);
+	setenv("CEMU_SMASH4_NET_SD_FROM", "30", 1);
+	RbNetReadSettings();
+	CHECK(s_sdMode == RB_SD_OFF && s_sdFrom == 30);
+	setenv("CEMU_SMASH4_NET_SUDDEN_DEATH", "bogus", 1);
+	setenv("CEMU_SMASH4_NET_SD_FROM", "601", 1);
+	RbNetReadSettings();
+	CHECK(s_sdMode == RB_SD_SESSION && s_sdFrom == 60);
+	unsetenv("CEMU_SMASH4_NET_SUDDEN_DEATH");
+	unsetenv("CEMU_SMASH4_NET_SD_FROM");
+	unsetenv("CEMU_SMASH4_NET");
+
+	// 2. the install: the words as read: hooked; a word not (another exe), or off: not placed (logged)
+	s_rbMode = RB_NET;
+	s_netCfg.kind = Kind::Host;
+	SdCode();
+	RbSdInstall();
+	CHECK(s_sdHooked && memory_readU32(RB_SD_ENTER) == (1u << 26));
+	CHECK(logText().find("[net] 0158: Sudden Death (the battle sequence's state 3, 0x02FB8C30) gets a netplay session of its own") != std::string::npos);
+	SdCode();
+	memory_writeU32(0x02FB8768, 0x60000000);
+	RbSdInstall();
+	CHECK(!s_sdHooked && memory_readU32(RB_SD_ENTER) == 0x7C0802A6);
+	CHECK(logText().find("[net] 0158: NO Sudden Death session (0x02fb8768 is 0x60000000") != std::string::npos);
+	SdCode();
+	s_sdMode = RB_SD_OFF;
+	RbSdInstall();
+	CHECK(!s_sdHooked && memory_readU32(RB_SD_ENTER) == 0x7C0802A6);
+	s_sdMode = RB_SD_SESSION;
+	s_netCfg.kind = Kind::Stress;
+	RbSdInstall();
+	CHECK(!s_sdHooked);
+	s_netCfg.kind = Kind::Host;
+
+	// 3. the enter outside a netplay match's end: a local battle (no session ended at its end): played locally; Sudden Death off; a replay
+	s_detOn = true;
+	s_session = true;
+	s_detArmed = false;
+	RbSdBattleSeed();
+	cpu.gpr[3] = 0x10700000;
+	cpu.spr.LR = 0x02FB9000;
+	HLE_SdEnter(&cpu);
+	CHECK(cpu.instructionPointer == RB_SD_ENTER + 4 && cpu.gpr[0] == 0x02FB9000 && !s_sdPending && !s_sdNext && !s_detArmed && !RbSdAtFrameEnd());
+	CHECK(logText().find("in a battle that wasn't a netplay match (or its session didn't end at its end): played locally") != std::string::npos);
+	s_sdAfterMatch = true;
+	s_sdMode = RB_SD_OFF;
+	HLE_SdEnter(&cpu);
+	CHECK(!s_sdPending && logText().find("CEMU_SMASH4_NET_SUDDEN_DEATH=off: no session") != std::string::npos);
+	s_sdMode = RB_SD_SESSION;
+	s_netCfg.kind = Kind::Replay;
+	HLE_SdEnter(&cpu);
+	CHECK(!s_sdPending && logText().find("in a replay: the recording is the match's; not replayed") != std::string::npos);
+	s_netCfg.kind = Kind::Host;
+	// a re-run of the enter (inside a correction): the live run decides
+	s_rbRerun = true;
+	const uint32 enters0 = s_sdEnters;
+	HLE_SdEnter(&cpu);
+	CHECK(s_sdEnters == enters0 && !s_sdPending);
+	s_rbRerun = false;
+	// the det session over already (the battle world idle through TIME!): armed at once
+	s_session = false;
+	HLE_SdEnter(&cpu);
+	CHECK(!s_sdPending && s_sdNext && s_detArmed && s_sdRestarts == 1);
+	s_detArmed = false;
+
+	// 4. Sudden Death's session start: no free countdown, the window from SD_FROM, the exchanged controls armed again; put back at the next
+	// battle seed
+	s_cdOn = true;
+	s_rbFrom = 232;
+	s_sdCtlSaved = true;
+	s_sdCtl[0] = RbF2Ctl();
+	s_sdCtl[0].on = true;
+	s_f2CtlArmed = false;
+	s_f2Ctl[0] = RbF2Ctl();
+	RbSdSessionStart();
+	CHECK(s_sdSession && !s_sdNext && !s_cdOn && s_rbFrom == 60 && s_f2CtlArmed && s_f2Ctl[0].on);
+	RbSdSessionStart();                               // (not Sudden Death's: nothing)
+	CHECK(s_sdSession && s_rbFrom == 60);
+	RbSdBattleSeed();
+	CHECK(!s_sdSession && s_cdOn && s_rbFrom == 232 && !s_sdCtlSaved);
+	s_f2CtlArmed = false;
+	s_f2Ctl[0] = RbF2Ctl();
+	s_cdOn = cdOn0;
+	s_rbFrom = rbFrom0;
+
+	// 5. the game set in Sudden Death's session: the byte the timed match set (never cleared on the way) isn't its end; cleared, then set:
+	// its end. Outside it, the byte alone (as before)
+	PuModelSetup(true);
+	memory_base[PU_FM + 0xA8] = 1;
+	s_sdSession = false;
+	CHECK(GameSetFresh());
+	s_sdSession = true;
+	s_sdA8Clear = s_sdA8Warned = false;
+	s_frame = 5;
+	CHECK(!GameSetFresh());
+	memory_base[PU_FM + 0xA8] = 0;
+	CHECK(!GameSetFresh() && s_sdA8Clear);
+	memory_base[PU_FM + 0xA8] = 1;
+	CHECK(GameSetFresh());
+	s_sdA8Clear = false;
+	s_frame = 600;
+	CHECK(!GameSetFresh() && s_sdA8Warned && logText().find("[det] 0158: WARNING: Sudden Death's session frame 600: the game-set byte") !=
+		std::string::npos);
+	// the enter with the match's session still running (no game set before it): it goes on, its end a set of its own
+	s_sdSession = false;
+	PuModelSetup(false);
+	RbSdBattleSeed();
+
+	// 6. two Cemus: a Time tie and a timed Stock tie: the match's session ends at the game set, Sudden Death's starts after the enter and
+	// runs with rollback to its own game set: the same frames on both sides, no desync, the results armed again after it
+	g_gamePort = (uint16)(49800 + (getpid() % 1000) * 8);
+	const bool tag0 = g_gameTagFrame;
+	g_gameTagFrame = false;
+	const auto gcmdPool0 = s_rbGpuCmdPool;
+	const auto gcmd0 = s_rbGpuCmd, gcmdNew0 = s_rbGpuCmdNew;
+	s_rbGpuCmdPool = { 0, 0 };
+	s_rbGpuCmd.clear();
+	s_rbGpuCmdNew.clear();
+	const uint64 N1 = 80, N2 = 90;
+	uint64 same[2] = {};
+	std::string results[2];
+	for (int v = 0; v < 2; v++)
+	{
+		GameSide g[2];
+		SdTie(g, (uint8)v, N1, N2);
+		for (int p = 0; p < 2; p++)
+		{
+			auto& k = g[p].k;
+			CHECK(k["m1Started"] == 1 && k["m1Desyncs"] == 0 && k["afterMatch"] == 1 && k["ctlAfterEnd"] == 0 && k["m1Over"] == 1);
+			CHECK(k["enterIp"] == 1 && k["pending"] == 1 && k["restarted"] == 1 && k["armed"] == 1 && k["detSession"] == 0 &&
+				k["matchOverAfter"] == 0 && k["sdNext"] == 1);
+			CHECK(k["sdSession"] == 1 && k["rbFrom"] == 30 && k["cdOn"] == 0 && k["ctlArmed"] == 1);
+			CHECK(k["started"] == 1 && k["desyncs"] == 0 && k["rresArms"] == 2 && k["sdRestarts"] == 1);
+			if (k["started"] != 1 || k["desyncs"] != 0 || k["rresArms"] != 2 || k["sdRestarts"] != 1)
+				printf("  (rule %d side %d: started %d desyncs %d rresArms %d sdRestarts %d)\n", v, p, (int)k["started"], (int)k["desyncs"],
+					(int)k["rresArms"], (int)k["sdRestarts"]);
+			CHECK(g[p].result.find("ended at battle frame") == 0 && g[p].result.find("with no desync") != std::string::npos);
+		}
+		same[v] = SameFrames(g[0], g[1], 3, N2 - 30);
+		CHECK(same[v] == N2 - 30 - 2);
+		results[v] = g[0].result;
+	}
+	s_rbGpuCmdPool = gcmdPool0;
+	s_rbGpuCmd = gcmd0;
+	s_rbGpuCmdNew = gcmdNew0;
+	g_gameTagFrame = tag0;
+	std::error_code ec;
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N2 + 4; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_log.close();
+	fs::remove(logPath, ec);
+	s_netChecksumFn = nullptr;
+	RbSdBattleSeed();
+	s_sdHooked = false;
+	s_detOn = detOn0;
+	s_session = sess0;
+	s_detArmed = false;
+	s_rbMode = rbMode0;
+	s_netCfg = cfg0;
+	s_rbFrom = rbFrom0;
+	s_cdOn = cdOn0;
+	printf("0158: Sudden Death after a tie (Time: %llu frames the same, timed Stock: %llu): the match's session ends at its game set, a new one "
+		"from state 3's enter (0x02FB8C30) with no free countdown, the window from SD_FROM, the controls armed again, to its own game set "
+		"(\"%s\"), the results armed again; local / off / replay / a re-run: none; the timed match's set byte isn't Sudden Death's end\n",
+		(unsigned long long)same[0], (unsigned long long)same[1], results[1].c_str());
 }
 
 int main()
@@ -13760,6 +14311,8 @@ int main()
 	TestLocal0153();                                     // 0153
 	TestOnePad0155();                                    // 0155
 	TestCpuPanel0156();                                  // 0156
+	TestOnline0157();                                    // 0157
+	TestSuddenDeath0158();                               // 0158
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
