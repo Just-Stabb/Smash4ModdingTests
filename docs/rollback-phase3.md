@@ -2765,6 +2765,61 @@ alone: artifact 16371958670 `cemu-smash4-friend-kit-windows-x64`, zip sha1 07d32
 d45c36eab54d9081511338e6cf1850664b0f0fc67388eb7e7e8bb71474d39987; `patches-applied.txt` up to `0155-smash4-net-one-pad.patch`, the
 F2 bats in both zips the same bytes as the repo's.
 
+**Result (2026-12-10, the 0155 kit: Actions run 48484753307, the friend kit's zip sha1 `07d323ea`).** "The CPU panel doesn't appear",
+"the P2 slot was empty". Both logs, at every entry of the character select: `[net] 0155: the character select entered in menu mode 0x1
+(MODE +0x68; not 0x31 Smash or 0x32 8-Player): no placeholder`: 0155's check for the Smash mode was wrong (the Smash menu's select
+runs in mode 0x1), so the placeholder was never written. Both sides also logged `[net] 0155: no virtual Controller 2: kpad1 has a
+controller in Cemu already`: Controller 2 was still set, so the virtual pad wasn't tried either. What worked: the lobby ('L') both ways,
+with the names (`the other player is choosing: P1 fighter 255 costume 0, "HOST"`: fighter 255 is "not picked yet"). Fixed in 0156
+(Run 97).
+
+## Run 97: the CPU panel made (0156)
+
+Patch 0156 (`cemu/README.md`, "0156"; the build: not dispatched yet). What changed since run 96:
+- **The CPU panel is made in the Smash menu's select.** 0155 waited for a menu mode (0x31) that isn't the Smash menu's (0x1). The hook
+  is the Smash flow's own select, so the placeholder is now made at every entry of it (Smash, and 8-Player).
+- **It is made the game's way.** The fields the game itself writes when a panel's button turns it into a CPU (0x028BB95C): the level 3,
+  "no controller on it" (+0x1B 0xFF), the record's other bytes and MODE's word for the slot, as well as the type, fighter and costume.
+  The select's panels read D every update (0x028BBDE0 compares each slot's type with what it shows), so a CPU written at the entry is
+  drawn as soon as the select runs.
+- **A watch and full logs.** Every field before and after the write is logged. If the select's start clears P2 back to "none" within
+  about 5 s, the placeholder is put back once (logged); the first change after that is logged and left alone (it's yours).
+- **The bats** now say plainly when Controller 2 is still set, and how to turn it off.
+
+**Before the run: turn Controller 2 off in both Cemus** (the bats now warn if it's set). Close Cemu, start Cemu.exe on its own,
+Options, Input settings, the **Controller 2** tab, **Emulated controller: Disabled**, close the window. Or, with Cemu closed, rename
+`controllerProfiles\controller1.xml` (the guest's: `portable\controllerProfiles\controller1.xml`) to `controller1.xml.off`. Controller 1
+stays your own Wii U Pro Controller.
+
+**The one-PC dry run** (as run 96, one controller each):
+1. `F2_host.bat`: no Controller 2 warning. Smash, Time 2 minutes, items off. Expected right away: **P2 is a CPU** (Mario: nothing has
+   come from the guest yet) and the note "P2 is the other player's place ...". Press A on the pad: your player joins **P1**; pick DK.
+   Don't touch the CPU panel.
+2. `F2_join.bat` (`127.0.0.1`): Smash. Its P2 is a CPU too, showing the host's latest pick (DK). Join with the keyboard in P1, pick Mario.
+3. Start on each (one human + the CPU); each picks a stage. The battle: DK "HOST" (the host's pad) vs Mario "GUEST" (the guest's
+   keyboard), no CPU anywhere.
+4. Results; back at the select: P2 the CPU again, now the other player's fighter.
+5. If the CPU panel doesn't show, or shows and then goes: note when (at once, after a few seconds, after a press) and send both zips.
+
+**What to look for in the logs (0156):**
+- At boot: `[net] 0156: the placeholder in the Smash sequence's select in any menu mode ...; 34 code words the same`, and **no** `no
+  virtual Controller 2: kpad1 has a controller in Cemu already` (instead `Cemu's Controller 2 made as a Wii U Pro Controller with no
+  device on kpad1 ...`).
+- The select's entry: `[net] 0156: the character select entered in menu mode 0x1 (the Smash sequence's select:
+  CharacterSelectNormalScene)`, `[net] 0155: the other player's place: P2 a CPU panel (was none), fighter 4 costume 0 ...` and
+  `[net] 0156: P2 before: type 1 ...; after (the game's CPU path's fields): type 0 +18 00 level 3 pick 04/04 costume 00/00 pad ff +50
+  ffffffff +58 ffffffff MODE+DDC 150 ...`.
+- About 5 s in: `[net] 0156: P2 still the CPU panel written, 300 GamePad reads into the character select: type 0 ...` (good), or
+  `P2 cleared by the character select ... put back once` (the select's start cleared it: tell me), or `P2 changed by the character select
+  ...` (a press on it, or the select's own: tell me which).
+- The rest as run 96 (the lobby lines, the merge's `P2 made for pad 3 (not joined here)`, the preload lines).
+
+**Debugger checks** (if P2 shows "none"): a breakpoint at `0x02A4C6F0` (right after 0156's write): D's P2 at `0x1048BE4C`: `+0x1E`
+(`0x1048BE6A`) 00, `+0x1B` (`0x1048BE67`) FF, `+0x19` 03; the menu mode `0x104882A8` is `00000001`. In the select a breakpoint at
+`0x028BBE10` (a panel reading its slot's type): r6 + 0x1E = `0x1048BE6A` for P2's panel, and the byte there 00.
+
+**If the CPU panel still misbehaves:** `CEMU_SMASH4_NET_OTHER_PANEL=off` in both bats and the keyboard as Controller 2, as run 95.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -1,0 +1,315 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F2 (the CPU panel made; 0101 - 0156). Run 96 (the 0155 kit): "the CPU panel
+doesn't appear", "the P2 slot was empty"; both sides logged "the character select entered in menu mode 0x1 (...): no placeholder" at
+every entry: 0155's placeholder was never written.
+- The menu mode: 0155 put the placeholder only in menu modes 0x31 / 0x32 (MODE +0x68), taken from 0x02176BB4 (0x31 -> battle mode 5,
+  0x32 -> 6) and the scene init 0x020469A0 (0x31 -> its +0x3C4 = 0x370003). The Smash menu's select runs in mode 0x1 (run 96). The hook
+  (0x0217750C) is state 1 of the Smash sequence itself (vtable entry 0x10020E0C = 0x02177468), so every entry is that flow's select;
+  the scene it makes is CharacterSelectNormalScene, or CharacterSelectMelee8Scene in mode 0x32 (0x02176FAC). The placeholder is now
+  made in any mode there; the mode and the scene are logged.
+- The game's own CPU path: the panel's type button (0x028BB95C, vtable 0x100AE6A8 +0x8C) turns "none" into a CPU when no controller is
+  on the panel and sets SEL +0 (D slot +0x18) = [0x103393F0] (0), SEL +1 (+0x19, the level) = [0x103393EC] (3), MODE +0xDDC + slot x 4
+  (0x02FFC950) = [0x103393F4] (150), and with no pick (+0x1A 0xFF) 0x028BB88C's +0x58 = -1, +0x1B (the pad / player driving it) = 0xFF,
+  +0x50 = -1; then 0x0290ADA4 writes the slot. The placeholder writes the same fields (the three values read from the exe at run time;
+  a CPU's own level kept), the pick the other player's as before.
+- The scene reads D itself: its running state (0x030AD118 -> vtable +0xFC = 0x02053988) calls each panel's 0x028BBDE0 (vtable +0x24),
+  which reads its slot's D +0x1E and redraws when it isn't the type shown (+0x54: -1 at the panel's making 0x028BB0CC, set at
+  0x028BBF08). A write into D before the scene is made, or while it runs, shows on its next update.
+- The watch (every 15th GamePad read in the select): the slot's first change is logged with every field; cleared back to none within
+  about 5 s (300 reads: the select's start, before anyone could press its button) the placeholder is put back once; still the CPU
+  written after that, logged once. Every field is logged before and after the write.
+- 34 code words (s_f2PanelWords: the scene choice, the CPU path and its data loads, the refresh) checked at the install: another exe gets
+  no placeholder (logged); the rest of F2 is unaffected.
+The hellos carry patches=0101-0156.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 7e0c248..831f19b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17569,7 +17569,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0155";
++	static std::string s_netHelloPatches = "0101-0156";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -19832,8 +19832,7 @@ namespace Smash4Probe
+ 	// 0155 (one controller per PC, docs/rollback-phase3.md "Run 96"): each PC's own player alone joins the character select, with its one
+ 	// controller; the other player's place is a panel this side puts there and the link keeps up to date:
+ 	//  - the placeholder (CEMU_SMASH4_NET_OTHER_PANEL=cpu, the F2 bats; plain: always the default fighter; off, the default: none): at the
+-	//    character select's entry (0x0217750C, after 0152's put-back) in the Smash mode (MODE +0x68, read by 0x02176B60 through 0x02FFB52C
+-	//    "addi r3, r3, 0x68": 0x31 Smash, 0x32 8-Player) a CPU record (D slot +0x1E = 0) in P2 (else P1, else the first of P3 - P8 that is
++	//    character select's entry (0x0217750C, after 0152's put-back; 0156: in whatever menu mode: see 0156 below) a CPU record (D slot +0x1E = 0) in P2 (else P1, else the first of P3 - P8 that is
+ 	//    no one's or a CPU's; never a human's, an amiibo's or this side's own), its fighter and costume (+0x1A / +0x1C the pick, +0x1F / +0x20
+ 	//    what it resolved to: 0x0290ADA4 copies one to the other) the other player's latest ('L', else its last pick 'P'), else the slot's
+ 	//    own, else Mario (UI id 4, costume 0); none when another human or an amiibo is in the select (the two-controller way: the stand-in
+@@ -19841,8 +19840,8 @@ namespace Smash4Probe
+ 	//    kept when 1 - 9, else 3; its pad entry the reset one (0x02FFB118). The game's own CPU panel (a CPU in D is what the select keeps
+ 	//    between matches): two entrants, so one human can confirm. The merge (0149) and the guest's copy then write P2 as before; 0152
+ 	//    puts the placeholder back at the next entry with the rest. The select's panel objects (the scene +0x3B4, made from D at its start,
+-	//    0x0204D0FC; joins and picks through 0x0204C188 -> 0x0290ADA4 -> 0x02868FB4) are not driven from outside: a write into D while the
+-	//    scene runs isn't known to be shown or kept (docs/room-design.md 1.9)
++	//    0x0204D0FC; joins and picks through 0x0204C188 -> 0x0290ADA4 -> 0x02868FB4) are not driven from outside (0156: they needn't be:
++	//    each panel reads its slot's D +0x1E at every update, see 0156 below; docs/room-design.md 1.9)
+ 	//  - the lobby ('L', both ways, the latest kept): this side's player's state (0 not joined, 1 choosing, 2 ready: the confirm), its slot,
+ 	//    its pad entry's byte 1 and its D record (the name index 0), sent when it changes (looked at every 15 GamePad reads in the character
+ 	//    select); the other side's shown as a notification when it changes ("the other player is choosing: fighter 5 costume 0, HOST") and
+@@ -19855,7 +19854,37 @@ namespace Smash4Probe
+ 	//    other player's pad, as a real Controller 2 was
+ 	enum { RB_F2_PANEL_OFF = 0, RB_F2_PANEL_CPU = 1, RB_F2_PANEL_PLAIN = 2 };
+ 	static int s_f2PanelMode = RB_F2_PANEL_OFF;
+-	constexpr uint32 RB_F2_MENU = RB_F2_MODE + 0x68;  // the menu mode (0x31 Smash, 0x32 8-Player)
++	constexpr uint32 RB_F2_MENU = RB_F2_MODE + 0x68;  // the menu mode (0156: 0x1 Smash, run 96; 0x32 8-Player: 0x02176FAC)
++	// 0156 (run 96: "the CPU panel doesn't appear"; both sides logged "menu mode 0x1 ... no placeholder" at every entry): 0155 put the placeholder
++	// only in menu modes 0x31 / 0x32, read from 0x02176BB4 (0x31 -> battle mode 5, 0x32 -> 6) and the scene's init 0x020469A0 (0x31 -> its
++	// +0x3C4 = 0x370003); neither is the Smash mode: the Smash menu's select runs in mode 0x1 (run 96, both sides, every entry). The hook is
++	// state 1 of the Smash sequence itself (its vtable entry 0x10020E0C = 0x02177468), so every entry is that flow's select: the scene it makes
++	// is CharacterSelectNormalScene, or CharacterSelectMelee8Scene in mode 0x32 (0x02176FAC: "bl 0x2176b60; cmpwi r3, 0x32"). 0156 puts the
++	// placeholder in any mode there and logs the mode and the scene. And it writes what the game's own CPU path writes:
++	//  - the game's CPU panel: the panel's type button (0x028BB95C, the panel class's vtable 0x100AE6A8 +0x8C) turns "none" into a CPU when no
++	//    controller is on the panel (0x028BBB00: type 0) and then (0x028BBB50) sets the SEL's +0 (D slot +0x18) to [0x103393F0] (0) and +1
++	//    (+0x19, the CPU level) to [0x103393EC] (3), MODE +0xDDC + slot x 4 (0x02FFC950 "addi r3, r3, 0xddc") to [0x103393F4] (150), and when
++	//    the slot has no pick (+0x1A 0xFF, 0x028BBC70) 0x028BB88C: +0x58 (SEL +0x40) -1, +0x1B (SEL +3: the pad / player that drives it) 0xFF,
++	//    +0x50 (SEL +0x38) -1, a pick (+0x1A); then 0x0290ADA4(slot, SEL) writes the slot (offline: the copy into D, each slot's costume made
++	//    unique by 0x0290A05C, D's listener told: 0x02868FB4 -> 0x02868AE4). 0156 writes the same fields (the three values read from the exe at
++	//    run time), the pick the other player's (as 0155), the level kept when the slot is a CPU already (as the select keeps it)
++	//  - the scene reads D itself: its running state (0x030AD118, vtable +0xFC = 0x02053988) calls each panel's 0x028BBDE0 (vtable +0x24),
++	//    which reads the slot's D +0x1E (0x028BBE10) and redraws the panel when it isn't the type the panel shows (+0x54: -1 at its making,
++	//    0x028BB0CC; set at 0x028BBF08). A D write before the scene is made, or while it runs, is shown on its next update: no call into the
++	//    scene is needed. The watch below logs what the select does with the slot afterwards (and puts the placeholder back once if the select's
++	//    start cleared it)
++	//  - the code above (the toggle, its data loads, the refresh) is checked word for word (s_f2PanelWords; check_gameplay_sites.py): another
++	//    exe gets no placeholder (logged), as with CEMU_SMASH4_NET_OTHER_PANEL=off
++	constexpr uint32 RB_F2_CPU_LEVEL = 0x103393EC;    // the game's CPU level for a new CPU panel (lwz r12, -0x6c14(r12) at 0x028BBB5C)
++	constexpr uint32 RB_F2_CPU_SEL0 = 0x103393F0;     // its SEL +0 (lwz r11, -0x6c10(r11) at 0x028BBB60)
++	constexpr uint32 RB_F2_CPU_WORD = 0x103393F4;     // its MODE +0xDDC word (lwz r7, -0x6c0c(r7) at 0x028BBBAC)
++	constexpr uint32 RB_F2_SLOTWORDS = RB_F2_MODE + 0xDDC;   // 0x02FFC950: a word per slot
++	static bool s_f2PanelCodeOk = false;              // s_f2PanelWords all there
++	static uint8 s_f2PanelRec[0x80] = {};             // the slot as the placeholder left it
++	static uint32 s_f2PanelTicks = 0;                 // the lobby's ticks (15 GamePad reads each) since the placeholder
++	static bool s_f2PanelSeen = false, s_f2PanelRedone = false, s_f2PanelKept = false;
++	static uint32 s_f2PanelRedos = 0;                 // placeholders put back by the watch (the test reads it)
++	constexpr uint32 RB_F2_PANEL_WATCH = 20;          // ticks (300 GamePad reads, about 5 s) the watch puts a cleared placeholder back in
+ 	constexpr uint8 RB_F2_DEFAULT_FIGHTER = 4;        // Mario's UI id (run 95's logs: the guest's Mario "fighter 4")
+ 	static int s_f2PanelSlot = -1;                    // the slot the placeholder went into at the last entry (-1: none)
+ 	static uint32 s_f2Panels = 0;                     // placeholders written (the test reads it)
+@@ -20118,6 +20147,44 @@ namespace Smash4Probe
+ 		{ 0x030B956C, 0x4BF601C1, "bl 0x301972c: 0x030B9428 -> 0x0301972C (returns to 0x030B9570)" },
+ 	};
+ 
++	// 0156: the game's CPU path and the select's refresh the placeholder follows (the same in both exes; check_gameplay_sites.py)
++	static const RbF2Word s_f2PanelWords[] = {
++		{ 0x02176B9C, 0x48E84991, "bl 0x2ffb52c: 0x02176B60 (the menu mode) ..." },
++		{ 0x02176BA0, 0x80630000, "lwz r3, 0(r3): ... MODE +0x68's word" },
++		{ 0x02FFB52C, 0x38630068, "addi r3, r3, 0x68: MODE +0x68" },
++		{ 0x02176FC4, 0x4BFFFB9D, "bl 0x2176b60: 0x02176FAC (the select's scene name) ..." },
++		{ 0x02176FC8, 0x2C030032, "cmpwi r3, 0x32: ... CharacterSelectMelee8Scene in mode 0x32, else CharacterSelectNormalScene" },
++		{ 0x028BBB3C, 0x3F601049, "lis r27, 0x1049: 0x028BB95C (the panel's type button) ..." },
++		{ 0x028BBB40, 0x2C0A0000, "cmpwi r10, 0: ... the new type a CPU" },
++		{ 0x028BBB4C, 0x40820154, "bne 0x28bbca0" },
++		{ 0x028BBB50, 0x3D801034, "lis r12, 0x1034" },
++		{ 0x028BBB58, 0x3D601034, "lis r11, 0x1034" },
++		{ 0x028BBB5C, 0x818C93EC, "lwz r12, -0x6c14(r12): [0x103393EC] the CPU level" },
++		{ 0x028BBB60, 0x816B93F0, "lwz r11, -0x6c10(r11): [0x103393F0]" },
++		{ 0x028BBB64, 0x99810009, "stb r12, 9(r1): -> SEL +1 (D slot +0x19)" },
++		{ 0x028BBB6C, 0x99610008, "stb r11, 8(r1): -> SEL +0 (D slot +0x18)" },
++		{ 0x028BBBA4, 0x48740DAD, "bl 0x2ffc950: MODE +0xDDC" },
++		{ 0x028BBBA8, 0x3CE01034, "lis r7, 0x1034" },
++		{ 0x028BBBAC, 0x80E793F4, "lwz r7, -0x6c0c(r7): [0x103393F4]" },
++		{ 0x028BBBB0, 0x7CF8192E, "stwx r7, r24, r3: -> MODE +0xDDC + slot x 4" },
++		{ 0x02FFC950, 0x38630DDC, "addi r3, r3, 0xddc" },
++		{ 0x028BBC70, 0x8901000A, "lbz r8, 0xa(r1): SEL +2 (the pick) ..." },
++		{ 0x028BBC78, 0x408200AC, "bne 0x28bbd24: ... none (0xFF): ..." },
++		{ 0x028BBC88, 0x4BFFFC05, "bl 0x28bb88c: ... a pick made" },
++		{ 0x028BB8B4, 0x901E0040, "stw r0, 0x40(r30): 0x028BB88C: SEL +0x40 = -1" },
++		{ 0x028BB8BC, 0x981E0003, "stb r0, 3(r30): SEL +3 = 0xFF" },
++		{ 0x028BB8C0, 0x901E0038, "stw r0, 0x38(r30): SEL +0x38 = -1" },
++		{ 0x028BBD84, 0x4804F021, "bl 0x290ada4: the slot written" },
++		{ 0x030AD11C, 0x818C00FC, "lwz r12, 0xfc(r12): the scene's running state (0x030AD118) -> vtable +0xFC" },
++		{ 0x020539F4, 0x81830014, "lwz r12, 0x14(r3): 0x02053988 (the select scene's +0xFC): each panel ..." },
++		{ 0x020539F8, 0x800C0024, "lwz r0, 0x24(r12): ... its vtable +0x24 (0x028BBDE0)" },
++		{ 0x028BBE00, 0x4BFFD3F9, "bl 0x28b91f8: 0x028BBDE0: the panel's D slot ..." },
++		{ 0x028BBE10, 0x88C6001E, "lbz r6, 0x1e(r6): ... its type ..." },
++		{ 0x028BBE20, 0x801C0054, "lwz r0, 0x54(r28): ... against the one shown" },
++		{ 0x028BBF08, 0x917C0054, "stw r11, 0x54(r28): the type shown" },
++		{ 0x028BB0CC, 0x901E0054, "stw r0, 0x54(r30): the panel's making: -1 (none shown yet)" },
++	};
++
+ 	static std::string RbF2Hex(const uint8* p, size_t n)
+ 	{
+ 		std::string s;
+@@ -21191,6 +21258,7 @@ namespace Smash4Probe
+ 			RbF2Notify("the other player " + RbF2LobbyText(p), 6000);
+ 		}
+ 	}
++	static void RbF2PanelWatch();                     // 0156 (below)
+ 	// the game thread, at each GamePad read (OnPadRead): every 15th, this side's player sent while in the character select, the other's taken
+ 	static void RbF2LobbyTick()
+ 	{
+@@ -21199,6 +21267,7 @@ namespace Smash4Probe
+ 		if (s_f2InCss)
+ 			RbF2LobbyPost(RB_F2_L_CHOOSING, "the character select");
+ 		RbF2LobbyTake();
++		RbF2PanelWatch();                             // 0156
+ 	}
+ 
+ 	// the placeholder's fighter: the other player's latest record ('L' when it has joined, else its last pick 'P'); false: none known
+@@ -21223,17 +21292,36 @@ namespace Smash4Probe
+ 		return false;
+ 	}
+ 
+-	// the character select entered (after 0152's put-back): the other player's place as a CPU panel, so one human can confirm
++	// 0156: a slot's fields the CPU path writes, for the logs: "type 1 +18 00 level 3 pick ff/ff costume 00/00 pad ff +50 ffffffff +58 ffffffff
++	// MODE+DDC 0"
++	static std::string RbF2PanelFields(int slot)
++	{
++		const uint8* r = memory_base + RB_F2_D + slot * 0x80;
++		return fmt::format("type {} +18 {:02x} level {} pick {:02x}/{:02x} costume {:02x}/{:02x} pad {:02x} +50 {:08x} +58 {:08x} MODE+DDC {}", (sint8)r[0x1E],
++			r[0x18], r[0x19], r[0x1A], r[0x1F], r[0x1C], r[0x20], r[0x1B], memory_readU32(RB_F2_D + slot * 0x80 + 0x50),
++			memory_readU32(RB_F2_D + slot * 0x80 + 0x58), memory_readU32(RB_F2_SLOTWORDS + slot * 4));
++	}
++	// 0156: the scene the Smash sequence's state 1 makes in this menu mode (0x02176FAC)
++	static const char* RbF2SceneName(uint32 menu)
++	{
++		return menu == 0x32 ? "CharacterSelectMelee8Scene" : "CharacterSelectNormalScene";
++	}
++
++	// the character select entered (after 0152's put-back): the other player's place as a CPU panel, so one human can confirm. 0156: in any
++	// menu mode (the hook is the Smash sequence's own select), the fields the game's own CPU path writes (0x028BB95C; see 0156 above)
+ 	static void RbF2Panel()
+ 	{
+ 		s_f2PanelSlot = -1;
++		s_f2PanelTicks = 0;
++		s_f2PanelSeen = s_f2PanelRedone = s_f2PanelKept = false;
+ 		if (s_f2Mode != RB_F2_PICK || s_f2PanelMode == RB_F2_PANEL_OFF)
+ 			return;
+ 		const uint32 menu = memory_isAddressRangeAccessible(RB_F2_MENU, 4) ? memory_readU32(RB_F2_MENU) : 0;
+-		if (menu != 0x31 && menu != 0x32)
++		if (!s_f2PanelCodeOk)
+ 		{
+ 			if (s_f2PanelLogged++ < 4)
+-				Log("[net] 0155: the character select entered in menu mode 0x{:x} (MODE +0x68; not 0x31 Smash or 0x32 8-Player): no placeholder", menu);
++				Log("[net] 0156: the character select entered (menu mode 0x{:x}): no placeholder: this exe's CPU-panel code isn't the one read "
++					"(the install's log says where)", menu);
+ 			return;
+ 		}
+ 		const int own = RbF2OwnSlot();
+@@ -21260,34 +21348,84 @@ namespace Smash4Probe
+ 		if (slot < 0)
+ 			return;                                   // (can't be: 8 slots, one of them this side's)
+ 		uint8* r = memory_base + RB_F2_D + slot * 0x80;
+-		const std::string before = RbF2RecTextShort(r);
++		const std::string before = RbF2RecTextShort(r), beforeFields = RbF2PanelFields(slot);
++		const bool wasCpu = r[0x1E] == 0;
+ 		uint8 pick[0x80];
+ 		std::string from;
+ 		uint8 f = RB_F2_DEFAULT_FIGHTER, fr = RB_F2_DEFAULT_FIGHTER, c = 0, cr = 0;
+ 		if (s_f2PanelMode == RB_F2_PANEL_CPU && RbF2PanelPick(pick, from))
+ 			f = pick[0x1A], c = pick[0x1C], fr = pick[0x1F], cr = pick[0x20];
+-		else if (r[0x1E] == 0 && r[0x1F] != 0xFF)
++		else if (wasCpu && r[0x1F] != 0xFF)
+ 		{
+ 			f = r[0x1A], c = r[0x1C], fr = r[0x1F], cr = r[0x20];
+ 			from = "the panel's own CPU";
+ 		}
+ 		else
+ 			from = s_f2PanelMode == RB_F2_PANEL_CPU ? "nothing from the other player yet: the default" : "the default (CEMU_SMASH4_NET_OTHER_PANEL=plain)";
++		// the game's CPU path (0x028BBB50 on): SEL +0, the level, MODE +0xDDC's word; with no pick, 0x028BB88C's resets; then the slot
+ 		r[0x1E] = 0;                                  // a CPU
++		r[0x18] = (uint8)memory_readU32(RB_F2_CPU_SEL0);
++		if (!wasCpu || r[0x19] < 1 || r[0x19] > 9)
++			r[0x19] = (uint8)memory_readU32(RB_F2_CPU_LEVEL);   // a new CPU's level (3); a CPU's own kept
++		memory_writeU32(RB_F2_SLOTWORDS + slot * 4, memory_readU32(RB_F2_CPU_WORD));
++		if (r[0x1A] == 0xFF)
++		{
++			memory_writeU32(RB_F2_D + slot * 0x80 + 0x58, 0xFFFFFFFF);
++			r[0x1B] = 0xFF;                           // no pad / player drives it
++			memory_writeU32(RB_F2_D + slot * 0x80 + 0x50, 0xFFFFFFFF);
++		}
+ 		r[0x1A] = f, r[0x1C] = c, r[0x1F] = fr, r[0x20] = cr;
+-		if (r[0x19] < 1 || r[0x19] > 9)
+-			r[0x19] = 3;                              // a CPU's level (the D init's)
+ 		static const uint8 reset[RB_F2_PAD_STRIDE] = { 0xFF, 0x78, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
+ 		memcpy(memory_base + RB_F2_PADS + slot * RB_F2_PAD_STRIDE, reset, RB_F2_PAD_STRIDE);
++		memcpy(s_f2PanelRec, r, 0x80);
+ 		s_f2PanelSlot = slot;
+ 		s_f2Panels++;
++		Log("[net] 0156: the character select entered in menu mode 0x{:x} (the Smash sequence's select: {})", menu, RbF2SceneName(menu));
+ 		Log("[net] 0155: the other player's place: P{} a CPU panel (was {}), fighter {} costume {} ({}); this side's own player {}; one human "
+ 			"confirms, the match puts the other player there (0149's merge / the host's set-up)", slot + 1, before, fr, cr, from, own < 0 ?
+ 			std::string("not joined yet") : fmt::format("in P{}", own + 1));
++		Log("[net] 0156: P{} before: {}; after (the game's CPU path's fields): {}; the scene reads +0x1E each update (0x028BBDE0)", slot + 1,
++			beforeFields, RbF2PanelFields(slot));
+ 		if (s_f2Panels == 1)
+ 			RbF2Notify(fmt::format("P{} is the other player's place (a CPU panel until the match starts): join with your own controller and pick", slot + 1), 10000);
+ 	}
+ 
++	// 0156: the placeholder watched while in the character select (the lobby's tick: every 15 GamePad reads): what the select does with the
++	// slot is logged (the first change, else once after the watch's time that it is still the CPU written); cleared back to none within the
++	// watch's time (the select's start, before anyone could press its button), it is put back once
++	static void RbF2PanelWatch()
++	{
++		if (s_f2PanelSlot < 0 || !s_f2InCss || s_f2PanelSeen)
++			return;
++		const int slot = s_f2PanelSlot;
++		uint8* r = memory_base + RB_F2_D + slot * 0x80;
++		s_f2PanelTicks++;
++		if (r[0x1E] == s_f2PanelRec[0x1E] && r[0x1A] == s_f2PanelRec[0x1A] && r[0x1B] == s_f2PanelRec[0x1B])
++		{
++			if (s_f2PanelTicks == RB_F2_PANEL_WATCH && !s_f2PanelKept)
++			{
++				s_f2PanelKept = true;
++				Log("[net] 0156: P{} still the CPU panel written, {} GamePad reads into the character select: {}", slot + 1, s_f2PanelTicks * 15,
++					RbF2PanelFields(slot));
++			}
++			return;
++		}
++		if (r[0x1E] == 1 && s_f2PanelTicks <= RB_F2_PANEL_WATCH && !s_f2PanelRedone)
++		{
++			s_f2PanelRedone = true;
++			s_f2PanelRedos++;
++			const std::string was = RbF2PanelFields(slot);
++			memcpy(r, s_f2PanelRec, 0x80);
++			memory_writeU32(RB_F2_SLOTWORDS + slot * 4, memory_readU32(RB_F2_CPU_WORD));
++			Log("[net] 0156: P{} cleared by the character select {} GamePad reads in ({}): the placeholder put back once: {}", slot + 1,
++				s_f2PanelTicks * 15, was, RbF2PanelFields(slot));
++			return;
++		}
++		s_f2PanelSeen = true;
++		Log("[net] 0156: P{} changed by the character select {} GamePad reads in: {} (a press on its button, or the select's own)", slot + 1,
++			s_f2PanelTicks * 15, RbF2PanelFields(slot));
++	}
++
+ 	// 0x02176C04: the match set-up's entry
+ 	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
+ 	{
+@@ -21955,6 +22093,17 @@ namespace Smash4Probe
+ 		s_f2PeerLobby.clear();
+ 		s_f2PanelSlot = -1;
+ 		s_f2Panels = s_f2PanelLogged = 0;
++		s_f2PanelRedos = s_f2PanelTicks = 0;         // 0156
++		s_f2PanelSeen = s_f2PanelRedone = s_f2PanelKept = false;
++		{
++			std::string pbad;
++			for (const RbF2Word& w : s_f2PanelWords)
++				if (memory_readU32(w.a) != w.w)
++					pbad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", pbad.empty() ? "" : "; ", w.a, memory_readU32(w.a), w.w, w.what);
++			s_f2PanelCodeOk = pbad.empty();
++			if (!pbad.empty() && s_f2Mode == RB_F2_PICK && s_f2PanelMode != RB_F2_PANEL_OFF)
++				Log("[net] 0156: no placeholder panel: this exe's CPU-panel code isn't the one read ({})", pbad);
++		}
+ 		if (s_f2Mode == RB_F2_OFF)
+ 			return;
+ 		if (s_netCfg.kind != Smash4Net::Kind::Host && s_netCfg.kind != Smash4Net::Kind::Join)
+@@ -22053,6 +22202,10 @@ namespace Smash4Probe
+ 			"each side picks its own fighter and stage without a hold, the picks go over after the stage select, the host draws the stage from the "
+ 			"two, and the set-up runs again there on both sides; 0154: the fighters' preload (hooked at 0x{:08x}) left out of the confirm's pass, made "
+ 			"once by the set-up run again from the merged picks", RB_F2_GO, RB_F2_PRE) : std::string("the host's (CEMU_SMASH4_NET_STAGE=host: 0149's flow)"));
++		if (s_f2Mode == RB_F2_PICK && s_f2PanelMode != RB_F2_PANEL_OFF)
++			Log("[net] 0156: the placeholder in the Smash sequence's select in any menu mode (0155's 0x31 / 0x32 check gone: the Smash menu's is "
++				"0x1), with the game's own CPU path's fields (0x028BB95C: SEL +0, the level, MODE +0xDDC; +0x1B / +0x50 / +0x58 with no pick); {} "
++				"code words {}", std::size(s_f2PanelWords), s_f2PanelCodeOk ? "the same" : "NOT the same: no placeholder");
+ 		if (s_f2Mode == RB_F2_PICK)
+ 			Log("[net] 0155: one controller per PC: the other player's place {}; this side's player and the other's go over the link ('L') while in "
+ 				"the character select (notifications); the stand-in's controller: {}; the fighters' preload read at [0x{:08x}]",

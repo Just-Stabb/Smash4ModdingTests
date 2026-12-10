@@ -1,6 +1,6 @@
 @echo off
-rem The friend kit (F2, patches 0148 - 0155: one controller on each PC (0155: the other player's place a CPU panel, no Controller 2); each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC hosts. Put this file in the same folder as the
-rem new Cemu.exe (the build with patches 0101 to 0155) and double-click it before the other player starts F2_join.bat. It shows
+rem The friend kit (F2, patches 0148 - 0156: one controller on each PC (0155 / 0156: the other player's place a CPU panel, no Controller 2); each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC hosts. Put this file in the same folder as the
+rem new Cemu.exe (the build with patches 0101 to 0156) and double-click it before the other player starts F2_join.bat. It shows
 rem this PC's Radmin VPN address (give it to the other player), starts Cemu with the netplay settings, waits for you to close it,
 rem then renames the logs to F2H_... and zips them (F2H_logs.zip) for you to send. The guide: friend-beta-guide.txt (in the same
 rem download) or docs/friend-beta-guide.md. A dry run on one PC: this bat in one Cemu folder, F2_join.bat in a second one (with a
@@ -107,10 +107,16 @@ if not defined PADS (
   echo It doesn't look set that way here ^(%LOGDIR%\controllerProfiles^). Set it in Cemu: Options, Input settings.
   echo If it doesn't match the other side's, the match is refused with a message saying which.
 )
+rem 0156: run 96 had Controller 2 still set on both PCs, so the one-controller way (the virtual Controller 2) never ran
 findstr /C:"Wii U Pro Controller" "%LOGDIR%\controllerProfiles\controller1.xml" >nul 2>nul && (
   echo.
-  echo Note: Controller 2 is set in Cemu ^(the keyboard, from before^): it stands in for the other player as before.
-  echo Don't press A on it in the character select. It isn't needed: Options, Input settings, Controller 2, Disabled.
+  echo WARNING: Controller 2 is still set in Cemu ^(the keyboard, from the two-controller way^).
+  echo While it is set, the one-controller way is off: Cemu uses it as the other player's stand-in.
+  echo To turn it off: close this window and Cemu, then start Cemu.exe on its own and go to
+  echo   Options, Input settings, the "Controller 2" tab, "Emulated controller": Disabled, then close that window.
+  echo   ^(Or, with Cemu closed, rename %LOGDIR%\controllerProfiles\controller1.xml to controller1.xml.off^)
+  echo Then start this file again: this message is gone when Controller 2 is off.
+  echo If you keep it: don't press A on it in the character select.
 )
 rem marks this folder as the host's while it runs (F2_join.bat refuses to run in it)
 echo host> "%LOGDIR%\smash4_net_host.lock"

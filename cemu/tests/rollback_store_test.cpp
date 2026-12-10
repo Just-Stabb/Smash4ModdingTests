@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0155 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0156 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6424,7 +6424,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0155" && build.size() >= 20);
+	CHECK(patches == "0101-0156" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6438,7 +6438,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0155, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0156, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8909,7 +8909,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0155, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0156, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8922,7 +8922,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0155\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0156\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -10613,6 +10613,11 @@ static void F2Code(bool good)
 		memory_writeU32(w.a, w.w);
 	for (const RbF2Word& w : s_f2CtlWords)            // 0150
 		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_f2PanelWords)          // 0156: the game's CPU path and the select's refresh
+		memory_writeU32(w.a, w.w);
+	memory_writeU32(0x103393EC, 3);                   // 0156: its data (cross_f v288 / be400445): the CPU level, SEL +0, MODE +0xDDC's word
+	memory_writeU32(0x103393F0, 0);
+	memory_writeU32(0x103393F4, 150);
 	memory_writeU32(RB_F2_LIMIT, 0x281F0096);
 	if (!good)
 		memory_writeU32(0x02176C68, 0x48000001);      // another exe: the set-up's PLAYERINFO call elsewhere
@@ -12064,7 +12069,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0155\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0156\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12630,7 +12635,7 @@ static void F2EmptySelect(uint8 rule, uint8 stage, uint8 switches)
 	memory_base[RB_F2_D + 0x471] = stage;
 	for (uint32 i = 0x70; i < 0xA0; i++)
 		memory_base[RB_F2_SETTINGS + i] = (uint8)(switches ^ i);
-	memory_writeU32(RB_F2_MENU, 0x31);               // Smash
+	memory_writeU32(RB_F2_MENU, 0x1);                // Smash (0156: run 96's logs, both sides; 0155's test had 0x31)
 }
 // this side's one human joins P1 on its own pad (kpad0, index 2) and picks (the select's 0x0290ADA4: +0x1A / +0x1F, +0x1C / +0x20)
 static void F2JoinOwn(uint8 fighter, uint8 costume, uint8 nameId, const char* name)
@@ -12787,7 +12792,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0155\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0156\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -12924,7 +12929,7 @@ static void TestOnePad0155()
 	CHECK(D[0x1E] == 2 && D[0x1F] == 0x05 && (sint8)memory_base[RB_F2_PADS] == 2 && RbF2NameText(D + 0x5C, 0x16) == "HOST");
 	CHECK(s_f2PanelSlot == 1 && D[0x80 + 0x1E] == 0 && D[0x80 + 0x1F] == 0x04 && D[0x80 + 0x20] == 1 && D[0x80 + 0x1A] == 0x04 &&
 		(sint8)memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == -1 && F2Entrants() == 2);
-	// the two-controller way (the keyboard joined P2 as a human): no placeholder; another menu (not the Smash mode): none
+	// the two-controller way (the keyboard joined P2 as a human): no placeholder; 0156: another exe's CPU-panel code: none
 	{
 		std::vector<uint8> keep;
 		RbF2SnapRead(keep);
@@ -12935,10 +12940,10 @@ static void TestOnePad0155()
 		HLE_F2Css(&cpu);
 		CHECK(s_f2Panels == n0 && s_f2PanelSlot == -1 && p2[0x1E] == 2 && F2Entrants() == 2);
 		p2[0x1E] = 1;
-		memory_writeU32(RB_F2_MENU, 0x40);
+		s_f2PanelCodeOk = false;
 		HLE_F2Css(&cpu);
 		CHECK(s_f2Panels == n0 && p2[0x1E] == 1);
-		memory_writeU32(RB_F2_MENU, 0x31);
+		s_f2PanelCodeOk = true;
 		RbF2SnapWriteBack(keep, std::vector<bool>(RB_F2_SNAP_SIZE, true));
 	}
 	Smash4Net::MatchLink* host = s_f2Link;
@@ -13036,6 +13041,170 @@ static void TestOnePad0155()
 	printf("0155: one controller per PC: the preload manager at 0x102F9028 (the code's lis / -0x6fd8), the virtual Controller 2 on kpad1 (none "
 		"with a real one), the other player's place a CPU panel (one human confirms), the lobby states both ways, the merge / copy with the "
 		"other player on pad index 3, the results, the put-back with the placeholder again\n");
+}
+
+// 0156 (run 96: "the CPU panel doesn't appear", "the P2 slot was empty"; both logs: "menu mode 0x1 ... no placeholder"). The select as the
+// game builds it: the Smash menu's select runs in menu mode 0x1; the scene's panels are made after state 1's entry (their shown type -1,
+// 0x028BB0CC) and its running state calls each panel's 0x028BBDE0, which reads the slot's D +0x1E and redraws when it differs from the type
+// shown. The placeholder has to be in D for that read, with the fields the game's own CPU path (0x028BB95C) writes. 0155 wrote nothing in
+// mode 0x1: P2 showed none
+struct F2PanelModel
+{
+	sint32 shown[8];                                  // the panel's +0x54
+	uint32 redraws[8];
+	F2PanelModel() { for (auto& v : shown) v = -1; for (auto& v : redraws) v = 0; }   // made (0x028BB0CC)
+	void Update()                                     // 0x02053988 -> each panel's 0x028BBDE0
+	{
+		for (uint32 s = 0; s < 8; s++)
+		{
+			const sint32 t = (sint8)memory_base[RB_F2_D + s * 0x80 + 0x1E];   // 0x028BBE10
+			if (t != shown[s])                        // 0x028BBE30
+			{
+				redraws[s]++;
+				shown[s] = t;                         // 0x028BBF08
+			}
+		}
+	}
+};
+// the game's CPU path for a panel with no controller (0x028BB95C: none -> type 0 at 0x028BBB00; 0x028BBB50 on), on this memory
+static void F2GameCpuPath(uint32 slot)
+{
+	uint8* r = memory_base + RB_F2_D + slot * 0x80;
+	r[0x1E] = 0;
+	r[0x19] = (uint8)memory_readU32(0x103393EC);
+	r[0x18] = (uint8)memory_readU32(0x103393F0);
+	memory_writeU32(RB_F2_MODE + 0xDDC + slot * 4, memory_readU32(0x103393F4));   // 0x02FFC950
+	if (r[0x1A] == 0xFF)                              // 0x028BBC70 -> 0x028BB88C
+	{
+		memory_writeU32(RB_F2_D + slot * 0x80 + 0x58, 0xFFFFFFFF);
+		r[0x1B] = 0xFF;
+		memory_writeU32(RB_F2_D + slot * 0x80 + 0x50, 0xFFFFFFFF);
+		r[0x1A] = 0x29;                               // its pick (random; the placeholder's is the other player's)
+	}
+}
+static void F2PanelSelect(uint32 menu)
+{
+	F2EmptySelect(0x21, 0x1C, 0x0F);
+	for (uint32 s = 0; s < 8; s++)
+	{
+		uint8* r = memory_base + RB_F2_D + s * 0x80;
+		r[0x1A] = 0xFF;                               // no pick
+		r[0x18] = 5;                                  // what the slot held before (a stale join's): the CPU path writes each
+		r[0x1B] = (uint8)s;
+		memory_writeU32(RB_F2_D + s * 0x80 + 0x50, 0x40);
+		memory_writeU32(RB_F2_D + s * 0x80 + 0x58, 7);
+		memory_writeU32(RB_F2_MODE + 0xDDC + s * 4, 0);
+	}
+	memory_writeU32(RB_F2_MENU, menu);
+}
+static void TestCpuPanel0156()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	PPCInterpreter_t cpu{};
+	CtlGame();
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.localPort = 47488;
+	s_netCfg.peer = "any";
+	s_f2Mode = RB_F2_PICK;
+	s_f2StageMode = RB_F2_STAGE_EACH;
+	s_f2PanelMode = RB_F2_PANEL_CPU;
+	F2Code(true);
+	RbF2Install();
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0156\n") != std::string::npos);
+	const uint8* D = memory_base + RB_F2_D;
+
+	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
+	F2PanelSelect(0x1);
+	std::vector<uint8> before(memory_base + RB_F2_D, memory_base + RB_F2_D + 0x400);
+	g_notes.clear();
+	HLE_F2Css(&cpu);
+	F2PanelModel scene;
+	scene.Update();
+	CHECK(s_f2PanelSlot == 1 && s_f2Panels == 1 && scene.shown[1] == 0 && scene.shown[0] == 1 && scene.shown[2] == 1);   // (0155: P2 none)
+	CHECK(F2NoteHas("P2 is the other player's place"));
+	CHECK(F2Entrants() == 1);                         // the CPU; this side's human joins next: the two the confirm needs
+	// the fields: what the game's own CPU path writes on the same slot (the pick, costume and pad entry aside: the other player's / reset)
+	{
+		std::vector<uint8> mine(memory_base + RB_F2_D + 0x80, memory_base + RB_F2_D + 0x100);
+		const uint32 myWord = memory_readU32(RB_F2_MODE + 0xDDC + 4);
+		memcpy(memory_base + RB_F2_D, before.data(), 0x400);
+		memory_writeU32(RB_F2_MODE + 0xDDC + 4, 0);
+		F2GameCpuPath(1);
+		std::vector<uint8> game(memory_base + RB_F2_D + 0x80, memory_base + RB_F2_D + 0x100);
+		CHECK(myWord == 150 && memory_readU32(RB_F2_MODE + 0xDDC + 4) == 150);
+		for (uint32 i : { 0x1A, 0x1C, 0x1F, 0x20 })
+			game[i] = mine[i];
+		CHECK(mine == game);
+		CHECK(mine[0x18] == 0 && mine[0x19] == 3 && mine[0x1B] == 0xFF && mine[0x1E] == 0 && mine[0x1A] == RB_F2_DEFAULT_FIGHTER &&
+			mine[0x1F] == RB_F2_DEFAULT_FIGHTER);
+		memcpy(memory_base + RB_F2_D + 0x80, mine.data(), 0x80);
+	}
+	// 2. the watch: the scene's start clears P2 (the select's own) before anyone could press its button: put back once, shown as a CPU again
+	{
+		memory_base[RB_F2_D + 0x80 + 0x1E] = 1;
+		scene.Update();
+		CHECK(scene.shown[1] == 1);
+		F2Ticks(15);
+		scene.Update();
+		CHECK(s_f2PanelRedos == 1 && D[0x80 + 0x1E] == 0 && D[0x80 + 0x1B] == 0xFF && scene.shown[1] == 0);
+		memory_base[RB_F2_D + 0x80 + 0x1E] = 1;   // cleared again: not put back twice (logged as the select's)
+		F2Ticks(15);
+		CHECK(s_f2PanelRedos == 1 && D[0x80 + 0x1E] == 1 && s_f2PanelSeen);
+	}
+	// 3. left alone: still the CPU after the watch's time (logged), a press on its button after that kept (not put back)
+	F2PanelSelect(0x1);
+	HLE_F2Css(&cpu);
+	F2Ticks(15 * RB_F2_PANEL_WATCH);
+	CHECK(s_f2PanelKept && !s_f2PanelSeen && D[0x80 + 0x1E] == 0);
+	memory_base[RB_F2_D + 0x80 + 0x1E] = 1;
+	F2Ticks(15);
+	CHECK(s_f2PanelRedos == 1 && s_f2PanelSeen && D[0x80 + 0x1E] == 1);
+	// 4. a slot that is a CPU already (the select keeps it between matches): its level kept, its +0x1B / +0x50 / +0x58 untouched (the
+	// game's path only resets them with no pick); 8-Player (0x32, CharacterSelectMelee8Scene) and 0x31 get the placeholder too
+	for (uint32 menu : { 0x32u, 0x31u })
+	{
+		F2PanelSelect(menu);
+		uint8* p2 = memory_base + RB_F2_D + 0x80;
+		p2[0x1E] = 0;
+		p2[0x19] = 7;
+		p2[0x1A] = p2[0x1F] = 0x09;
+		HLE_F2Css(&cpu);
+		F2PanelModel s2;
+		s2.Update();
+		CHECK(s_f2PanelSlot == 1 && s2.shown[1] == 0 && p2[0x19] == 7 && p2[0x1B] == 1 && memory_readU32(RB_F2_D + 0x80 + 0x50) == 0x40 &&
+			memory_readU32(RB_F2_D + 0x80 + 0x58) == 7 && p2[0x1F] == 0x09 && p2[0x18] == 0 && memory_readU32(RB_F2_MODE + 0xDDC + 4) == 150);
+	}
+	// 5. another exe (the toggle's level load elsewhere): no placeholder, said at the install
+	{
+		F2Code(true);
+		memory_writeU32(0x028BBB5C, 0x818C93E8);
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+		RbF2Install();
+		CHECK(s_f2Hooked && !s_f2PanelCodeOk);
+		F2PanelSelect(0x1);
+		const uint32 n0 = s_f2Panels;
+		HLE_F2Css(&cpu);
+		F2PanelModel s3;
+		s3.Update();
+		CHECK(s_f2Panels == n0 && s_f2PanelSlot == -1 && s3.shown[1] == 1);
+		memory_writeU32(0x028BBB5C, 0x818C93EC);
+	}
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	s_f2Mode = RB_F2_OFF;
+	s_f2StageMode = RB_F2_STAGE_HOST;
+	s_f2PanelMode = RB_F2_PANEL_OFF;
+	s_f2Hooked = false;
+	s_netCfg = cfg0;
+	printf("0156: the placeholder in the Smash menu's select (mode 0x1, run 96) with the game's own CPU path's fields, shown by the scene's "
+		"panel update (D +0x1E against the type shown), put back once when the select's start clears it, kept in 0x31 / 0x32, none on another exe\n");
 }
 
 int main()
@@ -13590,6 +13759,7 @@ int main()
 	TestF2Each0152();                                    // 0152
 	TestLocal0153();                                     // 0153
 	TestOnePad0155();                                    // 0155
+	TestCpuPanel0156();                                  // 0156
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

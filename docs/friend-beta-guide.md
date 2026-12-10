@@ -43,8 +43,11 @@ firewall > Change settings > tick Private and Public for this Cemu (or "Allow an
 - **Controller 1**: emulated controller **Wii U Pro Controller**, your own controller (a pad, or the keyboard). Map the buttons, save.
 - **Controller 2 is no longer needed**: leave it (and Controllers 3 to 8) **Disabled**, no Wii U GamePad. The build makes the other
   player's controller itself (nobody plays it on your PC: their moves come over the network).
-- Still have the keyboard as Controller 2 from an earlier test? It still works (it stands in for the other player as before), but
-  don't press A on it in the character select. Better: set Controller 2 to Disabled.
+- Still have the keyboard as Controller 2 from an earlier test? **Turn it off**: while it is set, the one-controller way is off (it
+  stands in for the other player, as before, and the bat warns about it). With the bat's window and Cemu closed, start Cemu.exe on
+  its own: Options > Input settings, the **Controller 2** tab, **Emulated controller: Disabled**, close the window. (Or, with Cemu
+  closed, rename `controllerProfiles\controller1.xml` in Cemu's folder to `controller1.xml.off`.) Then start the bat again: no
+  warning means Controller 2 is off.
 
 Both PCs the same way: Controller 1 a Wii U Pro Controller. If they don't match, the match is refused and the message says which
 controller is wrong.

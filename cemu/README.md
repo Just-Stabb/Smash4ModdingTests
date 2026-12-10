@@ -6145,8 +6145,75 @@ carries the hello's `0101-0155`, `CEMU_SMASH4_NET_OTHER_PANEL` and `CEMU_SMASH4_
 0101 - 0155): the store test and the net mapping test pass; the site checks 0 BAD on cross_f v288 and on be400445; the bats' bracket
 check 0 ERROR.
 
+### 0156: the CPU panel made (run 96: the Smash menu's select is menu mode 0x1), with the game's own CPU path's fields
+
+Run 96 (the 0155 kit): "the CPU panel doesn't appear", "the P2 slot was empty". Both logs, at every entry of the select: `[net] 0155:
+the character select entered in menu mode 0x1 (MODE +0x68; not 0x31 Smash or 0x32 8-Player): no placeholder`. 0155 never wrote it.
+
+**The menu mode.** 0155 took 0x31 / 0x32 as the Smash modes from 0x02176BB4 (0x31 -> battle mode 5, 0x32 -> 6) and from the scene's
+init 0x020469A0 (0x31 -> its +0x3C4 = 0x370003). The Smash menu's select runs in mode **0x1** (run 96, both sides, every entry); 0x32 is
+8-Player Smash (0x02176FAC: `bl 0x2176b60; cmpwi r3, 0x32` picks CharacterSelectMelee8Scene, else CharacterSelectNormalScene). The
+hook (0x0217750C) is state 1 of the Smash sequence itself (its vtable entry 0x10020E0C = 0x02177468), so every entry is that flow's
+select: 0156 makes the placeholder in any menu mode there and logs the mode and the scene (`[net] 0156: the character select entered
+in menu mode 0x1 (the Smash sequence's select: CharacterSelectNormalScene)`).
+
+**The game's own CPU path.** A panel's type button is **0x028BB95C** (the panel class, vtable 0x100AE6A8 +0x8C; the panel's +0x18 its
+slot). From "none" it goes to "human" when a controller is on the panel, else to a CPU (0x028BBB00), and for a CPU (0x028BBB50 on):
+SEL +0 (D slot +0x18) = `[0x103393F0]` (0), SEL +1 (+0x19, the level) = `[0x103393EC]` (3), MODE +0xDDC + slot x 4 (0x02FFC950) =
+`[0x103393F4]` (150); with no pick (+0x1A 0xFF, 0x028BBC70) **0x028BB88C**: +0x58 (SEL +0x40) = -1, **+0x1B (SEL +3, the pad / player
+driving the slot) = 0xFF**, +0x50 (SEL +0x38) = -1, a pick (random when `[0x103393F8]` is set); then 0x0290ADA4(slot, SEL) writes it
+(offline: the copy into D, each slot's costume made unique by 0x0290A05C, D's listener told through 0x02868FB4 -> 0x02868AE4). 0155
+wrote the type, pick, costume and level only. 0156 writes every field the path writes (the three values read from the exe at run time;
+a slot that is a CPU already keeps its level, as the game keeps it between matches); the pick stays the other player's latest. The costume
+isn't made unique against this side's own (the merge replaces P2 anyway).
+
+**The scene reads D itself**, so no call into it is needed: its running state (0x030AD118, set once its load is done, calls vtable +0xFC
+= **0x02053988**) calls each panel's **0x028BBDE0** (vtable +0x24), which reads the slot's D +0x1E (0x028BBE10) and redraws the panel
+when it isn't the type the panel shows (+0x54: -1 at the panel's making 0x028BB0CC, set at 0x028BBF08). A D write before the scene is
+made (the hook runs before 0x02177534 makes it) or while it runs shows on its next update. (0155's README said the panels were built from
+D at the start and "not driven from outside"; they needn't be.) A controller's join (0x0289EF8C, offline) takes the first panel, in
+order, that isn't an amiibo's and has no player object on it (through 0x0289EC94, which also needs the panel's reserved pad -1 or that
+pad): this side's one human takes P1, the CPU stays in P2.
+
+**The watch and the logs.** At the write: `[net] 0156: P2 before: type 1 +18 00 level 3 pick ff/ff ...; after (the game's CPU path's
+fields): type 0 +18 00 level 3 pick 04/04 costume 00/00 pad ff +50 ffffffff +58 ffffffff MODE+DDC 150 ...`. Then at every 15th GamePad
+read in the select: the slot's first change is logged with every field (`P2 changed by the character select N GamePad reads in: ...`);
+cleared back to "none" within 300 reads (about 5 s: the select's start, before anyone could reach its button) the placeholder is put
+back once (`P2 cleared by the character select ... put back once`); still the CPU written after 300 reads, logged once (`P2 still the
+CPU panel written, 300 GamePad reads into the character select`).
+
+**Another exe.** The 34 code words the path relies on (s_f2PanelWords: the scene choice, the toggle's CPU branch, its three data loads,
+MODE +0xDDC, 0x028BB88C's resets, the slot write, the refresh) are checked at the install; a mismatch means no placeholder (logged: `no
+placeholder panel: this exe's CPU-panel code isn't the one read (...)`), the rest of F2 unaffected. Both exes have them, and the same
+data (3, 0, 150).
+
+**The bats.** Run 96 had Controller 2 still set on both PCs (`no virtual Controller 2: kpad1 has a controller in Cemu already`), so the
+one-controller way's virtual pad never ran. The bats' note is now a WARNING that says how to turn it off (Cemu on its own: Options, Input
+settings, the "Controller 2" tab, "Emulated controller": Disabled; or, with Cemu closed, rename `controllerProfiles\controller1.xml`).
+
+The hellos' patch list `0101-0156`. `check_gameplay_sites.py` 688 sites (31 added for 0156; 0155's "0x31 Smash" line corrected).
+
+Checked here (0156):
+- `rollback_store_test.cpp`, `TestCpuPanel0156`: the select as the game builds it, modelled: menu mode 0x1 (run 96), state 1's entry
+  (the hook), then the scene made (each panel's shown type -1) and updated (D +0x1E against the type shown): P2 shows a CPU; its fields
+  equal what the game's CPU path (modelled from 0x028BB95C / 0x028BB88C) writes on the same slot, pick and costume aside (+0x18 0, level 3,
+  +0x1B 0xFF, +0x50 / +0x58 -1, MODE +0xDDC 150, from stale values); the watch: cleared by the select's start, put back once and shown
+  again, cleared again, logged and left; left alone, "still the CPU" after 300 reads, a later change kept; a CPU slot already there keeps
+  its level and its +0x1B / +0x50 / +0x58 (the game's path resets them only with no pick), in modes 0x32 and 0x31 too; another exe's
+  toggle (one word changed): no placeholder, P2 none. `TestOnePad0155` runs with mode 0x1 now (and "another exe" in place of "another
+  menu"). With 0155's mode check put back into this tree: 19 FAILs (the new test's and 0155's own flow); 0155's tree doesn't compile it
+  (no s_f2PanelWords). The whole suite: `all passed`.
+- `run_net_mapping_test.sh`: passes; `tools/rollback/*_test.py`: pass; `check_gameplay_sites.py`: 0 of 688 sites differ on cross_f v288
+  and on be400445; `tools/bat_paren_check.py cemu/phase3/*.bat`: 0 ERROR; 0156 applies on 0101 - 0155 (a fresh 29f2f1f tree, the same
+  bytes as the tree it was made in).
+
+Not confirmed here (needs the game): that the scene's update draws the CPU panel with the other player's fighter (read: 0x028BBDE0's
+five handlers run with the new type; what each draws isn't traced), and that one human can then confirm; that nothing in the select's
+start (0x0204FD7C) clears it later than the watch's 5 s (of what it calls, 0x0290B744 and 0x0286827C keep the slots' types, read;
+0x02867FD0 / 0x02868B4C not traced through); that the human's first press takes P1 (0x0289EF8C's order, read) in the real select.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0155), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0156), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
