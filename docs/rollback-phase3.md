@@ -2673,6 +2673,12 @@ select, each side's own stage, the later picker waits, the same drawn stage on b
 - A crash with a clean `0154: the fighters' preload` line means something else in the second pass: send both zips (and Cemu's
   log.txt if it was written).
 
+**The build** (0153 + 0154): Actions run 48474962130 from 6315029, artifact 16367994836 `cemu-smash4-windows-x64`, zip sha1
+a3c786260711bc1444dfa46f4fa7879f7f12514b, sha256 17e4358fc76497ab92ba329f877f811ba34c7d4bbaa0fb480c2a4e312179202a; the friend kit
+alone: artifact 16368074862 `cemu-smash4-friend-kit-windows-x64`, zip sha1 f131670f841a3030813087edfb4eaeacae793801, sha256
+d35561f6034e9b5dcf1a1b0597288e77122000507986aa28e3fc5ccb3ede9ef8; `patches-applied.txt` up to `0154-smash4-net-preload-once.patch`,
+the F2 bats in both zips the same bytes as the repo's.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

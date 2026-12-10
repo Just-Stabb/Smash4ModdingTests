@@ -6033,6 +6033,16 @@ Not confirmed here (needs the game): that the battle loads and plays with `each`
 battle load (the stage select shows no fighters); that nothing else in the set-up's second pass is set once (the logs' `0154: the
 fighters' preload` line shows the entries; a crash with that line clean points elsewhere).
 
+Built with MSVC on Actions (0153 + 0154, the friend kit F2's third build): run 48474962130 (commit 6315029; every step passed), artifacts
+16367994836 (`cemu-smash4-windows-x64`, sha256 `17e4358fc76497ab92ba329f877f811ba34c7d4bbaa0fb480c2a4e312179202a`, sha1 of the zip
+`a3c786260711bc1444dfa46f4fa7879f7f12514b`) and 16368074862 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`d35561f6034e9b5dcf1a1b0597288e77122000507986aa28e3fc5ccb3ede9ef8`, sha1 of the zip `f131670f841a3030813087edfb4eaeacae793801`).
+Checked: `patches-applied.txt` ends with `0154-smash4-net-preload-once.patch` (54 patches), `built-from-commit.txt` says 6315029;
+`F2_host.bat` / `F2_join.bat` in both zips the same bytes as `cemu/phase3`; the friend kit's Cemu.exe the same bytes as the main zip's,
+its guide the same as `docs/friend-beta-guide.md` (CRLF); `Cemu.exe` carries the hello's `0101-0154`, the 0153 lines and the 0154
+preload line. Checked on a fresh tree (29f2f1f + 0101 - 0154): the store test and the net mapping test pass; the site checks 0 BAD on
+cross_f v288 and on be400445; the bats' bracket check 0 ERROR.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0153), fix conflicts,
