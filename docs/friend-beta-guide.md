@@ -7,6 +7,15 @@ beta: a match may refuse to start, go out of sync or crash. The logs it writes t
 
 - A Windows PC with Cemu already running **your own** Smash 4 dump (update v288) **with the modpack** installed. Both players
   need the same modpack version, with the same exe file: the build checks it and says so if not.
+- **An exact copy of the host's modpack graphic pack folder.** The modpack is a Cemu graphic pack (in Cemu's `graphicPacks` folder,
+  shown as Super Smash Bros. for Wii U > Mods in Options > Graphic packs): Cemu lays its files over the game's update, and the build
+  compares the game's files as Cemu loads them. A copy that is older, newer or has one file more or less is refused. So the guest
+  **deletes his old modpack graphic pack folder first**, then copies the host's folder in its place (zip it on the host's PC and send
+  it; don't merge it into an old one). Do it in the `graphicPacks` folder the new Cemu uses (section 2, step 2).
+- **The same graphic packs on both PCs**, with the modpack's **Extended Memory** pack **on** (Cemu: Options > Graphic packs, Super
+  Smash Bros. for Wii U). The modpack needs it (it gives the game more memory, so its heaps sit higher), and the two games must run
+  with the same memory and code: the build compares the packs that change the game's memory or code and refuses the match if they
+  differ ("the Extended Memory pack is on for the host's PC, off for the guest's PC"). Packs that only change the picture (resolution, filters) don't matter.
 - **Radmin VPN** (free, radmin-vpn.com). Install it, then both join the same network (Network > Join network, with the name and
   password the host made). Each PC gets an address that starts with `26.`.
 - A controller for yourself, and your keyboard.
@@ -18,7 +27,10 @@ beta: a match may refuse to start, go out of sync or crash. The logs it writes t
 2. Settings: if your normal Cemu has a `portable` folder next to its `Cemu.exe`, copy that `portable` folder into the new folder.
    (An old Cemu that keeps `settings.xml` next to `Cemu.exe`: copy `settings.xml`, `controllerProfiles` and `graphicPacks`.)
    Otherwise there is nothing to copy: the new Cemu uses the settings, games and mods your normal Cemu keeps in `%APPDATA%\Cemu`.
-3. Open the new `Cemu.exe` once and check that Smash 4 is in the list and starts with the modpack. Close it.
+3. Open the new `Cemu.exe` once and check that Smash 4 is in the list and starts with the modpack. In Options > Graphic packs, check
+   that the **Extended Memory** pack and the modpack's pack are ticked, and tick **the same graphic packs, with the same presets, as the
+   other player** (compare the two lists side by side). Close it. If your new Cemu has its own `portable` folder (step 2), its
+   `portable\graphicPacks` is the one it uses: the modpack's folder there must be the host's exact copy too.
 
 ## 3. Windows Firewall
 
@@ -86,7 +98,9 @@ Either of you can confirm first: each game waits at its confirm for the other's 
 | `connected to ...` | the match started on both PCs |
 | `ended ... with no desync` | it went fine |
 | `refused: ... the game's exe differs` | not the same modpack exe on both PCs |
-| `refused: ... the mod files differ ... the mod folders: ...` | the modpack's files differ; the folders named are the ones to compare |
+| `refused: ... the Extended Memory pack is on for the host's PC, off for the guest's PC` (or the other way round) | tick the Extended Memory graphic pack on the PC named "off" (section 1), restart Cemu |
+| `refused: ... the graphic packs that change the game's memory or code differ (only on the host's PC: ...; only on the guest's PC: ...)` | the packs named are on one PC only: the same packs on both |
+| `refused: ... the game's files as Cemu loads them differ (... the graphic packs active on the host's PC: ...; on the guest's PC: ...) ... the folders that differ: ...` | the modpack's graphic pack folders aren't the same copy (or the update's files differ). The message lists each PC's file count and active graphic packs, and each differing folder's source (`[graphic pack]`: a graphic pack's files, `[update]`: the game's update). The guest deletes his modpack graphic pack folder and copies the host's in its place (section 1), both tick the same packs, restart Cemu |
 | `refused: ... the controllers don't match` | section 4 isn't the same on both PCs |
 | `refused: ... the players are in different slots` | the picks didn't reach the other PC in time (see the waiting messages below) |
 | `refused: ... the matches differ` | the same: the other PC's pick or the host's match didn't arrive in time |

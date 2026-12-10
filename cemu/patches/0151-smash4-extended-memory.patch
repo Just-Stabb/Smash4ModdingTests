@@ -1,0 +1,1200 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F2 (run 92; 0101 - 0151): the modpack's Extended Memory graphic pack (a [RAM]
+mapping, MEM2 0x10000000 - 0x80000000: the exe's cave 0x04BAF000 grows the pools and the heaps sit above 0x50000000). MEM2's end is read
+once from Cemu's MMU (mmuRange_MEM2, set from the active packs' [RAM] mappings before the game loads; logged at boot) and every bound
+0105 - 0150 put at 0x50000000 on a guest pointer or range uses it (the OS objects' scan, the effect / animation heaps, the effect and
+sound hashes, the fighters' scan, the controls records). With the pack the rendering area is NU's graphics heap's range, learned from its
+NU::ThreadSafeTLSFHeapAllocator (vtable 0x1020012C, +0x44 / +0x48) at 0142's free hook. The snapshot's regions are logged at each battle
+with their addresses, MEM2, the exe's flag and the regions above 0x50000000; a region not mapped, overlapping or not found is a WARNING
+"DROPPED from the snapshot" line (rollback off without data or root); the mirror's host RAM and the first save's time are logged.
+CafeSystem.cpp passes the active graphic packs (names, presets, [RAM] / patches / content folder) to Smash4Probe::OnGraphicPacks right
+after activating them: the hellos carry mem2= and gpacks= (the packs that change memory or code; compared, refused in plain words with
+the sides named by their roles: "the Extended Memory pack is on for the guest's PC, off for the host's PC ...") and ~gpacks_all= (every
+pack with its presets: information). The hashes' thread starts there (it started before the packs' redirects were in place); a pack's
+content folder tells each file of /vol/content/patch from a graphic pack or the update (~patch_gp_files, the parts' g / m marks); the
+refusal for the files says the game's files as Cemu loads them differ, with each side's counts and packs, and that both players need an
+exact copy of the same modpack graphic pack folder; the folders that differ carry their source. GraphicPack2.h: HasRAMMappings. The
+hello's patch list 0101-0151.
+diff --git a/src/Cafe/CafeSystem.cpp b/src/Cafe/CafeSystem.cpp
+index 6e6504a5..389dfbef 100644
+--- a/src/Cafe/CafeSystem.cpp
++++ b/src/Cafe/CafeSystem.cpp
+@@ -25,6 +25,7 @@
+ #include "Cafe/Filesystem/FST/FST.h"
+ #include "Common/FileStream.h"
+ #include "GamePatch.h"
++#include "Cafe/Smash4/Smash4Probe.h"                 // patch 0151: the active graphic packs for the netplay hellos
+ #include "HW/Espresso/Debugger/GDBStub.h"
+ 
+ #include "Cafe/IOSU/legacy/iosu_ioctl.h"
+@@ -419,6 +420,29 @@ void cemu_initForGame()
+ 	// load graphic packs
+ 	cemuLog_log(LogType::Force, "------- Activate graphic packs -------");
+ 	GraphicPack2::ActivateForCurrentTitle();
++	{
++		// patch 0151: the Smash 4 probe's netplay hellos: the active packs (those that change the game's memory or code compared; all of
++		// them, with their presets, named in a refusal; a pack's content folder: the game files it replaces)
++		std::vector<Smash4Probe::GraphicPackInfo> packs;
++		for (const auto& gp : GraphicPack2::GetActiveGraphicPacks())
++		{
++			Smash4Probe::GraphicPackInfo info;
++			info.name = gp->GetVirtualPath();
++			for (const auto& preset : gp->GetPresets())
++				if (preset->active)
++					info.presets += (info.presets.empty() ? "" : ",") + preset->name;
++			info.ram = gp->HasRAMMappings();
++			info.patches = gp->HasPatches();
++			std::error_code ec;
++			fs::path content = gp->GetRulesPath();
++			content = content.remove_filename();
++			content.append("content");
++			if (fs::is_directory(content, ec))
++				info.contentDir = _pathToUtf8(content);
++			packs.push_back(std::move(info));
++		}
++		Smash4Probe::OnGraphicPacks(packs);
++	}
+ 	// print audio log
+ 	IAudioAPI::PrintLogging();
+ 	IAudioInputAPI::PrintLogging();
+diff --git a/src/Cafe/GraphicPack/GraphicPack2.h b/src/Cafe/GraphicPack/GraphicPack2.h
+index e332a5a7..ce6545ba 100644
+--- a/src/Cafe/GraphicPack/GraphicPack2.h
++++ b/src/Cafe/GraphicPack/GraphicPack2.h
+@@ -124,6 +124,7 @@ public:
+ 	bool ContainsTitleId(uint64_t title_id) const;
+ 	const std::vector<uint64_t>& GetTitleIds() const { return m_title_ids; }
+ 	bool HasCustomVSyncFrequency() const { return m_vsync_frequency >= 1; }
++	bool HasRAMMappings() const { return !m_ramMappings.empty(); } // patch 0151: the Smash 4 probe's hello names packs with a [RAM] mapping
+ 	sint32 GetCustomVSyncFrequency() const { return m_vsync_frequency; }
+ 	
+ 	const std::vector<std::pair<MPTR, GPCallbackType>>& GetCallbacks() const { return m_callbacks; }
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index ab3f72de..53a25a3d 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -368,7 +368,13 @@ namespace Smash4Net
+ 		return std::string(dev == KPAD_DEV_PRO ? "a Wii U Pro Controller" : dev == KPAD_DEV_CLASSIC ? "a Classic Controller" : "a Wii Remote") + " (" + pad + ")";
+ 	}
+ 
+-	// the patch folder's parts ("name:hash,name:hash,..."): the names that differ, only here, only there
++	// the patch folder's parts ("name:hash,name:hash,..."): the names that differ, only here, only there. 0151: a hash may end with its
++	// files' source, "g" (all from a graphic pack's content replacement) or "m" (some), none: the update's; each name is followed by it
++	static std::string PartsSource(const std::string& v)
++	{
++		const char c = v.size() > 8 ? v[8] : 0;
++		return c == 'g' ? "graphic pack" : c == 'm' ? "graphic pack + update" : "update";
++	}
+ 	static std::string PartsWords(const std::string& mine, const std::string& theirs)
+ 	{
+ 		auto parse = [](const std::string& t) {
+@@ -393,13 +399,16 @@ namespace Smash4Net
+ 		{
+ 			auto it = b.find(k);
+ 			if (it == b.end())
+-				onlyHere.push_back(k);
+-			else if (it->second != v)
+-				differ.push_back(k);
++				onlyHere.push_back(k + " [" + PartsSource(v) + "]");
++			else if (it->second.substr(0, 8) != v.substr(0, 8))
++			{
++				const std::string s1 = PartsSource(v), s2 = PartsSource(it->second);
++				differ.push_back(k + " [" + (s1 == s2 ? s1 + " on both" : "here " + s1 + ", there " + s2) + "]");
++			}
+ 		}
+ 		for (auto& [k, v] : b)
+ 			if (!a.count(k))
+-				onlyThere.push_back(k);
++				onlyThere.push_back(k + " [" + PartsSource(v) + "]");
+ 		auto list = [](const std::vector<std::string>& v) {
+ 			std::string o;
+ 			for (size_t i = 0; i < v.size() && i < 12; i++)
+@@ -469,6 +478,125 @@ namespace Smash4Net
+ 		return out;
+ 	}
+ 
++	// 0151: the graphic packs. "mem2" is MEM2's range as Cemu mapped it ("0x10000000-0x80000000" with the Extended Memory pack; a hello
++	// without the key, a recording from before 0151, had the default 0x10000000-0x50000000: every run before 0151 was without the pack);
++	// "gpacks" the active graphic packs that change memory or code ("name [ram]; name [patches]; ...", "none", or "(not read)"; a side without
++	// the key or "(not read)": not compared)
++	static bool Mem2Range(const std::string& v, unsigned& base, unsigned& end)
++	{
++		base = 0x10000000u;
++		end = 0x50000000u;
++		if (v.empty() || v == "(none)")
++			return true;
++		return sscanf(v.c_str(), "0x%x-0x%x", &base, &end) == 2 && end > base;
++	}
++	// the two sides named by their hellos' roles: a refusal is shown on both PCs (the refused side shows the other's words), so "here" /
++	// "there" would read backwards on one of them; empty when a role is missing (the words then say "here" / "there")
++	static bool RoleWho(const std::string& r1, const std::string& r2, std::string& w1, std::string& w2)
++	{
++		auto who = [](const std::string& r) { return r == "host" ? std::string("the host's PC") : r == "join" ? std::string("the guest's PC") : r == "replay" ?
++			std::string("this PC") : std::string(); };
++		w1 = who(r1);
++		w2 = who(r2);
++		if (r1 == "replay" && !w2.empty())
++			w2 = "the recording";
++		if (r2 == "replay" && !w1.empty())
++			w1 = "the recording";
++		return !w1.empty() && !w2.empty() && w1 != w2;
++	}
++	static std::string RoleOn(const std::string& w) { return (w == "the recording" ? "in " : "on ") + w; }
++	std::string Mem2Words(const std::string& here, const std::string& there, const std::string& hereRole, const std::string& thereRole)
++	{
++		unsigned b1, e1, b2, e2;
++		const bool ok1 = Mem2Range(here, b1, e1), ok2 = Mem2Range(there, b2, e2);
++		if (ok1 && ok2 && b1 == b2 && e1 == e2)
++			return "";
++		const std::string need = "both PCs need the same graphic packs, with the modpack's Extended Memory pack on (Cemu: Options, Graphic packs)";
++		if (!ok1 || !ok2)
++			return "MEM2 isn't read the same way (here " + here + ", there " + there + "): " + need;
++		const bool x1 = e1 > 0x50000000u, x2 = e2 > 0x50000000u;
++		std::string w1, w2;
++		if (RoleWho(hereRole, thereRole, w1, w2))
++		{
++			const std::string sizes = Fmt("MEM2 %u MiB %s, %u MiB %s", (e1 - b1) >> 20, RoleOn(w1).c_str(), (e2 - b2) >> 20, RoleOn(w2).c_str());
++			if (x1 != x2)   // the "on" side first: the same words on both PCs
++				return "the Extended Memory pack is on for " + (x1 ? w1 : w2) + ", off for " + (x1 ? w2 : w1) + Fmt(" (MEM2 %u MiB with it, %u MiB without): ",
++					((x1 ? e1 - b1 : e2 - b2) >> 20), ((x1 ? e2 - b2 : e1 - b1) >> 20)) + need;
++			return "MEM2 differs (" + sizes + ": the graphic packs' [RAM] mappings differ): " + need;
++		}
++		const std::string sizes = Fmt("MEM2 %u MiB here, %u MiB there", (e1 - b1) >> 20, (e2 - b2) >> 20);
++		if (x1 && !x2)
++			return "the Extended Memory pack is on here, off there (" + sizes + "): " + need;
++		if (!x1 && x2)
++			return "the Extended Memory pack is off here, on there (" + sizes + "): " + need;
++		return "MEM2 differs (" + sizes + ": the graphic packs' [RAM] mappings differ): " + need;
++	}
++	static std::vector<std::string> PackList(const std::string& v)
++	{
++		std::vector<std::string> out;
++		if (v == "none")
++			return out;
++		size_t at = 0;
++		while (at < v.size())
++		{
++			size_t e = v.find("; ", at);
++			if (e == std::string::npos)
++				e = v.size();
++			if (e > at)
++				out.push_back(v.substr(at, e - at));
++			at = e + 2;
++		}
++		return out;
++	}
++	std::string GpacksWords(const std::string& here, const std::string& there, const std::string& hereRole, const std::string& thereRole)
++	{
++		auto unread = [](const std::string& v) { return v.empty() || v == "(none)" || v == "(not read)"; };
++		if (here == there || unread(here) || unread(there))
++			return "";
++		const auto a = PackList(here), b = PackList(there);
++		std::string onlyHere, onlyThere;
++		for (auto& x : a)
++			if (std::find(b.begin(), b.end(), x) == b.end())
++				onlyHere += (onlyHere.empty() ? "" : ", ") + x;
++		for (auto& x : b)
++			if (std::find(a.begin(), a.end(), x) == a.end())
++				onlyThere += (onlyThere.empty() ? "" : ", ") + x;
++		std::string w1, w2;
++		const bool named = RoleWho(hereRole, thereRole, w1, w2);
++		return "the graphic packs that change the game's memory or code differ (only " + (named ? RoleOn(w1) : std::string("here")) + ": " +
++			(onlyHere.empty() ? std::string("none") : onlyHere) + "; only " + (named ? RoleOn(w2) : std::string("there")) + ": " +
++			(onlyThere.empty() ? std::string("none") : onlyThere) + "): both PCs need the same graphic packs, with the modpack's Extended Memory pack "
++			"on (packs that only change the picture don't matter)";
++	}
++
++	// 0151: the game's files as Cemu loads them (the hello's "files": /vol/content/patch, the modpack's graphic pack's content replacement
++	// laid over the update's folder) differ: the counts ("~patch_files", "~patch_gp_files": how many from graphic packs) and every active
++	// graphic pack ("~gpacks_all", names and presets as Cemu's log) on each side, the sides named by their roles
++	static std::string FilesWords(const std::map<std::string, std::string>& a, const std::map<std::string, std::string>& b)
++	{
++		auto get = [](const std::map<std::string, std::string>& m, const char* k) { auto it = m.find(k); return it == m.end() ? std::string() : it->second; };
++		std::string w1, w2;
++		if (RoleWho(get(a, "role"), get(b, "role"), w1, w2))
++			w1 = RoleOn(w1), w2 = RoleOn(w2);
++		else
++			w1 = "here", w2 = "there";
++		auto files = [&](const std::map<std::string, std::string>& m) {
++			const std::string n = get(m, "~patch_files"), g = get(m, "~patch_gp_files");
++			if (n.empty())
++				return "the hash " + get(m, "files");
++			return n + " files" + (g.empty() || g == "(not read)" ? std::string() : g == "0" ? std::string(", none from a graphic pack") : ", " + g +
++				" from graphic packs");
++		};
++		auto packs = [&](const std::map<std::string, std::string>& m) {
++			const std::string v = get(m, "~gpacks_all");
++			return v.empty() ? std::string("not sent") : v;
++		};
++		return "the game's files as Cemu loads them differ (the modpack's graphic pack laid over the update's content/patch folder: " + w1 + " " +
++			files(a) + ", " + w2 + " " + files(b) + "; the graphic packs active " + w1 + ": " + packs(a) + "; " + w2 + ": " + packs(b) + "): both "
++			"players need an exact copy of the same modpack graphic pack folder (copy the host's to the other PC, deleting the old copy first) and "
++			"the same graphic packs ticked";
++	}
++
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip)
+ 	{
+ 		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
+@@ -480,7 +608,7 @@ namespace Smash4Net
+ 			if (!a.count(k))
+ 				keys.push_back(k);
+ 		std::sort(keys.begin(), keys.end());
+-		std::string out, info;
++		std::string out, info, packsFirst;          // 0151: the Extended Memory pack's sentence first
+ 		for (const std::string& k : keys)
+ 		{
+ 			if (std::find(skip.begin(), skip.end(), k) != skip.end())
+@@ -491,6 +619,8 @@ namespace Smash4Net
+ 			std::string plain;                         // 0147: a whole sentence, without the key's name
+ 			if (k == "standin" || k == "~standintype" || (remap && k == "~padtype"))
+ 				continue;                              // 0147: in "files" / the pads' check below
++			if (k == "~patch_files" || k == "~patch_gp_files" || k == "~gpacks_all")
++				continue;                              // 0151: in "files"' words (FilesWords)
+ 			if (k == "exe")
+ 			{
+ 				// 0147: the RPX Cemu loaded: its SHA-1's first 8 hex digits (the modpack's exe names), size, Cemu's own hash, the probe's hash
+@@ -507,10 +637,7 @@ namespace Smash4Net
+ 				}
+ 			}
+ 			else if (k == "files" && va != vb)
+-			{
+-				plain = "the mod files differ (the update's content/patch folder: here " + va + ", there " + vb + "; both sides need the same "
+-					"modpack installed)";
+-			}
++				plain = FilesWords(a, b);              // 0151 (0147: "the mod files differ")
+ 			else if (k == "code" && va != vb)
+ 				plain = "the game's code folder differs (its other files than the exe: here " + va + ", there " + vb + ")";
+ 			else if (k == "slots")
+@@ -542,6 +669,15 @@ namespace Smash4Net
+ 						"bats, pick no name tag on either PC";
+ 				}
+ 			}
++			else if (k == "mem2")
++			{
++				packsFirst = Mem2Words(ia == a.end() ? std::string() : va, ib == b.end() ? std::string() : vb, a.count("role") ? a.at("role") : "",
++					b.count("role") ? b.at("role") : "");   // 0151
++				continue;
++			}
++			else if (k == "gpacks")
++				plain = GpacksWords(ia == a.end() ? std::string() : va, ib == b.end() ? std::string() : vb, a.count("role") ? a.at("role") : "",
++					b.count("role") ? b.at("role") : "");   // 0151
+ 			else if (k == "pads")
+ 			{
+ 				if (va != vb)
+@@ -564,6 +700,8 @@ namespace Smash4Net
+ 			std::string& to = k[0] == '~' ? info : out;
+ 			to += (to.empty() ? "" : "; ") + (!plain.empty() ? plain : (k[0] == '~' ? k.substr(1) : k) + ": " + why);
+ 		}
++		if (!packsFirst.empty())
++			out = packsFirst + (out.empty() ? "" : "; " + out);
+ 		if (remap && std::find(skip.begin(), skip.end(), "pad") == skip.end())
+ 		{
+ 			const std::string w = RemapWords(a, b);
+@@ -2239,7 +2377,7 @@ namespace Smash4Net
+ 				const std::string why = !m_link->Refused().empty() ? "this side refused the other's: " + m_link->Refused() :
+ 					"the other side refused this one's: " + m_link->PeerRefused();
+ 				std::string detail;
+-				if (why.find("the mod files differ") != std::string::npos && !m_cfg.parts.empty())
++				if (why.find("the game's files as Cemu loads them differ") != std::string::npos && !m_cfg.parts.empty())
+ 				{
+ 					const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
+ 					while ((detail = m_link->PartsDetail()).empty() && std::chrono::steady_clock::now() < until)
+@@ -2248,7 +2386,7 @@ namespace Smash4Net
+ 						m_link->Pump();
+ 					}
+ 				}
+-				End(why + (detail.empty() ? std::string() : "; the mod folders: " + detail));
++				End(why + (detail.empty() ? std::string() : "; the folders that differ: " + detail));
+ 				return Result::Ended;
+ 			}
+ 			if (m_link->Agreed())
+@@ -3464,6 +3602,15 @@ namespace Smash4Net
+ 			add("CEMU_SMASH4_NET_MATCH: here " + get(a, "match") + ", there " + get(b, "match") + " (use the F2 bats on both PCs)");
+ 		if (get(a, "patches") != get(b, "patches"))
+ 			add("the builds: here " + get(a, "patches") + ", there " + get(b, "patches") + " (both PCs need the same build)");
++		{
++			// 0151: the graphic packs (a side without the keys: MEM2's default, the packs not compared)
++			const std::string m2 = Mem2Words(get(a, "mem2"), get(b, "mem2"), get(a, "role"), get(b, "role"));
++			const std::string gp = GpacksWords(get(a, "gpacks"), get(b, "gpacks"), get(a, "role"), get(b, "role"));
++			if (!m2.empty())
++				add(m2);
++			if (!gp.empty())
++				add(gp);
++		}
+ 		if (get(a, "stagekinds") != get(b, "stagekinds"))
+ 			add("the stage kinds' limit: here " + get(a, "stagekinds") + ", there " + get(b, "stagekinds") + " (not the same exe)");
+ 		if (get(a, "hooks") != "on" || get(b, "hooks") != "on")
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 8dce25ed..b2c9e23f 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -620,4 +620,10 @@ namespace Smash4Net
+ 	// 0148: the early hellos compared ("" when they go together): the version, the roles (one host, one join), the patch list and
+ 	// the stage kinds' limit
+ 	std::string MatchHelloCompare(const std::string& mine, const std::string& theirs);
++	// 0151: a hello's "mem2" (MEM2's range as Cemu mapped it) and "gpacks" (the graphic packs that change memory or code) compared: "" when
++	// they go together, else the plain sentence a refusal shows ("the Extended Memory pack is on here, off there ...")
++	// (with the hellos' roles, "host" / "join" / "replay", the sides are named instead of "here" / "there": the refused side shows the other
++	// side's words, so "the Extended Memory pack is on for the guest's PC, off for the host's PC" reads right on both PCs)
++	std::string Mem2Words(const std::string& here, const std::string& there, const std::string& hereRole = "", const std::string& thereRole = "");
++	std::string GpacksWords(const std::string& here, const std::string& there, const std::string& hereRole = "", const std::string& thereRole = "");
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c0863682..b2557968 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -150,6 +150,59 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	// ---- 0151: MEM2's end as Cemu mapped it for this title ----
++	// A graphic pack's [RAM] mapping moves it (Cemu's memory_mapForCurrentTitle sets mmuRange_MEM2's end before the game loads): the modpack's
++	// Extended Memory pack maps 0x10000000 - 0x80000000 (tools/extended_memory.py), and the exe (exe_v12 on) then grows its pools (the
++	// animation heap 46 -> 160 MiB, the effect heap 60 -> 128, the file resource heap 444 -> 704; the default heap the rest, ~463 MiB): heaps
++	// and the arena sit above 0x50000000. Read once at the probe's install from the MMU; every bound the probe, the rollback and the netplay
++	// code put on a guest pointer or range in MEM2 is this end (0105 - 0150 had 0x50000000, the end without a pack). The tests set it.
++	constexpr uint32 RB_MEM2_BASE = 0x10000000, RB_MEM2_END_DEFAULT = 0x50000000;
++	static uint32 s_mem2End = RB_MEM2_END_DEFAULT;
++	static inline uint32 Mem2End() { return s_mem2End; }
++	static inline bool Mem2Extended() { return s_mem2End != RB_MEM2_END_DEFAULT; }
++	static inline bool InMem2(uint32 a) { return a >= RB_MEM2_BASE && a < s_mem2End; }
++	static inline bool InMem2(uint32 a, uint32 n) { return a >= RB_MEM2_BASE && (uint64)a + n <= s_mem2End; }
++	static void RbRenderAreaReset();                  // 0151: the rendering area (below, with 0018)
++	// the MMU's MEM2 range (its base must be 0x10000000; an end below the base, or past 0xA0000000 (the overlay arena's start), isn't
++	// believed: the default kept, said loudly)
++	static void Mem2Read()
++	{
++		const uint32 base = mmuRange_MEM2.getBase(), end = mmuRange_MEM2.getEnd();
++		if (base != RB_MEM2_BASE || end <= base + 0x100000 || end > 0xA0000000u)
++		{
++			s_mem2End = RB_MEM2_END_DEFAULT;
++			Log("[mem] 0151: WARNING: Cemu's MEM2 range is 0x{:08x}-0x{:08x}: not believed, the probe keeps MEM2's default end 0x{:08x}", base, end,
++				RB_MEM2_END_DEFAULT);
++		}
++		else
++		{
++			s_mem2End = end;
++			Log("[mem] 0151: MEM2 0x{:08x}-0x{:08x} ({} MiB) as Cemu mapped it for this title{}; the probe's bounds on guest pointers and ranges use "
++				"this end", base, end, (end - base) >> 20, Mem2Extended() ? fmt::format(": EXTENDED by a graphic pack's [RAM] mapping (the modpack's "
++				"Extended Memory pack maps 0x10000000-0x80000000; without a pack it ends at 0x{:08x})", RB_MEM2_END_DEFAULT)
++				: std::string(": the default (no graphic pack's [RAM] mapping; the modpack's Extended Memory pack would end it at 0x80000000)"));
++		}
++		RbRenderAreaReset();
++	}
++	static std::string Mem2Text() { return fmt::format("0x{:08x}-0x{:08x}", RB_MEM2_BASE, s_mem2End); }
++	// the active graphic packs that change the game's memory ([RAM]) or code (patches), from Cemu right after it activated them for this
++	// title (CafeSystem.cpp, after GamePatch_scan: OnGraphicPacks); the hellos carry them ("gpacks"; "(not read)" before)
++	static std::mutex s_gpMutex;
++	static std::string s_gpText;
++	static std::string s_gpAll;                       // every active pack, "name [Presets: a,b] [ram, patches, content]; ..." (the hellos' "~gpacks_all")
++	static std::vector<std::pair<std::string, std::string>> s_gpContent;   // the packs that replace game files: name, content folder (host path)
++	static bool s_gpKnown = false;
++	static std::string GraphicPacksText()
++	{
++		std::unique_lock _l(s_gpMutex);
++		return !s_gpKnown ? std::string("(not read)") : s_gpText.empty() ? std::string("none") : s_gpText;
++	}
++	static std::string GraphicPacksAllText()
++	{
++		std::unique_lock _l(s_gpMutex);
++		return !s_gpKnown ? std::string("(not read)") : s_gpAll.empty() ? std::string("none") : s_gpAll;
++	}
++
+ 	static std::string RngState(sint32 instance)
+ 	{
+ 		uint32 a = RNG_BASE + 16 * instance;
+@@ -1917,6 +1970,7 @@ namespace Smash4Probe
+ 		add("cave", 0x04B78000, 0, false);                     // the modpack's grown .text (cave data: ACC_CACHE, THREADS, ...)
+ 	}
+ 
++	static bool RbEftHeapNow(uint32& start, uint32& end);  // 0151: the effect heap from the effect manager (below, with 0010)
+ 	static void CsPlaceRegions()
+ 	{
+ 		for (auto& r : s_csRegions)
+@@ -1930,6 +1984,7 @@ namespace Smash4Probe
+ 			if (!r.bySize)
+ 				continue;
+ 			const HeapSeen* best = nullptr;
++			uint32 es = 0, ee = 0;
+ 			for (auto& h : s_heapsSeen)
+ 				if (h.size == r.size)
+ 					best = &h;                         // the newest of that size
+@@ -1939,6 +1994,14 @@ namespace Smash4Probe
+ 					best->start, best->caller, r.start);
+ 				r.start = best->start;
+ 			}
++			else if (!best && r.name == "heap" && RbEftHeapNow(es, ee))
++			{
++				// 0151: the effect heap by the effect manager (the Extended Memory pack makes it 128 MiB, somewhere else)
++				Log("[det] region {}: no expanded heap of size 0x{:x} created since the last battle; the effect manager's heap 0x{:08x}+0x{:x} used",
++					r.name, r.size, es, ee - es);
++				r.start = es;
++				r.size = ee - es;
++			}
+ 			else if (!best)
+ 				Log("[det] region {}: no expanded heap of size 0x{:x} created since the last battle; 0x{:08x} kept", r.name, r.size, r.start);
+ 		}
+@@ -3210,6 +3273,7 @@ namespace Smash4Probe
+ 	static uint64 s_rbThreadsHash = 0;
+ 	static uint32 s_rbPages = 0;
+ 	static std::vector<uint8> s_rbMirror;          // delta store: the regions as of the last save, page by page
++	static double s_rbMirrorMs = 0;                // 0151: the mirror's allocation and first fill, ms
+ 	static std::vector<uint32> s_rbStamp;          // per page: a generation stamp (de-duplicates page lists)
+ 	static uint32 s_rbStampGen = 1;
+ 	static std::vector<uint32> s_rbPending;        // pages the attribution's write-watch queries saw (the next save takes them)
+@@ -3932,7 +3996,7 @@ namespace Smash4Probe
+ 
+ 	static bool RbPlausiblePtr(uint32 v)
+ 	{
+-		return v == 0 || ((v & 3) == 0 && v >= 0x0E000000 && v < 0x50000000);
++		return v == 0 || ((v & 3) == 0 && v >= 0x0E000000 && v < Mem2End());   // 0151: MEM2's mapped end (0x50000000 before)
+ 	}
+ 
+ 	static void RbScanOsObjects(uint32 start, uint32 end, bool log)
+@@ -4333,7 +4397,7 @@ namespace Smash4Probe
+ 	{
+ 		if (end <= start || !memory_isAddressRangeAccessible(start, end - start))
+ 		{
+-			Log("[rb] region {} 0x{:08x}-0x{:08x} isn't mapped: left out", name, start, end);
++			Log("[rb] 0151: WARNING: region {} 0x{:08x}-0x{:08x} isn't mapped (MEM2 {}): DROPPED from the snapshot", name, start, end, Mem2Text());
+ 			return;
+ 		}
+ 		RbRegion r;
+@@ -4346,7 +4410,8 @@ namespace Smash4Probe
+ 		for (auto& o : s_rbRegions)
+ 			if (r.pstart < o.pend && o.pstart < r.pend)
+ 			{
+-				Log("[rb] region {} 0x{:08x}-0x{:08x} overlaps {}: left out", name, start, end, o.name);
++				Log("[rb] 0151: WARNING: region {} 0x{:08x}-0x{:08x} overlaps {} (0x{:08x}-0x{:08x}): DROPPED from the snapshot", name, start, end, o.name,
++					o.start, o.end);
+ 				return;
+ 			}
+ 		r.firstPage = s_rbPages;
+@@ -4363,13 +4428,16 @@ namespace Smash4Probe
+ 		if (!mgr || !memory_isAddressRangeAccessible(mgr, 8))
+ 			return false;
+ 		const uint32 a = memory_readU32(mgr), n = memory_readU32(mgr + 4);
+-		if (a < 0x10000000 || n < 0x10000 || n > 0x10000000 || (uint64)a + n > 0x50000000ull || (a & 0xFFF) || !memory_isAddressRangeAccessible(a, n))
++		// 0151: inside MEM2 as mapped (0x50000000 before; the Extended Memory pack's effect heap is above it); at most 256 MiB (the pack's: 128)
++		if (!InMem2(a, n) || n < 0x10000 || n > 0x10000000 || (a & 0xFFF) || !memory_isAddressRangeAccessible(a, n))
+ 			return false;
+ 		start = a;
+ 		end = a + n;
+ 		return true;
+ 	}
+ 
++	static bool RbEftHeapNow(uint32& start, uint32& end) { return RbEftRange(memory_readU32(RB_FX_MGR), start, end); }   // 0151
++
+ 	static bool s_rbAnimOn = true;                 // 0013: the animation heap in the snapshot (CEMU_SMASH4_RB_ANIM=0 leaves it out)
+ 	// 0018: the rendering area (no heap the probe saw: NU's render objects, the GX2 register shadows, skinned vertices, stream-out).
+ 	// Run 11 crashed in the draw side of a re-run pass: the model teardown 0x0341EE14 (at 0x0341F154, on [model + 0x6E4]) runs
+@@ -4379,14 +4447,104 @@ namespace Smash4Probe
+ 	// 0019: here the parked render threads' own bytes are left out too (run 12 deadlocked on NU::CommandManager's handshake word,
+ 	// 0x39E409AC, restored under its waiting thread): the area goes back only where the logic thread wrote it.
+ 	constexpr uint32 RB_RENDER_START = 0x36600000, RB_RENDER_END = 0x42220000;
++	// 0151: where the rendering area is. Without a [RAM] mapping it's the fixed range above (every run so far). The Extended Memory pack
++	// moves it (the arena is MEM2's top `total` bytes, and the pools before it grow: the resource heap alone by 260 MiB), so with MEM2
++	// extended it's NU's graphics heap itself, learned from its allocator (the only NU::ThreadSafeTLSFHeapAllocator, vtable 0x1020012C:
++	// 0x036D18F0 makes the thread-safe kind only when its options' +8 is set, and of its two callers only 0x0372EB34, the
++	// "nuGraphicsAllocator/Mem2" heap 0x0372E9F0 makes, sets it; the animation heap's 0x036C950C doesn't): its TLSF range {start, size} at
++	// +0x44 / +0x48, read at the first free that reaches its vt +0x24 (0142's hook, from boot: the menus free there). Until then, with MEM2
++	// extended, the area is empty (0142's quarantine holds nothing: said loudly at a session's start). The learned range is logged in
++	// both cases (without a pack, against the fixed one).
++	static std::atomic<uint32> s_rbRenderLo{ RB_RENDER_START }, s_rbRenderHi{ RB_RENDER_END };
++	static std::atomic<uint32> s_rbRenderHeapAlloc{ 0 }, s_rbRenderHeapLo{ 0 }, s_rbRenderHeapHi{ 0 }; // the allocator and its range, learned
++	static std::atomic<uint32> s_rbRenderHeapOther{ 0 };                    // another allocator with that vtable seen (logged once)
++	static inline bool RbInRender(uint32 a) { return a >= s_rbRenderLo.load(std::memory_order_relaxed) && a < s_rbRenderHi.load(std::memory_order_relaxed); }
++	static void RbRenderAreaReset()
++	{
++		const uint32 lo = s_rbRenderHeapLo.load(), hi = s_rbRenderHeapHi.load();
++		if (!Mem2Extended())
++		{
++			s_rbRenderLo.store(RB_RENDER_START);
++			s_rbRenderHi.store(RB_RENDER_END);
++		}
++		else
++		{
++			s_rbRenderLo.store(hi ? lo : 0);
++			s_rbRenderHi.store(hi ? hi : 0);
++		}
++	}
++	static std::string RbRenderAreaText()
++	{
++		const uint32 lo = s_rbRenderLo.load(), hi = s_rbRenderHi.load();
++		if (!hi)
++			return "not known yet (MEM2 is extended and NU's graphics heap hasn't been seen: its allocator's first free comes in the menus)";
++		return fmt::format("0x{:08x}-0x{:08x} ({})", lo, hi, !Mem2Extended() ? "the fixed range: MEM2 isn't extended" : "NU's graphics heap, learned "
++			"from its allocator: MEM2 is extended");
++	}
++	// the first call of the allocator's free (any thread, any time): its range learned
++	static void RbRenderHeapLearn(uint32 alloc)
++	{
++		if (!alloc || (alloc & 3) || !memory_isAddressRangeAccessible(alloc, 0x4C) || memory_readU32(alloc) != 0x1020012C)
++			return;
++		const uint32 known = s_rbRenderHeapAlloc.load(std::memory_order_relaxed);
++		if (known == alloc)
++			return;
++		if (known)
++		{
++			uint32 z = 0;
++			if (s_rbRenderHeapOther.compare_exchange_strong(z, alloc))
++				Log("[rb] 0151: another NU::ThreadSafeTLSFHeapAllocator 0x{:08x} (its range 0x{:08x}+0x{:x}) besides the graphics heap's 0x{:08x}: the "
++					"rendering area kept as learned ({})", alloc, memory_readU32(alloc + 0x44), memory_readU32(alloc + 0x48), known, RbRenderAreaText());
++			return;
++		}
++		const uint32 start = memory_readU32(alloc + 0x44), size = memory_readU32(alloc + 0x48);
++		if (!InMem2(start, size) || size < 0x100000 || size > 0x40000000)
++		{
++			uint32 z = 0;
++			if (s_rbRenderHeapOther.compare_exchange_strong(z, alloc))
++				Log("[rb] 0151: WARNING: NU's graphics allocator 0x{:08x} has the range 0x{:08x}+0x{:x}, not inside MEM2 {}: not learned ({})", alloc, start,
++					size, Mem2Text(), RbRenderAreaText());
++			return;
++		}
++		uint32 z = 0;
++		if (!s_rbRenderHeapAlloc.compare_exchange_strong(z, alloc))
++			return;
++		s_rbRenderHeapLo.store(start);
++		s_rbRenderHeapHi.store(start + size);
++		RbRenderAreaReset();
++		Log("[rb] 0151: NU's graphics heap (its allocator 0x{:08x}): 0x{:08x}-0x{:08x} ({:.1f} MiB){}; the rendering area {}", alloc, start, start + size,
++			size / 1048576.0, Mem2Extended() ? "" : start >= RB_RENDER_START && start + size <= RB_RENDER_END ? ", inside the fixed rendering area"
++			: fmt::format(", NOT inside the fixed rendering area 0x{:08x}-0x{:08x} (logged: the fixed one is kept without a pack)", RB_RENDER_START,
++				RB_RENDER_END), RbRenderAreaText());
++	}
+ 	static bool s_rbRenderOn = false;              // 0020: left out unless CEMU_SMASH4_RB_RENDER=1 (runs 12 / 13: NU's command manager)
+ 	static bool s_rbGpuDrainOn = true;             // CEMU_SMASH4_RB_GPU_DRAIN=0: no wait for the GPU before a restore
+ 	static bool s_rbGpuFlushOn = true;             // CEMU_SMASH4_RB_GPU_FLUSH=0: restored pages not reported to the GPU's buffer cache
+ 	                                               // (0114: 0045's CEMU_SMASH4_RB_GPU_FLUSH=all, the whole memory reported, removed)
+ 	static bool s_rbSkipPresentOn = true;          // CEMU_SMASH4_RB_SKIP_PRESENT=0: re-run passes present and wait for vsyncs as live ones
+ 	static bool s_rbCondWakeOn = true;             // 0019: CEMU_SMASH4_RB_COND_WAKE=0: no wake-up of the parked threads' conditions after a restore
+-	static bool RbInRenderArea(uint32 a) { return s_rbRenderOn && a >= RB_RENDER_START && a < RB_RENDER_END; }
++	static bool RbInRenderArea(uint32 a) { return s_rbRenderOn && RbInRender(a); }   // 0151: the area as known
+ 	static bool RbAnimRange(uint32& start, uint32& end);
++	static uint32 RbAnimSize();
++	// 0151: the regions a battle's snapshot should have (a missing one is a loud line); the exe's Extended Memory flag (tools/extended_memory.py:
++	// the cave 0x04BAF000 sets the word when MEM2's free bytes at boot are >= 0x50000000, and the pools' getters then return the grown sizes)
++	static std::vector<const char*> RbWantedRegions()
++	{
++		std::vector<const char*> w = { "data", "root", "fm", "nu", "eft" };
++		if (s_rbAnimOn)
++			w.push_back("anim");
++		return w;
++	}
++	constexpr uint32 RB_EXTMEM_FLAG = 0x04BAF078, RB_EXTMEM_TOTAL_CAVE = 0x04BAF000;
++	static std::string RbExtMemFlagText()
++	{
++		// the cave's first words as exe_v12 on writes them: lis r3, <total>; lis r12, 0x5000; cmplw r29, r12
++		if (!memory_isAddressRangeAccessible(RB_EXTMEM_TOTAL_CAVE, 0x80) || memory_readU32(RB_EXTMEM_TOTAL_CAVE + 4) != 0x3D805000 ||
++			memory_readU32(RB_EXTMEM_TOTAL_CAVE + 8) != 0x7C1D6040)
++			return "(no Extended Memory cave in this exe)";
++		return memory_readU32(RB_EXTMEM_FLAG) ? "set: the pools are grown (animation 160 MiB, effect 128, file resources 704)"
++			: "clear: the exe's own pool sizes (MEM2's free bytes at boot were below 0x50000000)";
++	}
+ 
+ 	static void RbBuildRegions()
+ 	{
+@@ -4405,11 +4563,15 @@ namespace Smash4Probe
+ 				root = &h;
+ 		if (root)
+ 			RbAddRegion("root", root->start, root->start + root->size, "the root heap (MEM_ARENA_2's, made at boot by 0x03374518)");
+-		else
++		else if (!Mem2Extended())
+ 		{
+ 			Log("[rb] the root heap's creation (caller 0x{:08x}) wasn't seen: using 0x{:08x}+0x{:x}", RB_ROOT_HEAP_CALLER, RB_ROOT_HEAP_START, RB_ROOT_HEAP_SIZE);
+ 			RbAddRegion("root", RB_ROOT_HEAP_START, RB_ROOT_HEAP_START + RB_ROOT_HEAP_SIZE, "the root heap (default placement)");
+ 		}
++		else                                          // 0151: its default placement ends where the arena starts, which a pack moves
++			Log("[rb] 0151: WARNING: the root heap's creation (caller 0x{:08x}) wasn't seen and MEM2 is extended ({}): its default placement "
++				"0x{:08x}+0x{:x} is MEM2's unextended layout, not used: region root DROPPED", RB_ROOT_HEAP_CALLER, Mem2Text(), RB_ROOT_HEAP_START,
++				RB_ROOT_HEAP_SIZE);
+ 		// the FighterManager's heap and the one right after it from the same caller
+ 		const uint32 fm = memory_readU32(RB_FIGHTER_MGR);
+ 		const RbHeap* fmh = fm ? RbHeapOf(fm) : nullptr;
+@@ -4424,7 +4586,7 @@ namespace Smash4Probe
+ 				}
+ 		}
+ 		else if (fm && !RbInRegions(fm))
+-			Log("[rb] the FighterManager 0x{:08x} isn't in a known heap: its heap isn't in the snapshot", fm);
++			Log("[rb] 0151: WARNING: the FighterManager 0x{:08x} isn't in a known heap: its heap isn't in the snapshot (regions fm and nu DROPPED)", fm);
+ 		// the caves' data: the modpack's grown .text
+ 		if (RPLModule* m = RPLLoader_FindModuleByCodeAddr(STEP_SITE))
+ 		{
+@@ -4464,8 +4626,8 @@ namespace Smash4Probe
+ 					: "the effect heap (eft), [effect manager + 0] / [+ 4] (not a heap seen made: check): rewound with the manager");
+ 			}
+ 			else
+-				Log("[rb] the effect heap wasn't found (effect manager 0x{:08x}: [+0] 0x{:08x}, [+4] 0x{:x}): effects aren't consistent across a rollback", mgr,
+-					mgr ? memory_readU32(mgr) : 0, mgr ? memory_readU32(mgr + 4) : 0);
++				Log("[rb] 0151: WARNING: the effect heap wasn't found (effect manager 0x{:08x}: [+0] 0x{:08x}, [+4] 0x{:x}; MEM2 {}): region eft DROPPED, "
++					"effects aren't consistent across a rollback", mgr, mgr ? memory_readU32(mgr) : 0, mgr ? memory_readU32(mgr + 4) : 0, Mem2Text());
+ 		}
+ 		// 0013: the animation heap (0012's region aft was its first 3.4 MiB)
+ 		if (s_rbAnimOn)
+@@ -4474,7 +4636,8 @@ namespace Smash4Probe
+ 			if (RbAnimRange(as, ae))
+ 				RbAddRegion("anim", as, ae, "the animation heap (model instances' motion objects and bone arrays; block [0x1042428C], allocator [0x1057DBD8])");
+ 			else
+-				Log("[rb] the animation heap wasn't found ([0x1042428C] 0x{:08x}): models' motion state isn't rewound", memory_readU32(0x1042428C));
++				Log("[rb] 0151: WARNING: the animation heap wasn't found ([0x1042428C] 0x{:08x}, its size 0x{:x}; MEM2 {}): region anim DROPPED, models' "
++					"motion state isn't rewound", memory_readU32(0x1042428C), RbAnimSize(), Mem2Text());
+ 		}
+ 		// 0022: the effect library's three deferred-free lists ([0x10CD00E8 + 4i], [0x10455820] pointers each; their counts and the
+ 		// frame index are in .data): in the snapshot with them, so a restore can't leave entries past a rewound count
+@@ -4494,7 +4657,12 @@ namespace Smash4Probe
+ 		}
+ 		// 0018: the rendering area
+ 		if (s_rbRenderOn)
+-			RbAddRegion("render", RB_RENDER_START, RB_RENDER_END, "the rendering area (render objects the draw side makes and tears down; no heap seen made)");
++		{
++			if (s_rbRenderHi.load())                  // 0151: the area as known
++				RbAddRegion("render", s_rbRenderLo.load(), s_rbRenderHi.load(), "the rendering area (render objects the draw side makes and tears down; no heap seen made)");
++			else
++				Log("[rb] 0151: WARNING: CEMU_SMASH4_RB_RENDER=1 but the rendering area is {}: region render DROPPED", RbRenderAreaText());
++		}
+ 		// exclusions
+ 		RbAddEx(RB_LOOP_A, RB_LOOP_A_END, RBX_LOOP);
+ 		RbAddEx(RB_LOOP_B, RB_LOOP_B_END, RBX_LOOP);
+@@ -4533,8 +4701,26 @@ namespace Smash4Probe
+ 			if (nKind[k])
+ 				ex += fmt::format("; {}: {} ranges, {} bytes", RBX_NAMES[k], nKind[k], byKind[k]);
+ 		Log("[rb] the snapshot covers {:.1f} MiB in {} regions ({} pages); left out inside it{}", total / 1048576.0, s_rbRegions.size(), s_rbPages, ex);
++		{
++			// 0151: MEM2 as mapped, the regions above its unextended end, and every region the snapshot should have that it doesn't
++			std::string above, missing;
++			for (auto& r : s_rbRegions)
++				if (r.end > RB_MEM2_END_DEFAULT)
++					above += fmt::format("{}{} 0x{:08x}-0x{:08x}", above.empty() ? "" : ", ", r.name, r.start, r.end);
++			for (const char* want : RbWantedRegions())
++				if (std::none_of(s_rbRegions.begin(), s_rbRegions.end(), [&](const RbRegion& r) { return r.name == want; }))
++					missing += fmt::format("{}{}", missing.empty() ? "" : ", ", want);
++			Log("[rb] 0151: MEM2 {} ({} MiB, {}); the exe's Extended Memory flag [0x{:08x}] {}; regions above 0x{:08x}: {}", Mem2Text(),
++				(Mem2End() - RB_MEM2_BASE) >> 20, Mem2Extended() ? "extended by a graphic pack" : "not extended", RB_EXTMEM_FLAG, RbExtMemFlagText(),
++				RB_MEM2_END_DEFAULT, above.empty() ? std::string("none") : above);
++			if (!missing.empty())
++				Log("[rb] 0151: WARNING: the snapshot is MISSING region(s) {} (see the DROPPED lines above): a rollback can't bring that memory back", missing);
++			if (s_csLog.is_open())
++				s_csLog << fmt::format("# 0151: MEM2 {}; regions missing: {}\n", Mem2Text(), missing.empty() ? std::string("none") : missing);
++		}
+ 		Log("[rb] not in the snapshot: sound (held during re-runs), the rendering "
+-			"area and the GPU's writes, GPU command memory, MEM1 and the foreground bucket, the resource heap, other modules' data, Cemu's own area");
++			"area ({}) and the GPU's writes, GPU command memory, MEM1 and the foreground bucket, the file resource heap (by design: loaded files; "
++			"0122 guards its control block), other modules' data, Cemu's own area", RbRenderAreaText());
+ 		if (s_csLog.is_open())
+ 			s_csLog.flush();
+ 	}
+@@ -5208,7 +5394,7 @@ namespace Smash4Probe
+ 		{
+ 			const uint32 v = hCPU->gpr[r];
+ 			h = Mix64(h ^ v) + (uint64)r;
+-			if ((v & 3) == 0 && v >= 0x10000000 && v < 0x50000000 - 0x20)
++			if ((v & 3) == 0 && InMem2(v, 0x20))  // 0151: MEM2's mapped end
+ 				h = Mix64(h ^ HashBytes(memory_base + v, 0x20, (uint64)r));
+ 		}
+ 		h = Mix64(h ^ memory_readU32(hCPU->gpr[1] + 8));
+@@ -6171,7 +6357,8 @@ namespace Smash4Probe
+ 	static bool RbAnimRange(uint32& start, uint32& end)
+ 	{
+ 		const uint32 a = memory_readU32(RB_ANIM_BLOCK), n = RbAnimSize();
+-		if (a < 0x10000000 || (a & 0xFFF) || !n || n > 0x20000000 || (uint64)a + n > 0x50000000ull || !memory_isAddressRangeAccessible(a, n))
++		// 0151: inside MEM2 as mapped (0x50000000 before; with the Extended Memory pack the heap is above it), at most 512 MiB (the pack's: 160)
++		if (!InMem2(a, n) || (a & 0xFFF) || !n || n > 0x20000000 || !memory_isAddressRangeAccessible(a, n))
+ 			return false;
+ 		start = a;
+ 		end = a + n;
+@@ -6477,7 +6664,7 @@ namespace Smash4Probe
+ 		for (int r = 3; r <= 6; r++)
+ 			if (r != c.out)
+ 				x = Mix64(x ^ h->gpr[r]);
+-		if (which <= 4 && h->gpr[4] >= 0x10000000 && h->gpr[4] < 0x50000000 - 0x20 && memory_isAddressRangeAccessible(h->gpr[4], 0x20))
++		if (which <= 4 && InMem2(h->gpr[4], 0x20) && memory_isAddressRangeAccessible(h->gpr[4], 0x20))   // 0151: MEM2's mapped end
+ 			x = Mix64(x ^ HashBytes(memory_base + h->gpr[4], 0x20, 4));
+ 		return Mix64(x ^ (h->gpr[c.handle] ? 1 : 0)); // the handle (0: a start nothing keeps a handle to)
+ 	}
+@@ -7135,7 +7322,7 @@ namespace Smash4Probe
+ 	// The extra instances' uniform block v7 (0x2A0 bytes, 0x41748300 - 0x4183D700) has the same bytes in all of them and never
+ 	// changes; the run without rollbacks draws no block there at 1202 / 2402 / 3602 at all. So 0047 finds their owners instead of
+ 	// guessing: each recorded draw also gets the drawing thread's r24 - r31 and its return addresses, and after each record the
+-	// memory (0x10000000 - 0x50000000) is searched for the words that point at the record's uniform blocks in the rendering area,
++	// memory (0x10000000 - 0x50000000; 0116 removed the search) is searched for the words that point at the record's uniform blocks in the rendering area,
+ 	// at those registers' objects and at the instances 0046 tore down (level 1), then for the words that point at the objects
+ 	// holding those (their heap block, or the 0x200 bytes below one outside a known heap: level 2), written to
+ 	// smash4_refs_s<session>_f<frame>.txt with each address named; every render data store goes to the checksum log as an RD line
+@@ -9475,7 +9662,7 @@ namespace Smash4Probe
+ 	{
+ 		if (a >= s_rbEftLo.load(std::memory_order_relaxed) && a < s_rbEftHi.load(std::memory_order_relaxed))
+ 			return 1;
+-		if (a >= RB_RENDER_START && a < RB_RENDER_END)
++		if (RbInRender(a))                           // 0151: the area as known
+ 			return 2;
+ 		return 0;
+ 	}
+@@ -13273,7 +13460,7 @@ namespace Smash4Probe
+ 	static bool (*s_rbQzCall)(uint32, uint32, uint32) = RbQzCallGuest;
+ 
+ 	static bool RbQzOn() { return s_rbQzMode != RB_QZ_OFF && s_rbQzHooked; }
+-	static bool RbQzInRender(uint32 a) { return a >= RB_RENDER_START && a < RB_RENDER_END; }
++	static bool RbQzInRender(uint32 a) { return RbInRender(a); }   // 0151: the area as known (NU's graphics heap with MEM2 extended)
+ 	static std::string RbQzOrigin(const RbQzEnt& e)
+ 	{
+ 		return e.what ? fmt::format("{} (object 0x{:08x})", e.what, e.obj) : fmt::format("the game's free (lr 0x{:08x}, thread 0x{:08x} '{}')", e.lr,
+@@ -13334,6 +13521,8 @@ namespace Smash4Probe
+ 	static void HLE_RbQzFree(PPCInterpreter_t* h)
+ 	{
+ 		const uint32 alloc = h->gpr[3], p = h->gpr[4];
++		if (s_rbRenderHeapAlloc.load(std::memory_order_relaxed) != alloc)
++			RbRenderHeapLearn(alloc);                 // 0151: NU's graphics heap's range (the rendering area with MEM2 extended)
+ 		auto pass = [&]() {
+ 			h->gpr[0] = h->spr.LR;                    // the displaced mflr r0
+ 			h->instructionPointer = RB_QZ_FREE + 4;
+@@ -13771,7 +13960,7 @@ namespace Smash4Probe
+ 		std::vector<uint8> bytes;
+ 	};
+ 	static std::map<uint32, RbFgRec> s_rbFgRecs;      // by the first byte
+-	static bool RbFgAddrOk(uint32 a) { return a >= 0x10000000 && a < 0x50000000; }
++	static bool RbFgAddrOk(uint32 a) { return InMem2(a); }    // 0151: MEM2's mapped end (0x50000000 before)
+ 	static std::unordered_map<uint32, uint32> s_rbFgPalActor; // a palette -> its ActorObject (from the parts' reads)
+ 	struct RbFgAcc { uint64 faceMin = ~0ull, faceMax = 0, bodyMax = 0; uint32 cls = RB_FCR_OTHER; bool face = false, body = false; };
+ 	static std::unordered_map<uint32, RbFgAcc> s_rbFgAcc; // this GPU frame's, by actor
+@@ -17377,7 +17566,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0150";
++	static std::string s_netHelloPatches = "0101-0151";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -17831,7 +18020,48 @@ namespace Smash4Probe
+ 	{
+ 		uint64 h = 0, files = 0, bytes = 0;
+ 		std::map<std::string, uint64> parts;           // a part (the path's first three folders) -> its hash
++		// 0151: the files a graphic pack's content replacement gives (Cemu's redirect device lays them over the update's: the path under
++		// content/patch, lower case -> the pack), and which source each part's files came from (1 the update / base, 2 a graphic pack)
++		const std::unordered_map<std::string, std::string>* gp = nullptr;
++		uint64 gpFiles = 0;
++		std::map<std::string, uint8> src;
++		std::map<std::string, uint64> gpPerPack;       // a pack's name -> its files here
+ 	};
++	static std::string RbLower(std::string t)
++	{
++		for (char& c : t)
++			if (c >= 'A' && c <= 'Z')
++				c = (char)(c - 'A' + 'a');
++		return t;
++	}
++	// 0151: the files under each content-replacing pack's content/patch (the relative path, lower case, "/data/fighter/..."), read from the
++	// host's folders (what Cemu's GraphicPack2::LoadReplacedFiles redirected); a path in two packs: the first named (information only)
++	static std::unordered_map<std::string, std::string> RbGpPatchFiles(const std::vector<std::pair<std::string, std::string>>& content, uint64& listed)
++	{
++		std::unordered_map<std::string, std::string> out;
++		listed = 0;
++		for (auto& [name, dir] : content)
++		{
++			std::error_code ec;
++			const fs::path base = _utf8ToPath(dir) / "patch";
++			if (!fs::is_directory(base, ec))
++				continue;
++			for (fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
++			{
++				if (!it->is_regular_file(ec))
++					continue;
++				const fs::path rel = fs::relative(it->path(), base, ec);
++				if (ec)
++					break;
++				std::string t = "/" + _pathToUtf8(rel);
++				std::replace(t.begin(), t.end(), '\\', '/');
++				out.emplace(RbLower(t), name);
++				if (++listed >= 2000000)
++					return out;
++			}
++		}
++		return out;
++	}
+ 	// skipTop: the root's entries left out ("*" before a name: every one starting with it)
+ 	static bool RbNetHashSkip(const char* skipTop, const std::string& name)
+ 	{
+@@ -17881,6 +18111,16 @@ namespace Smash4Probe
+ 				continue;
+ 			}
+ 			acc.files++;
++			{
++				const auto gi = acc.gp ? acc.gp->find(RbLower(r)) : decltype(acc.gp->end())();
++				const bool fromGp = acc.gp && gi != acc.gp->end();
++				acc.src[part] |= fromGp ? 2 : 1;
++				if (fromGp)
++				{
++					acc.gpFiles++;
++					acc.gpPerPack[gi->second]++;
++				}
++			}
+ 			if (!bytes)
+ 				continue;
+ 			FSCVirtualFile* f = fsc_open((dir + "/" + name).c_str(), FSC_ACCESS_FLAG::OPEN_FILE | FSC_ACCESS_FLAG::READ_PERMISSION, &st);
+@@ -17915,6 +18155,10 @@ namespace Smash4Probe
+ 	static std::mutex s_netHashMutex;
+ 	static std::condition_variable s_netHashCv;
+ 	static bool s_netHashBusy = false;                 // the thread runs
++	// 0151: the thread waits for the graphic packs: Install (GamePatch_scan) runs before Cemu activates them, and a pack's content
++	// replacement (the modpack's graphic pack) is laid over /vol/content only then; started before, the thread read the update's files
++	// while the packs' redirects were being added (a hash that depended on the timing). Started by OnGraphicPacks now
++	static bool s_netHashWanted = false;
+ 	static std::string s_netParts;                     // the patch folder's parts ("name:hash,..."; Config::parts)
+ 	static std::string s_netExeText;                   // "be400445 (22210721 bytes)" for the logs
+ 	static std::string RbNetHashesCompute()
+@@ -17947,6 +18191,17 @@ namespace Smash4Probe
+ 			}
+ 		}
+ 		RbNetHashAcc code, patch, local, content;
++		// 0151: the files the graphic packs' content replacement gives (read here: the thread starts once Cemu activated the packs)
++		std::vector<std::pair<std::string, std::string>> gpContent;
++		bool gpKnown;
++		{
++			std::unique_lock _l(s_gpMutex);
++			gpContent = s_gpContent;
++			gpKnown = s_gpKnown;
++		}
++		uint64 gpListed = 0;
++		const auto gpFiles = RbGpPatchFiles(gpContent, gpListed);
++		patch.gp = local.gp = &gpFiles;
+ 		code.h = 0x434F4445;
+ 		patch.h = 0x46494C45;
+ 		local.h = 0x4C4F43;
+@@ -17980,10 +18235,18 @@ namespace Smash4Probe
+ 		RbNetHashDir("/vol/content", "", content, false, 0, "patch");
+ 		std::string parts;
+ 		for (auto& [k, v] : patch.parts)
+-			parts += fmt::format("{}{}:{:08x}", parts.empty() ? "" : ",", k, (uint32)(v ^ (v >> 32)));
++		{
++			// 0151: the part's source after its hash: "g" all its files from a graphic pack's content replacement, "m" some, none: the update's
++			const uint8 src = patch.src.count(k) ? patch.src.at(k) : 1;
++			parts += fmt::format("{}{}:{:08x}{}", parts.empty() ? "" : ",", k, (uint32)(v ^ (v >> 32)), src == 2 ? "g" : src == 3 ? "m" : "");
++		}
++		std::string perPack;
++		for (auto& [k, v] : patch.gpPerPack)
++			perPack += fmt::format("{}{} {}", perPack.empty() ? "" : ", ", k, v);
+ 		const std::string exeKey = exeSize ? fmt::format("{}:{}:{:08x}:{:016x}", exeSha.substr(0, 8), exeSize, cemuHash, exeHash) : std::string("none");
+ 		const std::string text = fmt::format("exe={}\nfiles={:016x}\n~code={:016x}\n~files_regional={:016x}\n~content={:016x}\n~code_files={}\n"
+-			"~patch_files={}\n", exeKey, patch.h, code.h, local.h, content.h, code.files, patch.files);
++			"~patch_files={}\n~patch_gp_files={}\n", exeKey, patch.h, code.h, local.h, content.h, code.files, patch.files, gpKnown ? fmt::format("{}",
++			patch.gpFiles) : std::string("(not read)"));
+ 		Log("[net] 0147: the hello's hashes: the exe {} ({}: SHA-1 {}, {} bytes, Cemu's hash {:08x} (its log's \"RPX hash (updated)\")){}; the code "
+ 			"folder's other files {} ({} KiB) {:016x}; "
+ 			"/vol/content/patch {} files ({} KiB read: the files up to 1 MiB, 64 KiB at each end of the bigger ones) {:016x} in {} parts; its regions' "
+@@ -17992,6 +18255,17 @@ namespace Smash4Probe
+ 			"didn't say which RPX it ran") : exePath, exeSha, exeSize, cemuHash, exeSize ? std::string() : " (the hello's exe is \"none\" on this side)",
+ 			code.files, code.bytes >> 10, code.h, patch.files, patch.bytes >> 10, patch.h, patch.parts.size(), local.files, local.h, content.files,
+ 			content.h, (NowNs() - t0) / 1e6);
++		{
++			size_t gpParts = 0, mixParts = 0;
++			for (auto& [k, v] : patch.src)
++				gpParts += v == 2, mixParts += v == 3;
++			Log("[net] 0151: /vol/content/patch as Cemu loads it: {} files, {}; {} of its {} parts all from a graphic pack, {} mixed (a refusal "
++				"names each differing folder's source)", patch.files, !gpKnown ? std::string("the graphic packs not known yet (the hashes read before "
++				"Cemu activated them: no pack's files told apart)") : gpContent.empty() ? std::string("no active graphic pack replaces game files: all "
++				"from the update (and the base)") : fmt::format("{} from the graphic packs' content replacement ({}; {} files in the packs' content/patch "
++				"folders), {} from the update (and the base)", patch.gpFiles, perPack.empty() ? std::string("none of their files there") : perPack,
++				gpListed, patch.files - patch.gpFiles), gpParts, patch.parts.size(), mixParts);
++		}
+ 		{
+ 			std::unique_lock _l(s_netHashMutex);
+ 			s_netParts = parts;
+@@ -18041,10 +18315,11 @@ namespace Smash4Probe
+ 	{
+ 		std::string role = s_netCfg.kind == Smash4Net::Kind::Host ? "host" : s_netCfg.kind == Smash4Net::Kind::Join ? "join" : "replay";
+ 		return fmt::format("proto=s4net2\npatches={}\nbuild={}\ngekkonet={}\n{}window={}\ninput={}\nseed={}\nclockseed={}\nrole={}\npad={}\n"
+-			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\n", s_netHelloPatches, s_netHelloBuild, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
++			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\nmem2={}\ngpacks={}\n~gpacks_all={}\n", s_netHelloPatches, s_netHelloBuild, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
+ 			RbNetHashes(), s_netCfg.window, s_netCfg.inputSize, s_haveSeedOverride ? fmt::format("0x{:08x}", s_seedOverride) : std::string("none"),
+ 			s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string("none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
+-			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text()) +
++			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text(), Mem2Text(), GraphicPacksText(),
++			GraphicPacksAllText()) +                  // 0151
+ 			(s_netTagFrame ? "" : "tag=input\n") +   // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
+ 			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()) + // 0143: a mix refused
+ 			(s_cdOn ? fmt::format("countdown=free:{}\n", s_cdControlAt) : std::string()) +  // 0145: a mix refused (a replay skips it)
+@@ -18091,7 +18366,7 @@ namespace Smash4Probe
+ 
+ 	static bool RbCtlRange(uint32 a, uint32 n)
+ 	{
+-		return a >= 0x10000000 && (uint64)a + n <= 0x50000000ull && memory_isAddressRangeAccessible(a, n);
++		return InMem2(a, n) && memory_isAddressRangeAccessible(a, n);   // 0151: MEM2's mapped end (0x50000000 before)
+ 	}
+ 
+ 	// 0x030B6B74's derived word (0x030B6B9C - 0x030B6C4C), from the record's REMOTE bytes (9: a taunt there)
+@@ -19644,17 +19919,19 @@ namespace Smash4Probe
+ 		LatteOverlay_pushNotification("Netplay: " + text, ms);
+ 	}
+ 
++	static void RbF2HelloSend(bool force);            // 0151 (below)
+ 	static bool RbF2PeerOk()
+ 	{
+ 		if (!s_f2Link)
+ 			return false;
++		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
+ 		const std::string ph = s_f2Link->PeerHello();
+ 		if (ph.empty())
+ 			return false;
+ 		if (!s_f2PeerLogged)
+ 		{
+ 			s_f2PeerLogged = true;
+-			s_f2Refused = Smash4Net::MatchHelloCompare(s_f2Hello, ph);
++			s_f2Refused = Smash4Net::MatchHelloCompare(s_f2Hello + "gpacks=" + GraphicPacksText() + "\n", ph);
+ 			Log("[net] 0148: the match link: the other side's hello came from {}{}", s_f2Link->PeerAddr(), s_f2Refused.empty() ? std::string(": they go "
+ 				"together (the host's match is copied to the guest)") : ": they don't go together, no copy (" + s_f2Refused + ")");
+ 			if (!s_f2Refused.empty())
+@@ -20197,6 +20474,7 @@ namespace Smash4Probe
+ 		hCPU->instructionPointer = RB_F2_ENTRY + 4;
+ 		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+ 			return;
++		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
+ 		RbF2Disarm("a new match set-up");             // 0150: the last battle's
+ 		s_f2HostN.clear();
+ 		s_f2GuestNOk = false;
+@@ -20311,6 +20589,7 @@ namespace Smash4Probe
+ 		hCPU->instructionPointer = RB_F2_RULES_CALL;
+ 		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+ 			return;
++		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
+ 		RbF2PeerOk();                                 // logs the other side's hello once
+ 		RbF2NoNameIds();                              // 0149 (0148 set the host's name indexes only)
+ 		if (s_netCfg.kind == Smash4Net::Kind::Host)
+@@ -20481,11 +20760,31 @@ namespace Smash4Probe
+ 				"the battle's start" : "a controller change", c.installs, cfg + slot * RB_CTL_SIZE, from, had);
+ 	}
+ 
++	// 0151: the match link's hello goes out with the graphic packs ("gpacks"), so the other side compares one hello only (0148 compares the
++	// first it gets). Cemu activates the packs right after the probe's install (CafeSystem.cpp: GamePatch_scan, then the packs), before the
++	// game's code runs: OnGraphicPacks sends it. Not called (the tests): sent at the first look at the other side's hello, "(not read)"
++	static bool s_f2HelloSent = false;
++	static void RbF2HelloSend(bool force)
++	{
++		if (!s_f2Link || s_f2HelloSent || s_f2Hello.empty())
++			return;
++		bool known;
++		{
++			std::unique_lock _l(s_gpMutex);
++			known = s_gpKnown;
++		}
++		if (!known && !force)
++			return;
++		s_f2HelloSent = true;
++		s_f2Link->SetHello(s_f2Hello + "gpacks=" + GraphicPacksText() + "\n");
++	}
++
+ 	static void RbF2Install()
+ 	{
+ 		s_f2Hooked = false;
+ 		s_f2Refused.clear();
+ 		s_f2PeerLogged = false;
++		s_f2HelloSent = false;                        // 0151
+ 		s_f2Seq = s_f2StageSeq = 0;
+ 		s_f2Copied = false;
+ 		s_f2PickSeq = s_f2PickCur = s_f2PickBattle = 0;   // 0149
+@@ -20530,9 +20829,9 @@ namespace Smash4Probe
+ 				s_f2CtlHooked = HookExact(RB_F2_CTL_HOOK, 0x4BFFD3D5, "f2Ctl", "the controls' install");
+ 		}
+ 		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
+-		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\n", Smash4Net::MatchLink::VERSION,
++		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\nmem2={}\n", Smash4Net::MatchLink::VERSION,
+ 			host ? "host" : "join", s_f2Mode == RB_F2_PICK ? "pick" : "copy", s_netHelloPatches, s_f2StageKinds, s_f2Hooked ? "on" : "off",
+-			s_f2CtlHooked ? "on" : "off");
++			s_f2CtlHooked ? "on" : "off", Mem2Text());  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
+ 		if (!s_f2Hooked)
+ 			return;
+ 		// the match link: the battle's port + 2; the guest's peer the host's address at its port + 2
+@@ -20555,7 +20854,7 @@ namespace Smash4Probe
+ 			s_f2Link = nullptr;
+ 			return;
+ 		}
+-		s_f2Link->SetHello(s_f2Hello);
++		RbF2HelloSend(false);                         // 0151: sent once the graphic packs are known
+ 		Log("[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH={}): hooked at 0x{:08x} (the set-up's entry), 0x{:08x} (SETTINGS built) and 0x{:08x} "
+ 			"(the stage), {} code words checked, the stage kinds' limit 0x{:x}; the match link on UDP port {}, the other side {}; {}; this side holds "
+ 			"at most {} s", s_f2Mode == RB_F2_PICK ? "pick" : "copy", RB_F2_ENTRY, RB_F2_RULES, RB_F2_STAGE, std::size(s_f2Words), s_f2StageKinds, s_f2Port, s_f2Link->PeerAddr(), s_f2Mode == RB_F2_PICK ? (host ?
+@@ -20568,6 +20867,79 @@ namespace Smash4Probe
+ 				std::size(s_f2CtlWords)) : std::string("off (no hook): the default controls for both players"));
+ 	}
+ 
++	// 0151: Cemu activated the title's graphic packs (CafeSystem.cpp, right after GamePatch_scan): every active one, its presets, whether it
++	// changes the game's memory (a [RAM] mapping) or code (patches), and its content folder when it replaces game files. The hellos compare
++	// those that change memory or code ("gpacks", sorted: Smash4Net::GpacksWords' plain refusal; MEM2's end, Mem2Read, is the mapping's
++	// effect) and carry the whole list ("~gpacks_all": named when the game's files differ, which a content-replacing pack, the modpack
++	// itself, can cause); the hashes' thread starts here, with the packs' files mounted
++	static std::string GpClean(std::string x)
++	{
++		for (char& c : x)
++			if ((unsigned char)c < 0x20 || c == ';' || c == '=')
++				c = ' ';
++		return Trim(x);
++	}
++	static std::string GpJoin(std::vector<std::string> v, size_t room, uint32 salt)
++	{
++		std::sort(v.begin(), v.end());
++		v.erase(std::unique(v.begin(), v.end()), v.end());
++		std::string t;
++		for (auto& x : v)
++			t += (t.empty() ? "" : "; ") + x;
++		if (t.size() > room)                          // the hellos' room: cut, the whole list's hash kept
++			t = t.substr(0, room - 40) + fmt::format(" ...#{:08x}", (uint32)HashBytes((const uint8*)t.data(), t.size(), salt));
++		return t;
++	}
++	void OnGraphicPacks(const std::vector<GraphicPackInfo>& packs)
++	{
++		std::vector<std::string> mc, all;
++		std::vector<std::pair<std::string, std::string>> content;
++		bool ram = false;
++		for (const GraphicPackInfo& p : packs)
++		{
++			const std::string name = GpClean(p.name);
++			if (name.empty())
++				continue;
++			ram = ram || p.ram;
++			if (p.ram || p.patches)
++				mc.push_back(name + (p.ram && p.patches ? " [ram, patches]" : p.ram ? " [ram]" : " [patches]"));
++			std::string flags;
++			if (p.ram)
++				flags = "ram";
++			if (p.patches)
++				flags += std::string(flags.empty() ? "" : ", ") + "patches";
++			if (!p.contentDir.empty())
++				flags += std::string(flags.empty() ? "" : ", ") + "content";
++			const std::string presets = GpClean(p.presets);
++			all.push_back(name + (presets.empty() ? std::string() : " [Presets: " + presets + "]") + (flags.empty() ? std::string() : " [" + flags + "]"));
++			if (!p.contentDir.empty())
++				content.emplace_back(name, p.contentDir);
++		}
++		const std::string t = GpJoin(mc, 600, 0x47504B53), ta = GpJoin(all, 900, 0x47504B41);
++		{
++			std::unique_lock _l(s_gpMutex);
++			s_gpText = t;
++			s_gpAll = ta;
++			s_gpContent = content;
++			s_gpKnown = true;
++		}
++		Log("[mem] 0151: the graphic packs active for this title that change the game's memory or code: {}; MEM2 {}{}", t.empty() ? std::string("none")
++			: t, Mem2Text(), ram && !Mem2Extended() ? ". WARNING: a pack has a [RAM] mapping but MEM2 isn't extended (Cemu refused the mapping: "
++			"its log's \"Graphic pack error\" line)" : !ram && Mem2Extended() ? ". WARNING: MEM2 is extended but no active pack has a [RAM] mapping"
++			: "");
++		Log("[mem] 0151: every active graphic pack ({}; the hellos' \"~gpacks_all\", named when the game's files differ): {}", all.size(),
++			ta.empty() ? std::string("none") : ta);
++		for (auto& [name, dir] : content)
++			Log("[mem] 0151: the graphic pack {} replaces game files from {} (laid over the update's /vol/content: the hello's files hash reads "
++				"them as the game does)", name, dir);
++		RbF2HelloSend(false);
++		if (s_netHashWanted)
++		{
++			s_netHashWanted = false;
++			RbNetHashStart();                         // 0147's hashes, now with the packs' files mounted
++		}
++	}
++
+ 	static void RbNetEnd(const std::string& why)
+ 	{
+ 		if (!RbNetOn() || !s_net.Active())
+@@ -21968,6 +22340,20 @@ namespace Smash4Probe
+ 		s_rbStampGen = 1;
+ 		s_rbPending.clear();
+ 		s_rbWatch = MemMapper::WriteWatchAvailable() && !(Setting("CEMU_SMASH4_RB_DIRTY") && IEq(Setting("CEMU_SMASH4_RB_DIRTY"), "compare"));
++		{
++			// 0151: the root heap and the .data / .bss are the snapshot's core: without them a rollback can't be right (no other region is)
++			std::string core;
++			for (const char* want : { "data", "root" })
++				if (std::none_of(s_rbRegions.begin(), s_rbRegions.end(), [&](const RbRegion& r) { return r.name == want; }))
++					core += fmt::format("{}{}", core.empty() ? "" : ", ", want);
++			if (!core.empty())
++			{
++				RbLogRegionSet();
++				Log("[rb] 0151: rollback OFF for this session: the snapshot has no region {} (MEM2 {})", core, Mem2Text());
++				return false;
++			}
++		}
++		const sint64 tMirror = NowNs();
+ 		try
+ 		{
+ 			s_rbMirror.resize((size_t)s_rbPages * RB_PAGE);
+@@ -21978,6 +22364,7 @@ namespace Smash4Probe
+ 			Log("[rb] rollback OFF for this session: no memory for the mirror ({} MiB)", (uint64)s_rbPages * RB_PAGE >> 20);
+ 			return false;
+ 		}
++		s_rbMirrorMs = (NowNs() - tMirror) / 1e6;     // 0151: the mirror's cost, logged with the region set
+ 		if (s_rbWatch)
+ 			RbWwResetRegions();
+ 		s_rbFirstFrame = F;
+@@ -21988,6 +22375,9 @@ namespace Smash4Probe
+ 			g_ppcHleCountOn = true;
+ 		}
+ 		RbLogRegionSet();
++		Log("[rb] 0151: the snapshot's mirror: {} MiB of host RAM ({} pages, one copy of every region), allocated and filled (the first save) in "
++			"{:.0f} ms; MEM2 {}{}", ((uint64)s_rbPages * RB_PAGE) >> 20, s_rbPages, s_rbMirrorMs, Mem2Text(), Mem2Extended() ? " (extended: the "
++			"bigger heaps make the mirror bigger; the per-frame deltas are the pages a frame writes, as without the pack)" : "");
+ 		Log("[rb] session {} at frame {}: mode {} ({}), store {} ({} frames kept), dirty pages from {}{}; set up in {:.0f} ms", s_sessionIndex, F, RB_MODE_NAMES[s_rbMode],
+ 			s_rbMode == RB_SYNC ? fmt::format("every {} frames back {} frames, from frame {}, whole passes re-run{}", s_rbEvery, s_rbDepth, s_rbFrom,
+ 				s_rbCheck ? ", byte check on" : "")
+@@ -22553,7 +22943,18 @@ namespace Smash4Probe
+ 		Rb_ReadSettings();
+ 		RbNetReadSettings();                          // 0120
+ 		if (RbNetGameKind())
+-			RbNetHashStart();                         // 0147: the hello's hashes read while the menus run
++		{
++			// 0147: the hello's hashes read while the menus run; 0151: once Cemu activated the graphic packs (OnGraphicPacks)
++			bool known;
++			{
++				std::unique_lock _l(s_gpMutex);
++				known = s_gpKnown;
++			}
++			if (known)
++				RbNetHashStart();
++			else
++				s_netHashWanted = true;
++		}
+ 		RbRresInstall();                              // 0147
+ 		RbF2Install();                                // 0148: the host's match copied to the guest
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+@@ -22756,8 +23157,8 @@ namespace Smash4Probe
+ 				"(CEMU_SMASH4_RB_SKIP_STREAM=wait)" : s_rbStreamMode == RB_STREAM_SKIP ? "stop a rollback (0039: CEMU_SMASH4_RB_SKIP_STREAM=1)" :
+ 				"not counted (0033: CEMU_SMASH4_RB_SKIP_STREAM=0)");
+ 		}
+-		Log("[rb] 0018: rendering area 0x{:08x}-0x{:08x} {}; GPU {} before a restore; restored pages {}; re-run passes {}",
+-			RB_RENDER_START, RB_RENDER_END, s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
++		Log("[rb] 0018: rendering area {} {}; GPU {} before a restore; restored pages {}; re-run passes {}",
++			RbRenderAreaText(), s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out",
+ 			s_rbGpuDrainOn ? "drained" : "not waited for (CEMU_SMASH4_RB_GPU_DRAIN=0)",
+ 			s_rbGpuFlushOn ? "reported to the buffer cache" : "not reported (CEMU_SMASH4_RB_GPU_FLUSH=0)",
+ 			s_rbSkipPresentOn ? "present nothing and don't wait for vsyncs" : "present and wait as live ones (CEMU_SMASH4_RB_SKIP_PRESENT=0)");
+@@ -23632,10 +24033,12 @@ namespace Smash4Probe
+ 			Log("Smash 4 probe off (CEMU_SMASH4_PROBE_OFF); seed hooks 0x{:08x} / 0x{:08x} kept for the determinism features{}{}", SEED_SITE, CLOCKSEED_SITE,
+ 				s_haveSeedOverride ? fmt::format(", battle seed forced 0x{:08x}", s_seedOverride) : "",
+ 				s_haveClockOverride ? fmt::format(", clock seed forced 0x{:08x}", s_clockOverride) : "");
++			Mem2Read();                               // 0151
+ 			InstallDeterminism();
+ 			return;
+ 		}
+ 		s_active = true;
++		Mem2Read();                                   // 0151
+ 		Log("Smash 4 probe installed: battle seed hook 0x{:08x}, clock seed hook 0x{:08x}, MEM2 0x{:08x}+0x{:x}, hash every {} reads",
+ 			SEED_SITE, CLOCKSEED_SITE, mmuRange_MEM2.getBase(), mmuRange_MEM2.getSize(), s_hashEvery);
+ 		s_dpOn.store(true);                           // 0143: the display path's measures
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 2171ad61..f3e5704e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -8,6 +8,19 @@ struct PPCInterpreter_t;
+ namespace Smash4Probe
+ {
+ 	void Install();                   // from GamePatch_scan(), after the game's code is loaded
++	// patch 0151: from CafeSystem.cpp right after Cemu activated the title's graphic packs: every active one. The netplay hellos compare
++	// those that change the game's memory ([RAM] mappings) or code (patches), carry the whole list (names and presets, as Cemu's log's
++	// "Activate graphic pack:" lines) and name the files a pack's content replacement gives (the hashes' thread starts here, once the
++	// packs' files are mounted)
++	struct GraphicPackInfo
++	{
++		std::string name;             // its path in Cemu's graphic pack tree (GetVirtualPath, what Cemu's log names)
++		std::string presets;          // its active presets, "a,b" (Cemu's log's "[Presets: a,b]"), empty when it has none
++		bool ram = false;             // a [RAM] mapping (the Extended Memory pack)
++		bool patches = false;         // code patches
++		std::string contentDir;       // its content folder (the host's path, UTF-8) when it replaces game files, else empty
++	};
++	void OnGraphicPacks(const std::vector<GraphicPackInfo>& packs);
+ 	bool IsActive();
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest

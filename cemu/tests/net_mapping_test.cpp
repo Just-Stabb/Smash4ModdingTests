@@ -1217,7 +1217,7 @@ static void TestReplayOtherBuild(int n)
 		{ "any build, frame 120 parting", true, now, desc, 0, 120, nullptr },
 		{ "any build, the same build", true, {}, desc, 0, -1, nullptr },
 		{ "any build, /vol/code differs", true, with(now, "rpx", "8a1f00c3d2e4b598"), desc, 0, -1, "rpx: here 8a1f00c3d2e4b598, there 8a1f00c3d2e4b597" },
-		{ "any build, /vol/content/patch differs", true, with(now, "files", "41c0ffee00000000"), desc, 0, -1, "the mod files differ (the update's content/patch folder: here 41c0ffee00000000" },
+		{ "any build, /vol/content/patch differs", true, with(now, "files", "41c0ffee00000000"), desc, 0, -1, "the game's files as Cemu loads them differ (the modpack's graphic pack laid over the update's content/patch folder: " },
 		{ "any build, GekkoNet's commit differs", true, with(now, "gekkonet", "0123456789ab"), desc, 0, -1, "gekkonet: here 0123456789ab, there 5d7b05cd8cc0" },
 		{ "any build, the protocol differs", true, with(now, "proto", "s4net3"), desc, 0, -1, "proto: here s4net3" },
 		{ "any build, the window differs", true, with(now, "window", "4"), desc, 0, -1, "window: here 4, there 6" },
@@ -1343,7 +1343,31 @@ static void TestFriend0147()
 	const std::string dExe = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), Hello147("join", ex2.c_str(), "f1", "kpad0", "kpad1"));
 	CHECK(dExe == "the game's exe differs: here be400445 (22210721 bytes), there 0dd953f0 (22200000 bytes) (both sides need the same exe: the modpack's)");
 	const std::string dFiles = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), Hello147("join", ex1.c_str(), "f2", "kpad0", "kpad1"));
-	CHECK(dFiles.find("the mod files differ (the update's content/patch folder: here f1, there f2; both sides need the same modpack installed)") == 0);
+	// 0151: the game's files as Cemu loads them (the modpack's graphic pack over the update): without the counts / packs (a 0147 hello) the
+	// hashes; the sides named by their roles (the refused side shows the same words)
+	CHECK(dFiles == "the game's files as Cemu loads them differ (the modpack's graphic pack laid over the update's content/patch folder: on the "
+		"host's PC the hash f1, on the guest's PC the hash f2; the graphic packs active on the host's PC: not sent; on the guest's PC: not sent): both "
+		"players need an exact copy of the same modpack graphic pack folder (copy the host's to the other PC, deleting the old copy first) and the "
+		"same graphic packs ticked");
+	{
+		// the user's dry run: the modpack's graphic pack ("Super Smash Bros. for Wii U/Mods/Edit") older on the guest's portable Cemu
+		const std::string ph = "~patch_files=4282\n~patch_gp_files=4244\n~gpacks_all=Super Smash Bros. for Wii U/Extended Memory [ram]; Super Smash "
+			"Bros. for Wii U/Graphics [Presets: 1920x1080] [patches]; Super Smash Bros. for Wii U/Mods/Edit [content]\n";
+		const std::string pg = "~patch_files=4138\n~patch_gp_files=4100\n~gpacks_all=Super Smash Bros. for Wii U/Extended Memory [ram]; Super Smash "
+			"Bros. for Wii U/Mods/Edit [content]\n";
+		const std::string d = Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1") + ph, Hello147("join", ex1.c_str(), "f2", "kpad0", "kpad1") + pg);
+		CHECK(d.find("the game's files as Cemu loads them differ (the modpack's graphic pack laid over the update's content/patch folder: on the "
+			"host's PC 4282 files, 4244 from graphic packs, on the guest's PC 4138 files, 4100 from graphic packs; the graphic packs active on the "
+			"host's PC: Super Smash Bros. for Wii U/Extended Memory [ram]; Super Smash Bros. for Wii U/Graphics [Presets: 1920x1080] [patches]; "
+			"Super Smash Bros. for Wii U/Mods/Edit [content]; on the guest's PC: Super Smash Bros. for Wii U/Extended Memory [ram]; Super Smash "
+			"Bros. for Wii U/Mods/Edit [content]): both players need an exact copy") == 0);
+		CHECK(d.find("patch_files") == std::string::npos && d.find("gpacks_all") == std::string::npos);   // not again as information
+		// the same words from the guest's side (the refused side shows the other's)
+		const std::string d2 = Compare(Hello147("join", ex1.c_str(), "f2", "kpad0", "kpad1") + pg, Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1") + ph);
+		CHECK(d2.find("on the guest's PC 4138 files, 4100 from graphic packs, on the host's PC 4282 files") != std::string::npos);
+		CHECK(Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1") + ph, Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1") + pg).empty());
+		printf("0151: the game's files refused: \"%s\"\n", d.c_str());
+	}
 	// remap: both sides on kpad0 agree; the region's folders / the code folder's xml are information only
 	CHECK(Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1"), Hello147("join", ex1.c_str(), "f1", "kpad0", "kpad1")).empty());
 	CHECK(Compare(Hello147("host", ex1.c_str(), "f1", "kpad0", "kpad1") + "~files_regional=1\n",
@@ -1395,17 +1419,21 @@ static void TestFriend0147()
 		std::string many;
 		for (int i = 0; i < 120; i++)
 			many += ",data/fighter/f" + std::to_string(i) + ":0000" + std::to_string(1000 + i);   // several chunks
-		c0.parts = "(top):11111111,data/fighter/mario:22222222,data/stage/s1:33333333" + many;
-		c1.parts = "(top):11111111,data/fighter/mario:2222aaaa,data/param/p:44444444" + many;
+		// 0151: a part's source after its hash ("g" a graphic pack's content replacement, "m" some of its files, none the update's)
+		c0.parts = "(top):11111111,data/fighter/mario:22222222g,data/stage/s1:33333333m,data/sound/x:55555555g" + many;
+		c1.parts = "(top):11111111,data/fighter/mario:2222aaaa,data/param/p:44444444g,data/sound/x:55555555" + many;
 		RunPeers(r, 50, c0, c1, 200);
 		for (int p = 0; p < 2; p++)
 		{
 			CHECK(r.started[p] && r.ran[p] == 0 && !r.s[p].Active());
-			CHECK(r.s[p].EndReason().find("the mod files differ") != std::string::npos);
-			CHECK(r.s[p].EndReason().find("; the mod folders: different in data/fighter/mario; only here: data/") != std::string::npos);
+			CHECK(r.s[p].EndReason().find("the game's files as Cemu loads them differ") != std::string::npos);
+			CHECK(r.s[p].EndReason().find("; the folders that differ: different in data/fighter/mario [here ") != std::string::npos);
+			CHECK(r.s[p].EndReason().find("data/sound") == std::string::npos);   // the same bytes from another source: not named
 		}
-		CHECK(r.s[0].EndReason().find("only here: data/stage/s1; only there: data/param/p") != std::string::npos);
-		CHECK(r.s[1].EndReason().find("only here: data/param/p; only there: data/stage/s1") != std::string::npos);
+		CHECK(r.s[0].EndReason().find("different in data/fighter/mario [here graphic pack, there update]; only here: data/stage/s1 [graphic pack + "
+			"update]; only there: data/param/p [graphic pack]") != std::string::npos);
+		CHECK(r.s[1].EndReason().find("different in data/fighter/mario [here update, there graphic pack]; only here: data/param/p [graphic pack]; "
+			"only there: data/stage/s1 [graphic pack + update]") != std::string::npos);
 		printf("0147: the mod files refused: host \"%s\"\n", r.s[0].EndReason().c_str());
 	}
 	// IsAnyPeer
@@ -2140,6 +2168,58 @@ static void TestMatchLink0148()
 		(unsigned long long)st.received, (unsigned long long)st.dupes);
 }
 
+// 0151: the graphic packs in the hellos: MEM2's range ("mem2", the Extended Memory pack's [RAM] mapping) and the packs that change memory or code
+// ("gpacks"): the plain sentences a refusal shows, a side without the keys (a recording from before 0151: MEM2's default, packs not compared)
+static void TestPacks0151()
+{
+	const std::string ext = "0x10000000-0x80000000", def = "0x10000000-0x50000000";
+	CHECK(Smash4Net::Mem2Words(ext, ext).empty() && Smash4Net::Mem2Words(def, def).empty());
+	CHECK(Smash4Net::Mem2Words(ext, def) == "the Extended Memory pack is on here, off there (MEM2 1792 MiB here, 1024 MiB there): both PCs need the same "
+		"graphic packs, with the modpack's Extended Memory pack on (Cemu: Options, Graphic packs)");
+	CHECK(Smash4Net::Mem2Words(def, ext).find("the Extended Memory pack is off here, on there (MEM2 1024 MiB here, 1792 MiB there)") == 0);
+	CHECK(Smash4Net::Mem2Words(ext, "0x10000000-0x60000000").find("MEM2 differs (MEM2 1792 MiB here, 1280 MiB there: the graphic packs' [RAM] mappings "
+		"differ)") == 0);
+	CHECK(Smash4Net::Mem2Words("", def).empty() && Smash4Net::Mem2Words("(none)", def).empty());   // no key: MEM2's default
+	CHECK(Smash4Net::Mem2Words("", ext).find("off here, on there") != std::string::npos);
+	CHECK(Smash4Net::Mem2Words("junk", ext).find("MEM2 isn't read the same way (here junk, there 0x10000000-0x80000000)") == 0);
+	const std::string em = "Extended Memory [ram]", both = "60FPS [patches]; Extended Memory [ram]";
+	CHECK(Smash4Net::GpacksWords(em, em).empty() && Smash4Net::GpacksWords("none", "none").empty());
+	CHECK(Smash4Net::GpacksWords("(not read)", em).empty() && Smash4Net::GpacksWords("", em).empty() && Smash4Net::GpacksWords(em, "(none)").empty());
+	CHECK(Smash4Net::GpacksWords(both, em) == "the graphic packs that change the game's memory or code differ (only here: 60FPS [patches]; only there: none): "
+		"both PCs need the same graphic packs, with the modpack's Extended Memory pack on (packs that only change the picture don't matter)");
+	CHECK(Smash4Net::GpacksWords("none", em).find("(only here: none; only there: Extended Memory [ram])") != std::string::npos);
+	// the battle's hello compare: both keys refused with their sentences, the rest as before
+	const std::string h = "proto=s4net2\npatches=0101-0151\nrole=host\n", g = "proto=s4net2\npatches=0101-0151\nrole=join\n";
+	CHECK(Smash4Net::Compare(h + "mem2=" + ext + "\ngpacks=" + em + "\n", g + "mem2=" + ext + "\ngpacks=" + em + "\n").empty());
+	const std::string d = Smash4Net::Compare(h + "mem2=" + ext + "\ngpacks=" + em + "\n", g + "mem2=" + def + "\ngpacks=none\n");
+	// (the hellos' roles name the sides: the refused side shows these words too, so "here" / "there" would read backwards there)
+	CHECK(d.find("the graphic packs that change the game's memory or code differ (only on the host's PC: Extended Memory [ram]; only on the guest's PC: "
+		"none)") != std::string::npos);
+	CHECK(d.find("the Extended Memory pack is on for the host's PC, off for the guest's PC (MEM2 1792 MiB with it, 1024 MiB without): both PCs need") ==
+		0);
+	CHECK(d.find("the Extended Memory pack is on for the host's PC") == Smash4Net::Compare(g + "mem2=" + def + "\ngpacks=none\n", h + "mem2=" + ext +
+		"\ngpacks=" + em + "\n").find("the Extended Memory pack is on for the host's PC, off for the guest's PC (MEM2 1792 MiB with it, 1024 MiB without)"));
+	CHECK(Smash4Net::Compare(h, g + "mem2=" + def + "\n").empty());   // an older hello (a recording) against the default: no refusal
+	CHECK(Smash4Net::Compare(h, g + "mem2=" + ext + "\n").find("on for the guest's PC, off for the host's PC") != std::string::npos);
+	CHECK(Smash4Net::Mem2Words(ext, "0x10000000-0x60000000", "host", "join").find("MEM2 differs (MEM2 1792 MiB on the host's PC, 1280 MiB on the "
+		"guest's PC: ") == 0);
+	// a replay: this PC against the recording
+	const std::string rp = "proto=s4net2\npatches=0101-0151\nrole=replay\n";
+	CHECK(Smash4Net::Compare(rp + "mem2=" + def + "\n", h + "mem2=" + ext + "\n").find("the Extended Memory pack is on for the recording, off for this PC "
+		"(MEM2 1792 MiB with it, 1024 MiB without)") != std::string::npos);
+	CHECK(Smash4Net::GpacksWords("none", em, "replay", "host").find("(only on this PC: none; only in the recording: Extended Memory [ram])") !=
+		std::string::npos);
+	CHECK(Smash4Net::GpacksWords("none", em, "host", "host").find("(only here: none; only there: Extended Memory [ram])") != std::string::npos);
+	// the match link's hello
+	const std::string mh = "f2=1\nrole=host\nmatch=pick\npatches=0101-0151\nstagekinds=0x96\nhooks=on\ncontrols=on\n";
+	const std::string mg = "f2=1\nrole=join\nmatch=pick\npatches=0101-0151\nstagekinds=0x96\nhooks=on\ncontrols=on\n";
+	CHECK(Smash4Net::MatchHelloCompare(mh + "mem2=" + ext + "\ngpacks=" + em + "\n", mg + "mem2=" + ext + "\ngpacks=" + em + "\n").empty());
+	const std::string md = Smash4Net::MatchHelloCompare(mh + "mem2=" + def + "\ngpacks=none\n", mg + "mem2=" + ext + "\ngpacks=" + em + "\n");
+	CHECK(md.find("the Extended Memory pack is on for the guest's PC, off for the host's PC") == 0 && md.find("; the graphic packs that change the game's "
+		"memory or code differ (only on the host's PC: none; only on the guest's PC: Extended Memory [ram])") != std::string::npos);
+	printf("0151: the graphic packs: \"%s\"\n", md.c_str());
+}
+
 int main()
 {
 	TestPlans();
@@ -2194,6 +2274,7 @@ int main()
 			"lockstep; the lockstep span (11 frames) %llu / %llu ms\n", (unsigned long long)f.stallMs[0], (unsigned long long)f2.stallMs[0],
 			(unsigned long long)l.stallMs[1], (unsigned long long)f.stallMs[1], (unsigned long long)f2.stallMs[1]);
 	}
+	TestPacks0151();                                 // 0151
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
