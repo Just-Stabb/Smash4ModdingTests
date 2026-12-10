@@ -1007,6 +1007,14 @@ connection has the other's address.
   the code (also needed for manual port forwarding).
 - **Estimate:** about a week.
 
+**Decision (2026-12-10): build R7 on iroh, as SF4 Ember Netplay does** (n0's QUIC peer-to-peer library, MIT / Apache-2.0).
+The invite code carries the host's iroh node ID (a public key), not an address; iroh finds the peer, hole-punches, and falls back
+to n0's free public relays (rate limited under heavy use; ours is light), which also hides the IPs. That replaces the UPnP /
+IPv6 / simultaneous-send pieces above; the code UI, the per-room codes and the "no IP in the UI or logs" rule stay. Plan: a
+Rust staticlib with a small C API (open a room, connect with a code, send / receive datagrams) linked into Cemu; a
+GekkoNet `GekkoNetAdapter` and the match link over it. First a stand-alone test (no game, its own workflow):
+`docs/iroh-spike.md`. Estimate with the test: about two weeks, after the friends beta.
+
 ## 5. What needs the game, and the cheapest probes
 
 | question | probe (cheapest first) |
