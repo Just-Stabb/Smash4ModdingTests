@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit; 0148 the match copy's three hook sites (the match set-up's entry 0x02176C04, its SETTINGS step 0x02176C60, the stage step 0x03014E68), the getters of MENUSAVE / MODE / SETTINGS and the fields the copy writes (the stage kinds' limit 0x03014720 differs between the exes by design and is read at run time); 0149 the pad entries' layout (their reset, byte 1 and +8's readers), the controls' records and the name text's path; 0150 the controls' install hook (0x030B976C, 0x030B6B74, the calls its gate reads); 0152 the player-number key (D slot +0x21) and what reads it, the game's record move that keeps it, the stage step's call in state 3's entry and state 1's entry (two new hook sites). Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit; 0148 the match copy's three hook sites (the match set-up's entry 0x02176C04, its SETTINGS step 0x02176C60, the stage step 0x03014E68), the getters of MENUSAVE / MODE / SETTINGS and the fields the copy writes (the stage kinds' limit 0x03014720 differs between the exes by design and is read at run time); 0149 the pad entries' layout (their reset, byte 1 and +8's readers), the controls' records and the name text's path; 0150 the controls' install hook (0x030B976C, 0x030B6B74, the calls its gate reads); 0152 the player-number key (D slot +0x21) and what reads it, the game's record move that keeps it, the stage step's call in state 3's entry and state 1's entry (two new hook sites); 0153 the battle mode (SETTINGS +0x14, 0x03013858's store) and where each mode sets it (the Controls test 0xA, Training, Home-Run, Target Blast, Trophy Rush, Multi-Man, Classic, All-Star, the Stage Builder's test, Events, the Orders; the Smash set-up's 5 / 6 / 0), the battle's seed call, the stage step's prologue and its Training / online practice callers. Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -650,6 +650,58 @@ SITES = [
     (0x02177510, "lbz r12, 0xf0(r27)", "..."),
     (0x0217752C, "lwz r4, 0xe8(r27)", "..."),
     (0x02177534, "bl 0x30cb3a8", "the character select's scene"),
+    # 0153: only the Smash mode's matches are netplay matches. The battle mode (SETTINGS +0x14 byte 0, written by 0x03013858 from its
+    # argument; the generic builder 0x03014540(mode)) tells the Controls test (0xA) and the other modes from a Smash match (5 / 6, 0 from
+    # 0x02176BB4's fallback); the match set-up's entry 0x02176C04 (hooked, 0148) marks a Smash match, the character select's entry
+    # 0x0217750C (hooked, 0152) clears it; the stage step's prologue gives its caller ([r1 + 0xC] at the hook) for Training / practice.
+    (0x03013864, "mr r31, r3", "0153: 0x03013858(mode): the battle mode kept in r31"),
+    (0x03013910, "bl 0x2ffff4c", "... SETTINGS (0x02FFFF4C)"),
+    (0x03013918, "mr r30, r3", "..."),
+    (0x03013924, "stb r31, 0x14(r30)", "SETTINGS +0x14 = the battle mode (the gate reads it at the battle's seed)"),
+    (0x02FFFF64, "lis r31, 0x1047", "SETTINGS = 0x10470D30 (0x02FFFF4C)"),
+    (0x02FFFF6C, "addi r31, r31, 0xd00", "..."),
+    (0x03014540, "mflr r0", "0x03014540(mode): the generic battle builder"),
+    (0x0301456C, "bl 0x3013858", "-> 0x03013858(mode)"),
+    (0x02176BC4, "li r31, 0", "0x02176BB4: the Smash set-up's battle mode (0 by default)"),
+    (0x02176BCC, "cmplwi r3, 0x31", "menu mode 0x31 (Smash) ..."),
+    (0x02176BD4, "cmplwi r3, 0x32", "menu mode 0x32 (8-Player Smash) ..."),
+    (0x02176BE0, "li r31, 5", "... battle mode 5"),
+    (0x02176BE8, "li r31, 6", "... battle mode 6"),
+    (0x02176BEC, "mr r3, r31", "..."),
+    (0x02176C54, "bl 0x2176bb4", "0x02176C04: the battle mode (0x02176BB4) ..."),
+    (0x02176C58, "addi r4, r1, 8", "..."),
+    (0x021B02E0, "li r3, 0xa", "the Controls test (OptionViewButtonScene's init 0x021B01EC): battle mode 0xA ..."),
+    (0x021B02E4, "bl 0x3014540", "... -> 0x03014540"),
+    (0x02C8FAD4, "li r3, 0x18", "Training: battle mode 0x18"),
+    (0x02C8FAD8, "bl 0x3014540", "..."),
+    (0x021EF51C, "li r3, 0x12", "Home-Run Contest: battle mode 0x12"),
+    (0x021EF520, "bl 0x3014540", "..."),
+    (0x021EE768, "li r3, 0x13", "Target Blast: battle mode 0x13"),
+    (0x021EE76C, "bl 0x3014540", "..."),
+    (0x02206BA0, "li r3, 0x14", "Trophy Rush: battle mode 0x14"),
+    (0x02206BA4, "bl 0x3014540", "..."),
+    (0x02821F40, "li r3, 0x1a", "Multi-Man Smash: battle mode 0x1A"),
+    (0x02821F48, "bl 0x3013858", "..."),
+    (0x02821F70, "li r3, 0x15", "Multi-Man Smash: battle mode 0x15"),
+    (0x02821F7C, "bl 0x3013858", "..."),
+    (0x02FE3DF8, "li r3, 0x16", "Classic: battle mode 0x16"),
+    (0x02FE3E00, "bl 0x3013858", "..."),
+    (0x027FCE24, "li r3, 0x17", "All-Star: battle mode 0x17"),
+    (0x027FCE2C, "bl 0x3013858", "..."),
+    (0x022345F8, "li r3, 0xb", "the Stage Builder's test: battle mode 0xB"),
+    (0x022345FC, "bl 0x3013858", "..."),
+    (0x02FA6EE4, "li r3, 0x1e", "Events: battle mode 0x1E"),
+    (0x02FA6EE8, "bl 0x3014540", "..."),
+    (0x021E1B78, "li r3, 0x1c", "Master Orders: battle mode 0x1C"),
+    (0x021E1B80, "bl 0x3013858", "..."),
+    (0x021D183C, "li r3, 0x1d", "Crazy Orders: battle mode 0x1D"),
+    (0x021D1844, "bl 0x3013858", "..."),
+    (0x03014E28, "mflr r0", "the stage step 0x03014E28's prologue: its caller's return at [r1 + 0xC] at the hook 0x03014E68"),
+    (0x03014E2C, "stw r0, 4(r1)", "..."),
+    (0x03014E30, "stwu r1, -8(r1)", "..."),
+    (0x02C8FB84, "bl 0x3014e28", "Training's stage step (returns to 0x02C8FB88: left alone outside a Smash set-up)"),
+    (0x02FDA3D8, "bl 0x3014e28", "the online practice's stage step (returns to 0x02FDA3DC: left alone)"),
+    (0x02FF6A0C, "bl 0x2d87e00", "the battle object's seed (every mode's battle; 0x02D87E00, the det session's seed hook)"),
 ]
 
 

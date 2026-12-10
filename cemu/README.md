@@ -5903,8 +5903,61 @@ zip's, its guide the same as `docs/friend-beta-guide.md` (CRLF); `Cemu.exe` carr
 Checked on a fresh tree (29f2f1f + 0101 - 0152): the store test and the net mapping test pass; the site checks 0 of 564 differ on
 cross_f v288 and on be400445; the bats' bracket check 0 ERROR.
 
+### 0153: only the Smash mode's matches are netplay matches (the Controls test played locally)
+
+The user: "make it so loading into the Control Test menu doesn't try to sync with a 2nd player". Options > Controls' test area is a
+real battle: OptionViewButtonScene's init (0x021B01EC) builds it with battle mode 0xA (**`0x021B02E0` `li r3, 0xa`, `0x021B02E4`
+`bl 0x03014540`**, the generic builder, which calls 0x03013858(mode): `0x03013924` `stb r31, 0x14(r30)`, SETTINGS +0x14 byte 0). Every
+battle-world mode seeds its battle at the same place (the battle object's 0x02FF69A8, `0x02FF6A0C` `bl 0x02D87E00`: the det session's
+seed hook), and `Det_OnBattleSeed` armed a session at every seed with no look at the mode: with `CEMU_SMASH4_NET=host` / `join` the
+first boundary started the netplay session (the hello, the barrier wait for the second player). So the Controls test waited for a
+second player, and so did **Training (0x18), the Home-Run Contest (0x12), Target Blast (0x13), Trophy Rush (0x14), Multi-Man (0x15 /
+0x1A), Classic (0x16), All-Star (0x17), the Stage Builder's test (0xB), Events (0x1E), Master / Crazy Orders (0x1C / 0x1D) and a
+challenger's battle (7)**. F2's stage step hook (0x03014E68) also ran for Training's and the online practice's stage steps (0x02C8FB84,
+0x02FDA3D8: they call 0x03014E28 too).
+
+The gate (`RbNgNetplayBattle`, at the seed): a battle is a netplay match only when it was set up through the Smash mode's character
+select. The match set-up's entry **`0x02176C04`** (0148's hook; 0153 places it, and the character select's entry hook **`0x0217750C`**,
+whatever `CEMU_SMASH4_NET_MATCH` says) marks the next battle (`[net] 0153: the Smash mode's match set-up (0x02176C04): the next battle
+is a netplay match`); the character select's entry clears the mark (a set-up whose battle never came) and disarms F2's controls install;
+and the battle mode must be one that set-up builds (0x02176BB4: menu mode 0x31 -> 5 Smash, 0x32 -> 6 8-Player, else 0). The mark stays
+for the whole match (a second seed in it, e.g. sudden death, is still the netplay match's). Any other battle:
+`[net] 0153: the Controls test (battle mode 0x0a, Options > Controls' test area; not set up through the Smash mode's character select
+(0x02176C04)) isn't a netplay match: played locally (no hello, no hold, no session; netplay is for the Smash mode's matches)`, a note
+on screen ("The Controls test is played locally (netplay is for Smash matches)"), the det session not armed (no session, no hello, no
+hold, no merge, nothing written to the menus' state), F2's controls install disarmed. A Smash battle mode without the set-up, or a mark
+with another mode's SETTINGS, is played locally with a WARNING in the line. The stage step's hook outside a Smash set-up leaves the
+step alone (`[net] 0153: the stage step (0x03014E28, from 0x02c8fb88: Training) outside a Smash set-up: left alone (nothing sent, held
+for or written)`; its caller from the prologue's saved LR at [r1 + 0xC]). Only for the game kinds (host, join, replay); the stress /
+tape kinds and the match link's boot hello are unchanged.
+
+**Code words** (s_ngModeWords / s_ngSetupWords, checked at boot; both exes the same; `check_gameplay_sites.py`'s 0153 sites, 612 in
+all): 0x03013858's store (0x03013864, 0x03013910 / 18 / 24), the SETTINGS getter (0x02FFFF64 / 6C, 0x03000334), the set-up's mode
+(0x02176BC4 - 0x02176BEC, 0x02176C54 - 5C), the set-up's and stage step's prologues (0x02176C04 - 0C, 0x03014E28 - 30), the confirm's
+call 0x02176D90, state 1's entry (0x021774C0, 0x0217750C / 10); every mode's `li r3, mode` / `bl` pair is in the site check. A hook
+site already hooked (F2 on) is told by its hook word. If the set-up's words differ, the battle mode alone decides (5 / 6:
+`[net] 0153: only the Smash mode's matches are netplay matches, told by the battle mode alone ...`); if the battle mode's differ, no
+gate (`[net] 0153: NO GATE: ...`, every battle as before 0153). The hellos' patch list `0101-0153`.
+
+Checked here (0153):
+- `rollback_store_test.cpp`: `TestLocal0153` (F2 off: the gate and both hooks placed; the Controls test's seed: not armed, no session,
+  no net, under 50 ms, the menus' state (D, MODE with the pad entries, SETTINGS, PLAYERINFO) unchanged, the exact log line and note; 13
+  other modes the same; a Smash match after the set-up armed (5, 6, 0), still armed at a second seed, the mark cleared at the character
+  select; mode 5 without the set-up and a stale mark with mode 0xA local with the WARNING; F2's controls disarmed; the stage step from
+  Training (0x02C8FB88) left alone, with the mark written; the fallbacks (0x02176D90 changed: the battle mode alone; 0x03013924 changed:
+  no gate); the stress kind ungated, the join kind gated; **two Cemus**: the Controls test local on both, then the character select, the
+  set-up and a Smash match: started, 58 frames the same on both sides, host "ended at battle frame 90 with no desync: the match ended").
+- `net_mapping_test.cpp` passes unchanged; `tools/rollback/*_test.py` pass; `check_gameplay_sites.py`: 0 of 612 sites differ on cross_f
+  v288 and on be400445; `tools/bat_paren_check.py cemu`: 0 ERROR; 0153 applies on 0101 - 0152.
+
+Not confirmed here (needs the game): that the Controls test and the other modes play normally with host / join set (no wait, the
+on-screen note shown once); that the set-up's mark is always followed by its battle (a mode reached from the character select without
+the battle, e.g. backing out of the stage select, clears it at the select's entry; another path out of the Smash menu with the mark set
+would leave it until then: the battle mode check still makes the next non-Smash battle local); the challenger's battle (7) and the
+online modes not tried.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0152), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0153), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

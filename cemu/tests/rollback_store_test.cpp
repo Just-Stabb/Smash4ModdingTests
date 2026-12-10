@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0152 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0153 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6424,7 +6424,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0152" && build.size() >= 20);
+	CHECK(patches == "0101-0153" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6438,7 +6438,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0152, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0153, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8909,7 +8909,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0152, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0153, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8922,7 +8922,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0152\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0153\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -11989,7 +11989,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0152\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0153\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -12182,6 +12182,259 @@ static void TestF2Each0152()
 	printf("0152: run 92's dry run: the player-number keys kept (two players with one number refused), each side's own stage select with "
 		"no hold, the host holding for the later pick, the draw, the set-up run again, both sides the same (D, players, controls, stage), "
 		"each side's character select put back\n");
+}
+
+// 0153: only the Smash mode's matches are netplay matches. The game's code words the gate reads, as both exes have them
+static void NgCode()
+{
+	F2Code(true);
+	for (const RbF2Word& w : s_ngModeWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_ngSetupWords)
+		memory_writeU32(w.a, w.w);
+}
+// the menus' state a battle mustn't touch: D (the character select's records, rules, stage, the key table), MODE (its rules and the pad
+// entries), SETTINGS, PLAYERINFO
+static std::vector<uint8> NgMenuState()
+{
+	std::vector<uint8> v(memory_base + RB_F2_D, memory_base + RB_F2_D + RB_F2_SNAP_D);
+	v.insert(v.end(), memory_base + RB_F2_MODE, memory_base + RB_F2_MODE + 0xB58 + 8 * RB_F2_PAD_STRIDE);
+	v.insert(v.end(), memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+	v.insert(v.end(), memory_base + RB_PLAYERINFO, memory_base + RB_PLAYERINFO + 8 * RB_PLAYERINFO_STRIDE);
+	return v;
+}
+// a battle of this mode starts: its set-up wrote SETTINGS +0x14, the battle seeds (0x02D87E00) and steps (0x02BF2544); true: armed (the
+// netplay session would start at its first boundary)
+static bool NgBattle(PPCInterpreter_t& cpu, uint8 mode, sint64* ns = nullptr)
+{
+	memory_base[RB_NG_MODE_AT] = mode;
+	const sint64 t0 = NowNs();
+	Det_OnBattleSeed(0x9ABCDEF0);
+	const bool armed = s_detArmed;
+	if (!armed)
+		for (int i = 0; i < 3; i++)
+			Det_OnLogicStep(&cpu);                    // no session: nothing starts
+	if (ns)
+		*ns = NowNs() - t0;
+	return armed;
+}
+
+static void TestLocal0153()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode;
+	const bool detOn0 = s_detOn, sess0 = s_session;
+	PPCInterpreter_t cpu{};
+	const std::string logPath = ActiveSettings::GetUserDataPath("smash4_test_0153.log").string();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	// the F2 bats' host with the match copy off (the F1 bats: 0148's hooks not placed): 0153 hooks the set-up's and the character select's
+	// entries itself
+	s_rbMode = RB_NET;
+	s_netCfg.kind = Kind::Host;
+	s_f2Mode = RB_F2_OFF;
+	NgCode();
+	RbF2Install();
+	RbNgInstall();
+	CHECK(!s_f2Hooked && s_ngGate == RB_NG_MARK && s_ngModeOk);
+	CHECK(memory_readU32(RB_F2_ENTRY) != 0x7C0802A6 && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
+	CHECK(logText().find("[net] 0153: only the Smash mode's matches are netplay matches: a battle is one when it was set up through the character "
+		"select's confirm (0x02176C04, hooked") != std::string::npos);
+	F2DrySide(0x21, 0x04, 0, 0x15, 1, 0x1C, 0x0F, 5, "HOST");
+	for (uint32 i = 0; i < 8 * RB_PLAYERINFO_STRIDE; i++)
+		memory_base[RB_PLAYERINFO + i] = (uint8)(i * 7 + 3);
+	s_detOn = true;
+	s_session = s_detArmed = false;
+	g_notes.clear();
+	// 1. the Controls test (Options > Controls, its test area: battle mode 0x0A, OptionViewButtonScene's 0x021B02E0), entered from the main
+	// menu: no session, no hold, nothing written
+	std::vector<uint8> menu = NgMenuState();
+	menu[RB_NG_MODE_AT - RB_F2_SETTINGS + RB_F2_SNAP_D + 0xB58 + 8 * RB_F2_PAD_STRIDE] = 0x0A;   // (the mode the test's set-up wrote)
+	sint64 ns = 0;
+	CHECK(!NgBattle(cpu, 0x0A, &ns));
+	CHECK(!s_session && !s_detArmed && !s_net.Active() && s_ngLastLocal && s_ngLastMode == 0x0A && ns < 50000000ll);
+	CHECK(NgMenuState() == menu);
+	{
+		const std::string t = logText();
+		CHECK(t.find("[net] 0153: the Controls test (battle mode 0x0a, Options > Controls' test area; not set up through the Smash mode's "
+			"character select (0x02176C04)) isn't a netplay match: played locally (no hello, no hold, no session") != std::string::npos);
+		CHECK(t.find("[det] armed") == std::string::npos);
+	}
+	CHECK(!g_notes.empty() && g_notes.back() == "Netplay: The Controls test is played locally (netplay is for Smash matches)");
+	// 2. the other modes' battles: each played locally, the menus' state the game's
+	const uint8 modes[] = { 0x18, 0x12, 0x13, 0x14, 0x15, 0x1A, 0x16, 0x17, 0x0B, 0x1E, 0x07, 0x1C, 0x1D };
+	for (uint8 m : modes)
+	{
+		menu = NgMenuState();
+		menu[RB_NG_MODE_AT - RB_F2_SETTINGS + RB_F2_SNAP_D + 0xB58 + 8 * RB_F2_PAD_STRIDE] = m;
+		CHECK(!NgBattle(cpu, m, &ns));
+		CHECK(!s_session && !s_net.Active() && s_ngLastLocal && ns < 50000000ll && NgMenuState() == menu);
+	}
+	CHECK(s_ngLocal == 1 + std::size(modes) && s_ngNetplay == 0);
+	CHECK(logText().find("[net] 0153: Training (battle mode 0x18; ") != std::string::npos && logText().find("[net] 0153: Multi-Man Smash (battle mode "
+		"0x1a; ") != std::string::npos);
+	// 3. a Smash match: the character select's confirm (0x02176C04) then its battle (mode 5): armed, the session starts at its first step;
+	// a second seed in the same match (were the game to seed again) still a netplay one; the character select entered: over
+	cpu.spr.LR = 0x02176D94;
+	HLE_F2Entry(&cpu);
+	CHECK(s_ngMark && cpu.instructionPointer == RB_F2_ENTRY + 4 && cpu.gpr[0] == 0x02176D94);
+	CHECK(NgBattle(cpu, 5) && !s_ngLastLocal && s_ngNetplay == 1);
+	CHECK(logText().find("[net] 0153: a Smash match (battle mode 0x05; set up through the Smash mode's character select (0x02176C04)): a netplay "
+		"match") != std::string::npos);
+	s_detArmed = false;
+	CHECK(NgBattle(cpu, 5));
+	s_detArmed = false;
+	HLE_F2Css(&cpu);
+	CHECK(!s_ngMark && cpu.instructionPointer == RB_F2_CSS_CALL);
+	CHECK(!NgBattle(cpu, 5) && s_ngLastLocal);         // no set-up since: not a netplay match (logged as a warning)
+	CHECK(logText().find("(WARNING: a Smash battle mode without the set-up)") != std::string::npos);
+	// 8-Player Smash and battle mode 0 (0x02176BB4 for another menu mode) set up the same way: netplay matches
+	HLE_F2Entry(&cpu);
+	CHECK(NgBattle(cpu, 6));
+	s_detArmed = false;
+	CHECK(NgBattle(cpu, 0));
+	s_detArmed = false;
+	// 4. a set-up whose battle never came (left without the character select's entry), then the Controls test: its own mode, played locally
+	CHECK(s_ngMark);
+	CHECK(!NgBattle(cpu, 0x0A) && s_ngLastLocal);
+	CHECK(logText().find("but this battle's SETTINGS were built by another mode since (WARNING: a set-up whose battle never came)") != std::string::npos);
+	HLE_F2Css(&cpu);
+	// 5. controls exchanged for a set-up whose battle never came (0150, CEMU_SMASH4_NET_STAGE=host: armed at the confirm): put away when the
+	// character select is entered again, and at another mode's battle
+	s_f2CtlArmed = true;
+	s_f2Ctl[1].on = true;
+	HLE_F2Css(&cpu);
+	CHECK(!s_f2CtlArmed && !s_f2Ctl[1].on);
+	s_f2CtlArmed = true;
+	s_f2Ctl[0].on = true;
+	CHECK(!NgBattle(cpu, 0x18) && !s_f2CtlArmed && !s_f2Ctl[0].on);
+	// 6. the stage step outside a Smash set-up (Training's 0x02C8FB84 reaches 0x03014E28 too): left alone. The host with 0152's flow, a drawn
+	// stage it hasn't taken to a battle: without 0153 Training's stage would be overwritten with it
+	{
+		Smash4Net::MatchLink unopened;
+		s_f2Link = &unopened;
+		s_f2Mode = RB_F2_PICK;
+		s_f2StageMode = RB_F2_STAGE_EACH;
+		s_f2Seq = 2;
+		s_f2StageSeq = 1;
+		s_f2DrawOk = true;
+		for (uint32 i = 0; i < 12; i++)
+			s_f2Draw[i] = (uint8)(0xA0 + i);
+		std::vector<uint8> stage(memory_base + RB_F2_D + 0x470, memory_base + RB_F2_D + 0x47C);
+		const uint32 r1 = 0x10600000;
+		memory_writeU32(r1 + 0xC, 0x02C8FB88);         // 0x03014E28's caller: Training's set-up (0x02C8FB84 bl 0x03014E28)
+		cpu.gpr[1] = r1;
+		cpu.gpr[3] = RB_F2_D;
+		HLE_F2Stage(&cpu);
+		CHECK(cpu.gpr[3] == RB_F2_D + 0x470 && cpu.instructionPointer == RB_F2_STAGE + 4 && s_f2StageSeq == 1);
+		CHECK(std::equal(stage.begin(), stage.end(), memory_base + RB_F2_D + 0x470));
+		CHECK(logText().find("[net] 0153: the stage step (0x03014E28, from 0x02c8fb88: Training) outside a Smash set-up: left alone") != std::string::npos);
+		// in a Smash set-up (0x02176C04 ran): 0152's check as before (the drawn stage written)
+		s_f2Mode = RB_F2_OFF;
+		HLE_F2Entry(&cpu);
+		s_f2Mode = RB_F2_PICK;
+		cpu.gpr[3] = RB_F2_D;
+		HLE_F2Stage(&cpu);
+		CHECK(s_f2StageSeq == 2 && memcmp(memory_base + RB_F2_D + 0x470, s_f2Draw, 12) == 0);
+		memcpy(memory_base + RB_F2_D + 0x470, stage.data(), 12);
+		s_f2Link = nullptr;
+		s_f2Mode = RB_F2_OFF;
+		s_f2StageMode = RB_F2_STAGE_HOST;
+		s_f2Seq = s_f2StageSeq = 0;
+		s_f2DrawOk = false;
+		HLE_F2Css(&cpu);
+	}
+	// 7. the fallbacks: the set-up's entry not as read (another exe): the battle mode alone; neither: every battle as before 0153
+	NgCode();
+	memory_writeU32(0x02176D90, 0x48000001);
+	RbNgInstall();
+	CHECK(s_ngGate == RB_NG_MODE && memory_readU32(RB_F2_ENTRY) == 0x7C0802A6);
+	CHECK(!NgBattle(cpu, 0x0A) && NgBattle(cpu, 5));
+	s_detArmed = false;
+	CHECK(NgBattle(cpu, 6) && !NgBattle(cpu, 0));      // mode 0 can't be told from another mode's without the set-up's mark
+	s_detArmed = false;
+	CHECK(logText().find("[net] 0153: only the Smash mode's matches are netplay matches, told by the battle mode alone") != std::string::npos);
+	memory_writeU32(0x03013924, 0x48000001);
+	RbNgInstall();
+	CHECK(s_ngGate == RB_NG_NONE && NgBattle(cpu, 0x0A));   // as before 0153: the Controls test would start the session
+	s_detArmed = false;
+	CHECK(logText().find("[net] 0153: NO GATE: this exe's code isn't the one read") != std::string::npos);
+	// not a game session (CEMU_SMASH4_NET=stress, the phase 2 harness; netplay off): no gate, every battle as before
+	NgCode();
+	s_netCfg.kind = Kind::Stress;
+	RbNgInstall();
+	CHECK(s_ngGate == RB_NG_NONE && NgBattle(cpu, 0x18));
+	s_detArmed = false;
+	s_netCfg.kind = Kind::Join;
+	NgCode();
+	RbNgInstall();
+	CHECK(s_ngGate == RB_NG_MARK && !NgBattle(cpu, 0x0A));
+	// 8. two Cemus (host and guest, processes over loopback): each enters the Controls test (played locally on both: no hello, so no
+	// barrier and nothing between them), comes back, then plays a Smash match set up through the character select: it syncs
+	g_gamePort = (uint16)(49600 + (getpid() % 1000) * 8);
+	GameSide g[2];
+	const bool tag0 = g_gameTagFrame;
+	g_gameTagFrame = false;
+	const uint64 N = 90;
+	ForkSides([&](bool host) {
+		s_rbMode = RB_NET;
+		s_netCfg.kind = host ? Kind::Host : Kind::Join;
+		NgCode();
+		RbNgInstall();
+		F2DrySide(0x21, 0x04, 0, 0x15, 1, 0x1C, 0x0F, 5, host ? "HOST" : "GUEST");
+		s_detOn = true;
+		s_session = s_detArmed = false;
+		PPCInterpreter_t c{};
+		std::vector<uint8> before = NgMenuState();
+		before[RB_NG_MODE_AT - RB_F2_SETTINGS + RB_F2_SNAP_D + 0xB58 + 8 * RB_F2_PAD_STRIDE] = 0x0A;
+		sint64 t = 0;
+		const bool ctl = NgBattle(c, 0x0A, &t);
+		std::string x = fmt::format("K ctlArmed {}\nK ctlSession {}\nK ctlNet {}\nK ctlMs {}\nK ctlMenu {}\n", ctl ? 1 : 0, s_session ? 1 : 0,
+			s_net.Active() ? 1 : 0, t / 1000000, NgMenuState() == before ? 1 : 0);
+		HLE_F2Css(&c);                                // back in the Smash mode's character select
+		c.spr.LR = 0x02176D94;
+		HLE_F2Entry(&c);                              // confirmed
+		const bool smash = NgBattle(c, 5);
+		x += fmt::format("K smashArmed {}\n", smash ? 1 : 0);
+		s_detArmed = false;
+		GameSetup(host ? Kind::Host : Kind::Join, N, Smash4Net::SimLink(), "");
+		GameRun(c, 1, N, 1);
+		RbNetEnd("the match ended");
+		g_gameSideExtra = x;
+	}, g);
+	g_gameSideExtra.clear();
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(g[p].k["ctlArmed"] == 0 && g[p].k["ctlSession"] == 0 && g[p].k["ctlNet"] == 0 && g[p].k["ctlMs"] < 50 && g[p].k["ctlMenu"] == 1);
+		CHECK(g[p].k["smashArmed"] == 1 && g[p].k["started"] == 1 && g[p].k["desyncs"] == 0);
+		CHECK(g[p].result.find("ended at battle frame") == 0 && g[p].result.find("with no desync") != std::string::npos);
+	}
+	const uint64 same = SameFrames(g[0], g[1], 3, N - 30);
+	CHECK(same == N - 30 - 2);
+	g_gameTagFrame = tag0;
+	std::error_code ec;
+	for (int si = 1; si <= 9; si++)
+		for (uint64 f = 0; f <= N; f++)
+			fs::remove(ActiveSettings::GetUserDataPath(fmt::format("smash4_dump_s{}_f{}.bin", si, f)), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_net_result.txt"), ec);
+	s_log.close();
+	fs::remove(logPath, ec);
+	s_netChecksumFn = nullptr;
+	s_ngGate = RB_NG_NONE;
+	s_ngMark = false;
+	s_detOn = detOn0;
+	s_session = sess0;
+	s_detArmed = false;
+	s_rbMode = rbMode0;
+	s_netCfg = cfg0;
+	printf("0153: the Controls test and %zu other modes' battles played locally (no session, no hold, the menus' state unchanged), the stage "
+		"step outside a Smash set-up left alone, the fallbacks; two Cemus: the Controls test local on both, then a Smash match: %llu frames the "
+		"same, host \"%s\"\n", std::size(modes), (unsigned long long)same, g[0].result.c_str());
 }
 
 int main()
@@ -12734,6 +12987,7 @@ int main()
 	TestMem0151();                                       // 0151
 	TestGame0151();                                      // 0151
 	TestF2Each0152();                                    // 0152
+	TestLocal0153();                                     // 0153
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

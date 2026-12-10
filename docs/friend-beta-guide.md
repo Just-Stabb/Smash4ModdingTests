@@ -98,6 +98,9 @@ Either of you can be first: nobody waits at the character select; after both sta
 other, then both games load the same match (your rules, both fighters, the drawn stage). Back at the character select after a match,
 each PC shows its own picks again.
 
+Only **Smash** matches are played online: the Controls test (Options > Controls), Training and the other modes (Classic, All-Star,
+Home-Run Contest, Multi-Man, ...) are played on your PC alone, with no waiting for the other player.
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

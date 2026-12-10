@@ -2599,6 +2599,33 @@ alone: artifact 16362611633 `cemu-smash4-friend-kit-windows-x64`, zip sha1 072d9
 702f1ec066f9018262eefa5dc1659659764710799a91f798c243a0c11f4b6184; `patches-applied.txt` up to
 `0152-smash4-net-player-keys-stage.patch`, the F2 bats in the kit the same bytes as the repo's.
 
+## Run 94: the Controls test (and every other mode) played locally
+
+Patch 0153 (`cemu/README.md`, "0153"; the build: not dispatched yet). With `F2_host.bat` / `F2_join.bat`, entering Options > Controls'
+test area waited for a second player: every battle seeds at the same place, and the netplay session started at every battle whatever
+its mode (Training, Home-Run, Multi-Man, Classic, All-Star, Target Blast, Trophy Rush, Events, the Stage Builder's test too). Now only a
+battle set up through the Smash mode's character select is a netplay match; every other battle is played locally on that PC.
+
+**What to check** (one Cemu is enough for 1 - 3):
+1. `F2_host.bat` alone (no guest started). Options > Controls, pick a controller, go into the test area: it starts at once, no
+   "waiting" note; a note "Netplay: The Controls test is played locally (netplay is for Smash matches)" for a few seconds. Back out:
+   the Controls menu as before.
+2. The same for Training (and, if time, Home-Run Contest, Multi-Man, Classic): each starts at once and plays locally.
+3. Then, with `F2_join.bat` started too, a Smash match as run 93: it syncs as before (the hello, both pick, "ended at battle frame ...
+   with no desync"). Also once: the Controls test on both PCs first, then the Smash match.
+
+**What to look for in the logs (0153):**
+- At boot: `[net] 0153: only the Smash mode's matches are netplay matches: a battle is one when it was set up through the character
+  select's confirm (0x02176C04, hooked; ...`. A `NO GATE` line instead means this exe's code differs (send the log).
+- Entering the Controls test: `[net] 0153: the Controls test (battle mode 0x0a, Options > Controls' test area; not set up through the
+  Smash mode's character select (0x02176C04)) isn't a netplay match: played locally (no hello, no hold, no session; netplay is for the
+  Smash mode's matches)` and no `hello` / `waiting` / `session` line after it. Training: the same with `Training (battle mode 0x18;
+  ...)`, and possibly `[net] 0153: the stage step (0x03014E28, from 0x02c8fb88: Training) outside a Smash set-up: left alone`.
+- A Smash match: `[net] 0153: the Smash mode's match set-up (0x02176C04): the next battle is a netplay match` at the confirm, then
+  `[net] 0153: a Smash match (battle mode 0x05; set up through the Smash mode's character select (0x02176C04)): a netplay match` at the
+  battle, then as run 93. A line with `WARNING` (a Smash battle mode without the set-up, or the set-up followed by another mode's battle)
+  is worth sending.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -1,6 +1,6 @@
 @echo off
-rem The friend kit (F2, patches 0148 - 0152: each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC hosts. Put this file in the same folder as the
-rem new Cemu.exe (the build with patches 0101 to 0152) and double-click it before the other player starts F2_join.bat. It shows
+rem The friend kit (F2, patches 0148 - 0153: each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC hosts. Put this file in the same folder as the
+rem new Cemu.exe (the build with patches 0101 to 0153) and double-click it before the other player starts F2_join.bat. It shows
 rem this PC's Radmin VPN address (give it to the other player), starts Cemu with the netplay settings, waits for you to close it,
 rem then renames the logs to F2H_... and zips them (F2H_logs.zip) for you to send. The guide: friend-beta-guide.txt (in the same
 rem download) or docs/friend-beta-guide.md. A dry run on one PC: this bat in one Cemu folder, F2_join.bat in a second one (with a

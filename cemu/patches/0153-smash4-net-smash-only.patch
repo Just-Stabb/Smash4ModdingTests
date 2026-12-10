@@ -1,0 +1,315 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F2 (0101 - 0153): only the Smash mode's matches are netplay matches. Every
+battle-world mode seeds its battle at the same place (the battle object's 0x02FF69A8 -> 0x02D87E00, the det session's seed hook), and the
+det session armed a session at every seed: with CEMU_SMASH4_NET=host / join, entering Options > Controls' test area (OptionViewButtonScene's
+init 0x021B01EC builds a battle with mode 0xA: 0x021B02E0 "li r3, 0xa", 0x021B02E4 "bl 0x03014540") started netplay: the hello, the barrier
+wait for a second player, the session. Training, the Home-Run Contest, Target Blast, Trophy Rush, Multi-Man, Classic, All-Star, the Stage
+Builder's test, Events, the Orders and a challenger's battle did the same, and F2's stage step hook (0x03014E68) also ran for Training's
+and the online practice's stage steps (0x02C8FB84, 0x02FDA3D8). Now a battle is a netplay match only when it was set up through the Smash
+mode's character select: the match set-up's entry (0x02176C04, hooked by 0148, now hooked whatever CEMU_SMASH4_NET_MATCH says) marks the
+next battle, the character select's entry (0x0217750C) clears the mark, and at the seed the battle mode (SETTINGS +0x14 byte 0, stored by
+0x03013858 at 0x03013924) must be a Smash one (5, 6, or 0x02176BB4's fallback 0). Any other battle is played locally: no hello, no hold,
+no session, no merge, the menus' state untouched, F2's controls install disarmed; one log line per battle ("[net] 0153: the Controls test
+(battle mode 0x0a, ...) isn't a netplay match: played locally (...)") and a note on screen. The stage step's hook leaves a step outside a
+Smash set-up alone. Every word the gate relies on is checked at boot (the same in the vanilla v288 exe and the modpack's); if the set-up's
+or character select's words differ the battle mode alone decides (5 / 6), and if the battle mode's words differ there is no gate (as
+before 0153, logged). Only for the game kinds (host, join, replay); the stress / tape kinds are unchanged. The hellos carry
+patches=0101-0153.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 17af86a..22be816 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17566,7 +17566,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0152";
++	static std::string s_netHelloPatches = "0101-0153";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -20794,11 +20794,244 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// ---- 0153: only the Smash mode's matches are netplay matches (the Controls test and the other modes played locally) ----
++	// A battle session (0003) starts at the first battle logic step after any battle seed (0x02D87E00: every mode's battle seeds there,
++	// through the battle object's 0x02FF69A8), and with host / join / replay its first boundary started the netplay session (the hello,
++	// the barrier's wait, the countdown's hold): Options > Controls' test area, Training, the Home-Run Contest, Multi-Man, Classic,
++	// All-Star, the Stage Builder's test, Trophy Rush, Target Blast, Events ... all waited for a second player. Read in both exes (the
++	// same words): the Smash mode's matches are set up by MeleeLocalSequenceScene's 0x02176C04 alone (its only call 0x02176D90: the
++	// character select confirmed; 0152 runs it again from 0x02177298), which builds SETTINGS with the battle mode 0x02176BB4 gives (5
++	// Smash for the menu mode 0x31, 6 8-Player Smash for 0x32, else 0) through 0x03013858 (0x03013924 stb r31, 0x14(r30): SETTINGS
++	// +0x14 byte 0 the battle mode). The other modes build SETTINGS themselves with their own battle mode (0x03013858 directly or through
++	// 0x03014540): the Controls screen OptionViewButtonScene's init 0x021B01EC (0x021B02E0 li r3, 0xa; the menu pushes it with a
++	// SystemIngameCallScene, 0x02C886C8 / 0x02C88704: the test area is that scene's battle), Training 0x18 (0x02C8FAD4), the Home-Run
++	// Contest 0x12 (0x021EF51C), Target Blast 0x13 (0x021EE768), Trophy Rush 0x14 (0x02206BA0), Multi-Man 0x1A / 0x15 (0x02821F40,
++	// 0x02821F70, 0x02821F90), Classic 0x16 (0x02FE3DF8), All-Star 0x17 (0x027FCE24), the Stage Builder's test 0xB (0x022345F8), Events
++	// 0x1E (0x02FA6EE4), a challenger's battle 7 (0x0297DE7C), Master / Crazy Orders 0x1C / 0x1D (0x021E1B78, 0x021D183C).
++	// So a battle is a netplay match only when the set-up 0x02176C04 ran (hooked: F2's entry hook, or placed here when the match copy is
++	// off) since the character select was last entered (0x0217750C, hooked: the mark cleared there), and its battle mode at the seed is
++	// one that set-up builds (0, 5, 6): a mark left over from a set-up whose battle never came can't make another mode's battle a netplay
++	// one. Without those hooks (another exe's code there) the battle mode alone: 5 or 6. Without either, every battle is netplay, as
++	// before 0153 (logged at boot). Anything else is played locally: the session isn't armed (no hello, no hold, no session, no snapshot,
++	// the pads as Cemu has them), nothing of the game's is written (the menus' state stays the game's own), the stage step outside a
++	// Smash set-up (Training's 0x02C8FB84, the online practice's 0x02FDA3D8 reach 0x03014E28 too) is left alone, and controls exchanged
++	// for a set-up whose battle never came are put away (they'd be installed into another mode's battle).
++	enum { RB_NG_NONE = 0, RB_NG_MARK = 1, RB_NG_MODE = 2 };
++	static int s_ngGate = RB_NG_NONE;                 // how a netplay match is told: the set-up's mark (+ the mode), the battle mode alone, not at all
++	static bool s_ngModeOk = false;                   // the battle mode's code read as expected (SETTINGS +0x14 trusted)
++	static bool s_ngMark = false;                     // 0x02176C04 ran since the character select was last entered
++	static uint32 s_ngMarks = 0, s_ngLocal = 0, s_ngNetplay = 0, s_ngStageLeft = 0;
++	static uint8 s_ngLastMode = 0xFF;                 // the last battle's mode (logs, tests)
++	static bool s_ngLastLocal = false;                // the last battle was played locally (tests)
++	constexpr uint32 RB_NG_MODE_AT = RB_F2_SETTINGS + 0x14;   // SETTINGS +0x14 byte 0: the battle mode
++	// the code the gate relies on (the same in cross_f v288 and be400445; tools/rollback/check_gameplay_sites.py's 0153 sites)
++	static const RbF2Word s_ngModeWords[] = {
++		{ 0x03013864, 0x7C7F1B78, "mr r31, r3: 0x03013858(battle mode, rule): the battle mode kept" },
++		{ 0x03013910, 0x4BFEC63D, "bl 0x2ffff4c: SETTINGS" },
++		{ 0x03013918, 0x7C7E1B78, "mr r30, r3" },
++		{ 0x03013924, 0x9BFE0014, "stb r31, 0x14(r30): SETTINGS +0x14 = the battle mode" },
++		{ 0x02FFFF64, 0x3FE01047, "lis r31, 0x1047: 0x02FFFF4C returns 0x10470D00 + 0x30" },
++		{ 0x02FFFF6C, 0x3BFF0D00, "addi r31, r31, 0xd00" },
++		{ 0x03000334, 0x387F0030, "addi r3, r31, 0x30" },
++		{ 0x02176C54, 0x4BFFFF61, "bl 0x2176bb4: the set-up's battle mode" },
++		{ 0x02176C58, 0x38810008, "addi r4, r1, 8" },
++		{ 0x02176C5C, 0x48E9CBFD, "bl 0x3013858: SETTINGS built with it" },
++		{ 0x02176BC4, 0x3BE00000, "li r31, 0: 0x02176BB4: 0 for another menu mode" },
++		{ 0x02176BCC, 0x28030031, "cmplwi r3, 0x31: Smash" },
++		{ 0x02176BD4, 0x28030032, "cmplwi r3, 0x32: 8-Player Smash" },
++		{ 0x02176BE0, 0x3BE00005, "li r31, 5" },
++		{ 0x02176BE8, 0x3BE00006, "li r31, 6" },
++		{ 0x02176BEC, 0x7FE3FB78, "mr r3, r31" },
++	};
++	static const RbF2Word s_ngSetupWords[] = {
++		{ 0x02176C04, 0x7C0802A6, "the match set-up's entry: mflr r0 (HOOK)" },
++		{ 0x02176C08, 0x90010004, "stw r0, 4(r1)" },
++		{ 0x02176C0C, 0x9421FFC8, "stwu r1, -0x38(r1)" },
++		{ 0x02176D90, 0x4BFFFE75, "bl 0x2176c04: its only call (state 1: the character select confirmed)" },
++		{ 0x021774C0, 0x4800004C, "b 0x217750c: the state entry 1" },
++		{ 0x0217750C, 0x488D51E5, "bl 0x2a4c6f0 (HOOK: the character select entered)" },
++		{ 0x02177510, 0x899B00F0, "lbz r12, 0xf0(r27)" },
++		{ 0x03014E28, 0x7C0802A6, "mflr r0: 0x03014E28 (the stage step), its caller at [r1 + 0xC] by 0x03014E68" },
++		{ 0x03014E2C, 0x90010004, "stw r0, 4(r1)" },
++		{ 0x03014E30, 0x9421FFF8, "stwu r1, -8(r1)" },
++	};
++
++	// a battle mode's name (SETTINGS +0x14, as each mode's set-up writes it; read in both exes)
++	static std::string RbNgModeName(uint8 m)
++	{
++		switch (m)
++		{
++		case 0x05: return "a Smash match";
++		case 0x06: return "an 8-Player Smash match";
++		case 0x00: return "a Smash-mode battle";
++		case 0x0A: return "the Controls test";
++		case 0x18: return "Training";
++		case 0x12: return "the Home-Run Contest";
++		case 0x13: return "Target Blast";
++		case 0x14: return "Trophy Rush";
++		case 0x15: case 0x1A: return "Multi-Man Smash";
++		case 0x16: return "Classic";
++		case 0x17: return "All-Star";
++		case 0x0B: return "the Stage Builder's test";
++		case 0x1E: return "an Event";
++		case 0x07: return "a challenger's battle";
++		case 0x1C: return "Master Orders";
++		case 0x1D: return "Crazy Orders";
++		}
++		return fmt::format("a battle of mode 0x{:02x}", m);
++	}
++
++	static std::string RbNgCap(std::string s)
++	{
++		if (!s.empty() && s[0] >= 'a' && s[0] <= 'z')
++			s[0] = (char)(s[0] - 'a' + 'A');
++		return s;
++	}
++
++	static bool RbNgWordsOk(const RbF2Word* w, size_t n, std::string& bad)
++	{
++		for (size_t i = 0; i < n; i++)
++			if (memory_readU32(w[i].a) != w[i].w)
++				bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", bad.empty() ? "" : "; ", w[i].a, memory_readU32(w[i].a), w[i].w, w[i].what);
++		return bad.empty();
++	}
++
++	// a site already hooked with the HLE named (0148's, placed before this)
++	static bool RbNgHookedWith(uint32 site, const char* hleName)
++	{
++		return memory_readU32(site) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", hleName));
++	}
++
++	// 0x02176C04 (HLE_F2Entry, before anything else there): the Smash mode's match set-up
++	static void RbNgOnSetup()
++	{
++		if (s_ngGate != RB_NG_MARK)
++			return;
++		if (!s_ngMark && s_ngMarks++ < 8)
++			Log("[net] 0153: the Smash mode's match set-up (0x02176C04): the next battle is a netplay match");
++		s_ngMark = true;
++	}
++
++	// 0x0217750C (HLE_F2Css): the character select entered (the first time, back from the stage select, after a match): a set-up before it
++	// is over; controls exchanged for a battle that never came put away
++	static void RbNgOnCss()
++	{
++		if (s_ngGate != RB_NG_MARK)
++			return;
++		s_ngMark = false;
++		RbF2Disarm("0153: the character select entered again before the set-up's battle");
++	}
++
++	// at a battle's seed (Det_OnBattleSeed): a netplay match? false: played locally (logged once per battle; nothing armed, nothing written)
++	static bool RbNgNetplayBattle()
++	{
++		if (s_ngGate == RB_NG_NONE || !RbNetOn() || !RbNetGameKind())
++			return true;
++		const uint8 mode = memory_isAddressRangeAccessible(RB_NG_MODE_AT, 1) ? memory_readU8(RB_NG_MODE_AT) : 0xFF;
++		const bool smashMode = mode == 5 || mode == 6;
++		bool netplay;
++		std::string why;
++		if (s_ngGate == RB_NG_MARK)
++		{
++			const bool setupMode = smashMode || mode == 0;   // what 0x02176BB4 can give
++			netplay = s_ngMark && (!s_ngModeOk || setupMode);
++			if (netplay)
++				why = "set up through the Smash mode's character select (0x02176C04)";
++			else if (s_ngMark)
++				why = "the Smash set-up (0x02176C04) ran, but this battle's SETTINGS were built by another mode since (WARNING: a set-up whose "
++					"battle never came)";
++			else
++				why = fmt::format("not set up through the Smash mode's character select (0x02176C04){}", smashMode ?
++					" (WARNING: a Smash battle mode without the set-up)" : "");
++		}
++		else
++		{
++			netplay = smashMode;
++			why = netplay ? "the Smash mode's (told by the battle mode alone: 0x02176C04 not hooked)" :
++				"not the Smash mode's 5 / 6 (told by the battle mode alone: 0x02176C04 not hooked)";
++		}
++		s_ngLastMode = mode;
++		s_ngLastLocal = !netplay;
++		const std::string name = RbNgModeName(mode);
++		const std::string desc = fmt::format("battle mode 0x{:02x}{}", mode, mode == 0x0A ? ", Options > Controls' test area" : "");
++		if (netplay)
++		{
++			s_ngNetplay++;
++			Log("[net] 0153: {} ({}; {}): a netplay match", name, desc, why);
++			return true;
++		}
++		s_ngLocal++;
++		RbF2Disarm("0153: a battle that isn't a netplay match");
++		Log("[net] 0153: {} ({}; {}) isn't a netplay match: played locally (no hello, no hold, no session; netplay is for the Smash mode's matches)",
++			name, desc, why);
++		RbF2Notify(RbNgCap(name) + " is played locally (netplay is for Smash matches)", 5000);
++		return false;
++	}
++
++	// 0x03014E68 (HLE_F2Stage): the stage step outside a Smash set-up (Training's, the online practice's) left alone
++	static bool RbNgStageStepOk(uint32 r1)
++	{
++		if (s_ngGate != RB_NG_MARK || s_ngMark)
++			return true;
++		if (s_ngStageLeft++ < 4)
++		{
++			const uint32 from = memory_isAddressRangeAccessible(r1 + 0xC, 4) ? memory_readU32(r1 + 0xC) : 0;
++			Log("[net] 0153: the stage step (0x03014E28, from 0x{:08x}{}) outside a Smash set-up: left alone (nothing sent, held for or written)", from,
++				from == 0x02C8FB88 ? ": Training" : from == 0x02FDA3DC ? ": the online practice" : "");
++		}
++		return false;
++	}
++
++	// at the probe's install, after 0148's: host / join / replay
++	static void RbNgInstall()
++	{
++		s_ngGate = RB_NG_NONE;
++		s_ngModeOk = s_ngMark = s_ngLastLocal = false;
++		s_ngMarks = s_ngLocal = s_ngNetplay = s_ngStageLeft = 0;
++		s_ngLastMode = 0xFF;
++		if (!RbNetOn() || !RbNetGameKind())
++			return;
++		std::string modeBad, setupBad;
++		s_ngModeOk = RbNgWordsOk(s_ngModeWords, std::size(s_ngModeWords), modeBad);
++		// the set-up's entry and the character select's entry: 0148's hooks when placed, else placed here (their HLEs do nothing else with the
++		// match copy off)
++		bool entry = RbNgHookedWith(RB_F2_ENTRY, "f2Entry"), css = RbNgHookedWith(RB_F2_CSS, "f2Css");
++		RbF2Word setup[std::size(s_ngSetupWords)];
++		size_t n = 0;
++		for (const RbF2Word& w : s_ngSetupWords)
++			if (!(entry && w.a == RB_F2_ENTRY) && !(css && w.a == RB_F2_CSS))
++				setup[n++] = w;
++		const bool setupOk = RbNgWordsOk(setup, n, setupBad);
++		if (setupOk && !entry)
++			entry = HookExact(RB_F2_ENTRY, 0x7C0802A6, "f2Entry", "the match set-up's entry (0153)");
++		if (setupOk && entry && !css)
++			css = HookExact(RB_F2_CSS, RB_F2_CSS_WORD, "f2Css", "the character select's entry (0153)");
++		if (setupOk && entry && css)
++			s_ngGate = RB_NG_MARK;
++		else if (s_ngModeOk)
++			s_ngGate = RB_NG_MODE;
++		if (s_ngGate == RB_NG_MARK)
++			Log("[net] 0153: only the Smash mode's matches are netplay matches: a battle is one when it was set up through the character select's "
++				"confirm (0x02176C04, hooked; the mark cleared when the character select is entered, 0x0217750C) {}; every other battle (the Controls "
++				"test 0x0a, Training 0x18, the Home-Run Contest 0x12, Target Blast 0x13, Trophy Rush 0x14, Multi-Man 0x15 / 0x1a, Classic 0x16, "
++				"All-Star 0x17, the Stage Builder's test 0x0b, Events 0x1e ...) is played locally: no hello, no hold, no session", s_ngModeOk ?
++				"and its battle mode (SETTINGS +0x14) is one that set-up builds (5 Smash, 6 8-Player, 0)" : fmt::format("(the battle mode not read: "
++				"{})", modeBad));
++		else if (s_ngGate == RB_NG_MODE)
++			Log("[net] 0153: only the Smash mode's matches are netplay matches, told by the battle mode alone (SETTINGS +0x14: 5 Smash, 6 8-Player; "
++				"the set-up's entry not hooked: {}); every other battle is played locally", setupBad.empty() ? std::string("its hook not placed") :
++				setupBad);
++		else
++			Log("[net] 0153: NO GATE: this exe's code isn't the one read (the set-up: {}; the battle mode: {}): every battle starts the netplay "
++				"session, as before 0153", setupBad.empty() ? std::string("its hook not placed") : setupBad, modeBad);
++	}
++
+ 	// 0x02176C04: the match set-up's entry
+ 	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
+ 	{
+ 		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
+ 		hCPU->instructionPointer = RB_F2_ENTRY + 4;
++		RbNgOnSetup();                                // 0153: the next battle is a Smash match (a netplay one)
+ 		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+ 			return;
+ 		if (s_f2Rerun)
+@@ -20982,6 +21215,8 @@ namespace Smash4Probe
+ 		hCPU->instructionPointer = RB_F2_STAGE + 4;
+ 		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+ 			return;
++		if (!RbNgStageStepOk(hCPU->gpr[1]))
++			return;                                   // 0153: Training's / the online practice's stage step
+ 		if (d != RB_F2_D)
+ 		{
+ 			Log("[net] 0148: the stage step's D is 0x{:08x} (not the local one, 0x{:08x}): left alone", d, RB_F2_D);
+@@ -21258,6 +21493,7 @@ namespace Smash4Probe
+ 		hCPU->spr.LR = RB_F2_CSS + 4;                 // the displaced bl 0x02A4C6F0
+ 		hCPU->instructionPointer = RB_F2_CSS_CALL;
+ 		s_f2Rerun = s_f2InRerun = false;
++		RbNgOnCss();                                  // 0153: a set-up before it is over
+ 		if (s_f2Mode == RB_F2_OFF)
+ 			return;
+ 		RbF2Restore("the character select entered (0x0217750C)");
+@@ -23534,6 +23770,7 @@ namespace Smash4Probe
+ 		}
+ 		RbRresInstall();                              // 0147
+ 		RbF2Install();                                // 0148: the host's match copied to the guest
++		RbNgInstall();                                // 0153: only the Smash mode's matches are netplay matches
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+@@ -23951,8 +24188,13 @@ namespace Smash4Probe
+ 		if (s_session)
+ 			Det_EndSession("a new battle seed");
+ 		s_battleSeed = s_haveSeedOverride ? s_seedOverride : seed;
+-		s_detArmed = true;
+ 		RbGpuCmdBattleStart();                        // 0016: display lists from before this battle aren't GPU memory any more
++		if (!RbNgNetplayBattle())
++		{
++			s_detArmed = false;                       // 0153: not a netplay match: played locally, no session
++			return;
++		}
++		s_detArmed = true;
+ 		Log("[det] armed: battle seed 0x{:08x}; the session starts at the next battle logic step", s_battleSeed);
+ 	}
+ 
