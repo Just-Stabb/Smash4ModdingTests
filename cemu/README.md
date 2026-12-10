@@ -6512,6 +6512,20 @@ back (0161's line and 0160's watch: `kpad0 ... changed` above 0, `a button held`
 select's cursor uses; that Smashville starts on both PCs with the host's time of day (the calendar lines on both sides, the RP lines
 equal, no refusal at frame 1).
 
+Built with MSVC on Actions (0161, the select's PLAYERINFO and input manager put back, one calendar time for the match's load): run
+48525072236 (started by the push of commit 3186331; every step passed), artifacts 16398070557 (`cemu-smash4-windows-x64`, sha256
+`8d47b7164dd921e6180e60e704bcea3676e9f26ef9bf19be9f22d5348e203406`, sha1 of the zip `8ff1549269cef24053165f9a4d25dd02f37a9e5e`) and
+16398220289 (`cemu-smash4-friend-kit-windows-x64`, sha256 `57df0a18ee7e0cff631059b0facc09cd3c7c359b3ccdc2f30559cf01cc5824bc`, sha1 of
+the zip `760b1243d9a2e06f64177b21fa7f6d8a7b4855dd`). Checked: `patches-applied.txt` ends with
+`0161-smash4-net-select-playerinfo-calendar.patch` (61 patches), `built-from-commit.txt` says 3186331; the friend kit's F2 and F3 bats
+the same as the repo's, its guide the repo's (CRLF); its Cemu.exe (sha1 `4c87a46f87df0b8622832824ebe56db0822b4f79`) the same bytes as the
+main zip's and carries `CEMU_SMASH4_NET_CALENDAR`, the `0161: PLAYERINFO put back` line and the hello's `0101-0161`. Checked on a fresh
+tree (29f2f1f + 0101 - 0161): the store test and the net mapping test pass; the site checks 0 of 1031 differ on cross_f v288 and on
+be400445; the Python tests ok; the bats' bracket check 0 ERROR. 0161's addresses read by hand in both exes (0x030B96DC `stw
+r30,0x2f4(r11)`, 0x0290FE90 / 0x0290FEA0 / 0x0290FEB0 `bl 0x30b96a8`, 0x0222E5C4, 0x03019648 / 0x0301964C / 0x030196EC `bl 0x30b976c`,
+0x030B94D0 `lwz r8,0x54(r30)`, 0x030B94F0, 0x030B956C, 0x030BA200, 0x030B9A30, 0x0217750C, 0x025CC750 `bl 0x25cc3c4`, 0x025CC5F8 /
+0x023E5F38 / 0x033F295C `bl 0x33f2694`, 0x033F26A8 `bl` OSGetTime's stub with its return 0x033F26AC).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0161), fix conflicts,

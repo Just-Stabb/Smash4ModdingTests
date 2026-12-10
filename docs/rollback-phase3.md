@@ -3031,6 +3031,12 @@ Two PCs as run 99, **in different time zones** (or one PC's clock an hour off).
 `CEMU_SMASH4_NET_CALENDAR=fixed` on the host gives both PCs 2026-01-01 00:10 (late night). The guest's select still dead -> both probe
 logs from the second select entry on (0161's put-back line and 0160's watch).
 
+**The build** (0161): Actions run 48525072236 from 3186331 (started by the push), artifact 16398070557
+`cemu-smash4-windows-x64`, zip sha1 8ff1549269cef24053165f9a4d25dd02f37a9e5e; the friend kit alone: artifact 16398220289
+`cemu-smash4-friend-kit-windows-x64`, zip sha1 760b1243d9a2e06f64177b21fa7f6d8a7b4855dd, sha256
+57df0a18ee7e0cff631059b0facc09cd3c7c359b3ccdc2f30559cf01cc5824bc (kept for run 100 while the tester is away, as
+`cemu-smash4-0161-friend-kit-F3.zip`); `patches-applied.txt` up to `0161-smash4-net-select-playerinfo-calendar.patch`.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
