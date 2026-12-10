@@ -68,7 +68,7 @@ fn exchange(host: &Net, guest: &Net, n: u32) -> (u32, u32) {
     (got_h, got_g)
 }
 
-fn connect_pair(relay: &str, host_flags: u32, guest_flags: u32) -> (Net, Net) {
+fn connect_pair_code(relay: &str, host_flags: u32, guest_flags: u32) -> (Net, Net, String) {
     let host = Net::new(Some(relay), host_flags | flags::NO_DISCOVERY | flags::NO_PORTMAP).unwrap();
     assert_eq!(host.host(), err::OK);
     let code = host_code(&host);
@@ -81,7 +81,12 @@ fn connect_pair(relay: &str, host_flags: u32, guest_flags: u32) -> (Net, Net) {
         assert_ne!(g.state, State::Failed as i32, "guest failed: {}", err::text(g.error));
         h.state == State::Connected as i32 && g.state == State::Connected as i32
     });
-    (host, guest)
+    (host, guest, code)
+}
+
+fn connect_pair(relay: &str, host_flags: u32, guest_flags: u32) -> (Net, Net) {
+    let (h, g, _) = connect_pair_code(relay, host_flags, guest_flags);
+    (h, g)
 }
 
 #[test]
@@ -191,6 +196,24 @@ fn wrong_nonce_is_refused() {
     eprintln!("wrong nonce: {}", err::text(e));
     assert_eq!(e, err::ROOM_GONE);
     assert_eq!(host.status().state, State::Waiting as i32);
+    guest.close();
+    host.close();
+}
+
+#[test]
+fn second_guest_is_refused() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (_server, relay) = rt.block_on(local_relay());
+    let (host, guest, code) = connect_pair_code(&relay, 0, 0);
+    let third = Net::new(Some(&relay), flags::NO_DISCOVERY | flags::NO_PORTMAP).unwrap();
+    assert_eq!(third.join(&code), err::OK);
+    wait_for("third player to fail", 40, || third.status().state == State::Failed as i32);
+    eprintln!("second guest: {}", err::text(third.status().error));
+    // The first guest is still connected and datagrams still flow.
+    assert_eq!(guest.status().state, State::Connected as i32);
+    let (got_h, got_g) = exchange(&host, &guest, 50);
+    assert!(got_h >= 45 && got_g >= 45);
+    third.close();
     guest.close();
     host.close();
 }

@@ -610,8 +610,10 @@ async fn run_guest(shared: Arc<Shared>, cfg: Config, gen: u64, invite: Invite, i
 }
 
 fn on_connected(shared: Arc<Shared>, gen: u64, conn: Connection) {
-    let ok = shared.with_gen(gen, |g| {
+    let mut installed = false;
+    shared.with_gen(gen, |g| {
         if g.conn.is_none() {
+            installed = true;
             g.conn = Some(conn.clone());
             g.state = Some(State::Connected);
             g.connected_at = Some(Instant::now());
@@ -621,7 +623,8 @@ fn on_connected(shared: Arc<Shared>, gen: u64, conn: Connection) {
             note_path(g, kind);
         }
     });
-    if !ok {
+    if !installed {
+        // A stale room, or a second guest that raced the first one through the handshake.
         conn.close(0u32.into(), b"room closed");
         return;
     }

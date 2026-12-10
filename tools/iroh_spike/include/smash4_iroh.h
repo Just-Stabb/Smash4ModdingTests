@@ -116,7 +116,8 @@ int s4i_check_code(const char* code);
  * buffer is full the oldest queued datagram is dropped. */
 int s4i_send(S4iNet* net, const void* data, int len);
 
-/* Receives one datagram: returns its length, 0 if none is waiting, or < 0 on error. Never blocks. */
+/* Receives one datagram: returns its length, 0 if none is waiting, or < 0 on error. Never blocks.
+ * S4I_ERR_BUFFER_SMALL leaves the datagram queued (a buffer of 65536 bytes always fits). */
 int s4i_recv(S4iNet* net, void* buf, int cap);
 
 int s4i_status(S4iNet* net, S4iStatus* out);
