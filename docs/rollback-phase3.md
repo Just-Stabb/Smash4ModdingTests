@@ -2522,6 +2522,12 @@ folder's source (a graphic pack or the update).
 - The stage pick: a breakpoint at `0x03014E68`, read `r3 + 0x470` .. `+0x47B` after picking Battlefield, Omega and Random.
 - The rules: a breakpoint at `0x02176C60`, read SETTINGS `0x10470D30` `+0x60` (time), `+0x64` (stock), `+0x6C` (items) on both sides.
 
+**The build** (0148 - 0151): Actions run 48447548278 from 212e9ac, artifact 16357075147 `cemu-smash4-windows-x64`, zip sha1
+a48c6bcd8b7bc0666cb6925e2442391ecb24f5a8, sha256 7024977e981ddd9aaedec59c082dcc8a0044b22b4ccecbcc28db2d6203842031; the friend kit
+alone: artifact 16357105165 `cemu-smash4-friend-kit-windows-x64`, zip sha1 f2c66698dcc9f114b2f6bb85b97a7e9812e72e4f, sha256
+f8bdd573be6f5d00a1c7623f3ac144591b7389310cadbc582b92d0a259e34914; `patches-applied.txt` up to `0151-smash4-extended-memory.patch`, the
+F2 bats in both zips the same bytes as the repo's.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

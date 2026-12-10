@@ -5717,13 +5717,13 @@ Every run before 0151 was without the pack, and 0105 - 0150 bounded guest pointe
   | where | what it bounds | 0151 |
   |---|---|---|
   | `RbPlausiblePtr` (0105, the OS objects' scan) | a list pointer in MEM2 | MEM2's mapped end |
-  | `RbEftRange` (0110, the effect heap from the effect manager) | the heap's range | inside MEM2 as mapped; the 256 MiB size cap kept (the pack's: 128) |
-  | `RbFxHash` (0113, the effect requests' hash) | a request's name pointer | inside MEM2 as mapped |
-  | `RbAnimRange` (0123, the animation heap) | the heap's range | inside MEM2 as mapped; the 512 MiB cap kept (the pack's: 160) |
-  | `RbSndHash` (0124, the sound starts' hash) | the sound handle's bytes | inside MEM2 as mapped |
-  | `RbFgAddrOk` (0133, the fighters' scan) | a fighter's address | inside MEM2 as mapped |
-  | `RbCtlRange` (0149 / 0150, the controls records) | a record's range | inside MEM2 as mapped and accessible |
-  | the 0018 rendering area 0x36600000 - 0x42220000 | the GPU's area (restored around, left out of the snapshot) | fixed without the pack; with it NU's graphics heap's range, learned (below) |
+  | `RbEftRange` (0105, the effect heap from the effect manager) | the heap's range | inside MEM2 as mapped; the 256 MiB size cap kept (the pack's: 128) |
+  | `RbFxHash` (0105, the effect requests' hash) | a request's name pointer | inside MEM2 as mapped |
+  | `RbAnimRange` (0105, the animation heap) | the heap's range | inside MEM2 as mapped; the 512 MiB cap kept (the pack's: 160) |
+  | `RbSndHash` (0105, the sound starts' hash) | the sound handle's bytes | inside MEM2 as mapped |
+  | `RbFgAddrOk` (0142, the fighters' face / body GPU records) | a record's address | inside MEM2 as mapped |
+  | `RbCtlRange` (0149, the controls records) | a record's range | inside MEM2 as mapped and accessible |
+  | the rendering area 0x36600000 - 0x42220000 (0105) | the GPU's area (restored around, left out of the snapshot) | fixed without the pack; with it NU's graphics heap's range, learned (below) |
   | 0105's ref scan (lines removed by 0115 / 0116), 0146's comment, 7325's comment | nothing (gone) | notes only |
   | the exe's cave's test (`RbExtMemFlagText`, `RbAnimSize`) | the cave's own threshold 0x50000000 | kept: it is the exe's constant |
   | `CEMU_SMASH4_RB_WATCH`'s debug defaults | mapped addresses read, debug only | kept (note) |
@@ -5771,7 +5771,7 @@ Every run before 0151 was without the pack, and 0105 - 0150 bounded guest pointe
 
 Checked here (0151):
 - `rollback_store_test.cpp`: `TestMem0151` (MEM2's end read and not believed; every bound with and without the pack: pointers,
-  the effect / animation heaps above 0x50000000, the effect and sound hashes, the fighters' scan, the controls records; the OS objects'
+  the effect / animation heaps above 0x50000000, the effect and sound hashes, the fighters' GPU records, the controls records; the OS objects'
   scan; the graphics heap learned, a second allocator and one outside MEM2 logged; the rendering area fixed / learned / empty; the region
   set over the pack's layout with every region present, a dropped one loud, rollback off without root; the mirror's cost: a save /
   restore with writes in every heap), `TestGame0151` (the pack on the guest only: refused on both PCs with the same words; both with it
@@ -5788,7 +5788,17 @@ Checked here (0151):
 Not confirmed here (needs the game with the pack): the layout with the pack (the tests use an estimate: root to 0x2E000000, the arena
 at MEM2's top, eft 0x6C400000, anim 0x74400000); that the graphics heap's range is learned in the menus (the `NU's graphics heap` line)
 and that the rendering area with the pack is that heap; the mirror's real size and first save's time with the pack (the battle's
-log line); CafeSystem.cpp's call compiles only in the Actions build (not built here).
+log line). CafeSystem.cpp's call was syntax-checked here and built on Actions (below).
+
+Built with MSVC on Actions (0148 - 0151, the friend kit F2's build): run 48447548278 (commit 212e9ac; every step passed), artifacts
+16357075147 (`cemu-smash4-windows-x64`, sha256 `7024977e981ddd9aaedec59c082dcc8a0044b22b4ccecbcc28db2d6203842031`, sha1 of the zip
+`a48c6bcd8b7bc0666cb6925e2442391ecb24f5a8`) and 16357105165 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`f8bdd573be6f5d00a1c7623f3ac144591b7389310cadbc582b92d0a259e34914`, sha1 of the zip `f2c66698dcc9f114b2f6bb85b97a7e9812e72e4f`).
+Checked: `patches-applied.txt` ends with `0151-smash4-extended-memory.patch` (51 patches), `built-from-commit.txt` says 212e9ac;
+`F2_host.bat` / `F2_join.bat` in both zips the same bytes as `cemu/phase3`; the friend kit's Cemu.exe, patches-applied,
+built-from-commit, THIRD_PARTY_NOTICES and guide (CRLF, with the modpack graphic pack folder's steps) the same bytes as the main zip's;
+`Cemu.exe` carries the hello's `0101-0151`, `~gpacks_all=`, the 0151 log lines (MEM2 as mapped, the graphics heap, the regions
+DROPPED, the mirror's cost, /vol/content/patch as Cemu loads it) and refusals (the Extended Memory pack, the game's files).
 
 ## Updating the base
 
