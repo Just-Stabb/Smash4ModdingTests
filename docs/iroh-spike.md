@@ -198,6 +198,21 @@ What the output means:
   reach any relay (firewall / proxy).
 - `loss` above ~1 % on a direct path is the network itself; datagrams are never resent (GekkoNet resends inputs).
 
+## The first two-PC test (2026-12-10)
+
+The user (host) and the run 98 tester (guest), two homes in different time zones, artifact 16385931836, default options (n0's
+public relays and discovery), 30 s at 60 datagrams/s each way:
+- **Connected and went direct**: the guest connected in 274 ms (the host's "connected in 259367 ms" counts from the room's opening,
+  i.e. the time spent waiting for the guest to paste the code), both started on the relay and switched to a direct path 145 / 149 ms
+  after connecting; the path stayed direct for the whole test.
+- **Latency**: QUIC RTT 45.4 ms (host) / 46.7 ms (guest) average; app RTT 48.8 / 48.1 ms average (min 43.2, max 59.9 / 134.8 ms).
+  For comparison the same pair's GekkoNet ping over Radmin VPN in run 98 was ~64 ms average.
+- **Loss**: 0.00 % both ways (host 1806 / 1806; guest 1804 / 1804 counted, 2 in flight at the close; QUIC lost packets 0 / 1); no
+  reordering, no queue drops. Max datagram 1414 bytes after MTU discovery.
+- **Not confirmed**: whether Radmin VPN was still running. iroh also offers local interface addresses, so with Radmin up a "direct"
+  path could have used its virtual adapter; a repeat with Radmin closed settles it. The `--force-relay` run (relay latency) is still
+  to do.
+
 ## How this becomes the Cemu patch
 
 1. **Build:** a Rust step in the Cemu workflow (`rustup target add x86_64-pc-windows-msvc`, `cargo build --release
