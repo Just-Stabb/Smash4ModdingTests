@@ -1,6 +1,6 @@
 @echo off
-rem The friend kit (F2, patches 0148 - 0151: each player picks his own fighter and name tag, the host's rules and stage; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC hosts. Put this file in the same folder as the
-rem new Cemu.exe (the build with patches 0101 to 0151) and double-click it before the other player starts F2_join.bat. It shows
+rem The friend kit (F2, patches 0148 - 0152: each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC hosts. Put this file in the same folder as the
+rem new Cemu.exe (the build with patches 0101 to 0152) and double-click it before the other player starts F2_join.bat. It shows
 rem this PC's Radmin VPN address (give it to the other player), starts Cemu with the netplay settings, waits for you to close it,
 rem then renames the logs to F2H_... and zips them (F2H_logs.zip) for you to send. The guide: friend-beta-guide.txt (in the same
 rem download) or docs/friend-beta-guide.md. A dry run on one PC: this bat in one Cemu folder, F2_join.bat in a second one (with a
@@ -51,11 +51,15 @@ rem 0147: the results screen: each side confirms only for its own player (the ot
 set CEMU_SMASH4_NET_RESULTS=auto
 rem 0148 - 0149: each side picks only its own fighter on its own controller; at the character select's confirm the picks are
 rem exchanged over a match link open from the start (UDP port 7002 on the host, 7003 on the guest): the host's player in P1, the
-rem guest's in P2, the host's rules and stage on both PCs; each side holds up to 2 minutes for the other (copy: the host sets all)
+rem guest's in P2, the host's rules on both PCs; each side holds up to 2 minutes for the other (copy: the host sets all)
 rem 0150: each player's own name tag goes with its pick (its controls and its name): both PCs install both players' controls and
 rem show both names; the name tags' controls ids stay none in the match, so netplay matches don't add to name-tag records
 set CEMU_SMASH4_NET_MATCH=pick
 set CEMU_SMASH4_NET_MATCH_WAIT=120
+rem 0152: each player picks his own stage too, on his own PC (no hold at the character select: each goes on to his own stage
+rem select); after both stage selects the picks go over, the one who picked first waits for the other, and the stage played is
+rem drawn from the two picks (the same on both PCs); back at the character select after a match each PC finds its own picks
+set CEMU_SMASH4_NET_STAGE=each
 rem run 90's netplay settings (0136 - 0146's defaults, written out): the records untagged, the free countdown, the start held until
 rem the link's round trip is steady, the input delay decided there (auto: 2 to 6 frames), the prediction window 6, the late input
 set CEMU_SMASH4_NET_TAG=input

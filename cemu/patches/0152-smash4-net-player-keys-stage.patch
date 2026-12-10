@@ -1,0 +1,943 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F2 (run 92's dry run; 0101 - 0152): the player-number key, each side's own
+stage, the character select put back. D slot +0x21 (SEL +9, read as a "custom preset" until now) is the slot's player-number key: the D
+init gives slot s the key s and MENUSAVE +0x490 + s = s (0x02867B30, 0x02867B48); 0x02909BB4 turns it into PSEL +0x98 -> PLAYERINFO +3
+(the player's number: its HUD and results panel) and, in a free-for-all, PLAYERINFO +0xC (its colour). 0149's merge copied the guest's
+slot-0 record whole into P2, its key 0 with it: two players number 0 on both PCs (P1's HUD panel showing P2, P2's unbound, the same
+colour: no hits, the results building panel 0 only). The merge and the guest's copy now keep each slot's own key (as the game's own record
+move 0x02C8F524 does); the descriptor's "players" (PLAYERINFO +3 / +0xC per entrant) is compared and two players with one number are
+refused. CEMU_SMASH4_NET_STAGE=each (the F2 bats): no hold at the character select's confirm; each side runs its own stage select; at
+state 3's entry (0x02177298, "bl 0x03014E28", D +0x470 the side's pick) each side sends its pick ('P') and stage ('G'), the host holds for
+the guest's, merges and draws the stage from the two (a seed from both picks and their sequences; a random pick yields), the guest holds
+for the host's set-up and stage ('S': the drawn stage and both picks), and the set-up (0x02176C04) runs again from that hook on both sides
+(its return address the hook) so the game builds SETTINGS / PLAYERINFO from the merged D. State 1's entry (0x0217750C) puts back every
+byte of D's records, rules and the pad entries the merge / copy changed that still holds what was written (run 92's extra panel: the
+guest's pad entries left swapped). The hellos carry patches=0101-0152 and the match link's stage=each|host (compared).
+
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 53a25a3..1f44099 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -669,6 +669,19 @@ namespace Smash4Net
+ 						"bats, pick no name tag on either PC";
+ 				}
+ 			}
++			else if (k == "players")
++			{
++				// 0152: each entrant's player number / colour word (PLAYERINFO +3 / +0xC: "P1:0/0,P2:1/1"); ",dup=..." when two share a number
++				// (run 92's merge: refused on either side, even when both are the same); a side without the key (before 0152): not compared
++				const bool da = ia != a.end() && va.find(",dup=") != std::string::npos, db = ib != b.end() && vb.find(",dup=") != std::string::npos;
++				if (da || db)
++					plain = "two players have the same player number (" + std::string(da ? "here " + va : "") + (da && db ? ", " : "") +
++						(db ? "there " + vb : "") + "): the match set-up is broken (a stale or mixed copy: each player's HUD, the hits and the results "
++						"would be wrong); go back to the character select and start again";
++				else if (va != vb && ia != a.end() && ib != b.end())
++					plain = "the players' numbers / colours differ (here " + va + ", there " + vb + "): the two games would number and colour the "
++						"players differently (their HUD panels, hits and results)";
++			}
+ 			else if (k == "mem2")
+ 			{
+ 				packsFirst = Mem2Words(ia == a.end() ? std::string() : va, ib == b.end() ? std::string() : vb, a.count("role") ? a.at("role") : "",
+@@ -3611,6 +3624,9 @@ namespace Smash4Net
+ 			if (!gp.empty())
+ 				add(gp);
+ 		}
++		if (a.count("stage") && b.count("stage") && get(a, "stage") != get(b, "stage"))   // 0152 (a side without it: another build, "patches")
++			add("CEMU_SMASH4_NET_STAGE: here " + get(a, "stage") + ", there " + get(b, "stage") + " (each player picks a stage on both PCs, or the "
++				"host's stage on both: use the same F2 bats on both PCs)");
+ 		if (get(a, "stagekinds") != get(b, "stagekinds"))
+ 			add("the stage kinds' limit: here " + get(a, "stagekinds") + ", there " + get(b, "stagekinds") + " (not the same exe)");
+ 		if (get(a, "hooks") != "on" || get(b, "hooks") != "on")
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index b255796..17af86a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17566,7 +17566,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0151";
++	static std::string s_netHelloPatches = "0101-0152";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -18485,6 +18485,43 @@ namespace Smash4Probe
+ 		return out.empty() ? "none" : out;
+ 	}
+ 
++	static bool RbF2CopyOn();                         // 0152 (below: CEMU_SMASH4_NET_MATCH on)
++	// 0152: the descriptor's "players" (compared): each entrant's player number (PLAYERINFO +3, from D slot +0x21's key through MENUSAVE
++	// +0x490: its HUD panel and its results panel) and colour word (+0xC); ",dup=P1+P2" when two have the same number with the match copy
++	// on (the game never builds that: run 92's merge did, its HUD, hits and results broken): refused on both sides
++	static std::string RbNetPlayersText(bool log)
++	{
++		std::string out, dup;
++		int seen[256];
++		for (int& x : seen)
++			x = -1;
++		for (uint32 slot = 0; slot < 8; slot++)
++		{
++			const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++			if (memory_readU8(e + 2) == 2)
++				continue;                              // none
++			const uint8 num = memory_readU8(e + 3);
++			const uint32 col = memory_readU32(e + 0xC);
++			out += fmt::format("{}P{}:{}/{:x}", out.empty() ? "" : ",", slot + 1, num, col);
++			if (seen[num] >= 0)
++				dup += fmt::format("{}P{}+P{}", dup.empty() ? "" : ";", seen[num] + 1, slot + 1);
++			else
++				seen[num] = (int)slot;
++		}
++		if (out.empty())
++			out = "none";
++		// (flagged only with the match copy on: two numbers alike come only from a write into the character select's records; a set-up
++		// made by hand is the game's own)
++		if (!dup.empty() && RbF2CopyOn())
++			out += ",dup=" + dup;
++		else
++			dup.clear();
++		if (log)
++			Log("[net] 0152: the players' numbers / colours (PLAYERINFO +3 / +0xC): {}{}", out, dup.empty() ? std::string() : " - TWO PLAYERS SHARE A "
++				"NUMBER: the match is refused (the set-up is broken: its HUD, hits and results would be wrong)");
++		return out;
++	}
++
+ 	// the match at the first simulation frame: the state at save point F0 (the G checksum and its fields), the fighters' kinds
+ 	static std::string RbNetDescriptor()
+ 	{
+@@ -18519,6 +18556,7 @@ namespace Smash4Probe
+ 		std::string mgr;
+ 		d += "controls=" + RbNetControlsText(true, &mgr) + "\n";
+ 		d += "~controlsmgr=" + mgr + "\n";
++		d += "players=" + RbNetPlayersText(true) + "\n";   // 0152
+ 		return d;
+ 	}
+ 
+@@ -19674,6 +19712,7 @@ namespace Smash4Probe
+ 	// joined here in other slots, the whole entries are put in the host's slots. 0147's descriptor stays the check at the battle.
+ 	enum { RB_F2_OFF = 0, RB_F2_COPY = 1, RB_F2_PICK = 2 };
+ 	static int s_f2Mode = RB_F2_OFF;
++	static bool RbF2CopyOn() { return s_f2Mode != RB_F2_OFF; }
+ 	static bool s_f2Hooked = false;
+ 	static uint32 s_f2StageKinds = 0;                 // the stage kinds' limit (0x03014720's cmplwi: 0x80 vanilla, 0x96 the modpack's)
+ 	static Smash4Net::MatchLink* s_f2Link = nullptr;
+@@ -19732,6 +19771,46 @@ namespace Smash4Probe
+ 	static bool s_f2CtlArmed = false;
+ 	static uint32 s_f2CtlOthers = 0;                  // the hook's calls left alone (not the battle's install: a menu's)
+ 	static uint32 s_f2Set78 = 0;                      // the pad entries whose byte 1 0149 set to none for the last battle (a bit per slot)
++	// 0152 (run 92's dry run, docs/rollback-phase3.md "Run 93"): D slot +0x21 is the slot's player-number key, not a custom preset: the
++	// D init (0x02867B30 stb r25, 0x21(r23); 0x02867B48 stb r25, 0x490(r11)) gives slot s the key s and MENUSAVE +0x490 + s = s;
++	// 0x02909BB4(slot) returns MENUSAVE +0x490 [D slot +0x21] -> PSEL +0x98 (0x03014A14) -> PLAYERINFO +3 (0x03012E14: the player's
++	// number, its HUD panel and results panel) and, in a free-for-all, PSEL +0x9B -> 0x028E208C -> PLAYERINFO +0xC (0x03012EA0: its
++	// colour). The table is only rewritten online (0x02868E0C, after 0x029094DC's online check); the game's own record move
++	// (0x02C8F524: 0x02C8F698 lbz r6, 0xa1(r5) ... 0x02C8F6DC stb r6, 0x21(r5)) keeps each destination slot's key. 0149 copied the
++	// guest's slot-0 record whole into P2, its key 0 with it: two players number 0 (P1's HUD panel shows P2, P2's is unbound, the same
++	// colour: no hits, the results build panel 0 only). Every record written here now keeps its destination slot's own key
++	constexpr uint32 RB_F2_KEY = 0x21, RB_F2_KEYTAB = 0x490;
++	// 0152: CEMU_SMASH4_NET_STAGE=each (the F2 bats): each side runs its own character select and stage select without a hold; after
++	// the stage select (state 3's entry 0x0217721C, its "bl 0x03014E28" at 0x02177298, D +0x470 its own pick by then: 0x03014638 copied
++	// the chooser slot's +0x74) each side sends its pick ('P') and stage ('G'), the host merges and draws the stage from the two
++	// picks, the guest takes the host's set-up, and both run the set-up (0x02176C04) again from there (its return address the hook
++	// itself), so the game builds SETTINGS / PLAYERINFO from the merged D as it would have at the confirm. host: 0149's flow (the host's
++	// stage, the guest's stage select only shown)
++	enum { RB_F2_STAGE_HOST = 0, RB_F2_STAGE_EACH = 1 };
++	static int s_f2StageMode = RB_F2_STAGE_HOST;
++	constexpr uint32 RB_F2_GO = 0x02177298, RB_F2_GO_WORD = 0x48E9DB91, RB_F2_GO_CALL = 0x03014E28;
++	constexpr uint32 RB_F2_CSS = 0x0217750C, RB_F2_CSS_WORD = 0x488D51E5, RB_F2_CSS_CALL = 0x02A4C6F0;
++	constexpr uint32 RB_F2_RANDOM_ID = 0x030A9B54;    // li r3, 0x2e: the stage select's random pick (D +0x471)
++	constexpr uint32 RB_F2_G_SIZE = 16;               // 'G': [0] version 1, [1] the chooser slot (0), [2..4) 0, [4..16) D +0x470
++	constexpr uint32 RB_F2_S_EACH_SIZE = 12 + 12 + 12 + 4 + 4 + 4;   // the drawn stage, the host's and the guest's picks, the seed, the two seqs
++	static bool s_f2GoHooked = false, s_f2CssHooked = false;
++	static bool s_f2Rerun = false;                    // the set-up runs again from the hook at 0x02177298 (its return there)
++	static bool s_f2InRerun = false;                  // inside that run (0x02176C04's hooks)
++	static bool s_f2DrawOk = false;
++	static uint8 s_f2Draw[12];                        // the stage both sides play (each)
++	static std::string s_f2DrawText;
++	static uint8 s_f2OwnStage[12];
++	static uint32 s_f2GuestPickSeq = 0;               // the host: the guest's pick merged at the stage step
++	static uint8 s_f2GuestStage[12];
++	// 0152: what the merge / the copy changed in the character select's own state (D, MODE's rules, the pad entries), put back when the
++	// character select is entered again (state 1's entry 0x0217750C): each byte still holding what was written gets its value from before
++	struct RbF2Snap
++	{
++		bool before = false, written = false;
++		std::vector<uint8> b, w;                      // D [0, 0x4C8), MODE [0, 0x1B), the pad entries (8 x 0xC)
++	};
++	static RbF2Snap s_f2Snap;
++	constexpr uint32 RB_F2_SNAP_D = 0x4C8;
+ 	struct RbF2Word { uint32 a, w; const char* what; };
+ 	// the code words the hooks rely on (the same in cross_f v288 and be400445; tools/rollback/check_gameplay_sites.py checks them)
+ 	static const RbF2Word s_f2Words[] = {
+@@ -19809,6 +19888,45 @@ namespace Smash4Probe
+ 		{ 0x030149C4, 0x389F0018, "addi r4, r31, 0x18" },
+ 		{ 0x03013164, 0xA19E005C, "lhz r12, 0x5c(r30): 0x03012D34: a human's name: PSEL +0x5C's text" },
+ 		{ 0x03013174, 0x38BE005C, "addi r5, r30, 0x5c: ... -> PLAYERINFO +0xE8" },
++		// 0152: the player-number key (D slot +0x21) and its table (MENUSAVE +0x490): the init, the read, PLAYERINFO +3 / +0xC, the game's
++		// own record move keeping the key, the online-only rewrite
++		{ 0x02867B30, 0x9B370021, "stb r25, 0x21(r23): D init: slot s's key s" },
++		{ 0x02867B48, 0x9B2B0490, "stb r25, 0x490(r11): ... the table's byte s = s" },
++		{ 0x02909C00, 0x57EC3830, "slwi r12, r31, 7: 0x02909BB4(slot): D + slot x 0x80" },
++		{ 0x02909C08, 0x898C0021, "lbz r12, 0x21(r12): its key" },
++		{ 0x02909C0C, 0x397E0490, "addi r11, r30, 0x490: the table" },
++		{ 0x02909C14, 0x7C6B60AE, "lbzx r3, r11, r12: the table [key]" },
++		{ 0x030149E4, 0x4B8F51D1, "bl 0x2909bb4: 0x0301491C: PSEL +0x98 = 0x02909BB4(slot)" },
++		{ 0x03014A14, 0x907D0098, "stw r3, 0x98(r29)" },
++		{ 0x03012E0C, 0x819E0098, "lwz r12, 0x98(r30): 0x03012D34: PSEL +0x98" },
++		{ 0x03012E14, 0x999D0003, "stb r12, 3(r29): -> PLAYERINFO +3 (the player's number)" },
++		{ 0x03012E70, 0x88DE009B, "lbz r6, 0x9b(r30): PSEL +0x9B" },
++		{ 0x03012E7C, 0x4B8CF211, "bl 0x28e208c: the colour (a free-for-all: r6)" },
++		{ 0x03012EA0, 0x907D000C, "stw r3, 0xc(r29): -> PLAYERINFO +0xC" },
++		{ 0x028E20AC, 0x7CC33378, "mr r3, r6" },
++		{ 0x02C8F698, 0x88C500A1, "lbz r6, 0xa1(r5): 0x02C8F524's record move: the destination's key" },
++		{ 0x02C8F6DC, 0x98C50021, "stb r6, 0x21(r5): ... kept" },
++		{ 0x02868E24, 0x480A06B9, "bl 0x29094dc: 0x02868E0C rewrites the table only online" },
++		{ 0x02868ED8, 0x9B6B0490, "stb r27, 0x490(r11)" },
++		// 0152: state 3's entry (after the stage select) and state 1's (the character select)
++		{ 0x021775C8, 0x7F63DB78, "mr r3, r27: the state entry 3" },
++		{ 0x021775CC, 0x4BFFFC51, "bl 0x217721c" },
++		{ 0x02177270, 0x7C7F1B78, "mr r31, r3: 0x0217721C: the battle mode" },
++		{ 0x02177290, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02177294, 0x48E9D3A5, "bl 0x3014638: D +0x470 from the chooser slot's +0x74" },
++		{ 0x030146C0, 0x546C3830, "slwi r12, r3, 7: 0x03014638: the chooser slot" },
++		{ 0x030146CC, 0x387E0470, "addi r3, r30, 0x470" },
++		{ 0x030146D0, 0x388C0074, "addi r4, r12, 0x74" },
++		{ 0x02177298, 0x48E9DB91, "bl 0x3014e28 (HOOK: the stage step's call)" },
++		{ 0x0217729C, 0x3C60102F, "lis r3, 0x102f" },
++		{ 0x021772DC, 0x899F0471, "lbz r12, 0x471(r31): the random pick's check" },
++		{ 0x030A9B54, 0x3860002E, "li r3, 0x2e: the random pick" },
++		{ 0x02176D90, 0x4BFFFE75, "bl 0x2176c04: the confirm's set-up" },
++		{ 0x021774C0, 0x4800004C, "b 0x217750c: the state entry 1" },
++		{ 0x0217750C, 0x488D51E5, "bl 0x2a4c6f0 (HOOK: the character select entered)" },
++		{ 0x02177510, 0x899B00F0, "lbz r12, 0xf0(r27)" },
++		{ 0x0217752C, 0x809B00E8, "lwz r4, 0xe8(r27)" },
++		{ 0x02177534, 0x48F53E75, "bl 0x30cb3a8: the character select's scene" },
+ 	};
+ 
+ 	// 0150: the code the controls' install hook relies on (the same in both exes): 0x030B976C (the hook at 0x030B97A0) and its frame, 0x030B6B74
+@@ -19909,6 +20027,13 @@ namespace Smash4Probe
+ 		return s;
+ 	}
+ 
++	// 0152: a slot record in short (type, fighter, costume), for the logs
++	static std::string RbF2RecTextShort(const uint8* r)
++	{
++		return r[0x1E] == 1 ? std::string("none") : fmt::format("{} fighter {} costume {}", r[0x1E] == 2 ? "human" : r[0x1E] == 0 ? "CPU" :
++			r[0x1E] == 3 ? "amiibo" : "?", r[0x1F], r[0x20]);
++	}
++
+ 	// this side's pad indexes (PLAYERINFO +9): its own (CEMU_SMASH4_NET_LOCAL_PAD, auto: Controller 1, kpad0 -> 2) and its stand-in for
+ 	// the other side's player (CEMU_SMASH4_NET_OTHER_PAD, auto: Controller 2, kpad1 -> 3)
+ 	static int RbF2OwnIndex() { return !s_netLocalAuto && s_netLocal.kind ? RbPadIndex(s_netLocal) : 2; }
+@@ -19986,7 +20111,8 @@ namespace Smash4Probe
+ 				held = true;
+ 				lastNote = now;
+ 				if (host)
+-					RbF2Notify(fmt::format("waiting for the other player's pick ({} s; they pick their fighter and start){}", (now - t0) / 1000000000ll,
++					RbF2Notify(fmt::format("waiting for the other player's pick ({} s; they pick their fighter{} and start){}", (now - t0) / 1000000000ll,
++						s_f2StageMode == RB_F2_STAGE_EACH ? " and stage" : "",
+ 						s_f2Link->PeerHello().empty() ? " - nothing from the other player yet: has their join bat started with this PC's address?" : ""), 4500);
+ 				else
+ 					RbF2Notify(fmt::format("waiting for the host's match ({} s; the host picks and starts){}", (now - t0) / 1000000000ll,
+@@ -20126,6 +20252,123 @@ namespace Smash4Probe
+ 		Log("[net] 0148: the pads: the host's humans need {} here; this side's entries were {}: moved {}", wantText, haveText, moved);
+ 		}
+ 
++	// 0152: the character select's own state as one byte string: D [0, 0x470) (the slots' records, +0x404, +0x448 - +0x46F), MODE +0x00 -
++	// +0x1A (the rules), the pad entries (MODE +0xB58, 8 x 0xC)
++	constexpr uint32 RB_F2_SNAP_SIZE = 0x470 + 0x1B + 8 * RB_F2_PAD_STRIDE;
++	static void RbF2SnapRead(std::vector<uint8>& v)
++	{
++		v.resize(RB_F2_SNAP_SIZE);
++		memcpy(v.data(), memory_base + RB_F2_D, 0x470);
++		memcpy(v.data() + 0x470, memory_base + RB_F2_MODE, 0x1B);
++		memcpy(v.data() + 0x470 + 0x1B, memory_base + RB_F2_PADS, 8 * RB_F2_PAD_STRIDE);
++	}
++	static void RbF2SnapWriteBack(const std::vector<uint8>& v, const std::vector<bool>& which)
++	{
++		for (uint32 i = 0; i < RB_F2_SNAP_SIZE; i++)
++		{
++			if (!which[i])
++				continue;
++			const uint32 a = i < 0x470 ? RB_F2_D + i : i < 0x470 + 0x1B ? RB_F2_MODE + (i - 0x470) : RB_F2_PADS + (i - 0x470 - 0x1B);
++			memory_base[a] = v[i];
++		}
++	}
++	// before the first write of a flow (the merge, the copy): what the character select made
++	static void RbF2SnapBefore()
++	{
++		if (s_f2Snap.before)
++			return;                                   // this flow's first (a confirm again after going back: restored at the select's entry)
++		RbF2SnapRead(s_f2Snap.b);
++		s_f2Snap.before = true;
++		s_f2Snap.written = false;
++	}
++	// the set-up done (its SETTINGS step): what this flow wrote
++	static void RbF2SnapWritten()
++	{
++		if (!s_f2Snap.before)
++			return;
++		RbF2SnapRead(s_f2Snap.w);
++		s_f2Snap.written = true;
++	}
++	// 0152 (run 92's item 7): the character select entered again (state 1's entry, 0x0217750C): every byte this flow changed that still
++	// holds what was written gets its value from before the merge / the copy (the game's own changes since are left); the select then
++	// finds each panel's pad entry, record and name where it left them (0148's pad moves had left the guest's own pad in another slot:
++	// a new panel for it, the old ones kept)
++	static void RbF2Restore(const char* why)
++	{
++		if (!s_f2Snap.before)
++			return;
++		if (!s_f2Snap.written)
++			RbF2SnapRead(s_f2Snap.w);                 // the flow stopped before its set-up: everything changed is this flow's
++		std::vector<uint8> cur;
++		RbF2SnapRead(cur);
++		std::vector<bool> which(RB_F2_SNAP_SIZE, false);
++		uint32 n = 0, kept = 0;
++		std::string slots, pads, other;
++		uint32 slotBits = 0, padBits = 0;
++		for (uint32 i = 0; i < RB_F2_SNAP_SIZE; i++)
++		{
++			if (s_f2Snap.w[i] == s_f2Snap.b[i])
++				continue;
++			if (cur[i] != s_f2Snap.w[i])
++			{
++				kept++;                               // the game changed it since: its own
++				continue;
++			}
++			which[i] = true;
++			n++;
++			if (i < 0x400)
++				slotBits |= 1u << (i / 0x80);
++			else if (i >= 0x470 + 0x1B)
++				padBits |= 1u << ((i - 0x470 - 0x1B) / RB_F2_PAD_STRIDE);
++		}
++		for (uint32 s = 0; s < 8; s++)
++		{
++			if (slotBits >> s & 1)
++				slots += fmt::format("{}P{} ({} -> {})", slots.empty() ? "" : ", ", s + 1, RbF2RecTextShort(cur.data() + s * 0x80),
++					RbF2RecTextShort(s_f2Snap.b.data() + s * 0x80));
++			if (padBits >> s & 1)
++				pads += fmt::format("{}P{} pad {} -> {} (byte 1 0x{:02x} -> 0x{:02x})", pads.empty() ? "" : ", ", s + 1,
++					(sint8)cur[0x470 + 0x1B + s * RB_F2_PAD_STRIDE], (sint8)s_f2Snap.b[0x470 + 0x1B + s * RB_F2_PAD_STRIDE],
++					cur[0x470 + 0x1B + s * RB_F2_PAD_STRIDE + 1], s_f2Snap.b[0x470 + 0x1B + s * RB_F2_PAD_STRIDE + 1]);
++		}
++		RbF2SnapWriteBack(s_f2Snap.b, which);
++		Log("[net] 0152: the character select's own state put back ({}): {} bytes as the select left them before the match was merged / copied{}{}{}{}",
++			why, n, slots.empty() ? std::string() : "; the records " + slots, pads.empty() ? std::string() : "; the pad entries " + pads,
++			kept ? fmt::format("; {} bytes the game changed since left as they are", kept) : std::string(), n ? std::string() : " (nothing to put back)");
++		s_f2Snap = RbF2Snap();
++	}
++
++	// 0152: the player-number keys (D slot +0x21) and what they give (MENUSAVE +0x490 [key] -> PLAYERINFO +3), for the logs; false when
++	// two players (type not 1, none) would have the same number or a key is out of the table
++	static bool RbF2KeysText(std::string& out)
++	{
++		bool ok = true;
++		uint32 used = 0;
++		out.clear();
++		for (uint32 s = 0; s < 8; s++)
++		{
++			const uint8* r = memory_base + RB_F2_D + s * 0x80;
++			const uint8 key = r[RB_F2_KEY];
++			if (r[0x1E] == 1)
++				continue;                             // none
++			if (key >= 8)
++			{
++				out += fmt::format("{}P{} key {} (out of the table)", out.empty() ? "" : ", ", s + 1, (sint8)key);
++				ok = false;
++				continue;
++			}
++			const uint8 num = memory_base[RB_F2_D + RB_F2_KEYTAB + key];
++			out += fmt::format("{}P{} key {} -> number {}", out.empty() ? "" : ", ", s + 1, key, (sint8)num);
++			if (num < 8 && (used >> num & 1))
++				ok = false;
++			if (num < 8)
++				used |= 1u << num;
++		}
++		if (out.empty())
++			out = "no players";
++		return ok;
++	}
++
+ 	// the guest: the host's set-up written into D and MODE (before the game reads them)
+ 	static void RbF2Write(const std::vector<uint8>& m, uint32 seq)
+ 	{
+@@ -20137,8 +20380,9 @@ namespace Smash4Probe
+ 		const uint8* pads = p + 0x444;                // the host's 8 pad entries
+ 		const int hOwn = (sint8)p[0x4A4], hStand = (sint8)p[0x4A5];
+ 		const int gOwn = RbF2OwnIndex(), gStand = RbF2StandinIndex();
+-		std::string changes;
++		std::string changes, keyNote;
+ 		uint32 bytes = 0;
++		RbF2SnapBefore();                             // 0152
+ 		for (uint32 s = 0; s < 8; s++)
+ 		{
+ 			const uint32 a = RB_F2_D + s * 0x80;
+@@ -20146,6 +20390,11 @@ namespace Smash4Probe
+ 			memcpy(rec, slots + s * 0x80, 0x80);
+ 			rec[0x19] = 0;                            // the name index: no name (it indexes each player's own save)
+ 			const uint8* old = memory_base + a;
++			rec[RB_F2_KEY] = old[RB_F2_KEY];          // 0152: the slot's own player-number key (the game's record move keeps it too)
++			if (slots[s * 0x80 + RB_F2_KEY] != old[RB_F2_KEY] || p[0x4A6 + s] != memory_base[RB_F2_D + RB_F2_KEYTAB + (old[RB_F2_KEY] & 7)])
++				keyNote += fmt::format("{}P{} the host's key {} (number {}), this slot's {} (number {})", keyNote.empty() ? "" : ", ", s + 1,
++					(sint8)slots[s * 0x80 + RB_F2_KEY], (sint8)p[0x4A6 + s], (sint8)old[RB_F2_KEY],
++					(sint8)memory_base[RB_F2_D + RB_F2_KEYTAB + (old[RB_F2_KEY] & 7)]);
+ 			std::string f;
+ 			auto field = [&](const char* n, uint32 off) {
+ 				if (old[off] != rec[off])
+@@ -20157,7 +20406,6 @@ namespace Smash4Probe
+ 			field("team", 0x1D);
+ 			field("handicap", 0x18);
+ 			field("name", 0x19);
+-			field("custom preset", 0x21);
+ 			uint32 n = 0;
+ 			for (uint32 i = 0; i < 0x80; i++)
+ 				n += old[i] != rec[i];
+@@ -20181,6 +20429,11 @@ namespace Smash4Probe
+ 		copy(RB_F2_MODE, rules, 0x1B, "MODE +0x00 (the rules)");
+ 		Log("[net] 0148: the host's match (set-up {}) written into this side's D (0x{:08x}) and MODE (0x{:08x}): {} bytes changed{}", seq, RB_F2_D,
+ 			RB_F2_MODE, bytes, changes.empty() ? std::string(" (already the host's)") : changes);
++		std::string keys;
++		const bool keysOk = RbF2KeysText(keys);
++		Log("[net] 0152: the player-number keys (D slot +0x21 -> MENUSAVE +0x490 -> PLAYERINFO +3 / +0xC) kept as this side's own slots': {}{}{}",
++			keys, keysOk ? std::string() : " - TWO PLAYERS SHARE A NUMBER (the battle's check refuses the match)", keyNote.empty() ? std::string(" (the "
++			"same as the host's)") : "; differing from the host's: " + keyNote + " (the battle's check compares the players' numbers)");
+ 		// the pads: the host's humans' pads mapped to this side; the entries joined here put in the host's slots
+ 		int want[8];
+ 		std::string wantText;
+@@ -20208,7 +20461,7 @@ namespace Smash4Probe
+ 
+ 	static std::string RbF2RecText(const uint8* r)
+ 	{
+-		return fmt::format("fighter {} costume {} team {} handicap {} custom preset {}", r[0x1F], r[0x20], r[0x1D], r[0x18], r[0x21]);
++		return fmt::format("fighter {} costume {} team {} handicap {} key {}", r[0x1F], r[0x20], r[0x1D], r[0x18], r[RB_F2_KEY]);
+ 	}
+ 
+ 	// 0150: a name text (UTF-16BE) as UTF-8, for the logs
+@@ -20438,9 +20691,16 @@ namespace Smash4Probe
+ 		else
+ 			Log("[net] 0150: the guest's pick {} has no name-tag block as it has to be (flags 0x{:02x}, its size {}{}): the guest's player gets the "
+ 				"default controls on both PCs", seq, p[1], bsize, (p[1] & 1) && bsize == RB_F2_N_SIZE ? ", its version, id, name or hash wrong" : "");
+-		std::string changes;
+-		auto put = [&](uint32 slot, const uint8* rec, const char* who) {
++		std::string changes, keyNote;
++		RbF2SnapBefore();                             // 0152
++		auto put = [&](uint32 slot, const uint8* pick, const char* who) {
+ 			uint8* d = memory_base + RB_F2_D + slot * 0x80;
++			uint8 rec[0x80];
++			memcpy(rec, pick, 0x80);
++			// 0152: the slot keeps its own player-number key (D slot +0x21: 0149 took the pick's, the guest's slot 0's key 0 in P2 too)
++			if (rec[RB_F2_KEY] != d[RB_F2_KEY])
++				keyNote += fmt::format("{}P{} keeps its key {} (the pick's {})", keyNote.empty() ? "" : ", ", slot + 1, (sint8)d[RB_F2_KEY], (sint8)rec[RB_F2_KEY]);
++			rec[RB_F2_KEY] = d[RB_F2_KEY];
+ 			if (memcmp(d, rec, 0x80) != 0)
+ 				changes += fmt::format("; P{} ({}): {} -> {}", slot + 1, who, RbF2RecText(d), RbF2RecText(rec));
+ 			memcpy(d, rec, 0x80);
+@@ -20457,6 +20717,10 @@ namespace Smash4Probe
+ 			}
+ 		}
+ 		Log("[net] 0149: the guest's pick {} merged into this side's set-up (D 0x{:08x}){}", seq, RB_F2_D, changes.empty() ? std::string(": already so") : changes);
++		std::string keys;
++		const bool keysOk = RbF2KeysText(keys);
++		Log("[net] 0152: the player-number keys (D slot +0x21 -> MENUSAVE +0x490 -> PLAYERINFO +3 / +0xC): {}{}{}", keys, keyNote.empty() ?
++			std::string(" (each slot's own)") : "; " + keyNote, keysOk ? std::string() : " - TWO PLAYERS SHARE A NUMBER (the battle's check refuses the match)");
+ 		int want[8];
+ 		for (int& w : want)
+ 			w = -2;
+@@ -20467,41 +20731,20 @@ namespace Smash4Probe
+ 		s_f2Merged = true;
+ 	}
+ 
+-	// 0x02176C04: the match set-up's entry
+-	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
++	// the guest: the host's set-up waited for and written (0148: at the confirm; 0152 each: after the stage select)
++	static bool RbF2GuestTake(const char* where)
+ 	{
+-		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
+-		hCPU->instructionPointer = RB_F2_ENTRY + 4;
+-		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+-			return;
+-		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
+-		RbF2Disarm("a new match set-up");             // 0150: the last battle's
+-		s_f2HostN.clear();
+-		s_f2GuestNOk = false;
+-		if (s_f2Mode == RB_F2_PICK)
+-		{
+-			// 0149: this side's own pick sent; the host merges the guest's into its own set-up here, the guest takes the merged set-up below
+-			s_f2OwnSent = RbF2PickSend();
+-			if (s_netCfg.kind == Smash4Net::Kind::Host)
+-			{
+-				if (s_f2OwnSent)
+-					RbF2PickMerge();
+-				return;
+-			}
+-		}
+-		if (s_netCfg.kind != Smash4Net::Kind::Join)
+-			return;
+ 		s_f2Copied = false;
+ 		uint32 seq = 0, tseq = 0;
+ 		std::vector<uint8> m, t;
+-		Log("[net] 0148: the character select confirmed (0x02176C04): the host's match is taken (newer than set-up {})", s_f2StageSeq);
++		Log("[net] 0148: {}: the host's match is taken (newer than set-up {})", where, s_f2StageSeq);
+ 		// 0149: with the picks merged by the host (its set-up's flags bit 0), it has to hold this side's current pick in P2
+ 		auto hasMine = [](const std::vector<uint8>& mm) {
+ 			if (s_f2Mode != RB_F2_PICK || !s_f2OwnSent || mm.size() != RB_F2_M_SIZE || !(mm[RB_F2_M_FLAGS] & 1))
+ 				return true;
+ 			for (uint32 i = 0; i < 0x80; i++)
+-				if (i != 0x19 && mm[0x80 + i] != s_f2OwnRec[i])
+-					return false;
++				if (i != 0x19 && i != RB_F2_KEY && mm[0x80 + i] != s_f2OwnRec[i])
++					return false;                     // (0152: the key is P2's slot's own on the host)
+ 			// 0150: with the names and controls exchanged (bit 1), P2's block is this side's current one (its name tag too)
+ 			if (mm[RB_F2_M_FLAGS] & 2)
+ 			{
+@@ -20512,14 +20755,14 @@ namespace Smash4Probe
+ 			return true;
+ 		};
+ 		if (!RbF2Wait('M', s_f2StageSeq + 1, seq, m, "host's match set-up", hasMine))
+-			return;
++			return false;
+ 		if (s_f2Mode == RB_F2_PICK && m.size() == RB_F2_M_SIZE && !(m[RB_F2_M_FLAGS] & 1))
+ 			Log("[net] 0149: the host's set-up {} was made by hand (its own player wasn't found on its controller): copied as it is", seq);
+ 		// its SETTINGS ('T') goes with it (the same sequence: sent together)
+ 		if (!RbF2Wait('T', seq, tseq, t, "host's match settings") || tseq != seq || m.size() != RB_F2_M_SIZE || t.size() != RB_F2_SETTINGS_SIZE)
+ 		{
+ 			Log("[net] 0148: the host's set-up {} isn't whole (its size {}, settings {} of set-up {}): not copied", seq, m.size(), t.size(), tseq);
+-			return;
++			return false;
+ 		}
+ 		// 0150: the names and controls ('N', the same sequence) when the set-up says they were exchanged (flags bit 1); their hashes are M's
+ 		if (s_f2Mode == RB_F2_PICK)
+@@ -20548,8 +20791,51 @@ namespace Smash4Probe
+ 		s_f2HostSettings = t;
+ 		s_f2Seq = seq;
+ 		s_f2Copied = true;
++		return true;
+ 	}
+ 
++	// 0x02176C04: the match set-up's entry
++	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_F2_ENTRY + 4;
++		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
++			return;
++		if (s_f2Rerun)
++		{
++			s_f2InRerun = true;                       // 0152: the set-up run again from the stage step (the picks merged / copied there)
++			return;
++		}
++		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
++		RbF2Disarm("a new match set-up");             // 0150: the last battle's
++		s_f2HostN.clear();
++		s_f2GuestNOk = false;
++		if (s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH)
++		{
++			// 0152: no hold here: each side goes on to its own stage select; the picks go after it (HLE_F2Go)
++			s_f2Merged = s_f2Copied = false;
++			s_f2DrawOk = false;
++			Log("[net] 0152: the character select confirmed (0x02176C04): no hold here (CEMU_SMASH4_NET_STAGE=each): this side goes on to its own "
++				"stage select; the picks and stages go to the other side after it, and the set-up runs again there");
++			return;
++		}
++		if (s_f2Mode == RB_F2_PICK)
++		{
++			// 0149: this side's own pick sent; the host merges the guest's into its own set-up here, the guest takes the merged set-up below
++			s_f2OwnSent = RbF2PickSend();
++			if (s_netCfg.kind == Smash4Net::Kind::Host)
++			{
++				if (s_f2OwnSent)
++					RbF2PickMerge();
++				return;
++			}
++		}
++		if (s_netCfg.kind != Smash4Net::Kind::Join)
++			return;
++		RbF2GuestTake("the character select confirmed (0x02176C04)");
++	}
++
++
+ 	// 0149: in every human slot, on both sides, before 0x03014D3C builds PSEL / PLAYERINFO: the controls id (the pad entry's byte 1, MODE
+ 	// +0xB58 + slot x 0xC + 1 -> PSEL +0x121 -> PLAYERINFO +0x26; 0148 moved the guest's own entries, byte 1 with them, so a name tag's
+ 	// layout gave the two games different controls for that slot) set to 0x78, none: each game installs the same record for each player
+@@ -20582,13 +20868,10 @@ namespace Smash4Probe
+ 			names.empty() ? std::string("already 0, none") : "set to 0, none: " + names);
+ 	}
+ 
+-	// 0x02176C60: SETTINGS built, PLAYERINFO not yet
+-	static void HLE_F2Rules(PPCInterpreter_t* hCPU)
++	// 0x02176C60's step: SETTINGS built, PLAYERINFO not yet
++	static void RbF2RulesStep()
+ 	{
+-		hCPU->spr.LR = RB_F2_RULES + 4;               // the displaced bl 0x030133FC
+-		hCPU->instructionPointer = RB_F2_RULES_CALL;
+-		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+-			return;
++		RbF2SnapBefore();                             // 0152 (a no-op after the merge's / the copy's: this flow's first write)
+ 		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
+ 		RbF2PeerOk();                                 // logs the other side's hello once
+ 		RbF2NoNameIds();                              // 0149 (0148 set the host's name indexes only)
+@@ -20674,6 +20957,23 @@ namespace Smash4Probe
+ 			std::string("every other byte the same as the host's (the seed +0xA8 aside)"));
+ 	}
+ 
++	// 0x02176C60: SETTINGS built, PLAYERINFO not yet
++	static void HLE_F2Rules(PPCInterpreter_t* hCPU)
++	{
++		hCPU->spr.LR = RB_F2_RULES + 4;               // the displaced bl 0x030133FC
++		hCPU->instructionPointer = RB_F2_RULES_CALL;
++		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
++			return;
++		if (s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH && !s_f2InRerun)
++		{
++			Log("[net] 0152: the confirm's set-up is this side's own for now (each side's stage select next): nothing sent or written; it is "
++				"built again after the stage select from the merged picks");
++			return;
++		}
++		RbF2RulesStep();
++		RbF2SnapWritten();                            // 0152: what this flow wrote (put back at the character select's entry)
++	}
++
+ 	// 0x03014E68: the stage pick (r3 = D)
+ 	static void HLE_F2Stage(PPCInterpreter_t* hCPU)
+ 	{
+@@ -20688,6 +20988,41 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		uint8* pick = memory_base + d + 0x470;
++		if (s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH)
++		{
++			// 0152: the stage was drawn (the host) / taken (the guest) after the stage select and written at 0x02177298: checked here
++			const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++			if (host)
++			{
++				if (!s_f2Seq || s_f2StageSeq == s_f2Seq)
++					return;
++				s_f2StageSeq = s_f2Seq;
++				if (s_f2Merged)
++					s_f2PickBattle = s_f2PickCur;     // the guest's pick taken to this battle
++				s_f2Merged = false;
++			}
++			else
++			{
++				if (!s_f2Copied)
++					return;
++				s_f2Copied = false;
++				s_f2StageSeq = s_f2Seq;
++			}
++			if (!s_f2DrawOk)
++			{
++				Log("[net] 0152: the stage step: no stage drawn for this set-up (the picks weren't both there): this side's own (D +0x470: {}; the "
++					"battle's check refuses the match if the other side's differs)", RbF2Hex(pick, 12));
++				return;
++			}
++			if (memcmp(pick, s_f2Draw, 12) != 0)
++			{
++				Log("[net] 0152: the stage step: D +0x470 was {} at 0x03014E28, not the drawn {}: written again", RbF2Hex(pick, 12), RbF2Hex(s_f2Draw, 12));
++				memcpy(pick, s_f2Draw, 12);
++			}
++			else
++				Log("[net] 0152: the stage step: D +0x470 = the drawn stage {} ({})", RbF2Hex(pick, 12), s_f2DrawText);
++			return;
++		}
+ 		if (s_netCfg.kind == Smash4Net::Kind::Host)
+ 		{
+ 			if (!s_f2Seq || s_f2StageSeq == s_f2Seq)
+@@ -20718,6 +21053,216 @@ namespace Smash4Probe
+ 		s_f2StageSeq = seq > s_f2Seq ? seq : s_f2Seq;
+ 	}
+ 
++	// 0152: the stage both sides play, from the two picks (D +0x470 after each side's stage select): a pick the game would turn into
++	// Battlefield (its kind past the limit) or still the random pick (D +0x471 = 0x030A9B54's id) yields to the other; between two picks
++	// that count, the shared seed (both picks and their sequences: the same numbers on both PCs) draws one (the room's rule R2,
++	// docs/room-design.md); none counts: the host's. Returns 0 the host's, 1 the guest's
++	static uint32 RbF2DrawSeed(uint32 hostSeq, uint32 guestSeq, const uint8* hs, const uint8* gs)
++	{
++		uint32 h = 2166136261u;
++		auto mix = [&](uint8 b) { h = (h ^ b) * 16777619u; };
++		for (char c : std::string("smash4 0152 stage draw"))
++			mix((uint8)c);
++		for (int i = 0; i < 4; i++)
++			mix((uint8)(hostSeq >> (8 * i)));
++		for (int i = 0; i < 4; i++)
++			mix((uint8)(guestSeq >> (8 * i)));
++		for (int i = 0; i < 12; i++)
++			mix(hs[i]);
++		for (int i = 0; i < 12; i++)
++			mix(gs[i]);
++		h ^= h >> 15;
++		h *= 0x2C1B3C6Du;
++		h ^= h >> 12;
++		return h;
++	}
++	static uint32 RbF2DrawPick(uint32 seed, const uint8* hs, const uint8* gs, std::string& why)
++	{
++		const uint32 rnd = memory_readU32(RB_F2_RANDOM_ID);
++		const int randomId = (rnd & 0xFFFF0000) == 0x38600000 ? (int)(rnd & 0xFFFF) : -1;
++		auto counts = [&](const uint8* st, std::string& w) {
++			if (randomId >= 0 && st[1] == randomId)
++			{
++				w = "the random pick";
++				return false;
++			}
++			return true;
++		};
++		std::string wh, wg;
++		const bool ch = counts(hs, wh), cg = counts(gs, wg);
++		if (ch && cg)
++		{
++			if (memcmp(hs, gs, 12) == 0)
++			{
++				why = "both picked the same stage";
++				return 0;
++			}
++			const uint32 w = seed & 1;
++			why = fmt::format("drawn from the two picks (seed {:08x}: {})", seed, w ? "the guest's" : "the host's");
++			return w;
++		}
++		if (ch)
++		{
++			why = "the guest's is " + wg + ": the host's";
++			return 0;
++		}
++		if (cg)
++		{
++			why = "the host's is " + wh + ": the guest's";
++			return 1;
++		}
++		why = "both are the random pick: the host's (the game resolves it)";
++		return 0;
++	}
++
++	// 0152 (each): after the stage select, this side's pick and stage sent; the host merges and draws, the guest takes the host's set-up
++	// and stage. True when the set-up has to run again (something was merged / written, or the host's set-up has to go out)
++	static bool RbF2GoExchange()
++	{
++		RbF2HelloSend(true);
++		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++		RbF2Disarm("a new match set-up");             // 0150: the last battle's
++		s_f2HostN.clear();
++		s_f2GuestNOk = false;
++		s_f2DrawOk = false;
++		s_f2DrawText.clear();
++		memcpy(s_f2OwnStage, memory_base + RB_F2_D + 0x470, 12);
++		s_f2OwnSent = RbF2PickSend();
++		if (s_f2OwnSent)
++		{
++			std::vector<uint8> g(RB_F2_G_SIZE, 0);
++			g[0] = 1;
++			memcpy(g.data() + 4, s_f2OwnStage, 12);
++			s_f2Link->Post('G', s_f2PickSeq, g);
++		}
++		Log("[net] 0152: the stage select done (0x02177298, before 0x03014E28): this side's stage pick (D +0x470) {}{}", RbF2Hex(s_f2OwnStage, 12),
++			s_f2OwnSent ? fmt::format(" sent with its pick {}", s_f2PickSeq) : std::string(" (no pick sent: this side's own player isn't in)"));
++		if (host)
++		{
++			if (s_f2OwnSent)
++				RbF2PickMerge();
++			memcpy(s_f2Draw, s_f2OwnStage, 12);
++			if (s_f2Merged)
++			{
++				uint32 gseq = 0;
++				std::vector<uint8> g;
++				auto same = [](const std::vector<uint8>& gg) { return gg.size() == RB_F2_G_SIZE && gg[0] == 1; };
++				if (RbF2Wait('G', s_f2PickCur, gseq, g, "other player's stage", same) && gseq == s_f2PickCur)
++				{
++					memcpy(s_f2GuestStage, g.data() + 4, 12);
++					s_f2GuestPickSeq = gseq;
++					const uint32 seed = RbF2DrawSeed(s_f2PickSeq, gseq, s_f2OwnStage, s_f2GuestStage);
++					std::string why;
++					const uint32 w = RbF2DrawPick(seed, s_f2OwnStage, s_f2GuestStage, why);
++					memcpy(s_f2Draw, w ? s_f2GuestStage : s_f2OwnStage, 12);
++					s_f2DrawOk = true;
++					s_f2DrawText = fmt::format("the host's pick {}, the guest's {}: {}", RbF2Hex(s_f2OwnStage, 12), RbF2Hex(s_f2GuestStage, 12), why);
++					Log("[net] 0152: the stage: {} -> {}{}", s_f2DrawText, RbF2Hex(s_f2Draw, 12), s_f2Draw[1] >= s_f2StageKinds && s_f2StageKinds ?
++						fmt::format(" (its pick {} is past the stage kinds' limit 0x{:x}: the game turns it into Battlefield on both sides)", s_f2Draw[1],
++						s_f2StageKinds) : std::string());
++				}
++				else
++					Log("[net] 0152: the guest's stage for its pick {} didn't come (its stage message {}): this side's own stage {} (the battle's check "
++						"refuses the match if the guest's differs)", s_f2PickCur, gseq, RbF2Hex(s_f2OwnStage, 12));
++			}
++			else
++			{
++				s_f2DrawOk = true;                    // the host's set-up as it is (made by hand, or the guest's pick didn't come): its stage
++				s_f2DrawText = "the host's own (no picks merged)";
++			}
++			return true;                              // the set-up runs again: it goes to the guest from its SETTINGS step
++		}
++		if (!RbF2GuestTake("the stage select done (0x02177298)"))
++			return false;
++		uint32 sseq = 0;
++		std::vector<uint8> sp;
++		auto whole = [](const std::vector<uint8>& ss) { return ss.size() == RB_F2_S_EACH_SIZE; };
++		if (RbF2Wait('S', s_f2Seq, sseq, sp, "host's stage", whole) && sseq == s_f2Seq)
++		{
++			auto u32le = [&](uint32 o) { return sp[o] | (uint32)sp[o + 1] << 8 | (uint32)sp[o + 2] << 16 | (uint32)sp[o + 3] << 24; };
++			const uint32 seed = u32le(36), hseq = u32le(40), gseq = u32le(44);
++			const bool mine = !s_f2OwnSent || (gseq == s_f2PickSeq && memcmp(sp.data() + 24, s_f2OwnStage, 12) == 0);
++			std::string why;
++			const uint32 w = RbF2DrawPick(RbF2DrawSeed(hseq, gseq, sp.data() + 12, sp.data() + 24), sp.data() + 12, sp.data() + 24, why);
++			const bool agrees = memcmp(sp.data(), w ? sp.data() + 24 : sp.data() + 12, 12) == 0 && seed == RbF2DrawSeed(hseq, gseq, sp.data() + 12, sp.data() + 24);
++			memcpy(s_f2Draw, sp.data(), 12);
++			s_f2DrawOk = true;
++			s_f2DrawText = fmt::format("the host's pick {}, the guest's {}: {}", RbF2Hex(sp.data() + 12, 12), RbF2Hex(sp.data() + 24, 12), why);
++			Log("[net] 0152: the host's stage (set-up {}): {} -> {}{}{}", sseq, s_f2DrawText, RbF2Hex(s_f2Draw, 12), mine ? std::string() :
++				fmt::format(" - this side's pick {} (stage {}) isn't the one the host drew with ({}: {}): the host's stage is played", s_f2PickSeq,
++				RbF2Hex(s_f2OwnStage, 12), gseq, RbF2Hex(sp.data() + 24, 12)), agrees ? std::string() : " - the draw doesn't come out the same here "
++				"(the host's stage is played)");
++		}
++		else
++			Log("[net] 0152: the host's stage for set-up {} didn't come (its stage message {}, {} bytes): this side's own (the battle's check refuses "
++				"the match if the host's differs)", s_f2Seq, sseq, sp.size());
++		return true;
++	}
++
++	// 0152: the set-up ran again (back at 0x02177298): the host sends the stage, both write it before the game's 0x03014E28 reads it
++	static void RbF2GoAfter()
++	{
++		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++		if (host && s_f2Seq)
++		{
++			std::vector<uint8> sp(RB_F2_S_EACH_SIZE, 0);
++			memcpy(sp.data(), s_f2Draw, 12);
++			memcpy(sp.data() + 12, s_f2OwnStage, 12);
++			if (s_f2DrawOk && s_f2GuestPickSeq == s_f2PickCur && s_f2Merged)
++				memcpy(sp.data() + 24, s_f2GuestStage, 12);
++			else
++				memcpy(sp.data() + 24, s_f2OwnStage, 12);
++			const uint32 gseq = s_f2Merged ? s_f2PickCur : 0;
++			const uint32 seed = RbF2DrawSeed(s_f2PickSeq, gseq, sp.data() + 12, sp.data() + 24);
++			for (int i = 0; i < 4; i++)
++			{
++				sp[36 + i] = (uint8)(seed >> (8 * i));
++				sp[40 + i] = (uint8)(s_f2PickSeq >> (8 * i));
++				sp[44 + i] = (uint8)(gseq >> (8 * i));
++			}
++			s_f2Link->Post('S', s_f2Seq, sp);
++			Log("[net] 0152: the stage {} sent with set-up {} ({})", RbF2Hex(s_f2Draw, 12), s_f2Seq, s_f2DrawText);
++		}
++		if (s_f2DrawOk)
++			memcpy(memory_base + RB_F2_D + 0x470, s_f2Draw, 12);
++	}
++
++	// 0x02177298: "bl 0x03014E28" in state 3's entry (after the stage select, D +0x470 its pick)
++	static void HLE_F2Go(PPCInterpreter_t* hCPU)
++	{
++		hCPU->spr.LR = RB_F2_GO + 4;                  // the displaced bl 0x03014E28
++		hCPU->instructionPointer = RB_F2_GO_CALL;
++		if (s_f2Rerun)
++		{
++			// back from the set-up's second run (0x02176C04 returned here)
++			s_f2Rerun = false;
++			s_f2InRerun = false;
++			RbF2GoAfter();
++			return;
++		}
++		if (s_f2Mode != RB_F2_PICK || s_f2StageMode != RB_F2_STAGE_EACH || !s_f2Link)
++			return;
++		if (!RbF2GoExchange())
++			return;
++		// the set-up (0x02176C04: the rules, SETTINGS, PLAYERINFO from D, the amiibo) runs again from here, returning to this hook
++		s_f2Rerun = true;
++		hCPU->spr.LR = RB_F2_GO;
++		hCPU->instructionPointer = RB_F2_ENTRY;
++		Log("[net] 0152: the match set-up (0x02176C04) runs again from the stage step, from the merged D");
++	}
++
++	// 0x0217750C: "bl 0x02A4C6F0", state 1's entry (the character select entered: the first time, back from the stage select, after a
++	// battle's results)
++	static void HLE_F2Css(PPCInterpreter_t* hCPU)
++	{
++		hCPU->spr.LR = RB_F2_CSS + 4;                 // the displaced bl 0x02A4C6F0
++		hCPU->instructionPointer = RB_F2_CSS_CALL;
++		s_f2Rerun = s_f2InRerun = false;
++		if (s_f2Mode == RB_F2_OFF)
++			return;
++		RbF2Restore("the character select entered (0x0217750C)");
++	}
++
+ 	// 0150: 0x030B97A0 (bl 0x030B6B74 in 0x030B976C: r3 = the input manager's config, r4 = the slot, r5 = the record 0x030195F8 picked): in
+ 	// the battle's install (its start, a controller change: the saved return addresses on the stack) of an armed slot, the exchanged record
+ 	// written in place at r3 + r4 x 0x3C and r5 pointed at it (0x030B6B74's copy is then a copy onto itself, and derives its word from it)
+@@ -20794,6 +21339,9 @@ namespace Smash4Probe
+ 		for (auto& c : s_f2Ctl)
+ 			c = RbF2Ctl();
+ 		s_f2HostN.clear();
++		s_f2GoHooked = s_f2CssHooked = s_f2Rerun = s_f2InRerun = s_f2DrawOk = false;   // 0152
++		s_f2GuestPickSeq = 0;
++		s_f2Snap = RbF2Snap();
+ 		if (s_f2Mode == RB_F2_OFF)
+ 			return;
+ 		if (s_netCfg.kind != Smash4Net::Kind::Host && s_netCfg.kind != Smash4Net::Kind::Join)
+@@ -20815,6 +21363,20 @@ namespace Smash4Probe
+ 			s_f2Hooked = HookExact(RB_F2_ENTRY, 0x7C0802A6, "f2Entry", "the match set-up's entry") &&
+ 				HookExact(RB_F2_RULES, 0x48E9C79D, "f2Rules", "the match set-up's SETTINGS step") &&
+ 				HookExact(RB_F2_STAGE, 0x38630470, "f2Stage", "the stage step");
++		if (s_f2Hooked)
++		{
++			// 0152: the character select's entry (its state put back after a match) and, with each side's stage, the stage step's call
++			s_f2CssHooked = HookExact(RB_F2_CSS, RB_F2_CSS_WORD, "f2Css", "the character select's entry");
++			if (s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH)
++			{
++				s_f2GoHooked = HookExact(RB_F2_GO, RB_F2_GO_WORD, "f2Go", "the stage step's call");
++				if (!s_f2GoHooked)
++				{
++					s_f2StageMode = RB_F2_STAGE_HOST;
++					Log("[net] 0152: no hook at 0x{:08x}: CEMU_SMASH4_NET_STAGE=each can't be done, the host's stage (0149's flow)", RB_F2_GO);
++				}
++			}
++		}
+ 		if (s_f2Hooked && s_f2Mode == RB_F2_PICK)
+ 		{
+ 			// 0150: the controls' install hook, over its own code words (none as read: no names or controls exchanged, the default ones)
+@@ -20829,9 +21391,10 @@ namespace Smash4Probe
+ 				s_f2CtlHooked = HookExact(RB_F2_CTL_HOOK, 0x4BFFD3D5, "f2Ctl", "the controls' install");
+ 		}
+ 		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
+-		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\nmem2={}\n", Smash4Net::MatchLink::VERSION,
+-			host ? "host" : "join", s_f2Mode == RB_F2_PICK ? "pick" : "copy", s_netHelloPatches, s_f2StageKinds, s_f2Hooked ? "on" : "off",
+-			s_f2CtlHooked ? "on" : "off", Mem2Text());  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
++		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\nmem2={}\nstage={}\n",
++			Smash4Net::MatchLink::VERSION, host ? "host" : "join", s_f2Mode == RB_F2_PICK ? "pick" : "copy", s_netHelloPatches, s_f2StageKinds,
++			s_f2Hooked ? "on" : "off", s_f2CtlHooked ? "on" : "off", Mem2Text(), s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH ? "each" :
++			"host");   // 0152: stage (both sides the same)  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
+ 		if (!s_f2Hooked)
+ 			return;
+ 		// the match link: the battle's port + 2; the guest's peer the host's address at its port + 2
+@@ -20865,6 +21428,11 @@ namespace Smash4Probe
+ 			Log("[net] 0150: names and controls: {}", s_f2CtlHooked ? fmt::format("hooked at 0x{:08x} ({} code words checked): each player's name tag "
+ 				"and controls go with its pick, the host sends both with the match, both PCs install them for P1 and P2", RB_F2_CTL_HOOK,
+ 				std::size(s_f2CtlWords)) : std::string("off (no hook): the default controls for both players"));
++		Log("[net] 0152: the player-number keys (D slot +0x21) stay each slot's own in the merge and the copy; the character select's state is put "
++			"back at its entry {}; the stage: {}", s_f2CssHooked ? fmt::format("(hooked at 0x{:08x})", RB_F2_CSS) : std::string("(NOT hooked: left as the "
++			"match left it)"), s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH ? fmt::format("CEMU_SMASH4_NET_STAGE=each (hooked at 0x{:08x}): "
++			"each side picks its own fighter and stage without a hold, the picks go over after the stage select, the host draws the stage from the "
++			"two, and the set-up runs again there on both sides", RB_F2_GO) : std::string("the host's (CEMU_SMASH4_NET_STAGE=host: 0149's flow)"));
+ 	}
+ 
+ 	// 0151: Cemu activated the title's graphic packs (CafeSystem.cpp, right after GamePatch_scan): every active one, its presets, whether it
+@@ -21330,6 +21898,15 @@ namespace Smash4Probe
+ 			}
+ 			if (ParseEnv("CEMU_SMASH4_NET_MATCH_WAIT", v) && v)
+ 				s_f2WaitMs = std::min<uint32>(v, 3600) * 1000;
++			// 0152: CEMU_SMASH4_NET_STAGE=each (each side picks its stage, the two picks drawn; with pick) / host (0149: the host's stage)
++			s_f2StageMode = RB_F2_STAGE_HOST;
++			if (const char* sm = Setting("CEMU_SMASH4_NET_STAGE"); sm && *sm)
++			{
++				if (IEq(sm, "each"))
++					s_f2StageMode = RB_F2_STAGE_EACH;
++				else if (!IEq(sm, "host"))
++					Log("[net] CEMU_SMASH4_NET_STAGE={}: not each or host; host", sm);
++			}
+ 			s_rresMode = k == Kind::Replay ? RB_RRES_OFF : RB_RRES_AUTO;
+ 			if (const char* rr = Setting("CEMU_SMASH4_NET_RESULTS"); rr && *rr && k != Kind::Replay)
+ 			{
+@@ -23825,6 +24402,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "f2Rules", HLE_F2Rules);
+ 		osLib_addFunction("smash4probe", "f2Stage", HLE_F2Stage);
+ 		osLib_addFunction("smash4probe", "f2Ctl", HLE_F2Ctl);         // 0150
++		osLib_addFunction("smash4probe", "f2Go", HLE_F2Go);           // 0152
++		osLib_addFunction("smash4probe", "f2Css", HLE_F2Css);
+ 	}
+ 
+ 	static void InstallDeterminism()

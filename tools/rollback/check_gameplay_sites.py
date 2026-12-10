@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit; 0148 the match copy's three hook sites (the match set-up's entry 0x02176C04, its SETTINGS step 0x02176C60, the stage step 0x03014E68), the getters of MENUSAVE / MODE / SETTINGS and the fields the copy writes (the stage kinds' limit 0x03014720 differs between the exes by design and is read at run time); 0149 the pad entries' layout (their reset, byte 1 and +8's readers), the controls' records and the name text's path; 0150 the controls' install hook (0x030B976C, 0x030B6B74, the calls its gate reads). Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit; 0148 the match copy's three hook sites (the match set-up's entry 0x02176C04, its SETTINGS step 0x02176C60, the stage step 0x03014E68), the getters of MENUSAVE / MODE / SETTINGS and the fields the copy writes (the stage kinds' limit 0x03014720 differs between the exes by design and is read at run time); 0149 the pad entries' layout (their reset, byte 1 and +8's readers), the controls' records and the name text's path; 0150 the controls' install hook (0x030B976C, 0x030B6B74, the calls its gate reads); 0152 the player-number key (D slot +0x21) and what reads it, the game's record move that keeps it, the stage step's call in state 3's entry and state 1's entry (two new hook sites). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -612,6 +612,44 @@ SITES = [
     (0x0301973C, "stw r0, 0x1c(r1)", "its saved LR at +0x1C"),
     (0x03019768, "bl 0x30195f8", "-> 0x030195F8 (returns to 0x0301976C)"),
     (0x030B956C, "bl 0x301972c", "0x030B9428 -> 0x0301972C (returns to 0x030B9570)"),
+    # 0152: the player-number key (D slot +0x21 -> MENUSAVE +0x490 -> PLAYERINFO +3 / +0xC) the merge now keeps per slot, the game's own record move
+    # that keeps it, the stage step's call in state 3's entry (hooked with CEMU_SMASH4_NET_STAGE=each) and state 1's entry (hooked: the restore)
+    (0x02867B30, "stb r25, 0x21(r23)", "0152: the player-number key: the D init gives slot s the key s (D slot +0x21)"),
+    (0x02867B48, "stb r25, 0x490(r11)", "... and MENUSAVE +0x490 + s = s (the key's table)"),
+    (0x02909C00, "slwi r12, r31, 7", "0x02909BB4(slot): D + slot x 0x80"),
+    (0x02909C08, "lbz r12, 0x21(r12)", "its key (D slot +0x21)"),
+    (0x02909C0C, "addi r11, r30, 0x490", "the table (MENUSAVE +0x490)"),
+    (0x02909C14, "lbzx r3, r11, r12", "the table [key]: the player's number"),
+    (0x030149E4, "bl 0x2909bb4", "0x0301491C: PSEL +0x98 = 0x02909BB4(slot)"),
+    (0x03014A14, "stw r3, 0x98(r29)", "..."),
+    (0x03012E0C, "lwz r12, 0x98(r30)", "0x03012D34: PSEL +0x98"),
+    (0x03012E14, "stb r12, 3(r29)", "-> PLAYERINFO +3 (the player's number: its HUD and results panel)"),
+    (0x03012E70, "lbz r6, 0x9b(r30)", "PSEL +0x9B"),
+    (0x03012E7C, "bl 0x28e208c", "the colour (a free-for-all: r6)"),
+    (0x03012EA0, "stw r3, 0xc(r29)", "-> PLAYERINFO +0xC"),
+    (0x028E20AC, "mr r3, r6", "0x028E208C: the free-for-all's colour is r6"),
+    (0x02C8F698, "lbz r6, 0xa1(r5)", "0x02C8F524's record move: the destination slot's key ..."),
+    (0x02C8F6DC, "stb r6, 0x21(r5)", "... kept"),
+    (0x02868E24, "bl 0x29094dc", "0x02868E0C rewrites the table only online (0x029094DC)"),
+    (0x02868ED8, "stb r27, 0x490(r11)", "..."),
+    (0x021775C8, "mr r3, r27", "0152: the state entry 3 (after the stage select)"),
+    (0x021775CC, "bl 0x217721c", "-> 0x0217721C"),
+    (0x02177270, "mr r31, r3", "0x0217721C: the battle mode"),
+    (0x02177290, "mr r3, r31", "..."),
+    (0x02177294, "bl 0x3014638", "D +0x470 from the chooser slot's +0x74 (0x03014638)"),
+    (0x030146C0, "slwi r12, r3, 7", "0x03014638: the chooser slot"),
+    (0x030146CC, "addi r3, r30, 0x470", "..."),
+    (0x030146D0, "addi r4, r12, 0x74", "... its +0x74"),
+    (0x02177298, "bl 0x3014e28", "HOOK SITE (0152, CEMU_SMASH4_NET_STAGE=each: the picks and stages exchanged, the set-up run again from here)"),
+    (0x0217729C, "lis r3, 0x102f", "..."),
+    (0x021772DC, "lbz r12, 0x471(r31)", "the random pick's check (D +0x471)"),
+    (0x030A9B54, "li r3, 0x2e", "the random pick's id"),
+    (0x02176D90, "bl 0x2176c04", "the confirm's set-up (state 1)"),
+    (0x021774C0, "b 0x217750c", "the state entry 1 (the character select)"),
+    (0x0217750C, "bl 0x2a4c6f0", "HOOK SITE (0152: the character select's own state put back after a match)"),
+    (0x02177510, "lbz r12, 0xf0(r27)", "..."),
+    (0x0217752C, "lwz r4, 0xe8(r27)", "..."),
+    (0x02177534, "bl 0x30cb3a8", "the character select's scene"),
 ]
 
 

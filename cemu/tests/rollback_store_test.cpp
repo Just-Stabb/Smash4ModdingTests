@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0151 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0152 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6424,7 +6424,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0151" && build.size() >= 20);
+	CHECK(patches == "0101-0152" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6438,7 +6438,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0151, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0152, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8909,7 +8909,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0151, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0152, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8922,7 +8922,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0151\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0152\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -10625,6 +10625,8 @@ static void F2Side(uint8 f1, uint8 f2, uint8 costume, uint8 rule, uint8 stage, s
 		uint8* r = memory_base + RB_F2_D + s * 0x80;
 		r[0x1E] = 1;                                  // none
 		r[0x1F] = 0xFF;
+		r[RB_F2_KEY] = (uint8)s;                      // 0152: the D init's player-number key (0x02867B30) and its table byte (0x02867B48)
+		memory_base[RB_F2_D + RB_F2_KEYTAB + s] = (uint8)s;
 		for (uint32 i = 0x28; i < 0x40; i++)
 			r[i] = (uint8)(rule + s + i);             // the rest of the record (equipment, the Mii name): the side's own
 		uint8* e = memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE;
@@ -10638,7 +10640,6 @@ static void F2Side(uint8 f1, uint8 f2, uint8 costume, uint8 rule, uint8 stage, s
 	p1[0x1F] = f1, p2[0x1F] = f2;
 	p1[0x20] = costume, p2[0x20] = (uint8)(costume + 1);
 	p1[0x19] = 3;                                     // P1 has a name (this console's save list)
-	p1[0x21] = 1;
 	memory_base[RB_F2_PADS] = (uint8)pad1;
 	memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] = (uint8)pad2;
 	for (uint32 i = 0; i < 0x18; i++)
@@ -10890,7 +10891,10 @@ static void TestF2Pick0149()
 	memory_base[RB_F2_D + 2 * 0x80 + 0x1E] = 0;
 	HLE_F2Entry(&cpu);
 	CHECK(s_f2Merged && s_f2PickCur == 1 && s_f2PickSeq == 1);
+	CHECK(gRec[RB_F2_KEY] == 0 && memory_base[RB_F2_D + 0x80 + RB_F2_KEY] == 1);   // 0152: P2 keeps its own key (the guest's slot 0's was 0)
+	gRec[RB_F2_KEY] = 1;
 	CHECK(memory_base[RB_F2_D + 0x1F] == 0x12 && memory_base[RB_F2_D + 0x19] == 0 && memcmp(memory_base + RB_F2_D + 0x80, gRec.data(), 0x80) == 0);
+	gRec[RB_F2_KEY] = 0;
 	CHECK(memory_base[RB_F2_D + 2 * 0x80 + 0x1E] == 1);   // the CPU gone (1v1)
 	const uint8* e0 = memory_base + RB_F2_PADS;
 	const uint8* e1 = e0 + RB_F2_PAD_STRIDE;
@@ -11218,7 +11222,10 @@ static void TestNames0150()
 		CHECK(RbF2PeerCtlOn());
 	}
 	HLE_F2Entry(&cpu);
+	CHECK(memory_base[RB_F2_D + 0x80 + RB_F2_KEY] == 1);   // 0152: P2's own key
+	gRec[RB_F2_KEY] = 1;
 	CHECK(s_f2Merged && s_f2GuestNOk && memcmp(s_f2GuestN, gN, RB_F2_N_SIZE) == 0 && memcmp(memory_base + RB_F2_D + 0x80, gRec.data(), 0x80) == 0);
+	gRec[RB_F2_KEY] = 0;
 	HLE_F2Rules(&cpu);
 	const uint8* rec5 = memory_base + CTL_T + 5 * RB_CTL_ENTRY + RB_CTL_REC;
 	const uint8* rec6 = memory_base + CTL_T + 6 * RB_CTL_ENTRY + RB_CTL_REC;
@@ -11858,6 +11865,325 @@ static void TestGame0151()
 	s_netCfg = Smash4Net::Config();
 }
 
+// 0152 (run 92's F2 dry run, docs/rollback-phase3.md "Run 93"): the two PCs set up differently on purpose (the host Time 2 min, P1 DK on
+// its pad with the name tag "HOST", P2 a keyboard fighter, Kongo Jungle 64; the guest Stock, P1 Mario costume 1 on its pad with "GUEST",
+// P2 another keyboard fighter, Battlefield). The player-number key (D slot +0x21): 0149's merge put the guest's slot-0 key into P2 (two
+// players number 0: the descriptor's "players" refuses it now); 0152 keeps each slot's own. CEMU_SMASH4_NET_STAGE=each: no hold at either
+// confirm; after each side's stage select the picks and stages go over, the host (whose guest picks later) holds, merges and draws the
+// stage, the set-up runs again on both sides (its hooks again, PLAYERINFO from the merged D: the game's model below), both sides end with
+// the same D, players, controls (the ids 0x78, the exchanged records: 0150's path unchanged) and stage. Back at the character select each
+// side's own state is put back (a byte the game changed since left). The draw: deterministic, a random pick yields, both outcomes come
+static void F2GameBuild()
+{
+	// a model of 0x03014D3C (PLAYERINFO from D, docs/room-design.md): +2 the kind (0x100B028C: SEL +6 0 CPU -> 1, 1 none -> 2, 2 human
+	// -> 0, 3 amiibo -> 1), +3 the player's number (MENUSAVE +0x490 [D slot +0x21]: 0x02909BB4 -> PSEL +0x98), +9 the pad (PSEL +0x9C),
+	// +0xC the colour (a free-for-all: from PSEL +0x9B, the number), +0x26 the pad entry's byte 1, +0x2E the name index
+	static const uint8 kind[4] = { 1, 2, 0, 1 };
+	for (uint32 s = 0; s < 8; s++)
+	{
+		const uint8* r = memory_base + RB_F2_D + s * 0x80;
+		const uint8* e = memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE;
+		const uint32 pi = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+		const uint8 num = memory_base[RB_F2_D + RB_F2_KEYTAB + (r[RB_F2_KEY] & 7)];
+		memory_writeU8(pi + 2, r[0x1E] < 4 ? kind[r[0x1E]] : 2);
+		memory_writeU8(pi + 3, num);
+		memory_writeU8(pi + 9, r[0x1E] == 2 ? e[0] : 0xFF);
+		memory_writeU32(pi + 0xC, num);
+		memory_writeU8(pi + 0x26, e[1]);
+		memory_writeU8(pi + 0x2E, r[0x19]);
+	}
+}
+static void F2DrySide(uint8 rule, uint8 f1, uint8 c1, uint8 f2, uint8 c2, uint8 stage, uint8 switches, uint8 nameId, const char* name)
+{
+	F2Side(f1, f2, c1, rule, 0x10, 2, 3, switches);   // P1 the pad (index 2), P2 the keyboard (3): both joined, as in the dry run
+	memory_base[RB_F2_D + 0x80 + 0x20] = c2;
+	memset(memory_base + RB_F2_D + 0x470, 0, 12);
+	memory_base[RB_F2_D + 0x471] = stage;             // the stage select's pick (0x03014638 copied it from the chooser slot's +0x74)
+	F2Install150(nameId);
+	F2Name(0, name);
+}
+
+static void TestF2Each0152()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	PPCInterpreter_t cpu{};
+	CtlGame();
+	for (uint32 id = 0; id < 8; id++)
+	{
+		uint8* t = memory_base + CTL_T + id * RB_CTL_ENTRY;
+		memset(t, 0, 0x16);
+		const char nm[] = { 'N', 'a', 'm', 'e', (char)('0' + id) };
+		for (uint32 i = 0; i < 5; i++)
+			t[2 * i + 1] = (uint8)nm[i];
+		memory_writeU32(CTL_T + id * RB_CTL_ENTRY + RB_CTL_FLAGS, 0x8000u >> id);
+	}
+	// the settings
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	setenv("CEMU_SMASH4_NET_MATCH", "pick", 1);
+	setenv("CEMU_SMASH4_NET_STAGE", "each", 1);
+	RbNetReadSettings();
+	CHECK(s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH);
+	setenv("CEMU_SMASH4_NET_STAGE", "host", 1);
+	RbNetReadSettings();
+	CHECK(s_f2StageMode == RB_F2_STAGE_HOST);
+	unsetenv("CEMU_SMASH4_NET_STAGE");
+	unsetenv("CEMU_SMASH4_NET_MATCH");
+	unsetenv("CEMU_SMASH4_NET");
+	RbNetReadSettings();
+	CHECK(s_f2StageMode == RB_F2_STAGE_HOST);
+	// the hellos: each against host refused
+	CHECK(Smash4Net::MatchHelloCompare("f2=1\nrole=host\nmatch=pick\nstage=each\nhooks=on\n", "f2=1\nrole=join\nmatch=pick\nstage=host\nhooks=on\n").find(
+		"CEMU_SMASH4_NET_STAGE: here each, there host") != std::string::npos);
+	CHECK(Smash4Net::MatchHelloCompare("f2=1\nrole=host\nmatch=pick\nstage=each\nhooks=on\n", "f2=1\nrole=join\nmatch=pick\nstage=each\nhooks=on\n").empty());
+	F2Code(true);
+	// the draw
+	{
+		uint8 a[12] = { 0, 0x1C }, b[12] = { 0, 0x01 }, r[12] = { 0, 0x2E };
+		std::string why;
+		CHECK(RbF2DrawPick(0x12345, a, a, why) == 0 && why.find("same") != std::string::npos);
+		CHECK(RbF2DrawPick(0x12345, a, r, why) == 0 && RbF2DrawPick(0x12344, a, r, why) == 0);   // the guest's random pick yields
+		CHECK(RbF2DrawPick(0x12345, r, b, why) == 1 && RbF2DrawPick(0x12344, r, b, why) == 1);   // the host's
+		CHECK(RbF2DrawPick(1, r, r, why) == 0);
+		uint32 seen = 0;
+		for (uint32 q = 1; q <= 64; q++)
+			seen |= 1u << RbF2DrawPick(RbF2DrawSeed(q, q, a, b), a, b, why);
+		CHECK(seen == 3);
+		CHECK(RbF2DrawSeed(3, 4, a, b) == RbF2DrawSeed(3, 4, a, b) && RbF2DrawSeed(3, 4, a, b) != RbF2DrawSeed(3, 4, b, a));
+	}
+	// run 92's merge (0149: P2 got the guest's slot-0 record whole, its key 0): two players number 0 -> refused on both sides
+	{
+		F2DrySide(0x21, 0x04, 0, 0x03, 1, 0x1C, 0x0F, 5, "HOST");
+		memory_base[RB_F2_D + 0x80 + RB_F2_KEY] = 0;
+		F2GameBuild();
+		CHECK(RbNetPlayersText(false) == "P1:0/0,P2:0/0");   // the match copy off: a set-up made by hand is the game's own (not flagged)
+		s_f2Mode = RB_F2_PICK;
+		const std::string bad = RbNetPlayersText(false);
+		CHECK(bad == "P1:0/0,P2:0/0,dup=P1+P2");
+		const std::string w = Smash4Net::Compare("players=" + bad + "\n", "players=" + bad + "\n");
+		CHECK(w.find("two players have the same player number") != std::string::npos);
+		memory_base[RB_F2_D + 0x80 + RB_F2_KEY] = 1;
+		F2GameBuild();
+		const std::string good = RbNetPlayersText(false);
+		CHECK(good == "P1:0/0,P2:1/1");
+		CHECK(Smash4Net::Compare("players=" + good + "\n", "players=" + good + "\n").empty());
+		CHECK(Smash4Net::Compare("players=" + good + "\n", "players=P1:0/0,P2:1/2\n").find("numbers / colours differ") != std::string::npos);
+		CHECK(Smash4Net::Compare("players=" + good + "\n", "g=1\n").find("players") == std::string::npos);   // a recording from before 0152
+	}
+	// the guest's character select first (its pick and stage are what the stand-in guest sends; the guest's probe sends the same below)
+	F2DrySide(0x10, 0x03, 1, 0x1E, 0, 0x01, 0x30, 6, "GUEST");
+	std::vector<uint8> gBefore;
+	RbF2SnapRead(gBefore);
+	std::vector<uint8> gRec(memory_base + RB_F2_D, memory_base + RB_F2_D + 0x80);
+	gRec[0x19] = 0;
+	uint8 gN[RB_F2_N_SIZE], gS[12];
+	RbF2MakeN(0, gN);
+	memcpy(gS, memory_base + RB_F2_D + 0x470, 12);
+	// the host: hooked (the stage step's call and the character select's entry too)
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.localPort = 47450;
+	s_netCfg.peer = "any";
+	s_f2Mode = RB_F2_PICK;
+	s_f2StageMode = RB_F2_STAGE_EACH;
+	s_f2WaitMs = 5000;
+	F2Code(true);
+	RbF2Install();
+	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
+		s_f2Hello.find("patches=0101-0152\n") != std::string::npos);
+	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
+	Smash4Net::MatchLink fake;
+	std::string err;
+	CHECK(fake.Open(47453, "127.0.0.1:47452", err));
+	fake.SetHello("f2=1\nrole=join\nmatch=pick\npatches=" + s_netHelloPatches + "\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\n");
+	F2DrySide(0x21, 0x04, 0, 0x15, 1, 0x1C, 0x0F, 5, "HOST");
+	std::vector<uint8> hBefore, setBefore(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+	RbF2SnapRead(hBefore);
+	uint8 hS[12];
+	memcpy(hS, memory_base + RB_F2_D + 0x470, 12);
+	{
+		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (std::chrono::steady_clock::now() < until && !RbF2PeerCtlOn())
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		CHECK(RbF2PeerCtlOn());
+	}
+	// its confirm: no hold, nothing sent or written (each side goes on to its own stage select)
+	sint64 t0 = NowNs();
+	HLE_F2Entry(&cpu);
+	HLE_F2Rules(&cpu);
+	CHECK(NowNs() - t0 < 100000000ll && !s_f2Merged && s_f2PickSeq == 0 && cpu.instructionPointer == RB_F2_RULES_CALL);
+	{
+		std::vector<uint8> now;
+		RbF2SnapRead(now);
+		uint32 seq = 0;
+		std::vector<uint8> m;
+		CHECK(now == hBefore && !fake.Latest('M', seq, m) && !fake.Latest('P', seq, m));
+	}
+	F2GameBuild();                                    // (the confirm's own set-up)
+	// its stage select done; the guest's pick and stage come 300 ms later (it picked its stage later): the host holds there
+	std::thread later([&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		std::vector<uint8> p(RB_F2_P_HEAD, 0);
+		p[0] = RB_F2_P_VERSION;
+		p[1] = 1;
+		p[2] = 6;
+		memcpy(p.data() + 4, gRec.data(), 0x80);
+		p[0x84] = RB_F2_N_SIZE;
+		p.insert(p.end(), gN, gN + RB_F2_N_SIZE);
+		fake.Post('P', 1, p);
+		std::vector<uint8> g(RB_F2_G_SIZE, 0);
+		g[0] = 1;
+		memcpy(g.data() + 4, gS, 12);
+		fake.Post('G', 1, g);
+	});
+	t0 = NowNs();
+	HLE_F2Go(&cpu);
+	later.join();
+	CHECK(NowNs() - t0 >= 250000000ll && s_f2Merged && s_f2DrawOk && s_f2Rerun && s_f2PickSeq == 1 && s_f2PickCur == 1);
+	CHECK(cpu.spr.LR == RB_F2_GO && cpu.instructionPointer == RB_F2_ENTRY);   // the set-up runs again, returning to the hook
+	const uint8* D = memory_base + RB_F2_D;
+	CHECK(D[RB_F2_KEY] == 0 && D[0x80 + RB_F2_KEY] == 1);   // each slot's own key (the guest's record had 0)
+	CHECK(D[0x1F] == 0x04 && D[0x80 + 0x1F] == 0x03 && D[0x80 + 0x20] == 1 && D[0x80 + 0x1E] == 2);
+	// the game: 0x02176C04 again (its hooks), PLAYERINFO from the merged D
+	HLE_F2Entry(&cpu);
+	CHECK(s_f2InRerun && cpu.gpr[0] == RB_F2_GO && cpu.instructionPointer == RB_F2_ENTRY + 4);
+	HLE_F2Rules(&cpu);
+	CHECK(s_f2CtlArmed && RbF2NameText(D + 0x5C, 0x16) == "HOST" && RbF2NameText(D + 0x80 + 0x5C, 0x16) == "GUEST");
+	CHECK(memory_base[RB_F2_PADS + 1] == 0x78 && memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE + 1] == 0x78);
+	F2GameBuild();
+	HLE_F2Go(&cpu);
+	CHECK(!s_f2Rerun && !s_f2InRerun && cpu.spr.LR == RB_F2_GO + 4 && cpu.instructionPointer == RB_F2_GO_CALL);
+	std::string why;
+	const uint32 w = RbF2DrawPick(RbF2DrawSeed(1, 1, hS, gS), hS, gS, why);
+	uint8 drawn[12];
+	memcpy(drawn, w ? gS : hS, 12);
+	CHECK(memcmp(D + 0x470, drawn, 12) == 0);
+	cpu.gpr[3] = RB_F2_D;
+	HLE_F2Stage(&cpu);
+	CHECK(s_f2PickBattle == 1 && !s_f2Merged && memcmp(D + 0x470, drawn, 12) == 0 && cpu.gpr[3] == RB_F2_D + 0x470);
+	const std::string hPlayers = RbNetPlayersText(false), hCtl = RbNetControlsText(false, nullptr);
+	CHECK(hPlayers == "P1:0/0,P2:1/1");
+	const uint8* rec5 = memory_base + CTL_T + 5 * RB_CTL_ENTRY + RB_CTL_REC;
+	const uint8* rec6 = memory_base + CTL_T + 6 * RB_CTL_ENTRY + RB_CTL_REC;
+	CHECK(memory_readU8(RB_PLAYERINFO + 0x26) == 0x78 && memory_readU8(RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + 0x26) == 0x78 &&
+		memcmp(RbCtlExchanged(0), rec5, RB_CTL_SIZE) == 0 && memcmp(RbCtlExchanged(1), rec6, RB_CTL_SIZE) == 0);
+	std::vector<uint8> hMerged(D, D + 0x470), hMode(memory_base + RB_F2_MODE, memory_base + RB_F2_MODE + 0x1B),
+		hSettings(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+	{
+		// what the guest gets: the set-up (merged, names exchanged), the stage with both picks
+		uint32 seq = 0, sseq = 0;
+		std::vector<uint8> m, sp;
+		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while ((!fake.Latest('M', seq, m) || !fake.Latest('S', sseq, sp)) && std::chrono::steady_clock::now() < until)
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		CHECK(m.size() == RB_F2_M_SIZE && m[RB_F2_M_FLAGS] == 3 && sseq == seq && sp.size() == RB_F2_S_EACH_SIZE);
+		CHECK(memcmp(sp.data(), drawn, 12) == 0 && memcmp(sp.data() + 12, hS, 12) == 0 && memcmp(sp.data() + 24, gS, 12) == 0);
+	}
+	fake.Close();
+	// the battle and its results; the game writes a byte of P2's record (the merge had changed it) in the meantime: its own, left
+	memory_base[RB_F2_D + 0x80 + 0x30] ^= 0x5A;
+	const uint8 gameByte = memory_base[RB_F2_D + 0x80 + 0x30];
+	HLE_F2Css(&cpu);
+	CHECK(cpu.spr.LR == RB_F2_CSS + 4 && cpu.instructionPointer == RB_F2_CSS_CALL);
+	{
+		std::vector<uint8> now;
+		RbF2SnapRead(now);
+		CHECK(now[0x80 + 0x30] == gameByte);
+		now[0x80 + 0x30] = hBefore[0x80 + 0x30];
+		CHECK(now == hBefore);                        // P2 the keyboard fighter again, the names and ids as picked
+		CHECK(D[0x80 + 0x1F] == 0x15 && D[0x19] == 3 && memory_base[RB_F2_PADS + 1] == 5);
+	}
+	HLE_F2Css(&cpu);                                  // again: nothing to put back
+	CHECK(D[0x80 + 0x30] == gameByte && !s_f2Snap.before);
+	Smash4Net::MatchLink* host = s_f2Link;
+	s_f2Link = nullptr;
+	memcpy(memory_base + RB_F2_SETTINGS, setBefore.data(), RB_F2_SETTINGS_SIZE);
+	// the guest: its own different set-up (rules, fighters, stage, name tag), its link on 47453
+	s_netCfg.kind = Kind::Join;
+	s_netCfg.localPort = 47451;
+	s_netCfg.peer = "127.0.0.1:47450";
+	F2Code(true);
+	RbF2Install();
+	CHECK(s_f2Hooked && s_f2Link && s_f2GoHooked && s_f2CssHooked);
+	F2DrySide(0x10, 0x03, 1, 0x1E, 0, 0x01, 0x30, 6, "GUEST");
+	for (uint32 i = 0x70; i < 0xA0; i++)
+		memory_base[RB_F2_SETTINGS + i] = (uint8)(0x30 ^ i);   // its own switches
+	{
+		std::vector<uint8> now;
+		RbF2SnapRead(now);
+		CHECK(now == gBefore);
+	}
+	t0 = NowNs();
+	HLE_F2Entry(&cpu);
+	HLE_F2Rules(&cpu);
+	CHECK(NowNs() - t0 < 100000000ll && !s_f2Copied && s_f2PickSeq == 0);   // no hold at its confirm (the host's set-up is there already)
+	{
+		std::vector<uint8> now;
+		RbF2SnapRead(now);
+		CHECK(now == gBefore && memory_base[RB_F2_SETTINGS + 0x70] == (uint8)(0x30 ^ 0x70));
+	}
+	F2GameBuild();
+	HLE_F2Go(&cpu);
+	CHECK(s_f2Copied && s_f2OwnSent && s_f2DrawOk && s_f2Rerun && cpu.spr.LR == RB_F2_GO && cpu.instructionPointer == RB_F2_ENTRY);
+	CHECK(memcmp(D, hMerged.data(), 0x400) == 0);     // P1 the host's DK, P2 this side's own Mario, the keys 0 / 1, as on the host
+	CHECK(memcmp(D + 0x458, hMerged.data() + 0x458, 0x18) == 0 && memcmp(memory_base + RB_F2_MODE, hMode.data(), 0x1B) == 0);   // the host's rules
+	CHECK((sint8)memory_base[RB_F2_PADS] == 3 && (sint8)memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == 2);   // the dry run's pad move
+	HLE_F2Entry(&cpu);
+	CHECK(s_f2InRerun);
+	HLE_F2Rules(&cpu);
+	CHECK(memcmp(memory_base + RB_F2_SETTINGS + 0x70, hSettings.data() + 0x70, 0x30) == 0);   // the host's switches
+	CHECK(s_f2CtlArmed && RbF2NameText(D + 0x5C, 0x16) == "HOST" && RbF2NameText(D + 0x80 + 0x5C, 0x16) == "GUEST");
+	F2GameBuild();
+	HLE_F2Go(&cpu);
+	CHECK(!s_f2Rerun && memcmp(D + 0x470, drawn, 12) == 0);
+	cpu.gpr[3] = RB_F2_D;
+	HLE_F2Stage(&cpu);
+	CHECK(memcmp(D + 0x470, drawn, 12) == 0 && !s_f2Copied);
+	// both games the same: the players' numbers, the controls (0150's path: the ids 0x78, the exchanged records), the descriptor's keys
+	CHECK(RbNetPlayersText(false) == hPlayers && RbNetControlsText(false, nullptr) == hCtl);
+	CHECK(Smash4Net::Compare("players=" + hPlayers + "\ncontrols=" + hCtl + "\n", "players=" + RbNetPlayersText(false) + "\ncontrols=" +
+		RbNetControlsText(false, nullptr) + "\n").empty());
+	CHECK(memory_readU8(RB_PLAYERINFO + 0x26) == 0x78 && memory_readU8(RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + 0x26) == 0x78 &&
+		memcmp(RbCtlExchanged(0), rec5, RB_CTL_SIZE) == 0 && memcmp(RbCtlExchanged(1), rec6, RB_CTL_SIZE) == 0);
+	// back at the character select: this side's own state (P1 Mario on its pad, P2 the keyboard fighter, "GUEST", its rules) - run 92's
+	// extra panel came from the pad entries left moved
+	HLE_F2Css(&cpu);
+	{
+		std::vector<uint8> now;
+		RbF2SnapRead(now);
+		CHECK(now == gBefore);
+		CHECK((sint8)memory_base[RB_F2_PADS] == 2 && (sint8)memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == 3 && D[0x1F] == 0x03 &&
+			RbF2NameText(D + 0x5C, 0x16) == "GUEST" && memory_base[RB_F2_PADS + 1] == 6);
+	}
+	host->Close();
+	delete host;
+	s_f2Link->Close();
+	delete s_f2Link;
+	s_f2Link = nullptr;
+	// an exe whose state-3 entry differs (the stage step's call is one of s_f2Words): no hook at all, the match set up by hand (0147)
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.localPort = 47460;
+	s_netCfg.peer = "any";
+	s_f2StageMode = RB_F2_STAGE_EACH;
+	F2Code(true);
+	memory_writeU32(RB_F2_GO, 0x48000001);
+	RbF2Install();
+	CHECK(!s_f2Hooked && !s_f2GoHooked);              // a code word of s_f2Words: no hook at all (by hand, as 0147)
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	s_f2Mode = RB_F2_OFF;
+	s_f2StageMode = RB_F2_STAGE_HOST;
+	s_f2Hooked = false;
+	s_f2WaitMs = 120000;
+	s_netCfg = cfg0;
+	printf("0152: run 92's dry run: the player-number keys kept (two players with one number refused), each side's own stage select with "
+		"no hold, the host holding for the later pick, the draw, the set-up run again, both sides the same (D, players, controls, stage), "
+		"each side's character select put back\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -12407,6 +12733,7 @@ int main()
 	TestNames0150();                                     // 0150
 	TestMem0151();                                       // 0151
 	TestGame0151();                                      // 0151
+	TestF2Each0152();                                    // 0152
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

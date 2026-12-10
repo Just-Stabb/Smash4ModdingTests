@@ -2220,6 +2220,62 @@ static void TestPacks0151()
 	printf("0151: the graphic packs: \"%s\"\n", md.c_str());
 }
 
+// 0152 (run 92's dry run): the descriptor's "players" (each entrant's number / colour: two alike refused on either side, a difference refused,
+// a side without the key not compared); the match link's hello with each side's stage ("stage": each against host refused, a side without
+// it not compared); the each flow's messages over the link both ways: the pick and stage ('P', 'G'; the guest's 'G' lost twice) and the
+// host's stage with both picks ('S', 48 bytes)
+static void TestEach0152()
+{
+	using Smash4Net::MatchLink;
+	const std::string ok = "players=P1:0/0,P2:1/1\n", dup = "players=P1:0/0,P2:0/0,dup=P1+P2\n";
+	CHECK(Smash4Net::Compare(ok, ok).empty());
+	const std::string d1 = Smash4Net::Compare(dup, dup), d2 = Smash4Net::Compare(ok, dup);
+	CHECK(d1.find("two players have the same player number (here P1:0/0,P2:0/0,dup=P1+P2, there P1:0/0,P2:0/0,dup=P1+P2)") != std::string::npos &&
+		d1.find("go back to the character select") != std::string::npos);
+	CHECK(d2.find("two players have the same player number (there P1:0/0,P2:0/0,dup=P1+P2)") != std::string::npos);
+	CHECK(Smash4Net::Compare(ok, "players=P1:1/1,P2:0/0\n").find("the players' numbers / colours differ (here P1:0/0,P2:1/1, there P1:1/1,P2:0/0)") !=
+		std::string::npos);
+	CHECK(Smash4Net::Compare(ok, "g=5\n").find("players") == std::string::npos);   // a recording from before 0152
+	const std::string mh = "f2=1\nrole=host\nmatch=pick\npatches=0101-0152\nstagekinds=0x96\nhooks=on\ncontrols=on\n";
+	const std::string mg = "f2=1\nrole=join\nmatch=pick\npatches=0101-0152\nstagekinds=0x96\nhooks=on\ncontrols=on\n";
+	CHECK(Smash4Net::MatchHelloCompare(mh + "stage=each\n", mg + "stage=each\n").empty());
+	CHECK(Smash4Net::MatchHelloCompare(mh + "stage=each\n", mg + "stage=host\n") == "CEMU_SMASH4_NET_STAGE: here each, there host (each player picks a "
+		"stage on both PCs, or the host's stage on both: use the same F2 bats on both PCs)");
+	CHECK(Smash4Net::MatchHelloCompare(mh + "stage=each\n", mg).empty());   // (another build: "patches" says so)
+	auto waitFor = [](auto cond, int ms) {
+		const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+		while (!cond() && std::chrono::steady_clock::now() < until)
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		return cond();
+	};
+	MatchLink host, guest;
+	std::string err;
+	CHECK(host.Open(47312, "any", err));
+	host.SetHello(mh + "stage=each\n");
+	CHECK(guest.Open(47313, "127.0.0.1:47312", err));
+	guest.SetHello(mg + "stage=each\n");
+	CHECK(waitFor([&] { return host.PeerKnown() && guest.HelloAcked() && host.HelloAcked(); }, 3000));
+	guest.SetDropFilter([](char t, uint32_t, uint32_t attempt) { return t == 'G' && attempt < 2; });
+	std::vector<uint8_t> g(16, 0);
+	g[0] = 1;
+	g[5] = 0x01;                                       // Battlefield's pick at D +0x471
+	CHECK(guest.Post('P', 1, std::vector<uint8_t>(0x86 + 0x60, 5)) && guest.Post('G', 1, g));
+	uint32_t seq = 0;
+	std::vector<uint8_t> got;
+	CHECK(waitFor([&] { return host.Latest('G', seq, got); }, 3000) && seq == 1 && got == g && guest.Stats().dropped >= 2);
+	CHECK(host.Latest('P', seq, got) && seq == 1 && got.size() == 0x86 + 0x60);
+	std::vector<uint8_t> sp(48, 0);
+	sp[1] = 0x1C;                                      // the drawn stage (the host's Kongo Jungle 64 here)
+	sp[13] = 0x1C;
+	sp[25] = 0x01;
+	sp[44] = 1;                                        // the guest's pick sequence
+	CHECK(host.Post('S', 1, sp));
+	CHECK(waitFor([&] { return guest.Latest('S', seq, got); }, 3000) && seq == 1 && got == sp);
+	host.Close();
+	guest.Close();
+	printf("0152: the players' numbers compared (\"%s\"), each side's stage in the match link's hello, the picks and stages over the link\n", d2.c_str());
+}
+
 int main()
 {
 	TestPlans();
@@ -2275,6 +2331,7 @@ int main()
 			(unsigned long long)l.stallMs[1], (unsigned long long)f.stallMs[1], (unsigned long long)f2.stallMs[1]);
 	}
 	TestPacks0151();                                 // 0151
+	TestEach0152();                                  // 0152
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
