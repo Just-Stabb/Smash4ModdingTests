@@ -420,7 +420,7 @@ fighter / costume / name from outside (the remote's pick, live) is drawn and cou
 | the player objects | a global manager `[0x102F72C4]` (+0x34 + i x 4, the count at scene +0x158, each +0xB its slot): they outlive the scene (run 92's extra panel: a pad entry left in another slot) | medium |
 | D's readers in the select | `lwzu` copies of D +0x18 at `0x0204C264` (in 0x0204C188), `0x0204CDD8`, `0x0205016C` (0x0204FD7C, from the Normal and Friend scenes), `0x02052B28` | high |
 | a CPU's level | D slot +0x19 (SEL +1: the name index for a human) -> `0x03014A7C` -> `0x028E26F8(PSEL, 0xB, level)`; the D init's 3 | high |
-| the menu mode | MODE +0x68 (word): `0x02176B60` through `0x02FFB52C`; 0x31 Smash, 0x32 8-Player (`0x02176BB4` -> battle modes 5 / 6) | high |
+| the menu mode | MODE +0x68 (word): `0x02176B60` through `0x02FFB52C`; 0x32 8-Player, 0x31 -> battle mode 5 (`0x02176BB4`); 0156: the Smash menu's select is **0x1** (run 96), not 0x31 | high |
 
 Driving a panel from outside means calling `0x0204C188` with the select's own player objects and scene: not checkable without the
 game, and a wrong object leaves a panel the select keeps. 0155 takes the route that calls nothing in the select: at its entry (0152's
@@ -429,6 +429,255 @@ hook, `0x0217750C`) the other player's place is written into D as a **CPU** (`+0
 the merge writes P2 as before. The live part is the lobby's notifications ('L'), not the panel. The stand-in's second job (the KPAD
 channel the other player's records are read on) goes to a Pro Controller Cemu makes with no device (the game reads only a channel its
 connect callback `0x033712E0` marked connected, `0x03371CF4`). So Controller 2 is no longer needed (`cemu/README.md`, "0155").
+
+**Mapped since (0156, read in the code; run 96: the placeholder was never written, the menu mode check wrong):**
+
+| what | where | known |
+|---|---|---|
+| the scene state 1 makes | `0x02176FAC`: CharacterSelectMelee8Scene when MODE +0x68 is 0x32, else CharacterSelectNormalScene; the hook `0x0217750C` is the Smash sequence's own state 1 (vtable entry `0x10020E0C` = `0x02177468`) | high |
+| a panel object | class vtable `0x100AE6A8` (at the panel's +0x14), ctor `0x028BAF80` (size 0x74): +0x18 its slot, +0x48 / +0x4C / +0x50 its layout panes (`nothing_mc/ctr_mc`, `prg_mc`), +0x54 the type it shows (-1 at its making, `0x028BB0CC`) | high |
+| its refresh | vtable +0x24 = `0x028BBDE0`: the slot's D record (`0x028B91F8` -> `0x028CA114`), +0x1E (`0x028BBE10`) against +0x54, five handlers run with (type, changed), +0x54 set (`0x028BBF08`) | high |
+| who calls it | the scene's running state `0x030AD118` (vtable +0xFC) = `0x02053988` for the select scenes: each panel in the scene's lists (+0x340 / +0x344, +0x180 / +0x184) | high (per update: medium) |
+| the type button | vtable +0x8C = `0x028BB95C` (callers through `[panel+0x14]+0x8C`: `0x028A39EC`, `0x028A6480`, `0x028A8924`, `0x028B8A08`): amiibo -> none; none -> human when a player object with a controller is on the panel (`0x0289E68C`), else CPU; CPU -> none | high |
+| the game's CPU fields | SEL +0 = `[0x103393F0]` (0), SEL +1 = `[0x103393EC]` (3), MODE +0xDDC + slot x 4 (`0x02FFC950`) = `[0x103393F4]` (150); with no pick `0x028BB88C`: SEL +0x40 = -1, SEL +3 = 0xFF, SEL +0x38 = -1, a pick (random when `[0x103393F8]`); then `0x0290ADA4` | high |
+| D's write and listener | `0x0290ADA4` offline: the whole D copied, the slot's SEL set, each non-none slot's costume made unique (`0x0290A05C`), then `0x02868FB4` (copy back; `0x02868AE4`: D's listener at +0x6B8, vtable +0x1C, event 2) | high |
+| a controller's join | `0x0289EF8C` (offline): the first panel, in order, whose D type isn't 3 (amiibo) and that has no player on it, through `0x0289EC94` (its reserved pad +0x150[i] -1 or this pad; SEL +6 = 2, SEL +3 the slot) | medium |
+| the select's start | `0x0204FD7C` (the select scenes' set-up): `0x02867FD0`, `0x02868B4C`, `0x0290B744` (a slot whose pick is the "random" id gets SEL +7 = 0xFF), `0x0286827C` (each picked slot's colours / names refreshed; types kept) | medium |
+
+So a CPU in D needs no call into the select: its panels redraw from D +0x1E on their own. 0156 writes the placeholder with the CPU
+path's fields in the Smash sequence's select in any menu mode, and a watch logs what the select does with it afterwards (and puts it
+back once if the select's start clears it within about 5 s) (`cemu/README.md`, "0156").
+
+### 1.10 The online select scenes offline (the shortcut)
+
+The question (2026-12-10): the Online menu needs a login offline ("Connect to Nintendo Network?", then Error Code 102-1021, see
+`docs/with-friends-piggyback.md` 4.1). Can our Smash flow open one of the online character selects directly, skipping the Online
+menu and its login, so that each PC shows only its own player the way the game's online selects do? Code reading only, no game run.
+Every code and data word quoted here was compared between `cross_f_v288.rpx` and `be400445_got_hit.rpx` (about 11,000 words over
+the functions, vtables, scene table entries and strings below): **all identical**. Confidence: [high] read in the code, [medium]
+inferred from the code's structure, [low] a guess that needs the game.
+
+**Verdict.**
+
+| option | what | feasible | size | risk |
+|---|---|---|---|---|
+| A | open **CharacterSelect1on1Scene** (or CharacterSelectInternetScene) from MeleeLocal's state 1 instead of the Normal select | **yes**, as a select that runs offline and hands back to our flow; **our stage select and draw still follow** (the stage select is MeleeLocal's state 2, not the scene's) | probe: half a day; usable select with our hooks: 3-6 days; the remote player drawn as the online "remote" panel (Mii plate, name, Choosing / Ready): +1-2 weeks | medium; high for the remote panel |
+| B | open **CharacterSelectFriendScene** | **no** (not without the With Friends route) | weeks (it is piggyback W3/W4) | high |
+| C(a) | the online look with the local scene's logic, by pointing the Normal scene at the online scene's layout files | moot: **both scenes load the same layout files**; the differences are code | - | - |
+| C(b) | the online scene's own code with its online reads faked | = A with the stub list below | as A | as A |
+| C(c) | the Normal scene cut to one local panel and two places | yes, but it rebuilds what the 1on1 scene already is | 1-3 days | medium |
+
+The short answer: **the select scenes themselves have no login, no lib::net task, no NEX / Pia call and no nn_act / nn_fp read.**
+The login gate lives before them, in the Online menu flow. The 1on1 and Internet scenes are the Normal scene's base class with
+different numbers (panel count, layout type) and three online touches, all inert offline: a net-error watchdog flag, a "which slot
+is mine" test against NETROOM's station tables, and the D getter's online branch. So the shortcut can open them. What it can't
+get for free is the online **remote player panel** (the blue P2 plate with the Mii, the name, "Choosing fighter..." and "Ready!").
+That panel exists in the shared panel code, but it is driven by NETROOM's station tables and records. Feeding it from our link is
+the costly part.
+
+#### The scenes and how they differ [high]
+
+All the selects are built by name. The scene table entry (`0x100CBD64`) is a one-word "factory" that returns a creator object; the
+creator's vtable holds `create`. MeleeLocal's state 1 entry asks `0x02176FAC` for the name ("CharacterSelectNormalScene", or
+"CharacterSelectMelee8Scene" when MODE +0x68 is 0x32), and pushes it with `0x033BA034(manager, name)` at `0x02177560` after handing
+the scene its parameter block (`0x030CB3A8(r30, MeleeLocal +0xE8)` at `0x02177534`). The With Friends / With Anyone sequences push
+their select the same way (`0x021797C8` / `0x021799EC`, name from `+0xB8`), with the name chosen by MODE +0x68 in `0x02178B80`:
+1 or 0x33 Normal; 0x17 / 0x18 Friend; 0x19 - 0x1B, 0x1D - 0x1F Internet; **0x1C 1on1** (For Glory 1-on-1); 0x36 Community.
+
+| scene | name string | factory / create | ctor, size | vtable (+0x54) | own code |
+|---|---|---|---|---|---|
+| CharacterSelectNormalScene | `0x10020C8C` | `0x02A6D5FC` / `0x02A6D57C` | `0x0204681C`, 0x3C8 | `0x100088B8` | `0x02046744` - `0x02046B30` |
+| CharacterSelectInternetScene | `0x10020F34` | `0x02A6DD8C` / `0x02A6DD0C` | `0x02040A28`, 0x3CC | `0x10007D60` | `0x020409E0` - `0x02040EB0` |
+| CharacterSelect1on1Scene | `0x10020F54` | `0x02A6DE3C` / `0x02A6DDBC` | `0x02034A78`, 0x3CC | `0x100053E4` | `0x02034A30` - `0x02034C70` |
+| CharacterSelectFriendScene | `0x10020F18` | `0x02A6DCDC` / `0x02A6DC5C` | `0x0203F4B8`, 0x3D4 | `0x10007350` | `0x0203F404` - `0x0203FA20` |
+
+All four call the same base ctor `0x02047594` and share every vtable slot but about 20 (ctor / dtor, the init at +0x2C, the start
+at +0xEC, the per-frame at +0xDC, the exit at +0xE4, and empty hooks). Their own code is tiny (Internet 0x4D0 bytes, 1on1 0x240).
+
+| | Normal | Internet | 1on1 | Friend |
+|---|---|---|---|---|
+| local panels (+0x154) | 4 (ctor) | by MODE +0x68 in its init `0x02040AE4`: 1 (0x19, 0x1A, 0x1C - 0x1E, 0x36, 0x37), 2 (0x1B, 0x1F), else 4 | **1** (ctor) | `0x0203F44C`: 2 if MODE +0x68 = 0x18, 1 if 0x17, **else 0** |
+| player places (+0x158) | 4 | 4 (2 for 0x1C) | **2** (ctor) | 4 |
+| layout type (place count) | `0x0204959C` "type_1" (4) | "type_1" (4) | **`0x0204964C` "type_3" (2 places)** | "type_1" (4) |
+| title-bar set-up | `0x02047658`, `0x020479C4`, `0x02048054`, `0x02048A78` | `0x0204772C` (only when MODE +0x68 is in its table `0x10007D30`), `0x02047C54`, `0x02048330` | `0x0204772C(1)`, `0x02047C54`, `0x02048330`, `0x020499B0` | `0x02047800`, `0x02047D18`, `0x02048B3C`, `0x0204856C` |
+| title text (+0x3C4) | 0x370003 / 0x37000D / table | from `0x10007D30` by mode, else none | 0x37003F | 0x370021 / table |
+| "Start in N" countdown | no | yes | yes | no |
+| net watchdog flag (`0x02ABA960`) | no | yes (`0x02040D20` / `0x02040D58`) | yes (`0x02034B9C`) | yes (`0x0203F6F8`) |
+| per-frame extra | - | Mii icon loop over the places (`0x02040D70` -> `0x028BB65C`) | none (plain `0x020532A4`) | Mii loop, voice chat (`0x029C54D0`), station icons |
+
+So **the place count is the layout type the start method picks**: `0x0204907C(scene, n, n, ...)` after `0x0204947C(scene, "type_N")`
+(`0x0204959C` type_1 = 4, `0x020495F4` / `0x020496A4` type_2 = 1, `0x0204964C` type_3 = 2, type_4 = 3; `0x02049754` picks by +0x158).
+The 1on1 scene doesn't read anything to choose it: its ctor stores +0x154 = 1 and +0x158 = 2 (`0x02034AE0`, `0x02034B00`) and its
+start calls type_3 (`0x02034B84`). The Internet scene picks by MODE +0x68 (`0x02040B60` - `0x02040BDC`, `0x02040C94` - `0x02040D2C`),
+which in our Smash flow is 0x31: no table match, so 4 local panels, 4 places, no title text. **For our 2-player netplay the 1on1 scene
+is the closest fit and the one to try first** (the user's For Glory 1-on-1 screenshots are this scene).
+
+**The layout files are the same in all of them [high].** The base ctor loads `ui/lumen/chara` (`0x020475C4`), the shared init
+`0x0204FD7C` loads `ui/lumen/chara_base` (or `chara_base_8`), `com_bg02` and `chara_ready` (`0x0204FEBC` - `0x0204FF34`), and the
+countdown object `com_limit` (`0x0299BC0C`, made when scene +0x360 is set: Internet and 1on1 ctors). No Xtal script is named for any
+select (the executable's `ui/script/app/...xtal` list has none). Only the Friend scene adds a `voicechat` layout (`0x0203F5AC`). So
+option C(a) has nothing to redirect: the online look is the same files driven by different code.
+
+#### Q1: what the scenes read that is online [high unless marked]
+
+Found by walking every call from each scene's own methods and its shared vtable methods (six levels, about 4,000 functions) and
+listing each read of NETROOM `[0x102F711C]`, NetSystem `[0x104292E8]`, the net session `[0x104292F0]`, the popups `[0x102F707C]`, and
+each call into lib::net `0x03384000-0x033B0000`, the game Pia wrapper, NEX / Pia, or NETROOM code `0x029D8000-0x029F6000`; then
+diffed against the Normal scene's walk. Everything below except the first three rows is shared with the Normal scene, which runs
+offline every day, so it is safe by construction when the same flags are off.
+
+| read | where | what offline |
+|---|---|---|
+| MODE +0x68 (the menu mode) | Internet init `0x02040AE4` (`0x02FFB474`), start `0x02040C50`; Friend `0x0203F44C`, `0x0203F730` | a plain read. Internet: 4 / 4 and no title. Friend: **0 local panels** unless 0x17 / 0x18 |
+| net watchdog: `0x02ABA960` sets scene +0x80 | Internet `0x02040D20` / `0x02040D58`, 1on1 `0x02034B9C`, Friend `0x0203F6F8` | the shared update `0x02ABAED0` then, each frame, reads the **net error manager `[0x103408F4]`** (+8 error count `0x029ED138`, +4 / +0xC / +0x18 the error) and shows popup 3 with the error when the count passes scene +0x60. The manager is created at boot right after NETROOM (`0x029ECCEC` from `0x023A784C`), and nothing posts an error offline, so nothing happens [medium-high]. It also calls popup 3's vt +0x1C / +0x24 each frame by +0x80 (`0x02ABAF88` - `0x02ABAFE4`) [low: what popup 3 draws] |
+| "is this slot mine": `0x029095EC(slot)` = NETROOM +0x49 (the local station) == R +0xE867 + slot (the slot's station) | the per-place Mii loader `0x028BB65C` -> `0x028BB4E4` (Internet `0x02040DB8`, Friend `0x0203F880`), the plate's state handler `0x028BC518` (below) | **not gated by the online byte.** The slot map is reset to 0xFF (`0x029E297C`); with the local station 0xFF too, every slot reads as "mine", so no place takes the remote look [medium: the local station's idle value isn't read] |
+| the D getter `0x02868080` | Internet `0x02040CD0`, Friend `0x0203F794`, and the shared code | offline (`0x029094DC` = 0) returns MENUSAVE's D |
+| the local slot / chooser `0x029094E8(0)` | 1on1 `0x02034B58` (result unused), Internet / Friend via `0x0290E3E4` | 0 offline |
+| the slot write `0x0290ADA4` | every join / pick (shared) | offline writes D through `0x02868FB4`; online it sends (`0x029E813C`) |
+| the confirm `0x02051D90` -> `0x02868124` -> result 2 | shared | `0x02868124` checks NETROOM +0x1379C only when online; offline it commits D |
+| the back path `0x020514C8` (when +0x1F6): NETROOM `0x029EB7FC`, waits `0x029EE270` == 1, result 1 (`0x02051650`) | shared | already the Normal scene's path |
+| the tournament / DataStore / NEX paths (`0x02051738` -> `0x02A19840`; `0x02869680` -> `0x02A1A494` -> NEX `0x03A6C4xx`) | shared update `0x020532A4` | gated by scene +0x394 (Tourney, "MmenPopup_Compe_15") or the back path: not reached |
+| Friend only: voice chat `0x029C5F90` (+0x3CC), `0x029C54D0` per frame; station icons `0x028ADD74` -> `0x0290967C` | Friend init / update | reads NETROOM station records (`0x02A5D43C` -> `0x029E4C38`) and, when a station passes `0x02A1DAE8`, lib::net `[0x10340A10]` (`0x033AFCD0`, set in the NetSystem code `0x0339BF60`) with **no null check** (`0x02A1DBB0`) [medium] |
+
+Not found in any select scene's call graph: the Login request (`0x0338B9C0`, `0x0338B8B4`, NETROOM's `0x029ED408`), InetStart,
+matching / search / referee requests, NetSystem +0x108 / +0xF0 / +0xF4, the session object, nn_act / nn_fp imports, the game Pia
+wrapper. The only lib::net calls reached are constructors run by the menu getters (`0x03384DFC` from MODE / SETTINGS / PLAYERINFO's
+first use, which local play already runs).
+
+#### Q2: where the login gate is [medium-high]
+
+Not in the select scenes (above), and **not in the net sequences either**: the sequence base shared by With Friends and With
+Anyone (`0x021778D0` - `0x02179B80`) calls NETROOM's room functions (`0x029EB78C` join / create, `0x029EF2A8` all-ready, the online byte
+`0x029EDF70` at enter / exit) and popups, but no login request. The Login task is requested through NETROOM's `0x029ED408`
+(-> `0x0338B9C0` at `0x029ED518`), whose callers are a menu scene's state function `0x022BDCB4` (reached through a pointer, in the
+`0x022BC000` - `0x022BE200` class whose vtable is at `0x1003E3C4`) and the app-level update `0x029ED988` (from `0x023A7D98`), plus
+`0x02A0D22C` (-> `0x0338B8B4`). So the connect / login is done when the Online menu is entered, before either sequence starts, which
+matches P1 (the error comes right after Online on the main menu) [medium-high; which menu class `0x022BDCB4` belongs to is not named].
+Skipping the Online menu skips it.
+
+#### Q3: opening the 1on1 / Internet scene from our Smash flow
+
+**The scene change [high].** One word: `0x02176FC0` `addi r31, r31, 0xc8c` (`3BFF0C8C`) in `0x02176FAC` becomes
+`addi r31, r31, 0xf54` (`3BFF0F54`, "CharacterSelect1on1Scene" at `0x10020F54`) or `0xf34` (`3BFF0F34`, the Internet scene at
+`0x10020F34`). The word is identical in both exes. `0x02176FAC` is used at state 1's entry (`0x02177538`) and at `0x021776B0` /
+`0x0217783C` (the same push from other paths), so all three follow. As a Cemu hook (code-word checked like ours) it can be gated on
+netplay mode and MODE +0x68 = 0x31, so the 8-Player select (0x32) and every other mode keep theirs.
+
+**What follows [medium-high].** MeleeLocal's state machine is unchanged. The scene ends with the same result codes through the same
+parameter block (MeleeLocal +0x8C, read by `0x030CB3C8` at `0x02176D0C`): 2 confirm (`0x02051D90`, after D is committed), 3 back
+(`0x02049DF0`), 1 after the back path's room wait (`0x02051650`), 7 from a join (`0x0204C188`). There is no rules button in the 1on1 /
+Internet title bar (no `btn_07`), so result 4 doesn't come. On 2, MeleeLocal calls **our set-up hook `0x02176C04`** (`0x02176D90`) and
+goes to state 2, **"StageSelectScene"** (preloaded at `0x021775A4`), then state 4's battle: nothing hands off to an online sequence. Our
+hooks at `0x0217750C` (0152's put-back, 0155's placeholder: it runs before the push at `0x02177534`), `0x02176C04`, `0x02176C60` and
+`0x03014E68` all stay on the path.
+
+**What the scene writes [high].** The same as the Normal select, because the pick and confirm code is shared: each join / pick goes
+through `0x0204C188` -> `0x0290ADA4` -> D (`0x1048BDCC`, the slot's SEL, through `0x02868FB4`); the pad entries in MODE +0xB58; MODE
++0x68 is only read. Nothing writes PLAYERINFO before our `0x02176C04` builds it. Name tags: the same `0x0204C188` path (D slot +0x19 /
++0x5C). Neither scene writes NETROOM records offline (the online send `0x029E813C` is behind the online byte).
+
+**Minimal stubs (the C(b) list).**
+
+| item | default offline | needed? |
+|---|---|---|
+| the login, NetSystem, the session | not read | nothing |
+| the online byte `NETROOM +0x137B3` | 0 (MeleeLocal doesn't set it) | **keep 0**: every shared online branch (85 callers of `0x029094DC`) then takes the local path |
+| the net watchdog (+0x80) | inert (error count 0) | optional: nop `bl 0x2aba960` at `0x02034B9C` (1on1) to keep the scene out of it |
+| the countdown | 45 s: `0x02054410(scene, 0xA8C)` (2,700 frames; 1on1 `0x02034B48`, Internet `0x02040C14`) sets scene +0x210 / +0x214 and the on flag +0x218; the shared update ticks it (`0x02053314` - `0x02053400`, the number drawn into `title_group/remain_mc` through `0x0309A6A4`), local, no net read; at 0 `0x02051CD0` forces the remaining picks | decide: keep it (the online look; it then needs the same value on both PCs, e.g. reset when the link sees both in the select), or nop the call to have no timer (the `remain_mc` box is shown by `0x02049A60` regardless) |
+| MODE +0x68 | 0x31 | keep: the 1on1 scene doesn't read it; the Internet scene then uses 4 / 4 (why 1on1 is preferred) |
+| the second place | built from D slot 1 like the Normal select (`0x0204D0FC`) | our 0155 placeholder (a CPU in D) would show as a CPU place [medium]; the remote look needs the next part |
+| one local panel | +0x154 = 1 | whether the local player is always slot 0 when joining with one panel, and whether "READY TO FIGHT" needs a second entrant, need the game [low] |
+
+#### The remote player's panel (the look the user is after)
+
+What the screenshots show (For Glory 1-on-1): the remote place is blue, with a Mii icon and the Mii name, "Choosing fighter..." over a
+pink progress bar, then "Ready!", and the fighter hidden. In the code [medium]:
+
+- **The plate.** Each place has a name-plate object made by the layout-type set-up (`0x0204907C` -> `0x028B985C` -> `0x028BAF80`).
+  Its layout parts include `wifi_col_bg`, `wifi_name` (`0x028BB1CC`, `0x028BB2B4`), `prg_mc` / `prg_mc/progress` (the bar, at plate
+  +0x4C / +0x50, `0x028BB080` / `0x028BB0B0`), `wait_mc`, and the ready marks; +0x54 is its state (-1 at start), +0x73 its slot, +0x18
+  its index, +0x68 "Mii to load".
+- **The remote kind is not a player type in D.** When a plate's state becomes 2, `0x028BC518` plays **`in_wifi`** if
+  `0x029095EC(slot)` says the slot is **not** this PC's station, else the normal animation; leaving plays `out_wifi`. The wifi look
+  then loads the Mii: `res_chara_sel_mii_%d` / `chara_mii_rep_%02d`, `friend_mc`, and `0x028BB4E4` -> `0x0290BB6C`, which reads the
+  slot's station (`0x029EE94C`) and that station's record (`0x029EF350` -> R +0x2E00 record) for the Mii; with none it shows
+  `no_mii_icon`.
+- **The per-frame data** comes from the player manager's sync `0x0289FBD4` (from `0x020536B0`), which reads D and, behind the online
+  byte (`0x0289FD4C`, `0x0289FD80`, `0x0289FE54`, `0x0289FE74`), the room: `0x029095EC`, the host test `0x0290967C` (1 offline),
+  `0x02909640` (slot has a station). The remote's fighter, ready state and name come from the room's station records (piggyback 4.4:
+  4 records of 0x3A18 bytes at R + 4, ready mask +0x138), filled by Pia, not from D [medium].
+- **The bar ("Choosing fighter...")**: not traced to its source. It is the plate's `prg_mc/progress`; the plate's per-frame code
+  (`0x028BC840` - `0x028BC8E0`, `ctr_1` / `ctr_2` / `ctr_3` from plate +0x5C) and the station record are the candidates [low]. A
+  write watch on plate +0x50's frame during an online 1-on-1 settles it.
+- **The countdown** is local (above), not the room's.
+
+**Feeding it from our link [low-medium].** Cheapest route, without making the game "online": (1) a hook on `0x029095EC` that returns 0
+for the other player's slot while our select runs (one function, code-word checked; it has 19 callers, all panel / player code);
+(2) the plate then plays `in_wifi` and asks `0x0290BB6C` for a Mii: hook that to return 0 (shows `no_mii_icon`) or our own Mii data
+if the format is known; (3) the name, Choosing / Ready and the hidden fighter come from paths behind the online byte, so either the
+online byte is set while the select runs (then **every** online branch of the shared code runs: D's frozen copy, the slot write's
+send `0x029E813C`, the record readers, which need the NETROOM station records to exist: piggyback W3 / W4 territory), or each of the
+plate's state changes is driven by hand from our 'L' lobby state (needs the plate's state machine mapped first). Either way this is
+the +1-2 weeks, high-risk part. A middle step: the 1on1 scene with the other player as our 0155 CPU place and the remote's state in
+Cemu's notifications, as today.
+
+#### The stage: who picks it after each select [high unless marked]
+
+**The stage select belongs to the sequence, not to the select scene.** The select only ends with a result code; what comes next is
+the running sequence's choice:
+
+- **Our shortcut (MeleeLocal):** state 1's result 2 goes to state 2, "StageSelectScene", whatever select ran (the state machine reads
+  only the result, `0x02176D0C`). So **each side's stage pick, 0152's state-3 step and the draw at the `0x02177298` hook
+  (`bl 0x03014E28` in state 4's entry `0x0217721C`) all run unchanged**: we keep With Friends-style stage selection and supply nothing.
+- **With Anyone (For Fun / For Glory):** the sequence base records a different next phase for these selects: `0x02178B80` stores
+  +0x90 = 1 for Normal / Friend and **0xB for Internet / 1on1 / Community** (`0x02178C3C` / `0x02178C58`), and the phase after the
+  select comes from +0x90 (`0x02179B40` / `0x02179B58`), so their flow doesn't go through the stage-select phase [medium: phase 0xB's
+  body not read]. Its stage comes from the room (the host's pick or draw replicated through NETROOM, as the With Friends set-up does
+  on the host with `0x0290D594`) [low]. None of that runs in our shortcut.
+- **With Friends:** keeps its stage select (phase 5: "StageSelectScene" at `0x02179A4C`, or "StageSelectCommunityScene" at `0x02179A2C`
+  when `0x02FFCEF0` says MODE +0x68 is 0x36 / 0x38), each player picking on their own screen.
+
+So the shortcut gives the online select's look with **our** stage flow; the For Fun / For Glory "no stage pick" is a property of their
+sequence that we don't run.
+
+#### Q4: the Friend scene
+
+Effectively part of the With Friends route [medium-high]: its local panel count is **0 unless MODE +0x68 is 0x17 / 0x18**
+(`0x0203F44C`), and setting MODE +0x68 to a With Friends value would change what our Smash sequence builds (`0x02176B60` /
+`0x02176BB4` map only 0x31 / 0x32 to battle modes 5 / 6). It also builds the voice chat controller over the room's station records,
+touches lib::net `[0x10340A10]` without a null check once a station passes, and loads popups 1 and 2 by mode (`0x0203F754` - `0x0203F76C`).
+It shows the same plates as the 1on1 scene and nothing the 1on1 scene lacks for 2 players. Not worth it.
+
+#### The online results screen (For Glory's two cards, "Left: N")
+
+It is **the same MeleeViewResultScene** (`0x021803EC`) with another layout kind [high]. Its set-up chooses the kind at scene +0x170
+from **SETTINGS +0 (the battle type)** read at `0x02180D90` (`+7` for a replay, `0x02FFA5B0`): types 0x16 - 0x1F and 0x28 - 0x2A give
+kind 3, whose layout is **`wifi` / `wifi_stock` / `wifi_coin`** (`0x02182854` - `0x02182884`, by +0x171 the rule); 0x13 gives kind 2;
+the sub-kind +0x14C (0, 2, 9, 0xA, 0xB, 0xC, 0xD) also comes from the type. Offline our battles are type 0 (Smash), so kind 0/1
+(`melee` / `melee_stock`). Its own online reads: `0x02184DAC` and `0x02186914` call NETROOM (`0x029EB79C` / `0x029EB7A8`, and
+`0x029EB730(r, -1003, 2)`, a room error) only when `0x02FFA61C` says the battle is a net type; Mii icons through `0x029EE94C`
+(`0x02186238`).
+
+Using it offline: SETTINGS +0 can't be made a net type for our battles (it turns on the lockstep input mode at `0x02FF2990`, and the
+results' own check would then post a room error). A results-only hook in the kind switch (`0x02180D88` - `0x02180F68`: force +0x170 = 3
+and a sub-kind) would pick the wifi layout while SETTINGS stays local [medium]. What the "Left: N" countdown reads and does at 0, and
+whether the wifi kind still waits for each panel's A press (1.6) or only times out, were not traced [low]. If it moves on by its own
+timer, it fits the "each player confirms only for himself" rule with no Rres write. Probe: the same one-word style as below, at the kind
+switch.
+
+#### The cheapest probe
+
+A logging build is not needed for the first look. **P-1on1** (one PC, offline, any build with 0152's hook site intact): replace the
+word at `0x02176FC0` (`3BFF0C8C` -> `3BFF0F54`) through a Cemu graphic-pack patch or a code-word-checked hook, then Smash -> the
+select. Check: the 1on1 select comes up with two places and the countdown; one controller joins as P1; what P2 shows (none, or
+0155's CPU placeholder); whether "READY TO FIGHT" appears; whether a popup ever appears (the watchdog); that confirm reaches the stage
+select and a normal battle; what happens at the countdown's 0. A second run with `3BFF0F34` (the Internet scene: 4 places, no title).
+The logging version, if the first look passes: log the result code at `0x02176D10`, every `0x02A5E100` (popup) call, `[0x103408F4]`
++8, scene +0x154 / +0x158 / +0x80, and each `0x029095EC` return. Then P-remote: the same with `0x029095EC` returning 0 for slot 1, to
+see the `in_wifi` plate offline.
+
+Not covered: the 3DS / Community / Tournament selects; the Xtal-less menu class that issues the login (`0x022BDCB4`); the plate's
+full state machine and its bar.
 
 ## 2. The Cemu side
 
