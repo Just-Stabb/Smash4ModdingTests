@@ -3076,6 +3076,11 @@ zip sha1 1224be7ada8bdec774c6dd6ab1c74e81777d9be5; the friend kit alone (F2, F3 
 `cemu-smash4-friend-kit-windows-x64`, zip sha1 85a2233d9755736333b0b78df2e343439e14b532, sha256
 d93cba83e65224832e6f3c7e7eb360517a3d1ca0ec67a8155bcf07bce6724e70; `patches-applied.txt` up to `0162-smash4-net-iroh.patch`.
 
+**The one-PC dry run (2026-12-10):** the user ran F4_host.bat and F4_join.bat (two Cemu folders, one PC) from the 0162 kit
+(`cemu-smash4-0162-friend-kit-F4.zip`, zip sha1 85a2233d9755736333b0b78df2e343439e14b532): "The dry run worked" (the room windows, the
+code pasted, the connection and the match; no logs sent). Still for the two-PC run with the tester: hole-punching between two homes,
+a full match on the relay, Smashville across time zones (0161), the guest's select after the results (0161).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
