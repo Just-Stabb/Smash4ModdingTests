@@ -6320,6 +6320,19 @@ MeleeLocal builds the rules from what the menu holds, `docs/room-design.md` 1.10
 smoothly; whether the game-set byte clears in Sudden Death (the WARNING says if not); whether a simultaneous last KO goes to Sudden
 Death (any route goes through the hooked enter).
 
+Built with MSVC on Actions (0157 + 0158, the Online button and Sudden Death): run 48498019855 (started by the push of commit
+7911a8a; every step passed), artifacts 16378932349 (`cemu-smash4-windows-x64`, sha256
+`8af0a40efe4b4769c61a885424057d1874c801389e26188d6deee31ddcf170e4`, sha1 of the zip `4483ebdfa9fda15be75b484ce89c8e362d511269`) and
+16379242161 (`cemu-smash4-friend-kit-windows-x64`, sha256 `14bd303f3b4d1ac4ef90332e2a60bafd7624d210a852c749947ca72a770aad01`, sha1 of
+the zip `80a56e86bfbefdc5d996e79e0e00665e52bb4086`). Checked: `patches-applied.txt` ends with `0158-smash4-net-sudden-death.patch` (58
+patches), `built-from-commit.txt` says 7911a8a; the friend kit's F2 and F3 bats the same as the repo's; its Cemu.exe (sha1
+`4c89a21befb3109e94e2b94d74a99ee1bab66866`) the same bytes as the main zip's and carries `CEMU_SMASH4_NET_ENTRY`,
+`CEMU_SMASH4_NET_SUDDEN_DEATH`, `CEMU_SMASH4_NET_SD_FROM` and `CharacterSelect1on1Scene`. Checked on a fresh tree (29f2f1f + 0101 -
+0158): the store test (incl. TestOnline0157, TestSuddenDeath0158) and the net mapping test pass; the site checks 0 of 738 differ on cross_f
+v288 and on be400445; the bats' bracket check 0 ERROR. 0157 / 0158's addresses read by hand in both exes (0x0218ABDC `li r4,9`,
+0x0218AD7C `li r4,3`, 0x02176FC0, 0x02C87D30 `li r9,3`, 0x0290CDFC, 0x02867ACC, 0x02FB8C30 with its only references 0x1014B38C /
+0x1014B9AC and its call to 0x02FB8604 at 0x02FB8C44, 0x02E4FC4C / 0x02E4FC8C, 0x02FF86BC, 0x02177B44 -> 0x02867DCC).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0158), fix conflicts,

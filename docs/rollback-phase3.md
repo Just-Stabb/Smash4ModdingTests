@@ -2908,6 +2908,12 @@ with a `portable` folder for the guest):
 the Normal select, still the netplay flow); or `internet`. Sudden Death desyncs or hangs -> `CEMU_SMASH4_NET_SUDDEN_DEATH=off` (each PC
 plays it alone, as before), or `CEMU_SMASH4_NET_SD_FROM=0` / a larger value. The F2 bats are run 97's flow.
 
+**The build** (0157 + 0158): Actions run 48498019855 from 7911a8a (started by the push), artifact 16378932349
+`cemu-smash4-windows-x64`, zip sha1 4483ebdfa9fda15be75b484ce89c8e362d511269; the friend kit alone: artifact 16379242161
+`cemu-smash4-friend-kit-windows-x64`, zip sha1 80a56e86bfbefdc5d996e79e0e00665e52bb4086, sha256
+14bd303f3b4d1ac4ef90332e2a60bafd7624d210a852c749947ca72a770aad01 (sent as `cemu-smash4-0158-friend-kit-F3.zip`, with the F2 and F3 bats);
+`patches-applied.txt` up to `0158-smash4-net-sudden-death.patch`.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
