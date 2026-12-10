@@ -3081,6 +3081,55 @@ d93cba83e65224832e6f3c7e7eb360517a3d1ca0ec67a8155bcf07bce6724e70; `patches-appli
 code pasted, the connection and the match; no logs sent). Still for the two-PC run with the tester: hole-punching between two homes,
 a full match on the relay, Smashville across time zones (0161), the guest's select after the results (0161).
 
+## The host sets the rules on the Online path (0163)
+
+The user, after run 98: "the new online screen doesn't allow for the host switching the ruleset, but uses the default for the smash
+mode". Patch 0163 (`cemu/README.md`, "0163").
+
+**The choice.** Two ways were weighed: (A) a rules entry in the Online flow, (B) the host's saved Smash rules shown on the Online
+select (set in Smash first). The game makes (A) cheap and exact: the Smash select (CharacterSelectNormalScene) and the 1on1 / Internet
+selects build the same title-bar part, `title_group/btn_03`, the Smash one with the pressable rule button (0x020479C4, its action
+0x02049DF0: the select's result 3, MeleeLocalSequenceScene's state 6, RuleSequenceScene with the parameter 1, then back to state 1:
+the select) and the others display-only (0x02047C54, called at 0x02034B70 / 0x02040CFC / 0x02040D34). So the host's Online select now
+calls the Smash one's builder: the game's own Rules button and the game's own rules screen (every rule it has: Time / Stock, stocks,
+time, items and their frequency, handicap, damage ratio, stage choice ...), back to the select with the picks kept. No new screen,
+no exe change: four HLE hooks, 36 code words checked in both exes. (B) stays as the fallback (`CEMU_SMASH4_NET_RULES=off`, and what a
+game with other words gets, said on screen). The guest's select keeps the display-only bar and its Rules action does nothing on the
+Online path: the guest can't change the rules; it sees them on screen and its match takes the host's SETTINGS (0159, unchanged: the
+descriptor's rules check still passes). `CEMU_SMASH4_NET_ITEMS=auto` is now the host's rules on the Online path too (0159 had items
+off there only because the select had no item setting); `off` still forces none.
+
+**The room-design correction:** the select's results are 1 back, 2 confirm, 3 rules, 4 / 5 CharaMake, 7 a join, and state 6 of
+MeleeLocalSequenceScene is RuleSequenceScene (`docs/room-design.md` had them one off).
+
+### Run 101: the host's Rules button
+
+The bats are unchanged (F3 or F4; `CEMU_SMASH4_NET_RULES=button` is the default). Two PCs as before.
+1. Both: the bats, then Online. **The host's select has a Rules button in its top bar** (where the Smash select has it); the guest's
+   bar shows the rules without the button. The guest sees `Netplay: the host's rules for the match: ...` (the host's saved rules).
+2. The host presses its Rules button (the guest's PC shows "the host is setting the match's rules"); in the rules screen it picks
+   **Time, 2 minutes, items on**, then goes back (B). Both: the host sees `the match's rules (the guest plays them): Time: 2 minutes;
+   items on (frequency N)`, the guest `the host's rules for the match: Time: 2 minutes; items on (frequency N)`.
+3. Pick, stage, match. Both show `this match's rules ...: Time: 2 minutes; items on ...` at the start; the match is 2 minutes with
+   items on both PCs, no desync, no refusal.
+4. Back to the select; the host's Rules again: **Stock, 3 stocks, items off**; another match: 3 stocks, no items on both.
+5. The guest presses where the Rules button would be: nothing happens (or "the host sets the match's rules").
+6. Optional: `set CEMU_SMASH4_NET_RULES=first` in the host's bat: the rules screen opens by itself half a second into the first select
+   after each Online press.
+
+**What to look for in the logs:** at start `[net] 0163: CEMU_SMASH4_NET_RULES=button: the host's Online select has the Smash select's
+Rules button ...; 36 code words checked` on both; the host's `[net] 0163: the 1on1 select's title bar (0x02034b70, ...): the Rules
+button (0x020479C4 ...)`, the guest's `the game's (display only: the host sets the rules)`; the host's `[net] 0163: the host's Rules
+button (0x02049DF0 from 0x...): ...` and `[net] 0163: back in the select from the rules screen ...: the rules now ...`; the 'R' lines
+on both (`this side's rules sent to the guest ('R' N, ...)` / `the host's rules ('R' N): ...`); at each set-up `[net] 0163: this
+match's rules (the host's, SETTINGS +0x08 / +0x60 / +0x64 / +0x6C): ...` and 0159's SETTINGS line (`every other byte the same as the
+host's already` or the bytes taken); the first frame's rules check passing.
+
+**If it misbehaves:** no Rules button on the host -> the host's `0163:` install line (`NO Rules button ... (why)`) and the select's
+title-bar line; the button there but the screen doesn't open, or it doesn't come back to the select -> both probe logs from the
+press (`0163:`, `0157: the select's name`, `0155`'s lobby lines) and a clip; `CEMU_SMASH4_NET_RULES=off` on the host brings back 0157's
+select (set the rules in Smash -> Rules before Online). A match refused for the rules -> both logs' `0159` / `0163` rules lines.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

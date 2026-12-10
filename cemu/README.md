@@ -6367,7 +6367,8 @@ differed; the host had one extra draw) were explained by the swap-hosts run r98e
   `[net] 0148: SETTINGS (0x10470d30): ...; 0159: N other bytes made the host's (the seed +0xA8 kept): +0x6c 02 -> 00 (the item
   frequency), ...; the rules hash now X (the host's X)`. **Items**: `CEMU_SMASH4_NET_ITEMS=auto` (the default: **off on the Online
   button's path**, as its select shows; the host's Smash rules' on the Smash button's path, whose rules screen sets them) / `host`
-  (the host's Smash rules' items on both PCs, shown on screen at the set-up: "items are ON in this match") / `off`. The host sets +0x6C
+  (the host's Smash rules' items on both PCs, shown on screen at the set-up: "items are ON in this match") / `off`. (0163: `auto` is
+  the host's rules on the Online path too, now that its select has the Rules button; the set-up shows the match's rules instead.) The host sets +0x6C
   before it sends the set-up (`[net] 0159: the items off for the netplay match (...): SETTINGS +0x6C 2 -> 0` or `the item frequency
   ... N`). **The check**: the descriptor (the first frame's barrier) carries `rules=<hash of +0x00 - +0xB3, the seed as 0>,items=N`
   and `~rules.rest=`: a difference refuses the match, named ("the match's rules differ between the two games (the items are on
@@ -6634,8 +6635,78 @@ says 2a6dc07; the friend kit's F2, F3 and F4 bats the same as the repo's, `THIRD
 its Cemu.exe (sha1 `acb784cea2c423c8c8a08cb5bee9998a70227175`) the same bytes as the main zip's and carries `smash4_iroh 0.1.0 (iroh
 1.6.0)`, the room window's titles, the `0162: the room is open` line and the hello's `0101-0162`, not the build-without-iroh text.
 
+### 0163: the host sets the match's rules on the Online path (the Smash select's own Rules button in the 1on1 select)
+
+The user, after run 98: "the new online screen doesn't allow for the host switching the ruleset, but uses the default for the smash
+mode". The Online path (0157) runs the Smash button's set-up with CharacterSelect1on1Scene, whose title bar shows the rules but has no
+button: the host could only change them in Smash before pressing Online. Now **the host's Online select has the Rules button the
+Smash select has**, and it opens the game's own rules screen.
+
+- **What the game does** (both exes, cross_f v288 and be400445, the same words; `check_gameplay_sites.py`'s 0163 sites): the Smash
+  select's start builds the title bar's `title_group/btn_03` with **0x020479C4**: the pressable rule button 0x028ACF90 and its callback
+  **0x02049DF0** (0x02047A90 `lis r7, 0x205` / 0x02047A98 `addi r7, r7, -0x6210`). The 1on1 select's start (0x02034B30) builds the
+  same part with 0x02047C54 (**0x02034B70** `bl 0x2047c54`; the Internet select's **0x02040CFC** / **0x02040D34**): the display-only
+  subclass 0x028AD2EC (0x02047CD8), no callback. All the selects load the same layout and share the base class that drives the
+  buttons. 0x02049DF0 is the **Rules action** (not a back): 0x02049E04 `lwz r3, 0(r31)`, 0x02049E08 `li r4, 3`, 0x02049E0C
+  `bl 0x30cb500` (the select's result 3), 0x02049E14 `bl 0x204d778` (+0x150 = 5: the select ends). MeleeLocalSequenceScene's state 1
+  maps the result 3 to state 6 (0x02176D20 `cmplwi r12, 3`, 0x02176D28 `beq 0x2176eb8`, 0x02176EBC `li r4, 6`, 0x02176EC0 `b 0x2176da8`,
+  0x02176DA8 `bl 0x3400260`: the push); state 6's entry (0x021774D4 `b 0x217760c`) passes 1 (0x02177614 `bl 0x30cb3a8`) and pushes
+  **RuleSequenceScene** (0x02177630 `addi r4, r4, 0xd20`: the name at 0x10020D20); its update (0x02176CE4 `b 0x2176e64`) pops back
+  (0x02176E68 `bl 0x3400280`, 0x02176E70 `stw r12, 0xe8(r28)`) to state 1: the select again (0157's name hook names the 1on1 one). The
+  select's results: 1 back, 2 confirm, **3 rules**, 4 / 5 CharaMake, 7 a join (`docs/room-design.md` had them one off: corrected).
+- **The hooks** (HLE, no exe change): the three `bl 0x2047c54` sites go to **0x020479C4 on the host's Online path** (LR the site + 4)
+  and to 0x02047C54 everywhere else (0157's log hook still runs for them; the host's button logs 0157's select-start line too). The
+  rules screen is the game's: Time / Stock, the stocks, the time limit, items (frequency and switches), handicap, damage ratio, the
+  stage choice ...; what the host sets there is its Smash rules (saved as the game saves them) and the set-up's SETTINGS, which 0159
+  already gives the guest byte for byte (the descriptor's rules check unchanged). B returns to the select with the host's pick kept.
+  **0x02049DF0** (`mflr r0`) does nothing on the **guest's** Online path (it returns to its caller: no result, the select stays;
+  "Netplay: the host sets the match's rules (this PC plays them)"); the guest's bar is the game's display-only one anyway.
+- **Both players see the rules.** The host sends them ('R' on the match link: version, flags (in the rules screen / ITEMS=off), the
+  item frequency, D +0x458 - +0x46F, MODE's 0x1B rule bytes) at each select entry and when it opens the rules screen; the guest shows
+  them when they change: `Netplay: the host's rules for the match: Stock: 3 stocks, no time limit; items on (frequency 2)` (`(the
+  host is setting them now)` while it is). The host, back in its select: `the match's rules (the guest plays them): ...`. At the
+  set-up both show `this match's rules (yours, the host's): ...` / `this match's rules (the host's): ...` from SETTINGS (+0x08 type,
+  +0x60 frames, +0x64 stocks, +0x6C items). The host's lobby state (0155's 'L') has **3: "is setting the match's rules"** (joined or
+  not), shown on the guest; the guest's waits for the host's set-up don't count down while it is (`[net] 0163: the host is in its rules
+  screen (the host's set-up's wait paused)`; `waiting for the host: it is setting the match's rules`).
+- **Settings.** `CEMU_SMASH4_NET_RULES=button` (the default) / `first` (the rules screen also opens by itself once, 30 frames into the
+  host's first select after each Online press: 0x02049DF0 called with the select from the selects' update, hooked at **0x020532B0**
+  `mr r31, r3` in 0x020532A4) / `off` (0157's select: no button; the host's Smash rules as saved). A word not as read or the name not
+  at 0x10020D20: no button, the hooks not placed (`[net] 0163: NO Rules button on the Online select (...)`, on screen: set the rules in
+  Smash -> Rules before Online). **`CEMU_SMASH4_NET_ITEMS=auto`** (the default) is now **the host's rules on the Online path too**
+  (0159 had it off there because the 1on1 select showed no item setting; the Rules screen sets them now); `off` forces none (`host`
+  is the same as auto). The bats are unchanged (F3 / F4: the default `button`).
+- Logs: `[net] 0163: CEMU_SMASH4_NET_RULES=button: the host's Online select has the Smash select's Rules button ...; 36 code words
+  checked`, `[net] 0163: the 1on1 select's title bar (0x02034b70, scene 0x...): the Rules button (0x020479C4 ...)` (the guest's: `the
+  game's (display only: the host sets the rules)`), `[net] 0163: the host's Rules button (0x02049DF0 from 0x...): the select ends with
+  the result 3, MeleeLocal's state 6 (RuleSequenceScene ...); the rules now: ...`, `[net] 0163: back in the select from the rules
+  screen ...`, `[net] 0163: this side's rules sent to the guest ('R' N, ...)`, `[net] 0163: the host's rules ('R' N): ...; its D +0x458
+  ..., MODE +0x00 ... (this side's own Smash rules: ...)`, `[net] 0163: this match's rules (the host's, SETTINGS +0x08 / +0x60 / +0x64 /
+  +0x6C): ...`.
+- The hello's `patches=0101-0163`.
+
+Checked here (0163):
+- `rollback_store_test.cpp`, `TestRulesHost0163`: the rules in words (Stock / Time / Coin, the time limit, frames rounded up to
+  minutes, the items; 'R' made and read, another version or size not read); the settings (button by default, first, off / 0, on, a bad
+  value said); the host with ENTRY=online: the four hooks on the words as both exes have them (0x020532B0 only with `first`), the bar
+  on the Online path the Rules button (0157's select-start line logged), on the Smash button's path and with `off` the game's; the
+  select's entry sends 'R'; the Rules action: the displaced `mflr`, the lobby's 'L' 3 ("is setting the match's rules"), 'R' with the
+  in-screen flag; back in the select: shown, 'R' with the new rules; ITEMS=off's flag and frequency 0; `first`: the rules screen opened
+  once a press after 30 updates of the select its bar built (not another scene's), again after the next press; `off`, a changed word,
+  the name missing: no hooks, said; the guest: the display-only bar, the Rules action returns to its caller and says so, the host's
+  'R' shown on screen and logged, its wait paused while the host's 'L' says 3 (a 300 ms wait still answered at 800 ms) and counting again
+  after. `TestOnline0157` checks the 0163 hooks are placed with ENTRY=online and absent with smash, and the select's entry's 'R';
+  `TestRules0159`'s items: auto is the host's rules on the Online path.
+- `check_gameplay_sites.py`: the 36 sites above, the same in both exes (1067 sites, none differ). The fresh-tree check: 29f2f1f with
+  0101 - 0163 applied, `run_rollback_store_test.sh`, `run_net_mapping_test.sh`, `run_iroh_link_test.sh`, `tools/rollback/*_test.py`,
+  the bats' bracket check.
+
+Not confirmed here (needs the game): that the Normal select's builder draws and drives the button in the 1on1 / Internet select as
+in the Smash one (the same layout part, the same base class: read, not run), that the rules screen returns to the 1on1 select with
+both picks kept, and `first`'s call from the update.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0162), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0163), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

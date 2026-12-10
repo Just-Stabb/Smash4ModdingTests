@@ -122,17 +122,22 @@ The kit also has **`F3_host.bat`** and **`F3_join.bat`**. They are the F2 bats w
   used to stop at the timer, with nobody able to move). Its first second plays a little stiffer (no rollback yet), then as in the match.
 
 Both players use the **same** bats: F3 on one side and F2 on the other is refused (`CEMU_SMASH4_NET_ENTRY: here online, there smash`).
-The steps are those of sections 5 and 6 with **`F3_join.bat`** / **`F3_host.bat`**, and **Online** in place of Smash. The 1on1 select
-has no rules button (its bar at the top only shows them): **the host sets the rules first in Smash** (Smash, the rules, then back out to
-the main menu), then presses Online; the match uses those rules. (This is the first run of it: tell us if the match's rules aren't the
-ones you set.) The logs zip is **`F3H_logs.zip`** /
+The steps are those of sections 5 and 6 with **`F3_join.bat`** / **`F3_host.bat`**, and **Online** in place of Smash. **The host sets the
+rules in the Online select** (0163): its select has a **Rules button** in the top bar, as the Smash select has; press it, set the rules
+(Time or Stock, the stocks or the time, items and their frequency, handicap, damage ratio, stage choice ...) and go back (B): your pick
+is kept. The guest's select has no Rules button (its bar only shows the rules): the guest's screen shows "the host's rules for the
+match: ..." whenever the host changes them, and "the other player is setting the match's rules" while the host is in that screen (the
+guest's wait for the host's match doesn't run out meanwhile). Both PCs show "this match's rules ..." when the match is set up. The
+match always uses the host's rules. The logs zip is **`F3H_logs.zip`** /
 **`F3J_logs.zip`**.
 
-**Rules and items (0159).** The match always plays the **host's** rules on both PCs, byte for byte (the guest's own Smash rules don't
-matter). **Items are off** in matches started from Online (the 1on1 select shows no items), whatever either PC's Smash rules say. To
-play with items, both bats get `set CEMU_SMASH4_NET_ITEMS=host`: the host's Smash rules' items (frequency and switches) are then in
-play on both PCs, and both show "items are ON in this match" when it starts. (Run 98's desyncs were exactly this: one PC's Smash rules
-had items at Medium, the other's None.) The 1on1 select has **no countdown** any more ("Left: N" ran out and picked for you): take your
+**Rules and items (0159, 0163).** The match always plays the **host's** rules on both PCs, byte for byte (the guest's own Smash rules
+don't matter), items included: the item setting in the host's Rules screen (or its Smash rules) is the match's. To force no items
+whatever the host's rules say, both bats get `set CEMU_SMASH4_NET_ITEMS=off`. (Run 98's desyncs were each PC using its own item
+setting; the guest now always takes the host's.) If the host's select has no Rules button (`set CEMU_SMASH4_NET_RULES=off` in the
+host's bat, or a game this build doesn't know: it says so on screen), the host sets the rules in Smash -> Rules first, backs out to the
+main menu and presses Online. `set CEMU_SMASH4_NET_RULES=first` in the host's bat opens the rules screen by itself at the first select
+after each Online press. The 1on1 select has **no countdown** any more ("Left: N" ran out and picked for you): take your
 time (`CEMU_SMASH4_NET_CSS_COUNTDOWN=on` brings it back).
 
 **Smashville's clock (0161).** Smashville shows the time of day of the console's clock (morning, day, evening, night; K.K. Slider on
@@ -193,7 +198,11 @@ invite code is never written to the logs.
 | `A Smash-mode battle is played locally (netplay matches start from the Online button)` | F3: a match started from the Smash button: your own, local |
 | `the Online button can't be used for netplay with this game (see the log): use the Smash button` | F3: this game's exe isn't the one the build knows; Smash is the netplay one, as with F2 |
 | `refused: ... CEMU_SMASH4_NET_ENTRY: here online, there smash` (or the other way round) | one PC runs the F3 bats, the other the F2 bats: the same bats on both |
-| `items are ON in this match (the host's Smash rules: item frequency N)` | `CEMU_SMASH4_NET_ITEMS=host` (or the F2 bats, from the Smash button): items as the host's Smash rules set them, on both PCs |
+| `the host's rules for the match: Stock: 3 stocks, no time limit; items on (frequency 2)` | the guest: the rules the host set (Rules button in its select); the match uses them |
+| `the other player is setting the match's rules` / `waiting for the host: it is setting the match's rules` | the host is in its Rules screen: wait for it to come back to the select |
+| `this match's rules (yours, the host's): ...` / `this match's rules (the host's): ...` | the match is set up with the host's rules, on both PCs |
+| `the host sets the match's rules (this PC plays them)` | the guest pressed Rules: only the host sets them |
+| `the Online select has no Rules button with this game (see the log): ...` | set the rules in Smash -> Rules before pressing Online (send the logs) |
 | `refused: ... the match's rules differ between the two games (...)` | the two PCs built different rules (an older build on one side?): the same kit on both, start again; send the logs |
 | `DESYNC at battle frame ...` | the two games went apart: the logs show where |
 | `the GPU stopped` | the graphics froze; the build ended the match instead of hanging |

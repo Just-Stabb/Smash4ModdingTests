@@ -1,0 +1,653 @@
+Smash 4 rollback netplay, phase 3 stage 3: the host sets the match's rules on the Online path (0101 - 0163). The user, after run 98:
+"the new online screen doesn't allow for the host switching the ruleset, but uses the default for the smash mode".
+- The Online path's 1on1 select (and the Internet one) builds its title bar's btn_03 display only: 0x02034B70 (0x02040CFC / 0x02040D34)
+  "bl 0x2047c54", the display-only rule button 0x028AD2EC, no callback. The Smash select (CharacterSelectNormalScene) builds the same
+  part with 0x020479C4: the pressable rule button 0x028ACF90 with its callback 0x02049DF0 (0x02047A90 / 0x02047A98). 0x02049DF0 is the
+  Rules action (not a back): the select's result 3 (0x02049E08 / 0x02049E0C) and its end (0x0204D778); MeleeLocalSequenceScene's
+  state 1 pushes state 6 for it (0x02176D20 / 0x02176D28 -> 0x02176EBC, 0x02176DA8), state 6 pushes RuleSequenceScene with the
+  parameter 1 (0x021774D4 -> 0x02177614, 0x02177630: the name at 0x10020D20), and its update pops back to state 1, the select
+  (0x02176CE4 -> 0x02176E68 / 0x02176E70). Both exes (cross_f v288, be400445) have the same words.
+- Now the host's Online select gets the Smash select's Rules button: the three call sites are hooked and, on the host's Online path,
+  go to 0x020479C4 instead of 0x02047C54; the game's own rules screen opens (Time / Stock, stocks, time, items, handicap, damage ratio,
+  stage choice ...) and returns to the select. The guest keeps the display-only bar and 0x02049DF0 does nothing on its Online path
+  (shown: "the host sets the match's rules"). What the host sets is its Smash rules and its set-up's SETTINGS, which 0159 gives the guest
+  byte for byte (the descriptor's rules check unchanged).
+- The host sends its rules to the guest ('R': D +0x458 - +0x46F, MODE's 0x1B rule bytes, the item frequency) at each select entry and
+  when it opens the rules screen; the guest shows them ("the host's rules for the match: Stock: 3 stocks, no time limit; items on
+  (frequency 2)"); both sides show the match's rules at the set-up. The host's lobby state 'L' 3: "is setting the match's rules"; the
+  guest's waits for the host's set-up don't count down while it is.
+- CEMU_SMASH4_NET_RULES=button (the default) / first (the rules screen also opens by itself once at the host's first select after each
+  Online press: 0x02049DF0 called from the selects' update, hooked at 0x020532B0) / off (0157's select: the host's Smash rules as saved).
+  A word not as read or the scene name not there: no button, said so (set the rules in Smash before Online).
+- CEMU_SMASH4_NET_ITEMS=auto (the default) is now the host's rules on the Online path too (its Rules screen's item setting); off stays.
+- The hello's patches=0101-0163.
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 57bf170..257ceef 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -643,6 +643,51 @@ namespace Smash4Net
+ 		return "the items are " + word(a) + " here, " + word(b) + " there";
+ 	}
+ 
++	// 0163
++	std::string RulesText(uint32_t type, uint32_t minutes, uint32_t stocks, uint32_t items)
++	{
++		std::string r;
++		auto mins = [](uint32_t m) { return Fmt("%u minute%s", m, m == 1 ? "" : "s"); };
++		if (type == 1)
++			r = Fmt("Stock: %u stock%s, ", stocks, stocks == 1 ? "" : "s") + (minutes ? Fmt("%u-minute limit", minutes) : std::string("no time limit"));
++		else if (type == 0 || type == 2)
++			r = std::string(type == 0 ? "Time: " : "Coin: ") + (minutes ? mins(minutes) : std::string("no time limit"));
++		else
++			r = Fmt("rule type %u", type);
++		return r + (items ? Fmt("; items on (frequency %u)", items) : std::string("; items off"));
++	}
++
++	std::string RulesSettingsText(const uint8_t* st)
++	{
++		auto be32 = [&](uint32_t o) { return (uint32_t)st[o] << 24 | (uint32_t)st[o + 1] << 16 | (uint32_t)st[o + 2] << 8 | st[o + 3]; };
++		const uint32_t frames = be32(0x60);
++		return RulesText(be32(0x08), frames / 0xE10 + (frames % 0xE10 ? 1 : 0), be32(0x64), st[SETTINGS_ITEMS]);
++	}
++
++	std::string RulesDText(const uint8_t* d, uint32_t items)
++	{
++		const uint32_t type = d[3], value = d[0xB];  // D +0x45B; the word D +0x460's low byte
++		return type == 1 ? RulesText(1, d[0x10], value, items) : RulesText(type, value, 0, items);
++	}
++
++	std::vector<uint8_t> RulesMsgMake(uint8_t flags, uint8_t items, const uint8_t* d458, const uint8_t* mode)
++	{
++		std::vector<uint8_t> m(RULES_MSG_SIZE, 0);
++		m[0] = RULES_MSG_VERSION;
++		m[1] = flags;
++		m[2] = items;
++		memcpy(m.data() + RULES_MSG_D, d458, 0x18);
++		memcpy(m.data() + RULES_MSG_MODE, mode, 0x1B);
++		return m;
++	}
++
++	std::string RulesMsgText(const std::vector<uint8_t>& m)
++	{
++		if (m.size() != RULES_MSG_SIZE || m[0] != RULES_MSG_VERSION)
++			return "";
++		return RulesDText(m.data() + RULES_MSG_D, m[2]) + ((m[1] & RULES_MSG_IN_SCREEN) ? " (the host is setting them now)" : "");
++	}
++
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip)
+ 	{
+ 		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 01056e0..ce8b806 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -750,4 +750,24 @@ namespace Smash4Net
+ 	std::string SettingsRulesValue(const uint8_t* st);
+ 	// "the item frequency 2 here, 0 there" style words for two "rules" values ("" when the items agree)
+ 	std::string RulesWords(const std::string& here, const std::string& there);
++
++	// 0163 (the host sets the Online path's rules): the rules in words, for the screen and the logs. Read in both exes (the same words):
++	//  - SETTINGS (0x03013858's build from the rule object): +0x08 the rule type (0x0301391C stw r12, 8(r30) of rule +0: 0 Time, 1 Stock,
++	//    2 Coin: 0x03013B54's three cases), +0x60 the time in frames (minutes x 0xE10: Time / Coin 0x03013B8C / 0x03013BDC from rule +1,
++	//    Stock's limit 0x03013BB0 from rule +0xA, 0 none), +0x64 the stocks (Stock: 0x03013BBC from rule +2; else 0), +0x6C the item frequency
++	//  - the rule object from D +0x458 (0x0301347C): D +0x45B the rule type (0x03013530; 1 Stock), the word D +0x460's low byte (0x03013548:
++	//    rule +2 the stocks for Stock, else rule +1 the minutes), D +0x468 (0x03013554: rule +0xA, Stock's time limit in minutes; 0 none)
++	// "Stock: 3 stocks, 7-minute limit; items on (frequency 2)", "Time: 2 minutes; items off", "Stock: 2 stocks, no time limit; items off"
++	std::string RulesText(uint32_t type, uint32_t minutes, uint32_t stocks, uint32_t items);
++	std::string RulesSettingsText(const uint8_t* st);
++	// d: the 0x18 bytes at D +0x458; items: the item frequency the match gets (the host's MODE +0xE4, 0 with CEMU_SMASH4_NET_ITEMS=off)
++	std::string RulesDText(const uint8_t* d, uint32_t items);
++	// the host's rules ('R' on the match link, the host -> the guest, sent at each entry of the Online select and when its rules screen opens):
++	// [0] the version (1), [1] flags (bit 0: the host is in the rules screen now; bit 1: CEMU_SMASH4_NET_ITEMS=off), [2] the item frequency
++	// the match gets, [3] 0, [4 .. 0x1C) D +0x458 - +0x46F, [0x1C .. 0x37) MODE +0x00 - +0x1A (0x0301347C's other rule bytes)
++	constexpr uint32_t RULES_MSG_VERSION = 1, RULES_MSG_SIZE = 4 + 0x18 + 0x1B, RULES_MSG_D = 4, RULES_MSG_MODE = 4 + 0x18;
++	constexpr uint8_t RULES_MSG_IN_SCREEN = 1, RULES_MSG_ITEMS_OFF = 2;
++	std::vector<uint8_t> RulesMsgMake(uint8_t flags, uint8_t items, const uint8_t* d458, const uint8_t* mode);
++	// "" when it isn't a good 'R'; else its words: "Stock: 3 stocks, ...; items off" (+ " (the host is setting them now)" with bit 0)
++	std::string RulesMsgText(const std::vector<uint8_t>& m);
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 273b8a3..6272e9f 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17857,7 +17857,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0162";
++	static std::string s_netHelloPatches = "0101-0163";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -18842,8 +18842,8 @@ namespace Smash4Probe
+ 	static bool s_rulesCheck = true;
+ 	static const char* RbItemsText(int m)
+ 	{
+-		return m == RB_ITEMS_OFF ? "off (CEMU_SMASH4_NET_ITEMS=off)" : m == RB_ITEMS_HOST ? "the host's Smash rules (CEMU_SMASH4_NET_ITEMS=host)" :
+-			"off on the Online button's path, as its select shows; the host's Smash rules on the Smash button's (CEMU_SMASH4_NET_ITEMS=auto, the default)";
++		return m == RB_ITEMS_OFF ? "off (CEMU_SMASH4_NET_ITEMS=off)" : m == RB_ITEMS_HOST ? "the host's rules (CEMU_SMASH4_NET_ITEMS=host)" :
++			"the host's rules: its Rules screen's / its Smash rules' item frequency (CEMU_SMASH4_NET_ITEMS=auto, the default; 0163)";
+ 	}
+ 
+ 	static std::string RbNetDescriptor()
+@@ -20220,7 +20220,7 @@ namespace Smash4Probe
+ 	static uint32 s_f2Panels = 0;                     // placeholders written (the test reads it)
+ 	static uint32 s_f2PanelLogged = 0;
+ 	constexpr uint32 RB_F2_L_VERSION = 1, RB_F2_L_SIZE = 4 + 0x80;
+-	enum { RB_F2_L_NONE = 0, RB_F2_L_CHOOSING = 1, RB_F2_L_READY = 2 };
++	enum { RB_F2_L_NONE = 0, RB_F2_L_CHOOSING = 1, RB_F2_L_READY = 2, RB_F2_L_RULES = 3 };   // 0163: 3 the host in its rules screen
+ 	static bool s_f2InCss = false;                    // in the Smash mode's character select (its entry until the confirm)
+ 	static uint32 s_f2LobbySeq = 0, s_f2LobbyTicks = 0;
+ 	static std::vector<uint8> s_f2LobbySent;          // this side's last 'L'
+@@ -20572,11 +20572,28 @@ namespace Smash4Probe
+ 		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
+ 		const char* other = host ? "the other player" : "the host";
+ 		bool refusedLogged = false;
+-		const sint64 t0 = NowNs();
+-		sint64 lastNote = 0;
+-		bool held = false;
++		sint64 t0 = NowNs();
++		sint64 lastNote = 0, lastLoop = t0;
++		bool held = false, peerRules = false;
+ 		while (true)
+ 		{
++			{
++				// 0163: while the host is in its rules screen (its 'L' says so) the wait doesn't count
++				uint32 lsq = 0;
++				std::vector<uint8> lp;
++				const sint64 n0 = NowNs();
++				const bool rules = !host && s_f2Link->Latest('L', lsq, lp) && lp.size() == RB_F2_L_SIZE && lp[1] == RB_F2_L_RULES;
++				if (rules)
++					t0 += n0 - lastLoop;
++				if (rules != peerRules)
++				{
++					peerRules = rules;
++					Log("[net] 0163: the host {} its rules screen (the {}'s wait {})", rules ? "is in" : "left", what, rules ? "paused" : "goes on");
++					if (rules)
++						lastNote = 0;
++				}
++				lastLoop = n0;
++			}
+ 			if (s_f2Link->Latest(type, seq, payload) && seq >= minSeq && RbF2PeerOk() && (!accept || accept(payload)))
+ 			{
+ 				if (held)
+@@ -20613,6 +20630,8 @@ namespace Smash4Probe
+ 					RbF2Notify(fmt::format("waiting for the other player's pick ({} s; they pick their fighter{} and start){}", (now - t0) / 1000000000ll,
+ 						s_f2StageMode == RB_F2_STAGE_EACH ? " and stage" : "",
+ 						s_f2Link->PeerHello().empty() ? " - nothing from the other player yet: has their join bat started with this PC's address?" : ""), 4500);
++				else if (peerRules)
++					RbF2Notify("waiting for the host: it is setting the match's rules", 4500);   // 0163
+ 				else
+ 					RbF2Notify(fmt::format("waiting for the host's match ({} s; the host picks and starts){}", (now - t0) / 1000000000ll,
+ 						s_f2Link->PeerHello().empty() ? std::string(" - nothing from ") + other + " yet: is its host bat running and the address right?" : ""), 4500);
+@@ -21876,7 +21895,8 @@ namespace Smash4Probe
+ 	// ---- 0155: one controller per PC (the placeholder panel, the lobby; the virtual Controller 2 is at the end of the file) ----
+ 	static const char* RbF2LobbyState(uint8 st)
+ 	{
+-		return st == RB_F2_L_NONE ? "hasn't joined the character select" : st == RB_F2_L_CHOOSING ? "is choosing" : st == RB_F2_L_READY ? "is ready" : "?";
++		return st == RB_F2_L_NONE ? "hasn't joined the character select" : st == RB_F2_L_CHOOSING ? "is choosing" : st == RB_F2_L_READY ? "is ready" :
++			st == RB_F2_L_RULES ? "is setting the match's rules" : "?";
+ 	}
+ 	// an 'L' as words: "is choosing: P1 fighter 5 costume 0, "HOST""
+ 	static std::string RbF2LobbyText(const std::vector<uint8>& p)
+@@ -21884,6 +21904,8 @@ namespace Smash4Probe
+ 		if (p.size() != RB_F2_L_SIZE)
+ 			return "?";
+ 		const uint8* r = p.data() + 4;
++		if (p[1] == RB_F2_L_RULES && p[2] >= 8)
++			return RbF2LobbyState(RB_F2_L_RULES);     // 0163: in its rules screen before it joined
+ 		if (p[1] == RB_F2_L_NONE || p[2] >= 8)
+ 			return RbF2LobbyState(RB_F2_L_NONE);
+ 		const std::string name = RbF2NameText(r + 0x5C, 0x16);
+@@ -21896,7 +21918,7 @@ namespace Smash4Probe
+ 		std::vector<uint8> p(RB_F2_L_SIZE, 0);
+ 		p[0] = RB_F2_L_VERSION;
+ 		const int slot = RbF2OwnSlot();
+-		p[1] = slot < 0 ? (uint8)RB_F2_L_NONE : state;
++		p[1] = slot < 0 && state != RB_F2_L_RULES ? (uint8)RB_F2_L_NONE : state;   // 0163: the rules screen whether joined or not
+ 		p[2] = slot < 0 ? 0xFF : (uint8)slot;
+ 		if (slot >= 0)
+ 		{
+@@ -21940,6 +21962,7 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 	static void RbF2PanelWatch();                     // 0156 (below)
++	static void RbRsTake();                           // 0163 (below)
+ 	// the game thread, at each GamePad read (OnPadRead): every 15th, this side's player sent while in the character select, the other's taken
+ 	// ---- 0160: the character select's pads watched (run 98's last match: after the results the host's controller did nothing in the select
+ 	// it went back to; the guest's did; the logs held nothing about the select's reads) ----
+@@ -22094,6 +22117,7 @@ namespace Smash4Probe
+ 		if (s_f2InCss)
+ 			RbF2LobbyPost(RB_F2_L_CHOOSING, "the character select");
+ 		RbF2LobbyTake();
++		RbRsTake();                                   // 0163: the host's rules
+ 		RbF2PanelWatch();                             // 0156
+ 	}
+ 
+@@ -22259,10 +22283,13 @@ namespace Smash4Probe
+ 	// the Online path left (the sequence's end, or the menu made again): the flag cleared, this side out of the lobby, what the merge / the
+ 	// copy wrote put back (0152's snapshot: MODE's rules and the pad entries outlive the sequence; D is the D init's at the next sequence's
+ 	// start, 0x02176908), the mark and the armed controls dropped
++	static void RbRsLeave();                          // 0163 (below)
++	static void RbRsOnPress();
+ 	static void RbOlLeave(const char* why)
+ 	{
+ 		if (!s_olFrom)
+ 			return;
++		RbRsLeave();                                  // 0163
+ 		s_olFrom = false;
+ 		s_f2InCss = false;
+ 		s_f2PanelSlot = -1;
+@@ -22285,6 +22312,7 @@ namespace Smash4Probe
+ 		s_olFrom = true;
+ 		s_olSmashSetup = false;
+ 		s_olPresses++;
++		RbRsOnPress();                                // 0163
+ 		Log("[net] 0157: the main menu's Online button (0x0218ABDC): the key 3 posted (the Smash sequence, menu mode 1) instead of 9 (WifiViewTopScene: "
+ 			"no Nintendo Network prompt, no login, no Online menu); its select {} (CEMU_SMASH4_NET_CSS); the next matches are netplay matches",
+ 			RbOlSceneText(RbOlSceneName()));
+@@ -22334,11 +22362,16 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// 0x02047C54: "mflr r0", the select's btn_03 builder at its start (r3 the scene): logs what the select starts with
++	static void RbOlBarLog(uint32 sc, uint32 from);
+ 	static void HLE_OlBar(PPCInterpreter_t* hCPU)
+ 	{
+ 		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
+ 		hCPU->instructionPointer = RB_OL_BAR + 4;
+-		const uint32 sc = hCPU->gpr[3], from = hCPU->spr.LR - 4;
++		RbOlBarLog(hCPU->gpr[3], hCPU->spr.LR - 4);
++	}
++	// (0163's host Rules button builds btn_03 with 0x020479C4, not 0x02047C54: it logs the select's start here too)
++	static void RbOlBarLog(uint32 sc, uint32 from)
++	{
+ 		if (!s_olOn || s_olBars++ >= 16)
+ 			return;
+ 		const bool readable = memory_isAddressRangeAccessible(sc + 0x154, 8);
+@@ -22394,6 +22427,273 @@ namespace Smash4Probe
+ 				": CharacterSelectInternetScene");
+ 	}
+ 
++	// ---- 0163: the host sets the Online path's rules (the Smash select's own Rules button in the 1on1 select; the guest takes them) ----
++	// The user, after run 98: "the new online screen doesn't allow for the host switching the ruleset, but uses the default for the smash
++	// mode". Read in both exes (cross_f v288, be400445: the same words; tools/rollback/check_gameplay_sites.py's 0163 sites):
++	//  - the selects' title bar: the Normal select's start builds title_group/btn_03 (0x100090E0; btn_12 0x100090CC when 0x02054794 says so:
++	//    MODE +0x12 set and +0x13 == 2) with 0x020479C4: a pressable rule button (0x028ACF90, its parts "rule" / "rule_4", vtable 0x100ACB40),
++	//    its decide callback 0x02049DF0 (0x02047A90 / 0x02047A98 "lis r7, 0x205; addi r7, r7, -0x6210"); the 1on1 select's start
++	//    (0x02034B30) builds the same part with 0x02047C54 (0x02034B70 "bl 0x2047c54"; the Internet select's 0x02040CFC / 0x02040D34): the
++	//    display-only subclass 0x028AD2EC (the same button, then vtable 0x100ACBE8 at 0x028AD344 / 0x028AD348) and no callback. Every select
++	//    loads the same layout files (ui/lumen/chara, chara_base) and shares the base class that drives the +0x17C button list
++	//  - 0x02049DF0 is the Rules button's action, not a back: "lwz r3, 0(r31); li r4, 3; bl 0x30cb500" (0x02049E04 - 0x02049E0C: the scene's
++	//    result 3), then 0x0204D778 (+0x150 = 5: the scene ends). MeleeLocalSequenceScene's state 1 (0x02176D0C) maps the result 3 to the push
++	//    of state 6 (0x02176D20 / 0x02176D28 -> 0x02176EB8 "addi r3, r28, 0xa0; li r4, 6; b 0x2176da8", 0x02176DA8 bl 0x03400260, the push);
++	//    state 6's entry (0x021774D4 -> 0x0217760C) passes 1 (0x02177614 bl 0x030CB3A8) and pushes "RuleSequenceScene" (0x10020D20: 0x0217762C /
++	//    0x02177630), the Smash select's own rules screen (Time / Stock, the stocks, the time, items, handicap, damage ratio, stage choice ...:
++	//    D +0x458 - +0x46F and MODE's rule bytes, the host's own save); its end comes to state 6's update (0x02176CE4 -> 0x02176E64: the pop
++	//    0x02176E68 bl 0x03400280, +0xE8 = 2 at 0x02176E6C / 0x02176E70), state 1 again: the select (0157's name hook: the 1on1 one again).
++	//    The select's results are 1 back (0x020516DC, 0x02052654, 0x02034F20), 2 confirm, 3 rules, 4 / 5 CharaMake (states 7 / 8), 7 a join
++	//    (docs/room-design.md had 3 as the back and 4 as the rules: corrected)
++	// So, on the Online path, the host's 1on1 (or Internet) select builds btn_03 with the Normal select's 0x020479C4 (the hook at its call
++	// site: the bl's target), and the host gets the game's own Rules button where the Smash select has it; the guest keeps the display-only one,
++	// and 0x02049DF0 does nothing on the guest's Online path (CEMU_SMASH4_NET_CSS=normal gives it the button too). The rules screen is the
++	// game's: what the host sets there is its Smash rules (saved as the game saves them) and its set-up's SETTINGS, which 0159 gives the guest
++	// byte for byte (the descriptor's rules check unchanged). CEMU_SMASH4_NET_RULES: button (the default) / first (also opens the rules screen
++	// once at the host's first select after each Online press: 0x02049DF0 called from the select's update, 0x020532B0 in 0x020532A4, after
++	// RB_RS_FIRST_FRAMES frames) / off (0157's select: the host's Smash rules as saved, set in Smash -> Rules before Online)
++	enum { RB_RS_OFF = 0, RB_RS_BUTTON = 1, RB_RS_FIRST = 2 };
++	static int s_rsMode = RB_RS_BUTTON;               // CEMU_SMASH4_NET_RULES
++	static bool s_rsOn = false;                       // the hooks placed (the words as read)
++	static bool s_rsIn = false;                       // the host is in the rules screen (from its select)
++	static bool s_rsFirstPending = false;             // first: the rules screen to open at this Online press's first select
++	static uint32 s_rsScene = 0, s_rsFrames = 0;      // the select the bar hook built (first's update gate), its updates since
++	static uint32 s_rsBars = 0, s_rsOpens = 0, s_rsBacks = 0, s_rsGuestBlocks = 0, s_rsFirsts = 0, s_rsSent = 0, s_rsTaken = 0;
++	static std::string s_rsPeerText;                  // the guest: the host's rules in words, as last shown
++	static uint32 s_rsPeerSeq = 0;
++	constexpr uint32 RB_RS_FIRST_FRAMES = 30;
++	constexpr uint32 RB_RS_BAR_1ON1 = 0x02034B70, RB_RS_BAR_INET1 = 0x02040CFC, RB_RS_BAR_INET2 = 0x02040D34;
++	constexpr uint32 RB_RS_BAR_SHOWN = 0x02047C54, RB_RS_BAR_BUTTON = 0x020479C4;
++	constexpr uint32 RB_RS_OPEN = 0x02049DF0, RB_RS_UPDATE = 0x020532B0, RB_RS_SCENE_NAME = 0x10020D20;
++	static const RbF2Word s_rsWords[] = {
++		{ 0x02034B6C, 0x7FE3FB78, "mr r3, r31: the 1on1 select's start (0x02034B30)" },
++		{ 0x02034B70, 0x480130E5, "bl 0x2047c54: its btn_03, display only (HOOK: the host's 0x020479C4)" },
++		{ 0x02040CFC, 0x48006F59, "bl 0x2047c54: the Internet select's btn_03 (HOOK)" },
++		{ 0x02040D34, 0x48006F21, "bl 0x2047c54: the Internet select's btn_03, its other branch (HOOK)" },
++		{ 0x02047CD8, 0x48865615, "bl 0x28ad2ec: the display-only rule button" },
++		{ 0x020479C4, 0x9421FFC8, "stwu r1, -0x38(r1): 0x020479C4, the Normal select's btn_03" },
++		{ 0x020479DC, 0x3BFF90E0, "addi r31, r31, -0x6f20: title_group/btn_03" },
++		{ 0x020479E0, 0x4800CDB5, "bl 0x2054794: btn_12 instead (MODE +0x12 / +0x13)" },
++		{ 0x02047A60, 0x48865531, "bl 0x28acf90: the pressable rule button" },
++		{ 0x02047A90, 0x3CE00205, "lis r7, 0x205" },
++		{ 0x02047A98, 0x38E79DF0, "addi r7, r7, -0x6210: its callback 0x02049DF0" },
++		{ 0x028AD344, 0x3000CBE8, "addic r0, r0, -0x3418: the display-only vtable 0x100ACBE8" },
++		{ 0x02049DF0, 0x7C0802A6, "mflr r0: the Rules button's action (HOOK: nothing on the guest's Online path)" },
++		{ 0x02049E04, 0x807F0000, "lwz r3, 0(r31)" },
++		{ 0x02049E08, 0x38800003, "li r4, 3: the select's result 3 (the rules)" },
++		{ 0x02049E0C, 0x490816F5, "bl 0x30cb500: the result set" },
++		{ 0x02049E14, 0x48003965, "bl 0x204d778: +0x150 = 5, the select ends" },
++		{ 0x02176D20, 0x280C0003, "cmplwi r12, 3: MeleeLocal's state 1, the select's result" },
++		{ 0x02176D28, 0x41820190, "beq 0x2176eb8: 3" },
++		{ 0x02176EBC, 0x38800006, "li r4, 6: state 6" },
++		{ 0x02176EC0, 0x4BFFFEE8, "b 0x2176da8: pushed (0x02176DA8 bl 0x3400260)" },
++		{ 0x02176DA8, 0x492894B9, "bl 0x3400260: the state push" },
++		{ 0x021774D4, 0x48000138, "b 0x217760c: state 6's entry" },
++		{ 0x02177614, 0x48F53D95, "bl 0x30cb3a8: its parameter 1" },
++		{ 0x02177630, 0x38840D20, "addi r4, r4, 0xd20: RuleSequenceScene" },
++		{ 0x02176CE4, 0x48000180, "b 0x2176e64: state 6's update" },
++		{ 0x02176E68, 0x49289419, "bl 0x3400280: popped (back to state 1, the select)" },
++		{ 0x02176E70, 0x919C00E8, "stw r12, 0xe8(r28): the select's parameter 2" },
++		{ 0x020532A4, 0x9421FFD8, "stwu r1, -0x28(r1): the selects' update 0x020532A4" },
++		{ 0x020532B0, 0x7C7F1B78, "mr r31, r3: the scene (HOOK with CEMU_SMASH4_NET_RULES=first)" },
++		{ 0x03013530, 0x8963045B, "lbz r11, 0x45b(r3): the rule type (D +0x45B)" },
++		{ 0x03013548, 0x816A0008, "lwz r11, 8(r10): D +0x460, the stocks / minutes" },
++		{ 0x03013554, 0x896A0010, "lbz r11, 0x10(r10): D +0x468, Stock's time limit" },
++		{ 0x0301391C, 0x919E0008, "stw r12, 8(r30): SETTINGS +0x08, the rule type" },
++		{ 0x03013BBC, 0x919C0010, "stw r12, 0x10(r28): SETTINGS +0x64, the stocks" },
++		{ 0x03013BE8, 0x919C000C, "stw r12, 0xc(r28): SETTINGS +0x60, the time in frames" },
++	};
++	static uint32 RbRsGameCall(uint32 fn, uint32 a) { return PPCCoreCallback(fn, a); }
++	static uint32 (*s_rsCall)(uint32 fn, uint32 a) = RbRsGameCall;   // (the tests: a recorder)
++	static bool RbItemsOff();                         // 0159 (below)
++	static bool RbRsHost() { return s_rsOn && s_olFrom && s_netCfg.kind == Smash4Net::Kind::Host; }
++	static bool RbRsGuest() { return s_rsOn && s_olFrom && s_netCfg.kind == Smash4Net::Kind::Join; }
++	// the item frequency the match gets: the host's Smash rules' (MODE +0xE4: 0x030138B0 bl 0x02FFB53C, 0x03013A98), 0 with ITEMS=off
++	static uint8 RbRsItems() { return RbItemsOff() ? 0 : memory_base[RB_F2_MODE + 0xE4]; }
++	static std::string RbRsHereText() { return Smash4Net::RulesDText(memory_base + RB_F2_D + 0x458, RbRsItems()); }
++
++	// the host: its rules as they are now ('R'; the guest shows them)
++	static void RbRsPost(const char* where)
++	{
++		if (s_f2Mode != RB_F2_PICK || !s_f2Link || s_netCfg.kind != Smash4Net::Kind::Host || !RbRsHost())
++			return;
++		const std::vector<uint8> m = Smash4Net::RulesMsgMake((s_rsIn ? Smash4Net::RULES_MSG_IN_SCREEN : 0) | (RbItemsOff() ? Smash4Net::RULES_MSG_ITEMS_OFF :
++			0), RbRsItems(), memory_base + RB_F2_D + 0x458, memory_base + RB_F2_MODE);
++		s_f2Link->Post('R', ++s_rsSent, m);
++		Log("[net] 0163: this side's rules sent to the guest ('R' {}, {}): {}; D +0x458 {}, MODE +0x00 {}", s_rsSent, where, Smash4Net::RulesMsgText(m),
++			RbF2Hex(memory_base + RB_F2_D + 0x458, 0x18), RbF2Hex(memory_base + RB_F2_MODE, 0x1B));
++	}
++	// the guest: the host's latest 'R', logged and shown when it changes (the lobby's tick)
++	static void RbRsTake()
++	{
++		if (s_f2Mode != RB_F2_PICK || !s_f2Link || s_netCfg.kind != Smash4Net::Kind::Join || !s_olFrom)
++			return;
++		uint32 seq = 0;
++		std::vector<uint8> m;
++		if (!s_f2Link->Latest('R', seq, m) || seq == s_rsPeerSeq)
++			return;
++		s_rsPeerSeq = seq;
++		const std::string t = Smash4Net::RulesMsgText(m);
++		if (t.empty())
++		{
++			Log("[net] 0163: the host's 'R' {} isn't one this side reads ({} bytes, version {})", seq, m.size(), m.empty() ? -1 : (int)m[0]);
++			return;
++		}
++		s_rsTaken++;
++		Log("[net] 0163: the host's rules ('R' {}): {}; its D +0x458 {}, MODE +0x00 {}{} (this side's own Smash rules: {}; the match takes the host's "
++			"SETTINGS at the set-up)", seq, t, RbF2Hex(m.data() + Smash4Net::RULES_MSG_D, 0x18), RbF2Hex(m.data() + Smash4Net::RULES_MSG_MODE, 0x1B),
++			(m[1] & Smash4Net::RULES_MSG_ITEMS_OFF) ? "; the host's CEMU_SMASH4_NET_ITEMS=off" : "", RbRsHereText());
++		if (t != s_rsPeerText)
++		{
++			s_rsPeerText = t;
++			RbF2Notify("the host's rules for the match: " + t, 10000);
++		}
++	}
++
++	// 0x02034B70 / 0x02040CFC / 0x02040D34: "bl 0x2047c54" in the 1on1 / Internet select's start: the host's Online select gets the Normal
++	// select's btn_03 (0x020479C4: the Rules button); everyone else the game's display-only one
++	static void HLE_RsBar(PPCInterpreter_t* hCPU)
++	{
++		const uint32 site = hCPU->instructionPointer;
++		const bool button = RbRsHost() && s_rsMode != RB_RS_OFF;
++		hCPU->spr.LR = site + 4;
++		hCPU->instructionPointer = button ? RB_RS_BAR_BUTTON : RB_RS_BAR_SHOWN;
++		if (button)
++			RbOlBarLog(hCPU->gpr[3], site);           // 0157's log (its hook is on 0x02047C54, not called here)
++		if (!s_olFrom)
++			return;
++		s_rsScene = hCPU->gpr[3];
++		s_rsFrames = 0;
++		if (s_rsBars++ < 16)
++			Log("[net] 0163: the {} select's title bar (0x{:08x}, scene 0x{:08x}): {}", site == RB_RS_BAR_1ON1 ? "1on1" : "Internet", site, s_rsScene, button ?
++				"the Rules button (0x020479C4, the Smash select's: title_group/btn_03 pressable, its action 0x02049DF0 opens the rules screen)" :
++				s_netCfg.kind == Smash4Net::Kind::Host ? "the game's (display only: CEMU_SMASH4_NET_RULES=off)" :
++				"the game's (display only: the host sets the rules)");
++	}
++
++	// 0x02049DF0: "mflr r0", the Rules button's action (the select's result 3 -> RuleSequenceScene)
++	static void HLE_RsOpen(PPCInterpreter_t* hCPU)
++	{
++		if (RbRsGuest() && s_rsMode != RB_RS_OFF)
++		{
++			hCPU->instructionPointer = hCPU->spr.LR;  // returns: no result, the select stays
++			s_rsGuestBlocks++;
++			Log("[net] 0163: the Rules button pressed on the guest's Online select (0x02049DF0 from 0x{:08x}): nothing done (the host sets the match's "
++				"rules)", hCPU->spr.LR - 4);
++			RbF2Notify("the host sets the match's rules (this PC plays them)", 6000);
++			return;
++		}
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_RS_OPEN + 4;
++		if (!RbRsHost())
++			return;
++		s_rsIn = true;
++		s_rsOpens++;
++		s_f2InCss = false;                            // 0155's lobby: out of the select, in the rules screen
++		Log("[net] 0163: the host's Rules button (0x02049DF0 from 0x{:08x}): the select ends with the result 3, MeleeLocal's state 6 "
++			"(RuleSequenceScene, the Smash select's rules screen); back to the select after it (state 1); the rules now: {}", hCPU->spr.LR - 4,
++			RbRsHereText());
++		RbF2LobbyPost(RB_F2_L_RULES, "the rules screen opened");
++		RbRsPost("the rules screen opened");
++	}
++
++	// 0x020532B0: "mr r31, r3" in the selects' update 0x020532A4 (CEMU_SMASH4_NET_RULES=first only): the host's first Online select after
++	// an Online press opens the rules screen once, after RB_RS_FIRST_FRAMES of its updates, as its Rules button does
++	static void HLE_RsFirst(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[31] = hCPU->gpr[3];                 // the displaced mr r31, r3
++		hCPU->instructionPointer = RB_RS_UPDATE + 4;
++		if (!s_rsFirstPending || !RbRsHost() || !s_rsScene || hCPU->gpr[3] != s_rsScene || ++s_rsFrames < RB_RS_FIRST_FRAMES)
++			return;
++		s_rsFirstPending = false;
++		s_rsFirsts++;
++		Log("[net] 0163: CEMU_SMASH4_NET_RULES=first: the host's Online select (scene 0x{:08x}) opens the rules screen after {} frames (0x02049DF0 "
++			"called from its update 0x020532B0)", s_rsScene, s_rsFrames);
++		RbF2Notify("set the match's rules (B to go back to the character select)", 8000);
++		s_rsCall(RB_RS_OPEN, s_rsScene);
++	}
++
++	// the select entered on the Online path (0x0217750C, after 0152 / 0155's): back from the rules screen, the host's rules sent
++	static void RbRsOnCss()
++	{
++		if (!s_rsOn || !s_olFrom)
++			return;
++		if (s_rsIn)
++		{
++			s_rsIn = false;
++			s_rsBacks++;
++			Log("[net] 0163: back in the select from the rules screen (MeleeLocal's state 6 popped): the rules now {}", RbRsHereText());
++			RbF2Notify("the match's rules (the guest plays them): " + RbRsHereText(), 8000);
++		}
++		s_rsScene = 0;
++		RbRsPost("the select entered");
++	}
++	static void RbRsOnPress()
++	{
++		s_rsFirstPending = s_rsOn && s_rsMode == RB_RS_FIRST && s_netCfg.kind == Smash4Net::Kind::Host;
++		s_rsIn = false;
++		s_rsScene = 0;
++	}
++	static void RbRsLeave()
++	{
++		s_rsIn = s_rsFirstPending = false;
++		s_rsScene = 0;
++		s_rsPeerText.clear();
++	}
++
++	static void RbRsInstall()
++	{
++		s_rsOn = s_rsIn = s_rsFirstPending = false;
++		s_rsScene = s_rsFrames = s_rsBars = s_rsOpens = s_rsBacks = s_rsGuestBlocks = s_rsFirsts = s_rsSent = s_rsTaken = s_rsPeerSeq = 0;
++		s_rsPeerText.clear();
++		if (!s_olOn)
++			return;
++		if (s_rsMode == RB_RS_OFF)
++		{
++			Log("[net] 0163: CEMU_SMASH4_NET_RULES=off: the Online select as 0157's (no Rules button): the host's Smash rules as saved (set them in "
++				"Smash -> Rules before Online); the guest takes them (0159)");
++			return;
++		}
++		std::string bad;
++		const char* name = "RuleSequenceScene";
++		if (!memory_isAddressRangeAccessible(RB_RS_SCENE_NAME, 18) || memcmp(memory_base + RB_RS_SCENE_NAME, name, 18) != 0)
++			bad = "0x10020d20 isn't \"RuleSequenceScene\"";
++		else
++			RbNgWordsOk(s_rsWords, std::size(s_rsWords), bad);
++		if (bad.empty())
++		{
++			const uint32 sites[] = { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN, RB_RS_UPDATE };
++			const uint32 words[] = { 0x480130E5, 0x48006F59, 0x48006F21, 0x7C0802A6, 0x7C7F1B78 };
++			const char* names[] = { "rsBar", "rsBar", "rsBar", "rsOpen", "rsFirst" };
++			const char* whats[] = { "the 1on1 select's btn_03 (0163)", "the Internet select's btn_03 (0163)", "the Internet select's btn_03 (0163)",
++				"the Rules button's action (0163)", "the selects' update (0163, RULES=first)" };
++			const size_t n = s_rsMode == RB_RS_FIRST ? 5 : 4;
++			size_t placed = 0;
++			while (placed < n && HookExact(sites[placed], words[placed], names[placed], whats[placed]))
++				placed++;
++			if (placed < n)
++			{
++				for (size_t i = 0; i < placed; i++)
++					memory_writeU32(sites[i], words[i]);
++				bad = "a hook wasn't placed";
++			}
++		}
++		if (!bad.empty())
++		{
++			Log("[net] 0163: NO Rules button on the Online select ({}): the host's Smash rules as saved (set them in Smash -> Rules before Online); "
++				"the guest takes them (0159)", bad);
++			RbF2Notify("the Online select has no Rules button with this game (see the log): set the rules in Smash -> Rules before Online", 15000);
++			return;
++		}
++		s_rsOn = true;
++		Log("[net] 0163: CEMU_SMASH4_NET_RULES={}: the host's Online select has the Smash select's Rules button (title_group/btn_03 built with "
++			"0x020479C4 at 0x02034B70 / 0x02040CFC / 0x02040D34; its action 0x02049DF0: the select's result 3, MeleeLocal's state 6, "
++			"RuleSequenceScene, then the select again){}; the guest's select keeps the display-only one and its Rules action does nothing; the "
++			"host's rules go to the guest ('R', shown) and its SETTINGS at the set-up (0159); {} code words checked", s_rsMode == RB_RS_FIRST ? "first" :
++			"button", s_rsMode == RB_RS_FIRST ? "; the rules screen also opens once at the host's first select after each Online press (0x020532B0)" :
++			"", std::size(s_rsWords));
++	}
++
+ 	// at the probe's install, after 0153's: ENTRY=online with 0153's mark and the words as read
+ 	static void RbOlInstall()
+ 	{
+@@ -22457,6 +22757,7 @@ namespace Smash4Probe
+ 			"the flag cleared there and at the menu's init (0x02189EEC); {} code words checked. Only matches set up on that path are netplay "
+ 			"matches; the Smash button and everything under it stay the game's own (no placeholder, no merge, no lobby, no session)",
+ 			RbOlSceneText(RbOlSceneName()), std::size(s_olWords));
++		RbRsInstall();                                // 0163: the host's Rules button
+ 	}
+ 
+ 	// ---- 0158: Sudden Death is played with rollback (a new netplay session for it) ----
+@@ -22764,8 +23065,9 @@ namespace Smash4Probe
+ 			names.empty() ? std::string("already 0, none") : "set to 0, none: " + names);
+ 	}
+ 
+-	// 0159: the netplay match's items off (CEMU_SMASH4_NET_ITEMS=off; auto on the Online button's path)
+-	static bool RbItemsOff() { return s_rulesItems == RB_ITEMS_OFF || (s_rulesItems == RB_ITEMS_AUTO && s_olFrom); }
++	// 0159: the netplay match's items off (CEMU_SMASH4_NET_ITEMS=off; 0163: auto is the host's rules on the Online path too, now that
++	// the host sets them there)
++	static bool RbItemsOff() { return s_rulesItems == RB_ITEMS_OFF; }
+ 
+ 	// 0x02176C60's step: SETTINGS built, PLAYERINFO not yet
+ 	static void RbF2RulesStep()
+@@ -22792,8 +23094,8 @@ namespace Smash4Probe
+ 				Log("[net] 0150: no names or controls exchanged for this match ({}): the default controls for both players on both PCs", !s_f2Merged ?
+ 					"the picks weren't merged" : !s_f2GuestNOk ? "the guest's pick had no name-tag block" : !s_f2CtlHooked ? "this side has no controls "
+ 					"hook" : "the guest has no controls hook (its hello)");
+-			// 0159: the item frequency (SETTINGS +0x6C) off on the Online button's path (its select shows none) unless
+-			// CEMU_SMASH4_NET_ITEMS=host, everywhere with =off; else the host's Smash rules' (shown on screen when on)
++			// 0159: the item frequency (SETTINGS +0x6C) off with CEMU_SMASH4_NET_ITEMS=off; else the host's rules' (0163: on the Online
++			// path too, its Rules screen's; the whole rules shown on screen below)
+ 			{
+ 				uint8& items = memory_base[RB_F2_SETTINGS + Smash4Net::SETTINGS_ITEMS];
+ 				const bool off = RbItemsOff();
+@@ -22804,12 +23106,12 @@ namespace Smash4Probe
+ 					items = 0;
+ 				}
+ 				else
+-				{
+ 					Log("[net] 0159: the item frequency (SETTINGS +0x6C, this PC's Smash rules) {} for the netplay match ({}; {}); the guest takes it "
+ 						"with the set-up", items, RbItemsText(s_rulesItems), items ? "items ON: shown on both PCs" : "items off");
+-					if (items)
+-						RbF2Notify(fmt::format("items are ON in this match (the host's Smash rules: item frequency {})", items), 10000);
+-				}
++				// 0163: this match's rules on screen (the guest's the same, from these SETTINGS)
++				const std::string rt = Smash4Net::RulesSettingsText(memory_base + RB_F2_SETTINGS);
++				Log("[net] 0163: this match's rules (the host's, SETTINGS +0x08 / +0x60 / +0x64 / +0x6C): {}", rt);
++				RbF2Notify("this match's rules (yours, the host's): " + rt, 10000);
+ 			}
+ 			std::vector<uint8> m(RB_F2_M_SIZE), t(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+ 			memcpy(m.data(), memory_base + RB_F2_D, 0x400);
+@@ -22880,8 +23182,12 @@ namespace Smash4Probe
+ 		if (nsw)
+ 			sw = fmt::format(" (were {})", RbF2Hex(before.data() + 0x70, 0x30));
+ 		s_rulesTaken++;
+-		if (st[Smash4Net::SETTINGS_ITEMS])
+-			RbF2Notify(fmt::format("items are ON in this match (the host's Smash rules: item frequency {})", st[Smash4Net::SETTINGS_ITEMS]), 10000);
++		{
++			// 0163: this match's rules on screen (the host's, as the host's own screen shows them)
++			const std::string rt = Smash4Net::RulesSettingsText(st);
++			Log("[net] 0163: this match's rules (the host's, SETTINGS +0x08 / +0x60 / +0x64 / +0x6C): {}", rt);
++			RbF2Notify("this match's rules (the host's): " + rt, 10000);
++		}
+ 		Log("[net] 0148: SETTINGS (0x{:08x}): the stage and item switches (+0x70 - +0x9F) written from the host's{}; 0159: {}; the rules hash now "
+ 			"{} (the host's {})", RB_F2_SETTINGS, nsw ? sw : std::string(" (the same already)"), nd ? fmt::format("{} other bytes made the host's "
+ 			"(the seed +0xA8 kept): {}", nd, diff) : std::string("every other byte the same as the host's already (the seed +0xA8 kept)"),
+@@ -23312,6 +23618,7 @@ namespace Smash4Probe
+ 		s_f2InCss = true;                             // 0155: the other player's place, this side's player in the lobby
+ 		RbF2Panel();
+ 		RbF2LobbyPost(RB_F2_L_CHOOSING, "the character select entered");
++		RbRsOnCss();                                  // 0163: back from the rules screen; the host's rules sent
+ 		RbCeStart();                                  // 0160: its pads watched
+ 	}
+ 
+@@ -24132,8 +24439,9 @@ namespace Smash4Probe
+ 				else if (!IEq(sm, "host"))
+ 					Log("[net] CEMU_SMASH4_NET_STAGE={}: not each or host; host", sm);
+ 			}
+-			// 0159: CEMU_SMASH4_NET_ITEMS=auto (the default: off on the Online button's path, the host's on the Smash button's) / host / off;
+-			// CEMU_SMASH4_NET_RULES_CHECK=on (the default: the descriptor's "rules" compared, a difference refused) / info (shown only)
++			// 0159: CEMU_SMASH4_NET_ITEMS=auto (the default; 0163: the host's rules on every path, its Rules screen's / its Smash rules') /
++			// host (the same) / off (no items, whatever the host's rules say); CEMU_SMASH4_NET_RULES_CHECK=on (the default: the descriptor's
++			// "rules" compared, a difference refused) / info (shown only)
+ 			s_rulesItems = RB_ITEMS_AUTO;
+ 			if (const char* it = Setting("CEMU_SMASH4_NET_ITEMS"); it && *it)
+ 			{
+@@ -24144,6 +24452,19 @@ namespace Smash4Probe
+ 				else if (!IEq(it, "auto"))
+ 					Log("[net] CEMU_SMASH4_NET_ITEMS={}: not auto, host or off; auto", it);
+ 			}
++			// 0163: CEMU_SMASH4_NET_RULES=button (the default: the host's Online select has the Smash select's Rules button) / first (also
++			// opens the rules screen once at the host's first select after each Online press) / off (0157's select: the host's Smash rules
++			// as saved)
++			s_rsMode = RB_RS_BUTTON;
++			if (const char* rs = Setting("CEMU_SMASH4_NET_RULES"); rs && *rs)
++			{
++				if (IEq(rs, "off") || IEq(rs, "0"))
++					s_rsMode = RB_RS_OFF;
++				else if (IEq(rs, "first"))
++					s_rsMode = RB_RS_FIRST;
++				else if (!IEq(rs, "button") && !IEq(rs, "on"))
++					Log("[net] CEMU_SMASH4_NET_RULES={}: not button, first or off; button", rs);
++			}
+ 			// 0161: CEMU_SMASH4_NET_CALENDAR=host (the default: the host's local time for the calendar of the match's load on both PCs) /
+ 			// fixed (2026-01-01 00:10 on both) / real (each PC's own, as before 0161); the host's decides
+ 			s_calMode = RB_CAL_HOST;
+@@ -26824,6 +27145,9 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "f2Pre", HLE_F2Pre);         // 0154
+ 		osLib_addFunction("smash4probe", "f2Css", HLE_F2Css);
+ 		osLib_addFunction("smash4probe", "olPress", HLE_OlPress);     // 0157
++		osLib_addFunction("smash4probe", "rsBar", HLE_RsBar);         // 0163
++		osLib_addFunction("smash4probe", "rsOpen", HLE_RsOpen);
++		osLib_addFunction("smash4probe", "rsFirst", HLE_RsFirst);
+ 		osLib_addFunction("smash4probe", "olBack", HLE_OlBack);
+ 		osLib_addFunction("smash4probe", "olScene", HLE_OlScene);
+ 		osLib_addFunction("smash4probe", "olMenu", HLE_OlMenu);

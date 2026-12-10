@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0162 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0163 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6427,7 +6427,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0162" && build.size() >= 20);
+	CHECK(patches == "0101-0163" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6441,7 +6441,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0162, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0163, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8912,7 +8912,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0162, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0163, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8925,7 +8925,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0162\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0163\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12096,7 +12096,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12819,7 +12819,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13138,7 +13138,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13245,8 +13245,13 @@ static void OlCode()
 		memory_writeU32(w.a, w.w);
 	for (const RbF2Word& w : s_olCdWords)
 		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_rsWords)              // 0163
+		memory_writeU32(w.a, w.w);
+	memory_writeU32(RB_RS_OPEN, 0x7C0802A6);
+	memory_writeU32(RB_RS_UPDATE, 0x7C7F1B78);
 	for (const auto& [a, t] : { std::pair<uint32, const char*>{ RB_OL_NAME_NORMAL, "CharacterSelectNormalScene" },
-		{ RB_OL_NAME_1ON1, "CharacterSelect1on1Scene" }, { RB_OL_NAME_INTERNET, "CharacterSelectInternetScene" } })
+		{ RB_OL_NAME_1ON1, "CharacterSelect1on1Scene" }, { RB_OL_NAME_INTERNET, "CharacterSelectInternetScene" },
+		{ RB_RS_SCENE_NAME, "RuleSequenceScene" } })
 		memcpy(memory_base + a, t, strlen(t) + 1);
 }
 // 0x02176FAC from state 1's entry: "lis r31, 0x1002" then the hooked addi; the name it gives
@@ -13337,6 +13342,7 @@ static void TestOnline0157()
 	for (const RbF2Word& w : s_olWords)
 		CHECK(memory_readU32(w.a) == w.w);
 	CHECK(memory_readU32(RB_OL_BAR) == 0x7C0802A6);
+	CHECK(!s_rsOn && memory_readU32(RB_RS_BAR_1ON1) == 0x480130E5 && memory_readU32(RB_RS_OPEN) == 0x7C0802A6);   // 0163: none either
 	CHECK(OlSceneName(cpu) == RB_OL_NAME_NORMAL);      // (the hook's handler, were it placed: the Smash button's name)
 
 	// 3. ENTRY=online: the four hooks and the log hook placed, the hello says so
@@ -13344,9 +13350,10 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
-	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR })
-		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0)
+		s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
+	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
+		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
+	CHECK(s_rsOn);
 	CHECK(logText().find("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: the main menu's Online button starts the netplay flow") != std::string::npos);
 	F2DrySide(0x21, 0x04, 0, 0x15, 1, 0x1C, 0x0F, 5, "HOST");
 	for (uint32 i = 0; i < 8 * RB_PLAYERINFO_STRIDE; i++)
@@ -13406,8 +13413,10 @@ static void TestOnline0157()
 	CHECK(logText().find("[net] 0157: the select's name (0x02176FAC from 0x02177538: state 1's entry): CharacterSelect1on1Scene") != std::string::npos);
 	// the select entered: the placeholder (two entrants needed: D +0x6BC 0), the lobby; its start logged (the top bar from D +0x458)
 	F2PanelSelect(0x1);
+	const uint32 rsSent0 = s_rsSent;
 	HLE_F2Css(&cpu);
 	CHECK(s_f2InCss && s_f2PanelSlot == 1 && memory_base[RB_F2_D + 0x80 + 0x1E] == 0);
+	CHECK(s_rsSent == rsSent0 + 1);                  // 0163: the host's rules sent at the Online select's entry
 	CHECK(logText().find("(the Smash sequence's select: CharacterSelect1on1Scene)") != std::string::npos);
 	{
 		const uint32 sc = 0x10650000;
@@ -13537,8 +13546,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0162\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0162\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0163\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0163\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -13822,7 +13831,7 @@ static void TestSuddenDeath0158()
 // 0159: run 98's desyncs. The match's rules (SETTINGS) the host's on both sides; the RNG draws named; the items' setting; the Online select's countdown setting
 static void TestRules0159()
 {
-	// the items: auto (the default) off on the Online button's path only; host; off
+	// the items: auto (the default: 0159 off on the Online button's path; 0163 the host's rules there too); host; off
 	{
 		const int items0 = s_rulesItems;
 		const bool from0 = s_olFrom;
@@ -13833,7 +13842,7 @@ static void TestRules0159()
 		RbNetReadSettings();
 		CHECK(s_rulesItems == RB_ITEMS_AUTO);
 		s_olFrom = true;
-		CHECK(RbItemsOff());
+		CHECK(!RbItemsOff());                         // 0163: the host's rules (its Rules button) on the Online path too
 		s_olFrom = false;
 		CHECK(!RbItemsOff());
 		setenv("CEMU_SMASH4_NET_ITEMS", "host", 1);
@@ -14569,6 +14578,360 @@ static void TestIroh0162()
 	fs::remove(lp, ec);
 }
 
+// 0163: the host sets the Online path's rules: the host's 1on1 / Internet select builds btn_03 with the Smash select's 0x020479C4 (the Rules
+// button, its action 0x02049DF0: RuleSequenceScene); the guest keeps the display-only one and its Rules action does nothing; the host's rules
+// go to the guest ('R', shown); the guest's waits pause while the host is in its rules screen; CEMU_SMASH4_NET_RULES=first / off
+static std::vector<std::pair<uint32, uint32>> g_rsCalls;
+static uint32 RsCallRec(uint32 fn, uint32 a)
+{
+	g_rsCalls.emplace_back(fn, a);
+	return 0;
+}
+// the host's rules in D +0x458 - +0x46F and MODE +0xE4: Stock, 3 stocks, no time limit, items frequency 2
+static void RsRules(uint8 type, uint8 value, uint8 limit, uint8 items)
+{
+	memset(memory_base + RB_F2_D + 0x458, 0, 0x18);
+	memory_base[RB_F2_D + 0x45B] = type;
+	memory_writeU32(RB_F2_D + 0x460, value);
+	memory_base[RB_F2_D + 0x468] = limit;
+	memory_base[RB_F2_MODE + 0xE4] = items;
+}
+static void TestRulesHost0163()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode, rsMode0 = s_rsMode, items0 = s_rulesItems;
+	const uint32 waitMs0 = s_f2WaitMs;
+	PPCInterpreter_t cpu{};
+	const std::string logPath = ActiveSettings::GetUserDataPath("smash4_test_0163.log").string();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	CtlGame();
+
+	// 1. the rules in words: the type, the stocks / minutes, Stock's time limit, the items
+	CHECK(Smash4Net::RulesText(1, 0, 3, 2) == "Stock: 3 stocks, no time limit; items on (frequency 2)");
+	CHECK(Smash4Net::RulesText(1, 7, 1, 0) == "Stock: 1 stock, 7-minute limit; items off");
+	CHECK(Smash4Net::RulesText(0, 2, 0, 0) == "Time: 2 minutes; items off");
+	CHECK(Smash4Net::RulesText(0, 1, 0, 4) == "Time: 1 minute; items on (frequency 4)");
+	CHECK(Smash4Net::RulesText(0, 0, 0, 0) == "Time: no time limit; items off");
+	CHECK(Smash4Net::RulesText(2, 3, 0, 0) == "Coin: 3 minutes; items off");
+	CHECK(Smash4Net::RulesText(9, 0, 0, 0) == "rule type 9; items off");
+	{
+		uint8 st[Smash4Net::SETTINGS_SIZE] = {};
+		st[0x0B] = 1;                                 // SETTINGS +0x08: Stock
+		st[0x62] = 0x62;                              // +0x60: 25200 frames, 7 minutes
+		st[0x63] = 0x70;
+		st[0x67] = 3;                                 // +0x64: 3 stocks
+		st[Smash4Net::SETTINGS_ITEMS] = 2;
+		CHECK(Smash4Net::RulesSettingsText(st) == "Stock: 3 stocks, 7-minute limit; items on (frequency 2)");
+		st[0x0B] = 0;
+		st[0x62] = 0x1C;                              // 7200 frames: 2 minutes
+		st[0x63] = 0x20;
+		st[Smash4Net::SETTINGS_ITEMS] = 0;
+		CHECK(Smash4Net::RulesSettingsText(st) == "Time: 2 minutes; items off");
+		st[0x63] = 0x21;                              // (a frame over: rounded up)
+		CHECK(Smash4Net::RulesSettingsText(st) == "Time: 3 minutes; items off");
+		uint8 d[0x18] = {};
+		d[3] = 1;                                     // D +0x45B Stock, +0x460 4, +0x468 0
+		d[0xB] = 4;
+		CHECK(Smash4Net::RulesDText(d, 0) == "Stock: 4 stocks, no time limit; items off");
+		d[3] = 0;                                     // Time: +0x460 the minutes
+		d[0xB] = 5;
+		d[0x10] = 9;
+		CHECK(Smash4Net::RulesDText(d, 1) == "Time: 5 minutes; items on (frequency 1)");
+		uint8 mode[0x1B] = {};
+		d[3] = 1;
+		d[0xB] = 2;
+		d[0x10] = 0;
+		std::vector<uint8> m = Smash4Net::RulesMsgMake(Smash4Net::RULES_MSG_IN_SCREEN, 3, d, mode);
+		CHECK(m.size() == Smash4Net::RULES_MSG_SIZE && m[0] == Smash4Net::RULES_MSG_VERSION && m[1] == 1 && m[2] == 3 &&
+			memcmp(m.data() + Smash4Net::RULES_MSG_D, d, 0x18) == 0);
+		CHECK(Smash4Net::RulesMsgText(m) == "Stock: 2 stocks, no time limit; items on (frequency 3) (the host is setting them now)");
+		m[1] = 0;
+		CHECK(Smash4Net::RulesMsgText(m) == "Stock: 2 stocks, no time limit; items on (frequency 3)");
+		m[0] = 2;                                     // another version, another size: not read
+		CHECK(Smash4Net::RulesMsgText(m).empty());
+		m[0] = 1;
+		m.pop_back();
+		CHECK(Smash4Net::RulesMsgText(m).empty());
+	}
+
+	// 2. the settings: button by default, first, off (0), on (button), a bad value logged; ITEMS=auto the host's rules on the Online path
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	unsetenv("CEMU_SMASH4_NET_RULES");
+	RbNetReadSettings();
+	CHECK(s_rsMode == RB_RS_BUTTON && s_rulesItems == RB_ITEMS_AUTO);
+	for (const auto& [v, want] : { std::pair<const char*, int>{ "first", RB_RS_FIRST }, { "off", RB_RS_OFF }, { "0", RB_RS_OFF }, { "on", RB_RS_BUTTON },
+		{ "FIRST", RB_RS_FIRST }, { "button", RB_RS_BUTTON }, { "bogus", RB_RS_BUTTON } })
+	{
+		setenv("CEMU_SMASH4_NET_RULES", v, 1);
+		RbNetReadSettings();
+		CHECK(s_rsMode == want);
+	}
+	CHECK(logText().find("[net] CEMU_SMASH4_NET_RULES=bogus: not button, first or off; button") != std::string::npos);
+	unsetenv("CEMU_SMASH4_NET_RULES");
+	unsetenv("CEMU_SMASH4_NET");
+	RbNetReadSettings();
+
+	// 3. the host (its link to a fake guest): ENTRY=online, the words as both exes have them: the four hooks; the select's bar on the Online
+	// path the Rules button, on the Smash button's path the game's
+	s_rbMode = RB_NET;
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.localPort = 47540;
+	s_netCfg.peer = "127.0.0.1:47541";
+	s_f2Mode = RB_F2_PICK;
+	s_f2StageMode = RB_F2_STAGE_EACH;
+	s_f2PanelMode = RB_F2_PANEL_CPU;
+	s_olEntry = RB_OL_ONLINE;
+	s_olCss = RB_OL_CSS_1ON1;
+	s_rsMode = RB_RS_BUTTON;
+	s_rulesItems = RB_ITEMS_AUTO;
+	s_rsCall = RsCallRec;
+	OlInstall();
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0163");
+	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
+		CHECK(memory_readU32(a) == (1u << 26));
+	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
+	CHECK(logText().find("[net] 0163: CEMU_SMASH4_NET_RULES=button: the host's Online select has the Smash select's Rules button") != std::string::npos);
+	Smash4Net::MatchLink fake;
+	std::string err;
+	CHECK(fake.Open(47543, "127.0.0.1:47542", err));   // (the match link: the port + 2)
+	RsRules(1, 3, 0, 2);
+	const uint32 sc = 0x10652000;
+	auto bar = [&](uint32 site) {
+		cpu.instructionPointer = site;
+		cpu.gpr[3] = sc;
+		cpu.spr.LR = 0x0204FF00;
+		HLE_RsBar(&cpu);
+		CHECK(cpu.spr.LR == site + 4);
+		return cpu.instructionPointer;
+	};
+	CHECK(!s_olFrom && bar(RB_RS_BAR_1ON1) == RB_RS_BAR_SHOWN && s_rsScene == 0);   // the Smash button's path (no 1on1 select there)
+	cpu.gpr[4] = 0x55;
+	HLE_OlPress(&cpu);                                // the Online button
+	CHECK(s_olFrom && !s_rsFirstPending);
+	CHECK(bar(RB_RS_BAR_1ON1) == RB_RS_BAR_BUTTON && s_rsScene == sc && bar(RB_RS_BAR_INET1) == RB_RS_BAR_BUTTON && bar(RB_RS_BAR_INET2) ==
+		RB_RS_BAR_BUTTON);
+	CHECK(logText().find("[net] 0163: the 1on1 select's title bar (0x02034b70, scene 0x10652000): the Rules button (0x020479C4") != std::string::npos);
+	CHECK(logText().find("[net] 0157: the select's start (the Online path at 0x10652000, from 0x02034b70: CharacterSelect1on1Scene)") != std::string::npos);
+	s_rsMode = RB_RS_OFF;                             // (off: the game's, as 0157's)
+	CHECK(bar(RB_RS_BAR_1ON1) == RB_RS_BAR_SHOWN);
+	s_rsMode = RB_RS_BUTTON;
+	// the select entered (0x0217750C): the host's rules sent ('R' 1)
+	RbRsOnCss();
+	{
+		uint32 seq = 0;
+		std::vector<uint8> r;
+		CHECK(F2Until([&] { return fake.Latest('R', seq, r) && seq == 1; }));
+		CHECK(Smash4Net::RulesMsgText(r) == "Stock: 3 stocks, no time limit; items on (frequency 2)" && r[1] == 0);
+	}
+	// the Rules button pressed (the game calls 0x02049DF0): the displaced mflr, the game's result 3 goes on; the lobby's "rules" state, 'R' 2
+	g_notes.clear();
+	cpu.instructionPointer = RB_RS_OPEN;
+	cpu.spr.LR = 0x028AD000;
+	HLE_RsOpen(&cpu);
+	CHECK(cpu.instructionPointer == RB_RS_OPEN + 4 && cpu.gpr[0] == 0x028AD000 && s_rsIn && s_rsOpens == 1 && !s_f2InCss);
+	{
+		uint32 seq = 0;
+		std::vector<uint8> l, r;
+		CHECK(F2Until([&] { return fake.Latest('L', seq, l) && l.size() == RB_F2_L_SIZE && l[1] == RB_F2_L_RULES; }));
+		CHECK(RbF2LobbyText(l) == "is setting the match's rules");
+		CHECK(F2Until([&] { return fake.Latest('R', seq, r) && seq == 2; }));
+		CHECK(Smash4Net::RulesMsgText(r) == "Stock: 3 stocks, no time limit; items on (frequency 2) (the host is setting them now)");
+	}
+	CHECK(logText().find("[net] 0163: the host's Rules button (0x02049DF0 from 0x028acffc): the select ends with the result 3") != std::string::npos);
+	// set in the rules screen: Time, 2 minutes, items off; back in the select: shown here, 'R' 3
+	RsRules(0, 2, 0, 0);
+	RbRsOnCss();
+	CHECK(!s_rsIn && s_rsBacks == 1 && F2NoteHas("the match's rules (the guest plays them): Time: 2 minutes; items off"));
+	{
+		uint32 seq = 0;
+		std::vector<uint8> r;
+		CHECK(F2Until([&] { return fake.Latest('R', seq, r) && seq == 3; }));
+		CHECK(Smash4Net::RulesMsgText(r) == "Time: 2 minutes; items off");
+	}
+	// ITEMS=off: the frequency the match gets 0, said so
+	RsRules(1, 3, 0, 2);
+	s_rulesItems = RB_ITEMS_OFF;
+	CHECK(RbRsItems() == 0 && RbRsHereText() == "Stock: 3 stocks, no time limit; items off");
+	RbRsPost("the test");
+	{
+		uint32 seq = 0;
+		std::vector<uint8> r;
+		CHECK(F2Until([&] { return fake.Latest('R', seq, r) && seq == 4; }) && (r[1] & Smash4Net::RULES_MSG_ITEMS_OFF) && r[2] == 0);
+	}
+	s_rulesItems = RB_ITEMS_AUTO;
+	CHECK(RbRsItems() == 2 && RbItemsOff() == false);
+
+	// 4. CEMU_SMASH4_NET_RULES=first: the update hooked too; after an Online press, the host's first select opens the rules screen once
+	// after RB_RS_FIRST_FRAMES updates of the scene its bar built (0x02049DF0 called with the scene)
+	s_rsMode = RB_RS_FIRST;
+	OlInstall();
+	CHECK(s_rsOn && memory_readU32(RB_RS_UPDATE) == (1u << 26));
+	HLE_OlPress(&cpu);
+	CHECK(s_rsFirstPending);
+	bar(RB_RS_BAR_1ON1);
+	g_rsCalls.clear();
+	auto update = [&](uint32 scene) {
+		cpu.instructionPointer = RB_RS_UPDATE;
+		cpu.gpr[3] = scene;
+		cpu.gpr[31] = 0;
+		HLE_RsFirst(&cpu);
+		CHECK(cpu.instructionPointer == RB_RS_UPDATE + 4 && cpu.gpr[31] == scene);
+	};
+	for (uint32 i = 0; i < 10; i++)
+		update(sc + 0x1000);                          // another scene: not counted
+	for (uint32 i = 1; i < RB_RS_FIRST_FRAMES; i++)
+		update(sc);
+	CHECK(g_rsCalls.empty());
+	update(sc);
+	CHECK(g_rsCalls.size() == 1 && g_rsCalls[0].first == RB_RS_OPEN && g_rsCalls[0].second == sc && !s_rsFirstPending && s_rsFirsts == 1);
+	for (uint32 i = 0; i < 40; i++)
+		update(sc);
+	CHECK(g_rsCalls.size() == 1);                     // once a press
+	CHECK(logText().find("[net] 0163: CEMU_SMASH4_NET_RULES=first: the host's Online select (scene 0x10652000) opens the rules screen after 30 frames") !=
+		std::string::npos);
+	HLE_OlPress(&cpu);                                // the next Online press: again
+	CHECK(s_rsFirstPending);
+
+	// 5. the fallbacks: off (no hooks), a word not as read, the scene's name not there: 0157's select, said so
+	s_rsMode = RB_RS_OFF;
+	OlInstall();
+	CHECK(s_olOn && !s_rsOn && memory_readU32(RB_RS_BAR_1ON1) == 0x480130E5 && memory_readU32(RB_RS_OPEN) == 0x7C0802A6);
+	CHECK(logText().find("[net] 0163: CEMU_SMASH4_NET_RULES=off: the Online select as 0157's") != std::string::npos);
+	s_rsMode = RB_RS_BUTTON;
+	OlCode();
+	memory_writeU32(0x02047A98, 0x38E79DF4);         // another callback
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	g_notes.clear();
+	RbF2Install();
+	RbNgInstall();
+	RbOlInstall();
+	CHECK(s_olOn && !s_rsOn && memory_readU32(RB_RS_BAR_1ON1) == 0x480130E5 && F2NoteHas("the Online select has no Rules button with this game"));
+	CHECK(logText().find("[net] 0163: NO Rules button on the Online select (") != std::string::npos);
+	OlCode();
+	memory_base[RB_RS_SCENE_NAME] = 'X';
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	RbF2Install();
+	RbNgInstall();
+	RbOlInstall();
+	CHECK(!s_rsOn && memory_readU32(RB_RS_OPEN) == 0x7C0802A6);
+	CHECK(logText().find("0x10020d20 isn't \"RuleSequenceScene\"") != std::string::npos);
+	fake.Close();
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+
+	// 6. the guest (its link to a fake host): the display-only bar, the Rules action does nothing; the host's 'R' shown; its waits paused
+	// while the host's 'L' says it is in its rules screen
+	s_netCfg.kind = Kind::Join;
+	s_netCfg.localPort = 47544;
+	s_netCfg.peer = "127.0.0.1:47545";
+	s_rsMode = RB_RS_BUTTON;
+	OlInstall();
+	CHECK(s_rsOn && memory_readU32(RB_RS_OPEN) == (1u << 26));
+	Smash4Net::MatchLink fakeHost;
+	CHECK(fakeHost.Open(47547, "127.0.0.1:47546", err));
+	std::string hh = s_f2Hello;
+	hh.replace(hh.find("role=join"), 9, "role=host");
+	fakeHost.SetHello(hh);
+	HLE_OlPress(&cpu);
+	CHECK(s_olFrom && !s_rsFirstPending && bar(RB_RS_BAR_1ON1) == RB_RS_BAR_SHOWN && s_rsScene == sc);
+	CHECK(logText().find("the game's (display only: the host sets the rules)") != std::string::npos);
+	g_notes.clear();
+	cpu.instructionPointer = RB_RS_OPEN;
+	cpu.spr.LR = 0x028AD000;
+	cpu.gpr[0] = 0x1234;
+	HLE_RsOpen(&cpu);
+	CHECK(cpu.instructionPointer == 0x028AD000 && cpu.gpr[0] == 0x1234 && s_rsGuestBlocks == 1 && !s_rsIn);
+	CHECK(F2NoteHas("the host sets the match's rules (this PC plays them)"));
+	{
+		uint8 d[0x18] = {}, mode[0x1B] = {};
+		d[3] = 1;
+		d[0xB] = 2;
+		d[0x10] = 6;
+		fakeHost.Post('R', 1, Smash4Net::RulesMsgMake(Smash4Net::RULES_MSG_IN_SCREEN, 0, d, mode));
+	}
+	g_notes.clear();
+	CHECK(F2Until([] { F2Ticks(15); return F2NoteHas("the host's rules for the match: Stock: 2 stocks, 6-minute limit; items off (the host is setting them now)"); }));
+	CHECK(s_rsTaken == 1 && logText().find("[net] 0163: the host's rules ('R' 1): Stock: 2 stocks, 6-minute limit") != std::string::npos);
+	{
+		std::vector<uint8> l(RB_F2_L_SIZE, 0);       // the host in its rules screen (not joined)
+		l[0] = RB_F2_L_VERSION;
+		l[1] = RB_F2_L_RULES;
+		l[2] = 0xFF;
+		fakeHost.Post('L', 1, l);
+		CHECK(F2Until([&] { uint32 q = 0; std::vector<uint8> p; return s_f2Link->Latest('L', q, p) && p.size() == RB_F2_L_SIZE; }));
+		s_f2WaitMs = 300;
+		std::thread late([&] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(800));
+			fakeHost.Post('Q', 1, std::vector<uint8>{ 1 });
+		});
+		uint32 seq = 0;
+		std::vector<uint8> p;
+		g_notes.clear();
+		const auto t0 = std::chrono::steady_clock::now();
+		const bool got = RbF2Wait('Q', 1, seq, p, "test's message");
+		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		late.join();
+		CHECK(got && seq == 1 && ms >= 700);          // the wait went past its 300 ms: paused
+		CHECK(F2NoteHas("waiting for the host: it is setting the match's rules"));
+		CHECK(logText().find("[net] 0163: the host is in its rules screen (the test's message's wait paused)") != std::string::npos);
+		l[1] = RB_F2_L_CHOOSING;                      // back in its select: the wait counts again
+		fakeHost.Post('L', 2, l);
+		CHECK(F2Until([&] { uint32 q = 0; std::vector<uint8> pp; return s_f2Link->Latest('L', q, pp) && q == 2; }));
+		CHECK(!RbF2Wait('Z', 1, seq, p, "test's other message"));
+		CHECK(logText().find("the test's other message didn't come in 0 s") != std::string::npos);
+	}
+
+	fakeHost.Close();
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	RbRsLeave();
+	s_rsOn = false;
+	s_rsCall = RbRsGameCall;
+	s_rsMode = rsMode0;
+	s_rulesItems = items0;
+	s_f2WaitMs = waitMs0;
+	s_olOn = s_olFrom = false;
+	s_olEntry = RB_OL_SMASH;
+	s_f2Mode = RB_F2_OFF;
+	s_f2StageMode = RB_F2_STAGE_HOST;
+	s_f2PanelMode = RB_F2_PANEL_OFF;
+	s_f2Hooked = false;
+	s_ngGate = RB_NG_NONE;
+	s_ngMark = false;
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_log.close();
+	std::remove(logPath.c_str());
+	printf("0163: the host's Online select gets the Smash select's Rules button (btn_03 built with 0x020479C4; its action 0x02049DF0: "
+		"RuleSequenceScene, back to the select); the guest's display only, its Rules action nothing; the host's rules sent ('R') and shown on "
+		"the guest, its waits paused while the host is in the rules screen; RULES=first opens it once a press; off / a word / the name: 0157's "
+		"select; the rules in words\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -15130,6 +15493,7 @@ int main()
 	TestCalendar0161();
 	TestRnPre0161();
 	TestIroh0162();                                      // 0162
+	TestRulesHost0163();                                 // 0163
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

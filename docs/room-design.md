@@ -66,17 +66,20 @@ The local Smash flow is **MeleeLocalSequenceScene**:
 
 | state | entered by (`0x02177468`'s cases) | results (update `0x02176C80`) |
 |---|---|---|
-| 1 character select | `0x02176FAC`: "CharacterSelectNormalScene" (ctor `0x0204681C`), or the 8-player one | read at `0x02176D0C`: 2 (confirmed) → `0x02176C04`, then state 2; 3 → leave; 4 → state 7 (rules); 5 → state 8 |
-| 2 | "StageSelectScene" (ctor `0x0223FC8C`) | read at `0x02176DBC`: 1 → back to state 1; 2 → state 3 |
-| 3 | `0x02176FF0`: when `0x0301B858()` (the stage choice rule) says so, "StageSelectScene" again; else a random / ordered pick on RNG instance 1, written by `0x0290D1DC` | |
-| 4 | `0x0217721C`: `0x03014638(mode)`, then **`0x03014E28`** (the stage), then "MeleeScene" and "SystemIngameCallScene" | |
-| 5 | MeleeUnlockSequenceScene | |
-| 6 | `0x021773A8`, after the battle: `0x030087D0` (records), back to state 1 (`+0xE8 = 3`) | |
-| 7 | RuleSequenceScene (ctor `0x021F0CDC`) | |
-| 8 / 9 | CharaMake | |
-| 10 | RuleViewRuleSp | |
-| 11 / 12 | SystemHandleError | |
-| 13 | NfpViewComWriteFigure | |
+| 1 character select | `0x02176FAC`: "CharacterSelectNormalScene" (ctor `0x0204681C`), or the 8-player one | read at `0x02176D0C`: 1 → leave; 2 (confirmed) → `0x02176C04`, then state 2; 3 (the Rules button, `0x02049DF0`) → state 6; 4 → state 7; 5 → state 8 |
+| 2 | `0x02176FF0`: when `0x0301B858()` (the stage choice rule) says so, "StageSelectScene" (ctor `0x0223FC8C`); else a random / ordered pick on RNG instance 1, written by `0x0290D1DC` | read at `0x02176DBC`: 1 → back to state 1; 2 → state 3 |
+| 3 | `0x0217721C`: `0x03014638(mode)`, then **`0x03014E28`** (the stage), then "MeleeScene" and "SystemIngameCallScene" | |
+| 4 | MeleeUnlockSequenceScene (`0x021775D4`) | |
+| 5 | `0x021773A8`, after the battle: `0x030087D0` (records), back to state 1 (`+0xE8 = 3`) | |
+| 6 | RuleSequenceScene (ctor `0x021F0CDC`; `0x0217760C`: parameter 1, the name at `0x10020D20`) | its update `0x02176E64` pops back to state 1 (`+0xE8 = 2`) |
+| 7 / 8 | CharaMakeSequenceScene (`0x02177638` / `0x02177644`) | |
+| 9 | RuleViewRuleSpScene (`0x02177674`) | |
+| 10 / 11 | SystemHandleErrorScene (`0x021776E8`) | |
+| 12 | MeleeViewNfpTransitionScene (`0x02177710`) | |
+| 13 | `0x02177748` (amiibo) | |
+
+(0163 corrected this table: the states are `0x021774BC`'s case table, 0 - 13; it had state 2 and 3 merged and every later state one
+higher, and the select's results 3 / 4 as leave / rules: 1 is the leave, 3 the rules.) |
 
 Confidence: high for states 1 and 4 and their calls; medium for what states 2 and 3 split between them.
 
@@ -274,10 +277,10 @@ today's descriptor doesn't name (see 3).
 - `+8` is the team;
 - in team battles (results `+0x172` == 1) the rank comes from RESULT `+0x12688 + team x 0x34 + 0x30`.
 
-The last-placed human is the one with the largest rank (medium). The room reads it at the results screen (or at state 6), and
+The last-placed human is the one with the largest rank (medium). The room reads it at the results screen (or at state 5), and
 breaks ties with the shared seed.
 
-**Back to the character select:** state 6 (`0x021773A8`) returns to state 1 by itself after the results. Nothing to do (high).
+**Back to the character select:** state 5 (`0x021773A8`) returns to state 1 by itself after the results. Nothing to do (high).
 
 ### 1.6 How the results screen waits (the Rres piece's ground)
 
@@ -328,7 +331,7 @@ Each side confirms for itself: exactly the requirement.
 | the write comes after the session | the session has ended at the match's end, and the results scene is built later (scene change). PLAYERINFO isn't rebuilt between the battle and the results (only at a CSS confirm), so the bit stays until the results builder reads it (high) |
 | nothing else in the session reads it | the write comes after the last synced frame, so a battle-time reader of bit 31 (if any) can't make the sides differ (high) |
 | it comes back for the next match | the next CSS confirm rebuilds PLAYERINFO with the bit set (`0x0301491C` writes PSEL `+0x124` = 1) (high) |
-| what it may change | after the battle, other code may read bit 31: the records saved at state 6 (`0x030087D0`), the unlocks. In the worst case the remote player's stats aren't counted in this console's records, which is right anyway (low: the readers of `+0x54` after the battle aren't all read) |
+| what it may change | after the battle, other code may read bit 31: the records saved at state 5 (`0x030087D0`), the unlocks. In the worst case the remote player's stats aren't counted in this console's records, which is right anyway (low: the readers of `+0x54` after the battle aren't all read) |
 
 The fallback, with no game write: from the session's end until the results scene ends, the remote's pad reads as "no
 controller" (a KPAD channel with no controller, as 0127 already does for other pads; for the GamePad, `VPADRead`'s "no controller"
