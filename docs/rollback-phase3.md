@@ -3037,6 +3037,40 @@ logs from the second select entry on (0161's put-back line and 0160's watch).
 57df0a18ee7e0cff631059b0facc09cd3c7c359b3ccdc2f30559cf01cc5824bc (kept for run 100 while the tester is away, as
 `cemu-smash4-0161-friend-kit-F3.zip`); `patches-applied.txt` up to `0161-smash4-net-select-playerinfo-calendar.patch`.
 
+## The iroh connection: an invite code instead of Radmin VPN (0162, the F4 bats)
+
+Patch 0162 (`cemu/README.md`, "0162"; the spike: `docs/iroh-spike.md`). `CEMU_SMASH4_NET_TRANSPORT=iroh` connects the two Cemus
+with an invite code through iroh (QUIC datagrams: a direct path between the PCs when their routers allow it, else n0's public relay):
+no VPN, no address typed or shown, no port to open. `udp`, the default, is the link of 0101 - 0161 unchanged (F1 - F3).
+
+How it fits on what was there:
+- **One connection for the whole Cemu run** (`Smash4Net::IrohRoom`): the host opens a room at the first install and gets the code
+  (the room window shows it and puts it on the clipboard); the guest pastes it (or `CEMU_SMASH4_NET_CODE`). Every battle and the match
+  link use it; a game restart keeps it.
+- **Two channels on it** (`Smash4Net::Mux`): each datagram's first byte is the channel, 1 the battle's link (GekkoNet's datagrams and
+  the link's own control messages, as 0125 - 0161 send them over UDP 7000 / 7001), 2 the match link (0148 - 0161's, UDP 7002 / 7003
+  before; 0161's 'T' included), each keeping its own resends. Messages over 1161 bytes go in fragments, so no datagram is over 1162
+  bytes (iroh's least on a fresh path); 0148's 'M' set-up (1207 bytes) is the only one that needs two.
+- **GekkoNet's adapter** is 0125's over the link, with a fixed 1-byte peer address (the room has one other player).
+- **Logs:** the room's state, path and RTT as they change and every 60 s (`[net] 0162: ...`), the channels' counts at each session's
+  agreement and end (`[net] 0162: the link: iroh, direct, RTT ...`). Never an address, never the code.
+
+Bats: `F4_host.bat` / `F4_join.bat` (F3's with `CEMU_SMASH4_NET_TRANSPORT=iroh`, no address prompt; logs `F4H_` / `F4J_`), in the
+friend kit next to F2 / F3. A run with them:
+1. The host starts `F4_host.bat`, then Smash; Cemu's "Netplay room (host)" window shows the code (already on the clipboard). Send it.
+2. The guest starts `F4_join.bat`, then Smash; in "Netplay room (join)" paste the code, Connect. Both windows say "Connected (direct)"
+   or "Connected (relay)" with the round trip, then hide.
+3. Online, picks, a match, as F3.
+
+**What to look for in the logs:** `[net] 0162: CEMU_SMASH4_NET_TRANSPORT=iroh: ...` at start; the host's `the room is open after N ms`;
+both `connected to the other player ... on a direct path|on the relay; RTT x ms`; path changes (`the path is now direct (was
+relay)`); the 60 s summary (RTT min / avg / max); each session's `[net] 0162: the link: ...` with `the largest datagram N bytes (at most
+1162)` and `not taken by the connection 0`. Over the relay expect n0's latency (the spike's forced-relay test: about 45 ms RTT).
+
+**If it misbehaves:** no connection -> both probe logs' `0162:` lines and the room windows' text; `CEMU_SMASH4_NET_IROH_PATH=relay` on
+both PCs forces the relay (no direct path tried; the relay is reached over HTTPS, so it also works where UDP is blocked); the F3
+bats over Radmin VPN remain the fallback.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
@@ -3099,6 +3133,8 @@ off in a session.
 
 - Cemu is MPL-2.0; our patches are under it.
 - GekkoNet is BSD-2-Clause, asio BSL-1.0, zpp_bits MIT: all compatible with MPL-2.0 and with GPL; their notices go into the artifact.
+- 0162's iroh library (tools/iroh_spike, MIT OR Apache-2.0) and the Rust crates in it (MIT, Apache-2.0, ISC, BSD and similar
+  permissive licences): their notices go into the artifact as `THIRD_PARTY_NOTICES_IROH.txt`, written at each build.
 - Brawlback (GPL-2.0-or-later) is a reference, not a source, in stages 1 - 3: we write our own pacing and desync handling on
   GekkoNet's API. If we later port Brawlback code (its pacing after rollback bursts, its two-level desync check), MPL-2.0 section 3.3
   lets the combination ship, and the build is then distributed under GPL-2.0-or-later as a whole, with its source, the ported files

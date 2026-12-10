@@ -187,6 +187,19 @@ git clone https://github.com/HeatXD/GekkoNet dependencies\GekkoNet
 git -C dependencies\GekkoNet checkout 5d7b05cd8cc067e890b34d3c7757c707145fd408
 ```
 
+For the iroh connection (0162, `CEMU_SMASH4_NET_TRANSPORT=iroh`), build the Rust library first (Rust from rustup.rs, stable), with
+the static C runtime as Cemu's, then pass it to CMake (Visual Studio: CMakeSettings / CMakePresets, or the command line):
+
+```
+cd path\to\Smash4ModdingTests\tools\iroh_spike
+set RUSTFLAGS=-C target-feature=+crt-static
+rustup target add x86_64-pc-windows-msvc
+cargo rustc --release --locked --target x86_64-pc-windows-msvc --lib --crate-type staticlib
+cmake ... -DSMASH4_IROH_LIB=path/to/Smash4ModdingTests/tools/iroh_spike/target/x86_64-pc-windows-msvc/release/smash4_iroh.lib -DSMASH4_IROH_INCLUDE=path/to/Smash4ModdingTests/tools/iroh_spike/include
+```
+
+Without the two settings Cemu builds as before, and `CEMU_SMASH4_NET_TRANSPORT=iroh` says it was built without iroh.
+
 Then open the `Cemu-smash4` folder in Visual Studio ("Open a local folder"), Project > Configure CMake
 (the first time takes a long while: it builds the dependencies), choose the release configuration,
 and Build All. The exe lands in `bin\`. It uses the same settings folder as your installed Cemu
@@ -6526,8 +6539,92 @@ r30,0x2f4(r11)`, 0x0290FE90 / 0x0290FEA0 / 0x0290FEB0 `bl 0x30b96a8`, 0x0222E5C4
 0x030B94D0 `lwz r8,0x54(r30)`, 0x030B94F0, 0x030B956C, 0x030BA200, 0x030B9A30, 0x0217750C, 0x025CC750 `bl 0x25cc3c4`, 0x025CC5F8 /
 0x023E5F38 / 0x033F295C `bl 0x33f2694`, 0x033F26A8 `bl` OSGetTime's stub with its return 0x033F26AC).
 
+### 0162: the iroh connection (an invite code instead of Radmin VPN and an IP address; the F4 bats)
+
+`CEMU_SMASH4_NET_TRANSPORT=iroh` connects the two players with an **invite code**: no VPN, no IP address typed or shown, no port to
+open. Underneath is iroh (QUIC datagrams, a direct path between the two PCs when their routers allow it, else through a relay; the
+spike in `tools/iroh_spike` and `docs/iroh-spike.md`). `udp` (the default) is 0101 - 0161's link, unchanged: the F1 - F3 bats work as before.
+
+- **The library.** `tools/iroh_spike` (iroh `=1.6.0`, its `Cargo.lock`, the C API `include/smash4_iroh.h`) is the one source: the
+  workflow builds it as a staticlib for `x86_64-pc-windows-msvc` with the static C runtime (`RUSTFLAGS=-C target-feature=+crt-static`:
+  Cemu is `/MT`, `MSVC_RUNTIME_LIBRARY MultiThreaded`, vcpkg's `x64-windows-static`; the spike's own test program is `/MD`), checks
+  that rustc's `native-static-libs` are all in the list CMake links, and hands it to CMake: `-DSMASH4_IROH_LIB=<smash4_iroh.lib>
+  -DSMASH4_IROH_INCLUDE=<tools/iroh_spike/include>` (the root `CMakeLists.txt`); `src/Cafe/CMakeLists.txt` defines `SMASH4_IROH` for
+  CemuCafe and links the library with `bcrypt advapi32 kernel32 ntdll userenv ws2_32 dbghelp synchronization legacy_stdio_definitions`
+  (Linux: `dl pthread rt m util`). Without them Cemu builds as before and `iroh` fails in words ("this Cemu was built without iroh").
+  Cargo's registry and the crate's `target/` are cached (key: `Cargo.lock`). The Rust crates' licences:
+  `THIRD_PARTY_NOTICES_IROH.txt` in both zips, written at each build by `tools/iroh_spike/third_party_notices.py` from `cargo metadata`.
+- **The room** (`Smash4Net::IrohRoom`): one iroh connection for the whole Cemu run, made at the first install (a game restart keeps it:
+  nobody pastes a new code). The host opens it (`s4i_host`) and gets the code; the guest joins with it (`CEMU_SMASH4_NET_CODE`, or
+  pasted into the room window; checked offline with `s4i_check_code`). A thread reads `s4i_status` every 100 ms: the state (opening /
+  waiting / connecting / connected / lost / failed), the path (direct / relay), the RTT and the datagram size go to the log as they
+  change, with a summary every 60 s (RTT min / avg / max, datagrams, path changes): `[net] 0162: the room is open after N ms (the code
+  names n0's public relays): waiting for the other player (the invite code is in the room window and the clipboard; it isn't logged)`,
+  `[net] 0162: connected to the other player N ms after the room opened, on a direct path; RTT x ms; datagrams up to N bytes on this
+  path (this build sends at most 1162)`, `[net] 0162: the connection ended: ...`. **Never an IP address and never the code** in the
+  log, the checksum log or on screen (the code only in the host's own room window and clipboard). A lost connection: the window comes
+  back; the host's "New room (new code)" opens a new one, the guest pastes again.
+- **The channels** (`Smash4Net::Mux`): every datagram on the connection starts with a 1-byte tag: **1** the battle's link (GekkoNet's
+  datagrams and the link's own control messages: hello, match, pings, the side channel, the hold, the parts), **2** the match link
+  (0148 - 0161's messages: the hello, P / L / T / N / M / S / G, with its own resend-until-acked every 100 ms, unchanged; 0161's 'T'
+  with the calendar is 581 bytes, one datagram). A message over 1161 bytes goes in fragments (`[0x80 | channel][id lo][id hi][index][count]`,
+  at most 1157 bytes each; the match link's 'M' set-up, 1207 bytes, is two): **no datagram over 1162 bytes** (`WIRE_MAX`, the least
+  iroh promises on a fresh path), counted (`the largest datagram X bytes (at most 1162)`). A message with a lost fragment is lost whole
+  (partials dropped after 2 s), and each link resends as it does over UDP. A channel nobody holds (between two battles) drops its
+  datagrams; attaching starts empty, like a fresh socket.
+- **The links.** `Link::Open(mux, ...)` and `MatchLink::Open(mux, ...)` instead of a port; GekkoNet's adapter (0125's, over the link)
+  gets a fixed 1-byte peer address (`"\x01"`): the room has one other player. The session logs the channels at its agreement and end:
+  `[net] 0162: the link: iroh, direct, RTT 45.2 ms (direct); the battle channel: N messages sent, N received; the match channel: ...;
+  N sent in fragments (...); the largest datagram N bytes (at most 1162); not taken by the connection N`. While the connection isn't up
+  the agreement's wait says so ("the iroh connection to the other player isn't up").
+- **The room window** (`src/gui/wxgui/Smash4RoomWindow`: MainWindow's 500 ms timer opens it when the room starts and when the
+  connection is lost; its own timer reads the room's state): the host's **"Netplay room (host)"**: the code (read-only, monospace), **Copy** (the code is also put on the
+  clipboard as soon as it exists), "New room (new code)" after a lost connection; the guest's **"Netplay room (join)"**: a paste box
+  checked as you type ("The code looks right: press Connect." / "Not a good code yet: ..."), **Paste**, **Connect**; both: the status in
+  bold (opening the room ... / waiting for the other player (send them the invite code) / connecting ... / Connected (direct), 45 ms /
+  Connected (relay), 80 ms / the error)
+  and **Hide**. It hides itself 4 s after connecting. The state also goes on screen (`Netplay: connected to the other player (direct), 45 ms`).
+- **Settings** (both PCs the same but the code): `CEMU_SMASH4_NET_TRANSPORT=iroh|udp`; `CEMU_SMASH4_NET_CODE` (the guest: the host's
+  code; empty: the room window); `CEMU_SMASH4_NET_RELAY` (one relay URL both set; empty / `n0` / `default`: n0's public relays);
+  `CEMU_SMASH4_NET_IROH_PATH=auto|relay` (`relay`: always through the relay, the other player never sees this PC's address);
+  `CEMU_SMASH4_NET_IROH_DISCOVERY=on|off`, `CEMU_SMASH4_NET_IROH_PORTMAP=on|off` (UPnP / NAT-PMP / PCP on the router).
+  `CEMU_SMASH4_NET_PORT` / `_PEER` aren't read with iroh. A replay never uses it. The install line: `[net] 0162:
+  CEMU_SMASH4_NET_TRANSPORT=iroh: this side opens a room ... (smash4_iroh 0.1.0 (iroh 1.6.0); relay: n0's public relays; path: direct
+  when the routers allow it, else the relay; discovery on, port mapping on); the match link and every battle's link are channels of
+  the one connection (a 1-byte tag; messages over 1162 bytes in fragments), no IP address given or shown`.
+- **The bats:** `cemu/phase3/F4_host.bat` / `F4_join.bat`, F3's with `CEMU_SMASH4_NET_TRANSPORT=iroh` and no address prompt (the host's
+  window says to send the code from the room window; the join's to paste it there); logs `F4H_` / `F4J_`. In the friend kit with F2 / F3.
+- The hello's `patches=0101-0162`.
+
+Checked here (0162):
+- `cemu/tests/run_iroh_link_test.sh` (new; `iroh_link_test.cpp`): the Rust library built for Linux, GekkoLib, and `Smash4Net.cpp` with
+  `SMASH4_IROH`; then, in one process: the channels' encoding (0 - 60000 bytes: one datagram up to 1161, fragments after, none over
+  1162, over 255 fragments refused); the mux over an in-memory pipe with 10 % loss, repeats and reordering (no broken message, the
+  channels apart, a detached channel's datagrams dropped, a pipe that's down); two GekkoNet game sessions (two threads, fake games
+  folding both players' records) for 500 frames over the in-memory pipe with 2 % loss with the match link's 50 set-ups (1207 bytes, two
+  fragments), stages and picks at the same time; then **two real iroh connections** through `examples/local_relay` (no discovery, no
+  port mapping, no internet): the host's room, the code (checked; a typo refused; the host can't join), the guest's join, connected
+  (direct, RTT 0.2 - 0.3 ms), 600 frames with no desync (18 / 21 rollbacks), 600 more with the simulated link on top (20 ms +- 8, 3 %
+  lost: 279 / 270 rollbacks, no desync), the match link's traffic through all of it, the largest datagram 1162 bytes, none refused
+  by iroh; the host closing: the guest's window back ("the other player closed the connection"), New room; a guest forced onto the
+  relay (`relay`, RTT 0.6 ms), the match link through it; no IPv4 address and never the code in any log line. All pass (about 35 s with
+  cargo's cache).
+- `rollback_store_test.cpp`, `TestIroh0162`: the settings (udp by default, `IROH`, a bad value udp and said, a replay never iroh, the
+  path / discovery / relay / code read), the room in a build without iroh (not started, said in the log and on screen, the config's
+  channels set all the same: never back to UDP silently, the room window's calls refused), the room kept across installs and made
+  again for the other role, `udp` with no channels, the match link installed over a mux (no port, no address, its 'M' in fragments
+  tagged 0x82 with the match link's header, none over 1162 bytes; the channel released at its close), no address and no code in the log.
+  The hellos' `0101-0162`.
+- `run_net_mapping_test.sh`, `run_rollback_store_test.sh`, `check_gameplay_sites.py`, `tools/rollback/*_test.py`, the bats' bracket
+  check: a fresh 29f2f1f tree with 0101 - 0162 applied. `Smash4Net.cpp` compiles with and without `SMASH4_IROH` (`-Wall -Wextra`
+  clean), `Smash4RoomWindow.cpp` against wxWidgets 3.2's headers.
+
+Not confirmed here (needs two PCs): a direct path between two real routers (NAT hole punching) and how often it falls back to the
+relay; the relay's latency and limits over a whole match; Windows Firewall's prompt for Cemu; the room window on Windows (its look,
+the clipboard, over a fullscreen game); MSVC linking the staticlib into `/MT` Cemu (the build below).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0161), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0162), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

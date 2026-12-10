@@ -8,10 +8,16 @@ on:
     paths:                          # the artifact carries the bats as committed at the built commit: a run's new bats go in
       - "cemu/patches/**"           # the same push as its patch (or before it), never after
       - ".github/workflows/cemu-smash4.yml"
+      - "tools/iroh_spike/src/**"   # 0162: the iroh connection's Rust staticlib, built here from this repo's crate (one source)
+      - "tools/iroh_spike/include/**"
+      - "tools/iroh_spike/Cargo.toml"
+      - "tools/iroh_spike/Cargo.lock"
+      - "tools/iroh_spike/third_party_notices.py"
 
 env:
   CEMU_COMMIT: 29f2f1fae4631e2317977debd9eacd55cc28dd7d   # keep in step with cemu/README.md
   GEKKONET_COMMIT: 5d7b05cd8cc067e890b34d3c7757c707145fd408   # HeatXD/GekkoNet (BSD-2); patch 0120's Smash4Net.h pins the same one
+  IROH_TARGET: x86_64-pc-windows-msvc                         # 0162: tools/iroh_spike (iroh =1.6.0, Cargo.lock) as a staticlib
 
 jobs:
   build-windows:
@@ -83,6 +89,48 @@ jobs:
           print("THIRD_PARTY_NOTICES.txt: GekkoNet, zpp_bits and asio as pinned")
           PY
 
+      - name: "Cache cargo (the registry and tools/iroh_spike's target folder; 0162)"
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            mod/tools/iroh_spike/target
+          key: cargo-${{ env.IROH_TARGET }}-crtstatic-${{ hashFiles('mod/tools/iroh_spike/Cargo.lock') }}
+          restore-keys: cargo-${{ env.IROH_TARGET }}-crtstatic-
+
+      - name: "Build the iroh connection's staticlib (tools/iroh_spike, Rust; patch 0162): the static C runtime, as Cemu's /MT"
+        shell: bash
+        working-directory: mod/tools/iroh_spike
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$IROH_TARGET"
+          rustc -V
+          cargo rustc --release --locked --target "$IROH_TARGET" --lib --crate-type staticlib -- --print native-static-libs 2>&1 | tee ../../../rustc_iroh.log
+          ls -la "target/$IROH_TARGET/release/smash4_iroh.lib"
+          # the system libraries rustc says the library needs: all in the list patch 0162's src/Cafe/CMakeLists.txt links
+          python - <<'PY'
+          import re
+          log = open("../../../rustc_iroh.log", encoding="utf-8", errors="replace").read()
+          m = re.findall(r"native-static-libs: (.*)", log)
+          assert m, "rustc printed no native-static-libs line"
+          libs = [x for x in m[-1].split() if not x.lower().startswith("/defaultlib:")]
+          libs = [x[:-4].lower() if x.lower().endswith(".lib") else x.lower() for x in libs]
+          known = {"legacy_stdio_definitions", "bcrypt", "advapi32", "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp", "synchronization",
+                   "msvcrt", "libcmt", "ucrt", "libucrt", "vcruntime", "libvcruntime"}
+          extra = sorted(set(libs) - known)
+          print("native-static-libs:", " ".join(m[-1].split()))
+          assert not extra, "the iroh library needs system libraries patch 0162 doesn't link: " + ", ".join(extra)
+          assert "msvcrt" not in libs, "the iroh library was built for the DLL C runtime (/MD); Cemu is /MT: RUSTFLAGS -C target-feature=+crt-static"
+          PY
+          python third_party_notices.py ../../../THIRD_PARTY_NOTICES_IROH.txt --target "$IROH_TARGET"
+
       - name: Setup cmake
         uses: jwlawson/actions-setup-cmake@v2
         with:
@@ -103,10 +151,24 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
           $env:VCPKG_DEFAULT_BINARY_CACHE = "$env:GITHUB_WORKSPACE\vcpkg-cache"
-          cmake -S Cemu -B Cemu/build -DCMAKE_BUILD_TYPE=release -DVCPKG_INSTALL_OPTIONS="--clean-after-build"
+          # 0162: the iroh connection (CEMU_SMASH4_NET_TRANSPORT=iroh): the staticlib and its C header
+          $irohLib = "$env:GITHUB_WORKSPACE/mod/tools/iroh_spike/target/$env:IROH_TARGET/release/smash4_iroh.lib" -replace '\\', '/'
+          $irohInc = "$env:GITHUB_WORKSPACE/mod/tools/iroh_spike/include" -replace '\\', '/'
+          cmake -S Cemu -B Cemu/build -DCMAKE_BUILD_TYPE=release -DVCPKG_INSTALL_OPTIONS="--clean-after-build" "-DSMASH4_IROH_LIB=$irohLib" "-DSMASH4_IROH_INCLUDE=$irohInc"
 
       - name: Build
         run: cmake --build Cemu/build --config release
+
+      - name: "Check Cemu.exe carries the iroh connection (0162: its library's version, the room window, no build-without-iroh text)"
+        shell: bash
+        run: |
+          python - <<'PY'
+          b = open("Cemu/bin/Cemu_release.exe", "rb").read()
+          for s in (b"smash4_iroh 0.1.0 (iroh 1.6.0)", b"CEMU_SMASH4_NET_TRANSPORT", b"Netplay room (host)", b"Netplay room (join)"):
+              assert s in b, s.decode() + " isn't in Cemu_release.exe"
+          assert b"this Cemu was built without iroh" not in b, "Cemu_release.exe was built without the iroh library"
+          print("Cemu_release.exe: the iroh library (smash4_iroh 0.1.0, iroh 1.6.0) and the room window are in")
+          PY
 
       - name: Package
         shell: pwsh
@@ -126,17 +188,18 @@ jobs:
           Copy-Item mod/cemu/phase3/*.bat out/
           Copy-Item patches-applied.txt out/patches-applied.txt
           Copy-Item mod/cemu/THIRD_PARTY_NOTICES.txt out/THIRD_PARTY_NOTICES.txt
+          Copy-Item THIRD_PARTY_NOTICES_IROH.txt out/THIRD_PARTY_NOTICES_IROH.txt
           # which commit and bats this build carries (the newest session bats must be in the list)
           git -C mod rev-parse HEAD | Out-File -Encoding ascii out/built-from-commit.txt
           Get-ChildItem out/*.bat | Sort-Object Name | ForEach-Object { $_.Name } | Out-File -Encoding ascii out/bats-included.txt
           # 0147: the friend kit's guide next to its bats (CRLF, for Notepad)
           (Get-Content mod/docs/friend-beta-guide.md) -join "`r`n" | Out-File -Encoding utf8 out/friend-beta-guide.txt
-          # 0147: the friend kit alone (what a friend needs: Cemu, its data folders, the two F2 bats (0148; F1 stays in the main zip), the two F3 bats (0157: the Online button), the guide, the notices)
+          # 0147: the friend kit alone (what a friend needs: Cemu, its data folders, the two F2 bats (0148; F1 stays in the main zip), the two F3 bats (0157: the Online button), the two F4 bats (0162: iroh, an invite code), the guide, the notices)
           New-Item -ItemType Directory -Force friend | Out-Null
           Copy-Item out/Cemu.exe friend/Cemu.exe
           Copy-Item -Recurse out/gameProfiles friend/gameProfiles
           Copy-Item -Recurse out/resources friend/resources
-          Copy-Item out/F2_host.bat, out/F2_join.bat, out/F3_host.bat, out/F3_join.bat, out/friend-beta-guide.txt, out/THIRD_PARTY_NOTICES.txt, out/patches-applied.txt, out/built-from-commit.txt friend/
+          Copy-Item out/F2_host.bat, out/F2_join.bat, out/F3_host.bat, out/F3_join.bat, out/F4_host.bat, out/F4_join.bat, out/friend-beta-guide.txt, out/THIRD_PARTY_NOTICES.txt, out/THIRD_PARTY_NOTICES_IROH.txt, out/patches-applied.txt, out/built-from-commit.txt friend/
 
       - name: Upload
         uses: actions/upload-artifact@v4

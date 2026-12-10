@@ -1,0 +1,1884 @@
+Smash 4 rollback netplay, phase 3: the iroh connection (0101 - 0162). CEMU_SMASH4_NET_TRANSPORT=iroh: the two players connect with an
+invite code (no Radmin VPN, no IP address, no port forwarding); udp (the default) is 0101 - 0161's link, unchanged.
+- The room (Smash4Net::IrohRoom): tools/iroh_spike's Rust staticlib (iroh 1.6.0, its C API smash4_iroh.h), linked when CMake is given
+  SMASH4_IROH_LIB / SMASH4_IROH_INCLUDE (the Windows system libraries with it); without them the room fails in words. One connection for
+  the whole Cemu run: the host opens it (s4i_host) and gets the invite code, the guest joins with it (CEMU_SMASH4_NET_CODE, or pasted into
+  the room window). A watch thread logs its state, path (direct / relay), RTT and datagram size as they change, a summary every 60 s,
+  never an address or the code; the state goes on screen too.
+- The channels (Smash4Net::Mux): every datagram on the connection starts with a 1-byte tag, 1 the battle's link (GekkoNet's datagrams and
+  the link's own control messages), 2 the match link's (0148 - 0161's hello, P / L / T / N / M / S / G with its own resend-until-acked).
+  A message over 1161 bytes goes in fragments ([0x80 | channel][id][index][count], at most 1157 bytes each): no datagram over 1162 bytes
+  (WIRE_MAX, iroh's smallest maximum on a fresh path); a message with a lost fragment is lost whole (each link resends as over UDP).
+- Link / MatchLink: Open(mux) instead of a socket; GekkoNet's adapter gets a fixed 1-byte peer address ("\x01"); the session's agreement
+  and end log the channels' counts and the path ("0162: the link: iroh, direct, RTT ...").
+- The room window (src/gui/wxgui/Smash4RoomWindow): the host's code with Copy (put on the clipboard at once), "New room (new code)" after
+  a lost connection; the guest's paste box checked as typed (s4i_check_code), Connect; the status (connecting / connected (direct|relay)
+  N ms / the error). Polled from MainWindow's timer; it hides itself once connected.
+- Settings: CEMU_SMASH4_NET_TRANSPORT=iroh|udp, CEMU_SMASH4_NET_CODE, CEMU_SMASH4_NET_RELAY (a relay URL both set; n0's public relays by
+  default), CEMU_SMASH4_NET_IROH_PATH=auto|relay, CEMU_SMASH4_NET_IROH_DISCOVERY=on|off, CEMU_SMASH4_NET_IROH_PORTMAP=on|off. The bats:
+  cemu/phase3/F4_host.bat / F4_join.bat. Tests: cemu/tests/run_iroh_link_test.sh (two real connections through a local relay).
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b327f33..f38ae49 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -276,4 +276,19 @@ endif()
+ add_subdirectory("dependencies/GekkoNet/GekkoLib" EXCLUDE_FROM_ALL SYSTEM)
+ set_property(TARGET GekkoNet PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+ 
++# Smash 4 netplay (patch 0162): the iroh connection (CEMU_SMASH4_NET_TRANSPORT=iroh), the Smash4ModdingTests repository's
++# tools/iroh_spike crate (Rust, iroh 1.6.0) as a static library with a C API (smash4_iroh.h). Built by cargo before CMake (the Smash 4
++# workflow: cargo rustc --release --locked --target x86_64-pc-windows-msvc --lib --crate-type staticlib, with +crt-static to match
++# Cemu's static C runtime) and given here; without it Cemu builds as before and CEMU_SMASH4_NET_TRANSPORT=iroh says "built without iroh"
++set(SMASH4_IROH_LIB "" CACHE FILEPATH "smash4_iroh.lib / libsmash4_iroh.a (tools/iroh_spike, cargo); empty: no iroh")
++set(SMASH4_IROH_INCLUDE "" CACHE PATH "the folder with smash4_iroh.h (tools/iroh_spike/include)")
++if (SMASH4_IROH_LIB)
++	if (NOT EXISTS "${SMASH4_IROH_LIB}" OR NOT EXISTS "${SMASH4_IROH_INCLUDE}/smash4_iroh.h")
++		message(FATAL_ERROR "SMASH4_IROH_LIB / SMASH4_IROH_INCLUDE don't name the iroh library and its header")
++	endif()
++	message(STATUS "Smash 4 netplay: iroh from ${SMASH4_IROH_LIB}")
++else()
++	message(STATUS "Smash 4 netplay: no iroh library given (SMASH4_IROH_LIB): CEMU_SMASH4_NET_TRANSPORT=iroh unavailable in this build")
++endif()
++
+ add_subdirectory(src)
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index 1a99fc2..93ceec1 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -665,6 +665,19 @@ target_link_libraries(CemuCafe PRIVATE
+   OpenSSL::SSL
+ )
+ 
++# patch 0162: the iroh library (the root CMakeLists.txt's SMASH4_IROH_LIB) and the system libraries it needs (rustc --print
++# native-static-libs: Windows bcrypt advapi32 kernel32 ntdll userenv ws2_32 dbghelp synchronization legacy_stdio_definitions)
++if (SMASH4_IROH_LIB)
++	target_compile_definitions(CemuCafe PRIVATE SMASH4_IROH=1)
++	target_include_directories(CemuCafe PRIVATE "${SMASH4_IROH_INCLUDE}")
++	target_link_libraries(CemuCafe PRIVATE "${SMASH4_IROH_LIB}")
++	if (WIN32)
++		target_link_libraries(CemuCafe PRIVATE bcrypt advapi32 kernel32 ntdll userenv ws2_32 dbghelp synchronization legacy_stdio_definitions)
++	else()
++		target_link_libraries(CemuCafe PRIVATE dl pthread rt m util)
++	endif()
++endif()
++
+ if (ENABLE_WAYLAND)
+ 	# PUBLIC because wayland-client.h is included in VulkanAPI.h
+   target_link_libraries(CemuCafe PUBLIC Wayland::Client)
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 4d568ab..57bf170 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -1,6 +1,9 @@
+ // Smash 4 rollback netplay over GekkoNet (patch 0120, phase 3 stage 1): see Smash4Net.h and docs/rollback-phase3.md
+ #include "Cafe/Smash4/Smash4Net.h"
+ #include "gekkonet.h"
++#ifdef SMASH4_IROH
++#include "smash4_iroh.h"                               // 0162: tools/iroh_spike's C API (the Rust staticlib)
++#endif
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -11,6 +14,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <deque>
+ #include <fstream>
+ #include <mutex>
+ #include <random>
+@@ -1010,6 +1014,8 @@ namespace Smash4Net
+ 		std::string peerText;
+ 		bool learn = false, learned = false;          // 0147: CEMU_SMASH4_NET_PEER=any: the peer is the first hello's sender
+ 		uint16_t localPort = 0;
++		std::shared_ptr<Mux> mux;                     // 0162: the iroh connection's battle channel instead of the socket
++		bool Up() const { return sock != BAD_SOCK || mux; }
+ 		bool wsa = false;
+ 		LinkStats st;
+ 		// the simulated link: datagrams waiting for their time (a thread sends them)
+@@ -1047,6 +1053,11 @@ namespace Smash4Net
+ 
+ 		void RawSend(const uint8_t* d, size_t n)
+ 		{
++			if (mux)
++			{
++				mux->Send(Mux::CH_BATTLE, d, n);       // 0162 (not connected yet: dropped, as a datagram to a closed port)
++				return;
++			}
+ 			if (learn && !learned)
+ 				return;                                // 0147: no peer yet
+ 			sendto(sock, (const char*)d, (int)n, 0, (const sockaddr*)&peer, sizeof(peer));
+@@ -1266,8 +1277,33 @@ namespace Smash4Net
+ 			}
+ 		}
+ 
++		// one datagram from the other side: a control message, or GekkoNet's (queued)
++		void Take(const uint8_t* buf, int got)
++		{
++			if (got >= 5 && memcmp(buf, CTL_MAGIC, 4) == 0)
++			{
++				OnControl((char)buf[4], std::string((const char*)buf + 5, (size_t)got - 5));
++				return;
++			}
++			st.received++;
++			if (queue.size() >= 1024)
++			{
++				queue.erase(queue.begin());
++				st.queuedDropped++;
++			}
++			queue.push_back({ mux ? std::string(1, '\x01') : peerText, std::vector<uint8_t>(buf, buf + got) });
++		}
++
+ 		void Drain()
+ 		{
++			if (mux)
++			{
++				// 0162: the battle channel's messages (only the other player's: the connection is the room's)
++				std::vector<uint8_t> d;
++				for (int n = 0; n < 1024 && mux->Recv(Mux::CH_BATTLE, d); n++)
++					Take(d.data(), (int)d.size());
++				return;
++			}
+ 			if (sock == BAD_SOCK)
+ 				return;
+ 			uint8_t buf[65536];
+@@ -1297,18 +1333,7 @@ namespace Smash4Net
+ 					st.strangers++;
+ 					continue;
+ 				}
+-				if (got >= 5 && memcmp(buf, CTL_MAGIC, 4) == 0)
+-				{
+-					OnControl((char)buf[4], std::string((const char*)buf + 5, (size_t)got - 5));
+-					continue;
+-				}
+-				st.received++;
+-				if (queue.size() >= 1024)
+-				{
+-					queue.erase(queue.begin());
+-					st.queuedDropped++;
+-				}
+-				queue.push_back({ peerText, std::vector<uint8_t>(buf, buf + got) });
++				Take(buf, got);
+ 			}
+ 		}
+ 
+@@ -1425,11 +1450,38 @@ namespace Smash4Net
+ 		return true;
+ 	}
+ 
++	bool Link::Open(std::shared_ptr<Mux> mux, const SimLink& sim, uint32_t simSeed, std::string& error)
++	{
++		Close();
++		if (!mux)
++		{
++			error = "no iroh connection";
++			return false;
++		}
++		m->learn = m->learned = false;
++		m->localPort = 0;
++		m->peer = sockaddr_in{};
++		m->peerText = "the other player (iroh)";
++		m->mux = mux;
++		mux->Attach(Mux::CH_BATTLE, true);            // (empty: nothing of an earlier session's, as a new socket)
++		m->sim = sim;
++		m->rng.seed(simSeed * 2654435761u + 0x1F0Bu);
++		m->stop = false;
++		if (sim.On())
++			m->sender = std::thread([this] { m->SenderLoop(); });
++		return true;
++	}
++
+ 	void Link::Close()
+ 	{
+ 		if (!m)
+ 			return;
+ 		m->StopSender(true);
++		if (m->mux)
++		{
++			m->mux->Attach(Mux::CH_BATTLE, false);
++			m->mux.reset();
++		}
+ 		if (m->sock != BAD_SOCK)
+ 			CloseSock(m->sock);
+ 		m->sock = BAD_SOCK;
+@@ -1440,8 +1492,22 @@ namespace Smash4Net
+ 		m->wsa = false;
+ 	}
+ 
+-	bool Link::IsOpen() const { return m->sock != BAD_SOCK; }
++	bool Link::IsOpen() const { return m->Up(); }
+ 	const std::string& Link::PeerAddr() const { return m->peerText; }
++	std::string Link::GekkoAddr() const { return m->mux ? std::string(1, '\x01') : m->peerText; }
++
++	std::string Link::TransportText() const
++	{
++		if (!m->mux)
++			return std::string();
++		const MuxStats s = m->mux->Stats();
++		return Fmt("iroh, %s; the battle channel: %llu messages sent, %llu received; the match channel: %llu sent, %llu received; %llu sent in "
++			"fragments (%llu fragments), %llu put together, %llu lost a fragment; the largest datagram %u bytes (at most %u); not taken by the "
++			"connection %llu", m->mux->GetPipe()->PathText().c_str(), (unsigned long long)s.sent[Mux::CH_BATTLE], (unsigned long long)s.received[Mux::CH_BATTLE],
++			(unsigned long long)s.sent[Mux::CH_MATCH], (unsigned long long)s.received[Mux::CH_MATCH], (unsigned long long)s.fragmented,
++			(unsigned long long)s.fragments, (unsigned long long)s.reassembled, (unsigned long long)s.fragLost, (unsigned)s.maxWire, (unsigned)WIRE_MAX,
++			(unsigned long long)s.sendFailed);
++	}
+ 
+ 	void Link::SetParts(const std::string& parts) { m->parts = parts; }
+ 	std::string Link::PartsDetail() const
+@@ -1483,6 +1549,8 @@ namespace Smash4Net
+ 
+ 	std::string Link::Progress() const
+ 	{
++		if (m->mux && !m->mux->GetPipe()->Connected())
++			return "the iroh connection to the other player isn't up (" + m->mux->GetPipe()->PathText() + "; the room window says why)";
+ 		if (m->learn && !m->learned)
+ 			return Fmt("nothing from the other side yet (waiting on UDP port %u for its hello from any address: has the other player started "
+ 				"F1_join.bat with this PC's address, and is Cemu allowed through Windows Firewall?)", (unsigned)m->localPort);
+@@ -1495,7 +1563,7 @@ namespace Smash4Net
+ 
+ 	void Link::Send(const uint8_t* data, size_t len)
+ 	{
+-		if (m->sock == BAD_SOCK)
++		if (!m->Up())
+ 			return;
+ 		m->st.sent++;
+ 		m->SendNow(data, len, true);
+@@ -1503,7 +1571,7 @@ namespace Smash4Net
+ 
+ 	void Link::SendSide(const uint8_t* data, size_t len)
+ 	{
+-		if (m->sock == BAD_SOCK)
++		if (!m->Up())
+ 			return;
+ 		m->st.sideSent++;
+ 		std::vector<uint8_t> d(CTL_MAGIC, CTL_MAGIC + 4);
+@@ -1536,7 +1604,7 @@ namespace Smash4Net
+ 
+ 	void Link::PingTick(uint32_t everyMs)
+ 	{
+-		if (m->sock == BAD_SOCK)
++		if (!m->Up())
+ 			return;
+ 		const auto now = std::chrono::steady_clock::now();
+ 		if (now - m->lastPing < std::chrono::milliseconds(everyMs ? everyMs : 1))
+@@ -1550,7 +1618,7 @@ namespace Smash4Net
+ 
+ 	void Link::HoldSend(char type, const std::string& text)
+ 	{
+-		if (m->sock == BAD_SOCK)
++		if (!m->Up())
+ 			return;
+ 		m->st.holdSent++;
+ 		m->Control(type, text);
+@@ -1722,7 +1790,7 @@ namespace Smash4Net
+ 			}
+ 			gekko_net_adapter_set(m_s, &s_adapter);
+ 			// handles in the order added: the host's player is handle 0 (port 1), the guest's handle 1 (port 2)
+-			std::string addrText = link->PeerAddr();
++			std::string addrText = link->GekkoAddr();   // 0162: the fixed 1-byte peer id over iroh
+ 			GekkoNetAddress addr{ (void*)addrText.data(), (unsigned)addrText.size() };
+ 			const bool host = cfg.kind == Kind::Host;
+ 			const int h0 = host ? gekko_add_actor(m_s, GekkoLocalPlayer, nullptr) : gekko_add_actor(m_s, GekkoRemotePlayer, &addr);
+@@ -2343,7 +2411,7 @@ namespace Smash4Net
+ 			// stage 2: the link first; GekkoNet's session once both sides agree (AtBoundary)
+ 			m_link = std::make_unique<Link>();
+ 			std::string err;
+-			if (!m_link->Open(cfg.localPort, cfg.peer, cfg.sim, cfg.simSeed, err))
++			if (!(cfg.mux ? m_link->Open(cfg.mux, cfg.sim, cfg.simSeed, err) : m_link->Open(cfg.localPort, cfg.peer, cfg.sim, cfg.simSeed, err)))
+ 			{
+ 				game->Log("[net] the link isn't open: " + err);
+ 				m_link.reset();
+@@ -2505,6 +2573,8 @@ namespace Smash4Net
+ 		m_game->Log(Fmt("[net] 0143: the late input %s: press-to-use %u, GekkoNet's local delay %u (%s)", LateName(m_cfg.late), m_cfg.delay,
+ 			GekkoLocalDelay(), m_cfg.late == Late::On ? "the local record added at the game's read in the step, a frame after the boundary" :
+ 			m_cfg.late == Late::Count ? "added at the boundary as 0142; the side channel counts what would have been caught" : "added at the boundary as 0142"));
++		if (!m_link->TransportText().empty())
++			m_game->Log("[net] 0162: the link: " + m_link->TransportText());
+ 		m_game->Agreed(m_hello[0], m_hello[1]);
+ 		m_holdPending = m_cfg.holdMs > 0;               // 0145: the hold before the first input
+ 		return Result::Live;
+@@ -3300,6 +3370,8 @@ namespace Smash4Net
+ 			m_src->Leave();
+ 		if (m_game)
+ 			m_game->Log("[net] the GekkoNet session ends: " + why + "; " + StatsText());
++		if (m_game && m_link && !m_link->TransportText().empty())
++			m_game->Log("[net] 0162: the link at the session's end: " + m_link->TransportText());
+ 		m_src.reset();
+ 		m_link.reset();
+ 		m_pending.clear();
+@@ -3318,6 +3390,7 @@ namespace Smash4Net
+ 		std::string peerText;
+ 		bool learn = false, learned = false;
+ 		bool wsa = false;
++		std::shared_ptr<Mux> mux;                     // 0162: the iroh connection's match channel instead of the socket
+ 		uint32_t nonce = 0, peerNonce = 0;
+ 		struct Out { uint32_t seq = 0; std::vector<uint8_t> payload; bool acked = false; uint32_t attempts = 0;
+ 			std::chrono::steady_clock::time_point last{}; };
+@@ -3333,7 +3406,7 @@ namespace Smash4Net
+ 
+ 		void Raw(char type, uint32_t seq, const uint8_t* p, size_t n, uint32_t attempt)
+ 		{
+-			if (sock == BAD_SOCK || (learn && !learned))
++			if ((sock == BAD_SOCK && !mux) || (learn && !learned))
+ 				return;
+ 			if (drop && drop(type, seq, attempt))
+ 			{
+@@ -3348,7 +3421,10 @@ namespace Smash4Net
+ 			for (int k = 0; k < 4; k++)
+ 				d.push_back((uint8_t)(seq >> (8 * k)));
+ 			d.insert(d.end(), p, p + n);
+-			sendto(sock, (const char*)d.data(), (int)d.size(), 0, (const sockaddr*)&peer, sizeof(peer));
++			if (mux)
++				mux->Send(Mux::CH_MATCH, d.data(), d.size());   // 0162 (not connected yet: dropped; resent every 100 ms as over UDP)
++			else
++				sendto(sock, (const char*)d.data(), (int)d.size(), 0, (const sockaddr*)&peer, sizeof(peer));
+ 			st.sent++;
+ 		}
+ 
+@@ -3374,6 +3450,14 @@ namespace Smash4Net
+ 
+ 		void Receive()
+ 		{
++			if (mux)
++			{
++				// 0162: the match channel's messages (only the other player's: the connection is the room's)
++				std::vector<uint8_t> d;
++				for (int guard = 0; guard < 512 && mux->Recv(Mux::CH_MATCH, d); guard++)
++					Take(d.data(), (int)d.size());
++				return;
++			}
+ 			if (sock == BAD_SOCK)
+ 				return;
+ 			uint8_t buf[2048];
+@@ -3398,12 +3482,6 @@ namespace Smash4Net
+ 					continue;
+ 				}
+ 				const char type = (char)buf[5];
+-				uint32_t n = 0, seq = 0;
+-				for (int k = 0; k < 4; k++)
+-				{
+-					n |= (uint32_t)buf[6 + k] << (8 * k);
+-					seq |= (uint32_t)buf[10 + k] << (8 * k);
+-				}
+ 				if (learn && !learned && type == 'H')
+ 				{
+ 					peer = from;
+@@ -3419,6 +3497,26 @@ namespace Smash4Net
+ 					st.strangers++;
+ 					continue;
+ 				}
++				Take(buf, got);
++			}
++		}
++
++		// one datagram from the other side (its header checked again: the iroh path comes here directly)
++		void Take(const uint8_t* buf, int got)
++		{
++			if (got < 14 || memcmp(buf, MATCH_MAGIC, 4) != 0 || buf[4] != VERSION)
++			{
++				st.bad++;
++				return;
++			}
++			const char type = (char)buf[5];
++			uint32_t n = 0, seq = 0;
++			for (int k = 0; k < 4; k++)
++			{
++				n |= (uint32_t)buf[6 + k] << (8 * k);
++				seq |= (uint32_t)buf[10 + k] << (8 * k);
++			}
++			{
+ 				st.received++;
+ 				if (type == 'a')
+ 				{
+@@ -3433,7 +3531,7 @@ namespace Smash4Net
+ 							it->second.acked = true;
+ 						st.acksReceived++;
+ 					}
+-					continue;
++					return;
+ 				}
+ 				if (n != peerNonce)
+ 				{
+@@ -3459,7 +3557,7 @@ namespace Smash4Net
+ 				if (it != in.end() && seq <= it->second.seq)
+ 				{
+ 					st.dupes++;
+-					continue;
++					return;
+ 				}
+ 				In& e = in[type];
+ 				e.seq = seq;
+@@ -3561,6 +3659,39 @@ namespace Smash4Net
+ 		return true;
+ 	}
+ 
++	bool MatchLink::Open(std::shared_ptr<Mux> mux, std::string& error)
++	{
++		Close();
++		if (!mux)
++		{
++			error = "no iroh connection";
++			return false;
++		}
++		std::unique_lock _l(m->mu);
++		m->learn = m->learned = false;
++		m->out.clear();
++		m->in.clear();
++		m->peerHello.clear();
++		m->peerNonce = 0;
++		m->st = MatchLinkStats();
++		m->nonce = (uint32_t)std::random_device{}() ^ (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count();
++		if (!m->nonce)
++			m->nonce = 1;
++		m->peer = sockaddr_in{};
++		m->peerText = "the other player (iroh)";
++		m->mux = mux;
++		mux->Attach(Mux::CH_MATCH, true);
++		m->stop = false;
++		m->thread = std::thread([this] {
++			while (!m->stop)
++			{
++				Pump();
++				std::this_thread::sleep_for(std::chrono::milliseconds(5));
++			}
++		});
++		return true;
++	}
++
+ 	void MatchLink::Close()
+ 	{
+ 		if (!m)
+@@ -3569,6 +3700,11 @@ namespace Smash4Net
+ 		if (m->thread.joinable())
+ 			m->thread.join();
+ 		std::unique_lock _l(m->mu);
++		if (m->mux)
++		{
++			m->mux->Attach(Mux::CH_MATCH, false);
++			m->mux.reset();
++		}
+ 		if (m->sock != BAD_SOCK)
+ 			CloseSock(m->sock);
+ 		m->sock = BAD_SOCK;
+@@ -3579,7 +3715,7 @@ namespace Smash4Net
+ 		m->wsa = false;
+ 	}
+ 
+-	bool MatchLink::IsOpen() const { std::unique_lock _l(m->mu); return m->sock != BAD_SOCK; }
++	bool MatchLink::IsOpen() const { std::unique_lock _l(m->mu); return m->sock != BAD_SOCK || m->mux; }
+ 	std::string MatchLink::PeerAddr() const { std::unique_lock _l(m->mu); return m->peerText; }
+ 	bool MatchLink::PeerKnown() const { std::unique_lock _l(m->mu); return !m->learn || m->learned; }
+ 
+@@ -3692,4 +3828,658 @@ namespace Smash4Net
+ 			add("the match copy's hooks: here " + get(a, "hooks") + ", there " + get(b, "hooks"));
+ 		return out;
+ 	}
++
++	// ---- 0162: the iroh connection ----
++	struct Mux::Impl
++	{
++		mutable std::mutex mu;
++		bool attached[CH_COUNT] = {};
++		std::deque<std::vector<uint8_t>> queue[CH_COUNT];
++		struct Partial
++		{
++			uint8_t count = 0, got = 0;
++			std::vector<std::vector<uint8_t>> parts;
++			std::vector<bool> have;
++			std::chrono::steady_clock::time_point first{};
++		};
++		std::map<uint32_t, Partial> partial;       // (channel << 16) | id
++		uint32_t nextId = 1;
++		MuxStats st;
++		std::vector<uint8_t> buf = std::vector<uint8_t>(65536);
++		static constexpr size_t QUEUE_MAX = 4096, PARTIAL_MAX = 64;
++
++		void Push(uint8_t ch, std::vector<uint8_t>&& msg)
++		{
++			if (queue[ch].size() >= QUEUE_MAX)
++			{
++				queue[ch].pop_front();
++				st.queueDropped++;
++			}
++			queue[ch].push_back(std::move(msg));
++			st.received[ch]++;
++		}
++
++		void Take(const uint8_t* d, size_t n)
++		{
++			const uint8_t ch = n ? (uint8_t)(d[0] & 0x7F) : 0;
++			if (!n || ch == 0 || ch >= CH_COUNT || ((d[0] & FRAG) && n < FRAG_HEAD))
++			{
++				st.bad++;
++				return;
++			}
++			if (!attached[ch])
++			{
++				st.detached++;                         // nobody listens on it (a UDP datagram to a closed port)
++				return;
++			}
++			if (!(d[0] & FRAG))
++			{
++				Push(ch, std::vector<uint8_t>(d + 1, d + n));
++				return;
++			}
++			const uint16_t id = (uint16_t)(d[1] | (d[2] << 8));
++			const uint8_t idx = d[3], cnt = d[4];
++			if (cnt < 2 || idx >= cnt)
++			{
++				st.bad++;
++				return;
++			}
++			const uint32_t key = ((uint32_t)ch << 16) | id;
++			auto it = partial.find(key);
++			if (it == partial.end() || it->second.count != cnt)
++			{
++				if (it != partial.end())
++					st.fragLost++;
++				Partial p;
++				p.count = cnt;
++				p.parts.assign(cnt, std::vector<uint8_t>());
++				p.have.assign(cnt, false);
++				p.first = std::chrono::steady_clock::now();
++				it = partial.insert_or_assign(key, std::move(p)).first;
++			}
++			Partial& p = it->second;
++			if (!p.have[idx])
++			{
++				p.have[idx] = true;
++				p.parts[idx].assign(d + FRAG_HEAD, d + n);
++				p.got++;
++			}
++			if (p.got < p.count)
++				return;
++			std::vector<uint8_t> msg;
++			for (auto& part : p.parts)
++				msg.insert(msg.end(), part.begin(), part.end());
++			partial.erase(it);
++			st.reassembled++;
++			Push(ch, std::move(msg));
++		}
++
++		void Pump(Pipe* pipe)
++		{
++			for (int k = 0; k < 4096; k++)
++			{
++				const int got = pipe->Recv(buf.data(), buf.size());
++				if (got <= 0)
++					break;
++				Take(buf.data(), (size_t)got);
++			}
++			// a message whose fragments didn't all come in 2 s (one was lost: the link sends it again, under another id), or too many open
++			const auto now = std::chrono::steady_clock::now();
++			for (auto it = partial.begin(); it != partial.end();)
++			{
++				if (now - it->second.first > std::chrono::seconds(2))
++				{
++					it = partial.erase(it);
++					st.fragLost++;
++				}
++				else
++					++it;
++			}
++			while (partial.size() > PARTIAL_MAX)
++			{
++				auto oldest = partial.begin();
++				for (auto it = partial.begin(); it != partial.end(); ++it)
++					if (it->second.first < oldest->second.first)
++						oldest = it;
++				partial.erase(oldest);
++				st.fragLost++;
++			}
++		}
++	};
++
++	Mux::Mux(std::shared_ptr<Pipe> pipe) : m_pipe(std::move(pipe)), m(std::make_unique<Impl>()) {}
++	Mux::~Mux() = default;
++
++	std::vector<std::vector<uint8_t>> Mux::Encode(uint8_t ch, uint16_t id, const uint8_t* data, size_t len)
++	{
++		std::vector<std::vector<uint8_t>> out;
++		if (ch == 0 || ch >= CH_COUNT)
++			return out;
++		if (len + 1 <= WIRE_MAX)
++		{
++			std::vector<uint8_t> d(1 + len);
++			d[0] = ch;
++			if (len)
++				memcpy(d.data() + 1, data, len);
++			out.push_back(std::move(d));
++			return out;
++		}
++		const size_t per = WIRE_MAX - FRAG_HEAD, count = (len + per - 1) / per;
++		if (count > MAX_FRAGS)
++			return out;
++		for (size_t i = 0; i < count; i++)
++		{
++			const size_t at = i * per, n = std::min(per, len - at);
++			std::vector<uint8_t> d(FRAG_HEAD + n);
++			d[0] = (uint8_t)(FRAG | ch);
++			d[1] = (uint8_t)id;
++			d[2] = (uint8_t)(id >> 8);
++			d[3] = (uint8_t)i;
++			d[4] = (uint8_t)count;
++			memcpy(d.data() + FRAG_HEAD, data + at, n);
++			out.push_back(std::move(d));
++		}
++		return out;
++	}
++
++	bool Mux::Send(uint8_t ch, const uint8_t* data, size_t len)
++	{
++		uint16_t id;
++		{
++			std::unique_lock _l(m->mu);
++			id = (uint16_t)m->nextId++;
++		}
++		const auto dgs = Encode(ch, id, data, len);
++		std::unique_lock _l(m->mu);
++		if (dgs.empty())
++		{
++			m->st.tooBig++;
++			return false;
++		}
++		if (dgs.size() > 1)
++		{
++			m->st.fragmented++;
++			m->st.fragments += dgs.size();
++		}
++		for (const auto& d : dgs)
++		{
++			m->st.maxWire = std::max(m->st.maxWire, d.size());
++			if (m_pipe->Send(d.data(), d.size()) < 0)
++			{
++				m->st.sendFailed++;
++				return false;
++			}
++		}
++		m->st.sent[ch]++;
++		return true;
++	}
++
++	bool Mux::Recv(uint8_t ch, std::vector<uint8_t>& out)
++	{
++		if (ch == 0 || ch >= CH_COUNT)
++			return false;
++		std::unique_lock _l(m->mu);
++		m->Pump(m_pipe.get());
++		if (m->queue[ch].empty())
++			return false;
++		out = std::move(m->queue[ch].front());
++		m->queue[ch].pop_front();
++		return true;
++	}
++
++	void Mux::Attach(uint8_t ch, bool on)
++	{
++		if (ch == 0 || ch >= CH_COUNT)
++			return;
++		std::unique_lock _l(m->mu);
++		m->Pump(m_pipe.get());                        // what came before goes to the old state (dropped when detached)
++		m->attached[ch] = on;
++		m->queue[ch].clear();
++		for (auto it = m->partial.begin(); it != m->partial.end();)
++			it = (it->first >> 16) == ch ? m->partial.erase(it) : std::next(it);
++	}
++
++	bool Mux::Attached(uint8_t ch) const
++	{
++		std::unique_lock _l(m->mu);
++		return ch < CH_COUNT && m->attached[ch];
++	}
++
++	MuxStats Mux::Stats() const
++	{
++		std::unique_lock _l(m->mu);
++		return m->st;
++	}
++
++	const char* RoomStateName(RoomState s)
++	{
++		switch (s)
++		{
++		case RoomState::Off: return "off";
++		case RoomState::Opening: return "opening";
++		case RoomState::Waiting: return "waiting";
++		case RoomState::NeedCode: return "needs the code";
++		case RoomState::Connecting: return "connecting";
++		case RoomState::Connected: return "connected";
++		case RoomState::Lost: return "lost";
++		case RoomState::Failed: return "failed";
++		}
++		return "?";
++	}
++
++#ifdef SMASH4_IROH
++	static const char* RelayHintName(int h)
++	{
++		switch (h)
++		{
++		case 1: return "n0's NA-east relay";
++		case 2: return "n0's NA-west relay";
++		case 3: return "n0's EU relay";
++		case 4: return "n0's Asia-Pacific relay";
++		case 5: return "the relay set with CEMU_SMASH4_NET_RELAY";
++		default: return "no relay (none was reachable when the room opened)";
++		}
++	}
++	static const char* PathName(int p) { return p == S4I_PATH_DIRECT ? "direct" : p == S4I_PATH_RELAY ? "relay" : "no path"; }
++#endif
++
++	struct IrohRoom::Impl
++	{
++		std::mutex mu;                                // the view and the guest's state; s4i_* calls are the library's own business
++		Notify notify;
++		RoomView view;
++#ifdef SMASH4_IROH
++		S4iNet* net = nullptr;
++#endif
++		bool started = false, joined = false;         // joined: the guest called s4i_join since its last Restart
++		std::chrono::steady_clock::time_point joinAt{};   // the guest's last join
++		std::thread watch;
++		std::atomic<bool> stop{ false };
++		// the watch's memory
++		int lastState = -1, lastPath = -1;
++		std::chrono::steady_clock::time_point since{}, lastMinute{};
++		double rttSum = 0;
++		float rttMin = 0, rttMax = 0;
++		uint32_t rttN = 0;
++
++		void Say(const std::string& line, const std::string& screen = std::string())
++		{
++			if (notify)
++				notify(line, screen);
++		}
++
++#ifdef SMASH4_IROH
++		// one look at the connection (the watch thread, every 100 ms)
++		void Look(bool host)
++		{
++			S4iStatus s{};
++			if (s4i_status(net, &s) != S4I_OK)
++				return;
++			const auto now = std::chrono::steady_clock::now();
++			const float rtt = s.rtt_us >= 0 ? s.rtt_us / 1000.f : 0.f;
++			std::string code;
++			if (host && (s.state == S4I_STATE_WAITING || s.state == S4I_STATE_CONNECTED))
++			{
++				char b[S4I_CODE_BUFFER] = {};
++				if (s4i_get_code(net, b, sizeof(b)) == S4I_OK)
++					code = b;
++			}
++			RoomState rs;
++			std::string text;
++			switch (s.state)
++			{
++			case S4I_STATE_STARTING: rs = RoomState::Opening; text = "opening the room ..."; break;
++			case S4I_STATE_WAITING: rs = RoomState::Waiting; text = "waiting for the other player (send them the invite code)"; break;
++			case S4I_STATE_CONNECTING: rs = RoomState::Connecting; text = "connecting to the host ..."; break;
++			case S4I_STATE_CONNECTED:
++				rs = RoomState::Connected;
++				text = Fmt("connected (%s), %.0f ms", PathName(s.path), rtt);
++				break;
++			case S4I_STATE_CLOSED: rs = RoomState::Lost; text = std::string("the connection ended: ") + s4i_error_text(s.error); break;
++			case S4I_STATE_FAILED: rs = RoomState::Failed; text = std::string("couldn't connect: ") + s4i_error_text(s.error); break;
++			default:
++				rs = host ? RoomState::Opening : RoomState::NeedCode;
++				text = host ? "opening the room ..." : "paste the host's invite code";
++				break;
++			}
++			bool waitingForCode;
++			{
++				std::unique_lock _l(mu);
++				waitingForCode = !host && !joined;
++				if (waitingForCode)
++				{
++					rs = RoomState::NeedCode;          // the guest's old connection's end isn't news after a Restart
++					text = "paste the host's invite code";
++				}
++				const bool news = rs != view.state;
++				if (news && (rs == RoomState::Lost || rs == RoomState::Failed))
++					view.showSeq++;                    // the window again: what happened, a new room or another code
++				view.state = rs;
++				view.status = text;
++				view.path = s.state == S4I_STATE_CONNECTED ? s.path : 0;
++				view.rttMs = rtt;
++				if (host)
++					view.code = code;
++				view.canRestart = rs == RoomState::Lost || rs == RoomState::Failed || (!host && rs == RoomState::NeedCode);
++			}
++			// the log: the changes, then a summary a minute while connected (the code never; no address is known here)
++			const int st = waitingForCode ? -2 : s.state;
++			if (st != lastState)
++			{
++				const long long ms = lastState == -1 ? 0 : (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now - since).count();
++				lastState = st;
++				since = now;
++				switch (s.state)
++				{
++				case S4I_STATE_WAITING:
++					Say(Fmt("[net] 0162: the room is open after %lld ms (the code names %s): waiting for the other player (the invite code is in "
++						"the room window and the clipboard; it isn't logged)", ms, RelayHintName(s.relay_hint)), "the room is open: send the invite code to "
++						"the other player (it's on the clipboard)");
++					break;
++				case S4I_STATE_CONNECTED:
++				{
++					lastPath = s.path;
++					lastMinute = now;
++					rttSum = 0;
++					rttN = 0;
++					std::chrono::steady_clock::time_point j;
++					{
++						std::unique_lock _l(mu);
++						j = joinAt;
++					}
++					Say(Fmt("[net] 0162: connected to the other player %lld ms after %s, on %s; RTT %.1f ms; datagrams up to %d bytes on this path "
++						"(this build sends at most %u)", host ? ms : (long long)std::chrono::duration_cast<std::chrono::milliseconds>(now - j).count(),
++						host ? "the room opened" : "the join", s.path == S4I_PATH_DIRECT ? "a direct path" : s.path == S4I_PATH_RELAY ? "the relay" :
++						"no path yet", rtt, s.max_datagram, (unsigned)WIRE_MAX), Fmt("connected to the other player (%s), %.0f ms", PathName(s.path), rtt));
++					break;
++				}
++				case S4I_STATE_CLOSED:
++				case S4I_STATE_FAILED:
++					Say(Fmt("[net] 0162: %s: %s (after %lld ms; datagrams sent %llu, received %llu)", s.state == S4I_STATE_CLOSED ? "the connection ended" :
++						"couldn't connect", s4i_error_text(s.error), ms, (unsigned long long)s.sent, (unsigned long long)s.received),
++						std::string(s.state == S4I_STATE_CLOSED ? "the connection ended: " : "couldn't connect: ") + s4i_error_text(s.error));
++					break;
++				default:
++					break;
++				}
++			}
++			if (s.state != S4I_STATE_CONNECTED)
++				return;
++			if (s.path != lastPath)
++			{
++				Say(Fmt("[net] 0162: the path is now %s (was %s), RTT %.1f ms; %s", PathName(s.path), PathName(lastPath), rtt, s.ever_direct ?
++					Fmt("the first direct path %d ms after connecting", s.ms_to_direct).c_str() : "never direct so far"),
++					Fmt("the connection is now %s (%.0f ms)", PathName(s.path), rtt));
++				lastPath = s.path;
++			}
++			if (s.rtt_us >= 0)
++			{
++				rttMin = rttN ? std::min(rttMin, rtt) : rtt;
++				rttMax = rttN ? std::max(rttMax, rtt) : rtt;
++				rttSum += rtt;
++				rttN++;
++			}
++			if (now - lastMinute >= std::chrono::seconds(60))
++			{
++				lastMinute = now;
++				Say(Fmt("[net] 0162: the last minute: %s, RTT min %.1f / avg %.1f / max %.1f ms; datagrams sent %llu, received %llu, receive queue "
++					"drops %llu, send errors %llu, QUIC packets lost %llu; path switches %d", PathName(s.path), rttMin, rttN ? rttSum / rttN : 0.0,
++					rttMax, (unsigned long long)s.sent, (unsigned long long)s.received, (unsigned long long)s.dropped_rx, (unsigned long long)s.send_errors,
++					(unsigned long long)s.quic_lost_packets, s.path_switches));
++				rttSum = 0;
++				rttN = 0;
++			}
++		}
++#endif
++	};
++
++	bool IrohRoom::Available()
++	{
++#ifdef SMASH4_IROH
++		return true;
++#else
++		return false;
++#endif
++	}
++
++	std::string IrohRoom::Version()
++	{
++#ifdef SMASH4_IROH
++		return s4i_version();
++#else
++		return "none (built without iroh)";
++#endif
++	}
++
++#ifndef SMASH4_IROH
++	static const char* NO_IROH = "this Cemu was built without iroh (CEMU_SMASH4_NET_TRANSPORT=iroh needs the build with tools/iroh_spike's library: "
++		"the Actions build has it)";
++#endif
++
++	std::string IrohRoom::CheckCode(const std::string& code)
++	{
++#ifdef SMASH4_IROH
++		const int r = s4i_check_code(code.c_str());
++		return r == S4I_OK ? std::string() : std::string(s4i_error_text(r));
++#else
++		(void)code;
++		return NO_IROH;
++#endif
++	}
++
++	IrohRoom::IrohRoom(const Options& o, Notify notify) : m_opt(o), m(std::make_unique<Impl>())
++	{
++		m->notify = std::move(notify);
++		m->view.host = o.host;
++	}
++
++	IrohRoom::~IrohRoom()
++	{
++		m->stop = true;
++		if (m->watch.joinable())
++			m->watch.join();
++#ifdef SMASH4_IROH
++		if (m->net)
++			s4i_close(m->net);
++		m->net = nullptr;
++#endif
++	}
++
++	bool IrohRoom::Start(std::string& error)
++	{
++		std::unique_lock _l(m->mu);
++		if (m->started)
++			return true;
++		m->view.showSeq++;                            // the room window, from the start
++#ifdef SMASH4_IROH
++		const uint32_t flags = (m_opt.forceRelay ? S4I_FLAG_FORCE_RELAY : 0) | (m_opt.discovery ? 0 : S4I_FLAG_NO_DISCOVERY) |
++			(m_opt.portmap ? 0 : S4I_FLAG_NO_PORTMAP);
++		m->net = s4i_create(m_opt.relayUrl.empty() ? nullptr : m_opt.relayUrl.c_str(), flags);
++		if (!m->net)
++		{
++			error = m_opt.relayUrl.empty() ? "the network threads didn't start" : "CEMU_SMASH4_NET_RELAY isn't a relay URL the library takes (https://...)";
++			m->view.state = RoomState::Failed;
++			m->view.status = "couldn't start: " + error;
++			return false;
++		}
++		if (m_opt.host)
++		{
++			const int r = s4i_host(m->net);
++			if (r < 0)
++			{
++				error = s4i_error_text(r);
++				m->view.state = RoomState::Failed;
++				m->view.status = "couldn't open the room: " + error;
++				m->view.canRestart = true;
++			}
++			else
++			{
++				m->view.state = RoomState::Opening;
++				m->view.status = "opening the room ...";
++			}
++		}
++		else
++		{
++			m->view.state = RoomState::NeedCode;
++			m->view.status = "paste the host's invite code";
++			m->view.canRestart = true;
++		}
++		m->started = true;
++		const bool host = m_opt.host;
++		m->stop = false;
++		m->watch = std::thread([this, host] {
++			while (!m->stop)
++			{
++				m->Look(host);
++				std::this_thread::sleep_for(std::chrono::milliseconds(100));
++			}
++		});
++		return error.empty();
++#else
++		error = NO_IROH;
++		m->view.state = RoomState::Failed;
++		m->view.status = NO_IROH;
++		return false;
++#endif
++	}
++
++	bool IrohRoom::Join(const std::string& code, std::string& why)
++	{
++		if (m_opt.host)
++		{
++			why = "the host opens the room; the guest joins it";
++			return false;
++		}
++		why = CheckCode(code);
++		if (!why.empty())
++			return false;
++#ifdef SMASH4_IROH
++		std::unique_lock _l(m->mu);
++		if (!m->net)
++		{
++			why = "the network threads didn't start";
++			return false;
++		}
++		if (m->view.state == RoomState::Connected || m->view.state == RoomState::Connecting)
++		{
++			why = m->view.state == RoomState::Connected ? "connected already" : "connecting already";
++			return false;
++		}
++		const int r = s4i_join(m->net, code.c_str());
++		if (r < 0)
++		{
++			why = s4i_error_text(r);
++			return false;
++		}
++		m->joined = true;
++		m->joinAt = std::chrono::steady_clock::now();
++		S4iStatus s{};
++		s4i_status(m->net, &s);
++		m->Say(Fmt("[net] 0162: connecting to the host (the code names %s)", RelayHintName(s.relay_hint)), "connecting to the host ...");
++		m->view.state = RoomState::Connecting;
++		m->view.status = "connecting to the host ...";
++		m->view.canRestart = false;                   // (it connects, or fails within 30 s: then another code)
++		return true;
++#else
++		return false;
++#endif
++	}
++
++	bool IrohRoom::Restart(std::string& why)
++	{
++#ifdef SMASH4_IROH
++		std::unique_lock _l(m->mu);
++		if (!m->net)
++		{
++			why = "the network threads didn't start";
++			return false;
++		}
++		if (m->view.state == RoomState::Connected || (!m_opt.host && m->view.state == RoomState::Connecting))
++		{
++			why = m->view.state == RoomState::Connected ? "the room is connected (a new room would end the connection)" :
++				"connecting (it connects, or fails within 30 s)";
++			return false;
++		}
++		if (m_opt.host)
++		{
++			const int r = s4i_host(m->net);           // a new key and nonce: the old code stops working
++			if (r < 0)
++			{
++				why = s4i_error_text(r);
++				return false;
++			}
++			m->view.state = RoomState::Opening;
++			m->view.status = "opening a new room ...";
++			m->view.code.clear();
++			m->view.canRestart = false;
++			m->Say("[net] 0162: a new room (the room window's button): a new invite code; the old one no longer works");
++			return true;
++		}
++		m->joined = false;
++		m->view.state = RoomState::NeedCode;
++		m->view.status = "paste the host's invite code";
++		m->view.canRestart = true;
++		return true;
++#else
++		why = NO_IROH;
++		return false;
++#endif
++	}
++
++	RoomView IrohRoom::View()
++	{
++		std::unique_lock _l(m->mu);
++		return m->view;
++	}
++
++	int IrohRoom::Send(const uint8_t* data, size_t len)
++	{
++#ifdef SMASH4_IROH
++		if (!m->net)
++			return -1;
++		return s4i_send(m->net, data, (int)len);
++#else
++		(void)data;
++		(void)len;
++		return -1;
++#endif
++	}
++
++	int IrohRoom::Recv(uint8_t* buf, size_t cap)
++	{
++#ifdef SMASH4_IROH
++		if (!m->net)
++			return 0;
++		return s4i_recv(m->net, buf, (int)std::min<size_t>(cap, 0x7FFFFFFF));
++#else
++		(void)buf;
++		(void)cap;
++		return 0;
++#endif
++	}
++
++	bool IrohRoom::Connected()
++	{
++#ifdef SMASH4_IROH
++		S4iStatus s{};
++		return m->net && s4i_status(m->net, &s) == S4I_OK && s.state == S4I_STATE_CONNECTED;
++#else
++		return false;
++#endif
++	}
++
++	std::string IrohRoom::PathText()
++	{
++#ifdef SMASH4_IROH
++		S4iStatus s{};
++		if (!m->net || s4i_status(m->net, &s) != S4I_OK)
++			return "no iroh connection";
++		if (s.state != S4I_STATE_CONNECTED)
++			return std::string("the room ") + RoomStateName(View().state);
++		return Fmt("%s, RTT %.1f ms (%s)", PathName(s.path), s.rtt_us >= 0 ? s.rtt_us / 1000.0 : 0.0, s.ever_direct ? (s.path == S4I_PATH_DIRECT ?
++			"direct" : "was direct") : "never direct: every datagram through the relay");
++#else
++		return NO_IROH;
++#endif
++	}
+ }
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index b75afa5..01056e0 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -91,6 +91,106 @@ namespace Smash4Net
+ 		std::string Text() const;
+ 	};
+ 
++	// ---- 0162: the iroh connection (CEMU_SMASH4_NET_TRANSPORT=iroh; docs/iroh-spike.md, docs/rollback-phase3.md "0162") ----
++	// Two players connect with an invite code instead of an IP address: one iroh (QUIC) connection for the whole Cemu run carries both
++	// links as unreliable datagrams, each with a one-byte channel tag: the battle's (Link: GekkoNet's datagrams and the link's own control
++	// messages, its resends as over UDP) and the match link's (MatchLink, its resend-until-acknowledged as over UDP). iroh's datagrams are
++	// at most WIRE_MAX bytes on any path (QUIC's 1200-byte initial packets less its headers; more once path MTU discovery ran, never
++	// counted on): a message that doesn't fit with its tag goes as fragments (all of them or none: a lost one loses the message, the
++	// link's own resend sends it again). CEMU_SMASH4_NET_TRANSPORT=udp (the default): the sockets as before, none of this.
++	enum class Transport { Udp, Iroh };
++	constexpr size_t WIRE_MAX = 1162;
++	// a datagram pipe to the one other player (IrohRoom; a test's in-memory pipe)
++	class Pipe
++	{
++	public:
++		virtual ~Pipe() = default;
++		virtual int Send(const uint8_t* data, size_t len) = 0;   // 0 handed over; < 0 not (not connected, too big)
++		virtual int Recv(uint8_t* buf, size_t cap) = 0;          // one datagram's length; 0 none waiting; < 0 an error
++		virtual bool Connected() = 0;
++		virtual std::string PathText() { return std::string(); } // "direct, RTT 45.3 ms" style (never an address)
++	};
++	struct MuxStats
++	{
++		uint64_t sent[3] = {}, received[3] = {};         // messages, by channel (1 the battle's, 2 the match link's)
++		uint64_t fragmented = 0, fragments = 0;          // messages sent in fragments, the fragments sent
++		uint64_t reassembled = 0, fragLost = 0;          // messages put together again; partial ones given up (a fragment lost)
++		uint64_t sendFailed = 0, tooBig = 0;             // datagrams the pipe didn't take (not connected); messages over 255 fragments
++		uint64_t detached = 0, queueDropped = 0, bad = 0; // received for a channel nobody listens to; a full queue's oldest; not ours
++		size_t maxWire = 0;                              // the largest datagram handed to the pipe
++	};
++	// the channels over one pipe. A datagram: [channel] message, or a fragment: [0x80 | channel] [id (u16 LE)] [index] [count] part.
++	// A channel's datagrams are kept only while it's attached (a link open on it); attaching it empties its queue (as a new UDP socket
++	// starts empty: nothing of an earlier session's). Thread-safe (the match link's thread, the emulation thread, the simulated link's)
++	class Mux
++	{
++	public:
++		enum : uint8_t { CH_BATTLE = 1, CH_MATCH = 2, CH_COUNT = 3 };
++		static constexpr uint8_t FRAG = 0x80;
++		static constexpr size_t FRAG_HEAD = 5, MAX_FRAGS = 255;
++		explicit Mux(std::shared_ptr<Pipe> pipe);
++		~Mux();
++		bool Send(uint8_t ch, const uint8_t* data, size_t len);
++		bool Recv(uint8_t ch, std::vector<uint8_t>& out);
++		void Attach(uint8_t ch, bool on);
++		bool Attached(uint8_t ch) const;
++		MuxStats Stats() const;
++		Pipe* GetPipe() const { return m_pipe.get(); }
++		// the datagrams Send hands to the pipe for one message (tests)
++		static std::vector<std::vector<uint8_t>> Encode(uint8_t ch, uint16_t id, const uint8_t* data, size_t len);
++	private:
++		struct Impl;
++		std::shared_ptr<Pipe> m_pipe;
++		std::unique_ptr<Impl> m;
++	};
++	// the room: one iroh connection (tools/iroh_spike's C API, smash4_iroh.h) for the whole run. The host opens it (s4i_host) and shows
++	// the invite code; the guest joins with the code (CEMU_SMASH4_NET_CODE, or pasted into the room window). A thread watches its status:
++	// the state, the path (relay / direct) and the round trip go to the log callback (never the code, never an address) and its
++	// changes on screen. A build without iroh (SMASH4_IROH not defined): Start fails, said in words
++	enum class RoomState { Off, Opening, Waiting, NeedCode, Connecting, Connected, Lost, Failed };
++	const char* RoomStateName(RoomState s);
++	struct RoomView
++	{
++		bool host = false;
++		RoomState state = RoomState::Off;
++		std::string code;           // the host's invite code once the room is open (its window only)
++		std::string status;         // one line for the window: "waiting for the other player", "connected (direct), 45 ms", the error
++		int path = 0;               // 0 none, 1 relay, 2 direct
++		float rttMs = 0;
++		uint32_t showSeq = 0;       // counts up when the window should be shown (again): the room opened, the connection lost
++		bool canRestart = false;    // a new room (host) / another code (guest) possible now
++	};
++	class IrohRoom : public Pipe
++	{
++	public:
++		struct Options
++		{
++			bool host = true;
++			std::string relayUrl;   // empty: n0's public relays (CEMU_SMASH4_NET_RELAY: one both players set)
++			bool forceRelay = false, discovery = true, portmap = true;
++		};
++		using Notify = std::function<void(const std::string& logLine, const std::string& onScreen)>;
++		static bool Available();    // the build links iroh
++		static std::string Version();
++		// a code's check without the network: "" when it's good, else why not (the length, a character, a typo, another version)
++		static std::string CheckCode(const std::string& code);
++		IrohRoom(const Options& o, Notify notify);
++		~IrohRoom() override;
++		bool Start(std::string& error);                      // the network object; the host's room opened
++		bool Join(const std::string& code, std::string& why); // the guest: connect (the code checked first)
++		bool Restart(std::string& why);                      // the host: a new room (a new code); the guest: back to the paste box
++		RoomView View();
++		bool IsHost() const { return m_opt.host; }
++		int Send(const uint8_t* data, size_t len) override;
++		int Recv(uint8_t* buf, size_t cap) override;
++		bool Connected() override;
++		std::string PathText() override;
++	private:
++		struct Impl;
++		Options m_opt;
++		std::unique_ptr<Impl> m;
++	};
++
+ 	struct Config
+ 	{
+ 		Kind kind = Kind::Off;
+@@ -103,6 +203,7 @@ namespace Smash4Net
+ 		// stage 2 (Host / Join)
+ 		uint16_t localPort = 0;         // the UDP port this side binds (CEMU_SMASH4_NET_PORT; 7000 host, 7001 guest)
+ 		std::string peer;               // the other side, "ip:port" (CEMU_SMASH4_NET_PEER; 127.0.0.1:7001 / :7000)
++		std::shared_ptr<Mux> mux;       // 0162: the iroh connection's channels (CEMU_SMASH4_NET_TRANSPORT=iroh): the link over it, no socket
+ 		uint32_t delay = 2;             // the local input delay in frames (CEMU_SMASH4_NET_DELAY)
+ 		SimLink sim;
+ 		uint32_t simSeed = 1;
+@@ -393,9 +494,13 @@ namespace Smash4Net
+ 		Link();
+ 		~Link();
+ 		bool Open(uint16_t localPort, const std::string& peer, const SimLink& sim, uint32_t simSeed, std::string& error);
++		// 0162: over the iroh connection's battle channel (no socket, no address: the room's one other player)
++		bool Open(std::shared_ptr<Mux> mux, const SimLink& sim, uint32_t simSeed, std::string& error);
+ 		void Close();
+ 		bool IsOpen() const;
+-		const std::string& PeerAddr() const;        // the peer as "a.b.c.d:port" (GekkoNet's remote address)
++		const std::string& PeerAddr() const;        // the peer as "a.b.c.d:port" (0162: "the other player (iroh)")
++		std::string GekkoAddr() const;              // GekkoNet's remote address: PeerAddr, or (0162) the fixed 1-byte peer id 0x01
++		std::string TransportText() const;          // 0162: the iroh path, round trip and channel counters ("" over UDP)
+ 		// 0147: a peer "any" (CEMU_SMASH4_NET_PEER=any, the friend kit's host): bound to every interface, the peer is the first hello's
+ 		// sender (nothing is sent before it; datagrams from other addresses are dropped after it, as before)
+ 		bool PeerLearned() const;
+@@ -597,6 +702,7 @@ namespace Smash4Net
+ 		~MatchLink();
+ 		// peer: "ip:port", or "any" (the host: every interface, the peer is the first hello's sender)
+ 		bool Open(uint16_t localPort, const std::string& peer, std::string& error);
++		bool Open(std::shared_ptr<Mux> mux, std::string& error);   // 0162: over the iroh connection's match channel
+ 		void Close();
+ 		bool IsOpen() const;
+ 		std::string PeerAddr() const;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 8ed3429..273b8a3 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17857,8 +17857,20 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0161";
++	static std::string s_netHelloPatches = "0101-0162";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
++	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
++	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
++	// restarts) carries the match link and every battle's link, each on its own channel (Smash4Net::Mux). udp (the default): the sockets
++	// (CEMU_SMASH4_NET_PORT, _PEER) as before. The room window (src/gui/wxgui/Smash4RoomWindow.cpp) shows the host's code and takes the
++	// guest's, through NetRoomGet / NetRoomJoin / NetRoomRestart below
++	static Smash4Net::Transport s_netTransport = Smash4Net::Transport::Udp;
++	static std::mutex s_irohMutex;                    // s_iroh / s_irohMux themselves (the GUI thread reads them)
++	static std::shared_ptr<Smash4Net::IrohRoom> s_iroh;
++	static std::shared_ptr<Smash4Net::Mux> s_irohMux;
++	static Smash4Net::IrohRoom::Options s_irohOpt;
++	static std::string s_irohCode;                    // the guest's CEMU_SMASH4_NET_CODE (never logged)
++	static bool RbIroh() { return s_netTransport == Smash4Net::Transport::Iroh; }
+ 	struct RbNetGameStats
+ 	{
+ 		uint64 reads = 0, portReads = 0, restReads = 0, noCtrlReads = 0, noSample = 0, unknownReads = 0, rawReads = 0, predicted = 0;
+@@ -23476,7 +23488,12 @@ namespace Smash4Probe
+ 		if (!s_f2Link)
+ 			s_f2Link = new Smash4Net::MatchLink();
+ 		std::string err;
+-		if (!s_f2Link->Open(s_f2Port, peer, err))
++		if (s_netCfg.mux)
++		{
++			s_f2Port = 0;                             // 0162: the iroh connection's match channel (no port, no address)
++			peer = "the other player (iroh)";
++		}
++		if (!(s_netCfg.mux ? s_f2Link->Open(s_netCfg.mux, err) : s_f2Link->Open(s_f2Port, peer, err)))
+ 		{
+ 			Log("[net] 0148: the match link didn't open (UDP port {}, the other side {}): {}; the match is set up by hand, as 0147", s_f2Port, peer, err);
+ 			RbF2Notify("the match link didn't open: " + err, 15000);
+@@ -23486,8 +23503,8 @@ namespace Smash4Probe
+ 		}
+ 		RbF2HelloSend(false);                         // 0151: sent once the graphic packs are known
+ 		Log("[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH={}): hooked at 0x{:08x} (the set-up's entry), 0x{:08x} (SETTINGS built) and 0x{:08x} "
+-			"(the stage), {} code words checked, the stage kinds' limit 0x{:x}; the match link on UDP port {}, the other side {}; {}; this side holds "
+-			"at most {} s", s_f2Mode == RB_F2_PICK ? "pick" : "copy", RB_F2_ENTRY, RB_F2_RULES, RB_F2_STAGE, std::size(s_f2Words), s_f2StageKinds, s_f2Port, s_f2Link->PeerAddr(), s_f2Mode == RB_F2_PICK ? (host ?
++			"(the stage), {} code words checked, the stage kinds' limit 0x{:x}; the match link {}; {}; this side holds "
++			"at most {} s", s_f2Mode == RB_F2_PICK ? "pick" : "copy", RB_F2_ENTRY, RB_F2_RULES, RB_F2_STAGE, std::size(s_f2Words), s_f2StageKinds, s_netCfg.mux ? std::string("on the iroh connection's match channel (0162)") : fmt::format("on UDP port {}, the other side {}", s_f2Port, s_f2Link->PeerAddr()), s_f2Mode == RB_F2_PICK ? (host ?
+ 			"0149: each side picks its own player; this side takes the guest's pick at its confirm and sends the match (its rules and stage, P1 its own, "
+ 			"P2 the guest's)" : "0149: each side picks its own player; this side sends its pick at its confirm and takes the host's match") : host ?
+ 			"this side sets the match up and sends it" : "this side takes the host's match at its character select's confirm", s_f2WaitMs / 1000);
+@@ -23907,6 +23924,7 @@ namespace Smash4Probe
+ 		s_cdOn = s_cdRbFromDefault = false;           // 0145
+ 		s_f2Mode = RB_F2_OFF;                         // 0148
+ 		s_olEntry = RB_OL_SMASH;                      // 0157
++		s_netTransport = Smash4Net::Transport::Udp;   // 0162
+ 		const char* m = Setting("CEMU_SMASH4_NET");
+ 		if (!m || !*m || IEq(m, "0") || IEq(m, "off"))
+ 			return;
+@@ -23956,6 +23974,40 @@ namespace Smash4Probe
+ 				else
+ 					s_netCfg.peer = strchr(pe, ':') ? std::string(pe) : std::string(pe) + (k == Kind::Join ? ":7000" : ":7001");
+ 			}
++			// 0162: CEMU_SMASH4_NET_TRANSPORT=iroh (the room, no IP) / udp (the default: the ports and the peer above). iroh's own settings:
++			// CEMU_SMASH4_NET_CODE (the guest: the host's invite code; else pasted into the room window), CEMU_SMASH4_NET_RELAY (one relay
++			// URL both players set; n0's public relays by default), CEMU_SMASH4_NET_IROH_PATH=auto (direct when the routers allow it, else the
++			// relay) / relay (always the relay: the other player never sees this PC's address), CEMU_SMASH4_NET_IROH_DISCOVERY=on / off,
++			// CEMU_SMASH4_NET_IROH_PORTMAP=on / off (UPnP / NAT-PMP / PCP on the router)
++			s_netTransport = Smash4Net::Transport::Udp;
++			if (const char* tr = Setting("CEMU_SMASH4_NET_TRANSPORT"); tr && *tr && k != Kind::Replay)
++			{
++				if (IEq(tr, "iroh"))
++					s_netTransport = Smash4Net::Transport::Iroh;
++				else if (!IEq(tr, "udp"))
++					Log("[net] CEMU_SMASH4_NET_TRANSPORT={}: not iroh or udp; udp", tr);
++			}
++			if (RbIroh())
++			{
++				s_irohOpt = Smash4Net::IrohRoom::Options();
++				s_irohOpt.host = k == Kind::Host;
++				if (const char* rl = Setting("CEMU_SMASH4_NET_RELAY"); rl && *rl && !IEq(rl, "n0") && !IEq(rl, "default"))
++					s_irohOpt.relayUrl = rl;
++				if (const char* ip = Setting("CEMU_SMASH4_NET_IROH_PATH"); ip && *ip)
++				{
++					if (IEq(ip, "relay"))
++						s_irohOpt.forceRelay = true;
++					else if (!IEq(ip, "auto"))
++						Log("[net] CEMU_SMASH4_NET_IROH_PATH={}: not auto or relay; auto", ip);
++				}
++				if (const char* di = Setting("CEMU_SMASH4_NET_IROH_DISCOVERY"); di && (IEq(di, "off") || IEq(di, "0")))
++					s_irohOpt.discovery = false;
++				if (const char* pm = Setting("CEMU_SMASH4_NET_IROH_PORTMAP"); pm && (IEq(pm, "off") || IEq(pm, "0")))
++					s_irohOpt.portmap = false;
++				const char* cd = Setting("CEMU_SMASH4_NET_CODE");
++				s_irohCode = cd && k == Kind::Join ? std::string(cd) : std::string();
++				s_netCfg.peer = "the other player (iroh)";   // (shown only: no socket, no address)
++			}
+ 			// 0137: CEMU_SMASH4_NET_DELAY=auto (the default: 2, raised from the round trip before GO (0138), at most
+ 			// CEMU_SMASH4_NET_DELAY_MAX, 4 by default) or a number (fixed)
+ 			s_netDelayAuto = true;
+@@ -25795,10 +25847,80 @@ namespace Smash4Probe
+ 		s_rbRtLogged = 0;
+ 	}
+ 
++	// 0162: the room (CEMU_SMASH4_NET_TRANSPORT=iroh, host / join): made at the first install and kept for the whole Cemu run (a game
++	// restart keeps the connection: the other player needn't paste a new code), its channels given to the battle's config (Session::Start
++	// opens the link over them) and to the match link (RbF2Install). Its state goes to the log and on screen as it changes (the code never)
++	static void RbIrohInstall()
++	{
++		if (!RbIroh() || !Smash4Net::IsPeer(s_netCfg.kind))
++			return;
++		std::shared_ptr<Smash4Net::IrohRoom> room;
++		std::shared_ptr<Smash4Net::Mux> mux;
++		bool made = false;
++		{
++			std::unique_lock _l(s_irohMutex);
++			if (s_iroh && s_iroh->IsHost() != s_irohOpt.host)
++			{
++				s_irohMux.reset();                    // (a host turned guest between two games: a room of the other kind)
++				s_iroh.reset();
++			}
++			if (!s_iroh)
++			{
++				s_iroh = std::make_shared<Smash4Net::IrohRoom>(s_irohOpt, [](const std::string& line, const std::string& screen) {
++					Log("{}", line);
++					if (!screen.empty())
++						LatteOverlay_pushNotification("Netplay: " + screen, 8000);
++				});
++				s_irohMux = std::make_shared<Smash4Net::Mux>(s_iroh);
++				made = true;
++			}
++			room = s_iroh;
++			mux = s_irohMux;
++		}
++		s_netCfg.mux = mux;
++		if (!made)
++		{
++			const Smash4Net::RoomView v = room->View();
++			Log("[net] 0162: the iroh room of this Cemu run kept ({}: {}): the match link and the battles over it", Smash4Net::RoomStateName(v.state), v.status);
++			return;
++		}
++		std::string err;
++		const bool ok = room->Start(err);
++		Log("[net] 0162: CEMU_SMASH4_NET_TRANSPORT=iroh: {} over iroh ({}; relay: {}; path: {}; discovery {}, port mapping {}){}; the match link and every "
++			"battle's link are channels of the one connection (a 1-byte tag; messages over {} bytes in fragments), no IP address given or shown",
++			s_irohOpt.host ? "this side opens a room (its invite code in the room window and on the clipboard, never logged)" :
++			"this side joins the host's room", Smash4Net::IrohRoom::Version(), s_irohOpt.relayUrl.empty() ? "n0's public relays" :
++			"one set with CEMU_SMASH4_NET_RELAY", s_irohOpt.forceRelay ? "always the relay (CEMU_SMASH4_NET_IROH_PATH=relay)" :
++			"direct when the routers allow it, else the relay", s_irohOpt.discovery ? "on" : "off", s_irohOpt.portmap ? "on" : "off",
++			ok ? std::string() : ": NOT STARTED: " + err, Smash4Net::WIRE_MAX);
++		if (!ok)
++		{
++			RbF2Notify("the iroh room didn't start: " + err, 15000);
++			return;
++		}
++		if (!s_irohOpt.host)
++		{
++			if (s_irohCode.empty())
++				Log("[net] 0162: waiting for the host's invite code (the room window's paste box; or CEMU_SMASH4_NET_CODE)");
++			else
++			{
++				std::string why;
++				if (room->Join(s_irohCode, why))
++					Log("[net] 0162: joining with CEMU_SMASH4_NET_CODE's invite code");
++				else
++				{
++					Log("[net] 0162: CEMU_SMASH4_NET_CODE isn't a good invite code ({}): paste it into the room window", why);
++					RbF2Notify("the invite code in CEMU_SMASH4_NET_CODE isn't right (" + why + "): paste it into the room window", 15000);
++				}
++			}
++		}
++	}
++
+ 	static void Rb_Install()
+ 	{
+ 		Rb_ReadSettings();
+ 		RbNetReadSettings();                          // 0120
++		RbIrohInstall();                              // 0162: the iroh room (CEMU_SMASH4_NET_TRANSPORT=iroh)
+ 		if (RbNetGameKind())
+ 		{
+ 			// 0147: the hello's hashes read while the menus run; 0151: once Cemu activated the graphic packs (OnGraphicPacks)
+@@ -26888,6 +27010,54 @@ namespace Smash4Probe
+ 		return memory_readU32(addr) == words[0] && memory_readU32(addr + 4) == words[1];
+ 	}
+ 
++	// 0162: the room window's side (src/gui/wxgui/Smash4RoomWindow.cpp, the GUI thread): the room's view, the guest's code, a new room
++	static std::shared_ptr<Smash4Net::IrohRoom> RbIrohRoom()
++	{
++		std::unique_lock _l(s_irohMutex);
++		return s_iroh;
++	}
++
++	bool NetRoomGet(Smash4Net::RoomView& out)
++	{
++		const auto room = RbIrohRoom();
++		if (!room)
++			return false;
++		out = room->View();
++		return true;
++	}
++
++	std::string NetRoomCheckCode(const std::string& code)
++	{
++		return Smash4Net::IrohRoom::CheckCode(code);
++	}
++
++	bool NetRoomJoin(const std::string& code, std::string& why)
++	{
++		const auto room = RbIrohRoom();
++		if (!room)
++		{
++			why = "no iroh room (CEMU_SMASH4_NET_TRANSPORT=iroh)";
++			return false;
++		}
++		const bool ok = room->Join(code, why);
++		Log("[net] 0162: the room window: {}", ok ? std::string("joining with the pasted invite code") : "the pasted invite code isn't taken: " + why);
++		return ok;
++	}
++
++	bool NetRoomRestart(std::string& why)
++	{
++		const auto room = RbIrohRoom();
++		if (!room)
++		{
++			why = "no iroh room (CEMU_SMASH4_NET_TRANSPORT=iroh)";
++			return false;
++		}
++		const bool ok = room->Restart(why);
++		if (!ok)
++			Log("[net] 0162: the room window's new room / new code: not done: {}", why);
++		return ok;
++	}
++
+ 	void Install()
+ 	{
+ 		s_active = false;
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index e52e55a..197bbf1 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -4,6 +4,7 @@
+ // control (docs/rollback-netplay.md in the Smash4ModdingTests repository). Active only when the
+ // running game's code matches Smash 4's executable (vanilla or modded) at the hooked addresses.
+ struct PPCInterpreter_t;
++namespace Smash4Net { struct RoomView; }    // patch 0162 (Smash4Net.h)
+ 
+ namespace Smash4Probe
+ {
+@@ -29,6 +30,14 @@ namespace Smash4Probe
+ 	int VirtualStandinWanted(const bool* wpadHave, size_t wpadCount, const bool* playerHave, size_t playerCount, size_t& playerIndex, std::string& why);
+ 	void OnVirtualStandin(int channel, size_t playerIndex, bool made, const std::string& why);
+ 	bool IsActive();
++	// patch 0162: the netplay room over iroh (CEMU_SMASH4_NET_TRANSPORT=iroh, the F4 bats). The room window
++	// (src/gui/wxgui/Smash4RoomWindow.cpp) polls NetRoomGet (false: no room: udp, or not a host / join); the guest's pasted code goes to
++	// NetRoomJoin (NetRoomCheckCode as it's typed: "" when good, else why not); NetRoomRestart: the host's new room (a new code) after the
++	// connection was lost, the guest's paste box again
++	bool NetRoomGet(Smash4Net::RoomView& out);
++	std::string NetRoomCheckCode(const std::string& code);
++	bool NetRoomJoin(const std::string& code, std::string& why);
++	bool NetRoomRestart(std::string& why);
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
+ 	// buffers (the status, the error word; 0: none), whether Cemu has a controller there (netplay's virtual reads)
+diff --git a/src/gui/wxgui/CMakeLists.txt b/src/gui/wxgui/CMakeLists.txt
+index 079a78c..74c210b 100644
+--- a/src/gui/wxgui/CMakeLists.txt
++++ b/src/gui/wxgui/CMakeLists.txt
+@@ -92,6 +92,8 @@ add_library(CemuWxGui STATIC
+   LoggingWindow.h
+   MainWindow.cpp
+   MainWindow.h
++  Smash4RoomWindow.cpp
++  Smash4RoomWindow.h
+   MemorySearcherTool.cpp
+   MemorySearcherTool.h
+   PadViewFrame.cpp
+diff --git a/src/gui/wxgui/MainWindow.cpp b/src/gui/wxgui/MainWindow.cpp
+index db4dfbe..5473021 100644
+--- a/src/gui/wxgui/MainWindow.cpp
++++ b/src/gui/wxgui/MainWindow.cpp
+@@ -21,6 +21,7 @@
+ #include "wxHelper.h"
+ #include "helpers/wxHelpers.h"
+ #include "PadViewFrame.h"
++#include "Smash4RoomWindow.h"                       // patch 0162: the netplay room window
+ 
+ #if BOOST_OS_LINUX || BOOST_OS_MACOS || BOOST_OS_BSD
+ #include "resource/embedded/resources.h"
+@@ -1854,6 +1855,8 @@ bool MainWindow::IsMenuHidden() const
+ 
+ void MainWindow::OnTimer(wxTimerEvent& event)
+ {
++	Smash4RoomWindow::Poll(this);                   // patch 0162: the netplay room (CEMU_SMASH4_NET_TRANSPORT=iroh)
++
+ 	if(m_update_available.valid() && future_is_ready(m_update_available))
+ 	{
+ 		if(m_update_available.get())
+diff --git a/src/gui/wxgui/Smash4RoomWindow.cpp b/src/gui/wxgui/Smash4RoomWindow.cpp
+new file mode 100644
+index 0000000..098527b
+--- /dev/null
++++ b/src/gui/wxgui/Smash4RoomWindow.cpp
+@@ -0,0 +1,247 @@
++// Smash 4 netplay (patch 0162): the room window (see Smash4RoomWindow.h)
++#include "wxgui/Smash4RoomWindow.h"
++#include "wxgui/wxgui.h"
++#include "Cafe/Smash4/Smash4Net.h"
++#include "Cafe/Smash4/Smash4Probe.h"
++
++#include <wx/clipbrd.h>
++#include <wx/dataobj.h>
++#include <wx/font.h>
++#include <wx/sizer.h>
++#include <wx/stattext.h>
++#include <wx/textctrl.h>
++#include <wx/button.h>
++
++Smash4RoomWindow* Smash4RoomWindow::s_open = nullptr;
++unsigned Smash4RoomWindow::s_shownSeq = 0;
++
++void Smash4RoomWindow::Poll(wxWindow* parent)
++{
++	Smash4Net::RoomView v;
++	if (!Smash4Probe::NetRoomGet(v))
++		return;
++	if (v.showSeq == s_shownSeq)
++		return;
++	s_shownSeq = v.showSeq;
++	if (!s_open)
++		s_open = new Smash4RoomWindow(parent, v.host);
++	s_open->Update();
++	s_open->Show();
++	s_open->Raise();
++}
++
++Smash4RoomWindow::Smash4RoomWindow(wxWindow* parent, bool host)
++	: wxDialog(parent, wxID_ANY, host ? _("Netplay room (host)") : _("Netplay room (join)"), wxDefaultPosition, wxDefaultSize,
++		wxDEFAULT_DIALOG_STYLE | wxSTAY_ON_TOP), m_host(host), m_timer(this)
++{
++	auto* sizer = new wxBoxSizer(wxVERTICAL);
++	m_intro = new wxStaticText(this, wxID_ANY, host ? _("Opening your room ...") : _("Paste the invite code the host sent you:"));
++	sizer->Add(m_intro, 0, wxALL | wxEXPAND, 10);
++
++	auto* row = new wxBoxSizer(wxHORIZONTAL);
++	m_code = new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, host ? wxTE_READONLY : 0);
++	m_code->SetFont(wxFont(wxFontInfo(11).Family(wxFONTFAMILY_TELETYPE)));
++	m_code->SetMinSize(wxSize(m_code->GetTextExtent(wxString('W', 74)).GetWidth(), -1));
++	row->Add(m_code, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
++	if (host)
++	{
++		m_copy = new wxButton(this, wxID_ANY, _("Copy"));
++		m_copy->Bind(wxEVT_BUTTON, &Smash4RoomWindow::OnCopy, this);
++		row->Add(m_copy, 0, wxALIGN_CENTER_VERTICAL);
++	}
++	else
++	{
++		m_paste = new wxButton(this, wxID_ANY, _("Paste"));
++		m_paste->Bind(wxEVT_BUTTON, &Smash4RoomWindow::OnPaste, this);
++		row->Add(m_paste, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
++		m_connect = new wxButton(this, wxID_ANY, _("Connect"));
++		m_connect->Bind(wxEVT_BUTTON, &Smash4RoomWindow::OnConnect, this);
++		m_connect->Disable();
++		row->Add(m_connect, 0, wxALIGN_CENTER_VERTICAL);
++		m_code->Bind(wxEVT_TEXT, &Smash4RoomWindow::OnCodeText, this);
++	}
++	sizer->Add(row, 0, wxLEFT | wxRIGHT | wxEXPAND, 10);
++
++	m_check = new wxStaticText(this, wxID_ANY, wxEmptyString);
++	sizer->Add(m_check, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++	m_status = new wxStaticText(this, wxID_ANY, wxEmptyString);
++	m_status->SetFont(m_status->GetFont().Bold());
++	sizer->Add(m_status, 0, wxALL | wxEXPAND, 10);
++
++	auto* buttons = new wxBoxSizer(wxHORIZONTAL);
++	if (host)
++	{
++		m_restart = new wxButton(this, wxID_ANY, _("New room (new code)"));
++		m_restart->Bind(wxEVT_BUTTON, &Smash4RoomWindow::OnRestart, this);
++		m_restart->Disable();
++		buttons->Add(m_restart, 0, wxRIGHT, 6);
++	}
++	buttons->AddStretchSpacer();
++	m_hide = new wxButton(this, wxID_ANY, _("Hide"));
++	m_hide->Bind(wxEVT_BUTTON, &Smash4RoomWindow::OnHide, this);
++	buttons->Add(m_hide, 0);
++	sizer->Add(buttons, 0, wxLEFT | wxRIGHT | wxBOTTOM | wxEXPAND, 10);
++
++	SetSizerAndFit(sizer);
++	CentreOnParent();
++	Bind(wxEVT_CLOSE_WINDOW, &Smash4RoomWindow::OnClose, this);
++	Bind(wxEVT_TIMER, &Smash4RoomWindow::OnTimer, this);
++	m_timer.Start(250);
++}
++
++void Smash4RoomWindow::ToClipboard(const std::string& text)
++{
++	if (wxTheClipboard->Open())
++	{
++		wxTheClipboard->SetData(new wxTextDataObject(wxString::FromUTF8(text)));
++		wxTheClipboard->Flush();                      // (stays on the clipboard after Cemu closes)
++		wxTheClipboard->Close();
++	}
++}
++
++void Smash4RoomWindow::Update()
++{
++	Smash4Net::RoomView v;
++	if (!Smash4Probe::NetRoomGet(v))
++		return;
++	wxString status = wxString::FromUTF8(v.status);
++	if (m_host)
++	{
++		if (!v.code.empty() && v.code != m_shownCode)
++		{
++			m_shownCode = v.code;
++			m_code->ChangeValue(wxString::FromUTF8(v.code));
++			ToClipboard(v.code);
++			m_intro->SetLabel(_("Send this invite code to the other player (it is already on the clipboard):"));
++		}
++		else if (v.code.empty() && !m_shownCode.empty())
++		{
++			m_shownCode.clear();
++			m_code->ChangeValue(wxEmptyString);
++			m_intro->SetLabel(_("Opening your room ..."));
++		}
++		m_copy->Enable(!m_shownCode.empty());
++		m_restart->Enable(v.canRestart);
++	}
++	else
++	{
++		const bool busy = v.state == Smash4Net::RoomState::Connecting || v.state == Smash4Net::RoomState::Connected;
++		m_code->SetEditable(!busy);
++		m_paste->Enable(!busy);
++		m_connect->Enable(!busy && m_typedOk);
++	}
++	if (v.state == Smash4Net::RoomState::Connected)
++	{
++		if (!m_connected)
++		{
++			m_connected = true;
++			m_connectedAt = std::chrono::steady_clock::now();
++		}
++		status = _("Connected") + wxString::FromUTF8(v.path == 2 ? " (direct)" : v.path == 1 ? " (relay)" : "") +
++			wxString::Format(", %.0f ms", v.rttMs);
++	}
++	else
++		m_connected = false;
++	if (m_status->GetLabel() != status)
++	{
++		m_status->SetLabel(status);
++		Layout();
++	}
++}
++
++void Smash4RoomWindow::OnTimer(wxTimerEvent& event)
++{
++	(void)event;
++	Update();
++	// out of the game's way a few seconds after connecting (it comes back by itself if the connection is lost)
++	if (m_connected && IsShown() && std::chrono::steady_clock::now() - m_connectedAt > std::chrono::seconds(4))
++		Hide();
++}
++
++void Smash4RoomWindow::OnCopy(wxCommandEvent& event)
++{
++	(void)event;
++	if (!m_shownCode.empty())
++	{
++		ToClipboard(m_shownCode);
++		m_check->SetLabel(_("Copied."));
++	}
++}
++
++void Smash4RoomWindow::OnPaste(wxCommandEvent& event)
++{
++	(void)event;
++	if (!wxTheClipboard->Open())
++		return;
++	wxTextDataObject data;
++	if (wxTheClipboard->IsSupported(wxDF_TEXT) || wxTheClipboard->IsSupported(wxDF_UNICODETEXT))
++		if (wxTheClipboard->GetData(data))
++			m_code->SetValue(data.GetText().Strip(wxString::both));
++	wxTheClipboard->Close();
++}
++
++void Smash4RoomWindow::CheckTyped()
++{
++	const std::string code = m_code->GetValue().Strip(wxString::both).utf8_string();
++	if (code.empty())
++	{
++		m_typedOk = false;
++		m_check->SetLabel(wxEmptyString);
++	}
++	else
++	{
++		const std::string why = Smash4Probe::NetRoomCheckCode(code);
++		m_typedOk = why.empty();
++		m_check->SetLabel(m_typedOk ? _("The code looks right: press Connect.") : wxString::FromUTF8("Not a good code yet: " + why));
++	}
++	Layout();
++	Update();
++}
++
++void Smash4RoomWindow::OnCodeText(wxCommandEvent& event)
++{
++	(void)event;
++	CheckTyped();
++}
++
++void Smash4RoomWindow::OnConnect(wxCommandEvent& event)
++{
++	(void)event;
++	std::string why;
++	const std::string code = m_code->GetValue().Strip(wxString::both).utf8_string();
++	if (!Smash4Probe::NetRoomJoin(code, why))
++		m_check->SetLabel(wxString::FromUTF8("Not connecting: " + why));
++	else
++		m_check->SetLabel(wxEmptyString);
++	Update();
++}
++
++void Smash4RoomWindow::OnRestart(wxCommandEvent& event)
++{
++	(void)event;
++	std::string why;
++	if (!Smash4Probe::NetRoomRestart(why))
++		m_check->SetLabel(wxString::FromUTF8("No new room: " + why));
++	else
++		m_check->SetLabel(_("A new room: the old code no longer works; send the new one."));
++	Update();
++}
++
++void Smash4RoomWindow::OnHide(wxCommandEvent& event)
++{
++	(void)event;
++	Hide();
++}
++
++void Smash4RoomWindow::OnClose(wxCloseEvent& event)
++{
++	if (event.CanVeto())
++	{
++		event.Veto();                                 // kept (and shown again when the room needs it)
++		Hide();
++		return;
++	}
++	if (s_open == this)
++		s_open = nullptr;
++	Destroy();
++}
+diff --git a/src/gui/wxgui/Smash4RoomWindow.h b/src/gui/wxgui/Smash4RoomWindow.h
+new file mode 100644
+index 0000000..26ef2eb
+--- /dev/null
++++ b/src/gui/wxgui/Smash4RoomWindow.h
+@@ -0,0 +1,55 @@
++#pragma once
++
++// Smash 4 netplay (patch 0162, CEMU_SMASH4_NET_TRANSPORT=iroh; docs/rollback-phase3.md in the Smash4ModdingTests repository): the room
++// window. The host sees its invite code (copied to the clipboard as soon as the room is open, and a Copy button) and "waiting for the other
++// player"; the guest pastes the host's code (checked as it's typed) and connects. Both see the connection's state: connecting, connected
++// (direct / relay) with its round trip, or what went wrong (then the host can open a new room, the guest can try another code). It opens
++// by itself when the room starts or the connection is lost (MainWindow's timer calls Poll), hides itself a few seconds after connecting,
++// and never shows an IP address (there is none to show).
++#include <wx/dialog.h>
++#include <wx/timer.h>
++#include <chrono>
++#include <string>
++
++class wxStaticText;
++class wxTextCtrl;
++class wxButton;
++
++class Smash4RoomWindow : public wxDialog
++{
++public:
++	static void Poll(wxWindow* parent);
++
++private:
++	Smash4RoomWindow(wxWindow* parent, bool host);
++	void OnTimer(wxTimerEvent& event);
++	void OnCopy(wxCommandEvent& event);
++	void OnPaste(wxCommandEvent& event);
++	void OnConnect(wxCommandEvent& event);
++	void OnRestart(wxCommandEvent& event);
++	void OnHide(wxCommandEvent& event);
++	void OnCodeText(wxCommandEvent& event);
++	void OnClose(wxCloseEvent& event);
++	void Update();
++	void CheckTyped();
++	static void ToClipboard(const std::string& text);
++
++	bool m_host;
++	wxStaticText* m_intro = nullptr;
++	wxTextCtrl* m_code = nullptr;
++	wxStaticText* m_check = nullptr;
++	wxStaticText* m_status = nullptr;
++	wxButton* m_copy = nullptr;
++	wxButton* m_paste = nullptr;
++	wxButton* m_connect = nullptr;
++	wxButton* m_restart = nullptr;
++	wxButton* m_hide = nullptr;
++	wxTimer m_timer;
++	std::string m_shownCode;        // the host's code in the box (copied to the clipboard once each)
++	bool m_typedOk = false;         // the guest's box holds a good code
++	bool m_connected = false;
++	std::chrono::steady_clock::time_point m_connectedAt{};
++
++	static Smash4RoomWindow* s_open;
++	static unsigned s_shownSeq;
++};

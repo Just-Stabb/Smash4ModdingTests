@@ -1,7 +1,7 @@
-# Smash 4 netplay: the friend beta (F2, F3)
+# Smash 4 netplay: the friend beta (F2, F3, F4)
 
-A test build of Cemu that plays Super Smash Bros. for Wii U online with rollback, between two PCs over Radmin VPN. It is a
-beta: a match may refuse to start, go out of sync or crash. The logs it writes tell us why, so please send them every time.
+A test build of Cemu that plays Super Smash Bros. for Wii U online with rollback, between two PCs over Radmin VPN (F2, F3) or
+with an invite code and no VPN (F4, section 6c). It is a beta: a match may refuse to start, go out of sync or crash. The logs it writes tell us why, so please send them every time.
 
 ## 1. What you need
 
@@ -16,7 +16,7 @@ beta: a match may refuse to start, go out of sync or crash. The logs it writes t
   Smash Bros. for Wii U). The modpack needs it (it gives the game more memory, so its heaps sit higher), and the two games must run
   with the same memory and code: the build compares the packs that change the game's memory or code and refuses the match if they
   differ ("the Extended Memory pack is on for the host's PC, off for the guest's PC"). Packs that only change the picture (resolution, filters) don't matter.
-- **Radmin VPN** (free, radmin-vpn.com). Install it, then both join the same network (Network > Join network, with the name and
+- **Radmin VPN** (free, radmin-vpn.com; not needed with the F4 bats, section 6c). Install it, then both join the same network (Network > Join network, with the name and
   password the host made). Each PC gets an address that starts with `26.`.
 - **One controller** for yourself (the keyboard works too). Nothing for the other player: their moves come over the network.
 - Voice chat, to start together.
@@ -140,6 +140,28 @@ Saturday evenings). In a netplay match both PCs use **the host's** local time, s
 (run 99's Smashville match was refused at its first frame because the two clocks were an hour apart). The host's bat can set
 `CEMU_SMASH4_NET_CALENDAR=fixed` instead (always just after midnight on a Thursday, on both PCs).
 
+## 6c. The F4 bats: an invite code instead of Radmin VPN
+
+The kit also has **`F4_host.bat`** and **`F4_join.bat`**: the F3 bats (Online, section 6b) **without Radmin VPN and without typing an
+address**. The two Cemus connect with an **invite code** (through iroh: straight between the two PCs when the routers allow it, else
+through a relay server on the internet). Nobody opens a port, nobody sees the other's IP address in the bats or in Cemu.
+
+1. **The host** double-clicks **`F4_host.bat`** and starts Smash 4 in the Cemu window that opens. A small window **"Netplay room
+   (host)"** shows a long code of letters and numbers; it is **already copied**: paste it to the guest (Discord, a message: Ctrl+V).
+   **Copy** copies it again.
+2. **The guest** double-clicks **`F4_join.bat`** and starts Smash 4. In the **"Netplay room (join)"** window, paste the code into the
+   box (Ctrl+V, or **Paste**): it says "The code looks right" once the whole code is there; press **Connect**.
+3. Both windows say **"Connected (direct), N ms"** or **"Connected (relay), N ms"** (the round trip), then hide by themselves.
+   Direct is better; relay works too, with more delay. Then Online, picks and the match as in section 6b.
+4. Windows may ask whether Cemu may use the network: allow it (section 3).
+
+If the connection drops, the window comes back: the host presses **New room (new code)** and sends the new code; the guest pastes it.
+The code only works while the host's Cemu runs (a new Cemu, a new code). A code typed wrong is refused in the window ("Not a good code
+yet: ..."). Messages in this mode: `Netplay: the room is open: send the invite code to the other player`, `connecting to the host ...`,
+`connected to the other player (direct|relay), N ms`, `the connection ended: ...` / `couldn't connect: ...` (the reason). The logs
+zip is **`F4H_logs.zip`** / **`F4J_logs.zip`**. Both players use the F4 bats (F4 on one side and F3 on the other never connect). The
+invite code is never written to the logs.
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |
@@ -179,7 +201,7 @@ Saturday evenings). In a netplay match both PCs use **the host's** local time, s
 ## 8. Sending the logs
 
 When Cemu closes, the bat window zips the logs and opens the folder with the zip selected: **`F2H_logs.zip`** (host) or
-**`F2J_logs.zip`** (guest; with the F3 bats `F3H_logs.zip` / `F3J_logs.zip`), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
+**`F2J_logs.zip`** (guest; with the F3 bats `F3H_logs.zip` / `F3J_logs.zip`, with F4 `F4H_logs.zip` / `F4J_logs.zip`), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
 with a line on what happened (lag, stutters, a freeze, a move that came out wrong, and roughly when). If Cemu crashed, close
 everything normally: the bat still zips what is there. A large `..._crash_....dmp` file is left out of the zip: keep it, we
 may ask for it.

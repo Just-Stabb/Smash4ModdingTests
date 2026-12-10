@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0161 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0162 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6427,7 +6427,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0161" && build.size() >= 20);
+	CHECK(patches == "0101-0162" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6441,7 +6441,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0161, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0162, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8912,7 +8912,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0161, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0162, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8925,7 +8925,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0161\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0162\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12096,7 +12096,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12819,7 +12819,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13138,7 +13138,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13344,7 +13344,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0162\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0)
 	CHECK(logText().find("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: the main menu's Online button starts the netplay flow") != std::string::npos);
@@ -13537,8 +13537,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0161\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0161\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0162\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0162\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -14426,6 +14426,149 @@ static void TestRnPre0161()
 	s_rnRecent.clear();
 }
 
+// 0162: CEMU_SMASH4_NET_TRANSPORT=iroh / udp read; this test's build has no iroh (SMASH4_IROH not defined): the room fails in words,
+// the battles and the match link still go over its connection's channels (never back to UDP without saying); the match link over a
+// mux: no port, no address, its datagrams tagged with the match channel (2), none over 1162 bytes (tests/run_iroh_link_test.sh runs
+// real iroh connections)
+struct Iroh0162Pipe : Smash4Net::Pipe
+{
+	std::mutex mu;
+	std::vector<std::vector<uint8_t>> sent;
+	int Send(const uint8_t* d, size_t n) override
+	{
+		std::lock_guard<std::mutex> l(mu);
+		sent.emplace_back(d, d + n);
+		return n <= Smash4Net::WIRE_MAX ? 0 : -8;
+	}
+	int Recv(uint8_t*, size_t) override { return 0; }
+	bool Connected() override { return true; }
+};
+
+static void TestIroh0162()
+{
+	using Smash4Net::Kind;
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	const auto cfg0 = s_netCfg;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0162_iroh.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	// the settings: udp by default (the ports and the peer as before), iroh named, a bad value udp, a replay never iroh
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	setenv("CEMU_SMASH4_NET_PEER", "192.0.2.7", 1);
+	RbNetReadSettings();
+	CHECK(!RbIroh() && s_netCfg.peer == "192.0.2.7:7000");
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "IROH", 1);
+	setenv("CEMU_SMASH4_NET_CODE", "  not a code  ", 1);
+	setenv("CEMU_SMASH4_NET_IROH_PATH", "relay", 1);
+	setenv("CEMU_SMASH4_NET_IROH_DISCOVERY", "off", 1);
+	setenv("CEMU_SMASH4_NET_RELAY", "n0", 1);
+	RbNetReadSettings();
+	CHECK(RbIroh() && s_netCfg.peer == "the other player (iroh)" && !s_irohOpt.host && s_irohOpt.forceRelay && !s_irohOpt.discovery &&
+		s_irohOpt.portmap && s_irohOpt.relayUrl.empty() && s_irohCode == "  not a code  ");
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "carrier pigeon", 1);
+	RbNetReadSettings();
+	CHECK(!RbIroh() && logText().find("CEMU_SMASH4_NET_TRANSPORT=carrier pigeon: not iroh or udp; udp") != std::string::npos);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "iroh", 1);
+	setenv("CEMU_SMASH4_NET", "replay", 1);
+	RbNetReadSettings();
+	CHECK(!RbIroh());
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	RbNetReadSettings();
+	CHECK(RbIroh() && s_irohOpt.host && s_irohCode.empty());
+	// the room without iroh: it doesn't start, said in the log and on screen; the config gets its channels all the same
+	Smash4Net::RoomView v;
+	CHECK(!Smash4Probe::NetRoomGet(v));
+	g_notes.clear();
+	s_netCfg.mux.reset();
+	RbIrohInstall();
+	CHECK(s_iroh && s_irohMux && s_netCfg.mux == s_irohMux);
+	CHECK(logText().find("CEMU_SMASH4_NET_TRANSPORT=iroh: this side opens a room") != std::string::npos);
+	CHECK(logText().find(": NOT STARTED: this Cemu was built without iroh") != std::string::npos);
+	CHECK(!g_notes.empty() && g_notes.back().find("the iroh room didn't start") != std::string::npos);
+	CHECK(Smash4Probe::NetRoomGet(v) && v.host && v.state == Smash4Net::RoomState::Failed && v.code.empty());
+	std::string why;
+	CHECK(!Smash4Probe::NetRoomJoin("x", why) && !why.empty());
+	CHECK(!Smash4Probe::NetRoomCheckCode("").empty());
+	// a second install (a game restart) keeps the room; a guest's install makes a guest's
+	const auto room1 = s_iroh;
+	RbIrohInstall();
+	CHECK(s_iroh == room1 && logText().find("the iroh room of this Cemu run kept") != std::string::npos);
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	RbNetReadSettings();
+	RbIrohInstall();
+	CHECK(s_iroh && s_iroh != room1 && !s_iroh->IsHost());
+	// udp: no room, no channels
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "udp", 1);
+	RbNetReadSettings();
+	s_netCfg.mux.reset();
+	RbIrohInstall();
+	CHECK(!s_netCfg.mux);
+	// the match link over a mux: opened without a port or an address, its hello on the match channel
+	auto pipe = std::make_shared<Iroh0162Pipe>();
+	auto mux = std::make_shared<Smash4Net::Mux>(pipe);
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.mux = mux;
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	s_f2Hooked = false;
+	s_f2Mode = RB_F2_COPY;
+	F2Code(true);
+	RbF2Install();
+	CHECK(s_f2Hooked && s_f2Link && s_f2Link->IsOpen() && s_f2Port == 0 && s_f2Link->PeerAddr() == "the other player (iroh)");
+	CHECK(logText().find("the match link on the iroh connection's match channel (0162)") != std::string::npos);
+	CHECK(s_f2Link->Post('M', 1, std::vector<uint8_t>(RB_F2_M_SIZE, 0x5A)));
+	bool tagged = false, big = false;
+	for (int i = 0; i < 100 && !(tagged && big); i++)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		std::lock_guard<std::mutex> l(pipe->mu);
+		for (const auto& d : pipe->sent)
+		{
+			// the 'M' set-up (1207 bytes) in fragments: [0x82][id][id][index][count], the first's body the match link's header
+			big = big || (d.size() > 0 && d[0] == (Smash4Net::Mux::FRAG | Smash4Net::Mux::CH_MATCH));
+			tagged = tagged || (d.size() > 10 && d[0] == (Smash4Net::Mux::FRAG | Smash4Net::Mux::CH_MATCH) && d[3] == 0 &&
+				memcmp(d.data() + Smash4Net::Mux::FRAG_HEAD, "S4NM", 4) == 0 && d[Smash4Net::Mux::FRAG_HEAD + 5] == 'M');
+		}
+	}
+	const Smash4Net::MuxStats ms = mux->Stats();
+	CHECK(tagged && big && ms.maxWire <= Smash4Net::WIRE_MAX && ms.fragmented >= 1 && ms.tooBig == 0);
+	if (!(tagged && big))
+		printf("  (tagged %d big %d: %zu datagrams, the match channel %llu sent, %llu fragmented, %llu not taken)\n", tagged, big, pipe->sent.size(),
+			(unsigned long long)ms.sent[Smash4Net::Mux::CH_MATCH], (unsigned long long)ms.fragmented, (unsigned long long)ms.sendFailed);
+	s_f2Link->Close();
+	delete s_f2Link;
+	s_f2Link = nullptr;
+	s_f2Hooked = false;
+	s_f2Mode = RB_F2_OFF;
+	CHECK(!mux->Attached(Smash4Net::Mux::CH_MATCH));
+	// no address, no code in the log
+	const std::string lt = logText();
+	CHECK(lt.find("192.0.2.7") == std::string::npos && lt.find("not a code") == std::string::npos);
+	for (const char* e : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_PEER", "CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_CODE", "CEMU_SMASH4_NET_IROH_PATH",
+		"CEMU_SMASH4_NET_IROH_DISCOVERY", "CEMU_SMASH4_NET_RELAY" })
+		unsetenv(e);
+	{
+		std::unique_lock _l(s_irohMutex);
+		s_irohMux.reset();
+		s_iroh.reset();
+	}
+	s_netTransport = Smash4Net::Transport::Udp;
+	s_netCfg = cfg0;
+	s_log.close();
+	fs::remove(lp, ec);
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -14986,6 +15129,7 @@ int main()
 	TestPlayerInfo0161();                                // 0161
 	TestCalendar0161();
 	TestRnPre0161();
+	TestIroh0162();                                      // 0162
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

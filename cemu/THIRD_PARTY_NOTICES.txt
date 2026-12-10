@@ -7,6 +7,11 @@ follow as those sources give them: GekkoNet's LICENSE and zpp_bits' LICENSE file
 from its header there (GekkoLib/thirdparty/asio/asio.hpp), and the Boost Software License text it refers to, LICENSE_1_0.txt
 from asio's own repository at its tag asio-1-38-1.
 
+Patch 0162 links the iroh connection (CEMU_SMASH4_NET_TRANSPORT=iroh): tools/iroh_spike from the Smash4ModdingTests repository
+(smash4_iroh, MIT OR Apache-2.0), a Rust library over iroh 1.6.0 (https://github.com/n0-computer/iroh, MIT OR Apache-2.0) built
+with cargo from the crate's Cargo.lock. The Rust crates in it, each one's licence and the licence and notice files from its
+source are in THIRD_PARTY_NOTICES_IROH.txt next to this file (written by tools/iroh_spike/third_party_notices.py at each build).
+
 
 ==== GekkoNet: BSD 2-Clause License ====
 

@@ -230,21 +230,30 @@ The same pair and artifact, the guest with `--force-relay` (so every packet goes
   `--force-relay` with Radmin closed), a full-match-length run against the relay's limits, and pairs farther apart, whose
   nearest relay may not be on their route.
 
-## How this becomes the Cemu patch
+## How this became the Cemu patch (0162)
 
-1. **Build:** a Rust step in the Cemu workflow (`rustup target add x86_64-pc-windows-msvc`, `cargo build --release
-   --locked`), the staticlib and header added to Cemu's CMake target with the Windows system libraries above. `/MD`
-   matches Cemu's runtime. Expect several minutes of build (cache `~/.cargo` and `target/`).
-2. **GekkoNet:** a `GekkoNetAdapter` over the C API instead of `gekko_default_adapter(7000)`: `send_data` calls
-   `s4i_send` (the `GekkoNetAddress` is just a fixed 1-byte "the peer" id, since a room has exactly one peer);
-   `receive_data` drains `s4i_recv` each frame into `GekkoNetResult`s with that address; `free_data` frees them. GekkoNet
-   already resends, so unreliable datagrams are the right fit.
-3. **The match link (UDP 7002 / 7003 today):** the same connection, either as datagrams with a one-byte channel tag
-   (GekkoNet vs match link), keeping its own resend-until-acknowledged logic, or as a reliable QUIC stream (`open_bi` on
-   the same connection, a small C API addition), which would let the match link drop its own resends. The tag is the
-   smaller change.
-4. **The room UI:** host -> `s4i_host`, show `s4i_get_code` and copy it to the clipboard; join -> paste into a box,
-   `s4i_check_code` as the user types, `s4i_join`; status from `s4i_status` ("connecting", "connected (direct)",
-   "connected (relay)", the error text). No IP anywhere, as now.
-5. The UPnP / IPv6 / simultaneous-send pieces of R7 are not needed: iroh does the hole-punching, port mapping and relay
-   fallback.
+Done in patch 0162 (`cemu/README.md`, "0162"; `docs/rollback-phase3.md`, "The iroh connection"), with the F4 bats. What the plan
+said and what was built:
+
+1. **Build:** the Cemu workflow builds this crate (the one source: `tools/iroh_spike`, its `Cargo.lock`) with `cargo rustc --release
+   --locked --target x86_64-pc-windows-msvc --lib --crate-type staticlib`, cargo's registry and `target/` cached on `Cargo.lock`.
+   **Correction to the plan: Cemu is `/MT`, not `/MD`** (`MSVC_RUNTIME_LIBRARY MultiThreaded`, vcpkg's `x64-windows-static`), so the
+   library is built with `RUSTFLAGS=-C target-feature=+crt-static` (the static C runtime; ring's C code follows it through the `cc`
+   crate). The workflow checks rustc's `native-static-libs` against the list `src/Cafe/CMakeLists.txt` links (`bcrypt advapi32
+   kernel32 ntdll userenv ws2_32 dbghelp synchronization legacy_stdio_definitions`) and fails on one it doesn't know or on `msvcrt`.
+   CMake takes `SMASH4_IROH_LIB` / `SMASH4_IROH_INCLUDE`; without them Cemu builds as before and the iroh transport says so. The crates'
+   licences: `THIRD_PARTY_NOTICES_IROH.txt` (`third_party_notices.py`), in both zips.
+2. **GekkoNet:** the existing custom adapter (0125: the battle's link carries GekkoNet's datagrams and its own control messages) now
+   runs over the connection's channel 1, with the fixed 1-byte peer address `"\x01"`. GekkoNet's resends unchanged.
+3. **The match link:** the tag, as planned: channel 2, its resend-until-acknowledged logic unchanged (0161's 'T' included). Every
+   datagram is `[channel] + message`; a message over 1161 bytes goes in fragments (`[0x80 | channel][id][index][count]`), so nothing
+   handed to `s4i_send` is over 1162 bytes (counted and logged; the test checks it). Only 0148's 'M' set-up (1207 bytes) needs two.
+4. **The room UI:** a wxWidgets dialog (`Smash4RoomWindow`): the host's code with Copy (and on the clipboard at once), "New room" after
+   a lost connection; the guest's paste box checked with `s4i_check_code` as you type, Connect; the status from `s4i_status`
+   (connecting / Connected (direct|relay), RTT / the error). `CEMU_SMASH4_NET_CODE` skips the paste. The path, RTT and datagram size
+   go to the netplay log as they change (never an address, never the code).
+5. Not needed, as expected: R7's UPnP / IPv6 / simultaneous-send pieces (iroh's hole punching, port mapping and relay).
+
+Tested without two PCs by `cemu/tests/run_iroh_link_test.sh`: two GekkoNet sessions and the match link over two real iroh connections in
+one process through `examples/local_relay` (direct, the simulated link on top, a forced-relay guest). What only two PCs can confirm is
+the list in "What only a two-PC test can confirm" above, plus the room window on Windows and the `/MT` link (the Actions build).
