@@ -2593,6 +2593,12 @@ is drawn from the two picks (the same on both PCs). The bats keep their names (`
 `r1`'s frame is 0x0217721C's; continuing, `0x02176C04` runs once more and returns to `0x02177298`. A refusal "two players have the same
 player number" names the slots (the set-up broken: start again from the character select).
 
+**The build** (0152): Actions run 48462038173 from 57bd8e2, artifact 16361987659 `cemu-smash4-windows-x64`, zip sha1
+bf4b883707f52df0162ce30be3c1e8ba78e14cb8, sha256 4655348f58ee4f0ed25534d629d5a99a0d0ba32f646477500e770186b0faf433; the friend kit
+alone: artifact 16362611633 `cemu-smash4-friend-kit-windows-x64`, zip sha1 072d9a5233a1cb927023625d9a4f631b32be69aa, sha256
+702f1ec066f9018262eefa5dc1659659764710799a91f798c243a0c11f4b6184; `patches-applied.txt` up to
+`0152-smash4-net-player-keys-stage.patch`, the F2 bats in the kit the same bytes as the repo's.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

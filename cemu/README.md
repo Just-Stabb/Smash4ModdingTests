@@ -5893,6 +5893,16 @@ stage select may resolve it itself: 0x03019780 / 0x03014700 have no random draw;
 the select's own panels (the D / pad state is the select's input; its panel objects aren't mapped: docs/room-design.md "The character
 select's panel state").
 
+Built with MSVC on Actions (0152, the friend kit F2's second build): run 48462038173 (commit 57bd8e2; every step passed), artifacts
+16361987659 (`cemu-smash4-windows-x64`, sha256 `4655348f58ee4f0ed25534d629d5a99a0d0ba32f646477500e770186b0faf433`, sha1 of the zip
+`bf4b883707f52df0162ce30be3c1e8ba78e14cb8`) and 16362611633 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`702f1ec066f9018262eefa5dc1659659764710799a91f798c243a0c11f4b6184`, sha1 of the zip `072d9a5233a1cb927023625d9a4f631b32be69aa`).
+Checked: `patches-applied.txt` ends with `0152-smash4-net-player-keys-stage.patch` (52 patches), `built-from-commit.txt` says 57bd8e2;
+`F2_host.bat` / `F2_join.bat` in the friend kit the same bytes as `cemu/phase3`; the friend kit's Cemu.exe the same bytes as the main
+zip's, its guide the same as `docs/friend-beta-guide.md` (CRLF); `Cemu.exe` carries the hello's `0101-0152` and `CEMU_SMASH4_NET_STAGE`.
+Checked on a fresh tree (29f2f1f + 0101 - 0152): the store test and the net mapping test pass; the site checks 0 of 564 differ on
+cross_f v288 and on be400445; the bats' bracket check 0 ERROR.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0152), fix conflicts,
