@@ -1,0 +1,392 @@
+# With Friends piggyback: using the game's own room menus for rollback sessions
+
+Research note (code reading only; nothing here is implemented). Question: can host / guest sessions use the game's
+own **Online -> With Friends** flow (Create Room / Join a Friend's Room -> online character select -> stage select ->
+waiting stage "Waiting for player..." -> match) while the battle itself stays our rollback (GekkoNet over our UDP
+link, Radmin VPN), **without any player needing console-dumped online files** (otp.bin, seeprom.bin, certificates,
+keys) and without Nintendo / Pretendo servers?
+
+Main line (from the coordinator): do **not** emulate NEX / Pia / servers. Make the game's own checks and jobs succeed
+at the highest level possible (task results, "is online / logged in" checks), and write the room's per-slot state
+(the other player, fighter, costume, name, ready, stage) straight into the game's lobby structures from our UDP link.
+
+Exes: every address below is from the vanilla v288 exe (`cross_f_v288.rpx`) and was compared with the modpack exe
+(`keep/exes/be400445_got_hit.rpx`). **All the code words at every address quoted here are identical in both.** Whole
+regions compared word for word: friend sequence `0x02174000-0x0217A400`, NETROOM / room code `0x029D8000-0x029F6000`,
+lib::net `0x03384000-0x033B0000`, game Pia wrapper `0x0345E000-0x0345F000`, NEX + Pia libraries
+`0x03A20000-0x03B30000`, D getter `0x02868080`, net-sync `0x02A48000-0x02A4C000`: zero differences. Differences found
+nearby (modpack's own patches, not in the With Friends path): `0x02FF4DF8/0x02FF4F18/0x02FF5118`, `0x03014720`
+(stage-count limit `cmplwi r31,0x80` -> `0x96`), `0x030B9AB0/0x030B9B00/0x030BA2B0/0x030BA300` (input-manager calls
+into a code cave: the nametag-controls remap).
+
+Confidence tags: **[high]** read directly from code / Cemu source; **[medium]** inferred from code structure, not run;
+**[low]** educated guess, needs a probe.
+
+---
+
+## 1. Short answer
+
+* The user's With Friends screenshots were taken on the user's main Cemu through **Pretendo with their own console
+  files**. They show the online flow, not what an offline Cemu does.
+* **Offline, the game most likely stops at the login step** when entering Online / With Friends **[medium-high]**:
+  Cemu's nn_ac says "connected", nn_fp's `LoginAsync` returns OK, but NEX login needs a NEX service token and Cemu's
+  nn_act refuses it (`ACTResult_NotANetworkAccount`, principal id 0) when no online files are present. The game's
+  Login task then ends with result 2 (error) and shows its own error popup.
+* Getting **past login** is cheap: one branch in the game's Login task (section 4.1) or a small Cemu HLE change.
+* Getting **through the room** is not cheap. The room is a real replicated state machine (NETROOM, 0x137D0 bytes, with
+  four station records of 0x3A18 bytes each) fed by lib::net "station" objects that come from a Pia session. We can
+  short-circuit the jobs and write the records ourselves, but the record layouts, who fills which fields, and which
+  Pia objects later code dereferences are unknown until probed. Rough size: **3-6 weeks of focused work with several
+  probe rounds, medium-high risk**, against **days** for finishing the local-menu route (F2/F3 kit + live remote
+  panel) that already runs real rollback matches.
+* The **battle hand-off** is the easy part: With Friends launches the **same `MeleeScene`** as local play (phase 9 of
+  the friend sequence). Online-ness of the battle is three things: NETROOM online byte, the SETTINGS battle type, and
+  input-manager mode 1 set at `0x02FF2990`. Clearing those around phase 9 and running our existing rollback (option b)
+  is far safer than rollback inside the game's own net battle (option a).
+* The **waiting stage** is a local practice battle (`PracticeScene` + `SystemIngameCallScene`, phase 7); it needs no
+  network by itself. Leaving it needs the room's all-ready gate (phase 8) to pass, which reads the host's station
+  record.
+
+Recommendation: keep the local-menu route as the release path; treat With Friends as an optional "authentic lobby"
+layer and run the four probes in section 8 before committing any engineering time to it. Probe P2 (the user's own
+Pretendo session recorded with Cemu logging, research only) is the single most valuable step: it turns most [low] /
+[medium] items below into facts.
+
+---
+
+## 2. Layer map (who does what)
+
+| Layer | Where | What it is | Conf. |
+|---|---|---|---|
+| Cemu HLE services | nn_act, nn_fp, nn_ac, nsysnet | account, friends, connection, sockets | high |
+| lib::net wrappers | `0x03384xxx` (nn_ac wrapper, object `[0x102F79E0]`, getter `0x0338D108`), `0x03385xxx` (nn_fp wrapper, getter `0x0338D130`) | game-side service wrappers | high |
+| NetSystem | singleton `[0x104292E8]` / `[0x104292EC]`; `+0x108` NEX login state (0 idle, 1/2/3 busy, **6 logged in**); `+0xF0` NEX-side manager; `+0xF4` Pia manager | owns NEX and Pia | medium-high |
+| lib::net session object | `[0x104292F0]` (getter `0x0338D0FC`); `+0` state (`0x0339AD6C`: ==1 "in session"); station objects: `+4` byte (`0x0339AD80`), `+0xC` id (`0x0339AD88`) | current matchmaking session / stations | medium |
+| lib::net tasks | ctor base `0x033A8A80`; vtable at `+0x70` = [dtor, start, update, ?, ?, ...]; **result `+0x74`: 0 running, 1 success, 2 error** (error info copied to `+0x44..+0x58`) | InetStart, Login, Logout, Matching, Referee, Search, TerminateStart, Update, Cleanup, DataStore | high |
+| NEX 3.6.0 | `0x03A2xxxx-0x03A7xxxx` | static NEX library (token at `0x03A25E78`) | high |
+| Pia | `0x03AD0000-0x03B30000` | NexFacade, NatDetecter, NatTraverser, NexConnectStationJob, CreateSessionJob, JoinSessionJob, SessionClock, Send/Receive threads | high (strings) |
+| Game Pia wrapper | `0x0345E2F0-0x0345E960` | calls NexFacade `0x03ADBxxx`, transport `0x03B0Bxxx`, session jobs `0x03AF4xxx`, session `0x03B01xxx` | medium |
+| NETROOM | `[0x102F711C]`, 0x137D0 bytes, created `0x023A7840` (ctor `0x029EC8E4`), destroyed `0x023A7B1C` | the room: stations, slots, ready, seed, stage | high |
+| Room record block | `NETROOM+0x2E00` (ctor `0x029E23D0`) | 4 station records, slot map, ready masks | medium |
+| Matching controller | `0x029D8xxx-0x029DAxxx` (ctor `0x029D8488`, at `NETROOM+0x13238+0x90`) | issues the lib::net task requests | high |
+| Friend sequence | `MeleeFriendSequenceScene` (ctor `0x021761A0`) | screen flow, phase `+0x8C` 0..0xE | high |
+| Popups | `[0x102F707C]` (ctor `0x02A5DD80`; show `0x02A5E100`, busy `0x02A5E0C0`) | game-drawn error / info popups (no erreula import) | medium-high |
+
+There are **no Xtal UI scripts** (`ui/script/app/wifi/*.xtal`) in the repo, so the friend-list and room-menu button
+logic inside the UI scripts is not covered here; only native code is.
+
+---
+
+## 3. What Cemu does offline (no online files)
+
+From the Cemu source (commit 29f2f1f) **[high]**:
+
+| Call | Offline result in Cemu | Game import site(s) |
+|---|---|---|
+| nn_act account data | `isNetworkAccount = false`, principal id 0, account id empty | GetPrincipalId `0x033F2208`, `0x03A22508`, `0x03A22738` |
+| nn_act `AcquireNexServiceToken` | `ACTResult_NotANetworkAccount` (before any network request) | `0x03A25EAC` in `0x03A25E78` (NEX) |
+| nn_act `HasNfsAccount` | always 1 | `0x03A231FC` |
+| nn_ac Initialize / ConnectAsync / IsApplicationConnected / GetConnectStatus | success / TRUE / OK, last error 0 | `0x0338471C`, `0x033846AC`, `0x03384B30`, `0x03384B6C`, `0x0338496C` |
+| nn_ac `GetAssignedAddress` | the host PC's local IP (not the Radmin address) | `0x03A71F00` (NEX) |
+| nn_fp `LoginAsync` | returns OK at once, callback gets success ("Splatoon expects this"), but no session starts | `0x03385B24` in `0x03385ABC` |
+| nn_fp `HasLoggedIn` / `IsOnline` | 0 / 0 | `0x0338583C`, `0x03385AE0` |
+| nn_fp `GetMyPrincipalId` | 0 | 6 sites, incl. the thunk `0x0339747C` used by NETROOM's station code |
+| nn_fp `GetFriendList` / `GetFriendPresence` | empty list | `0x033852A8`, `0x03384EEC` |
+| nn_fp `UpdateGameMode` | `FPResult_RequestFailed` (no friend session) | `0x033861CC` |
+| nsysnet sockets | real host sockets | NEX: socket `0x03A5CE94`, bind `0x03A5D0B4`, recvfrom `0x03A5D1B4`, sendto `0x03A5D2E8`; Pia: socket `0x03AE104C`, bind `0x03AE1878`, recvfrom `0x03AE1DB0`, sendto `0x03AE2184`, getaddrinfo `0x03AE2A5C` |
+
+Consequence for the Login task (section 4.1): AC step passes, FP step passes, **NEX step fails** -> task result 2.
+
+---
+
+## 4. Screen by screen: what it needs, where it stops offline, minimal trick
+
+### 4.1 Entering Online / With Friends: the Login task
+
+Login task: ctor `0x033AA3D4`, update `0x033AA6F8` (state `+0x78`, 10 states via jump table at `0x033AA748`), request
+API `0x0338B9C0` (called by NETROOM at `0x029ED518`) and `0x0338B8B4` (from `0x02A0D33C`). **[high]**
+
+```
+state 0  (0x033AA7C8): nn_ac connected? (0x03384C90)
+           yes: login type +0x7C == 0 -> SUCCESS (0x033AA97C)     <- AC-only login
+                type == 1  -> state 8
+                else       -> state 1/2 (nn_fp login 0x03385ABC, callback 0x033859F8)
+           no : ConnectAsync (0x03384C20) or error 2
+state 2  (0x033AA86C): nn_fp login done? -> state 4 (or 3)
+state 4  (0x033AA8E8): NetSystem+0x108 == 6 ? -> state 6 : start NEX login 0x0339713C -> state 5,
+                       failure -> result 2, error info from NetSystem+0x10C..
+state 6  (0x033AA974): bl 0x0338D148; bl 0x03381930; result = 1
+```
+
+Offline: state 4 starts NEX login; the token request fails; result 2 -> error popup. **[medium-high]** (exact popup /
+error number unconfirmed: probe P1).
+
+Minimal tricks (pick one):
+
+| Trick | Patch | Effect | Risk |
+|---|---|---|---|
+| T1 "AC-only login" | `0x033AA7E0`: `4182019C` (`beq 0x033AA97C`) -> `4800019C` (`b 0x033AA97C`) | every Login request succeeds as soon as nn_ac is connected (always, in Cemu). Skips nn_fp login, NEX login and the post-login calls `0x0338D148` / `0x03381930` | NetSystem+0x108 stays 0; later code that checks "NEX logged in" may start another login or error out. medium |
+| T2 "NEX already logged in" | `0x033AA8FC`: `41820014` (`beq 0x033AA910`) -> `60000000` (nop) | state 4 goes straight to state 6; post-login calls still run | `0x03381930` may touch NEX objects that were never created. medium-low |
+| T3 Cemu HLE | write `NetSystem+0x108 = 6` once at boot (Cemu-side, code-word checked) | same as T2 but also satisfies any other "logged in" reader | same as T2 |
+
+T1 is the smallest. Both words verified identical on the two exes. Every Cemu-side hook in our tree already checks a
+code word before patching; these would do the same.
+
+Also cheap and useful at the Cemu HLE level (no files needed): make `nn_fp::GetMyPrincipalId` and
+`nn_act::GetPrincipalId` return a **fake non-zero principal id** offline (derived from our link config, different on
+host and guest). NETROOM's station code uses the PID (`0x029EBE94` -> `0x0339747C` = `GetMyPrincipalId`), and two
+stations with PID 0 would collide. **[medium]**
+
+### 4.2 Friend list (`WifiViewFriendListScene`) and the Create / Join choice
+
+The friend sequence (section 5) first pushes `WifiViewFriendListScene` (name at `+0xB4`) and preloads
+`CharacterSelectFriendScene` (`+0xB8`). The friend list is drawn from nn_fp `GetFriendList` / `GetFriendPresence`
+(`0x03385278` / `0x03384E88`) **[medium]**. Offline both are empty, so "Join a Friend's Room" has nothing to join.
+"Create Room" probably still works from this screen **[low]** (the button may be handled in a Xtal script we do not
+have).
+
+Options:
+
+* **Host side:** Create Room needs no friend data; it issues a matching task (4.3).
+* **Guest side, option G1 (cheap):** our tool tells the guest's game to "join" directly: call the same request API the
+  join button uses with a fabricated gathering, or set the friend sequence's state as if the join job had completed.
+  Requires knowing which matching request is "join" (probe P2: one of `0x0338C044` / `0x0338C270` / `0x0338C61C`).
+* **Guest side, option G2 (authentic):** Cemu HLE returns one fake friend (the host, with its fake PID, name from our
+  link) and a presence with a "joinable game" gathering id. Small Cemu change (fixed answer, no server), but the
+  presence struct layout (game mode, join flags, gathering id) must match what the game checks. **[medium]** that it
+  is enough; **[low]** on the exact fields.
+
+### 4.3 Create Room / Join: the matching task
+
+Matching task: ctor `0x033AAC78`, start `0x033AADE0`, update `0x033AB79C`; helpers `0x033AAF1C`, `0x033AB298`,
+`0x033AB530` drive NetSystem+0xF0 vtable `+0x2C/+0x3C/+0x4C` (NEX matchmaking) and the Pia wrapper `0x0345E8E8`,
+`0x0345E83C`, `0x0345E890` (Pia session create / join), plus `0x033977B8`, `0x03397A08`, `0x03397984`, `0x03397C24`.
+Request APIs (all from the matching controller): `0x0338C044` (from `0x029D9D50`, `0x029D9E78`), `0x0338C270`
+(`0x029D9454`, `0x029D95EC`), `0x0338C61C` (`0x029D994C`). Each request takes an 8-byte completion delegate (vtables
+e.g. `0x100C0480`, `0x100C0440`) that calls back into NETROOM methods `0x029EFxxx`. **[high]** for the addresses,
+**[medium]** for which request is create vs join.
+
+Other requests on the same path: InetStart `0x0338BBDC` (from `0x029D9258`), Search `0x0338BDFC` (`0x029D9780`),
+Referee `0x0338BF18` (`0x029D9B8C`), Update `0x0338C8E8` (`0x029D9EDC`), Cleanup `0x0338C7E4` (`0x029D9F2C`),
+TerminateStart `0x0338BCF8` (`0x029D9F7C`), Logout `0x0338BAD0` (`0x029ED70C`).
+
+Trick, highest level: make the request APIs complete at once with result 1 (either a hook at the task's update that
+writes `+0x74 = 1`, or a hook at the request API that invokes the completion delegate with success). What the game
+then expects to exist (and what we must fake) **[medium]**:
+
+1. **lib::net session object** `[0x104292F0]`: `+0` == 1 ("in session", read by `0x029ED284` -> `0x0339AD6C`, used
+   by NETROOM's host-station logic `0x029EE590`).
+2. **NETROOM station table** at `NETROOM+0x48` (local station index = byte `NETROOM+0x49`, read by `0x029EBBC0`):
+   filled by the game's own handlers `0x029EBE54` ("add own station", called from `0x029D9FD4` and `0x029EC06C`;
+   reads the session object, `GetMyPrincipalId`, and station fields `+4` / `+0xC`) and `0x029EBD0C` ("add remote
+   station", reached via `0x029EE420`). Both end in `0x029EBBC8`, which copies the station info and sets its state
+   to 2, then registers it with the record block (`0x029E6F18`).
+   **The cleanest injection is to call these two handlers ourselves with fabricated lib::net station objects** (the
+   object needs `+4` byte, `+0xC` id; any other fields read later are unknown), instead of writing the table bytes.
+3. **Host station**: `0x029EE590` returns `0x029EC350(NETROOM+0x48)`, or, when that is `0xFF` and the record block
+   says so (`0x029E4164`), a byte from the record block (`0x029E9018`, `-0x179F`). "Am I host" = `0x029EE638`.
+4. Anything that later asks Pia for the session (SessionClock, station list, keep-alive, migration) finds nothing.
+   This is the main crash risk (section 6).
+
+### 4.4 Online character select (`CharacterSelectFriendScene`) and the room records
+
+The room's lobby state lives in the record block `R = NETROOM+0x2E00` **[medium]**:
+
+* **4 station records**, `R + 4 + station*0x3A18` (`0x029E2C08`; zeroed / constructed at `0x029E265C`, `0x029E2910`,
+  allocated with the same size at `0x029EB260`). Fields seen: `+0` byte, `+1` byte (`0xFF` = empty), `+4` state
+  (**2 = present**; `0x029E4C68` tests it), `+8`, `+9`, `+0xC` a 0x658-byte sub-object, `+0x664` another sub-object,
+  **`+0x138` u16 ready mask** (read by the all-ready check `0x029E5868`).
+* `0x029E2DE4` = record of the **host** station, `0x029E2E1C` = record of the **local** station.
+* **Slot -> station map**: bytes at `R + 0xE867 + slot` and `R + 0xE86B + slot` (slot < 4, `0x029E3148`, wrapped by
+  NETROOM `0x029EE7F0`).
+* A second 4 x 0x51C array at `R + 0xED18` (constructed at `0x029E2620`) and a byte `R + 0xED14` (read by the D
+  getter).
+* NETROOM methods on top: local slot `0x029EEBDC(r,0)` (0xFF if none), station of slot `0x029EE94C(slot)`, slot
+  participates `0x02909B18(slot)`, seed write `0x029EEEE4`, all-ready `0x029EF2A8`, phase-0xC checks
+  `0x029EE23C` / `0x029EE270`.
+
+**D and PLAYERINFO in online mode [high]:** the D getter `0x02868080(MENUSAVE)` returns a **frozen copy of the local
+D** at `0x104FC094` while online and both the host and local records exist (`0x029E2DE4 && 0x029E2E1C`), else the
+copy when `R+0xED14` is set, else MENUSAVE's D. This corrects `docs/room-design.md`: `0x104FC094` is not a synced
+copy of everyone's choices. PLAYERINFO is built by `0x03015844(localSlot, 0x62, 1)`: for each slot, if online and the
+slot participates, `0x0301491C` (fighter / costume from D) + `0x029EE7F0` (station data) + `0x03012D34`; else
+`0x030132B4`. **Where the remote player's fighter / costume / name enter D or PLAYERINFO is still open** (best guess
+**[low]**: inside the remote station record's 0x658-byte sub-object, copied out by the CSS scene). Probe P2 answers
+it with one write watchpoint on the D slot 1 area while the guest picks a fighter.
+
+**Trick:** both sides send **their own local station record** (0x3A18 bytes; send on change, or the changed ranges)
+over our UDP link; the receiver writes it into the remote station's record slot and sets the slot map. If the game
+really replicates whole per-station records (which the layout suggests), this reproduces what Pia would have
+delivered without knowing every field. **[medium]** that records are replicated this way; the alternative (records
+built from smaller Pia messages) makes the trick a message-level one instead.
+
+### 4.5 Stage select
+
+Phase 5 of the friend sequence pushes `StageSelectScene` or `StageSelectCommunityScene` (names at `0x02179A2C` /
+`0x02179A4C`). Stage-select online readers: `0x0223FC8C` (StageSelectScene ctor), `0x0301B798`, `0x0301B858`,
+`0x0301B9D0`. The host picks the stage; the friend sequence's set-up `0x02176380` writes the seed (xorshift
+`0x105759C0` -> `0x029EEEE4`) and stage (`0x0290D594`) on the host. The guest receives them via the host record
+**[medium]**, so the record-copy trick covers this if the stage / seed live in the host record. Probe P2.
+
+### 4.6 The waiting stage ("Waiting for player...")
+
+**[high]** Phase 7 (`0x02178E10`) launches `PracticeScene` plus `SystemIngameCallScene` (`0x02178ED8`) and calls the
+sequence's vtable `+0xCC`: the waiting stage is a **local practice battle**. It does not need the network to run.
+
+Leaving it: phase 8 (`0x02178F48`) waits for `NETROOM 0x029EF2A8(r, 0x80, 1)`:
+
+```
+0x029EF2A8: if record-block state of local station (0x029E4C38(R, 0x029EBBC0())) != 2 -> 0
+            else 0x029E5868(R, 0x80|1): host record (0x029E2DE4) +0x138 & mask == mask ? 1 : 0
+```
+
+So the gate opens when the **host's record** shows ready bits `0x81`. With the record-copy trick the guest sees the
+host's record; on the host, its own record is local. A non-host also copies the `D+0x404` block in phase 8. Then
+phase 9.
+
+Cheapest fallback if the record copy is not ready yet: force `0x029EF2A8` to return 1 when our link says both sides
+are ready (one hook, code-word checked: `0x029EF2DC` = `2C030002`).
+
+### 4.7 Phase list of the friend sequence (for reference) [high]
+
+`MeleeFriendSequenceScene`: ctor `0x021761A0` -> base ctor `0x021778D0` (shared by four net sequences, callers
+`0x021745DC`, `0x02174AAC`, `0x02175B98`, `0x021761CC`); size 0xC0; vtable at `+0x54` = `0x10020B90` (base
+`0x10021000`); child state machine `+0xA0`; **phase `+0x8C`**, dispatch `0x021795DC` (jump table `0x02179670`).
+Base enter `0x02177A70` sets the NETROOM online byte (`0x02177AA8`), exit `0x02177C48` clears it (`0x02177CA0`).
+Friend overrides: enter `0x02176258`, exit `0x021762E4`, set-up `0x02176380` (rule build `0x03014540(0xD)`,
+PLAYERINFO `0x03015844`, host seed / stage), `0x02176590`, `0x021766E8` (returns 1).
+
+| Phase | Function | What |
+|---|---|---|
+| 0 | dispatch | popup busy `0x02A5E0C0`, popup 3, NETROOM `0x029ECCE0` |
+| 1 | (set by enter) | push friend list, preload CSS |
+| 2 | `0x021788C8` -> `0x02178A54` | -> 3 |
+| 3 | `0x029EB78C`, `0x02178AF0`, `0x029EEEF4` | -> 4, or `0x02178B3C` -> 0xB |
+| 4 | `0x02178B80`, `0x02178C78`, `0x02178CF0` | character select, rules -> 7 |
+| 5 | | stage select |
+| 6 | | RuleSequenceScene |
+| 7 | `0x02178E10` | waiting stage (PracticeScene) |
+| 8 | `0x02178F48` | all-ready gate `0x029EF2A8` |
+| 9 | `0x021791A4` | **MeleeScene** (`0x02179424`) + SystemIngameCallScene |
+| 0xA / 0xB | `0x02179494` / `0x02179508` | after battle |
+| 0xC | | wait `0x029EE23C` / `0x029EE270` == 1 -> 0 (back to the room) |
+| 0xD / 0xE | `0x02179B18` / `0x02179B48` | exit paths |
+
+---
+
+## 5. Battle hand-off
+
+What makes a battle "online" **[medium-high]**:
+
+1. NETROOM online byte `NETROOM+0x137B3` (getter `0x029EDF64`, setter `0x029EDF70`; wrapper `0x029094DC`, 85
+   callers). Battle-side readers are few: `0x02FAA644`, `0x02FAA900`, `0x02FD88E0`, `0x02FF31A4`, `0x02FD9F88`.
+2. SETTINGS battle type `SETTINGS+0x00`; `0x02FFA5BC` "is net type" = 0x12, 0x13, 0x17, 0x18, 0x1B, 0x1C, 0x1F,
+   0x28-0x2A; `0x02FFA61C` = net type and not replay (`0x02FFA5B0`, `SETTINGS+0x14` bit 22). The friend set-up builds
+   SETTINGS with `0x03014540(0xD)`; read the resulting type at run time (probe P3).
+3. Battle method `0x02FF2868`: for a net type it checks `NETROOM 0x029EF648 == 4`, calls `0x02FFA6E8` and
+   `0x029F340C`, then **sets input-manager mode 1 at `0x02FF2990`** (`bl 0x030BA1C8`, word `480C7839`, with
+   `li r4,1` at `0x02FF298C`, word `38800001`). Mode 1 = net-synced input through the sync object (`mgr+0x46C`,
+   singleton `[0x102FDCFC]`; `0x030BA1C8` also resets it via `0x02A4AE40`); received frames are written by
+   `0x02A49194`.
+
+**Option (a), rollback inside the game's net battle.** Mode 1 is lockstep: the game waits for remote frames from its
+own sync object, which Pia would feed. Our rollback runs with local pads (mode 0) and virtualizes the remote pad. So
+(a) still needs mode 0 forced at `0x02FF298C` and every net-type branch in battle checked for Pia use (results
+reporting, Referee task, disconnection checks). It saves nothing over (b) and keeps more unknowns. **Not
+recommended.**
+
+**Option (b), local battle built from the room's selections, then back to the room.** Phase 9 launches the same
+`MeleeScene` as local play. At the hand-off:
+
+* clear the online byte and give SETTINGS a local type just before phase 9's scene push (or patch `0x02FF298C` to
+  `li r4,0` and skip the `0x029EF648` check); keep PLAYERINFO as the friend set-up built it (fighters, costumes,
+  names, seed, stage already agreed);
+* our rollback starts as for a local match. **The F2 kit's hooks sit on the local sequence's set-up (`0x02176C04`,
+  `0x02176C60`, `0x03014E68`), not on the friend set-up `0x02176380`**, so the kit needs a second entry point there;
+* after the battle, restore the online byte and type so phases 0xA-0xC run their room-return path. Phase 0xC waits
+  for `0x029EE23C` / `0x029EE270`, which read room state: the record copy must keep running, or those two are forced.
+
+**[medium]** that (b) is a handful of hooks once the room itself works.
+
+---
+
+## 6. What the game would still send / wait for, and the half-initialised-object risk
+
+Pia is never started in the trick route, so nothing goes on the wire from the game itself. Pia already uses Cemu's
+real host sockets (`sendto` `0x03AE2184`, `recvfrom` `0x03AE1DB0`); the "replace Pia's transport with our UDP" idea
+is not needed for the trick route, and for a real-Pia route the hard part is not the socket but the station addresses,
+which come from NEX matchmaking and NAT traversal (and `GetAssignedAddress` reports the LAN IP, not the Radmin one).
+
+Things that would wait or poll and must be answered **[medium / low]**:
+
+| Item | Where | Handling |
+|---|---|---|
+| Room ready / phase checks | `0x029EF2A8`, `0x029EE23C`, `0x029EE270`, `0x029EF648`, `0x029EF5C4` | record copy, or force from our link |
+| Station leave / timeout | NETROOM station table, session object `+0` | keep session state 1; our link's own timeout drives a clean exit |
+| Matching follow-ups | Update `0x0338C8E8`, Referee `0x0338BF18`, Search `0x0338BDFC`, Cleanup `0x0338C7E4`, TerminateStart `0x0338BCF8`, Logout `0x0338BAD0` | complete immediately with result 1 |
+| Friend presence | `UpdateGameMode` `0x033861CC` (fails offline) | check the game ignores the failure; else return OK in HLE |
+| Recent players | `AddRecentPlayRecord` `0x03B02AE4` (Pia region) | likely never reached without Pia |
+| Error popups | `[0x102F707C]`, `0x02A5E100(mgr, idx, ...)` | log every call during probes; each one marks an unanswered wait |
+| Pia session queries (SessionClock, station list, migration) | game Pia wrapper `0x0345E2F0-0x0345E960`, NetSystem+0xF4 | **main crash risk**: wrapper calls on objects never created. Log (P3), then stub per call site |
+| NEX objects after T1 | NetSystem+0xF0 vtable calls | same: log, stub per call site |
+
+---
+
+## 7. Plan, sizes and risks (trick route)
+
+| Step | Work | Size | Risk |
+|---|---|---|---|
+| W0 | Probes P1-P4 (section 8) | 2-4 days (user runs P1/P2) | low |
+| W1 | Login pass: T1 + fake PID in Cemu HLE | 1 day | low-medium (later "logged in" readers) |
+| W2 | Friend list: host Create Room; guest join via G1 (or G2 fake friend + presence) | 2-5 days | medium (Xtal button logic unseen) |
+| W3 | Matching short-circuit + session object + calling `0x029EBE54` / `0x029EBD0C` with fake stations | 4-8 days | **high** (unknown station fields, Pia wrapper calls) |
+| W4 | Record copy over our UDP (both directions), slot map, name / fighter / costume showing on CSS | 5-10 days | **high** (record layout, where remote D comes from) |
+| W5 | Stage select / seed / waiting stage gate | 2-3 days | medium |
+| W6 | Battle hand-off (b): second F2 entry at `0x02176380`, clear / restore online-ness, room return | 3-5 days | medium |
+| W7 | Stubs found by P3 logging, disconnect / timeout path, repeat matches | 3-7 days | medium-high |
+
+Total roughly **3-6 weeks**, with the high-risk parts (W3, W4) also the ones the probes can de-risk most.
+
+**Comparison with the local-menu route.** The local route (F2/F3 kit + live remote panel) already reaches real
+rollback matches through the local CSS / stage select; its remaining work is UI polish (showing the remote player's
+choices live, which the remote panel does) and robustness. It touches no online code, so no half-initialised
+NEX / Pia risk. The With Friends route gives the authentic room (friend list, names, waiting stage, room return) but
+costs weeks and stays fragile across every online-flag branch the game has (85 callers of the online-byte wrapper).
+Honest verdict: **local-menu route for the friends beta; With Friends only if P2 shows whole-record replication**
+(which would make W4 mostly a memcpy) **and the user wants the authentic lobby enough to pay for W3**.
+
+A middle path worth considering: reuse only the **waiting stage**. It is a local `PracticeScene` and could be pushed
+from our local flow while the link waits for the other side, giving "Waiting for player..." without any online code.
+**[medium]**, needs a look at how `0x02178E10` passes the practice settings.
+
+---
+
+## 8. Probes (cheapest first)
+
+* **P1, offline run (anyone, 5 minutes).** Cemu without online files: Online -> With Friends. Note the screen and the
+  error code. Confirms section 3 / 4.1.
+* **P2, ground truth from the user's own Pretendo session (research only; players never need it).** The user runs
+  Create Room / Join with a second instance or a friend, with a logging build. Log: task requests and results
+  (`0x0338B9C0`, `0x0338C044`, `0x0338C270`, `0x0338C61C`, task `+0x74` writes), friend-sequence phase `+0x8C`
+  changes, popup calls `0x02A5E100`, and **dumps of NETROOM (`[0x102F711C]`, 0x137D0 bytes) at each phase**, plus a
+  write watchpoint on MENUSAVE D slot 1 and on `R + 4 + 1*0x3A18` while the guest picks a fighter. Answers: create vs
+  join request, station fields, record layout, where remote D comes from, whether records are replicated whole.
+* **P3, logging-only Cemu build offline with T1.** Code-word-checked hooks that only log: every call into the game Pia
+  wrapper `0x0345E2F0-0x0345E960`, NetSystem+0xF0 / +0xF4 vtable calls, popup calls. Shows what breaks first after
+  login passes.
+* **P4, kill test of the waiting stage.** Offline, push phase 7 by hand (set `+0x8C = 7` on a friend sequence) and see
+  whether `PracticeScene` runs; then force `0x029EF2A8` to 1 and see whether phase 9 launches `MeleeScene` with the
+  local PLAYERINFO. Validates sections 4.6 and 5 without any room work.
+
+---
+
+## 9. Open questions
+
+1. Which matching request is Create Room and which is Join (P2).
+2. Full layout of the 0x3A18 station record and the 0x51C entries at `R+0xED18`; whether the game replicates
+   records whole (P2).
+3. Where the remote player's fighter / costume / name are written into D or PLAYERINFO (P2 watchpoint).
+4. Which Pia / NEX objects are dereferenced after login when no session exists (P3).
+5. Friend-list and join-button logic in the Xtal UI scripts (not in the repo).
+6. SETTINGS type produced by `0x03014540(0xD)` (P3 / P4).
+7. Whether phase 7's practice battle can be reused from the local flow (P4).
