@@ -6431,8 +6431,89 @@ on be400445; the Python tests ok; the bats' bracket check 0 ERROR. 0159's addres
 0x02FFB53C`, 0x03013A98 `lbz r12,0(r18)`, 0x03013AA0 `stb r12,0x18(r28)`, 0x02CC4854 `lbz r0,0x6c(r3)`, 0x02CC485C, 0x02CC486C `bl
 0x02AB9A60`, 0x02034B48 / 0x02040C14 `bl 0x02054410`, 0x02051CD0, 0x025CC3C4, 0x033F2694).
 
+### 0161: the select's PLAYERINFO and input manager put back after the results (run 99: the guest's controller dead), one calendar time for the match's load (run 99's Smashville refused)
+
+Run 99 (r99a: "ended at battle frame 7487 with no desync", the items off and the rules equal; r99b: Smashville, refused at battle
+frame 1, `g.rng: here e6013f1c5aa6858a, there e25991248bdb3dcd`).
+
+**The dead controller after the results was the guest's** (the tester's), in r98g too. 0160's watch on the guest's second entry: `P1
+type 2 fighter 23 ... entry pad 2 byte 1 0x22 ..., PLAYERINFO +9 3 +0x54 00000000; P2 type 0 fighter 63 ... PLAYERINFO +9 2 +0x54
+80010000`; on the host (works): `P1 ... entry pad 2 ..., PLAYERINFO +9 2 +0x54 80000000`. 0152 puts D, the rules and the pad entries
+back as the select had them, but PLAYERINFO stays the match's: on the guest the host's player was P1 on the stand-in's pad 3, so its
+own player, P1 again in its select on pad entry 2, has PLAYERINFO +9 3. Read in both exes (the same words):
+- the input manager ([0x102F7038]) keeps a slot -> pad table at +0x2F4 + slot x 4 (written only by 0x030B96A8: `stw r30,0x2f4(r11)`
+  at 0x030B96DC; 0x030B929C resets it to -1). It is built from PLAYERINFO +2 / +9: the battle's start 0x0290FBC0 (0x0290FE90 `lbz
+  r0,2(r10)`, 0x0290FEA0 `lbz r5,9(r12)`, 0x0290FEB0 `bl 0x030B96A8`), 0x0222E4E0 (0x0222E5B8 / 0x0222E5C4), and 0x030195F8 (0x03019648
+  / 0x0301964C `lbz r30,9(r31)`, 0x030196EC `bl 0x030B976C`: the slot's pad and its controls installed);
+- the manager's update 0x030B9428 (from 0x030B97C0) reads PLAYERINFO +0x54 bit 31 and +2 with the table (0x030B94D0 `lwz r8,0x54(r30)`,
+  0x030B94D4, 0x030B94DC, 0x030B94F0 `lwz r5,0x2f4(r12)`) and builds it again from PLAYERINFO (0x030B956C `bl 0x0301972C` ->
+  0x030195F8), so 0147's results bit (+0x54 bit 31) is read outside the results screen too;
+- a slot's pad and controller are read from the table by 0x030BA1F8 (0x030BA200 `lwz r3,0x2f4(r12)`; 23 callers) and 0x030B9A28
+  (0x030B9A30). The select's own panel code reads D and the pad entries, never PLAYERINFO (docs/room-design.md 1.2); which of these
+  table readers its cursor goes through isn't pinned to an instruction (inferred: slot P1's input came from pad 3 on the guest).
+
+So 0161 puts both back with 0152's snapshot (taken before the merge / the copy writes anything, the select's own state):
+- **PLAYERINFO [0, 0x60) of the 8 slots** (+2 kind, +3 number, +9 / +0x50 pad, +0xC colour, +0x26 controls, +0x2E name, +0x54 bits,
+  the rest of the first 0x60 bytes) and **the input manager's per-slot state** (its controls copies +0xC + slot x 0x3C, their words
+  +0x2D4 + slot x 4, the table +0x2F4 + slot x 4) are put back at the select's entry (0x0217750C) with 0152's, whatever the match or the
+  game wrote since (the next confirm builds PLAYERINFO again): `[net] 0161: PLAYERINFO put back (the character select entered
+  (0x0217750C)) as the character select had it before the match was merged / copied: N bytes: P1 (4 bytes): kind 0 pad 3 (+0x50 3)
+  number 0 colour 0 controls 0x78 name 0 +0x54 00000000 -> kind 0 pad 2 (+0x50 2) ... +0x54 80000000; ...; the input manager
+  (0x........): N bytes put back; its slot -> pad table (+0x2F4) P1 3 -> 2, P2 2 -> -1; the controls copies (+0xC, +0x2D4) of P1, P2`.
+  The manager moved since the snapshot: left alone and said so.
+- **0160's watch** counts the buttons and sticks only: KPAD +0x00 - +0x0B and the extension's +0x60 - +0x7B (a Pro Controller's
+  buttons and sticks: 0160 hashed +0x00 - +0x5F, so "changed" stayed 0 where input worked), VPAD +0x00 - +0x1B; `a button held N`
+  added; the line ends with `the input manager's slot pads (+0x2F4, P1 - P8) 2 -1 ...`.
+
+**Smashville across time zones.** r99b's host's clock was an hour ahead of the guest's. The G lines differed in `rng` only from session
+frame 0, the RN lines at frame 1 in Smashville's code (host `02ab9aa0:025d0c58:0` x7; guest x6 + `02ab9aa0:025d1e10:0`). Smashville's
+load reads the calendar before the session's first frame: 0x033F2694 calls OSGetTime (0x033F26A8, so its return 0x033F26AC) and
+OSTicksToCalendarTime (0x033F26B0) and packs the hour / minute / weekday; the stage's init 0x025CC6DC calls 0x025CC3C4 (0x025CC750),
+whose 0x025CC5F8 reads it (unless 0x025CC34C, a mode test, picks a random time): the hour gives the time of day (4-7 morning, 8-15 day,
+16-18 evening, 19-22 night, else late night; Saturday 19:30 - 22 K.K. Slider), and 0x025CF770 reads it again (0x025CF794). The virtual
+clock only covers the session's logic thread, so each PC used its own local time: another time of day, other draws. The 37 callers
+of 0x033F2694 (both exes): 0x025CC5F8 and 0x025CF794 (Smashville, its constructor's vtable reaches 0x025CF770), 0x023E5F38 (in
+0x023E5F14, the same hour / minute pattern, reached from the stage kind 0x54's constructor), 0x033F295C (0x033F2938, a common date read
+reached from many stages' constructors and the clock seed's 0x033740E8; the clock seed is forced already), the rest menus (save dates,
+the clock shown). The other date source 0x033F26D4 (71 callers) reads 0x0338B284's object, not OSGetTime (not covered: its callers are
+menu and online code, 0x021753D8 - 0x023064A0, 0x02859A24, 0x029F8904 - 0x02A4079C; none in 0x02310000 - 0x02850000, where the stage readers above are).
+- **Every calendar read (LR 0x033F26AC) on any thread from the netplay match's set-up (0x02176C04's mark) to its session's end gives
+  one time on both PCs.** `CEMU_SMASH4_NET_CALENDAR=host` (the default): the host's own local time (Cemu's OSGetTime: the PC's local
+  clock), read when the host sends its set-up and sent with SETTINGS in 'T' (9 more bytes: the mode and the time), so Smashville shows
+  the host's time of day on both PCs; `fixed`: 2026-01-01 00:10 (a Thursday, late night) on both; `real`: each PC's own (as before).
+  The host's setting decides. The guest's battle can't load before its 'T' (the copy waits for it); a read before it gets the fixed
+  time. Logged: `[net] 0161: the calendar for this match (CEMU_SMASH4_NET_CALENDAR=host): the host's local time 2026-12-10 08:59
+  Thursday: Smashville's time of day on both PCs; sent to the guest with the set-up`, on the guest `[net] 0161: the calendar for this
+  match: the host's (...): the host's local time ... (this PC's own ...)`, and each read `[net] 0161: the calendar read by 0x025cc5f8
+  (Smashville's time of day, its load) (the battle's load): ... given (the host's); this PC's own ...` (16 at most).
+- **The battle's load's RNG draws**: from the battle's arming (its seed) to the session's first frame, every thread's, written as one
+  `RP <session> <count> site:caller:instance ...` line before frame 0's RN line, and `[det] 0161: N RNG draws in the battle's load
+  (...): 0x... xN, ...`. `tools/rollback/compare_checksums.py` names the first that differs when `rng` differs.
+- A replay (`CEMU_SMASH4_NET=replay`) has no 'T': its calendar is the fixed time (a recording of a Smashville match made with `host`
+  may differ from frame 0).
+- The hello's `patches=0101-0161`.
+
+Checked here (0161):
+- `rollback_store_test.cpp`, `TestPlayerInfo0161`: the guest's layout from run 99 (its select: P1 its own on pad 2, controls 0x22,
+  +0x54 bit 31; the match: P1 the host's on pad 3, P2 the guest's on pad 2, the controls copies rewritten): after the select's entry
+  the pad entries, PLAYERINFO and the manager's table and copies are the select's again, the PLAYERINFO slot of this side's pad (2) is
+  P1, the log's lines; once only; the manager moved (left alone, said); nothing changed. `TestCalendar0161`: the host's wall 08:59, the
+  guest's 07:59 on 2026-12-10 (Smashville: day against morning): with `host` both read 08:59 (the same hour, minute, weekday and time of
+  day), with `fixed` both 00:10, with `real` each its own; before the host's 'T' the fixed time; in the session too; another OSGetTime
+  caller its own; after the session's end each its own; a 'T' without the time; not a netplay game; the setting; the date text
+  (2000-02-29, the weekdays). `TestRnPre0161`: draws before the arming not noted, the load's on any thread, the RP line before frame 0's
+  RN line, once. `TestCssWatch0160`: the new counts.
+- `compare_checksums_test.py` (`test_load_draws_named`), the other `tools/rollback/*_test.py`, `run_net_mapping_test.sh`,
+  `check_gameplay_sites.py` (27 more sites: 0 of 1031 differ on cross_f v288 and on be400445); a fresh 29f2f1f tree with 0101 - 0161
+  applied: the same tests pass.
+
+Not confirmed here (needs the game): that the guest's controller drives its select after the results with PLAYERINFO and the table put
+back (0161's line and 0160's watch: `kpad0 ... changed` above 0, `a button held`, the table `2 -1 ...`), and which table reader the
+select's cursor uses; that Smashville starts on both PCs with the host's time of day (the calendar lines on both sides, the RP lines
+equal, no refusal at frame 1).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0160), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0161), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

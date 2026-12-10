@@ -135,6 +135,11 @@ play on both PCs, and both show "items are ON in this match" when it starts. (Ru
 had items at Medium, the other's None.) The 1on1 select has **no countdown** any more ("Left: N" ran out and picked for you): take your
 time (`CEMU_SMASH4_NET_CSS_COUNTDOWN=on` brings it back).
 
+**Smashville's clock (0161).** Smashville shows the time of day of the console's clock (morning, day, evening, night; K.K. Slider on
+Saturday evenings). In a netplay match both PCs use **the host's** local time, so friends in other time zones see the same Smashville
+(run 99's Smashville match was refused at its first frame because the two clocks were an hour apart). The host's bat can set
+`CEMU_SMASH4_NET_CALENDAR=fixed` instead (always just after midnight on a Thursday, on both PCs).
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

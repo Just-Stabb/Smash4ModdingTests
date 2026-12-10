@@ -89,6 +89,14 @@ Confidence: high for states 1 and 4 and their calls; medium for what states 2 an
 5. It calls `0x03014C34`.
 
 PLAYERINFO is built from D here and nowhere else in the local flow. The character select reads and writes D, never PLAYERINFO.
+But PLAYERINFO outlives the battle and feeds the input manager ([0x102F7038]) (0161, run 99): its slot -> pad table (+0x2F4 + slot x 4,
+written only by `0x030B96A8` at `0x030B96DC`) is built from PLAYERINFO `+2` / `+9` at the battle's start (`0x0290FEA0` -> `0x0290FEB0`),
+in `0x0222E5B8` -> `0x0222E5C4` and by `0x030195F8` (`0x0301964C` -> `0x030196EC bl 0x030B976C`, which installs the slot's controls
+too); the manager's update `0x030B9428` reads PLAYERINFO `+0x54` bit 31 and `+2` with it (`0x030B94D0` - `0x030B94F0`) and builds it
+again from PLAYERINFO (`0x030B956C`); a slot's pad / controller are read from it by `0x030BA1F8` (23 callers) and `0x030B9A28` (high:
+the words; which of them the select's cursor goes through: not pinned). A PLAYERINFO left in another layout after the battle (the
+netplay match's merged one) leaves a select slot on another pad: 0161 puts PLAYERINFO `[0, 0x60)` and the manager's per-slot state back
+with 0152's snapshot at the select's entry.
 The stage is set later, at state 4, by `0x03014E28` from D `+0x470`.
 
 **D, the character select's state (offline `0x1048BDCC`).** Per slot, `D + slot x 0x80`:

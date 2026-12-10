@@ -57,6 +57,7 @@ class Session:
         self.remakes = []          # 0006's H lines: (frame, player, state4_at, anchor, release)
         self.hunt = []             # 0105's hunt H lines ("H session frame clock|plus1 ..."): (frame, what, the rest)
         self.rn = {}               # 0159's RN lines: frame -> [site:caller:instance, ..., ?N] (the last line of the frame: re-runs retake it)
+        self.rp = None             # 0161's RP line: (the draws in the battle's load, [site:caller:instance, ...] (the first 1024))
 
 
 def parse_log(path):
@@ -125,6 +126,9 @@ def parse_log(path):
                 elif kind == "RN":
                     s = sess(int(parts[1]))
                     s.rn[int(parts[2])] = parts[3:]
+                elif kind == "RP":
+                    s = sess(int(parts[1]))
+                    s.rp = (int(parts[2]), parts[3:])
                 elif kind == "H":
                     s = sess(int(parts[1]))
                     s.remakes.append(tuple(int(x) for x in parts[2:7]))
@@ -328,6 +332,7 @@ def report_rng_draws(sa, sb, first, names, out):
     in the frames up to it, those only one side has marked"""
     if "rng" not in names:
         return
+    report_load_draws(sa, sb, out)
     if not sa.rn and not sb.rn:
         print("    rng differs: no RN lines in either log (before 0159, or CEMU_SMASH4_RNG_LOG=off): the draws aren't named", file=out)
         return
@@ -346,6 +351,30 @@ def report_rng_draws(sa, sb, first, names, out):
     if any(sa.rn.get(f, []) != sb.rn.get(f, []) for f in frames):
         print("      (* a draw only that side made: its site names the code; tools/rollback/check_gameplay_sites.py lists the 0159 sites)",
               file=out)
+
+
+def report_load_draws(sa, sb, out):
+    """0161's RP lines: the RNG draws of the battle's load (armed to the session's first frame, every thread), the first that differs"""
+    if sa.rp is None and sb.rp is None:
+        return
+    if sa.rp is None or sb.rp is None:
+        print("    the battle's load: an RP line in only one log (%s): its draws %d" % ("A" if sa.rp else "B", (sa.rp or sb.rp)[0]), file=out)
+        return
+    (na, da), (nb, db) = sa.rp, sb.rp
+    if na == nb and da == db:
+        print("    the battle's load (0161's RP lines): the same %d draws on both sides" % na, file=out)
+        return
+    k = next((i for i in range(min(len(da), len(db))) if da[i] != db[i]), min(len(da), len(db)))
+    print("    the battle's load (0161's RP lines: site:caller:instance): A %d draws, B %d; the first that differs is #%d: A %s, B %s"
+          % (na, nb, k + 1, da[k] if k < len(da) else "(none)", db[k] if k < len(db) else "(none)"), file=out)
+    ca = {}
+    for d in da:
+        ca[d] = ca.get(d, 0) + 1
+    cb = {}
+    for d in db:
+        cb[d] = cb.get(d, 0) + 1
+    diff = ["%s A x%d B x%d" % (d, ca.get(d, 0), cb.get(d, 0)) for d in sorted(set(ca) | set(cb)) if ca.get(d, 0) != cb.get(d, 0)]
+    print("      the draws whose counts differ: %s" % ("; ".join(diff[:16]) or "none (the same draws in another order)"), file=out)
 
 
 def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False, to_end=False):

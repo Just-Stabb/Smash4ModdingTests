@@ -2986,6 +2986,51 @@ the RNG hooks suspected -> `CEMU_SMASH4_RNG_LOG=off`; a rules refusal you want t
 8bbae3a2e7d83dfc06c53dd450124bdfb1f8483f9d766234c5a4c5beaccc4261 (sent as `cemu-smash4-0160-friend-kit-F3.zip`);
 `patches-applied.txt` up to `0160-smash4-net-css-pad-watch.patch`.
 
+## Run 99's result (2026-12-10): no desync on Jungle Hijinxs, the guest's dead select, Smashville refused
+
+- **r99a (Jungle Hijinxs, the host fighter 63, the guest 23):** "ended at battle frame 7487 with no desync" on both sides. 0159 worked:
+  the host's `0159: the items off for the netplay match (...): SETTINGS +0x6C 2 -> 0`, the guest `every other byte the same as the
+  host's already`, the 1on1 select's countdown not started on either PC.
+- **The select after the results: the guest's controller did nothing** (and in r98g it was the guest's too, not the host's). 0160's
+  watch on the guest's second entry: `P1 type 2 fighter 23 ... entry pad 2 byte 1 0x22 ..., PLAYERINFO +9 3 +0x54 00000000; P2 type 0
+  fighter 63 ... PLAYERINFO +9 2 +0x54 80010000`; the host's (working) `P1 ... entry pad 2 ..., PLAYERINFO +9 2 +0x54 80000000`. 0152
+  put D and the pad entries back, PLAYERINFO kept the match's layout: the guest's own player, P1 in its select on pad 2, had the
+  stand-in's pad 3 there, and the input manager's slot -> pad table built from it (0161, `cemu/README.md`). 0160's "changed" stayed 0
+  even where input worked: it hashed KPAD +0x00 - +0x5F, a Pro Controller's buttons are at +0x60 (fixed in 0161).
+- **r99b (Smashville, the host's clock an hour ahead of the guest's):** refused by 0147's start check at battle frame 1 (`g.rng: here
+  e6013f1c5aa6858a, there e25991248bdb3dcd`); the G lines differ in `rng` only from session frame 0; the RN lines at frame 1 are
+  Smashville's (the host `02ab9aa0:025d0c58:0` x7, the guest x6 and `02ab9aa0:025d1e10:0`). Smashville's load reads the calendar
+  (0x025CC5F8) before the session's first frame, on each PC's own local time: another time of day, other draws. No pre-session draws
+  were logged (0159 notes them in the session only).
+
+## Run 100: Smashville across time zones, the guest's select after the results
+
+Patch 0161 (`cemu/README.md`). The F3 bats are unchanged (every new setting's default is the one wanted: `CEMU_SMASH4_NET_CALENDAR=host`).
+Two PCs as run 99, **in different time zones** (or one PC's clock an hour off).
+1. Both: `F3_host.bat` / `F3_join.bat`; Online on both.
+2. Pick, stage **Smashville**, play the match to its end. Expected: it starts on both PCs (no "the matches differ" at frame 1), no
+   desync, and both PCs show the same time of day on the stage: the host's (morning / day / evening / night by the host's clock; on a
+   Saturday from 19:30 K.K. Slider).
+3. Results (A for your own), back to the select: **the guest (the tester) moves the cursor and presses A for 10 s**, the host too.
+   Tell me whether each cursor moves.
+4. A second match (any stage) from that select, then back to the select once more: the same check.
+
+**What to look for in the logs:**
+- At the host's set-up: `[net] 0161: the calendar for this match (CEMU_SMASH4_NET_CALENDAR=host): the host's local time ...`; on the
+  guest `[net] 0161: the calendar for this match: the host's (...): the host's local time ... (this PC's own ...)`.
+- At the battle's load, both PCs: `[net] 0161: the calendar read by 0x025cc5f8 (Smashville's time of day, its load) (the battle's
+  load): <the host's time> given (the host's); this PC's own ...`, and `[det] 0161: N RNG draws in the battle's load (...)` with the
+  same N and sites on both PCs; the checksum logs' `RP` lines equal (`tools/rollback/compare_checksums.py` names the first that
+  differs if not).
+- Back at the select: `[net] 0161: PLAYERINFO put back (...): ... P1 (4 bytes): kind 0 pad 3 ... -> kind 0 pad 2 ...; the input
+  manager (...): ... its slot -> pad table (+0x2F4) P1 3 -> 2, P2 2 -> -1 ...` on the guest; then 0160's watch: `kpad0 R reads (last
+  return 1, changed C, a button held H, ...)` with C and H above 0 while the tester presses, `PLAYERINFO +9 2` for P1 and `the input
+  manager's slot pads (+0x2F4, P1 - P8) 2 -1 ...`.
+
+**If it misbehaves:** Smashville still refused -> both probe logs' `0161: the calendar` lines and the checksum logs (the `RP` lines);
+`CEMU_SMASH4_NET_CALENDAR=fixed` on the host gives both PCs 2026-01-01 00:10 (late night). The guest's select still dead -> both probe
+logs from the second select entry on (0161's put-back line and 0160's watch).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

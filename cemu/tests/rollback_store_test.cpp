@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0160 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0161 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -171,7 +171,8 @@ uint32 fsc_readFile(FSCVirtualFile* f, void* buf, uint32 size)
 }
 void fsc_setFileSeek(FSCVirtualFile* f, uint32 at) { ((FakeDir*)f)->pos = at; }
 void LatteOverlay_pushNotification(const std::string& text, sint32) { g_notes.push_back(text); }
-PPCInterpreter_t* PPCInterpreter_getCurrentInstance() { return nullptr; }
+static PPCInterpreter_t* s_testCurCpu = nullptr;     // 0161: the calendar's read looks at the caller's LR
+PPCInterpreter_t* PPCInterpreter_getCurrentInstance() { return s_testCurCpu; }
 void PPCInterpreter_relinquishTimeslice() {}
 void PPCRecompiler_attemptEnter(PPCInterpreter_t*, uint32) {}
 RPLModule* RPLLoader_FindModuleByCodeAddr(uint32) { return nullptr; }
@@ -185,8 +186,10 @@ uint32 coreinit_allocFromSysArea(uint32 size, uint32)                    // 0055
 	sysAreaAllocatorOffset += (size + 0xFF) & ~0xFFu;
 	return r;
 }
+static uint64 s_testOsTime = 0;                      // 0161: what coreinit::OSGetTime gives here
 namespace coreinit
 {
+	uint64 OSGetTime() { return s_testOsTime; }
 	OSThread_t* OSGetCurrentThread() { return nullptr; }
 	void OSSleepTicks(uint64) {}
 	void OSYieldThread() {}
@@ -6424,7 +6427,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0160" && build.size() >= 20);
+	CHECK(patches == "0101-0161" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6438,7 +6441,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0160, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0161, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8909,7 +8912,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0160, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0161, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8922,7 +8925,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0160\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0161\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12093,7 +12096,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0160\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12816,7 +12819,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0160\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13135,7 +13138,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0160\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13341,7 +13344,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0160\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0161\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0)
 	CHECK(logText().find("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: the main menu's Online button starts the netplay flow") != std::string::npos);
@@ -13534,8 +13537,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0160\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0160\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0161\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0161\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -14048,8 +14051,8 @@ static void TestCssWatch0160()
 			RbCeTick();
 		const std::string lg = logText();
 		CHECK(lg.find(fmt::format("[net] 0160: the character select (entry {} of this run), 8 GamePad ticks in: pads read kpad0 6 reads (last return 1, "
-			"changed 5, no controller 0), kpad1 1 reads (last return 1, changed 0, no controller 0); the KPAD connect table (+1, ch 0 - 3) 1 1",
-			s_ceEntries)) != std::string::npos);
+			"changed 5, a button held 6, no controller 0), kpad1 1 reads (last return 1, changed 0, a button held 0, no controller 0); the KPAD connect "
+			"table (+1, ch 0 - 3) 1 1", s_ceEntries)) != std::string::npos);
 		CHECK(lg.find(fmt::format("P1 type 2 fighter 66 pad 2 +50 00000000, entry pad 2 byte 1 0x{:02x}", k == Kind::Host ? 0x21 : 0x22)) != std::string::npos);
 		CHECK(lg.find("det session on, netplay over yes, 0147's unplug on") != std::string::npos);
 		// the watch ends after RB_CE_TICKS ticks
@@ -14076,6 +14079,351 @@ static void TestCssWatch0160()
 	s_ceOn = ce0;
 	s_rresRemote = remote0;
 	s_rresUnplugUntil = until0;
+}
+
+// 0161 (run 99: the guest's controller did nothing in the select after the results): PLAYERINFO and the input manager put back with
+// 0152's snapshot. The guest's layout from run 99's logs: in its select P1 is its own player on pad 2 (kpad0) and P2 the CPU panel; the
+// match had the host's player in P1 on pad 3 (the stand-in) and the guest's in P2 on pad 2, 0147 cleared P1's results bit. After the
+// put-back the PLAYERINFO slot whose pad is this side's own (2) is P1, its select slot, and the input manager maps P1 to pad 2 again
+static void TestPlayerInfo0161()
+{
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0161_pi.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const uint32 mgr0 = memory_readU32(RB_CTL_MGR);
+	const uint32 mgr = 0x40020000;
+	memset(memory_base + mgr, 0, 0x480);
+	memory_writeU32(RB_CTL_MGR, mgr);
+	auto pi = [](uint32 s) { return memory_base + RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE; };
+	auto setSlot = [&](uint32 s, uint8 kind, sint8 pad, uint8 controls, uint32 bits) {
+		uint8* p = pi(s);
+		memset(p, 0, RB_F2_PI_SNAP);
+		p[2] = kind;
+		p[3] = (uint8)s;
+		p[9] = (uint8)pad;
+		memory_writeU32(RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE + 0x50, (uint32)(sint32)pad);
+		p[0xC] = (uint8)s;
+		p[0x26] = controls;
+		memory_writeU32(RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE + 0x54, bits);
+	};
+	auto mapSet = [&](uint32 s, sint32 pad) { memory_writeU32(mgr + RB_MGR_PADS + s * 4, (uint32)pad); };
+	auto mapGet = [&](uint32 s) { return (sint32)memory_readU32(mgr + RB_MGR_PADS + s * 4); };
+	// the guest's select before the confirm: P1 its own (human, pad 2, controls 0x22, confirms here), P2 the CPU panel
+	s_f2Snap = RbF2Snap();
+	memset(memory_base + RB_F2_D, 0, 0x470);
+	memset(memory_base + RB_F2_PADS, 0xFF, 8 * RB_F2_PAD_STRIDE);
+	memory_base[RB_F2_PADS] = 2;
+	memory_base[RB_F2_PADS + 1] = 0x22;
+	setSlot(0, 0, 2, 0x22, 0x80000000);
+	setSlot(1, 1, -1, 0x78, 0x00010000);
+	for (uint32 s = 2; s < 8; s++)
+		setSlot(s, 2, -1, 0x78, 0);
+	for (uint32 s = 0; s < 8; s++)
+		mapSet(s, s == 0 ? 2 : -1);
+	memset(memory_base + mgr + RB_MGR_CFG, 0x11, 8 * RB_CTL_SIZE);      // the select's controls copies
+	RbF2SnapBefore();
+	CHECK(s_f2Snap.before && s_f2Snap.pi.size() == 8 * RB_F2_PI_SNAP && s_f2Snap.mgrAt == mgr && s_f2Snap.mgr.size() == RB_MGR_SNAP);
+	// the match (0149's merge, 0150's controls, 0147's results bit): P1 the host's player on the stand-in's pad 3, P2 the guest's on pad 2
+	memory_base[RB_F2_PADS] = 3;
+	memory_base[RB_F2_PADS + 1] = 0x78;
+	memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] = 2;
+	memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE + 1] = 0x78;
+	RbF2SnapWritten();
+	setSlot(0, 0, 3, 0x78, 0x00000000);
+	setSlot(1, 0, 2, 0x78, 0x80010000);
+	mapSet(0, 3);
+	mapSet(1, 2);
+	memset(memory_base + mgr + RB_MGR_CFG, 0x55, 2 * RB_CTL_SIZE);      // the battle installed both players' controls
+	memory_writeU32(mgr + RB_MGR_WORDS, 0xABCD);
+	// the select entered after the results
+	const uint32 put0 = s_f2PiPut;
+	RbF2Restore("the test's select entry");
+	CHECK(s_f2PiPut == put0 + 1 && !s_f2Snap.before && s_f2Snap.pi.empty());
+	// the pad entry and PLAYERINFO agree again: this side's pad 2 is P1's, as its select has it
+	CHECK(memory_base[RB_F2_PADS] == 2 && memory_base[RB_F2_PADS + 1] == 0x22 && (sint8)memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == -1);
+	int own = -1;
+	for (uint32 s = 0; s < 8; s++)
+		if (pi(s)[2] == 0 && (sint8)pi(s)[9] == 2)
+			own = (int)s;
+	CHECK(own == 0);
+	CHECK(memory_readU32(RB_PLAYERINFO + 0x54) == 0x80000000 && pi(0)[0x26] == 0x22 && (sint32)memory_readU32(RB_PLAYERINFO + 0x50) == 2);
+	CHECK(pi(1)[2] == 1 && (sint8)pi(1)[9] == -1 && memory_readU32(RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + 0x54) == 0x00010000);
+	CHECK(mapGet(0) == 2 && mapGet(1) == -1 && memory_base[mgr + RB_MGR_CFG] == 0x11 && memory_base[mgr + RB_MGR_CFG + 2 * RB_CTL_SIZE - 1] == 0x11 &&
+		memory_readU32(mgr + RB_MGR_WORDS) == 0);
+	std::string lg = logText();
+	CHECK(lg.find("[net] 0161: PLAYERINFO put back (the test's select entry) as the character select had it before the match was merged / copied:") !=
+		std::string::npos);
+	CHECK(lg.find("P1 (4 bytes): kind 0 pad 3 (+0x50 3) number 0 colour 0 controls 0x78 name 0 +0x54 00000000 -> kind 0 pad 2 (+0x50 2) number 0 colour 0 "
+		"controls 0x22 name 0 +0x54 80000000") != std::string::npos);
+	CHECK(lg.find("P2 (") != std::string::npos && lg.find("-> kind 1 pad -1 (+0x50 -1)") != std::string::npos);
+	CHECK(lg.find(fmt::format("the input manager (0x{:08x}): ", mgr)) != std::string::npos);
+	CHECK(lg.find("its slot -> pad table (+0x2F4) P1 3 -> 2, P2 2 -> -1; the controls copies (+0xC, +0x2D4) of P1, P2") != std::string::npos);
+	// put back once: a second entry without a new snapshot does nothing
+	setSlot(0, 0, 3, 0x78, 0);
+	RbF2Restore("again");
+	CHECK(s_f2PiPut == put0 + 1 && (sint8)pi(0)[9] == 3);
+	// the input manager moved since the snapshot: PLAYERINFO put back, the manager left alone and said so
+	setSlot(0, 0, 2, 0x22, 0x80000000);
+	RbF2SnapBefore();
+	setSlot(0, 0, 3, 0x78, 0);
+	memory_writeU32(RB_CTL_MGR, mgr + 0x1000);
+	memset(memory_base + mgr + 0x1000, 0, 0x480);
+	RbF2Restore("the manager moved");
+	CHECK((sint8)pi(0)[9] == 2 && s_f2PiPut == put0 + 2);
+	lg = logText();
+	CHECK(lg.find(fmt::format("the input manager not put back: [0x102f7038] 0x{:08x} now, 0x{:08x} at the snapshot", mgr + 0x1000, mgr)) != std::string::npos);
+	// nothing changed: "every slot as before"
+	memory_writeU32(RB_CTL_MGR, mgr);
+	RbF2SnapBefore();
+	RbF2Restore("unchanged");
+	CHECK(logText().find("as the character select had it before the match was merged / copied: every slot as before; the input manager (") !=
+		std::string::npos);
+	memory_writeU32(RB_CTL_MGR, mgr0);
+	s_f2Snap = RbF2Snap();
+	s_log.close();
+	std::error_code ec;
+	fs::remove(lp, ec);
+}
+
+// 0161 (run 99's match 2: Smashville refused at battle frame 1, the host's PC an hour ahead): the calendar read for the match's load the
+// same on both PCs. The host's wall 2026-12-10 08:59 (a Thursday), the guest's 07:59: Smashville's time of day 1 (day) and 0 (morning)
+// on their own clocks; with 0161 both read the host's (CEMU_SMASH4_NET_CALENDAR=host), or the fixed time (=fixed), and each its own with
+// =real; outside the match's set-up / load / session each PC's own
+static void TestCalendar0161()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const bool mark0 = s_ngMark, armed0 = s_detArmed, sess0 = s_session, vclock0 = s_vclock;
+	const uint32 mode0 = s_calMode;
+	const auto wall0 = s_calWall;
+	const auto gate0 = s_ngGate;
+	s_ngGate = RB_NG_MARK;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0161_cal.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	// the walls: days since 2000-01-01 to 2026-12-10 = 9840
+	const uint64 day = 86400ull * TIMER_HZ, hour = 3600ull * TIMER_HZ, minute = 60ull * TIMER_HZ;
+	static uint64 wall;
+	const uint64 hostWall = 9840 * day + 8 * hour + 59 * minute, guestWall = hostWall - hour;
+	s_calWall = [] { return wall; };
+	CHECK(RbCalText(hostWall) == "2026-12-10 08:59 Thursday" && RbCalText(guestWall) == "2026-12-10 07:59 Thursday");
+	CHECK(RbCalText(VCLOCK_SYS_BASE + VCLOCK_TIME_OFFSET) == "2026-01-01 00:10 Thursday");
+	CHECK(RbCalText(0) == "2000-01-01 00:00 Saturday" && RbCalText(59 * day) == "2000-02-29 00:00 Tuesday");
+	// what 0x033F2694 and Smashville's 0x025CC5FC - 0x025CC6B4 make of a time
+	struct Cal { uint32 hour, minute, weekday, period; };
+	auto smashville = [&](uint64 t) {
+		const uint64 sec = t / TIMER_HZ;
+		Cal c{ (uint32)(sec % 86400 / 3600), (uint32)(sec % 3600 / 60), (uint32)((sec / 86400 + 6) % 7), 0 };
+		const uint32 h = c.hour;
+		uint32 p = h - 4 >= 0x13 ? 6 : h - 4 < 4 ? 0 : h - 8 < 8 ? 1 : h - 16 < 3 ? 2 : 3;
+		if (c.weekday == 6)
+			p = h == 19 ? (c.minute >= 30 ? 4 : p) : h - 20 < 5 ? (h >= 23 ? 7 : 5) : p;
+		c.period = p;
+		return c;
+	};
+	CHECK(smashville(hostWall).period == 1 && smashville(guestWall).period == 0);
+	CHECK(smashville(9842 * day + 19 * hour + 45 * minute).period == 4);   // a Saturday 19:45: K.K. Slider
+	// the calendar's read: 0x033F2694's OSGetTime (LR 0x033F26AC), called by Smashville's load (0x025CC5F8, saved at r1 + 0x3C)
+	PPCInterpreter_t cpu{};
+	cpu.spr.LR = RB_CAL_NOW_RET;
+	cpu.gpr[1] = 0x40030000;
+	memory_writeU32(0x40030000 + RB_CAL_SAVED_LR, 0x025CC5FC);
+	s_testCurCpu = &cpu;
+	auto read = [&](uint64& out) { out = 0; return VirtualTime(0, out); };
+	s_vclock = false;
+	s_detArmed = s_session = false;
+	uint64 v = 0;
+	std::vector<uint8> t;
+	for (const uint32 mode : { (uint32)RB_CAL_HOST, (uint32)RB_CAL_FIXED, (uint32)RB_CAL_REAL })
+	{
+		// the host: its set-up ('T') takes its own time and sends it
+		s_netCfg.kind = Kind::Host;
+		s_calMode = mode;
+		s_ngMark = false;
+		RbNgOnSetup();                                // 0x02176C04: the match's set-up (a new calendar)
+		CHECK(s_ngMark && !s_calHave && !s_calOver);
+		wall = hostWall;
+		CHECK(read(v) && v == VCLOCK_SYS_BASE + VCLOCK_TIME_OFFSET);  // before its 'T': the fixed time
+		t.assign(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+		RbCalHostTake();
+		RbCalPut(t);
+		CHECK(t.size() == RB_F2_T_SIZE && t[RB_F2_SETTINGS_SIZE] == mode);
+		s_detArmed = true;                            // the battle's load
+		uint64 hv = 0, gv = 0;
+		const bool hs = read(hv);
+		// the guest: its own clock an hour behind, the host's 'T'
+		s_netCfg.kind = Kind::Join;
+		s_calMode = RB_CAL_HOST;                      // the host's decides
+		s_detArmed = false;
+		s_ngMark = false;
+		RbNgOnSetup();
+		wall = guestWall;
+		RbCalGuestTake(t);
+		CHECK(s_calHave && s_calUse == mode);
+		s_detArmed = true;
+		const bool gs = read(gv);
+		if (mode == RB_CAL_REAL)
+		{
+			CHECK(!hs && !gs);                        // each PC's own: Cemu's OSGetTime
+			continue;
+		}
+		CHECK(hs && gs && hv == gv);
+		const Cal hc = smashville(hv), gc = smashville(gv);
+		CHECK(hc.hour == gc.hour && hc.minute == gc.minute && hc.weekday == gc.weekday && hc.period == gc.period);
+		if (mode == RB_CAL_HOST)
+			CHECK(hv == hostWall && hc.period == 1 && hc.hour == 8 && hc.weekday == 4);
+		else
+			CHECK(hv == VCLOCK_SYS_BASE + VCLOCK_TIME_OFFSET && hc.period == 6);
+		// in the session too (the logic thread's virtual clock doesn't change the calendar's read); another caller of OSGetTime: its own
+		s_session = true;
+		CHECK(read(v) && v == gv);
+		cpu.spr.LR = 0x033FB74C;
+		CHECK(!read(v));
+		cpu.spr.LR = RB_CAL_NOW_RET;
+		// the session's end: each PC's own again (the results, the menus), until the next set-up
+		s_detArmed = false;
+		s_session = false;                            // (Det_EndSession's)
+		s_calOver = true;
+		CHECK(s_ngMark && !read(v));
+	}
+	// a set-up without the calendar (0x23C bytes): the fixed time
+	s_netCfg.kind = Kind::Join;
+	s_ngMark = false;
+	RbNgOnSetup();
+	RbCalGuestTake(std::vector<uint8>(RB_F2_SETTINGS_SIZE));
+	s_detArmed = true;
+	CHECK(read(v) && v == VCLOCK_SYS_BASE + VCLOCK_TIME_OFFSET);
+	// not a netplay game: each PC's own
+	s_netCfg.kind = Kind::Off;
+	CHECK(!read(v));
+	const std::string lg = logText();
+	CHECK(lg.find("[net] 0161: the calendar for this match (CEMU_SMASH4_NET_CALENDAR=host): the host's local time 2026-12-10 08:59 Thursday: "
+		"Smashville's time of day on both PCs; sent to the guest with the set-up") != std::string::npos);
+	CHECK(lg.find("[net] 0161: the calendar for this match: the host's (CEMU_SMASH4_NET_CALENDAR=host there): the host's local time 2026-12-10 08:59 "
+		"Thursday (this PC's own 2026-12-10 07:59 Thursday)") != std::string::npos);
+	CHECK(lg.find("[net] 0161: the calendar read by 0x025cc5f8 (Smashville's time of day, its load) (the battle's load): 2026-12-10 08:59 Thursday given "
+		"(the host's); this PC's own 2026-12-10 07:59 Thursday") != std::string::npos);
+	CHECK(lg.find("the fixed time: the host's hadn't come") != std::string::npos);
+	CHECK(lg.find("(CEMU_SMASH4_NET_CALENDAR=fixed there, host here: the host's decides): the fixed time 2026-01-01 00:10 Thursday") != std::string::npos);
+	CHECK(lg.find("the host's set-up carried no calendar time: the fixed time 2026-01-01 00:10 Thursday") != std::string::npos);
+	// the setting
+	{
+		const auto kind0 = s_netCfg.kind;
+		setenv("CEMU_SMASH4_NET", "host", 1);
+		setenv("CEMU_SMASH4_NET_CALENDAR", "fixed", 1);
+		RbNetReadSettings();
+		CHECK(s_calMode == RB_CAL_FIXED);
+		setenv("CEMU_SMASH4_NET_CALENDAR", "real", 1);
+		RbNetReadSettings();
+		CHECK(s_calMode == RB_CAL_REAL);
+		unsetenv("CEMU_SMASH4_NET_CALENDAR");
+		RbNetReadSettings();
+		CHECK(s_calMode == RB_CAL_HOST);
+		unsetenv("CEMU_SMASH4_NET");
+		RbNetReadSettings();
+		s_netCfg.kind = kind0;
+	}
+	s_testCurCpu = nullptr;
+	s_ngGate = gate0;
+	s_calWall = wall0;
+	s_calMode = mode0;
+	s_calHave = s_calOver = false;
+	s_calLogged = s_calReads = s_calEarly = 0;
+	s_netCfg = cfg0;
+	s_ngMark = mark0;
+	s_detArmed = armed0;
+	s_session = sess0;
+	s_vclock = vclock0;
+	s_log.close();
+	std::error_code ec;
+	fs::remove(lp, ec);
+}
+
+// 0161: the RNG draws of the battle's load (armed, before the session's first frame) written as one RP line before frame 0's RN line:
+// run 99's Smashville differed in g.rng at frame 0 with no line naming the draws
+static void TestRnPre0161()
+{
+	const std::string cp = ActiveSettings::GetUserDataPath("rbtest_0161_rp.cs").string();
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0161_rp.log").string();
+	if (s_csLog.is_open())
+		s_csLog.close();
+	if (s_log.is_open())
+		s_log.close();
+	s_csLog.open(cp, std::ios::trunc);
+	s_log.open(lp, std::ios::trunc);
+	const bool session0 = s_session, armed0 = s_detArmed;
+	const uint32 logic0 = s_logicThread, idx0 = s_sessionIndex, hooked0 = s_rnHooked;
+	const uint64 frame0 = s_frame;
+	s_rnWord.clear();
+	s_rnWord[0x02AB9AA0] = 0x906B000C;               // stw r3, 0xc(r11)
+	s_rnHooked = 1;
+	memset(memory_base + RNG_BASE, 0, 0x40);
+	PPCInterpreter_t cpu{};
+	cpu.gpr[11] = RNG_BASE;
+	// not armed, no session: not noted
+	s_session = s_detArmed = false;
+	cpu.instructionPointer = 0x02AB9AA0;
+	HLE_RnDraw(&cpu);
+	// armed (the battle seed): the load's draws on any thread, Smashville's 0x025D0C58 and 0x025D1E10
+	s_detArmed = true;
+	RnPreReset();
+	for (const uint32 lr : { 0x025D0C5Cu, 0x025D0C5Cu, 0x025D1E14u })
+	{
+		cpu.spr.LR = lr;
+		cpu.gpr[3] = lr;
+		cpu.instructionPointer = 0x02AB9AA0;
+		HLE_RnDraw(&cpu);
+		CHECK(cpu.instructionPointer == 0x02AB9AA4 && memory_readU32(RNG_BASE + 0xC) == lr);
+	}
+	CHECK(s_rnPre.size() == 3 && s_rnPreAll == 3);
+	// the session's first frame: the RP line, then frame 0's RN line
+	s_detArmed = false;
+	s_session = true;
+	s_logicThread = 0;
+	s_sessionIndex = 9;
+	s_frame = 0;
+	RnFrameStart();
+	cpu.spr.LR = 0x025D0C5C;
+	cpu.instructionPointer = 0x02AB9AA0;
+	HLE_RnDraw(&cpu);
+	RnFrameEnd();
+	s_frame = 1;
+	RnFrameStart();
+	RnFrameEnd();                                     // no RP line again
+	s_csLog.close();
+	s_log.close();
+	std::ifstream fc(cp), fl(lp);
+	const std::string cs((std::istreambuf_iterator<char>(fc)), std::istreambuf_iterator<char>());
+	const std::string lg((std::istreambuf_iterator<char>(fl)), std::istreambuf_iterator<char>());
+	CHECK(cs == "RP 9 3 02ab9aa0:025d0c5c:0 02ab9aa0:025d0c5c:0 02ab9aa0:025d1e14:0\nRN 9 0 02ab9aa0:025d0c5c:0\n");
+	CHECK(lg.find("[det] 0161: 3 RNG draws in the battle's load (from its arming to session 9's first frame): 0x02ab9aa0 x3 (the RP line in the "
+		"checksum log)") != std::string::npos);
+	CHECK(s_rnPre.empty() && s_rnPreAll == 0);
+	fc.close();
+	fl.close();
+	std::error_code ec;
+	fs::remove(cp, ec);
+	fs::remove(lp, ec);
+	s_rnWord.clear();
+	s_rnHooked = hooked0;
+	s_session = session0;
+	s_detArmed = armed0;
+	s_logicThread = logic0;
+	s_sessionIndex = idx0;
+	s_frame = frame0;
+	s_rnRecent.clear();
 }
 
 int main()
@@ -14635,6 +14983,9 @@ int main()
 	TestSuddenDeath0158();                               // 0158
 	TestRules0159();                                     // 0159
 	TestCssWatch0160();                                  // 0160
+	TestPlayerInfo0161();                                // 0161
+	TestCalendar0161();
+	TestRnPre0161();
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

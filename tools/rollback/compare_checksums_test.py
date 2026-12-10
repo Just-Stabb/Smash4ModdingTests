@@ -351,6 +351,24 @@ class GameplayTests(unittest.TestCase):
         rc, out = run_logs(a, b)
         self.assertIn("rng differs: no RN lines in either log", out)
 
+    def test_load_draws_named(self):
+        # 0161: the RP lines (run 99's Smashville: g.rng differed at session frame 0, the stage's time of day each PC's own)
+        gb = list(self.g)
+        gb[0] = (0, "gX", "rng=rX f0=a0 f1=b0 ground=c0")
+        rp_a = "RP 1 3 02ab9aa0:025d0c5c:0 02ab9aa0:025d0c5c:0 02ab9aa0:025d0c5c:0\n"
+        rp_b = "RP 1 3 02ab9aa0:025d0c5c:0 02ab9aa0:025d0c5c:0 02ab9aa0:025d1e14:0\n"
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks), self.g, self.v) + rp_a)
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, self.blocks), gb, self.v) + rp_b)
+        self.assertEqual(cc.parse_log(b)[1].rp, (3, ["02ab9aa0:025d0c5c:0", "02ab9aa0:025d0c5c:0", "02ab9aa0:025d1e14:0"]))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the battle's load (0161's RP lines: site:caller:instance): A 3 draws, B 3; the first that differs is #3: "
+                      "A 02ab9aa0:025d0c5c:0, B 02ab9aa0:025d1e14:0", out)
+        self.assertIn("the draws whose counts differ: 02ab9aa0:025d0c5c:0 A x3 B x2; 02ab9aa0:025d1e14:0 A x0 B x1", out)
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, self.blocks), gb, self.v) + rp_a)
+        rc, out = run_logs(a, b)
+        self.assertIn("the battle's load (0161's RP lines): the same 3 draws on both sides", out)
+
     def test_values_from_an_earlier_frame(self):
         gb = list(self.g)
         gb[3] = (3, "gZ", "rng=rZ f0=a3 f1=b3 ground=c0")
