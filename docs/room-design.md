@@ -909,6 +909,26 @@ Each piece is one patch (or two), tested before the next. Tests:
 - **Risks:** a session's teardown leaving the link in a state the next hello doesn't expect (the room sequence numbers reset per
   match).
 
+### R7: connecting without a VPN and without servers (after the friends beta; with the lobby)
+
+The user's requirements (2026-12-10): no VPN or LAN-type link, no servers of ours, and no IPs that are easy to see or that
+players have to share openly. The IP doesn't have to be fully hidden: as in Smash 4's own online, each PC's network
+connection has the other's address.
+
+- **Invite codes:** the host's Cemu makes a short code holding its addresses (public IPv4 + port, IPv6 if any), scrambled
+  (not plain text) and with a checksum. The guest pastes it and gets back a reply code holding its own addresses for the
+  host to paste. No IP is ever shown in the UI or logs; the logs only say "peer A" and "peer B".
+- **Router port opening:** UPnP-IGD (miniupnpc, BSD), with NAT-PMP / PCP as a fallback. It maps UDP 7000 (GekkoNet)
+  and 7002/7003 (match link), reads the external IPv4 from the router, and removes the mappings when the room closes.
+- **IPv6:** when both sides have a global address, both send to each other at once (the address of each is in the codes),
+  which gets through stateful home firewalls with no server. The same simultaneous send is tried for IPv4 when the router
+  won't map but both NATs keep the port.
+- **Fallback:** when nothing connects (CGNAT on both sides, UPnP off), a plain message says so: swap host, or use Radmin.
+- **Not in scope:** a relay (the only way to hide the IP fully) brings servers back; left out unless asked for.
+- **Check first:** the host must reply to the source address and port the guest's packets come from, not the address in
+  the code (also needed for manual port forwarding).
+- **Estimate:** about a week.
+
 ## 5. What needs the game, and the cheapest probes
 
 | question | probe (cheapest first) |
