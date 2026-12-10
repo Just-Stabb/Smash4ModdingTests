@@ -2417,7 +2417,7 @@ logs were 3 - 4 MB a side).
 
 ## Run 92: the friend kit F2: each player picks his own fighter and name tag
 
-Patches 0148 - 0150 (`cemu/README.md`, "0148", "0149", "0150"; the build: see the end of this section). Run 91's guest found setting
+Patches 0148 - 0151 (`cemu/README.md`, "0148", "0149", "0150", "0151"; the build: see the end of this section). Run 91's guest found setting
 up the same match on his PC too hard. Now **each player picks only his own fighter (and, if he likes, his own name tag) on his own
 controller**; the host's rules and stage are used on both PCs; host in P1, guest in P2. The picks go over a match link open from the
 game's start (UDP 7002 on the host, 7003 on the guest) at each side's character select's confirm, where each game waits for the other.
@@ -2479,6 +2479,40 @@ debugger):
   (T + n x 0x4100 + 0x16 ...) unchanged after the match.
 - P8, D's text not saved: after a netplay match and a normal save, the guest's own name list unchanged, and the host's next local
   character select doesn't show "GUEST" as one of its own names.
+
+### 0151: the Extended Memory pack, the graphic packs and the game's files
+
+The modpack needs its **Extended Memory graphic pack** (MEM2 0x10000000 - 0x80000000): with it the exe's cave (0x04BAF000) grows the
+pools (animation 160 MiB, effect 128, file resources 704) and the heaps sit above 0x50000000, where 0105 - 0150 stopped looking. Every
+run before was without the pack. 0151 reads MEM2's end from Cemu's MMU once and bounds every guest pointer and range with it (the
+classification: `cemu/README.md`, "0151"), learns the rendering area with the pack from NU's graphics heap's allocator, logs the
+snapshot's regions with their addresses (a dropped one a WARNING, rollback off without `data` or `root`), logs the mirror's host RAM and
+the first save's time, and compares MEM2 and the graphic packs that change memory or code in the hellos. The user's dry run found the
+modpack itself is a graphic pack (`Super Smash Bros. for Wii U/Mods/Edit`, content replacement over /vol/content/patch) and
+`Cemu_guest`'s portable `graphicPacks` an older copy: the hashes now wait for the packs (they started before Cemu activated them), and a
+refusal says the game's files as Cemu loads them differ, with each side's file count, packs (names, presets) and each differing
+folder's source (a graphic pack or the update).
+
+**The dry run with the pack** (as above, plus):
+1. On both Cemus (the first folder and `Cemu_guest`, whose `portable\graphicPacks` is its own): delete `Cemu_guest`'s modpack graphic
+   pack folder and copy the first folder's in its place; tick the **Extended Memory** pack and the same packs and presets on both.
+2. The F2 steps as above. Expected: no refusal; the same match on both.
+3. Once on purpose: the Extended Memory pack off on the guest only (Cemu restarted): both refused with "the Extended Memory pack is on
+   for the host's PC, off for the guest's PC (MEM2 1792 MiB with it, 1024 MiB without) ...", at the match link (the F2 hello) already.
+
+**What to look for in the logs (0151):**
+- At boot: `[mem] 0151: MEM2 0x10000000-0x80000000 (1792 MiB) as Cemu mapped it for this title: EXTENDED by a graphic pack's [RAM]
+  mapping`, then `[mem] 0151: the graphic packs active ... that change the game's memory or code: ... [ram]; ...` (no WARNING), `every
+  active graphic pack (N; ...): ...` (the names and presets as Cemu's own "Activate graphic pack:" lines), and `the graphic pack
+  Super Smash Bros. for Wii U/Mods/Edit replaces game files from ...`.
+- `[net] 0151: /vol/content/patch as Cemu loads it: N files, M from the graphic packs' content replacement (... per pack), ... from the
+  update`; the same N and M on both PCs.
+- In the menus: `[rb] 0151: NU's graphics heap (its allocator 0x...): 0x...-0x... (... MiB); the rendering area 0x...` (with the pack
+  the rendering area is this range; without, whether it lies inside 0x36600000 - 0x42220000).
+- At the battle: the region set with `[rb] 0151: MEM2 0x10000000-0x80000000 (1792 MiB, extended by a graphic pack); the exe's
+  Extended Memory flag [0x04baf078] set: the pools are grown ...; regions above 0x50000000: ...` and **no** `DROPPED` / `MISSING`
+  WARNING; `[rb] 0151: the snapshot's mirror: N MiB of host RAM ..., allocated and filled (the first save) in X ms` (the test's model:
+  about 270 MiB without the pack, 778 MiB with it; the first save about 0.16 s and 0.45 s).
 
 **If something fails, the Cemu debugger probes** (docs/room-design.md section 5; one Cemu, a local match, no netplay):
 - The written fighters load: a breakpoint at `0x02176C04`; change D slot 1's fighter (`0x1048BE6B`) to another UI id; continue. The

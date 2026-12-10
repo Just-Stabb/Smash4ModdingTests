@@ -5700,8 +5700,98 @@ Checked here (0149 / 0150):
   Rumble per name isn't applied (the default on both). A replay of a match played with a name tag's controls is refused by the
   descriptor (the records aren't in the recording yet). The custom preset index (SEL +9) is still copied verbatim.
 
+### 0151: the Extended Memory pack (MEM2 to 0x80000000) and the graphic packs in the hellos
+
+The modpack now needs its **Extended Memory graphic pack** (a `[RAM]` mapping: MEM2 0x10000000 - 0x80000000). be400445's cave
+(0x04BAF000: MEM2's free bytes at boot >= 0x50000000 set the flag [0x04BAF078]) then grows the pools: animation 46 -> 160 MiB, effect
+60 -> 128, file resources 444 -> 704, the default heap to about 464 MiB, and the heaps and the arena (MEM2's top) sit above 0x50000000.
+Every run before 0151 was without the pack, and 0105 - 0150 bounded guest pointers and ranges at 0x50000000.
+
+- **MEM2's end read once** (`Mem2Read`, at the probe's install): `mmuRange_MEM2` as Cemu mapped it for the title (CafeSystem's
+  `memory_mapForCurrentTitle` sets its end from the active packs' `[RAM]` mappings before the game loads). A base other than
+  0x10000000, an end within 1 MiB of it or past 0xA0000000 isn't believed (the default kept, a WARNING). Logged at boot:
+  `[mem] 0151: MEM2 0x10000000-0x80000000 (1792 MiB) as Cemu mapped it for this title: EXTENDED by a graphic pack's [RAM] mapping ...`
+  or `...: the default ...`.
+- **Every hardcoded MEM2 end** in 0101 - 0150 (grep for 0x50000000 / 0x4FFFFFFF), classified:
+
+  | where | what it bounds | 0151 |
+  |---|---|---|
+  | `RbPlausiblePtr` (0105, the OS objects' scan) | a list pointer in MEM2 | MEM2's mapped end |
+  | `RbEftRange` (0110, the effect heap from the effect manager) | the heap's range | inside MEM2 as mapped; the 256 MiB size cap kept (the pack's: 128) |
+  | `RbFxHash` (0113, the effect requests' hash) | a request's name pointer | inside MEM2 as mapped |
+  | `RbAnimRange` (0123, the animation heap) | the heap's range | inside MEM2 as mapped; the 512 MiB cap kept (the pack's: 160) |
+  | `RbSndHash` (0124, the sound starts' hash) | the sound handle's bytes | inside MEM2 as mapped |
+  | `RbFgAddrOk` (0133, the fighters' scan) | a fighter's address | inside MEM2 as mapped |
+  | `RbCtlRange` (0149 / 0150, the controls records) | a record's range | inside MEM2 as mapped and accessible |
+  | the 0018 rendering area 0x36600000 - 0x42220000 | the GPU's area (restored around, left out of the snapshot) | fixed without the pack; with it NU's graphics heap's range, learned (below) |
+  | 0105's ref scan (lines removed by 0115 / 0116), 0146's comment, 7325's comment | nothing (gone) | notes only |
+  | the exe's cave's test (`RbExtMemFlagText`, `RbAnimSize`) | the cave's own threshold 0x50000000 | kept: it is the exe's constant |
+  | `CEMU_SMASH4_RB_WATCH`'s debug defaults | mapped addresses read, debug only | kept (note) |
+  | Smash4Net `Mem2Range`'s default | a hello without `mem2` (a recording before 0151) | kept: those were all without the pack |
+
+- **The rendering area with the pack**: the GPU's command buffers live in NU's graphics heap, whose only `NU::ThreadSafeTLSFHeapAllocator`
+  (vtable 0x1020012C, made at 0x036D3DE0 for the graphics Mem2 heap, 0x0372EB34) holds its range at +0x44 / +0x48. 0142's free hook
+  (0x036D3D5C) learns it from its first free (in the menus) and logs `[rb] 0151: NU's graphics heap (its allocator ...): 0x...-0x...`
+  (without the pack it also says whether it lies inside the fixed area). With the pack and before it is learned the area is empty
+  (the render region dropped, loudly).
+- **The snapshot's regions, logged at each battle with their addresses** (0127's region set), plus `[rb] 0151: MEM2 ... (... MiB,
+  extended by a graphic pack); the exe's Extended Memory flag [0x04baf078] set: the pools are grown ...; regions above 0x50000000:
+  eft 0x6c400000-..., anim ...`. A region not mapped, overlapping, or not found (fm, nu, eft, anim, the root heap without its creation
+  seen with MEM2 extended) is a `WARNING: ... DROPPED from the snapshot` line, and `WARNING: the snapshot is MISSING region(s) ...` sums
+  them; without `data` or `root` rollback is off for the session (`0151: rollback OFF for this session`). The "not in the snapshot"
+  line names the rendering area as known and the file resource heap (by design: loaded files; 0122 guards its control block).
+- **The cost, logged at each battle**: `[rb] 0151: the snapshot's mirror: N MiB of host RAM (...), allocated and filled (the first
+  save) in X ms; MEM2 ...`. In the store test's model of the two layouts: 270 MiB of mirror without the pack (first save 162 - 167 ms), 778 MiB with it (root 464 MiB, eft 128, anim 160; first save 424 - 486 ms) on this container; the real numbers come from the battle's line.
+- **The hellos** (the battle's and the F2 match link's): `mem2=0x10000000-0x80000000` and `gpacks=` the active packs that change the
+  game's memory or code (`name [ram]`, `[patches]`, sorted; "(not read)" until Cemu activated them: not compared), and the battle's
+  `~gpacks_all=` every active pack with its presets and flags as Cemu's log's "Activate graphic pack:" lines
+  (`Super Smash Bros. for Wii U/Graphics [Presets: 1920x1080] [patches]; .../Mods/Edit [content]`; information). CafeSystem.cpp calls
+  `Smash4Probe::OnGraphicPacks` right after `GraphicPack2::ActivateForCurrentTitle` (GamePatch_scan, the probe's install, runs before
+  it), so the F2 hello goes out once the packs are known. Refused with plain words, the sides named by their roles (the refused side
+  shows the other's words, so "here" / "there" would read backwards there): "the Extended Memory pack is on for the guest's PC, off for
+  the host's PC (MEM2 1792 MiB with it, 1024 MiB without): both PCs need the same graphic packs, with the modpack's Extended Memory pack
+  on (Cemu: Options, Graphic packs)", "the graphic packs that change the game's memory or code differ (only on the host's PC: ...; only
+  on the guest's PC: ...)" (packs that only change the picture don't matter). A replay names "this PC" and "the recording".
+- **The game's files as Cemu loads them** (the user's dry run: the modpack is a graphic pack, "Super Smash Bros. for Wii U/Mods/Edit",
+  whose content replacement lays its files over /vol/content/patch, and `Cemu_guest`'s portable `graphicPacks` held an older copy:
+  "the mod files differ ... patch_files: here 4138, there 4282"):
+  - the hashes' thread (0147) now starts from `OnGraphicPacks`, once the packs' redirects are in place: started at the probe's install
+    (before the packs) it walked /vol/content/patch while Cemu added them, so its hash could depend on the timing;
+  - each pack's content folder (CafeSystem passes it) is listed, so every file and each part (the folders three deep) is told apart:
+    a graphic pack's content replacement or the update (`~patch_gp_files=`, a part's hash followed by `g` / `m`), logged `[net] 0151:
+    /vol/content/patch as Cemu loads it: N files, M from the graphic packs' content replacement (... per pack), ... from the update`;
+  - the refusal: "the game's files as Cemu loads them differ (the modpack's graphic pack laid over the update's content/patch folder: on
+    the host's PC 4282 files, 4244 from graphic packs, on the guest's PC 4138 files, ...; the graphic packs active on the host's PC: ...;
+    on the guest's PC: ...): both players need an exact copy of the same modpack graphic pack folder (copy the host's to the other PC,
+    deleting the old copy first) and the same graphic packs ticked; the folders that differ: different in data/fighter/mario [here
+    graphic pack, there update]; only here: ... [graphic pack]".
+- The guide: both PCs with the same graphic packs and presets, the Extended Memory pack on; the guest deletes his modpack graphic pack
+  folder and copies the host's in its place (the portable `graphicPacks` when the new Cemu has one); the new messages.
+- The hello's patch list `0101-0151`. The patch touches CafeSystem.cpp (the call) and GraphicPack2.h (`HasRAMMappings`).
+
+Checked here (0151):
+- `rollback_store_test.cpp`: `TestMem0151` (MEM2's end read and not believed; every bound with and without the pack: pointers,
+  the effect / animation heaps above 0x50000000, the effect and sound hashes, the fighters' scan, the controls records; the OS objects'
+  scan; the graphics heap learned, a second allocator and one outside MEM2 logged; the rendering area fixed / learned / empty; the region
+  set over the pack's layout with every region present, a dropped one loud, rollback off without root; the mirror's cost: a save /
+  restore with writes in every heap), `TestGame0151` (the pack on the guest only: refused on both PCs with the same words; both with it
+  and a snapshot region at 0x6C400000 the inputs write, the simulated link's corrections: 128 frames the same, loads 34 / 21, no desync;
+  the recording replayed with the pack the same, without it refused), `TestHello0147`'s 0151 part (a content-replacing pack's files and
+  parts told apart, "g" / "m"; the thread started by `OnGraphicPacks` when Rb_Install deferred it; the packs' texts), the 0147 / 0130
+  refusals in the new words.
+- `net_mapping_test.cpp`: `TestPacks0151` (Mem2Words / GpacksWords with and without roles, a replay's "this PC" / "the recording",
+  the battle's Compare and the match link's MatchHelloCompare), `TestFriend0147` (the files refusal with the dry run's counts and packs,
+  the same words from both sides; the folders' sources over a real link).
+- Both tests pass, also with AddressSanitizer / UBSan; `tools/rollback/*_test.py` pass; `check_gameplay_sites.py`: 0 of 528 sites differ
+  on cross_f v288 and on be400445 (0151 adds no code site); `tools/bat_paren_check.py cemu`: 0 ERROR; 0151 applies on 0101 - 0150.
+
+Not confirmed here (needs the game with the pack): the layout with the pack (the tests use an estimate: root to 0x2E000000, the arena
+at MEM2's top, eft 0x6C400000, anim 0x74400000); that the graphics heap's range is learned in the menus (the `NU's graphics heap` line)
+and that the rendering area with the pack is that heap; the mirror's real size and first save's time with the pack (the battle's
+log line); CafeSystem.cpp's call compiles only in the Actions build (not built here).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0150), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0151), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
