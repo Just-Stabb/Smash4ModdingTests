@@ -1,0 +1,642 @@
+Smash 4 rollback netplay, phase 3 stage 3: the match's rules all the host's, the RNG draws named, the Online select's countdown off
+(0101 - 0159). Run 98's four desyncs (only RNG instance 0 differed, the host one draw ahead at session frame 849 / 931) came from
+SETTINGS +0x6C, the item frequency: the set-up's builder 0x03013858 copies it from each console's own save (0x030138B0 bl 0x02FFB53C:
+r18 = save +0xE4, the Smash rules' item block; 0x03013A98 lbz r12, 0(r18); 0x03013AA0 stb r12, 0x18(r28), r28 = SETTINGS +0x54), and
+0148 copied only the switches (+0x70 - +0x9F): 2 on one PC, 0 on the other. An item spawner tests it (0x02CC4854 lbz r0, 0x6c(r3);
+0x02CC485C beq) before its RNG instance 0 draw (0x02CC486C bl 0x02AB9A60). The swap-hosts run r98e and the clean run r98f (item
+frequency None on both PCs: 7075 frames, no desync) confirmed it.
+- The guest takes every SETTINGS byte from the host's but the seed (+0xA8 - +0xAB; Smash4Net::SettingsTakeHost), logged byte by byte.
+  CEMU_SMASH4_NET_ITEMS=auto (the default: +0x6C 0 on the Online button's path, whose 1on1 select shows no items; the host's Smash
+  rules' on the Smash button's path) / host (shown on both PCs when on) / off: the host sets it before sending the set-up.
+- The descriptor carries "rules=" (the hash of +0x00 - +0xB3, the seed as 0, and the item frequency) and "~rules.rest=": a difference
+  at the first frame refuses the match, named (CEMU_SMASH4_NET_RULES_CHECK=info: shown only).
+- The 247 stores that end an RNG draw (an instance's +0xC; both exes the same words) are HLE hooks noting (site, caller, instance) on
+  the logic thread: "RN session frame site:caller:instance ... ?N" lines in the checksum log, the last 32 frames' in the probe log at a
+  desync, draws on other threads counted and logged (CEMU_SMASH4_RNG_LOG=off: none).
+- The 1on1 / Internet select's pick countdown (li r4, 0xa8c; bl 0x02054410 at 0x02034B48 / 0x02040C14: 45 s, and at 0 0x02051CD0
+  makes the remaining picks) isn't started on the Online path (scene +0x218 / +0x219 0; CEMU_SMASH4_NET_CSS_COUNTDOWN=on: the game's).
+- The hello's patches=0101-0159.
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index b8283e5..4d568ab 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -597,6 +597,48 @@ namespace Smash4Net
+ 			"the same graphic packs ticked";
+ 	}
+ 
++	// 0159
++	std::vector<uint32_t> SettingsTakeHost(uint8_t* mine, const uint8_t* host, uint32_t n)
++	{
++		std::vector<uint32_t> changed;
++		for (uint32_t i = 0; i < n; i++)
++			if (!SettingsPerSide(i) && mine[i] != host[i])
++			{
++				changed.push_back(i);
++				mine[i] = host[i];
++			}
++		return changed;
++	}
++
++	uint64_t SettingsHash(const uint8_t* st, uint32_t from, uint32_t to)
++	{
++		uint64_t h = 0xcbf29ce484222325ull;
++		for (uint32_t i = from; i < to; i++)
++		{
++			h ^= SettingsPerSide(i) ? 0 : st[i];
++			h *= 0x100000001b3ull;
++		}
++		return h;
++	}
++
++	std::string SettingsRulesValue(const uint8_t* st)
++	{
++		return Fmt("%016llx,items=%u", (unsigned long long)SettingsHash(st, 0, SETTINGS_RULES_END), (unsigned)st[SETTINGS_ITEMS]);
++	}
++
++	std::string RulesWords(const std::string& here, const std::string& there)
++	{
++		auto items = [](const std::string& v) {
++			const size_t at = v.find(",items=");
++			return at == std::string::npos ? std::string("?") : v.substr(at + 7);
++		};
++		const std::string a = items(here), b = items(there);
++		if (a == b)
++			return "";
++		auto word = [](const std::string& f) { return f == "0" ? std::string("off (0)") : f == "?" ? f : "on (frequency " + f + ")"; };
++		return "the items are " + word(a) + " here, " + word(b) + " there";
++	}
++
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip)
+ 	{
+ 		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
+@@ -682,6 +724,20 @@ namespace Smash4Net
+ 					plain = "the players' numbers / colours differ (here " + va + ", there " + vb + "): the two games would number and colour the "
+ 						"players differently (their HUD panels, hits and results)";
+ 			}
++			else if (k == "rules")
++			{
++				// 0159: the battle's SETTINGS (the rules, the item frequency and switches, the time and stock) as both games built them; a side
++				// without the key (before 0159): not compared
++				if (ia == a.end() || ib == b.end())
++					continue;
++				if (va != vb)
++				{
++					const std::string iw = RulesWords(va, vb);
++					plain = "the match's rules differ between the two games (" + (iw.empty() ? std::string("the time, stock, switches or other rules") :
++						iw) + "): they would play different matches (an item only one PC spawns); the guest takes the host's rules at the set-up "
++						"(0148 / 0159: CEMU_SMASH4_NET_MATCH=pick, the F3 bats on both PCs) - go back to the character select and start again";
++				}
++			}
+ 			else if (k == "mem2")
+ 			{
+ 				packsFirst = Mem2Words(ia == a.end() ? std::string() : va, ib == b.end() ? std::string() : vb, a.count("role") ? a.at("role") : "",
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index b2c9e23..b75afa5 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -626,4 +626,22 @@ namespace Smash4Net
+ 	// side's words, so "the Extended Memory pack is on for the guest's PC, off for the host's PC" reads right on both PCs)
+ 	std::string Mem2Words(const std::string& here, const std::string& there, const std::string& hereRole = "", const std::string& thereRole = "");
+ 	std::string GpacksWords(const std::string& here, const std::string& there, const std::string& hereRole = "", const std::string& thereRole = "");
++
++	// 0159 (run 98's four desyncs): the battle's SETTINGS (0x10470D30, 0x23C bytes, built by 0x03013858 at the set-up) the same on both
++	// PCs. 0148 wrote only the stage and item switches (+0x70 - +0x9F) on the guest; +0x6C, the item frequency (0x03013A98 / 0x03013AA0:
++	// each console's own save, its Items screen; every item spawner tests it, e.g. 0x02CC4854 before its draw 0x02AB9A60), stayed each
++	// side's: 2 on one PC, 0 on the other, and that PC's spawner drew RNG instance 0 at its roll (session frame 849 in three matches) and
++	// spawned an item the other PC never had. Every byte is a rule here but the seed (+0xA8 - +0xAB: netplay's own, set again at the
++	// battle); these helpers are the probe's and the tests'
++	constexpr uint32_t SETTINGS_SIZE = 0x23C, SETTINGS_SEED = 0xA8, SETTINGS_ITEMS = 0x6C, SETTINGS_RULES_END = 0xB4;
++	inline bool SettingsPerSide(uint32_t off) { return off >= SETTINGS_SEED && off < SETTINGS_SEED + 4; }
++	// the guest's SETTINGS made the host's (the per-side bytes kept): the offsets that changed
++	std::vector<uint32_t> SettingsTakeHost(uint8_t* mine, const uint8_t* host, uint32_t n = SETTINGS_SIZE);
++	// a hash of SETTINGS [from, to) with the per-side bytes as 0 (FNV-1a 64)
++	uint64_t SettingsHash(const uint8_t* st, uint32_t from, uint32_t to);
++	// the descriptor's "rules" value: the hash of +0x00 - +0xB3 (the rules, the items, the switches, the time and stock), then
++	// ",items=N" (+0x6C): "0123456789abcdef,items=0"
++	std::string SettingsRulesValue(const uint8_t* st);
++	// "the item frequency 2 here, 0 there" style words for two "rules" values ("" when the items agree)
++	std::string RulesWords(const std::string& here, const std::string& there);
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 68eb167..002a263 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -2759,6 +2759,211 @@ namespace Smash4Probe
+ 			GLogLayout();
+ 	}
+ 
++	// ---- 0159: the RNG draws named (run 98: four desyncs whose only difference was "rng", the drawer found only by a swap-hosts run) ----
++	// Every store that ends a draw of the 4 RNG instances (0x105759C0, 16 bytes each) in the code: the 247 stw sites that store an
++	// instance's last word (+0xC) through a lis-built address, read in both exes (the same words); two of them are in the functions that
++	// take an instance by pointer (0x02AC25CC: rand % 100; 0x02AC2640: a weighted pick; r4 0 is instance 0: 0x02AC262C / 0x02AC26C4,
++	// stw rS, 0xc(r4)), so whatever r4 names is noted when it is an instance. Each is an HLE opcode that runs the stw and, in a
++	// session, notes (the site, the caller LR, the instance) for the logic thread's frame; the frame's draws go into the checksum log after
++	// its G line ("RN session frame site:lr:instance ..."; "?N": instance N changed with no noted draw: a site this list doesn't have), the
++	// last 32 frames' into the probe log at a desync, and a draw on another thread is logged (the first 8) and counted.
++	// CEMU_SMASH4_RNG_LOG=off: no hooks
++	struct RnSite { uint32 addr, word; };
++	static const RnSite RN_SITES[] = {
++		{ 0x02005980, 0x9004001C }, { 0x0204C52C, 0x900B001C }, { 0x0208C50C, 0x9196001C }, { 0x02094DE8, 0x9169001C }, { 0x02094E6C, 0x9103001C },
++		{ 0x020DC8E8, 0x90FB001C }, { 0x020E87E8, 0x915A001C }, { 0x020EDFB0, 0x9147001C }, { 0x020F36DC, 0x911F001C }, { 0x020F3768, 0x915F001C },
++		{ 0x0212F074, 0x918A001C }, { 0x02150820, 0x90B9001C }, { 0x02174878, 0x908B001C }, { 0x02174E4C, 0x908B001C }, { 0x02175EF4, 0x908B001C },
++		{ 0x02176534, 0x908B001C }, { 0x021771A0, 0x9069001C }, { 0x021D73A0, 0x911D001C }, { 0x02247240, 0x906B001C }, { 0x022499F8, 0x916A001C },
++		{ 0x022D0CB0, 0x900C001C }, { 0x02311C4C, 0x918A001C }, { 0x02313D74, 0x917D000C }, { 0x02313F54, 0x915F000C }, { 0x02316740, 0x912A001C },
++		{ 0x02320B38, 0x9144001C }, { 0x02328710, 0x90C8001C }, { 0x0232D53C, 0x9136001C }, { 0x02336DB8, 0x92FC001C }, { 0x023377B8, 0x9097001C },
++		{ 0x02338B50, 0x935B001C }, { 0x02339654, 0x92FC001C }, { 0x0233A444, 0x9184001C }, { 0x0233C0A4, 0x92D4001C }, { 0x0233C440, 0x9197001C },
++		{ 0x0233E3B4, 0x917D001C }, { 0x0233E47C, 0x909D001C }, { 0x0233EE1C, 0x909F001C }, { 0x0233FF94, 0x9127001C }, { 0x0234061C, 0x9188001C },
++		{ 0x02349A6C, 0x90EC001C }, { 0x02349B60, 0x9274001C }, { 0x0234A568, 0x90BE001C }, { 0x0234ACD8, 0x909D001C }, { 0x0234BDE0, 0x90B4001C },
++		{ 0x0235278C, 0x90EC001C }, { 0x02352E8C, 0x90E3001C }, { 0x023535D4, 0x916C001C }, { 0x02354194, 0x93AB001C }, { 0x0235BB80, 0x9126001C },
++		{ 0x02362434, 0x916A001C }, { 0x02362C94, 0x9145001C }, { 0x02363460, 0x90BB001C }, { 0x023634B4, 0x909B001C }, { 0x02363BF0, 0x9089001C },
++		{ 0x02364104, 0x917E001C }, { 0x02364468, 0x90C9001C }, { 0x02365630, 0x90A9001C }, { 0x0236B6C8, 0x90CC001C }, { 0x0236BE90, 0x9187001C },
++		{ 0x0236D364, 0x9104001C }, { 0x0236D81C, 0x937C001C }, { 0x0236E02C, 0x9005001C }, { 0x0236F0EC, 0x912A001C }, { 0x0236F1F8, 0x90A9001C },
++		{ 0x0236F4A4, 0x900A001C }, { 0x0236FD20, 0x90C8001C }, { 0x02370F0C, 0x918B001C }, { 0x02373D00, 0x9145001C }, { 0x02377E9C, 0x908B001C },
++		{ 0x0237A574, 0x9168001C }, { 0x0237AD20, 0x90FB001C }, { 0x02388CEC, 0x90EC001C }, { 0x02388F5C, 0x90CB001C }, { 0x02388FF4, 0x90CB001C },
++		{ 0x02397998, 0x9019001C }, { 0x023A1084, 0x90CC001C }, { 0x024380F4, 0x9011002C }, { 0x0248A7F4, 0x9186002C }, { 0x024F6C20, 0x90EB001C },
++		{ 0x024F6C90, 0x912B001C }, { 0x024F6D10, 0x900C001C }, { 0x02511FA0, 0x90C3000C }, { 0x02512034, 0x9183000C }, { 0x0253A074, 0x9064000C },
++		{ 0x02556EFC, 0x90E3001C }, { 0x02557854, 0x910C001C }, { 0x025A4504, 0x914B000C }, { 0x025A4958, 0x9005000C }, { 0x025A5D44, 0x90FE000C },
++		{ 0x025A7BFC, 0x9005000C }, { 0x025CCD90, 0x9149002C }, { 0x025D13C0, 0x9064000C }, { 0x0265ABB4, 0x915C001C }, { 0x02672ECC, 0x901F001C },
++		{ 0x02673F10, 0x915F001C }, { 0x026EC368, 0x90BF001C }, { 0x026ED7F0, 0x914B001C }, { 0x026F7D0C, 0x914C000C }, { 0x026F7D8C, 0x90EC000C },
++		{ 0x026FB4CC, 0x90FD000C }, { 0x026FBED4, 0x90C4000C }, { 0x026FBF50, 0x9164000C }, { 0x026FC2FC, 0x90C9000C }, { 0x026FC37C, 0x9149000C },
++		{ 0x026FD6D8, 0x90C9000C }, { 0x026FD758, 0x9149000C }, { 0x026FF634, 0x90A6000C }, { 0x0270F274, 0x9147000C }, { 0x0270F5E8, 0x9009000C },
++		{ 0x0270F78C, 0x90EC000C }, { 0x027120CC, 0x911F000C }, { 0x027187DC, 0x917D000C }, { 0x0272468C, 0x9005000C }, { 0x02724794, 0x9005000C },
++		{ 0x02728EDC, 0x90DE000C }, { 0x02730AEC, 0x9168000C }, { 0x02731344, 0x917C000C }, { 0x02732780, 0x911E000C }, { 0x027327B4, 0x911E000C },
++		{ 0x027341C0, 0x9005000C }, { 0x02734214, 0x9005000C }, { 0x02737860, 0x9006000C }, { 0x0273BCC4, 0x9119000C }, { 0x0273D010, 0x915F000C },
++		{ 0x0273D038, 0x915F000C }, { 0x0273D818, 0x901F000C }, { 0x02741444, 0x917E000C }, { 0x02745760, 0x917C000C }, { 0x0276A3E8, 0x9009000C },
++		{ 0x027D3E44, 0x90EC000C }, { 0x027F23E4, 0x90CC000C }, { 0x027F2600, 0x9066000C }, { 0x027F3858, 0x90DF000C }, { 0x028094EC, 0x9104000C },
++		{ 0x02809A2C, 0x910B000C }, { 0x0280D3D4, 0x9148000C }, { 0x0280FE2C, 0x9148000C }, { 0x02810004, 0x9157000C }, { 0x02814C34, 0x9168000C },
++		{ 0x02814D6C, 0x917C000C }, { 0x0281CD68, 0x9064001C }, { 0x028211B8, 0x917F000C }, { 0x02825FF0, 0x9123001C }, { 0x0283222C, 0x9125000C },
++		{ 0x028497B8, 0x9167000C }, { 0x0284B2F4, 0x901B000C }, { 0x0284CA0C, 0x90EA000C }, { 0x02856DE4, 0x9183000C }, { 0x0285BD38, 0x90DE000C },
++		{ 0x02868C3C, 0x918B001C }, { 0x0287C91C, 0x90EC001C }, { 0x028C0718, 0x918A001C }, { 0x028E2460, 0x916A001C }, { 0x0290DE68, 0x93AC001C },
++		{ 0x02911B50, 0x9009001C }, { 0x02929264, 0x9124001C }, { 0x029390A0, 0x9007001C }, { 0x02939258, 0x9146001C }, { 0x0297126C, 0x90E8001C },
++		{ 0x02974364, 0x90EC001C }, { 0x029958CC, 0x913D001C }, { 0x02995998, 0x913D001C }, { 0x02996448, 0x90EB001C }, { 0x029BA180, 0x918B001C },
++		{ 0x02A9DB14, 0x9007002C }, { 0x02A9DD04, 0x9007002C }, { 0x02A9DE08, 0x9388002C }, { 0x02AA6BA8, 0x90E9002C }, { 0x02AB9AA0, 0x906B000C },
++		{ 0x02ABFDCC, 0x9109001C }, { 0x02ABFE64, 0x9009001C }, { 0x02AC262C, 0x90E4000C }, { 0x02AC26C4, 0x9124000C }, { 0x02AD2FF0, 0x9009000C },
++		{ 0x02AD3D98, 0x90C7000C }, { 0x02B0F3D8, 0x90E5000C }, { 0x02B18A10, 0x9148001C }, { 0x02B1CD98, 0x9008000C }, { 0x02B47520, 0x93AA000C },
++		{ 0x02B4766C, 0x90AB000C }, { 0x02BE477C, 0x912C001C }, { 0x02C17E50, 0x9165000C }, { 0x02C2AE3C, 0x9164001C }, { 0x02C4C214, 0x919D000C },
++		{ 0x02C6679C, 0x915C001C }, { 0x02CDBB0C, 0x900C002C }, { 0x02D87E4C, 0x906B000C }, { 0x02DAF29C, 0x9007000C }, { 0x02DB0290, 0x90C4000C },
++		{ 0x02DB0740, 0x900C000C }, { 0x02DB0804, 0x90CC000C }, { 0x02DE3030, 0x911E000C }, { 0x02DEA764, 0x90C5000C }, { 0x02DEC180, 0x901B000C },
++		{ 0x02DF2044, 0x915D000C }, { 0x02DF2414, 0x9149000C }, { 0x02EDED68, 0x9009000C }, { 0x02EEB3BC, 0x9006000C }, { 0x02EF7494, 0x90E9000C },
++		{ 0x02F0A4F8, 0x90E5000C }, { 0x02F25338, 0x910A000C }, { 0x02F2870C, 0x900B000C }, { 0x02F499D8, 0x92BA000C }, { 0x02F49A88, 0x92DA000C },
++		{ 0x02F49CA8, 0x915F000C }, { 0x02F84C24, 0x90E5000C }, { 0x02FA0BE8, 0x9186000C }, { 0x02FA5F10, 0x9188001C }, { 0x02FA5FEC, 0x9188001C },
++		{ 0x02FABBE0, 0x9014000C }, { 0x02FB8E84, 0x90E4000C }, { 0x02FBBE24, 0x9123001C }, { 0x02FD1040, 0x912C000C }, { 0x02FD10C8, 0x912C000C },
++		{ 0x02FF6594, 0x90E9000C }, { 0x0300F9B4, 0x9169000C }, { 0x0300FA0C, 0x9169000C }, { 0x03015148, 0x906B001C }, { 0x030176DC, 0x9173001C },
++		{ 0x03019F70, 0x914B001C }, { 0x030B0F44, 0x9123000C }, { 0x030B11F8, 0x9103000C }, { 0x030ED9A4, 0x919B000C }, { 0x03119290, 0x90EA003C },
++		{ 0x03119D08, 0x9107003C }, { 0x0311B01C, 0x910C003C }, { 0x03121240, 0x90EC003C }, { 0x03147DE4, 0x906C000C }, { 0x03148218, 0x917F000C },
++		{ 0x03164860, 0x900C002C }, { 0x03195914, 0x9004001C }, { 0x03195FBC, 0x90DE001C }, { 0x031B010C, 0x90E5000C }, { 0x031CE41C, 0x90E6000C },
++		{ 0x031CEF70, 0x9017000C }, { 0x031DE234, 0x901C000C }, { 0x031DE2E4, 0x917C000C }, { 0x031E9ED8, 0x939F000C }, { 0x031EC0DC, 0x9007000C },
++		{ 0x031F4F04, 0x9184000C }, { 0x03374430, 0x9009002C }, { 0x03374438, 0x9009001C }, { 0x03374440, 0x9009000C }, { 0x03374454, 0x9009003C },
++		{ 0x03552EF4, 0x9003000C }, { 0x0358B104, 0x9003000C },
++	};
++	struct RnDraw { uint32 site, lr; uint8 inst; };
++	static bool s_rnOn = true, s_rnInstalled = false;
++	static uint32 s_rnHooked = 0;
++	static std::unordered_map<uint32, uint32> s_rnWord;    // site -> its stw
++	static std::mutex s_rnMutex;
++	static std::vector<RnDraw> s_rnDraws;                  // the logic thread's in this frame
++	static uint64 s_rnOther = 0, s_rnLines = 0, s_rnUnexplained = 0;
++	static uint32 s_rnOtherLogged = 0;
++	static std::map<uint32, uint64> s_rnOtherSites;        // the session's draws on other threads, by site
++	static uint8 s_rnPrev[64][0x40];                       // each frame's RNG bytes at its checksum, by frame % 64
++	static uint64 s_rnPrevTag[64] = {};                    // (session << 32 | frame) + 1 of the bytes held
++	static std::deque<std::string> s_rnRecent;             // the last 32 RN lines
++
++	static void HLE_RnDraw(PPCInterpreter_t* hCPU)
++	{
++		const uint32 ip = hCPU->instructionPointer;
++		auto it = s_rnWord.find(ip);
++		if (it == s_rnWord.end())
++		{
++			cemuLog_log(LogType::Force, "Smash 4 probe: unknown RNG draw site 0x{:08x}", ip);
++			cemu_assert(false);
++			return;
++		}
++		const uint32 w = it->second;
++		const uint32 ea = hCPU->gpr[(w >> 16) & 31] + (uint32)(sint32)(sint16)(w & 0xFFFF);
++		const uint32 lr = hCPU->spr.LR;
++		RunDisplaced(hCPU, ip, w);
++		if (!s_session || ea < RNG_BASE || ea >= RNG_BASE + 0x40)
++			return;
++		const uint8 inst = (uint8)((ea - RNG_BASE) / 16);
++		const uint32 self = CurThreadDet();
++		std::unique_lock _l(s_rnMutex);
++		if (self == s_logicThread)
++		{
++			if (s_rnDraws.size() < 256)
++				s_rnDraws.push_back({ ip, lr, inst });
++			return;
++		}
++		s_rnOther++;
++		s_rnOtherSites[ip]++;
++		if (s_rnOtherLogged++ < 8)
++		{
++			_l.unlock();
++			auto names = ActiveThreadNames();
++			Log("[det] 0159: RNG instance {} drawn on another thread than the logic thread's: site 0x{:08x}, caller 0x{:08x}, thread {}, session {} "
++				"frame {} (its result isn't in the frame's draws; a draw there is a desync risk)", inst, ip, lr, ThreadLabel(names, self),
++				s_sessionIndex, s_frame);
++		}
++	}
++
++	static void RnFrameStart()
++	{
++		std::unique_lock _l(s_rnMutex);
++		s_rnDraws.clear();
++	}
++
++	// at the frame's checksum (after its G line): the RN line
++	static void RnFrameEnd()
++	{
++		if (!s_rnHooked)
++			return;
++		uint8 cur[0x40];
++		memcpy(cur, memory_base + RNG_BASE, 0x40);
++		std::vector<RnDraw> d;
++		{
++			std::unique_lock _l(s_rnMutex);
++			d = s_rnDraws;
++		}
++		const uint64 tag = (((uint64)s_sessionIndex << 32) | s_frame) + 1;
++		const uint32 slot = (uint32)(s_frame % 64), pslot = (uint32)((s_frame + 63) % 64);
++		std::string unexpl;
++		if (s_frame > 0 && s_rnPrevTag[pslot] == tag - 1)
++			for (uint8 i = 0; i < 4; i++)
++				if (memcmp(cur + 16 * i, s_rnPrev[pslot] + 16 * i, 16) != 0 &&
++					std::none_of(d.begin(), d.end(), [i](const RnDraw& x) { return x.inst == i; }))
++					unexpl += fmt::format(" ?{}", i);
++		memcpy(s_rnPrev[slot], cur, 0x40);
++		s_rnPrevTag[slot] = tag;
++		if (d.empty() && unexpl.empty())
++			return;
++		std::string line = fmt::format("RN {} {}", s_sessionIndex, s_frame);
++		for (const RnDraw& x : d)
++			line += fmt::format(" {:08x}:{:08x}:{}", x.site, x.lr, x.inst);
++		line += unexpl;
++		s_rnLines++;
++		if (s_csLog.is_open())
++			s_csLog << line << "\n";
++		s_rnRecent.push_back(line);
++		while (s_rnRecent.size() > 32)
++			s_rnRecent.pop_front();
++		if (!unexpl.empty() && s_rnUnexplained++ < 8)
++			Log("[det] 0159: RNG instance(s){} changed in session {} frame {} with no draw at a known site (a store this build doesn't hook: "
++				"the RN line has the frame's other draws)", unexpl, s_sessionIndex, s_frame);
++	}
++
++	static void RnLogRecent(const char* why)
++	{
++		std::string t;
++		for (const std::string& l : s_rnRecent)
++			t += "\n  " + l;
++		std::string other;
++		{
++			std::unique_lock _l(s_rnMutex);
++			for (auto& [site, n] : s_rnOtherSites)
++				other += fmt::format("{}0x{:08x} x{}", other.empty() ? "" : ", ", site, n);
++		}
++		Log("[net] 0159: the RNG draws of the last frames before {} (RN session frame site:caller:instance; ?N: changed with no known draw), "
++			"{} on other threads ({}):{}", why, s_rnOther, other.empty() ? std::string("none") : other, t.empty() ? std::string(" none noted") : t);
++	}
++
++	static void RnInstall()
++	{
++		if (s_rnInstalled)
++			return;
++		s_rnOn = true;
++		if (const char* v = Setting("CEMU_SMASH4_RNG_LOG"); v && *v && (IEq(v, "off") || IEq(v, "0")))
++			s_rnOn = false;
++		if (!s_rnOn)
++		{
++			Log("[det] 0159: the RNG draws aren't noted (CEMU_SMASH4_RNG_LOG=off)");
++			return;
++		}
++		s_rnInstalled = true;
++		const uint32 hle = (1 << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rnDraw");
++		uint32 differ = 0, firstBad = 0, firstWord = 0;
++		for (const RnSite& r : RN_SITES)
++		{
++			const uint32 w = memory_readU32(r.addr);
++			if (w != r.word || !CanDisplace(w))
++			{
++				if (differ++ == 0)
++					firstBad = r.addr, firstWord = w;
++				continue;
++			}
++			s_rnWord[r.addr] = w;
++			memory_writeU32(r.addr, hle);
++			s_rnHooked++;
++		}
++		Log("[det] 0159: the RNG draws noted: {} of {} draw sites hooked{} (the RN lines in the checksum log; CEMU_SMASH4_RNG_LOG=off: none)",
++			s_rnHooked, std::size(RN_SITES), differ ? fmt::format(", {} not (their word differs: the first 0x{:08x} is 0x{:08x})", differ, firstBad,
++			firstWord) : std::string());
++	}
++
+ 	// the state after frame s_frame (called before the next scene step)
+ 	static void CsFrame()
+ 	{
+@@ -2843,6 +3048,7 @@ namespace Smash4Probe
+ 				}
+ 			}
+ 		}
++		RnFrameEnd();                                 // 0159: the frame's RNG draws (after its G line)
+ 		const sint64 dt = NowNs() - t0;
+ 		s_stCsCount++;
+ 		s_stCsNs += dt;
+@@ -17600,7 +17806,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0158";
++	static std::string s_netHelloPatches = "0101-0159";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -18557,6 +18763,26 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// the match at the first simulation frame: the state at save point F0 (the G checksum and its fields), the fighters' kinds
++	// 0159 (run 98's desyncs, docs/rollback-phase3.md "Run 98's result"): the guest takes every SETTINGS byte from the host's but the seed
++	// (Smash4Net::SettingsTakeHost), not only 0148's switches: SETTINGS +0x6C, the item frequency (0x03013858 copies it from this console's
++	// save, 0x03013A98 lbz r12, 0(r18) / 0x03013AA0 stb r12, 0x18(r28), r18 = 0x02FFB53C(save) = save +0xE4: the Smash rules' Items
++	// block) was 2 on one PC and 0 on the other; the side with items on drew RNG instance 0 for its item roll (0x02CC4854's test, then
++	// 0x02AB9A60) and spawned an item (run 98's clean match: the item frequency None in the Smash rules on both PCs). The Online path
++	// (0157) sets the match up as the Smash button's (the Smash mode: +0x6C from each PC's own Smash rules), while its select (the 1on1
++	// scene) shows no item setting. CEMU_SMASH4_NET_ITEMS: auto (the default: off for a match set up through the Online button, as its
++	// select shows; the host's Smash rules' items through the Smash button, whose rules are the Smash menu's) / host (the host's Smash
++	// rules' items on both PCs, shown on screen at the set-up when on) / off (+0x6C 0). The host sets it before the set-up is sent. The
++	// descriptor's "rules" (the hash of +0x00 - +0xB3 at the first frame, the seed out) is compared: a match whose rules still differ is
++	// refused (CEMU_SMASH4_NET_RULES_CHECK=info: shown, not refused)
++	enum { RB_ITEMS_OFF = 0, RB_ITEMS_HOST = 1, RB_ITEMS_AUTO = 2 };
++	static int s_rulesItems = RB_ITEMS_AUTO;
++	static bool s_rulesCheck = true;
++	static const char* RbItemsText(int m)
++	{
++		return m == RB_ITEMS_OFF ? "off (CEMU_SMASH4_NET_ITEMS=off)" : m == RB_ITEMS_HOST ? "the host's Smash rules (CEMU_SMASH4_NET_ITEMS=host)" :
++			"off on the Online button's path, as its select shows; the host's Smash rules on the Smash button's (CEMU_SMASH4_NET_ITEMS=auto, the default)";
++	}
++
+ 	static std::string RbNetDescriptor()
+ 	{
+ 		std::vector<std::string> v;
+@@ -18591,6 +18817,11 @@ namespace Smash4Probe
+ 		d += "controls=" + RbNetControlsText(true, &mgr) + "\n";
+ 		d += "~controlsmgr=" + mgr + "\n";
+ 		d += "players=" + RbNetPlayersText(true) + "\n";   // 0152
++		// 0159: the battle's SETTINGS (the seed out): compared (CEMU_SMASH4_NET_RULES_CHECK=info: information), and the rest past +0xB3
++		constexpr uint32 SETTINGS_AT = 0x10470D30;   // (0148's RB_F2_SETTINGS, below)
++		d += std::string(s_rulesCheck ? "rules=" : "~rules=") + Smash4Net::SettingsRulesValue(memory_base + SETTINGS_AT) + "\n";
++		d += fmt::format("~rules.rest={:016x}\n", Smash4Net::SettingsHash(memory_base + SETTINGS_AT, Smash4Net::SETTINGS_RULES_END,
++			Smash4Net::SETTINGS_SIZE));
+ 		return d;
+ 	}
+ 
+@@ -18938,6 +19169,7 @@ namespace Smash4Probe
+ 						s_csLog << "# (the frame's values aren't in the history)\n";
+ 					s_csLog.flush();
+ 				}
++				RnLogRecent("the desync");                // 0159
+ 				CsDump("GekkoNet desync (the state now, at the boundary that found it)");
+ 				RbNetResult(fmt::format("DESYNC at battle frame {} (checksum {:08x} here, {:08x} {})", F, local, remote, rep ? "recorded" : "there"), true);
+ 				return;
+@@ -19757,6 +19989,7 @@ namespace Smash4Probe
+ 	static uint32 s_f2StageSeq = 0;                   // the host: the set-up its last stage went with; the guest: the last set-up taken to a battle
+ 	static bool s_f2Copied = false;                   // the guest: this flow's set-up written (the stage step follows it)
+ 	static std::vector<uint8> s_f2HostSettings;       // the guest: the host's SETTINGS of the set-up copied
++	static uint32 s_rulesTaken = 0;                   // the guest: set-ups whose SETTINGS were made the host's (bytes changed in the last)
+ 	static uint32 s_f2WaitMs = 120000;                // CEMU_SMASH4_NET_MATCH_WAIT (seconds): the guest's hold at most
+ 	static uint16 s_f2Port = 0;
+ 	constexpr uint32 RB_F2_D = 0x1048BDCC, RB_F2_MODE = 0x10488240, RB_F2_SETTINGS = 0x10470D30, RB_F2_SETTINGS_SIZE = 0x23C;
+@@ -21656,6 +21889,49 @@ namespace Smash4Probe
+ 			fmt::format("; the placeholder in P{}", s_f2PanelSlot + 1) : std::string("; no placeholder"));
+ 	}
+ 
++	// ---- 0159: the Online path's select without its countdown ----
++	// The 1on1 select (and the Internet one) starts a pick countdown in its enter (0x02034B30 / 0x02040BFC, vtable 0x10005400 / 0x10007E4C:
++	// "li r4, 0xa8c; bl 0x02054410"): 0x02054410(scene, frames) sets scene +0x218 1 (running), +0x219 0, +0x210 / +0x214 the frames (2700:
++	// 45 s, "Left: N") as floats and shows its widget (+0x35C); the scene's update (0x02053314) counts +0x214 down one a frame, and at 0
++	// (0x02051CD0: +0x218 set, +0x3A8 0, +0x214 == 0.0) the remaining picks are made for the players (0x02051738 / 0x02051B00, by the
++	// entrants 0x102F72C4 +8 holds) and +0x218 cleared. A netplay player waiting for the other PC's pick shouldn't be picked for: on the
++	// Online path the call is left out (CEMU_SMASH4_NET_CSS_COUNTDOWN=off, the default; on: the game's) and +0x218 / +0x219 written 0 (not
++	// running, not ended: 0x02051CD0 never fires; the widget stays hidden as the scene's build left it, 0x020500A0)
++	constexpr uint32 RB_OL_CD_1ON1 = 0x02034B48, RB_OL_CD_INTERNET = 0x02040C14, RB_OL_CD_START = 0x02054410;
++	static bool s_olCdOn = false;                     // CEMU_SMASH4_NET_CSS_COUNTDOWN=on: the game's countdown
++	static uint32 s_olCdSkips = 0, s_olCdHooked = 0;
++	static const RbF2Word s_olCdWords[] = {
++		{ 0x02034B44, 0x38800A8C, "li r4, 0xa8c: the 1on1 select's countdown, 2700 frames" },
++		{ 0x02034B48, 0x4801F8C9, "bl 0x2054410: its start (HOOK)" },
++		{ 0x02040C0C, 0x38800A8C, "li r4, 0xa8c: the Internet select's countdown" },
++		{ 0x02040C14, 0x480137FD, "bl 0x2054410: its start (HOOK)" },
++		{ 0x0205444C, 0x981F0218, "stb r0, 0x218(r31): 0x02054410's running byte" },
++		{ 0x02053314, 0x88FF0218, "lbz r7, 0x218(r31): the update's count down" },
++		{ 0x02051CD0, 0x881E0218, "lbz r0, 0x218(r30): the picks made at 0" },
++	};
++	static void HLE_OlCountdown(PPCInterpreter_t* hCPU)
++	{
++		const uint32 site = hCPU->instructionPointer, sc = hCPU->gpr[3];
++		if (s_olCdOn || !s_olOn || !s_olFrom || !memory_isAddressRangeAccessible(sc + 0x210, 0x10))
++		{
++			hCPU->spr.LR = site + 4;                  // the displaced bl 0x02054410
++			hCPU->instructionPointer = RB_OL_CD_START;
++			return;
++		}
++		hCPU->instructionPointer = site + 4;
++		memory_writeU8(sc + 0x218, 0);
++		memory_writeU8(sc + 0x219, 0);
++		const float f = (float)(sint32)hCPU->gpr[4];
++		uint32 fw;
++		memcpy(&fw, &f, 4);
++		memory_writeU32(sc + 0x210, fw);
++		memory_writeU32(sc + 0x214, fw);
++		if (s_olCdSkips++ < 8)
++			Log("[net] 0159: the select's countdown ({} frames, 0x{:08x}{}) not started on the Online path: no \"Left\" time, no picks made for the "
++				"players (CEMU_SMASH4_NET_CSS_COUNTDOWN=on: the game's)", hCPU->gpr[4], site, site == RB_OL_CD_1ON1 ? ": CharacterSelect1on1Scene" :
++				": CharacterSelectInternetScene");
++	}
++
+ 	// at the probe's install, after 0153's: ENTRY=online with 0153's mark and the words as read
+ 	static void RbOlInstall()
+ 	{
+@@ -21703,6 +21979,17 @@ namespace Smash4Probe
+ 			s_olBarHooked = HookExact(RB_OL_BAR, 0x7C0802A6, "olBar", "the select's start (0157, logs)");
+ 		else
+ 			Log("[net] 0157: the select's start not logged (this exe's code isn't the one read: {})", bbad);
++		// 0159: the countdown
++		s_olCdHooked = 0;
++		std::string cbad;
++		if (RbNgWordsOk(s_olCdWords, std::size(s_olCdWords), cbad))
++		{
++			s_olCdHooked += HookExact(RB_OL_CD_1ON1, 0x4801F8C9, "olCountdown", "the 1on1 select's countdown (0159)") ? 1 : 0;
++			s_olCdHooked += HookExact(RB_OL_CD_INTERNET, 0x480137FD, "olCountdown", "the Internet select's countdown (0159)") ? 1 : 0;
++		}
++		Log("[net] 0159: the Online path's select countdown: {}", s_olCdOn ? std::string("the game's (CEMU_SMASH4_NET_CSS_COUNTDOWN=on)") :
++			s_olCdHooked == 2 ? std::string("not started (0x02034B48 / 0x02040C14; CEMU_SMASH4_NET_CSS_COUNTDOWN=on: the game's)") :
++			fmt::format("the game's: NOT hooked ({})", cbad.empty() ? std::string("a hook wasn't placed") : cbad));
+ 		Log("[net] 0157: CEMU_SMASH4_NET_ENTRY=online: the main menu's Online button starts the netplay flow: the key 3 at 0x0218ABDC (the Smash "
+ 			"sequence, menu mode 1, as the Smash button's), its select {} (0x02176FC0, CEMU_SMASH4_NET_CSS), its back the main menu (0x02C87D30), "
+ 			"the flag cleared there and at the menu's init (0x02189EEC); {} code words checked. Only matches set up on that path are netplay "
+@@ -22015,6 +22302,9 @@ namespace Smash4Probe
+ 			names.empty() ? std::string("already 0, none") : "set to 0, none: " + names);
+ 	}
+ 
++	// 0159: the netplay match's items off (CEMU_SMASH4_NET_ITEMS=off; auto on the Online button's path)
++	static bool RbItemsOff() { return s_rulesItems == RB_ITEMS_OFF || (s_rulesItems == RB_ITEMS_AUTO && s_olFrom); }
++
+ 	// 0x02176C60's step: SETTINGS built, PLAYERINFO not yet
+ 	static void RbF2RulesStep()
+ 	{
+@@ -22040,6 +22330,25 @@ namespace Smash4Probe
+ 				Log("[net] 0150: no names or controls exchanged for this match ({}): the default controls for both players on both PCs", !s_f2Merged ?
+ 					"the picks weren't merged" : !s_f2GuestNOk ? "the guest's pick had no name-tag block" : !s_f2CtlHooked ? "this side has no controls "
+ 					"hook" : "the guest has no controls hook (its hello)");
++			// 0159: the item frequency (SETTINGS +0x6C) off on the Online button's path (its select shows none) unless
++			// CEMU_SMASH4_NET_ITEMS=host, everywhere with =off; else the host's Smash rules' (shown on screen when on)
++			{
++				uint8& items = memory_base[RB_F2_SETTINGS + Smash4Net::SETTINGS_ITEMS];
++				const bool off = RbItemsOff();
++				if (off && items != 0)
++				{
++					Log("[net] 0159: the items off for the netplay match ({}): SETTINGS +0x6C {} -> 0 (this PC's Smash rules' item frequency); the "
++						"guest takes it with the set-up", RbItemsText(s_rulesItems), items);
++					items = 0;
++				}
++				else
++				{
++					Log("[net] 0159: the item frequency (SETTINGS +0x6C, this PC's Smash rules) {} for the netplay match ({}; {}); the guest takes it "
++						"with the set-up", items, RbItemsText(s_rulesItems), items ? "items ON: shown on both PCs" : "items off");
++					if (items)
++						RbF2Notify(fmt::format("items are ON in this match (the host's Smash rules: item frequency {})", items), 10000);
++				}
++			}
+ 			std::vector<uint8> m(RB_F2_M_SIZE), t(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+ 			memcpy(m.data(), memory_base + RB_F2_D, 0x400);
+ 			m[0x400] = memory_base[RB_F2_D + 0x404];
+@@ -22087,21 +22396,32 @@ namespace Smash4Probe
+ 		if (s_netCfg.kind != Smash4Net::Kind::Join || !s_f2Copied || s_f2HostSettings.size() != RB_F2_SETTINGS_SIZE)
+ 			return;
+ 		uint8* st = memory_base + RB_F2_SETTINGS;
+-		std::string sw;
+-		if (memcmp(st + 0x70, s_f2HostSettings.data() + 0x70, 0x30) != 0)
+-			sw = fmt::format(" (were {})", RbF2Hex(st + 0x70, 0x30));
+-		memcpy(st + 0x70, s_f2HostSettings.data() + 0x70, 0x30);
+-		std::string diff;
++		// 0159: every byte the host's but the seed (0148 wrote the switches +0x70 - +0x9F only, and logged the rest)
++		std::string diff, sw;
++		uint32 nsw = 0;
++		const std::vector<uint8> before(st, st + RB_F2_SETTINGS_SIZE);
++		const std::vector<uint32> changed = Smash4Net::SettingsTakeHost(st, s_f2HostSettings.data(), RB_F2_SETTINGS_SIZE);
+ 		uint32 nd = 0;
+-		for (uint32 i = 0; i < RB_F2_SETTINGS_SIZE; i++)
+-			if (st[i] != s_f2HostSettings[i] && !(i >= 0xA8 && i < 0xAC))
++		for (uint32 i : changed)
++		{
++			if (i >= 0x70 && i < 0xA0)
+ 			{
+-				if (nd++ < 16)
+-					diff += fmt::format("{}+0x{:x} here {:02x} there {:02x}", diff.empty() ? "" : ", ", i, st[i], s_f2HostSettings[i]);
++				nsw++;
++				continue;
+ 			}
+-		Log("[net] 0148: SETTINGS (0x{:08x}): the stage and item switches (+0x70 - +0x9F) written from the host's{}; {}", RB_F2_SETTINGS, sw,
+-			nd ? fmt::format("{} other bytes differ from the host's (the seed +0xA8 aside): {}", nd, diff) :
+-			std::string("every other byte the same as the host's (the seed +0xA8 aside)"));
++			if (nd++ < 24)
++				diff += fmt::format("{}+0x{:x} {:02x} -> {:02x}{}", diff.empty() ? "" : ", ", i, before[i], st[i], i == Smash4Net::SETTINGS_ITEMS ?
++					" (the item frequency)" : "");
++		}
++		if (nsw)
++			sw = fmt::format(" (were {})", RbF2Hex(before.data() + 0x70, 0x30));
++		s_rulesTaken++;
++		if (st[Smash4Net::SETTINGS_ITEMS])
++			RbF2Notify(fmt::format("items are ON in this match (the host's Smash rules: item frequency {})", st[Smash4Net::SETTINGS_ITEMS]), 10000);
++		Log("[net] 0148: SETTINGS (0x{:08x}): the stage and item switches (+0x70 - +0x9F) written from the host's{}; 0159: {}; the rules hash now "
++			"{} (the host's {})", RB_F2_SETTINGS, nsw ? sw : std::string(" (the same already)"), nd ? fmt::format("{} other bytes made the host's "
++			"(the seed +0xA8 kept): {}", nd, diff) : std::string("every other byte the same as the host's already (the seed +0xA8 kept)"),
++			Smash4Net::SettingsRulesValue(st), Smash4Net::SettingsRulesValue(s_f2HostSettings.data()));
+ 	}
+ 
+ 	// 0154: 0x03014E04, "bl 0x03014584" in 0x03014D3C's second loop (r3 = PLAYERINFO + slot x 0x3A0): the fighter's preload entry set
+@@ -22718,6 +23038,9 @@ namespace Smash4Probe
+ 			"0149: each side picks its own player; this side takes the guest's pick at its confirm and sends the match (its rules and stage, P1 its own, "
+ 			"P2 the guest's)" : "0149: each side picks its own player; this side sends its pick at its confirm and takes the host's match") : host ?
+ 			"this side sets the match up and sends it" : "this side takes the host's match at its character select's confirm", s_f2WaitMs / 1000);
++		Log("[net] 0159: the match's rules: the guest takes every SETTINGS byte from the host's at the set-up but the seed (+0xA8; 0148 took the "
++			"switches only: run 98's item desyncs); items: {}; the rules at the first frame {}", RbItemsText(s_rulesItems),
++			s_rulesCheck ? "compared (a difference refused)" : "shown only (CEMU_SMASH4_NET_RULES_CHECK=info)");
+ 		if (s_f2Mode == RB_F2_PICK)
+ 			Log("[net] 0150: names and controls: {}", s_f2CtlHooked ? fmt::format("hooked at 0x{:08x} ({} code words checked): each player's name tag "
+ 				"and controls go with its pick, the host sends both with the match, both PCs install them for P1 and P2", RB_F2_CTL_HOOK,
+@@ -23304,6 +23627,26 @@ namespace Smash4Probe
+ 				else if (!IEq(sm, "host"))
+ 					Log("[net] CEMU_SMASH4_NET_STAGE={}: not each or host; host", sm);
+ 			}
++			// 0159: CEMU_SMASH4_NET_ITEMS=auto (the default: off on the Online button's path, the host's on the Smash button's) / host / off;
++			// CEMU_SMASH4_NET_RULES_CHECK=on (the default: the descriptor's "rules" compared, a difference refused) / info (shown only)
++			s_rulesItems = RB_ITEMS_AUTO;
++			if (const char* it = Setting("CEMU_SMASH4_NET_ITEMS"); it && *it)
++			{
++				if (IEq(it, "off") || IEq(it, "0"))
++					s_rulesItems = RB_ITEMS_OFF;
++				else if (IEq(it, "host"))
++					s_rulesItems = RB_ITEMS_HOST;
++				else if (!IEq(it, "auto"))
++					Log("[net] CEMU_SMASH4_NET_ITEMS={}: not auto, host or off; auto", it);
++			}
++			s_rulesCheck = true;
++			if (const char* rc = Setting("CEMU_SMASH4_NET_RULES_CHECK"); rc && *rc)
++			{
++				if (IEq(rc, "info"))
++					s_rulesCheck = false;
++				else if (!IEq(rc, "on") && !IEq(rc, "1"))
++					Log("[net] CEMU_SMASH4_NET_RULES_CHECK={}: not on or info; on", rc);
++			}
+ 			// 0155: CEMU_SMASH4_NET_OTHER_PANEL=cpu (the F2 bats: the other player's place a CPU panel showing its latest pick) / plain (the
+ 			// default fighter always) / off (the default: none, two humans join as before); CEMU_SMASH4_NET_VIRTUAL_PAD=auto (the default:
+ 			// Cemu's Controller 2 made with no device when the stand-in's channel has none) / off
+@@ -23328,6 +23671,15 @@ namespace Smash4Probe
+ 				else if (!IEq(cs, "1on1"))
+ 					Log("[net] CEMU_SMASH4_NET_CSS={}: not 1on1, internet or normal; 1on1", cs);
+ 			}
++			// 0159: CEMU_SMASH4_NET_CSS_COUNTDOWN=off (the default: the Online path's select runs no pick countdown) / on (the game's 45 s)
++			s_olCdOn = false;
++			if (const char* cd = Setting("CEMU_SMASH4_NET_CSS_COUNTDOWN"); cd && *cd)
++			{
++				if (IEq(cd, "on") || IEq(cd, "1"))
++					s_olCdOn = true;
++				else if (!IEq(cd, "off") && !IEq(cd, "0"))
++					Log("[net] CEMU_SMASH4_NET_CSS_COUNTDOWN={}: not off or on; off", cd);
++			}
+ 			// 0158: CEMU_SMASH4_NET_SUDDEN_DEATH=session (the default: a netplay session of its own after a netplay match's tie) / off (each PC
+ 			// plays it alone, as before); CEMU_SMASH4_NET_SD_FROM: that session's RB_FROM (0 - 600, 60)
+ 			s_sdMode = RB_SD_SESSION;
+@@ -25374,6 +25726,7 @@ namespace Smash4Probe
+ 		s_logicThread = self;
+ 		s_padIndex = 0;
+ 		s_vreadsInFrame = 0;
++		RnFrameStart();                               // 0159
+ 		s_stepsSincePass = 1;                         // the scene step this session starts in
+ 		s_spinLogged = s_otherThreadLogged = false;
+ 		HoldReset();
+@@ -25484,6 +25837,7 @@ namespace Smash4Probe
+ 		s_frame++;
+ 		s_padIndex = 0;
+ 		s_vreadsInFrame = 0;
++		RnFrameStart();                               // 0159
+ 		s_worldThisFrame = false;
+ 		if (s_tapeMode == 1 && s_frame % 60 == 0)
+ 			TapeFlush();
+@@ -25884,6 +26238,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "olMenu", HLE_OlMenu);
+ 		osLib_addFunction("smash4probe", "olBar", HLE_OlBar);
+ 		osLib_addFunction("smash4probe", "sdEnter", HLE_SdEnter);     // 0158
++		osLib_addFunction("smash4probe", "rnDraw", HLE_RnDraw);       // 0159
++		osLib_addFunction("smash4probe", "olCountdown", HLE_OlCountdown);   // 0159
+ 	}
+ 
+ 	static void InstallDeterminism()
+@@ -26054,6 +26410,7 @@ namespace Smash4Probe
+ 		Log("[det] gameplay checksum (0004): {}{}{}", s_gOn && s_csEvery ? "on, a G line with each checksum" : "off",
+ 			s_gOn && s_csEvery ? (s_gValuesEvery ? fmt::format(", V lines every {} frames", s_gValuesEvery) : std::string(", V lines only at a mismatch")) : std::string(""),
+ 			s_dumpGameplayOnly ? "; dumps: the gameplay objects only" : "");
++		RnInstall();                                  // 0159: the RNG draws noted
+ 		Rb_Install();                                 // 0007
+ 	}
+ 

@@ -128,6 +128,13 @@ the main menu), then presses Online; the match uses those rules. (This is the fi
 ones you set.) The logs zip is **`F3H_logs.zip`** /
 **`F3J_logs.zip`**.
 
+**Rules and items (0159).** The match always plays the **host's** rules on both PCs, byte for byte (the guest's own Smash rules don't
+matter). **Items are off** in matches started from Online (the 1on1 select shows no items), whatever either PC's Smash rules say. To
+play with items, both bats get `set CEMU_SMASH4_NET_ITEMS=host`: the host's Smash rules' items (frequency and switches) are then in
+play on both PCs, and both show "items are ON in this match" when it starts. (Run 98's desyncs were exactly this: one PC's Smash rules
+had items at Medium, the other's None.) The 1on1 select has **no countdown** any more ("Left: N" ran out and picked for you): take your
+time (`CEMU_SMASH4_NET_CSS_COUNTDOWN=on` brings it back).
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |
@@ -159,6 +166,8 @@ ones you set.) The logs zip is **`F3H_logs.zip`** /
 | `A Smash-mode battle is played locally (netplay matches start from the Online button)` | F3: a match started from the Smash button: your own, local |
 | `the Online button can't be used for netplay with this game (see the log): use the Smash button` | F3: this game's exe isn't the one the build knows; Smash is the netplay one, as with F2 |
 | `refused: ... CEMU_SMASH4_NET_ENTRY: here online, there smash` (or the other way round) | one PC runs the F3 bats, the other the F2 bats: the same bats on both |
+| `items are ON in this match (the host's Smash rules: item frequency N)` | `CEMU_SMASH4_NET_ITEMS=host` (or the F2 bats, from the Smash button): items as the host's Smash rules set them, on both PCs |
+| `refused: ... the match's rules differ between the two games (...)` | the two PCs built different rules (an older build on one side?): the same kit on both, start again; send the logs |
 | `DESYNC at battle frame ...` | the two games went apart: the logs show where |
 | `the GPU stopped` | the graphics froze; the build ended the match instead of hanging |
 

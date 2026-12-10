@@ -2914,6 +2914,72 @@ plays it alone, as before), or `CEMU_SMASH4_NET_SD_FROM=0` / a larger value. The
 14bd303f3b4d1ac4ef90332e2a60bafd7624d210a852c749947ca72a770aad01 (sent as `cemu-smash4-0158-friend-kit-F3.zip`, with the F2 and F3 bats);
 `patches-applied.txt` up to `0158-smash4-net-sudden-death.patch`.
 
+
+## Run 98's result (2026-12-10): the items, then a clean match
+
+Two PCs (the user and the tester, an hour apart in time zones), the F3 bats on the 0158 kit. Seven runs:
+- **r98a - r98d: four desyncs**, always the first `rng` difference and nothing else at that frame: RNG instance 0 only, the host one draw
+  ahead; at session frame 931 (r98a) and **849** (r98b DK vs Fox on Jungle Hijinxs, r98c with a Ganondorf host, r98d with the same
+  graphics preset on both PCs, ruling the graphics out). The same frame in three different matches pointed at something drawn on a
+  fixed schedule from the fixed battle seed.
+- **r98e: the hosts swapped.** The user's PC, now the guest, diverged at 1011 and **an item spawned only on the user's PC**. 0148's log
+  had already listed the SETTINGS bytes it didn't copy: `+0x6C here 02 there 00`.
+- **The cause** (read in both exes, the same words; `cemu/README.md` "0159"): SETTINGS +0x6C is the **item frequency**. The set-up's
+  builder 0x03013858 copies it from each console's own save (0x030138B0 `bl 0x02FFB53C` -> save +0xE4, the Smash rules' item block;
+  0x03013A98 `lbz r12, 0(r18)`; 0x03013AA0 `stb r12, 0x18(r28)`), on the Online path too (0157 runs the Smash button's set-up).
+  0148 copied only the switches +0x70 - +0x9F. An item spawner tests +0x6C (0x02CC4854 `lbz r0, 0x6c(r3)`, 0x02CC485C `beq`) and then
+  draws instance 0 (0x02CC486C `bl 0x02AB9A60`): the PC with items on (the user's, Medium = 2) rolled for an item the other didn't.
+  Confirmed: the user set Item frequency to None in the Smash rules (the tester's already was), then:
+- **r98f: clean.** DK (the host) vs Little Mac on Jungle Hijinxs, about 64 ms round trip, 2569 rollbacks, about 59.6 fps: "ended at
+  battle frame 7075 with no desync"; 0148: "every other byte the same". (A `rng` difference at frame 7590 in the checksum logs is after
+  the session's end: not a desync.) **This is run 98's result: the first clean two-PC match on the Online path.**
+- **r98g: no desync** ("ended at battle frame 11611" on both), but after the results **the host's controller did nothing** in the
+  character select it went back to (the guest's worked). Not explained by the logs (nothing in the probe touches this side's pad
+  outside the battle session; 0147's results fallback reads only the other side's pad and wasn't on; the host's own record went to
+  fighter 255 a second after the entry): 0160 logs the select's pads and the put-back's bytes for run 99.
+- Confirmed vs inferred: the +0x6C path, the spawner's test and draw, and the per-console save read are read from the code; that this
+  spawner (and not another +0x6C reader) made r98's extra draw is inferred from the frame, the instance and r98e / r98f. The time zones
+  differed in every run: Smashville's load keeps the local hour (0x025CC3C4 via 0x033F2694's calendar read) in its state, but no run
+  used Smashville and no desync needs it, so it is left alone (run 99 checks it).
+
+The fix, **0159**: the guest takes every SETTINGS byte from the host's but the seed; the items **off on the Online path** by default
+(its select shows none; `CEMU_SMASH4_NET_ITEMS=host` plays the host's Smash rules' items, shown on both screens); the rules hashed into
+the first frame's descriptor and a difference refused; the RNG draws named (RN lines; at a desync the last 32 frames' draws in the probe
+log); the 1on1 select's 45 s countdown not started on the Online path (at 0 the game picks for everyone). **0160**: the select's pads
+watched after each entry.
+
+## Run 99: rules, items, the countdown, Smashville, the select after the results
+
+Patches 0159 and 0160 (`cemu/README.md`). The F3 bats are unchanged (every new setting's default is the one wanted). Two PCs as run 98
+(different time zones are fine, wanted even).
+1. Both: `F3_host.bat` / `F3_join.bat`. Leave the Smash rules' Item frequency as it is (Medium on one PC is fine now).
+2. Online on both. **The countdown:** the 1on1 select shows no "Left: N" and nothing happens after 45 s (wait a minute on the select
+   before picking; tell me if a countdown shows or the game picks for you).
+3. Pick, stage, match on **Jungle Hijinxs** (as r98): expected no items (`CEMU_SMASH4_NET_ITEMS=auto`) and no desync.
+4. Results (A for your own), back to the select: **move your cursor, both PCs, for 10 s** (the host especially). Tell me whether it moves.
+5. A second match on **Smashville** (the clock-dependent stage), to its end.
+6. Optional, items: both bats with `set CEMU_SMASH4_NET_ITEMS=host` added: the host's Smash rules' items in play on both PCs (the
+   notice "Netplay: items are ON in this match" at the set-up); a match with items, expected no desync.
+
+**What to look for in the logs:**
+- At boot: `[net] 0159: the match's rules: the guest takes every SETTINGS byte from the host's ... items: off on the Online button's
+  path ...`, `[det] 0159: the RNG draws noted: 247 of 247 draw sites hooked ...`, `[net] 0159: the Online path's select countdown: not
+  started (0x02034B48 / 0x02040C14 ...)`.
+- At the select: `[net] 0159: the select's countdown (2700 frames, 0x02034b48: CharacterSelect1on1Scene) not started on the Online
+  path ...`; `[net] 0160: the character select (entry N of this run), T GamePad ticks in: pads read kpad0 R reads (..., changed C ...)
+  ...` every 2 s for 15 s (at the select after the results, kpad0's "changed" on the host is the answer to r98g: 0 = the input isn't
+  reaching the game).
+- At the set-up: the host `[net] 0159: the items off for the netplay match (...): SETTINGS +0x6C 2 -> 0` (or `the item frequency ...
+  0`); the guest `[net] 0148: SETTINGS (0x10470d30): ...; 0159: N other bytes made the host's (the seed +0xA8 kept): ...; the rules
+  hash now X (the host's X)`.
+- Back at the select: `[net] 0152: the character select's own state put back ...` then `[net] 0160: the bytes put back: ...`.
+- In the checksum logs: `RN session frame site:caller:instance ...` lines; at a desync, `[net] 0159: the RNG draws of the last frames
+  before the desync ...` in the probe log and `tools/rollback/compare_checksums.py` names the one-sided draws.
+- A refusal `the match's rules differ between the two games (...)`: tell me (0159 should make that impossible).
+
+**If it misbehaves:** the countdown back -> `CEMU_SMASH4_NET_CSS_COUNTDOWN=on`; the watch's lines in the way -> `CEMU_SMASH4_NET_CSS_WATCH=off`;
+the RNG hooks suspected -> `CEMU_SMASH4_RNG_LOG=off`; a rules refusal you want to play through -> `CEMU_SMASH4_NET_RULES_CHECK=info`.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

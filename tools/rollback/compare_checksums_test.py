@@ -323,6 +323,34 @@ class GameplayTests(unittest.TestCase):
         self.assertNotIn("f1 A:", out)
         self.assertIn("IDENTICAL: every frame both logs have matches", out)   # the memory side agrees here
 
+    def test_rng_draws_named(self):
+        # 0159: the RN lines at the first rng difference (run 98: an item roll on one side only); 0105's hunt H lines read, not 0006's
+        gb = list(self.g)
+        gb[2] = (2, "gX", "rng=rX f0=a2 f1=b2 ground=c0")
+        gb[3] = (3, "gY", "rng=rY f0=a3 f1=b3 ground=c0")
+        rn_a = "RN 1 1 02ab9aa0:02cc4870:0\nRN 1 2 02ab9aa0:02a00000:1\n"
+        rn_b = ("H 1 1 clock 0x0e006664 273098888 0 left-out\nH 1 1 plus1 0x0e006664 273098889 1 outside\n"
+                "RN 1 1 02ab9aa0:02cc4870:0\nRN 1 2 02ab9aa0:02a00000:1 02ab9aa0:02cc4870:0 ?2\n")
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks), self.g, self.v) + rn_a)
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, self.blocks), gb, self.v) + rn_b)
+        sb = cc.parse_log(b)[1]
+        self.assertEqual(sb.hunt, [(1, "clock", "0x0e006664 273098888 0 left-out"), (1, "plus1", "0x0e006664 273098889 1 outside")])
+        self.assertEqual(sb.remakes, [])
+        self.assertEqual(sb.rn[2], ["02ab9aa0:02a00000:1", "02ab9aa0:02cc4870:0", "?2"])
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("fields that differ there: rng", out)
+        self.assertIn("rng differs: the RNG draws (0159's RN lines: site:caller:instance; ?N an instance changed with no known draw) up to "
+                      "frame 2:", out)
+        self.assertIn("1 both: 02ab9aa0:02cc4870:0", out)
+        self.assertIn("2 A: 02ab9aa0:02a00000:1", out)
+        self.assertIn("B: 02ab9aa0:02a00000:1 *02ab9aa0:02cc4870:0 *?2", out)
+        # no RN lines (an older build): said so
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks), self.g, self.v))
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, self.blocks), gb, self.v))
+        rc, out = run_logs(a, b)
+        self.assertIn("rng differs: no RN lines in either log", out)
+
     def test_values_from_an_earlier_frame(self):
         gb = list(self.g)
         gb[3] = (3, "gZ", "rng=rZ f0=a3 f1=b3 ground=c0")

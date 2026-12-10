@@ -55,6 +55,8 @@ class Session:
         self.holds = []            # 0005's L lines: (frame, panel, slot, first_poll, real_ready, released, waited_ms)
         self.match_end = None      # 0006's E ... match_end line: (frame, the rest of the line)
         self.remakes = []          # 0006's H lines: (frame, player, state4_at, anchor, release)
+        self.hunt = []             # 0105's hunt H lines ("H session frame clock|plus1 ..."): (frame, what, the rest)
+        self.rn = {}               # 0159's RN lines: frame -> [site:caller:instance, ..., ?N] (the last line of the frame: re-runs retake it)
 
 
 def parse_log(path):
@@ -116,6 +118,13 @@ def parse_log(path):
                 elif kind == "L":
                     s = sess(int(parts[1]))
                     s.holds.append((int(parts[2]), parts[3], int(parts[4]), int(parts[5]), int(parts[6]), int(parts[7]), float(parts[8])))
+                elif kind == "H" and len(parts) > 3 and not parts[3].lstrip("-").isdigit():
+                    # 0105's clock hunt ("H 1 125 clock 0x0e006664 273098888 0 left-out"): not 0006's re-make line
+                    s = sess(int(parts[1]))
+                    s.hunt.append((int(parts[2]), parts[3], " ".join(parts[4:])))
+                elif kind == "RN":
+                    s = sess(int(parts[1]))
+                    s.rn[int(parts[2])] = parts[3:]
                 elif kind == "H":
                     s = sess(int(parts[1]))
                     s.remakes.append(tuple(int(x) for x in parts[2:7]))
@@ -310,7 +319,33 @@ def compare_gameplay(sa, sb, out):
             print("      %s B: %s" % (" " * len(n), vb.get(n, "(none)")), file=out)
     else:
         print("    (no V lines in both logs at or before frame %d)" % first, file=out)
+    report_rng_draws(sa, sb, first, names, out)
     return True
+
+
+def report_rng_draws(sa, sb, first, names, out):
+    """0159's RN lines around the first G difference when "rng" is among the fields that differ: each side's draws (site:caller:instance)
+    in the frames up to it, those only one side has marked"""
+    if "rng" not in names:
+        return
+    if not sa.rn and not sb.rn:
+        print("    rng differs: no RN lines in either log (before 0159, or CEMU_SMASH4_RNG_LOG=off): the draws aren't named", file=out)
+        return
+    frames = sorted(f for f in set(sa.rn) | set(sb.rn) if first - 8 <= f <= first)
+    print("    rng differs: the RNG draws (0159's RN lines: site:caller:instance; ?N an instance changed with no known draw) up to frame %d:"
+          % first, file=out)
+    if not frames:
+        print("      none noted in frames %d-%d on either side" % (first - 8, first), file=out)
+    for f in frames:
+        da, db = sa.rn.get(f, []), sb.rn.get(f, [])
+        if da == db:
+            print("      %d both: %s" % (f, " ".join(da)), file=out)
+            continue
+        print("      %d A: %s" % (f, " ".join("*" + d if d not in db else d for d in da) or "(none)"), file=out)
+        print("      %s B: %s" % (" " * len(str(f)), " ".join("*" + d if d not in da else d for d in db) or "(none)"), file=out)
+    if any(sa.rn.get(f, []) != sb.rn.get(f, []) for f in frames):
+        print("      (* a draw only that side made: its site names the code; tools/rollback/check_gameplay_sites.py lists the 0159 sites)",
+              file=out)
 
 
 def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False, to_end=False):

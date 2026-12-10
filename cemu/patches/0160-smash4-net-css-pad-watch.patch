@@ -1,0 +1,211 @@
+Smash 4 rollback netplay, phase 3 stage 3: the character select's pads watched after each entry (0101 - 0160). Run 98's last match
+(no desync): after the results the host's controller did nothing in the select it went back to; the guest's worked. Nothing in the
+probe touches this side's pad reads outside the battle session (the det session records them once the netplay game is over; 0147's
+fallback reads only the other side's pad as unplugged, and wasn't on; the virtual Controller 2 is on kpad1), and the logs held nothing
+about the select's reads, so 0160 adds what would show the cause (read only):
+- For about 15 s after every entry of the netplay path's select, a line every 2 s when something changed: each pad Cemu read (the reads,
+  the last return, the reads that changed the buffer, "no controller" returns), the game's KPAD connect table (0x10575700 + ch x 0x24,
+  +1), each joined slot's D record (type, fighter, pad, +0x50), its pad entry (MODE +0xB58) and PLAYERINFO +9 / +0x54, the det session,
+  the netplay game's end, 0147's fallback (CEMU_SMASH4_NET_CSS_WATCH=off: none).
+- 0152's put-back lists each byte it wrote back and each the game changed since.
+- The hello's patches=0101-0160.
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 002a263..6fa1ad7 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -130,6 +130,7 @@ namespace Smash4Probe
+ 	static void RbNetLateRead();                                                    // 0143
+ 	static void RbNetVirtualPad(PPCInterpreter_t* hCPU, uint32 kind, uint32 index, uint32 addr, uint32 len, uint32 errAddr, bool rerun);
+ 	static bool RbRresUnplugRead(PPCInterpreter_t* hCPU, uint32 kind, uint32 addr);  // 0147
++	static void RbCeOnRead(PPCInterpreter_t* hCPU, uint32 kind);                       // 0160
+ 	static void RbRresBattleStart();                                                // 0147
+ 
+ 	// one lock for every Log (0011: 0009's was a static inside the template, so one per argument list, not one in all)
+@@ -1739,6 +1740,7 @@ namespace Smash4Probe
+ 
+ 	static void Det_OnPadResult(PPCInterpreter_t* hCPU, uint32 kind)
+ 	{
++		RbCeOnRead(hCPU, kind);                       // 0160: the reads as Cemu made them (the select's watch)
+ 		if (!s_session)
+ 		{
+ 			if (RbRresUnplugRead(hCPU, kind, kind == 0 ? hCPU->gpr[31] + 0x10 : kind == 1 ? hCPU->gpr[30] : 0))
+@@ -17806,7 +17808,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0159";
++	static std::string s_netHelloPatches = "0101-0160";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -20762,10 +20764,29 @@ namespace Smash4Probe
+ 					(sint8)cur[0x470 + 0x1B + s * RB_F2_PAD_STRIDE], (sint8)s_f2Snap.b[0x470 + 0x1B + s * RB_F2_PAD_STRIDE],
+ 					cur[0x470 + 0x1B + s * RB_F2_PAD_STRIDE + 1], s_f2Snap.b[0x470 + 0x1B + s * RB_F2_PAD_STRIDE + 1]);
+ 		}
++		// 0160: each byte put back (D +off / MODE +off / the pad entries Pn +off: written -> before) and each the game changed since (its now)
++		std::string each, keptText;
++		uint32 ne = 0, nk = 0;
++		auto where = [](uint32 i) {
++			return i < 0x400 ? fmt::format("P{}+{:02x}", i / 0x80 + 1, i % 0x80) : i < 0x470 ? fmt::format("D+{:03x}", i) : i < 0x470 + 0x1B ?
++				fmt::format("MODE+{:02x}", i - 0x470) : fmt::format("pad P{}+{:x}", (i - 0x470 - 0x1B) / RB_F2_PAD_STRIDE + 1, (i - 0x470 - 0x1B) % RB_F2_PAD_STRIDE);
++		};
++		for (uint32 i = 0; i < RB_F2_SNAP_SIZE; i++)
++		{
++			if (s_f2Snap.w[i] == s_f2Snap.b[i])
++				continue;
++			if (which[i] && ne++ < 48)
++				each += fmt::format("{}{} {:02x}->{:02x}", each.empty() ? "" : " ", where(i), cur[i], s_f2Snap.b[i]);
++			else if (!which[i] && nk++ < 24)
++				keptText += fmt::format("{}{} {:02x} (written {:02x}, before {:02x})", keptText.empty() ? "" : " ", where(i), cur[i], s_f2Snap.w[i],
++					s_f2Snap.b[i]);
++		}
+ 		RbF2SnapWriteBack(s_f2Snap.b, which);
+ 		Log("[net] 0152: the character select's own state put back ({}): {} bytes as the select left them before the match was merged / copied{}{}{}{}",
+ 			why, n, slots.empty() ? std::string() : "; the records " + slots, pads.empty() ? std::string() : "; the pad entries " + pads,
+ 			kept ? fmt::format("; {} bytes the game changed since left as they are", kept) : std::string(), n ? std::string() : " (nothing to put back)");
++		Log("[net] 0160: the bytes put back: {}{}", each.empty() ? std::string("none") : each, keptText.empty() ? std::string() :
++			"; the game's since: " + keptText);
+ 		s_f2Snap = RbF2Snap();
+ 	}
+ 
+@@ -21625,8 +21646,123 @@ namespace Smash4Probe
+ 	}
+ 	static void RbF2PanelWatch();                     // 0156 (below)
+ 	// the game thread, at each GamePad read (OnPadRead): every 15th, this side's player sent while in the character select, the other's taken
++	// ---- 0160: the character select's pads watched (run 98's last match: after the results the host's controller did nothing in the select
++	// it went back to; the guest's did; the logs held nothing about the select's reads) ----
++	// For RB_CE_TICKS lobby ticks (15 GamePad reads each, about 15 s) after every entry of the netplay path's select, a line every
++	// RB_CE_EVERY ticks (about 2 s) when something in it changed: each pad Cemu read since the last line (the reads, the last return, how
++	// many reads changed the buffer from the read before: input moving; "no controller" returns), the game's KPAD connect table (0x10575700
++	// + ch x 0x24: +1 connected, 0x033712E0's), each joined slot's D record (type, pad, +0x50) and pad entry (MODE +0xB58: pad, byte 1), and
++	// PLAYERINFO +9 / +0x54 (0147's results bit); the session's state (det / netplay over / 0147's unplug fallback). CEMU_SMASH4_NET_CSS_WATCH=off:
++	// none. Read only: nothing written
++	constexpr uint32 RB_CE_TICKS = 60, RB_CE_EVERY = 8, RB_CE_LINES = 64;
++	constexpr uint32 RB_KPAD_CONN = 0x10575700, RB_KPAD_CONN_STRIDE = 0x24;
++	struct RbCePad
++	{
++		uint64 reads = 0, changed = 0, noCtl = 0;
++		sint32 ret = 0;
++		uint64 lastHash = 0;
++		bool any = false;
++	};
++	static bool s_ceOn = true;                        // CEMU_SMASH4_NET_CSS_WATCH
++	static uint32 s_ceEntries = 0, s_ceTicks = 0, s_ceLines = 0, s_ceTickN = 0;
++	static RbCePad s_cePad[2][4];                     // [VPAD / KPAD][channel] since the last line
++	static std::string s_ceLastState;
++	static void RbCeOnRead(PPCInterpreter_t* hCPU, uint32 kind)
++	{
++		if (!s_ceTicks || kind > 1)
++			return;
++		const RbPadCall& c = s_padCall[kind];
++		const uint32 addr = kind == 0 ? hCPU->gpr[31] + 0x10 : hCPU->gpr[30];
++		if (!c.valid || c.buf != addr || c.channel >= 4 || !memory_isAddressRangeAccessible(addr, kind == 0 ? VPAD_STATUS_SIZE : KPAD_STATUS_SIZE))
++			return;
++		std::unique_lock _l(s_f2LobbyMu);
++		RbCePad& p = s_cePad[kind][c.channel];
++		const sint32 ret = (sint32)hCPU->gpr[3];
++		const uint64 h = ret > 0 ? HashBytes(memory_base + addr, kind == 0 ? VPAD_STATUS_SIZE : 0x60, 0) : 0;   // KPAD: the core status, not the extension's clock
++		p.reads++;
++		if (p.any && h != p.lastHash)
++			p.changed++;
++		p.any = true;
++		p.lastHash = h;
++		p.ret = ret;
++		if (ret <= 0)
++			p.noCtl++;
++	}
++	static std::string RbCeText()
++	{
++		std::string pads;
++		for (uint32 k = 0; k < 2; k++)
++			for (uint32 ch = 0; ch < 4; ch++)
++			{
++				const RbCePad& p = s_cePad[k][ch];
++				if (!p.reads)
++					continue;
++				pads += fmt::format("{}{}{} {} reads (last return {}, changed {}, no controller {})", pads.empty() ? "" : ", ", k ? "kpad" : "GamePad ", ch,
++					p.reads, p.ret, p.changed, p.noCtl);
++			}
++		std::string conn;
++		for (uint32 ch = 0; ch < 4; ch++)
++			conn += fmt::format("{}{}", ch ? " " : "", memory_readU8(RB_KPAD_CONN + ch * RB_KPAD_CONN_STRIDE + 1));
++		std::string slots;
++		for (uint32 sl = 0; sl < 8; sl++)
++		{
++			const uint8* r = memory_base + RB_F2_D + sl * 0x80;
++			const uint8* pe = memory_base + RB_F2_PADS + sl * RB_F2_PAD_STRIDE;
++			if (r[0x1E] == 1 && (sint8)pe[0] < 0)
++				continue;                             // none, no pad entry
++			const uint32 pi = RB_PLAYERINFO + sl * RB_PLAYERINFO_STRIDE;
++			slots += fmt::format("{}P{} type {} fighter {} pad {} +50 {:08x}, entry pad {} byte 1 0x{:02x} ({}), PLAYERINFO +9 {} +0x54 {:08x}", slots.empty() ?
++				"" : "; ", sl + 1, r[0x1E], r[0x1F], (sint8)r[0x1B], memory_readU32(RB_F2_D + sl * 0x80 + 0x50), (sint8)pe[0], pe[1],
++				RbF2Hex(pe, RB_F2_PAD_STRIDE), (sint8)memory_readU8(pi + 9), memory_readU32(pi + 0x54));
++		}
++		return fmt::format("pads read {}; the KPAD connect table (+1, ch 0 - 3) {}; {}; det session {}, netplay over {}, 0147's unplug {}",
++			pads.empty() ? std::string("none") : pads, conn, slots.empty() ? std::string("no slot joined") : slots, s_session ? "on" : "off",
++			s_netGameOver ? "yes" : "no", s_rresUnplugUntil ? "on" : "off");
++	}
++	static void RbCeStart()
++	{
++		if (!s_ceOn)
++			return;
++		std::unique_lock _l(s_f2LobbyMu);
++		s_ceEntries++;
++		s_ceTicks = RB_CE_TICKS;
++		s_ceTickN = 0;
++		for (auto& k : s_cePad)
++			for (auto& p : k)
++				p = RbCePad();
++		s_ceLastState.clear();
++	}
++	static void RbCeTick()
++	{
++		if (!s_ceTicks)
++			return;
++		std::unique_lock _l(s_f2LobbyMu);
++		s_ceTicks--;
++		if (++s_ceTickN % RB_CE_EVERY && s_ceTicks)
++			return;
++		const std::string t = RbCeText();
++		const bool readsOnly = !s_ceLastState.empty() && t.substr(t.find("; the KPAD")) == s_ceLastState;
++		if (s_ceLines < RB_CE_LINES)
++		{
++			s_ceLines++;
++			Log("[net] 0160: the character select (entry {} of this run), {} GamePad ticks in{}: {}", s_ceEntries, s_ceTickN, readsOnly ? " (the slots as before)" :
++				"", t);
++		}
++		s_ceLastState = t.substr(t.find("; the KPAD"));
++		for (auto& k : s_cePad)
++			for (auto& p : k)
++			{
++				const uint64 h = p.lastHash;
++				const bool any = p.any;
++				p = RbCePad();
++				p.lastHash = h;
++				p.any = any;
++			}
++	}
++
+ 	static void RbF2LobbyTick()
+ 	{
++		RbCeTick();                                   // 0160
+ 		if (s_f2Mode != RB_F2_PICK || !s_f2Link || RbOlLocal() || ++s_f2LobbyTicks % 15)   // 0157: not on the Smash button's path
+ 			return;
+ 		if (s_f2InCss)
+@@ -22848,6 +22984,7 @@ namespace Smash4Probe
+ 		s_f2InCss = true;                             // 0155: the other player's place, this side's player in the lobby
+ 		RbF2Panel();
+ 		RbF2LobbyPost(RB_F2_L_CHOOSING, "the character select entered");
++		RbCeStart();                                  // 0160: its pads watched
+ 	}
+ 
+ 	// 0150: 0x030B97A0 (bl 0x030B6B74 in 0x030B976C: r3 = the input manager's config, r4 = the slot, r5 = the record 0x030195F8 picked): in
+@@ -23671,6 +23808,8 @@ namespace Smash4Probe
+ 				else if (!IEq(cs, "1on1"))
+ 					Log("[net] CEMU_SMASH4_NET_CSS={}: not 1on1, internet or normal; 1on1", cs);
+ 			}
++			// 0160: CEMU_SMASH4_NET_CSS_WATCH=on (the default) / off: the select's pads logged for 15 s after each entry
++			s_ceOn = !Setting("CEMU_SMASH4_NET_CSS_WATCH") || !(IEq(Setting("CEMU_SMASH4_NET_CSS_WATCH"), "off") || IEq(Setting("CEMU_SMASH4_NET_CSS_WATCH"), "0"));
+ 			// 0159: CEMU_SMASH4_NET_CSS_COUNTDOWN=off (the default: the Online path's select runs no pick countdown) / on (the game's 45 s)
+ 			s_olCdOn = false;
+ 			if (const char* cd = Setting("CEMU_SMASH4_NET_CSS_COUNTDOWN"); cd && *cd)

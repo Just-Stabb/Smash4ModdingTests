@@ -6333,8 +6333,93 @@ v288 and on be400445; the bats' bracket check 0 ERROR. 0157 / 0158's addresses r
 0x0218AD7C `li r4,3`, 0x02176FC0, 0x02C87D30 `li r9,3`, 0x0290CDFC, 0x02867ACC, 0x02FB8C30 with its only references 0x1014B38C /
 0x1014B9AC and its call to 0x02FB8604 at 0x02FB8C44, 0x02E4FC4C / 0x02E4FC8C, 0x02FF86BC, 0x02177B44 -> 0x02867DCC).
 
+
+### 0159: the match's rules all the host's (run 98's item desyncs), the RNG draws named, the Online select's countdown off
+
+Run 98's four desyncs (two PCs, every one at the first "rng" difference: three at session frame 849, one at 931; only RNG instance 0
+differed; the host had one extra draw) were explained by the swap-hosts run r98e and the clean run r98f (`docs/rollback-phase3.md`
+"Run 98's result"). Read in both exes (the same words):
+- **The cause.** SETTINGS (0x10470D30, 0x23C bytes) **+0x6C is the item frequency**. The set-up's builder 0x03013858 copies it from
+  **each console's own save**: 0x030138B0 `bl 0x02FFB53C` (`addi r3, r3, 0xe4`: r18 = the save's item block, the save object
+  0x0300174C(0x104D162C)); past the gate 0x03013A8C (`bl 0x029EDF64`, 0 on the Smash set-up), 0x03013A98 `lbz r12, 0(r18)` and
+  0x03013AA0 `stb r12, 0x18(r28)` (r28 = SETTINGS +0x54). 0148 copied only the switches (+0x70 - +0x9F), so +0x6C stayed each PC's:
+  2 on the user's (Medium), 0 on the tester's (None). An item spawner tests it: 0x02CC4854 `lbz r0, 0x6c(r3)` (SETTINGS from
+  0x02FFFF4C), 0x02CC485C `beq`, then 0x02CC486C `bl 0x02AB9A60`, an RNG instance 0 draw (its last store 0x02AB9AA0). Instance 0's
+  sequence is the same in every match (the fixed battle seed), so the extra roll came at the same frame. Other readers of +0x6C:
+  0x023FB0B8, 0x024136AC, 0x0248D6F4, 0x025369F8, 0x025927A4, 0x025CDBA4, 0x027F1FC0, 0x02CBD184, 0x02CC6EF8, 0x02CC96E8, 0x03054B08.
+  The Online path (0157) runs the Smash button's set-up, so its +0x6C is the PC's Smash rules' too; the 1on1 select shows no item
+  setting. Confirmed by the user: Item frequency None on their PC -> r98f, 7075 frames, no desync.
+- **0159, the rules.** The guest takes **every SETTINGS byte from the host's but the seed** (+0xA8 - +0xAB, per side;
+  `Smash4Net::SettingsTakeHost`): the rules (+0x00 - +0xB3) and the rest (+0xB4 - +0x23B) the same on both PCs. Logged:
+  `[net] 0148: SETTINGS (0x10470d30): ...; 0159: N other bytes made the host's (the seed +0xA8 kept): +0x6c 02 -> 00 (the item
+  frequency), ...; the rules hash now X (the host's X)`. **Items**: `CEMU_SMASH4_NET_ITEMS=auto` (the default: **off on the Online
+  button's path**, as its select shows; the host's Smash rules' on the Smash button's path, whose rules screen sets them) / `host`
+  (the host's Smash rules' items on both PCs, shown on screen at the set-up: "items are ON in this match") / `off`. The host sets +0x6C
+  before it sends the set-up (`[net] 0159: the items off for the netplay match (...): SETTINGS +0x6C 2 -> 0` or `the item frequency
+  ... N`). **The check**: the descriptor (the first frame's barrier) carries `rules=<hash of +0x00 - +0xB3, the seed as 0>,items=N`
+  and `~rules.rest=`: a difference refuses the match, named ("the match's rules differ between the two games (the items are on
+  (frequency 2) here, off (0) there) ..."); `CEMU_SMASH4_NET_RULES_CHECK=info` shows it only.
+- **0159, the RNG draws named.** The 247 code sites that store an RNG instance's last word (+0xC; the four instances at 0x105759C0, 16
+  bytes each) are HLE hooks that run the store and note (site, caller, instance) on the logic thread in a session: an `RN session frame
+  site:caller:instance ... ?N` line after each frame's G line in the checksum log (`?N`: instance N changed with no noted draw), the
+  last 32 frames' in the probe log at a desync (`[net] 0159: the RNG draws of the last frames before the desync ...`), a draw on another
+  thread logged (`[det] 0159: RNG instance N drawn on another thread ...`, the first 8). `compare_checksums.py` prints the two sides' RN
+  lines before the first difference (one-sided draws starred). `CEMU_SMASH4_RNG_LOG=off`: no hooks.
+- **0159, the Online select's countdown.** The 1on1 select's enter (0x02034B30) and the Internet one's (0x02040BFC) start a pick
+  countdown: `li r4, 0xa8c; bl 0x02054410` (2700 frames, 45 s, "Left: N"): +0x218 1 (running), +0x210 / +0x214 the frames as floats,
+  its widget shown. The update (0x02053314) counts it down; **at 0** (0x02051CD0: +0x218 set and +0x214 == 0.0) the game makes the
+  remaining picks for the players (0x02051738 / 0x02051B00, by the entrants at 0x102F72C4 +8) and stops. On the Online path the call
+  is left out (+0x218 / +0x219 0: never running, never ended, its widget stays hidden as the scene's build left it): no "Left" time
+  and nobody picked for (`CEMU_SMASH4_NET_CSS_COUNTDOWN=on`: the game's). `[net] 0159: the select's countdown (2700 frames,
+  0x02034b48: CharacterSelect1on1Scene) not started on the Online path ...`.
+- **Dropped: the calendar.** Smashville's load (0x025CC3C4, from the stage init 0x025CC6DC) reads the local date and time (0x033F2694:
+  OSGetTime at 0x033F26A8, OSTicksToCalendarTime) and keeps the hour, minute and a day period in its state (+0x18DC - +0x18E1): two
+  PCs in different time zones load it differently. No desync was seen from it (run 98's were all the items) and nothing shows it
+  reaches gameplay, so 0159 leaves it alone; run 99 plays Smashville across time zones to find out.
+- The hello's `patches=0101-0160` (with 0160).
+
+`check_gameplay_sites.py`: the 0159 sites (+0x6C's builder path and the spawner's test, the 247 RNG stores, the countdown's 7):
+1004 in all, 0 differ on cross_f v288 and on be400445.
+
+### 0160: the character select's pads watched after each entry (run 98's last match: the host's controller dead after the results)
+
+Run 98's last match (r98g: "ended at battle frame 11611 with no desync" on both sides): after the results the host's player went on
+to the character select, and there **the host's controller did nothing**; the guest's worked. Read from both logs and the code: outside
+the battle session nothing in the probe touches this side's pad reads. The det session (on until 3600 frames without a battle) sends
+them to `Rb_PadLive` once the netplay game is over (recorded only: the game's records feed none in a game kind); 0147's results fallback
+only reads the other side's pad (kpad1 here) as unplugged and wasn't on (no line); the virtual Controller 2 is on kpad1 and holds no
+device; the remap is identity on the host. Both sides' 0152 put-backs and 0155 / 0156 lines are alike (the host's 22 bytes, the
+guest's 35); the one sign is the host's own record going to fighter 255 a second after the entry (`0155: this side's player is
+choosing: P1 fighter 255`), with no input from the tester. The cause isn't in the logs, so 0160 adds what would show it (read only):
+- **The select's pads**, for about 15 s after every entry of the netplay path's select, a line every 2 s when something changed:
+  `[net] 0160: the character select (entry N of this run), T GamePad ticks in: pads read kpad0 R reads (last return r, changed c, no
+  controller n), kpad1 ...; the KPAD connect table (+1, ch 0 - 3) 1 1 0 0; P1 type 2 fighter 66 pad 2 +50 ..., entry pad 2 byte 1 0x21
+  (the 12 bytes), PLAYERINFO +9 2 +0x54 ...; ...; det session on, netplay over yes, 0147's unplug off`. "changed" counts Cemu's reads
+  that differ from the read before: a controller the game reads and that moves. `CEMU_SMASH4_NET_CSS_WATCH=off`: none.
+- **0152's put-back named byte by byte**: `[net] 0160: the bytes put back: P1+1b 02->02 pad P1+1 78->21 ...; the game's since: ...`.
+- What to capture in run 99: both probe logs from the second select entry on, with the tester moving the stick and pressing A for 10 s
+  there; if "kpad0 ... changed 0" the input doesn't reach the game (Cemu's side: the window's focus, the controller's API); if it
+  changes and P1's record or pad entry differs from the first entry's line, the put-back or the results left the select a slot it
+  doesn't drive.
+
+Checked here (0159, 0160):
+- `rollback_store_test.cpp`, `TestF2_0148`: the guest's +0x6C (2), +0x14 and +0x1F0 made the host's, its seed byte kept, the log's
+  list, the rules value equal after. `TestRules0159`: the helpers (every byte but the seed, the rules value, its words), `Compare`'s
+  `rules` (the same, different: refused and named, info), the items' settings (auto off on the Online path only, host, off), the
+  countdown's setting; the RNG hooks (247 placed, the draws noted with their callers, a pointer that isn't an instance, `?N`, another
+  thread, the RN line and the desync's lines, `RNG_LOG=off`). `TestOnline0157`: the countdown's two hooks placed, the Online path's
+  call left out (+0x218 / +0x219 0, the floats), the game's with `on` and on the Smash button's path. `TestCssWatch0160`: host and
+  guest, the select entered again after a match with the det session on and the netplay game over: this side's kpad0 reads reach the
+  game as Cemu made them (6 moving reads, each the same bytes), the stand-in's kpad1 as Cemu has it, the watch's line, its end, `off`.
+- `compare_checksums_test.py` (the hunt H lines, the RN report), the other `tools/rollback/*_test.py`, `run_net_mapping_test.sh`,
+  `tools/bat_paren_check.py cemu/phase3/*.bat` (0 ERROR); a fresh 29f2f1f tree with 0101 - 0160 applied: the same tests pass.
+
+Not confirmed here (needs the game): that the guest's rules then match on screen and in play with the host's Smash rules' item
+frequency on (`CEMU_SMASH4_NET_ITEMS=host`) and none with the default; that the 1on1 select without its countdown hands over to the
+stage select as before; the cause of r98g's dead controller (0160's lines).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0158), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0160), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

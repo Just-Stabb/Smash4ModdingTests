@@ -174,11 +174,15 @@ The rest of D:
 | `+0x5E` | = `0x78` (high) |
 | `+0x60` | the time in frames (minutes x `0xE10`) (high) |
 | `+0x64` | the stock count (high) |
-| `+0x6C` | the item frequency (high) |
+| `+0x6C` | the item frequency: copied from **this console's save** (save `+0xE4`, the Smash rules' item block: `0x030138B0` `bl 0x02FFB53C`, `0x03013A98` / `0x03013AA0`), so it differs between two PCs unless copied; an item spawner tests it before an RNG instance 0 draw (`0x02CC4854`). Run 98's desyncs; 0159 copies it with every other byte (high) |
 | `+0x70` | the stage-switch bitset, 6 words (medium) |
 | `+0x88` | the item-switch bitset, 6 words (`0x030135E0`) (medium) |
 | `+0xA0` / `+0xA4` | floats, 1.0 (medium) |
 | `+0xA8` | the seed: from rule `+0x1C` (D `+0x48C`), set again at `0x02832234`, `0x0285BD48`, `0x02C65CCC`, `0x031647FC` (high) |
+
+For netplay the only per-side bytes are the seed's (`+0xA8` - `+0xAB`: netplay's own seed on both). Every other byte is a rule or
+built from one, so 0159 makes the guest's SETTINGS the host's byte for byte but those, and the first frame's descriptor compares a
+hash of `+0x00` - `+0xB3` (`rules=`, the item frequency named).
 
 **The stage (state 4).**
 1. `0x03014E28` reads D `+0x470` and converts it through `0x0301480C`.
