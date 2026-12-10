@@ -6418,6 +6418,19 @@ Not confirmed here (needs the game): that the guest's rules then match on screen
 frequency on (`CEMU_SMASH4_NET_ITEMS=host`) and none with the default; that the 1on1 select without its countdown hands over to the
 stage select as before; the cause of r98g's dead controller (0160's lines).
 
+Built with MSVC on Actions (0159 + 0160, the host's rules, RNG draws named, no select countdown, the select's pads watched): run
+48514765944 (started by the push of commit 60abe9d; every step passed), artifacts 16391531130 (`cemu-smash4-windows-x64`, sha256
+`de21791cf737230d970da5c9ed34fa63c8b17087154328a0bf215385dd04e1e8`, sha1 of the zip `c80d4de139da17b8a4992098b3f8487d1b01b712`) and
+16391351210 (`cemu-smash4-friend-kit-windows-x64`, sha256 `8bbae3a2e7d83dfc06c53dd450124bdfb1f8483f9d766234c5a4c5beaccc4261`, sha1 of
+the zip `f5a1ccb47d79bf4e211080c6cee9fea1052f997c`). Checked: `patches-applied.txt` ends with `0160-smash4-net-css-pad-watch.patch` (60
+patches), `built-from-commit.txt` says 60abe9d; the friend kit's F2 and F3 bats the same as the repo's, its guide the repo's (CRLF); its
+Cemu.exe (sha1 `fa71400ac065a6f7ff269dc4f3191477092a380d`) the same bytes as the main zip's and carries `CEMU_SMASH4_NET_ITEMS`,
+`CEMU_SMASH4_NET_RULES_CHECK`, `CEMU_SMASH4_RNG_LOG`, `CEMU_SMASH4_NET_CSS_COUNTDOWN` and `CEMU_SMASH4_NET_CSS_WATCH`. Checked on a
+fresh tree (29f2f1f + 0101 - 0160): the store test and the net mapping test pass; the site checks 0 of 1004 differ on cross_f v288 and
+on be400445; the Python tests ok; the bats' bracket check 0 ERROR. 0159's addresses read by hand in both exes (0x030138B0 `bl
+0x02FFB53C`, 0x03013A98 `lbz r12,0(r18)`, 0x03013AA0 `stb r12,0x18(r28)`, 0x02CC4854 `lbz r0,0x6c(r3)`, 0x02CC485C, 0x02CC486C `bl
+0x02AB9A60`, 0x02034B48 / 0x02040C14 `bl 0x02054410`, 0x02051CD0, 0x025CC3C4, 0x033F2694).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0160), fix conflicts,

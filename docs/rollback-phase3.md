@@ -2980,6 +2980,12 @@ Patches 0159 and 0160 (`cemu/README.md`). The F3 bats are unchanged (every new s
 **If it misbehaves:** the countdown back -> `CEMU_SMASH4_NET_CSS_COUNTDOWN=on`; the watch's lines in the way -> `CEMU_SMASH4_NET_CSS_WATCH=off`;
 the RNG hooks suspected -> `CEMU_SMASH4_RNG_LOG=off`; a rules refusal you want to play through -> `CEMU_SMASH4_NET_RULES_CHECK=info`.
 
+**The build** (0159 + 0160): Actions run 48514765944 from 60abe9d (started by the push), artifact 16391531130
+`cemu-smash4-windows-x64`, zip sha1 c80d4de139da17b8a4992098b3f8487d1b01b712; the friend kit alone: artifact 16391351210
+`cemu-smash4-friend-kit-windows-x64`, zip sha1 f5a1ccb47d79bf4e211080c6cee9fea1052f997c, sha256
+8bbae3a2e7d83dfc06c53dd450124bdfb1f8483f9d766234c5a4c5beaccc4261 (sent as `cemu-smash4-0160-friend-kit-F3.zip`);
+`patches-applied.txt` up to `0160-smash4-net-css-pad-watch.patch`.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
