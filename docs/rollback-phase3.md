@@ -2690,6 +2690,75 @@ battle loading the right fighters is the evidence). The logs hold no Controls-te
 longer starts netplay.
 Next: the two-PC test with the friend; then one controller each (the other player's panel from the link).
 
+## Run 96: one controller per PC (0155)
+
+Patch 0155 (`cemu/README.md`, "0155"; the build: not dispatched yet). The user's wish after run 95: each player needs only his own
+controller and doesn't pick a fighter for the other player. What changed:
+- **The character select:** only this PC's player joins. P2 is the other player's place, shown as a **CPU panel** with their latest
+  pick (Mario until anything has come from them). One human can confirm: the game sees two entrants. The match puts the other player
+  there as before (the host's player in P1, the guest's in P2 on both PCs).
+- **Live status:** while in the character select, each side sends its player's state ('L': not joined / choosing / ready, the fighter,
+  costume and name tag); the other's changes show at the top of the window ("Netplay: the other player is choosing: P1 fighter 4
+  costume 1, "GUEST""). The panel itself isn't redrawn while the select runs (the select's panels can't be safely driven from outside:
+  `docs/room-design.md` 1.9); it takes their latest pick the next time the select is entered.
+- **No Controller 2:** with no Controller 2 in Cemu's input settings, Cemu makes one (a Wii U Pro Controller with no device, not
+  saved) on kpad1, because the game only reads a controller it was told is connected: in the battle that channel plays the other
+  player's inputs, as the keyboard did. A Controller 2 that is still set (the keyboard) stays the stand-in, as before.
+- **0154's diagnostic** now reads the preload manager where the code has it (0x102F9028, not 0x10309028): run 95's `the preload
+  manager isn't there` becomes the real comparison, and the entries are logged again at the battle's start.
+
+**The one-PC dry run** (two Cemus as run 95, **one controller each**):
+1. The build into both Cemu folders as run 95 (the same graphic packs, the guest's Cemu with its `portable` folder). Input settings:
+   - the host's Cemu: Controller 1 a **Wii U Pro Controller on the pad**; **Controller 2 Disabled** (Options, Input settings,
+     Controller 2, emulated controller: Disabled; or delete `controllerProfiles\controller1.xml` in its settings folder);
+   - the guest's Cemu (`portable\controllerProfiles`): Controller 1 a **Wii U Pro Controller on the keyboard**; Controller 2 Disabled.
+   The bats now only check Controller 1 (and say so if a Controller 2 is still set).
+2. `F2_host.bat`: Smash, Time 2 minutes, items off. Expected right away: **P2 is a CPU** (Mario) and a note "Netplay: P2 is the other
+   player's place (a CPU panel until the match starts): join with your own controller and pick". Press A on the **pad** only: DK with
+   "HOST" in P1. Don't touch the CPU panel.
+3. `F2_join.bat` (`127.0.0.1`): Smash, Stock. Its P2 is a CPU too: the host's place (DK if the host already picked: it shows the host's
+   latest pick; else Mario). Click the guest's window, press A on the **keyboard**: Mario costume 2 with "GUEST" in P1. Watch the host's
+   window: "Netplay: the other player is choosing: P1 fighter 4 costume 1, "GUEST"" (and the guest's window shows the host's line).
+4. Start on each (one human + the CPU: the game lets it start); each picks a stage. When one confirms, the other window shows "... is
+   ready". Expected in the battle: DK "HOST" in P1 played with the pad on the host's window, Mario "GUEST" in P2 played with the
+   keyboard on the guest's window, hits both ways, no CPU anywhere, the drawn stage, the host's rules (Time).
+5. Results: A once for your own player on each window. Back at the character select: P1 your own fighter on your controller, P2 the CPU
+   again, now showing **the other player's fighter** (the host's window: Mario costume 2; the guest's: DK).
+6. A second match with other fighters; then once with **Controller 2 set again** on the host (the keyboard, the two-controller way):
+   the host's select gets no CPU once the keyboard joined, and the match plays as run 95.
+
+**What to look for in the logs (0155):**
+- At boot, both: `[net] 0155: Cemu's Controller 2 made as a Wii U Pro Controller with no device on kpad1 (CEMU_SMASH4_NET_PADS=remap,
+  the stand-in on kpad1 (pad index 3), no controller there in Cemu) ...`; `[net] 0155: one controller per PC: the other player's place
+  a CPU panel (CEMU_SMASH4_NET_OTHER_PANEL=cpu) ...; the fighters' preload read at [0x102f9028]`; 0148's line `136 code words checked`.
+  With Controller 2 set instead: `[net] 0155: no virtual Controller 2: kpad1 has a controller in Cemu already ...`.
+- The select's entry: `[net] 0155: the other player's place: P2 a CPU panel (was none), fighter 4 costume 0 (nothing from the other
+  player yet: the default); this side's own player not joined yet ...`, then `[net] 0155: this side's player hasn't joined the character
+  select ('L' 1, the character select entered)`.
+- While picking: `[net] 0155: this side's player is choosing: P1 fighter 5 costume 0, "HOST" ('L' 2, the character select)` and
+  `[net] 0155: the other player is choosing: P1 fighter 4 costume 1, "GUEST" ('L' ...)`; at the confirm `... is ready ...`.
+- The merge (host): `0149: ... P2 made for pad 3 (not joined here)` in the pad line; the guest's copy: the host's P1 on pad 3.
+- The stage step: `[net] 0154: the fighters' preload (the battle's start loads each entry's fighter): P1 fighter 5 costume 0; P2 fighter 4
+  costume 1 (left out of the confirm's pass, made by the set-up run again: 8 calls)` - **no longer** `the preload manager isn't there`.
+- The barrier: `[net] 0147: the other side's player plays here on kpad1 (the stand-in: the next pad Cemu has a controller on); this
+  side's own on kpad0`. The session start: `[net] 0155: the fighters' preload at the battle's start (the manager [0x102f9028], ...): P1
+  fighter 5 costume 0; P2 fighter 4 costume 1` (or `the entry not set` if the load takes the bit back: information).
+- Back at the select: `0152: the character select's own state put back ...`, then `[net] 0155: the other player's place: P2 a CPU panel
+  (was CPU fighter 4 costume 0), fighter 4 costume 1 (the other player's lobby state ('L' ...))`.
+
+**Debugger checks** (Cemu's debugger, if something looks wrong):
+- The CPU panel: a breakpoint at `0x02A4C6F0` (the select's entry, right after 0155's write): D's P2 at `0x1048BE4C`: `+0x1E`
+  (`0x1048BE6A`) 00 = CPU, `+0x1F` (`0x1048BE6B`) the fighter, `+0x20` the costume; P2's pad entry `0x10488DA4` starts `FF 78`. The menu
+  mode `0x104882A8` is `00000031` (Smash).
+- The virtual controller: kpad1's connect entry `0x10575724` (0x10575700 + 0x24): byte `+1` (`0x10575725`) = 01 once Cemu has
+  connected it (byte `+0`, `0x10575724`, must be non-zero, as it was for run 95's keyboard); in a battle a breakpoint at `0x03371D84`
+  (KPADReadEx) hits with r3 = 1 every frame.
+- The preload manager: the word at `0x102F9028` is a pointer; its entries at pointer + 0x58 + slot x 4.
+
+**If the CPU panel misbehaves** (the human's A takes P2 instead of P1, the select won't start, a crash at the select's entry): set
+`CEMU_SMASH4_NET_OTHER_PANEL=off` in both bats and use the keyboard as Controller 2 as in run 95 (everything else of 0155 stays); send
+both zips. `CEMU_SMASH4_NET_OTHER_PANEL=plain` keeps the CPU but always as Mario (if another fighter as a CPU misbehaves).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -1,6 +1,6 @@
 @echo off
-rem The friend kit (F2, patches 0148 - 0153: each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC joins the host. Put this file in the same folder
-rem as the new Cemu.exe (the build with patches 0101 to 0153) and double-click it after the host started F2_host.bat. It asks for
+rem The friend kit (F2, patches 0148 - 0155: one controller on each PC (0155: the other player's place a CPU panel, no Controller 2); each player picks his own fighter, name tag and stage (0152: the stage drawn from the two picks), the host's rules; 0151: both PCs with the same graphic packs, the modpack's Extended Memory pack on, and the host's exact modpack graphic pack folder): netplay on two PCs over Radmin VPN, this PC joins the host. Put this file in the same folder
+rem as the new Cemu.exe (the build with patches 0101 to 0155) and double-click it after the host started F2_host.bat. It asks for
 rem the host's Radmin VPN address (26.x.x.x; 127.0.0.1 for a dry run on one PC), starts Cemu with the netplay settings, waits for
 rem you to close it, then renames the logs to F2J_... and zips them (F2J_logs.zip) for you to send. The guide:
 rem friend-beta-guide.txt (in the same download) or docs/friend-beta-guide.md.
@@ -81,11 +81,14 @@ set CEMU_SMASH4_TAPE_FILE=
 set CEMU_SMASH4_CHECKSUM_REF=
 set CEMU_SMASH4_NET_SIM=
 set CEMU_SMASH4_NET_REPLAY=
-rem 0147: each PC's own controller (Cemu's Controller 1) plays its own player; Controller 2 (the keyboard) stands in for the other
-rem PC's player, whose inputs come over the network (CEMU_SMASH4_NET_PADS=remap; the stand-in: the next controller Cemu has, auto)
+rem 0147: each PC's own controller (Cemu's Controller 1) plays its own player; the other PC's player, whose inputs come over the
+rem network, plays here on a stand-in (CEMU_SMASH4_NET_PADS=remap; the stand-in: the next controller Cemu has, auto). 0155: with no
+rem Controller 2 set in Cemu, Cemu makes one for it (a Wii U Pro Controller nobody plays, not saved): one controller per PC. A
+rem Controller 2 that is set (the keyboard, the way before 0155) stays the stand-in
 set CEMU_SMASH4_NET_PADS=remap
 set CEMU_SMASH4_NET_LOCAL_PAD=auto
 set CEMU_SMASH4_NET_OTHER_PAD=auto
+set CEMU_SMASH4_NET_VIRTUAL_PAD=auto
 rem 0147: the results screen: each side confirms only for its own player (the other's panel doesn't wait)
 set CEMU_SMASH4_NET_RESULTS=auto
 rem 0148 - 0149: each side picks only its own fighter on its own controller; at the character select's confirm the picks are
@@ -99,6 +102,9 @@ rem 0152: each player picks his own stage too, on his own PC (no hold at the cha
 rem select); after both stage selects the picks go over, the one who picked first waits for the other, and the stage played is
 rem drawn from the two picks (the same on both PCs); back at the character select after a match each PC finds its own picks
 set CEMU_SMASH4_NET_STAGE=each
+rem 0155: only your own player joins the character select (your one controller); the other player's place is a CPU panel (P2)
+rem showing their latest pick, and whether they are choosing or ready shows at the top of the window; the match puts them there
+set CEMU_SMASH4_NET_OTHER_PANEL=cpu
 rem run 90's netplay settings (0136 - 0146's defaults, written out): the records untagged, the free countdown, the start held until
 rem the link's round trip is steady, the input delay decided there (auto: 2 to 6 frames), the prediction window 6, the late input
 set CEMU_SMASH4_NET_TAG=input
@@ -131,23 +137,25 @@ rem ---- this side: the guest (port 2, the P2 player), UDP port 7001, the host a
 set CEMU_SMASH4_NET=join
 set CEMU_SMASH4_NET_PORT=7001
 set "CEMU_SMASH4_NET_PEER=%HOSTIP%:7000"
-rem the controllers (Cemu's input settings): Controller 1 your own, Controller 2 the keyboard, both "Wii U Pro Controller"
+rem the controllers (Cemu's input settings): Controller 1 your own, a "Wii U Pro Controller" (0155: Controller 2 not needed)
 set "PADS=ok"
-for %%N in (0 1) do (
-  findstr /C:"Wii U Pro Controller" "%LOGDIR%\controllerProfiles\controller%%N.xml" >nul 2>nul || set "PADS="
-)
+findstr /C:"Wii U Pro Controller" "%LOGDIR%\controllerProfiles\controller0.xml" >nul 2>nul || set "PADS="
 if not defined PADS (
   echo.
-  echo WARNING: in Cemu's input settings Controller 1 and Controller 2 should both be "Wii U Pro Controller":
-  echo Controller 1 your own controller, Controller 2 the keyboard ^(it stands in for the other player^).
-  echo They don't look set that way here ^(%LOGDIR%\controllerProfiles^). Set them in Cemu: Options, Input settings.
-  echo If they don't match the other side's, the match is refused with a message saying which.
+  echo WARNING: in Cemu's input settings Controller 1 should be "Wii U Pro Controller" on your own controller.
+  echo It doesn't look set that way here ^(%LOGDIR%\controllerProfiles^). Set it in Cemu: Options, Input settings.
+  echo If it doesn't match the other side's, the match is refused with a message saying which.
+)
+findstr /C:"Wii U Pro Controller" "%LOGDIR%\controllerProfiles\controller1.xml" >nul 2>nul && (
+  echo.
+  echo Note: Controller 2 is set in Cemu ^(the keyboard, from before^): it stands in for the other player as before.
+  echo Don't press A on it in the character select. It isn't needed: Options, Input settings, Controller 2, Disabled.
 )
 echo.
 echo Connecting to %HOSTIP% ^(UDP port 7000^).
 echo 1. Start Super Smash Bros. for Wii U in the Cemu window that opens now. Choose Smash.
-echo 2. Press A on YOUR controller and pick YOUR fighter and colour. Then press A on the keyboard and pick
-echo    anything there ^(the game needs a second fighter; the host's fighter replaces it^).
+echo 2. Press A on YOUR controller and pick YOUR fighter and colour. Only you join: one controller is enough.
+echo    P2 is the host's place: a CPU panel with their last pick ^(leave it; the match puts the host in P1, you in P2^).
 echo    Your own name tag is fine ^(both PCs use its controls; netplay matches don't count in its records^).
 echo 3. Start, pick any stage. The battle is the host's rules and stage, you in P2 with your controller.
 echo    If the host isn't ready yet, the picture stops with "Netplay: waiting for the host's match" ^(2 minutes at most^).

@@ -16,7 +16,7 @@ request (hooked: de-duplicated in re-runs), its kill facade and the root heap's 
 (its handover is two OS events, which the snapshot leaves out); 0010 where the effect heap is found (now in the snapshot) and the
 effect manager's lists whose nodes come from the game's small-object allocator (why the manager can't be left out alone); 0011 the game's GX2RSetAttributeBuffer call and the pass counter's getter; 0013 the animation heap's set-up; 0014 the draw-side code run 7's second rollback crashed in; 0015 the match clock's writer; 0016 the step's store to its source; 0017 the sound handle code; 0018 the sound starts' voice makers, the present and vsync
 wait re-run passes skip, and run 11's crash site; 0019 NU's command manager handshake run 12 deadlocked in; 0020 the model render data's teardown and release loops; 0021 the model destructors' releases; 0022 the other sound start paths and the effect library's deferred free; 0023 the scene render's draw and run 16's freeze site; 0024 the draw side's
-wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit; 0148 the match copy's three hook sites (the match set-up's entry 0x02176C04, its SETTINGS step 0x02176C60, the stage step 0x03014E68), the getters of MENUSAVE / MODE / SETTINGS and the fields the copy writes (the stage kinds' limit 0x03014720 differs between the exes by design and is read at run time); 0149 the pad entries' layout (their reset, byte 1 and +8's readers), the controls' records and the name text's path; 0150 the controls' install hook (0x030B976C, 0x030B6B74, the calls its gate reads); 0152 the player-number key (D slot +0x21) and what reads it, the game's record move that keeps it, the stage step's call in state 3's entry and state 1's entry (two new hook sites); 0153 the battle mode (SETTINGS +0x14, 0x03013858's store) and where each mode sets it (the Controls test 0xA, Training, Home-Run, Target Blast, Trophy Rush, Multi-Man, Classic, All-Star, the Stage Builder's test, Events, the Orders; the Smash set-up's 5 / 6 / 0), the battle's seed call, the stage step's prologue and its Training / online practice callers; 0154 the fighters' preload (the hook at 0x03014E04 in 0x03014D3C, the entry's set-once latch 0x030BFD84, the character select's reset of it, the battle's start that loads it). Exit 0 when every site matches in every file. Needs capstone.
+wait for it; 0027 the sound thread's voice-list walk; 0028 the effect kill; 0029 the draw side's list walk run 22 crashed in; 0030 the scene render's kick; 0035 the render loop's return from its start event; 0036 the sound engine's command allocator; 0046 the render data's constructor and its four stores into [model + 0x6E4]; 0048 NU's scene manager, the hide's instance list and the scenes' remove; 0039 the draw side's wait and its return; 0142 the model destructors' vtable loads (with the release's slot and where a skipped one goes on), NU's graphics allocator's free and allocation (and the ActorObject's delete that frees through it), a bone-bound part's matrix block handed to the GPU and the matrix palette's update's end; 0144 NU's command manager's update node's retire and constructor, the hand-over's retire walk and the CommandInitialState's empty retire; 0145 the players' control byte (FighterManager +0xA7): its store in start_battle and a fighter's read; 0146 the effect manager's end marker (16 words of 0xCAFEBEEF at its arena's pointer after the frame's effect lists) and the calls around it; 0147 the results screen's "confirms here" read (PLAYERINFO +0x54 bit 31) in the panel builder and the code around it, and the one other reader of that bit; 0148 the match copy's three hook sites (the match set-up's entry 0x02176C04, its SETTINGS step 0x02176C60, the stage step 0x03014E68), the getters of MENUSAVE / MODE / SETTINGS and the fields the copy writes (the stage kinds' limit 0x03014720 differs between the exes by design and is read at run time); 0149 the pad entries' layout (their reset, byte 1 and +8's readers), the controls' records and the name text's path; 0150 the controls' install hook (0x030B976C, 0x030B6B74, the calls its gate reads); 0152 the player-number key (D slot +0x21) and what reads it, the game's record move that keeps it, the stage step's call in state 3's entry and state 1's entry (two new hook sites); 0153 the battle mode (SETTINGS +0x14, 0x03013858's store) and where each mode sets it (the Controls test 0xA, Training, Home-Run, Target Blast, Trophy Rush, Multi-Man, Classic, All-Star, the Stage Builder's test, Events, the Orders; the Smash set-up's 5 / 6 / 0), the battle's seed call, the stage step's prologue and its Training / online practice callers; 0154 the fighters' preload (the hook at 0x03014E04 in 0x03014D3C, the entry's set-once latch 0x030BFD84, the character select's reset of it, the battle's start that loads it); 0155 the preload manager's address as the code builds it (0x102F9028), the menu mode (MODE +0x68) the other player's placeholder is gated on, a CPU's level (D slot +0x19), the select's slot write (0x0290ADA4) and the game's KPAD connect callback and read wrapper (a channel read only once connected: why the stand-in needs a controller in Cemu). Exit 0 when every site matches in every file. Needs capstone.
 """
 import os
 import sys
@@ -703,7 +703,7 @@ SITES = [
     (0x02FDA3D8, "bl 0x3014e28", "the online practice's stage step (returns to 0x02FDA3DC: left alone)"),
     (0x02FF6A0C, "bl 0x2d87e00", "the battle object's seed (every mode's battle; 0x02D87E00, the det session's seed hook)"),
     # 0154 (run 93's crash): the fighters' preload. 0x03014D3C's second loop calls 0x03014584 per PLAYERINFO (0x03014E04, hooked with
-    # CEMU_SMASH4_NET_STAGE=each: left out of the confirm's pass); 0x02E4DC90 takes the preload manager's ([0x10309028]) entry of index
+    # CEMU_SMASH4_NET_STAGE=each: left out of the confirm's pass); 0x02E4DC90 takes the preload manager's ([0x102F9028]: 0155) entry of index
     # PLAYERINFO +0x55 (made by 0x030C2D70 when there is none) and 0x030BFD84 sets its fighter / costume once (bit 0 of +0x58) until the
     # character select's entry (0x02A4C6F0 -> 0x030BFFD8) clears it; the battle's start (0x02FF22BC: 0x030BFDF8) loads each entry's fighter.
     (0x03014D3C, "stwu r1, -0x148(r1)", "0154: 0x03014D3C (PLAYERINFO from D): its frame"),
@@ -727,10 +727,34 @@ SITES = [
     (0x030BFDD0, "stw r0, 0x28(r11)", "0154: the costume -> entry +0x28"),
     (0x030C3368, "slwi r0, r4, 2", "0154: 0x030C3368: the entry of index r4 ..."),
     (0x030C3370, "lwz r3, 0x58(r12)", "0154: ... at the manager + 0x58 + r4 x 4"),
-    (0x02A4C728, "lwz r3, -0x6fd8(r30)", "0154: 0x02A4C6F0 (the character select's entry): the manager [0x10309028]"),
+    (0x02A4C728, "lwz r3, -0x6fd8(r30)", "0154: 0x02A4C6F0 (the character select's entry): the manager [0x102F9028] (0155: 0154 read 0x10309028)"),
     (0x02A4C744, "bl 0x30bffd8", "0154: ... each entry reset (+0x58 = 0)"),
     (0x030C0004, "stw r0, 0x58(r30)", "0154: 0x030BFFD8: +0x58 = 0"),
     (0x02FF22BC, "bl 0x30bfdf8", "0154: the battle's start: each entry's fighter loaded"),
+    # 0155 (one controller per PC): the preload manager's address as the code builds it (lis rX, 0x1030; -0x6fd8(rX) = 0x102F9028: 0154's
+    # diagnostic read 0x10309028); the menu mode (MODE +0x68, 0x31 Smash / 0x32 8-Player) the placeholder is gated on; a CPU's level (D slot
+    # +0x19, SEL +1); the select's write of a slot (0x0290ADA4: the resolved fighter SEL +7 = the pick SEL +2); the game's KPAD connect
+    # callback and read wrapper (a channel is read only after its connect: why the stand-in needs a controller in Cemu)
+    (0x02A4C70C, "lis r30, 0x1030", "0155: 0x02A4C6F0: the manager's high half (0x10300000 - 0x6FD8 = 0x102F9028)"),
+    (0x02E4DCF8, "lis r26, 0x1030", "0155: 0x02E4DC90 (the preload entry's set-up): the same manager ..."),
+    (0x02E4DD04, "lwzu r3, -0x6fd8(r26)", "0155: ... [0x102F9028]"),
+    (0x02FF2294, "lis r28, 0x1030", "0155: the battle's start: the same manager ..."),
+    (0x02FF22A8, "lwz r3, -0x6fd8(r28)", "0155: ... [0x102F9028], then 0x030C3368 (the entry) and 0x030BFDF8 (its load)"),
+    (0x02176B98, "bl 0x300174c", "0155: 0x02176B60 (the menu mode): MODE ..."),
+    (0x02176B9C, "bl 0x2ffb52c", "0155: ... + 0x68"),
+    (0x02176BA0, "lwz r3, 0(r3)", "0155: ... read as a word"),
+    (0x02FFB52C, "addi r3, r3, 0x68", "0155: 0x02FFB52C: MODE + 0x68"),
+    (0x02176BCC, "cmplwi r3, 0x31", "0155: 0x02176BB4: 0x31 Smash (battle mode 5) ..."),
+    (0x02176BD4, "cmplwi r3, 0x32", "0155: ... 0x32 8-Player (6)"),
+    (0x03014A7C, "lbz r5, 1(r30)", "0155: 0x0301491C: a CPU's level from SEL +1 (D slot +0x19) ..."),
+    (0x03014A8C, "bl 0x28e26f8", "0155: ... to its PSEL"),
+    (0x0290AF38, "stb r3, 0x13(r1)", "0155: 0x0290ADA4 (the select's slot write): SEL +7 (the fighter) = SEL +2 (the pick) ..."),
+    (0x0290AF48, "stb r3, 0x14(r1)", "0155: ... SEL +8 (the costume) resolved from SEL +4"),
+    (0x0204C450, "bl 0x290ada4", "0155: 0x0204C188 (a panel's join / pick) -> the slot write"),
+    (0x03371368, "stb r12, 1(r29)", "0155: 0x033712E0 (the KPAD connect callback): the channel's entry +1 = 1 (connected)"),
+    (0x03371D3C, "lbz r5, 1(r9)", "0155: 0x03371CF4 (the game's KPAD read): the channel's +1 ..."),
+    (0x03371D4C, "beq 0x3371dac", "0155: ... not connected: no read"),
+    (0x03371D84, "bl 0x4b7e558", "0155: ... else KPADReadEx"),
 ]
 
 

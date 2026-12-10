@@ -18,7 +18,7 @@ beta: a match may refuse to start, go out of sync or crash. The logs it writes t
   differ ("the Extended Memory pack is on for the host's PC, off for the guest's PC"). Packs that only change the picture (resolution, filters) don't matter.
 - **Radmin VPN** (free, radmin-vpn.com). Install it, then both join the same network (Network > Join network, with the name and
   password the host made). Each PC gets an address that starts with `26.`.
-- A controller for yourself, and your keyboard.
+- **One controller** for yourself (the keyboard works too). Nothing for the other player: their moves come over the network.
 - Voice chat, to start together.
 
 ## 2. Install the build
@@ -40,36 +40,41 @@ firewall > Change settings > tick Private and Public for this Cemu (or "Allow an
 
 ## 4. Controllers (Cemu: Options > Input settings)
 
-- **Controller 1**: emulated controller **Wii U Pro Controller**, your own controller. Map the buttons, save.
-- **Controller 2**: emulated controller **Wii U Pro Controller**, the **keyboard**. In the match it stands in for the other
-  player (their moves come over the network). In the menus you only press A on it once, to add a second fighter.
-- Controllers 3 to 8: none (no Wii U GamePad).
+- **Controller 1**: emulated controller **Wii U Pro Controller**, your own controller (a pad, or the keyboard). Map the buttons, save.
+- **Controller 2 is no longer needed**: leave it (and Controllers 3 to 8) **Disabled**, no Wii U GamePad. The build makes the other
+  player's controller itself (nobody plays it on your PC: their moves come over the network).
+- Still have the keyboard as Controller 2 from an earlier test? It still works (it stands in for the other player as before), but
+  don't press A on it in the character select. Better: set Controller 2 to Disabled.
 
-Both PCs the same way. If they don't match, the match is refused and the message says which controller is wrong.
+Both PCs the same way: Controller 1 a Wii U Pro Controller. If they don't match, the match is refused and the message says which
+controller is wrong.
 
 ## 5. The guest's steps (the player who joins)
 
-You pick only **your own** fighter and **your own stage**. The rules are the host's. The stage played is drawn from your pick and
-the host's (either one, the same on both PCs).
+You pick only **your own** fighter and **your own stage**, with your one controller. The rules are the host's. The stage played is
+drawn from your pick and the host's (either one, the same on both PCs).
+
+In the character select, **P2 is the other player's place**: a **CPU** panel showing their last pick (Mario until anything has come
+from them). Leave it alone: the game needs it to start, and the match puts the other player there. The top of the window tells you
+what the other player is doing ("Netplay: the other player is choosing: ...", "... is ready").
 
 1. Double-click **`F2_join.bat`** in the new folder.
 2. Type the host's address (`26.x.x.x`, the host tells you) and press **Enter**.
 3. In Cemu, start **Super Smash Bros. for Wii U**.
 4. Choose **Smash**.
-5. Press **A** on **your controller**.
+5. Press **A** on **your controller**. P2 is already there as a CPU (the host's place): don't change it.
 6. Pick **your** fighter and colour.
-7. Press **A** on the **keyboard**.
-8. Pick **any** fighter there (the host's fighter takes its place).
-9. Press **Start** (or "Ready to fight").
-10. Pick **your** stage (**not Random**). You don't wait before it: each of you is on his own stage select.
-11. Wait: if the host hasn't picked his stage yet, "Netplay: waiting for the host's match". The match loads on the stage drawn from
-    the two picks: you are **P2**, on your controller.
-12. After the match, on the results screen, press **A** once. Go back to the menu and **close Cemu**.
-13. Send the file that opens (`F2J_logs.zip`) to the host.
+7. Press **Start** (or "Ready to fight").
+8. Pick **your** stage (**not Random**). You don't wait before it: each of you is on his own stage select.
+9. Wait: if the host hasn't picked his stage yet, "Netplay: waiting for the host's match". The match loads on the stage drawn from
+   the two picks: the host is **P1**, you are **P2**, on your controller.
+10. After the match, on the results screen, press **A** once. Go back to the menu and **close Cemu**.
+11. Send the file that opens (`F2J_logs.zip`) to the host.
 
 If you see **"Netplay: waiting for the host's match"**, the host hasn't picked his stage yet: just wait (2 minutes at most).
 
-After the match, back at the character select, you find your own fighters, name tag and rules as you left them.
+After the match, back at the character select, you find your own fighter, name tag and rules as you left them, and the CPU in P2
+now shows the other player's fighter.
 
 **Name tags:** you may use **your own name tag**: pick it on your panel at step 6. Both PCs then use **its controls** for you and
 show its name over your fighter. Netplay matches are **not added** to the name tag's records (games played, fighter stats).
@@ -83,15 +88,14 @@ played is drawn from the two picks (either one, the same on both PCs).
 2. In Cemu, start Smash 4, choose **Smash**.
 3. Rules: **Time, 2 minutes**; **items off**; **custom fighters off**.
 4. Press **A** on **your controller** and pick **your** fighter and colour (and your own name tag if you like: as for the guest,
-   its controls are used on both PCs, and netplay matches aren't added to its records).
-5. Press **A** on the **keyboard** and pick any fighter there (the guest's fighter takes its place). Setting P2 to **CPU**
-   instead works too.
-6. Start (no wait here), then pick **your** stage (**not Random**). For the first matches: **Kongo Jungle 64**, fighters from the
+   its controls are used on both PCs, and netplay matches aren't added to its records). **P2 is the guest's place**, a CPU panel
+   with the guest's last pick: leave it (the guest's fighter takes its place). Only you join: one controller is enough.
+5. Start (no wait here), then pick **your** stage (**not Random**). For the first matches: **Kongo Jungle 64**, fighters from the
    original game (not the modpack's new ones).
-7. If the guest hasn't picked his stage yet: **"Netplay: waiting for the other player's pick"** (2 minutes at most).
-8. The picture stops on the battle's first frame: it waits for the guest. A second or two after both are in, the match starts.
+6. If the guest hasn't picked his stage yet: **"Netplay: waiting for the other player's pick"** (2 minutes at most).
+7. The picture stops on the battle's first frame: it waits for the guest. A second or two after both are in, the match starts.
    You are **P1**, the guest **P2**, on both PCs. Play.
-9. On the results screen press A for **your own** player only. Go back to the menu and **close Cemu**. One match per start:
+8. On the results screen press A for **your own** player only. Go back to the menu and **close Cemu**. One match per start:
    for another match, both start the bats again.
 
 Either of you can be first: nobody waits at the character select; after both stage selects, the one who finished first waits for the
@@ -121,7 +125,10 @@ Home-Run Contest, Multi-Man, ...) are played on your PC alone, with no waiting f
 | `waiting for the host's match` | the guest: the host hasn't picked his stage yet; it goes on by itself |
 | `waiting for the other player's pick` | the host: the guest hasn't picked his fighter and stage yet; it goes on by itself |
 | `the host's match didn't come in 120 s` / `the other player's pick didn't come in 120 s` | nothing came from the other PC; check the address, Radmin and the firewall, start both again |
-| `your own controller (Controller 1) didn't join` | press A on your own controller (not only the keyboard) in the character select |
+| `P2 is the other player's place (a CPU panel until the match starts) ...` | the CPU in P2 stands for the other player: leave it, join with your own controller |
+| `the other player hasn't joined the character select` / `... is choosing: P1 fighter 4 costume 1, "NAME"` / `... is ready` | what the other player is doing on their PC (the fighter as the game's number) |
+| `your own controller (Controller 1) didn't join` | press A on your own controller (Controller 1) in the character select |
+| `Cemu couldn't make the other player's controller ...` | set Controller 2 in Cemu's input settings (a Wii U Pro Controller on the keyboard), restart the bat |
 | `the match can't be copied: ...` | the two PCs don't run the same build or bats (use F2 on both) |
 | `no agreement with the other side in ... s` | nothing came from the other PC: Radmin, the address, the firewall |
 | `the other side left` | the other PC stopped answering (closed, crashed or lost the connection) |

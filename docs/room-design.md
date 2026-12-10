@@ -408,6 +408,28 @@ panel is created for a pad's first press. The next reads: a write watch on D `+0
 `+0xB64` (P2's pad entry) while P2 joins and picks in the select, to find the panel object's code; then whether setting a panel's
 fighter / costume / name from outside (the remote's pick, live) is drawn and counted. Until then the stand-in (Controller 2) stays.
 
+**Mapped since (0155, read in the code):**
+
+| what | where | known |
+|---|---|---|
+| the select's scene | CharacterSelectNormalScene: factory `0x02A6D5FC`, create `0x02A6D57C`, ctor `0x0204681C` (base `0x02047594`), size `0x3C8`, vtable `0x100088B8` at +0x54; the Friend scene's ctor `0x0203F4B8` (`0x3D4`) | high |
+| its start | init `0x020469A0`: reads MODE and D's rules, then `0x02047658`, `0x020479C4`, `0x02048054`, `0x02048A78`, `0x0204959C` | medium |
+| the panel objects | an array of per-slot panels at scene `+0x3B4` (`0x02047538`: `lwz r12, 0x3b4(r30)`, `slwi slot, 2`, `lwzx`); `0x0204D0FC` (from there) reads D slot `+0x1E` / `+0x1A` / `+0x1C` and calls the panel's vt `+0x10C`: a panel built from D | medium |
+| a slot's join / pick | `0x0204C188` (scene, a player object (+0xB its slot), the pick, the costume, a marker, ..., a make-human flag), from the human joins `0x0204CB30` (thunks `0x02046B38` / `0x0204CC00`), `0x0204CC08`, `0x0204CD10` and the amiibo join `0x0204CE5C` (via `0x0204CFF4`: a "none" slot first, then a CPU's); its write `0x0204C450 bl 0x0290ADA4` | high |
+| the slot write | `0x0290ADA4` (slot, the 0x5C-byte SEL): copies D, sets the slot's SEL, Random resolved (`0x030A0EFC`), SEL +7 = SEL +2 and SEL +8 from SEL +4 (`0x0290AF38` / `0x0290AF48`); online it sends (`0x029E813C`), offline it writes D through `0x02868FB4` (MENUSAVE, &D, 2, 0: a 0x490-byte copy, then one listener at MENUSAVE +0x6B8 notified) | high |
+| the player objects | a global manager `[0x102F72C4]` (+0x34 + i x 4, the count at scene +0x158, each +0xB its slot): they outlive the scene (run 92's extra panel: a pad entry left in another slot) | medium |
+| D's readers in the select | `lwzu` copies of D +0x18 at `0x0204C264` (in 0x0204C188), `0x0204CDD8`, `0x0205016C` (0x0204FD7C, from the Normal and Friend scenes), `0x02052B28` | high |
+| a CPU's level | D slot +0x19 (SEL +1: the name index for a human) -> `0x03014A7C` -> `0x028E26F8(PSEL, 0xB, level)`; the D init's 3 | high |
+| the menu mode | MODE +0x68 (word): `0x02176B60` through `0x02FFB52C`; 0x31 Smash, 0x32 8-Player (`0x02176BB4` -> battle modes 5 / 6) | high |
+
+Driving a panel from outside means calling `0x0204C188` with the select's own player objects and scene: not checkable without the
+game, and a wrong object leaves a panel the select keeps. 0155 takes the route that calls nothing in the select: at its entry (0152's
+hook, `0x0217750C`) the other player's place is written into D as a **CPU** (`+0x1E` = 0, its latest pick as `+0x1A` / `+0x1F`,
+`+0x1C` / `+0x20`), the state the game keeps between matches when a CPU took part; one human then confirms with two entrants, and
+the merge writes P2 as before. The live part is the lobby's notifications ('L'), not the panel. The stand-in's second job (the KPAD
+channel the other player's records are read on) goes to a Pro Controller Cemu makes with no device (the game reads only a channel its
+connect callback `0x033712E0` marked connected, `0x03371CF4`). So Controller 2 is no longer needed (`cemu/README.md`, "0155").
+
 ## 2. The Cemu side
 
 **The overlay (Cemu at `29f2f1f`).**

@@ -6043,8 +6043,99 @@ its guide the same as `docs/friend-beta-guide.md` (CRLF); `Cemu.exe` carries the
 preload line. Checked on a fresh tree (29f2f1f + 0101 - 0154): the store test and the net mapping test pass; the site checks 0 BAD on
 cross_f v288 and on be400445; the bats' bracket check 0 ERROR.
 
+### 0155: one controller per PC (the other player's place a CPU panel, the lobby, a virtual Controller 2), 0154's diagnostic fixed
+
+Up to 0154 each PC needed two controllers: its own player's (Cemu's Controller 1) and a stand-in for the other player (Controller 2, the
+keyboard). The stand-in had two jobs. In the character select it joined as a second fighter, since the select needs two entrants to
+start; the other player's pick then replaced it. In the battle its KPAD channel (kpad1, pad index 3) was the one the other player's
+records were read on. 0155 does both without a second controller.
+
+**The character select's panels (what could and couldn't be driven).** A panel is made from D (0x1048BDCC, 8 x 0x80) and the pad
+entries (MODE +0xB58) when the select's scene starts (CharacterSelectNormalScene: factory 0x02A6D5FC, ctor 0x0204681C, size 0x3C8; its
+init 0x020469A0; the per-slot panel objects at scene +0x3B4, read at 0x02047538 -> 0x0204D0FC, which reads D slot +0x1E / +0x1A / +0x1C).
+While the scene runs, a slot changes only through **0x0204C188** (a panel's join / pick: the scene, a player object from the global
+manager [0x102F72C4] (+0xB its slot), the pick, the costume, ...), which calls **0x0290ADA4** (slot, the 0x5C-byte SEL): it copies D,
+sets the slot's SEL, resolves Random (0x030A0EFC) and the costume (SEL +7 = SEL +2, SEL +8 from SEL +4: 0x0290AF38 / 0x0290AF48), then
+writes D through 0x02868FB4 (MENUSAVE, &D, 2, 0: a 0x490-byte copy and a listener's notify) or, online, sends it (0x029E813C). The
+human join paths (0x0204CB30, 0x0204CC08, 0x0204CD10) and the amiibo join (0x0204CE5C, which prefers a "none" slot, then a CPU) all go
+there. Driving a panel live means calling that UI code with the select's own player objects (they persist across scenes: run 92's
+"extra panel" came from a pad entry left in another slot), which can't be checked without the game. So 0155 uses the route that
+needs no call into the select: **the other player's place is a CPU in D, written at the select's entry**, the state the game itself
+keeps between matches when a CPU took part.
+
+**The placeholder** (`CEMU_SMASH4_NET_OTHER_PANEL=cpu`, set by the F2 bats; `plain`: the default fighter always; `off`, the default:
+none). At the character select's entry (0x0217750C, 0152's hook, after its put-back), in the Smash mode (MODE +0x68 = 0x31, or 0x32
+8-Player: 0x02176B60 reads it through 0x02FFB52C `addi r3, r3, 0x68`; 0x02176BB4 maps them to battle modes 5 / 6), a CPU record goes into
+P2 (else P1, else the first of P3 - P8 that is "none" or a CPU; never over this side's own player): D slot +0x1E = 0 (CPU), the fighter
++0x1A / +0x1F and costume +0x1C / +0x20 the other player's latest pick (the lobby below; else its last 'P'; else the panel's own CPU's;
+else Mario, UI id 4, costume 0), +0x19 (a CPU's level: 0x03014A7C `lbz r5, 1(r30)` -> 0x028E26F8) kept when 1 - 9, else 3 (the D init's),
+the slot's pad entry the reset one. Nothing is written when another human or an amiibo is in the select (the two-controller way: the
+keyboard joined) or in another menu. The player joins with his one controller and confirms (two entrants). The merge (host) and the
+copy (guest) then put the other player in P2 / P1 exactly as before: 0149's pad step makes the stand-in's pad entry (pad index 3) since
+nobody joined on it here (`P2 made for pad 3 (not joined here)`). 0152's put-back restores the select with the placeholder in it, and
+the next entry refreshes its fighter. Logs: `[net] 0155: the other player's place: P2 a CPU panel (was none), fighter 4 costume 0
+(nothing from the other player yet: the default); this side's own player not joined yet ...`; the first time a note on screen: `P2 is the
+other player's place (a CPU panel until the match starts): join with your own controller and pick`.
+
+**The lobby ('L').** Each side sends its player's state over the match link (latest kept, resent until acked): [0] version 1, [1] 0 not
+joined / 1 choosing / 2 ready (the confirm, 0x02176C04), [2] its slot, [3] its pad entry's byte 1, [4 .. 0x84) its D record (name index
+0). It is looked at every 15th GamePad read (OnPadRead, the game thread; a mutex as the hooks may run on another core) while in the
+select, sent when it changes; the other side's is logged (`[net] 0155: the other player is choosing: P1 fighter 4 costume 1, "GUEST"
+('L' 3)`) and shown as a notification when its state, fighter, costume or name changes, and it gives the next placeholder its fighter.
+The panel itself isn't redrawn while the select runs (the notifications are the live part).
+
+**The virtual Controller 2** (`CEMU_SMASH4_NET_VIRTUAL_PAD=auto`, the default; `off`). The game reads a KPAD channel only once its
+connect callback ran for it: 0x033712E0 (channel, error) sets the channel's entry (0x10575700 + ch x 0x24) +1 = 1 on success
+(0x03371368), and the game's read 0x03371CF4 calls KPADReadEx (0x03371D84) only when +1 != 0 (0x03371D3C / 0x03371D4C). Cemu calls the
+callback with "connected" only for channels it has a controller on (padscore's TickFunction). Without a Controller 2 the game would
+never read kpad1, and 0127's virtual reads (which give the stand-in's pad the other player's records in a battle session) would never
+run. So, with `CEMU_SMASH4_NET_PADS=remap`, the stand-in on a KPAD channel (`OTHER_PAD` auto: kpad1) with no controller in Cemu and every
+channel before it used (Controller 1 a Wii U Pro Controller on kpad0), CafeSystem.cpp makes a **Wii U Pro Controller with no device**
+(`InputManager::set_controller(n, Pro)`, the first Controller number nobody set; checked to have landed on that channel, else removed)
+right after the graphic packs. `Smash4Probe::VirtualStandinWanted` decides and `OnVirtualStandin` logs: `[net] 0155: Cemu's Controller 2
+made as a Wii U Pro Controller with no device on kpad1 (CEMU_SMASH4_NET_PADS=remap, the stand-in on kpad1 (pad index 3), no controller
+there in Cemu) ...`. It isn't saved (opening Cemu's input settings and saving there while the game runs would save it as Controller 2,
+harmless: it then simply is the stand-in). It reads at rest outside the battle sessions (it never joins the select); in them it is the
+other player's pad, as the keyboard was: the barrier's auto stand-in is the next connected pad (kpad1), the merge's pad index 3, the
+results' "confirms here" bit of that slot cleared (0147). A Controller 2 that is set (the keyboard) stays the stand-in: the two-controller
+way is unchanged (`... kpad1 has a controller in Cemu already (Controller 2, the two-controller way): it is the stand-in, none made`).
+
+**0154's diagnostic.** The preload manager is **`[0x102F9028]`**: the code builds it as `lis rX, 0x1030` then `-0x6fd8(rX)` = 0x10300000 -
+0x6FD8 (0x02A4C70C / 0x02A4C728 at the select's entry, 0x02E4DCF8 / 0x02E4DD04 in the entry's set-up, 0x02FF2294 / 0x02FF22A8 at the
+battle's start). 0154 read 0x10309028 (the offset's sign lost): run 95's `the preload manager isn't there`, nothing compared. Now the
+stage step's line compares, and the entries are logged again at the battle session's start (`[net] 0155: the fighters' preload at the
+battle's start (the manager [0x102f9028], loaded by 0x02FF22BC -> 0x030BFDF8): P1 fighter 5 costume 0; P2 fighter 4 costume 1`).
+
+The hellos' patch list `0101-0155`. Code words: s_f2Words 136 (6 added: the manager's three `lis` / `-0x6fd8` pairs, the battle's
+load call); `check_gameplay_sites.py` 657 sites (20 for 0155: the manager, the menu mode, the CPU level, the select's slot write, the
+KPAD connect callback and read).
+
+Checked here (0155):
+- `rollback_store_test.cpp`, `TestOnePad0155`: the manager's address computed from the code words (0x102F9028) and the stage step's
+  comparison made there (and not at 0x10309028); the virtual Controller 2's decision (one pad: made on kpad1 as Controller 2, or 3 when
+  Controller 2 is a GamePad; a real Controller 2: none; no Controller 1: none; `OTHER_PAD=kpad2` / vpad0; `PADS=same`; `off`); then
+  both sides with one human each over real loopback match links: the host's select gets P2 as a CPU Mario (two entrants), the guest's
+  lobby states shown (choosing, ready, with "GUEST"), its own sent (not joined, choosing with DK and "HOST", ready); the merge (P2 the
+  guest's Mario, a human, on pad index 3; P1 DK on 2; keys 0 / 1; "HOST" / "GUEST"); the fighters' preload once, from the merged picks;
+  the battle's pads (P2 on the virtual controller's channel); the results (the other player's bit cleared, on both sides); the put-back
+  (P1 DK on its pad, P2 the placeholder again, now the guest's Mario); none with a human in P2 (the two-controller way) or outside the
+  Smash mode; then the guest: the host's state shown, its placeholder the host's DK, its own Mario on its one pad, the host's set-up
+  taken (P1 the host's DK on pad index 3, P2 its own on 2), the same players / controls / preload as the host, its results and its
+  put-back. Without the fix it fails: built against 0101 - 0154 it doesn't compile (no placeholder, lobby or virtual pad); with 0154's
+  manager address and no placeholder (the two changes taken out of this tree): 12 FAILs. The whole suite: `all passed`.
+- `run_net_mapping_test.sh`: passes; `tools/rollback/*_test.py`: pass; `check_gameplay_sites.py`: 0 of 657 sites differ on cross_f v288
+  and on be400445; `tools/bat_paren_check.py cemu/phase3/*.bat`: 0 ERROR; 0155 applies on 0101 - 0154 (a fresh 29f2f1f tree, the same
+  bytes as the tree it was made in). CafeSystem.cpp's block checked for syntax against the tree's headers (the store test doesn't build it).
+
+Not confirmed here (needs the game): that a CPU record written at the select's entry shows as a CPU panel with that fighter and lets
+one human confirm (the game keeps CPUs in D between matches, so the select should build it as its own); that the human's first press
+takes P1 and leaves the CPU in P2 (the join's slot choice for a human isn't mapped; if it took the CPU's place, the select would hold
+one entrant again: then the fallback is the keyboard as Controller 2, as before); that the game connects and reads the device-less Pro Controller on kpad1 as it did the keyboard's (the connect
+callback also needs the channel's entry +0 set, 0x0337131C, which run 95's keyboard on kpad1 had); that a Mii Fighter or a modpack
+fighter shown as the CPU placeholder is drawn without trouble (the default Mario avoids it with `plain`).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0153), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0155), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
