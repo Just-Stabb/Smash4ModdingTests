@@ -213,6 +213,23 @@ public relays and discovery), 30 s at 60 datagrams/s each way:
   path could have used its virtual adapter; a repeat with Radmin closed settles it. The `--force-relay` run (relay latency) is still
   to do.
 
+## The forced-relay test (2026-12-10)
+
+The same pair and artifact, the guest with `--force-relay` (so every packet goes through n0's relay, never direct):
+- **Connected on the relay only**: the guest connected in 305 ms (the host's 33802 ms is again the wait for the code); both
+  sides report `never direct (relay only)`, as forced.
+- **Latency**: QUIC RTT 45.3 ms (host) / 44.4 ms (guest) average; app RTT 47.2 / 46.6 ms average (min 41.6 / 41.5, max 65.3 /
+  137.4 ms; the guest's first-second QUIC estimate of 261.7 ms is the handshake, it settled to ~44 ms within a second).
+  That is the same as the direct path's 45–47 ms: for this pair the relay costs nothing measurable, so it is on or near the
+  route between them.
+- **Loss**: 0.00 % both ways (host 1806 / 1806; guest 1804 / 1804), no reordering, no queue drops, QUIC lost packets 0 / 0.
+  Max datagram 1414 bytes after MTU discovery, as on the direct path.
+- **What it settles**: even a pair that can't hole-punch would play this pair's matches at ~45 ms through n0's relay, and 30 s
+  at 60 datagrams/s each way (the rate a match sends) met no rate limit. Radmin doesn't matter for a relay path (it goes to
+  n0's relay over the internet). Still open: whether the earlier direct path used Radmin's adapter (repeat without
+  `--force-relay` with Radmin closed), a full-match-length run against the relay's limits, and pairs farther apart, whose
+  nearest relay may not be on their route.
+
 ## How this becomes the Cemu patch
 
 1. **Build:** a Rust step in the Cemu workflow (`rustup target add x86_64-pc-windows-msvc`, `cargo build --release
