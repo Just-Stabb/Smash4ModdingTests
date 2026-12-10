@@ -2679,6 +2679,16 @@ alone: artifact 16368074862 `cemu-smash4-friend-kit-windows-x64`, zip sha1 f1316
 d35561f6034e9b5dcf1a1b0597288e77122000507986aa28e3fc5ccb3ede9ef8; `patches-applied.txt` up to `0154-smash4-net-preload-once.patch`,
 the F2 bats in both zips the same bytes as the repo's.
 
+## Run 95's result (2026-12-10): 0153 + 0154 work
+
+The user's one-PC dry run on the 0153 + 0154 kit (zip sha1 f131670f): "All of the fixes worked successfully". The logs (F2H / F2J):
+the battle loaded with each side's own stage pick (no crash), both sides "ended at battle frame 7428 with no desync", 0 rollbacks, the
+results' panel 0 / panel 1 as P1 / P2 on both sides with each side confirming only its own player, `0153: a Smash-mode battle (battle
+mode 0x00 ...): a netplay match`. One diagnostic didn't do its job: `0154: the fighters' preload ...: the preload manager isn't there`
+(the stage step's comparison of the preload entries with PLAYERINFO found no manager to read at that point, so it compared nothing; the
+battle loading the right fighters is the evidence). The logs hold no Controls-test battle (no `0153: ... played locally` line).
+Next: the two-PC test with the friend; then one controller each (the other player's panel from the link).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
