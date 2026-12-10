@@ -118,8 +118,15 @@ state 4  (0x033AA8E8): NetSystem+0x108 == 6 ? -> state 6 : start NEX login 0x033
 state 6  (0x033AA974): bl 0x0338D148; bl 0x03381930; result = 1
 ```
 
-Offline: state 4 starts NEX login; the token request fails; result 2 -> error popup. **[medium-high]** (exact popup /
-error number unconfirmed: probe P1).
+Offline: state 4 starts NEX login; the token request fails; result 2 -> error popup. **[medium-high]**
+
+**P1 result (the user's offline Cemu with the modpack, 2026-12-10):** Online on the main menu -> the game's own
+"Connect to Nintendo Network?" (No / OK) -> OK -> the system's error viewer: **Error Code 102-1021**, "Use of this
+feature requires a linked Nintendo Network ID. You can link an ID from User Settings." So the game stops at the first
+online step, the account login, before any room screen, as predicted. 102-xxxx is the account (nn_act) family and the
+text matches `ACTResult_NotANetworkAccount`. Still open: which call's result raises it (the NEX token in state 4, or an
+earlier account check before the Login task); a logging build at the error viewer's call answers that, and tells whether
+T1 alone is enough or the account check needs its own trick.
 
 Minimal tricks (pick one):
 
@@ -364,7 +371,8 @@ from our local flow while the link waits for the other side, giving "Waiting for
 ## 8. Probes (cheapest first)
 
 * **P1, offline run (anyone, 5 minutes).** Cemu without online files: Online -> With Friends. Note the screen and the
-  error code. Confirms section 3 / 4.1.
+  error code. Confirms section 3 / 4.1. **Done 2026-12-10: "Connect to Nintendo Network?" then Error Code 102-1021
+  (linked Nintendo Network ID needed), see 4.1.**
 * **P2, ground truth from the user's own Pretendo session (research only; players never need it).** The user runs
   Create Room / Join with a second instance or a friend, with a logging build. Log: task requests and results
   (`0x0338B9C0`, `0x0338C044`, `0x0338C270`, `0x0338C61C`, task `+0x74` writes), friend-sequence phase `+0x8C`
