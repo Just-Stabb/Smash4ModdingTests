@@ -3071,6 +3071,11 @@ relay)`); the 60 s summary (RTT min / avg / max); each session's `[net] 0162: th
 both PCs forces the relay (no direct path tried; the relay is reached over HTTPS, so it also works where UDP is blocked); the F3
 bats over Radmin VPN remain the fallback.
 
+**The build** (0162): Actions run 48531874799 from 2a6dc07 (started by the push), artifact 16399529297 `cemu-smash4-windows-x64`,
+zip sha1 1224be7ada8bdec774c6dd6ab1c74e81777d9be5; the friend kit alone (F2, F3 and F4 bats): artifact 16399274393
+`cemu-smash4-friend-kit-windows-x64`, zip sha1 85a2233d9755736333b0b78df2e343439e14b532, sha256
+d93cba83e65224832e6f3c7e7eb360517a3d1ca0ec67a8155bcf07bce6724e70; `patches-applied.txt` up to `0162-smash4-net-iroh.patch`.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

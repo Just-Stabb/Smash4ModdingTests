@@ -6621,7 +6621,18 @@ Checked here (0162):
 
 Not confirmed here (needs two PCs): a direct path between two real routers (NAT hole punching) and how often it falls back to the
 relay; the relay's latency and limits over a whole match; Windows Firewall's prompt for Cemu; the room window on Windows (its look,
-the clipboard, over a fullscreen game); MSVC linking the staticlib into `/MT` Cemu (the build below).
+the clipboard, over a fullscreen game).
+
+Built with MSVC on Actions (0162, the iroh connection): run 48531874799 (started by the push of commit 2a6dc07; every step passed),
+artifacts 16399529297 (`cemu-smash4-windows-x64`, sha256 `435c5f3c142d805bb92036e37d8886cb31c99b358c787c39d5c32bf28a6c1a16`, sha1 of
+the zip `1224be7ada8bdec774c6dd6ab1c74e81777d9be5`) and 16399274393 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`d93cba83e65224832e6f3c7e7eb360517a3d1ca0ec67a8155bcf07bce6724e70`, sha1 of the zip `85a2233d9755736333b0b78df2e343439e14b532`). The
+Rust step: rustc's `native-static-libs: legacy_stdio_definitions.lib bcrypt.lib advapi32.lib kernel32.lib ntdll.lib userenv.lib
+ws2_32.lib dbghelp.lib synchronization.lib /defaultlib:libcmt` (the static C runtime, all in CMake's list); the link's warnings the
+same as 0161's (none new). Checked: `patches-applied.txt` ends with `0162-smash4-net-iroh.patch` (62 patches), `built-from-commit.txt`
+says 2a6dc07; the friend kit's F2, F3 and F4 bats the same as the repo's, `THIRD_PARTY_NOTICES_IROH.txt` (266 crates) in both zips;
+its Cemu.exe (sha1 `acb784cea2c423c8c8a08cb5bee9998a70227175`) the same bytes as the main zip's and carries `smash4_iroh 0.1.0 (iroh
+1.6.0)`, the room window's titles, the `0162: the room is open` line and the hello's `0101-0162`, not the build-without-iroh text.
 
 ## Updating the base
 
