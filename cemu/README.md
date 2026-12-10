@@ -6212,6 +6212,15 @@ five handlers run with the new type; what each draws isn't traced), and that one
 start (0x0204FD7C) clears it later than the watch's 5 s (of what it calls, 0x0290B744 and 0x0286827C keep the slots' types, read;
 0x02867FD0 / 0x02868B4C not traced through); that the human's first press takes P1 (0x0289EF8C's order, read) in the real select.
 
+Built with MSVC on Actions (0156, the CPU panel): run 48490533129 (commit 344b1b5; every step passed), artifacts 16375985649
+(`cemu-smash4-windows-x64`, sha256 `a12c8d8dc6956a97bbc18bafe34d2c70b755d317019064f279e4d87efb569748`, sha1 of the zip
+`deae4fe534fc013d52ffef7194fdbef558b8cea8`) and 16376085426 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`5a48fdc7a71b7251b66d4d1eb4680449c95663afb7f9ebe66dd883b3a68fdcac`, sha1 of the zip `adfb03613e5cfb0e966f4618d1ec2404ffb8284a`).
+Checked: `patches-applied.txt` ends with `0156-smash4-net-cpu-panel.patch` (56 patches), `built-from-commit.txt` says 344b1b5; the
+friend kit's F2 bats and guide the same as 344b1b5's; its Cemu.exe the same bytes as the main zip's and carries `0101-0156`. Checked on
+a fresh tree (29f2f1f + 0101 - 0156): the store test and the net mapping test pass; the site checks 0 BAD on cross_f v288 and on
+be400445; the bats' bracket check 0 ERROR.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0156), fix conflicts,

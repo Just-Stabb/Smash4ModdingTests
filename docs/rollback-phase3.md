@@ -2820,6 +2820,11 @@ stays your own Wii U Pro Controller.
 
 **If the CPU panel still misbehaves:** `CEMU_SMASH4_NET_OTHER_PANEL=off` in both bats and the keyboard as Controller 2, as run 95.
 
+**The build** (0156): Actions run 48490533129 from 344b1b5, artifact 16375985649 `cemu-smash4-windows-x64`, zip sha1
+deae4fe534fc013d52ffef7194fdbef558b8cea8; the friend kit alone: artifact 16376085426 `cemu-smash4-friend-kit-windows-x64`, zip sha1
+adfb03613e5cfb0e966f4618d1ec2404ffb8284a, sha256 5a48fdc7a71b7251b66d4d1eb4680449c95663afb7f9ebe66dd883b3a68fdcac;
+`patches-applied.txt` up to `0156-smash4-net-cpu-panel.patch`.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
