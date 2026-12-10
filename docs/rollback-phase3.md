@@ -2759,6 +2759,12 @@ controller and doesn't pick a fighter for the other player. What changed:
 `CEMU_SMASH4_NET_OTHER_PANEL=off` in both bats and use the keyboard as Controller 2 as in run 95 (everything else of 0155 stays); send
 both zips. `CEMU_SMASH4_NET_OTHER_PANEL=plain` keeps the CPU but always as Mario (if another fighter as a CPU misbehaves).
 
+**The build** (0155): Actions run 48484753307 from 09cea8a, artifact 16373196827 `cemu-smash4-windows-x64`, zip sha1
+85df64e2710f3e80c704754f49d6e266e347acea, sha256 932327c8916968425ebd62ea5e8f2c050cbab1d0911a58398ce1b5a00b414ad0; the friend kit
+alone: artifact 16371958670 `cemu-smash4-friend-kit-windows-x64`, zip sha1 07d323ea1fba90eafd49cdc5147c489e6cf838cd, sha256
+d45c36eab54d9081511338e6cf1850664b0f0fc67388eb7e7e8bb71474d39987; `patches-applied.txt` up to `0155-smash4-net-one-pad.patch`, the
+F2 bats in both zips the same bytes as the repo's.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -6134,6 +6134,17 @@ one entrant again: then the fallback is the keyboard as Controller 2, as before)
 callback also needs the channel's entry +0 set, 0x0337131C, which run 95's keyboard on kpad1 had); that a Mii Fighter or a modpack
 fighter shown as the CPU placeholder is drawn without trouble (the default Mario avoids it with `plain`).
 
+Built with MSVC on Actions (0155, the one-pad friend kit): run 48484753307 (commit 09cea8a; every step passed), artifacts
+16373196827 (`cemu-smash4-windows-x64`, sha256 `932327c8916968425ebd62ea5e8f2c050cbab1d0911a58398ce1b5a00b414ad0`, sha1 of the zip
+`85df64e2710f3e80c704754f49d6e266e347acea`) and 16371958670 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`d45c36eab54d9081511338e6cf1850664b0f0fc67388eb7e7e8bb71474d39987`, sha1 of the zip `07d323ea1fba90eafd49cdc5147c489e6cf838cd`).
+Checked: `patches-applied.txt` ends with `0155-smash4-net-one-pad.patch` (55 patches), `built-from-commit.txt` says 09cea8a;
+`F2_host.bat` / `F2_join.bat` in both zips the same bytes as `cemu/phase3`; the friend kit's Cemu.exe the same bytes as the main zip's
+(so CafeSystem.cpp's virtual Controller 2 compiled with MSVC), its guide the same as `docs/friend-beta-guide.md` (CRLF); `Cemu.exe`
+carries the hello's `0101-0155`, `CEMU_SMASH4_NET_OTHER_PANEL` and `CEMU_SMASH4_NET_VIRTUAL_PAD`. Checked on a fresh tree (29f2f1f +
+0101 - 0155): the store test and the net mapping test pass; the site checks 0 BAD on cross_f v288 and on be400445; the bats' bracket
+check 0 ERROR.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0155), fix conflicts,
