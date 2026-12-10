@@ -2834,6 +2834,9 @@ into the character select` (the game kept the CPU fields; no put-back needed); 0
 (`P1 fighter 4 costume 0; P2 fighter 3 costume 1`, the same on both sides); both sides "ended at battle frame 7428 with no desync".
 Next: 0157 (the Online button leads to the netplay flow with the 1on1 select; the Smash button stays local).
 
+Later the same day, on the same kit, the user ran a one-PC dry run with two modpack fighters, **Cementoss and Sephiroth on Smashville**
+(the moving platform): "No desync or lag" (no logs sent).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
