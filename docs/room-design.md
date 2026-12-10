@@ -103,7 +103,7 @@ The stage is set later, at state 4, by `0x03014E28` from D `+0x470`.
 | `+0x06` | player type: 0 CPU, 1 none, 2 human, 3 amiibo; `0x100B028C` maps it to PLAYERINFO `+2` (high) |
 | `+0x07` | UI character id, `0xFF` none (high) |
 | `+0x08` | costume (high) |
-| `+0x09` | custom preset index into MENUSAVE `+0x490` (→ `0x02909BB4` → PLAYERINFO `+3`) (medium) |
+| `+0x09` | **the slot's player-number key** (D slot `+0x21`; not a custom preset: corrected by 0152): the D init gives slot s the key s (`0x02867B30`); `0x02909BB4` reads MENUSAVE `+0x490` [key] → PSEL `+0x98` → PLAYERINFO `+3` (the player's number: HUD and results panel) and, free-for-all, PSEL `+0x9B` → PLAYERINFO `+0xC` (the colour); the game's record move `0x02C8F524` keeps each destination slot's key (`0x02C8F698` / `0x02C8F6DC`). A record copied into another slot must keep the slot's key (run 92) (high) |
 | `+0x0C` - `+0x0F` | the four specials' variants (medium) |
 | `+0x1A`, `+0x1C` (u16), `+0x1E` | equipment (medium) |
 | `+0x20` | the Mii fighter's name (medium) |
@@ -120,7 +120,7 @@ The rest of D:
 | `+0x470` | the stage pick: `+1` the stage UI pick (compared with the random index at `0x030A9B54`), `+2` a flag, `+8` (s8) the form; `0x03019780` converts it to a stage id (medium) |
 | `+0x478` | passed to `0x03014700` (low) |
 | `+0x48C` | the seed source (→ rule `+0x1C` → SETTINGS `+0xA8`) (high) |
-| MENUSAVE `+0x490` | the options block, `0x224` bytes, copied by `0x02869044` (medium) |
+| MENUSAVE `+0x490` | the player-number table, 8 bytes (key → number; s → s from the D init `0x02867B48`, rewritten only online by `0x02868E0C` after `0x029094DC`) (high, 0152); the block `0x224` bytes from here is copied by `0x02869044` (medium) |
 
 **PSEL** (`0x128` bytes, built by `0x0301491C(slot, &psel)`):
 - `+0x74` = D `+0x458`;
@@ -202,7 +202,8 @@ online mode fills the same structures from a D that the network wrote. Our room 
 | fighter, costume, player type, team, handicap | D slot SEL `+7`, `+8`, `+6`, `+5`, `+0` | `0x03012D34` → PLAYERINFO `+1`, `+6`, `+2`, `+5`, `+0x32` |
 | pad | MODE `+0xB58 + slot x 0xC` byte 0 | PSEL `+0x9C` → PLAYERINFO `+9` / `+0x50` |
 | name tag and its controls | SEL `+1` (an index into this console's save name list), SEL `+0x44` | PLAYERINFO `+0x2E` (index), `+0xE8` (text); the battle looks the controls up by the index (where: not found yet) |
-| custom set | SEL `+9` (an index into this console's presets, MENUSAVE `+0x490`), `+0xC` - `+0x1E` | PLAYERINFO `+3`, `+0x1CA` - `+0x1D3`, `+0x1D8` - `+0x29C` (resolved floats) |
+| player number (HUD / results panel, the free-for-all colour) | SEL `+9` = D slot `+0x21`, the slot's key, through MENUSAVE `+0x490` (0152) | PLAYERINFO `+3`, `+0xC` |
+| custom set | `+0xC` - `+0x1E` | PLAYERINFO `+0x1CA` - `+0x1D3`, `+0x1D8` - `+0x29C` (resolved floats) |
 | rules | D `+0x458` (`0x18` bytes), MODE `+0x0A` (8 bytes) and `+0x12` (9 bytes) | the rule object (`0x0301347C`) → SETTINGS (`0x03013858`) |
 | stage | the stage select scene (its pick at scene `+0x1A0`; `0xFE` may be random, low) → D `+0x470` | `0x03014E28` → `0x03014700` → STAGESET `+0x1810` |
 | seeds | D `+0x48C` | SETTINGS `+0xA8` → battle object `+0x24` → RNG 0 (`0x02FF69A8`) |
@@ -210,7 +211,9 @@ online mode fills the same structures from a D that the network wrote. Our room 
 
 **The flow:** CSS (state 1) → stage select (states 2 / 3) → battle (state 4) → unlocks (5) → records (6) → CSS (state 1).
 D survives the whole loop; PLAYERINFO and SETTINGS are rebuilt at each CSS confirm. So the room's character select after a
-match is simply state 1 again, with every slot as it was.
+match is simply state 1 again, with every slot as it was - unless something wrote D or the pad entries for the match: 0148's copy
+moved the guest's pad entries into the host's slots and the select found its pad in another slot (run 92: a new panel). 0152 puts
+the select's own bytes back at state 1's entry (`0x0217750C`).
 
 ### 1.4 Filling the other player's slot from outside
 
@@ -382,6 +385,28 @@ All the functions compared:
 - the rest: `0x02FFD69C`, `0x030CB3C8`, `0x02176FF0`, `0x0217721C`, `0x021773A8`, `0x021766F0`, `0x02FFB46C`.
 
 The one difference is `0x03014720` (the stage-kind limit, `0x80` → `0x96`). The room's draw must use the modpack's kinds.
+
+### 1.9 The character select's panel state (partial, 0152)
+
+What the select reads and writes outside its own scene object, as far as mapped (for the route where the other player's panel lives in
+the select itself, driven from the match link, with no stand-in and no late merge):
+
+| state | where | known |
+|---|---|---|
+| a panel's join / player type | D slot `+0x1E` (SEL `+6`: 0 CPU, 1 none, 2 human, 3 amiibo) | high |
+| fighter, costume, team, handicap | D slot `+0x1F`, `+0x20`, `+0x1D`, `+0x18` | high |
+| name tag | D slot `+0x19` (this console's name list), `+0x5C` (its text, 0x16 bytes) | high |
+| the panel's pad | MODE `+0xB58 + slot x 0xC`: byte 0 the pad index, byte 1 the name's controls id, `+8` an amiibo's id; reset by `0x02FFB118` | high |
+| the player number | D slot `+0x21` (the key) → MENUSAVE `+0x490` | high (0152) |
+| the stage select's memory | the chooser slot's `+0x74` (12 bytes, copied to D `+0x470` by `0x03014638` at state 3's entry); the chooser `0x029094E8` (0 offline) | high |
+| other per-slot bytes | MENUSAVE `+0x499 + s` (0), `+0x4A4 + s` (-1), `+0x4AC + s` (-1), `+0x4B4 + s` (`0xFF`), `+0x4BC + s` (-1) from the D init; `+0x4A4 + i` written by `0x028B2200` (= `0x0290953C(...)`) and `0x028B1D20` (-1) through the block copy `0x02869044` | low: what they mean |
+| ready / confirm | the select scene's own state (created at `0x02177534`, `0x030CB3A8` with MeleeLocal `+0xE8`); it ends with result 2, read at `0x02176D0C` | medium |
+
+Not mapped: the select scene's panel objects (made from D and the pad entries when the scene starts; whether a write into D or a pad
+entry while the scene runs is shown, kept or overwritten), what the start check counts (the "ready to fight" banner), and how a
+panel is created for a pad's first press. The next reads: a write watch on D `+0x9E` / `+0x9F` (P2's type / fighter) and MODE
+`+0xB64` (P2's pad entry) while P2 joins and picks in the select, to find the panel object's code; then whether setting a panel's
+fighter / costume / name from outside (the remote's pick, live) is drawn and counted. Until then the stand-in (Controller 2) stays.
 
 ## 2. The Cemu side
 

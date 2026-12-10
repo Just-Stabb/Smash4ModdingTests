@@ -49,7 +49,8 @@ Both PCs the same way. If they don't match, the match is refused and the message
 
 ## 5. The guest's steps (the player who joins)
 
-You pick only **your own** fighter. The rules and the stage are the host's.
+You pick only **your own** fighter and **your own stage**. The rules are the host's. The stage played is drawn from your pick and
+the host's (either one, the same on both PCs).
 
 1. Double-click **`F2_join.bat`** in the new folder.
 2. Type the host's address (`26.x.x.x`, the host tells you) and press **Enter**.
@@ -60,19 +61,23 @@ You pick only **your own** fighter. The rules and the stage are the host's.
 7. Press **A** on the **keyboard**.
 8. Pick **any** fighter there (the host's fighter takes its place).
 9. Press **Start** (or "Ready to fight").
-10. Pick **any** stage.
-11. Wait. The match loads: you are **P2**, on your controller.
+10. Pick **your** stage (**not Random**). You don't wait before it: each of you is on his own stage select.
+11. Wait: if the host hasn't picked his stage yet, "Netplay: waiting for the host's match". The match loads on the stage drawn from
+    the two picks: you are **P2**, on your controller.
 12. After the match, on the results screen, press **A** once. Go back to the menu and **close Cemu**.
 13. Send the file that opens (`F2J_logs.zip`) to the host.
 
-If you see **"Netplay: waiting for the host's match"**, the host isn't ready yet: just wait (2 minutes at most).
+If you see **"Netplay: waiting for the host's match"**, the host hasn't picked his stage yet: just wait (2 minutes at most).
+
+After the match, back at the character select, you find your own fighters, name tag and rules as you left them.
 
 **Name tags:** you may use **your own name tag**: pick it on your panel at step 6. Both PCs then use **its controls** for you and
 show its name over your fighter. Netplay matches are **not added** to the name tag's records (games played, fighter stats).
 
 ## 6. The host's steps (the player who hosts)
 
-You pick **your own** fighter, the **rules** and the **stage**. The guest picks his own fighter on his PC.
+You pick **your own** fighter, the **rules** and **your own stage**. The guest picks his own fighter and stage on his PC; the stage
+played is drawn from the two picks (either one, the same on both PCs).
 
 1. Double-click **`F2_host.bat`**. Its window shows your Radmin address (`26.x.x.x`): tell it to the guest.
 2. In Cemu, start Smash 4, choose **Smash**.
@@ -81,15 +86,17 @@ You pick **your own** fighter, the **rules** and the **stage**. The guest picks 
    its controls are used on both PCs, and netplay matches aren't added to its records).
 5. Press **A** on the **keyboard** and pick any fighter there (the guest's fighter takes its place). Setting P2 to **CPU**
    instead works too.
-6. Start, then pick the stage (**not Random**). For the first matches: **Kongo Jungle 64**, fighters from the original game
-   (not the modpack's new ones).
-7. If the guest hasn't confirmed yet: **"Netplay: waiting for the other player's pick"** (2 minutes at most).
+6. Start (no wait here), then pick **your** stage (**not Random**). For the first matches: **Kongo Jungle 64**, fighters from the
+   original game (not the modpack's new ones).
+7. If the guest hasn't picked his stage yet: **"Netplay: waiting for the other player's pick"** (2 minutes at most).
 8. The picture stops on the battle's first frame: it waits for the guest. A second or two after both are in, the match starts.
    You are **P1**, the guest **P2**, on both PCs. Play.
 9. On the results screen press A for **your own** player only. Go back to the menu and **close Cemu**. One match per start:
    for another match, both start the bats again.
 
-Either of you can confirm first: each game waits at its confirm for the other's pick, and the guest's game waits for your stage.
+Either of you can be first: nobody waits at the character select; after both stage selects, the one who finished first waits for the
+other, then both games load the same match (your rules, both fighters, the drawn stage). Back at the character select after a match,
+each PC shows its own picks again.
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
@@ -105,8 +112,11 @@ Either of you can confirm first: each game waits at its confirm for the other's 
 | `refused: ... the players are in different slots` | the picks didn't reach the other PC in time (see the waiting messages below) |
 | `refused: ... the matches differ` | the same: the other PC's pick or the host's match didn't arrive in time |
 | `refused: ... the controls differ for P1 / P2` | a name tag's controls didn't reach the other PC (its pick came too late, or a bat without F2): start both again |
-| `waiting for the host's match` | the guest: the host hasn't confirmed yet; it goes on by itself |
-| `waiting for the other player's pick` | the host: the guest hasn't confirmed yet; it goes on by itself |
+| `refused: ... two players have the same player number` | the match set-up is broken (an old or mixed copy): back to the character select, start again; send the logs |
+| `refused: ... the players' numbers / colours differ` | the two PCs built the players differently: start both again; send the logs |
+| `the match can't be copied: ... CEMU_SMASH4_NET_STAGE: here each, there host` | one PC runs an older F2 bat: use the same F2 bats on both |
+| `waiting for the host's match` | the guest: the host hasn't picked his stage yet; it goes on by itself |
+| `waiting for the other player's pick` | the host: the guest hasn't picked his fighter and stage yet; it goes on by itself |
 | `the host's match didn't come in 120 s` / `the other player's pick didn't come in 120 s` | nothing came from the other PC; check the address, Radmin and the firewall, start both again |
 | `your own controller (Controller 1) didn't join` | press A on your own controller (not only the keyboard) in the character select |
 | `the match can't be copied: ...` | the two PCs don't run the same build or bats (use F2 on both) |

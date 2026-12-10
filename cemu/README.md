@@ -5800,8 +5800,101 @@ built-from-commit, THIRD_PARTY_NOTICES and guide (CRLF, with the modpack graphic
 `Cemu.exe` carries the hello's `0101-0151`, `~gpacks_all=`, the 0151 log lines (MEM2 as mapped, the graphics heap, the regions
 DROPPED, the mirror's cost, /vol/content/patch as Cemu loads it) and refusals (the Extended Memory pack, the game's files).
 
+### 0152: run 92's dry run, the player-number key, each side's own stage, the character select put back
+
+The user's F2 dry run (one PC, two Cemus, the two set-ups different on purpose: the host Smash, Time 2 min, items off, P1 DK on its pad,
+P2 keyboard fighter 21, Kongo Jungle 64; the guest Stock, P1 Mario costume 1 with the name tag "GUEST" on its pad, P2 keyboard fighter
+30, Battlefield) ended at battle frame 7428 with no desync, but on **both** windows: stocks shown in a Time match (1), P2's HUD drawing
+every modpack element (MP gauge, command menu, trait label) without a proper % / emblem (2), DK's panel with Mario's stock icon (3), no
+hits between P1 and P2 (4), a white box instead of Mario on the results (6), and back at the character select a new panel for the pad
+user with the old ones kept (7). The control test (both set-ups the same, no differing merge, no pad move) was all normal.
+
+**The root cause of 1 - 4 and 6: D slot +0x21 is the slot's player-number key.** It was read as SEL +9 "custom preset" (room-design,
+0148 - 0151's logs). The game:
+- the D init gives slot s the key s and MENUSAVE +0x490 + s = s (`0x02867B30 stb r25, 0x21(r23)`, `0x02867B48 stb r25, 0x490(r11)`);
+- `0x02909BB4(slot)` returns MENUSAVE +0x490 [D slot +0x21] (`0x02909C08` / `0x02909C14`) -> PSEL +0x98 (`0x03014A14`) -> **PLAYERINFO
+  +3** (`0x03012E14`: the player's number, its HUD panel and results panel) and, in a free-for-all, PSEL +0x9B -> `0x028E208C` (rules
+  +0 == 0: r6) -> **PLAYERINFO +0xC** (`0x03012EA0`: its colour, what decides who can hit whom);
+- the table is only rewritten online (`0x02868E0C`, after `0x029094DC`'s online check); the game's own record move (`0x02C8F524`:
+  `0x02C8F698 lbz r6, 0xa1(r5)` ... `0x02C8F6DC stb r6, 0x21(r5)`) keeps each destination slot's key.
+
+0149's merge copied the guest's own slot-0 record whole into P2, its key 0 with it, and the guest copied that set-up: both PCs built two
+players number 0 (the logs' "P2 ... custom preset 1 -> 0" on both sides; the V lines' FighterEntry e1 record at frame 0 has no `9c=1` as
+in run 91, the same team / number as e0; DK took 0 damage all match). P1's HUD panel was bound twice (P2 last: Mario's icon on DK's
+panel), P2's never (the modpack's caves draw every element, the default stock heads: the stocks in a Time match), the two had one colour
+(no hits), and the results built panel 0 only (`0147: the results screen's panel 0 is slot P1` on both sides, no panel 1: the white box).
+SETTINGS was the host's on both PCs (`every other byte the same as the host's`; the timer ran down: a Time match).
+
+**The fix**: every record written into a slot (the host's merge, the guest's copy) keeps that slot's own key; the logs name it `key`
+and print `0152: the player-number keys (D slot +0x21 -> MENUSAVE +0x490 -> PLAYERINFO +3 / +0xC): P1 key 0 -> number 0, P2 key 1 ->
+number 1` (on the guest: `kept as this side's own slots'`, and where the host's key / number differs, which the battle's check then
+refuses). The guest's hold for the host's set-up compares its pick without the key. The match descriptor gets **`players=P1:0/0,P2:1/1`**
+(each entrant's PLAYERINFO +3 / +0xC, compared): different on the two PCs: refused ("the players' numbers / colours differ"); two
+entrants with one number (with the match copy on: only a write into the select's records makes that): `,dup=P1+P2`, refused on both
+sides even when both are the same ("two players have the same player number ...: the match set-up is broken (a stale or mixed copy ...);
+go back to the character select and start again"). A recording from before 0152 has no key: not compared. The 0147 results bit clear is
+unchanged: it finds the other side's player by its pad (PLAYERINFO +9), and with two numbers the builder makes panel 1 too.
+
+**Item 5: each player's own stage (`CEMU_SMASH4_NET_STAGE=each`, the F2 bats; `host`: 0149's flow).** No hold at the character
+select's confirm (0x02176C04): each side goes on to its own stage select (`0152: the character select confirmed ... no hold here`; the
+confirm's set-up is the side's own for now: nothing sent or written). The stage select's pick ends in D +0x470 at state 3's entry
+(`0x0217721C`: `0x02177294 bl 0x03014638` copies the chooser slot's +0x74 there); the hook at **`0x02177298`** (`bl 0x03014E28`, the
+stage step's call) then:
+- each side sends its pick ('P', as 0149) and its stage ('G': version 1, D +0x470, the pick's sequence): `0152: the stage select done
+  ...: this side's stage pick (D +0x470) 001c... sent with its pick 1`;
+- the host holds for the guest's pick and stage (the side that picked first waits: "waiting for the other player's pick (... they pick
+  their fighter and stage and start)"), merges (keys kept) and draws: two picks that count -> a seed from both picks and their sequences
+  (FNV-1a, the same numbers on both PCs) picks one (`0152: the stage: the host's pick ..., the guest's ...: drawn from the two picks
+  (seed ...: the guest's)`); the same pick -> it; a pick still at the random id (D +0x471 = 0x030A9B54's `li r3, 0x2e`) yields to the
+  other; both random -> the host's (the game resolves it);
+- the guest holds for the host's set-up as 0149 (M / T / N, with its current pick in P2) and its stage ('S': 48 bytes, the drawn stage,
+  the host's and the guest's picks, the seed, both sequences), checks its own pick is the one drawn with and the draw comes out the same;
+- the set-up **runs again** from the hook: LR = 0x02177298, IP = 0x02176C04, so the game's own set-up (the rules, SETTINGS, PLAYERINFO
+  from the merged D, the amiibo) runs with its hooks (the entry knows it is the second run; the SETTINGS step does the host's sending /
+  the guest's switches, the names and controls as 0150) and returns to the hook, which writes the drawn stage into D +0x470 and makes
+  the displaced call (`0152: the match set-up (0x02176C04) runs again from the stage step`, `0152: the stage ... sent with set-up 1`).
+  The stage step (0x03014E68) checks D +0x470 (`0152: the stage step: D +0x470 = the drawn stage ...`).
+State 3's update (0x02176DFC: `0x03017BE4`, the fighters' use counts) runs after the entry: it counts the merged players. The match
+link's hello carries `stage=each|host` (compared: "CEMU_SMASH4_NET_STAGE: here each, there host ...").
+
+**Item 7: the character select put back.** The guest's copy moves its pad entries into the host's slots (`moved P1 <- P2's (pad 3),
+P2 <- P1's (pad 2)`), which the control test never did; back at the character select the select found its own pad in another slot (a
+new panel, the old ones kept). Now the first write of a flow (the merge, the copy, the SETTINGS step's name ids) snapshots the select's
+own state (D's records and +0x404 - +0x46F, MODE +0x00 - +0x1A, the pad entries), the SETTINGS step snapshots what was written, and the
+hook at **`0x0217750C`** (`bl 0x02A4C6F0`, state 1's entry: the select entered the first time, back from the stage select, after a
+battle's results) puts back every byte that still holds what was written (the game's own changes since are left): `0152: the character
+select's own state put back (...): N bytes ...; the records P1 (...) ...; the pad entries P1 pad 3 -> 2 ..., P2 pad 2 -> 3 ...`. Each PC
+then shows its own picks, name tags and rules again.
+
+The hellos' patch list `0101-0152`. The F2 bats set `CEMU_SMASH4_NET_STAGE=each` (their names kept: the settings are the same but
+that line).
+
+**Code words** (s_f2Words, both exes the same; `check_gameplay_sites.py`'s 0152 sites): the key's init, read, PLAYERINFO +3 / +0xC,
+the record move, the online rewrite; state 3's entry (0x021775C8 / CC, 0x02177270 - 0x0217729C, 0x03014638's copy, the random check
+0x021772DC, 0x030A9B54) and state 1's (0x021774C0, 0x0217750C - 0x02177534). An exe that differs: no hook at all (0147's by-hand set-up).
+
+Checked here (0152):
+- `rollback_store_test.cpp`: `TestF2Each0152` (the settings; the hellos' stage; the draw: deterministic, a random pick yields, both
+  outcomes; run 92's merge rebuilt through a model of 0x03014D3C: two players number 0, refused, the keys kept: `P1:0/0,P2:1/1`; the
+  dry run's two set-ups with **two different name tags** ("HOST" id 5, "GUEST" id 6), different rules, fighters, switches and stages: no
+  hold at either confirm, the host holding 300 ms for the guest's later pick, the merge (P2's key 1), the set-up run again through its
+  hooks, the drawn stage on both PCs, the guest's pad move as in the dry run, both PCs with the same D, rules, SETTINGS switches,
+  players, controls (ids 0x78, the exchanged records: 0150's path unchanged) and stage, and each PC's character select put back (a byte
+  the game changed since left)); 0149 / 0150's tests now expect P2's own key; `F2Side` gives the slots the init's keys.
+- `net_mapping_test.cpp`: `TestEach0152` (the "players" compare: dup on either side, a difference, a side without it; the match link's
+  stage hello; 'P' / 'G' (lost twice) and the 48-byte 'S' over a real link).
+- Both tests pass, also with AddressSanitizer / UBSan; `tools/rollback/*_test.py` pass; `check_gameplay_sites.py`: 0 of 564 sites
+  differ on cross_f v288 and on be400445; `tools/bat_paren_check.py cemu`: 0 ERROR; 0152 applies on 0101 - 0151.
+
+Not confirmed here (needs the game): the set-up's second run at state 3's entry (the tests model the game's calls; the code it runs is
+global getters and writes from D, no allocation seen in 0x02176C04, 0x030133FC, 0x03014D3C, 0x03014C34); that the HUD, hits and results
+are right with two numbers (the code path read; the dry run's case is the only evidence); where a Random stage pick is resolved (the
+stage select may resolve it itself: 0x03019780 / 0x03014700 have no random draw; a pick still at 0x2E yields); the restore's effect on
+the select's own panels (the D / pad state is the select's input; its panel objects aren't mapped: docs/room-design.md "The character
+select's panel state").
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0151), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0152), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

@@ -2528,6 +2528,71 @@ alone: artifact 16357105165 `cemu-smash4-friend-kit-windows-x64`, zip sha1 f2c66
 f8bdd573be6f5d00a1c7623f3ac144591b7389310cadbc582b92d0a259e34914; `patches-applied.txt` up to `0151-smash4-extended-memory.patch`, the
 F2 bats in both zips the same bytes as the repo's.
 
+## Run 93: run 92's dry run fixed: the player numbers, each player's own stage, the character select after a match
+
+Patch 0152 (`cemu/README.md`, "0152"; the build: see the end of this section). Run 92's dry run (the two set-ups different on purpose)
+ended with no desync but broken on **both** windows: stocks in a Time match, P2's HUD drawing every modpack element without a proper %,
+DK's panel with Mario's stock icon, no hits between the two, a white box for Mario on the results, and back at the character select a new
+panel for the pad user. The cause: D slot +0x21, read as a "custom preset", is the slot's **player-number key** (D init 0x02867B30 /
+0x02867B48 -> 0x02909BB4 -> PLAYERINFO +3, the player's number, and +0xC, the free-for-all colour); the merge copied the guest's slot-0
+record whole into P2, its key 0 with it, so both players were number 0 (the logs' "custom preset 1 -> 0" on both sides; the results
+building panel 0 only). The control test (the same set-ups) never changed it. Now each slot keeps its own key, the match descriptor
+compares the players' numbers and colours (`players=`) and refuses two players with one number, and the guest's moved pad entries (the
+extra panel) are put back when the character select is entered again. And **each player picks his own stage**: nobody waits at the
+character select; each goes on to his own stage select; after both, the one who picked first waits for the other, and the stage played
+is drawn from the two picks (the same on both PCs). The bats keep their names (`F2_host.bat` / `F2_join.bat`, one new line:
+`CEMU_SMASH4_NET_STAGE=each`), logs `F2H_` / `F2J_` as before.
+
+**The one-PC dry run** (as run 92, the same deliberately different set-ups, plus a stage pick on each side):
+1. The build into both Cemu folders as run 92 (the same graphic packs, the Extended Memory pack on, the guest's modpack graphic pack
+   folder a copy of the host's). Both Cemus' input settings as run 91 (Controller 1 a Wii U Pro Controller on your pad, Controller 2 one
+   on the keyboard). The guest's name tag "GUEST" (Tap Jump off, A as special) and, for the test with two tags, a host name tag "HOST"
+   with another visible change (e.g. B as jump).
+2. `F2_host.bat`: Smash, **Time 2 minutes**, items off; A on the **pad**: DK with the name tag "HOST"; A on the keyboard, fighter 21;
+   start: **no wait** here; on the stage select pick **Kongo Jungle 64**. "Netplay: waiting for the other player's pick (... they pick
+   their fighter and stage and start)" until the guest has picked his stage.
+3. `F2_join.bat` (`127.0.0.1`): Smash; **Stock**; A on the pad: **Mario costume 2 with "GUEST"**; A on the keyboard, fighter 30; start
+   (no wait); pick **Battlefield**.
+4. Expected on both windows: Time 2 minutes (a clock, no stock icons), the same stage (Kongo Jungle 64 or Battlefield, drawn), DK with
+   "HOST" in P1 (red, his own HUD panel with DK's icon and %) and Mario costume 2 with "GUEST" in P2 (blue, Mario's panel and %), hits
+   both ways, each player's name-tag controls on both PCs. On the results: DK and Mario's portraits on both windows (A once for your own
+   player). Back at the character select: on the host DK with "HOST" in P1 and the keyboard's fighter 21 in P2; on the guest Mario with
+   "GUEST" in P1 and fighter 30 in P2 - no extra panel; the rules as each set them. Close both; send both zips.
+5. Worth once more: the guest picks his stage first (the guest waits: "waiting for the host's match"); both pick the same stage; one
+   picks Random (the other's pick is played, or the logs show what a Random pick leaves in D +0x471); back out of the stage select to
+   the character select and start again (nothing was merged yet: nothing to put back).
+
+**What to look for in the logs (0152):**
+- At boot, both: `[net] 0148: ... 107 code words checked ...` and `[net] 0152: the player-number keys (D slot +0x21) stay each slot's own
+  in the merge and the copy; the character select's state is put back at its entry (hooked at 0x0217750c); the stage:
+  CEMU_SMASH4_NET_STAGE=each (hooked at 0x02177298) ...`.
+- At each confirm: `0152: the character select confirmed (0x02176C04): no hold here ...` and `0152: the confirm's set-up is this side's
+  own for now ...`.
+- After each stage select: `0152: the stage select done (0x02177298, before 0x03014E28): this side's stage pick (D +0x470) 001c... sent
+  with its pick 1` (the host 0x1C-ish for Kongo Jungle 64, the guest's Battlefield id).
+- The host: `0149: the guest's pick 1 merged ...; P2 (the guest's player): fighter ... key 1 -> fighter ... key 1` (the key the same on
+  both sides of the arrow), `0152: the player-number keys (...): P1 key 0 -> number 0, P2 key 1 -> number 1; P2 keeps its key 1 (the
+  pick's 0)`, `0152: the stage: the host's pick ..., the guest's ...: drawn from the two picks (seed ...: the host's / the guest's) ->
+  ...`, `0152: the match set-up (0x02176C04) runs again from the stage step, from the merged D`, then 0149 / 0150's set-up lines (the
+  human slots, the names and controls for this battle, `the match set-up 1 sent`), `0152: the stage ... sent with set-up 1`, `0152: the
+  stage step: D +0x470 = the drawn stage ...`.
+- The guest: `0148: the stage select done (0x02177298): the host's match is taken ...`, `the host's match (set-up 1) written ...` (no
+  `custom preset` / key change in P2), `0152: the player-number keys ... kept as this side's own slots': P1 key 0 -> number 0, P2 key 1 ->
+  number 1 (the same as the host's)`, `the pads: ... moved P1 <- P2's (pad 3), P2 <- P1's (pad 2)` (as run 92), `0152: the host's
+  stage (set-up 1): ... -> ...` (no "isn't the one the host drew with"), the set-up run again, the same names / controls hashes as the
+  host's, `0152: the stage step: D +0x470 = the drawn stage ...`.
+- At the battle, both: `0152: the players' numbers / colours (PLAYERINFO +3 / +0xC): P1:0/0,P2:1/1` (no "TWO PLAYERS SHARE A NUMBER"),
+  the descriptor agreeing, then as run 92 (`0150: P1's exchanged controls installed ...`, P2's), "ended at battle frame ... with no desync".
+- The results: `0147: the results screen's panel 0 is slot P1 ...` **and** `panel 1 is slot P2` on both sides.
+- Back at the character select: `0152: the character select's own state put back (the character select entered (0x0217750C)): N bytes
+  ...; the records P2 (...) ...; the pad entries P1 pad 3 -> 2 ..., P2 pad 2 -> 3 ...` (the guest; the host: its P2's record and the
+  ids).
+
+**If something fails** (one Cemu, the debugger): after the battle starts, PLAYERINFO +3 at `0x1047288B` (P1) and `0x10472C2B` (P2):
+0 and 1; +0xC (`0x10472894`, `0x10472C34`): 0 and 1 in a free-for-all. A breakpoint at `0x02177298` stops after the stage select:
+`r1`'s frame is 0x0217721C's; continuing, `0x02176C04` runs once more and returns to `0x02177298`. A refusal "two players have the same
+player number" names the slots (the set-up broken: start again from the character select).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
