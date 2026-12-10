@@ -5956,6 +5956,83 @@ the battle, e.g. backing out of the stage select, clears it at the select's entr
 would leave it until then: the battle mode check still makes the next non-Smash battle local); the challenger's battle (7) and the
 online modes not tried.
 
+### 0154: run 93's crash: the fighters' preload set once, so the set-up's second pass left the confirm's fighters in it
+
+Run 93's first 0152 dry run (one PC, `CEMU_SMASH4_NET_STAGE=each`; the host DK on its pad and the keyboard's fighter 21, Kongo Jungle 64;
+the guest Mario on its pad and the keyboard's fighter 30, its stage 0x01) crashed **both** Cemus while the battle loaded; so did the
+retry with later syncing and the one with the same stage on both sides. Both logs end at the same point: the set-up run again from the
+stage step, SETTINGS, `the stage step: D +0x470 = the drawn stage 0a0a...`, the battle's heaps (0x800000, then the seed, `[det]
+armed`, P1 / P2's controls installed, 0x1c2000, the effect heap 0x6c800000 size 0x8000000), one frame line, nothing. Run 92 (0151's
+host-stage flow: one set-up pass, at the confirm, with the merged picks) loaded the same heaps, then the fighters, and played. The
+stage is not it: 0x0A is the host's own pick (run 92 played it), the same-stage retry crashed too, and D +0x470 is the chooser slot's
++0x74 copied whole (0x03014638, 12 bytes; byte 1 the stage kind, which 0x03019780 resolves, the random id 0x2E included).
+
+**The cause: the second pass through the match set-up (0x02176C04) can't change the fighters' preload.** 0x03014D3C (PLAYERINFO from D,
+`0x02176C68`) ends with a loop calling **`0x03014584`** per player (**`0x03014E04`**), which calls `0x02E4DC90`: the preload manager
+(`[0x10309028]`) keeps one entry per player (`0x030C3368`: manager + 0x58 + PLAYERINFO +0x55 x 4; made by `0x030C2D70` when there is
+none) and **`0x030BFD84`** writes its fighter (+0x24 = PLAYERINFO +1) and costume (+0x28 = PLAYERINFO +6) **once**:
+`0x030BFD88 lwz r12, 0x58(r11)`, `clrlwi. r0, r12, 31`, `0x030BFD90 bnelr` (bit 0 of +0x58 set: return), then sets the bit and queues
+the entry's request (0x030BFD70). Only the character select's entry clears it (state 1's `0x0217750C bl 0x02A4C6F0` -> `0x02A4C744 bl
+0x030BFFD8`: +0x58 = 0, the requests taken back, a release queued and waited for, `0x030C00C0`): in the game a confirm, a back-out to
+the character select and a confirm again get a fresh entry. The battle's start loads each entry's fighter (`0x02FF22BC bl 0x030BFDF8`
+over the battle's fighters). 0152 ran the set-up at the confirm with each side's own picks, then again from the stage step (no
+character select in between) with the merged ones: the entries kept the confirm's fighters. On the host P2 stayed the keyboard's fighter
+21 while PLAYERINFO named the guest's Mario; on the guest P1 / P2 stayed Mario / fighter 30 (PLAYERINFO: DK / Mario). Each battle
+loaded fighters other than the ones it then built, on both PCs: the crash in the load. The rest of the second pass is rebuilt whole
+(the rule object on the stack, SETTINGS, PSEL / PLAYERINFO); the amiibo step `0x03014C34` has a similar path but only for amiibo
+players (none in netplay). The emulated call is sound: 0x02176C04 saves LR in the caller frame's LR word (r1 + 4 of 0x0217721C's frame,
+the callee's slot), returns with r1 restored and the nonvolatile registers kept, and 0x03014E28 takes no argument (it reads MENUSAVE / D
+itself); the stage select's scene changes come after 0x03014E28 in state 3's entry. Certainty: high from the code (the latch is
+unconditional, and every merged slot whose fighter changed kept the old one); the game has to confirm (below).
+
+**The fix** (only with `CEMU_SMASH4_NET_STAGE=each`): the confirm's pass leaves the preload call out, so the pass after the stage
+select is the preload's only pass, from the merged picks - what the game does with a single pass. A hook at **`0x03014E04`** (`bl
+0x03014584`): when 0x03014D3C was called from the match set-up (its return address 0x02176C6C at [r1 + 0x14C]) in the confirm's pass of
+the each flow, the call is skipped (the loop goes on; `[net] 0154: the confirm's set-up: the fighters' preload (0x03014584 at
+0x03014E04) left out; it is made once, from the merged picks, when the set-up runs again after the stage select ...`). The stage
+select reads PLAYERINFO / SETTINGS from the confirm's pass (the player count for its stage list, the rules), not the preload, so it
+is unchanged. Everything else of the confirm's pass is kept (no hold before the stage select, each side's own stage, the later picker
+waits, the drawn stage the same on both PCs, as 0152). The set-up always runs again when the confirm left the preload out, also when the
+guest's take of the host's set-up failed (`[net] 0154: the host's set-up wasn't taken: the set-up runs again for the fighters'
+preload, from this side's own set-up`; the battle's check then refuses a mismatch as before). At the stage step each player's entry is
+checked against PLAYERINFO: `[net] 0154: the fighters' preload (the battle's start loads each entry's fighter): P1 fighter 5 costume 0;
+P2 fighter 4 costume 0 (left out of the confirm's pass, made by the set-up run again: 8 calls)`; an entry set by an earlier pass is
+named `STALE` with a note on screen (go back to the character select). The hook goes in with 0x02177298's or not at all (then `each`
+falls back to the host's stage, as 0152 did without 0x02177298). Another mode's set-up calling 0x03014D3C (the return address differs)
+is left alone; 0153's mark / stage-step gate / character select hooks are unchanged and don't touch 0x03014E04.
+
+`CEMU_SMASH4_NET_STAGE=host`: no hook at 0x03014E04 or 0x02177298 (0149 / 0151's flow: one pass, at the confirm, with the merged
+picks; run 92 loaded fine on it) - the fallback if `each` still fails. The hellos' patch list `0101-0154`.
+
+**Code words** (s_f2Words, 130 now; both exes the same; `check_gameplay_sites.py`'s 0154 sites, 637 in all): 0x03014D3C's frame and
+saved LR (0x03014D3C, 0x03014D4C), the set-up's call and return (0x02176C68 / 6C), the loop (0x03014DF4 - 0x03014E08), 0x03014584's
+call (0x030145F0), 0x02E4DC90's index / make / costume / set (0x02E4DCB8, DD50, DD70, DDE8), the latch (0x030BFD88 - 90, A0, AC), the
+entry table (0x030C3368 / 70), the character select's reset (0x02A4C728, 0x02A4C744; 0x030C0004 in the site check) and the battle's
+load call (0x02FF22BC, site check).
+
+Checked here (0154):
+- `rollback_store_test.cpp`: a model of the preload in `TestF2Each0152` (`F2GamePre`: 0x03014E04's hook, 0x02E4DC90's entry by
+  PLAYERINFO +0x55, 0x030BFD84's set-once latch; `F2PreCssReset`: 0x02A4C6F0; `F2PreMatches`: what the battle's start loads against
+  PLAYERINFO; `F2GameBuild` now writes PLAYERINFO +1 / +6 / +0x55). **0152's game** (no hook: every pass makes the call): the confirm
+  latches P1 fighter 4 and P2 fighter 0x15, the second pass with the guest's fighter 3 can't change P2 (`STALE, the entry has fighter 21`); the test's
+  checks fail on 0152's behaviour (built with the skip taken out: 7 FAILs, among them both sides' `F2PreMatches()` after the
+  stage step: the host's battle would load P2's keyboard fighter). 0154: the confirm
+  makes no preload call on either side (`s_f2PreSkipped` P1 + P2), the set-up run again makes all 8, and both PCs end with the merged
+  fighters in the entries (`P1 fighter 4 costume 0; P2 fighter 3 costume 1`, the same on both); the guest whose host doesn't answer
+  still runs the set-up again for the preload; `STAGE=host`: neither hook placed (the words unchanged).
+- A test-only fix to 0153's `TestLocal0153` (part 8, the two Cemus' Smash match): it desynced at its first frames (`DESYNC at battle
+  frame 4`, 5 FAILs) whenever `TestGpuCmdBattle` ran before it, on a fresh 0101 - 0153 tree with 0153's own test too (the whole suite:
+  3 runs of 3 there; that test then `TestLocal0153` alone: fails; `TestLocal0153` alone: passes). `TestGpuCmdBattle` leaves GX2's
+  command pool (A + 0x3000 - 0x4000, kept across battles, left out of the snapshots) registered; part 8 now plays its match with the
+  GX2 command state cleared and puts it back after (as `TestLastLists0134` keeps its own). The whole suite then passes (`all passed`).
+- `net_mapping_test.cpp` passes unchanged; `tools/rollback/*_test.py` pass; `check_gameplay_sites.py`: 0 of 637 sites differ on cross_f
+  v288 and on be400445; `tools/bat_paren_check.py cemu/phase3/*.bat`: 0 ERROR; 0154 applies on 0101 - 0153.
+
+Not confirmed here (needs the game): that the battle loads and plays with `each` (run 93's set-ups: DK + fighter 21 on the host, Mario
++ fighter 30 on the guest, two different stages); that the fighters' preload left out of the confirm costs nothing more than a longer
+battle load (the stage select shows no fighters); that nothing else in the set-up's second pass is set once (the logs' `0154: the
+fighters' preload` line shows the entries; a crash with that line clean points elsewhere).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0153), fix conflicts,

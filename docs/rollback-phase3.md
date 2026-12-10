@@ -2626,6 +2626,53 @@ battle set up through the Smash mode's character select is a netplay match; ever
   battle, then as run 93. A line with `WARNING` (a Smash battle mode without the set-up, or the set-up followed by another mode's battle)
   is worth sending.
 
+## Run 93's result: both Cemus crashed loading the battle; the cause, and run 95 (0154)
+
+**What happened.** The first 0152 dry run (one PC, `F2_host.bat` / `F2_join.bat` with `CEMU_SMASH4_NET_STAGE=each`): both synced, the
+host picked Kongo Jungle 64 (D +0x470 `0a0a...`), the guest stage 0x01 (`0101...`); the draw gave the host's. Both Cemus crashed in the
+battle's load. The logs (F2H / F2J probe logs) agree to the line: the picks and stages exchanged, `the match set-up (0x02176C04) runs
+again from the stage step`, 0149 / 0150's lines, SETTINGS, `the stage step: D +0x470 = the drawn stage 0a0a...`, the heap 0x800000,
+the forced battle seed, `[det] armed`, P1 / P2's exchanged controls installed, the heaps 0x1c2000 and 0x6c800000 (0x8000000: the
+effect heap in the Extended Memory layout), one frame line, then nothing; Cemu's own log.txt not flushed. Run 92 had the same heaps in
+the same order, then the fighters' load and the match. The retry with later syncing (the host waited 83 s) crashed at the same point;
+so did both players picking the same stage. Deterministic, and not the stage.
+
+**The cause** (`cemu/README.md`, "0154", with the addresses): the match set-up's PLAYERINFO step also gives each player's fighter and
+costume to the fighters' preload, and the game takes that **once per character select** (0x030BFD84 returns at once when its entry's
+bit 0 is set; only the character select's entry, 0x02A4C6F0, clears it). 0152 ran the set-up at the confirm with each side's own picks
+and again after the stage select with the merged ones, with no character select in between: the preload kept the confirm's fighters
+(the host's P2: its keyboard fighter 21; the guest's P1 / P2: Mario / fighter 30) while the battle built the merged ones (DK and
+Mario). Both games loaded the wrong fighters' files: the crash. Run 92 (0151's flow) had one pass, with the merged picks. 0152's
+report had named exactly this as unconfirmed ("the set-up runs safely a second time"); it doesn't. Certainty: high from the code (the
+latch and the two passes); the logs can't show it (the crash comes before anything logs it), 0154's new line does.
+
+**The fix** (0154): with `each`, the confirm's pass leaves the preload call out (a hook at 0x03014E04, only for the match set-up's
+call); the pass after the stage select makes it once, from the merged picks. Nothing the player sees changes: no hold before the stage
+select, each side's own stage, the later picker waits, the same drawn stage on both PCs. `CEMU_SMASH4_NET_STAGE=host` is 0151's flow
+(no hook) and stays the fallback: if `each` still crashes, the F2 bats with `CEMU_SMASH4_NET_STAGE=host` play as run 92 did.
+
+**Run 95: the same dry run on 0153 + 0154** (the build into both Cemu folders as run 93; the bats unchanged):
+1. As run 93, the set-ups different on purpose: the host Time 2 min, DK with "HOST" on the pad, the keyboard's fighter 21, Kongo Jungle
+   64; the guest Stock, Mario with "GUEST" on the pad, the keyboard's fighter 30, another stage. Expected: the battle loads on both
+   windows (DK in P1, Mario in P2, the drawn stage), and the rest as run 93's step 4 (HUD panels, hits, results, back at the character
+   select).
+2. The same stage on both sides; then the guest picking his stage first; then one backing out of the stage select to the character
+   select and starting again (a different fighter the second time).
+3. If time: Controls test first (0153: played locally), then the Smash match.
+
+**What to look for in the logs (0154):**
+- At boot: the 0152 line ends with `0154: the fighters' preload (hooked at 0x03014e04) left out of the confirm's pass, made once by the
+  set-up run again from the merged picks`; `130 code words checked` in 0148's line.
+- At each confirm: `[net] 0154: the confirm's set-up: the fighters' preload (0x03014584 at 0x03014E04) left out; ...`.
+- At the stage step, both: `[net] 0154: the fighters' preload (the battle's start loads each entry's fighter): P1 fighter 5 costume 0;
+  P2 fighter 4 costume ... (left out of the confirm's pass, made by the set-up run again: 8 calls)` - the same fighters on both PCs, the
+  merged ones (DK 5 in P1, the guest's Mario 4 in P2), and **no `STALE`** (a STALE line names an entry left from an earlier pass: send
+  the logs).
+- Then as run 93 (`0152: the players' numbers / colours ... P1:0/0,P2:1/1`, the controls installed, `[det] session 1 starts`, "ended
+  at battle frame ... with no desync").
+- A crash with a clean `0154: the fighters' preload` line means something else in the second pass: send both zips (and Cemu's
+  log.txt if it was written).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

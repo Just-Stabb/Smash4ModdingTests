@@ -1,0 +1,277 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F2 (run 93's crash; 0101 - 0154): the fighters' preload made once, from the
+merged picks. Run 93's dry run (CEMU_SMASH4_NET_STAGE=each) crashed both Cemus in the battle's load, also with later syncing and with the
+same stage on both sides. 0x03014D3C (PLAYERINFO from D, the match set-up's 0x02176C68) ends with 0x03014584 per player (0x03014E04) ->
+0x02E4DC90: the preload manager ([0x10309028]) keeps an entry per player (0x030C3368: + 0x58 + PLAYERINFO +0x55 x 4, made by 0x030C2D70)
+and 0x030BFD84 sets its fighter (+0x24 = PLAYERINFO +1) and costume (+0x28 = PLAYERINFO +6) once: "lwz r12, 0x58(r11); clrlwi. r0, r12,
+31; bnelr", cleared only by the character select's entry (0x02A4C6F0 -> 0x030BFFD8); the battle's start (0x02FF22BC: 0x030BFDF8) loads
+each entry's fighter. 0152 ran the set-up at the confirm with each side's own picks, then again from the stage step with the merged
+ones: the entries kept the confirm's fighters (the host's P2 its keyboard fighter, the guest's P1 / P2 its own) while the battle built
+the merged ones. Now, with CEMU_SMASH4_NET_STAGE=each, a hook at 0x03014E04 leaves the preload call out of the confirm's pass (only when
+0x03014D3C's return address at [r1 + 0x14C] is the match set-up's 0x02176C6C); the set-up run again after the stage select makes it once,
+from the merged picks (it always runs again when the confirm left the preload out, also when the guest's take failed). At the stage step
+each player's entry is checked against PLAYERINFO ("0154: the fighters' preload ...", STALE named, a note on screen). The hook is placed
+with 0x02177298's or neither (each falls back to the host's stage); STAGE=host places neither (0149 / 0151's single pass). 23 code
+words added to s_f2Words (130). The hellos carry patches=0101-0154.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 22be816..090aecc 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17566,7 +17566,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0153";
++	static std::string s_netHelloPatches = "0101-0154";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -19802,6 +19802,27 @@ namespace Smash4Probe
+ 	static uint8 s_f2OwnStage[12];
+ 	static uint32 s_f2GuestPickSeq = 0;               // the host: the guest's pick merged at the stage step
+ 	static uint8 s_f2GuestStage[12];
++	// 0154 (run 93's crash, docs/rollback-phase3.md "Run 93"): the fighters' preload. 0x03014D3C's second loop calls 0x03014584 per
++	// PLAYERINFO (0x03014E04), which calls 0x02E4DC90: the preload manager ([0x10309028]) keeps one entry per player (0x030C3368: +0x58 +
++	// PLAYERINFO +0x55 x 4; made by 0x030C2D70 when there is none), and 0x030BFD84 sets its fighter (+0x24 = PLAYERINFO +1) and costume
++	// (+0x28 = PLAYERINFO +6) ONCE: "lwz r12, 0x58(r11); clrlwi. r0, r12, 31; bnelr" (the latch, bit 0 of +0x58), then queues the entry's
++	// request (+0x68, 0x030BFD70). Only the character select's entry (0x02A4C6F0 -> 0x030BFFD8: +0x58 = 0, the requests taken back, the
++	// release queued and waited for) clears it; the battle's start (0x02FF22BC: 0x030BFDF8) loads each entry's fighter. 0152 ran the
++	// set-up twice (the confirm's, with this side's own picks, then again from the stage step with the merged ones): the second pass
++	// couldn't change the entries, so each battle loaded the fighters of the confirm's picks (the host's P2 its keyboard fighter 21, the
++	// guest's P1 / P2 Mario / fighter 30) while PLAYERINFO named the merged ones: both Cemus crashed in the battle's load. Now, with
++	// CEMU_SMASH4_NET_STAGE=each, the confirm's pass leaves the preload call out (the hook at 0x03014E04, only when 0x03014D3C was called
++	// from the match set-up, 0x02176C6C, at the confirm); the stage select uses PLAYERINFO / SETTINGS (the player count, the rules), not
++	// the preload; the set-up run again after the stage select is the preload's one pass, from the merged picks (always run again when the
++	// confirm's left it out). STAGE=host: no hook here (0149 / 0151's single pass at the confirm)
++	constexpr uint32 RB_F2_PRE = 0x03014E04, RB_F2_PRE_WORD = 0x4BFFF781, RB_F2_PRE_CALL = 0x03014584, RB_F2_PRE_RET = 0x02176C6C;
++	constexpr uint32 RB_F2_PRE_LR = 0x14C;            // 0x03014D3C's frame (stwu r1, -0x148): its return address at r1 + 0x14C
++	constexpr uint32 RB_F2_PRE_MGR = 0x10309028;      // the preload manager (lis 0x1030; lwz -0x6fd8)
++	constexpr uint32 RB_F2_PRE_TAB = 0x58, RB_F2_PRE_FLAGS = 0x58, RB_F2_PRE_KIND = 0x24, RB_F2_PRE_COSTUME = 0x28;
++	static bool s_f2PreHooked = false;
++	static bool s_f2ConfirmPass = false;              // inside the confirm's set-up (each): the preload left out
++	static uint32 s_f2PreSkipped = 0;                 // the slots whose preload the confirm's pass left out (a bit per slot)
++	static uint32 s_f2PreRuns = 0;                    // the preload calls made by the set-up run again (the test reads it)
+ 	// 0152: what the merge / the copy changed in the character select's own state (D, MODE's rules, the pad entries), put back when the
+ 	// character select is entered again (state 1's entry 0x0217750C): each byte still holding what was written gets its value from before
+ 	struct RbF2Snap
+@@ -19922,6 +19943,31 @@ namespace Smash4Probe
+ 		{ 0x021772DC, 0x899F0471, "lbz r12, 0x471(r31): the random pick's check" },
+ 		{ 0x030A9B54, 0x3860002E, "li r3, 0x2e: the random pick" },
+ 		{ 0x02176D90, 0x4BFFFE75, "bl 0x2176c04: the confirm's set-up" },
++		// 0154: the fighters' preload in 0x03014D3C (the hook at 0x03014E04), the entry it sets once (0x02E4DC90, 0x030BFD84's latch), the
++		// manager's entry table and the character select's reset of it
++		{ 0x03014D3C, 0x9421FEB8, "stwu r1, -0x148(r1): 0x03014D3C (PLAYERINFO from D)" },
++		{ 0x03014D4C, 0x9001014C, "stw r0, 0x14c(r1): its return address at r1 + 0x14C" },
++		{ 0x02176C6C, 0x48E9DFC9, "bl 0x3014c34: after 0x02176C68's bl 0x03014D3C (the return address the hook reads)" },
++		{ 0x03014DF4, 0x38A00001, "li r5, 1: the preload loop" },
++		{ 0x03014DF8, 0x38800000, "li r4, 0" },
++		{ 0x03014DFC, 0x7FE3FB78, "mr r3, r31: PLAYERINFO + slot x 0x3A0" },
++		{ 0x03014E00, 0x7F66DB78, "mr r6, r27" },
++		{ 0x03014E04, 0x4BFFF781, "bl 0x3014584 (HOOK: the fighter's preload)" },
++		{ 0x03014E08, 0x37DEFFFF, "addic. r30, r30, -1" },
++		{ 0x030145F0, 0x4BE396A1, "bl 0x2e4dc90: 0x03014584 -> the preload entry's set-up" },
++		{ 0x02E4DCB8, 0x8B770055, "lbz r27, 0x55(r23): the entry index PLAYERINFO +0x55" },
++		{ 0x02E4DD50, 0x48275021, "bl 0x30c2d70: the entry made when there is none" },
++		{ 0x02E4DD70, 0x88D70006, "lbz r6, 6(r23): PLAYERINFO +6 (the costume)" },
++		{ 0x02E4DDE8, 0x48271F9D, "bl 0x30bfd84: the entry's fighter and costume" },
++		{ 0x030BFD88, 0x818B0058, "lwz r12, 0x58(r11): 0x030BFD84: the entry's flags" },
++		{ 0x030BFD8C, 0x558007FF, "clrlwi. r0, r12, 0x1f" },
++		{ 0x030BFD90, 0x4C820020, "bnelr: set once (bit 0) until the character select's reset" },
++		{ 0x030BFDA0, 0x81840000, "lwz r12, 0(r4): the fighter" },
++		{ 0x030BFDAC, 0x918B0024, "stw r12, 0x24(r11): -> +0x24" },
++		{ 0x030C3368, 0x5480103A, "slwi r0, r4, 2: 0x030C3368: the entry of index r4" },
++		{ 0x030C3370, 0x806C0058, "lwz r3, 0x58(r12): at the manager + 0x58 + r4 x 4" },
++		{ 0x02A4C728, 0x807E9028, "lwz r3, -0x6fd8(r30): 0x02A4C6F0 (the character select's entry): the manager [0x10309028]" },
++		{ 0x02A4C744, 0x48673895, "bl 0x30bffd8: each entry reset (+0x58 = 0)" },
+ 		{ 0x021774C0, 0x4800004C, "b 0x217750c: the state entry 1" },
+ 		{ 0x0217750C, 0x488D51E5, "bl 0x2a4c6f0 (HOOK: the character select entered)" },
+ 		{ 0x02177510, 0x899B00F0, "lbz r12, 0xf0(r27)" },
+@@ -21037,6 +21083,8 @@ namespace Smash4Probe
+ 		if (s_f2Rerun)
+ 		{
+ 			s_f2InRerun = true;                       // 0152: the set-up run again from the stage step (the picks merged / copied there)
++			s_f2ConfirmPass = false;                  // 0154: the preload runs in this pass
++			s_f2PreRuns = 0;
+ 			return;
+ 		}
+ 		RbF2HelloSend(true);                          // 0151: not sent yet (no packs read): now
+@@ -21048,6 +21096,8 @@ namespace Smash4Probe
+ 			// 0152: no hold here: each side goes on to its own stage select; the picks go after it (HLE_F2Go)
+ 			s_f2Merged = s_f2Copied = false;
+ 			s_f2DrawOk = false;
++			s_f2ConfirmPass = s_f2PreHooked;          // 0154: the fighters' preload left out of this pass (HLE_F2Pre)
++			s_f2PreSkipped = 0;
+ 			Log("[net] 0152: the character select confirmed (0x02176C04): no hold here (CEMU_SMASH4_NET_STAGE=each): this side goes on to its own "
+ 				"stage select; the picks and stages go to the other side after it, and the set-up runs again there");
+ 			return;
+@@ -21190,6 +21240,87 @@ namespace Smash4Probe
+ 			std::string("every other byte the same as the host's (the seed +0xA8 aside)"));
+ 	}
+ 
++	// 0154: 0x03014E04, "bl 0x03014584" in 0x03014D3C's second loop (r3 = PLAYERINFO + slot x 0x3A0): the fighter's preload entry set
++	// once per character select (0x030BFD84's latch). In the confirm's pass with CEMU_SMASH4_NET_STAGE=each (0x03014D3C called from the
++	// match set-up: its return address 0x02176C6C at r1 + 0x14C) the call is left out: the set-up run again after the stage select, from
++	// the merged picks, makes it (run 93: the confirm's own picks latched, the battle loaded the wrong fighters)
++	static void HLE_F2Pre(PPCInterpreter_t* hCPU)
++	{
++		hCPU->spr.LR = RB_F2_PRE + 4;                 // the displaced bl 0x03014584
++		hCPU->instructionPointer = RB_F2_PRE_CALL;
++		if (s_f2Mode != RB_F2_PICK || s_f2StageMode != RB_F2_STAGE_EACH || !s_f2Link)
++			return;
++		const uint32 pi = hCPU->gpr[3], r1 = hCPU->gpr[1];
++		const uint32 slot = pi >= RB_PLAYERINFO ? (pi - RB_PLAYERINFO) / RB_PLAYERINFO_STRIDE : 99;
++		if (!memory_isAddressRangeAccessible(r1 + RB_F2_PRE_LR, 4) || memory_readU32(r1 + RB_F2_PRE_LR) != RB_F2_PRE_RET)
++			return;                                   // 0x03014D3C called from elsewhere (another mode's set-up): the game's own
++		if (s_f2InRerun)
++		{
++			s_f2PreRuns++;
++			return;
++		}
++		if (!s_f2ConfirmPass)
++			return;
++		hCPU->instructionPointer = RB_F2_PRE + 4;     // left out (the loop goes on: r30, r31 its own)
++		if (slot < 8 && memory_readU8(pi + 2) != 2)
++		{
++			if (!s_f2PreSkipped)
++				Log("[net] 0154: the confirm's set-up: the fighters' preload (0x03014584 at 0x03014E04) left out; it is made once, from the merged "
++					"picks, when the set-up runs again after the stage select (0x030BFD84 sets a player's fighter once per character select)");
++			s_f2PreSkipped |= 1u << slot;
++		}
++	}
++
++	// 0154: after the set-up's last pass (the stage step): each player's preload entry against PLAYERINFO (its fighter +1, costume +6): the
++	// battle's start loads the entry's fighter; "STALE" is run 93's crash
++	static std::string RbF2PreText(bool& stale)
++	{
++		stale = false;
++		std::string t;
++		const uint32 mgr = memory_readU32(RB_F2_PRE_MGR);
++		if (!mgr || !memory_isAddressRangeAccessible(mgr, RB_F2_PRE_TAB + 8 * 4))
++			return "the preload manager isn't there";
++		for (uint32 s = 0; s < 8; s++)
++		{
++			const uint32 pi = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
++			if (memory_readU8(pi + 2) == 2)
++				continue;                             // none
++			const sint32 kind = (sint8)memory_readU8(pi + 1);
++			const uint32 costume = memory_readU8(pi + 6), idx = memory_readU8(pi + 0x55);
++			const uint32 e = idx < 8 ? memory_readU32(mgr + RB_F2_PRE_TAB + idx * 4) : 0;
++			std::string one;
++			if (!e || !memory_isAddressRangeAccessible(e, 0xFC))
++				one = fmt::format("P{} fighter {} costume {}: no entry (index {})", s + 1, kind, costume, idx);
++			else
++			{
++				const uint32 fl = memory_readU32(e + RB_F2_PRE_FLAGS);
++				const sint32 ek = (sint32)memory_readU32(e + RB_F2_PRE_KIND);
++				const uint32 ec = memory_readU32(e + RB_F2_PRE_COSTUME);
++				const bool ok = (fl & 1) && ek == kind && ec == costume;
++				stale |= (fl & 1) && !ok;
++				one = ok ? fmt::format("P{} fighter {} costume {}", s + 1, kind, costume) : !(fl & 1) ? fmt::format("P{} fighter {} costume {}: "
++					"the entry not set (flags 0x{:x})", s + 1, kind, costume, fl) : fmt::format("P{} fighter {} costume {}: STALE, the entry has fighter "
++					"{} costume {} (set by an earlier pass)", s + 1, kind, costume, ek, ec);
++			}
++			t += (t.empty() ? "" : "; ") + one;
++		}
++		return t.empty() ? std::string("no players") : t;
++	}
++
++	static void RbF2PreLog()
++	{
++		if (!s_f2PreHooked)
++			return;
++		bool stale = false;
++		const std::string t = RbF2PreText(stale);
++		Log("[net] 0154: the fighters' preload (the battle's start loads each entry's fighter): {}{}{}", t, s_f2PreSkipped ? fmt::format(" (left "
++			"out of the confirm's pass, made by the set-up run again: {} calls)", s_f2PreRuns) : std::string(), stale ? " - an entry was set by an "
++			"earlier pass and can't be changed until the character select (run 93's crash: the battle loads the wrong fighter's files)" : "");
++		if (stale)
++			RbF2Notify("the fighters' preload holds another fighter than the match's (an earlier set-up's): the battle may crash; go back to the "
++				"character select and start again", 15000);
++	}
++
+ 	// 0x02176C60: SETTINGS built, PLAYERINFO not yet
+ 	static void HLE_F2Rules(PPCInterpreter_t* hCPU)
+ 	{
+@@ -21243,6 +21374,7 @@ namespace Smash4Probe
+ 				s_f2Copied = false;
+ 				s_f2StageSeq = s_f2Seq;
+ 			}
++			RbF2PreLog();                             // 0154
+ 			if (!s_f2DrawOk)
+ 			{
+ 				Log("[net] 0152: the stage step: no stage drawn for this set-up (the picks weren't both there): this side's own (D +0x470: {}; the "
+@@ -21475,10 +21607,17 @@ namespace Smash4Probe
+ 			RbF2GoAfter();
+ 			return;
+ 		}
++		s_f2ConfirmPass = false;                      // 0154
+ 		if (s_f2Mode != RB_F2_PICK || s_f2StageMode != RB_F2_STAGE_EACH || !s_f2Link)
+ 			return;
+ 		if (!RbF2GoExchange())
+-			return;
++		{
++			if (!s_f2PreSkipped)
++				return;
++			// 0154: nothing taken from the host, but the confirm's pass left the fighters' preload out: the set-up runs again for it (this
++			// side's own set-up, as at its confirm; the battle's check refuses a match the host set up differently)
++			Log("[net] 0154: the host's set-up wasn't taken: the set-up runs again for the fighters' preload, from this side's own set-up");
++		}
+ 		// the set-up (0x02176C04: the rules, SETTINGS, PLAYERINFO from D, the amiibo) runs again from here, returning to this hook
+ 		s_f2Rerun = true;
+ 		hCPU->spr.LR = RB_F2_GO;
+@@ -21494,6 +21633,8 @@ namespace Smash4Probe
+ 		hCPU->instructionPointer = RB_F2_CSS_CALL;
+ 		s_f2Rerun = s_f2InRerun = false;
+ 		RbNgOnCss();                                  // 0153: a set-up before it is over
++		s_f2ConfirmPass = false;                      // 0154
++		s_f2PreSkipped = 0;
+ 		if (s_f2Mode == RB_F2_OFF)
+ 			return;
+ 		RbF2Restore("the character select entered (0x0217750C)");
+@@ -21576,6 +21717,8 @@ namespace Smash4Probe
+ 			c = RbF2Ctl();
+ 		s_f2HostN.clear();
+ 		s_f2GoHooked = s_f2CssHooked = s_f2Rerun = s_f2InRerun = s_f2DrawOk = false;   // 0152
++		s_f2PreHooked = s_f2ConfirmPass = false;      // 0154
++		s_f2PreSkipped = s_f2PreRuns = 0;
+ 		s_f2GuestPickSeq = 0;
+ 		s_f2Snap = RbF2Snap();
+ 		if (s_f2Mode == RB_F2_OFF)
+@@ -21605,11 +21748,17 @@ namespace Smash4Probe
+ 			s_f2CssHooked = HookExact(RB_F2_CSS, RB_F2_CSS_WORD, "f2Css", "the character select's entry");
+ 			if (s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH)
+ 			{
+-				s_f2GoHooked = HookExact(RB_F2_GO, RB_F2_GO_WORD, "f2Go", "the stage step's call");
++				// 0154: and the fighters' preload's call (left out of the confirm's pass): both or neither
++				s_f2PreHooked = HookExact(RB_F2_PRE, RB_F2_PRE_WORD, "f2Pre", "the fighters' preload");
++				s_f2GoHooked = s_f2PreHooked && HookExact(RB_F2_GO, RB_F2_GO_WORD, "f2Go", "the stage step's call");
+ 				if (!s_f2GoHooked)
+ 				{
++					if (s_f2PreHooked)
++						memory_writeU32(RB_F2_PRE, RB_F2_PRE_WORD);
++					s_f2PreHooked = false;
+ 					s_f2StageMode = RB_F2_STAGE_HOST;
+-					Log("[net] 0152: no hook at 0x{:08x}: CEMU_SMASH4_NET_STAGE=each can't be done, the host's stage (0149's flow)", RB_F2_GO);
++					Log("[net] 0152: no hook at 0x{:08x} / 0x{:08x}: CEMU_SMASH4_NET_STAGE=each can't be done, the host's stage (0149's flow)", RB_F2_GO,
++						RB_F2_PRE);
+ 				}
+ 			}
+ 		}
+@@ -21668,7 +21817,8 @@ namespace Smash4Probe
+ 			"back at its entry {}; the stage: {}", s_f2CssHooked ? fmt::format("(hooked at 0x{:08x})", RB_F2_CSS) : std::string("(NOT hooked: left as the "
+ 			"match left it)"), s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH ? fmt::format("CEMU_SMASH4_NET_STAGE=each (hooked at 0x{:08x}): "
+ 			"each side picks its own fighter and stage without a hold, the picks go over after the stage select, the host draws the stage from the "
+-			"two, and the set-up runs again there on both sides", RB_F2_GO) : std::string("the host's (CEMU_SMASH4_NET_STAGE=host: 0149's flow)"));
++			"two, and the set-up runs again there on both sides; 0154: the fighters' preload (hooked at 0x{:08x}) left out of the confirm's pass, made "
++			"once by the set-up run again from the merged picks", RB_F2_GO, RB_F2_PRE) : std::string("the host's (CEMU_SMASH4_NET_STAGE=host: 0149's flow)"));
+ 	}
+ 
+ 	// 0151: Cemu activated the title's graphic packs (CafeSystem.cpp, right after GamePatch_scan): every active one, its presets, whether it
+@@ -24645,6 +24795,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "f2Stage", HLE_F2Stage);
+ 		osLib_addFunction("smash4probe", "f2Ctl", HLE_F2Ctl);         // 0150
+ 		osLib_addFunction("smash4probe", "f2Go", HLE_F2Go);           // 0152
++		osLib_addFunction("smash4probe", "f2Pre", HLE_F2Pre);         // 0154
+ 		osLib_addFunction("smash4probe", "f2Css", HLE_F2Css);
+ 	}
+ 

@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0153 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0154 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6424,7 +6424,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0153" && build.size() >= 20);
+	CHECK(patches == "0101-0154" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6438,7 +6438,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0153, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0154, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8909,7 +8909,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0153, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0154, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8922,7 +8922,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0153\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0154\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -11885,6 +11885,9 @@ static void F2GameBuild()
 		const uint8* e = memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE;
 		const uint32 pi = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
 		const uint8 num = memory_base[RB_F2_D + RB_F2_KEYTAB + (r[RB_F2_KEY] & 7)];
+		memory_writeU8(pi + 1, r[0x1F]);              // 0154: the fighter (0x03012E00), the costume +6 (0x03012E44), the slot +0x55 (0x03012F34)
+		memory_writeU8(pi + 6, r[0x20]);
+		memory_writeU8(pi + 0x55, (uint8)s);
 		memory_writeU8(pi + 2, r[0x1E] < 4 ? kind[r[0x1E]] : 2);
 		memory_writeU8(pi + 3, num);
 		memory_writeU8(pi + 9, r[0x1E] == 2 ? e[0] : 0xFF);
@@ -11893,6 +11896,78 @@ static void F2GameBuild()
 		memory_writeU8(pi + 0x2E, r[0x19]);
 	}
 }
+// 0154 (run 93's crash): a model of the fighters' preload, 0x03014D3C's second loop: at 0x03014E04 "bl 0x03014584" per PLAYERINFO (the hook
+// HLE_F2Pre in front of it; 0x03014D3C's return address at r1 + 0x14C), 0x02E4DC90: the manager's entry of index PLAYERINFO +0x55 (made
+// by 0x030C2D70 when there is none), its fighter +0x24 / costume +0x28 set by 0x030BFD84 only while bit 0 of +0x58 is clear (then set);
+// the character select's entry (0x02A4C6F0 -> 0x030BFFD8) clears +0x58; the battle's start loads each entry's fighter. hooked false:
+// 0152's game (no hook at 0x03014E04: every pass makes the call)
+constexpr uint32 F2_PRE_MGR = 0x3E000000, F2_PRE_ENTRIES = 0x3E001000, F2_PRE_FRAME = 0x3E00F000;
+static void F2PreInit()
+{
+	memset(memory_base + F2_PRE_MGR, 0, 0x100);
+	memset(memory_base + F2_PRE_ENTRIES, 0, 8 * 0x100);
+	memory_writeU32(RB_F2_PRE_MGR, F2_PRE_MGR);
+}
+static uint32 F2GamePre(PPCInterpreter_t& cpu, bool hooked = true)
+{
+	uint32 calls = 0;
+	memory_writeU32(F2_PRE_FRAME + RB_F2_PRE_LR, RB_F2_PRE_RET);   // 0x03014D3C called from the match set-up (0x02176C68)
+	for (uint32 s = 0; s < 8; s++)
+	{
+		const uint32 pi = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+		cpu.gpr[1] = F2_PRE_FRAME;
+		cpu.gpr[3] = pi;
+		cpu.instructionPointer = RB_F2_PRE;
+		if (hooked)
+			HLE_F2Pre(&cpu);
+		else
+			cpu.instructionPointer = RB_F2_PRE_CALL, cpu.spr.LR = RB_F2_PRE + 4;
+		if (cpu.instructionPointer != RB_F2_PRE_CALL)
+		{
+			CHECK(cpu.instructionPointer == RB_F2_PRE + 4);   // left out: the loop goes on
+			continue;
+		}
+		CHECK(cpu.spr.LR == RB_F2_PRE + 4);
+		calls++;
+		if (memory_readU8(pi + 2) == 2)
+			continue;                                 // 0x03014584: none
+		const uint32 idx = memory_readU8(pi + 0x55);
+		uint32 e = memory_readU32(F2_PRE_MGR + RB_F2_PRE_TAB + idx * 4);
+		if (!e)
+		{
+			e = F2_PRE_ENTRIES + idx * 0x100;         // 0x030C2D70
+			memory_writeU32(F2_PRE_MGR + RB_F2_PRE_TAB + idx * 4, e);
+		}
+		if (memory_readU32(e + RB_F2_PRE_FLAGS) & 1)
+			continue;                                 // 0x030BFD84: "bnelr" (set once)
+		memory_writeU32(e + RB_F2_PRE_KIND, (uint32)(sint32)(sint8)memory_readU8(pi + 1));
+		memory_writeU32(e + RB_F2_PRE_COSTUME, memory_readU8(pi + 6));
+		memory_writeU32(e + RB_F2_PRE_FLAGS, memory_readU32(e + RB_F2_PRE_FLAGS) | 1);
+	}
+	return calls;
+}
+static void F2PreCssReset()
+{
+	for (uint32 i = 0; i < 8; i++)                    // 0x02A4C6F0: 0x030BFFD8 on each entry
+		if (const uint32 e = memory_readU32(F2_PRE_MGR + RB_F2_PRE_TAB + i * 4))
+			memory_writeU32(e + RB_F2_PRE_FLAGS, 0);
+}
+// the battle's start: each player's entry holds PLAYERINFO's fighter and costume (what it loads)
+static bool F2PreMatches()
+{
+	for (uint32 s = 0; s < 8; s++)
+	{
+		const uint32 pi = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+		if (memory_readU8(pi + 2) == 2)
+			continue;
+		const uint32 e = memory_readU32(F2_PRE_MGR + RB_F2_PRE_TAB + memory_readU8(pi + 0x55) * 4);
+		if (!e || !(memory_readU32(e + RB_F2_PRE_FLAGS) & 1) || (sint32)memory_readU32(e + RB_F2_PRE_KIND) != (sint8)memory_readU8(pi + 1) ||
+			memory_readU32(e + RB_F2_PRE_COSTUME) != memory_readU8(pi + 6))
+			return false;
+	}
+	return true;
+}
+
 static void F2DrySide(uint8 rule, uint8 f1, uint8 c1, uint8 f2, uint8 c2, uint8 stage, uint8 switches, uint8 nameId, const char* name)
 {
 	F2Side(f1, f2, c1, rule, 0x10, 2, 3, switches);   // P1 the pad (index 2), P2 the keyboard (3): both joined, as in the dry run
@@ -11989,8 +12064,30 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0153\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0154\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
+	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
+	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
+	// keyboard fighter 0x15), the pass after the stage select (P2 the guest's Mario 0x03 costume 1) can't change it: the battle's start
+	// would load the keyboard fighter for P2 - the crash. Back at the character select (its reset) a confirm sets them again (the game's
+	// own way: one pass per character select)
+	F2PreInit();
+	F2DrySide(0x21, 0x04, 0, 0x15, 1, 0x1C, 0x0F, 5, "HOST");
+	F2GameBuild();
+	CHECK(F2GamePre(cpu, false) == 8 && F2PreMatches());
+	memory_base[RB_F2_D + 0x80 + 0x1F] = 0x03;
+	memory_base[RB_F2_D + 0x80 + 0x20] = 1;
+	F2GameBuild();
+	CHECK(F2GamePre(cpu, false) == 8 && !F2PreMatches());
+	{
+		bool stale = false;
+		const std::string t = RbF2PreText(stale);
+		CHECK(stale && t.find("P2 fighter 3 costume 1: STALE, the entry has fighter 21 costume 1") != std::string::npos);
+	}
+	F2PreCssReset();
+	F2GameBuild();
+	CHECK(F2GamePre(cpu, false) == 8 && F2PreMatches());
+	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
 	CHECK(fake.Open(47453, "127.0.0.1:47452", err));
@@ -12019,6 +12116,11 @@ static void TestF2Each0152()
 		CHECK(now == hBefore && !fake.Latest('M', seq, m) && !fake.Latest('P', seq, m));
 	}
 	F2GameBuild();                                    // (the confirm's own set-up)
+	CHECK(F2GamePre(cpu) == 0 && s_f2PreSkipped == 3); // 0154: its fighters' preload left out (P1, P2)
+	{
+		bool stale = true;
+		CHECK(RbF2PreText(stale).find("P1 fighter 4 costume 0: no entry") != std::string::npos && !stale);
+	}
 	// its stage select done; the guest's pick and stage come 300 ms later (it picked its stage later): the host holds there
 	std::thread later([&] {
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -12050,6 +12152,7 @@ static void TestF2Each0152()
 	CHECK(s_f2CtlArmed && RbF2NameText(D + 0x5C, 0x16) == "HOST" && RbF2NameText(D + 0x80 + 0x5C, 0x16) == "GUEST");
 	CHECK(memory_base[RB_F2_PADS + 1] == 0x78 && memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE + 1] == 0x78);
 	F2GameBuild();
+	CHECK(F2GamePre(cpu) == 8 && s_f2PreRuns == 8);  // 0154: the preload's one pass, from the merged picks
 	HLE_F2Go(&cpu);
 	CHECK(!s_f2Rerun && !s_f2InRerun && cpu.spr.LR == RB_F2_GO + 4 && cpu.instructionPointer == RB_F2_GO_CALL);
 	std::string why;
@@ -12060,6 +12163,12 @@ static void TestF2Each0152()
 	cpu.gpr[3] = RB_F2_D;
 	HLE_F2Stage(&cpu);
 	CHECK(s_f2PickBattle == 1 && !s_f2Merged && memcmp(D + 0x470, drawn, 12) == 0 && cpu.gpr[3] == RB_F2_D + 0x470);
+	{
+		// 0154: what the battle's start loads is the match's: P1 DK, P2 the guest's Mario 0x03 costume 1
+		bool stale = true;
+		const std::string t = RbF2PreText(stale);
+		CHECK(F2PreMatches() && !stale && t == "P1 fighter 4 costume 0; P2 fighter 3 costume 1");
+	}
 	const std::string hPlayers = RbNetPlayersText(false), hCtl = RbNetControlsText(false, nullptr);
 	CHECK(hPlayers == "P1:0/0,P2:1/1");
 	const uint8* rec5 = memory_base + CTL_T + 5 * RB_CTL_ENTRY + RB_CTL_REC;
@@ -12083,7 +12192,8 @@ static void TestF2Each0152()
 	memory_base[RB_F2_D + 0x80 + 0x30] ^= 0x5A;
 	const uint8 gameByte = memory_base[RB_F2_D + 0x80 + 0x30];
 	HLE_F2Css(&cpu);
-	CHECK(cpu.spr.LR == RB_F2_CSS + 4 && cpu.instructionPointer == RB_F2_CSS_CALL);
+	CHECK(cpu.spr.LR == RB_F2_CSS + 4 && cpu.instructionPointer == RB_F2_CSS_CALL && !s_f2PreSkipped);
+	F2PreCssReset();                                  // (the game's 0x02A4C6F0 there)
 	{
 		std::vector<uint8> now;
 		RbF2SnapRead(now);
@@ -12103,7 +12213,8 @@ static void TestF2Each0152()
 	s_netCfg.peer = "127.0.0.1:47450";
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2Link && s_f2GoHooked && s_f2CssHooked);
+	CHECK(s_f2Hooked && s_f2Link && s_f2GoHooked && s_f2CssHooked && s_f2PreHooked);
+	F2PreInit();                                      // (the guest's own console)
 	F2DrySide(0x10, 0x03, 1, 0x1E, 0, 0x01, 0x30, 6, "GUEST");
 	for (uint32 i = 0x70; i < 0xA0; i++)
 		memory_base[RB_F2_SETTINGS + i] = (uint8)(0x30 ^ i);   // its own switches
@@ -12122,6 +12233,7 @@ static void TestF2Each0152()
 		CHECK(now == gBefore && memory_base[RB_F2_SETTINGS + 0x70] == (uint8)(0x30 ^ 0x70));
 	}
 	F2GameBuild();
+	CHECK(F2GamePre(cpu) == 0 && s_f2PreSkipped == 3); // 0154: left out at its confirm too (its own Mario and fighter 0x1E)
 	HLE_F2Go(&cpu);
 	CHECK(s_f2Copied && s_f2OwnSent && s_f2DrawOk && s_f2Rerun && cpu.spr.LR == RB_F2_GO && cpu.instructionPointer == RB_F2_ENTRY);
 	CHECK(memcmp(D, hMerged.data(), 0x400) == 0);     // P1 the host's DK, P2 this side's own Mario, the keys 0 / 1, as on the host
@@ -12133,11 +12245,16 @@ static void TestF2Each0152()
 	CHECK(memcmp(memory_base + RB_F2_SETTINGS + 0x70, hSettings.data() + 0x70, 0x30) == 0);   // the host's switches
 	CHECK(s_f2CtlArmed && RbF2NameText(D + 0x5C, 0x16) == "HOST" && RbF2NameText(D + 0x80 + 0x5C, 0x16) == "GUEST");
 	F2GameBuild();
+	CHECK(F2GamePre(cpu) == 8 && s_f2PreRuns == 8);  // 0154
 	HLE_F2Go(&cpu);
 	CHECK(!s_f2Rerun && memcmp(D + 0x470, drawn, 12) == 0);
 	cpu.gpr[3] = RB_F2_D;
 	HLE_F2Stage(&cpu);
 	CHECK(memcmp(D + 0x470, drawn, 12) == 0 && !s_f2Copied);
+	{
+		bool stale = true;                            // 0154: the host's DK in P1, this side's Mario in P2, as on the host
+		CHECK(F2PreMatches() && RbF2PreText(stale) == "P1 fighter 4 costume 0; P2 fighter 3 costume 1" && !stale);
+	}
 	// both games the same: the players' numbers, the controls (0150's path: the ids 0x78, the exchanged records), the descriptor's keys
 	CHECK(RbNetPlayersText(false) == hPlayers && RbNetControlsText(false, nullptr) == hCtl);
 	CHECK(Smash4Net::Compare("players=" + hPlayers + "\ncontrols=" + hCtl + "\n", "players=" + RbNetPlayersText(false) + "\ncontrols=" +
@@ -12154,11 +12271,45 @@ static void TestF2Each0152()
 		CHECK((sint8)memory_base[RB_F2_PADS] == 2 && (sint8)memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == 3 && D[0x1F] == 0x03 &&
 			RbF2NameText(D + 0x5C, 0x16) == "GUEST" && memory_base[RB_F2_PADS + 1] == 6);
 	}
+	F2PreCssReset();
+	// 0154: the host's set-up doesn't come (its link gone quiet): nothing taken, but the confirm left the preload out, so the set-up still
+	// runs again from the stage step (this side's own set-up) and the preload is made once, from it
 	host->Close();
+	s_f2WaitMs = 300;
+	F2DrySide(0x10, 0x03, 1, 0x1E, 0, 0x01, 0x30, 6, "GUEST");
+	HLE_F2Entry(&cpu);
+	HLE_F2Rules(&cpu);
+	F2GameBuild();
+	CHECK(F2GamePre(cpu) == 0 && s_f2PreSkipped == 3);
+	HLE_F2Go(&cpu);
+	CHECK(!s_f2Copied && s_f2Rerun && cpu.spr.LR == RB_F2_GO && cpu.instructionPointer == RB_F2_ENTRY);
+	HLE_F2Entry(&cpu);
+	HLE_F2Rules(&cpu);
+	F2GameBuild();
+	CHECK(F2GamePre(cpu) == 8);
+	HLE_F2Go(&cpu);
+	CHECK(!s_f2Rerun && cpu.instructionPointer == RB_F2_GO_CALL && F2PreMatches());   // its own Mario and fighter 0x1E
+	HLE_F2Css(&cpu);
+	F2PreCssReset();
+	s_f2WaitMs = 5000;
 	delete host;
 	s_f2Link->Close();
 	delete s_f2Link;
 	s_f2Link = nullptr;
+	// 0154: CEMU_SMASH4_NET_STAGE=host: 0149 / 0151's flow, no hook at 0x03014E04 or 0x02177298 (the confirm's single pass makes the preload)
+	s_netCfg.kind = Kind::Host;
+	s_netCfg.localPort = 47470;
+	s_netCfg.peer = "any";
+	s_f2StageMode = RB_F2_STAGE_HOST;
+	F2Code(true);
+	RbF2Install();
+	CHECK(s_f2Hooked && !s_f2GoHooked && !s_f2PreHooked && memory_readU32(RB_F2_PRE) == RB_F2_PRE_WORD && memory_readU32(RB_F2_GO) == RB_F2_GO_WORD);
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
 	// an exe whose state-3 entry differs (the stage step's call is one of s_f2Words): no hook at all, the match set up by hand (0147)
 	s_netCfg.kind = Kind::Host;
 	s_netCfg.localPort = 47460;
@@ -12181,7 +12332,8 @@ static void TestF2Each0152()
 	s_netCfg = cfg0;
 	printf("0152: run 92's dry run: the player-number keys kept (two players with one number refused), each side's own stage select with "
 		"no hold, the host holding for the later pick, the draw, the set-up run again, both sides the same (D, players, controls, stage), "
-		"each side's character select put back\n");
+		"each side's character select put back; 0154: the fighters' preload left out of the confirm's pass and made once from the merged "
+		"picks (0152's double pass: the confirm's fighters latched, run 93's crash)\n");
 }
 
 // 0153: only the Smash mode's matches are netplay matches. The game's code words the gate reads, as both exes have them
@@ -12380,6 +12532,13 @@ static void TestLocal0153()
 	GameSide g[2];
 	const bool tag0 = g_gameTagFrame;
 	g_gameTagFrame = false;
+	// (0154: the match from GX2's command memory as the tests before left it: TestGpuCmdBattle's pool at A + 0x3000, kept across battles and
+	// left out of the snapshots, made this match desync at its first frames whenever that test ran before this one; put back after it)
+	const auto gcmdPool0 = s_rbGpuCmdPool;
+	const auto gcmd0 = s_rbGpuCmd, gcmdNew0 = s_rbGpuCmdNew;
+	s_rbGpuCmdPool = { 0, 0 };
+	s_rbGpuCmd.clear();
+	s_rbGpuCmdNew.clear();
 	const uint64 N = 90;
 	ForkSides([&](bool host) {
 		s_rbMode = RB_NET;
@@ -12416,6 +12575,9 @@ static void TestLocal0153()
 	}
 	const uint64 same = SameFrames(g[0], g[1], 3, N - 30);
 	CHECK(same == N - 30 - 2);
+	s_rbGpuCmdPool = gcmdPool0;
+	s_rbGpuCmd = gcmd0;
+	s_rbGpuCmdNew = gcmdNew0;
 	g_gameTagFrame = tag0;
 	std::error_code ec;
 	for (int si = 1; si <= 9; si++)
