@@ -2686,7 +2686,8 @@ the battle loaded with each side's own stage pick (no crash), both sides "ended 
 results' panel 0 / panel 1 as P1 / P2 on both sides with each side confirming only its own player, `0153: a Smash-mode battle (battle
 mode 0x00 ...): a netplay match`. One diagnostic didn't do its job: `0154: the fighters' preload ...: the preload manager isn't there`
 (the stage step's comparison of the preload entries with PLAYERINFO found no manager to read at that point, so it compared nothing; the
-battle loading the right fighters is the evidence). The logs hold no Controls-test battle (no `0153: ... played locally` line).
+battle loading the right fighters is the evidence). The logs hold no Controls-test battle (no `0153: ... played locally` line); the user confirmed separately that the Controls test no
+longer starts netplay.
 Next: the two-PC test with the friend; then one controller each (the other player's panel from the link).
 
 ## The friends beta (the target, 2026-12-09)
