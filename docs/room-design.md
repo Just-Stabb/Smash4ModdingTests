@@ -716,6 +716,81 @@ see the `in_wifi` plate offline.
 Not covered: the 3DS / Community / Tournament selects; the Xtal-less menu class that issues the login (`0x022BDCB4`); the plate's
 full state machine and its bar.
 
+### 1.11 The Online button into our netplay flow (0157), the Smash button left local
+
+The user (2026-12-10): "make the Online mode button skip to a different screen so that offline play is intact". 0157 does it as a
+Cemu runtime hook (no rpx change), with `CEMU_SMASH4_NET_ENTRY=online` (the F3 bats). Every word below is the same in
+`cross_f_v288.rpx` and `be400445_got_hit.rpx` (`tools/rollback/check_gameplay_sites.py`'s 0157 sites). [high] read in the code;
+[low] needs the game.
+
+**The main menu's buttons [high].** The main menu is MenuButtonSequenceScene's page 0 (MenuViewMainScene). Its results go through
+0x0218AAA0. Online (result 4) -> 0x0218ABD8 `li r5, 0; li r4, 9; mr r3, r31; bl 0x029ACFC0`: the key 9 posted to the root. The
+Smash page's result 3 posts the key 3 the same way (0x0218AD78 `li r4, 3`). Prior art: `docs/games-and-more-menu.md` ("Native")
+and `tools/smashrun_menu.py` post keys through the same machinery.
+
+**The root and its launcher [high].** The root maps key 3 -> state 0x23 (0x02C8648C) and key 9 -> state 0x2A (0x02C8752C). Its
+launcher starts 0x23 as menu mode 1 (0x02C884FC: MODE +0x68 = 1), MENUSAVE +9 = 0, then MeleeLocalSequenceScene (0x02C8856C). It
+starts 0x2A as WifiViewTopScene: the "Connect to Nintendo Network?" prompt, then the login. Nothing else is read between the key and
+the Smash sequence's start, so the Online path posting the key 3 runs the Smash sequence exactly as the Smash button does: menu mode 1,
+the D init (0x02176908 -> 0x02867A74), the rules page, the select, the stage select, the draw, the battle.
+
+**The select's name [high].** 0x02176FAC names the select (called only by MeleeLocalSequenceScene: state 1's entry, state 9's
+preload, 0x0217783C). Its `addi r31, r31, 0xc8c` at 0x02176FC0 picks CharacterSelectNormalScene (0x10020C8C; 0x10020C70 Melee8 for
+mode 0x32). The other names: CharacterSelect1on1Scene 0x10020F54, CharacterSelectInternetScene 0x10020F34.
+
+**The back [high].** Backing out of the select ends the sequence; the root's 0x02C87D30 `li r9, 3` then shows the Smash page. The
+Online menu's own back is 0x02C87E98 `li r0, 2`, the main menu (state 2).
+
+**What 0157 hooks.**
+
+| site | displaced word | on the Online path | otherwise |
+|---|---|---|---|
+| 0x0218ABDC | `li r4, 9` | r4 = 3, the "from Online" flag set | (never: the Online button only) |
+| 0x02176FC0 | `addi r31, r31, 0xc8c` | r31 points at the 1on1 name (`CEMU_SMASH4_NET_CSS`: internet / normal) | the word's own |
+| 0x02C87D30 | `li r9, 3` | r9 = 2: back to the main menu, the flag cleared | r9 = 3 (the Smash page) |
+| 0x02189EEC | `mflr r0` (the menu's init) | the flag cleared, F2's state left (the mark, the panel, the lobby) | the same (a no-op) |
+| 0x02047C54 | `mflr r0` (the select's btn_03 builder) | the top bar's inputs logged (optional) | the same |
+
+**Only the Online path's battles are netplay matches.** 0153's mark is set only when the set-up ran from the Online path; on the Smash
+button's path every F2 hook runs its displaced word only (no placeholder, merge, lobby, session) and 0153's note for such a battle
+names the Online button. MODE +0x68 stays Smash's (1) on both paths.
+
+**The top bar [high].** btn_02's refresh (0x028AD950) reads D +0x458 itself: mode_2 when it is set (Stock), else mode_<argument> (the
+1on1 scene passes 1). So it follows the host's rules toggle with no change; 0157 only logs it at the select's start, with the scene's
++0x154 / +0x158 and D +0x6BC.
+
+**The placeholder [high].** The select's start check (0x0290CDFC) reads D (MENUSAVE 0x1048BDCC) +0x6BC: when 0, the select needs two
+entrants. MeleeLocal's start runs the D init (0x02176908 -> 0x02867ACC stores 0 there and resets every slot, +0x458 too), and the
+1on1 scene never writes +0x6BC. So with one human on each PC the second place must be filled: `CEMU_SMASH4_NET_OTHER_PANEL` defaults
+to `cpu` with ENTRY=online (0156's CPU panel; `off` still turns it off).
+
+**Another exe, or no 0153 mark:** 40 code words and the three names are checked at the install. A mismatch means no redirect: the
+Online button stays the game's own (logged `NO REDIRECT (...)` and shown: "the Online button can't be used for netplay ...").
+
+**Needs the game [low].** That the 1on1 scene runs in MeleeLocal's sequence like the Normal one (its confirm and back codes, the
+"Left: N" countdown and what it does at 0, any popup watchdog: 1.10's probe list), and the stage select and draw after it.
+
+### 1.12 Sudden Death (0158)
+
+The user (run 97): "Sudden Death doesn't allow players to move because netplay ends with the timer". Read in both exes (the same words;
+`check_gameplay_sites.py`'s 0158 sites) [high unless marked]:
+- The session's end is the first frame whose end finds the FighterManager's game-set byte (`[0x102F7024] +0xA8`) set. A tie at
+  time-up sets it too (0x02E4FC4C, stb at 0x02E4FC60; called from 0x02860AD8, 0x02FD6444 and the battle object's game set 0x02FF86BC).
+- The game then goes into Sudden Death **in the same battle**: no new battle seed (0x02D87E00 / 0x02FF69A8 not reached), so before 0158
+  no new session: the pads read as Cemu has them, the other player's stand-in reads nothing and nobody could move.
+- The battle's sequence runs its states from tables of (enter, update, exit) member functions at 0x1014B344 .. and 0x1014B964 ...
+  **State 3's enter is 0x02FB8C30** (its only references: the data words 0x1014B38C / 0x1014B9AC). It calls 0x02FB8604: SETTINGS
+  (0x23C bytes) copied to the sequence +0x13C, **SETTINGS +0x14 |= 0x00100000** (the Sudden Death bit; 0x02FB8760 - 0x02FB876C), each
+  fighter re-made at 300 % (0x02FB8884 `li r22, 0x12c`); then 0x02FB89DC. Every way into Sudden Death passes here, whatever the rules
+  (a Time tie, a timed Stock tie, a simultaneous last KO if the game sends that there [low: that route not read]): 0158 keys on it.
+- The game-set byte's only clear, 0x02E4FC8C (+0xA7 / +0xA8 / +0xA9; callers 0x025ED088, 0x025ED130, 0x0282764C, 0x0285C410), isn't
+  reached from state 3's enter, update or exit, and nothing else stores FM +0xA8 [medium: the byte may stay set into Sudden Death].
+- Two other setters of the same bit (0x024214E4, 0x02422054) belong to another object, not the battle sequence.
+
+0158: at that enter, after a netplay match's session ended at its end, a new netplay session starts (the next logic step; the hello and
+barrier again); no free countdown, its rollback window from `CEMU_SMASH4_NET_SD_FROM` (60); its end a game set seen after the byte
+cleared. `docs/rollback-phase3.md`, "Run 98".
+
 ## 2. The Cemu side
 
 **The overlay (Cemu at `29f2f1f`).**
@@ -916,8 +991,11 @@ players have to share openly. The IP doesn't have to be fully hidden: as in Smas
 connection has the other's address.
 
 - **Invite codes:** the host's Cemu makes a short code holding its addresses (public IPv4 + port, IPv6 if any), scrambled
-  (not plain text) and with a checksum. The guest pastes it and gets back a reply code holding its own addresses for the
-  host to paste. No IP is ever shown in the UI or logs; the logs only say "peer A" and "peer B".
+  (not plain text) and with a checksum, copied to the clipboard (e.g. `SM4-K7QX-M2PA-9TRD-H4WE`). The guest pastes it;
+  usually that's enough. Only when the host's port didn't open does the guest's window give a reply code (its own
+  addresses) for the host to paste, for the simultaneous send below. A code is valid only while that room is open (a room
+  id in the code; a new one each time you host). No IP is ever shown in the UI or logs; they only say "host" and
+  "guest". The first version uses a small Cemu window for the codes; an in-game screen can come with the lobby.
 - **Router port opening:** UPnP-IGD (miniupnpc, BSD), with NAT-PMP / PCP as a fallback. It maps UDP 7000 (GekkoNet)
   and 7002/7003 (match link), reads the external IPv4 from the router, and removes the mappings when the room closes.
 - **IPv6:** when both sides have a global address, both send to each other at once (the address of each is in the codes),
