@@ -2415,42 +2415,70 @@ logs were 3 - 4 MB a side).
   list's end N": run 90's case if above 0; 0146's "not run 0" and "command buffer errors 0" as in run 90.
 - As run 90: no "Detected error in GPU command buffer" in Cemu's log, no desync, no crash.
 
-## Run 92: the guest's match copied from the host (F2)
+## Run 92: the friend kit F2: each player picks his own fighter and name tag
 
-Patch 0148 (`cemu/README.md`, "0148"; the build: see the end of this section). Run 91's guest found setting up the same match on
-his PC too hard. Now the host sets the whole match up (rules, both fighters and colours, the stage) and the guest's game takes it at
-its own character select's confirm, over a match link open from the game's start (UDP 7002 on the host, 7003 on the guest). The
-guest presses A on the keyboard and on his controller (either order), picks anything, starts, picks any stage; the battle that loads is
-the host's, host in P1, guest in P2 on his own controller. 0147's descriptor stays the safety net. The bats: `F2_host.bat` /
-`F2_join.bat` (`CEMU_SMASH4_NET_MATCH=copy`), logs `F2H_` / `F2J_`, zipped as `F2H_logs.zip` / `F2J_logs.zip`; the friend kit carries
-F2, the main zip both.
+Patches 0148 - 0150 (`cemu/README.md`, "0148", "0149", "0150"; the build: see the end of this section). Run 91's guest found setting
+up the same match on his PC too hard. Now **each player picks only his own fighter (and, if he likes, his own name tag) on his own
+controller**; the host's rules and stage are used on both PCs; host in P1, guest in P2. The picks go over a match link open from the
+game's start (UDP 7002 on the host, 7003 on the guest) at each side's character select's confirm, where each game waits for the other.
+Each name tag's controls are installed for its player on both PCs and its name shown; netplay matches don't add to name-tag records.
+The character select still needs a second entrant (A on the keyboard, or a CPU): the merge replaces it, and Controller 2 (the keyboard
+stand-in) must stay configured. 0147's descriptor stays the safety net, now with "controls". The bats: `F2_host.bat` / `F2_join.bat`
+(`CEMU_SMASH4_NET_MATCH=pick`), logs `F2H_` / `F2J_`, zipped as `F2H_logs.zip` / `F2J_logs.zip`; the friend kit carries F2, the main
+zip both. `copy` (0148: the host picks everything) stays available.
 
 **The one-PC dry run** (two Cemu folders, as run 91):
 1. Unzip the build into the first Cemu folder and into `Cemu_guest` (keeping `Cemu_guest\portable`). Both Cemus' input settings as
-   run 91: Controller 1 a Wii U Pro Controller on your pad, Controller 2 a Wii U Pro Controller on the keyboard.
-2. `F2_host.bat` in the first folder. Start Smash 4: Smash, Time 2 minutes, items off; A on the **pad** (P1: DK), A on the
-   **keyboard** (P2: Mario, costume 2); start; Kongo Jungle 64. The window holds at the battle's first frame.
-3. `F2_join.bat` in `Cemu_guest`: `127.0.0.1`, Enter. Start Smash 4, Smash; on purpose a **different** set-up: A on the **pad** first
-   this time (P1), A on the keyboard (P2), pick Link and Pikachu, change the rules to Stock, start, pick Battlefield.
-4. Expected: the guest's battle is the host's: Time 2 minutes, Kongo Jungle 64, DK (P1) and Mario in costume 2 (P2), both start (no
-   refusal). Play with the pad as run 91; through the results (A once), back to the menu, close both. Send both zips.
-5. Worth once more: start the guest first and confirm before the host: "Netplay: waiting for the host's match" until the host confirms,
-   then it goes on; and the guest's stage step waiting for the host's stage. And once with the host not started at all: after 120 s
-   "the host's match didn't come in 120 s", then the guest's own match (refused at the barrier, as expected).
+   run 91: Controller 1 a Wii U Pro Controller on your pad, Controller 2 a Wii U Pro Controller on the keyboard. In the guest's Cemu,
+   make a **name tag** (Options > Controls, e.g. "GUEST") with a visible change: Tap Jump off and A as special.
+2. `F2_host.bat` in the first folder. Start Smash 4: Smash, Time 2 minutes, items off; A on the **pad** (P1: DK, no name tag), A on the
+   **keyboard** (any fighter); start; Kongo Jungle 64. "Netplay: waiting for the other player's pick" until the guest confirms.
+3. `F2_join.bat` in `Cemu_guest`: `127.0.0.1`, Enter. Start Smash 4, Smash; on purpose a **different** set-up: rules Stock; A on the
+   **pad**, pick Mario costume 2 **with the name tag "GUEST"**; A on the keyboard, anything; start; pick Battlefield.
+4. Expected on both: Time 2 minutes, Kongo Jungle 64, DK (P1, the default name) and Mario costume 2 (P2, "GUEST" over him), no
+   refusal. Playing P2 (the guest's pad): it jumps only with the jump button and A is a special, and the host's window shows the same
+   moves (both games map P2's pad with GUEST's layout). Through the results (A once for your own player), back to the menu, close both.
+   Send both zips.
+5. Worth once more: the guest confirms first ("Netplay: waiting for the host's match" until the host confirms); the guest changes its
+   fighter or name tag after the host confirmed (held for the host's next confirm: back out and confirm again on the host); the host
+   not started at all (after 120 s "the host's match didn't come in 120 s", then refused at the barrier, as expected).
 
 **What to look for in the logs:**
-- Both: `[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH=copy): hooked at 0x02176c04 ..., 0x02176c60 ... and 0x03014e68 ..., 34 code
-  words checked, the stage kinds' limit 0x96; the match link on UDP port 7002 / 7003`. A `no hook (the match copy): ...` line names the
-  words that differ (another exe): the match is then set up by hand as in F1.
-- `the match link: the other side's hello came from 127.0.0.1:7003 (or the guest's 26.x:7003): they go together`; a "they don't go
-  together (...)" line says why nothing is copied.
-- The host: `the match set-up 1 sent to the guest (...): P1 human fighter ... costume ... pad 2; P2 human ... pad 3; the rules (D +0x458)
-  ...`, then `the stage (D +0x470: ...) sent with set-up 1`; maybe `this side's name indexes (D slot +0x19) set to 0`.
-- The guest: `the character select confirmed (0x02176C04)`, (`the guest holds for the host's match set-up` and `came after N s`),
-  `the host's match (set-up 1) written into this side's D ... : N bytes changed; P1: fighter a -> b, ...`, `the pads: ... moved P1 <- P2's
-  (pad 3), P2 <- P1's (pad 2)` in the dry run's step 3 (or "already are"), `SETTINGS (...): ... every other byte the same as the host's
-  (the seed +0xA8 aside)` (other bytes listed otherwise: a rule field not copied), `the host's stage written (D +0x470): ... -> ...`.
-- Then as run 91: the hellos agree, the descriptor agrees (`slots=P1:host,P2:guest` on both), "ended at battle frame ... with no desync".
+- Both: `[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH=pick): hooked at 0x02176c04 ..., 0x02176c60 ... and 0x03014e68 ..., 71 code
+  words checked, the stage kinds' limit 0x96; the match link on UDP port 7002 / 7003 ...; 0149: each side picks its own player ...` and
+  `[net] 0150: names and controls: hooked at 0x030b97a0 (85 code words checked) ...`. A `no hook` / `no controls hook` line names the
+  words that differ (another exe).
+- `the match link: the other side's hello came from ...: they go together`.
+- Each side: `0149: this side's own pick 1 sent (P1 on pad index 2): fighter ... costume ...; 0150: its name "GUEST", controls id 0x0N,
+  the name's record ... (hash ...)` (the guest), `name "", controls id 0x78, the default record ...` (the host). An id of 0x78 with
+  a name text, or a name's id with no text, is logged as research probe P2's answer.
+- The host: `0149: the guest's pick 1 merged into this side's set-up ...; P2 (the guest's player): ...`, `the pads: ... P2 made for pad 3
+  (not joined here)`, `0150: the guest's name tag and controls: ...`, `0149: the human slots (P1,P2): the controls ids ... set to none
+  ...`, `0150: the names and controls for this battle (the same on both PCs); P1 ...; P2 ...`, `the match set-up 1 sent to the guest`.
+- The guest: `the host's match (set-up 1) written ...`, the same `0149: the human slots ...` and `0150: the names and controls for this
+  battle` lines with the same hashes as the host's, `SETTINGS ...`, `the host's stage written ...`.
+- At the battle: `0150: P1's exchanged controls installed (the battle's start, 1 in all): ...` and P2's, on both sides (the probe P4
+  answer); `0149: P1's controls: id 0x78 ..., the record exchanged over the match link (0150) ...; the input manager's copy at this frame
+  ... the same` (P5: installed before F0) or `differs` (installed later: still fine, the check compares the exchanged records); the
+  descriptor agrees (`controls=P1:78/00/...,P2:78/00/...` the same on both), "ended at battle frame ... with no desync".
+- After the battle: `0150: the exchanged controls put away (the battle's netplay session ended ...): installed P1 1 (the battle's start
+  1, a controller change 0), P2 1 ...`. "NEVER installed" there means the battle's start didn't reach 0x030B97A0 as read (probe P4).
+
+**What the dry run's logs or the debugger confirm** (docs/nametag-controls-research.md section 7; one Cemu where a probe needs the
+debugger):
+- P1, the name table: at the main menu `[0x1048EC94]` = T; T + n x 0x4100 holds the n-th name (UTF-16BE). Changing one button of a
+  name in Controls changes one byte of T + n x 0x4100 + 0x40B8 ... + 0x40F3. The logs' "the name's record (0x...)" gives the address.
+- P2, the pad entry's byte 1 is the picked name: the pick's log line `controls id 0x0N` with that name's text (not 0x78); in the
+  debugger `0x10488D99` (P1) / `0x10488DA5` (P2) after picking a name.
+- P3, PLAYERINFO +0x26: the `0149: P1's controls: id 0x78` line at F0 (0x78 on both PCs with F2; a name's id with F1's bats).
+- P4, the install: the `0150: ... installed (the battle's start ...)` lines; in the debugger a breakpoint at `0x030B97A0`; a controller
+  unplugged and plugged in mid-battle logs `(a controller change ...)`.
+- P5, the manager's copy: the F0 line's "the input manager's copy at this frame ... the same"; the guest's layout working in play.
+- P6, the names: "GUEST" over Mario and on the results screen, on both PCs; the damage panel noted.
+- P7, no save write: `0x10475A18 + 0x28 + s x 0x24CC + 7` = 0x78 for both slots (the debugger), and the name's games-played counter
+  (T + n x 0x4100 + 0x16 ...) unchanged after the match.
+- P8, D's text not saved: after a netplay match and a normal save, the guest's own name list unchanged, and the host's next local
+  character select doesn't show "GUEST" as one of its own names.
 
 **If something fails, the Cemu debugger probes** (docs/room-design.md section 5; one Cemu, a local match, no netplay):
 - The written fighters load: a breakpoint at `0x02176C04`; change D slot 1's fighter (`0x1048BE6B`) to another UI id; continue. The

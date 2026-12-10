@@ -1,6 +1,6 @@
 @echo off
-rem The friend kit (F2, patch 0148: the host sets the match up, the guest's game takes it): netplay on two PCs over Radmin VPN, this PC joins the host. Put this file in the same folder
-rem as the new Cemu.exe (the build with patches 0101 to 0148) and double-click it after the host started F2_host.bat. It asks for
+rem The friend kit (F2, patches 0148 - 0150: each player picks his own fighter and name tag, the host's rules and stage): netplay on two PCs over Radmin VPN, this PC joins the host. Put this file in the same folder
+rem as the new Cemu.exe (the build with patches 0101 to 0150) and double-click it after the host started F2_host.bat. It asks for
 rem the host's Radmin VPN address (26.x.x.x; 127.0.0.1 for a dry run on one PC), starts Cemu with the netplay settings, waits for
 rem you to close it, then renames the logs to F2J_... and zips them (F2J_logs.zip) for you to send. The guide:
 rem friend-beta-guide.txt (in the same download) or docs/friend-beta-guide.md.
@@ -88,9 +88,12 @@ set CEMU_SMASH4_NET_LOCAL_PAD=auto
 set CEMU_SMASH4_NET_OTHER_PAD=auto
 rem 0147: the results screen: each side confirms only for its own player (the other's panel doesn't wait)
 set CEMU_SMASH4_NET_RESULTS=auto
-rem 0148: the guest's match taken from the host's (its rules, stage, both fighters and colours) at its character select's
-rem confirm, over a match link open from the start (UDP port 7002 on the host, 7003 on the guest); the guest holds up to 2 minutes
-set CEMU_SMASH4_NET_MATCH=copy
+rem 0148 - 0149: each side picks only its own fighter on its own controller; at the character select's confirm the picks are
+rem exchanged over a match link open from the start (UDP port 7002 on the host, 7003 on the guest): the host's player in P1, the
+rem guest's in P2, the host's rules and stage on both PCs; each side holds up to 2 minutes for the other (copy: the host sets all)
+rem 0150: each player's own name tag goes with its pick (its controls and its name): both PCs install both players' controls and
+rem show both names; the name tags' controls ids stay none in the match, so netplay matches don't add to name-tag records
+set CEMU_SMASH4_NET_MATCH=pick
 set CEMU_SMASH4_NET_MATCH_WAIT=120
 rem run 90's netplay settings (0136 - 0146's defaults, written out): the records untagged, the free countdown, the start held until
 rem the link's round trip is steady, the input delay decided there (auto: 2 to 6 frames), the prediction window 6, the late input
@@ -138,12 +141,12 @@ if not defined PADS (
 )
 echo.
 echo Connecting to %HOSTIP% ^(UDP port 7000^).
-echo 1. Start Super Smash Bros. for Wii U in the Cemu window that opens now.
-echo 2. Smash. Press A on the KEYBOARD, then A on YOUR controller, pick any fighters, start, pick any stage.
-echo    Your game takes the host's match ^(rules, stage, both fighters^): you play P2 with your controller.
+echo 1. Start Super Smash Bros. for Wii U in the Cemu window that opens now. Choose Smash.
+echo 2. Press A on YOUR controller and pick YOUR fighter and colour. Then press A on the keyboard and pick
+echo    anything there ^(the game needs a second fighter; the host's fighter replaces it^).
+echo    Your own name tag is fine ^(both PCs use its controls; netplay matches don't count in its records^).
+echo 3. Start, pick any stage. The battle is the host's rules and stage, you in P2 with your controller.
 echo    If the host isn't ready yet, the picture stops with "Netplay: waiting for the host's match" ^(2 minutes at most^).
-echo 3. At the battle's first frame this Cemu waits for the host ^(up to 10 minutes; the picture stands still^).
-echo    Netplay messages show at the top of the window.
 echo 4. Play. After the results ^(press A for your own player only^) go back to the menu, then close Cemu.
 echo This window renames and zips the logs when Cemu closes: leave it open.
 echo.

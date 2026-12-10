@@ -1,0 +1,874 @@
+Smash 4 rollback netplay, phase 3 stage 3, the friend kit F2 (run 92; 0101 - 0149): each player picks his own fighter, and the controls
+ids made the same on both PCs. With CEMU_SMASH4_NET_MATCH=pick (the F2 bats) each side picks only its own player, on its own controller
+(Controller 1): at its character select's confirm (0x02176C04) each side sends its pick ('P' on 0148's match link, versioned: [0] the
+version 1, [1] flags (bit 0: a name-tag block follows), [2] the player's pad entry's byte 1, [4 - 0x84) its D slot record with the name
+index 0, [0x84 - 0x86) the block's size, then the block: room for 0150's name tag and controls); the host holds there (a notification
+every 4 s, CEMU_SMASH4_NET_MATCH_WAIT) for the guest's pick, newer than the one taken to its last battle, and merges: P1 its own player,
+P2 the guest's, P3 - P8 none; the pad entries P1 its own pad, P2 the stand-in, an entry nobody joined made from its own (byte 0 the pad,
++8 -1: no amiibo; 0x02FFB118's reset and byte 1 / +8's readers checked). Its set-up ('M') carries a flags byte (bit 0: the picks
+merged); the guest takes it only when its P2 is the guest's current pick (a pick changed after the host confirmed waits for the host to
+confirm again). MatchLink: a peer that started again (a new nonce) gets everything posted to it again. The controls id fix (docs/
+nametag-controls-research.md 6.1): the battle installs each human slot's layout from PLAYERINFO +0x26, which comes from the pad entry's
+byte 1 (MODE +0xB58 + slot x 0xC + 1 -> PSEL +0x121), not from the name index; 0148 moved the guest's own entries with their byte 1, so a
+name tag's layout gave the two games different controls for that slot. Both sides (copy and pick) now set byte 1 to 0x78 (none) and the
+name index (D slot +0x19) to 0 in every human slot at 0x02176C60, before PLAYERINFO is built: the same default layout on both PCs, and
+the match-end per-name records skip the slots (RESULT +7 == 0x78: the save untouched). The descriptor gains "controls" (each human
+slot's PLAYERINFO +0x26 / +0x2E and a hash of the record 0x030195F8 installs for it: a name's from T = [0x1048EC94] + id x 0x4100 +
+0x40B8, a 3DS pad's from MODE +0xBBE, else the default 0x1014F2C0; with 0x030B6B74's derived word), refused when the two sides differ
+(a side without the key, a recording from before 0149: not), and "~controlsmgr" (the input manager's copy at F0: information). 37 more
+code words checked (the same in cross_f v288 and be400445; tools/rollback/check_gameplay_sites.py).
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 877f69ee..ab3f72de 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -450,6 +450,25 @@ namespace Smash4Net
+ 		return out;
+ 	}
+ 
++	// 0149: a descriptor's "controls" value ("P1:78/00/1a2b3c4d,P2:...") per slot
++	static std::map<std::string, std::string> ParseControls(const std::string& v)
++	{
++		std::map<std::string, std::string> out;
++		size_t at = 0;
++		while (at < v.size())
++		{
++			size_t e = v.find(',', at);
++			if (e == std::string::npos)
++				e = v.size();
++			const std::string one = v.substr(at, e - at);
++			const size_t c = one.find(':');
++			if (c != std::string::npos)
++				out[one.substr(0, c)] = one.substr(c + 1);
++			at = e + 1;
++		}
++		return out;
++	}
++
+ 	std::string Compare(const std::string& mine, const std::string& theirs, const std::vector<std::string>& skip)
+ 	{
+ 		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
+@@ -501,6 +520,28 @@ namespace Smash4Net
+ 					plain = "the players are in different slots (here " + va + ", there " + vb + "): on both PCs the host's fighter goes in "
+ 						"P1 and the guest's in P2";
+ 			}
++			else if (k == "controls")
++			{
++				// 0149: the layout each game installs for each human slot ("P1:<id>/<name index>/<hash>,..."): refused when the two games would
++				// map a player's pad differently. A side without the key (a recording from before 0149): not refused
++				if (va != vb && ia != a.end() && ib != b.end())
++				{
++					const auto pa = ParseControls(va), pb = ParseControls(vb);
++					std::string slots;
++					for (auto& [slot, v] : pa)
++					{
++						auto it = pb.find(slot);
++						if (it == pb.end() || it->second != v)
++							slots += (slots.empty() ? "" : ", ") + slot + " (here " + v + ", there " + (it == pb.end() ? std::string("no human") : it->second) + ")";
++					}
++					for (auto& [slot, v] : pb)
++						if (!pa.count(slot))
++							slots += (slots.empty() ? "" : ", ") + slot + " (here no human, there " + v + ")";
++					plain = "the controls differ for " + slots + " (the controls id / name index / the layout's hash): the two games would map that "
++						"player's controller differently. With the F2 bats each player's name tag (its controls) is sent to the other PC; with other "
++						"bats, pick no name tag on either PC";
++				}
++			}
+ 			else if (k == "pads")
+ 			{
+ 				if (va != vb)
+@@ -3192,6 +3233,11 @@ namespace Smash4Net
+ 					in.clear();                        // the other side started again: its numbers start over
+ 					peerHello.clear();
+ 					peerNonce = n;
++					for (auto& [t, o] : out)
++					{
++						o.acked = false;               // and it has none of this side's: everything sent again (0149)
++						o.attempts = 0;
++					}
+ 				}
+ 				uint8_t ack[5] = { (uint8_t)type, (uint8_t)seq, (uint8_t)(seq >> 8), (uint8_t)(seq >> 16), (uint8_t)(seq >> 24) };
+ 				{
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index d1a0c07c..8dce25ed 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -582,7 +582,7 @@ namespace Smash4Net
+ 	// early hello ('H': "key=value" lines), then the host's match set-up ('M', 'T') and its stage ('S'). Every message carries this
+ 	// run's nonce, a type and a sequence number, and is resent every 100 ms until the other side acknowledges that type and sequence
+ 	// ('a'); the receiver keeps the latest of each type (a resent or older one is acknowledged and dropped; a new nonce, the other side
+-	// started again, starts the numbers over). A thread pumps it. The host (peer "any") learns the guest from its first hello. The
++	// started again, starts the numbers over, and 0149: everything this side posted is sent to it again). A thread pumps it. The host (peer "any") learns the guest from its first hello. The
+ 	// battle's session (Link) is untouched: it opens at the battle's first frame on its own port as before.
+ 	struct MatchLinkStats
+ 	{
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 8ccd7672..661e989e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17377,7 +17377,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0148";
++	static std::string s_netHelloPatches = "0101-0149";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	struct RbNetGameStats
+ 	{
+@@ -18071,6 +18071,129 @@ namespace Smash4Probe
+ 		return out.empty() ? "?" : out;
+ 	}
+ 
++	// ---- 0149: the controls (docs/nametag-controls-research.md 1. - 2.) ----
++	// 0x030195F8(PLAYERINFO) installs each human slot's layout into the input manager ([0x102F7038]) at the battle's start (0x02FC23C0) and
++	// on a controller change (0x030B956C -> 0x0301972C): PLAYERINFO +0x26 (from the pad entry's byte 1, MODE +0xB58 + slot x 0xC + 1, through
++	// PSEL +0x121: a name-table id, 0x78 none) < 0x78: the name's record, T + id x 0x4100 + 0x40B8 (T = [0x1048EC94], 0x0302278C); 0x78 and a
++	// 3DS pad (index 0x11 - 0x18): MODE +0xBBE + (pad - 0x11) x 0x3C (0x03022834); else the default (0x1014F2C0, 0x03021154). 0x030B6B74
++	// copies the 0x3C bytes to the manager's config (+0xC + slot x 0x3C) and derives a word (+0xC + 0x2C8 + slot x 4) from its REMOTE bytes
++	// +0xC - +0x13. Every frame maps the raw pad through that copy: both games have to install the same record for each player
++	constexpr uint32 RB_CTL_MGR = 0x102F7038, RB_CTL_TABLE = 0x1048EC94, RB_CTL_DEFAULT = 0x1014F2C0, RB_CTL_ENTRY = 0x4100, RB_CTL_REC = 0x40B8,
++		RB_CTL_FLAGS = 0x40F4, RB_CTL_3DS = 0x10488240 + 0xBBE, RB_CTL_SIZE = 0x3C, RB_CTL_NONE = 0x78, RB_CTL_WORDS = 0x2C8;
++
++	static std::string RbF2CtlHex(const uint8* p)
++	{
++		std::string h;
++		for (uint32 i = 0; i < RB_CTL_SIZE; i++)
++			h += fmt::format("{:02x}", p[i]);
++		return h;
++	}
++
++	static bool RbCtlRange(uint32 a, uint32 n)
++	{
++		return a >= 0x10000000 && (uint64)a + n <= 0x50000000ull && memory_isAddressRangeAccessible(a, n);
++	}
++
++	// 0x030B6B74's derived word (0x030B6B9C - 0x030B6C4C), from the record's REMOTE bytes (9: a taunt there)
++	static uint32 RbCtlWord(const uint8* r)
++	{
++		uint32 w = 0;
++		bool c04;
++		if (r[0xE] == 9)
++		{
++			w = 0xC00;
++			c04 = r[0x11] != 9;
++		}
++		else
++		{
++			if (r[0xC] == 9)
++				w = 0x400;
++			if (r[0xD] == 9)
++				w |= 0x800;
++			c04 = r[0x11] != 9;
++		}
++		if (!c04)
++			w |= 0x30;                                // 0x030B6BEC
++		else
++		{
++			if (r[0xF] == 9)
++				w |= 0x10;
++			if (r[0x10] == 9)
++				w |= 0x20;
++		}
++		if (r[0x12] == 9)
++			w |= 8;
++		if (r[0x13] == 9)
++			w |= 0x20000;
++		return w;
++	}
++
++	// the record 0x030195F8 installs for a slot with controls id `id` on pad index `pad` (its source, in words)
++	static std::string RbCtlExpected(uint8 id, int pad, uint8 out[RB_CTL_SIZE])
++	{
++		if (id < RB_CTL_NONE)
++		{
++			const uint32 t = memory_readU32(RB_CTL_TABLE);
++			const uint32 a = t + id * RB_CTL_ENTRY + RB_CTL_REC;
++			if (t && RbCtlRange(t, RB_CTL_NONE * RB_CTL_ENTRY))
++			{
++				memcpy(out, memory_base + a, RB_CTL_SIZE);
++				return fmt::format("name 0x{:02x}'s (0x{:08x})", id, a);
++			}
++			memcpy(out, memory_base + RB_CTL_DEFAULT, RB_CTL_SIZE);
++			return fmt::format("name 0x{:02x}'s, but the name table [0x{:08x}] = 0x{:08x} isn't readable: the default", id, RB_CTL_TABLE, t);
++		}
++		if (pad >= 0x11 && pad < 0x19)
++		{
++			memcpy(out, memory_base + RB_CTL_3DS + (pad - 0x11) * RB_CTL_SIZE, RB_CTL_SIZE);
++			return fmt::format("the 3DS pad {}'s (0x{:08x})", pad, RB_CTL_3DS + (pad - 0x11) * RB_CTL_SIZE);
++		}
++		memcpy(out, memory_base + RB_CTL_DEFAULT, RB_CTL_SIZE);
++		return "the default";
++	}
++
++	// the descriptor's "controls" (compared) and "~controlsmgr" (information): for each human slot, PLAYERINFO +0x26 / +0x2E and a hash of
++	// the record the game installs for it (and its derived word); the input manager's copy as it is at F0 (whether the battle's start
++	// installed it by then is research probe P4 / P5's question). With `log`, each slot's record is logged
++	static std::string RbNetControlsText(bool log, std::string* mgrOut)
++	{
++		std::string out, mgrText;
++		const uint32 mgr = memory_readU32(RB_CTL_MGR);
++		const bool mgrOk = mgr && RbCtlRange(mgr, 0xC + RB_CTL_WORDS + 8 * 4);
++		for (uint32 slot = 0; slot < 8; slot++)
++		{
++			const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++			if (memory_readU8(e + 2) != 0)
++				continue;                              // a CPU or no one
++			const uint8 id = memory_readU8(e + 0x26), id2e = memory_readU8(e + 0x2E);
++			const int pad = (sint8)memory_readU8(e + 9);
++			uint8 rec[RB_CTL_SIZE];
++			const std::string src = RbCtlExpected(id, pad, rec);
++			const uint32 word = RbCtlWord(rec);
++			const uint32 h = (uint32)HashBytes(rec, RB_CTL_SIZE, word);
++			out += fmt::format("{}P{}:{:02x}/{:02x}/{:08x}", out.empty() ? "" : ",", slot + 1, id, id2e, h);
++			std::string m = "?";
++			if (mgrOk)
++			{
++				const uint8* c = memory_base + mgr + 0xC + slot * RB_CTL_SIZE;
++				const uint32 cw = memory_readU32(mgr + 0xC + RB_CTL_WORDS + slot * 4);
++				m = fmt::format("{:08x}", (uint32)HashBytes(c, RB_CTL_SIZE, cw));
++				if (log)
++					Log("[net] 0149: P{}'s controls: id 0x{:02x} (PLAYERINFO +0x26; 0x78 none), name index {} (+0x2E), pad {}: the record {} {} (word "
++						"0x{:x}, hash {:08x}); the input manager's copy at this frame (0x{:08x}) {}", slot + 1, id, id2e, pad, src, RbF2CtlHex(rec), word, h,
++						mgr + 0xC + slot * RB_CTL_SIZE, memcmp(c, rec, RB_CTL_SIZE) == 0 && cw == word ? std::string("the same") :
++						fmt::format("differs: {} word 0x{:x} (not installed yet at this frame, or another record)", RbF2CtlHex(c), cw));
++			}
++			else if (log)
++				Log("[net] 0149: P{}'s controls: id 0x{:02x} (PLAYERINFO +0x26; 0x78 none), name index {} (+0x2E), pad {}: the record {} {} (word 0x{:x}, "
++					"hash {:08x}); the input manager [0x{:08x}] = 0x{:08x} not readable", slot + 1, id, id2e, pad, src, RbF2CtlHex(rec), word, h, RB_CTL_MGR, mgr);
++			mgrText += fmt::format("{}P{}:{}", mgrText.empty() ? "" : ",", slot + 1, m);
++		}
++		if (mgrOut)
++			*mgrOut = mgrText.empty() ? "none" : mgrText;
++		return out.empty() ? "none" : out;
++	}
++
+ 	// the match at the first simulation frame: the state at save point F0 (the G checksum and its fields), the fighters' kinds
+ 	static std::string RbNetDescriptor()
+ 	{
+@@ -18100,6 +18223,11 @@ namespace Smash4Probe
+ 			}
+ 		if (s_netRemap && s_netCfg.kind != Smash4Net::Kind::Replay)
+ 			d += "slots=" + RbNetSlotsText() + "\n";   // 0147
++		// 0149: the layout each game installs for each human slot (both the same, else the first press differs); the input manager's copy
++		// as it is now (information)
++		std::string mgr;
++		d += "controls=" + RbNetControlsText(true, &mgr) + "\n";
++		d += "~controlsmgr=" + mgr + "\n";
+ 		return d;
+ 	}
+ 
+@@ -19253,7 +19381,7 @@ namespace Smash4Probe
+ 	// The guest's own picks are overwritten; its pads are its own joins (MODE +0xB58 + slot x 0xC: PSEL +0x9C -> PLAYERINFO +9): when the
+ 	// host's humans' pads, mapped to this side (the host's own pad -> the guest's stand-in, the host's stand-in -> the guest's own), are
+ 	// joined here in other slots, the whole entries are put in the host's slots. 0147's descriptor stays the check at the battle.
+-	enum { RB_F2_OFF = 0, RB_F2_COPY = 1 };
++	enum { RB_F2_OFF = 0, RB_F2_COPY = 1, RB_F2_PICK = 2 };
+ 	static int s_f2Mode = RB_F2_OFF;
+ 	static bool s_f2Hooked = false;
+ 	static uint32 s_f2StageKinds = 0;                 // the stage kinds' limit (0x03014720's cmplwi: 0x80 vanilla, 0x96 the modpack's)
+@@ -19270,7 +19398,17 @@ namespace Smash4Probe
+ 	constexpr uint32 RB_F2_PADS = RB_F2_MODE + 0xB58, RB_F2_PAD_STRIDE = 0xC;
+ 	constexpr uint32 RB_F2_ENTRY = 0x02176C04, RB_F2_RULES = 0x02176C60, RB_F2_RULES_CALL = 0x030133FC, RB_F2_STAGE = 0x03014E68;
+ 	constexpr uint32 RB_F2_LIMIT = 0x03014720;
+-	constexpr uint32 RB_F2_M_SIZE = 0x400 + 1 + 0x28 + 0x1B + 8 * RB_F2_PAD_STRIDE + 2 + 8;
++	constexpr uint32 RB_F2_M_SIZE = 0x400 + 1 + 0x28 + 0x1B + 8 * RB_F2_PAD_STRIDE + 2 + 8 + 1;   // 0149: + the flags byte (bit 0: the picks merged)
++	constexpr uint32 RB_F2_M_FLAGS = 0x4AE;
++	// 0149 (CEMU_SMASH4_NET_MATCH=pick): each side's own player's pick ('P', both ways), versioned with room for a name tag:
++	// [0] the version (1), [1] flags (bit 0: a name-tag block follows; none yet), [2] the player's pad entry's byte 1, [3] 0,
++	// [4 .. 0x84) the player's D slot record (0x80 bytes, the name index 0), [0x84 .. 0x86) the name-tag block's size (u16 LE, 0 now),
++	// then the block (to come: the name and its control layout, docs/nametag-controls-research.md)
++	constexpr uint32 RB_F2_P_VERSION = 1, RB_F2_P_HEAD = 0x86;
++	static uint32 s_f2PickSeq = 0;                    // this side's picks sent
++	static uint32 s_f2PickCur = 0, s_f2PickBattle = 0; // the host: the guest's pick merged in this flow / taken to a battle
++	static uint8 s_f2OwnRec[0x80];                    // this side's own pick, as sent
++	static bool s_f2OwnSent = false, s_f2Merged = false;
+ 	struct RbF2Word { uint32 a, w; const char* what; };
+ 	// the code words the hooks rely on (the same in cross_f v288 and be400445; tools/rollback/check_gameplay_sites.py checks them)
+ 	static const RbF2Word s_f2Words[] = {
+@@ -19308,6 +19446,46 @@ namespace Smash4Probe
+ 		{ 0x028E210C, 0x8BFF0001, "lbz r31, 1(r31): SEL +1, the name index" },
+ 		{ 0x02FFC8E4, 0x2C040000, "cmpwi r4, 0: name index 0 is no name" },
+ 		{ 0x02FFC908, 0x38600000, "li r3, 0" },
++		// 0149: the pad entries' layout (an entry made for a pad nobody joined): 0x02FFB118's reset (-1, 0x78, ..., +8 -1), byte 1 -> PSEL
++		// +0x121 -> PLAYERINFO +0x26, +8 an amiibo's id
++		{ 0x02FFB13C, 0x39200078, "li r9, 0x78" },
++		{ 0x02FFB14C, 0x9D8B000C, "stbu r12, 0xc(r11): byte 0 -1" },
++		{ 0x02FFB150, 0x918B0008, "stw r12, 8(r11): +8 -1" },
++		{ 0x02FFB154, 0x992B0001, "stb r9, 1(r11): byte 1 0x78" },
++		{ 0x030149F4, 0x89990001, "lbz r12, 1(r25): the entry's byte 1" },
++		{ 0x030149F8, 0x999D0121, "stb r12, 0x121(r29): PSEL +0x121" },
++		{ 0x03012E80, 0x899E0121, "lbz r12, 0x121(r30)" },
++		{ 0x03012E84, 0x999D0026, "stb r12, 0x26(r29): PLAYERINFO +0x26" },
++		{ 0x03012FE8, 0x80930008, "lwz r4, 8(r19): the entry's +8 (an amiibo's id)" },
++		// 0149: the controls (the record 0x030195F8 installs: the descriptor's "controls" computes it) and the name text's path
++		{ 0x03019628, 0x3FA0102F, "lis r29, 0x102f: 0x030195F8: the input manager [0x102F7038]" },
++		{ 0x0301962C, 0x859D7038, "lwzu r12, 0x7038(r29)" },
++		{ 0x03019630, 0x386C000C, "addi r3, r12, 0xc: ... its config +0xC" },
++		{ 0x03019684, 0x887F0026, "lbz r3, 0x26(r31): PLAYERINFO +0x26, the controls id" },
++		{ 0x03019688, 0x2C030078, "cmpwi r3, 0x78: 0x78: none" },
++		{ 0x03019690, 0x480090FD, "bl 0x302278c: the name's record (0x0302278C)" },
++		{ 0x030196A4, 0x399EFFEF, "addi r12, r30, -0x11: a 3DS pad (0x11 - 0x18)" },
++		{ 0x030196A8, 0x280C0008, "cmplwi r12, 8" },
++		{ 0x030196B4, 0x48009181, "bl 0x3022834: its record (0x03022834)" },
++		{ 0x030196EC, 0x480A0081, "bl 0x30b976c: the install (0x030B976C)" },
++		{ 0x03008BE8, 0x3FE01047, "lis r31, 0x1047: 0x03008BD8: the name table T = [0x10470D00 + 0x1B0CC + 0x2EC8]" },
++		{ 0x03008BF4, 0x3BFF0D00, "addi r31, r31, 0xd00" },
++		{ 0x03008BF8, 0x3F800002, "lis r28, 2" },
++		{ 0x03008C00, 0x3B9CB0CC, "addi r28, r28, -0x4f34" },
++		{ 0x03008FC4, 0x806C2EC8, "lwz r3, 0x2ec8(r12)" },
++		{ 0x030C8EB0, 0x1C044100, "mulli r0, r4, 0x4100: an entry 0x4100 bytes" },
++		{ 0x030C8D10, 0x388C40B8, "addi r4, r12, 0x40b8: its controls +0x40B8" },
++		{ 0x03021168, 0x3C801015, "lis r4, 0x1015: the default record 0x1014F2C0" },
++		{ 0x03021170, 0x3884F2C0, "addi r4, r4, -0xd40" },
++		{ 0x02FFB5D8, 0x1D84003C, "mulli r12, r4, 0x3c: the 3DS records MODE +0xBBE + n x 0x3C" },
++		{ 0x02FFB5DC, 0x39630BBE, "addi r11, r3, 0xbbe" },
++		{ 0x03001AF8, 0x399C4D54, "addi r12, r28, 0x4d54: 0x0300174C returns MODE" },
++		{ 0x030B6B74, 0x1D64003C, "mulli r11, r4, 0x3c: 0x030B6B74: the copy to config + slot x 0x3C" },
++		{ 0x030B6C4C, 0x918B02C8, "stw r12, 0x2c8(r11): its derived word +0x2C8 + slot x 4" },
++		{ 0x030149C0, 0x38A0005C, "li r5, 0x5c: 0x0301491C: PSEL +0x18 - +0x74 from D slot +0x18 (the name text +0x5C)" },
++		{ 0x030149C4, 0x389F0018, "addi r4, r31, 0x18" },
++		{ 0x03013164, 0xA19E005C, "lhz r12, 0x5c(r30): 0x03012D34: a human's name: PSEL +0x5C's text" },
++		{ 0x03013174, 0x38BE005C, "addi r5, r30, 0x5c: ... -> PLAYERINFO +0xE8" },
+ 	};
+ 
+ 	static std::string RbF2Hex(const uint8* p, size_t n)
+@@ -19349,45 +19527,190 @@ namespace Smash4Probe
+ 
+ 	// the guest: wait for the other side's message of a type with a sequence at least `minSeq` (the hold: the game thread waits here,
+ 	// as at the battle's barrier); false at the timeout
+-	static bool RbF2Wait(char type, uint32 minSeq, uint32& seq, std::vector<uint8>& payload, const char* what)
++	static bool RbF2Wait(char type, uint32 minSeq, uint32& seq, std::vector<uint8>& payload, const char* what,
++		const std::function<bool(const std::vector<uint8>&)>& accept = nullptr)
+ 	{
++		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++		const char* other = host ? "the other player" : "the host";
++		bool refusedLogged = false;
+ 		const sint64 t0 = NowNs();
+ 		sint64 lastNote = 0;
+ 		bool held = false;
+ 		while (true)
+ 		{
+-			if (s_f2Link->Latest(type, seq, payload) && seq >= minSeq && RbF2PeerOk())
++			if (s_f2Link->Latest(type, seq, payload) && seq >= minSeq && RbF2PeerOk() && (!accept || accept(payload)))
+ 			{
+ 				if (held)
+-					Log("[net] 0148: the {} came after {:.1f} s (the guest held)", what, (NowNs() - t0) / 1e9);
++					Log("[net] 0148: the {} came after {:.1f} s (this side held)", what, (NowNs() - t0) / 1e9);
+ 				return true;
+ 			}
+ 			if (s_f2Link->PeerHello().size() && !RbF2PeerOk())
+ 				return false;
++			if (accept && !refusedLogged && s_f2Link->Latest(type, seq, payload) && seq >= minSeq && !accept(payload))
++			{
++				refusedLogged = true;                 // 0149: the host's set-up has another pick of this side's player: a newer one is waited for
++				Log("[net] 0149: the host's set-up {} doesn't have this side's current pick in P2 (the host confirmed before it came): waiting for "
++					"the host to confirm again", seq);
++			}
+ 			const sint64 now = NowNs();
+ 			if ((now - t0) / 1000000 >= (sint64)s_f2WaitMs)
+ 			{
+ 				Log("[net] 0148: the {} didn't come in {} s ({}): this match is this side's own set-up (the battle's check refuses it unless "
+-					"it is the same as the host's)", what, s_f2WaitMs / 1000, s_f2Link->PeerHello().empty() ? "nothing from the host on the match link" :
+-					"the host's hello came");
+-				RbF2Notify(fmt::format("the host's match didn't come in {} s: this match is your own set-up (it starts only if it is the same as the "
+-					"host's)", s_f2WaitMs / 1000), 15000);
++					"it is the same as the other side's)", what, s_f2WaitMs / 1000, s_f2Link->PeerHello().empty() ? "nothing from the other side on the match link" :
++					"the other side's hello came");
++				RbF2Notify(host ? fmt::format("the other player's pick didn't come in {} s: this match is your own set-up (it starts only if it is the "
++					"same as the other player's)", s_f2WaitMs / 1000) : fmt::format("the host's match didn't come in {} s: this match is your own set-up "
++					"(it starts only if it is the same as the host's)", s_f2WaitMs / 1000), 15000);
+ 				return false;
+ 			}
+ 			if (!held || now - lastNote >= 4000000000ll)
+ 			{
+ 				if (!held)
+-					Log("[net] 0148: the guest holds for the {} (the match link: {})", what, s_f2Link->PeerHello().empty() ? "nothing from the host yet" :
+-						"the host's hello came");
++					Log("[net] 0148: this side holds for the {} (the match link: {})", what, s_f2Link->PeerHello().empty() ? "nothing from the other side yet" :
++						"the other side's hello came");
+ 				held = true;
+ 				lastNote = now;
+-				RbF2Notify(fmt::format("waiting for the host's match ({} s; the host picks it and starts){}", (now - t0) / 1000000000ll,
+-					s_f2Link->PeerHello().empty() ? " - nothing from the host yet: is its F2_host.bat running and the address right?" : ""), 4500);
++				if (host)
++					RbF2Notify(fmt::format("waiting for the other player's pick ({} s; they pick their fighter and start){}", (now - t0) / 1000000000ll,
++						s_f2Link->PeerHello().empty() ? " - nothing from the other player yet: has their join bat started with this PC's address?" : ""), 4500);
++				else
++					RbF2Notify(fmt::format("waiting for the host's match ({} s; the host picks and starts){}", (now - t0) / 1000000000ll,
++						s_f2Link->PeerHello().empty() ? std::string(" - nothing from ") + other + " yet: is its host bat running and the address right?" : ""), 4500);
+ 			}
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+ 		}
+ 	}
+ 
++	// the pad entries (MODE +0xB58 + slot x 0xC: byte 0 -> PSEL +0x9C -> PLAYERINFO +9, byte 1 -> PLAYERINFO +0x26, +8 an amiibo's id, read
++	// with 0x02936950; reset by 0x02FFB118 to -1, 0x78, 0..., -1): want[slot] the pad index a human slot needs (-2: not a human slot).
++	// 0148: the entries joined here moved into those slots (all must be joined); 0149 (create): one not joined is made
++	static void RbF2Pads(const int want[8], const std::string& wantText, bool create)
++	{
++		std::string haveText;
++		uint8 cur[8][RB_F2_PAD_STRIDE];
++		for (uint32 s = 0; s < 8; s++)
++		{
++			memcpy(cur[s], memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE, RB_F2_PAD_STRIDE);
++			haveText += fmt::format("{}{}", s ? "," : "", (sint8)cur[s][0]);
++		}
++		int src[8];
++		bool used[8] = {}, ok = true, same = true;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			src[s] = -1;
++			if (want[s] == -2)
++				continue;
++			for (uint32 g = 0; g < 8; g++)
++				if (!used[g] && (sint8)cur[g][0] == want[s])
++				{
++					src[s] = (int)g;
++					break;
++				}
++			if (src[s] < 0)
++			{
++				ok = false;
++				break;
++			}
++			used[src[s]] = true;
++			same &= src[s] == (int)s;
++		}
++		if (!ok && create)
++		{
++			// 0149: a pad nobody joined here (the stand-in): its entry made from this side's own (byte 1 the same; byte 0 the pad; +8 -1:
++			// no amiibo), the needed entries found moved into their slots, the slots left get the entries left
++			uint8 tmpl[RB_F2_PAD_STRIDE] = { 0xFF, 0x78, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
++			for (uint32 g = 0; g < 8; g++)
++				if ((sint8)cur[g][0] == RbF2OwnIndex())
++				{
++					memcpy(tmpl, cur[g], RB_F2_PAD_STRIDE);
++					break;
++				}
++			uint8 out[8][RB_F2_PAD_STRIDE];
++			bool taken[8] = {}, filled[8] = {};
++			std::string made;
++			for (uint32 s = 0; s < 8; s++)
++			{
++				if (want[s] == -2)
++					continue;
++				int g = -1;
++				for (uint32 k = 0; k < 8 && g < 0; k++)
++					if (!taken[k] && (sint8)cur[k][0] == want[s])
++						g = (int)k;
++				if (g >= 0)
++				{
++					taken[g] = true;
++					memcpy(out[s], cur[g], RB_F2_PAD_STRIDE);
++					if (g != (int)s)
++						made += fmt::format("{}P{} <- P{}'s (pad {})", made.empty() ? "" : ", ", s + 1, g + 1, want[s]);
++				}
++				else
++				{
++					memcpy(out[s], tmpl, RB_F2_PAD_STRIDE);
++					out[s][0] = (uint8)(sint8)want[s];
++					memset(out[s] + 8, 0xFF, 4);
++					made += fmt::format("{}P{} made for pad {} (not joined here)", made.empty() ? "" : ", ", s + 1, want[s]);
++				}
++				filled[s] = true;
++			}
++			uint32 next = 0;
++			for (uint32 s = 0; s < 8; s++)
++			{
++				if (filled[s])
++					continue;
++				while (next < 8 && taken[next])
++					next++;
++				if (next < 8)
++				{
++					memcpy(out[s], cur[next], RB_F2_PAD_STRIDE);
++					taken[next] = true;
++				}
++				else
++				{
++					static const uint8 reset[RB_F2_PAD_STRIDE] = { 0xFF, 0x78, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };   // 0x02FFB118's reset
++					memcpy(out[s], reset, RB_F2_PAD_STRIDE);
++				}
++			}
++			memcpy(memory_base + RB_F2_PADS, out, sizeof(out));
++			Log("[net] 0149: the pads: the players need {} here; this side's entries were {}: {}", wantText, haveText, made.empty() ? std::string("already so") : made);
++			return;
++		}
++		if (!ok)
++		{
++			Log("[net] 0148: the pads: the host's humans need {} here, but this side's pad entries (MODE +0xB58) are {}: not all joined here, "
++				"left as they are (the battle's check refuses the slots if they differ)", wantText, haveText);
++			RbF2Notify("the host's match is copied, but your controllers aren't both in: press A on your controller and on the keyboard "
++				"in the character select", 15000);
++			return;
++		}
++		if (same)
++		{
++			Log("[net] 0148: the pads: the host's humans need {} here: this side's entries ({}) already are", wantText, haveText);
++			return;
++		}
++		// a permutation: the needed entries into the host's slots, the others into the slots left (in order)
++		int perm[8];
++		for (uint32 s = 0; s < 8; s++)
++			perm[s] = src[s];
++		uint32 nextFree = 0;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			if (perm[s] >= 0)
++				continue;
++			while (nextFree < 8 && used[nextFree])
++				nextFree++;
++			perm[s] = (int)nextFree;
++			used[nextFree] = true;
++		}
++		std::string moved;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			memcpy(memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE, cur[perm[s]], RB_F2_PAD_STRIDE);
++			if (perm[s] != (int)s)
++				moved += fmt::format("{}P{} <- P{}'s (pad {})", moved.empty() ? "" : ", ", s + 1, perm[s] + 1, (sint8)cur[perm[s]][0]);
++		}
++		Log("[net] 0148: the pads: the host's humans need {} here; this side's entries were {}: moved {}", wantText, haveText, moved);
++		}
++
+ 	// the guest: the host's set-up written into D and MODE (before the game reads them)
+ 	static void RbF2Write(const std::vector<uint8>& m, uint32 seq)
+ 	{
+@@ -19445,7 +19768,7 @@ namespace Smash4Probe
+ 			RB_F2_MODE, bytes, changes.empty() ? std::string(" (already the host's)") : changes);
+ 		// the pads: the host's humans' pads mapped to this side; the entries joined here put in the host's slots
+ 		int want[8];
+-		std::string wantText, haveText;
++		std::string wantText;
+ 		for (uint32 s = 0; s < 8; s++)
+ 		{
+ 			want[s] = -2;
+@@ -19455,68 +19778,95 @@ namespace Smash4Probe
+ 			want[s] = hp == hOwn ? gStand : hp == hStand ? gOwn : hp;
+ 			wantText += fmt::format("{}P{} pad {} ({}'s)", wantText.empty() ? "" : ", ", s + 1, want[s], hp == hOwn ? "the host" : hp == hStand ? "the guest" : "?");
+ 		}
+-		uint8 cur[8][RB_F2_PAD_STRIDE];
++		RbF2Pads(want, wantText, s_f2Mode == RB_F2_PICK);
++	}
++
++	// 0149: this side's own player: the human slot (D slot +0x1E == 2) whose pad entry is this side's own pad
++	static int RbF2OwnSlot()
++	{
++		const int own = RbF2OwnIndex();
+ 		for (uint32 s = 0; s < 8; s++)
++			if (memory_base[RB_F2_D + s * 0x80 + 0x1E] == 2 && (sint8)memory_base[RB_F2_PADS + s * RB_F2_PAD_STRIDE] == own)
++				return (int)s;
++		return -1;
++	}
++
++	static std::string RbF2RecText(const uint8* r)
++	{
++		return fmt::format("fighter {} costume {} team {} handicap {} custom preset {}", r[0x1F], r[0x20], r[0x1D], r[0x18], r[0x21]);
++	}
++
++	// 0149: this side's own pick sent ('P'); false when this side's own player isn't in the character select (no human on its own pad)
++	static bool RbF2PickSend()
++	{
++		const int slot = RbF2OwnSlot();
++		if (slot < 0)
+ 		{
+-			memcpy(cur[s], memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE, RB_F2_PAD_STRIDE);
+-			haveText += fmt::format("{}{}", s ? "," : "", (sint8)cur[s][0]);
++			std::string pads;
++			for (uint32 s = 0; s < 8; s++)
++				pads += fmt::format("{}{}:{}", s ? "," : "", memory_base[RB_F2_D + s * 0x80 + 0x1E], (sint8)memory_base[RB_F2_PADS + s * RB_F2_PAD_STRIDE]);
++			Log("[net] 0149: this side's own player isn't in the character select (no human on pad index {}, this side's own controller; the slots' "
++				"type:pad {}): no pick sent{}", RbF2OwnIndex(), pads, s_netCfg.kind == Smash4Net::Kind::Host ? "; this side's set-up goes to the guest as "
++				"it is (made by hand)" : "; the host's set-up is taken as it comes");
++			RbF2Notify("your own controller (Controller 1) didn't join the character select: press A on it next time", 12000);
++			return false;
+ 		}
+-		int src[8];
+-		bool used[8] = {}, ok = true, same = true;
+-		for (uint32 s = 0; s < 8; s++)
++		memcpy(s_f2OwnRec, memory_base + RB_F2_D + slot * 0x80, 0x80);
++		s_f2OwnRec[0x19] = 0;                         // the name index: no name (each player's own save)
++		std::vector<uint8> p(RB_F2_P_HEAD, 0);
++		p[0] = RB_F2_P_VERSION;
++		p[1] = 0;                                     // no name-tag block (to come)
++		p[2] = memory_base[RB_F2_PADS + slot * RB_F2_PAD_STRIDE + 1];
++		memcpy(p.data() + 4, s_f2OwnRec, 0x80);
++		p[0x84] = p[0x85] = 0;
++		s_f2PickSeq++;
++		s_f2Link->Post('P', s_f2PickSeq, p);
++		Log("[net] 0149: this side's own pick {} sent (P{} on pad index {}): {}", s_f2PickSeq, slot + 1, RbF2OwnIndex(), RbF2RecText(s_f2OwnRec));
++		return true;
++	}
++
++	// 0149: the host: the guest's pick waited for (a newer one than the last taken to a battle) and merged: P1 this side's own player,
++	// P2 the guest's, P3 - P8 none; the pads: P1 this side's own, P2 the stand-in (its entry made when nobody joined it here)
++	static void RbF2PickMerge()
++	{
++		s_f2Merged = false;
++		uint32 seq = 0;
++		std::vector<uint8> p;
++		auto whole = [](const std::vector<uint8>& pp) {
++			return pp.size() >= RB_F2_P_HEAD && pp[0] == RB_F2_P_VERSION && pp.size() == RB_F2_P_HEAD + (pp[0x84] | (uint32)pp[0x85] << 8);
++		};
++		if (!RbF2Wait('P', s_f2PickBattle + 1, seq, p, "other player's pick", whole))
++			return;
++		uint8 guest[0x80];
++		memcpy(guest, p.data() + 4, 0x80);
++		guest[0x19] = 0;
++		std::string changes;
++		auto put = [&](uint32 slot, const uint8* rec, const char* who) {
++			uint8* d = memory_base + RB_F2_D + slot * 0x80;
++			if (memcmp(d, rec, 0x80) != 0)
++				changes += fmt::format("; P{} ({}): {} -> {}", slot + 1, who, RbF2RecText(d), RbF2RecText(rec));
++			memcpy(d, rec, 0x80);
++		};
++		put(0, s_f2OwnRec, "this side's own player");
++		put(1, guest, "the guest's player");
++		for (uint32 s = 2; s < 8; s++)
+ 		{
+-			src[s] = -1;
+-			if (want[s] == -2)
+-				continue;
+-			for (uint32 g = 0; g < 8; g++)
+-				if (!used[g] && (sint8)cur[g][0] == want[s])
+-				{
+-					src[s] = (int)g;
+-					break;
+-				}
+-			if (src[s] < 0)
++			uint8* t = memory_base + RB_F2_D + s * 0x80 + 0x1E;
++			if (*t != 1)
+ 			{
+-				ok = false;
+-				break;
++				changes += fmt::format("; P{} type {} -> 1 (none)", s + 1, *t);
++				*t = 1;
+ 			}
+-			used[src[s]] = true;
+-			same &= src[s] == (int)s;
+ 		}
+-		if (!ok)
+-		{
+-			Log("[net] 0148: the pads: the host's humans need {} here, but this side's pad entries (MODE +0xB58) are {}: not all joined here, "
+-				"left as they are (the battle's check refuses the slots if they differ)", wantText, haveText);
+-			RbF2Notify("the host's match is copied, but your controllers aren't both in: press A on your controller and on the keyboard "
+-				"in the character select", 15000);
+-			return;
+-		}
+-		if (same)
+-		{
+-			Log("[net] 0148: the pads: the host's humans need {} here: this side's entries ({}) already are", wantText, haveText);
+-			return;
+-		}
+-		// a permutation: the needed entries into the host's slots, the others into the slots left (in order)
+-		int perm[8];
+-		for (uint32 s = 0; s < 8; s++)
+-			perm[s] = src[s];
+-		uint32 nextFree = 0;
+-		for (uint32 s = 0; s < 8; s++)
+-		{
+-			if (perm[s] >= 0)
+-				continue;
+-			while (nextFree < 8 && used[nextFree])
+-				nextFree++;
+-			perm[s] = (int)nextFree;
+-			used[nextFree] = true;
+-		}
+-		std::string moved;
+-		for (uint32 s = 0; s < 8; s++)
+-		{
+-			memcpy(memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE, cur[perm[s]], RB_F2_PAD_STRIDE);
+-			if (perm[s] != (int)s)
+-				moved += fmt::format("{}P{} <- P{}'s (pad {})", moved.empty() ? "" : ", ", s + 1, perm[s] + 1, (sint8)cur[perm[s]][0]);
+-		}
+-		Log("[net] 0148: the pads: the host's humans need {} here; this side's entries were {}: moved {}", wantText, haveText, moved);
++		Log("[net] 0149: the guest's pick {} merged into this side's set-up (D 0x{:08x}){}", seq, RB_F2_D, changes.empty() ? std::string(": already so") : changes);
++		int want[8];
++		for (int& w : want)
++			w = -2;
++		want[0] = RbF2OwnIndex();
++		want[1] = RbF2StandinIndex();
++		RbF2Pads(want, fmt::format("P1 pad {} (this side's own), P2 pad {} (the stand-in for the guest)", want[0], want[1]), true);
++		s_f2PickCur = seq;
++		s_f2Merged = true;
+ 	}
+ 
+ 	// 0x02176C04: the match set-up's entry
+@@ -19524,14 +19874,38 @@ namespace Smash4Probe
+ 	{
+ 		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
+ 		hCPU->instructionPointer = RB_F2_ENTRY + 4;
+-		if (s_f2Mode != RB_F2_COPY || !s_f2Link || s_netCfg.kind != Smash4Net::Kind::Join)
++		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
++			return;
++		if (s_f2Mode == RB_F2_PICK)
++		{
++			// 0149: this side's own pick sent; the host merges the guest's into its own set-up here, the guest takes the merged set-up below
++			s_f2OwnSent = RbF2PickSend();
++			if (s_netCfg.kind == Smash4Net::Kind::Host)
++			{
++				if (s_f2OwnSent)
++					RbF2PickMerge();
++				return;
++			}
++		}
++		if (s_netCfg.kind != Smash4Net::Kind::Join)
+ 			return;
+ 		s_f2Copied = false;
+ 		uint32 seq = 0, tseq = 0;
+ 		std::vector<uint8> m, t;
+ 		Log("[net] 0148: the character select confirmed (0x02176C04): the host's match is taken (newer than set-up {})", s_f2StageSeq);
+-		if (!RbF2Wait('M', s_f2StageSeq + 1, seq, m, "host's match set-up"))
++		// 0149: with the picks merged by the host (its set-up's flags bit 0), it has to hold this side's current pick in P2
++		auto hasMine = [](const std::vector<uint8>& mm) {
++			if (s_f2Mode != RB_F2_PICK || !s_f2OwnSent || mm.size() != RB_F2_M_SIZE || !(mm[RB_F2_M_FLAGS] & 1))
++				return true;
++			for (uint32 i = 0; i < 0x80; i++)
++				if (i != 0x19 && mm[0x80 + i] != s_f2OwnRec[i])
++					return false;
++			return true;
++		};
++		if (!RbF2Wait('M', s_f2StageSeq + 1, seq, m, "host's match set-up", hasMine))
+ 			return;
++		if (s_f2Mode == RB_F2_PICK && m.size() == RB_F2_M_SIZE && !(m[RB_F2_M_FLAGS] & 1))
++			Log("[net] 0149: the host's set-up {} was made by hand (its own player wasn't found on its controller): copied as it is", seq);
+ 		// its SETTINGS ('T') goes with it (the same sequence: sent together)
+ 		if (!RbF2Wait('T', seq, tseq, t, "host's match settings") || tseq != seq || m.size() != RB_F2_M_SIZE || t.size() != RB_F2_SETTINGS_SIZE)
+ 		{
+@@ -19544,29 +19918,48 @@ namespace Smash4Probe
+ 		s_f2Copied = true;
+ 	}
+ 
++	// 0149: in every human slot, on both sides, before 0x03014D3C builds PSEL / PLAYERINFO: the controls id (the pad entry's byte 1, MODE
++	// +0xB58 + slot x 0xC + 1 -> PSEL +0x121 -> PLAYERINFO +0x26; 0148 moved the guest's own entries, byte 1 with them, so a name tag's
++	// layout gave the two games different controls for that slot) set to 0x78, none: each game installs the same record for each player
++	// (the default, or 0150's exchanged one), and the match-end per-name records skip the slot (RESULT +7 = PLAYERINFO +0x26 == 0x78: the
++	// save untouched); the name index (D slot +0x19 -> PLAYERINFO +0x2E: each console's own list) 0, none
++	static void RbF2NoNameIds()
++	{
++		std::string ids, names, humans;
++		for (uint32 s = 0; s < 8; s++)
++		{
++			uint8* r = memory_base + RB_F2_D + s * 0x80;
++			if (r[0x1E] != 2)
++				continue;                             // a human only (a CPU's and an amiibo's are their own)
++			humans += fmt::format("{}P{}", humans.empty() ? "" : ",", s + 1);
++			uint8* b1 = memory_base + RB_F2_PADS + s * RB_F2_PAD_STRIDE + 1;
++			if (*b1 != RB_CTL_NONE)
++			{
++				ids += fmt::format("{}P{} 0x{:02x} -> 0x78", ids.empty() ? "" : ", ", s + 1, *b1);
++				*b1 = RB_CTL_NONE;
++			}
++			if (r[0x19])
++			{
++				names += fmt::format("{}P{} {} -> 0", names.empty() ? "" : ", ", s + 1, r[0x19]);
++				r[0x19] = 0;
++			}
++		}
++		Log("[net] 0149: the human slots ({}): the controls ids (MODE +0xB58 + slot x 0xC + 1 -> PLAYERINFO +0x26) {}; the name indexes (D slot "
++			"+0x19) {}", humans.empty() ? std::string("none") : humans, ids.empty() ? std::string("already 0x78, none") : "set to none: " + ids,
++			names.empty() ? std::string("already 0, none") : "set to 0, none: " + names);
++	}
++
+ 	// 0x02176C60: SETTINGS built, PLAYERINFO not yet
+ 	static void HLE_F2Rules(PPCInterpreter_t* hCPU)
+ 	{
+ 		hCPU->spr.LR = RB_F2_RULES + 4;               // the displaced bl 0x030133FC
+ 		hCPU->instructionPointer = RB_F2_RULES_CALL;
+-		if (s_f2Mode != RB_F2_COPY || !s_f2Link)
++		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+ 			return;
+ 		RbF2PeerOk();                                 // logs the other side's hello once
++		RbF2NoNameIds();                              // 0149 (0148 set the host's name indexes only)
+ 		if (s_netCfg.kind == Smash4Net::Kind::Host)
+ 		{
+-			// the names off on this side too (the guest's game can't look the host's up)
+-			std::string names;
+-			for (uint32 s = 0; s < 8; s++)
+-			{
+-				const uint32 a = RB_F2_D + s * 0x80 + 0x19;
+-				if (memory_base[a])
+-				{
+-					names += fmt::format("{}P{} {} -> 0", names.empty() ? "" : ", ", s + 1, memory_base[a]);
+-					memory_base[a] = 0;
+-				}
+-			}
+-			if (!names.empty())
+-				Log("[net] 0148: this side's name indexes (D slot +0x19) set to 0, no name (the guest's game has no such name): {}", names);
+ 			std::vector<uint8> m(RB_F2_M_SIZE), t(memory_base + RB_F2_SETTINGS, memory_base + RB_F2_SETTINGS + RB_F2_SETTINGS_SIZE);
+ 			memcpy(m.data(), memory_base + RB_F2_D, 0x400);
+ 			m[0x400] = memory_base[RB_F2_D + 0x404];
+@@ -19575,6 +19968,7 @@ namespace Smash4Probe
+ 			memcpy(m.data() + 0x444, memory_base + RB_F2_PADS, 8 * RB_F2_PAD_STRIDE);
+ 			m[0x4A4] = (uint8)(sint8)RbF2OwnIndex();
+ 			m[0x4A5] = (uint8)(sint8)RbF2StandinIndex();
++			m[RB_F2_M_FLAGS] = s_f2Mode == RB_F2_PICK && s_f2Merged ? 1 : 0;   // 0149: the picks merged
+ 			for (uint32 s = 0; s < 8; s++)
+ 				m[0x4A6 + s] = memory_base[RB_F2_D + 0x490 + (sint8)memory_base[RB_F2_D + s * 0x80 + 0x21]];   // the preset's table byte (logged)
+ 			s_f2Seq++;
+@@ -19621,7 +20015,7 @@ namespace Smash4Probe
+ 		const uint32 d = hCPU->gpr[3];
+ 		hCPU->gpr[3] = d + 0x470;                     // the displaced addi r3, r3, 0x470
+ 		hCPU->instructionPointer = RB_F2_STAGE + 4;
+-		if (s_f2Mode != RB_F2_COPY || !s_f2Link)
++		if (s_f2Mode == RB_F2_OFF || !s_f2Link)
+ 			return;
+ 		if (d != RB_F2_D)
+ 		{
+@@ -19634,6 +20028,9 @@ namespace Smash4Probe
+ 			if (!s_f2Seq || s_f2StageSeq == s_f2Seq)
+ 				return;                               // no set-up sent in this flow
+ 			s_f2StageSeq = s_f2Seq;
++			if (s_f2Merged)
++				s_f2PickBattle = s_f2PickCur;         // 0149: the guest's pick taken to this battle (the next merge waits for a newer one)
++			s_f2Merged = false;
+ 			s_f2Link->Post('S', s_f2Seq, std::vector<uint8>(pick, pick + 12));
+ 			Log("[net] 0148: the stage (D +0x470: {}) sent with set-up {}", RbF2Hex(pick, 12), s_f2Seq);
+ 			return;
+@@ -19663,7 +20060,9 @@ namespace Smash4Probe
+ 		s_f2PeerLogged = false;
+ 		s_f2Seq = s_f2StageSeq = 0;
+ 		s_f2Copied = false;
+-		if (s_f2Mode != RB_F2_COPY)
++		s_f2PickSeq = s_f2PickCur = s_f2PickBattle = 0;   // 0149
++		s_f2OwnSent = s_f2Merged = false;
++		if (s_f2Mode == RB_F2_OFF)
+ 			return;
+ 		if (s_netCfg.kind != Smash4Net::Kind::Host && s_netCfg.kind != Smash4Net::Kind::Join)
+ 		{
+@@ -19685,7 +20084,8 @@ namespace Smash4Probe
+ 				HookExact(RB_F2_RULES, 0x48E9C79D, "f2Rules", "the match set-up's SETTINGS step") &&
+ 				HookExact(RB_F2_STAGE, 0x38630470, "f2Stage", "the stage step");
+ 		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
+-		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch=copy\npatches={}\nstagekinds=0x{:x}\nhooks={}\n", Smash4Net::MatchLink::VERSION, host ? "host" : "join",
++		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\n", Smash4Net::MatchLink::VERSION, host ? "host" : "join",
++			s_f2Mode == RB_F2_PICK ? "pick" : "copy",
+ 			s_netHelloPatches, s_f2StageKinds, s_f2Hooked ? "on" : "off");
+ 		if (!s_f2Hooked)
+ 			return;
+@@ -19710,9 +20110,11 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		s_f2Link->SetHello(s_f2Hello);
+-		Log("[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH=copy): hooked at 0x{:08x} (the set-up's entry), 0x{:08x} (SETTINGS built) and 0x{:08x} "
+-			"(the stage), {} code words checked, the stage kinds' limit 0x{:x}; the match link on UDP port {}, the other side {}; {}; the guest holds "
+-			"at most {} s", RB_F2_ENTRY, RB_F2_RULES, RB_F2_STAGE, std::size(s_f2Words), s_f2StageKinds, s_f2Port, s_f2Link->PeerAddr(), host ?
++		Log("[net] 0148: the match copy (CEMU_SMASH4_NET_MATCH={}): hooked at 0x{:08x} (the set-up's entry), 0x{:08x} (SETTINGS built) and 0x{:08x} "
++			"(the stage), {} code words checked, the stage kinds' limit 0x{:x}; the match link on UDP port {}, the other side {}; {}; this side holds "
++			"at most {} s", s_f2Mode == RB_F2_PICK ? "pick" : "copy", RB_F2_ENTRY, RB_F2_RULES, RB_F2_STAGE, std::size(s_f2Words), s_f2StageKinds, s_f2Port, s_f2Link->PeerAddr(), s_f2Mode == RB_F2_PICK ? (host ?
++			"0149: each side picks its own player; this side takes the guest's pick at its confirm and sends the match (its rules and stage, P1 its own, "
++			"P2 the guest's)" : "0149: each side picks its own player; this side sends its pick at its confirm and takes the host's match") : host ?
+ 			"this side sets the match up and sends it" : "this side takes the host's match at its character select's confirm", s_f2WaitMs / 1000);
+ 	}
+ 
+@@ -20098,8 +20500,10 @@ namespace Smash4Probe
+ 			{
+ 				if (IEq(mc, "copy"))
+ 					s_f2Mode = k == Kind::Replay ? RB_F2_OFF : RB_F2_COPY;
++				else if (IEq(mc, "pick"))
++					s_f2Mode = k == Kind::Replay ? RB_F2_OFF : RB_F2_PICK;   // 0149: each side picks its own player
+ 				else if (!IEq(mc, "off") && !IEq(mc, "0"))
+-					Log("[net] CEMU_SMASH4_NET_MATCH={}: not copy or off; off", mc);
++					Log("[net] CEMU_SMASH4_NET_MATCH={}: not pick, copy or off; off", mc);
+ 			}
+ 			if (ParseEnv("CEMU_SMASH4_NET_MATCH_WAIT", v) && v)
+ 				s_f2WaitMs = std::min<uint32>(v, 3600) * 1000;

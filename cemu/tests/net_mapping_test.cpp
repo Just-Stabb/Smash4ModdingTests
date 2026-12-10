@@ -2116,7 +2116,10 @@ static void TestMatchLink0148()
 	CHECK(host.Post('M', 1, std::vector<uint8_t>(4, 9)));
 	CHECK(waitFor([&] { return host.Acked('M', 1); }, 2000));
 	CHECK(guest.Latest('M', seq, got) && seq == 2 && got[0] == 0x55);
-	// the host started again (a new run: a new nonce): its numbers start over and are taken
+	// 0149: the guest's pick, acknowledged by this host
+	CHECK(guest.Post('P', 1, std::vector<uint8_t>(0x86, 5)));
+	CHECK(waitFor([&] { return guest.Acked('P', 1); }, 2000));
+	// the host started again (a new run: a new nonce): its numbers start over and are taken, and the guest sends it everything again
 	host.Close();
 	MatchLink host2;
 	CHECK(host2.Open(47302, "any", err));
@@ -2124,6 +2127,7 @@ static void TestMatchLink0148()
 	CHECK(host2.Post('M', 1, std::vector<uint8_t>(8, 3)));
 	guest.SetHello("f2=1\nrole=join\nmatch=copy\npatches=0101-0148\nstagekinds=0x96\nhooks=on\n ");   // a new text: sent again (the new host learns it)
 	CHECK(waitFor([&] { return guest.Latest('M', seq, got) && seq == 1 && got.size() == 8; }, 3000));
+	CHECK(waitFor([&] { return host2.Latest('P', seq, got) && seq == 1 && got.size() == 0x86; }, 3000));
 	// the hellos compared
 	CHECK(Smash4Net::MatchHelloCompare("f2=1\nrole=host\nmatch=copy\npatches=0101-0148\nstagekinds=0x96\nhooks=on\n",
 		"f2=1\nrole=host\nmatch=copy\npatches=0101-0147\nstagekinds=0x80\nhooks=off\n") == "both sides are host (one hosts, the other joins); the builds: "

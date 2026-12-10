@@ -5581,7 +5581,7 @@ host's match set-up", "the host's match (set-up N) written into this side's D ..
 "the pads: ...", "SETTINGS (...): the stage and item switches ... written from the host's; every other byte the same as the host's", "the
 host's stage written (D +0x470): ... -> ...".
 
-The bats `cemu/phase3/F2_host.bat` / `F2_join.bat` (CRLF; from F1's, F1's kept): `CEMU_SMASH4_NET_MATCH=copy`,
+The bats `cemu/phase3/F2_host.bat` / `F2_join.bat` (CRLF; from F1's, F1's kept): `CEMU_SMASH4_NET_MATCH=copy` (0149: `pick`),
 `CEMU_SMASH4_NET_MATCH_WAIT=120`, the logs `F2H_` / `F2J_`, zipped as `F2H_logs.zip` / `F2J_logs.zip`; the steps they print: the host
 sets everything (his fighter on his controller in P1, the guest's on the keyboard in P2, the stage not Random), the guest presses A on the
 keyboard and on his controller, picks anything, starts, picks any stage. The friend kit's artifact now carries the F2 bats (F1's stay in
@@ -5604,8 +5604,104 @@ Checked here:
   each side is logged); the stage pick's encoding for Random (the guide says not Random); whether blocking the game thread in the
   character select's confirm shows the notification (the barrier's hold does).
 
+### 0149: run 92, each player picks his own fighter; the controls ids the same on both PCs
+
+0148 had the host pick both fighters. 0149 (`CEMU_SMASH4_NET_MATCH=pick`, the F2 bats from now; `copy` keeps 0148's): **each player
+picks only his own fighter, on his own controller (Controller 1)**; the rules and the stage stay the host's. The Smash 4 character
+select needs two entrants before it starts, so each player still adds a second fighter (A on the keyboard, or a CPU): the merge
+replaces it.
+
+- **The pick ('P', both ways, at each side's 0x02176C04)**: this side's own player is the human slot (D slot +0x1E == 2) whose pad
+  entry's byte 0 is this side's own pad (Controller 1, kpad0 = 2). Its message, versioned with room for a name tag: [0] the version 1,
+  [1] flags (bit 0: a name-tag block follows; 0150's), [2] the player's pad entry's byte 1, [4 - 0x84) its D slot record (the name
+  index 0), [0x84 - 0x86) the block's size (u16 LE), then the block. No own player found: no pick, a notification ("your own
+  controller (Controller 1) didn't join the character select"), the host's set-up goes as it is (flags 0).
+- **The host's merge**: at its confirm it holds (as 0148's guest: "Netplay: waiting for the other player's pick", every 4 s, at most
+  `CEMU_SMASH4_NET_MATCH_WAIT` s) for the guest's pick newer than the one taken to its last battle; then **P1 = its own record, P2 =
+  the guest's, P3 - P8 none** (type 1), logged old -> new. The pad entries: P1 this side's own pad, P2 the stand-in (Controller 2,
+  kpad1 = 3); an entry nobody joined here is **made** from this side's own entry (byte 0 the pad, +8 -1: no amiibo), the others moved
+  in order. Read for it (both exes): 0x02FFB118's reset (byte 0 -1, byte 1 0x78, +8 -1), byte 1 -> PSEL +0x121 (0x030149F4) ->
+  PLAYERINFO +0x26 (0x03012E80), +8 an amiibo's id (0x03012FE8 with 0x02936950).
+- **The guest** sends its pick, then takes the host's set-up ('M', its new flags byte +0x4AE bit 0: the picks merged) only when its P2
+  is the guest's **current** pick (a pick changed after the host confirmed: "doesn't have this side's current pick in P2 ... waiting for
+  the host to confirm again"); its pads as 0148, an entry for the stand-in made when not joined.
+- **MatchLink**: a peer that started again (a new nonce) gets everything this side posted sent again (else the host's set-up acked
+  by an earlier run of the guest never reached the new one).
+- **The controls id fix** (docs/nametag-controls-research.md 6.1). The battle installs each human slot's control layout from
+  **PLAYERINFO +0x26**, a name-table id that comes from the pad entry's **byte 1** (MODE +0xB58 + slot x 0xC + 1 -> PSEL +0x121), not
+  from the name index (SEL +1) 0148 set to 0. 0148 moved the guest's own entries with their byte 1, so a name tag's layout (or Tap
+  Jump off) gave the two games different controls for that slot from the first press. Now **both sides** (copy and pick) set byte 1 to
+  **0x78 (none)** and the name index (D slot +0x19) to 0 in every human slot at 0x02176C60, before PSEL / PLAYERINFO are built (logged
+  "the human slots (P1,P2): the controls ids ... set to none: P2 0x05 -> 0x78"). With 0x78 each game installs the default layout, and
+  the match-end per-name records skip the slots (RESULT +7 = PLAYERINFO +0x26 == 0x78: the save untouched).
+- **The descriptor's "controls"** (compared at the battle's agreement, both kinds): for each human slot `P<n>:<+0x26>/<+0x2E>/<hash>`,
+  the hash of the record 0x030195F8 installs for it (+0x26 < 0x78: the name's, T = [0x1048EC94] + id x 0x4100 + 0x40B8; 0x78 and a 3DS
+  pad: MODE +0xBBE + (pad - 0x11) x 0x3C; else the default 0x1014F2C0) with 0x030B6B74's derived word (`RbCtlWord`, replicating
+  0x030B6B9C - 0x030B6C4C). A difference is refused: "the controls differ for P2 (here 05/00/..., there 78/00/...)". A side without the
+  key (a recording from before 0149) is not refused. "~controlsmgr" (information): the input manager's copy at F0 for each slot, and
+  each slot's record logged (`[net] 0149: P1's controls: id 0x78 ..., the record the default ...; the input manager's copy at this frame
+  ... the same / differs`): whether the battle's start installed it before F0 (research probe P4 / P5).
+- 37 more code words checked (`s_f2Words` and `check_gameplay_sites.py`): the pad entries' reset and readers, 0x030195F8's record
+  choice, the name table's getter, the default record, the 3DS records, 0x030B6B74's copy and word, the name text's path (D slot +0x5C ->
+  PSEL +0x5C, 0x030149C0; PSEL +0x5C -> PLAYERINFO +0xE8, 0x03013164).
+- The hello's patch list `0101-0149`.
+
+### 0150: run 92, name tags and controls (design A)
+
+docs/nametag-controls-research.md 6.3. **Each player may use his own name tag: both PCs install its controls for him and show its
+name**; the save is never written (the controls ids stay 0x78: no per-name records for netplay matches).
+
+- **The block** (the pick's name-tag block, flags bit 0, 0x60 bytes): [0] the version 1, [1] the player's slot on its own PC, [2] its
+  controls id (its pad entry's byte 1 at the confirm, before 0149's 0x78), [3] the record's source (0 the default, 1 the name's, 2 a
+  3DS pad's), [4 - 8) the name's flags word (T + id x 0x4100 + 0x40F4: rumble per pad type; information, not applied), [8 - 0x44) the
+  0x3C-byte record 0x030195F8 would install for it on its own PC (every button, Tap Jump, A+B smash, the modpack's Stick Smash and stick
+  clicks: `tools/smash_button_cave.py`'s battle code reads only this record, its mapping state, the stick scale and its own click bytes),
+  [0x44 - 0x5C) its name text (D slot +0x5C, UTF-16BE, at most 10 characters, terminated), [0x5C - 0x60) a hash of the rest. A block
+  past the table, unterminated, of another version or with a wrong hash is refused (that player gets the default controls).
+- **The host** merges the guest's block with its pick and, when both sides have the controls hook (the hellos' `controls=on`), arms
+  both blocks at 0x02176C60 and posts them ('N', the set-up's sequence: [0] 1, [1] the slots 3, P1's and P2's blocks); 'M' carries
+  flags bit 1 and both blocks' hashes (+0x4AF, +0x4B3; M is 1207 bytes). Otherwise 'N' with no slots and "no names or controls
+  exchanged (why)": the default controls for both on both PCs.
+- **The guest** takes the set-up only when its P2 block's hash is its current block's (a name tag changed after the host confirmed is
+  held for, as a fighter), waits for the 'N' of the same sequence (whole, both blocks valid, their hashes the set-up's) and arms the
+  same blocks at its 0x02176C60.
+- **Armed** (both sides, logged "the names and controls for this battle (the same on both PCs); P1 (the host's player): name ...,
+  controls id ..., the name's record ..."): the names written into D slot +0x5C (-> PSEL +0x5C -> PLAYERINFO +0xE8: drawn over the
+  fighter and on the results), and the hook installs the records.
+- **The install hook at 0x030B97A0** (`bl 0x030B6B74` in 0x030B976C: r3 the input manager's config, r4 the slot, r5 the record the game
+  picked): for an armed slot, **only in the battle's install** (the saved return addresses on the stack: [r1 + 0x1C] = 0x030196F0 (in
+  0x030195F8), [r1 + 0x94] = 0x02FC23C4 (the battle's start) or 0x0301976C with [r1 + 0xAC] = 0x030B9570 (a controller change's
+  reinstall); and r3 = [0x102F7038] + 0xC), the exchanged record is written in place at r3 + r4 x 0x3C and r5 pointed at it:
+  0x030B6B74's copy is then a copy onto itself and derives its word from it. The Controls menu's install (0x021B65F8), 0x0222E650's,
+  the online mode's (0x030B990C), another config or an unarmed slot are left alone (logged, the first 4). Placed only when its own 85
+  code words read as expected (`s_f2CtlWords`: 0x030B976C - 0x030B97BC, 0x030B6B74 - 0x030B6C50, the calls the gate reads); else "no
+  controls hook" and `controls=off` in the hello (the rest of F2 still hooked).
+- **Put away** when the battle's netplay session ends (and at the next set-up), logging the installs per slot ("the battle's start 1, a
+  controller change 0"; "NEVER installed" if a battle ended with none: research probe P4). The descriptor's "controls" then uses the
+  exchanged records for P1 / P2, so the two sides agree only when both installed the same.
+- The hello's patch list `0101-0150`; the F2 bats and the guide say each player may use his own name tag.
+
+Checked here (0149 / 0150):
+- `rollback_store_test.cpp`: `TestF2Pick0149` (a stand-in guest's pick over a real link; the host's merge, P1 / P2 / none, the
+  stand-in's entry made; the guest taking only a set-up with its current pick, held for a newer one, the timeout; a host whose
+  controller didn't join; the pick's layout with its block; the ids 0x78 on both sides); `TestF2_0148` (copy: the ids 0x78 on both
+  sides, the guest's own bytes 1 moved first); `TestControls0149` (0x030B6B74's word on hand-read vectors, the record each slot gets,
+  the descriptor's values, the compare: a slot that differs refused, the manager's copy information, an older side not); `TestNames0150`
+  (the blocks and their checks, the host arming and sending, the guest taking them only with its current name tag (held otherwise),
+  both PCs armed the same with the names in D and the ids none, the descriptor the same on both, the install hook: the battle's start
+  and a controller change written in place, the Controls menu's, 0x0222E650's, the online mode's, another config and an unarmed slot
+  left alone, put away; a guest without the hook; an exe whose install code differs).
+- `net_mapping_test.cpp`: the match link's resend to a peer that started again.
+- `check_gameplay_sites.py`: 0 of 528 sites differ on cross_f v288 and on be400445 (0149's 37 and 0150's 83 new sites);
+  `tools/bat_paren_check.py cemu`: 0 ERROR; 0149 applies on 0101 - 0148, 0150 on 0101 - 0149.
+- Not confirmed here (needs the game, run 92's probes P1 - P8 in docs/rollback-phase3.md): that the pad entry's byte 1 holds the
+  picked name's id at the confirm (P2: if not, the block says 0x78 and that player gets the default controls, logged); that the
+  battle's start reaches 0x030B97A0 through 0x02FC23C0 (P4: the "installed" log lines); the names drawn (P6); no save write (P7, P8).
+  Rumble per name isn't applied (the default on both). A replay of a match played with a name tag's controls is refused by the
+  descriptor (the records aren't in the recording yet). The custom preset index (SEL +9) is still copied verbatim.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0148), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0150), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

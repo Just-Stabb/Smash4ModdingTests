@@ -10,7 +10,7 @@ beta: a match may refuse to start, go out of sync or crash. The logs it writes t
 - **Radmin VPN** (free, radmin-vpn.com). Install it, then both join the same network (Network > Join network, with the name and
   password the host made). Each PC gets an address that starts with `26.`.
 - A controller for yourself, and your keyboard.
-- Voice chat, to tell the host your fighter and to start together.
+- Voice chat, to start together.
 
 ## 2. Install the build
 
@@ -29,49 +29,55 @@ firewall > Change settings > tick Private and Public for this Cemu (or "Allow an
 ## 4. Controllers (Cemu: Options > Input settings)
 
 - **Controller 1**: emulated controller **Wii U Pro Controller**, your own controller. Map the buttons, save.
-- **Controller 2**: emulated controller **Wii U Pro Controller**, the **keyboard**. It stands in for the other player (the host
-  picks the guest's fighter with it; the guest only presses A on it once).
+- **Controller 2**: emulated controller **Wii U Pro Controller**, the **keyboard**. In the match it stands in for the other
+  player (their moves come over the network). In the menus you only press A on it once, to add a second fighter.
 - Controllers 3 to 8: none (no Wii U GamePad).
 
 Both PCs the same way. If they don't match, the match is refused and the message says which controller is wrong.
 
 ## 5. The guest's steps (the player who joins)
 
-The host sets up the whole match. Your game copies it. You only do this:
+You pick only **your own** fighter. The rules and the stage are the host's.
 
 1. Double-click **`F2_join.bat`** in the new folder.
 2. Type the host's address (`26.x.x.x`, the host tells you) and press **Enter**.
 3. In Cemu, start **Super Smash Bros. for Wii U**.
 4. Choose **Smash**.
-5. Press **A** on the **keyboard**.
-6. Press **A** on **your controller**.
-7. Pick **any** fighter for each (it doesn't matter which).
-8. Press **Start** (or "Ready to fight").
-9. Pick **any** stage.
-10. Wait. The match that loads is the host's: you play **P2** with your controller.
-11. After the match, on the results screen, press **A** once. Go back to the menu and **close Cemu**.
-12. Send the file that opens (`F2J_logs.zip`) to the host.
+5. Press **A** on **your controller**.
+6. Pick **your** fighter and colour.
+7. Press **A** on the **keyboard**.
+8. Pick **any** fighter there (the host's fighter takes its place).
+9. Press **Start** (or "Ready to fight").
+10. Pick **any** stage.
+11. Wait. The match loads: you are **P2**, on your controller.
+12. After the match, on the results screen, press **A** once. Go back to the menu and **close Cemu**.
+13. Send the file that opens (`F2J_logs.zip`) to the host.
 
 If you see **"Netplay: waiting for the host's match"**, the host isn't ready yet: just wait (2 minutes at most).
-Tell the host by voice which fighter and colour you want: the host picks it for you.
+
+**Name tags:** you may use **your own name tag**: pick it on your panel at step 6. Both PCs then use **its controls** for you and
+show its name over your fighter. Netplay matches are **not added** to the name tag's records (games played, fighter stats).
 
 ## 6. The host's steps (the player who hosts)
 
-You set **everything**; the guest's game takes it from yours.
+You pick **your own** fighter, the **rules** and the **stage**. The guest picks his own fighter on his PC.
 
 1. Double-click **`F2_host.bat`**. Its window shows your Radmin address (`26.x.x.x`): tell it to the guest.
 2. In Cemu, start Smash 4, choose **Smash**.
 3. Rules: **Time, 2 minutes**; **items off**; **custom fighters off**.
-4. Press **A** on **your controller** first (P1) and pick **your** fighter and colour.
-5. Press **A** on the **keyboard** (P2) and pick **the guest's** fighter and colour (ask them).
-6. **No name tags** (default P1 / P2 names).
-7. Start, then pick the stage (**not Random**). For the first matches: **Mario and Donkey Kong on Kongo Jungle 64**, fighters
-   from the original game (not the modpack's new ones).
-8. The picture stops on the first frame: it waits for the guest. A second or two after both are in, the match starts. Play.
+4. Press **A** on **your controller** and pick **your** fighter and colour (and your own name tag if you like: as for the guest,
+   its controls are used on both PCs, and netplay matches aren't added to its records).
+5. Press **A** on the **keyboard** and pick any fighter there (the guest's fighter takes its place). Setting P2 to **CPU**
+   instead works too.
+6. Start, then pick the stage (**not Random**). For the first matches: **Kongo Jungle 64**, fighters from the original game
+   (not the modpack's new ones).
+7. If the guest hasn't confirmed yet: **"Netplay: waiting for the other player's pick"** (2 minutes at most).
+8. The picture stops on the battle's first frame: it waits for the guest. A second or two after both are in, the match starts.
+   You are **P1**, the guest **P2**, on both PCs. Play.
 9. On the results screen press A for **your own** player only. Go back to the menu and **close Cemu**. One match per start:
    for another match, both start the bats again.
 
-The guest can confirm before or after you: his game waits for your match at his confirm, and for your stage at his stage step.
+Either of you can confirm first: each game waits at its confirm for the other's pick, and the guest's game waits for your stage.
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
@@ -82,10 +88,13 @@ The guest can confirm before or after you: his game waits for your match at his 
 | `refused: ... the game's exe differs` | not the same modpack exe on both PCs |
 | `refused: ... the mod files differ ... the mod folders: ...` | the modpack's files differ; the folders named are the ones to compare |
 | `refused: ... the controllers don't match` | section 4 isn't the same on both PCs |
-| `refused: ... the players are in different slots` | the guest's controllers: both pressed A in the character select (section 5) |
-| `refused: ... the matches differ` | the host's match didn't reach the guest's game (see the waiting messages below) |
+| `refused: ... the players are in different slots` | the picks didn't reach the other PC in time (see the waiting messages below) |
+| `refused: ... the matches differ` | the same: the other PC's pick or the host's match didn't arrive in time |
+| `refused: ... the controls differ for P1 / P2` | a name tag's controls didn't reach the other PC (its pick came too late, or a bat without F2): start both again |
 | `waiting for the host's match` | the guest: the host hasn't confirmed yet; it goes on by itself |
-| `the host's match didn't come in 120 s` | the guest: nothing came from the host; check the address, Radmin and the firewall, start both again |
+| `waiting for the other player's pick` | the host: the guest hasn't confirmed yet; it goes on by itself |
+| `the host's match didn't come in 120 s` / `the other player's pick didn't come in 120 s` | nothing came from the other PC; check the address, Radmin and the firewall, start both again |
+| `your own controller (Controller 1) didn't join` | press A on your own controller (not only the keyboard) in the character select |
 | `the match can't be copied: ...` | the two PCs don't run the same build or bats (use F2 on both) |
 | `no agreement with the other side in ... s` | nothing came from the other PC: Radmin, the address, the firewall |
 | `the other side left` | the other PC stopped answering (closed, crashed or lost the connection) |
