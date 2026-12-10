@@ -31,6 +31,11 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <timeapi.h> // timeBeginPeriod: 1 ms sleeps instead of 15.6 ms (else app_rtt is inflated)
+#endif
+
 using Clock = std::chrono::steady_clock;
 
 static_assert(sizeof(S4iStatus) == 96, "S4iStatus must match the Rust struct");
@@ -356,6 +361,9 @@ int run(const Options& o) {
 int main(int argc, char** argv) {
     Options o;
     if (!parse(argc, argv, o)) { usage(); return 2; }
+#ifdef _WIN32
+    timeBeginPeriod(1);
+#endif
     if (o.mode == "check") {
         int r = s4i_check_code(o.code.c_str());
         std::printf("%s\n", r == S4I_OK ? "code OK" : s4i_error_text(r));

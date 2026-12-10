@@ -27,10 +27,13 @@ target_link_libraries(smash4_iroh_spike PRIVATE ${SMASH4_IROH_LIB})
 if(MSVC)
   # Rust's x86_64-pc-windows-msvc std links against the release C runtime (/MD).
   set_property(TARGET smash4_iroh_spike PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
-  # System libraries the Rust code needs (rustc --print native-static-libs for this crate).
+  # System libraries the Rust code needs: exactly `rustc --print native-static-libs` for this crate
+  # on x86_64-pc-windows-msvc (iroh 1.6.0; the workflow prints the list on every build).
+  # winmm is the test program's own (timeBeginPeriod).
   target_link_libraries(smash4_iroh_spike PRIVATE
-    ws2_32 bcrypt ntdll userenv iphlpapi advapi32 kernel32 ole32 oleaut32 secur32 crypt32 ncrypt
-    shell32 user32 dbghelp synchronization propsys runtimeobject)
+    legacy_stdio_definitions bcrypt advapi32 kernel32 ntdll userenv ws2_32 dbghelp synchronization
+    winmm)
+  target_compile_definitions(smash4_iroh_spike PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 else()
   find_package(Threads REQUIRED)
   target_link_libraries(smash4_iroh_spike PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m rt util gcc_s)
