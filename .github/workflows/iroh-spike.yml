@@ -1,0 +1,102 @@
+name: iroh spike (Windows / MSVC)
+
+# Stand-alone test of the iroh networking library (tools/iroh_spike): the Rust staticlib built for
+# x86_64-pc-windows-msvc, linked into a C++ program with MSVC. Separate from the Cemu build.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tools/iroh_spike/**'
+      - '.github/workflows/iroh-spike.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/iroh_spike
+    env:
+      CARGO_TERM_COLOR: never
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$TARGET"
+          rustc -Vv
+          cargo -V
+          cmake --version | head -1
+
+      - name: Build the staticlib (cargo, release)
+        run: |
+          start=$(date +%s)
+          cargo rustc --release --locked --target "$TARGET" --lib --crate-type staticlib \
+            -- --print native-static-libs 2>&1 | tee ../../rustc_staticlib.log
+          end=$(date +%s)
+          lib="target/$TARGET/release/smash4_iroh.lib"
+          ls -la "$lib"
+          {
+            echo "### smash4_iroh staticlib"
+            echo "- build time (clean, no cache): $((end - start)) s"
+            echo "- size: $(stat -c %s "$lib") bytes"
+            echo "- rustc: $(rustc -V)"
+            echo "- native libs: \`$(grep -o 'native-static-libs: .*' ../../rustc_staticlib.log | head -1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build the C++ test program (MSVC via CMake)
+        run: |
+          cmake -S . -B build -A x64 -DSMASH4_IROH_LIB="$PWD/target/$TARGET/release/smash4_iroh.lib"
+          cmake --build build --config Release -- -v:minimal
+          ls -la build/Release/smash4_iroh_spike.exe
+          echo "- smash4_iroh_spike.exe size: $(stat -c %s build/Release/smash4_iroh_spike.exe) bytes" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Offline checks (code check, version)
+        run: |
+          ./build/Release/smash4_iroh_spike.exe check 12345 && exit 1 || true
+          ./build/Release/smash4_iroh_spike.exe 2>&1 | head -3 || true
+
+      - name: Rust tests (code unit tests + in-process loopback through a local relay)
+        run: cargo test --release --locked --target "$TARGET" -- --test-threads=2
+
+      - name: Two-process loopback (local relay, C++ program, Windows)
+        env:
+          SKIP_BUILD: '1'
+          SPIKE: ./build/Release/smash4_iroh_spike.exe
+        run: |
+          cargo build --release --locked --target "$TARGET" --example local_relay
+          RELAY_BIN="./target/$TARGET/release/examples/local_relay.exe" tests/two_process.sh 8
+
+      - name: Live test through n0's public relays (same machine, two processes)
+        continue-on-error: true
+        env:
+          SPIKE: ./build/Release/smash4_iroh_spike.exe
+        run: tests/n0_smoke.sh 10 | tee ../../n0_smoke.log
+
+      - name: Summarise the live test
+        if: always()
+        run: |
+          if [ -f ../../n0_smoke.log ]; then
+            { echo "### live test via n0"; echo '```'; grep -E '^(==|   RESULT|   FAIL|N0 SMOKE)' ../../n0_smoke.log || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Package
+        run: |
+          mkdir -p ../../pkg
+          cp build/Release/smash4_iroh_spike.exe README.md include/smash4_iroh.h ../../pkg/
+          cp ../../rustc_staticlib.log ../../pkg/ || true
+          [ -f ../../n0_smoke.log ] && cp ../../n0_smoke.log ../../pkg/ || true
+          ls -la ../../pkg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smash4-iroh-spike-windows
+          path: pkg/
+          if-no-files-found: error

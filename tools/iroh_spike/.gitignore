@@ -1,0 +1,12 @@
+/target/
+/build/
+/out/
+*.exe
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+*.log
+code.txt

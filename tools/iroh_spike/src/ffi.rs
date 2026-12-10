@@ -1,0 +1,142 @@
+//! The C API (see include/smash4_iroh.h). Every function is safe to call with a NULL handle and
+//! never unwinds across the boundary (the release profile aborts on panic; in debug builds a panic
+//! is caught and turned into an error code).
+
+use std::{
+    ffi::{c_char, c_int, c_void, CStr},
+    panic::{catch_unwind, AssertUnwindSafe},
+};
+
+use crate::{err, Net, Status};
+
+/// Opaque handle.
+pub struct S4iNet(Net);
+
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+unsafe fn opt_str<'a>(p: *const c_char) -> Option<&'a str> {
+    if p.is_null() {
+        None
+    } else {
+        CStr::from_ptr(p).to_str().ok()
+    }
+}
+
+/// Copies `s` (NUL-terminated) into `buf`. Returns OK or BUFFER_SMALL.
+unsafe fn write_str(s: &str, buf: *mut c_char, cap: c_int) -> c_int {
+    if buf.is_null() || cap <= 0 {
+        return err::INVALID_ARG;
+    }
+    if s.len() + 1 > cap as usize {
+        return err::BUFFER_SMALL;
+    }
+    std::ptr::copy_nonoverlapping(s.as_ptr(), buf as *mut u8, s.len());
+    *buf.add(s.len()) = 0;
+    err::OK
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_create(relay_url: *const c_char, flags: u32) -> *mut S4iNet {
+    guard(std::ptr::null_mut(), || {
+        let relay = if relay_url.is_null() {
+            None
+        } else {
+            match opt_str(relay_url) {
+                Some(s) => Some(s),
+                None => return std::ptr::null_mut(),
+            }
+        };
+        match Net::new(relay, flags) {
+            Ok(n) => Box::into_raw(Box::new(S4iNet(n))),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_host(net: *mut S4iNet) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.host())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_get_code(net: *mut S4iNet, buf: *mut c_char, cap: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || match n.0.code() {
+        Ok(c) => write_str(&c, buf, cap),
+        Err(e) => e,
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_join(net: *mut S4iNet, code: *const c_char) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    let Some(code) = opt_str(code) else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.join(code))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_check_code(code: *const c_char) -> c_int {
+    let Some(code) = opt_str(code) else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || crate::check_code(code))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_send(net: *mut S4iNet, data: *const c_void, len: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if len < 0 || (data.is_null() && len > 0) {
+        return err::INVALID_ARG;
+    }
+    let slice = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len as usize) };
+    guard(err::RUNTIME, || n.0.send(slice))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_recv(net: *mut S4iNet, buf: *mut c_void, cap: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if buf.is_null() || cap <= 0 {
+        return err::INVALID_ARG;
+    }
+    let slice = std::slice::from_raw_parts_mut(buf as *mut u8, cap as usize);
+    guard(err::RUNTIME, || match n.0.recv(slice) {
+        Ok(len) => len as c_int,
+        Err(e) => e,
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_status(net: *mut S4iNet, out: *mut Status) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if out.is_null() {
+        return err::INVALID_ARG;
+    }
+    guard(err::RUNTIME, || {
+        *out = n.0.status();
+        err::OK
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_close(net: *mut S4iNet) {
+    if net.is_null() {
+        return;
+    }
+    let b = Box::from_raw(net);
+    let _ = catch_unwind(AssertUnwindSafe(move || b.0.close()));
+}
+
+/// Static, NUL-terminated text for a result code (never NULL).
+#[no_mangle]
+pub extern "C" fn s4i_error_text(code: c_int) -> *const c_char {
+    use std::{ffi::CString, sync::OnceLock};
+    static TEXTS: OnceLock<Vec<(i32, CString)>> = OnceLock::new();
+    let t = TEXTS.get_or_init(|| (-17..=1).map(|c| (c, CString::new(err::text(c)).unwrap())).collect());
+    t.iter().find(|(k, _)| *k == code).map(|(_, s)| s.as_ptr()).unwrap_or(c"unknown error".as_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn s4i_version() -> *const c_char {
+    c"smash4_iroh 0.1.0 (iroh 1.6.0)".as_ptr()
+}
