@@ -453,7 +453,7 @@ back once if the select's start clears it within about 5 s) (`cemu/README.md`, "
 The question (2026-12-10): the Online menu needs a login offline ("Connect to Nintendo Network?", then Error Code 102-1021, see
 `docs/with-friends-piggyback.md` 4.1). Can our Smash flow open one of the online character selects directly, skipping the Online
 menu and its login, so that each PC shows only its own player the way the game's online selects do? Code reading only, no game run.
-Every code and data word quoted here was compared between `cross_f_v288.rpx` and `be400445_got_hit.rpx` (about 11,000 words over
+Every code and data word quoted here was compared between `cross_f_v288.rpx` and `be400445_got_hit.rpx` (about 11,500 words over
 the functions, vtables, scene table entries and strings below): **all identical**. Confidence: [high] read in the code, [medium]
 inferred from the code's structure, [low] a guess that needs the game.
 
@@ -461,7 +461,7 @@ inferred from the code's structure, [low] a guess that needs the game.
 
 | option | what | feasible | size | risk |
 |---|---|---|---|---|
-| A | open **CharacterSelect1on1Scene** (or CharacterSelectInternetScene) from MeleeLocal's state 1 instead of the Normal select | **yes**, as a select that runs offline and hands back to our flow; **our stage select and draw still follow** (the stage select is MeleeLocal's state 2, not the scene's) | probe: half a day; usable select with our hooks: 3-6 days; the remote player drawn as the online "remote" panel (Mii plate, name, Choosing / Ready): +1-2 weeks | medium; high for the remote panel |
+| A | open **CharacterSelect1on1Scene** (or CharacterSelectInternetScene) from MeleeLocal's state 1 instead of the Normal select | **yes**, as a select that runs offline and hands back to our flow; **our stage select and draw still follow** (the stage select is MeleeLocal's state 2, not the scene's), and **the host's rules (0148's copy) are kept**: MeleeLocal writes the rules before the select and the scene never touches them; only the top bar's look may not follow them (1on1) | probe: half a day; usable select with our hooks: 3-6 days; the remote player drawn as the online "remote" panel (Mii plate, name, Choosing / Ready): +1-2 weeks | medium; high for the remote panel |
 | B | open **CharacterSelectFriendScene** | **no** (not without the With Friends route) | weeks (it is piggyback W3/W4) | high |
 | C(a) | the online look with the local scene's logic, by pointing the Normal scene at the online scene's layout files | moot: **both scenes load the same layout files**; the differences are code | - | - |
 | C(b) | the online scene's own code with its online reads faked | = A with the stub list below | as A | as A |
@@ -639,6 +639,43 @@ the running sequence's choice:
 
 So the shortcut gives the online select's look with **our** stage flow; the For Fun / For Glory "no stage pick" is a property of their
 sequence that we don't run.
+
+#### The rules: whose rules the match gets [high unless marked]
+
+For Fun (Time, 2 minutes, items) and For Glory (Stock 2, no items, Omega forms) look like fixed rules, and they are: **they come
+from the With Anyone sequence's own rule build, not from the select scene.** The With Anyone sequence calls the rule builder
+`0x03014540(type)` with a constant battle type: `li r3, 0xF` / `bl 0x03014540` at `0x02174724` / `0x02174728`, and `li r3, 0x21` /
+`bl 0x03014540` at `0x02174CB0` / `0x02174CB8` [high for the calls; medium for which constant is For Fun and which For Glory].
+`0x03014540` is `0x030144E4` (a blank rule object) + `0x0301347C` (filled from the menu's rules, D `+0x458` and MODE `+0x0A` /
+`+0x12`) + `0x03013858(type, &rule)`, and `0x03013858` switches on the battle type through a jump table in code (`cmplwi r31, 0x24` /
+`bctr` at `0x03013BF4` - `0x03013C0C`), so each online type's fixed values (time / stock, items) are **a table in the code**, applied
+by type over whatever the menu held [medium: the per-type cases were not each read]. No param file and no matchmaking data is
+involved in choosing them [medium].
+
+**In the shortcut, none of that runs.** MeleeLocal builds the match's rules itself before the select opens, exactly as with the
+Normal select: `0x02176C04` makes the rule object (`0x030144E4`, `0x0301347C` at `0x02176C14` / `0x02176C1C`), takes the battle type
+from `0x02176BB4` (5 for Smash, 6 for 8-Player) and writes SETTINGS with `0x03013858` at `0x02176C5C`. **The select scenes never touch
+the rules:** no function in the select code (`0x02034000` - `0x02056000`) calls `0x03014540`, `0x030144E4`, `0x0301347C`,
+`0x03013858` or `0x030133FC` (checked over the whole dump). The nearest other caller of `0x03014540`, `0x020576E4` (type 8), sits in a function called only from `0x020579C4`, outside the
+select scenes. So **the host's rules copy (0148: D `+0x458` - `+0x46F`, MODE `+0x0A` /
+`+0x12`) survives the 1on1 / Internet select unchanged**, and the match runs With Friends-style on the host's own rules. The
+battle type stays 5 (Smash), so the results stay the local kind (see the results section below).
+
+**The top bar is the weak point [low].** Each scene builds its own top bar: the Normal scene's interactive rules bar is
+`0x020478D4` / `0x02047F90` / `0x0204883C` / `0x02048C00` (called at `0x0203D008` - `0x0203D02C`); the 1on1 and Internet scenes
+build a different, display-only set: `0x0204772C` ("title_group/btn_02", with an argument), `0x02047C54` ("title_group/btn_03") and
+`0x02048330` ("title_group" with btn_04 - btn_06), called at `0x02034B68` - `0x02034B78` (1on1) and `0x02040CEC` - `0x02040D04`
+(Internet). None of these builders reads D or SETTINGS. The only rule read is btn_02's argument: the Internet scene passes 1 when the
+byte D `+0x458` is 0 and 2 otherwise (`0x02040CD4` - `0x02040CEC`), which looks like the Time / Stock choice; **the 1on1 scene
+passes a constant 1** (`li r4, 1` at `0x02034B60`). Where the numbers in the bar (the "2" in Smash | Stock | 2) are filled in was
+not traced. So with the Internet scene the bar should at least follow the host's Time / Stock choice [low]; with the 1on1 scene it
+may show the For Glory look whatever the rules are [low]. Either way it is display only: the match uses SETTINGS as MeleeLocal
+wrote it. If the bar is wrong, the fix is cosmetic (the btn_02 argument, one word at `0x02034B60`, or the bar's text) and doesn't
+change the verdict. The probe below shows it in one run.
+
+Every word quoted in this section (515 words: `0x021746D0` - `0x0217472C`, `0x02174C98` - `0x02174CBC`, `0x03013858` - `0x03013C0C`,
+`0x030144E4` - `0x03014580`, `0x0301347C` - `0x030134EC`, `0x02176C04` - `0x02176CAC`, `0x0204772C` - `0x020477FC`, `0x028AD73C` -
+`0x028ADA8C` in part, `0x020576C8` - `0x020576EC`) is the same in both exes.
 
 #### Q4: the Friend scene
 
