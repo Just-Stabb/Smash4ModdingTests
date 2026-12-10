@@ -2825,6 +2825,15 @@ deae4fe534fc013d52ffef7194fdbef558b8cea8; the friend kit alone: artifact 1637608
 adfb03613e5cfb0e966f4618d1ec2404ffb8284a, sha256 5a48fdc7a71b7251b66d4d1eb4680449c95663afb7f9ebe66dd883b3a68fdcac;
 `patches-applied.txt` up to `0156-smash4-net-cpu-panel.patch`.
 
+## Run 97's result (2026-12-10): 0156 works, one controller per PC
+
+The user's one-PC dry run on the 0156 kit (zip sha1 adfb0361), Controller 2 Disabled in both Cemus: "There were no issues." The logs
+(F2H / F2J): `0155: Cemu's Controller 2 made as a Wii U Pro Controller with no device on kpad1` on both sides (the virtual Controller 2
+used for the first time, and the other player's inputs played through it); `0156: P2 still the CPU panel written, 300 GamePad reads
+into the character select` (the game kept the CPU fields; no put-back needed); 0154's corrected diagnostic read the preload entries
+(`P1 fighter 4 costume 0; P2 fighter 3 costume 1`, the same on both sides); both sides "ended at battle frame 7428 with no desync".
+Next: 0157 (the Online button leads to the netplay flow with the 1on1 select; the Smash button stays local).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
