@@ -77,7 +77,9 @@
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
 // 0165: a fighter's transformation re-made on the same frame whatever the loading threads' speed (TestTransform0165: the re-make task
 // and the rebirth step modelled, driven through the hooks).
-// Build and run against a Cemu tree with patches 0101-0169 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0170: a cancelled Online press undone (TestRoom0170: the press's fade to black and the page's kept decision modelled; the page restarted
+// in place and the fade undone, the Smash page's way, no page object, Cemu stopping, the words changed).
+// Build and run against a Cemu tree with patches 0101-0170 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6885,7 +6887,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0169" && build.size() >= 20);
+	CHECK(patches == "0101-0170" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6899,7 +6901,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0169, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0170, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -9370,7 +9372,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0169, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0170, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -9383,7 +9385,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0169\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0170\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12554,7 +12556,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0169\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0170\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13309,7 +13311,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0169\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0170\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13644,7 +13646,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0169\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0170\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13858,7 +13860,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0169\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0170\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14054,8 +14056,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0169\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0169\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0170\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0170\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15203,7 +15205,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0169");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0170");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15579,7 +15581,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0169\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0170\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -15765,6 +15767,255 @@ static void TestRoom0164()
 		"in the window (the kind, sim seed, hello role, role file set then; the match link reopened on the new room), connected: on to "
 		"the select; Online again reused; Leave; Cancel back to the main menu (0x0218BA8C) or the Smash page (0x0218ABB0); a lost room "
 		"replaced; Cemu stopping; the words changed; a fixed role (the bat's) at the press; ROOM=start 0162's; online with UDP: off\n");
+}
+
+// 0170: a cancelled Online press undoes the press (the user: "if a player cancels netplay on the online screen the screen stays black"). A
+// model of what the press leaves (the game's code read in both exes, check_gameplay_sites.py's 0170 sites): the main menu's page 0 with its
+// button controller decided (+0x48, kept every frame) and the screen fade [0x102F704C] going out (+8 = 1) when the Online button took the
+// fade way (0x029ABE7C), or the controller's state 4 (its buttons going out) when it didn't. The game's functions the undo calls are modelled
+// on that memory: the page getter 0x029ACC74, a page's start 0x029AB9B8 (vt +0xDC(1): the old controller deleted, a new one), its vt +0xDC(0)
+// (the controller's state 4), the fade in 0x03023ACC
+namespace T170
+{
+	constexpr uint32 SEQ = 0x10661000, PAGES = 0x10662000, PG = 0x10663000, VT = 0x10664000, CTRL = 0x10665000, CTRL2 = 0x10666000,
+		FADE = 0x10667000, VT_DC = 0x029ABF58;
+	static std::vector<std::pair<uint32, uint32>> calls;  // (function, its second argument)
+	static uint32 made = 0;
+	static void Game(bool fadeWay)                       // the frame of the press, as the page's update left it
+	{
+		memory_writeU32(SEQ + 0x90, 0);                  // page 0 shown, none going out
+		memory_writeU32(SEQ + 0x8C, 0xFFFFFFFF);
+		memory_writeU32(SEQ + 0xA8, PAGES);
+		memory_writeU32(PAGES + 8, PAGES + 0x100);
+		memory_writeU32(PAGES + 0x100 + 0xC, PG);      // (page 0: +8's array, 0x10 an entry, the page at +0xC)
+		memory_writeU32(PG + 0x54, VT);
+		memory_writeU32(VT + 0xDC, VT_DC);
+		memory_writeU32(PG + 0x138, 4);                // the result: Online
+		memory_writeU32(PG + 0x228, CTRL);
+		memory_writeU32(CTRL + 0x20, fadeWay ? 3 : 4);
+		memory_writeU8(CTRL + 0x48, 1);
+		memory_writeU8(CTRL + 0x4A, 1);
+		memory_writeU32(0x102F704C, FADE);
+		memory_writeU32(FADE + 8, fadeWay ? 1 : 0);
+		memory_writeU8(FADE, fadeWay ? 0 : 1);
+		calls.clear();
+	}
+	static uint32 Call(uint32 fn, uint32 a, uint32 b)
+	{
+		calls.emplace_back(fn, b);
+		if (fn == 0x029ACC74)
+			return b == 0xFFFFFFFF ? 0 : memory_readU32(memory_readU32(memory_readU32(a + 0xA8) + 8) + 0x10 * b + 0xC);
+		if (fn == 0x03023ACC && memory_readU32(a + 8) != 0)
+		{
+			memory_writeU32(a + 8, 0);                   // back in (its done byte cleared until the fade has run)
+			memory_writeU8(a, 0);
+		}
+		if (fn == 0x029AB9B8)
+		{
+			memory_writeU32(a + 0x138, 0);
+			fn = memory_readU32(memory_readU32(a + 0x54) + 0xDC);
+			b = 1;
+			calls.emplace_back(fn, b);
+		}
+		if (fn == VT_DC && b == 0)
+			memory_writeU32(memory_readU32(a + 0x228) + 0x20, 4);
+		if (fn == VT_DC && b == 1)
+		{
+			const uint32 c = CTRL2 + 0x100 * (made++ % 4);  // the old one deleted (0x029ABF80), a new one
+			memory_writeU32(c + 0x20, 0);
+			memory_writeU8(c + 0x48, 0);
+			memory_writeU8(c + 0x4A, 0);
+			memory_writeU32(a + 0x228, c);
+		}
+		return 0;
+	}
+	// the next frame's page update (0x029ABDF0): would the kept decision press Online again (the fade out again: black)?
+	static bool PressesAgain()
+	{
+		const uint32 c = memory_readU32(PG + 0x228);
+		return c && memory_readU32(c + 0x20) <= 3 && memory_readU8(c + 0x48) && memory_readU32(FADE + 8) != 1;
+	}
+	static bool Called(size_t i, uint32 fn, uint32 b) { return i < calls.size() && calls[i].first == fn && calls[i].second == b; }
+}
+static void TestRoom0170()
+{
+	using namespace T170;
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode;
+	PPCInterpreter_t cpu{};
+	const std::string logPath = ActiveSettings::GetUserDataPath("smash4_test_0170.log").string();
+	const fs::path rolePath = UserFile(nullptr, "smash4_net_role.txt");
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	CtlGame();
+	setenv("CEMU_SMASH4_NET", "online", 1);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "iroh", 1);
+	unsetenv("CEMU_SMASH4_NET_ENTRY");
+	unsetenv("CEMU_SMASH4_NET_ROOM");
+	unsetenv("CEMU_SMASH4_NET_ROOM_CANCEL");
+	RbNetReadSettings();
+	s_rbMode = RB_NET;
+	s_irohMakeTest = Make0164;
+	{
+		std::unique_lock _l(s_irohMutex);
+		s_iroh.reset();
+		s_irohMux.reset();
+	}
+	s_netCfg.mux.reset();
+	RbIrohInstall();
+	for (const RbF2Word& w : s_rmWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_rmUndoWords)
+		memory_writeU32(w.a, w.w);
+	OlInstall();
+	RbRoomInstall();
+	s_rmCall = Call;
+	s_rmRunning = [] { return true; };
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0170\n") != std::string::npos);
+	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
+		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
+	auto press = [&](const std::function<void()>& gui) {
+		cpu.instructionPointer = RB_OL_PRESS;
+		cpu.gpr[4] = 0x55;
+		cpu.gpr[31] = SEQ;
+		std::thread t(gui);
+		HLE_OlPress(&cpu);
+		t.join();
+	};
+	auto cancel = [&] {
+		Held0164();
+		Smash4Probe::NetRoomCancel("the room window's Cancel");
+	};
+
+	// 1. 0164's cancel as it was (the words not as read): the page change, the fade left going out: the black screen (and the kept decision)
+	s_rmUndoOk = false;
+	Game(true);
+	press(cancel);
+	CHECK(cpu.instructionPointer == RB_RM_BACK_MENU && cpu.gpr[4] == 9 && !s_olFrom && calls.empty() && memory_readU32(FADE + 8) == 1);
+	CHECK(logText().find("[net] 0170: the cancel's path: 0164's (0x0218ba8c, the screen fade left as it is: the screen may stay black): this exe's "
+		"code isn't the one read") != std::string::npos);
+	s_rmUndoOk = true;
+
+	// 2. Cancel (the press took the fade way): page 0 restarted in place (a new controller: the decision gone), the fade back in, the
+	// epilogue (no key, no page change); the next frame's update doesn't press Online again
+	Game(true);
+	const uint32 undone0 = s_rmUndone;
+	press(cancel);
+	CHECK(cpu.instructionPointer == 0x0218ABE8 && cpu.gpr[4] == 9 && !s_olFrom && !s_rmHeld.load() && s_rmUndone == undone0 + 1);
+	CHECK(calls.size() == 4 && Called(0, 0x029ACC74, 0) && Called(1, 0x029AB9B8, 0) && Called(2, VT_DC, 1) && Called(3, 0x03023ACC, 0));
+	CHECK(memory_readU32(FADE + 8) == 0 && memory_readU32(PG + 0x228) != CTRL && memory_readU32(PG + 0x138) == 0 && !PressesAgain());
+	CHECK(memory_readU32(SEQ + 0x90) == 0 && memory_readU32(SEQ + 0x8C) == 0xFFFFFFFF);   // (no page change: nothing goes out)
+	CHECK(logText().find("[net] 0170: at the Online press") != std::string::npos &&
+		logText().find(": the screen fade out (to black) (+8 1, done 0)") != std::string::npos);
+	CHECK(logText().find("[net] 0170: the cancel's path: menu: page 0 restarted in place (0x029AB9B8: a new button controller, the buttons in); the "
+		"press's fade to black undone (0x03023ACC, the main menu's own fade in); resumed at 0x0218abe8 (0x0218AAA0's epilogue: no key, no page "
+		"change) (before: the screen fade out (to black) (+8 1, done 0); the page shown 0 (+0x90; +0x8C -1), its button controller's state 3, "
+		"decided; after: the screen fade in (+8 0, done 0); the page shown 0 (+0x90; +0x8C -1), its button controller's state 0)") != std::string::npos);
+	CHECK(logText().find("back to the main menu (0x0218abe8, 0x0218AAA0's own code: its epilogue, page 0 restarted in place (0170)); no key posted")
+		!= std::string::npos);
+	// without the restart (the fade only undone) the kept decision would press Online again: what the restart is for
+	Game(true);
+	Call(0x03023ACC, FADE, 0);
+	CHECK(PressesAgain());
+
+	// 3. a later Online press still works: the press waits, Host picked, connected: on to the select (the key 3)
+	Game(true);
+	press([] {
+		Held0164();
+		Smash4Probe::NetRoomChoose(true);
+		F2Until([] { return RbIrohRoom() != nullptr; });
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		if (!g_rooms0164.empty())
+			g_rooms0164.back()->up = true;
+	});
+	CHECK(cpu.gpr[4] == 3 && cpu.instructionPointer == RB_OL_PRESS + 4 && s_olFrom && calls.empty());
+	cpu.spr.LR = 0x02C87000;
+	HLE_OlMenu(&cpu);
+	Smash4Probe::NetRoomCancel("the room window's Leave the room");
+	CHECK(!RbIrohRoom());
+
+	// 4. the press didn't fade (the controller's buttons already going out): the page restarted all the same, the fade-in a no-op
+	Game(false);
+	press(cancel);
+	CHECK(cpu.instructionPointer == 0x0218ABE8 && calls.size() == 4 && memory_readU32(FADE + 8) == 0 && memory_readU8(FADE) == 1 && !PressesAgain());
+	CHECK(logText().find("the fade not out (0x03023ACC: nothing to undo; the press didn't fade)") != std::string::npos);
+
+	// 5. CEMU_SMASH4_NET_ROOM_CANCEL=smash: page 0's buttons sent out (its vt +0xDC(0)), the fade back in, the Smash button's page change
+	s_rmCancelTo = RB_RM_CANCEL_SMASH;
+	Game(true);
+	press(cancel);
+	CHECK(cpu.instructionPointer == RB_RM_BACK_SMASH && calls.size() == 3 && Called(0, 0x029ACC74, 0) && Called(1, VT_DC, 0) &&
+		Called(2, 0x03023ACC, 0) && memory_readU32(CTRL + 0x20) == 4 && memory_readU32(FADE + 8) == 0 && !PressesAgain());
+	CHECK(logText().find("[net] 0170: the cancel's path: smash: page 0's buttons sent out (its vt +0xDC(0), as the Smash button's own 0x029ABE98); "
+		"the press's fade to black undone (0x03023ACC); then the Smash button's own page change (0x0218ABB0, page 1)") != std::string::npos);
+	// the press didn't fade: the buttons already going out, not sent again
+	Game(false);
+	press(cancel);
+	CHECK(cpu.instructionPointer == RB_RM_BACK_SMASH && calls.size() == 2 && Called(1, 0x03023ACC, 0) &&
+		logText().find("the cancel's path: smash: the buttons already going out (the press didn't fade)") != std::string::npos);
+	s_rmCancelTo = RB_RM_CANCEL_MENU;
+
+	// 6. no page object (the sequence's +0x90 -1): the fade undone, 0164's page change
+	Game(true);
+	memory_writeU32(SEQ + 0x90, 0xFFFFFFFF);
+	press(cancel);
+	CHECK(cpu.instructionPointer == RB_RM_BACK_MENU && calls.size() == 1 && Called(0, 0x03023ACC, 0) && memory_readU32(FADE + 8) == 0 &&
+		logText().find("[net] 0170: the cancel's path: menu without a page object: the fade undone, 0164's page change (0x0218ba8c)") != std::string::npos);
+
+	// 7. Cemu stopping while the press waits: no game calls, 0164's back-out
+	s_rmRunning = [] { return false; };
+	Game(true);
+	cpu.instructionPointer = RB_OL_PRESS;
+	cpu.gpr[31] = SEQ;
+	HLE_OlPress(&cpu);
+	CHECK(cpu.instructionPointer == RB_RM_BACK_MENU && calls.empty() &&
+		logText().find("[net] 0170: the cancel's path: Cemu stopping: 0164's (0x0218ba8c), no game calls") != std::string::npos);
+	s_rmRunning = [] { return true; };
+
+	// 8. one word changed: the install says so, the cancel is 0164's
+	memory_writeU32(0x03023ADC, 0x38C00001);
+	RbRoomInstall();
+	CHECK(s_rmBackOk && !s_rmUndoOk && logText().find(fmt::format("[net] 0170: a cancelled Online press is 0164's (the fade left going: the "
+		"screen may stay black) ({} code words: 0x03023adc is 0x38c00001, expected 0x38c00002 (li r6, 2: the press's speed))",
+		std::size(s_rmUndoWords))) != std::string::npos);
+	memory_writeU32(0x03023ADC, 0x38C00002);
+
+	s_rmCall = RbRmCallGuest;
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	s_f2Hooked = false;
+	s_f2Mode = RB_F2_OFF;
+	{
+		std::unique_lock _l(s_irohMutex);
+		s_iroh.reset();
+		s_irohMux.reset();
+	}
+	g_rooms0164.clear();
+	s_irohMakeTest = nullptr;
+	s_rmWhen = RB_RM_START;
+	s_rmRoleOpen = false;
+	s_olOn = s_olFrom = false;
+	for (const char* e : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_TRANSPORT" })
+		unsetenv(e);
+	s_netTransport = Smash4Net::Transport::Udp;
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_log.close();
+	fs::remove(logPath, ec);
+	fs::remove(rolePath, ec);
+	printf("0170: a cancelled Online press undone: page 0 restarted in place (0x029AB9B8: the kept decision gone) and the press's fade to black "
+		"undone (0x03023ACC), resumed at 0x0218ABE8 (no page change); ROOM_CANCEL=smash: the buttons out, the fade undone, the Smash page; a "
+		"press that didn't fade; no page object; Cemu stopping; the words changed: 0164's; a later press still works\n");
 }
 
 // 0165: a fighter's transformation re-made on the same frame whatever the loading threads' speed. A model of the FighterEntry's
@@ -17256,6 +17507,7 @@ int main()
 	TestIroh0162();                                      // 0162
 	TestRulesHost0163();                                 // 0163
 	TestRoom0164();                                      // 0164
+	TestRoom0170();                                      // 0170
 	TestTransform0165();                                 // 0165
 	TestSelectPads0166();                               // 0166
 	TestFriendsProbe0168();                              // 0168

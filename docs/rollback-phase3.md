@@ -3342,6 +3342,23 @@ nothing: it was never installed with determinism off (0169 fixes it). The passes
 **Run 105 (two PCs, the 0164 - 0168 build):** both players ready, the stage selects done, then a black screen and no match: 0164's
 relink never sent the match link's hello again, so neither side built the match (0171 fixes it; `cemu/README.md`, "0171").
 
+## A cancelled Online press: the main menu back (0170)
+
+The user (0164 - 0168's build): "if a player cancels netplay on the online screen the screen stays black". Patch 0170
+(`cemu/README.md`, "0170"). From the game's code (no log yet): the Online button is one that leaves the main menu's scene, so its press
+starts the **screen fade to black** (0x029ABE7C on the fade [0x102F704C]) instead of sending the buttons out, and keeps the button
+controller's decision; 0164 holds the press in that same frame. 0164's Cancel only changed page (0x0218BA8C, page 0 again): nothing
+faded back in (the main menu's only fade in is its own start, 0x029ACE38), so the screen went black and stayed black over a working
+menu. Now the Cancel restarts page 0 in place (0x029AB9B8: a new controller, the kept decision gone), undoes the fade (0x03023ACC, the
+main menu's own fade in) and resumes at 0x0218AAA0's epilogue (0x0218ABE8: no key, no page change; 0164's page 0 -> page 0 also left
+page 0 updated twice a frame). `CEMU_SMASH4_NET_ROOM_CANCEL=smash`: the buttons sent out, the fade undone, the Smash page.
+
+**What to look for:** at the press `[net] 0170: at the Online press N: the screen fade out (to black) (+8 1, done 0)` (confirms the
+cause; `in` would mean the press didn't fade); at the Cancel `[net] 0170: the cancel's path: menu: page 0 restarted in place ...; the
+press's fade to black undone ...` with the fade and the controller before / after. On screen: a short fade from black, the main menu's
+buttons coming in, the cursor on Online; Online again opens the room window again. If the screen is still black: a clip and both 0170
+lines (`... 0164's ...` means the words differed in that exe).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -7115,6 +7115,62 @@ changes. Cemu stayed offline in run 104 all the same (`IsOnlineEnabled` and the 
 Hello string `0101-0169`. Test: `TestFriendsProbe0168`'s 0169 part goes through `InstallDeterminism` with determinism off (installed,
 23 hooks, the trace set; with the probe off nothing installed).
 
+### 0170: a cancelled Online press undoes the press (the screen stayed black after Cancel)
+
+The user (0164 - 0168's build, Actions run 48849908842): "if a player cancels netplay on the online screen the screen stays black".
+No log yet; the cause is read from the game's code (cross_f v288 and be400445, the same words), not seen in a log.
+
+- **What the Online press does before 0164's hook.** The main menu's page update (0x029ABDF0, its page class's vt +0x5C) acts on its
+  button controller's decision ([page +0x228] +0x48; the decided state 0x0299FB8C sets it every frame, so it stays) one of two ways:
+  a button the menu data marks as leaving the scene (0x029ABE5C `bl 0x299f51c`; Online: its key 9 ends the sequence) starts the
+  **screen fade to black** (0x029ABE78 / 0x029ABE7C `bl 0x3023b18` on the fade object [0x102F704C]: +8 the way, 1 out; +0 its done byte)
+  and leaves the controller as it is; any other button (Smash: a page change) sends the page's buttons out instead (0x029ABE88 - 0x029ABE98,
+  its vt +0xDC(0): 0x03099F30, the controller's state +0x20 = 4). The result (+0x138, 4 Online, 0x029ABEBC) reaches 0x0218AAA0 in the
+  same frame, so 0164's hook holds the press with the fade just started (the frozen menu is the last frame drawn).
+- **Why the screen stayed black (cause, from the code).** 0164's Cancel went to the page change (0x0218BA8C, go to page 0) and nothing
+  undid the fade: the only fade in for the main menu is its own start (0x029ACE30 - 0x029ACE38 `bl 0x3023acc` in the sequence's first
+  page), which a page change doesn't run. The fade ran on to black and stayed there while the menu under it came back. Two more defects
+  under the black: the controller's kept decision (0x029ABE18 `cmpwi r12, 3`, 0x029ABE38 `cmpwi r11, 1`) would choose Online again the
+  first frame the fade isn't out, and page 0 -> page 0 made page 0 the page going out as well as the page shown (0x029AD098 `stw r12,
+  0x8c(r31)`; 0x029AD330 updates the going-out page until its controller is gone: twice a frame). The fade way is the one a black screen
+  fits; which button takes it is the menu data's (0x0299F51C reads it), not read here: the new log line at the press says it (below).
+- **The fix.** On Cancel (the game thread, still in the held press's frame of 0x0218AAA0, r31 the sequence), through `PPCCoreCallback`:
+  - menu (default): page 0 **restarted in place**, 0x029AB9B8 (what the sequence runs for each page it shows, 0x029AD090, and how another
+    scene restarts its own page, 0x0217ED18: +0x138 = 0, vt +0xDC(1): the old controller deleted at 0x029ABF80, a new one at 0x029ABFEC,
+    the buttons in), then the **fade undone**, 0x03023ACC (in, at the press's speed 2; nothing when it isn't out), and the press resumes
+    at **0x0218ABE8** (0x0218AAA0's epilogue after the Online case's `bl 0x29acfc0`): no key, no page change, the going-out page untouched.
+    The page is the sequence's own getter's (0x029ACC74 with +0x90, the page shown).
+  - `CEMU_SMASH4_NET_ROOM_CANCEL=smash`: page 0's buttons sent out (its vt +0xDC(0), what the Smash button's own press does, only when the
+    press took the fade way), the fade undone, then 0164's 0x0218ABB0 (the Smash page).
+  - Cemu stopping while the press waits: 0164's back-out, no game calls. No page object (+0x90 -1): the fade undone, 0164's page change.
+    The 74 words (`s_rmUndoWords`) not as read: 0164's cancel, said at the install.
+  - A later Online press: the new controller decides again and the fade goes out again from "in": the same hold (test 3 below).
+- Logs: at the install `[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and page 0
+  restarted in place (0x029AB9B8), no page change (74 code words the same)`; at each held press `[net] 0170: at the Online press N: the
+  screen fade out (to black) (+8 1, done 0)` (the fade way: the cause confirmed; `in` would mean the buttons-out way); at a Cancel **the
+  path taken**: `[net] 0170: the cancel's path: menu: page 0 restarted in place (...); the press's fade to black undone (...); resumed at
+  0x0218abe8 (...) (before: the screen fade out (to black) (+8 1, done 0); the page shown 0 (+0x90; +0x8C -1), its button controller's state
+  3, decided; after: the screen fade in (+8 0, done 0); ..., its button controller's state 0)`, or `... smash: page 0's buttons sent out
+  ...`, `... menu without a page object ...`, `... Cemu stopping: 0164's ...`, `... 0164's (... the screen may stay black): this exe's
+  code isn't the one read`; 0164's cancel line then names the resume (`0x0218abe8, 0x0218AAA0's own code: its epilogue, page 0 restarted
+  in place (0170)`).
+- The hello's `patches=0101-0170`.
+
+Checked here (0170):
+- `rollback_store_test.cpp`, `TestRoom0170`: a model of the press's frame (the page with its controller decided, the fade out, or the
+  controller's state 4 when the press didn't fade) and of the game functions the undo calls (the getter, the page start's vt +0xDC(1), vt
+  +0xDC(0), the fade in) on that memory: 0164's cancel (the words not as read) leaves the fade out; Cancel: the getter, the page start (a
+  new controller), the fade in, in that order, PC 0x0218ABE8, the key not posted, no page change, the next frame's update not pressing
+  Online again (with the fade only undone it would: why the restart); a later press, Host picked, connected: on to the select; a press
+  that didn't fade; ROOM_CANCEL=smash (the buttons out, the fade in, 0x0218ABB0; the buttons not sent twice); no page object; Cemu
+  stopping (no calls); a word changed at the install. `TestRoom0164` unchanged and passing (its hellos `0101-0170`).
+- `check_gameplay_sites.py`: the 74 words (1320 sites, none differ in either exe).
+- A fresh tree (29f2f1f + 0101 - 0171): `run_rollback_store_test.sh` (all passed), `run_net_mapping_test.sh`, `run_iroh_link_test.sh`,
+  `tools/rollback/*_test.py`, `bat_paren_check.py` over the bats.
+
+Not confirmed here (needs the game): the main menu back after a Cancel (a short fade from black, the buttons in, the cursor on Online),
+which way the Online press takes (the new press line), the Smash page after a Cancel with `ROOM_CANCEL=smash`.
+
 ### 0171: the match link's hello sent again after 0164's relink (run 105: both ready, the match never started)
 
 Run 105 (the user and the tester, two PCs, F4_host / F4_join, 0164 - 0168's build): both sides confirmed their fighters, saw the
@@ -7131,6 +7187,6 @@ Smash4Net.cpp; the hello string isn't changed.
 
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0169), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0171), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

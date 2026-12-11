@@ -1,0 +1,264 @@
+Smash 4 rollback netplay, phase 3: a cancelled Online press undoes the press (0101 - 0170).
+The user: "if a player cancels netplay on the online screen the screen stays black". The Online button's press (a button that leaves the
+main menu's scene) starts the screen fade to black (0x029ABE7C: 0x03023B18 on [0x102F704C]) and keeps the page's button controller's
+decision; 0164's hook holds it in that frame, and 0164's Cancel only went to page 0 again (0x0218BA8C): nothing faded back in. Now the
+Cancel restarts page 0 in place (0x029AB9B8: a new controller), undoes the fade (0x03023ACC, the main menu's own fade in) and resumes at
+0x0218AAA0's epilogue (0x0218ABE8); CEMU_SMASH4_NET_ROOM_CANCEL=smash: the buttons out (vt +0xDC(0)), the fade undone, 0x0218ABB0.
+Logged: the fade at each held press, the cancel's path with the fade / controller before and after. 74 code words checked (both exes the same).
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 81b15b7..f7eea8b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -18134,7 +18134,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0169";
++	static std::string s_netHelloPatches = "0101-0170";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -27000,6 +27000,183 @@ namespace Smash4Probe
+ 		}
+ 		RbRoomRelink();
+ 	}
++	// ---- 0170: a cancelled Online press undoes the press (the user: "if a player cancels netplay on the online screen the screen stays black") ----
++	// Read in both exes (cross_f v288, be400445: the same words; check_gameplay_sites.py's 0170 sites). A page's update (0x029ABDF0, the main
++	// menu's page class's vt +0x5C) acts on its button controller's decision ([page +0x228] +0x48, set every frame by the decided state
++	// 0x0299FB8C: it stays) one of two ways: a button the menu data marks as leaving the scene (0x0299F51C, the Online button: its key 9
++	// ends the sequence) starts the screen fade to black (0x029ABE7C: 0x03023B18 on the fade [0x102F704C]: +8 = 1 the fade out, +0 its done
++	// byte) and leaves the controller as it is; any other (Smash: a page change) sends the page's buttons out (0x029ABE98: its vt +0xDC(0),
++	// 0x03099F30: the controller's state +0x20 = 4). The result (+0x138, 4 Online) reaches 0x0218AAA0 in the same frame, so the press is
++	// held (0x0218ABDC) with the fade just started. 0164's cancel went to the page change (0x0218BA8C) and left the fade going: the screen
++	// went black and stayed black (the fade's undo is the main menu's own start, 0x029ACE38's 0x03023ACC, which never runs again). The
++	// controller's kept decision would also choose Online again once the fade is undone (0x029ABE38: the fade no longer out) and go to page 0
++	// from page 0 (0x029AD098: +0x8C, the page going out, = +0x90, the page shown: updated twice a frame). So the cancel now:
++	//  - menu: page 0 restarted in place (0x029AB9B8, what the sequence runs for each page it shows, 0x029AD090, and a scene restarting its
++	//    own page, 0x0217ED18: +0x138 = 0, vt +0xDC(1): the old controller deleted (0x029ABF80), a new one, the buttons in), the fade undone
++	//    (0x03023ACC: back in when it is out), then 0x0218AAA0's epilogue (0x0218ABE8): no key, no page change
++	//  - smash (CEMU_SMASH4_NET_ROOM_CANCEL=smash): the buttons sent out (vt +0xDC(0), as a page-change button's own) when the press took
++	//    the fade way, the fade undone, then the Smash button's own page change (0x0218ABB0)
++	constexpr uint32 RB_RM_FADE_PTR = 0x102F704C, RB_RM_FADE_IN = 0x03023ACC, RB_RM_PAGE_GET = 0x029ACC74, RB_RM_PAGE_START = 0x029AB9B8,
++		RB_RM_RESUME_MENU = 0x0218ABE8;
++	static const RbF2Word s_rmUndoWords[] = {
++		{ 0x029ABE08, 0x807F0228, "lwz r3, 0x228(r31): the page's button controller" },
++		{ 0x029ABE14, 0x81830020, "lwz r12, 0x20(r3): the controller's state" },
++		{ 0x029ABE18, 0x2C0C0003, "cmpwi r12, 3: its decision read only up to 3 (4: the buttons going out)" },
++		{ 0x029ABE20, 0x89830048, "lbz r12, 0x48(r3): the controller's decision" },
++		{ 0x029ABE2C, 0x3FC0102F, "lis r30, 0x102f" },
++		{ 0x029ABE30, 0x859E704C, "lwzu r12, 0x704c(r30): the screen fade [0x102F704C]" },
++		{ 0x029ABE34, 0x816C0008, "lwz r11, 8(r12): the fade's way (1 out)" },
++		{ 0x029ABE38, 0x2C0B0001, "cmpwi r11, 1: fading out: the decision waits for it" },
++		{ 0x029ABE40, 0x898C0000, "lbz r12, 0(r12): the fade's done byte" },
++		{ 0x029ABE50, 0x8983004A, "lbz r12, 0x4a(r3): A (not B)" },
++		{ 0x029ABE5C, 0x4BFF36C1, "bl 0x299f51c: the button leaves the scene (the menu data's)" },
++		{ 0x029ABE78, 0x807E0000, "lwz r3, 0(r30): the fade" },
++		{ 0x029ABE7C, 0x48677C9D, "bl 0x3023b18: the press's fade to black" },
++		{ 0x029ABE88, 0x818C00DC, "lwz r12, 0xdc(r12): else the page's vt +0xDC" },
++		{ 0x029ABE90, 0x38800000, "li r4, 0: (0: the buttons out)" },
++		{ 0x029ABE98, 0x4E800421, "bctrl" },
++		{ 0x029ABEBC, 0x917F0138, "stw r11, 0x138(r31): the page's result" },
++		{ 0x0299FB8C, 0x39800001, "li r12, 1: the controller's decided state" },
++		{ 0x0299FB90, 0x99830048, "stb r12, 0x48(r3): its decision set every frame (kept)" },
++		{ 0x03099F9C, 0x39600004, "li r11, 4" },
++		{ 0x03099FA4, 0x917F0020, "stw r11, 0x20(r31): the buttons going out: the controller's state 4" },
++		{ 0x03023ACC, 0x81830008, "lwz r12, 8(r3): the fade in (the undo)" },
++		{ 0x03023AD0, 0x2C0C0000, "cmpwi r12, 0: (already in: nothing)" },
++		{ 0x03023AD4, 0x4D820020, "beqlr" },
++		{ 0x03023AD8, 0x38800000, "li r4, 0: the way 0 (in)" },
++		{ 0x03023ADC, 0x38C00002, "li r6, 2: the press's speed" },
++		{ 0x03023AE0, 0x7C852378, "mr r5, r4" },
++		{ 0x03023AE4, 0x4BFFFF20, "b 0x3023a04: the fade's set" },
++		{ 0x03023B18, 0x81830008, "lwz r12, 8(r3): the fade out (the press's)" },
++		{ 0x03023B1C, 0x2C0C0001, "cmpwi r12, 1" },
++		{ 0x03023B20, 0x4D820020, "beqlr" },
++		{ 0x03023B24, 0x38C00002, "li r6, 2" },
++		{ 0x03023B28, 0x38A00000, "li r5, 0" },
++		{ 0x03023B2C, 0x38800001, "li r4, 1: the way 1 (out)" },
++		{ 0x03023B30, 0x4BFFFED4, "b 0x3023a04" },
++		{ 0x03023940, 0x999E0000, "stb r12, 0(r30): the fade's done byte cleared" },
++		{ 0x03023948, 0x93FE0008, "stw r31, 8(r30): the fade's way" },
++		{ 0x029ACE30, 0x3C60102F, "lis r3, 0x102f: the sequence's first page" },
++		{ 0x029ACE34, 0x8063704C, "lwz r3, 0x704c(r3)" },
++		{ 0x029ACE38, 0x48676C95, "bl 0x3023acc: the main menu fades in at its start" },
++		{ 0x029AB9B8, 0x7C0802A6, "mflr r0: a page's start" },
++		{ 0x029AB9C8, 0x91830138, "stw r12, 0x138(r3): its result 0" },
++		{ 0x029AB9CC, 0x81830054, "lwz r12, 0x54(r3)" },
++		{ 0x029AB9D0, 0x818C00DC, "lwz r12, 0xdc(r12): its vt +0xDC" },
++		{ 0x029AB9D8, 0x38800001, "li r4, 1: (1: a new controller, the buttons in)" },
++		{ 0x029AB9DC, 0x4E800421, "bctrl" },
++		{ 0x029ABF58, 0x9421FFE0, "stwu r1, -0x20(r1): the page's vt +0xDC" },
++		{ 0x029ABF6C, 0x2C040000, "cmpwi r4, 0" },
++		{ 0x029ABF80, 0x48A4FA69, "bl 0x33fb9e8: the old controller deleted" },
++		{ 0x029ABF88, 0x919E0228, "stw r12, 0x228(r30)" },
++		{ 0x029ABFEC, 0x93FE0228, "stw r31, 0x228(r30): the new controller" },
++		{ 0x029AC070, 0x486EDEC1, "bl 0x3099f30: (0: the buttons out)" },
++		{ 0x029AD090, 0x4BFFE929, "bl 0x29ab9b8: the sequence starts the page it shows" },
++		{ 0x0217ED18, 0x4882CCA1, "bl 0x29ab9b8: a scene restarting its page in place" },
++		{ 0x029ACC60, 0x81830008, "lwz r12, 8(r3): the sequence's pages" },
++		{ 0x029ACC64, 0x548B2036, "slwi r11, r4, 4" },
++		{ 0x029ACC6C, 0x806C000C, "lwz r3, 0xc(r12): the page" },
++		{ 0x029ACC74, 0x7C6C1B78, "mr r12, r3: the sequence's page getter" },
++		{ 0x029ACC7C, 0x2C04FFFF, "cmpwi r4, -1" },
++		{ 0x029ACC84, 0x806C00A8, "lwz r3, 0xa8(r12)" },
++		{ 0x029ACC88, 0x4BFFFFD8, "b 0x29acc60" },
++		{ 0x0218ABE4, 0x488223DD, "bl 0x29acfc0: the Online case's key post (skipped)" },
++		{ 0x0218ABE8, 0x83A1000C, "lwz r29, 0xc(r1): 0x0218AAA0's epilogue (the menu's resume)" },
++		{ 0x0218ABEC, 0x8001001C, "lwz r0, 0x1c(r1)" },
++		{ 0x0218ABF0, 0x83C10010, "lwz r30, 0x10(r1)" },
++		{ 0x0218ABF4, 0x7C0803A6, "mtlr r0" },
++		{ 0x0218ABF8, 0x83E10014, "lwz r31, 0x14(r1)" },
++		{ 0x0218ABFC, 0x38210018, "addi r1, r1, 0x18" },
++		{ 0x0218AC00, 0x4E800020, "blr" },
++		{ 0x029AD094, 0x819F0090, "lwz r12, 0x90(r31): a page change" },
++		{ 0x029AD098, 0x919F008C, "stw r12, 0x8c(r31): the page shown becomes the one going out" },
++		{ 0x029AD0A0, 0x919F0090, "stw r12, 0x90(r31)" },
++		{ 0x029AD330, 0x8083008C, "lwz r4, 0x8c(r3): the page going out, updated" },
++		{ 0x029AD3A0, 0x919F008C, "stw r12, 0x8c(r31): until its controller is gone" },
++	};
++	static bool s_rmUndoOk = false;                   // 0170: s_rmUndoWords as read (else 0164's cancel, the fade left going)
++	static uint32 s_rmUndone = 0;
++	static uint32 RbRmCallGuest(uint32 fn, uint32 a, uint32 b)
++	{
++		if (!PPCInterpreter_getCurrentInstance())
++			return 0;
++		RbPcScope sc("0170's undo of a cancelled Online press (the main menu's fade and page)", a, fn, 0, s_frame);
++		return PPCCoreCallback(fn, a, b);
++	}
++	static uint32 (*s_rmCall)(uint32 fn, uint32 a, uint32 b) = RbRmCallGuest;   // the tests replace it
++	// the screen fade and the page as they are: "the fade out (+8 1, done 0), page 0's controller state 3, decided"
++	static std::string RbRmFadeText(uint32 fade)
++	{
++		if (!fade)
++			return "no screen fade object ([0x102F704C] 0)";
++		const uint32 way = memory_readU32(fade + 8);
++		return fmt::format("the screen fade {} (+8 {}, done {})", way == 1 ? "out (to black)" : way == 0 ? "in" : "of another kind", way,
++			memory_readU8(fade));
++	}
++	static std::string RbRmPageText(uint32 seq, uint32 page)
++	{
++		const uint32 ctrl = page ? memory_readU32(page + 0x228) : 0;
++		return fmt::format("the page shown {} (+0x90; +0x8C {}), {}", (sint32)memory_readU32(seq + 0x90), (sint32)memory_readU32(seq + 0x8C),
++			!page ? std::string("no page object") : !ctrl ? std::string("no button controller") : fmt::format("its button controller's state {}{}",
++				memory_readU32(ctrl + 0x20), memory_readU8(ctrl + 0x48) ? ", decided" : ""));
++	}
++	// the cancel's undo (the game thread, in the held press's 0x0218AAA0 frame: r31 the sequence); the PC set. False: not done (0164's way)
++	static bool RbRmUndo(PPCInterpreter_t* hCPU)
++	{
++		const uint32 seq = hCPU->gpr[31];
++		if (!s_rmUndoOk || !seq)
++		{
++			Log("[net] 0170: the cancel's path: 0164's (0x{:08x}, the screen fade left as it is: the screen may stay black): {}",
++				s_rmCancelTo == RB_RM_CANCEL_SMASH ? RB_RM_BACK_SMASH : RB_RM_BACK_MENU, !seq ? "no sequence in r31" : "this exe's code isn't the one read");
++			return false;
++		}
++		const uint32 fade = memory_readU32(RB_RM_FADE_PTR);
++		const uint32 shown = memory_readU32(seq + 0x90);
++		const uint32 page = shown == 0xFFFFFFFF ? 0 : s_rmCall(RB_RM_PAGE_GET, seq, shown);
++		const bool fadeOut = fade && memory_readU32(fade + 8) == 1;
++		const std::string before = RbRmFadeText(fade) + "; " + RbRmPageText(seq, page);
++		if (s_rmCancelTo == RB_RM_CANCEL_SMASH)
++		{
++			bool out = false;
++			if (page && fadeOut)
++			{
++				const uint32 vt = memory_readU32(page + 0x54);
++				const uint32 fn = vt ? memory_readU32(vt + 0xDC) : 0;
++				if (fn)
++				{
++					s_rmCall(fn, page, 0);            // the buttons out (a page-change button's own, 0x029ABE98)
++					out = true;
++				}
++			}
++			if (fade)
++				s_rmCall(RB_RM_FADE_IN, fade, 0);
++			hCPU->instructionPointer = RB_RM_BACK_SMASH;
++			s_rmUndone++;
++			Log("[net] 0170: the cancel's path: smash: {}; {}; then the Smash button's own page change (0x0218ABB0, page 1) (before: {}; after: {})",
++				out ? "page 0's buttons sent out (its vt +0xDC(0), as the Smash button's own 0x029ABE98)" : fadeOut ? "the buttons NOT sent out (no page "
++				"object)" : "the buttons already going out (the press didn't fade)", fade ? fadeOut ? "the press's fade to black undone (0x03023ACC)" :
++				"the fade not out (0x03023ACC: nothing to undo)" : "no fade to undo", before, RbRmFadeText(fade) + "; " + RbRmPageText(seq, page));
++			return true;
++		}
++		if (!page)
++		{
++			if (fade)
++				s_rmCall(RB_RM_FADE_IN, fade, 0);
++			Log("[net] 0170: the cancel's path: menu without a page object: the fade undone, 0164's page change (0x0218ba8c) ({})", before);
++			return false;
++		}
++		s_rmCall(RB_RM_PAGE_START, page, 0);          // the page restarted in place: a new controller (the kept decision gone), the buttons in
++		if (fade)
++			s_rmCall(RB_RM_FADE_IN, fade, 0);
++		hCPU->instructionPointer = RB_RM_RESUME_MENU;
++		s_rmUndone++;
++		Log("[net] 0170: the cancel's path: menu: page {} restarted in place (0x029AB9B8: a new button controller, the buttons in); {}; resumed at "
++			"0x0218abe8 (0x0218AAA0's epilogue: no key, no page change) (before: {}; after: {})", (sint32)shown, fade ? fadeOut ? "the press's fade "
++			"to black undone (0x03023ACC, the main menu's own fade in)" : "the fade not out (0x03023ACC: nothing to undo; the press didn't fade)" :
++			"no fade to undo", before, RbRmFadeText(fade) + "; " + RbRmPageText(seq, page));
++		return true;
++	}
++
+ 	// 0x0218ABDC with the room at the Online press: true goes on to the select (connected; the back-out's code not as read), false backs out
+ 	// (the PC set: the main menu again, nothing posted). The game thread waits here, as at the match link's holds
+ 	static bool RbRoomPress(PPCInterpreter_t* hCPU)
+@@ -27047,6 +27224,8 @@ namespace Smash4Probe
+ 		RbF2Notify(!room ? "Online: pick Host or Join in the netplay room window (the game waits here; Cancel goes back)" : room->IsHost() ?
+ 			"Online: send the invite code from the netplay room window (the game waits here until they're in; Cancel goes back)" :
+ 			"Online: paste the host's invite code into the netplay room window (the game waits here; Cancel goes back)", 10000);
++		if (s_rmUndoOk)                               // 0170: what the press did to the screen (the fade out: the cancel undoes it)
++			Log("[net] 0170: at the Online press {}: {}", s_rmPresses, RbRmFadeText(memory_readU32(RB_RM_FADE_PTR)));
+ 		const sint64 t0 = NowNs();
+ 		sint64 lastLog = t0;
+ 		bool cancelled = false, stopped = false;
+@@ -27103,11 +27282,17 @@ namespace Smash4Probe
+ 			RbF2Notify("Online cancelled: no connection (back out of the select to the main menu)", 8000);
+ 			return true;
+ 		}
+-		hCPU->instructionPointer = s_rmCancelTo == RB_RM_CANCEL_SMASH ? RB_RM_BACK_SMASH : RB_RM_BACK_MENU;
++		// 0170: the press undone (the fade back in, the page restarted / its buttons out) unless Cemu is stopping (no game calls then)
++		if (stopped)
++			Log("[net] 0170: the cancel's path: Cemu stopping: 0164's (0x{:08x}), no game calls", s_rmCancelTo == RB_RM_CANCEL_SMASH ? RB_RM_BACK_SMASH :
++				RB_RM_BACK_MENU);
++		if (stopped || !RbRmUndo(hCPU))
++			hCPU->instructionPointer = s_rmCancelTo == RB_RM_CANCEL_SMASH ? RB_RM_BACK_SMASH : RB_RM_BACK_MENU;
+ 		Log("[net] 0164: the Online press cancelled after {:.1f} s (the room window: the room closed){}: {} (0x{:08x}, 0x0218AAA0's own code: "
+-			"0x029ACEA4 with page {}); no key posted, not the Online path", secs, stopped ? " (Cemu stopping)" : "", s_rmCancelTo == RB_RM_CANCEL_SMASH ?
++			"{}); no key posted, not the Online path", secs, stopped ? " (Cemu stopping)" : "", s_rmCancelTo == RB_RM_CANCEL_SMASH ?
+ 			"to the Smash page (CEMU_SMASH4_NET_ROOM_CANCEL=smash; B from there is the main menu)" : "back to the main menu", hCPU->instructionPointer,
+-			s_rmCancelTo == RB_RM_CANCEL_SMASH ? 1 : 0);
++			hCPU->instructionPointer == RB_RM_RESUME_MENU ? "its epilogue, page 0 restarted in place (0170)" : s_rmCancelTo == RB_RM_CANCEL_SMASH ?
++			"0x029ACEA4 with page 1" : "0x029ACEA4 with page 0");
+ 		if (!stopped)
+ 			RbF2Notify("Online cancelled: the netplay room is closed", 5000);
+ 		return false;
+@@ -27115,13 +27300,15 @@ namespace Smash4Probe
+ 	// at the install (after 0157's): the back-out's words
+ 	static void RbRoomInstall()
+ 	{
+-		s_rmBackOk = false;
++		s_rmBackOk = s_rmUndoOk = false;
+ 		s_rmHeld = false;
+-		s_rmPresses = s_rmReused = s_rmCancels = s_rmRelinks = 0;
++		s_rmPresses = s_rmReused = s_rmCancels = s_rmRelinks = s_rmUndone = 0;
+ 		if (s_rmWhen != RB_RM_ONLINE || !RbIroh() || !Smash4Net::IsPeer(s_netCfg.kind))
+ 			return;
+ 		std::string bad;
+ 		s_rmBackOk = RbNgWordsOk(s_rmWords, std::size(s_rmWords), bad);
++		std::string badUndo;                          // 0170
++		s_rmUndoOk = s_rmBackOk && RbNgWordsOk(s_rmUndoWords, std::size(s_rmUndoWords), badUndo);
+ 		if (!s_olOn)
+ 		{
+ 			// no Online redirect (another exe): no press to open the room at. A fixed role opens it now (0162's way: F2's Smash button
+@@ -27143,6 +27330,11 @@ namespace Smash4Probe
+ 			"this side hosts (CEMU_SMASH4_NET=host)", !s_rmBackOk ? "goes on to the select (no back-out: this exe's code isn't the one read)" :
+ 			s_rmCancelTo == RB_RM_CANCEL_SMASH ? "goes to the Smash page (0x0218ABB0, CEMU_SMASH4_NET_ROOM_CANCEL=smash)" : "goes back to the main "
+ 			"menu (0x0218BA8C)", std::size(s_rmWords), s_rmBackOk ? " the same" : ": " + bad);
++		if (s_rmBackOk)
++			Log("[net] 0170: a cancelled Online press {} ({} code words{})", s_rmUndoOk ? s_rmCancelTo == RB_RM_CANCEL_SMASH ? "undoes the press: "
++				"page 0's buttons sent out, the press's fade to black undone (0x03023ACC), then the Smash page" : "undoes the press: the press's fade "
++				"to black undone (0x03023ACC) and page 0 restarted in place (0x029AB9B8), no page change" : "is 0164's (the fade left going: the "
++				"screen may stay black)", std::size(s_rmUndoWords), s_rmUndoOk ? " the same" : ": " + badUndo);
+ 	}
+ 
+ 	// ---- 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE=1 / 2; docs/with-friends-piggyback.md 8 and 10) ----
