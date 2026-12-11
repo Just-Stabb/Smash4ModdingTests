@@ -1,0 +1,2712 @@
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 4c1f08b..3155ef1 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -17,7 +17,9 @@
+ #include <deque>
+ #include <fstream>
+ #include <mutex>
++#include <map>
+ #include <random>
++#include <set>
+ #include <thread>
+ 
+ // 0125: the link's UDP socket
+@@ -803,9 +805,18 @@ namespace Smash4Net
+ 			}
+ 			else if (k == "role")
+ 			{
+-				if (va == vb)
++				// 0173: in a room of 3 - 4 players two guests both join (their slots differ: "slot" below)
++				const bool slots = a.count("slot") && b.count("slot") && a.at("slot") != b.at("slot");
++				if (va == vb && !(slots && va == "join"))
+ 					why = "both sides are " + va + " (one hosts, the other joins)";
+ 			}
++			else if (k == "slot")
++			{
++				// 0173: each PC's player in a room of 3 - 4 (0 the host): two PCs can't be the same player
++				if (va == vb)
++					plain = "both PCs are player " + (va.size() == 1 && va[0] >= '0' && va[0] <= '9' ? std::to_string(va[0] - '0' + 1) : va) +
++						" of the room (each PC needs its own slot: join the room again)";
++			}
+ 			else if (k == "pad")
+ 			{
+ 				if (!remap && va == vb && va != "none")
+@@ -1060,6 +1071,7 @@ namespace Smash4Net
+ 		bool learn = false, learned = false;          // 0147: CEMU_SMASH4_NET_PEER=any: the peer is the first hello's sender
+ 		uint16_t localPort = 0;
+ 		std::shared_ptr<Mux> mux;                     // 0162: the iroh connection's battle channel instead of the socket
++		uint8_t peerId = 1;                           // 0173: the peer's 1-byte GekkoNet address over a mux (its slot + 1 in a mesh)
+ 		bool Up() const { return sock != BAD_SOCK || mux; }
+ 		bool wsa = false;
+ 		LinkStats st;
+@@ -1336,7 +1348,7 @@ namespace Smash4Net
+ 				queue.erase(queue.begin());
+ 				st.queuedDropped++;
+ 			}
+-			queue.push_back({ mux ? std::string(1, '\x01') : peerText, std::vector<uint8_t>(buf, buf + got) });
++			queue.push_back({ mux ? std::string(1, (char)peerId) : peerText, std::vector<uint8_t>(buf, buf + got) });
+ 		}
+ 
+ 		void Drain()
+@@ -1495,7 +1507,7 @@ namespace Smash4Net
+ 		return true;
+ 	}
+ 
+-	bool Link::Open(std::shared_ptr<Mux> mux, const SimLink& sim, uint32_t simSeed, std::string& error)
++	bool Link::Open(std::shared_ptr<Mux> mux, const SimLink& sim, uint32_t simSeed, std::string& error, uint8_t peerId, const std::string& name)
+ 	{
+ 		Close();
+ 		if (!mux)
+@@ -1506,7 +1518,8 @@ namespace Smash4Net
+ 		m->learn = m->learned = false;
+ 		m->localPort = 0;
+ 		m->peer = sockaddr_in{};
+-		m->peerText = "the other player (iroh)";
++		m->peerText = name.empty() ? "the other player (iroh)" : name;
++		m->peerId = peerId ? peerId : 1;
+ 		m->mux = mux;
+ 		mux->Attach(Mux::CH_BATTLE, true);            // (empty: nothing of an earlier session's, as a new socket)
+ 		m->sim = sim;
+@@ -1539,7 +1552,7 @@ namespace Smash4Net
+ 
+ 	bool Link::IsOpen() const { return m->Up(); }
+ 	const std::string& Link::PeerAddr() const { return m->peerText; }
+-	std::string Link::GekkoAddr() const { return m->mux ? std::string(1, '\x01') : m->peerText; }
++	std::string Link::GekkoAddr() const { return m->mux ? std::string(1, (char)m->peerId) : m->peerText; }
+ 
+ 	std::string Link::TransportText() const
+ 	{
+@@ -1722,36 +1735,75 @@ namespace Smash4Net
+ 
+ 	// 0125: GekkoNet's adapter calls have no context either: the link of the session being updated, set around each call
+ 	static thread_local Link* t_link = nullptr;
++	// 0173: a mesh's links by slot (the own slot nullptr): GekkoNet's address of a remote is its 1-byte slot + 1
++	static thread_local const std::vector<Link*>* t_links = nullptr;
+ 	struct LinkScope
+ 	{
+ 		Link* prev;
+-		explicit LinkScope(Link* l) : prev(t_link) { t_link = l; }
+-		~LinkScope() { t_link = prev; }
++		const std::vector<Link*>* prevLinks;
++		explicit LinkScope(Link* l, const std::vector<Link*>* links = nullptr) : prev(t_link), prevLinks(t_links) { t_link = l; t_links = links; }
++		~LinkScope() { t_link = prev; t_links = prevLinks; }
+ 	};
+ 
+ 	static void AdapterSend(GekkoNetAddress* addr, const char* data, int length)
+ 	{
++		if (length <= 0)
++			return;
++		if (t_links)
++		{
++			// 0173: the remote the address names (slot + 1)
++			if (!addr || addr->size != 1 || !addr->data)
++				return;
++			const int slot = (int)*(const uint8_t*)addr->data - 1;
++			if (slot >= 0 && slot < (int)t_links->size() && (*t_links)[slot])
++				(*t_links)[slot]->Send((const uint8_t*)data, (size_t)length);
++			return;
++		}
+ 		(void)addr;                                 // one remote: the link's peer
+-		if (t_link && length > 0)
++		if (t_link)
+ 			t_link->Send((const uint8_t*)data, (size_t)length);
+ 	}
+ 
++	static void AdapterTake(std::vector<GekkoNetResult*>& results, Link* link)
++	{
++		for (Link::Packet& p : link->Receive())
++		{
++			auto* r = (GekkoNetResult*)malloc(sizeof(GekkoNetResult));
++			r->addr.size = (unsigned)p.from.size();
++			r->addr.data = malloc(std::max<size_t>(p.from.size(), 1));
++			memcpy(r->addr.data, p.from.data(), p.from.size());
++			r->data_len = (unsigned)p.data.size();
++			r->data = malloc(std::max<size_t>(p.data.size(), 1));
++			memcpy(r->data, p.data.data(), p.data.size());
++			results.push_back(r);
++		}
++	}
++
++	// 0173: a mesh's leave: GekkoNet polled to send its disconnect messages, nothing received (a peer's handshake would connect a remote
++	// again in the session that left, which then claims the others gone to the players still playing)
++	static thread_local bool t_sendOnly = false;
++
+ 	static GekkoNetResult** AdapterReceive(int* length)
+ 	{
+ 		static thread_local std::vector<GekkoNetResult*> results;
+ 		results.clear();
+-		if (t_link)
+-			for (Link::Packet& p : t_link->Receive())
+-			{
+-				auto* r = (GekkoNetResult*)malloc(sizeof(GekkoNetResult));
+-				r->addr.size = (unsigned)p.from.size();
+-				r->addr.data = malloc(std::max<size_t>(p.from.size(), 1));
+-				memcpy(r->addr.data, p.from.data(), p.from.size());
+-				r->data_len = (unsigned)p.data.size();
+-				r->data = malloc(std::max<size_t>(p.data.size(), 1));
+-				memcpy(r->data, p.data.data(), p.data.size());
+-				results.push_back(r);
+-			}
++		if (t_sendOnly)
++		{
++			if (t_links)
++				for (Link* l : *t_links)
++					if (l)
++						(void)l->Receive();
++			*length = 0;
++			return results.data();
++		}
++		if (t_links)
++		{
++			for (Link* l : *t_links)
++				if (l)
++					AdapterTake(results, l);
++		}
++		else if (t_link)
++			AdapterTake(results, t_link);
+ 		*length = (int)results.size();
+ 		return results.data();
+ 	}
+@@ -1765,16 +1817,19 @@ namespace Smash4Net
+ 	public:
+ 		~GekkoSource() override
+ 		{
+-			LinkScope ls(m_link);
++			LinkScope ls(m_link, Links());
+ 			if (m_s)
+ 				gekko_destroy(&m_s);
+ 		}
+ 
+-		bool Init(const Config& cfg, std::string& error, Link* link, const std::string& userData, std::string* replayUserData)
++		bool Init(const Config& cfg, std::string& error, Link* link, const std::string& userData, std::string* replayUserData,
++			const std::vector<Link*>* meshLinks)
+ 		{
+ 			m_cfg = cfg;
+ 			m_link = link;
+-			LinkScope ls(m_link);
++			if (meshLinks && IsMesh(cfg))
++				m_links = *meshLinks;
++			LinkScope ls(m_link, Links());
+ 			if (cfg.kind == Kind::Replay)
+ 			{
+ 				if (!gekko_create(&m_s, GekkoReplaySession) || !m_s)
+@@ -1799,7 +1854,21 @@ namespace Smash4Net
+ 				error = "no GekkoNet session for this kind";
+ 				return false;
+ 			}
+-			if (peer && !link)
++			const bool mesh = peer && IsMesh(cfg);
++			if (mesh)
++			{
++				// 0173: every remote slot's link, this side's own slot in range
++				const int n = (int)cfg.peerMuxes.size();
++				bool ok = n >= 2 && n <= (int)MAX_PLAYERS && cfg.localSlot >= 0 && cfg.localSlot < n && (int)m_links.size() == n;
++				for (int i = 0; ok && i < n; i++)
++					ok = (i == cfg.localSlot) == (m_links[i] == nullptr);
++				if (!ok)
++				{
++					error = "a game session of 3 - 4 players needs a link to every other player";
++					return false;
++				}
++			}
++			else if (peer && !link)
+ 			{
+ 				error = "a game session needs the link";
+ 				return false;
+@@ -1810,7 +1879,7 @@ namespace Smash4Net
+ 				return false;
+ 			}
+ 			GekkoConfig gc{};
+-			gc.num_players = (unsigned char)(peer ? 2 : cfg.players);
++			gc.num_players = (unsigned char)(mesh ? cfg.peerMuxes.size() : peer ? 2 : cfg.players);
+ 			gc.max_spectators = 0;
+ 			gc.max_input_prediction_window = (unsigned char)cfg.window;
+ 			gc.input_size = cfg.inputSize;
+@@ -1834,6 +1903,36 @@ namespace Smash4Net
+ 				return true;
+ 			}
+ 			gekko_net_adapter_set(m_s, &s_adapter);
++			if (mesh)
++			{
++				// 0173: the actors in slot order on every PC (GekkoNet's handle = the slot): this side's local, each other one remote at its
++				// 1-byte address (slot + 1, what its link's datagrams come from)
++				for (int i = 0; i < (int)m_links.size(); i++)
++				{
++					int h;
++					if (i == cfg.localSlot)
++						h = gekko_add_actor(m_s, GekkoLocalPlayer, nullptr);
++					else
++					{
++						std::string a = m_links[i]->GekkoAddr();
++						GekkoNetAddress ad{ (void*)a.data(), (unsigned)a.size() };
++						h = gekko_add_actor(m_s, GekkoRemotePlayer, &ad);
++					}
++					if (h != i)
++					{
++						error = "gekko_add_actor failed";
++						return false;
++					}
++				}
++				m_local = cfg.localSlot;
++				m_remote = cfg.localSlot == 0 ? 1 : 0;
++				gekko_set_local_delay(m_s, m_local, (unsigned char)GekkoDelay(cfg.delay, cfg.late));
++				gekko_set_disconnect_timeout(m_s, cfg.stallTimeoutMs);
++				m_recording = gekko_start_recording(m_s, false, false) && gekko_record_checksums(m_s, 1);
++				if (m_recording && !userData.empty())
++					gekko_set_replay_user_data(m_s, userData.data(), (unsigned)userData.size());
++				return true;
++			}
+ 			// handles in the order added: the host's player is handle 0 (port 1), the guest's handle 1 (port 2)
+ 			std::string addrText = link->GekkoAddr();   // 0162: the fixed 1-byte peer id over iroh
+ 			GekkoNetAddress addr{ (void*)addrText.data(), (unsigned)addrText.size() };
+@@ -1870,7 +1969,7 @@ namespace Smash4Net
+ 
+ 		std::vector<Event> Update() override
+ 		{
+-			LinkScope ls(m_link);
++			LinkScope ls(m_link, Links());
+ 			int n = 0;
+ 			GekkoGameEvent** ev = gekko_update_session(m_s, &n);
+ 			m_eventsRead = 0;                          // 0143: the update reset GekkoNet's session events
+@@ -1928,12 +2027,14 @@ namespace Smash4Net
+ 					e.frame = ev[i]->data.desynced.frame;
+ 					e.local = ev[i]->data.desynced.local_checksum;
+ 					e.remote = ev[i]->data.desynced.remote_checksum;
++					e.peer = ev[i]->data.desynced.remote_handle;     // 0173
+ 					break;
+ 				case GekkoSessionStarted:
+ 					e.type = SessionEvent::Started;
+ 					break;
+ 				case GekkoPlayerDisconnected:
+ 					e.type = SessionEvent::Disconnected;
++					e.peer = ev[i]->data.disconnected.handle;        // 0173
+ 					break;
+ 				case GekkoReplayDesync:
+ 					e.type = SessionEvent::ReplayDesync;
+@@ -1956,7 +2057,7 @@ namespace Smash4Net
+ 		{
+ 			if (m_cfg.kind == Kind::Replay)
+ 				return;
+-			LinkScope ls(m_link);
++			LinkScope ls(m_link, Links());
+ 			gekko_network_poll(m_s);
+ 		}
+ 
+@@ -1978,6 +2079,26 @@ namespace Smash4Net
+ 		{
+ 			if (!IsPeer(m_cfg.kind))
+ 				return false;
++			if (!m_links.empty())
++			{
++				// 0173: the slowest remote's (the delay has to cover it)
++				bool any = false;
++				avg = jitter = 0.f;
++				for (int i = 0; i < (int)m_links.size(); i++)
++				{
++					if (!m_links[i] || (m_gone & (1u << i)))
++						continue;
++					GekkoNetworkStats ns{};
++					gekko_network_stats(m_s, i, &ns);
++					if (ns.avg_ping > 0.f)
++					{
++						any = true;
++						avg = std::max(avg, ns.avg_ping);
++						jitter = std::max(jitter, ns.jitter);
++					}
++				}
++				return any;
++			}
+ 			GekkoNetworkStats ns{};
+ 			gekko_network_stats(m_s, m_remote, &ns);
+ 			avg = ns.avg_ping;
+@@ -1989,6 +2110,20 @@ namespace Smash4Net
+ 		{
+ 			if (!IsPeer(m_cfg.kind))
+ 				return 0.f;
++			if (!m_links.empty())
++			{
++				float worst = 0.f;
++				for (int i = 0; i < (int)m_links.size(); i++)
++				{
++					if (!m_links[i] || (m_gone & (1u << i)))
++						continue;
++					GekkoNetworkStats ns{};
++					gekko_network_stats(m_s, i, &ns);
++					if (ns.avg_ping > 0.f)
++						worst = std::max(worst, (float)ns.last_ping);
++				}
++				return worst;
++			}
+ 			GekkoNetworkStats ns{};
+ 			gekko_network_stats(m_s, m_remote, &ns);
+ 			return ns.avg_ping > 0.f ? (float)ns.last_ping : 0.f;
+@@ -2011,8 +2146,17 @@ namespace Smash4Net
+ 			if (!IsPeer(m_cfg.kind) || m_left)
+ 				return;
+ 			m_left = true;
+-			LinkScope ls(m_link);
++			LinkScope ls(m_link, Links());
+ 			gekko_disconnect_actor(m_s, m_local);
++			// 0173: a mesh's others told now (GekkoNet's disconnect messages go out at its polls, nothing taken in): they play on without
++			// waiting for the timeout
++			t_sendOnly = true;
++			for (int i = 0; i < 8 && !m_links.empty(); i++)
++			{
++				gekko_network_poll(m_s);
++				std::this_thread::sleep_for(std::chrono::milliseconds(3));
++			}
++			t_sendOnly = false;
+ 		}
+ 
+ 		std::string StatsText() override
+@@ -2022,6 +2166,25 @@ namespace Smash4Net
+ 			if (!IsPeer(m_cfg.kind))
+ 				return Fmt("GekkoNet's rollback stats: %u rollbacks (%.2f frames avg, %u max), %u stalls%s", rs.total_count, rs.avg_frames, rs.max_frames,
+ 					rs.total_stalls, m_cfg.kind == Kind::Stress ? " (a game session's counters: a stress session leaves them 0)" : "");
++			if (!m_links.empty())
++			{
++				// 0173: one part per remote player
++				std::string s = Fmt("GekkoNet (%u players, this side player %d): frames ahead %.2f; rollbacks %u (%.2f frames avg, %u max, %u the last), "
++					"stalled updates %u", (unsigned)m_links.size(), m_local + 1, gekko_frames_ahead(m_s), rs.total_count, rs.avg_frames, rs.max_frames,
++					rs.last_frames, rs.total_stalls);
++				for (int i = 0; i < (int)m_links.size(); i++)
++				{
++					if (!m_links[i])
++						continue;
++					GekkoNetworkStats ns{};
++					gekko_network_stats(m_s, i, &ns);
++					const LinkStats& l = m_links[i]->Stats();
++					s += Fmt("; player %d%s: ping %u ms (%.1f avg), jitter %.1f ms, %.2f kB/s out, %.2f in, link %llu out, %llu in, %llu dropped by the "
++						"simulated link", i + 1, (m_gone & (1u << i)) ? " (left)" : "", (unsigned)ns.last_ping, ns.avg_ping, ns.jitter, ns.kb_sent,
++						ns.kb_received, (unsigned long long)l.sent, (unsigned long long)l.received, (unsigned long long)l.simDropped);
++				}
++				return s;
++			}
+ 			GekkoNetworkStats ns{};
+ 			gekko_network_stats(m_s, m_remote, &ns);
+ 			std::string s = Fmt("GekkoNet: frames ahead %.2f; ping %u ms (%.1f avg), jitter %.1f ms; %.2f kB/s out, %.2f in; rollbacks %u (%.2f frames avg, "
+@@ -2036,10 +2199,16 @@ namespace Smash4Net
+ 			return s;
+ 		}
+ 
++		// 0173: a remote that left (its link's stats, the pings leave it out)
++		void MarkGone(int slot) override { if (slot >= 0 && slot < 32) m_gone |= 1u << slot; }
++
+ 	private:
++		const std::vector<Link*>* Links() const { return m_links.empty() ? nullptr : &m_links; }
+ 		Config m_cfg;
+ 		GekkoSession* m_s = nullptr;
+ 		Link* m_link = nullptr;
++		std::vector<Link*> m_links;                     // 0173: a mesh's links by slot (the own nullptr)
++		uint32_t m_gone = 0;
+ 		std::vector<int> m_handles;
+ 		int m_local = 0, m_remote = 1;
+ 		bool m_recording = false, m_left = false;
+@@ -2391,7 +2560,8 @@ namespace Smash4Net
+ 		uint32_t m_maxRolling = 0;
+ 	};
+ 
+-	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error, Link* link, const std::string& userData, std::string* replayUserData)
++	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error, Link* link, const std::string& userData, std::string* replayUserData,
++		const std::vector<Link*>* meshLinks)
+ 	{
+ 		if (cfg.kind == Kind::Replay && (cfg.replayPredict & 3))
+ 		{
+@@ -2401,7 +2571,7 @@ namespace Smash4Net
+ 			return r;
+ 		}
+ 		auto s = std::make_unique<GekkoSource>();
+-		if (!s->Init(cfg, error, link, userData, replayUserData))
++		if (!s->Init(cfg, error, link, userData, replayUserData, meshLinks))
+ 			return nullptr;
+ 		return s;
+ 	}
+@@ -2413,6 +2583,15 @@ namespace Smash4Net
+ 		return "[port1]\n" + port1 + "\n[port2]\n" + port2 + "\n[descriptor]\n" + desc + "\n";
+ 	}
+ 
++	// 0173: every player's hello ("[port1]" .. "[portN]")
++	static std::string UserDataAll(const std::vector<std::string>& hellos, const std::string& desc)
++	{
++		std::string s;
++		for (size_t i = 0; i < hellos.size(); i++)
++			s += Fmt("[port%zu]\n", i + 1) + hellos[i] + "\n";
++		return s + "[descriptor]\n" + desc + "\n";
++	}
++
+ 	static std::string Section(const std::string& ud, const std::string& name)
+ 	{
+ 		const std::string head = "[" + name + "]\n";
+@@ -2445,12 +2624,51 @@ namespace Smash4Net
+ 		m_started = !IsGame(cfg.kind);              // a stress session runs at once
+ 		m_hello[0].clear();
+ 		m_hello[1].clear();
++		m_hellos.clear();                               // 0173
++		m_leftMask = 0;
++		m_links.clear();
++		m_linkPtrs.clear();
+ 		m_recorded.clear();
+ 		m_letThrough.clear();
+ 		m_aheadFrames = 0;
+ 		m_window = cfg.window;
+ 		s_logGame = game;
+ 		gekko_set_log_callback(GekkoLogToGame);
++		if (IsMesh(cfg) && !source)
++		{
++			// 0173: 3 - 4 players: a link to every other player's PC (its mux), GekkoNet's session once every link agrees
++			const int n = (int)cfg.peerMuxes.size();
++			if (n < 2 || n > (int)MAX_PLAYERS || cfg.localSlot < 0 || cfg.localSlot >= n || (cfg.kind == Kind::Host) != (cfg.localSlot == 0))
++			{
++				game->Log(Fmt("[net] 0173: the links aren't open: %d players with this side in slot %d (%s) isn't a room (2 - %u players, the host "
++					"in slot 0)", n, cfg.localSlot, KindName(cfg.kind), MAX_PLAYERS));
++				return false;
++			}
++			m_links.resize((size_t)n);
++			m_linkPtrs.assign((size_t)n, nullptr);
++			for (int i = 0; i < n; i++)
++			{
++				if (i == cfg.localSlot)
++					continue;
++				std::string err;
++				auto l = std::make_unique<Link>();
++				if (!cfg.peerMuxes[i] || !l->Open(cfg.peerMuxes[i], cfg.sim, cfg.simSeed + (uint32_t)i * 7919u, err, (uint8_t)(i + 1),
++					Fmt("player %d (iroh)", i + 1)))
++				{
++					game->Log(Fmt("[net] 0173: the link to player %d isn't open: ", i + 1) + (cfg.peerMuxes[i] ? err : std::string("no connection")));
++					m_links.clear();
++					m_linkPtrs.clear();
++					return false;
++				}
++				l->SetTexts(cfg.hello, cfg.descriptor);
++				l->SetParts(cfg.parts);
++				m_linkPtrs[i] = l.get();
++				m_links[i] = std::move(l);
++			}
++			m_agreeing = true;
++			m_active = true;
++			return true;
++		}
+ 		if (IsPeer(cfg.kind) && !source)
+ 		{
+ 			// stage 2: the link first; GekkoNet's session once both sides agree (AtBoundary)
+@@ -2625,6 +2843,110 @@ namespace Smash4Net
+ 		return Result::Live;
+ 	}
+ 
++	Link* Session::FirstLink() const
++	{
++		if (m_link)
++			return m_link.get();
++		for (const auto& l : m_links)
++			if (l)
++				return l.get();
++		return nullptr;
++	}
++
++	// 0173: every other player's link agreed (the same checks as two players', each refusal naming the player)
++	Session::Result Session::AgreeMesh()
++	{
++		const auto t0 = std::chrono::steady_clock::now();
++		auto lastLog = t0, lastWait = t0;
++		const int n = (int)m_links.size();
++		while (true)
++		{
++			bool all = true;
++			for (int i = 0; i < n; i++)
++			{
++				Link* l = m_links[i].get();
++				if (!l)
++					continue;
++				l->Pump();
++				if (!l->Refused().empty() || !l->PeerRefused().empty())
++				{
++					std::string why = !l->Refused().empty() ? Fmt("this side refused player %d's: ", i + 1) + l->Refused() :
++						Fmt("player %d refused this one's: ", i + 1) + l->PeerRefused();
++					std::string detail;
++					if (why.find("the game's files as Cemu loads them differ") != std::string::npos && !m_cfg.parts.empty())
++					{
++						const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
++						while ((detail = l->PartsDetail()).empty() && std::chrono::steady_clock::now() < until)
++						{
++							std::this_thread::sleep_for(std::chrono::milliseconds(5));
++							l->Pump();
++						}
++					}
++					End(why + (detail.empty() ? std::string() : "; the folders that differ: " + detail));
++					return Result::Ended;
++				}
++				if (!l->Agreed())
++					all = false;
++			}
++			if (all)
++				break;
++			const auto now = std::chrono::steady_clock::now();
++			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
++			auto waiting = [&]() {
++				std::string w;
++				for (int i = 0; i < n; i++)
++					if (m_links[i] && !m_links[i]->Agreed())
++						w += (w.empty() ? "" : "; ") + Fmt("player %d: ", i + 1) + m_links[i]->Progress();
++				return w;
++			};
++			if (ms >= (long long)m_cfg.barrierTimeoutMs)
++			{
++				End(Fmt("no agreement with every other player in %u s: ", m_cfg.barrierTimeoutMs / 1000) + waiting());
++				return Result::Ended;
++			}
++			if (now - lastLog >= std::chrono::seconds(5))
++			{
++				lastLog = now;
++				m_game->Log(Fmt("[net] 0173: waiting for the other players, %lld s: ", (long long)(ms / 1000)) + waiting());
++			}
++			if (now - lastWait >= std::chrono::milliseconds(250))
++			{
++				lastWait = now;
++				m_game->Waiting((uint32_t)ms);
++			}
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		}
++		m_st.agreeMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++		m_hellos.assign((size_t)n, std::string());
++		for (int i = 0; i < n; i++)
++			m_hellos[i] = i == m_cfg.localSlot ? m_cfg.hello : m_links[i]->PeerHello();
++		m_hello[0] = m_hellos[0];
++		m_hello[1] = m_hellos[1];
++		std::string err;
++		m_src = MakeGekkoSource(m_cfg, err, nullptr, UserDataAll(m_hellos, m_cfg.descriptor), nullptr, &m_linkPtrs);
++		if (!m_src)
++		{
++			End("GekkoNet's game session isn't made: " + err);
++			return Result::Ended;
++		}
++		if (m_window != m_cfg.window)
++			m_src->SetWindow(m_window);               // (0128, as two players')
++		m_agreeing = false;
++		InitLate();
++		m_game->Log(Fmt("[net] 0173: agreed with every other player in %llu ms: GekkoNet's game session of %d players, this side player %d, input delay %u, "
++			"window %u (%u in force from GekkoNet's first frame%s); the simulated link %s; leaving mid-match: %s", (unsigned long long)m_st.agreeMs, n,
++			m_cfg.localSlot + 1, m_cfg.delay, m_cfg.window, m_window, m_window != m_cfg.window ? ", asked for before the agreement" : "",
++			m_cfg.sim.Text().c_str(), m_cfg.leave == LeaveMode::Play ? "the others play on" : "the match ends"));
++		m_game->Log(Fmt("[net] 0143: the late input %s: press-to-use %u, GekkoNet's local delay %u", LateName(m_cfg.late), m_cfg.delay, GekkoLocalDelay()));
++		for (int i = 0; i < n; i++)
++			if (m_links[i] && !m_links[i]->TransportText().empty())
++				m_game->Log(Fmt("[net] 0173: the link to player %d: ", i + 1) + m_links[i]->TransportText());
++		m_game->Agreed(m_hellos[0], m_hellos[1]);
++		m_game->AgreedAll(m_hellos);
++		m_holdPending = m_cfg.holdMs > 0;
++		return Result::Live;
++	}
++
+ 	// 0145: the median of `v` (0 when empty) and the stability test: the last 8's median within 10 % (8 ms at least) of all of them
+ 	static float HoldMedian(std::vector<float> v)
+ 	{
+@@ -2863,105 +3185,349 @@ namespace Smash4Net
+ 		return Result::Live;
+ 	}
+ 
+-	bool Session::AnswerHeld(const Event& e)
+-	{
+-		Token t;
+-		uint32_t cs = 0;
+-		if (!m_game->HeldSave(e.frame, t, cs))
+-			return false;
+-		t.Write(e.state);
+-		*e.stateLen = TOKEN_SIZE;
+-		*e.checksum = cs;
+-		return true;
+-	}
+-
+-	// 0125: frame-advantage pacing (GekkoNet's examples): the side ahead stretches its frame by 1.6 %; 60 frames in a row a frame
+-	// and a half ahead or more (a frame limiter's vsync may swallow the stretch): one frame held whole
+-	void Session::Pace()
++	// 0173: the hold of 3 - 4 players (0145's, the host planning for all): every PC pings every other; a guest's ready ('R', to the host)
++	// carries its slowest link's median; the host takes the slowest of all, decides the delay, plans the start and sends it ('S') to every
++	// guest, who start on it as with two players (the delay the host's: every PC the same); the host starts when every guest answered
++	// ('s') for the plan, or one of them already started
++	Session::Result Session::HoldMesh()
+ 	{
+-		if (!IsPeer(m_cfg.kind) || !m_cfg.pace || !m_started)
+-			return;
+-		const float ahead = m_src->FramesAhead();
+-		m_st.aheadMax = std::max(m_st.aheadMax, ahead);
+-		m_aheadFrames = ahead >= 1.5f ? m_aheadFrames + 1 : 0;
+-		double us = 0;
+-		if (m_aheadFrames >= 60)
+-		{
+-			us = m_cfg.frameMs * 1000.0;
+-			m_aheadFrames = 0;
+-			m_st.paceHolds++;
+-		}
+-		else if (ahead > 0.5f)
+-		{
+-			us = m_cfg.frameMs * 1000.0 * 0.016;
+-			m_st.paced++;
+-		}
+-		if (us <= 0)
+-			return;
+-		m_st.paceUs += (uint64_t)us;
+-		const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds((int64_t)us);
++		using Clock = std::chrono::steady_clock;
++		const auto t0 = Clock::now();
++		auto lastWait = t0, lastLog = t0, lastR = t0, lastS = t0;
++		const int n = (int)m_links.size();
++		const bool host = m_cfg.localSlot == 0;
++		Link* toHost = host ? nullptr : m_links[0].get();
++		HoldInfo& h = m_holdInfo;
++		h = HoldInfo();
++		h.delayBefore = m_cfg.delay;
++		ForLinks([](Link& l) { l.SetHoldOpen(true); });
++		Clock::time_point startedAt{}, readyAt{};
++		bool ready = false, decided = false, haveS = false, guestGone = false;
++		float myMedian = 0, myMin = 0, myMax = 0, hostMin = 0, peerMin = 0;
++		uint32_t delay = m_cfg.delay;
++		std::vector<bool> haveR((size_t)n, false), acked((size_t)n, false);
++		std::vector<float> rMedian((size_t)n, 0.f), linkMin((size_t)n, 0.f);
++		int plan = 0, gPlan = 0;
++		Clock::time_point planAt{}, gEarliest = Clock::time_point::max(), gStart = Clock::time_point::max();
++		auto us = [](Clock::duration d) { return (long long)std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
++		auto live = [&](int i) { return i != m_cfg.localSlot && m_links[i] && !(m_leftMask & (1u << i)); };
++		auto decide = [&](uint32_t hostDelay) {
++			const uint32_t d = hostDelay ? hostDelay : m_game->HoldDelay(h.rttUsed);
++			delay = d && d <= 8 ? d : m_cfg.delay;
++			decided = true;
++			SetDelayBeforeStart(delay);
++			if (m_cfg.realFrom > (int)GekkoLocalDelay())
++			{
++				const std::vector<uint8_t> filler(m_cfg.inputSize, 0);
++				LocalAdd(0, filler.data(), false);
++				m_src->Poll();
++				h.present = true;
++			}
++		};
+ 		while (true)
+ 		{
+-			const auto now = std::chrono::steady_clock::now();
+-			if (now >= end)
+-				break;
+-			if (end - now > std::chrono::milliseconds(2))
+-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			ForLinks([&](Link& l) { l.Pump(); l.PingTick(m_cfg.pingEveryMs); });
++			if (!m_started)
++				(void)m_src->Update();
+ 			else
+-				std::this_thread::yield();
+-		}
+-	}
+-
+-	Session::Result Session::AtBoundary(int k, const uint8_t* localInput)
+-	{
+-		if (!m_active)
+-			return Result::Ended;
+-		if (m_agreeing && Agree() == Result::Ended)
+-			return Result::Ended;
+-		if (m_holdPending)
+-		{
+-			m_holdPending = false;
+-			if (Hold() == Result::Ended)               // 0145
+-				return Result::Ended;
+-		}
+-		const auto t0 = std::chrono::steady_clock::now();
+-		auto lastWait = t0, lastLog = t0;
+-		bool stalled = false;
+-		m_liveFrame = -1;
+-		while (true)
+-		{
+-			LocalAdd(k + 1, localInput, false);        // (GekkoNet's current frame: k + 1)
+-			const std::vector<Event> events = m_src->Update();
+-			m_st.updates++;
+-			if (m_link)
+-				m_link->FlushSide();                   // 0143: a side datagram GekkoNet's update sent nothing with
+-			if (!SessionEvents(k, t0))
+-				return Result::Ended;
+-			Plan p = MakePlan(k, events);
+-			if (!p.error.empty())
+-			{
+-				End("the events don't follow the mapping: " + p.error);
++				m_src->Poll();
++			if (!SessionEvents(-1, t0))
+ 				return Result::Ended;
+-			}
+-			for (size_t i : p.held)
++			const auto now = Clock::now();
++			if (m_started && startedAt == Clock::time_point{})
++				startedAt = now;
++			if (!ready && m_started)
+ 			{
+-				if (!AnswerHeld(events[i]))
++				bool enough = now - startedAt >= std::chrono::milliseconds(m_cfg.holdMs);
++				for (int i = 0; i < n; i++)
++					if (live(i))
++					{
++						const std::vector<float> smp = m_links[i]->PingSamples();
++						enough = enough && smp.size() >= m_cfg.holdPings && HoldStable(smp);
++					}
++				if (enough || now - t0 >= std::chrono::milliseconds(m_cfg.holdMaxMs))
+ 				{
+-					End(Fmt("a save of frame %d asked for, which the game doesn't hold", events[i].frame));
+-					return Result::Ended;
++					ready = true;
++					readyAt = now;
++					h.timedOut = !enough;
++					myMedian = myMax = 0.f;
++					myMin = 1e9f;
++					for (int i = 0; i < n; i++)
++						if (live(i))
++						{
++							const std::vector<float> smp = m_links[i]->PingSamples();
++							const std::vector<float> win(smp.size() > 64 ? smp.end() - 64 : smp.begin(), smp.end());
++							myMedian = std::max(myMedian, HoldMedian(win));
++							linkMin[i] = win.empty() ? 0.f : *std::min_element(win.begin(), win.end());
++							myMin = std::min(myMin, linkMin[i]);
++							myMax = std::max(myMax, win.empty() ? 0.f : *std::max_element(win.begin(), win.end()));
++						}
++					if (myMin > 1e8f)
++						myMin = 0.f;
++					hostMin = toHost ? linkMin[0] : 0.f;
+ 				}
+-				m_st.heldSaves++;
+-			}
+-			for (size_t i : p.deferred)
+-			{
+-				const Event& e = events[i];
+-				m_pending.push_back({ e.frame, e.checksum, e.stateLen, e.state });
+-				m_st.deferredSaves++;
+ 			}
+-			if (p.load)
++			bool newS = false;
++			for (int i = 0; i < n; i++)
+ 			{
+-				if (m_cfg.realFrom > 0 && p.loadFrame + 1 < m_cfg.realFrom)
+-					m_st.freeLoads++;                  // 0145: a frame before realFrom mispredicted (0 expected)
++				if (!m_links[i])
++					continue;
++				for (const Link::HoldMsg& msg : m_links[i]->TakeHold())
++				{
++					if (host && msg.type == 'R')
++					{
++						float med = 0, mn = 0;
++						if (sscanf(msg.text.c_str(), "%f %f", &med, &mn) == 2)
++						{
++							rMedian[i] = med / 1000.f;
++							haveR[i] = true;
++						}
++					}
++					else if (!host && i == 0 && msg.type == 'S')
++					{
++						int p = 0;
++						long long rem = 0;
++						float med = 0, mn = 0;
++						unsigned d = 0;
++						if (sscanf(msg.text.c_str(), "%d %lld %f %f %u", &p, &rem, &med, &mn, &d) != 5 || p < gPlan)
++							continue;
++						if (p > gPlan)
++						{
++							gPlan = p;
++							gEarliest = Clock::time_point::max();
++						}
++						gEarliest = std::min(gEarliest, msg.at + std::chrono::microseconds(rem));
++						h.peerMedian = med / 1000.f;
++						peerMin = mn / 1000.f;
++						h.peerDelay = d;
++						haveS = newS = true;
++					}
++					else if (host && msg.type == 's')
++					{
++						int p = 0;
++						long long rem = 0;
++						unsigned d = 0;
++						float med = 0;
++						if (sscanf(msg.text.c_str(), "%d %lld %u %f", &p, &rem, &d, &med) < 3 || p > plan || p < 1)
++							continue;
++						if (p == plan)
++							acked[i] = true;
++						else if (rem <= 0)
++							guestGone = true;
++					}
++				}
++			}
++			if (host)
++			{
++				bool allR = true, allAcked = true, anyGuest = false;
++				for (int i = 1; i < n; i++)
++					if (live(i))
++					{
++						anyGuest = true;
++						allR = allR && haveR[i];
++						allAcked = allAcked && acked[i];
++					}
++				if (ready && allR && !plan)
++				{
++					h.peerMedian = 0.f;
++					for (int i = 1; i < n; i++)
++						if (live(i))
++							h.peerMedian = std::max(h.peerMedian, rMedian[i]);
++					h.rttUsed = std::max(myMedian, h.peerMedian);
++					decide(0);
++					h.leadMs = (uint32_t)std::max(80.f, 1.5f * h.rttUsed + 40.f);
++					plan = 1;
++					planAt = now + std::chrono::milliseconds(h.leadMs);
++				}
++				if (plan && (now - lastS >= std::chrono::milliseconds(10) || lastS < planAt - std::chrono::milliseconds(h.leadMs)) && now < planAt)
++				{
++					lastS = now;
++					for (int i = 1; i < n; i++)
++						if (live(i) && !acked[i])
++							m_links[i]->HoldSend('S', Fmt("%d %lld %.0f %.0f %u", plan, us(planAt - now), h.rttUsed * 1000.0, linkMin[i] * 1000.0, delay));
++				}
++				if (guestGone || (plan && !anyGuest))
++					break;
++				if (plan && now >= planAt)
++				{
++					if (allAcked)
++						break;
++					plan++;
++					h.plans++;
++					std::fill(acked.begin(), acked.end(), false);
++					planAt = now + std::chrono::milliseconds(h.leadMs);
++				}
++			}
++			else
++			{
++				if (ready && !haveS && now - lastR >= std::chrono::milliseconds(15))
++				{
++					lastR = now;
++					toHost->HoldSend('R', Fmt("%.0f %.0f %u", myMedian * 1000.0, hostMin * 1000.0, (unsigned)toHost->PingSamples().size()));
++				}
++				if (haveS && ready)
++				{
++					if (!decided)
++					{
++						h.rttUsed = std::max(myMedian, h.peerMedian);
++						decide(h.peerDelay);
++					}
++					const float ow = std::min(hostMin > 0 ? hostMin : 1e9f, peerMin > 0 ? peerMin : 1e9f) / 2.f;
++					gStart = gEarliest - std::chrono::microseconds((long long)((ow < 1e8f ? ow : 0.f) * 1000.0));
++					if (newS)
++						toHost->HoldSend('s', Fmt("%d %lld %u %.0f", gPlan, us(gStart - now), delay, myMedian * 1000.0));
++					if (now >= gStart)
++						break;
++				}
++			}
++			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
++			if (ms >= (long long)m_cfg.barrierTimeoutMs)
++			{
++				End(Fmt("0173: no start agreed with every other player in %u s (%s)", m_cfg.barrierTimeoutMs / 1000, !m_started ? "GekkoNet didn't start" :
++					!ready ? "no stable round trip with every player" : host ? (plan ? "not every player answered the start" : "not every player is ready") :
++					"no start from the host"));
++				return Result::Ended;
++			}
++			if (now - lastWait >= std::chrono::milliseconds(250))
++			{
++				lastWait = now;
++				m_game->Waiting((uint32_t)ms);
++			}
++			if (now - lastLog >= std::chrono::seconds(5))
++			{
++				lastLog = now;
++				m_game->Log(Fmt("[net] 0173: holding the start (%lld s): GekkoNet %s, %s", (long long)(ms / 1000), m_started ? "started" : "not started",
++					host ? (plan ? "the start planned, waiting for every answer" : "waiting for every player's ready") : (haveS ? "the start known" :
++					"waiting for the host's start")));
++			}
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		}
++		const auto end = Clock::now();
++		if (!decided)
++		{
++			h.rttUsed = std::max(myMedian, h.peerMedian);
++			decide(host ? 0 : h.peerDelay);
++		}
++		ForLinks([](Link& l) { l.SetHoldOpen(false); });
++		if (!host)
++			toHost->StartReply(gPlan, gStart, delay, myMedian);
++		h.heldMs = (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(end - t0).count();
++		h.startedMs = startedAt == Clock::time_point{} ? 0 : (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(startedAt - t0).count();
++		h.readyMs = ready ? (uint32_t)std::chrono::duration_cast<std::chrono::milliseconds>(readyAt - t0).count() : 0;
++		h.pings = 0;
++		ForLinks([&](Link& l) { h.pings += (uint32_t)l.PingSamples().size(); });
++		h.rttMedian = myMedian;
++		h.rttMin = myMin;
++		h.rttMax = myMax;
++		h.delay = m_cfg.delay;
++		h.plans = host ? (uint32_t)std::max(plan, 1) : (uint32_t)gPlan;
++		float avg = 0, jit = 0;
++		if (m_src->Ping(avg, jit))
++			h.gekkoAvg = avg;
++		m_holdDone = true;
++		m_game->Held(h);
++		return Result::Live;
++	}
++
++	bool Session::AnswerHeld(const Event& e)
++	{
++		Token t;
++		uint32_t cs = 0;
++		if (!m_game->HeldSave(e.frame, t, cs))
++			return false;
++		t.Write(e.state);
++		*e.stateLen = TOKEN_SIZE;
++		*e.checksum = cs;
++		return true;
++	}
++
++	// 0125: frame-advantage pacing (GekkoNet's examples): the side ahead stretches its frame by 1.6 %; 60 frames in a row a frame
++	// and a half ahead or more (a frame limiter's vsync may swallow the stretch): one frame held whole
++	void Session::Pace()
++	{
++		if (!IsPeer(m_cfg.kind) || !m_cfg.pace || !m_started)
++			return;
++		const float ahead = m_src->FramesAhead();
++		m_st.aheadMax = std::max(m_st.aheadMax, ahead);
++		m_aheadFrames = ahead >= 1.5f ? m_aheadFrames + 1 : 0;
++		double us = 0;
++		if (m_aheadFrames >= 60)
++		{
++			us = m_cfg.frameMs * 1000.0;
++			m_aheadFrames = 0;
++			m_st.paceHolds++;
++		}
++		else if (ahead > 0.5f)
++		{
++			us = m_cfg.frameMs * 1000.0 * 0.016;
++			m_st.paced++;
++		}
++		if (us <= 0)
++			return;
++		m_st.paceUs += (uint64_t)us;
++		const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds((int64_t)us);
++		while (true)
++		{
++			const auto now = std::chrono::steady_clock::now();
++			if (now >= end)
++				break;
++			if (end - now > std::chrono::milliseconds(2))
++				std::this_thread::sleep_for(std::chrono::milliseconds(1));
++			else
++				std::this_thread::yield();
++		}
++	}
++
++	Session::Result Session::AtBoundary(int k, const uint8_t* localInput)
++	{
++		if (!m_active)
++			return Result::Ended;
++		if (m_agreeing && (m_links.empty() ? Agree() : AgreeMesh()) == Result::Ended)
++			return Result::Ended;
++		if (m_holdPending)
++		{
++			m_holdPending = false;
++			if ((m_links.empty() ? Hold() : HoldMesh()) == Result::Ended)   // 0145 (0173: a mesh's)
++				return Result::Ended;
++		}
++		const auto t0 = std::chrono::steady_clock::now();
++		auto lastWait = t0, lastLog = t0, stallFrom = t0;
++		uint32_t leftSeen = m_leftMask;
++		bool stalled = false;
++		m_liveFrame = -1;
++		while (true)
++		{
++			LocalAdd(k + 1, localInput, false);        // (GekkoNet's current frame: k + 1)
++			const std::vector<Event> events = m_src->Update();
++			m_st.updates++;
++			ForLinks([](Link& l) { l.FlushSide(); });  // 0143: a side datagram GekkoNet's update sent nothing with
++			if (!SessionEvents(k, t0))
++				return Result::Ended;
++			Plan p = MakePlan(k, events);
++			if (!p.error.empty())
++			{
++				End("the events don't follow the mapping: " + p.error);
++				return Result::Ended;
++			}
++			for (size_t i : p.held)
++			{
++				if (!AnswerHeld(events[i]))
++				{
++					End(Fmt("a save of frame %d asked for, which the game doesn't hold", events[i].frame));
++					return Result::Ended;
++				}
++				m_st.heldSaves++;
++			}
++			for (size_t i : p.deferred)
++			{
++				const Event& e = events[i];
++				m_pending.push_back({ e.frame, e.checksum, e.stateLen, e.state });
++				m_st.deferredSaves++;
++			}
++			if (p.load)
++			{
++				if (m_cfg.realFrom > 0 && p.loadFrame + 1 < m_cfg.realFrom)
++					m_st.freeLoads++;                  // 0145: a frame before realFrom mispredicted (0 expected)
+ 				if (!p.tokenOk)
+ 				{
+ 					End(Fmt("the load of frame %d has no token", p.loadFrame));
+@@ -2999,8 +3565,15 @@ namespace Smash4Net
+ 				m_st.stalls++;
+ 			}
+ 			const auto now = std::chrono::steady_clock::now();
+-			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - t0).count();
+-			const uint32_t limit = m_started ? m_cfg.stallTimeoutMs : m_cfg.barrierTimeoutMs;
++			// 0173: a player of 3 - 4 who left starts the stall's clock again (GekkoNet holds the frames after its last input until the others
++			// agree on them: up to 2 s more)
++			if (m_leftMask != leftSeen)
++			{
++				leftSeen = m_leftMask;
++				stallFrom = now;
++			}
++			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - stallFrom).count();
++			const uint32_t limit = m_started ? m_cfg.stallTimeoutMs + (m_links.empty() ? 0u : 3000u) : m_cfg.barrierTimeoutMs;
+ 			if (ms >= (long long)limit)
+ 			{
+ 				if (stalled)
+@@ -3053,7 +3626,42 @@ namespace Smash4Net
+ 		for (const SessionEvent& se : m_src->SessionEvents())
+ 			events.push_back(se);
+ 		for (const SessionEvent& se : events)
+-			if (se.type == SessionEvent::Desync)
++			if (se.type == SessionEvent::Desync && !m_links.empty())
++			{
++				// 0173: the player whose checksum differs
++				m_game->DesyncWith(se.frame, se.local, se.remote, se.peer);
++				End(Fmt("GekkoNet found a desync with player %d at frame %d (checksum %08x here, %08x on player %d's PC)", se.peer + 1, se.frame, se.local,
++					se.remote, se.peer + 1), m_cfg.lingerMs);
++				return false;
++			}
++			else if (se.type == SessionEvent::Disconnected && !m_links.empty())
++			{
++				// 0173: one player of 3 - 4 left: the others play on (LeaveMode::Play; GekkoNet gives it neutral input from the frame they
++				// agree on), or the session ends
++				const int slot = se.peer;
++				const std::string why = Fmt("player %d left (or sent nothing for %u ms)", slot + 1, m_cfg.stallTimeoutMs);
++				if (slot < 0 || slot >= (int)m_links.size() || slot == m_cfg.localSlot)
++				{
++					End(Fmt("a player left (GekkoNet's handle %d)", slot));
++					return false;
++				}
++				if (m_leftMask & (1u << slot))
++					continue;
++				m_leftMask |= 1u << slot;
++				int remaining = 0;
++				for (int i = 0; i < (int)m_links.size(); i++)
++					if (m_links[i] && !(m_leftMask & (1u << i)))
++						remaining++;
++				if (m_cfg.leave == LeaveMode::End || remaining == 0)
++				{
++					End(why + (remaining == 0 ? "; no other player is left" : "; CEMU_SMASH4_NET_LEAVE=end: the match ends"));
++					return false;
++				}
++				m_src->MarkGone(slot);
++				m_game->Log("[net] 0173: " + why + Fmt(": the %d players left play on (its input neutral from now)", remaining + 1));
++				m_game->PlayerLeft(slot, why);
++			}
++			else if (se.type == SessionEvent::Desync)
+ 			{
+ 				m_game->Desync(se.frame, se.local, se.remote);
+ 				// the other side finds it too once it has this side's checksum and inputs (sent until acknowledged): linger
+@@ -3163,7 +3771,7 @@ namespace Smash4Net
+ 
+ 	void Session::SideSend(const std::vector<int>& taken)
+ 	{
+-		if (taken.empty() || !m_lateChannel || m_cfg.late == Late::Off || !m_link || m_cfg.inputSize != PAD_RECORD_SIZE)
++		if (taken.empty() || !m_lateChannel || m_cfg.late == Late::Off || !FirstLink() || m_cfg.inputSize != PAD_RECORD_SIZE)
+ 			return;
+ 		const int last = m_mirror.Last();
+ 		int first = std::max(0, last - 3);
+@@ -3184,7 +3792,7 @@ namespace Smash4Net
+ 		if (recs.empty())
+ 			return;
+ 		const std::vector<uint8_t> d = SideEncode(first, recs);
+-		m_link->SendSide(d.data(), d.size());
++		ForLinks([&](Link& l) { l.SendSide(d.data(), d.size()); });   // 0173: to every other player
+ 		m_lst.sideSent++;
+ 	}
+ 
+@@ -3206,8 +3814,7 @@ namespace Smash4Net
+ 		m_src->Poll();                                 // the record goes out now (GekkoNet sends the unacknowledged inputs)
+ 		m_lst.polls++;
+ 		HoldEvents();
+-		if (m_link)
+-			m_link->FlushSide();
++		ForLinks([](Link& l) { l.FlushSide(); });
+ 		return f;
+ 	}
+ 
+@@ -3220,73 +3827,87 @@ namespace Smash4Net
+ 	{
+ 		if (info)
+ 			*info = CatchInfo();
+-		if (!m_active || !m_src || !m_link || m_cfg.late == Late::Off || !m_lateChannel || f != m_liveFrame || m_cfg.inputSize != PAD_RECORD_SIZE)
++		if (!m_active || !m_src || !FirstLink() || m_cfg.late == Late::Off || !m_lateChannel || f != m_liveFrame || m_cfg.inputSize != PAD_RECORD_SIZE)
+ 			return false;
+ 		if (m_cfg.late == Late::On)
+ 		{
+ 			m_src->Poll();                             // GekkoNet's datagrams taken (its own correction follows at the boundary)
+ 			m_lst.polls++;
+ 			HoldEvents();
+-			m_link->FlushSide();
++			ForLinks([](Link& l) { l.FlushSide(); });
+ 		}
+ 		else
+-			m_link->Poll();                            // Count: the socket read only (GekkoNet's datagrams queued for its next poll)
+-		const int port = m_cfg.kind == Kind::Host ? 1 : 0;   // the other side's port (0: port 1)
+-		m_lst.looked++;
+-		SideRec rec{};
+-		if (info)
+-			info->port = port;
+-		if (!m_link->SideRecord(f, rec.data()))
+-		{
+-			m_lst.sideMissing++;
+-			return false;
+-		}
+-		uint8_t* half = both + (size_t)port * PAD_RECORD_SIZE;
+-		const int diff = FirstDiff(half, rec.data(), PAD_RECORD_SIZE);
+-		if (info)
+-		{
+-			info->had = true;
+-			info->same = diff < 0;
+-			info->firstDiff = diff;
+-		}
+-		if (diff < 0)
++			ForLinks([](Link& l) { l.Poll(); });       // Count: the socket read only (GekkoNet's datagrams queued for its next poll)
++		// the other side's port (0: port 1); 0173: every other player's (the info: the first that differs, else the first)
++		bool replacedAny = false, infoSet = false;
++		const int n = (int)Players();
++		for (int port = 0; port < n; port++)
+ 		{
+-			m_lst.sideSame++;
+-			return false;
+-		}
+-		Catch& c = m_catches[f];
+-		c.rec = rec;
+-		c.port = port;
+-		c.replaced = m_cfg.late == Late::On;
+-		if (!c.replaced)
+-		{
+-			m_lst.wouldCatch++;
+-			return false;
++			if (port == LocalSlot() || (m_leftMask & (1u << port)))
++				continue;
++			Link* link = LinkOf(port);
++			if (!link)
++				continue;
++			m_lst.looked++;
++			SideRec rec{};
++			if (info && !infoSet)
++				info->port = port;
++			if (!link->SideRecord(f, rec.data()))
++			{
++				m_lst.sideMissing++;
++				continue;
++			}
++			uint8_t* half = both + (size_t)port * PAD_RECORD_SIZE;
++			const int diff = FirstDiff(half, rec.data(), PAD_RECORD_SIZE);
++			if (info && !infoSet)
++			{
++				info->port = port;
++				info->had = true;
++				info->same = diff < 0;
++				info->firstDiff = diff;
++				infoSet = diff >= 0;
++			}
++			if (diff < 0)
++			{
++				m_lst.sideSame++;
++				continue;
++			}
++			Catch& c = m_catches[f * 8 + port];
++			c.rec = rec;
++			c.port = port;
++			c.replaced = m_cfg.late == Late::On;
++			if (!c.replaced)
++			{
++				m_lst.wouldCatch++;
++				continue;
++			}
++			m_lst.catches++;
++			memcpy(half, rec.data(), PAD_RECORD_SIZE);
++			replacedAny = true;
+ 		}
+-		m_lst.catches++;
+-		memcpy(half, rec.data(), PAD_RECORD_SIZE);
+-		return true;
++		return replacedAny;
+ 	}
+ 
+ 	void Session::LateRolling(const std::vector<FrameInput>& rolling)
+ 	{
+ 		for (const FrameInput& in : rolling)
+ 		{
+-			auto it = m_catches.find(in.frame);
+-			if (it == m_catches.end())
+-				continue;
+-			const size_t at = (size_t)it->second.port * PAD_RECORD_SIZE;
+-			const bool same = in.bytes.size() >= at + PAD_RECORD_SIZE && memcmp(in.bytes.data() + at, it->second.rec.data(), PAD_RECORD_SIZE) == 0;
+-			(same ? m_lst.confirmed : m_lst.differed)++;
+-			m_catches.erase(it);
++			// 0173: the frame's catches (keyed frame x 8 + port)
++			for (auto it = m_catches.lower_bound(in.frame * 8); it != m_catches.end() && it->first < in.frame * 8 + 8;)
++			{
++				const size_t at = (size_t)it->second.port * PAD_RECORD_SIZE;
++				const bool same = in.bytes.size() >= at + PAD_RECORD_SIZE && memcmp(in.bytes.data() + at, it->second.rec.data(), PAD_RECORD_SIZE) == 0;
++				(same ? m_lst.confirmed : m_lst.differed)++;
++				it = m_catches.erase(it);
++			}
+ 		}
+ 	}
+ 
+ 	bool Session::LateCheck(int k)
+ 	{
+-		while (!m_catches.empty() && m_catches.begin()->first + (int)m_cfg.window + 2 <= k)
++		while (!m_catches.empty() && m_catches.begin()->first / 8 + (int)m_cfg.window + 2 <= k)
+ 		{
+-			const int f = m_catches.begin()->first;
++			const int f = m_catches.begin()->first / 8;
+ 			const Catch c = m_catches.begin()->second;
+ 			m_catches.erase(m_catches.begin());
+ 			m_lst.unconfirmed++;
+@@ -3417,8 +4038,13 @@ namespace Smash4Net
+ 			m_game->Log("[net] the GekkoNet session ends: " + why + "; " + StatsText());
+ 		if (m_game && m_link && !m_link->TransportText().empty())
+ 			m_game->Log("[net] 0162: the link at the session's end: " + m_link->TransportText());
++		for (size_t i = 0; m_game && i < m_links.size(); i++)
++			if (m_links[i] && !m_links[i]->TransportText().empty())
++				m_game->Log(Fmt("[net] 0173: the link to player %zu at the session's end: ", i + 1) + m_links[i]->TransportText());
+ 		m_src.reset();
+ 		m_link.reset();
++		m_links.clear();
++		m_linkPtrs.clear();
+ 		m_pending.clear();
+ 		if (s_logGame == m_game)
+ 			s_logGame = nullptr;
+@@ -3848,7 +4474,11 @@ namespace Smash4Net
+ 		auto add = [&](const std::string& s) { out += (out.empty() ? "" : "; ") + s; };
+ 		if (get(a, "f2") != get(b, "f2"))
+ 			add("the match link's version: here " + get(a, "f2") + ", there " + get(b, "f2"));
+-		if (get(a, "role") == get(b, "role"))
++		// 0173: two guests of one room both join (their slots differ); two PCs on one slot are refused
++		const bool slots = get(a, "slot") != "(none)" && get(b, "slot") != "(none)";
++		if (slots && get(a, "slot") == get(b, "slot"))
++			add("both PCs are slot " + get(a, "slot") + " of the room");
++		if (get(a, "role") == get(b, "role") && !(slots && get(a, "role") == "join" && get(a, "slot") != get(b, "slot")))
+ 			add("both sides are " + get(a, "role") + " (one hosts, the other joins)");
+ 		if (get(a, "match") != get(b, "match"))
+ 			add("CEMU_SMASH4_NET_MATCH: here " + get(a, "match") + ", there " + get(b, "match") + " (use the F2 bats on both PCs)");
+@@ -4148,6 +4778,10 @@ namespace Smash4Net
+ 		double rttSum = 0;
+ 		float rttMin = 0, rttMax = 0;
+ 		uint32_t rttN = 0;
++		// 0173 (mesh mode): the guest's connection to the host, the connections' pipes and last states (the log's changes)
++		int hostPeer = -1;
++		std::vector<std::shared_ptr<Pipe>> pipes;
++		std::vector<int> peerLast, peerPath;
+ 
+ 		void Say(const std::string& line, const std::string& screen = std::string())
+ 		{
+@@ -4156,23 +4790,151 @@ namespace Smash4Net
+ 		}
+ 
+ #ifdef SMASH4_IROH
+-		// one look at the connection (the watch thread, every 100 ms)
+-		void Look(bool host)
++		// 0173: one look at a mesh room (the watch thread): the room's own state, every connection's (the changes logged: never a code,
++		// no address is known here)
++		void LookMesh(bool host)
+ 		{
+-			S4iStatus s{};
+-			if (s4i_status(net, &s) != S4I_OK)
++			S4iStatus room{};
++			if (s4i_status(net, &room) != S4I_OK)
+ 				return;
+-			const auto now = std::chrono::steady_clock::now();
+-			const float rtt = s.rtt_us >= 0 ? s.rtt_us / 1000.f : 0.f;
++			const int n = std::max(0, s4i_peer_count(net));
++			std::vector<RoomView::Peer> peers((size_t)n);
++			uint32_t up = 0;
++			int hp;
++			{
++				std::unique_lock _l(mu);
++				hp = hostPeer;
++			}
++			RoomState hostState = RoomState::Off;
++			std::string hostText;
++			float hostRtt = 0;
++			int hostPath = 0;
++			if ((int)peerLast.size() < n)
++			{
++				peerLast.resize((size_t)n, -1);
++				peerPath.resize((size_t)n, -1);
++			}
++			for (int i = 0; i < n; i++)
++			{
++				S4iStatus s{};
++				if (s4i_peer_status(net, i, &s) != S4I_OK)
++					continue;
++				RoomView::Peer& p = peers[(size_t)i];
++				p.dialed = s.role == S4I_ROLE_GUEST;
++				p.path = s.state == S4I_STATE_CONNECTED ? s.path : 0;
++				p.rttMs = s.rtt_us >= 0 ? s.rtt_us / 1000.f : 0.f;
++				p.state = s.state == S4I_STATE_CONNECTED ? RoomState::Connected : s.state == S4I_STATE_CLOSED ? RoomState::Lost :
++					s.state == S4I_STATE_FAILED ? RoomState::Failed : RoomState::Connecting;
++				if (p.state == RoomState::Connected)
++					up++;
++				if (i == hp)
++				{
++					hostState = p.state;
++					hostRtt = p.rttMs;
++					hostPath = p.path;
++					hostText = s.state == S4I_STATE_CONNECTED ? Fmt("connected to the host (%s), %.0f ms", PathName(s.path), p.rttMs) :
++						s.state == S4I_STATE_CLOSED ? std::string("the connection to the host ended: ") + s4i_error_text(s.error) :
++						s.state == S4I_STATE_FAILED ? std::string("couldn't connect to the host: ") + s4i_error_text(s.error) : "connecting to the host ...";
++				}
++				if (s.state != peerLast[i])
++				{
++					peerLast[i] = s.state;
++					const std::string who = i == hp ? "the host" : Fmt("connection %d (%s)", i, p.dialed ? "dialed" : "accepted");
++					if (s.state == S4I_STATE_CONNECTED)
++					{
++						peerPath[i] = s.path;
++						Say(Fmt("[net] 0173: %s connected on %s, RTT %.1f ms (datagrams up to %d bytes)", who.c_str(), PathName(s.path), p.rttMs,
++							s.max_datagram));
++					}
++					else if (s.state == S4I_STATE_CLOSED || s.state == S4I_STATE_FAILED)
++						Say(Fmt("[net] 0173: %s %s: %s (datagrams sent %llu, received %llu)", who.c_str(), s.state == S4I_STATE_CLOSED ? "ended" :
++							"couldn't connect", s4i_error_text(s.error), (unsigned long long)s.sent, (unsigned long long)s.received));
++				}
++				else if (s.state == S4I_STATE_CONNECTED && s.path != peerPath[i])
++				{
++					Say(Fmt("[net] 0173: connection %d's path is now %s (was %s), RTT %.1f ms", i, PathName(s.path), PathName(peerPath[i]), p.rttMs));
++					peerPath[i] = s.path;
++				}
++			}
+ 			std::string code;
+-			if (host && (s.state == S4I_STATE_WAITING || s.state == S4I_STATE_CONNECTED))
++			if (host && room.state == S4I_STATE_WAITING)
+ 			{
+ 				char b[S4I_CODE_BUFFER] = {};
+ 				if (s4i_get_code(net, b, sizeof(b)) == S4I_OK)
+ 					code = b;
+ 			}
+-			RoomState rs;
+-			std::string text;
++			const int st = room.state * 16 + (host ? 0 : (int)hostState);
++			bool opened = false;
++			{
++				std::unique_lock _l(mu);
++				RoomState rs;
++				std::string text;
++				if (room.state == S4I_STATE_FAILED)
++				{
++					rs = RoomState::Failed;
++					text = std::string("couldn't open the room: ") + s4i_error_text(room.error);
++				}
++				else if (!host && !joined)
++				{
++					rs = RoomState::NeedCode;          // (its own room may still be opening: the code is pasted meanwhile)
++					text = "paste the host's invite code";
++				}
++				else if (room.state != S4I_STATE_WAITING)
++				{
++					rs = RoomState::Opening;
++					text = "opening the room ...";
++				}
++				else if (host)
++				{
++					rs = up ? RoomState::Connected : RoomState::Waiting;
++					text = Fmt("the room is open: %u other player%s connected (send them the invite code)", up, up == 1 ? "" : "s");
++				}
++				else
++				{
++					rs = hostState == RoomState::Off ? RoomState::Connecting : hostState;
++					text = hostText.empty() ? "connecting to the host ..." : hostText;
++				}
++				const bool news = rs != view.state;
++				if (news && (rs == RoomState::Lost || rs == RoomState::Failed))
++					view.showSeq++;
++				view.state = rs;
++				view.status = text;
++				view.path = host ? 0 : hostPath;
++				view.rttMs = host ? 0.f : hostRtt;
++				if (host)
++					view.code = code;
++				view.peers = peers;
++				view.peersUp = up;
++				view.canRestart = rs == RoomState::Lost || rs == RoomState::Failed || (!host && rs == RoomState::NeedCode);
++				if (st != lastState)
++				{
++					opened = room.state == S4I_STATE_WAITING && (lastState < 0 || lastState / 16 != S4I_STATE_WAITING);
++					lastState = st;
++				}
++			}
++			if (opened)
++				Say(Fmt("[net] 0173: the room is open (mesh mode, up to %d connections; the code names %s; it isn't logged)", maxPeersOpt,
++					RelayHintName(room.relay_hint)), host ? "the room is open: send the invite code to the other players (it's on the clipboard)" : std::string());
++		}
++		int maxPeersOpt = 1;
++
++		// one look at the connection (the watch thread, every 100 ms)
++		void Look(bool host)
++		{
++			S4iStatus s{};
++			if (s4i_status(net, &s) != S4I_OK)
++				return;
++			const auto now = std::chrono::steady_clock::now();
++			const float rtt = s.rtt_us >= 0 ? s.rtt_us / 1000.f : 0.f;
++			std::string code;
++			if (host && (s.state == S4I_STATE_WAITING || s.state == S4I_STATE_CONNECTED))
++			{
++				char b[S4I_CODE_BUFFER] = {};
++				if (s4i_get_code(net, b, sizeof(b)) == S4I_OK)
++					code = b;
++			}
++			RoomState rs;
++			std::string text;
+ 			switch (s.state)
+ 			{
+ 			case S4I_STATE_STARTING: rs = RoomState::Opening; text = "opening the room ..."; break;
+@@ -4349,7 +5111,28 @@ namespace Smash4Net
+ 			m->view.status = "couldn't start: " + error;
+ 			return false;
+ 		}
+-		if (m_opt.host)
++		m->maxPeersOpt = (int)std::min<uint32_t>(std::max<uint32_t>(m_opt.maxPeers, 1), S4I_MAX_PEERS);
++		if (IsMesh())
++		{
++			// 0173: every PC opens its own room (a guest's code is for the other guests); the guest's Join dials the host's on it
++			int r = s4i_set_max_peers(m->net, m->maxPeersOpt);
++			if (r >= 0)
++				r = s4i_host(m->net);
++			if (r < 0)
++			{
++				error = s4i_error_text(r);
++				m->view.state = RoomState::Failed;
++				m->view.status = "couldn't open the room: " + error;
++				m->view.canRestart = true;
++			}
++			else
++			{
++				m->view.state = m_opt.host ? RoomState::Opening : RoomState::NeedCode;
++				m->view.status = m_opt.host ? "opening the room ..." : "paste the host's invite code";
++				m->view.canRestart = !m_opt.host;
++			}
++		}
++		else if (m_opt.host)
+ 		{
+ 			const int r = s4i_host(m->net);
+ 			if (r < 0)
+@@ -4372,12 +5155,15 @@ namespace Smash4Net
+ 			m->view.canRestart = true;
+ 		}
+ 		m->started = true;
+-		const bool host = m_opt.host;
++		const bool host = m_opt.host, mesh = IsMesh();
+ 		m->stop = false;
+-		m->watch = std::thread([this, host] {
++		m->watch = std::thread([this, host, mesh] {
+ 			while (!m->stop)
+ 			{
+-				m->Look(host);
++				if (mesh)
++					m->LookMesh(host);
++				else
++					m->Look(host);
+ 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
+ 			}
+ 		});
+@@ -4412,7 +5198,20 @@ namespace Smash4Net
+ 			why = m->view.state == RoomState::Connected ? "connected already" : "connecting already";
+ 			return false;
+ 		}
+-		const int r = s4i_join(m->net, code.c_str());
++		int r;
++		if (IsMesh())
++		{
++			// 0173: the dial of the host's code from this guest's own room
++			r = s4i_dial(m->net, code.c_str());
++			if (r >= 0)
++			{
++				m->hostPeer = r;
++				if ((int)m->peerLast.size() > r)
++					m->peerLast[r] = -1;
++			}
++		}
++		else
++			r = s4i_join(m->net, code.c_str());
+ 		if (r < 0)
+ 		{
+ 			why = s4i_error_text(r);
+@@ -4455,6 +5254,9 @@ namespace Smash4Net
+ 				why = s4i_error_text(r);
+ 				return false;
+ 			}
++			m->pipes.clear();                         // 0173 (mesh mode: every connection ends)
++			m->peerLast.clear();
++			m->peerPath.clear();
+ 			m->view.state = RoomState::Opening;
+ 			m->view.status = "opening a new room ...";
+ 			m->view.code.clear();
+@@ -4462,6 +5264,20 @@ namespace Smash4Net
+ 			m->Say("[net] 0162: a new room (the room window's button): a new invite code; the old one no longer works");
+ 			return true;
+ 		}
++		if (IsMesh())
++		{
++			// 0173: the guest's own room again (its connections to the host and the other guests end)
++			const int r = s4i_host(m->net);
++			if (r < 0)
++			{
++				why = s4i_error_text(r);
++				return false;
++			}
++			m->hostPeer = -1;
++			m->pipes.clear();
++			m->peerLast.clear();
++			m->peerPath.clear();
++		}
+ 		m->joined = false;
+ 		m->view.state = RoomState::NeedCode;
+ 		m->view.status = "paste the host's invite code";
+@@ -4484,6 +5300,11 @@ namespace Smash4Net
+ #ifdef SMASH4_IROH
+ 		if (!m->net)
+ 			return -1;
++		if (IsMesh())
++		{
++			const int hp = HostPeer();                // 0173: a mesh guest's pipe is its connection to the host
++			return hp < 0 ? -1 : s4i_send_to(m->net, hp, data, (int)len);
++		}
+ 		return s4i_send(m->net, data, (int)len);
+ #else
+ 		(void)data;
+@@ -4497,6 +5318,11 @@ namespace Smash4Net
+ #ifdef SMASH4_IROH
+ 		if (!m->net)
+ 			return 0;
++		if (IsMesh())
++		{
++			const int hp = HostPeer();
++			return hp < 0 ? 0 : s4i_recv_from(m->net, hp, buf, (int)std::min<size_t>(cap, 0x7FFFFFFF));
++		}
+ 		return s4i_recv(m->net, buf, (int)std::min<size_t>(cap, 0x7FFFFFFF));
+ #else
+ 		(void)buf;
+@@ -4508,6 +5334,8 @@ namespace Smash4Net
+ 	bool IrohRoom::Connected()
+ 	{
+ #ifdef SMASH4_IROH
++		if (IsMesh())
++			return PeerUp(HostPeer());
+ 		S4iStatus s{};
+ 		return m->net && s4i_status(m->net, &s) == S4I_OK && s.state == S4I_STATE_CONNECTED;
+ #else
+@@ -4518,6 +5346,8 @@ namespace Smash4Net
+ 	std::string IrohRoom::PathText()
+ 	{
+ #ifdef SMASH4_IROH
++		if (IsMesh())
++			return HostPeer() >= 0 ? PeerText(HostPeer()) : std::string("the room ") + RoomStateName(View().state);
+ 		S4iStatus s{};
+ 		if (!m->net || s4i_status(m->net, &s) != S4I_OK)
+ 			return "no iroh connection";
+@@ -4529,4 +5359,748 @@ namespace Smash4Net
+ 		return NO_IROH;
+ #endif
+ 	}
++
++	// ---- 0173: the mesh's connections (IrohRoom in mesh mode) ----
++#ifdef SMASH4_IROH
++	namespace
++	{
++		// one connection of a mesh room as a pipe (the room outlives it: IrohRoom keeps the pipes, the muxes hold them)
++		class IrohPeerPipe : public Pipe
++		{
++		public:
++			IrohPeerPipe(S4iNet* net, int peer) : m_net(net), m_peer(peer) {}
++			int Send(const uint8_t* data, size_t len) override { return s4i_send_to(m_net, m_peer, data, (int)len); }
++			int Recv(uint8_t* buf, size_t cap) override { return s4i_recv_from(m_net, m_peer, buf, (int)std::min<size_t>(cap, 0x7FFFFFFF)); }
++			bool Connected() override
++			{
++				S4iStatus s{};
++				return s4i_peer_status(m_net, m_peer, &s) == S4I_OK && s.state == S4I_STATE_CONNECTED;
++			}
++			std::string PathText() override
++			{
++				S4iStatus s{};
++				if (s4i_peer_status(m_net, m_peer, &s) != S4I_OK)
++					return "no connection";
++				if (s.state != S4I_STATE_CONNECTED)
++					return s.state == S4I_STATE_CLOSED ? "ended" : s.state == S4I_STATE_FAILED ? "failed" : "connecting";
++				return Fmt("%s, RTT %.1f ms (%s)", PathName(s.path), s.rtt_us >= 0 ? s.rtt_us / 1000.0 : 0.0, s.ever_direct ? (s.path == S4I_PATH_DIRECT ?
++					"direct" : "was direct") : "never direct: every datagram through the relay");
++			}
++		private:
++			S4iNet* m_net;
++			int m_peer;
++		};
++	}
++#endif
++
++	int IrohRoom::PeerCount()
++	{
++#ifdef SMASH4_IROH
++		return m->net && IsMesh() ? std::max(0, s4i_peer_count(m->net)) : 0;
++#else
++		return 0;
++#endif
++	}
++
++	std::shared_ptr<Pipe> IrohRoom::PeerPipe(int i)
++	{
++#ifdef SMASH4_IROH
++		if (!m->net || !IsMesh() || i < 0 || i >= PeerCount())
++			return nullptr;
++		std::unique_lock _l(m->mu);
++		if ((int)m->pipes.size() <= i)
++			m->pipes.resize((size_t)i + 1);
++		if (!m->pipes[i])
++			m->pipes[i] = std::make_shared<IrohPeerPipe>(m->net, i);
++		return m->pipes[i];
++#else
++		(void)i;
++		return nullptr;
++#endif
++	}
++
++	int IrohRoom::Dial(const std::string& code, std::string& why)
++	{
++#ifdef SMASH4_IROH
++		if (!m->net || !IsMesh())
++		{
++			why = "not a room of 3 - 4 players";
++			return -1;
++		}
++		const int r = s4i_dial(m->net, code.c_str());
++		if (r < 0)
++			why = s4i_error_text(r);
++		return r;
++#else
++		(void)code;
++		why = NO_IROH;
++		return -1;
++#endif
++	}
++
++	std::string IrohRoom::OwnCode()
++	{
++#ifdef SMASH4_IROH
++		char b[S4I_CODE_BUFFER] = {};
++		return m->net && s4i_get_code(m->net, b, sizeof(b)) == S4I_OK ? std::string(b) : std::string();
++#else
++		return std::string();
++#endif
++	}
++
++	int IrohRoom::HostPeer()
++	{
++		if (m_opt.host)
++			return -1;
++		std::unique_lock _l(m->mu);
++		return m->hostPeer;
++	}
++
++	bool IrohRoom::PeerUp(int i)
++	{
++#ifdef SMASH4_IROH
++		S4iStatus s{};
++		return m->net && i >= 0 && s4i_peer_status(m->net, i, &s) == S4I_OK && s.state == S4I_STATE_CONNECTED;
++#else
++		(void)i;
++		return false;
++#endif
++	}
++
++	std::string IrohRoom::PeerText(int i)
++	{
++#ifdef SMASH4_IROH
++		S4iStatus s{};
++		if (!m->net || i < 0 || s4i_peer_status(m->net, i, &s) != S4I_OK)
++			return "no connection";
++		if (s.state != S4I_STATE_CONNECTED)
++			return s.state == S4I_STATE_CLOSED ? std::string("ended: ") + s4i_error_text(s.error) : s.state == S4I_STATE_FAILED ?
++				std::string("couldn't connect: ") + s4i_error_text(s.error) : std::string("connecting");
++		return Fmt("connected (%s), %.0f ms", PathName(s.path), s.rtt_us >= 0 ? s.rtt_us / 1000.0 : 0.0);
++#else
++		(void)i;
++		return NO_IROH;
++#endif
++	}
++
++	// ---- 0173: the host's match links to every guest ----
++	MatchHub::~MatchHub()
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		for (auto& [slot, l] : m_links)
++			if (l)
++				l->Close();
++	}
++
++	bool MatchHub::Add(int slot, std::shared_ptr<Mux> mux, std::string& error)
++	{
++		Remove(slot);
++		auto l = std::make_unique<MatchLink>();
++		if (!l->Open(std::move(mux), error))
++			return false;
++		std::lock_guard<std::mutex> _l(m_mu);
++		if (!m_hello.empty())
++			l->SetHello(m_hello);
++		m_links[slot] = std::move(l);
++		return true;
++	}
++
++	void MatchHub::Remove(int slot)
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		auto it = m_links.find(slot);
++		if (it == m_links.end())
++			return;
++		if (it->second)
++			it->second->Close();
++		m_links.erase(it);
++	}
++
++	std::vector<int> MatchHub::Slots() const
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		std::vector<int> v;
++		for (auto& [slot, l] : m_links)
++			v.push_back(slot);
++		return v;
++	}
++
++	MatchLink* MatchHub::Of(int slot) const
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		auto it = m_links.find(slot);
++		return it == m_links.end() ? nullptr : it->second.get();
++	}
++
++	void MatchHub::SetHello(const std::string& text)
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		m_hello = text;
++		for (auto& [slot, l] : m_links)
++			l->SetHello(text);
++	}
++
++	bool MatchHub::PostAll(char type, uint32_t seq, const std::vector<uint8_t>& payload)
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		bool ok = !m_links.empty();
++		for (auto& [slot, l] : m_links)
++			ok = l->Post(type, seq, payload) && ok;
++		return ok;
++	}
++
++	bool MatchHub::Post(int slot, char type, uint32_t seq, const std::vector<uint8_t>& payload)
++	{
++		MatchLink* l = Of(slot);
++		return l && l->Post(type, seq, payload);
++	}
++
++	bool MatchHub::AllAcked(char type, uint32_t seq) const
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		if (m_links.empty())
++			return false;
++		for (auto& [slot, l] : m_links)
++			if (!l->Acked(type, seq))
++				return false;
++		return true;
++	}
++
++	bool MatchHub::Latest(int slot, char type, uint32_t& seq, std::vector<uint8_t>& payload) const
++	{
++		MatchLink* l = Of(slot);
++		return l && l->Latest(type, seq, payload);
++	}
++
++	bool MatchHub::LatestAll(char type, uint32_t minSeq, std::map<int, std::vector<uint8_t>>& out) const
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		out.clear();
++		if (m_links.empty())
++			return false;
++		for (auto& [slot, l] : m_links)
++		{
++			uint32_t seq = 0;
++			std::vector<uint8_t> p;
++			if (!l->Latest(type, seq, p) || seq < minSeq)
++				return false;
++			out[slot] = std::move(p);
++		}
++		return true;
++	}
++
++	std::string MatchHub::HelloProblems(const std::string& mine) const
++	{
++		std::lock_guard<std::mutex> _l(m_mu);
++		std::string out;
++		for (auto& [slot, l] : m_links)
++		{
++			const std::string theirs = l->PeerHello();
++			if (theirs.empty())
++				continue;
++			const std::string d = MatchHelloCompare(mine, theirs);
++			if (!d.empty())
++				out += (out.empty() ? "" : "; ") + Fmt("player %d: ", slot + 1) + d;
++		}
++		return out;
++	}
++
++	// ---- 0173: the roster, the guests' reports, the mesh hello ----
++	static void PutU32(std::vector<uint8_t>& d, uint32_t v)
++	{
++		for (int i = 0; i < 4; i++)
++			d.push_back((uint8_t)(v >> (8 * i)));
++	}
++	static uint32_t GetU32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
++
++	std::vector<uint8_t> Roster::Encode() const
++	{
++		std::vector<uint8_t> d = { VERSION, players, you };
++		PutU32(d, roomId);
++		uint8_t mask = 0;
++		for (uint32_t i = 0; i < MAX_PLAYERS; i++)
++			if (present[i])
++				mask |= (uint8_t)(1u << i);
++		d.push_back(mask);
++		for (uint32_t i = 0; i < MAX_PLAYERS; i++)
++		{
++			const size_t n = std::min<size_t>(codes[i].size(), 255);
++			d.push_back((uint8_t)n);
++			d.insert(d.end(), codes[i].begin(), codes[i].begin() + n);
++		}
++		return d;
++	}
++
++	bool Roster::Decode(const std::vector<uint8_t>& d, Roster& out)
++	{
++		if (d.size() < 8 + MAX_PLAYERS || d[0] != VERSION || d[1] < 2 || d[1] > MAX_PLAYERS || d[2] >= d[1])
++			return false;
++		Roster r;
++		r.players = d[1];
++		r.you = d[2];
++		r.roomId = GetU32(d.data() + 3);
++		const uint8_t mask = d[7];
++		size_t at = 8;
++		for (uint32_t i = 0; i < MAX_PLAYERS; i++)
++		{
++			r.present[i] = (mask >> i) & 1;
++			if (at >= d.size() || at + 1 + d[at] > d.size())
++				return false;
++			r.codes[i].assign((const char*)d.data() + at + 1, d[at]);
++			at += 1 + d[at];
++		}
++		if (at != d.size())
++			return false;
++		out = r;
++		return true;
++	}
++
++	std::vector<uint8_t> MeshReportMake(const std::string& code, uint8_t linkedMask)
++	{
++		const size_t n = std::min<size_t>(code.size(), 255);
++		std::vector<uint8_t> d = { 1, linkedMask, (uint8_t)n };
++		d.insert(d.end(), code.begin(), code.begin() + n);
++		return d;
++	}
++
++	bool MeshReportRead(const std::vector<uint8_t>& d, std::string& code, uint8_t& linkedMask)
++	{
++		if (d.size() < 3 || d[0] != 1 || d.size() != 3u + d[2])
++			return false;
++		linkedMask = d[1];
++		code.assign((const char*)d.data() + 3, d[2]);
++		return true;
++	}
++
++	static const char MESH_MAGIC[4] = { 'S', '4', 'M', 'H' };
++
++	std::vector<uint8_t> MeshHelloMake(char type, uint8_t slot, uint32_t roomId)
++	{
++		std::vector<uint8_t> d(MESH_MAGIC, MESH_MAGIC + 4);
++		d.push_back((uint8_t)type);
++		d.push_back(slot);
++		PutU32(d, roomId);
++		return d;
++	}
++
++	bool MeshHelloRead(const std::vector<uint8_t>& d, char& type, uint8_t& slot, uint32_t& roomId)
++	{
++		if (d.size() != 10 || memcmp(d.data(), MESH_MAGIC, 4) != 0 || (d[4] != 'H' && d[4] != 'A') || d[5] >= MAX_PLAYERS)
++			return false;
++		type = (char)d[4];
++		slot = d[5];
++		roomId = GetU32(d.data() + 6);
++		return true;
++	}
++
++	// ---- 0173: the mesh ----
++	struct Mesh::Impl
++	{
++		mutable std::mutex mu;
++		PeerNet* net = nullptr;
++		Options opt;
++		LogFn log;
++		uint32_t players = 0, roomId = 0;
++		int local = -1;
++		// every connection's mux (by the net's index), and which slot it is (-1: not known yet)
++		std::map<int, std::shared_ptr<Mux>> muxes;
++		std::map<int, int> slotOfPeer;
++		std::array<int, MAX_PLAYERS> peerOfSlot;
++		std::set<int> seenUp;                          // connections that were up (one going down is news)
++		// the host
++		MatchHub hub;
++		std::array<std::string, MAX_PLAYERS> codes;
++		std::array<uint8_t, MAX_PLAYERS> linked{};
++		uint32_t rosterSeq = 0;
++		std::vector<uint8_t> lastRoster[MAX_PLAYERS];
++		// a guest
++		std::unique_ptr<MatchLink> toHost;
++		int hostPeer = -1;
++		Roster roster;
++		bool haveRoster = false;
++		uint32_t rosterIn = 0, reportSeq = 0;
++		std::vector<uint8_t> lastReport;
++		std::map<int, int> dialedSlot;                 // the dials this side made: the peer index -> the slot it's for
++		std::map<int, std::chrono::steady_clock::time_point> dialAt;
++		std::array<std::chrono::steady_clock::time_point, MAX_PLAYERS> lastHello{};
++		std::string lastText;
++
++		void Log(const std::string& s)
++		{
++			if (log)
++				log("[net] 0173: " + s);
++		}
++
++		std::shared_ptr<Mux> MuxOf(int peer)
++		{
++			auto it = muxes.find(peer);
++			if (it != muxes.end())
++				return it->second;
++			std::shared_ptr<Pipe> p = net->PeerPipe(peer);
++			if (!p)
++				return nullptr;
++			auto m = std::make_shared<Mux>(p);
++			m->Attach(Mux::CH_MESH, true);
++			muxes[peer] = m;
++			return m;
++		}
++
++		void Bind(int slot, int peer)
++		{
++			peerOfSlot[slot] = peer;
++			slotOfPeer[peer] = slot;
++		}
++
++		void Unbind(int slot)
++		{
++			const int p = peerOfSlot[slot];
++			if (p >= 0)
++				slotOfPeer.erase(p);
++			peerOfSlot[slot] = -1;
++		}
++
++		bool SlotUp(int s) const { return peerOfSlot[s] >= 0 && net->PeerUp(peerOfSlot[s]); }
++
++		void PumpHost()
++		{
++			const int n = net->PeerCount();
++			// new connections: the lowest free slot (none free: left alone, said once)
++			for (int i = 0; i < n; i++)
++			{
++				if (!net->PeerUp(i) || slotOfPeer.count(i))
++					continue;
++				if (!seenUp.insert(i).second)
++					continue;
++				int slot = -1;
++				for (uint32_t s = 1; s < players; s++)
++					if (peerOfSlot[s] < 0)
++					{
++						slot = (int)s;
++						break;
++					}
++				if (slot < 0)
++				{
++					Log(Fmt("connection %d came with the room full (%u players)", i, players));
++					continue;
++				}
++				std::shared_ptr<Mux> m = MuxOf(i);
++				std::string err;
++				if (!m || !hub.Add(slot, m, err))
++				{
++					Log(Fmt("connection %d: no match link (%s)", i, err.c_str()));
++					continue;
++				}
++				Bind(slot, i);
++				codes[slot].clear();
++				linked[slot] = 0;
++				Log(Fmt("player %d joined (connection %d)", slot + 1, i));
++			}
++			// a guest gone before the room is ready: its slot free again
++			for (uint32_t s = 1; s < players; s++)
++			{
++				const int p = peerOfSlot[s];
++				if (p < 0 || net->PeerUp(p))
++					continue;
++				Log(Fmt("player %d's connection ended", s + 1));
++				hub.Remove((int)s);
++				Unbind((int)s);
++				codes[s].clear();
++				linked[s] = 0;
++			}
++			// the reports
++			for (uint32_t s = 1; s < players; s++)
++			{
++				uint32_t seq = 0;
++				std::vector<uint8_t> d;
++				std::string code;
++				uint8_t mask = 0;
++				if (peerOfSlot[s] >= 0 && hub.Latest((int)s, 'K', seq, d) && MeshReportRead(d, code, mask))
++				{
++					codes[s] = code;
++					linked[s] = mask;
++				}
++			}
++			// the roster to every guest when it changed
++			for (uint32_t s = 1; s < players; s++)
++			{
++				if (peerOfSlot[s] < 0)
++					continue;
++				Roster r;
++				r.players = (uint8_t)players;
++				r.you = (uint8_t)s;
++				r.roomId = roomId;
++				for (uint32_t i = 0; i < players; i++)
++				{
++					r.present[i] = i == 0 || peerOfSlot[i] >= 0;
++					r.codes[i] = i == 0 || i == s ? std::string() : codes[i];
++				}
++				std::vector<uint8_t> e = r.Encode();
++				if (e != lastRoster[s])
++				{
++					lastRoster[s] = e;
++					hub.Post((int)s, 'Y', ++rosterSeq, e);
++				}
++			}
++		}
++
++		void PumpGuest()
++		{
++			const int hp = net->HostPeer();
++			if (hp < 0 || !net->PeerUp(hp))
++			{
++				if (toHost && hp != hostPeer)
++				{
++					toHost->Close();
++					toHost.reset();
++				}
++				return;
++			}
++			if (!toHost || hp != hostPeer)
++			{
++				hostPeer = hp;
++				std::shared_ptr<Mux> m = MuxOf(hp);
++				toHost = std::make_unique<MatchLink>();
++				std::string err;
++				if (!m || !toHost->Open(m, err))
++				{
++					toHost.reset();
++					return;
++				}
++				seenUp.insert(hp);
++			}
++			uint32_t seq = 0;
++			std::vector<uint8_t> d;
++			Roster r;
++			if (toHost->Latest('Y', seq, d) && seq != rosterIn && Roster::Decode(d, r))
++			{
++				rosterIn = seq;
++				if (!haveRoster || r.you != roster.you || r.players != roster.players)
++					Log(Fmt("the room: %u players, this PC player %d", r.players, r.you + 1));
++				// a slot left: its connection forgotten (a new guest there is dialed again)
++				for (uint32_t s = 1; s < MAX_PLAYERS; s++)
++					if (haveRoster && roster.present[s] && !r.present[s] && (int)s != r.you && peerOfSlot[s] >= 0)
++					{
++						Log(Fmt("player %d left the room", s + 1));
++						Unbind((int)s);
++					}
++				roster = r;
++				haveRoster = true;
++				players = r.players;
++				local = r.you;
++				roomId = r.roomId;
++				Bind(0, hp);
++			}
++			if (!haveRoster)
++				return;
++			const auto now = std::chrono::steady_clock::now();
++			// a guest's connection that ended: forgotten (the later slot dials again)
++			for (uint32_t s = 1; s < players; s++)
++				if ((int)s != local && peerOfSlot[s] >= 0 && !SlotUp((int)s))
++				{
++					Log(Fmt("the connection to player %u ended", s + 1));
++					Unbind((int)s);
++				}
++			// dial the guests in lower slots (their codes from the host)
++			for (int s = 1; s < local; s++)
++			{
++				if (!roster.present[s] || roster.codes[s].empty() || peerOfSlot[s] >= 0)
++					continue;
++				bool dialing = false;
++				for (auto& [p, ds] : dialedSlot)
++					if (ds == s && (net->PeerUp(p) || (!seenUp.count(p) && now - dialAt[p] < std::chrono::seconds(35))))
++						dialing = true;            // a dial for it still going (or up, waiting for the answer)
++				if (dialing)
++					continue;
++				std::string why;
++				const int p = net->Dial(roster.codes[s], why);
++				if (p < 0)
++				{
++					Log(Fmt("the dial of player %d failed: %s", s + 1, why.c_str()));
++					continue;
++				}
++				dialedSlot[p] = s;
++				dialAt[p] = now;
++				Log(Fmt("dialing player %d (connection %d)", s + 1, p));
++			}
++			// the mesh hellos: the dialer says its slot until answered; the other side answers each
++			const int n = net->PeerCount();
++			for (int i = 0; i < n; i++)
++			{
++				if (i == hp || !net->PeerUp(i))
++					continue;
++				seenUp.insert(i);
++				std::shared_ptr<Mux> m = MuxOf(i);
++				if (!m)
++					continue;
++				auto ds = dialedSlot.find(i);
++				std::vector<uint8_t> msg;
++				while (m->Recv(Mux::CH_MESH, msg))
++				{
++					char type = 0;
++					uint8_t slot = 0;
++					uint32_t room = 0;
++					if (!MeshHelloRead(msg, type, slot, room) || room != roomId)
++						continue;
++					if (type == 'H' && ds == dialedSlot.end() && (int)slot > local && slot < players)
++					{
++						const std::vector<uint8_t> a = MeshHelloMake('A', (uint8_t)local, roomId);
++						m->Send(Mux::CH_MESH, a.data(), a.size());
++						if (peerOfSlot[slot] != i)
++						{
++							if (peerOfSlot[slot] >= 0)
++								slotOfPeer.erase(peerOfSlot[slot]);
++							Bind(slot, i);
++							Log(Fmt("player %d connected (it dialed)", slot + 1));
++						}
++					}
++					else if (type == 'A' && ds != dialedSlot.end() && (int)slot == ds->second && peerOfSlot[slot] != i)
++					{
++						Bind(slot, i);
++						Log(Fmt("player %d connected (this PC dialed)", slot + 1));
++					}
++				}
++				if (ds != dialedSlot.end() && peerOfSlot[ds->second] != i && now - lastHello[ds->second] >= std::chrono::milliseconds(50))
++				{
++					lastHello[ds->second] = now;
++					const std::vector<uint8_t> h = MeshHelloMake('H', (uint8_t)local, roomId);
++					m->Send(Mux::CH_MESH, h.data(), h.size());
++				}
++			}
++			// the report: this PC's code and the slots it reaches
++			uint8_t mask = 0;
++			for (uint32_t s = 0; s < players; s++)
++				if ((int)s != local && SlotUp((int)s))
++					mask |= (uint8_t)(1u << s);
++			const std::vector<uint8_t> rep = MeshReportMake(net->OwnCode(), mask);
++			if (rep != lastReport)
++			{
++				lastReport = rep;
++				toHost->Post('K', ++reportSeq, rep);
++			}
++		}
++
++		bool ReadyLocked() const
++		{
++			if (players < 2 || local < 0)
++				return false;
++			for (uint32_t s = 0; s < players; s++)
++				if ((int)s != local && !SlotUp((int)s))
++					return false;
++			if (local != 0)
++				return true;
++			// the host: every guest reaches every other slot
++			for (uint32_t s = 1; s < players; s++)
++			{
++				uint8_t want = 0;
++				for (uint32_t t = 0; t < players; t++)
++					if (t != s)
++						want |= (uint8_t)(1u << t);
++				if ((linked[s] & want) != want)
++					return false;
++			}
++			return true;
++		}
++	};
++
++	Mesh::Mesh(PeerNet* net, const Options& o, LogFn log) : m(std::make_unique<Impl>())
++	{
++		m->net = net;
++		m->opt = o;
++		m->log = std::move(log);
++		m->peerOfSlot.fill(-1);
++		if (o.host)
++		{
++			m->players = std::min<uint32_t>(std::max<uint32_t>(o.players, 2), MAX_PLAYERS);
++			m->local = 0;
++			m->roomId = o.roomId;
++			while (!m->roomId)
++				m->roomId = (uint32_t)std::random_device{}() ^ (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count();
++		}
++	}
++
++	Mesh::~Mesh()
++	{
++		std::unique_lock _l(m->mu);
++		if (m->toHost)
++			m->toHost->Close();
++	}
++
++	void Mesh::Pump()
++	{
++		std::unique_lock _l(m->mu);
++		if (!m->net)
++			return;
++		if (m->opt.host)
++			m->PumpHost();
++		else
++			m->PumpGuest();
++		const std::string t = [&] {
++			std::string s = Fmt("%u players, this PC player %d:", m->players, m->local + 1);
++			for (uint32_t i = 0; i < m->players; i++)
++				if ((int)i != m->local)
++					s += Fmt(" player %u %s;", i + 1, m->SlotUp((int)i) ? "connected" : "not connected");
++			return s + (m->ReadyLocked() ? " ready" : " not ready");
++		}();
++		if (t != m->lastText && m->local >= 0)
++		{
++			m->lastText = t;
++			m->Log("the mesh: " + t);
++		}
++	}
++
++	bool Mesh::Ready() const
++	{
++		std::unique_lock _l(m->mu);
++		return m->ReadyLocked();
++	}
++
++	int Mesh::LocalSlot() const
++	{
++		std::unique_lock _l(m->mu);
++		return m->local;
++	}
++
++	uint32_t Mesh::Players() const
++	{
++		std::unique_lock _l(m->mu);
++		return m->players;
++	}
++
++	uint32_t Mesh::RoomId() const
++	{
++		std::unique_lock _l(m->mu);
++		return m->roomId;
++	}
++
++	std::shared_ptr<Mux> Mesh::SlotMux(int slot) const
++	{
++		std::unique_lock _l(m->mu);
++		if (slot < 0 || slot >= (int)MAX_PLAYERS || slot == m->local || m->peerOfSlot[slot] < 0)
++			return nullptr;
++		auto it = m->muxes.find(m->peerOfSlot[slot]);
++		return it == m->muxes.end() ? nullptr : it->second;
++	}
++
++	std::vector<std::shared_ptr<Mux>> Mesh::Muxes() const
++	{
++		const uint32_t n = Players();
++		std::vector<std::shared_ptr<Mux>> v(n);
++		for (uint32_t i = 0; i < n; i++)
++			v[i] = SlotMux((int)i);
++		return v;
++	}
++
++	MatchHub& Mesh::Hub() { return m->hub; }
++
++	MatchLink* Mesh::ToHost()
++	{
++		std::unique_lock _l(m->mu);
++		return m->toHost.get();
++	}
++
++	std::string Mesh::Text() const
++	{
++		std::unique_lock _l(m->mu);
++		return m->lastText;
++	}
+ }
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index ce8b806..9c7bb16 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -48,6 +48,7 @@
+ #include <functional>
+ #include <map>
+ #include <memory>
++#include <mutex>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -112,7 +113,7 @@ namespace Smash4Net
+ 	};
+ 	struct MuxStats
+ 	{
+-		uint64_t sent[3] = {}, received[3] = {};         // messages, by channel (1 the battle's, 2 the match link's)
++		uint64_t sent[4] = {}, received[4] = {};         // messages, by channel (1 the battle's, 2 the match link's, 3 0173's mesh hello)
+ 		uint64_t fragmented = 0, fragments = 0;          // messages sent in fragments, the fragments sent
+ 		uint64_t reassembled = 0, fragLost = 0;          // messages put together again; partial ones given up (a fragment lost)
+ 		uint64_t sendFailed = 0, tooBig = 0;             // datagrams the pipe didn't take (not connected); messages over 255 fragments
+@@ -125,7 +126,8 @@ namespace Smash4Net
+ 	class Mux
+ 	{
+ 	public:
+-		enum : uint8_t { CH_BATTLE = 1, CH_MATCH = 2, CH_COUNT = 3 };
++		// 0173: CH_MESH, a guest's connection to another guest (the mesh of 3 - 4 players): which player each end is (Mesh)
++		enum : uint8_t { CH_BATTLE = 1, CH_MATCH = 2, CH_MESH = 3, CH_COUNT = 4 };
+ 		static constexpr uint8_t FRAG = 0x80;
+ 		static constexpr size_t FRAG_HEAD = 5, MAX_FRAGS = 255;
+ 		explicit Mux(std::shared_ptr<Pipe> pipe);
+@@ -147,6 +149,19 @@ namespace Smash4Net
+ 	// the invite code; the guest joins with the code (CEMU_SMASH4_NET_CODE, or pasted into the room window). A thread watches its status:
+ 	// the state, the path (relay / direct) and the round trip go to the log callback (never the code, never an address) and its
+ 	// changes on screen. A build without iroh (SMASH4_IROH not defined): Start fails, said in words
++	// 0173: this PC's connections to the other PCs of a 3 - 4 player room (IrohRoom in mesh mode; a test's in-memory net): indices stable for
++	// the room, a pipe each; a dial of another PC's code; this PC's own code (what the others dial); the guest's connection to the host
++	class PeerNet
++	{
++	public:
++		virtual ~PeerNet() = default;
++		virtual int PeerCount() = 0;
++		virtual std::shared_ptr<Pipe> PeerPipe(int i) = 0;
++		virtual int Dial(const std::string& code, std::string& why) = 0;
++		virtual std::string OwnCode() = 0;          // "" until the room is open
++		virtual int HostPeer() = 0;                 // a guest's connection to the host (-1: none, or this PC hosts)
++		virtual bool PeerUp(int i) = 0;
++	};
+ 	enum class RoomState { Off, Opening, Waiting, NeedCode, Connecting, Connected, Lost, Failed };
+ 	const char* RoomStateName(RoomState s);
+ 	struct RoomView
+@@ -159,8 +174,13 @@ namespace Smash4Net
+ 		float rttMs = 0;
+ 		uint32_t showSeq = 0;       // counts up when the window should be shown (again): the room opened, the connection lost
+ 		bool canRestart = false;    // a new room (host) / another code (guest) possible now
++		// 0173 (mesh mode): every connection: its state (RoomState: Connecting / Connected / Lost / Failed), path, round trip and whether this
++		// side dialed it
++		struct Peer { RoomState state = RoomState::Off; int path = 0; float rttMs = 0; bool dialed = false; };
++		std::vector<Peer> peers;
++		uint32_t peersUp = 0;
+ 	};
+-	class IrohRoom : public Pipe
++	class IrohRoom : public Pipe, public PeerNet
+ 	{
+ 	public:
+ 		struct Options
+@@ -168,6 +188,10 @@ namespace Smash4Net
+ 			bool host = true;
+ 			std::string relayUrl;   // empty: n0's public relays (CEMU_SMASH4_NET_RELAY: one both players set)
+ 			bool forceRelay = false, discovery = true, portmap = true;
++			// 0173: mesh mode (3 - 4 players; docs/rollback-4p.md): the connections this room takes (the host: its guests; a guest: the host and
++			// the other guests), more than 1. Every PC opens its own room (a guest's code is for the other guests: the host hands it out); the
++			// guest's Join dials the host's code on it. 1: 0162's room (one guest, the room itself the pipe)
++			uint32_t maxPeers = 1;
+ 		};
+ 		using Notify = std::function<void(const std::string& logLine, const std::string& onScreen)>;
+ 		static bool Available();    // the build links iroh
+@@ -181,16 +205,31 @@ namespace Smash4Net
+ 		bool Restart(std::string& why);                      // the host: a new room (a new code); the guest: back to the paste box
+ 		RoomView View();
+ 		bool IsHost() const { return m_opt.host; }
++		bool IsMesh() const { return m_opt.maxPeers > 1; }
+ 		int Send(const uint8_t* data, size_t len) override;
+ 		int Recv(uint8_t* buf, size_t cap) override;
+ 		bool Connected() override;
+ 		std::string PathText() override;
++		// 0173 (mesh mode): the connections (indices 0 .., stable), one as a pipe, a dial of another PC's code (its index; < 0: not, `why`),
++		// this PC's own code (the host's: the invite; a guest's: for the other guests, never shown), the guest's connection to the host (-1:
++		// none yet), one connection's state ("connected (direct), 12 ms" style, never an address)
++		int PeerCount() override;
++		std::shared_ptr<Pipe> PeerPipe(int i) override;
++		int Dial(const std::string& code, std::string& why) override;
++		std::string OwnCode() override;
++		int HostPeer() override;
++		bool PeerUp(int i) override;
++		std::string PeerText(int i);
+ 	private:
+ 		struct Impl;
+ 		Options m_opt;
+ 		std::unique_ptr<Impl> m;
+ 	};
+ 
++	// 0173: one of 3 - 4 players leaves mid-match: Play (the others play on: GekkoNet gives that player neutral input from the frame its peers
++	// agree on), End (every session ends, as with 2 players)
++	enum class LeaveMode { Play, End };
++	constexpr uint32_t MAX_PLAYERS = 4;
+ 	struct Config
+ 	{
+ 		Kind kind = Kind::Off;
+@@ -244,7 +283,15 @@ namespace Smash4Net
+ 		// (Game::HoldDelay, before the first input) and the start: the host plans it (a lead of 1.5 round trips + 40 ms, 80 ms at least)
+ 		// and sends the time left in 'S' messages; the guest starts at the earliest arrival + the time left - half the least round trip
+ 		uint32_t holdMs = 0, holdPings = 16, holdMaxMs = 10000, pingEveryMs = 20;
++		// 0173 (docs/rollback-4p.md): 3 - 4 players (Host / Join). peerMuxes: one entry per player slot (players = its size, 2 - MAX_PLAYERS),
++		// the mux of the connection to that player's PC (the mesh: every PC connected to every other), this side's own slot empty; localSlot:
++		// this side's player (0 the host; a guest the slot the room gave it). GekkoNet's player handle is the slot on every PC. Empty: two
++		// players over `mux` / the socket (0101 - 0172)
++		std::vector<std::shared_ptr<Mux>> peerMuxes;
++		int localSlot = -1;
++		LeaveMode leave = LeaveMode::Play;
+ 	};
++	inline bool IsMesh(const Config& c) { return IsPeer(c.kind) && !c.peerMuxes.empty(); }
+ 
+ 	// 0145: what the hold measured and agreed (Game::Held)
+ 	struct HoldInfo
+@@ -412,6 +459,12 @@ namespace Smash4Net
+ 		virtual uint32_t HoldDelay(float rttMs) { (void)rttMs; return 0; }
+ 		// 0145: the hold is over (the start agreed); the first boundary's update follows
+ 		virtual void Held(const HoldInfo& h) { (void)h; }
++		// 0173 (3 - 4 players): every player's hello by slot (after Agreed, which gets slots 0 and 1); a desync found with the player in `slot`
++		// (Desync's default); a player who left mid-match while the others play on (LeaveMode::Play: its input neutral from the frame the
++		// remaining peers agree on)
++		virtual void AgreedAll(const std::vector<std::string>& hellos) { (void)hellos; }
++		virtual void DesyncWith(int f, uint32_t local, uint32_t remote, int slot) { (void)slot; Desync(f, local, remote); }
++		virtual void PlayerLeft(int slot, const std::string& why) { (void)slot; (void)why; }
+ 	};
+ 
+ 	// one game event, as the mapping reads it (GekkoNet's, or a test's)
+@@ -434,6 +487,7 @@ namespace Smash4Net
+ 		enum Type { Other, Desync, Started, Disconnected, ReplayDesync, ReplayFinished } type = Other;
+ 		int frame = 0;
+ 		uint32_t local = 0, remote = 0;             // ReplayDesync: the checksum now, the recorded one
++		int peer = -1;                              // 0173: Desync / Disconnected: the remote player's handle (its slot)
+ 	};
+ 
+ 	// one update's events in the probe's terms (MakePlan checks the order the mapping relies on)
+@@ -472,12 +526,13 @@ namespace Smash4Net
+ 		virtual void SetLocalDelay(uint32_t) {}
+ 		virtual bool Ping(float&, float&) { return false; }
+ 		virtual float LastPing() { return 0.f; }    // 0143: GekkoNet's last round trip (0: none)
++		virtual void MarkGone(int slot) { (void)slot; }   // 0173: a remote player left mid-match (left out of the pings)
+ 	};
+ 	class Link;
+ 	// a GekkoNet session of the config's kind (nullptr and `error` when it can't be made); Host / Join send through `link`;
+ 	// a Replay's recording is cfg.replay (`userData` then holds the recording's application data)
+ 	std::unique_ptr<Source> MakeGekkoSource(const Config& cfg, std::string& error, Link* link = nullptr, const std::string& userData = std::string(),
+-		std::string* replayUserData = nullptr);
++		std::string* replayUserData = nullptr, const std::vector<Link*>* meshLinks = nullptr);
+ 
+ 	// ---- the link (stage 2): one UDP socket to the other side, the agreement's messages, the simulated link ----
+ 	struct LinkStats
+@@ -495,7 +550,8 @@ namespace Smash4Net
+ 		~Link();
+ 		bool Open(uint16_t localPort, const std::string& peer, const SimLink& sim, uint32_t simSeed, std::string& error);
+ 		// 0162: over the iroh connection's battle channel (no socket, no address: the room's one other player)
+-		bool Open(std::shared_ptr<Mux> mux, const SimLink& sim, uint32_t simSeed, std::string& error);
++		// 0173: peerId, the remote player's 1-byte GekkoNet address (its slot + 1 in a mesh; 1 with two players), `name` its words in the logs
++		bool Open(std::shared_ptr<Mux> mux, const SimLink& sim, uint32_t simSeed, std::string& error, uint8_t peerId = 1, const std::string& name = std::string());
+ 		void Close();
+ 		bool IsOpen() const;
+ 		const std::string& PeerAddr() const;        // the peer as "a.b.c.d:port" (0162: "the other player (iroh)")
+@@ -607,7 +663,7 @@ namespace Smash4Net
+ 		bool LateChannel() const { return m_lateChannel; }
+ 		int LiveFrame() const { return m_liveFrame; }   // 0143: the frame the last boundary made live (-1: none)
+ 		const LateStats& GetLateStats() const { return m_lst; }
+-		const LinkStats* GetLinkStats() const { return m_link ? &m_link->Stats() : nullptr; }
++		const LinkStats* GetLinkStats() const { const Link* l = FirstLink(); return l ? &l->Stats() : nullptr; }
+ 		uint32_t GekkoLocalDelay() const { return GekkoDelay(m_cfg.delay, m_cfg.late); }
+ 		// lingerMs: GekkoNet polled that long first (the other side's last inputs; the match's end)
+ 		void End(const std::string& why, uint32_t lingerMs = 0);
+@@ -616,7 +672,14 @@ namespace Smash4Net
+ 		const std::string& Port1Hello() const { return m_hello[0]; }
+ 		const std::string& Port2Hello() const { return m_hello[1]; }
+ 		std::string RecordingPath() const { return m_recorded; }  // the recording written at the end (empty: none)
+-		Link* GetLink() { return m_link.get(); }
++		Link* GetLink() { return FirstLink(); }
++		// 0173: 3 - 4 players: the link to the player in `slot` (nullptr: this side's own, or none), the players, this side's slot, every hello,
++		// the slots that left mid-match
++		Link* LinkOf(int slot) { return m_link ? (slot == 1 - LocalSlot() ? m_link.get() : nullptr) : slot >= 0 && slot < (int)m_links.size() ? m_links[slot].get() : nullptr; }
++		uint32_t Players() const { return IsMesh(m_cfg) ? (uint32_t)m_cfg.peerMuxes.size() : 2; }
++		int LocalSlot() const { return IsMesh(m_cfg) ? m_cfg.localSlot : m_cfg.kind == Kind::Join ? 1 : 0; }
++		const std::vector<std::string>& Hellos() const { return m_hellos; }
++		uint32_t LeftMask() const { return m_leftMask; }
+ 		uint32_t Window() const { return m_window; }
+ 		const Stats& GetStats() const { return m_st; }
+ 		const Config& GetConfig() const { return m_cfg; }
+@@ -649,13 +712,21 @@ namespace Smash4Net
+ 		bool LateCheck(int k);                                         // 0143: the catches no load covered in time (false: ended)
+ 		void HoldEvents();                                             // 0143: a poll's session events kept for the boundary
+ 		Result Agree();
++		Result AgreeMesh();                                            // 0173
+ 		Result Hold();                                                 // 0145
++		Result HoldMesh();                                             // 0173
++		Link* FirstLink() const;                                       // 0173: the 2-player link, else a mesh's first
++		template<typename F> void ForLinks(F f) { if (m_link) f(*m_link); for (auto& l : m_links) if (l) f(*l); }
+ 		void SetDelayBeforeStart(uint32_t d);                          // 0145: before the first add
+ 		bool SessionEvents(int k, std::chrono::steady_clock::time_point t0);
+ 		void Pace();
+ 		void SaveRecording();
+ 		Config m_cfg;
+ 		std::unique_ptr<Link> m_link;
++		std::vector<std::unique_ptr<Link>> m_links;     // 0173: a mesh's links by slot (this side's own empty)
++		std::vector<Link*> m_linkPtrs;                  // ... as GekkoNet's adapter takes them
++		std::vector<std::string> m_hellos;              // 0173: every player's hello by slot
++		uint32_t m_leftMask = 0;                        // 0173: the slots that left mid-match (LeaveMode::Play)
+ 		bool m_agreeing = false, m_started = false;
+ 		std::string m_hello[2];
+ 		std::string m_recorded;
+@@ -674,7 +745,7 @@ namespace Smash4Net
+ 		int m_liveFrame = -1;                           // the frame the last boundary made live (-1: the last boundary didn't)
+ 		int m_lateAddedIn = -1;                         // the live frame a late add was made in
+ 		struct Catch { SideRec rec{}; int port = 0; bool replaced = false; };
+-		std::map<int, Catch> m_catches;
++		std::map<int, Catch> m_catches;                 // 0173: by frame x 8 + port (one per remote port and frame)
+ 		std::vector<SessionEvent> m_held;
+ 		LateStats m_lst;
+ 		// 0145
+@@ -770,4 +841,82 @@ namespace Smash4Net
+ 	std::vector<uint8_t> RulesMsgMake(uint8_t flags, uint8_t items, const uint8_t* d458, const uint8_t* mode);
+ 	// "" when it isn't a good 'R'; else its words: "Stock: 3 stocks, ...; items off" (+ " (the host is setting them now)" with bit 0)
+ 	std::string RulesMsgText(const std::vector<uint8_t>& m);
++
++	// ---- 0173 (docs/rollback-4p.md, stage 1): up to 4 players ----
++	// The host's match links to every guest (a star: the picks come from every guest, one set-up goes to all; the guests' battles are a
++	// mesh, Config::peerMuxes). Each guest's MatchLink is 0148's, on its connection to the host
++	class MatchHub
++	{
++	public:
++		~MatchHub();
++		bool Add(int slot, std::shared_ptr<Mux> mux, std::string& error);   // a match link on that guest's connection
++		void Remove(int slot);
++		std::vector<int> Slots() const;
++		MatchLink* Of(int slot) const;
++		void SetHello(const std::string& text);                             // every guest's (and the ones added later)
++		bool PostAll(char type, uint32_t seq, const std::vector<uint8_t>& payload);
++		bool Post(int slot, char type, uint32_t seq, const std::vector<uint8_t>& payload);
++		bool AllAcked(char type, uint32_t seq) const;                       // every guest acknowledged it (no guest: false)
++		bool Latest(int slot, char type, uint32_t& seq, std::vector<uint8_t>& payload) const;
++		// every guest's latest of a type, at least minSeq (false until each has one)
++		bool LatestAll(char type, uint32_t minSeq, std::map<int, std::vector<uint8_t>>& out) const;
++		// MatchHelloCompare of this side's hello with each guest's that came: "" when they all go together, else "player N: ..." for each
++		std::string HelloProblems(const std::string& mine) const;
++	private:
++		mutable std::mutex m_mu;                    // (the mesh's pump thread adds and removes; the game's thread posts and reads)
++		std::string m_hello;
++		std::map<int, std::unique_ptr<MatchLink>> m_links;
++	};
++
++	// the room's roster ('Y' on the match link, the host -> each guest, sent again whenever it changes): the players the host wants (2 - 4),
++	// the room's id (a mesh hello from another room is refused), the receiver's own slot, and each slot's state and code (the codes are
++	// for the guests' own connections to each other: never logged or shown)
++	struct Roster
++	{
++		static constexpr uint8_t VERSION = 1;
++		uint8_t players = 2;
++		uint8_t you = 0;
++		uint32_t roomId = 0;
++		std::array<bool, MAX_PLAYERS> present{};
++		std::array<std::string, MAX_PLAYERS> codes;
++		std::vector<uint8_t> Encode() const;
++		static bool Decode(const std::vector<uint8_t>& d, Roster& out);
++	};
++	// a guest's report ('K', the guest -> the host): its own code and the slots it has a working connection to (bit s: slot s)
++	std::vector<uint8_t> MeshReportMake(const std::string& code, uint8_t linkedMask);
++	bool MeshReportRead(const std::vector<uint8_t>& d, std::string& code, uint8_t& linkedMask);
++	// the mesh hello on Mux::CH_MESH ('H' from the PC that dialed: its slot and the room's id; 'A' the answer)
++	std::vector<uint8_t> MeshHelloMake(char type, uint8_t slot, uint32_t roomId);
++	bool MeshHelloRead(const std::vector<uint8_t>& d, char& type, uint8_t& slot, uint32_t& roomId);
++
++	// the mesh of one PC (docs/rollback-4p.md "The mesh"): the host takes guests into the free slots in the order they connect (1, 2, 3),
++	// gives each the roster, and each guest dials the guests in lower slots with the codes in it (the later one dials: no two dials cross),
++	// says which slot it is on each such connection (CH_MESH) and reports the slots it reaches; Ready when every slot is connected to every
++	// other (the host knows from the reports, a guest from its own and the roster). Pump it often (a thread, every few ms)
++	class Mesh
++	{
++	public:
++		struct Options
++		{
++			bool host = true;
++			uint32_t players = 3;       // the host: the players the room is for (2 - MAX_PLAYERS); a guest: from the roster
++			uint32_t roomId = 0;        // the host: the room's id (0: one is drawn)
++		};
++		using LogFn = std::function<void(const std::string&)>;
++		Mesh(PeerNet* net, const Options& o, LogFn log);
++		~Mesh();
++		void Pump();
++		bool Ready() const;
++		int LocalSlot() const;          // the host 0; a guest its roster slot (-1: none yet)
++		uint32_t Players() const;
++		uint32_t RoomId() const;
++		std::shared_ptr<Mux> SlotMux(int slot) const;
++		std::vector<std::shared_ptr<Mux>> Muxes() const;   // Config::peerMuxes (players entries, this side's own empty)
++		MatchHub& Hub();                // the host's match links (by slot)
++		MatchLink* ToHost();            // a guest's match link to the host (nullptr until connected)
++		std::string Text() const;       // "players 4: slot 1 connected, ... (no codes, no addresses)"
++	private:
++		struct Impl;
++		std::unique_ptr<Impl> m;
++	};
+ }
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 7b6d6ee..59f899d 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -18135,7 +18135,11 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0172";
++	static std::string s_netHelloPatches = "0101-0173";
++	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
++	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
++	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
++	static uint32_t s_netPlayersWanted = 2;
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -25064,6 +25068,27 @@ namespace Smash4Probe
+ 				else if (!IEq(cs, "1on1"))
+ 					Log("[net] CEMU_SMASH4_NET_CSS={}: not 1on1, internet or normal; 1on1", cs);
+ 			}
++			// 0173: CEMU_SMASH4_NET_PLAYERS=2 - 4 (stage 1: read and logged; two played), CEMU_SMASH4_NET_LEAVE=play (the default) / end
++			s_netPlayersWanted = 2;
++			if (const char* np = Setting("CEMU_SMASH4_NET_PLAYERS"); np && *np)
++			{
++				const int v = atoi(np);
++				if (v >= 2 && v <= (int)Smash4Net::MAX_PLAYERS)
++					s_netPlayersWanted = (uint32_t)v;
++				else
++					Log("[net] 0173: CEMU_SMASH4_NET_PLAYERS={}: not 2 - {}; 2", np, Smash4Net::MAX_PLAYERS);
++				if (s_netPlayersWanted > 2)
++					Log("[net] 0173: CEMU_SMASH4_NET_PLAYERS={}: this build has the net core for 3 - 4 players (docs/rollback-4p.md, stage 1) but "
++						"not yet the character select and the room window for them: the match is played by 2 PCs", s_netPlayersWanted);
++			}
++			s_netCfg.leave = Smash4Net::LeaveMode::Play;
++			if (const char* lv = Setting("CEMU_SMASH4_NET_LEAVE"); lv && *lv)
++			{
++				if (IEq(lv, "end"))
++					s_netCfg.leave = Smash4Net::LeaveMode::End;
++				else if (!IEq(lv, "play"))
++					Log("[net] 0173: CEMU_SMASH4_NET_LEAVE={}: not play or end; play", lv);
++			}
+ 			// 0166: CEMU_SMASH4_NET_PLACE_PADS=on (the default) / off: the select's places' pads (MENUSAVE +0x4AC) put back at its entry
+ 			s_f2PlacesOn = !Setting("CEMU_SMASH4_NET_PLACE_PADS") || !(IEq(Setting("CEMU_SMASH4_NET_PLACE_PADS"), "off") ||
+ 				IEq(Setting("CEMU_SMASH4_NET_PLACE_PADS"), "0"));

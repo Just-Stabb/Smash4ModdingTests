@@ -217,3 +217,94 @@ fn second_guest_is_refused() {
     guest.close();
     host.close();
 }
+
+fn own_code(net: &Net) -> String {
+    host_code(net)
+}
+
+fn peer_connected(net: &Net, i: i32) -> bool {
+    match net.peer_status(i) {
+        Ok(s) => {
+            assert_ne!(s.state, State::Failed as i32, "peer {i} failed: {}", err::text(s.error));
+            s.state == State::Connected as i32
+        }
+        Err(_) => false,
+    }
+}
+
+/// 0173: three endpoints in mesh mode: the host's room takes both guests; the second guest dials the first one's code (the host would
+/// hand it over); every pair exchanges datagrams on its own connection; a fourth over the room's limit is refused; the legacy
+/// one-guest calls keep their meaning
+#[test]
+fn mesh_of_three() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (_server, relay) = rt.block_on(local_relay());
+    let f = flags::NO_DISCOVERY | flags::NO_PORTMAP;
+    let host = Net::new(Some(&relay), f).unwrap();
+    let g1 = Net::new(Some(&relay), f).unwrap();
+    let g2 = Net::new(Some(&relay), f).unwrap();
+    for n in [&host, &g1, &g2] {
+        assert_eq!(n.set_max_peers(2), err::OK);
+    }
+    assert_eq!(host.set_max_peers(0), err::INVALID_ARG);
+    assert_eq!(host.dial("ABCDE"), err::CODE_LENGTH);
+    assert_eq!(host.host(), err::OK);
+    assert_eq!(g1.host(), err::OK);
+    assert_eq!(g2.host(), err::OK);
+    let (hc, c1) = (own_code(&host), own_code(&g1));
+    let _ = own_code(&g2);
+    assert_eq!(g1.dial(&hc), 0);
+    assert_eq!(g2.dial(&hc), 0);
+    assert_eq!(g2.dial(&c1), 1);
+    wait_for("the mesh", 40, || {
+        host.peer_count() == 2 && g1.peer_count() == 2 && (0..2).all(|i| peer_connected(&host, i) && peer_connected(&g1, i) && peer_connected(&g2, i))
+    });
+    assert_eq!(host.peer_status(0).unwrap().role, smash4_iroh::Role::Host as i32);
+    assert_eq!(g2.peer_status(1).unwrap().role, smash4_iroh::Role::Guest as i32);
+    assert_eq!(host.peer_status(5).err(), Some(err::INVALID_ARG));
+    // each pair on its own connection: a tag naming the sender, counted per receiver
+    let nets = [&host, &g1, &g2];
+    let mut buf = [0u8; 2048];
+    for round in 0..100u8 {
+        for (k, n) in nets.iter().enumerate() {
+            for i in 0..n.peer_count() {
+                assert_eq!(n.send_to(i, &[k as u8, round]), err::OK);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    for (k, n) in nets.iter().enumerate() {
+        let mut from = std::collections::BTreeMap::<u8, u32>::new();
+        for i in 0..n.peer_count() {
+            let mut senders = std::collections::BTreeSet::new();
+            while let Ok(len) = n.recv_from(i, &mut buf) {
+                if len == 0 {
+                    break;
+                }
+                senders.insert(buf[0]);
+                *from.entry(buf[0]).or_default() += 1;
+            }
+            assert_eq!(senders.len(), 1, "endpoint {k}'s connection {i}: one sender");
+        }
+        assert_eq!(from.len(), 2, "endpoint {k} heard both others");
+        assert!(from.values().all(|&c| c >= 95), "endpoint {k}: {from:?}");
+    }
+    // the room is full: a fourth endpoint's dial fails; the room stays open (legacy status: waiting)
+    let g3 = Net::new(Some(&relay), f).unwrap();
+    assert_eq!(g3.set_max_peers(2), err::OK);
+    assert_eq!(g3.host(), err::OK);
+    let _ = own_code(&g3);
+    assert_eq!(g3.dial(&hc), 0);
+    wait_for("the fourth refused", 40, || g3.peer_status(0).map(|s| s.state == State::Failed as i32 || s.state == State::Closed as i32).unwrap_or(false));
+    assert_eq!(host.status().state, State::Waiting as i32);
+    // a guest leaves: the others see its connection closed, theirs stay up
+    g1.close();
+    wait_for("g1's close", 15, || host.peer_status(0).unwrap().state == State::Closed as i32 && g2.peer_status(1).unwrap().state == State::Closed as i32);
+    assert!(peer_connected(&host, 1) && peer_connected(&g2, 0));
+    assert_eq!(host.send_to(0, b"x"), err::NOT_CONNECTED);
+    assert_eq!(host.send_to(1, b"x"), err::OK);
+    g3.close();
+    g2.close();
+    host.close();
+}

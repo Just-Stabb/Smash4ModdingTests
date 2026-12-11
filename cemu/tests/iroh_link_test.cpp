@@ -11,6 +11,11 @@
 //   room, its code (checked offline; a typo refused), the guest's join, connected (direct or relay), the rollbacks (the simulated link on
 //   top), the match link over the same connection, no datagram over 1162 bytes handed to iroh and none refused by it, no IPv4 address and
 //   never the invite code in any log line; then a guest forced onto the relay (CEMU_SMASH4_NET_IROH_PATH=relay)
+// - 0173 (docs/rollback-4p.md, stage 1): rooms of 3 and 4 PCs over an in-memory net with loss and reordering (the host's mesh giving slots
+//   in join order, the guests dialing each other with the codes the host hands out, a fourth PC refused by a room of three), the match link
+//   host -> every guest (each guest's hello and pick at the host, one set-up acknowledged by all), GekkoNet battles of 3 and 4 players (the
+//   same states on every PC, every player's inputs, with and without the simulated link), a player leaving mid-match (the others play on),
+//   a desync naming the player; then three real iroh rooms in mesh mode through the local relay and a battle of three over them
 // Build and run: cemu/tests/run_iroh_link_test.sh CEMU_TREE GEKKONET_DIR [IROH_CRATE_DIR]
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -53,6 +58,7 @@ struct MemWire
 	std::mt19937 rng{ 7 };
 	uint64_t tooBig = 0, sent = 0;
 	size_t maxSeen = 0;
+	bool closed = false;                             // 0173: one end closed the connection (both ends down)
 };
 struct MemPipe : Pipe
 {
@@ -63,7 +69,7 @@ struct MemPipe : Pipe
 	int Send(const uint8_t* d, size_t n) override
 	{
 		std::lock_guard<std::mutex> l(w->mu);
-		if (!up)
+		if (!up || w->closed)
 			return -7;
 		w->maxSeen = std::max(w->maxSeen, n);
 		if (n > WIRE_MAX)
@@ -94,7 +100,11 @@ struct MemPipe : Pipe
 		q.pop_front();
 		return (int)n;
 	}
-	bool Connected() override { return up; }
+	bool Connected() override
+	{
+		std::lock_guard<std::mutex> l(w->mu);
+		return up && !w->closed;
+	}
 	std::string PathText() override { return "in memory"; }
 };
 
@@ -691,15 +701,729 @@ static void TestIroh(const std::string& relay)
 	}
 }
 
+// ---- 0173: 3 - 4 players (docs/rollback-4p.md, stage 1) ----
+// an in-memory net of PCs (PeerNet): each node's own code; a dial of another node's code makes a connection (a MemWire, lossy as the net
+// says) on both nodes at once; a node closed takes its connections down
+struct MemNet;
+struct MemNode : PeerNet
+{
+	MemNet* net = nullptr;
+	std::string code;
+	int maxPeers = 3, hostPeer = -1;
+	bool closed = false;
+	std::vector<std::shared_ptr<MemPipe>> conns;
+	int PeerCount() override;
+	std::shared_ptr<Pipe> PeerPipe(int i) override;
+	int Dial(const std::string& c, std::string& why) override;
+	std::string OwnCode() override { return closed ? std::string() : code; }
+	int HostPeer() override;
+	bool PeerUp(int i) override
+	{
+		auto p = PeerPipe(i);
+		return p && p->Connected();
+	}
+	void Close();
+};
+struct MemNet
+{
+	std::mutex mu;
+	double lossPct = 0, swapPct = 0;
+	uint32_t seed = 100;
+	std::vector<std::unique_ptr<MemNode>> nodes;
+	MemNode* Add(int maxPeers)
+	{
+		auto n = std::make_unique<MemNode>();
+		n->net = this;
+		n->maxPeers = maxPeers;
+		n->code = "MEMCODE-" + std::to_string(nodes.size()) + "-QWERTY";
+		nodes.push_back(std::move(n));
+		return nodes.back().get();
+	}
+};
+int MemNode::PeerCount()
+{
+	std::lock_guard<std::mutex> l(net->mu);
+	return (int)conns.size();
+}
+std::shared_ptr<Pipe> MemNode::PeerPipe(int i)
+{
+	std::lock_guard<std::mutex> l(net->mu);
+	return i >= 0 && i < (int)conns.size() ? conns[i] : nullptr;
+}
+int MemNode::HostPeer()
+{
+	std::lock_guard<std::mutex> l(net->mu);
+	return hostPeer;
+}
+int MemNode::Dial(const std::string& c, std::string& why)
+{
+	std::lock_guard<std::mutex> l(net->mu);
+	MemNode* other = nullptr;
+	for (auto& n : net->nodes)
+		if (n->code == c && !n->closed && n.get() != this)
+			other = n.get();
+	if (!other || closed)
+	{
+		why = "no room with that code";
+		return -1;
+	}
+	if ((int)conns.size() >= maxPeers || (int)other->conns.size() >= other->maxPeers)
+	{
+		why = "every connection taken";
+		return -1;
+	}
+	auto w = std::make_shared<MemWire>();
+	w->lossPct = net->lossPct;
+	w->swapPct = net->swapPct;
+	w->rng.seed(net->seed++);
+	conns.push_back(std::make_shared<MemPipe>(w, 0));
+	other->conns.push_back(std::make_shared<MemPipe>(w, 1));
+	return (int)conns.size() - 1;
+}
+void MemNode::Close()
+{
+	std::lock_guard<std::mutex> l(net->mu);
+	closed = true;
+	for (auto& p : conns)
+	{
+		std::lock_guard<std::mutex> lw(p->w->mu);
+		p->w->closed = true;
+	}
+}
+
+static std::vector<uint8_t> AllOf(int f, uint32_t delay, int n)
+{
+	std::vector<uint8_t> b((size_t)n * PAD_RECORD_SIZE, 0);
+	if (f >= (int)delay)
+		for (int p = 0; p < n; p++)
+		{
+			const auto r = RecordOf(p, f);
+			memcpy(b.data() + p * PAD_RECORD_SIZE, r.data(), PAD_RECORD_SIZE);
+		}
+	return b;
+}
+
+static uint64_t StepAll(uint64_t st, const std::vector<uint8_t>& all)
+{
+	for (uint8_t b : all)
+		st = st * 1099511628211ull ^ b;
+	return Mix(st + 1);
+}
+
+// one PC's fake game of N players: its state folds every player's record each frame (PeerGame's, N ports)
+struct MeshGame : Game
+{
+	static constexpr int F0 = 3;
+	struct Save { uint64_t state; uint32_t gen, cs; };
+	Session* s = nullptr;
+	int port = 0, players = 3;
+	uint32_t delay = 2;
+	uint64_t state = 0x5EED;
+	std::map<uint32_t, Save> saves;
+	uint32_t genNext = 1;
+	bool haveLive = false;
+	FrameInput live;
+	uint64_t corrections = 0, rerunFrames = 0, tokensBad = 0, inputsOk = 0, inputsBad = 0, predicted = 0;
+	std::map<int, std::pair<uint64_t, bool>> runs;
+	int desyncFrame = -99, desyncSlot = -1, leftSlot = -1, corruptFrom = -1;
+	std::vector<std::string> hellos;
+	std::mutex logMu;
+	std::vector<std::string> logs;
+
+	static uint32_t Cs(uint64_t st) { return (uint32_t)(st ^ (st >> 32)); }
+	void SaveNow(int f)
+	{
+		const uint32_t sp = (uint32_t)(F0 + f + 1);
+		Save r{ state, genNext++, Cs(state) };
+		saves[sp] = r;
+		s->FrameSaved(f, Token{ sp, r.gen }, r.cs);
+	}
+	bool HeldSave(int f, Token& token, uint32_t& checksum) override
+	{
+		auto it = saves.find((uint32_t)(F0 + f + 1));
+		if (it == saves.end())
+			return false;
+		token = Token{ it->first, it->second.gen };
+		checksum = it->second.cs;
+		return true;
+	}
+	bool Correct(int f, const Token& token, const std::vector<FrameInput>& rolling) override
+	{
+		auto it = saves.find((uint32_t)(F0 + f + 1));
+		if (it == saves.end() || !(Token{ it->first, it->second.gen } == token))
+		{
+			tokensBad++;
+			return false;
+		}
+		corrections++;
+		state = it->second.state;
+		for (auto& in : rolling)
+		{
+			Ran(in);
+			rerunFrames++;
+			SaveNow(in.frame);
+		}
+		return true;
+	}
+	void Ran(const FrameInput& in)
+	{
+		bool pred = in.bytes.size() != (size_t)players * PAD_RECORD_SIZE;
+		for (int p = 0; p < players && !pred; p++)
+			if (p != leftSlot)
+				pred = InputPredicted(in.bytes.data() + p * PAD_RECORD_SIZE, in.frame, 2);
+		if (pred)
+			predicted++;
+		else if (leftSlot < 0)
+			(in.bytes == AllOf(in.frame, delay, players) ? inputsOk : inputsBad)++;
+		state = StepAll(state, in.bytes);
+		if (corruptFrom >= 0 && in.frame >= corruptFrom)
+			state ^= 0x10000;                          // (a deliberate desync)
+		runs[in.frame] = { state, !pred };
+	}
+	bool Final(int last)
+	{
+		uint64_t st = 0x5EED;
+		for (int f = 0; f <= last; f++)
+		{
+			st = StepAll(st, AllOf(f, delay, players));
+			auto it = runs.find(f);
+			if (it == runs.end() || !it->second.second || it->second.first != st)
+			{
+				printf("player %d: frame %d %s\n", port + 1, f, it == runs.end() ? "not run" : !it->second.second ? "predicted" : "in another state");
+				return false;
+			}
+		}
+		return true;
+	}
+	void Live(const FrameInput& in) override
+	{
+		haveLive = true;
+		live = in;
+	}
+	void Desync(int f, uint32_t, uint32_t) override { desyncFrame = f; }
+	void DesyncWith(int f, uint32_t, uint32_t, int slot) override
+	{
+		desyncFrame = f;
+		desyncSlot = slot;
+	}
+	void PlayerLeft(int slot, const std::string&) override { leftSlot = slot; }
+	void AgreedAll(const std::vector<std::string>& h) override { hellos = h; }
+	void Log(const std::string& line) override
+	{
+		std::lock_guard<std::mutex> l(logMu);
+		logs.push_back(line);
+	}
+	bool Logged(const std::string& part)
+	{
+		std::lock_guard<std::mutex> l(logMu);
+		for (auto& x : logs)
+			if (x.find(part) != std::string::npos)
+				return true;
+		return false;
+	}
+	// n frames, or until leaveAt (this player leaves: its session ends there)
+	int Run(int n, int leaveAt = -1)
+	{
+		SaveNow(-1);
+		int k = -1;
+		for (; k < n - 1; k++)
+		{
+			if (k + 1 == leaveAt)
+			{
+				s->End("this player leaves the match");
+				return k + 1;
+			}
+			const std::vector<uint8_t> in = RecordOf(port, k + 1 + (int)delay);
+			haveLive = false;
+			Session::Result r = s->AtBoundary(k, in.data());
+			// a correction without a live frame (one player's inputs came while another's are still awaited): its frames re-ran in Correct;
+			// the boundary again (the probe's way after the batch)
+			for (int again = 0; r == Session::Result::AfterBatch && again < 1000; again++)
+			{
+				batches++;
+				r = s->AtBoundary(k, in.data());
+			}
+			if (r == Session::Result::Ended)
+				break;
+			if (r != Session::Result::Live || !haveLive || live.frame != k + 1)
+			{
+				CHECK(false);
+				break;
+			}
+			Ran(live);
+			SaveNow(k + 1);
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		if (s->Active())
+			s->End("the test's match end", 300);
+		return k + 1;
+	}
+	uint64_t batches = 0;
+};
+
+static Config MeshConfig(int slot, const std::vector<std::shared_ptr<Mux>>& muxes, const SimLink& sim)
+{
+	Config c;
+	c.kind = slot == 0 ? Kind::Host : Kind::Join;
+	c.window = 6;
+	c.inputSize = PAD_RECORD_SIZE;
+	c.delay = 2;
+	c.peerMuxes = muxes;
+	c.localSlot = slot;
+	c.sim = sim;
+	c.simSeed = 11 + (uint32_t)slot * 11;
+	c.barrierTimeoutMs = 20000;
+	c.stallTimeoutMs = 3000;
+	c.hello = "proto=s4net2\nbuild=b1\nrpx=1234\nfiles=abcd\nmesh=" + std::to_string(muxes.size()) + "\nslot=" + std::to_string(slot) +
+		"\nrole=" + (slot == 0 ? "host" : "join") + "\npad=vpad" + std::to_string(slot) + "\n~delay=2\n" + std::string(1500, 'h').insert(0, "~pad1500=") + "\n";
+	c.descriptor = "g=00112233\nf0=aa\nf1=bb\n";
+	return c;
+}
+
+static std::mutex s_meshLogMu;
+static std::vector<std::string> s_meshLog;
+
+// a room of n PCs: the host's mesh, each guest joining in turn (its slot given before the next joins); the pumps' threads run until `stop`
+struct MeshRoom
+{
+	std::vector<std::unique_ptr<Mesh>> meshes;
+	std::vector<std::thread> pumps;
+	std::atomic<bool> stop{ false };
+	~MeshRoom()
+	{
+		stop = true;
+		for (auto& t : pumps)
+			t.join();
+	}
+	void Open(const std::vector<PeerNet*>& nets, uint32_t players, const std::function<void(int)>& join)
+	{
+		for (size_t i = 0; i < nets.size(); i++)
+		{
+			Mesh::Options o;
+			o.host = i == 0;
+			o.players = players;
+			const std::string tag = "pc" + std::to_string(i);
+			meshes.push_back(std::make_unique<Mesh>(nets[i], o, [tag](const std::string& line) {
+				std::lock_guard<std::mutex> l(s_meshLogMu);
+				s_meshLog.push_back(tag + ": " + line);
+			}));
+		}
+		for (size_t i = 0; i < nets.size(); i++)
+			pumps.emplace_back([this, i] {
+				while (!stop)
+				{
+					meshes[i]->Pump();
+					std::this_thread::sleep_for(std::chrono::milliseconds(2));
+				}
+			});
+		for (size_t i = 1; i < nets.size(); i++)
+		{
+			join((int)i);
+			CHECK(WaitFor([&] { return meshes[i]->LocalSlot() == (int)i; }, 30000));
+		}
+	}
+	bool Ready(int ms)
+	{
+		return WaitFor([&] {
+			for (auto& m : meshes)
+				if (!m->Ready())
+					return false;
+			return true;
+		}, ms);
+	}
+};
+
+// the match link of a room: every guest's hello and pick reach the host, the host's one set-up reaches every guest
+static bool MeshMatch(MeshRoom& room, const char* what)
+{
+	const int n = (int)room.meshes.size();
+	const std::string hh = "f2=1\nrole=host\nmatch=pick\npatches=0101-x\nstagekinds=0x96\nhooks=on\ncontrols=on\nslot=0\n";
+	room.meshes[0]->Hub().SetHello(hh);
+	std::vector<std::string> gh((size_t)n);
+	bool ok = true;
+	for (int i = 1; i < n; i++)
+	{
+		gh[i] = "f2=1\nrole=join\nmatch=pick\npatches=0101-x\nstagekinds=0x96\nhooks=on\ncontrols=on\nslot=" + std::to_string(i) + "\n";
+		MatchLink* l = room.meshes[i]->ToHost();
+		ok = ok && l;
+		if (l)
+			l->SetHello(gh[i]);
+	}
+	CHECK(ok);
+	if (!ok)
+		return false;
+	MatchHub& hub = room.meshes[0]->Hub();
+	ok = WaitFor([&] {
+		for (int i = 1; i < n; i++)
+		{
+			MatchLink* g = hub.Of(i);
+			if (!g || g->PeerHello() != gh[i] || room.meshes[i]->ToHost()->PeerHello() != hh)
+				return false;
+		}
+		return true;
+	}, 15000);
+	CHECK(ok);
+	CHECK(hub.HelloProblems(hh).empty() && hub.Slots().size() == (size_t)n - 1);
+	// two guests both join (their slots differ): no refusal; the same slot twice: refused
+	CHECK(MatchHelloCompare(gh[1], gh[2]).empty());
+	if (!hub.HelloProblems(hh).empty() || !MatchHelloCompare(gh[1], gh[2]).empty())
+		printf("  hellos: %s | %s\n", hub.HelloProblems(hh).c_str(), MatchHelloCompare(gh[1], gh[2]).c_str());
+	CHECK(MatchHelloCompare(gh[1], gh[1]).find("both PCs are slot 1") != std::string::npos);
+	// every guest's pick (0x86 + 0x60 bytes, as the probe's 'P'), then the host's one set-up to all (0x4B7 bytes: two fragments)
+	for (int i = 1; i < n; i++)
+		CHECK(room.meshes[i]->ToHost()->Post('P', 1, Pattern(0x86 + 0x60, 300 + i)));
+	std::map<int, std::vector<uint8_t>> picks;
+	ok = ok && WaitFor([&] { return hub.LatestAll('P', 1, picks); }, 15000);
+	for (int i = 1; i < n; i++)
+		ok = ok && picks.count(i) && picks[i] == Pattern(0x86 + 0x60, 300 + i);
+	CHECK(ok);
+	const uint32_t M = 0x400 + 1 + 0x28 + 0x1B + 8 * 0xC + 2 + 8 + 1 + 8;
+	CHECK(hub.PostAll('M', 1, Pattern(M, 77)));
+	ok = ok && WaitFor([&] { return hub.AllAcked('M', 1); }, 15000);
+	for (int i = 1; i < n; i++)
+	{
+		uint32_t seq = 0;
+		std::vector<uint8_t> got;
+		ok = ok && room.meshes[i]->ToHost()->Latest('M', seq, got) && seq == 1 && got == Pattern(M, 77);
+	}
+	CHECK(ok);
+	printf("%s: the match link: %d guests' hellos and picks at the host, its set-up (0x%X bytes) acknowledged by every guest\n", what, n - 1, M);
+	return ok;
+}
+
+struct MeshResult
+{
+	std::vector<int> ran;
+	std::vector<uint64_t> loads;
+};
+
+// a battle of `frames` frames on every PC of the room (each its own thread); leaveSlot leaves at leaveAt; corruptSlot desyncs from corruptFrom
+static MeshResult RunMesh(MeshRoom& room, int frames, const SimLink& sim, std::vector<MeshGame>& g, std::vector<Session>& s, int leaveSlot = -1,
+	int leaveAt = -1, int corruptSlot = -1, int corruptFrom = -1, LeaveMode leave = LeaveMode::Play)
+{
+	const int n = (int)room.meshes.size();
+	MeshResult r;
+	r.ran.assign((size_t)n, 0);
+	r.loads.assign((size_t)n, 0);
+	std::vector<std::thread> t;
+	for (int p = 0; p < n; p++)
+	{
+		g[p].s = &s[p];
+		g[p].port = p;
+		g[p].players = n;
+		g[p].corruptFrom = p == corruptSlot ? corruptFrom : -1;
+		t.emplace_back([&, p] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(150 * p));
+			Config c = MeshConfig(p, room.meshes[p]->Muxes(), sim);
+			c.leave = leave;
+			const bool started = s[p].Start(c, &g[p]);
+			CHECK(started);
+			if (started)
+				r.ran[p] = g[p].Run(frames, p == leaveSlot ? leaveAt : -1);
+		});
+	}
+	for (auto& x : t)
+		x.join();
+	for (int p = 0; p < n; p++)
+		r.loads[p] = s[p].GetStats().loads;
+	return r;
+}
+
+static void CheckMeshBattle(MeshRoom& room, std::vector<MeshGame>& g, std::vector<Session>& s, const MeshResult& r, int frames, const SimLink& sim,
+	const char* what)
+{
+	const int n = (int)room.meshes.size();
+	uint64_t loads = 0, pred = 0;
+	for (int p = 0; p < n; p++)
+	{
+		CHECK(r.ran[p] == frames && !s[p].Active());
+		CHECK(g[p].Final(frames - 10));
+		CHECK(g[p].inputsBad == 0 && g[p].tokensBad == 0 && g[p].desyncFrame == -99 && g[p].inputsOk > 0);
+		CHECK(s[p].EndReason() == "the test's match end");
+		if (s[p].EndReason() != "the test's match end")
+			printf("  player %d's session ended: %s\n", p + 1, s[p].EndReason().c_str());
+		CHECK(g[p].hellos.size() == (size_t)n && s[p].Players() == (uint32_t)n && s[p].LocalSlot() == p);
+		for (int q = 0; q < n && g[p].hellos.size() == (size_t)n; q++)
+			CHECK(g[p].hellos[q].find("\nslot=" + std::to_string(q) + "\n") != std::string::npos);
+		CHECK(g[p].Logged("0173: agreed with every other player"));
+		loads += r.loads[p];
+		pred += g[p].predicted;
+		if (p > 0)
+			CHECK(g[p].runs.size() >= (size_t)frames - 10 && g[p].runs.at(frames - 10).first == g[0].runs.at(frames - 10).first);
+	}
+	if (sim.On())
+		CHECK(loads > 0 && pred > 0);
+	printf("%s: %d players, %d frames on every PC, the same states, every player's inputs, no desync; %llu loads in all, %llu frames run on a "
+		"prediction\n", what, n, frames, (unsigned long long)loads, (unsigned long long)pred);
+}
+
+
+static std::string MeshFmt(const char* f, int n)
+{
+	char b[200];
+	snprintf(b, sizeof(b), f, n);
+	return b;
+}
+static void MemJoin(MemNet& net, int i)
+{
+	std::string why;
+	MemNode* nd = net.nodes[i].get();
+	const int p = nd->Dial(net.nodes[0]->code, why);
+	CHECK(p >= 0);
+	std::lock_guard<std::mutex> l(net.mu);
+	nd->hostPeer = p;
+}
+
+static void TestMeshMemory(int n)
+{
+	MemNet net;
+	net.lossPct = 2;
+	net.swapPct = 5;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < n; i++)
+		nets.push_back(net.Add(3));
+	const std::string what = MeshFmt("in memory, %d players (2 %% lost, 5 %% reordered)", n);
+	MeshRoom room;
+	room.Open(nets, (uint32_t)n, [&](int i) { MemJoin(net, i); });
+	const bool ready = room.Ready(20000);
+	CHECK(ready);
+	if (!ready)
+		return;
+	for (int i = 0; i < n; i++)
+	{
+		CHECK(room.meshes[i]->LocalSlot() == i && room.meshes[i]->Players() == (uint32_t)n && room.meshes[i]->RoomId() == room.meshes[0]->RoomId());
+		const auto mx = room.meshes[i]->Muxes();
+		CHECK(mx.size() == (size_t)n);
+		for (int j = 0; j < n && mx.size() == (size_t)n; j++)
+			CHECK((j == i) == (mx[j] == nullptr));
+	}
+	if (n == 3)
+	{
+		// a fourth PC with the code: connected, but the room is full: no slot, no roster
+		MemNode* extra = net.Add(3);
+		Mesh::Options o;
+		o.host = false;
+		Mesh m(extra, o, nullptr);
+		std::string why;
+		const int p = extra->Dial(net.nodes[0]->code, why);
+		CHECK(p >= 0);
+		{
+			std::lock_guard<std::mutex> l(net.mu);
+			extra->hostPeer = p;
+		}
+		for (int i = 0; i < 150; i++)
+		{
+			m.Pump();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		CHECK(m.LocalSlot() == -1 && !m.Ready() && room.meshes[0]->Ready() && room.meshes[0]->Hub().Slots().size() == 2);
+		extra->Close();
+	}
+	MeshMatch(room, what.c_str());
+	{
+		std::vector<MeshGame> g((size_t)n);
+		std::vector<Session> s((size_t)n);
+		const SimLink none;
+		const MeshResult r = RunMesh(room, 500, none, g, s);
+		CheckMeshBattle(room, g, s, r, 500, none, what.c_str());
+		for (int p = 0; p < n; p++)
+			CHECK(s[p].LinkOf(p) == nullptr && (n < 2 || s[p].LinkOf((p + 1) % n) == nullptr));   // (the links closed at the end)
+	}
+	{
+		std::vector<MeshGame> g((size_t)n);
+		std::vector<Session> s((size_t)n);
+		SimLink sim;
+		sim.latencyMs = 20;
+		sim.jitterMs = 8;
+		sim.lossPct = 3;
+		const MeshResult r = RunMesh(room, 500, sim, g, s);
+		CheckMeshBattle(room, g, s, r, 500, sim, (what + " + the simulated link 20 ms +- 8, 3 % lost").c_str());
+	}
+	for (int i = 0; i < n; i++)
+		for (auto& m : room.meshes[i]->Muxes())
+			if (m)
+				CHECK(m->Stats().maxWire <= WIRE_MAX && m->Stats().tooBig == 0 && m->Stats().bad == 0);
+}
+
+// one player of three leaves mid-match: the other two play on (its input neutral), the same states, no desync
+static void TestMeshLeave()
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < 3; i++)
+		nets.push_back(net.Add(3));
+	MeshRoom room;
+	room.Open(nets, 3, [&](int i) { MemJoin(net, i); });
+	CHECK(room.Ready(20000));
+	std::vector<MeshGame> g(3);
+	std::vector<Session> s(3);
+	const SimLink none;
+	const MeshResult r = RunMesh(room, 700, none, g, s, 2, 200);
+	CHECK(r.ran[2] == 200 && r.ran[0] == 700 && r.ran[1] == 700);
+	if (!(r.ran[0] == 700 && r.ran[1] == 700))
+		printf("  ran %d / %d / %d; ended: %s | %s; left %d %d\n", r.ran[0], r.ran[1], r.ran[2], s[0].EndReason().c_str(), s[1].EndReason().c_str(),
+			g[0].leftSlot, g[1].leftSlot);
+	if (!(r.ran[0] == 700 && r.ran[1] == 700))
+		for (int p = 0; p < 2; p++)
+			for (auto& l : g[p].logs)
+				if (l.find("isconnect") != std::string::npos || l.find("claim") != std::string::npos || l.find("left") != std::string::npos ||
+					l.find("missing") != std::string::npos || l.find("gap") != std::string::npos)
+					printf("  player %d: %s\n", p + 1, l.substr(0, 300).c_str());
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(s[p].EndReason() == "the test's match end" && g[p].leftSlot == 2 && s[p].LeftMask() == 4u && g[p].desyncFrame == -99);
+		CHECK(g[p].Logged("0173: player 3 left") && g[p].inputsBad == 0 && g[p].tokensBad == 0);
+	}
+	// the two who stayed: the same state at every frame; before the leave, every player's inputs
+	int same = 0;
+	for (int f = 0; f <= 690; f++)
+	{
+		auto a = g[0].runs.find(f), b = g[1].runs.find(f);
+		if (a != g[0].runs.end() && b != g[1].runs.end() && a->second.first == b->second.first)
+			same++;
+	}
+	CHECK(same == 691);
+	uint64_t st = 0x5EED;
+	bool before = true;
+	for (int f = 0; f < 150; f++)
+	{
+		st = StepAll(st, AllOf(f, 2, 3));
+		before = before && g[0].runs.count(f) && g[0].runs[f].first == st;
+	}
+	CHECK(before);
+	printf("0173: one of three players left at frame 200: the other two played on to frame 700 (its input neutral), the same states at every "
+		"frame, no desync\n");
+}
+
+// a desync between three players: the others name the player whose checksum differs
+static void TestMeshDesync()
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < 3; i++)
+		nets.push_back(net.Add(3));
+	MeshRoom room;
+	room.Open(nets, 3, [&](int i) { MemJoin(net, i); });
+	CHECK(room.Ready(20000));
+	std::vector<MeshGame> g(3);
+	std::vector<Session> s(3);
+	const SimLink none;
+	const MeshResult r = RunMesh(room, 900, none, g, s, -1, -1, 1, 300);
+	for (int p : { 0, 2 })
+	{
+		CHECK(g[p].desyncSlot == 1 && g[p].desyncFrame >= 300 && r.ran[p] < 900);
+		CHECK(s[p].EndReason().find("desync with player 2 at frame") != std::string::npos);
+	}
+	CHECK(g[1].desyncFrame >= 300 && (g[1].desyncSlot == 0 || g[1].desyncSlot == 2));
+	printf("0173: a desync of player 2 of 3 (its state changed from frame 300): players 1 and 3 found it at frames %d / %d and named player 2 (%s)\n",
+		g[0].desyncFrame, g[2].desyncFrame, s[0].EndReason().c_str());
+}
+
+static void CheckMeshLog(const std::vector<std::string>& codes)
+{
+	std::lock_guard<std::mutex> l(s_meshLogMu);
+	uint32_t bad = 0;
+	for (auto& n : s_meshLog)
+		for (auto& c : codes)
+			if (!c.empty() && (n.find(c) != std::string::npos || n.find(c.substr(0, 11)) != std::string::npos))
+				bad++;
+	CHECK(bad == 0);
+}
+
+// three real iroh rooms in mesh mode through the local relay: the host's code, each guest's join, the guests connected to each other with
+// the codes the host handed out, a battle of three
+static void TestIrohMesh(const std::string& relay)
+{
+	auto mk = [&](bool host, const char* who) {
+		IrohRoom::Options o;
+		o.host = host;
+		o.relayUrl = relay;
+		o.discovery = false;
+		o.portmap = false;
+		o.maxPeers = 2;
+		const std::string tag = who;
+		return std::make_shared<IrohRoom>(o, [tag](const std::string& line, const std::string& screen) {
+			std::lock_guard<std::mutex> l(s_noteMu);
+			s_notes.push_back(tag + ": " + line + (screen.empty() ? std::string() : " | on screen: " + screen));
+		});
+	};
+	std::shared_ptr<IrohRoom> r[3] = { mk(true, "mesh-host"), mk(false, "mesh-guest1"), mk(false, "mesh-guest2") };
+	std::string err;
+	for (auto& x : r)
+		CHECK(x->Start(err) && err.empty() && x->IsMesh());
+	CHECK(r[1]->View().state == RoomState::NeedCode);
+	const bool open = WaitFor([&] { return r[0]->View().state == RoomState::Waiting && !r[0]->View().code.empty() && !r[1]->OwnCode().empty() &&
+		!r[2]->OwnCode().empty(); }, 30000);
+	CHECK(open);
+	if (!open)
+		return;
+	const std::string code = r[0]->View().code;
+	CHECK(r[1]->View().code.empty());                  // (a guest's own code is never shown)
+	MeshRoom room;
+	room.Open({ r[0].get(), r[1].get(), r[2].get() }, 3, [&](int i) {
+		std::string why;
+		CHECK(r[i]->Join(code, why));
+	});
+	const bool ready = room.Ready(60000);
+	CHECK(ready);
+	if (!ready)
+	{
+		printf("iroh mesh: %s / %s / %s\n", room.meshes[0]->Text().c_str(), room.meshes[1]->Text().c_str(), room.meshes[2]->Text().c_str());
+		return;
+	}
+	CHECK(WaitFor([&] { return r[0]->View().peersUp == 2 && r[1]->View().peersUp == 2 && r[2]->View().peersUp == 2; }, 10000));
+	CHECK(r[1]->View().state == RoomState::Connected && r[2]->View().state == RoomState::Connected && r[0]->View().state == RoomState::Connected);
+	printf("iroh mesh: 3 rooms connected; the host's view: %s; guest 2's connection to the host: %s\n", r[0]->View().status.c_str(), r[2]->PathText().c_str());
+	MeshMatch(room, "iroh mesh (local relay)");
+	{
+		std::vector<MeshGame> g(3);
+		std::vector<Session> s(3);
+		const SimLink none;
+		const MeshResult res = RunMesh(room, 400, none, g, s);
+		CheckMeshBattle(room, g, s, res, 400, none, "iroh mesh (local relay)");
+	}
+	const std::vector<std::string> codes = { code, r[1]->OwnCode(), r[2]->OwnCode() };
+	CheckNotes(codes);
+	CheckMeshLog(codes);
+	{
+		std::lock_guard<std::mutex> l(s_noteMu);
+		bool hostUp = false, opened = false;
+		for (auto& n : s_notes)
+		{
+			hostUp = hostUp || (n.find("mesh-guest2: [net] 0173: the host connected on") != std::string::npos);
+			opened = opened || n.find("mesh-host: [net] 0173: the room is open (mesh mode") != std::string::npos;
+		}
+		CHECK(hostUp && opened);
+		printf("iroh mesh: the rooms' log lines (never a code):\n");
+		for (auto& n : s_notes)
+			if (n.rfind("mesh-", 0) == 0)
+				printf("  %s\n", n.c_str());
+	}
+	{
+		std::lock_guard<std::mutex> l(s_meshLogMu);
+		printf("the meshes' log lines (all tests):\n");
+		for (auto& n : s_meshLog)
+			printf("  %s\n", n.c_str());
+	}
+	room.stop = true;
+}
+
 int main()
 {
 	TestMuxEncode();
 	TestMuxMemory();
 	TestRelinkHello();
 	TestPairMemory();
+	TestMeshMemory(3);                                 // 0173
+	TestMeshMemory(4);
+	TestMeshLeave();
+	TestMeshDesync();
 	const char* relay = getenv("S4I_RELAY_URL");
 	if (relay && *relay)
+	{
 		TestIroh(relay);
+		TestIrohMesh(relay);                           // 0173
+	}
 	else
 	{
 		printf("FAIL: no S4I_RELAY_URL (run_iroh_link_test.sh starts the local relay)\n");

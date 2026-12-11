@@ -7300,8 +7300,56 @@ and its call 0x0339C29C, TaskProfile's delegate 0x022BF26C, the scene's steps 0x
 0x029CED14). The made-up account and friend (iosu_act.cpp / iosu_fpd.cpp) only act at level 3 (FriendsProbeLevel() >= 3); the
 friend's name is "Net friend" (a Mii name's 10 characters).
 
+### 0173: up to 4 players, stage 1: the net core (a mesh of 3 - 4 PCs over iroh, GekkoNet of N players, the host's match links to every guest)
+
+The design for 1 - 4 players (one human per PC, the other slots CPUs or empty as the host sets them; free-for-all and teams) is
+`docs/rollback-4p.md`: every place that assumes two players, what each becomes, the staged plan and its risks, the game-exe claims
+marked proven / inferred. 0173 is stage 1, the core in `Smash4Net.cpp` / `.h`; **two players play exactly as before** (the 2-player
+paths are untouched: every test of 0101 - 0172 passes unchanged) and the probe still plays two (stages 2 - 3: the select, the set-up
+and the room window for more).
+- **The mesh over iroh** (tools/iroh_spike: the library's mesh mode, backwards compatible: `s4i_set_max_peers`, `s4i_dial`,
+  `s4i_peer_count`, `s4i_peer_status`, `s4i_send_to`, `s4i_recv_from`; `IrohRoom::Options::maxPeers` > 1; `PeerNet`): every PC opens
+  its own room; the guests dial the host's code; the host (`Mesh`) gives slots 1 - 3 in join order and sends each guest the roster
+  (`'Y'`: the players, the room's id, its slot, the other guests' codes: never logged or shown); each guest reports its code and the
+  slots it reaches (`'K'`); the later guest dials the earlier ones and says its slot on the mux's new channel 3 (`CH_MESH`, `S4MH`);
+  ready when every PC reaches every other. A connection after the room is full is left alone; a guest gone before the room is ready
+  frees its slot; a failed dial is tried again.
+- **GekkoNet of N players** (`Config::peerMuxes` / `localSlot` / `leave`; `IsMesh`): the actors in slot order on every PC (handle =
+  slot, a remote's address its slot + 1), a `Link` per remote player (`Link::Open(mux, .., peerId, name)`), the adapter routing by the
+  address; the agreement on every link (`AgreeMesh`: a refusal names the player; `Game::AgreedAll` gets every hello; the recording's
+  `[port1]` - `[portN]`); the hold for all (`HoldMesh`: every PC pings every other, the host decides one delay from the slowest
+  connection and plans the start for everyone); the late input's side channel to and from every player; ping / stats per remote
+  (the slowest one's for the pacing).
+- **A desync names the player** ("GekkoNet found a desync with player N at frame F ...", `Game::DesyncWith`). **A player who leaves
+  mid-match:** `CEMU_SMASH4_NET_LEAVE=play` (the default) lets the others play on, its input neutral from the frame they agree on
+  (`Game::PlayerLeft`, `Session::LeftMask`; the stall limit starts again at a leave); `end` ends every match. The PC that leaves sends
+  GekkoNet's disconnect messages at once and takes nothing in meanwhile (else a peer's handshake connected it again and it claimed the
+  others gone: found by the leave test, which failed now and then before the fix).
+- **The host's match links to every guest** (`MatchHub`: each guest's hello and picks, one set-up posted to all and acknowledged by
+  all); `Compare` / `MatchHelloCompare`: two guests both "join" when their `slot` keys differ, one slot on two PCs refused.
+- The probe: `CEMU_SMASH4_NET_PLAYERS=2` (default) - 4 read and logged (more than 2: "the net core for 3 - 4 players ... the match is
+  played by 2 PCs"), `CEMU_SMASH4_NET_LEAVE` read. Hello string `0101-0173`. No game-exe address added (the site check unchanged).
+- UDP / Radmin (F2 / F3) stays two players (docs/rollback-4p.md: 3 - 6 addresses and port pairs by hand).
+
+Checked here (0173):
+- `iroh_link_test.cpp`: rooms of 3 and 4 PCs over an in-memory net (`MemNet`, 2 % loss, 5 % reordering): slots in join order, the
+  muxes, a fourth PC refused by a full room of three; the match link (every guest's hello and pick at the host, one 0x4B7-byte set-up
+  acknowledged by all); GekkoNet battles of 3 and 4 players, 500 frames, with and without the simulated link (20 ms +- 8, 3 % lost):
+  every PC the same states, every player's inputs, no desync; one of three leaving at frame 200 (the other two to frame 700, the same
+  state at every frame, its input neutral); a desync of player 2 named by players 1 and 3; then three real iroh rooms in mesh mode
+  through the local relay (connected, the match link, a battle of 400 frames, no code in any log line). The 2-player tests unchanged
+  and passing; also with AddressSanitizer and UBSan (`RB_TEST_ASAN=1`).
+- `net_mapping_test.cpp` `TestMesh0173`: the hello rules, the roster / report / mesh hello on the wire (round trips, bad ones refused).
+- tools/iroh_spike `cargo test`: `mesh_of_three` and the earlier tests pass.
+- A tree of 29f2f1f + 0101 - 0173: `run_rollback_store_test.sh` (the hellos `0101-0173`), `run_net_mapping_test.sh`,
+  `run_iroh_link_test.sh`, `check_gameplay_sites.py` (0 of 1376 differ on cross_f v288 and be400445), `tools/rollback/*_test.py`,
+  `bat_paren_check.py` over the bats.
+
+Not done (stages 2 - 4, docs/rollback-4p.md): the probe's ports, stand-ins and select for 3 - 4 players, teams, the room window's list
+and Start, tests in the game with 3 - 4 PCs.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0172), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0173), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

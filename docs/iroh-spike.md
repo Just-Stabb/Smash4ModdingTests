@@ -44,6 +44,22 @@ about 0.5 s (so the other side sees a clean close rather than a time-out). Resul
 | `void s4i_close(S4iNet*)` | closes and frees |
 | `s4i_error_text(int)`, `s4i_version()` | static strings |
 
+**Mesh mode (0173, docs/rollback-4p.md):** several connections on one endpoint, for rooms of 3 - 4 PCs. The C API above is
+unchanged (a mesh room's `s4i_status` is the room's own: starting / waiting / failed); added, all returning promptly:
+
+| function | |
+|---|---|
+| `int s4i_set_max_peers(S4iNet*, int n)` | before `s4i_host`: the connections the room takes, 1 - `S4I_MAX_PEERS` (8); 1 (the default) is the one-guest room above |
+| `int s4i_dial(S4iNet*, const char* code)` | a mesh room open: connects to another endpoint's code; the new connection's index at once |
+| `int s4i_peer_count(S4iNet*)` | the connections made or being made (indices stay theirs for the room; accepted ones get one when their handshake finishes) |
+| `int s4i_peer_status(S4iNet*, int peer, S4iStatus*)` | one connection's status (role host: accepted; guest: dialed) |
+| `int s4i_send_to(S4iNet*, int peer, ...)`, `int s4i_recv_from(S4iNet*, int peer, ...)` | `s4i_send` / `s4i_recv` on one connection (a receive queue each) |
+
+Every PC opens its own mesh room; the guests dial the host's code, and the host hands each guest the others' codes (Smash4Net's
+`Mesh`). `cargo test`'s `mesh_of_three` (three endpoints through the local relay: two dial the host, one dials the other, every
+connection up and carrying datagrams one way at a time, a fourth refused with every connection taken, one closing seen as closed by
+the others while they keep theirs) passes; so does 0173's iroh link test (three Cemu-side rooms and a battle of three).
+
 The host accepts one guest per room and refuses later ones. A guest whose code has the right key but an old nonce fails the
 handshake (the nonce is part of the QUIC ALPN, so the host's TLS refuses it: `S4I_ERR_ROOM_GONE`); a code for a room
 that's gone (its key no longer online) times out after 30 s (`S4I_ERR_TIMEOUT`).

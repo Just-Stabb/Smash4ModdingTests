@@ -118,6 +118,65 @@ pub unsafe extern "C" fn s4i_status(net: *mut S4iNet, out: *mut Status) -> c_int
     })
 }
 
+// ---- 0173: mesh mode (several connections on one endpoint; docs/rollback-4p.md) ----
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_set_max_peers(net: *mut S4iNet, n: c_int) -> c_int {
+    let Some(n0) = net.as_ref() else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n0.0.set_max_peers(n))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_dial(net: *mut S4iNet, code: *const c_char) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    let Some(code) = opt_str(code) else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.dial(code))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_peer_count(net: *mut S4iNet) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.peer_count())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_peer_status(net: *mut S4iNet, peer: c_int, out: *mut Status) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if out.is_null() {
+        return err::INVALID_ARG;
+    }
+    guard(err::RUNTIME, || match n.0.peer_status(peer) {
+        Ok(s) => {
+            *out = s;
+            err::OK
+        }
+        Err(e) => e,
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_send_to(net: *mut S4iNet, peer: c_int, data: *const c_void, len: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if len < 0 || (data.is_null() && len > 0) {
+        return err::INVALID_ARG;
+    }
+    let slice = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len as usize) };
+    guard(err::RUNTIME, || n.0.send_to(peer, slice))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4i_recv_from(net: *mut S4iNet, peer: c_int, buf: *mut c_void, cap: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if buf.is_null() || cap <= 0 {
+        return err::INVALID_ARG;
+    }
+    let slice = std::slice::from_raw_parts_mut(buf as *mut u8, cap as usize);
+    guard(err::RUNTIME, || match n.0.recv_from(peer, slice) {
+        Ok(len) => len as c_int,
+        Err(e) => e,
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn s4i_close(net: *mut S4iNet) {
     if net.is_null() {
@@ -138,5 +197,5 @@ pub extern "C" fn s4i_error_text(code: c_int) -> *const c_char {
 
 #[no_mangle]
 pub extern "C" fn s4i_version() -> *const c_char {
-    c"smash4_iroh 0.1.0 (iroh 1.6.0)".as_ptr()
+    c"smash4_iroh 0.1.0 (iroh 1.6.0; mesh)".as_ptr()
 }

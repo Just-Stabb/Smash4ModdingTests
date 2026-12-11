@@ -1,6 +1,6 @@
 /* smash4_iroh.h: C API of the smash4_iroh static library (Rust, iroh 1.6.0).
  *
- * Peer-to-peer QUIC between two players, dialed by an invite code that holds the host's iroh
+ * Peer-to-peer QUIC between two players (0173: or a mesh of up to S4I_MAX_PEERS + 1, below), dialed by an invite code that holds the host's iroh
  * endpoint id (a public key) and a room nonce, never an IP address. iroh hole-punches a direct UDP
  * path and falls back to a relay (n0's free public relays by default).
  *
@@ -121,6 +121,33 @@ int s4i_send(S4iNet* net, const void* data, int len);
 int s4i_recv(S4iNet* net, void* buf, int cap);
 
 int s4i_status(S4iNet* net, S4iStatus* out);
+
+/* ---- Mesh mode (patch 0173: up to 4 players, every PC connected to every other; docs/rollback-4p.md) ----
+ * One endpoint, several connections, each with its own index, receive queue and status. Every PC of the room opens its own room
+ * (s4i_set_max_peers, then s4i_host: its own code); the host's code is the one the players share, the host hands the guests' codes
+ * to the others over its connections, and each guest dials the codes it is given (s4i_dial). The functions above (s4i_send,
+ * s4i_recv, s4i_status) keep their one-connection meaning: in mesh mode s4i_status is the room's (STARTING / WAITING / FAILED). */
+#define S4I_MAX_PEERS 8
+
+/* How many connections the room takes, 1 - S4I_MAX_PEERS (before s4i_host). 1, the default: one guest per room (the 2-player
+ * rooms above). More: mesh mode. */
+int s4i_set_max_peers(S4iNet* net, int n);
+
+/* Mesh mode, a room open (s4i_host called): connects to another endpoint's code. Returns the new connection's index (>= 0) at
+ * once; s4i_peer_status says when it is CONNECTED or FAILED. Errors: a code error, S4I_ERR_BAD_STATE (not mesh mode, no room, or
+ * every connection taken), S4I_ERR_RELAY_MISMATCH. */
+int s4i_dial(S4iNet* net, const char* code);
+
+/* Mesh mode: the connections made or being made; their indices 0 .. count - 1 stay theirs for the room (a closed one keeps its
+ * place). Accepted connections get an index when their handshake finishes. */
+int s4i_peer_count(S4iNet* net);
+
+/* One connection's status (role: S4I_ROLE_HOST when this room accepted it, S4I_ROLE_GUEST when this side dialed it). */
+int s4i_peer_status(S4iNet* net, int peer, S4iStatus* out);
+
+/* s4i_send / s4i_recv on one connection. */
+int s4i_send_to(S4iNet* net, int peer, const void* data, int len);
+int s4i_recv_from(S4iNet* net, int peer, void* buf, int cap);
 
 /* Closes the connection / room and frees the object. Waits at most ~0.5 s so the peer sees a
  * clean close. net may be NULL. */

@@ -3395,6 +3395,18 @@ menu's init gets); `pass 3: given the result 2` / `STOPPED with 2`; `nn_fp.GetFr
 `cemu-smash4-0172-friend-kit-F5.zip` (sha1 ebe9d16ba462e8699cbbeffa8863572113c087ec) for the probe's pass 3 (F5_probe.bat 3,
 F5L3_logs.zip).
 
+## Up to 4 players, stage 1: the net core (0173)
+
+The design for rooms of 2 - 4 PCs (one human per PC; CPUs or empty slots as the host sets; free-for-all and teams) is
+`docs/rollback-4p.md`: every two-player assumption, what it becomes, four stages and the risks. 0173 is stage 1, Smash4Net only: a
+full mesh over iroh (every PC its own room, the guests dialing the host's one invite code and, with the codes the host hands out, each
+other), a GekkoNet session of N players with a link per player, the hold deciding one delay for all, desyncs naming the player, a
+player leaving mid-match while the others play on (`CEMU_SMASH4_NET_LEAVE=play`, the default; `end`), and the host's match links
+to every guest. Two players play as before; the probe reads `CEMU_SMASH4_NET_PLAYERS` (2 - 4) but still plays two until stage 2 (the
+select's stand-ins and set-up for N) and stage 3 (the room window's list of guests and Start). UDP / Radmin stays two players. Tested
+in memory (3 and 4 PCs, loss and reordering, the simulated link, a leave, a desync) and over three real iroh rooms through a local
+relay; nothing to run in the game yet. Details: cemu/README.md "0173".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

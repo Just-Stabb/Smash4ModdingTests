@@ -206,10 +206,45 @@ struct Inner {
     received: u64,
     dropped_rx: u64,
     send_errors: u64,
+    /// Mesh mode (`max_peers` > 1, docs/rollback-4p.md): every connection of this endpoint, accepted or dialed, by index (stable for
+    /// the room: a closed one keeps its place).
+    peers: Vec<Peer>,
 }
+
+/// One connection of a mesh-mode endpoint (patch 0173: up to 4 players, every PC connected to every other).
+#[derive(Default)]
+struct Peer {
+    conn: Option<Connection>,
+    state: Option<State>,
+    error: i32,
+    /// this side dialed it (`dial`); else the room accepted it
+    dialed: bool,
+    relay_hint: u8,
+    connected_at: Option<Instant>,
+    first_direct_ms: Option<u32>,
+    first_path: Option<PathKind>,
+    last_path: Option<PathKind>,
+    path_switches: u32,
+    rx: VecDeque<Bytes>,
+    sent: u64,
+    received: u64,
+    dropped_rx: u64,
+    send_errors: u64,
+}
+
+impl Peer {
+    fn active(&self) -> bool {
+        matches!(self.state, Some(State::Connecting) | Some(State::Connected))
+    }
+}
+
+/// The most connections one endpoint takes in mesh mode.
+pub const MAX_PEERS: usize = 8;
 
 struct Shared {
     inner: Mutex<Inner>,
+    /// 1: one guest per room (0162's rooms); more: mesh mode (`set_max_peers`)
+    max_peers: std::sync::atomic::AtomicUsize,
 }
 
 impl Shared {
@@ -262,7 +297,7 @@ impl Net {
         Ok(Net {
             rt: Some(rt),
             cfg: Config { relay, flags },
-            shared: Arc::new(Shared { inner: Mutex::new(Inner::default()) }),
+            shared: Arc::new(Shared { inner: Mutex::new(Inner::default()), max_peers: std::sync::atomic::AtomicUsize::new(1) }),
         })
     }
 
@@ -272,15 +307,19 @@ impl Net {
 
     /// Ends the current room / connection (if any) without blocking and starts a new generation.
     fn reset(&self) -> u64 {
-        let (old_ep, old_conn, gen) = {
+        let (old_ep, old_conn, old_peers, gen) = {
             let mut g = self.shared.lock();
             let gen = g.generation + 1;
             let old_ep = g.endpoint.take();
             let old_conn = g.conn.take();
+            let old_peers: Vec<Connection> = g.peers.iter_mut().filter_map(|p| p.conn.take()).collect();
             *g = Inner { generation: gen, ..Inner::default() };
-            (old_ep, old_conn, gen)
+            (old_ep, old_conn, old_peers, gen)
         };
         if let Some(c) = old_conn {
+            c.close(0u32.into(), b"room closed");
+        }
+        for c in old_peers {
             c.close(0u32.into(), b"room closed");
         }
         if let Some(ep) = old_ep {
@@ -299,8 +338,153 @@ impl Net {
         });
         let shared = self.shared.clone();
         let cfg = self.cfg.clone();
-        self.rt().spawn(run_host(shared, cfg, gen, nonce));
+        let mesh = self.mesh();
+        self.rt().spawn(run_host(shared, cfg, gen, nonce, mesh));
         err::OK
+    }
+
+    /// 0173: how many connections the room takes (1 - 8; before `host`). 1 (the default): one guest per room, as 0162. More: mesh mode:
+    /// the room accepts up to `n` connections and `dial` adds outgoing ones on the same endpoint (every PC of a 3 - 4 player room
+    /// opens its own room and dials the others' codes, which the host hands out); each connection has its own index, queue and status.
+    pub fn set_max_peers(&self, n: i32) -> i32 {
+        if n < 1 || n as usize > MAX_PEERS {
+            return err::INVALID_ARG;
+        }
+        self.shared.max_peers.store(n as usize, std::sync::atomic::Ordering::SeqCst);
+        err::OK
+    }
+
+    fn mesh(&self) -> bool {
+        self.shared.max_peers.load(std::sync::atomic::Ordering::SeqCst) > 1
+    }
+
+    /// 0173 (mesh mode, a room open with `host`): connects to another endpoint's code on this endpoint. Returns the new connection's index
+    /// at once (watch `peer_status`), or an error (a code error, BAD_STATE: not in mesh mode / no room, or the room's connections full).
+    pub fn dial(&self, code_text: &str) -> i32 {
+        if !self.mesh() {
+            return err::BAD_STATE;
+        }
+        let invite = match code::decode(code_text) {
+            Ok(i) => i,
+            Err(e) => return code_error(e),
+        };
+        if invite.relay_hint == HINT_CUSTOM && self.cfg.relay.is_none() {
+            return err::RELAY_MISMATCH;
+        }
+        let Ok(id) = PublicKey::from_bytes(&invite.endpoint_id) else {
+            return err::CODE_CHECKSUM;
+        };
+        let max = self.shared.max_peers.load(std::sync::atomic::Ordering::SeqCst);
+        let (gen, idx) = {
+            let mut g = self.shared.lock();
+            if g.role != Some(Role::Host) || matches!(g.state, Some(State::Failed) | Some(State::Closed) | None) {
+                return err::BAD_STATE;
+            }
+            if g.peers.iter().filter(|p| p.active()).count() >= max {
+                return err::BAD_STATE;
+            }
+            g.peers.push(Peer {
+                state: Some(State::Connecting),
+                dialed: true,
+                relay_hint: invite.relay_hint,
+                ..Peer::default()
+            });
+            (g.generation, g.peers.len() - 1)
+        };
+        let shared = self.shared.clone();
+        let cfg = self.cfg.clone();
+        self.rt().spawn(run_dial(shared, cfg, gen, idx, invite, id));
+        idx as i32
+    }
+
+    /// 0173: the connections made or being made (mesh mode; 0 otherwise).
+    pub fn peer_count(&self) -> i32 {
+        self.shared.lock().peers.len() as i32
+    }
+
+    /// 0173: sends one datagram on connection `peer` (mesh mode).
+    pub fn send_to(&self, peer: i32, data: &[u8]) -> i32 {
+        let conn = {
+            let g = self.shared.lock();
+            match g.peers.get(peer.max(0) as usize) {
+                Some(p) if peer >= 0 && p.state == Some(State::Connected) && p.conn.is_some() => p.conn.clone().expect("conn"),
+                Some(_) if peer >= 0 => return err::NOT_CONNECTED,
+                _ => return err::INVALID_ARG,
+            }
+        };
+        let r = conn.send_datagram(Bytes::copy_from_slice(data));
+        let mut g = self.shared.lock();
+        let Some(p) = g.peers.get_mut(peer as usize) else { return err::INVALID_ARG };
+        match r {
+            Ok(()) => {
+                p.sent += 1;
+                err::OK
+            }
+            Err(SendDatagramError::TooLarge) => {
+                p.send_errors += 1;
+                err::TOO_BIG
+            }
+            Err(_) => {
+                p.send_errors += 1;
+                err::NOT_CONNECTED
+            }
+        }
+    }
+
+    /// 0173: pops one datagram connection `peer` received. `Ok(0)` when none is waiting.
+    pub fn recv_from(&self, peer: i32, buf: &mut [u8]) -> Result<usize, i32> {
+        let mut g = self.shared.lock();
+        if peer < 0 {
+            return Err(err::INVALID_ARG);
+        }
+        let Some(p) = g.peers.get_mut(peer as usize) else { return Err(err::INVALID_ARG) };
+        let Some(front) = p.rx.front() else { return Ok(0) };
+        if front.len() > buf.len() {
+            return Err(err::BUFFER_SMALL);
+        }
+        let d = p.rx.pop_front().expect("front");
+        buf[..d.len()].copy_from_slice(&d);
+        Ok(d.len())
+    }
+
+    /// 0173: connection `peer`'s status (role: HOST when the room accepted it, GUEST when this side dialed it).
+    pub fn peer_status(&self, peer: i32) -> Result<Status, i32> {
+        let mut g = self.shared.lock();
+        if peer < 0 || peer as usize >= g.peers.len() {
+            return Err(err::INVALID_ARG);
+        }
+        let p = &mut g.peers[peer as usize];
+        let mut s = Status {
+            state: p.state.unwrap_or(State::Idle) as i32,
+            role: if p.dialed { Role::Guest } else { Role::Host } as i32,
+            rtt_us: -1,
+            ms_to_direct: -1,
+            ms_connected: -1,
+            error: p.error,
+            relay_hint: p.relay_hint as i32,
+            sent: p.sent,
+            received: p.received,
+            dropped_rx: p.dropped_rx,
+            send_errors: p.send_errors,
+            ..Status::default()
+        };
+        if let Some(conn) = p.conn.clone() {
+            let (kind, rtt, n) = selected_path(&conn);
+            note_peer_path(p, kind);
+            s.path = kind as i32;
+            s.rtt_us = rtt.map(|d| d.as_micros().min(i32::MAX as u128) as i32).unwrap_or(-1);
+            s.num_paths = n as i32;
+            s.max_datagram = conn.max_datagram_size().unwrap_or(0) as i32;
+            s.quic_lost_packets = conn.stats().lost_packets;
+            if let Some(t) = p.connected_at {
+                s.ms_connected = t.elapsed().as_millis().min(i32::MAX as u128) as i32;
+            }
+        }
+        s.ever_direct = p.first_direct_ms.is_some() as i32;
+        s.ms_to_direct = p.first_direct_ms.map(|v| v as i32).unwrap_or(-1);
+        s.path_switches = p.path_switches as i32;
+        s.first_path = p.first_path.unwrap_or(PathKind::None) as i32;
+        Ok(s)
     }
 
     /// Returns the invite code once the room is ready (`Err(PENDING)` until then).
@@ -417,13 +601,17 @@ impl Net {
     /// Closes the room / connection and stops the runtime. Blocks for at most about half a second
     /// (so the other side gets a clean "closed" instead of a time-out).
     pub fn close(mut self) {
-        let (ep, conn) = {
+        let (ep, conn, peers) = {
             let mut g = self.shared.lock();
             g.generation += 1;
             g.state = Some(State::Closed);
-            (g.endpoint.take(), g.conn.take())
+            let peers: Vec<Connection> = g.peers.iter_mut().filter_map(|p| p.conn.take()).collect();
+            (g.endpoint.take(), g.conn.take(), peers)
         };
         if let Some(c) = conn {
+            c.close(0u32.into(), b"bye");
+        }
+        for c in peers {
             c.close(0u32.into(), b"bye");
         }
         if let Some(rt) = self.rt.take() {
@@ -493,7 +681,24 @@ fn note_path(g: &mut Inner, kind: PathKind) {
     }
 }
 
-async fn bind(cfg: &Config, host_alpn: Option<Vec<u8>>) -> Result<Endpoint, i32> {
+fn note_peer_path(p: &mut Peer, kind: PathKind) {
+    if kind == PathKind::None {
+        return;
+    }
+    if p.first_path.is_none() {
+        p.first_path = Some(kind);
+    }
+    if p.last_path.is_some() && p.last_path != Some(kind) {
+        p.path_switches += 1;
+    }
+    p.last_path = Some(kind);
+    if kind == PathKind::Direct && p.first_direct_ms.is_none() {
+        let ms = p.connected_at.map(|t| t.elapsed().as_millis() as u32).unwrap_or(0);
+        p.first_direct_ms = Some(ms);
+    }
+}
+
+async fn bind(cfg: &Config, host_alpn: Option<Vec<u8>>, mesh: bool) -> Result<Endpoint, i32> {
     let mut b = Endpoint::builder(presets::Minimal).secret_key(SecretKey::generate());
     b = b.relay_mode(match &cfg.relay {
         Some(u) => RelayMode::custom([u.clone()]),
@@ -511,6 +716,10 @@ async fn bind(cfg: &Config, host_alpn: Option<Vec<u8>>) -> Result<Endpoint, i32>
         b = b.addr_filter(AddrFilter::relay_only());
         if host_alpn.is_some() {
             b = b.address_lookup(PkarrPublisher::n0_dns());
+            if mesh {
+                // 0173: a mesh endpoint also dials (the other players' codes): it looks keys up as a guest does
+                b = b.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns());
+            }
         } else {
             b = b.address_lookup(PkarrResolver::n0_dns()).address_lookup(DnsAddressLookup::n0_dns());
         }
@@ -521,9 +730,9 @@ async fn bind(cfg: &Config, host_alpn: Option<Vec<u8>>) -> Result<Endpoint, i32>
     b.bind().await.map_err(|_| err::BIND_FAILED)
 }
 
-async fn run_host(shared: Arc<Shared>, cfg: Config, gen: u64, nonce: u32) {
+async fn run_host(shared: Arc<Shared>, cfg: Config, gen: u64, nonce: u32, mesh: bool) {
     let alpn = alpn_for(nonce);
-    let ep = match bind(&cfg, Some(alpn.clone())).await {
+    let ep = match bind(&cfg, Some(alpn.clone()), mesh).await {
         Ok(ep) => ep,
         Err(e) => return shared.fail(gen, e),
     };
@@ -544,11 +753,12 @@ async fn run_host(shared: Arc<Shared>, cfg: Config, gen: u64, nonce: u32) {
     }) {
         return;
     }
-    // Accept one guest; refuse everyone else for the rest of the room.
+    // Accept one guest; refuse everyone else for the rest of the room (0173: mesh mode, up to max_peers connections in all).
     while let Some(incoming) = ep.accept().await {
         let busy = {
             let g = shared.lock();
-            g.generation != gen || g.conn.is_some()
+            let max = shared.max_peers.load(std::sync::atomic::Ordering::SeqCst);
+            g.generation != gen || if mesh { g.peers.iter().filter(|p| p.active()).count() >= max } else { g.conn.is_some() }
         };
         if busy {
             incoming.refuse();
@@ -564,13 +774,17 @@ async fn run_host(shared: Arc<Shared>, cfg: Config, gen: u64, nonce: u32) {
                 conn.close(1u32.into(), b"wrong room");
                 return;
             }
-            on_connected(shared2, gen, conn);
+            if mesh {
+                on_peer_connected(shared2, gen, None, conn);
+            } else {
+                on_connected(shared2, gen, conn);
+            }
         });
     }
 }
 
 async fn run_guest(shared: Arc<Shared>, cfg: Config, gen: u64, invite: Invite, id: PublicKey) {
-    let ep = match bind(&cfg, None).await {
+    let ep = match bind(&cfg, None, false).await {
         Ok(ep) => ep,
         Err(e) => return shared.fail(gen, e),
     };
@@ -669,6 +883,135 @@ fn on_connected(shared: Arc<Shared>, gen: u64, conn: Connection) {
         shared.with_gen(gen, |g| {
             g.state = Some(State::Closed);
             g.error = code;
+        });
+    });
+}
+
+/// 0173: dials connection `idx` (reserved by `dial`) once the endpoint is bound.
+async fn run_dial(shared: Arc<Shared>, cfg: Config, gen: u64, idx: usize, invite: Invite, id: PublicKey) {
+    let fail = |code: i32| {
+        shared.with_gen(gen, |g| {
+            if let Some(p) = g.peers.get_mut(idx) {
+                p.state = Some(State::Failed);
+                p.error = code;
+            }
+        });
+    };
+    // the room's endpoint (host() binds it on the runtime: it may not be there yet)
+    let t0 = Instant::now();
+    let ep = loop {
+        let (ep, gone) = {
+            let g = shared.lock();
+            (g.endpoint.clone(), g.generation != gen || matches!(g.state, Some(State::Failed) | Some(State::Closed)))
+        };
+        if gone {
+            return fail(err::BAD_STATE);
+        }
+        if let Some(ep) = ep {
+            break ep;
+        }
+        if t0.elapsed() > ONLINE_TIMEOUT {
+            return fail(err::BIND_FAILED);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let mut addr = EndpointAddr::new(id);
+    match invite.relay_hint {
+        HINT_CUSTOM => {
+            if let Some(u) = &cfg.relay {
+                addr = addr.with_relay_url(u.clone());
+            }
+        }
+        h => {
+            if let Some(u) = n0_relay(h) {
+                addr = addr.with_relay_url(u);
+            }
+        }
+    }
+    let alpn = alpn_for(invite.nonce);
+    match tokio::time::timeout(CONNECT_TIMEOUT, ep.connect(addr, &alpn)).await {
+        Ok(Ok(conn)) => on_peer_connected(shared, gen, Some(idx), conn),
+        Ok(Err(e)) => {
+            let text = format!("{e:?}");
+            fail(if text.contains("error 120") || text.contains("NoApplicationProtocol") { err::ROOM_GONE } else { err::CONNECT_FAILED })
+        }
+        Err(_) => fail(err::TIMEOUT),
+    }
+}
+
+/// 0173: a mesh connection made: accepted (`idx` None: a new index) or dialed (its reserved index).
+fn on_peer_connected(shared: Arc<Shared>, gen: u64, idx: Option<usize>, conn: Connection) {
+    let max = shared.max_peers.load(std::sync::atomic::Ordering::SeqCst);
+    let mut slot = None;
+    shared.with_gen(gen, |g| {
+        let i = match idx {
+            Some(i) if i < g.peers.len() && g.peers[i].state == Some(State::Connecting) => i,
+            Some(_) => return,
+            None => {
+                if g.peers.iter().filter(|p| p.active()).count() >= max {
+                    return;                     // (two raced through the handshake)
+                }
+                g.peers.push(Peer::default());
+                g.peers.len() - 1
+            }
+        };
+        let p = &mut g.peers[i];
+        p.conn = Some(conn.clone());
+        p.state = Some(State::Connected);
+        p.connected_at = Some(Instant::now());
+        let (kind, _, _) = selected_path(&conn);
+        note_peer_path(p, kind);
+        slot = Some(i);
+    });
+    let Some(i) = slot else {
+        conn.close(0u32.into(), b"room full");
+        return;
+    };
+    let (s, c) = (shared.clone(), conn.clone());
+    tokio::spawn(async move {
+        while let Ok(d) = c.read_datagram().await {
+            let mut g = s.lock();
+            if g.generation != gen {
+                break;
+            }
+            let Some(p) = g.peers.get_mut(i) else { break };
+            p.received += 1;
+            if p.rx.len() >= RX_QUEUE_MAX {
+                p.rx.pop_front();
+                p.dropped_rx += 1;
+            }
+            p.rx.push_back(d);
+        }
+    });
+    let (s, c) = (shared.clone(), conn.clone());
+    tokio::spawn(async move {
+        loop {
+            if c.close_reason().is_some() {
+                break;
+            }
+            let (kind, _, _) = selected_path(&c);
+            if !s.with_gen(gen, |g| {
+                if let Some(p) = g.peers.get_mut(i) {
+                    note_peer_path(p, kind)
+                }
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    tokio::spawn(async move {
+        let reason = conn.closed().await;
+        let code = match reason {
+            ConnectionError::ApplicationClosed(_) | ConnectionError::ConnectionClosed(_) => err::PEER_CLOSED,
+            ConnectionError::LocallyClosed => err::OK,
+            _ => err::CONNECTION_LOST,
+        };
+        shared.with_gen(gen, |g| {
+            if let Some(p) = g.peers.get_mut(i) {
+                p.state = Some(State::Closed);
+                p.error = code;
+            }
         });
     });
 }

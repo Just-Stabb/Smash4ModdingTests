@@ -26,6 +26,7 @@
 // two game sessions over loopback with no link, 40 ms and N12A's link, the hold (a stable round trip, the delay decided on both sides,
 // the start agreed: the sides' first frames ms apart), the free countdown (every record before the control frame the filler, every
 // port at rest, no stall, no correction), the lockstep span from the control frame (its stalls), against 0144's lockstep countdown
+// 0173 (TestMesh0173): the hellos of a room of 3 - 4 PCs, the roster, the guests' reports and the mesh hello on the wire
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -2276,6 +2277,62 @@ static void TestEach0152()
 	printf("0152: the players' numbers compared (\"%s\"), each side's stage in the match link's hello, the picks and stages over the link\n", d2.c_str());
 }
 
+// 0173 (docs/rollback-4p.md, stage 1): the hellos of a room of 3 - 4 (two guests both join, their slots differ; one slot twice refused),
+// the roster, the guest's report and the mesh hello as the wire has them (round trips; short, long, wrong ones refused)
+static void TestMesh0173()
+{
+	using namespace Smash4Net;
+	const std::string base = "proto=s4net2\nmesh=3\n";
+	CHECK(Compare(base + "role=join\nslot=1\n", base + "role=join\nslot=2\n").empty());
+	CHECK(Compare(base + "role=host\nslot=0\n", base + "role=join\nslot=2\n").empty());
+	CHECK(Compare(base + "role=join\nslot=1\n", base + "role=join\nslot=1\n").find("both PCs are player 2 of the room") != std::string::npos);
+	CHECK(Compare(base + "role=host\nslot=0\n", base + "role=host\nslot=1\n").find("role: both sides are host") != std::string::npos);
+	CHECK(Compare("role=join\n", "role=join\n").find("role: both sides are join") != std::string::npos);   // (two players: as before)
+	CHECK(Compare(base + "role=join\nslot=1\n", "proto=s4net2\nmesh=4\nrole=join\nslot=2\n").find("mesh: here 3, there 4") !=
+		std::string::npos);
+	const std::string m = "f2=1\nmatch=pick\npatches=0101-0173\nstagekinds=0x96\nhooks=on\ncontrols=on\n";
+	CHECK(MatchHelloCompare(m + "role=join\nslot=1\n", m + "role=join\nslot=3\n").empty());
+	CHECK(MatchHelloCompare(m + "role=join\nslot=2\n", m + "role=join\nslot=2\n") == "both PCs are slot 2 of the room; both sides are join (one hosts, the "
+		"other joins)");
+	CHECK(MatchHelloCompare(m + "role=join\n", m + "role=join\n") == "both sides are join (one hosts, the other joins)");
+	// the roster
+	Roster r;
+	r.players = 4;
+	r.you = 2;
+	r.roomId = 0xA1B2C3D4;
+	r.present = { true, true, true, false };
+	r.codes[1] = std::string(71, 'K');
+	const std::vector<uint8_t> e = r.Encode();
+	Roster back;
+	CHECK(e.size() == 8 + 4 + 71 && e[0] == Roster::VERSION && Roster::Decode(e, back));
+	CHECK(back.players == 4 && back.you == 2 && back.roomId == 0xA1B2C3D4 && back.present[2] && !back.present[3] && back.codes[1] == r.codes[1] &&
+		back.codes[0].empty() && back.codes[2].empty());
+	std::vector<uint8_t> bad = e;
+	bad.pop_back();
+	CHECK(!Roster::Decode(bad, back));
+	bad = e;
+	bad.push_back(0);
+	CHECK(!Roster::Decode(bad, back));
+	bad = e;
+	bad[2] = 4;                                     // the receiver's slot out of the room
+	CHECK(!Roster::Decode(bad, back));
+	bad = e;
+	bad[1] = 5;
+	CHECK(!Roster::Decode(bad, back));
+	// the report and the mesh hello
+	std::string code;
+	uint8_t mask = 0;
+	CHECK(MeshReportRead(MeshReportMake("ABC", 0x0B), code, mask) && code == "ABC" && mask == 0x0B);
+	CHECK(!MeshReportRead({ 1, 3, 4, 'A', 'B' }, code, mask) && !MeshReportRead({}, code, mask));
+	char type = 0;
+	uint8_t slot = 0;
+	uint32_t room = 0;
+	CHECK(MeshHelloRead(MeshHelloMake('H', 3, 77), type, slot, room) && type == 'H' && slot == 3 && room == 77);
+	CHECK(MeshHelloRead(MeshHelloMake('A', 0, 0xFFFFFFFF), type, slot, room) && type == 'A' && slot == 0 && room == 0xFFFFFFFF);
+	CHECK(!MeshHelloRead(MeshHelloMake('X', 1, 1), type, slot, room) && !MeshHelloRead(MeshHelloMake('H', 4, 1), type, slot, room));
+	printf("0173: the hellos of a room of 3 - 4 (two guests both join; one slot twice refused), the roster, the report and the mesh hello\n");
+}
+
 int main()
 {
 	TestPlans();
@@ -2332,6 +2389,7 @@ int main()
 	}
 	TestPacks0151();                                 // 0151
 	TestEach0152();                                  // 0152
+	TestMesh0173();                                  // 0173
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
