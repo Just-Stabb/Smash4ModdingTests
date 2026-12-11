@@ -3359,6 +3359,12 @@ press's fade to black undone ...` with the fade and the controller before / afte
 buttons coming in, the cursor on Online; Online again opens the room window again. If the screen is still black: a clip and both 0170
 lines (`... 0164's ...` means the words differed in that exe).
 
+## The build of 0169 - 0171 (run 106's kit)
+
+**The build:** Actions run 48860344185 from 99ab2ba, friend kit artifact 16564671124, sent as `cemu-smash4-0171-friend-kit-F5.zip`
+(sha1 8206c3dc88af89f69f234fc3a1b7b78400d90498): a match after both players are ready (0171), Cancel in the room window back to a
+visible main menu (0170's press and cancel lines), and the With Friends probe's two passes again (0169: `[fp]` lines and the summary).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -7185,6 +7185,21 @@ the hello too. Test: `TestRelinkHello` in `iroh_link_test.cpp` (two links over t
 hellos: both through and acknowledged each time, a pick after) fails twice without the fix (rounds 2 and 3) and passes with it. Only
 Smash4Net.cpp; the hello string isn't changed.
 
+### Build record: 0169 - 0171 (one build)
+
+Built with MSVC on Actions (0169 the probe without determinism, 0170 the cancelled Online press's black screen, 0171 the match link's
+hello after a relink): run 48860344185 (started by the push of commit 99ab2ba; every step passed), artifacts 16564436266
+(`cemu-smash4-windows-x64`, sha256 `d16c32c82cd45bbce61c0c55b1fc63cfa5513d564a3691d6b7d3614ee4b4363b`) and 16564671124
+(`cemu-smash4-friend-kit-windows-x64`, sha256 `e1ea5752e0ddc38085cf4782ec873976ceb444038738c46d81cf8cb39b665d55`; the kit zip sent,
+`cemu-smash4-0171-friend-kit-F5.zip`, sha1 `8206c3dc88af89f69f234fc3a1b7b78400d90498`). Checked: `patches-applied.txt` ends with
+`0171-smash4-net-relink-hello.patch` (71 patches), `built-from-commit.txt` says 99ab2ba; the kit's F2 - F5 bats and guide the repo's;
+the kit's and the main zip's Cemu.exe the same (sha1 `349e8611ccf80551a9639d2c6c3d6fbc10e72a73`), carrying the hello's `0101-0170`
+(0171 doesn't change it), `[fp] 0169`, `0170: the cancel's path` and the iroh library. Checked on a fresh tree (29f2f1f + 0101 - 0171):
+the store test, the net mapping test and the iroh link test (with 0171's relink test) pass; the site checks 0 of 1320 differ on cross_f
+v288 and on be400445; the Python tests ok; the bats' bracket check 0 ERROR. 0170's words read by hand in both exes (the page update's
+fade / send-out branches 0x029ABE5C - 0x029ABEBC, the menu's fade-in 0x029ACE30 - 38, the decision 0x0299FB8C / 90, the page restart
+0x029AB9B8 and its callers, the fade-in 0x03023ACC, the resume 0x0218ABE8).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0171), fix conflicts,
