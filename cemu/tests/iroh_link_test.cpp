@@ -465,6 +465,34 @@ static PairResult RunPair(std::shared_ptr<Mux> mh, std::shared_ptr<Mux> mg, cons
 	return r;
 }
 
+// 0171: a match link opened again on the mux (0164's RbRoomRelink at each Online press) with the SAME hello text gets it to the other side
+// again (run 105: Open emptied the queue but kept the text, SetHello saw no change and queued nothing; the match never started)
+static void TestRelinkHello()
+{
+	auto w = std::make_shared<MemWire>();
+	auto ma = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 0)), mb = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 1));
+	const std::string ha = "f2=1\nrole=host\nmatch=pick\npatches=0101-x\n", hb = "f2=1\nrole=join\nmatch=pick\npatches=0101-x\n";
+	MatchLink a, b;
+	std::string err;
+	for (int round = 0; round < 3; round++)
+	{
+		CHECK(a.Open(ma, err) && b.Open(mb, err));
+		CHECK(a.PeerHello().empty() && b.PeerHello().empty() && !a.HelloAcked() && !b.HelloAcked());
+		a.SetHello(ha);
+		b.SetHello(hb);
+		const bool ok = WaitFor([&] { return a.HelloAcked() && b.HelloAcked() && a.PeerHello() == hb && b.PeerHello() == ha; }, 10000);
+		CHECK(ok);
+		// and the link's other messages after it, as the select's picks
+		CHECK(a.Post('P', 1, Pattern(40, 7 + round)));
+		std::vector<uint8_t> got;
+		uint32_t seq = 0;
+		CHECK(WaitFor([&] { return b.Latest('P', seq, got) && seq == 1 && got == Pattern(40, 7 + round); }, 10000));
+	}
+	a.Close();
+	b.Close();
+	printf("0171: the match link opened again three times with the same hellos: each time both hellos through and acknowledged, a pick after\n");
+}
+
 static void TestPairMemory()
 {
 	auto w = std::make_shared<MemWire>();
@@ -667,6 +695,7 @@ int main()
 {
 	TestMuxEncode();
 	TestMuxMemory();
+	TestRelinkHello();
 	TestPairMemory();
 	const char* relay = getenv("S4I_RELAY_URL");
 	if (relay && *relay)

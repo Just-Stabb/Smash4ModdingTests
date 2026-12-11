@@ -7115,6 +7115,20 @@ changes. Cemu stayed offline in run 104 all the same (`IsOnlineEnabled` and the 
 Hello string `0101-0169`. Test: `TestFriendsProbe0168`'s 0169 part goes through `InstallDeterminism` with determinism off (installed,
 23 hooks, the trace set; with the probe off nothing installed).
 
+### 0171: the match link's hello sent again after 0164's relink (run 105: both ready, the match never started)
+
+Run 105 (the user and the tester, two PCs, F4_host / F4_join, 0164 - 0168's build): both sides confirmed their fighters, saw the
+other's "ready" ('L' 2), did their stage select and sent their pick, then held on a black screen: the host "holds for the other
+player's pick", the guest "holds for the host's match set-up", both "the match link: nothing from the other side yet", and neither log
+has 0148's "the other side's hello came" (run 103's 0163 log has it at the same point). Cause: 0164's `RbRoomRelink` opens the match
+link again on the new room's channel and sets its hello; `MatchLink::Open` emptied the send queue but kept the hello's text, and
+`SetHello` returns at once when the text is the one it has, so the hello was never queued again. With the role fixed by the bat
+(F4_host / F4_join) the text is always the same, so neither side's hello went out; 0148 builds nothing until it has the other side's
+hello. The lobby's 'L' messages are queued afresh, which is why "ready" still got through. Fix: both `MatchLink::Open` overloads clear
+the hello too. Test: `TestRelinkHello` in `iroh_link_test.cpp` (two links over the in-memory mux opened three times with the same
+hellos: both through and acknowledged each time, a pick after) fails twice without the fix (rounds 2 and 3) and passes with it. Only
+Smash4Net.cpp; the hello string isn't changed.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0169), fix conflicts,

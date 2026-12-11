@@ -3339,6 +3339,9 @@ lines); Diddy Kong's up special and other looping sounds (0167's counts and `sto
 **Run 104's probe passes (2026-12-11):** both showed the game's own `102-1021` (ErrEula) at the Online press, but the probe logged
 nothing: it was never installed with determinism off (0169 fixes it). The passes need running again with 0169's build.
 
+**Run 105 (two PCs, the 0164 - 0168 build):** both players ready, the stage selects done, then a black screen and no match: 0164's
+relink never sent the match link's hello again, so neither side built the match (0171 fixes it; `cemu/README.md`, "0171").
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -1,0 +1,20 @@
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 257ceef..4c1f08b 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3632,6 +3632,7 @@ namespace Smash4Net
+ 		m->learn = IsAnyPeer(peer);
+ 		m->learned = false;
+ 		m->out.clear();
++		m->hello.clear();                              // 0171: the hello is queued again by the next SetHello (even the same text)
+ 		m->in.clear();
+ 		m->peerHello.clear();
+ 		m->peerNonce = 0;
+@@ -3715,6 +3716,7 @@ namespace Smash4Net
+ 		std::unique_lock _l(m->mu);
+ 		m->learn = m->learned = false;
+ 		m->out.clear();
++		m->hello.clear();                              // 0171: run 105: 0164's relink set the same hello, SetHello skipped it, nothing queued
+ 		m->in.clear();
+ 		m->peerHello.clear();
+ 		m->peerNonce = 0;
