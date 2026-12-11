@@ -6874,12 +6874,6 @@ only online); Assist Trophies, Poke Balls and items: their resources go through 
 `item/assist/%s` built at 0x030BC078, reference-counted loads at 0x030C242C from 0x0307ACE0 / 0x0307B4AC / 0x0307C03C), whether any
 loads in the battle and how its spawn waits for it wasn't traced (not covered by 0165; no report of one so far).
 
-## Updating the base
-
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0165), fix conflicts,
-regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
-same build as a fold step (`docs/rollback-phase3.md`).
-
 ### 0166: the select's places' pads put back after the results (run 103: the guest's controller still dead), the select watched for its whole stay
 
 Run 103's dry run (one PC, kit 0163): "The guest still has to close and reopen the game to be able to move after on css after the
@@ -7090,3 +7084,9 @@ Checked here (0168):
   applied: `run_rollback_store_test.sh` (all passed), `run_net_mapping_test.sh`, `run_iroh_link_test.sh`, `tools/rollback/*_test.py` all
   pass; the bats' bracket check (F5_probe.bat included) 0 ERROR. The Cemu-side files are only syntax-checked here (PPCInterpreterHLE.cpp
   and nsysnet.cpp whole, nlibcurl.cpp's and ActiveSettings.cpp's changed lines: their other headers aren't here); the Actions build compiles them.
+
+## Updating the base
+
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0168), fix conflicts,
+regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
+same build as a fold step (`docs/rollback-phase3.md`).
