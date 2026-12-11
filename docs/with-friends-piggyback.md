@@ -451,9 +451,24 @@ scripts; the probe answers only what one PC can show.
 
 ### Probe results
 
-*(placeholder: to be filled from the user's `F5_logs.zip` (pass 1) and `F5L2_logs.zip` (pass 2))*
+Run 106 (2026-12-11, the 0169 - 0171 build, one PC, the user's two passes; run 104's passes had logged nothing, 0169):
 
-* Pass 1 (level 1): got as far as: ...; stopped at: ...; the call that raised 102-1021: ...
-* Pass 2 (level 2, T1): got as far as: ...; stopped at: ...; the first task stopped: ...; matching request for Create
-  Room / Join: ...; station records touched: ...
-* Decision: ...
+* **Pass 1 (level 1, logging only):** Online press -> `WifiViewTopScene` -> the game's `Login` request (NETROOM's, from
+  0x029ED518) -> the Login task's states 0 (nn_ac connected: yes, Cemu says connected), 2 (`nn_fp.LoginAsync` -> 0: Cemu's offline
+  friend service accepts it; `nn_fp.GetFriendList` -> 0 friends), 3, 4 (NEX's login: `nn_act.AcquireNexServiceToken` from 0x03A25EAC
+  -> 0xA071FE80) -> `nn_act.GetErrorCode` from 0x03A2395C -> **102-1021** -> the task ends with 2 -> popup 3 (the error) -> the
+  game's `Logout` task (ends with 2) -> back to the main menu after 23 s. **So 102-1021 is the NEX service token**, not the account
+  or the friend service: everything up to NEX's login passes in an offline Cemu with no online files. No network call reached the
+  probe's guard (0 refused): the game stopped before any socket was used.
+* **Pass 2 (level 2, T1):** the Login task succeeds at once (T1); then the game starts `TaskConfig` and `TaskProfile` (both need
+  NEX: the probe stopped each with result 2) and then **waits on `WifiViewTopScene` for ever** ("loading"; no popup, no scene
+  change, no other task, no watchdog case since no task was running): unlike the Login task's error, these two tasks' errors have no
+  error path back to the menu. Got as far as: the Login task's success; stopped at: TaskConfig / TaskProfile. No matching request,
+  no friend list scene, no station record touched.
+* **What it means:** after the account and friend-service checks (which Cemu's offline stubs pass), every step of the game's own
+  Online path is a NEX task: the config and profile fetches, then the matchmaking requests (Matching A / B / C), then Pia's session.
+  Using the game's With Friends screens would need Cemu to answer those NEX tasks (or skip each with a made-up result the next step
+  accepts) and Pia's session set-up, and to give nn_fp a friend list (it returns 0 friends offline, so With Friends' list is empty and
+  Join has nothing to pick). That is section 7's trick route, now known to start at TaskConfig, with no log past it.
+* **Decision:** the user's (offered: the own room on the Online select, which already has the room window, the host's rules and the
+  match link; or a third probe pass that fakes TaskConfig / TaskProfile's success to see the next screen).
