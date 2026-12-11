@@ -691,6 +691,8 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_DL_CALL` | 0057: (default on) at a rollback's restore the pending lists (frames K - 2, K - 1) are copied into a 1 MiB ring in Cemu's area, and during the batch a call into one of them by another thread (the command manager) hands the GPU the copy; `0` (or `off`): the arena, as before |
 | `CEMU_SMASH4_RB_EFT_RINGCOPY` | 0058: (default `auto`) in a rollback 3 frames back or more, the effect library's per-frame rings (0051 / 0052's six blocks) are copied at the restore into a 4 MiB buffer in Cemu's area; the buffer binds into a ring in the pending lists' copies (0057) and those another thread than the logic thread makes during the batch point at the copy; `1` (or `on`): at every rollback; `0` (or `off`): not copied (0057). 0059: `auto` also copies in every correction (any depth), and with the rings the effect-heap ranges the pending frames bind (0053's list), whose binds move the same way |
 | `CEMU_SMASH4_RB_SND_WINDOW` | 0059: (default on) at a restore the recorded sound commands of the batch's frames are counted; a re-run command not in its own frame's recorded list fails while the batch hasn't sent it more often than the recorded run did in those frames (a sound a correction moved by a frame or two); `0`: let through (0039 / 0040) |
+| `CEMU_SMASH4_RB_SND_LOOPS` | 0167: (default on) a re-run's start of a sound its first run made (the NU starts' voice makers 0x03672398 / 0x036724C4) is given the first run's voice while it plays, so the game's stop reaches it; a voice the corrected timeline doesn't start again is stopped if still playing `CEMU_SMASH4_RB_SND_ORPHAN` frames after it was made; `0`: neither (a loop a rollback re-ran played on forever) |
+| `CEMU_SMASH4_RB_SND_ORPHAN` | 0167: frames (default 120, at most 36000) a voice no re-run took back may play before it is stopped as a loop; `0`: never stopped |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -6943,3 +6945,64 @@ If the guest's controller is still dead, the next log shows which: the `0166: ..
 bytes), then the watch's lines over the stay: `panel 1 pad N` (not 2: another binder), kpad0's `Cemu's buttons` moving while `the game
 got` doesn't (`changed by the probe's hooks` > 0: a hook), both moving with the panel on pad 2 and `place 1 object` +0x10 / +0x14 still
 (the cursor fed elsewhere), or Cemu's buttons still (the input never reached Cemu).
+
+### 0167: looping sounds a rollback left playing (Diddy Kong's up special whirling on)
+
+The user: "Sounds that loop will loop forever and stack with other looping sounds if cancelled or used" ("Diddy Kong up special will
+loop and whirl forever": Rocketbarrel Boost's charge and flight loops). Cemu runtime hooks only.
+
+- **Why** (read in the code, both exes the same words; `check_gameplay_sites.py`'s 0167 sites): every SoundModule start (play_se
+  0x02C72214 -> 0x02C71DB8 -> the app layer's 0x033EC0D0 / 0x033EC2EC / 0x033EC688 / 0x033EC9D4, an article's too) ends in one of two
+  NU starts, **0x03672300** (called only at 0x033EC228) and **0x036723E8** (only at 0x033EC5B4). Each releases its out handle, checks the
+  player's handle, calls the player object's +0x12C (0x03672388 `lwz r0, 0x12c(r12)`, 0x03672394 `addi r5, r1, 0xc`, **0x03672398**
+  `bctrl`; **0x036724B4 / 0x036724C0 / 0x036724C4** in the other) and attaches the out handle to the voice it made (0x036723B4 / 0x03672500
+  `bl 0x3673424`). The SE player's +0x12C (0x0367D0B4) makes the voice through its +0x1F4 (0x0367D0CC `lwz r10, 0x1f4(r11)` ->
+  0x0367D3FC -> 0x0367D4B8 `bl 0x3677f88`), whose allocation is **0x03677FE8** `bl 0x3674c00` (`li r3, 0x1cc` before it; caller
+  0x03677FEC, the second busiest in the 600-frame allocator lines), then starts it. The fighter keeps the voice in a slot handle of its
+  SoundModule (16 at +0xA8, stride 0x38; 4 at +0x430; one at +0x510), which the snapshot holds. 0038 / 0039 / 0059 fail a re-run's
+  sound allocation that repeats the recorded run's, and a voice's out pointer is on the logic thread's stack, so **a re-run's start of
+  a sound its first run made fails**: the restored slot stays empty while the first run's voice plays on (the engine holds a playing
+  voice; a handle's reference doesn't keep it). A one-shot ends by itself (why 0038 works); **a loop never does**: the game's stop
+  (stop_se_handle 0x02C73750 -> 0x033EFF00: 'kyof' with a fade) finds the slot empty and posts nothing, and the next use makes another
+  voice: the loops stack. Inferred from the code and the logs (run 101's sound line: `made again 192 - 460` a 600 frames; the allocator's
+  0x03677FEC failures in re-runs); reproduced in the store test. A stop doesn't allocate (0x03676670 copies the command into the queue
+  [0x10446634] through 0x036765C4 -> 0x03697E14): re-run stops already go through (proven from the code).
+- **The fix**: the two `bctrl`s are hooked (HLE `rbSlMake0` / `rbSlMake1`, the words above checked first). A live start is recorded with
+  its frame key, player object, sound id and the voice the attach right after it takes (0017's attach hook, lr 0x036723B8 / 0x03672504:
+  its serial +4 (0x03674528's store), vtable +0x2C, the sound system's generation). At a restore the records of the re-run frames are
+  the re-runs' to take; **a re-run start of the same player, sound and path whose recorded voice still plays** (finished byte +0x3D 0:
+  0x0367C958, the vtable's +0x24) **gets that voice** (the nearest by frame, so a start a correction moved still matches): the maker isn't
+  called, r3 = 0 and the voice written to the out pointer, and the game's attach takes it, so the slot holds the voice the engine is
+  playing and the game's own stop reaches it. A start with nothing to take runs as before (a one-shot that ended isn't played again).
+  At the batch's end a recorded voice no re-run took back is an **orphan** (the corrected timeline didn't start it: nothing in the game's
+  state can stop it); an orphan that ends by itself is forgotten, one still playing `CEMU_SMASH4_RB_SND_ORPHAN` frames (120) after it was
+  made is stopped at a live frame's start ('stop' posted to it through 0x03676670, as 0x03678D0C does), also once rollbacks have
+  stopped. A later batch can still take an orphan back. Records no rollback can reach any more are dropped.
+- **Settings.** `CEMU_SMASH4_RB_SND_LOOPS` (default on; `0`: neither, as before 0167), `CEMU_SMASH4_RB_SND_ORPHAN` (frames, default 120,
+  at most 36000; `0`: orphans never stopped). The hello's `patches=0101-0167`.
+- **Logs:** at start `[rb] 0167: looping sounds (CEMU_SMASH4_RB_SND_LOOPS=on): the NU starts' voice makers (0x03672398, 0x036724c4)
+  hooked: a re-run start of a sound the first run made is given that voice while it plays; a voice the corrected timeline doesn't
+  start again is stopped if still playing 120 frames after it was made (CEMU_SMASH4_RB_SND_ORPHAN)` (or `NOT hooked (...)`); every 600 frames
+  `0167 (looping sounds, ...): starts recorded N; re-run starts N, given the first run's voice N (orphans taken back N), made again N (a
+  recorded voice of theirs had ended N); voices a corrected timeline didn't start again N: ended by themselves N, stopped as loops N
+  (CEMU_SMASH4_RB_SND_ORPHAN=120), playing now N`; one line each stopped (200 a session at most): `[rb] 0167: a looping sound a rollback
+  left playing stopped: sound 0x... (player 0x..., voice 0x...), made at frame F, not started again by the corrected timeline of the
+  batch back to frame P (to K), still playing at frame F'`.
+- **Only the game can confirm:** that Diddy's Rocketbarrel charge / flight loops and the loose barrels' whirl stop with the move (charge
+  -> launch -> cancel / hit / the barrels exploding) across rollbacks, and how often `stopped as loops` fires in real matches (a
+  mispredicted start of a loop: up to 2 s of it before the stop). **Left as it was:** a stop the first run made that the corrected
+  timeline doesn't make leaves that loop silent (the 'kyof' was already sent); a take-back doesn't use up 0059's batch count of the
+  allocation it skips, so a genuinely new start of the same size in that batch may still fail; a mispredicted one-shot over 2 s long that
+  the corrected timeline doesn't make is cut at 2 s; voices made outside the two NU starts aren't tracked.
+
+Checked here (0167):
+- `rollback_store_test.cpp`, `TestLoops0167`: the bug as it was (LOOPS off: the re-run's start fails, the game's stop finds the slot
+  empty, the loop plays on, the next use stacks a second); with 0167: the sync re-run takes the first run's voice back (the maker not
+  called, the refcounts as without a rollback) and the game's stop ends it; a misprediction's loop orphaned and stopped at its 120th
+  frame (one line, the counts), its one-shot left to end by itself; an ended one-shot not given back; a start a correction moved two
+  frames still matched; two instances of a sound each keeping their own; a start before the restored point not taken; a voice whose
+  serial changed (reused) not given; an orphan taken back by a later batch; ORPHAN=0; another thread's start; old records pruned; the
+  install (the words checked, a changed word: not hooked). `TestLoopSettings0167`: the two settings.
+- `check_gameplay_sites.py`: the 25 sites above, the same in both exes (1185 sites, none differ). The fresh-tree check: 29f2f1f with
+  0101 - 0167 applied: `run_rollback_store_test.sh` (all passed), `run_net_mapping_test.sh`, `run_iroh_link_test.sh`,
+  `tools/rollback/*_test.py` all pass; the bats' bracket check 0 ERROR.

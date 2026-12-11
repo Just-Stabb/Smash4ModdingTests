@@ -3263,6 +3263,42 @@ and `the game got` moving together, `changed by the probe's hooks 0`, place 1's 
 another pad (another binder), the game's buttons still while Cemu's move (a hook), or both moving with the panel on pad 2 (the cursor
 fed elsewhere) — each is in those lines.
 
+## Looping sounds a rollback left playing (0167)
+
+The user: "There's also a bug with looping sounds. Sounds that loop will loop forever and stack with other looping sounds if cancelled
+or used", e.g. "Diddy Kong up special will loop and whirl forever" (Rocketbarrel Boost). Patch 0167 (`cemu/README.md`, "0167").
+
+**The cause.** Since 0038 a re-run's sound allocation that repeats the recorded run's fails, so a sound isn't played twice. A
+fighter's start of a sound in a re-run therefore makes no voice: the fighter's slot handle (restored with the snapshot) stays empty,
+while the voice the first run made plays on in the engine. A one-shot ends by itself; a loop (Rocketbarrel's charge and flight, the
+barrels' whirl) never does, and when the move ends the game's stop finds the slot empty and stops nothing. Each later use starts a new
+voice: the loops stack. Every rollback with a re-run past a loop's start did it (in sync too: no misprediction needed).
+
+**The fix.** The two NU starts every SoundModule start goes through (0x03672300 / 0x036723E8) are hooked at their voice-maker call.
+A re-run's start of the same sound by the same player is given the first run's voice while it still plays, so the slot holds it and
+the game's own stop (end of the move, a cancel, a hit, an article's removal) reaches it. A voice the corrected timeline never starts
+again (a mispredicted start) is an orphan: stopped once it has played 120 frames (`CEMU_SMASH4_RB_SND_ORPHAN`) if it is still playing,
+left alone if it ends by itself. Stops were never affected (they post a command without allocating). `CEMU_SMASH4_RB_SND_LOOPS=0`
+turns 0167 off.
+
+### Run: Diddy's Rocketbarrel across rollbacks
+
+The bats as before (F4), two PCs, one side Diddy Kong (a CPU-free 1on1 is fine; Battlefield or Final Destination).
+1. Diddy charges up special (hold B) and lets it go: the charge whirl stops at the launch, the flight's thrust stops when the move
+   ends. Do it 10 times in a row, mixed with cancels: charge, then shield or get hit during the charge; launch and get hit mid-flight
+   (the barrels fly off and explode).
+2. After each: **no whirl or thrust left playing** once Diddy is back in his idle, and no louder stacking after several uses. The
+   loose barrels' sound ends when they explode.
+3. Repeat from the other PC's Diddy (the remote side is the one whose starts are mispredicted): a held B the other PC predicted then
+   corrected may play up to 2 s of whirl before it is cut.
+4. Any other move with a held, looping sound (a breath, an inhale, a held charge) ends its sound with the move.
+
+**What to look for in the logs:** `[rb] 0167: looping sounds (CEMU_SMASH4_RB_SND_LOOPS=on): the NU starts' voice makers ... hooked`
+at the start; the 600-frame `0167 (looping sounds, ...)` line: `given the first run's voice` close to the old `made again` counts,
+`made again` small; `stopped as loops` rare (each with a `[rb] 0167: a looping sound a rollback left playing stopped: sound 0x...`
+line: the sound id and the frames). A loop that still plays forever: both probe logs and a clip with the frame it started; try
+`CEMU_SMASH4_RB_SND_ORPHAN=30` (orphans stopped sooner) and say if it changes.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

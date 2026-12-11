@@ -1,0 +1,399 @@
+Smash 4 rollback netplay, phase 3: looping sounds a rollback left playing are given back to the re-run or stopped (0101 - 0167).
+The user: "Sounds that loop will loop forever and stack with other looping sounds if cancelled or used" ("Diddy Kong up special will
+loop and whirl forever").
+- The cause (read in the code, both exes the same): every SoundModule start ends in one of two NU starts, 0x03672300 / 0x036723E8,
+  whose voice maker (bctrl at 0x03672398 / 0x036724C4: the player object's +0x12C, out pointer r1 + 0xC) allocates the voice at
+  0x03677FE8. 0038 / 0039 / 0059 fail that allocation in a re-run (it repeats the recorded run's), so the re-run's start makes no
+  voice: the fighter's slot handle stays empty while the first run's voice plays on. A one-shot ends; a loop never does, and the
+  game's stop (0x02C73750 -> 'kyof') finds no voice. The next use stacks another. Stops never allocate (0x03676670 posts to the
+  queue), so they already went through.
+- The two bctrls are hooked (rbSlMake0 / rbSlMake1; the load, the out pointer, the attach after and 0x03676670 checked). A live start
+  is recorded (frame key, player, sound id, the voice the attach at 0x036723B4 / 0x03672500 takes: its serial +4, vtable +0x2C, the
+  sound generation). A re-run start of the same player / sound / path gets the nearest recorded voice of the re-run frames that still
+  plays (finished byte +0x3D 0): r3 = 0, the voice written to the out pointer, the maker skipped; the game's stop then reaches it.
+- At the batch's end a recorded voice no re-run took back is an orphan: forgotten when it ends by itself, stopped ('stop' through
+  0x03676670) at a live frame's start once CEMU_SMASH4_RB_SND_ORPHAN frames (120, at most 36000; 0: never) after it was made if still
+  playing. CEMU_SMASH4_RB_SND_LOOPS=0: off.
+- The log: the 0167 install line, the counts in the 600-frame line, one [rb] 0167 line per loop stopped (sound id, frames).
+- The hello's patches=0101-0167.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 123e5a6..e7ca818 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6883,6 +6883,7 @@ namespace Smash4Probe
+ 
+ 	static void RbSndStartAttached(uint32 obj);
+ 	static bool RbSndIsStartAttach(uint32 lr);
++	static void RbSlAttached(uint32 lr, uint32 obj);
+ 	static void HLE_RbSndAttach(PPCInterpreter_t* h)
+ 	{
+ 		if (RbSndActive() && CurThreadDet() == s_logicThread && memory_readU32(h->gpr[3] + 8) == RB_SND_MAGIC && h->gpr[4])
+@@ -6896,6 +6897,7 @@ namespace Smash4Probe
+ 			// stack, so no first-run voice was recorded and every re-run start made its sound again: the duplicates)
+ 			if (RbSndIsStartAttach(h->spr.LR))
+ 				RbSndStartAttached(h->gpr[4]);
++			RbSlAttached(h->spr.LR, h->gpr[4]);      // 0167: after a NU start's maker, its voice
+ 		}
+ 		RunDisplaced(h, RB_SND_ATTACH, RB_SND_MFLR);
+ 	}
+@@ -7127,6 +7129,276 @@ namespace Smash4Probe
+ 			s_rbSndFrames.erase(s_rbSndFrames.begin());
+ 	}
+ 
++	// ---- 0167: looping sounds across rollbacks ----
++	// The report: "Sounds that loop will loop forever and stack with other looping sounds if cancelled or used" (Diddy Kong's up special
++	// whirling on). Read in the code (cross_f v288, the same in the modpack's exe):
++	// - every SoundModule start (play_se 0x02C72214 -> 0x02C71DB8 -> the app layer's 0x033EC0D0 / 0x033EC2EC, the STATUS / REMAIN
++	//   variants too) goes through one of two NU starts, 0x03672300 (called at 0x033EC228) and 0x036723E8 (at 0x033EC5B4): release the
++	//   out handle, check the player's handle, `bctrl` the player object's slot +0x12C (0x03672398 / 0x036724C4; r3 the player object,
++	//   r4 the sound id, r5 = r1 + 0xC where the voice goes) and attach the out handle to that voice (0x036723B4 / 0x03672500 ->
++	//   0x03673424). The SE player's +0x12C (0x0367D0B4) makes the voice through its slot +0x1F4 (0x0367D3FC -> 0x03677F88), whose
++	//   allocation is the sound allocator call at 0x03677FE8 (caller 0x03677FEC, the second busiest in the 600-frame lines), then starts
++	//   it (its +0x1C: +0x3C = 1). The fighter keeps the voice in a slot handle of its module (16 at module + 0xA8, stride 0x38; 4 at
++	//   + 0x430, one at + 0x510), in the snapshot.
++	// - 0038 / 0039 / 0059 fail a re-run's allocations that repeat the recorded run's (the voice's out pointer is on the logic thread's
++	//   stack, so every creation of a size matches any other). So a re-run's start of a sound the first run made fails: the slot stays
++	//   empty, while the first run's voice plays on (the engine holds it while it plays; a handle's reference doesn't). A one-shot ends by
++	//   itself, which is why 0038 works; a loop never does, and the game's stop (0x02C73750 -> 0x033EFF00 -> 0x03678C9C: 'kyof' posted
++	//   to the voice) finds the slot empty and posts nothing. Each later use makes a new voice: the loops stack.
++	// - a stop doesn't allocate: 0x03676670 copies a command ('kyof', 'stop', 'paus', ...) into the queue [0x10446634] (0x036765C4 ->
++	//   0x03697E14), so re-run stops already go through (and repeat harmlessly).
++	// Now:
++	// - each NU start's voice-maker call is hooked. A live (first-run) start is recorded with its frame key, player object, sound id and
++	//   the voice the attach after it takes (its serial +4, vtable +0x2C, the sound system's generation). In a re-run, a start of the same
++	//   player and sound that matches a recorded start of the batch's re-run frames whose voice still plays (finished byte +0x3D 0) gets
++	//   that voice: the maker isn't called (r3 = 0, the voice written to r5), the attach takes it as the first run's did (0017 drops the
++	//   first run's slot reference at the batch's end), so the game's stop reaches it: no second copy, nothing left looping.
++	// - at the batch's end a recorded voice of the re-run frames no re-run start took back is an orphan: the corrected timeline didn't
++	//   start it, and nothing in the game's state can stop it. An orphan that ends by itself is forgotten (a one-shot: played as before); one
++	//   still playing CEMU_SMASH4_RB_SND_ORPHAN frames (120) after it was made is a loop: stopped at a live frame's start ('stop' posted
++	//   through 0x03676670, as 0x03678D0C does), one line each. A later batch may still take an orphan back.
++	// CEMU_SMASH4_RB_SND_LOOPS=0: neither (as before 0167); CEMU_SMASH4_RB_SND_ORPHAN=0: orphans never stopped.
++	constexpr uint32 RB_SL_SITE[2] = { 0x03672398, 0x036724C4 };          // bctrl: the player object's slot +0x12C (make the voice)
++	constexpr uint32 RB_SL_BCTRL = 0x4E800421;
++	constexpr uint32 RB_SL_LOAD[2] = { 0x03672388, 0x036724B4 };          // lwz r0, 0x12c(r12)
++	constexpr uint32 RB_SL_LOAD_WORD = 0x800C012C;
++	constexpr uint32 RB_SL_OUT[2] = { 0x03672394, 0x036724C0 };           // addi r5, r1, 0xc (where the voice goes)
++	constexpr uint32 RB_SL_OUT_WORD = 0x38A1000C;
++	constexpr uint32 RB_SL_ATTACH[2] = { 0x036723B4, 0x03672500 };        // bl 0x03673424: the out handle attached to the voice
++	constexpr uint32 RB_SL_ATTACH_WORD[2] = { 0x48001071, 0x48000F25 };
++	constexpr uint32 RB_SL_POST = 0x03676670;                              // post (object, tag, argument) to the sound thread's queue
++	constexpr uint32 RB_SL_POST_WORD = 0x7C0802A6;
++	constexpr uint32 RB_SL_STOP_TAG = 0x73746F70;                          // 'stop' (0x03678D0C: the game's stop without a fade)
++	constexpr uint32 RB_SL_FINISHED = 0x3D, RB_SL_SERIAL = 4, RB_SL_VTABLE = 0x2C, RB_SL_REFS = 0x18;
++	struct RbSlVoice
++	{
++		uint64 key = 0;                               // the start's frame key (2F in the step, 2F + 1 after it); a take-back's
++		uint64 born = 0, orphanAt = 0, orphanFrom = 0; // the frame it was made; the batch that left it (its last frame, its first)
++		uint32 player = 0, id = 0, voice = 0, serial = 0, vtable = 0, gen = 0;
++		uint8 path = 0;
++		bool rewound = false, claimed = false, orphan = false;
++	};
++	struct RbSlStats { uint64 starts = 0, rerunStarts = 0, takenBack = 0, madeAgain = 0, notPlaying = 0, orphaned = 0, ended = 0, stopped = 0, orphansBack = 0; };
++	static std::vector<RbSlVoice> s_rbSl;
++	static RbSlStats s_rbSlSt;
++	static bool s_rbSlOn = true, s_rbSlHooked = false;
++	static uint32 s_rbSlOrphanFrames = 120;
++	static uint32 s_rbSlLogged = 0;
++	struct RbSlPend { uint64 key = 0; uint32 player = 0, id = 0; uint8 path = 0; bool on = false, back = false; };
++	static RbSlPend s_rbSlPend;
++	constexpr size_t RB_SL_MAX = 4096;                // records kept (a guard; the ring's reach keeps far fewer)
++	static uint32 RbSlCallGuest(uint32 fn, uint32 a, uint32 b, uint32 c) { return PPCCoreCallback(fn, a, b, c); }
++	static uint32 (*s_rbSlCall)(uint32, uint32, uint32, uint32) = RbSlCallGuest; // the tests replace it
++
++	static uint64 RbSlKey() { return 2 * s_frame + (s_rbInStepNow ? 0 : 1); }
++
++	// the recorded voice still plays: the same object (serial, vtable), the same sound system generation, its finished byte 0
++	static bool RbSlPlaying(const RbSlVoice& r)
++	{
++		if (!r.voice || !memory_isAddressRangeAccessible(r.voice, 0x40))
++			return false;
++		if (!memory_readU8(RB_SND_ON) || memory_readU32(RB_SND_GEN) != r.gen)
++			return false;
++		return memory_readU32(r.voice + RB_SL_VTABLE) == r.vtable && memory_readU32(r.voice + RB_SL_SERIAL) == r.serial
++			&& memory_readU32(r.voice + RB_SL_REFS) < 0x10000 && memory_readU8(r.voice + RB_SL_FINISHED) == 0;
++	}
++
++	// a re-run start: the recorded voice of the batch's re-run frames for the same player, sound and path, still playing, the nearest
++	// by its key
++	static sint32 RbSlFind(uint64 key, uint32 player, uint32 id, uint8 path)
++	{
++		sint32 best = -1;
++		uint64 bestD = ~0ull;
++		for (size_t i = 0; i < s_rbSl.size(); i++)
++		{
++			const RbSlVoice& r = s_rbSl[i];
++			if (!r.rewound || r.claimed || r.player != player || r.id != id || r.path != path)
++				continue;
++			if (!RbSlPlaying(r))
++			{
++				s_rbSlSt.notPlaying++;                // ended (a one-shot): the re-run's start goes on as 0038 has it
++				continue;
++			}
++			const uint64 d = r.key > key ? r.key - key : key - r.key;
++			if (d < bestD)
++			{
++				bestD = d;
++				best = (sint32)i;
++			}
++		}
++		return best;
++	}
++
++	// at a start's `bctrl` of the player object's slot +0x12C
++	template<int W>
++	static void HLE_RbSlMake(PPCInterpreter_t* h)
++	{
++		const uint32 site = RB_SL_SITE[W];
++		if (s_rbSlOn && RbSndActive() && CurThreadDet() == s_logicThread)
++		{
++			s_rbSlPend = { RbSlKey(), h->gpr[3], h->gpr[4], (uint8)W, true, false };
++			if (s_rbRerun)
++			{
++				s_rbSlSt.rerunStarts++;
++				const sint32 i = RbSlFind(s_rbSlPend.key, h->gpr[3], h->gpr[4], (uint8)W);
++				if (i >= 0)
++				{
++					RbSlVoice& r = s_rbSl[(size_t)i];
++					r.claimed = true;
++					r.key = s_rbSlPend.key;
++					if (r.orphan)
++						s_rbSlSt.orphansBack++;           // an orphan of an earlier batch this timeline starts again
++					r.orphan = false;
++					s_rbSlPend.back = true;
++					s_rbSlSt.takenBack++;
++					memory_writeU32(h->gpr[5], r.voice);  // the voice, as the maker gives it
++					h->gpr[3] = 0;                        // success: the attach that follows takes it
++					h->instructionPointer = site + 4;     // the maker isn't called
++					return;
++				}
++				s_rbSlSt.madeAgain++;                     // nothing to give: the maker runs (its allocation goes through 0038 / 0039 / 0059)
++			}
++			else
++				s_rbSlSt.starts++;
++		}
++		h->spr.LR = site + 4;                         // the displaced bctrl
++		h->instructionPointer = h->spr.CTR;
++	}
++
++	template<size_t... I>
++	static void RbSlRegister(std::index_sequence<I...>)
++	{
++		(osLib_addFunction("smash4probe", fmt::format("rbSlMake{}", I).c_str(), HLE_RbSlMake<(int)I>), ...);
++	}
++
++	// at a sound handle's attach (0017's hook): after a hooked start's maker, the voice it made (or was given) recorded
++	static void RbSlAttached(uint32 lr, uint32 obj)
++	{
++		if (!s_rbSlPend.on || lr != RB_SL_ATTACH[s_rbSlPend.path] + 4)
++			return;
++		const RbSlPend p = s_rbSlPend;
++		s_rbSlPend.on = false;
++		if (p.back || !obj || !memory_isAddressRangeAccessible(obj, 0x40) || s_rbSl.size() >= RB_SL_MAX)
++			return;
++		RbSlVoice r;
++		r.key = p.key;
++		r.born = s_frame;
++		r.player = p.player;
++		r.id = p.id;
++		r.path = p.path;
++		r.voice = obj;
++		r.serial = memory_readU32(obj + RB_SL_SERIAL);
++		r.vtable = memory_readU32(obj + RB_SL_VTABLE);
++		r.gen = memory_readU32(RB_SND_GEN);
++		s_rbSl.push_back(r);
++	}
++
++	// a restore to save point p0 (after step p0 - 1): the voices recorded from the draw side after that step on are the re-runs' to take
++	static void RbSlOnRestore(uint64 p0)
++	{
++		const uint64 from = p0 ? 2 * (p0 - 1) + 1 : 0;
++		for (auto& r : s_rbSl)
++		{
++			r.rewound = r.key >= from;
++			r.claimed = false;
++		}
++		s_rbSlPend.on = false;
++	}
++
++	// the batch's end (re-run frames p0 .. K): a voice of those frames no re-run start took back is an orphan; old records forgotten
++	static void RbSlEndBatch(uint64 p0, uint64 K)
++	{
++		size_t j = 0;
++		for (size_t i = 0; i < s_rbSl.size(); i++)
++		{
++			RbSlVoice r = s_rbSl[i];
++			if (r.rewound && !r.claimed && !r.orphan)
++			{
++				r.orphan = true;
++				r.orphanAt = K;
++				r.orphanFrom = p0;
++				s_rbSlSt.orphaned++;
++			}
++			r.rewound = r.claimed = false;
++			if (!r.orphan && r.key / 2 + s_rbRingSize + 2 < K)
++				continue;                             // no rollback reaches its start any more: the game's own
++			s_rbSl[j++] = r;
++		}
++		s_rbSl.resize(j);
++		s_rbSlPend.on = false;
++	}
++
++	// at a live frame's start: an orphan that ended is forgotten; one still playing CEMU_SMASH4_RB_SND_ORPHAN frames after it was made
++	// is a loop nothing in the game's state can stop: stopped
++	static void RbSlSweep(uint64 F)
++	{
++		if (!s_rbSlOn || s_rbSl.empty() || CurThreadDet() != s_logicThread)
++			return;
++		size_t j = 0;
++		for (size_t i = 0; i < s_rbSl.size(); i++)
++		{
++			const RbSlVoice& r = s_rbSl[i];
++			if (r.orphan && !r.rewound)
++			{
++				if (!RbSlPlaying(r))
++				{
++					s_rbSlSt.ended++;                     // ended by itself (a one-shot), or the game stopped it some other way
++					continue;
++				}
++				if (s_rbSlOrphanFrames && F >= r.born + s_rbSlOrphanFrames)
++				{
++					s_rbSlCall(RB_SL_POST, r.voice, RB_SL_STOP_TAG, 0u);
++					s_rbSlSt.stopped++;
++					if (s_rbSlLogged < 200)
++					{
++						s_rbSlLogged++;
++						Log("[rb] 0167: a looping sound a rollback left playing stopped: sound 0x{:08x} (player 0x{:08x}, voice 0x{:08x}), made at frame {}, "
++							"not started again by the corrected timeline of the batch back to frame {} (to {}), still playing at frame {}{}", r.id, r.player,
++							r.voice, r.born, r.orphanFrom, r.orphanAt, F, s_rbSlLogged == 200 ? " (the last such line this session)" : "");
++					}
++					continue;
++				}
++			}
++			s_rbSl[j++] = s_rbSl[i];
++		}
++		s_rbSl.resize(j);
++	}
++
++	static std::string RbSlText()
++	{
++		uint64 orphans = 0;
++		for (auto& r : s_rbSl)
++			orphans += r.orphan ? 1 : 0;
++		return fmt::format("0167 (looping sounds, CEMU_SMASH4_RB_SND_LOOPS={}{}): starts recorded {}; re-run starts {}, given the first run's voice {} "
++			"(orphans taken back {}), made again {} (a recorded voice of theirs had ended {}); voices a corrected timeline didn't start again {}: "
++			"ended by themselves {}, stopped as loops {} (CEMU_SMASH4_RB_SND_ORPHAN={}), playing now {}", s_rbSlOn ? "on" : "0",
++			s_rbSlOn && !s_rbSlHooked ? ", NOT hooked" : "", s_rbSlSt.starts, s_rbSlSt.rerunStarts, s_rbSlSt.takenBack, s_rbSlSt.orphansBack,
++			s_rbSlSt.madeAgain, s_rbSlSt.notPlaying, s_rbSlSt.orphaned, s_rbSlSt.ended, s_rbSlSt.stopped, s_rbSlOrphanFrames, orphans);
++	}
++
++	static void RbSlReset()
++	{
++		s_rbSl.clear();
++		s_rbSlPend = RbSlPend();
++		s_rbSlLogged = 0;
++	}
++
++	static bool RbSlInstall()
++	{
++		s_rbSlHooked = false;
++		if (!s_rbSlOn || !s_rbSndHooked)
++			return false;
++		bool ok = memory_readU32(RB_SL_POST) == RB_SL_POST_WORD;
++		for (int w = 0; w < 2 && ok; w++)
++			ok = memory_readU32(RB_SL_SITE[w]) == RB_SL_BCTRL && memory_readU32(RB_SL_LOAD[w]) == RB_SL_LOAD_WORD
++				&& memory_readU32(RB_SL_OUT[w]) == RB_SL_OUT_WORD && memory_readU32(RB_SL_ATTACH[w]) == RB_SL_ATTACH_WORD[w];
++		if (ok)
++			for (int w = 0; w < 2; w++)
++				ok = HookExact(RB_SL_SITE[w], RB_SL_BCTRL, fmt::format("rbSlMake{}", w).c_str(), "rollback: a sound start's voice maker (0167)") && ok;
++		s_rbSlHooked = ok;
++		return ok;
++	}
++
+ 	// 0018: before a restore, the GPU finishes what was submitted (nothing is added to the command stream: GX2DrawDone would
+ 	// write into a core's command buffer); run 11 logged "Detected error in GPU command buffer" at 0x136D1A20 (an effect draw list
+ 	// in the root heap) as the restores rewrote memory the GPU was still reading
+@@ -10970,6 +11242,8 @@ namespace Smash4Probe
+ 		s_rbNusLet = s_rbNusWouldLet = 0;
+ 		s_rbNusOutOfOrder = s_rbNusMerged = s_rbNusStackArgs = 0;
+ 		s_rbNusWinMoved = s_rbNusWinPast = s_rbNusWinBatches = 0;
++		Log("[rb] {} session {} frame {}: {}", when, s_sessionIndex, s_frame, RbSlText()); // 0167
++		s_rbSlSt = RbSlStats();
+ 	}
+ 
+ 	// ---- 0035: AX voice starts. Run 28: every re-run still made its sounds again (P48: 298 per 600 frames, given the first run's
+@@ -17388,6 +17662,7 @@ namespace Smash4Probe
+ 		const sint64 t2 = NowNs();
+ 		RbWatchNote("restored");
+ 		RbSndOnRestore(p0);                           // 0017: the sound references taken / dropped after the save point
++		RbSlOnRestore(p0);                            // 0167: the voices the re-runs may take back
+ 		RbNusWinAtRestore(p0, K);                     // 0059: the batch's recorded sound commands counted
+ 		if (s_rbSndDedupeOn())
+ 			RbSndRestoreKey(p0);                      // 0022
+@@ -17460,6 +17735,7 @@ namespace Smash4Probe
+ 		RbDkAtBatchEnd();                             // 0055
+ 		RbRcAtBatchEnd();                             // 0058
+ 		RbSndEndBatch(K);                             // 0018
++		RbSlEndBatch(p0, K);                          // 0167: the voices no re-run took back: orphans
+ 		RbPaceAtBatchEnd();                           // 0028
+ 		RbPbAtBatchEnd();                             // 0053
+ 		s_rbFgBatchEnded.store(true);                 // 0142: the next scene render is the first after a batch
+@@ -17858,7 +18134,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0166";
++	static std::string s_netHelloPatches = "0101-0167";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -25821,6 +26097,7 @@ namespace Smash4Probe
+ 		s_rbSndFrames.clear();
+ 		s_rbSndNew.clear();
+ 		s_rbSndPendingStart = -1;
++		RbSlReset();                                  // 0167
+ 		s_rbHuntPages.clear();
+ 		s_rbWatchRollbacks = 0;
+ 		s_rbWatchText.clear();
+@@ -25949,6 +26226,8 @@ namespace Smash4Probe
+ 				return;
+ 			}
+ 		}
++		if (!s_rbRerun)
++			RbSlSweep(F);                             // 0167: the orphaned loops stopped (also once rollbacks have stopped)
+ 		if (s_rbStopped)
+ 			return;
+ 		const sint64 now = NowNs();
+@@ -26366,6 +26645,10 @@ namespace Smash4Probe
+ 		s_rbFxKillFirstOn = !Setting("CEMU_SMASH4_RB_FX_KILL_FIRST") || SettingOn("CEMU_SMASH4_RB_FX_KILL_FIRST");
+ 		s_rbSndOn = !Setting("CEMU_SMASH4_RB_SOUND") || SettingOn("CEMU_SMASH4_RB_SOUND"); // 0017
+ 		s_rbSndDedupe = !Setting("CEMU_SMASH4_RB_SOUND_DEDUPE") || SettingOn("CEMU_SMASH4_RB_SOUND_DEDUPE"); // 0018
++		s_rbSlOn = !Setting("CEMU_SMASH4_RB_SND_LOOPS") || SettingOn("CEMU_SMASH4_RB_SND_LOOPS"); // 0167
++		s_rbSlOrphanFrames = 120;
++		if (const char* ov = Setting("CEMU_SMASH4_RB_SND_ORPHAN"))
++			s_rbSlOrphanFrames = (uint32)std::min<unsigned long>(std::strtoul(ov, nullptr, 0), 36000ul);
+ 		s_rbWatchWords.clear();
+ 		{
+ 			const char* wv = Setting("CEMU_SMASH4_RB_WATCH");
+@@ -26936,6 +27219,12 @@ namespace Smash4Probe
+ 			s_rbSndStartHooked = sndSites == RB_SND_NSITES;
+ 		}
+ 		Log("[rb] sound starts (0022): {} of {} start paths hooked", sndSites, RB_SND_NSITES);
++		RbSlInstall();                                // 0167
++		Log("[rb] 0167: looping sounds (CEMU_SMASH4_RB_SND_LOOPS={}): {}", s_rbSlOn ? "on" : "0", !s_rbSlOn ? "off" : !s_rbSlHooked ?
++			"NOT hooked (the NU starts' words, or 0017's handle hooks, aren't the expected ones)" : fmt::format("the NU starts' voice makers (0x{:08x}, "
++			"0x{:08x}) hooked: a re-run start of a sound the first run made is given that voice while it plays; a voice the corrected timeline "
++			"doesn't start again {}", RB_SL_SITE[0], RB_SL_SITE[1], s_rbSlOrphanFrames ? fmt::format("is stopped if still playing {} frames after it "
++			"was made (CEMU_SMASH4_RB_SND_ORPHAN)", s_rbSlOrphanFrames) : std::string("plays on (CEMU_SMASH4_RB_SND_ORPHAN=0)")));
+ 		// 0023: the scene render thread's draw, skipped in re-run passes
+ 		s_rbSkipRenderHooked = s_rbSkipRenderOn && HookExact(RB_RENDER_CALL_SITE, RB_RENDER_CALL_WORD, "rbSceneRender", "rollback: the scene render thread's draw");
+ 		const bool kickHooked = HookExact(RB_KICK_SITE, RB_KICK_WORD, "rbRenderKick", "rollback: the main loop kicks the scene render"); // 0030
+@@ -28031,6 +28320,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbSndAttach", HLE_RbSndAttach);
+ 		osLib_addFunction("smash4probe", "rbSndValid", HLE_RbSndValid);
+ 		RbSndRegister(std::make_index_sequence<RB_SND_NSITES>{}); // 0018 / 0022
++		RbSlRegister(std::make_index_sequence<2>{});  // 0167
+ 		osLib_addFunction("smash4probe", "rbSceneRender", HLE_RbSceneRender); // 0023
+ 		osLib_addFunction("smash4probe", "rbDrawWait", HLE_RbDrawWait);       // 0024
+ 		osLib_addFunction("smash4probe", "rbDrawWaitRet", HLE_RbDrawWaitRet); // 0039

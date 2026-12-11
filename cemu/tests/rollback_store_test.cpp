@@ -77,7 +77,7 @@
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
 // 0165: a fighter's transformation re-made on the same frame whatever the loading threads' speed (TestTransform0165: the re-make task
 // and the rebirth step modelled, driven through the hooks).
-// Build and run against a Cemu tree with patches 0101-0166 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0167 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -1102,6 +1102,458 @@ static void TestSoundStarts()
 	s_rbRerun = false;
 	s_rbMode = RB_OFF;
 	s_rbSndHooked = s_rbSndStartHooked = false;
+}
+
+// 0167: looping sounds across rollbacks. A small model of the sound engine (voices with their serial, vtable, refcount and finished
+// byte; the SE player's maker allocating through the sound allocator 0x03674C00 and so through 0038 / 0039's matcher; the game's stop
+// posting to the slot handle's voice) and the game (a fighter's slot handle in the snapshot, a stack out handle). The bug first
+// (CEMU_SMASH4_RB_SND_LOOPS=0, as before 0167): a loop started in a frame a rollback re-runs gets no voice in the re-run (its creation fails as
+// a repeat), its first run's voice loops on with nothing to stop it, and the next use stacks a second one. Then the fix: the re-run gets
+// the first run's voice and the game's stop reaches it; a voice the corrected timeline doesn't start again is an orphan, stopped once
+// it has played 120 frames, while an orphaned one-shot ends by itself and is left alone; one that ended isn't given back; a start
+// moved by a frame or two is matched; two instances each keep theirs; a start before the restored point is never taken; a voice whose
+// memory went to another voice isn't given; a later batch takes an orphan back; another thread's start and the hooks' install
+static std::vector<std::array<uint32, 4>> g_slCalls;
+static uint32 FakeSlCall(uint32 fn, uint32 a, uint32 b, uint32 c)
+{
+	g_slCalls.push_back({ fn, a, b, c });
+	if (fn == RB_SL_POST && b == RB_SL_STOP_TAG)
+		memory_base[a + RB_SL_FINISHED] = 1;      // the sound thread takes the 'stop': the voice ends
+	return 0;
+}
+
+static void TestLoops0167()
+{
+	Setup();
+	const uint32 lt0 = s_logicThread, gen0 = memory_readU32(RB_SND_GEN), drop0 = s_rbSndDrop;
+	const uint8 on0 = memory_base[RB_SND_ON];
+	const bool sndOn0 = s_rbSndOn, dedupe0 = s_rbSndDedupe, win0 = s_rbNusWinOn, step0 = s_rbInStepNow;
+	const uint64 frame0 = s_frame;
+	s_logicThread = 0;                                  // the tests' current thread (none: 0) is the logic thread
+	s_rbMode = RB_NET;
+	s_rbStopped = false;
+	s_rbSndOn = s_rbSndHooked = true;
+	s_rbSndStartHooked = s_rbSndDedupe = true;
+	s_rbSndDrop = RB_SNDDROP_MATCH;
+	s_rbNusWinOn = true;
+	s_rbSt = RbStats();
+	s_rbSndFrames.clear();
+	s_rbSndUndo.clear();
+	s_rbSndTaken.clear();
+	s_rbSndHeld.clear();
+	s_rbNusFrames.clear();
+	s_rbNusKey = ~0ull;
+	s_rbNus = RbNusStats();
+	s_rbSlCall = FakeSlCall;
+	s_rbSlOrphanFrames = 120;
+	RbSlReset();
+	s_rbSlSt = RbSlStats();
+	memory_base[RB_SND_ON] = 1;
+	memory_writeU32(RB_SND_GEN, 7);
+	const uint32 VT = 0x101FB884, P1 = 0x22100000, P2 = 0x22100400, LOOP = 0x0A2D0011, HIT = 0x0A2D0002, slot = A + 0x7100, outH = 0x0E206E98,
+		vOut = 0x0E206E00, stackArg = 0x0E206E10;
+	CHECK(RbInRegions(slot) && RbSndHandleRestored(slot) && !RbSndHandleRestored(outH));
+	uint32 nextVoice = 0x22200000, serial = 100;
+	PPCInterpreter_t cpu{};
+	auto mkHandle = [&](uint32 hd) {
+		memory_writeU32(hd, 0);
+		memory_writeU32(hd + 4, 7);
+		memory_writeU32(hd + 8, RB_SND_MAGIC);
+		memory_base[hd + 0xC] = 0;
+	};
+	for (uint32 hd : { slot, outH, A + 0x7200, A + 0x7300, A + 0x7400, A + 0x7500 })
+		mkHandle(hd);
+	auto playing = [&](uint32 v) { return memory_base[v + RB_SL_FINISHED] == 0; };
+	auto attach = [&](uint32 hd, uint32 v, uint32 lr) {   // 0x03673424 through 0017's hook (the game's code after it: the reference, the word)
+		cpu.gpr[3] = hd;
+		cpu.gpr[4] = v;
+		cpu.spr.LR = lr;
+		HLE_RbSndAttach(&cpu);
+		memory_writeU32(v + RB_SL_REFS, memory_readU32(v + RB_SL_REFS) + 1);
+		memory_writeU32(hd, v);
+	};
+	auto release = [&](uint32 hd) {                       // 0x036733C0 through 0017's hook (a tracked one held, an untracked one made)
+		cpu.gpr[3] = hd;
+		cpu.spr.LR = 0x033EC2C0;
+		const uint32 v = memory_readU32(hd);
+		const size_t held = s_rbSndHeld.size();
+		HLE_RbSndRelease(&cpu);
+		if (s_rbSndHeld.size() == held && v && cpu.instructionPointer == RB_SND_RELEASE + 4)
+		{
+			memory_writeU32(v + RB_SL_REFS, memory_readU32(v + RB_SL_REFS) - 1);
+			memory_writeU32(hd, 0);
+		}
+	};
+	// a NU start (path w) of sound id by player: the hooked bctrl, then the maker (the SE player's +0x12C: the voice made with an allocation
+	// at 0x03677FE8 through 0x03674C00's hook: it may fail as a repeat) unless the hook gave a voice, then the out handle's attach and the
+	// fighter's slot copy (play_se's 0x02C71DB8); returns the slot's voice (0: the start failed)
+	auto start = [&](int w, uint32 player, uint32 id, uint32 hd) -> uint32 {
+		mkHandle(outH);
+		cpu.gpr[3] = player;
+		cpu.gpr[4] = id;
+		cpu.gpr[5] = vOut;
+		cpu.spr.CTR = 0x0367D0B4;
+		cpu.spr.LR = 0;
+		memory_writeU32(vOut, 0);
+		if (w == 0)
+			HLE_RbSlMake<0>(&cpu);
+		else
+			HLE_RbSlMake<1>(&cpu);
+		uint32 v = 0;
+		if (cpu.instructionPointer == 0x0367D0B4)
+		{
+			CHECK(cpu.spr.LR == RB_SL_SITE[w] + 4);
+			PPCInterpreter_t a{};
+			a.gpr[3] = 0x1CC;
+			a.gpr[4] = stackArg;
+			a.spr.LR = 0x03677FEC;
+			const bool failed = s_rbSndDrop != RB_SNDDROP_OFF && RbActive() && RbNusRecord(&a, s_rbRerun); // 0x03674C00's hook on the logic thread
+			if (failed)
+			{
+				s_rbNus.dropped++;
+				cpu.gpr[3] = 0x80000015;              // the creator's error: no voice
+			}
+			else
+			{
+				v = nextVoice;
+				nextVoice += 0x200;
+				memset(memory_base + v, 0, 0x200);
+				memory_writeU32(v + RB_SL_VTABLE, VT);
+				memory_writeU32(v + RB_SL_SERIAL, serial++);
+				memory_writeU32(vOut, v);
+				cpu.gpr[3] = 0;
+			}
+		}
+		else
+		{
+			CHECK(cpu.instructionPointer == RB_SL_SITE[w] + 4 && cpu.gpr[3] == 0);
+			v = memory_readU32(vOut);
+		}
+		if (cpu.gpr[3] != 0)
+			return 0;
+		attach(outH, v, RB_SL_ATTACH[w] + 4);
+		attach(hd, v, 0x03673560);                    // the slot's copy (0x03673538)
+		release(outH);
+		return memory_readU32(hd);
+	};
+	auto gameStop = [&](uint32 hd) {                      // stop_se_handle: 'kyof' to the slot's voice, if it holds one
+		const uint32 v = memory_readU32(hd);
+		if (v)
+			memory_base[v + RB_SL_FINISHED] = 1;
+		return v != 0;
+	};
+	auto save = [&](uint64 k) {
+		RbSndOnSave(k);
+		s_frame = k;
+	};
+	std::vector<uint8> slotAt;                            // the slot handle's bytes at save points (the snapshot's part this test follows)
+	std::map<uint64, std::vector<uint8>> snap;
+	auto keep = [&](uint64 k) { snap[k] = std::vector<uint8>(memory_base + slot, memory_base + slot + 0x10); };
+	auto restore = [&](uint64 p0, uint64 K) {
+		memcpy(memory_base + slot, snap[p0].data(), 0x10);
+		RbSndOnRestore(p0);
+		RbSlOnRestore(p0);
+		RbNusWinAtRestore(p0, K);
+		s_rbRerun = true;
+	};
+	auto endBatch = [&](uint64 p0, uint64 K) {
+		s_rbRerun = false;
+		RbSndEndBatch(K);
+		RbSlEndBatch(p0, K);
+	};
+	auto frame = [&](uint64 F) {                          // a live frame's start (the sweep), its step
+		s_frame = F;
+		s_rbInStepNow = true;
+		RbSlSweep(F);
+	};
+
+	// ---- the bug (as before 0167: CEMU_SMASH4_RB_SND_LOOPS=0) ----
+	s_rbSlOn = false;
+	s_rbRerun = false;
+	keep(30);
+	save(30);
+	frame(30);
+	const uint32 v1 = start(0, P1, LOOP, slot);           // frame 30: the charge loop starts (live, a predicted frame)
+	CHECK(v1 && playing(v1) && s_rbSl.empty());
+	for (uint64 k = 31; k <= 32; k++)
+	{
+		save(k);
+		keep(k);
+		frame(k);
+	}
+	restore(30, 32);                                      // a correction back to 30 (an input of the other side's)
+	CHECK(memory_readU32(slot) == 0);
+	s_frame = 30;
+	CHECK(start(0, P1, LOOP, slot) == 0);                 // the re-run's start: its creation failed as a repeat (0038 / 0039)
+	CHECK(s_rbNus.dropped >= 1);
+	endBatch(30, 32);
+	CHECK(!gameStop(slot) && playing(v1));                // the move ends: the game's stop finds the slot empty; the loop plays on
+	for (uint64 F = 33; F < 400; F++)
+		frame(F);
+	CHECK(playing(v1) && g_slCalls.empty());              // ... for good
+	keep(400);
+	save(400);
+	frame(400);
+	const uint32 v1b = start(0, P1, LOOP, slot);          // used again: a second loop on top of the first
+	CHECK(v1b && v1b != v1 && playing(v1) && playing(v1b));
+	CHECK(gameStop(slot) && !playing(v1b) && playing(v1)); // its own stop works; the first still loops
+	memory_base[v1 + RB_SL_FINISHED] = 1;
+
+	// ---- the fix: a sync re-run (the same timeline) takes the first run's voice back; the game's stop reaches it ----
+	s_rbSlOn = true;
+	s_rbSlSt = RbSlStats();
+	memory_writeU32(slot, 0);
+	keep(500);
+	save(500);
+	frame(500);
+	const uint32 v2 = start(0, P1, LOOP, slot);
+	CHECK(v2 && s_rbSl.size() == 1 && s_rbSl[0].voice == v2 && s_rbSl[0].key == 1000 && s_rbSl[0].id == LOOP && s_rbSl[0].player == P1 &&
+		s_rbSl[0].born == 500 && s_rbSlSt.starts == 1);
+	save(501);
+	keep(501);
+	frame(501);
+	memory_writeU32(A + 0x7200, 0);
+	const uint32 h1 = start(1, P2, HIT, A + 0x7200);      // the other player's one-shot hit sound (path 1), frame 501
+	CHECK(h1 && s_rbSl.size() == 2);
+	save(502);
+	keep(502);
+	frame(502);
+	const uint32 refs0 = memory_readU32(v2 + RB_SL_REFS);
+	restore(500, 502);
+	CHECK(memory_readU32(slot) == 0 && s_rbSl[0].rewound && s_rbSl[1].rewound);
+	s_frame = 500;
+	CHECK(start(0, P1, LOOP, slot) == v2);                // given back: no maker, no allocation
+	CHECK(s_rbSlSt.takenBack == 1 && s_rbSlSt.rerunStarts == 1 && s_rbSlSt.madeAgain == 0 && s_rbSl[0].claimed && s_rbSl.size() == 2);
+	s_frame = 501;
+	memory_writeU32(A + 0x7200, 0);
+	CHECK(start(1, P2, HIT, A + 0x7200) == h1);           // the one-shot too (still playing): it plays on, held again
+	endBatch(500, 502);
+	CHECK(s_rbSlSt.orphaned == 0 && !s_rbSl[0].rewound && !s_rbSl[0].orphan);
+	CHECK(memory_readU32(v2 + RB_SL_REFS) == refs0);      // the first run's slot reference dropped, the re-run's taken: one, as before
+	CHECK(playing(v2) && gameStop(slot) && !playing(v2)); // the move ends: the stop reaches the loop
+	memory_base[h1 + RB_SL_FINISHED] = 1;
+
+	// ---- a misprediction: the corrected timeline doesn't start the loop. The orphan is stopped 120 frames after it was made; an
+	//      orphaned one-shot that ends by itself is left alone ----
+	s_rbSlSt = RbSlStats();
+	g_slCalls.clear();
+	memory_writeU32(slot, 0);
+	keep(600);
+	save(600);
+	frame(600);
+	const uint32 v3 = start(0, P1, LOOP, slot);           // predicted: the other side held B
+	const uint32 h3 = start(1, P2, HIT, A + 0x7200);      // and a one-shot
+	save(601);
+	keep(601);
+	frame(601);
+	restore(600, 601);
+	s_frame = 600;                                        // the corrected run starts neither
+	endBatch(600, 601);
+	CHECK(s_rbSlSt.orphaned == 2 && playing(v3) && playing(h3));
+	for (uint64 F = 602; F < 610; F++)
+		frame(F);
+	memory_base[h3 + RB_SL_FINISHED] = 1;                // the one-shot ends by itself
+	for (uint64 F = 610; F < 720; F++)
+		frame(F);
+	CHECK(s_rbSlSt.ended == 1 && s_rbSlSt.stopped == 0 && playing(v3) && g_slCalls.empty());
+	frame(720);                                           // 120 frames after it was made: stopped
+	CHECK(s_rbSlSt.stopped == 1 && !playing(v3) && g_slCalls.size() == 1 && g_slCalls[0][0] == RB_SL_POST && g_slCalls[0][1] == v3 &&
+		g_slCalls[0][2] == RB_SL_STOP_TAG && g_slCalls[0][3] == 0);
+	CHECK(std::none_of(s_rbSl.begin(), s_rbSl.end(), [&](const RbSlVoice& r) { return r.orphan; }));
+	const std::string txt = RbSlText();
+	CHECK(txt.find("didn't start again 2: ended by themselves 1, stopped as loops 1") != std::string::npos);
+
+	// ---- a one-shot that ended before the re-run isn't given back (0038's way: not made again); a start moved by two frames is
+	//      matched; two instances of one sound each keep theirs; a third is made again (its creation goes through 0039 / 0059) ----
+	s_rbSlSt = RbSlStats();
+	memory_writeU32(slot, 0);
+	keep(800);
+	save(800);
+	frame(800);
+	const uint32 o1 = start(1, P2, HIT, A + 0x7200);
+	memory_base[o1 + RB_SL_FINISHED] = 1;                // a short one-shot: ended
+	const uint32 l1 = start(0, P1, LOOP, slot);
+	memory_writeU32(A + 0x7300, 0);
+	const uint32 l2 = start(0, P1, LOOP, A + 0x7300);    // a second instance (another slot)
+	save(801);
+	keep(801);
+	frame(801);
+	save(802);
+	keep(802);
+	frame(802);
+	restore(800, 802);
+	memory_writeU32(A + 0x7300, 0);
+	s_frame = 800;
+	CHECK(start(1, P2, HIT, A + 0x7200) == 0 && s_rbSlSt.notPlaying == 1 && s_rbSlSt.madeAgain == 1); // the maker ran; its creation failed
+	s_frame = 802;                                        // the corrected timeline starts the loop two frames later
+	const uint32 g1 = start(0, P1, LOOP, slot), g2 = start(0, P1, LOOP, A + 0x7300);
+	CHECK(((g1 == l1 && g2 == l2) || (g1 == l2 && g2 == l1)) && s_rbSlSt.takenBack == 2);
+	const size_t n0 = s_rbSl.size();
+	const uint32 g3 = start(0, P1, LOOP, A + 0x7400);
+	CHECK(s_rbSlSt.madeAgain == 2 && (g3 == 0 || s_rbSl.size() == n0 + 1)); // nothing to give: made again (0059 may fail it as moved)
+	endBatch(800, 802);
+	CHECK(s_rbSlSt.orphaned == 1);                        // only the ended one-shot
+	for (uint64 F = 803; F < 1000; F++)
+		frame(F);
+	CHECK(playing(l1) && playing(l2) && s_rbSlSt.stopped == 0 && s_rbSlSt.ended == 1); // the game's loops aren't touched
+	memory_base[l1 + RB_SL_FINISHED] = memory_base[l2 + RB_SL_FINISHED] = 1;
+	if (g3)
+		memory_base[g3 + RB_SL_FINISHED] = 1;
+
+	// ---- a start before the restored point is never given (it's the restored state's own); a voice whose memory a new voice took
+	//      (another serial) isn't given and its orphan is forgotten; a later batch takes an orphan back ----
+	s_rbSlSt = RbSlStats();
+	memory_writeU32(slot, 0);
+	keep(1100);
+	save(1100);
+	frame(1100);
+	s_rbInStepNow = true;
+	const uint32 e1 = start(0, P1, LOOP, slot);           // frame 1100's step (key 2200)
+	CHECK(e1 && s_rbSl.back().key == 2200);
+	save(1101);
+	keep(1101);
+	frame(1101);
+	const uint32 e2 = start(0, P2, LOOP, A + 0x7300);     // frame 1101 (key 2202): P2's loop
+	save(1102);
+	keep(1102);
+	frame(1102);
+	restore(1101, 1102);                                  // back to 1101: the re-run frames' keys from 2201
+	CHECK(!s_rbSl[s_rbSl.size() - 2].rewound && s_rbSl.back().rewound);
+	s_frame = 1101;
+	const uint32 e3 = start(0, P1, LOOP, A + 0x7400);     // P1 starts its loop again in the re-run: a second instance, not 1100's
+	CHECK(e3 != e1 && s_rbSlSt.takenBack == 0);
+	memory_writeU32(e2 + RB_SL_SERIAL, 9999);             // e2's memory now another voice: not P2's to take
+	CHECK(start(0, P2, LOOP, A + 0x7300) != e2);
+	endBatch(1101, 1102);
+	CHECK(s_rbSlSt.orphaned == 1);
+	frame(1103);
+	CHECK(s_rbSlSt.ended == 1 && g_slCalls.size() == 1); // forgotten, nothing posted to it
+	// an orphan a later batch's timeline starts again
+	const size_t orph0 = s_rbSlSt.orphaned;
+	memory_writeU32(A + 0x7500, 0);
+	save(1103);
+	keep(1103);
+	const uint32 f1 = start(0, P2, HIT + 1, A + 0x7500);
+	save(1104);
+	keep(1104);
+	frame(1104);
+	restore(1103, 1104);
+	s_frame = 1103;
+	endBatch(1103, 1104);                                 // not started: an orphan
+	CHECK(s_rbSlSt.orphaned == orph0 + 1 && playing(f1));
+	frame(1105);
+	save(1105);
+	keep(1105);
+	frame(1106);
+	restore(1103, 1106);                                  // a deeper correction: this timeline starts it
+	memory_writeU32(A + 0x7500, 0);
+	s_frame = 1103;
+	CHECK(start(0, P2, HIT + 1, A + 0x7500) == f1 && s_rbSlSt.orphansBack == 1);
+	endBatch(1103, 1106);
+	for (uint64 F = 1107; F < 1300; F++)
+		frame(F);
+	CHECK(playing(f1) && s_rbSlSt.stopped == 0);          // the game's again: not stopped
+
+	// ---- CEMU_SMASH4_RB_SND_ORPHAN=0: orphans play on; another thread's start passes through; old records forgotten ----
+	s_rbSlOrphanFrames = 0;
+	RbSlReset();
+	keep(1400);
+	save(1400);
+	frame(1400);
+	const uint32 z1 = start(0, P1, LOOP, slot);
+	save(1401);
+	keep(1401);
+	restore(1401, 1401);
+	endBatch(1401, 1401);
+	restore(1400, 1401);
+	endBatch(1400, 1401);
+	for (uint64 F = 1402; F < 1700; F++)
+		frame(F);
+	CHECK(playing(z1) && s_rbSl.size() == 1 && s_rbSl[0].orphan);
+	s_rbSlOrphanFrames = 120;
+	frame(1700);
+	CHECK(!playing(z1) && s_rbSl.empty());
+	s_logicThread = 0x20100000;                           // another thread
+	cpu.spr.CTR = 0x0367D0B4;
+	cpu.gpr[3] = P1;
+	cpu.gpr[4] = LOOP;
+	s_rbRerun = true;
+	HLE_RbSlMake<0>(&cpu);
+	CHECK(cpu.instructionPointer == 0x0367D0B4 && cpu.spr.LR == RB_SL_SITE[0] + 4 && !s_rbSlPend.on);
+	s_rbRerun = false;
+	s_logicThread = 0;
+	keep(1800);
+	save(1800);
+	frame(1800);
+	start(0, P1, LOOP, slot);
+	RbSlEndBatch(1800, 1800 + s_rbRingSize + 3);         // out of every rollback's reach: forgotten (the game's)
+	CHECK(s_rbSl.empty());
+
+	// ---- the install: every word as expected (the vanilla exe's), the two bctrls hooked; one word off: none ----
+	{
+		const uint32 words[][2] = { { RB_SL_POST, RB_SL_POST_WORD }, { RB_SL_SITE[0], RB_SL_BCTRL }, { RB_SL_SITE[1], RB_SL_BCTRL },
+			{ RB_SL_LOAD[0], RB_SL_LOAD_WORD }, { RB_SL_LOAD[1], RB_SL_LOAD_WORD }, { RB_SL_OUT[0], RB_SL_OUT_WORD }, { RB_SL_OUT[1], RB_SL_OUT_WORD },
+			{ RB_SL_ATTACH[0], RB_SL_ATTACH_WORD[0] }, { RB_SL_ATTACH[1], RB_SL_ATTACH_WORD[1] } };
+		for (auto& w : words)
+			memory_writeU32(w[0], w[1]);
+		CHECK(RB_SL_ATTACH_WORD[0] == (0x48000001u | ((0x03673424u - RB_SL_ATTACH[0]) & 0x03FFFFFCu)) &&
+			RB_SL_ATTACH_WORD[1] == (0x48000001u | ((0x03673424u - RB_SL_ATTACH[1]) & 0x03FFFFFCu)));
+		memory_writeU32(RB_SL_LOAD[1], 0x800C0130);
+		CHECK(!RbSlInstall() && !s_rbSlHooked && memory_readU32(RB_SL_SITE[0]) == RB_SL_BCTRL);
+		memory_writeU32(RB_SL_LOAD[1], RB_SL_LOAD_WORD);
+		s_rbSndHooked = false;
+		CHECK(!RbSlInstall());                            // 0017's hooks needed (the references the take-back relies on)
+		s_rbSndHooked = true;
+		CHECK(RbSlInstall() && s_rbSlHooked && memory_readU32(RB_SL_SITE[0]) != RB_SL_BCTRL && memory_readU32(RB_SL_SITE[1]) != RB_SL_BCTRL);
+		for (auto& w : words)
+			memory_writeU32(w[0], 0);
+		s_rbSlHooked = false;
+	}
+	RbSlReset();
+	s_rbSlSt = RbSlStats();
+	s_rbSlCall = RbSlCallGuest;
+	s_rbSndHooked = s_rbSndStartHooked = false;
+	s_rbSndOn = sndOn0;
+	s_rbSndDedupe = dedupe0;
+	s_rbSndDrop = drop0;
+	s_rbNusWinOn = win0;
+	s_rbInStepNow = step0;
+	s_frame = frame0;
+	memory_writeU32(RB_SND_GEN, gen0);
+	s_rbSndHeld.clear();
+	s_rbSndTaken.clear();
+	s_rbSndUndo.clear();
+	s_rbNusFrames.clear();
+	s_rbNusKey = ~0ull;
+	s_rbNus = RbNusStats();
+	s_rbRerun = false;
+	s_rbMode = RB_OFF;
+	s_logicThread = lt0;
+	memory_base[RB_SND_ON] = on0;
+}
+
+// 0167's settings: CEMU_SMASH4_RB_SND_LOOPS (on; 0: off), CEMU_SMASH4_RB_SND_ORPHAN (120 frames; 0: never)
+static void TestLoopSettings0167()
+{
+	unsetenv("CEMU_SMASH4_RB_SND_LOOPS");
+	unsetenv("CEMU_SMASH4_RB_SND_ORPHAN");
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbSlOn && s_rbSlOrphanFrames == 120);
+	setenv("CEMU_SMASH4_RB_SND_LOOPS", "0", 1);
+	setenv("CEMU_SMASH4_RB_SND_ORPHAN", "300", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(!s_rbSlOn && s_rbSlOrphanFrames == 300);
+	setenv("CEMU_SMASH4_RB_SND_ORPHAN", "0", 1);
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbSlOrphanFrames == 0);
+	unsetenv("CEMU_SMASH4_RB_SND_LOOPS");
+	unsetenv("CEMU_SMASH4_RB_SND_ORPHAN");
+	s_settings.clear();
+	Rb_ReadSettings();
+	CHECK(s_rbSlOn && s_rbSlOrphanFrames == 120);
 }
 
 // 0018: the GPU drained before a restore; the restored pages reported to the buffer cache in runs; a re-run pass presents nothing
@@ -6430,7 +6882,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0166" && build.size() >= 20);
+	CHECK(patches == "0101-0167" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6444,7 +6896,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0166, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0167, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8915,7 +9367,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0166, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0167, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8928,7 +9380,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0166\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0167\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12099,7 +12551,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0167\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12854,7 +13306,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0167\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13189,7 +13641,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0167\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13403,7 +13855,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0167\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -13599,8 +14051,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0166\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0166\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0167\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0167\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -14748,7 +15200,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0166");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0167");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15124,7 +15576,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0167\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -15850,6 +16302,7 @@ int main()
 	TestGpuCmdBattle();
 	TestSoundHandles();
 	TestSoundStarts();
+	TestLoops0167();                                     // 0167
 	TestGpuAndPresent();
 	TestCondWakeAndDl();
 	TestTeardown();
@@ -16339,6 +16792,7 @@ int main()
 	TestPassSplit65();                                   // 0065
 	TestEft66();                                         // 0066
 	TestDefaults70();                                    // 0070 (last: it reads the settings again)
+	TestLoopSettings0167();                              // 0167 (reads the settings again)
 	TestRemovedSettings();                               // 0107 -
 	TestNetSettings();                                   // 0120
 	TestNet0120();
