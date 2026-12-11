@@ -77,7 +77,7 @@
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
 // 0165: a fighter's transformation re-made on the same frame whatever the loading threads' speed (TestTransform0165: the re-make task
 // and the rebirth step modelled, driven through the hooks).
-// Build and run against a Cemu tree with patches 0101-0165 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0166 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6430,7 +6430,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0165" && build.size() >= 20);
+	CHECK(patches == "0101-0166" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6444,7 +6444,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0165, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0166, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8915,7 +8915,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0165, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0166, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8928,7 +8928,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0165\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0166\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12099,7 +12099,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12699,6 +12699,38 @@ template<class F> static bool F2Until(F f, int ms = 2000)
 	return f();
 }
 
+// 0166: models of the game's place -> pad bytes (MENUSAVE +0x4AC + place, a place a player's number): the D init's -1 (0x02867B58), a
+// join's write (0x0289EE24), the battle's from PLAYERINFO (0x0222E4E0: every slot whose number is below 8, +3 -> +9), and the select made
+// (0x0204ED88: back from a battle, 0x0204EFD0, the places whose slot (0x029098C4: the first whose key gives the number) isn't a human
+// cleared, 0x0204F018; then 0x0289E98C binds local panel i to place i's pad, 0x0289EBB8). The 1on1 select: 2 places, 1 local panel
+static uint8* F2Places() { return memory_base + RB_F2_D + RB_F2_PLACE_PADS; }
+static void F2PlacesInit() { memset(F2Places(), 0xFF, 8); }
+static void F2PlaceJoin(uint32 place, uint8 pad) { F2Places()[place] = pad; }
+static void F2BattlePlaces()
+{
+	for (uint32 s = 0; s < 8; s++)
+	{
+		const uint32 pi = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+		const uint8 n = memory_readU8(pi + 3);
+		if (n < 8)
+			F2Places()[n] = memory_readU8(pi + 9);
+	}
+}
+// the pad the select's one local panel is bound to when it is made back from a battle (-1: none; the player's pad joins it)
+static sint32 F2SelectBind(uint32 places = 2, uint32 locals = 1)
+{
+	for (uint32 p = 0; p < places; p++)
+	{
+		sint32 slot = -1;
+		for (uint32 s = 0; s < 8 && slot < 0; s++)
+			if (memory_base[RB_F2_D + RB_F2_KEYTAB + (sint8)memory_base[RB_F2_D + s * 0x80 + RB_F2_KEY]] == p)
+				slot = (sint32)s;
+		if (slot >= 0 && memory_base[RB_F2_D + slot * 0x80 + 0x1E] != 2)
+			F2Places()[p] = 0xFF;
+	}
+	return locals ? (sint32)(sint8)F2Places()[0] : -1;
+}
+
 static void TestOnePad0155()
 {
 	using Smash4Net::Kind;
@@ -12822,7 +12854,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -12833,6 +12865,7 @@ static void TestOnePad0155()
 	F2EmptySelect(0x21, 0x1C, 0x0F);
 	g_notes.clear();
 	CHECK(F2Entrants() == 0);
+	F2PlacesInit();                                   // 0166: the game started (the D init)
 	HLE_F2Css(&cpu);
 	CHECK(cpu.instructionPointer == RB_F2_CSS_CALL && s_f2InCss);
 	const uint8* D = memory_base + RB_F2_D;
@@ -12859,6 +12892,7 @@ static void TestOnePad0155()
 	CHECK(F2NoteHas("the other player is choosing: P1 fighter 4 costume 1, \"GUEST\""));
 	// this side's one human joins P1 (DK costume 0, "HOST") and picks: the two entrants the confirm needs, its state sent
 	F2JoinOwn(0x05, 0, 5, "HOST");
+	F2PlaceJoin(0, 2);                                // 0166: the join's place 0 on its pad
 	CHECK(F2Entrants() == 2);
 	F2Ticks(15);
 	{
@@ -12933,6 +12967,8 @@ static void TestOnePad0155()
 		s_rbMode = rb0;
 		CHECK(ch >= 0 && 2 + ch == (sint8)memory_readU8(RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + 9));
 	}
+	F2BattlePlaces();                                 // 0166: the battle's 0x0222E4E0: the host's own player (number 0) on its pad 2
+	CHECK((sint8)F2Places()[0] == 2 && (sint8)F2Places()[1] == 3);
 	const std::string hPlayers = RbNetPlayersText(false), hCtl = RbNetControlsText(false, nullptr);
 	std::vector<uint8> hMerged(D, D + 0x470);
 	// the results: the guest's player (pad index 3, the other side's port here) doesn't confirm on this PC
@@ -12953,10 +12989,13 @@ static void TestOnePad0155()
 	CHECK(F2Until([&] { uint32 q; std::vector<uint8> m; return fake.Latest('M', q, m) && fake.Latest('S', q, m); }));
 	fake.Close();
 	// back at the character select: P1 this side's DK on its pad again, P2 the other player's place again, now the guest's Mario
+	const uint32 hostPut0 = s_f2PlacesPut;
 	g_notes.clear();
 	HLE_F2Css(&cpu);
 	F2PreCssReset();
 	CHECK(D[0x1E] == 2 && D[0x1F] == 0x05 && (sint8)memory_base[RB_F2_PADS] == 2 && RbF2NameText(D + 0x5C, 0x16) == "HOST");
+	// 0166: place 0 kept its own pad 2 (the panel bound to it, as before); place 1 (the guest's player's number) back to -1
+	CHECK((sint8)F2Places()[0] == 2 && (sint8)F2Places()[1] == -1 && F2SelectBind() == 2 && s_f2PlacesPut == hostPut0 + 1);
 	CHECK(s_f2PanelSlot == 1 && D[0x80 + 0x1E] == 0 && D[0x80 + 0x1F] == 0x04 && D[0x80 + 0x20] == 1 && D[0x80 + 0x1A] == 0x04 &&
 		(sint8)memory_base[RB_F2_PADS + RB_F2_PAD_STRIDE] == -1 && F2Entrants() == 2);
 	// the two-controller way (the keyboard joined P2 as a human): no placeholder; 0156: another exe's CPU-panel code: none
@@ -12979,6 +13018,7 @@ static void TestOnePad0155()
 	Smash4Net::MatchLink* host = s_f2Link;
 	s_f2Link = nullptr;
 
+	const uint32 put0 = s_f2PlacesPut;
 	// 4. the guest, one pad: its link on 47483 (the stand-in guest's), the host's messages there already (its ready state, 'M', 'S')
 	s_netCfg.kind = Kind::Join;
 	s_netCfg.localPort = 47481;
@@ -12990,10 +13030,12 @@ static void TestOnePad0155()
 	F2EmptySelect(0x10, 0x01, 0x30);
 	g_notes.clear();
 	CHECK(F2Until([] { F2Ticks(15); return s_f2PeerLobby.size() == RB_F2_L_SIZE; }));
+	F2PlacesInit();                                   // 0166
 	CHECK(F2NoteHas("the other player is choosing: P1 fighter 5 costume 0, \"HOST\""));   // (the host back in its select)
 	HLE_F2Css(&cpu);                                  // P2 the host's place: its DK (its lobby state)
 	CHECK(s_f2PanelSlot == 1 && D[0x80 + 0x1E] == 0 && D[0x80 + 0x1F] == 0x05 && D[0x80 + 0x20] == 0 && F2Entrants() == 1);
 	F2JoinOwn(0x04, 1, 6, "GUEST");
+	F2PlaceJoin(0, 2);                                // 0166: its place 0 on its own pad 2
 	CHECK(F2Entrants() == 2);
 	{
 		std::vector<uint8> now;                       // the select as the stand-in guest above had it, but P2 the placeholder
@@ -13028,6 +13070,10 @@ static void TestOnePad0155()
 	HLE_F2Stage(&cpu);
 	CHECK(F2PreMatches() && RbNetPlayersText(false) == hPlayers && RbNetControlsText(false, nullptr) == hCtl);
 	CHECK(memory_readU8(RB_PLAYERINFO + 9) == 3 && memory_readU8(RB_PLAYERINFO + RB_PLAYERINFO_STRIDE + 9) == 2);
+	// 0166 (run 103): the battle writes place 0 (the match's P1, the host's player, number 0) its pad here: the stand-in's 3; the guest's
+	// own place 1 its pad 2
+	F2BattlePlaces();
+	CHECK((sint8)F2Places()[0] == 3 && (sint8)F2Places()[1] == 2);
 	{
 		// its results: the host's player (pad index 3 here) doesn't confirm on this PC
 		const PadId k0{ Smash4Net::PAD_KPAD, 0 }, k1{ Smash4Net::PAD_KPAD, 1 };
@@ -13041,9 +13087,11 @@ static void TestOnePad0155()
 		CHECK(RresBuild(cpu, 0, 0) == 0x1234u && RresBuild(cpu, 1, 1) == 0x80001234u);
 		RbRresBattleStart();
 	}
-	// back at its character select: its own Mario on its pad in P1, P2 the host's place (DK) again
+	// back at its character select: its own Mario on its pad in P1, P2 the host's place (DK) again; 0166: its one panel bound to its own
+	// pad 2 again (before, to the stand-in's pad 3: the guest's controller dead until the game restarted)
 	HLE_F2Css(&cpu);
 	F2PreCssReset();
+	CHECK(s_f2PlacesPut == put0 + 1 && (sint8)F2Places()[0] == 2 && F2SelectBind() == 2);
 	{
 		std::vector<uint8> now;
 		RbF2SnapRead(now);
@@ -13141,7 +13189,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13355,7 +13403,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -13551,8 +13599,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0165\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0165\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0166\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0166\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -14006,8 +14054,9 @@ static void TestCssWatch0160()
 {
 	using Smash4Net::Kind;
 	const auto cfg0 = s_netCfg;
-	const bool active0 = s_active, sess0 = s_session, over0 = s_netGameOver, ce0 = s_ceOn;
+	const bool active0 = s_active, sess0 = s_session, over0 = s_netGameOver, ce0 = s_ceOn, css0 = s_f2InCss;
 	const auto remote0 = s_rresRemote;
+	s_f2InCss = false;                                // (0166: not in the select: the stay's watch ends at once)
 	const sint64 until0 = s_rresUnplugUntil;
 	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0160_css.log").string();
 	if (s_log.is_open())
@@ -14069,10 +14118,11 @@ static void TestCssWatch0160()
 			"table (+1, ch 0 - 3) 1 1", s_ceEntries)) != std::string::npos);
 		CHECK(lg.find(fmt::format("P1 type 2 fighter 66 pad 2 +50 00000000, entry pad 2 byte 1 0x{:02x}", k == Kind::Host ? 0x21 : 0x22)) != std::string::npos);
 		CHECK(lg.find("det session on, netplay over yes, 0147's unplug on") != std::string::npos);
-		// the watch ends after RB_CE_TICKS ticks
+		// the first lines end after RB_CE_TICKS ticks; 0166: then the stay's, until the select is left (here: not in it, the next tick)
 		for (uint32 t = 0; t < RB_CE_TICKS; t++)
 			RbCeTick();
-		CHECK(s_ceTicks == 0);
+		CHECK(s_ceTicks == 0 && !s_ceStay && logText().find(fmt::format("[net] 0166: the character select's watch (entry {}) ends", s_ceEntries)) !=
+			std::string::npos);
 		const size_t n = logText().size();
 		RbCeTick();
 		CHECK(logText().size() == n);
@@ -14091,6 +14141,7 @@ static void TestCssWatch0160()
 	s_session = sess0;
 	s_netGameOver = over0;
 	s_ceOn = ce0;
+	s_f2InCss = css0;
 	s_rresRemote = remote0;
 	s_rresUnplugUntil = until0;
 }
@@ -14697,7 +14748,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0165");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0166");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15073,7 +15124,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0166\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -15569,6 +15620,216 @@ static void TestTransform0165()
 		"with them 3, 70 and 400 ms end on frame %d, step for step the same (the waits in frames 12, 14, 16, 17, 19); a wait that runs out "
 		"left to the game's frames; off the logic thread / outside a session no wait; the rebirth step; the hooks' words\n", doneAt(fastOff),
 		doneAt(slowOff), doneAt(slower));
+}
+
+// 0166 (run 103's dry run: the guest's controller still dead in the select after the results; every field 0160 / 0161 logged the same as
+// the host's): the places' pads (MENUSAVE +0x4AC) put back with 0152's snapshot at the select's entry, and the select's watch for its
+// whole stay (Cemu's buttons against the game's after the hooks, the panels' pads). The guest's run-103 layout: in its select its own
+// player in place 0 on pad 2; the match's P1 the host's player (number 0) on the stand-in's pad 3, P2 the guest's (number 1) on pad 2
+static void TestSelectPads0166()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const bool active0 = s_active, sess0 = s_session, over0 = s_netGameOver, ce0 = s_ceOn, css0 = s_f2InCss, places0 = s_f2PlacesOn;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0166_places.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const uint32 mgr0 = memory_readU32(RB_CTL_MGR);
+	memory_writeU32(RB_CTL_MGR, 0);
+	// the setting: on by default, off with CEMU_SMASH4_NET_PLACE_PADS=off / 0
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	setenv("CEMU_SMASH4_NET_PLACE_PADS", "off", 1);
+	RbNetReadSettings();
+	CHECK(!s_f2PlacesOn);
+	setenv("CEMU_SMASH4_NET_PLACE_PADS", "0", 1);
+	RbNetReadSettings();
+	CHECK(!s_f2PlacesOn);
+	unsetenv("CEMU_SMASH4_NET_PLACE_PADS");
+	RbNetReadSettings();
+	CHECK(s_f2PlacesOn);
+	unsetenv("CEMU_SMASH4_NET");
+	s_netCfg = cfg0;
+	RbNetReadSettings();
+	s_netCfg = cfg0;
+	// the guest's select: P1 its own player (a human, key 0 -> number 0), P2 the CPU placeholder (key 1 -> number 1); place 0 joined on pad 2
+	auto select = [&] {
+		memset(memory_base + RB_F2_D, 0, 0x470);
+		for (uint32 s = 0; s < 8; s++)
+		{
+			memory_base[RB_F2_D + s * 0x80 + 0x1E] = s == 0 ? 2 : s == 1 ? 0 : 1;
+			memory_base[RB_F2_D + s * 0x80 + RB_F2_KEY] = (uint8)s;
+			memory_base[RB_F2_D + RB_F2_KEYTAB + s] = (uint8)s;
+		}
+		F2PlacesInit();
+		F2PlaceJoin(0, 2);
+	};
+	auto battle = [&] {
+		for (uint32 s = 0; s < 8; s++)
+		{
+			const uint32 pi = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+			memory_writeU8(pi + 2, s < 2 ? 0 : 2);
+			memory_writeU8(pi + 3, s < 2 ? (uint8)s : 0xFF);   // (the none slots' number: not a place)
+			memory_writeU8(pi + 9, s == 0 ? 3 : s == 1 ? 2 : 0xFF);
+		}
+		F2BattlePlaces();
+	};
+	// 1. CEMU_SMASH4_NET_PLACE_PADS=off: the bug as run 103 had it: the one panel bound to the stand-in's pad 3, the guest's pad 2 can't join
+	s_f2Snap = RbF2Snap();
+	select();
+	RbF2SnapBefore();
+	CHECK(s_f2Snap.places.size() == 8 && (sint8)s_f2Snap.places[0] == 2 && (sint8)s_f2Snap.places[1] == -1);
+	battle();
+	CHECK((sint8)F2Places()[0] == 3 && (sint8)F2Places()[1] == 2);
+	s_f2PlacesOn = false;
+	const uint32 put0 = s_f2PlacesPut;
+	RbF2Restore("the test's select entry, off");
+	CHECK(s_f2PlacesPut == put0 && (sint8)F2Places()[0] == 3 && F2SelectBind() == 3);
+	CHECK(logText().find("[net] 0166: the select's places' pads (MENUSAVE +0x4AC) 3 2 -1 -1 -1 -1 -1 -1, the select had 2 -1 -1 -1 -1 -1 -1 -1 (the "
+		"test's select entry, off): NOT put back (CEMU_SMASH4_NET_PLACE_PADS=off): place 1 (number 0) 3 -> 2, place 2 (number 1) 2 -> -1") !=
+		std::string::npos);
+	// 2. on (the default): put back; the panel bound to the guest's own pad 2
+	s_f2PlacesOn = true;
+	select();
+	RbF2SnapBefore();
+	battle();
+	RbF2Restore("the test's select entry");
+	CHECK(s_f2PlacesPut == put0 + 1 && !s_f2Snap.before && s_f2Snap.places.empty());
+	CHECK((sint8)F2Places()[0] == 2 && (sint8)F2Places()[1] == -1 && F2SelectBind() == 2);
+	CHECK(logText().find("[net] 0166: the select's places' pads (MENUSAVE +0x4AC, the pad each local panel is bound to when the select is made: "
+		"0x0289EBB8) put back (the test's select entry) as the select had them before the match was merged / copied: 3 2 -1 -1 -1 -1 -1 -1 -> 2 -1 -1 "
+		"-1 -1 -1 -1 -1: place 1 (number 0) 3 -> 2, place 2 (number 1) 2 -> -1") != std::string::npos);
+	// once: a second entry without a new snapshot leaves the bytes alone
+	F2Places()[0] = 3;
+	RbF2Restore("again");
+	CHECK(s_f2PlacesPut == put0 + 1 && (sint8)F2Places()[0] == 3);
+	// 3. the host's side: its own player is the match's number 0 on its pad 2: place 0 as the select had it
+	select();
+	RbF2SnapBefore();
+	F2Places()[1] = 3;                                // the guest's player (number 1) on the stand-in's 3
+	RbF2Restore("the host's select entry");
+	CHECK(s_f2PlacesPut == put0 + 2 && (sint8)F2Places()[0] == 2 && (sint8)F2Places()[1] == -1 && F2SelectBind() == 2);
+	select();
+	RbF2SnapBefore();
+	RbF2Restore("unchanged");
+	CHECK(s_f2PlacesPut == put0 + 2 && logText().find("[net] 0166: the select's places' pads (MENUSAVE +0x4AC, the pad each local panel is bound to "
+		"when the select is made) 2 -1 -1 -1 -1 -1 -1 -1 (unchanged): as the select had them, nothing to put back") != std::string::npos);
+
+	// 4. the select's watch for its whole stay: Cemu's buttons against the game's after the hooks; the panel manager's panels
+	PPCInterpreter_t cpu{};
+	const uint32 kb = 0x40007100, sel = 0x40008000, panel = 0x40008200, place0 = 0x40008300, padObj = 0x40008400;
+	memset(memory_base + sel, 0, 0x600);
+	memory_writeU32(sel + 0, 1);                      // one local panel, two places, one joined
+	memory_writeU32(sel + 4, 2);
+	memory_writeU32(sel + 8, 1);
+	memory_writeU32(sel + 0x14, panel);
+	memory_writeU32(sel + 0x34, place0);
+	memory_writeU32(panel + 4, padObj);
+	memory_writeU32(panel + 0x38, 3);                 // bound to the stand-in's pad 3 (the bug)
+	memory_writeU8(panel + 0x41, 1);
+	memory_writeU8(place0 + 0x1C, 0);
+	memory_writeU8(place0 + 0x1D, 0xFF);
+	memory_writeU32(place0 + 0x10, 0x42C80000);       // 100.0
+	memory_writeU32(place0 + 0x14, 0xC2480000);       // -50.0
+	const uint32 tab0 = memory_readU32(RB_PAD_OBJS + 3 * 4), sel0 = memory_readU32(RB_SEL_MGR);
+	memory_writeU32(RB_PAD_OBJS + 3 * 4, padObj);
+	memory_writeU32(RB_SEL_MGR, sel);
+	s_active = true;
+	s_session = false;
+	s_netGameOver = true;
+	s_ceOn = true;
+	s_ceLines = 0;
+	s_netCfg.kind = Kind::Join;
+	s_f2InCss = true;
+	RbCeStart();
+	CHECK(s_ceStay && s_ceTicks == RB_CE_TICKS);
+	// kpad0: A held (core +0 0x0800) and the extension's left stick right; the hooks leave it alone. kpad1: the hooks read it as unplugged
+	auto read = [&](uint32 ch, bool unplug) {
+		memset(memory_base + kb, 0, KPAD_STATUS_SIZE);
+		OnPadCall(1, ch, kb, 0, true);
+		memory_writeU32(kb, ch == 0 ? 0x0800 : 0);
+		memory_writeU32(kb + 0x6C, 0x3F800000);       // 1.0
+		cpu.gpr[3] = 1;
+		cpu.gpr[30] = kb;
+		Det_OnPadResult(&cpu, 1);                     // (with the session off: the menu tape and 0147's unplug, neither on here)
+		if (unplug)
+			cpu.gpr[3] = (uint32)-1;                  // a hook's "no controller"
+		RbCeAfterRead(&cpu, 1);
+	};
+	for (uint32 t = 0; t < RB_CE_TICKS; t++)
+	{
+		read(0, false);
+		read(1, true);
+		RbCeTick();
+	}
+	CHECK(s_ceTicks == 0 && s_ceStay);
+	std::string lg = logText();
+	CHECK(lg.find("kpad0 4 reads (last return 1, changed 0, a button held 4, no controller 0; Cemu's buttons 0x00000800 stick 1.00 0.00, the game got "
+		"0x00000800 stick 1.00 0.00 (return 1), changed by the probe's hooks 0)") != std::string::npos);
+	CHECK(lg.find("kpad1 4 reads (last return 1, changed 0, a button held 0, no controller 0; Cemu's buttons 0x00000000 stick 1.00 0.00, the game got "
+		"0x00000000 stick 0.00 0.00 (return -1), changed by the probe's hooks 4)") != std::string::npos);
+	CHECK(lg.find(fmt::format("the select's panel manager (0x{:08x}): local panels 1, places 2, joined 1; panel 1 pad 3 (its pad object 0x{:08x}: the "
+		"game's for that pad) +0x41 1; place 1 object +0x1C 0 +0x1D -1 +0x10 100.0 +0x14 -50.0", sel, padObj)) != std::string::npos);
+	CHECK(lg.find("the places' pads (MENUSAVE +0x4AC) 2 -1 -1 -1 -1 -1 -1 -1; det session off, netplay over yes") != std::string::npos);
+	// the stay: a line each RB_CE_STAY ticks while something moves
+	size_t n = lg.size();
+	for (uint32 t = 0; t < RB_CE_STAY; t++)
+	{
+		read(0, false);
+		RbCeTick();
+	}
+	lg = logText();
+	CHECK(lg.size() > n && lg.find(fmt::format("[net] 0160: the character select (entry {} of this run), {} GamePad ticks in (0166: the stay)",
+		s_ceEntries, RB_CE_TICKS + RB_CE_STAY), n) != std::string::npos && s_ceStayLines == 1);
+	// quiet (no reads, nothing changed): no line until RB_CE_QUIET ticks
+	n = lg.size();
+	for (uint32 t = 0; t < RB_CE_STAY * 2; t++)
+		RbCeTick();
+	CHECK(logText().size() == n);
+	for (uint32 t = 0; t < RB_CE_QUIET; t++)
+		RbCeTick();
+	CHECK(logText().size() > n && s_ceStayLines == 2);
+	// the panel's pad changes (a join): a line at the next second
+	memory_writeU32(panel + 0x38, 2);
+	memory_writeU32(RB_PAD_OBJS + 2 * 4, padObj);
+	n = logText().size();
+	for (uint32 t = 0; t < RB_CE_STAY; t++)
+		RbCeTick();
+	CHECK(logText().find("panel 1 pad 2 (its pad object", n) != std::string::npos);
+	// the select left: the watch ends with a line, then nothing
+	s_f2InCss = false;
+	RbCeTick();
+	CHECK(!s_ceStay && logText().find(fmt::format("[net] 0166: the character select's watch (entry {}) ends", s_ceEntries)) != std::string::npos &&
+		logText().find("(the select left: its confirm or its back): 3 lines over the stay") != std::string::npos);
+	n = logText().size();
+	read(0, false);
+	RbCeTick();
+	CHECK(logText().size() == n);
+	memory_writeU32(RB_PAD_OBJS + 3 * 4, tab0);
+	memory_writeU32(RB_PAD_OBJS + 2 * 4, 0);
+	memory_writeU32(RB_SEL_MGR, sel0);
+	memory_writeU32(RB_CTL_MGR, mgr0);
+	s_f2Snap = RbF2Snap();
+	s_log.close();
+	{
+		std::error_code ec;
+		fs::remove(lp, ec);
+	}
+	s_netCfg = cfg0;
+	s_active = active0;
+	s_session = sess0;
+	s_netGameOver = over0;
+	s_ceOn = ce0;
+	s_f2InCss = css0;
+	s_f2PlacesOn = places0;
+	printf("0166: the select's places' pads (MENUSAVE +0x4AC) put back at its entry after the results (the guest's one panel on its own pad 2, "
+		"not the stand-in's 3; off: as run 103), once, nothing on the host's place 0; the watch for the whole stay: Cemu's buttons and the "
+		"game's after the hooks, the panels' pads and places, a line each second while something moves, its end\n");
 }
 
 int main()
@@ -16135,6 +16396,7 @@ int main()
 	TestRulesHost0163();                                 // 0163
 	TestRoom0164();                                      // 0164
 	TestTransform0165();                                 // 0165
+	TestSelectPads0166();                               // 0166
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

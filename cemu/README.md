@@ -6874,3 +6874,72 @@ loads in the battle and how its spawn waits for it wasn't traced (not covered by
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0165), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
+
+### 0166: the select's places' pads put back after the results (run 103: the guest's controller still dead), the select watched for its whole stay
+
+Run 103's dry run (one PC, kit 0163): "The guest still has to close and reopen the game to be able to move after on css after the
+results screen." The host is fine every time. With 0161 every field 0160 / 0161 logged on the guest's second entry was the host's:
+P1 a human on pad entry 2, PLAYERINFO +9 2 (0161 put P1's pad 3 back to 2), the input manager's slot pads `2 -1 ...`; 0160's watch
+covered 60 GamePad reads (about 1 s: its "15 s" was wrong, a tick is one GamePad read), so its `a button held 0` said nothing.
+
+**What binds the select's cursor to a pad** (read in both exes, the same words): not D, the pad entries or PLAYERINFO but MENUSAVE's
+**place -> pad bytes, +0x4AC + place** (a place is a player's number: MENUSAVE +0x490 [D slot +0x21], 0152's key).
+- The select's shared init 0x0204ED88 copies MENUSAVE +0x490 - +0x6B3 (**0x0204EFAC** `addi r4, r26, 0x48c`, 0x89 words); back from a
+  battle (the scene's parameter 3, **0x0204EFD0** `cmpwi r3, 3`) it sets -1 for each place whose slot (0x029098C4: the first slot whose
+  key gives that number, 0x0290992C `lbzx r11, r11, r10`) isn't a human (0x0204F008 / 0x0204F010; **0x0204F018** `stb r24, 0(r25)`)
+  and writes the copy back (0x0204F038 `bl 0x2869044`). Then **0x0289E98C** (0x0204F070) makes the panels: local panel i (i < the
+  scene's +0x154: one in the 1on1 select) is bound to place i's pad (0x0289EA78 / 0x0289EA80: MENUSAVE +0x490 kept at r1 + 0xC;
+  **0x0289EBB8** `lbz r0, 0x1c(r10)`, -1: not bound; 0x0289EBD4 `bl 0x3372158`: the pad's object [0x1057581C + pad x 4]; 0x0289EBE0;
+  **0x0289EBF4** `stw r14, 0x38(r8)`: the panel's pad), the joined count +8 one more.
+- The join scan 0x0289F0AC lets a pad join only while the joined count is below the local panels (**0x0289F0E4** `bge 0x289f164`;
+  the pad's connected byte 0x0289F110 `lbz r0, 0x87(r3)`); a join writes its place's pad (0x0289EE24 `stbx r31, r5, r30`), a leave -1
+  (0x0289F37C); a bound panel lets its pad go only when that pad reads as not connected for 100 updates (0x0289D39C `li r0, 0x64`).
+  The D init sets every place -1 (**0x02867B58** `stb r22, 0x4ac(r11)`): why restarting the game cured it.
+- **The battle writes the bytes from the match's PLAYERINFO**: 0x0222E4E0 (0x0222E600: its copy of MENUSAVE +0x490; **0x0222E628**
+  `lbz r6, 3(r12)`: each slot's number; **0x0222E634** `lbz r0, 9(r12)`: its pad; **0x0222E638** `stbx r0, r10, r6`; 0x0222E648
+  `bl 0x2869044`: written back).
+
+So on the guest the match's P1 is the host's player, number 0, on the stand-in's pad 3 (run 103's guest: `P1 made for pad 3`, numbers
+`P1:0/0,P2:1/1`): place 0, its own player's place in its select, becomes pad 3. Back in the 1on1 select its one local panel is bound to
+pad 3 (the virtual Controller 2: connected, nobody moves it), the joined count is full, and its own pad 2 can't join. On the host P1 is
+its own player on pad 2: place 0 stays 2. The mechanism is proven from the code; that the guest's place 0 held 3 is inferred from the
+match's PLAYERINFO (the bytes weren't logged): the next log shows them.
+
+What 0166 does:
+- **The places' pads put back with 0152's snapshot** (the select's state before the merge / the copy wrote anything: +0x4AC - +0x4B3
+  read with 0152's / 0161's) at the select's entry (0x0217750C, before the select is made: 0152's / 0161's put-back): `[net] 0166: the
+  select's places' pads (MENUSAVE +0x4AC, the pad each local panel is bound to when the select is made: 0x0289EBB8) put back (the
+  character select entered (0x0217750C)) as the select had them before the match was merged / copied: 3 2 -1 -1 -1 -1 -1 -1 -> 2 -1 -1
+  -1 -1 -1 -1 -1: place 1 (number 0) 3 -> 2, place 2 (number 1) 2 -> -1 ...`; on the host place 1 (the guest's player's number: the CPU
+  panel's place, cleared by the init anyway) goes back to -1 and place 0 stays 2. Nothing different: `as the select had them, nothing
+  to put back`. `CEMU_SMASH4_NET_PLACE_PADS=off`: logged (`NOT put back`), not written. The battle writes them again at each match (one
+  controller per PC in the match is 0155's, unchanged). F3 and F4 the same (the select's entry is the same hook).
+- **0160's watch for the whole stay.** The first 60 GamePad reads as before (a line every 8), then while the select is shown a line each
+  60 GamePad reads (about 1 s) when something moved or changed, else each 600 (`... GamePad ticks in (0166: the stay)`), at most 400
+  per entry; its end: `[net] 0166: the character select's watch (entry N) ends T GamePad ticks in (the select left: its confirm or its
+  back): K lines over the stay`. Each pad adds `; Cemu's buttons 0x........ stick x y, the game got 0x........ stick x y (return r),
+  changed by the probe's hooks N` (the buttons: VPAD +0, KPAD the core's +0 | the extension's +0x60; the left stick VPAD +0xC, KPAD
+  +0x6C; Cemu's read against the game's after Det_OnPadResult: the tape, the netplay reads, 0147's unplug). Each line adds the select's
+  panel manager ([0x102F72C4], made at 0x0204EDEC): `local panels 1, places 2, joined 1; panel 1 pad 2 (its pad object 0x........: the
+  game's for that pad) +0x41 1; place 1 object +0x1C .. +0x1D .. +0x10 x +0x14 y` and `the places' pads (MENUSAVE +0x4AC) 2 -1 ...`.
+- **"det session on" at the select** is the determinism session left on after a match (it ends after 3600 frames without a battle
+  step); it only records reads there: the netplay reads need the netplay on (`netplay over yes`), 0147's unplug is the other side's pad
+  only, the remap applies in the netplay reads. The watch's `changed by the probe's hooks 0` on every pad says so in the next log.
+
+Sites added to `tools/rollback/check_gameplay_sites.py` (both exes): the init's copy / clear / write-back / bind call, 0x0289E98C's
+MENUSAVE pointer, place read, pad object and panel's pad, the join scan's limit and connected byte, a join's and a leave's write, the
+100-update drop, the D init's -1 and 0x02868E04's, the battle writer's copy, number, pad and store, 0x03372158's table and 0x029098C4's
+number read. Test: `TestSelectPads0166` (the guest's run-103 layout: off binds the one panel to pad 3, on to pad 2; once; the host's
+place 0 kept; the watch's stay lines, Cemu's buttons against the game's, a panel's pad change, its end) and `TestOnePad0155` (a host
+and a guest each going select -> match -> results -> select with the game's place writes modelled: each one's panel bound to its own
+pad 2 again).
+
+- The hello's `patches=0101-0166`.
+
+Checked on a fresh tree (29f2f1f + 0101 - 0166): the store test (all passed), the net mapping and iroh link tests,
+`check_gameplay_sites.py` on both exes (0 differ), the `tools/rollback` tests and the bats' bracket check.
+
+If the guest's controller is still dead, the next log shows which: the `0166: ... put back` line (or `nothing to put back` with the
+bytes), then the watch's lines over the stay: `panel 1 pad N` (not 2: another binder), kpad0's `Cemu's buttons` moving while `the game
+got` doesn't (`changed by the probe's hooks` > 0: a hook), both moving with the panel on pad 2 and `place 1 object` +0x10 / +0x14 still
+(the cursor fed elsewhere), or Cemu's buttons still (the input never reached Cemu).

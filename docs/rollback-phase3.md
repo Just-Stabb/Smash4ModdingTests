@@ -3231,6 +3231,38 @@ Not covered: Assist Trophies, Poke Balls and items load through the same preload
 loads at 0x030C242C); whether any loads during the battle and waits for it wasn't traced. A desync when one appears: the same
 signs (an object on one side a few frames before the other, heap changes on different frames).
 
+## Run 103's dry run: the guest's select after the results, again (0166)
+
+The one-PC dry run of kit 0163: "The guest still has to close and reopen the game to be able to move after on css after the results
+screen" (the two-PC run the same; the host fine every time).
+
+**What the logs had.** On the guest's second entry 0161 put PLAYERINFO back (`P1 (8 bytes): kind 0 pad 3 (+0x50 3) number 0 ... ->
+... pad 2`), and every field 0160 logged then was the host's: P1 a human on pad entry 2, PLAYERINFO +9 2, the input manager's slot
+pads `2 -1 -1 -1 -1 -1 -1 -1`, the KPAD connect table the same. 0160's watch covered 60 GamePad reads, about one second (not 15 s), so
+`a button held 0` on kpad0 said only that nothing was pressed in that second.
+
+**Ruled out** (code and logs): the Cemu side: after the session's end the netplay reads are off (`netplay over yes`: the virtual reads
+return at once), 0147's unplug reads only the other side's pad as unplugged, the remap applies in the netplay reads only; "det session
+on" at the select is the determinism session left on after a match (until 3600 frames without a battle step) and only records the
+reads. D, the pad entries, PLAYERINFO and the input manager's table: all as the host's after 0152 / 0161.
+
+**The cause** (the code, both exes; cemu/README.md 0166): the select binds its local panels when it is made to MENUSAVE's place -> pad
+bytes (+0x4AC + place, a place a player's number), which the battle writes from the match's PLAYERINFO (0x0222E628 - 0x0222E648). On
+the guest the match's P1, number 0, is the host's player on the stand-in's pad 3, so place 0 (the guest's own player's in its
+select) becomes 3; back from the battle the 1on1 select's one panel is bound to pad 3 (0x0289EBB8), the join scan (0x0289F0E4) has no
+free panel for pad 2, and the D init (0x02867B58: every place -1) at the next start is what cured it. The host's P1 is its own on pad
+2. Proven from the code; the guest's place 0 = 3 is inferred (not logged before 0166).
+
+**0166**: the 8 bytes join 0152's snapshot and are put back at the select's entry (`CEMU_SMASH4_NET_PLACE_PADS=off`: logged only); the
+watch covers the whole stay in the select (a line a second while something moves) with each pad's buttons as Cemu read them and as the
+game got them after the probe's hooks, the panels' pads and the places' pads.
+
+**What the next log shows.** The guest's second entry: `[net] 0166: the select's places' pads ... put back ... 3 2 -1 ... -> 2 -1 ...:
+place 1 (number 0) 3 -> 2`, and the watch: `panel 1 pad 2 (its pad object ...: the game's for that pad)`, kpad0's `Cemu's buttons`
+and `the game got` moving together, `changed by the probe's hooks 0`, place 1's +0x10 / +0x14 moving. If it still fails: a panel on
+another pad (another binder), the game's buttons still while Cemu's move (a hook), or both moving with the panel on pad 2 (the cursor
+fed elsewhere) — each is in those lines.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
