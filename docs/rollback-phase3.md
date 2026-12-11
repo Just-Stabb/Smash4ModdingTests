@@ -3130,6 +3130,13 @@ title-bar line; the button there but the screen doesn't open, or it doesn't come
 press (`0163:`, `0157: the select's name`, `0155`'s lobby lines) and a clip; `CEMU_SMASH4_NET_RULES=off` on the host brings back 0157's
 select (set the rules in Smash -> Rules before Online). A match refused for the rules -> both logs' `0159` / `0163` rules lines.
 
+**The build** (0163): Actions run 48633550254 from 8ed1a9f, friend kit artifact 16449494620 (zip sha1
+53a6d347e4d147af26907a5cf2ee1ecc422398cd), sent as `cemu-smash4-0163-friend-kit-F4.zip` for a one-PC dry run of two reports from the
+tester's matches (2026-12-10/11): the guest still can't move in the select after the results (0161 not enough; the guest's logs
+weren't kept), and a desync at session frame 8301 as the host's Lucario turned into Mega Lucario during an Aura Sphere charge (only
+the host's logs: iroh direct, ~47 ms; the RNG unchanged for frames before; 220 TD releases at frame 8301, the frame of the change;
+the guest's side needed to name the first field that differs).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

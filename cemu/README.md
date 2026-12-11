@@ -6705,6 +6705,17 @@ Not confirmed here (needs the game): that the Normal select's builder draws and 
 in the Smash one (the same layout part, the same base class: read, not run), that the rules screen returns to the 1on1 select with
 both picks kept, and `first`'s call from the update.
 
+Built with MSVC on Actions (0163, the host's Rules button on the Online select): run 48633550254 (started by the push of commit
+8ed1a9f; every step passed), artifacts 16451405481 (`cemu-smash4-windows-x64`, sha256
+`2929b9b2459465c435be443f02fc700af51b9c88d80b0caac335aa1af767dafc`) and 16449494620 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`99604e87e14361d3072629958d4007e5148e1ce348bc0dc16fe5c1bd23add648`, sha1 of the zip `53a6d347e4d147af26907a5cf2ee1ecc422398cd`). Checked:
+`patches-applied.txt` ends with `0163-smash4-net-host-rules.patch` (63 patches), `built-from-commit.txt` says 8ed1a9f; the kit's F2, F3
+and F4 bats the same as the repo's, its guide the repo's; its Cemu.exe (sha1 `9c3ea7c9ef29bfbf6f7a42db4dd4a08d6774d79c`) carries
+`CEMU_SMASH4_NET_RULES`, the hello's `0101-0163` and the iroh library. Checked on a fresh tree (29f2f1f + 0101 - 0163): the store
+test, the net mapping test and the iroh link test pass; the site checks 0 of 1067 differ on cross_f v288 and on be400445; the Python
+tests ok; the bats' bracket check 0 ERROR. 0163's words read by hand in both exes (0x020479C4 / 0x02049DF0 / 0x02047C54 entries,
+0x02034B70 / 0x02040CFC / 0x02040D34 `bl 0x2047c54`).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0163), fix conflicts,
