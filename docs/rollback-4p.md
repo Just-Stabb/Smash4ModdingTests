@@ -10,19 +10,22 @@ number on every PC; GekkoNet's player handle is the slot; the game's port / P nu
 **inferred** (from how the game behaves or from the two-player code; to be read in both exes, and the sites added to the check script,
 before the stage that relies on it ships).
 
-## Decisions taken (defaults; the user may change them)
+## Decisions taken (the user's answers, 2026-12-11)
 
-- **Transport: iroh only for 3 - 4 players.** Every PC is connected to every other one (a full mesh over iroh, below). The UDP
+- **Transport: iroh only for 3 - 4 players** (the user's choice). Every PC is connected to every other one (a full mesh over iroh, below). The UDP
   transport (F2 / F3 bats, Radmin VPN or a LAN) stays two players: it needs each PC's address and an open port per pair, which the
   bats ask for by hand; for 3 - 4 PCs that is 3 - 6 addresses and port pairs to type, out of proportion for the friends beta. A
   `CEMU_SMASH4_NET_PLAYERS` above 2 with `CEMU_SMASH4_NET_TRANSPORT=udp` will be refused in words (stage 2).
-- **One player leaving mid-match: the others play on** (`CEMU_SMASH4_NET_LEAVE=play`, the default; `end` ends everyone's match as
+- **One player leaving mid-match: the others play on and the leaver's fighter stands still** (the user's choice) (`CEMU_SMASH4_NET_LEAVE=play`, the default; `end` ends everyone's match as
   with two players). GekkoNet gives the one who left neutral input from a frame the others agree on: its fighter stands still.
   Whether a CPU should take it over instead is the user's call (stage 2 at the earliest; the game has no in-battle CPU takeover
   that is known, inferred).
-- **The character select for 3 - 4 players is the Normal select** (`CEMU_SMASH4_NET_CSS=normal`, 0157's option): the 1on1 and
-  Internet selects are two-player screens (inferred: they show two panels; not read for a player count).
-- **The host decides one input delay for everyone** (from the slowest connection in the room), as the two-player hold does.
+- **The character select for 3 - 4 players comes through With Friends** (the user's choice: wait for the With Friends route
+  rather than use the Normal select, `CEMU_SMASH4_NET_CSS=normal`). The 1on1 and Internet selects are two-player screens
+  (inferred); With Friends is the game's own 2 - 4 player room and select, so stages 2 and 3 follow the With Friends probe
+  (docs/with-friends-piggyback.md, pass 3 and on) instead of building a select and a room window of our own.
+- **The host decides one input delay for everyone** (from the slowest connection in the room, the user's choice), as the two-player
+  hold does.
 
 ## The mesh (stage 1, 0173)
 
@@ -154,9 +157,10 @@ room: connected to the host; connected to players ..." and "waiting for the host
    a leave mid-match, a desync named; three real iroh rooms through the local relay with a battle of three.
 2. **The select and the set-up** (needs the game; each site read in both exes first): the probe's arrays of 4, the stand-ins per
    remote human (kpad1 - kpad3, with Cemu controller profiles the bats write), each guest's pick into its slot, the host's CPU / empty
-   slots and teams in the set-up, the placeholders, the place pads, the results; the Normal select. Then a hello per slot and
+   slots and teams in the set-up, the placeholders, the place pads, the results; through the With Friends select (waits on the probe). Then a hello per slot and
    `CEMU_SMASH4_NET_PLAYERS` played for real.
-3. **The room window** for up to 3 guests (above).
+3. **The room** for up to 3 guests: the game's own With Friends room if the probe gets there (the user's choice), else the room
+   window (above).
 4. **Tests with the user:** 3 PCs (a FFA with a CPU), then 4, then teams; a leave mid-match; a desync log; the recording of N.
 
 ## Risks
