@@ -7284,6 +7284,22 @@ the friend cache picks the made-up friend up (`nn_fp.GetFriendList` -> 1 friend 
 shows it and what Create Room and Join request (Matching A / B / C; TaskMatching is stopped), which nn_act / nn_fp calls read the
 made-up profile, and whether the stall guard's exit from a later step brings the main menu back.
 
+### Build record: 0172 (the With Friends probe's pass 3)
+
+Built with MSVC on Actions: run 48873365351 (started by the push of commit e24bd04; every step passed), artifacts 16569279363
+(`cemu-smash4-windows-x64`, sha256 `cd17ee64fd8a9243468238eef2d9dc8b59e7ff01f4bd45bc44ca5640038d305d`) and 16568393795
+(`cemu-smash4-friend-kit-windows-x64`, sha256 `8f55c97c45aebd3d2a25fc9e78955fe025ec167a5559f26d9c9f40805167105a`; the kit zip sent,
+`cemu-smash4-0172-friend-kit-F5.zip`, sha1 `ebe9d16ba462e8699cbbeffa8863572113c087ec`). Checked: `patches-applied.txt` ends with
+`0172-smash4-friends-probe-pass3.patch` (72 patches), `built-from-commit.txt` says e24bd04; the kit's F2 - F5 bats and guide the
+repo's; the kit's and the main zip's Cemu.exe the same (sha1 `dee1e44de7e364ac784aaa85aff73606f514fea5`), carrying the hello's
+`0101-0172`, `CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE`, `smash4_net_fake_id.txt` and the iroh library. Checked on a fresh tree (29f2f1f +
+0101 - 0172): the store test, the net mapping test and the iroh link test pass; the site checks 0 of 1376 differ on cross_f v288 and on
+be400445; the Python tests ok; the bats' bracket check 0 ERROR. 0172's words read by hand in both exes (the delegate caller 0x033A8DFC
+and its call 0x0339C29C, TaskProfile's delegate 0x022BF26C, the scene's steps 0x022BDDA4 - 0x022BE278, the root update 0x02C876E4 /
+0x02C87AC0 / 0x02C87ACC, 0x030CB500, the request sites and 0x0338B764, the friend cache 0x03384E88 / EC8 / EEC, the classifier
+0x029CED14). The made-up account and friend (iosu_act.cpp / iosu_fpd.cpp) only act at level 3 (FriendsProbeLevel() >= 3); the
+friend's name is "Net friend" (a Mii name's 10 characters).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0172), fix conflicts,

@@ -3391,6 +3391,10 @@ for:** `[fp] 0172: pass 3 (56 more code words checked ...)` at the install; `Wif
 menu's init gets); `pass 3: given the result 2` / `STOPPED with 2`; `nn_fp.GetFriendList ... 1 friends`; `Matching A / B / C`;
 `Cemu's nn_fp UpdateGameMode faked`; `STALLED at` / `idle at`; the summary's "screens reached".
 
+**The build of 0172:** Actions run 48873365351 from e24bd04, friend kit artifact 16568393795, sent as
+`cemu-smash4-0172-friend-kit-F5.zip` (sha1 ebe9d16ba462e8699cbbeffa8863572113c087ec) for the probe's pass 3 (F5_probe.bat 3,
+F5L3_logs.zip).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
