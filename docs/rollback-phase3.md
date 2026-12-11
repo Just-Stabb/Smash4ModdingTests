@@ -3299,6 +3299,34 @@ at the start; the 600-frame `0167 (looping sounds, ...)` line: `given the first 
 line: the sound id and the frames). A loop that still plays forever: both probe logs and a clip with the frame it started; try
 `CEMU_SMASH4_RB_SND_ORPHAN=30` (orphans stopped sooner) and say if it changes.
 
+## The With Friends probe (0168, F5_probe.bat)
+
+For the choice between making the game's real With Friends screens work over our link and building our own With Friends-style
+room on the Online select: how far the game's own Online -> With Friends screens get in an offline Cemu. A probe only; nothing is
+made to work. Patch 0168 (`cemu/README.md`, "0168"); what each log line answers: `docs/with-friends-piggyback.md` 10. Cemu stays
+offline for the whole run whatever online files or account it has (no Nintendo or Pretendo server is contacted; the game's network
+calls are refused on the PC and logged), and no online files are needed.
+
+### Dry run: one PC, no second player
+
+`F5_probe.bat` in the friend kit, next to the new Cemu.exe (patches 0101 - 0168). Two passes, each one Cemu run.
+1. **Pass 1:** start `F5_probe.bat`, press **1**. Start Smash 4. On the main menu press **ONLINE** (the game's own now: no room window).
+2. At "Connect to Nintendo Network?" press **OK**. Note any error code (P1 gave 102-1021). Press OK on it.
+3. If the Online menu shows: press **With Friends**. If the friend list shows: press **Create Room**; back out, then try **Join** (any
+   entry). Press OK on every error; wait up to a minute on a "please wait" (the probe ends a task after 45 s with an error).
+4. When it is back at the main menu, Cemu shows `Friends probe: back at the main menu: got as far as ...; stopped at ...`. Close
+   Cemu. The bat shows the summary and zips **`F5_logs.zip`**.
+5. **Pass 2:** start `F5_probe.bat` again, press **2** (the login trick), and do steps 1 - 4 again. If the friend character select
+   or the stage select shows, pick anything and go on as far as it lets you. The zip is **`F5L2_logs.zip`**.
+6. **Send:** `F5_logs.zip` and `F5L2_logs.zip`, the error codes and screens you saw (photos or a short clip of each pass help), and
+   the `Friends probe:` lines the bottom of the Cemu window showed.
+
+**What to look for in the logs:** the install line `[fp] 0168: the With Friends probe, level N (...): ... 23 hooks placed` (`NOTHING
+HOOKED` means a different exe: still offline, only Cemu's call trace and refusals); `call nn_act.GetErrorCode(...) from 0x...:
+error code 102-1021` (the call behind the error, its caller); the `task Login ... state` lines; the `scene push / change` lines (the
+screens); `lib::net request Matching A / B / C` (which one Create Room makes, which one Join makes); `net sequence ... phase`; `the
+room state at ...` (the records the game itself touches); `STOPPED at` and `got as far as`.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -1,0 +1,1126 @@
+Smash 4 rollback netplay, phase 3: a probe of how far the game's own Online -> With Friends screens get in an offline Cemu (0101 - 0168).
+For the choice between (a) the game's real With Friends screens over our link and (b) our own With Friends-style room on the Online
+select (docs/with-friends-piggyback.md 10). A probe only: nothing is made to work, no NEX / Pia / server is emulated, nothing reaches any
+server.
+- CEMU_SMASH4_NET_FRIENDS_PROBE=1 (or 2), read from the environment only (F5_probe.bat), default off. Netplay isn't started with it (a
+  CEMU_SMASH4_NET is logged and ignored), so 0157 / 0164's Online redirect isn't placed: the main menu's Online press is the game's own
+  (the key 9, WifiViewTopScene); the probe takes its site 0x0218ABDC to log the press.
+- The offline guard, from Cemu's start: ActiveSettings::IsOnlineEnabled false (no online account, no token, no friend server, no BOSS),
+  and nsysnet's connect (refused), send / sendto / sendto_multi (dropped, told they went), gethostbyname / getaddrinfo (not found) and
+  nlibcurl's curl_easy_perform (couldn't resolve) refused and logged (Smash4Probe::FriendsProbeDeny; a port, a host name or a size, never
+  an address). Sockets themselves are still made (nsysnet's paths for a missing socket don't return).
+- Cemu's HLE dispatch can trace calls by library (PPCInterpreter_hleTraceSet: a thunk runs the call and then a callback with r3 - r6, the
+  LR and the result): every nn_act / nn_fp / nn_ac / nsysnet / nlibcurl call the game makes is logged with its result, nn_act's
+  GetErrorCode / nn_fp's ResultToErrorCode decoded as the game shows the code (102-1021), rate-limited.
+- Hooks (49 + 12 code words checked, the same in cross_f v288 and be400445; all or none): the Online press, MenuButtonSequenceScene's
+  init (back at the main menu: where the run got to and where it stopped, on screen and in smash4_friends_probe.txt), the scene push /
+  change requests (0x033B9F18 / 0x033BA034: the scene's name), the lib::net task step (0x033A8E9C: each task's start, update and result,
+  its name and error info; the Login task's 10 states), the 12 request APIs (0x0338B8B4 - 0x0338C8E8: Login, InetStart, the three
+  matching requests ...), the popup manager's show (0x02A5E100), the net sequences' phase (0x02179644: MeleeFriendSequenceScene's 15
+  phases), with NETROOM ([0x102F711C]: the online byte, the station table, the four station records, the slot maps) and the session
+  object ([0x104292F0]) scanned: a line naming what changed (which station record was touched).
+- A watchdog: a task still running after CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT seconds (45; 5 - 600) ends with result 2 (its update
+  not run): the game's own error path, so the probe never waits for ever.
+- Level 2 adds the login trick T1 (0x033AA7E0 "beq 0x33aa97c" -> "b": a Login request succeeds once nn_ac is connected, nn_fp's and
+  NEX's logins skipped) and, while NEX isn't logged in, doesn't run the other tasks (Logout / TaskCleanup / TerminateStart end with 1,
+  the others with 2: the game's error path, logged and shown as where it stopped), so no NEX / Pia object that was never made is used.
+  CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run lets them run (the watchdog only).
+- The hello's patches=0101-0168.
+
+diff --git a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+index 31cf0cb..b23de43 100644
+--- a/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
++++ b/src/Cafe/HW/Espresso/Interpreter/PPCInterpreterHLE.cpp
+@@ -56,12 +56,57 @@ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName)
+ 	return funcIndex;
+ }
+ 
++// patch 0168 (Smash 4, the With Friends probe): the traced calls go through HleTraceThunk, which runs the function and then tells the callback.
++// The index reaches the thunk through t_hleTraceIndex (set by PPCInterpreter_getHLECall just before its caller calls what it returned, on
++// the same host thread: the interpreter's and both recompilers' dispatch). A function's flag is worked out from its name on its first call
++static std::atomic<HLETRACECB> s_hleTraceCb{ nullptr };
++static std::vector<std::string> s_hleTracePrefixes;           // under s_ppcHleTableMutex
++static std::atomic<uint8> s_hleTraceFlag[HLE_TABLE_CAPACITY]; // 0 not worked out yet, 1 not traced, 2 traced
++static thread_local HLEIDX t_hleTraceIndex = -1;
++
++static void HleTraceThunk(PPCInterpreter_t* hCPU)
++{
++	const HLEIDX index = t_hleTraceIndex;
++	const uint32 args[4] = { hCPU->gpr[3], hCPU->gpr[4], hCPU->gpr[5], hCPU->gpr[6] };
++	const uint32 lr = hCPU->spr.LR;
++	s_ppcHleTable[index](hCPU);
++	if (HLETRACECB cb = s_hleTraceCb.load(std::memory_order_acquire))
++		cb(hCPU, index, HleNames()[index], args, lr);
++}
++
++void PPCInterpreter_hleTraceSet(HLETRACECB cb, const std::vector<std::string>& prefixes)
++{
++	std::unique_lock _l(s_ppcHleTableMutex);
++	s_hleTracePrefixes = prefixes;
++	for (auto& f : s_hleTraceFlag)
++		f.store(0, std::memory_order_relaxed);
++	s_hleTraceCb.store(cb, std::memory_order_release);
++}
++
+ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex)
+ {
+ 	if (funcIndex < 0 || funcIndex >= HLE_TABLE_CAPACITY)
+ 		return nullptr;
+ 	if (g_ppcHleCountOn.load(std::memory_order_relaxed))
+ 		s_ppcHleCalls[funcIndex].fetch_add(1, std::memory_order_relaxed);
++	if (s_hleTraceCb.load(std::memory_order_relaxed)) [[unlikely]]
++	{
++		uint8 flag = s_hleTraceFlag[funcIndex].load(std::memory_order_relaxed);
++		if (flag == 0)
++		{
++			std::unique_lock _l(s_ppcHleTableMutex);
++			flag = 1;
++			for (const std::string& p : s_hleTracePrefixes)
++				if (HleNames()[funcIndex].rfind(p, 0) == 0)
++					flag = 2;
++			s_hleTraceFlag[funcIndex].store(flag, std::memory_order_relaxed);
++		}
++		if (flag == 2 && s_ppcHleTable[funcIndex])
++		{
++			t_hleTraceIndex = funcIndex;
++			return HleTraceThunk;
++		}
++	}
+ 	return s_ppcHleTable[funcIndex];
+ }
+ 
+diff --git a/src/Cafe/HW/Espresso/PPCState.h b/src/Cafe/HW/Espresso/PPCState.h
+index 0d8dea0..998b44c 100644
+--- a/src/Cafe/HW/Espresso/PPCState.h
++++ b/src/Cafe/HW/Espresso/PPCState.h
+@@ -237,6 +237,11 @@ HLEIDX PPCInterpreter_registerHLECall(HLECALL hleCall, std::string hleName);
+ HLECALL PPCInterpreter_getHLECall(HLEIDX funcIndex);
+ extern std::atomic<bool> g_ppcHleCountOn;           // patch 0036: count HLE dispatches (Smash 4 rollback census)
+ void PPCInterpreter_hleCallCounts(std::vector<std::pair<std::string, uint64>>& out, bool reset);
++// patch 0168 (Smash 4, the With Friends probe): HLE calls traced by library. After each call of a function whose registered name starts with
++// one of the prefixes ("nn_act." ...), cb(hCPU, index, name, args, lr): args r3 - r6 as the call had them, lr its LR; hCPU's r3 holds the
++// result. cb nullptr: off (the dispatch as before)
++using HLETRACECB = void(*)(PPCInterpreter_t* hCPU, HLEIDX index, const std::string& name, const uint32* args, uint32 lr);
++void PPCInterpreter_hleTraceSet(HLETRACECB cb, const std::vector<std::string>& prefixes);
+ 
+ // HLE scheduler
+ 
+diff --git a/src/Cafe/OS/libs/nlibcurl/nlibcurl.cpp b/src/Cafe/OS/libs/nlibcurl/nlibcurl.cpp
+index 3e83fd7..b10981c 100644
+--- a/src/Cafe/OS/libs/nlibcurl/nlibcurl.cpp
++++ b/src/Cafe/OS/libs/nlibcurl/nlibcurl.cpp
+@@ -18,6 +18,7 @@
+ #include "Cafe/OS/libs/coreinit/coreinit_MEM.h"
+ 
+ #include "util/helpers/ConcurrentQueue.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0168: the With Friends probe's offline guard
+ #include "Cafe/OS/common/PPCConcurrentQueue.h"
+ #include "Common/FileStream.h"
+ #include "config/ActiveSettings.h"
+@@ -1342,6 +1343,9 @@ void export_curl_easy_setopt(PPCInterpreter_t* hCPU)
+ 
+ WU_CURLcode curl_easy_perform(CURL_t* curl)
+ {
++	// patch 0168: the With Friends probe: no HTTP request is made (CURLE_COULDNT_RESOLVE_HOST)
++	if (Smash4Probe::FriendsProbeDeny("nlibcurl curl_easy_perform", ""))
++		return static_cast<WU_CURLcode>(6);
+ 	curlDebug_markActiveRequest(curl);
+ 	curlDebug_notifySubmitRequest(curl);
+ 
+diff --git a/src/Cafe/OS/libs/nsysnet/nsysnet.cpp b/src/Cafe/OS/libs/nsysnet/nsysnet.cpp
+index 8393d36..c21a48e 100644
+--- a/src/Cafe/OS/libs/nsysnet/nsysnet.cpp
++++ b/src/Cafe/OS/libs/nsysnet/nsysnet.cpp
+@@ -6,6 +6,7 @@
+ #include "Cafe/OS/libs/coreinit/coreinit_GHS.h"
+ 
+ #include "Common/socket.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0168: the With Friends probe's offline guard
+ 
+ #if BOOST_OS_UNIX
+ #include <netinet/tcp.h>
+@@ -958,6 +959,13 @@ void nsysnetExport_connect(PPCInterpreter_t* hCPU)
+ 		return;
+ 	}
+ 
++	// patch 0168: the With Friends probe: no connection is made (refused, as by an unreachable host)
++	if (Smash4Probe::FriendsProbeDeny("nsysnet connect", fmt::format("port {}", addr ? _swapEndianU16(*(uint16*)addr->sa_data) : 0)))
++	{
++		_setSockError(WU_SO_ECONNRESET);
++		osLib_returnFromFunction(hCPU, -1);
++		return;
++	}
+ 	if (sizeof(sockaddr) != 16)
+ 		assert_dbg();
+ 	sockaddr hostAddr;
+@@ -992,6 +1000,13 @@ void nsysnetExport_send(PPCInterpreter_t* hCPU)
+ 		assert_dbg();
+ 		return;
+ 	}
++	// patch 0168: the With Friends probe: nothing leaves the PC (the data dropped as on a lossy link, the call told it went)
++	if (Smash4Probe::FriendsProbeDeny("nsysnet send", fmt::format("{} bytes", len)))
++	{
++		_setSockError(WU_SO_SUCCESS);
++		osLib_returnFromFunction(hCPU, len);
++		return;
++	}
+ 	int hostFlags = 0;
+ 	bool requestIsNonBlocking = (flags&WU_MSG_DONTWAIT) != 0;
+ 	flags &= ~WU_MSG_DONTWAIT;
+@@ -1351,6 +1366,12 @@ void nsysnetExport_gethostbyname(PPCInterpreter_t* hCPU)
+ 	ppcDefineParamStr(name, 0);
+ 
+ 	cemuLog_log(LogType::Socket, "gethostbyname(\"{}\")", name);
++	// patch 0168: the With Friends probe: no name is looked up (not found)
++	if (Smash4Probe::FriendsProbeDeny("nsysnet gethostbyname", name ? name : ""))
++	{
++		osLib_returnFromFunction(hCPU, MPTR_NULL);
++		return;
++	}
+ 
+ 	hostent* he = gethostbyname(name);
+ 	if (he == NULL)
+@@ -1459,6 +1480,12 @@ void nsysnetExport_getaddrinfo(PPCInterpreter_t* hCPU)
+ 	cemuLog_log(LogType::Socket, "getaddrinfo(\"{}\",0x{:08x},0x{:08x},0x{:08x})", nodeName, hCPU->gpr[4], hCPU->gpr[5], hCPU->gpr[6]);
+ 	
+ 	sint32 r = 0;
++	// patch 0168: the With Friends probe: no name is looked up (not found: the code Cemu gives a host not found)
++	if (Smash4Probe::FriendsProbeDeny("nsysnet getaddrinfo", nodeName ? nodeName : ""))
++	{
++		osLib_returnFromFunction(hCPU, WU_SO_ECONNRESET);
++		return;
++	}
+ 
+ 	// todo1: This is really slow. Make it asynchronous
+ 	// todo2: Should this set the socket last error code? 
+@@ -1847,6 +1874,13 @@ void nsysnetExport_sendto(PPCInterpreter_t* hCPU)
+ 		return;
+ 	}
+ 
++	// patch 0168: the With Friends probe: nothing leaves the PC (the datagram dropped as on a lossy link, the call told it went)
++	if (Smash4Probe::FriendsProbeDeny("nsysnet sendto", fmt::format("{} bytes to port {}", len, toAddr ? _swapEndianU16(*(uint16*)toAddr->sa_data) : 0)))
++	{
++		_setSockError(WU_SO_SUCCESS);
++		osLib_returnFromFunction(hCPU, len);
++		return;
++	}
+ 	int hostFlags = 0;
+ 	bool requestIsNonBlocking = (flags&WU_MSG_DONTWAIT) != 0;
+ 	flags &= ~WU_MSG_DONTWAIT;
+@@ -1921,6 +1955,13 @@ void nsysnetExport_sendto_multi(PPCInterpreter_t* hCPU)
+ 		return;
+ 	}
+ 
++	// patch 0168: the With Friends probe: nothing leaves the PC
++	if (Smash4Probe::FriendsProbeDeny("nsysnet sendto_multi", fmt::format("{} bytes to {} destinations", dataLen, destinationCount)))
++	{
++		_setSockError(0);
++		osLib_returnFromFunction(hCPU, dataLen);
++		return;
++	}
+ 	for (uint32 i = 0; i < destinationCount; i++)
+ 	{
+ 		sockaddr destinationHost;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index e7ca818..25c001a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -18134,7 +18134,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0167";
++	static std::string s_netHelloPatches = "0101-0168";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -24768,6 +24768,7 @@ namespace Smash4Probe
+ 	// a game session 6); 0127's game sessions: CEMU_SMASH4_NET_PORT (7000 host, 7001 join), _PEER (ip[:port]; 127.0.0.1 and the other's
+ 	// default), _DELAY (0 - 8, 2), _SIM (latency_ms,jitter_ms,loss_percent), _PACE (on), _LOCAL_PAD (auto, none, vpad0, kpad0 - kpad6),
+ 	// _WAIT (the barrier, seconds, 600), _RECORD (the recording's file, smash4_net_replay.bin; off), _REPLAY (replay: the recording)
++	static bool RbFpTakesOver(const char* netMode);   // 0168 (below)
+ 	static void RbNetReadSettings()
+ 	{
+ 		s_netCfg = Smash4Net::Config();
+@@ -24779,6 +24780,8 @@ namespace Smash4Probe
+ 		s_rmRoleOpen = false;
+ 		s_rmCancelTo = RB_RM_CANCEL_MENU;
+ 		const char* m = Setting("CEMU_SMASH4_NET");
++		if (RbFpTakesOver(m))
++			return;                                   // 0168: the With Friends probe: no netplay
+ 		if (!m || !*m || IEq(m, "0") || IEq(m, "off"))
+ 			return;
+ 		uint32 v;
+@@ -27142,6 +27145,807 @@ namespace Smash4Probe
+ 			"menu (0x0218BA8C)", std::size(s_rmWords), s_rmBackOk ? " the same" : ": " + bad);
+ 	}
+ 
++	// ---- 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE=1 / 2; docs/with-friends-piggyback.md 8 and 10) ----
++	// A probe only (nothing is made to work): how far the game's own Online -> With Friends screens get in an offline Cemu, for the choice
++	// between the game's real With Friends screens over our link and our own room on the Online select. Netplay isn't started (a
++	// CEMU_SMASH4_NET is said and ignored), so 0157 / 0164's Online redirect isn't placed: the main menu's Online press is the game's own (the
++	// key 9: the root's state 0x2A, WifiViewTopScene) and the probe takes its site (0x0218ABDC) to log the press. Read in both exes (cross_f
++	// v288, be400445: the same words; tools/rollback/check_gameplay_sites.py's 0168 sites), logged as "[fp] 0168 +<s>: ...":
++	//  - the scene requests every sequence makes: 0x033B9F18 (a push) and 0x033BA034 (a change), r3 the sequence, r4 a request whose name
++	//    is at +8 (0x033FD92C copies it there, 63 characters at most): what the game shows, screen by screen
++	//  - the lib::net tasks (InetStart, Login, Logout, TaskMatching, Referee, Search, TerminateStart, Update, TaskCleanup, DataStore, the
++	//    game's Task* ones): each is stepped by 0x033A8E9C (its +0x64: 1 start, 2 update, then 4 success / 5 error / 3), which calls its
++	//    vtable's (+0x70) start (+0x14, at 0x033A8F08) and update (+0x1C, at 0x033A8F40; the result 1 / 2 / 3 read at 0x033A8F44); its
++	//    name is the string at +4 (the base ctor 0x033A8A80's stw r30, 4(r31)), its error info +0x44 - +0x57 (copied by the update before
++	//    it returns 2). Hooked: before the start (0x033A8EFC), before the update (0x033A8F30), the three results (0x033A8F4C / 0x033A8F60 /
++	//    0x033A8F74). The Login task's own state (+0x78, its update 0x033AA6F8's jump table 0x033AA748, 10 states) and type (+0x7C) are
++	//    read before each of its updates; NetSystem ([0x104292EC], 0x0338D0F0) +0x108 is NEX's login state (6 logged in, 0x033AA8EC)
++	//  - the request APIs (lib::net, 0x0338B8B4 - 0x0338C8E8, each starting "stwu r1"): which one, from where (the three matching requests
++	//    0x0338C044 / 0x0338C270 / 0x0338C61C: Create Room / Join, section 9's question 1)
++	//  - the popup manager's show 0x02A5E100 (r4 the popup, r5 - r7 its arguments)
++	//  - the net sequences' phase (0x021795DC, the dispatch MeleeFriendSequenceScene and three other net sequences share; the phase +0x8C
++	//    read at 0x02179644, the sequence's two scene names at +0xB4 / +0xB8: WifiViewFriendListScene / CharacterSelectFriendScene for With
++	//    Friends)
++	//  - NETROOM ([0x102F711C], 0x137D0 bytes; the online byte +0x137B3, 0x029EDF64), its station table (+0x48, the local station +0x49),
++	//    the record block R = +0x2E00 (four station records R + 4 + i * 0x3A18: +4 the state, 2 present; +0x138 the ready mask; the slot
++	//    maps R + 0xE867 / R + 0xE86B; R + 0xED14) and the lib::net session object ([0x104292F0], 0x0338D0FC; +0 its state, 1 in session):
++	//    scanned at each event (and each second in a net sequence), a line when anything changed (each record's hash: which one was touched)
++	//  - Cemu's side (PPCInterpreter_hleTraceSet): every nn_act / nn_fp / nn_ac / nsysnet / nlibcurl call the game makes, with its result
++	//    (the error code nn_act's GetErrorCode / nn_fp's ResultToErrorCode give, decoded as the game shows it, e.g. 102-1021)
++	//  - MenuButtonSequenceScene's init (0x02189EEC): back at the main menu: where the run got to and where it stopped, on screen and in
++	//    smash4_friends_probe.txt
++	// Level 1 changes nothing of the game's but the watchdog: a task still running after CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT seconds (45)
++	// ends with result 2 (its update not run), so the game takes its own error path (its popup, then back) instead of waiting. Level 2 adds
++	// the login trick T1 (section 4.1: 0x033AA7E0 "beq 0x033AA97C" -> "b": a Login request succeeds as soon as nn_ac is connected, nn_fp's
++	// and NEX's logins skipped) and, so that no NEX / Pia object that was never made is used, every other task started while NEX isn't
++	// logged in doesn't run: the teardown ones (Logout, TaskCleanup, TerminateStart) end with 1 (nothing to tear down), the others with 2
++	// (the game's error path; logged and shown: "stopped at TaskMatching"). CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run lets them run (the
++	// watchdog only: a riskier second pass). The offline guard (Cemu's side, from Cemu's start: the level is read from the environment only)
++	// keeps every request away from any server: ActiveSettings::IsOnlineEnabled false, and nsysnet's connect / send / sendto / sendto_multi /
++	// getaddrinfo / gethostbyname and nlibcurl's curl_easy_perform refused (FriendsProbeDeny)
++	static int s_fpLevel = 0;                         // CEMU_SMASH4_NET_FRIENDS_PROBE: 0 off, 1 logging, 2 logging + T1
++	static std::atomic<int> s_fpEnvLevel{ -1 };      // FriendsProbeLevel's (from the environment on its first call; RbFpReadSettings sets it)
++	static bool s_fpTasksRun = false;                 // CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run
++	static uint32 s_fpTimeoutMs = 45000;              // CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT (s)
++	static std::string s_fpNetIgnored;                // the CEMU_SMASH4_NET the probe turned off
++	static std::string s_fpValue;                     // the setting's value as given
++	static bool s_fpIniOnly = false;                  // set in the settings file only (not taken: the environment only)
++	static bool s_fpOn = false;                       // the hooks placed
++	static bool s_fpT1 = false;                       // T1 written
++	static uint32 s_fpHooked = 0;                     // hooks placed
++	static sint64 s_fpT0 = 0;
++	static std::recursive_mutex s_fpMutex;            // the probe's state (the game's threads, Cemu's network calls)
++	static bool s_fpPressed = false;                  // since the Online press, until the main menu again
++	static uint32 s_fpPresses = 0, s_fpMenus = 0, s_fpScenes = 0, s_fpPopups = 0, s_fpTaskStarts = 0, s_fpTaskEnds = 0, s_fpStops = 0;
++	static uint32 s_fpRequests = 0, s_fpPhaseTicks = 0, s_fpRoomLines = 0, s_fpTraceLines = 0, s_fpDenied = 0;
++	static int s_fpFurthest = 0;                      // the ladder (RbFpReach)
++	static std::string s_fpFurthestText, s_fpLastStop, s_fpLastEvent, s_fpLastError;
++	static std::vector<std::string> s_fpSceneTrail;   // the scenes requested since the press (the first 40)
++	struct RbFpTask
++	{
++		std::string name;
++		sint64 t0 = 0;
++		uint32 updates = 0;
++		int forced = 0;                               // 1 / 2: the probe's result (its start and updates not run)
++		uint32 loginState = 0xFFFFFFFF;
++		bool forcedLogged = false;
++	};
++	static std::map<uint32, RbFpTask> s_fpTasks;     // by the task's address
++	static std::map<uint32, uint32> s_fpPhases;       // a net sequence -> its phase last seen
++	struct RbFpCall { std::string fn; uint32 calls = 0, lines = 0, lastResult = 0; std::set<uint64> seen; };
++	static std::map<sint32, RbFpCall> s_fpCalls;      // the traced HLE calls by index
++	static std::map<std::string, uint32> s_fpDenyCounts;
++	struct RbFpRoom
++	{
++		bool valid = false;
++		uint32 netroom = 0, session = 0, sessionState = 0, netsys = 0, nexState = 0;
++		uint8 online = 0, ed14 = 0;
++		uint8 stations[8] = {};
++		uint8 slots[8] = {};
++		uint32 recState[4] = {};
++		uint16 ready[4] = {};
++		uint64 recHash[4] = {};
++		uint64 restHash = 0;
++	};
++	static RbFpRoom s_fpRoom;
++	constexpr uint32 RB_FP_PRESS = 0x0218ABDC;        // "li r4, 9": the main menu's Online case (0157's site)
++	constexpr uint32 RB_FP_MENU = 0x02189EEC;         // "mflr r0": MenuButtonSequenceScene's init (0157's site)
++	constexpr uint32 RB_FP_PUSH = 0x033B9F18;         // "mflr r0": a sequence's scene push request
++	constexpr uint32 RB_FP_CHANGE = 0x033BA034;       // "mflr r0": a sequence's scene change request
++	constexpr uint32 RB_FP_TSTART = 0x033A8EFC;       // "lwz r12, 0x70(r29)": the task step, before the start's call
++	constexpr uint32 RB_FP_TSTARTED = 0x033A8F0C;     // "li r0, 2": after it
++	constexpr uint32 RB_FP_TUPDATE = 0x033A8F30;      // "lwz r12, 0x70(r29)": before the update's call
++	constexpr uint32 RB_FP_TRESULT = 0x033A8F44;      // "cmpwi r3, 1": the update's result read
++	constexpr uint32 RB_FP_TOK = 0x033A8F4C, RB_FP_TERR = 0x033A8F60, RB_FP_TTHREE = 0x033A8F74;   // "li r10, 4 / 5 / 3"
++	constexpr uint32 RB_FP_POPUP = 0x02A5E100;        // "mflr r0": the popup manager's show
++	constexpr uint32 RB_FP_PHASE = 0x02179644;        // "lwz r11, 0x8c(r31)": the net sequences' phase dispatch
++	constexpr uint32 RB_FP_T1 = 0x033AA7E0, RB_FP_T1_WORD = 0x4182019C, RB_FP_T1_NEW = 0x4800019C;
++	constexpr uint32 RB_FP_NETROOM_PTR = 0x102F711C, RB_FP_NETSYS_PTR = 0x104292EC, RB_FP_SESSION_PTR = 0x104292F0;
++	constexpr uint32 RB_FP_NETROOM_SIZE = 0x137D0, RB_FP_REC = 0x2E00, RB_FP_REC_SIZE = 0x3A18;
++	static const RbF2Word s_fpWords[] = {
++		{ 0x0218ABDC, 0x38800009, "li r4, 9: the main menu's Online case, the key 9 (HOOK, logs; the key stays 9)" },
++		{ 0x0218ABE4, 0x488223DD, "bl 0x29acfc0: the key posted" },
++		{ 0x02C8752C, 0x39000009, "li r8, 9: the root's map, key 9" },
++		{ 0x02C87534, 0x3940002A, "li r10, 0x2a: -> the state 0x2a (WifiViewTopScene)" },
++		{ 0x02189EEC, 0x7C0802A6, "mflr r0: MenuButtonSequenceScene's init (HOOK)" },
++		{ 0x033B9F18, 0x7C0802A6, "mflr r0: the scene push request (HOOK)" },
++		{ 0x033B9F28, 0x7C9E2378, "mr r30, r4: the request" },
++		{ 0x033B9F4C, 0x38A00006, "li r5, 6: its 0x48 bytes copied" },
++		{ 0x033BA034, 0x7C0802A6, "mflr r0: the scene change request (HOOK)" },
++		{ 0x033BA044, 0x7C9E2378, "mr r30, r4: the request" },
++		{ 0x033BA0A4, 0x38000002, "li r0, 2: the change's kind" },
++		{ 0x033FD944, 0x387F0008, "addi r3, r31, 8: a request's name at +8" },
++		{ 0x033FD968, 0x3980003F, "li r12, 0x3f: 63 characters at most" },
++		{ 0x033A8AC8, 0x387F0018, "addi r3, r31, 0x18: the task base ctor" },
++		{ 0x033A8ACC, 0x919F0070, "stw r12, 0x70(r31): the task's vtable" },
++		{ 0x033A8B48, 0x93DF0004, "stw r30, 4(r31): the task's name" },
++		{ 0x033A8EC8, 0x801D0064, "lwz r0, 0x64(r29): the task step's state" },
++		{ 0x033A8EFC, 0x819D0070, "lwz r12, 0x70(r29): before the start (HOOK)" },
++		{ 0x033A8F00, 0x800C0014, "lwz r0, 0x14(r12): the start" },
++		{ 0x033A8F08, 0x4E800421, "bctrl: called" },
++		{ 0x033A8F0C, 0x38000002, "li r0, 2: the state 2 (after the start)" },
++		{ 0x033A8F30, 0x819D0070, "lwz r12, 0x70(r29): before the update (HOOK)" },
++		{ 0x033A8F34, 0x814C001C, "lwz r10, 0x1c(r12): the update" },
++		{ 0x033A8F3C, 0x7FA3EB78, "mr r3, r29" },
++		{ 0x033A8F40, 0x4E800421, "bctrl: called" },
++		{ 0x033A8F44, 0x2C030001, "cmpwi r3, 1: its result" },
++		{ 0x033A8F4C, 0x39400004, "li r10, 4: result 1, success (HOOK)" },
++		{ 0x033A8F50, 0x915D0064, "stw r10, 0x64(r29)" },
++		{ 0x033A8F60, 0x39400005, "li r10, 5: result 2, error (HOOK)" },
++		{ 0x033A8F74, 0x39400003, "li r10, 3: result 3 (HOOK)" },
++		{ 0x033AA418, 0x917F0078, "stw r11, 0x78(r31): the Login task's state" },
++		{ 0x033AA420, 0x917F0074, "stw r11, 0x74(r31): its result" },
++		{ 0x033AA720, 0x819F0078, "lwz r12, 0x78(r31): its update's state" },
++		{ 0x033AA7D8, 0x817F007C, "lwz r11, 0x7c(r31): its login type" },
++		{ 0x033AA8E8, 0x807F0000, "lwz r3, 0(r31): NetSystem (state 4)" },
++		{ 0x033AA8EC, 0x81830108, "lwz r12, 0x108(r3): NEX's login state" },
++		{ 0x033AA7E0, 0x4182019C, "beq 0x33aa97c: its state 0 (nn_ac connected): the type 0 -> success, else nn_fp's login (T1's site, level 2: b)" },
++		{ 0x033AA97C, 0x38600001, "li r3, 1: the Login task's success" },
++		{ 0x02A5E100, 0x7C0802A6, "mflr r0: the popup manager's show (HOOK)" },
++		{ 0x02A5E11C, 0x818C0044, "lwz r12, 0x44(r12): the popup's show" },
++		{ 0x021795DC, 0x9421FF40, "stwu r1, -0xc0(r1): the net sequences' phase dispatch" },
++		{ 0x02179614, 0x871D711C, "lwzu r24, 0x711c(r29): NETROOM [0x102F711C]" },
++		{ 0x02179644, 0x817F008C, "lwz r11, 0x8c(r31): the phase (HOOK)" },
++		{ 0x02179650, 0x280B000E, "cmplwi r11, 0xe: 15 phases" },
++		{ 0x021761D8, 0x919F0054, "stw r12, 0x54(r31): MeleeFriendSequenceScene's vtable" },
++		{ 0x021761E4, 0x919F00B4, "stw r12, 0xb4(r31): its first scene (WifiViewFriendListScene)" },
++		{ 0x029EDF68, 0x886C37B3, "lbz r3, 0x37b3(r12): NETROOM's online byte" },
++		{ 0x0338D0F4, 0x806392EC, "lwz r3, -0x6d14(r3): NetSystem [0x104292EC]" },
++		{ 0x0338D100, 0x806392F0, "lwz r3, -0x6d10(r3): the session object [0x104292F0]" },
++	};
++	// the lib::net request APIs (each starts "stwu r1, -N(r1)"; hooked, logged with the caller)
++	static const RbF2Word s_fpReqs[] = {
++		{ 0x0338B8B4, 0x9421FFD0, "Login (the request 0x02A0D33C makes)" },
++		{ 0x0338B9C0, 0x9421FFD0, "Login (NETROOM's, 0x029ED518)" },
++		{ 0x0338BAD0, 0x9421FFE0, "Logout" },
++		{ 0x0338BBDC, 0x9421FFD8, "InetStart" },
++		{ 0x0338BCF8, 0x9421FFE0, "TerminateStart" },
++		{ 0x0338BDFC, 0x9421FFD8, "Search" },
++		{ 0x0338BF18, 0x9421FFD0, "Referee" },
++		{ 0x0338C044, 0x9421FDC8, "Matching A (the controller's 0x029D9D50 / 0x029D9E78)" },
++		{ 0x0338C270, 0x9421FDD0, "Matching B (the controller's 0x029D9454 / 0x029D95EC)" },
++		{ 0x0338C61C, 0x9421FDD0, "Matching C (the controller's 0x029D994C)" },
++		{ 0x0338C7E4, 0x9421FFE0, "Cleanup" },
++		{ 0x0338C8E8, 0x9421FFD8, "Update" },
++	};
++
++	static int RbFpParse(const char* v)
++	{
++		if (!v || !*v || strcmp(v, "0") == 0 || IEq(v, "off") || IEq(v, "no") || IEq(v, "false"))
++			return 0;
++		if (strcmp(v, "2") == 0 || IEq(v, "login"))
++			return 2;
++		return 1;                                     // 1, on, log, anything else: at least the logging (and Cemu offline)
++	}
++
++	int FriendsProbeLevel()
++	{
++		int v = s_fpEnvLevel.load(std::memory_order_relaxed);
++		if (v < 0)
++		{
++			v = RbFpParse(std::getenv("CEMU_SMASH4_NET_FRIENDS_PROBE"));
++			s_fpEnvLevel.store(v, std::memory_order_relaxed);
++		}
++		return v;
++	}
++
++	static double RbFpSecs() { return s_fpT0 ? (NowNs() - s_fpT0) / 1e9 : 0.0; }
++
++	static void RbFpNotify(const std::string& text, uint32 ms = 8000)
++	{
++		LatteOverlay_pushNotification("Friends probe: " + text, ms);
++	}
++
++	bool FriendsProbeDeny(const char* what, const std::string& detail)
++	{
++		if (FriendsProbeLevel() <= 0)
++			return false;
++		std::unique_lock _l(s_fpMutex);
++		s_fpDenied++;
++		const uint32 n = ++s_fpDenyCounts[what];
++		if (n <= 8 || (n & (n - 1)) == 0)
++			Log("[fp] 0168 +{:.1f}: {}{}{} refused (the probe's offline guard: nothing leaves this PC; the {} time)", RbFpSecs(), what,
++				detail.empty() ? "" : ": ", detail, n);
++		if (s_fpDenied == 1)
++			RbFpNotify(fmt::format("the game tried the network ({}): refused, nothing left this PC", what), 6000);
++		return true;
++	}
++
++	// the probe's summary file (smash4_friends_probe.txt next to the logs: F5_probe.bat shows it and zips it)
++	static void RbFpWriteSummary(const char* why)
++	{
++		std::ofstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"), std::ios::out | std::ios::trunc);
++		if (!f)
++			return;
++		f << fmt::format("Smash 4 With Friends probe (0168), level {} ({}){}\n", s_fpLevel, s_fpLevel >= 2 ? "the login trick T1" : "logging only",
++			s_fpTasksRun ? ", tasks run" : "");
++		f << fmt::format("written: {} at {:.1f} s\n", why, RbFpSecs());
++		f << fmt::format("Online presses: {}, back at the main menu: {}\n", s_fpPresses, s_fpMenus);
++		f << fmt::format("got as far as: {}\n", s_fpFurthestText.empty() ? std::string("nothing (Online not pressed)") : s_fpFurthestText);
++		f << fmt::format("stopped at: {}\n", s_fpLastStop.empty() ? std::string("(no stop seen)") : s_fpLastStop);
++		f << fmt::format("last error code: {}\n", s_fpLastError.empty() ? std::string("(none)") : s_fpLastError);
++		std::string trail;
++		for (const std::string& sc : s_fpSceneTrail)
++			trail += (trail.empty() ? "" : " > ") + sc;
++		f << fmt::format("scenes since the press: {}\n", trail.empty() ? std::string("(none)") : trail);
++		f << fmt::format("tasks started {}, ended {}, stopped or ended by the probe {}; popups {}; network calls refused {}\n", s_fpTaskStarts,
++			s_fpTaskEnds, s_fpStops, s_fpPopups, s_fpDenied);
++	}
++
++	// the ladder of how far the run got (the summary's "got as far as")
++	static void RbFpReach(int step, const std::string& what)
++	{
++		if (step <= s_fpFurthest)
++			return;
++		s_fpFurthest = step;
++		s_fpFurthestText = what;
++		Log("[fp] 0168 +{:.1f}: got as far as: {} (step {})", RbFpSecs(), what, step);
++		RbFpWriteSummary("a new step");
++	}
++
++	static void RbFpStop(const std::string& where, uint32 ms = 10000)
++	{
++		s_fpLastStop = where;
++		s_fpStops++;
++		Log("[fp] 0168 +{:.1f}: STOPPED at {}", RbFpSecs(), where);
++		RbFpNotify("stopped at " + where, ms);
++		RbFpWriteSummary("a stop");
++	}
++
++	static uint64 RbFpHash(uint32 a, uint32 n)
++	{
++		uint64 h = 0xcbf29ce484222325ull;
++		const uint8* p = memory_base + a;
++		for (uint32 i = 0; i < n; i++)
++			h = (h ^ p[i]) * 0x100000001b3ull;
++		return h;
++	}
++
++	static std::string RbFpBytes(const uint8* b, size_t n)
++	{
++		std::string s;
++		for (size_t i = 0; i < n; i++)
++			s += fmt::format("{}{:02x}", i ? " " : "", b[i]);
++		return s;
++	}
++
++	static uint32 RbFpRead32(uint32 a) { return InMem2(a, 4) && memory_isAddressRangeAccessible(a, 4) ? memory_readU32(a) : 0; }
++
++	// NETROOM, its station records and the session object: a line when anything changed since the last scan
++	static void RbFpRoomScan(const std::string& at)
++	{
++		RbFpRoom r;
++		r.netroom = RbFpRead32(RB_FP_NETROOM_PTR);
++		r.session = RbFpRead32(RB_FP_SESSION_PTR);
++		r.sessionState = r.session ? RbFpRead32(r.session) : 0;
++		r.netsys = RbFpRead32(RB_FP_NETSYS_PTR);
++		r.nexState = r.netsys ? RbFpRead32(r.netsys + 0x108) : 0;
++		const uint32 nr = r.netroom;
++		if (nr && InMem2(nr, RB_FP_NETROOM_SIZE) && memory_isAddressRangeAccessible(nr, RB_FP_NETROOM_SIZE))
++		{
++			r.valid = true;
++			const uint32 R = nr + RB_FP_REC;
++			r.online = memory_readU8(nr + 0x137B3);
++			for (uint32 i = 0; i < 8; i++)
++				r.stations[i] = memory_readU8(nr + 0x48 + i);
++			for (uint32 i = 0; i < 4; i++)
++			{
++				const uint32 rec = R + 4 + i * RB_FP_REC_SIZE;
++				r.recState[i] = memory_readU32(rec + 4);
++				r.ready[i] = memory_readU16(rec + 0x138);
++				r.recHash[i] = RbFpHash(rec, RB_FP_REC_SIZE);
++				r.slots[i] = memory_readU8(R + 0xE867 + i);
++				r.slots[4 + i] = memory_readU8(R + 0xE86B + i);
++			}
++			r.ed14 = memory_readU8(R + 0xED14);
++			r.restHash = RbFpHash(nr, RB_FP_REC + 4) ^ RbFpHash(R + 4 + 4 * RB_FP_REC_SIZE, RB_FP_NETROOM_SIZE - (RB_FP_REC + 4 + 4 * RB_FP_REC_SIZE));
++		}
++		const RbFpRoom& o = s_fpRoom;
++		std::string d;
++		auto add = [&](const std::string& s) { d += (d.empty() ? "" : "; ") + s; };
++		if (r.netroom != o.netroom)
++			add(fmt::format("NETROOM 0x{:08x} -> 0x{:08x}", o.netroom, r.netroom));
++		if (r.session != o.session || r.sessionState != o.sessionState)
++			add(fmt::format("the session object 0x{:08x} (+0 {}) -> 0x{:08x} (+0 {}{})", o.session, o.sessionState, r.session, r.sessionState,
++				r.sessionState == 1 ? ": in session" : ""));
++		if (r.netsys != o.netsys || r.nexState != o.nexState)
++			add(fmt::format("NetSystem 0x{:08x} +0x108 (NEX's login) {} -> {}{}", r.netsys, o.nexState, r.nexState, r.nexState == 6 ? ": logged in" : ""));
++		if (r.valid)
++		{
++			if (!o.valid || r.online != o.online)
++				add(fmt::format("the online byte {}", r.online));
++			if (!o.valid || memcmp(r.stations, o.stations, 8) != 0)
++				add(fmt::format("the station table +0x48 {} (the local station {})", RbFpBytes(r.stations, 8), r.stations[1]));
++			for (uint32 i = 0; i < 4; i++)
++				if (!o.valid || r.recHash[i] != o.recHash[i] || r.recState[i] != o.recState[i] || r.ready[i] != o.ready[i])
++					add(fmt::format("station record {}{}: state {}{}, ready 0x{:x}", i, o.valid ? " touched" : "", r.recState[i],
++						r.recState[i] == 2 ? " (present)" : "", r.ready[i]));
++			if (!o.valid || memcmp(r.slots, o.slots, 8) != 0)
++				add(fmt::format("the slot -> station maps {} / {}", RbFpBytes(r.slots, 4), RbFpBytes(r.slots + 4, 4)));
++			if (!o.valid || r.ed14 != o.ed14)
++				add(fmt::format("R +0xED14 {}", r.ed14));
++			if (o.valid && r.restHash != o.restHash)
++				add("NETROOM's other bytes touched");
++		}
++		s_fpRoom = r;
++		if (d.empty())
++			return;
++		if (++s_fpRoomLines <= 400)
++			Log("[fp] 0168 +{:.1f}: the room state at {}: {}", RbFpSecs(), at, d);
++	}
++
++	static std::string RbFpGuestString(uint32 a, uint32 max = 64)
++	{
++		std::string s;
++		if (!a || !memory_isAddressRangeAccessible(a, 1))
++			return s;
++		for (uint32 i = 0; i < max && memory_isAddressRangeAccessible(a + i, 1); i++)
++		{
++			const char c = (char)memory_readU8(a + i);
++			if (!c)
++				break;
++			s += c >= 0x20 && c < 0x7F ? c : '?';
++		}
++		return s;
++	}
++
++	static std::string RbFpTaskName(uint32 task) { return RbFpGuestString(RbFpRead32(task + 4), 32); }
++
++	static const char* RbFpLoginStateText(uint32 s)
++	{
++		static const char* t[10] = { "0: is nn_ac connected (0x03384C90)? the type (+0x7C) decides", "1: nn_ac connecting (0x033AA454)",
++			"2: nn_fp's login asked (0x03385BDC)", "3: nn_fp's login waited for (0x033AA54C)", "4: NEX logged in (NetSystem +0x108 == 6)? else NEX's login started (0x0339713C)",
++			"5: NEX's login waited for (0x033AA604)", "6: logged in: 0x0338D148, 0x03381930, then success", "7: (0x033AA6AC)", "8: the type-1 path's error (0x033AA988)",
++			"9: (0x033AA6B8)" };
++		return s < 10 ? t[s] : "?";
++	}
++
++	static const char* RbFpPhaseText(uint32 p)
++	{
++		static const char* t[15] = { "0: the start (popups, NETROOM 0x029ECCE0)", "1: the friend list pushed, the select preloaded", "2: (0x021788C8)",
++			"3: the room's checks (0x029EB78C, 0x029EEEF4)", "4: the character select, the rules", "5: the stage select", "6: RuleSequenceScene",
++			"7: the waiting stage (PracticeScene)", "8: the all-ready gate (0x029EF2A8)", "9: the battle (MeleeScene)", "0xA: after the battle",
++			"0xB: after the battle", "0xC: back to the room (0x029EE23C / 0x029EE270)", "0xD: an exit path", "0xE: an exit path" };
++		return p < 15 ? t[p] : "?";
++	}
++
++	// what a scene's name tells of the run (the ladder)
++	static void RbFpSceneReach(const std::string& name)
++	{
++		if (name == "WifiViewTopScene")
++			RbFpReach(2, "the game's Online menu (WifiViewTopScene)");
++		else if (name == "WifiViewFriendListScene")
++			RbFpReach(6, "the friend list (WifiViewFriendListScene)");
++		else if (name == "CharacterSelectFriendScene")
++			RbFpReach(8, "the friend character select (CharacterSelectFriendScene)");
++		else if ((name == "StageSelectScene" || name == "StageSelectCommunityScene") && s_fpFurthest >= 5)
++			RbFpReach(9, "the stage select in a net sequence (" + name + ")");
++		else if (name == "PracticeScene" && s_fpFurthest >= 5)
++			RbFpReach(10, "the waiting stage (PracticeScene)");
++		else if (name == "MeleeScene" && s_fpFurthest >= 5)
++			RbFpReach(11, "a battle from the net sequence (MeleeScene)");
++		else if (name.rfind("Wifi", 0) == 0 || name.find("Friend") != std::string::npos || name.find("Internet") != std::string::npos ||
++			name.find("Anyone") != std::string::npos)
++			RbFpReach(s_fpFurthest >= 3 ? s_fpFurthest : 3, "the Online menus (" + name + ")");
++	}
++
++	// 0x0218ABDC "li r4, 9": the main menu's Online press, the game's own (the key 9)
++	static void HLE_FpPress(PPCInterpreter_t* hCPU)
++	{
++		hCPU->instructionPointer = RB_FP_PRESS + 4;
++		hCPU->gpr[4] = 9;                             // the displaced li r4, 9: the game's own Online menu
++		std::unique_lock _l(s_fpMutex);
++		s_fpPresses++;
++		s_fpPressed = true;
++		s_fpFurthest = 0;
++		s_fpFurthestText.clear();
++		s_fpLastStop.clear();
++		s_fpLastError.clear();
++		s_fpSceneTrail.clear();
++		Log("[fp] 0168 +{:.1f}: the main menu's Online press {} (0x0218ABDC): the key 9, the game's own Online menu (WifiViewTopScene; no "
++			"netplay, Cemu offline); level {}", RbFpSecs(), s_fpPresses, s_fpLevel);
++		RbFpReach(1, "the Online press");
++		RbFpRoomScan("the Online press");
++		RbFpNotify(fmt::format("the game's own Online menu (level {}): every screen, task and call is logged", s_fpLevel), 8000);
++	}
++
++	// 0x02189EEC "mflr r0": MenuButtonSequenceScene's init: the main menu (again)
++	static void HLE_FpMenu(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_FP_MENU + 4;
++		std::unique_lock _l(s_fpMutex);
++		if (!s_fpPressed)
++			return;
++		s_fpPressed = false;
++		s_fpMenus++;
++		Log("[fp] 0168 +{:.1f}: back at the main menu (0x02189EEC) after the Online press: got as far as: {}; stopped at: {}; the last error "
++			"code: {}", RbFpSecs(), s_fpFurthestText, s_fpLastStop.empty() ? std::string("(no stop seen)") : s_fpLastStop,
++			s_fpLastError.empty() ? std::string("(none)") : s_fpLastError);
++		std::string calls;
++		for (const auto& [idx, c] : s_fpCalls)
++			calls += fmt::format("{}{} x{} (last 0x{:x})", calls.empty() ? "" : ", ", c.fn, c.calls, c.lastResult);
++		Log("[fp] 0168: the traced calls so far: {}", calls.empty() ? std::string("none") : calls);
++		RbFpRoomScan("the main menu");
++		RbFpWriteSummary("back at the main menu");
++		RbFpNotify(fmt::format("back at the main menu: got as far as {}; {}", s_fpFurthestText, s_fpLastStop.empty() ? std::string("no stop seen") :
++			"stopped at " + s_fpLastStop), 15000);
++	}
++
++	// 0x033B9F18 / 0x033BA034 "mflr r0": a sequence's scene push / change request (r3 the sequence, r4 the request: its name at +8)
++	static void HLE_FpScene(PPCInterpreter_t* hCPU)
++	{
++		const uint32 site = hCPU->instructionPointer;
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = site + 4;
++		const std::string name = RbFpGuestString(hCPU->gpr[4] + 8, 64);
++		std::unique_lock _l(s_fpMutex);
++		s_fpScenes++;
++		s_fpLastEvent = "the scene " + name;
++		if (s_fpPressed && s_fpSceneTrail.size() < 40)
++			s_fpSceneTrail.push_back(name);
++		if (s_fpScenes <= 600)
++			Log("[fp] 0168 +{:.1f}: scene {} {} (sequence 0x{:08x}, from 0x{:08x})", RbFpSecs(), site == RB_FP_PUSH ? "push" : "change", name,
++				hCPU->gpr[3], hCPU->spr.LR - 4);
++		if (!s_fpPressed)
++			return;
++		RbFpSceneReach(name);
++		RbFpRoomScan("the scene " + name);
++		RbFpNotify(name, 4000);
++	}
++
++	// the lib::net request APIs (each "stwu r1, -N(r1)"): which request, from where
++	static void HLE_FpRequest(PPCInterpreter_t* hCPU)
++	{
++		const uint32 site = hCPU->instructionPointer;
++		const RbF2Word* q = nullptr;
++		for (const RbF2Word& r : s_fpReqs)
++			if (r.a == site)
++				q = &r;
++		const uint32 word = q ? q->w : 0x9421FFD0;
++		const uint32 ea = hCPU->gpr[1] + (uint32)(sint32)(sint16)(word & 0xFFFF);
++		memory_writeU32(ea, hCPU->gpr[1]);            // the displaced stwu r1, -N(r1)
++		hCPU->gpr[1] = ea;
++		hCPU->instructionPointer = site + 4;
++		std::unique_lock _l(s_fpMutex);
++		s_fpRequests++;
++		const char* what = q ? q->what : "?";
++		s_fpLastEvent = std::string("the request ") + what;
++		Log("[fp] 0168 +{:.1f}: lib::net request {} (0x{:08x}, from 0x{:08x}; r3 0x{:08x} r4 0x{:08x} r5 0x{:08x} r6 0x{:08x})", RbFpSecs(), what,
++			site, hCPU->spr.LR - 4, hCPU->gpr[3], hCPU->gpr[4], hCPU->gpr[5], hCPU->gpr[6]);
++		if (site == 0x0338C044 || site == 0x0338C270 || site == 0x0338C61C)
++			RbFpReach(7, std::string("a matching request: ") + what);
++	}
++
++	// level 2's rule for a task at its start: 0 run, 1 skip with success (teardown), 2 stop with an error
++	static int RbFpPolicy(const std::string& name, uint32 nexState, std::string& why)
++	{
++		if (s_fpLevel < 2 || s_fpTasksRun || name == "Login" || nexState == 6)
++			return 0;
++		if (name == "Logout" || name == "TaskCleanup" || name == "TerminateStart")
++		{
++			why = "a teardown while NEX isn't logged in (T1): ended with success, not run (nothing was set up)";
++			return 1;
++		}
++		why = "NEX isn't logged in (T1): not run, so no NEX / Pia object that was never made is used; ended with an error (the game's error "
++			"path; CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run lets it run)";
++		return 2;
++	}
++
++	// 0x033A8EFC "lwz r12, 0x70(r29)": the task step's state 1, before the task's start (r29 the task)
++	static void HLE_FpTaskStart(PPCInterpreter_t* hCPU)
++	{
++		const uint32 task = hCPU->gpr[29];
++		hCPU->gpr[12] = memory_readU32(task + 0x70);  // the displaced lwz r12, 0x70(r29)
++		hCPU->instructionPointer = RB_FP_TSTART + 4;
++		std::unique_lock _l(s_fpMutex);
++		RbFpTask t;
++		t.name = RbFpTaskName(task);
++		t.t0 = NowNs();
++		const uint32 netsys = RbFpRead32(RB_FP_NETSYS_PTR);
++		const uint32 nex = netsys ? RbFpRead32(netsys + 0x108) : 0;
++		std::string why;
++		t.forced = RbFpPolicy(t.name, nex, why);
++		s_fpTaskStarts++;
++		s_fpLastEvent = "the task " + t.name;
++		Log("[fp] 0168 +{:.1f}: task {} (0x{:08x}, vtable 0x{:08x}) starts{}; NEX's login state {}{}", RbFpSecs(), t.name, task, hCPU->gpr[12],
++			t.name == "Login" ? fmt::format(" (login type +0x7C {})", RbFpRead32(task + 0x7C)) : "", nex, t.forced ? "; level 2: " + why : "");
++		if (t.name == "Login")
++			RbFpReach(3, "the Login task");
++		if (t.forced)
++		{
++			hCPU->instructionPointer = RB_FP_TSTARTED;   // its start not called
++			if (t.forced == 2)
++				RbFpStop(fmt::format("the task {} (level 2: NEX not logged in, the task not run)", t.name));
++		}
++		s_fpTasks[task] = t;
++		RbFpRoomScan("the task " + t.name + "'s start");
++	}
++
++	// 0x033A8F30 "lwz r12, 0x70(r29)": before the task's update: the Login task's state, a forced result, the watchdog
++	static void HLE_FpTaskUpdate(PPCInterpreter_t* hCPU)
++	{
++		const uint32 task = hCPU->gpr[29];
++		hCPU->gpr[12] = memory_readU32(task + 0x70);  // the displaced lwz r12, 0x70(r29)
++		hCPU->instructionPointer = RB_FP_TUPDATE + 4;
++		std::unique_lock _l(s_fpMutex);
++		auto it = s_fpTasks.find(task);
++		if (it == s_fpTasks.end())
++		{
++			RbFpTask t;                               // started before the hooks
++			t.name = RbFpTaskName(task);
++			t.t0 = NowNs();
++			it = s_fpTasks.emplace(task, t).first;
++		}
++		RbFpTask& t = it->second;
++		t.updates++;
++		if (t.name == "Login")
++		{
++			const uint32 st = RbFpRead32(task + 0x78);
++			if (st != t.loginState)
++			{
++				const uint32 netsys = RbFpRead32(RB_FP_NETSYS_PTR);
++				Log("[fp] 0168 +{:.1f}: task Login (0x{:08x}) state {} (type +0x7C {}, NEX's login state {}{})", RbFpSecs(), task, RbFpLoginStateText(st),
++					RbFpRead32(task + 0x7C), netsys ? RbFpRead32(netsys + 0x108) : 0, s_fpT1 && st == 0 ? "; T1: success at once" : "");
++				t.loginState = st;
++			}
++		}
++		const double secs = (NowNs() - t.t0) / 1e9;
++		if (!t.forced && secs * 1000.0 > s_fpTimeoutMs)
++		{
++			t.forced = 2;
++			RbFpStop(fmt::format("the task {} (still running after {:.0f} s: the watchdog ended it with an error, the game's error path)", t.name, secs));
++		}
++		if (t.forced)
++		{
++			hCPU->gpr[3] = (uint32)t.forced;          // its update not called: the result
++			hCPU->instructionPointer = RB_FP_TRESULT;
++			if (!t.forcedLogged)
++			{
++				t.forcedLogged = true;
++				Log("[fp] 0168 +{:.1f}: task {} (0x{:08x}): the probe's result {} (its update not run)", RbFpSecs(), t.name, task, t.forced);
++			}
++		}
++	}
++
++	// 0x033A8F4C / 0x033A8F60 / 0x033A8F74 "li r10, 4 / 5 / 3": a task's result
++	static void HLE_FpTaskEnd(PPCInterpreter_t* hCPU)
++	{
++		const uint32 site = hCPU->instructionPointer;
++		const uint32 task = hCPU->gpr[29];
++		hCPU->gpr[10] = site == RB_FP_TOK ? 4 : site == RB_FP_TERR ? 5 : 3;   // the displaced li r10, N
++		hCPU->instructionPointer = site + 4;
++		std::unique_lock _l(s_fpMutex);
++		auto it = s_fpTasks.find(task);
++		const std::string name = it != s_fpTasks.end() ? it->second.name : RbFpTaskName(task);
++		const bool forced = it != s_fpTasks.end() && it->second.forced;
++		const double secs = it != s_fpTasks.end() ? (NowNs() - it->second.t0) / 1e9 : 0.0;
++		const uint32 updates = it != s_fpTasks.end() ? it->second.updates : 0;
++		if (it != s_fpTasks.end())
++			s_fpTasks.erase(it);
++		s_fpTaskEnds++;
++		std::string info;
++		if (site == RB_FP_TERR)
++			for (uint32 o = 0x44; o < 0x58; o += 4)
++				info += fmt::format(" {:08x}", RbFpRead32(task + o));
++		Log("[fp] 0168 +{:.1f}: task {} (0x{:08x}) ended: {} after {} updates, {:.1f} s{}{}", RbFpSecs(), name, task, site == RB_FP_TOK ? "1, success" :
++			site == RB_FP_TERR ? "2, error" : "3", updates, secs, forced ? " (the probe's result)" : "", info.empty() ? "" : "; its error info +0x44:" + info);
++		if (site == RB_FP_TOK && name == "Login")
++			RbFpReach(4, s_fpT1 ? "the Login task's success (T1)" : "the Login task's success");
++		if (site == RB_FP_TERR && !forced)
++			RbFpStop(fmt::format("the task {} (the game's own error; error info{})", name, info));
++		RbFpRoomScan("the task " + name + "'s end");
++	}
++
++	// 0x02A5E100 "mflr r0": the popup manager's show (r4 the popup, r5 - r7 its arguments)
++	static void HLE_FpPopup(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_FP_POPUP + 4;
++		std::unique_lock _l(s_fpMutex);
++		s_fpPopups++;
++		if (s_fpPopups <= 200)
++			Log("[fp] 0168 +{:.1f}: popup {} shown (0x02A5E100 from 0x{:08x}; r5 0x{:08x} r6 0x{:08x} r7 0x{:08x}; after {})", RbFpSecs(), hCPU->gpr[4],
++				hCPU->spr.LR - 4, hCPU->gpr[5], hCPU->gpr[6], hCPU->gpr[7], s_fpLastEvent.empty() ? std::string("nothing yet") : s_fpLastEvent);
++		if (s_fpPressed)
++			RbFpNotify(fmt::format("the game's popup {} (after {})", hCPU->gpr[4], s_fpLastEvent), 6000);
++	}
++
++	// 0x02179644 "lwz r11, 0x8c(r31)": a net sequence's phase dispatch (each frame while one runs)
++	static void HLE_FpPhase(PPCInterpreter_t* hCPU)
++	{
++		const uint32 seq = hCPU->gpr[31];
++		const uint32 phase = memory_readU32(seq + 0x8C);
++		hCPU->gpr[11] = phase;                        // the displaced lwz r11, 0x8c(r31)
++		hCPU->instructionPointer = RB_FP_PHASE + 4;
++		std::unique_lock _l(s_fpMutex);
++		s_fpPhaseTicks++;
++		auto it = s_fpPhases.find(seq);
++		if (it == s_fpPhases.end() || it->second != phase)
++		{
++			const std::string first = RbFpGuestString(RbFpRead32(seq + 0xB4), 40), second = RbFpGuestString(RbFpRead32(seq + 0xB8), 40);
++			const bool friends = first == "WifiViewFriendListScene";
++			Log("[fp] 0168 +{:.1f}: net sequence 0x{:08x} ({} / {}{}): phase {} -> {}", RbFpSecs(), seq, first, second, friends ? ": With Friends" : "",
++				it == s_fpPhases.end() ? std::string("(new)") : fmt::format("{}", it->second), RbFpPhaseText(phase));
++			s_fpPhases[seq] = phase;
++			s_fpLastEvent = fmt::format("the net sequence's phase {}", phase);
++			RbFpReach(5, friends ? "the With Friends sequence (MeleeFriendSequenceScene)" : "a net sequence (" + first + ")");
++			if (friends && phase == 7)
++				RbFpReach(10, "the waiting stage (phase 7)");
++			if (friends && phase == 9)
++				RbFpReach(11, "the battle (phase 9)");
++			RbFpRoomScan(fmt::format("phase {}", phase));
++			if (s_fpPressed)
++				RbFpNotify(fmt::format("{} phase {}", friends ? "With Friends" : "a net sequence", RbFpPhaseText(phase)), 4000);
++		}
++		else if (s_fpPhaseTicks % 60 == 0)
++			RbFpRoomScan(fmt::format("phase {} (each second)", phase));
++	}
++
++	// Cemu's side: a traced nn_act / nn_fp / nn_ac / nsysnet / nlibcurl call returned (r3 its result)
++	static std::string RbFpErrorCode(uint32 code)
++	{
++		return fmt::format("{:03}-{:04}", code / 10000, code % 10000);
++	}
++	static void RbFpHleTrace(PPCInterpreter_t* hCPU, HLEIDX index, const std::string& name, const uint32* a, uint32 lr)
++	{
++		std::unique_lock _l(s_fpMutex);
++		RbFpCall& c = s_fpCalls[index];
++		c.calls++;
++		const uint32 res = hCPU->gpr[3];
++		if (c.fn.empty())
++			c.fn = name.substr(0, name.find("__"));
++		const std::string& fn = c.fn;
++		std::string dec;
++		if (fn == "nn_act.GetErrorCode" || fn == "nn_fp.ResultToErrorCode")
++		{
++			dec = fmt::format(": error code {} (the result 0x{:08x})", RbFpErrorCode(res), fn == "nn_act.GetErrorCode" ? RbFpRead32(a[0]) : a[0]);
++			s_fpLastError = fmt::format("{} ({} from 0x{:08x})", RbFpErrorCode(res), fn, lr - 4);
++			RbFpNotify("error code " + RbFpErrorCode(res) + " (" + fn + ")", 8000);
++		}
++		else if (fn == "nn_ac.IsApplicationConnected")
++			dec = fmt::format(": connected {}", a[0] && memory_isAddressRangeAccessible(a[0], 1) ? memory_readU8(a[0]) : 0);
++		else if (fn == "nn_ac.GetConnectStatus" || fn == "nn_ac.GetLastErrorCode" || fn == "nn_ac.GetAssignedAddress")
++			dec = fn == "nn_ac.GetAssignedAddress" ? std::string(": (the address not logged)") : fmt::format(": *out {}", RbFpRead32(a[0]));
++		else if (fn == "nn_fp.GetFriendList")
++			dec = fmt::format(": {} friends", RbFpRead32(a[1]));
++		else if (fn == "nsysnet.gethostbyname" || fn == "nsysnet.getaddrinfo")
++			dec = ": \"" + RbFpGuestString(a[0], 80) + "\"";
++		const uint64 key = ((uint64)lr << 32) | res;
++		const bool fresh = c.seen.size() < 32 && c.seen.insert(key).second;
++		if ((c.calls <= 6 || fresh) && c.lines < 80 && s_fpTraceLines < 4000)
++		{
++			c.lines++;
++			s_fpTraceLines++;
++			Log("[fp] 0168 +{:.1f}: call {}(0x{:x}, 0x{:x}, 0x{:x}, 0x{:x}) from 0x{:08x} -> 0x{:x}{} (call {})", RbFpSecs(), fn, a[0], a[1], a[2], a[3],
++				lr - 4, res, dec, c.calls);
++		}
++		else if ((c.calls & (c.calls - 1)) == 0 && c.calls >= 64 && s_fpTraceLines < 4000)
++		{
++			s_fpTraceLines++;
++			Log("[fp] 0168 +{:.1f}: call {}: {} calls so far (the last -> 0x{:x})", RbFpSecs(), fn, c.calls, res);
++		}
++		c.lastResult = res;
++	}
++
++	// the settings (from RbNetReadSettings, before CEMU_SMASH4_NET): the level from the environment only
++	static void RbFpReadSettings()
++	{
++		const char* v = std::getenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
++		s_fpValue = v ? v : "";
++		s_fpLevel = RbFpParse(v);
++		s_fpEnvLevel.store(s_fpLevel, std::memory_order_relaxed);
++		s_fpIniOnly = !s_fpLevel && Setting("CEMU_SMASH4_NET_FRIENDS_PROBE") != nullptr;
++		s_fpTasksRun = false;
++		if (const char* t = Setting("CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS"); t && *t)
++		{
++			if (IEq(t, "run"))
++				s_fpTasksRun = true;
++			else if (!IEq(t, "stop"))
++				Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS={}: not stop or run; stop", t);
++		}
++		s_fpTimeoutMs = 45000;
++		uint32 secs;
++		if (ParseEnv("CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT", secs) && secs)
++			s_fpTimeoutMs = std::clamp<uint32>(secs, 5, 600) * 1000;
++		s_fpNetIgnored.clear();
++	}
++
++	// at the install (after 0164's): the hooks, T1 at level 2, the call trace
++	static void RbFpInstall()
++	{
++		std::unique_lock _l(s_fpMutex);
++		s_fpOn = s_fpT1 = s_fpPressed = false;
++		s_fpHooked = s_fpPresses = s_fpMenus = s_fpScenes = s_fpPopups = s_fpTaskStarts = s_fpTaskEnds = s_fpStops = 0;
++		s_fpRequests = s_fpPhaseTicks = s_fpRoomLines = s_fpTraceLines = 0;
++		s_fpFurthest = 0;
++		s_fpFurthestText.clear();
++		s_fpLastStop.clear();
++		s_fpLastEvent.clear();
++		s_fpLastError.clear();
++		s_fpSceneTrail.clear();
++		s_fpTasks.clear();
++		s_fpPhases.clear();
++		s_fpCalls.clear();
++		s_fpRoom = RbFpRoom();
++		if (s_fpIniOnly)
++			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE in the settings file isn't taken: the environment only (F5_probe.bat), so Cemu is "
++				"offline from its start");
++		if (!s_fpLevel)
++		{
++			PPCInterpreter_hleTraceSet(nullptr, {});
++			return;
++		}
++		s_fpT0 = NowNs();
++		PPCInterpreter_hleTraceSet(RbFpHleTrace, { "nn_act.", "nn_fp.", "nn_ac.", "nsysnet.", "nlibcurl." });
++		if (!s_fpValue.empty() && strcmp(s_fpValue.c_str(), "1") != 0 && strcmp(s_fpValue.c_str(), "2") != 0 && !IEq(s_fpValue.c_str(), "on") &&
++			!IEq(s_fpValue.c_str(), "log") && !IEq(s_fpValue.c_str(), "login"))
++			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE={}: not 1 (log) or 2 (login); 1", s_fpValue);
++		std::string bad;
++		RbNgWordsOk(s_fpWords, std::size(s_fpWords), bad);
++		RbNgWordsOk(s_fpReqs, std::size(s_fpReqs), bad);
++		if (s_olOn)
++			bad += std::string(bad.empty() ? "" : "; ") + "0157's Online redirect is placed";
++		if (!bad.empty())
++		{
++			Log("[fp] 0168: the With Friends probe (level {}): NOTHING HOOKED ({}): this exe's code isn't the one read; Cemu stays offline and the "
++				"game's network calls are still refused and logged", s_fpLevel, bad);
++			RbFpNotify("this game's code isn't the one read: nothing hooked (Cemu stays offline; see smash4_probe.log)", 15000);
++			RbFpWriteSummary("nothing hooked");
++			return;
++		}
++		const struct { uint32 a, w; const char* hle; const char* what; } hooks[] = {
++			{ RB_FP_PRESS, 0x38800009, "fpPress", "the main menu's Online case (0168)" },
++			{ RB_FP_MENU, 0x7C0802A6, "fpMenu", "MenuButtonSequenceScene's init (0168)" },
++			{ RB_FP_PUSH, 0x7C0802A6, "fpScene", "the scene push request (0168)" },
++			{ RB_FP_CHANGE, 0x7C0802A6, "fpScene", "the scene change request (0168)" },
++			{ RB_FP_TSTART, 0x819D0070, "fpTaskStart", "the task step's start (0168)" },
++			{ RB_FP_TUPDATE, 0x819D0070, "fpTaskUpdate", "the task step's update (0168)" },
++			{ RB_FP_TOK, 0x39400004, "fpTaskEnd", "a task's success (0168)" },
++			{ RB_FP_TERR, 0x39400005, "fpTaskEnd", "a task's error (0168)" },
++			{ RB_FP_TTHREE, 0x39400003, "fpTaskEnd", "a task's result 3 (0168)" },
++			{ RB_FP_POPUP, 0x7C0802A6, "fpPopup", "the popup manager's show (0168)" },
++			{ RB_FP_PHASE, 0x817F008C, "fpPhase", "the net sequences' phase (0168)" },
++		};
++		for (const auto& h : hooks)
++			s_fpHooked += HookExact(h.a, h.w, h.hle, h.what) ? 1 : 0;
++		for (const RbF2Word& r : s_fpReqs)
++			s_fpHooked += HookExact(r.a, r.w, "fpRequest", r.what) ? 1 : 0;
++		if (s_fpLevel >= 2)
++		{
++			memory_writeU32(RB_FP_T1, RB_FP_T1_NEW);
++			s_fpT1 = true;
++		}
++		s_fpOn = true;
++		Log("[fp] 0168: the With Friends probe, level {} ({}): the main menu's Online press is the game's own (the key 9, WifiViewTopScene; "
++			"netplay not started{}); {} hooks placed ({} code words checked, the same in both exes): the Online press, the main menu, the scene "
++			"requests, the lib::net tasks (start, update, results) and their 12 request APIs, the popups, the net sequences' phase; the "
++			"nn_act / nn_fp / nn_ac / nsysnet / nlibcurl calls traced; NETROOM, its station records and the session object scanned; a task "
++			"running {} s ends with an error (the watchdog); Cemu offline (no online account, no token), the game's network calls refused{}",
++			s_fpLevel, s_fpLevel >= 2 ? "the login trick T1 at 0x033AA7E0: a Login request succeeds once nn_ac is connected" : "logging only",
++			s_fpNetIgnored.empty() ? "" : ": CEMU_SMASH4_NET=" + s_fpNetIgnored + " ignored", s_fpHooked, std::size(s_fpWords) + std::size(s_fpReqs),
++			s_fpTimeoutMs / 1000, s_fpLevel >= 2 ? (s_fpTasksRun ? "; every other task runs (CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run)" :
++			"; every other task started while NEX isn't logged in isn't run (teardowns end with 1, the others with 2)") : "");
++		RbFpNotify(fmt::format("on (level {}{}): Cemu offline, no netplay; press ONLINE on the main menu", s_fpLevel, s_fpLevel >= 2 ? ", the login trick" :
++			""), 12000);
++		RbFpWriteSummary("installed");
++	}
++
++	// RbNetReadSettings's first step: the probe's settings; true: the probe is on, netplay isn't started (a CEMU_SMASH4_NET said and ignored)
++	static bool RbFpTakesOver(const char* netMode)
++	{
++		RbFpReadSettings();
++		if (!s_fpLevel)
++			return false;
++		if (netMode && *netMode && strcmp(netMode, "0") != 0 && !IEq(netMode, "off"))
++		{
++			s_fpNetIgnored = netMode;
++			Log("[fp] 0168: CEMU_SMASH4_NET={} ignored: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE={}) runs without netplay (no session, "
++				"no room, the Online button the game's own)", netMode, s_fpValue);
++		}
++		return true;
++	}
++
+ 	static void Rb_Install()
+ 	{
+ 		Rb_ReadSettings();
+@@ -27165,6 +27969,7 @@ namespace Smash4Probe
+ 		RbNgInstall();                                // 0153: only the Smash mode's matches are netplay matches
+ 		RbOlInstall();                                // 0157: the Online button enters netplay (CEMU_SMASH4_NET_ENTRY=online)
+ 		RbRoomInstall();                              // 0164: the iroh room at the Online press
++		RbFpInstall();                                // 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE)
+ 		RbSdInstall();                                // 0158: Sudden Death played with rollback
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+@@ -28374,6 +29179,15 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "sdEnter", HLE_SdEnter);     // 0158
+ 		osLib_addFunction("smash4probe", "rnDraw", HLE_RnDraw);       // 0159
+ 		osLib_addFunction("smash4probe", "olCountdown", HLE_OlCountdown);   // 0159
++		osLib_addFunction("smash4probe", "fpPress", HLE_FpPress);     // 0168
++		osLib_addFunction("smash4probe", "fpMenu", HLE_FpMenu);
++		osLib_addFunction("smash4probe", "fpScene", HLE_FpScene);
++		osLib_addFunction("smash4probe", "fpRequest", HLE_FpRequest);
++		osLib_addFunction("smash4probe", "fpTaskStart", HLE_FpTaskStart);
++		osLib_addFunction("smash4probe", "fpTaskUpdate", HLE_FpTaskUpdate);
++		osLib_addFunction("smash4probe", "fpTaskEnd", HLE_FpTaskEnd);
++		osLib_addFunction("smash4probe", "fpPopup", HLE_FpPopup);
++		osLib_addFunction("smash4probe", "fpPhase", HLE_FpPhase);
+ 	}
+ 
+ 	static void InstallDeterminism()
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 0ee997a..f2ce2d7 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -53,6 +53,13 @@ namespace Smash4Probe
+ 	bool NetRoomPanel(NetRoomPanelView& out);
+ 	void NetRoomChoose(bool host);
+ 	void NetRoomCancel(const char* why);
++	// patch 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE=1 / 2, read from the environment only, so it holds from Cemu's start:
++	// docs/with-friends-piggyback.md 10). FriendsProbeLevel: 0 off, 1 the game's own Online menu logged, 2 the same with the login trick T1.
++	// While it is on Cemu is offline (ActiveSettings::IsOnlineEnabled false) and FriendsProbeDeny refuses every outgoing network call the
++	// game makes (nsysnet's connect / send / sendto / sendto_multi / name lookups, nlibcurl's requests): true = refused (counted, logged
++	// with what: the call, detail: a port, a host name or a size, never an address)
++	int FriendsProbeLevel();
++	bool FriendsProbeDeny(const char* what, const std::string& detail);
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
+ 	// buffers (the status, the error word; 0: none), whether Cemu has a controller there (netplay's virtual reads)
+diff --git a/src/config/ActiveSettings.cpp b/src/config/ActiveSettings.cpp
+index 08def5a..9e8a93e 100644
+--- a/src/config/ActiveSettings.cpp
++++ b/src/config/ActiveSettings.cpp
+@@ -10,6 +10,7 @@
+ #include "config/LaunchSettings.h"
+ #include "Cafe/Account/Account.h"
+ #include "util/helpers/helpers.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0168: the With Friends probe keeps Cemu offline
+ 
+ void ActiveSettings::SetPaths(bool isPortableMode,
+ 		const fs::path& executablePath,
+@@ -161,6 +162,10 @@ uint32 ActiveSettings::GetPersistentId()
+ 
+ bool ActiveSettings::IsOnlineEnabled()
+ {
++	// patch 0168: the Smash 4 With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE, the environment) runs offline whatever online files and
++	// account Cemu has: no account token, no friend server, no BOSS / Miiverse request is made
++	if (Smash4Probe::FriendsProbeLevel() > 0)
++		return false;
+ 	if(!Account::GetAccount(GetPersistentId()).IsValidOnlineAccount())
+ 		return false;
+ 	if(!HasRequiredOnlineFiles())

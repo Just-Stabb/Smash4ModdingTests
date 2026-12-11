@@ -382,6 +382,10 @@ from our local flow while the link waits for the other side, giving "Waiting for
 * **P3, logging-only Cemu build offline with T1.** Code-word-checked hooks that only log: every call into the game Pia
   wrapper `0x0345E2F0-0x0345E960`, NetSystem+0xF0 / +0xF4 vtable calls, popup calls. Shows what breaks first after
   login passes.
+* **P3 as built: patch 0168's probe** (`F5_probe.bat`, section 10). Pass 1 logs the offline run of P1 in full (the
+  call behind 102-1021, the Login task's states); pass 2 adds T1 and logs how far the friend list, Create Room / Join
+  and the friend select get. It doesn't hook the Pia wrapper or NetSystem's +0xF0 / +0xF4 calls: at level 2 the tasks
+  that would reach them are stopped before their start.
 * **P4, kill test of the waiting stage.** Offline, push phase 7 by hand (set `+0x8C = 7` on a friend sequence) and see
   whether `PracticeScene` runs; then force `0x029EF2A8` to 1 and see whether phase 9 launches `MeleeScene` with the
   local PLAYERINFO. Validates sections 4.6 and 5 without any room work.
@@ -398,3 +402,58 @@ from our local flow while the link waits for the other side, giving "Waiting for
 5. Friend-list and join-button logic in the Xtal UI scripts (not in the repo).
 6. SETTINGS type produced by `0x03014540(0xD)` (P3 / P4).
 7. Whether phase 7's practice battle can be reused from the local flow (P4).
+
+---
+
+## 10. The probe (patch 0168, `F5_probe.bat`)
+
+A probe only, for the choice between (a) the game's real With Friends screens over our link and (b) our own With
+Friends-style room on the Online select. Nothing is made to work, nothing is emulated (no NEX, no Pia, no server), and
+nothing reaches any server. The user runs it on one PC with no second player (`docs/rollback-phase3.md`, "The With
+Friends probe (0168)"); the details are in `cemu/README.md`, "0168".
+
+**Levels** (`CEMU_SMASH4_NET_FRIENDS_PROBE`, read from the environment only, so Cemu is offline from its start):
+
+* **1 (pass 1): logging only.** Netplay isn't started. The main menu's Online press is the game's own (key 9 ->
+  `WifiViewTopScene`; 0157 / 0164's redirect isn't placed). The only change to the game's behaviour is the watchdog: a
+  lib::net task still running after 45 s (`CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT`) ends with result 2, the game's own
+  error path, so the probe never waits for ever.
+* **2 (pass 2): pass 1 + T1** (4.1: `0x033AA7E0` `beq` -> `b`). While NEX isn't logged in (`NetSystem+0x108 != 6`),
+  every other task is stopped before its start (no NEX / Pia object that was never made is used). Logout, TaskCleanup and
+  TerminateStart end with 1 (nothing to tear down); every other task ends with 2 (the game's error path), and the stop
+  is logged and shown on screen. `CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run` lets them run (a riskier third pass, with
+  only the watchdog).
+
+**The offline guard.** Cemu's online mode is off (`ActiveSettings::IsOnlineEnabled` false: no account token, no friend
+server, no BOSS). The game's nsysnet `connect` is refused; `send` / `sendto` / `sendto_multi` are dropped (reported as
+sent); `gethostbyname` / `getaddrinfo` find nothing; nlibcurl's `curl_easy_perform` fails. Each refusal is logged with a
+port, a host name or a size, never an address.
+
+**What each log line answers** (all start with `[fp] 0168`, in `smash4_probe.log`; the summary is in
+`smash4_friends_probe.txt`):
+
+| Log line | What it tells us | Question |
+|---|---|---|
+| `call nn_act.GetErrorCode(...) from 0x... -> ...: error code 102-1021 (the result 0x...)` | which call raises 102-1021: the caller's address shows whether it is the Login task (state 4's NEX token) or an earlier account check | 4.1's open point (does T1 alone get past it?) |
+| `call nn_act.* / nn_fp.* / nn_ac.* (...) from 0x... -> ...` (the first 6 of each, then each new caller / result) | what the game asks the account, friend and network libraries before and after the Login task, and what offline Cemu answers (the principal id 0, the friend list empty, `IsApplicationConnected`) | 4.1, 4.2 (the fake PID / friend ideas) |
+| `task Login (...) state N: ...` and `task Login ... ended: 1 / 2 ...; its error info +0x44: ...` | how far the Login task gets (its 10 states), and its error words | 4.1 (does it get to state 4? does T1 succeed at once?) |
+| `scene push / change <name> (sequence ..., from 0x...)` | every screen the game requests, in order, and who requested it: shows whether the friend list (`WifiViewFriendListScene`) and the friend character select (`CharacterSelectFriendScene`) are reached at all | 4.2, 4.4, 5 (the Xtal button logic, from the scenes it leads to) |
+| `lib::net request Matching A / B / C (..., from 0x...)` | which matching request Create Room makes and which Join makes (the caller is the controller's site: `0x029D9D50` / `0x029D9454` / `0x029D994C` ...) | **9.1** |
+| `task <name> ... starts`, `... ended: 2, error ...; its error info`, `level 2: ... not run` | which lib::net task runs after login (InetStart, TaskMatching, Search ...) and the first one that needs NEX / Pia | **9.4** (with T1), 4.3 |
+| `net sequence 0x... (WifiViewFriendListScene / CharacterSelectFriendScene: With Friends): phase A -> B` | how far `MeleeFriendSequenceScene` gets through its 15 phases (4.7), and where it falls back | 4.7, **9.6**, **9.7** |
+| `the room state at ...: the session object ...; the online byte ...; station record i touched: state ..., ready ...; the slot -> station maps ...; NETROOM's other bytes touched` | which NETROOM / station records the game itself writes offline, at which phase or task (no second player, so a write is the game's own set-up, not a remote's) | **9.2** (partly: which record is the local one), 4.3 point 2, 4.4 |
+| `popup N shown (... from 0x...; after <the last event>)` | every popup the game shows and what came just before it (the error that follows a task's failure) | 4.1 - 4.3 (where each error comes from) |
+| `nsysnet sendto / getaddrinfo ...: refused (the probe's offline guard ...)` | what the game would have sent or looked up (the host names, the sizes, the ports), proving nothing left the PC | 6 |
+| `STOPPED at ...` and the on-screen `Friends probe: back at the main menu: got as far as ...; stopped at ...` | the furthest step on the ladder (the Online press, the Online menu, the Login task, its success, the With Friends sequence, the friend list, a matching request, the friend select, the stage select, the waiting stage, the battle) and where it stopped | the choice between (a) and (b) |
+
+Questions 9.3 (where the remote player's pick lands) and 9.5 (the Xtal button logic) need a second player or the
+scripts; the probe answers only what one PC can show.
+
+### Probe results
+
+*(placeholder: to be filled from the user's `F5_logs.zip` (pass 1) and `F5L2_logs.zip` (pass 2))*
+
+* Pass 1 (level 1): got as far as: ...; stopped at: ...; the call that raised 102-1021: ...
+* Pass 2 (level 2, T1): got as far as: ...; stopped at: ...; the first task stopped: ...; matching request for Create
+  Room / Join: ...; station records touched: ...
+* Decision: ...

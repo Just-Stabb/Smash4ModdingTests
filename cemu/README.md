@@ -693,6 +693,9 @@ them and compares the G lines with a ground truth up to the match's end; tests: 
 | `CEMU_SMASH4_RB_SND_WINDOW` | 0059: (default on) at a restore the recorded sound commands of the batch's frames are counted; a re-run command not in its own frame's recorded list fails while the batch hasn't sent it more often than the recorded run did in those frames (a sound a correction moved by a frame or two); `0`: let through (0039 / 0040) |
 | `CEMU_SMASH4_RB_SND_LOOPS` | 0167: (default on) a re-run's start of a sound its first run made (the NU starts' voice makers 0x03672398 / 0x036724C4) is given the first run's voice while it plays, so the game's stop reaches it; a voice the corrected timeline doesn't start again is stopped if still playing `CEMU_SMASH4_RB_SND_ORPHAN` frames after it was made; `0`: neither (a loop a rollback re-ran played on forever) |
 | `CEMU_SMASH4_RB_SND_ORPHAN` | 0167: frames (default 120, at most 36000) a voice no re-run took back may play before it is stopped as a loop; `0`: never stopped |
+| `CEMU_SMASH4_NET_FRIENDS_PROBE` | 0168: (the environment only, default off) the With Friends probe: `1` logs how far the game's own Online -> With Friends screens get, `2` adds the login trick T1; Cemu offline and the game's network calls refused for the whole run, netplay not started (F5_probe.bat) |
+| `CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT` | 0168: seconds (default 45, 5 to 600) a lib::net task may run before the probe ends it with an error |
+| `CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS` | 0168: `stop` (default): at level 2 the tasks other than Login don't run while NEX isn't logged in; `run`: they run |
 | `CEMU_SMASH4_RB_RERUN_DRAWS` | 0038: `1`: a re-run pass's own GPU draws (the logic thread's, outside display lists) are drawn, not skipped |
 | `CEMU_SMASH4_RB_AX_DEDUP`, `_AX_WINDOW_MS` | 0035: `0`: AX voices that repeat one started before a restore are only counted, not muted; the window (150 ms) |
 | `CEMU_SMASH4_RB_SKIP_LOADING`, `_SKIP_LOADING_MAX` | 0032 / 0033: `files` (default): no rollback back past a file command (not the sound's streams); `slices`: past a loading thread's slice (0032); `0`: neither; the rule stops for the session after N skips in a row (30; 0 never) |
@@ -7006,3 +7009,84 @@ Checked here (0167):
 - `check_gameplay_sites.py`: the 25 sites above, the same in both exes (1185 sites, none differ). The fresh-tree check: 29f2f1f with
   0101 - 0167 applied: `run_rollback_store_test.sh` (all passed), `run_net_mapping_test.sh`, `run_iroh_link_test.sh`,
   `tools/rollback/*_test.py` all pass; the bats' bracket check 0 ERROR.
+
+### 0168: the With Friends probe (how far the game's own Online -> With Friends screens get offline; F5_probe.bat)
+
+A probe for the choice between (a) making the game's real With Friends screens work over our link and (b) our own With
+Friends-style room on the Online select (`docs/with-friends-piggyback.md` 10). It only logs: nothing is made to work, no NEX / Pia /
+server is emulated, no online file is needed, and nothing reaches any server. Cemu runtime hooks and Cemu-side changes that apply only
+while the probe is on; no rpx change.
+
+- **The setting.** `CEMU_SMASH4_NET_FRIENDS_PROBE` = `1` (`on`, `log`; any other value is read as 1 and logged) / `2` (`login`) / unset
+  or `0` / `off` (the default). It is read **from the environment only** (F5_probe.bat): Cemu's online mode is decided when an account
+  loads, before the probe's settings file is read, and a value in `smash4_rollback.ini` is logged and ignored. Netplay isn't started
+  with it: a `CEMU_SMASH4_NET` is logged (`CEMU_SMASH4_NET=... ignored: the With Friends probe ... runs without netplay`) and treated as
+  off, so 0157 / 0164's Online redirect isn't placed and the Online press is the game's own (key 9, the root's state 0x2A,
+  `WifiViewTopScene`). `CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT` (seconds, default 45, 5 to 600): the watchdog.
+  `CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS` = `stop` (the default) / `run`: level 2's rule below.
+- **The offline guard (Cemu's side, the whole run).** `ActiveSettings::IsOnlineEnabled()` returns false (so iosu_act gives no token
+  and principal id 0, fpd's login doesn't reach a server, BOSS tasks fail, whatever online files or account Cemu has). The game's
+  network calls are refused through `Smash4Probe::FriendsProbeDeny`: nsysnet `connect` (-1, ECONNRESET), `send` / `sendto` /
+  `sendto_multi` (dropped, reported as sent), `gethostbyname` (NULL) / `getaddrinfo` (Cemu's host-not-found code), nlibcurl
+  `curl_easy_perform` (6, couldn't resolve). Each is logged (the first 8 of each, then at powers of two) with a port, a host name or a
+  size, never an address. Sockets are still made: nsysnet's paths for a missing socket stop in `assert_dbg` without returning.
+- **The call trace (Cemu's side).** `PPCInterpreter_hleTraceSet(cb, prefixes)` (PPCState.h, PPCInterpreterHLE.cpp): while a callback is
+  set, `PPCInterpreter_getHLECall` returns a thunk for each function whose registered name starts with a prefix. The interpreter and both
+  recompilers call what it returns at once on the same thread; the thunk runs the function and then calls the callback with r3 - r6 as
+  the call had them, the LR and the result in r3. Off (nullptr): the dispatch is as before. The probe traces `nn_act.`, `nn_fp.`,
+  `nn_ac.`, `nsysnet.`, `nlibcurl.`: the first 6 calls of each function and then each new (caller, result), at most 80 lines a
+  function and 4000 in all, a count at powers of two from 64. nn_act's `GetErrorCode` / nn_fp's `ResultToErrorCode` are decoded as the
+  game shows the code (`102-1021`) and shown on screen; `IsApplicationConnected`, `GetConnectStatus` / `GetLastErrorCode`,
+  `GetFriendList`'s count and the looked-up host names are decoded (`GetAssignedAddress`'s address isn't logged).
+- **Hooks** (all words checked first: 49 code words and the 12 request APIs, the same in cross_f v288 and be400445,
+  `check_gameplay_sites.py`'s 0168 sites; one differs: nothing hooked, said on screen, Cemu still offline). Each emulates the instruction
+  it replaces:
+
+  | Site | Word | Logs |
+  |---|---|---|
+  | 0x0218ABDC | `li r4, 9` (38800009) | the main menu's Online press (the key stays 9); resets the run's ladder |
+  | 0x02189EEC | `mflr r0` | MenuButtonSequenceScene's init: back at the main menu after a press: the summary (log, screen, `smash4_friends_probe.txt`) |
+  | 0x033B9F18 / 0x033BA034 | `mflr r0` | a sequence's scene push / change: the request's name (r4 +8), the sequence (r3), the caller |
+  | 0x033A8EFC | `lwz r12, 0x70(r29)` (819D0070) | the lib::net task step 0x033A8E9C, before a task's start: its name (+4), vtable; level 2 may skip the start (to 0x033A8F0C) |
+  | 0x033A8F30 | `lwz r12, 0x70(r29)` | before its update: the Login task's state (+0x78) and type (+0x7C), NEX's login state (NetSystem [0x104292EC] +0x108); the watchdog; a forced result (r3, to 0x033A8F44) |
+  | 0x033A8F4C / 0x033A8F60 / 0x033A8F74 | `li r10, 4 / 5 / 3` | the task's result 1 / 2 / 3, its updates and time, on 2 its error info +0x44 - +0x57 |
+  | 0x0338B8B4 ... 0x0338C8E8 (12) | `stwu r1, -N(r1)` | the request APIs: Login (x2), Logout, InetStart, TerminateStart, Search, Referee, Matching A / B / C, Cleanup, Update, with the caller and r3 - r6 |
+  | 0x02A5E100 | `mflr r0` | the popup manager's show: the popup (r4), r5 - r7, the event before it |
+  | 0x02179644 | `lwz r11, 0x8c(r31)` (817F008C) | the net sequences' phase dispatch: each phase change, the sequence's scenes (+0xB4 / +0xB8; With Friends: WifiViewFriendListScene / CharacterSelectFriendScene) |
+
+  At each event (and each second in a net sequence) NETROOM ([0x102F711C], 0x137D0 bytes: the online byte +0x137B3, the station table
+  +0x48, the four station records R + 4 + i * 0x3A18 with R = +0x2E00 (+4 state, +0x138 ready mask), the slot maps R + 0xE867 / R +
+  0xE86B, R + 0xED14, a hash of the rest), the session object ([0x104292F0] +0) and NEX's login state are compared with the last scan:
+  one line naming what changed (`station record 1 touched: state 2 (present), ready 0x...`), 400 at most.
+- **Level 1** changes nothing of the game's but **the watchdog**: a task still running after the timeout ends with result 2 (its update
+  not run), so the game takes its own error path (its popup, then back) instead of waiting. **Level 2** adds **T1** (0x033AA7E0
+  `beq 0x33aa97c` 4182019C -> `b` 4800019C: a Login request succeeds once nn_ac is connected, nn_fp's and NEX's logins skipped) and,
+  while NEX isn't logged in, **no other task runs**: Logout / TaskCleanup / TerminateStart end with 1 (nothing to tear down), every other
+  one with 2 (logged and shown: `stopped at the task TaskMatching (level 2: NEX not logged in, the task not run)`), so no NEX / Pia
+  object that was never made is used. `..._TASKS=run` lets them run (the watchdog only: a riskier pass).
+- **It never hangs:** every task has the watchdog, every stop goes through the game's own error path back to the main menu (or leaves
+  the game's error popup), and the screen says where it stopped (`Friends probe: stopped at ...`, then `Friends probe: back at the main
+  menu: got as far as ...; stopped at ...`). The ladder: the Online press, the Online menu (WifiViewTopScene), the Login task / the
+  Online menus, the Login task's success, a net sequence, the friend list, a matching request, the friend character select, the stage
+  select, the waiting stage, the battle.
+- **Logs** (`smash4_probe.log`, all `[fp] 0168`): the install line (`the With Friends probe, level N (...): ... N hooks placed`), `the
+  main menu's Online press`, `scene push / change`, `lib::net request`, `task ... starts / state / ended`, `popup N shown`, `net sequence
+  ... phase`, `the room state at ...`, `call ...`, `... refused (the probe's offline guard ...)`, `got as far as`, `STOPPED at`, `back at
+  the main menu`, `the traced calls so far`. `smash4_friends_probe.txt`: the level, how far, where it stopped, the last error code, the
+  scenes since the press, the counts. `docs/with-friends-piggyback.md` 10 says which question each line answers. The hello's
+  `patches=0101-0168`.
+
+Checked here (0168):
+- `rollback_store_test.cpp`, `TestFriendsProbe0168`: the setting (off by default; 1 / on / log, 2 / login, a bad value 1, 0 / off; the
+  settings file's value logged and not taken; the first call's own read of the environment; TASKS run / stop / a bad value; TIMEOUT
+  clamped); CEMU_SMASH4_NET=online ignored with the probe on (no session kind, no room, the Online entry the game's) and netplay's again
+  with it off; the offline guard on / off; the install (a changed word: nothing hooked, the trace still set, said; level 1: 23 hooks, no
+  T1; level 2: T1); each handler's emulation (the key 9, the mflr / lwz / li / stwu replaced, the IPs); the Login task's state lines;
+  the game's own error with its info and the stop on screen; 102-1021 decoded from a traced GetErrorCode; the trace's rate limit; the
+  watchdog's forced 2; a popup; the With Friends phases, the touched station record named (and only it); the main menu's summary (screen,
+  file, the traced calls); level 2's TaskMatching stopped, TaskCleanup skipped with 1, Login and a task with NEX logged in run,
+  TASKS=run; off again (the trace cleared).
+- `check_gameplay_sites.py`: the 61 sites above (1246 sites, none differ in either exe). The fresh-tree check: 29f2f1f with 0101 - 0168
+  applied: `run_rollback_store_test.sh` (all passed), `run_net_mapping_test.sh`, `run_iroh_link_test.sh`, `tools/rollback/*_test.py` all
+  pass; the bats' bracket check (F5_probe.bat included) 0 ERROR. The Cemu-side files are only syntax-checked here (PPCInterpreterHLE.cpp
+  and nsysnet.cpp whole, nlibcurl.cpp's and ActiveSettings.cpp's changed lines: their other headers aren't here); the Actions build compiles them.

@@ -194,12 +194,12 @@ jobs:
           Get-ChildItem out/*.bat | Sort-Object Name | ForEach-Object { $_.Name } | Out-File -Encoding ascii out/bats-included.txt
           # 0147: the friend kit's guide next to its bats (CRLF, for Notepad)
           (Get-Content mod/docs/friend-beta-guide.md) -join "`r`n" | Out-File -Encoding utf8 out/friend-beta-guide.txt
-          # 0147: the friend kit alone (what a friend needs: Cemu, its data folders, the two F2 bats (0148; F1 stays in the main zip), the two F3 bats (0157: the Online button), the F4 bats (0162: iroh, an invite code; 0164: F4.bat, Host or Join picked at the Online button, and the two with the role fixed), the guide, the notices)
+          # 0147: the friend kit alone (what a friend needs: Cemu, its data folders, the two F2 bats (0148; F1 stays in the main zip), the two F3 bats (0157: the Online button), the F4 bats (0162: iroh, an invite code; 0164: F4.bat, Host or Join picked at the Online button, and the two with the role fixed), F5_probe.bat (0168: the With Friends probe, one PC), the guide, the notices)
           New-Item -ItemType Directory -Force friend | Out-Null
           Copy-Item out/Cemu.exe friend/Cemu.exe
           Copy-Item -Recurse out/gameProfiles friend/gameProfiles
           Copy-Item -Recurse out/resources friend/resources
-          Copy-Item out/F2_host.bat, out/F2_join.bat, out/F3_host.bat, out/F3_join.bat, out/F4.bat, out/F4_host.bat, out/F4_join.bat, out/friend-beta-guide.txt, out/THIRD_PARTY_NOTICES.txt, out/THIRD_PARTY_NOTICES_IROH.txt, out/patches-applied.txt, out/built-from-commit.txt friend/
+          Copy-Item out/F2_host.bat, out/F2_join.bat, out/F3_host.bat, out/F3_join.bat, out/F4.bat, out/F4_host.bat, out/F4_join.bat, out/F5_probe.bat, out/friend-beta-guide.txt, out/THIRD_PARTY_NOTICES.txt, out/THIRD_PARTY_NOTICES_IROH.txt, out/patches-applied.txt, out/built-from-commit.txt friend/
 
       - name: Upload
         uses: actions/upload-artifact@v4
