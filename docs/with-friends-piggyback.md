@@ -472,3 +472,101 @@ Run 106 (2026-12-11, the 0169 - 0171 build, one PC, the user's two passes; run 1
   Join has nothing to pick). That is section 7's trick route, now known to start at TaskConfig, with no log past it.
 * **Decision:** the user's (offered: the own room on the Online select, which already has the room window, the host's rules and the
   match link; or a third probe pass that fakes TaskConfig / TaskProfile's success to see the next screen).
+
+## 11. Pass 3 (patch 0172, `F5_probe.bat` 3)
+
+Pass 3 goes past where pass 2 stopped (the user's decision after run 106: "a third probe pass"). It is level 2 (T1; Cemu offline;
+every nsysnet / nlibcurl call refused and logged; nothing contacted; no online files; no netplay) plus the results below, a made-up
+profile for this player and a made-up friend. Addresses are cross_f v288's; every word the probe hooks or relies on reads the same
+in be400445 (`check_gameplay_sites.py`'s 0172 sites; the probe checks them at its install and hooks nothing at level 3 if one
+differs). "Read" = from the code; "inferred" = what the code suggests, for pass 3's log to confirm.
+
+### Why pass 2 hung (read)
+
+A lib::net task's result reaches the game through the delegate caller 0x033A8DFC (called each frame from 0x0339C29C): if the task
+has a delegate (+0x68), it calls the task's vtable +0x34, the result getter `lwz r3, 0x74(r3); blr`, and passes it as r5 with the
+error info (+0x44) as r6. The getter returns +0x74, which a task's own update writes. 0168 forced the result in r3 at the task step's
+read (0x033A8F44) only, so the state went to 5 but +0x74 stayed 0. `TaskProfile`'s delegate 0x022BF26C sets the scene's +0x154 to 1 on
+1, 2 on 2 / 3 and does nothing on anything else: +0x154 stayed 3 and WifiViewTopScene's step 0x022BE278 waited for ever (no task
+running, so no watchdog). `TaskConfig`'s handler 0x02A336DC took r5 = 0 as a success (it copied its client's config area, never filled, into the holder
+and marked it received).
+Pass 3 writes +0x74 with the result it gives, once the getter reads as above.
+
+### WifiViewTopScene's init chain (read up to 0x022BE878)
+
+The scene runs member-function steps (+0x14C / +0x14E / +0x150; the game writes 0 / -1 / the function). Pass 3 logs each step change.
+
+| step | what it does | what pass 3 gives |
+| --- | --- | --- |
+| 0x022BDDA4 | waits for NETROOM's login state (0x029EE2A4): 1 -> `0x030CB500([scene], 2)` (the parent's result 2), the friend room list (0x029D0030), the next step; 2 -> the **login error exit** (0x022BDE04 - 0x022BDE38) | T1: the Login task succeeds; the stall guard's exit reuses the error exit |
+| 0x022BDEC8 | `TaskConfig`'s request (0x02A30504, at most once an hour: +0x28), then on at once to 0x022BDF18 (it doesn't wait) | `TaskConfig` 2 |
+| 0x022BDF18 | 0x02A2E6B8 / 0x02A2E9EC (no task), then 0x022BE11C | - |
+| 0x022BE11C | GetMyPrincipalId (0x0339747C, at 0x022BE1C4: **reads the made-up principal id**), `TaskProfile`'s request (0x02A2E770, delegate 0x022BF26C), +0x154 = 3 | `TaskProfile` 2 |
+| 0x022BE278 | waits while +0x154 == 3; 1: the local save's updates, then 0x022BE32C; 2: 0x022BE32C | +0x154 = 2: on |
+| 0x022BE32C / 0x022BE38C | `TaskWFP`'s request (0x02A2FD2C: GameNet +3 = 1); waits for GameNet +3 == 0 | `TaskWFP` 2: its handler 0x02A33778 clears +3 first |
+| 0x022BE73C / 0x022BE798 | the friends' `TaskWFP` (0x022BE3E8 -> 0x02A2FBE8, callback 0x022BF298); waits while +0x158 == 3 | 2: +0x158 = 2, on |
+| 0x022BE7C8 / 0x022BE81C | `TaskReport`'s request (0x02A302A0: GameNet +0x38 = 0); waits for +0x38 != 0 | `TaskReport` 2: its handler 0x02A338D0 stores 2 at +0x38 |
+| 0x022BE878 | an async call (0x029FD544, callback 0x022BF354), then 0x022BEA80 | (not read further) |
+| 0x022BEA80 ... 0x022BF1FC | not read | pass 3's log names each one reached |
+
+### Each task (read; ctors and handlers)
+
+| task | what it does | what it fills | pass 3 | evidence |
+| --- | --- | --- | --- | --- |
+| `TaskConfig` (ctor 0x02A44FC8, vtable 0x100C2FD4) | fetches the game server's settings through the NEX client (its update's state 2 calls 0x02A2CAE4, 0 without a client) | on success its client's +0xE0, which the handler copies (0x9C bytes) into the holder 0x1048C490 (+0x4C received, +0x50 the values: read by 0x02818EF0, 0x02FBBB40, 0x022BE3E8, ...) | **2**: the handler only clears GameNet +2; the built-in values stay, nothing is marked received | 0x02A336DC; 0x028695AC |
+| `TaskProfile` (0x02A45290, 0x100C3018) | this player's profile (0x02A2E770, 0xE8 bytes) or a principal id list's (0x02A2E8AC) from NEX | on 1 its consumer 0x02A33FE8 parses it; the scene writes the local save | **2**: the scene goes on without the save update | 0x022BF26C, 0x022BE278 - 0x022BE310 |
+| `TaskWFP` (0x02A46F2C, 0x100C3188) | NEX (its update not read) | on 1 the handler parses | **2**: GameNet +3 cleared, +0x158 = 2 | 0x02A33778, 0x022BF298 - 0x022BF33C |
+| `TaskReport` (0x02A45AC4) | NEX (not read) | GameNet +0x38 = the result | **2** | 0x02A338D0 - 0x02A33934 |
+| `TaskCommunity` / `TaskReplay` / `TaskShared` / `TaskTournament` (0x02A4476C / 0x02A4561C / 0x02A45E0C / 0x02A4658C) | NEX (handlers not read) | ? | **2** (the game's error path) | inferred |
+| `Logout` / `TaskCleanup` / `TerminateStart` | teardowns | - | **1** (nothing was set up) | as level 2 |
+| `InetStart` (start 0x033AA144) | starts Pia's transport through the game's Pia wrapper (0x0345E2F0 - 0x0345E700 on NetSystem +0xF4, 0x03394D20 / 0x03395E9C); its update polls NetSystem +0xF0's vt +0x5C | Pia's transport | **stopped** (2): a success would leave Pia unstarted for the matching after it | read |
+| `TaskMatching`, `Search`, `Referee`, `Update`, `DataStore` | NEX matchmaking / gathering search / result report / gathering update / DataStore | a gathering, a Pia session, results | **stopped** (2) | inferred from what they name; TaskMatching's request is Matching A / B / C (section 4.3) |
+
+Requests are logged at lib::net's queue (0x033AC4D0 in 0x033AC48C, which 0x0338B764 calls from every request API; the request's
+own call is read from the two frames: e.g. 0x02A30700 is `TaskConfig`'s 0x02A30504).
+
+### The made-up profiles (where the game reads them)
+
+- **This player** (Cemu's nn_act, read by nn_fp too): principal id `0x7Exxxxxx` from a random value in `smash4_net_fake_id.txt` next to
+  Cemu's settings (one per PC: a later step can give each player their own and hand it to the other side over the iroh link), account
+  id `npxxxxxx`, screen name `CEMU_SMASH4_NET_NAME` if set (else the account's own Mii name; `Player` if it has none). Read by the game:
+  nn_fp's GetMyPrincipalId at 0x022BE1C4 (for `TaskProfile`'s request; read); the rest through the nn_act / nn_fp calls the trace logs
+  (which ones and from where: pass 3's log). The Mii data isn't changed, so a name the game takes from the Mii stays the Mii's.
+- **The friend** (Cemu's nn_fp while it has no friend server session): `0x7FF00001`, `NetplayFriend`, `Net friend`. The game's friend
+  cache (lib::net +0xC, 0x1754 bytes) is filled by GetFriendList (0x03385278 -> 0x033852A8, up to 100) and kept by the per-entry
+  update 0x03384E88: GetFriendRelationship (0x03384EC8: +2 = relationship 3), GetFriendPresence (0x03384EEC; only if isValid, 0x03384EF0):
+  +1 isOnline, +8 joinFlagMask, +0xC matchmakeType, +0x10 joinGameId, +0x14 joinGameMode, +0x18 hostPid, +0x1C groupId, +0x20
+  appSpecificData. The list's rows (0x029CF990) are classified by 0x029CED14 (row +0x14): not valid / not online 0xE, not a friend 0xF,
+  no game 0xD, another game 0xC (joinGameId against lib::net +0x24, 0x0338B07C), no gathering 0xA / 0xB, mode & 0xF == 1 with a host
+  that is a valid, online friend (0x029CF31C): appSpecificData [0] / [4] under 4 -> ([1] >> 1) & 1, else 2 / 3; modes 5 / 6 / 8 -> 7,
+  others 8. The friend's presence (online, this game, mode 1, its own host, gathering 0x7FF0A001, data {1, 0, 0, 0, 1}) gives **status
+  0**, which reads as a room to join (inferred: [0] / [4] look like a player count and its limit, [1] bit 1 a closed flag).
+- The game's own presence (UpdateGameMode, what Create Room tells friends) is accepted and logged, sent nowhere: pass 3's log shows
+  the values a real room carries.
+
+### The stall guard (how it never hangs)
+
+No event (scene, task start / end, popup, request, phase, the root's state, the scene's step) for `CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE`
+seconds (30) after the press, while something is pending:
+1. a task running: it ends with 2 and its handler gets 2 (+0x74): the game's own error path (read: 0x033A8DFC);
+2. else WifiViewTopScene in one of the read waits above: its step goes back to 0x022BDDA4 and the NETROOM read there (0x022BDDC0,
+   hooked) gives 2 once: the game's own login error exit (NETROOM's teardown 0x022BCD74, `0x030CB500([scene], 1)`, the step 0x022BDE54).
+   The root's state 0x2A takes a child result 1 to the main menu (0x02C87AC0 - 0x02C87ACC -> 0x02C87E98, read), and pass 1 came back
+   to the main menu this way from the login step. **From a later step it is not proven**: the scene already gave its parent 2 at the
+   login's success (0x022BDDDC; if that parent is the root, its state 0x2A takes 2 to its state 4, whose result map, 0x02C876E4's
+   generic path, isn't read), so whether 1 then reaches the main menu is pass 3's log's to say (`the root sequence ...: state ...`,
+   `back at the main menu: the stall guard's exit ... came back`).
+3. else (taken already, still stalled): "no safe exit proven: quit Cemu", said on screen and in the summary.
+Idle with nothing pending (a task-free screen such as the friend list) is only said (`idle at ...`), so browsing isn't cut short.
+
+### What pass 3's log will answer
+
+| log line | answers |
+| --- | --- |
+| `WifiViewTopScene ...: step ...` after `TaskReport` | how the Online menu's init goes on past 0x022BE878 and whether it reaches its menu (the scenes after it) |
+| `call nn_fp.GetFriendList ... -> ...: 1 friends`, `Cemu's nn_fp GetFriendPresence faked` | whether the game's friend cache takes the made-up friend (when it asks) |
+| `scene push WifiViewFriendListScene`, the net sequence's phases | whether With Friends' list opens and shows "Net friend" (a clip helps) |
+| `lib::net request Matching A / B / C (... from ...)`, `task TaskMatching ... STOPPED` | what Create Room and Join request (9.1) and that TaskMatching is the next wall |
+| `Cemu's nn_fp UpdateGameMode faked: the game's own presence ...` | the presence a room carries (the values a real friend's must have) |
+| `call nn_act.* / nn_fp.GetMy*` | which made-up profile values the game reads, from where |
+| `STALLED at ...`, `back at the main menu: the stall guard's exit ... came back` | where it waits next and whether the exit is safe from there |

@@ -3372,6 +3372,25 @@ both sides (0165: the same frame); back in the select after the results (entry 2
 controller worked. The checksum logs differ only from frame 4042 on, the results screen after the match (the RNG; not synced there).
 0167 wasn't exercised (one PC: no re-run starts in the counts); the loop fix still wants a two-PC match with rollbacks.
 
+## The With Friends probe's pass 3 (0172)
+
+Run 106's pass 2 hung on WifiViewTopScene because a result the probe gave a task never reached the game: the game's handler reads
+it from the task's +0x74 (the result getter the delegate caller 0x033A8DFC calls), and 0168 only set r3. Pass 3
+(`F5_probe.bat` 3, `CEMU_SMASH4_NET_FRIENDS_PROBE=3`) writes +0x74 and gives each NEX task the result its code reads as the offline
+console's own (`TaskConfig` / `TaskProfile` / `TaskWFP` / `TaskReport` 2: the Online menu's init goes on), stops where a success would
+leave a NEX / Pia object unmade (`InetStart`, `TaskMatching`, ...), gives this player a made-up profile (a random id kept next to Cemu's
+settings, `CEMU_SMASH4_NET_NAME`) and nn_fp a made-up friend in a joinable room ("Net friend"), and never hangs (a stall guard after 30 s
+without an event: the task's error path, else the scene's own login error exit). Still offline, nothing contacted, no netplay.
+Details: cemu/README.md "0172", docs/with-friends-piggyback.md 11.
+
+**Pass 3 (one PC):** `F5_probe.bat` (patches 0101 - 0172), press **3**. Start Smash 4, press **ONLINE**, **OK** at "Connect to
+Nintendo Network?", then **With Friends**: look for "Net friend" in the friend list, try **Create Room**, back out, **Join** "Net
+friend". OK on every error; if nothing happens for 30 s the probe takes the game back by itself (`Friends probe: stopped at a stall:
+...`). Close Cemu at the main menu. **Send:** `F5L3_logs.zip`, a clip of the screens, and the `Friends probe:` lines. **What to look
+for:** `[fp] 0172: pass 3 (56 more code words checked ...)` at the install; `WifiViewTopScene ...: step ...` (how far the Online
+menu's init gets); `pass 3: given the result 2` / `STOPPED with 2`; `nn_fp.GetFriendList ... 1 friends`; `Matching A / B / C`;
+`Cemu's nn_fp UpdateGameMode faked`; `STALLED at` / `idle at`; the summary's "screens reached".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

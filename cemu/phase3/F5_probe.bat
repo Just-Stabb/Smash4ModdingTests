@@ -4,8 +4,10 @@ rem the game's OWN Online menu -> With Friends screens get in an offline Cemu, s
 rem over our netplay link and building our own room on the Online select. Nothing is made to work: you will see the game's own errors.
 rem Cemu is kept offline for this run whatever online files or account it has: no Nintendo or Pretendo server is contacted, and every
 rem network call the game tries is refused on your PC and logged. Put this file next to the new Cemu.exe (the build with patches 0101 to
-rem 0168). It asks which pass: 1 (the first: logging only) or 2 (the second: the login trick). When Cemu closes the logs are renamed
-rem (F5_ for pass 1, F5L2_ for pass 2) and zipped (F5_logs.zip / F5L2_logs.zip) for you to send.
+rem 0172). It asks which pass: 1 (the first: logging only), 2 (the second: the login trick) or 3 (the third, patch 0172: the game's
+rem network tasks given the results an offline console gets, a made-up profile for you and a made-up friend to join). When Cemu closes
+rem the logs are renamed (F5_ for pass 1, F5L2_ for pass 2, F5L3_ for pass 3) and zipped (F5_logs.zip / F5L2_logs.zip / F5L3_logs.zip)
+rem for you to send.
 setlocal
 cd /d "%~dp0"
 if not exist "Cemu.exe" (
@@ -35,11 +37,14 @@ echo.
 echo Which pass?
 echo   1 = the first pass: the game's own Online menu, everything logged ^(start with this one^)
 echo   2 = the second pass: the same with the login trick ^(how far the friend list, Create Room and Join get^)
-choice /c 12 /n /m "Press 1 or 2: "
+echo   3 = the third pass: past where pass 2 stopped, with a made-up friend to join ^(send this one after pass 2^)
+choice /c 123 /n /m "Press 1, 2 or 3: "
 set "LEVEL=1"
 if errorlevel 2 set "LEVEL=2"
+if errorlevel 3 set "LEVEL=3"
 set "PFX=F5"
 if "%LEVEL%"=="2" set "PFX=F5L2"
+if "%LEVEL%"=="3" set "PFX=F5L3"
 rem ---- the probe's settings: only these lines (no settings file next to Cemu.exe is read) ----
 set "CEMU_SMASH4_INI=%~dp0F5_no_settings_file.ini"
 set CEMU_SMASH4_PROBE2_OFF=1
@@ -52,6 +57,11 @@ rem a network task still running after this many seconds ends with an error (the
 set CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT=45
 rem pass 2: tasks that need Nintendo Network's game server stop with an error instead of running (stop); run lets them run
 set CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=stop
+rem pass 3 (0172): nothing happening for this many seconds while the game waits on something: the probe takes the game's own error
+rem way back to the main menu (it never hangs). Your made-up profile's id is kept in smash4_net_fake_id.txt next to Cemu's settings
+rem (a random number, not your account's); CEMU_SMASH4_NET_NAME, if you set it before running this file, is your made-up name (else
+rem your Mii's name stays)
+set CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE=30
 rem no netplay: nothing from the F2 - F4 bats
 set CEMU_SMASH4_NET=
 set CEMU_SMASH4_NET_TRANSPORT=
@@ -69,8 +79,15 @@ echo 1. Start Super Smash Bros. for Wii U. On the main menu press ONLINE.
 echo    Cemu stays offline: nothing leaves this PC. The bottom of the Cemu window shows "Friends probe: ..." lines
 echo    ^(the screen reached, where it stopped^).
 echo 2. If the game asks to connect to Nintendo Network, press OK ^(yes^). Note any error code it shows ^(like 102-1021^).
+if "%LEVEL%"=="3" goto steps3
 echo 3. If you reach the Online menu: press With Friends. If a friend list shows: try Create Room, then go back and try
 echo    Join ^(any entry^). Press OK on every error, wait up to a minute on any "please wait".
+goto stepsend
+:steps3
+echo 3. If you reach the Online menu: press With Friends. Look at the friend list: a made-up friend called "Net friend"
+echo    should be there. Try Create Room. Then go back and Join "Net friend". Press OK on every error, wait up to a
+echo    minute on any "please wait": if nothing happens for 30 seconds the probe takes the game back by itself.
+:stepsend
 echo 4. Whenever it stops, it comes back to the main menu by itself ^(or after the game's error^) and Cemu shows
 echo    "Friends probe: back at the main menu: got as far as ...". Then close Cemu.
 echo This window renames and zips the logs when Cemu closes: leave it open.

@@ -7200,8 +7200,92 @@ v288 and on be400445; the Python tests ok; the bats' bracket check 0 ERROR. 0170
 fade / send-out branches 0x029ABE5C - 0x029ABEBC, the menu's fade-in 0x029ACE30 - 38, the decision 0x0299FB8C / 90, the page restart
 0x029AB9B8 and its callers, the fade-in 0x03023ACC, the resume 0x0218ABE8).
 
+### 0172: the With Friends probe's pass 3 (past where pass 2 stopped; a made-up profile and a made-up friend; F5_probe.bat 3)
+
+Run 106's pass 2 stopped in `WifiViewTopScene` ("loading" for ever) after the probe ended `TaskConfig` and `TaskProfile` with result
+2. **Why it hung (cause, from the code):** a lib::net task's result reaches the game's handler through the delegate caller 0x033A8DFC
+(called each frame from 0x0339C29C), which passes r5 = the task's result getter (vtable +0x34: `lwz r3, 0x74(r3); blr`, the task's
++0x74, which a task's own update writes). 0168 put the result in r3 at the task step's read (0x033A8F44) only, so +0x74 stayed 0:
+TaskProfile's delegate 0x022BF26C took 0 (not 1, 2 or 3: the scene's +0x154 left at 3) and the scene's step 0x022BE278 waited on it
+for ever; TaskConfig's handler 0x02A336DC took 0 as a success. Levels 1 / 2 are left as they were (the brief: as before).
+
+Level 3 (`CEMU_SMASH4_NET_FRIENDS_PROBE=3`, also `tasks` / `fake`; the environment only, as 0168) is level 2 (T1, Cemu offline, every
+nsysnet / nlibcurl call refused and logged, nothing contacted, no online files, no netplay) plus:
+- **Each task gets a result the game's code reads as the offline console's own outcome, written where the game reads it** (+0x74, once
+  the getter reads as `lwz r3, 0x74(r3); blr`; otherwise said and not written), or a **stop** where a success would leave a NEX / Pia
+  object unmade. Its start and update are not run (no NEX / Pia object is touched). From each task's code (docs/with-friends-piggyback.md 11):
+  - `TaskConfig` 2: its update needs the NEX client (0x02A2CAE4 is 0 without one); its handler 0x02A336DC only clears GameNet +2 on
+    2 / 3 (the built-in settings kept, the holder 0x1048C490 not marked received); the scene doesn't wait for it.
+  - `TaskProfile` 2: the scene's delegate 0x022BF26C sets +0x154 = 2, and 0x022BE278 goes on to 0x022BE32C (1 would also write the
+    local save: 0x0300B404 / 0x030C73F0 / 0x030C6568).
+  - `TaskWFP` 2: its handler 0x02A33778 clears GameNet +3 (0x022BE38C's wait) and parses only on 1; the friends' one's callback
+    0x022BF298 sets +0x158 = 2 (0x022BE798 goes on).
+  - `TaskReport` 2: its handler 0x02A338D0 keeps the result at GameNet +0x38 (0x022BE81C waits for it to be nonzero).
+  - `TaskCommunity` / `TaskReplay` / `TaskShared` / `TaskTournament` 2 (their handlers not read: the game's error path); a task the
+    table doesn't name: 2, said. Teardowns (`Logout`, `TaskCleanup`, `TerminateStart`): 1.
+  - **Stopped** (2, said on screen and in the summary): `InetStart` (Pia's transport start: 0x033AA144 calls the game's Pia wrapper
+    0x0345E2F0 - 0x0345E700 on NetSystem +0xF4), `TaskMatching` (Create Room / Join: a gathering and a Pia session never made),
+    `Search`, `Referee`, `Update`, `DataStore`. `Login` runs (T1). `CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run`: every task runs.
+- **This player's made-up profile** (Cemu's nn_act, iosu_act's `FillAccountData`): the principal id `0x7Exxxxxx` from a random value kept
+  in `smash4_net_fake_id.txt` next to Cemu's settings (made once; never an account's), the account id `npxxxxxx` from it, and
+  `CEMU_SMASH4_NET_NAME` as the screen name when it is set (else the account's own Mii name, `Player` if it has none; the Mii data
+  itself is left). The account stays an offline one. nn_fp's GetMyPrincipalId / GetMyAccountId / GetMyScreenName read them from nn_act.
+  Made so a later step can give each player their own (the id file is per PC) and swap the made-up friend for the other player's.
+- **A made-up friend** (Cemu's nn_fp, iosu_fpd, while it has no friend server session): principal id `0x7FF00001`, account id
+  `NetplayFriend`, name `Net friend`, relationship 3, online, in this game (joinGameId = lib::net +0x24, the id 0x023A7770 sets;
+  0x10110E00 when lib::net isn't made yet), joinGameMode 1, its own host, gathering 0x7FF0A001, appSpecificData {1, 0, 0, 0, 1, 0 ...}:
+  the presence the With Friends list's classifier 0x029CED14 reads as status 0 (a room to join; inferred from the code) and Cemu's
+  IsJoinable accepts (matchmakeType 1). Its Mii: a copy of this player's, renamed, its CRC re-made (left as it was if the CRC isn't the
+  one expected). GetFriendList / GetFriendListAll / GetFriendListEx / GetFriendPresence / GetFriendRelationship / GetFriendAccountId /
+  GetFriendScreenName / GetFriendMii / GetBasicInfoAsync give it; IsOnline says 1; UpdateGameMode (the game's own room presence) is
+  accepted, logged and sent nowhere.
+- Three more hooks: the root sequence's update (0x02C876F8 `mr r31, r3`, each frame: its state +0x8C, WifiViewTopScene's step +0x150
+  named, the stall guard), WifiViewTopScene's login step's NETROOM read (0x022BDDC0 `bl 0x29ee2a4`: the scene taken; the stall guard's
+  exit) and lib::net's task queue (0x033AC4D0 `addi r3, r3, 8`: every task requested and the request's call, e.g. `task TaskConfig
+  (...) requested by 0x02a30700 (0x02A30504 (TaskConfig))`).
+- **The stall guard** (`CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE`, 30 s, 5 - 600): no scene change, task event, popup, request, phase, root
+  state or scene step for that long after the Online press **while something is pending** (a task running, or WifiViewTopScene's step
+  one of its read init-chain waits): (1) a running task ends with 2 and its handler is given 2 (the game's own error path; proven through
+  0x033A8DFC); else (2) the scene's step goes back to its login step 0x022BDDA4 and that step's NETROOM read gives 2 once: **the game's
+  own login error exit** (0x022BDE04 - 0x022BDE38: NETROOM's teardown 0x022BCD74, `0x030CB500([scene], 1)`, the step 0x022BDE54); the
+  root's state 0x2A takes a child result 1 to the main menu (0x02C87AC0 - 0x02C87ACC -> 0x02C87E98). That exit brought pass 1 back to
+  the main menu from the login step; from a later step (after the scene already gave its parent the result 2 at 0x022BDDDC, and with
+  the scene's parent not proven to be the root) it is not proven: the log says whether the main menu came back (`back at the main menu: the stall guard's exit ... came back`); else (3)
+  "no safe exit proven: quit Cemu", said. Idle with nothing pending (the player on the friend list) is only said.
+- Logs: `[fp] 0172: pass 3 (56 more code words checked ...)` with the made-up profile at the install; `[fp] 0172 +s: task X (...)
+  requested by ...`, `... starts; ...; pass 3: given the result 2: <why>` / `STOPPED with 2`, `... the probe's result 2 (its update not
+  run); +0x74 = 2 (its getter ...)`, `the root sequence ...: state 0x2a -> 4`, `WifiViewTopScene ...: step 0x022be278 (TaskProfile's
+  result wait ...) (+0x154 ..., GameNet +2 / +3 / +0x38)`, `Cemu's nn_fp GetFriendPresence faked: ...`, `STALLED at ...`, `idle at ...`.
+  The summary (`smash4_friends_probe.txt`) adds "screens reached", the screen a stop happened on, and pass 3's lines (results given,
+  what Cemu faked, the made-up profiles, the scene's last step, the stall guard).
+- F5_probe.bat asks 1 / 2 / 3; pass 3's logs are `F5L3_*` in `F5L3_logs.zip`; its steps: Online, OK, With Friends, the friend list
+  ("Net friend"), Create Room, back, Join "Net friend", OK on errors.
+- Hello string `0101-0172`.
+
+Checked here (0172):
+- `rollback_store_test.cpp`, `TestFriendsProbe0172`: the setting (3 / tasks / fake; IDLE clamped); below level 3 no profile, friend or
+  file; the id file made, read again (the same id), another player's file, a damaged one; `CEMU_SMASH4_NET_NAME`; UTF-8 -> UTF-16; the
+  made-up friend's presence through a model of the classifier 0x029CED14 (status 0; offline 0xE; another game 0xC) and of Cemu's
+  IsJoinable, the game's own id followed; the Mii renamed with its CRC-16 re-made (the CRC's check value), a bad CRC left; Cemu's side's
+  rate-limited lines; the install (a pass-3 word changed: nothing hooked at level 3; level 2 doesn't read them; as read: 11 + 12 + 3
+  hooks, T1); the press, the root's state, the scene taken at its login step (the call made); a request queued and its call found;
+  every task's rule (given with +0x74, a getter not as read, the six stops, Login, TASKS=run); the stall guard (idle with nothing
+  pending, a running task ended with +0x74 = 2, the scene's own error exit once, no safe exit, the scene gone); back at the main menu
+  and the summary's lines; level 2 as before (no +0x74). `TestFriendsProbe0168` (levels 1 / 2) unchanged and passing; the hellos
+  `0101-0172`.
+- `check_gameplay_sites.py`: the 56 words (1376 sites, none differ in cross_f v288 or be400445).
+- The Cemu-side files beyond Smash4Probe.cpp (`iosu_act.cpp`, `iosu_fpd.cpp`, `Smash4Probe.h`) only syntax-checked here (g++
+  `-fsyntax-only` against the tree); their fakes are run only in the game.
+- A fresh tree (29f2f1f + 0101 - 0172): `run_rollback_store_test.sh`, `run_net_mapping_test.sh`, `run_iroh_link_test.sh`,
+  `tools/rollback/*_test.py`, `bat_paren_check.py` over the bats.
+
+Not confirmed here (needs the game, pass 3's log): what follows TaskReport (WifiViewTopScene's steps 0x022BE878 on are not read), whether
+the friend cache picks the made-up friend up (`nn_fp.GetFriendList` -> 1 friend at the boot or after), whether the With Friends list
+shows it and what Create Room and Join request (Matching A / B / C; TaskMatching is stopped), which nn_act / nn_fp calls read the
+made-up profile, and whether the stall guard's exit from a later step brings the main menu back.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0171), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0172), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

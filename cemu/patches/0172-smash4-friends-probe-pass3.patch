@@ -1,0 +1,1235 @@
+Smash 4 rollback netplay, phase 3: the With Friends probe's pass 3 (0101 - 0172; CEMU_SMASH4_NET_FRIENDS_PROBE=3, F5_probe.bat 3).
+Pass 2 hung because a result the probe gave a task never reached the game (the handler reads the task's +0x74 through its result
+getter); pass 3 writes it and gives each NEX task the result its code reads as the offline console's own, stops where a success would
+leave a NEX / Pia object unmade, gives this player a made-up profile (Cemu's nn_act) and nn_fp a made-up friend in a joinable room,
+logs the root's state, WifiViewTopScene's steps and every task request, and never hangs (the stall guard). Cemu stays offline;
+nothing is contacted; no netplay. cemu/README.md "0172", docs/with-friends-piggyback.md 11.
+diff --git a/src/Cafe/IOSU/legacy/iosu_act.cpp b/src/Cafe/IOSU/legacy/iosu_act.cpp
+index 11e613a..fbfc0d3 100644
+--- a/src/Cafe/IOSU/legacy/iosu_act.cpp
++++ b/src/Cafe/IOSU/legacy/iosu_act.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "Cafe/IOSU/kernel/iosu_kernel.h"
+ #include "Cafe/IOSU/nn/iosu_nn_service.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0172: the With Friends probe's made-up profile (pass 3)
+ 
+ using namespace iosu::kernel;
+ 
+@@ -100,6 +101,29 @@ void FillAccountData(const Account& account, const bool online_enabled, int inde
+ 		data.simpleAddressId = 0;
+ 		memset(data.accountId, 0x00, sizeof(data.accountId));
+ 	}
++	// patch 0172: the With Friends probe's pass 3 (CEMU_SMASH4_NET_FRIENDS_PROBE=3; Cemu is offline then, so the account's own ids were
++	// cleared above): a made-up principal id and NNID-style account id (from a random value kept next to Cemu's settings, never the
++	// account's) and CEMU_SMASH4_NET_NAME as the screen name when it is set (else the account's own Mii name, "Player" if it has none).
++	// The account stays an offline one (isNetworkAccount false)
++	if (Smash4Probe::FriendsProbeLevel() >= 3)
++	{
++		data.principalId = Smash4Probe::FriendsProbeMyPid();
++		const std::string accountId = Smash4Probe::FriendsProbeMyAccountId();
++		memset(data.accountId, 0x00, sizeof(data.accountId));
++		memcpy(data.accountId, accountId.data(), std::min(accountId.size(), sizeof(data.accountId) - 1));
++		std::string name = Smash4Probe::FriendsProbeMyName();
++		if (name.empty() && data.miiNickname[0] == 0)
++			name = "Player";
++		if (!name.empty())
++		{
++			uint16 name16[ACT_NICKNAME_LENGTH];
++			Smash4Probe::FriendsProbeName16(name, name16, ACT_NICKNAME_LENGTH);
++			for (sint32 i = 0; i < ACT_NICKNAME_LENGTH; i++)
++				data.miiNickname[i] = name16[i];
++		}
++		Smash4Probe::FriendsProbeFaked("nn_act (iosu_act) account", fmt::format("slot {}: principal id 0x{:08x}, account id {}, screen name {}", index,
++			data.principalId, accountId, name.empty() ? std::string("the account's own Mii name (not logged)") : "\"" + name + "\""));
++	}
+ }
+ 
+ void iosuAct_loadAccounts()
+diff --git a/src/Cafe/IOSU/legacy/iosu_fpd.cpp b/src/Cafe/IOSU/legacy/iosu_fpd.cpp
+index b3f7e5d..61cf9b3 100644
+--- a/src/Cafe/IOSU/legacy/iosu_fpd.cpp
++++ b/src/Cafe/IOSU/legacy/iosu_fpd.cpp
+@@ -12,6 +12,7 @@
+ #include "Cafe/IOSU/nn/iosu_nn_service.h"
+ #include "Common/socket.h"
+ #include "Common/CafeString.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0172: the With Friends probe's made-up friend (pass 3)
+ 
+ std::mutex g_friend_notification_mutex;
+ std::vector< std::pair<std::string, int> > g_friend_notifications;
+@@ -235,6 +236,61 @@ namespace iosu
+ 			convertFPDTimestampToDate(frd->lastOnlineTimestamp, &friendData->friendExtraData.lastOnline);
+ 		}
+ 
++		// patch 0172: the With Friends probe's pass 3 (CEMU_SMASH4_NET_FRIENDS_PROBE=3): while there is no friend server session (Cemu is
++		// offline then), a made-up friend (Smash4Probe::FriendsProbeFriend: a fixed made-up principal id, online in this game in a joinable
++		// room) is listed; its Mii is a copy of this player's renamed to its name. Nothing from a real account, nothing sent anywhere
++		static bool ProbeFriend(Smash4Probe::FriendsProbeFakeFriend& f)
++		{
++			return !g_fpd.nexFriendSession && Smash4Probe::FriendsProbeFriend(f);
++		}
++
++		static void ProbeFriendGameMode(const Smash4Probe::FriendsProbeFakeFriend& f, GameMode& gameMode)
++		{
++			gameMode.joinFlagMask = f.joinFlagMask;
++			gameMode.matchmakeType = f.matchmakeType;
++			gameMode.joinGameId = f.joinGameId;
++			gameMode.joinGameMode = f.joinGameMode;
++			gameMode.hostPid = f.hostPid;
++			gameMode.groupId = f.groupId;
++			memcpy(gameMode.appSpecificData, f.appSpecificData, sizeof(gameMode.appSpecificData));
++		}
++
++		static void ProbeFriendScreenName(const Smash4Probe::FriendsProbeFakeFriend& f, uint16be* out, size_t n)
++		{
++			std::vector<uint16> name(n);
++			Smash4Probe::FriendsProbeName16(f.name, name.data(), n);
++			for (size_t i = 0; i < n; i++)
++				out[i] = name[i];
++		}
++
++		static void ProbeFriendMii(uint8* out)
++		{
++			memset(out, 0, FFL_SIZE);
++			if (iosu::act::getMii(iosu::act::getCurrentAccountSlot(), (FFLData_t*)out) && !Smash4Probe::FriendsProbeFriendMii(out, FFL_SIZE))
++				Smash4Probe::FriendsProbeFaked("nn_fp friend Mii", "this player's Mii's CRC isn't the one expected: the copy keeps its name");
++		}
++
++		static void ProbeFriendData(const Smash4Probe::FriendsProbeFakeFriend& f, FriendData* friendData)
++		{
++			memset(friendData, 0, sizeof(FriendData));
++			friendData->type = 1; // friend
++			friendData->pid = f.pid;
++			strncpy((char*)friendData->nnid, f.accountId.c_str(), sizeof(friendData->nnid) - 1);
++			ProbeFriendScreenName(f, friendData->screenname, sizeof(friendData->screenname) / sizeof(uint16be));
++			ProbeFriendMii(friendData->mii);
++			friendData->friendExtraData.isOnline = 1;
++			friendData->friendExtraData.gameKey.titleId = CafeSystem::GetForegroundTitleId();
++			ProbeFriendGameMode(f, friendData->friendExtraData.gameMode);
++			friendData->uknDate.year = 2018;
++			friendData->uknDate.day = 1;
++			friendData->uknDate.month = 1;
++			friendData->uknDate.hour = 1;
++			friendData->uknDate.minute = 1;
++			friendData->uknDate.second = 1;
++			friendData->friendExtraData.approvalTime = friendData->uknDate;
++			friendData->friendExtraData.lastOnline = friendData->uknDate;
++		}
++
+ 		void NexFriendRequestToFPDFriendData(const nexFriendRequest* frdReq, bool isIncoming, FriendData* friendData)
+ 		{
+ 			memset(friendData, 0, sizeof(FriendData));
+@@ -613,6 +669,12 @@ namespace iosu
+ 				if(numVecIn != 0 || numVecOut != 1)
+ 					return FPResult_InvalidIPCParam;
+ 				bool isOnline = g_fpd.nexFriendSession ? g_fpd.nexFriendSession->isOnline() : false;
++				Smash4Probe::FriendsProbeFakeFriend probe;
++				if (ProbeFriend(probe))
++				{
++					isOnline = true; // patch 0172: the made-up friend's list is "online" (nothing is: Cemu is offline)
++					Smash4Probe::FriendsProbeFaked("nn_fp IsOnline", "1 (no friend server session; the made-up friend's list)");
++				}
+ 				return WriteValueOutput<uint32be>(vecOut, isOnline?1:0);
+ 			}
+ 
+@@ -804,6 +866,15 @@ namespace iosu
+ 						cemuLog_log(LogType::Force, "GetFriendAccountId: PID {} not found", pid);
+ 					}
+ 				}
++				else if (Smash4Probe::FriendsProbeFakeFriend probe; ProbeFriend(probe))
++				{
++					for (uint32 i = 0; i < count; i++)
++						if (pidList[i] == probe.pid)
++						{
++							accountId[i].assign(probe.accountId.c_str());
++							Smash4Probe::FriendsProbeFaked("nn_fp GetFriendAccountId", "the made-up friend's " + probe.accountId);
++						}
++				}
+ 				return FPResult_Ok;
+ 			}
+ 
+@@ -851,6 +922,17 @@ namespace iosu
+ 						cemuLog_log(LogType::Force, "GetFriendScreenName: PID {} not found", pid);
+ 					}
+ 				}
++				else if (Smash4Probe::FriendsProbeFakeFriend probe; ProbeFriend(probe))
++				{
++					for (uint32 i = 0; i < count; i++)
++						if (pidList[i] == probe.pid)
++						{
++							nameList[i].assignFromUTF8(probe.name);
++							if (languageList)
++								languageList[i] = 0;
++							Smash4Probe::FriendsProbeFaked("nn_fp GetFriendScreenName", "the made-up friend's \"" + probe.name + "\"");
++						}
++				}
+ 				return FPResult_Ok;
+ 			}
+ 
+@@ -883,6 +965,15 @@ namespace iosu
+ 						}
+ 					}
+ 				}
++				else if (Smash4Probe::FriendsProbeFakeFriend probe; ProbeFriend(probe))
++				{
++					for (uint32 i = 0; i < count; i++)
++						if (pidList[i] == probe.pid)
++						{
++							ProbeFriendMii((uint8*)&miiList[i]);
++							Smash4Probe::FriendsProbeFaked("nn_fp GetFriendMii", "the made-up friend's (a copy of this player's Mii, renamed)");
++						}
++				}
+ 				return FPResult_Ok;
+ 			}
+ 
+@@ -921,6 +1012,18 @@ namespace iosu
+ 						}
+ 					}
+ 				}
++				else if (Smash4Probe::FriendsProbeFakeFriend probe; ProbeFriend(probe))
++				{
++					for (uint32 i = 0; i < count; i++)
++						if (pidList[i] == probe.pid)
++						{
++							presenceList[i].isOnline = 1;
++							presenceList[i].isValid = 1;
++							ProbeFriendGameMode(probe, presenceList[i].gameMode);
++							Smash4Probe::FriendsProbeFaked("nn_fp GetFriendPresence", fmt::format("the made-up friend online in game 0x{:08x}, mode {}, "
++								"host 0x{:08x}, gathering 0x{:08x}", probe.joinGameId, probe.joinGameMode, probe.hostPid, probe.groupId));
++						}
++				}
+ 				return FPResult_Ok;
+ 			}
+ 
+@@ -957,6 +1060,15 @@ namespace iosu
+ 						}
+ 					}
+ 				}
++				else if (Smash4Probe::FriendsProbeFakeFriend probe; ProbeFriend(probe))
++				{
++					for (uint32 i = 0; i < count; i++)
++						if (pidList[i] == probe.pid)
++						{
++							relationshipList[i] = probe.relationship;
++							Smash4Probe::FriendsProbeFaked("nn_fp GetFriendRelationship", fmt::format("the made-up friend: {}", probe.relationship));
++						}
++				}
+ 				return FPResult_Ok;
+ 			}
+ 
+@@ -973,7 +1085,17 @@ namespace iosu
+ 					return FPResult_InvalidIPCParam;
+ 				}
+ 				if (!g_fpd.nexFriendSession)
++				{
++					Smash4Probe::FriendsProbeFakeFriend probe;
++					if (ProbeFriend(probe) && startIndex == 0 && maxCount >= 1)
++					{
++						((betype<FriendPID>*)vecOut[0].basePhys.GetPtr())[0] = probe.pid;
++						Smash4Probe::FriendsProbeFaked(isAll ? "nn_fp GetFriendListAll" : "nn_fp GetFriendList", fmt::format("the made-up friend 0x{:08x}",
++							probe.pid));
++						return WriteValueOutput<uint32be>(vecOut+1, 1);
++					}
+ 					return WriteValueOutput<uint32be>(vecOut+1, 0);
++				}
+ 				betype<FriendPID>* pidList = (betype<FriendPID>*)vecOut[0].basePhys.GetPtr();
+ 				std::vector<FriendPID> temporaryPidList;
+ 				temporaryPidList.resize(std::min<size_t>(maxCount, 500));
+@@ -1095,6 +1217,15 @@ namespace iosu
+ 						memset(friendData, 0, sizeof(FriendData));
+ 					}
+ 				}
++				else if (Smash4Probe::FriendsProbeFakeFriend probe; ProbeFriend(probe))
++				{
++					for (uint32 i = 0; i < count; i++)
++						if (pidList[i] == probe.pid)
++						{
++							ProbeFriendData(probe, friendOutput + i);
++							Smash4Probe::FriendsProbeFaked("nn_fp GetFriendListEx", "the made-up friend's data");
++						}
++				}
+ 				return FPResult_Ok;
+ 			}
+ 
+@@ -1130,6 +1261,25 @@ namespace iosu
+ 				if (!g_fpd.nexFriendSession)
+ 				{
+ 					memset(basicInfoList, 0, sizeof(FriendBasicInfo) * sizeof(count));
++					if (Smash4Probe::FriendsProbeFakeFriend probe; ProbeFriend(probe))
++					{
++						for (uint32 i = 0; i < count; i++)
++							if (pidListBE[i] == probe.pid)
++							{
++								FriendBasicInfo& b = basicInfoList[i];
++								memset(&b, 0, sizeof(FriendBasicInfo));
++								b.pid = probe.pid;
++								strncpy(b.nnid, probe.accountId.c_str(), sizeof(b.nnid) - 1);
++								ProbeFriendScreenName(probe, b.screenname, sizeof(b.screenname) / sizeof(uint16be));
++								ProbeFriendMii(b.miiData);
++								b.uknDate90.day = 1;
++								b.uknDate90.month = 1;
++								b.uknDate90.hour = 1;
++								b.uknDate90.minute = 1;
++								b.uknDate90.second = 1;
++								Smash4Probe::FriendsProbeFaked("nn_fp GetBasicInfoAsync", "the made-up friend's");
++							}
++					}
+ 					return FPResult_Ok;
+ 				}
+ 				IPCCommandBody* cmd = ServiceCallDelayCurrentResponse();
+@@ -1412,7 +1562,20 @@ namespace iosu
+ 				if (numVecIn != 2 || numVecOut != 0)
+ 					return FPResult_InvalidIPCParam;
+ 				if (!g_fpd.nexFriendSession)
+-					return FPResult_RequestFailed;
++				{
++					// patch 0172: pass 3: the game's own presence (what Create Room / the room says to friends) logged, kept nowhere, sent nowhere
++					if (Smash4Probe::FriendsProbeLevel() < 3)
++						return FPResult_RequestFailed;
++					DeclareInputPtr(probeMode, iosu::fpd::GameMode, 1, 0);
++					std::string app;
++					for (uint8 b : probeMode->appSpecificData)
++						app += fmt::format("{:02x}", b);
++					Smash4Probe::FriendsProbeFaked("nn_fp UpdateGameMode", fmt::format("the game's own presence, accepted and sent nowhere: join flags "
++						"0x{:x}, matchmake type {}, game 0x{:08x}, mode 0x{:x}, host 0x{:08x}, gathering 0x{:08x}, app data {}",
++						(uint32)probeMode->joinFlagMask, (uint32)probeMode->matchmakeType, (uint32)probeMode->joinGameId, (uint32)probeMode->joinGameMode,
++						(uint32)probeMode->hostPid, (uint32)probeMode->groupId, app));
++					return FPResult_Ok;
++				}
+ 				DeclareInputPtr(gameMode, iosu::fpd::GameMode, 1, 0);
+ 				uint32 messageLength = vecIn[1].size / sizeof(uint16be);
+ 				if(messageLength == 0 || (vecIn[1].size%sizeof(uint16be)) != 0)
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index f7eea8b..7b6d6ee 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -39,6 +39,7 @@
+ #include <condition_variable>                        // patch 0147: the hello's hashes' thread
+ #include <shared_mutex>                              // patch 0146: the display lists noted for the GPU's indirect buffers
+ #include <vector>
++#include <random>                                    // patch 0172: the made-up id
+ 
+ // What it logs (smash4_probe.log in Cemu's user folder):
+ // - every battle seed the game sets (0x02D87E00, RNG instance 0 at 0x105759C0) and every clock seed
+@@ -18134,7 +18135,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0170";
++	static std::string s_netHelloPatches = "0101-0172";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -27375,7 +27376,25 @@ namespace Smash4Probe
+ 	// watchdog only: a riskier second pass). The offline guard (Cemu's side, from Cemu's start: the level is read from the environment only)
+ 	// keeps every request away from any server: ActiveSettings::IsOnlineEnabled false, and nsysnet's connect / send / sendto / sendto_multi /
+ 	// getaddrinfo / gethostbyname and nlibcurl's curl_easy_perform refused (FriendsProbeDeny)
+-	static int s_fpLevel = 0;                         // CEMU_SMASH4_NET_FRIENDS_PROBE: 0 off, 1 logging, 2 logging + T1
++	// 0172: level 3 (pass 3, "3" / "tasks" / "fake"; docs/with-friends-piggyback.md 11) is level 2 that goes past where pass 2 stopped.
++	// Pass 2 hung at WifiViewTopScene's step 0x022BE278: a task the probe ended had its result only in r3, but the game's handler gets it
++	// from the task's result getter (the delegate caller 0x033A8DFC, called each frame from 0x0339C29C, passes r5 = vtable +0x34's result,
++	// "lwz r3, 0x74(r3); blr": the task's +0x74, which a task's own update writes), so TaskProfile's delegate 0x022BF26C got 0 (not 1, 2 or
++	// 3: +0x154 left at 3, the wait for ever) and TaskConfig's handler 0x02A336DC took 0 as a success. Level 3 writes +0x74 with the result
++	// it gives (once the getter reads as that). Then each task started while NEX isn't logged in gets the result its code reads as the
++	// offline console's own outcome, or is stopped where a success would leave a NEX / Pia object unmade for what follows (s_fp3Policy:
++	// TaskConfig / TaskProfile / TaskWFP / TaskReport 2 and on, the teardowns 1, InetStart / TaskMatching / Search / Referee / Update /
++	// DataStore stopped with 2). Cemu's nn_act gives this player a made-up principal id / account id (a random value kept in
++	// smash4_net_fake_id.txt next to Cemu's settings) and CEMU_SMASH4_NET_NAME as the screen name; Cemu's nn_fp lists a made-up friend
++	// (FriendsProbeFriend: online in this game, in a joinable room as the With Friends list's classifier 0x029CED14 reads a presence).
++	// Three more hooks: the root sequence's update (0x02C876F8 "mr r31, r3", each frame: its state +0x8C, WifiViewTopScene's step +0x150
++	// logged, the stall guard), WifiViewTopScene's login step's NETROOM read (0x022BDDC0 "bl 0x029EE2A4": the scene taken; the stall
++	// guard's exit) and lib::net's task queue (0x033AC4D0 "addi r3, r3, 8": every task requested, by which request). The stall guard:
++	// no event for CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE seconds (30) after the press while something is pending (a task running, or the
++	// scene's step one of its init chain's read waits): a running task ends with 2 (the game's error path, its handler given 2), else the
++	// scene's step goes back to its login step, whose NETROOM read then gives 2: the game's own login error exit (0x022BDE04 - 0x022BDE38:
++	// NETROOM's teardown 0x022BCD74, the result 1 to its parent through 0x030CB500, the step 0x022BDE54), else "stalled; no safe exit"
++	static int s_fpLevel = 0;                         // CEMU_SMASH4_NET_FRIENDS_PROBE: 0 off, 1 logging, 2 logging + T1, 3 pass 3 (0172)
+ 	static std::atomic<int> s_fpEnvLevel{ -1 };      // FriendsProbeLevel's (from the environment on its first call; RbFpReadSettings sets it)
+ 	static bool s_fpTasksRun = false;                 // CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run
+ 	static uint32 s_fpTimeoutMs = 45000;              // CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT (s)
+@@ -27401,6 +27420,8 @@ namespace Smash4Probe
+ 		int forced = 0;                               // 1 / 2: the probe's result (its start and updates not run)
+ 		uint32 loginState = 0xFFFFFFFF;
+ 		bool forcedLogged = false;
++		bool stop = false;                            // 0172: a stop, not a result given (pass 3)
++		bool resultSet = false;                       // 0172: +0x74 written
+ 	};
+ 	static std::map<uint32, RbFpTask> s_fpTasks;     // by the task's address
+ 	static std::map<uint32, uint32> s_fpPhases;       // a net sequence -> its phase last seen
+@@ -27420,6 +27441,19 @@ namespace Smash4Probe
+ 		uint64 restHash = 0;
+ 	};
+ 	static RbFpRoom s_fpRoom;
++	// 0172: pass 3's state
++	static uint32 s_fp3IdleMs = 30000;                // CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE (s): the stall guard's time
++	static sint64 s_fp3LastAct = 0;                   // the last event (a scene, task, popup, request, phase, the root's state, the scene's step)
++	static std::string s_fp3LastActText;
++	static uint32 s_fp3Root = 0, s_fp3RootState = 0xFFFFFFFF;    // the root sequence (its update 0x02C876E4) and its state +0x8C
++	static uint32 s_fp3Top = 0, s_fp3TopOwner = 0, s_fp3TopStep = 0;   // WifiViewTopScene (taken at its login step), its +0, its step +0x150
++	static uint32 s_fp3ExitArmed = 0, s_fp3ExitUsed = 0;              // the stall guard's exit: armed for / taken by this scene
++	static int s_fp3Tier = 0;                         // the stall guard's last action: 1 a task ended, 2 the scene's own error exit, 3 none safe
++	static uint32 s_fp3Stalls = 0, s_fp3Idles = 0, s_fp3Queued = 0, s_fp3Steps = 0;
++	static std::string s_fp3StallText, s_fpLastStopScreen;
++	static std::map<std::string, uint32> s_fp3Given;  // a task's name -> results given (pass 3)
++	static std::map<std::string, uint32> s_fp3Faked;  // Cemu's side (nn_act / nn_fp): what was faked
++	static bool s_fp3Hooks = false;                   // pass 3's hooks placed
+ 	constexpr uint32 RB_FP_PRESS = 0x0218ABDC;        // "li r4, 9": the main menu's Online case (0157's site)
+ 	constexpr uint32 RB_FP_MENU = 0x02189EEC;         // "mflr r0": MenuButtonSequenceScene's init (0157's site)
+ 	constexpr uint32 RB_FP_PUSH = 0x033B9F18;         // "mflr r0": a sequence's scene push request
+@@ -27500,6 +27534,153 @@ namespace Smash4Probe
+ 		{ 0x0338C7E4, 0x9421FFE0, "Cleanup" },
+ 		{ 0x0338C8E8, 0x9421FFD8, "Update" },
+ 	};
++	// 0172: pass 3 (level 3 only; all or none: a word not as read hooks nothing at level 3)
++	constexpr uint32 RB_FP3_ROOT = 0x02C876F8;        // "mr r31, r3": the root sequence's update 0x02C876E4 (each frame; r3 the root)
++	constexpr uint32 RB_FP3_TOPLOGIN = 0x022BDDC0;    // "bl 0x029EE2A4": WifiViewTopScene's login step reads NETROOM's login state (r31 the scene)
++	constexpr uint32 RB_FP3_TOPLOGIN_FN = 0x029EE2A4, RB_FP3_TOPLOGIN_STEP = 0x022BDDA4;
++	constexpr uint32 RB_FP3_QUEUE = 0x033AC4D0;       // "addi r3, r3, 8": lib::net's queue 0x033AC48C found the task (r3 its node, the task +8)
++	constexpr uint32 RB_FP3_LIBNET_PTR = 0x102F79E0;  // lib::net; +0x24 this game's id (0x0338B07C), +0xC the friend cache (nn_fp's)
++	constexpr uint32 RB_FP3_GAME_ID = 0x10110E00;     // the game id 0x023A7770 sets (when lib::net isn't made yet)
++	constexpr uint32 RB_FP3_FRIEND_PID = 0x7FF00001;  // the made-up friend's principal id (fixed)
++	constexpr uint32 RB_FP3_GATHERING = 0x7FF0A001;   // its made-up gathering (the presence's groupId)
++	constexpr uint32 RB_FP3_GETTER0 = 0x80630074, RB_FP3_GETTER1 = 0x4E800020;   // a task's result getter: lwz r3, 0x74(r3); blr
++	static const RbF2Word s_fp3Words[] = {
++		{ 0x02C876F4, 0x8083008C, "lwz r4, 0x8c(r3): the root sequence's update, its state" },
++		{ 0x02C876F8, 0x7C7F1B78, "mr r31, r3: the root (HOOK)" },
++		{ 0x02C87AC0, 0x387F0094, "addi r3, r31, 0x94: the state 0x2a (the Online menu): its child's result object" },
++		{ 0x02C87AC4, 0x48443905, "bl 0x30cb3c8: the result (+0xc)" },
++		{ 0x02C87AC8, 0x28030001, "cmplwi r3, 1" },
++		{ 0x02C87ACC, 0x418203CC, "beq 0x2c87e98: 1 -> the state 2 (the main menu)" },
++		{ 0x02C87E98, 0x38000002, "li r0, 2" },
++		{ 0x02C87EA0, 0x901F008C, "stw r0, 0x8c(r31)" },
++		{ 0x030CB3B8, 0x9083000C, "stw r4, 0xc(r3): a result object's result" },
++		{ 0x030CB3C0, 0x99830010, "stb r12, 0x10(r3): and its flag" },
++		{ 0x030CB500, 0x80630130, "lwz r3, 0x130(r3): a scene's parent's result object" },
++		{ 0x030CB50C, 0x4BFFFEAC, "b 0x30cb3b8" },
++		{ 0x022BDDB0, 0x7C7F1B78, "mr r31, r3: WifiViewTopScene's login step, the scene" },
++		{ 0x022BDDBC, 0x847E711C, "lwzu r3, 0x711c(r30): NETROOM" },
++		{ 0x022BDDC0, 0x487304E5, "bl 0x29ee2a4: NETROOM's login state (HOOK)" },
++		{ 0x022BDDC4, 0x2C030001, "cmpwi r3, 1: 1, on" },
++		{ 0x022BDE04, 0x2C030002, "cmpwi r3, 2: 2, the error exit" },
++		{ 0x022BDE10, 0x4BFFEF65, "bl 0x22bcd74: NETROOM's teardown" },
++		{ 0x022BDE14, 0x807F0000, "lwz r3, 0(r31)" },
++		{ 0x022BDE18, 0x38800001, "li r4, 1: the result 1 to the parent" },
++		{ 0x022BDE1C, 0x48E0D6E5, "bl 0x30cb500" },
++		{ 0x022BDE2C, 0x394ADE54, "addi r10, r10, -0x21ac: the step 0x022bde54" },
++		{ 0x022BDE34, 0x915F0150, "stw r10, 0x150(r31): the scene's step" },
++		{ 0x022BF26C, 0x2C050001, "cmpwi r5, 1: TaskProfile's delegate (1 -> +0x154 1, 2 / 3 -> 2)" },
++		{ 0x022BF290, 0x91830154, "stw r12, 0x154(r3)" },
++		{ 0x022BF328, 0x2C050002, "cmpwi r5, 2: the friends' TaskWFP's callback (2 / 3 -> +0x158 2)" },
++		{ 0x022BF33C, 0x919E0158, "stw r12, 0x158(r30)" },
++		{ 0x022BE798, 0x81830158, "lwz r12, 0x158(r3): waits while 3" },
++		{ 0x022BE79C, 0x2C0C0003, "cmpwi r12, 3" },
++		{ 0x022BE838, 0x487747AD, "bl 0x2a32fe4: TaskReport's result (GameNet +0x38)" },
++		{ 0x02A33920, 0x2C1D0002, "cmpwi r29, 2: TaskReport's handler" },
++		{ 0x02A33924, 0x93BC0038, "stw r29, 0x38(r28): the result kept" },
++		{ 0x02A336DC, 0x7C0802A6, "mflr r0: TaskConfig's handler" },
++		{ 0x033A8E20, 0x819E0070, "lwz r12, 0x70(r30): the delegate caller, the task's vtable" },
++		{ 0x033A8E24, 0x816C0034, "lwz r11, 0x34(r12): its result getter" },
++		{ 0x033A8E34, 0x4E800421, "bctrl" },
++		{ 0x033A8E38, 0x7C651B78, "mr r5, r3: the result to the delegate" },
++		{ 0x0339C29C, 0x4800CB61, "bl 0x33a8dfc: each frame" },
++		{ 0x033AC4D0, 0x38630008, "addi r3, r3, 8: the task queue (HOOK)" },
++		{ 0x033AC4D4, 0x4BFFC72D, "bl 0x33a8c00: the task started" },
++		{ 0x0338B784, 0x48020D09, "bl 0x33ac48c: a request queues its task" },
++		{ 0x0338B788, 0x8001001C, "lwz r0, 0x1c(r1)" },
++		{ 0x0338B07C, 0x80630024, "lwz r3, 0x24(r3): the game id" },
++		{ 0x03384EC8, 0x497F3681, "bl 0x4b78548: the friend cache, nn_fp's GetFriendRelationship" },
++		{ 0x03384EEC, 0x497F364D, "bl 0x4b78538: GetFriendPresence" },
++		{ 0x03384EF0, 0x89810041, "lbz r12, 0x41(r1): its isValid" },
++		{ 0x03384F28, 0x913F0010, "stw r9, 0x10(r31): joinGameId -> +0x10" },
++		{ 0x029CED84, 0x83BC0010, "lwz r29, 0x10(r28): the friend row's classifier, joinGameId" },
++		{ 0x029CEDA8, 0x489BC2D5, "bl 0x338b07c: this game's id" },
++		{ 0x029CEDAC, 0x7C1D1840, "cmplw r29, r3" },
++		{ 0x029CEDB4, 0x2C1B0000, "cmpwi r27, 0: the groupId" },
++		{ 0x029CEDC4, 0x4BFFFE89, "bl 0x29cec4c: joinGameMode & 0xf == 1" },
++		{ 0x029CEDEC, 0x48000531, "bl 0x29cf31c: the host a friend" },
++		{ 0x029CEE1C, 0x881C0024, "lbz r0, 0x24(r28): appSpecificData[4]" },
++		{ 0x029CEE24, 0x899C0020, "lbz r12, 0x20(r28): appSpecificData[0]" },
++		{ 0x029CEE4C, 0x541EFFFE, "rlwinm r30, r0, 0x1f, 0x1f, 0x1f: the status (appSpecificData[1] >> 1) & 1" },
++	};
++	// pass 3's rule for each task (NEX not logged in): the result given (its start and update not run, +0x74 written) or a stop
++	struct RbFp3Rule { const char* name; int result; bool stop; const char* why; };
++	static const RbFp3Rule s_fp3Rules[] = {
++		{ "TaskConfig", 2, false, "the server settings (ctor 0x02A44FC8; its update needs the NEX client: 0x02A2CAE4 is 0 without one): 2, the offline "
++			"console's own outcome: its handler 0x02A336DC only clears GameNet +2 on 2 / 3 (the built-in settings kept, holder 0x1048C490 not "
++			"marked received); WifiViewTopScene doesn't wait for it (0x022BDEC8 -> 0x022BDF18)" },
++		{ "TaskProfile", 2, false, "a profile fetch (ctor 0x02A45290; NEX): 2: the scene's delegate 0x022BF26C sets +0x154 = 2 and its step 0x022BE278 "
++			"goes on to 0x022BE32C (1 would also write the local save: 0x0300B404 / 0x030C73F0 / 0x030C6568)" },
++		{ "TaskWFP", 2, false, "(ctor 0x02A46F2C; NEX): 2: its handler 0x02A33778 clears GameNet +3 (0x022BE38C waits for it) and parses only on 1; "
++			"the friends' one's callback 0x022BF298 sets +0x158 = 2 (0x022BE798 goes on)" },
++		{ "TaskReport", 2, false, "(ctor 0x02A45AC4; NEX): 2: its handler 0x02A338D0 keeps the result at GameNet +0x38 (0x022BE81C waits for it to "
++			"be nonzero) and does nothing else on 2 / 3" },
++		{ "TaskCommunity", 2, false, "(ctor 0x02A4476C; NEX; its handlers not read): 2, the game's error path" },
++		{ "TaskReplay", 2, false, "(ctor 0x02A4561C; NEX; its handlers not read): 2, the game's error path" },
++		{ "TaskShared", 2, false, "(ctor 0x02A45E0C; NEX; its handlers not read): 2, the game's error path" },
++		{ "TaskTournament", 2, false, "(ctor 0x02A4658C; NEX; its handlers not read): 2, the game's error path" },
++		{ "Logout", 1, false, "a teardown: nothing was set up (T1): 1" },
++		{ "TaskCleanup", 1, false, "a teardown: nothing was set up (T1): 1" },
++		{ "TerminateStart", 1, false, "a teardown: nothing was set up (T1): 1" },
++		{ "InetStart", 2, true, "Pia's transport start (its start 0x033AA144 calls the game's Pia wrapper 0x0345E2F0 - 0x0345E700 on NetSystem "
++			"+0xF4 and 0x03394D20 / 0x03395E9C; its update polls NetSystem +0xF0's vtable +0x5C): a success would leave Pia unstarted for what "
++			"follows" },
++		{ "TaskMatching", 2, true, "NEX matchmaking (Create Room / Join): a success would hand the game a gathering and a Pia session never made" },
++		{ "Search", 2, true, "NEX's gathering search: a success would hand the game a result list NEX never sent" },
++		{ "Referee", 2, true, "NEX's Referee (the match's result report): needs a NEX session" },
++		{ "Update", 2, true, "NEX's gathering update: needs a NEX gathering" },
++		{ "DataStore", 2, true, "NEX's DataStore: needs a NEX session" },
++	};
++	// WifiViewTopScene's steps (its member-function steps at +0x14C / +0x14E / +0x150; init: one of the init chain's read waits)
++	struct RbFp3Step { uint32 fn; const char* what; bool init; };
++	static const RbFp3Step s_fp3StepNames[] = {
++		{ 0x022BDCB4, "NETROOM's state wait", true },
++		{ 0x022BDDA4, "the login wait (NETROOM's 0x029EE2A4: 1 on, 2 the error exit)", true },
++		{ 0x022BDE54, "the login error's exit (the result 1 given; NETROOM's wait)", false },
++		{ 0x022BDEC8, "TaskConfig's request (0x02A30504)", true },
++		{ 0x022BDF18, "0x02A2E6B8 / 0x02A2E9EC", true },
++		{ 0x022BE11C, "TaskProfile's request (0x02A2E770, this player's principal id)", true },
++		{ 0x022BE278, "TaskProfile's result wait (+0x154: 3 waits, 1 / 2 go on)", true },
++		{ 0x022BE32C, "TaskWFP's request (0x02A2FD2C; GameNet +3 set)", true },
++		{ 0x022BE38C, "TaskWFP's wait (GameNet +3 == 0)", true },
++		{ 0x022BE73C, "the friends' TaskWFP (0x022BE3E8 -> 0x02A2FBE8)", true },
++		{ 0x022BE798, "the friends' TaskWFP's wait (+0x158 != 3)", true },
++		{ 0x022BE7C8, "TaskReport's request (0x02A302A0)", true },
++		{ 0x022BE81C, "TaskReport's wait (GameNet +0x38 != 0)", true },
++		{ 0x022BE878, "0x029FD544 asked (its callback 0x022BF354)", true },
++		{ 0x022BEA80, "(not read)", false },
++		{ 0x022BEC70, "(not read)", false },
++		{ 0x022BED6C, "(not read)", false },
++		{ 0x022BEF18, "(not read)", false },
++		{ 0x022BEF8C, "(not read)", false },
++		{ 0x022BEFF4, "(not read)", false },
++		{ 0x022BF078, "(not read)", false },
++		{ 0x022BF0D4, "(not read)", false },
++		{ 0x022BF12C, "(not read)", false },
++		{ 0x022BF194, "(not read)", false },
++		{ 0x022BF1FC, "(not read; the step dispatch 0x022BCD2C compares with it)", false },
++		{ 0x022BFB60, "the end (li r3, 1)", false },
++	};
++	// the game's request APIs (GameNet's, 0x02A2E0B8 - 0x02A32C78) by the call that queues their task (0x0338B764)
++	static const struct { uint32 site; const char* what; } s_fp3Requests[] = {
++		{ 0x02A30700, "0x02A30504 (TaskConfig)" }, { 0x02A2E890, "0x02A2E770 (TaskProfile: this player's)" },
++		{ 0x02A2E9D0, "0x02A2E8AC (TaskProfile: a principal id list)" }, { 0x02A2FD10, "0x02A2FBE8 (TaskWFP: the friends')" },
++		{ 0x02A2FF68, "0x02A2FD2C (TaskWFP)" }, { 0x02A300B4, "0x02A2FF8C (TaskReport)" }, { 0x02A304E4, "0x02A302A0 (TaskReport)" },
++	};
++
++	static std::string RbFp3StepText(uint32 fn)
++	{
++		for (const RbFp3Step& st : s_fp3StepNames)
++			if (st.fn == fn)
++				return fmt::format("0x{:08x} ({})", fn, st.what);
++		return fmt::format("0x{:08x}", fn);
++	}
++	static const RbFp3Step* RbFp3StepOf(uint32 fn)
++	{
++		for (const RbFp3Step& st : s_fp3StepNames)
++			if (st.fn == fn)
++				return &st;
++		return nullptr;
++	}
+ 
+ 	static int RbFpParse(const char* v)
+ 	{
+@@ -27507,6 +27688,8 @@ namespace Smash4Probe
+ 			return 0;
+ 		if (strcmp(v, "2") == 0 || IEq(v, "login"))
+ 			return 2;
++		if (strcmp(v, "3") == 0 || IEq(v, "tasks") || IEq(v, "fake"))
++			return 3;                                 // 0172: pass 3
+ 		return 1;                                     // 1, on, log, anything else: at least the logging (and Cemu offline)
+ 	}
+ 
+@@ -27528,6 +27711,13 @@ namespace Smash4Probe
+ 		LatteOverlay_pushNotification("Friends probe: " + text, ms);
+ 	}
+ 
++	// 0172: an event the stall guard counts (a scene, a task's start / end, a popup, a request, a phase, the root's state, the scene's step)
++	static void RbFp3Act(const std::string& what)
++	{
++		s_fp3LastAct = NowNs();
++		s_fp3LastActText = what;
++	}
++
+ 	bool FriendsProbeDeny(const char* what, const std::string& detail)
+ 	{
+ 		if (FriendsProbeLevel() <= 0)
+@@ -27549,19 +27739,42 @@ namespace Smash4Probe
+ 		std::ofstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"), std::ios::out | std::ios::trunc);
+ 		if (!f)
+ 			return;
+-		f << fmt::format("Smash 4 With Friends probe (0168), level {} ({}){}\n", s_fpLevel, s_fpLevel >= 2 ? "the login trick T1" : "logging only",
++		f << fmt::format("Smash 4 With Friends probe (0168), level {} ({}){}\n", s_fpLevel, s_fpLevel >= 3 ? "pass 3 (0172): the login trick T1, "
++			"the tasks given the results the game reads as offline, a made-up friend" : s_fpLevel >= 2 ? "the login trick T1" : "logging only",
+ 			s_fpTasksRun ? ", tasks run" : "");
+ 		f << fmt::format("written: {} at {:.1f} s\n", why, RbFpSecs());
+ 		f << fmt::format("Online presses: {}, back at the main menu: {}\n", s_fpPresses, s_fpMenus);
+ 		f << fmt::format("got as far as: {}\n", s_fpFurthestText.empty() ? std::string("nothing (Online not pressed)") : s_fpFurthestText);
+-		f << fmt::format("stopped at: {}\n", s_fpLastStop.empty() ? std::string("(no stop seen)") : s_fpLastStop);
++		f << fmt::format("stopped at: {}{}\n", s_fpLastStop.empty() ? std::string("(no stop seen)") : s_fpLastStop, s_fpLastStop.empty() ||
++			s_fpLastStopScreen.empty() ? std::string() : " (on the screen " + s_fpLastStopScreen + ")");
+ 		f << fmt::format("last error code: {}\n", s_fpLastError.empty() ? std::string("(none)") : s_fpLastError);
+-		std::string trail;
++		std::string trail, screens;
++		std::set<std::string> seen;
+ 		for (const std::string& sc : s_fpSceneTrail)
++		{
+ 			trail += (trail.empty() ? "" : " > ") + sc;
++			if (seen.insert(sc).second)
++				screens += (screens.empty() ? "" : ", ") + sc;
++		}
+ 		f << fmt::format("scenes since the press: {}\n", trail.empty() ? std::string("(none)") : trail);
++		f << fmt::format("screens reached: {}\n", screens.empty() ? std::string("(none)") : screens);
+ 		f << fmt::format("tasks started {}, ended {}, stopped or ended by the probe {}; popups {}; network calls refused {}\n", s_fpTaskStarts,
+ 			s_fpTaskEnds, s_fpStops, s_fpPopups, s_fpDenied);
++		if (s_fpLevel >= 3)
++		{
++			std::string given, faked;
++			for (const auto& [n, c] : s_fp3Given)
++				given += fmt::format("{}{} x{}", given.empty() ? "" : ", ", n, c);
++			for (const auto& [n, c] : s_fp3Faked)
++				faked += fmt::format("{}{} x{}", faked.empty() ? "" : ", ", n, c);
++			f << fmt::format("pass 3: results given (+0x74 written): {}; tasks requested {}\n", given.empty() ? std::string("none") : given, s_fp3Queued);
++			f << fmt::format("pass 3: Cemu's side faked: {}\n", faked.empty() ? std::string("nothing yet") : faked);
++			f << fmt::format("pass 3: made-up profiles: this player 0x{:08x} ({}), the friend 0x{:08x} (NetplayFriend, \"Net friend\")\n",
++				FriendsProbeMyPid(), FriendsProbeMyAccountId(), RB_FP3_FRIEND_PID);
++			f << fmt::format("pass 3: WifiViewTopScene's last step: {}; the root's state 0x{:x}\n", s_fp3Top ? RbFp3StepText(s_fp3TopStep) :
++				std::string("(the scene not seen)"), s_fp3RootState);
++			f << fmt::format("pass 3: the stall guard ({} s): {}\n", s_fp3IdleMs / 1000, s_fp3StallText.empty() ? std::string("no stall") : s_fp3StallText);
++		}
+ 	}
+ 
+ 	// the ladder of how far the run got (the summary's "got as far as")
+@@ -27578,6 +27791,7 @@ namespace Smash4Probe
+ 	static void RbFpStop(const std::string& where, uint32 ms = 10000)
+ 	{
+ 		s_fpLastStop = where;
++		s_fpLastStopScreen = s_fpSceneTrail.empty() ? std::string() : s_fpSceneTrail.back();
+ 		s_fpStops++;
+ 		Log("[fp] 0168 +{:.1f}: STOPPED at {}", RbFpSecs(), where);
+ 		RbFpNotify("stopped at " + where, ms);
+@@ -27602,6 +27816,7 @@ namespace Smash4Probe
+ 	}
+ 
+ 	static uint32 RbFpRead32(uint32 a) { return InMem2(a, 4) && memory_isAddressRangeAccessible(a, 4) ? memory_readU32(a) : 0; }
++	static uint32 RbFpRead8(uint32 a) { return InMem2(a, 1) && memory_isAddressRangeAccessible(a, 1) ? memory_readU8(a) : 0; }   // 0172
+ 
+ 	// NETROOM, its station records and the session object: a line when anything changed since the last scan
+ 	static void RbFpRoomScan(const std::string& at)
+@@ -27734,6 +27949,12 @@ namespace Smash4Probe
+ 		s_fpLastStop.clear();
+ 		s_fpLastError.clear();
+ 		s_fpSceneTrail.clear();
++		s_fpLastStopScreen.clear();
++		s_fp3StallText.clear();
++		s_fp3Tier = 0;
++		s_fp3ExitArmed = s_fp3ExitUsed = 0;
++		s_fp3Top = s_fp3TopOwner = s_fp3TopStep = 0;
++		RbFp3Act("the Online press");
+ 		Log("[fp] 0168 +{:.1f}: the main menu's Online press {} (0x0218ABDC): the key 9, the game's own Online menu (WifiViewTopScene; no "
+ 			"netplay, Cemu offline); level {}", RbFpSecs(), s_fpPresses, s_fpLevel);
+ 		RbFpReach(1, "the Online press");
+@@ -27751,6 +27972,15 @@ namespace Smash4Probe
+ 			return;
+ 		s_fpPressed = false;
+ 		s_fpMenus++;
++		if (s_fpLevel >= 3)
++		{
++			Log("[fp] 0172 +{:.1f}: back at the main menu{}", RbFpSecs(), s_fp3Tier == 2 ? ": the stall guard's exit (the scene's own login error exit) "
++				"came back to the main menu" : s_fp3Tier == 1 ? " after the stall guard ended a task" : "");
++			if (s_fp3Tier == 2)
++				s_fp3StallText += "; it came back to the main menu";
++			s_fp3ExitArmed = 0;
++			s_fp3Top = s_fp3TopOwner = s_fp3TopStep = 0;
++		}
+ 		Log("[fp] 0168 +{:.1f}: back at the main menu (0x02189EEC) after the Online press: got as far as: {}; stopped at: {}; the last error "
+ 			"code: {}", RbFpSecs(), s_fpFurthestText, s_fpLastStop.empty() ? std::string("(no stop seen)") : s_fpLastStop,
+ 			s_fpLastError.empty() ? std::string("(none)") : s_fpLastError);
+@@ -27774,6 +28004,7 @@ namespace Smash4Probe
+ 		std::unique_lock _l(s_fpMutex);
+ 		s_fpScenes++;
+ 		s_fpLastEvent = "the scene " + name;
++		RbFp3Act(s_fpLastEvent);
+ 		if (s_fpPressed && s_fpSceneTrail.size() < 40)
+ 			s_fpSceneTrail.push_back(name);
+ 		if (s_fpScenes <= 600)
+@@ -27803,17 +28034,32 @@ namespace Smash4Probe
+ 		s_fpRequests++;
+ 		const char* what = q ? q->what : "?";
+ 		s_fpLastEvent = std::string("the request ") + what;
++		RbFp3Act(s_fpLastEvent);
+ 		Log("[fp] 0168 +{:.1f}: lib::net request {} (0x{:08x}, from 0x{:08x}; r3 0x{:08x} r4 0x{:08x} r5 0x{:08x} r6 0x{:08x})", RbFpSecs(), what,
+ 			site, hCPU->spr.LR - 4, hCPU->gpr[3], hCPU->gpr[4], hCPU->gpr[5], hCPU->gpr[6]);
+ 		if (site == 0x0338C044 || site == 0x0338C270 || site == 0x0338C61C)
+ 			RbFpReach(7, std::string("a matching request: ") + what);
+ 	}
+ 
+-	// level 2's rule for a task at its start: 0 run, 1 skip with success (teardown), 2 stop with an error
+-	static int RbFpPolicy(const std::string& name, uint32 nexState, std::string& why)
++	// level 2's rule for a task at its start: 0 run, 1 skip with success (teardown), 2 stop with an error (stop: said as a stop);
++	// 0172: level 3's from s_fp3Rules (a result given, or a stop where a success would leave a NEX / Pia object unmade)
++	static int RbFpPolicy(const std::string& name, uint32 nexState, std::string& why, bool& stop)
+ 	{
++		stop = false;
+ 		if (s_fpLevel < 2 || s_fpTasksRun || name == "Login" || nexState == 6)
+ 			return 0;
++		if (s_fpLevel >= 3)
++		{
++			for (const RbFp3Rule& r : s_fp3Rules)
++				if (name == r.name)
++				{
++					why = r.why;
++					stop = r.stop;
++					return r.result;
++				}
++			why = "a task pass 3 hasn't read (not run, so no NEX / Pia object that was never made is used): 2, the game's error path";
++			return 2;
++		}
+ 		if (name == "Logout" || name == "TaskCleanup" || name == "TerminateStart")
+ 		{
+ 			why = "a teardown while NEX isn't logged in (T1): ended with success, not run (nothing was set up)";
+@@ -27821,9 +28067,27 @@ namespace Smash4Probe
+ 		}
+ 		why = "NEX isn't logged in (T1): not run, so no NEX / Pia object that was never made is used; ended with an error (the game's error "
+ 			"path; CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run lets it run)";
++		stop = true;
+ 		return 2;
+ 	}
+ 
++	// 0172: a result the probe gives reaches the game: the task's +0x74, which its result getter (vtable +0x34) returns to the delegate
++	// caller 0x033A8DFC (r5); written only when the getter reads as "lwz r3, 0x74(r3); blr"
++	static bool RbFp3SetResult(uint32 task, uint32 result, std::string& note)
++	{
++		const uint32 vt = RbFpRead32(task + 0x70);
++		const uint32 g = vt ? RbFpRead32(vt + 0x34) : 0;
++		if (!g || RbFpRead32(g) != RB_FP3_GETTER0 || RbFpRead32(g + 4) != RB_FP3_GETTER1)
++		{
++			note = fmt::format("its result getter (vtable 0x{:08x} +0x34 = 0x{:08x}) isn't \"lwz r3, 0x74(r3); blr\": +0x74 not written, the game's "
++				"handler may not see the result", vt, g);
++			return false;
++		}
++		memory_writeU32(task + 0x74, result);
++		note = fmt::format("+0x74 = {} (its getter 0x{:08x}: the delegate caller 0x033A8DFC hands it to the game's handler)", result, g);
++		return true;
++	}
++
+ 	// 0x033A8EFC "lwz r12, 0x70(r29)": the task step's state 1, before the task's start (r29 the task)
+ 	static void HLE_FpTaskStart(PPCInterpreter_t* hCPU)
+ 	{
+@@ -27837,17 +28101,21 @@ namespace Smash4Probe
+ 		const uint32 netsys = RbFpRead32(RB_FP_NETSYS_PTR);
+ 		const uint32 nex = netsys ? RbFpRead32(netsys + 0x108) : 0;
+ 		std::string why;
+-		t.forced = RbFpPolicy(t.name, nex, why);
++		t.forced = RbFpPolicy(t.name, nex, why, t.stop);
+ 		s_fpTaskStarts++;
+ 		s_fpLastEvent = "the task " + t.name;
++		RbFp3Act(s_fpLastEvent);
+ 		Log("[fp] 0168 +{:.1f}: task {} (0x{:08x}, vtable 0x{:08x}) starts{}; NEX's login state {}{}", RbFpSecs(), t.name, task, hCPU->gpr[12],
+-			t.name == "Login" ? fmt::format(" (login type +0x7C {})", RbFpRead32(task + 0x7C)) : "", nex, t.forced ? "; level 2: " + why : "");
++			t.name == "Login" ? fmt::format(" (login type +0x7C {})", RbFpRead32(task + 0x7C)) : "", nex, !t.forced ? std::string() : s_fpLevel >= 3 ?
++			fmt::format("; pass 3: {} {}: {}", t.stop ? "STOPPED with" : "given the result", t.forced, why) : "; level 2: " + why);
+ 		if (t.name == "Login")
+ 			RbFpReach(3, "the Login task");
+ 		if (t.forced)
+ 		{
+ 			hCPU->instructionPointer = RB_FP_TSTARTED;   // its start not called
+-			if (t.forced == 2)
++			if (t.stop && s_fpLevel >= 3)
++				RbFpStop(fmt::format("the task {} (pass 3: not faked, a success would leave a NEX / Pia object unmade: {})", t.name, why));
++			else if (t.stop)
+ 				RbFpStop(fmt::format("the task {} (level 2: NEX not logged in, the task not run)", t.name));
+ 		}
+ 		s_fpTasks[task] = t;
+@@ -27892,10 +28160,17 @@ namespace Smash4Probe
+ 		{
+ 			hCPU->gpr[3] = (uint32)t.forced;          // its update not called: the result
+ 			hCPU->instructionPointer = RB_FP_TRESULT;
++			std::string note;
++			if (s_fpLevel >= 3 && !t.resultSet)
++			{
++				t.resultSet = true;
++				RbFp3SetResult(task, (uint32)t.forced, note);   // 0172: where the game's handler reads it
++			}
+ 			if (!t.forcedLogged)
+ 			{
+ 				t.forcedLogged = true;
+-				Log("[fp] 0168 +{:.1f}: task {} (0x{:08x}): the probe's result {} (its update not run)", RbFpSecs(), t.name, task, t.forced);
++				Log("[fp] 0168 +{:.1f}: task {} (0x{:08x}): the probe's result {} (its update not run){}", RbFpSecs(), t.name, task, t.forced,
++					note.empty() ? "" : "; " + note);
+ 			}
+ 		}
+ 	}
+@@ -27916,6 +28191,9 @@ namespace Smash4Probe
+ 		if (it != s_fpTasks.end())
+ 			s_fpTasks.erase(it);
+ 		s_fpTaskEnds++;
++		RbFp3Act("the task " + name + "'s end");
++		if (forced && s_fpLevel >= 3)
++			s_fp3Given[fmt::format("{} {}", name, site == RB_FP_TOK ? 1 : site == RB_FP_TERR ? 2 : 3)]++;
+ 		std::string info;
+ 		if (site == RB_FP_TERR)
+ 			for (uint32 o = 0x44; o < 0x58; o += 4)
+@@ -27936,6 +28214,7 @@ namespace Smash4Probe
+ 		hCPU->instructionPointer = RB_FP_POPUP + 4;
+ 		std::unique_lock _l(s_fpMutex);
+ 		s_fpPopups++;
++		RbFp3Act(fmt::format("the popup {}", hCPU->gpr[4]));
+ 		if (s_fpPopups <= 200)
+ 			Log("[fp] 0168 +{:.1f}: popup {} shown (0x02A5E100 from 0x{:08x}; r5 0x{:08x} r6 0x{:08x} r7 0x{:08x}; after {})", RbFpSecs(), hCPU->gpr[4],
+ 				hCPU->spr.LR - 4, hCPU->gpr[5], hCPU->gpr[6], hCPU->gpr[7], s_fpLastEvent.empty() ? std::string("nothing yet") : s_fpLastEvent);
+@@ -27961,6 +28240,7 @@ namespace Smash4Probe
+ 				it == s_fpPhases.end() ? std::string("(new)") : fmt::format("{}", it->second), RbFpPhaseText(phase));
+ 			s_fpPhases[seq] = phase;
+ 			s_fpLastEvent = fmt::format("the net sequence's phase {}", phase);
++			RbFp3Act(s_fpLastEvent);
+ 			RbFpReach(5, friends ? "the With Friends sequence (MeleeFriendSequenceScene)" : "a net sequence (" + first + ")");
+ 			if (friends && phase == 7)
+ 				RbFpReach(10, "the waiting stage (phase 7)");
+@@ -27974,6 +28254,317 @@ namespace Smash4Probe
+ 			RbFpRoomScan(fmt::format("phase {} (each second)", phase));
+ 	}
+ 
++	// ---- 0172: pass 3's hooks, the stall guard, the made-up profiles ----
++	static bool RbFp3TopAlive()
++	{
++		if (!s_fp3Top)
++			return false;
++		const uint32 step = RbFpRead32(s_fp3Top + 0x150);
++		return RbFpRead32(s_fp3Top) == s_fp3TopOwner && step >= 0x022BC000 && step < 0x022C0000;
++	}
++
++	// the stall guard (each frame from the root's update): no event for the idle time while something is pending
++	static void RbFp3Guard()
++	{
++		if (!s_fpPressed || s_fpLevel < 3 || !s_fp3LastAct)
++			return;
++		const sint64 now = NowNs();
++		const double idle = (now - s_fp3LastAct) / 1e9;
++		if (idle * 1000.0 < s_fp3IdleMs)
++			return;
++		uint32 running = 0;
++		std::string tasks;
++		for (const auto& [a, t] : s_fpTasks)
++		{
++			tasks += fmt::format("{}{}{}", tasks.empty() ? "" : ", ", t.name, t.forced ? fmt::format(" (given {})", t.forced) : "");
++			if (!t.forced && !running)
++				running = a;
++		}
++		const bool alive = RbFp3TopAlive();
++		const RbFp3Step* st = alive ? RbFp3StepOf(RbFpRead32(s_fp3Top + 0x150)) : nullptr;
++		const std::string where = fmt::format("{} (no event for {:.0f} s since {}; the screen {}; WifiViewTopScene's step {}; tasks {}; the root's "
++			"state 0x{:x})", s_fpSceneTrail.empty() ? std::string("the Online press") : s_fpSceneTrail.back(), idle, s_fp3LastActText,
++			s_fpSceneTrail.empty() ? std::string("(none)") : s_fpSceneTrail.back(), alive ? RbFp3StepText(RbFpRead32(s_fp3Top + 0x150)) :
++			std::string("(not live)"), tasks.empty() ? std::string("none") : tasks, s_fp3RootState);
++		RbFp3Act("the stall guard");                  // its next look after the idle time again
++		if (!running && !(st && st->init))
++		{
++			// nothing pending: the player may just be on a screen (the friend list, a menu); said, nothing done
++			if (++s_fp3Idles <= 20)
++				Log("[fp] 0172 +{:.1f}: idle at {}: nothing pending (no task running, the scene not in its init chain): not acted on", RbFpSecs(), where);
++			return;
++		}
++		s_fp3Stalls++;
++		std::string action;
++		if (running)
++		{
++			s_fp3Tier = 1;
++			s_fpTasks[running].forced = 2;            // its next update gives 2 (and +0x74 = 2): the game's own error path for that task
++			action = fmt::format("the task {} ends with 2 (its handler given 2: the game's error path)", s_fpTasks[running].name);
++		}
++		else if (s_fp3ExitUsed != s_fp3Top)
++		{
++			s_fp3Tier = 2;
++			memory_writeU16(s_fp3Top + 0x14C, 0);    // the scene's step = its login step, as the game writes a step (0x022BDE30 - 0x022BDE38)
++			memory_writeU16(s_fp3Top + 0x14E, 0xFFFF);
++			memory_writeU32(s_fp3Top + 0x150, RB_FP3_TOPLOGIN_STEP);
++			s_fp3ExitArmed = s_fp3ExitUsed = s_fp3Top;
++			action = "WifiViewTopScene's step set back to its login step 0x022BDDA4, whose NETROOM read gives 2: the game's own login error exit "
++				"(NETROOM's teardown 0x022BCD74, the result 1 to its parent through 0x030CB500, the step 0x022BDE54)";
++		}
++		else
++		{
++			s_fp3Tier = 3;
++			action = "no safe exit proven (the scene's own error exit was taken already): quit Cemu; the logs are written";
++		}
++		s_fp3StallText = fmt::format("stalled at {}: {}", where, action);
++		Log("[fp] 0172 +{:.1f}: STALLED at {}: {}", RbFpSecs(), where, action);
++		RbFpStop("a stall: " + action, 15000);
++	}
++
++	// 0x02C876F8 "mr r31, r3": the root sequence's update (each frame; r3 the root): its state, WifiViewTopScene's step, the stall guard
++	static void HLE_Fp3Root(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[31] = hCPU->gpr[3];                 // the displaced mr r31, r3
++		hCPU->instructionPointer = RB_FP3_ROOT + 4;
++		std::unique_lock _l(s_fpMutex);
++		const uint32 root = hCPU->gpr[3];
++		const uint32 state = RbFpRead32(root + 0x8C);
++		if (root != s_fp3Root || state != s_fp3RootState)
++		{
++			if (s_fpPressed)
++			{
++				Log("[fp] 0172 +{:.1f}: the root sequence 0x{:08x}: state 0x{:x} -> 0x{:x} (its child's result +0xA0 {})", RbFpSecs(), root, s_fp3RootState,
++					state, RbFpRead32(root + 0xA0));
++				RbFp3Act(fmt::format("the root's state 0x{:x}", state));
++			}
++			s_fp3Root = root;
++			s_fp3RootState = state;
++		}
++		if (s_fp3Top && RbFp3TopAlive())
++		{
++			const uint32 step = RbFpRead32(s_fp3Top + 0x150);
++			if (step != s_fp3TopStep)
++			{
++				s_fp3TopStep = step;
++				s_fp3Steps++;
++				if (s_fp3Steps <= 400)
++					Log("[fp] 0172 +{:.1f}: WifiViewTopScene 0x{:08x}: step {} (+0x154 {}, +0x158 {}; GameNet +2 {} +3 {} +0x38 {})", RbFpSecs(), s_fp3Top,
++						RbFp3StepText(step), RbFpRead32(s_fp3Top + 0x154), RbFpRead32(s_fp3Top + 0x158), RbFpRead8(RbFpRead32(0x102F7124) + 2),
++						RbFpRead8(RbFpRead32(0x102F7124) + 3), RbFpRead32(RbFpRead32(0x102F7124) + 0x38));
++				RbFp3Act("WifiViewTopScene's step " + RbFp3StepText(step));
++			}
++		}
++		RbFp3Guard();
++	}
++
++	// 0x022BDDC0 "bl 0x029EE2A4": WifiViewTopScene's login step reads NETROOM's login state (r31 the scene): the scene taken; the stall
++	// guard's exit gives 2 there (the call not made), the game's own login error exit
++	static void HLE_Fp3TopLogin(PPCInterpreter_t* hCPU)
++	{
++		const uint32 scene = hCPU->gpr[31];
++		std::unique_lock _l(s_fpMutex);
++		if (scene != s_fp3Top)
++		{
++			Log("[fp] 0172 +{:.1f}: WifiViewTopScene 0x{:08x} (its login step 0x022BDDA4; +0 0x{:08x})", RbFpSecs(), scene, RbFpRead32(scene));
++			s_fp3Top = scene;
++			s_fp3TopStep = 0;
++		}
++		s_fp3TopOwner = RbFpRead32(scene);
++		if (s_fp3ExitArmed && s_fp3ExitArmed == scene)
++		{
++			s_fp3ExitArmed = 0;
++			hCPU->gpr[3] = 2;                         // NETROOM's login state read as 2
++			hCPU->instructionPointer = RB_FP3_TOPLOGIN + 4;
++			Log("[fp] 0172 +{:.1f}: the stall guard's exit: WifiViewTopScene's login step reads 2 (the game's own login error exit 0x022BDE04)",
++				RbFpSecs());
++			return;
++		}
++		hCPU->spr.LR = RB_FP3_TOPLOGIN + 4;           // the displaced bl 0x029EE2A4
++		hCPU->instructionPointer = RB_FP3_TOPLOGIN_FN;
++	}
++
++	// 0x033AC4D0 "addi r3, r3, 8": lib::net's queue 0x033AC48C found the task a request made (r3 its node): which task, by which request
++	static void HLE_Fp3Queue(PPCInterpreter_t* hCPU)
++	{
++		const uint32 node = hCPU->gpr[3];
++		hCPU->gpr[3] = node + 8;                      // the displaced addi r3, r3, 8
++		hCPU->instructionPointer = RB_FP3_QUEUE + 4;
++		const uint32 task = node + 8;
++		std::unique_lock _l(s_fpMutex);
++		s_fp3Queued++;
++		// 0x033AC48C's frame: its return +0x1C; when that is 0x0338B788, 0x0338B764's own (+0x18 + 0x1C) is the request's call
++		const uint32 site = RbFpRead32(hCPU->gpr[1] + 0x1C) == 0x0338B788 ? RbFpRead32(hCPU->gpr[1] + 0x34) - 4 : 0;
++		std::string req;
++		for (const auto& r : s_fp3Requests)
++			if (r.site == site)
++				req = r.what;
++		for (const RbF2Word& r : s_fpReqs)
++			if (site >= r.a && site < r.a + 0x200 && req.empty())
++				req = std::string("lib::net's ") + r.what;
++		const std::string name = RbFpTaskName(task);
++		if (s_fp3Queued <= 400)
++			Log("[fp] 0172 +{:.1f}: task {} (0x{:08x}) requested{}", RbFpSecs(), name, task, site ? fmt::format(" by 0x{:08x}{}", site, req.empty() ?
++				std::string() : " (" + req + ")") : std::string());
++		RbFp3Act("the request of " + name);
++	}
++
++	// the made-up profiles (level 3; nothing from a real account)
++	static std::mutex s_fp3ProfMutex;
++	static bool s_fp3ProfDone = false;
++	static uint32 s_fp3MyPid = 0;
++	static std::string s_fp3ProfNote;
++	static void RbFp3Profile()                        // under s_fp3ProfMutex
++	{
++		if (s_fp3ProfDone)
++			return;
++		s_fp3ProfDone = true;
++		const fs::path p = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
++		uint32 r = 0;
++		bool have = false;
++		{
++			std::ifstream f(p);
++			std::string tok, last;
++			while (f >> tok)
++				last = tok;
++			char* e = nullptr;
++			const unsigned long v = last.empty() || last.size() > 8 ? 0 : strtoul(last.c_str(), &e, 16);
++			if (e && *e == 0 && (v & 0x00FFFFFF))
++			{
++				r = (uint32)v;
++				have = true;
++			}
++		}
++		if (!have)
++		{
++			std::random_device rd;
++			r = (rd() ^ (uint32)NowNs()) & 0x00FFFFFF;
++			if (!r)
++				r = 1;
++			std::ofstream o(p, std::ios::out | std::ios::trunc);
++			o << fmt::format("Smash 4 netplay (patch 0172): this player's made-up id, a random value (no account's): {:08x}\n", r);
++			s_fp3ProfNote = o ? "made (a new random value)" : "made (the file couldn't be written: a new one each start)";
++		}
++		else
++			s_fp3ProfNote = "read from the file";
++		s_fp3MyPid = 0x7E000000 | (r & 0x00FFFFFF);
++	}
++
++	uint32 FriendsProbeMyPid()
++	{
++		if (FriendsProbeLevel() < 3)
++			return 0;
++		std::unique_lock _l(s_fp3ProfMutex);
++		RbFp3Profile();
++		return s_fp3MyPid;
++	}
++
++	std::string FriendsProbeMyAccountId()
++	{
++		const uint32 pid = FriendsProbeMyPid();
++		return pid ? fmt::format("np{:06x}", pid & 0x00FFFFFF) : std::string();
++	}
++
++	std::string FriendsProbeMyName()
++	{
++		if (FriendsProbeLevel() < 3)
++			return {};
++		const char* v = Setting("CEMU_SMASH4_NET_NAME");
++		return v ? std::string(v) : std::string();
++	}
++
++	bool FriendsProbeFriend(FriendsProbeFakeFriend& f)
++	{
++		if (FriendsProbeLevel() < 3)
++			return false;
++		f = FriendsProbeFakeFriend();
++		f.pid = RB_FP3_FRIEND_PID;
++		f.accountId = "NetplayFriend";
++		f.name = "Net friend";                        // 10 characters (a Mii's name's most)
++		// the presence the With Friends list's classifier 0x029CED14 reads as a room to join: online (+1), a friend (+2, relationship 3),
++		// this game's id (joinGameId == [lib::net +0x24], 0x029CEDA8), a gathering (groupId != 0), joinGameMode & 0xF == 1 (0x029CEC4C), the
++		// host (hostPid) a valid, online friend (0x029CF31C), appSpecificData[0] / [4] under 4 and [1] bit 1 clear: the status 0
++		const uint32 net = RbFpRead32(RB_FP3_LIBNET_PTR);
++		const uint32 gid = net ? RbFpRead32(net + 0x24) : 0;
++		f.joinGameId = gid ? gid : RB_FP3_GAME_ID;
++		f.joinFlagMask = 1;
++		f.matchmakeType = 1;                          // nn_fp's IsJoinable wants it nonzero
++		f.joinGameMode = 1;
++		f.hostPid = f.pid;
++		f.groupId = RB_FP3_GATHERING;
++		f.appSpecificData[0] = 1;
++		f.appSpecificData[4] = 1;
++		f.relationship = 3;                           // RELATIONSHIP_FRIEND
++		return true;
++	}
++
++	// a Wii U Mii (FFLStoreData, 0x60 bytes): the name at +0x1A (10 UTF-16LE characters), a CRC-16 (CCITT, 0) of the first 0x5E bytes at +0x5E
++	static uint16 RbFp3MiiCrc(const uint8* d, size_t n)
++	{
++		uint16 crc = 0;
++		for (size_t i = 0; i < n; i++)
++		{
++			crc ^= (uint16)(d[i] << 8);
++			for (int b = 0; b < 8; b++)
++				crc = (crc & 0x8000) ? (uint16)((crc << 1) ^ 0x1021) : (uint16)(crc << 1);
++		}
++		return crc;
++	}
++
++	bool FriendsProbeFriendMii(uint8* ffl, size_t size)
++	{
++		if (!ffl || size != 0x60 || RbFp3MiiCrc(ffl, 0x5E) != (uint16)((ffl[0x5E] << 8) | ffl[0x5F]))
++			return false;
++		uint16 name[11];
++		FriendsProbeName16("Net friend", name, 11);
++		for (int i = 0; i < 10; i++)
++		{
++			ffl[0x1A + i * 2] = (uint8)(name[i] & 0xFF);
++			ffl[0x1A + i * 2 + 1] = (uint8)(name[i] >> 8);
++		}
++		const uint16 crc = RbFp3MiiCrc(ffl, 0x5E);
++		ffl[0x5E] = (uint8)(crc >> 8);
++		ffl[0x5F] = (uint8)crc;
++		return true;
++	}
++
++	void FriendsProbeName16(const std::string& utf8, uint16* out, size_t n)
++	{
++		size_t k = 0;
++		for (size_t i = 0; i < utf8.size() && k + 1 < n;)
++		{
++			const uint8 c = (uint8)utf8[i];
++			uint32 cp = '?';
++			size_t len = 1;
++			if (c < 0x80)
++				cp = c;
++			else if ((c & 0xE0) == 0xC0 && i + 1 < utf8.size())
++			{
++				cp = ((c & 0x1F) << 6) | (utf8[i + 1] & 0x3F);
++				len = 2;
++			}
++			else if ((c & 0xF0) == 0xE0 && i + 2 < utf8.size())
++			{
++				cp = ((c & 0x0F) << 12) | ((utf8[i + 1] & 0x3F) << 6) | (utf8[i + 2] & 0x3F);
++				len = 3;
++			}
++			else if ((c & 0xF8) == 0xF0)
++				len = 4;                              // outside the BMP: '?'
++			out[k++] = (uint16)(cp > 0xFFFF ? '?' : cp);
++			i += len;
++		}
++		for (; k < n; k++)
++			out[k] = 0;
++	}
++
++	void FriendsProbeFaked(const char* call, const std::string& detail)
++	{
++		std::unique_lock _l(s_fpMutex);
++		const uint32 n = ++s_fp3Faked[call];
++		if (n <= 4 || (n & (n - 1)) == 0)
++			Log("[fp] 0172 +{:.1f}: Cemu's {} faked: {} (the {} time)", RbFpSecs(), call, detail, n);
++	}
++
+ 	// Cemu's side: a traced nn_act / nn_fp / nn_ac / nsysnet / nlibcurl call returned (r3 its result)
+ 	static std::string RbFpErrorCode(uint32 code)
+ 	{
+@@ -28040,6 +28631,9 @@ namespace Smash4Probe
+ 		uint32 secs;
+ 		if (ParseEnv("CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT", secs) && secs)
+ 			s_fpTimeoutMs = std::clamp<uint32>(secs, 5, 600) * 1000;
++		s_fp3IdleMs = 30000;                          // 0172: the stall guard
++		if (ParseEnv("CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE", secs) && secs)
++			s_fp3IdleMs = std::clamp<uint32>(secs, 5, 600) * 1000;
+ 		s_fpNetIgnored.clear();
+ 	}
+ 
+@@ -28060,6 +28654,16 @@ namespace Smash4Probe
+ 		s_fpPhases.clear();
+ 		s_fpCalls.clear();
+ 		s_fpRoom = RbFpRoom();
++		s_fp3Hooks = false;                           // 0172
++		s_fp3LastAct = 0;
++		s_fp3LastActText.clear();
++		s_fp3Root = s_fp3Top = s_fp3TopOwner = s_fp3TopStep = s_fp3ExitArmed = s_fp3ExitUsed = 0;
++		s_fp3RootState = 0xFFFFFFFF;
++		s_fp3Tier = 0;
++		s_fp3Stalls = s_fp3Idles = s_fp3Queued = s_fp3Steps = 0;
++		s_fp3StallText.clear();
++		s_fpLastStopScreen.clear();
++		s_fp3Given.clear();                           // (s_fp3Faked kept: Cemu's accounts are made before the install)
+ 		if (s_fpIniOnly)
+ 			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE in the settings file isn't taken: the environment only (F5_probe.bat), so Cemu is "
+ 				"offline from its start");
+@@ -28071,17 +28675,20 @@ namespace Smash4Probe
+ 		s_fpT0 = NowNs();
+ 		PPCInterpreter_hleTraceSet(RbFpHleTrace, { "nn_act.", "nn_fp.", "nn_ac.", "nsysnet.", "nlibcurl." });
+ 		if (!s_fpValue.empty() && strcmp(s_fpValue.c_str(), "1") != 0 && strcmp(s_fpValue.c_str(), "2") != 0 && !IEq(s_fpValue.c_str(), "on") &&
+-			!IEq(s_fpValue.c_str(), "log") && !IEq(s_fpValue.c_str(), "login"))
+-			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE={}: not 1 (log) or 2 (login); 1", s_fpValue);
++			!IEq(s_fpValue.c_str(), "log") && !IEq(s_fpValue.c_str(), "login") && s_fpLevel != 3)
++			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE={}: not 1 (log), 2 (login) or 3 (tasks); 1", s_fpValue);
+ 		std::string bad;
+ 		RbNgWordsOk(s_fpWords, std::size(s_fpWords), bad);
+ 		RbNgWordsOk(s_fpReqs, std::size(s_fpReqs), bad);
++		if (s_fpLevel >= 3)
++			RbNgWordsOk(s_fp3Words, std::size(s_fp3Words), bad);   // 0172: pass 3's words too (all or none)
+ 		if (s_olOn)
+ 			bad += std::string(bad.empty() ? "" : "; ") + "0157's Online redirect is placed";
+ 		if (!bad.empty())
+ 		{
+ 			Log("[fp] 0168: the With Friends probe (level {}): NOTHING HOOKED ({}): this exe's code isn't the one read; Cemu stays offline and the "
+-				"game's network calls are still refused and logged", s_fpLevel, bad);
++				"game's network calls are still refused and logged{}", s_fpLevel, bad, s_fpLevel >= 3 ? " (pass 3: nn_act / nn_fp's made-up profiles "
++				"still given)" : "");
+ 			RbFpNotify("this game's code isn't the one read: nothing hooked (Cemu stays offline; see smash4_probe.log)", 15000);
+ 			RbFpWriteSummary("nothing hooked");
+ 			return;
+@@ -28108,6 +28715,22 @@ namespace Smash4Probe
+ 			memory_writeU32(RB_FP_T1, RB_FP_T1_NEW);
+ 			s_fpT1 = true;
+ 		}
++		if (s_fpLevel >= 3)
++		{
++			// 0172: pass 3's hooks
++			s_fpHooked += HookExact(RB_FP3_ROOT, 0x7C7F1B78, "fp3Root", "the root sequence's update (0172)") ? 1 : 0;
++			s_fpHooked += HookExact(RB_FP3_TOPLOGIN, 0x487304E5, "fp3TopLogin", "WifiViewTopScene's login step (0172)") ? 1 : 0;
++			s_fpHooked += HookExact(RB_FP3_QUEUE, 0x38630008, "fp3Queue", "lib::net's task queue (0172)") ? 1 : 0;
++			s_fp3Hooks = true;
++			const std::string name = FriendsProbeMyName();
++			Log("[fp] 0172: pass 3 ({} more code words checked, the same in both exes): every task started while NEX isn't logged in gets the "
++				"result its game code reads as the offline console's own (+0x74 written: the game's handler sees it) or is stopped where a success "
++				"would leave a NEX / Pia object unmade; this player's made-up profile: principal id 0x{:08x}, account id {} ({} smash4_net_fake_id.txt "
++				"next to Cemu's settings), name {}; the made-up friend: 0x{:08x} NetplayFriend \"Net friend\", online in this game in a joinable "
++				"room (Cemu's nn_fp, while it has no friend server session); the stall guard after {} s without an event", std::size(s_fp3Words),
++				FriendsProbeMyPid(), FriendsProbeMyAccountId(), s_fp3ProfNote, name.empty() ? std::string("the account's own Mii name (not logged; "
++				"\"Player\" if it has none)") : "\"" + name + "\" (CEMU_SMASH4_NET_NAME)", RB_FP3_FRIEND_PID, s_fp3IdleMs / 1000);
++		}
+ 		s_fpOn = true;
+ 		Log("[fp] 0168: the With Friends probe, level {} ({}): the main menu's Online press is the game's own (the key 9, WifiViewTopScene; "
+ 			"netplay not started{}); {} hooks placed ({} code words checked, the same in both exes): the Online press, the main menu, the scene "
+@@ -28118,8 +28741,8 @@ namespace Smash4Probe
+ 			s_fpNetIgnored.empty() ? "" : ": CEMU_SMASH4_NET=" + s_fpNetIgnored + " ignored", s_fpHooked, std::size(s_fpWords) + std::size(s_fpReqs),
+ 			s_fpTimeoutMs / 1000, s_fpLevel >= 2 ? (s_fpTasksRun ? "; every other task runs (CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run)" :
+ 			"; every other task started while NEX isn't logged in isn't run (teardowns end with 1, the others with 2)") : "");
+-		RbFpNotify(fmt::format("on (level {}{}): Cemu offline, no netplay; press ONLINE on the main menu", s_fpLevel, s_fpLevel >= 2 ? ", the login trick" :
+-			""), 12000);
++		RbFpNotify(fmt::format("on (level {}{}): Cemu offline, no netplay; press ONLINE on the main menu", s_fpLevel, s_fpLevel >= 3 ? ", the login "
++			"trick, the tasks given results, a made-up friend" : s_fpLevel >= 2 ? ", the login trick" : ""), 12000);
+ 		RbFpWriteSummary("installed");
+ 	}
+ 
+@@ -29380,6 +30003,9 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "fpTaskEnd", HLE_FpTaskEnd);
+ 		osLib_addFunction("smash4probe", "fpPopup", HLE_FpPopup);
+ 		osLib_addFunction("smash4probe", "fpPhase", HLE_FpPhase);
++		osLib_addFunction("smash4probe", "fp3Root", HLE_Fp3Root);     // 0172
++		osLib_addFunction("smash4probe", "fp3TopLogin", HLE_Fp3TopLogin);
++		osLib_addFunction("smash4probe", "fp3Queue", HLE_Fp3Queue);
+ 	}
+ 
+ 	static void InstallDeterminism()
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index f2ce2d7..1fa02fc 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -60,6 +60,29 @@ namespace Smash4Probe
+ 	// with what: the call, detail: a port, a host name or a size, never an address)
+ 	int FriendsProbeLevel();
+ 	bool FriendsProbeDeny(const char* what, const std::string& detail);
++	// patch 0172: pass 3 (CEMU_SMASH4_NET_FRIENDS_PROBE=3): made-up profiles, nothing from a real account and nothing online.
++	// This player: FriendsProbeMyPid (a principal id made from a random value kept in smash4_net_fake_id.txt next to Cemu's settings;
++	// 0 below level 3), FriendsProbeMyAccountId (an NNID-style name from it), FriendsProbeMyName (CEMU_SMASH4_NET_NAME; empty: the
++	// account's own Mii name stays, "Player" if it has none). Cemu's nn_act (iosu_act) gives them at level 3. The made-up friend:
++	// FriendsProbeFriend (false below level 3): Cemu's nn_fp (iosu_fpd) lists it while there is no friend server session, with an
++	// online presence in this game that the With Friends list takes as a room to join. FriendsProbeFriendMii: a copy of this
++	// player's Mii renamed to the friend's name (its CRC re-made; false: the CRC wasn't the one expected, the copy left as it was).
++	// FriendsProbeName16: UTF-8 -> UTF-16 (n with the end, the rest zeros). FriendsProbeFaked: Cemu's side says what it faked (logged).
++	uint32 FriendsProbeMyPid();
++	std::string FriendsProbeMyAccountId();
++	std::string FriendsProbeMyName();
++	struct FriendsProbeFakeFriend
++	{
++		uint32 pid = 0;
++		std::string accountId, name;
++		uint32 joinFlagMask = 0, matchmakeType = 0, joinGameId = 0, joinGameMode = 0, hostPid = 0, groupId = 0;
++		uint8 appSpecificData[0x14] = {};
++		uint8 relationship = 0;
++	};
++	bool FriendsProbeFriend(FriendsProbeFakeFriend& f);
++	bool FriendsProbeFriendMii(uint8* ffl, size_t size);
++	void FriendsProbeName16(const std::string& utf8, uint16* out, size_t n);
++	void FriendsProbeFaked(const char* call, const std::string& detail);
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
+ 	// buffers (the status, the error word; 0: none), whether Cemu has a controller there (netplay's virtual reads)
