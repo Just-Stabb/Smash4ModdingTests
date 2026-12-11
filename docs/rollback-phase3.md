@@ -3336,6 +3336,9 @@ select after the results (0166's put-back line and the whole-stay watch); Mega L
 lines); Diddy Kong's up special and other looping sounds (0167's counts and `stopped` lines); and the With Friends probe's two passes
 (F5_logs.zip, F5L2_logs.zip), whose results decide the lobby's route.
 
+**Run 104's probe passes (2026-12-11):** both showed the game's own `102-1021` (ErrEula) at the Online press, but the probe logged
+nothing: it was never installed with determinism off (0169 fixes it). The passes need running again with 0169's build.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

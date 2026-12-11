@@ -7103,8 +7103,20 @@ Python tests ok; the bats' bracket check 0 ERROR (94 bats). Each patch's words r
 battle writer sites; 0167: the two NU starts' makers 0x03672398 / 0x036724C4, the voice allocation 0x03677FE8, the 'stop' tag;
 0168: the Online press, the scene push / change, the task step / results, the 12 request APIs, T1 0x033AA7E0).
 
+### 0169: the With Friends probe installed with determinism off (F5_probe.bat's run)
+
+Run 104's F5 / F5L2 logs (the user's two probe passes, 2026-12-11) had no `[fp]` line at all, no hook and no
+`smash4_friends_probe.txt`: 0168's `RbFpInstall` (and its settings, `RbNetReadSettings`) were only reached from `Rb_Install`, which
+`InstallDeterminism` calls only with determinism on, and F5_probe.bat runs without determinism or netplay. 0168's tests called
+`RbFpInstall` directly, so they didn't see it. The game showed its own `102-1021` (ErrEula) at the Online press in both passes (pass
+2's login trick T1 wasn't written either). Fix: `InstallDeterminism`'s "off" branch reads the netplay settings and installs the probe
+when `CEMU_SMASH4_NET_FRIENDS_PROBE` is on (`[fp] 0169: the With Friends probe installed with determinism off`); with it off, nothing
+changes. Cemu stayed offline in run 104 all the same (`IsOnlineEnabled` and the nsysnet / nlibcurl guards read the level themselves).
+Hello string `0101-0169`. Test: `TestFriendsProbe0168`'s 0169 part goes through `InstallDeterminism` with determinism off (installed,
+23 hooks, the trace set; with the probe off nothing installed).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0168), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0169), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

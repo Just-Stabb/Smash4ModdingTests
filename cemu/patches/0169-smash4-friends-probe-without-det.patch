@@ -1,0 +1,28 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 25c001a..81b15b7 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -18134,7 +18134,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0168";
++	static std::string s_netHelloPatches = "0101-0169";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -29210,6 +29210,14 @@ namespace Smash4Probe
+ 		if (!Det_Wanted())
+ 		{
+ 			Log("determinism (0003): off (CEMU_SMASH4_DET, CEMU_SMASH4_TAPE or CEMU_SMASH4_CHECKSUM turns it on)");
++			// patch 0169: the With Friends probe (F5_probe.bat) runs without determinism or netplay, so it can't wait for Rb_Install (only
++			// reached with determinism on): run 104's F5 / F5L2 logs had no [fp] line at all, nothing hooked, no summary file
++			if (FriendsProbeLevel() > 0)
++			{
++				RbNetReadSettings();                  // the probe's settings (RbFpTakesOver: no netplay)
++				RbFpInstall();
++				Log("[fp] 0169: the With Friends probe installed with determinism off (F5_probe.bat's run)");
++			}
+ 			return;
+ 		}
+ 		s_vclockOn = !Setting("CEMU_SMASH4_VCLOCK") || SettingOn("CEMU_SMASH4_VCLOCK");
