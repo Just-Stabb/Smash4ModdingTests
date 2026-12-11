@@ -3365,6 +3365,13 @@ lines (`... 0164's ...` means the words differed in that exe).
 (sha1 8206c3dc88af89f69f234fc3a1b7b78400d90498): a match after both players are ready (0171), Cancel in the room window back to a
 visible main menu (0170's press and cancel lines), and the With Friends probe's two passes again (0169: `[fp]` lines and the summary).
 
+**Run 107 (one-PC dry run of the 0169 - 0171 kit, 2026-12-11): the fixes work.** The user: "The fixes worked". Logs: the Online
+press and Cancel took 0170's menu path (`0170: the cancel's path: menu`, the menu back on screen); both sides got the other's hello
+(0171) and the match ran to its end, battle frame 3844, no desync, on both sides; the transformation's TF lines start on frame 1405 on
+both sides (0165: the same frame); back in the select after the results (entry 2) 0166 put the places' pads back on the guest and its
+controller worked. The checksum logs differ only from frame 4042 on, the results screen after the match (the RNG; not synced there).
+0167 wasn't exercised (one PC: no re-run starts in the counts); the loop fix still wants a two-PC match with rollbacks.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
