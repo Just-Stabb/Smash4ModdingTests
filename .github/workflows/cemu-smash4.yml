@@ -159,15 +159,15 @@ jobs:
       - name: Build
         run: cmake --build Cemu/build --config release
 
-      - name: "Check Cemu.exe carries the iroh connection (0162: its library's version, the room window, no build-without-iroh text)"
+      - name: "Check Cemu.exe carries the iroh connection (0162: its library's version, 0173's mesh mode, the room window, no build-without-iroh text)"
         shell: bash
         run: |
           python - <<'PY'
           b = open("Cemu/bin/Cemu_release.exe", "rb").read()
-          for s in (b"smash4_iroh 0.1.0 (iroh 1.6.0)", b"CEMU_SMASH4_NET_TRANSPORT", b"Netplay room (host)", b"Netplay room (join)"):
+          for s in (b"smash4_iroh 0.1.0 (iroh 1.6.0; mesh)", b"CEMU_SMASH4_NET_TRANSPORT", b"Netplay room (host)", b"Netplay room (join)"):
               assert s in b, s.decode() + " isn't in Cemu_release.exe"
           assert b"this Cemu was built without iroh" not in b, "Cemu_release.exe was built without the iroh library"
-          print("Cemu_release.exe: the iroh library (smash4_iroh 0.1.0, iroh 1.6.0) and the room window are in")
+          print("Cemu_release.exe: the iroh library (smash4_iroh 0.1.0, iroh 1.6.0, mesh mode: 0173) and the room window are in")
           PY
 
       - name: Package

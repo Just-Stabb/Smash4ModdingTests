@@ -7330,6 +7330,8 @@ and the room window for more).
 - The probe: `CEMU_SMASH4_NET_PLAYERS=2` (default) - 4 read and logged (more than 2: "the net core for 3 - 4 players ... the match is
   played by 2 PCs"), `CEMU_SMASH4_NET_LEAVE` read. Hello string `0101-0173`. No game-exe address added (the site check unchanged).
 - UDP / Radmin (F2 / F3) stays two players (docs/rollback-4p.md: 3 - 6 addresses and port pairs by hand).
+- The library's version string is now `smash4_iroh 0.1.0 (iroh 1.6.0; mesh)`. The workflow's iroh check looked for the old one, so
+  the first build of 0173 - 0174 (run 48898625455) compiled and then failed that check; the check now names the mesh string.
 
 Checked here (0173):
 - `iroh_link_test.cpp`: rooms of 3 and 4 PCs over an in-memory net (`MemNet`, 2 % loss, 5 % reordering): slots in join order, the
