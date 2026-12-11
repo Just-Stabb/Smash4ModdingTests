@@ -6716,8 +6716,81 @@ test, the net mapping test and the iroh link test pass; the site checks 0 of 106
 tests ok; the bats' bracket check 0 ERROR. 0163's words read by hand in both exes (0x020479C4 / 0x02049DF0 / 0x02047C54 entries,
 0x02034B70 / 0x02040CFC / 0x02040D34 `bl 0x2047c54`).
 
+### 0164: the iroh room opens at the main menu's Online press (F4.bat: Host or Join picked there)
+
+The user: "please move the netplay host/join popups to the Online menu". With 0162 the room window opened as the game started, its
+role fixed by the bat (F4_host / F4_join). Now **nothing opens at the start**: the main menu's **Online** press opens the room window,
+and with `F4.bat` (`CEMU_SMASH4_NET=online`) the player picks **Host a room** (the invite code, Copy, already on the clipboard,
+"waiting for the other player") or **Join a room** (the paste box checked as typed, Connect) there. The status lines are 0162's.
+
+- **What waits on what.** 0157's Online hook (**0x0218ABDC** `li r4, 9`, in 0x0218AAA0, MenuButtonSequenceScene's page-result handler:
+  page 0's result 4) now **holds the game thread in the hook** until the room is connected (the way 0157's barrier and F2's waits hold
+  it): the main menu stays as it was (frozen), the window polls the probe every 250 ms, the hook every 20 ms. Connected: 0157's path
+  (the key 3, CharacterSelect1on1Scene). **Cancel** in the window (or closing it): the room closes and the hook resumes at the game's own
+  "go to page 0" (**0x0218BA8C** `mr r3, r31` / 0x0218BA90 `li r4, 0` / 0x0218BA94 `bl 0x29acea4`: what the Smash page's back runs,
+  0x0218AE80 `beq 0x218ba8c`): the main menu, no key posted, not the Online path. `CEMU_SMASH4_NET_ROOM_CANCEL=smash` goes to the Smash
+  page instead (**0x0218ABB0** `mr r3, r31` / 0x0218ABB4 `li r4, 1` / 0x0218ABB8 `bl 0x29acea4`: page 0's result 3, the Smash button's
+  own code; B from there is the main menu). Cemu stopping while it waits (`OSIsSchedulerActive` false) ends the wait the same way.
+- **Online again.** The room is kept for the Cemu run: a press with the connection up goes straight on to the select (no new code;
+  `the room's connection is up ...: straight on to the select`); a press after the connection ended (Lost / Failed) closes that room
+  and opens the window for a new one. "Leave the room" in the window (the Cancel button's label once connected, in the 4 s before the window hides itself) closes it; the next
+  Online press opens a new one. The window's "New room" (the host's, before a connection) is 0162's restart.
+- **The role at run time.** What 0162 fixed at the start from `CEMU_SMASH4_NET` and is now set at the pick (`RbRoomSetRole`): the
+  session kind (host / join: the GekkoNet session and the battle hello read it at each match's start, so nothing else moves), the
+  room's `host` option, the sim seed (1 / 2), the match hello's `role=` line, and `smash4_net_role.txt` (`host` / `join`, for F4.bat's
+  log names). The 0155 stand-in pad (Controller 2 on kpad1) and the player slots (the host's P1) don't depend on the role until the
+  match link's agreement; ports / peer are UDP's only. **One mux for the run**, over a slot (`RbRoomSlot`) that forwards to the
+  current room: the match link and the battles are made on it at the install, before any room exists (no room: not connected,
+  nothing sent). Each new room **relinks the match link** (`RbRoomRelink`): its counters, picks, set-up, lobby and rules state reset,
+  the link opened again on the mux (a new nonce), the hello sent again with the new role; both sides of a new room start clean.
+- **Settings.** `CEMU_SMASH4_NET=online` (new): the role picked in the window; it needs `CEMU_SMASH4_NET_TRANSPORT=iroh` (with UDP:
+  netplay off, said on screen: the F1 - F3 bats set host / join) and the Online entry (its default; another `CEMU_SMASH4_NET_ENTRY` is
+  said and ignored). `CEMU_SMASH4_NET_ROOM=online` (the default with iroh and the Online entry) / `start` (0162's: the room at the
+  game's start; not with `online`). `CEMU_SMASH4_NET_ROOM_CANCEL=menu` (default) / `smash`. With `host` / `join` (F4_host / F4_join)
+  the window opens at the press **with that role already chosen** (the host's code, the guest's paste box or its `CEMU_SMASH4_NET_CODE`);
+  the window's Host / Join aren't offered. A game whose Online button isn't redirected (0157's words differ): a fixed role opens the
+  room at the start (0162's way); `online` can't start netplay (said). The back-out's 18 code words differ: a Cancel goes on to the
+  select with no connection (said; B backs out of it).
+- **The window** (`Smash4RoomWindow`, rewritten): one dialog in three modes from the probe's `NetRoomPanel` (1 the pick, 2 the host's
+  code, 3 the guest's paste box). It opens when a press starts waiting (`askSeq`), when a room's connection is lost (0162's), and in
+  `ROOM=start` mode when the room opens; it hides itself 4 s after the connection is up and when nothing is open. Cancel /
+  "Leave the room" call `NetRoomCancel`; Host / Join call `NetRoomChoose` (taken only while a press waits).
+- **The bats.** New **`F4.bat`**: F4_host's settings with `CEMU_SMASH4_NET=online`, no code; its logs zipped as `F4H_` / `F4J_` from
+  the role file (`F4_` if no room was opened). F4_host / F4_join keep their role (the window at the Online press with that role) and add
+  `CEMU_SMASH4_NET_ROOM=online` / `_ROOM_CANCEL=menu`. F3 (Radmin / UDP) unchanged. The friend kit carries F4.bat.
+- Logs: `[net] 0164: CEMU_SMASH4_NET_TRANSPORT=iroh: the room opens at the main menu's Online press, not now (...)`, `[net] 0164: the
+  room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a cancelled press goes back to
+  the main menu (0x0218BA8C) (18 code words the same)`, `[net] 0164: the main menu's Online press N (0x0218ABDC): no connection yet:
+  the game waits here (...)`, `[net] 0164: Host picked in the room window: this side HOSTS: the room opened ...` / `Join picked ...:
+  this side JOINS ...`, `[net] 0164: the match link opened again on the new room's match channel (its hello role=...)`, `[net] 0164:
+  connected N s after the Online press (this side hosts, ...): on to the select (0157's way)`, `[net] 0164: the Online press cancelled
+  after N s (the room window: the room closed): back to the main menu (0x0218ba8c, ...)`, `[net] 0164: the main menu's Online press N:
+  the room's connection is up (...): straight on to the select (no new code)`, `[net] 0164: still waiting at the Online press (N s)`
+  every 30 s. Never an IP address or the code (0162's rule).
+- The hello's `patches=0101-0164`.
+
+Checked here (0164):
+- `rollback_store_test.cpp`, `TestRoom0164`: the settings (online with iroh: the room at the press, the Online entry forced; online
+  with UDP: netplay off; ROOM / ROOM_CANCEL values); the install: one mux, no room, the panel's mode 0; a press waits (mode 1, askSeq),
+  Host picked: the room opened as host, the kind / sim seed / hello role / role file set, the match link reopened and its hello sent on
+  the new room, connected: on to the select (r4 = 3); a second press reuses the connection (no wait); "Leave the room"; a press then
+  Cancel: PC 0x0218BA8C, no key; Join picked: the guest's room, its role everywhere; a Lost room at a press closed and a new one, with
+  ROOM_CANCEL=smash's 0x0218ABB0; Cemu stopping while it waits; the back-out's words changed: on to the select; a fixed join role: the
+  room opened at the press with that role, the window's Host not taken; the game restarting keeps the room; ROOM=start: 0162's way,
+  Cancel a no-op. `TestIroh0162` / `TestOnline0157` / `TestRulesHost0163` unchanged and passing (their hellos `0101-0164`).
+- `check_gameplay_sites.py`: the 18 sites (0x0218AB68 `cmplwi r5, 0xa`, 0x0218AB94 `b 0x218abd8`, 0x0218ABB0 - 0x0218ABBC,
+  0x0218AE7C `cmpwi r10, 0`, 0x0218AE80 `beq 0x218ba8c`, 0x0218BA8C - 0x0218BA98, 0x029ACEA4 `stwu r1, -0x20(r1)`, 0x029ACEC0
+  `lwz r12, 0x90(r30)`, 0x029ACF5C `stw r31, 0x94(r30)`, 0x029ACF68 `bctrl`, 0x029AD1C4 `lwz r4, 0x90(r31)`, 0x029AD1CC
+  `bl 0x29acea4`), the same in both exes (1085 sites, none differ). 0x029ACEA4 is the sequence's "go to page" (+0x90 the page shown,
+  +0x94 the target, the page's virtual +0xDC); the sequence's own 0x029AD1C4 calls it with the page already shown, so page 0 to page 0
+  is a path the game takes. `bat_paren_check.py` over the bats (F4.bat with them).
+
+Not confirmed here (needs the game): the main menu redrawn after a cancelled press (page 0 again, from the Online button), the frozen
+main menu while it waits (the music, the window over a fullscreen game), a real iroh connection made at the press. **No Actions build
+of 0164 yet** (committed with the next fixes, built together): the Windows build and the kit with F4.bat are unverified.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0163), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0164), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

@@ -147,25 +147,41 @@ Saturday evenings). In a netplay match both PCs use **the host's** local time, s
 
 ## 6c. The F4 bats: an invite code instead of Radmin VPN
 
-The kit also has **`F4_host.bat`** and **`F4_join.bat`**: the F3 bats (Online, section 6b) **without Radmin VPN and without typing an
-address**. The two Cemus connect with an **invite code** (through iroh: straight between the two PCs when the routers allow it, else
-through a relay server on the internet). Nobody opens a port, nobody sees the other's IP address in the bats or in Cemu.
+The kit also has **`F4.bat`** (and `F4_host.bat` / `F4_join.bat`): the F3 bats (Online, section 6b) **without Radmin VPN and
+without typing an address**. The two Cemus connect with an **invite code** (through iroh: straight between the two PCs when the
+routers allow it, else through a relay server on the internet). Nobody opens a port, nobody sees the other's IP address in the bats
+or in Cemu.
 
-1. **The host** double-clicks **`F4_host.bat`** and starts Smash 4 in the Cemu window that opens. A small window **"Netplay room
-   (host)"** shows a long code of letters and numbers; it is **already copied**: paste it to the guest (Discord, a message: Ctrl+V).
-   **Copy** copies it again.
-2. **The guest** double-clicks **`F4_join.bat`** and starts Smash 4. In the **"Netplay room (join)"** window, paste the code into the
-   box (Ctrl+V, or **Paste**): it says "The code looks right" once the whole code is there; press **Connect**.
-3. Both windows say **"Connected (direct), N ms"** or **"Connected (relay), N ms"** (the round trip), then hide by themselves.
-   Direct is better; relay works too, with more delay. Then Online, picks and the match as in section 6b.
-4. Windows may ask whether Cemu may use the network: allow it (section 3).
+**Both players start the same file, `F4.bat`**, and start Smash 4 in the Cemu window that opens. Nothing pops up at the game's start.
+Who hosts is picked in the game, at the Online button:
 
-If the connection drops, the window comes back: the host presses **New room (new code)** and sends the new code; the guest pastes it.
-The code only works while the host's Cemu runs (a new Cemu, a new code). A code typed wrong is refused in the window ("Not a good code
-yet: ..."). Messages in this mode: `Netplay: the room is open: send the invite code to the other player`, `connecting to the host ...`,
-`connected to the other player (direct|relay), N ms`, `the connection ended: ...` / `couldn't connect: ...` (the reason). The logs
-zip is **`F4H_logs.zip`** / **`F4J_logs.zip`**. Both players use the F4 bats (F4 on one side and F3 on the other never connect). The
-invite code is never written to the logs.
+1. On the game's main menu, press **Online**. Cemu's **"Netplay room"** window opens and the game waits there. One player picks
+   **Host a room**, the other **Join a room**.
+2. **The host:** the window ("Netplay room (host)") shows a long code of letters and numbers; it is **already copied**: paste it to
+   the other player (Discord, a message: Ctrl+V). **Copy** copies it again. The window says "waiting for the other player".
+3. **The guest:** in "Netplay room (join)", paste the code into the box (Ctrl+V, or **Paste**): it says "The code looks right" once
+   the whole code is there; press **Connect**.
+4. Both windows say **"Connected (direct), N ms"** or **"Connected (relay), N ms"** (the round trip); the game goes on to the 1on1
+   character select by itself and the window hides. Direct is better; relay works too, with more delay. Then picks and the match as
+   in section 6b (the host sets the rules with the **Rules** button at the top of its select).
+5. Windows may ask whether Cemu may use the network: allow it (section 3).
+
+**Cancel** (or closing the window) closes the room and the game goes back to the main menu: press Online again to pick again. After
+a match, backing out to the main menu and pressing **Online** again goes **straight to the select** while the connection is up: no
+new code between matches. **Leave the room** (the window's Cancel button once connected, for the few seconds before the window hides) ends the connection; the next Online press asks again.
+If the connection drops, the window comes back: the host presses **New room (new code)** and sends the new code, the guest pastes
+it (or both Cancel, and Online again). The code only works while the host's Cemu runs. A code typed wrong is refused in the window
+("Not a good code yet: ...").
+
+**`F4_host.bat` / `F4_join.bat`** do the same with the role fixed by the bat: at the Online press the window opens straight on the
+host's code / the guest's paste box (no Host / Join choice). Either works with `F4.bat` on the other PC.
+
+Messages in this mode: `Netplay: Online: pick Host or Join in the netplay room window (the game waits here; Cancel goes back)`,
+`the room is open: send the invite code to the other player`, `connecting to the host ...`, `connected to the other player
+(direct|relay), N ms`, `Online cancelled: the netplay room is closed`, `the connection ended: ...` / `couldn't connect: ...` (the
+reason). The logs zip is named by the role picked: **`F4H_logs.zip`** (hosted) / **`F4J_logs.zip`** (joined), `F4_logs.zip` if
+nobody picked (F4_host.bat / F4_join.bat: always F4H / F4J). Both players use F4 bats (F4 on one side and F3 on the other never
+connect). The invite code is never written to the logs.
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
@@ -198,6 +214,11 @@ invite code is never written to the logs.
 | `A Smash-mode battle is played locally (netplay matches start from the Online button)` | F3: a match started from the Smash button: your own, local |
 | `the Online button can't be used for netplay with this game (see the log): use the Smash button` | F3: this game's exe isn't the one the build knows; Smash is the netplay one, as with F2 |
 | `refused: ... CEMU_SMASH4_NET_ENTRY: here online, there smash` (or the other way round) | one PC runs the F3 bats, the other the F2 bats: the same bats on both |
+| `Online: pick Host or Join in the netplay room window (the game waits here; Cancel goes back)` | F4.bat: you pressed Online; the room window is open (it may be behind the game window: Alt+Tab) |
+| `Online: send the invite code ...` / `Online: paste the host's invite code ...` | F4: the game waits at the Online button until the other player is connected |
+| `connected to the other player (direct, 45 ms): on to the select` | F4: Online pressed again with the connection still up: no new code |
+| `Online cancelled: the netplay room is closed` | F4: Cancel (or the window closed): back on the main menu; Online opens a new room |
+| (the window keeps saying `waiting for the other player`) | F4: the other player hasn't joined with your code; if both of you picked Host, one Cancels, presses Online again and picks Join |
 | `the host's rules for the match: Stock: 3 stocks, no time limit; items on (frequency 2)` | the guest: the rules the host set (Rules button in its select); the match uses them |
 | `the other player is setting the match's rules` / `waiting for the host: it is setting the match's rules` | the host is in its Rules screen: wait for it to come back to the select |
 | `this match's rules (yours, the host's): ...` / `this match's rules (the host's): ...` | the match is set up with the host's rules, on both PCs |
@@ -210,7 +231,7 @@ invite code is never written to the logs.
 ## 8. Sending the logs
 
 When Cemu closes, the bat window zips the logs and opens the folder with the zip selected: **`F2H_logs.zip`** (host) or
-**`F2J_logs.zip`** (guest; with the F3 bats `F3H_logs.zip` / `F3J_logs.zip`, with F4 `F4H_logs.zip` / `F4J_logs.zip`), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
+**`F2J_logs.zip`** (guest; with the F3 bats `F3H_logs.zip` / `F3J_logs.zip`, with F4 `F4H_logs.zip` / `F4J_logs.zip`, named by the role you picked), in `%APPDATA%\Cemu` (or the new folder's `portable` folder). Send that zip, even when it went well,
 with a line on what happened (lag, stutters, a freeze, a move that came out wrong, and roughly when). If Cemu crashed, close
 everything normally: the bat still zips what is there. A large `..._crash_....dmp` file is left out of the zip: keep it, we
 may ask for it.

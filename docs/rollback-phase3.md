@@ -3137,6 +3137,56 @@ weren't kept), and a desync at session frame 8301 as the host's Lucario turned i
 the host's logs: iroh direct, ~47 ms; the RNG unchanged for frames before; 220 TD releases at frame 8301, the frame of the change;
 the guest's side needed to name the first field that differs).
 
+## The room at the Online button (0164, F4.bat)
+
+The user: "please move the netplay host/join popups to the Online menu". Patch 0164 (`cemu/README.md`, "0164").
+
+**The design.** Nothing opens at the game's start any more. The main menu's **Online** press (0157's hook, 0x0218ABDC) opens Cemu's
+room window and **holds the game in that hook** until the room is connected: the main menu stays on screen, frozen. With
+**`F4.bat`** (`CEMU_SMASH4_NET=online`) the window first asks **Host a room** / **Join a room**; the pick sets the role then (the
+session kind, the room's host flag, the sim seed, the hello's `role=` line, the role file for the log names), the room opens, and the
+match link is opened again on it with the new hello (one mux for the run over a slot that forwards to the current room, so the match
+link and the battles exist before any room). Connected: on to the 1on1 select (0157's way). **Cancel** or closing the window: the room
+closes and the hook resumes at the game's own "go to page 0" (0x0218BA8C, what the Smash page's back runs): the main menu, nothing
+posted (`CEMU_SMASH4_NET_ROOM_CANCEL=smash`: the Smash page, 0x0218ABB0). **Online again**: with the connection up, straight to the
+select (no new code); with it ended, a new room (the window again). `F4_host.bat` / `F4_join.bat` keep their role: the window opens at
+the press straight on the host's code / the guest's paste box. The GekkoNet session and the battle hello already read the role at
+each match's start; the 0155 stand-in pad and the player slots don't depend on it; ports are UDP's only (F3 unchanged).
+
+### Run 102: Host or Join at the Online button
+
+`F4.bat` on both PCs (from the next kit; the same Cemu folder as before is fine). Two PCs, or two Cemu folders on one PC.
+1. Both: `F4.bat`, start Smash. **No window at the start.** The log's `[net] 0164: CEMU_SMASH4_NET_TRANSPORT=iroh: the room opens at
+   the main menu's Online press, not now`.
+2. One player presses **Online**: the room window ("Netplay room") with **Host a room** / **Join a room**; the game waits (the menu
+   frozen). Press **Cancel**: the window hides, the game is on the main menu and works (move the cursor, open Smash, back). Note
+   whether the menu came back drawn right.
+3. Online again, **Host a room**: the code, copied. The other player: Online, **Join a room**, paste, Connect. Both: "Connected
+   (direct|relay)", the 1on1 select by itself; the window hides after a few seconds. A match (the host's Rules button as 0163).
+4. Both back out to the main menu, Online again: **straight to the select**, no window. Another match.
+5. Optional: one player quits Cemu and starts F4.bat again. The other's next Online press opens the window again (`the last
+   room's connection had ended`): pick and connect again with a new code.
+6. Optional: both pick **Host** (each gets a code, nothing connects; Cancel on one, then Join). And `F4_host.bat` with `F4.bat`: the
+   host's window opens at Online on its code without the choice.
+
+**What to look for in the logs:** at start `[net] 0164: the room at the Online press: the player picks Host or Join in the room
+window (CEMU_SMASH4_NET=online); a cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)`; at each press
+`[net] 0164: the main menu's Online press N (0x0218ABDC): no connection yet: the game waits here`; the pick `[net] 0164: Host picked in
+the room window: this side HOSTS ...` / `Join picked ...: this side JOINS ...` and `[net] 0164: the match link opened again on the new
+room's match channel (its hello role=host|join ...)`; then 0162's room lines and `[net] 0164: connected N s after the Online press`;
+a Cancel `[net] 0164: the Online press cancelled after N s (the room window: the room closed): back to the main menu (0x0218ba8c,
+...)`; a reuse `the room's connection is up (...): straight on to the select (no new code)`; 0148's hellos agreeing (`role=` the
+picked ones) at the first select. The logs zip: `F4H_logs.zip` / `F4J_logs.zip` from the pick (`F4_logs.zip` if none).
+
+**If it misbehaves:** the menu wrong after a Cancel -> a clip and the log's cancel line; `CEMU_SMASH4_NET_ROOM_CANCEL=smash` in the
+bat backs out to the Smash page instead (B from there). The window not shown at the press -> the press line and whether `askSeq`
+changed (the window's mode); `F4_host.bat` / `F4_join.bat` still work with a fixed role, and `CEMU_SMASH4_NET_ROOM=start` in those
+brings back 0162's room at the game's start. The hellos refused after a new room -> both logs' `0164: the match link opened again`
+and `0148` lines.
+
+**The build** (0164): not built yet: committed to go with the next fixes in one Actions build (the Windows build and the kit's
+F4.bat unverified until then).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

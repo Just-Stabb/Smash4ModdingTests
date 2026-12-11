@@ -1,10 +1,11 @@
 @echo off
-rem The friend kit (F4, patches 0101 - 0162: F3's matches - the Online button's 1on1 select, Sudden Death a netplay session, one
+rem The friend kit (F4, patches 0101 - 0164: F3's matches - the Online button's 1on1 select, Sudden Death a netplay session, one
 rem controller on each PC, each player picking his own fighter, name tag and stage, the host's rules, the same graphic packs on both PCs -
 rem over iroh instead of Radmin VPN, 0162): netplay on two PCs with an invite code, no VPN and no IP address; this PC hosts. Put this
-rem file in the same folder as the new Cemu.exe (the build with patches 0101 to 0162) and double-click it. When the game starts, Cemu
-rem opens its "Netplay room (host)" window with your invite code (already on the clipboard): send it to the other player, who starts
-rem F4_join.bat and pastes it. When Cemu closes, the logs are renamed to F4H_... and zipped (F4H_logs.zip) for you to send. The guide:
+rem file in the same folder as the new Cemu.exe (the build with patches 0101 to 0164) and double-click it. When you press ONLINE on the
+rem game's main menu (0164: not at the game's start), Cemu opens its "Netplay room (host)" window with your invite code (already on the
+rem clipboard; the role is this bat's, so the window's Host / Join pick is skipped): send it to the other player, who starts F4_join.bat
+rem (or F4.bat, Join) and pastes it. The game waits at the Online button until they are in; Cancel goes back to the main menu. When Cemu closes, the logs are renamed to F4H_... and zipped (F4H_logs.zip) for you to send. The guide:
 rem friend-beta-guide.txt (in the same download) or docs/friend-beta-guide.md. A dry run on one PC: this bat in one Cemu folder,
 rem F4_join.bat in a second one (with a "portable" folder), the code pasted from this one's room window.
 setlocal
@@ -21,7 +22,7 @@ if exist "%~dp0settings.xml" set "LOGDIR=%~dp0"
 if exist "%~dp0settings.xml" set "LOGDIR=%LOGDIR:~0,-1%"
 if exist "%~dp0portable\" set "LOGDIR=%~dp0portable"
 if not exist "%LOGDIR%\" mkdir "%LOGDIR%"
-rem ---- the match's settings: the same on both PCs (F4_host.bat and F4_join.bat set the same lines but the role) ----
+rem ---- the match's settings: the same on both PCs (F4.bat, F4_host.bat and F4_join.bat set the same lines but the role) ----
 rem no settings file (smash4_rollback.ini) next to Cemu.exe is read: only these lines
 set "CEMU_SMASH4_INI=%~dp0F4_no_settings_file.ini"
 rem the battle's seeds, fixed: both sides the same (the hello compares them)
@@ -108,6 +109,9 @@ set CEMU_SMASH4_RB_GPU_STALL_MS=10000
 rem ---- this side: the host (port 1, the P1 player): it opens the room; the invite code in the room window and on the clipboard ----
 set CEMU_SMASH4_NET=host
 set CEMU_SMASH4_NET_CODE=
+rem 0164: the room window opens at the Online button (not at the game's start); Cancel goes back to the main menu (smash: to the Smash page)
+set CEMU_SMASH4_NET_ROOM=online
+set CEMU_SMASH4_NET_ROOM_CANCEL=menu
 rem 0162: the connection: iroh (an invite code instead of Radmin VPN and an IP address; direct between the two PCs when their routers
 rem allow it, else through n0's public relay). No port to open, no address typed or shown. The battles and the match link are
 rem channels of the one connection, kept for the whole Cemu run
@@ -146,16 +150,19 @@ echo  Smash 4 netplay, friend kit F4: YOU HOST
 echo ================================================================================
 echo.
 echo No Radmin VPN and no address: Cemu gives you an invite code.
-echo When the game starts, a "Netplay room (host)" window opens with your invite code, already copied to the clipboard.
+echo When you press ONLINE on the game's main menu, a "Netplay room (host)" window opens with your invite code,
+echo already copied to the clipboard. Nothing pops up before that.
 echo Send it to the other player ^(Discord, a message: paste it with Ctrl+V^). They paste it into their room window.
-echo The window says "Connected ^(direct^)" or "Connected ^(relay^)" when they are in, then hides itself.
+echo The game waits at the Online button until they are in: the window says "Connected ^(direct^)" or "Connected ^(relay^)",
+echo the game goes on to the character select and the window hides itself. Cancel goes back to the main menu.
+echo Pressing Online again later ^(after a match^) reuses the connection: no new code.
 echo If Windows asks whether Cemu may use the network, allow it ^(private networks is enough^).
 echo The code works while this Cemu runs. If the connection is lost, the window comes back: "New room" gives a new code.
 echo.
-echo 1. Start Super Smash Bros. for Wii U in the Cemu window that opens now. The rules are yours: set them FIRST in Smash
-echo    ^(Time 2 minutes, items off, no custom fighters^), then back out to the main menu: the 1on1 select has no rules button.
-echo 2. On the main menu press ONLINE ^(not Smash: Smash stays your own local game^). It goes straight to the 1on1 character
-echo    select: no Nintendo Network message, no login. Back from that select goes to the main menu.
+echo 1. Start Super Smash Bros. for Wii U in the Cemu window that opens now. The rules are yours: the Rules button at the top
+echo    of your select ^(Time 2 minutes, items off, no custom fighters^).
+echo 2. On the main menu press ONLINE ^(not Smash: Smash stays your own local game^). Once connected it goes straight to the 1on1
+echo    character select: no Nintendo Network message, no login. Back from that select goes to the main menu.
 echo    Your own name tag is fine ^(both PCs use its controls^).
 echo 3. Press A on YOUR controller and pick YOUR fighter and colour. Only you join: one controller is enough.
 echo    P2 is the other player's place: a CPU panel with their last pick ^(leave it; their pick replaces it^).

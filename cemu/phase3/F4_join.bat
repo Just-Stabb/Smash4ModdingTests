@@ -1,8 +1,9 @@
 @echo off
-rem The friend kit (F4, patches 0101 - 0162: F3's matches over iroh instead of Radmin VPN, 0162): netplay on two PCs with an invite
+rem The friend kit (F4, patches 0101 - 0164: F3's matches over iroh instead of Radmin VPN, 0162): netplay on two PCs with an invite
 rem code, no VPN and no IP address; this PC joins the host. Put this file in the same folder as the new Cemu.exe (the build with patches
-rem 0101 to 0162) and double-click it once the host sent you the invite code from their room window. When the game starts, Cemu opens
-rem its "Netplay room (join)" window: paste the code there and press Connect. When Cemu closes, the logs are renamed to F4J_... and
+rem 0101 to 0164) and double-click it. When you press ONLINE on the game's main menu (0164: not at the game's start), Cemu opens its
+rem "Netplay room (join)" window (the role is this bat's: the window's Host / Join pick is skipped): paste the host's invite code there
+rem and press Connect. The game waits at the Online button until you are connected; Cancel goes back to the main menu. When Cemu closes, the logs are renamed to F4J_... and
 rem zipped (F4J_logs.zip) for you to send. The guide: friend-beta-guide.txt (in the same download) or docs/friend-beta-guide.md.
 setlocal
 cd /d "%~dp0"
@@ -30,10 +31,12 @@ echo  Smash 4 netplay, friend kit F4: YOU JOIN
 echo ================================================================================
 echo.
 echo No Radmin VPN and no address: the host sends you an invite code ^(a line of letters and numbers^).
-echo When the game starts, a "Netplay room (join)" window opens: paste the code there ^(Ctrl+V or Paste^) and press Connect.
-echo It says "Connected ^(direct^)" or "Connected ^(relay^)" when you are in, then hides itself.
+echo When you press ONLINE on the game's main menu, a "Netplay room (join)" window opens ^(nothing pops up before that^):
+echo paste the code there ^(Ctrl+V or Paste^) and press Connect. The game waits at the Online button until you are in.
+echo It says "Connected ^(direct^)" or "Connected ^(relay^)", the game goes on to the character select and the window hides itself.
+echo Cancel goes back to the main menu. Pressing Online again later ^(after a match^) reuses the connection.
 echo If Windows asks whether Cemu may use the network, allow it ^(private networks is enough^).
-rem ---- the match's settings: the same on both PCs (F4_host.bat and F4_join.bat set the same lines but the role) ----
+rem ---- the match's settings: the same on both PCs (F4.bat, F4_host.bat and F4_join.bat set the same lines but the role) ----
 rem no settings file (smash4_rollback.ini) next to Cemu.exe is read: only these lines
 set "CEMU_SMASH4_INI=%~dp0F4_no_settings_file.ini"
 rem the battle's seeds, fixed: both sides the same (the hello compares them)
@@ -121,6 +124,9 @@ rem ---- this side: the guest (port 2, the P2 player): it joins the host's room 
 set CEMU_SMASH4_NET=join
 rem (to skip the paste: the host's code on this line, e.g. set CEMU_SMASH4_NET_CODE=the code; it is never written to the logs)
 set CEMU_SMASH4_NET_CODE=
+rem 0164: the room window opens at the Online button (not at the game's start); Cancel goes back to the main menu (smash: to the Smash page)
+set CEMU_SMASH4_NET_ROOM=online
+set CEMU_SMASH4_NET_ROOM_CANCEL=menu
 rem 0162: the connection: iroh (an invite code instead of Radmin VPN and an IP address; direct between the two PCs when their routers
 rem allow it, else through n0's public relay). No port to open, no address typed or shown. The battles and the match link are
 rem channels of the one connection, kept for the whole Cemu run
@@ -152,9 +158,9 @@ findstr /C:"Wii U Pro Controller" "%LOGDIR%\controllerProfiles\controller1.xml" 
   echo If you keep it: don't press A on it in the character select.
 )
 echo.
-echo Paste the host's invite code into Cemu's room window when it opens ^(when the game starts^).
+echo Paste the host's invite code into Cemu's room window when it opens ^(when you press ONLINE^).
 echo 1. Start Super Smash Bros. for Wii U in the Cemu window that opens now. On the main menu press ONLINE
-echo    ^(not Smash: Smash stays your own local game^). It goes straight to the 1on1 character select:
+echo    ^(not Smash: Smash stays your own local game^). Once connected it goes straight to the 1on1 character select:
 echo    no Nintendo Network message, no login. Back from that select goes to the main menu.
 echo 2. Press A on YOUR controller and pick YOUR fighter and colour. Only you join: one controller is enough.
 echo    P2 is the host's place: a CPU panel with their last pick ^(leave it; the match puts the host in P1, you in P2^).

@@ -75,7 +75,7 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0163 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0164 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -193,6 +193,7 @@ namespace coreinit
 	OSThread_t* OSGetCurrentThread() { return nullptr; }
 	void OSSleepTicks(uint64) {}
 	void OSYieldThread() {}
+	bool OSIsSchedulerActive() { return true; }        // 0164: the Online press's wait (the tests give their own)
 }
 uint8* memory_getPointerFromVirtualOffset(uint32 v) { return memory_base + v; }
 uint32 memory_getVirtualOffsetFromPointer(void* p) { return (uint32)((uint8*)p - memory_base); }
@@ -6427,7 +6428,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0163" && build.size() >= 20);
+	CHECK(patches == "0101-0164" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6441,7 +6442,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0163, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0164, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8912,7 +8913,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0163, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0164, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8925,7 +8926,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0163\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0164\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12096,7 +12097,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12819,7 +12820,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13138,7 +13139,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13247,6 +13248,8 @@ static void OlCode()
 		memory_writeU32(w.a, w.w);
 	for (const RbF2Word& w : s_rsWords)              // 0163
 		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_rmWords)              // 0164
+		memory_writeU32(w.a, w.w);
 	memory_writeU32(RB_RS_OPEN, 0x7C0802A6);
 	memory_writeU32(RB_RS_UPDATE, 0x7C7F1B78);
 	for (const auto& [a, t] : { std::pair<uint32, const char*>{ RB_OL_NAME_NORMAL, "CharacterSelectNormalScene" },
@@ -13350,7 +13353,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0163\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -13546,8 +13549,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0163\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0163\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0164\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0164\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -14692,7 +14695,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0163");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0164");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -14930,6 +14933,330 @@ static void TestRulesHost0163()
 		"RuleSequenceScene, back to the select); the guest's display only, its Rules action nothing; the host's rules sent ('R') and shown on "
 		"the guest, its waits paused while the host is in the rules screen; RULES=first opens it once a press; off / a word / the name: 0157's "
 		"select; the rules in words\n");
+}
+
+// 0164: the room at the main menu's Online press, the role picked there (CEMU_SMASH4_NET=online). A test room (no iroh in this build) whose
+// connection is up when the test says, its datagrams kept; the room window's side (Host / Join / Cancel) in its own thread while the press
+// waits on the game's
+struct Room0164 : Smash4Net::IrohRoom
+{
+	std::atomic<bool> up{ false };
+	std::mutex mu;
+	std::vector<std::vector<uint8_t>> sent;
+	using Smash4Net::IrohRoom::IrohRoom;
+	bool Connected() override { return up; }
+	std::string PathText() override { return up ? "direct, RTT 1.0 ms (direct)" : "the room failed"; }
+	int Send(const uint8_t* d, size_t n) override
+	{
+		std::lock_guard<std::mutex> l(mu);
+		sent.emplace_back(d, d + n);
+		return 0;
+	}
+	bool SentHas(const std::string& text)
+	{
+		std::lock_guard<std::mutex> l(mu);
+		for (const auto& s : sent)
+			if (std::string(s.begin(), s.end()).find(text) != std::string::npos)
+				return true;
+		return false;
+	}
+};
+static std::vector<std::shared_ptr<Room0164>> g_rooms0164;
+static std::shared_ptr<Smash4Net::IrohRoom> Make0164(const Smash4Net::IrohRoom::Options& o)
+{
+	auto r = std::make_shared<Room0164>(o, nullptr);
+	g_rooms0164.push_back(r);
+	return r;
+}
+static bool Held0164()
+{
+	for (int i = 0; i < 300 && !s_rmHeld.load(); i++)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	return s_rmHeld.load();
+}
+static void TestRoom0164()
+{
+	using Smash4Net::Kind;
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode;
+	PPCInterpreter_t cpu{};
+	const std::string logPath = ActiveSettings::GetUserDataPath("smash4_test_0164.log").string();
+	const fs::path rolePath = UserFile(nullptr, "smash4_net_role.txt");
+	fs::remove(rolePath, ec);
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto roleFile = [&] {
+		std::ifstream f(rolePath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	CtlGame();
+
+	// 1. the settings: online (F4.bat) with iroh: the role open, the room at the Online press, the Online button's entry by default, the
+	// settings a host's until the pick, CEMU_SMASH4_NET_CODE kept for a Join; online without iroh: netplay off; host / join with iroh and
+	// ENTRY=online (F4_host / F4_join): the room at the press, the role fixed; without ENTRY=online, or ROOM=start: 0162's (at the start)
+	setenv("CEMU_SMASH4_NET", "online", 1);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "iroh", 1);
+	setenv("CEMU_SMASH4_NET_MATCH", "pick", 1);
+	setenv("CEMU_SMASH4_NET_STAGE", "each", 1);
+	setenv("CEMU_SMASH4_NET_CODE", "not a code 0164", 1);
+	unsetenv("CEMU_SMASH4_NET_ENTRY");
+	RbNetReadSettings();
+	CHECK(s_rmRoleOpen && s_rmWhen == RB_RM_ONLINE && s_olEntry == RB_OL_ONLINE && RbIroh() && s_netCfg.kind == Kind::Host &&
+		s_f2Mode == RB_F2_PICK && s_f2PanelMode == RB_F2_PANEL_CPU && s_irohCode == "not a code 0164" && s_rmCancelTo == RB_RM_CANCEL_MENU);
+	setenv("CEMU_SMASH4_NET_ENTRY", "smash", 1);
+	setenv("CEMU_SMASH4_NET_ROOM", "start", 1);
+	setenv("CEMU_SMASH4_NET_ROOM_CANCEL", "smash", 1);
+	RbNetReadSettings();
+	CHECK(s_rmRoleOpen && s_rmWhen == RB_RM_ONLINE && s_olEntry == RB_OL_ONLINE && s_rmCancelTo == RB_RM_CANCEL_SMASH);
+	CHECK(logText().find("[net] 0164: CEMU_SMASH4_NET_ENTRY=smash: CEMU_SMASH4_NET=online picks the role at the Online button; online") != std::string::npos);
+	CHECK(logText().find("[net] 0164: CEMU_SMASH4_NET_ROOM=start: CEMU_SMASH4_NET=online's room opens at the Online press; online") != std::string::npos);
+	setenv("CEMU_SMASH4_NET_ROOM_CANCEL", "bogus", 1);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "udp", 1);
+	RbNetReadSettings();
+	CHECK(s_netCfg.kind == Kind::Off && !s_rmRoleOpen && s_rmWhen == RB_RM_START && s_f2Mode == RB_F2_OFF);
+	CHECK(logText().find("[net] 0164: CEMU_SMASH4_NET=online needs CEMU_SMASH4_NET_TRANSPORT=iroh (the role is picked in the room window): netplay OFF") !=
+		std::string::npos);
+	CHECK(logText().find("CEMU_SMASH4_NET_ROOM_CANCEL=bogus: not menu or smash; menu") != std::string::npos);
+	unsetenv("CEMU_SMASH4_NET_ROOM_CANCEL");
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "iroh", 1);
+	setenv("CEMU_SMASH4_NET", "join", 1);
+	setenv("CEMU_SMASH4_NET_ENTRY", "online", 1);
+	unsetenv("CEMU_SMASH4_NET_ROOM");
+	RbNetReadSettings();
+	CHECK(!s_rmRoleOpen && s_rmWhen == RB_RM_ONLINE && s_netCfg.kind == Kind::Join && !s_irohOpt.host && s_irohCode == "not a code 0164");
+	setenv("CEMU_SMASH4_NET_ROOM", "start", 1);
+	RbNetReadSettings();
+	CHECK(s_rmWhen == RB_RM_START);
+	unsetenv("CEMU_SMASH4_NET_ROOM");
+	unsetenv("CEMU_SMASH4_NET_ENTRY");
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	RbNetReadSettings();
+	CHECK(s_rmWhen == RB_RM_START && s_olEntry == RB_OL_SMASH && s_irohCode.empty());
+	setenv("CEMU_SMASH4_NET_ENTRY", "online", 1);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "udp", 1);
+	RbNetReadSettings();
+	CHECK(s_rmWhen == RB_RM_START);                   // (F3: the Online button over UDP, no room)
+	unsetenv("CEMU_SMASH4_NET_ENTRY");
+
+	// 2. the install with online: the mux over the slot (the room of the moment), no room: nothing opens; the match link opened on the mux
+	// (its hello a host's until the pick); the back-out's words as both exes have them
+	setenv("CEMU_SMASH4_NET", "online", 1);
+	setenv("CEMU_SMASH4_NET_TRANSPORT", "iroh", 1);
+	RbNetReadSettings();
+	s_rbMode = RB_NET;
+	s_irohMakeTest = Make0164;
+	{
+		std::unique_lock _l(s_irohMutex);
+		s_iroh.reset();
+		s_irohMux.reset();
+	}
+	s_netCfg.mux.reset();
+	Smash4Probe::NetRoomPanelView p;
+	CHECK(!Smash4Probe::NetRoomPanel(p));             // (no mux yet: no room feature)
+	RbIrohInstall();
+	CHECK(s_irohMux && s_netCfg.mux == s_irohMux && !s_iroh && g_rooms0164.empty());
+	CHECK(logText().find("[net] 0164: CEMU_SMASH4_NET_TRANSPORT=iroh: the room opens at the main menu's Online press, not now") != std::string::npos &&
+		logText().find("the player picks Host or Join in the room window there (CEMU_SMASH4_NET=online") != std::string::npos);
+	CHECK(Smash4Probe::NetRoomPanel(p) && p.mode == 0 && !p.held && p.atPress && p.roleOpen);
+	Smash4Probe::NetRoomChoose(true);                 // (no press waiting: not taken)
+	CHECK(s_rmWant.load() == 0);
+	for (const RbF2Word& w : s_rmWords)
+		memory_writeU32(w.a, w.w);
+	OlInstall();
+	RbRoomInstall();
+	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
+		s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
+	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
+		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
+	auto pressWith = [&](const std::function<void()>& gui) {
+		cpu.instructionPointer = RB_OL_PRESS;
+		cpu.gpr[4] = 0x55;
+		cpu.gpr[31] = 0x10661000;
+		std::thread t(gui);
+		HLE_OlPress(&cpu);
+		t.join();
+	};
+	auto menu = [&] {                                 // back at the main menu (its init: the Online path's flag cleared)
+		cpu.spr.LR = 0x02C87000;
+		HLE_OlMenu(&cpu);
+		CHECK(!s_olFrom);
+	};
+
+	// 3. Online, Host picked: the press waits (the pick in the window, mode 1), the room opened as the host's (mode 2), the role set (the
+	// kind, the room's, the simulated link's seed, the hello, smash4_net_role.txt), the match link opened again on it; connected: on to the
+	// select (the key 3, the Online path)
+	bool held = false, pick = false, hostView = false;
+	pressWith([&] {
+		held = Held0164();
+		Smash4Probe::NetRoomPanelView q;
+		pick = Smash4Probe::NetRoomPanel(q) && q.mode == 1 && q.held;
+		Smash4Probe::NetRoomChoose(true);
+		F2Until([] { return RbIrohRoom() != nullptr; });
+		hostView = Smash4Probe::NetRoomPanel(q) && q.mode == 2 && q.held;
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		if (!g_rooms0164.empty())
+			g_rooms0164.back()->up = true;
+	});
+	CHECK(held && pick && hostView && !s_rmHeld.load());
+	CHECK(cpu.gpr[4] == 3 && cpu.instructionPointer == RB_OL_PRESS + 4 && s_olFrom && s_rmPresses == 1 && s_rmRooms == 1 && s_rmRelinks == 1);
+	CHECK(s_netCfg.kind == Kind::Host && s_irohOpt.host && s_netCfg.simSeed == 1 && s_f2Hello.find("\nrole=host\n") != std::string::npos);
+	CHECK(roleFile() == "host\n" && g_rooms0164.size() == 1 && RbIrohRoom() == g_rooms0164[0] && s_f2Link->IsOpen());
+	CHECK(F2Until([] { return g_rooms0164[0]->SentHas("role=host"); }));   // the hello on the new room's match channel
+	CHECK(logText().find("[net] 0164: the main menu's Online press 1 (0x0218ABDC): no connection yet: the game waits here (the room window: Host a "
+		"room / Join a room (CEMU_SMASH4_NET=online))") != std::string::npos);
+	CHECK(logText().find("[net] 0164: Host picked in the room window: this side HOSTS: the room opened") != std::string::npos);
+	CHECK(logText().find("[net] 0164: the match link opened again on the new room's match channel (its hello role=host") != std::string::npos);
+	CHECK(logText().find("s after the Online press (this side hosts, direct, RTT 1.0 ms (direct)): on to the select (0157's way)") != std::string::npos);
+	menu();
+
+	// 4. Online again with the connection up: straight on, no wait, no new room
+	cpu.instructionPointer = RB_OL_PRESS;
+	cpu.gpr[4] = 0x55;
+	HLE_OlPress(&cpu);
+	CHECK(cpu.gpr[4] == 3 && s_olFrom && s_rmReused == 1 && s_rmRooms == 1 && g_rooms0164.size() == 1 && !s_rmHeld.load());
+	CHECK(logText().find("[net] 0164: the main menu's Online press 2: the room's connection is up (the host's, direct, RTT 1.0 ms (direct)): "
+		"straight on to the select (no new code)") != std::string::npos);
+	menu();
+
+	// 5. Leave the room (connected, nothing waiting): closed now; the window has nothing to show
+	Smash4Probe::NetRoomCancel("the room window's Leave the room");
+	CHECK(!RbIrohRoom() && Smash4Probe::NetRoomPanel(p) && p.mode == 0);
+	CHECK(logText().find("[net] 0164: the room window's Leave the room: the room closed (its connection ended); press Online for a new one") !=
+		std::string::npos);
+
+	// 6. Online, then Cancel in the window: the main menu again (0x0218BA8C, the game's go-to-page-0), nothing posted, not the Online path
+	pressWith([&] {
+		held = Held0164();
+		Smash4Probe::NetRoomCancel("the room window's Cancel");
+	});
+	CHECK(held && cpu.instructionPointer == RB_RM_BACK_MENU && cpu.gpr[4] == 9 && !s_olFrom && s_rmCancels == 1 && !s_rmHeld.load());
+	CHECK(logText().find("[net] 0164: the room window's Cancel: no room was open; the Online press goes back to the main menu") != std::string::npos);
+	CHECK(logText().find("(the room window: the room closed): back to the main menu (0x0218ba8c, 0x0218AAA0's own code: 0x029ACEA4 with page 0); no "
+		"key posted, not the Online path") != std::string::npos);
+
+	// 7. Online, Join picked (CEMU_SMASH4_NET_CODE set: tried once the room starts; this build's room doesn't): the guest's room (mode 3), the
+	// role a guest's everywhere, the hello's role=join on the new room; connected: on to the select
+	bool guestView = false;
+	pressWith([&] {
+		held = Held0164();
+		Smash4Probe::NetRoomChoose(false);
+		F2Until([] { return RbIrohRoom() != nullptr; });
+		Smash4Probe::NetRoomPanelView q;
+		guestView = Smash4Probe::NetRoomPanel(q) && q.mode == 3;
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		g_rooms0164.back()->up = true;
+	});
+	CHECK(held && guestView && cpu.gpr[4] == 3 && s_olFrom && g_rooms0164.size() == 2 && !g_rooms0164[1]->IsHost() && s_rmRelinks == 2);
+	CHECK(s_netCfg.kind == Kind::Join && !s_irohOpt.host && s_netCfg.simSeed == 2 && s_f2Hello.find("\nrole=join\n") != std::string::npos &&
+		roleFile() == "join\n");
+	CHECK(F2Until([] { return g_rooms0164[1]->SentHas("role=join"); }) && !g_rooms0164[1]->SentHas("role=host"));
+	CHECK(logText().find("[net] 0164: Join picked in the room window: this side JOINS: the room window's paste box; the guest's player is P2 (room 2 "
+		"of this run; none (built without iroh)): NOT STARTED: this Cemu was built without iroh") != std::string::npos);
+	menu();
+
+	// 8. a room whose connection ended isn't reused: closed at the press, the pick again (then Cancel, ROOM_CANCEL=smash: the Smash page)
+	g_rooms0164[1]->up = false;
+	s_rmCancelTo = RB_RM_CANCEL_SMASH;
+	pressWith([&] {
+		held = Held0164();
+		Smash4Probe::NetRoomPanelView q;
+		pick = Smash4Probe::NetRoomPanel(q) && q.mode == 1;
+		Smash4Probe::NetRoomCancel("the room window closed");
+	});
+	CHECK(held && pick && !RbIrohRoom() && cpu.instructionPointer == RB_RM_BACK_SMASH && !s_olFrom && s_rmCancels == 2);
+	CHECK(logText().find("[net] 0164: the Online press 5: the last room's connection had ended (failed: this Cemu was built without iroh") !=
+		std::string::npos);
+	CHECK(logText().find("to the Smash page (CEMU_SMASH4_NET_ROOM_CANCEL=smash; B from there is the main menu) (0x0218abb0") != std::string::npos);
+	s_rmCancelTo = RB_RM_CANCEL_MENU;
+
+	// 9. Cemu stopping the game while the press waits: the wait ends, the press backs out
+	s_rmRunning = [] { return false; };
+	cpu.instructionPointer = RB_OL_PRESS;
+	cpu.gpr[4] = 0x55;
+	HLE_OlPress(&cpu);
+	CHECK(cpu.instructionPointer == RB_RM_BACK_MENU && !s_olFrom && !s_rmHeld.load() &&
+		logText().find("[net] 0164: Cemu stops the game while it waited at the Online press") != std::string::npos);
+	s_rmRunning = [] { return true; };
+
+	// 10. the back-out's words not as read: a cancelled press goes on to the select (no connection; B backs out of it)
+	s_rmBackOk = false;
+	pressWith([&] {
+		held = Held0164();
+		Smash4Probe::NetRoomCancel("the room window's Cancel");
+	});
+	CHECK(held && cpu.gpr[4] == 3 && cpu.instructionPointer == RB_OL_PRESS + 4 && s_olFrom);
+	CHECK(logText().find("the back-out's code isn't the one read: on to the select with no connection (back out of it with B)") != std::string::npos);
+	menu();
+	s_rmBackOk = true;
+
+	// 11. the role fixed by the bat (F4_join.bat: CEMU_SMASH4_NET=join): the room made at the press, the guest's at once; a Host pick isn't taken
+	s_rmRoleOpen = false;
+	s_netCfg.kind = Kind::Join;
+	bool fixedGuest = false;
+	pressWith([&] {
+		held = Held0164();
+		Smash4Probe::NetRoomPanelView q;
+		fixedGuest = Smash4Probe::NetRoomPanel(q) && q.mode == 3 && !q.roleOpen;
+		Smash4Probe::NetRoomChoose(true);
+		std::this_thread::sleep_for(std::chrono::milliseconds(150));
+		g_rooms0164.back()->up = true;
+	});
+	CHECK(held && fixedGuest && cpu.gpr[4] == 3 && s_olFrom && s_netCfg.kind == Kind::Join && !RbIrohRoom()->IsHost() && g_rooms0164.size() == 3);
+	CHECK(logText().find("[net] 0164: the Online press (CEMU_SMASH4_NET=join): this side JOINS") != std::string::npos);
+	CHECK(logText().find("[net] 0164: the room window's Host: not taken (the role is the bat's, CEMU_SMASH4_NET=join)") != std::string::npos);
+	menu();
+	// a game restart (the install again) keeps the connected room and its role
+	s_rmRoleOpen = true;
+	s_netCfg.kind = Kind::Host;
+	RbIrohInstall();
+	CHECK(RbIrohRoom() == g_rooms0164[2] && s_netCfg.kind == Kind::Join && !s_irohOpt.host &&
+		logText().find("[net] 0164: the iroh room of this Cemu run kept (the guest's") != std::string::npos);
+
+	// 12. 0162's room at the start (ROOM=start): the window's Cancel doesn't close it (it only hides)
+	s_rmWhen = RB_RM_START;
+	Smash4Probe::NetRoomCancel("the room window's Cancel");
+	CHECK(RbIrohRoom() == g_rooms0164[2]);
+	s_rmWhen = RB_RM_ONLINE;
+
+	// no code and no address in the log
+	CHECK(logText().find("not a code 0164") == std::string::npos);
+	if (s_f2Link)
+	{
+		s_f2Link->Close();
+		delete s_f2Link;
+		s_f2Link = nullptr;
+	}
+	s_f2Hooked = false;
+	s_f2Mode = RB_F2_OFF;
+	{
+		std::unique_lock _l(s_irohMutex);
+		s_iroh.reset();
+		s_irohMux.reset();
+	}
+	g_rooms0164.clear();
+	s_irohMakeTest = nullptr;
+	s_rmWhen = RB_RM_START;
+	s_rmRoleOpen = false;
+	s_olOn = s_olFrom = false;
+	for (const char* e : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_MATCH", "CEMU_SMASH4_NET_STAGE", "CEMU_SMASH4_NET_CODE",
+		"CEMU_SMASH4_NET_ENTRY", "CEMU_SMASH4_NET_ROOM", "CEMU_SMASH4_NET_ROOM_CANCEL" })
+		unsetenv(e);
+	s_netTransport = Smash4Net::Transport::Udp;
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_log.close();
+	fs::remove(logPath, ec);
+	fs::remove(rolePath, ec);
+	printf("0164: the iroh room at the main menu's Online press: nothing at the start, the press waits (0x0218ABDC), Host / Join picked "
+		"in the window (the kind, sim seed, hello role, role file set then; the match link reopened on the new room), connected: on to "
+		"the select; Online again reused; Leave; Cancel back to the main menu (0x0218BA8C) or the Smash page (0x0218ABB0); a lost room "
+		"replaced; Cemu stopping; the words changed; a fixed role (the bat's) at the press; ROOM=start 0162's; online with UDP: off\n");
 }
 
 int main()
@@ -15494,6 +15821,7 @@ int main()
 	TestRnPre0161();
 	TestIroh0162();                                      // 0162
 	TestRulesHost0163();                                 // 0163
+	TestRoom0164();                                      // 0164
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
