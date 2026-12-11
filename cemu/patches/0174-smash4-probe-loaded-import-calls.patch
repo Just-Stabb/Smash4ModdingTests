@@ -1,0 +1,39 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 59f899d..e562e7c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -22145,10 +22145,23 @@ namespace Smash4Probe
+ 		return s;
+ 	}
+ 
++	// 0174: a word as the game's code holds it once loaded. A call into a system library (an import: a bl the exe's REL24 relocation points
++	// at the import) is out of a bl's reach from the game's code, so Cemu's loader (RPLLoader_ApplySingleReloc, RPL_RELOC_REL24) makes it an
++	// absolute bla to a far-jump trampoline in its own low memory: the exe's bl is never what memory holds there (run 109, level 3:
++	// 0x03384EC8 read 0x48E10D63, bla 0x00E10D60, for the exe's bl 0x04B78548, nn_fp's GetFriendRelationship). The vanilla code has no
++	// absolute branch (be400445's 75 are in its added code from 0x04B85CB8, none at a checked word), so a bl read as a bla is that
++	// relocation; every other word must be the same (tools/rollback/check_loaded_words.py lists the checked words relocated to imports).
++	static bool RbWordAsLoaded(uint32 got, uint32 want)
++	{
++		if (got == want)
++			return true;
++		return (want & 0xFC000003) == 0x48000001 && (got & 0xFC000003) == 0x48000003;
++	}
++
+ 	static bool RbNgWordsOk(const RbF2Word* w, size_t n, std::string& bad)
+ 	{
+ 		for (size_t i = 0; i < n; i++)
+-			if (memory_readU32(w[i].a) != w[i].w)
++			if (!RbWordAsLoaded(memory_readU32(w[i].a), w[i].w))
+ 				bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", bad.empty() ? "" : "; ", w[i].a, memory_readU32(w[i].a), w[i].w, w[i].what);
+ 		return bad.empty();
+ 	}
+@@ -28616,7 +28629,8 @@ namespace Smash4Probe
+ 		else if (fn == "nn_ac.GetConnectStatus" || fn == "nn_ac.GetLastErrorCode" || fn == "nn_ac.GetAssignedAddress")
+ 			dec = fn == "nn_ac.GetAssignedAddress" ? std::string(": (the address not logged)") : fmt::format(": *out {}", RbFpRead32(a[0]));
+ 		else if (fn == "nn_fp.GetFriendList")
+-			dec = fmt::format(": {} friends", RbFpRead32(a[1]));
++			// 0174: the count is on the caller's stack, in Cemu's own area (run 109: 0x0E206F20), which RbFpRead32 (MEM2 only) read as 0
++			dec = fmt::format(": {} friends", a[1] && memory_isAddressRangeAccessible(a[1], 4) ? memory_readU32(a[1]) : 0);
+ 		else if (fn == "nsysnet.gethostbyname" || fn == "nsysnet.getaddrinfo")
+ 			dec = ": \"" + RbFpGuestString(a[0], 80) + "\"";
+ 		const uint64 key = ((uint64)lr << 32) | res;

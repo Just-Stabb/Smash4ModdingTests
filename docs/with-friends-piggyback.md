@@ -570,3 +570,11 @@ Idle with nothing pending (a task-free screen such as the friend list) is only s
 | `Cemu's nn_fp UpdateGameMode faked: the game's own presence ...` | the presence a room carries (the values a real friend's must have) |
 | `call nn_act.* / nn_fp.GetMy*` | which made-up profile values the game reads, from where |
 | `STALLED at ...`, `back at the main menu: the stall guard's exit ... came back` | where it waits next and whether the exit is safe from there |
+
+### Run 109: pass 3 stood down (0174)
+
+Pass 3's install refused: 0x03384EC8 / 0x03384EEC (the friend cache's calls into nn_fp) read as Cemu's loader leaves them (an
+absolute `bla` to a trampoline, the import out of a bl's reach), not as the exe file holds them, so nothing was hooked and the game's
+own Online press gave 102-1021. Cemu's half (the made-up profile `0x7E......` and the friend 0x7FF00001) was given: the game read the
+made-up principal id (`nn_fp.GetMyPrincipalId` from 0x02A5ABB0) and the friend list, relationship and presence at boot, before the
+press (the log's "0 friends" was the trace reading the count's stack address as 0, fixed in 0174). 0174 fixes the check (cemu/README.md "0174"); the table above is still what the next pass 3 log answers.

@@ -3407,6 +3407,15 @@ select's stand-ins and set-up for N) and stage 3 (the room window's list of gues
 in memory (3 and 4 PCs, loss and reordering, the simulated link, a leave, a desync) and over three real iroh rooms through a local
 relay; nothing to run in the game yet. Details: cemu/README.md "0173".
 
+## Run 109: the With Friends probe, passes 1 - 3 (the 0172 kit); 0174
+
+One PC, `F5_probe.bat` 1, 2 and 3 in turn. Passes 1 and 2 as in run 106 (pass 1: 102-1021 at the Login task; pass 2: T1, then
+TaskConfig / TaskProfile stopped). Pass 3 hooked nothing: two of 0172's checked words are calls into nn_fp, which Cemu's loader turns
+into absolute branches to its own trampolines when it loads the game, so the check never matched and the probe stood down (the
+Online press the game's own: 102-1021 again). 0174 takes a call read that way; the test reproduces run 109 without the fix; a new
+check (`tools/rollback/check_loaded_words.py`) finds no other checked word at such a place. Pass 3 has still to be run with 0174.
+Details: cemu/README.md "0174".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

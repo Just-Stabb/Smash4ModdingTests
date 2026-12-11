@@ -81,7 +81,8 @@
 // in place and the fade undone, the Smash page's way, no page object, Cemu stopping, the words changed).
 // 0172: the With Friends probe's pass 3 (TestFriendsProbe0172: the made-up profiles, every task's rule with +0x74, the stall guard).
 // 0173: the hello's patch list (stage 1 of 3 - 4 players, docs/rollback-4p.md: the probe still plays two).
-// Build and run against a Cemu tree with patches 0101-0173 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0174: a code word as Cemu's loader leaves it (TestFriendsProbe0172: pass 3's two nn_fp calls read as bla to a trampoline still install).
+// Build and run against a Cemu tree with patches 0101-0174 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -16762,6 +16763,13 @@ static void TestFriendsProbe0168()
 		cpu.gpr[3] = 1;
 		RbFpHleTrace(&cpu, 8, "nn_ac.IsApplicationConnected__Q2_2nn2acFPb", std::array<uint32, 4>{ 0, 0, 0, 0 }.data(), 0x03384B34);
 		CHECK(s_fpTraceLines - lines0 == 8);       // a new result: logged
+		// 0174: GetFriendList's count on the caller's stack in Cemu's own area (run 109: 0x0E206F20 read as 0 friends) is read
+		memory_writeU32(0x0E206F20, 1);
+		cpu.gpr[3] = 0;
+		RbFpHleTrace(&cpu, 9, "nn_fp.GetFriendList__Q2_2nn2fpFPUiT1UiT3", std::array<uint32, 4>{ 0x0E206F24, 0x0E206F20, 0, 0x64 }.data(),
+			0x033852AC);
+		CHECK(logText().find("call nn_fp.GetFriendList(0xe206f24, 0xe206f20, 0x0, 0x64) from 0x033852a8 -> 0x0: 1 friends") != std::string::npos);
+		memory_writeU32(0x0E206F20, 0);
 	}
 	// the watchdog: a task still running after the time ends with an error, its update not run (the game's error path)
 	FpTask(FP_TASK, "DataStore", FP_NAMES);
@@ -17149,8 +17157,17 @@ static void TestFriendsProbe0172()
 	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "3", 1);
 	RbNetReadSettings();
 	Fp3Code();
+	// 0174: the two nn_fp calls as Cemu's loader leaves them (run 109: the import's REL24 out of reach, an absolute bla to a trampoline):
+	// pass 3 still installs; a bl turned into a plain branch (no link) or another instruction still refuses
+	CHECK(memory_readU32(0x03384EC8) == 0x497F3681 && memory_readU32(0x03384EEC) == 0x497F364D);
+	CHECK(RbWordAsLoaded(0x48E10D63, 0x497F3681) && RbWordAsLoaded(0x48E10D73, 0x497F364D) && RbWordAsLoaded(0x497F3681, 0x497F3681));
+	CHECK(!RbWordAsLoaded(0x48E10D62, 0x497F3681) && !RbWordAsLoaded(0x497F3680, 0x497F3681) && !RbWordAsLoaded(0x60000000, 0x497F3681) &&
+		!RbWordAsLoaded(0x48E10D63, 0x38800001));
+	memory_writeU32(0x03384EC8, 0x48E10D63);         // bla 0x00E10D60 (run 109's word)
+	memory_writeU32(0x03384EEC, 0x48E10D73);         // bla 0x00E10D70
 	g_notes.clear();
 	RbFpInstall();
+	CHECK(logText().find("NOTHING HOOKED (0x03384ec8") == std::string::npos);
 	CHECK(s_fpOn && s_fpT1 && s_fp3Hooks && s_fpHooked == 11 + 12 + 3 && memory_readU32(RB_FP_T1) == RB_FP_T1_NEW);
 	for (uint32 a : { RB_FP3_ROOT, RB_FP3_TOPLOGIN, RB_FP3_QUEUE })
 		CHECK(memory_readU32(a) == (1u << 26));

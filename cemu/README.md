@@ -7348,8 +7348,39 @@ Checked here (0173):
 Not done (stages 2 - 4, docs/rollback-4p.md): the probe's ports, stand-ins and select for 3 - 4 players, teams, the room window's list
 and Start, tests in the game with 3 - 4 PCs.
 
+### 0174: the probe's code check takes a call into a system library as Cemu's loader leaves it (run 109: pass 3 hooked nothing)
+
+Run 109 (the 0172 kit, `F5_probe.bat` 1, 2 and 3 in turn on one PC): passes 1 and 2 went as in run 106 (pass 1: the Login task,
+102-1021, back at the menu; pass 2: T1's login, then TaskConfig and TaskProfile stopped, the loading screen pass 3 is for). Pass 3
+hooked **nothing**: "NOTHING HOOKED (0x03384ec8 is 0x48e10d63, expected 0x497f3681 (bl 0x4b78548: the friend cache, nn_fp's
+GetFriendRelationship); 0x03384eec is 0x48e10d73, expected 0x497f364d ...)", so the Online press was the game's own (102-1021 again)
+while Cemu's side of pass 3 (the made-up profile and friend) was still given.
+- **Why:** 0172 checks those two calls into nn_fp, words read from the exe file. A call into a system library (an import) is a bl
+  whose REL24 relocation points at the import; the import is out of a bl's reach from the game's code, so Cemu's loader
+  (`RPLLoader_ApplySingleReloc`, `RPL_RELOC_REL24`) makes it an absolute `bla` to a far-jump trampoline in its own low memory
+  (0x00E10D60 / 0x00E10D70 in run 109). What memory holds there is never the file's word. They are the only checked words of any
+  patch at a relocation to an import (`tools/rollback/check_loaded_words.py`, below), which is why every other check passed.
+- **The fix:** `RbWordAsLoaded`: the word-table check (`RbNgWordsOk`, every table that uses it) takes a bl read as a bla (the same
+  link bit; the target is the loader's). The vanilla code has no absolute branch (be400445's 75 are in its added code from
+  0x04B85CB8, none at a checked word), so a bla where a bl was read is that relocation; every other word must still be the same.
+- **`tools/rollback/check_loaded_words.py cross_f.rpx ...`** (new): reads each exe's relocations to imports and lists every word a
+  patch checks at one: a REL24 call is fine (0174); any other relocation (an address's halves, a pointer) is an ERROR. Both exes:
+  the two 0172 calls, 0 ERROR.
+- **The trace's friend count:** run 109's `nn_fp.GetFriendList ... -> 0x0: 0 friends` was the log's mistake: the count is on the
+  caller's stack in Cemu's own area (0x0E206F20), and the trace read only MEM2. The game had the made-up friend: its next calls were
+  GetFriendRelationship and GetFriendPresence for 0x7FF00001, both answered. 0174 reads any mapped address there.
+- Hello string unchanged (`0101-0173`): 0174 touches only the probe.
+
+Checked here (0174):
+- `rollback_store_test.cpp` `TestFriendsProbe0172`: the two calls written as run 109 read them (bla 0x00E10D60 / 0x00E10D70), level 3
+  installs every hook; `RbWordAsLoaded` takes a bl read as a bla and refuses a plain branch, a bl to another place, another
+  instruction and a bla where something else was read. **Without the fix the test fails as run 109 did** (NOTHING HOOKED, no hook).
+  The trace of a GetFriendList whose count is at 0x0E206F20: "1 friends".
+- A fresh tree of 29f2f1f + 0101 - 0174: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1376 differ),
+  `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0173), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0174), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
