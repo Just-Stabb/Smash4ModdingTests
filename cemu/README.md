@@ -7085,6 +7085,24 @@ Checked here (0168):
   pass; the bats' bracket check (F5_probe.bat included) 0 ERROR. The Cemu-side files are only syntax-checked here (PPCInterpreterHLE.cpp
   and nsysnet.cpp whole, nlibcurl.cpp's and ActiveSettings.cpp's changed lines: their other headers aren't here); the Actions build compiles them.
 
+### Build record: 0164 - 0168 (one build)
+
+Built with MSVC on Actions (0164 the room at the Online press, 0165 transformations on the same frame, 0166 the select's places' pads,
+0167 looping sounds across rollbacks, 0168 the With Friends probe; held locally and pushed together, as the user asked): run 48849908842
+(started by the push of commit 816ec72; every step passed), artifacts 16558929118 (`cemu-smash4-windows-x64`, sha256
+`5c7c793c7938286314e48f95c571bff75efeb32aadc4b9b38eba8b7755cc44e3`) and 16559067639 (`cemu-smash4-friend-kit-windows-x64`, sha256
+`8949209574e5340c2ed89b6f7dca097fe97e318cdde66ce8b3639a006fd52c48`; the kit zip sent, `cemu-smash4-0168-friend-kit-F5.zip`, sha1
+`6134faac6ab114a53dc603db3b42fecc757aed7f`). Checked: `patches-applied.txt` ends with `0168-smash4-net-friends-probe.patch` (68
+patches), `built-from-commit.txt` says 816ec72; the kit's F2, F3, F4 (F4.bat, F4_host, F4_join) and F5_probe bats the same as the
+repo's, its guide the repo's; the kit's and the main zip's Cemu.exe the same (sha1 `0b93312bd9ed934c926e6b44694821bdc4768b6e`,
+39 MB), carrying the hello's `0101-0168`, `CEMU_SMASH4_NET_ROOM_CANCEL`, `CEMU_SMASH4_TRANSFORM_WAIT_MS`, `CEMU_SMASH4_NET_PLACE_PADS`,
+`CEMU_SMASH4_RB_SND_LOOPS`, `CEMU_SMASH4_NET_FRIENDS_PROBE` and the iroh library. Checked on a fresh tree (29f2f1f + 0101 - 0168): the
+store test, the net mapping test and the iroh link test pass; the site checks 0 of 1246 differ on cross_f v288 and on be400445; the
+Python tests ok; the bats' bracket check 0 ERROR (94 bats). Each patch's words read by hand in both exes (0164: 0x0218ABDC,
+0x0218BA8C - 94, 0x0218ABB0 - B8; 0165: 0x02E44C90, 0x02E461D0 and the callers; 0166: the select init, bind, join scan, D init and
+battle writer sites; 0167: the two NU starts' makers 0x03672398 / 0x036724C4, the voice allocation 0x03677FE8, the 'stop' tag;
+0168: the Online press, the scene push / change, the task step / results, the 12 request APIs, T1 0x033AA7E0).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0168), fix conflicts,

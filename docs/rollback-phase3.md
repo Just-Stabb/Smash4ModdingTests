@@ -3327,6 +3327,15 @@ error code 102-1021` (the call behind the error, its caller); the `task Login ..
 screens); `lib::net request Matching A / B / C` (which one Create Room makes, which one Join makes); `net sequence ... phase`; `the
 room state at ...` (the records the game itself touches); `STOPPED at` and `got as far as`.
 
+## The build of 0164 - 0168 (run 104's kit)
+
+**The build:** Actions run 48849908842 from 816ec72 (0164 - 0168 held locally and pushed as one build, as the user asked), friend kit
+artifact 16559067639, sent as `cemu-smash4-0168-friend-kit-F5.zip` (sha1 6134faac6ab114a53dc603db3b42fecc757aed7f) for a one-PC dry
+run of: the room window at the Online press (F4.bat: Host / Join, Cancel, a second Online press reusing the connection); the guest's
+select after the results (0166's put-back line and the whole-stay watch); Mega Lucario and the other transformations (0165's TF / TW
+lines); Diddy Kong's up special and other looping sounds (0167's counts and `stopped` lines); and the With Friends probe's two passes
+(F5_logs.zip, F5L2_logs.zip), whose results decide the lobby's route.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
