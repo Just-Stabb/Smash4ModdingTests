@@ -3187,6 +3187,50 @@ and `0148` lines.
 **The build** (0164): not built yet: committed to go with the next fixes in one Actions build (the Windows build and the kit's
 F4.bat unverified until then).
 
+## Mega Lucario's desync (0165)
+
+The tester's report with 0163's kit: a desync at session frame 8301 as the host's Lucario turned into Mega Lucario (only the host's
+logs). **The dry run** (0163's kit, two Cemu folders on one PC over iroh, 2026-12-11; the logs F4H / F4J) did it again: GekkoNet
+found a desync at session frame 1052, as player 1's Lucario took his Final Smash.
+
+**What differed** (`compare_checksums.py` over the two checksum logs, the G lines frame by frame):
+- identical to battle frame 1040; **at 1041 both sides take the fighter down** (f0 absent; `fighters` 3abf2a20... -> b456bcfc...);
+- the host has him back (kind 61, lucariom) at **1054**, the guest at **1058**; the f0 hashes after it are **the same, 4 frames
+  apart** (e035f567... at 1054 / 1058, d48897c2... at 1055 / 1059, c9fe657b... at 1056 / 1060, ...);
+- the first G difference is 1054: **f0, fighters, wp, e0** (at 1054 the guest has a wp4 where the host's f0 stands; f0 absent);
+- the host made no rollback; the file resource heap changed in frames 1043, 1047, 1050, 1051, 1052 on the host and 1043, 1049, 1050,
+  1052 - 1055 on the guest; the guest's longest update took 1152 ms.
+The re-make is the same on both sides; only the frame it ends on differs. The tester's 8301 fits: the host's f0 is kind 61 by
+frame 8340 and the file resource heap changed from 8284 to 8306 (8301's 220 TD releases are likely the old fighter's held
+teardown).
+
+**The cause** (the code: `cemu/README.md`, "0165"). A transformation re-makes the fighter in the FighterEntry's sync task
+0x02E44C80: take the objects down and release the fighter's pack, take a free pack, load the new kind into it, make the new objects.
+Five of its sub-states (2, 4, 6, 7, 9) wait for work other threads do in real time (the worker thread's jobs, the pack's release,
+a free pack, the ResourceSystem's load, the new objects' jobs), and each passes on the first frame its poll sees the work done: the
+fighter's return is host-timed. The guest's slower loads put it 4 frames later. The same holds for Giga Bowser, Wario-Man and Giga Mac
+(the same request, 0x02E499C0), for the way back (Giga Bowser's and Wario-Man's specializers), and for the rebirth step 0x02E461C0
+(a transformed fighter back to its base kind between scenes: waits 3 and 4). The game holds no transformation's pack in advance and
+releases the base's pack before loading the new one, so a battle-start preload (0154 / 0155's way) doesn't fit.
+
+**The fix (0165)**: each wait completes its work before it answers. In a session, on the logic thread, the hook at the task's
+prologue calls the task until the state moves on (1 ms sleeps between calls: the loading threads run), then returns from it: the
+state moves on in the frame its poll first came, on both sides, whatever the disk. At most `CEMU_SMASH4_TRANSFORM_WAIT_MS` (2500)
+a poll; past it the game's own frames decide (logged `NOT done`). Rollbacks are unchanged: the load is still a file command and a
+file resource heap change (0033 declines a rollback back past it, 0122's window 0 around it); 0142's quarantine is untouched; the
+checksums are the same lines.
+
+**What to look for in the next match with a transformation** (both PCs' logs): `[det] 0165: player P re-made from frame F:
+lucario (30) -> lucariom (61)`, the sub-state lines and `re-made: the entry's state 6 at frame F (N frames from ...)` **with the
+same frames on both PCs**; `[det] 0165: ... state S at frame F: done (state ...) after N polls, T ms` on the slower PC; no `NOT
+done`. `compare_checksums.py` over the two checksum logs: `re-make steps (0165): same frames in both`, and no G difference at the
+fighter's return. If it still desyncs there: both PCs' probe and checksum logs (the TF / TW lines name the step and frame that
+differ). `CEMU_SMASH4_TRANSFORM_WAIT_MS=0` turns the waits off (the log stays).
+
+Not covered: Assist Trophies, Poke Balls and items load through the same preload manager (`item/assist/%s`, reference-counted
+loads at 0x030C242C); whether any loads during the battle and waits for it wasn't traced. A desync when one appears: the same
+signs (an object on one side a few frames before the other, heap changes on different frames).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

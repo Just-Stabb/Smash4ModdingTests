@@ -75,7 +75,9 @@
 // record the filler, the lockstep span to the window's opening (the last heap change + 4), the same frames on both sides, the stalls
 // against 0144's lockstep countdown, the recording played back. TestNetSettings: CEMU_SMASH4_NET_COUNTDOWN / _CONTROL_AT / _HOLD_MS,
 // RB_FROM 232 with the free countdown, the delay floor 2 and margin 2.4, the hello's countdown line (a mix refused).
-// Build and run against a Cemu tree with patches 0101-0164 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0165: a fighter's transformation re-made on the same frame whatever the loading threads' speed (TestTransform0165: the re-make task
+// and the rebirth step modelled, driven through the hooks).
+// Build and run against a Cemu tree with patches 0101-0165 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6428,7 +6430,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0164" && build.size() >= 20);
+	CHECK(patches == "0101-0165" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6442,7 +6444,7 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0164, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0165, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
@@ -8913,7 +8915,7 @@ static void TestNetSettings()
 		CHECK(Smash4Net::ParseLate("On", l) && l == Late::On && Smash4Net::ParseLate("count", l) && l == Late::Count && !Smash4Net::ParseLate("2", l));
 		CHECK(std::string(Smash4Net::LateName(Late::On)) == "on" && std::string(Smash4Net::LateName(Late::Count)) == "count" &&
 			std::string(Smash4Net::LateName(Late::Off)) == "off");
-		// the hello: the patches 0101-0164, the late input's line for host / join with TAG=input; a mix refused, the setting named
+		// the hello: the patches 0101-0165, the late input's line for host / join with TAG=input; a mix refused, the setting named
 		s_netHashes = "rpx=0\n";
 		setenv("CEMU_SMASH4_NET", "join", 1);
 		RbNetReadSettings();
@@ -8926,7 +8928,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0164\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0165\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12097,7 +12099,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -12820,7 +12822,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13139,7 +13141,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13353,7 +13355,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -13549,8 +13551,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0164\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0164\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0165\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0165\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -14695,7 +14697,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0164");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0165");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15071,7 +15073,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0164\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0165\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -15257,6 +15259,316 @@ static void TestRoom0164()
 		"in the window (the kind, sim seed, hello role, role file set then; the match link reopened on the new room), connected: on to "
 		"the select; Online again reused; Leave; Cancel back to the main menu (0x0218BA8C) or the Smash page (0x0218ABB0); a lost room "
 		"replaced; Cemu stopping; the words changed; a fixed role (the bat's) at the press; ROOM=start 0162's; online with UDP: off\n");
+}
+
+// 0165: a fighter's transformation re-made on the same frame whatever the loading threads' speed. A model of the FighterEntry's
+// re-make task 0x02E44C80 (+0x14EF 3, sub-states +0x14EC 0 - 12; 2, 4, 6, 7 and 9 poll work other threads do, which takes
+// workMs of the model's clock) and of its rebirth step 0x02E461C0 (+0x14ED 3 and 4 poll). The hook runs where the game would
+// (the task's call each frame; the fake game call re-enters it as the real one does); each call of the task by the hook's wait
+// moves the clock 1 ms (its sleep), each frame 16 ms.
+struct TfModel
+{
+	double clock = 0, workMs = 3, workStart = -1, sleepMs = 1; // sleepMs: the work done in the hook's 1 ms sleep
+	uint32 calls = 0;
+};
+static TfModel g_tfm;
+static constexpr uint32 TFT_ENTRY = 0x2E08A440, TFT_STACK = 0x1F000000;
+
+static bool TfModelGate(sint32 st) { return st == 2 || st == 4 || st == 6 || st == 7 || st == 9; }
+
+// the task's body (what the game runs after the hook's site): one step, a gate's only when its work is done
+static void TfModelTask(uint32 e)
+{
+	if (memory_readU8(e + 0x14EF) != 3)
+		return;
+	const sint32 sub = memory_readU8(e + 0x14EC);
+	if (TfModelGate(sub) && g_tfm.clock - g_tfm.workStart < g_tfm.workMs)
+		return;
+	if (sub == 6)
+	{
+		const uint8 cur = memory_readU8(e + 0x14E9), nxt = memory_readU8(e + 0x14EA);
+		memory_writeU8(e + 0x14E8, cur);           // the game swaps the kinds' slots; the model swaps the indices
+		memory_writeU8(e + 0x14E9, nxt);
+		memory_writeU8(e + 0x14EA, cur);
+	}
+	if (sub == 12)
+	{
+		memory_writeU8(e + 0x14EF, 6);
+		return;
+	}
+	memory_writeU8(e + 0x14EC, (uint8)(sub + 1));
+	if (TfModelGate(sub + 1))
+		g_tfm.workStart = g_tfm.clock;
+}
+
+static void TfModelRebirth(uint32 e)
+{
+	const sint32 st = memory_readU8(e + 0x14ED);
+	if ((st == 3 || st == 4) && g_tfm.clock - g_tfm.workStart < g_tfm.workMs)
+		return;
+	if (st == 3)
+	{
+		memory_writeU8(e + 0x14ED, 4);
+		g_tfm.workStart = g_tfm.clock;
+	}
+	else if (st == 4)
+		memory_writeU8(e + 0x14ED, 0);
+}
+
+// one call of the task as the game makes it: the hook at its prologue, then the body unless the hook returned from it
+static void TfModelCall(uint32 fn, uint32 e, bool* ranBody = nullptr)
+{
+	PPCInterpreter_t cpu{};
+	cpu.gpr[1] = TFT_STACK;
+	cpu.gpr[31] = cpu.gpr[28] = e;
+	cpu.gpr[0] = 0x0C0FFEE0;                           // the LR the prologue's mflr read
+	const bool reb = fn == TF_REB_FN;
+	if (reb)
+		HLE_DetTfRebirth(&cpu);
+	else
+		HLE_DetTfTask(&cpu);
+	const uint32 site = reb ? TF_REB_SITE : TF_TASK_SITE, epi = reb ? TF_REB_EPI : TF_TASK_EPI;
+	CHECK(cpu.instructionPointer == site + 4 || cpu.instructionPointer == epi);
+	CHECK(memory_readU32(TFT_STACK + (reb ? 0x44 : 0x5C)) == 0x0C0FFEE0); // the displaced stw: the LR saved
+	const bool body = cpu.instructionPointer == site + 4;
+	if (body)
+		reb ? TfModelRebirth(e) : TfModelTask(e);
+	if (ranBody)
+		*ranBody = body;
+}
+
+// the hook's own calls of the task (PPCCoreCallback in the game): the task re-entered, then 1 ms of sleep
+static void TfModelHookCall(uint32 fn, uint32 e)
+{
+	g_tfm.calls++;
+	TfModelCall(fn, e);
+	g_tfm.clock += g_tfm.sleepMs;
+}
+
+struct TfRun
+{
+	std::vector<std::string> trace;                   // frame: state / sub-state, at each frame's end
+	std::vector<std::string> tf, tw;                  // the TF / TW lines (TW without its time)
+	std::string log;
+	uint32 kindsAfter = 0;
+};
+
+static TfRun TfModelRun(double workMs, uint32 waitMs, uint32 frames = 60, uint32 requestAt = 10, bool rebirth = false, double sleepMs = 1)
+{
+	TfRun r;
+	g_tfm = TfModel();
+	g_tfm.workMs = workMs;
+	g_tfm.sleepMs = sleepMs;
+	memset(memory_base + TFT_ENTRY, 0, 0x15C0);
+	memory_writeU32(TFT_ENTRY + 0x0C, 2);              // two kinds: lucario (0x1E), lucariom (0x3D)
+	memory_writeU32(TFT_ENTRY + 0x10, 0x1E);
+	memory_writeU32(TFT_ENTRY + 0x14, 0x3D);
+	memory_writeU32(TFT_ENTRY + 0x40, 0);              // player 0
+	memory_writeU8(TFT_ENTRY + 0x14EF, 6);
+	memory_writeU32(TFT_STACK - 4, 0);
+	const std::string lp = ActiveSettings::GetUserDataPath("smash4_test_0165.log").string();
+	const std::string cp = ActiveSettings::GetUserDataPath("smash4_test_0165_cs.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	if (s_csLog.is_open())
+		s_csLog.close();
+	s_log.open(lp, std::ios::out | std::ios::trunc);
+	s_csLog.open(cp, std::ios::out | std::ios::trunc);
+	s_tfWaitMs = waitMs;
+	s_tfCall = TfModelHookCall;
+	TfReset();
+	s_session = true;
+	s_sessionIndex = 1;
+	for (uint32 f = 0; f < frames; f++)
+	{
+		s_frame = f;
+		if (f == requestAt)
+		{
+			if (rebirth)
+			{
+				memory_writeU8(TFT_ENTRY + 0x14ED, 3);  // released at the request: wait for it, then for the load
+				g_tfm.workStart = g_tfm.clock;
+			}
+			else
+			{
+				memory_writeU8(TFT_ENTRY + 0x14EA, 1);  // 0x02E499C0: the new kind's index, the re-make
+				memory_writeU8(TFT_ENTRY + 0x14EC, 0);
+				memory_writeU8(TFT_ENTRY + 0x14EF, 3);
+			}
+		}
+		memory_writeU32(TFT_STACK + 0x44, 0);
+		memory_writeU32(TFT_STACK + 0x5C, 0);
+		TfModelCall(rebirth ? TF_REB_FN : TF_TASK_FN, TFT_ENTRY);
+		r.trace.push_back(fmt::format("{}:{}/{}/{}", f, memory_readU8(TFT_ENTRY + 0x14EF), memory_readU8(TFT_ENTRY + 0x14EC), memory_readU8(TFT_ENTRY + 0x14ED)));
+		g_tfm.clock += 16;
+	}
+	s_session = false;
+	s_tfCall = TfCallGame;
+	s_log.close();
+	s_csLog.close();
+	{
+		std::ifstream f(lp);
+		r.log = std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	}
+	std::ifstream c(cp);
+	for (std::string line; std::getline(c, line);)
+	{
+		if (line.rfind("TF ", 0) == 0)
+			r.tf.push_back(line);
+		else if (line.rfind("TW ", 0) == 0)
+		{
+			std::istringstream is(line);
+			std::string tag, sess, frame, player, machine, st, polls, ms, ok;
+			is >> tag >> sess >> frame >> player >> machine >> st >> polls >> ms >> ok;
+			r.tw.push_back(fmt::format("TW {} {} {} {} {} {}", sess, frame, player, machine, st, ok));
+		}
+	}
+	r.kindsAfter = memory_readU8(TFT_ENTRY + 0x14E9);
+	return r;
+}
+
+static void TestTransform0165()
+{
+	const uint32 wait0 = s_tfWaitMs, logic0 = s_logicThread;
+	const bool session0 = s_session;
+	const uint64 frame0 = s_frame;
+	const uint32 index0 = s_sessionIndex;
+	s_logicThread = 0;                                // CurThreadDet() is 0 here: the logic thread
+
+	// 1. the game alone (no waits): each gate passes on the first frame its work is done, so a slow disk's fighter comes back
+	// later (run 102: the host at 1054, the guest at 1058)
+	const TfRun fastOff = TfModelRun(3, 0), slowOff = TfModelRun(70, 0);
+	CHECK(fastOff.trace != slowOff.trace);
+	CHECK(fastOff.tw.empty() && slowOff.tw.empty());
+	CHECK(fastOff.kindsAfter == 1 && slowOff.kindsAfter == 1);
+	auto doneAt = [](const TfRun& r) {
+		for (const std::string& t : r.trace)
+			if (t.find(":6/") != std::string::npos && std::stoi(t) > 10)
+				return std::stoi(t);
+		return -1;
+	};
+	CHECK(doneAt(fastOff) == 22);                     // 13 sub-states from frame 10, one a frame (the task sees it at 23)
+	CHECK(doneAt(slowOff) > doneAt(fastOff) + 10);   // five gates of 70 ms: 4 - 5 frames each
+	CHECK(fastOff.tf.size() == 15);                   // state 6 -> 3, 13 sub-states, 3 -> 6
+	CHECK(fastOff.tf.front() == "TF 1 10 0 state 6 3 30 61" && fastOff.tf.back() == "TF 1 23 0 state 3 6 30 61");
+	CHECK(fastOff.log.find("[det] 0165: player 0 re-made from frame 10: lucario (30) -> lucariom (61)") != std::string::npos ||
+		fastOff.log.find("[det] 0165: player 0 re-made from frame 10: 30 -> 61") != std::string::npos);
+	CHECK(fastOff.log.find("[det] 0165: player 0 re-made: the entry's state 6 at frame 23 (13 frames from 10)") != std::string::npos);
+
+	// 2. with the waits (CEMU_SMASH4_TRANSFORM_WAIT_MS): the same frames whatever the work's time; the slow side waited at
+	// each gate in the frame its first poll came, the fast one never
+	const TfRun fast = TfModelRun(3, 2500), slow = TfModelRun(70, 2500), slower = TfModelRun(400, 2500);
+	CHECK(fast.trace == fastOff.trace);
+	CHECK(slow.trace == fast.trace && slower.trace == fast.trace);
+	CHECK(slow.tf == fast.tf && slower.tf == fast.tf);
+	const std::vector<std::string> gates = { "TW 1 12 0 0 2 1", "TW 1 14 0 0 4 1", "TW 1 16 0 0 6 1", "TW 1 17 0 0 7 1", "TW 1 19 0 0 9 1" };
+	CHECK(fast.tw == gates && slow.tw == gates && slower.tw == gates); // a TW line at each gate (one poll on the fast side)
+	CHECK(fast.log.find("re-make state 2 at frame 12") == std::string::npos); // a wait is logged only when there was one
+	CHECK(slow.log.find("[det] 0165: player 0 re-make state 7 at frame 17: done (state 8) after ") != std::string::npos);
+	CHECK(slower.kindsAfter == 1);
+	CHECK(slower.log.find("re-made: the entry's state 6 at frame 23 (13 frames from 10); now lucariom (61); 5 waits") != std::string::npos ||
+		slower.log.find("re-made: the entry's state 6 at frame 23 (13 frames from 10); now 61; 5 waits") != std::string::npos);
+
+	// 3. a wait that runs out: logged and counted, the state left to the game's frames (not waited for again in it); the
+	// next gate is waited for again
+	s_stTfLate = 0;
+	{
+		const TfRun late = TfModelRun(200, 20, 200, 10, false, 0); // the work doesn't move while the hook sleeps (a stuck load)
+		CHECK(!late.tw.empty() && late.tw.front() == "TW 1 12 0 0 2 0");
+		CHECK(late.log.find("re-make state 2 at frame 12: NOT done after ") != std::string::npos);
+		CHECK(late.log.find("CEMU_SMASH4_TRANSFORM_WAIT_MS=20): the game's own frames decide from here (host-timed)") != std::string::npos);
+		size_t twAt2 = 0;
+		for (const std::string& t : late.tw)
+			twAt2 += t.find(" 0 0 2 ") != std::string::npos;
+		CHECK(twAt2 == 1);                            // one wait in state 2, then the game's frames
+		CHECK(s_stTfLate >= 1);
+		CHECK(late.trace.back().find(":6/") != std::string::npos); // done in the end
+	}
+
+	// 4. off the logic thread: no wait, logged once
+	s_logicThread = 0x1234;
+	s_tfOtherThreadLogged = false;
+	{
+		const TfRun other = TfModelRun(70, 2500);
+		CHECK(other.trace == slowOff.trace && other.tw.empty());
+		CHECK(other.log.find("isn't waited for there") != std::string::npos);
+	}
+	s_logicThread = 0;
+
+	// 5. outside a session: neither waited for nor logged
+	{
+		g_tfm = TfModel();
+		memory_writeU8(TFT_ENTRY + 0x14EF, 3);
+		memory_writeU8(TFT_ENTRY + 0x14EC, 7);
+		g_tfm.workMs = 50;
+		g_tfm.workStart = 0;
+		s_session = false;
+		s_tfWaitMs = 2500;
+		s_tfCall = TfModelHookCall;
+		bool body = false;
+		TfModelCall(TF_TASK_FN, TFT_ENTRY, &body);
+		CHECK(body && g_tfm.calls == 0 && memory_readU8(TFT_ENTRY + 0x14EC) == 7);
+		s_tfCall = TfCallGame;
+	}
+
+	// 6. the rebirth step (+0x14ED 3: the release, 4: the load): the same
+	{
+		const TfRun a = TfModelRun(3, 2500, 30, 10, true), b = TfModelRun(90, 2500, 30, 10, true), c = TfModelRun(90, 0, 30, 10, true);
+		CHECK(a.trace == b.trace && a.trace != c.trace);
+		CHECK(b.tw == std::vector<std::string>({ "TW 1 10 0 1 3 1", "TW 1 11 0 1 4 1" }));
+		CHECK(a.tf == b.tf && a.tf.size() == 3 && a.tf.front() == "TF 1 10 0 rebirth 0 3 30 30");
+		CHECK(b.log.find("[det] 0165: player 0 rebirth state 3 at frame 10: done (state 4) after ") != std::string::npos);
+	}
+
+	// 7. state 6 with no kind (kinds[0] -1) isn't a gate: no wait
+	{
+		g_tfm = TfModel();
+		memset(memory_base + TFT_ENTRY, 0, 0x15C0);
+		memory_writeU32(TFT_ENTRY + 0x10, 0xFFFFFFFF);
+		memory_writeU8(TFT_ENTRY + 0x14EF, 3);
+		memory_writeU8(TFT_ENTRY + 0x14EC, 6);
+		sint32 st = -1;
+		CHECK(!TfGateState(TFT_ENTRY, 0, st));
+		memory_writeU32(TFT_ENTRY + 0x10, 0x1E);
+		CHECK(TfGateState(TFT_ENTRY, 0, st) && st == 6);
+		memory_writeU8(TFT_ENTRY + 0x14EC, 5);
+		CHECK(!TfGateState(TFT_ENTRY, 0, st));
+		memory_writeU8(TFT_ENTRY + 0x14EF, 6);
+		memory_writeU8(TFT_ENTRY + 0x14EC, 7);
+		CHECK(!TfGateState(TFT_ENTRY, 0, st));        // not re-making: no gate
+	}
+
+	// 8. the hooks: the words checked (the entry's mr and the epilogue too), the sites replaced; another word: no hooks
+	{
+		const uint32 sites[] = { TF_TASK_SITE, TF_TASK_MR, TF_TASK_EPI, TF_REB_SITE, TF_REB_MR, TF_REB_EPI };
+		const uint32 words[] = { TF_TASK_WORD, TF_TASK_MR_WORD, TF_TASK_EPI_WORD, TF_REB_WORD, TF_REB_MR_WORD, TF_REB_EPI_WORD };
+		for (int i = 0; i < 6; i++)
+			memory_writeU32(sites[i], words[i]);
+		memory_writeU32(TF_REB_MR, 0x7C7D1B78);       // mr r29, r3: not this exe
+		CHECK(!TfInstall() && memory_readU32(TF_TASK_SITE) == TF_TASK_WORD);
+		memory_writeU32(TF_REB_MR, TF_REB_MR_WORD);
+		CHECK(TfInstall());
+		CHECK(memory_readU32(TF_TASK_SITE) == (1u << 26) && memory_readU32(TF_REB_SITE) == (1u << 26));
+		for (int i = 0; i < 6; i++)
+			memory_writeU32(sites[i], 0);
+	}
+
+	memset(memory_base + TFT_ENTRY, 0, 0x15C0);
+	TfReset();
+	s_tfWaitMs = wait0;
+	s_logicThread = logic0;
+	s_session = session0;
+	s_frame = frame0;
+	s_sessionIndex = index0;
+	s_stTfRemakes = s_stTfWaits = s_stTfLate = 0;
+	s_stTfWaitMs = s_stTfWaitMaxMs = 0;
+	std::error_code ec;
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_test_0165.log"), ec);
+	fs::remove(ActiveSettings::GetUserDataPath("smash4_test_0165_cs.log"), ec);
+	printf("0165: a transformation's re-make (the task modelled, through the hooks): without the waits, work of 3 / 70 ms ends on frames %d / %d; "
+		"with them 3, 70 and 400 ms end on frame %d, step for step the same (the waits in frames 12, 14, 16, 17, 19); a wait that runs out "
+		"left to the game's frames; off the logic thread / outside a session no wait; the rebirth step; the hooks' words\n", doneAt(fastOff),
+		doneAt(slowOff), doneAt(slower));
 }
 
 int main()
@@ -15822,6 +16134,7 @@ int main()
 	TestIroh0162();                                      // 0162
 	TestRulesHost0163();                                 // 0163
 	TestRoom0164();                                      // 0164
+	TestTransform0165();                                 // 0165
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

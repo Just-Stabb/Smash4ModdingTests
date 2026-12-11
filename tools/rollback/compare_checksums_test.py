@@ -608,6 +608,37 @@ class MatchEndTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cc.parse_log(a)
 
+    # 0165: a transformation's steps (TF) and the polls waited for (TW)
+    TF = ("TF 1 3 0 state 6 3 30 61\nTF 1 3 0 sub -1 0 30 61\nTF 1 4 0 sub 0 1 30 61\nTF 1 7 0 state 3 6 30 61\n"
+          "TF 1 8 2 rebirth 0 3 58 15\n")
+
+    def test_parse_transforms(self):
+        a = self.log(self.g(), extra=self.TF + "TW 1 5 0 0 7 41 40.5 1\nTW 1 6 0 0 9 1 0.0 1\nTW 1 8 2 1 3 2000 20.0 0\n")
+        s = cc.parse_log(a)[1]
+        self.assertEqual(s.tf[0], (3, 0, "state", 6, 3, 30, 61))
+        self.assertEqual(s.tf[-1], (8, 2, "rebirth", 0, 3, 58, 15))
+        self.assertEqual(s.tw[0], (5, 0, 0, 7, 41, 40.5, 1))
+        rc, out = run_logs(a, a)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fighters re-made (0165, A): player 0 from 3 (kind 30 -> 61); player 0 done at 7; player 2 rebirth state 3 at 8; "
+                      "polls waited for 2 (60.5 ms in all); LATE (the wait ran out): player 2 rebirth state 3 at 8", out)
+        self.assertIn("re-make steps (0165): same frames in both (5 steps)", out)
+
+    def test_transform_frames_different(self):
+        a = self.log(self.g(), extra=self.TF)
+        b = self.log(self.g(), extra=self.TF.replace("TF 1 7 0 state 3 6", "TF 1 9 0 state 3 6"))
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 0, out)                       # the checksums decide; the steps are reported
+        self.assertIn("re-make steps (0165): DIFFERENT from step 4: A player 0 state 3 -> 6 at frame 7, B player 0 state 3 -> 6 at frame 9", out)
+        _rc, out = run_logs(a, self.log(self.g()))
+        self.assertIn("fighters re-made (0165, B): none; polls waited for 0 (0.0 ms in all)", out)
+        self.assertNotIn("re-make steps (0165)", out)
+
+    def test_bad_tf_line(self):
+        a = self.log(self.g(), extra="TF 1 3 0 state 6\n")
+        with self.assertRaises(ValueError):
+            cc.parse_log(a)
+
 
 if __name__ == "__main__":
     unittest.main()

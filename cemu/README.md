@@ -6789,8 +6789,88 @@ Not confirmed here (needs the game): the main menu redrawn after a cancelled pre
 main menu while it waits (the music, the window over a fullscreen game), a real iroh connection made at the press. **No Actions build
 of 0164 yet** (committed with the next fixes, built together): the Windows build and the kit with F4.bat are unverified.
 
+### 0165: a transformation (Mega Lucario, Giga Bowser, Wario-Man, Giga Mac) lands on the same frame on both sides
+
+The dry run of 0163's kit (two Cemu folders on one PC, iroh, 2026-12-11) reproduced the tester's desync: GekkoNet found it at
+session frame 1052 as player 1's Lucario turned into Mega Lucario. The G lines (`compare_checksums.py`): identical to battle frame
+1040; at **1041 both sides take the fighter down** (f0 absent, `fighters` b456bcfc...); the host has him back as lucariom (kind 61)
+at **1054**, the guest at **1058**, with the **same f0 hashes 4 frames apart** (e035f567... at 1054 / 1058, d48897c2... at 1055 /
+1059, ...). First G difference 1054: f0, fighters, wp (the guest's wp4 at f0's place), e0. Nothing else differed: the re-make itself
+is deterministic, its frame isn't. The host made 0 rollbacks; the file resource heap changed in frames 1043, 1047, 1050 - 1052 on the
+host and 1043, 1049, 1050, 1052 - 1055 on the guest (the guest's updates up to 1152 ms: its loads were slower). The tester's two-PC
+report (desync at 8301, 220 TD releases there) fits the same event: the host's f0 is kind 61 by 8340.
+
+- **What the game does** (both exes, the same words; `check_gameplay_sites.py`'s 0165 sites). The Final Smash's event in the
+  specializer (lucario 0x02F128B8 `b 0x2e43068`, littlemac 0x02F0C9E0, koopa 0x02F06FD8 `bl 0x2e43068`, wario 0x02F86330; back:
+  koopag 0x02F054BC, warioman 0x027DC350) goes through 0x02E43068 / 0x02E50F68 (0x02E50FA4 `bl 0x2e499c0`) to the **request
+  0x02E499C0**: the FighterEntry's +0x14EA = the new kind's index in its kinds (+0x10: lucario 30, lucariom 61), **+0x14EF = 3** (a
+  re-make), +0x14EC = 0. The entry's **re-make task 0x02E44C80** (a sync task: the FighterEntry constructors register {entry,
+  0x02E44C80} with the sync manager [0x1030DCFC]; its update 0x02A4A6A8 runs it every frame) steps +0x14EC (0x02E44CA0
+  `lbz r12, 0x14ec(r31)`, jump table 0x02E44CC8): 0 the sync id; 1 the objects' jobs queued (0x02000CBC, the worker queue
+  [0x102F6C08]); **2 wait for them** (0x02E44E18 `lbz r7, 3(r11)`, +0x14CC); 3 the objects removed (0x02BF1F50) and the pack
+  released (0x02E44EDC `bl 0x30bffd8`): the frame f0 goes; **4 wait for the release** (0x02E44F0C `bl 0x30c006c`); 5 the sync commit
+  (0x02E45ECC); **6 a free pack** of the preload manager [0x102F9028] (0x02E45004 `bl 0x30c321c`), the kinds swapped (0x02E45010 /
+  0x02E45014), the pack's entry set (0x02E450CC `bl 0x30bfd84`) and **the load issued** (0x02E450DC `bl 0x30bfdf8` -> 0x030BFE34
+  `bl 0x30c4d28`); **7 wait for the load** (0x02E45148 `bctrl`: the pack's vt+0x34 0x030BFEC8 -> the ResourceSystem's file state;
+  and 0x02E45154 `bl 0x330079c`); 8 the new objects made (0x02E45ECC, jobs 0x02000B20); **9 wait for those jobs** (0x02E4519C
+  `lbz r12, 3(r4)`, +0x14D4); 10 - 12 the sync steps (0x02E45ECC), +0x14EF = 6. The waits poll work the worker thread and the
+  ResourceSystem's loading threads do in real time: each passes on the first frame its poll finds the work done, so the fighter's
+  return lands on a host-timed frame. The **rebirth step 0x02E461C0** (+0x14ED, from 0x02E4636C, the battle sequences' call: a
+  transformed fighter back to its base kind between scenes) has two such waits: **3** the release (0x02E462A8 `bl 0x30c006c`),
+  then the base kind's load (0x02E46304 `bl 0x30bfdf8`) and **4** its poll (0x02E4632C `bctrl`).
+- **No preload.** The game holds no transformation's pack in advance: a free pack is taken at state 6 (0x030C321C), and pre-held
+  packs (0x030C2E24, called at 0x030C3238) exist only for the Mii enemies (kinds 0x3E - 0x40) and kinds 0 - 2 in two modes; the
+  re-make releases the base's pack (state 3) before it loads the new one, so 0154 / 0155's way (load at the battle's start) doesn't
+  fit without changing what the pool holds.
+- **The fix: each wait finishes its work before it answers.** HLE hooks at the tasks' prologues, after the LR is saved and the entry is
+  in its register (**0x02E44C90** `stw r0, 0x5c(r1)`, r31; **0x02E461D0** `stw r0, 0x44(r1)`, r28; the `mr` before each and the
+  epilogues 0x02E45234 `lmw r24, 0x38(r1)` / 0x02E46358 `lmw r26, 0x28(r1)` checked too). During a session, on the logic thread, with
+  the task in a waiting state (2, 4, 6 (not with kinds[0] -1), 7, 9; rebirth 3, 4) the hook calls the task itself (PPCCoreCallback)
+  until the state moves on, sleeping 1 ms between calls so the loading threads run, then returns from the task through its epilogue.
+  The first call is the frame's own poll; each later one is the poll the game would make a frame later, so the state moves on in the
+  frame its poll first came, whatever the disk's speed. The task re-entered from the hook runs as the game's (the hook knows its own
+  call). At most **`CEMU_SMASH4_TRANSFORM_WAIT_MS`** (default **2500**, at most 4500: under GekkoNet's 5 s disconnect timeout and the
+  watchdog's 3 s; **0** no waits, only the log) per poll: past it the state is left to the game's own frames (host-timed again: logged
+  `NOT done`, counted, not waited for again in that state). Off the logic thread: not waited for, logged once.
+- **Rollbacks, the quarantine, the checksums.** Nothing in the snapshot changes: the waits only make the passing frame fixed. The load
+  is still a file command and a file resource heap change in the frames it runs, so 0033 still declines a rollback back past it and
+  0122 still puts the window to 0 around it (both sides now change the heap in the same frames, up to the loading threads' work
+  between frames). A re-run that meets a waiting state waits the same way (logged `(a rollback's re-run)`). 0142's quarantine is
+  unchanged (the pack's release frees the file resource heap, not the rendering heap; the re-make's model teardown goes through
+  0142's held frees as before, at the same frame on both sides now). The checksums are unchanged; the G lines' f0 / fighters now
+  come back on the same frame.
+- **The log.** `[det] 0165: player P re-made from frame F: lucario (30) -> lucariom (61) (the entry ..., kinds 0 / 1, ...)`, each
+  sub-state `[det] 0165: player P re-make sub-state A -> B at frame F`, the end `[det] 0165: player P re-made: the entry's state 6
+  at frame F (N frames from F0); now lucariom (61); W waits, T ms`, the rebirth steps `rebirth state A -> B`, each wait that slept
+  `[det] 0165: player P re-make state S at frame F: done (state S+1) after N polls, T ms` (or `NOT done ... host-timed`), a summary
+  at the session's end and every 600 frames. In the checksum log: **TF** `session frame player field old new kind_from kind_to`
+  (field `state`, `sub`, `rebirth`) and **TW** `session frame player machine state polls ms done` (machine 0 the re-make, 1 the
+  rebirth), reported by `compare_checksums.py` (`fighters re-made (0165, A): ...`, `re-make steps (0165): same frames in both` or
+  `DIFFERENT from step N`). At the start `[det] 0165: a fighter's transformation (and its rebirth back) waits for the loading
+  threads at each poll, 2500 ms at most a poll ...; hooks re-make task 0x02e44c90 on, rebirth step 0x02e461d0 on`.
+- The hello's `patches=0101-0165`.
+
+Checked here (0165):
+- `rollback_store_test.cpp`, `TestTransform0165`: a model of the task (sub-states 0 - 12, the waiting ones passing when their work,
+  timed on a model clock, is done; 16 ms a frame, 1 ms per hook call) driven through the real hooks (the displaced `stw`, the return
+  through the epilogue, the hook's own calls re-entering it): without the waits work of 3 ms and 70 ms end on different frames; with
+  them work of 3, 70 and 400 ms gives the same frame-by-frame states, the same TF lines and TW lines at 12, 14, 16, 17 and 19; a wait
+  that runs out (TW done 0, logged, not waited for again in that state, the next one waited for); off the logic thread and outside a
+  session nothing waits; the rebirth step's 3 / 4; state 6 with no kind isn't a wait; the hooks' words (a different `mr`: no hooks).
+  `compare_checksums_test.py`: TF / TW parsed, reported, the same / different steps, a bad TF line.
+- `check_gameplay_sites.py`: the 38 sites (the two tasks' prologues, hook sites, state loads and epilogues, each wait's call, the
+  load, the request and its caller, the four Final Smash calls and two of the back-transformations, 0x030C3238's pre-held packs),
+  the same in both exes (1123 sites, none differ).
+
+Not confirmed here (needs the game): which thread runs the sync manager's update (the hooks wait only on the logic thread and log
+it once if another runs the task); that the waits pass on the same frame on two PCs (the TF lines and G lines of a match with a
+transformation); that states 5, 8 and 10 - 12 (the sync manager's) depend only on frames (0005 / 0006 found the sync manager blocks
+only online); Assist Trophies, Poke Balls and items: their resources go through the same preload manager (the item paths
+`item/assist/%s` built at 0x030BC078, reference-counted loads at 0x030C242C from 0x0307ACE0 / 0x0307B4AC / 0x0307C03C), whether any
+loads in the battle and how its spawn waits for it wasn't traced (not covered by 0165; no report of one so far).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0164), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0165), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

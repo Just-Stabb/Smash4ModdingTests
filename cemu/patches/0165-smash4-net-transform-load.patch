@@ -1,0 +1,392 @@
+Smash 4 rollback netplay, phase 3: a fighter's transformation lands on the same frame on both sides (0101 - 0165).
+The dry run of 0163's kit: GekkoNet's desync at session frame 1052 as Lucario turned into Mega Lucario. Both sides took the fighter
+down at battle frame 1041; the host had him back at 1054, the guest at 1058, with the same f0 hashes 4 frames apart.
+- The re-make: the request 0x02E499C0 (+0x14EA the new kind's index, +0x14EF 3, +0x14EC 0); the FighterEntry's sync task
+  0x02E44C80 steps +0x14EC, and states 2, 4, 6, 7, 9 wait for work other threads do in real time (the objects' jobs, the pack's
+  release 0x030C006C, a free pack 0x030C321C, the load 0x030BFDF8 / the pack's vt+0x34, the new objects' jobs); the rebirth step
+  0x02E461C0 (+0x14ED 3 / 4) the same. Each passed on the first frame its poll saw the work done: a host-timed frame.
+- The hooks (0x02E44C90 "stw r0, 0x5c(r1)", entry r31; 0x02E461D0 "stw r0, 0x44(r1)", entry r28; the mr before each and the
+  epilogues 0x02E45234 / 0x02E46358 checked): in a session, on the logic thread, in a waiting state, call the task until the state
+  moves on (1 ms sleeps between calls), then return through the epilogue. CEMU_SMASH4_TRANSFORM_WAIT_MS (2500, at most 4500; 0 off)
+  a poll; past it the game's frames decide (logged, counted).
+- The log: [det] 0165 lines for each step (frame, player, kinds) and each wait; TF / TW lines in the checksum log.
+- The hello's patches=0101-0165.
+
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 4ce9f9a..f20963f 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -17857,7 +17857,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0164";
++	static std::string s_netHelloPatches = "0101-0165";
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+@@ -26971,6 +26971,304 @@ namespace Smash4Probe
+ 	static bool Rb_GpuWanted() { return s_rbSession; }
+ 	static bool Rb_InRerun() { return s_rbRerun; }
+ 
++	// ---- 0165: a fighter's transformation (Mega Lucario, Giga Bowser, Wario-Man, Giga Mac) lands on the same frame on both sides ----
++	// Run 102 (docs/rollback-phase3.md, "Mega Lucario's desync (0165)"): GekkoNet found a desync at frame 1052, 11 frames after
++	// player 1's Lucario took his Final Smash. Both sides took the fighter down at frame 1041; the host had him back (as lucariom)
++	// at 1054, the guest at 1058, with the same f0 hash 4 frames apart. A transformation re-makes the fighter: the request
++	// (0x02E499C0, from the specializers' event through 0x02E43068 / 0x02E50F68) sets the entry's +0x14EA (the new kind's index
++	// in its kinds), +0x14EF = 3 (re-make) and +0x14EC = 0; the entry's sync task 0x02E44C80 (registered with the sync manager
++	// [0x1030DCFC] by the FighterEntry constructors, run by its update 0x02A4A6A8 every frame) then steps +0x14EC:
++	//   0 register the sync id; 1 queue the objects' jobs (0x02000CBC, the worker queue [0x102F6C08]); 2 wait for them (+0x14CC
++	//   jobs' byte +3); 3 take the objects down (0x02BF1EBC's 0x02BF1F50) and release the pack (0x030BFFD8): the fighter is
++	//   gone; 4 wait for the release (0x030C006C); 5 the sync commit (0x02E45ECC); 6 a free pack of the preload manager
++	//   [0x102F9028] (0x030C321C), the kinds swapped (+0x14E9 / +0x14EA), the load issued (0x030BFD84, 0x030BFDF8); 7 wait for
++	//   it (the pack's vt+0x34, 0x030BFEC8 -> the ResourceSystem's file state; and 0x0330079C); 8 make the objects (0x02E45ECC,
++	//   jobs 0x02000B20); 9 wait for those jobs (+0x14D4); 10 - 12 the sync steps back (0x02E45ECC), +0x14EF = 6.
++	// States 2, 4, 6, 7 and 9 poll work other threads do in real time (the worker thread, the ResourceSystem's loading threads),
++	// so each passes on the first frame its poll finds the work done: a host-timed frame. The game holds no transformation's
++	// pack in advance (the preload manager pre-holds packs only for the Mii enemies, 0x030C2E24, and the re-make releases the
++	// base's pack before it loads the new one), so nothing can be preloaded at the battle's start; the release and the load are
++	// the re-make. The rebirth path (0x02E461C0, +0x14ED: a transformed fighter back to its base kind between scenes) has two
++	// such polls too: 3 the release (0x030C006C), 4 the load (the pack's vt+0x34).
++	// 0165 makes each such poll finish its work before it answers: during a session, on the logic thread, when the task is in
++	// one of those states, the hook (at 0x02E44C90 / 0x02E461D0, the prologue's stw of the LR, the entry in r31 / r28) calls the
++	// task itself until the state moves on, sleeping 1 ms between calls (the loading threads run), and then returns from the
++	// task. The first call is the frame's own poll; each later one is the poll the game would have made on a later frame, so the
++	// state moves on in the frame its poll first came, whatever the disk's speed: on the same frame on both sides. The wait is
++	// at most CEMU_SMASH4_TRANSFORM_WAIT_MS (default 2500; 0 turns the waits off, the log stays) per poll: past it the state is
++	// left to the game's own frames (host-timed again; logged as late, counted, not waited for again in that state).
++	// The log: [det] 0165 lines for each step of a re-make (frame, player, kinds, state) and each wait; TF / TW lines in the
++	// checksum log (TF session frame player field old new kind_from kind_to; TW session frame player machine state polls ms ok),
++	// compared by tools/rollback/compare_checksums.py.
++	constexpr uint32 TF_TASK_FN = 0x02E44C80, TF_TASK_SITE = 0x02E44C90, TF_TASK_WORD = 0x9001005C;   // stw r0, 0x5c(r1)
++	constexpr uint32 TF_TASK_EPI = 0x02E45234, TF_TASK_EPI_WORD = 0xBB010038;                       // lmw r24, 0x38(r1)
++	constexpr uint32 TF_TASK_MR = 0x02E44C8C, TF_TASK_MR_WORD = 0x7C7F1B78;                         // mr r31, r3 (the entry)
++	constexpr uint32 TF_REB_FN = 0x02E461C0, TF_REB_SITE = 0x02E461D0, TF_REB_WORD = 0x90010044;     // stw r0, 0x44(r1)
++	constexpr uint32 TF_REB_EPI = 0x02E46358, TF_REB_EPI_WORD = 0xBB410028;                         // lmw r26, 0x28(r1)
++	constexpr uint32 TF_REB_MR = 0x02E461CC, TF_REB_MR_WORD = 0x7C7C1B78;                           // mr r28, r3 (the entry)
++	constexpr uint32 TF_KINDS = 0x10, TF_PLAYER = 0x40, TF_OLD = 0x14E8, TF_CUR = 0x14E9, TF_NEW = 0x14EA, TF_SUB = 0x14EC,
++		TF_REB = 0x14ED, TF_STATE = 0x14EF;
++	constexpr uint32 TF_KIND_NAMES = 0x102FF484;     // the fighter kinds' names (char* each)
++	constexpr uint32 TF_ENTRIES = 8;
++
++	struct TfEntry
++	{
++		uint32 entry = 0;
++		sint32 state = -1, sub = -1, reb = -1;
++		sint64 start = -1;                             // the frame the re-make was first seen
++		uint32 from = 0xFFFFFFFF, to = 0xFFFFFFFF;     // the kinds
++		sint32 lateState[2] = { -1, -1 };              // a state whose wait ran out (not waited for again)
++		uint32 waits = 0;
++		double waitedMs = 0;
++	};
++	static TfEntry s_tf[TF_ENTRIES];
++	static uint32 s_tfWaitMs = 2500;
++	static bool s_tfOn = false;                        // the hooks are in
++	static bool s_tfInner[2] = { false, false };       // the hook is calling the task (its own calls aren't waits) ...
++	static uint32 s_tfInnerThread[2] = { 0, 0 };       // ... from this thread
++	static bool s_tfOtherThreadLogged = false;
++	static uint64 s_stTfRemakes = 0, s_stTfWaits = 0, s_stTfLate = 0;
++	static double s_stTfWaitMs = 0, s_stTfWaitMaxMs = 0;
++	static void TfCallGame(uint32 fn, uint32 entry) { PPCCoreCallback(fn, entry); }
++	static void (*s_tfCall)(uint32 fn, uint32 entry) = TfCallGame;  // the game's task (the tests' model)
++
++	static void TfReset()
++	{
++		for (auto& e : s_tf)
++			e = TfEntry();
++		s_tfInner[0] = s_tfInner[1] = false;
++	}
++
++	static std::string TfKindName(uint32 kind)
++	{
++		if (kind >= 0x60)
++			return kind == 0xFFFFFFFF ? std::string("none") : fmt::format("{}", (sint32)kind);
++		const uint32 p = memory_readU32(TF_KIND_NAMES + kind * 4);
++		std::string s;
++		if (p >= 0x10000000 && p < 0x10D00000)
++			for (uint32 i = 0; i < 16; i++)
++			{
++				const uint8 c = memory_readU8(p + i);
++				if (c < 0x21 || c > 0x7E)
++					break;
++				s += (char)c;
++			}
++		return s.empty() ? fmt::format("{}", kind) : fmt::format("{} ({})", s, kind);
++	}
++
++	static uint32 TfKindAt(uint32 entry, uint32 index)
++	{
++		return index < 8 ? memory_readU32(entry + TF_KINDS + index * 4) : 0xFFFFFFFF;
++	}
++
++	static TfEntry& TfSlot(uint32 entry)
++	{
++		for (auto& e : s_tf)
++			if (e.entry == entry)
++				return e;
++		for (auto& e : s_tf)
++			if (!e.entry)
++			{
++				e.entry = entry;
++				return e;
++			}
++		s_tf[TF_ENTRIES - 1] = TfEntry();
++		s_tf[TF_ENTRIES - 1].entry = entry;
++		return s_tf[TF_ENTRIES - 1];
++	}
++
++	static void TfLine(uint32 player, const char* field, sint32 was, sint32 now, uint32 from, uint32 to)
++	{
++		if (s_csLog.is_open())
++			s_csLog << fmt::format("TF {} {} {} {} {} {} {} {}\n", s_sessionIndex, s_frame, player, field, was, now, (sint32)from, (sint32)to);
++	}
++
++	// at each call of the entry's re-make task (machine 0) or its rebirth step (1), before the task reads its state: the
++	// state's changes logged with the frame they're first seen in
++	static void TfObserve(uint32 entry, int machine)
++	{
++		TfEntry& e = TfSlot(entry);
++		const uint32 player = memory_readU32(entry + TF_PLAYER);
++		const sint32 state = memory_readU8(entry + TF_STATE), sub = memory_readU8(entry + TF_SUB), reb = memory_readU8(entry + TF_REB);
++		const uint32 cur = TfKindAt(entry, memory_readU8(entry + TF_CUR)), nxt = TfKindAt(entry, memory_readU8(entry + TF_NEW));
++		const char* rr = s_rbRerun ? " (a rollback's re-run)" : "";
++		if (machine == 0 && state != e.state)
++		{
++			if (state == 3 && e.state >= 0)
++			{
++				e.start = (sint64)s_frame;
++				e.from = cur;
++				e.to = nxt;
++				e.waits = 0;
++				e.waitedMs = 0;
++				e.lateState[0] = e.lateState[1] = -1;
++				Log("[det] 0165: player {} re-made from frame {}{}: {} -> {} (the entry 0x{:08x}: kinds {} / {}, sub-state {})", player, s_frame, rr,
++					TfKindName(cur), TfKindName(nxt), entry, memory_readU8(entry + TF_CUR), memory_readU8(entry + TF_NEW), sub);
++			}
++			else if (e.state == 3)
++			{
++				s_stTfRemakes++;
++				Log("[det] 0165: player {} re-made: the entry's state {} at frame {}{} ({} frames from {}); now {}; {} waits, {:.1f} ms", player, state, s_frame,
++					rr, e.start >= 0 ? (sint64)s_frame - e.start : -1, e.start, TfKindName(cur), e.waits, e.waitedMs);
++			}
++			if (e.state >= 0 && (state == 3 || e.state == 3))
++				TfLine(player, "state", e.state, state, e.from, e.to);
++			e.state = state;
++			e.sub = -1;
++		}
++		if (machine == 0 && state == 3 && sub != e.sub)
++		{
++			Log("[det] 0165: player {} re-make sub-state {} -> {} at frame {}{}", player, e.sub, sub, s_frame, rr);
++			TfLine(player, "sub", e.sub, sub, e.from, e.to);
++			e.sub = sub;
++		}
++		if (machine == 1 && reb != e.reb)
++		{
++			if (e.reb >= 0 && (reb || e.reb))
++			{
++				Log("[det] 0165: player {} rebirth state {} -> {} at frame {}{} (kind {})", player, e.reb, reb, s_frame, rr, TfKindName(cur));
++				TfLine(player, "rebirth", e.reb, reb, cur, nxt);
++			}
++			e.reb = reb;
++		}
++	}
++
++	static bool TfGateState(uint32 entry, int machine, sint32& st)
++	{
++		if (machine == 0)
++		{
++			if (memory_readU8(entry + TF_STATE) != 3)
++				return false;
++			st = memory_readU8(entry + TF_SUB);
++			if (st == 6 && memory_readU32(entry + TF_KINDS) == 0xFFFFFFFF)
++				return false;                          // no kind: state 6 returns without polling anything
++			return st == 2 || st == 4 || st == 6 || st == 7 || st == 9;
++		}
++		st = memory_readU8(entry + TF_REB);
++		return st == 3 || st == 4;
++	}
++
++	static sint32 TfStateNow(uint32 entry, int machine)
++	{
++		if (machine == 0)
++			return memory_readU8(entry + TF_STATE) != 3 ? -1 : memory_readU8(entry + TF_SUB);
++		return memory_readU8(entry + TF_REB);
++	}
++
++	static bool TfInnerCall(int machine) { return s_tfInner[machine] && s_tfInnerThread[machine] == CurThreadDet(); }
++
++	// true: the task ran here (its state moved on, or the wait ran out) and the hook returns from it
++	static bool TfWait(uint32 entry, int machine)
++	{
++		const uint32 self = CurThreadDet();
++		if (TfInnerCall(machine))
++			return false;                              // the hook's own call
++		if (!s_session || !s_tfWaitMs)
++			return false;
++		sint32 st;
++		if (!TfGateState(entry, machine, st))
++			return false;
++		TfEntry& e = TfSlot(entry);
++		if (e.lateState[machine] == st)
++			return false;                              // ran out in this state: the game's frames decide
++		if (self != s_logicThread)
++		{
++			if (!s_tfOtherThreadLogged)
++			{
++				s_tfOtherThreadLogged = true;
++				Log("[det] 0165: the re-make task ran on thread 0x{:08x}, not the logic thread 0x{:08x}: it isn't waited for there", self, s_logicThread);
++			}
++			return false;
++		}
++		const uint32 player = memory_readU32(entry + TF_PLAYER);
++		const uint32 fn = machine ? TF_REB_FN : TF_TASK_FN;
++		const sint64 t0 = NowNs();
++		uint32 polls = 0;
++		bool moved = false;
++		while (true)
++		{
++			s_tfInner[machine] = true;
++			s_tfInnerThread[machine] = self;
++			s_tfCall(fn, entry);
++			s_tfInner[machine] = false;
++			polls++;
++			if (TfStateNow(entry, machine) != st)
++			{
++				moved = true;
++				break;
++			}
++			if (NowNs() - t0 >= (sint64)s_tfWaitMs * 1000000)
++				break;
++			coreinit::OSSleepTicks(TIMER_HZ / 1000);   // 1 ms: the loading threads run
++		}
++		const double ms = (NowNs() - t0) / 1e6;
++		const sint32 now = TfStateNow(entry, machine);
++		if (polls > 1)
++		{
++			e.waits++;
++			e.waitedMs += ms;
++			s_stTfWaits++;
++			s_stTfWaitMs += ms;
++			s_stTfWaitMaxMs = std::max(s_stTfWaitMaxMs, ms);
++		}
++		if (!moved)
++		{
++			e.lateState[machine] = st;
++			s_stTfLate++;
++		}
++		if (polls > 1 || !moved)
++			Log("[det] 0165: player {} {} state {} at frame {}{}: {} after {} polls, {:.1f} ms{}", player, machine ? "rebirth" : "re-make", st, s_frame,
++				s_rbRerun ? " (a rollback's re-run)" : "", moved ? fmt::format("done (state {})", now) : std::string("NOT done"), polls, ms,
++				moved ? "" : fmt::format(" (CEMU_SMASH4_TRANSFORM_WAIT_MS={}): the game's own frames decide from here (host-timed)", s_tfWaitMs));
++		if (s_csLog.is_open())
++			s_csLog << fmt::format("TW {} {} {} {} {} {} {:.1f} {}\n", s_sessionIndex, s_frame, player, machine, st, polls, ms, moved ? 1 : 0);
++		return true;
++	}
++
++	static void HLE_DetTfTask(PPCInterpreter_t* hCPU)
++	{
++		RunDisplacedDet(hCPU, TF_TASK_SITE, TF_TASK_WORD); // the LR saved (the epilogue reloads it)
++		const uint32 entry = hCPU->gpr[31];
++		if (s_session && !TfInnerCall(0))
++			TfObserve(entry, 0);
++		if (TfWait(entry, 0))
++			hCPU->instructionPointer = TF_TASK_EPI;
++	}
++
++	static void HLE_DetTfRebirth(PPCInterpreter_t* hCPU)
++	{
++		RunDisplacedDet(hCPU, TF_REB_SITE, TF_REB_WORD);
++		const uint32 entry = hCPU->gpr[28];
++		if (s_session && !TfInnerCall(1))
++			TfObserve(entry, 1);
++		if (TfWait(entry, 1))
++			hCPU->instructionPointer = TF_REB_EPI;
++	}
++
++	static bool TfInstall()
++	{
++		const bool words = memory_readU32(TF_TASK_MR) == TF_TASK_MR_WORD && memory_readU32(TF_TASK_EPI) == TF_TASK_EPI_WORD
++			&& memory_readU32(TF_REB_MR) == TF_REB_MR_WORD && memory_readU32(TF_REB_EPI) == TF_REB_EPI_WORD;
++		if (!words)
++		{
++			Log("[det] 0165: no hooks: the re-make task's words aren't this patch's (0x{:08x} 0x{:08x} 0x{:08x} 0x{:08x})", memory_readU32(TF_TASK_MR),
++				memory_readU32(TF_TASK_EPI), memory_readU32(TF_REB_MR), memory_readU32(TF_REB_EPI));
++			return false;
++		}
++		const bool a = HookExact(TF_TASK_SITE, TF_TASK_WORD, "detTfTask", "0165: the FighterEntry's re-make task");
++		const bool b = a && HookExact(TF_REB_SITE, TF_REB_WORD, "detTfRebirth", "0165: the FighterEntry's rebirth step");
++		return a && b;
++	}
++
++	static void TfLogStats()
++	{
++		if (s_stTfRemakes || s_stTfWaits || s_stTfLate)
++			Log("[det] 0165: {} re-makes done; {} polls waited for ({:.1f} ms in all, {:.1f} ms at most), {} ran out", s_stTfRemakes, s_stTfWaits,
++				s_stTfWaitMs, s_stTfWaitMaxMs, s_stTfLate);
++		s_stTfRemakes = s_stTfWaits = s_stTfLate = 0;
++		s_stTfWaitMs = s_stTfWaitMaxMs = 0;
++	}
++
+ 	// ---- sessions ----
+ 	static void Det_LogStats(const char* when)
+ 	{
+@@ -26989,6 +27287,7 @@ namespace Smash4Probe
+ 		if (s_stRemakes || s_stRemakeLate)
+ 			Log("[det] re-make hold: {} fighters re-made on their fixed frame, {} of them late", s_stRemakes, s_stRemakeLate);
+ 		s_stRemakes = s_stRemakeLate = 0;
++		TfLogStats();                                 // 0165
+ 		s_gFrames = 0;
+ 		s_gNs = 0;
+ 		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
+@@ -27046,6 +27345,10 @@ namespace Smash4Probe
+ 		HoldReset();
+ 		s_holdOtherThreadLogged = false;
+ 		s_stHolds = s_stHoldWaits = s_stHoldLate = 0;
++		TfReset();                                    // 0165
++		s_tfOtherThreadLogged = false;
++		s_stTfRemakes = s_stTfWaits = s_stTfLate = 0;
++		s_stTfWaitMs = s_stTfWaitMaxMs = 0;
+ 		VicReset();
+ 		s_stRemakes = s_stRemakeLate = 0;
+ 		std::fill(std::begin(s_stPass), std::end(s_stPass), 0);
+@@ -27499,6 +27802,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", HOLD_HLE[1], HLE_DetLoadHold<1>);
+ 		osLib_addFunction("smash4probe", "detRemakeGate", HLE_DetRemakeGate);
+ 		osLib_addFunction("smash4probe", "detVictoryTrace", HLE_DetVictoryTrace);
++		osLib_addFunction("smash4probe", "detTfTask", HLE_DetTfTask);         // 0165
++		osLib_addFunction("smash4probe", "detTfRebirth", HLE_DetTfRebirth);   // 0165
+ 		osLib_addFunction("smash4probe", "rbStepReturn", HLE_RbStepReturn);
+ 		osLib_addFunction("smash4probe", "rbFxRequest", HLE_RbFxRequest);
+ 		osLib_addFunction("smash4probe", "rbSndRelease", HLE_RbSndRelease); // 0017
+@@ -27628,6 +27933,10 @@ namespace Smash4Probe
+ 		if (ParseEnv("CEMU_SMASH4_REMAKE_HOLD", v))
+ 			s_remakeHold = std::min<uint32>(v, 600);
+ 		VicReset();
++		s_tfWaitMs = 2500;                            // 0165
++		if (ParseEnv("CEMU_SMASH4_TRANSFORM_WAIT_MS", v))
++			s_tfWaitMs = std::min<uint32>(v, 4500);   // under GekkoNet's 5 s disconnect timeout
++		TfReset();
+ 		s_dumpAt.clear();
+ 		if (const char* d = Setting("CEMU_SMASH4_DUMP_AT"))
+ 		{
+@@ -27676,6 +27985,7 @@ namespace Smash4Probe
+ 		else
+ 			Log("[det] no hook at 0x{:08x} (victory trace): the load before it is 0x{:08x}, expected 0x{:08x}", VIC_TRACE_SITE, memory_readU32(VIC_TRACE_LOAD),
+ 				VIC_TRACE_LOAD_WORD);
++		s_tfOn = TfInstall();                         // 0165
+ 		if (!stepOk || !sceneOk)
+ 		{
+ 			Log("determinism (0003): OFF: the logic step or the main loop's scene step hook is missing (an executable this patch doesn't know)");
+@@ -27725,6 +28035,12 @@ namespace Smash4Probe
+ 			"victory trace 0x{:08x} {}", s_remakeHold ? fmt::format("the fighters come back for the victory screen {} frames after the first frame without "
+ 			"a live fighter", s_remakeHold) : std::string("re-make hold OFF"), VIC_GATE_SITE, gateOk ? "on" : "MISSING", VIC_TRACE_SITE,
+ 			traceOk ? "on" : "MISSING");
++		if (!s_tfOn)
++			s_tfWaitMs = 0;
++		Log("[det] 0165: a fighter's transformation (and its rebirth back) {}; hooks re-make task 0x{:08x} {}, rebirth step 0x{:08x} {}",
++			s_tfWaitMs ? fmt::format("waits for the loading threads at each poll, {} ms at most a poll (CEMU_SMASH4_TRANSFORM_WAIT_MS): the fighter swaps on "
++			"the frame its first poll came", s_tfWaitMs) : std::string("isn't waited for (CEMU_SMASH4_TRANSFORM_WAIT_MS=0, or no hooks): only logged"),
++			TF_TASK_SITE, s_tfOn ? "on" : "MISSING", TF_REB_SITE, s_tfOn ? "on" : "MISSING");
+ 		Log("[det] gameplay checksum (0004): {}{}{}", s_gOn && s_csEvery ? "on, a G line with each checksum" : "off",
+ 			s_gOn && s_csEvery ? (s_gValuesEvery ? fmt::format(", V lines every {} frames", s_gValuesEvery) : std::string(", V lines only at a mismatch")) : std::string(""),
+ 			s_dumpGameplayOnly ? "; dumps: the gameplay objects only" : "");

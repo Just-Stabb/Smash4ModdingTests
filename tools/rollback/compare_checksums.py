@@ -58,6 +58,8 @@ class Session:
         self.hunt = []             # 0105's hunt H lines ("H session frame clock|plus1 ..."): (frame, what, the rest)
         self.rn = {}               # 0159's RN lines: frame -> [site:caller:instance, ..., ?N] (the last line of the frame: re-runs retake it)
         self.rp = None             # 0161's RP line: (the draws in the battle's load, [site:caller:instance, ...] (the first 1024))
+        self.tf = []               # 0165's TF lines: (frame, player, field, old, new, kind_from, kind_to): a re-make's steps
+        self.tw = []               # 0165's TW lines: (frame, player, machine, state, polls, ms, done): a poll waited for
 
 
 def parse_log(path):
@@ -119,6 +121,12 @@ def parse_log(path):
                 elif kind == "L":
                     s = sess(int(parts[1]))
                     s.holds.append((int(parts[2]), parts[3], int(parts[4]), int(parts[5]), int(parts[6]), int(parts[7]), float(parts[8])))
+                elif kind == "TF":
+                    s = sess(int(parts[1]))
+                    s.tf.append((int(parts[2]), int(parts[3]), parts[4], int(parts[5]), int(parts[6]), int(parts[7]), int(parts[8])))
+                elif kind == "TW":
+                    s = sess(int(parts[1]))
+                    s.tw.append((int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5]), int(parts[6]), float(parts[7]), int(parts[8])))
                 elif kind == "H" and len(parts) > 3 and not parts[3].lstrip("-").isdigit():
                     # 0105's clock hunt ("H 1 125 clock 0x0e006664 273098888 0 left-out"): not 0006's re-make line
                     s = sess(int(parts[1]))
@@ -256,6 +264,35 @@ def report_remakes(sa, sb, out):
     rb = [(f, p) for f, p, _r, _a, _rel in sb.remakes]
     if ra and rb:
         print("  re-make frames: %s" % ("same in both" if ra == rb else "DIFFERENT"), file=out)
+
+
+def report_transforms(sa, sb, out):
+    """0165: a fighter's re-make (a transformation: Mega Lucario, Giga Bowser, Wario-Man, Giga Mac; or the rebirth back) step by
+    step, and the polls 0165 waited for; the steps' frames should be the same in both logs."""
+    if not sa.tf and not sb.tf:
+        return
+    for name, s in (("A", sa), ("B", sb)):
+        starts = [(f, p, k0, k1) for f, p, field, old, new, k0, k1 in s.tf if field == "state" and new == 3]
+        ends = [(f, p) for f, p, field, old, new, _k0, _k1 in s.tf if field == "state" and old == 3]
+        rebirths = [(f, p, new) for f, p, field, _old, new, _k0, _k1 in s.tf if field == "rebirth"]
+        waited = [w for w in s.tw if w[4] > 1]
+        late = [w for w in s.tw if not w[6]]
+        print("  fighters re-made (0165, %s): %s%s; polls waited for %d (%.1f ms in all)%s" % (
+            name, "; ".join("player %d from %d (kind %d -> %d)" % (p, f, k0, k1) for f, p, k0, k1 in starts) or "none",
+            "".join("; player %d done at %d" % (p, f) for f, p in ends) + "".join("; player %d rebirth state %d at %d" % (p, st, f) for f, p, st in rebirths),
+            len(waited), sum(w[5] for w in waited),
+            "; LATE (the wait ran out): %s" % ", ".join("player %d %s state %d at %d" % (w[1], "rebirth" if w[2] else "re-make", w[3], w[0]) for w in late) if late else ""),
+            file=out)
+    ta = [(f, p, field, old, new) for f, p, field, old, new, _k0, _k1 in sa.tf]
+    tb = [(f, p, field, old, new) for f, p, field, old, new, _k0, _k1 in sb.tf]
+    if ta and tb:
+        if ta == tb:
+            print("  re-make steps (0165): same frames in both (%d steps)" % len(ta), file=out)
+        else:
+            first = next((i for i, (x, y) in enumerate(zip(ta, tb)) if x != y), min(len(ta), len(tb)))
+            show = lambda t: ("player %d %s %d -> %d at frame %d" % (t[1], t[2], t[3], t[4], t[0])) if t else "(none)"
+            print("  re-make steps (0165): DIFFERENT from step %d: A %s, B %s" % (
+                first + 1, show(ta[first] if first < len(ta) else None), show(tb[first] if first < len(tb) else None)), file=out)
 
 
 def match_end_frame(sa, sb, out):
@@ -407,6 +444,7 @@ def compare_logs(path_a, path_b, max_ranges=40, out=sys.stdout, memory=False, to
         compare_pauses(sa, sb, out)
         report_holds(sa, sb, out)
         report_remakes(sa, sb, out)
+        report_transforms(sa, sb, out)
         if gameplay:
             differ = compare_gameplay(sa, sb, out) or differ
         elif sa.g or sb.g:
