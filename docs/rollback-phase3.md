@@ -3524,6 +3524,14 @@ the last restore at frame 3840 (back to save point 3838) 279 ms before. The cras
 Built with 0177 and 0179 in Actions run 48927717522 (Cemu.exe sha1 c7ff7977...); kit
 `cemu-smash4-0179-friend-kit-F5.zip` sent.
 
+## Run 122: pass 5 in the field (F5L5)
+
+One PC, the 0177 - 0179 kit, `F5_probe.bat` 5. Referee's answer at +0x80 was taken: Create Room and Join no longer wait 60 s, they go
+straight on to the matching request (TaskMatching kind 3 for Create Room, kind 5 for Join). The probe stops it with 2 and the game
+shows its own error at once ("Unable to start game." / "Unable to join room."), tears down (TaskCleanup, TerminateStart) and goes back
+to the With Friends screen. The next wall is TaskMatching's success, which needs a match session: the start of the bridge to our
+netplay link. Details: docs/with-friends-piggyback.md section 14.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

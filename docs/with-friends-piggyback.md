@@ -842,3 +842,22 @@ after the flag**. Which button sets which flag is **inferred** (pass 4 called +0
 | `the game's matching handler 0x029DBCB0 / 0x029DBD50 ...: the result 2`, the watch's +0x458 | the matching wall and the game's error path after it |
 | the popup's time against the flag's, the watch's timer | whether the 60 s timer or the matching error ends the try |
 | `tasks after Referee` | anything the reading missed (a task not in the table, a request site not in the 14) |
+
+## 14. Pass 5 in the field (run 122, F5L5)
+
+One PC, the 0177 - 0179 kit (Actions run 48927717522), `F5_probe.bat` 5; Create Room pressed twice, Join twice.
+
+- **The 60 s wait is gone.** Each press: Referee given 2 through +0x80, the game's Referee handler 0x029DBD34 wrote the controller's
+  +0x44C = 2, and state 4 went on to its matching request in the same frame (+79.9 s, +86.5 s, +98.1 s, +134.0 s).
+- **Create Room asks for TaskMatching kind 3** (0x029D8EE8 from 0x029DA090: lib::net 0x0338C41C, the controller's 0x029D95EC), handled
+  by 0x029DBCB0. **Join asks for kind 5** (from 0x029DA0C4: lib::net 0x0338C7C8, the controller's 0x029D994C), handled by 0x029DBD50.
+  Both callers come from the controller's update 0x029DA530 (the room scene 0x029ED318 < 0x029EDCD0). Kind 7 was not seen.
+- **TaskMatching stopped with 2:** the handler called NETROOM's error 0x029EB9D0, +0x458 = 2, +0x44C = 2, the controller's state back
+  to 0; popup 3 at once (0x02A5E100 from 0x02ABB1D8): "Unable to start game." for Create Room, "Unable to join room." for Join.
+- **Then the teardown:** TaskCleanup (kind 9, from 0x029DA77C) and TerminateStart (kind 10, from 0x029DA7E0) given 1; popup 1
+  (from 0x02177C78) about 1.2 - 7 s later; the game went back to the With Friends screen (MenuButtonSequenceScene >
+  MeleeFriendSequenceScene > WifiViewFriendListScene) and asked for InetStart again (kind 1, from 0x029DAABC), given 1.
+- No Pia wrapper call, nothing guarded, no network call refused, no error code. NETROOM +0x2E00 stayed 0xFFFFFFFF.
+- **The next wall:** TaskMatching's success. On 1 the controller makes its own station through the lib::net session (0x029EBE54) and
+  waits up to 0x708 frames for NETROOM +0x2E00 == 2; that needs a match session the probe can't fake. This is where the bridge to our
+  own netplay link starts (made-up profiles for each player, Cemu still offline).
