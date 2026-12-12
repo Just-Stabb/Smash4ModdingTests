@@ -5,7 +5,7 @@ rem "Netplay room" window opens: the host's shows an invite code (already on the
 rem Then the host presses ONLINE, With Friends, Create Room; the guest presses ONLINE, With Friends and Joins the host in the list.
 rem Cemu is kept offline for this run whatever online files or account it has: no Nintendo or Pretendo server is contacted, and every
 rem network call the game tries is refused on your PC and logged; only the two Cemus talk, over the invite code's link. Put this file
-rem next to the new Cemu.exe (the build with patches 0101 to 0183). When Cemu closes the logs are renamed F6H_... and zipped
+rem next to the new Cemu.exe (the build with patches 0101 to 0189). When Cemu closes the logs are renamed F6H_... and zipped
 rem (F6H_logs.zip) for you to send.
 setlocal
 cd /d "%~dp0"
@@ -64,9 +64,63 @@ set CEMU_SMASH4_NET_RELAY=
 set CEMU_SMASH4_NET_IROH_PATH=auto
 set CEMU_SMASH4_NET_IROH_DISCOVERY=on
 set CEMU_SMASH4_NET_IROH_PORTMAP=on
-rem no F2 - F4 netplay: nothing from those bats
+rem 0189: the room's matches (the waiting stage, then the battle) on our rollback netplay instead of the game's Pia lockstep:
+rem GekkoNet's session on the room link's own iroh connection (no new connect), the room's host port 1, the guest port 2; the
+rem round trip pinged in the room (every 100 ms), the input delay decided from it before the first frame (auto: 2 to 6 frames,
+rem 0145's rule) and no 0145 hold when it is steady; the seed, the ports, the rules and the delay agreed in one message before the
+rem battle. pia: the base game's lockstep (as before 0189). CEMU_SMASH4_NET and _TRANSPORT stay empty: the room's role sets them
+set CEMU_SMASH4_ROOM_MATCH=rollback
+rem the gameplay checksum every frame (what GekkoNet compares to find a desync), the memory checksum over the RNG only (as F4)
+set CEMU_SMASH4_CHECKSUM=1
+set CEMU_SMASH4_REGIONS=rng:0x105759C0:0x40
+set CEMU_SMASH4_CHECKSUM_BLOCKS=0
+set CEMU_SMASH4_DUMP_GAMEPLAY=1
+set CEMU_SMASH4_GAMEPLAY_VALUES=60
+set CEMU_SMASH4_RB_ATTRIB_AT=120
+set CEMU_SMASH4_RB_EFFECTS=rewind
+rem the seeds come from the room (the host's, in 0189's start message): none fixed here
+set CEMU_SMASH4_SEED=
+set CEMU_SMASH4_CLOCKSEED=
+rem each PC's own controller (Cemu's Controller 1) plays its own player; the other PC's player plays here on a stand-in (as F4)
+set CEMU_SMASH4_NET_PADS=remap
+set CEMU_SMASH4_NET_LOCAL_PAD=auto
+set CEMU_SMASH4_NET_OTHER_PAD=auto
+set CEMU_SMASH4_NET_VIRTUAL_PAD=auto
+set CEMU_SMASH4_NET_RESULTS=auto
+set CEMU_SMASH4_NET_SUDDEN_DEATH=session
+set CEMU_SMASH4_NET_SD_FROM=60
+rem F4's netplay settings (run 90's): the records untagged, the free countdown, 0145's hold (750 ms: skipped when the room's round
+rem trip is steady), the delay auto, the prediction window 6, the late input
+set CEMU_SMASH4_NET_TAG=input
+set CEMU_SMASH4_NET_COUNTDOWN=free
+set CEMU_SMASH4_NET_HOLD_MS=750
+set CEMU_SMASH4_NET_DELAY=auto
+set CEMU_SMASH4_NET_WINDOW=6
+set CEMU_SMASH4_NET_LATE=on
+set CEMU_SMASH4_NET_RECORD=
+rem F4's guards and fixes (runs 84 - 90)
+set CEMU_SMASH4_RB_BONEBUF_GUARD=on
+set CEMU_SMASH4_RB_BONEBUF_SCAN=on
+set CEMU_SMASH4_RB_BONE_REDO=count
+set CEMU_SMASH4_RB_FACE_WAIT=count
+set CEMU_SMASH4_RB_TEARDOWN_GUARD=on
+set CEMU_SMASH4_RB_QUARANTINE=on
+set CEMU_SMASH4_RB_QUARANTINE_MB=16
+set CEMU_SMASH4_RB_FACE_GPU=on
+set CEMU_SMASH4_RB_CM_KEEP=0
+set CEMU_SMASH4_RB_LAST_RENDER=0
+set CEMU_SMASH4_RB_CM_GUARD=1
+set CEMU_SMASH4_RB_CM_RETIRE_FIX=on
+set CEMU_SMASH4_RB_MARKER=on
+set CEMU_SMASH4_GPU_IB_GUARD=on
+set CEMU_SMASH4_RB_GPU_STALL_MS=10000
+rem no F2 - F4 netplay menus: nothing from those bats (0189 turns the match copy, the Online entry and the select's places off)
 set CEMU_SMASH4_NET=
 set CEMU_SMASH4_NET_TRANSPORT=
+set CEMU_SMASH4_NET_MATCH=
+set CEMU_SMASH4_NET_STAGE=
+set CEMU_SMASH4_NET_OTHER_PANEL=
+set CEMU_SMASH4_NET_CSS=
 set CEMU_SMASH4_NET_ENTRY=
 set CEMU_SMASH4_NET_ROOM=
 set CEMU_SMASH4_NET_SIM=
@@ -83,9 +137,11 @@ echo    If Windows asks whether Cemu may use the network, allow it ^(private net
 echo 2. Start Super Smash Bros. for Wii U if it isn't started. On the main menu press ONLINE. If the game asks to connect
 echo    to Nintendo Network, press OK ^(yes^). Cemu stays offline: only the two Cemus talk.
 echo 3. Press With Friends, then Create Room. Your room ^(the With Friends character select^) opens. Tell the other
-echo    player it is open: they Join you from their friend list. Stay in the room ^(don't pick a fighter yet^).
-echo 4. Each of you: write down what your screen shows: your own panel and name, the other player's panel and name, any
-echo    message or error code. Wait about 30 seconds in the room. Then close Cemu ^(both of you^).
+echo    player it is open: they Join you from their friend list.
+echo 4. 0189: play a match. Both pick a fighter and Ready; you pick the stage. In the waiting stage wait for the battle to
+echo    start; play it to the end ^(a 1-stock or 1-minute match is enough^). The battle runs on our rollback netplay: the
+echo    bottom of the Cemu window says so. After the results you should both be back in the room's character select.
+echo    Then close Cemu ^(both of you^). Write down anything odd: a freeze, a desync message, an error code, a wrong screen.
 echo    The bottom of the Cemu window shows "Friends probe: ..." lines on the way.
 echo This window renames and zips the logs when Cemu closes: leave it open.
 echo.

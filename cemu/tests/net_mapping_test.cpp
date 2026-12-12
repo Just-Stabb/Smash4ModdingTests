@@ -2844,6 +2844,95 @@ static void TestPeersClock0186()
 		(unsigned long long)r.g[1].clockStretched);
 }
 
+// 0189: the With Friends room's match: the round trip measured on the room's channel before the session (its 'R' / 'r' pings each 100 ms
+// in the select and the waiting stage), carried in its 'S' as Config::presetRttMs: the hold ready as soon as GekkoNet started (no pings, no
+// holdMs wait, no stability test), the delay (Game::HoldDelay, 0145's rule on the preset) and the start agreed as 0145's. Two sessions
+// on `sim`, the F4 bats' holdMs 750 given (as the probe's config) and the preset: both sides the preset's delay, the same states; then
+// the same link with 0145's own hold (the preset 0) for the time it costs
+static std::string FmtF(const char* f, double v)
+{
+	char b[160];
+	snprintf(b, sizeof b, f, v);
+	return b;
+}
+struct PresetResult
+{
+	uint32_t readyAfterStartMs[2] = {}, heldMs[2] = {}, delay[2] = {};
+};
+static PresetResult RoomPresetRun(const SimLink& sim, float presetMs, uint32_t holdMs, uint32_t wantDelay, const char* what)
+{
+	PeerRun r;
+	const std::string desc = "g=1\n";
+	const int n = 160, realFrom = 80;
+	Config c[2];
+	for (int p = 0; p < 2; p++)
+	{
+		c[p] = PeerConfig(p ? Kind::Join : Kind::Host, Hello(p ? "join" : "host", p ? "kpad0" : "vpad0"), desc, sim, "");
+		c[p].barrierTimeoutMs = 8000;
+		c[p].realFrom = realFrom;
+		c[p].holdMs = presetMs > 0.f ? 0 : holdMs;   // (the probe: 0 with a stable room round trip)
+		c[p].holdPings = 12;
+		c[p].pingEveryMs = 10;
+		c[p].holdMaxMs = 4000;
+		c[p].presetRttMs = presetMs;
+		c[p].presetRttMinMs = presetMs * 0.9f;
+		r.g[p].realFrom = realFrom;
+		r.g[p].lockFrom = realFrom;
+		r.g[p].windowZeroUntil = realFrom + 11;
+		r.g[p].holdAuto = true;
+		r.g[p].msPerFrame = 16;
+	}
+	RunPeers(r, n, c[0], c[1], 200);
+	PresetResult out;
+	for (int p = 0; p < 2; p++)
+	{
+		PeerGame& g = r.g[p];
+		CHECK(r.started[p] && r.ran[p] == n && r.s[p].EndReason() == "the test's match end" && g.desyncFrame == -99);
+		CHECK(g.Final(n - 10));
+		CHECK(g.inputsBad == 0 && g.tokensBad == 0 && g.restBad == 0);
+		CHECK(g.held && r.s[p].Held() && !g.hold.timedOut && g.hold.preset == (presetMs > 0.f));
+		CHECK(g.hold.delay == wantDelay && r.s[p].GetConfig().delay == wantDelay && g.delay == wantDelay && g.hold.peerDelay == wantDelay);
+		if (presetMs > 0.f)
+			CHECK(g.hold.pings == 0 || g.hold.readyMs <= g.hold.startedMs + 5);
+		out.readyAfterStartMs[p] = g.hold.readyMs > g.hold.startedMs ? g.hold.readyMs - g.hold.startedMs : 0;
+		out.heldMs[p] = g.hold.heldMs;
+		out.delay[p] = g.hold.delay;
+	}
+	printf("0189: %s: %s: the delay %u / %u; ready %u / %u ms after GekkoNet's start, held %u / %u ms (host / guest)\n", what, presetMs > 0.f ?
+		FmtF("the room's round trip %.0f ms preset", presetMs).c_str() : Fmt0("0145's hold (%d ms)", (int)holdMs).c_str(), out.delay[0], out.delay[1],
+		out.readyAfterStartMs[0], out.readyAfterStartMs[1], out.heldMs[0], out.heldMs[1]);
+	return out;
+}
+static void TestRoomPreset0189()
+{
+	// the delay for 20 / 60 / 120 / 200 ms: before (0145: its hold's pings on the session's link) and after (0189: the room's pings on the
+	// same connection's room channel, the link's thread pumping each 2 ms: about +1 - 2 ms polling on top): the same rule, the same delay
+	struct { float rtt; uint32_t want; } t[] = { { 20.f, 2 }, { 60.f, 2 }, { 120.f, 2 }, { 200.f, 4 } };
+	std::string line;
+	for (auto& x : t)
+	{
+		const uint32_t before = AutoDelay(x.rtt, 2, 6, 2.4f), after = AutoDelay(x.rtt + 2.f, 2, 6, 2.4f);
+		CHECK(before == x.want && after == x.want);
+		line += (line.empty() ? "" : ", ") + FmtF("%.0f ms: ", x.rtt) + std::to_string(before) + " -> " + std::to_string(after);
+	}
+	printf("0189: the delay (0145's rule, DELAY_MIN 2, the margin 2.4) before -> after: %s (0 frames more; 0145's hold skipped)\n", line.c_str());
+	SimLink none, near;
+	near.latencyMs = 20;
+	near.jitterMs = 3;
+	near.lossPct = 1;
+	const PresetResult a = RoomPresetRun(none, 1.5f, 750, 2, "no simulated link");
+	const PresetResult b = RoomPresetRun(near, 42.f, 750, 2, "simulated link 20 ms +- 3, 1 % lost");
+	RoomPresetRun(none, 200.f, 750, 4, "no simulated link, a 200 ms room round trip");   // (the delay is the preset's, not the link's)
+	const PresetResult h = RoomPresetRun(near, 0.f, 750, 2, "simulated link 20 ms +- 3, 1 % lost");
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(a.readyAfterStartMs[p] <= 5 && b.readyAfterStartMs[p] <= 5);
+		CHECK(h.readyAfterStartMs[p] >= 750);
+	}
+	printf("0189: the hold's wait for a round trip: %u ms with 0145's (F4's 750 ms), %u ms with the room's\n", h.readyAfterStartMs[0],
+		b.readyAfterStartMs[0]);
+}
+
 int main()
 {
 	TestClock0186();                                     // 0186
@@ -2860,6 +2949,7 @@ int main()
 	TestCodec();
 	TestPeers(SimLink(), 300, "no simulated link");
 	TestPeersClock0186();                                // 0186
+	TestRoomPreset0189();                                // 0189
 	SimLink sim;
 	sim.latencyMs = 20;
 	sim.jitterMs = 8;

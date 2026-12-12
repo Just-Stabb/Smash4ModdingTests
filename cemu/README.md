@@ -8362,6 +8362,105 @@ the room kept; the host changes a rule; both pick again and start. The `[rm] 018
 - Sent as `cemu-smash4-0187-friend-kit-F6.zip` (sha1 c291a971...), for the room run (F6 bats: the friend list, Quit back to the
   select, the Profile name) and an F4 run for the even clock.
 
+### 0189: the With Friends room's match on the rollback session (`CEMU_SMASH4_ROOM_MATCH=rollback` / `pia`; `F6_host.bat` / `F6_join.bat`)
+
+The user: the match started from the With Friends room (the waiting stage, then the real battle) plays over our rollback netplay
+instead of the game's Pia lockstep, with the lowest possible input delay ("keeping delay as low as possible is very important"). This
+is the room design's option (c) (its stage "0188", renumbered: 0188 is another change). Rematch, a rules change between matches and a
+leave mid-match are out of scope, but a finished match returns cleanly to the room's character select and the next one starts. Cemu
+runtime hooks only, the exes unchanged; Cemu stays offline.
+
+What was read (cross_f v288 and be400445: the 30 words below the same in both, none at an import relocation; with-friends-piggyback.md 21):
+- **The friend sequence's phase dispatch** (0x02179A90 - 0x02179ADC): phase 9 -> **0x021791A4** (the real battle: its seed
+  0x0290DDF8, MeleeScene pushed), 0xA -> **0x02179494** (after the battle: phase 4 with +0xBC 3, the room's select, the room kept).
+- **The battle start** 0x02FF2868: the net type 0x02FFA61C (0x02FF28AC), the room 0x029EF648 == 4 (**0x02FF28C4** / 0x02FF28C8),
+  the room's battle set-up (0x029EF688, 0x029EF0F0, 0x02FFA6E8, 0x029F340C), then **0x02FF298C `li r4, 1`** / 0x02FF2990 `bl
+  0x030BA1C8`: the input manager [0x102F7038]'s mode (1: Pia's lockstep input, 0: local), then 0x02A4AE40(mode == 1).
+  **Forcing 0x02FF28C4's result away from 4 is not safe**: not 4 goes to the network error 0x029EB730(NETROOM, -0x3EB, 3) or a retried
+  start 0x029EB79C. **r4 = 0 at 0x02FF298C is**: the room's own set-up calls still run, only the lockstep input isn't started.
+- **The arming seed**: the battle object's seed call 0x02FF6A0C `bl 0x02D87E00` (its return 0x02FF6A10) with SETTINGS +0x14 = 0xD
+  (the friend battle); the waiting stage's practice battles seed from elsewhere. The clock seed 0x033740D8 is taken inside it
+  (0x0337413C), so a clock seed forced there is the battle's.
+- **The online checks, with lockstep skipped** (each read; logged at the install and at the skip with SETTINGS +0):
+  - 0x02FAA644: called only for SETTINGS +0 0x14 / 0x15 / 0x10 (0x02FAAB50 - 0x02FAAB6C; its agreed-flag wait 0x02FAA6AC). Not a
+    friend battle's net type (0x02FFA5BC: 0x12, 0x13, 0x17, 0x18, 0x1B, 0x1C, 0x1F, 0x28 - 0x2A): inert.
+  - 0x02FAA900: called only for 0x2C (0x02FAABCC / 0x02FAABD8): inert.
+  - 0x02FD88E0 / 0x02FD9F88: only in the waiting stage's vtables (0x1014CD54 / 0x1014D304 +0x454 / +0x46C), not the battle's: inert.
+  - 0x02FF31A4 (every battle vtable): its fade skip only for 0xF / 0x15; a friend battle gets the normal fade: inert.
+  None of them waits on Pia in the battle; each is left as the game has it.
+
+What 0189 does (level 7 with 0183's pass 7 and 0187 placed, determinism on; 3 hooks):
+- **Netplay as the room link's role**: with `CEMU_SMASH4_ROOM_MATCH=rollback` (the default) and `CEMU_SMASH4_NET_FRIENDS_ROLE`
+  host / join, the netplay settings become a host / join session over iroh (`CEMU_SMASH4_NET` and `_TRANSPORT` left empty), the
+  room link's host port 1, its guest port 2, PADS=remap. The F2 - F4 menu parts are off (the match copy, the Online entry, the
+  select's places, the watch): the room's select is the game's. At the install **the battle's config takes the room link's own mux**:
+  GekkoNet's session runs on CH_BATTLE of the iroh connection the room already uses (no new connect).
+- **The room's round trip**: 'R' / 'r' timed pings, unreliable datagrams (`RoomLink::SendDatagram`, new: sent at once, no resend) on
+  CH_ROOM every 100 ms each way through the room's select, stage select and waiting stage (phases 4 - 8); the answer carries its own
+  hold time and the answering PC's median. The link's thread pumps every 2 ms in those phases (10 ms otherwise). Stable as 0145's
+  test (16 samples, the last 8's median within 10 % / 8 ms).
+- **'S' / 's'**: the room's host sends 'S' at its waiting stage's state 7 / 8 (0187's start-machine hook; before its 0x40, so it is
+  in order on the room link before anything that ends the waiting stage), else at phase 9's enter. It carries the match index k, the
+  seed, the clock seed, the ports, the rules' hash (FNV-1a of SETTINGS [0, 0xB4) less 0177's per-side seed and 0181's music), the delay
+  (0145's rule, `CEMU_SMASH4_NET_DELAY=auto`'s 2 - 6 and margin, on the larger of the two medians) and whether both round trips are
+  stable. The guest answers 's' (ok / pia / another room epoch / no session).
+- **The seed** is one function, `Smash4RoomMatch::RoomMatchSeed(the host's record +0x654, k, the host's room link epoch)`
+  (Smash4RoomMatch.h; the clock seed `RoomClockSeed`). **When this is rebased on 0188, swap it for 0188's
+  `Smash4Net::MatchSeed(nonces, matchIndex)`**: only its call in RmmSendStartLocked (Smash4RoomMatch.inl) changes; 'S' still carries
+  the result, so the guest needs nothing new.
+- **The mark** (M1 0x021791A4 `stwu r1, -0x70(r1)`): at phase 9's enter, set when the agreement is in hand (the host: 's' ok; the
+  guest: 'S'; each waits up to 2.5 s for it). Not marked (no agreement, the other PC not in the room, determinism off): the base
+  game's battle, logged with a WARNING. Cleared at phase 0xA, on a phase out of the battle (<= 7, 0xB, 0xC) and on the link's loss.
+- **While marked**: L1 0x02FF298C `li r4, 1` gives 0 (Pia's lockstep skipped); the arming seed (from 0x02FF6A10, mode 0xD) is forced
+  to 'S''s with its clock seed, and only it arms the session (the waiting stage's practice battles and anything else play locally);
+  the send hook drops the battle-time messages 0x80 - 0x8C (lib::net's battle channels); 0177's first-frame rules take stays the
+  backstop (a rules-hash mismatch is logged, not refused: refusing on one side would desync the two). The session's start: the other
+  PC's player on the stand-in (PLAYERINFO +9; inferred: the room may give both humans the same pad index), the first frame's checksum
+  noted.
+- **No 0145 hold when the room's round trip is stable**: `Config::presetRttMs` (new, Smash4Net) makes the hold ready as soon as
+  GekkoNet started, with the room's round trip as its own; the delay and the start are agreed as 0145's (the host's plan, the guest's
+  's') and Game::HoldDelay gives the delay from 'S'. Not stable: 0145's hold as before (its own pings, 750 ms in the bats).
+- **The end** (M2 0x02179494 `mflr r0`, phase 0xA: the battle's result 1): the session ends (Det_EndSession), the clock seed is put
+  back, 'E' (k, the result, the first frame's checksum) goes both ways and the two first-frame checksums are compared in the log, the
+  host's next match is k + 1. The game goes to phase 4, the room's character select, with the room kept.
+- **`CEMU_SMASH4_ROOM_MATCH=pia`**: nothing placed, no netplay settings, the base game's lockstep (an 'S' from the other PC is
+  answered 'pia'). Anything else: rollback.
+- **The netplay hello is bumped to 0101-0189** (the room link carries 'S' / 's' / 'E' and the datagrams).
+- **The bats**: F6_host / F6_join set `CEMU_SMASH4_ROOM_MATCH=rollback` and F4's determinism, pads, countdown, hold, delay and guard
+  settings (no fixed seeds: the room's); their instructions now play a match and come back to the room's select.
+
+The delay (0145's rule, DELAY_MIN 2, the margin 2.4, the max 6; before: 0145's hold on the session's own pings; after: the room's
+pings, about +1 - 2 ms of polling): 20 ms -> 2 / 2, 60 ms -> 2 / 2, 120 ms -> 2 / 2, 200 ms -> 4 / 4 (0 frames more). What the user
+gains is the start: no 750 ms hold (the session's start agreed in one round trip and a lead of 80 ms or 1.5 round trips + 40 ms).
+
+Checked here (0189):
+- `rollback_store_test.cpp` `TestRoomMatch0189` (the friend sequence's phases 9 / 0xA, the battle start's input mode and the seed
+  call modelled by their hooks; the other PC on the room link's far end): (A) the settings (host over iroh, the menu parts off), the
+  install (a word not as read: none; then 3 hooks, the session's mux the room link's); (B) not marked: every displaced instruction,
+  Pia's mode 1; (C) the pings each 100 ms, the other PC's 'R' answered, its answers stable after 16; (D) 'S' at state 7 once (the
+  seed RoomMatchSeed(+0x654, 0, epoch), the ports, the rules' hash, the delay 2 from 44 ms, both stable), phase 9 without 's': not
+  marked; (E) 's' ok: marked, the lockstep skipped (the online checks' line), 0x80 - 0x8C dropped, the practice's seed and another
+  mode's not armed, the arming seed forced and armed with its clock seed; (F) the other PC's slot on the stand-in, no hold (presetRtt 44
+  ms), HoldDelay the agreed 2; (G) phase 0xA: the end, 'E' both ways (the first frame's checksums agree), the next 'S' is k = 1 with
+  another seed, marked again; a link loss ends it; (H) the guest: a wrong epoch's 'S' refused, 'S' ok -> marked with the host's seed,
+  not stable -> 0145's hold; no 'S' -> not marked; the summary line; (I) pia: nothing placed, 's' answers pia, the RbNg gate the base's;
+  an unknown value; no role. **Without the fix** (pia) 3 fail: the room battle marked; Pia's lockstep skipped; the battle on the
+  rollback session with the host's seed. The hello / build expectations of the earlier tests follow (0101-0189, "0189 local").
+- `net_mapping_test.cpp` `TestRoomPreset0189` (two GekkoNet sessions): the delay table above; a preset round trip of 1.5 / 42 / 200
+  ms (no link / 20 +- 3 ms, 1 % lost / no link): the hold ready 0 ms after GekkoNet's start, the delay 2 / 2 / 4 on both sides, no
+  desync; 0145's own hold on the same link: ready after 751 ms.
+- `iroh_link_test.cpp` `TestRoomLink`: the datagrams at once, in order beside the reliable messages, with their times, 256 kept at
+  most, too big refused.
+- `check_gameplay_sites.py`: 30 0189 sites.
+- A fresh tree of 29f2f1f + 0101 - 0189 (88 patches): the store, net mapping and iroh link tests all passed (the iroh crate's
+  existing build, not rebuilt), `check_gameplay_sites.py` 0 of 2141 sites differ on both exes, `check_loaded_words.py` 1564 words, 0
+  ERROR on both exes (no 0189 word at an import relocation), the tools' tests (OK) and the bats' check (96 files, 0 ERROR).
+
+The field run (one PC, two Cemus, `F6_host.bat` / `F6_join.bat`, as 18.9): connect, Create Room / Join, pick, ready, the stage, the
+waiting stage, the battle; play it to the end; both should land on the room's character select. Send F6H_logs.zip / F6J_logs.zip:
+every `[rm] 0189` line (the round trip, 'S' / 's', the mark, the lockstep skip, the arming seed, the session's no-hold line, the end and
+'E''s checksum compare), the `0189 (the room's match ...)` summary line, and the `[net]` / `[det]` lines of the session.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

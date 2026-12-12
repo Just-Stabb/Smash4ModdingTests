@@ -572,12 +572,53 @@ static void TestRoomLink()
 	CHECK(ma->Send(Mux::CH_ROOM, junk, sizeof(junk)));
 	b->Tick(now + 10);
 	CHECK(b->GetStats().bad == 1 && !b->Recv(d));
+	// 0189: the unreliable datagrams (the room's timed pings): sent at once (no queue, no resend), the other side's kept in arrival order
+	// with the time each was taken, the reliable messages beside them untouched; at most DATAGRAMS_MAX kept (the oldest dropped); too big
+	// refused
+	{
+		const uint64_t sent0 = a->GetStats().sent;
+		const uint64_t t0 = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+		for (uint32_t i = 0; i < 3; i++)
+			CHECK(a->SendDatagram(Pattern(13 + i, 0x189 + i).data(), 13 + i));
+		CHECK(a->Send(Pattern(40, 0x1890).data(), 40));
+		CHECK(a->GetStats().uSent == 3 && a->GetStats().sent == sent0 && a->Pending() == 1);   // (the datagrams out at once; the message at the tick)
+		uint64_t taken = 0;
+		CHECK(!b->RecvDatagram(d, taken));
+		now += 10;
+		a->Tick(now);
+		CHECK(a->GetStats().sent == sent0 + 1);
+		b->Tick(now);
+		for (uint32_t i = 0; i < 3; i++)
+			CHECK(b->RecvDatagram(d, taken) && d == Pattern(13 + i, 0x189 + i) && taken >= t0);
+		CHECK(!b->RecvDatagram(d, taken) && b->Recv(d) && d == Pattern(40, 0x1890) && !b->Recv(d) && b->GetStats().uReceived == 3);
+		now += 10;
+		b->Tick(now);
+		a->Tick(now);
+		CHECK(a->Pending() == 0 && !a->RecvDatagram(d, taken));
+		for (uint32_t i = 0; i < RoomLink::DATAGRAMS_MAX + 5; i++)
+			CHECK(a->SendDatagram(Pattern(8, i).data(), 8));
+		now += 20;
+		b->Tick(now);
+		size_t n = 0;
+		bool firstIs5 = false;
+		while (b->RecvDatagram(d, taken))
+		{
+			if (n == 0)
+				firstIs5 = d == Pattern(8, 5);
+			n++;
+		}
+		CHECK(n == RoomLink::DATAGRAMS_MAX && firstIs5 && b->GetStats().uDropped == 5);
+		const std::vector<uint8_t> big(70000, 1);
+		CHECK(!a->SendDatagram(big.data(), big.size()) && a->GetStats().uDropped == 1);
+		CHECK(b->PeerAlive(now) && !b->PeerRestarted());
+	}
 	// the link gone: its channel detached
 	b.reset();
 	CHECK(!mb->Attached(Mux::CH_ROOM));
 	printf("0183: the room link: 300 messages each way whole and in order through loss, repeats and reordering (%llu sent again), the "
 		"queue emptied by the acknowledgements; dropped after 8 s, alive again; the other side's restart said once (its earlier run's "
-		"message dropped, both from 1); a datagram of another version bad; 0185: the largest hello (370 bytes) whole through 30 %% loss\n",
+		"message dropped, both from 1); a datagram of another version bad; 0185: the largest hello (370 bytes) whole through 30 %% loss; 0189: "
+		"its unreliable datagrams at once, in order beside the reliable messages, with their times, at most 256 kept\n",
 		(unsigned long long)sa.resent);
 }
 

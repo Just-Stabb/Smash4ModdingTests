@@ -1615,3 +1615,74 @@ own path leaves them; that the fighter pick is kept (20.3); that a guest's MODE 
 4. Optional: Quit from the guest's waiting stage; note what the host's waiting stage does for 15 s.
 5. Close both Cemus; send F6H_logs.zip and F6J_logs.zip. The lines to look for: every `[rm] 0187` line (20.6), the
    `0187 (Quit keeps the room)` summary line, `[fp] 0183` 0x9A / 0x92 lines around the quit, and 0177's `[net]` rules line.
+
+## 21. The room's match on the rollback session (patch 0189)
+
+The user: the room's match (the waiting stage, then the battle) plays over our rollback netplay, not the game's Pia lockstep, with
+the lowest possible input delay. The room design's option (c) (its stage "0188", renumbered 0189:
+0188 is another change). cemu/README.md "### 0189" has the hooks, the words and the tests.
+
+### 21.1 What the reading found (proven: cross_f v288 and be400445, the 30 words the same in both, none at an import relocation)
+
+- **Phases 9 / 0xA** (the dispatch 0x02179A90 - 0x02179ADC): 9 -> 0x021791A4, the real battle (its seed 0x0290DDF8, MeleeScene);
+  0xA -> 0x02179494, after it (phase 4 with +0xBC 3: the room's select, the room kept; 20.5).
+- **The lockstep's start**: the battle start 0x02FF2868 tests the net type (0x02FFA61C) and the room (0x029EF648 == 4 at 0x02FF28C4),
+  runs the room's battle set-up (0x029EF688, 0x029EF0F0, 0x02FFA6E8, 0x029F340C) and sets the input manager [0x102F7038]'s mode with
+  `li r4, 1` at 0x02FF298C (1: Pia's lockstep input) through 0x030BA1C8. A result other than 4 at 0x02FF28C4 is the network error
+  0x029EB730(-0x3EB) or a retried start 0x029EB79C, so 0189 keeps it and gives the mode 0 (local) instead.
+- **The arming seed**: 0x02FF6A0C `bl 0x02D87E00` (returns to 0x02FF6A10) with the battle mode 0xD; the clock seed is taken inside it.
+- **The online checks** (21.3): none waits on Pia in a friend battle.
+
+### 21.2 The match
+
+1. **Settings** (level 7, `CEMU_SMASH4_ROOM_MATCH=rollback`, the bats' `CEMU_SMASH4_NET_FRIENDS_ROLE`): a host / join session over
+   iroh as the room link's role (the link's host port 1); the F2 - F4 menu parts off; the session's mux the room link's (CH_BATTLE on
+   the same connection; nothing new is connected).
+2. **The round trip** ('R' / 'r', unreliable datagrams on CH_ROOM every 100 ms each way in phases 4 - 8; the pump every 2 ms there):
+   both PCs know a stable median long before the battle.
+3. **'S' / 's'**: the room's host sends 'S' (k, the seed, the clock seed, the ports, the rules' hash, the delay, both stable) at its
+   waiting stage's state 7 / 8, before its 0x40, in order on the room link with the game's own messages: the guest has it before its
+   waiting stage can end. The guest answers 's'. The seed is `RoomMatchSeed(the host's record +0x654, k, the host's link epoch)`: one
+   function, to be swapped for 0188's `MatchSeed(nonces, matchIndex)` on a rebase.
+4. **The mark** at phase 9's enter (the host with 's' ok, the guest with 'S'; 2.5 s at most): Pia's lockstep skipped, the arming seed
+   forced and the only one that arms the session, 0x80 - 0x8C not sent, no 0145 hold (the room's round trip preset), the delay from
+   'S'.
+5. **The end** at phase 0xA: the session ends, 'E' both ways (the first frame's checksums compared), the next match k + 1; the game
+   goes back to the room's character select with the room kept. A link loss or a phase out of the battle ends it too.
+
+### 21.3 The online checks (each decided, logged with SETTINGS +0 at the lockstep skip)
+
+| check | where it runs | decision |
+| --- | --- | --- |
+| 0x02FAA644 (waits on the agreed flag, 0x02FAA6AC) | only for SETTINGS +0 0x14 / 0x15 / 0x10 (0x02FAAB50 - 0x02FAAB6C) | inert: the friend battle's types are 0x12, 0x13, 0x17, 0x18, 0x1B, 0x1C, 0x1F, 0x28 - 0x2A (0x02FFA5BC) |
+| 0x02FAA900 | only for 0x2C (0x02FAABCC / 0x02FAABD8) | inert |
+| 0x02FD88E0 | the waiting stage's vtables only (+0x454) | inert in the battle |
+| 0x02FD9F88 | the waiting stage's vtables only (+0x46C) | inert in the battle |
+| 0x02FF31A4 | every battle vtable | its fade skip only for 0xF / 0x15: the friend battle's normal fade |
+
+### 21.4 The delay
+
+0145's rule (`CEMU_SMASH4_NET_DELAY=auto`: 2 - 6, the margin 2.4) on the larger of the two room medians, decided before frame 1 and
+carried in 'S'. 20 / 60 / 120 / 200 ms: 2 / 2 / 2 / 4 frames, before and after (the room's pings measure the same connection, with
+about +1 - 2 ms of polling: no frame more at any of these). With both round trips stable the 750 ms hold is skipped: the session's
+start is agreed in one round trip (the host's plan, the guest's 's').
+
+### 21.5 Proven vs inferred
+
+**Proven (both exes):** 21.1, 21.3. **Proven in the tests** (`TestRoomMatch0189`, `TestRoomPreset0189`, `TestRoomLink`): the mark
+only on the real battle, the lockstep skipped, the session on the room link, 'S' / 's', the delay from the room's round trip with no
+hold, the end back to phase 4 and the next match's index, pia as the base game. **Inferred until the run:** that the game's battle
+runs with the input manager in mode 0 while the room's set-up (0x029F340C's net battle object) still expects Pia (it may raise
+-0x3EE / -0x3F1 / -0x3EB: the `[fp]` network error lines would show it); that the two humans' pad indexes need the stand-in fix
+(PLAYERINFO +9; logged); that the host's record +0x654 is the station's seed (NETROOM +0x49 the local station's index); that 0x80 -
+0x8C are only the battle's (dropped while marked; logged); a Sudden Death in the room's match (not tested).
+
+### 21.6 The field run (one PC, two Cemus with the 0189 build, `F6_host.bat` / `F6_join.bat`)
+
+1. As 18.9: both connected, Create Room / Join. Both pick a fighter and ready; the host picks a stage; the waiting stage.
+2. The battle starts: it should play with rollback (no stutter at the start, no desync). Play to the end (1 stock / 1 minute).
+3. The results, then both on the room's character select with the room kept. Optional: a second match (k = 1).
+4. Close both; send F6H_logs.zip and F6J_logs.zip. The lines: `[rm] 0189` (the round trip's first / STABLE lines, 'S' sent / taken,
+   's', the mark SET or NOT marked, Pia's lockstep SKIPPED with the online checks, the arming seed and the rules' hash, the session's
+   NO hold line, the pads, the ENDS line and 'E''s checksums AGREE / DIFFER), the `0189 (...)` summary line, `[det]` armed / the
+   session's `[net]` lines, and any `[fp]` network error.

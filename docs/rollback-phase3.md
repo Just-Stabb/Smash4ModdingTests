@@ -3698,6 +3698,15 @@ select's ready. Open for the next stages: the fighter pick may survive the quit 
 own Quit leaves the host waiting (its 10-s fallback to test); then the room's Start into the rollback match. Details:
 docs/with-friends-piggyback.md 20; cemu/README.md "0187".
 
+**0189** (no run yet): the room's match on our rollback session (the room design's option (c)). While in a room through the bridge
+(level 7, `CEMU_SMASH4_ROOM_MATCH=rollback`, the default; `pia`: the base game's), the room's real battle (phase 9) is marked once the
+host's 'S' (the seed, the ports, the rules' hash, the delay) is agreed; then Pia's lockstep is skipped (0x02FF298C's mode 0), the
+arming seed forced, GekkoNet's session runs on the room link's own iroh connection (CH_BATTLE; the host port 1), and phase 0xA ends
+it ('E', the next match k + 1, back to the room's select). The delay comes from the room's own round trip ('R' / 'r' every 100 ms in
+the select and the waiting stage): 0145's rule, decided before frame 1, with 0145's 750 ms hold skipped when it is steady (20 / 60 /
+120 / 200 ms: 2 / 2 / 2 / 4 frames, as before). The netplay hello 0101-0189. Details: docs/with-friends-piggyback.md 21;
+cemu/README.md "0189".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
