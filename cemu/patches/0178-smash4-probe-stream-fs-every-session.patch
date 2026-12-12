@@ -1,0 +1,247 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c31087d..cdcdedd 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -6279,6 +6279,33 @@ namespace Smash4Probe
+ 		return s;
+ 	}
+ 
++	// 0178 (run 120: the report named only the logic thread, which was waiting; the file command came from the sound stream's
++	// thread): the guest thread on the faulting CPU thread, from the PPC instance and the thread Cemu ran there when it faulted
++	// (taken on the faulting thread: PPCInterpreter_getCurrentInstance and OSGetCurrentThread are per host thread). Every read is
++	// checked: no instance, no thread or an unmapped one only say so
++	static std::string RbCrashGuestText(const PPCInterpreter_t* c, uint32 thread)
++	{
++		if (!c)
++			return "; no guest thread on the faulting host thread";
++		std::string s = "; the guest thread there: ";
++		if (thread && memory_isAddressRangeAccessible(thread, sizeof(OSThread_t)))
++		{
++			const std::string name = RbThreadNameOf(thread);
++			s += fmt::format("0x{:08x} '{}'", thread, name.empty() ? "(no name)" : name);
++		}
++		else
++			s += thread ? fmt::format("0x{:08x} (not mapped)", thread) : std::string("(no OSThread)");
++		s += fmt::format(" pc 0x{:08x} lr 0x{:08x} r1 0x{:08x}", c->instructionPointer, c->spr.LR, c->gpr[1]);
++		return s;
++	}
++	static uint32 RbCrashGuestThread(const PPCInterpreter_t* c)
++	{
++		if (!c)
++			return 0;
++		OSThread_t* t = coreinit::OSGetCurrentThread();
++		return t ? memory_getVirtualOffsetFromPointer(t) : 0;
++	}
++
+ 	static void RbCrashWrite(const std::string& what)
+ 	{
+ 		if (s_rbCrashLogged.fetch_add(1) >= 6)
+@@ -6428,6 +6455,8 @@ namespace Smash4Probe
+ 	static EXCEPTION_POINTERS* s_rbFatalPtrs = nullptr;
+ 	static DWORD s_rbFatalCode = 0, s_rbFatalTid = 0;
+ 	static void* s_rbFatalAddr = nullptr;
++	static PPCInterpreter_t* s_rbFatalCpu = nullptr;  // 0178: the guest's instance and thread on the faulting thread
++	static uint32 s_rbFatalGuest = 0;
+ 	static void RbWriteMiniDumpTid(EXCEPTION_POINTERS* e, DWORD tid)
+ 	{
+ 		const fs::path p = ActiveSettings::GetUserDataPath(fmt::format("smash4_crash_s{}_f{}.dmp", s_sessionIndex, s_frame));
+@@ -6457,8 +6486,9 @@ namespace Smash4Probe
+ 				"a breakpoint (a failed cemu_assert)" : s_rbFatalCode == EXCEPTION_ILLEGAL_INSTRUCTION ? "an illegal instruction" :
+ 				s_rbFatalCode == EXCEPTION_PRIV_INSTRUCTION ? "a privileged instruction" : s_rbFatalCode == 0xC0000374 ? "heap corruption" :
+ 				s_rbFatalCode == 0xC0000409 ? "a stack buffer overrun" : "a fatal exception";
+-			RbCrashWrite(fmt::format("{} (exception 0x{:08x}, first chance) at {} on host thread {}{}", what, (uint32)s_rbFatalCode, RbHostAddr(s_rbFatalAddr),
+-				s_rbFatalTid, s_rbFatalTid == s_rbCpuThreadId.load() ? " (the CPU thread: guest code)" : s_rbFatalTid == s_rbGpuThreadId.load() ? " (the GPU thread)" : ""));
++			RbCrashWrite(fmt::format("{} (exception 0x{:08x}, first chance) at {} on host thread {}{}{}", what, (uint32)s_rbFatalCode, RbHostAddr(s_rbFatalAddr),
++				s_rbFatalTid, s_rbFatalTid == s_rbCpuThreadId.load() ? " (the CPU thread: guest code)" : s_rbFatalTid == s_rbGpuThreadId.load() ? " (the GPU thread)" : "",
++				RbCrashGuestText(s_rbFatalCpu, s_rbFatalGuest)));  // 0178
+ 			RbWriteMiniDumpTid(s_rbFatalPtrs, s_rbFatalTid);
+ 			SetEvent(s_rbFatalDone);
+ 		}
+@@ -6494,6 +6524,8 @@ namespace Smash4Probe
+ 			s_rbFatalCode = rec->ExceptionCode;
+ 			s_rbFatalAddr = rec->ExceptionAddress;
+ 			s_rbFatalTid = GetCurrentThreadId();
++			s_rbFatalCpu = PPCInterpreter_getCurrentInstance(); // 0178 (two thread-local reads: no stack to speak of)
++			s_rbFatalGuest = RbCrashGuestThread(s_rbFatalCpu);
+ 			SetEvent(s_rbFatalEv);
+ 			WaitForSingleObject(s_rbFatalDone, 15000);
+ 			return EXCEPTION_CONTINUE_SEARCH;
+@@ -6514,6 +6546,7 @@ namespace Smash4Probe
+ 				for (int i = 0; i < 32; i++)
+ 					guest += fmt::format(" {:x}", h->gpr[i]);
+ 				guest += RbCgCrashNote(h); // 0131: a call through a pointer into data, the object it was read from
++				guest += RbCrashGuestText(h, RbCrashGuestThread(h)); // 0178
+ 			}
+ 			const uint64 at = rec->NumberParameters >= 2 ? (uint64)rec->ExceptionInformation[1] : 0;
+ 			const uint64 base = (uint64)(uintptr_t)memory_base;
+@@ -17349,6 +17382,14 @@ namespace Smash4Probe
+ 	static std::mutex s_rbStreamMutex;
+ 	static std::vector<std::pair<uint32, uint32>> s_rbStreamExNew; // FS objects to leave out (taken at the next live save)
+ 	static std::set<uint32> s_rbStreamExSeen;
++	// 0178 (run 120: the host crashed in the rematch, session 2 frame 3856): the stream's FS objects for the process's life.
++	// s_rbStreamExSeen outlived the session while RbBuildRegions clears s_rbEx at every session's start, so session 2's snapshot held
++	// the same FS client and command block again (seen already: never left out); the restore at frame 3840 put the block's status
++	// back to queued (0xD900A22) and the stream thread's next FSSetPosFile failed __FSPrepareCmd's assert (the minidump). Now every
++	// session's start leaves the known objects out again (RbStreamSessionReset), checked to be the FS objects they were
++	static std::vector<std::pair<uint32, uint32>> s_rbStreamExKnown;
++	static uint64 s_rbStreamExAgain = 0, s_rbStreamExGone = 0;   // at this session's start: left out again, no longer FS objects
++	static uint64 s_rbStreamExAtRb = 0;              // objects noted since the last live save, left out by a rollback's take (per period)
+ 	static uint64 s_rbStreamExAdded = 0, s_rbStreamExOutside = 0;
+ 	static uint64 s_rbSwWaits = 0, s_rbSwNs = 0, s_rbSwMaxNs = 0, s_rbSwTimeouts = 0, s_rbSwCrossed = 0, s_rbSwChecks = 0;
+ 	static uint32 s_rbSwLogged = 0, s_rbStreamExLogged = 0;
+@@ -17374,6 +17415,63 @@ namespace Smash4Probe
+ 				continue;
+ 			s_rbStreamExSeen.insert(a);
+ 			s_rbStreamExNew.push_back({ a, n });
++			if (s_rbStreamExKnown.size() < 64)
++				s_rbStreamExKnown.push_back({ a, n });  // 0178
++		}
++	}
++
++	// 0178: still the FS object it was: a client's body (at its 64-byte alignment) names it (selfClient, +0x161C); a command block's
++	// body names it (selfCmdBlock, +0x9F8) with its status one of FSA_CMD_STATUS_CODE_D900A21 / 22 / 24 / 26 (+0x93C); a message
++	// queue has its tag. Cemu's FS writes the self pointers at every command (__FSGetClientBody / __FSGetCmdBlockBody); a block freed
++	// and reused isn't left out again
++	static bool RbStreamFsValid(uint32 a, uint32 n)
++	{
++		if (!a || !memory_isAddressRangeAccessible(a, n))
++			return false;
++		if (n == RB_FS_CLIENT_SIZE)
++		{
++			const uint32 body = (a + 0x3F) & ~0x3Fu;
++			return memory_isAddressRangeAccessible(body + 0x161C, 4) && memory_readU32(body + 0x161C) == a;
++		}
++		if (n == RB_FS_BLOCK_SIZE)
++		{
++			const uint32 body = (a + 0x3F) & ~0x3Fu;
++			if (!memory_isAddressRangeAccessible(body + 0x9F8, 4))
++				return false;
++			const uint32 st = memory_readU32(body + 0x93C);
++			return memory_readU32(body + 0x9F8) == a && (st == 0xD900A21 || st == 0xD900A22 || st == 0xD900A24 || st == 0xD900A26);
++		}
++		return memory_readU32(a) == 0x6D536751;       // 'mSgQ'
++	}
++
++	// 0178: the known objects inside the exclusions now (left out), and those outside the snapshot
++	static void RbStreamExCount(uint32& in, uint32& outside, uint32& known)
++	{
++		in = outside = known = 0;
++		std::vector<std::pair<uint32, uint32>> k;
++		{
++			std::unique_lock _l(s_rbStreamMutex);
++			k = s_rbStreamExKnown;
++		}
++		known = (uint32)k.size();
++		for (auto& [a, n] : k)
++		{
++			bool inRegions;
++			{
++				std::unique_lock _l(s_rbGpuMutex);
++				inRegions = RbInRegions(a) || RbInRegions(a + n - 1);
++			}
++			if (!inRegions)
++			{
++				outside++;
++				continue;
++			}
++			for (auto& e : s_rbEx)
++				if (e.start <= a && e.end >= a + n)
++				{
++					in++;
++					break;
++				}
+ 		}
+ 	}
+ 
+@@ -17407,6 +17505,36 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	// 0178: at a session's start, right after RbBuildRegions (s_rbEx built again): the objects known from earlier sessions that are
++	// still FS objects left out again at once (from the session's first save); the session's counters and log budgets from 0
++	static void RbStreamSessionReset()
++	{
++		{
++			std::unique_lock _l(s_rbStreamMutex);
++			s_rbStreamExSeen.clear();
++			s_rbStreamExNew.clear();
++			s_rbStreamExAgain = s_rbStreamExGone = 0;
++			std::vector<std::pair<uint32, uint32>> keep;
++			for (auto& [a, n] : s_rbStreamExKnown)
++				if (RbStreamFsValid(a, n))
++				{
++					keep.push_back({ a, n });
++					s_rbStreamExSeen.insert(a);
++					s_rbStreamExNew.push_back({ a, n });
++					s_rbStreamExAgain++;
++				}
++				else
++					s_rbStreamExGone++;
++			s_rbStreamExKnown.swap(keep);
++		}
++		s_rbStreamExAdded = s_rbStreamExOutside = s_rbStreamExAtRb = 0;
++		s_rbStreamExLogged = s_rbSwLogged = 0;
++		RbStreamTakeEx();
++		if (s_rbStreamExAgain || s_rbStreamExGone)
++			Log("[rb] 0178: the sound stream's FS objects from earlier sessions left out again: {} (no longer FS objects: {})", s_rbStreamExAgain,
++				s_rbStreamExGone);
++	}
++
+ 	// before a rollback's checks: the stream thread back in its idle wait; false: it wasn't in time (the rollback is skipped)
+ 	static bool RbStreamWait()
+ 	{
+@@ -17442,19 +17570,22 @@ namespace Smash4Probe
+ 			std::unique_lock _l(s_rbDkMutex);
+ 			lists = s_rbDk.size();
+ 		}
++		uint32 exIn = 0, exOutside = 0, exKnown = 0;
++		RbStreamExCount(exIn, exOutside, exKnown);    // 0178
+ 		Log("[rb] {} session {} frame {}: 0055: display lists ended in live passes {} ({} bytes), copies held {}; rollbacks {} (without "
+ 			"pending lists {}), pending lists {} (frames K - 2 / K - 1; changed since they ended {}); re-run passes' lists begun {}, built in the scratch buffer {} ({}), "
+ 			"too big for it {}; the command manager's calls during batches: into the pending lists {} (a whole one {}), elsewhere {}, a whole "
+ 			"list a re-run pass built {}, not a packet {} (outside batches {}); at the batches' ends the pending lists as before the restore {}, changed {} ({} bytes); misprediction windows "
+ 			"put off for an unparked save point {}. 0054: the sound stream (CEMU_SMASH4_RB_SKIP_STREAM={}): file commands {}, FS objects "
+-			"left out {} (outside the snapshot {}); rollbacks waiting for it {} of {} ({:.3f} ms avg, {:.3f} max), not idle in time {}, "
+-			"rollbacks back past its work {}", when, s_sessionIndex, s_frame, s_rbDkRecorded.exchange(0), s_rbDkRecordedBytes.exchange(0), lists,
++			"left out in the session {} (outside the snapshot {}; 0178: from earlier sessions {}, no longer FS objects {}, at rollbacks {}); "
++			"known objects inside the exclusions now {} of {} (outside the snapshot {}); rollbacks waiting for it {} of {} ({:.3f} ms avg, "
++			"{:.3f} max), not idle in time {}, rollbacks back past its work {}", when, s_sessionIndex, s_frame, s_rbDkRecorded.exchange(0), s_rbDkRecordedBytes.exchange(0), lists,
+ 			s_rbDrRollbacks, s_rbDrNoPend, s_rbDrPendLists, s_rbDrPatched, s_rbDrBegun.exchange(0), s_rbDrRedirected.exchange(0), s_rbDrOn ? "on" :
+ 			"off: CEMU_SMASH4_RB_DL_REDIRECT=0", s_rbDrTooBig, s_rbDrCallsPend.exchange(0), s_rbDrCallsPendWhole.exchange(0), s_rbDrCallsOther.exchange(0),
+ 			s_rbDrCallsRedirWhole.exchange(0), s_rbDrBadInBatch.exchange(0),
+ 			s_rbDrBadOutside.exchange(0), s_rbDkSame, s_rbDkDiffer, s_rbDkDifferBytes, s_rbDrWinParked,
+ 			s_rbStreamMode == RB_STREAM_WAIT ? "wait" : s_rbStreamMode == RB_STREAM_SKIP ? "1" : "0", s_rbStreamFiles.exchange(0), s_rbStreamExAdded,
+-			s_rbStreamExOutside, s_rbSwWaits, s_rbSwChecks, s_rbSwWaits ? s_rbSwNs / 1e6 / s_rbSwWaits : 0.0, s_rbSwMaxNs / 1e6, s_rbSwTimeouts,
++			s_rbStreamExOutside, s_rbStreamExAgain, s_rbStreamExGone, s_rbStreamExAtRb, exIn, exKnown - exOutside, exOutside, s_rbSwWaits, s_rbSwChecks, s_rbSwWaits ? s_rbSwNs / 1e6 / s_rbSwWaits : 0.0, s_rbSwMaxNs / 1e6, s_rbSwTimeouts,
+ 			s_rbSwCrossed);
+ 		Log("[rb] {} session {} frame {}: 0057: batches built in place (4 frames or more, CEMU_SMASH4_RB_DL_REDIRECT={}) {}; the command "
+ 			"manager's calls given a pending list's copy {} ({}), into a pending list but not within one copy {}; copies {} ({} bytes), too big "
+@@ -17488,6 +17619,7 @@ namespace Smash4Probe
+ 		s_rbDrRollbacks = s_rbDrNoPend = s_rbDrPendLists = s_rbDrTooBig = s_rbDrWinParked = s_rbDrPatched = 0;
+ 		s_rbDkSame = s_rbDkDiffer = s_rbDkDifferBytes = 0;
+ 		s_rbSwWaits = s_rbSwNs = s_rbSwMaxNs = s_rbSwTimeouts = s_rbSwCrossed = s_rbSwChecks = 0;
++		s_rbStreamExAtRb = 0;                         // 0178: per period
+ 	}
+ 
+ 	static bool RbBegin(uint64 p0, uint64 K, bool corrected)
+@@ -17504,6 +17636,12 @@ namespace Smash4Probe
+ 			RbSkip("the sound stream's read wasn't done in time (0054)", s_rbSt.skipLoading);
+ 			return false;
+ 		}
++		{
++			// 0178: objects its commands used since the last live save, left out before this restore (0054 took them at the next save)
++			const uint64 before = s_rbStreamExAdded + s_rbStreamExOutside;
++			RbStreamTakeEx();
++			s_rbStreamExAtRb += s_rbStreamExAdded + s_rbStreamExOutside - before;
++		}
+ 		p0 = RbEvenPick(p0, K);                       // 0123: one frame further back where the re-run would end on the other half
+ 		if (p0 > K || p0 < s_rbFirstFrame || P - p0 >= s_rbRingSize)
+ 		{
+@@ -26545,6 +26683,7 @@ namespace Smash4Probe
+ 		}
+ 		const sint64 t0 = NowNs();
+ 		RbBuildRegions();
++		RbStreamSessionReset();                       // 0178: right after the regions (s_rbEx built again)
+ 		s_rbRingSize = s_rbMode == RB_NET ? (uint32)s_netReach + 3                    // 0120: every frame GekkoNet may load, and the batch's end
+ 			: std::max<uint32>(s_rbMode == RB_MISPREDICT ? s_rbDelay : s_rbDepth, 1) + 3;
+ 		if (s_rbEvenMode == RB_EVEN_ON)

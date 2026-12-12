@@ -84,7 +84,9 @@
 // 0174: a code word as Cemu's loader leaves it (TestFriendsProbe0172: pass 3's two nn_fp calls read as bla to a trampoline still install).
 // 0175: pass 3 reads the game's code and Cemu's stacks (TestFriendsProbe0172: the getter at 0x02A451F0, the stack at 0x0E20F000) and
 // watches each frame (OnPadRead: WifiViewTopScene's step and the stall guard without the root's update).
-// Build and run against a Cemu tree with patches 0101-0175 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0178 (run 120's rematch crash): the sound stream's FS objects left out again at every session's start, and at a rollback when noted
+// since the last live save; the crash report's guest thread (TestStream0178).
+// Build and run against a Cemu tree with patches 0101-0178 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -3043,9 +3045,8 @@ static void TestDlKeepAndStream()
 	RbDkAtBatchEnd();
 	s_rbDkMode = RB_DK_COUNT;
 	RbDkLog("test:");
-	// the stream: its FS objects left out where they're in the snapshot
+	// the stream: its FS objects left out where they're in the snapshot (0178: no seen set cleared by hand; a session's start clears it)
 	s_rbStreamMode = RB_STREAM_WAIT;
-	s_rbStreamExSeen.clear();
 	s_rbStreamExNew.clear();
 	s_rbEx.clear();
 	RbStreamNoteFs(A + 0x30000, A + 0x32000, 0x50000000); // client and block in region a, the queue outside
@@ -3073,6 +3074,7 @@ static void TestDlKeepAndStream()
 	s_rbStreamMode = RB_STREAM_WAIT;
 	s_rbStreamThread = 0;
 	s_rbStreamExSeen.clear();
+	s_rbStreamExKnown.clear();                           // 0178
 	s_rbEx.clear();
 	s_rbExDirty = true;
 	s_rbMode = mode0;
@@ -18107,6 +18109,185 @@ static void TestFriendsProbe0176()
 		"after the friend list, the stall guard, the summary's pass 4 lines\n");
 }
 
+// 0178 (run 120: the host crashed in the rematch, session 2 frame 3856): the sound stream's FS objects left out of the snapshot again
+// at every session's start. 0054's seen set outlived the session while RbBuildRegions clears the exclusions, so session 2's snapshot
+// held the stream's FS client and command block; the restore at frame 3840 put the block's status back to queued (0xD900A22, the
+// minidump's eax) and the stream thread's next FSSetPosFile failed __FSPrepareCmd's assert. A client (unaligned, as 0x1056e488) and a
+// command block (as 0x115ed580) as Cemu's FS leaves them: the bodies' self pointers, the status at the block body's +0x93C, the sync
+// queue at +0x998. (a) session 1: left out, the block idle after a restore back past a queued command; (b) session 2 (Setup clears
+// s_rbEx as RbBuildRegions does) with the same objects: left out again at the session's start; (c) a known object that is no longer
+// an FS object isn't left out again; (d) the first command noted after the last live save and a rollback (RbBegin) before the next one:
+// left out before the restore; the 600-frame line's counts; the crash report's guest thread
+static constexpr uint32 FS178_INIT = 0xD900A21, FS178_QUEUED = 0xD900A22, FS178_DONE = 0xD900A24;
+static uint32 Fs178Body(uint32 o) { return (o + 0x3F) & ~0x3Fu; }
+static uint32 Fs178Status(uint32 block) { return memory_readU32(Fs178Body(block) + 0x93C); }
+static void Fs178SetStatus(uint32 block, uint32 v) { memory_writeU32(Fs178Body(block) + 0x93C, v); }
+static bool Fs178WouldAssert(uint32 block)            // __FSPrepareCmd's status check (Cemu.exe+0xbc8f85 in the 0175 exe)
+{
+	const uint32 st = Fs178Status(block);
+	return st != FS178_INIT && st != FS178_DONE;
+}
+static void Fs178Make(uint32 cl, uint32 blk)
+{
+	memory_writeU32(Fs178Body(cl) + 0x161C, cl);           // FSClientBody's selfClient
+	memory_writeU32(Fs178Body(blk) + 0x9F8, blk);          // FSCmdBlockBody's selfCmdBlock
+	memory_writeU32(blk + 0x998, 0x6D536751);              // its sync queue ('mSgQ')
+	Fs178SetStatus(blk, FS178_DONE);
+}
+// one session: the stream's FSSetPosFile queued over the save after step 2, done in step 3 (the thread back in its OSWaitEvent),
+// then a rollback back to that save point; true: the stream's next command finds its block idle
+static bool StreamSession178(uint32 cl, uint32 blk, bool viaBegin)
+{
+	Setup();                                             // the regions and their exclusions built again, as RbBuildRegions does
+	RbStreamSessionReset();                              // Rb_SessionInit: right after RbBuildRegions
+	s_rbSt = RbStats();
+	s_rbStopped = false;
+	s_rbStreamMode = RB_STREAM_WAIT;
+	s_rbStreamThread = 0;                                // no thread to wait for
+	Fs178Make(cl, blk);
+	if (!viaBegin)
+	{
+		RbStreamNoteFs(cl, blk, blk + 0x998);            // the stream's file command (OnFsCommand)
+		RbStreamTakeEx();
+	}
+	s_frame = 1;
+	RbSave(1, true);
+	for (uint64 k = 1; k <= 4; k++)
+	{
+		s_frame = k;
+		Frame(178, k);
+		if (k == 2)
+			Fs178SetStatus(blk, FS178_QUEUED);           // queued while frame 2 ends: save point 3 has it so
+		if (k == 3)
+		{
+			Fs178SetStatus(blk, FS178_DONE);
+			if (viaBegin)
+				RbStreamNoteFs(cl, blk, blk + 0x998);    // (d) the first command in the session: noted, not taken by a live save yet
+		}
+		if (!viaBegin)
+			RbStreamTakeEx();                            // each live save takes the new ones
+		if (!(viaBegin && k == 4))
+			RbSave(k + 1, true);
+	}
+	bool ok;
+	if (viaBegin)
+	{
+		PPCInterpreter_t cpu{};
+		ok = RbBegin(3, 3, false);                       // at the step return of 3, before 4's live save: back to save point 3
+		if (ok)
+		{
+			s_frame = 3;
+			RbRec(3).kind = RBK_RERUN;
+			Frame(178, 3);
+			RbSave(4, false);
+			RbFinish(&cpu);
+		}
+	}
+	else
+	{
+		RbExMerge();
+		RbCheckPrepare(3, 5);
+		uint64 pages = 0;
+		ok = RbRestore(3, 5, pages);
+	}
+	CHECK(ok);
+	return !Fs178WouldAssert(blk);
+}
+static void TestStream0178()
+{
+	const int mode0 = s_rbMode;
+	s_rbMode = RB_SYNC;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0178_stream.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	{
+		std::unique_lock _l(s_rbStreamMutex);           // the process's start
+		s_rbStreamExSeen.clear();
+		s_rbStreamExNew.clear();
+		s_rbStreamExKnown.clear();
+	}
+	const uint32 CL = A + 0x30088, BLK = A + 0x32000;
+	// (a) session 1
+	CHECK(StreamSession178(CL, BLK, false));
+	CHECK(s_rbStreamExKnown.size() == 3 && s_rbStreamExAdded == 3 && s_rbStreamExAgain == 0);
+	// (b) session 2, the same objects (run 120's rematch)
+	const bool s2 = StreamSession178(CL, BLK, false);
+	CHECK(s2);
+	const uint64 again2 = s_rbStreamExAgain;
+	CHECK(s_rbStreamExAgain == 3 && s_rbStreamExGone == 0 && s_rbStreamExAdded == 3 && s_rbStreamExKnown.size() == 3);
+	CHECK(logText().find("[rb] 0178: the sound stream's FS objects from earlier sessions left out again: 3 (no longer FS objects: 0)") !=
+		std::string::npos);
+	{
+		uint32 in = 0, outside = 0, known = 0;
+		RbStreamExCount(in, outside, known);
+		CHECK(in == 3 && outside == 0 && known == 3);
+		RbDkLog("test:");
+		CHECK(logText().find("known objects inside the exclusions now 3 of 3 (outside the snapshot 0)") != std::string::npos);
+		s_rbEx.clear();                                  // (what session 2 had: the exclusions gone, the objects known)
+		RbStreamExCount(in, outside, known);
+		CHECK(in == 0 && known == 3);
+	}
+	// (c) a block freed and reused (its body no longer names it): not left out again; the client and its queue are
+	memory_writeU32(Fs178Body(BLK) + 0x9F8, 0);
+	Setup();
+	RbStreamSessionReset();
+	RbExMerge();
+	CHECK(s_rbStreamExAgain == 2 && s_rbStreamExGone == 1 && s_rbStreamExKnown.size() == 2);
+	CHECK(!Excluded(Fs178Body(BLK) + 0x93C) && Excluded(Fs178Body(CL) + 0x161C) && Excluded(BLK + 0x998));
+	memory_writeU32(Fs178Body(BLK) + 0x9F8, BLK);
+	Fs178SetStatus(BLK, 0x12345678);                     // a status no command block has
+	CHECK(!RbStreamFsValid(BLK, RB_FS_BLOCK_SIZE) && RbStreamFsValid(CL, RB_FS_CLIENT_SIZE) && !RbStreamFsValid(CL + 4, RB_FS_CLIENT_SIZE) &&
+		RbStreamFsValid(BLK + 0x998, RB_OSMQ_SIZE) && !RbStreamFsValid(BLK + 0x99C, RB_OSMQ_SIZE) && !RbStreamFsValid(0, RB_FS_BLOCK_SIZE));
+	// (d) a fresh process: the first command after the last live save, a rollback before the next one
+	{
+		std::unique_lock _l(s_rbStreamMutex);
+		s_rbStreamExSeen.clear();
+		s_rbStreamExNew.clear();
+		s_rbStreamExKnown.clear();
+	}
+	const uint32 BLK2 = A + 0x36000;
+	CHECK(StreamSession178(CL, BLK2, true));
+	CHECK(s_rbStreamExAtRb == 3 && s_rbSt.rollbacks == 1);
+	// the crash report's guest thread: named, with its registers; no instance, no thread, an unmapped one only say so
+	{
+		const uint32 T = A + 0x3A000, N = A + 0x3B000;
+		memset(memory_base + T, 0, sizeof(OSThread_t));
+		strcpy((char*)memory_base + N, "nuscFileAsyncRequest");
+		((OSThread_t*)(memory_base + T))->threadName = (char*)(memory_base + N);
+		PPCInterpreter_t c{};
+		c.instructionPointer = 0x00E0AE8C;
+		c.spr.LR = 0x033F1674;
+		c.gpr[1] = 0x7E823BC0;
+		CHECK(RbCrashGuestText(&c, T) == fmt::format("; the guest thread there: 0x{:08x} 'nuscFileAsyncRequest' pc 0x00e0ae8c lr 0x033f1674 r1 0x7e823bc0", T));
+		CHECK(RbCrashGuestText(nullptr, T) == "; no guest thread on the faulting host thread");
+		CHECK(RbCrashGuestText(&c, 0).find("(no OSThread) pc 0x00e0ae8c") != std::string::npos);
+		CHECK(RbCrashGuestText(&c, 0xFFFFFF00).find("0xffffff00 (not mapped)") != std::string::npos);
+		CHECK(RbCrashGuestThread(nullptr) == 0);
+	}
+	printf("0178: the stream's FS objects left out again at session 2's start: %llu; noted after the last live save and left out at a rollback: %llu\n",
+		(unsigned long long)again2, (unsigned long long)s_rbStreamExAtRb);
+	s_rbMode = mode0;
+	{
+		std::unique_lock _l(s_rbStreamMutex);
+		s_rbStreamExSeen.clear();
+		s_rbStreamExNew.clear();
+		s_rbStreamExKnown.clear();
+	}
+	s_rbStreamExAgain = s_rbStreamExGone = s_rbStreamExAtRb = 0;
+	s_rbEx.clear();
+	s_rbExDirty = true;
+	RbDkReset();
+	s_log.close();
+	std::error_code ec;
+	fs::remove(lp, ec);
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -18679,6 +18860,7 @@ int main()
 	TestFriendsProbe0168();                              // 0168
 	TestFriendsProbe0172();                              // 0172
 	TestFriendsProbe0176();                              // 0176
+	TestStream0178();                                    // 0178
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -3487,6 +3487,28 @@ Two PCs over iroh (the F4 bats), the host never opening the Rules screen.
   character select), and its results don't wait for the other player; each player sees the other's build. The hello is `0101-0177`.
   Details: cemu/README.md "0177".
 
+## Run 120 (the rematch crash)
+
+Two PCs over iroh (the F4 bats, the 0175 kit). Session 1 played 16458 frames clean; back at the main menu the players pressed Online
+again and played a rematch, and at session 2 frame 3856, just after a Captain Falcon forward tilt hit, the host crashed (the guest
+saw "the other side left"). The probe's report: a failed `cemu_assert` at Cemu.exe+0xbc907e on the CPU thread, outside the step,
+the last restore at frame 3840 (back to save point 3838) 279 ms before. The crash family of 0039 / 0054 (runs 25, P53, P59).
+- **Proven from the minidump**: `__FSPrepareCmd`'s "block not idle" assert, the block's status 0x0D900A22 (queued) in `rax`; the
+  command a synchronous `FSSetPosFile` (`FSSetPosFileAsync`'s return +0xbcadc7, the sync wrapper's +0xbcaf56); the client 0x1056e488,
+  the block 0x115ed580 and its queue 0x115edf18, **the three objects 0054 left out in session 1**; the thread `nuscFileAsyncRequest`
+  (0x7e822550; its guest stack holds the call's parameters and the returns 0x033F16E0, 0x036960E4: the BGM stream's seek at
+  0x033F1670).
+- **Proven from the probe's code**: 0054's set of objects already queued for leaving out lived for the process, while each
+  session's start rebuilds the exclusions; the rematch's stream used the same objects, so its snapshots held them, and a restore put
+  the block back to queued. The 600-frame line's "FS objects left out 3" counted since the process started, hiding it.
+- **Inferred**: that save point 3838 caught a seek or read queued (the per-rollback lines were out of budget); that the forward tilt
+  only caused the misprediction behind that restore (no move reads a file); session 2's two reads per seek (session 1: one) are
+  likely another BGM track, more chances, not a cause.
+- **The fix (0178)**: the stream's FS objects are kept for the process and left out again at every session's start (each checked to
+  still be the FS object it was), and at a rollback when first used since the last live save; the 600-frame line counts per session
+  and says how many known objects are inside the exclusions now; the crash report names the guest thread on the faulting CPU thread.
+  `TestStream0178` replays run 120's case: without the fix the rematch's block comes back queued. Details: cemu/README.md "0178".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

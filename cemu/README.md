@@ -7596,8 +7596,76 @@ Checked here (0177):
 - Open: which code writes SETTINGS' rules range between the set-up and the first frame (the mode's vtable +0x284 call before the
   sequence's copy is the first place to read); the next refusal's `~rules.bytes` words name the offsets.
 
+### 0178: the sound stream's file objects left out of the snapshot in every session (run 120: the host crashed in a rematch)
+
+Run 120 (two PCs over iroh, the F4 bats, the 0175 kit). Session 1 (16458 frames) ended clean; the players went back to the main
+menu, pressed Online again and played a rematch. At session 2 frame 3856, just after a Captain Falcon forward tilt hit, the host
+crashed: a failed `cemu_assert` (a breakpoint) at Cemu.exe+0xbc907e on the CPU thread, 16 frames (279 ms) after a restore at frame
+3840 (back to save point 3838). The guest saw "the other side left".
+
+What the crash dump proves (the 0175 exe):
+- **The assert**: +0xbc907e is the shared `int3` of `__FSPrepareCmd` (+0xbc8f60). `rax` held 0x0D900A22 (loaded from the command
+  block body's +0x93C at +0xbc8f85 and byte-swapped), with the client and the block not null: the "block not idle" branch, the block's
+  status **queued** (FSA_CMD_STATUS_CODE_D900A22, which only `__FSQueueCmd` writes).
+- **The command**: the return addresses are +0xbcadc7 (in `FSSetPosFileAsync`: it writes the shim's operation 0x12, SETPOS),
+  +0xbcaf56 (the synchronous `FSSetPosFile`: `__FSAsyncToSyncInit` inlined, then `__FSProcessAsyncResult`) and +0xbd9466 (its HLE
+  export): **a synchronous FSSetPosFile**.
+- **The objects**: the client body and the block line up with guest memory based at 0x1957FFA0000 (the client 0x1056e488's body
+  0x1056e4c0, the block 0x115ed580, and the call's async parameters naming the queue 0x115edf18, the block's +0x998): **the same three
+  objects 0054 left out in session 1** (the probe log's 0054 lines), not new ones.
+- **The thread**: the async parameters sit on the guest stack of `nuscFileAsyncRequest` (OSThread 0x7e822550, its stack at
+  0x7e823xxx): saved returns 0x033F16E0 (0x033F16A4 calling 0x033F1640, whose 0x033F1670 is the FSSetPosFile call, returning to
+  0x033F1674), 0x036960E4 (the request loop's virtual call 0x036960E0) and 0x0369D270. The same game code in cross_f v288 and be400445
+  (0x033F1408 - 0x033F173F, 0x03695F90 - 0x03695FE0 with the idle `OSWaitEvent` 0x03695FC0 / 0x03695FC4, 0x036960C0, 0x0369D250).
+  In every session 2 period the stream thread was the only one making file commands (the 0033 lines). The crash report named only
+  the logic thread, which was waiting in OSWaitEvent elsewhere.
+
+Why (the probe's code, proven): 0054's seen set (`s_rbStreamExSeen`, the objects already queued for leaving out) lived for the
+process, while every session's start (`Rb_SessionInit` -> `RbBuildRegions`) clears the exclusions. In the rematch the stream thread
+used the same client and block, already "seen", so they were never left out again: session 2's snapshots held them. Its 0054 lines
+hid it: "FS objects left out 3" is a count kept since the process started, and the one-by-one lines of rollbacks back past the
+stream's work had used their budget in session 1. 0054's design needs the objects out of the snapshot: a live save taken while a seek
+or read is queued keeps the block queued (and the client's command queue busy); a restore of it after the command ended, with the
+stream thread idle again (0054's wait), puts that back, and the thread's next command fails the assert (or, with only the client put
+back, would wait for good).
+
+Inferred, not proven: that save point 3838 was taken while a seek or read was queued (the per-rollback lines were out of budget; the
+queued status after the restore says so, since the stream's commands are synchronous and nothing else uses that block); that the
+forward tilt's hit only caused the misprediction behind the restore at 3840 (nothing about the move reads a file); session 2 read
+twice per seek (8 reads for 4 seeks every 600 frames against 4 / 4 in session 1), likely another BGM track: more chances, not a cause.
+
+What 0178 does:
+- **The known objects** (`s_rbStreamExKnown`, the process's life, at most 64): every object a stream command used. At each session's
+  start, right after the regions are built (`RbStreamSessionReset`), the seen set is emptied and every known object that is still the
+  FS object it was is queued and left out at once (from the session's first save); one that isn't is dropped. The check: a client's
+  body (its 64-byte alignment) names it at +0x161C (`selfClient`); a block's body names it at +0x9F8 (`selfCmdBlock`) and its status
+  at +0x93C is 0xD900A21 / 22 / 24 / 26; a queue has its 'mSgQ' tag. Logged: "[rb] 0178: the sound stream's FS objects from earlier
+  sessions left out again: N (no longer FS objects: M)". The session's counts and log budgets start from 0.
+- **At a rollback**: after 0054's wait, objects the stream's commands used since the last live save are left out before the restore
+  (0054 left them out at the next live save only: a rollback first could restore the session's first command's block).
+- **The 600-frame 0054 line**: the session's numbers (left out in the session, from earlier sessions, no longer FS objects, at
+  rollbacks) and "known objects inside the exclusions now X of Y (outside the snapshot Z)": run 120's session 2 would have said 0 of 3.
+- **The crash report** names the guest thread on the faulting host thread: "the guest thread there: 0x7e822550
+  'nuscFileAsyncRequest' pc .. lr 0x033f1674 r1 ..", taken on the faulting thread (the PPC instance and `OSGetCurrentThread`, two
+  thread-local reads) and written by the helper; no instance, no thread or an unmapped one only say so. The access-violation report
+  gets the same words.
+- No game addresses are new (Cemu's own FS structures only), so `check_gameplay_sites.py` is unchanged; the wire protocol is
+  unchanged, the hello stays `0101-0177`.
+
+Checked here (0178):
+- `rollback_store_test.cpp` `TestStream0178`: a client (unaligned, as 0x1056e488) and a block (as 0x115ed580) as Cemu's FS leaves
+  them, the stream's FSSetPosFile queued over a live save, done, then a rollback back to that save point: (a) session 1: the block
+  idle after the restore; (b) session 2 (the exclusions built again) with the same objects: left out again, the block idle; (c) a
+  block freed and reused not left out again, the client and the queue still; the validity checks; (d) a fresh process's first command
+  noted after the last live save and a rollback (`RbBegin`) before the next one: left out before the restore; the 600-frame line's
+  "now 3 of 3"; the crash report's guest-thread words (named, no instance, no thread, unmapped). `TestDlKeepAndStream` no longer
+  empties the seen set by hand. **Without the fix** (the session's re-add and the rollback's take taken out of the probe) 10 checks
+  fail, (b) and (d) among them: the block comes back queued (0xD900A22), as in run 120.
+- A fresh tree of 29f2f1f + 0101 - 0178: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1515 differ),
+  `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (0 ERROR).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0177), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0178), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
