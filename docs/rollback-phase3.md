@@ -3426,6 +3426,26 @@ code, so it took the tasks' getters for something else), so the Online menu wait
 only from an update that stops after the Online press, never looked. 0175 reads any mapped address and watches each frame; the
 test reproduces run 111 against 0174. Details: cemu/README.md "0175".
 
+## After With Friends: cheaper rollbacks for a steady 60 fps (the user, 2026-12-12)
+
+Next after the With Friends lobbies and their features are done: make rollbacks cheap enough that the frame rate holds 60 fps,
+rather than the 56 - 60 seen so far. What is known:
+- **The numbers so far** (all with both Cemus on one PC, which costs more than two PCs):
+  - run 88 / 90: 56.1 - 57.7 fps at delay 2, 59.4 - 59.9 on a ~100 ms link;
+  - r98f: about 59.6;
+  - the slow frames are rollback batches next to a live frame: a restore 1.4 ms, a re-run pass about 1.9 ms with its save, 8.7 -
+    12.3 ms from restore to check;
+  - phase 2's budget: about 9 ms per frame (16.7 less the logic thread's 7.7); a batch costs about 2.7 ms fixed plus about 2 ms per
+    re-run frame.
+- **First step: a two-PC baseline.** The same match at delay 2 on near / mid / far links, the 0063 presents and the batch times per
+  side, so the target is measured on the setup players will have.
+- **Then the candidates, each measured against that baseline** (none tried yet):
+  - leaving the draw side out of the re-run frames but the last;
+  - a smaller or incremental save (only what changed since the last save);
+  - a cheaper restore;
+  - spreading a deep rollback's re-runs over more than one live frame where the picture allows it.
+  Each one is kept only if the checksums stay identical (no desync) and the 600-frame lines show fewer late presents.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
