@@ -27,6 +27,8 @@
 // the start agreed: the sides' first frames ms apart), the free countdown (every record before the control frame the filler, every
 // port at rest, no stall, no correction), the lockstep span from the control frame (its stalls), against 0144's lockstep countdown
 // 0173 (TestMesh0173): the hellos of a room of 3 - 4 PCs, the roster, the guests' reports and the mesh hello on the wire
+// 0177 / 0181 (TestRulesTake0177): the rules' bytes, the guest's take; 0181: the music (+0xB0 - +0xB3) out of the compare (run 124's
+// match 2, refused before: both play, the music named)
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -2373,8 +2375,12 @@ static void TestRulesTake0177()
 	CHECK(offs == std::vector<uint32_t>({ 0x0B, 0x48, 0x62, 0x63, 0x67 }));
 	uint8_t tail[SETTINGS_SIZE];
 	memcpy(tail, host, SETTINGS_SIZE);
-	tail[0xB0] = 5;                                  // +0xAC - +0xB3: compared, never taken
+	tail[0xAD] = 5;                                  // +0xAC / +0xAD: compared, never taken
 	CHECK(SettingsTakeOffsets(tail, host).empty() && SettingsRulesValue(tail) != SettingsRulesValue(host));
+	memcpy(tail, host, SETTINGS_SIZE);
+	tail[0xB0] = 5;                                  // 0181: +0xB0 - +0xB3, the music: not compared, never taken
+	CHECK(SettingsTakeOffsets(tail, host).empty() && SettingsRulesValue(tail) == SettingsRulesValue(host) &&
+		RulesBytesWords(SettingsRulesHex(tail), SettingsRulesHex(host)).empty());
 	CHECK(DescSetKey("a=1\nb=2\n", "b", "3") == "a=1\nb=3\n" && DescSetKey("a=1\n", "c", "x") == "a=1\nc=x\n" && DescSetKey("a=1", "c", "x") ==
 		"a=1\nc=x\n");
 	CHECK(BuildWords("0101-0177", "0177 abc1234") == "patches 0101-0177, commit abc1234");
@@ -2467,6 +2473,51 @@ static void TestRulesTake0177()
 		for (int p = 0; p < 2; p++)
 			CHECK(r.started[p] && r.ran[p] == 0 && r.s[p].EndReason().find("the match's rules differ") != std::string::npos);
 		printf("0177: a take that failed: refused\n");
+	}
+	// 0181: run 124's match 2 (and run 123's rematch): the same rules, each PC's own My Music pick (SETTINGS +0xB0 - +0xB3, the BGM id
+	// 0x684 here, 0x680 there). 0177 - 0180 refused it ("SETTINGS +0xb3 here 84, there 80"); now it plays and the music is named
+	{
+		uint8_t mh[SETTINGS_SIZE], mg[SETTINGS_SIZE];
+		memcpy(mh, host, SETTINGS_SIZE);
+		memcpy(mg, host, SETTINGS_SIZE);
+		mg[0xA8] = 0x99;                             // the seed: each side's own
+		mh[0xB2] = 0x06; mh[0xB3] = 0x84;
+		mg[0xB2] = 0x06; mg[0xB3] = 0x80;
+		CHECK(SettingsRulesValue(mh) == SettingsRulesValue(mg) && RulesBytesWords(SettingsRulesHex(mg), SettingsRulesHex(mh)).empty());
+		CHECK(SettingsMusicOf(SettingsRulesHex(mh)) == 0x684 && SettingsMusicOf("00") == -1);
+		CHECK(MusicWords(SettingsRulesHex(mh), SettingsRulesHex(mg)) == "the music: here 0x684, there 0x680; each PC plays its own song (My Music: "
+			"each PC's own save picks it; not compared)" && MusicWords(SettingsRulesHex(mh), SettingsRulesHex(mh)).empty());
+		CHECK(SettingsFieldName(0xB3) == "the battle's music (the BGM id: each PC's own My Music pick, not compared)" &&
+			SettingsFieldName(0xAD) == "words written at the battle's start on each PC (netplay's +0xAC / +0xAD)");
+		CHECK(Compare(Desc177(mg, nullptr), Desc177(mh, nullptr)).empty());
+		PeerRun r;
+		Config hc = PeerConfig(Kind::Host, Hello("host", "vpad0"), Desc177(mh, nullptr), none, ""), gc = PeerConfig(Kind::Join, Hello("join",
+			"kpad0"), Desc177(mg, nullptr), none, "");
+		RunPeers(r, 50, hc, gc);
+		for (int p = 0; p < 2; p++)
+		{
+			CHECK(r.started[p] && r.ran[p] == 50 && r.s[p].EndReason() == "the test's match end");
+			std::lock_guard<std::mutex> l(r.g[p].logMu);
+			const std::string want = p ? "[net] 0181: the music: here 0x680, there 0x684; each PC plays its own song" :
+				"[net] 0181: the music: here 0x684, there 0x680; each PC plays its own song";
+			bool found = false;
+			for (const auto& line : r.g[p].logs)
+				found |= line.find(want) == 0;
+			CHECK(found);
+		}
+		printf("0181: the music differs (here 0x684, there 0x680), the rules the same: %d / %d frames played (%s; 0177 - 0180 refused it for "
+			"\"SETTINGS +0xb3 here 84, there 80\")\n", r.ran[0], r.ran[1], r.s[1].EndReason().c_str());
+		// the same music: said so
+		PeerRun r2;
+		RunPeers(r2, 20, PeerConfig(Kind::Host, Hello("host", "vpad0"), Desc177(mh, nullptr), none, ""), PeerConfig(Kind::Join, Hello("join",
+			"kpad0"), Desc177(mh, nullptr), none, ""));
+		bool same = false;
+		{
+			std::lock_guard<std::mutex> l(r2.g[0].logMu);
+			for (const auto& line : r2.g[0].logs)
+				same |= line == "[net] 0181: the music the same on both PCs (BGM 0x684)";
+		}
+		CHECK(r2.ran[0] == 20 && r2.ran[1] == 20 && same);
 	}
 }
 

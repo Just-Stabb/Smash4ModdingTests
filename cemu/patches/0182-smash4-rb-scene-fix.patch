@@ -1,0 +1,522 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index d5ffa20..f991564 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -8491,6 +8491,7 @@ namespace Smash4Probe
+ 		return ((uint32)src[off] << 24) | ((uint32)src[off + 1] << 16) | ((uint32)src[off + 2] << 8) | src[off + 3];
+ 	}
+ 
++	static void RbSfForget(uint32 a);                 // 0182 (below)
+ 	// 0048: the scenes NU's scene manager draws (0 when there's no manager)
+ 	static uint32 RbScScene(uint32 k)
+ 	{
+@@ -8545,6 +8546,8 @@ namespace Smash4Probe
+ 			PPCCoreCallback(memory_readU32(memory_readU32(sc) + RB_SC_VT_REMOVE), sc, a);
+ 			n++;
+ 		}
++		if (n)
++			RbSfForget(a);                            // 0182: out of the flush's book too
+ 		return n;
+ 	}
+ 
+@@ -8639,6 +8642,432 @@ namespace Smash4Probe
+ 		return out;
+ 	}
+ 
++	// ---- 0182: NU's scenes kept to the timeline a restore leaves (CEMU_SMASH4_RB_SCENE_FIX, on by default) ----
++	// Runs 123 / 124 (docs/rollback-phase3.md "Runs 123 - 124"): the host's scene 2 held 15 / 22 more instances than the guest's at the
++	// first battle's end, and kept them through the next battles and the menus (the guest fighter's effects stuck on the host's screen:
++	// Link's arrow flash, Roy's yellow wedge). Each window's growth came with 0048's "in no scene already" and 0046's "other render objects
++	// left" (0 where they were 0). NU's scene manager ([0x10423DD4]) takes requests into lists at +0x4C (buffer [+0xB8] (0 - 2), scene k:
++	// + b * 0x24 + k * 0xC, {?, sentinel, count}; a node {next, prev, op, instance, arg}) and makes them at the next pass's top (the main
++	// loop's 0x033FA7AC: 0x033027FC -> 0x033027B4 -> 0x03338554 -> 0x03340B7C, once a pass, before the render's kick): op 0 / 1 put the
++	// instance in scene k (scene->vt[0x5C](instance, arg), at 0x03340C38 / 0x03340CAC) when the scene doesn't hold it; op 2 takes it out
++	// (vt[0x64], 0x03340D00) when it does. A rollback starts at a step's return (0x033FA7E8), so the requests the dropped step K made are
++	// still queued at the restore and made by the next pass's top, after it: a model the dropped frames made and 0046 tears down is put in a
++	// scene after 0048 looked (in no scene yet), and a hide the restored timeline never makes takes a shown model out. The instances the
++	// flushes of frames p0 .. K - 1 put in (the dropped models' other render objects, which nothing tears down) stay too, and the scenes
++	// are in the rendering area, outside the snapshot. Now: every add / remove the flush makes is noted with its frame (s_frame at the
++	// pass's top: the step whose requests they are); at a restore to p0 the queued requests are passed over (their op made 3, which the flush
++	// skips), each instance first put in a scene from p0 on is taken out of it (before 0046's teardowns, while it's alive: its first word
++	// as at the add) and each one first taken out from p0 on is put back once the restore (and 0142's put-back) is done, when its first word
++	// is still the one it had (never a freed, poisoned or re-used block). The re-run's own requests then show / hide what the corrected
++	// frames do. At the results screen's build (0x02180C54, after the battle's teardown) and at the next session's start, every instance put
++	// in during the session's frames that is still in a scene is taken out (not deleted), logged. Counts every 600 frames and at the
++	// session's end (host and guest should match). CEMU_SMASH4_RB_SCENE_FIX=off: none of it (as 0181)
++	constexpr uint32 RB_SF_ADD_SITE[2] = { 0x03340C38, 0x03340CAC }; // the flush's op 0 / op 1: bctrl scene->vt[0x5C](r4 instance, r5 arg)
++	constexpr uint32 RB_SF_REMOVE_SITE = 0x03340D00;  // op 2: bctrl scene->vt[0x64](r4 instance)
++	constexpr uint32 RB_SF_BCTRL = 0x4E800421;
++	constexpr uint32 RB_SF_RESULTS = 0x02180C54, RB_SF_RESULTS_WORD = 0x9421FF60; // the results screen's builder: stwu r1, -0xA0(r1)
++	constexpr uint32 RB_SF_VT_ADD = 0x5C;
++	constexpr uint32 RB_SF_QUEUE = 0x4C, RB_SF_BUF = 0xB8, RB_SF_BUF_SIZE = 0x24, RB_SF_LIST_SIZE = 0xC;
++	constexpr uint32 RB_SF_OP_SKIP = 3;               // an op the flush passes over (0x03340C00)
++	constexpr uint32 RB_SF_NODES_MAX = 100000;
++	constexpr uint64 RB_SF_EVENTS_MAX = 400000;
++	struct RbSfWord { uint32 a, w; const char* what; };
++	static const RbSfWord s_rbSfWords[] = {
++		{ 0x033FA7AC, 0x4BF08051, "the main loop: bl 0x033027FC, the scene requests' flush, at the pass's top (after the last step, before the kick)" },
++		{ 0x033027DC, 0x48035D79, "bl 0x03338554 (when +0x1F61 is 0: once a pass)" },
++		{ 0x03338564, 0x48008618, "b 0x03340B7C (the manager [0x10423DD4])" },
++		{ 0x03340B7C, 0x9421FFD0, "the flush: stwu r1, -0x30(r1)" },
++		{ 0x03340BA0, 0x817C00B8, "lwz r11, 0xB8(r28): the buffer the requests went into" },
++		{ 0x03340BC0, 0x3B7C004C, "addi r27, r28, 0x4C: the lists" },
++		{ 0x03340BC8, 0x1F2B0024, "mulli r25, r11, 0x24: a buffer's three lists" },
++		{ 0x03340BCC, 0x90DC00B8, "stw r6, 0xB8(r28): the next buffer" },
++		{ 0x03340BD4, 0x811F0004, "lwz r8, 4(r31): the list's sentinel" },
++		{ 0x03340BD8, 0x82E80000, "lwz r23, 0(r8): its first node" },
++		{ 0x03340BE8, 0x81370008, "lwz r9, 8(r23): the node's op" },
++		{ 0x03340BEC, 0x28090001, "cmplwi r9, 1" },
++		{ 0x03340BF8, 0x28090002, "cmplwi r9, 2" },
++		{ 0x03340C00, 0x82F70000, "lwz r23, 0(r23): another op: passed over" },
++		{ 0x03340C0C, 0x3ADC0004, "addi r22, r28, 4: the scenes" },
++		{ 0x03340C10, 0x7C76E82E, "lwzx r3, r22, r29: scene k (r29 = 4k)" },
++		{ 0x03340C28, 0x800A005C, "op 0: lwz r0, 0x5C(r10): the scene's add" },
++		{ 0x03340C2C, 0x8097000C, "lwz r4, 0xC(r23): the instance" },
++		{ 0x03340C34, 0x80B70010, "lwz r5, 0x10(r23): the arg" },
++		{ 0x03340C38, RB_SF_BCTRL, "bctrl: the add (HOOK, 0182)" },
++		{ 0x03340C88, 0x7CB6E82E, "op 1: lwzx r5, r22, r29: scene k" },
++		{ 0x03340C9C, 0x8007005C, "lwz r0, 0x5C(r7): the scene's add" },
++		{ 0x03340CA0, 0x8097000C, "lwz r4, 0xC(r23)" },
++		{ 0x03340CA8, 0x80B70010, "lwz r5, 0x10(r23)" },
++		{ 0x03340CAC, RB_SF_BCTRL, "bctrl: the add (HOOK, 0182)" },
++		{ 0x03340CF4, 0x800A0064, "op 2: lwz r0, 0x64(r10): the scene's remove" },
++		{ 0x03340CFC, 0x8097000C, "lwz r4, 0xC(r23)" },
++		{ 0x03340D00, RB_SF_BCTRL, "bctrl: the remove (HOOK, 0182)" },
++		{ RB_SF_RESULTS, RB_SF_RESULTS_WORD, "the results screen's builder: stwu r1, -0xA0(r1) (HOOK, 0182)" },
++		{ 0x02180C58, 0xBDC10058, "stmw r14, 0x58(r1)" },
++	};
++	static bool s_rbSfOn = true, s_rbSfHooked = false;
++	struct RbSfIn { uint32 arg = 0, vt = 0; uint64 tag = 0; uint32 session = 0; };
++	struct RbSfEv { uint64 tag = 0; uint32 inst = 0, k = 0; bool add = false; RbSfIn in; bool known = false; };
++	static std::mutex s_rbSfMutex;
++	static std::unordered_map<uint64, RbSfIn> s_rbSfIn; // (instance << 2 | k): what the flush put in a scene and hasn't taken out
++	static std::deque<RbSfEv> s_rbSfEv;               // the flushes' adds / removes in the frames a restore can reach (a session's)
++	static std::vector<RbSfEv> s_rbSfBackList;        // the instances to put back once the restore is done
++	static uint32 s_rbSfSession = 0;                  // the session the adds are noted for (1 on: s_sessionIndex + 1)
++	static uint64 s_rbSfAdds = 0, s_rbSfRemoves = 0, s_rbSfRestores = 0, s_rbSfDropped = 0, s_rbSfDropOp[3] = {}, s_rbSfOut = 0,
++		s_rbSfOutGone = 0, s_rbSfBack = 0, s_rbSfBackGone = 0, s_rbSfBackUnknown = 0, s_rbSfBackIn = 0, s_rbSfNoCall = 0, s_rbSfEvCut = 0;
++	static uint64 s_rbSfOutAll = 0, s_rbSfBackAll = 0, s_rbSfDroppedAll = 0, s_rbSfNetOut = 0, s_rbSfNetGone = 0, s_rbSfNetRuns = 0;
++	static uint32 s_rbSfLogged = 0, s_rbSfNetLogged = 0;
++	// the scene calls (the game's, as the flush makes them); the tests replace it
++	static uint32 RbSfCallGuest(uint32 fn, uint32 a, uint32 b, uint32 c)
++	{
++		return PPCCoreCallback(fn, a, b, c);
++	}
++	static uint32 (*s_rbSfCall)(uint32, uint32, uint32, uint32) = RbSfCallGuest;
++	static bool RbSfCanCall() { return s_rbSfCall != RbSfCallGuest || PPCInterpreter_getCurrentInstance() != nullptr; }
++	static uint64 RbSfKey(uint32 a, uint32 k) { return ((uint64)a << 2) | k; }
++	static bool RbSfHolds(uint32 k, uint32 a)
++	{
++		const uint32 sc = RbScScene(k);
++		return sc && (s_rbSfCall(RB_SC_HAS, sc, a, 0) & 0xFF);
++	}
++	static void RbSfRemoveNow(uint32 k, uint32 a)
++	{
++		const uint32 sc = RbScScene(k);
++		s_rbSfCall(memory_readU32(memory_readU32(sc) + RB_SC_VT_REMOVE), sc, a, 0);
++	}
++	// alive: its first word (the class's vtable) is the one it had when the flush put it in (a freed block 0142 poisoned, or re-used, isn't)
++	static bool RbSfAlive(uint32 a, uint32 vt)
++	{
++		return vt && vt != 0xDEADB10C && GOk(a, 4) && memory_readU32(a) == vt;
++	}
++	static void RbSfPrune()
++	{
++		const uint64 keep = std::max<uint64>(RbTdReach() + 8, 16);
++		while (!s_rbSfEv.empty() && (s_rbSfEv.front().tag + keep < s_frame || s_rbSfEv.size() > RB_SF_EVENTS_MAX))
++		{
++			if (s_rbSfEv.size() > RB_SF_EVENTS_MAX)
++				s_rbSfEvCut++;
++			s_rbSfEv.pop_front();
++		}
++	}
++	// the flush's add / remove (the hooks' bookkeeping; the call itself is the game's)
++	static void RbSfNoteAdd(uint32 k, uint32 a, uint32 arg)
++	{
++		std::unique_lock _l(s_rbSfMutex);
++		RbSfIn in{ arg, GOk(a, 4) ? memory_readU32(a) : 0, s_frame, s_rbSession ? s_rbSfSession : 0 };
++		s_rbSfIn[RbSfKey(a, k)] = in;
++		s_rbSfAdds++;
++		if (RbActive())
++		{
++			RbSfPrune();
++			s_rbSfEv.push_back({ s_frame, a, k, true, in, true });
++		}
++	}
++	static void RbSfNoteRemove(uint32 k, uint32 a)
++	{
++		std::unique_lock _l(s_rbSfMutex);
++		RbSfEv ev{ s_frame, a, k, false };
++		auto it = s_rbSfIn.find(RbSfKey(a, k));
++		if (it != s_rbSfIn.end())
++		{
++			ev.in = it->second;
++			ev.known = true;
++			s_rbSfIn.erase(it);
++		}
++		s_rbSfRemoves++;
++		if (RbActive())
++		{
++			RbSfPrune();
++			s_rbSfEv.push_back(ev);
++		}
++	}
++	static void RbSfForget(uint32 a)                  // 0048 took it out of every scene itself
++	{
++		std::unique_lock _l(s_rbSfMutex);
++		for (uint32 k = 0; k < 3; k++)
++			s_rbSfIn.erase(RbSfKey(a, k));
++	}
++	static void HLE_RbSfAdd(PPCInterpreter_t* h, uint32 site)
++	{
++		const uint32 k = h->gpr[29] >> 2;
++		if (k < 3 && h->gpr[4])
++			RbSfNoteAdd(k, h->gpr[4], h->gpr[5]);
++		h->spr.LR = site + 4;                         // the bctrl
++		h->instructionPointer = h->spr.CTR;
++	}
++	static void HLE_RbSfAdd0(PPCInterpreter_t* h) { HLE_RbSfAdd(h, RB_SF_ADD_SITE[0]); }
++	static void HLE_RbSfAdd1(PPCInterpreter_t* h) { HLE_RbSfAdd(h, RB_SF_ADD_SITE[1]); }
++	static void HLE_RbSfRemove(PPCInterpreter_t* h)
++	{
++		const uint32 k = h->gpr[29] >> 2;
++		if (k < 3 && h->gpr[4])
++			RbSfNoteRemove(k, h->gpr[4]);
++		h->spr.LR = RB_SF_REMOVE_SITE + 4;
++		h->instructionPointer = h->spr.CTR;
++	}
++
++	// at a restore to p0, before 0046's teardowns: what the flushes from p0 on did, undone (the adds now; the removes after the restore)
++	static void RbSfBeforeRestore(uint64 p0)
++	{
++		s_rbSfBackList.clear();
++		if (!s_rbSfHooked)
++			return;
++		s_rbSfRestores++;
++		if (!GOk(GU32(RB_SC_MGR), 0x10) || !RbSfCanCall())
++		{
++			s_rbSfNoCall++;
++			std::unique_lock _l(s_rbSfMutex);
++			while (!s_rbSfEv.empty() && s_rbSfEv.back().tag >= p0)
++				s_rbSfEv.pop_back();
++			return;
++		}
++		std::vector<RbSfEv> first;                    // each (instance, scene)'s first event from p0 on
++		{
++			std::unique_lock _l(s_rbSfMutex);
++			std::unordered_set<uint64> seen;
++			size_t from = s_rbSfEv.size();
++			while (from > 0 && s_rbSfEv[from - 1].tag >= p0)
++				from--;
++			for (size_t i = from; i < s_rbSfEv.size(); i++)
++				if (seen.insert(RbSfKey(s_rbSfEv[i].inst, s_rbSfEv[i].k)).second)
++					first.push_back(s_rbSfEv[i]);
++			s_rbSfEv.erase(s_rbSfEv.begin() + from, s_rbSfEv.end());
++		}
++		for (const RbSfEv& e : first)
++		{
++			const bool held = RbSfHolds(e.k, e.inst);
++			if (!e.add)
++			{
++				if (!held)
++					s_rbSfBackList.push_back(e);      // in scene k at p0, out now: back after the restore
++				continue;
++			}
++			if (!held)
++				continue;                             // not in scene k at p0 and not now (taken out again in the dropped frames)
++			std::unique_lock _l(s_rbSfMutex);
++			auto it = s_rbSfIn.find(RbSfKey(e.inst, e.k));
++			const uint32 vt = it != s_rbSfIn.end() ? it->second.vt : e.in.vt;
++			if (!RbSfAlive(e.inst, vt))
++			{
++				s_rbSfOutGone++;                      // its block changed: not called on (0048's teardowns take theirs out first)
++				if (s_rbSfLogged < 16)
++				{
++					s_rbSfLogged++;
++					Log("[rb] 0182: before the restore to {} (frame {}): instance 0x{:08x} (put in scene {} at frame {}) is still in it but its "
++						"first word is 0x{:08x}, not 0x{:08x}: left", p0, s_frame, e.inst, e.k, e.tag, GOk(e.inst, 4) ? memory_readU32(e.inst) : 0, vt);
++				}
++				continue;
++			}
++			if (it != s_rbSfIn.end())
++				s_rbSfIn.erase(it);
++			_l.unlock();
++			RbSfRemoveNow(e.k, e.inst);
++			s_rbSfOut++;
++			s_rbSfOutAll++;
++			if (s_rbSfLogged < 8)
++			{
++				s_rbSfLogged++;
++				Log("[rb] 0182: before the restore to {} (frame {}): instance 0x{:08x} taken out of scene {} (put in at frame {}, after the restored point)",
++					p0, s_frame, e.inst, e.k, e.tag);
++			}
++		}
++	}
++
++	// after the restore (and 0142's put-back): the queued requests passed over; the instances taken out from p0 on put back
++	static void RbSfAfterRestore(uint64 p0)
++	{
++		if (!s_rbSfHooked)
++			return;
++		const uint32 mgr = GU32(RB_SC_MGR);
++		if (GOk(mgr, RB_SF_QUEUE + 3 * RB_SF_BUF_SIZE) && GOk(mgr + RB_SF_BUF, 4))
++		{
++			const uint32 b = memory_readU32(mgr + RB_SF_BUF);
++			for (uint32 k = 0; b < 3 && k < 3; k++)
++			{
++				const uint32 list = mgr + RB_SF_QUEUE + b * RB_SF_BUF_SIZE + k * RB_SF_LIST_SIZE, sent = GU32(list + 4);
++				if (!GOk(sent, 4))
++					continue;
++				uint32 n = 0;
++				for (uint32 node = memory_readU32(sent); node != sent && GOk(node, 0x14) && n < RB_SF_NODES_MAX; node = memory_readU32(node), n++)
++				{
++					const uint32 op = memory_readU32(node + 8);
++					if (op > 2)
++						continue;
++					memory_writeU32(node + 8, RB_SF_OP_SKIP);
++					s_rbSfDropOp[op]++;
++					s_rbSfDropped++;
++					s_rbSfDroppedAll++;
++				}
++			}
++		}
++		if (s_rbSfBackList.empty() || !RbSfCanCall())
++			return;
++		for (const RbSfEv& e : s_rbSfBackList)
++		{
++			if (!e.known)
++			{
++				s_rbSfBackUnknown++;                  // its add wasn't seen (before the hooks): no arg to put it back with
++				continue;
++			}
++			if (!RbSfAlive(e.inst, e.in.vt) || !RbScScene(e.k))
++			{
++				s_rbSfBackGone++;
++				if (s_rbSfLogged < 16)
++				{
++					s_rbSfLogged++;
++					Log("[rb] 0182: after the restore to {}: instance 0x{:08x} (taken out of scene {} at frame {}) not put back: its first word is "
++						"0x{:08x}, not 0x{:08x}", p0, e.inst, e.k, e.tag, GOk(e.inst, 4) ? memory_readU32(e.inst) : 0, e.in.vt);
++				}
++				continue;
++			}
++			if (RbSfHolds(e.k, e.inst))
++			{
++				s_rbSfBackIn++;
++				continue;
++			}
++			const uint32 sc = RbScScene(e.k);
++			s_rbSfCall(memory_readU32(memory_readU32(sc) + RB_SF_VT_ADD), sc, e.inst, e.in.arg);
++			{
++				std::unique_lock _l(s_rbSfMutex);
++				s_rbSfIn[RbSfKey(e.inst, e.k)] = e.in;
++			}
++			s_rbSfBack++;
++			s_rbSfBackAll++;
++			if (s_rbSfLogged < 8)
++			{
++				s_rbSfLogged++;
++				Log("[rb] 0182: after the restore to {}: instance 0x{:08x} put back in scene {} (taken out at frame {}, after the restored point)",
++					p0, e.inst, e.k, e.tag);
++			}
++		}
++		s_rbSfBackList.clear();
++	}
++
++	// the safety net: every instance put in during session s's frames still in a scene taken out (not deleted)
++	static void RbSfNet(const char* where)
++	{
++		if (!s_rbSfHooked || !RbSfCanCall() || !GOk(GU32(RB_SC_MGR), 0x10))
++			return;
++		std::vector<std::pair<uint64, RbSfIn>> mine;
++		{
++			std::unique_lock _l(s_rbSfMutex);
++			for (auto& [key, in] : s_rbSfIn)
++				if (in.session)
++					mine.push_back({ key, in });
++		}
++		if (mine.empty())
++			return;
++		std::sort(mine.begin(), mine.end(), [](const auto& x, const auto& y) { return x.second.tag < y.second.tag || (x.second.tag == y.second.tag && x.first < y.first); });
++		uint64 out = 0, gone = 0, notIn = 0;
++		for (auto& [key, in] : mine)
++		{
++			const uint32 a = (uint32)(key >> 2), k = (uint32)(key & 3);
++			{
++				std::unique_lock _l(s_rbSfMutex);
++				s_rbSfIn.erase(key);
++			}
++			if (!RbSfHolds(k, a))
++			{
++				notIn++;                              // taken out by another path since
++				continue;
++			}
++			if (!RbSfAlive(a, in.vt))
++			{
++				gone++;
++				if (s_rbSfNetLogged < 16)
++				{
++					s_rbSfNetLogged++;
++					Log("[rb] 0182: {}: instance 0x{:08x} (put in scene {} at frame {} of session {}) is still in it but its first word is 0x{:08x}, "
++						"not 0x{:08x}: left", where, a, k, in.tag, in.session - 1, GOk(a, 4) ? memory_readU32(a) : 0, in.vt);
++				}
++				continue;
++			}
++			RbSfRemoveNow(k, a);
++			out++;
++			if (s_rbSfNetLogged < 16)
++			{
++				s_rbSfNetLogged++;
++				Log("[rb] 0182: {}: instance 0x{:08x} (vtable 0x{:08x}) taken out of scene {}: put in at frame {} of session {} and never taken out",
++					where, a, in.vt, k, in.tag, in.session - 1);
++			}
++		}
++		s_rbSfNetRuns++;
++		s_rbSfNetOut += out;
++		s_rbSfNetGone += gone;
++		Log("[rb] 0182: {}: the instances the session's frames put in a scene and nothing took out: {} taken out of the scenes{}{} (looked at {}); "
++			"the scenes hold {} now", where, out, gone ? fmt::format(", {} left (their first word changed)", gone) : std::string(),
++			notIn ? fmt::format(", {} in none already", notIn) : std::string(), mine.size(), RbScSizes());
++	}
++	static void HLE_RbSfResults(PPCInterpreter_t* h)
++	{
++		if (!s_rbSession && CurThreadDet() == s_logicThread)
++			RbSfNet("at the results screen's build");
++		const uint32 sp = h->gpr[1];                  // the displaced stwu r1, -0xA0(r1)
++		memory_writeU32(sp - 0xA0, sp);
++		h->gpr[1] = sp - 0xA0;
++		h->instructionPointer = RB_SF_RESULTS + 4;
++	}
++	// the session's instances still in the scenes, by scene
++	static std::string RbSfSessionText()
++	{
++		uint64 n[3] = {};
++		std::unique_lock _l(s_rbSfMutex);
++		for (auto& [key, in] : s_rbSfIn)
++			if (in.session && in.session == s_rbSfSession)
++				n[key & 3]++;
++		return fmt::format("{} / {} / {}", n[0], n[1], n[2]);
++	}
++	static void RbSfLog(const char* when)
++	{
++		Log("[rb] {} session {} frame {}: 0182 (CEMU_SMASH4_RB_SCENE_FIX): {}; the flush's adds {}, removes {}; at {} restores: queued requests "
++			"passed over {} (op 0 {}, op 1 {}, op 2 {}), instances put in from the restored point on taken out {} (left: changed {}), taken out "
++			"from it on put back {} (not: changed {}, add not seen {}, in already {}){}; this session's instances in the scenes {}{} (session: "
++			"taken out {}, put back {}, passed over {}; the results' net taken out {} in {} runs)", when, s_sessionIndex, s_frame,
++			!s_rbSfOn ? "off" : s_rbSfHooked ? "on" : "off: the scene manager's code isn't the expected code", s_rbSfAdds, s_rbSfRemoves,
++			s_rbSfRestores, s_rbSfDropped, s_rbSfDropOp[0], s_rbSfDropOp[1], s_rbSfDropOp[2], s_rbSfOut, s_rbSfOutGone, s_rbSfBack, s_rbSfBackGone,
++			s_rbSfBackUnknown, s_rbSfBackIn, s_rbSfNoCall ? fmt::format(", no call made at {} (no manager or guest thread)", s_rbSfNoCall)
++			: std::string(), RbSfSessionText(), s_rbSfEvCut ? fmt::format(" (events cut {})", s_rbSfEvCut) : std::string(), s_rbSfOutAll,
++			s_rbSfBackAll, s_rbSfDroppedAll, s_rbSfNetOut, s_rbSfNetRuns);
++		s_rbSfAdds = s_rbSfRemoves = s_rbSfRestores = s_rbSfDropped = s_rbSfOut = s_rbSfOutGone = s_rbSfBack = s_rbSfBackGone = 0;
++		s_rbSfBackUnknown = s_rbSfBackIn = s_rbSfNoCall = s_rbSfEvCut = 0;
++		s_rbSfDropOp[0] = s_rbSfDropOp[1] = s_rbSfDropOp[2] = 0;
++	}
++	// a session's start: the last one's instances (the net, if the results' build didn't come), then the new one's noted
++	static void RbSfSessionStart()
++	{
++		RbSfNet("at the next session's start");
++		std::unique_lock _l(s_rbSfMutex);
++		s_rbSfEv.clear();
++		s_rbSfBackList.clear();
++		s_rbSfSession = s_sessionIndex + 1;
++		s_rbSfOutAll = s_rbSfBackAll = s_rbSfDroppedAll = 0;
++		s_rbSfLogged = s_rbSfNetLogged = 0;
++	}
++	static void RbSfInstall()
++	{
++		s_rbSfHooked = false;
++		if (!s_rbSfOn || !s_rbScReady)
++		{
++			Log("[rb] 0182: NU's scenes {}", !s_rbSfOn ? "not kept to the timeline (CEMU_SMASH4_RB_SCENE_FIX=off)"
++				: "not kept to the timeline: 0048's scene code isn't the expected code");
++			return;
++		}
++		for (const RbSfWord& w : s_rbSfWords)
++			if (memory_readU32(w.a) != w.w)
++			{
++				Log("[rb] 0182: NU's scenes not kept to the timeline: 0x{:08x} is 0x{:08x}, expected 0x{:08x} ({}); no hook placed", w.a,
++					memory_readU32(w.a), w.w, w.what);
++				return;
++			}
++		s_rbSfHooked = HookExact(RB_SF_ADD_SITE[0], RB_SF_BCTRL, "rbSfAdd0", "0182: the scene flush's op 0 add") &&
++			HookExact(RB_SF_ADD_SITE[1], RB_SF_BCTRL, "rbSfAdd1", "0182: the scene flush's op 1 add") &&
++			HookExact(RB_SF_REMOVE_SITE, RB_SF_BCTRL, "rbSfRemove", "0182: the scene flush's op 2 remove") &&
++			HookExact(RB_SF_RESULTS, RB_SF_RESULTS_WORD, "rbSfResults", "0182: the results screen's build");
++		Log("[rb] 0182: NU's scenes {}", s_rbSfHooked ? "kept to the timeline a restore leaves (the flush's adds / removes at 0x03340c38 / "
++			"0x03340cac / 0x03340d00 noted by frame; at a restore the queued requests passed over, the adds from the restored point on taken "
++			"out, the removes put back; the session's leftovers taken out at the results screen's build, 0x02180c54)"
++			: "NOT kept to the timeline: a hook wasn't placed (the line above says which)");
++	}
++
+ 	// what to tear down before a restore to p0 (taken out of the held list and the records); in order: the held ones as held
+ 	static void RbRdCollect(uint64 p0, uint64 P, std::vector<RbTdHeld>& run)
+ 	{
+@@ -8898,6 +9327,7 @@ namespace Smash4Probe
+ 			: s_rbScReady ? "on" : "off: the scene manager's code isn't the expected code", s_rbScLooked, s_rbScTaken, s_rbScRemoves,
+ 			s_rbScModel, s_rbScOut, s_rbScChecked, s_rbScBack, s_rbScNoMgr, s_rbScReady ? RbScSizes() : std::string("not counted"));
+ 		s_rbScLooked = s_rbScTaken = s_rbScRemoves = s_rbScModel = s_rbScOut = s_rbScChecked = s_rbScBack = s_rbScNoMgr = 0;
++		RbSfLog(when);                                // 0182
+ 		s_rbRdStoreLines = s_rbRdTornLines = 0;
+ 		s_rbRdMade = s_rbRdLiveTorn = s_rbRdLiveKept = s_rbRdHeldMade = s_rbRdHeldKept = s_rbRdRelMade = 0;
+ 		s_rbRdNewModels = s_rbRdNewLeft = s_rbRdRestores = s_rbRdPages = s_rbRdTorn = s_rbRdNoThread = 0;
+@@ -17741,6 +18171,7 @@ namespace Smash4Probe
+ 		RbFxKillTakenBack(p0, K);                     // 0028: before the restore forgets them (0029: their snapshot writes undone)
+ 		pm(RBP_KILLS);
+ 		RbRdBeforeRestore(p0, P);                     // 0046: the render data it forgets torn down (its snapshot writes undone)
++		RbSfBeforeRestore(p0);                        // 0182: what's left in the scenes from the flushes of p0 on taken out
+ 		pm(RBP_RD);
+ 		// (0032's wait for the live frame's render: at the top since 0039)
+ 		RbExMerge();
+@@ -17811,6 +18242,7 @@ namespace Smash4Probe
+ 			RbSndRestoreKey(p0);                      // 0022
+ 		RbTdOnRestore(p0);                            // 0020: the held teardowns after it dropped
+ 		RbQzOnRestore(p0, P);                         // 0142: nothing held dropped; the game's frees it takes back get their bytes back
++		RbSfAfterRestore(p0);                         // 0182: the queued requests passed over; what the flushes of p0 on took out put back
+ 		{
+ 			std::unique_lock _l(s_rbRestoredMutex);
+ 			s_rbLastRestored = s_rbRestoredTmp;
+@@ -18289,7 +18721,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0181"
++#define SMASH4_PATCH_LAST "0182"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -26617,6 +27049,7 @@ namespace Smash4Probe
+ 		Rb146SessionReset();                          // 0146
+ 		s_rbScTakenNow.clear();                       // 0048
+ 		s_rbScLogged = 0;
++		RbSfSessionStart();                           // 0182: the last session's leftovers taken out (if the results didn't come), this one's noted
+ 		s_gcRestores = 0;                             // 0049
+ 		s_gcGen.fetch_add(1, std::memory_order_release);
+ 		{
+@@ -27039,6 +27472,7 @@ namespace Smash4Probe
+ 		s_rbTdOn = !Setting("CEMU_SMASH4_RB_TEARDOWN_HOLD") || SettingOn("CEMU_SMASH4_RB_TEARDOWN_HOLD"); // 0020
+ 		s_rbRdOn = !Setting("CEMU_SMASH4_RB_ORPHANS") || SettingOn("CEMU_SMASH4_RB_ORPHANS"); // 0046
+ 		s_rbScOn = !Setting("CEMU_SMASH4_RB_UNSCENE") || SettingOn("CEMU_SMASH4_RB_UNSCENE"); // 0048
++		s_rbSfOn = !Setting("CEMU_SMASH4_RB_SCENE_FIX") || SettingOn("CEMU_SMASH4_RB_SCENE_FIX"); // 0182
+ 		s_rbGpuDrainOn = !Setting("CEMU_SMASH4_RB_GPU_DRAIN") || SettingOn("CEMU_SMASH4_RB_GPU_DRAIN");
+ 		s_rbGpuFlushOn = !Setting("CEMU_SMASH4_RB_GPU_FLUSH") || SettingOn("CEMU_SMASH4_RB_GPU_FLUSH");   // (0114: all taken as on)
+ 		s_dvTrack = 0;                                // 0045; 0070: off by default
+@@ -31140,6 +31574,7 @@ namespace Smash4Probe
+ 			s_rbScOn = false;
+ 		Log("[rb] 0048: the instances of the render data 0046 tears down {}", !s_rbScReady ? "left in the scenes: the scene manager's code isn't the expected code"
+ 			: s_rbScOn ? "taken out of NU's scenes first (as a hide does)" : "left in the scenes (CEMU_SMASH4_RB_UNSCENE=0)");
++		RbSfInstall();                                // 0182
+ 		Log("[rb] 0020: the rendering area {}; the model render data's teardown {}; its release loops {}",
+ 			s_rbRenderOn ? "in the snapshot (CEMU_SMASH4_RB_RENDER=1)" : "left out", s_rbTdHooked ? "held while a rollback can reach it"
+ 			: !s_rbTdOn ? "not held (CEMU_SMASH4_RB_TEARDOWN_HOLD=0)" : "not held: its call isn't the expected code",
+@@ -32066,6 +32501,10 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbFxReturnOk", HLE_RbFxReturn<0>);
+ 		osLib_addFunction("smash4probe", "rbFxReturnFail", HLE_RbFxReturn<1>);
+ 		osLib_addFunction("smash4probe", "rresRead", HLE_RresRead);   // 0147
++		osLib_addFunction("smash4probe", "rbSfAdd0", HLE_RbSfAdd0);   // 0182
++		osLib_addFunction("smash4probe", "rbSfAdd1", HLE_RbSfAdd1);
++		osLib_addFunction("smash4probe", "rbSfRemove", HLE_RbSfRemove);
++		osLib_addFunction("smash4probe", "rbSfResults", HLE_RbSfResults);
+ 		osLib_addFunction("smash4probe", "f2Entry", HLE_F2Entry);     // 0148
+ 		osLib_addFunction("smash4probe", "f2Rules", HLE_F2Rules);
+ 		osLib_addFunction("smash4probe", "f2Stage", HLE_F2Stage);

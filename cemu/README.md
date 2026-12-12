@@ -7791,8 +7791,101 @@ Checked here (0180):
 - A fresh tree of 29f2f1f + 0101 - 0180 (80 patches): the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1744
   differ: the 95 0180 sites), `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (0 ERROR).
 
+### 0181: the music out of the rules' compare (runs 123 / 124: rematches refused); 0177's copy hook moved after its call; the log zips finished or not at all
+
+Run 123's rematch and run 124's session 2 (two PCs, the F4 bats, the same rules) were refused at battle frame 1: "SETTINGS +0xb3 here
+84, there 80 (words written at the battle's start on each PC ...)". And every run since 0177 logged "no hook at 0x02ff0be0 ...: its
+word is 0x48e10043": the battle sequence's SETTINGS copy was never noted.
+
+What was read (cross_f v288 and be400445, every word the same):
+- **+0xB0 - +0xB3 is the battle's music**: the BGM id of SoundBGM's current request, `[[0x102F7050] + 0x2A8] + 0x110` (the getter
+  0x0311B854 -> 0x0311B848), stored into SETTINGS at the battle's start at 0x028646EC (and 0x02864730 / 0x02A5EDEC). The track is
+  SoundBGM's My Music pick (0x03118FB0, called at 0x0311A8D4, stored at 0x0311A9CC): each song's weight from this PC's save (its My
+  Music rate), one draw of RNG instance 3 (stored back at 0x03119290) modulo the weights' sum. Both PCs had the same RNG state, so
+  the two saves' different weights picked different songs (0x684 / 0x680). No reader in the battle: only the two writers. Proven
+  (the code); that the different saves explain the field's values is inferred.
+- **0x02FF0BE0 is a call into coreinit** (memcpy, an import). Cemu's loader rewrites an import's REL24 call into a `bla` to its
+  trampoline at 0x00E00000: the file's 0x49B905E1 is loaded as 0x48E10043 (not a graphic pack). 0174's `RbWordAsLoaded` takes a bl
+  read as a bla, but `HookExact` compares the exact word, so 0177 never placed the hook. The sequence stays in r30 across the call
+  (0x02FF0B8C `mr r30, r3`); 0x02FF0BE4 (`lwz r11, 0(r28)`, 0x817C0000) runs right after the copy. The upstream graphic packs for
+  the game (the aspect ratio pack, the only one with code) patch 0x03301E2C / 0x03301E34 only.
+
+What 0181 does:
+- **The music isn't compared** (Smash4Net `SettingsNotCompared`: the seed and +0xB0 - +0xB3): out of the `rules` hash and of the
+  refusal's byte runs; never taken (as before). +0xAC / +0xAD are still compared. Logged at the agreement: "[net] 0181: the music:
+  here 0x684, there 0x680; each PC plays its own song (My Music: each PC's own save picks it; not compared)", or "the music the same
+  on both PCs (BGM 0x..)". The refusal text and `SettingsFieldName` now name +0xAC - +0xAF and the music apart.
+- **The hello is bumped to 0101-0181**: what the descriptor compares changed, so a 0177 - 0180 build would refuse a match on the
+  music that this one plays. Both PCs need 0181 (an older build is refused at the hello, with both builds named).
+- **The copy hook at 0x02FF0BE4** (0x817C0000; 0x02FF0B8C's `mr r30, r3` checked with it, all or none with 0177's words; 0x02FF0BE0
+  itself no longer required): the copy at r30 + 0x13C, made whoever made it, is noted when its bytes are SETTINGS' (otherwise logged
+  and not noted); the displaced load runs. The install names the word before it: the file's bl 0x49B905E1, the loader's bla
+  0x48E10043, or another word ("not the game's call (made by a graphic pack's code?); the copy's bytes are checked after it").
+- **`check_loaded_words.py`** applies the patches in order (a later patch's `-` line drops an entry) and makes an import's REL24 call
+  that a patch HOOKs with its exact word an ERROR: on the 0101 - 0179 patches it reports 0177's 0x02ff0be0 (the old tool: 0 ERROR).
+- **The bats' log zips** (F1 - F4's and `F5_probe.bat`, CRLF kept): Compress-Archive writes `..._logs.partial.zip`, renamed to
+  `..._logs.zip` only when it succeeded (`-ErrorAction Stop`, both in one `try`); a window closed mid-zip leaves only a
+  `.partial.zip` (deleted before the next zip). docs/friend-beta-guide.md section 8 says so.
+
+Checked here (0181):
+- `net_mapping_test.cpp` `TestRulesTake0177`: run 124's pair (the same rules, the music 0x684 / 0x680) plays 50 frames on both
+  sides with the music named on each; the same music said so; +0xAD still refused. **Without the fix** (0101 - 0180's Smash4Net):
+  11 checks fail, the match refused with "SETTINGS +0xb3 here 84, there 80".
+- `rollback_store_test.cpp` `TestRules0177`: the hook at 0x02FF0BE4 with r30 / r28 (the copy noted, a copy without SETTINGS' bytes
+  not); the music differing plays (+0xAD differing: refused, "include +0xAC - +0xAF"); the install with 0x49B905E1, 0x48E10043
+  (hooked at 0x02FF0BE4, the copy written: the field case) and 0x60000000 at 0x02FF0BE0. Without the fix: 0177's hook is never placed
+  on 0x48E10043 (the field logs' "no hook at 0x02ff0be0"), which `check_loaded_words.py` now reports.
+- `check_gameplay_sites.py`: 12 0181 sites (and 0x02FF0BE0's line: not hooked).
+
+### 0182: the scene instances a rollback leaves behind taken out (runs 123 / 124: the guest fighter's effects stuck on the host's screen)
+
+Runs 123 and 124: on the host only, guest Link's arrow flash and guest Roy's yellow / white wedge stayed on screen, the wedge into the
+character select and the next battle. The host's 0048 counts grew (scene 2 +15 / +22 instances over the guest's), with 0048's "in no
+scene already" and 0046's "other render objects left".
+
+What was read (both exes the same; docs/rollback-phase3.md "Runs 123 - 124" has the walk):
+- **NU's scene manager `[0x10423DD4]` queues its requests**: lists at +0x4C + buffer `[+0xB8]` x 0x24 + scene k x 0xC, a node {next,
+  prev, op, instance, arg}. The flush 0x03340B7C runs once a pass at the pass's top (0x033FA7AC -> 0x033027FC -> 0x033027DC ->
+  0x03338554's tail b), after the last step and before the render's kick: op 0 / 1 put the instance in scene k (vtable +0x5C, the
+  bctrls 0x03340C38 / 0x03340CAC), op 2 takes it out (+0x64, 0x03340D00), any other op is passed over (0x03340C00).
+- **A rollback starts at a step's return** (0x033FA7E8), so at a restore to p0 the queue holds the dropped step's requests, flushed
+  after the restore; and the instances the dropped frames put in a scene, or took out, stay so: the scenes aren't in the snapshot.
+  The host re-runs the guest's frames (its input arrives late), so the guest fighter's effects are the ones left. Inferred from the
+  code and the counts (the field logs have no per-instance line before 0182).
+
+What 0182 does (`CEMU_SMASH4_RB_SCENE_FIX`, on by default; `off`: 0181's behaviour):
+- **Notes every flush add / remove** with its frame (the three bctrls hooked; each emulates the bctrl), per (instance, scene).
+- **At a restore to p0**: before it, every instance first put in a scene from p0 on and still in it is taken out (vtable +0x64); after
+  it, every queued request in the current buffer gets the op 3 (passed over by the flush), and every instance first taken out from p0
+  on is put back with its recorded arg. Only instances whose first word is not 0142's quarantine poison and whose vtable is the one
+  noted (0020 / 0142's holds and the quarantine: freed memory is never touched); an instance already in the scene isn't put back.
+- **The net at the battle's end**: at the results screen's build (0x02180C54, hooked; after the battle's teardown) and at the next
+  session's start, every instance the session's frames put in a scene and nothing took out is taken out (not deleted), logged; an
+  instance put in after the session's end is never touched.
+- **Logged**: "[rb] {when} session N frame F: 0182 (CEMU_SMASH4_RB_SCENE_FIX): on; the flush's adds N, removes N; at N restores:
+  queued requests passed over N (op 0 / 1 / 2), instances ... taken out N, ... put back N; this session's instances in the scenes
+  a / b / c ..." with 0048's line every 600 frames and at the session's end: the host's and the guest's counts should match.
+- **30 code words all or none** (the flush's ops, the lists, the bctrls, the results' builder); one not as read: "[rb] 0182: NU's scenes
+  not kept to the timeline: 0x.. is 0x.., expected 0x..; no hook placed". 0048's counters and its own take-outs are unchanged. The
+  wire protocol is unchanged.
+
+Checked here (0182):
+- `rollback_store_test.cpp` `TestSceneFix0182`: a model of the manager (the lists, the double buffer, the flush's ops) and a rollback:
+  the queued requests passed over, the dropped frames' adds taken out and removes put back, the alive guard (a poisoned or remade
+  instance left), the results' net and the next session's, the install's words. **Without the fix** (the same scenario, the fix off):
+  the dropped frames' B, C and D are left in (C torn down by 0046: a freed instance still drawn) and A is taken out by a hide the
+  corrected frames don't make; the scenes hold [41730000], [], [41710000 41720000] against the timeline's [], [41760000], [41700000].
+- `check_gameplay_sites.py`: 31 0182 sites.
+
+Risks (inferred, for the field run): a take-out assumes the re-run frames put their instances back through the flush (the show state
+isn't in the snapshot); the results' builder is assumed to run after the battle's teardown.
+
+- A fresh tree of 29f2f1f + 0101 - 0182 (82 patches): the store, net mapping and iroh link tests (all passed),
+  `check_gameplay_sites.py` (0 of 1787 sites differ on both exes: 43 new), `check_loaded_words.py` (0 ERROR on both),
+  `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0180), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0182), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

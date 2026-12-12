@@ -203,8 +203,10 @@ if exist "%LOGDIR%\F3J_smash4_net_result.txt" (
   echo.
 )
 rem the logs zipped for sending (a crash's .dmp left out: it can be large; we ask for it if we need it)
+rem 0181: zipped under a temporary name (.partial.zip) and renamed when done: a window closed mid-zip leaves no finished-looking zip
 del "%LOGDIR%\F3J_logs.zip" >nul 2>nul
-powershell -NoProfile -Command "Get-ChildItem -LiteralPath '%LOGDIR%' -Filter 'F3J_*' | Where-Object { $_.Extension -ne '.dmp' -and $_.Extension -ne '.zip' } | Compress-Archive -DestinationPath '%LOGDIR%\F3J_logs.zip' -Force" >nul 2>nul
+del "%LOGDIR%\F3J_logs.partial.zip" >nul 2>nul
+powershell -NoProfile -Command "try { Get-ChildItem -LiteralPath '%LOGDIR%' -Filter 'F3J_*' | Where-Object { $_.Extension -ne '.dmp' -and $_.Extension -ne '.zip' } | Compress-Archive -DestinationPath '%LOGDIR%\F3J_logs.partial.zip' -Force -ErrorAction Stop; Move-Item -LiteralPath '%LOGDIR%\F3J_logs.partial.zip' -Destination '%LOGDIR%\F3J_logs.zip' -Force -ErrorAction Stop } catch { exit 1 }" >nul 2>nul
 if exist "%LOGDIR%\F3J_logs.zip" (
   echo Send this file: %LOGDIR%\F3J_logs.zip
   explorer /select,"%LOGDIR%\F3J_logs.zip"

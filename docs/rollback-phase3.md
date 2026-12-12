@@ -3532,6 +3532,40 @@ shows its own error at once ("Unable to start game." / "Unable to join room."), 
 to the With Friends screen. The next wall is TaskMatching's success, which needs a match session: the start of the bridge to our
 netplay link. Details: docs/with-friends-piggyback.md section 14.
 
+## Runs 123 - 124 (the rematch refused for the music; effects stuck on the host's screen)
+
+Two PCs over iroh (the F4 bats, the 0177 - 0179 kit). Run 123: a first match clean, the rematch refused at battle frame 1 for
+"SETTINGS +0xb3 here 84, there 80"; during the first match guest Link's arrow flash and guest Roy's yellow / white wedge stayed on
+the host's screen only, the wedge into the character select and the next battle (which was refused: "the battle itself started
+differently"). Run 124: session 1 clean but the flash stuck again on the host; session 2 refused for +0xB3 again; session 3 refused
+for `g` (its `g.rng`).
+- **The music (proven from the code; 0181)**: SETTINGS +0xB0 - +0xB3 is the battle's BGM id, stored at the battle's start from
+  SoundBGM's current request; the track is the My Music pick, weighted by each PC's own save, so two PCs pick different songs from the
+  same RNG state. Nothing in the battle reads it: 0181 takes it out of the compare and logs both songs. 0177's copy hook at
+  0x02FF0BE0 was never placed (an import call: Cemu's loader makes it a bla to its trampoline, 0x48E10043; not a graphic pack); 0181
+  hooks the word after the call. The bump: the hello is 0101-0181.
+- **The stuck effects (the mechanism from the code, the attribution inferred; 0182)**: NU's scene manager queues show / hide
+  requests and flushes them at the next pass's top; a rollback starts at a step's return, so a restore leaves the dropped step's
+  queued requests to be flushed after it, and the scenes (not in the snapshot) keep whatever the dropped frames put in or took out.
+  The host is the one re-running the guest's frames, so the guest fighter's effect models are the ones left: the host's 0048 lines
+  show scene 2 with 15 / 22 instances more than the guest's, with 0048's "in no scene already" and 0046's "other render objects
+  left". 0182 notes the flush's adds / removes per frame, sets a restore's scenes back to the timeline's (the queued requests passed
+  over, the dropped frames' adds taken out, their removes put back, only for instances still alive) and takes the session's
+  left-overs out at the results' build. Its 600-frame / end lines give the scene counts per PC: host minus guest should now be 0.
+- **Session 3's extra stage object (open)**: the stage was 0x1D (Town and City), not Smashville (sessions 1 / 2, 0x1E, whose load
+  draws are equal on both PCs: 40). At the load the host drew 47 times, the guest 48: the extra draws are 0x0253966C's (a random
+  motion start in the stage objects' state enter 0x02539528; the state tables 0x1006B2A4 / 0x1006B3B8), 10 before the BGM's draw and
+  5 after on the host, 11 and 5 on the guest; then frame 1 (0x0253AE18: 5 draws against 3) and frame 2 (11 against 9, two of them the
+  fighters' shuffle at 0x0253A074) differ, and `g.rng` with them. Town and City's only calendar call (0x025389E0, the clock hands
+  from the hour and minute) goes through 0x033F2694, which 0161 already gives the host's time; its other clock path (0x02538914,
+  0x033FB734, a system tick) only feeds what is drawn, no gameplay state. The two PCs' clocks were an hour apart across midnight, Friday / Saturday. Inferred: a load
+  timing difference (the guest's session also shows catch-up steps suppressed) lets one stage object change state once more before
+  the first frame. No per-PC read (save data, a counter, another clock) was found behind it, so no fix yet: the next run's rng lines
+  on Town and City are the evidence to collect.
+
+Fixed in 0181 / 0182 (cemu/README.md "0181", "0182"); the bats' log zips are now written under a temporary name and renamed when
+complete. Not yet built or sent.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

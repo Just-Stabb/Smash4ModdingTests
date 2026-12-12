@@ -90,7 +90,11 @@
 // the tasks after it logged with their getters and who asked; the getter table and the request sites all or none).
 // 0180: the With Friends probe's pass 6 (TestFriendsProbe0180: the room bridge's stage 1 on one PC: Create Room's TaskMatching given 1
 // with the host's session block, the own station / the state 7 -> 8 modelled, the send hook swallowing, Join kept stopped).
-// Build and run against a Cemu tree with patches 0101-0180 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0181 (runs 123 - 124): the music (SETTINGS +0xB0 - +0xB3, the BGM id each PC's My Music picks) out of the rules' compare, logged; the
+// battle sequence's SETTINGS copy checked at 0x02FF0BE4, after the call Cemu's loader makes a bla (TestRules0177's cases).
+// 0182 (runs 123 - 124): the scene instances a rollback leaves behind: the flush's adds / removes noted with their frame, the queue's
+// requests passed over and the scenes put back as the timeline's at a restore, the session's left-overs taken out at its end (TestSceneFix0182).
+// Build and run against a Cemu tree with patches 0101-0182 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -6898,7 +6902,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0177" && build.size() >= 20);
+	CHECK(patches == "0101-0181" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6913,15 +6917,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0177, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0181, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0177 here, "
-		"0101-0127 there; this build: patches 0101-0177, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0181 here, "
+		"0101-0127 there; this build: patches 0101-0182 (protocol 0101-0181), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9401,7 +9405,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0177\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0181\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12572,7 +12576,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0177\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0181\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13327,7 +13331,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0177\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0181\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13662,7 +13666,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0177\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0181\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13876,7 +13880,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0177\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0181\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14072,8 +14076,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0177\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0177\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0181\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0181\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15221,7 +15225,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0177");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0181");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15515,8 +15519,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0177, commit local (the protocol both PCs need: patches "
-		"0101-0177") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0182 (protocol 0101-0181), commit local (the protocol "
+		"both PCs need: patches 0101-0181") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15526,11 +15530,11 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0177 (compared) and the build (not)
-	CHECK(s_netHelloPatches == "0101-0177" && s_netBuildId == "0177 local");
+	// 2. the hello: the protocol 0101-0181 (compared; 0181: the music out of the rules) and the build (not)
+	CHECK(s_netHelloPatches == "0101-0181" && s_netBuildId == "0182 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0177\n") != std::string::npos && h.find("\n~build=0177 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0181\n") != std::string::npos && h.find("\n~build=0182 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -15579,11 +15583,19 @@ static void TestRules0177()
 	const uint32 seq = 0x10650000;
 	memcpy(memory_base + seq, st, Smash4Net::SETTINGS_SIZE);
 	PPCInterpreter_t cpu{};
-	cpu.gpr[3] = seq;
-	cpu.gpr[4] = RB_RF_SETTINGS;
+	// 0181: the hook after the call (0x02FF0BE4): the copy at the sequence (r30) + 0x13C, its bytes SETTINGS'; the displaced lwz r11, 0(r28)
+	memory_writeU32(0x10670000, 0x13572468);
+	cpu.gpr[28] = 0x10670000;
+	cpu.gpr[30] = seq - 0x10000 - 0x13C;              // a copy that doesn't hold SETTINGS' bytes: not noted, logged
 	cpu.instructionPointer = RB_RF_COPY_A;
 	HLE_RfCopyA(&cpu);
-	CHECK(s_rfSeqCopy == seq && s_rfSeqSite == RB_RF_COPY_A && cpu.instructionPointer == RB_RF_COPY_A_CALL && cpu.spr.LR == RB_RF_COPY_A + 4);
+	CHECK(s_rfSeqCopy == 0 && cpu.gpr[11] == 0x13572468 && cpu.instructionPointer == RB_RF_COPY_A + 4);
+	CHECK(logText().find("[net] 0181: the battle sequence's SETTINGS copy at 0x10640000 (after 0x02ff0be0) doesn't hold SETTINGS' bytes") != std::string::npos);
+	cpu.gpr[30] = seq - 0x13C;
+	cpu.gpr[11] = 0;
+	cpu.instructionPointer = RB_RF_COPY_A;
+	HLE_RfCopyA(&cpu);
+	CHECK(s_rfSeqCopy == seq && s_rfSeqSite == RB_RF_COPY_A_CALL_AT && cpu.instructionPointer == RB_RF_COPY_A + 4 && cpu.gpr[11] == 0x13572468);
 	cpu.gpr[3] = 0x10660000;
 	cpu.gpr[4] = 0x10600000;                          // another copy (not SETTINGS'): not noted
 	HLE_RfCopyB(&cpu);
@@ -15610,13 +15622,29 @@ static void TestRules0177()
 	st[0x67] = 9;
 	CHECK(RbNetRulesTake(theirs, after, "host") == after && st[0x67] == 9);
 	st[0x67] = 3;
-	// +0xAC - +0xB3 differing: not taken, the take fails (the match refused)
+	// 0181 (runs 123 / 124's rematches, "SETTINGS +0xb3 here 84, there 80"): the music (+0xB0 - +0xB3, each PC's own My Music pick)
+	// differing: the rules the same (the hash and the compare leave it out), the take made, the music never written
 	s_rfTaken = false;
 	host[0xB0] = 0x44;
+	host[0xB3] = 0x80;
+	st[0xB3] = 0x84;
+	const std::string theirsM = "rules=" + Smash4Net::SettingsRulesValue(host) + "\n~rules.bytes=" + Smash4Net::SettingsRulesHex(host) + "\n";
+	CHECK(Smash4Net::SettingsRulesValue(host) == Smash4Net::SettingsRulesValue(st));
+	const std::string tookM = RbNetRulesTake(theirsM, after, "host");
+	CHECK(s_rfTaken && s_rfFailed.empty() && tookM.find("\n~rules.take=done\n") != std::string::npos && st[0xB0] == 0x33 && st[0xB3] == 0x84);
+	CHECK(Smash4Net::MusicWords(Smash4Net::SettingsRulesHex(st), Smash4Net::SettingsRulesHex(host)) == "the music: here 0x33000084, there "
+		"0x44000080; each PC plays its own song (My Music: each PC's own save picks it; not compared)");
+	CHECK(Smash4Net::RulesBytesWords(Smash4Net::SettingsRulesHex(st), Smash4Net::SettingsRulesHex(host)).find("+0xb") == std::string::npos);
+	host[0xB0] = st[0xB0];
+	host[0xB3] = st[0xB3];
+	// +0xAC / +0xAD differing: still compared, not taken, the take fails (the match refused)
+	s_rfTaken = false;
+	host[0xAD] = 0x44;
 	const std::string theirs2 = "rules=" + Smash4Net::SettingsRulesValue(host) + "\n~rules.bytes=" + Smash4Net::SettingsRulesHex(host) + "\n";
 	const std::string failed = RbNetRulesTake(theirs2, after, "host");
-	CHECK(!s_rfTaken && s_rfFailed.find("the bytes that differ include +0xAC - +0xB3 (SETTINGS +0xb0 here 33, there 44") != std::string::npos);
-	CHECK(failed.find("\n~rules.take=failed\n") != std::string::npos && st[0xB0] == 0x33);
+	CHECK(!s_rfTaken && s_rfFailed.find("the bytes that differ include +0xAC - +0xAF (SETTINGS +0xad here 00, there 44") != std::string::npos);
+	CHECK(failed.find("\n~rules.take=failed\n") != std::string::npos && st[0xAD] == 0);
+	host[0xAD] = 0;
 	// the host's descriptor without the bytes: failed too
 	s_rfFailed.clear();
 	CHECK(RbNetRulesTake("rules=1,items=0\n", after, "host").find("\n~rules.take=failed\n") != std::string::npos &&
@@ -15634,9 +15662,38 @@ static void TestRules0177()
 	// 4. the copy's hooks: the words as both exes have them; one not as read: none
 	for (const RbF2Word& w : s_rfWords)
 		memory_writeU32(w.a, w.w);
+	memory_writeU32(RB_RF_COPY_A_CALL_AT, RB_RF_COPY_A_CALL_WORD);
 	RbRfInstall();
 	CHECK(s_rfHooked && memory_readU32(RB_RF_COPY_A) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rfCopyA")) &&
 		memory_readU32(RB_RF_COPY_B) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rfCopyB")));
+	CHECK(logText().find("(0181: after the call at 0x02ff0be0, the file's bl (0x49b905e1))") != std::string::npos);
+	// 0181: the image Cemu runs (runs 123 / 124's logs): the call to coreinit's memcpy (an import) loaded as a bla to the loader's
+	// trampoline, 0x48E10043. 0177 hooked 0x02FF0BE0 itself and was never placed; the hook after the call is
+	for (const RbF2Word& w : s_rfWords)
+		memory_writeU32(w.a, w.w);
+	memory_writeU32(RB_RF_COPY_A_CALL_AT, 0x48E10043);
+	RbRfInstall();
+	CHECK(s_rfHooked && s_rfCallAsLoaded && memory_readU32(RB_RF_COPY_A) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rfCopyA")));
+	CHECK(memory_readU32(RB_RF_COPY_A_CALL_AT) == 0x48E10043);  // the call itself left as loaded
+	CHECK(logText().find("(0181: after the call at 0x02ff0be0, 0x48e10043: the call as Cemu's loader left it, a bla to its trampoline)") !=
+		std::string::npos);
+	{
+		// the take then writes the sequence's copy (noted after the loader's call)
+		memcpy(memory_base + 0x10650000, memory_base + RB_RF_SETTINGS, Smash4Net::SETTINGS_SIZE);
+		s_rfSeqCopy = s_rfSeqSite = 0;
+		PPCInterpreter_t c2{};
+		c2.gpr[30] = 0x10650000 - 0x13C;
+		c2.gpr[28] = 0x10670000;
+		HLE_RfCopyA(&c2);
+		CHECK(s_rfSeqCopy == 0x10650000 && s_rfSeqSite == RB_RF_COPY_A_CALL_AT);
+	}
+	// anything else there (another code's call, e.g. a graphic pack's): still hooked after it, named
+	for (const RbF2Word& w : s_rfWords)
+		memory_writeU32(w.a, w.w);
+	memory_writeU32(RB_RF_COPY_A_CALL_AT, 0x60000000);
+	RbRfInstall();
+	CHECK(s_rfHooked && logText().find("0x60000000: not the game's call (made by a graphic pack's code?)") != std::string::npos);
+	memory_writeU32(RB_RF_COPY_A_CALL_AT, RB_RF_COPY_A_CALL_WORD);
 	for (const RbF2Word& w : s_rfWords)
 		memory_writeU32(w.a, w.w);
 	memory_writeU32(0x02FF0BDC, 0x38A00200);
@@ -15681,7 +15738,333 @@ static void TestRules0177()
 	std::remove(logPath.c_str());
 	printf("0177: the guest takes the host's rules at the battle's first frame (SETTINGS, the sequence's copy and the store's saved copy; the seed "
 		"kept; once; not from a guest; +0xAC - +0xB3 never), the descriptor names the bytes; the hellos carry the build; a refused match's "
-		"notice\n");
+		"notice; 0181: the music (+0xB0 - +0xB3) out of the rules (a rematch on two saves' songs plays), the copy noted after the loader's "
+		"call (0x02FF0BE4)\n");
+}
+
+// 0182 (runs 123 / 124: the guest fighter's effects stuck on the host's screen, its scene 2 +15 / +22 instances at the first battle's end):
+// NU's scene manager modelled (its request lists by buffer and scene, the flush made as 0x03340B7C makes it through the hooks' HLEs, the
+// scenes' holds / add / remove through the scene calls): a rollback's restore at a step's return with the dropped step's requests still
+// queued, instances put in and taken out by the flushes of the dropped frames; with the fix the scenes after the restore and the flush are
+// the timeline's that never had those frames, without it (CEMU_SMASH4_RB_SCENE_FIX=off) the run 123 picture (the dropped frames' effects
+// left in, a shown model taken out). The alive guard, the results' net, the install's words, the log line
+namespace Sf0182
+{
+	constexpr uint32 MGR = 0x22140000, SC = 0x22141000, VT = 0x22142000, NODES = 0x22150000, FN_ADD = 0x02FA0000, FN_REMOVE = 0x02FA0100;
+	constexpr uint32 INST_VT = 0x10207B48;           // NU's instance class
+	static std::set<uint32> s_scene[3];
+	static uint32 s_nodeNext = NODES;
+	static uint32 s_calls = 0;
+	static uint32 Call(uint32 fn, uint32 a, uint32 b, uint32 c)
+	{
+		s_calls++;
+		uint32 k = 3;
+		for (uint32 i = 0; i < 3; i++)
+			if (a == SC + i * 0x100)
+				k = i;
+		if (k == 3)
+			return 0;
+		if (fn == RB_SC_HAS)
+			return s_scene[k].count(b) ? 1 : 0;
+		if (fn == FN_ADD)
+		{
+			s_scene[k].insert(b);
+			memory_writeU32(b + 0x40, c);                // (where a test can see the arg it was put in with)
+			return 0;
+		}
+		if (fn == FN_REMOVE)
+			s_scene[k].erase(b);
+		return 0;
+	}
+	static void SfSetup()
+	{
+		memset(memory_base + MGR, 0, 0x200);
+		memset(memory_base + SC, 0, 0x400);
+		memset(memory_base + VT, 0, 0x100);
+		for (uint32 k = 0; k < 3; k++)
+		{
+			memory_writeU32(MGR + 4 + 4 * k, SC + k * 0x100);
+			memory_writeU32(SC + k * 0x100, VT);
+			s_scene[k].clear();
+		}
+		memory_writeU32(VT + RB_SF_VT_ADD, FN_ADD);
+		memory_writeU32(VT + RB_SC_VT_REMOVE, FN_REMOVE);
+		memory_writeU32(VT + RB_SC_VT_NEXT, 0x02FA0200);
+		for (uint32 b = 0; b < 3; b++)
+			for (uint32 k = 0; k < 3; k++)
+			{
+				const uint32 list = MGR + RB_SF_QUEUE + b * RB_SF_BUF_SIZE + k * RB_SF_LIST_SIZE, sent = NODES + 0x8000 + (b * 3 + k) * 0x20;
+				memory_writeU32(list + 4, sent);
+				memory_writeU32(list + 8, 0);
+				memory_writeU32(sent, sent);         // empty: the sentinel's next is itself
+				memory_writeU32(sent + 4, sent);
+			}
+		memory_writeU32(MGR + RB_SF_BUF, 0);
+		memory_writeU32(RB_SC_MGR, MGR);
+		s_nodeNext = NODES;
+	}
+	static void Inst(uint32 a) { memset(memory_base + a, 0, 0x80); memory_writeU32(a, INST_VT); }
+	// a request queued as 0x033412A0 / 0x03340E64 queue them (at the list's end, in the buffer [+0xB8])
+	static void Queue(uint32 op, uint32 inst, uint32 arg, uint32 k)
+	{
+		const uint32 b = memory_readU32(MGR + RB_SF_BUF), list = MGR + RB_SF_QUEUE + b * RB_SF_BUF_SIZE + k * RB_SF_LIST_SIZE;
+		const uint32 sent = memory_readU32(list + 4), last = memory_readU32(sent + 4), n = s_nodeNext;
+		s_nodeNext += 0x20;
+		memory_writeU32(n, sent);
+		memory_writeU32(n + 4, last);
+		memory_writeU32(n + 8, op);
+		memory_writeU32(n + 0xC, inst);
+		memory_writeU32(n + 0x10, arg);
+		memory_writeU32(last, n);
+		memory_writeU32(sent + 4, n);
+		memory_writeU32(list + 8, memory_readU32(list + 8) + 1);
+	}
+	// the flush (0x03340B7C): the buffer's lists made through the hooks' bctrls, emptied, the next buffer
+	static void Flush()
+	{
+		const uint32 b = memory_readU32(MGR + RB_SF_BUF);
+		memory_writeU32(MGR + RB_SF_BUF, (b + 1) % 3);
+		for (uint32 k = 0; k < 3; k++)
+		{
+			const uint32 list = MGR + RB_SF_QUEUE + b * RB_SF_BUF_SIZE + k * RB_SF_LIST_SIZE, sent = memory_readU32(list + 4);
+			const uint32 sc = SC + k * 0x100;
+			for (uint32 n = memory_readU32(sent); n != sent; n = memory_readU32(n))
+			{
+				const uint32 op = memory_readU32(n + 8), inst = memory_readU32(n + 0xC);
+				PPCInterpreter_t cpu{};
+				cpu.gpr[3] = sc;
+				cpu.gpr[4] = inst;
+				cpu.gpr[5] = memory_readU32(n + 0x10);
+				cpu.gpr[29] = 4 * k;
+				if (op <= 1 && !s_scene[k].count(inst))
+				{
+					cpu.spr.CTR = FN_ADD;
+					(op == 0 ? HLE_RbSfAdd0 : HLE_RbSfAdd1)(&cpu);
+					CHECK(cpu.instructionPointer == FN_ADD && cpu.spr.LR == RB_SF_ADD_SITE[op] + 4);
+					Call(FN_ADD, sc, inst, cpu.gpr[5]);
+				}
+				else if (op == 2 && s_scene[k].count(inst))
+				{
+					cpu.spr.CTR = FN_REMOVE;
+					HLE_RbSfRemove(&cpu);
+					CHECK(cpu.instructionPointer == FN_REMOVE && cpu.spr.LR == RB_SF_REMOVE_SITE + 4);
+					Call(FN_REMOVE, sc, inst, 0);
+				}
+			}
+			memory_writeU32(sent, sent);
+			memory_writeU32(sent + 4, sent);
+			memory_writeU32(list + 8, 0);
+		}
+	}
+	static std::string Text(uint32 k)
+	{
+		std::string t;
+		for (uint32 a : s_scene[k])
+			t += fmt::format("{}{:08x}", t.empty() ? "" : " ", a);
+		return t;
+	}
+}
+
+static void TestSceneFix0182()
+{
+	using namespace Sf0182;
+	const std::string logPath = ActiveSettings::GetUserDataPath("smash4_test_0182.log").string();
+	s_log.open(logPath, std::ios::out | std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(logPath);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const uint32 mgr0 = memory_readU32(RB_SC_MGR);
+	const int mode0 = s_rbMode;
+	const bool sess0 = s_rbSession, ready0 = s_rbScReady, on0 = s_rbSfOn;
+	const uint32 logic0 = s_logicThread;
+	const uint64 frame0 = s_frame;
+	s_logicThread = CurThreadDet();
+	s_rfMode = s_rfMode;                              // (unrelated)
+	s_rbSfCall = Call;
+	constexpr uint32 A = 0x41700000, B = 0x41710000, C = 0x41720000, D = 0x41730000, E = 0x41740000, F = 0x41750000, G = 0x41760000;
+	// run 123's case: A (a stage / fighter model shown before the rollback's frames) in scene 2; frames p0 = 12 .. K = 14 dropped: the
+	// flush of step 12 puts B in (Link's arrow flash: a model of a dropped frame nothing tears down), step 13's takes A out (a hide the
+	// corrected frames don't make), step K = 14's requests (C: a model made at K, 0046 tears it down; D; A's hide again) still queued when
+	// the restore comes at step 14's return. The corrected frames make none of it
+	auto scenario = [&](bool fix) {
+		SfSetup();
+		for (uint32 a : { A, B, C, D, G })
+			Inst(a);
+		s_rbMode = RB_NET;
+		s_rbSession = true;
+		s_rbStopped = false;
+		s_rbSfHooked = fix;
+		RbSfSessionStart();
+		s_frame = 5;                                  // step 5's request: A shown (its arg 0x77)
+		Queue(0, A, 0x77, 2);
+		Flush();
+		s_frame = 11;
+		Queue(1, G, 0x55, 1);                         // step 11's: G (before p0: kept)
+		Flush();
+		s_frame = 12;
+		Queue(0, B, 0x66, 2);
+		Flush();
+		s_frame = 13;
+		Queue(2, A, 3, 2);
+		Flush();
+		s_frame = 14;
+		Queue(0, C, 0x11, 2);
+		Queue(1, D, 0x22, 0);
+		Queue(2, G, 3, 1);
+		CHECK(Text(2) == fmt::format("{:08x}", B) && Text(1) == fmt::format("{:08x}", G));
+		// the restore at step 14's return to p0 = 12 (RbBegin's order: 0046's teardowns, then 0182's take-outs; the restore; 0142's
+		// put-back; 0182's put-back and the queue)
+		RbSfBeforeRestore(12);
+		RbSfAfterRestore(12);
+		s_frame = 11;                                 // the main loop goes on as after step p0 - 1: the pass's top flushes the queue
+		Flush();
+		// the re-run: steps 12 .. 14 with the corrected inputs make no request
+		for (uint64 f = 12; f <= 14; f++)
+		{
+			s_frame = f;
+			Flush();
+		}
+	};
+	scenario(true);
+	const std::string ref2 = fmt::format("{:08x}", A), ref1 = fmt::format("{:08x}", G);
+	CHECK(Text(2) == ref2 && Text(1) == ref1 && Text(0).empty());
+	CHECK(memory_readU32(A + 0x40) == 0x77);          // put back with the arg it was put in with
+	CHECK(s_rbSfOut == 1 && s_rbSfBack == 1 && s_rbSfDropped == 3 && s_rbSfDropOp[0] == 1 && s_rbSfDropOp[1] == 1 && s_rbSfDropOp[2] == 1);
+	CHECK(logText().find("[rb] 0182: before the restore to 12 (frame 14): instance 0x41710000 taken out of scene 2 (put in at frame 12, after "
+		"the restored point)") != std::string::npos);
+	CHECK(logText().find("[rb] 0182: after the restore to 12: instance 0x41700000 put back in scene 2 (taken out at frame 13, after the restored "
+		"point)") != std::string::npos);
+	// the events from p0 on are gone (the re-run's own come instead): a second restore to 12 changes nothing
+	RbSfBeforeRestore(12);
+	RbSfAfterRestore(12);
+	CHECK(Text(2) == ref2 && s_rbSfOut == 1 && s_rbSfBack == 1);
+	RbSfLog("test:");
+	CHECK(logText().find("0182 (CEMU_SMASH4_RB_SCENE_FIX): on; the flush's adds 3, removes 1; at 2 restores: queued requests passed over 3 (op 0 "
+		"1, op 1 1, op 2 1), instances put in from the restored point on taken out 1 (left: changed 0), taken out from it on put back 1 (not: "
+		"changed 0, add not seen 0, in already 0); this session's instances in the scenes 0 / 1 / 1") != std::string::npos);
+	// without the fix (CEMU_SMASH4_RB_SCENE_FIX=off: 0181's picture): B, C and D left in (C torn down by 0046: a freed instance drawn), A
+	// taken out by a hide nobody made, G's hide made
+	scenario(false);
+	CHECK(Text(2) == fmt::format("{:08x} {:08x}", B, C) && Text(0) == fmt::format("{:08x}", D) && Text(1).empty());
+	printf("0182: without the fix the scenes after the rollback hold scene 0 [%s], scene 1 [%s], scene 2 [%s] (the timeline's: [], [%s], [%s])\n",
+		Text(0).c_str(), Text(1).c_str(), Text(2).c_str(), ref1.c_str(), ref2.c_str());
+
+	// the alive guard: an instance put in from p0 on whose first word changed (a freed block 0142 poisoned) isn't called on; one taken out
+	// from p0 on and freed since isn't put back
+	SfSetup();
+	for (uint32 a : { A, B })
+		Inst(a);
+	s_rbSfHooked = true;
+	RbSfSessionStart();
+	s_frame = 5;
+	Queue(0, A, 1, 0);
+	Flush();
+	s_frame = 20;
+	Queue(0, B, 2, 0);
+	Queue(2, A, 3, 0);
+	Flush();
+	memory_writeU32(B, RB_QZ_POISON);
+	memory_writeU32(A, RB_QZ_POISON);
+	s_rbSfLogged = 0;
+	RbSfBeforeRestore(20);
+	RbSfAfterRestore(20);
+	CHECK(Text(0) == fmt::format("{:08x}", B) && s_rbSfOutGone == 1 && s_rbSfBackGone == 1 && s_rbSfOut == 0 && s_rbSfBack == 0);
+	CHECK(logText().find("instance 0x41710000 (put in scene 0 at frame 20) is still in it but its first word is 0xdeadb10c, not 0x10207b48: left")
+		!= std::string::npos);
+	CHECK(logText().find("instance 0x41700000 (taken out of scene 0 at frame 20) not put back: its first word is 0xdeadb10c") != std::string::npos);
+	// no manager: nothing called, the events dropped
+	memory_writeU32(RB_SC_MGR, 0);
+	s_calls = 0;
+	RbSfBeforeRestore(0);
+	CHECK(s_calls == 0 && s_rbSfNoCall == 1 && s_rbSfEv.empty());
+	memory_writeU32(RB_SC_MGR, MGR);
+
+	// the results' net: E put in during the session's frames and never taken out, F after the session's end (left), G taken out since
+	SfSetup();
+	for (uint32 a : { E, F, G })
+		Inst(a);
+	RbSfSessionStart();
+	s_frame = 30;
+	Queue(0, E, 9, 2);
+	Queue(0, G, 9, 2);
+	Flush();
+	s_frame = 31;
+	Queue(2, G, 3, 2);
+	Flush();
+	s_rbSession = false;                              // the match ended
+	Queue(0, F, 9, 2);
+	Flush();
+	CHECK(Text(2) == fmt::format("{:08x} {:08x}", E, F));
+	PPCInterpreter_t cpu{};
+	cpu.gpr[1] = 0x22160100;
+	cpu.instructionPointer = RB_SF_RESULTS;
+	HLE_RbSfResults(&cpu);
+	CHECK(cpu.gpr[1] == 0x22160100 - 0xA0 && memory_readU32(0x22160100 - 0xA0) == 0x22160100 && cpu.instructionPointer == RB_SF_RESULTS + 4);
+	CHECK(Text(2) == fmt::format("{:08x}", F) && s_rbSfNetOut == 1);
+	CHECK(logText().find("[rb] 0182: at the results screen's build: instance 0x41740000 (vtable 0x10207b48) taken out of scene 2: put in at frame "
+		"30 of session") != std::string::npos);
+	CHECK(logText().find("[rb] 0182: at the results screen's build: the instances the session's frames put in a scene and nothing took out: 1 "
+		"taken out of the scenes (looked at 1)") != std::string::npos);
+	HLE_RbSfResults(&cpu);                            // once: nothing left to look at
+	CHECK(Text(2) == fmt::format("{:08x}", F) && s_rbSfNetOut == 1);
+	// during a session the results' hook does nothing
+	s_rbSession = true;
+	RbSfSessionStart();
+	s_frame = 40;
+	Queue(0, E, 9, 2);
+	Flush();
+	HLE_RbSfResults(&cpu);
+	CHECK(Text(2) == fmt::format("{:08x} {:08x}", E, F));
+	// ... and the next session's start takes the last one's out when the results didn't come
+	s_rbSession = false;
+	RbSfSessionStart();
+	CHECK(Text(2) == fmt::format("{:08x}", F) && s_rbSfNetOut == 2 && logText().find("[rb] 0182: at the next session's start: the instances") !=
+		std::string::npos);
+
+	// the install: every word as both exes have it (0048's ready): the four hooks; a word not as read: none; the setting off: none
+	s_rbScReady = true;
+	s_rbSfOn = true;
+	for (const RbSfWord& w : s_rbSfWords)
+		memory_writeU32(w.a, w.w);
+	RbSfInstall();
+	CHECK(s_rbSfHooked && memory_readU32(RB_SF_ADD_SITE[0]) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rbSfAdd0")) &&
+		memory_readU32(RB_SF_REMOVE_SITE) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rbSfRemove")) &&
+		memory_readU32(RB_SF_RESULTS) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rbSfResults")));
+	for (const RbSfWord& w : s_rbSfWords)
+		memory_writeU32(w.a, w.w);
+	memory_writeU32(0x03340BC8, 0x1F2B0030);
+	RbSfInstall();
+	CHECK(!s_rbSfHooked && memory_readU32(RB_SF_ADD_SITE[0]) == RB_SF_BCTRL && logText().find("[rb] 0182: NU's scenes not kept to the timeline: "
+		"0x03340bc8 is 0x1f2b0030, expected 0x1f2b0024") != std::string::npos);
+	memory_writeU32(0x03340BC8, 0x1F2B0024);
+	setenv("CEMU_SMASH4_RB_SCENE_FIX", "off", 1);
+	s_rbSfOn = !Setting("CEMU_SMASH4_RB_SCENE_FIX") || SettingOn("CEMU_SMASH4_RB_SCENE_FIX");
+	RbSfInstall();
+	CHECK(!s_rbSfOn && !s_rbSfHooked && memory_readU32(RB_SF_ADD_SITE[0]) == RB_SF_BCTRL && logText().find("(CEMU_SMASH4_RB_SCENE_FIX=off)") !=
+		std::string::npos);
+	unsetenv("CEMU_SMASH4_RB_SCENE_FIX");
+	for (const RbSfWord& w : s_rbSfWords)
+		memory_writeU32(w.a, 0);
+	s_rbSfHooked = false;
+	s_rbSfCall = RbSfCallGuest;
+	{
+		std::unique_lock _l(s_rbSfMutex);
+		s_rbSfIn.clear();
+		s_rbSfEv.clear();
+	}
+	s_rbSfOn = on0;
+	s_rbScReady = ready0;
+	s_rbSession = sess0;
+	s_rbMode = mode0;
+	s_logicThread = logic0;
+	s_frame = frame0;
+	memory_writeU32(RB_SC_MGR, mgr0);
+	s_log.close();
+	std::remove(logPath.c_str());
+	printf("0182: NU's scenes kept to the timeline a restore leaves (the queued requests passed over, the dropped frames' adds taken out and "
+		"removes put back, the alive guard), the results' net and the next session's, the install's words\n");
 }
 
 // 0164: the room at the main menu's Online press, the role picked there (CEMU_SMASH4_NET=online). A test room (no iroh in this build) whose
@@ -15820,7 +16203,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0177\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0181\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16116,7 +16499,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0177\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0181\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19706,6 +20089,7 @@ int main()
 	TestIroh0162();                                      // 0162
 	TestRulesHost0163();                                 // 0163
 	TestRules0177();                                     // 0177
+	TestSceneFix0182();                                  // 0182
 	TestRoom0164();                                      // 0164
 	TestRoom0170();                                      // 0170
 	TestTransform0165();                                 // 0165

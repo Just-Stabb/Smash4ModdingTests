@@ -238,3 +238,7 @@ When Cemu closes, the bat window zips the logs and opens the folder with the zip
 with a line on what happened (lag, stutters, a freeze, a move that came out wrong, and roughly when). If Cemu crashed, close
 everything normally: the bat still zips what is there. A large `..._crash_....dmp` file is left out of the zip: keep it, we
 may ask for it.
+
+Wait for the bat window to finish before closing it. While it zips, the zip is named `..._logs.partial.zip`; it gets its real
+name (`F2H_logs.zip` etc.) only when the zip is complete. A `..._logs.partial.zip` left behind (the window closed too soon) is
+unfinished: don't send it; send the log files next to it instead (the ones named `F2H_...`, `F2J_...` etc., not the `.dmp`).
