@@ -7979,8 +7979,83 @@ to the character select, unreadied, picks cleared, no Cleanup / TerminateStart /
 game's rules message to the guests) before the match. Run 127 showed the Quit's path is today the leave (a 0x9A, phase 7 -> 0xB ->
 Cleanup -> 0xC -> TerminateStart).
 
+### 0184: the Profile screen's name editor (Online > Internet Options > Profile; on by default, `CEMU_SMASH4_PROFILE_NAME=off`)
+
+The player's name for the With Friends room (0183's one setting) gets its place in the game: the purple oval on the Profile screen
+(OptionViewProfileScene) shows it, the cursor reaches it, and pressing it opens the game's own keyboard, as the fighter-naming screens
+do. The design is docs/with-friends-piggyback.md 19 (the reading in both exes: the scene 0x021BED00 - 0x021C5800, the keyboard task,
+the game's swkbd wrapper, the Mii manager, the menu input: 0 differences). Cemu stays offline; only Cemu code and runtime hooks.
+
+What was read (cross_f v288 and be400445, the 100 words the same in both; none at an import relocation):
+- **The oval is lm_prof's text slot 0 = the scene +0x728**, filled at the init 0x021BF3D8 by the Mii getter 0x0309ECCC (the own
+  Mii, id 0x6F) and shown by the first state (0x021C20C8 - 0x021C20D4). Empty in Cemu: slot 0 of the Mii database loads from
+  nn_act.GetMii at boot only when FFL is up (`[0x1044D348]`, 0x03785C98).
+- **The cursor** (0x021C1584, scene +0x160): 1 the icon, 2 the greeting, 3 - 6 the taunts; A returns the position, B -1; the move table
+  0x021C162C (no Up on 1 / 2); a position past 6 falls to "no move" at the bound check 0x021C1610 / 0x021C1614; the change tail
+  0x021C18F4 plays the cursor sound and `cursole_N` (frames 1 - 6 only).
+- **The keyboard path** (state 3, 0x021C33F8 - 0x021C352C): the config 0x02907638 (+0x110 the length, +0x118 / +0x119 / +0x11B, +0x11C
+  no word filter), the task's set-up 0x02907EA0(task, kind, config) and start 0x02907F04, +0x168 = the selection; the result frames
+  copy a decided, non-empty text to +0x768, set the slot +0x168 - 1 (0x021C31A4 / 0x0309A84C) and store it with 0x021C1D10, which does
+  **nothing for 1** (0x021C1D2C - 0x021C1D34). The fighter-naming call (0x02196010 - 0x02196044): kind 2, +0x110 10, +0x118 / +0x119 /
+  +0x11B 1. The string object (0x033FDCCC): +0 its hash (0x0211B51C), +4 the length, +8 the units.
+- **The lumen flag** 0x03268704(handle, on): the node's +0xDA byte (0x032588C8), what the scene sets 1 / 0 on its icon items.
+
+What 0184 does (four hooks, all or none; outside OptionViewProfileScene, its vtable 0x10029568 at +0x54, each only runs its word):
+- **H1 0x021BF408** (`li r30, 0`, after the getter): +0x728 = `Smash4NetName::Get16()` (PLAYER when none is set), so the game's first
+  state shows it in the oval whenever the screen opens. Once a run, the Mii diagnosis line: FFL's word, slot 0's name, whether
+  nn_act.GetMii ran at boot and whether the account's Mii passed its CRC (the white square is not changed).
+- **H2 0x021C1608** (`lwz r11, 0x160(r31)`, after A / B): a 7th position, the oval. Up at 1 or 2 (the game's own button test
+  0x03098A50, called as the table calls it) -> 7, the cursor sound, the game's cursor hidden (0x03268704(+0x140, 0)); Down at 7 ->
+  where it came from (1 or 2), the cursor shown again, the game's tail (the sound, `cursole_N`); Left / Right at 7 nothing; A at 7
+  is the game's (it returns 7). A touch: a press inside the oval moves the cursor there, its release inside returns 7 with the decide
+  sound; outside, dragged out, or a touch held when the screen comes back (the keyboard's check mark): nothing until released.
+- **H3 0x021C34F0** (`li r4, 0`): the selection 7 -> the fighter-naming config (kind 2, 10, +0x118 / +0x119 / +0x11B 1, the game's word
+  filter on) with the current name as the initial text (the string object as 0x033FDCCC sets it); r30 1, so +0x168 = 1; +0x174 1 (no
+  front layer: prof_front has no name item). Cemu's HLE swkbd draws it (the text, 10 characters, the PC's keyboard types into it).
+- **H4 0x021C31A4** (`addi r4, r12, -1`): +0x168 1 after H3 -> the text made fit (printable ASCII / Latin-1, 10 UTF-16 units) and
+  saved with `Smash4NetName::Set` (smash4_net_name.txt, atomic); +0x768 / +0x728 = the saved name, which the game's own 0x0309A84C(lm_prof,
+  0, +0x768) shows in the oval at once; nothing printable left: the old name kept (said on screen); characters dropped: said on screen.
+  The profile data and the save are never written (0x021C1D10 with 1). 0183's room link sends the new name with its next hello.
+- **The highlight: the design's Stage 1.** The game's red cursor has frames for the six positions only, and moving it onto the oval
+  (Stage 2) needs lumen's transform setters and the layout's geometry, which aren't in the code (the lumen file isn't read): not
+  provable here. So at 7 the game's cursor is hidden and Cemu draws the same red frame (#FF3A3A, about 0.65 % of the image's width,
+  rounded ends, a thin white inner line, a slow pulse) around the oval on both windows (`Smash4Probe::ProfileNameFrame`, drawn in
+  LatteRenderTarget.cpp before the swkbd) while the cursor handler runs with 7 (it goes with the screen's fades and the keyboard).
+- **The touch capture**: `VPADController::update_touch` hands the touch it gives the game (image-relative, the window) to
+  `Smash4Probe::ProfileNameTouch`, taken only while the editor is on. The oval x 0.278 - 0.617, y 0.209 - 0.298 of the image, the touch
+  area x 0.27 - 0.625, y 0.195 - 0.285 (screenshot 121; calibration: `CEMU_SMASH4_PROFILE_NAME_OVAL` / `_TOUCH` = `x0,y0,x1,y1`);
+  each touch is logged with its position, its window and inside / outside, so the field run can correct them.
+- **Settings**: `CEMU_SMASH4_PROFILE_NAME=off` (or 0): none of it (the base game's screen). `CEMU_SMASH4_NET_NAME` stays 0183's test
+  override (shown, logged, never written). Nothing else changes: no offline gameplay path, no netplay protocol (the hello stays
+  0101-0183; the build line says 0184).
+- **Logged** (`[pn] 0184` in smash4_probe.log): the install (4 hooks, 100 words as read) or why not; each Profile screen and the name
+  set in the oval; the Mii diagnosis; each cursor move to / from the oval; each touch; each name keyboard (kind, max, text, task,
+  keyboard object); each result (typed, saved or not, the file's bytes).
+
+Checked here (0184):
+- `rollback_store_test.cpp` `TestProfileName0184`, the scene's code as read modelled (the init, the cursor handler with its table and
+  tail, state 3's keyboard path, the result frames, 0x021C1D10's store): the install (a word not as read: nothing placed, said on
+  screen; the switch off; the calibration settings); PLAYER by default and the diagnosis once; every move of 1 - 6 as before; Up from 1
+  and 2 to the oval (the sound, the cursor hidden, the frame), Left / Right / Up there nothing, Down back (the tail, `cursole_N`), B;
+  A: kind 2, 10, the flags, the name and its hash; the result "Ana" saved, shown, the profile data untouched; 12 W cut at 10,
+  Latin-1 kept, CJK only refused (the old name kept), emoji / controls dropped (said), the filter's stars kept; empty and undecided
+  results write nothing; the greeting's keyboard as before (kind 0, 16, the front layer, stored in the profile data); the touch
+  (inside on the GamePad window, outside, dragged out, a quick click on the TV window, held across the keyboard and at the init); the
+  gating (another vtable, H4 without H3); the override; **without each hook** (the user's steps: open, Up, A, "Ana", reopen): H1 the
+  oval not PLAYER and not shown on the next visit; H2 the oval never reached (no keyboard, nothing saved); H3 not the name keyboard
+  (kind 0, +0x168 7: slot 6), nothing saved; H4 nothing saved, not shown on the next visit.
+- `check_gameplay_sites.py`: 100 0184 sites.
+- A fresh tree of 29f2f1f + 0101 - 0184 (84 patches): the store, net mapping and iroh link tests (all passed), `check_gameplay_sites.py`
+  (0 of 1958 sites differ on both exes), `check_loaded_words.py` (1383 checked words, 0 ERROR on both), `tools/rollback/*_test.py`,
+  `bat_paren_check.py` (96 bats, 0 ERROR).
+
+The field run (one PC, no netplay; docs/with-friends-piggyback.md 19.4): Online > Internet Options > Profile; PLAYER in the oval; Up,
+A, type, Enter; the oval; reopen; click the oval. Inferred until then: that slot 0 is the text drawn in the oval; that the menus are
+mirrored on the GamePad (a click on the TV window); the oval's rectangle; that 10 wide letters fit; the font's Latin-1; that a
+name-only change asks no "save changes?"; that 0x03268704 hides the cursor.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0183), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0184), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

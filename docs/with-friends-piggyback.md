@@ -1408,3 +1408,51 @@ fail: the other PC's player in the friend list; Join given 1; the 0x8D to the ho
 panel's name (the block's +0 stays empty: the placeholder); the dropped link's station left. `iroh_link_test.cpp` `TestRoomLink`:
 loss, duplicates, reordering, the timeout, a restart, a bad version, a detach. `check_gameplay_sites.py`: the 71 sites.
 A fresh tree of 29f2f1f + 0101 - 0183: every test and check passed (0 of 1858 sites differ, 0 ERROR in the loaded words).
+
+## 19. The Profile name editor (patch 0184)
+
+The name each player shows in the room (18: one setting per PC, `smash4_net_name.txt` through `Smash4NetName`, PLAYER when none is
+set) is set in the game itself: Online > Internet Options > Profile. The purple oval at the top of the Profile screen
+(OptionViewProfileScene) is the own Mii's name in the base game, empty in Cemu; 0184 shows the name setting there and makes the oval
+a 7th cursor position. On by default (`CEMU_SMASH4_PROFILE_NAME=off` turns it off); nothing outside that screen changes.
+
+### 19.1 What the player sees
+
+- The oval shows the saved name, or PLAYER, each time the screen opens.
+- From the fighter icon or the greeting, **Up** moves the cursor onto the oval (the cursor sound; Up was unused there); **Down** goes
+  back. A click or a tap inside the oval does the same, and its release opens the keyboard.
+- **A** opens the same keyboard the greeting and the taunts open (in Cemu: its own on-screen keyboard window), the game's name
+  keyboard: up to 10 characters, the current name as the text, the game's word filter. Typing (the window's keys or the PC's
+  keyboard) and the check mark / Enter close it, and the oval shows the new name at once. Only printable ASCII and Latin-1 are kept;
+  nothing left keeps the old name (said on screen).
+- The name is saved on the PC (kept across restarts) and used by 0183 for the room, the friend entry and the link. The profile's own
+  data and the save are never written by it.
+
+### 19.2 How (the hooks; cemu/README.md "### 0184" has the addresses)
+
+Four hooks in the scene's own code, every other step the game's: H1 after the init's Mii getter (the oval's text +0x728 = the name);
+H2 in the cursor handler after its A / B tests (the 7th position, the touch); H3 at the keyboard's start (for the oval: the
+fighter-naming config, kind 2 and 10, and +0x168 = 1, which makes the game's own result path set the oval's text and store nothing);
+H4 at the result (the name made fit and saved). The highlight is the design's Stage 1: the game's red cursor has frames for the six
+other positions only, and moving it (Stage 2) needs geometry from the lumen layout, which isn't in the code, so at the oval the
+game's cursor is hidden and Cemu draws the same red frame (#FF3A3A) around the oval.
+
+### 19.3 Proven vs inferred
+
+**Proven (read in both exes, 100 words; and in the model test):** the scene, its fields and states; the oval = slot 0 = +0x728 from
+the Mii getter; the cursor table and its bound check; the keyboard path, its config and the fighter-naming arguments; +0x168 = 1
+never reached in the base game, and 0x021C1D10 storing nothing for it; the lumen flag's write (+0xDA); FFL's availability word.
+**Inferred until the field run:** that slot 0 is what the oval draws; that the flag hides the cursor; the oval's rectangle and the
+touch area; that the menus are mirrored on the GamePad (so a click on the TV window lands); that 10 wide letters fit; the font's
+Latin-1; that a name-only change asks no "save changes?"; why the Mii square is empty on this PC (the diagnosis line says).
+
+### 19.4 The field run (one PC, no netplay)
+
+Steps: Online > Internet Options > Profile (check PLAYER in the oval); Up (the red frame on the oval); A; type a name, Enter (the oval
+shows it); Down; leave and reopen the screen (the name again); click the oval (the keyboard opens). Also worth a look: 10 `W`, a
+Latin-1 name, a click on the TV window. The log's `[pn] 0184` lines answer it: `install: 4 hooks (100 words as read ...)`; `the
+Profile screen (...): the oval set to "PLAYER" (...)`; `Mii diagnosis: ...`; `cursor 1 -> 7 (Up)` / `cursor 7 -> 1 (Down)`; `touch
+down / up at (x, y) on the GamePad / TV window: inside / outside the oval` (the rectangle's calibration: `CEMU_SMASH4_PROFILE_NAME_OVAL`
+/ `_TOUCH` = `x0,y0,x1,y1` move the frame and the touch area without a rebuild); `the name keyboard opened: kind 2, max 10, text ...`
+(the keyboard window's text and its 10-character limit show the game's call reached Cemu's swkbd); `the name typed: "..." -> saved "..." (smash4_net_name.txt, N bytes)`. Screenshots: the
+oval with PLAYER, with the frame on it, after a name, after reopening.

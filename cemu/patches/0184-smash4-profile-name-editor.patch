@@ -1,0 +1,789 @@
+diff --git a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+index 3962b5a..68a729a 100644
+--- a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+@@ -18,6 +18,7 @@
+ #include "Cafe/OS/libs/erreula/erreula.h"
+ #include "input/InputManager.h"
+ #include "Cafe/OS/libs/swkbd/swkbd.h"
++#include <imgui.h> // patch 0184: the Profile screen's name frame
+ 
+ uint32 prevScissorX = 0;
+ uint32 prevScissorY = 0;
+@@ -866,6 +867,25 @@ void LatteRenderTarget_getScreenImageArea(sint32* x, sint32* y, sint32* width, s
+ 		*fullHeight = h;
+ }
+ 
++// patch 0184: the Profile screen's name editor: while the game's cursor is on the purple oval (the position 7, where the game's own red
++// cursor is hidden: it has frames for the six other positions only), the same red frame (#FF3A3A, about 0.65 % of the image's width
++// thick, rounded ends, a thin white inner line, a slow pulse) drawn around the oval, on both windows (Smash4Probe::ProfileNameFrame)
++static void Smash4_ProfileNameFrame(sint32 imageX, sint32 imageY, sint32 imageWidth, sint32 imageHeight)
++{
++	float x0, y0, x1, y1, alpha;
++	if (imageWidth <= 0 || imageHeight <= 0 || !Smash4Probe::ProfileNameFrame(x0, y0, x1, y1, alpha))
++		return;
++	const float th = std::max(2.0f, imageWidth * 0.0065f);
++	const ImVec2 a(imageX + x0 * imageWidth - th * 0.5f, imageY + y0 * imageHeight - th * 0.5f);
++	const ImVec2 b(imageX + x1 * imageWidth + th * 0.5f, imageY + y1 * imageHeight + th * 0.5f);
++	const float r = (b.y - a.y) * 0.5f;
++	ImDrawList* dl = ImGui::GetForegroundDrawList();
++	dl->AddRect(a, b, IM_COL32(0xFF, 0x3A, 0x3A, (int)(alpha * 255.0f)), r, 0, th);
++	const float in = th * 0.5f + 1.0f;
++	dl->AddRect(ImVec2(a.x + in, a.y + in), ImVec2(b.x - in, b.y - in), IM_COL32(0xFF, 0xFF, 0xFF, (int)(alpha * 200.0f)), std::max(0.0f, r - in), 0,
++		std::max(1.0f, th * 0.18f));
++}
++
+ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPadView)
+ {
+ 	// make sure texture is updated to latest data in cache
+@@ -969,6 +989,7 @@ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPa
+ 	g_renderer->HandleScreenshotRequest(textureView, isPadView);
+ 	if (!g_renderer->ImguiBegin(!isPadView))
+ 		return;
++	Smash4_ProfileNameFrame(imageX, imageY, imageWidth, imageHeight); // patch 0184
+ 	swkbd_render(!isPadView);
+ 	nn::erreula::render(!isPadView);
+ 	LatteOverlay_render(isPadView);
+diff --git a/src/Cafe/OS/libs/nn_act/nn_act.cpp b/src/Cafe/OS/libs/nn_act/nn_act.cpp
+index fdeee43..1fd4adb 100644
+--- a/src/Cafe/OS/libs/nn_act/nn_act.cpp
++++ b/src/Cafe/OS/libs/nn_act/nn_act.cpp
+@@ -6,6 +6,7 @@
+ #include "Cafe/OS/libs/nn_common.h"
+ #include "Cafe/CafeSystem.h"
+ #include "Common/CafeString.h"
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0184
+ 
+ sint32 numAccounts = 1;
+ 
+@@ -390,6 +391,7 @@ void nnActExport_GetMii(PPCInterpreter_t* hCPU)
+ 	cemuLog_logDebug(LogType::Force, "nn_act.GetMii(...)");
+ 	ppcDefineParamUStr(miiData, 0);
+ 	uint32 r = nn::act::GetMiiEx(miiData, iosu::act::ACT_SLOT_CURRENT);
++	Smash4Probe::NoteActGetMii((const uint8*)miiData, MII_FFL_STORAGE_SIZE, r); // patch 0184: the Profile screen's Mii diagnosis
+ 	osLib_returnFromFunction(hCPU, r);
+ }
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 7eee69e..31f3df6 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -18723,7 +18723,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0183"
++#define SMASH4_PATCH_LAST "0184"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -33440,8 +33440,627 @@ namespace Smash4Probe
+ 		RunDisplacedDet(hCPU, DET_PAD[K].site, DET_PAD[K].word);
+ 	}
+ 
++	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
++	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:
++	// lm_prof's text slot 0 = the scene +0x728, filled by the Mii getter 0x0309ECCC(mgr, 0x6F, +0x728, 1) at the init 0x021BF3D8 (empty in
++	// Cemu without FFL's files) and shown by the screen's first state (0x021C20C8 - 0x021C20D4). 0184 makes the oval the player's name
++	// (Smash4NetName, 0183's one setting: smash4_net_name.txt, PLAYER when none is set) and a 7th cursor position: Up from the fighter icon
++	// (1) or the greeting (2), Down back; A on it (or a click / tap inside it) opens the game's own keyboard path the way its fighter-naming
++	// screens do (0x02196010 - 0x02196044: the keyboard task's kind 2, 10 characters, the game's word filter), with the current name as the
++	// initial text; the typed name is saved with Smash4NetName::Set, and the game's own result path shows it in the oval at once. Never the
++	// profile data or the save: the result path's store 0x021C1D10 does nothing for the selection 1 (0x021C1D2C - 0x021C1D34). The hooks
++	// (every word below checked first, the same in both exes, none at an import relocation; all or none):
++	//  H1 0x021BF408 "li r30, 0", after the Mii getter in the init (r18 the scene): +0x728 = the name (the first state shows it)
++	//  H2 0x021C1608 "lwz r11, 0x160(r31)", the cursor handler 0x021C1584 after its A / B tests (r31 the scene, r29 the menu input, r30 the
++	//     old position): Up at 1 / 2 -> 7 (return 0 at 0x021C1968); Down at 7 -> back through the game's own tail 0x021C18F4 (r30 7: the
++	//     cursor sound and cursole_N); a press inside the oval -> 7, its release inside -> the selection 7 returned (0x021C196C, the
++	//     decide sound); else the word (7 falls to "no move" at the table's bound check 0x021C1610 / 0x021C1614 by itself)
++	//  H3 0x021C34F0 "li r4, 0", the keyboard start (r28 the scene, r30 the selection, r5 the config r1 +0x54, r3 the task): the
++	//     selection 7 -> the fighter-naming config (+0x110 10, +0x118 / +0x119 / +0x11B 1, the name as the text: the string object as
++	//     0x033FDCCC sets it), r4 2, r30 1 (so 0x021C350C stores +0x168 = 1), +0x174 1 (no front layer: prof_front has no name item)
++	//  H4 0x021C31A4 "addi r4, r12, -1", the keyboard result (r12 = +0x168, r28 the scene, the decided text at +0x768): +0x168 1 after H3 ->
++	//     the text made fit and saved, +0x768 / +0x728 the saved name (the old one when nothing is left); then the game's own
++	//     0x0309A84C(lm_prof, 0, +0x768) shows it in the oval. A cancelled or empty result never comes here (0x021C3160 / 0x021C3178)
++	// The highlight: the design's Stage 1. The game's red cursor (window_mc/cursole_mc) has frames for the six positions only (cursole_%d,
++	// 1 - 6) and moving it needs the lumen file's geometry, which isn't read; so at the position 7 the cursor is hidden with the flag the
++	// scene uses for its icon items (0x03268704(+0x140, 0): the node's +0xDA byte; 1 shows it again when leaving) and Cemu draws the red
++	// frame (#FF3A3A) around the oval (ProfileNameFrame, LatteRenderTarget.cpp) while the cursor handler runs with the position 7.
++	// CEMU_SMASH4_PROFILE_NAME=off: none of it. Outside OptionViewProfileScene each hook only runs its word
++	constexpr uint32 RB_PN_VT = 0x10029568;           // OptionViewProfileScene's vtable (the scene +0x54)
++	constexpr uint32 RB_PN_INIT = 0x021BF408;         // H1 "li r30, 0"
++	constexpr uint32 RB_PN_CURSOR = 0x021C1608;       // H2 "lwz r11, 0x160(r31)"
++	constexpr uint32 RB_PN_KBD = 0x021C34F0;          // H3 "li r4, 0"
++	constexpr uint32 RB_PN_RESULT = 0x021C31A4;       // H4 "addi r4, r12, -1"
++	constexpr uint32 RB_PN_RET0 = 0x021C1968;         // the cursor handler's "li r3, 0" (no selection)
++	constexpr uint32 RB_PN_RET = 0x021C196C;          // its epilogue (r3 the selection)
++	constexpr uint32 RB_PN_TAIL = 0x021C18F4;         // its change tail (r30 the old position: the sound, cursole_N)
++	constexpr uint32 RB_PN_TEST = 0x03098A50;         // the menu input's button test (input, mask, 0)
++	constexpr uint32 RB_PN_SHOW = 0x03268704;         // a lumen handle's flag (+0xDA; the scene's icon items: 1 shown, 0 hidden)
++	constexpr uint32 RB_PN_FFL = 0x1044D348;          // FFL's manager (0x03785C98: FFL available when it isn't 0)
++	constexpr uint32 RB_PN_KBD_OBJ = 0x1033BCD0;      // the game's keyboard object (0x029078C0)
++	constexpr uint32 RB_PN_SC_CURSOLE = 0x140, RB_PN_SC_POS = 0x160, RB_PN_SC_SOUND = 0x164, RB_PN_SC_SEL = 0x168, RB_PN_SC_FRONT = 0x174;
++	constexpr uint32 RB_PN_SC_OVAL = 0x728, RB_PN_SC_TYPED = 0x768, RB_PN_SC_SIZE = 0x7A8;
++	constexpr uint32 RB_PN_POS = 7;                   // the oval's cursor position
++	constexpr uint32 RB_PN_UP[2] = { 4, 0x40 }, RB_PN_DOWN[2] = { 0x10, 0x100 };   // the pad / stick bits (the cursor table's)
++	constexpr uint64 RB_PN_RESUME_MS = 150;           // the cursor handler not run for longer: the screen came back (the keyboard, the icons)
++	constexpr uint64 RB_PN_FRAME_MS = 100;            // the frame drawn while the handler ran within this (it disappears with the screen)
++	constexpr size_t RB_PN_TOUCH_QUEUE = 16;
++	static const RbF2Word s_pnWords[] = {
++		{ 0x021BEA40, 0x3D801003, "lis r12, 0x1003: OptionViewProfileScene's ctor: its vtable" },
++		{ 0x021BEA44, 0x398C9568, "addi r12, r12, -0x6a98: 0x10029568" },
++		{ 0x021BEA4C, 0x919F0054, "stw r12, 0x54(r31): at +0x54" },
++		{ 0x021BF3E8, 0x7C721B78, "mr r18, r3: the init 0x021BF3D8: r18 the scene" },
++		{ 0x021BF3F0, 0x38B20728, "addi r5, r18, 0x728: the oval's text +0x728" },
++		{ 0x021BF3FC, 0x806C72D0, "lwz r3, 0x72d0(r12): the Mii manager" },
++		{ 0x021BF400, 0x3880006F, "li r4, 0x6f: the own Mii (slot 0)" },
++		{ 0x021BF404, 0x48EDF8C9, "bl 0x309eccc: its name into +0x728" },
++		{ 0x021BF408, 0x3BC00000, "li r30, 0 (HOOK H1: +0x728 the name setting's)" },
++		{ 0x021C20C4, 0x919D0170, "stw r12, 0x170(r29): the first state" },
++		{ 0x021C20C8, 0x807D0138, "lwz r3, 0x138(r29): lm_prof" },
++		{ 0x021C20CC, 0x38800000, "li r4, 0: text slot 0 (the oval)" },
++		{ 0x021C20D0, 0x38BD0728, "addi r5, r29, 0x728: +0x728" },
++		{ 0x021C20D4, 0x48ED8779, "bl 0x309a84c: the text setter" },
++		{ 0x021C1594, 0x7C7F1B78, "mr r31, r3: the cursor handler 0x021C1584: r31 the scene" },
++		{ 0x021C15A4, 0x83DF0160, "lwz r30, 0x160(r31): r30 the old position" },
++		{ 0x021C15A8, 0x7C7D1B78, "mr r29, r3: r29 the menu input" },
++		{ 0x021C15AC, 0x48ED74A5, "bl 0x3098a50: A" },
++		{ 0x021C15C0, 0x807F0160, "lwz r3, 0x160(r31): A returns the position" },
++		{ 0x021C15C4, 0x408003A8, "bge 0x21c196c" },
++		{ 0x021C15E0, 0x48ED7471, "bl 0x3098a50: B" },
++		{ 0x021C15E8, 0x41820020, "beq 0x21c1608: neither: the moves" },
++		{ 0x021C1600, 0x3860FFFF, "li r3, -1: B returns -1" },
++		{ 0x021C1608, 0x817F0160, "lwz r11, 0x160(r31) (HOOK H2: the oval's position 7)" },
++		{ 0x021C160C, 0x396BFFFF, "addi r11, r11, -1" },
++		{ 0x021C1610, 0x280B0005, "cmplwi r11, 5: the table's bound" },
++		{ 0x021C1614, 0x418102E0, "bgt 0x21c18f4: 7: no move" },
++		{ 0x021C18F4, 0x819F0160, "lwz r12, 0x160(r31): the change tail" },
++		{ 0x021C18F8, 0x7C1E6040, "cmplw r30, r12: against the old position" },
++		{ 0x021C18FC, 0x4182006C, "beq 0x21c1968" },
++		{ 0x021C1900, 0x819F0164, "lwz r12, 0x164(r31): the sound" },
++		{ 0x021C1930, 0x80BF0160, "lwz r5, 0x160(r31): cursole_N" },
++		{ 0x021C1948, 0x387F0140, "addi r3, r31, 0x140: cursole_mc" },
++		{ 0x021C1950, 0x490A8181, "bl 0x3269ad0: its label" },
++		{ 0x021C1968, 0x38600000, "li r3, 0: no selection" },
++		{ 0x021C196C, 0xBBA10094, "lmw r29, 0x94(r1): the epilogue" },
++		{ 0x021C3354, 0x7F83E378, "mr r3, r28: the update 0x021C30C0's state 3" },
++		{ 0x021C3358, 0x4BFFE22D, "bl 0x21c1584: the cursor handler" },
++		{ 0x021C335C, 0x7C7E1B79, "or. r30, r3, r3: the selection" },
++		{ 0x021C33F8, 0x93BC0174, "stw r29, 0x174(r28): +0x174 = 0" },
++		{ 0x021C33FC, 0x2C1E0001, "cmpwi r30, 1: the icon" },
++		{ 0x021C3400, 0x93DF0000, "stw r30, 0(r31): +0x168" },
++		{ 0x021C3404, 0x4082001C, "bne 0x21c3420: the keyboard" },
++		{ 0x021C3474, 0x487441C5, "bl 0x2907638: the keyboard config" },
++		{ 0x021C3478, 0x39800010, "li r12, 0x10: the profile's 16" },
++		{ 0x021C3480, 0x91810164, "stw r12, 0x164(r1): config +0x110" },
++		{ 0x021C3484, 0x39800001, "li r12, 1" },
++		{ 0x021C348C, 0x9981016D, "stb r12, 0x16d(r1): config +0x119" },
++		{ 0x021C34A4, 0x281E0006, "cmplwi r30, 6: the texts for 2 - 6" },
++		{ 0x021C34AC, 0x41820028, "beq 0x21c34d4" },
++		{ 0x021C34B0, 0x48000034, "b 0x21c34e4: 7: none" },
++		{ 0x021C34EC, 0x38A10054, "addi r5, r1, 0x54: the config" },
++		{ 0x021C34F0, 0x38800000, "li r4, 0 (HOOK H3: the name keyboard, kind 2)" },
++		{ 0x021C34F4, 0x487449AD, "bl 0x2907ea0: the keyboard task's set-up" },
++		{ 0x021C3500, 0x48744A05, "bl 0x2907f04: its start" },
++		{ 0x021C350C, 0x93DF0000, "stw r30, 0(r31): +0x168 = the selection" },
++		{ 0x021C30F0, 0x819C0168, "lwz r12, 0x168(r28): the keyboard frames" },
++		{ 0x021C3100, 0x418200E0, "beq 0x21c31e0" },
++		{ 0x021C3104, 0x819C0174, "lwz r12, 0x174(r28): the front layer" },
++		{ 0x021C310C, 0x40820030, "bne 0x21c313c: +0x174 1: none" },
++		{ 0x021C3160, 0x41820060, "beq 0x21c31c0: not decided" },
++		{ 0x021C3178, 0x41820044, "beq 0x21c31bc: empty" },
++		{ 0x021C3194, 0x4923D425, "bl 0x34005b8: the text to +0x768" },
++		{ 0x021C3198, 0x819F0000, "lwz r12, 0(r31): +0x168" },
++		{ 0x021C319C, 0x38BC0768, "addi r5, r28, 0x768" },
++		{ 0x021C31A0, 0x807C0138, "lwz r3, 0x138(r28): lm_prof" },
++		{ 0x021C31A4, 0x388CFFFF, "addi r4, r12, -1 (HOOK H4: the name saved)" },
++		{ 0x021C31A8, 0x48ED76A5, "bl 0x309a84c: the slot's text" },
++		{ 0x021C31AC, 0x809F0000, "lwz r4, 0(r31)" },
++		{ 0x021C31B8, 0x4BFFEB59, "bl 0x21c1d10: the profile data's store" },
++		{ 0x021C31C4, 0x2C0C0002, "cmpwi r12, 2: the front layer hidden if 2" },
++		{ 0x021C383C, 0x93BF0000, "stw r29, 0(r31): +0x168 = 0" },
++		{ 0x021C1D2C, 0x280C0002, "cmplwi r12, 2: the store's selection" },
++		{ 0x021C1D34, 0x4180011C, "blt 0x21c1e50: 1: nothing stored" },
++		{ 0x03098A50, 0x7CA72B78, "mr r7, r5: the button test" },
++		{ 0x03098A58, 0x38A00001, "li r5, 1" },
++		{ 0x03098A5C, 0x4BFFFFD0, "b 0x3098a2c" },
++		{ 0x02907EA0, 0x7C0802A6, "mflr r0: the keyboard task's set-up" },
++		{ 0x02907EC0, 0x909F0008, "stw r4, 8(r31): the kind" },
++		{ 0x02907EC8, 0x4B72C191, "bl 0x2034058: the config copied" },
++		{ 0x02907ED4, 0x387F000C, "addi r3, r31, 0xc" },
++		{ 0x02907F04, 0x39800001, "li r12, 1: its start" },
++		{ 0x029078FC, 0x399D0008, "addi r12, r29, 8: the keyboard: the text +8" },
++		{ 0x02907904, 0x919E00D8, "stw r12, 0xd8(r30): initialText" },
++		{ 0x02907918, 0x819C0110, "lwz r12, 0x110(r28): config +0x110" },
++		{ 0x0290791C, 0x919E00E0, "stw r12, 0xe0(r30): maxTextLength" },
++		{ 0x03268704, 0x7C0802A6, "mflr r0: a lumen handle's flag" },
++		{ 0x03268758, 0x4BFF0171, "bl 0x32588c8" },
++		{ 0x032588C8, 0x988300DA, "stb r4, 0xda(r3): the node's +0xDA" },
++		{ 0x03785C98, 0x3D801045, "lis r12, 0x1045: FFL available" },
++		{ 0x03785C9C, 0x818CD348, "lwz r12, -0x2cb8(r12): [0x1044D348]" },
++		{ 0x0211B51C, 0xA1630000, "lhz r11, 0(r3): the string's hash" },
++		{ 0x0211B520, 0x3C00811C, "lis r0, -0x7ee4" },
++		{ 0x0211B528, 0x60009DC5, "ori r0, r0, 0x9dc5: 0x811C9DC5" },
++		{ 0x0211B530, 0x1D800089, "mulli r12, r0, 0x89" },
++		{ 0x0211B534, 0x7D805A78, "xor r0, r12, r11" },
++		{ 0x033FDD0C, 0x3920003F, "li r9, 0x3f: the string's set: 63 units" },
++		{ 0x033FDD38, 0x911F0004, "stw r8, 4(r31): +4 the length" },
++		{ 0x033FDD48, 0x4AD1D7D5, "bl 0x211b51c: the hash" },
++		{ 0x033FDD4C, 0x907F0000, "stw r3, 0(r31): +0 the hash" },
++	};
++	struct RbPnTouchEdge { bool down = false; float x = 0, y = 0; int window = -1; };
++	static std::atomic<bool> s_pnOn{ false };
++	static std::mutex s_pnMu;                         // the touch (the pad read), the frame (the render thread) and the cursor (the game)
++	static float s_pnOval[4] = { 0.278f, 0.209f, 0.617f, 0.298f };   // the oval in the game image (x0, y0, x1, y1: screenshot 121)
++	static float s_pnHit[4] = { 0.27f, 0.195f, 0.625f, 0.285f };     // the touch area (the oval with a margin, above the greeting's top)
++	static bool s_pnTouchDown = false;                // the latest touch the game was given (its position, its window)
++	static float s_pnTouchX = 0, s_pnTouchY = 0;
++	static int s_pnTouchWin = -1;
++	static std::deque<RbPnTouchEdge> s_pnEdges;       // presses / releases since the cursor handler last ran
++	static bool s_pnBlocked = false, s_pnArmed = false;   // a touch held when the screen came back (ignored until released); a press inside
++	static uint32 s_pnScene = 0, s_pnFrom = 2;        // the Profile screen; where Down from the oval goes back to (1 or 2)
++	static bool s_pnKbd = false;                      // H3 opened the name keyboard (H4 takes its result; H2 clears it)
++	static bool s_pnAtOval = false;                   // the cursor handler's last run had the position 7
++	static uint64 s_pnCursorMs = 0;                   // when it last ran (0: not since the screen's init)
++	static std::u16string s_pnShown;                  // the name in the oval
++	static bool s_pnDiagDone = false;
++	static std::atomic<uint32> s_pnActGetMii{ 0 }, s_pnActResult{ 0 };
++	static std::atomic<bool> s_pnActMiiOk{ false };
++	static uint32 s_pnInits = 0, s_pnMoves = 0, s_pnOpens = 0, s_pnSaves = 0, s_pnKept = 0, s_pnTouches = 0, s_pnLines = 0;
++	static uint32 RbPnCallGuest(uint32 fn, uint32 a, uint32 b, uint32 c) { return PPCCoreCallback(fn, a, b, c); }
++	static uint32 (*s_pnCall)(uint32, uint32, uint32, uint32) = RbPnCallGuest;   // the tests replace it
++	static uint64 RbPnClockMs() { return (uint64)(NowNs() / 1000000); }
++	static uint64 (*s_pnClock)() = RbPnClockMs;       // the tests replace it
++
++	static bool RbPnScene(uint32 scene) { return RbFp4Mapped(scene, RB_PN_SC_SIZE) && memory_readU32(scene + 0x54) == RB_PN_VT; }
++	static bool RbPnInside(const float* r, float x, float y) { return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]; }
++	static std::u16string RbPnRead16(uint32 a, size_t max)
++	{
++		std::u16string s;
++		for (size_t i = 0; i < max; i++)
++		{
++			const uint16 c = memory_readU16(a + (uint32)i * 2);
++			if (!c)
++				break;
++			s.push_back((char16_t)c);
++		}
++		return s;
++	}
++	static void RbPnWrite16(uint32 a, const std::u16string& s, size_t max)
++	{
++		const size_t n = std::min(s.size(), max);
++		for (size_t i = 0; i < n; i++)
++			memory_writeU16(a + (uint32)i * 2, (uint16)s[i]);
++		memory_writeU16(a + (uint32)n * 2, 0);
++	}
++	// UTF-16 (the keyboard's text) to UTF-8 (Smash4NetName's), a surrogate pair as one character
++	static std::string RbPnUtf8(const std::u16string& s)
++	{
++		std::string o;
++		for (size_t i = 0; i < s.size(); i++)
++		{
++			uint32 c = s[i];
++			if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.size() && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF)
++				c = 0x10000 + ((c - 0xD800) << 10) + (s[++i] - 0xDC00);
++			else if (c >= 0xD800 && c <= 0xDFFF)
++				c = 0xFFFD;
++			if (c < 0x80)
++				o += (char)c;
++			else if (c < 0x800)
++			{
++				o += (char)(0xC0 | (c >> 6));
++				o += (char)(0x80 | (c & 0x3F));
++			}
++			else if (c < 0x10000)
++			{
++				o += (char)(0xE0 | (c >> 12));
++				o += (char)(0x80 | ((c >> 6) & 0x3F));
++				o += (char)(0x80 | (c & 0x3F));
++			}
++			else
++			{
++				o += (char)(0xF0 | (c >> 18));
++				o += (char)(0x80 | ((c >> 12) & 0x3F));
++				o += (char)(0x80 | ((c >> 6) & 0x3F));
++				o += (char)(0x80 | (c & 0x3F));
++			}
++		}
++		return o;
++	}
++	// the string object's hash (0x0211B51C: 0x811C9DC5, then each unit: h * 0x89 ^ the unit)
++	static uint32 RbPnHash(const std::u16string& s)
++	{
++		uint32 h = 0x811C9DC5;
++		for (char16_t c : s)
++			h = (h * 0x89) ^ (uint32)c;
++		return h;
++	}
++	// a string object (+0 the hash, +4 the length, +8 the UTF-16 units and the end) set as 0x033FDCCC sets it (63 units at most)
++	static void RbPnSetString(uint32 obj, const std::u16string& s)
++	{
++		const std::u16string t = s.substr(0, 0x3F);
++		RbPnWrite16(obj + 8, t, 0x3F);
++		memory_writeU32(obj + 4, (uint32)t.size());
++		memory_writeU32(obj, RbPnHash(t));
++	}
++	// a guest call from a hook (the registers put back: PPCCoreCallback keeps only LR / IP)
++	static uint32 RbPnGuest(PPCInterpreter_t* h, uint32 fn, uint32 a, uint32 b, uint32 c)
++	{
++		RbFp7Regs r;
++		RbFp7Save(h, r);
++		const uint32 v = s_pnCall(fn, a, b, c);
++		RbFp7Restore(h, r);
++		return v;
++	}
++	static bool RbPnPressed(PPCInterpreter_t* h, uint32 input, const uint32 (&bits)[2])
++	{
++		return (RbPnGuest(h, RB_PN_TEST, input, bits[0], 0) & 0xFF) || (RbPnGuest(h, RB_PN_TEST, input, bits[1], 0) & 0xFF);
++	}
++	static const char* RbPnWindow(int w) { return w == 0 ? "the TV window" : w == 1 ? "the GamePad window" : w == 2 ? "a pointer" : "?"; }
++
++	// the Mii square's diagnosis (once a run, at the first Profile screen): why slot 0 is empty (the design's 3)
++	static void RbPnDiagnose(const std::u16string& mii)
++	{
++		const uint32 ffl = memory_readU32(RB_PN_FFL), calls = s_pnActGetMii.load();
++		const bool miiOk = s_pnActMiiOk.load();
++		const char* why = !ffl ? "FFL isn't initialised (its resource FFLResHigh.dat, from the system title 0005001B10056000, isn't in Cemu's mlc): "
++			"the Mii database never loads slot 0" : !calls ? "FFL is up but nn_act.GetMii wasn't called at boot" : !miiOk ? "Cemu's account Mii "
++			"is rejected (its CRC isn't valid: Cemu's placeholder record?)" : mii.empty() ? "the account's Mii passed its CRC but slot 0 is still "
++			"empty (FFL's own check refused it)" : "slot 0 holds a Mii (the square shows it)";
++		Log("[pn] 0184: Mii diagnosis (the white square: unchanged by 0184): FFL available {} ([0x1044D348] = 0x{:08x}); slot 0 {} (the getter "
++			"0x0309ECCC's name {}); nn_act.GetMii at boot {}{}: {}", ffl ? "yes" : "NO", ffl, mii.empty() ? "NOT valid" : "valid", mii.empty() ?
++			std::string("empty") : "\"" + RbPnUtf8(mii) + "\"", calls ? fmt::format("yes ({} calls, the result 0x{:x})", calls, s_pnActResult.load()) :
++			std::string("NO"), calls ? (miiOk ? ", the account Mii's CRC valid" : ", the account Mii's CRC NOT valid") : "", why);
++	}
++
++	// H1 0x021BF408 "li r30, 0": the init, after the Mii getter wrote the own Mii's name into +0x728 (r18 the scene)
++	static void HLE_PnInit(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[30] = 0;                            // the displaced li r30, 0
++		hCPU->instructionPointer = RB_PN_INIT + 4;
++		const uint32 scene = hCPU->gpr[18];
++		if (!s_pnOn || !RbPnScene(scene))
++			return;
++		const std::u16string mii = RbPnRead16(scene + RB_PN_SC_OVAL, 11);
++		const std::u16string name = Smash4NetName::Get16();
++		RbPnWrite16(scene + RB_PN_SC_OVAL, name, Smash4NetName::MAX_UNITS);
++		{
++			std::unique_lock _l(s_pnMu);
++			s_pnScene = scene;
++			s_pnFrom = 2;
++			s_pnKbd = s_pnAtOval = s_pnArmed = false;
++			s_pnBlocked = s_pnTouchDown;              // (a touch held now is ignored until released)
++			s_pnEdges.clear();
++			s_pnCursorMs = 0;
++			s_pnShown = name;
++		}
++		s_pnInits++;
++		Log("[pn] 0184: the Profile screen (OptionViewProfileScene 0x{:08x}, the {} time): the oval set to \"{}\" ({}); the Mii getter had left {}",
++			scene, s_pnInits, RbPnUtf8(name), Smash4NetName::Source(), mii.empty() ? std::string("it empty") : "\"" + RbPnUtf8(mii) + "\"");
++		if (!s_pnDiagDone)
++		{
++			s_pnDiagDone = true;
++			RbPnDiagnose(mii);
++		}
++	}
++
++	// H2 0x021C1608 "lwz r11, 0x160(r31)": the cursor handler after its A / B tests (r31 the scene, r29 the menu input, r30 the old position)
++	static void HLE_PnCursor(PPCInterpreter_t* hCPU)
++	{
++		const uint32 scene = hCPU->gpr[31];
++		hCPU->gpr[11] = memory_readU32(scene + RB_PN_SC_POS);   // the displaced lwz r11, 0x160(r31)
++		hCPU->instructionPointer = RB_PN_CURSOR + 4;
++		if (!s_pnOn || !RbPnScene(scene))
++			return;
++		const uint32 pos = hCPU->gpr[11], input = hCPU->gpr[29];
++		const uint64 now = s_pnClock();
++		// the touch: the presses and releases since the last run, in order
++		bool press = false, open = false;
++		std::vector<std::string> lines;
++		{
++			std::unique_lock _l(s_pnMu);
++			const bool resumed = !s_pnCursorMs || now - s_pnCursorMs > RB_PN_RESUME_MS;
++			s_pnCursorMs = now;
++			s_pnKbd = false;                          // (a keyboard H3 opened is over: H2 runs only in the state 3)
++			if (resumed)
++			{
++				s_pnEdges.clear();
++				s_pnBlocked = s_pnTouchDown;
++				s_pnArmed = false;
++			}
++			for (const RbPnTouchEdge& e : s_pnEdges)
++			{
++				const bool in = RbPnInside(s_pnHit, e.x, e.y);
++				if (s_pnBlocked)
++				{
++					if (!e.down)
++						s_pnBlocked = false;
++					continue;
++				}
++				if (s_pnTouches++ < 200)
++					lines.push_back(fmt::format("[pn] 0184: touch {} at ({:.3f}, {:.3f}) on {}: {} the oval (the touch area x {:.3f} - {:.3f}, y "
++						"{:.3f} - {:.3f}){}", e.down ? "down" : "up", e.x, e.y, RbPnWindow(e.window), in ? "inside" : "outside", s_pnHit[0],
++						s_pnHit[2], s_pnHit[1], s_pnHit[3], e.down ? (in ? ": the cursor to the oval" : "") : (s_pnArmed && in ? ": the keyboard" :
++						s_pnArmed ? ": released outside (nothing)" : "")));
++				if (e.down)
++				{
++					s_pnArmed = in;
++					press = press || (in && pos != RB_PN_POS);
++				}
++				else
++				{
++					open = open || (s_pnArmed && in);
++					s_pnArmed = false;
++				}
++			}
++			s_pnEdges.clear();
++			if (s_pnArmed && s_pnTouchDown && !RbPnInside(s_pnHit, s_pnTouchX, s_pnTouchY))
++			{
++				s_pnArmed = false;                    // dragged out of the oval: nothing
++				lines.push_back(fmt::format("[pn] 0184: touch dragged out of the oval at ({:.3f}, {:.3f}): nothing", s_pnTouchX, s_pnTouchY));
++			}
++		}
++		for (const std::string& l : lines)
++			Log("{}", l);
++		auto toOval = [&](const char* how) {
++			s_pnFrom = pos == 1 || pos == 2 ? pos : 2;
++			memory_writeU32(scene + RB_PN_SC_POS, RB_PN_POS);
++			if ((sint32)memory_readU32(scene + RB_PN_SC_SOUND) <= 0)
++				memory_writeU32(scene + RB_PN_SC_SOUND, 1);   // the cursor sound (the update's tail)
++			RbPnGuest(hCPU, RB_PN_SHOW, scene + RB_PN_SC_CURSOLE, 0, 0);   // the game's cursor hidden: Cemu's frame instead
++			s_pnMoves++;
++			if (s_pnLines++ < 300)
++				Log("[pn] 0184: cursor {} -> 7 ({}): the oval; the sound {}, the game's cursor hidden (0x03268704(+0x140, 0)), the red frame on",
++					pos, how, memory_readU32(scene + RB_PN_SC_SOUND));
++		};
++		auto atOval = [&](bool on) {
++			std::unique_lock _l(s_pnMu);
++			s_pnAtOval = on;
++		};
++		if (open)
++		{
++			if (pos != RB_PN_POS)
++				toOval("touch");
++			if ((sint32)memory_readU32(scene + RB_PN_SC_SOUND) < 3)
++				memory_writeU32(scene + RB_PN_SC_SOUND, 3);   // the decide sound (as A: 0x021C15B8 - 0x021C15CC)
++			atOval(true);
++			Log("[pn] 0184: the oval pressed (a touch released inside it): the selection 7 returned (0x021C196C), the decide sound");
++			hCPU->gpr[3] = RB_PN_POS;
++			hCPU->instructionPointer = RB_PN_RET;
++			return;
++		}
++		if (press || ((pos == 1 || pos == 2) && RbPnPressed(hCPU, input, RB_PN_UP)))
++		{
++			toOval(press ? "a touch inside it" : "Up");
++			atOval(true);
++			hCPU->instructionPointer = RB_PN_RET0;    // (li r3, 0: no selection; the update's tail plays the sound)
++			return;
++		}
++		if (pos == RB_PN_POS)
++		{
++			if (RbPnPressed(hCPU, input, RB_PN_DOWN))
++			{
++				const uint32 back = s_pnFrom == 1 ? 1 : 2;
++				memory_writeU32(scene + RB_PN_SC_POS, back);
++				RbPnGuest(hCPU, RB_PN_SHOW, scene + RB_PN_SC_CURSOLE, 1, 0);   // the game's cursor shown again
++				atOval(false);
++				s_pnMoves++;
++				if (s_pnLines++ < 300)
++					Log("[pn] 0184: cursor 7 -> {} (Down): the game's cursor shown again, the game's tail 0x021C18F4 (the sound, cursole_{})", back, back);
++				hCPU->gpr[30] = RB_PN_POS;            // (the old position: the tail sees a change)
++				hCPU->instructionPointer = RB_PN_TAIL;
++				return;
++			}
++			atOval(true);                             // Left / Right / nothing: the word's path ("no move" for 7)
++			return;
++		}
++		atOval(false);
++	}
++
++	// H3 0x021C34F0 "li r4, 0": the keyboard start (r28 the scene, r30 the selection, r5 the config r1 +0x54, r3 the keyboard task)
++	static void HLE_PnKbd(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[4] = 0;                             // the displaced li r4, 0 (the kind 0: the greeting / the taunts)
++		hCPU->instructionPointer = RB_PN_KBD + 4;
++		const uint32 scene = hCPU->gpr[28], sel = hCPU->gpr[30], cfg = hCPU->gpr[5];
++		if (!s_pnOn || sel != RB_PN_POS || !RbPnScene(scene))
++			return;
++		hCPU->gpr[30] = 1;                            // +0x168 = 1: the result shows in the slot 0 (the oval), 0x021C1D10 stores nothing
++		if (cfg != hCPU->gpr[1] + 0x54 || !RbFp4Mapped(cfg, 0x120))
++		{
++			Log("[pn] 0184: the name keyboard NOT set up: the config 0x{:08x} isn't r1 +0x54 (0x{:08x}): the game's own (kind 0)", cfg, hCPU->gpr[1] + 0x54);
++			return;
++		}
++		const std::u16string name = Smash4NetName::Get16();
++		RbPnSetString(cfg, name);                     // the initial text (the config +0: the string object)
++		memory_writeU32(cfg + 0x110, (uint32)Smash4NetName::MAX_UNITS);   // the fighter-naming call's (0x0219601C - 0x02196034)
++		memory_writeU8(cfg + 0x118, 1);
++		memory_writeU8(cfg + 0x119, 1);
++		memory_writeU8(cfg + 0x11B, 1);
++		hCPU->gpr[4] = 2;                             // the kind 2 (a name)
++		memory_writeU32(scene + RB_PN_SC_FRONT, 1);   // no front layer (the next frame skips 0x029075F4 / 0x021C1A78)
++		{
++			std::unique_lock _l(s_pnMu);
++			s_pnKbd = true;
++			s_pnAtOval = false;
++		}
++		s_pnOpens++;
++		Log("[pn] 0184: the name keyboard opened (0x021C34F0, the {} time): kind 2, max {}, text \"{}\", +0x118 / +0x119 / +0x11B 1, the game's "
++			"word filter {} (config +0x11C {}); the task 0x{:08x}, the config 0x{:08x}, the keyboard object [0x1033BCD0] 0x{:08x}; +0x168 = 1, +0x174 = 1",
++			s_pnOpens, memory_readU32(cfg + 0x110), RbPnUtf8(name), memory_readU8(cfg + 0x11C) ? "OFF" : "on", memory_readU8(cfg + 0x11C),
++			hCPU->gpr[3], cfg, memory_readU32(RB_PN_KBD_OBJ));
++	}
++
++	// H4 0x021C31A4 "addi r4, r12, -1": the keyboard's decided, non-empty result at +0x768 (r12 = +0x168, r28 the scene)
++	static void HLE_PnResult(PPCInterpreter_t* hCPU)
++	{
++		const uint32 sel = hCPU->gpr[12], scene = hCPU->gpr[28];
++		hCPU->gpr[4] = sel - 1;                       // the displaced addi r4, r12, -1 (the text slot)
++		hCPU->instructionPointer = RB_PN_RESULT + 4;
++		if (!s_pnOn || sel != 1 || !RbPnScene(scene))
++			return;
++		{
++			std::unique_lock _l(s_pnMu);
++			if (!s_pnKbd)
++				return;
++			s_pnKbd = false;
++		}
++		const std::u16string typed = RbPnRead16(scene + RB_PN_SC_TYPED, 0x40), before = Smash4NetName::Get16();
++		const std::string utf8 = RbPnUtf8(typed);
++		size_t dropped = 0;
++		const std::u16string fit = Smash4NetName::Normalize(utf8, &dropped);
++		std::string why;
++		const bool ok = Smash4NetName::Set(utf8, why);
++		const std::u16string shown = ok ? fit : before;
++		RbPnWrite16(scene + RB_PN_SC_TYPED, shown, Smash4NetName::MAX_UNITS);   // what the game's 0x0309A84C(lm_prof, 0, +0x768) shows
++		RbPnWrite16(scene + RB_PN_SC_OVAL, shown, Smash4NetName::MAX_UNITS);
++		{
++			std::unique_lock _l(s_pnMu);
++			s_pnShown = shown;
++		}
++		{
++			std::unique_lock _l7(s_fp7Mu);            // 0183's room link: the new name in the next hello
++			if (s_fp7Link)
++				s_fp7HelloDue = true;
++		}
++		if (ok)
++			s_pnSaves++;
++		else
++			s_pnKept++;
++		Log("[pn] 0184: the name typed: \"{}\" -> {} (the oval's slot 0 set by the game's 0x0309A84C; the profile data untouched: 0x021C1D10 "
++			"with 1){}", RbPnUtf8(typed), ok ? fmt::format("saved \"{}\" ({}, {} bytes){}", RbPnUtf8(fit), Smash4NetName::FilePath().filename().string(),
++			Smash4NetName::ToUtf8(fit).size() + 1, why.empty() ? std::string() : ": " + why) : fmt::format("NOT saved ({}): the oval keeps \"{}\"",
++			why, RbPnUtf8(before)), Smash4NetName::Source().find("CEMU_SMASH4_NET_NAME") == 0 ? "; CEMU_SMASH4_NET_NAME still wins (a test override)" : "");
++		if (!ok)
++			LatteOverlay_pushNotification("Smash 4: the name isn't changed (" + why + ")", 8000);
++		else if (dropped)
++			LatteOverlay_pushNotification(fmt::format("Smash 4: the name saved as \"{}\" ({} characters the game can't show left out)", RbPnUtf8(fit),
++				dropped), 8000);
++	}
++
++	// CEMU_SMASH4_PROFILE_NAME_OVAL / _TOUCH: x0,y0,x1,y1 in the game image (0 - 1), for the field run's calibration
++	static void RbPnRect(const char* name, float* r)
++	{
++		const char* v = Setting(name);
++		if (!v)
++			return;
++		float t[4];
++		if (sscanf(v, "%f,%f,%f,%f", &t[0], &t[1], &t[2], &t[3]) == 4 && t[0] >= 0 && t[2] <= 1 && t[1] >= 0 && t[3] <= 1 && t[0] < t[2] && t[1] < t[3])
++		{
++			memcpy(r, t, sizeof(t));
++			Log("[pn] 0184: {}={}: taken", name, v);
++		}
++		else
++			Log("[pn] 0184: {}={}: not x0,y0,x1,y1 in 0 - 1: the default ({:.3f},{:.3f},{:.3f},{:.3f})", name, v, r[0], r[1], r[2], r[3]);
++	}
++
++	static void RbPnInstall()
++	{
++		s_pnOn = false;
++		{
++			std::unique_lock _l(s_pnMu);
++			s_pnEdges.clear();
++			s_pnKbd = s_pnAtOval = s_pnArmed = s_pnBlocked = false;
++			s_pnScene = 0;
++			s_pnCursorMs = 0;
++			const float oval[4] = { 0.278f, 0.209f, 0.617f, 0.298f }, hit[4] = { 0.27f, 0.195f, 0.625f, 0.285f };
++			memcpy(s_pnOval, oval, sizeof(oval));
++			memcpy(s_pnHit, hit, sizeof(hit));
++		}
++		s_pnDiagDone = false;
++		s_pnInits = s_pnMoves = s_pnOpens = s_pnSaves = s_pnKept = s_pnTouches = s_pnLines = 0;
++		if (const char* v = Setting("CEMU_SMASH4_PROFILE_NAME"); v && !SettingOn("CEMU_SMASH4_PROFILE_NAME"))
++		{
++			Log("[pn] 0184: the Profile name editor off (CEMU_SMASH4_PROFILE_NAME={}): the Profile screen as the base game", v);
++			return;
++		}
++		RbPnRect("CEMU_SMASH4_PROFILE_NAME_OVAL", s_pnOval);
++		RbPnRect("CEMU_SMASH4_PROFILE_NAME_TOUCH", s_pnHit);
++		if (const char* o = Setting("CEMU_SMASH4_NET_NAME"))
++			Smash4NetName::SetOverride(o);            // (0183's test override: logged, never written)
++		std::string bad;
++		if (!RbNgWordsOk(s_pnWords, std::size(s_pnWords), bad))
++		{
++			Log("[pn] 0184: the Profile name editor NOT placed ({}): the Profile screen as the base game", bad);
++			LatteOverlay_pushNotification("Smash 4: the Profile name editor isn't placed (this game's code isn't the one read); the Profile screen "
++				"as the base game", 12000);
++			return;
++		}
++		struct { uint32 site, word; const char* hle; const char* what; } hooks[] = {
++			{ RB_PN_INIT, 0x3BC00000, "pnInit", "the Profile screen's init: the oval's name (0184 H1)" },
++			{ RB_PN_CURSOR, 0x817F0160, "pnCursor", "the Profile screen's cursor: the oval (0184 H2)" },
++			{ RB_PN_KBD, 0x38800000, "pnKbd", "the Profile screen's keyboard start: the name's (0184 H3)" },
++			{ RB_PN_RESULT, 0x388CFFFF, "pnResult", "the Profile screen's keyboard result: the name saved (0184 H4)" },
++		};
++		size_t placed = 0;
++		for (; placed < std::size(hooks); placed++)
++			if (!HookExact(hooks[placed].site, hooks[placed].word, hooks[placed].hle, hooks[placed].what))
++				break;
++		if (placed != std::size(hooks))
++		{
++			for (size_t i = 0; i < placed; i++)
++				memory_writeU32(hooks[i].site, hooks[i].word);   // all or none
++			Log("[pn] 0184: the Profile name editor NOT placed (the hook at 0x{:08x}): the Profile screen as the base game", hooks[placed].site);
++			return;
++		}
++		s_pnOn = true;
++		Log("[pn] 0184: install: 4 hooks ({} words as read, the same in both exes): the Profile screen's name editor (Online > Internet Options > "
++			"Profile): the oval shows the name setting's \"{}\" ({}); Up from the icon / the greeting moves the cursor onto it, Down back, A or a "
++			"touch opens the game's name keyboard (kind 2, 10 characters, its word filter), the result saved to {}; the game's cursor hidden there "
++			"and Cemu's red frame drawn around the oval (x {:.3f} - {:.3f}, y {:.3f} - {:.3f}); the touch area x {:.3f} - {:.3f}, y {:.3f} - {:.3f}; "
++			"CEMU_SMASH4_PROFILE_NAME=off turns it off", std::size(s_pnWords), Smash4NetName::Get(), Smash4NetName::Source(),
++			Smash4NetName::FilePath().filename().string(), s_pnOval[0], s_pnOval[2], s_pnOval[1], s_pnOval[3], s_pnHit[0], s_pnHit[2], s_pnHit[1],
++			s_pnHit[3]);
++	}
++
++	void ProfileNameTouch(bool down, float x, float y, int window)
++	{
++		if (!s_pnOn)
++			return;
++		std::unique_lock _l(s_pnMu);
++		if (down)
++		{
++			s_pnTouchX = x;
++			s_pnTouchY = y;
++			s_pnTouchWin = window;
++		}
++		if (down != s_pnTouchDown)
++		{
++			if (s_pnEdges.size() >= RB_PN_TOUCH_QUEUE)
++				s_pnEdges.pop_front();
++			s_pnEdges.push_back({ down, s_pnTouchX, s_pnTouchY, s_pnTouchWin });   // (a release at the last position held)
++		}
++		s_pnTouchDown = down;
++	}
++
++	bool ProfileNameFrame(float& x0, float& y0, float& x1, float& y1, float& alpha)
++	{
++		if (!s_pnOn)
++			return false;
++		std::unique_lock _l(s_pnMu);
++		const uint64 now = s_pnClock();
++		if (!s_pnAtOval || !s_pnCursorMs || now - s_pnCursorMs > RB_PN_FRAME_MS)
++			return false;
++		x0 = s_pnOval[0];
++		y0 = s_pnOval[1];
++		x1 = s_pnOval[2];
++		y1 = s_pnOval[3];
++		alpha = 0.8f + 0.2f * std::cos((float)(now % 1200) / 1200.0f * 6.2831853f);   // a slow pulse
++		return true;
++	}
++
++	void NoteActGetMii(const uint8* ffl, size_t size, uint32 result)
++	{
++		s_pnActResult = result;
++		s_pnActMiiOk = ffl && size == 0x60 && RbFp3MiiCrc(ffl, 0x5E) == (uint16)((ffl[0x5E] << 8) | ffl[0x5F]);
++		s_pnActGetMii++;
++	}
++
+ 	static void RegisterDeterminismHLE()
+ 	{
++		osLib_addFunction("smash4probe", "pnInit", HLE_PnInit);   // 0184: the Profile screen's name editor
++		osLib_addFunction("smash4probe", "pnCursor", HLE_PnCursor);
++		osLib_addFunction("smash4probe", "pnKbd", HLE_PnKbd);
++		osLib_addFunction("smash4probe", "pnResult", HLE_PnResult);
+ 		osLib_addFunction("smash4probe", "detSceneStep", HLE_DetSceneStep);
+ 		osLib_addFunction("smash4probe", "detExtraStep", HLE_DetExtraStep);
+ 		osLib_addFunction("smash4probe", "detCatchup", HLE_DetCatchup);
+@@ -33843,7 +34462,10 @@ namespace Smash4Probe
+ 		LoadSettingsFile(); // patch 0003: smash4_rollback.ini next to Cemu.exe (the environment wins)
+ 		const bool probeOff = SettingOn("CEMU_SMASH4_PROBE_OFF");
+ 		if (probeOff && !Det_Wanted())
++		{
++			RbPnInstall();                            // 0184: the Profile screen's name editor (on by default; its log lines need the probe's log)
+ 			return;
++		}
+ 		s_log.open(ActiveSettings::GetUserDataPath("smash4_probe.log"), std::ios::out | std::ios::trunc);
+ 		s_haveSeedOverride = ParseEnv("CEMU_SMASH4_SEED", s_seedOverride);
+ 		s_haveClockOverride = ParseEnv("CEMU_SMASH4_CLOCKSEED", s_clockOverride);
+@@ -33865,6 +34487,7 @@ namespace Smash4Probe
+ 				s_haveClockOverride ? fmt::format(", clock seed forced 0x{:08x}", s_clockOverride) : "");
+ 			Mem2Read();                               // 0151
+ 			InstallDeterminism();
++			RbPnInstall();                            // 0184
+ 			return;
+ 		}
+ 		s_active = true;
+@@ -33875,6 +34498,7 @@ namespace Smash4Probe
+ 		DpLogSwapchain();
+ 		InstallProbe2();
+ 		InstallDeterminism();
++		RbPnInstall();                                // 0184: the Profile screen's name editor (after the probe's settings: its name override)
+ 	}
+ }
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index bf1eeec..c775e60 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -88,6 +88,15 @@ namespace Smash4Probe
+ 	// made-up principal id, its name, in a joinable room while it hosts one; false until its hello came) and FriendsProbeFriendMii its
+ 	// own account's Mii (renamed to its name). FriendsProbeOwnMii: the running account's Mii (iosu_act, at its load), sent to the other PC
+ 	void FriendsProbeOwnMii(const uint8* ffl, size_t size);
++	// patch 0184: the Profile screen's name editor (Online > Internet Options > Profile: the purple oval is the player's name, Smash4NetName's;
++	// CEMU_SMASH4_PROFILE_NAME=off turns it off). ProfileNameTouch: the touch VPADController::update_touch gives the game (down; the position
++	// relative to the game image, 0 - 1, kept from the last touch while up; the window: 0 the TV window, 1 the GamePad window, 2 a pointer
++	// device), taken only on the Profile screen. ProfileNameFrame: while the cursor is on the oval, its rectangle in the game image and the
++	// frame's alpha (LatteRenderTarget.cpp draws the red frame around it); false: nothing to draw. NoteActGetMii: nn_act.GetMii's result (the
++	// Profile screen's Mii diagnosis: whether the game asked for the account's Mii and whether its record is valid)
++	void ProfileNameTouch(bool down, float x, float y, int window);
++	bool ProfileNameFrame(float& x0, float& y0, float& x1, float& y1, float& alpha);
++	void NoteActGetMii(const uint8* ffl, size_t size, uint32 result);
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
+ 	// buffers (the status, the error word; 0: none), whether Cemu has a controller there (netplay's virtual reads)
+diff --git a/src/input/emulated/VPADController.cpp b/src/input/emulated/VPADController.cpp
+index a791c5f..f6875a9 100644
+--- a/src/input/emulated/VPADController.cpp
++++ b/src/input/emulated/VPADController.cpp
+@@ -1,4 +1,5 @@
+ #include "input/emulated/VPADController.h"
++#include "Cafe/Smash4/Smash4Probe.h" // patch 0184: the Profile screen's name oval (its touch)
+ #include "input/api/Controller.h"
+ #ifdef HAS_SDL
+ #include "input/api/SDL/SDLController.h"
+@@ -205,6 +206,7 @@ void VPADController::update_touch(VPADStatus_t& status)
+ 		status.tpData.y = (uint16)(4095.0f - mouse.y * 3694.0f - 254.0f);
+ 
+ 		m_last_touch_position = glm::ivec2{status.tpData.x, status.tpData.y};
++		Smash4Probe::ProfileNameTouch(true, mouse.x, mouse.y, 2); // patch 0184: the Profile screen's name oval
+ 	}
+ 	else if (const auto left_mouse = instance.get_left_down_mouse_info(&pad_view))
+ 	{
+@@ -222,6 +224,7 @@ void VPADController::update_touch(VPADStatus_t& status)
+ 		status.tpData.y = (uint16)(4095.0f - (relative_mouse_pos.y * 3694.0f) - 254.0f);
+ 
+ 		m_last_touch_position = glm::ivec2{ status.tpData.x, status.tpData.y };
++		Smash4Probe::ProfileNameTouch(true, relative_mouse_pos.x, relative_mouse_pos.y, pad_view ? 1 : 0); // patch 0184
+ 
+ 		/*cemuLog_log(LogType::Force, "TDATA: {},{} -> {},{} -> {},{} -> {},{} -> {},{} -> {},{}",
+ 			left_mouse->x, left_mouse->y,
+@@ -232,6 +235,8 @@ void VPADController::update_touch(VPADStatus_t& status)
+ 		);*/
+ 	}
+ 
++	if (status.tpData.touch.value() == kTpTouchOff)
++		Smash4Probe::ProfileNameTouch(false, 0.0f, 0.0f, -1); // patch 0184: released
+ 	status.tpProcessed1 = status.tpData;
+ 	status.tpProcessed2 = status.tpData;
+ }

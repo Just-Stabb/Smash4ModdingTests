@@ -94,7 +94,9 @@
 // battle sequence's SETTINGS copy checked at 0x02FF0BE4, after the call Cemu's loader makes a bla (TestRules0177's cases).
 // 0182 (runs 123 - 124): the scene instances a rollback leaves behind: the flush's adds / removes noted with their frame, the queue's
 // requests passed over and the scenes put back as the timeline's at a restore, the session's left-overs taken out at its end (TestSceneFix0182).
-// Build and run against a Cemu tree with patches 0101-0183 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0184: the Profile screen's name editor (TestProfileName0184: OptionViewProfileScene's code modelled; the cursor's 7th position, the name
+// keyboard, the result saved through Smash4NetName, the touch, the frame, the gating, without each hook).
+// Build and run against a Cemu tree with patches 0101-0184 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
@@ -6926,7 +6928,7 @@ static void TestGame0130()
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
 	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0183 here, "
-		"0101-0127 there; this build: patches 0101-0183, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+		"0101-0127 there; this build: patches 0101-0184 (protocol 0101-0183), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -15520,7 +15522,7 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0183, commit local (the protocol "
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0184 (protocol 0101-0183), commit local (the protocol "
 		"both PCs need: patches 0101-0183") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
@@ -15531,11 +15533,11 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0183 (compared; 0181: the music out of the rules; 0183: the room channel) and the build (not)
-	CHECK(s_netHelloPatches == "0101-0183" && s_netBuildId == "0183 local");
+	// 2. the hello: the protocol 0101-0183 (compared; 0181: the music out of the rules; 0183: the room channel) and the build (not; 0184: the build only)
+	CHECK(s_netHelloPatches == "0101-0183" && s_netBuildId == "0184 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0183\n") != std::string::npos && h.find("\n~build=0183 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0183\n") != std::string::npos && h.find("\n~build=0184 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -19930,6 +19932,655 @@ static void TestFriendsProbe0183()
 		"6) these fail: %s\n", failText.c_str());
 }
 
+// 0184: the Profile screen's name editor (TestProfileName0184). OptionViewProfileScene's code as read (cross_f v288 = be400445) modelled
+// as a small state machine that reaches the four hook sites the way the game does: the init (the Mii getter, then H1 at 0x021BF408, then
+// the first state's slot texts), the cursor handler 0x021C1584 (A, B, H2 at 0x021C1608, the move table 0x021C162C for 1 - 6, the bound
+// check that takes 7 to "no move", the change tail 0x021C18F4), the update's state 3 (the A path: the keyboard config, the texts for 2 -
+// 6, H3 at 0x021C34F0, the task's set-up and start, +0x168) and the keyboard frames (the front layer's +0x174, the decided non-empty
+// result to +0x768, H4 at 0x021C31A4, the slot's text, 0x021C1D10's store: 2 the greeting, 3 - 6 the taunts, others nothing, +0x168 = 0).
+// The menu input's test and the lumen flag are the guest calls (s_pnCall). Checked: the install (all or none, the switch); PLAYER by
+// default; the cursor table as before for 1 - 6, Up from 1 / 2 to the oval, Down back, Left / Right / B / A there; the keyboard's config
+// (H3) against the greeting's; the result made fit and saved (H4), the profile data untouched; the touch (press / release inside, outside,
+// dragged out, held across the keyboard, a quick click, both windows); the frame; the hooks gated to the scene; without each hook which
+// part fails
+namespace Pn184
+{
+	constexpr uint32 SCENE = 0x2F500000, OTHER = 0x2F501000, STACK = 0x2F510000, INPUT = 0x2F520000, TASK = 0x2F521000, LMPROF = 0x2F522000;
+	struct Model
+	{
+		uint32 buttons = 0;                          // the menu input's bits down this frame
+		std::vector<std::pair<uint32, uint32>> shows; // 0x03268704(handle, flag)
+		std::string label;                           // the last cursole_N
+		uint32 kind = 0xFFFFFFFF, kbdOpens = 0;
+		std::vector<uint8> cfg;                      // the config the task took (0x02907EA0 copies 0x120 bytes)
+		std::u16string slot[8];                      // lm_prof's texts (0x0309A84C)
+		std::u16string greeting = u"Hi there", taunt[4] = { u"Up!", u"Down!", u"Left!", u"Right!" };   // the profile data (0x021C1D10)
+		std::u16string kbdText;                      // the keyboard's result
+		bool kbdDecided = true, deviceTest = true;
+		uint32 front = 0, iconList = 0;
+	};
+	static Model s_m;
+	static uint64 s_now = 1000;
+	static uint64 Clock() { return s_now; }
+	static uint32 Call(uint32 fn, uint32 a, uint32 b, uint32 c)
+	{
+		if (fn == RB_PN_TEST)
+			return (s_m.buttons & b) ? 1 : 0;
+		if (fn == RB_PN_SHOW)
+			s_m.shows.push_back({ a, b });
+		return 0;
+	}
+	static bool Hooked(uint32 site) { return memory_readU32(site) == (1u << 26); }
+	static uint32 Rd(uint32 off) { return memory_readU32(SCENE + off); }
+	static void Wr(uint32 off, uint32 v) { memory_writeU32(SCENE + off, v); }
+	static void Code()
+	{
+		for (const RbF2Word& w : s_pnWords)
+			memory_writeU32(w.a, w.w);
+	}
+	// the init 0x021BF3D8 (the getter writes the Mii's name into +0x728; H1; the first state's slot texts)
+	static void Init(PPCInterpreter_t& cpu, uint32 scene, const std::u16string& mii)
+	{
+		for (uint32 i = 0; i < RB_PN_SC_SIZE; i += 4)
+			memory_writeU32(scene + i, 0);
+		memory_writeU32(scene + 0x54, scene == SCENE ? RB_PN_VT : 0x100C0000);
+		memory_writeU32(scene + 0x160, 1);
+		RbPnWrite16(scene + 0x728, mii, 10);
+		if (Hooked(RB_PN_INIT))
+		{
+			cpu.gpr[18] = scene;
+			cpu.gpr[30] = 0x1234;
+			HLE_PnInit(&cpu);
+			CHECK(cpu.gpr[30] == 0 && cpu.instructionPointer == RB_PN_INIT + 4);
+		}
+		s_m.slot[0] = RbPnRead16(scene + 0x728, 0x20);
+		s_m.slot[1] = s_m.greeting;
+		for (int i = 0; i < 4; i++)
+			s_m.slot[2 + i] = s_m.taunt[i];
+		s_m.label.clear();
+	}
+	// the cursor handler 0x021C1584 (r31 the scene, r29 the input, r30 the old position): the selection (0 none, -1 B)
+	static sint32 CursorRun(PPCInterpreter_t& cpu)
+	{
+		uint32 r30 = Rd(0x160);
+		if (s_m.buttons & 1)
+		{
+			if ((sint32)Rd(0x164) < 3)
+				Wr(0x164, 3);
+			return (sint32)Rd(0x160);
+		}
+		if (s_m.buttons & 2)
+		{
+			if ((sint32)Rd(0x164) < 2)
+				Wr(0x164, 2);
+			return -1;
+		}
+		uint32 ip = 0x021C160C;
+		if (Hooked(RB_PN_CURSOR))
+		{
+			cpu.gpr[31] = SCENE;
+			cpu.gpr[29] = INPUT;
+			cpu.gpr[30] = r30;
+			cpu.gpr[1] = STACK;
+			cpu.gpr[3] = 0xDEAD;
+			HLE_PnCursor(&cpu);
+			ip = cpu.instructionPointer;
+			r30 = cpu.gpr[30];
+			if (ip == RB_PN_RET)
+				return (sint32)cpu.gpr[3];
+			if (ip == RB_PN_RET0)
+				return 0;
+			if (ip == RB_PN_CURSOR + 4)
+				CHECK(cpu.gpr[11] == Rd(0x160));
+		}
+		if (ip == 0x021C160C)
+		{
+			auto t = [](uint32 a, uint32 b) { return (s_m.buttons & (a | b)) != 0; };
+			const bool up = t(4, 0x40), down = t(0x10, 0x100), left = t(0x20, 0x200), right = t(8, 0x80);
+			uint32 to = 0;
+			switch (Rd(0x160))
+			{
+			case 1: to = right ? 2 : down ? 3 : 0; break;
+			case 2: to = left ? 1 : down ? 3 : 0; break;
+			case 3: to = up ? 2 : down ? 4 : left ? 5 : right ? 6 : 0; break;
+			case 4: to = up ? 3 : left ? 5 : right ? 6 : 0; break;
+			case 5: to = up ? 3 : down ? 4 : right ? 6 : 0; break;
+			case 6: to = up ? 3 : down ? 4 : left ? 5 : 0; break;
+			default: break;                          // (the bound check 0x021C1610: no move)
+			}
+			if (to)
+				Wr(0x160, to);
+			ip = RB_PN_TAIL;
+		}
+		CHECK(ip == RB_PN_TAIL);
+		if (r30 != Rd(0x160))
+		{
+			if ((sint32)Rd(0x164) <= 0)
+				Wr(0x164, 1);
+			s_m.label = fmt::format("cursole_{}", Rd(0x160));
+		}
+		return 0;
+	}
+	// one frame of the update 0x021C30C0: the keyboard frames while +0x168, else the state 3 (the sound's +0x164 cleared at the tail)
+	static sint32 Frame(PPCInterpreter_t& cpu)
+	{
+		s_now += 16;
+		sint32 sel = 0;
+		if (Rd(0x168))
+		{
+			if (Rd(0x174) == 0)
+			{
+				Wr(0x174, 1);
+				if (s_m.deviceTest)
+				{
+					s_m.front++;                     // 0x021C1A78: the front layer
+					Wr(0x174, 2);
+				}
+			}
+			if (s_m.kbdDecided && !s_m.kbdText.empty())
+			{
+				RbPnWrite16(SCENE + 0x768, s_m.kbdText, 0x3F);
+				const uint32 r12 = Rd(0x168);
+				uint32 r4 = r12 - 1;
+				if (Hooked(RB_PN_RESULT))
+				{
+					cpu.gpr[12] = r12;
+					cpu.gpr[28] = SCENE;
+					cpu.gpr[5] = SCENE + 0x768;
+					cpu.gpr[3] = LMPROF;
+					HLE_PnResult(&cpu);
+					r4 = cpu.gpr[4];
+					CHECK(cpu.instructionPointer == RB_PN_RESULT + 4);
+				}
+				const std::u16string t = RbPnRead16(SCENE + 0x768, 0x40);
+				if (r4 < 8)
+					s_m.slot[r4] = t;
+				const uint32 sto = Rd(0x168);
+				if (sto == 2)
+					s_m.greeting = t;
+				else if (sto >= 3 && sto <= 6)
+					s_m.taunt[sto - 3] = t;
+				memory_writeU16(SCENE + 0x768, 0);
+			}
+			Wr(0x168, 0);
+			s_m.kbdText.clear();
+		}
+		else
+		{
+			sel = CursorRun(cpu);
+			if (sel > 0)
+			{
+				Wr(0x174, 0);
+				Wr(0x168, sel);
+				if (sel == 1)
+				{
+					s_m.iconList++;
+					Wr(0x168, 0);
+				}
+				else
+				{
+					const uint32 cfg = STACK + 0x54;
+					for (uint32 i = 0; i < 0x120; i += 4)
+						memory_writeU32(cfg + i, 0);
+					memory_writeU32(cfg + 0x110, 0x10);   // the ctor 0x02907638
+					memory_writeU8(cfg + 0x118, 1);
+					memory_writeU32(cfg + 0x110, 0x10);   // the profile's 0x021C3478 - 0x021C348C
+					memory_writeU8(cfg + 0x119, 1);
+					if (sel >= 2 && sel <= 6)
+						RbPnSetString(cfg, sel == 2 ? s_m.greeting : s_m.taunt[sel - 3]);
+					uint32 r4 = 0, r30 = (uint32)sel;
+					if (Hooked(RB_PN_KBD))
+					{
+						cpu.gpr[28] = SCENE;
+						cpu.gpr[30] = r30;
+						cpu.gpr[5] = cfg;
+						cpu.gpr[1] = STACK;
+						cpu.gpr[3] = TASK;
+						HLE_PnKbd(&cpu);
+						r4 = cpu.gpr[4];
+						r30 = cpu.gpr[30];
+						CHECK(cpu.instructionPointer == RB_PN_KBD + 4);
+					}
+					s_m.kind = r4;
+					s_m.cfg.assign(memory_base + cfg, memory_base + cfg + 0x120);
+					s_m.kbdOpens++;
+					Wr(0x168, r30);
+				}
+			}
+		}
+		Wr(0x164, 0);
+		return sel;
+	}
+	static uint32 CfgU32(uint32 off) { return (uint32)s_m.cfg[off] << 24 | (uint32)s_m.cfg[off + 1] << 16 | (uint32)s_m.cfg[off + 2] << 8 | s_m.cfg[off + 3]; }
+	static std::u16string CfgText()
+	{
+		std::u16string s;
+		for (uint32 i = 0; i < CfgU32(4); i++)
+			s.push_back((char16_t)(s_m.cfg[8 + i * 2] << 8 | s_m.cfg[9 + i * 2]));
+		return s;
+	}
+	static std::string FileText()
+	{
+		std::ifstream f(Smash4NetName::FilePath(), std::ios::binary);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	}
+	// the user's steps on the screen: open it, Up, A, type "Ana", Enter, Down, reopen. What came out (each hook's part)
+	struct Outcome { bool ovalPlayer = false, reached = false, kbdName = false, saved = false, shown = false, reopened = false, dataKept = false; uint32 kind = 0, sel = 0; };
+	static Outcome Steps(PPCInterpreter_t& cpu)
+	{
+		Outcome o;
+		std::error_code ec;
+		fs::remove(Smash4NetName::FilePath(), ec);
+		Smash4NetName::Reload();
+		s_m = Model();
+		Init(cpu, SCENE, u"");
+		o.ovalPlayer = s_m.slot[0] == u"PLAYER";
+		s_m.buttons = 0x40;                          // Up (the stick) from the icon
+		Frame(cpu);
+		o.reached = Rd(0x160) == 7;
+		s_m.buttons = 1;                             // A
+		Frame(cpu);
+		s_m.buttons = 0;
+		o.kbdName = s_m.kbdOpens == 1 && s_m.kind == 2 && CfgU32(0x110) == 10 && Rd(0x168) == 1;
+		o.kind = s_m.kind;
+		o.sel = Rd(0x168);
+		s_m.kbdText = u"Ana";
+		Frame(cpu);
+		o.saved = FileText() == "Ana\n";
+		o.shown = s_m.slot[0] == u"Ana";
+		Init(cpu, SCENE, u"");
+		o.reopened = s_m.slot[0] == u"Ana";
+		o.dataKept = s_m.greeting == u"Hi there" && s_m.taunt[0] == u"Up!" && s_m.taunt[3] == u"Right!";
+		return o;
+	}
+}
+
+static void TestProfileName0184()
+{
+	using namespace Pn184;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0184_profile.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	const fs::path nameFile = Smash4NetName::FilePath();
+	std::error_code ec;
+	fs::remove(nameFile, ec);
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	unsetenv("CEMU_SMASH4_PROFILE_NAME");
+	Smash4NetName::SetOverride(nullptr);
+	Smash4NetName::Reload();
+	s_pnCall = Call;
+	s_pnClock = Clock;
+	s_m = Model();
+	const uint32 hle = 1u << 26;
+	const uint32 sites[4] = { RB_PN_INIT, RB_PN_CURSOR, RB_PN_KBD, RB_PN_RESULT }, words[4] = { 0x3BC00000, 0x817F0160, 0x38800000, 0x388CFFFF };
+
+	// 1. the install: one word not as read: nothing placed, said on screen; the switch off: nothing; as read: the four hooks
+	Code();
+	memory_writeU32(0x021C1D34, 0x4180011D);
+	g_notes.clear();
+	RbPnInstall();
+	CHECK(!s_pnOn && memory_readU32(RB_PN_INIT) == 0x3BC00000 && memory_readU32(RB_PN_RESULT) == 0x388CFFFF);
+	CHECK(has("[pn] 0184: the Profile name editor NOT placed (0x021c1d34 is 0x4180011d, expected 0x4180011c (blt 0x21c1e50: 1: nothing stored))"));
+	CHECK(!g_notes.empty() && g_notes.back().find("the Profile name editor isn't placed") != std::string::npos);
+	Code();
+	setenv("CEMU_SMASH4_PROFILE_NAME", "off", 1);
+	RbPnInstall();
+	CHECK(!s_pnOn && memory_readU32(RB_PN_CURSOR) == 0x817F0160 && has("[pn] 0184: the Profile name editor off (CEMU_SMASH4_PROFILE_NAME=off)"));
+	setenv("CEMU_SMASH4_PROFILE_NAME", "on", 1);   // (on: the default)
+	RbPnInstall();
+	CHECK(s_pnOn);
+	unsetenv("CEMU_SMASH4_PROFILE_NAME");
+	Code();
+	RbPnInstall();
+	CHECK(s_pnOn);
+	for (uint32 s : sites)
+		CHECK(memory_readU32(s) == hle);
+	CHECK(has(fmt::format("[pn] 0184: install: 4 hooks ({} words as read, the same in both exes)", std::size(s_pnWords))) &&
+		has("the oval shows the name setting's \"PLAYER\" (the default (no name set in smash4_net_name.txt))"));
+	CHECK(std::size(s_pnWords) == 100);
+
+	// 2. the screen's init: no file: PLAYER in the oval (+0x728, the slot 0); the Mii diagnosis once (FFL not up, slot 0 empty)
+	memory_writeU32(RB_PN_FFL, 0);
+	uint8 mii[0x60] = {};
+	for (int i = 0; i < 0x5E; i++)
+		mii[i] = (uint8)(i * 7 + 1);
+	const uint16 crc = RbFp3MiiCrc(mii, 0x5E);
+	mii[0x5E] = (uint8)(crc >> 8);
+	mii[0x5F] = (uint8)crc;
+	NoteActGetMii(mii, 0x60, 0x0);
+	Init(cpu, SCENE, u"");
+	CHECK(s_m.slot[0] == u"PLAYER" && RbPnRead16(SCENE + 0x728, 0x20) == u"PLAYER");
+	CHECK(has("[pn] 0184: the Profile screen (OptionViewProfileScene 0x2f500000, the 1 time): the oval set to \"PLAYER\" (the default (no name set "
+		"in smash4_net_name.txt)); the Mii getter had left it empty"));
+	CHECK(has("[pn] 0184: Mii diagnosis (the white square: unchanged by 0184): FFL available NO ([0x1044D348] = 0x00000000); slot 0 NOT valid "
+		"(the getter 0x0309ECCC's name empty); nn_act.GetMii at boot yes (1 calls, the result 0x0), the account Mii's CRC valid: FFL isn't "
+		"initialised"));
+	const size_t diagAt = logText().find("Mii diagnosis");
+	Init(cpu, SCENE, u"");
+	CHECK(logText().find("Mii diagnosis", diagAt + 1) == std::string::npos);   // (once a run)
+
+	// 3. the cursor: 1 - 6 as the base game (each move, the pad and the stick); Up from 1 and 2 to the oval, Down back to where it came from
+	struct Mv { uint32 from, bits, to; };
+	const Mv moves[] = { { 1, 8, 2 }, { 1, 0x80, 2 }, { 1, 0x10, 3 }, { 1, 0x100, 3 }, { 2, 0x20, 1 }, { 2, 0x200, 1 }, { 2, 0x10, 3 },
+		{ 3, 4, 2 }, { 3, 0x40, 2 }, { 3, 0x10, 4 }, { 3, 0x20, 5 }, { 3, 8, 6 }, { 4, 4, 3 }, { 4, 0x20, 5 }, { 4, 0x80, 6 }, { 4, 0x10, 4 },
+		{ 5, 0x40, 3 }, { 5, 0x100, 4 }, { 5, 8, 6 }, { 5, 0x20, 5 }, { 6, 4, 3 }, { 6, 0x10, 4 }, { 6, 0x200, 5 }, { 6, 8, 6 },
+		{ 4, 0x40, 3 }, { 5, 4, 3 }, { 6, 0x40, 3 } };
+	uint32 badMoves = 0;
+	for (const Mv& m : moves)
+	{
+		Wr(0x160, m.from);
+		s_m.buttons = m.bits;
+		s_m.shows.clear();
+		Frame(cpu);
+		badMoves += Rd(0x160) != m.to || !s_m.shows.empty();
+	}
+	CHECK(badMoves == 0);
+	for (uint32 from : { 1u, 2u })
+	{
+		for (uint32 up : { 4u, 0x40u })
+		{
+			Wr(0x160, from);
+			s_m.buttons = up;
+			s_m.shows.clear();
+			s_m.label.clear();
+			s_now += 1000;                           // (a frame after a pause: the screen came back)
+			Frame(cpu);
+			CHECK(Rd(0x160) == 7 && s_m.shows.size() == 1 && s_m.shows[0] == std::make_pair(SCENE + 0x140, 0u) && s_m.label.empty());
+			CHECK(has(fmt::format("[pn] 0184: cursor {} -> 7 (Up): the oval; the sound 1, the game's cursor hidden", from)));
+			float x0, y0, x1, y1, al;
+			CHECK(ProfileNameFrame(x0, y0, x1, y1, al) && x0 == 0.278f && y0 == 0.209f && x1 == 0.617f && y1 == 0.298f && al >= 0.6f && al <= 1.0f);
+			for (uint32 lr : { 0x20u, 0x200u, 8u, 0x80u, 4u, 0x40u, 0u })   // Left / Right / Up / nothing at the oval: no move
+			{
+				s_m.buttons = lr;
+				Frame(cpu);
+				CHECK(Rd(0x160) == 7 && s_m.label.empty() && s_m.shows.size() == 1);
+			}
+			s_m.buttons = up == 4 ? 0x10 : 0x100;    // Down: back, the game's tail (the sound, cursole_N), its cursor shown again
+			Frame(cpu);
+			CHECK(Rd(0x160) == from && s_m.label == fmt::format("cursole_{}", from) && s_m.shows.size() == 2 &&
+				s_m.shows[1] == std::make_pair(SCENE + 0x140, 1u));
+			CHECK(!ProfileNameFrame(x0, y0, x1, y1, al));
+		}
+	}
+	// B at the oval: the game's -1 (leave); the frame goes when the handler stops running
+	Wr(0x160, 2);
+	s_m.buttons = 0x40;
+	Frame(cpu);
+	s_m.buttons = 2;
+	CHECK(Frame(cpu) == -1 && Rd(0x160) == 7);
+	float fx0, fy0, fx1, fy1, fal;
+	s_now += RB_PN_FRAME_MS + 1;
+	CHECK(!ProfileNameFrame(fx0, fy0, fx1, fy1, fal));
+
+	// 4. A at the oval: the name keyboard (H3): kind 2, 10, +0x118 / +0x119 / +0x11B 1, the word filter on, the name as the text; +0x168 1,
+	// no front layer; the greeting's keyboard as before (kind 0, 16, its text, +0x168 2, the front layer)
+	s_m.buttons = 1;
+	s_m.front = 0;
+	CHECK(Frame(cpu) == 7);
+	s_m.buttons = 0;
+	CHECK(s_m.kind == 2 && CfgU32(0x110) == 10 && s_m.cfg[0x118] == 1 && s_m.cfg[0x119] == 1 && s_m.cfg[0x11A] == 0 && s_m.cfg[0x11B] == 1 &&
+		s_m.cfg[0x11C] == 0 && CfgText() == u"PLAYER" && CfgU32(0) == RbPnHash(u"PLAYER") && Rd(0x168) == 1 && Rd(0x174) == 1);
+	CHECK(has("[pn] 0184: the name keyboard opened (0x021C34F0, the 1 time): kind 2, max 10, text \"PLAYER\", +0x118 / +0x119 / +0x11B 1, the "
+		"game's word filter on (config +0x11C 0)"));
+	{
+		uint32 h = 0x811C9DC5;                       // 0x0211B51C as read
+		for (char c : std::string("PLAYER"))
+			h = (h * 0x89) ^ (uint8)c;
+		CHECK(CfgU32(0) == h);
+	}
+	// 5. the result (H4): "Ana" saved (the file, one line), the oval at once (the game's slot 0), +0x728; the profile data untouched
+	s_m.kbdText = u"Ana";
+	Frame(cpu);
+	CHECK(s_m.front == 0 && Rd(0x168) == 0 && s_m.slot[0] == u"Ana" && RbPnRead16(SCENE + 0x728, 0x20) == u"Ana");
+	CHECK(FileText() == "Ana\n" && !fs::exists(nameFile.string() + ".tmp") && Smash4NetName::Get() == "Ana");
+	CHECK(s_m.greeting == u"Hi there" && s_m.taunt[0] == u"Up!" && s_m.taunt[1] == u"Down!" && s_m.taunt[2] == u"Left!" && s_m.taunt[3] == u"Right!");
+	CHECK(has("[pn] 0184: the name typed: \"Ana\" -> saved \"Ana\" (smash4_net_name.txt, 4 bytes) (the oval's slot 0 set by the game's "
+		"0x0309A84C; the profile data untouched: 0x021C1D10 with 1)"));
+	// back at the oval (the keyboard over): the frame again; the keyboard starts with the new name
+	CHECK(Rd(0x160) == 7);
+	s_now += 500;
+	Frame(cpu);
+	CHECK(ProfileNameFrame(fx0, fy0, fx1, fy1, fal));
+	// the made-fit results: 12 W cut at 10; Latin-1 kept; CJK only: the old name kept (said on screen); emoji / controls dropped (said)
+	struct Typed { std::u16string in, oval; std::string file; bool note; };
+	const Typed typed[] = {
+		{ u"WWWWWWWWWWWW", u"WWWWWWWWWW", "WWWWWWWWWW\n", false },
+		{ u"Zo\u00EB \u00D1and\u00FA", u"Zo\u00EB \u00D1and\u00FA", "Zo\xC3\xAB \xC3\x91" "and\xC3\xBA\n", false },
+		{ u"\u540D\u524D", u"Zo\u00EB \u00D1and\u00FA", "Zo\xC3\xAB \xC3\x91" "and\xC3\xBA\n", true },
+		{ u"  B\u00F6b\U0001F600\x01 ", u"B\u00F6b", "B\xC3\xB6" "b\n", true },
+		{ u"50* ****", u"50* ****", "50* ****\n", false },   // (the game's word filter's stars: printable, kept)
+	};
+	for (const Typed& t : typed)
+	{
+		s_m.buttons = 1;
+		Frame(cpu);
+		s_m.buttons = 0;
+		CHECK(s_m.kind == 2 && Rd(0x168) == 1);
+		g_notes.clear();
+		s_m.kbdText = t.in;
+		Frame(cpu);
+		CHECK(s_m.slot[0] == t.oval && RbPnRead16(SCENE + 0x728, 0x20) == t.oval && FileText() == t.file && g_notes.empty() == !t.note);
+	}
+	CHECK(has("NOT saved (nothing printable in ASCII / Latin-1 is left: the name not changed): the oval keeps \"Zo\xC3\xAB \xC3\x91" "and\xC3\xBA\""));
+	// an empty or cancelled result never reaches H4: nothing written, the oval as it was; the next keyboard's text the saved name
+	const std::string before = FileText();
+	s_m.buttons = 1;
+	Frame(cpu);
+	s_m.buttons = 0;
+	CHECK(CfgText() == u"50* ****");
+	s_m.kbdText.clear();
+	Frame(cpu);
+	CHECK(FileText() == before && Rd(0x168) == 0 && s_m.slot[0] == u"50* ****");
+	s_m.buttons = 1;
+	Frame(cpu);
+	s_m.buttons = 0;
+	s_m.kbdDecided = false;                          // (not decided: Cemu's keyboard has no cancel; a real swkbd's)
+	s_m.kbdText = u"Nope";
+	Frame(cpu);
+	s_m.kbdDecided = true;
+	CHECK(FileText() == before && Rd(0x168) == 0 && s_m.slot[0] == u"50* ****");
+	s_now += 500;
+	Frame(cpu);                                      // (H2 clears the open keyboard's flag: the greeting's result next is the game's)
+	// the greeting as before: kind 0, 16, its own text, the front layer; its result stored in the profile data, the name not touched
+	s_m.buttons = 0x10;
+	Frame(cpu);
+	CHECK(Rd(0x160) == 2);
+	s_m.buttons = 1;
+	s_m.front = 0;
+	Frame(cpu);
+	s_m.buttons = 0;
+	CHECK(s_m.kind == 0 && CfgU32(0x110) == 16 && s_m.cfg[0x119] == 1 && s_m.cfg[0x11B] == 0 && CfgText() == u"Hi there" && Rd(0x168) == 2);
+	s_m.kbdText = u"Hello all";
+	Frame(cpu);
+	CHECK(s_m.front == 1 && s_m.greeting == u"Hello all" && s_m.slot[1] == u"Hello all" && s_m.slot[0] == u"50* ****" && FileText() == before);
+	// reopened: the saved name
+	Init(cpu, SCENE, u"");
+	CHECK(s_m.slot[0] == u"50* ****");
+
+	// 6. the touch (the GamePad window, then the TV window): a press inside moves the cursor there (the cursor sound), its release opens
+	// the keyboard (the decide sound); outside: nothing; dragged out: nothing; a quick click between two frames; held across the keyboard:
+	// ignored until released
+	auto frameSound = [&](PPCInterpreter_t& c) {
+		s_now += 16;
+		const sint32 sel = CursorRun(c);
+		const uint32 snd = Rd(0x164);
+		Wr(0x164, 0);
+		return std::make_pair(sel, snd);
+	};
+	Init(cpu, SCENE, u"");
+	Frame(cpu);                                      // (the first frame: nothing held)
+	Wr(0x160, 3);
+	ProfileNameTouch(true, 0.45f, 0.24f, 1);
+	auto r = frameSound(cpu);
+	CHECK(r.first == 0 && r.second == 1 && Rd(0x160) == 7);
+	CHECK(has("[pn] 0184: touch down at (0.450, 0.240) on the GamePad window: inside the oval (the touch area x 0.270 - 0.625, y 0.195 - 0.285): "
+		"the cursor to the oval") && has("[pn] 0184: cursor 3 -> 7 (a touch inside it)"));
+	ProfileNameTouch(true, 0.46f, 0.25f, 1);
+	r = frameSound(cpu);
+	CHECK(r.first == 0 && Rd(0x160) == 7);
+	ProfileNameTouch(false, 0, 0, -1);
+	r = frameSound(cpu);
+	CHECK(r.first == 7 && r.second == 3 && has("touch up at (0.460, 0.250) on the GamePad window: inside the oval") &&
+		has("[pn] 0184: the oval pressed (a touch released inside it): the selection 7 returned (0x021C196C), the decide sound"));
+	s_m.buttons = 0x10;                              // Down: back to the greeting (where a touch from 3 - 6 goes back to)
+	Frame(cpu);
+	s_m.buttons = 0;
+	CHECK(Rd(0x160) == 2);
+	// outside (the greeting bubble below the oval): nothing
+	ProfileNameTouch(true, 0.45f, 0.40f, 0);
+	r = frameSound(cpu);
+	ProfileNameTouch(false, 0, 0, -1);
+	auto r2 = frameSound(cpu);
+	CHECK(r.first == 0 && r2.first == 0 && Rd(0x160) == 2 && has("touch down at (0.450, 0.400) on the TV window: outside the oval"));
+	// dragged out: the cursor at the oval, no keyboard
+	ProfileNameTouch(true, 0.30f, 0.20f, 0);
+	r = frameSound(cpu);
+	ProfileNameTouch(true, 0.30f, 0.60f, 0);
+	r2 = frameSound(cpu);
+	ProfileNameTouch(false, 0, 0, -1);
+	auto r3 = frameSound(cpu);
+	CHECK(r.first == 0 && Rd(0x160) == 7 && r2.first == 0 && r3.first == 0 && has("touch dragged out of the oval at (0.300, 0.600): nothing"));
+	// a quick click (down and up between two frames) on the TV window: the keyboard
+	ProfileNameTouch(true, 0.60f, 0.28f, 0);
+	ProfileNameTouch(false, 0, 0, -1);
+	r = frameSound(cpu);
+	CHECK(r.first == 7 && r.second == 3);
+	// the keyboard's check mark clicked and still held when the screen comes back: ignored until released, then a new press works
+	Wr(0x160, 1);
+	ProfileNameTouch(true, 0.40f, 0.22f, 1);
+	s_now += 2000;                                   // (the keyboard's frames: the handler didn't run)
+	r = frameSound(cpu);
+	ProfileNameTouch(false, 0, 0, -1);
+	r2 = frameSound(cpu);
+	CHECK(r.first == 0 && r2.first == 0 && Rd(0x160) == 1);
+	ProfileNameTouch(true, 0.40f, 0.22f, 1);
+	r = frameSound(cpu);
+	ProfileNameTouch(false, 0, 0, -1);
+	r2 = frameSound(cpu);
+	CHECK(r.first == 0 && Rd(0x160) == 7 && r2.first == 7);
+	// a touch held at the screen's init: ignored until released
+	ProfileNameTouch(true, 0.40f, 0.22f, 1);
+	Init(cpu, SCENE, u"");
+	r = frameSound(cpu);
+	ProfileNameTouch(false, 0, 0, -1);
+	r2 = frameSound(cpu);
+	CHECK(r.first == 0 && r2.first == 0 && Rd(0x160) == 1);
+	// the calibration settings
+	setenv("CEMU_SMASH4_PROFILE_NAME_TOUCH", "0.1,0.1,0.2,0.2", 1);
+	setenv("CEMU_SMASH4_PROFILE_NAME_OVAL", "0.5,0.1,0.4,0.2", 1);
+	Code();
+	RbPnInstall();
+	CHECK(s_pnOn && s_pnHit[0] == 0.1f && s_pnHit[3] == 0.2f && s_pnOval[0] == 0.278f && has("CEMU_SMASH4_PROFILE_NAME_TOUCH=0.1,0.1,0.2,0.2: taken") &&
+		has("CEMU_SMASH4_PROFILE_NAME_OVAL=0.5,0.1,0.4,0.2: not x0,y0,x1,y1 in 0 - 1: the default"));
+	unsetenv("CEMU_SMASH4_PROFILE_NAME_TOUCH");
+	unsetenv("CEMU_SMASH4_PROFILE_NAME_OVAL");
+	Code();
+	RbPnInstall();
+
+	// 7. the gating: another scene with the same code (another vtable): every hook only runs its word; the editor off: the touch not taken
+	PPCInterpreter_t c2{};
+	Init(c2, OTHER, u"Mii");
+	CHECK(RbPnRead16(OTHER + 0x728, 0x20) == u"Mii");
+	c2.gpr[31] = OTHER;
+	c2.gpr[29] = INPUT;
+	memory_writeU32(OTHER + 0x160, 1);
+	s_m.buttons = 4;
+	s_m.shows.clear();
+	HLE_PnCursor(&c2);
+	CHECK(c2.instructionPointer == RB_PN_CURSOR + 4 && c2.gpr[11] == 1 && memory_readU32(OTHER + 0x160) == 1 && s_m.shows.empty());
+	c2.gpr[28] = OTHER;
+	c2.gpr[30] = 7;
+	c2.gpr[5] = STACK + 0x54;
+	c2.gpr[1] = STACK;
+	HLE_PnKbd(&c2);
+	CHECK(c2.gpr[4] == 0 && c2.gpr[30] == 7 && c2.instructionPointer == RB_PN_KBD + 4);
+	c2.gpr[12] = 1;
+	RbPnWrite16(OTHER + 0x768, u"Zed", 10);
+	HLE_PnResult(&c2);
+	CHECK(c2.gpr[4] == 0 && RbPnRead16(OTHER + 0x768, 0x20) == u"Zed" && FileText() == before);
+	// H4 with +0x168 1 but no name keyboard open (not the base game's path): nothing
+	c2.gpr[28] = SCENE;
+	RbPnWrite16(SCENE + 0x768, u"Zed", 10);
+	HLE_PnResult(&c2);
+	CHECK(c2.gpr[4] == 0 && RbPnRead16(SCENE + 0x768, 0x20) == u"Zed" && FileText() == before);
+	s_m.buttons = 0;
+	// the override (CEMU_SMASH4_NET_NAME): shown, logged, never written; the editor still writes the file
+	setenv("CEMU_SMASH4_NET_NAME", "Tester", 1);
+	Code();
+	RbPnInstall();
+	Init(cpu, SCENE, u"");
+	CHECK(s_m.slot[0] == u"Tester" && has("the oval set to \"Tester\" (CEMU_SMASH4_NET_NAME (a test override, not written))"));
+	s_m.buttons = 0x40;
+	Frame(cpu);
+	s_m.buttons = 1;
+	Frame(cpu);
+	s_m.buttons = 0;
+	CHECK(CfgText() == u"Tester");
+	s_m.kbdText = u"Kay";
+	Frame(cpu);
+	CHECK(FileText() == "Kay\n" && Smash4NetName::Get() == "Tester" && has("CEMU_SMASH4_NET_NAME still wins (a test override)"));
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	Smash4NetName::SetOverride(nullptr);
+	// off: the touch not queued, no frame
+	setenv("CEMU_SMASH4_PROFILE_NAME", "0", 1);
+	Code();
+	RbPnInstall();
+	ProfileNameTouch(true, 0.4f, 0.22f, 1);
+	CHECK(!s_pnOn && s_pnEdges.empty() && !ProfileNameFrame(fx0, fy0, fx1, fy1, fal));
+	ProfileNameTouch(false, 0, 0, -1);
+	unsetenv("CEMU_SMASH4_PROFILE_NAME");
+
+	// 8. the user's steps with all four hooks, then without each: which part fails
+	Code();
+	RbPnInstall();
+	const Outcome all = Steps(cpu);
+	CHECK(all.ovalPlayer && all.reached && all.kbdName && all.saved && all.shown && all.reopened && all.dataKept);
+	std::string failText;
+	Outcome without[4];
+	for (int k = 0; k < 4; k++)
+	{
+		Code();
+		RbPnInstall();
+		memory_writeU32(sites[k], words[k]);         // this hook taken out (the game's word back)
+		without[k] = Steps(cpu);
+		const Outcome& o = without[k];
+		failText += fmt::format("{}H{}: {}{}{}{}{}{}", k ? "; " : "", k + 1, o.ovalPlayer ? "" : "the oval not PLAYER, ", o.reached ? "" :
+			"the oval never reached, ", o.kbdName ? "" : "not the name keyboard, ", o.saved ? "" : "nothing saved, ", o.reopened ? "" :
+			"not shown on the next visit, ", o.dataKept ? "" : "the profile data changed, ");
+	}
+	CHECK(!without[0].ovalPlayer && !without[0].reopened && without[0].reached && without[0].kbdName && without[0].saved && without[0].shown);
+	CHECK(without[1].ovalPlayer && !without[1].reached && !without[1].kbdName && !without[1].saved);
+	CHECK(without[2].ovalPlayer && without[2].reached && !without[2].kbdName && !without[2].saved && !without[2].shown &&
+		without[2].kind == 0 && without[2].sel == 7);
+	CHECK(without[3].ovalPlayer && without[3].reached && without[3].kbdName && !without[3].saved && without[3].shown && !without[3].reopened);
+	for (const Outcome& o : without)
+		CHECK(o.dataKept);
+
+	Code();
+	for (int k = 0; k < 4; k++)
+		memory_writeU32(sites[k], words[k]);
+	s_pnOn = false;
+	s_pnCall = RbPnCallGuest;
+	s_pnClock = RbPnClockMs;
+	s_log.close();
+	std::remove(lp.c_str());
+	fs::remove(nameFile, ec);
+	Smash4NetName::Reload();
+	printf("0184: the Profile screen's name editor (the scene's code modelled): the install (all or none, the switch); PLAYER by default; the "
+		"cursor table for 1 - 6 as before, Up to the oval and Down back, Left / Right / B there; the name keyboard (kind 2, 10, the word "
+		"filter, the name as the text) against the greeting's; the result made fit, saved and shown, the profile data untouched; the touch "
+		"(inside, outside, dragged out, a quick click, held across the keyboard, both windows); the frame; the gating; the override; without "
+		"each hook: %s\n", failText.c_str());
+}
+
 // 0178 (run 120: the host crashed in the rematch, session 2 frame 3856): the sound stream's FS objects left out of the snapshot again
 // at every session's start. 0054's seen set outlived the session while RbBuildRegions clears the exclusions, so session 2's snapshot
 // held the stream's FS client and command block; the restore at frame 3840 put the block's status back to queued (0xD900A22, the
@@ -20685,6 +21336,7 @@ int main()
 	TestFriendsProbe0179();                              // 0179
 	TestFriendsProbe0180();                              // 0180
 	TestFriendsProbe0183();                              // 0183
+	TestProfileName0184();                               // 0184
 	TestStream0178();                                    // 0178
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
