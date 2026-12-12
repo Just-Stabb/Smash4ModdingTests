@@ -8790,6 +8790,21 @@ The field run (one PC, two Cemus with the 0191 build, `F6_host.bat` / `F6_join.b
 - Sent as `cemu-smash4-0189-friend-kit-F6.zip` (sha1 675def1a...), for the room's match on rollback (F6), the room's stages and the seeds
   (F4 / F6).
 
+### Build record: 0190 - 0191 (the room's rematch, rules, leave and quit; the guest's Join with lib::net's drain byte 0)
+
+- The 0189 kit's run (run 129, two Cemus on one PC): the host's room in the guest's friend list with its greeting (0185 works); Join
+  timed out after about 30 s ("A communication error has occurred"): the host's bridge kept the guest's 0x8D ("the drain is off (the
+  message system +0xA9C7C 0)"). 0191 is the fix (docs/with-friends-piggyback.md 23); 0190 was held unpushed for it.
+- Actions run 48999973643 (56459bc): success. Kit artifact 16628506361 (sha256 a90d80c9...); main artifact 16627359156 (sha256
+  f186fce8...). Cemu.exe sha1 df8829cc... in both.
+- built-from-commit 56459bc; patches-applied ends with 0191; all 10 bats and the guide match the repo; the hello is `0101-0191`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): 0190's D1 0x02FDC2A0 (`bctr`, the next word `b
+  0x2fdc398`, the epilogue 0x02FDC398); 0191 has no hook: its setter 0x03394D20 (the byte's only set, `stb r0, 0x410(r29)` with r29 =
+  the message system + 0xA986C), the clear 0x03394DA8 and the reset 0x03394DB8, each with one direct caller (InetStart's start
+  0x033AA20C, TaskCleanup 0x033A9284, TerminateStart 0x033ACF04).
+- Fresh trees before the push: 90 patches (0190) and 91 (0191): every test and check passed (0 of 2252 / 2284 sites differ).
+- Sent as `cemu-smash4-0191-friend-kit-F6.zip` (sha1 6cf04a91...), for the join, then the room's matches (F6).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
