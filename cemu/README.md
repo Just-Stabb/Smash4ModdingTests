@@ -7884,6 +7884,18 @@ isn't in the snapshot); the results' builder is assumed to run after the battle'
   `check_gameplay_sites.py` (0 of 1787 sites differ on both exes: 43 new), `check_loaded_words.py` (0 ERROR on both),
   `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
 
+### Build record: 0180 - 0182 (one build: the room bridge's stage 1, the music out of the compare, the scene fix)
+
+- Actions run 48943922343 (b007cc8): success. Kit artifact 16604158770 (sha256 f3c23a94...); main artifact 16604576417 (sha256
+  2edefd50...). Cemu.exe sha1 3b658ef7... in both.
+- built-from-commit b007cc8; patches-applied ends with 0182; the F2 / F3 / F4 / F5_probe bats (F5_probe.bat offers 6: `F5L6_logs.zip`;
+  every bat zips to `..._logs.partial.zip` first) and the guide match the repo; the hello is `0101-0181`.
+- The hooks 0x0339C25C / 0x033949DC / 0x029EBE54 / 0x029D9FD8 (0180), 0x02FF0BE4 with 0x02FF0B8C (0181) and 0x03340C38 / 0x03340CAC /
+  0x03340D00 / 0x02180C54 (0182) read the same in cross_f v288 and be400445, and none is an import relocation (`check_loaded_words.py`,
+  which now reports one, 0 ERROR).
+- A fresh tree of 29f2f1f + 0101 - 0182 (82 patches): every test and check passed again before the push.
+- Sent as `cemu-smash4-0182-friend-kit-F5.zip` (sha1 798020bc...), for two-PC rematches (the F4 bats) and `F5_probe.bat` 6.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0182), fix conflicts,

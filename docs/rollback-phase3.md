@@ -3566,6 +3566,8 @@ for `g` (its `g.rng`).
 Fixed in 0181 / 0182 (cemu/README.md "0181", "0182"); the bats' log zips are now written under a temporary name and renamed when
 complete. Not yet built or sent.
 
+Built with 0180 in Actions run 48943922343 (Cemu.exe sha1 3b658ef7...); kit `cemu-smash4-0182-friend-kit-F5.zip` sent.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
