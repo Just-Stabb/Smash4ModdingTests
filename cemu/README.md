@@ -8588,6 +8588,21 @@ waiting stage, the battle; play it to the end; both should land on the room's ch
 every `[rm] 0189` line (the round trip, 'S' / 's', the mark, the lockstep skip, the arming seed, the session's no-hold line, the end and
 'E''s checksum compare), the `0189 (the room's match ...)` summary line, and the `[net]` / `[det]` lines of the session.
 
+### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
+
+- Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256
+  7da3f66d...). Cemu.exe sha1 e556aeeb... in both.
+- built-from-commit d1e18f7; patches-applied ends with 0189; all 10 bats (F4 seeds "match", F6 `CEMU_SMASH4_ROOM_MATCH=rollback`) and
+  the guide match the repo; the hello is `0101-0189`.
+- Hooks checked in cross_f v288 and be400445 (the same words and the next word, no import relocation): 0188's H1 0x0223FCD0, H2
+  0x03019A24 / 0x03019EA8 / 0x0301A1F4 / 0x0301A4E0 / 0x0301A810 / 0x0301AAF8, H3 0x02177E10, H4 0x03014F48, H5 0x0264FFAC, H6
+  0x024EA08C, H7 0x02246170, H9 0x02D1FDE0 / 0x02D1FDF4 / 0x02D1FE08, H10 / H11 0x029EA3FC / 0x029EA418, and H8 0x04B7F144 in
+  be400445 only (placed with the cave's signature); 0189's 0x021791A4, 0x02179494, 0x02FF298C. 0188's refresh of 0189's patch changed
+  only its context (the added lines the same but one comment).
+- Fresh trees before the push: 88 patches (0189) and 89 (0188 under it): every test and check passed.
+- Sent as `cemu-smash4-0189-friend-kit-F6.zip` (sha1 675def1a...), for the room's match on rollback (F6), the room's stages and the seeds
+  (F4 / F6).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
