@@ -8217,6 +8217,10 @@ GekkoNet's frame advantage). The build's patch number (`SMASH4_PATCH_LAST`, the 
 Cemu's `LatteTiming.cpp` gets three calls (`LatteTiming_signalVsync`: the vsync timed; `LatteTiming_NotifyHostVSync`: the
 vblank measured, nothing signalled while the clock runs; `LatteTiming_HandleTimedVsync`: its signal skipped while the clock runs).
 
+The first Actions build of 0186 (8af599a) failed on MSVC: the clock pacer's counter was named `far`, which Windows' headers
+define as an empty macro (`uint32_t far = 0;` became `uint32_t = 0;`). It is `farRun` now, and `run_rollback_store_test.sh`
+compiles `Smash4Net.cpp` with `-Dfar= -Dnear=` so a fresh tree catches the next one (the old patch fails there at the same lines).
+
 Checked here (0186):
 - `net_mapping_test.cpp` `TestClock0186` (the timing model): auto's choice (60 / 59.94 Hz -> display; 120 / 144 / 165 Hz and none ->
   the clock); Cemu's ladder on 60 / 120 / 144 / 165 / 240 Hz displays (0.3 ms wake jitter) against the clock (100 % within 16.17 -

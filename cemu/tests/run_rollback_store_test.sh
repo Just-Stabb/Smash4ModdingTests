@@ -15,7 +15,7 @@ SAN=""
 for f in "$G"/src/*.cpp; do
   g++ -std=c++20 -w -O1 $SAN -DGEKKONET_STATIC -I"$G/include" -I"$G/include/private" -I"$G/thirdparty" -I"$G/thirdparty/asio" -c "$f" -o "$OUT/$(basename "$f" .cpp).o" &
 done
-g++ -std=c++20 -w -O1 $SAN -DGEKKONET_STATIC -I"$C/src" -I"$G/include" -c "$C/src/Cafe/Smash4/Smash4Net.cpp" -o "$OUT/Smash4Net.o" &
+g++ -std=c++20 -w -O1 $SAN -DGEKKONET_STATIC -Dfar= -Dnear= -I"$C/src" -I"$G/include" -c "$C/src/Cafe/Smash4/Smash4Net.cpp" -o "$OUT/Smash4Net.o" &
 wait
 g++ -std=c++20 -w -O1 $SAN -DFMT_HEADER_ONLY -DCEMU_DEBUG_ASSERT=0 -DENABLE_VULKAN -DENABLE_OPENGL -D__linux__ \
   -I"$C/src" -I"$C/src/Common" -I"$C/dependencies" -I"$C/dependencies/Vulkan-Headers/include" -I"$C/dependencies/ih264d/common" \

@@ -177,7 +177,7 @@ index 2723a0b..3f80097 100644
 +		float on = 0.6f, off = 0.2f, stretch = 0.015f, holdAt = 2.5f;
 +		uint32_t holdFrames = 120;
 +		bool slowing = false;
-+		uint32_t far = 0;
++		uint32_t farRun = 0;
 +		uint64_t slowFrames = 0, holds = 0, switches = 0;
 +		struct Out
 +		{
@@ -196,10 +196,10 @@ index 2723a0b..3f80097 100644
 +				o.stretch = stretch;
 +				slowFrames++;
 +			}
-+			far = ahead >= holdAt ? far + 1 : 0;
-+			if (far >= holdFrames)
++			farRun = ahead >= holdAt ? farRun + 1 : 0;
++			if (farRun >= holdFrames)
 +			{
-+				far = 0;
++				farRun = 0;
 +				o.hold = true;
 +				holds++;
 +			}
