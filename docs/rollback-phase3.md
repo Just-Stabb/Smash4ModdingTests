@@ -3698,6 +3698,8 @@ select's ready. Open for the next stages: the fighter pick may survive the quit 
 own Quit leaves the host waiting (its 10-s fallback to test); then the room's Start into the rollback match. Details:
 docs/with-friends-piggyback.md 20; cemu/README.md "0187".
 
+Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

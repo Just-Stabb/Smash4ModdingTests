@@ -8333,6 +8333,35 @@ The field run (one PC, two Cemus with `F6_host.bat` / `F6_join.bat`, as 18.9; do
 host's room, pick fighters and a stage to the waiting stage; the host pauses and Quits; both should be on the character select with
 the room kept; the host changes a rule; both pick again and start. The `[rm] 0187` lines and the summary line answer it.
 
+### Build record: 0183 (the With Friends room on two PCs)
+
+- Actions run 48952392471 (16785f8): success. Kit artifact 16607986847 (sha256 fd3f2527...); main artifact 16608081646 (sha256
+  ff9951fc...). Cemu.exe sha1 b1d17f4a... in both.
+- built-from-commit 16785f8; patches-applied ends with 0183; every bat (F6_host.bat / F6_join.bat new, zipping to `..._logs.partial.zip`
+  first) and the guide match the repo; the hello is `0101-0183`.
+- The hooks 0x029EE3B8, 0x029E65A4, 0x030B68B8, 0x029EBFC4, 0x029EB730, 0x0339C25C and 0x033949DC read the same in cross_f v288 and
+  be400445, and none is an import relocation.
+- A fresh tree of 29f2f1f + 0101 - 0183 (83 patches): every test and check passed before the push.
+- Sent as `cemu-smash4-0183-friend-kit-F6.zip` (sha1 836c0655...), for run 128 (two Cemus, one PC: the guest's list stale; fixed in 0185).
+
+### Build record: 0184 - 0187 (the Profile name editor, the friend list's room, an even 60 fps, Quit keeps the room)
+
+- Actions run 48961247596 (48b0178, 0184 + 0185): success, not sent (0186 followed within the hour).
+- Actions run 48962205983 (8af599a, + 0186): **failure** on MSVC: 0186's clock pacer had a member named `far`, an empty macro in
+  Windows' headers (Smash4Net.h 509 / 528, C2059). Fixed in d89357f (`farRun`); `run_rollback_store_test.sh` now compiles
+  `Smash4Net.cpp` with `-Dfar= -Dnear=` so a Linux fresh tree fails the same way. Actions run 48964248347 (d89357f): success, not sent.
+- Actions run 48965391535 (f3b6bd1, 0184 - 0187): success. Kit artifact 16614155974 (sha256 e92371f7...); main artifact 16613233530
+  (sha256 3413f5fb...). Cemu.exe sha1 c38bff63... in both.
+- built-from-commit f3b6bd1; patches-applied ends with 0187; all 10 bats and the guide match the repo; the hello is `0101-0187`;
+  `CEMU_SMASH4_NET_CLOCK` and `CEMU_SMASH4_ROOM_QUIT` are in the exe.
+- Hooks checked in cross_f v288 and be400445 (the same words, no import relocation): 0184's four (0x021BF408, 0x021C1608, 0x021C34F0,
+  0x021C31A4); 0185's 0x029CFD68 and its 111 checked words; 0186 hooks no game word; 0187's six (0x02859890, 0x0285A4A4, 0x021787D0,
+  0x02FD903C, 0x02FDC244, 0x02FD9478).
+- Fresh trees before each push: 84 / 85 / 86 / 87 patches, every test and check passed (one 86-patch run failed the wall-clock check of
+  `TestNetClock0186` on a loaded machine and passed on reruns; the same for `TestSuddenDeath0158`'s two-session check once).
+- Sent as `cemu-smash4-0187-friend-kit-F6.zip` (sha1 c291a971...), for the room run (F6 bats: the friend list, Quit back to the
+  select, the Profile name) and an F4 run for the even clock.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
