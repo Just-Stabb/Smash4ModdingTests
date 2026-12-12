@@ -3585,6 +3585,17 @@ flow's agreed flags, not the character select's ready. 0183 (`F6_host.bat` / `F6
 name from one per-PC setting (PLAYER by default). Details: docs/with-friends-piggyback.md 18.4 (the run) and 18 (0183); keeping the
 room on Quit (back to the character select to change the rules) is the next stage (18.6).
 
+## Run 128: two Cemus in the With Friends room (F6, the 0183 kit); 0185
+
+Two Cemus on one PC, `F6_host.bat` / `F6_join.bat` (HOST / GUEST): the room link came up and each had the other's hello, the host
+created its room, but the guest's With Friends list showed the host's entry with Join greyed out and no name. The game had read the
+host's presence once, before it hosted, and Cemu's nn_fp never sends a friend notification without a friend server session, so the
+game's friend manager never read it again; the name was blank because Cemu's GetFriendScreenName cleared 11 names over a one-name
+IPC buffer (the pid included). 0185 delivers the notifications at level 7 (the presence read again: Join lit while the host's room
+has space), fixes the clear, carries the host game's own presence and each player's Profile greeting in the hello (the greeting in
+the other's list balloon; never written into the save), and bases the checklist's "offered" on what the game read; the netplay
+hello is 0101-0185. Details: docs/with-friends-piggyback.md 18.9; cemu/README.md "0185".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

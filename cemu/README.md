@@ -8054,8 +8054,92 @@ A, type, Enter; the oval; reopen; click the oval. Inferred until then: that slot
 mirrored on the GamePad (a click on the TV window); the oval's rectangle; that 10 wide letters fit; the font's Latin-1; that a
 name-only change asks no "save changes?"; that 0x03268704 hides the cursor.
 
+### 0185: the With Friends list shows the host's room (run 128: the guest saw the host's entry with Join greyed out and no name)
+
+Run 128 (two Cemus on one PC, the 0183 kit, `F6_host.bat` / `F6_join.bat`, the names HOST / GUEST): the room link came up and each
+PC had the other's hello, but on the guest's With Friends list the host's entry never showed its room: Join was greyed out and the
+name was blank, although the host was hosting (docs/with-friends-piggyback.md 18.9). The cause is in Cemu, not the bridge: the game
+read the host's presence once, 8.8 s in, before the host had made its room (mode 0, no gathering), and nothing ever made it read
+again. Cemu stays offline; only Cemu code and runtime hooks; the exes unchanged.
+
+What was read (cross_f v288 and be400445, the 81 words the same in both; none at an import relocation; with-friends-piggyback.md 18.9):
+- **The friend manager** (`[lib::net +0xC]`) keeps one entry per friend (0x38 bytes: +1 online, +2 a friend, +4 the pid, +8 - +0x1C
+  the presence's game mode, +0x20 its app data). It reads nn_fp at its list fill 0x03385278 (GetFriendList, then each friend's add
+  0x03385198: GetFriendRelationship, GetFriendPresence), which runs at its init, the login's callback and 0x03385ABC only, and again
+  only from its **notification handler 0x033855C8** (set with nn_fp's SetNotificationHandler at 0x03385860, the mask 0xFFFFF): 6, the
+  presence changed -> the entry's update 0x03384E88 (GetFriendPresence again, then the event 0xD); 9, a friend added -> 0x03385198.
+- **Cemu's nn_fp never delivered a notification offline**: iosu_fpd's TimerUpdate, the only place that sends them without a waiting
+  request, returned at once while there is no friend server session.
+- **The list** (WifiViewFriendListScene) builds its rows from the manager's entries (0x02294BA4: when it opens, and every 600 frames
+  with no input for 120, 0x02295AD4) and gives each friend a status with the classifier 0x029CED14: a friend, online, this game's id
+  (lib::net +0x24), a gathering, joinGameMode & 0xF == 1, its host a friend online in the list, app data [0] / [4] under 4: the
+  status [1] bit 1 (0 / 1); [0] or [4] 4 or more: 2 / 3 (full); no gathering 0xB / 0xA; another game 0xC; offline 0xE.
+- **Join's enable** (0x022959B0 - 0x022959C8): the selected row's status 0 or 1; anything else plays the refused sound (Join grey).
+- **The name**: the row's 0x029D0344 calls GetFriendScreenName for one pid. Cemu's handler cleared 11 names (0xF2 bytes) whatever
+  the count; one name's IPC buffer is 0x80 bytes with the pid list at +0x20 (FPIpcContext: each vector 32-byte aligned, outputs first),
+  so the pid read back 0, matched nobody and the name came back empty (GetFriendMii, the same pid pointer, logged "faked"; the name
+  never did). An upstream Cemu bug that only shows with one name and a made-up friend.
+- **The greeting balloon**: the row builder (0x02293FC0) calls 0x029CFC94, which looks for the friend's pid in the save's 100 friend
+  profiles (`[0x1048EC8C] +0x240`, 0xE8 each) and copies its greeting (+0xA, 17 units: 16 and the end), +8 (-> +0x22) and +4 (-> +0x24)
+  into the row's 0x28-byte record; none found: 0 (**0x029CFD68** `li r3, 0`) and an empty balloon. The loaded profile outside the
+  Profile scene is the save's own record, `[0x1048EC8C] +0xB0` (0x030C7404; the save loaded when `[0x104976D4]` is set, 0x0300B404's
+  fast path), the same layout (the greeting setter 0x030C646C takes 40 units).
+- **The game's own presence** (UpdateGameMode, NetSystem +0x98): offline, the host's Create Room sent all its NEX fields 0 and app data
+  `00000000 01 00..` ([4] the room's players, set by NETROOM's 0x029E3D24; [1] bit 2 when full).
+
+What 0185 does (level 7 only, `CEMU_SMASH4_NET_FRIENDS_PROBE=7` / `rooms`, while there is no friend server session; one more hook):
+- **Notifications** (iosu_fpd.cpp): TimerUpdate, at level 7 with no session, takes the probe's notifications, queues them in the
+  notification queue NEX's use and sends them to every client as Cemu does online (the mask's filter, the waiting GetNotificationAsync),
+  so nn_fp calls the game's handler. The probe queues one when the other PC's player changes as the game would read it (its presence,
+  its name, its Mii, its greeting; a dropped link): 6 when the game's list holds it (GetFriendList answered it, or a 9 was sent), else
+  9; held while the game's handler isn't set (SetNotificationMask tells the probe its mask). The list's rows show it at their next
+  rebuild (when the list opens, or the 10-s idle refresh).
+- **The presence**: while the other PC hosts and the link is up, 0183's joinable presence (this game's id, mode 1, its host itself, the
+  made-up gathering 0x7FF0A001) with the host game's own UpdateGameMode fields where it made them (in practice its app data: the
+  players, full), carried in the hello. A host of a 0183 / 0184 build: 0183's app data ([0] / [4] 1).
+- **The name**: GetFriendScreenName clears the count's names at level 7 (iosu_fpd.cpp), so the pid survives and the other PC's name
+  (`Smash4NetName`, PLAYER by default) comes back.
+- **The greeting**: each PC reads its own greeting from the save's profile (every 500 ms once the save is loaded; 40 units at most)
+  and sends it in the hello, again when it changes (the Profile screen's greeting edit reaches the other PC within a second, as 0184's
+  name does). The hook at **0x029CFD68** gives the other PC's pid its own greeting (16 units and the end, +0x22 / +0x24 from its
+  profile's +8 / +4) and 1; an empty greeting: found, empty (the game's own empty balloon); no greeting came (an older build) or any
+  other pid: 0 as before. Only the row's record is written, **never the save**.
+- **The Mii square**: unchanged. nn_fp's GetFriendMii already gives the other PC's own account Mii (0183); drawing it needs FFL's
+  resources, which Cemu doesn't have offline (inferred: the same blank square as the Profile screen's, 0184's Mii diagnosis).
+- **The checklist** (`smash4_friends_probe.txt`): "the other PC offered in the friend list (it hosts; 0185: the presence the game
+  read)" is yes only when GetFriendPresence gave the game a presence the list's classifier (modelled) puts at 0 / 1, not from this
+  PC's own state (0183 counted any nn_fp call that built the friend). A new line gives the notifications sent, the presence reads and
+  the last one's status, the greetings shown, and each PC's greeting.
+- **The hello grows** (a tail after 0183's: 0x85, the game's presence, the profile's greeting with +8 / +4; a 0183 / 0184 build reads
+  past it): **the netplay hello is bumped to 0101-0185**, so the F4 netplay refuses a 0183 / 0184 build paired with this one.
+- **Logged** (`[fp] 0185`): the install (81 words, the hook) or why not ("pass 7 as 0183"); the game's handler and its mask; each
+  notification (6 / 9, why); each presence the game read and the list's status (modelled); each greeting shown; this player's greeting
+  read / changed; the game's own presence. **81 code words checked, all or none** (one not as read: pass 7 stays as 0183).
+
+Checked here (0185):
+- `rollback_store_test.cpp` `TestFriendsProbe0185`, with the game's friend manager (list fill, handler, entry update), the list's
+  classifier and Join's enable modelled from the code, the other PC on an in-memory room link: (A) the hello's tail (the presence, the
+  greeting cut at 40; an older hello reads as before; a cut tail as none); (B) the install (a 0185 word not as read: pass 7 as 0183, the
+  site untouched; as read: 2 hooks, the protocol 0101-0185, the build "0185 local"); (C) the guest: the manager starts before the
+  other PC's hello (9: added, Join off), its list read again (listed), the host's Create Room (6: in a room to join, the host game's own
+  app data, **Join on**), its room full (status 2, Join off) and not, a host of an older build, the name through the IPC buffer model,
+  the greeting in the row's balloon (16 units, an empty one, none from an older build, another friend's row; the save byte-for-byte
+  untouched), this player's greeting from the save (not loaded: none; loaded; changed: sent again; 45 units cut at 40), the game's own
+  presence carried, a dropped link (Join off) and back, the checklist (NO before the game read, yes after), a handler not set yet
+  (held). **Without the fix** (D: a 0185 word not as read, Cemu's 11-name clear) 5 fail: the presence read again; Join on; the name;
+  the greeting; the checklist's offered from the game's read. The 0183 test's checklist line and the hello / build expectations
+  (0101-0185, "0185 local") follow.
+- `iroh_link_test.cpp` `TestRoomLink`: the largest 0185 hello (370 bytes) whole and in order through 30 % loss.
+- `check_gameplay_sites.py`: 81 0185 sites.
+- A fresh tree of 29f2f1f + 0101 - 0185 (85 patches): the rollback store test all passed (the 0185 checks; without the fix 5 fail), the net mapping test all passed, `TestRoomLink` passed (built against the tree's Smash4Net.cpp; the rest of `iroh_link_test` not run here: the iroh cargo build ran out of disk), `check_gameplay_sites.py` 0 of 2039 sites differ on both exes, `check_loaded_words.py` 1463 words, 0 ERROR on both exes (no 0185 word at an import relocation), the python tests and `bat_paren_check` (96 bats, 0 ERROR) pass.
+
+The field run (one PC, two Cemus; docs/with-friends-piggyback.md 18.9): as run 128, then on the guest the host's entry shows HOST, its
+room (Join lit) and its greeting; Join puts the guest in the room. Inferred until then: that the list's rows show the change at their
+next rebuild (not traced live); that the balloon draws the record as the game's own profile path leaves it; the Mii square stays
+blank (FFL).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0184), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0185), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

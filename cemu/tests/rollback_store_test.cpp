@@ -96,7 +96,10 @@
 // requests passed over and the scenes put back as the timeline's at a restore, the session's left-overs taken out at its end (TestSceneFix0182).
 // 0184: the Profile screen's name editor (TestProfileName0184: OptionViewProfileScene's code modelled; the cursor's 7th position, the name
 // keyboard, the result saved through Smash4NetName, the touch, the frame, the gating, without each hook).
-// Build and run against a Cemu tree with patches 0101-0184 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0185 (run 128): the With Friends list (TestFriendsProbe0185: the friend manager's list fill, notification handler and entry update, the
+// list's classifier and Join's enable modelled; nn_fp's notifications at level 7, the hello's tail (the game's presence, the greeting), the
+// name's IPC clear, the greeting balloon's hook, this player's greeting from the save, the checklist from the game's read, without the fix).
+// Build and run against a Cemu tree with patches 0101-0185 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
@@ -6905,7 +6908,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0183" && build.size() >= 20);
+	CHECK(patches == "0101-0185" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6920,15 +6923,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0183, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0185, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0183 here, "
-		"0101-0127 there; this build: patches 0101-0184 (protocol 0101-0183), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0185 here, "
+		"0101-0127 there; this build: patches 0101-0185, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9408,7 +9411,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0183\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0185\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12579,7 +12582,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0183\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0185\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13334,7 +13337,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0183\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0185\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13669,7 +13672,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0183\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0185\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13883,7 +13886,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0183\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0185\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14079,8 +14082,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0183\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0183\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0185\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0185\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15228,7 +15231,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0183");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0185");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15522,8 +15525,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0184 (protocol 0101-0183), commit local (the protocol "
-		"both PCs need: patches 0101-0183") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0185, commit local (the protocol "
+		"both PCs need: patches 0101-0185") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15533,11 +15536,12 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0183 (compared; 0181: the music out of the rules; 0183: the room channel) and the build (not; 0184: the build only)
-	CHECK(s_netHelloPatches == "0101-0183" && s_netBuildId == "0184 local");
+	// 2. the hello: the protocol 0101-0185 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
+	// hello's tail) and the build (not; 0184: the build only)
+	CHECK(s_netHelloPatches == "0101-0185" && s_netBuildId == "0185 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0183\n") != std::string::npos && h.find("\n~build=0184 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0185\n") != std::string::npos && h.find("\n~build=0185 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -16206,7 +16210,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0183\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0185\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16502,7 +16506,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0183\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0185\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19642,7 +19646,7 @@ static void TestFriendsProbe0183()
 	RbFpInstall();
 	CHECK(s_fp7On && s_fpHooked == hooked6 + 1 && memory_readU32(RB_FP7_NAME) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (1 hook; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0183): this PC's player (the station 0x7e123456, the name "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0185): this PC's player (the station 0x7e123456, the name "
 		"\"\xC3\x85nne-Marie\" from smash4_net_name.txt)", std::size(s_fp7Words))));
 	CHECK(summary().find("level 7 (pass 7 (0183): pass 6 on two PCs") != std::string::npos);
 	// 2. the link up: the hellos both ways; nn_fp's friend the other PC's player, its Mii and name; not joinable until it hosts
@@ -19819,8 +19823,8 @@ static void TestFriendsProbe0183()
 			"room link up") != std::string::npos);
 		CHECK(s.find("pass 7: the other PC's player: 0x7e00b0b0, the name \"Bob\", hosting a room, its Mii came, its build 0183 other\n") !=
 			std::string::npos);
-		CHECK(s.find("pass 7 checklist (18, 0183; the host's and the guest's together): the other PC offered in the friend list (it hosts) yes; "
-			"Join given 1 yes; 0x8D sent 1 / received 0; 0x8E sent 0 / received 1; this PC a guest whose join state went 1 -> 2 yes; "
+		CHECK(s.find("pass 7 checklist (18, 0183; the host's and the guest's together): the other PC offered in the friend list (it hosts; 0185: "
+			"the presence the game read) (not known: 0185 not placed); Join given 1 yes; 0x8D sent 1 / received 0; 0x8E sent 0 / received 1; this PC a guest whose join state went 1 -> 2 yes; "
 			"CharacterSelectFriendScene yes; both PCs' stations in the table yes; the other PC's name \"Bob\"") != std::string::npos);
 	}
 	// 6. the host leaves (its hello: not in a room): the station left and the error (the host gone); its restart: its player forgotten
@@ -20581,6 +20585,536 @@ static void TestProfileName0184()
 		"each hook: %s\n", failText.c_str());
 }
 
+// 0185 (run 128: the guest's With Friends list showed the host's entry with a stale presence, Join greyed out, no name): the game's friend
+// manager modelled from its code (cross_f v288 = be400445): its list fill 0x03385278 (GetFriendList, each friend added: 0x03385198), its
+// notification handler 0x033855C8 (6: the entry's update 0x03384E88, GetFriendPresence; 9: added), the entry's fields as 0x03384E88 stores
+// them; iosu_fpd's TimerUpdate at level 7 without a friend server session (the probe's notifications, the mask's filter as
+// SendQueuedNotifications'); the list's classifier 0x029CED14 and Join's enable 0x022959B8 (the status 0 / 1)
+struct Fp185Fm
+{
+	struct E
+	{
+		bool online = false, isFriend = false;
+		uint32 pid = 0, flags = 0, type = 0, game = 0, mode = 0, host = 0, group = 0;
+		uint8 app[0x14] = {};
+	};
+	std::vector<E> e;
+	uint32 mask = 0, reads = 0, delivered6 = 0, delivered9 = 0;
+	E* Find(uint32 pid)
+	{
+		for (E& x : e)
+			if (x.pid == pid)
+				return &x;
+		return nullptr;
+	}
+	void Read(E& x)                                  // 0x03384E88: GetFriendRelationship, GetFriendPresence (iosu_fpd's fake: its pid only)
+	{
+		Smash4Probe::FriendsProbeFakeFriend f;
+		if (!FriendsProbeFriend(f) || f.pid != x.pid)
+			return;                                  // (isValid 0: the entry as it was)
+		FriendsProbePresenceGiven(f, true);          // (iosu_fpd's GetFriendPresence fake)
+		reads++;
+		x.isFriend = f.relationship == 3;
+		x.online = true;
+		x.flags = f.joinFlagMask;
+		x.type = f.matchmakeType;
+		x.game = f.joinGameId;
+		x.mode = f.joinGameMode;
+		x.host = f.hostPid;
+		x.group = f.groupId;
+		memcpy(x.app, f.appSpecificData, 0x14);
+	}
+	void Fill()                                       // 0x03385278 (its init, the login's callback): GetFriendList, then each added
+	{
+		e.clear();
+		Smash4Probe::FriendsProbeFakeFriend f;
+		if (FriendsProbeFriend(f))
+		{
+			FriendsProbeListed(true, f.pid);
+			E x;
+			x.pid = f.pid;
+			e.push_back(x);
+			Read(e.back());
+		}
+		else
+			FriendsProbeListed(false, 0);
+	}
+	void Handler(uint32 type, uint32 pid)            // 0x033855C8 (r3 the type, r4 the pid)
+	{
+		if (type == 6)
+		{
+			delivered6++;
+			if (E* x = Find(pid))
+				Read(*x);
+		}
+		else if (type == 9)
+		{
+			delivered9++;
+			E x;                                     // (0x03385198: no duplicate test)
+			x.pid = pid;
+			e.push_back(x);
+			Read(e.back());
+		}
+	}
+	void Timer()                                      // iosu_fpd's TimerUpdate (once a second)
+	{
+		for (const Smash4Probe::FriendsProbeNotification& n : FriendsProbeTakeNotifications())
+			if (mask & (1u << n.type))
+				Handler(n.type, n.pid);
+	}
+	uint32 Status(uint32 pid, uint32 gameId)         // 0x029CED14
+	{
+		const E* x = Find(pid);
+		if (!x)
+			return 0xE;
+		if (!x->isFriend)
+			return 0xF;
+		if (!x->online)
+			return 0xE;
+		if (!x->game)
+			return 0xD;
+		if (x->game != gameId)
+			return 0xC;
+		if (!x->group)
+			return 0xB;
+		const uint32 m = x->mode & 0xF;
+		if (m == 1)
+		{
+			const E* h = Find(x->host);              // 0x029CF31C, the host's entry: valid, a friend, online
+			if (!h || !h->isFriend || !h->online)
+				return 4;
+			const uint8 most = std::max(x->app[4], x->app[0]);
+			if (most < 4)
+				return (x->app[1] >> 1) & 1;
+			return (x->app[1] & 2) ? 3 : 2;
+		}
+		if (m == 5 || m == 6 || m == 8)
+			return 7;
+		if ((m >= 2 && m <= 4) || m == 7)
+			return 8;
+		return 0xB;
+	}
+	bool JoinOn(uint32 pid, uint32 gameId) { return Status(pid, gameId) <= 1; }   // 0x022959B8
+};
+static void Fp185Code()
+{
+	for (const RbF2Word& w : s_fp185Words)
+		memory_writeU32(w.a, w.w);
+}
+// the host game's own UpdateGameMode as run 128's host made it offline (all its NEX fields 0, the app data's [4] the room's players)
+static void Fp185HostGm(uint8* gm, uint8 players, uint8 flags1)
+{
+	memset(gm, 0, 0x2C);
+	gm[0x18 + 4] = players;
+	gm[0x18 + 1] = flags1;
+}
+
+static void TestFriendsProbe0185()
+{
+	const auto cfg0 = s_netCfg;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0185_friends.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto summary = [] {
+		RbFpWriteSummary("the test");
+		std::ifstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"));
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const fs::path idFile = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
+	std::error_code ec;
+	unsetenv("CEMU_SMASH4_NET");
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS");
+	{
+		std::ofstream fo(idFile, std::ios::trunc);
+		fo << "Smash 4 netplay (patch 0172): this player's made-up id, a random value (no account's): 00123456\n";
+	}
+	s_fp3ProfDone = false;
+	setenv("CEMU_SMASH4_NET_NAME", "GUEST", 1);        // (the test override, read with the settings)
+	const uint32 pid = 0x7E123456, bob = 0x7E00B0B0;
+	const uint32 net = 0x2F3A0000, gameId = 0x10110E00;
+	memory_writeU32(RB_FP3_LIBNET_PTR, net);
+	memory_writeU32(net + 0x24, gameId);
+	// the save (0x0300B404's): loaded, this player's profile at +0xB0, the friends' 100 profiles at +0x240 (none the other PC's)
+	const uint32 save = 0x2F3B0000, own = save + RB_FP185_OWN_PROFILE;
+	memset(memory_base + save, 0x5A, 0x240 + 100 * 0xE8);
+	memset(memory_base + own, 0, 0x190);
+	memory_writeU32(RB_FP185_SAVE_LOADED, 0);
+	memory_writeU32(RB_FP185_SAVE_PTR, save);
+	auto ownGreeting = [&](const std::u16string& g) {
+		for (uint32 i = 0; i < 0x29; i++)
+			memory_writeU16(own + 0xA + i * 2, i < g.size() ? (uint16)g[i] : 0);
+	};
+	ownGreeting(u"Hi HOST!");
+	memory_writeU8(own + 8, 3);
+	memory_writeU32(own + 4, 0x01020304);
+	std::vector<uint8> saveBefore(memory_base + save + 0x240, memory_base + save + 0x240 + 100 * 0xE8);
+	auto saveSame = [&] { return !memcmp(saveBefore.data(), memory_base + save + 0x240, saveBefore.size()); };
+
+	// A. the hello's tail: the game's presence and the greeting carried (40 units at most); a 0183 / 0184 hello (no tail) reads as before,
+	// without them; a cut tail taken as none
+	{
+		RbFp7Peer h;
+		h.pid = bob;
+		h.state = 1;
+		h.roomHost = bob;
+		h.name = "HOST";
+		h.build = "0185 other";
+		h.gmOk = true;
+		Fp185HostGm(h.gm, 1, 0);
+		h.gm[0] = 0xAB;
+		h.profOk = true;
+		h.profByte = 7;
+		h.profWord = 0xA1B2C3D4;
+		h.greeting = std::u16string(45, u'x');
+		const auto d = RbFp7HelloMake(h);
+		RbFp7Peer r;
+		CHECK(RbFp7HelloRead(d, r) && r.gmOk && r.gm[0] == 0xAB && r.gm[0x18 + 4] == 1 && r.profOk && r.profByte == 7 && r.profWord == 0xA1B2C3D4 &&
+			r.greeting.size() == RB_FP185_GREETING_MAX && r.name == "HOST" && r.build == "0185 other");
+		const size_t tail = 1 + 1 + 0x2C + 1 + 1 + 4 + 1 + 2 * RB_FP185_GREETING_MAX;
+		CHECK(d.size() > tail && d[d.size() - tail] == RB_FP185_TAIL);
+		std::vector<uint8> old(d.begin(), d.end() - tail);   // (what a 0183 / 0184 build sends)
+		CHECK(RbFp7HelloRead(old, r) && r.hello && !r.gmOk && !r.profOk && r.name == "HOST");
+		std::vector<uint8> cut(d.begin(), d.end() - 7);
+		CHECK(RbFp7HelloRead(cut, r) && r.hello && !r.gmOk && !r.profOk);
+	}
+
+	// B. the install at level 7: a 0185 word not as read: pass 7 as 0183 (its one hook), 0185's site untouched; as read: one more hook
+	s_fp7MuxTest.reset();
+	s_fp7Call = Fp7Call;
+	s_fp7NoThread = true;
+	s_fp7OnCall = nullptr;
+	s_fp7Calls.clear();
+	auto other = std::make_unique<Fp7Other>(bob, "HOST", 0xC1C1);
+	s_fp7MuxTest = other->mine;
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "rooms", 1);
+	RbNetReadSettings();
+	CHECK(s_fpLevel == 7);
+	Fp7Code();
+	Fp185Code();
+	memory_writeU32(0x0338585C, 0x3863FFFE);
+	RbFpInstall();
+	const uint32 hooked7 = s_fpHooked;
+	CHECK(s_fp7On && !s_fp185On && memory_readU32(RB_FP185_GREETING) == 0x38600000);
+	CHECK(has("[fp] 0185: the With Friends list's part NOT placed (0x0338585c is 0x3863fffe, expected 0x3863ffff"));
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(s_fp7On && s_fp185On && s_fpHooked == hooked7 + 1 && memory_readU32(RB_FP185_GREETING) == (1u << 26));
+	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
+	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0185)", std::size(s_fp7Words) + std::size(s_fp185Words))));
+	CHECK(s_netHelloPatches == "0101-0185" && s_netBuildId == "0185 local");
+	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
+	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
+
+	// C. this PC is the guest (run 128). 1. the game's friend manager starts before the other PC's hello: no friend; its handler set
+	Fp185Fm fm;
+	fm.Fill();
+	CHECK(fm.e.empty());
+	fm.mask = 0xFFFFF;
+	FriendsProbeNotificationMask(fm.mask);
+	CHECK(has("the game's nn_fp notification handler set (SetNotificationHandler, the mask 0xfffff: the presence change 6 in, a friend added 9 in)"));
+	// 2. the other PC's hello (not in a room): a friend added (9), online, playing, Join off
+	other->Hello(0, 0);
+	Fp7Pump(*other);
+	CHECK(s_fp7Alive && s_fp7Peer.hello && s_fp185Due);
+	fm.Timer();
+	CHECK(fm.delivered9 == 1 && fm.delivered6 == 0 && fm.e.size() == 1 && fm.e[0].pid == bob && fm.e[0].online && fm.e[0].isFriend);
+	CHECK(fm.Status(bob, gameId) == 0xB && !fm.JoinOn(bob, gameId) && s_fp185Status == 0xB);
+	CHECK(has("nn_fp's notification 9 (a friend added: the game's list didn't hold it) for the other PC's player 0x7e00b0b0 to the game's "
+		"handler 0x033855C8 (iosu_fpd's TimerUpdate; no friend server session): online, not in a room, the name \"HOST\""));
+	fm.Timer();
+	Fp7Pump(*other);
+	fm.Timer();
+	CHECK(fm.delivered9 == 1 && fm.delivered6 == 0 && fm.reads == 1);   // (nothing changed: nothing sent)
+	CHECK(summary().find("the other PC offered in the friend list (it hosts; 0185: the presence the game read) NO;") != std::string::npos);
+	// 3. the friend manager's list read again (the login's callback): listed: changes come as 6 from now on
+	fm.Fill();
+	CHECK(fm.e.size() == 1 && fm.reads == 2);
+	// 4. the host does Create Room: its hello (hosting) with its game's own presence (run 128's bytes: the app data's [4] 1): 6, the
+	// presence read again: in a room to join, Join on
+	other->me.gmOk = true;
+	Fp185HostGm(other->me.gm, 1, 0);
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	fm.Timer();
+	CHECK(fm.delivered6 == 1 && fm.delivered9 == 1 && fm.e.size() == 1 && fm.reads == 3);
+	CHECK(fm.e[0].group == RB_FP3_GATHERING && fm.e[0].host == bob && (fm.e[0].mode & 0xF) == 1 && fm.e[0].game == gameId && fm.e[0].flags == 1 &&
+		fm.e[0].app[4] == 1 && fm.e[0].app[0] == 0);
+	CHECK(fm.Status(bob, gameId) == 0 && fm.JoinOn(bob, gameId) && s_fp185Status == 0 && s_fp185GivenJoin == 1);
+	CHECK(has("nn_fp's notification 6 (its presence changed) for the other PC's player 0x7e00b0b0 to the game's handler 0x033855C8 (iosu_fpd's "
+		"TimerUpdate; no friend server session): in a room to join (game 0x10110e00, mode 1, host 0x7e00b0b0, gathering 0x7ff0a001, app data "
+		"0000000001000000000000000000000000000000: the host game's own)"));
+	CHECK(has("GetFriendPresence gave the game the other PC's player 0x7e00b0b0: online (game 0x10110e00, mode 1, host 0x7e00b0b0, gathering "
+		"0x7ff0a001, app data 0000000001000000000000000000000000000000): the list's status 0 (in a room to join: Join on)"));
+	{
+		const std::string s = summary();
+		CHECK(s.find("the other PC offered in the friend list (it hosts; 0185: the presence the game read) yes;") != std::string::npos);
+		CHECK(s.find("pass 7, 0185 (the With Friends list): nn_fp's notifications to the game's handler: 6 (presence) 1, 9 (added) 1 (its mask "
+			"0xfffff); GetFriendPresence gave the game the other PC's player 3 times (1 in a room to join), the last: game 0x10110e00") !=
+			std::string::npos);
+	}
+	// 5. its room full (the app data's [4] 4, [1] bit 2): Join off; a player out again: on
+	Fp185HostGm(other->me.gm, 4, 4);
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	fm.Timer();
+	CHECK(fm.Status(bob, gameId) == 2 && !fm.JoinOn(bob, gameId) && s_fp185Status == 2);
+	Fp185HostGm(other->me.gm, 2, 0);
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	fm.Timer();
+	CHECK(fm.Status(bob, gameId) == 0 && fm.JoinOn(bob, gameId) && fm.delivered6 == 3);
+	// a host of a build before 0185 (no tail): 0183's presence, Join on
+	other->me.gmOk = false;
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	fm.Timer();
+	CHECK(fm.e[0].app[0] == 1 && fm.e[0].app[4] == 1 && fm.JoinOn(bob, gameId) && fm.delivered6 == 4);
+	other->me.gmOk = true;
+	Fp185HostGm(other->me.gm, 1, 0);
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	fm.Timer();
+	// 6. the entry's name: GetFriendScreenName for one pid (0x029D0344): its IPC buffer (FPIpcContext: each vector 32-byte aligned,
+	// the outputs first): the name (22 bytes) at 0, the language list (none) and the pid list at 0x20, the count 0x40, the flag 0x60
+	auto screenName = [&](size_t cleared) {
+		uint8 ipc[0x80] = {};
+		ipc[0x20] = (uint8)(bob >> 24);
+		ipc[0x21] = (uint8)(bob >> 16);
+		ipc[0x22] = (uint8)(bob >> 8);
+		ipc[0x23] = (uint8)bob;
+		ipc[0x43] = 1;
+		memset(ipc, 0, std::min<size_t>(cleared * 22, sizeof(ipc)));   // (Cemu's 11: 0xF2 bytes, past the buffer's 0x80 too)
+		const uint32 askedPid = ((uint32)ipc[0x20] << 24) | ((uint32)ipc[0x21] << 16) | ((uint32)ipc[0x22] << 8) | ipc[0x23];
+		Smash4Probe::FriendsProbeFakeFriend f;
+		if (!FriendsProbeFriend(f) || askedPid != f.pid)
+			return std::string();                    // (no pid matched: the name stays cleared)
+		uint16 n16[11];
+		FriendsProbeName16(f.name, n16, 11);
+		std::string o;
+		for (int i = 0; i < 11 && n16[i]; i++)
+			o += (char)n16[i];
+		return o;
+	};
+	CHECK(screenName(FriendsProbeScreenNameClear(1)) == "HOST");
+	// 7. the greeting balloon: the other PC's own greeting (its hello's) in its row's record at the look-up's not-found exit (16 units and
+	// the end, its +8 and +4 as the game copies a save profile's), the save untouched; another friend's row: 0 as before
+	other->me.profOk = true;
+	other->me.profByte = 5;
+	other->me.profWord = 0x0BADF00D;
+	other->me.greeting = u"Good luck, have fun!";
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	CHECK(s_fp7Peer.profOk && s_fp7Peer.greeting == u"Good luck, have fun!" && s_fp185Due);   // (a greeting change: 6 too)
+	fm.Timer();
+	CHECK(fm.delivered6 == 6);
+	const uint32 friendRow = 0x2F3C0000, rec = 0x2F3C0100;
+	auto rowGreeting = [&](uint32 who) {
+		memory_writeU32(friendRow, who);
+		memset(memory_base + rec, 0, 0x28);          // (0x03400780: the row builder clears it)
+		cpu.gpr[3] = 0x77;
+		cpu.gpr[30] = friendRow;
+		cpu.gpr[31] = rec;
+		cpu.spr.LR = 0x02293FC4;
+		cpu.instructionPointer = RB_FP185_GREETING;
+		HLE_Fp185Greeting(&cpu);
+		std::u16string g;
+		for (uint32 i = 0; i < 0x11 && memory_readU16(rec + i * 2); i++)
+			g.push_back((char16_t)memory_readU16(rec + i * 2));
+		return g;
+	};
+	CHECK(rowGreeting(bob) == u"Good luck, have " && cpu.gpr[3] == 1 && cpu.instructionPointer == RB_FP185_GREETING + 4 &&
+		memory_readU16(rec + 0x20) == 0 && memory_readU16(rec + 0x22) == 5 && memory_readU32(rec + 0x24) == 0x0BADF00D && saveSame());
+	CHECK(has("the friend list's greeting for the other PC's player 0x7e00b0b0 (0x029CFC94 from 0x02293fc0, no save profile): its own \"Good "
+		"luck, have \""));
+	CHECK(rowGreeting(0x7E0000AA).empty() && cpu.gpr[3] == 0 && memory_readU16(rec + 0x22) == 0 && memory_readU32(rec + 0x24) == 0);
+	// its greeting changed on its Profile screen: the next hello carries it, the row shows it; an empty one: the balloon as the game
+	// shows an empty greeting (found, nothing in it)
+	other->me.greeting = u"GG";
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	CHECK(rowGreeting(bob) == u"GG" && cpu.gpr[3] == 1);
+	other->me.greeting.clear();
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	CHECK(rowGreeting(bob).empty() && cpu.gpr[3] == 1 && memory_readU16(rec) == 0 && memory_readU16(rec + 0x22) == 5);
+	other->me.profOk = false;                         // (a build before 0185: no greeting: 0 as before)
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	CHECK(rowGreeting(bob).empty() && cpu.gpr[3] == 0 && saveSame());
+	other->me.profOk = true;
+	other->me.greeting = u"Good luck, have fun!";
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	fm.Timer();
+	// 8. this player's side: its greeting read from the save's profile once loaded, in its hello; changed: sent again; 40 units at most;
+	// the game's own UpdateGameMode in its hello
+	Fp7Pump(*other, 30);
+	CHECK(!other->hellos.empty() && !other->hellos.back().profOk);   // (the save not loaded yet)
+	memory_writeU32(RB_FP185_SAVE_LOADED, 1);
+	Fp7Pump(*other, 30);
+	CHECK(other->hellos.back().profOk && other->hellos.back().greeting == u"Hi HOST!" && other->hellos.back().profByte == 3 &&
+		other->hellos.back().profWord == 0x01020304 && other->hellos.back().name == "GUEST");
+	CHECK(has("this player's profile (read; the save [0x1048EC8C] 0x2f3b0000 +0xB0): the greeting \"Hi HOST!\" (8 units), +8 0x03, +4 0x01020304"));
+	const size_t hellos0 = other->hellos.size();
+	Fp7Pump(*other, 30);
+	CHECK(other->hellos.size() == hellos0);           // (unchanged: no hello)
+	ownGreeting(std::u16string(45, u'g'));
+	Fp7Pump(*other, 30);
+	CHECK(other->hellos.size() == hellos0 + 1 && other->hellos.back().greeting == std::u16string(40, u'g'));
+	CHECK(has("this player's profile (CHANGED;"));
+	uint8 myGm[0x2C];
+	Fp185HostGm(myGm, 0, 0);
+	myGm[3] = 1;
+	FriendsProbeOwnGameMode(myGm, sizeof(myGm));
+	Fp7Pump(*other);
+	CHECK(other->hellos.back().gmOk && !memcmp(other->hellos.back().gm, myGm, 0x2C));
+	CHECK(has("the game's own presence (UpdateGameMode) (join flags 0x1, matchmake type 0, game 0x00000000"));
+	CHECK(saveSame());
+	// 9. the link drops: the presence not joinable: 6, Join off
+	other->wire->down = true;
+	s_fp7TestNow += 9000;
+	Fp7Pump(*other);
+	fm.Timer();
+	CHECK(!s_fp7Alive && fm.Status(bob, gameId) == 0xB && !fm.JoinOn(bob, gameId));
+	other->wire->down = false;
+	Fp7Pump(*other, 60);
+	other->Hello(1, bob);                             // (its hello again when the link is back up)
+	Fp7Pump(*other);
+	fm.Timer();
+	CHECK(s_fp7Alive && fm.JoinOn(bob, gameId));
+	// 10. the checklist from the game's read, not this PC's state: a new run, the other PC hosting, its presence asked for by nn_fp's
+	// other calls (its Mii, its name) but not read by the game yet: NO; read: yes
+	other = std::make_unique<Fp7Other>(bob, "HOST", 0xC2C2);
+	s_fp7MuxTest = other->mine;
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	Smash4Probe::FriendsProbeFakeFriend ff;
+	CHECK(FriendsProbeFriend(ff) && ff.groupId != 0 && s_fp7Joinable >= 1);
+	CHECK(summary().find("the other PC offered in the friend list (it hosts; 0185: the presence the game read) NO;") != std::string::npos);
+	Fp185Fm fm2;
+	fm2.mask = 0xFFFFF;
+	FriendsProbeNotificationMask(fm2.mask);
+	fm2.Fill();
+	CHECK(fm2.JoinOn(bob, gameId));
+	CHECK(summary().find("the other PC offered in the friend list (it hosts; 0185: the presence the game read) yes;") != std::string::npos);
+	// a notification while the game's handler isn't set: kept until it is
+	Fp185Fm fm3;
+	FriendsProbeNotificationMask(0);
+	other->Hello(0, 0);
+	Fp7Pump(*other);
+	CHECK(FriendsProbeTakeNotifications().empty() && s_fp185Due);
+	CHECK(has("a notification for the other PC's player waits: the game's handler isn't set yet"));
+	fm3.mask = 0xFFFFF;
+	FriendsProbeNotificationMask(fm3.mask);
+	fm3.e.push_back(Fp185Fm::E());
+	fm3.e[0].pid = bob;
+	fm3.Timer();
+	CHECK(fm3.delivered6 == 1 && !s_fp185Due && fm3.Status(bob, gameId) == 0xB);
+
+	// D. without the fix (0185 not placed: a word not as read; Cemu's 11 names cleared): the same guest: the list keeps its first read
+	std::vector<std::string> fails;
+	other = std::make_unique<Fp7Other>(bob, "HOST", 0xC3C3);
+	s_fp7MuxTest = other->mine;
+	Fp7Code();
+	Fp185Code();
+	memory_writeU32(0x029CEE40, 0x28090005);
+	RbFpInstall();
+	CHECK(s_fp7On && !s_fp185On);
+	Fp185Fm fm4;
+	fm4.mask = 0xFFFFF;
+	FriendsProbeNotificationMask(fm4.mask);
+	other->Hello(0, 0);
+	Fp7Pump(*other);
+	fm4.Fill();
+	CHECK(fm4.Status(bob, gameId) == 0xB);
+	other->me.gmOk = true;
+	Fp185HostGm(other->me.gm, 1, 0);
+	other->me.profOk = true;
+	other->me.greeting = u"Good luck, have fun!";
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	fm4.Timer();
+	if (fm4.delivered6 + fm4.delivered9 == 0)
+		fails.push_back("the presence read again (no notification: run 128's stale entry)");
+	if (!fm4.JoinOn(bob, gameId))
+		fails.push_back("Join on (the status stays 0xb)");
+	if (screenName(11) != "HOST")
+		fails.push_back("the name (Cemu's clear of 11 names zeroed the pid)");
+	if (memory_readU32(RB_FP185_GREETING) != (1u << 26))
+		fails.push_back("the greeting (the look-up's not found: 0, the balloon empty)");
+	if (summary().find("the other PC offered in the friend list (it hosts; 0185: the presence the game read) yes;") == std::string::npos)
+		fails.push_back("the checklist's offered from the game's read");
+	CHECK(fails.size() == 5);
+	std::string failText;
+	for (const std::string& f : fails)
+		failText += (failText.empty() ? "" : "; ") + f;
+	// level 6: nothing of 0185
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "6", 1);
+	RbNetReadSettings();
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(s_fp6On && !s_fp7On && !s_fp185On && FriendsProbeScreenNameClear(1) == 11 && FriendsProbeTakeNotifications().empty() &&
+		memory_readU32(RB_FP185_GREETING) == 0x38600000);
+
+	// off again: the sites back to the game's for the tests after
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	RbNetReadSettings();
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(!s_fpOn && !s_fp7On && !s_fp185On);
+	memory_writeU32(RB_FP_T1, RB_FP_T1_WORD);
+	memory_writeU32(RB_FP3_LIBNET_PTR, 0);
+	memory_writeU32(RB_FP185_SAVE_LOADED, 0);
+	memory_writeU32(RB_FP185_SAVE_PTR, 0);
+	for (uint32 a : { RB_FP_NETSYS_PTR, RB_FP_NETROOM_PTR, RB_FP_SESSION_PTR, RB_FP4_NEXF, RB_FP4_SESSION, RB_FP4_TRANSPORT, RB_FP6_CTX_PTR,
+		RB_FP6_MSG_PTR, RB_FP6_SEQ })
+		memory_writeU32(a, 0);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link.reset();
+		s_fp7Mux.reset();
+		s_fp7Peer = RbFp7Peer();
+		s_fp7Inbox.clear();
+		s_fp7Leave = RbFp7Leave();
+		s_fp7Alive = false;
+		s_fp185OwnGmOk = s_fp185OwnProfOk = false;
+		s_fp185OwnGreeting.clear();
+	}
+	s_fp7MuxTest.reset();
+	s_fp7Call = RbFp7CallGuest;
+	s_fp7OnCall = nullptr;
+	other.reset();
+	s_netCfg = cfg0;
+	s_log.close();
+	std::remove(lp.c_str());
+	fs::remove(idFile, ec);
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	Smash4NetName::SetOverride(nullptr);
+	Smash4NetName::Reload();
+	s_fp3ProfDone = false;
+	std::remove(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt").string().c_str());
+	printf("0185: the With Friends list (the friend manager, its handler, the classifier and Join modelled): the hello's tail (the game's "
+		"presence, the greeting, 40 units; an older hello reads as before); the guest: the other PC added (9), its room (6: Join on, the "
+		"host game's own app data; full: off), its name (the count's clear), its greeting in the row's balloon (16 units, empty, none; the "
+		"save untouched), this player's greeting from the save and sent again when changed, the game's own presence carried, a dropped "
+		"link, the checklist from the game's read, a handler not set yet; without the fix these fail: %s\n", failText.c_str());
+}
+
 // 0178 (run 120: the host crashed in the rematch, session 2 frame 3856): the sound stream's FS objects left out of the snapshot again
 // at every session's start. 0054's seen set outlived the session while RbBuildRegions clears the exclusions, so session 2's snapshot
 // held the stream's FS client and command block; the restore at frame 3840 put the block's status back to queued (0xD900A22, the
@@ -21337,6 +21871,7 @@ int main()
 	TestFriendsProbe0180();                              // 0180
 	TestFriendsProbe0183();                              // 0183
 	TestProfileName0184();                               // 0184
+	TestFriendsProbe0185();                              // 0185
 	TestStream0178();                                    // 0178
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

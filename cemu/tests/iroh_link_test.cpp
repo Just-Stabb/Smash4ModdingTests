@@ -480,7 +480,8 @@ static PairResult RunPair(std::shared_ptr<Mux> mh, std::shared_ptr<Mux> mg, cons
 // 0183: the With Friends room link (RoomLink on the mux's room channel 4) in memory: every message once, in order, through 20 % loss,
 // 10 % repeats and 30 % reordering (fragmented ones too); the acknowledgements empty the queue; the other channels untouched; the link
 // taken as dropped after 8 s of nothing, alive again when the other side answers; the other side's restart (a new epoch): said once,
-// its earlier run's messages not delivered again, both directions from 1; a datagram of another kind or version counted as bad
+// its earlier run's messages not delivered again, both directions from 1; a datagram of another kind or version counted as bad;
+// 0185: the grown hello's largest size through loss
 static void TestRoomLink()
 {
 	auto w = std::make_shared<MemWire>();
@@ -546,6 +547,26 @@ static void TestRoomLink()
 		b->Tick(now);
 	}
 	CHECK(b->Recv(d) && d == Pattern(32, 3) && a->Pending() == 0);
+	// 0185: the With Friends hello grew (its tail: the game's presence, 0x2C bytes, and the greeting, 40 UTF-16 units): its largest,
+	// 237 + 133 = 370 bytes, one datagram's worth, whole and in order through loss, one after the other as the hello is sent again
+	w->lossPct = 30;
+	const size_t hello185 = (1 + 4 + 1 + 4 + 1 + 64 + 1 + 0x60 + 1 + 64) + (1 + 1 + 0x2C + 1 + 1 + 4 + 1 + 2 * 40);
+	CHECK(hello185 == 370);
+	for (uint32_t i = 0; i < 5; i++)
+		CHECK(a->Send(Pattern(hello185, 0x185 + i).data(), hello185));
+	std::vector<std::vector<uint8_t>> hellos;
+	for (int t = 0; t < 2000 && (hellos.size() < 5 || a->Pending()); t++)
+	{
+		now += 10;
+		a->Tick(now);
+		b->Tick(now);
+		while (b->Recv(d))
+			hellos.push_back(d);
+	}
+	CHECK(hellos.size() == 5 && a->Pending() == 0);
+	for (uint32_t i = 0; i < hellos.size(); i++)
+		CHECK(hellos[i] == Pattern(hello185, 0x185 + i));
+	w->lossPct = 0;
 	// not the link's: counted as bad, nothing delivered
 	const uint8_t junk[] = { 'S', '4', 'R', 'L', 9, 'D', 1, 0, 0, 0, 1, 0, 0, 0, 7 };
 	CHECK(ma->Send(Mux::CH_ROOM, junk, sizeof(junk)));
@@ -556,7 +577,8 @@ static void TestRoomLink()
 	CHECK(!mb->Attached(Mux::CH_ROOM));
 	printf("0183: the room link: 300 messages each way whole and in order through loss, repeats and reordering (%llu sent again), the "
 		"queue emptied by the acknowledgements; dropped after 8 s, alive again; the other side's restart said once (its earlier run's "
-		"message dropped, both from 1); a datagram of another version bad\n", (unsigned long long)sa.resent);
+		"message dropped, both from 1); a datagram of another version bad; 0185: the largest hello (370 bytes) whole through 30 %% loss\n",
+		(unsigned long long)sa.resent);
 }
 
 static void TestRelinkHello()

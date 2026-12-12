@@ -1409,6 +1409,61 @@ panel's name (the block's +0 stays empty: the placeholder); the dropped link's s
 loss, duplicates, reordering, the timeout, a restart, a bad version, a detach. `check_gameplay_sites.py`: the 71 sites.
 A fresh tree of 29f2f1f + 0101 - 0183: every test and check passed (0 of 1858 sites differ, 0 ERROR in the loaded words).
 
+### 18.9 Run 128 (two Cemus on one PC, the 0183 kit): the host's room not shown; 0185
+
+**What the guest saw.** `F6_host.bat` (the name HOST) and `F6_join.bat` (GUEST) on one PC: the room link came up within 4 s and each
+PC had the other's hello (its name and Mii). The host did Create Room (its hello said "hosting a room" at 26.9 s on the guest's
+clock). The guest's With Friends list (opened at 34 s) showed the host's entry with **Join greyed out**, no room and **no name**.
+The guest's checklist still said "the other PC offered in the friend list (it hosts) yes": 0183 counted its own state, not what
+the game read.
+
+**The cause (proven: read in cross_f v288 and be400445, the 81 words the same in both; the guest's log agrees).**
+- The game's friend manager (`[lib::net +0xC]`, entries of 0x38 bytes) read the host's presence **once**, at its list fill 0x03385278
+  8.8 s in (GetFriendList from 0x033852A8, GetFriendPresence from 0x03384EEC: "mode 0, host 0, gathering 0"), before the host hosted.
+  It reads presence again only from its nn_fp notification handler 0x033855C8 (6 -> the entry's update 0x03384E88; 9 -> the add
+  0x03385198) or another list fill (its init, the login's callback, 0x03385ABC). Cemu's iosu_fpd sends notifications from TimerUpdate,
+  which returned while there is no friend server session: offline, none ever came.
+- The list's classifier 0x029CED14 gave that cached presence (online, this game, no gathering) the status 0xB / 0xA, and Join's
+  enable (0x022959B8) takes only 0 / 1: Join grey. The list's own 10-s refresh (0x02295AD4: 600 frames, no input for 120) rebuilds the
+  rows from the same cache: the 10-s GetFriendMii / GetFriendScreenName calls in the log.
+- The name: 0x029D0344 asks GetFriendScreenName for one pid; Cemu's handler (upstream code) clears 11 names whatever the count, 0xF2
+  bytes over an IPC buffer of 0x80 whose pid list is at +0x20, so the pid read 0 and no name came back (GetFriendMii, the same pid
+  pointer, was faked each time; GetFriendScreenName never).
+
+**The fix (0185, level 7; cemu/README.md "0185").**
+- iosu_fpd's TimerUpdate, at level 7 without a session, delivers the probe's notifications the way NEX's are delivered: 6 when the
+  other PC's player changes as the game would read it (presence, name, Mii, greeting, a dropped link) and the game's list holds it, 9
+  when it doesn't (the hello came after the list fill). The friend manager reads the presence again; the list's rows show it at their
+  next rebuild (opening the list, or its 10-s idle refresh).
+- The presence: 0183's joinable one (this game's id, mode 1, the host itself, the gathering 0x7FF0A001) with the host game's own
+  UpdateGameMode fields where it made them: offline only its app data ([4] the room's players, [1] bit 2 full), now in the hello.
+  With 1 player: the status 0, **Join on**; a full room: 2, Join off (the game's own rule).
+- The name: GetFriendScreenName clears the count's names at level 7.
+- The greeting balloon: the row builder's look-up 0x029CFC94 searches the save's 100 friend profiles (`[0x1048EC8C] +0x240`); the
+  other PC is never there. Each PC reads its own greeting from the save's own profile (`+0xB0`, the record the Profile screen saves;
+  40 units at most) and sends it in the hello, again when it changes. The hook at the look-up's not-found exit 0x029CFD68 gives the
+  other PC's pid its greeting as the game copies a profile's (16 units and the end, +0x22 / +0x24 from +8 / +4); an empty one is found
+  and empty. The other PC's greeting is never written into this PC's save.
+- The checklist's "offered" is now the presence the game read (GetFriendPresence's answer classified as the list does).
+- The hello's tail makes the netplay hello 0101-0185.
+
+**Proven vs inferred.** Proven by the reading: everything under "the cause", the classifier's and Join's rules, the look-up's copy and
+the save's layout, the own profile at +0xB0. Proven in the tests (`TestFriendsProbe0185`: the manager, its handler, the classifier and
+Join modelled): the notifications, Join on once the hosting presence is delivered, the name, the greeting shown and the save
+untouched, the checklist. Inferred until the run: that the rows show the change at their next rebuild as read; that the balloon draws
+the record; the Mii square: GetFriendMii gives the other PC's Mii, but drawing it needs FFL's resources, so it stays blank, as on the
+Profile screen (nothing is drawn rather than garbage).
+
+**The field run (one PC, two Cemus, each folder with the 0185 build and its F6 bat next to Cemu.exe):**
+1. In each Cemu first: Online > Internet Options > Profile, set a different greeting (then back out).
+2. Start `F6_host.bat` in one folder (name HOST) and `F6_join.bat` in the other (name GUEST); paste the host's invite code into the
+   guest's room window; wait for "the other PC is connected" on both.
+3. The guest: ONLINE, With Friends. Note the host's entry: its name, what its status says, whether Join is lit, its balloon's text.
+4. The host: ONLINE, With Friends, Create Room. Leave the guest's window alone for about 15 s (its list refreshes while idle).
+   Note the host's entry on the guest again: the room, Join lit, HOST, the host's greeting.
+5. The guest: pick the host, Join. Note both panels and names.
+6. Close both Cemus; send F6H_logs.zip and F6J_logs.zip.
+
 ## 19. The Profile name editor (patch 0184)
 
 The name each player shows in the room (18: one setting per PC, `smash4_net_name.txt` through `Smash4NetName`, PLAYER when none is
