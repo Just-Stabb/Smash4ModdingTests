@@ -235,6 +235,12 @@ Phase 5 of the friend sequence pushes `StageSelectScene` or `StageSelectCommunit
 `0x105759C0` -> `0x029EEEE4`) and stage (`0x0290D594`) on the host. The guest receives them via the host record
 **[medium]**, so the record-copy trick covers this if the stage / seed live in the host record. Probe P2.
 
+0188 (cemu/README.md "0188"): the ctor's online lock (`0x0223FCD0`, NETROOM's online byte -> +0x249 cleared: Miiverse's panel locked),
+the random pickers' six online gates and the bags' Miiverse clears (`0x02177E10` / `0x03014F48`) are answered as offline while the
+bridge's block is on, so Miiverse can be picked in the room (its posts stay off: `0x0264FFAC` / `0x024EA08C`). Minecraft World's biome
+is decided by the room's host at its resolution (`0x029EA3FC` / `0x029EA418`, the winning block and its station's held-button
+request) and sent on the room link ('b' the guest's request, 'd' the host's decision), so both PCs load the same folder.
+
 ### 4.6 The waiting stage ("Waiting for player...")
 
 **[high]** Phase 7 (`0x02178E10`) launches `PracticeScene` plus `SystemIngameCallScene` (`0x02178ED8`) and calls the

@@ -1,5 +1,5 @@
 diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
-index d4355b3..21dec86 100644
+index 5e83b28..5c4ffaf 100644
 --- a/src/Cafe/CMakeLists.txt
 +++ b/src/Cafe/CMakeLists.txt
 @@ -27,6 +27,7 @@ add_library(CemuCafe
@@ -7,14 +7,14 @@ index d4355b3..21dec86 100644
    Smash4/Smash4Probe.h
    Smash4/Smash4RoomMatch.inl
 +  Smash4/Smash4RoomMatch.h
+   Smash4/Smash4Stages.inl
    Smash4/Smash4Net.cpp
    Smash4/Smash4Net.h
-   Smash4/Smash4NetName.cpp
 diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
-index 6934b5e..a90c1bc 100644
+index b61facf..5a3846f 100644
 --- a/src/Cafe/Smash4/Smash4Net.cpp
 +++ b/src/Cafe/Smash4/Smash4Net.cpp
-@@ -3100,7 +3100,7 @@ namespace Smash4Net
+@@ -3108,7 +3108,7 @@ namespace Smash4Net
  		if (!m_link->TransportText().empty())
  			m_game->Log("[net] 0162: the link: " + m_link->TransportText());
  		m_game->Agreed(m_hello[0], m_hello[1]);
@@ -23,7 +23,7 @@ index 6934b5e..a90c1bc 100644
  		return Result::Live;
  	}
  
-@@ -3296,16 +3296,27 @@ namespace Smash4Net
+@@ -3304,16 +3304,27 @@ namespace Smash4Net
  			const std::vector<float> samples = m_link->PingSamples();
  			if (!ready && m_started)
  			{
@@ -56,7 +56,7 @@ index 6934b5e..a90c1bc 100644
  				}
  			}
  			bool newS = false;
-@@ -6422,6 +6433,7 @@ namespace Smash4Net
+@@ -6452,6 +6463,7 @@ namespace Smash4Net
  		uint32_t expected = 1;                       // the other side's next message in order
  		std::map<uint32_t, std::vector<uint8_t>> ahead;   // the other side's messages after a gap
  		std::deque<std::vector<uint8_t>> in;         // taken in order, for Recv
@@ -64,7 +64,7 @@ index 6934b5e..a90c1bc 100644
  		bool ackDue = false, restarted = false, seen = false;
  		uint64_t lastHeardMs = 0, lastAckMs = 0, nowMs = 0;
  		Stats st;
-@@ -6515,6 +6527,22 @@ namespace Smash4Net
+@@ -6545,6 +6557,22 @@ namespace Smash4Net
  				}
  				return;
  			}
@@ -87,7 +87,7 @@ index 6934b5e..a90c1bc 100644
  			if (kind == 'A' && d.size() >= 18)
  			{
  				PeerEpochIs(e);
-@@ -6581,6 +6609,36 @@ namespace Smash4Net
+@@ -6611,6 +6639,36 @@ namespace Smash4Net
  		return true;
  	}
  
@@ -125,7 +125,7 @@ index 6934b5e..a90c1bc 100644
  	{
  		std::unique_lock _l(m->mu);
 diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
-index 1acff80..8c924ef 100644
+index 2f761cd..56465f4 100644
 --- a/src/Cafe/Smash4/Smash4Net.h
 +++ b/src/Cafe/Smash4/Smash4Net.h
 @@ -293,6 +293,11 @@ namespace Smash4Net
@@ -148,7 +148,7 @@ index 1acff80..8c924ef 100644
  	};
  
  	// 0143: GekkoNet's InputBuffer (input.cpp at the pinned commit) for the local player, replayed: an add at GekkoNet's current frame
-@@ -1144,11 +1150,18 @@ namespace Smash4Net
+@@ -1157,11 +1163,18 @@ namespace Smash4Net
  		struct Stats
  		{
  			uint64_t sent = 0, resent = 0, acked = 0, received = 0, dups = 0, ahead = 0, bad = 0, acksSent = 0, dropped = 0, restarts = 0;
@@ -168,7 +168,7 @@ index 1acff80..8c924ef 100644
  		bool PeerSeen() const;                       // a datagram of the other side's current epoch seen
  		bool PeerAlive(uint64_t nowMs) const;
 diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
-index 6646259..901a49a 100644
+index 96ba83a..9957d98 100644
 --- a/src/Cafe/Smash4/Smash4Probe.cpp
 +++ b/src/Cafe/Smash4/Smash4Probe.cpp
 @@ -9,6 +9,7 @@
@@ -179,7 +179,7 @@ index 6646259..901a49a 100644
  #include "Cafe/Filesystem/fsc.h"                     // patch 0127: the hello's file hashes
  #include "Cafe/HW/Latte/Core/LatteOverlay.h"         // patch 0127: netplay's messages on screen
  #include "Cafe/OS/RPL/rpl_structs.h"                // patch 0007
-@@ -119,6 +120,16 @@ namespace Smash4Probe
+@@ -130,6 +131,16 @@ namespace Smash4Probe
  	static void Det_OnHeapCreate(uint32 kind, uint32 start, uint32 size);
  	static bool Det_Wanted();
  	static void InstallDeterminism();
@@ -196,7 +196,7 @@ index 6646259..901a49a 100644
  	static std::string s_settingsFile;
  	static std::map<std::string, std::string> s_settings;
  
-@@ -243,6 +254,9 @@ namespace Smash4Probe
+@@ -269,6 +280,9 @@ namespace Smash4Probe
  	// HLE at SEED_SITE (replaces `lis r3, 0x1057`): r4 = the match's seed
  	static void HLE_BattleSeed(PPCInterpreter_t* hCPU)
  	{
@@ -206,34 +206,36 @@ index 6646259..901a49a 100644
  		{
  			std::unique_lock _l(s_mutex);
  			Log("[read {}] battle seed 0x{:08x} (caller 0x{:08x}){}", s_padReads, hCPU->gpr[4], hCPU->spr.LR,
-@@ -19018,12 +19032,15 @@ namespace Smash4Probe
+@@ -19058,14 +19072,17 @@ namespace Smash4Probe
  	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
  	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
  	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
--	static std::string s_netHelloPatches = "0101-0187";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+-	static std::string s_netHelloPatches = "0101-0188";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
 +	static std::string s_netHelloPatches = "0101-0189";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
  	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
  	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
  	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
  	                                                     // game's presence, the greeting): 0101-0185; 0187: the room link's 'Q' (the
--	                                                     // host's quit back to the select; an older build's guest stays behind): 0101-0187
-+	                                                     // host's quit back to the select; an older build's guest stays behind): 0101-0187;
+ 	                                                     // host's quit back to the select; an older build's guest stays behind): 0101-0187;
+ 	                                                     // 0188: 'G' / 'S' carry the biome request / decision and the match's seed, the
+-	                                                     // room link's 'b' / 'd', seed=match: 0101-0188
++	                                                     // room link's 'b' / 'd', seed=match: 0101-0188;
 +	                                                     // 0189: the room link's 'R' / 'r' / 'S' / 's' / 'E' (the room's match on the
 +	                                                     // rollback session; an older build's guest would play the base game's lockstep
 +	                                                     // against this one's rollback): 0101-0189
  	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
  	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
  	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
-@@ -19033,7 +19050,7 @@ namespace Smash4Probe
+@@ -19075,7 +19092,7 @@ namespace Smash4Probe
  	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
  	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
  #ifndef SMASH4_PATCH_LAST
--#define SMASH4_PATCH_LAST "0187"
+-#define SMASH4_PATCH_LAST "0188"
 +#define SMASH4_PATCH_LAST "0189"
  #endif
  #ifndef SMASH4_BUILD_COMMIT
  #define SMASH4_BUILD_COMMIT "local"
-@@ -20697,6 +20714,8 @@ namespace Smash4Probe
+@@ -20741,6 +20758,8 @@ namespace Smash4Probe
  		{
  			if (!Smash4Net::IsPeer(s_netCfg.kind))
  				return 0;
@@ -242,7 +244,7 @@ index 6646259..901a49a 100644
  			return s_netDelayAuto ? Smash4Net::AutoDelay(rttMs, s_netDelayMin, std::max(s_netDelayMin, s_netDelayMax), s_netRbMargin) : s_netCfg.delay;
  		}
  
-@@ -23231,6 +23250,8 @@ namespace Smash4Probe
+@@ -23292,6 +23311,8 @@ namespace Smash4Probe
  	// at a battle's seed (Det_OnBattleSeed): a netplay match? false: played locally (logged once per battle; nothing armed, nothing written)
  	static bool RbNgNetplayBattle()
  	{
@@ -251,7 +253,7 @@ index 6646259..901a49a 100644
  		if (s_ngGate == RB_NG_NONE || !RbNetOn() || !RbNetGameKind())
  			return true;
  		const uint8 mode = memory_isAddressRangeAccessible(RB_NG_MODE_AT, 1) ? memory_readU8(RB_NG_MODE_AT) : 0xFF;
-@@ -25832,6 +25853,7 @@ namespace Smash4Probe
+@@ -25931,6 +25952,7 @@ namespace Smash4Probe
  				if (s_netGameOver)
  					return;
  				RbNetChooseLocal();
@@ -259,7 +261,7 @@ index 6646259..901a49a 100644
  				if (cfg.kind == Smash4Net::Kind::Replay)
  				{
  					std::ifstream rf(s_netReplayPath, std::ios::binary);
-@@ -25900,6 +25922,7 @@ namespace Smash4Probe
+@@ -25999,6 +26021,7 @@ namespace Smash4Probe
  					cfg.realFrom = s_cdControlAt > K + 1 ? (int)(s_cdControlAt - (K + 1)) : 0;
  					cfg.holdMs = s_cdHoldMs;
  				}
@@ -267,7 +269,7 @@ index 6646259..901a49a 100644
  				s_netLastLog.clear();
  				if (cfg.kind != Smash4Net::Kind::Replay)
  					RbNetResult(fmt::format("waiting for the other side ({}) at battle frame {}", cfg.peer, K + 1), false);
-@@ -26040,7 +26063,7 @@ namespace Smash4Probe
+@@ -26139,7 +26162,7 @@ namespace Smash4Probe
  	// a game session 6); 0127's game sessions: CEMU_SMASH4_NET_PORT (7000 host, 7001 join), _PEER (ip[:port]; 127.0.0.1 and the other's
  	// default), _DELAY (0 - 8, 2), _SIM (latency_ms,jitter_ms,loss_percent), _PACE (on), _LOCAL_PAD (auto, none, vpad0, kpad0 - kpad6),
  	// _WAIT (the barrier, seconds, 600), _RECORD (the recording's file, smash4_net_replay.bin; off), _REPLAY (replay: the recording)
@@ -276,7 +278,7 @@ index 6646259..901a49a 100644
  	// 0162's iroh options (0183: also the With Friends probe's room link at level 7): the role, CEMU_SMASH4_NET_RELAY, _IROH_PATH,
  	// _IROH_DISCOVERY, _IROH_PORTMAP and the guest's CEMU_SMASH4_NET_CODE (codeWanted: kept; never logged)
  	static void RbIrohReadOptions(bool host, bool codeWanted)
-@@ -26064,7 +26087,14 @@ namespace Smash4Probe
+@@ -26163,7 +26186,14 @@ namespace Smash4Probe
  		s_irohCode = cd && codeWanted ? std::string(cd) : std::string();   // 0164: online: used if Join is picked
  	}
  
@@ -291,7 +293,7 @@ index 6646259..901a49a 100644
  	{
  		s_netCfg = Smash4Net::Config();
  		s_cdOn = s_cdRbFromDefault = false;           // 0145
-@@ -26075,8 +26105,11 @@ namespace Smash4Probe
+@@ -26174,8 +26204,11 @@ namespace Smash4Probe
  		s_rmRoleOpen = false;
  		s_rmCancelTo = RB_RM_CANCEL_MENU;
  		const char* m = Setting("CEMU_SMASH4_NET");
@@ -304,7 +306,7 @@ index 6646259..901a49a 100644
  		if (!m || !*m || IEq(m, "0") || IEq(m, "off"))
  			return;
  		uint32 v;
-@@ -26143,6 +26176,8 @@ namespace Smash4Probe
+@@ -26242,6 +26275,8 @@ namespace Smash4Probe
  				else if (!IEq(tr, "udp"))
  					Log("[net] CEMU_SMASH4_NET_TRANSPORT={}: not iroh or udp; udp", tr);
  			}
@@ -313,7 +315,7 @@ index 6646259..901a49a 100644
  			if (RbIroh())
  			{
  				RbIrohReadOptions(k == Kind::Host, k == Kind::Join || s_rmRoleOpen);
-@@ -29863,6 +29898,16 @@ namespace Smash4Probe
+@@ -29965,6 +30000,16 @@ namespace Smash4Probe
  	static void RmqFrame();
  	static void RmqOff();
  	static void RmqInstall();
@@ -330,16 +332,16 @@ index 6646259..901a49a 100644
  
  	// the probe's summary file (smash4_friends_probe.txt next to the logs: F5_probe.bat shows it and zips it)
  	static void RbFpWriteSummary(const char* why)
-@@ -29924,6 +29969,8 @@ namespace Smash4Probe
+@@ -30026,6 +30071,8 @@ namespace Smash4Probe
  			RbFp7Summary(f);                          // 0183
  		if (s_fpLevel >= 7)
  			RmqSummary(f);                            // 0187
 +		if (s_fpLevel >= 7)
 +			RmmSummary(f);                            // 0189
+ 		if (s_fpLevel >= 6)
+ 			StSummary(f);                             // 0188
  	}
- 
- 	// the ladder of how far the run got (the summary's "got as far as")
-@@ -30227,6 +30274,7 @@ namespace Smash4Probe
+@@ -30331,6 +30378,7 @@ namespace Smash4Probe
  			Log("[fp] 0183 +{:.1f}: the other PC's player (0x{:08x}, the {} of this room) left: {}; the game's own \"a player left\" next "
  				"(NETROOM's station left 0x029EBFC4{})", RbFpSecs(), s_fp7Peer.pid, s_fp7Leave.wasHost ? "host" : "guest", why,
  				s_fp7Leave.wasHost ? ", then its network error 0x029EB730 -0x3EB: the host is gone" : "");
@@ -347,16 +349,16 @@ index 6646259..901a49a 100644
  		}
  		s_fp7Peer.state = 0;
  		s_fp7Peer.roomHost = 0;
-@@ -30425,6 +30473,8 @@ namespace Smash4Probe
+@@ -30529,6 +30577,8 @@ namespace Smash4Probe
  				RbFp7PeerHello(p);
  			else if (!d.empty() && d[0] == 'Q')
  				RmqOnLinkQuit(d);                     // 0187: the host's quit back to the select
 +			else if (!d.empty() && (d[0] == 'S' || d[0] == 's' || d[0] == 'E'))
 +				RmmOnLinkMsg(d);                      // 0189: the room match's start, its answer, its end
+ 			else if (!d.empty() && (d[0] == 'b' || d[0] == 'd'))
+ 				StOnRoomMsg(d);                       // 0188: the guest's biome request / the host's biome decision
  			else if (!d.empty() && d[0] == 'G' && RbFp7GameRead(d, m))
- 			{
- 				if (s_fp7Inbox.size() >= RB_FP7_INBOX_MAX)
-@@ -30463,6 +30513,7 @@ namespace Smash4Probe
+@@ -30569,6 +30619,7 @@ namespace Smash4Probe
  		if (s_fp7HelloDue)
  			RbFp7HelloLocked(s_fp7Alive ? "the link is up" : "the start");
  		RbFp185CheckLocked();                         // 0185
@@ -364,7 +366,7 @@ index 6646259..901a49a 100644
  	}
  	static void RbFp7ThreadStart()
  	{
-@@ -30473,7 +30524,7 @@ namespace Smash4Probe
+@@ -30579,7 +30630,7 @@ namespace Smash4Probe
  			while (!s_fp7Stop.load())
  			{
  				RbFp7Pump((uint64)(NowNs() / 1000000));
@@ -373,7 +375,7 @@ index 6646259..901a49a 100644
  			}
  			s_fp7ThreadOn = false;
  		}).detach();
-@@ -32013,6 +32064,7 @@ namespace Smash4Probe
+@@ -32119,6 +32170,7 @@ namespace Smash4Probe
  	static void RbFp7Frame(PPCInterpreter_t* h, bool room)
  	{
  		RmqFrame();                                   // 0187: the host's quit taken here, the select's picks logged
@@ -381,7 +383,7 @@ index 6646259..901a49a 100644
  		std::deque<RbFp7Msg> in;
  		RbFp7Leave lv;
  		{
-@@ -32195,6 +32247,8 @@ namespace Smash4Probe
+@@ -32301,6 +32353,8 @@ namespace Smash4Probe
  				fwd = "the other PC isn't in this room";
  			else if (!toPeer)
  				fwd = "not for the other PC";
@@ -390,7 +392,7 @@ index 6646259..901a49a 100644
  			else if (len > RB_FP7_MSG_MAX || (len && !RbFp4Mapped(data, len)))
  				fwd = fmt::format("its data unmapped or over 0x{:x} bytes", RB_FP7_MSG_MAX);
  			else
-@@ -32884,6 +32938,7 @@ namespace Smash4Probe
+@@ -32990,6 +33044,7 @@ namespace Smash4Probe
  		s_fp6Join = s_fp6Ctl = s_fp6Phase = 0xFFFFFFFF;
  		s_fp6Css = s_fp6Saw458 = s_fp6Saw378C = false;
  		RmqOff();                                     // 0187 (placed again only with pass 7)
@@ -398,13 +400,13 @@ index 6646259..901a49a 100644
  		s_fp7On = s_fp7WasGuest = s_fp7Both = false;  // 0183 (the link, the other PC's player and this PC's Mii kept: a game restart keeps them)
  		s_fp7Hellos = s_fp7PeerHellos = s_fp7Forwarded = s_fp7Kept = s_fp7Received = s_fp7Delivered = s_fp7NotDelivered = 0;
  		s_fp7InboxDropped = s_fp7Bad = s_fp7Lines = s_fp7Names = s_fp7Kind5 = s_fp7Kind5Kept = s_fp7Leaves = s_fp7LeftCalls = 0;
-@@ -33131,14 +33186,16 @@ namespace Smash4Probe
+@@ -33237,14 +33292,16 @@ namespace Smash4Probe
  				}
  				RbFp7ThreadStart();
  				RmqInstall();                         // 0187: Quit keeps the room; the waiting stage's probe
 +				RmmInstall();                         // 0189: the room's matches on the rollback session
  				Log("[fp] 0183: pass 7 ({} hook{}; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs over the "
--					"iroh room's room channel 4 (the netplay hello's protocol 0101-0187): this PC's player (the station 0x{:08x}, the name \"{}\" "
+-					"iroh room's room channel 4 (the netplay hello's protocol 0101-0188): this PC's player (the station 0x{:08x}, the name \"{}\" "
 +					"iroh room's room channel 4 (the netplay hello's protocol {}): this PC's player (the station 0x{:08x}, the name \"{}\" "
  					"from {}) and its room state sent to the other PC; nn_fp's friend is the other PC's player (Join offered while it hosts); "
  					"Create Room hosts (the other PC's member added to the block when it joins), Join given 1 when the other PC hosts (a guest's "
@@ -417,7 +419,7 @@ index 6646259..901a49a 100644
  			}
  		}
  		s_fpOn = true;
-@@ -33163,11 +33220,13 @@ namespace Smash4Probe
+@@ -33269,11 +33326,13 @@ namespace Smash4Probe
  	}
  
  	// RbNetReadSettings's first step: the probe's settings; true: the probe is on, netplay isn't started (a CEMU_SMASH4_NET said and ignored)
@@ -432,14 +434,14 @@ index 6646259..901a49a 100644
  		if (netMode && *netMode && strcmp(netMode, "0") != 0 && !IEq(netMode, "off"))
  		{
  			s_fpNetIgnored = netMode;
-@@ -34960,6 +35019,7 @@ namespace Smash4Probe
+@@ -35072,6 +35131,7 @@ namespace Smash4Probe
  	static void RegisterDeterminismHLE()
  	{
  		RmqRegisterHLE();                                         // 0187: the room's Quit, the waiting stage's probe
 +		RmmRegisterHLE();                                         // 0189: the room's match on the rollback session
+ 		StRegisterHLE();                                          // 0188: the room's stages, the biome, the stage folder
  		osLib_addFunction("smash4probe", "pnInit", HLE_PnInit);   // 0184: the Profile screen's name editor
  		osLib_addFunction("smash4probe", "pnCursor", HLE_PnCursor);
- 		osLib_addFunction("smash4probe", "pnKbd", HLE_PnKbd);
 diff --git a/src/Cafe/Smash4/Smash4RoomMatch.h b/src/Cafe/Smash4/Smash4RoomMatch.h
 new file mode 100644
 index 0000000..ce50806

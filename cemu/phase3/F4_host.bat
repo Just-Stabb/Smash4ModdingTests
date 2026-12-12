@@ -25,9 +25,12 @@ if not exist "%LOGDIR%\" mkdir "%LOGDIR%"
 rem ---- the match's settings: the same on both PCs (F4.bat, F4_host.bat and F4_join.bat set the same lines but the role) ----
 rem no settings file (smash4_rollback.ini) next to Cemu.exe is read: only these lines
 set "CEMU_SMASH4_INI=%~dp0F4_no_settings_file.ini"
-rem the battle's seeds, fixed: both sides the same (the hello compares them)
-set CEMU_SMASH4_SEED=0x12345678
-set CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0
+rem the battle's seeds: this match's own (0188): the host's stage message carries a seed made from both PCs' link nonces and the
+rem set-up's number, so each match has its own random events and both PCs the same. To force one seed every match (a test):
+rem set CEMU_SMASH4_SEED=0x12345678
+rem set CEMU_SMASH4_CLOCKSEED=0x9ABCDEF0
+set CEMU_SMASH4_SEED=match
+set CEMU_SMASH4_CLOCKSEED=match
 set CEMU_SMASH4_PROBE2_OFF=1
 set CEMU_SMASH4_HASH_EVERY=0
 rem the gameplay checksum every frame (what GekkoNet compares to find a desync), the memory checksum over the RNG only

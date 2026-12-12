@@ -3698,6 +3698,16 @@ select's ready. Open for the next stages: the fighter pick may survive the quit 
 own Quit leaves the host waiting (its 10-s fallback to test); then the room's Start into the rollback match. Details:
 docs/with-friends-piggyback.md 20; cemu/README.md "0187".
 
+**0188** (no run yet): Miiverse selectable in the room (the stage select's online lock, the random pickers and the bags' clears
+answered as offline while the bridge's block is on; its posts' loader and posts check off in the room and in netplay: an empty stage,
+no server); Minecraft World's biome once per match, the same on both PCs (be400445's biome cave only: the request from the confirming
+PC's held buttons, else a uniform draw from the match's seed, carried in F2's 'G' / 'S' and the room link's 'b' / 'd', and the cave's
+use 0x04B7F144 given it); the 0152 draw's random pick is 0x030A9B24's 0 (it was Miiverse's id, so a Miiverse pick always lost) and
+its seed mixes both link nonces; each F4 match its own seeds (`Smash4Net::MatchSeed(host nonce, guest nonce, set-up)` in the host's
+'S'; the clock seed MatchSeedPart(S, 1); `CEMU_SMASH4_SEED=match`, a number still wins); `stage.folder=` compared at the first frame;
+the snapshot's coverage of the two stages logged at frame 120 (not widened). No input delay (it rides 'G' / 'S'). The netplay hello
+0101-0188. Details: cemu/README.md "0188".
+
 **0189** (no run yet): the room's match on our rollback session (the room design's option (c)). While in a room through the bridge
 (level 7, `CEMU_SMASH4_ROOM_MATCH=rollback`, the default; `pia`: the base game's), the room's real battle (phase 9) is marked once the
 host's 'S' (the seed, the ports, the rules' hash, the delay) is agreed; then Pia's lockstep is skipped (0x02FF298C's mode 0), the

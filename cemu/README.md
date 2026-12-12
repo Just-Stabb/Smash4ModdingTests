@@ -8333,6 +8333,133 @@ The field run (one PC, two Cemus with `F6_host.bat` / `F6_join.bat`, as 18.9; do
 host's room, pick fighters and a stage to the waiting stage; the host pauses and Quits; both should be on the character select with
 the room kept; the host changes a rule; both pick again and start. The `[rm] 0187` lines and the summary line answer it.
 
+### 0188: Miiverse selectable in the room, Minecraft World's biome the same on both PCs, the random pick fixed, a seed per match (`CEMU_SMASH4_SEED=match`)
+
+The user: the online room doesn't let Miiverse be picked (and offline Miiverse shows nothing even on the main build: it may load
+empty, but nothing may try to reach a server); Minecraft World can be picked but "always gives the other player their stage pick"
+and has to come out with the same biome on both PCs, chosen once per match; every F4 match has the same random events (the bats fix
+the seeds). Netplay changes stay Cemu runtime hooks; the exes unchanged; nothing adds input delay or buffering (the new values ride
+the set-up's messages that already go before the battle loads; nothing new is waited for).
+
+What was read (cross_f v288 and be400445; the 73 words of the Miiverse / pick / folder / room tables the same in both, none at an
+import relocation; the cave's 16 be400445 only):
+- **Miiverse** is UI id 0x2E (0x030A9B54 `li r3, 0x2e`), kind 0x17 (Omega 0x45). StageSelectScene's ctor 0x0223FC8C clears its
+  +0x249 (the Miiverse panel's "selectable") when NETROOM's online byte is set (**0x0223FCD0** `bl 0x029EDF64`: [r3 + 0x137B3]) or
+  `[[0x102F7184] + 0]` isn't 0 (0x0223FCF0); with +0x249 0 the panel plays "lock". The net sequence base (**0x02177E10**) and the
+  non-chooser's pick (**0x03014F48**) take Miiverse's id out of MODE's four random draw bags (+0xA4 / +0xB4 / +0xC4 / +0xD4, word 1
+  bit 0x4000; 0x02FFC644 / 0x02FFC710 return at once on 0xFF: 0x02FFC604 `cmpwi r4, 0xff; beqlr`), and the three random pickers
+  (0x030197FC, 0x03019FD8, 0x0301A5F8) clear bit 0x2E again when the online byte is set (six calls: **0x03019A24, 0x03019EA8,
+  0x0301A1F4, 0x0301A4E0, 0x0301A810, 0x0301AAF8**). The posts: the loader starts from the stage select only when 0x02FFA61C (a net
+  type, not a replay) is 0 (**0x0264FFAC**, behind the kind tests 0x17 / 0x45); the stage's sub-object [1] reads posts only when the
+  loader's state is 2 (**0x024EA08C** `bl 0x0264FE20`), else it returns before any RNG or object. Offline, with Cemu offline, the
+  loader never gets to 2 (the user's empty Miiverse).
+- **The random pick (0152's draw)**: the select's confirm writes the block at r1 + 8: +0 the panel pressed (0x02245BAC `stb r29`; 0
+  for Random, 0x030A9B24 `li r3, 0`), +1 the stage (Random resolved), +2 1 normal / 0 Omega (0x02245BC0). 0152 compared the blocks
+  with 0x030A9B54's id, which is Miiverse's: **a Miiverse pick always lost, and a Random press counted as a pick**. The draw's seed was
+  the two set-up numbers and the blocks only: the same pair of picks gave the same winner every session.
+- **Minecraft World** (UI id 0x38, kind 0x80 on be400445; the vanilla exe turns kind 0x80 into Battlefield): be400445's biome cave
+  (0x02D1FDD8 -> 0x04B7F000, `tools/biome_select_cave.py`) picks one of 12 folders (`NewStage01`, `_forest`, `_savanna`, `_taiga`,
+  `_tundra`, `_shore`, then the `_off` hazards-off ones) at the stage setting build (LR 0x03158060) from **each PC's own** held buttons
+  (L + R / up / right / down / left, ZL or Z hazards off) or its own time base (`mftb`), stores it at [0x04B7F158] and uses it at
+  **0x04B7F144** (`slwi r9, r9, 2`) on every kind-0x80 path (the setting build, a window hit, the prefetch). Omega (0x81) is plains
+  without the cave. So both PCs drew their own biome: different stages under one match.
+- **The stage path** 0x02D1FDA0 (a leaf) loads the folder's format (`stage/melee/%s`, `stage/end/%s`, `stage/other/%s`) into r4 and its
+  name into r5, then `crclr cr1eq` (**0x02D1FDE0 / 0x02D1FDF4 / 0x02D1FE08**) and the tail call to sprintf.
+- **The room's resolution** (the room's host, 0x029E9D38) stores the winning station at **0x029EA3FC** (the winner's record r3, its
+  block at +0x54) or **0x029EA418** (the fallback: r28's own block at +0x5C).
+- **The seeds**: SEED_SITE 0x02D87E00 (r4 the battle seed, then 0x0337413C) and CLOCKSEED_SITE 0x033740D8 (its caller 0x033741B0, the
+  clock seed of RNG instance 1). The F4 bats set both to fixed numbers, so every match drew the same.
+
+What 0188 does (hooks with HookExact; a `bl` hook makes the call itself when its gate is off):
+
+| Hook | Site (word) | In | Does |
+|---|---|---|---|
+| H1 | 0x0223FCD0 (`487AE295` bl 0x029EDF64) | the room | 0: the select doesn't lock Miiverse (the second gate still runs; logged) |
+| H2 x6 | 0x03019A24 / 0x03019EA8 / 0x0301A1F4 / 0x0301A4E0 / 0x0301A810 / 0x0301AAF8 (bl 0x029EDF64) | the room | 0: Random can land on Miiverse |
+| H3 / H4 | 0x02177E10 (`48F31D45`) / 0x03014F48 (`48094C0D`) (bl 0x030A9B54) | the room | 0xFF: the bags keep Miiverse |
+| H5 | 0x0264FFAC (`489AA671` bl 0x02FFA61C) | the room, netplay | 1: the posts' loader never starts (no olv request) |
+| H6 | 0x024EA08C (`48165D95` bl 0x0264FE20) | the room, netplay | 0: the posts area always empty (the same on both PCs, no RNG) |
+| H7 | 0x02246170 (`486C706D` bl 0x0290D1DC) | netplay, the room | the pick logged; a Minecraft World pick takes this PC's held buttons (the request) |
+| H8 | 0x04B7F144 (`5529103A` slwi r9, r9, 2) | be400445's cave only | a shared biome armed: r9 and [0x04B7F158] the shared index |
+| H9 x3 | 0x02D1FDE0 / 0x02D1FDF4 / 0x02D1FE08 (`4CC63182` crclr cr1eq) | netplay, the room | the folder recorded at the setting build (stage.folder=) |
+| H10 / H11 | 0x029EA3FC / 0x029EA418 (`995C0660` stb r10, 0x660(r28)) | the room's host (pass 7) | the biome decided and sent ('d') |
+
+- **Miiverse in the room**: with the bridge's block on (0180's `s_fp6Room`: Create Room / Join to the teardown) H1 - H4 answer as
+  offline, so the panel is selectable and Random / the per-station fill can draw it. H5 / H6 keep its posts off in the room and in
+  netplay: nothing on the stage talks to a server (Cemu stays offline; nothing connects to Nintendo or Pretendo), and the stage is the
+  same on both PCs (its posts area empty).
+- **The random pick**: Random is +0 == 0x030A9B24's id (0), not Miiverse's. The draw's seed mixes both link nonces in (the host's and
+  the guest's, from the F2 hello): a new session gives a new winner for the same picks; the same on both PCs. The 0152 lines say the
+  pick's kind (`(the stage kind 0x17: Miiverse)`, `(a Random press)`, past the kinds' limit).
+- **This match's seed** (`Smash4Net::MatchSeed(hostSeed, guestSeed, matchIndex)` in Smash4Net.h / .cpp, FNV-1a and a finaliser,
+  never 0; `MatchSeedPart(S, part)` derives the parts): F2 passes the host's link nonce, the guest's and the set-up number
+  (`s_f2Seq`). The host puts S in its 'S' (each: 48 -> 56 bytes; host: 12 -> 20); the guest takes it (and recomputes it: "agrees").
+  At a netplay battle's seed both PCs use **S as the battle seed and MatchSeedPart(S, 1) as the clock seed**: each match has its own
+  random events, the same on both. 0188's room path uses it the same way for the biome (H10: the host's session seed, the other
+  PC's station id, the room's round). No 'S' (an older host can't pair: the hello) or a battle with no F2 set-up: the old constants
+  0x12345678 / 0x9ABCDEF0 on both. A replay takes the recording's `~seeds`. **A With Friends battle (SETTINGS +0x14 battle mode 0x0D)
+  is left alone**: its seeds are the room's (0189's 'S', forced at its arming seed before this runs), so 0188 changes neither seed
+  there (`[net] 0188: a With Friends battle ...`).
+- **For 0189** (written in parallel; it applies after 0188): its one seed call, `st.seed = RoomMatchSeed(hostSeed, st.k, st.epoch)` in
+  `RmmSendStartLocked`, can become `Smash4Net::MatchSeed(hostSeed, st.epoch, st.k)` and its clock seed
+  `Smash4Net::MatchSeedPart(st.seed, 1)` (Smash4RoomMatch.h then includes Smash4Net.h; the tests already link Smash4Net.cpp). Not done
+  here: 0189's own values and tests stay as they are until it is changed in 0189 itself.
+- **`CEMU_SMASH4_SEED` / `CEMU_SMASH4_CLOCKSEED`**: unset or `match` the match's own (above); a number forces it every battle (tests:
+  it wins over the match's); `game` the game's own. The hello's `seed=` / `clockseed=` say `match`, `none` or the number (compared).
+- **Minecraft World's biome**, once per match: the request is the confirming PC's held buttons as the cave reads them (L + a
+  direction a biome, ZL / Z hazards off; byte: 0x80, 0x40 hazards off, 0x10 + the biome when L). F2: the guest's rides 'G' [2]; the host
+  decides with the winning side's request (both picked it: S's bit 1 says whose), else **MatchSeedPart(S, 2) % 6** (uniform, 1/6 each),
+  + 6 for hazards off; Omega no biome (plains). The decision rides 'S' ([48] the index or 0xFF, [49] its source, [50] / [51] the two
+  requests, [52..56) S). The room: the guest's confirm sends 'b' (its request and block) on 0183's room link; the host's resolution
+  (H10 / H11) decides from the winning block (S = MatchSeed(its session seed, the other's id, its round)) and sends 'd'; the guest takes
+  'd' only from its room host. Both PCs then arm H8: the cave's use loads the shared folder. **H8 is be400445's only**: placed only
+  when the 16 cave words and its 12 (or 6) folder names are as read; on cross_f the cave is absent and H8 isn't placed (Minecraft World
+  can't load there; the rest the same).
+- **`stage.folder=`** in the descriptor (the battle's first frame): the folder of the setting build (`melee/NewStage01_taiga`);
+  `Smash4Net::Compare` refuses a different one on the two PCs ("the two games loaded different stage folders ... Minecraft World's
+  biome wasn't shared") and lets a missing one through (an older build can't pair anyway). `~stage.biome=` and `~seeds=` are
+  information.
+- **The snapshot** (read, `RbBuildRegions`): data, the root heap (MEM_ARENA_2's, by the creator 0x03374518, whole), the FighterManager's
+  heap and the one after it, the cave range (0x04B77E20 to the text's end: both caves and their data, the biome pick and the block
+  tables included), the effect / animation heaps. Whether Minecraft World's gimmick objects and Miiverse's stage heaps are inside is
+  not provable from the code (they are made from the stage's heaps at run time). **Logged, not widened**: at the battle's frame 120 a
+  `[st] 0188: the snapshot and this stage` line lists the expanded heaps seen made outside the regions and where each Minecraft
+  World block wrapper lives (`RbRegionName`); anything OUTSIDE is measured first, then added (`CEMU_SMASH4_RB_REGIONS` meanwhile).
+- **The netplay hello is bumped to 0101-0188** ('G' / 'S' grew; the room link's 'b' / 'd'), so a 0187 build can't pair with this one
+  (with 0189 on top: 0101-0189; 0189's patch got a context refresh for 0188's lines, nothing else in it changed).
+- **The bats**: F4.bat, F4_host.bat, F4_join.bat set `CEMU_SMASH4_SEED=match` / `CEMU_SMASH4_CLOCKSEED=match` (a commented line shows
+  how to force the old numbers). F1 - F3 and the N / P bats keep their fixed seeds (their netplay has no F2 'S').
+- **The lines**: `[mv] 0188` (the install, H1 with the online byte and the second gate, H2 - H6), `[st] 0188: pick: block ...; request
+  ...` (H7), `[mc] 0188: biome: ... source ...` (the host's decision), `[mc] 0188: biome from the host ... recomputed here: agrees`,
+  `[mc] 0188 H8: the biome cave's use ... -> the shared N`, `[mc] 0188: the stage setting build ...: stage/melee/NewStage01_...`,
+  `[net] 0188: this match's seed ...`, `[net] 0188: this netplay battle's seeds (...)`, `[read N] 0188: the clock seed -> this match's
+  ...`, `[st] 0188: the snapshot and this stage ...`; with the friends probe a summary line `0188 (the room's stages): ...`.
+
+Checked here (0188):
+- `rollback_store_test.cpp` `TestStages0188`: (A) nothing on: nothing placed; (B) the room: 16 hooks with the cave (18 with pass 7), every one's answer
+  (Miiverse selectable, the pickers, the bags' 0xFF, the loader, the posts), out of the room every hook's own call; the vanilla exe
+  (H8 not placed, said why); a word not as read (its group all or none); (C) Random 0 not Miiverse (Miiverse drawn like any pick), the
+  nonces: different sessions different winners, both sides the same; the kinds' text; (D) MatchSeed: per match, both sides, never 0,
+  1000 distinct; the biome draw uniform over 6000 matches; (E) the request from the buttons, the decision, the host's 8 bytes and the
+  guest's take (the host's / the guest's buttons, both picked, the seed's draw, 24 matches always agreeing with 4+ biomes, Omega), H8
+  armed / not, H7 with the pads; (F) the seeds: a With Friends battle (mode 0x0D) left alone, shared (the clock seed through HLE_ClockSeed), the next match's another, the fallback,
+  a number wins (the battle's, then both), `game`; (G) H9 at the setting build and another caller, `stage.folder` compared, the
+  snapshot line; (H) the room: 'b' on the host, H10's decision, 'd' on the guest (another station's ignored); the summary line.
+  **Without the fix** 5 fail (Miiverse locked in the room; Miiverse's pick always losing; the same winner every session; each PC's own
+  biome; the same random events every match). TestF2Each0152's draws use real blocks now (+0 the panel) and the nonces.
+- `check_gameplay_sites.py`: 73 0188 sites (both exes) and the cave's 16 where 0x02D1FDD8 branches to it ("absent" on cross_f).
+- Each hook word and the word after it: the same in both exes (H8 be400445 only) and no import relocation (`importname.py`: only
+  0x02246176, the `lis r3, 0x102f` after H7, a .rodata address half, not an import and not hooked).
+- A fresh tree of 29f2f1f + 0101 - 0189 (89 patches: 0188, then 0189 with its context refreshed): the store test all passed (0188's
+  and 0189's), the net mapping and iroh link tests all passed (the iroh crate's existing build), `check_gameplay_sites.py` 0 of 2214
+  sites differ on both exes, `check_loaded_words.py` 1656 words, 0 ERROR on both exes, the tools' tests (OK) and the bats' check (96
+  files, 0 ERROR). (0101 - 0188 alone, before the rebase: the same, 2184 sites, 1626 words.)
+
+The field run (one PC, two Cemus): **F6_host.bat / F6_join.bat** (the room): Miiverse can be picked and plays empty; Minecraft World
+picked by each side several times (sometimes holding L + a direction): the same biome on both screens. **F4_host.bat / F4_join.bat**:
+the same with Minecraft World (each side's pick, held buttons, both picking it), random picks over several sessions (the winners
+differ), and two or three matches in a row (the random events differ: items, Smashville's balloon, Final Smash ball spots). The
+`[mv] / [mc] / [st] / [net] 0188` lines and the descriptor's `stage.folder` / `~stage.biome` / `~seeds` answer it.
 ### Build record: 0183 (the With Friends room on two PCs)
 
 - Actions run 48952392471 (16785f8): success. Kit artifact 16607986847 (sha256 fd3f2527...); main artifact 16608081646 (sha256

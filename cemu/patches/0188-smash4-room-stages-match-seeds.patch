@@ -1,0 +1,1560 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index d4355b3..5e83b28 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -27,6 +27,7 @@ add_library(CemuCafe
+   Smash4/Smash4Probe.cpp
+   Smash4/Smash4Probe.h
+   Smash4/Smash4RoomMatch.inl
++  Smash4/Smash4Stages.inl
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+   Smash4/Smash4NetName.cpp
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 6934b5e..b61facf 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -943,6 +943,14 @@ namespace Smash4Net
+ 					plain = "the players' numbers / colours differ (here " + va + ", there " + vb + "): the two games would number and colour the "
+ 						"players differently (their HUD panels, hits and results)";
+ 			}
++			else if (k == "stage.folder")
++			{
++				// 0188: the stage folder each game loaded (the stage setting's path, "melee/NewStage01_taiga"): Minecraft World's biome is a
++				// folder of its own, so two different ones are two different stages; a side without the key (before 0188): not compared
++				if (va != vb && ia != a.end() && ib != b.end())
++					plain = "the two games loaded different stage folders (here " + va + ", there " + vb + "): Minecraft World's biome wasn't "
++						"shared (a netplay hook missing on one side, an older build, or a different exe)";
++			}
+ 			else if (k == "rules")
+ 			{
+ 				// 0159: the battle's SETTINGS (the rules, the item frequency and switches, the time and stock) as both games built them; a side
+@@ -4709,6 +4717,28 @@ namespace Smash4Net
+ 	}
+ 
+ 	std::string MatchLink::PeerHello() const { std::unique_lock _l(m->mu); return m->peerHello; }
++	uint32_t MatchLink::Nonce() const { std::unique_lock _l(m->mu); return m->nonce; }          // 0188
++	uint32_t MatchLink::PeerNonce() const { std::unique_lock _l(m->mu); return m->peerNonce; }
++
++	// 0188: FNV-1a over a tag and the three words, then a 32-bit finaliser (the 0152 draw's); never 0
++	static uint32_t SeedMix(const char* tag, uint32_t a, uint32_t b, uint32_t c)
++	{
++		uint32_t h = 2166136261u;
++		auto mix = [&](uint8_t x) { h = (h ^ x) * 16777619u; };
++		for (const char* t = tag; *t; t++)
++			mix((uint8_t)*t);
++		for (uint32_t w : { a, b, c })
++			for (int i = 0; i < 4; i++)
++				mix((uint8_t)(w >> (8 * i)));
++		h ^= h >> 16;
++		h *= 0x7FEB352Du;
++		h ^= h >> 15;
++		h *= 0x846CA68Bu;
++		h ^= h >> 16;
++		return h ? h : 0x5EED0188u;
++	}
++	uint32_t MatchSeed(uint32_t hostSeed, uint32_t guestSeed, uint32_t matchIndex) { return SeedMix("smash4 match seed", hostSeed, guestSeed, matchIndex); }
++	uint32_t MatchSeedPart(uint32_t s, uint32_t part) { return SeedMix("smash4 match seed part", s, part, 0); }
+ 	bool MatchLink::HelloAcked() const
+ 	{
+ 		std::unique_lock _l(m->mu);
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 1acff80..2f761cd 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -981,6 +981,10 @@ namespace Smash4Net
+ 		bool PeerKnown() const;                         // a peer given, or learned from its hello
+ 		void SetHello(const std::string& text);         // this side's hello (sent until acknowledged; a new text is sent again)
+ 		std::string PeerHello() const;                  // the other side's (empty: not yet)
++		// 0188: this run's nonce (made at Open, a new one at each relink) and the other side's (0: none came yet); both PCs know both, so
++		// a value mixed from them is shared by the two PCs and new in every session (MatchSeed, the 0152 stage draw)
++		uint32_t Nonce() const;
++		uint32_t PeerNonce() const;
+ 		bool HelloAcked() const;
+ 		// post a message (the latest of its type replaces an older unacknowledged one); payload at most MAX_PAYLOAD bytes
+ 		bool Post(char type, uint32_t seq, const std::vector<uint8_t>& payload);
+@@ -1058,6 +1062,15 @@ namespace Smash4Net
+ 	// play together): "0177 abc1234" (the last patch applied, the commit built from; "local" without one); its words for the logs and the
+ 	// screen ("patches 0101-0177, commit abc1234"), and the two sides' builds compared ("the same build" / "different builds (...)")
+ 	std::string BuildWords(const std::string& protocol, const std::string& build);
++
++	// 0188: a netplay match's shared seed. S = MatchSeed(host's value, guest's value, the match's index): the F2 / F4 match link passes
++	// the host's link nonce, the guest's link nonce and the host's set-up number (s_f2Seq, which the guest takes with the host's 'S'),
++	// so S is the same on both PCs, different in every match and in every session. The battle seed (RNG instance 0) is S, the clock
++	// seed (instance 1: the stage's own draws, Minecraft World's mobs) MatchSeedPart(S, 1), Minecraft World's biome draw
++	// MatchSeedPart(S, 2). Patch 0189 (the room's matches over rollback) calls MatchSeed with the room host's seed as hostSeed (guestSeed 0
++	// when only the host has one) and its own match count: keep this signature. Never 0 (0 is "no seed" in the logs and messages)
++	uint32_t MatchSeed(uint32_t hostSeed, uint32_t guestSeed, uint32_t matchIndex);
++	uint32_t MatchSeedPart(uint32_t s, uint32_t part);
+ 	std::string BuildsCompared(const std::string& hereProtocol, const std::string& hereBuild, const std::string& thereProtocol,
+ 		const std::string& thereBuild);
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 6646259..96ba83a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -55,7 +55,8 @@ bool LatteTiming_IsUsingHostDrivenVSync();            // patch 0186: Cemu's "mat
+ //   writes, i.e. what a rollback snapshot must cover;
+ // - heap creations (start, size, caller).
+ // Environment overrides for determinism tests: CEMU_SMASH4_SEED replaces every battle seed,
+-// CEMU_SMASH4_CLOCKSEED the clock seed (numbers: decimal or 0x hex).
++// CEMU_SMASH4_CLOCKSEED the clock seed (numbers: decimal or 0x hex). Patch 0188: unset or "match" (the F4 bats), a netplay match's
++// seeds are its own, shared by the two PCs (Smash4Net::MatchSeed); "game": the game's own (not forced); a number still wins (tests).
+ //
+ // Probe 2 (patch 0002, phase 0 of the rollback plan; docs/rollback-phase0.md) adds, in the same log:
+ // - "[step N]" lines, per battle logic step (HLE at 0x02BF2544, the battle object world's first phase, run once per
+@@ -100,6 +101,13 @@ namespace Smash4Probe
+ 	static std::vector<uint64> s_blockHash;
+ 	static bool s_haveSeedOverride = false, s_haveClockOverride = false;
+ 	static uint32 s_seedOverride = 0, s_clockOverride = 0;
++	// 0188: CEMU_SMASH4_SEED / CEMU_SMASH4_CLOCKSEED unset or "match": a netplay battle's seeds are the match's shared ones (Smash4Stages.inl:
++	// RbMsOnBattleSeed, from the host's 'S'); false: "game" (the game's own seed). A number sets s_have...Override (it wins)
++	static bool s_seedMatch = true, s_clockMatch = true;
++	static bool s_msSeedWritten = false;              // this battle seed was replaced by the match's (HLE_BattleSeed writes r4)
++	static uint32 s_msSeedValue = 0;                  // ... with this
++	static bool s_msClockDue = false;                 // the next clock seed taken is this match's (s_msClockNext)
++	static uint32 s_msClockNext = 0;
+ 
+ 	bool IsActive() { return s_active; }
+ 
+@@ -115,6 +123,9 @@ namespace Smash4Probe
+ 	static const char* Setting(const char* name);
+ 	static bool SettingOn(const char* name);
+ 	static void Det_OnBattleSeed(uint32 seed);
++	static void RbMsOnBattleSeed();               // 0188 (Smash4Stages.inl)
++	static void StSnapshotCheck();                // 0188 (Smash4Stages.inl): at the session's frame RB_ST_CHECK_FRAME
++	constexpr uint64 RB_ST_CHECK_FRAME = 120;
+ 	static void Det_OnLogicStep(PPCInterpreter_t* hCPU);
+ 	static void Det_OnHeapCreate(uint32 kind, uint32 start, uint32 size);
+ 	static bool Det_Wanted();
+@@ -240,6 +251,21 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// 0188: a seed setting: a number (forced: true), "match" or unset (the match's shared seed in netplay: match = true), "game" / "none"
++	// (the game's own: match = false)
++	static bool ParseSeedEnv(const char* name, uint32& out, bool& match)
++	{
++		const char* v = Setting(name);
++		std::string t = v ? v : "";
++		for (char& c : t)
++			c = (char)tolower((unsigned char)c);
++		match = t.empty() || t == "match";
++		if (match || t == "game" || t == "none")
++			return false;
++		out = (uint32)std::strtoul(v, nullptr, 0);
++		return true;
++	}
++
+ 	// HLE at SEED_SITE (replaces `lis r3, 0x1057`): r4 = the match's seed
+ 	static void HLE_BattleSeed(PPCInterpreter_t* hCPU)
+ 	{
+@@ -254,7 +280,10 @@ namespace Smash4Probe
+ 			LogThreads();
+ 			P2_BattleStart();
+ 		}
++		s_msSeedWritten = false;
+ 		Det_OnBattleSeed(hCPU->gpr[4]);
++		if (s_msSeedWritten)
++			hCPU->gpr[4] = s_msSeedValue;             // 0188: this netplay match's shared seed (RbMsOnBattleSeed)
+ 		hCPU->gpr[3] = 0x10570000;
+ 		hCPU->instructionPointer += 4;
+ 	}
+@@ -272,6 +301,17 @@ namespace Smash4Probe
+ 			osLib_returnFromFunction(hCPU, s_clockOverride);
+ 			return;
+ 		}
++		if (s_msClockDue)
++		{
++			// 0188: the first clock seed after a netplay match's battle seed (0x0337413C seeds instance 1 from it): the match's
++			s_msClockDue = false;
++			{
++				std::unique_lock _l(s_mutex);
++				Log("[read {}] 0188: the clock seed -> this match's 0x{:08x} (caller 0x{:08x})", s_padReads, s_msClockNext, hCPU->spr.LR);
++			}
++			osLib_returnFromFunction(hCPU, s_msClockNext);
++			return;
++		}
+ 		hCPU->gpr[0] = hCPU->spr.LR;
+ 		hCPU->instructionPointer += 4;
+ 	}
+@@ -19018,12 +19058,14 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0187";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0188";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+ 	                                                     // game's presence, the greeting): 0101-0185; 0187: the room link's 'Q' (the
+-	                                                     // host's quit back to the select; an older build's guest stays behind): 0101-0187
++	                                                     // host's quit back to the select; an older build's guest stays behind): 0101-0187;
++	                                                     // 0188: 'G' / 'S' carry the biome request / decision and the match's seed, the
++	                                                     // room link's 'b' / 'd', seed=match: 0101-0188
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19033,7 +19075,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0187"
++#define SMASH4_PATCH_LAST "0188"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -19851,8 +19893,8 @@ namespace Smash4Probe
+ 		std::string role = s_netCfg.kind == Smash4Net::Kind::Host ? "host" : s_netCfg.kind == Smash4Net::Kind::Join ? "join" : "replay";
+ 		return fmt::format("proto=s4net2\npatches={}\nbuild={}\ngekkonet={}\n{}window={}\ninput={}\nseed={}\nclockseed={}\nrole={}\npad={}\n"
+ 			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\nmem2={}\ngpacks={}\n~gpacks_all={}\n{}", s_netHelloPatches, s_netHelloBuild, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
+-			RbNetHashes(), s_netCfg.window, s_netCfg.inputSize, s_haveSeedOverride ? fmt::format("0x{:08x}", s_seedOverride) : std::string("none"),
+-			s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string("none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
++			RbNetHashes(), s_netCfg.window, s_netCfg.inputSize, s_haveSeedOverride ? fmt::format("0x{:08x}", s_seedOverride) : std::string(s_seedMatch ?
++			"match" : "none"), s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string(s_clockMatch ? "match" : "none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
+ 			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text(), Mem2Text(), GraphicPacksText(),
+ 			GraphicPacksAllText(), s_netBuildId.empty() ? std::string() : "~build=" + s_netBuildId + "\n") +   // 0151; 0177: ~build
+ 			(s_netTagFrame ? "" : "tag=input\n") +   // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
+@@ -20094,6 +20136,7 @@ namespace Smash4Probe
+ 			"the host's rules: its Rules screen's / its Smash rules' item frequency (CEMU_SMASH4_NET_ITEMS=auto, the default; 0163)";
+ 	}
+ 
++	static std::string StDescriptorKeys();         // 0188 (Smash4Stages.inl): stage.folder, ~stage.biome, ~seeds
+ 	static std::string RbNetDescriptor()
+ 	{
+ 		std::vector<std::string> v;
+@@ -20147,6 +20190,7 @@ namespace Smash4Probe
+ 					ch += fmt::format("{}{:x}:{:02x}>{:02x}", ch.empty() ? "" : ",", i, s_rfSetup[i], memory_base[SETTINGS_AT + i]);
+ 			d += "~rules.setup=" + (n ? fmt::format("{}:", n) + ch : std::string("same")) + "\n";
+ 		}
++		d += StDescriptorKeys();                      // 0188
+ 		return d;
+ 	}
+ 
+@@ -21481,9 +21525,25 @@ namespace Smash4Probe
+ 	static int s_f2StageMode = RB_F2_STAGE_HOST;
+ 	constexpr uint32 RB_F2_GO = 0x02177298, RB_F2_GO_WORD = 0x48E9DB91, RB_F2_GO_CALL = 0x03014E28;
+ 	constexpr uint32 RB_F2_CSS = 0x0217750C, RB_F2_CSS_WORD = 0x488D51E5, RB_F2_CSS_CALL = 0x02A4C6F0;
+-	constexpr uint32 RB_F2_RANDOM_ID = 0x030A9B54;    // li r3, 0x2e: the stage select's random pick (D +0x471)
+-	constexpr uint32 RB_F2_G_SIZE = 16;               // 'G': [0] version 1, [1] the chooser slot (0), [2..4) 0, [4..16) D +0x470
+-	constexpr uint32 RB_F2_S_EACH_SIZE = 12 + 12 + 12 + 4 + 4 + 4;   // the drawn stage, the host's and the guest's picks, the seed, the two seqs
++	// 0188: 0x030A9B54 (li r3, 0x2e) is Miiverse's id, not the random pick (0152 read it so: a Miiverse pick always yielded); the Random
++	// panel's id is 0x030A9B24's (li r3, 0): the confirm stores the panel pressed in the block's +0 (0x02245BAC) and its resolved stage
++	// in +1 (0x0224616C), so a Random press leaves +0 = 0 and +1 the drawn stage
++	constexpr uint32 RB_F2_RANDOM_ID = 0x030A9B24;    // li r3, 0: the Random panel's id (D +0x470 after a Random press)
++	constexpr uint32 RB_F2_MIIVERSE_ID = 0x030A9B54;  // li r3, 0x2e: Miiverse's UI id (logs only)
++	constexpr uint32 RB_F2_G_SIZE = 16;               // 'G': [0] version 1, [1] the chooser slot (0), [2] 0188's biome request, [3] 0, [4..16) D +0x470
++	constexpr uint32 RB_F2_S_EACH_OLD = 12 + 12 + 12 + 4 + 4 + 4;   // the drawn stage, the host's and the guest's picks, the seed, the two seqs
++	// 0188: + [48] Minecraft World's biome (0xFF none), [49] its source, [50] the host's request, [51] the guest's, [52..56) the match seed
++	constexpr uint32 RB_F2_S_EACH_SIZE = RB_F2_S_EACH_OLD + 8;
++	constexpr uint32 RB_F2_S_HOST_SIZE = 12 + 8;      // 0188: STAGE=host's 'S': the stage, then the same 8 bytes
++	// 0188 (Smash4Stages.inl): the per-match seed and Minecraft World's biome, carried by 'G' / 'S'
++	static uint8 s_mcReq = 0;                         // this PC's biome request at its last stage confirm (H7; 0 none)
++	static uint8 s_mcGuestReq = 0;                    // the host: the guest's request ('G' [2]) with its stage
++	static uint32 StF2Seed();                         // the host: this match's seed (MatchSeed(its nonce, the guest's, s_f2Seq))
++	static void StF2HostPack(const uint8* winner, uint32 side, uint32 S, uint8* out8);   // the host decides; out: S's 8 bytes
++	static void StF2GuestTake(const uint8* in8, const uint8* winner, uint32 sseq, const char* how);   // the guest: the host's 8 bytes
++	static void StF2NoSeed(const char* why);          // the guest: no 'S' with the 8 bytes (nothing armed)
++	static void StOffAtSelect(const char* why);       // the character select entered: this match's seed and biome put away
++	static std::string StKindText(const uint8* block);   // " (the stage kind 0x80: Minecraft World)" by the stage db
+ 	static bool s_f2GoHooked = false, s_f2CssHooked = false;
+ 	static bool s_f2Rerun = false;                    // the set-up runs again from the hook at 0x02177298 (its return there)
+ 	static bool s_f2InRerun = false;                  // inside that run (0x02176C04's hooks)
+@@ -21708,8 +21768,9 @@ namespace Smash4Probe
+ 		{ 0x030146D0, 0x388C0074, "addi r4, r12, 0x74" },
+ 		{ 0x02177298, 0x48E9DB91, "bl 0x3014e28 (HOOK: the stage step's call)" },
+ 		{ 0x0217729C, 0x3C60102F, "lis r3, 0x102f" },
+-		{ 0x021772DC, 0x899F0471, "lbz r12, 0x471(r31): the random pick's check" },
+-		{ 0x030A9B54, 0x3860002E, "li r3, 0x2e: the random pick" },
++		{ 0x021772DC, 0x899F0471, "lbz r12, 0x471(r31): the Miiverse check (0188: 0x2E is Miiverse, not the random pick)" },
++		{ 0x030A9B54, 0x3860002E, "li r3, 0x2e: Miiverse's id (0188: 0152 read it as the random pick)" },
++		{ 0x030A9B24, 0x38600000, "li r3, 0: the Random panel's id (0188: the confirm's +0 / 0x03019780's compare)" },
+ 		{ 0x02176D90, 0x4BFFFE75, "bl 0x2176c04: the confirm's set-up" },
+ 		// 0154: the fighters' preload in 0x03014D3C (the hook at 0x03014E04), the entry it sets once (0x02E4DC90, 0x030BFD84's latch), the
+ 		// manager's entry table and the character select's reset of it
+@@ -25089,8 +25150,11 @@ namespace Smash4Probe
+ 			if (s_f2Merged)
+ 				s_f2PickBattle = s_f2PickCur;         // 0149: the guest's pick taken to this battle (the next merge waits for a newer one)
+ 			s_f2Merged = false;
+-			s_f2Link->Post('S', s_f2Seq, std::vector<uint8>(pick, pick + 12));
+-			Log("[net] 0148: the stage (D +0x470: {}) sent with set-up {}", RbF2Hex(pick, 12), s_f2Seq);
++			std::vector<uint8> sp(pick, pick + 12);
++			sp.resize(RB_F2_S_HOST_SIZE, 0);
++			StF2HostPack(pick, 0, StF2Seed(), sp.data() + 12);   // 0188: the host's biome request, this match's seed
++			s_f2Link->Post('S', s_f2Seq, sp);
++			Log("[net] 0148: the stage (D +0x470: {}{}) sent with set-up {}", RbF2Hex(pick, 12), StKindText(pick), s_f2Seq);
+ 			return;
+ 		}
+ 		if (s_netCfg.kind != Smash4Net::Kind::Join || !s_f2Copied)
+@@ -25099,28 +25163,41 @@ namespace Smash4Probe
+ 		s_f2StageSeq = s_f2Seq;
+ 		uint32 seq = 0;
+ 		std::vector<uint8> sp;
+-		if (!RbF2Wait('S', s_f2Seq, seq, sp, "host's stage") || sp.size() != 12)
++		if (!RbF2Wait('S', s_f2Seq, seq, sp, "host's stage") || (sp.size() != 12 && sp.size() != RB_F2_S_HOST_SIZE))
++		{
++			StF2NoSeed("the host's stage message didn't come");   // 0188
+ 			return;
++		}
+ 		if (seq != s_f2Seq)
+ 			Log("[net] 0148: the host's stage came with set-up {}, this side copied set-up {} (the host confirmed again since): the fighters may "
+ 				"differ (the battle's check decides)", seq, s_f2Seq);
+-		Log("[net] 0148: the host's stage written (D +0x470): {} -> {}{}", RbF2Hex(pick, 12), RbF2Hex(sp.data(), 12), sp[1] >= s_f2StageKinds &&
+-			s_f2StageKinds ? fmt::format(" (its pick {} is past the stage kinds' limit 0x{:x}: the game turns it into Battlefield on both sides)", sp[1],
+-			s_f2StageKinds) : std::string());
++		Log("[net] 0148: the host's stage written (D +0x470): {} -> {}{}", RbF2Hex(pick, 12), RbF2Hex(sp.data(), 12), StKindText(sp.data()));
+ 		memcpy(pick, sp.data(), 12);
++		if (sp.size() == RB_F2_S_HOST_SIZE)
++			StF2GuestTake(sp.data() + 12, sp.data(), seq, "host");   // 0188
++		else
++			StF2NoSeed("the host's stage message has 12 bytes (a build before 0188: no biome, no match seed)");
+ 		s_f2StageSeq = seq > s_f2Seq ? seq : s_f2Seq;
+ 	}
+ 
+ 	// 0152: the stage both sides play, from the two picks (D +0x470 after each side's stage select): a pick the game would turn into
+-	// Battlefield (its kind past the limit) or still the random pick (D +0x471 = 0x030A9B54's id) yields to the other; between two picks
++	// Battlefield (its kind past the limit) or the random pick (0188: D +0x470 = 0x030A9B24's id 0, a Random press; 0152 read 0x030A9B54's
++	// 0x2E, which is Miiverse) yields to the other; between two picks
+ 	// that count, the shared seed (both picks and their sequences: the same numbers on both PCs) draws one (the room's rule R2,
+ 	// docs/room-design.md); none counts: the host's. Returns 0 the host's, 1 the guest's
+-	static uint32 RbF2DrawSeed(uint32 hostSeq, uint32 guestSeq, const uint8* hs, const uint8* gs)
++	// 0188: both link nonces mixed in (the host's MatchLink nonce, then the guest's): the same picks and pick numbers gave the same winner in
++	// every session (the numbers restart at 1 with each link: "Minecraft World ... always gives the other player their stage pick"); still
++	// the same on both PCs (each knows both nonces). 0 / 0 (the tests' old calls): 0152's seed
++	static uint32 RbF2DrawSeed(uint32 hostSeq, uint32 guestSeq, const uint8* hs, const uint8* gs, uint32 hostNonce = 0, uint32 guestNonce = 0)
+ 	{
+ 		uint32 h = 2166136261u;
+ 		auto mix = [&](uint8 b) { h = (h ^ b) * 16777619u; };
+ 		for (char c : std::string("smash4 0152 stage draw"))
+ 			mix((uint8)c);
++		if (hostNonce || guestNonce)
++			for (uint32 n : { hostNonce, guestNonce })
++				for (int i = 0; i < 4; i++)
++					mix((uint8)(n >> (8 * i)));
+ 		for (int i = 0; i < 4; i++)
+ 			mix((uint8)(hostSeq >> (8 * i)));
+ 		for (int i = 0; i < 4; i++)
+@@ -25139,7 +25216,10 @@ namespace Smash4Probe
+ 		const uint32 rnd = memory_readU32(RB_F2_RANDOM_ID);
+ 		const int randomId = (rnd & 0xFFFF0000) == 0x38600000 ? (int)(rnd & 0xFFFF) : -1;
+ 		auto counts = [&](const uint8* st, std::string& w) {
+-			if (randomId >= 0 && st[1] == randomId)
++			// 0188: the panel pressed (+0, 0x02245BAC's stb r29) is Random's id (0x030A9B24: 0; the stage Random drew is in +1). Before
++			// 0188 this compared with 0x030A9B54's id, Miiverse's 0x2E: a Miiverse pick (2E 2E 01) always lost and a Random press counted
++			// as a pick. Miiverse and Minecraft World (38 38 01) count as any other stage
++			if (randomId >= 0 && st[0] == randomId)
+ 			{
+ 				w = "the random pick";
+ 				return false;
+@@ -25184,12 +25264,14 @@ namespace Smash4Probe
+ 		s_f2GuestNOk = false;
+ 		s_f2DrawOk = false;
+ 		s_f2DrawText.clear();
++		s_mcGuestReq = 0;                             // 0188
+ 		memcpy(s_f2OwnStage, memory_base + RB_F2_D + 0x470, 12);
+ 		s_f2OwnSent = RbF2PickSend();
+ 		if (s_f2OwnSent)
+ 		{
+ 			std::vector<uint8> g(RB_F2_G_SIZE, 0);
+ 			g[0] = 1;
++			g[2] = s_mcReq;                           // 0188: this side's biome request (its held buttons at the confirm)
+ 			memcpy(g.data() + 4, s_f2OwnStage, 12);
+ 			s_f2Link->Post('G', s_f2PickSeq, g);
+ 		}
+@@ -25209,15 +25291,16 @@ namespace Smash4Probe
+ 				{
+ 					memcpy(s_f2GuestStage, g.data() + 4, 12);
+ 					s_f2GuestPickSeq = gseq;
+-					const uint32 seed = RbF2DrawSeed(s_f2PickSeq, gseq, s_f2OwnStage, s_f2GuestStage);
++					s_mcGuestReq = g[2];                  // 0188: the guest's biome request (0 from an older build)
++					const uint32 hn = s_f2Link->Nonce(), gn = s_f2Link->PeerNonce();
++					const uint32 seed = RbF2DrawSeed(s_f2PickSeq, gseq, s_f2OwnStage, s_f2GuestStage, hn, gn);
+ 					std::string why;
+ 					const uint32 w = RbF2DrawPick(seed, s_f2OwnStage, s_f2GuestStage, why);
+ 					memcpy(s_f2Draw, w ? s_f2GuestStage : s_f2OwnStage, 12);
+ 					s_f2DrawOk = true;
+ 					s_f2DrawText = fmt::format("the host's pick {}, the guest's {}: {}", RbF2Hex(s_f2OwnStage, 12), RbF2Hex(s_f2GuestStage, 12), why);
+-					Log("[net] 0152: the stage: {} -> {}{}", s_f2DrawText, RbF2Hex(s_f2Draw, 12), s_f2Draw[1] >= s_f2StageKinds && s_f2StageKinds ?
+-						fmt::format(" (its pick {} is past the stage kinds' limit 0x{:x}: the game turns it into Battlefield on both sides)", s_f2Draw[1],
+-						s_f2StageKinds) : std::string());
++					Log("[net] 0152: the stage: {} -> {}{} (0188: the draw's nonces host {:08x} / guest {:08x})", s_f2DrawText, RbF2Hex(s_f2Draw, 12),
++						StKindText(s_f2Draw), hn, gn);
+ 				}
+ 				else
+ 					Log("[net] 0152: the guest's stage for its pick {} didn't come (its stage message {}): this side's own stage {} (the battle's check "
+@@ -25234,26 +25317,36 @@ namespace Smash4Probe
+ 			return false;
+ 		uint32 sseq = 0;
+ 		std::vector<uint8> sp;
+-		auto whole = [](const std::vector<uint8>& ss) { return ss.size() == RB_F2_S_EACH_SIZE; };
++		// 0188: 56 bytes (the biome and the match seed after 0152's 48); 48 from an older host (no biome, no shared seed)
++		auto whole = [](const std::vector<uint8>& ss) { return ss.size() == RB_F2_S_EACH_SIZE || ss.size() == RB_F2_S_EACH_OLD; };
+ 		if (RbF2Wait('S', s_f2Seq, sseq, sp, "host's stage", whole) && sseq == s_f2Seq)
+ 		{
+ 			auto u32le = [&](uint32 o) { return sp[o] | (uint32)sp[o + 1] << 8 | (uint32)sp[o + 2] << 16 | (uint32)sp[o + 3] << 24; };
+ 			const uint32 seed = u32le(36), hseq = u32le(40), gseq = u32le(44);
++			const uint32 hn = s_f2Link->PeerNonce(), gn = s_f2Link->Nonce();   // 0188: the host's nonce first
+ 			const bool mine = !s_f2OwnSent || (gseq == s_f2PickSeq && memcmp(sp.data() + 24, s_f2OwnStage, 12) == 0);
+ 			std::string why;
+-			const uint32 w = RbF2DrawPick(RbF2DrawSeed(hseq, gseq, sp.data() + 12, sp.data() + 24), sp.data() + 12, sp.data() + 24, why);
+-			const bool agrees = memcmp(sp.data(), w ? sp.data() + 24 : sp.data() + 12, 12) == 0 && seed == RbF2DrawSeed(hseq, gseq, sp.data() + 12, sp.data() + 24);
++			const uint32 again = RbF2DrawSeed(hseq, gseq, sp.data() + 12, sp.data() + 24, hn, gn);
++			const uint32 w = RbF2DrawPick(again, sp.data() + 12, sp.data() + 24, why);
++			const bool agrees = memcmp(sp.data(), w ? sp.data() + 24 : sp.data() + 12, 12) == 0 && seed == again;
+ 			memcpy(s_f2Draw, sp.data(), 12);
+ 			s_f2DrawOk = true;
+ 			s_f2DrawText = fmt::format("the host's pick {}, the guest's {}: {}", RbF2Hex(sp.data() + 12, 12), RbF2Hex(sp.data() + 24, 12), why);
+-			Log("[net] 0152: the host's stage (set-up {}): {} -> {}{}{}", sseq, s_f2DrawText, RbF2Hex(s_f2Draw, 12), mine ? std::string() :
+-				fmt::format(" - this side's pick {} (stage {}) isn't the one the host drew with ({}: {}): the host's stage is played", s_f2PickSeq,
+-				RbF2Hex(s_f2OwnStage, 12), gseq, RbF2Hex(sp.data() + 24, 12)), agrees ? std::string() : " - the draw doesn't come out the same here "
+-				"(the host's stage is played)");
++			Log("[net] 0152: the host's stage (set-up {}): {} -> {}{}{}{}", sseq, s_f2DrawText, RbF2Hex(s_f2Draw, 12), StKindText(s_f2Draw), mine ?
++				std::string() : fmt::format(" - this side's pick {} (stage {}) isn't the one the host drew with ({}: {}): the host's stage is played",
++				s_f2PickSeq, RbF2Hex(s_f2OwnStage, 12), gseq, RbF2Hex(sp.data() + 24, 12)), agrees ? std::string() : " - the draw doesn't come out "
++				"the same here (the host's stage is played)");
++			if (sp.size() == RB_F2_S_EACH_SIZE)
++				StF2GuestTake(sp.data() + RB_F2_S_EACH_OLD, s_f2Draw, sseq, "each");   // 0188
++			else
++				StF2NoSeed("the host's stage message has 48 bytes (a build before 0188: no biome, no match seed)");
+ 		}
+ 		else
++		{
+ 			Log("[net] 0152: the host's stage for set-up {} didn't come (its stage message {}, {} bytes): this side's own (the battle's check refuses "
+ 				"the match if the host's differs)", s_f2Seq, sseq, sp.size());
++			StF2NoSeed("the host's stage message didn't come");   // 0188
++		}
+ 		return true;
+ 	}
+ 
+@@ -25271,13 +25364,18 @@ namespace Smash4Probe
+ 			else
+ 				memcpy(sp.data() + 24, s_f2OwnStage, 12);
+ 			const uint32 gseq = s_f2Merged ? s_f2PickCur : 0;
+-			const uint32 seed = RbF2DrawSeed(s_f2PickSeq, gseq, sp.data() + 12, sp.data() + 24);
++			const uint32 seed = RbF2DrawSeed(s_f2PickSeq, gseq, sp.data() + 12, sp.data() + 24, s_f2Link->Nonce(), s_f2Link->PeerNonce());
+ 			for (int i = 0; i < 4; i++)
+ 			{
+ 				sp[36 + i] = (uint8)(seed >> (8 * i));
+ 				sp[40 + i] = (uint8)(s_f2PickSeq >> (8 * i));
+ 				sp[44 + i] = (uint8)(gseq >> (8 * i));
+ 			}
++			// 0188: the biome (the winner's request: the guest's when its stage was drawn, the seed's bit 1 when both picked the same) and
++			// this match's seed, in the same message (no new round trip)
++			const bool same = memcmp(sp.data() + 12, sp.data() + 24, 12) == 0 && gseq;
++			const uint32 side = same ? 2 : memcmp(s_f2Draw, sp.data() + 12, 12) == 0 || !gseq ? 0 : 1;
++			StF2HostPack(s_f2Draw, side, StF2Seed(), sp.data() + RB_F2_S_EACH_OLD);
+ 			s_f2Link->Post('S', s_f2Seq, sp);
+ 			Log("[net] 0152: the stage {} sent with set-up {} ({})", RbF2Hex(s_f2Draw, 12), s_f2Seq, s_f2DrawText);
+ 		}
+@@ -25328,6 +25426,7 @@ namespace Smash4Probe
+ 		hCPU->spr.LR = RB_F2_CSS + 4;                 // the displaced bl 0x02A4C6F0
+ 		hCPU->instructionPointer = RB_F2_CSS_CALL;
+ 		s_f2Rerun = s_f2InRerun = false;
++		StOffAtSelect("the character select entered (0x0217750C)");   // 0188: the last match's seed and biome put away
+ 		if (RbOlLocal())
+ 		{
+ 			// 0157: the Smash button's select with ENTRY=online: the game's own (no placeholder, no lobby, nothing put back)
+@@ -29858,6 +29957,9 @@ namespace Smash4Probe
+ 	static void RbFp6Summary(std::ofstream& f);        // 0180 (below)
+ 	static void RbFp7Summary(std::ofstream& f);        // 0183 (below)
+ 	static void RmqSummary(std::ofstream& f);          // 0187 (Smash4RoomMatch.inl, below): the room's Quit and the waiting stage's probe
++	static void StSummary(std::ofstream& f);           // 0188 (Smash4Stages.inl, below): the room's stages, the biome, the seeds
++	static void StOnRoomMsg(const std::vector<uint8>& d);   // 0188: the room link's 'b' / 'd' (s_fp7Mu held)
++	static void StInstall();
+ 	static void RmqOnLinkQuit(const std::vector<uint8>& d);
+ 	static void RmqNoteMsg(bool sent, uint32 type, uint32 from, const uint8* p, size_t n);
+ 	static void RmqFrame();
+@@ -29924,6 +30026,8 @@ namespace Smash4Probe
+ 			RbFp7Summary(f);                          // 0183
+ 		if (s_fpLevel >= 7)
+ 			RmqSummary(f);                            // 0187
++		if (s_fpLevel >= 6)
++			StSummary(f);                             // 0188
+ 	}
+ 
+ 	// the ladder of how far the run got (the summary's "got as far as")
+@@ -30425,6 +30529,8 @@ namespace Smash4Probe
+ 				RbFp7PeerHello(p);
+ 			else if (!d.empty() && d[0] == 'Q')
+ 				RmqOnLinkQuit(d);                     // 0187: the host's quit back to the select
++			else if (!d.empty() && (d[0] == 'b' || d[0] == 'd'))
++				StOnRoomMsg(d);                       // 0188: the guest's biome request / the host's biome decision
+ 			else if (!d.empty() && d[0] == 'G' && RbFp7GameRead(d, m))
+ 			{
+ 				if (s_fp7Inbox.size() >= RB_FP7_INBOX_MAX)
+@@ -33132,7 +33238,7 @@ namespace Smash4Probe
+ 				RbFp7ThreadStart();
+ 				RmqInstall();                         // 0187: Quit keeps the room; the waiting stage's probe
+ 				Log("[fp] 0183: pass 7 ({} hook{}; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs over the "
+-					"iroh room's room channel 4 (the netplay hello's protocol 0101-0187): this PC's player (the station 0x{:08x}, the name \"{}\" "
++					"iroh room's room channel 4 (the netplay hello's protocol 0101-0188): this PC's player (the station 0x{:08x}, the name \"{}\" "
+ 					"from {}) and its room state sent to the other PC; nn_fp's friend is the other PC's player (Join offered while it hosts); "
+ 					"Create Room hosts (the other PC's member added to the block when it joins), Join given 1 when the other PC hosts (a guest's "
+ 					"block: the host's member, its own); the game's messages (0x7F and up) to the other PC when both are in one room, the other "
+@@ -33201,6 +33307,7 @@ namespace Smash4Probe
+ 		RbOlInstall();                                // 0157: the Online button enters netplay (CEMU_SMASH4_NET_ENTRY=online)
+ 		RbRoomInstall();                              // 0164: the iroh room at the Online press
+ 		RbFpInstall();                                // 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE)
++		StInstall();                                  // 0188: Miiverse in the room, Minecraft World's biome, the stage folder
+ 		RbSdInstall();                                // 0158: Sudden Death played with rollback
+ 		RbRfInstall();                                // 0177: the battle sequence's SETTINGS copy
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+@@ -33934,6 +34041,7 @@ namespace Smash4Probe
+ 			Det_EndSession("a new battle seed");
+ 		RbSdBattleSeed();                             // 0158
+ 		s_battleSeed = s_haveSeedOverride ? s_seedOverride : seed;
++		s_msClockDue = false;                         // 0188: (set again below for a netplay match)
+ 		RbGpuCmdBattleStart();                        // 0016: display lists from before this battle aren't GPU memory any more
+ 		if (!RbNgNetplayBattle())
+ 		{
+@@ -33941,6 +34049,7 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		s_detArmed = true;
++		RbMsOnBattleSeed();                           // 0188: this netplay match's shared seeds (s_battleSeed, the clock seed next)
+ 		RnPreReset();                                 // 0161: the load's draws from here
+ 		Log("[det] armed: battle seed 0x{:08x}; the session starts at the next battle logic step", s_battleSeed);
+ 	}
+@@ -34004,6 +34113,8 @@ namespace Smash4Probe
+ 		s_frame++;
+ 		s_padIndex = 0;
+ 		s_vreadsInFrame = 0;
++		if (s_frame == RB_ST_CHECK_FRAME && !Rb_InRerun())
++			StSnapshotCheck();                        // 0188: Minecraft World's / Miiverse's objects and the snapshot's regions
+ 		RnFrameStart();                               // 0159
+ 		s_worldThisFrame = false;
+ 		if (s_tapeMode == 1 && s_frame % 60 == 0)
+@@ -34341,6 +34452,7 @@ namespace Smash4Probe
+ 	}
+ 
+ #include "Cafe/Smash4/Smash4RoomMatch.inl"         // patch 0187: the room's Quit back to the select, the waiting stage's probe
++#include "Cafe/Smash4/Smash4Stages.inl"            // patch 0188: Miiverse in the room, Minecraft World's biome, the per-match seeds
+ 
+ 	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
+ 	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:
+@@ -34960,6 +35072,7 @@ namespace Smash4Probe
+ 	static void RegisterDeterminismHLE()
+ 	{
+ 		RmqRegisterHLE();                                         // 0187: the room's Quit, the waiting stage's probe
++		StRegisterHLE();                                          // 0188: the room's stages, the biome, the stage folder
+ 		osLib_addFunction("smash4probe", "pnInit", HLE_PnInit);   // 0184: the Profile screen's name editor
+ 		osLib_addFunction("smash4probe", "pnCursor", HLE_PnCursor);
+ 		osLib_addFunction("smash4probe", "pnKbd", HLE_PnKbd);
+@@ -35094,6 +35207,7 @@ namespace Smash4Probe
+ 			{
+ 				RbNetReadSettings();                  // the probe's settings (RbFpTakesOver: no netplay)
+ 				RbFpInstall();
++				StInstall();                          // 0188: the room's stages (the F6 bats run here)
+ 				Log("[fp] 0169: the With Friends probe installed with determinism off (F5_probe.bat's run)");
+ 			}
+ 			return;
+@@ -35371,8 +35485,8 @@ namespace Smash4Probe
+ 			return;
+ 		}
+ 		s_log.open(ActiveSettings::GetUserDataPath("smash4_probe.log"), std::ios::out | std::ios::trunc);
+-		s_haveSeedOverride = ParseEnv("CEMU_SMASH4_SEED", s_seedOverride);
+-		s_haveClockOverride = ParseEnv("CEMU_SMASH4_CLOCKSEED", s_clockOverride);
++		s_haveSeedOverride = ParseSeedEnv("CEMU_SMASH4_SEED", s_seedOverride, s_seedMatch);   // 0188: or "match" / "game"
++		s_haveClockOverride = ParseSeedEnv("CEMU_SMASH4_CLOCKSEED", s_clockOverride, s_clockMatch);
+ 		uint32 every;
+ 		if (ParseEnv("CEMU_SMASH4_HASH_EVERY", every))
+ 			s_hashEvery = every;
+diff --git a/src/Cafe/Smash4/Smash4Stages.inl b/src/Cafe/Smash4/Smash4Stages.inl
+new file mode 100644
+index 0000000..5669ee2
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Stages.inl
+@@ -0,0 +1,993 @@
++// patch 0188: Miiverse selectable in the With Friends room, Minecraft World's biome shared by the two PCs, the stage folder compared,
++// a netplay match's own seeds. Included by Smash4Probe.cpp inside namespace Smash4Probe, after Smash4RoomMatch.inl (it uses the probe's
++// hooks, its log, 0152's F2 state, 0183's room bridge: s_fp6Room, s_fp7Link, RbFp7Together ...). Netplay and room only: with no netplay
++// and no room bridge nothing here is placed, and every hook here runs its displaced instruction alone while its gate is off.
++//
++// What the code does (read in cross_f v288 and be400445; every hook word the same in both but H8's, none at an import relocation):
++//  Miiverse (UI id 0x2E, 0x030A9B54's li r3, 0x2e; kind 0x17, Omega 0x45):
++//  - StageSelectScene's ctor 0x0223FC8C clears +0x249 when NETROOM's online byte (0x029EDF64: [r3 + 0x137B3]) is set (0x0223FCD0) or
++//    [[0x102F7184] + 0] isn't 0 (0x0223FCF0); with +0x249 0 the selectable test (0x022458EC) refuses id 0x2E and its panel plays "lock"
++//  - the net sequence base 0x02177D18 (0x02177E10) and the non-chooser's pick 0x03014E80 (0x03014F48) clear Miiverse from the four
++//    random draw bags (MODE +0xA4 / +0xB4 / +0xC4 / +0xD4: 0x02FFC644 / 0x02FFC710, which return at once on 0xFF: 0x02FFC604 / 0x02FFC6D0)
++//  - each random picker (0x030197FC, 0x03019FD8, 0x0301A5F8) clears bit 0x2E again when the online byte is set (six calls)
++//  - the posts: the loader starts only from the stage select, and only when 0x02FFA61C (net type, not replay) is 0 (0x0264FFAC); the
++//    stage's sub-object [1] reads the posts only when the loader's state is 2 (0x024EA08C -> 0x0264FE20), else it returns (no RNG)
++//  Minecraft World (UI id 0x38, kind 0x80 on be400445; the vanilla exe turns kind 0x80 into Battlefield):
++//  - the stage select's confirm builds the 12-byte block at r1 + 8 (+0 the panel, 0 Random; +1 the stage; +2 1 normal / 0 Omega) and
++//    posts it (0x02246170 bl 0x0290D1DC)
++//  - be400445's biome cave (0x02D1FDD8 -> 0x04B7F000, biome_select_cave.py) picks the folder at the stage setting build (LR 0x03158060)
++//    from each PC's own pads or its own time base, stores the pick at [0x04B7F158] and uses it at 0x04B7F144 (`slwi r9, r9, 2`) on every
++//    kind-0x80 path (the setting build, a window hit, the prefetch); kind 0x81 (Omega) never gets there (plains)
++//  - the path function 0x02D1FDA0 (a leaf) loads the folder's name into r5 and its format into r4 before `crclr cr1eq` and the tail
++//    call to sprintf (0x02D1FDE0 melee, 0x02D1FDF4 end, 0x02D1FE08 other)
++//  - the room's stage resolution (the host: 0x029E9D38) stores the winning station at 0x029EA3FC (its record r3, the block at +0x54)
++//    or 0x029EA418 (the fallback: r28's own block)
++//
++// The hooks (HookExact; a `bl` site's handler makes the call itself when its gate is off: LR = the site + 4, the target):
++//  H1 0x0223FCD0, H2 0x03019A24 / 0x03019EA8 / 0x0301A1F4 / 0x0301A4E0 / 0x0301A810 / 0x0301AAF8 (bl 0x029EDF64): in the room
++//     (the bridge's block on, s_fp6Room): 0, so Miiverse can be picked and Random / the per-station fill can land on it (the second gate
++//     still runs; it is logged)
++//  H3 0x02177E10, H4 0x03014F48 (bl 0x030A9B54): in the room 0xFF, so the bags keep Miiverse
++//  H5 0x0264FFAC (bl 0x02FFA61C): in the room or netplay 1: the posts' loader never starts (no olv request: Cemu offline anyway)
++//  H6 0x024EA08C (bl 0x0264FE20): in the room or netplay 0: the stage's posts area always empty (the same on both PCs, no RNG)
++//  H7 0x02246170 (bl 0x0290D1DC): in netplay / the room: the pick logged; a Minecraft World pick (38 xx 01) takes this PC's held
++//     buttons as the cave reads them (the request, s_mcReq: 'G' [2] in F2, the room link's 'b' in the room)
++//  H8 0x04B7F144 (slwi r9, r9, 2; be400445's cave only, all 16 signature words and the 12 folder names checked): while a shared
++//     biome is armed, r9 and the pick word [r12 + 4] are the shared index (else the cave's own)
++//  H9 0x02D1FDE0 / 0x02D1FDF4 / 0x02D1FE08 (crclr cr1eq): at the setting build (LR 0x03158060) the folder recorded (the descriptor's
++//     compared stage.folder=); every stage, logs only otherwise
++//  H10 0x029EA3FC, H11 0x029EA418 (stb r10, 0x660(r28)): the room's host decides the biome from the winning block and its station's
++//     request, arms it and sends it ('d') to the other PC
++//
++// The seeds (CEMU_SMASH4_SEED / CEMU_SMASH4_CLOCKSEED unset or "match"): the host's 'S' carries this match's seed S =
++// Smash4Net::MatchSeed(the host's link nonce, the guest's, the set-up number); at a netplay battle's seed both PCs use S for the battle
++// seed and MatchSeedPart(S, 1) for the clock seed (instance 1). Nothing waits on anything new: S and the biome ride the 'G' / 'S' the
++// set-up already exchanges before the battle loads, so no input delay or buffering is added and no round trip either.
++
++constexpr uint32 RB_ST_ONLINE_FN = 0x029EDF64;     // NETROOM's online byte: [r3 + 0x137B3]
++constexpr uint32 RB_ST_MIIVERSE_FN = 0x030A9B54;   // li r3, 0x2e
++constexpr uint32 RB_ST_NETTYPE_FN = 0x02FFA61C;    // net type and not a replay
++constexpr uint32 RB_ST_LOADED_FN = 0x0264FE20;     // the posts' loader state == 2
++constexpr uint32 RB_ST_POST_FN = 0x0290D1DC;       // the confirm's store / post of the block
++constexpr uint32 RB_MV_H1 = 0x0223FCD0, RB_MV_H3 = 0x02177E10, RB_MV_H4 = 0x03014F48, RB_MV_H5 = 0x0264FFAC, RB_MV_H6 = 0x024EA08C;
++constexpr uint32 RB_MV_H2[6] = { 0x03019A24, 0x03019EA8, 0x0301A1F4, 0x0301A4E0, 0x0301A810, 0x0301AAF8 };
++constexpr uint32 RB_MV_SECOND_GATE = 0x102F7184;   // [[0x102F7184] + 0] != 0: the select's second lock (logged, never forced)
++constexpr uint32 RB_MV_ID = 0x2E, RB_MC_ID = 0x38, RB_MC_KIND = 0x80;
++constexpr uint32 RB_MC_H7 = 0x02246170, RB_MC_H8 = 0x04B7F144;
++constexpr uint32 RB_MC_H9[3] = { 0x02D1FDE0, 0x02D1FDF4, 0x02D1FE08 };
++constexpr uint32 RB_MC_H10 = 0x029EA3FC, RB_MC_H11 = 0x029EA418;
++constexpr uint32 RB_MC_SETTING_RET = 0x03158060;   // the stage setting build's call (0x0315805C bl 0x02D1FDA0)
++constexpr uint32 RB_MC_CAVE_DATA = 0x04B7F154;     // the cave's data: +0 the time, +4 the pick, +8 the folder pointers
++constexpr uint32 RB_MC_PADS = 0x1057581C;          // the pad manager's slot array (biome_select_cave.PADS)
++constexpr uint32 RB_MC_BDATA = 0x04B8292C, RB_MC_BWRAP = 0x04B8294C, RB_MC_BLOCKS_MAX = 99;   // monster_roll_cave.py's block tables
++constexpr uint32 RB_ST_DB = 0x102F7188;            // the stage db: [0x102F7188] + 4 (0x02245C08 / 0x03019794)
++constexpr uint8 RB_MS_FRIEND_MODE = 0x0D;          // SETTINGS +0x14: the With Friends battle (its seeds the room's, 0189)
++constexpr uint32 RB_MS_FALLBACK_SEED = 0x12345678, RB_MS_FALLBACK_CLOCK = 0x9ABCDEF0;   // the F4 bats' old fixed seeds (no shared seed)
++static const char* const s_mcBiomeNames[12] = { "plains", "birch forest", "savanna", "taiga", "snowy tundra", "stone shore",
++	"plains (hazards off)", "birch forest (hazards off)", "savanna (hazards off)", "taiga (hazards off)", "snowy tundra (hazards off)",
++	"stone shore (hazards off)" };
++static const char* const s_mcFolderNames[12] = { "NewStage01", "NewStage01_forest", "NewStage01_savanna", "NewStage01_taiga",
++	"NewStage01_tundra", "NewStage01_shore", "NewStage01_off", "NewStage01_forest_off", "NewStage01_savanna_off", "NewStage01_taiga_off",
++	"NewStage01_tundra_off", "NewStage01_shore_off" };
++
++// Miiverse: the hook words and what they rely on (both exes)
++static const RbF2Word s_mvWords[] = {
++	{ 0x0223FCC8, 0x8063711C, "lwz r3, 0x711c(r3): StageSelectScene's ctor: NETROOM [0x102F711C]" },
++	{ 0x0223FCD0, 0x487AE295, "bl 0x29edf64: the online byte (HOOK H1)" },
++	{ 0x0223FCD4, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x0223FCD8, 0x41820010, "beq 0x223fce8: not online: +0x249 kept" },
++	{ 0x0223FCDC, 0x38800000, "li r4, 0" },
++	{ 0x0223FCE4, 0x480068CD, "bl 0x22465b0: +0x249 = 0 (Miiverse locked)" },
++	{ 0x0223FCEC, 0x80637184, "lwz r3, 0x7184(r3): the second gate [0x102F7184]" },
++	{ 0x0223FCF0, 0x48411E59, "bl 0x2651b48: the second gate" },
++	{ 0x0223FD04, 0x480068AD, "bl 0x22465b0: +0x249 = 0 (second gate)" },
++	{ 0x03019A24, 0x4B9D4541, "bl 0x29edf64: picker 0x030197FC's online gate (HOOK H2a)" },
++	{ 0x03019A28, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x03019EA8, 0x4B9D40BD, "bl 0x29edf64: its refill path (HOOK H2b)" },
++	{ 0x03019EAC, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x0301A1F4, 0x4B9D3D71, "bl 0x29edf64: picker 0x03019FD8 (HOOK H2c)" },
++	{ 0x0301A1F8, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x0301A4E0, 0x4B9D3A85, "bl 0x29edf64: picker 0x03019FD8 (HOOK H2d)" },
++	{ 0x0301A4E4, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x0301A810, 0x4B9D3755, "bl 0x29edf64: picker 0x0301A5F8 (HOOK H2e)" },
++	{ 0x0301A814, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x0301AAF8, 0x4B9D346D, "bl 0x29edf64: picker 0x0301A5F8 (HOOK H2f)" },
++	{ 0x0301AAFC, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x02177E10, 0x48F31D45, "bl 0x30a9b54: the net sequence's Miiverse id (HOOK H3)" },
++	{ 0x02177E1C, 0x7C781B78, "mr r24, r3: the id the four clears take" },
++	{ 0x02177E48, 0x48E847FD, "bl 0x2ffc644: bag +0xA4" },
++	{ 0x02177E58, 0x48E847ED, "bl 0x2ffc644: bag +0xB4" },
++	{ 0x02177E68, 0x48E848A9, "bl 0x2ffc710: bag +0xC4" },
++	{ 0x02177E78, 0x48E84899, "bl 0x2ffc710: bag +0xD4" },
++	{ 0x03014F48, 0x48094C0D, "bl 0x30a9b54: the non-chooser's pick's Miiverse id (HOOK H4)" },
++	{ 0x03014F54, 0x7C771B78, "mr r23, r3: the id the four clears take" },
++	{ 0x03014F80, 0x4BFE76C5, "bl 0x2ffc644" },
++	{ 0x03014F94, 0x4BFE76B1, "bl 0x2ffc644" },
++	{ 0x03014FA4, 0x4BFE776D, "bl 0x2ffc710" },
++	{ 0x03014FB4, 0x4BFE775D, "bl 0x2ffc710" },
++	{ 0x02FFC604, 0x2C0400FF, "cmpwi r4, 0xff: the bag clear" },
++	{ 0x02FFC608, 0x4D820020, "beqlr: 0xFF clears nothing" },
++	{ 0x0264FF94, 0x28000017, "cmplwi r0, 0x17: the posts' loader start: the Miiverse kind" },
++	{ 0x0264FF9C, 0x28000045, "cmplwi r0, 0x45: its Omega kind" },
++	{ 0x0264FFAC, 0x489AA671, "bl 0x2ffa61c: net type / not replay (HOOK H5)" },
++	{ 0x0264FFB0, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x0264FFB4, 0x40820254, "bne 0x2650208: skip the start" },
++	{ 0x024EA084, 0x83FF9E3C, "lwz r31, -0x61c4(r31): the posts' loader [0x102F9E3C]" },
++	{ 0x024EA08C, 0x48165D95, "bl 0x264fe20: the loader's state == 2 (HOOK H6)" },
++	{ 0x024EA090, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x024EA094, 0x418203B4, "beq 0x24ea448: no posts: return" },
++	{ 0x029EDF64, 0x3D830001, "addis r12, r3, 1: the online byte" },
++	{ 0x029EDF68, 0x886C37B3, "lbz r3, 0x37b3(r12)" },
++	{ 0x030A9B54, 0x3860002E, "li r3, 0x2e: Miiverse's id" },
++	{ 0x030A9B24, 0x38600000, "li r3, 0: Random's id" },
++	{ 0x0264FE20, 0x80630000, "lwz r3, 0(r3): the loader's state getter" },
++	{ 0x02FFA61C, 0x7C0802A6, "mflr r0: 0x02FFA61C" },
++};
++// Minecraft World and the folder: the hook words (both exes) and what they rely on
++static const RbF2Word s_mcWords[] = {
++	{ 0x02245BAC, 0x9BA10008, "stb r29, 8(r1): the confirm's block +0 (the panel)" },
++	{ 0x02245BC0, 0x9981000A, "stb r12, 0xa(r1): +2 (1 normal, 0 Omega)" },
++	{ 0x02246168, 0x38610008, "addi r3, r1, 8: the block" },
++	{ 0x0224616C, 0x9BA10009, "stb r29, 9(r1): +1 (the stage, Random resolved)" },
++	{ 0x02246170, 0x486C706D, "bl 0x290d1dc: the block stored / posted (HOOK H7)" },
++	{ 0x02D1FDDC, 0x3884DD60, "addi r4, r4, -0x22a0: the melee format" },
++	{ 0x02D1FDE0, 0x4CC63182, "crclr cr1eq (HOOK H9 melee)" },
++	{ 0x02D1FDE4, 0x49DBA610, "b 0x4ada3f4: sprintf" },
++	{ 0x02D1FDF0, 0x3884DD70, "addi r4, r4, -0x2290: the end format" },
++	{ 0x02D1FDF4, 0x4CC63182, "crclr cr1eq (HOOK H9 end)" },
++	{ 0x02D1FDF8, 0x49DBA5FC, "b 0x4ada3f4" },
++	{ 0x02D1FE04, 0x3884DD80, "addi r4, r4, -0x2280: the other format" },
++	{ 0x02D1FE08, 0x4CC63182, "crclr cr1eq (HOOK H9 other)" },
++	{ 0x02D1FE0C, 0x49DBA5E8, "b 0x4ada3f4" },
++	{ 0x0315805C, 0x4BBC7D45, "bl 0x2d1fda0: the stage setting build's path" },
++	{ 0x03158060, 0x387C0030, "addi r3, r28, 0x30: its return (LR)" },
++};
++static const RbF2Word s_mcRoomWords[] = {
++	{ 0x029EA3EC, 0x4BFF82A1, "bl 0x29e268c: the room's resolution: the winner's record" },
++	{ 0x029EA3F8, 0x80E30054, "lwz r7, 0x54(r3): its block" },
++	{ 0x029EA3FC, 0x995C0660, "stb r10, 0x660(r28): the winning station (HOOK H10)" },
++	{ 0x029EA408, 0x90FC061C, "stw r7, 0x61c(r28): the winner's block" },
++	{ 0x029EA410, 0x895C0001, "lbz r10, 1(r28): the fallback's station" },
++	{ 0x029EA414, 0x817C005C, "lwz r11, 0x5c(r28): its own block" },
++	{ 0x029EA418, 0x995C0660, "stb r10, 0x660(r28): the winning station (HOOK H11)" },
++};
++// be400445's biome cave (biome_select_cave.build(): 16 words, then the 12 folder names checked)
++static const RbF2Word s_mcCaveWords[] = {
++	{ 0x02D1FDD8, 0x49E5F228, "b 0x4b7f000: the cave" },
++	{ 0x04B7F000, 0x7CAA402E, "lwzx r5, r10, r8" },
++	{ 0x04B7F004, 0x28080400, "cmplwi r8, 0x400: kind 0x80" },
++	{ 0x04B7F008, 0x40820148, "bne back (Omega 0x81 too: plains)" },
++	{ 0x04B7F00C, 0x3D8004B8, "lis r12, data@ha" },
++	{ 0x04B7F010, 0x398CF154, "addi r12, r12, data@l (0x04B7F154)" },
++	{ 0x04B7F01C, 0x3CC00315, "lis r6, 0x315" },
++	{ 0x04B7F020, 0x60C68060, "ori r6, r6, 0x8060: the setting build's LR" },
++	{ 0x04B7F11C, 0x7CEC42E6, "mftb r7: the random pick" },
++	{ 0x04B7F134, 0x71604200, "andi. r0, r11, 0x4200: hazards off" },
++	{ 0x04B7F13C, 0x39290006, "addi r9, r9, 6" },
++	{ 0x04B7F140, 0x912C0004, "stw r9, 4(r12): the pick" },
++	{ 0x04B7F144, 0x5529103A, "slwi r9, r9, 2: use (HOOK H8)" },
++	{ 0x04B7F148, 0x38EC0008, "addi r7, r12, 8" },
++	{ 0x04B7F14C, 0x7CA7482E, "lwzx r5, r7, r9: the folder's name" },
++	{ 0x04B7F150, 0x4A1A0C8C, "b 0x2d1fddc: back" },
++};
++
++static bool s_mvOn = false, s_mcOn = false, s_mcCaveOn = false, s_mcRoomOn = false;
++static uint32 s_mcFolders = 0;                      // the cave's folders (12: the hazards-off ones too; 6: a pre-v19 cave)
++static std::mutex s_stMu;                           // the biome's state (the game thread, the room link's pump); taken after s_fp7Mu
++static std::string s_stFolder;                      // this match's stage folder (H9 at the setting build; "" none yet)
++static std::string s_stCaveWhy;                     // why H8 isn't placed
++static uint32 s_mvH1 = 0, s_mvH2 = 0, s_mvH3 = 0, s_mvH5 = 0, s_mvH6 = 0, s_mvH6Lines = 0, s_mvSecondGate = 0;
++static uint32 s_mcPicks = 0, s_mcReqs = 0, s_mcUses = 0, s_mcBuilds = 0, s_mcOther = 0, s_mcDecided = 0, s_mcRoomSent = 0, s_mcRoomGot = 0;
++static uint32 s_mcRoomIgnored = 0, s_msShared = 0, s_msFallback = 0;
++static bool s_stDbLogged = false;
++// the match seed (F2's 'S'): armed until the character select
++static bool s_msArmed = false;
++static uint32 s_msSeed = 0, s_msIndex = 0;
++static std::string s_msHow;
++static uint32 s_msBattleUsed = 0, s_msClockUsed = 0;
++static std::string s_msSource = "none";             // this battle's: shared / fallback / recording / forced / game
++// the biome (under s_stMu)
++static bool s_mcArmed = false;
++static uint8 s_mcIndex = 0xFF, s_mcSource = 0, s_mcHostReq = 0, s_mcOtherReq = 0;
++static uint32 s_mcSeed = 0;
++// the room (under s_stMu): this PC's last confirm, the other PC's request ('b'), the host's rounds
++static uint8 s_stOwnBlock[12] = {}, s_stPeerBlock[12] = {};
++static bool s_stOwnOk = false, s_stPeerOk = false;
++static uint8 s_stPeerReq = 0;
++static uint32 s_stRoomRound = 0, s_stRoomSeed = 0;
++
++static const char* McBiomeName(uint32 i) { return i < 12 ? s_mcBiomeNames[i] : "none"; }
++
++// the room's gate (0180's bridge block on); netplay's (host / join / a replay)
++static bool StRoom()
++{
++	std::unique_lock _l(s_fpMutex);
++	return s_fp6On && s_fp6Room;
++}
++static bool StNet() { return RbNetOn() && RbNetGameKind(); }
++
++// a `bl` hook with its gate off: the call made (0105's RunDisplaced takes bl for b)
++static void StCall(PPCInterpreter_t* hCPU, uint32 site, uint32 target)
++{
++	hCPU->spr.LR = site + 4;
++	hCPU->instructionPointer = target;
++}
++static void StAnswer(PPCInterpreter_t* hCPU, uint32 site, uint32 r3)
++{
++	hCPU->gpr[3] = r3;
++	hCPU->instructionPointer = site + 4;
++}
++
++// the stage db's kind for a block's stage (+1) and form (+2): 0x030A9000's lookup ([0x102F7188] + 4: [+0] -> +8 the count, +0xC the
++// 0x54-byte entries; an id up to 0xC7 is its index, past the count entry 1; +0x10 the kind, +0x18 the Omega kind). -1: no db
++static int StKindOf(uint32 id, bool normal, uint8* uiId = nullptr)
++{
++	if (!memory_isAddressRangeAccessible(RB_ST_DB, 4))
++		return -1;
++	const uint32 db = memory_readU32(RB_ST_DB);
++	if (!db || !memory_isAddressRangeAccessible(db + 4, 4))
++		return -1;
++	const uint32 inner = memory_readU32(db + 4);
++	if (!inner || !memory_isAddressRangeAccessible(inner + 8, 8))
++		return -1;
++	const uint32 count = memory_readU32(inner + 8), entries = memory_readU32(inner + 0xC);
++	if (!entries || count == 0 || count > 0x400)
++		return -1;
++	int idx = -1;
++	if (id <= 0xC7)
++		idx = id < count ? (int)id : -1;
++	else
++		for (uint32 i = 0; i < count && memory_isAddressRangeAccessible(entries + i * 0x54, 4); i++)
++			if (memory_readU32(entries + i * 0x54) == id)
++			{
++				idx = (int)i;
++				break;
++			}
++	if (idx < 0)
++		idx = 1;
++	const uint32 e = entries + (uint32)idx * 0x54;
++	if (!memory_isAddressRangeAccessible(e, 0x54))
++		return -1;
++	if (uiId)
++		*uiId = memory_readU8(e + 3);
++	return (int)memory_readU32(e + (normal ? 0x10 : 0x18));
++}
++static bool StIsMinecraft(const uint8* b)
++{
++	const int k = StKindOf(b[1], b[2] != 0);
++	return k >= 0 ? k == (int)RB_MC_KIND : (b[1] == RB_MC_ID && b[2] == 1);
++}
++static std::string StKindText(const uint8* b)
++{
++	const int k = StKindOf(b[1], b[2] != 0);
++	std::string name = b[1] == RB_MV_ID ? ": Miiverse" : k == (int)RB_MC_KIND || (k < 0 && b[1] == RB_MC_ID && b[2]) ? ": Minecraft World" :
++		k == (int)RB_MC_KIND + 1 ? ": Minecraft World (Omega: plains)" : "";
++	if (b[0] == 0 && b[1])
++		name += " (a Random press)";
++	if (k < 0)
++		return fmt::format(" (stage {} {}{}; the stage db not read)", b[1], b[2] ? "normal" : "Omega", name);
++	return fmt::format(" (the stage kind 0x{:x}{}{})", k, name, s_f2StageKinds && (uint32)k >= s_f2StageKinds ? fmt::format(", past the "
++		"kinds' limit 0x{:x}: the game turns it into Battlefield on both PCs", s_f2StageKinds) : std::string());
++}
++static void StDbLog()
++{
++	if (s_stDbLogged)
++		return;
++	uint8 u1 = 0, u2 = 0;
++	const int mv = StKindOf(RB_MV_ID, true, &u1), mvo = StKindOf(RB_MV_ID, false), mc = StKindOf(RB_MC_ID, true, &u2), mco = StKindOf(RB_MC_ID, false);
++	if (mv < 0)
++		return;
++	s_stDbLogged = true;
++	Log("[mv] 0188: the stage db: UI id 0x2E -> kind 0x{:x} / Omega 0x{:x} (its entry's +3 0x{:02x}; Miiverse is kind 0x17 / 0x45); UI id 0x38 -> "
++		"kind 0x{:x} / Omega 0x{:x} (+3 0x{:02x}; Minecraft World is 0x80 / 0x81 on be400445)", mv, mvo, u1, mc, mco, u2);
++}
++
++// ---- Miiverse ----
++// H1 0x0223FCD0 "bl 0x029EDF64" (r3 NETROOM, r31 the scene): the room: 0 (Miiverse not locked by the online byte)
++static void HLE_MvSelect(PPCInterpreter_t* hCPU)
++{
++	if (!s_mvOn || !StRoom())
++	{
++		StCall(hCPU, RB_MV_H1, RB_ST_ONLINE_FN);
++		return;
++	}
++	const uint32 room = hCPU->gpr[3], scene = hCPU->gpr[31];
++	const uint32 online = room && memory_isAddressRangeAccessible(room + 0x137B3, 1) ? memory_readU8(room + 0x137B3) : 0xFF;
++	const uint32 gp = memory_readU32(RB_MV_SECOND_GATE);
++	const uint32 gate = gp && memory_isAddressRangeAccessible(gp, 4) ? memory_readU32(gp) : 0;
++	if (gate)
++		s_mvSecondGate++;
++	StDbLog();
++	if (s_mvH1++ < 16)
++		Log("[mv] 0188 H1: StageSelectScene 0x{:08x}: NETROOM's online byte {} answered 0 (the room): Miiverse selectable; the second gate "
++			"[0x102F7184]+0 = {}{}", scene, online, gate, gate ? " (NOT 0: the ctor still locks Miiverse there; not forced, its meaning unknown)" : "");
++	StAnswer(hCPU, RB_MV_H1, 0);
++}
++// H2a-f: the random pickers' online gates (the site is the instruction pointer)
++static void HLE_MvPicker(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	if (!s_mvOn || !StRoom())
++	{
++		StCall(hCPU, site, RB_ST_ONLINE_FN);
++		return;
++	}
++	if (s_mvH2++ < 16)
++		Log("[mv] 0188 H2: the random picker's online gate 0x{:08x}: answered 0 (the room): Miiverse stays in its draw", site);
++	StAnswer(hCPU, site, 0);
++}
++// H3 0x02177E10 / H4 0x03014F48 "bl 0x030A9B54": the room: 0xFF (the bags' clears do nothing)
++static void HLE_MvBags(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	if (!s_mvOn || !StRoom())
++	{
++		StCall(hCPU, site, RB_ST_MIIVERSE_FN);
++		return;
++	}
++	if (s_mvH3++ < 16)
++	{
++		std::string bags;
++		for (uint32 o : { 0xA4u, 0xB4u, 0xC4u, 0xD4u })
++			bags += fmt::format(" +0x{:X} {:08x}", o, memory_readU32(RB_F2_MODE + o + 4));
++		Log("[mv] 0188 {}: the bags' Miiverse clear skipped at 0x{:08x} (0xFF): MODE's draw bags' word 1{} (Miiverse 0x4000, Minecraft World "
++			"0x01000000)", site == RB_MV_H3 ? "H3" : "H4", site, bags);
++	}
++	StAnswer(hCPU, site, 0xFF);
++}
++// H5 0x0264FFAC "bl 0x02FFA61C": the room or netplay: 1 (the posts' loader never starts)
++static void HLE_MvLoader(PPCInterpreter_t* hCPU)
++{
++	if (!s_mvOn || (!StRoom() && !StNet()))
++	{
++		StCall(hCPU, RB_MV_H5, RB_ST_NETTYPE_FN);
++		return;
++	}
++	if (s_mvH5++ < 8)
++		Log("[mv] 0188 H5: the Miiverse posts' loader start skipped (netplay / the room): no olv request; the stage shows no posts");
++	StAnswer(hCPU, RB_MV_H5, 1);
++}
++// H6 0x024EA08C "bl 0x0264FE20" (r3 the loader): the room or netplay: 0 (the stage's posts area empty; no RNG, no objects)
++static void HLE_MvPosts(PPCInterpreter_t* hCPU)
++{
++	if (!s_mvOn || (!StRoom() && !StNet()))
++	{
++		StCall(hCPU, RB_MV_H6, RB_ST_LOADED_FN);
++		return;
++	}
++	const uint32 ld = hCPU->gpr[3];
++	if (s_mvH6++ == 0 || (s_mvH6Lines < 8 && s_mvH6 % 3600 == 0))
++	{
++		s_mvH6Lines++;
++		Log("[mv] 0188 H6: the Miiverse stage's posts check: the loader's state {} answered 0 ({} calls): no posts on either PC",
++			ld && memory_isAddressRangeAccessible(ld, 4) ? fmt::format("{}", memory_readU32(ld)) : std::string("(none)"), s_mvH6);
++	}
++	StAnswer(hCPU, RB_MV_H6, 0);
++}
++
++// ---- Minecraft World ----
++// this PC's held buttons as the cave reads them: slots 0 and 2 - 16, [slot] -> +8 the status (+0 held, +0x87 valid), ORed
++static uint32 StPadsHeld()
++{
++	uint32 held = 0;
++	for (uint32 s = 0; s < 17; s++)
++	{
++		if (s == 1 || !memory_isAddressRangeAccessible(RB_MC_PADS + 4 * s, 4))
++			continue;
++		const uint32 w = memory_readU32(RB_MC_PADS + 4 * s);
++		if (!w || !memory_isAddressRangeAccessible(w + 8, 4))
++			continue;
++		const uint32 st = memory_readU32(w + 8);
++		if (!st || !memory_isAddressRangeAccessible(st, 0x88) || !memory_readU8(st + 0x87))
++			continue;
++		held |= memory_readU32(st);
++	}
++	return held;
++}
++// the request (biome_select_cave's rule, at the confirm): 0 none; 0x80 | 0x40 hazards off (ZL / Z) | 0x10 L held + the biome (R 1, up 2,
++// right 3, down 4, left 5, else 0)
++static uint8 McRequestOf(uint32 held)
++{
++	static const uint32 buttons[5][2] = { { 0x2000, 1 }, { 0x400008, 2 }, { 0x100002, 3 }, { 0x200004, 4 }, { 0x80001, 5 } };
++	uint8 r = 0;
++	if (held & 0x1000)
++	{
++		uint8 b = 0;
++		for (const auto& m : buttons)
++			if (held & m[0])
++			{
++				b = (uint8)m[1];
++				break;
++			}
++		r |= 0x10 | b;
++	}
++	if (held & 0x4200)
++		r |= 0x40;
++	return r ? (uint8)(r | 0x80) : 0;
++}
++static std::string McReqText(uint8 r)
++{
++	if (!r)
++		return "none";
++	std::string t = fmt::format("0x{:02x} (", r);
++	t += (r & 0x10) ? fmt::format("L: {}", McBiomeName(r & 7)) : std::string("a random biome");
++	if (r & 0x40)
++		t += ", hazards off";
++	return t + ")";
++}
++// the biome: a request with L its biome, else MatchSeedPart(S, 2) % 6 (uniform 1/6 each); + 6 for hazards off (12 folders); -1 not
++// Minecraft World's normal form (Omega: the cave's plains)
++static int McDecide(const uint8* block, uint8 req, uint32 S, uint32 folders)
++{
++	if (!StIsMinecraft(block))
++		return -1;
++	uint32 b = (req & 0x10) ? (req & 7u) : Smash4Net::MatchSeedPart(S, 2) % 6;
++	if (b > 5)
++		b = 0;
++	if ((req & 0x40) && folders >= 12)
++		b += 6;
++	return (int)b;
++}
++static void McArm(int idx, uint8 source, uint8 hreq, uint8 oreq, uint32 S)
++{
++	std::unique_lock _l(s_stMu);
++	s_mcArmed = idx >= 0;
++	s_mcIndex = idx >= 0 ? (uint8)idx : 0xFF;
++	s_mcSource = source;
++	s_mcHostReq = hreq;
++	s_mcOtherReq = oreq;
++	s_mcSeed = S;
++}
++static const char* McSourceText(uint8 s) { return s == 1 ? "the host's buttons" : s == 2 ? "the guest's buttons" : "random (the shared seed)"; }
++
++// the host: this match's seed
++static uint32 StF2Seed()
++{
++	return s_f2Link ? Smash4Net::MatchSeed(s_f2Link->Nonce(), s_f2Link->PeerNonce(), s_f2Seq) : 0;
++}
++static void StMsArm(uint32 S, uint32 index, const std::string& how)
++{
++	s_msArmed = S != 0;
++	s_msSeed = S;
++	s_msIndex = index;
++	s_msHow = how;
++}
++// the host's 8 bytes of 'S': [0] the biome (0xFF none), [1] its source, [2] the host's request, [3] the guest's, [4..8) S (LE). side: 0
++// the host's stage won, 1 the guest's, 2 both picked it (the seed's bit 1 says whose buttons count)
++static void StF2HostPack(const uint8* winner, uint32 side, uint32 S, uint8* out8)
++{
++	const uint8 hreq = s_mcReq, greq = s_mcGuestReq;
++	if (side == 2)
++		side = (S >> 1) & 1;
++	const uint8 req = side ? greq : hreq;
++	const int idx = McDecide(winner, req, S, s_mcFolders ? s_mcFolders : 12);
++	const uint8 source = idx < 0 || !(req & 0x10) ? 0 : side ? 2 : 1;
++	out8[0] = idx < 0 ? 0xFF : (uint8)idx;
++	out8[1] = source;
++	out8[2] = hreq;
++	out8[3] = greq;
++	for (int i = 0; i < 4; i++)
++		out8[4 + i] = (uint8)(S >> (8 * i));
++	StMsArm(S, s_f2Seq, fmt::format("sent with the host's set-up {}", s_f2Seq));
++	McArm(idx, source, hreq, greq, S);
++	Log("[net] 0188: this match's seed 0x{:08x} (Smash4Net::MatchSeed of the nonces host {:08x} / guest {:08x} and the set-up {}): the battle "
++		"seed 0x{:08x}, the clock seed 0x{:08x}, in the stage message (no extra round trip, no input delay)", S, s_f2Link ? s_f2Link->Nonce() : 0,
++		s_f2Link ? s_f2Link->PeerNonce() : 0, s_f2Seq, S, Smash4Net::MatchSeedPart(S, 1));
++	if (idx >= 0)
++	{
++		s_mcDecided++;
++		Log("[mc] 0188: biome: {} (index {}), source {} (the {}'s request {}); host req {}, guest req {}; S 0x{:08x}{}", McBiomeName(idx), idx,
++			McSourceText(source), side ? "guest" : "host", McReqText(req), McReqText(hreq), McReqText(greq), S, s_mcCaveOn ? "" : " (no biome cave "
++			"hooked here: " + s_stCaveWhy + ")");
++	}
++	else if (winner[1] == RB_MC_ID)
++		Log("[mc] 0188: the stage is Minecraft World's Omega form (or not kind 0x80): no biome armed (the cave keeps plains)");
++}
++// the guest: the host's 8 bytes (in8), the drawn stage
++static void StF2GuestTake(const uint8* in8, const uint8* winner, uint32 sseq, const char* how)
++{
++	const uint32 S = (uint32)in8[4] | (uint32)in8[5] << 8 | (uint32)in8[6] << 16 | (uint32)in8[7] << 24;
++	const uint32 again = s_f2Link ? Smash4Net::MatchSeed(s_f2Link->PeerNonce(), s_f2Link->Nonce(), sseq) : 0;
++	StMsArm(S, sseq, fmt::format("from the host's stage message ({}, set-up {})", how, sseq));
++	Log("[net] 0188: this match's seed from the host 0x{:08x} (set-up {}): the battle seed 0x{:08x}, the clock seed 0x{:08x}; recomputed here "
++		"(the nonces host {:08x} / guest {:08x}): {}", S, sseq, S, Smash4Net::MatchSeedPart(S, 1), s_f2Link ? s_f2Link->PeerNonce() : 0,
++		s_f2Link ? s_f2Link->Nonce() : 0, again == S ? "agrees" : fmt::format("0x{:08x}, DISAGREES (the host's is used)", again));
++	const int idx = in8[0] == 0xFF ? -1 : (int)in8[0];
++	McArm(idx, in8[1], in8[2], in8[3], S);
++	if (idx >= 0)
++	{
++		const uint32 f = s_mcFolders ? s_mcFolders : 12;
++		const int a = McDecide(winner, in8[2], S, f), b = McDecide(winner, in8[3], S, f);
++		Log("[mc] 0188: biome from the host: {} (index {}), source {}; host req {}, guest req {}; recomputed here: {}", McBiomeName(idx), idx,
++			McSourceText(in8[1]), McReqText(in8[2]), McReqText(in8[3]), a == idx || b == idx ? "agrees" : fmt::format("{} / {}: DISAGREES (the "
++			"host's is used)", a, b));
++	}
++}
++static void StF2NoSeed(const char* why)
++{
++	StMsArm(0, 0, "");
++	McArm(-1, 0, 0, 0, 0);
++	Log("[net] 0188: no shared seed or biome for this match ({}): the battle uses the fallback seeds (0x{:08x} / 0x{:08x}); Minecraft World's "
++		"biome is this PC's own (the first-frame check refuses a different stage folder)", why, RB_MS_FALLBACK_SEED, RB_MS_FALLBACK_CLOCK);
++}
++static void StOffAtSelect(const char* why)
++{
++	bool was;
++	{
++		std::unique_lock _l(s_stMu);
++		was = s_mcArmed;
++	}
++	if (s_msArmed || was)
++		Log("[net] 0188: {}: the last match's seed{} put away", why, was ? " and biome" : "");
++	StMsArm(0, 0, "");
++	McArm(-1, 0, 0, 0, 0);
++	s_mcReq = s_mcGuestReq = 0;
++	s_stFolder.clear();
++}
++
++// the seeds at a netplay battle's seed (Det_OnBattleSeed, armed): the match's shared seed, else the recording's (a replay), else the
++// fallback. A forced seed (a number) wins; "game" leaves the game's own
++static bool StReplaySeeds(uint32& b, uint32& c)
++{
++	std::ifstream f(s_netReplayPath, std::ios::binary);
++	if (!f.is_open())
++		return false;
++	const std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
++	const size_t at = t.find("~seeds=0x");
++	unsigned long x = 0, y = 0;
++	if (at == std::string::npos || sscanf(t.c_str() + at, "~seeds=0x%lx,0x%lx", &x, &y) != 2)
++		return false;
++	b = (uint32)x;
++	c = (uint32)y;
++	return true;
++}
++static void RbMsOnBattleSeed()
++{
++	s_msSeedWritten = false;
++	s_msClockDue = false;
++	if (RbFpRead8(RB_NG_MODE_AT) == RB_MS_FRIEND_MODE)
++	{
++		// a With Friends battle (the room's own match): its seed comes the room's way (0189's 'S' at its arming seed), not F2's 'S'
++		s_msSource = "room";
++		s_msBattleUsed = s_battleSeed;
++		s_msClockUsed = s_haveClockOverride ? s_clockOverride : 0;
++		Log("[net] 0188: a With Friends battle (battle mode 0x0D): its seeds are the room's (battle seed 0x{:08x}), not changed here", s_battleSeed);
++		return;
++	}
++	const bool wantB = !s_haveSeedOverride && s_seedMatch, wantC = !s_haveClockOverride && s_clockMatch;
++	s_msBattleUsed = s_battleSeed;
++	s_msClockUsed = s_haveClockOverride ? s_clockOverride : 0;
++	if (!wantB && !wantC)
++	{
++		s_msSource = s_haveSeedOverride || s_haveClockOverride ? "forced" : "game";
++		Log("[net] 0188: the battle's seeds: {} (CEMU_SMASH4_SEED / CEMU_SMASH4_CLOCKSEED {}): battle seed 0x{:08x}", s_msSource,
++			s_msSource == "forced" ? "numbers" : "game", s_battleSeed);
++		return;
++	}
++	uint32 b = RB_MS_FALLBACK_SEED, c = RB_MS_FALLBACK_CLOCK;
++	if (s_netCfg.kind == Smash4Net::Kind::Replay)
++	{
++		s_msSource = StReplaySeeds(b, c) ? "recording" : "fallback";
++		if (s_msSource == "fallback")
++			b = RB_MS_FALLBACK_SEED, c = RB_MS_FALLBACK_CLOCK;
++	}
++	else if (s_msArmed)
++	{
++		b = s_msSeed;
++		c = Smash4Net::MatchSeedPart(s_msSeed, 1);
++		s_msSource = "shared";
++		s_msShared++;
++	}
++	else
++	{
++		s_msSource = "fallback";
++		s_msFallback++;
++	}
++	if (wantB)
++	{
++		s_battleSeed = b;
++		s_msSeedValue = b;
++		s_msSeedWritten = true;
++	}
++	if (wantC)
++	{
++		s_msClockNext = c;
++		s_msClockDue = true;
++	}
++	s_msBattleUsed = s_battleSeed;
++	s_msClockUsed = wantC ? c : s_clockOverride;
++	Log("[net] 0188: this netplay battle's seeds ({}): battle seed 0x{:08x}{}, clock seed 0x{:08x}{}", s_msSource == "shared" ? "the match's own, "
++		"shared: " + s_msHow : s_msSource == "recording" ? std::string("the recording's ~seeds") : std::string("no shared seed came: the fallback, "
++		"the same on both PCs when neither has one"), s_battleSeed, wantB ? "" : " (forced)", s_msClockUsed, wantC ? "" : " (forced)");
++}
++
++// H7 0x02246170 "bl 0x0290D1DC" (r3 the block): the pick logged; a Minecraft World pick takes this PC's held buttons (netplay / the room)
++static void HLE_McConfirm(PPCInterpreter_t* hCPU)
++{
++	const uint32 blk = hCPU->gpr[3];
++	StCall(hCPU, RB_MC_H7, RB_ST_POST_FN);
++	if (!s_mcOn)
++		return;
++	const bool net = s_f2Link && s_f2Mode != RB_F2_OFF && !RbOlLocal(), room = StRoom();
++	if ((!net && !room) || !memory_isAddressRangeAccessible(blk, 12))
++		return;
++	uint8 b[12];
++	memcpy(b, memory_base + blk, 12);
++	StDbLog();
++	const uint32 held = StPadsHeld();
++	const bool mc = StIsMinecraft(b);
++	const uint8 req = mc ? McRequestOf(held) : 0;
++	s_mcReq = req;
++	s_mcPicks++;
++	s_mcReqs += req ? 1 : 0;
++	Log("[st] 0188: pick: block {}{}; request {} from pads 0x{:08x}{}", RbF2Hex(b, 12), StKindText(b), McReqText(req), held,
++		room ? " (the room)" : "");
++	if (!room)
++		return;
++	{
++		std::unique_lock _l(s_stMu);
++		memcpy(s_stOwnBlock, b, 12);
++		s_stOwnOk = true;
++		s_mcArmed = false;                            // a new pick: the last round's decision put away
++	}
++	std::unique_lock _l7(s_fp7Mu);
++	if (s_fp7MyState == 2 && s_fp7Link && RbFp7Together())
++	{
++		std::vector<uint8> d{ (uint8)'b' };
++		RbFp7Put32(d, s_fp6Pid);
++		d.push_back(req);
++		d.insert(d.end(), b, b + 12);
++		if (s_fp7Link->Send(d.data(), d.size()))
++			s_mcRoomSent++;
++	}
++}
++
++// H9 0x02D1FDE0 / 0x02D1FDF4 / 0x02D1FE08 "crclr cr1eq" (r4 the format, r5 the folder's name, LR the path function's caller)
++static std::string StCString(uint32 a, uint32 max)
++{
++	std::string t;
++	for (uint32 i = 0; i < max && a && memory_isAddressRangeAccessible(a + i, 1); i++)
++	{
++		const char c = (char)memory_readU8(a + i);
++		if (!c)
++			break;
++		t += c;
++	}
++	return t;
++}
++static void HLE_McFolder(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	hCPU->cr[6] = 0;                                  // the displaced crclr cr1eq (cr1's EQ: CR bit 6)
++	hCPU->instructionPointer = site + 4;
++	if (!s_mcOn)
++		return;
++	std::string fmtText = StCString(hCPU->gpr[4], 64), name = StCString(hCPU->gpr[5], 64);
++	const size_t ps = fmtText.find("%s");
++	std::string path = ps == std::string::npos ? fmtText + name : fmtText.substr(0, ps) + name + fmtText.substr(ps + 2);
++	if (path.compare(0, 6, "stage/") == 0)
++		path = path.substr(6);
++	if (hCPU->spr.LR == RB_MC_SETTING_RET)
++	{
++		s_mcBuilds++;
++		s_stFolder = path;
++		uint32 pick = 0xFFFFFFFF;
++		if (s_mcCaveOn && path.find("NewStage01") != std::string::npos)
++			pick = memory_readU32(RB_MC_CAVE_DATA + 4);
++		bool armed;
++		uint8 idx;
++		{
++			std::unique_lock _l(s_stMu);
++			armed = s_mcArmed;
++			idx = s_mcIndex;
++		}
++		if (s_mcBuilds <= 32)
++			Log("[mc] 0188: the stage setting build (LR 0x{:08x}): stage/{}{}", RB_MC_SETTING_RET, path, pick == 0xFFFFFFFF ? std::string() :
++				armed ? fmt::format("; the cave's pick {} (the shared {}: {})", pick, idx, McBiomeName(idx)) : fmt::format("; the cave's own pick {} "
++				"(no shared biome armed)", pick));
++	}
++	else if (s_mcOther++ < 8)
++		Log("[mc] 0188: the stage path for another caller (LR 0x{:08x}, the prefetch is 0x02AB83A4): stage/{}", hCPU->spr.LR, path);
++}
++
++// H8 0x04B7F144 "slwi r9, r9, 2" (r12 the cave's data): a shared biome armed: r9 and [r12 + 4] the shared index
++static void HLE_McUse(PPCInterpreter_t* hCPU)
++{
++	bool armed;
++	uint8 idx;
++	{
++		std::unique_lock _l(s_stMu);
++		armed = s_mcArmed && s_mcCaveOn;
++		idx = s_mcIndex;
++	}
++	if (armed && idx < s_mcFolders)
++	{
++		const uint32 was = hCPU->gpr[9];
++		hCPU->gpr[9] = idx;
++		if (memory_isAddressRangeAccessible(hCPU->gpr[12] + 4, 4))
++			memory_writeU32(hCPU->gpr[12] + 4, idx);
++		if (s_mcUses++ < 32)
++			Log("[mc] 0188 H8: the biome cave's use (LR 0x{:08x}{}): its pick {} -> the shared {} ({}, folder {})", hCPU->spr.LR,
++				hCPU->spr.LR == RB_MC_SETTING_RET ? ": the setting build" : hCPU->spr.LR == 0x02AB83A4 ? ": the prefetch" : "", was, idx,
++				McBiomeName(idx), s_mcFolderNames[idx]);
++	}
++	hCPU->gpr[9] <<= 2;                               // the displaced slwi r9, r9, 2
++	hCPU->instructionPointer = RB_MC_H8 + 4;
++}
++
++// H10 0x029EA3FC / H11 0x029EA418 "stb r10, 0x660(r28)" (the room's resolution, the host: r10 the winning station; H10's record r3)
++static void HLE_McRoomWin(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	memory_writeU8(hCPU->gpr[28] + 0x660, (uint8)hCPU->gpr[10]);   // the displaced stb
++	hCPU->instructionPointer = site + 4;
++	if (!s_mcRoomOn || !StRoom())
++		return;
++	const uint32 rec = site == RB_MC_H10 ? hCPU->gpr[3] : hCPU->gpr[28];
++	if (!memory_isAddressRangeAccessible(rec + 0x54, 12))
++		return;
++	uint8 b[12];
++	memcpy(b, memory_base + rec + 0x54, 12);
++	std::unique_lock _l7(s_fp7Mu);
++	if (s_fp7MyState != 1)
++		return;                                       // (only the room's host resolves)
++	const bool together = RbFp7Together();           // (the other PC in this room: its 'b' counts)
++	uint8 hreq, oreq;
++	uint32 side, round, S;
++	{
++		std::unique_lock _l(s_stMu);
++		hreq = s_mcReq;
++		oreq = together && s_stPeerOk ? s_stPeerReq : 0;
++		const bool mine = s_stOwnOk && memcmp(s_stOwnBlock, b, 12) == 0, theirs = together && s_stPeerOk && memcmp(s_stPeerBlock, b, 12) == 0;
++		round = ++s_stRoomRound;
++		S = Smash4Net::MatchSeed(s_stRoomSeed, together ? s_fp7Peer.pid : 0, round);
++		side = mine && theirs ? (S >> 1) & 1 : theirs ? 1 : mine ? 0 : 3;
++	}
++	const uint8 req = side == 0 ? hreq : side == 1 ? oreq : 0;
++	const int idx = McDecide(b, req, S, s_mcFolders ? s_mcFolders : 12);
++	const uint8 source = idx < 0 || !(req & 0x10) ? 0 : side == 1 ? 2 : 1;
++	McArm(idx, source, hreq, oreq, S);
++	std::string sent = "nothing sent (the other PC isn't in this room)";
++	if (together && s_fp7Link)
++	{
++		std::vector<uint8> d{ (uint8)'d' };
++		RbFp7Put32(d, s_fp6Pid);
++		RbFp7Put32(d, round);
++		d.push_back(idx < 0 ? 0xFF : (uint8)idx);
++		d.push_back(source);
++		d.push_back(hreq);
++		d.push_back(oreq);
++		RbFp7Put32(d, S);
++		d.insert(d.end(), b, b + 12);
++		if (s_fp7Link->Send(d.data(), d.size()))
++		{
++			s_mcRoomSent++;
++			sent = "'d' sent to the other PC";
++		}
++	}
++	Log("[mc] 0188: the room's stage (0x{:08x}: station {}, block {}{}): {}; host req {}, the other PC's {}; round {}, S 0x{:08x}; {}", site,
++		(uint32)(uint8)hCPU->gpr[10], RbF2Hex(b, 12), StKindText(b), idx < 0 ? std::string("no biome (not Minecraft World's normal form)") :
++		fmt::format("biome {} (index {}), source {}", McBiomeName(idx), idx, McSourceText(source)), McReqText(hreq), McReqText(oreq), round, S,
++		sent);
++}
++
++// the room link (0183's pump thread, s_fp7Mu held): 'b' [pid, req, block] the guest's request to its host; 'd' [pid, round, index,
++// source, host req, other req, S, block] the host's decision
++static void StOnRoomMsg(const std::vector<uint8>& d)
++{
++	if (d[0] == 'b' && d.size() >= 1 + 4 + 1 + 12)
++	{
++		if (s_fp7MyState != 1 || !RbFp7Together() || RbFp7Get32(&d[1]) != s_fp7Peer.pid)
++		{
++			s_mcRoomIgnored++;
++			return;
++		}
++		std::unique_lock _l(s_stMu);
++		s_stPeerReq = d[5];
++		memcpy(s_stPeerBlock, &d[6], 12);
++		s_stPeerOk = true;
++		s_mcRoomGot++;
++		Log("[mc] 0188: the other PC's pick in the room: block {}; request {}", RbF2Hex(&d[6], 12), McReqText(d[5]));
++		return;
++	}
++	if (d[0] == 'd' && d.size() >= 1 + 4 + 4 + 4 + 4 + 12)
++	{
++		if (s_fp7MyState != 2 || !RbFp7Together() || RbFp7Get32(&d[1]) != s_fp7RoomHost)
++		{
++			s_mcRoomIgnored++;
++			return;
++		}
++		const uint32 round = RbFp7Get32(&d[5]), S = RbFp7Get32(&d[13]);
++		const int idx = d[9] == 0xFF ? -1 : (int)d[9];
++		McArm(idx, d[10], d[11], d[12], S);
++		s_mcRoomGot++;
++		Log("[mc] 0188: the room host's stage decision (round {}, block {}): {}; S 0x{:08x}", round, RbF2Hex(&d[17], 12), idx < 0 ?
++			std::string("no biome") : fmt::format("biome {} (index {}), source {}", McBiomeName(idx), idx, McSourceText(d[10])), S);
++		return;
++	}
++	s_fp7Bad++;
++}
++
++// the descriptor's keys (the battle's first frame): stage.folder (compared), ~stage.biome and ~seeds (information)
++static std::string StDescriptorKeys()
++{
++	std::string d;
++	if (!s_stFolder.empty())
++		d += "stage.folder=" + s_stFolder + "\n";
++	{
++		std::unique_lock _l(s_stMu);
++		if (s_mcArmed)
++			d += fmt::format("~stage.biome={},{},{:02x},{:02x},seed=0x{:08x}\n", s_mcIndex, s_mcSource, s_mcHostReq, s_mcOtherReq, s_mcSeed);
++	}
++	d += fmt::format("~seeds=0x{:08x},0x{:08x},{}\n", s_msBattleUsed, s_msClockUsed, s_msSource);
++	return d;
++}
++
++// the session's frame RB_ST_CHECK_FRAME: what the snapshot holds of this stage (logs only): the heaps seen made outside its regions,
++// Minecraft World's block wrappers and where they live
++static void StSnapshotCheck()
++{
++	const bool mc = s_stFolder.find("NewStage01") != std::string::npos, mv = s_f2DrawOk && s_f2Draw[1] == RB_MV_ID;
++	if (!mc && !mv)
++		return;
++	std::string outside;
++	uint32 n = 0, nOut = 0;
++	for (auto& h : s_heapsAll)
++	{
++		n++;
++		if (!RbInRegions(h.start) && nOut++ < 12)
++			outside += fmt::format(" 0x{:08x}+0x{:x} (by 0x{:08x})", h.start, h.size, h.caller);
++	}
++	std::string blocks;
++	if (mc && s_mcCaveOn)
++	{
++		const uint32 count = memory_readU32(RB_MC_BDATA + 4);
++		std::map<std::string, uint32> where;
++		uint32 made = 0;
++		for (uint32 i = 0; i < count && i < RB_MC_BLOCKS_MAX; i++)
++		{
++			const uint32 w = memory_readU32(RB_MC_BWRAP + 4 * i);
++			if (!w)
++				continue;
++			made++;
++			const std::string r = RbRegionName(w);
++			where[r.substr(0, r.find('+'))]++;
++		}
++		std::string wt;
++		for (auto& [r, k] : where)
++			wt += fmt::format("{}{} in {}", wt.empty() ? "" : ", ", k, r);
++		blocks = fmt::format("; Minecraft World's blocks: {} listed, {} gimmick wrappers made ({}); the cave's data 0x04B7F154 - 0x04B83294 in {}", count,
++			made, wt.empty() ? std::string("none") : wt, RbRegionName(RB_MC_CAVE_DATA));
++	}
++	Log("[st] 0188: the snapshot and this stage (frame {}, stage/{}): {} of {} expanded heaps seen made are outside the snapshot's regions{}{}",
++		s_frame, s_stFolder.empty() ? std::string("?") : s_stFolder, nOut, n, outside.empty() ? std::string(" (none: every one is restored with "
++		"a rollback)") : ":" + outside, blocks);
++}
++
++static void StSummary(std::ofstream& f)
++{
++	bool armed;
++	uint8 idx;
++	{
++		std::unique_lock _l(s_stMu);
++		armed = s_mcArmed;
++		idx = s_mcIndex;
++	}
++	f << fmt::format("0188 (the room's stages): Miiverse {} (H1 {} times, the second gate set {} times, pickers {}, bag clears skipped {}, the "
++		"posts' loader skipped {}, the posts check {}); Minecraft World {} (picks {}, with a request {}; biome cave {}{}; setting builds {}, the "
++		"cave's use {}; room decisions sent / taken {} / {}, ignored {}; armed now {}); the last stage folder {}\n", s_mvOn ? "placed" : "NOT placed",
++		s_mvH1, s_mvSecondGate, s_mvH2, s_mvH3, s_mvH5, s_mvH6, s_mcOn ? "placed" : "NOT placed", s_mcPicks, s_mcReqs, s_mcCaveOn ? "hooked" :
++		"not hooked", s_mcCaveOn ? std::string() : " (" + s_stCaveWhy + ")", s_mcBuilds, s_mcUses, s_mcRoomSent, s_mcRoomGot, s_mcRoomIgnored,
++		armed ? fmt::format("{} ({})", idx, McBiomeName(idx)) : std::string("no"), s_stFolder.empty() ? std::string("(none)") : s_stFolder);
++}
++
++// the cave's signature and folder names (be400445: 12)
++static bool StCaveOk(std::string& why)
++{
++	why.clear();
++	if (!RbNgWordsOk(s_mcCaveWords, std::size(s_mcCaveWords), why))
++		return false;
++	s_mcFolders = 0;
++	for (uint32 i = 0; i < 12; i++)
++	{
++		const uint32 p = memory_readU32(RB_MC_CAVE_DATA + 8 + 4 * i);
++		if (StCString(p, 32) != s_mcFolderNames[i])
++		{
++			if (i == 6)
++				break;                                // a pre-v19 cave: 6 folders
++			why = fmt::format("the cave's folder {} at 0x{:08x} is \"{}\", expected \"{}\"", i, p, StCString(p, 32), s_mcFolderNames[i]);
++			return false;
++		}
++		s_mcFolders = i + 1;
++	}
++	return s_mcFolders >= 6;
++}
++
++// placed after RbFpInstall (both of its callers): netplay (F2's match link hooked) and / or the room bridge (pass 6 / 7)
++static void StInstall()
++{
++	s_mvOn = s_mcOn = s_mcCaveOn = s_mcRoomOn = false;
++	s_mvH1 = s_mvH2 = s_mvH3 = s_mvH5 = s_mvH6 = s_mvH6Lines = s_mvSecondGate = 0;
++	s_mcPicks = s_mcReqs = s_mcUses = s_mcBuilds = s_mcOther = s_mcDecided = s_mcRoomSent = s_mcRoomGot = s_mcRoomIgnored = 0;
++	s_msShared = s_msFallback = 0;
++	s_stDbLogged = false;
++	s_stCaveWhy.clear();
++	StOffAtSelect("the install");
++	{
++		std::unique_lock _l(s_stMu);
++		s_stOwnOk = s_stPeerOk = false;
++		s_stPeerReq = 0;
++		s_stRoomRound = 0;
++		s_stRoomSeed = (uint32)std::random_device{}() ^ (uint32)NowNs();
++	}
++	const bool room = s_fp6On, net = StNet() && s_f2Hooked;
++	if (!room && !net)
++		return;
++	auto place = [](const std::vector<std::tuple<uint32, uint32, const char*>>& hooks, const char* what) {
++		size_t i = 0;
++		for (; i < hooks.size(); i++)
++			if (!HookExact(std::get<0>(hooks[i]), std::get<1>(hooks[i]), std::get<2>(hooks[i]), what))
++				break;
++		if (i == hooks.size())
++		{
++			s_fpHooked += (uint32)i;
++			return true;
++		}
++		for (size_t k = 0; k < i; k++)
++			memory_writeU32(std::get<0>(hooks[k]), std::get<1>(hooks[k]));   // all or none
++		return false;
++	};
++	std::string bad;
++	// Miiverse: H1 - H4 need the room; H5 / H6 serve netplay too (placed with either)
++	if (RbNgWordsOk(s_mvWords, std::size(s_mvWords), bad))
++	{
++		std::vector<std::tuple<uint32, uint32, const char*>> h = { { RB_MV_H1, 0x487AE295, "mvSelect" }, { RB_MV_H3, 0x48F31D45, "mvBags" },
++			{ RB_MV_H4, 0x48094C0D, "mvBags" }, { RB_MV_H5, 0x489AA671, "mvLoader" }, { RB_MV_H6, 0x48165D95, "mvPosts" } };
++		const uint32 w2[6] = { 0x4B9D4541, 0x4B9D40BD, 0x4B9D3D71, 0x4B9D3A85, 0x4B9D3755, 0x4B9D346D };
++		for (int i = 0; i < 6; i++)
++			h.emplace_back(RB_MV_H2[i], w2[i], "mvPicker");
++		s_mvOn = place(h, "0188's Miiverse hooks");
++	}
++	Log("[mv] 0188: Miiverse: {}", s_mvOn ? fmt::format("placed (11 hooks, {} code words as read, the same in both exes): in the room (the "
++		"bridge's block on) the stage select doesn't lock it (H1), Random and the per-station fill can land on it (H2 x6, H3, H4); in the room "
++		"and in netplay the posts' loader never starts (H5) and the stage's posts area is always empty (H6): nothing reaches a server, the "
++		"same stage on both PCs", std::size(s_mvWords)) : "NOT placed (" + (bad.empty() ? std::string("a hook's word") : bad) + "): the base game's "
++		"(locked in the room)");
++	// Minecraft World: H7 / H9 (both exes), H8 (be400445's cave only), H10 / H11 (the room's host, pass 7)
++	bad.clear();
++	if (RbNgWordsOk(s_mcWords, std::size(s_mcWords), bad))
++		s_mcOn = place({ { RB_MC_H7, 0x486C706D, "mcConfirm" }, { RB_MC_H9[0], 0x4CC63182, "mcFolder" }, { RB_MC_H9[1], 0x4CC63182, "mcFolder" },
++			{ RB_MC_H9[2], 0x4CC63182, "mcFolder" } }, "0188's stage pick / folder hooks");
++	if (s_mcOn)
++	{
++		if (StCaveOk(s_stCaveWhy))
++			s_mcCaveOn = place({ { RB_MC_H8, 0x5529103A, "mcUse" } }, "0188's biome cave hook");
++		else if (s_stCaveWhy.empty())
++			s_stCaveWhy = "the cave's folder table isn't as read";
++		if (s_fp7On)
++		{
++			std::string rbad;
++			if (RbNgWordsOk(s_mcRoomWords, std::size(s_mcRoomWords), rbad))
++				s_mcRoomOn = place({ { RB_MC_H10, 0x995C0660, "mcRoomWin" }, { RB_MC_H11, 0x995C0660, "mcRoomWin" } }, "0188's room resolution hooks");
++		}
++	}
++	Log("[mc] 0188: Minecraft World / the stage folder: {}; the biome cave (be400445's 0x04B7F000): {}{}", s_mcOn ? fmt::format("placed (H7 "
++		"0x02246170, H9 x3; {} code words as read, the same in both exes)", std::size(s_mcWords)) : "NOT placed (" + (bad.empty() ?
++		std::string("a hook's word") : bad) + ")", s_mcCaveOn ? fmt::format("signature ok ({} folders) -> H8 0x04B7F144 placed: both PCs load the "
++		"biome the host decides from the shared seed (or the winner's held buttons)", s_mcFolders) : "H8 not placed (" + (s_stCaveWhy.empty() ?
++		std::string("the pick hooks aren't placed") : s_stCaveWhy) + "): the pick stays the cave's own (the vanilla exe has no cave: Minecraft "
++		"World can't load there)", s_mcRoomOn ? "; the room's resolution H10 / H11 placed (the host decides, 'd' to the other PC)" : "");
++}
++
++static void StRegisterHLE()
++{
++	osLib_addFunction("smash4probe", "mvSelect", HLE_MvSelect);
++	osLib_addFunction("smash4probe", "mvPicker", HLE_MvPicker);
++	osLib_addFunction("smash4probe", "mvBags", HLE_MvBags);
++	osLib_addFunction("smash4probe", "mvLoader", HLE_MvLoader);
++	osLib_addFunction("smash4probe", "mvPosts", HLE_MvPosts);
++	osLib_addFunction("smash4probe", "mcConfirm", HLE_McConfirm);
++	osLib_addFunction("smash4probe", "mcFolder", HLE_McFolder);
++	osLib_addFunction("smash4probe", "mcUse", HLE_McUse);
++	osLib_addFunction("smash4probe", "mcRoomWin", HLE_McRoomWin);
++}
