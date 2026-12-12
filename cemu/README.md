@@ -8984,6 +8984,22 @@ that the game's "save changes?" and save then run as read (state 13 / 14).
 - Fresh trees before the push: 90 patches (0190) and 91 (0191): every test and check passed (0 of 2252 / 2284 sites differ).
 - Sent as `cemu-smash4-0191-friend-kit-F6.zip` (sha1 6cf04a91...), for the join, then the room's matches (F6).
 
+### Build record: 0192 - 0193 (the room battle on the session, the leave, the keyboard's word filter)
+
+- The 0191 kit's run (run 130, two Cemus on one PC): the join works (the host's "A challenger named GUEST approaches!"); the room's
+  battle played locally on each PC (battle mode 0x02, 0189 armed only 0x0D: no session, "instant desyncs"); the guest that closed
+  Cemu stayed in the host's room (0183's 0x029EBFC4 is NETROOM's host change); the Profile screen's name and greeting not kept (the
+  word filter's list, system title 0005001B10053000, isn't in Cemu's mlc: the keyboard task empties the text). 0192 and 0193 fix them.
+- Actions run 49011863983 (3f29e85): success. Kit artifact 16632754146 (sha256 3f372ba8...); main artifact 16632833962 (sha256
+  7d669fef...). Cemu.exe sha1 7aafcd0f... in both.
+- built-from-commit 3f29e85; patches-applied ends with 0193; all 10 bats and the guide match the repo; the hello is `0101-0193`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): 0192's P1 0x02FC23BC (`mr r30, r3`, the next `bl
+  0x30195f8`), phase 9's `li r3, 2` at 0x021765A0 and phase 7's `li r3, 0xd` at 0x02176398, 0x029EBFC4 setting the host through
+  0x029EBB68 and 0x029EBAFC calling the left handler 0x029E450C and the entry's clear 0x029EBAA8; 0193's K1 0x02907E10, K2 0x02907D84,
+  K3 0x02907DD4 (`srwi r12, r3, 0x1f` after `bl 0x33f8c40`) and the emptying at 0x02907E20 - 0x02907E28.
+- Fresh trees before the push: 92 patches (0192) and 93 (0193): every test and check passed (0 of 2327 / 2405 sites differ).
+- Sent as `cemu-smash4-0193-friend-kit-F6.zip` (sha1 068150cb...), for the room's battle, the leave and the Profile screen (F6).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
