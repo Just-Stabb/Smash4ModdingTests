@@ -29,7 +29,7 @@
    whole chain); the end-all (EffectModule vt +0x1C) on its object (ended) and on another object (kept); the end-all
    with no persistent trail up ends the same trails as BASE; a weapon set up again leaves no trail; an article removed
    mid-trail; the table full (no trail made); no trail made (the manager full); rollback-style: a trail gone, a handle
-   back on another trail, a new manager (dropped, never killed).
+   back on another trail, a new manager (dropped, never killed); the handlers keep r14 - r31 (callee-saved).
 Exit 1 on a failure.
 """
 import os
@@ -804,9 +804,16 @@ def trail_tests(e, b, we):
     stop(P1, 1)
     check('... Trail_Stop then: nothing (not ours any more)', e.calls, [])
     _r, r4 = start(P1, 1)
+    save_bat = e.w(MT.BATTLE)
     e.setw(MT.BATTLE, e.alloc(0x40, b'\0'))
     c = tick()
     check('a new battle object: dropped without a call', (c, ents()), ([], []))
+    # the ABI: the handlers give back r14 - r31 and the stack (the interpreter's callers keep r20 / r21 live)
+    e.setw(MT.BATTLE, save_bat)
+    _r, _t = start(P1, 7)
+    k1 = e.kept()
+    stop(P1, 7)
+    check('Trail_Start / Trail_Stop: r14 - r31 and the stack kept (callee-saved)', (k1, e.kept()), (True, True))
     e.go(MT.TICK_AT, {3: 0x1234}, until=e.s['sh_tick'])
     check('the tick: on to status_trail\'s sh_tick with r3 (its argument), r14 - r31 and the stack kept, LR the bl\'s '
           'return', (e.r(3), e.kept(), e.mu.reg_read(UC_PPC_REG_LR)), (0x1234, True, MT.TICK_AT + 4))

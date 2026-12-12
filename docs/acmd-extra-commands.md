@@ -1927,7 +1927,8 @@ the clear; the diag lines), `tools/mesh_vis_test.py` (v2's multi-part meshes), `
 ## Motion_Get's new targets, Trail_Start / Trail_Stop (motion_trail v1: `tools/motion_trail_cave.py`, Sm4shCommand v1.7.43)
 
 Built on got_hit's cross_f.rpx (sha1 be4004451287f719c4e62ad1d1e86096cd1addfa: Giga Mac v27's 7ff4603c +
-`tools/got_hit_cave.py`); the result is c55242277721c465605b477058a259eb483ee5ec. Region `motion_trail` in
+`tools/got_hit_cave.py`); the result is 6aedc74c79e71db39fa1a1f654bf1126545ecb93 (Cemu's "RPX hash" 3f2ea7ac; v1.1, below:
+the first build, c55242277721c465605b477058a259eb483ee5ec, Cemu's hash f81e15b1, crashed). Region `motion_trail` in
 `tools/exe_layout.py` (0x04C1F000 - 0x04C21000, the text grown to it) and the trampoline word 0x037EE518 (0 in
 be400445, asserted). Tests: `python3 tools/motion_trail_test.py OUT.rpx be400445.rpx` (unicorn on the game's own code:
 90 checks); `got_hit_cave_test.py`, `status_trail_test.py` and `acmd_ext_test.py` know the chain.
@@ -1966,7 +1967,14 @@ motion.mtable, 1 the drawn frame, 2 the rate; scripts and threads); other target
 - Never ends a trail it didn't record: handle and pointer are checked together (find 0x032F90D4) before any call; a
   record whose manager or battle object changed (a new battle, a rollback restore) is dropped without a call.
 - Effect_Loop Mode 2 unchanged: its held trail blocks every trail create of the object, Trail_Start's too.
-- Not seen in game yet; untested under rollback. Viewer: drawn from Trail_Start to the script's end (Terminate_Sword_Glow
+- **v1.1 fix (2026-12-12): Trail_Start crashed the game.** Its handler (and Trail_Stop's) saved r22 - r31 but used r20 (the
+  trail) and r21 (the manager), so every Trail_Start returned to the fighter's script path with the caller's r20 / r21
+  overwritten (reported in game: Corrin's pummel with four Trail_Starts crashed before the trail showed). The three
+  words 0x04C1F9AC / 0x04C1FBA4 `stmw r20, 0x30(r1)` and 0x04C1FC4C `lmw r20, 0x30(r1)` (were r22, 0x38: the same 0x60
+  frame) fix it; nothing else changed. `motion_trail_test.py` now checks r14 - r31 and the stack across both commands
+  (it fails on c5524227). An exe that has v1 gets v1.1 by rebuilding from be400445 (the builder sees 'MTR1' and does
+  nothing on v1).
+- Seen in game only in that crash report (v1); v1.1 not yet seen in game; untested under rollback. Viewer: drawn from Trail_Start to the script's end (Terminate_Sword_Glow
   and other trails leave it), Trail_Stop fades it, the same ID replaces.
 
 | Address | be400445 | motion_trail v1 | What |

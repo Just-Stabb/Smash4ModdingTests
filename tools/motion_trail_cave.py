@@ -711,12 +711,12 @@ mo_c%(c)d:
         li r3, 0
         blr
 
-# --- h_tst: Trail_Start(ID, Sword_Glow's 26). Frame 0x60, r22-r31 --------------------------------------------------
+# --- h_tst: Trail_Start(ID, Sword_Glow's 26). Frame 0x60, r20-r31 (r20 / r21 used: saved) --------------------------------------------------
 h_tst:
         stwu r1, -0x60(r1)
         mflr r0
         stw r0, 0x64(r1)
-        stmw r22, 0x38(r1)
+        stmw r20, 0x30(r1)
         mr r31, r5
         mr r30, r7
         mr r29, r3
@@ -825,7 +825,7 @@ h_tsp:
         stwu r1, -0x60(r1)
         mflr r0
         stw r0, 0x64(r1)
-        stmw r22, 0x38(r1)
+        stmw r20, 0x30(r1)
         mr r31, r5
         mr r30, r7
         mr r29, r3
@@ -867,7 +867,7 @@ mt_out:
         stw r11, 4(r31)
         li r3, 2
 mt_ret:
-        lmw r22, 0x38(r1)
+        lmw r20, 0x30(r1)
         lwz r0, 0x64(r1)
         mtlr r0
         addi r1, r1, 0x60
