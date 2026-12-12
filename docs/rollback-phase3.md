@@ -3755,6 +3755,18 @@ while the filter couldn't check into "nothing masked": the name is saved and sho
 changes?" and save; a working filter masks as before. `CEMU_SMASH4_KBD_FILTER=game` gives the game's emptying (logged). TaskProfile
 untouched. Menus only, no input delay. The netplay hello 0101-0193. Details: docs/with-friends-piggyback.md 25; cemu/README.md "0193".
 
+**0194** (no run yet): a player goes back to the room's character select alone. The user, after the 0193 kit's room test: going back
+to the select for either player forced the other back too (0187 / 0190's 'Q' set MODE +0xB1C on the other PC). Now
+`CEMU_SMASH4_ROOM_QUIT=css` (the default) sends 'Q' with a mode byte "alone": the quitter repicks its fighter and stage (the host its
+rules too) while the other PC stays in its waiting stage; `both` gives 0187 / 0190's, `leave` the base game's. The staying PC's start
+machine is held at the states 5 - 9 until the quitter's flags drop, then the states 7 - 9 (which have no reset of their own) are sent
+through state 5's code, whose own reset puts it back to state 1, where the game's all-ready gate (the host's agreed mask) holds it until
+the other player is back; a new hook C1 (0x029EF26C) makes the quitter's clean-up clear every start bit (the game's 0x30 left 0x800 /
+0x40 up: a battle without the quitter); the states 1 / 4 / 5 are held while the host's new rules are taken (+0x137B5) instead of going
+idle. Read: state 5's 10 s and 6's 60 s need both players' 0x20 (0190's "lone battle" claim was wrong), the rules watcher reads the
+host's record and sets MODE +0xB1C only for +0x14F (0190's rules read fixed to the host's record). No input delay, the battle session
+untouched. The netplay hello 0101-0194. Details: docs/with-friends-piggyback.md 26; cemu/README.md "0194".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)

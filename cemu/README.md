@@ -8648,7 +8648,7 @@ What 0190 does (0187's P4 placed: D1 one hook; 0189's code changed in place):
   game's bounce); never back for a 'Q' that bounced this PC. The host takes its room guest's 'Q' (0187 took only the host's): MODE
   +0xB1C in phases 5 - 7 (the game's own way back to the select: the host lands on the room's character select with the room kept),
   and **either PC's start machine is held in the states 5 - 8** while the other's quit is known (state 5's 10 s fallback would start
-  a battle without that player), until its waiting stage ends (logged each 3 s; at most 20 s, then released with a WARNING).
+  a battle without that player: wrong, 0194 - it needs agreed 0x20, both players' 0x20), until its waiting stage ends (logged each 3 s; at most 20 s, then released with a WARNING).
   `CEMU_SMASH4_ROOM_GUEST_QUIT=off`: 0187's (the guest's quit not sent or taken; nothing held).
 - **The picks (fighter and stage) on the room's re-entry: NOT changed (blocked)**. The select keeps them (D 0x1048BDCC / 0x104FC094,
   0187 logs "NOT cleared by the game"). The select reads D through 0x02868080 at about 30 sites and writes a slot through 0x0290ADA4;
@@ -8953,6 +8953,118 @@ oval) and the greeting; B -> "save changes?" -> yes; reopen; restart Cemu; on tw
 code path and that its -1 empties the text; that 0193's hooks keep it (the tests). **Inferred until the run**: that the masker's -1 in
 the user's Cemu comes from the missing word list (the install line's "missing" and the `[kb]` line's ready byte / +0x14 will say);
 that the game's "save changes?" and save then run as read (state 13 / 14).
+
+### 0194: a player goes back to the room's character select alone (`CEMU_SMASH4_ROOM_QUIT=css` / `both` / `leave`)
+
+The user, after the 0193 kit's room test: "going back to the CSS for either player in the room forced the other player back to
+reselect as well. Can you make it so when one player goes back to css they alone return and can repick their character and stage
+choices, as well as rules if it's the host?" That was 0187 / 0190's design: the quitter's 'Q' set MODE +0xB1C on the other PC, the
+game's own way back to the select. 0194 makes the way back per player: the PC that quits the waiting stage goes back to the room's
+character select (phase 4) alone, repicks its fighter and stage (phase 5) and, on the host, the room's rules; the other PC stays in
+its waiting stage and its start machine waits for it; the battle starts when both are ready again (the game's own all-ready gate).
+After a match both still go back together (phase 9 -> 4: the game's own flow, unchanged). Cemu stays offline; only Cemu code and
+runtime hooks; the exes unchanged. Menus only: nothing runs in a battle's frame, no input delay; the battle session (0189 / 0192)
+isn't touched.
+
+What was read (cross_f v288 and be400445: the 74 words of `s_rmuWords` the same in both, none at an import relocation; no earlier
+patch hooks any of them; docs/with-friends-piggyback.md 26 has the full reading):
+- **The all-ready gate.** Every wait of the waiting stage's start machine (+0x3A4) is an agreed check 0x029EF2A8(NETROOM, mask):
+  0x029E5868 tests **the host's record** +0x138 (0x029E2DE4 -> 0x029E2BC4 -> 0x029EE590: the index at NETROOM +0x48; this PC's is
+  +0x49, 0x029EBBC0). +0x138 is computed on the host only (0x029E37EC, from 0x029E391C behind 0x029EE638): the AND of +0x126 over
+  the stations present (0x029E3834 `cmpwi r3, 2`, 0x029E3854), the own-only bits from the host's own +0x126, stored at 0x029E3880 and
+  sent in the 0x9A (0x029E38E8). The 0x9A handler 0x029E97A8 writes the sender's +0x126 / +0x128 / +0x138 (0x029E97E4) and applies
+  its clear request (0x029E9754 -> 0x029E5974: +0x126 &= ~+0x128). A flag set: 0x029EF2A0 -> 0x029E3988; a clear: 0x029EF23C ->
+  0x029E9614 (own +0x128 = the mask, 0x029E9658); the full reset 0x029EF0F0 -> 0x029E95BC (+0x126 = 0, 0x029E95A0).
+- **The states** (dispatch 0x02FDC2A0, 0190's D1): 1 (0x02FDB4C4): NETROOM +0x137B5 set -> state 0 (0x02FDB4F0 / 0x02FDB508); a
+  guest sets 0x10 (0x02FDB604) -> 3; the host waits for the room (0x02FDB27C: 0x02FDA530 and the slot count) or a pad combo, then
+  0x10. 3: agreed 0x10 (0x02FDB78C, re-sent each 1 s, 0x02FDB884) -> 0x20 (0x02FDB804) -> 4; no +0x137B5 test. 4: +0x137B5 -> 0
+  (0x02FDB8FC / 0x02FDB910); agreed 0x20 (0x02FDBA30) -> 5. 5 (0x02FDBAF4): +0x137B5 -> 0 (0x02FDBB14 - 0x02FDBB28); the room not
+  complete (0x02FDBB44) or no agreed 0x20 (0x02FDBB9C / 0x02FDBBA4) -> **0x02FDA6B0(obj, 0, 1)** (0x02FDBE38: 0x029EF100 with the
+  flags reset 0x029EF190 -> 0x029EF0F0, then state 1, 0x02FDA758); else the D block (0x02FDA008, host only) and 0x80 (0x02FDA298)
+  -> 6, or 6 after 10 s (0x02FDBDEC). 6 (0x02FDBE5C): the room, 0x029EF1CC or agreed 0x20 failing -> the same reset (0x02FDBEC0);
+  agreed 0x81 (0x02FDBF70) -> 7; 60 s (0x02FDBFD8) -> state 0 and the network error 0x029EB730(-0x3EB, 3) (0x02FDBFFC). 7: 0x800
+  (0x02FDC0E0); agreed 0x800 (0x02FDC0FC) -> the set-up 0x02FDA2B0 -> 8. 8: the loaded checks, 0x40 (0x02FDC180) -> 9. 9: agreed
+  0x40 (0x02FDC218) -> state 0, the battle. **The states 7 - 9 have no reset and no timeout.**
+- **No lone battle from the game's timers**: state 5's 10 s and state 6's 60 s run only behind agreed 0x20, so with both stations'
+  0x20. (0190 said state 5's fallback "would start a battle without the player": wrong, corrected here.)
+- **The exit's clean-up** 0x029EF244 (only from 0x02FD9058, the results 7 / 9) clears only **0x30** (0x029EF26C `li r4, 0x30`):
+  a quitter's 0x80 / 0x800 / 0x40 stay up in its record, and the other PC's state 7 / 9 would pass on them as soon as it sets its own.
+  0x1 is the room data handler's (0x029E3A00 -> 0x029E3A40), not the start machine's.
+- **MODE +0xB1C** is set by the rules watcher 0x02A5C474 only (0x02A5C630), and only when the host's record's +0x14F changed
+  (0x02A5C5A4 `beq 0x2a5c650`); +0x155 - +0x157 changes only set +0x137B5 (0x02A5C568) until 0x02A5C304 lets the watcher copy them
+  and 0x02A5C34C clears it (0x02A5C404). The watcher reads **the host's record** (0x02A5C4D8 -> 0x029E2BD0 -> 0x029E2BC4). Its
+  other callers of 0x02FFBA14: the select's confirm (0x02178718: 0), the watcher's start / stop (0x02A5C808 / 0x02A5C930: 0), MODE's
+  init. So the game never sends a PC back because the other unreadied; 0187's "a rules change sets MODE +0xB1C" holds for +0x14F only.
+- **The way back alone is the game's own**: the friend sequence's handler (0x021784EC) takes 9 -> phase 4 and the stage select's
+  back (phase 5: 1 / 4 -> phase 4) locally; the select is re-entered with +0xBC 0 and keeps the player's picks (0187's reading).
+
+What 0194 does (pass 7, after 0187; one hook more, C1, all its words checked):
+- **`CEMU_SMASH4_ROOM_QUIT=css`** (the default): per player. **`both`**: 0187 / 0190's (the quit takes the other PC back too).
+  **`leave`**: the base game's (Quit leaves the room). Anything else: css, logged. `CEMU_SMASH4_ROOM_GUEST_QUIT` applies to `both`
+  only (css: either PC's quit always tells the other).
+- **'Q'** gains the mode byte [10] (1 alone, 0 both). The other PC bounces (MODE +0xB1C, 0190's hold) only when **both** PCs are
+  `both` (`QuitBounces`; a 10-byte 'Q' from a 0193 PC counts as both); else it stays. Every way back alone sends one: 0187's Quit
+  (H1), the pause item 4 (the result 7) and the game's own bounce (MODE +0xB1C, the reason 3) at the exit (P3).
+- **The other PC waits** (P4 decides, D1 applies; `PerPlayerHold`): the 'Q' taken (the link's thread) marks the other "away" (1);
+  while its 0x20 is still up here (its clean-up's 0x9A comes later than the 'Q'), the states 5 - 9 are held (D1 to the epilogue). Once
+  it drops (2: on the select), the states 5 / 6 reset themselves (their own code) and **the states 7 - 9 are sent to state 5's code**
+  (D1 -> 0x02FDC320, ResetAway): agreed 0x20 being gone, its own 0x02FDA6B0(obj, 0, 1) puts the PC back to state 1 with its flags
+  reset, as the game does for 5 / 6. From state 1 the game's own gates hold it (the host's state 1 waits for the room, a guest's state
+  3 for agreed 0x10) for as long as the other player picks: no timeout runs there. When the other's 0x20 is up again (it is back in
+  its waiting stage) the wait ends and both-ready decides the battle. Bounds: 20 s for the drop (then a WARNING, the game's gates);
+  the other PC leaving the room (0192's station left, the link gone), this PC's own exit, or a phase outside 5 - 7 end the wait.
+- **C1 0x029EF26C** (`li r4, 0x30`, next `bl 0x29ef23c`): in a room with css, **r4 = 0x8F0** (0x10 0x20 0x80 0x800 0x40: every bit
+  the start machine sets), so a quitter leaves no stale 0x800 / 0x40 for the other PC's states 7 / 9; 0x1 kept. Else 0x30.
+- **The host's new rules** (it changed them on its select): the guest's watcher sets +0x137B5 when the host's record (0x95) differs;
+  the states 1 / 4 / 5 would go idle (state 0: nothing sets 1 again in that waiting stage), so they are held (**RulesTake**) while it
+  is set, at most `CEMU_SMASH4_ROOM_RULES_HOLD` ms (5000; 0 / off: no hold); the states 7 - 9 aren't reset while it is set. Past the
+  bound (the watcher never took them): MODE +0xB1C = 1 (the game's own way back, where the rules are taken; put back after the bounce),
+  a WARNING, and the exit's 'Q' (the reason 3, alone) keeps the other PC waiting.
+- **'S'**: the staying PC drops the match's 'S' at the 'Q' (the host's: its next state 7 sends a new one, the same k, the next serial;
+  the guest's held one unless used) and the host sends none while the other is away. **0190's rules read fixed**: `RmrOwnRules` (in
+  'S' and the guest's check) now reads the host's record (NETROOM +0x48) as the watcher does; 0190 read this PC's (+0x49), the same
+  only on the host.
+- The picks are never written (the quitter's select keeps its own). The netplay hello **0101-0194** (a 0193 PC still bounces the
+  other back; a 0194 PC beside a 0193 one stays). Logs: `[rm] 0194 ...` (the 'Q' taken alone, HELD / RESET / released with the
+  reason, the flags dropped, back, the rules hold and its fallback, the clean-up's mask); the summary's `0194 (per player: ...)` line.
+- **For the stage-choice rule (0195):** each player's stage pick is its D +0x470 (+1 the stage's UI pick, +8 the form; the stage
+  select's confirm block 0x02245BAC / 0x02245BC0, the chooser's +0x74 copied by 0x03014638 at 0x02177294); the host decides the
+  stage at its waiting stage's state 5 (0x02FDA008, the call at 0x02FDA254 `bl 0x29eeecc`, the same in both exes; the stage-choice
+  research follows it to 0x029E9D38: the records' +0x54 picks, the host record's +0x61C / +0x660, not read for 0194) and every PC builds it at state 7's set-up (0x02FDA3D8 -> 0x03014E28: D +0x470 -> MENUSAVE +0x26C); 0188's
+  non-chooser pick 0x03014F48. 0194 touches none of these: its ResetAway enters state 5's code only with agreed 0x20 gone, which
+  branches to the reset (0x02FDBBA4) before 0x02FDA008, and the stay-behind PC redoes state 5 (the decision) with the returning
+  player's new pick.
+
+Checked here (0194):
+- `rollback_store_test.cpp` `TestRoomPerPlayer0194`: the start machine modelled per PC as read (the states 1 - 9, +0x126, the host's
+  AND into +0x138, the resets), this PC through the real hooks (P4, D1, C1, H1, P3), the other PC modelled over Fp7Other. **The guest
+  quits at its state 9 (0x40 up), the host at 8**: the host isn't sent back (no MODE +0xB1C), held at 8 while the guest's flags are up,
+  reset from 8 through state 5's code when they drop, 30 s at state 1 with no battle and no timeout, the guest comes back slowly: the
+  battle together, the host's 'S' new (the same k, serial + 1), the match marked with it. **The host quits and changes the rules**
+  (+0x157 then +0x156): the guest stays, its held 'S' dropped, held at 8 while its watcher hasn't taken the first change, reset; the
+  second change held at state 1 (RulesTake, not idle); the host's new 'S' carries the new rules, the guest's 's' agrees, the match is
+  marked with them and `RoomRulesHash` agrees. The watcher never taking them: held 5000 ms, then the guest goes back (MODE +0xB1C,
+  the 'Q' reason 3, put back after). **Both quit**: no wait left, every start bit cleared, both back: the battle together, a new 'S'.
+  **A quit then a leave** (0192's station left): no wait, nothing held, no battle. **Without the fix these 4 fail**: with `both` the
+  host / the guest is sent back too; C1 off (the game's 0x30): the host's states 7 - 9 pass on the guest's stale 0x800 / 0x40 (a
+  battle without the other player); the rules hold off: the guest's state 1 goes idle on the rules change (no battle ever). The
+  decisions (`QuitBounces`, `PerPlayerHold`), the install (a word not as read: C1 not placed), the settings. 0187's and 0190's tests
+  run with `both` where they check the bounce; 'Q' is 11 bytes; the hello / build expectations 0101-0194, "0194 local".
+- `check_gameplay_sites.py`: 74 0194 sites; 0 of 2479 differ in both exes.
+- A fresh tree (29f2f1f + 0101 - 0194, 94 patches applied): the store test all passed, the net mapping test and the iroh link test
+  all passed, 0 of 2479 sites differ, `check_loaded_words.py` 1913 words, 0 ERROR on both exes, the `tools/rollback` Python tests OK,
+  96 bat files 0 ERROR.
+
+The field run (two PCs, F6_host.bat / F6_join.bat, the 0194 build; docs/with-friends-piggyback.md 26.6): a match, then in the
+waiting stage one player pauses and Quits; the other must stay in its waiting stage (the practice battle goes on) while the first
+repicks (the host: change the rules too), then both go to the battle with the new picks and rules; once each way. **Proven**: the
+code paths above (both exes) and, in the tests, that the old code sends both back and the new code doesn't, holds the gate with no
+lone battle, and starts the match with the host's new rules. **Inferred until the run**: that a station on the select stays
+"present" in the host's AND (+0x134 == 2) as it is in the room (if not, the staying PC holds its states 5 - 9 until the other is back,
+as coded); that the watcher takes the host's rules in the waiting stage within the hold (0x02A5C304's conditions); that state 5's
+code entered from state 7 - 9 resets cleanly (state 8's fade 0x03023B18 already started at 8 -> 9 is not undone by it: a quit in the
+few frames of state 9 is the one window not exercised); a quit racing agreed 0x40 (both already past state 9 on this PC) is logged
+with a WARNING and the battle session isn't touched.
 
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 

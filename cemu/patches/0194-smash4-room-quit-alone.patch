@@ -1,0 +1,783 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c207775..a74be91 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19073,7 +19073,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0193";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0194";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19093,7 +19093,9 @@ namespace Smash4Probe
+ 	                                                     // locally against this one's session) and the leave
+ 	                                                     // NETROOM's station left: 0101-0192; 0193: the
+ 	                                                     // keyboard's word filter fallback (the names and
+-	                                                     // greetings a 0192 PC empties): 0101-0193
++	                                                     // greetings a 0192 PC empties): 0101-0193; 0194: 'Q'
++	                                                     // carries the quitter's mode (alone / both: a 0193
++	                                                     // PC still takes the other back): 0101-0194
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19103,7 +19105,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0193"
++#define SMASH4_PATCH_LAST "0194"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.h b/src/Cafe/Smash4/Smash4RoomMatch.h
+index 360af83..a2756cf 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.h
++++ b/src/Cafe/Smash4/Smash4RoomMatch.h
+@@ -314,14 +314,18 @@ namespace Smash4RoomMatch
+ 
+ 	// 0190: the waiting stage's start machine held (its dispatch 0x02FDC2A0 sent to the epilogue, as the game does for an idle state):
+ 	// why, decided each frame from the states and what is known
+-	enum class Hold : uint8_t { None, RulesWait, StartWait, OtherQuit };
++	// 0194: OtherAway / ResetAway / RulesTake (PerPlayerHold, CEMU_SMASH4_ROOM_QUIT=css)
++	enum class Hold : uint8_t { None, RulesWait, StartWait, OtherQuit, OtherAway, ResetAway, RulesTake };
+ 	inline const char* HoldName(Hold h)
+ 	{
+ 		switch (h)
+ 		{
+ 		case Hold::RulesWait: return "the guest's copy of the room's rules isn't the host's yet";
+ 		case Hold::StartWait: return "the host's 'S' hasn't come yet";
+-		case Hold::OtherQuit: return "the other PC quit the waiting stage (a battle would start without its player)";
++		case Hold::OtherQuit: return "the other PC quit the waiting stage (CEMU_SMASH4_ROOM_QUIT=both: this PC goes back too)";
++		case Hold::OtherAway: return "the other PC went back to the select alone (this PC waits for it in the waiting stage)";
++		case Hold::ResetAway: return "the other PC went back to the select alone: the game's own reset (state 5's code: agreed 0x20 is gone)";
++		case Hold::RulesTake: return "the room's rules changed (NETROOM +0x137B5) and the game's rules watcher hasn't taken them yet";
+ 		default: return "not held";
+ 		}
+ 	}
+@@ -340,4 +344,29 @@ namespace Smash4RoomMatch
+ 			return Hold::StartWait;
+ 		return rulesAgree ? Hold::None : Hold::RulesWait;
+ 	}
++
++	// 0194 (CEMU_SMASH4_ROOM_QUIT=css: a player goes back to the select alone; docs/with-friends-piggyback.md 26). Read: every wait of the
++	// start machine is on the agreed mask (the host's record +0x138: the AND of every present station's +0x126, 0x029E37EC); the states 5
++	// and 6 go back to state 1 themselves when agreed 0x20 drops (0x02FDA6B0(obj, 0, 1): the flags reset); the states 7 - 9 have no such
++	// check, so a PC there is sent through state 5's own code (ResetAway) once agreed 0x20 is gone. away: 1 the other PC's 'Q' (gone back
++	// alone) taken and its flags not dropped here yet (its exit's clean-up 0x9A comes after the 'Q'): the states 5 - 9 held (OtherAway);
++	// 2 its 0x20 gone here (it is on the select): the states 5 - 9 held while agreed 0x20 still holds (not expected: the AND has it), the
++	// states 7 - 9 reset. The states 1, 4 and 5 go idle (state 0: nothing sets 1 again in that waiting stage) while NETROOM +0x137B5 (the
++	// rules watcher's "the rules changed") is set: held (RulesTake) up to rulesHoldMs instead (state 5's reset path too)
++	inline Hold PerPlayerHold(uint32_t state, uint8_t away, bool agreed20, bool rulesChanging, uint64_t rulesHeldMs, uint32_t rulesHoldMs)
++	{
++		if (away && state >= 5 && state <= 9)
++		{
++			if (away == 1 || agreed20)
++				return Hold::OtherAway;
++			if (state >= 7)
++				return rulesChanging ? Hold::OtherAway : Hold::ResetAway;   // (state 5's code with +0x137B5 set goes idle: wait for it)
++		}
++		if (rulesChanging && (state == 1 || state == 4 || state == 5) && rulesHoldMs && rulesHeldMs < rulesHoldMs)
++			return Hold::RulesTake;
++		return Hold::None;
++	}
++	// 0194: a 'Q' takes the other PC back to the select only when both PCs asked for it (CEMU_SMASH4_ROOM_QUIT=both on both; a 'Q' without
++	// the mode byte is 0187 / 0190's, "both"); else the quitter went back alone and the other PC stays
++	inline bool QuitBounces(bool hereBoth, size_t qSize, uint8_t qMode) { return hereBoth && (qSize < 11 || qMode == 0); }
+ }
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 9bc9855..902866c 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -161,6 +161,33 @@ static uint32 s_rmrAborts = 0, s_rmrRematches = 0, s_rmrStale = 0, s_rmrRulesHel
+ static uint32 s_rmrQuitHolds = 0, s_rmrQExtra = 0, s_rmrHeldFrames = 0, s_rmrMidMatchArms = 0;
+ static std::atomic<uint64> s_rmrHeldFramesAt{ 0 };
+ static std::string s_rmrLastRules;
++// ---- patch 0194 (a player goes back to the select alone: the code at the end of this file) ----
++constexpr uint32 RB_RMU_CLEANUP_MASK = 0x029EF26C;  // C1 "li r4, 0x30": the waiting stage's clean-up 0x029EF244's flag clear (0x029EF23C)
++constexpr uint32 RB_RMU_STATE5 = 0x02FDC320;        // the dispatch table's state 5 entry ("mr r3, r31; bl 0x2fdbaf4"): its own reset path
++constexpr uint16 RB_RMU_START_BITS = 0x08F0;        // the start machine's own bits in +0x126: 0x10 (state 1), 0x20 (3 / 4), 0x80 (5 -> 6,
++                                                    // 0x02FDA298), 0x800 (7), 0x40 (8); not 0x1 (the room's data handler 0x029E3A40's)
++static bool s_rmuAlone = true;                      // CEMU_SMASH4_ROOM_QUIT=css (the default: per player) / both (0187 / 0190's) / leave
++static bool s_rmuOn = false;                        // C1 placed (0187 placed, the words as read)
++static std::atomic<uint8> s_rmuAway{ 0 };           // the other PC went back to the select alone: 1 its 'Q' taken (the link's thread), 2 its
++                                                    // flags dropped here (the game thread), 0 none / it is back (its 0x20 again)
++static std::atomic<uint64> s_rmuAwaySince{ 0 };
++static uint32 s_rmuAwayFrom = 0;                    // (s_fp7Mu)
++static uint8 s_rmuAwayReason = 0;                   // (s_fp7Mu)
++static uint64 s_rmuRulesSince = 0;                  // NETROOM +0x137B5 seen set since (0: not set) in the waiting stage s_rmuRulesObj
++static uint32 s_rmuRulesObj = 0;
++static bool s_rmuBounced = false;                   // MODE +0xB1C set by 0194's rules fallback (this waiting stage)
++static uint32 s_rmuAwayGot = 0, s_rmuResets = 0, s_rmuAwayHolds = 0, s_rmuRulesHolds = 0, s_rmuRulesBounces = 0, s_rmuSDropped = 0;
++static uint32 s_rmuCleanups = 0, s_rmuBack = 0, s_rmuAwayBound = 0, s_rmuRaced = 0;
++static std::string s_rmuLast, s_rmuHoldDetail;   // (the hold's reason last logged)
++static Smash4RoomMatch::Hold RmuDecide(uint32 obj, uint32 st, uint64 now, std::string& detail);   // P4 (RmrWaitFrame)
++static std::string RmuOnAwayLocked(uint32 pid, uint8 reason, bool fromHost);                       // the link's thread, s_fp7Mu held
++static void RmuFrame(uint32 phase);                                                               // RmqFrame
++static void RmuSummary(std::ofstream& f);
++static void RmuOff();
++static void RmuInstall();
++static void HLE_RmuClean(PPCInterpreter_t* hCPU);
++static const char* RmuCleanText() { return s_rmuOn && s_rmuAlone ? "this PC's start bits 0x8F0 cleared (0194's C1), a 0x9A" :
++	"this PC's 0x10 / 0x20 cleared, a 0x9A"; }
+ static const char* RmrQuitReason(uint8 r)
+ {
+ 	return r == 1 ? "Quit (the leave item 5)" : r == 2 ? "back to the select (the pause item 4)" : r == 3 ? "the game's bounce (MODE +0xB1C: a rules change)" :
+@@ -295,16 +322,17 @@ static void HLE_RmqResult(PPCInterpreter_t* hCPU)
+ 	std::string q;
+ 	{
+ 		std::unique_lock _l7(s_fp7Mu);
+-		if (s_fp7MyState != 1 && !s_rmrGuestQuit)
++		if (s_fp7MyState != 1 && !s_rmrGuestQuit && !s_rmuAlone)
+ 			q = "'Q' not sent (this PC is a guest: the host stays in the waiting stage; CEMU_SMASH4_ROOM_GUEST_QUIT=off)";
+ 		else
+-			q = RmrQuitSendLocked(1);                 // 0190: the guest's quit too (the host's waiting stage goes back to the select)
++			q = RmrQuitSendLocked(1);                 // 0190: the guest's quit too; 0194 (css): either PC's, the other stays and waits
+ 	}
+ 	s_rmqLastQuit = fmt::format("+{:.1f}: 9 ({})", RbFpSecs(), q);
+ 	Log("[rm] 0187 +{:.1f}: Quit (the leave item 5) while in the room: the result 9, not 4 (the {} time): the room's character select "
+-		"(phase 4) with the room kept, the exit's clean-up 0x029EF244 (this PC's 0x10 / 0x20 cleared, a 0x9A); {}; the picks now: {}",
+-		RbFpSecs(), s_rmqToCss, q, s_rmqPicksAtQuit);
+-	RbFpNotify("Quit: back to the room's character select (the room kept)", 6000);
++		"(phase 4) with the room kept, the exit's clean-up 0x029EF244 ({}); {}; the picks now: {}",
++		RbFpSecs(), s_rmqToCss, RmuCleanText(), q, s_rmqPicksAtQuit);
++	RbFpNotify(s_rmuAlone ? "Quit: back to the room's character select (the room kept; the other player waits)" :
++		"Quit: back to the room's character select (the room kept)", 6000);
+ }
+ 
+ // P1 0x0285A4A4 "stw r3, 0x19c(r30)": the pause menu's item (0 / 2 cancel, 4 / 5 the leave popup's)
+@@ -368,8 +396,8 @@ static void HLE_RmqExit(PPCInterpreter_t* hCPU)
+ 	s_rmqWaitObj = 0;
+ 	s_rmqWaitState = 0xFFFFFFFF;
+ 	uint32 present;
+-	Log("[rm] 0187 +{:.1f}: the waiting stage's exit: the result {} ({}); {}", RbFpSecs(), r, r == 7 || r == 9 ? "the room's clean-up 0x029EF244: "
+-		"this PC's 0x10 / 0x20 cleared, a 0x9A" : r == 1 ? "the battle" : "0x02A4C83C(0)", RmqRoomText(present));
++	Log("[rm] 0187 +{:.1f}: the waiting stage's exit: the result {} ({}); {}", RbFpSecs(), r, r == 7 || r == 9 ? std::string("the room's clean-up 0x029EF244: ") +
++		RmuCleanText() : r == 1 ? "the battle" : "0x02A4C83C(0)", RmqRoomText(present));
+ }
+ 
+ // P4 0x02FDC244 "mflr r0": the start machine's per-frame (r3 the waiting stage's object): its state at each change, the room each second
+@@ -433,6 +461,7 @@ static void RmqOnLinkQuit(const std::vector<uint8>& d)
+ 	}
+ 	const uint32 pid = RbFp7Get32(&d[1]), n = RbFp7Get32(&d[5]);
+ 	const uint8 reason = d.size() >= 10 ? d[9] : 0;  // 0190: why it quit (none: 0187's host)
++	const uint8 mode = d.size() >= 11 ? d[10] : 0;   // 0194: 1 it went back alone (its CEMU_SMASH4_ROOM_QUIT=css), 0 / none: both go back
+ 	const bool fromHost = s_fp7MyState == 2 && RbFp7Together() && pid == s_fp7RoomHost;
+ 	const bool fromGuest = s_fp7MyState == 1 && RbFp7Together() && pid == s_fp7Peer.pid;   // 0190
+ 	std::string why;
+@@ -440,10 +469,20 @@ static void RmqOnLinkQuit(const std::vector<uint8>& d)
+ 		why = "0187 isn't placed";
+ 	else if (!s_rmqCss)
+ 		why = "CEMU_SMASH4_ROOM_QUIT=leave";
+-	else if (fromGuest && !s_rmrGuestQuit)
+-		why = "this PC's room's guest: CEMU_SMASH4_ROOM_GUEST_QUIT=off";
++	else if (fromGuest && !s_rmrGuestQuit && Smash4RoomMatch::QuitBounces(!s_rmuAlone, d.size(), mode))
++		why = "this PC's room's guest: CEMU_SMASH4_ROOM_GUEST_QUIT=off";   // (0194: only for both: a quit alone is always taken)
+ 	else if (!fromHost && !fromGuest)
+ 		why = s_fp7MyState == 1 ? "it isn't this PC's room's guest" : "it isn't this PC's room's host";
++	if (why.empty() && !Smash4RoomMatch::QuitBounces(!s_rmuAlone, d.size(), mode))
++	{
++		// 0194: the other PC went back to the select alone: this PC stays (no MODE +0xB1C), its start machine waits for it
++		s_rmqQGot++;
++		const std::string what = RmuOnAwayLocked(pid, reason, fromHost);
++		Log("[rm] 0194 +{:.1f}: the other PC's 'Q' (0x{:08x}, its {} quit, from the room's {}: {}): it went back to the select ALONE ({}): this PC "
++			"stays in its waiting stage (no MODE +0xB1C); {}", RbFpSecs(), pid, n, fromGuest ? "guest" : "host", RmrQuitReason(reason),
++			mode ? "its CEMU_SMASH4_ROOM_QUIT=css" : "this PC's CEMU_SMASH4_ROOM_QUIT=css", what);
++		return;
++	}
+ 	if (why.empty())
+ 	{
+ 		s_rmqQGot++;
+@@ -503,6 +542,15 @@ static void RmqFrame()
+ 			s_rmqPicksAtQuit.empty() ? std::string() : now == s_rmqPicksAtQuit ? " (the same as at the quit: NOT cleared by the game)" :
+ 			" (changed since the quit: " + s_rmqPicksAtQuit + ")");
+ 	}
++	if (s_rmuAway.load())                          // 0194
++	{
++		uint32 phase;
++		{
++			std::unique_lock _l(s_fpMutex);
++			phase = s_fp6Phase;
++		}
++		RmuFrame(phase);
++	}
+ 	if (s_rmrOtherQuit.load())                     // 0190
+ 	{
+ 		uint32 phase;
+@@ -570,7 +618,7 @@ static void RmqSummary(std::ofstream& f)
+ 	f << fmt::format("0187 (Quit keeps the room): {}, CEMU_SMASH4_ROOM_QUIT={}; the leave item {} times (back to the select {}, the base "
+ 		"game's leave {}), pause items {}; 'Q' sent {}, taken {}, ignored {}; bounced back by the host's quit {} (MODE +0xB1C put back {}); "
+ 		"results after the waiting stage {}, exits {}; the start machine's states {}; state 1 called {} times; 0x92 / 0x95 changes {}{}\n",
+-		s_rmqOn ? "placed" : "NOT placed", s_rmqCss ? "css" : "leave", s_rmqLeaves, s_rmqToCss, s_rmqKept, s_rmqItems, s_rmqQSent, s_rmqQGot,
++		s_rmqOn ? "placed" : "NOT placed", !s_rmqCss ? "leave" : s_rmuAlone ? "css" : "both", s_rmqLeaves, s_rmqToCss, s_rmqKept, s_rmqItems, s_rmqQSent, s_rmqQGot,
+ 		s_rmqQIgnored, s_rmqBounces, s_rmqBackPut, s_rmqResults, s_rmqExits, s_rmqStates.empty() ? std::string("(none)") : s_rmqStates, s_rmqState1,
+ 		s_rmqDiffs, s_rmqLastQuit.empty() ? std::string() : "; the last quit " + s_rmqLastQuit);
+ }
+@@ -605,10 +653,11 @@ static void RmqInstall()
+ 		std::unique_lock _l(s_rmqMu);
+ 		s_rmqLastMsg.clear();
+ 	}
+-	const char* v = Setting("CEMU_SMASH4_ROOM_QUIT");
++	const char* v = Setting("CEMU_SMASH4_ROOM_QUIT");   // 0194: css (per player, the default) / both (0187 / 0190's) / leave
+ 	s_rmqCss = !(v && IEq(v, "leave"));
+-	if (v && !IEq(v, "leave") && !IEq(v, "css"))
+-		Log("[rm] 0187: CEMU_SMASH4_ROOM_QUIT={}: not css or leave: css", v);
++	s_rmuAlone = !(v && (IEq(v, "leave") || IEq(v, "both")));
++	if (v && !IEq(v, "leave") && !IEq(v, "css") && !IEq(v, "both"))
++		Log("[rm] 0187: CEMU_SMASH4_ROOM_QUIT={}: not css, both or leave: css", v);
+ 	std::string bad;
+ 	if (!RbNgWordsOk(s_rmqWords, std::size(s_rmqWords), bad))
+ 	{
+@@ -637,9 +686,11 @@ static void RmqInstall()
+ 	s_fpHooked += (uint32)placed;
+ 	s_rmqOn = true;
+ 	Log("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): {}; the waiting stage's start machine, the pause item, "
+-		"the result byte, the exit and the 0x92 / 0x95 changes logged", std::size(s_rmqWords), s_rmqCss ? "Quit in the waiting stage goes back to "
+-		"the room's character select with the room kept (the result 9, not 4; CEMU_SMASH4_ROOM_QUIT=css), and the host's quit takes the other "
+-		"PC back too ('Q' on the room link, MODE +0xB1C there)" : "Quit leaves the room as the base game (CEMU_SMASH4_ROOM_QUIT=leave)");
++		"the result byte, the exit and the 0x92 / 0x95 changes logged", std::size(s_rmqWords), !s_rmqCss ? "Quit leaves the room as the base "
++		"game (CEMU_SMASH4_ROOM_QUIT=leave)" : s_rmuAlone ? "Quit in the waiting stage goes back to the room's character select with the room "
++		"kept (the result 9, not 4; CEMU_SMASH4_ROOM_QUIT=css): that player ALONE (0194: 'Q' on the room link, the other PC waits in its "
++		"waiting stage)" : "Quit in the waiting stage goes back to the room's character select with the room kept (the result 9, not 4; "
++		"CEMU_SMASH4_ROOM_QUIT=both), and the quit takes the other PC back too ('Q' on the room link, MODE +0xB1C there)");
+ }
+ 
+ static void RmqRegisterHLE()
+@@ -926,9 +977,10 @@ static void RmmAfterNetSettings()
+ 		fmt::format("{} (CEMU_SMASH4_NET_DELAY)", s_netCfg.delay));
+ }
+ 
+-// 0190: the room's rules as this PC's own station record holds them (+0x14F, +0x155, +0x156, +0x157: what the game's rules watcher
+-// 0x02A5C474 compares, 0x02A5C4F0 - 0x02A5C4FC, with its copy; on the host they are the room's, on a guest the copy the host's 0x95
+-// gave it: I, the watcher takes this PC's own record 0x029E2BD0 and sets NETROOM +0x137B5 / MODE +0xB1C when it differs from its copy)
++// 0190: the room's rules as the room's HOST's station record holds them on this PC (+0x14F, +0x155, +0x156, +0x157: what the game's
++// rules watcher 0x02A5C474 compares, 0x02A5C4F0 - 0x02A5C4FC, with its copy; on the host they are its own, on a guest what the host's
++// 0x95 gave it). 0194: the watcher's record 0x029E2BD0 is the host's (0x029E2BC4 -> 0x029EE590: NETROOM +0x48, 0x029EC350 "lbz r3, 0(r3)"),
++// not this PC's (NETROOM +0x49, 0x029EBBC0 -> 0x029EBBB8 "lbz r3, 1(r3)"): 0190 read the local station's record (the same on the host)
+ static bool RmrOwnRules(uint8 out[4], std::string& from)
+ {
+ 	memset(out, 0, 4);
+@@ -938,10 +990,10 @@ static bool RmrOwnRules(uint8 out[4], std::string& from)
+ 		from = "NETROOM unmapped";
+ 		return false;
+ 	}
+-	const uint32 i = memory_readU8(nr + 0x49);
++	const uint32 i = memory_readU8(nr + 0x48);
+ 	if (i >= 4)
+ 	{
+-		from = fmt::format("the local station NETROOM +0x49 is {}", i);
++		from = fmt::format("the room's host station NETROOM +0x48 is {}", i);
+ 		return false;
+ 	}
+ 	const uint32 rec = nr + RB_FP_REC + 4 + i * RB_FP_REC_SIZE;
+@@ -949,7 +1001,8 @@ static bool RmrOwnRules(uint8 out[4], std::string& from)
+ 	out[1] = memory_readU8(rec + 0x155);
+ 	out[2] = memory_readU8(rec + 0x156);
+ 	out[3] = memory_readU8(rec + 0x157);
+-	from = fmt::format("the station {}'s record (this PC's), NETROOM +0x137B5 {}", i, memory_readU8(nr + 0x137B5));
++	from = fmt::format("the station {}'s record (the room's host's{}), NETROOM +0x137B5 {}", i, i == memory_readU8(nr + 0x49) ? ": this PC" : "",
++		memory_readU8(nr + 0x137B5));
+ 	return true;
+ }
+ 
+@@ -1183,6 +1236,9 @@ static void RmmPumpLocked(uint64 nowMs)
+ 
+ static void RmmOnLinkGone(const std::string& why)
+ {
++	if (s_rmuAway.exchange(0))                     // 0194: the other PC left the room: nothing to wait for
++		Log("[rm] 0194 +{:.1f}: the other PC (it went back to the select alone) left the room ({}): this PC no longer waits for it (the game's "
++			"own \"a player left\" next)", RbFpSecs(), why);
+ 	s_rmmGotHave = false;
+ 	s_rmmReplyHave = false;
+ 	s_rmrReplyDue = false;
+@@ -1268,8 +1324,8 @@ static void RmmEndMatch(const std::string& why, uint8 result, bool battleOver)
+ // the waiting stage's start machine (0187's P4, each frame): the room's host sends 'S' at state 7 / 8 (before its 0x40)
+ static void RmmWaitState(uint32 st)
+ {
+-	if (!s_rmmOn || (st != 7 && st != 8))
+-		return;
++	if (!s_rmmOn || (st != 7 && st != 8) || s_rmuAway.load())
++		return;                                    // (0194: not while the other PC is on the select: its own 'S' was dropped)
+ 	std::unique_lock _l7(s_fp7Mu);
+ 	if (s_fp7MyState == 1 && !s_rmmSentHave && s_fp7Alive && RbFp7Together())
+ 		RmmSendStartLocked(st == 7 ? "the waiting stage's state 7 (agreed 0x800)" : "the waiting stage's state 8");
+@@ -1747,8 +1803,8 @@ static const RbF2Word s_rmrWords[] = {
+ 	{ 0x02FDC398, 0x80010014, "lwz r0, 0x14(r1): the epilogue" },
+ 	{ 0x02FDC39C, 0x83E1000C, "lwz r31, 0xc(r1)" },
+ 	{ 0x02FDC3A8, 0x4E800020, "blr" },
+-	{ 0x02A5C4D8, 0x4BF866F9, "bl 0x29e2bd0: the rules watcher: this PC's own record" },
+-	{ 0x029E2BD0, 0x7C0802A6, "mflr r0: 0x029E2BD0 (the own record)" },
++	{ 0x02A5C4D8, 0x4BF866F9, "bl 0x29e2bd0: the rules watcher: the room's host's record (0194: not this PC's)" },
++	{ 0x029E2BD0, 0x7C0802A6, "mflr r0: 0x029E2BD0 (the host's record)" },
+ 	{ 0x02A5C4F4, 0x8B230156, "lbz r25, 0x156(r3): the rules +0x156" },
+ 	{ 0x02A5C4F8, 0x8B030157, "lbz r24, 0x157(r3): +0x157" },
+ 	{ 0x02A5C4FC, 0x8BA30155, "lbz r29, 0x155(r3): +0x155 ('S' carries them with +0x14F)" },
+@@ -1782,12 +1838,14 @@ static std::string RmrQuitSendLocked(uint8 reason)
+ 	RbFp7Put32(d, s_fp6Pid);
+ 	RbFp7Put32(d, s_rmqQSent + 1);
+ 	d.push_back(reason);                           // 0190 (0187's reader takes 9 bytes and more)
++	d.push_back(s_rmuAlone ? 1 : 0);               // 0194: 1 this PC goes back alone (0190's reader takes 10 bytes and more)
+ 	if (!s_fp7Link->Send(d.data(), d.size()))
+ 		return "'Q' NOT sent (the link's queue is full)";
+ 	s_rmqQSent++;
+ 	s_rmrQSentHere = true;
+-	return fmt::format("'Q' sent to the other PC (0x{:08x}, the room channel 4): its waiting stage goes back to the select too (0190: {}, this "
+-		"PC the room's {})", s_fp7Peer.pid, RmrQuitReason(reason), s_fp7MyState == 1 ? "host" : "guest");
++	return fmt::format("'Q' sent to the other PC (0x{:08x}, the room channel 4): {} (0190: {}, this PC the room's {})", s_fp7Peer.pid,
++		s_rmuAlone ? "this PC goes back ALONE, the other waits in its waiting stage (0194, CEMU_SMASH4_ROOM_QUIT=css)" : "its waiting stage goes "
++		"back to the select too", RmrQuitReason(reason), s_fp7MyState == 1 ? "host" : "guest");
+ }
+ 
+ // s_fp7Mu held: the guest's 's' for the 'S' it holds (ok; how its rules check went)
+@@ -1873,7 +1931,10 @@ static void RmrWaitFrame(uint32 obj, uint32 st)
+ 	}
+ 	const bool otherQuit = s_rmrGuestQuit && s_rmrOtherQuit.load();
+ 	const bool canHoldGuest = s_rmrOn && s_rmmOn && together && !host;
+-	Hold h = HoldFor(host, st, haveStart, agree, otherQuit, guestHeld, canHoldGuest ? s_rmrRulesHoldMs : 0);
++	std::string uDetail;
++	Hold h = RmuDecide(obj, st, now, uDetail);     // 0194: the other PC on the select alone, the rules watcher's +0x137B5
++	if (h == Hold::None)
++		h = HoldFor(host, st, haveStart, agree, otherQuit, guestHeld, canHoldGuest ? s_rmrRulesHoldMs : 0);
+ 	if (h == Hold::OtherQuit && s_rmrHold == Hold::OtherQuit && s_rmrHoldObj == obj && now - s_rmrHoldSince >= RB_RMR_QUIT_HOLD_MAX_MS)
+ 	{
+ 		s_rmrOtherQuit = false;
+@@ -1893,31 +1954,56 @@ static void RmrWaitFrame(uint32 obj, uint32 st)
+ 	if ((h == Hold::RulesWait || h == Hold::StartWait) && !s_rmrGuestSince)
+ 		s_rmrGuestSince = now;
+ 	uint32 present;
++	const bool uHold = h == Hold::OtherAway || h == Hold::RulesTake || h == Hold::ResetAway;
+ 	if (h != s_rmrHold || (h != Hold::None && s_rmrHoldObj != obj))
+ 	{
++		s_rmuHoldDetail = uDetail;
+ 		if (h != Hold::None)
+ 		{
+ 			s_rmrHoldSince = now;
+ 			s_rmrHoldLogAt = now;
+-			(h == Hold::RulesWait ? s_rmrRulesHeld : h == Hold::StartWait ? s_rmrStartHeld : s_rmrQuitHolds)++;
++			(h == Hold::RulesWait ? s_rmrRulesHeld : h == Hold::StartWait ? s_rmrStartHeld : h == Hold::OtherQuit ? s_rmrQuitHolds :
++				h == Hold::RulesTake ? s_rmuRulesHolds : h == Hold::ResetAway ? s_rmuResets : s_rmuAwayHolds)++;
+ 			s_rmrLastHold = fmt::format("+{:.1f}: state {} held ({})", RbFpSecs(), st, HoldName(h));
+-			Log("[rm] 0190 +{:.1f}: the waiting stage's start machine (0x{:08x}) HELD at state {} ({}; D1 0x02FDC2A0 to the epilogue 0x02FDC398){}{}; {}",
++			if (h == Hold::ResetAway)
++				Log("[rm] 0194 +{:.1f}: the waiting stage's start machine (0x{:08x}) at state {} RESET: {} (D1 0x02FDC2A0 to 0x02FDC320, state 5's "
++					"code: agreed 0x20 is gone, so 0x02FDA6B0(obj, 0, 1): the flags reset, state 1 again){}; {}", RbFpSecs(), obj, st, HoldName(h),
++					uDetail.empty() ? std::string() : "; " + uDetail, RmqRoomText(present));
++			else if (h == Hold::OtherAway || h == Hold::RulesTake)
++				Log("[rm] 0194 +{:.1f}: the waiting stage's start machine (0x{:08x}) HELD at state {} ({}; D1 0x02FDC2A0 to the epilogue 0x02FDC398){}; {}",
++					RbFpSecs(), obj, st, HoldName(h), uDetail.empty() ? std::string() : ": " + uDetail, RmqRoomText(present));
++			else
++				Log("[rm] 0190 +{:.1f}: the waiting stage's start machine (0x{:08x}) HELD at state {} ({}; D1 0x02FDC2A0 to the epilogue 0x02FDC398){}{}; {}",
+ 				RbFpSecs(), obj, st, HoldName(h), h == Hold::OtherQuit ? fmt::format(": the other PC (0x{:08x}) quit: {}; until this waiting stage "
+ 				"ends (MODE +0xB1C's bounce), at most {} s", s_rmrOtherQuitFrom, RmrQuitReason(s_rmrOtherQuitReason), RB_RMR_QUIT_HOLD_MAX_MS / 1000) :
+ 				fmt::format(": at most {} ms (CEMU_SMASH4_ROOM_RULES_HOLD)", s_rmrRulesHoldMs), rulesHere.empty() ? std::string() : "; the room's rules "
+ 				"here " + rulesHere, RmqRoomText(present));
+ 		}
++		else if (s_rmrHold == Hold::OtherAway || s_rmrHold == Hold::RulesTake || s_rmrHold == Hold::ResetAway)
++			Log("[rm] 0194 +{:.1f}: the waiting stage's start machine released at state {} after {} ms ({} no longer{}): the game's own gates from "
++				"here", RbFpSecs(), st, now - s_rmrHoldSince, HoldName(s_rmrHold), uDetail.empty() ? std::string() : ": " + uDetail);
+ 		else if (s_rmrHold != Hold::None)
+ 			Log("[rm] 0190 +{:.1f}: the waiting stage's start machine released at state {} after {} ms ({} no longer: {}){}", RbFpSecs(), st,
+ 				now - s_rmrHoldSince, HoldName(s_rmrHold), s_rmrHold == Hold::OtherQuit ? "the quit's hold ended" : relWhy ? relWhy : haveStart ?
+ 				"the rules agree" : "'S' not come in the hold's time", rulesHere.empty() ? std::string() : "; the room's rules here " + rulesHere);
+ 	}
+-	else if (h != Hold::None && now - s_rmrHoldLogAt >= 3000)
++	else if (h != Hold::None && (now - s_rmrHoldLogAt >= 3000 || (uHold && uDetail != s_rmuHoldDetail)))
+ 	{
+ 		s_rmrHoldLogAt = now;
+-		Log("[rm] 0190 +{:.1f}: the start machine still held at state {} ({} ms: {}); {}", RbFpSecs(), st, now - s_rmrHoldSince, HoldName(h),
+-			RmqRoomText(present));
++		if (uHold && uDetail != s_rmuHoldDetail)
++		{
++			s_rmuHoldDetail = uDetail;
++			Log("[rm] 0194 +{:.1f}: the start machine still held at state {} ({} ms: {}): now {}", RbFpSecs(), st, now - s_rmrHoldSince,
++				HoldName(h), uDetail);
++		}
++		else
++		{
++			Log("[rm] {} +{:.1f}: the start machine still held at state {} ({} ms: {}); {}", uHold ? "0194" : "0190", RbFpSecs(), st,
++				now - s_rmrHoldSince, HoldName(h), RmqRoomText(present));
++		}
+ 	}
++	if (st < 7)
++		s_rmrGuestSince = 0;                       // (0194: a reset back to state 1: the guest's state 8 hold counts afresh)
+ 	s_rmrHold = h;
+ 	s_rmrHoldObj = obj;
+ 	s_rmrHoldState = st;
+@@ -1929,8 +2015,13 @@ static void HLE_RmrDispatch(PPCInterpreter_t* hCPU)
+ 	uint32 to = hCPU->spr.CTR;                     // the displaced bctr
+ 	if (s_rmrOn && s_rmrHold != Smash4RoomMatch::Hold::None && hCPU->gpr[31] == s_rmrHoldObj && RmqStateOf(hCPU->gpr[31]) == s_rmrHoldState)
+ 	{
+-		to = RB_RMR_IDLE;
+-		s_rmrHeldFrames++;
++		if (s_rmrHold == Smash4RoomMatch::Hold::ResetAway)
++			to = RB_RMU_STATE5;                    // 0194: state 5's code (its reset 0x02FDA6B0(obj, 0, 1): agreed 0x20 is gone)
++		else
++		{
++			to = RB_RMR_IDLE;
++			s_rmrHeldFrames++;
++		}
+ 	}
+ 	hCPU->instructionPointer = to;
+ }
+@@ -1941,7 +2032,8 @@ static void RmrExit(uint32 r)
+ 	if (!s_rmqOn)
+ 		return;
+ 	std::string told, stale;
+-	if ((r == 7 || r == 9) && s_rmqCss && s_rmrGuestQuit && !s_rmrQSentHere && !s_rmqBackOurs && !s_rmrOtherQuit.load())
++	if ((r == 7 || r == 9) && s_rmqCss && (s_rmuAlone || s_rmrGuestQuit) && !s_rmrQSentHere && (!s_rmqBackOurs || s_rmuBounced) &&
++		!s_rmrOtherQuit.load())                    // 0194: css: every way back alone (the pause item 4, the game's bounce) tells the other
+ 	{
+ 		const uint8 reason = RbFpRead8(RB_RMQ_MODE + RB_RMQ_MODE_BACK) ? 3 : r == 7 ? 2 : 1;
+ 		std::unique_lock _l7(s_fp7Mu);
+@@ -1979,6 +2071,12 @@ static void RmrExit(uint32 r)
+ 	s_rmrGuestSince = 0;
+ 	s_rmrOtherQuit = false;
+ 	s_rmrQSentHere = false;
++	if ((r == 7 || r == 9) && s_rmuAway.exchange(0))   // 0194: this PC goes back too: nothing to wait for (both quit)
++		Log("[rm] 0194 +{:.1f}: the waiting stage's exit (the result {}): this PC goes back to the select too: no longer waiting for the other "
++			"PC (both on the select: each waiting stage waits for the other's flags, the game's own gates)", RbFpSecs(), r);
++	s_rmuBounced = false;
++	s_rmuRulesSince = 0;
++	s_rmuRulesObj = 0;
+ }
+ 
+ // RmqFrame (each lib::net update): the other PC's quit known outside the phases 5 - 7 is nothing to hold
+@@ -2011,10 +2109,12 @@ static void RmrSummary(std::ofstream& f)
+ 		s_rmrRematches, s_rmrRulesHeld, s_rmrRulesTimedOut, s_rmrStartHeld, s_rmrQuitHolds, s_rmrQuitBoundHit ? " (its bound hit)" : "",
+ 		s_rmrHeldFrames, s_rmrQExtra, s_rmrStale, s_rmrAborts, s_rmrMidMatchArms, s_rmrLastHold.empty() ? std::string() : "; the last hold " +
+ 		s_rmrLastHold);
++	RmuSummary(f);                                 // 0194
+ }
+ 
+ static void RmrOff()
+ {
++	RmuOff();                                      // 0194
+ 	s_rmrOn = false;
+ 	s_rmrHold = Smash4RoomMatch::Hold::None;
+ 	s_rmrHoldObj = s_rmrGuestObj = 0;
+@@ -2055,6 +2155,7 @@ static void RmrInstall()
+ 	}
+ 	const std::string set = fmt::format("CEMU_SMASH4_ROOM_GUEST_QUIT={}, CEMU_SMASH4_ROOM_LEAVE={}, CEMU_SMASH4_ROOM_RULES_HOLD={} ms",
+ 		s_rmrGuestQuit ? "css" : "off", s_rmrLeaveFast ? "fast" : "wait", s_rmrRulesHoldMs);
++	RmuInstall();                                  // 0194 (its C1 needs only 0187; its holds go through D1)
+ 	if (!s_rmqOn)
+ 	{
+ 		Log("[rm] 0190: D1 NOT placed (0187 isn't: its P4 decides the hold); {}", set);
+@@ -2082,4 +2183,316 @@ static void RmrInstall()
+ static void RmrRegisterHLE()
+ {
+ 	osLib_addFunction("smash4probe", "rmrDispatch", HLE_RmrDispatch);
++	osLib_addFunction("smash4probe", "rmuClean", HLE_RmuClean);   // 0194
++}
++
++// ============================================================================================================================================
++// patch 0194: a player goes back to the room's character select ALONE (docs/with-friends-piggyback.md 26). CEMU_SMASH4_ROOM_QUIT=css (the
++// default): the PC that quits the waiting stage (0187's Quit, the pause item 4, the game's own bounce) goes back to the select (phase 4)
++// and repicks its fighter, its stage (phase 5) and, on the host, the room's rules; the other PC stays in its waiting stage and its start
++// machine waits for it; both go to the battle when both are ready again (the all-ready gate: the agreed mask). both: 0187 / 0190's (the
++// quit takes the other PC back too); leave: the base game's. Read in cross_f v288 and be400445 (every word below the same in both, none at
++// an import relocation):
++//  - the agreed check 0x029EF2A8(NETROOM, mask) -> 0x029E5868: (the HOST's record +0x138 & mask) == mask (0x029E2DE4 -> 0x029E2BC4 ->
++//    0x029EE590: NETROOM +0x48). +0x138 is computed on the host only (0x029E37EC, 0x029EE638 at 0x029E391C): the AND of +0x126 over the
++//    stations present (0x029E3834, 0x029E3854), stored at 0x029E3880 and sent in the 0x9A (0x029E38E8; the handler 0x029E97A8 writes the
++//    sender's words, 0x029E97E4, and applies its clear request +0x128 at 0x029E9754 -> 0x029E5974)
++//  - the start machine (+0x3A4, the dispatch 0x02FDC2A0): 1 (0x02FDB4C4) +0x137B5 -> 0, the guest sets 0x10, the host waits for the room
++//    (0x02FDB27C); 3 waits for agreed 0x10 (0x02FDB78C, again each 1 s) and sets 0x20; 4 +0x137B5 -> 0, agreed 0x20 (0x02FDBA30) -> 5;
++//    5 (0x02FDBAF4) +0x137B5 -> 0 (0x02FDBB14 - 0x02FDBB28), no room or no agreed 0x20 (0x02FDBB9C / 0x02FDBBA4) -> 0x02FDA6B0(obj, 0, 1)
++//    (0x02FDBE38: 0x029EF100 with the flags reset 0x029EF0F0, then state 1), else the D block (0x02FDA008) and 0x80 -> 6, or 6 after 10 s
++//    (0x02FDBDEC) - only with agreed 0x20, so both stations' 0x20: no lone battle; 6 no agreed 0x20 -> the same reset (0x02FDBEC0), agreed
++//    0x81 -> 7, 60 s -> the network error (0x02FDBFFC); 7 sets 0x800, agreed 0x800 (0x02FDC0FC) -> the set-up -> 8; 8 sets 0x40 -> 9; 9
++//    agreed 0x40 (0x02FDC218) -> the battle. 7 - 9 have no reset and no timeout
++//  - the exit's clean-up 0x029EF244 (only from 0x02FD9058, the results 7 / 9) clears only 0x30 (0x029EF26C "li r4, 0x30"): a quitter's
++//    0x80 / 0x800 / 0x40 stay up, and the other PC's state 7 / 9 would pass on them as soon as it sets its own
++//  - MODE +0xB1C (the game's way back to the select) is set only by the rules watcher 0x02A5C474 (0x02A5C630), and only when the host's
++//    record's +0x14F changed (0x02A5C5A4); +0x155 - +0x157 changes only set +0x137B5 (0x02A5C568) until the watcher takes them
++// 0194's hooks: C1 0x029EF26C (the clean-up's mask: every start bit, 0x8F0, while in a room in css), D1's ResetAway (0190's dispatch to
++// 0x02FDC320, state 5's code, whose reset runs as the game's), the holds OtherAway / RulesTake (D1 to the epilogue). Nothing here runs in a
++// battle's frame (menu code only): no input delay
++// ============================================================================================================================================
++static const RbF2Word s_rmuWords[] = {
++	{ 0x029EF26C, 0x38800030, "li r4, 0x30: the clean-up's flags (HOOK C1: 0x8F0 in css)" },
++	{ 0x029EF270, 0x4BFFFFCD, "bl 0x29ef23c: the clear request (own +0x128, a 0x9A)" },
++	{ 0x029EF244, 0x7C0802A6, "mflr r0: 0x029EF244 (the waiting stage's clean-up)" },
++	{ 0x02FD9058, 0x4BA161ED, "bl 0x29ef244: the exit's clean-up (the results 7 / 9)" },
++	{ 0x02FDC320, 0x7FE3FB78, "mr r3, r31: the table's state 5 entry (ResetAway goes here)" },
++	{ 0x02FDC324, 0x4BFFF7D1, "bl 0x2fdbaf4: state 5" },
++	{ 0x02FDC328, 0x80010014, "lwz r0, 0x14(r1): after it, the epilogue" },
++	{ 0x02FDBB14, 0x898B37B5, "lbz r12, 0x37b5(r11): state 5: NETROOM +0x137B5" },
++	{ 0x02FDBB1C, 0x41820024, "beq 0x2fdbb40" },
++	{ 0x02FDBB28, 0x48424661, "bl 0x3400188: set: state 0 (idle)" },
++	{ 0x02FDBB44, 0x4BFFE9ED, "bl 0x2fda530: the room complete?" },
++	{ 0x02FDBB94, 0x38800020, "li r4, 0x20" },
++	{ 0x02FDBB9C, 0x4BA1370D, "bl 0x29ef2a8: agreed 0x20?" },
++	{ 0x02FDBBA4, 0x41820288, "beq 0x2fdbe2c: no: the reset" },
++	{ 0x02FDBE2C, 0x38A00001, "li r5, 1: state 1" },
++	{ 0x02FDBE38, 0x4BFFE879, "bl 0x2fda6b0: 0x02FDA6B0(obj, 0, 1): start over" },
++	{ 0x02FDBDEC, 0x28042710, "cmplwi r4, 0x2710: the 10 s fallback (after agreed 0x20)" },
++	{ 0x02FDA700, 0x4BA14A01, "bl 0x29ef100: 0x02FDA6B0: the room's reset" },
++	{ 0x029EF190, 0x4BFFFF61, "bl 0x29ef0f0: with the flags reset" },
++	{ 0x029E95A0, 0xB0030126, "sth r0, 0x126(r3): +0x126 = 0" },
++	{ 0x02FDA754, 0x7FC4F378, "mr r4, r30" },
++	{ 0x02FDA758, 0x48425A31, "bl 0x3400188: the state given" },
++	{ 0x02FDBEA0, 0x38800020, "li r4, 0x20: state 6" },
++	{ 0x02FDBEA8, 0x4BA13401, "bl 0x29ef2a8: agreed 0x20?" },
++	{ 0x02FDBEC0, 0x4BFFE7F1, "bl 0x2fda6b0: no: start over" },
++	{ 0x02FDBF68, 0x38800080, "li r4, 0x80" },
++	{ 0x02FDBF70, 0x4BA13339, "bl 0x29ef2a8: agreed 0x81 -> 7" },
++	{ 0x02FDBFD8, 0x2804EA60, "cmplwi r4, 0xea60: state 6's 60 s" },
++	{ 0x02FDBFFC, 0x4BA0F735, "bl 0x29eb730: its network error" },
++	{ 0x02FDC0DC, 0x38800800, "li r4, 0x800: state 7 sets 0x800" },
++	{ 0x02FDC0E0, 0x4BA131C1, "bl 0x29ef2a0" },
++	{ 0x02FDC0F4, 0x38800800, "li r4, 0x800" },
++	{ 0x02FDC0FC, 0x4BA131AD, "bl 0x29ef2a8: agreed 0x800 -> the set-up, 8 (no reset in 7)" },
++	{ 0x02FDC17C, 0x38800040, "li r4, 0x40: state 8 sets 0x40" },
++	{ 0x02FDC180, 0x4BA13121, "bl 0x29ef2a0" },
++	{ 0x02FDC20C, 0x38800040, "li r4, 0x40" },
++	{ 0x02FDC218, 0x4BA13091, "bl 0x29ef2a8: state 9: agreed 0x40 -> the battle" },
++	{ 0x02FDB604, 0x38800010, "li r4, 0x10: state 1 sets 0x10" },
++	{ 0x02FDB608, 0x4BA13C99, "bl 0x29ef2a0" },
++	{ 0x02FDB784, 0x38800010, "li r4, 0x10" },
++	{ 0x02FDB78C, 0x4BA13B1D, "bl 0x29ef2a8: state 3: agreed 0x10?" },
++	{ 0x02FDB804, 0x38800020, "li r4, 0x20: state 3 sets 0x20" },
++	{ 0x02FDBA28, 0x38800020, "li r4, 0x20" },
++	{ 0x02FDBA30, 0x4BA13879, "bl 0x29ef2a8: state 4: agreed 0x20?" },
++	{ 0x02FDA294, 0x38800080, "li r4, 0x80: state 5's 0x80 (after the D block)" },
++	{ 0x02FDA298, 0x4BA15009, "bl 0x29ef2a0" },
++	{ 0x029E3A3C, 0x38800001, "li r4, 1: the room data handler's 0x1 (not the start machine's)" },
++	{ 0x029E3A40, 0x4BFFFF49, "bl 0x29e3988" },
++	{ 0x02FDB4F0, 0x898B37B5, "lbz r12, 0x37b5(r11): state 1: +0x137B5" },
++	{ 0x02FDB508, 0x48424C81, "bl 0x3400188: set: state 0" },
++	{ 0x02FDB8FC, 0x88EC37B5, "lbz r7, 0x37b5(r12): state 4: +0x137B5" },
++	{ 0x02FDB910, 0x48424879, "bl 0x3400188: set: state 0" },
++	{ 0x029E587C, 0x4BFFD569, "bl 0x29e2de4: the agreed check: the host's record" },
++	{ 0x029E5888, 0xA0030138, "lhz r0, 0x138(r3): its agreed mask" },
++	{ 0x029E2DF8, 0x4BFFFDCD, "bl 0x29e2bc4" },
++	{ 0x029E2BC4, 0x3C60102F, "lis r3, 0x102f: NETROOM" },
++	{ 0x029E2BCC, 0x4800B9C4, "b 0x29ee590: the host's station" },
++	{ 0x029E2BE4, 0x4BFFFFE1, "bl 0x29e2bc4: 0x029E2BD0 (the rules watcher's record): the host's" },
++	{ 0x029EE5B4, 0x387E0048, "addi r3, r30, 0x48: NETROOM +0x48" },
++	{ 0x029EE5B8, 0x4BFFDD99, "bl 0x29ec350" },
++	{ 0x029EC350, 0x88630000, "lbz r3, 0(r3): the host's index" },
++	{ 0x029EBBC0, 0x38630048, "addi r3, r3, 0x48: the local index's" },
++	{ 0x029EBBB8, 0x88630001, "lbz r3, 1(r3): NETROOM +0x49" },
++	{ 0x029E3834, 0x2C030002, "cmpwi r3, 2: the agreed AND: the stations present" },
++	{ 0x029E3854, 0x7F9C0038, "and r28, r28, r0" },
++	{ 0x029E3880, 0xB3830138, "sth r28, 0x138(r3): the agreed mask" },
++	{ 0x029E391C, 0x4800AD1D, "bl 0x29ee638: the host computes it" },
++	{ 0x029E97E4, 0xB00C0138, "sth r0, 0x138(r12): the 0x9A handler: the sender's words" },
++	{ 0x029E9754, 0x4BFFC221, "bl 0x29e5974: its clear request applied" },
++	{ 0x029E975C, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x029E9630, 0x4BFF9555, "bl 0x29e2b84: the clear request: the own record" },
++	{ 0x029E9658, 0xB3EA0128, "sth r31, 0x128(r10): own +0x128 = the mask" },
++	{ 0x02A5C5A4, 0x418200AC, "beq 0x2a5c650: the watcher: MODE +0xB1C only for +0x14F" },
++	{ 0x02A5C650, 0x899E0011, "lbz r12, 0x11(r30)" },
++};
++
++// the link's thread (RmqOnLinkQuit, s_fp7Mu held): the other PC went back to the select alone: its quit known, this PC's stale 'S' dropped
++static std::string RmuOnAwayLocked(uint32 pid, uint8 reason, bool fromHost)
++{
++	s_rmuAwayFrom = pid;
++	s_rmuAwayReason = reason;
++	s_rmuAwaySince = s_rmqClock();
++	s_rmuAway = 1;
++	s_rmuAwayGot++;
++	std::string t = "this PC's start machine waits for it (the states 5 - 9 held until its flags drop here, then 7 - 9 reset through state 5's "
++		"code)";
++	if (s_rmmMark.load())
++	{
++		s_rmuRaced++;
++		t += "; WARNING: this PC's room match is already under way (its quit raced the battle's start: agreed 0x40 came first); the battle "
++			"session isn't touched (it ends as a peer that stopped)";
++	}
++	else if (s_fp7MyState == 1 && s_rmmSentHave)
++	{
++		t += fmt::format("; this PC's 'S' (the match {}, serial {}) dropped: the next state 7 sends a new one (the same match index)", s_rmmSent.k,
++			s_rmmSent.serial);
++		s_rmmSentHave = s_rmmReplyHave = false;
++		s_rmuSDropped++;
++	}
++	else if (s_fp7MyState != 1 && s_rmmGotHave && !s_rmmGotUsed)
++	{
++		t += fmt::format("; the host's 'S' (the match {}, serial {}) dropped: its next waiting stage sends a new one", s_rmmGot.k, s_rmmGot.serial);
++		s_rmmGotHave = false;
++		s_rmrReplyDue = false;
++		s_rmuSDropped++;
++	}
++	if (fromHost)
++		t += "; the host may change the room's rules there: this PC takes them in its waiting stage (the rules watcher, +0x137B5)";
++	s_rmuLast = fmt::format("+{:.1f}: the other PC (0x{:08x}) went back alone ({})", RbFpSecs(), pid, RmrQuitReason(reason));
++	return t;
++}
++
++// P4 (RmrWaitFrame, each frame of the waiting stage): 0194's hold (None: 0190's decides)
++static Smash4RoomMatch::Hold RmuDecide(uint32 obj, uint32 st, uint64 now, std::string& detail)
++{
++	using namespace Smash4RoomMatch;
++	if (!s_rmuAlone || !s_rmqCss)
++		return Hold::None;
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (!RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++		return Hold::None;
++	const uint32 R = nr + RB_FP_REC;
++	auto rec = [&](uint32 i) { return R + 4 + i * RB_FP_REC_SIZE; };
++	const uint32 hi = memory_readU8(nr + 0x48), li = memory_readU8(nr + 0x49);
++	const bool agreed20 = hi < 4 && (memory_readU16(rec(hi) + 0x138) & 0x20) != 0;
++	bool other20 = false;
++	for (uint32 i = 0; i < 4; i++)
++		if (i != li && memory_readU32(rec(i) + 4) == 2 && (memory_readU16(rec(i) + 0x126) & 0x20))
++			other20 = true;
++	const bool rulesChanging = memory_readU8(nr + 0x137B5) != 0;
++	uint8 away = s_rmuAway.load();
++	if (away == 1 && !other20)
++	{
++		uint8 one = 1;
++		if (s_rmuAway.compare_exchange_strong(one, 2))
++		{
++			away = 2;
++			Log("[rm] 0194 +{:.1f}: the other PC's flags dropped here (its exit's clean-up 0x9A): it is on the select; this PC's start machine "
++				"waits in the game's own gates (states 1 / 3 / 4), the states 7 - 9 reset", RbFpSecs());
++		}
++		else
++			away = s_rmuAway.load();
++	}
++	else if (away == 1 && now - s_rmuAwaySince.load() >= RB_RMR_QUIT_HOLD_MAX_MS)
++	{
++		s_rmuAway = 0;
++		away = 0;
++		s_rmuAwayBound++;
++		Log("[rm] 0194 +{:.1f}: WARNING: the other PC went back to the select {} ms ago and its flags (0x20) haven't dropped here: no longer "
++			"waiting for them (the game's own gates from here)", RbFpSecs(), now - s_rmuAwaySince.load());
++	}
++	if (away == 2 && other20)
++	{
++		s_rmuAway = 0;
++		away = 0;
++		s_rmuBack++;
++		Log("[rm] 0194 +{:.1f}: the other PC is back in its waiting stage (its 0x20 again, at state {} here): both ready decides the battle (the "
++			"game's own gates)", RbFpSecs(), st);
++	}
++	if (s_rmuRulesObj != obj || !rulesChanging)
++	{
++		s_rmuRulesObj = obj;
++		s_rmuRulesSince = rulesChanging ? now : 0;
++	}
++	else if (!s_rmuRulesSince)
++		s_rmuRulesSince = now;
++	const uint64 rulesHeld = s_rmuRulesSince ? now - s_rmuRulesSince : 0;
++	Hold h = PerPlayerHold(st, away, agreed20, rulesChanging, rulesHeld, s_rmrRulesHoldMs);
++	const bool rulesStuck = rulesChanging && s_rmrRulesHoldMs && rulesHeld >= s_rmrRulesHoldMs &&
++		(st == 1 || st == 4 || st == 5 || (h == Hold::OtherAway && away == 2 && st >= 7));
++	if (rulesStuck && !s_rmuBounced)
++	{
++		// the watcher didn't take the host's rules in the hold's time: the game's own way back to the select (it takes them there)
++		const bool was = RbFpRead8(RB_RMQ_MODE + RB_RMQ_MODE_BACK) != 0;
++		memory_writeU8(RB_RMQ_MODE + RB_RMQ_MODE_BACK, 1);
++		s_rmqBackOurs = s_rmqBackOurs || !was;
++		s_rmuBounced = true;
++		s_rmuRulesBounces++;
++		Log("[rm] 0194 +{:.1f}: WARNING: the room's rules changed (NETROOM +0x137B5) {} ms ago and the rules watcher hasn't taken them: this PC "
++			"goes back to the select (MODE +0xB1C {}: the game's own way, the rules taken there; the other PC told by 'Q', the reason 3)",
++			RbFpSecs(), rulesHeld, was ? "already 1" : "set to 1");
++	}
++	if (s_rmuBounced)
++		return Hold::None;                         // (leaving: the game's own path)
++	if (h == Hold::OtherAway)
++		detail = fmt::format("the other PC (0x{:08x}) went back to the select alone ({}); {}", s_rmuAwayFrom, RmrQuitReason(s_rmuAwayReason),
++			away == 1 ? fmt::format("its flags not dropped here yet (at most {} s)", RB_RMR_QUIT_HOLD_MAX_MS / 1000) : rulesChanging ?
++			"the rules watcher's +0x137B5 set (state 5's code would go idle): until it takes them" : "agreed 0x20 still holds");
++	else if (h == Hold::ResetAway)
++		detail = fmt::format("the other PC (0x{:08x}) is on the select", s_rmuAwayFrom);
++	else if (h == Hold::RulesTake)
++		detail = fmt::format("until the rules watcher takes the host's new rules (it clears +0x137B5), at most {} ms (CEMU_SMASH4_ROOM_RULES_HOLD)",
++			s_rmrRulesHoldMs);
++	else if (s_rmrHold == Hold::OtherAway || s_rmrHold == Hold::RulesTake || s_rmrHold == Hold::ResetAway)
++		detail = !away ? "the other PC isn't away" : rulesChanging ? "+0x137B5 still set" : "agreed 0x20 gone, the game's own gates";
++	return h;
++}
++
++// RmqFrame (each lib::net update, the game thread): the other PC's quit known outside the phases 5 - 7 is nothing to wait for
++static void RmuFrame(uint32 phase)
++{
++	if (phase >= 5 && phase <= 7)
++		return;
++	if (s_rmuAway.exchange(0))
++		Log("[rm] 0194 +{:.1f}: the other PC's quit alone dropped here (the With Friends phase {}: not the stage select or the waiting stage)",
++			RbFpSecs(), (sint32)phase);
++}
++
++// C1 0x029EF26C "li r4, 0x30": the waiting stage's clean-up's flags (0x029EF244 from the exit 0x02FD9058, the results 7 / 9)
++static void HLE_RmuClean(PPCInterpreter_t* hCPU)
++{
++	uint32 mask = 0x30;                            // the displaced li r4, 0x30
++	hCPU->instructionPointer = RB_RMU_CLEANUP_MASK + 4;
++	if (s_rmuOn && s_rmuAlone && s_rmqCss)
++	{
++		bool room;
++		{
++			std::unique_lock _l(s_fpMutex);
++			room = s_fp6Room;
++		}
++		if (room)
++		{
++			mask = RB_RMU_START_BITS;
++			s_rmuCleanups++;
++			Log("[rm] 0194 +{:.1f}: the waiting stage's clean-up 0x029EF244: this PC's start bits 0x{:x} cleared (0x10 0x20 0x80 0x800 0x40; "
++				"the game's 0x30 left 0x80 / 0x800 / 0x40 up, and the other PC's state 7 / 9 would pass on them): the other PC sees this PC "
++				"as not ready", RbFpSecs(), mask);
++		}
++	}
++	hCPU->gpr[4] = mask;
++}
++
++static void RmuSummary(std::ofstream& f)
++{
++	f << fmt::format("0194 (per player: CEMU_SMASH4_ROOM_QUIT={}): C1 {}; the other PC back alone {} times (back in its waiting stage {}, its "
++		"flags not dropped in 20 s {}, raced the battle's start {}); this PC's start machine held for it {}, reset from the states 7 - 9 {}, held "
++		"for the rules watcher {} (gone back for the rules {}); stale 'S' dropped {}; clean-ups with every start bit {}{}\n", !s_rmqCss ? "leave" :
++		s_rmuAlone ? "css" : "both", s_rmuOn ? "placed" : "NOT placed", s_rmuAwayGot, s_rmuBack, s_rmuAwayBound, s_rmuRaced, s_rmuAwayHolds,
++		s_rmuResets, s_rmuRulesHolds, s_rmuRulesBounces, s_rmuSDropped, s_rmuCleanups, s_rmuLast.empty() ? std::string() : "; the last " + s_rmuLast);
++}
++
++static void RmuOff()
++{
++	s_rmuOn = false;
++	s_rmuAway = 0;
++	s_rmuBounced = false;
++	s_rmuRulesSince = 0;
++	s_rmuRulesObj = 0;
++}
++
++// RmrInstall (pass 7, after 0187): C1 when 0187 is placed and the words are as read
++static void RmuInstall()
++{
++	RmuOff();
++	s_rmuAwayGot = s_rmuResets = s_rmuAwayHolds = s_rmuRulesHolds = s_rmuRulesBounces = s_rmuSDropped = 0;
++	s_rmuCleanups = s_rmuBack = s_rmuAwayBound = s_rmuRaced = 0;
++	s_rmuLast.clear();
++	const char* mode = !s_rmqCss ? "leave (the base game's)" : s_rmuAlone ? "css (per player)" : "both (0187 / 0190's: the quit takes the other PC "
++		"back too)";
++	if (!s_rmqOn)
++	{
++		Log("[rm] 0194: C1 NOT placed (0187 isn't); CEMU_SMASH4_ROOM_QUIT={}", mode);
++		return;
++	}
++	std::string bad;
++	if (!RbNgWordsOk(s_rmuWords, std::size(s_rmuWords), bad))
++	{
++		Log("[rm] 0194: C1 NOT placed ({}): the clean-up clears only 0x30 (the start machine's holds still apply); CEMU_SMASH4_ROOM_QUIT={}", bad,
++			mode);
++		return;
++	}
++	if (!HookExact(RB_RMU_CLEANUP_MASK, 0x38800030, "rmuClean", "the waiting stage's clean-up's flags (0194 C1)"))
++	{
++		Log("[rm] 0194: C1 NOT placed (the hook at 0x{:08x}); CEMU_SMASH4_ROOM_QUIT={}", RB_RMU_CLEANUP_MASK, mode);
++		return;
++	}
++	s_fpHooked++;
++	s_rmuOn = true;
++	Log("[rm] 0194: placed (1 hook, {} code words as read, the same in both exes): CEMU_SMASH4_ROOM_QUIT={}{}", std::size(s_rmuWords), mode,
++		s_rmuAlone && s_rmqCss ? ": a player who goes back to the select goes ALONE ('Q' with the mode 1), the other waits in its waiting stage "
++		"(the states 5 - 9 held, 7 - 9 reset through state 5's code, the clean-up clears every start bit); the host's rules changed meanwhile "
++		"are taken in the waiting stage (held while NETROOM +0x137B5 is set, at most CEMU_SMASH4_ROOM_RULES_HOLD)" : "");
+ }

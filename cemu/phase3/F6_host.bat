@@ -141,6 +141,10 @@ echo    player it is open: they Join you from their friend list.
 echo 4. 0189: play a match. Both pick a fighter and Ready; you pick the stage. In the waiting stage wait for the battle to
 echo    start; play it to the end ^(a 1-stock or 1-minute match is enough^). The battle runs on our rollback netplay: the
 echo    bottom of the Cemu window says so. After the results you should both be back in the room's character select.
+echo 5. 0194: going back alone. Pick again and go to the waiting stage. One of you pauses and picks Quit: only that player
+echo    goes back to the character select ^(a new fighter and stage; the host can also change the rules^). The other one
+echo    stays in the waiting stage and waits. When the first one is back, the battle starts for both ^(with the new rules^).
+echo    Try it once each way ^(the host quits, then the guest^).
 echo    Then close Cemu ^(both of you^). Write down anything odd: a freeze, a desync message, an error code, a wrong screen.
 echo    The bottom of the Cemu window shows "Friends probe: ..." lines on the way.
 echo This window renames and zips the logs when Cemu closes: leave it open.
