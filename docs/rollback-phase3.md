@@ -3456,6 +3456,7 @@ screen), so its summary lost pass 3's state. 0176 is pass 4 (`F5_probe.bat` 4): 
 (the game's own handler then sets what it reads next, read in its code), every call into the game's Pia code logged and, where an
 object it reads was never made and the function has a failure answer of its own, given that answer; the Online menu told apart from
 the main menu by the menu state the game enters. Details: cemu/README.md "0176", docs/with-friends-piggyback.md 12.
+Built in Actions run 48913327000 (Cemu.exe sha1 0fdfb196...); kit `cemu-smash4-0176-friend-kit-F5.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
 

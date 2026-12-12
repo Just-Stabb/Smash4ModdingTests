@@ -7498,6 +7498,17 @@ Checked here (0176):
 - A fresh tree of 29f2f1f + 0101 - 0176: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1482 differ),
   `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
 
+### Build record: 0176 (the With Friends probe's pass 4)
+
+- Actions run 48913327000 (cb299fb): success. Kit artifact 16589388539 (sha256 8b7b5791...); main artifact 16590701429 (sha256
+  dfe2a264...). Cemu.exe sha1 0fdfb196... in both.
+- built-from-commit cb299fb; patches-applied ends with 0176; the F2 / F3 / F4 / F5_probe bats (F5_probe.bat offers 4: `F5L4_logs.zip`)
+  and the guide match the repo; the hello stays `0101-0173`.
+- InetStart's start / update (0x033AA144 / 0x033AA24C), the Pia wrapper's entries (0x0345E2F0 - 0x0345E944), the handler 0x029DBE68
+  (1: NETROOM +0x1379C = 2, controller +0x44C = 1; 2: the error 0x029EB9D0), the request 0x029D9258 and the root's state change
+  0x02C88288 read the same in cross_f v288 and be400445.
+- Sent as `cemu-smash4-0176-friend-kit-F5.zip` (sha1 3cd4c1db...), for `F5_probe.bat` 4.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0176), fix conflicts,
