@@ -1,0 +1,126 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index e562e7c..6b135b8 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -311,10 +311,14 @@ namespace Smash4Probe
+ 	}
+ 
+ 	static void RbF2LobbyTick();                      // 0155 (below)
++	void FriendsProbeFrame();                         // 0175 (below)
+ 	void OnPadRead(uint32 channel)
+ 	{
+ 		if (channel == 0)
++		{
+ 			RbF2LobbyTick();                          // 0155: the lobby, whether the probe logs or not
++			FriendsProbeFrame();                      // 0175: the With Friends probe's pass 3, each frame
++		}
+ 		if (!s_active || channel != 0)
+ 			return;
+ 		std::unique_lock _l(s_mutex);
+@@ -27492,6 +27496,7 @@ namespace Smash4Probe
+ 	static std::map<std::string, uint32> s_fp3Given;  // a task's name -> results given (pass 3)
+ 	static std::map<std::string, uint32> s_fp3Faked;  // Cemu's side (nn_act / nn_fp): what was faked
+ 	static bool s_fp3Hooks = false;                   // pass 3's hooks placed
++	static uint64 s_fp3Frames = 0;                    // 0175: frames FriendsProbeFrame looked at since the press
+ 	constexpr uint32 RB_FP_PRESS = 0x0218ABDC;        // "li r4, 9": the main menu's Online case (0157's site)
+ 	constexpr uint32 RB_FP_MENU = 0x02189EEC;         // "mflr r0": MenuButtonSequenceScene's init (0157's site)
+ 	constexpr uint32 RB_FP_PUSH = 0x033B9F18;         // "mflr r0": a sequence's scene push request
+@@ -27812,6 +27817,7 @@ namespace Smash4Probe
+ 			f << fmt::format("pass 3: WifiViewTopScene's last step: {}; the root's state 0x{:x}\n", s_fp3Top ? RbFp3StepText(s_fp3TopStep) :
+ 				std::string("(the scene not seen)"), s_fp3RootState);
+ 			f << fmt::format("pass 3: the stall guard ({} s): {}\n", s_fp3IdleMs / 1000, s_fp3StallText.empty() ? std::string("no stall") : s_fp3StallText);
++			f << fmt::format("pass 3 (0175): frames watched since the press {}; WifiViewTopScene's steps seen {}\n", s_fp3Frames, s_fp3Steps);
+ 		}
+ 	}
+ 
+@@ -27853,8 +27859,11 @@ namespace Smash4Probe
+ 		return s;
+ 	}
+ 
+-	static uint32 RbFpRead32(uint32 a) { return InMem2(a, 4) && memory_isAddressRangeAccessible(a, 4) ? memory_readU32(a) : 0; }
+-	static uint32 RbFpRead8(uint32 a) { return InMem2(a, 1) && memory_isAddressRangeAccessible(a, 1) ? memory_readU8(a) : 0; }   // 0172
++	// 0175: any address Cemu maps, not only MEM2: the game's code (a task's result getter, run 111: 0x02A451F0 read as 0, so +0x74 was
++	// never written and WifiViewTopScene waited for TaskConfig / TaskProfile's results for good) and the stacks in Cemu's own area
++	// (0x0E000000: a request's call site, the traced calls' out values)
++	static uint32 RbFpRead32(uint32 a) { return memory_isAddressRangeAccessible(a, 4) ? memory_readU32(a) : 0; }
++	static uint32 RbFpRead8(uint32 a) { return memory_isAddressRangeAccessible(a, 1) ? memory_readU8(a) : 0; }   // 0172
+ 
+ 	// NETROOM, its station records and the session object: a line when anything changed since the last scan
+ 	static void RbFpRoomScan(const std::string& at)
+@@ -28360,6 +28369,23 @@ namespace Smash4Probe
+ 		RbFpStop("a stall: " + action, 15000);
+ 	}
+ 
++	// WifiViewTopScene's step: a line and an event when it changes (s_fpMutex held; the root's update and, 0175, each frame)
++	static void RbFp3Watch()
++	{
++		if (!s_fp3Top || !RbFp3TopAlive())
++			return;
++		const uint32 step = RbFpRead32(s_fp3Top + 0x150);
++		if (step == s_fp3TopStep)
++			return;
++		s_fp3TopStep = step;
++		s_fp3Steps++;
++		if (s_fp3Steps <= 400)
++			Log("[fp] 0172 +{:.1f}: WifiViewTopScene 0x{:08x}: step {} (+0x154 {}, +0x158 {}; GameNet +2 {} +3 {} +0x38 {})", RbFpSecs(), s_fp3Top,
++				RbFp3StepText(step), RbFpRead32(s_fp3Top + 0x154), RbFpRead32(s_fp3Top + 0x158), RbFpRead8(RbFpRead32(0x102F7124) + 2),
++				RbFpRead8(RbFpRead32(0x102F7124) + 3), RbFpRead32(RbFpRead32(0x102F7124) + 0x38));
++		RbFp3Act("WifiViewTopScene's step " + RbFp3StepText(step));
++	}
++
+ 	// 0x02C876F8 "mr r31, r3": the root sequence's update (each frame; r3 the root): its state, WifiViewTopScene's step, the stall guard
+ 	static void HLE_Fp3Root(PPCInterpreter_t* hCPU)
+ 	{
+@@ -28379,20 +28405,21 @@ namespace Smash4Probe
+ 			s_fp3Root = root;
+ 			s_fp3RootState = state;
+ 		}
+-		if (s_fp3Top && RbFp3TopAlive())
+-		{
+-			const uint32 step = RbFpRead32(s_fp3Top + 0x150);
+-			if (step != s_fp3TopStep)
+-			{
+-				s_fp3TopStep = step;
+-				s_fp3Steps++;
+-				if (s_fp3Steps <= 400)
+-					Log("[fp] 0172 +{:.1f}: WifiViewTopScene 0x{:08x}: step {} (+0x154 {}, +0x158 {}; GameNet +2 {} +3 {} +0x38 {})", RbFpSecs(), s_fp3Top,
+-						RbFp3StepText(step), RbFpRead32(s_fp3Top + 0x154), RbFpRead32(s_fp3Top + 0x158), RbFpRead8(RbFpRead32(0x102F7124) + 2),
+-						RbFpRead8(RbFpRead32(0x102F7124) + 3), RbFpRead32(RbFpRead32(0x102F7124) + 0x38));
+-				RbFp3Act("WifiViewTopScene's step " + RbFp3StepText(step));
+-			}
+-		}
++		RbFp3Watch();
++		RbFp3Guard();
++	}
++
++	// 0175: each frame (OnPadRead, channel 0): WifiViewTopScene's step and the stall guard. The root's update (above) runs only while the
++	// root sequence changes state (run 111: nothing from it after the Online menu opened, so no step was logged and the guard never looked)
++	void FriendsProbeFrame()
++	{
++		if (!s_fpOn || s_fpLevel < 3 || !s_fp3Hooks)
++			return;
++		std::unique_lock _l(s_fpMutex);
++		if (!s_fpPressed)
++			return;
++		s_fp3Frames++;
++		RbFp3Watch();
+ 		RbFp3Guard();
+ 	}
+ 
+@@ -28630,7 +28657,7 @@ namespace Smash4Probe
+ 			dec = fn == "nn_ac.GetAssignedAddress" ? std::string(": (the address not logged)") : fmt::format(": *out {}", RbFpRead32(a[0]));
+ 		else if (fn == "nn_fp.GetFriendList")
+ 			// 0174: the count is on the caller's stack, in Cemu's own area (run 109: 0x0E206F20), which RbFpRead32 (MEM2 only) read as 0
+-			dec = fmt::format(": {} friends", a[1] && memory_isAddressRangeAccessible(a[1], 4) ? memory_readU32(a[1]) : 0);
++			dec = fmt::format(": {} friends", RbFpRead32(a[1]));
+ 		else if (fn == "nsysnet.gethostbyname" || fn == "nsysnet.getaddrinfo")
+ 			dec = ": \"" + RbFpGuestString(a[0], 80) + "\"";
+ 		const uint64 key = ((uint64)lr << 32) | res;
+@@ -28700,6 +28727,7 @@ namespace Smash4Probe
+ 		s_fp3RootState = 0xFFFFFFFF;
+ 		s_fp3Tier = 0;
+ 		s_fp3Stalls = s_fp3Idles = s_fp3Queued = s_fp3Steps = 0;
++		s_fp3Frames = 0;                              // 0175
+ 		s_fp3StallText.clear();
+ 		s_fpLastStopScreen.clear();
+ 		s_fp3Given.clear();                           // (s_fp3Faked kept: Cemu's accounts are made before the install)

@@ -82,7 +82,9 @@
 // 0172: the With Friends probe's pass 3 (TestFriendsProbe0172: the made-up profiles, every task's rule with +0x74, the stall guard).
 // 0173: the hello's patch list (stage 1 of 3 - 4 players, docs/rollback-4p.md: the probe still plays two).
 // 0174: a code word as Cemu's loader leaves it (TestFriendsProbe0172: pass 3's two nn_fp calls read as bla to a trampoline still install).
-// Build and run against a Cemu tree with patches 0101-0174 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0175: pass 3 reads the game's code and Cemu's stacks (TestFriendsProbe0172: the getter at 0x02A451F0, the stack at 0x0E20F000) and
+// watches each frame (OnPadRead: WifiViewTopScene's step and the stall guard without the root's update).
+// Build and run against a Cemu tree with patches 0101-0175 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -16959,8 +16961,10 @@ static void TestFriendsProbe0168()
 // the task queue hooks, every task's rule (a result given with +0x74 written where its getter reads it, a stop, a teardown, one not read,
 // a getter not as read), the stall guard (idle with nothing pending: said only; a running task ended; the scene's own login error exit;
 // no safe exit), back at the main menu with the summary's pass 3 lines; level 2 as before (no +0x74)
-constexpr uint32 FP3_TASK = 0x2F200000, FP3_VT = 0x2F201000, FP3_GETTER = 0x2F201100, FP3_ROOT = 0x2F202000, FP3_TOP = 0x2F203000;
-constexpr uint32 FP3_OWNER = 0x2F204000, FP3_LIBNET = 0x2F205000, FP3_STACK = 0x2F20F000;
+// 0175: the getter where the game has TaskConfig's (its code, outside MEM2) and the stack in Cemu's own area, as in run 111 (the probe
+// read both as 0 when they were in MEM2 here)
+constexpr uint32 FP3_TASK = 0x2F200000, FP3_VT = 0x2F201000, FP3_GETTER = 0x02A451F0, FP3_ROOT = 0x2F202000, FP3_TOP = 0x2F203000;
+constexpr uint32 FP3_OWNER = 0x0E2071B0, FP3_LIBNET = 0x2F205000, FP3_STACK = 0x0E20F000;
 static void Fp3Code()
 {
 	FpCode();
@@ -17206,8 +17210,18 @@ static void TestFriendsProbe0172()
 	};
 	topLogin();
 	CHECK(cpu.spr.LR == RB_FP3_TOPLOGIN + 4 && cpu.instructionPointer == RB_FP3_TOPLOGIN_FN && cpu.gpr[3] == 0x77 && s_fp3Top == FP3_TOP);
-	rootFrame();
+	// 0175: the step seen each frame (OnPadRead's channel 0), the root's update not called again (run 111: it ran only while its state changed)
+	const uint64 frames0 = s_fp3Frames;
+	OnPadRead(1);                                        // another channel: not a frame
+	CHECK(s_fp3Frames == frames0 && s_fp3TopStep == 0);
+	OnPadRead(0);
+	CHECK(s_fp3Frames == frames0 + 1);
 	CHECK(s_fp3TopStep == RB_FP3_TOPLOGIN_STEP && logText().find("WifiViewTopScene 0x2f203000: step 0x022bdda4 (the login wait") != std::string::npos);
+	memory_writeU32(FP3_TOP + 0x150, 0x022BDEC8);       // the game's next step: seen the next frame
+	FriendsProbeFrame();
+	CHECK(s_fp3TopStep == 0x022BDEC8 && logText().find("WifiViewTopScene 0x2f203000: step 0x022bdec8 (TaskConfig's request") != std::string::npos);
+	memory_writeU32(FP3_TOP + 0x150, RB_FP3_TOPLOGIN_STEP);
+	FriendsProbeFrame();
 
 	// 6. a request: the task queued, the request's call found in the queue's frames
 	memory_writeU32(FP3_STACK + 0x1C, 0x0338B788);
@@ -17234,7 +17248,7 @@ static void TestFriendsProbe0172()
 	given("TaskConfig", 2);
 	CHECK(logText().find("task TaskConfig (0x2f200000, vtable 0x2f201000) starts; NEX's login state 0; pass 3: given the result 2: the server settings") !=
 		std::string::npos);
-	CHECK(logText().find("task TaskConfig (0x2f200000): the probe's result 2 (its update not run); +0x74 = 2 (its getter 0x2f201100") != std::string::npos);
+	CHECK(logText().find("task TaskConfig (0x2f200000): the probe's result 2 (its update not run); +0x74 = 2 (its getter 0x02a451f0") != std::string::npos);
 	given("TaskProfile", 2);
 	given("TaskWFP", 2);
 	given("TaskReport", 2);
@@ -17252,7 +17266,7 @@ static void TestFriendsProbe0172()
 	FpStart(cpu, FP3_TASK);
 	FpUpdate(cpu, FP3_TASK);
 	CHECK(cpu.gpr[3] == 2 && memory_readU32(FP3_TASK + 0x74) == 0x55);
-	CHECK(logText().find("its result getter (vtable 0x2f201000 +0x34 = 0x2f201100) isn't \"lwz r3, 0x74(r3); blr\": +0x74 not written") != std::string::npos);
+	CHECK(logText().find("its result getter (vtable 0x2f201000 +0x34 = 0x02a451f0) isn't \"lwz r3, 0x74(r3); blr\": +0x74 not written") != std::string::npos);
 	FpEnd(cpu, FP3_TASK, RB_FP_TERR);
 	// the stops: a success would leave a NEX / Pia object unmade: 2 (+0x74 written: the game's error path), said as a stop
 	for (const char* name : { "InetStart", "TaskMatching", "Search", "Referee", "Update", "DataStore" })
@@ -17287,7 +17301,7 @@ static void TestFriendsProbe0172()
 	memory_writeU32(FP3_TOP + 0x150, 0x022BEA80);
 	rootFrame();
 	goIdle();
-	rootFrame();
+	FriendsProbeFrame();                                 // 0175: the guard looks each frame too
 	CHECK(s_fp3Idles == 1 && s_fp3Stalls == 0 && s_fp3Tier == 0 && memory_readU32(FP3_TOP + 0x150) == 0x022BEA80);
 	CHECK(logText().find("idle at WifiViewTopScene (no event for 31 s since WifiViewTopScene's step 0x022bea80 ((not read)); the screen "
 		"WifiViewTopScene; WifiViewTopScene's step 0x022bea80 ((not read)); tasks none; the root's state 0x2a): nothing pending") != std::string::npos);
@@ -17313,7 +17327,7 @@ static void TestFriendsProbe0172()
 	FpEnd(cpu, FP3_TASK, RB_FP_TERR);
 	// c. the scene in its init chain, no task: its step back to the login step, whose NETROOM read gives 2 once (the game's own error exit)
 	goIdle();
-	rootFrame();
+	FriendsProbeFrame();                                 // 0175: from a frame (run 111's case: TaskProfile's wait, the root's update not running)
 	CHECK(s_fp3Stalls == 2 && s_fp3Tier == 2 && s_fp3ExitArmed == FP3_TOP && memory_readU32(FP3_TOP + 0x150) == RB_FP3_TOPLOGIN_STEP &&
 		memory_readU16(FP3_TOP + 0x14C) == 0 && memory_readU16(FP3_TOP + 0x14E) == 0xFFFF);
 	CHECK(s_fp3StallText.find("WifiViewTopScene's step 0x022be278 (TaskProfile's result wait (+0x154: 3 waits, 1 / 2 go on)); tasks none; the root's "
@@ -17356,6 +17370,8 @@ static void TestFriendsProbe0172()
 			myPid & 0xFFFFFF)) != std::string::npos);
 		CHECK(s.find("pass 3: the stall guard (30 s): stalled at WifiViewTopScene") != std::string::npos &&
 			s.find("; it came back to the main menu") != std::string::npos);
+		CHECK(s.find(fmt::format("pass 3 (0175): frames watched since the press {}; WifiViewTopScene's steps seen {}\n", s_fp3Frames, s_fp3Steps)) !=
+			std::string::npos && s_fp3Frames >= 5);
 	}
 
 	// 9. level 2 as before: the result in r3 only (+0x74 not written), the stop said as level 2's; no pass-3 hook placed

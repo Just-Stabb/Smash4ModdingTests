@@ -578,3 +578,11 @@ absolute `bla` to a trampoline, the import out of a bl's reach), not as the exe 
 own Online press gave 102-1021. Cemu's half (the made-up profile `0x7E......` and the friend 0x7FF00001) was given: the game read the
 made-up principal id (`nn_fp.GetMyPrincipalId` from 0x02A5ABB0) and the friend list, relationship and presence at boot, before the
 press (the log's "0 friends" was the trace reading the count's stack address as 0, fixed in 0174). 0174 fixes the check (cemu/README.md "0174"); the table above is still what the next pass 3 log answers.
+
+### Run 111: past the login, waiting on TaskConfig / TaskProfile's results (0175)
+
+Pass 3 hooked. After T1's login the Online menu asked for TaskConfig, then TaskProfile twice, each given 2, and then waited: the
+result wasn't written to +0x74 (the probe misread the tasks' getters 0x02A451F0 / 0x02A4557C, which are `lwz r3, 0x74(r3); blr` in
+both exes, because its reader skipped code), and the stall guard didn't run (it hung off the root's update, which stops after the
+press). 0175 fixes both (cemu/README.md "0175"). The next run should show the steps after TaskProfile's wait (0x022BE32C on).
+

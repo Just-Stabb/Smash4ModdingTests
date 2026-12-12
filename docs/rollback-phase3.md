@@ -3418,6 +3418,14 @@ Built with 0173 in Actions run 48901195638 (Cemu.exe sha1 a983facb...; the first
 version check, which 0173's library change had outdated); kit `cemu-smash4-0174-friend-kit-F5.zip` sent.
 Details: cemu/README.md "0174".
 
+## Run 111: pass 3 hooked, the Online menu waited (0175)
+
+The 0174 kit, `F5_probe.bat` 3. Pass 3 installed and the game took the made-up profile and friend; T1's login, then TaskConfig and
+TaskProfile got the probe's result 2, but the result wasn't written where the game reads it (the probe's reader skipped the game's
+code, so it took the tasks' getters for something else), so the Online menu waited on its loading screen; and the stall guard, run
+only from an update that stops after the Online press, never looked. 0175 reads any mapped address and watches each frame; the
+test reproduces run 111 against 0174. Details: cemu/README.md "0175".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

@@ -7391,8 +7391,33 @@ Checked here (0174):
 - 0x03384EC8 / 0x03384EEC / 0x03384EF0 / 0x033852A8 read the same in cross_f v288 and be400445.
 - Sent as `cemu-smash4-0174-friend-kit-F5.zip` (sha1 e71ce7f0...), for `F5_probe.bat` 3.
 
+### 0175: pass 3 reads the game's code and Cemu's stacks, and watches every frame (run 111: the Online menu waited for good)
+
+Run 111 (the 0174 kit, `F5_probe.bat` 3, one PC): pass 3 hooked (26 hooks, 56 more words) and the made-up profile and friend were
+given. After the Online press: T1's login, then TaskConfig and TaskProfile (twice) given the result 2, then nothing for 100 s (the
+loading screen; frames kept running, `nn_ac.IsApplicationConnected` polled ~10 a second from 0x033846AC). Two faults:
+- **The result never reached the game.** `RbFp3SetResult` writes +0x74 only when the task's result getter (vtable +0x34) reads as
+  `lwz r3, 0x74(r3); blr`. TaskConfig's getter 0x02A451F0 and TaskProfile's 0x02A4557C are exactly that in both exes, but the probe's
+  reader (`RbFpRead32`) only read MEM2, so code (0x02xxxxxx) read as 0: "isn't lwz r3, 0x74(r3); blr: +0x74 not written". The scene
+  kept waiting for +0x154 != 3. The same reader missed the request's call site on the stack (Cemu's own area 0x0E000000) and the
+  traced calls' out values (0174's friend count). **Fix:** `RbFpRead32` / `RbFpRead8` read any address Cemu maps
+  (`memory_isAddressRangeAccessible`).
+- **The stall guard never looked.** It ran only from the root sequence's update (0x02C876F8), which runs while the root changes state
+  (run 111: its last line at the Online press), so WifiViewTopScene's steps weren't logged either. **Fix:** `FriendsProbeFrame`, from
+  `OnPadRead`'s channel 0 (each frame): the step watch (`RbFp3Watch`, shared with the root's update) and the guard. The summary adds
+  "pass 3 (0175): frames watched since the press N; WifiViewTopScene's steps seen N".
+- Hello string unchanged (`0101-0173`): 0175 touches only the probe.
+
+Checked here (0175):
+- `rollback_store_test.cpp` `TestFriendsProbe0172` with the getter at 0x02A451F0 (its place in the game) and the stack at 0x0E20F000:
+  +0x74 written, the request's site found; WifiViewTopScene's step seen from `OnPadRead(0)` (not from channel 1) and its next step the
+  next frame; the stall guard's "nothing pending" and its login-step exit from a frame; the summary's 0175 line. **Against the 0174
+  probe the same test fails as run 111 did** (+0x74 not written, no site, no step seen).
+- A fresh tree of 29f2f1f + 0101 - 0175: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1376 differ),
+  `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0174), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0175), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
