@@ -154,12 +154,16 @@ jobs:
           # 0162: the iroh connection (CEMU_SMASH4_NET_TRANSPORT=iroh): the staticlib and its C header
           $irohLib = "$env:GITHUB_WORKSPACE/mod/tools/iroh_spike/target/$env:IROH_TARGET/release/smash4_iroh.lib" -replace '\\', '/'
           $irohInc = "$env:GITHUB_WORKSPACE/mod/tools/iroh_spike/include" -replace '\\', '/'
-          cmake -S Cemu -B Cemu/build -DCMAKE_BUILD_TYPE=release -DVCPKG_INSTALL_OPTIONS="--clean-after-build" "-DSMASH4_IROH_LIB=$irohLib" "-DSMASH4_IROH_INCLUDE=$irohInc"
+          # 0177: the build the netplay hellos name (shown to the other player): the last patch applied and the commit built from
+          $commit = (git -C mod rev-parse HEAD).Trim()
+          $last = ((Get-Content patches-applied.txt | Select-Object -Last 1) -replace '^(\d{4}).*', '$1').Trim()
+          Write-Host "the build: patch $last, commit $commit"
+          cmake -S Cemu -B Cemu/build -DCMAKE_BUILD_TYPE=release -DVCPKG_INSTALL_OPTIONS="--clean-after-build" "-DSMASH4_IROH_LIB=$irohLib" "-DSMASH4_IROH_INCLUDE=$irohInc" "-DSMASH4_PATCH_LAST=$last" "-DSMASH4_BUILD_COMMIT=$commit"
 
       - name: Build
         run: cmake --build Cemu/build --config release
 
-      - name: "Check Cemu.exe carries the iroh connection (0162: its library's version, 0173's mesh mode, the room window, no build-without-iroh text)"
+      - name: "Check Cemu.exe carries the iroh connection (0162: its library's version, 0173's mesh mode, the room window, no build-without-iroh text; 0177: the commit it was built from)"
         shell: bash
         run: |
           python - <<'PY'
@@ -168,6 +172,13 @@ jobs:
               assert s in b, s.decode() + " isn't in Cemu_release.exe"
           assert b"this Cemu was built without iroh" not in b, "Cemu_release.exe was built without the iroh library"
           print("Cemu_release.exe: the iroh library (smash4_iroh 0.1.0, iroh 1.6.0, mesh mode: 0173) and the room window are in")
+          # 0177: the build the hellos name: the commit built from and the last patch applied (as the Configure step passed them)
+          import subprocess
+          commit = subprocess.check_output(["git", "-C", "mod", "rev-parse", "HEAD"], text=True).strip()
+          last = open("patches-applied.txt", encoding="ascii").read().split()[-1][:4]
+          assert commit.encode() in b, "Cemu_release.exe doesn't carry the commit it was built from (" + commit + ")"
+          assert b"[net] this build: " in b and b"~build=" in b, "Cemu_release.exe has no build line / hello key (0177)"
+          print("Cemu_release.exe: the build the hellos name: patch " + last + ", commit " + commit)
           PY
 
       - name: Package

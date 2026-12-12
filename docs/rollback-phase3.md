@@ -3458,6 +3458,35 @@ object it reads was never made and the function has a failure answer of its own,
 the main menu by the menu state the game enters. Details: cemu/README.md "0176", docs/with-friends-piggyback.md 12.
 Built in Actions run 48913327000 (Cemu.exe sha1 0fdfb196...); kit `cemu-smash4-0176-friend-kit-F5.zip` sent.
 
+## Run 114: the first two-PC match clean, the second refused for the rules (0177); runs 117 - 119
+
+Two PCs over iroh (the F4 bats), the host never opening the Rules screen.
+- **Match 1: clean.** 9602 frames, 0 mismatches, about 59.5 fps on both PCs; the round trip about 47 ms direct (after about 50.9 ms
+  on the relay), the delay 2 (auto). The host made 1141 rollbacks re-running 2199 frames, the guest 75 re-running 150. Saves: the host
+  0.73 ms on average, the guest 1.36 ms; restores: the guest 4.70 ms on average against the host's 2.13. This is the **first two-PC
+  baseline** for "cheaper rollbacks for a steady 60 fps" (above): the guest's saves and restores cost about twice the host's, while
+  the host rolls back about 15 times as often.
+- **Match 2: refused at battle frame 1**, "the match's rules differ between the two games (the time, stock, switches or other
+  rules)", the only key that differed (the battle's checksum agreed). Each PC then played on alone, and the guest's results waited on
+  both panels (its own pad and the stand-in's).
+- **The cause, as far as read**: the guest had taken the host's SETTINGS at the set-up (the same hash on both PCs), and the guest's
+  select rules (D +0x458, MODE's rule bytes) were already the host's. The bytes of SETTINGS' rules range change between the set-up and
+  the first frame on every match (the clean matches' first-frame hash differs from their set-up's, the same on both PCs); in the
+  refused match they changed differently on the two PCs. The writer wasn't found in the code read (cemu/README.md "0177").
+- **The rules line**: the host's first 'R' (sent at the select's entry) carried the select's rules block before the game filled it,
+  so the guest was shown "Time: no time limit" while the match was Stock 3 with a 7-minute limit.
+- **Run 117**: one clean two-PC match of 10980 frames (no rematch); the host 1989 rollbacks re-running 3894 frames, the guest 76
+  re-running 84: the same asymmetry as run 114.
+- **Run 118**: the first match refused at battle frame 1 for the rules, the stage picks differing (the host's drawn).
+- **Run 119**: the same stage picked on both PCs, the match clean (8480 frames). With run 114 (its first match clean with different
+  picks, its second refused with the same picks) the picks alone don't explain it.
+- **The fix (0177)**: the guest takes the host's bytes again at the battle's first frame, at the agreement, when the rules are the
+  only difference (SETTINGS, the battle sequence's copy and the rollback store's copy of F0), logged byte by byte; the descriptor
+  carries the bytes, so a refusal names each one that differs; the host's 'R' waits for the select's rules and is sent again when they
+  change; a refused match says so on screen in plain words until the next character select (pause, then L + R + A + Start, back to the
+  character select), and its results don't wait for the other player; each player sees the other's build. The hello is `0101-0177`.
+  Details: cemu/README.md "0177".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

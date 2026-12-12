@@ -1,0 +1,1019 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f38ae49..40b5ac7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -291,4 +291,11 @@ else()
+ 	message(STATUS "Smash 4 netplay: no iroh library given (SMASH4_IROH_LIB): CEMU_SMASH4_NET_TRANSPORT=iroh unavailable in this build")
+ endif()
+ 
++# Smash 4 netplay (patch 0177): the build the hellos name ("~build", shown to the other player; not compared): the last patch applied
++# and the commit built from (the Smash 4 workflow sets both; without them "0177" and "local")
++set(SMASH4_PATCH_LAST "" CACHE STRING "the last cemu/patches/0*.patch applied (e.g. 0177); empty: the probe's own")
++set(SMASH4_BUILD_COMMIT "" CACHE STRING "the Smash4ModdingTests commit the build came from; empty: local")
++if (SMASH4_BUILD_COMMIT)
++	message(STATUS "Smash 4 netplay: the build ${SMASH4_PATCH_LAST} from commit ${SMASH4_BUILD_COMMIT}")
++endif()
+ add_subdirectory(src)
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index 93ceec1..47fb1b7 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -665,6 +665,14 @@ target_link_libraries(CemuCafe PRIVATE
+   OpenSSL::SSL
+ )
+ 
++# patch 0177: the build the netplay hellos name (the root CMakeLists.txt's SMASH4_PATCH_LAST / SMASH4_BUILD_COMMIT)
++if (SMASH4_PATCH_LAST)
++	target_compile_definitions(CemuCafe PRIVATE "SMASH4_PATCH_LAST=\"${SMASH4_PATCH_LAST}\"")
++endif()
++if (SMASH4_BUILD_COMMIT)
++	target_compile_definitions(CemuCafe PRIVATE "SMASH4_BUILD_COMMIT=\"${SMASH4_BUILD_COMMIT}\"")
++endif()
++
+ # patch 0162: the iroh library (the root CMakeLists.txt's SMASH4_IROH_LIB) and the system libraries it needs (rustc --print
+ # native-static-libs: Windows bcrypt advapi32 kernel32 ntdll userenv ws2_32 dbghelp synchronization legacy_stdio_definitions)
+ if (SMASH4_IROH_LIB)
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 3155ef1..175a678 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -645,6 +645,152 @@ namespace Smash4Net
+ 		return "the items are " + word(a) + " here, " + word(b) + " there";
+ 	}
+ 
++	// 0177
++	std::string SettingsRulesHex(const uint8_t* st)
++	{
++		static const char* hx = "0123456789abcdef";
++		std::string h;
++		h.reserve(SETTINGS_RULES_END * 2);
++		for (uint32_t i = 0; i < SETTINGS_RULES_END; i++)
++		{
++			const uint8_t b = SettingsPerSide(i) ? 0 : st[i];
++			h += hx[b >> 4];
++			h += hx[b & 15];
++		}
++		return h;
++	}
++
++	bool SettingsRulesParse(const std::string& hex, std::vector<uint8_t>& out)
++	{
++		out.clear();
++		if (hex.size() != SETTINGS_RULES_END * 2)
++			return false;
++		auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
++		for (size_t i = 0; i < hex.size(); i += 2)
++		{
++			const int a = nib(hex[i]), b = nib(hex[i + 1]);
++			if (a < 0 || b < 0)
++			{
++				out.clear();
++				return false;
++			}
++			out.push_back((uint8_t)(a << 4 | b));
++		}
++		return true;
++	}
++
++	std::string SettingsFieldName(uint32_t off)
++	{
++		// 0x03013858's build (read in both exes: tools/rollback/check_gameplay_sites.py's 0177 sites)
++		if (off < 0x04) return "the mode word";
++		if (off >= 0x08 && off < 0x0C) return "the rule type: 0 Time, 1 Stock, 2 Coin";
++		if (off >= 0x10 && off < 0x14) return "the rule object's +3";
++		if (off >= 0x14 && off < 0x1C) return "the battle mode and its flag bits";
++		if (off >= 0x20 && off < 0x24) return "a float of the rule object";
++		if (off >= 0x24 && off < 0x28) return "the rule object's +0x24";
++		if (off >= 0x48 && off < 0x4C) return "flag bytes";
++		if (off >= 0x54 && off < 0x58) return "the rule object's +0x2C";
++		if (off >= 0x58 && off < 0x5C) return "a word the select keeps (0x02173B7C / 0x02173C58)";
++		if (off >= 0x5C && off < 0x60) return "three bytes the build sets (8, 0xFF, 0x78)";
++		if (off >= 0x60 && off < 0x64) return "the time in frames";
++		if (off >= 0x64 && off < 0x68) return "the stocks";
++		if (off >= SETTINGS_ITEMS && off < SETTINGS_ITEMS + 1) return "the item frequency";
++		if (off >= 0x70 && off < 0xA0) return "the item switches";
++		if (off >= 0xA0 && off < 0xA8) return "two floats the build sets";
++		if (SettingsPerSide(off)) return "the seed (each PC's own: not compared)";
++		if (off >= 0xAC && off < SETTINGS_RULES_END) return "words written at the battle's start on each PC (netplay's +0xAC / +0xAD, the scene word +0xB0)";
++		return "unnamed";
++	}
++
++	std::string RulesBytesWords(const std::string& hereHex, const std::string& thereHex)
++	{
++		std::vector<uint8_t> a, b;
++		if (!SettingsRulesParse(hereHex, a) || !SettingsRulesParse(thereHex, b))
++			return "";
++		std::string out;
++		uint32_t runs = 0, i = 0;
++		while (i < SETTINGS_RULES_END)
++		{
++			if (a[i] == b[i] || SettingsPerSide(i))
++			{
++				i++;
++				continue;
++			}
++			uint32_t e = i + 1;
++			while (e < SETTINGS_RULES_END && a[e] != b[e] && !SettingsPerSide(e) && SettingsFieldName(e) == SettingsFieldName(i))
++				e++;
++			if (++runs <= 12)
++			{
++				std::string ha, hb;
++				for (uint32_t k = i; k < e; k++)
++				{
++					ha += Fmt("%02x", a[k]);
++					hb += Fmt("%02x", b[k]);
++				}
++				out += (out.empty() ? "" : "; ") + (e - i == 1 ? Fmt("SETTINGS +0x%02x", i) : Fmt("SETTINGS +0x%02x - +0x%02x", i, e - 1)) +
++					" here " + ha + ", there " + hb + " (" + SettingsFieldName(i) + ")";
++			}
++			i = e;
++		}
++		if (runs > 12)
++			out += Fmt("; %u more runs of bytes", runs - 12);
++		return out;
++	}
++
++	std::vector<uint32_t> SettingsTakeOffsets(const uint8_t* mine, const uint8_t* host)
++	{
++		std::vector<uint32_t> v;
++		for (uint32_t i = 0; i < SETTINGS_TAKE_END; i++)
++			if (!SettingsPerSide(i) && mine[i] != host[i])
++				v.push_back(i);
++		return v;
++	}
++
++	std::string DescSetKey(const std::string& desc, const std::string& key, const std::string& value)
++	{
++		const std::string line = key + "=" + value + "\n";
++		size_t at = 0;
++		while (at < desc.size())
++		{
++			size_t e = desc.find('\n', at);
++			const size_t end = e == std::string::npos ? desc.size() : e + 1;
++			if (desc.compare(at, key.size() + 1, key + "=") == 0)
++				return desc.substr(0, at) + line + desc.substr(end);
++			at = end;
++		}
++		return desc + (desc.empty() || desc.back() == '\n' ? "" : "\n") + line;
++	}
++
++	std::string BuildWords(const std::string& protocol, const std::string& build)
++	{
++		std::string last, commit;
++		const size_t sp = build.find(' ');
++		last = sp == std::string::npos ? build : build.substr(0, sp);
++		commit = sp == std::string::npos ? std::string() : build.substr(sp + 1);
++		std::string range = protocol;
++		const size_t dash = protocol.find('-');
++		if (!last.empty() && dash != std::string::npos)
++			range = protocol.substr(0, dash + 1) + last;
++		std::string w = "patches " + (range.empty() ? std::string("(unknown)") : range);
++		if (!last.empty() && range != protocol)
++			w += " (protocol " + protocol + ")";
++		w += ", commit " + (commit.empty() ? std::string(build.empty() ? "(not sent: a build before 0177)" : "local") : commit);
++		return w;
++	}
++
++	std::string BuildsCompared(const std::string& hereProtocol, const std::string& hereBuild, const std::string& thereProtocol,
++		const std::string& thereBuild)
++	{
++		const std::string there = BuildWords(thereProtocol, thereBuild);
++		if (hereProtocol != thereProtocol)
++			return "the other player's build: " + there + "; different from this one (" + BuildWords(hereProtocol, hereBuild) +
++				"), and the protocols differ: you can't play together until both PCs have the same build";
++		if (hereBuild == thereBuild)
++			return "the other player's build: " + there + "; the same as this one";
++		return "the other player's build: " + there + "; different from this one (" + BuildWords(hereProtocol, hereBuild) +
++			"), the protocol the same, so you can play";
++	}
++
+ 	// 0163
+ 	std::string RulesText(uint32_t type, uint32_t minutes, uint32_t stocks, uint32_t items)
+ 	{
+@@ -714,6 +860,8 @@ namespace Smash4Net
+ 				continue;                              // 0147: in "files" / the pads' check below
+ 			if (k == "~patch_files" || k == "~patch_gp_files" || k == "~gpacks_all")
+ 				continue;                              // 0151: in "files"' words (FilesWords)
++			if (k == "~rules.bytes" || k == "~rules.take" || k == "~rules.setup" || k == "~build")
++				continue;                              // 0177: in "rules"' / "patches"' words below
+ 			if (k == "exe")
+ 			{
+ 				// 0147: the RPX Cemu loaded: its SHA-1's first 8 hex digits (the modpack's exe names), size, Cemu's own hash, the probe's hash
+@@ -783,10 +931,14 @@ namespace Smash4Net
+ 					continue;
+ 				if (va != vb)
+ 				{
++					// 0177: the bytes that differ, named (both sides' "~rules.bytes": SETTINGS +0x00 - +0xB3 at the battle's first frame)
+ 					const std::string iw = RulesWords(va, vb);
++					const std::string bw = a.count("~rules.bytes") && b.count("~rules.bytes") ? RulesBytesWords(a.at("~rules.bytes"), b.at("~rules.bytes")) :
++						std::string();
+ 					plain = "the match's rules differ between the two games (" + (iw.empty() ? std::string("the time, stock, switches or other rules") :
+-						iw) + "): they would play different matches (an item only one PC spawns); the guest takes the host's rules at the set-up "
+-						"(0148 / 0159: CEMU_SMASH4_NET_MATCH=pick, the F3 bats on both PCs) - go back to the character select and start again";
++						iw) + (bw.empty() ? std::string() : "; " + bw) + "): they would play different matches (an item only one PC spawns); the guest "
++						"takes the host's rules at the set-up and again at the battle's first frame (0148 / 0159 / 0177: CEMU_SMASH4_NET_MATCH=pick, "
++						"CEMU_SMASH4_NET_RULES_TAKE=first, the F3 / F4 bats on both PCs) - leave the match and start again from the character select";
+ 				}
+ 			}
+ 			else if (k == "mem2")
+@@ -798,6 +950,16 @@ namespace Smash4Net
+ 			else if (k == "gpacks")
+ 				plain = GpacksWords(ia == a.end() ? std::string() : va, ib == b.end() ? std::string() : vb, a.count("role") ? a.at("role") : "",
+ 					b.count("role") ? b.at("role") : "");   // 0151
++			else if (k == "patches")
++			{
++				// 0177: the protocol (the patch range both builds speak) and each side's build ("~build": the last patch, the commit)
++				if (va != vb && !a.count("~build") && !b.count("~build"))
++					why = "here " + va + ", there " + vb;   // (two builds before 0177: as they had it)
++				else if (va != vb)
++					plain = "the builds' protocols differ (patches " + va + " here, " + vb + " there; this build: " + BuildWords(va, a.count("~build") ?
++						a.at("~build") : std::string()) + ", the other's: " + BuildWords(vb, b.count("~build") ? b.at("~build") : std::string()) +
++						"): both PCs need the same build";
++			}
+ 			else if (k == "pads")
+ 			{
+ 				if (va != vb)
+@@ -1091,6 +1253,8 @@ namespace Smash4Net
+ 		size_t peerChunksGot = 0;
+ 		std::string peerParts;
+ 		bool helloAcked = false, descAcked = false, peerHelloOk = false, peerDescOk = false;
++		std::function<std::string(const std::string&, const std::string&, const std::string&)> rulesTake;   // 0177
++		uint32_t rulesWaits = 0;
+ 		uint64_t helloSent = 0, descSent = 0;
+ 		std::chrono::steady_clock::time_point lastHello{}, lastDesc{};
+ 		std::vector<Packet> queue;                  // GekkoNet's datagrams not taken yet
+@@ -1229,6 +1393,67 @@ namespace Smash4Net
+ 			SendNow(d.data(), d.size());
+ 		}
+ 
++		static std::string TextHash(const std::string& t)
++		{
++			uint64_t h = 0xcbf29ce484222325ull;
++			for (unsigned char c : t)
++				h = (h ^ c) * 0x100000001b3ull;
++			return Fmt("%016llx", (unsigned long long)h);
++		}
++
++		// the other side's hello / descriptor: compared with this side's, answered (agreed) or refused
++		void OnText(bool isHello, const std::string& text)
++		{
++			std::string& theirs = isHello ? peerHello : peerDesc;
++			theirs = text;
++			const std::string& ours = isHello ? hello : desc;
++			if (ours.empty())
++				return;                                // not ready (the other side sends it again)
++			std::string diff = Compare(ours, text);
++			if (!isHello)
++				peerDescOk = false;
++			if (!diff.empty() && !isHello && Compare(ours, text, { "rules" }).empty())
++			{
++				// 0177: only the rules differ: the guest takes the host's (the probe's rulesTake), then this side's descriptor is sent again
++				const std::string role = ParseKeys(peerHello).count("role") ? ParseKeys(peerHello).at("role") : std::string();
++				if (rulesTake)
++				{
++					const std::string nd = rulesTake(text, desc, role);
++					if (!nd.empty() && nd != desc)
++					{
++						desc = nd;
++						descAcked = false;
++						lastDesc = std::chrono::steady_clock::now();
++						descSent++;
++						Control('D', desc);
++						diff = Compare(desc, text);
++					}
++				}
++				auto will = [](const std::string& d) {
++					const auto k = ParseKeys(d);
++					return k.count("~rules.take") && k.at("~rules.take") == "will";
++				};
++				// a side that takes them yet (the other side's descriptor before its take, or this side's before the host's came): held
++				if (!diff.empty() && (will(text) || will(desc)))
++				{
++					rulesWaits++;
++					return;
++				}
++			}
++			if (!diff.empty())
++			{
++				if (isHello)
++					SendParts();                       // 0147: the other side names the mod folders that differ
++				if (refused.empty())
++					refused = std::string(isHello ? "the builds or setups differ: " : "the matches differ (0147: on both PCs the same stage and rules, "
++						"the host's fighter in P1 and the guest's in P2, the same fighters and colours): ") + diff;
++				Control('X', refused);
++				return;
++			}
++			(isHello ? peerHelloOk : peerDescOk) = true;
++			Control(isHello ? 'h' : 'd', isHello ? std::string("ok") : "ok " + TextHash(text));
++		}
++
+ 		void OnControl(char type, const std::string& text)
+ 		{
+ 			if (type == 'L')
+@@ -1271,33 +1496,15 @@ namespace Smash4Net
+ 			{
+ 			case 'H':
+ 			case 'D':
+-			{
+-				const bool isHello = type == 'H';
+-				std::string& theirs = isHello ? peerHello : peerDesc;
+-				theirs = text;
+-				const std::string& ours = isHello ? hello : desc;
+-				if (ours.empty())
+-					return;                            // not ready (the other side sends it again)
+-				const std::string diff = Compare(ours, text);
+-				if (!diff.empty())
+-				{
+-					if (isHello)
+-						SendParts();                   // 0147: the other side names the mod folders that differ
+-					if (refused.empty())
+-						refused = std::string(isHello ? "the builds or setups differ: " : "the matches differ (0147: on both PCs the same stage and rules, "
+-							"the host's fighter in P1 and the guest's in P2, the same fighters and colours): ") + diff;
+-					Control('X', refused);
+-					return;
+-				}
+-				(isHello ? peerHelloOk : peerDescOk) = true;
+-				Control(isHello ? 'h' : 'd', "ok");
++				OnText(type == 'H', text);
+ 				break;
+-			}
+ 			case 'h':
+ 				helloAcked = true;
+ 				break;
+ 			case 'd':
+-				descAcked = true;
++				// 0177: "ok <hash>": the descriptor the other side agreed to (a late answer to this side's descriptor before a take: not this one)
++				if (text.size() <= 3 || text.substr(3) == TextHash(desc))
++					descAcked = true;
+ 				break;
+ 			case 'X':
+ 				if (peerRefused.empty())
+@@ -1579,6 +1786,22 @@ namespace Smash4Net
+ 		m->desc = descriptor;
+ 	}
+ 
++	void Link::SetRulesTake(std::function<std::string(const std::string&, const std::string&, const std::string&)> fn) { m->rulesTake = std::move(fn); }
++	const std::string& Link::Desc() const { return m->desc; }
++	uint32_t Link::RulesWaits() const { return m->rulesWaits; }
++
++	void Link::SetDesc(const std::string& descriptor)
++	{
++		if (descriptor == m->desc)
++			return;
++		m->desc = descriptor;
++		m->descAcked = false;
++		m->peerDescOk = false;
++		m->lastDesc = std::chrono::steady_clock::time_point();   // sent at the next Pump
++		if (!m->peerDesc.empty() && m->refused.empty())
++			m->OnText(false, std::string(m->peerDesc));            // the other side's compared again with this one
++	}
++
+ 	void Link::Pump()
+ 	{
+ 		m->Drain();
+@@ -2662,6 +2885,8 @@ namespace Smash4Net
+ 				}
+ 				l->SetTexts(cfg.hello, cfg.descriptor);
+ 				l->SetParts(cfg.parts);
++				if (cfg.rulesTake)
++					l->SetRulesTake(cfg.rulesTake);   // 0177
+ 				m_linkPtrs[i] = l.get();
+ 				m_links[i] = std::move(l);
+ 			}
+@@ -2682,6 +2907,8 @@ namespace Smash4Net
+ 			}
+ 			m_link->SetTexts(cfg.hello, cfg.descriptor);
+ 			m_link->SetParts(cfg.parts);              // 0147
++			if (cfg.rulesTake)
++				m_link->SetRulesTake(cfg.rulesTake);  // 0177
+ 			m_agreeing = true;
+ 			m_active = true;
+ 			return true;
+@@ -2811,6 +3038,8 @@ namespace Smash4Net
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ 		}
+ 		m_st.agreeMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++		if (m_link->Desc() != m_cfg.descriptor)
++			m_cfg.descriptor = m_link->Desc();         // 0177: the descriptor after the rules' take (the one agreed, recorded)
+ 		const bool host = m_cfg.kind == Kind::Host;
+ 		m_hello[host ? 0 : 1] = m_cfg.hello;
+ 		m_hello[host ? 1 : 0] = m_link->PeerHello();
+@@ -2868,6 +3097,14 @@ namespace Smash4Net
+ 				if (!l)
+ 					continue;
+ 				l->Pump();
++				if (l->Desc() != m_cfg.descriptor)
++				{
++					// 0177: this link took the host's rules: every other link's descriptor the new one (sent again, compared again)
++					m_cfg.descriptor = l->Desc();
++					for (int j = 0; j < n; j++)
++						if (j != i && m_links[j])
++							m_links[j]->SetDesc(m_cfg.descriptor);
++				}
+ 				if (!l->Refused().empty() || !l->PeerRefused().empty())
+ 				{
+ 					std::string why = !l->Refused().empty() ? Fmt("this side refused player %d's: ", i + 1) + l->Refused() :
+@@ -4482,8 +4719,12 @@ namespace Smash4Net
+ 			add("both sides are " + get(a, "role") + " (one hosts, the other joins)");
+ 		if (get(a, "match") != get(b, "match"))
+ 			add("CEMU_SMASH4_NET_MATCH: here " + get(a, "match") + ", there " + get(b, "match") + " (use the F2 bats on both PCs)");
+-		if (get(a, "patches") != get(b, "patches"))
++		if (get(a, "patches") != get(b, "patches") && !a.count("~build") && !b.count("~build"))
+ 			add("the builds: here " + get(a, "patches") + ", there " + get(b, "patches") + " (both PCs need the same build)");
++		else if (get(a, "patches") != get(b, "patches"))
++			add("the builds: here " + get(a, "patches") + ", there " + get(b, "patches") + " (this build " + BuildWords(get(a, "patches"),
++				a.count("~build") ? get(a, "~build") : std::string()) + ", the other's " + BuildWords(get(b, "patches"), b.count("~build") ?
++				get(b, "~build") : std::string()) + "; both PCs need the same build)");   // 0177: each side's build named
+ 		{
+ 			// 0151: the graphic packs (a side without the keys: MEM2's default, the packs not compared)
+ 			const std::string m2 = Mem2Words(get(a, "mem2"), get(b, "mem2"), get(a, "role"), get(b, "role"));
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 9c7bb16..873a06b 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -252,6 +252,11 @@ namespace Smash4Net
+ 		std::string hello;              // this side's hello: "key=value" lines (Compare's rules)
+ 		std::string descriptor;         // the match at the first simulation frame: "key=value" lines
+ 		std::string parts;              // 0147: the mod folders' hashes ("name:hash,...": a refusal for "files" names those that differ)
++		// 0177: a refusal that is only the rules ("rules" differs, nothing else) is handed here before it is one: (the other side's
++		// descriptor, this side's, the other side's hello "role"); returns this side's descriptor after it (the same: nothing taken). The
++		// probe's guest writes the host's SETTINGS +0x00 - +0xB3 (the seed kept) and returns its descriptor built again; the link sends it,
++		// compares again, and waits (no refusal) while a side's "~rules.take=will" says it takes them yet. Empty: as before (refused)
++		std::function<std::string(const std::string&, const std::string&, const std::string&)> rulesTake;
+ 		std::string recordPath;         // Host / Join: the recording (written when the session ends); empty: none
+ 		std::vector<uint8_t> replay;    // Replay: the recording played back
+ 		// 0129 (run 71's N3): a Replay that mispredicts. The ports in replayPredict (bit 0 port 1, bit 1 port 2) get their records
+@@ -563,6 +568,12 @@ namespace Smash4Net
+ 		// the agreement: this side's texts (the descriptor may come later); Pump receives (control messages answered, GekkoNet's
+ 		// datagrams queued) and resends what isn't acknowledged (every 100 ms)
+ 		void SetTexts(const std::string& hello, const std::string& descriptor);
++		// 0177: the rules' take (Config::rulesTake); Desc: this side's descriptor now (after a take: the new one); SetDesc: a new one (a
++		// mesh's other link took the host's rules): sent again, the other side's compared again
++		void SetRulesTake(std::function<std::string(const std::string&, const std::string&, const std::string&)> fn);
++		const std::string& Desc() const;
++		void SetDesc(const std::string& descriptor);
++		uint32_t RulesWaits() const;                // 0177: the other side's descriptors held (it takes the host's rules yet)
+ 		// 0147: this side's mod folders ("name:hash,..."): sent in chunks with a refusal; PartsDetail: the folders that differ, only
+ 		// here, only there, once the other side's came (empty before)
+ 		void SetParts(const std::string& parts);
+@@ -822,6 +833,28 @@ namespace Smash4Net
+ 	// "the item frequency 2 here, 0 there" style words for two "rules" values ("" when the items agree)
+ 	std::string RulesWords(const std::string& here, const std::string& there);
+ 
++	// 0177 (runs 114 / 118: a match refused at its first frame for the rules, though the guest took the host's SETTINGS at the set-up: the
++	// bytes changed after it, on one PC): the descriptor's "~rules.bytes" (info only), SETTINGS +0x00 - +0xB3 at the battle's first frame
++	// as hex (the seed +0xA8 - +0xAB as 00); its parse (false: not 0xB4 bytes of hex); a field's name ("the time in frames"); a refusal's
++	// words naming each run of differing bytes: "SETTINGS +0x60 - +0x63 (the time in frames) here 00001a5e, there 00000000; ..."
++	std::string SettingsRulesHex(const uint8_t* st);
++	bool SettingsRulesParse(const std::string& hex, std::vector<uint8_t>& out);
++	std::string SettingsFieldName(uint32_t off);
++	std::string RulesBytesWords(const std::string& hereHex, const std::string& thereHex);
++	// the bytes a guest takes at the battle's first frame (0177): every byte of +0x00 - +0xB3 that differs, but the seed (+0xA8 - +0xAB)
++	// and +0xAC - +0xB3 (written per PC at the battle's start: 0x028321EC's +0xAC, 0x0286475C's +0xAD, 0x02A5EDEC / 0x02864730's +0xB0,
++	// a word from the scene manager [0x102F7050], not a rule: compared still, never written)
++	constexpr uint32_t SETTINGS_TAKE_END = 0xAC;
++	std::vector<uint32_t> SettingsTakeOffsets(const uint8_t* mine, const uint8_t* host);
++	// 0177: a descriptor's or hello's "key=value" line replaced (added at the end when it has none)
++	std::string DescSetKey(const std::string& desc, const std::string& key, const std::string& value);
++	// 0177 (the user: "let each player see which build the other runs"): the hello's "~build" (info, not compared: builds of one protocol
++	// play together): "0177 abc1234" (the last patch applied, the commit built from; "local" without one); its words for the logs and the
++	// screen ("patches 0101-0177, commit abc1234"), and the two sides' builds compared ("the same build" / "different builds (...)")
++	std::string BuildWords(const std::string& protocol, const std::string& build);
++	std::string BuildsCompared(const std::string& hereProtocol, const std::string& hereBuild, const std::string& thereProtocol,
++		const std::string& thereBuild);
++
+ 	// 0163 (the host sets the Online path's rules): the rules in words, for the screen and the logs. Read in both exes (the same words):
+ 	//  - SETTINGS (0x03013858's build from the rule object): +0x08 the rule type (0x0301391C stw r12, 8(r30) of rule +0: 0 Time, 1 Stock,
+ 	//    2 Coin: 0x03013B54's three cases), +0x60 the time in frames (minutes x 0xE10: Time / Coin 0x03013B8C / 0x03013BDC from rule +1,
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 13569ed..c31087d 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -18139,12 +18139,27 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0173";
++	static std::string s_netHelloPatches = "0101-0177";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+ 	static uint32_t s_netPlayersWanted = 2;
+ 	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
++	// 0177 (the user: "let each player see which build the other runs"): the hellos' "~build" (info: not compared, builds of one protocol
++	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
++	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
++#ifndef SMASH4_PATCH_LAST
++#define SMASH4_PATCH_LAST "0177"
++#endif
++#ifndef SMASH4_BUILD_COMMIT
++#define SMASH4_BUILD_COMMIT "local"
++#endif
++	static std::string RbBuildId()
++	{
++		const std::string c = SMASH4_BUILD_COMMIT;
++		return std::string(SMASH4_PATCH_LAST) + " " + (c.empty() ? std::string("local") : c.substr(0, 7));
++	}
++	static std::string s_netBuildId = RbBuildId();
+ 	// 0162 (docs/rollback-phase3.md "0162"): CEMU_SMASH4_NET_TRANSPORT=iroh (the F4 bats): the two players connect with an invite code over
+ 	// iroh (tools/iroh_spike's library, linked in); one connection for the whole Cemu run (made at the first install, kept across game
+ 	// restarts) carries the match link and every battle's link, each on its own channel (Smash4Net::Mux). udp (the default): the sockets
+@@ -18951,11 +18966,11 @@ namespace Smash4Probe
+ 	{
+ 		std::string role = s_netCfg.kind == Smash4Net::Kind::Host ? "host" : s_netCfg.kind == Smash4Net::Kind::Join ? "join" : "replay";
+ 		return fmt::format("proto=s4net2\npatches={}\nbuild={}\ngekkonet={}\n{}window={}\ninput={}\nseed={}\nclockseed={}\nrole={}\npad={}\n"
+-			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\nmem2={}\ngpacks={}\n~gpacks_all={}\n", s_netHelloPatches, s_netHelloBuild, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
++			"~padtype={},{}\n~delay={}\n~local={}\n~sim={}\nmem2={}\ngpacks={}\n~gpacks_all={}\n{}", s_netHelloPatches, s_netHelloBuild, std::string(Smash4Net::GEKKONET_COMMIT).substr(0, 12),
+ 			RbNetHashes(), s_netCfg.window, s_netCfg.inputSize, s_haveSeedOverride ? fmt::format("0x{:08x}", s_seedOverride) : std::string("none"),
+ 			s_haveClockOverride ? fmt::format("0x{:08x}", s_clockOverride) : std::string("none"), role, s_netLocal.Name(), s_netLocalDev, s_netLocalFmt,
+ 			s_netCfg.delay, !s_netLocal.kind ? "none" : s_netLocalTape ? "tape" : "live", s_netCfg.sim.Text(), Mem2Text(), GraphicPacksText(),
+-			GraphicPacksAllText()) +                  // 0151
++			GraphicPacksAllText(), s_netBuildId.empty() ? std::string() : "~build=" + s_netBuildId + "\n") +   // 0151; 0177: ~build
+ 			(s_netTagFrame ? "" : "tag=input\n") +   // 0136: the records untagged (CEMU_SMASH4_NET_TAG=frame: no line, as 0125 - 0135)
+ 			(Smash4Net::IsPeer(s_netCfg.kind) && !s_netTagFrame ? fmt::format("late={}\n", Smash4Net::LateName(s_netCfg.late)) : std::string()) + // 0143: a mix refused
+ 			(s_cdOn ? fmt::format("countdown=free:{}\n", s_cdControlAt) : std::string()) +  // 0145: a mix refused (a replay skips it)
+@@ -19173,6 +19188,22 @@ namespace Smash4Probe
+ 	enum { RB_ITEMS_OFF = 0, RB_ITEMS_HOST = 1, RB_ITEMS_AUTO = 2 };
+ 	static int s_rulesItems = RB_ITEMS_AUTO;
+ 	static bool s_rulesCheck = true;
++	// 0177 (runs 114 / 118, docs/rollback-phase3.md "Run 114"): matches refused at the battle's first frame for the rules though the guest
++	// took the host's SETTINGS at the set-up (its take's hash the host's): bytes of +0x00 - +0xB3 changed after the set-up on one PC (the
++	// writer not found in the code read; the descriptor's "~rules.bytes" names the offsets). CEMU_SMASH4_NET_RULES_TAKE=first (the default):
++	// at the agreement (the battle's first frame, its save point F0 taken, before its first step) the guest writes the host's bytes
++	// (Smash4Net::SettingsTakeOffsets: +0x00 - +0xAB, the seed kept) into SETTINGS and the battle sequence's copy of it (+0x13C), the
++	// rollback store's saved copy too (a restore to F0 keeps them), and agrees with its descriptor built again; the gameplay checksum (g)
++	// is compared at the same barrier (state the old bytes already made differ: refused as before). off: refused as 0159 - 0176
++	enum { RB_RF_OFF = 0, RB_RF_FIRST = 1 };
++	static int s_rfMode = RB_RF_FIRST;
++	static bool s_rfTaken = false;                    // this battle session's take made
++	static std::string s_rfFailed;                    // why this battle session's take wasn't made
++	static uint32 s_rfTakes = 0, s_rfBytes = 0;       // takes made, bytes written (the Cemu run)
++	static uint8 s_rfSetup[0xB4] = {};                // this side's SETTINGS +0x00 - +0xB3 at the set-up's end (0x02176C60's step)
++	static bool s_rfSetupHave = false;
++	static uint32 s_rfSeqCopy = 0, s_rfSeqSite = 0;   // the battle sequence's copy of SETTINGS (its +0x13C) and the copy's site
++	static uint32 s_rfSeqCopies = 0;
+ 	static const char* RbItemsText(int m)
+ 	{
+ 		return m == RB_ITEMS_OFF ? "off (CEMU_SMASH4_NET_ITEMS=off)" : m == RB_ITEMS_HOST ? "the host's rules (CEMU_SMASH4_NET_ITEMS=host)" :
+@@ -19218,12 +19249,114 @@ namespace Smash4Probe
+ 		d += std::string(s_rulesCheck ? "rules=" : "~rules=") + Smash4Net::SettingsRulesValue(memory_base + SETTINGS_AT) + "\n";
+ 		d += fmt::format("~rules.rest={:016x}\n", Smash4Net::SettingsHash(memory_base + SETTINGS_AT, Smash4Net::SETTINGS_RULES_END,
+ 			Smash4Net::SETTINGS_SIZE));
++		// 0177: the bytes themselves (a refusal names the offsets that differ), and whether this side (a guest) takes the host's at the agreement
++		d += "~rules.bytes=" + Smash4Net::SettingsRulesHex(memory_base + SETTINGS_AT) + "\n";
++		if (s_netCfg.kind == Smash4Net::Kind::Join && s_rfMode == RB_RF_FIRST && s_rulesCheck)
++			d += std::string("~rules.take=") + (s_rfTaken ? "done" : !s_rfFailed.empty() ? "failed" : "will") + "\n";
++		if (s_rfSetupHave)
++		{
++			// 0177: what changed since the set-up's end (this side's bytes then / now; information)
++			std::string ch;
++			uint32 n = 0;
++			for (uint32 i = 0; i < Smash4Net::SETTINGS_RULES_END; i++)
++				if (!Smash4Net::SettingsPerSide(i) && s_rfSetup[i] != memory_base[SETTINGS_AT + i] && n++ < 24)
++					ch += fmt::format("{}{:x}:{:02x}>{:02x}", ch.empty() ? "" : ",", i, s_rfSetup[i], memory_base[SETTINGS_AT + i]);
++			d += "~rules.setup=" + (n ? fmt::format("{}:", n) + ch : std::string("same")) + "\n";
++		}
+ 		return d;
+ 	}
+ 
++	// 0177: a byte the battle reads written before its first step: memory, the rollback store's saved copy (the mirror: the state at the
++	// last save, F0's), the attribution's shadow; so a restore to F0 has it, and nothing reads it as a write of the frame
++	static void RbRfPoke(uint32 a, uint8 v)
++	{
++		memory_base[a] = v;
++		if (!s_rbMirror.empty())
++			for (auto& r : s_rbRegions)
++				if (a >= r.pstart && a < r.pend)
++				{
++					const size_t at = (size_t)r.firstPage * RB_PAGE + (a - r.pstart);
++					if (at < s_rbMirror.size())
++						s_rbMirror[at] = v;
++					break;
++				}
++		const uint32 page = a & ~(RB_PAGE - 1);
++		auto sit = s_rbShadow.find(page);
++		if (sit != s_rbShadow.end() && sit->second.size() == RB_PAGE)
++			sit->second[a - page] = v;
++	}
++
++	// 0177: Config::rulesTake (the agreement, on the game thread: the battle's first frame, F0 saved, before its first step). The guest,
++	// the other side the host, only the rules differing: the host's bytes written (once a battle session); every case returns this
++	// side's descriptor as it is now
++	static void RbF2Notify(const std::string& text, uint32 ms);   // (below)
++	constexpr uint32 RB_RF_SETTINGS = 0x10470D30;     // (0148's RB_F2_SETTINGS, below)
++	static std::string RbNetRulesTake(const std::string& theirs, const std::string& ours, const std::string& role)
++	{
++		if (s_netCfg.kind != Smash4Net::Kind::Join || s_rfMode != RB_RF_FIRST || !s_rulesCheck || s_rfTaken || !s_rfFailed.empty())
++			return ours;
++		if (role != "host")
++			return ours;                              // a guest's (a room of 3 - 4): the host's comes
++		const auto k = Smash4Net::ParseKeys(theirs);
++		std::vector<uint8_t> host;
++		uint8* st = memory_base + RB_RF_SETTINGS;
++		if (!k.count("~rules.bytes") || !Smash4Net::SettingsRulesParse(k.at("~rules.bytes"), host))
++			s_rfFailed = "the host's descriptor has no SETTINGS bytes (~rules.bytes)";
++		else
++		{
++			std::vector<uint8> after(st, st + Smash4Net::SETTINGS_RULES_END);
++			const std::vector<uint32> offs = Smash4Net::SettingsTakeOffsets(st, host.data());
++			for (uint32 o : offs)
++				after[o] = host[o];
++			if (Smash4Net::SettingsHash(after.data(), 0, Smash4Net::SETTINGS_RULES_END) != Smash4Net::SettingsHash(host.data(), 0,
++				Smash4Net::SETTINGS_RULES_END))
++				s_rfFailed = "the bytes that differ include +0xAC - +0xB3 (" + Smash4Net::RulesBytesWords(Smash4Net::SettingsRulesHex(after.data()),
++					k.at("~rules.bytes")) + "): written on each PC at the battle's start, not taken";
++		}
++		if (!s_rfFailed.empty())
++		{
++			Log("[net] 0177: the host's rules NOT taken at the battle's first frame: {} (the match is refused)", s_rfFailed);
++			return RbNetDescriptor();
++		}
++		// the battle sequence's copy (its +0x13C, made by 0x02FF0BE0 / 0x02832238 before the first frame): written too when it holds this
++		// side's bytes (it is the live copy)
++		const std::vector<uint32> offs = Smash4Net::SettingsTakeOffsets(st, host.data());
++		const bool seqOk = s_rfSeqCopy && memory_isAddressRangeAccessible(s_rfSeqCopy, Smash4Net::SETTINGS_SIZE) &&
++			Smash4Net::SettingsTakeOffsets(memory_base + s_rfSeqCopy, st).empty();
++		std::string bytes;
++		for (uint32 o : offs)
++			bytes += fmt::format("{}+0x{:02x} {:02x} -> {:02x}", bytes.empty() ? "" : ", ", o, st[o], host[o]);
++		const std::string words = Smash4Net::RulesBytesWords(Smash4Net::SettingsRulesHex(st), k.at("~rules.bytes"));
++		for (uint32 o : offs)
++		{
++			if (seqOk)
++				RbRfPoke(s_rfSeqCopy + o, host[o]);
++			RbRfPoke(RB_RF_SETTINGS + o, host[o]);
++		}
++		s_rfTaken = true;
++		s_rfTakes++;
++		s_rfBytes += (uint32)offs.size();
++		const std::string rt = Smash4Net::RulesSettingsText(st);
++		Log("[net] 0177: the host's rules taken at the battle's first frame (the agreement, before its first step; F0's saved copy written too): "
++			"{} bytes of SETTINGS (0x{:08x}) made the host's, byte by byte: {} ({}); the battle sequence's copy {}; the rules now {} = {} (the "
++			"host's {}); this match plays: {}", offs.size(), RB_RF_SETTINGS, bytes, words, seqOk ? fmt::format("at 0x{:08x} (0x{:08x}'s) written "
++			"the same", s_rfSeqCopy, s_rfSeqSite) : s_rfSeqCopy ? fmt::format("at 0x{:08x} (0x{:08x}'s) NOT written (it doesn't hold this side's "
++			"bytes: not the live copy)", s_rfSeqCopy, s_rfSeqSite) : std::string("not seen this battle (not written)"),
++			Smash4Net::SettingsRulesValue(st), Smash4Net::SettingsRulesHex(st), Smash4Net::SettingsRulesValue(host.data()), rt);
++		RbF2Notify("this match's rules made the host's at its first frame: " + rt, 8000);
++		return RbNetDescriptor();
++	}
++
+ 	// both sides agreed: the ports' pads, rest records and delays from their hellos
+ 	static void RbNetSetPorts(const std::string& h1, const std::string& h2)
+ 	{
++		if (Smash4Net::IsPeer(s_netCfg.kind))
++		{
++			// 0177: the other player's build (its battle hello's "patches" / "~build")
++			const auto pk = Smash4Net::ParseKeys(s_netCfg.kind == Smash4Net::Kind::Join ? h1 : h2);
++			Log("[net] 0177: the battle's hellos agreed: {}", Smash4Net::BuildsCompared(s_netHelloPatches, s_netBuildId, pk.count("patches") ?
++				pk.at("patches") : std::string(), pk.count("~build") ? pk.at("~build") : std::string()));
++		}
+ 		for (int p = 0; p < 2; p++)
+ 		{
+ 			const auto keys = Smash4Net::ParseKeys(p ? h2 : h1);
+@@ -20896,6 +21029,15 @@ namespace Smash4Probe
+ 			s_f2Refused = Smash4Net::MatchHelloCompare(s_f2Hello + "gpacks=" + GraphicPacksText() + "\n", ph);
+ 			Log("[net] 0148: the match link: the other side's hello came from {}{}", s_f2Link->PeerAddr(), s_f2Refused.empty() ? std::string(": they go "
+ 				"together (the host's match is copied to the guest)") : ": they don't go together, no copy (" + s_f2Refused + ")");
++			{
++				// 0177: the other player's build (its hello's "patches" and "~build")
++				const auto pk = Smash4Net::ParseKeys(ph);
++				const std::string bc = Smash4Net::BuildsCompared(s_netHelloPatches, s_netBuildId, pk.count("patches") ? pk.at("patches") : std::string(),
++					pk.count("~build") ? pk.at("~build") : std::string());
++				Log("[net] 0177: {}", bc);
++				if (s_f2Refused.empty())
++					RbF2Notify(bc, 8000);
++			}
+ 			if (!s_f2Refused.empty())
+ 				RbF2Notify("the match can't be copied: " + s_f2Refused, 15000);
+ 		}
+@@ -22376,6 +22518,7 @@ namespace Smash4Probe
+ 	}
+ 	static void RbF2PanelWatch();                     // 0156 (below)
+ 	static void RbRsTake();                           // 0163 (below)
++	static void RbRsRefresh();                        // 0177 (below)
+ 	// the game thread, at each GamePad read (OnPadRead): every 15th, this side's player sent while in the character select, the other's taken
+ 	// ---- 0160: the character select's pads watched (run 98's last match: after the results the host's controller did nothing in the select
+ 	// it went back to; the guest's did; the logs held nothing about the select's reads) ----
+@@ -22671,15 +22814,19 @@ namespace Smash4Probe
+ 		RbCeLine(" (0166: the stay)");
+ 	}
+ 
++	static void RbRfNoticeTick();                     // 0177 (below)
++	static void RbRfNoticeClear(const char* why);     // 0177 (below)
+ 	static void RbF2LobbyTick()
+ 	{
+ 		RbCeTick();                                   // 0160
++		RbRfNoticeTick();                             // 0177: a refused match's notice, again every 10 s
+ 		if (s_f2Mode != RB_F2_PICK || !s_f2Link || RbOlLocal() || ++s_f2LobbyTicks % 15)   // 0157: not on the Smash button's path
+ 			return;
+ 		if (s_f2InCss)
+ 			RbF2LobbyPost(RB_F2_L_CHOOSING, "the character select");
+ 		RbF2LobbyTake();
+ 		RbRsTake();                                   // 0163: the host's rules
++		RbRsRefresh();                                // 0177: sent again when they changed
+ 		RbF2PanelWatch();                             // 0156
+ 	}
+ 
+@@ -23025,6 +23172,11 @@ namespace Smash4Probe
+ 	static uint32 s_rsScene = 0, s_rsFrames = 0;      // the select the bar hook built (first's update gate), its updates since
+ 	static uint32 s_rsBars = 0, s_rsOpens = 0, s_rsBacks = 0, s_rsGuestBlocks = 0, s_rsFirsts = 0, s_rsSent = 0, s_rsTaken = 0;
+ 	static std::string s_rsPeerText;                  // the guest: the host's rules in words, as last shown
++	// 0177 (run 114: the host's 'R' 1 at the select's entry, 0x0217750C, carried D +0x458 as zeros, "Time: no time limit", before the
++	// select filled it from the Smash rules; the match was Stock 3 / 7 minutes): 'R' isn't sent while D +0x458 is all zeros, and the
++	// lobby's tick sends it again whenever what it would carry changed (the select's fill, the rules screen's changes)
++	static std::vector<uint8> s_rsLastMsg;
++	static uint32 s_rsUnfilled = 0, s_rsResends = 0;
+ 	static uint32 s_rsPeerSeq = 0;
+ 	constexpr uint32 RB_RS_FIRST_FRAMES = 30;
+ 	constexpr uint32 RB_RS_BAR_1ON1 = 0x02034B70, RB_RS_BAR_INET1 = 0x02040CFC, RB_RS_BAR_INET2 = 0x02040D34;
+@@ -23084,10 +23236,37 @@ namespace Smash4Probe
+ 			return;
+ 		const std::vector<uint8> m = Smash4Net::RulesMsgMake((s_rsIn ? Smash4Net::RULES_MSG_IN_SCREEN : 0) | (RbItemsOff() ? Smash4Net::RULES_MSG_ITEMS_OFF :
+ 			0), RbRsItems(), memory_base + RB_F2_D + 0x458, memory_base + RB_F2_MODE);
++		bool filled = false;
++		for (uint32 i = 0; i < 0x18; i++)
++			filled |= memory_base[RB_F2_D + 0x458 + i] != 0;
++		if (!filled)
++		{
++			// 0177: the select hasn't filled its rules block yet (its entry): sent by the lobby's tick once it has
++			if (s_rsUnfilled++ < 8)
++				Log("[net] 0163: this side's rules not sent yet ({}): D +0x458 is all zeros (the select fills it from the Smash rules after its "
++					"entry; 0177: sent when it has)", where);
++			s_rsLastMsg.clear();
++			return;
++		}
++		s_rsLastMsg = m;
+ 		s_f2Link->Post('R', ++s_rsSent, m);
+ 		Log("[net] 0163: this side's rules sent to the guest ('R' {}, {}): {}; D +0x458 {}, MODE +0x00 {}", s_rsSent, where, Smash4Net::RulesMsgText(m),
+ 			RbF2Hex(memory_base + RB_F2_D + 0x458, 0x18), RbF2Hex(memory_base + RB_F2_MODE, 0x1B));
+ 	}
++	// 0177: the host in the select: 'R' again when what it carries changed since the last one (the lobby's tick)
++	static void RbRsRefresh()
++	{
++		if (s_f2Mode != RB_F2_PICK || !s_f2Link || s_netCfg.kind != Smash4Net::Kind::Host || !RbRsHost() || !s_f2InCss)
++			return;
++		const std::vector<uint8> m = Smash4Net::RulesMsgMake((s_rsIn ? Smash4Net::RULES_MSG_IN_SCREEN : 0) | (RbItemsOff() ? Smash4Net::RULES_MSG_ITEMS_OFF :
++			0), RbRsItems(), memory_base + RB_F2_D + 0x458, memory_base + RB_F2_MODE);
++		if (m == s_rsLastMsg)
++			return;
++		const bool first = s_rsLastMsg.empty();
++		s_rsResends++;
++		RbRsPost(first ? "0177: the select filled its rules block" : "0177: the rules changed since the last 'R'");
++	}
++
+ 	// the guest: the host's latest 'R', logged and shown when it changes (the lobby's tick)
+ 	static void RbRsTake()
+ 	{
+@@ -23210,6 +23389,8 @@ namespace Smash4Probe
+ 	{
+ 		s_rsOn = s_rsIn = s_rsFirstPending = false;
+ 		s_rsScene = s_rsFrames = s_rsBars = s_rsOpens = s_rsBacks = s_rsGuestBlocks = s_rsFirsts = s_rsSent = s_rsTaken = s_rsPeerSeq = 0;
++		s_rsLastMsg.clear();                          // 0177
++		s_rsUnfilled = s_rsResends = 0;
+ 		s_rsPeerText.clear();
+ 		if (!s_olOn)
+ 			return;
+@@ -23536,6 +23717,71 @@ namespace Smash4Probe
+ 			s_sdFrom, std::size(s_sdWords));
+ 	}
+ 
++	// ---- 0177: the battle sequence's copy of SETTINGS (the rules' take at the first frame writes it too) ----
++	// Read in both exes (the same words; check_gameplay_sites.py's 0177 sites): the battle sequence copies SETTINGS (0x23C bytes) into its
++	// +0x13C before the battle's frames: 0x02FF0B7C (after its mode's vtable +0x284 call, 0x02FF0B94 - 0x02FF0BA0) at 0x02FF0BE0
++	// "bl 0x04B811C0" (r3 = the sequence + 0x13C, 0x02FF0BD8; r4 = SETTINGS, 0x02FF0BD0 / 0x02FF0BD4; r5 = 0x23C), and the net path
++	// 0x028321D8 (SETTINGS +0xAC = 0, +0xA8 = a draw of RNG instance 0) at 0x02832238 "bl 0x0201F310" (r3 = r31 + 0x13C, r4 = SETTINGS).
++	// The hooks only note the copy's address (the copy runs as the game's)
++	constexpr uint32 RB_RF_COPY_A = 0x02FF0BE0, RB_RF_COPY_A_WORD = 0x49B905E1, RB_RF_COPY_A_CALL = 0x04B811C0;
++	constexpr uint32 RB_RF_COPY_B = 0x02832238, RB_RF_COPY_B_WORD = 0x4B7ED0D9, RB_RF_COPY_B_CALL = 0x0201F310;
++	static const RbF2Word s_rfWords[] = {
++		{ 0x02FF0B94, 0x817E037C, "lwz r11, 0x37c(r30): the sequence's mode object" },
++		{ 0x02FF0B98, 0x818B0284, "lwz r12, 0x284(r11): its vtable +0x284 (called before the copy)" },
++		{ 0x02FF0BD0, 0x4800F37D, "bl 0x2ffff4c: SETTINGS" },
++		{ 0x02FF0BD4, 0x7C641B78, "mr r4, r3: the copy's source" },
++		{ 0x02FF0BD8, 0x387E013C, "addi r3, r30, 0x13c: the sequence's copy" },
++		{ 0x02FF0BDC, 0x38A0023C, "li r5, 0x23c" },
++		{ 0x02FF0BE0, 0x49B905E1, "bl 0x4b811c0: the copy (HOOK)" },
++		{ 0x028321D8, 0x487CDD75, "bl 0x2ffff4c: SETTINGS (the net path)" },
++		{ 0x028321EC, 0x98C400AC, "stb r6, 0xac(r4): SETTINGS +0xAC = 0" },
++		{ 0x02832228, 0x387F013C, "addi r3, r31, 0x13c: the sequence's copy" },
++		{ 0x02832230, 0x38A0023C, "li r5, 0x23c" },
++		{ 0x02832234, 0x912400A8, "stw r9, 0xa8(r4): SETTINGS +0xA8, the seed" },
++		{ 0x02832238, 0x4B7ED0D9, "bl 0x201f310: the copy (HOOK)" },
++	};
++	static bool s_rfHooked = false;
++	static void RbRfOnCopy(uint32 site, uint32 dst, uint32 src)
++	{
++		if (src != RB_RF_SETTINGS)
++			return;
++		s_rfSeqCopy = dst;
++		s_rfSeqSite = site;
++		s_rfSeqCopies++;
++	}
++	static void HLE_RfCopyA(PPCInterpreter_t* hCPU)
++	{
++		RbRfOnCopy(RB_RF_COPY_A, hCPU->gpr[3], hCPU->gpr[4]);
++		hCPU->spr.LR = RB_RF_COPY_A + 4;
++		hCPU->instructionPointer = RB_RF_COPY_A_CALL;
++	}
++	static void HLE_RfCopyB(PPCInterpreter_t* hCPU)
++	{
++		RbRfOnCopy(RB_RF_COPY_B, hCPU->gpr[3], hCPU->gpr[4]);
++		hCPU->spr.LR = RB_RF_COPY_B + 4;
++		hCPU->instructionPointer = RB_RF_COPY_B_CALL;
++	}
++	static void RbRfInstall()
++	{
++		s_rfHooked = false;
++		s_rfSeqCopy = s_rfSeqSite = 0;
++		s_rfSetupHave = false;
++		if (!RbNetOn() || !RbNetGameKind() || s_rfMode == RB_RF_OFF || s_netCfg.kind == Smash4Net::Kind::Replay)
++			return;
++		std::string bad;
++		if (!RbNgWordsOk(s_rfWords, std::size(s_rfWords), bad) || !HookExact(RB_RF_COPY_A, RB_RF_COPY_A_WORD, "rfCopyA",
++			"the battle sequence's SETTINGS copy (0177)") || !HookExact(RB_RF_COPY_B, RB_RF_COPY_B_WORD, "rfCopyB",
++			"the net path's SETTINGS copy (0177)"))
++		{
++			Log("[net] 0177: the battle sequence's SETTINGS copy isn't hooked ({}): the rules' take at the first frame writes SETTINGS only",
++				bad.empty() ? std::string("a hook wasn't placed") : bad);
++			return;
++		}
++		s_rfHooked = true;
++		Log("[net] 0177: the battle sequence's SETTINGS copy noted at 0x{:08x} / 0x{:08x} ({} code words checked): the guest's take at the "
++			"battle's first frame writes it with SETTINGS", RB_RF_COPY_A, RB_RF_COPY_B, std::size(s_rfWords));
++	}
++
+ 	// 0x02176C04: the match set-up's entry
+ 	static void HLE_F2Entry(PPCInterpreter_t* hCPU)
+ 	{
+@@ -23864,6 +24110,8 @@ namespace Smash4Probe
+ 		}
+ 		RbF2RulesStep();
+ 		RbF2SnapWritten();                            // 0152: what this flow wrote (put back at the character select's entry)
++		memcpy(s_rfSetup, memory_base + RB_F2_SETTINGS, Smash4Net::SETTINGS_RULES_END);   // 0177: the set-up's end (the first frame compares)
++		s_rfSetupHave = true;
+ 	}
+ 
+ 	// 0x03014E68: the stage pick (r3 = D)
+@@ -24184,6 +24432,7 @@ namespace Smash4Probe
+ 		RbF2Panel();
+ 		RbF2LobbyPost(RB_F2_L_CHOOSING, "the character select entered");
+ 		RbRsOnCss();                                  // 0163: back from the rules screen; the host's rules sent
++		RbRfNoticeClear("the character select entered");   // 0177
+ 		RbCeStart();                                  // 0160: its pads watched
+ 	}
+ 
+@@ -24342,8 +24591,8 @@ namespace Smash4Probe
+ 				s_f2CtlHooked = HookExact(RB_F2_CTL_HOOK, 0x4BFFD3D5, "f2Ctl", "the controls' install");
+ 		}
+ 		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
+-		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\nmem2={}\nstage={}\nentry={}\n",
+-			Smash4Net::MatchLink::VERSION, host ? "host" : "join", s_f2Mode == RB_F2_PICK ? "pick" : "copy", s_netHelloPatches, s_f2StageKinds,
++		s_f2Hello = fmt::format("f2={}\nrole={}\nmatch={}\npatches={}\n~build={}\nstagekinds=0x{:x}\nhooks={}\ncontrols={}\nmem2={}\nstage={}\nentry={}\n",
++			Smash4Net::MatchLink::VERSION, host ? "host" : "join", s_f2Mode == RB_F2_PICK ? "pick" : "copy", s_netHelloPatches, s_netBuildId, s_f2StageKinds,
+ 			s_f2Hooked ? "on" : "off", s_f2CtlHooked ? "on" : "off", Mem2Text(), s_f2Mode == RB_F2_PICK && s_f2StageMode == RB_F2_STAGE_EACH ? "each" :
+ 			"host", s_olEntry == RB_OL_ONLINE ? "online" : "smash");   // 0157: entry (both sides the same)   // 0152: stage (both sides the same)  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
+ 		if (!s_f2Hooked)
+@@ -24594,6 +24843,64 @@ namespace Smash4Probe
+ 
+ 	// the boundary after battle frame K (a live step return; or a batch's last re-run frame when the correction came without the next
+ 	// frame's input): the session started at the first one, the window set, the local input given, GekkoNet's events acted on
++	// ---- 0177: a refused match's notice ----
++	// A battle session refused at its first frame (never started): each PC plays the battle alone (its own pad, the other player's
++	// stand-in idle; ending the battle for both isn't done: no safe way to end it was shown). The screen says so in plain words until the
++	// next character select or battle session (pushed again every 10 s), and the results are armed as a started session's (0147: the
++	// other player's panel confirms itself; run 114's refused match went to the results with both panels waiting on this PC's pads)
++	static std::string s_rfNotice;
++	static sint64 s_rfNoticeAt = 0;
++	static uint32 s_rfNotices = 0;
++	static std::string RbRfRefusedWords(const std::string& why)
++	{
++		std::vector<std::string> w;
++		auto has = [&](const char* t) { return why.find(t) != std::string::npos; };
++		if (has("the match's rules differ"))
++			w.push_back("the two games' rules differ");
++		if (has("the players are in different slots") || has("the players' numbers / colours differ") || has("the same player number"))
++			w.push_back("the players' places differ");
++		if (has("the controls differ"))
++			w.push_back("the players' controls differ");
++		if (has("the builds or setups differ") || has("the builds' protocols differ"))
++			w.push_back("the two PCs' builds or setups differ (both need the same build and the same bats)");
++		if (has("no agreement"))
++			w.push_back("the other player's game didn't answer");
++		if (has("g: here") || has("; g.") || has("(g.") || why.find("g.") == 0 || has(": g."))
++			w.push_back("the battle itself started differently on the two PCs");
++		std::string t;
++		for (size_t i = 0; i < w.size(); i++)
++			t += (i == 0 ? "" : i + 1 == w.size() ? " and " : ", ") + w[i];
++		if (t.empty())
++			t = "the two games' matches differ";
++		return "This match isn't synced: " + t + ". Leave the match (pause, then press L + R + A + Start together) and start again from the "
++			"character select.";
++	}
++	static void RbRfNoticeSet(const std::string& why)
++	{
++		s_rfNotice = RbRfRefusedWords(why);
++		s_rfNoticeAt = NowNs();
++		s_rfNotices++;
++		Log("[net] 0177: the match is refused: on screen until the next character select or battle session: \"{}\" (the reason: {})", s_rfNotice, why);
++		LatteOverlay_pushNotification("Netplay: " + s_rfNotice, 10500);
++	}
++	static void RbRfNoticeClear(const char* why)
++	{
++		if (s_rfNotice.empty())
++			return;
++		Log("[net] 0177: the refused match's notice off ({})", why);
++		s_rfNotice.clear();
++	}
++	static void RbRfNoticeTick()
++	{
++		if (s_rfNotice.empty())
++			return;
++		const sint64 now = NowNs();
++		if (now - s_rfNoticeAt < 10000000000ll)
++			return;
++		s_rfNoticeAt = now;
++		LatteOverlay_pushNotification("Netplay: " + s_rfNotice, 10500);
++	}
++
+ 	static void RbNetBoundary(uint64 K)
+ 	{
+ 		if (!RbNetOn())
+@@ -24644,7 +24951,30 @@ namespace Smash4Probe
+ 					cfg.recordPath = (rp.parent_path() / (rp.stem().string() + "_sudden_death" + rp.extension().string())).string();
+ 				}
+ 				cfg.hello = RbNetHello();
++				RbRfNoticeClear("a new battle session");
++				s_rfTaken = false;                    // 0177: this battle session's take (the guest's, at the agreement)
++				s_rfFailed.clear();
+ 				cfg.descriptor = RbNetDescriptor();
++				cfg.rulesTake = RbNetRulesTake;       // 0177
++				if (cfg.kind != Smash4Net::Kind::Replay)
++				{
++					// 0177 (the 0163 line, as the match plays it): the rules at the battle's first frame, and what changed since the set-up
++					const uint8* st = memory_base + RB_F2_SETTINGS;
++					std::string ch;
++					uint32 n = 0;
++					if (s_rfSetupHave)
++						for (uint32 i = 0; i < Smash4Net::SETTINGS_RULES_END; i++)
++							if (!Smash4Net::SettingsPerSide(i) && s_rfSetup[i] != st[i] && n++ < 48)
++								ch += fmt::format("{}+0x{:02x} {:02x} -> {:02x} ({})", ch.empty() ? "" : ", ", i, s_rfSetup[i], st[i],
++									Smash4Net::SettingsFieldName(i));
++					Log("[net] 0177: this match's rules (the battle's SETTINGS at its first frame, battle frame {}): {}; rules {}; SETTINGS +0x00 - +0xB3 "
++						"{}; since the set-up's end: {}{}", K + 1, Smash4Net::RulesSettingsText(st), Smash4Net::SettingsRulesValue(st),
++						Smash4Net::SettingsRulesHex(st), !s_rfSetupHave ? std::string("(no set-up seen before this session)") : n ? fmt::format("{} bytes changed: ", n) + ch :
++						std::string("no byte changed"), s_rfSeqCopy && memory_isAddressRangeAccessible(s_rfSeqCopy, Smash4Net::SETTINGS_SIZE) ? fmt::format("; the battle sequence's copy at 0x{:08x} (0x{:08x}'s){}", s_rfSeqCopy,
++						s_rfSeqSite, Smash4Net::SettingsTakeOffsets(memory_base + s_rfSeqCopy, st).empty() ? ", the same bytes" : ", OTHER bytes") :
++						std::string());
++					s_rfSetupHave = false;            // (the next set-up's)
++				}
+ 				{
+ 					std::unique_lock _l(s_netHashMutex);
+ 					cfg.parts = s_netParts;           // 0147: a refusal for the mod files names the folders that differ
+@@ -24760,6 +25090,11 @@ namespace Smash4Probe
+ 			if (game)
+ 			{
+ 				s_netGameOver = true;                 // 0127: the pads are live again (the sides have parted)
++				if (!s_net.Started())
++				{
++					RbRfNoticeSet(s_net.EndReason()); // 0177: the refused match's notice
++					RbRresArm("the match refused at its first frame: " + s_net.EndReason());   // 0177: the other player's results panel
++				}
+ 				if (s_netResult.compare(0, 6, "DESYNC") == 0)
+ 					RbNetResult(s_netResult + "\n" + s_net.EndReason() + RbNetLetThroughNote(), false);
+ 				else
+@@ -25059,6 +25394,18 @@ namespace Smash4Probe
+ 				else if (!IEq(rc, "on") && !IEq(rc, "1"))
+ 					Log("[net] CEMU_SMASH4_NET_RULES_CHECK={}: not on or info; on", rc);
+ 			}
++			s_rfMode = RB_RF_FIRST;                   // 0177
++			if (const char* rt = Setting("CEMU_SMASH4_NET_RULES_TAKE"); rt && *rt)
++			{
++				if (IEq(rt, "off"))
++					s_rfMode = RB_RF_OFF;
++				else if (!IEq(rt, "first"))
++					Log("[net] CEMU_SMASH4_NET_RULES_TAKE={}: not first or off; first", rt);
++			}
++			Log("[net] this build: {} (the protocol both PCs need: patches {}; the build each other's hello names, not compared); 0177: the guest "
++				"takes the host's rules {}", Smash4Net::BuildWords(s_netHelloPatches, s_netBuildId), s_netHelloPatches, s_rfMode == RB_RF_FIRST ?
++				"at the set-up and again at the battle's first frame (CEMU_SMASH4_NET_RULES_TAKE=first)" : "at the set-up only "
++				"(CEMU_SMASH4_NET_RULES_TAKE=off: a difference at the first frame refused)");
+ 			// 0155: CEMU_SMASH4_NET_OTHER_PANEL=cpu (the F2 bats: the other player's place a CPU panel showing its latest pick) / plain (the
+ 			// default fighter always) / off (the default: none, two humans join as before); CEMU_SMASH4_NET_VIRTUAL_PAD=auto (the default:
+ 			// Cemu's Controller 2 made with no device when the stand-in's channel has none) / off
+@@ -29359,6 +29706,7 @@ namespace Smash4Probe
+ 		RbRoomInstall();                              // 0164: the iroh room at the Online press
+ 		RbFpInstall();                                // 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE)
+ 		RbSdInstall();                                // 0158: Sudden Death played with rollback
++		RbRfInstall();                                // 0177: the battle sequence's SETTINGS copy
+ 		Rb144Defaults();                              // 0144: run 72's draw path and the quarantine's keep for host / join
+ 		RbLogRemovedSettings();                       // 0107
+ 		s_rbSession = s_rbStopped = s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+@@ -30565,6 +30913,8 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "olMenu", HLE_OlMenu);
+ 		osLib_addFunction("smash4probe", "olBar", HLE_OlBar);
+ 		osLib_addFunction("smash4probe", "sdEnter", HLE_SdEnter);     // 0158
++		osLib_addFunction("smash4probe", "rfCopyA", HLE_RfCopyA);     // 0177
++		osLib_addFunction("smash4probe", "rfCopyB", HLE_RfCopyB);
+ 		osLib_addFunction("smash4probe", "rnDraw", HLE_RnDraw);       // 0159
+ 		osLib_addFunction("smash4probe", "olCountdown", HLE_OlCountdown);   // 0159
+ 		osLib_addFunction("smash4probe", "fpPress", HLE_FpPress);     // 0168

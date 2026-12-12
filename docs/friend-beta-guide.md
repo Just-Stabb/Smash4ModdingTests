@@ -197,6 +197,9 @@ connect). The invite code is never written to the logs.
 | `refused: ... the players are in different slots` | the picks didn't reach the other PC in time (see the waiting messages below) |
 | `refused: ... the matches differ` | the same: the other PC's pick or the host's match didn't arrive in time |
 | `refused: ... the controls differ for P1 / P2` | a name tag's controls didn't reach the other PC (its pick came too late, or a bat without F2): start both again |
+| `This match isn't synced: ... Leave the match (pause, then press L + R + A + Start together) and start again from the character select.` | the match was refused at its start (the reason in the message and the `refused: ...` line): each PC is playing on alone. Leave it as it says (the results then go on without waiting for the other player) and pick again; send the logs if it happens twice |
+| `refused: ... the match's rules differ ... (SETTINGS +0x.. here .., there ..)` | the two games built different rules even after the guest took the host's (0177): start again from the character select, send both PCs' logs (the bytes named are what to look at) |
+| `the other player's build: ...; different from this one ..., the protocol the same, so you can play` | the two PCs run different kits that still play together; the same kit on both is best |
 | `refused: ... two players have the same player number` | the match set-up is broken (an old or mixed copy): back to the character select, start again; send the logs |
 | `refused: ... the players' numbers / colours differ` | the two PCs built the players differently: start both again; send the logs |
 | `the match can't be copied: ... CEMU_SMASH4_NET_STAGE: here each, there host` | one PC runs an older F2 bat: use the same F2 bats on both |

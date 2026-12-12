@@ -2333,6 +2333,143 @@ static void TestMesh0173()
 	printf("0173: the hellos of a room of 3 - 4 (two guests both join; one slot twice refused), the roster, the report and the mesh hello\n");
 }
 
+// 0177 (runs 114 / 118: the first match refused at battle frame 1, "the match's rules differ", though the guest took the host's SETTINGS
+// at the set-up): the descriptor's "~rules.bytes" names the offsets; a guest that takes the host's rules at the agreement
+// ("~rules.take=will", Config::rulesTake) agrees and plays; without the take (as 0159 - 0176) the same descriptors are refused; the
+// take never lets another difference (g) through
+static std::string Desc177(const uint8_t* st, const char* take, const char* g = "00112233")
+{
+	using namespace Smash4Net;
+	std::string d = std::string("g=") + g + "\nf0=aa\nrules=" + SettingsRulesValue(st) + "\n~rules.bytes=" + SettingsRulesHex(st) + "\n";
+	if (take)
+		d += std::string("~rules.take=") + take + "\n";
+	return d;
+}
+static void TestRulesTake0177()
+{
+	using namespace Smash4Net;
+	// the helpers
+	uint8_t host[SETTINGS_SIZE] = {}, guest[SETTINGS_SIZE] = {};
+	host[0x0B] = 1;                                  // Stock
+	host[0x62] = 0x62; host[0x63] = 0x70;            // 7 minutes in frames (0x6270)
+	host[0x67] = 3;                                  // 3 stocks
+	host[SETTINGS_ITEMS] = 2;
+	host[0xA8] = 0x11;                               // the seed: each side's own
+	memcpy(guest, host, SETTINGS_SIZE);
+	guest[0xA8] = 0x99;
+	CHECK(SettingsRulesValue(host) == SettingsRulesValue(guest));
+	CHECK(SettingsRulesHex(host) == SettingsRulesHex(guest) && SettingsRulesHex(host).size() == SETTINGS_RULES_END * 2);
+	guest[0x0B] = 0;                                 // run 114's pair: the guest's own Time, no time limit
+	guest[0x62] = guest[0x63] = 0;
+	guest[0x67] = 0;
+	guest[0x48] = 0x20;
+	std::vector<uint8_t> back;
+	CHECK(SettingsRulesParse(SettingsRulesHex(guest), back) && back.size() == SETTINGS_RULES_END && back[0xA8] == 0 && back[0x0B] == 0);
+	CHECK(!SettingsRulesParse("00", back) && !SettingsRulesParse(std::string(SETTINGS_RULES_END * 2, 'z'), back));
+	const std::string w = RulesBytesWords(SettingsRulesHex(guest), SettingsRulesHex(host));
+	CHECK(w == "SETTINGS +0x0b here 00, there 01 (the rule type: 0 Time, 1 Stock, 2 Coin); SETTINGS +0x48 here 20, there 00 (flag bytes); SETTINGS "
+		"+0x62 - +0x63 here 0000, there 6270 (the time in frames); SETTINGS +0x67 here 00, there 03 (the stocks)");
+	const std::vector<uint32_t> offs = SettingsTakeOffsets(guest, host);
+	CHECK(offs == std::vector<uint32_t>({ 0x0B, 0x48, 0x62, 0x63, 0x67 }));
+	uint8_t tail[SETTINGS_SIZE];
+	memcpy(tail, host, SETTINGS_SIZE);
+	tail[0xB0] = 5;                                  // +0xAC - +0xB3: compared, never taken
+	CHECK(SettingsTakeOffsets(tail, host).empty() && SettingsRulesValue(tail) != SettingsRulesValue(host));
+	CHECK(DescSetKey("a=1\nb=2\n", "b", "3") == "a=1\nb=3\n" && DescSetKey("a=1\n", "c", "x") == "a=1\nc=x\n" && DescSetKey("a=1", "c", "x") ==
+		"a=1\nc=x\n");
+	CHECK(BuildWords("0101-0177", "0177 abc1234") == "patches 0101-0177, commit abc1234");
+	CHECK(BuildWords("0101-0177", "0179 abc1234") == "patches 0101-0179 (protocol 0101-0177), commit abc1234");
+	CHECK(BuildWords("0101-0173", "") == "patches 0101-0173, commit (not sent: a build before 0177)");
+	CHECK(BuildsCompared("0101-0177", "0177 abc1234", "0101-0177", "0177 abc1234") == "the other player's build: patches 0101-0177, commit "
+		"abc1234; the same as this one");
+	CHECK(BuildsCompared("0101-0177", "0177 abc1234", "0101-0177", "0178 def5678").find("the protocol the same, so you can play") != std::string::npos);
+	CHECK(BuildsCompared("0101-0177", "0177 abc1234", "0101-0173", "").find("the protocols differ") != std::string::npos);
+	// the hellos: "~build" isn't compared; the protocol's refusal names both builds
+	CHECK(Compare("patches=0101-0177\n~build=0177 abc1234\n", "patches=0101-0177\n~build=0178 def5678\n").empty());
+	CHECK(Compare("patches=0101-0177\n~build=0177 abc1234\n", "patches=0101-0173\n") == "the builds' protocols differ (patches 0101-0177 here, "
+		"0101-0173 there; this build: patches 0101-0177, commit abc1234, the other's: patches 0101-0173, commit (not sent: a build before 0177)): "
+		"both PCs need the same build");
+	CHECK(MatchHelloCompare("f2=1\nrole=host\nmatch=pick\npatches=0101-0177\n~build=0177 abc1234\nstagekinds=0x96\nhooks=on\n",
+		"f2=1\nrole=join\nmatch=pick\npatches=0101-0177\n~build=0177 fff0000\nstagekinds=0x96\nhooks=on\n").empty());
+	CHECK(MatchHelloCompare("f2=1\nrole=host\nmatch=pick\npatches=0101-0177\n~build=0177 abc1234\nstagekinds=0x96\nhooks=on\n",
+		"f2=1\nrole=join\nmatch=pick\npatches=0101-0173\nstagekinds=0x96\nhooks=on\n") == "the builds: here 0101-0177, there 0101-0173 (this "
+		"build patches 0101-0177, commit abc1234, the other's patches 0101-0173, commit (not sent: a build before 0177); both PCs need the same build)");
+	// the descriptors' comparison: the offsets named; "~rules.take" / "~rules.bytes" not compared on their own
+	const std::string dh = Desc177(host, nullptr), dg = Desc177(guest, "will");
+	const std::string why = Compare(dg, dh);
+	CHECK(why.find("the match's rules differ between the two games (the time, stock, switches or other rules; SETTINGS +0x0b here 00, there 01") !=
+		std::string::npos && why.find("rules.bytes") == std::string::npos && why.find("rules.take") == std::string::npos);
+	CHECK(Compare(Desc177(host, "will"), Desc177(host, "done")).empty());
+	// run 114's match 2 / run 118's match 1, as 0159 - 0176 had it: refused at the first frame
+	SimLink none;
+	{
+		PeerRun r;
+		RunPeers(r, 50, PeerConfig(Kind::Host, Hello("host", "vpad0"), dh, none, ""), PeerConfig(Kind::Join, Hello("join", "kpad0"), Desc177(guest,
+			nullptr), none, ""));
+		for (int p = 0; p < 2; p++)
+			CHECK(r.started[p] && r.ran[p] == 0 && r.s[p].EndReason().find("the match's rules differ") != std::string::npos &&
+				r.s[p].EndReason().find("SETTINGS +0x62 - +0x63 here") != std::string::npos);
+		printf("0177: without the take (CEMU_SMASH4_NET_RULES_TAKE=off, as 0159 - 0176): refused: %s\n", r.s[1].EndReason().c_str());
+	}
+	// 0177: the guest takes the host's bytes at the agreement and both play the match
+	{
+		PeerRun r;
+		Config hc = PeerConfig(Kind::Host, Hello("host", "vpad0"), dh, none, ""), gc = PeerConfig(Kind::Join, Hello("join", "kpad0"), dg, none, "");
+		uint8_t mine[SETTINGS_SIZE];
+		memcpy(mine, guest, SETTINGS_SIZE);
+		int calls = 0, takes = 0;
+		hc.rulesTake = [&](const std::string&, const std::string& ours, const std::string& role) {
+			CHECK(role == "join");
+			return ours;                             // the host takes nothing
+		};
+		gc.rulesTake = [&](const std::string& theirs, const std::string& ours, const std::string& role) {
+			calls++;
+			if (role != "host")
+				return ours;
+			std::vector<uint8_t> b;
+			const auto k = ParseKeys(theirs);
+			if (takes || !k.count("~rules.bytes") || !SettingsRulesParse(k.at("~rules.bytes"), b))
+				return ours;
+			for (uint32_t o : SettingsTakeOffsets(mine, b.data()))
+				mine[o] = b[o];
+			takes++;
+			return Desc177(mine, "done");
+		};
+		RunPeers(r, 50, hc, gc, 300);
+		for (int p = 0; p < 2; p++)
+		{
+			CHECK(r.started[p] && r.ran[p] == 50);
+			CHECK(r.s[p].EndReason() == "the test's match end");
+		}
+		CHECK(takes == 1 && calls >= 1 && memcmp(mine, host, 0xA8) == 0 && mine[0xA8] == 0x99);   // the host's rules, the seed its own
+		CHECK(SettingsRulesValue(mine) == SettingsRulesValue(host));
+		printf("0177: the guest took the host's rules at the agreement (%d calls, %u bytes): both played 50 frames\n", calls, (unsigned)offs.size());
+	}
+	// the take never lets another difference through (the battle itself, g): refused as before
+	{
+		PeerRun r;
+		Config hc = PeerConfig(Kind::Host, Hello("host", "vpad0"), dh, none, ""), gc = PeerConfig(Kind::Join, Hello("join", "kpad0"),
+			Desc177(guest, "will", "00112299"), none, "");
+		int calls = 0;
+		gc.rulesTake = [&](const std::string&, const std::string& ours, const std::string&) { calls++; return ours; };
+		RunPeers(r, 50, hc, gc);
+		for (int p = 0; p < 2; p++)
+			CHECK(r.started[p] && r.ran[p] == 0 && r.s[p].EndReason().find("refused") != std::string::npos);
+		CHECK(calls == 0 && (r.s[0].EndReason().find("g: here") != std::string::npos || r.s[1].EndReason().find("g: here") != std::string::npos));
+		printf("0177: the rules and the battle differ: refused (no take): %s\n", r.s[0].EndReason().c_str());
+	}
+	// a take that fails ("~rules.take=failed" in the descriptor it returns): refused, not held
+	{
+		PeerRun r;
+		Config hc = PeerConfig(Kind::Host, Hello("host", "vpad0"), dh, none, ""), gc = PeerConfig(Kind::Join, Hello("join", "kpad0"), dg, none, "");
+		gc.rulesTake = [&](const std::string&, const std::string&, const std::string&) { return Desc177(guest, "failed"); };
+		RunPeers(r, 50, hc, gc);
+		for (int p = 0; p < 2; p++)
+			CHECK(r.started[p] && r.ran[p] == 0 && r.s[p].EndReason().find("the match's rules differ") != std::string::npos);
+		printf("0177: a take that failed: refused\n");
+	}
+}
+
 int main()
 {
 	TestPlans();
@@ -2390,6 +2527,7 @@ int main()
 	TestPacks0151();                                 // 0151
 	TestEach0152();                                  // 0152
 	TestMesh0173();                                  // 0173
+	TestRulesTake0177();                             // 0177
 	printf(s_fail ? "%d FAILED\n" : "net mapping test: all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

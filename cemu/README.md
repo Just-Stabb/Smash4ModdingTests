@@ -7509,8 +7509,95 @@ Checked here (0176):
   0x02C88288 read the same in cross_f v288 and be400445.
 - Sent as `cemu-smash4-0176-friend-kit-F5.zip` (sha1 3cd4c1db...), for `F5_probe.bat` 4.
 
+### 0177: the guest takes the host's rules again at the battle's first frame; a refused match said on screen; each player's build shown
+
+Runs 114, 117, 118 and 119 (two PCs, the F4 bats, the host never opened the Rules screen). Run 114's first match played clean (9602
+frames); its second match was refused at battle frame 1: "the match's rules differ between the two games (the time, stock, switches
+or other rules)". Run 118's first match was refused the same way. Runs 117 (10980 frames) and 119 (8480 frames) played clean. In
+every one of these set-ups the guest had taken the host's SETTINGS (its take's hash equal to the host's, `1e96e32694665ac4,items=2`),
+and its 'M' writes changed only player bytes: D +0x404 / +0x448 - +0x46F and MODE +0x00 - +0x1A were already the host's. The bytes
+changed after the set-up: the clean matches' first-frame hash (`7850dca54d916ce7,items=2` on both PCs) is not the set-up's, so the
+game writes the rules range between the set-up and the first frame on every match, and in the refused ones it wrote different bytes
+on the two PCs. The refusals came with the stage picks differing (run 118: host `0a0a00...`, guest `1e1e01...`), and with them the
+same (run 114's second match, both `1e1e01...`); run 114's first match had them different and played. So the cause isn't the picks
+alone; the writer wasn't found in the code read (below), and the descriptor now carries the bytes so the next refusal names them.
+
+What was read (cross_f v288 and be400445, every word the same; `check_gameplay_sites.py`'s 0177 sites, 0 of 1515 differ):
+- **The set-up** 0x02176C04: 0x02176C1C bl 0x0301347C (the rule object from MODE, the save's rules via 0x0300174C, and from D +0x458:
+  0x03013530 lbz +0x45B the type, +0x460 the stocks / minutes, +0x468 Stock's time limit, +0x48C the seed), 0x02176C5C bl 0x03013858
+  (SETTINGS built: +0x08 the type 0x0301391C, +0x14 the mode 0x03013924, +0x54 the object's +0x2C 0x03013A24, +0x58 = 0, +0x5C - +0x5E
+  8 / 0xFF / 0x78, +0x60 the time in frames, +0x64 the stocks, +0x6C the items, +0xA0 / +0xA4 floats, +0xA8 the seed 0x03013A50,
+  +0xAC / +0xAD / +0xB0 = 0), 0x02176C60 (0148's hook: no SETTINGS write in 0x030133FC). The stage step 0x02177294 / 0x02177298
+  (0x03014638: the pick into D +0x470; 0x03014E28 -> 0x0301480C) writes the stage block at MENUSAVE +0x26C, just past SETTINGS (not in it).
+- **SETTINGS' writers** (every store through its two getters 0x02FFFF4C / 0x03003348, 931 callers): the select keeps +0x58 and puts it
+  back (0x02173B7C / 0x02173C58); the battle's start writes +0xAC / +0xA8 (0x028321EC / 0x02832234, the net path's seed), +0xAD
+  (0x0286475C) and +0xB0 (0x02864730; 0x02A5EDEC, a word of the scene manager [0x102F7050]); the rest are other modes' (Event's +0x48 /
+  +0x4B, Classic, the Orders, a replay's copy). None of them explains a per-PC difference in +0x00 - +0xAB: **not found**.
+- **The battle sequence's copy**: SETTINGS (0x23C bytes) copied into the sequence's +0x13C before the battle's frames at 0x02FF0BE0
+  (in 0x02FF0B7C, after its mode's vtable +0x284 call: a mode's own set-up, the likeliest writer, not read) and 0x02832238 (the net
+  path). Both memcpy calls are hooked (the copy's address noted, the copy runs as the game's).
+
+What 0177 does:
+- **The take at the agreement** (CEMU_SMASH4_NET_RULES_TAKE=first, the default; off: refused as 0159 - 0176). The guest's descriptor
+  says `~rules.take=will`. When the host's descriptor differs from it in the rules alone (`rules`; every other key equal, the
+  gameplay checksum `g` included), the link hands it to the probe (Smash4Net's `Config::rulesTake`): the guest writes every byte of
+  SETTINGS +0x00 - +0xAB that differs from the host's (`~rules.bytes`), the seed +0xA8 - +0xAB kept, into SETTINGS, into the sequence's
+  copy (when it holds this side's bytes) and into the rollback store's saved copy (the mirror: F0 was saved just before, so a restore
+  to F0 keeps the host's bytes), logs them byte by byte ("[net] 0177: the host's rules taken at the battle's first frame ... +0x0b 00
+  -> 01, ..."), and agrees with its descriptor built again (`~rules.take=done`). Once a battle session; never from another guest (a room
+  of 3 - 4: each guest takes the host's, its new descriptor goes to every link). The host's side holds (no refusal) while the guest's
+  says `will`. +0xAC - +0xB3 (written on each PC at the battle's start, not rules) are compared but never taken: when they differ the
+  take fails (`~rules.take=failed`) and the match is refused with the bytes named.
+- **Why it is safe** (inferred, not proven): the take runs at the first boundary (battle frame 1 in runs 114 / 118), before any frame
+  of the session; the gameplay checksum at F0 is compared at the same barrier, so a rule the game had already turned into
+  state (the fighters' stocks, the timer) shows there and is refused as before; the item spawners read +0x6C live (0x02CC4854), and
+  read the same byte on both PCs afterwards; desync detection checks every frame after.
+- **The bytes in the descriptor**: `~rules.bytes` (SETTINGS +0x00 - +0xB3 at the first frame as hex, the seed 00; info only) and
+  `~rules.setup` (what changed since this side's set-up). A rules refusal names each run of bytes: "SETTINGS +0x62 - +0x63 here 6270,
+  there 0000 (the time in frames)". The first frame's log line: "[net] 0177: this match's rules (the battle's SETTINGS at its first
+  frame ...): Stock: 3 stocks, 7-minute limit; ...; since the set-up's end: N bytes changed: +0x.. aa -> bb (field)": the 0163 line as
+  the match plays it (the set-up's lines stay, labelled as before).
+- **The host's 'R' (0163)**: run 114's 'R' 1, sent at the select's entry (0x0217750C), carried D +0x458 as zeros ("Time: no time
+  limit") before the select filled it from the Smash rules; the guest was shown that. 'R' isn't sent while D +0x458 is all zeros, and
+  the lobby's tick sends it again whenever what it carries changes (the fill, the Rules screen, a rematch's select). The guest shows each
+  new one ("the host's rules for the match: ..."). The guest's own select display isn't rewritten: D +0x458 / MODE are what 0152 puts
+  back at the select's entry and MODE is the save's rules; every set-up still writes the host's into both ('M', 0148) and SETTINGS
+  ('T', 0159), and the first frame takes them again.
+- **A refused match** (never started): each PC plays on alone (ending the battle for both wasn't shown safe, so it isn't done). The
+  screen says, until the next character select or battle session (pushed again every 10 s), in plain words by reason: "This match
+  isn't synced: the two games' rules differ. Leave the match (pause, then press L + R + A + Start together) and start again from the
+  character select." (rules / the players' places / controls / builds / no answer / the battle itself). 0147's results are armed as for
+  a started session: the other player's "confirms here" bit is cleared (run 114's refused match went to the results with both panels
+  waiting on this PC's pads). The next match (read in the code, not yet played): the select's entry puts 0152's bytes back as after
+  any battle, and the match link's sequence numbers go on as after a played match.
+- **Each player's build** (the user's request): the hellos (the battle's and the match link's) carry `~build=0177 abc1234` (the last
+  patch applied and the commit built from: the workflow passes `-DSMASH4_PATCH_LAST` / `-DSMASH4_BUILD_COMMIT`; "local" without them;
+  info only, so builds of one protocol play together). "[net] this build: patches 0101-0177, commit abc1234" at start-up; "[net] 0177:
+  the other player's build: ...; the same as this one" (or "different ..., the protocol the same, so you can play") when its match-link
+  hello comes (also on screen) and at the battle's agreement. A protocol refusal names both builds. The workflow's exe check also
+  looks for the commit.
+- **The hello: 0101-0177.** The descriptor's agreement has a new step (a rules-only difference held, the take, the 'd' answer naming
+  the descriptor it agreed to), which a 0101-0173 build doesn't have: a mix would be refused as rules anyway, so the protocol says so.
+
+Checked here (0177):
+- `net_mapping_test.cpp` `TestRulesTake0177`: the byte words, the take offsets, the build words; two real sessions with run 114's pair
+  of SETTINGS (the guest's own Time, the host's Stock 3 / 7 minutes): without the take refused ("the match's rules differ ... SETTINGS
+  +0x62 - +0x63 here 0000, there 6270"); with it the guest takes the bytes once (the seed kept) and both play 50 frames; the rules and
+  `g` both differing: refused, no take; a failed take refused. **Without the fix** (the take turned off in the link) the take case fails
+  as run 114 did: refused at the first frame.
+- `rollback_store_test.cpp` `TestRules0177`: the setting, the hellos' `~build` (not compared), the guest's descriptor keys, the take
+  (SETTINGS, the store's mirror and the sequence's copy written, byte by byte in the log; once; not from a guest; +0xAC - +0xB3 never;
+  no bytes: failed; off / the host: no take), the copy hooks (a word not as read: none), the refused notice's words and its 10 s
+  repeat; `TestRulesHost0163`: 'R' not sent with D +0x458 zeros, sent once filled, again only when it changes. The hello tests now
+  `0101-0177`. **Without the fix** (the take and the 'R' refresh turned off in the probe) 18 checks fail: the 'R' refresh (never
+  sent once filled or changed) and the take (SETTINGS not written, no log line, no notice, the +0xAC and no-bytes cases not refused).
+- A fresh tree of 29f2f1f + 0101 - 0177: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1515 differ),
+  `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py`.
+- Open: which code writes SETTINGS' rules range between the set-up and the first frame (the mode's vtable +0x284 call before the
+  sequence's copy is the first place to read); the next refusal's `~rules.bytes` words name the offsets.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0176), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0177), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
