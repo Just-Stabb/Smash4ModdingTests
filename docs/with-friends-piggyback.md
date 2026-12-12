@@ -861,3 +861,225 @@ One PC, the 0177 - 0179 kit (Actions run 48927717522), `F5_probe.bat` 5; Create 
 - **The next wall:** TaskMatching's success. On 1 the controller makes its own station through the lib::net session (0x029EBE54) and
   waits up to 0x708 frames for NETROOM +0x2E00 == 2; that needs a match session the probe can't fake. This is where the bridge to our
   own netplay link starts (made-up profiles for each player, Cemu still offline).
+
+## 15. The room bridge: design
+
+Design only (nothing here is implemented). The question: what TaskMatching's success needs, what the room needs after it, and the
+smallest set of Cemu-side stand-ins that lets Create Room / Join reach the game's own room (the With Friends character select) with
+our iroh link carrying the room in place of Nintendo's servers. The user's constraints hold throughout: no online files, Cemu never
+contacts Nintendo or Pretendo, made-up profiles per player are fine, Cemu runtime hooks only (no new rpx), and the battle stays our
+rollback (the F2 - F4 path: the host's match copied to the guest).
+
+Every address is cross_f v288's. **Both exes agree word for word** over every range read for this section (compared again for it):
+the room code `0x029D8000-0x029F6000`, lib::net `0x03384000-0x033B0000`, the game's Pia wrapper `0x0345E000-0x0345F000`, the event
+hub `0x030B6300-0x030B6A00`, the friend sequence's phases 2 - 4 `0x021788C8-0x02178C80`, and the data at `0x10156F18` (the hub's
+vtable) and `0x104188D8` (the message type -> channel table): zero differences. Tags: **proven** = read in the code; **inferred** =
+what the code suggests, for a run to confirm.
+
+### 15.1 A correction: the controller waits for NETROOM +0x11B10, not +0x2E00 (proven)
+
+The controller's update 0x029DA120 sets `r6 = 0xED10` before its jump table (0x029DA17C `lis r6, 1` / 0x029DA180 `addi r6, r6,
+-0x12f0`; the table's entries are `b` words, state i at 0x029DA1C8 + 4i). State 7 (0x029DA5FC) does `add r6, r31, r6` (r31 =
+NETROOM) and `lwz r10, 0x2e00(r6)`: the word it waits on is **NETROOM +0x11B10 = R +0xED10**, R being the record block at NETROOM
++0x2E00. Sections 13 / 14 (and 0179's watch line) read R +0, which is another field; that is why run 122 saw +0x2E00 stay 0xFFFFFFFF.
+Call R +0xED10 **the join state**. State 7 (counter +0x468, limit 0x708 frames):
+
+| join state | the controller does |
+| --- | --- |
+| 2 | **success**: state 8, +0x454 = 1, +0x458 = 1, +0x44C = 1, `0x029ED8C0(NETROOM, 2)` (NETROOM +0x1378C = 2: the room's main state machine at NETROOM +0x13788 is asked to go on) |
+| 3 | +0x458 / +0x44C = 2, state 0 (0x029D87A8), NETROOM's error -0x3EC (0x029EB730) |
+| 4 | the same error, state 3 |
+| 0 / 1 | waits; after 0x708 frames the same error |
+
+Who writes the join state (proven; every store to R +0xED10 in the room code):
+
+| writer | value | when |
+| --- | --- | --- |
+| 0x029E6F18 (R's "take a record for my station", from 0x029EBE54) | **1** | the lib::net session says this PC is not the host (0x029EE838 -> session +4 == 0) |
+| | **2** | the host: a free station record found (0x029E4DD4), filled (+4 = 1, +9 = 1, +0x148 bit 0x8000), R +0xED14 = 1 |
+| | **3** | no record free (room full) |
+| 0x029E7964 (the setter), reached only from the type 0x8F message's handler 0x029EE4E4 | the message's word | a refusal from the host (0x029EBD0C sends 0x8F with 4) |
+
+**Open (the one gap in the reading):** on a guest the join state goes to 1 and no store of 2 was found: the host's answer 0x8E
+(below) is taken by 0x029EE424 -> R 0x029E763C, which sets R +0xED14 = 1 and the slot bytes but not +0xED10. Either a store reached
+indirectly was missed, or the guest's state 7 leaves another way. Stage 0181's write watch on the guest's NETROOM +0x11B10 answers it;
+its fallback is to write 2 through the game's own setter 0x029E7964 once 0x029EE424 has taken the host's record (section 15.6).
+
+### 15.2 TaskMatching's success path (kinds 3 and 5)
+
+- **The handlers on 1 write almost nothing (proven).** 0x029DBCB0 (kinds 2 / 3 / 7) and 0x029DBD50 (kind 5): on 1 only NETROOM
+  +0x137B0 = 0 (the request no longer busy) and the controller's +0x44C = 1; on 2 / 3 also +0x458 = 2 and NETROOM's error 0x029EB9D0.
+- **The controller then (proven):** states 2 / 3 / 6 (0x029DA594) see +0x44C == 1 and call 0x029D9FA0: unless already in state 7,
+  `0x029EBE54(NETROOM)` (the own station), state 7, the timer cleared (0x029D8470), +0x468 = 0.
+- **0x029EBE54, the own station (proven):** reads the lib::net session object `[0x104292F0]` (0x0338D0FC ignores its argument and
+  returns that word): its +0xC (0x0339AD88, this PC's **station id**), +4 (0x0339AD80, **is host**), and nn_fp `GetMyPrincipalId`
+  (0x0339747C). It does nothing if the join state is already set. Then:
+  - **host** (+4 set): `0x029EBBC8(NETROOM +0x48, info)` puts the station in NETROOM's station table (4 entries of 0x14 bytes at
+    NETROOM +0x60: +0 station id (0xFF empty), +4 principal id, +8, +0xC state 2, +0x10 the host byte; table +0 the host's index,
+    +1 the local index), then `0x029E6F18(R, index, NETROOM +0xB0, [NETROOM +0x1C4])`: join state 2 (above). NETROOM +0xB0 is this
+    PC's 0x120-byte player block (+0x114 = the number of players on this PC: 0x029E6F18 takes a record for each, inferred).
+  - **guest** (+4 clear): sends room message **0x8D** "to the host" (dest -1) with the 0x14-byte station info and the 0x120-byte
+    player block, then 0x029E6F18 with no station: join state 1.
+- **What TaskMatching itself would have made** (its helpers 0x033AAF1C / 0x033AB298 / 0x033AB530, section 4.3): the NEX gathering
+  (NetSystem +0xF0's +0x2C / +0x3C / +0x4C) and the Pia session (0x0345E83C / 0x0345E8E8). The room code never reads either
+  directly (below): it reads the lib::net session object and talks through lib::net's messages. That is what makes a bridge small.
+
+### 15.3 What the room code uses of lib::net (proven: every call from 0x029D8000-0x029F6000 into lib::net / Pia)
+
+| what | where | count |
+| --- | --- | --- |
+| the session object `[0x104292F0]` | getter 0x0338D0FC; +0 == 1 "in session" (0x0339AD6C, NETROOM's update 0x029ED284); +4 host (0x0339AD80); +0xC own station id (0x0339AD88); a member's round trip (0x0339AD90, 0x029EEAF0); a member lookup (0x0339B150, 0x029E6318) | 19 |
+| **send a message** | to a station 0x0338CE60 / 0x0338CF50, "to the host" 0x0338CEB0, "to all" 0x0338CF00 / 0x0338CF9C: all four end in **0x033949DC** (lib::net's send queue) | 5 |
+| the listener | register 0x0338D030 (from 0x029ED258, NETROOM's state 1 at login) / unregister 0x0338D084 | 2 |
+| the requests | InetStart, Referee, TaskMatching, Search, Update, Cleanup, TerminateStart, Login, Logout (0x0338B9C0 - 0x0338C8E8) | 13 |
+| other | the session clock word 0x03395250 (via 0x0338CFE8), 0x0338D000 (Pia call guarded by null), timers 0x0339D154 / 0x0339D188 / 0x0339D1E8 (OSGetTime only), 0x0338B100 x5, 0x0338B5xx (the Referee record), 0x03A58250 x1 (0x029EFF60, not read) | |
+
+**The session object is refreshed every frame (proven).** lib::net's update 0x0339C1F8 calls `0x0345EA18([0x103408D8])` (which, only
+when the context's byte 0 and +4 are set, fills the context's +8 block from NetSystem +0xF0 / Pia: 0x0339B228) and then **copies
+0x158 bytes from the context +8 into `[0x104292F0]`** (0x0339AE2C at 0x0339C258). InetStart's start is what sets the context's byte
+0 and +4 (pass 4 doesn't run it), so offline the copy is of an empty block every frame. Its layout (0x0339B228, 0x0339B388, 0x0339AEC4,
+0x0339B0F4): +0 state (1 when NetSystem +0xF0's +4 == 2), +4 host, +8 own member index, +0xC own station id, +0x14, **16 members of
+0x14 bytes at +0x18** (+0 1 present / 2 acknowledged, +4 station id or -1 free, +8 a second id, +0xC / +0x10 the round trip as
+floats). The host broadcasts the member list as lib::net's own message type 4 when it changes, and answers a new member with types
+0xE / 0x11 (0x0339B2A0 - 0x0339B470): lib::net's membership protocol runs on its own message layer.
+
+### 15.4 The message layer (proven unless marked)
+
+- **Send:** 0x033949DC(NetSystem, header, data, length) copies a 0x14-byte header (+0 type, +4 a 16-bit sequence from `[0x104292F4]`,
+  +8 the station id, +0x10 flags: bit 1 / 2 / 4 = reliable / to the host / to all, inferred from the four callers) and the data into
+  a ring at NetSystem +0 .. +0x10 (records of 0x1C + length, rounded to 8). The flush 0x03394E80 (from 0x0339BB7C) hands them to Pia's
+  protocols; it does nothing while NetSystem +0xA986C is 0, which only InetStart's start sets (0x03394D20, from 0x033AA20C).
+- **Receive:** Pia's two protocols are read by 0x03395530 / 0x033957D8 (from 0x03395094, only while Pia's session `[0x10450290]`
+  exists and its +0x58 == 1): a message of type < 0x7F goes straight to lib::net's own listener (NetSystem +0xA9870: the membership
+  above), one of 0x7F and up into a ring (NetSystem +0x418 capacity, +0x41C count, +0x420 / +0x424 head / tail, +0x428 records).
+  **0x033948B8** (each frame from 0x0339C268) drains that ring, while the enable byte NetSystem +0xA9C7C is set (0x03394D20 again),
+  calling the game's listener `[NetSystem +0xA9874]`'s vtable +0x14 (listener, source station id = record +0xC, type = record +0,
+  record). The listener is NETROOM (its event hub, ctor 0x030B64C0, vtable 0x10156F24; +0x14 = 0x030B68B8).
+- **The hub (0x030B68B8):** maps the type to a channel with the table at 0x104188D8 (channel 0: 0x80 - 0x83, 1: 0x84 - 0x85, 2:
+  0x86 - 0x8C, **3: 0x8D - 0xA0, the room**, 4: 0xA1 - 0xA3, 5: 0xA4 - 0xA5, 6: 0xA6), wraps it with the station's index
+  (0x029EEB0C) and calls the channel's listeners. Channel 3's listener is NETROOM +0x1D0's 0x029E1EB4 (registered by 0x029E18E0 at
+  login); channel 6's is 0x029EC8A0 (a station index < 4 -> 0x029EC6D0: a station leaving, inferred).
+- **The room's messages (channel 3).** The messenger at NETROOM +0x1D0 (begin 0x029E1D74 / 0x029E1CE8, append 0x029E1DF0, send
+  0x029E1C34) puts a **CRC-32 of the payload in its first word**; 0x029E1EB4 checks it, takes only 0x8E / 0x8F until this PC has a
+  room record (0x029E2BD0), and dispatches on type - 0x8D (table 0x029E1F78):
+
+| type | sent by (size, to) | handled by | what (inferred from the code around it) |
+| --- | --- | --- | --- |
+| 0x8D | 0x029EBF60 (0x14 + 0x120, to the host) | 0x029EE40C -> 0x029EBD0C | **join request**: the host adds the station (0x029EBBC8), takes it a record (0x029E7304) |
+| 0x8E | 0x029EBDBC (0x68 + 0x658, to all) | 0x029EE424 | **joined**: the host's station table and the new station's record |
+| 0x8F | 0x029EBE18 (4, to all) | 0x029EE4E4 | **refused**: the join state = the word (4) |
+| 0x90 / 0x91 | 0x029F4E84 (0x18) / 0x029F4B4C (0x60) | NETROOM +0x13238's 0x029F5654 / 0x029F56E4 | the room object's own sync (not read) |
+| 0x92 | 0x029E4A94 (a station record's **0x658-byte part at +0xC**, via 0x029E3898 -> 0x029E1CE8) | R 0x029E73DC | **a station's record update**: section 4.4's "records replicated whole" is how the game does it (the same part 0x8E carries) |
+| 0x93 / 0x94 / 0x9A | 0x029E810C / 0x029E5A08 / 0x029E3958 | R 0x029EAFAC / 0x029EB114 / 0x029E97A8 | record parts (not read) |
+| 0x95 / 0x96 | 0x029E1660 / 0x029E67BC (2, to all) | R 0x029E84EC / 0x029EAE90 | (not read) |
+| 0x97 | | NETROOM 0x029EFFA4 | (not read) |
+
+Channels 0 - 2 carry types 0x81 - 0x83 / 0x88 sent from 0x029F15E0 - 0x029F3EF8 (NETROOM +0x13238's in-match side, inferred) and are
+not needed for the room.
+
+### 15.5 After the success: the room screen, the start, the battle
+
+- **The room is the With Friends character select.** NETROOM +0x1378C = 2 moves NETROOM's main state machine (+0x13788, jump table
+  0x029EDA9C); the friend sequence's phase 3 tests the record block (0x029EEEF4 -> R 0x029E5810) and goes to phase 4
+  (`CharacterSelectFriendScene`, rules), then 5 / 6 (stage select, rules), 7 (the waiting stage), 8 (the all-ready gate on the host
+  record's ready mask +0x138), 9 (`MeleeScene`), 0xA - 0xC (back to the room): section 4.7. **Proven** for the phases' code;
+  **inferred** that phase 3 waits for exactly this.
+- **What it needs to show the other player:** the station table (NETROOM +0x48, from 0x8D / 0x8E), the other station's record (the
+  0x8E answer, then 0x92 updates: its fighter, costume, ready bits), and its player block (the 0x120 bytes in 0x8D: name, Mii and
+  the PC's player count, inferred). **All of it is the other PC's own game state, serialized by its own game.** The host's rules and
+  stage pick travel the same way (the host's record; section 4.5, inferred). The friend list row needs the other player as a friend
+  with a joinable presence (section 11's made-up friend, now fed from the link).
+- **Pia / NEX calls on the way (proven for what the room code calls):** none directly. From the room on, the controller asks only for
+  Update (kind 8, a NEX gathering update, 0x0338C8E8 from 0x029D9EDC: when the room changes, inferred), and at the end Cleanup /
+  TerminateStart; nn_fp `UpdateGameMode` (the presence). Everything else is lib::net messages.
+- **The battle** is section 5's option (b): at phase 9 the online byte, the SETTINGS net type and input mode 1 (0x02FF298C) are put
+  to local for the battle, the F2 kit's match copy runs from a second entry at the friend set-up 0x02176380, the rollback plays, and
+  phases 0xA - 0xC take everyone back to the room. The game's own in-match messages (channels 0 - 2, lockstep input) are never used.
+
+### 15.6 Where the stand-ins go: three approaches
+
+| | **A. Answer the room's state** | **B. Real Pia over our socket** | **C. Bridge lib::net's message layer (recommended)** |
+| --- | --- | --- | --- |
+| idea | hooks answer every lib::net / Pia call and **write NETROOM's records, station table, slot map and ready masks** from our link (section 4's trick route) | run InetStart's start, TaskMatching, Pia's session for real; replace nsysnet / Pia's transport with the iroh link | answer TaskMatching with 1, **fake only the lib::net session object**, and carry **the game's own room messages** (0x033949DC out, 0x033948B8 in) over iroh |
+| what must really exist | nothing of Pia / NEX; our own copy of every record layout | NexFacade, a NEX gathering (CreateMatchmakeSession / JoinMatchmakeSession), NEX login (the 102-1021 token), NAT detection, Pia session keys and station URLs from NEX | NETROOM and its messenger (the game's, already alive offline: the listener is registered at login), the session block (0x158 bytes we write) |
+| what we must know | the 0x3A18 records, the 0x658 room state, the slot map, every field each screen reads | NEX's and Pia's protocols, i.e. **a NEX server in Cemu**, which the main line excludes ("do not emulate NEX / Pia / servers") | the session block (read, 15.3), the message record (read, 15.4), the member list; **not** the record layouts: the game serializes them |
+| hooks | many, one per field and per screen | few in the game, but a server emulator outside it | ~6 (15.7) |
+| risk | high: every missed field is a wrong screen or a desync | very high, and against the constraints (B can't start without NEX login: no online files) | medium: the open points in 15.8 |
+| 3-4 players | per-record work again | (as the game) | routing by station id over the 0173 mesh |
+
+**Recommendation: C.** It is A done at the right height: the game keeps doing all of its own room logic on both PCs (join, record
+assignment, picks, ready, host migration), the bytes on the link are the game's own messages with their own CRC, and Cemu fakes only
+what TaskMatching and Pia would have left behind: one result, one 0x158-byte block per frame, and a message pipe. B is rejected: it
+needs the NEX login this whole route exists to avoid, or a NEX server in Cemu.
+
+### 15.7 Approach C in detail (hooks in Cemu, code-word checked as 0168 - 0179; inferred until each stage's run)
+
+1. **The results** (pass 5's writer by getter field): TaskMatching kind 3 (Create Room) and kind 5 (Join) given **1** at +0x74 when the
+   bridge says so (the host: always; a guest: once the link says the host's room is open, else 2: the game's own "Unable to join room.").
+   Update (kind 8) given 1; Referee stays 2 (pass 5); Cleanup / TerminateStart 1; Search / DataStore stay 2.
+2. **The session block**, at 0x0339C258 (`bl 0x0339AE2C`): instead of the copy, write `[0x104292F0]` from the bridge: +0 = 1, +4 = host,
+   +8 = own member index, +0xC = own station id, a member per player in the room (+0 = 2, +4 station id, +8 its principal id), the rest
+   +4 = -1. **Station id = the player's made-up principal id** (0x7E......, pass 3's `smash4_net_fake_id.txt`): unique per PC, the same
+   on every PC, and already what `GetMyPrincipalId` returns. The context `[0x103408D8]` byte 0 stays 0, so 0x0339B228 (Pia) never runs.
+3. **Send**, at 0x033949DC's entry: take (type, station id, flags, data, length), forward types 0x7F and up on a new mux channel
+   **CH_ROOM = 4** of the existing iroh connection (reliable, ordered; channels 0 - 3 are taken), return what the function returns (the
+   next sequence, 0x033949B4's rule) and queue nothing (the flush stays idle: NetSystem +0xA986C 0). Types below 0x7F (lib::net's
+   membership) are logged and dropped: the bridge's member list replaces them.
+4. **Receive**, before 0x033948B8 runs: write each message from the link as a lib::net record (0x1C header: +0 type, +0xC the sender's
+   station id, +0x14 length, +0x18 the data pointer; data after it) into the receive ring at NetSystem +0x418, and set the enable byte
+   NetSystem +0xA9C7C; the game's own drain then delivers it to NETROOM. (Alternative if the ring isn't usable without InetStart: call
+   the listener's +0x14 directly from the hook.) Routing: "to a station" -> that player's link; "to the host" -> the host; "to all" ->
+   every link.
+5. **The friend row** (Cemu's nn_fp, pass 3's made-up friend replaced): the other player as the one friend, from the link's hello
+   (its made-up principal id, its name, its account's Mii data: Cemu's own account files, not online files), online, in this game,
+   and with the host's own presence: the host's `UpdateGameMode` values (gathering id, mode, its principal id; logged since pass 3)
+   relayed to the guest. A guest's own presence stays local.
+6. **Leaving**: a link that drops becomes the game's "station left" (a type 0xA6 message to channel 6's 0x029EC8A0, inferred), so the
+   game's own leave / host-migration code (0x029EBFC4 -> 0x029E79DC, 0x029EBE54 again) runs; for two players the host's loss ends the
+   room with the game's popup.
+
+### 15.8 Risks of C (honest)
+
+- **The guest's join state** (15.1's open point): the fallback (the setter 0x029E7964 with 2 after 0x029EE424) is one hook, but it
+  means a store the game would do is not understood; the 0181 log must say which.
+- **lib::net's own messages** (types < 0x7F: membership 4 / 0xE / 0x11, maybe keep-alives and the session clock): dropped by design.
+  If the room reads something they would have set (a member's +0 = 2, the round trips at +0xC / +0x10, the clock word 0x03395250),
+  the bridge writes it into the session block instead. Not seen until the room runs.
+- **What TaskMatching / Pia leave that the room reads indirectly** (NetSystem +0xF0's state +4, the gathering id for presence and
+  Update, Pia's SessionClock for shared countdowns): pass 4's logging of the Pia wrapper and +0xF0 stays on for every stage; each
+  call there names the next stand-in.
+- **The receive ring** may need InetStart's set-up (its capacity, buffer and the bump pointer reset by the drain): read in 0180, or
+  the direct-call alternative.
+- **The battle hand-off**: the 85 readers of the online byte and the in-match net paths (section 5); the room's messages during the
+  battle (kept flowing, outside the rollback's snapshot, or paused at phase 9 and resumed at 0xA).
+- **Slots**: the room assigns stations to records and slots itself (R +0xE867 / +0xE86B); the rollback's slots (host 0, guests by
+  join order, 0173) must follow the room's slot map, not the other way round.
+
+### 15.9 Stages (one field run each at least; every run logs the 0168 - 0179 trail plus the new lines)
+
+| patch | what | visible result | the run's logs must show | estimate |
+| --- | --- | --- | --- | --- |
+| **0180** | one PC, host only: TaskMatching kind 3 given 1, the session block (host, one member), the send hook (log only, no peer), the join-state watch corrected to NETROOM +0x11B10 | **Create Room shows the room (With Friends character select) with only you in it**; backing out gives Cleanup / TerminateStart, no popup 3 | kind 3 given 1; 0x029EBE54 called; NETROOM +0x11B10 0 -> 2; the controller 7 -> 8, +0x458 1; NETROOM +0x1378C 2; phase 3 -> 4; `CharacterSelectFriendScene`; every message the game tried to send (types, sizes, routing); any Pia / +0xF0 call | 3 - 5 days |
+| **0181** | two PCs over iroh: CH_ROOM, the receive path, the guest's session block, the host as the guest's friend with its presence, kind 5 given 1 when the host's room is open; the guest's +0x11B10 write watch, its fallback behind a switch | **the guest sees the host's Mii and name in its friend list; Join lands in the host's room, both panels on both screens** | 0x8D sent / received, 0x029EBD0C on the host, 0x8E to the guest, 0x029EE424; the guest's join state and who wrote it; the station tables on both | 5 - 8 days, 2 - 3 runs |
+| **0182** | the room's traffic both ways (0x92 records, 0x90 - 0x9A), Update 1, the host's rules, ready, the stage select, the waiting stage | **each sees the other's fighter / costume change live, the host's rules on both; the host's Start takes both to the stage select and "Waiting for player..."** | every room message and handler; the ready masks (+0x138); phases 4 -> 8 on both | 4 - 8 days, 2 - 3 runs |
+| **0183** | the hand-off: the F2 kit's entry at 0x02176380, the online-ness put to local for the battle and back, the rollback over the room's slots, the host's set-up still authoritative (compared with the room's PLAYERINFO) | **the host's Start goes to the match on both, played over rollback, then back to the room** | phase 9 on both, the set-up's copy and compare, the rollback's usual lines, phases 0xA - 0xC | 5 - 8 days, 2 - 3 runs |
+| **0184** | leaving and errors: a guest's leave, the host's leave, link loss mid-room and mid-match, the 0x708-frame and 60 s timers, rooms and rematches in a row | **leaving shows the game's own popups and returns cleanly; a rematch from the room works** | the station-left path, Cleanup / TerminateStart, no stall | 3 - 6 days, 1 - 2 runs |
+| **0185** | 3 - 4 players: station ids per slot over the 0173 mesh, routing per destination, the session block of N, rollback-4p stage 2 fed by the room | **a room of 3, then 4, to a match** | the station tables of N, every route | 6 - 10 days, 2 - 4 runs |
+
+**Estimate:** two players (0180 - 0184) about **4 - 7 weeks** with 8 - 13 field runs; 3 - 4 players (0185) **1 - 2 weeks** more. The
+range is mostly 15.8's unknowns: each one found costs a run. 0180 is the cheap test of the whole idea: if the host's own room opens
+with only the session block and one result, the design holds; if it needs Pia objects, the log names them before any link work.
+
+### 15.10 Proven vs inferred
+
+**Proven (read in both exes):** the handlers' writes on 1; 0x029D9FA0 and state 7 (the join state at NETROOM +0x11B10, its values and
+the 0x708-frame limit); 0x029EBE54's host / guest paths, the station table, 0x029E6F18's writes of 1 / 2 / 3 and the setter from 0x8F;
+the session object getter, its per-frame 0x158-byte copy from `[0x103408D8]` +8 and the block's layout as far as 15.3 says; every call
+the room code makes into lib::net (15.3's table); the send path into 0x033949DC and the flush's and drain's gates (NetSystem +0xA986C,
++0xA9C7C, both set only by InetStart's start); the drain to the listener's +0x14, the hub, the type -> channel table; the room
+messenger's CRC, the channel 3 dispatch, the senders of 0x8D / 0x8E / 0x8F / 0x92 and their sizes.
+
+**Inferred:** the flag bits' meaning (to the host / to all); the type names in 15.4's last column beyond 0x8D - 0x8F / 0x92; how the
+guest's join state reaches 2 (open); channel 6 as "station left"; the player block's contents (name, Mii, player count); that phase 3
+waits for the room; that the room needs nothing from lib::net's own messages or from Pia's clock; that the receive ring works without
+InetStart; everything about the battle hand-off past section 5's reading; all estimates.
