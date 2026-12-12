@@ -7416,6 +7416,15 @@ Checked here (0175):
 - A fresh tree of 29f2f1f + 0101 - 0175: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1376 differ),
   `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
 
+### Build record: 0175 (the kit for pass 3, third try)
+
+- Actions run 48905293197 (d9c255e): success. Kit artifact 16586976218 (sha256 2ba58e5a...); main artifact 16587046128 (sha256
+  62fe1187...). Cemu.exe sha1 cea3f94b... in both.
+- built-from-commit d9c255e; patches-applied ends with 0175; the F2 / F3 / F4 / F5_probe bats and the guide match the repo; the exe
+  carries 0175's summary line ("frames watched since the press"), the mesh library and the hello `0101-0173`.
+- 0x02A451F0 / 0x02A4557C (`lwz r3, 0x74(r3); blr`) and 0x033846AC read the same in cross_f v288 and be400445.
+- Sent as `cemu-smash4-0175-friend-kit-F5.zip` (sha1 3970d28b...), for `F5_probe.bat` 3.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0175), fix conflicts,

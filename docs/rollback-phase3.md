@@ -3425,6 +3425,7 @@ TaskProfile got the probe's result 2, but the result wasn't written where the ga
 code, so it took the tasks' getters for something else), so the Online menu waited on its loading screen; and the stall guard, run
 only from an update that stops after the Online press, never looked. 0175 reads any mapped address and watches each frame; the
 test reproduces run 111 against 0174. Details: cemu/README.md "0175".
+Built in Actions run 48905293197 (Cemu.exe sha1 cea3f94b...); kit `cemu-smash4-0175-friend-kit-F5.zip` sent.
 
 ## After With Friends: cheaper rollbacks for a steady 60 fps (the user, 2026-12-12)
 
