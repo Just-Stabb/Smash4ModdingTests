@@ -8138,8 +8138,119 @@ room (Join lit) and its greeting; Join puts the guest in the room. Inferred unti
 next rebuild (not traced live); that the balloon draws the record as the game's own profile path leaves it; the Mii square stays
 blank (FFL).
 
+### 0186: an even 60 fps on both sides in netplay (run 129: the host choppier than the guest; `CEMU_SMASH4_NET_CLOCK`)
+
+Run 129 (the 0183 kit, F4 bats, two Cemus on one PC, the rematch worked; docs/rollback-phase3.md "Run 129"): the host never rolled
+back, stalled or paced, yet its window (the left one in the clip, confirmed) jumped 76 times in 11 s against the guest's 14 and ran
+about one video frame behind it. What the logs show (proven unless marked):
+- **No frame was slow in the battle.** The host's 17.9 ms "frame ms" average is the whole log, menus and loading included (a 21 s
+  block before the first session); session 2's battle blocks average 16.63 ms on both sides. Live saves 0.72 ms avg, 1.3 - 2.0 ms max
+  (10.3 ms only at a session's first frame); the GekkoNet update 0.65 ms; checksums 0.03 ms; 0063's presents 600 per 600 frames at
+  60.11 a second, none over 20 ms in any battle window on either side. The blocks over 40 ms are the session starts (frames 3 - 9),
+  the attribution (frames 120 - 122, the countdown), the match's end (3747) and the results / loading after it: 4 late presents over
+  25 ms in the host's two battles (25 - 32 ms). So not the save, GC, the link, audio or shaders.
+- **The frames were uneven on both sides.** Every 60-frame block's longest frame is 19.2 - 21 ms on both sides, all match long.
+  Both Cemus ran Cemu's VSync "match emulated display" (the swapchain line: setting 3, fifo): the emulated vsync comes from the
+  display's vblanks through `LatteTiming_NotifyHostVSync`'s ladder, which lets a vblank through when 1 / 60.12 s has passed since
+  its last point. On a 60 Hz display every vblank passes (60.00 a second); the logs' 60.11 - 60.15 a second (the blocks' 16.67 /
+  16.67 / 16.56 ms pattern) is the ladder's own rate, so the display refreshes faster than 60.12 Hz, and each emulated vsync waits
+  for the first vblank after the ladder's point. Inferred from the longest frames (19 - 21 ms, never 20.8+ in most blocks): a
+  ~165 Hz display, where the frames are 12.1 and 18.2 ms (one in four short); 144 Hz would give 13.9 / 20.8. The model in
+  `net_mapping_test.cpp` (Cemu's ladder copied) gives 0 % of the emulated vsyncs within 0.5 ms of 16.67 on 144 / 165 Hz, 99 - 100 %
+  on 60 Hz.
+- **Why the host, not the guest.** The game's frame pacer counts vsyncs (0x1042B9C4, fed by GX2's vsync callback 0x033F3B78) and
+  resets the count each pass at 0x033FA788 (0x033F3868), after the pass's wait for the scene render's done event (0x033FA75C ->
+  0x033026E0, lr 0x033026F0). The `[det]` lines' "catch-up steps suppressed" is a pass that saw a vsync land between that reset and
+  its catch-up test (0x033FA82C), i.e. inside its draw side and step: in session 2 the host 600 of 600 passes in every window, the
+  guest 0 (after 209 in its first 600 frames); in session 1 both 600. Offline (phase 1) it is 0: the logic thread waits for the
+  render at the top of the pass and the vsync comes during that wait. So the host's logic thread ran late against the vsync all of
+  session 2 (it didn't wait at the top; the vsync fell in its work), the guest's on time. Inferred: a late pass needs its work done
+  by the next emulated vsync, and with 12.1 ms frames among the 18.2 ms ones it misses some: that present shows the old frame, the
+  next one two steps at once (the clip's repeats then jumps; the left window a frame behind). Which phase a side settles in looks like
+  chance (a stall or a hold can move it); with even 16.67 ms vsyncs neither phase misses (the model: a 14 ms pass on the 165 Hz
+  ladder 921 repeated frames a minute, on an even clock 0).
+- **The guest's pacing did nothing but hold.** The guest was ahead on every frame of session 2 (13,965 frames "stretched", 4.6 s in
+  all, frames ahead up to 7.5 at the start), yet never got level: 0125's stretch is a 0.27 ms sleep in the step, and the game's wait
+  for the vsync swallows it. Its 55 whole-frame holds (each a skipped vsync, a hitch on the guest) were the only correction.
+- **Two Cemus on one PC**: both windows share the display's vblanks (the cause above happens on any display that isn't 60 Hz, one
+  PC or two) and the CPU (run 82: a 1-frame batch 6 - 9 ms there). What is left on two PCs: the same uneven vsync on any 144 / 165 /
+  240 Hz display, the guest-ahead imbalance at every start, and 0125's holds.
+
+What 0186 does (Cemu runtime hooks only: no game word is hooked, no exe changed):
+- **The even clock** (`CEMU_SMASH4_NET_CLOCK`, host / join / online; read with the netplay settings): `auto` (the default) measures
+  the display's first 120 vblanks when Cemu's VSync is "match emulated display"; a 60 Hz display (59 - 61 Hz) keeps them (they are
+  already even); any other rate, Cemu's own timer, or no vblank within 2 s of the setting, gets the even clock: a thread of its own signals the emulated
+  vsync (`LatteTiming_signalVsync`, as the display's vblank thread does) at start + n x 1 / `CEMU_SMASH4_NET_CLOCK_HZ` (60; 50 - 75),
+  absolute deadlines (a late wake never moves the next), on a high-resolution waitable timer to 1.5 ms before, then yielding; after
+  a stall of more than 2 frames it starts again from now (no burst). While it runs `LatteTiming_NotifyHostVSync` and
+  `LatteTiming_HandleTimedVsync` signal nothing (Cemu's queries / readbacks still run on its timer). `timer`: always the clock;
+  `display`: always Cemu's path; `off`: 0186's clock not used (the measures stay). On a 165 Hz display without VRR the picture is
+  still shown on 6.06 ms vblanks (a steady 3-3-3-2 pattern, any 60 fps video's), but every game frame is 16.67 ms, so no pass misses
+  its vsync; with G-Sync / FreeSync, or at 60 / 120 / 240 Hz, the presents are even too.
+- **The pacing on the clock** (`Session::Pace` -> `Game::PaceClock`, `Smash4Net::ClockPacer`): the side GekkoNet says is 0.6 frames
+  or more ahead runs its clock 1.5 % slower (16.92 ms frames, still even) until it is 0.2 or less ahead; no sleep in the step. A whole
+  frame is held only if it is 2.5 ahead for 120 frames in a row (a safety; the model never needs it). Off the clock (`display`,
+  `off`, or a replay) 0125's sleep and holds as before. The model: from 1.3 / 3 frames apart, one PC and +-50 ppm, 0 / 60 ms round
+  trips: level in 60 - 172 frames, 0 holds, every frame 16.67 or 16.92 ms; 0125's model 1 - 3 holds and no convergence under 1.5.
+- **The measures** (every 600 frames, `[rb] ... 0186:` in smash4_probe.log, both sides; the session's totals after `[rb] session N
+  totals`): the emulated vsync's source (and for the clock: fired, late avg / max, restarts, slowing now, the timer kind);
+  histograms (counts per bin, avg, max) of the presents' intervals at Latte's swap (with the share within 16.17 - 17.17 ms), the
+  emulated vsyncs' intervals, the display's vblank intervals (when Cemu has them), the logic step's wall time (the scene step to the
+  catch-up test: the netplay boundary, the save, a rollback batch and the game's step) and the live saves' wall time. The `[net]`
+  line's pacing adds "0186: on the even clock N frames, its period lengthened on N, slowing started / stopped N times, held whole
+  there N; frames ahead now X". The stalls and 0125's stretches / holds are the `[net]` line's as before.
+- **The delay**: unchanged. 0186 holds no input back and adds no frame of buffering: the delay (2, auto's floor; run 129 ran at 2 on
+  both sides), the window, 0143's late input and the auto delay's rule are as they were. The clock's 1.5 % on the side ahead lasts
+  about a second after a start (0.25 ms a frame) and balances the frame advantage, which shares the prediction between the sides
+  (the host stops being the one that never predicts); the input-to-screen time of each side's own presses does not change. Not
+  done: a lower delay floor (the run-88 policy stays; 0186 gives no evidence for 1).
+- **Rollbacks' cost: measured, not cut.** Run 129's guest: restore 1.57 ms, a re-run frame 1.06 ms plus its save 0.68 ms (a 1-frame
+  rollback about 3.4 ms), live saves 0.72 ms (0.49 of it the write watch). The host's choppiness came with 0 rollbacks, so they are not
+  its cause, and every frame had over 6 ms to spare. The candidates (fewer saves where no rollback can reach, a cheaper write watch,
+  the draw side left out of re-run frames but the last) each change what GekkoNet's save / load mapping or the re-run's draw path
+  relies on and none could be proven safe here without a field run, so none is in 0186; the new step and save histograms are the
+  baseline for them.
+
+Settings: `CEMU_SMASH4_NET_CLOCK` = `auto` (default) / `timer` / `display` / `off`; `CEMU_SMASH4_NET_CLOCK_HZ` (60). The netplay
+hello's protocol is unchanged (0101-0185, 0185's): a 0186 side plays a side without it (each runs its own clock; the pacing reads only
+GekkoNet's frame advantage). The build's patch number (`SMASH4_PATCH_LAST`, the hello's info-only `~build`) is 0186.
+Cemu's `LatteTiming.cpp` gets three calls (`LatteTiming_signalVsync`: the vsync timed; `LatteTiming_NotifyHostVSync`: the
+vblank measured, nothing signalled while the clock runs; `LatteTiming_HandleTimedVsync`: its signal skipped while the clock runs).
+
+Checked here (0186):
+- `net_mapping_test.cpp` `TestClock0186` (the timing model): auto's choice (60 / 59.94 Hz -> display; 120 / 144 / 165 Hz and none ->
+  the clock); Cemu's ladder on 60 / 120 / 144 / 165 / 240 Hz displays (0.3 ms wake jitter) against the clock (100 % within 16.17 -
+  17.17 ms, no drift, still even while slowing, a restart after a stall); the pipeline (a pass 1 ms after its vsync, 9 / 14 ms of
+  work: 921 repeated frames a minute on the 165 Hz ladder at 14 ms, 0 on the clock at either); the pacing model (two sides on their
+  clocks, GekkoNet's advantage history, 1.3 / 3 frames apart, 0 / +-50 ppm, 0 / 60 ms: level, no hold, every frame even; 0125's
+  holds). `TestPeersClock0186`: two real GekkoNet game sessions with the clock in force: every live frame paced through
+  `PaceClock`, no 0125 sleep, the same states.
+- `rollback_store_test.cpp` `TestNetClock0186` (the probe): off, not netplay, auto on Cemu's timer (the clock at once) and with
+  the vblank thread silent (the clock after 2 s), auto on a 60 Hz display (kept) and on a 165 Hz one (the
+  clock: 30 vsyncs in 500 ms through `LatteTiming_signalVsync`, Cemu's sources silent), the pacing's stretch, the histograms and both
+  lines. The tests before it run with `CEMU_SMASH4_NET_CLOCK=off` (their fake games run unpaced, with no vsync for the clock to slow).
+- The game words the reading cites (the pass at 0x033FA70C - 0x033FA83C, the wait 0x033026CC - 0x033026FC) are the same in both exes
+  (`ppcdump.py`), and `importname.py` names none of 0x033FA714 / 0x033FA788 / 0x033FA828 / 0x033026F0 (no import thunk). 0186
+  hooks no game word.
+- A fresh tree of 29f2f1f + 0101 - 0186 (86 patches, 0185 included): the store, net mapping and iroh link tests (all passed),
+  `check_gameplay_sites.py` (0 of 2039 sites differ), `check_loaded_words.py` (0 ERROR), the tools' tests (OK) and the bats' check
+  (96 files, 0 ERROR).
+
+The field run (one PC with two Cemus, then two PCs; nothing else changed in the bats): in both probe logs
+- `[net] 0186: the frame clock ...` and either `auto: the display's vblanks every X ms (Y Hz), not 60 Hz` with "the even frame
+  clock: the emulated vsync every 16.667 ms", or "a 60 Hz display, its vblanks kept";
+- the 600-frame `0186:` line: the emulated vsyncs and the presents within 16.17 - 17.17 ms 99 % or more on the clock (run 129: the
+  longest frame 19 - 21 ms in every window), the clock's lateness under 0.5 ms avg; the display's vblanks naming the refresh rate;
+  the logic steps (how much of 16.67 ms a frame uses on each side) and the live saves;
+- `[det]`'s "catch-up steps suppressed" on each side (the phase; with the clock either value should look smooth);
+- the `[net]` pacing: "held whole" 0 (run 129's guest: 55), frames ahead under 1 after the first seconds, "0186: on the even clock"
+  on every live frame; the rollbacks and stalls no higher than run 129's at the same delay;
+- the delay chosen (2, as run 129);
+- a clip of both windows: no jumps on either side (run 129: 76 on the host, 14 on the guest). If one side still jumps with
+  "the even clock" in force, its logic steps' histogram says whether frames ran over 16.67 ms.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0185), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0186), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

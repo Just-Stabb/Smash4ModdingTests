@@ -29,6 +29,10 @@
 // 0173 (TestMesh0173): the hellos of a room of 3 - 4 PCs, the roster, the guests' reports and the mesh hello on the wire
 // 0177 / 0181 (TestRulesTake0177): the rules' bytes, the guest's take; 0181: the music (+0xB0 - +0xB3) out of the compare (run 124's
 // match 2, refused before: both play, the music named)
+// 0186 (TestClock0186, TestPeersClock0186; run 129: the host choppier than the guest): the emulated vsync's timing modelled (Cemu's
+// "match emulated display" ladder copied, on 60 / 120 / 144 / 165 / 240 Hz displays, against the even clock), a pass that runs late
+// against its vsync (the repeats), auto's choice, the pacing on the clock (Smash4Net::ClockPacer with GekkoNet's advantage history: level,
+// no hold, every frame even; 0125's holds); two real sessions paced through Game::PaceClock
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -599,6 +603,18 @@ struct PeerGame : Game
 	std::chrono::steady_clock::time_point firstLive{};
 
 	static uint32_t Cs(uint64_t st) { return (uint32_t)(st ^ (st >> 32)); }
+	// 0186: the even clock in force (the probe's NcPace): every live frame's pacing choice taken here, nothing slept
+	bool clockPaced = false;
+	uint64_t clockCalls = 0, clockStretched = 0;
+	bool PaceClock(float stretch) override
+	{
+		if (!clockPaced)
+			return false;
+		clockCalls++;
+		if (stretch > 0)
+			clockStretched++;
+		return true;
+	}
 
 	void SaveNow(int f)
 	{
@@ -2521,8 +2537,316 @@ static void TestRulesTake0177()
 	}
 }
 
+// ---- 0186 (run 129): the emulated vsync's timing, modelled ----
+// Cemu's "match emulated display" (LatteTiming_NotifyHostVSync, copied): a host vblank signals an emulated vsync when at least one
+// 60.12 Hz period (Cemu's LatteTime_CalculateTimeBetweenVSync: 1 / (60 x 1.002)) has passed since its ladder's last point
+struct LadderModel
+{
+	double period = 1000.0 / (60.0 * 1.002), last = 0;
+	bool Vblank(double now)
+	{
+		const double dif = now - last;
+		if (dif < period)
+			return false;
+		if (dif / period >= 10)
+			last = now;
+		else
+			last += period;
+		return true;
+	}
+};
+// a small deterministic jitter (the vblank thread's wake, ms)
+static double Jit(uint32_t& x, double amp)
+{
+	x = x * 1664525u + 1013904223u;
+	return ((x >> 8) & 0xFFFF) / 65535.0 * amp;
+}
+// the emulated vsync intervals over `seconds` from a display at `hz` through the ladder, and from the even clock (its wakes `wakeMs` late at most)
+static MsHisto LadderIntervals(double hz, double seconds, double jitMs)
+{
+	MsHisto h(IntervalBins());
+	LadderModel m;
+	uint32_t x = 7;
+	double prev = -1;
+	for (int i = 1; i < (int)(seconds * hz); i++)
+	{
+		const double t = i * 1000.0 / hz + Jit(x, jitMs);
+		if (m.Vblank(t))
+		{
+			if (prev >= 0 && i > (int)hz)        // (the first second: the ladder settling)
+				h.Add(t - prev);
+			prev = t;
+		}
+	}
+	return h;
+}
+static MsHisto ClockIntervals(double seconds, double wakeMs, double stretch = 0)
+{
+	MsHisto h(IntervalBins());
+	FrameClock c;
+	c.periodNs = 1e9 / 60.0;
+	c.stretch = stretch;
+	c.Start(0);
+	uint32_t x = 11;
+	double prev = -1;
+	// the thread wakes 1.5 ms before the deadline and yields in 0.05 ms steps; each fire `wakeMs` late at most
+	for (double t = 0; t < seconds * 1e9;)
+	{
+		const double until = c.UntilNs(t);
+		if (until > 0)
+		{
+			t += until;
+			continue;
+		}
+		const double fire = t + Jit(x, wakeMs) * 1e6;
+		if (c.Due(fire))
+		{
+			if (prev >= 0)
+				h.Add((fire - prev) / 1e6);
+			prev = fire;
+		}
+		t = fire;
+	}
+	return h;
+}
+// a vsync-locked pipeline: each pass starts `phaseMs` after a vsync (the render's done), its work (logic, the netplay boundary, the
+// save, the draw lists) takes `workMs`, and its frame is shown at the first vsync at or after the work's end; returns the vsyncs that
+// showed no new frame (a repeat, the next one two steps at once: run 129's host clip)
+static int RepeatsOn(const std::vector<double>& vsyncs, double phaseMs, double workMs)
+{
+	int repeats = 0;
+	size_t shownAt = 0;
+	double free = 0;                             // the logic thread busy until
+	for (size_t i = 0; i + 1 < vsyncs.size(); i++)
+	{
+		const double start = std::max(vsyncs[i] + phaseMs, free), end = start + workMs;
+		free = end;
+		size_t j = i + 1;
+		while (j < vsyncs.size() && vsyncs[j] < end)
+			j++;
+		if (j >= vsyncs.size())
+			break;
+		if (j > shownAt + 1 && shownAt)
+			repeats += (int)(j - shownAt - 1);
+		shownAt = std::max(shownAt, j);
+	}
+	return repeats;
+}
+static std::vector<double> LadderVsyncs(double hz, double seconds)
+{
+	std::vector<double> v;
+	LadderModel m;
+	uint32_t x = 3;
+	for (int i = 1; i < (int)(seconds * hz); i++)
+	{
+		const double t = i * 1000.0 / hz + Jit(x, 0.3);
+		if (m.Vblank(t))
+			v.push_back(t);
+	}
+	return v;
+}
+static std::vector<double> ClockVsyncs(double seconds)
+{
+	std::vector<double> v;
+	uint32_t x = 5;
+	for (int i = 1; i < (int)(seconds * 60); i++)
+		v.push_back(i * 1000.0 / 60.0 + Jit(x, 0.1));
+	return v;
+}
+// two sides' frames on their clocks; GekkoNet's advantage (AdvantageHistory: the last 26 frames' local and remote advantages,
+// (local - remote) / 2, each side's local one current - last received + delay, the remote one the other side's, a frame late)
+struct PaceSide
+{
+	FrameClock clock;
+	ClockPacer pacer;
+	double next = 0;                             // the next emulated vsync (ms)
+	int frame = 0;
+	double adv[26] = {}, radv[26] = {};
+	uint64_t holds = 0, slowed = 0, frames = 0;
+	MsHisto iv{ IntervalBins() };
+	double last = -1;
+	bool locked = false;                         // 0125's scheme: vsync-locked, the 1.6 % sleep swallowed, holds only
+	uint32_t aheadRun = 0;
+};
+struct PaceResult
+{
+	uint64_t holds = 0, slowed = 0;
+	double gapEnd = 0, gapMax = 0;
+	int convergedAt = -1;
+	MsHisto iv{ IntervalBins() };
+};
+static PaceResult PaceModel(bool clock, double startGapFrames, double ppm, double rttMs, int frames)
+{
+	PaceSide a, b;
+	const double P = 1000.0 / 60.0;
+	a.locked = b.locked = !clock;
+	a.next = P;
+	b.next = P - startGapFrames * P;             // b (the guest) ahead by startGapFrames
+	const double rate[2] = { 1.0, 1.0 + ppm * 1e-6 };
+	PaceResult r;
+	PaceSide* s[2] = { &a, &b };
+	for (int step = 0; step < frames * 2; step++)
+	{
+		const int i = s[0]->next <= s[1]->next ? 0 : 1;
+		PaceSide& me = *s[i];
+		PaceSide& other = *s[1 - i];
+		const double now = me.next;
+		me.frame++;
+		me.frames++;
+		if (me.last >= 0 && step > 200)
+			r.iv.Add(now - me.last);
+		me.last = now;
+		// the frame the other side had sent rttMs / 2 ago (its frame then)
+		const double seenAt = now - rttMs / 2;
+		const double otherFrameThen = other.frame - std::max(0.0, (other.next - P - seenAt) / P);
+		const double local = me.frame - std::floor(otherFrameThen) + 2;
+		me.adv[me.frame % 26] = local;
+		me.radv[me.frame % 26] = other.adv[(other.frame + 25) % 26];
+		double sl = 0, sr = 0;
+		for (int k = 0; k < 26; k++)
+			sl += me.adv[k], sr += me.radv[k];
+		const float ahead = (float)((sl - sr) / 26 / 2);
+		double len = P / rate[i];
+		if (!me.locked)
+		{
+			const ClockPacer::Out o = me.pacer.Step(ahead);
+			len *= 1.0 + o.stretch;
+			if (o.stretch > 0)
+				me.slowed++;
+			if (o.hold)
+			{
+				me.holds++;
+				len += P;
+			}
+		}
+		else
+		{
+			// 0125: the 1.6 % sleep ends before the next vsync (the game waits for it anyway): nothing; 60 frames 1.5 ahead: a vsync skipped
+			me.aheadRun = ahead >= 1.5f ? me.aheadRun + 1 : 0;
+			if (me.aheadRun >= 60)
+			{
+				me.aheadRun = 0;
+				me.holds++;
+				len += P;
+			}
+		}
+		me.next = now + len;
+		const double gap = std::fabs(a.frame - b.frame + (b.next - a.next) / P);
+		if (step > 200)
+			r.gapMax = std::max(r.gapMax, gap);
+		if (r.convergedAt < 0 && gap < 0.5)
+			r.convergedAt = step / 2;
+	}
+	r.holds = a.holds + b.holds;
+	r.slowed = a.slowed + b.slowed;
+	r.gapEnd = std::fabs(a.frame - b.frame + (b.next - a.next) / P);
+	return r;
+}
+
+static void TestClock0186()
+{
+	// the choice: a 60 Hz display keeps its vblanks; 120 / 144 / 165 / 240 Hz and none measured get the even clock
+	CHECK(ChooseClock(ClockMode::Auto, 1000.0 / 60.0) == ClockMode::Display);
+	CHECK(ChooseClock(ClockMode::Auto, 1000.0 / 59.94) == ClockMode::Display);
+	CHECK(ChooseClock(ClockMode::Auto, 1000.0 / 165.0) == ClockMode::Timer);
+	CHECK(ChooseClock(ClockMode::Auto, 1000.0 / 144.0) == ClockMode::Timer);
+	CHECK(ChooseClock(ClockMode::Auto, 1000.0 / 120.0) == ClockMode::Timer);
+	CHECK(ChooseClock(ClockMode::Auto, 0) == ClockMode::Timer);
+	CHECK(ChooseClock(ClockMode::Off, 1000.0 / 165.0) == ClockMode::Off);
+	ClockMode m;
+	CHECK(ParseClockMode("Timer", m) && m == ClockMode::Timer && ParseClockMode("auto", m) && m == ClockMode::Auto);
+	CHECK(ParseClockMode("off", m) && m == ClockMode::Off && ParseClockMode("display", m) && m == ClockMode::Display && !ParseClockMode("x", m));
+
+	// Cemu's ladder on each display (0.3 ms wake jitter), and the even clock (0.3 ms late at most)
+	const double hzs[] = { 60.0, 120.0, 144.0, 165.0, 240.0 };
+	for (double hz : hzs)
+	{
+		const MsHisto h = LadderIntervals(hz, 60, 0.3);
+		printf("0186 model: Cemu's \"match emulated display\" on a %.0f Hz display: emulated vsyncs %s (within 16.17 - 17.17 ms %.1f %%)\n",
+			hz, h.Text().c_str(), h.Share(16.17, 17.17) * 100);
+		if (hz == 60.0)
+			CHECK(h.Share(16.17, 17.17) > 0.99);   // locked to a 60 Hz display: even
+		if (hz == 165.0 || hz == 144.0)
+			CHECK(h.Share(16.17, 17.17) < 0.05 && h.max > 18.0);   // two frame lengths, none even
+		if (hz == 165.0)
+			CHECK(h.Share(12.0, 14.0) > 0.15 && h.Share(17.67, 19.0) > 0.6);   // 12.1 and 18.2 ms
+		if (hz == 120.0 || hz == 240.0)
+			CHECK(h.Share(0, 15.67) > 0.0);         // a short frame every 250 / 125 frames (the ladder's 60.12 Hz slipping)
+	}
+	const MsHisto c = ClockIntervals(60, 0.3);
+	printf("0186 model: the even clock: emulated vsyncs %s (within 16.17 - 17.17 ms %.1f %%)\n", c.Text().c_str(), c.Share(16.17, 17.17) * 100);
+	CHECK(c.count > 3500 && c.Share(16.17, 17.17) == 1.0);
+	CHECK(std::fabs(c.sum / c.count - 1000.0 / 60.0) < 0.01);   // absolute deadlines: no drift
+	const MsHisto cs = ClockIntervals(10, 0.2, 0.015);
+	CHECK(cs.Share(16.17, 17.17) == 1.0 && std::fabs(cs.sum / cs.count - 1000.0 / 60.0 * 1.015) < 0.02);   // slowing: still even
+	// a resync after a stall: the next deadline from now, no burst of vsyncs
+	{
+		FrameClock k;
+		k.Start(0);
+		CHECK(!k.Due(1e6) && k.Due(17e6));
+		CHECK(k.Due(200e6) && k.resyncs == 1 && !k.Due(201e6));
+	}
+
+	// the pipeline: a pass of 14 ms (run 82's one-PC batch frame, the logic's 7.7 ms and the boundary) starting 1 ms after its vsync:
+	// on the 165 Hz ladder the 12.1 ms frames come too soon (repeats, then two steps at once); on the even clock never
+	const std::vector<double> lad = LadderVsyncs(165, 60), clk = ClockVsyncs(60);
+	const int rl = RepeatsOn(lad, 1.0, 13.0), rc = RepeatsOn(clk, 1.0, 13.0);
+	const int rl0 = RepeatsOn(lad, 1.0, 8.0), rc0 = RepeatsOn(clk, 1.0, 8.0);
+	printf("0186 model: a 14 ms pass: repeated frames in 60 s on the 165 Hz ladder %d, on the even clock %d; a 9 ms pass: %d / %d\n", rl, rc, rl0, rc0);
+	CHECK(rl > 100 && rc == 0 && rc0 == 0);
+
+	// the frame-advantage pacing: the guest 1.3 frames ahead, one PC (the same rate) and two PCs (+-50 ppm), round trips 0 and 60 ms
+	const double gaps[] = { 1.3, 3.0 };
+	const double ppms[] = { 0, 50, -50 };
+	const double rtts[] = { 0, 60 };
+	for (double g : gaps)
+		for (double ppm : ppms)
+			for (double rtt : rtts)
+			{
+				const PaceResult on = PaceModel(true, g, ppm, rtt, 20000), old = PaceModel(false, g, ppm, rtt, 20000);
+				printf("0186 model: %.1f frames apart, %+g ppm, %g ms round trip: the clock's pacing: level after %d frames, %llu frames slowed, "
+					"%llu held whole, the gap at the end %.2f; frames %s; 0125's: %llu held whole, the gap at the end %.2f\n", g, ppm, rtt,
+					on.convergedAt, (unsigned long long)on.slowed, (unsigned long long)on.holds, on.gapEnd, on.iv.Text().c_str(),
+					(unsigned long long)old.holds, old.gapEnd);
+				CHECK(on.holds == 0);                // no frame held whole: no hitch
+				CHECK(on.convergedAt >= 0 && on.convergedAt < 600);   // level within 10 s
+				CHECK(on.gapEnd < 1.0);
+				CHECK(on.iv.Share(16.17, 17.17) == 1.0);   // every frame 16.67 or 16.92 ms
+				CHECK(old.holds > 0);                // 0125's only way back: whole frames held (run 129's guest: 55, a hitch each)
+			}
+	printf("0186: the clock's choice, its intervals, the pipeline and the pacing modelled\n");
+}
+
+// 0186: two game sessions with the even clock in force on both sides (the fake game's PaceClock): every live frame paced through it
+// (no 0125 sleep), any whole frame held only by the clock path's safety, the same states as without
+static void TestPeersClock0186()
+{
+	PeerRun r;
+	const std::string desc = "g=00112233\nf0=aa\nf1=bb\n~v0=f0 kind=1\n";
+	r.g[0].clockPaced = r.g[1].clockPaced = true;
+	const int n = 300;
+	RunPeers(r, n, PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, SimLink(), "net_test_host.rec"),
+		PeerConfig(Kind::Join, Hello("join", "kpad0"), desc, SimLink(), "net_test_join.rec"), 600);
+	for (int p = 0; p < 2; p++)
+	{
+		CHECK(r.started[p] && r.ran[p] == n);
+		CHECK(r.g[p].Final(n - 10));
+		CHECK(r.g[p].inputsBad == 0 && r.g[p].tokensBad == 0 && r.g[p].desyncFrame == -99);
+		const Stats& st = r.s[p].GetStats();
+		printf("0186: side %d: %llu live frames, %llu paced on the clock (%llu calls), %llu held\n", p, (unsigned long long)st.liveFrames,
+			(unsigned long long)st.clockFrames, (unsigned long long)r.g[p].clockCalls, (unsigned long long)st.paceHolds);
+		// (the fake's frames take 2 ms and have no clock to slow, so the safety's hold may come; the model above has the real timing)
+		CHECK(r.g[p].clockCalls == st.clockFrames && st.clockFrames + 2 >= st.liveFrames && st.clockHolds == st.paceHolds);
+		CHECK(r.s[p].StatsText().find("0186: on the even clock") != std::string::npos);
+	}
+	printf("0186: two sessions on the even clock: %llu / %llu live frames paced through it (%llu / %llu slowed), the same states\n",
+		(unsigned long long)r.g[0].clockCalls, (unsigned long long)r.g[1].clockCalls, (unsigned long long)r.g[0].clockStretched,
+		(unsigned long long)r.g[1].clockStretched);
+}
+
 int main()
 {
+	TestClock0186();                                     // 0186
 	TestPlans();
 	TestStress(4, 400);
 	TestStress(2, 300);
@@ -2535,6 +2859,7 @@ int main()
 	s_portBase = (uint16_t)(42000 + (getpid() % 2000) * 8);
 	TestCodec();
 	TestPeers(SimLink(), 300, "no simulated link");
+	TestPeersClock0186();                                // 0186
 	SimLink sim;
 	sim.latencyMs = 20;
 	sim.jitterMs = 8;

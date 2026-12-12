@@ -99,7 +99,10 @@
 // 0185 (run 128): the With Friends list (TestFriendsProbe0185: the friend manager's list fill, notification handler and entry update, the
 // list's classifier and Join's enable modelled; nn_fp's notifications at level 7, the hello's tail (the game's presence, the greeting), the
 // name's IPC clear, the greeting balloon's hook, this player's greeting from the save, the checklist from the game's read, without the fix).
-// Build and run against a Cemu tree with patches 0101-0185 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0186 (run 129: the host choppier than the guest): the even frame clock (TestNetClock0186: CEMU_SMASH4_NET_CLOCK off / not netplay /
+// auto on Cemu's timer, with silent vblanks, on a 60 Hz display (kept) and a 165 Hz one (the clock thread signalling through
+// LatteTiming_signalVsync), the pacing's stretch, the histograms and the 600-frame / session lines). The tests before it run with the clock off.
+// Build and run against a Cemu tree with patches 0101-0186 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
@@ -130,6 +133,11 @@ namespace MemMapper
 	bool WriteWatchAvailable() { return false; }
 }
 PPCInterpreter_t* PPCCore_executeCallbackInternal(uint32) { return nullptr; }
+// 0186: LatteTiming's vsync source (the even clock signals through it; the test counts the signals)
+static std::atomic<uint64> g_ncSignals{ 0 };
+static bool g_ncHostVblanks = false;
+void LatteTiming_signalVsync() { g_ncSignals++; Smash4Probe::OnEmuVsync(); }
+bool LatteTiming_IsUsingHostDrivenVSync() { return g_ncHostVblanks; }
 // 0127: the game's files as the hello hashes them (a fake title: path -> bytes; directories are the paths' prefixes) and the
 // overlay's notifications
 static std::map<std::string, std::string> g_fakeFiles;
@@ -6931,7 +6939,7 @@ static void TestGame0130()
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
 	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0185 here, "
-		"0101-0127 there; this build: patches 0101-0185, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+		"0101-0127 there; this build: patches 0101-0186 (protocol 0101-0185), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -15525,7 +15533,7 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0185, commit local (the protocol "
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0186 (protocol 0101-0185), commit local (the protocol "
 		"both PCs need: patches 0101-0185") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
@@ -15537,11 +15545,11 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
 	// 2. the hello: the protocol 0101-0185 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
-	// hello's tail) and the build (not; 0184: the build only)
-	CHECK(s_netHelloPatches == "0101-0185" && s_netBuildId == "0185 local");
+	// hello's tail) and the build (not; 0184 / 0186: the build only)
+	CHECK(s_netHelloPatches == "0101-0185" && s_netBuildId == "0186 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0185\n") != std::string::npos && h.find("\n~build=0185 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0185\n") != std::string::npos && h.find("\n~build=0186 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -20811,7 +20819,7 @@ static void TestFriendsProbe0185()
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
 		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0185)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0185" && s_netBuildId == "0185 local");
+	CHECK(s_netHelloPatches == "0101-0185" && s_netBuildId == "0186 local");   // (0186: the build 0186, the protocol 0185's)
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -21294,11 +21302,123 @@ static void TestStream0178()
 	fs::remove(lp, ec);
 }
 
+// 0186 (run 129): netplay's even frame clock in the probe: the setting, auto's choice from the display's vblanks (a 60 Hz display kept,
+// a 165 Hz one replaced), the clock thread signalling the emulated vsync every 16.67 ms through LatteTiming_signalVsync (Cemu's own
+// sources then signal nothing), the pacing's stretch taken, the 600-frame line and the session's totals
+static void TestNetClock0186()
+{
+	const std::string lp = "net_clock_0186.log";
+	s_log.open(lp, std::ios::trunc);
+	auto feed = [](double ms, int n) {
+		const auto t0 = std::chrono::steady_clock::now();
+		for (int i = 0; i < n; i++)
+		{
+			std::this_thread::sleep_until(t0 + std::chrono::microseconds((sint64)(ms * 1000 * i)));
+			NetClockHostVblank();
+		}
+	};
+	auto reset = [] {
+		s_ncStop = true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(60));
+		s_ncOwns = false;
+		s_ncInForce = 0;
+		s_ncVbMs.clear();
+		s_ncVbLogged = false;
+		s_ncLastVb = 0;
+		s_ncStretch = 0.f;
+		s_ncPendingAuto = false;
+		s_ncVbSeen = 0;
+	};
+	reset();
+	// off: nothing changes
+	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);
+	g_ncHostVblanks = true;
+	NcConfigure(true);
+	CHECK(s_ncInForce == 3 && !NetClockOwnsVsync() && !NcPace(0.015f));
+	// not netplay: nothing
+	reset();
+	unsetenv("CEMU_SMASH4_NET_CLOCK");
+	NcConfigure(false);
+	CHECK(s_ncWant == Smash4Net::ClockMode::Off && s_ncInForce == 0 && !NetClockOwnsVsync());
+	// auto on Cemu's own timer (no display vblanks): the clock at once
+	g_ncHostVblanks = false;
+	NcConfigure(true);
+	CHECK(s_ncInForce == 1 && NetClockOwnsVsync());
+	// auto on "match emulated display" with the vblank thread silent: Cemu's timer path asks NetClockOwnsVsync, the clock after 2 s
+	reset();
+	g_ncHostVblanks = true;
+	NcConfigure(true);
+	CHECK(s_ncInForce == 0 && !NetClockOwnsVsync());
+	std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+	CHECK(NetClockOwnsVsync() && s_ncInForce == 1);
+	// auto on a 60 Hz display: its vblanks kept
+	reset();
+	NcConfigure(true);
+	CHECK(s_ncWant == Smash4Net::ClockMode::Auto && s_ncInForce == 0);
+	feed(1000.0 / 60.0, 125);
+	CHECK(s_ncInForce == 2 && !NetClockOwnsVsync() && !NcPace(0.015f) && s_ncVbMedian > 16.0 && s_ncVbMedian < 17.4);
+	// auto on a 165 Hz display: the even clock
+	reset();
+	NcConfigure(true);
+	feed(1000.0 / 165.0, 125);
+	CHECK(s_ncInForce == 1 && NetClockOwnsVsync() && NetClockHostVblank());
+	const uint64 sig1 = g_ncSignals;
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	const uint64 sig2 = g_ncSignals;
+	CHECK(sig2 - sig1 >= 28 && sig2 - sig1 <= 32);   // 30 vsyncs in 500 ms
+	// the vsyncs' intervals as the 600-frame line has them (a session's)
+	s_rbSession = true;
+	{
+		std::unique_lock _l(s_ncMu);                  // (the tests before this one timed presents and saves too)
+		for (MsHisto* h : { &s_ncVsyncs, &s_ncPresents, &s_ncSaves, &s_ncSteps, &s_ncVblanks, &s_ncPresentsAll, &s_ncStepsAll })
+			h->Reset();
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	CHECK(NcPace(0.015f) && s_ncStretch.load() == 0.015f);
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	CHECK(NcPace(0.f) && s_ncStretch.load() == 0.f);
+	NcPresent(16670000);
+	NcPresent(18200000);
+	NcSave(720000, true);
+	NcSave(900000, false);
+	NcStep(true);
+	NcStep(false);
+	uint64 vs = 0;
+	double vmax = 0, even = 0;
+	{
+		std::unique_lock _l(s_ncMu);
+		vs = s_ncVsyncs.count;
+		vmax = s_ncVsyncs.max;
+		even = s_ncVsyncs.Share(15.67, 17.67);
+		CHECK(s_ncPresents.count == 2 && s_ncSaves.count == 1 && s_ncSteps.count == 1);
+	}
+	printf("0186: the probe's clock: %llu vsyncs in 1.5 s, the longest %.2f ms, %.1f %% within 15.67 - 17.67 ms\n", (unsigned long long)vs, vmax, even * 100);
+	CHECK(vs >= 85 && vs <= 92 && even > 0.9);      // (a shared test machine: a few late wakes allowed)
+	NcLog("every 600 frames:");
+	NcSessionLog();
+	s_rbSession = false;
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find("[net] 0186: the frame clock CEMU_SMASH4_NET_CLOCK=auto (60 Hz)") != std::string::npos);
+	CHECK(all.find("[net] 0186: auto: the display's vblanks every") != std::string::npos);
+	CHECK(all.find("[net] 0186: the even frame clock: the emulated vsync every 16.667 ms (CEMU_SMASH4_NET_CLOCK=auto, auto: the display's vblanks") != std::string::npos);
+	CHECK(all.find("0186: the emulated vsync from the even clock (16.667 ms;") != std::string::npos);
+	CHECK(all.find("presents (Latte's swaps) count 2 avg 17.4") != std::string::npos && all.find("max 18.20;") != std::string::npos);
+	CHECK(all.find("live saves (ms) count 1 avg 0.72") != std::string::npos);
+	CHECK(all.find("0186 totals: presents count 2") != std::string::npos);
+	reset();
+	g_ncHostVblanks = false;
+	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);
+	std::remove(lp.c_str());
+	printf("0186: the even frame clock: off, not netplay, auto on Cemu's timer and with silent vblanks (the clock), on 60 Hz (kept) and 165 Hz (the clock, 30 vsyncs in 500 ms), the pacing's stretch, the lines\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (memory_base == MAP_FAILED)
 		return 2;
+	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);          // 0186: the tests before TestNetClock0186 as they were made (no clock thread)
 	TestSpans();
 	TestStore();                                         // 0110: the delta store only (the full store removed)
 	TestTags();
@@ -21873,6 +21993,7 @@ int main()
 	TestProfileName0184();                               // 0184
 	TestFriendsProbe0185();                              // 0185
 	TestStream0178();                                    // 0178
+	TestNetClock0186();                                  // 0186
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

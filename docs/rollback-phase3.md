@@ -3596,6 +3596,96 @@ has space), fixes the clear, carries the host game's own presence and each playe
 the other's list balloon; never written into the save), and bases the checklist's "offered" on what the game read; the netplay
 hello is 0101-0185. Details: docs/with-friends-piggyback.md 18.9; cemu/README.md "0185".
 
+## Run 129 (rematch worked; the host choppier than the guest)
+
+Two Cemus on one PC, the 0183 kit, the F4 bats, two matches (the rematch worked). The user: "The host plays and sees the game
+choppier than the guest", and asked for a steady 60 fps in netplay. In the clip the left window is the host (the user confirmed)
+and the right one the guest. Over 11 s the host's window jumps 76 times (the guest's 14) and repeats 56 frames (the guest's 106),
+and it is about one video frame behind the guest's.
+
+**What was measured** (both probe logs; proven unless marked):
+- **No game frame was slow in the battle.** The host's average of 17.9 ms a frame covers the whole log, menus and loading
+  included. Session 2's battle blocks average 16.63 ms on both sides.
+- **The per-frame costs are small.** A live save averages 0.72 ms and peaks at 1.3 - 2.0 ms; it reaches 10.3 ms only on a
+  session's first frame. The GekkoNet update costs 0.65 ms and a checksum 0.03 ms.
+- **The presents keep up.** 0063 counts 600 presents per 600 frames, 60.11 a second, and none over 20 ms in any battle window on
+  either side.
+- **The 40 ms+ blocks are outside play.** They are the session starts (frames 3 - 9), the attribution (frames 120 - 122), the
+  match's end and the results / loading after it. In the battles the host has only 4 presents over 25 ms (25 - 32 ms).
+- **The frames are uneven on both sides.** In every 60-frame block the longest frame is 19.2 - 21 ms.
+- **The display is not 60 Hz.** Both Cemus ran VSync "match emulated display" (setting 3), where the emulated vsync comes from the
+  display's vblanks. Cemu's ladder (`LatteTiming_NotifyHostVSync`) passes one vblank only after 1 / 60.12 s since its last point.
+  The logs' 60.11 - 60.15 vsyncs a second are the ladder's own rate, not a 60 Hz display's 60.00.
+- **The host ran late against the vsync all of session 2.** `[det]`'s "catch-up steps suppressed" is the game's frame pacer
+  seeing a vsync land between its count reset (0x033FA788) and its catch-up test (0x033FA82C). That puts the vsync inside the
+  pass's work. The host has it on 600 of 600 passes in every window of session 2. The guest has it on 0 (after 209 in its first
+  600 frames). In session 1 both have it on 600.
+- **The guest was ahead on every frame of session 2 and never caught level.**
+  - It was up to 7.5 frames ahead at the start.
+  - 0125 stretched 13,965 of its frames (4.6 s in all).
+  - Each stretch is a 0.27 ms sleep in the step, and the game's wait for the vsync absorbs it.
+  - Its only real correction was 55 whole-frame holds, and each one is a skipped vsync on the guest.
+- **The guest's rollback work:** 89 rollbacks and 77 stalls (844 ms, at the start). Restoring costs 1.57 ms; each re-run frame
+  costs 1.06 ms plus 0.68 ms for its save.
+- **The host's rollback work:** 0 rollbacks, stalls and paces.
+- **The delay was 2 on both sides** (auto's floor).
+
+**The cause.**
+- *Inferred:* a display of about 165 Hz. On it the ladder gives emulated vsyncs 12.1 and 18.2 ms apart (one in four short), which
+  matches the longest frames of 19 - 21 ms. A 144 Hz display would give 13.9 / 20.8 ms.
+- *Proven by the model* (`net_mapping_test.cpp`, Cemu's ladder copied):
+  - Within 0.5 ms of 16.67 ms: 0 % of the emulated vsyncs on a 144 or 165 Hz display, 99 - 100 % on 60 Hz.
+  - A side whose pass runs late against its vsync misses the short frames. A 14 ms pass on the 165 Hz ladder repeats 921 frames a
+    minute. On an even clock it repeats none.
+  - A missed frame shows the old picture, then two steps at once. That is the clip's repeat-then-jump, and why the left window is
+    one frame behind.
+- *Inferred:* which phase a side settles into is chance. In session 1 both ran late, in session 2 only the host.
+- **Not the cause:**
+  - the saves;
+  - the rollbacks (the host had none);
+  - GC, the link, audio and shaders (no slow frames in battle).
+- **The cause on any PC:** both windows share one display, but the cause is the display's rate. One PC or two, any 144 / 165 /
+  240 Hz display without a 60 Hz mode makes the same uneven vsyncs, as do the guest-ahead imbalance at each start and 0125's
+  holds.
+- **Specific to one PC:** the shared CPU (run 82) and the shared display.
+
+**The fix: Cemu 0186** (cemu/README.md "### 0186"; Cemu runtime hooks only, no game word hooked, the exe not changed):
+- **The even frame clock** (`CEMU_SMASH4_NET_CLOCK`, `auto` by default) is for netplay only.
+  - `auto` measures the display's first 120 vblanks. A 60 Hz display (59 - 61 Hz) keeps its own vblanks.
+  - Any other rate, or Cemu's own timer, or no vblanks within 2 s, gets the clock instead: a thread signals the emulated vsync
+    at absolute 16.667 ms deadlines.
+  - While the clock runs, Cemu's own sources signal nothing.
+- **The pacing on the clock.**
+  - The side 0.6 frames or more ahead runs its clock 1.5 % slower (16.92 ms frames, still even) until it is 0.2 frames or less
+    ahead.
+  - There is no sleep in the step.
+  - A whole-frame hold is kept only as a safety, at 2.5 frames ahead for 120 frames.
+  - The model converges in 60 - 172 frames with 0 holds.
+- **The measures.** Every 600 frames and per session, histograms of:
+  - the presents' intervals (and the share within 16.17 - 17.17 ms);
+  - the emulated vsyncs' intervals;
+  - the display's vblanks;
+  - the logic step's time;
+  - the live saves' time.
+
+  The `[net]` line also gets the clock's pacing.
+- **Delay impact: none.** 0186 holds no input back and adds no buffering. The input delay (2) and auto delay's rule are unchanged.
+  The 1.5 % slowing lasts about a second after a start and only moves the frame advantage, so each side's own input-to-screen time
+  is the same.
+- **Rollbacks are not made cheaper.** Their costs are measured above and in the new histograms. None of the cuts (fewer saves, a
+  cheaper write watch, no draw in re-run frames) can be proven safe without a field run, and they are not what made the host
+  choppy.
+
+**The next field run's checks** (the same bats, first one PC with two Cemus, then two PCs). In both probe logs:
+- The `[net] 0186:` lines show which vsync source auto chose and the display's measured rate.
+- The 600-frame `0186:` lines: on the clock, 99 % or more of the presents and emulated vsyncs are within 16.17 - 17.17 ms.
+  Run 129's longest frame was 19 - 21 ms in every window.
+- The pacing: "held whole" is 0 (run 129's guest: 55), frames ahead are under 1 after the first seconds, and the rollbacks and
+  stalls are no higher than run 129's.
+- The delay chosen is still 2.
+- A clip of both windows shows no repeat-then-jump on either side (run 129: 76 jumps on the host, 14 on the guest). If one side
+  still jumps on the clock, its logic-step histogram shows whether its frames ran over 16.67 ms.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
