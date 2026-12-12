@@ -1201,3 +1201,21 @@ select), the send hook (the sequence, lib::net's own dropped), the teardown's pu
 checklist. **Without the fix**: with the kind 3 -> 1 rule taken out 43 checks fail (stopped with 2, no block, the join state never 2,
 no state 8, the checklist); with 1 given but the block not written 21 fail (the own station takes the guest's path: the 0x8D, the
 join state 1, the state 7 never 8).
+
+## 17. Stage 0180 in the field (run 126, F5L6)
+
+One PC, the 0180 - 0182 kit (Actions run 48943922343), `F5_probe.bat` 6. **Create Room opened the game's own With Friends room**
+(CharacterSelectFriendScene): this player's panel in P1, the three other slots "None / Waiting...", the room's rules bar (Smash, Stock
+3, items on) and its Rules screen (RuleViewRuleScene / RuleViewItemSwitchScene) worked and came back to the room.
+
+- The checklist (15.9) all yes: kind 3 given 1; 0x029EBE54 called; NETROOM +0x11B10 0 -> 2; the controller 7 -> 8, +0x458 1; NETROOM
+  +0x1378C 2; the friend sequence's phase 3 -> 4; CharacterSelectFriendScene reached. The controller: 0 > 4 > 2 > 7 > 8 > 9 > 10 > 11
+  (the room, then leaving it). The station table: [0] station 0x7e9a4d0c (the made-up principal id), state 2, host 1.
+- The session block was written once and held for 2848 frames' copies, changed by nothing else; put back at TaskCleanup when the
+  player left. No Pia wrapper call, no NetSystem +0xF0 call but +0x14's per frame, no network call refused.
+- **The room's messages (all swallowed, none of lib::net's own):** 23: 0x92 (a station's record, 1632 bytes, to all) x14; 0x95 (the
+  room, to all) 236 bytes x1, 30 x1, 54 x3, 76 x4. These are what stage 0183 (two PCs) carries over the link.
+- Leaving the room: TaskCleanup / TerminateStart, back to the With Friends screen with no error popup. Join (kind 5, still stopped
+  with 2) showed "Unable to join room." as expected.
+- **Wrong:** the panel's name reads おなまえ (the game's placeholder "name"): the made-up profile gives no name where this screen reads
+  it. Stage 0183 gives each player a name (their own Mii's).

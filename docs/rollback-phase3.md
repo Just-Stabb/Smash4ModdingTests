@@ -3568,6 +3568,12 @@ complete. Not yet built or sent.
 
 Built with 0180 in Actions run 48943922343 (Cemu.exe sha1 3b658ef7...); kit `cemu-smash4-0182-friend-kit-F5.zip` sent.
 
+## Run 126: Create Room opens the With Friends room (F5L6)
+
+One PC, the 0180 - 0182 kit, `F5_probe.bat` 6: Create Room opened the game's own With Friends room with only this player in it (the
+rules bar and Rules screen working, leaving it clean), with Cemu offline and no online files. The panel's name is the game's
+placeholder (おなまえ). Join still shows its error (no host on one PC). Details: docs/with-friends-piggyback.md section 17.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
