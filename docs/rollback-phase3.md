@@ -3414,6 +3414,8 @@ TaskConfig / TaskProfile stopped). Pass 3 hooked nothing: two of 0172's checked 
 into absolute branches to its own trampolines when it loads the game, so the check never matched and the probe stood down (the
 Online press the game's own: 102-1021 again). 0174 takes a call read that way; the test reproduces run 109 without the fix; a new
 check (`tools/rollback/check_loaded_words.py`) finds no other checked word at such a place. Pass 3 has still to be run with 0174.
+Built with 0173 in Actions run 48901195638 (Cemu.exe sha1 a983facb...; the first run, 48898625455, failed only the workflow's iroh
+version check, which 0173's library change had outdated); kit `cemu-smash4-0174-friend-kit-F5.zip` sent.
 Details: cemu/README.md "0174".
 
 ## The friends beta (the target, 2026-12-09)

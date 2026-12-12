@@ -7381,6 +7381,16 @@ Checked here (0174):
 - A fresh tree of 29f2f1f + 0101 - 0174: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1376 differ),
   `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
 
+### Build record: 0173 - 0174 (one build; the kit for pass 3 again)
+
+- Actions run 48898625455 (ceddbe0): compiled, then failed the iroh check (the library's version text changed in 0173; fixed in
+  6e3b5b8). Run 48901195638 (6e3b5b8): success.
+- Kit artifact 16584022993 (sha256 13a30ac1...); main artifact 16584787694 (sha256 fabe2e45...). Cemu.exe sha1 a983facb... in both.
+- built-from-commit 6e3b5b8; patches-applied ends with 0174; the F2 / F3 / F4 / F5_probe bats and the guide match the repo; the exe
+  carries `smash4_iroh 0.1.0 (iroh 1.6.0; mesh)`, the hello `0101-0173`, `CEMU_SMASH4_NET_PLAYERS` / `CEMU_SMASH4_NET_LEAVE`.
+- 0x03384EC8 / 0x03384EEC / 0x03384EF0 / 0x033852A8 read the same in cross_f v288 and be400445.
+- Sent as `cemu-smash4-0174-friend-kit-F5.zip` (sha1 e71ce7f0...), for `F5_probe.bat` 3.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0174), fix conflicts,
