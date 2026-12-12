@@ -1,0 +1,610 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 8bc5626..1d67cb1 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19073,7 +19073,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0191";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0192";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19088,7 +19088,10 @@ namespace Smash4Probe
+ 	                                                     // check, 'E' the battle's rules hash, 'Q' a reason byte and from a guest
+ 	                                                     // too: 0101-0190; 0191: the other PC's room messages
+ 	                                                     // taken with lib::net's drain off (an older build's
+-	                                                     // host never answers a Join): 0101-0191
++	                                                     // host never answers a Join): 0101-0191; 0192: the room
++	                                                     // battle armed at its mode 2 (a 0191 PC plays it
++	                                                     // locally against this one's session) and the leave
++	                                                     // NETROOM's station left: 0101-0192
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19098,7 +19101,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0191"
++#define SMASH4_PATCH_LAST "0192"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -29003,6 +29006,12 @@ namespace Smash4Probe
+ 	static uint32 s_fp191HeadTries = 0;               // the inbox's first message: the frames it was tried and not taken (under s_fp7Mu)
+ 	static uint32 s_fp191JoinWait = 0;                // a guest's 0x8E delivered: the frames left to wait for its join state 2 (0: none)
+ 	static std::map<uint32, uint32> s_fp191OffTypes;  // the types delivered with the byte 0
++	// 0192 (run 130: the guest closed Cemu, the host's room made it the host; docs/with-friends-piggyback.md 24): the other PC's leave is
++	// NETROOM's station left 0x029EBAFC (CEMU_SMASH4_ROOM_STATION_LEFT=game, the default; 0183: 0x029EBFC4, the host change, as 0183 -
++	// 0191); a closed connection drops the link at once (CEMU_SMASH4_ROOM_LINK_CLOSE=drop, the default; wait: only the 8 s timeout)
++	static bool s_fp192Left = true, s_fp192CloseDrop = true;
++	static bool s_fp192PipeWasUp = false;              // the room link's connection up at the last pump (under s_fp7Mu)
++	static uint32 s_fp192Closes = 0, s_fp192HostKept = 0, s_fp192HostMoved = 0;
+ 	static std::string s_fp191LastRetry;
+ 	constexpr uint32 RB_FP191_RETRY_FRAMES = 180;     // a message the hub doesn't take: tried again each frame, 3 s at most (then dropped)
+ 	constexpr uint32 RB_FP191_JOIN_FRAMES = 30;       // after a guest's 0x8E: the rest wait for the join state 2, half a second at most
+@@ -29658,7 +29667,10 @@ namespace Smash4Probe
+ 	//  - the join: the host's 0x8D handler 0x029EBD0C (the station added, a record, 0x8E or 0x8F); the guest's 0x8E 0x029EE424 (its id in
+ 	//    the table, the merge, 0x029E763C: R +0xED14 1); the guest's join state 1 -> 2 is R's per-frame 0x029E62B4 at 0x029E65A4 (stw r0,
+ 	//    0(r28), r28 = R +0xED10: the guest's branch, the state 1 and 0x029E5C48 true): the game's own store, no setter called
+-	//  - a station gone: NETROOM's 0x029EBFC4 (the table, the record freed; a guest's host gone: its error 0x029EB730 -> 0x029CEA34)
++	//  - a station gone: NETROOM's 0x029EBAFC (0192: R's "a player left" 0x029E450C, its table entry cleared 0x029EBAA8; the game's own
++	//    path from the room's station sync 0x029F0A34 -> 0x029EE500 and NETROOM's listener slot 8 0x029EBB58); a guest's host gone: its
++	//    error 0x029EB730 -> 0x029CEA34. 0183 - 0191 called 0x029EBFC4, the listener slot 9's: the HOST CHANGE (the table's host index
++	//    the given station's, 0x029EBB68; 0x029E79DC): run 130's host made its departed guest the room's host
+ 	//  - the name: the player block's copy 0x029EE3B8 (0x12 x 16 = 0x120 bytes into NETROOM +0xB0) from the friend list's 0x022952FC (its
+ 	//    +0 the 11 units from 0x0309EEFC: the Mii database's name, empty offline)
+ 	static const RbF2Word s_fp7Words[] = {
+@@ -29712,13 +29724,34 @@ namespace Smash4Probe
+ 		{ 0x029E6594, 0x38000002, "li r0, 2" },
+ 		{ 0x029E65A4, 0x901C0000, "stw r0, 0(r28): the guest's join state 2" },
+ 		{ 0x029E5C64, 0x880CED14, "lbz r0, -0x12ec(r12): R +0xED14" },
+-		{ 0x029EBFC4, 0x7C0802A6, "mflr r0: NETROOM's station left (called by the bridge)" },
++		{ 0x029EBFC4, 0x7C0802A6, "mflr r0: NETROOM's host change (0183 - 0191 called it as the station left; CEMU_SMASH4_ROOM_STATION_LEFT=0183)" },
+ 		{ 0x029EBFE8, 0x4BFFFA69, "bl 0x29eba50: its index" },
+-		{ 0x029EC008, 0x4BFFFB61, "bl 0x29ebb68: out of the table" },
+-		{ 0x029EC014, 0x4BFFB9C9, "bl 0x29e79dc: its record freed" },
++		{ 0x029EC008, 0x4BFFFB61, "bl 0x29ebb68: the table's host index the station's (each entry's host flag)" },
++		{ 0x029EC014, 0x4BFFB9C9, "bl 0x29e79dc: R's host migration" },
+ 		{ 0x029EC058, 0x4BFFF6D9, "bl 0x29eb730: not in it: the error" },
+-		{ 0x029EC090, 0x80840004, "lwz r4, 4(r4): NETROOM's vt (0x100C0514): the event's station" },
++		{ 0x029EC090, 0x80840004, "lwz r4, 4(r4): NETROOM's vt slot 9 (0x100C0514): the event's station" },
+ 		{ 0x029EC09C, 0x4BFFFF28, "b 0x29ebfc4" },
++		{ 0x029EBB8C, 0x986A0000, "stb r3, 0(r10): 0x029EBB68: the table's +0, the host index" },
++		{ 0x029EBBA0, 0x9D0C0014, "stbu r8, 0x14(r12): each entry's host flag (its index == the new host's)" },
++		// 0192: NETROOM's station left 0x029EBAFC (called by the bridge)
++		{ 0x029EBAFC, 0x7C0802A6, "mflr r0: NETROOM's station left (called by the bridge since 0192)" },
++		{ 0x029EBB14, 0x387E0048, "addi r3, r30, 0x48: the station table" },
++		{ 0x029EBB1C, 0x4BFFFF35, "bl 0x29eba50: its index" },
++		{ 0x029EBB20, 0x2C0300FF, "cmpwi r3, 0xff: not in it: nothing" },
++		{ 0x029EBB30, 0x4BFF89DD, "bl 0x29e450c: R's a player left (its panel, the room's records)" },
++		{ 0x029EBB3C, 0x4BFFFF6D, "bl 0x29ebaa8: its table entry cleared" },
++		{ 0x029EBAD4, 0x4BFFFFB5, "bl 0x29eba88: the entry's reset (id 0xFF, in use 0, host flag 0)" },
++		{ 0x029EBA98, 0x99630010, "stb r11, 0x10(r3): the entry's host flag 0" },
++		{ 0x029EBAA0, 0x9163000C, "stw r11, 0xc(r3): its in use 0" },
++		{ 0x029EBAE8, 0x980A0001, "stb r0, 1(r10): this PC's index 0xFF (only if it was this PC's)" },
++		{ 0x029EBB58, 0x80840004, "lwz r4, 4(r4): NETROOM's vt slot 8 (0x100C050C): the event's station" },
++		{ 0x029EBB64, 0x4BFFFF98, "b 0x29ebafc" },
++		{ 0x029EE534, 0x2C0A0002, "cmpwi r10, 2: 0x029EE500 (a station index gone): its entry in use 2" },
++		{ 0x029EE540, 0x4BFFD5BC, "b 0x29ebafc" },
++		{ 0x029F0AC0, 0x4BFFDA41, "bl 0x29ee500: the room's station sync 0x029F0A34: a station gone" },
++		{ 0x029E450C, 0x9421FF98, "stwu r1, -0x68(r1): R's a player left 0x029E450C" },
++		{ 0x100C050C, 0x029EBB58, "NETROOM's vt slot 8: 0x029EBB58 (the station left)" },
++		{ 0x100C0514, 0x029EC090, "NETROOM's vt slot 9: 0x029EC090 (the host change)" },
+ 		{ 0x029EB730, 0x3C601034, "lis r3, 0x1034: NETROOM's network error (called by the bridge)" },
+ 		{ 0x029EB738, 0x38E00009, "li r7, 9" },
+ 		{ 0x029EB73C, 0x4BFE32F8, "b 0x29cea34: the popup" },
+@@ -30237,7 +30270,8 @@ namespace Smash4Probe
+ 	constexpr uint32 RB_FP7_HUB = 0x030B68B8;         // "mflr r0": the hub (the listener's vt +0x14): the type's channel, then its listeners
+ 	constexpr uint32 RB_FP7_LISTENER = 0xA9874;       // [message system +0xA9874]: the drain's listener (0x033948D4 / 0x03394920)
+ 	constexpr uint32 RB_FP7_ENABLE = 0xA9C7C;         // the drain's enable byte (0x033948E0: +0x408 of +0xA9874)
+-	constexpr uint32 RB_FP7_LEFT = 0x029EBFC4;        // "mflr r0": NETROOM's station left (r3 NETROOM, r4 the station id)
++	constexpr uint32 RB_FP7_LEFT = 0x029EBAFC;        // "mflr r0": NETROOM's station left (r3 NETROOM, r4 the station id) (0192)
++	constexpr uint32 RB_FP7_HOST_CHANGE = 0x029EBFC4; // "mflr r0": NETROOM's host change (r4 the new host's station): 0183 - 0191's call
+ 	constexpr uint32 RB_FP7_ERROR = 0x029EB730;       // "lis r3, 0x1034": NETROOM's network error (r4 the code, r5, r6; the popup)
+ 	constexpr uint32 RB_FP7_NAME = 0x029EE3B8;        // "li r6, 0x12": the player block's copy into NETROOM +0xB0 (r3 NETROOM, r4 the block)
+ 	constexpr uint32 RB_FP7_INBOX_MAX = 1024, RB_FP7_DELIVER_MAX = 64, RB_FP7_MSG_MAX = 0x4000;
+@@ -30462,7 +30496,8 @@ namespace Smash4Probe
+ 			s_fp7Leave.why = why;
+ 			s_fp7Leaves++;
+ 			Log("[fp] 0183 +{:.1f}: the other PC's player (0x{:08x}, the {} of this room) left: {}; the game's own \"a player left\" next "
+-				"(NETROOM's station left 0x029EBFC4{})", RbFpSecs(), s_fp7Peer.pid, s_fp7Leave.wasHost ? "host" : "guest", why,
++				"(NETROOM's station left {}{})", RbFpSecs(), s_fp7Peer.pid, s_fp7Leave.wasHost ? "host" : "guest", why, s_fp192Left ? "0x029EBAFC" :
++				"0x029EBFC4 (0183's: the host change)",
+ 				s_fp7Leave.wasHost ? ", then its network error 0x029EB730 -0x3EB: the host is gone" : "");
+ 			RmmOnLinkGone(why);                       // 0189: a room match under way ends on the game thread
+ 		}
+@@ -30680,7 +30715,15 @@ namespace Smash4Probe
+ 			else
+ 				s_fp7Bad++;
+ 		}
+-		const bool alive = s_fp7Link->PeerAlive(nowMs);
++		// 0192: the connection closed (the iroh connection's state left "connected" after it was) drops the link at once, not after 8 s
++		const bool peerAlive = s_fp7Link->PeerAlive(nowMs);
++		const bool pipeUp = !s_fp7Mux || !s_fp7Mux->GetPipe() || s_fp7Mux->GetPipe()->Connected();
++		const bool closed = s_fp192CloseDrop && s_fp192PipeWasUp && !pipeUp;
++		if (pipeUp)
++			s_fp192PipeWasUp = true;
++		const bool alive = peerAlive && !closed;
++		if (closed && s_fp7Alive && peerAlive)
++			s_fp192Closes++;
+ 		if (alive != s_fp7Alive)
+ 		{
+ 			s_fp7Alive = alive;
+@@ -30695,9 +30738,16 @@ namespace Smash4Probe
+ 			else
+ 			{
+ 				s_fp7Drops++;
+-				Log("[fp] 0183 +{:.1f}: the room link DROPPED (nothing from the other PC for {} s; the {} time)", RbFpSecs(),
+-					Smash4Net::RoomLink::TIMEOUT_MS / 1000, s_fp7Drops);
+-				RbFp7PeerGone("the link dropped", false);
++				if (peerAlive)
++				{
++					const std::string pt = s_fp7Mux->GetPipe()->PathText();
++					Log("[fp] 0192 +{:.1f}: the room link DROPPED (its connection closed{}; the {} time; not waiting for the {} s timeout)",
++						RbFpSecs(), pt.empty() ? std::string() : ": " + pt, s_fp7Drops, Smash4Net::RoomLink::TIMEOUT_MS / 1000);
++				}
++				else
++					Log("[fp] 0183 +{:.1f}: the room link DROPPED (nothing from the other PC for {} s; the {} time)", RbFpSecs(),
++						Smash4Net::RoomLink::TIMEOUT_MS / 1000, s_fp7Drops);
++				RbFp7PeerGone(peerAlive ? "its connection closed" : "the link dropped", false);
+ 				RbFpNotify("the link to the other PC dropped", 10000);
+ 			}
+ 		}
+@@ -30781,6 +30831,7 @@ namespace Smash4Probe
+ 			s_fp7Link = std::make_unique<Smash4Net::RoomLink>(mux, Smash4Net::Mux::CH_ROOM, 0);
+ 			s_fp7Peer = RbFp7Peer();
+ 			s_fp7Alive = false;
++			s_fp192PipeWasUp = false;                 // 0192
+ 			s_fp7Inbox.clear();
+ 			s_fp7Leave = RbFp7Leave();
+ 		}
+@@ -32227,8 +32278,9 @@ namespace Smash4Probe
+ 				return (int)i;
+ 		return -1;
+ 	}
+-	// the other PC's player left: the game's own path (NETROOM's station left 0x029EBFC4: out of the table, its record freed; a guest
+-	// whose host left: NETROOM's network error -0x3EB after it, the popup the game shows when the room's host is gone)
++	// the other PC's player left: the game's own path (0192: NETROOM's station left 0x029EBAFC: R's "a player left" 0x029E450C, its table
++	// entry cleared; 0183's 0x029EBFC4 was the host change); a guest whose host left: NETROOM's network error -0x3EB after it, the popup
++	// the game shows when the room's host is gone
+ 	static void RbFp7DoLeave(PPCInterpreter_t* h, const RbFp7Leave& lv)
+ 	{
+ 		const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
+@@ -32245,17 +32297,32 @@ namespace Smash4Probe
+ 				lv.pid, before);
+ 			return;
+ 		}
++		const uint8 hostBefore = RbFpRead8(nr + 0x48);
++		const uint32 fn = s_fp192Left ? RB_FP7_LEFT : RB_FP7_HOST_CHANGE;
+ 		RbFp7Regs r;
+ 		RbFp7Save(h, r);
+-		s_fp7Call(RB_FP7_LEFT, nr, lv.pid, 0, 0);
++		s_fp7Call(fn, nr, lv.pid, 0, 0);
+ 		s_fp7LeftCalls++;
+ 		if (lv.wasHost)
+ 			s_fp7Call(RB_FP7_ERROR, nr, (uint32)-0x3EB, 2, 0);
+ 		RbFp7Restore(h, r);
+-		s_fp7LastLeave = fmt::format("0x{:08x} ({}): 0x029EBFC4{}", lv.pid, lv.why, lv.wasHost ? " and 0x029EB730 -0x3EB (the host gone)" : "");
+-		Log("[fp] 0183 +{:.1f}: the other PC's player (0x{:08x}, its index {}) left ({}): NETROOM's station left 0x029EBFC4{} called; the table "
+-			"before {}, now {}; the join state {}", RbFpSecs(), lv.pid, idx, lv.why, lv.wasHost ? " and its network error 0x029EB730 (-0x3EB, 2)" :
+-			"", before, RbFp6Table(nr), RbFpRead32(nr + RB_FP6_JOIN));
++		// 0192: a guest's leave on the host keeps the host index (the host's own entry); 0x029EBFC4 made it the departed guest's
++		const uint8 hostAfter = RbFpRead8(nr + 0x48);
++		std::string hostText;
++		if (!lv.wasHost)
++		{
++			const bool kept = hostAfter == hostBefore && hostAfter != (uint8)idx;
++			(kept ? s_fp192HostKept : s_fp192HostMoved)++;
++			hostText = kept ? fmt::format("; this PC stays the room's host (the table's host index {})", hostAfter) : fmt::format("; WARNING: the "
++				"table's host index {} -> {} (the departed station's {}: the room's host moved to it{})", hostBefore, hostAfter, idx, s_fp192Left ?
++				"" : ", CEMU_SMASH4_ROOM_STATION_LEFT=0183: 0x029EBFC4 is the host change");
++		}
++		const char* fnText = s_fp192Left ? "NETROOM's station left 0x029EBAFC" : "NETROOM's host change 0x029EBFC4 (CEMU_SMASH4_ROOM_STATION_LEFT=0183)";
++		s_fp7LastLeave = fmt::format("0x{:08x} ({}): {}{}", lv.pid, lv.why, s_fp192Left ? "0x029EBAFC" : "0x029EBFC4 (0183's)", lv.wasHost ?
++			" and 0x029EB730 -0x3EB (the host gone)" : "");
++		Log("[fp] 0183 +{:.1f}: the other PC's player (0x{:08x}, its index {}) left ({}): {}{} called; the table before {}, now {}; the join "
++			"state {}{}", RbFpSecs(), lv.pid, idx, lv.why, fnText, lv.wasHost ? " and its network error 0x029EB730 (-0x3EB, 2)" : "", before,
++			RbFp6Table(nr), RbFpRead32(nr + RB_FP6_JOIN), hostText);
+ 	}
+ 	// after lib::net's copy (HLE_Fp6Copy, s_fpMutex not held): the block rebuilt for the other PC's room state, its messages delivered,
+ 	// its leave
+@@ -32724,6 +32791,10 @@ namespace Smash4Probe
+ 		f << fmt::format("pass 7: the player block's name written {} times; Join given 1 {} times, kept stopped {}; the other PC left this room "
+ 			"{} times, the game's station left called {}{}\n", s_fp7Names, s_fp7Kind5, s_fp7Kind5Kept, s_fp7Leaves, s_fp7LeftCalls,
+ 			s_fp7LastLeave.empty() ? std::string() : " (the last: " + s_fp7LastLeave + ")");
++		f << fmt::format("pass 7, 0192 (the leave): {} (CEMU_SMASH4_ROOM_STATION_LEFT={}); the host stayed the host at a guest's leave {} "
++			"times, moved {} times; the room link dropped at its connection's close {} times (CEMU_SMASH4_ROOM_LINK_CLOSE={})\n", s_fp192Left ?
++			"NETROOM's station left 0x029EBAFC" : "NETROOM's host change 0x029EBFC4 (0183's)", s_fp192Left ? "game" : "0183", s_fp192HostKept,
++			s_fp192HostMoved, s_fp192Closes, s_fp192CloseDrop ? "drop" : "wait");
+ 		f << fmt::format("pass 7: the last station table: {}\n", s_fp7Table.empty() ? std::string("(not seen)") : s_fp7Table);
+ 		if (on185)
+ 			f << fmt::format("pass 7, 0185 (the With Friends list): nn_fp's notifications to the game's handler: 6 (presence) {}, 9 (added) {} "
+@@ -33236,6 +33307,7 @@ namespace Smash4Probe
+ 		s_fp191On = false;                            // 0191 (placed again only with pass 7)
+ 		s_fp191Byte = -1;
+ 		s_fp191ByteOff = s_fp191ByteOn = s_fp191Retried = s_fp191RetryDropped = s_fp191JoinWaits = s_fp191JoinWaitFrames = s_fp191JoinWait = 0;
++		s_fp192Closes = s_fp192HostKept = s_fp192HostMoved = 0;   // 0192
+ 		s_fp191OffTypes.clear();
+ 		s_fp191LastRetry.clear();
+ 		{
+@@ -33489,6 +33561,20 @@ namespace Smash4Probe
+ 					s_fp191Direct = !(dr && IEq(dr, "drain"));
+ 					if (dr && *dr && !IEq(dr, "drain") && !IEq(dr, "direct"))
+ 						Log("[fp] 0191: CEMU_SMASH4_ROOM_DRAIN={}: not direct or drain: direct", dr);
++					// 0192: the leave's call and the closed connection's drop
++					const char* sl = Setting("CEMU_SMASH4_ROOM_STATION_LEFT");
++					s_fp192Left = !(sl && IEq(sl, "0183"));
++					if (sl && *sl && !IEq(sl, "0183") && !IEq(sl, "game"))
++						Log("[fp] 0192: CEMU_SMASH4_ROOM_STATION_LEFT={}: not game or 0183: game", sl);
++					const char* lc = Setting("CEMU_SMASH4_ROOM_LINK_CLOSE");
++					s_fp192CloseDrop = !(lc && IEq(lc, "wait"));
++					if (lc && *lc && !IEq(lc, "wait") && !IEq(lc, "drop"))
++						Log("[fp] 0192: CEMU_SMASH4_ROOM_LINK_CLOSE={}: not drop or wait: drop", lc);
++					Log("[fp] 0192: the other PC's leave: {}; a closed connection {}", s_fp192Left ? "CEMU_SMASH4_ROOM_STATION_LEFT=game: NETROOM's "
++						"station left 0x029EBAFC (R's \"a player left\" 0x029E450C, its table entry cleared: the host stays the host, the room "
++						"open for a rejoin)" : "CEMU_SMASH4_ROOM_STATION_LEFT=0183: NETROOM's host change 0x029EBFC4 (0183 - 0191's call: a "
++						"departed guest becomes the host's room's host)", s_fp192CloseDrop ? "(CEMU_SMASH4_ROOM_LINK_CLOSE=drop) drops the room "
++						"link at once" : "(CEMU_SMASH4_ROOM_LINK_CLOSE=wait) waits for the link's 8 s timeout");
+ 					if (!s_fp191On)
+ 					{
+ 						Log("[fp] 0191: the receive with lib::net's drain off NOT placed ({}): the other PC's messages only while its byte +0xA9C7C is set "
+@@ -33513,9 +33599,9 @@ namespace Smash4Probe
+ 					"Create Room hosts (the other PC's member added to the block when it joins), Join given 1 when the other PC hosts (a guest's "
+ 					"block: the host's member, its own); the game's messages (0x7F and up) to the other PC when both are in one room, the other "
+ 					"PC's handed to the hub 0x030B68B8 after lib::net's copy; the player block's name the setting's (0x029EE3B8); a dropped link or "
+-					"the other PC leaving: NETROOM's station left 0x029EBFC4 (a guest's host: and its error -0x3EB); Cemu offline", n,
++					"the other PC leaving: NETROOM's station left {} (a guest's host: and its error -0x3EB); Cemu offline", n,
+ 					n == 1 ? "" : "s", std::size(s_fp7Words) + (on185 ? std::size(s_fp185Words) : 0), s_netHelloPatches, s_fp6Pid, Smash4NetName::Get(),
+-					s_fp7NameSource);
++					s_fp7NameSource, s_fp192Left ? "0x029EBAFC" : "0x029EBFC4 (0183's: the host change)");
+ 			}
+ 		}
+ 		s_fpOn = true;
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 8bfd94b..9bc9855 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -685,7 +685,8 @@ static void RmqRegisterHLE()
+ //    before its waiting stage can end. 's' the guest's answer (ok, or why not)
+ //  - the mark: set at phase 9's enter (M1 0x021791A4) when the agreement is in hand (the host: 's' ok; the guest: 'S'; each waits up to
+ //    2.5 s for it), cleared at phase 0xA (M2 0x02179494), on a phase out of the battle, on the link's loss
+-//  - while marked: 0x02FF298C's r4 = 0 (L1: lockstep skipped); the arming seed (mode 0xD, from 0x02FF6A10) forced to 'S''s and armed
++//  - while marked: 0x02FF298C's r4 = 0 (L1: lockstep skipped); the arming seed (mode 0x02 since 0192: 0189 had 0xD, the waiting stage's
++//    practice battle's; from 0x02FF6A10) forced to 'S''s and armed
+ //    (RbNgNetplayBattle: nothing else arms in the room); the send hook drops the battle-time types 0x80 - 0x8C; the session's hold skipped
+ //    with a stable room round trip (Config::presetRttMs: the delay agreed in the hold as 0145's, from the room's)
+ //  - phase 0xA: the session ends (Det_EndSession), 'E' (k, the first frame's checksum) both ways, the host's k + 1: the next match
+@@ -694,7 +695,11 @@ constexpr uint32 RB_RMM_ENTER9 = 0x021791A4;       // M1 "stwu r1, -0x70(r1)": t
+ constexpr uint32 RB_RMM_PHASE_A = 0x02179494;      // M2 "mflr r0": its phase 0xA (after the battle)
+ constexpr uint32 RB_RMM_INPUT = 0x02FF298C;        // L1 "li r4, 1": the battle start's input manager mode (1: Pia's lockstep)
+ constexpr uint32 RB_RMM_SEED_LR = 0x02FF6A10;      // the battle object's seed call 0x02FF6A0C returns here
+-constexpr uint8 RB_RMM_FRIEND_MODE = 0xD;          // the friend battle's mode (SETTINGS +0x14)
++constexpr uint32 RB_RMM_COPY = 0x02FC23BC;         // 0192 P1 "mr r30, r3": the battle start's input copy's PLAYERINFO (then bl 0x030195F8)
++constexpr uint8 RB_RMM_FRIEND_MODE = 0x02;         // 0192: the room's real battle's mode (SETTINGS +0x14: phase 9's vt+0xD4 0x02176590,
++                                                   // 0x03014540(2) at 0x021765A4, the only caller giving 2)
++constexpr uint8 RB_RMM_PRACTICE_MODE = 0x0D;       // the waiting stage's practice battle (phase 7's vt+0xCC 0x02176380, 0x03014540(0xD)
++                                                   // at 0x021763A0): 0189 - 0191 keyed the room battle on it (run 130: no session)
+ constexpr uint32 RB_RMM_SEED_OFF = 0x654;          // a station record's seed (the host's set-up 0x02176538 writes its own)
+ static const RbF2Word s_rmmWords[] = {
+ 	{ 0x021791A4, 0x9421FF90, "stwu r1, -0x70(r1): phase 9's entry (HOOK M1: the mark)" },
+@@ -727,6 +732,28 @@ static const RbF2Word s_rmmWords[] = {
+ 	{ 0x02FD88E0, 0x7C0802A6, "mflr r0: 0x02FD88E0 (the waiting stage's reset)" },
+ 	{ 0x02FD9F88, 0x7C0802A6, "mflr r0: 0x02FD9F88 (the waiting stage's online test)" },
+ 	{ 0x02FF31A4, 0x7C0802A6, "mflr r0: 0x02FF31A4 (the battle's fade: 0xF / 0x15 only)" },
++	// 0192: the room battle's mode (phase 9's vt+0xD4 builds it with 2; phase 7's vt+0xCC, the waiting stage's practice, with 0xD), and
++	// the battle start's input copy after the arming seed (the battle scene's state 0x1D: the seed; 0x5A -> job 0x5B: the copy)
++	{ 0x02179204, 0x819E0054, "lwz r12, 0x54(r30): phase 9: the friend sequence's vtable (0x10020B90)" },
++	{ 0x02179208, 0x818C00D4, "lwz r12, 0xd4(r12): vt+0xD4 ([0x10020C64] 0x02176590)" },
++	{ 0x02179214, 0x4E800421, "bctrl: phase 9's vt+0xD4: the real battle's SETTINGS" },
++	{ 0x10020C64, 0x02176590, "the friend sequence's vt+0xD4: 0x02176590" },
++	{ 0x10020C5C, 0x02176380, "its vt+0xCC: 0x02176380 (phase 7's: the waiting stage's practice)" },
++	{ 0x02176590, 0x7C0802A6, "mflr r0: 0x02176590 (phase 9's set-up)" },
++	{ 0x021765A0, 0x38600002, "li r3, 2: the room battle's mode 2" },
++	{ 0x021765A4, 0x48E9DF9D, "bl 0x3014540: SETTINGS built (its +0x14 = 2)" },
++	{ 0x02176398, 0x3860000D, "li r3, 0xd: phase 7's practice battle's mode 0xD" },
++	{ 0x021763A0, 0x48E9E1A1, "bl 0x3014540: SETTINGS built (+0x14 = 0xD)" },
++	{ 0x02178E2C, 0x819F0054, "lwz r12, 0x54(r31): phase 7 (0x02178E10): the vtable" },
++	{ 0x02178E30, 0x818C00CC, "lwz r12, 0xcc(r12): vt+0xCC" },
++	{ 0x0301456C, 0x4BFFF2ED, "bl 0x3013858: 0x03014540's build (r3 the mode)" },
++	{ 0x03013924, 0x9BFE0014, "stb r31, 0x14(r30): SETTINGS +0x14 = the mode" },
++	{ 0x02FF6AF4, 0x4BFCB855, "bl 0x2fc2348: the battle start's input copy (job 0x5B, after the arming seed)" },
++	{ 0x02FC23B8, 0x4803E395, "bl 0x300074c: PLAYERINFO" },
++	{ 0x02FC23BC, 0x7C7E1B78, "mr r30, r3 (HOOK P1: the other player on the stand-in before the copy)" },
++	{ 0x02FC23C0, 0x48057239, "bl 0x30195f8: the copy (PLAYERINFO +2 / +9 into the input manager)" },
++	{ 0x03019648, 0x899F0002, "lbz r12, 2(r31): 0x030195F8: a slot's +2 (0 human)" },
++	{ 0x0301964C, 0x8BDF0009, "lbz r30, 9(r31): its +9 (the pad index)" },
+ };
+ 
+ static bool s_rmmWanted = true;                     // CEMU_SMASH4_ROOM_MATCH=rollback (the default) / pia
+@@ -757,6 +784,12 @@ static bool s_rmmArmNow = false, s_rmmClockOurs = false, s_rmmClockHad = false,
+ static uint32 s_rmmClockWas = 0, s_rmmArms = 0, s_rmmFirstCs = 0;
+ static uint32 s_rmmMarks = 0, s_rmmNotMarked = 0, s_rmmSkips = 0, s_rmmDropped = 0, s_rmmEnds = 0, s_rmmPresets = 0, s_rmmHolds = 0;
+ static uint32 s_rmmLocal = 0, s_rmmLines = 0, s_rmmPadFixes = 0;
++// 0192: the room battle's mode the arming seed takes (RB_RMM_FRIEND_MODE; the tests' model of 0189 - 0191: RB_RMM_PRACTICE_MODE), the
++// pads fixed before the battle start's input copy (P1 0x02FC23BC; the tests' 0191 model: false, only at the session's start, too late)
++static uint8 s_rmmBattleMode = RB_RMM_FRIEND_MODE;
++static bool s_rmmPadsAtCopy = true;
++static uint32 s_rmmCopies = 0, s_rmmCopyFixes = 0;
++static bool s_rmmCopyDone = false;                  // this match's input copy ran (P1)
+ static std::string s_rmmLast, s_rmmCsText;
+ 
+ static uint64 RmmNowUs()
+@@ -1345,6 +1378,7 @@ static void RmmEnter9(uint32 seq)
+ 	}
+ 	s_rmmArms = 0;
+ 	s_rmmArmNow = false;
++	s_rmmCopyDone = false;                         // 0192
+ 	s_rmmFirstKnown = false;
+ 	s_rmmLinkLost = false;
+ 	s_rmrArmHash = 0;                              // 0190
+@@ -1364,18 +1398,19 @@ static void RmmEnter9(uint32 seq)
+ 		"the room's rules didn't agree in its hold (0177's take at the first frame is the backstop)" : "");
+ }
+ 
+-// HLE_BattleSeed (before its own override): the marked match's arming seed (from 0x02FF6A10, mode 0xD) forced to the agreement's
++// HLE_BattleSeed (before its own override): the marked match's arming seed (from 0x02FF6A10, mode 0x02: 0192) forced to the agreement's
+ static bool RmmSeed(uint32 lr, uint32 seed, uint32& forced)
+ {
+ 	s_rmmArmNow = false;
+ 	if (!s_rmmOn || !s_rmmMark.load())
+ 		return false;
+ 	const uint8 mode = RbFpRead8(RB_NG_MODE_AT);
+-	if (lr != RB_RMM_SEED_LR || mode != RB_RMM_FRIEND_MODE)
++	if (lr != RB_RMM_SEED_LR || mode != s_rmmBattleMode)
+ 	{
+ 		if (s_rmmLines++ < 40)
+-			Log("[rm] 0189 +{:.1f}: a battle seed 0x{:08x} from 0x{:08x} (battle mode 0x{:02x}) while marked: not the room battle's arming seed "
+-				"(0x02FF6A0C, mode 0x0D): left as it is", RbFpSecs(), seed, lr - 4, mode);
++			Log("[rm] 0189 +{:.1f}: a battle seed 0x{:08x} from 0x{:08x} (battle mode 0x{:02x}{}) while marked: not the room battle's arming seed "
++				"(0x02FF6A0C, mode 0x{:02x}): left as it is", RbFpSecs(), seed, lr - 4, mode, mode == RB_RMM_PRACTICE_MODE ?
++				", the waiting stage's practice" : mode == RB_RMM_FRIEND_MODE ? ", the room's battle" : "", s_rmmBattleMode);
+ 		return false;
+ 	}
+ 	const uint32 n = s_rmmArms++;
+@@ -1395,9 +1430,9 @@ static bool RmmSeed(uint32 lr, uint32 seed, uint32& forced)
+ 	std::string rulesFrom;
+ 	uint8 rules[4];
+ 	const bool rulesKnown = RmrOwnRules(rules, rulesFrom);
+-	Log("[rm] 0189 +{:.1f}: the room battle's arming seed (0x02FF6A0C, battle mode 0x0D, the {} of this match): 0x{:08x} -> 0x{:08x}{}, the "
++	Log("[rm] 0189 +{:.1f}: the room battle's arming seed (0x02FF6A0C, battle mode 0x{:02x}, the {} of this match): 0x{:08x} -> 0x{:08x}{}, the "
+ 		"clock seed 0x{:08x} (the match {}'s 'S'); the battle's rules hash (SETTINGS) here 0x{:016x} (0190: in 'E', compared with the other PC's); "
+-		"the room's rules here {} ({}): {}; {}", RbFpSecs(), n + 1, seed, forced, n ? " (0190: MatchSeedPart(S, 0x100 + n))" : "", s_clockOverride,
++		"the room's rules here {} ({}): {}; {}", RbFpSecs(), mode, n + 1, seed, forced, n ? " (0190: MatchSeedPart(S, 0x100 + n))" : "", s_clockOverride,
+ 		s_rmmAg.k, rh, rulesKnown ? Smash4RoomMatch::RoomRulesText(rules) : std::string("?"), rulesFrom, rulesKnown && !memcmp(rules,
+ 		s_rmmAg.rules, 4) ? std::string("the same as the host's 'S'") : "NOT the host's 'S' " + Smash4RoomMatch::RoomRulesText(s_rmmAg.rules) +
+ 		" (0177's take at the first frame gives this PC the host's)", RmmPlayersText());
+@@ -1425,41 +1460,75 @@ static bool RmmNetplayBattle()
+ 	return false;
+ }
+ 
+-// RbNetBoundary at the session's start, after this side's pad and the stand-in are chosen: the other PC's player plays on the stand-in
+-// (I: the room's online battle may give the other station's slot this PC's own pad index, or none; local input reads PLAYERINFO +9)
+-static void RmmSessionPads()
++// the other PC's player on the stand-in (PLAYERINFO +9): this PC's own player is the human on its pad `mi` (the room's host's player the
++// lower slot when that doesn't tell), the other human's pad index set to `si`. 0192: called before the battle start's input copy (P1), as
++// 0x030195F8 reads +9 into the input manager there (a pad index -1, the other station's in the room's PLAYERINFO, gets no input); 0189's
++// call at the session's start (RmmSessionPads) came after the copy, so its change was never read (run 130: the other player stood still)
++static std::string RmmFixPads(int mi, int si, bool& changed)
+ {
+-	if (!s_rmmMark.load() || s_rmmArms == 0)
+-		return;
+-	const int mi = RbPadIndex(s_netLocal), si = RbPadIndex(s_netStandin);
++	changed = false;
+ 	std::vector<uint32> humans;
+ 	for (uint32 slot = 0; slot < 8; slot++)
+ 		if (memory_readU8(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 2) == 0)
+ 			humans.push_back(slot);
+-	std::string what;
+ 	if (humans.size() != 2 || mi < 0 || si < 0)
+-		what = fmt::format("not changed ({} humans; this PC's pad index {}, the stand-in's {})", humans.size(), mi, si);
+-	else
+-	{
+-		const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
+-		auto padOf = [](uint32 slot) { return (int)(sint8)memory_readU8(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 9); };
+-		const int p0 = padOf(humans[0]), p1 = padOf(humans[1]);
+-		// this PC's player: the slot on its own pad (both: the room's host's player in the lower slot, I)
+-		uint32 own = p0 == mi && p1 != mi ? humans[0] : p1 == mi && p0 != mi ? humans[1] : (s_fp7MyState == 1) == host ? humans[0] : humans[1];
+-		if (p0 == mi && p1 == mi)
+-			own = s_fp7MyState == 1 ? humans[0] : humans[1];
+-		const uint32 other = own == humans[0] ? humans[1] : humans[0];
+-		const int was = padOf(other);
+-		if (was != si)
+-		{
+-			memory_writeU8(RB_PLAYERINFO + other * RB_PLAYERINFO_STRIDE + 9, (uint8)si);
+-			s_rmmPadFixes++;
+-			what = fmt::format("the other PC's player P{}: its pad index {} -> {} (the stand-in); this PC's P{} on {}", other + 1, was, si, own + 1, mi);
+-		}
+-		else
+-			what = fmt::format("the other PC's player P{} already on the stand-in ({}); this PC's P{} on {}", other + 1, si, own + 1, mi);
+-	}
+-	Log("[rm] 0189 +{:.1f}: the room match's pads (PLAYERINFO +9): {}; the players: {}", RbFpSecs(), what, RmmPlayersText());
++		return fmt::format("not changed ({} humans; this PC's pad index {}, the stand-in's {})", humans.size(), mi, si);
++	const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++	auto padOf = [](uint32 slot) { return (int)(sint8)memory_readU8(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 9); };
++	const int p0 = padOf(humans[0]), p1 = padOf(humans[1]);
++	// this PC's player: the slot on its own pad (both: the room's host's player in the lower slot, I)
++	uint32 own = p0 == mi && p1 != mi ? humans[0] : p1 == mi && p0 != mi ? humans[1] : (s_fp7MyState == 1) == host ? humans[0] : humans[1];
++	if (p0 == mi && p1 == mi)
++		own = s_fp7MyState == 1 ? humans[0] : humans[1];
++	const uint32 other = own == humans[0] ? humans[1] : humans[0];
++	const int was = padOf(other);
++	if (was == si)
++		return fmt::format("the other PC's player P{} already on the stand-in ({}); this PC's P{} on {}", other + 1, si, own + 1, mi);
++	memory_writeU8(RB_PLAYERINFO + other * RB_PLAYERINFO_STRIDE + 9, (uint8)si);
++	s_rmmPadFixes++;
++	changed = true;
++	return fmt::format("the other PC's player P{}: its pad index {} -> {} (the stand-in); this PC's P{} on {}", other + 1, was, si, own + 1, mi);
++}
++
++// 0192 P1 (0x02FC23BC "mr r30, r3", in 0x02FC2348: the battle start's input copy, r3 PLAYERINFO from 0x0300074C, then 0x02FC23C0 bl
++// 0x030195F8): the marked, armed room battle's other player put on the stand-in before the copy reads it. This side's pad: the human that
++// has one while the other has none (-1), else CEMU_SMASH4_NET_LOCAL_PAD's (auto: 2); the stand-in CEMU_SMASH4_NET_OTHER_PAD's (auto: 3)
++static void RmmBeforeCopy(uint32 pi)
++{
++	if (!s_rmmOn || !s_rmmMark.load() || s_rmmArms == 0 || pi != RB_PLAYERINFO)
++		return;
++	s_rmmCopies++;
++	s_rmmCopyDone = true;
++	if (!s_rmmPadsAtCopy)
++		return;                                    // (the tests' model of 0191)
++	std::vector<int> pads;
++	for (uint32 slot = 0; slot < 8; slot++)
++		if (memory_readU8(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 2) == 0)
++			pads.push_back((int)(sint8)memory_readU8(RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE + 9));
++	int mi = RbF2OwnIndex();
++	if (pads.size() == 2 && (pads[0] < 0) != (pads[1] < 0))
++		mi = pads[0] < 0 ? pads[1] : pads[0];
++	const int si = RbF2StandinIndex();
++	bool changed = false;
++	const std::string what = RmmFixPads(mi, si, changed);
++	if (changed)
++		s_rmmCopyFixes++;
++	Log("[rm] 0192 +{:.1f}: the room match {}'s input copy (0x02FC23C0 -> 0x030195F8, PLAYERINFO +9 into the input manager [0x102F7038]): {}{}; "
++		"the players: {}", RbFpSecs(), s_rmmAg.k, what, mi == si ? " (WARNING: this PC's own pad is the stand-in's: both players on one pad)" : "",
++		RmmPlayersText());
++}
++
++// RbNetBoundary at the session's start, after this side's pad and the stand-in are chosen: 0189's fix, a check since 0192 (P1 did it
++// before the copy; a change here comes after the copy: the input manager doesn't see it)
++static void RmmSessionPads()
++{
++	if (!s_rmmMark.load() || s_rmmArms == 0)
++		return;
++	bool changed = false;
++	const std::string what = RmmFixPads(RbPadIndex(s_netLocal), RbPadIndex(s_netStandin), changed);
++	Log("[rm] 0189 +{:.1f}: the room match's pads (PLAYERINFO +9) at the session's start: {}{}; the players: {}", RbFpSecs(), what, !changed ?
++		"" : s_rmmCopyDone ? " (WARNING: after the battle start's input copy (0192 P1): the input manager keeps the pad it read)" :
++		" (WARNING: the battle start's input copy (0192 P1) wasn't seen)", RmmPlayersText());
+ }
+ 
+ // RbNetBoundary's config for the room match: a stable room round trip is the hold's (no 0145 hold); the first frame's checksum noted
+@@ -1522,15 +1591,24 @@ static void HLE_RmmInput(PPCInterpreter_t* hCPU)
+ 		"own battle set-up ran (0x02FF28C4's 4 kept); {}; the players: {}", RbFpSecs(), RbFpRead32(0x102F7038), RmmOnlineChecksText(), RmmPlayersText());
+ }
+ 
++// 0192 P1
++static void HLE_RmmCopy(PPCInterpreter_t* hCPU)
++{
++	RmmBeforeCopy(hCPU->gpr[3]);
++	hCPU->gpr[30] = hCPU->gpr[3];                  // the displaced mr r30, r3
++	hCPU->instructionPointer = RB_RMM_COPY + 4;
++}
++
+ static void RmmSummary(std::ofstream& f)
+ {
+ 	std::unique_lock _l7(s_fp7Mu);
+ 	f << fmt::format("0189 (the room's match on the rollback session): {}, CEMU_SMASH4_ROOM_MATCH={}; marked {} (not {}), lockstep skipped {}, "
+ 		"ended {}; the hold skipped {} / held {}; 0x80 - 0x8C not sent {}; 'S' {}, 's' {}, 'E' from the other PC {}; pings {} (answered {}, "
+-		"answers {}); the room's round trip {} ({} samples, {}), the other PC's {}; pads fixed {}; {}{}\n", s_rmmOn ? "placed" : "NOT placed",
++		"answers {}); the room's round trip {} ({} samples, {}), the other PC's {}; pads fixed {} (0192: the input copies {}, fixed there {}); "
++		"{}{}\n", s_rmmOn ? "placed" : "NOT placed",
+ 		s_rmmWanted ? "rollback" : "pia", s_rmmMarks, s_rmmNotMarked, s_rmmSkips, s_rmmEnds, s_rmmPresets, s_rmmHolds, s_rmmDropped, s_rmmStarts,
+ 		s_rmmReplies, s_rmmPeerEnds, s_rmmPings, s_rmmPongsSent, s_rmmPongs, RmmMs((uint32)(s_rmmRtt.Median() * 1000.f)), s_rmmRtt.Count(),
+-		s_rmmRtt.Stable() ? "stable" : "not stable", RmmMs(s_rmmPeerMedUs), s_rmmPadFixes, s_rmmLast.empty() ? std::string("no match yet") : s_rmmLast,
++		s_rmmRtt.Stable() ? "stable" : "not stable", RmmMs(s_rmmPeerMedUs), s_rmmPadFixes, s_rmmCopies, s_rmmCopyFixes, s_rmmLast.empty() ? std::string("no match yet") : s_rmmLast,
+ 		s_rmmCsText.empty() ? std::string() : "; " + s_rmmCsText);
+ }
+ 
+@@ -1552,6 +1630,8 @@ static void RmmInstall()
+ {
+ 	RmmOff();
+ 	s_rmmMarks = s_rmmNotMarked = s_rmmSkips = s_rmmDropped = s_rmmEnds = s_rmmPresets = s_rmmHolds = s_rmmLocal = s_rmmLines = s_rmmPadFixes = 0;
++	s_rmmCopies = s_rmmCopyFixes = 0;                 // 0192
++	s_rmmCopyDone = false;
+ 	s_rmmLast.clear();
+ 	s_rmmCsText.clear();
+ 	{
+@@ -1584,6 +1664,7 @@ static void RmmInstall()
+ 		{ RB_RMM_ENTER9, 0x9421FF90, "rmmEnter9", "the friend sequence's phase 9 (0189 M1: the mark)" },
+ 		{ RB_RMM_PHASE_A, 0x7C0802A6, "rmmPhaseA", "the friend sequence's phase 0xA (0189 M2: the match's end)" },
+ 		{ RB_RMM_INPUT, 0x38800001, "rmmInput", "the battle start's input mode (0189 L1: Pia's lockstep skipped while marked)" },
++		{ RB_RMM_COPY, 0x7C7E1B78, "rmmCopy", "the battle start's input copy (0192 P1: the other PC's player on the stand-in first)" },
+ 	};
+ 	size_t placed = 0;
+ 	for (; placed < std::size(hooks); placed++)
+@@ -1603,14 +1684,15 @@ static void RmmInstall()
+ 			s_netCfg.mux = s_fp7Mux;                  // the battle's link: CH_BATTLE on the room link's own connection
+ 	}
+ 	s_rmmOn = true;
+-	Log("[rm] 0189: placed (3 hooks, {} code words as read, the same in both exes): the room's battle on the rollback session as the room "
++	Log("[rm] 0189: placed (4 hooks, {} code words as read, the same in both exes): the room's battle on the rollback session as the room "
+ 		"link's {} (port {}), on its iroh connection's CH_BATTLE (no new connect); the mark at phase 9 (0x021791A4), cleared at phase 0xA "
+-		"(0x02179494); Pia's lockstep skipped at 0x02FF298C (r4 = 0: 0x02FF28C4's result kept, as not 4 is the network error / a retried "
+-		"start); the online checks: 0x02FAA644 / 0x02FAA900 only for SETTINGS +0 0x14 / 0x15 / 0x10 / 0x2C (not a friend battle's net types), "
++		"(0x02179494); 0192: the room battle's arming seed at battle mode 0x{:02x} (phase 9's 0x02176590; 0x0D is the waiting stage's practice, "
++		"played locally), the other PC's player on the stand-in (pad index {}) before the battle start's input copy (0x02FC23BC); Pia's "
++		"lockstep skipped at 0x02FF298C (r4 = 0: 0x02FF28C4's result kept, as not 4 is the network error / a retried start); the online checks: 0x02FAA644 / 0x02FAA900 only for SETTINGS +0 0x14 / 0x15 / 0x10 / 0x2C (not a friend battle's net types), "
+ 		"0x02FD88E0 / 0x02FD9F88 the waiting stage's only, 0x02FF31A4's fade skip only for 0xF / 0x15: none waits on Pia in the battle (each "
+ 		"logged with SETTINGS +0 at the skip); the room's round trip pinged every {} ms in the select and the waiting stage",
+ 		std::size(s_rmmWords), s_netCfg.kind == Smash4Net::Kind::Host ? "host" : "guest", s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 2,
+-		Smash4RoomMatch::PING_EVERY_MS);
++		s_rmmBattleMode, RbF2StandinIndex(), Smash4RoomMatch::PING_EVERY_MS);
+ }
+ 
+ static void RmmRegisterHLE()
+@@ -1618,6 +1700,7 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "rmmEnter9", HLE_RmmEnter9);
+ 	osLib_addFunction("smash4probe", "rmmPhaseA", HLE_RmmPhaseA);
+ 	osLib_addFunction("smash4probe", "rmmInput", HLE_RmmInput);
++	osLib_addFunction("smash4probe", "rmmCopy", HLE_RmmCopy);
+ }
+ 
+ // ============================================================================================================================================
+@@ -1626,8 +1709,9 @@ static void RmmRegisterHLE()
+ //  - after the battle the child scene's handler (0x02178868) takes the result 1 to 0x0217825C: phase 0xA only for the menu modes 0x36 /
+ //    0x38 (0x02FFCEF0) or 0x37 (0x02FFC41C), else phase 4 with +0xBC 3 (0x02178440 / 0x02178448). With Friends (0x17 / 0x18) never has
+ //    phase 0xA: 0189's M2 doesn't fire there; RmmFrame's phase 4 after a marked match is its normal end (0189 logged it as 0xFE)
+-//  - phase 9's vt+0xD4 0x02176380 (called at 0x02179214, after M1) builds the real battle's SETTINGS (0x03014540(0xD) at 0x021763A0) and the
+-//    host writes its record's +0x654 there (0x02176538): at 'S' (the waiting stage's state 7) SETTINGS is still the waiting stage's practice
++//  - phase 9's vt+0xD4 (called at 0x02179214, after M1) builds the real battle's SETTINGS (0192: it is 0x02176590, 0x03014540(2) at
++//    0x021765A4; 0190 read it as 0x02176380, vt+0xCC, phase 7's practice set-up: 0x03014540(0xD) at 0x021763A0, the host's record's +0x654
++//    at 0x02176538): at 'S' (the waiting stage's state 7) SETTINGS is still the waiting stage's practice
+ //    battle's, so 0189's SETTINGS hash in 'S' wasn't comparable with the guest's at its arming seed. 'S' now carries the room's rules as the
+ //    game's rules watcher 0x02A5C474 compares them (the own record's +0x14F / +0x155 - +0x157), the arming seed's SETTINGS hash goes in 'E'
+ //  - the start machine's per-frame 0x02FDC244 (0187's P4) dispatches by its state: 0x02FDC280 bl 0x03400324, cmplwi r3, 9 / bgt 0x02FDC398,
+@@ -1677,8 +1761,8 @@ static const RbF2Word s_rmrWords[] = {
+ 	{ 0x02178448, 0x39800003, "li r12, 3: with +0xBC 3" },
+ 	{ 0x02FFCEF4, 0x280C0036, "cmplwi r12, 0x36" },
+ 	{ 0x02FFCEFC, 0x280C0038, "cmplwi r12, 0x38" },
+-	{ 0x02179214, 0x4E800421, "bctrl: phase 9's vt+0xD4 0x02176380 (after M1): the real battle's SETTINGS" },
+-	{ 0x021763A0, 0x48E9E1A1, "bl 0x3014540: SETTINGS built (0xD)" },
++	{ 0x02179214, 0x4E800421, "bctrl: phase 9's vt+0xD4 0x02176590 (0192; after M1): the real battle's SETTINGS" },
++	{ 0x021763A0, 0x48E9E1A1, "bl 0x3014540: phase 7's practice SETTINGS built (0xD)" },
+ };
+ 
+ static Smash4RoomMatch::Hold s_rmrHold = Smash4RoomMatch::Hold::None;   // this frame's (P4's decision, D1 applies it)
+diff --git a/src/Cafe/Smash4/Smash4Stages.inl b/src/Cafe/Smash4/Smash4Stages.inl
+index 5669ee2..1c847bb 100644
+--- a/src/Cafe/Smash4/Smash4Stages.inl
++++ b/src/Cafe/Smash4/Smash4Stages.inl
+@@ -61,7 +61,8 @@ constexpr uint32 RB_MC_CAVE_DATA = 0x04B7F154;     // the cave's data: +0 the ti
+ constexpr uint32 RB_MC_PADS = 0x1057581C;          // the pad manager's slot array (biome_select_cave.PADS)
+ constexpr uint32 RB_MC_BDATA = 0x04B8292C, RB_MC_BWRAP = 0x04B8294C, RB_MC_BLOCKS_MAX = 99;   // monster_roll_cave.py's block tables
+ constexpr uint32 RB_ST_DB = 0x102F7188;            // the stage db: [0x102F7188] + 4 (0x02245C08 / 0x03019794)
+-constexpr uint8 RB_MS_FRIEND_MODE = 0x0D;          // SETTINGS +0x14: the With Friends battle (its seeds the room's, 0189)
++constexpr uint8 RB_MS_FRIEND_MODE = RB_RMM_FRIEND_MODE;   // SETTINGS +0x14: the With Friends battle (its seeds the room's, 0189; 0192: 0x02,
++                                                         // 0188 had 0x0D, the waiting stage's practice)
+ constexpr uint32 RB_MS_FALLBACK_SEED = 0x12345678, RB_MS_FALLBACK_CLOCK = 0x9ABCDEF0;   // the F4 bats' old fixed seeds (no shared seed)
+ static const char* const s_mcBiomeNames[12] = { "plains", "birch forest", "savanna", "taiga", "snowy tundra", "stone shore",
+ 	"plains (hazards off)", "birch forest (hazards off)", "savanna (hazards off)", "taiga (hazards off)", "snowy tundra (hazards off)",
+@@ -545,13 +546,15 @@ static void RbMsOnBattleSeed()
+ {
+ 	s_msSeedWritten = false;
+ 	s_msClockDue = false;
+-	if (RbFpRead8(RB_NG_MODE_AT) == RB_MS_FRIEND_MODE)
++	const uint8 mode = RbFpRead8(RB_NG_MODE_AT);
++	if (mode == RB_MS_FRIEND_MODE || RmmNet())
+ 	{
+ 		// a With Friends battle (the room's own match): its seed comes the room's way (0189's 'S' at its arming seed), not F2's 'S'
+ 		s_msSource = "room";
+ 		s_msBattleUsed = s_battleSeed;
+ 		s_msClockUsed = s_haveClockOverride ? s_clockOverride : 0;
+-		Log("[net] 0188: a With Friends battle (battle mode 0x0D): its seeds are the room's (battle seed 0x{:08x}), not changed here", s_battleSeed);
++		Log("[net] 0188: a With Friends battle (battle mode 0x{:02x}{}): its seeds are the room's (battle seed 0x{:08x}), not changed here", mode,
++			mode == RB_MS_FRIEND_MODE ? "" : ", the room's netplay", s_battleSeed);
+ 		return;
+ 	}
+ 	const bool wantB = !s_haveSeedOverride && s_seedMatch, wantC = !s_haveClockOverride && s_clockMatch;

@@ -8775,6 +8775,107 @@ battle's inputs go over CH_BATTLE to GekkoNet as before.
 
 The field run (one PC, two Cemus with the 0191 build, `F6_host.bat` / `F6_join.bat`, as 18.9): see docs/with-friends-piggyback.md 23.4.
 
+### 0192: the room battle on the rollback session at its real mode 2, the other player's pad before the input copy, the leave as NETROOM's station left (`CEMU_SMASH4_ROOM_STATION_LEFT`, `CEMU_SMASH4_ROOM_LINK_CLOSE`)
+
+The 0191 kit's run (run 130, two Cemus on one PC, `F6_host.bat` / `F6_join.bat`): the guest joined the room (0191 works), both
+picked, the waiting stage ran, and **the match desynced at once**. Then the guest closed Cemu and **the host's room didn't notice the
+guest was gone**. The logs, both PCs: `[rm] 0189 +x: a battle seed 0x8d065f9f from 0x02ff6a0c (battle mode 0x02) while marked: not
+the room battle's arming seed (0x02FF6A0C, mode 0x0D): left as it is`, then `a battle (mode 0x02) while marked, not from the room
+battle's arming seed: played locally (no session)`; Pia's lockstep skipped (L1) and the battle-time messages dropped as 0189 does
+while marked, so each PC played its own battle with the other player standing still; both matches of the run ended with "no session
+was running". The host's leave: `[fp] 0183 +260.8: the room link DROPPED (nothing from the other PC for 8 s; the 1 time)`, then
+`NETROOM's station left 0x029EBFC4 called; the table before ...: the host 0, this PC 0; ... now ...: the host 1, this PC 0; [0] ...
+host 0; [1] station <the guest's> ... host 1`: the departed guest became the room's host. No "the connection ended" line: the guest's
+QUIC connection wasn't seen closing (the path went to the relay), so only the link's 8 s timeout fired.
+
+What was read (cross_f v288 and be400445: every word below the same in both, none at an import relocation; the four data words are
+the RPX's own function pointers, relocated to its .text; with-friends-piggyback.md 24):
+- **The room battle's mode is 2, not 0xD.** The friend sequence's vtable is 0x10020B90 (its constructor 0x021761A0 stores it at
+  0x021761D0 - 0x021761D8, with the scene names "WifiViewFriendListScene" / "CharacterSelectFriendScene" at +0xB4 / +0xB8). The phase
+  dispatch (`bctr` 0x0217966C, the table 0x02179670, the phase at +0x8C): **phase 7** (0x02179AAC -> 0x02178E10) calls vt+0xCC
+  (0x02178E2C / 0x02178E30) = [0x10020C5C] = **0x02176380**: `li r3, 0xd` (0x02176398), `bl 0x3014540` (0x021763A0), PLAYERINFO
+  (0x021763B8 -> 0x03015844), the host's record +0x654 (0x02176538): the waiting stage's practice battle, mode 0xD. **Phase 9**
+  (0x02179ACC -> 0x021791A4) calls vt+0xD4 (0x02179204 / 0x02179208, `bctrl` 0x02179214) = [0x10020C64] = **0x02176590**: `li r3, 2`
+  (0x021765A0), `bl 0x3014540` (0x021765A4); its popup call 0x021766A8 is the run's "popup 0 shown (0x02A5E100 from 0x021766a8 ...
+  after the net sequence's phase 9)". 0x03014540 -> 0x03013858 (0x0301456C) stores the mode at SETTINGS +0x14 (0x03013924 `stb r31,
+  0x14(r30)`). Of the 26 callers of 0x03014540 only 0x021765A4 passes 2, and none of 0x03013858's direct callers does (their
+  constants 3, 4, 0xB, 0x15, 0x16, 0x17, 0x1A, 0x1C, 0x1D, 0x1F, 0x20, 0x24, and 0x02176BB4's 0 / 5 / 6); 0x02176590 and 0x02176380
+  are referenced only from those two vtable words. **0190 read phase 9's vt+0xD4 as 0x02176380: one entry off** (that is vt+0xCC,
+  phase 7's), and 0189 keyed the room battle's arming seed on 0xD, the practice battle's mode.
+- **The order in the battle scene** (its vtable 0x1014A17C, the state at +0x392): state 0x1D (0x02FB0444 -> 0x02FF0B7C -> vt+0x2A4
+  0x02FF69A8) takes the **arming seed** (0x02FF6A0C, LR 0x02FF6A10); then state 0x5A starts the job 0x5B (vt+0xF4 0x02FF1CD4 ->
+  vt+0x2AC 0x02FF6A28 -> 0x02FF6AF4 `bl 0x2fc2348`): **the input copy** 0x02FC2348 (PLAYERINFO from 0x0300074C at 0x02FC23B8, `mr
+  r30, r3` 0x02FC23BC, `bl 0x30195f8` 0x02FC23C0). 0x030195F8 reads each slot's +2 (0x03019648) and +9 (0x0301964C) and installs the
+  slot's pad and controls in the input manager [0x102F7038] (0x030B976C -> 0x030B96A8: +0x2F4 + slot x 4); a pad index -1 gets no
+  input. Much later state 0x6C runs the battle start 0x02FF2868 (0189's L1 0x02FF298C), and the session starts at its first frame.
+  So **0189's pad fix at the session's start (RmmSessionPads) came after the copy**: the other station's slot (-1 in the room's
+  PLAYERINFO: the run's L1 line "P1 ... the pad index 2, P2 ... the pad index -1") was never read from the stand-in.
+- **The leave.** 0x029EBFC4(NETROOM, station), which 0183 - 0191 called, is the **host change**: its index (0x029EBA50), then
+  0x029EBB68 (the table's +0 = the index, 0x029EBB8C; each entry's host flag = (its index == the new host's), 0x029EBBA0), then R's
+  host migration 0x029E79DC (0x029EC014); NETROOM's listener vtable 0x100C04C8's slot 9 (+0x4C, [0x100C0514] 0x029EC090) runs it.
+  **The station left is 0x029EBAFC** (slot 8, [0x100C050C] 0x029EBB58): the index (0x029EBB14 / 0x029EBB1C, 0xFF: nothing), R's "a
+  player left" 0x029E450C (0x029EBB30: the room's panels, the host-only slot and rule reassignment, the slot data cleared, the
+  host's record to all; when the one gone is the host while the room is up: the own record's +0x128 |= 0x800), then the entry
+  cleared (0x029EBB3C -> 0x029EBAA8 -> 0x029EBA88: the id 0xFF, in use 0, the host flag 0; this PC's index 0xFF only if it was its).
+  The table's host index is untouched. The game's own "a station is gone" path calls it too: the room's station sync 0x029F0A34 (9
+  callers) -> 0x029EE500 (the entry in use 2, 0x029EE534) -> 0x029EBAFC (0x029EE540).
+
+What 0192 does:
+- **The room battle armed at mode 2**: `RB_RMM_FRIEND_MODE` = 0x02 (`RB_RMM_PRACTICE_MODE` 0x0D the waiting stage's practice, played
+  locally as before). RmmSeed arms the marked match's arming seed (from 0x02FF6A10) at mode 2; any other mode while marked is logged
+  (", the waiting stage's practice" / ", the room's battle") and left. 0188's RbMsOnBattleSeed takes a battle as the room's when its
+  mode is 2 or the room's netplay is on (it keyed on 0xD too: with mode 2 it would have put F2's fallback seed 0x12345678 over the
+  room's). 0153's gate already defers to RmmNetplayBattle in the room; Sudden Death's bit is in +0x15 and its re-arm goes through
+  RmmSeed; 'E' and the first frame's checksum come from RmmSeed / RmmSessionCfg, which now run: nothing else keyed on the mode.
+- **P1, a new hook at 0x02FC23BC** (`mr r30, r3`, the next word `bl 0x30195f8`; the HLE does r30 = r3, IP + 4): when the room match
+  is marked and armed and r3 is PLAYERINFO, the other PC's player is put on the stand-in before the copy reads it: this PC's slot is
+  the human on a pad while the other has none (-1), else CEMU_SMASH4_NET_LOCAL_PAD's (auto 2); the other human's +9 = the stand-in
+  (CEMU_SMASH4_NET_OTHER_PAD, auto 3: Controller 2, kpad1, the PADS=remap stand-in 0155 makes). Logged `[rm] 0192 +x: the room match
+  k's input copy (0x02FC23C0 -> 0x030195F8, PLAYERINFO +9 into the input manager [0x102F7038]): the other PC's player P2: its pad index
+  -1 -> 3 (the stand-in); this PC's P1 on 2`, a WARNING when this PC's own pad is the stand-in's. On the host P2, on the guest P1 (the
+  room's host is P1). RmmSessionPads stays as a check at the session's start ("already on the stand-in"; a change there is logged
+  as a WARNING: the input manager keeps what it read).
+- **The leave**: NETROOM's station left 0x029EBAFC for the other PC's station (the host: its departed guest; the guest: its departed
+  host, then 0x029EB730(-0x3EB, 2, 0) as before: the game's "the host is gone" popup). The host's line now says `; this PC stays the
+  room's host (the table's host index 0)` (a WARNING if the index moved). `CEMU_SMASH4_ROOM_STATION_LEFT=0183` gives 0183's call
+  back (0x029EBFC4; for the tests' "without the fix"); `game` (the default).
+- **A closed connection drops the room link at once**: the iroh connection's state going from connected to not (`Pipe::Connected()`)
+  drops the link at the next pump (`[fp] 0192 +x: the room link DROPPED (its connection closed: <the path text>; the N time; not
+  waiting for the 8 s timeout)`), the same leave as the timeout's. Only a close after the link was up counts (not a connection still
+  being made); a closed peer that comes back is the link up again, as after a timeout. The 8 s timeout stays for a peer that just goes
+  quiet (run 130's guest: no close seen). `CEMU_SMASH4_ROOM_LINK_CLOSE=wait`: only the timeout.
+- **The summary**: 0189's line adds "pads fixed N (0192: the input copies N, fixed there N)"; a new "pass 7, 0192 (the leave): the
+  call (CEMU_SMASH4_ROOM_STATION_LEFT=...); the host stayed the host at a guest's leave N times, moved N times; the room link dropped at
+  its connection's close N times (CEMU_SMASH4_ROOM_LINK_CLOSE=...)".
+- 0190's comments and site descriptions corrected (phase 9's vt+0xD4 is 0x02176590). **The netplay hello is 0101-0192** (a 0191 PC
+  plays the room battle locally against a 0192 one's session, and moves the host role on a leave).
+
+Checked here (0192):
+- **The old code reproduces both bugs**: the 0191 test file with four added checks, built against the 0191 tree: the room battle
+  (mode 0x02) while marked isn't armed; the input copy reads -1 for the other PC's player (PLAYERINFO +9 is 3 only after the session's
+  start); the link still up 20 ms after the guest's connection closed; after the guest's leave (0x029EBFC4 called, the table modelled)
+  the host index 1 and the guest's entry still in use. Those four fail and nothing else; with 0192 they pass (the copy's through P1).
+- `rollback_store_test.cpp`: `TestRoomMatch0189` (E) models the mode (phase 9's 2 armed; the 0189 - 0191 rule, `s_rmmBattleMode` 0xD:
+  not armed, played locally, the run's line; the waiting stage's practice 0xD while marked: local) and the input copy (P1, then
+  0x030195F8 as PLAYERINFO +9 -> the manager's pad): the 0191 model (`s_rmmPadsAtCopy` off: the fix only at the session's start)
+  reads -1, 0192 reads the stand-in 3 on the host (P2) and on the guest (H: P1); another r3 is left; (F) the session's start only
+  checks. New `TestLeave0192` with NETROOM's two functions modelled from the reading: (A) the settings and the install's lines; (B) the
+  host: the guest's connection closed, the link dropped at once, the station left at the next copy, this PC still the host (the host
+  index 0, its own entry's host flag), the guest's entry and its member out, the room still open (its hello offers Join), the guest
+  rejoins (the entry 1 again); the summary's 0192 line; (C) the guest: the host's connection closed, the station left for the host
+  then the error -0x3EB, the host's entry out; (D) **without the fix** (`STATION_LEFT=0183`, `LINK_CLOSE=wait`): 3 failures (the drop
+  at the close, the host staying the host, the guest's entry cleared), the host index moved to the departed guest as in run 130.
+  0183's leave checks name 0x029EBAFC; 0188's With Friends seed check writes mode 2; the hello / build 0101-0192, "0192 local"; 4 0189
+  hooks.
+- `check_gameplay_sites.py`: 39 0192 code sites and 4 data words (`DATA_SITES`), 0 of 2327 differ in both exes.
+- A fresh tree (29f2f1f + 0101-0192, 92 patches applied): the store test all passed, the net mapping test and the iroh link test
+  all passed, 0 of 2327 sites differ, `check_loaded_words.py` 0 ERROR, the `tools/rollback` Python tests OK, 96 bat files 0 ERROR.
+
+The delay: nothing added. P1 runs once at the battle's start, before its first frame; the leave and the drop run on the room link's
+pump and the copy hook's frame; the battle's inputs go over CH_BATTLE to GekkoNet as before.
+
+The field run (one PC, two Cemus with the 0192 build, `F6_host.bat` / `F6_join.bat`): see docs/with-friends-piggyback.md 24.6.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

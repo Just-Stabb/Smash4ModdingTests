@@ -1821,3 +1821,100 @@ the way once the 0x8E arrives; both select panels' names (0183 / 0185's paths, u
    `pass 7, 0191 (...)` and `pass 7 checklist, 0191: the receive direct; the byte 0; 0x8D delivered 1 ...` (the host) / `0x8E
    delivered 1, 0x92 delivered ..., 0x95 delivered ...` (the guest), and the 0183 checklist's "join state went 1 -> 2 yes" and "both
    PCs' stations in the table yes".
+
+## 24. The room battle at its real mode, the other player's pad, the leave (patch 0192)
+
+cemu/README.md "### 0192" has the words, the code paths in full and the tests.
+
+### 24.1 What run 130 showed (the 0191 kit, two Cemus on one PC, `F6_host.bat` / `F6_join.bat`)
+
+The guest joined the host's room (0191's fix works: both on the room's select with both panels), both picked, the waiting stage ran,
+the match started and **desynced at once**; two matches were played that way. Then the guest closed its Cemu, and **the host's room
+kept it** (the panel stayed, nothing said it left). The logs, the same on both PCs at each match:
+
+- phase 9's mark set (the agreement 'S' / 's' ok, the seed and the delay from the room's round trip, ~5 ms, stable), then `a battle
+  seed 0x8d065f9f from 0x02ff6a0c (battle mode 0x02) while marked: not the room battle's arming seed (0x02FF6A0C, mode 0x0D): left as
+  it is` and `a battle (mode 0x02) while marked, not from the room battle's arming seed: played locally (no session)`;
+- Pia's lockstep skipped at L1 and the battle-time messages (0x82) not sent, as 0189 does while marked; L1's players line: P1 on the
+  pad index 2 (this PC's Controller 1), P2 on -1 (the other station's);
+- each match "ENDS ... no session was running".
+
+So each PC played its own local battle in which the other player stood still. The host's leave, 8 s after the guest's Cemu closed:
+`the room link DROPPED (nothing from the other PC for 8 s)`, then `NETROOM's station left 0x029EBFC4 called; the table before ...: the
+host 0, this PC 0 ... now ...: the host 1, this PC 0; [0] <the host> host 0; [1] <the guest> host 1`. **The departed guest had become
+the room's host.** The iroh log had no "the connection ended" line (the path went to the relay a while before): the guest's close
+wasn't seen, only the link's timeout.
+
+### 24.2 The causes
+
+1. **The wrong battle mode.** 0189 armed the room battle's seed only at SETTINGS +0x14 == 0xD. 0xD is the waiting stage's practice
+   battle (phase 7's vt+0xCC 0x02176380: `0x03014540(0xD)`); the real battle is built by phase 9's vt+0xD4 **0x02176590** with
+   `0x03014540(2)` (0x021765A0 / 0x021765A4). 0190 had read phase 9's call as 0x02176380: one vtable entry off. 0189's tests wrote 0xD
+   themselves, so they passed.
+2. **The other player's pad fixed too late.** In the room's PLAYERINFO the other station's slot has the pad index -1. 0189 put it on
+   the stand-in at the session's start, but the battle start's input copy 0x02FC2348 -> 0x030195F8 (the battle scene's state 0x5A's
+   job, after the arming seed's state 0x1D, long before the battle's first frame) had already installed -1 in the input manager. With
+   the session never armed this didn't show in run 130; with it armed the other player would still have had no input.
+3. **The wrong leave call.** 0183 called 0x029EBFC4 as "the station left". It is NETROOM's host change (the listener's slot 9: the
+   table's host index the given station's, then R's host migration). The station left is 0x029EBAFC (slot 8; also the room's own
+   station sync's path 0x029F0A34 -> 0x029EE500): R's "a player left" 0x029E450C, then the entry cleared, the host index untouched.
+4. **The slow drop.** Only the link's 8 s timeout ended the link; a closed connection wasn't looked at.
+
+### 24.3 The fixes
+
+- The room battle is armed at mode 2 (0xD, the practice, stays local); 0188's seed rule takes mode 2 (or the room's netplay) as the
+  room's.
+- A new hook P1 at 0x02FC23BC (`mr r30, r3`, before `bl 0x30195f8`) puts the other PC's player on the stand-in (pad index 3, kpad1,
+  PADS=remap's Controller 2) before the copy, on the marked, armed room battle only. The session's start keeps 0189's step as a check.
+- The other PC's leave is NETROOM's station left 0x029EBAFC (a guest whose host left: then the error -0x3EB as before):
+  the host stays the host, the departed guest's entry and panel go, the room stays open and the guest can join again.
+  `CEMU_SMASH4_ROOM_STATION_LEFT=0183` gives the old call back.
+- The room link drops as soon as its connection closes (after it was up); the 8 s timeout stays for a peer that just goes quiet.
+  `CEMU_SMASH4_ROOM_LINK_CLOSE=wait` keeps only the timeout.
+- No input delay or buffering: P1 runs once before the battle's first frame; the rest runs on the room link's pump and the copy
+  hook. The netplay hello 0101-0192.
+
+### 24.4 Proven vs inferred
+
+**Proven (read in both exes, the words checked at the install):** the friend sequence's vtable and its vt+0xCC / vt+0xD4 (phase 7 /
+phase 9), 0x02176590's mode 2 and 0x02176380's 0xD, that 0x021765A4 is the only call building SETTINGS with 2 (all of 0x03014540's
+26 callers and 0x03013858's direct callers read); the battle scene's state order (the arming seed, then the input copy, then L1);
+0x030195F8 reading PLAYERINFO +2 / +9 into the input manager; 0x029EBFC4's host change (the host index, each entry's host flag, R's
+0x029E79DC) and 0x029EBAFC's station left (R's 0x029E450C, the entry's reset, the host index untouched), their listener slots and
+0x029EBAFC's second caller (the station sync). **Proven in the field (run 130):** the room battle's mode 0x02 at the arming seed on
+both PCs, no session, the other slot's pad -1 at L1, and 0x029EBFC4 moving the host index to the departed guest. **Proven in the
+tests:** the 0191 code fails the four reproductions (mode 2 not armed, the copy reading -1, the link up after a close, the host index
+moved) and 0192 passes them; `TestLeave0192`'s host / guest leave and the rejoin; the "without the fix" models. **Inferred until the
+run:** which lib::net event calls the listener's slot 8 / slot 9 (from the bodies: slot 9 sets a new host; slot 8 is the station sync's
+path too); that 0x029E450C's panel update is what empties the guest's panel on the host's select (it is R's "a player left": its
+slot data cleared, the host's record to all); that the guest's rejoin after a leave goes as the first join (the table's entry free
+again, the bridge's block rebuilt: modelled); that the battle then plays in sync on the session (0189's rollback path: the seeds, the
+countdown, GekkoNet on CH_BATTLE, untested in the room until now); that the QUIC connection's close is seen when a Cemu is closed
+normally (run 130 didn't show one: the timeout stays the backstop).
+
+### 24.5 What else was checked on the session's start path (nothing else keyed on the mode)
+
+0153's gate defers to the room's rule in the room; GekkoNet's link is the room link's mux (CH_BATTLE), set at the install; the seeds:
+RmmSeed forces 'S''s and its clock seed, and 0188's RbMsOnBattleSeed now leaves them (it keyed on 0xD too, and would have put F2's
+fallback seed over them); 0145's countdown / hold: RmmSessionCfg (the room's round trip, no hold when stable); 0147's results and
+0190's ends: from the mark and the session, not the mode; 0158's Sudden Death: its bit is +0x15, its re-arm goes through RmmSeed
+(RoomRearmSeed) and P1 runs again; 'E' / the first frame's checksum and the rules hash come from RmmSessionCfg / RmmSeed, which now
+run.
+
+### 24.6 The field run (one PC, two Cemus with the 0192 build, `F6_host.bat` / `F6_join.bat`)
+
+1. As 23.5: both Cemus up, Create Room / Join, pick, ready, stage, waiting stage, battle.
+2. The battle should play in sync: each player moves its own fighter and sees the other's moving (no desync). Play it out; on the
+   results press only this PC's confirm; both back on the room's select. Play a second match.
+3. Then the guest closes its Cemu (normally, from the window): within a second or two (at most 8 s) the host's select should show the
+   guest's panel empty / "Waiting..." again, the host still the room's host (its rules / start still its own). Start the guest's Cemu
+   again and Join: it should get back in.
+4. Then the host closes its Cemu: the guest should get the game's "host left" popup and go back.
+5. Send F6H_logs.zip / F6J_logs.zip. The lines: `[rm] 0189: placed (4 hooks ...): ... 0192: the room battle's arming seed at battle
+   mode 0x02 ...`; at each match `the room battle's arming seed (0x02FF6A0C, battle mode 0x02, the 1 of this match)`, `a netplay match:
+   the rollback session starts at its first battle frame`, `[rm] 0192 +x: the room match k's input copy (...): the other PC's player
+   P2 (host) / P1 (guest): its pad index -1 -> 3 (the stand-in)`, the session's `[net]` lines (the delay, the first frame, any
+   rollback / desync line), `[rm] 0189 ... the room's pads ... at the session's start: ... already on the stand-in`, the ENDS line and
+   'E' (the first frame's checksums AGREE); at the leave `[fp] 0192 +x: the room link DROPPED (its connection closed ...)` or 0183's
+   8 s line, `NETROOM's station left 0x029EBAFC called ...; this PC stays the room's host`, and the summary's `pass 7, 0192 (the
+   leave): ...` line.

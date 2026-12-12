@@ -3727,7 +3727,7 @@ battle plays on locally; a guest's Quit in the waiting stage takes the host back
 meanwhile (no battle without the player). Clearing the picks on re-entry is not done (unread). No input delay. The netplay hello
 0101-0190. Details: docs/with-friends-piggyback.md 22; cemu/README.md "0190".
 
-**0191** (no run yet): the With Friends join with lib::net's drain byte 0. The 0189 kit's run: the guest's Join waited 30 s and got
+**0191** (run 130: the join works; the match and the leave: 0192): the With Friends join with lib::net's drain byte 0. The 0189 kit's run: the guest's Join waited 30 s and got
 "A communication error has occurred"; the host's bridge had refused the guest's 0x8D because lib::net's drain byte (the message system
 +0xA9C7C) was 0. Offline it always is: its only setter is called only by InetStart's start, which pass 4 never runs, and it gates
 only lib::net's own drain of Pia's queue, not the hub the bridge calls. 0191 hands the other PC's room messages to the hub whatever the
@@ -3735,6 +3735,16 @@ byte (nothing written in lib::net; `CEMU_SMASH4_ROOM_DRAIN=drain`: 0183's rule),
 again each frame (3 s at most), and after the host's 0x8E holds a guest's next messages until its join state 2 (half a second at
 most). No hook (32 words checked), no input delay. The netplay hello 0101-0191. Details: docs/with-friends-piggyback.md 23;
 cemu/README.md "0191".
+
+**0192** (no run yet): the room battle on the rollback session at its real mode, and the leave. The 0191 kit's run (run 130): the guest
+joined (0191 works), but every match desynced at once and a guest that closed Cemu stayed in the host's room. The room battle's
+SETTINGS are built by phase 9's 0x02176590 with the mode 2; 0189 armed only at 0xD, the waiting stage's practice battle's (0190 had
+read phase 9's vtable call one entry off), so no session started and each PC played alone. 0192 arms at mode 2, puts the other PC's
+player on the stand-in before the battle start's input copy (a new hook at 0x02FC23BC: 0189's fix at the session's start came after
+the copy had read the pad index -1), calls NETROOM's station left 0x029EBAFC for a departed player (0183's 0x029EBFC4 is the host
+change: run 130's host made the departed guest the room's host), and drops the room link as soon as its connection closes (the 8 s
+timeout kept). `CEMU_SMASH4_ROOM_STATION_LEFT=0183` / `CEMU_SMASH4_ROOM_LINK_CLOSE=wait` give the old behaviour. No input delay. The
+netplay hello 0101-0192. Details: docs/with-friends-piggyback.md 24; cemu/README.md "0192".
 
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent.
 
