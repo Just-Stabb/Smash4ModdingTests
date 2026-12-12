@@ -4,12 +4,14 @@ rem the game's OWN Online menu -> With Friends screens get in an offline Cemu, s
 rem over our netplay link and building our own room on the Online select. Nothing is made to work: you will see the game's own errors.
 rem Cemu is kept offline for this run whatever online files or account it has: no Nintendo or Pretendo server is contacted, and every
 rem network call the game tries is refused on your PC and logged. Put this file next to the new Cemu.exe (the build with patches 0101 to
-rem 0179). It asks which pass: 1 (the first: logging only), 2 (the second: the login trick), 3 (the third, patch 0172: the game's
+rem 0180). It asks which pass: 1 (the first: logging only), 2 (the second: the login trick), 3 (the third, patch 0172: the game's
 rem network tasks given the results an offline console gets, a made-up profile for you and a made-up friend to join), 4 (the fourth,
-rem patch 0176: pass 3 with the friend list's network start given success, every call into the game's Pia code logged) or 5 (the
+rem patch 0176: pass 3 with the friend list's network start given success, every call into the game's Pia code logged), 5 (the
 rem fifth, patch 0179: pass 4 with Create Room's and Join's first network step, Referee, answered where the game reads it, and every
-rem step after it logged). When Cemu closes the logs are renamed (F5_ for pass 1, F5L2_ for pass 2, F5L3_ for pass 3, F5L4_ for pass 4,
-rem F5L5_ for pass 5) and zipped (F5_logs.zip / F5L2_logs.zip / F5L3_logs.zip / F5L4_logs.zip / F5L5_logs.zip) for you to send.
+rem step after it logged) or 6 (the sixth, patch 0180: pass 5 with Create Room opening the game's own room with only you in it, every
+rem message the room tries to send logged and kept on this PC). When Cemu closes the logs are renamed (F5_ for pass 1, F5L2_ for pass
+rem 2, F5L3_ for pass 3, F5L4_ for pass 4, F5L5_ for pass 5, F5L6_ for pass 6) and zipped (F5_logs.zip / F5L2_logs.zip / F5L3_logs.zip /
+rem F5L4_logs.zip / F5L5_logs.zip / F5L6_logs.zip) for you to send.
 setlocal
 cd /d "%~dp0"
 if not exist "Cemu.exe" (
@@ -42,17 +44,20 @@ echo   2 = the second pass: the same with the login trick ^(how far the friend l
 echo   3 = the third pass: past where pass 2 stopped, with a made-up friend to join ^(send this one after pass 2^)
 echo   4 = the fourth pass: past where pass 3 stopped, the friend list kept open ^(send this one after pass 3^)
 echo   5 = the fifth pass: past where pass 4 stopped, Create Room and Join one step further ^(send this one after pass 4^)
-choice /c 12345 /n /m "Press 1, 2, 3, 4 or 5: "
+echo   6 = the sixth pass: Create Room opens the game's own room with only you in it ^(send this one after pass 5^)
+choice /c 123456 /n /m "Press 1, 2, 3, 4, 5 or 6: "
 set "LEVEL=1"
 if errorlevel 2 set "LEVEL=2"
 if errorlevel 3 set "LEVEL=3"
 if errorlevel 4 set "LEVEL=4"
 if errorlevel 5 set "LEVEL=5"
+if errorlevel 6 set "LEVEL=6"
 set "PFX=F5"
 if "%LEVEL%"=="2" set "PFX=F5L2"
 if "%LEVEL%"=="3" set "PFX=F5L3"
 if "%LEVEL%"=="4" set "PFX=F5L4"
 if "%LEVEL%"=="5" set "PFX=F5L5"
+if "%LEVEL%"=="6" set "PFX=F5L6"
 rem ---- the probe's settings: only these lines (no settings file next to Cemu.exe is read) ----
 set "CEMU_SMASH4_INI=%~dp0F5_no_settings_file.ini"
 set CEMU_SMASH4_PROBE2_OFF=1
@@ -76,6 +81,10 @@ rem answer instead
 rem pass 5 (0179): pass 4, and Referee (the first network step Create Room and Join take after the friend list) answered where the
 rem game reads its result, so the game goes on to its matchmaking step; every network step after it is logged (who asked for it,
 rem where the game reads its result) and stopped as before. Cemu still stays offline
+rem pass 6 (0180): pass 5, and Create Room's matchmaking step answered with success, with what a room's host alone in it needs written
+rem where the game reads it (you as the host, your made-up id as your station), so the game should open its own room (the With
+rem Friends character select) with only you in it. Every message the room tries to send is logged and kept on this PC (no other PC,
+rem nothing connected). Join still stops with the game's error (there is no host on one PC). Cemu still stays offline
 rem no netplay: nothing from the F2 - F4 bats
 set CEMU_SMASH4_NET=
 set CEMU_SMASH4_NET_TRANSPORT=
@@ -96,6 +105,7 @@ echo 2. If the game asks to connect to Nintendo Network, press OK ^(yes^). Note 
 if "%LEVEL%"=="3" goto steps3
 if "%LEVEL%"=="4" goto steps4
 if "%LEVEL%"=="5" goto steps5
+if "%LEVEL%"=="6" goto steps6
 echo 3. If you reach the Online menu: press With Friends. If a friend list shows: try Create Room, then go back and try
 echo    Join ^(any entry^). Press OK on every error, wait up to a minute on any "please wait".
 goto stepsend
@@ -115,6 +125,15 @@ echo 3. If you reach the Online menu: press With Friends. Join "Net friend" and 
 echo    an error code, a new screen^). Then go back and try Create Room the same way. Press OK on every error, wait up to
 echo    a minute on any "please wait": if nothing happens for 30 seconds the probe takes the game back by itself.
 echo    Coming back to the Online menu is fine: the probe keeps going until the MAIN menu.
+goto stepsend
+:steps6
+echo 3. If you reach the Online menu: press With Friends, then Create Room. The room ^(the With Friends character
+echo    select^) should open with only you in it. Note what it shows: your panel and name, the other places, any
+echo    message or error code, and whether you can pick a fighter. Wait about 20 seconds in it.
+echo    Then back out of the room ^(B / Back^) and note what the game shows on the way out ^(a message, an error
+echo    code, the screen it goes back to^). Then try Join "Net friend" once: it should give the game's error; note
+echo    the error code. Press OK on every error. Coming back to the Online menu is fine: the probe keeps going until
+echo    the MAIN menu.
 :stepsend
 echo 4. Whenever it stops, it comes back to the main menu by itself ^(or after the game's error^) and Cemu shows
 echo    "Friends probe: back at the main menu: got as far as ...". Then close Cemu.

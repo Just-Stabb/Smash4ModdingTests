@@ -7738,8 +7738,61 @@ Checked here (0179):
 - A fresh tree of 29f2f1f + 0101 - 0179 (79 patches): every test and check above passed again before the push.
 - Sent as `cemu-smash4-0179-friend-kit-F5.zip` (sha1 ec6c89ef...), for two-PC rematches (the F4 bats) and `F5_probe.bat` 5.
 
+### 0180: the With Friends probe's pass 6: Create Room opens the game's own room on one PC (the room bridge's stage 1)
+
+Run 122 (`F5_probe.bat` 5) showed Create Room asking for TaskMatching kind 3 and Join kind 5, both stopped with 2 (popup 3). 0180 is
+the first stage of the room bridge (docs/with-friends-piggyback.md 15.9 and 16): **on one PC, Create Room should open the game's own
+With Friends room (its character select) with only this player in it.** Nothing is connected (no iroh traffic: that is 0181), Cemu
+stays offline (no Nintendo or Pretendo server, no NEX / Pia object made, no online files).
+
+What was read beyond section 15 (cross_f v288 and be400445, all 95 words the same; 16.1 has the addresses):
+- **The room reads the Pia context's +8 block itself**, not only the session object: R's per-frame 0x029E62B4 (from NETROOM's update
+  at 0x029ED308) looks the host's member up there (0x0339B150 at 0x029E6318, keyed on the block's +0x10) and can write the join state
+  3 (0x029E6364). So the bridge's block goes into **both** the context `[0x103408D8]` +8 (the per-frame copy's source) and the session
+  object `[0x104292F0]`, again after each frame's copy (0x0339C25C). Proven.
+- The block as the real host leaves it (NetSystem +0xF0's +0x6C 0x03399CE0, lib::net's add 0x0339B388, the reset 0x0339AF58 /
+  0x0339AE9C); the own station 0x029EBE54's host path (the station table 0x029EBBC8, 0x029E6F18's join state 2 and R +0xED14 = 1 for
+  NETROOM +0x1C4's players, +0x1C4 set to 1 by 0x029EE3B8); the join state's reset before each InetStart (0x029ECC98 -> R's init
+  0x029E2AB4); the state 7's 2 -> the state 8, +0x458 = 1, NETROOM +0x1378C = 2; the friend sequence's phase 3 tests (0x02179848);
+  the Update request's gate on the context's +0x192 (0 offline: no Update asked for in 0180); the senders' gate `[0x104292E8]` and the
+  send queue 0x033949DC's header, return and sequence rule (0x033949B4). Proven.
+
+What 0180 does (`CEMU_SMASH4_NET_FRIENDS_PROBE=6` / `room`; levels 1 - 5 as before):
+- **TaskMatching kind 3 given 1** (at +0x74, its start and update not run) once the bridge's block is written: +0 1 (in session), +4 1
+  (the host), +8 0, +0xC / +0x10 the made-up principal id (pass 3's, 0x7E......: this player's station id and the host's), +0x14 -1,
+  member 0 {2, the id, the id}, the other 15 free. Guards: a made-up id, both objects mapped, the context's byte 0 / +4 not both set
+  (Pia's fill 0x0339B228 stays off), the same objects every frame (else given up and said). A guard failing keeps pass 5's stop.
+  The block is put back at TaskCleanup / TerminateStart / InetStart, the main menu or a new press.
+- **Join (kind 5) stays stopped with 2**: on one PC there is no host. Given 1 it would take the guest's path (0x8D to nobody, the join
+  state 1 for 0x708 frames, then -0x3EC, the same popup later), and its per-frame host look-up reads a member only Pia, or 0181's
+  bridge with a real host, fills.
+- **Every message the game sends is logged and swallowed** at 0x033949DC's entry (type, channel, length, route, sequence, caller and
+  back chain, the first 16 bytes); lib::net's own types (below 0x7F) dropped; the sequence returned as the game's rule makes it.
+- **Logged**: the own station before and after, the join state, R +0xED14, the controller's states, the station table, NETROOM
+  +0x13788 / +0x1378C / +0x1C4, the phases, the popups. **The watch line now reads NETROOM +0x11B10** (the join state; 0179's read
+  +0x2E00, R +0). The summary gains the pass 6 lines and "pass 6 checklist (15.9, 0180): kind 3 given 1 ..; 0x029EBE54 called ..;
+  NETROOM +0x11B10 0 -> 2 ..; the controller 7 -> 8 .., +0x458 1 ..; NETROOM +0x1378C 2 ..; phase 3 -> 4 ..;
+  CharacterSelectFriendScene ..; messages logged N; Pia / +0xF0 calls since the block N".
+- **4 hooks, all or none** (0x0339C25C, 0x033949DC, 0x029EBE54, 0x029D9FD8), 95 more code words checked at the install, only on pass
+  5. One not as read: "[fp] 0180: pass 6 NOT placed (..): Create Room stays stopped as pass 5".
+- `F5_probe.bat` offers 6 (F5L6_logs.zip): Create Room (the room should open with only you; note the panel, any message, wait about
+  20 s), back out (note what shows), then Join once (note the error code). The wire protocol is unchanged, the hello stays
+  `0101-0177`.
+
+Checked here (0180):
+- `rollback_store_test.cpp` `TestFriendsProbe0180`: the setting; the install (a word not as read, pass 5 not placed, level 5: none of
+  pass 6); Create Room given 1 with the block in both places; the copy and the write-over; a model of the game (the own station's host
+  path, the controller 4 -> 2 -> 7 -> 8 with the join state 0 -> 2, +0x458, NETROOM +0x1378C, the phases 3 -> 4, the character
+  select); the send hook (the sequence, lib::net's own dropped); the put-back at TaskCleanup and the main menu; Join stopped; the guards
+  (Pia's fill on, no context, the session object remade); the summary's checklist. **Without the fix**: the kind 3 -> 1 rule taken out,
+  43 checks fail (stopped with 2, no block, the join state never 2, no state 8, the checklist); 1 given but the block not written, 21
+  fail (the own station takes the guest's path: the 0x8D, the join state 1, the state 7 never 8). `TestFriendsProbe0176` / `0179`'s
+  "not a level" value is now 7, and 0179's watch line expectation reads +0x11B10.
+- A fresh tree of 29f2f1f + 0101 - 0180 (80 patches): the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1744
+  differ: the 95 0180 sites), `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (0 ERROR).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0179), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0180), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

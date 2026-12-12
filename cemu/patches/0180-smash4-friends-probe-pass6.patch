@@ -1,0 +1,810 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 89c49c9..ec671e4 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -27923,7 +27923,7 @@ namespace Smash4Probe
+ 	// scene's step goes back to its login step, whose NETROOM read then gives 2: the game's own login error exit (0x022BDE04 - 0x022BDE38:
+ 	// NETROOM's teardown 0x022BCD74, the result 1 to its parent through 0x030CB500, the step 0x022BDE54), else "stalled; no safe exit"
+ 	static int s_fpLevel = 0;                         // CEMU_SMASH4_NET_FRIENDS_PROBE: 0 off, 1 logging, 2 logging + T1, 3 pass 3 (0172), 4 pass 4 (0176),
+-	                                                  // 5 pass 5 (0179)
++	                                                  // 5 pass 5 (0179), 6 pass 6 (0180: the room bridge's stage 1)
+ 	static std::atomic<int> s_fpEnvLevel{ -1 };      // FriendsProbeLevel's (from the environment on its first call; RbFpReadSettings sets it)
+ 	static bool s_fpTasksRun = false;                 // CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run
+ 	static uint32 s_fpTimeoutMs = 45000;              // CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT (s)
+@@ -28006,6 +28006,21 @@ namespace Smash4Probe
+ 	struct RbFp5Req { std::string chain; uint32 kind = 0xFFFFFFFF, site = 0; };
+ 	static std::map<uint32, RbFp5Req> s_fp5Req;       // a task -> who requested it (the queue hook's call chain; dropped at its end)
+ 	static std::map<std::string, uint32> s_fp5Written;   // "Referee +0x80 2" -> times (a result written at its getter's own field)
++	// 0180: pass 6's state (level 6): the room bridge's stage 1 (one PC, the host alone in its room)
++	static bool s_fp6On = false;                      // pass 6 placed (level 6, pass 5 placed, its words as read, a made-up principal id)
++	static bool s_fp6Room = false;                    // the bridge's session block written (from Create Room's TaskMatching given 1 to the teardown)
++	static uint32 s_fp6Pid = 0;                       // this player's station id: its made-up principal id (pass 3's, GetMyPrincipalId's)
++	static uint32 s_fp6Ctx = 0, s_fp6Sess = 0;        // the context [0x103408D8] (its +8: the copy's source) and the session object [0x104292F0]
++	static uint8 s_fp6Saved[0x158] = {}, s_fp6Image[0x158] = {};   // the context's +8 block before the bridge (put back), the bridge's block
++	static uint32 s_fp6Given = 0, s_fp6Kind5 = 0, s_fp6Refused = 0, s_fp6Opens = 0, s_fp6Frames = 0, s_fp6Changed = 0, s_fp6Lines = 0;
++	static uint32 s_fp6Stations = 0, s_fp6Sends = 0, s_fp6Swallowed = 0, s_fp6Dropped = 0, s_fp6SendLines = 0, s_fp6Popups = 0;
++	static uint32 s_fp6PiaAt = 0, s_fp6NetAt = 0;     // pass 4's Pia wrapper / NetSystem +0xF0 calls (but its per-frame +0x14) when the block opened
++	static std::string s_fp6End, s_fp6StationText, s_fp6LastPopup;
++	static std::map<std::string, uint32> s_fp6SendKinds;   // "0x92 (..) 0x664 bytes to all" -> times (the first 64 kinds)
++	static std::vector<std::string> s_fp6JoinTrail, s_fp6CtlTrail, s_fp6PhaseTrail;   // since the press: the join state, the controller's
++	static uint32 s_fp6Join = 0xFFFFFFFF, s_fp6Ctl = 0xFFFFFFFF, s_fp6Phase = 0xFFFFFFFF;   // states, the With Friends phases (40 each)
++	static bool s_fp6Css = false, s_fp6Saw458 = false, s_fp6Saw378C = false;   // since the press: the character select; the state 8 with
++	                                                  // +0x458 1; NETROOM +0x1378C 2 (the room opened)
+ 	constexpr uint32 RB_FP_PRESS = 0x0218ABDC;        // "li r4, 9": the main menu's Online case (0157's site)
+ 	constexpr uint32 RB_FP_MENU = 0x02189EEC;         // "mflr r0": MenuButtonSequenceScene's init (0157's site)
+ 	constexpr uint32 RB_FP_PUSH = 0x033B9F18;         // "mflr r0": a sequence's scene push request
+@@ -28369,7 +28384,8 @@ namespace Smash4Probe
+ 	// 0x02A16714 (the save data; an error -0x3EF from it), so 2. Every task after Referee is logged (its vtable, getter and field, who asked:
+ 	// the call chain from lib::net's queue up to the controller's request site and its kind) and keeps pass 3's rule: TaskMatching stopped with
+ 	// 2 (its handlers 0x029DBCB0 / 0x029DBD50 on 2: NETROOM's error; a success would take the state 7 (0x029D9FA0: the own station added
+-	// through lib::net's session object, then 1800 frames' wait for NETROOM +0x2E00 == 2, a Pia session's) with no gathering or session made)
++	// through lib::net's session object, then 1800 frames' wait for the join state NETROOM +0x11B10 == 2 (0180: 0179
++	// said +0x2E00), a Pia session's) with no gathering or session made)
+ 	static const RbF2Word s_fp5Words[] = {
+ 		{ 0x033AC608, 0x3D80101A, "lis r12, 0x101a: Referee's ctor: its vtable" },
+ 		{ 0x033AC610, 0x398CBC28, "addi r12, r12, -0x43d8: 0x1019BC28" },
+@@ -28438,7 +28454,7 @@ namespace Smash4Probe
+ 		{ 0x029D9FE0, 0x917F0444, "stw r11, 0x444(r31): the state 7" },
+ 		{ 0x029DA5D4, 0x939E0444, "stw r28, 0x444(r30): a matching's 2 / 3: the state 0" },
+ 		{ 0x029DA608, 0x28000708, "cmplwi r0, 0x708: the state 7 waits 1800 frames" },
+-		{ 0x029DA60C, 0x81462E00, "lwz r10, 0x2e00(r6): for NETROOM +0x2E00" },
++		{ 0x029DA60C, 0x81462E00, "lwz r10, 0x2e00(r6): the join state NETROOM +0x11B10 (r6 = NETROOM + 0xED10)" },
+ 		{ 0x029DA664, 0x2C0A0002, "cmpwi r10, 2: to be 2" },
+ 		{ 0x029DAC7C, 0x90830474, "stw r4, 0x474(r3): the room's timer: its limit +0x474" },
+ 		{ 0x029DAC88, 0x9983046C, "stb r12, 0x46c(r3): on +0x46C" },
+@@ -28503,6 +28519,140 @@ namespace Smash4Probe
+ 	constexpr uint32 RB_FP5_REF_HANDLER = 0x029DBD34, RB_FP5_MATCH_HANDLER = 0x029DBCB0, RB_FP5_MATCH5_HANDLER = 0x029DBD50;
+ 	constexpr uint32 RB_FP5_REQUEST = 0x029D8EE8;     // the controller's request (r3 the controller, r4 the kind; its frame 0x298, its LR at +0x29C)
+ 
++	// 0180: pass 6 (level 6, "6" / "room"; all or none, and only with pass 5 placed): the room bridge's stage 1 (docs/with-friends-piggyback.md
++	// 15 and 16): on ONE PC, Create Room opens the game's own room (the With Friends character select) with only this player in it. Run 122
++	// (pass 5): Create Room asks for TaskMatching the kind 3 (0x029D8EE8 from 0x029DA090, its handler 0x029DBCB0), Join the kind 5 (from
++	// 0x029DA0C4, 0x029DBD50); both stopped with 2: the handler's NETROOM error, popup 3. Read in both exes (the same words):
++	//  - on 1 the handler writes only NETROOM +0x137B0 = 0 and the controller's +0x44C = 1; its states 2 / 3 / 6 then call 0x029D9FA0: the own
++	//    station 0x029EBE54 (NETROOM), the state 7 (0x029D9FD8), whose wait reads the join state NETROOM +0x11B10 (r6 = 0xED10, 0x029DA17C /
++	//    0x029DA180; lwz r10, 0x2e00(r6) at 0x029DA60C; 0179's watch read +0x2E00, another word): 2 -> the state 8, +0x458 = 1, NETROOM
++	//    +0x1378C = 2 (0x029ED8C0); 3 / 4 NETROOM's error -0x3EC; else up to 0x708 frames
++	//  - 0x029EBE54 reads the session object [0x104292F0] (0x0338D0FC): +0xC this PC's station id, +4 the host byte, and nn_fp
++	//    GetMyPrincipalId (Cemu's: the made-up principal id since pass 3); nothing if the join state is already set (NETROOM's reset
++	//    0x029ECC98 before each InetStart request, 0x029DAA98, makes it 0: R's init 0x029E2AB4, 0x029E2B04). The host puts its station in the
++	//    table (NETROOM +0x48, 0x029EBBC8: a free entry, +0xC 0) and 0x029E6F18 takes it a record for each of NETROOM +0x1C4's players: the
++	//    join state 2, R +0xED14 = 1 (0x029E7028 / 0x029E7138). A guest (+4 clear) sends 0x8D to the host instead: the join state 1
++	//  - beyond section 15: R's per-frame 0x029E62B4, while in session (+0 == 1) and R +0xED14 is 0, looks the host's member up in the
++	//    context [0x103408D8]'s +8 block (0x029E630C - 0x029E6318: 0x0339B150 keyed on its +0x10, the host's station id), the block lib::net
++	//    copies into the session object each frame (0x0339AE2C, 0x158 bytes, at 0x0339C258), and on a host other than R +0 writes the join
++	//    state 3 (0x029E6364). The real game's host fill (NetSystem +0xF0's +0x6C, 0x03399CE0) writes the block's +0xC (its station id),
++	//    +0x10 (the host's) and +4 (own == host), and lib::net's add (0x0339B388) its member {2, station id, GetMyPrincipalId's}
++	//  - the send path: the room's senders (0x0338CE60 / 0x0338CEB0 / 0x0338CF00 / 0x0338CF50 / 0x0338CF9C, gated on the message system
++	//    [0x104292E8]) all end in 0x033949DC (r4 a 0x14-byte header: +0 the type, +8 the station id, +0x10 the flags: 1 reliable, 2 to the
++	//    host, 4 to all), which queues a record and returns the next sequence ([0x104292F4], 0x033949B4: +1, 0 -> 1)
++	// Pass 6: TaskMatching's kind 3 (Create Room) given 1 at +0x74, the bridge's block written first (into the context's +8 and the session
++	// object, then after each frame's copy, 0x0339C25C): +0 1 (in session), +4 1 (the host), +8 0, +0xC / +0x10 the made-up principal id
++	// (its station id, the host's), +0x14 -1, the member 0 {2, the id, the id}, the 15 others free. The context's byte 0 / +4 stay as they
++	// are (0: Pia's fill 0x0339B228 never runs); the block is put back as it was at the room's teardown (Cleanup / TerminateStart / InetStart
++	// requested, the main menu). The kind 5 (Join) stays stopped with 2: no host on one PC (its 0x8D would go unanswered, the join state 1
++	// for 0x708 frames, and a guest's per-frame look-up reads the host's member from the context's block: 0181). Every message the game
++	// sends is logged and swallowed at 0x033949DC (nothing queued: no other PC; lib::net's own types below 0x7F dropped), its sequence
++	// advanced as the game's. Logged: the own station before and after, the join state, the controller's states, the station table,
++	// NETROOM +0x13788 / +0x1378C, the phases, the popups. Cemu stays offline: no NEX / Pia object made, nothing connected
++	static const RbF2Word s_fp6Words[] = {
++		{ 0x0339C20C, 0x881E0004, "lbz r0, 4(r30): lib::net's update 0x0339C1F8: on only while its +4 is set (each frame since the login)" },
++		{ 0x0339C234, 0x3FE01034, "lis r31, 0x1034: [0x103408D8]: the game's Pia context" },
++		{ 0x0339C238, 0x83FF08D8, "lwz r31, 0x8d8(r31): its pointer" },
++		{ 0x0339C248, 0x480C27D1, "bl 0x345ea18: 0x0345EA18: fills the context's +8 block from Pia only when its byte 0 and +4 are set" },
++		{ 0x0339C24C, 0x3C601043, "lis r3, 0x1043: the session object [0x104292F0]" },
++		{ 0x0339C250, 0x806392F0, "lwz r3, -0x6d10(r3): its pointer" },
++		{ 0x0339C254, 0x389F0008, "addi r4, r31, 8: the source: the context +8" },
++		{ 0x0339C258, 0x4BFFEBD5, "bl 0x339ae2c: the per-frame copy into the session object" },
++		{ 0x0339C25C, 0x807E0484, "lwz r3, 0x484(r30): after the copy (HOOK: the bridge's block written)" },
++		{ 0x0339C268, 0x4BFF8651, "bl 0x33948b8: then the receive drain" },
++		{ 0x0339C29C, 0x4800CB61, "bl 0x33a8dfc: then the tasks' delegates (a result's handler runs after the copy)" },
++		{ 0x0339AE2C, 0x3800002B, "li r0, 0x2b: the copy: 0x2B x 8 = 0x158 bytes" },
++		{ 0x0345EA2C, 0x881F0000, "lbz r0, 0(r31): its byte 0" },
++		{ 0x0345EA38, 0x809F0004, "lwz r4, 4(r31): its +4" },
++		{ 0x0345EA48, 0x4BF3C7E1, "bl 0x339b228: 0x0339B228: Pia's fill (not run offline)" },
++		{ 0x0339AD6C, 0x80030000, "lwz r0, 0(r3): the block's +0: its state (1: in session)" },
++		{ 0x0339AD80, 0x88630004, "lbz r3, 4(r3): +4: this PC is the host" },
++		{ 0x0339AD88, 0x8063000C, "lwz r3, 0xc(r3): +0xC: this PC's station id" },
++		{ 0x0339AF60, 0x98030004, "stb r0, 4(r3): its reset: +4 = 0" },
++		{ 0x0339AF64, 0x91630008, "stw r11, 8(r3): +8 (the own member's index) = -1" },
++		{ 0x0339AF6C, 0x9163000C, "stw r11, 0xc(r3): +0xC = -1" },
++		{ 0x0339AF70, 0x91630010, "stw r11, 0x10(r3): +0x10 (the host's station id) = -1" },
++		{ 0x0339AF68, 0x91630014, "stw r11, 0x14(r3): +0x14 = -1" },
++		{ 0x0339B15C, 0x80830010, "lwz r4, 0x10(r3): the member lookup keys on +0x10 (the host's station id)" },
++		{ 0x0339B0F4, 0x39430018, "addi r10, r3, 0x18: members at +0x18" },
++		{ 0x0339B0FC, 0x380A0140, "addi r0, r10, 0x140: 16 of 0x14 bytes" },
++		{ 0x0339B108, 0x816C0004, "lwz r11, 4(r12): a member's +4: its station id" },
++		{ 0x0339B074, 0x814C0018, "lwz r10, 0x18(r12): a member's +0: nonzero = valid" },
++		{ 0x0339AED0, 0x90830004, "stw r4, 4(r3): a member made: +4 the station id" },
++		{ 0x0339AEC8, 0x90A30008, "stw r5, 8(r3): +8 its second id (GetMyPrincipalId's, 0x03399D48)" },
++		{ 0x0339B43C, 0x901F0000, "stw r0, 0(r31): the own member's +0 = 2 (0x0339B388's add)" },
++		{ 0x03399D20, 0x90EC0014, "stw r7, 0x14(r12): the real game's host fill (NetSystem +0xF0 +0x6C): +0xC the own station id" },
++		{ 0x03399D28, 0x90CC0018, "stw r6, 0x18(r12): +0x10 the host's station id" },
++		{ 0x03399D38, 0x980C000C, "stb r0, 0xc(r12): +4 own == host" },
++		{ 0x029EBE54, 0x7C0802A6, "mflr r0: the own station 0x029EBE54 (HOOK, logs)" },
++		{ 0x029EBE78, 0x489A1285, "bl 0x338d0fc: the session object" },
++		{ 0x029EBE8C, 0x489AEEFD, "bl 0x339ad88: its +0xC: the own station id" },
++		{ 0x029EBE94, 0x489AB5E9, "bl 0x339747c: GetMyPrincipalId" },
++		{ 0x029EBEA0, 0x489AEEE1, "bl 0x339ad80: its +4: the host?" },
++		{ 0x029EBEAC, 0x41820088, "beq 0x29ebf34: 0: the guest's path (0x8D to the host)" },
++		{ 0x029EBEB8, 0x859FED10, "lwzu r12, -0x12f0(r31): the join state (NETROOM +0x11B10) already set: nothing done" },
++		{ 0x029EBECC, 0x4BFFFCFD, "bl 0x29ebbc8: the host: the station table (NETROOM +0x48)" },
++		{ 0x029EBEE8, 0x4BFFB031, "bl 0x29e6f18: then 0x029E6F18: a record for its station" },
++		{ 0x029EBF3C, 0x3880008D, "li r4, 0x8d: the guest's 0x8D" },
++		{ 0x029EBD04, 0x806301C4, "lwz r3, 0x1c4(r3): NETROOM +0x1C4: this PC's players (0x029E6F18's count)" },
++		{ 0x029E6F44, 0x480078F5, "bl 0x29ee838: 0x029EE838: the session's +4 (the host?)" },
++		{ 0x029E7028, 0x932A0000, "stw r25, 0(r10): the host: the join state = 2" },
++		{ 0x029E7030, 0x9B0A0004, "stb r24, 4(r10): R +0xED14 = 1" },
++		{ 0x029E7138, 0x932A0000, "stw r25, 0(r10): the host (one player): the join state = 2" },
++		{ 0x029E7140, 0x9B0A0004, "stb r24, 4(r10): R +0xED14 = 1" },
++		{ 0x029E7198, 0x7CFBD12E, "stwx r7, r27, r26: not the host: the join state = 1" },
++		{ 0x029E71A4, 0x7C1BD12E, "stwx r0, r27, r26: no record: the join state = 3" },
++		{ 0x029EBBF4, 0x80FE000C, "lwz r7, 0xc(r30): the station table: an entry's +0xC (0: free)" },
++		{ 0x029EBC40, 0x917E000C, "stw r11, 0xc(r30): its state = 2" },
++		{ 0x029EBC68, 0x489AF121, "bl 0x339ad88: the own station id: the local index (table +1)" },
++		{ 0x029D9FD4, 0x48011E81, "bl 0x29ebe54: the controller's 0x029D9FA0: the own station" },
++		{ 0x029D9FD8, 0x39600007, "li r11, 7: then the state 7 (HOOK, logs)" },
++		{ 0x029DA17C, 0x3CC00001, "lis r6, 1: the controller's update: r6 = 0xED10" },
++		{ 0x029DA180, 0x38C6ED10, "addi r6, r6, -0x12f0: (1 << 16) - 0x12F0" },
++		{ 0x029DA60C, 0x81462E00, "lwz r10, 0x2e00(r6): the state 7 reads NETROOM + 0xED10 + 0x2E00 = +0x11B10" },
++		{ 0x029DA670, 0x39000008, "li r8, 8: 2: the state 8" },
++		{ 0x029DA684, 0x913E0458, "stw r9, 0x458(r30): +0x458 = 1" },
++		{ 0x029DA690, 0x48013231, "bl 0x29ed8c0: NETROOM +0x1378C = 2" },
++		{ 0x029ED8C4, 0x908C378C, "stw r4, 0x378c(r12): 0x029ED8C0's store" },
++		{ 0x029DAA98, 0x48012201, "bl 0x29ecc98: the NETROOM reset before each InetStart request" },
++		{ 0x029ECC58, 0x4BFF5E5D, "bl 0x29e2ab4: R's init" },
++		{ 0x029E2B04, 0x93BF0368, "stw r29, 0x368(r31): R +0xED10 (the join state) = 0" },
++		{ 0x029ECC40, 0x4BFFF4BD, "bl 0x29ec0fc: the station table cleared" },
++		{ 0x029E62FC, 0x88FC04B4, "lbz r7, 0x4b4(r28): R's per-frame 0x029E62B4: R +0xED14" },
++		{ 0x029E6310, 0x816B08D8, "lwz r11, 0x8d8(r11): [0x103408D8]: the context" },
++		{ 0x029E6314, 0x386B0008, "addi r3, r11, 8: its +8 block (the copy's source)" },
++		{ 0x029E6318, 0x489B4E39, "bl 0x339b150: the host's member (0x0339B150) while R +0xED14 is 0" },
++		{ 0x029E6364, 0x911C0000, "stw r8, 0(r28): a host other than R +0: the join state = 3" },
++		{ 0x0217988C, 0x4BFFF265, "bl 0x2178af0: the friend sequence's phase 3: 0x02178AF0" },
++		{ 0x02178B18, 0x48875CE1, "bl 0x29ee7f8: 0x029EE7F8: the room's test (R 0x029E5E14 == 1)" },
++		{ 0x0217989C, 0x48875659, "bl 0x29eeef4: or 0x029EEEF4 (R 0x029E5810)" },
++		{ 0x021798C8, 0x39800004, "li r12, 4: then the phase 4 (CharacterSelectFriendScene)" },
++		{ 0x033949DC, 0x9421FFE0, "stwu r1, -0x20(r1): lib::net's send queue (HOOK: logged and swallowed)" },
++		{ 0x033949E8, 0x7C7B1B78, "mr r27, r3: r3 the message system [0x104292E8]" },
++		{ 0x033949EC, 0x7C9C2378, "mr r28, r4: r4 the 0x14-byte header" },
++		{ 0x033949F8, 0x7CBD2B78, "mr r29, r5: r5 the data" },
++		{ 0x033949F0, 0x7CDE3378, "mr r30, r6: r6 its length" },
++		{ 0x03394A98, 0x38A00014, "li r5, 0x14: the header's 0x14 bytes" },
++		{ 0x03394AAC, 0x4BFFFF09, "bl 0x33949b4: the next sequence (0x033949B4)" },
++		{ 0x033949B8, 0xA56C92F4, "lhzu r11, -0x6d0c(r12): the sequence [0x104292F4]" },
++		{ 0x03394B50, 0xA06C92F4, "lhz r3, -0x6d0c(r12): the function returns it" },
++		{ 0x0338CE70, 0x806392E8, "lwz r3, -0x6d18(r3): the senders' gate: [0x104292E8]" },
++		{ 0x0338CE90, 0x61080001, "ori r8, r8, 1: to a station: the flags | 1" },
++		{ 0x0338CEE0, 0x60E70003, "ori r7, r7, 3: to the host: | 3" },
++		{ 0x0338CF30, 0x60E70001, "ori r7, r7, 1: to all: | 1" },
++		{ 0x03394B80, 0x60E00002, "ori r0, r7, 2: then | 2 (to the host)" },
++		{ 0x03394BE0, 0x60E00004, "ori r0, r7, 4: or | 4 (to all)" },
++		{ 0x03394B78, 0x90810008, "stw r4, 8(r1): the header +0: the type" },
++		{ 0x03394C38, 0x90810010, "stw r4, 0x10(r1): to a station: the header +8 the station id" },
++		{ 0x03394C40, 0x90A10008, "stw r5, 8(r1): the header +0 the type" },
++	};
++	constexpr uint32 RB_FP6_COPY = 0x0339C25C;        // "lwz r3, 0x484(r30)": lib::net's update, after its per-frame copy into the session object
++	constexpr uint32 RB_FP6_SEND = 0x033949DC;        // "stwu r1, -0x20(r1)": lib::net's send queue (r3 the message system, r4 the header, r5 / r6)
++	constexpr uint32 RB_FP6_STATION = 0x029EBE54;     // "mflr r0": the own station (r3 NETROOM)
++	constexpr uint32 RB_FP6_STATION_DONE = 0x029D9FD8;   // "li r11, 7": 0x029D9FA0 after it (r31 the controller)
++	constexpr uint32 RB_FP6_CTX_PTR = 0x103408D8, RB_FP6_MSG_PTR = 0x104292E8, RB_FP6_SEQ = 0x104292F4;
++	constexpr uint32 RB_FP6_BLOCK = 0x158, RB_FP6_JOIN = 0x11B10, RB_FP6_ED14 = 0x11B14;   // the block's size; NETROOM + R's +0xED10 / +0xED14
++
+ 	// 0176: a pass 4 hook's function (nullptr: not one); net: one of NetSystem +0xF0's methods
+ 	static const RbFp4Fn* RbFp4FnAt(uint32 site, bool* net = nullptr)
+ 	{
+@@ -28562,6 +28712,8 @@ namespace Smash4Probe
+ 			return 4;                                 // 0176: pass 4
+ 		if (strcmp(v, "5") == 0 || IEq(v, "referee") || IEq(v, "match"))
+ 			return 5;                                 // 0179: pass 5
++		if (strcmp(v, "6") == 0 || IEq(v, "room"))
++			return 6;                                 // 0180: pass 6
+ 		return 1;                                     // 1, on, log, anything else: at least the logging (and Cemu offline)
+ 	}
+ 
+@@ -28661,13 +28813,16 @@ namespace Smash4Probe
+ 			std::string("(none yet)") : after);
+ 	}
+ 
++	static void RbFp6Summary(std::ofstream& f);        // 0180 (below)
++
+ 	// the probe's summary file (smash4_friends_probe.txt next to the logs: F5_probe.bat shows it and zips it)
+ 	static void RbFpWriteSummary(const char* why)
+ 	{
+ 		std::ofstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"), std::ios::out | std::ios::trunc);
+ 		if (!f)
+ 			return;
+-		f << fmt::format("Smash 4 With Friends probe (0168), level {} ({}){}\n", s_fpLevel, s_fpLevel >= 5 ? "pass 5 (0179): pass 4, each task's "
++		f << fmt::format("Smash 4 With Friends probe (0168), level {} ({}){}\n", s_fpLevel, s_fpLevel >= 6 ? "pass 6 (0180): pass 5, Create Room given "
++			"1 with the host's session block, the room's messages logged and swallowed, Join stopped" : s_fpLevel >= 5 ? "pass 5 (0179): pass 4, each task's "
+ 			"result written where its getter reads it, Referee given 2 through its +0x80, the tasks after it logged" : s_fpLevel >= 4 ? "pass 4 "
+ 			"(0176): pass 3, InetStart given 1, the Pia wrapper and NetSystem +0xF0's calls logged and guarded" : s_fpLevel >= 3 ? "pass 3 (0172): the login trick T1, "
+ 			"the tasks given the results the game reads as offline, a made-up friend" : s_fpLevel >= 2 ? "the login trick T1" : "logging only",
+@@ -28713,6 +28868,8 @@ namespace Smash4Probe
+ 			RbFp4Summary(f);
+ 		if (s_fpLevel >= 5)
+ 			RbFp5Summary(f);                          // 0179
++		if (s_fpLevel >= 6)
++			RbFp6Summary(f);                          // 0180
+ 	}
+ 
+ 	// the ladder of how far the run got (the summary's "got as far as")
+@@ -28778,6 +28935,230 @@ namespace Smash4Probe
+ 			RbFpRead8(0x103408D8));
+ 	}
+ 
++	// ---- 0180: the room bridge's session block (pass 6) ----
++	static void RbFp6Put(uint32 o, uint32 v)
++	{
++		s_fp6Image[o] = (uint8)(v >> 24);
++		s_fp6Image[o + 1] = (uint8)(v >> 16);
++		s_fp6Image[o + 2] = (uint8)(v >> 8);
++		s_fp6Image[o + 3] = (uint8)v;
++	}
++
++	// the block a host alone in its session has, on the context's +8 block as it was (the members' round trips kept): as NetSystem +0xF0's
++	// +0x6C (0x03399CE0) and lib::net's add (0x0339B388) leave it, with this player's made-up principal id as its station id
++	static void RbFp6MakeImage()
++	{
++		memcpy(s_fp6Image, s_fp6Saved, RB_FP6_BLOCK);
++		RbFp6Put(0, 1);                               // in session (0x0339AD6C)
++		s_fp6Image[4] = 1;                            // the host (0x0339AD80; 0x03399D38: own == host)
++		RbFp6Put(8, 0);                               // its member's index (0x0339B27C's)
++		RbFp6Put(0xC, s_fp6Pid);                      // its station id (0x0339AD88; 0x03399D20)
++		RbFp6Put(0x10, s_fp6Pid);                     // the host's (0x0339B15C's key; 0x03399D28)
++		RbFp6Put(0x14, 0xFFFFFFFF);                   // no station pending (0x0339B444 / 0x0339B474)
++		for (uint32 i = 0; i < 16; i++)
++		{
++			const uint32 m = 0x18 + i * 0x14;
++			RbFp6Put(m, i ? 0 : 2);                   // the own member, acknowledged (0x0339B43C); the others free (0x0339AE9C)
++			RbFp6Put(m + 4, i ? 0xFFFFFFFF : s_fp6Pid);   // its station id
++			RbFp6Put(m + 8, i ? 0 : s_fp6Pid);        // its principal id (0x0339AEC8, GetMyPrincipalId's at 0x03399D48)
++		}
++	}
++
++	static void RbFp6Trail(std::vector<std::string>& v, uint32 x)
++	{
++		if (v.size() < 40)
++			v.push_back(fmt::format("{}", (sint32)x));
++	}
++
++	// NETROOM's station table (+0x48, 0x68 bytes: +0 the host's index, +1 this PC's, 0xFF none; 4 entries of 0x14 at +0x18, NETROOM +0x60:
++	// +0 the station id, +4 the principal id, +0xC 2 in use, +0x10 the host byte; 0x029EBBC8): the entries in use
++	static std::string RbFp6Table(uint32 nr)
++	{
++		std::string s = fmt::format("the station table (NETROOM +0x48): the host {}, this PC {}", RbFpRead8(nr + 0x48), RbFpRead8(nr + 0x49));
++		uint32 used = 0;
++		for (uint32 i = 0; i < 4; i++)
++		{
++			const uint32 e = nr + 0x60 + i * 0x14;
++			if (!RbFpRead32(e + 0xC))
++				continue;
++			used++;
++			s += fmt::format("; [{}] station 0x{:08x}, principal 0x{:08x}, state {}, host {}", i, RbFpRead32(e), RbFpRead32(e + 4), RbFpRead32(e + 0xC),
++				RbFpRead8(e + 0x10));
++		}
++		return used ? s : s + "; no entry in use";
++	}
++
++	// the session object's fields the room reads (0x0339AD6C / 0x0339AD80 / 0x0339AD88, the host's key +0x10, the member 0)
++	static std::string RbFp6SessText(uint32 sess)
++	{
++		if (!RbFp4Mapped(sess, RB_FP6_BLOCK))
++			return RbFp4Ptr(sess, RB_FP6_BLOCK);
++		return fmt::format("0x{:08x}: +0 {}, +4 (the host) {}, +0xC (its station id) 0x{:08x}, +0x10 (the host's) 0x{:08x}, the member 0 {} / 0x{:08x} / "
++			"0x{:08x}{}", sess, RbFpRead32(sess), RbFpRead8(sess + 4), RbFpRead32(sess + 0xC), RbFpRead32(sess + 0x10), RbFpRead32(sess + 0x18),
++			RbFpRead32(sess + 0x1C), RbFpRead32(sess + 0x20), s_fp6Room && memcmp(memory_base + sess, s_fp6Image, RB_FP6_BLOCK) == 0 ?
++			" (the bridge's block)" : "");
++	}
++
++	// pass 4's counts: the Pia wrapper's calls, NetSystem +0xF0's but its per-frame +0x14 (0x033982C8)
++	static void RbFp6PiaCount(uint32& pia, uint32& net)
++	{
++		pia = net = 0;
++		for (const auto& [site, c] : s_fp4Calls)
++		{
++			bool isNet = false;
++			RbFp4FnAt(site, &isNet);
++			if (!isNet)
++				pia += c.calls;
++			else if (site != 0x033982C8)
++				net += c.calls;
++		}
++	}
++
++	// the bridge's block written into the context's +8 and the session object, both checked first (the ones it opened on, mapped, Pia's
++	// fill off); false: one gone (the block given up, said)
++	static bool RbFp6Write(bool opening)
++	{
++		const uint32 ctx = RbFpRead32(RB_FP6_CTX_PTR), sess = RbFpRead32(RB_FP_SESSION_PTR);
++		std::string bad;
++		if (ctx != s_fp6Ctx || sess != s_fp6Sess)
++			bad = fmt::format("the context 0x{:08x} / the session object 0x{:08x} aren't the ones it opened on (0x{:08x} / 0x{:08x})", ctx, sess,
++				s_fp6Ctx, s_fp6Sess);
++		else if (!RbFp4Mapped(ctx, 8 + RB_FP6_BLOCK) || !RbFp4Mapped(sess, RB_FP6_BLOCK))
++			bad = "the context or the session object isn't mapped";
++		else if (RbFpRead8(ctx) && RbFpRead32(ctx + 4))
++			bad = "the context's byte 0 and +4 are set: Pia's fill 0x0339B228 runs";
++		if (!bad.empty())
++		{
++			s_fp6Room = false;
++			s_fp6End = "given up: " + bad;
++			Log("[fp] 0180 +{:.1f}: the bridge's session block given up ({}): nothing written", RbFpSecs(), bad);
++			return false;
++		}
++		if (!opening && memcmp(memory_base + ctx + 8, s_fp6Image, RB_FP6_BLOCK) != 0 && ++s_fp6Changed <= 8)
++		{
++			uint32 o = 0;
++			while (o < RB_FP6_BLOCK && memory_base[ctx + 8 + o] == s_fp6Image[o])
++				o++;
++			Log("[fp] 0180 +{:.1f}: the context's +8 block was changed by something else (the {} time; first at +0x{:x}): written again", RbFpSecs(),
++				s_fp6Changed, o);
++		}
++		memcpy(memory_base + ctx + 8, s_fp6Image, RB_FP6_BLOCK);
++		memcpy(memory_base + sess, s_fp6Image, RB_FP6_BLOCK);
++		return true;
++	}
++
++	// the block on (Create Room's TaskMatching about to be given 1): the context's +8 kept, the bridge's written; false (bad): not written
++	static bool RbFp6Open(std::string& bad)
++	{
++		if (s_fp6Room)
++			return true;
++		const uint32 ctx = RbFpRead32(RB_FP6_CTX_PTR), sess = RbFpRead32(RB_FP_SESSION_PTR);
++		if (!s_fp6Pid)
++			bad = "no made-up principal id";
++		else if (!RbFp4Mapped(ctx, 8 + RB_FP6_BLOCK))
++			bad = "the context [0x103408D8] " + RbFp4Ptr(ctx, 8 + RB_FP6_BLOCK);
++		else if (RbFpRead8(ctx) && RbFpRead32(ctx + 4))
++			bad = "the context's byte 0 and +4 are set: Pia's fill 0x0339B228 runs";
++		else if (!RbFp4Mapped(sess, RB_FP6_BLOCK))
++			bad = "the session object [0x104292F0] " + RbFp4Ptr(sess, RB_FP6_BLOCK);
++		else if (sess < ctx + 8 + RB_FP6_BLOCK && ctx + 8 < sess + RB_FP6_BLOCK)
++			bad = "the session object overlaps the context's +8 block";
++		if (!bad.empty())
++		{
++			Log("[fp] 0180 +{:.1f}: the bridge's session block NOT written ({}): Create Room stays stopped with 2", RbFpSecs(), bad);
++			return false;
++		}
++		memcpy(s_fp6Saved, memory_base + ctx + 8, RB_FP6_BLOCK);
++		s_fp6Ctx = ctx;
++		s_fp6Sess = sess;
++		RbFp6MakeImage();
++		const std::string before = RbFp6SessText(sess);
++		s_fp6Room = true;
++		s_fp6End.clear();
++		s_fp6Opens++;
++		RbFp6PiaCount(s_fp6PiaAt, s_fp6NetAt);
++		RbFp6Write(true);
++		const uint32 ms = RbFpRead32(RB_FP6_MSG_PTR);
++		Log("[fp] 0180 +{:.1f}: the bridge's session block on (the {} time): the context 0x{:08x} (byte 0 {}, +4 0x{:08x}: Pia's fill off; its +0x192 {}) "
++			"+8 and the session object, before {}; now {}; the message system [0x104292E8] {} ({}); written again after each frame's copy (0x0339C258)",
++			RbFpSecs(), s_fp6Opens, ctx, RbFpRead8(ctx), RbFpRead32(ctx + 4), RbFpRead8(ctx + 0x192), before, RbFp6SessText(sess), RbFp4Ptr(ms),
++			ms ? "the room's senders reach 0x033949DC" : "null: the room's senders return before 0x033949DC, nothing to log");
++		return true;
++	}
++
++	// the block off (the room's teardown, the main menu, a new press): the context's +8 and the session object put back as they were
++	static void RbFp6Close(const std::string& why)
++	{
++		if (!s_fp6Room)
++			return;
++		s_fp6Room = false;
++		s_fp6End = why;
++		const uint32 ctx = RbFpRead32(RB_FP6_CTX_PTR), sess = RbFpRead32(RB_FP_SESSION_PTR);
++		const bool put = ctx == s_fp6Ctx && RbFp4Mapped(ctx, 8 + RB_FP6_BLOCK);
++		if (put)
++		{
++			memcpy(memory_base + ctx + 8, s_fp6Saved, RB_FP6_BLOCK);
++			if (sess == s_fp6Sess && RbFp4Mapped(sess, RB_FP6_BLOCK))
++				memcpy(memory_base + sess, s_fp6Saved, RB_FP6_BLOCK);   // what the next frame's copy makes
++		}
++		Log("[fp] 0180 +{:.1f}: the bridge's session block off ({}): {} (written after {} frames' copies)", RbFpSecs(), why, put ? "the context's +8 "
++			"block and the session object put back as they were (not in session)" : "the context isn't the one it opened on: nothing put back",
++			s_fp6Frames);
++		RbFpWriteSummary("the room bridge off");
++	}
++
++	// a message's type: lib::net's own (below 0x7F) or the game's, with its channel (the hub's table 0x104188D8) and what it is (section 15.4)
++	static std::string RbFp6TypeName(uint32 t)
++	{
++		if (t < 0x7F)
++			return t == 4 ? "lib::net's own: the member list" : t == 0xE ? "lib::net's own: a member added" : t == 0x11 ? "lib::net's own: to a new "
++				"member" : "lib::net's own";
++		const int ch = t >= 0x80 && t <= 0x83 ? 0 : t >= 0x84 && t <= 0x85 ? 1 : t >= 0x86 && t <= 0x8C ? 2 : t >= 0x8D && t <= 0xA0 ? 3 : t >= 0xA1 &&
++			t <= 0xA3 ? 4 : t >= 0xA4 && t <= 0xA5 ? 5 : t == 0xA6 ? 6 : -1;
++		const char* what = t == 0x8D ? ": the join request" : t == 0x8E ? ": joined" : t == 0x8F ? ": refused" : t == 0x90 || t == 0x91 ?
++			": the room object's sync" : t == 0x92 ? ": a station's record" : t == 0x93 || t == 0x94 || t == 0x9A ? ": a record's part" : ch == 3 ?
++			": the room" : "";
++		return ch < 0 ? std::string("no channel") : fmt::format("the channel {}{}", ch, what);
++	}
++
++	// a TaskMatching's start (pass 6): Create Room's (the kind 3) given 1 with the bridge's block written; Join's (the kind 5) kept stopped
++	static void RbFp6Matching(uint32 task, RbFpTask& t, std::string& why)
++	{
++		auto it = s_fp5Req.find(task);
++		const uint32 kind = it != s_fp5Req.end() ? it->second.kind : 0xFFFFFFFF;
++		if (kind == 3)
++		{
++			std::string bad;
++			if (!RbFp6Open(bad))
++			{
++				s_fp6Refused++;
++				why = "pass 6 (0180): the bridge's session block couldn't be written (" + bad + "): stopped with 2 as pass 5; " + why;
++				return;
++			}
++			s_fp6Given++;
++			t.forced = 1;
++			t.stop = false;
++			why = "pass 6 (0180): Create Room (the kind 3, Matching B: the host) given 1, the bridge's session block written (the host, this "
++				"player's station alone): the matching handler 0x029DBCB0 writes the controller's +0x44C = 1, its state 2 goes to 0x029D9FA0 (the "
++				"own station 0x029EBE54, the state 7 waiting for NETROOM +0x11B10 == 2)";
++			Log("[fp] 0180 +{:.1f}: Create Room's TaskMatching (0x{:08x}, the kind 3) given 1 (the {} time); NETROOM +0x11B10 {}, +0x1C4 (this PC's "
++				"players) {}", RbFpSecs(), task, s_fp6Given, RbFpRead32(RbFpRead32(RB_FP_NETROOM_PTR) + RB_FP6_JOIN),
++				RbFpRead32(RbFpRead32(RB_FP_NETROOM_PTR) + 0x1C4));
++		}
++		else if (kind == 5)
++		{
++			s_fp6Kind5++;
++			why = "pass 6 (0180): Join (the kind 5) kept stopped with 2: on one PC there is no host (its 0x8D would go unanswered, the join state "
++				"1 for 0x708 frames then -0x3EC, and a guest's per-frame look-up 0x029E62B4 reads the host's member from the context's block, "
++				"which only Pia fills: 0181); " + why;
++			Log("[fp] 0180 +{:.1f}: Join's TaskMatching (0x{:08x}, the kind 5) kept stopped with 2 (the {} time): no host on one PC (0181)",
++				RbFpSecs(), task, s_fp6Kind5);
++		}
++		else
++			Log("[fp] 0180 +{:.1f}: a TaskMatching (0x{:08x}) of the kind {} (not Create Room's 3 or Join's 5): as pass 5", RbFpSecs(), task,
++				kind == 0xFFFFFFFF ? std::string("(not seen)") : std::to_string(kind));
++	}
++
+ 	// NETROOM, its station records and the session object: a line when anything changed since the last scan
+ 	static void RbFpRoomScan(const std::string& at)
+ 	{
+@@ -28879,6 +29260,8 @@ namespace Smash4Probe
+ 	// what a scene's name tells of the run (the ladder)
+ 	static void RbFpSceneReach(const std::string& name)
+ 	{
++		if (s_fp6On && name == "CharacterSelectFriendScene")
++			s_fp6Css = true;                          // 0180: the room's character select (15.9's checklist)
+ 		if (name == "WifiViewTopScene")
+ 			RbFpReach(2, "the game's Online menu (WifiViewTopScene)");
+ 		else if (name == "WifiViewFriendListScene")
+@@ -28923,6 +29306,14 @@ namespace Smash4Probe
+ 		s_fp5AfterRef = false;                        // 0179
+ 		s_fp5After.clear();
+ 		s_fp5Req.clear();
++		RbFp6Close("a new Online press");             // 0180
++		s_fp6JoinTrail.clear();
++		s_fp6CtlTrail.clear();
++		s_fp6PhaseTrail.clear();
++		s_fp6Join = s_fp6Ctl = s_fp6Phase = 0xFFFFFFFF;
++		s_fp6Css = s_fp6Saw458 = s_fp6Saw378C = false;
++		s_fp6Popups = 0;
++		s_fp6LastPopup.clear();
+ 		RbFp3Act("the Online press");
+ 		Log("[fp] 0168 +{:.1f}: the main menu's Online press {} (0x0218ABDC): the key 9, the game's own Online menu (WifiViewTopScene; no "
+ 			"netplay, Cemu offline); level {}", RbFpSecs(), s_fpPresses, s_fpLevel);
+@@ -28962,6 +29353,7 @@ namespace Smash4Probe
+ 		}
+ 		s_fpPressed = false;
+ 		s_fpMenus++;
++		RbFp6Close("back at the main menu");          // 0180
+ 		if (s_fpLevel >= 3)
+ 		{
+ 			Log("[fp] 0172 +{:.1f}: back at the main menu{}{}", RbFpSecs(), s_fpMenuFix && menuState == 2 ? " (the root's state 2)" : "",
+@@ -29194,6 +29586,8 @@ namespace Smash4Probe
+ 		const uint32 nex = netsys ? RbFpRead32(netsys + 0x108) : 0;
+ 		std::string why;
+ 		t.forced = RbFpPolicy(t.name, nex, why, t.stop);
++		if (s_fp6On && t.name == "TaskMatching")
++			RbFp6Matching(task, t, why);              // 0180
+ 		s_fpTaskStarts++;
+ 		s_fpLastEvent = "the task " + t.name;
+ 		RbFp3Act(s_fpLastEvent);
+@@ -29316,6 +29710,11 @@ namespace Smash4Probe
+ 		hCPU->instructionPointer = RB_FP_POPUP + 4;
+ 		std::unique_lock _l(s_fpMutex);
+ 		s_fpPopups++;
++		if (s_fp6On && s_fpPressed)                   // 0180
++		{
++			s_fp6Popups++;
++			s_fp6LastPopup = fmt::format("{} from 0x{:08x}{}", hCPU->gpr[4], hCPU->spr.LR - 4, s_fp6Room ? ", the room's block on" : "");
++		}
+ 		RbFp3Act(fmt::format("the popup {}", hCPU->gpr[4]));
+ 		if (s_fpPopups <= 200)
+ 			Log("[fp] 0168 +{:.1f}: popup {} shown (0x02A5E100 from 0x{:08x}; r5 0x{:08x} r6 0x{:08x} r7 0x{:08x}; after {})", RbFpSecs(), hCPU->gpr[4],
+@@ -29341,6 +29740,11 @@ namespace Smash4Probe
+ 			Log("[fp] 0168 +{:.1f}: net sequence 0x{:08x} ({} / {}{}): phase {} -> {}", RbFpSecs(), seq, first, second, friends ? ": With Friends" : "",
+ 				it == s_fpPhases.end() ? std::string("(new)") : fmt::format("{}", it->second), RbFpPhaseText(phase));
+ 			s_fpPhases[seq] = phase;
++			if (s_fp6On && friends && phase != s_fp6Phase)   // 0180
++			{
++				s_fp6Phase = phase;
++				RbFp6Trail(s_fp6PhaseTrail, phase);
++			}
+ 			s_fpLastEvent = fmt::format("the net sequence's phase {}", phase);
+ 			RbFp3Act(s_fpLastEvent);
+ 			RbFpReach(5, friends ? "the With Friends sequence (MeleeFriendSequenceScene)" : "a net sequence (" + first + ")");
+@@ -29545,6 +29949,8 @@ namespace Smash4Probe
+ 				RbFpReach(7, "a matching request: TaskMatching" + (r.kind < std::size(s_fp5KindNames) ? fmt::format(" (the kind {}, {})", r.kind,
+ 					s_fp5KindNames[r.kind]) : std::string()));
+ 		}
++		if (s_fp6Room && (name == "TaskCleanup" || name == "TerminateStart" || name == "InetStart"))
++			RbFp6Close("the request of " + name);     // 0180: the room's teardown
+ 		RbFp3Act("the request of " + name);
+ 	}
+ 
+@@ -29696,8 +30102,31 @@ namespace Smash4Probe
+ 			RbFpRead8(ctl + 0x451), RbFpRead8(ctl + 0x344), RbFpRead8(ctl + 0x3E8), RbFpRead8(ctl + 0x441), RbFpRead32(nr + 0x1379C),
+ 			RbFpRead8(nr + 0x137B0));
+ 		if (s_fp5On)                                  // 0179: what 0x029DA030 and the matching states read; the room's timer (its count not: each frame)
+-			w += fmt::format("; +0x348 {}, +0x440 {}, +0x458 {}, the timer +0x46C {} (its limit +0x474 {}); NETROOM +0x2E00 {}", RbFpRead32(ctl + 0x348),
+-				RbFpRead8(ctl + 0x440), RbFpRead32(ctl + 0x458), RbFpRead8(ctl + 0x46C), RbFpRead32(ctl + 0x474), RbFpRead32(nr + 0x2E00));
++			w += fmt::format("; +0x348 {}, +0x440 {}, +0x458 {}, the timer +0x46C {} (its limit +0x474 {}); NETROOM +0x11B10 (the join state) {}",
++				RbFpRead32(ctl + 0x348), RbFpRead8(ctl + 0x440), RbFpRead32(ctl + 0x458), RbFpRead8(ctl + 0x46C), RbFpRead32(ctl + 0x474),
++				RbFpRead32(nr + RB_FP6_JOIN));        // 0180: 0179 read +0x2E00 (R's start, not the join state)
++		if (s_fp6On)                                  // 0180: the room's state: R +0xED14, the state 8's flags, NETROOM's room state, the table
++		{
++			const uint32 join = RbFpRead32(nr + RB_FP6_JOIN), st = RbFpRead32(ctl + 0x444), sess = RbFpRead32(RB_FP_SESSION_PTR);
++			if (join != s_fp6Join)
++			{
++				s_fp6Join = join;
++				RbFp6Trail(s_fp6JoinTrail, join);
++			}
++			if (st != s_fp6Ctl)
++			{
++				s_fp6Ctl = st;
++				RbFp6Trail(s_fp6CtlTrail, st);
++			}
++			if (st == 8 && RbFpRead32(ctl + 0x458) == 1)
++				s_fp6Saw458 = true;
++			if (RbFpRead32(nr + 0x1378C) == 2)
++				s_fp6Saw378C = true;
++			w += fmt::format("; R +0xED14 {}, +0x454 {}; NETROOM +0x13788 {}, +0x1378C {}, +0x1C4 {}; {}; the session object +0 {}, +4 {}, +0xC "
++				"0x{:08x}{}", RbFpRead32(nr + RB_FP6_ED14), RbFpRead32(ctl + 0x454), RbFpRead32(nr + 0x13788), RbFpRead32(nr + 0x1378C),
++				RbFpRead32(nr + 0x1C4), RbFp6Table(nr), RbFpRead32(sess), RbFpRead8(sess + 4), RbFpRead32(sess + 0xC), s_fp6Room ?
++				" (the bridge's block)" : "");
++		}
+ 		if (w == s_fp4Watch)
+ 			return;
+ 		s_fp4Watch = w;
+@@ -29751,11 +30180,149 @@ namespace Smash4Probe
+ 		RbFp3Act(fmt::format("a matching handler ({})", r));
+ 		Log("[fp] 0179 +{:.1f}: the game's matching handler 0x{:08x} ({}; from 0x{:08x}): the controller 0x{:08x}, the result {}{} (its state +0x444 {})",
+ 			RbFpSecs(), site, site == RB_FP5_MATCH_HANDLER ? "the kinds 2 / 3 / 7" : "the kind 5", hCPU->spr.LR - 4, ctl, r, r == 1 ? ": +0x44C = 1: "
+-			"its state 2 / 3 / 6 goes to 0x029D9FA0 (the own station added, the state 7: 1800 frames for NETROOM +0x2E00 == 2)" : r == 2 || r == 3 ?
++			"its state 2 / 3 / 6 goes to 0x029D9FA0 (the own station added, the state 7: 1800 frames for NETROOM +0x11B10 == 2)" : r == 2 || r == 3 ?
+ 			fmt::format(": NETROOM's error 0x029EB9D0 ({}), +0x458 = 2, +0x44C = {}: its state back to 0 (0x029DA5D4)", site == RB_FP5_MATCH_HANDLER ?
+ 			"0x029DBD04" : "0x029DBDA4", r) : "", RbFpRead32(ctl + 0x444));
+ 	}
+ 
++	// ---- 0180: pass 6's hooks ----
++	// 0x0339C25C "lwz r3, 0x484(r30)": lib::net's update, right after its per-frame copy of the context's +8 block into the session object
++	// (0x0339AE2C at 0x0339C258): the bridge's block written again while it's on
++	static void HLE_Fp6Copy(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[3] = memory_readU32(hCPU->gpr[30] + 0x484);   // the displaced lwz r3, 0x484(r30)
++		hCPU->instructionPointer = RB_FP6_COPY + 4;
++		std::unique_lock _l(s_fpMutex);
++		if (!s_fp6Room)
++			return;
++		s_fp6Frames++;
++		RbFp6Write(false);
++	}
++
++	// 0x033949DC "stwu r1, -0x20(r1)": lib::net's send queue (r3 the message system, r4 the header: +0 the type, +8 the station id, +0x10 the
++	// flags; r5 the data, r6 its size): logged and swallowed (no other PC; 0181 sends them), the sequence advanced as 0x033949B4 does
++	static void HLE_Fp6Send(PPCInterpreter_t* hCPU)
++	{
++		const uint32 ms = hCPU->gpr[3], hdr = hCPU->gpr[4], data = hCPU->gpr[5], len = hCPU->gpr[6], lr = hCPU->spr.LR;
++		uint16 seq = (uint16)(memory_readU16(RB_FP6_SEQ) + 1);
++		if (!seq)
++			seq = 1;
++		memory_writeU16(RB_FP6_SEQ, seq);
++		hCPU->gpr[3] = seq;                           // what 0x033949DC returns: the record's sequence
++		hCPU->instructionPointer = lr;                // at its entry: nothing queued
++		std::unique_lock _l(s_fpMutex);
++		s_fp6Sends++;
++		const bool hdrOk = RbFp4Mapped(hdr, 0x14);
++		const uint32 type = hdrOk ? RbFpRead32(hdr) : 0xFFFFFFFF, station = hdrOk ? RbFpRead32(hdr + 8) : 0, flags = hdrOk ? RbFpRead32(hdr + 0x10) : 0;
++		const bool own = type < 0x7F;
++		if (own)
++			s_fp6Dropped++;
++		else
++			s_fp6Swallowed++;
++		const std::string route = !hdrOk ? std::string("(the header unmapped)") : flags & 4 ? std::string("to all") : flags & 2 ?
++			std::string("to the host") : fmt::format("to the station 0x{:08x}", station);
++		const std::string kindKey = fmt::format("0x{:02x} ({}) {} bytes {}", type, RbFp6TypeName(type), len, route);
++		uint32& n = s_fp6SendKinds[kindKey];
++		if (s_fp6SendKinds.size() > 64 && n == 0)
++			s_fp6SendKinds.erase(kindKey);
++		else
++			n++;
++		RbFp3Act(fmt::format("a message 0x{:02x}", type));
++		if (++s_fp6SendLines <= 400)
++		{
++			const uint32 show = len < 16 ? len : 16;
++			Log("[fp] 0180 +{:.1f}: a message {} (0x033949DC from 0x{:08x}; {}): the type 0x{:02x} ({}), {} bytes, {} (the flags 0x{:x}{}), the "
++				"message system {}, the sequence {}; the data {}{}", RbFpSecs(), own ? "DROPPED (lib::net's own)" : "swallowed (no other PC: 0181 "
++				"sends it)", lr - 4, RbFp5Chain(hCPU->gpr[1]).chain, type, RbFp6TypeName(type), len, route, flags, flags & 1 ? ", reliable" : "",
++				RbFp4Ptr(ms), seq, show && RbFp4Mapped(data, show) ? RbFpBytes(memory_base + data, show) : std::string("-"), len > 16 ? " ..." : "");
++		}
++		if (s_fp6Sends == 1)
++			RbFpNotify(fmt::format("the room sent its first message (0x{:02x}): logged and kept on this PC", type), 6000);
++	}
++
++	// 0x029EBE54 "mflr r0": the own station (r3 NETROOM): what it reads (the session object, nn_fp's id) and the path it takes
++	static void HLE_Fp6Station(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++		hCPU->instructionPointer = RB_FP6_STATION + 4;
++		std::unique_lock _l(s_fpMutex);
++		const uint32 nr = hCPU->gpr[3], sess = RbFpRead32(RB_FP_SESSION_PTR);
++		const uint32 join = RbFpRead32(nr + RB_FP6_JOIN), players = RbFpRead32(nr + 0x1C4);
++		const bool host = RbFp4Mapped(sess, RB_FP6_BLOCK) && RbFpRead8(sess + 4);
++		RbFp3Act("the own station");
++		Log("[fp] 0180 +{:.1f}: the own station 0x029EBE54 (from 0x{:08x}; NETROOM {}): the session object {}; nn_fp's principal id 0x{:08x}; "
++			"NETROOM +0x11B10 (the join state) {}, +0x1C4 (this PC's players) {}; {}: {}", RbFpSecs(), hCPU->spr.LR - 4, RbFp4Ptr(nr, 0x13800),
++			RbFp6SessText(sess), FriendsProbeMyPid(), join, players, RbFp6Table(nr), !host ? "a guest (+4 clear): 0x8D to the host (0x029EBF34), "
++			"the join state 1" : join ? "the host, the join state already set: nothing (0x029EBEC0)" : players ? "the host: its station into the "
++			"table (0x029EBBC8), 0x029E6F18 for the players: the join state 2 expected" : "the host, but +0x1C4 is 0: 0x029E6F18 writes the join "
++			"state 3");
++	}
++
++	// 0x029D9FD8 "li r11, 7": 0x029D9FA0 after the own station (r31 the controller): what it left
++	static void HLE_Fp6StationDone(PPCInterpreter_t* hCPU)
++	{
++		hCPU->gpr[11] = 7;                            // the displaced li r11, 7
++		hCPU->instructionPointer = RB_FP6_STATION_DONE + 4;
++		std::unique_lock _l(s_fpMutex);
++		const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++		s_fp6Stations++;
++		const uint32 join = RbFpRead32(nr + RB_FP6_JOIN);
++		s_fp6StationText = fmt::format("NETROOM +0x11B10 (the join state) {}{}, R +0xED14 {}; {}", join, join == 2 ? " (the host's room: the state 7 "
++			"goes to 8)" : join == 1 ? " (a guest waiting for 0x8E)" : join == 3 ? " (no record: NETROOM's error -0x3EC)" : "", RbFpRead32(nr +
++			RB_FP6_ED14), RbFp6Table(nr));
++		RbFp3Act("the own station's result");
++		Log("[fp] 0180 +{:.1f}: after the own station (0x029D9FD8; the controller 0x{:08x}, its state 7 next): {} (the {} time)", RbFpSecs(),
++			hCPU->gpr[31], s_fp6StationText, s_fp6Stations);
++		RbFpWriteSummary("the own station");
++	}
++
++	// pass 6's lines in the summary file (15.9's 0180 checklist)
++	static void RbFp6Summary(std::ofstream& f)
++	{
++		if (!s_fp6On)
++		{
++			f << "pass 6 (0180): NOT placed (its code words aren't the ones read, pass 5 isn't placed or there's no made-up id: see "
++				"smash4_probe.log): Create Room stopped as pass 5\n";
++			return;
++		}
++		auto trail = [](const std::vector<std::string>& v) {
++			std::string s;
++			for (const std::string& x : v)
++				s += (s.empty() ? "" : " > ") + x;
++			return s.empty() ? std::string("(none)") : s;
++		};
++		f << fmt::format("pass 6 (0180): Create Room's TaskMatching (the kind 3) given 1: {} (not given, the block not written: {}); Join's (the kind "
++			"5) kept stopped with 2: {}; the bridge's session block (the host, station 0x{:08x}) written: {} times, after {} frames' copies, "
++			"changed by something else {} times; {}\n", s_fp6Given, s_fp6Refused, s_fp6Kind5, s_fp6Pid, s_fp6Opens, s_fp6Frames, s_fp6Changed,
++			s_fp6Room ? std::string("on now") : s_fp6End.empty() ? std::string("not on") : "off: " + s_fp6End);
++		f << fmt::format("pass 6: the own station 0x029EBE54: {}\n", s_fp6Stations ? s_fp6StationText : std::string("not called"));
++		f << fmt::format("pass 6: NETROOM +0x11B10 (the join state) since the press: {}\n", trail(s_fp6JoinTrail));
++		f << fmt::format("pass 6: the controller's states (+0x444) since the press: {}\n", trail(s_fp6CtlTrail));
++		f << fmt::format("pass 6: the With Friends phases since the press: {}\n", trail(s_fp6PhaseTrail));
++		std::string kinds;
++		for (const auto& [k, n] : s_fp6SendKinds)
++			kinds += fmt::format("{}{} x{}", kinds.empty() ? "" : "; ", k, n);
++		f << fmt::format("pass 6: messages the game sent (0x033949DC, swallowed): {} ({} the game's, {} lib::net's own dropped): {}\n", s_fp6Sends,
++			s_fp6Swallowed, s_fp6Dropped, kinds.empty() ? std::string("none") : kinds);
++		uint32 pia = 0, net = 0;
++		RbFp6PiaCount(pia, net);
++		f << fmt::format("pass 6: popups since the press {}{}\n", s_fp6Popups, s_fp6LastPopup.empty() ? std::string() : " (the last: " +
++			s_fp6LastPopup + ")");
++		auto has = [](const std::vector<std::string>& v, const char* a, const char* b) {
++			for (size_t i = 1; i < v.size(); i++)
++				if (v[i - 1] == a && v[i] == b)
++					return true;
++			return false;
++		};
++		const bool join02 = has(s_fp6JoinTrail, "0", "2"), ctl78 = has(s_fp6CtlTrail, "7", "8"), ph34 = has(s_fp6PhaseTrail, "3", "4");
++		f << fmt::format("pass 6 checklist (15.9, 0180): kind 3 given 1 {}; 0x029EBE54 called {}; NETROOM +0x11B10 0 -> 2 {}; the controller 7 -> 8 "
++			"{}, +0x458 1 {}; NETROOM +0x1378C 2 {}; phase 3 -> 4 {}; CharacterSelectFriendScene {}; messages logged {}; Pia / +0xF0 calls since "
++			"the block (but +0x14's each frame) {}{}\n", s_fp6Given ? "yes" : "NO", s_fp6Stations ? "yes" : "NO", join02 ? "yes" : "NO",
++			ctl78 ? "yes" : "NO", s_fp6Saw458 ? "yes" : "NO", s_fp6Saw378C ? "yes" : "NO", ph34 ? "yes" : "NO", s_fp6Css ? "yes" : "NO", s_fp6Sends,
++			s_fp6Opens ? pia + net - s_fp6PiaAt - s_fp6NetAt : 0, s_fp6Opens ? fmt::format(" (the Pia wrapper {}, NetSystem +0xF0 {})",
++			pia - s_fp6PiaAt, net - s_fp6NetAt) : std::string(" (the block never on)"));
++	}
++
+ 	// the made-up profiles (level 3; nothing from a real account)
+ 	static std::mutex s_fp3ProfMutex;
+ 	static bool s_fp3ProfDone = false;
+@@ -30026,6 +30593,19 @@ namespace Smash4Probe
+ 		s_fp5After.clear();
+ 		s_fp5Req.clear();
+ 		s_fp5Written.clear();
++		s_fp6On = s_fp6Room = false;                  // 0180
++		s_fp6Pid = s_fp6Ctx = s_fp6Sess = 0;
++		s_fp6Given = s_fp6Kind5 = s_fp6Refused = s_fp6Opens = s_fp6Frames = s_fp6Changed = s_fp6Lines = 0;
++		s_fp6Stations = s_fp6Sends = s_fp6Swallowed = s_fp6Dropped = s_fp6SendLines = s_fp6Popups = s_fp6PiaAt = s_fp6NetAt = 0;
++		s_fp6End.clear();
++		s_fp6StationText.clear();
++		s_fp6LastPopup.clear();
++		s_fp6SendKinds.clear();
++		s_fp6JoinTrail.clear();
++		s_fp6CtlTrail.clear();
++		s_fp6PhaseTrail.clear();
++		s_fp6Join = s_fp6Ctl = s_fp6Phase = 0xFFFFFFFF;
++		s_fp6Css = s_fp6Saw458 = s_fp6Saw378C = false;
+ 		if (s_fpIniOnly)
+ 			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE in the settings file isn't taken: the environment only (F5_probe.bat), so Cemu is "
+ 				"offline from its start");
+@@ -30038,7 +30618,7 @@ namespace Smash4Probe
+ 		PPCInterpreter_hleTraceSet(RbFpHleTrace, { "nn_act.", "nn_fp.", "nn_ac.", "nsysnet.", "nlibcurl." });
+ 		if (!s_fpValue.empty() && strcmp(s_fpValue.c_str(), "1") != 0 && strcmp(s_fpValue.c_str(), "2") != 0 && !IEq(s_fpValue.c_str(), "on") &&
+ 			!IEq(s_fpValue.c_str(), "log") && !IEq(s_fpValue.c_str(), "login") && s_fpLevel < 3)
+-			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE={}: not 1 (log), 2 (login), 3 (tasks), 4 (inet) or 5 (referee); 1", s_fpValue);
++			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE={}: not 1 (log), 2 (login), 3 (tasks), 4 (inet), 5 (referee) or 6 (room); 1", s_fpValue);
+ 		std::string bad;
+ 		RbNgWordsOk(s_fpWords, std::size(s_fpWords), bad);
+ 		RbNgWordsOk(s_fpReqs, std::size(s_fpReqs), bad);
+@@ -30176,6 +30756,37 @@ namespace Smash4Probe
+ 					std::size(s_fp5Words), std::size(s_fp5Getters), std::size(s_fp5Kinds));
+ 			}
+ 		}
++		if (s_fpLevel >= 6)
++		{
++			// 0180: pass 6, all or none (and only on pass 5, with a made-up principal id: the host's station id)
++			const uint32 pid = FriendsProbeMyPid();
++			std::string sbad = s_fp5On ? std::string() : std::string("pass 5 isn't placed");
++			if (!pid)
++				sbad += std::string(sbad.empty() ? "" : "; ") + "no made-up principal id";
++			RbNgWordsOk(s_fp6Words, std::size(s_fp6Words), sbad);
++			if (!sbad.empty())
++			{
++				Log("[fp] 0180: pass 6 NOT placed ({}): Create Room stays stopped as pass 5", sbad);
++				RbFpNotify("pass 6 not placed (this game's code isn't the one read): pass 5 only", 12000);
++			}
++			else
++			{
++				uint32 n = HookExact(RB_FP6_COPY, 0x807E0484, "fp6Copy", "lib::net's update after its session copy (0180)") ? 1 : 0;
++				n += HookExact(RB_FP6_SEND, 0x9421FFE0, "fp6Send", "lib::net's send queue (0180)") ? 1 : 0;
++				n += HookExact(RB_FP6_STATION, 0x7C0802A6, "fp6Station", "the own station (0180)") ? 1 : 0;
++				n += HookExact(RB_FP6_STATION_DONE, 0x39600007, "fp6StationDone", "0x029D9FA0 after the own station (0180)") ? 1 : 0;
++				s_fpHooked += n;
++				s_fp6On = true;
++				s_fp6Pid = pid;
++				Log("[fp] 0180: pass 6 ({} hooks; {} more code words checked, the same in both exes): the room bridge's stage 1, one PC: Create "
++					"Room's TaskMatching (the kind 3) given 1 with the host's session block (in session, the host, its station 0x{:08x}: the made-up "
++					"principal id; one member) written into the context [0x103408D8] +8 and the session object [0x104292F0], again after each "
++					"frame's copy, put back at the room's teardown; Join (the kind 5) kept stopped with 2 (no host on one PC: 0181); every message "
++					"the game sends (0x033949DC) logged and swallowed, lib::net's own types (below 0x7F) dropped; the own station, the join state "
++					"NETROOM +0x11B10, the controller's states, the station table, the phases and the popups logged; nothing connected, no NEX / "
++					"Pia object made, Cemu offline", n, std::size(s_fp6Words), pid);
++			}
++		}
+ 		s_fpOn = true;
+ 		Log("[fp] 0168: the With Friends probe, level {} ({}): the main menu's Online press is the game's own (the key 9, WifiViewTopScene; "
+ 			"netplay not started{}); {} hooks placed ({} code words checked, the same in both exes): the Online press, the main menu, the scene "
+@@ -30186,7 +30797,9 @@ namespace Smash4Probe
+ 			s_fpNetIgnored.empty() ? "" : ": CEMU_SMASH4_NET=" + s_fpNetIgnored + " ignored", s_fpHooked, std::size(s_fpWords) + std::size(s_fpReqs),
+ 			s_fpTimeoutMs / 1000, s_fpLevel >= 2 ? (s_fpTasksRun ? "; every other task runs (CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run)" :
+ 			"; every other task started while NEX isn't logged in isn't run (teardowns end with 1, the others with 2)") : "");
+-		RbFpNotify(fmt::format("on (level {}{}): Cemu offline, no netplay; press ONLINE on the main menu", s_fpLevel, s_fp5On ? ", the login "
++		RbFpNotify(fmt::format("on (level {}{}): Cemu offline, no netplay; press ONLINE on the main menu", s_fpLevel, s_fp6On ? ", the login "
++			"trick, the tasks given results, a made-up friend, InetStart given 1, Referee given 2, Create Room given 1 (the room bridge, "
++			"one PC)" : s_fp5On ? ", the login "
+ 			"trick, the tasks given results, a made-up friend, InetStart given 1, Referee given 2" : s_fp4On ? ", the login "
+ 			"trick, the tasks given results, a made-up friend, InetStart given 1" : s_fpLevel >= 3 ? ", the login "
+ 			"trick, the tasks given results, a made-up friend" : s_fpLevel >= 2 ? ", the login trick" : ""), 12000);
+@@ -31461,6 +32074,10 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "fp4Handler", HLE_Fp4Handler);
+ 		osLib_addFunction("smash4probe", "fp5RefHandler", HLE_Fp5RefHandler);   // 0179
+ 		osLib_addFunction("smash4probe", "fp5MatchHandler", HLE_Fp5MatchHandler);
++		osLib_addFunction("smash4probe", "fp6Copy", HLE_Fp6Copy);     // 0180
++		osLib_addFunction("smash4probe", "fp6Send", HLE_Fp6Send);
++		osLib_addFunction("smash4probe", "fp6Station", HLE_Fp6Station);
++		osLib_addFunction("smash4probe", "fp6StationDone", HLE_Fp6StationDone);
+ 	}
+ 
+ 	static void InstallDeterminism()

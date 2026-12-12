@@ -802,7 +802,8 @@ Read in both exes (cross_f v288, be400445; every word the same):
   0x0338C5F4 -> 0x0338C438 at 0x029D9A6C) with **0x029DBD50**. On 2 / 3 the handlers write +0x458 = 2 and call NETROOM's error
   0x029EB9D0 (0x029DBD04 / 0x029DBDA4); the states 2 / 3 / 6 then go to the state 0 (0x029DA5D4, 0x029D87A8). On **1** they go to
   0x029D9FA0: the controller makes its own station through the lib::net session object (0x029EBE54), state 7 (0x029D8470), and waits
-  up to 0x708 frames for NETROOM +0x2E00 == 2, else -0x3EC. That needs a real NEX / Pia session (the matchmake session and its
+  up to 0x708 frames for the join state NETROOM +0x11B10 == 2, else -0x3EC (this section first said NETROOM +0x2E00, which is R +0,
+  another field: 15.1). That needs a real NEX / Pia session (the matchmake session and its
   station): **no local answer gets further, so TaskMatching stays stopped with 2** (as passes 3 and 4) and is logged.
 - **Cleanup** (kind 9) and **TerminateStart** (kind 10): the teardown after an error, given 1 (pass 3's rule).
 - **Search** (kind 4) and **Update** (kind 8): not on this path; stopped with 2.
@@ -825,7 +826,8 @@ after the flag**. Which button sets which flag is **inferred** (pass 4 called +0
 - **Logged from Referee on**: each task's start ("[fp] 0179 ... task NAME: vtable, its result getter reads +0x..; asked by: ..."),
   the request's kind and site and the caller's lr (a back-chain walk, at most 8 frames), the request at lib::net's queue, the game's
   Referee handler 0x029DBD34 and the matching handlers 0x029DBCB0 / 0x029DBD50 (the controller, the result, its state). The watch
-  line adds +0x348, +0x440, +0x458, the timer (+0x46C, its limit +0x474) and NETROOM +0x2E00.
+  line adds +0x348, +0x440, +0x458, the timer (+0x46C, its limit +0x474) and NETROOM +0x2E00 (R +0, not the join state; 0180's watch
+  line reads the join state NETROOM +0x11B10 instead: 15.1).
 - **3 hooks, all or none**: 86 code words (Referee's ctor / update / getter, the request, the kinds' builders, the handlers, the
   controller's state 4 / 5 and 0x029DA030, the timer, the flag setters), the 18 getters (slot and word) and the 14 request sites,
   checked at the install. One not as read: "pass 5 NOT placed", Referee stopped as pass 4. `check_gameplay_sites.py` carries the 134.
@@ -857,9 +859,10 @@ One PC, the 0177 - 0179 kit (Actions run 48927717522), `F5_probe.bat` 5; Create 
 - **Then the teardown:** TaskCleanup (kind 9, from 0x029DA77C) and TerminateStart (kind 10, from 0x029DA7E0) given 1; popup 1
   (from 0x02177C78) about 1.2 - 7 s later; the game went back to the With Friends screen (MenuButtonSequenceScene >
   MeleeFriendSequenceScene > WifiViewFriendListScene) and asked for InetStart again (kind 1, from 0x029DAABC), given 1.
-- No Pia wrapper call, nothing guarded, no network call refused, no error code. NETROOM +0x2E00 stayed 0xFFFFFFFF.
+- No Pia wrapper call, nothing guarded, no network call refused, no error code. NETROOM +0x2E00 (R +0, the word 0179's watch read)
+  stayed 0xFFFFFFFF; the word the controller waits on is the join state NETROOM +0x11B10 (15.1), which 0179 didn't watch.
 - **The next wall:** TaskMatching's success. On 1 the controller makes its own station through the lib::net session (0x029EBE54) and
-  waits up to 0x708 frames for NETROOM +0x2E00 == 2; that needs a match session the probe can't fake. This is where the bridge to our
+  waits up to 0x708 frames for the join state NETROOM +0x11B10 == 2 (15.1); that needs a match session the probe can't fake. This is where the bridge to our
   own netplay link starts (made-up profiles for each player, Cemu still offline).
 
 ## 15. The room bridge: design
@@ -881,7 +884,8 @@ what the code suggests, for a run to confirm.
 The controller's update 0x029DA120 sets `r6 = 0xED10` before its jump table (0x029DA17C `lis r6, 1` / 0x029DA180 `addi r6, r6,
 -0x12f0`; the table's entries are `b` words, state i at 0x029DA1C8 + 4i). State 7 (0x029DA5FC) does `add r6, r31, r6` (r31 =
 NETROOM) and `lwz r10, 0x2e00(r6)`: the word it waits on is **NETROOM +0x11B10 = R +0xED10**, R being the record block at NETROOM
-+0x2E00. Sections 13 / 14 (and 0179's watch line) read R +0, which is another field; that is why run 122 saw +0x2E00 stay 0xFFFFFFFF.
++0x2E00. Sections 13 / 14 first said +0x2E00 (corrected there with 0180) and 0179's watch line read R +0, which is another field;
+that is why run 122 saw +0x2E00 stay 0xFFFFFFFF (0180's watch line reads +0x11B10).
 Call R +0xED10 **the join state**. State 7 (counter +0x468, limit 0x708 frames):
 
 | join state | the controller does |
@@ -1083,3 +1087,117 @@ messenger's CRC, the channel 3 dispatch, the senders of 0x8D / 0x8E / 0x8F / 0x9
 guest's join state reaches 2 (open); channel 6 as "station left"; the player block's contents (name, Mii, player count); that phase 3
 waits for the room; that the room needs nothing from lib::net's own messages or from Pia's clock; that the receive ring works without
 InetStart; everything about the battle hand-off past section 5's reading; all estimates.
+
+## 16. Stage 0180 (`F5_probe.bat` 6)
+
+The first stage of 15.9: **one PC, the host alone.** Create Room should open the game's own room (the With Friends character select,
+`CharacterSelectFriendScene`) with only this player in it. Nothing is connected: no iroh traffic (0181), no Nintendo or Pretendo server,
+no NEX or Pia object made, no online files. Level 6 of `CEMU_SMASH4_NET_FRIENDS_PROBE` (also `room`) is level 5 plus this.
+
+### 16.1 What the reading added beyond section 15 (proven: read in cross_f v288 and be400445, the 95 words the same in both)
+
+- **The room also reads the context's +8 block itself, not only the session object.** R's per-frame 0x029E62B4 (called from NETROOM's
+  update 0x029ED2C0 at 0x029ED308, before the controller's update at 0x029ED318), while the block says "in session" and R +0xED14 is 0
+  (0x029E62FC), looks the host's member up in `[0x103408D8]` +8 (0x029E6310 / 0x029E6314; 0x0339B150 at 0x029E6318, keyed on the
+  block's +0x10, the host's station id, 0x0339B15C; a member is valid when its +0 is nonzero, 0x0339B074) and, when that member's
+  station isn't R +0 (and R +0 isn't the reset value), writes the join state 3 (0x029E6364). So 15.7's "write the session object
+  instead of the copy" isn't enough: **the bridge's block goes into the context's +8 (the copy's source) and the session object**,
+  first when Create Room's result is given and again after each frame's copy (0x0339C25C, after `bl 0x0339AE2C` at 0x0339C258).
+- **The block's layout as the real host leaves it.** NetSystem +0xF0's +0x6C (0x03399CE0) writes the block's +0xC (its station id,
+  0x03399D20), +0x10 (the host's, 0x03399D28) and +4 (own == host, 0x03399D38); lib::net's add 0x0339B388 makes the member {+0 2
+  (0x0339B43C), +4 the station id (0x0339AED0), +8 GetMyPrincipalId's (0x0339AEC8, 0x03399D48)}. The reset 0x0339AF58: +4 0, +8 /
+  +0xC / +0x10 / +0x14 -1 (0x0339AF60 - 0x0339AF70); the members (16 of 0x14 bytes at +0x18, 0x0339B0F4 / 0x0339B0FC) +0 0, +4 -1
+  (0x0339AE9C). The block's mutex sits at +0x158, outside the 0x158 bytes copied (0x0339AE2C: 0x2B x 8).
+- **The context's fill from Pia** (0x0345EA18 from 0x0339C248) runs 0x0339B228 only when the context's byte 0 and +4 are both set
+  (0x0345EA2C / 0x0345EA38 / 0x0345EA48). Offline both are 0 (run 122: byte 0 is 0); the bridge refuses to write if they are set.
+- **The own station 0x029EBE54** reads the session object (0x0338D0FC at 0x029EBE78): +0xC (0x029EBE8C), GetMyPrincipalId
+  (0x029EBE94), +4 (0x029EBEA0). Not the host (0x029EBEAC): the guest's 0x8D (0x029EBF3C), the join state 1 (0x029E7198). The host:
+  nothing if the join state is already set (0x029EBEB8); else the station table NETROOM +0x48 (0x029EBBC8: the first entry with +0xC
+  0, 0x029EBBF4; +0 the station id, +4 the principal id, +0xC 2 (0x029EBC40), +0x10 the host byte; table +0 the host's index, +1 this
+  PC's when the id is the session's +0xC, 0x029EBC68), then 0x029E6F18 with NETROOM +0x1C4 players (0x029EBD04): the join state 2 and R
+  +0xED14 = 1 (0x029E7028 / 0x029E7030; one player 0x029E7138 / 0x029E7140); no record: 3 (0x029E71A4).
+- **NETROOM +0x1C4** (this PC's players) is set by 0x029EE3B8 (the 0x120-byte player block copied to NETROOM +0xB0; +0x1C4 = 1 unless
+  it is 1 / 2), called from the friend list (0x022954A8) and 0x0217A4CC / 0x0217A52C / 0x0217EEB4. The bridge logs it; 0 would make
+  0x029E6F18 write 3.
+- **The join state is reset to 0 before each InetStart request** (0x029DAA98 -> 0x029ECC98 -> 0x029ECC24: the station table cleared
+  0x029ECC40 / 0x029EC0FC, R's init 0x029E2AB4 via 0x029ECC58, `stw r29, 0x368(r31)` at 0x029E2B04 = R +0xED10 = 0), so each Create
+  Room starts from 0.
+- **The state 7** (0x029DA5FC; r6 = 0xED10 from 0x029DA17C / 0x029DA180, `lwz r10, 0x2e00(r6)` at 0x029DA60C): 2 -> the state 8
+  (0x029DA670), +0x458 = 1 (0x029DA684), NETROOM +0x1378C = 2 (0x029DA690 -> 0x029ED8C0, 0x029ED8C4); 0x029D9FA0 calls 0x029EBE54 at
+  0x029D9FD4 and sets the state 7 at 0x029D9FD8.
+- **The friend sequence's phase 3** (0x02179848): waits while `[0x103408F4]` +0 is set; else, online (seq +0x9C) and 0x029EE7F8 (R's
+  0x029E5E14 == 1: R +0xE878 0, this PC's record, R +0xE883 < 2, the record's +0x60 slot 1; 0x0217988C / 0x02178B18) or 0x029EEEF4
+  (R's 0x029E5810: the host record's +0xE 5 or 9; 0x0217989C) -> the phase 4 (0x021798C8: CharacterSelectFriendScene).
+- **The Update request (kind 8) is gated on the context's +0x192** (0x029EE874 -> 0x0339AD5C; 0x029DB0FC / 0x029DB12C; 0x02A2A8E8
+  reads +0x192 / +0x194). Offline it is 0, so no Update is asked for in 0180; 15.7's "Update given 1" is 0182's.
+- **The send path**: the senders 0x0338CE60 (to a station: flags | 1, 0x0338CE90), 0x0338CEB0 (to the host: | 3, 0x0338CEE0, then |
+  2 at 0x03394B80) and 0x0338CF00 (to all: | 1, 0x0338CF30, then | 4 at 0x03394BE0) return early while the message system
+  `[0x104292E8]` is null (0x0338CE70). 0x033949DC (r3 the message system, r4 the 0x14-byte header: +0 the type (0x03394B78 /
+  0x03394C40), +8 the station id (0x03394C38), +0x10 the flags; r5 the data, r6 its length) queues a record (0x03394A98) and returns
+  the next sequence (0x033949B4 at 0x03394AAC: `[0x104292F4]` +1, 0 -> 1; returned at 0x03394B50).
+
+### 16.2 What 0180 does (pass 6)
+
+- **TaskMatching kind 3 (Create Room, from 0x029DA090) given 1** at its getter's +0x74, its start and update not run, after the
+  bridge's block is written; Referee stays 2 (pass 5); every other task as pass 5.
+- **The bridge's block** (a snapshot of the context's +8 with): +0 1 (in session), +4 1 (the host), +8 0 (its member), +0xC / +0x10
+  the made-up principal id (pass 3's `smash4_net_fake_id.txt`, 0x7E......: this player's station id and the host's), +0x14 -1, member
+  0 {2, the id, the id} (its round-trip words kept), members 1 - 15 {0, -1}. Written into the context's +8 and the session object,
+  then after every frame's copy (a change by something else is logged, at most 8 times, and written over). Guards: a made-up id; the
+  context and the session object mapped (0x158 bytes); the context's byte 0 and +4 not both set (Pia's fill would run); the two not
+  overlapping; after the start, the same context and session object as at the start (else the block is given up and said, nothing
+  written). If a guard fails Create Room stays stopped with 2 as pass 5 and the log names the guard.
+- **Put back** at the room's teardown: TaskCleanup, TerminateStart or InetStart requested, the main menu, a new Online press (the
+  context's +8 and the session object get the snapshot back: not in session).
+- **Every message the game sends is logged and swallowed at 0x033949DC** (nothing queued, nothing sent): the type and its channel
+  (15.4's table), the length, the route (to a station / the host / all, from the flags), the sequence, the caller and its back chain,
+  the first 16 bytes; lib::net's own types (below 0x7F: 4 the member list, 0xE a member added, 0x11) are dropped. The sequence moves as
+  the game's (0x033949B4's rule) and is returned, so the senders see what they expect.
+- **Logged**: the own station 0x029EBE54 at its entry (the session's fields, nn_fp's id, the join state, NETROOM +0x1C4, the table,
+  the path it will take) and after it (0x029D9FD8: the join state, R +0xED14, the table); the watch line now reads **NETROOM +0x11B10
+  (the join state)** (0179's read +0x2E00) and adds R +0xED14, +0x454, NETROOM +0x13788 / +0x1378C / +0x1C4, the table and the session's
+  +0 / +4 / +0xC; the controller's states, the join state and the With Friends phases as trails; the popups.
+- **4 hooks, all or none** (0x0339C25C `lwz r3, 0x484(r30)`, 0x033949DC `stwu r1, -0x20(r1)`, 0x029EBE54 `mflr r0`, 0x029D9FD8 `li
+  r11, 7`), with the 95 words of 16.1 checked at the install, and only on pass 5. One not as read: "[fp] 0180: pass 6 NOT placed (..):
+  Create Room stays stopped as pass 5". `check_gameplay_sites.py` carries the 95.
+
+### 16.3 Join (kind 5) stays stopped with 2
+
+On one PC there is no host. Given 1, Join would take the guest's path: its 0x8D to a host that isn't there (swallowed), the join
+state 1, the state 7 counting 0x708 frames and then NETROOM's -0x3EC, the same popup only later; and while it waits, R's per-frame
+0x029E62B4 reads the host's member from the context's +8 block, which on a guest only Pia (or the 0181 bridge with the host's real
+station) fills, so the bridge would have to invent a host. That is 0181's work (15.1's open point: how the guest's join state reaches
+2). Pass 6 logs each kind 5 request and keeps the game's own "Unable to join room." path.
+
+### 16.4 What the run must show (15.9's checklist: the summary's "pass 6 checklist" line)
+
+| summary / log | answers |
+| --- | --- |
+| `Create Room's TaskMatching ... given 1`, `the bridge's session block on` | kind 3 given 1, the block written (the guards passed) |
+| `the own station 0x029EBE54 ...: the host: its station into the table ...` | 0x029EBE54 called, the host's path taken |
+| `after the own station ...: NETROOM +0x11B10 (the join state) 2` and the trail `0 > 2` | the join state 0 -> 2 |
+| the controller's trail `... 7 > 8`, the checklist's +0x458 / +0x1378C | the state 8, +0x458 1, NETROOM +0x1378C 2 |
+| the phases' trail `3 > 4`, `CharacterSelectFriendScene` in the scenes | the room's character select reached |
+| `a message swallowed ...`, the summary's message kinds | every message the room tried to send: types, sizes, routes |
+| the checklist's Pia / +0xF0 count, pass 4's lines | any Pia / NetSystem +0xF0 call the room makes (the next stand-in) |
+| `the context's +8 block was changed by something else` | whether lib::net writes the block while the room runs |
+| `the bridge's session block off (the request of TaskCleanup ...)`, popups | backing out: Cleanup / TerminateStart, no popup 3 |
+
+### 16.5 Proven vs inferred
+
+**Proven (read):** everything in 16.1; that the block written is what the host path and R's per-frame check read; the send path's
+return and sequence; Join's guest path.
+**Inferred until the run:** that nothing else in the room needs Pia or lib::net's own messages before the character select (pass 4's
+logging is on to show it); that phase 3's tests (0x029EE7F8 / 0x029EEEF4) pass once 0x029E6F18 has made the host's record (the fields
+0x029E5E14 reads are not all traced to their writers); that the room shows this player's panel from the player block at NETROOM +0xB0;
+that backing out goes through the game's own Cleanup / TerminateStart without a popup.
+
+### 16.6 Checked here
+
+`rollback_store_test.cpp` `TestFriendsProbe0180`: the setting, the install (a word not as read, pass 5 not placed, level 5: none of
+pass 6), Create Room given 1 with the block in the context's +8 and the session object, the copy and the write-over, a model of the
+game (the own station's host path, the controller 4 -> 2 -> 7 -> 8, +0x458, NETROOM +0x1378C, the phases 3 -> 4, the character
+select), the send hook (the sequence, lib::net's own dropped), the teardown's put-back, Join stopped, the guards, the summary's
+checklist. **Without the fix**: with the kind 3 -> 1 rule taken out 43 checks fail (stopped with 2, no block, the join state never 2,
+no state 8, the checklist); with 1 given but the block not written 21 fail (the own station takes the guest's path: the 0x8D, the
+join state 1, the state 7 never 8).
