@@ -7725,6 +7725,19 @@ Checked here (0179):
 - A fresh tree of 29f2f1f + 0101 - 0179: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1649 differ: the
   134 0179 sites), `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (0 ERROR).
 
+### Build record: 0177 - 0179 (one build: the host's rules every match, the rematch crash fix, the With Friends probe's pass 5)
+
+- Actions run 48927717522 (c127674): success. Kit artifact 16596888398 (sha256 23dfbbb6...); main artifact 16597222770 (sha256
+  0d30f73d...). Cemu.exe sha1 c7ff7977... in both.
+- built-from-commit c127674; patches-applied ends with 0179; the F2 / F3 / F4 / F5_probe bats (F5_probe.bat offers 5: `F5L5_logs.zip`)
+  and the guide match the repo; the hello is `0101-0177`; the exe holds `[net] this build: `, `~build=` and the commit.
+- The battle sequence's SETTINGS copies 0x02FF0BE0 (bl 0x04B811C0, coreinit memcpy) / 0x02832238 (bl 0x0201F310), Referee's getter
+  0x033ACB08 (`lwz r3,0x80(r3)`) and its writes of +0x80 (0x033AC640 / 0x033ACA94 / 0x033AC908), the controller's state 4
+  0x029DA4B4 (1: state 5; 0: wait; else 0x029DA030), the handler 0x029DBD34 and TaskMatching's getter 0x033AC148 (+0x74) read the
+  same in cross_f v288 and be400445.
+- A fresh tree of 29f2f1f + 0101 - 0179 (79 patches): every test and check above passed again before the push.
+- Sent as `cemu-smash4-0179-friend-kit-F5.zip` (sha1 ec6c89ef...), for two-PC rematches (the F4 bats) and `F5_probe.bat` 5.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0179), fix conflicts,

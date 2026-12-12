@@ -3521,6 +3521,9 @@ the last restore at frame 3840 (back to save point 3838) 279 ms before. The cras
   and says how many known objects are inside the exclusions now; the crash report names the guest thread on the faulting CPU thread.
   `TestStream0178` replays run 120's case: without the fix the rematch's block comes back queued. Details: cemu/README.md "0178".
 
+Built with 0177 and 0179 in Actions run 48927717522 (Cemu.exe sha1 c7ff7977...); kit
+`cemu-smash4-0179-friend-kit-F5.zip` sent.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
