@@ -8687,6 +8687,94 @@ the battle; the battle's frames run exactly as 0189's (the same session, the sam
 The field run (one PC, two Cemus with the 0190 build, `F6_host.bat` / `F6_join.bat`, as 18.9 / 21.6): see
 docs/with-friends-piggyback.md 22.6.
 
+### 0191: the With Friends join with lib::net's drain byte 0 (`CEMU_SMASH4_ROOM_DRAIN`)
+
+The 0189 kit's run (one PC, two Cemus, `F6_host.bat` / `F6_join.bat`): the guest saw the host's room, pressed Join, waited about 30 s
+and got "A communication error has occurred". The host's log: `[fp] 0183 ...: a message from the other PC NOT delivered (the drain is
+off (the message system +0xA9C7C 0)) ...: the type 0x8d (the channel 3: the join request), 316 bytes, to the host`; its checklist
+"0x8D sent 0 / received 0", 13 of its own messages "kept on this PC" before it. The guest's log: its 0x8D sent, its join state 1, no
+0x8E, the popup 30 s later. 0183's delivery refused every message while lib::net's drain byte was 0, and offline it is always 0.
+Cemu runtime code only, **no hook** (the change runs in 0180's existing copy hook 0x0339C25C), the exes unchanged; nothing in a
+battle's frame: no input delay.
+
+What was read (cross_f v288 and be400445: the 32 words below the same in both, none at an import relocation; with-friends-piggyback.md 23):
+- **Who writes +0xA9C7C** (the message system [0x104292E8]): only lib::net, in three places. Its setter **0x03394D20** (r3 the
+  message system, r4, r5): when the byte is 0 and r5 is set it resets the queues (0x03394CC4), stores +0xA9C78 = r4 and +0xA986C =
+  r5, with r4 0 copies the Pia manager's +0x10 / +0x14 into +0xA9C80 / +0xA9C84, then the byte 1 (0x03394D84 / 0x03394D88). Its
+  clear 0x03394DA8 (0x03394DB0) and the full reset 0x03394DB8 (+0xA986C, +0xA9C80, +0xA9C84 and the byte 0, 0x03394DE4).
+- **When**: the setter's **only caller is InetStart's start 0x033AA144** (0x033AA20C, after the Pia wrapper's set-up and the
+  context [0x103408D8]'s byte 0 = 1, +4 = NetSystem). Offline, 0176's pass 4 gives InetStart the result 1 without running its start:
+  **the byte stays 0 for the whole session**. The clear's caller is TaskCleanup's update (0x033A9284, after the queue reset at
+  0x033A927C), the reset's TerminateStart's start (0x033ACF04): both are given results offline and never run either.
+- **What it gates**: its only readers are the drain 0x033948B8 (0x033948E0 `lbz`, 0x033948E8 `beq`: 0 skips the drain's queue
+  (lib::net's +0x418 / +0x41C records), its hand-off to the listener, and the receive allocator's reset [+0xA0C4C] under the mutex
+  +0xA9C88) and the setter's own test (0x03394D44). A scan of the whole code for the displacement 0x9C7C, and for 0x408 / 0x40C /
+  0x410 off the bases +0xA9874 / +0xA9870 / +0xA986C, finds no other load. The queue is filled only by lib::net's receives
+  0x03395530 / 0x033957D8, called from 0x03395094 only while Pia's session [0x10450290] exists with its +0x58 1 (0x03395168 -
+  0x03395194): never offline. +0xA9C84 (set with the byte) is read at 0x03394CA4 only. So the byte means "InetStart's Pia set-up
+  ran"; the hub 0x030B68B8 and the room's channel 3 handlers never read it.
+- **The listener** [+0xA9874] is NETROOM, registered by its update's state 1 (0x029EDAE0 -> 0x029ED220: NETROOM +0x137B1 = 1,
+  0x029ED258 -> 0x0338D030 -> 0x033951CC); the run's host had passed it (NETROOM +0x13788 6 at the select).
+- **The rest of the join**: the host's 0x8D handler 0x029EE40C -> the join 0x029EBD0C (the station's add 0x029EBA50 / 0x029EBBC8, its
+  record 0x029E7304) -> the 0x8E (the station table NETROOM +0x48, 0x68 bytes, and the host's own record at +0xC, 0x658 bytes) **to
+  all** (0x029EBD9C `li r6, -2` -> 0x029E1C6C -> 0x029E1C88 `bl 0x29ef72c`: the flags 5), through the send hook 0x033949DC, which the
+  bridge forwards once the guest's hello says it's in the room (the hello comes before the 0x8D on the ordered link). The record's add
+  then **marks the room's items to send again** (0x029E73A0 -> 0x029E7264 -> 0x029E6850 -> 0x029E67EC: each station's dirty byte
+  +0x3318, 0x029E1334); the host's per-frame 0x029E5EAC sends one dirty item a frame as 0x95 to all (0x029E5F28, 0x029E5F54 `li r31,
+  -2`), and a player count change sends the host's own record to all (0x029E6530 - 0x029E6540 -> 0x029E4414, R +0xE9A8 = -1 at
+  0x029E4470). **The 13 "kept on this PC" before the join need no replay**: the game sends what matters again. The guest sent only
+  its 0x8D before the join. Its 0x8E handler 0x029EE424 (from channel 3's table 0x029E1F78) merges the table (0x029EC1A4); its join
+  state 2 is stored later, in R's per-frame (0x029E65A4); channel 3's listener 0x029E1EB4 takes only 0x8E / 0x8F while this PC's own
+  record (0x029E2BD0) isn't there. Whether that record is there in the same frame as the 0x8E's merge is not read (inferred: maybe
+  not), hence 0191's short wait below.
+
+Why (a) "deliver with the byte 0" and not (b) "set the byte while bridged": the bridge never uses lib::net's queue; it hands each
+record to the hub itself (0183), and the hub doesn't read the byte. Setting it would make the drain run every frame on a queue
+InetStart never set up (+0xA986C / +0xA9C80 / +0xA9C84 0 offline), leave a state the game's own clears (TaskCleanup, TerminateStart)
+never take offline, and a byte left at 1 would make a later real setter skip its set-up (0x03394D50). (a) writes nothing in lib::net.
+
+What 0191 does (pass 7 placed and the 32 words as read: all or none; else 0183's rule, logged and notified):
+- **The receive with the byte 0**: RbFp7Deliver keeps 0183's other guards (the message system mapped, the listener's vt +0x14 the
+  hub, the stack room, the record as lib::net's receive makes it) and reads the byte only to log and count it. The first delivery with
+  it 0 logs `[fp] 0191 +x: lib::net's drain byte is 0 (...: InetStart's start 0x033AA144, its only setter's caller, never ran: Cemu
+  offline): the other PC's messages handed to the hub 0x030B68B8 directly ...; nothing written in lib::net (the first: 0x8d, ...)`.
+  `CEMU_SMASH4_ROOM_DRAIN=drain`: 0183's rule (only while the byte is set; offline Join times out); `direct` (the default).
+- **Kept and tried again**: a message from the room's other PC that the hub can't take yet (the listener not the hub yet, no stack
+  room) stays first and is tried again each frame, 3 s at most (180 frames), then dropped and counted; logged once when kept
+  ("NOT delivered yet ...: 0191: kept first, tried again each frame") and once when taken ("(0191: taken at the try N)") or dropped.
+  The room's messages are in order and each one matters once (a lost 0x8D is a guest's timed-out join).
+- **A guest's join state 2**: after the host's 0x8E is delivered while this PC's join state is 1, the other PC's next messages wait
+  for the join state 2 (R's per-frame store), at most half a second (30 frames), so that the host's 0x95 / 0x92 right behind its 0x8E
+  find this PC's own record and aren't filtered by channel 3. Logged when it starts and when it ends ("the join state 2 1 frame
+  later"). Room messages only: the battle's inputs (GekkoNet on CH_BATTLE) never pass here.
+- **The summary**: "pass 7, 0191 (the receive with lib::net's drain off): the switch; the byte at the last delivery; delivered with
+  the byte 0 (by type) / with it 1; kept and tried again (dropped, the last); a guest's waits for its join state 2" and "pass 7
+  checklist, 0191: the receive direct / drain / 0183's; the byte; 0x8D / 0x8E / 0x92 / 0x95 delivered (with the byte 0: 0x8D, 0x8E);
+  not delivered".
+- **The netplay hello is bumped to 0101-0191** (a 0190 host never answers a Join).
+
+Checked here (0191):
+- `rollback_store_test.cpp`: the friends tests' lib::net model now has the drain byte 0, as offline (`Fp7Drain`). Against
+  0101-0190 that model fails 14 checks, all in `TestFriendsProbe0183` (the 0x8D delivered, the 0x8E forwarded and delivered, both
+  stations, the join state 2, the 0x92, the checklist, the station-left calls); with 0191 all pass. New `TestJoin0191`: (A) a word
+  not as read: 0183's rule, logged; then placed (no hook), direct; the hello 0101-0191; (B) the host: its room's 0x95 / 0x92 kept
+  before the guest is in, the 0x8D while the listener isn't the hub yet kept and taken at the third frame, delivered with the byte 0
+  (the byte, +0xA986C and +0xA9C78 untouched), the 0x8E to all at the guest, the room's 7 items as 0x95 one a frame and the host's
+  record after it, both stations; a message the hub never takes dropped after 180 frames; the summary lines; (C) the guest: the 0x8D
+  to the host, the host's 0x8E delivered, the next 3 waiting one frame for the join state 2 (the guest's channel 3 modelled with its
+  filter: none filtered), its own record to the host, both stations, the checklist; (D) **without the fix**: `DRAIN=drain` on the guest
+  (the 0x8E, the join state 2, both stations) and the host (the 0x8D, the 0x8E), and 0183's rule with the byte set (the host's 0x95
+  right behind its 0x8E filtered by the guest's channel 3): 6 failures, as expected. The hello / build expectations 0101-0191, "0191
+  local".
+- `check_gameplay_sites.py`: 32 0191 sites.
+- A fresh tree (29f2f1f + 0101-0191, 91 patches applied): the store test all passed, the net mapping test and the iroh link test
+  all passed, 0 of 2284 sites differ, `check_loaded_words.py` 0 ERROR, the `tools/rollback` Python tests OK, 96 bat files 0 ERROR.
+
+The delay: nothing added. 0191 runs in the copy hook's frame for the room link's messages (the select, the waiting stage); the
+battle's inputs go over CH_BATTLE to GekkoNet as before.
+
+The field run (one PC, two Cemus with the 0191 build, `F6_host.bat` / `F6_join.bat`, as 18.9): see docs/with-friends-piggyback.md 23.4.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

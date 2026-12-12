@@ -3727,6 +3727,15 @@ battle plays on locally; a guest's Quit in the waiting stage takes the host back
 meanwhile (no battle without the player). Clearing the picks on re-entry is not done (unread). No input delay. The netplay hello
 0101-0190. Details: docs/with-friends-piggyback.md 22; cemu/README.md "0190".
 
+**0191** (no run yet): the With Friends join with lib::net's drain byte 0. The 0189 kit's run: the guest's Join waited 30 s and got
+"A communication error has occurred"; the host's bridge had refused the guest's 0x8D because lib::net's drain byte (the message system
++0xA9C7C) was 0. Offline it always is: its only setter is called only by InetStart's start, which pass 4 never runs, and it gates
+only lib::net's own drain of Pia's queue, not the hub the bridge calls. 0191 hands the other PC's room messages to the hub whatever the
+byte (nothing written in lib::net; `CEMU_SMASH4_ROOM_DRAIN=drain`: 0183's rule), keeps a message the hub can't take yet and tries it
+again each frame (3 s at most), and after the host's 0x8E holds a guest's next messages until its join state 2 (half a second at
+most). No hook (32 words checked), no input delay. The netplay hello 0101-0191. Details: docs/with-friends-piggyback.md 23;
+cemu/README.md "0191".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)

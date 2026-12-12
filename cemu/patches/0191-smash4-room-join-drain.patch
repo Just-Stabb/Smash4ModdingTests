@@ -1,0 +1,343 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index b475779..8bc5626 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19073,7 +19073,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0190";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0191";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19086,7 +19086,9 @@ namespace Smash4Probe
+ 	                                                     // against this one's rollback): 0101-0189;
+ 	                                                     // 0190: 'S' carries its serial and the room's rules, 's' the guest's rules
+ 	                                                     // check, 'E' the battle's rules hash, 'Q' a reason byte and from a guest
+-	                                                     // too: 0101-0190
++	                                                     // too: 0101-0190; 0191: the other PC's room messages
++	                                                     // taken with lib::net's drain off (an older build's
++	                                                     // host never answers a Join): 0101-0191
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19096,7 +19098,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0190"
++#define SMASH4_PATCH_LAST "0191"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -28990,6 +28992,20 @@ namespace Smash4Probe
+ 	static bool s_fp7WasGuest = false, s_fp7Both = false;   // this PC joined the other's room; the station table held both stations
+ 	static std::string s_fp7LastLeave, s_fp7Table, s_fp7NotDeliveredWhy, s_fp7NameSource;
+ 	static std::map<uint32, uint32> s_fp7SentTypes, s_fp7RecvTypes;   // the game's message types sent to / delivered from the other PC
++	// 0191 (the 0189 kit's run: the host's 0x8D "NOT delivered (the drain is off ...)", the guest's join timed out; docs/with-friends-piggyback.md 23):
++	// the other PC's messages handed to the hub while lib::net's drain byte (+0xA9C7C) is 0, as it always is offline (InetStart's start
++	// 0x033AA144, its only setter's caller, never runs: pass 4 gives InetStart 1); a message the hub can't take yet kept and tried again
++	static bool s_fp191On = false;                    // its words as read (s_fp191Words; else 0183's rule: the byte must be set)
++	static bool s_fp191Direct = true;                 // CEMU_SMASH4_ROOM_DRAIN=direct (the default) / drain (0183's: only while it's set)
++	static int s_fp191Byte = -1;                      // the byte at the last delivery (-1 not read yet)
++	static uint32 s_fp191ByteOff = 0, s_fp191ByteOn = 0;   // messages delivered with the byte 0 / 1
++	static uint32 s_fp191Retried = 0, s_fp191RetryDropped = 0, s_fp191JoinWaits = 0, s_fp191JoinWaitFrames = 0;
++	static uint32 s_fp191HeadTries = 0;               // the inbox's first message: the frames it was tried and not taken (under s_fp7Mu)
++	static uint32 s_fp191JoinWait = 0;                // a guest's 0x8E delivered: the frames left to wait for its join state 2 (0: none)
++	static std::map<uint32, uint32> s_fp191OffTypes;  // the types delivered with the byte 0
++	static std::string s_fp191LastRetry;
++	constexpr uint32 RB_FP191_RETRY_FRAMES = 180;     // a message the hub doesn't take: tried again each frame, 3 s at most (then dropped)
++	constexpr uint32 RB_FP191_JOIN_FRAMES = 30;       // after a guest's 0x8E: the rest wait for the join state 2, half a second at most
+ 	// 0185: pass 7's With Friends list (docs/with-friends-piggyback.md 18.9; under s_fp7Mu): nn_fp's notifications to the game's handler
+ 	// 0x033855C8 when the other PC's player changes, the presence it reads then, the other PC's greeting in its row's balloon
+ 	static bool s_fp185On = false;                    // 0185 placed (pass 7 placed, its words as read)
+@@ -29718,6 +29734,65 @@ namespace Smash4Probe
+ 		{ 0x0309EF64, 0x48358FC5, "bl 0x33f7f28: FFL's record" },
+ 		{ 0x0309EF7C, 0x4836163D, "bl 0x34005b8: the name copied" },
+ 	};
++	// 0191 (the 0189 kit's run, two Cemus on one PC: the guest's Join waited 30 s and got "A communication error has occurred"; the host's
++	// 0x8D "NOT delivered (the drain is off (the message system +0xA9C7C 0))"; docs/with-friends-piggyback.md 23). Read in the game (cross_f
++	// v288; every word below the same in be400445, none at an import relocation; all or none):
++	//  - lib::net's drain byte +0xA9C7C is written in three places only, all in lib::net: its setter 0x03394D20 (r3 the message system, r4,
++	//    r5; when the byte is 0 and r5 set: the queues reset 0x03394CC4, +0xA9C78 = r4, +0xA986C = r5, with r4 0 the Pia manager's +0x10 /
++	//    +0x14 into +0xA9C80 / +0xA9C84, then the byte 1 at 0x03394D88); its clear 0x03394DA8 (0 at 0x03394DB0) and the full reset
++	//    0x03394DB8 (+0xA986C, +0xA9C80, +0xA9C84 and the byte 0, 0x03394DE4). The setter's one caller is InetStart's start 0x033AA144
++	//    (0x033AA20C, after the Pia wrapper's set-up and the context [0x103408D8]'s byte 0 = 1, +4 = NetSystem): offline pass 4 gives
++	//    InetStart 1 without running its start, so the byte stays 0. The clear's caller is TaskCleanup's update (0x033A9284, after the queue
++	//    reset 0x033A927C), the reset's TerminateStart's start (0x033ACF04): both given results offline without running
++	//  - its readers are the drain 0x033948B8 (0x033948E0: 0 skips the whole drain, its queue, lib::net's +0x418 records, and the receive
++	//    buffer's reset) and the setter's own test (0x03394D44); no other load of it in the code (scanned: the displacement 0x9C7C, 0x408 /
++	//    0x40C / 0x410 from the bases +0xA9874 / +0xA9870 / +0xA986C). lib::net's receive into that queue (0x03395530 / 0x033957D8) runs only
++	//    while Pia's session [0x10450290] exists with its +0x58 1 (0x03395164 - 0x033951AC): never offline. So the byte means "InetStart's
++	//    Pia set-up ran"; the hub and the room's handlers never read it. The bridge hands the other PC's records to the hub itself (0183)
++	//    and doesn't need lib::net's queue: 0191 delivers while the byte is 0 and writes nothing in lib::net (setting the byte would make the
++	//    drain run and leave a state the game's own clears, TaskCleanup and TerminateStart, never take offline)
++	//  - the listener is NETROOM itself: registered by its update's state 1 (0x029EDAE0 -> 0x029ED220: NETROOM +0x137B1 = 1, 0x0338D030
++	//    -> 0x033951CC), which that run's host passed (NETROOM +0x13788 6 at the select)
++	//  - the join after the 0x8D: the host's 0x8E goes to all (0x029EBD9C li r6, -2: 0x029E1C6C -> 0x029E1C88, 0x029EF72C, the flags 5),
++	//    carried once the guest's hello says it's in the room (it comes before its 0x8D on the ordered link); the record's add (0x029E7304)
++	//    then marks the room's items to send again (0x029E73A0 -> 0x029E7264 -> 0x029E6850 -> 0x029E67EC: each station's dirty byte +0x3318,
++	//    0x029E1334), which the host's per-frame 0x029E5EAC sends as 0x95 to all (one a frame, 0x029E5F28 / 0x029E5F54); the host's own
++	//    record goes in the 0x8E (+0xC, 0x658 bytes) and to all again when its player count changes (0x029E6520 - 0x029E6540 -> 0x029E4414:
++	//    R +0xE9A8 = -1): what was "kept on this PC" before the join isn't needed again
++	static const RbF2Word s_fp191Words[] = {
++		{ 0x033948E0, 0x896A0408, "lbz r11, 0x408(r10): the drain's byte (+0xA9C7C)" },
++		{ 0x033948E8, 0x418200B0, "beq 0x3394998: 0: nothing drained (its queue, the receive buffer's reset)" },
++		{ 0x03394D44, 0x893D9C7C, "lbz r9, -0x6384(r29): the setter 0x03394D20's test" },
++		{ 0x03394D50, 0x4082003C, "bne 0x3394d8c: set already: nothing" },
++		{ 0x03394D84, 0x38000001, "li r0, 1" },
++		{ 0x03394D88, 0x981D0410, "stb r0, 0x410(r29): the byte 1 (+0xA986C + 0x410)" },
++		{ 0x03394DAC, 0x38000000, "li r0, 0: the clear 0x03394DA8" },
++		{ 0x03394DB0, 0x980C9C7C, "stb r0, -0x6384(r12): the byte 0" },
++		{ 0x03394DD8, 0x940C986C, "stwu r0, -0x6794(r12): the reset 0x03394DB8: +0xA986C 0" },
++		{ 0x03394DE4, 0x980C0410, "stb r0, 0x410(r12): the byte 0" },
++		{ 0x033AA204, 0x38800000, "li r4, 0: InetStart's start" },
++		{ 0x033AA20C, 0x4BFEAB15, "bl 0x3394d20: the setter's only caller (not run offline: pass 4)" },
++		{ 0x033A9284, 0x4BFEBB25, "bl 0x3394da8: TaskCleanup's clear" },
++		{ 0x033ACF04, 0x4BFE7EB5, "bl 0x3394db8: TerminateStart's reset" },
++		{ 0x03395168, 0x818C0290, "lwz r12, 0x290(r12): lib::net's receive: Pia's session [0x10450290]" },
++		{ 0x03395178, 0x2C000001, "cmpwi r0, 1: its +0x58 1" },
++		{ 0x03395194, 0x4800039D, "bl 0x3395530: only then the receive into the drain's queue" },
++		{ 0x029EDAE0, 0x4BFFF741, "bl 0x29ed220: NETROOM's update, state 1: the listener registered" },
++		{ 0x029ED258, 0x4899FDD9, "bl 0x338d030: NETROOM as the drain's listener" },
++		{ 0x029EBD9C, 0x38C0FFFE, "li r6, -2: the host's 0x8E to all" },
++		{ 0x029E1C6C, 0x2C04FFFE, "cmpwi r4, -2" },
++		{ 0x029E1C88, 0x4800DAA5, "bl 0x29ef72c: to all (the flags 5)" },
++		{ 0x029E73A0, 0x4BFFFEC5, "bl 0x29e7264: after a station's record: the room's items again" },
++		{ 0x029E72D4, 0x4BFFF57D, "bl 0x29e6850: each item" },
++		{ 0x029E688C, 0x4BFFFF61, "bl 0x29e67ec: for each station" },
++		{ 0x029E1334, 0x98AC3318, "stb r5, 0x3318(r12): an item's dirty byte" },
++		{ 0x029E173C, 0x886C3318, "lbz r3, 0x3318(r12): read by the per-frame sender" },
++		{ 0x029E5F28, 0x4BFFB6B1, "bl 0x29e15d8: an item sent (0x95)" },
++		{ 0x029E5F54, 0x3BE0FFFE, "li r31, -2: the host's: to all" },
++		{ 0x029E6530, 0x38A0FFFE, "li r5, -2: the player count changed: the own record to all" },
++		{ 0x029E6540, 0x4BFFDED5, "bl 0x29e4414" },
++		{ 0x029E4470, 0x3900FFFF, "li r8, -1: R +0xE9A8: every station" },
++	};
+ 	// 0185 (run 128: the guest's With Friends list showed the host's entry as not in a room, Join greyed out, no name; docs/with-friends-piggyback.md
+ 	// 18.9). Read in the game (cross_f v288; every word below the same in the other exe, none at an import relocation; all or none):
+ 	//  - the friend manager (FM, [lib::net +0xC]): its list fill 0x03385278 (GetFriendList, 100 at most, then each friend's add 0x03385198:
+@@ -32103,19 +32178,25 @@ namespace Smash4Probe
+ 	// one of the other PC's messages into this game's receive path, where lib::net's drain 0x033948B8 hands its records: the listener
+ 	// [message system +0xA9874]'s vt +0x14 (the hub 0x030B68B8) with (the listener, the sender's station, the type, the record); the record
+ 	// as lib::net's receive makes it (0x0339571C: +0 the type, +4 the sequence, +8 the station it went to, +0xC the sender's, +0x10 the
+-	// flags, +0x14 the size, +0x18 a pointer to the data at +0x1C), on the guest stack below the hook's frame. "" or why not
+-	static std::string RbFp7Deliver(PPCInterpreter_t* h, const RbFp7Msg& m)
++	// flags, +0x14 the size, +0x18 a pointer to the data at +0x1C), on the guest stack below the hook's frame. "" or why not. 0191: lib::net's
++	// drain byte (+0xA9C7C) 0, as offline it always is (s_fp191Words), doesn't stop it (byteOff set) unless CEMU_SMASH4_ROOM_DRAIN=drain or
++	// 0191's words aren't as read (0183's rule); nothing is written in lib::net either way. byteOff: the byte was 0
++	static std::string RbFp7Deliver(PPCInterpreter_t* h, const RbFp7Msg& m, bool& byteOff)
+ 	{
++		byteOff = false;
+ 		const uint32 ms = RbFpRead32(RB_FP6_MSG_PTR);
+ 		if (!RbFp4Mapped(ms, RB_FP7_ENABLE + 4))
+ 			return "the message system [0x104292E8] " + RbFp4Ptr(ms);
+-		if (!RbFpRead8(ms + RB_FP7_ENABLE))
+-			return "the drain is off (the message system +0xA9C7C 0)";
+ 		const uint32 l = RbFpRead32(ms + RB_FP7_LISTENER);
+ 		const uint32 vt = RbFp4Mapped(l, 8) ? RbFpRead32(l + 4) : 0;
+ 		const uint32 fn = RbFp4Mapped(vt, 0x18) ? RbFpRead32(vt + 0x14) : 0;
+ 		if (fn != RB_FP7_HUB)
+ 			return fmt::format("the drain's listener {} isn't the hub (its +0x14 0x{:08x})", RbFp4Ptr(l, 8), fn);
++		s_fp191Byte = RbFpRead8(ms + RB_FP7_ENABLE) ? 1 : 0;
++		byteOff = !s_fp191Byte;
++		if (byteOff && (!s_fp191On || !s_fp191Direct))
++			return fmt::format("the drain is off (the message system +0xA9C7C 0){}", !s_fp191On ? std::string(" (0191 not placed: 0183's rule)") :
++				std::string(" (CEMU_SMASH4_ROOM_DRAIN=drain: 0183's rule)"));
+ 		const uint32 len = (uint32)m.data.size(), size = (0x1C + len + 0x1F) & ~0xFu;
+ 		const uint32 sp = h->gpr[1];
+ 		if (!RbFp7StackRoom(sp, size + 0x40))
+@@ -32197,41 +32278,118 @@ namespace Smash4Probe
+ 				s_fp7NotDelivered += (uint32)in.size();
+ 				s_fp7NotDeliveredWhy = "this PC isn't in a room";
+ 			}
++			s_fp191JoinWait = 0;
++			std::unique_lock _l7(s_fp7Mu);
++			s_fp191HeadTries = 0;
+ 			return;
+ 		}
+-		uint32 n = 0;
++		// 0191: after a guest's 0x8E the rest wait for its join state 2 (R's per-frame store at 0x029E65A4, the frame after the 0x8E's merge),
++		// so that the host's next messages find this PC's own record (channel 3 takes only 0x8E / 0x8F before it, 0x029E1F3C)
++		bool hold = false;
++		if (s_fp191JoinWait)
++		{
++			const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++			const uint32 js = RbFp4Mapped(nr, RB_FP_NETROOM_SIZE) ? RbFpRead32(nr + RB_FP6_JOIN) : 0;
++			const uint32 waited = RB_FP191_JOIN_FRAMES - s_fp191JoinWait + 1;
++			if (js == 1 && --s_fp191JoinWait)
++				hold = true;
++			else
++			{
++				s_fp191JoinWait = 0;
++				s_fp191JoinWaitFrames += waited;          // the frames the messages behind the 0x8E waited (the 0x8E's own frame on)
++				Log("[fp] 0191 +{:.1f}: after the host's 0x8E: the join state {} {} frame{} later{}; the other PC's next messages delivered from now "
++					"({} waiting)", RbFpSecs(), js, waited, waited == 1 ? "" : "s", js == 1 ? " (still 1: waited the most, 0.5 s)" : "", in.size());
++			}
++		}
++		uint32 n = hold ? RB_FP7_DELIVER_MAX : 0;
+ 		while (!in.empty() && n < RB_FP7_DELIVER_MAX)
+ 		{
+ 			RbFp7Msg m = std::move(in.front());
+ 			in.pop_front();
+ 			n++;
+ 			bool together;
++			uint32 tries = 0, myState = 0;
+ 			{
+ 				std::unique_lock _l7(s_fp7Mu);
+ 				together = RbFp7Together() && m.src == s_fp7Peer.pid;
++				tries = s_fp191HeadTries;
++				myState = s_fp7MyState;
++			}
++			bool byteOff = false;
++			const std::string why = together ? RbFp7Deliver(h, m, byteOff) : std::string("the sender isn't in this PC's room");
++			// 0191: a message the hub couldn't take (not for the sender's room, nor 0183's byte rule) stays first and is tried again each frame,
++			// 3 s at most: the room's messages are in order and each matters once (a lost 0x8D is a guest's join timed out)
++			const bool retry = !why.empty() && together && !byteOff && s_fp191On && tries + 1 < RB_FP191_RETRY_FRAMES;
++			{
++				std::unique_lock _l7(s_fp7Mu);
++				s_fp191HeadTries = retry ? tries + 1 : 0;
+ 			}
+-			const std::string why = together ? RbFp7Deliver(h, m) : std::string("the sender isn't in this PC's room");
+ 			std::unique_lock _l(s_fpMutex);
++			std::string status;
+ 			if (why.empty())
+ 			{
+ 				s_fp7Delivered++;
+ 				RmqNoteMsg(false, m.type, m.src, m.data.data(), m.data.size());  // 0187
+ 				s_fp7RecvTypes[m.type]++;
+ 				RbFp3Act(fmt::format("a message 0x{:02x} from the other PC", m.type));
++				status = "DELIVERED to the receive path (the hub 0x030B68B8)";
++				if (tries)
++					status += fmt::format(" (0191: taken at the try {})", tries + 1);
++				if (byteOff)
++				{
++					if (!s_fp191ByteOff++)
++						Log("[fp] 0191 +{:.1f}: lib::net's drain byte is 0 (the message system 0x{:08x} +0xA9C7C: InetStart's start 0x033AA144, its only "
++							"setter's caller, never ran: Cemu offline): the other PC's messages handed to the hub 0x030B68B8 directly (the listener "
++							"[+0xA9874], its vt +0x14 the hub) as lib::net's drain would; nothing written in lib::net (the first: 0x{:02x}, {})",
++							RbFpSecs(), RbFpRead32(RB_FP6_MSG_PTR), m.type, RbFp6TypeName(m.type));
++					s_fp191OffTypes[m.type]++;
++				}
++				else
++					s_fp191ByteOn++;
+ 			}
++			else if (retry)
++				status = "NOT delivered yet (" + why + "): 0191: kept first, tried again each frame (3 s at most)";
+ 			else
+ 			{
+ 				s_fp7NotDelivered++;
+ 				s_fp7NotDeliveredWhy = why;
++				status = "NOT delivered (" + why + ")";
++				if (tries)
++				{
++					s_fp191RetryDropped++;
++					status += fmt::format(" (0191: tried {} frames: dropped)", tries + 1);
++				}
+ 			}
+-			if (s_fp7Lines++ < 600)
++			if (retry && !tries)
++			{
++				s_fp191Retried++;
++				s_fp191LastRetry = fmt::format("0x{:02x}: {}", m.type, why);
++			}
++			if ((!retry || !tries) && s_fp7Lines++ < 600)
+ 			{
+ 				const uint32 show = m.data.size() < 16 ? (uint32)m.data.size() : 16;
+ 				Log("[fp] 0183 +{:.1f}: a message from the other PC {} (the room channel 4): the type 0x{:02x} ({}), {} bytes, {} (the flags 0x{:x}), "
+-					"from the station 0x{:08x}, its sequence {}; the data {}{}", RbFpSecs(), why.empty() ? "DELIVERED to the receive path (the hub "
+-					"0x030B68B8)" : "NOT delivered (" + why + ")", m.type, RbFp6TypeName(m.type), m.data.size(), m.flags & 4 ? std::string("to all") :
+-					m.flags & 2 ? std::string("to the host") : fmt::format("to the station 0x{:08x}", m.dest), m.flags, m.src, m.seq,
+-					show ? RbFpBytes(m.data.data(), show) : std::string("-"), m.data.size() > 16 ? " ..." : "");
++					"from the station 0x{:08x}, its sequence {}; the data {}{}", RbFpSecs(), status, m.type, RbFp6TypeName(m.type), m.data.size(),
++					m.flags & 4 ? std::string("to all") : m.flags & 2 ? std::string("to the host") : fmt::format("to the station 0x{:08x}", m.dest),
++					m.flags, m.src, m.seq, show ? RbFpBytes(m.data.data(), show) : std::string("-"), m.data.size() > 16 ? " ..." : "");
++			}
++			if (retry)
++			{
++				in.push_front(std::move(m));          // (first again; the rest after it, next frame)
++				break;
++			}
++			if (why.empty() && s_fp191On && m.type == 0x8E && myState == 2)
++			{
++				const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++				if (RbFp4Mapped(nr, RB_FP_NETROOM_SIZE) && RbFpRead32(nr + RB_FP6_JOIN) == 1)
++				{
++					s_fp191JoinWait = RB_FP191_JOIN_FRAMES;
++					s_fp191JoinWaits++;
++					if (!in.empty())
++						Log("[fp] 0191 +{:.1f}: the host's 0x8E delivered (this PC's join state 1): the other PC's next {} message{} wait for the join "
++							"state 2 (R's per-frame, 0x029E65A4), half a second at most", RbFpSecs(), in.size(), in.size() == 1 ? "" : "s");
++					break;
++				}
+ 			}
+ 		}
+ 		if (!in.empty())
+@@ -32585,6 +32743,20 @@ namespace Smash4Probe
+ 			"player notes the panels' names and the other's panel)\n", !on185 ? "(not known: 0185 not placed)" : givenJoin ? "yes" : "NO",
+ 			s_fp7Kind5 ? "yes" : "NO", count(s_fp7SentTypes, 0x8D), count(s_fp7RecvTypes, 0x8D), count(s_fp7SentTypes, 0x8E), count(s_fp7RecvTypes, 0x8E), s_fp7WasGuest ? (join12 ? "yes" : "NO") :
+ 			"(not a guest)", s_fp6Css ? "yes" : "NO", s_fp7Both ? "yes" : "NO", p.hello ? p.name : std::string("(none)"));
++		// 0191: the receive with lib::net's drain off (the switch, the byte, what was delivered with it 0)
++		const std::string sw191 = !s_fp191On ? std::string("NOT placed (0183's rule: only while the byte is set)") : s_fp191Direct ?
++			std::string("CEMU_SMASH4_ROOM_DRAIN=direct (handed to the hub whether the byte is set or not)") :
++			std::string("CEMU_SMASH4_ROOM_DRAIN=drain (0183's rule: only while the byte is set)");
++		f << fmt::format("pass 7, 0191 (the receive with lib::net's drain off): {}; the drain byte +0xA9C7C at the last delivery {}; delivered "
++			"with the byte 0: {} ({}), with it 1: {}; kept first and tried again {} (dropped after 3 s {}{}); a guest's waits for its join state 2 "
++			"after the 0x8E {} ({} frames)\n", sw191, s_fp191Byte < 0 ? std::string("(not read)") : std::to_string(s_fp191Byte), s_fp191ByteOff,
++			types(s_fp191OffTypes), s_fp191ByteOn, s_fp191Retried, s_fp191RetryDropped, s_fp191LastRetry.empty() ? std::string() : "; the last: " +
++			s_fp191LastRetry, s_fp191JoinWaits, s_fp191JoinWaitFrames);
++		f << fmt::format("pass 7 checklist, 0191: the receive {}; the byte {}; 0x8D delivered {}, 0x8E delivered {}, 0x92 delivered {}, 0x95 "
++			"delivered {} (with the byte 0: 0x8D {}, 0x8E {}); not delivered {}\n", !s_fp191On ? "0183's (0191 NOT placed)" : s_fp191Direct ?
++			"direct" : "drain (0183's)", s_fp191Byte < 0 ? std::string("not read") : std::to_string(s_fp191Byte), count(s_fp7RecvTypes, 0x8D),
++			count(s_fp7RecvTypes, 0x8E), count(s_fp7RecvTypes, 0x92), count(s_fp7RecvTypes, 0x95), count(s_fp191OffTypes, 0x8D),
++			count(s_fp191OffTypes, 0x8E), s_fp7NotDelivered);
+ 	}
+ 
+ 	// the made-up profiles (level 3; nothing from a real account)
+@@ -33061,9 +33233,15 @@ namespace Smash4Probe
+ 		s_fp7Hellos = s_fp7PeerHellos = s_fp7Forwarded = s_fp7Kept = s_fp7Received = s_fp7Delivered = s_fp7NotDelivered = 0;
+ 		s_fp7InboxDropped = s_fp7Bad = s_fp7Lines = s_fp7Names = s_fp7Kind5 = s_fp7Kind5Kept = s_fp7Leaves = s_fp7LeftCalls = 0;
+ 		s_fp7Joinable = s_fp7TableLines = 0;
++		s_fp191On = false;                            // 0191 (placed again only with pass 7)
++		s_fp191Byte = -1;
++		s_fp191ByteOff = s_fp191ByteOn = s_fp191Retried = s_fp191RetryDropped = s_fp191JoinWaits = s_fp191JoinWaitFrames = s_fp191JoinWait = 0;
++		s_fp191OffTypes.clear();
++		s_fp191LastRetry.clear();
+ 		{
+ 			// 0185 (the game's own presence and this player's profile kept: a game restart reads them again)
+ 			std::unique_lock _l7(s_fp7Mu);
++			s_fp191HeadTries = 0;                     // 0191
+ 			s_fp185On = s_fp185Listed = s_fp185Due = false;
+ 			s_fp185Mask = s_fp185ListedPid = 0;
+ 			s_fp185Sig.clear();
+@@ -33302,6 +33480,29 @@ namespace Smash4Probe
+ 						std::string("its hook's word isn't the one read") : bad185);
+ 					RbFpNotify("0185 not placed (this game's code isn't the one read): the friend list keeps its first read", 12000);
+ 				}
++				// 0191: the receive with lib::net's drain byte 0 (all or none: a word not as read keeps 0183's rule)
++				{
++					std::string bad191;
++					RbNgWordsOk(s_fp191Words, std::size(s_fp191Words), bad191);
++					s_fp191On = bad191.empty();
++					const char* dr = Setting("CEMU_SMASH4_ROOM_DRAIN");
++					s_fp191Direct = !(dr && IEq(dr, "drain"));
++					if (dr && *dr && !IEq(dr, "drain") && !IEq(dr, "direct"))
++						Log("[fp] 0191: CEMU_SMASH4_ROOM_DRAIN={}: not direct or drain: direct", dr);
++					if (!s_fp191On)
++					{
++						Log("[fp] 0191: the receive with lib::net's drain off NOT placed ({}): the other PC's messages only while its byte +0xA9C7C is set "
++							"(0183's rule; offline it never is)", bad191);
++						RbFpNotify("0191 not placed (this game's code isn't the one read): the other PC's room messages may not be taken", 12000);
++					}
++					else
++						Log("[fp] 0191: the receive with lib::net's drain off ({} code words checked, the same in both exes; no hook): {}; a message the "
++							"hub can't take yet stays first and is tried again each frame (3 s at most); after a guest's 0x8E the rest wait for its join "
++							"state 2 (half a second at most)", std::size(s_fp191Words), s_fp191Direct ? "CEMU_SMASH4_ROOM_DRAIN=direct: the other PC's "
++							"messages handed to the hub 0x030B68B8 whether lib::net's drain byte (+0xA9C7C, set only by InetStart's start, which "
++							"doesn't run offline) is set or not, nothing written in lib::net" : "CEMU_SMASH4_ROOM_DRAIN=drain: only while lib::net's "
++							"drain byte (+0xA9C7C) is set, as 0183 (offline it never is: Join times out)");
++				}
+ 				RbFp7ThreadStart();
+ 				RmqInstall();                         // 0187: Quit keeps the room; the waiting stage's probe
+ 				RmmInstall();                         // 0189: the room's matches on the rollback session

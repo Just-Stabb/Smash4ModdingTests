@@ -1763,3 +1763,61 @@ an unpicked slot must hold is unread; 0187's picks lines stay).
    released, the ENDS lines with the 0147 part, 'E''s checksums and the battle's rules AGREE / DIFFER, the waiting stage's exit, 'Q'),
    `[rm] 0187` (the quit, the picks "NOT cleared"), the `0187` / `0189` / `0190 (...)` summary lines, `[net] 0147` and the session's
    `[net]` end lines, and any `[fp]` station left / network error.
+
+## 23. The join with lib::net's drain byte 0 (patch 0191)
+
+cemu/README.md "### 0191" has the words, the code paths in full and the tests.
+
+### 23.1 What the run showed (the 0189 kit, two Cemus on one PC, `F6_host.bat` / `F6_join.bat`)
+
+The guest's With Friends list showed the host's room (0185 working); Join; about 30 s of waiting; "A communication error has
+occurred". The host's log: 13 of its own room messages (0x92 / 0x95) "kept on this PC" before the join (right: the guest wasn't in the
+room yet), then the guest's join request: `a message from the other PC NOT delivered (the drain is off (the message system +0xA9C7C
+0)) ...: the type 0x8d (the channel 3: the join request), 316 bytes, to the host`; the host's checklist "0x8D sent 0 / received 0",
+so no 0x8E went back. The guest's log: its 0x8D sent over the room link, its join state 1, nothing back, the popup about 30 s later
+(the game's own join timeout).
+
+### 23.2 The cause
+
+0183 refused to hand the other PC's messages to the game's receive path while lib::net's drain byte (+0xA9C7C of the message system
+[0x104292E8]) was 0, taking it for "the receive isn't up". Offline it is never 1: its only setter 0x03394D20 is called only by
+InetStart's start 0x033AA144, and 0176's pass 4 gives InetStart its result without running its start. 0183's tests had set the byte
+to 1 by hand, so they passed. The byte gates only lib::net's own drain of its own queue (filled only by Pia's session, never offline);
+the hub 0x030B68B8 the bridge calls and the room's channel 3 handlers never read it.
+
+### 23.3 The fix
+
+0191 hands the other PC's messages to the hub whatever the byte (the other guards kept: the listener's vt +0x14 the hub, the stack
+room, the record as lib::net makes it) and writes nothing in lib::net; setting the byte instead would run the drain on a queue
+InetStart never set up and leave a state the game's own clears never take offline. A message the hub can't take yet is kept first and
+tried again each frame (3 s at most); after the host's 0x8E a guest's next room messages wait for its join state 2 (half a second at
+most). `CEMU_SMASH4_ROOM_DRAIN=drain` gives 0183's rule back. No hook, no input delay (the battle's inputs never pass here). The
+netplay hello 0101-0191.
+
+### 23.4 Proven vs inferred
+
+**Proven (both exes, 32 words checked at the install):** the byte's three writers and two readers, the setter's only caller and why
+it doesn't run offline, the clear / reset callers, lib::net's receive gated on Pia's session, NETROOM as the listener, the host's 0x8E
+to all, the room's items marked dirty for every station after a join and sent as 0x95 by the host's per-frame (so the 13 kept
+messages need no replay), the host's own record to all on a player count change, channel 3 taking only 0x8E / 0x8F before this PC's
+own record exists. **Proven in the tests:** with the byte modelled 0 as offline, 0190's code fails 14 checks of the 0183 join test and
+0191's passes them; `TestJoin0191`'s host and guest (the 0x8D, the 0x8E, the join state 2, both stations, the items and records after
+it, the retry and its drop). **Inferred until the run:** that nothing else on the join path is online-only (the station's add and
+record are pure game code, read; the session object's own id comes from 0180's block); whether this PC's own record exists in the
+same frame as the 0x8E's merge (0191 waits for the join state 2 either way); that the game's 30 s join timeout is the only one in
+the way once the 0x8E arrives; both select panels' names (0183 / 0185's paths, untouched).
+
+### 23.5 The field run (one PC, two Cemus with the 0191 build, `F6_host.bat` / `F6_join.bat`)
+
+1. As 18.9: both Cemus up, the host Create Room, the guest opens With Friends: the host's room shown, Join.
+2. The guest should get into the room in a second or two (no 30 s wait, no communication error) and both should be on the room's
+   character select with both panels (each the other's name).
+3. Pick, ready, stage, waiting stage, battle, as 22.6, if the join works.
+4. Send F6H_logs.zip / F6J_logs.zip. The lines: on both, `[fp] 0191: the receive with lib::net's drain off (32 code words checked
+   ...): CEMU_SMASH4_ROOM_DRAIN=direct` at the install (a `NOT placed` there is a bug: the words differ); the host's `[fp] 0191 +x:
+   lib::net's drain byte is 0 ... (the first: 0x8d, ...)` and `0183 ... DELIVERED ... the type 0x8d`, then `SENT ... the type 0x8e`;
+   the guest's `DELIVERED ... the type 0x8e`, `0191 +x: the host's 0x8E delivered (this PC's join state 1)` / `after the host's 0x8E:
+   the join state 2 ...`, the `0x95` / `0x92` DELIVERED after it; any `NOT delivered yet` / `dropped` line; in the summary files
+   `pass 7, 0191 (...)` and `pass 7 checklist, 0191: the receive direct; the byte 0; 0x8D delivered 1 ...` (the host) / `0x8E
+   delivered 1, 0x92 delivered ..., 0x95 delivered ...` (the guest), and the 0183 checklist's "join state went 1 -> 2 yes" and "both
+   PCs' stations in the table yes".
