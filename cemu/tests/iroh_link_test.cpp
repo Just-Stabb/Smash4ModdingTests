@@ -268,6 +268,7 @@ struct PeerGame : Game
 	std::map<uint32_t, Save> saves;
 	uint32_t genNext = 1;
 	bool haveLive = false;
+	bool endAtRunEnd = true;                           // 0190: false - the run stops as a closed Cemu's (no End, nothing more sent)
 	FrameInput live;
 	uint64_t corrections = 0, rerunFrames = 0, tokensBad = 0, inputsOk = 0, inputsBad = 0, predicted = 0;
 	std::map<int, std::pair<uint64_t, bool>> runs;
@@ -366,7 +367,7 @@ struct PeerGame : Game
 			SaveNow(k + 1);
 			std::this_thread::sleep_for(std::chrono::milliseconds(2));
 		}
-		if (s->Active())
+		if (endAtRunEnd && s->Active())
 			s->End("the test's match end", 300);
 		return k + 1;
 	}
@@ -670,6 +671,87 @@ static void TestPairMemory()
 	}
 	CHECK(w->tooBig == 0 && w->maxSeen <= WIRE_MAX && mh->Stats().fragmented > 0 && mg->Stats().fragmented > 0);
 	CHECK(!mh->Attached(Mux::CH_BATTLE) && !mh->Attached(Mux::CH_MATCH));    // the links closed: their channels detached
+}
+
+// 0190: the room's rematch on one link: three matches in a row on the same two muxes (the room link up all through: its messages in order
+// between the matches, alive after them), each a new session on CH_BATTLE (none left attached after its end); then a match whose guest
+// stops mid-match as a closed Cemu (no End, nothing more sent): the host stalls for its inputs, and its session asked to end
+// (Session::Abort, as the room link's loss asks it) ends at once instead of after its 5 s stall
+static void TestRematch0190()
+{
+	auto w = std::make_shared<MemWire>();
+	w->lossPct = 2;
+	w->swapPct = 5;
+	auto mh = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 0)), mg = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 1));
+	auto ra = std::make_unique<RoomLink>(mh, Mux::CH_ROOM, 0xA190), rb = std::make_unique<RoomLink>(mg, Mux::CH_ROOM, 0xB190);
+	uint64_t now = 1000;
+	auto roomSay = [&](uint32_t i) {
+		const std::vector<uint8_t> m = Pattern(40, 0x190 + i);
+		if (!ra->Send(m.data(), m.size()))
+			return false;
+		std::vector<uint8_t> d;
+		for (int t = 0; t < 400; t++)
+		{
+			now += 10;
+			ra->Tick(now);
+			rb->Tick(now);
+			while (rb->Recv(d))
+				if (d == m)
+					return true;
+		}
+		return false;
+	};
+	for (int m = 0; m < 3; m++)
+	{
+		CHECK(roomSay((uint32_t)m));
+		PeerGame g[2];
+		Session s[2];
+		SimLink none;
+		char what[96];
+		snprintf(what, sizeof what, "0190: the room's match %d on one link (in memory, 2 %% lost, 5 %% reordered)", m + 1);
+		RunPair(mh, mg, none, 300, g, s, what);
+		CHECK(!mh->Attached(Mux::CH_BATTLE) && !mg->Attached(Mux::CH_BATTLE) && mh->Attached(Mux::CH_ROOM) && mg->Attached(Mux::CH_ROOM));
+	}
+	CHECK(roomSay(3) && rb->PeerAlive(now) && ra->PeerAlive(now) && ra->PeerEpoch() == 0xB190 && !ra->PeerRestarted());
+	// the leave mid-match
+	{
+		w->lossPct = w->swapPct = 0;
+		PeerGame g[2];
+		Session s[2];
+		SimLink none;
+		const Config c[2] = { PeerConfig(Kind::Host, mh, none), PeerConfig(Kind::Join, mg, none) };
+		g[1].endAtRunEnd = false;
+		bool started[2] = { false, false };
+		int ran[2] = { 0, 0 };
+		std::thread t[2];
+		const int frames[2] = { 3000, 100 };
+		for (int p = 0; p < 2; p++)
+		{
+			g[p].s = &s[p];
+			g[p].port = p;
+			t[p] = std::thread([&, p] {
+				started[p] = s[p].Start(c[p], &g[p]);
+				if (started[p])
+					ran[p] = g[p].Run(frames[p]);
+			});
+		}
+		t[1].join();
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));   // (the host stalls for the guest's inputs)
+		const auto t0 = std::chrono::steady_clock::now();
+		s[0].Abort("the other PC left the room mid-match (the test)");
+		CHECK(s[0].AbortAsked());
+		t[0].join();
+		const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		CHECK(started[0] && started[1] && ran[1] == 100 && ran[0] > 90 && ran[0] < 200 && !s[0].Active());
+		CHECK(ms < 1000 && s[0].EndReason() == "the other PC left the room mid-match (the test)");
+		CHECK(g[0].desyncFrame == -99 && g[0].inputsBad == 0 && g[0].tokensBad == 0);
+		printf("0190: the guest stopped at frame %d as a closed Cemu: the host's session ended %lld ms after its Abort (its stall timeout %u ms), "
+			"at frame %d, no desync\n", ran[1], ms, (unsigned)c[0].stallTimeoutMs, ran[0]);
+		s[1].End("the test's clean-up");
+		Session s2;                                    // (a new session: no Abort asked)
+		CHECK(!s2.AbortAsked());
+	}
+	CHECK(!mh->Attached(Mux::CH_BATTLE) && !mg->Attached(Mux::CH_BATTLE));
 }
 
 // ---- real iroh: two rooms in this process through the local relay ----
@@ -1560,6 +1642,7 @@ int main()
 	TestRelinkHello();
 	TestRoomLink();                                    // 0183
 	TestPairMemory();
+	TestRematch0190();                                 // 0190
 	TestMeshMemory(3);                                 // 0173
 	TestMeshMemory(4);
 	TestMeshLeave();

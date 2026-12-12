@@ -8588,6 +8588,105 @@ waiting stage, the battle; play it to the end; both should land on the room's ch
 every `[rm] 0189` line (the round trip, 'S' / 's', the mark, the lockstep skip, the arming seed, the session's no-hold line, the end and
 'E''s checksum compare), the `0189 (the room's match ...)` summary line, and the `[net]` / `[det]` lines of the session.
 
+### 0190: the room's rematch, the host's rules in every match, a leave mid-match, a guest's quit in the waiting stage (`CEMU_SMASH4_ROOM_GUEST_QUIT` / `_LEAVE` / `_RULES_HOLD`)
+
+The user: "keep the lobby up and put the host back on character select, reverting their character and stage choice", "so that they
+can change the rules before the match if needed"; "Guests should go back to the character select too"; "The rules should update to
+match the host's rules on every match, if the host changes the rules after match 1, the guests should also match their rules"; the
+results screen "only requires confirmation from the player rather than the opponent because their inputs would stop being synced
+after the match ends". Cemu runtime hooks only (one new hook), the exes unchanged; nothing runs in a battle's frame: no input delay.
+
+What was read (cross_f v288 and be400445: the 38 words below the same in both, none at an import relocation; with-friends-piggyback.md 22):
+- **After the battle** the child scene's handler (0x02178868; its call 0x021788A0) takes the result 1 to **0x0217825C**, which goes to
+  phase 0xA only for the menu modes 0x36 / 0x38 (0x02FFCEF0) or 0x37 (0x02FFC41C), else **straight to phase 4 with +0xBC 3**
+  (0x02178440 / 0x02178448). With Friends is 0x17 / 0x18: **phase 0xA never comes there**, so 0189's M2 (0x02179494) never fired in
+  the room; 0189's match end came from RmmFrame seeing phase 4 ("left the battle without phase 0xA", the result 0xFE).
+- **The real battle's SETTINGS are built after 0189's mark**: phase 9's vt+0xD4 (**0x02176380**, called at 0x02179214 after M1)
+  builds them (0x03014540(0xD) at 0x021763A0) and the host writes its record's +0x654 there (0x02176538). At 'S' time (the waiting
+  stage's state 7) SETTINGS still hold the waiting stage's practice battle (0x02FE3E00: 0x03013858(0x16)): **0189's rules hash in 'S'
+  was not comparable** with the guest's at its arming seed. The room's own rules are what the game's rules watcher **0x02A5C474**
+  compares: this PC's own station record (0x029E2BD0) +0x14F, +0x156, +0x157, +0x155 (0x02A5C4F0 - 0x02A5C4FC) with its copy; a
+  difference sets NETROOM +0x137B5 (0x02A5C568) and MODE +0xB1C (the game's own back to the select, 0187).
+- **The waiting stage's start machine dispatch**: its per-frame 0x02FDC244 (0187's P4) calls vt+0x574 / vt+0x564, reads its state
+  (0x02FDC280 `bl 0x03400324`), `cmplwi r3, 9` / `bgt 0x02FDC398`, then the jump table 0x02FDC2A4 through **`bctr` at 0x02FDC2A0**.
+  0x02FDC398 is its epilogue: the game's own path for the states 0, 2 and > 9. State 5 (0x02FDBAF4: the players, or its 10 s
+  fallback), 6, 7 (0x02FDC01C: 0x800, on agreed 0x800 the next battle's set-up) and 8 (0x02FDC130: the loaded checks, then 0x40) are
+  table entries; state 9 waits for agreed 0x40. A state sent to the epilogue doesn't run that frame (its timers don't advance); the
+  practice battle and the ingame call (which takes MODE +0xB1C) go on.
+- **0147's results** (`CEMU_SMASH4_NET_RESULTS=auto`, the default) cover the room's match: the results builder 0x02180C54 (called at
+  0x021823F0) has no agreed-flag waits; 0147 clears the other player's "confirms here" bit when a session that started ends
+  (RbNetEnd). **Gap**: a session ended mid-match ends in RbNetBoundary's Ended branch, which armed 0147 only for a session that never
+  started; RbNetEnd returns early for an ended one.
+
+What 0190 does (0187's P4 placed: D1 one hook; 0189's code changed in place):
+- **D1 0x02FDC2A0 `bctr`** (`4E800420`, the next word `480000F4` `b 0x2fdc398`): the HLE goes to CTR as the game, or to the epilogue
+  0x02FDC398 while P4 decided a hold for that object and state. The decision is `Smash4RoomMatch::HoldFor` (the tests model it).
+- **The rematch**: RmmFrame takes phase 4 after a marked match as its **normal end** (the result 1 in 'E', logged "the battle and its
+  results are over: the room's select"); M2 stays for the modes that have phase 0xA. Every match is a new session on the same room
+  link: the index k + 1, 'S' again at the next waiting stage, a new seed. **The seed is 0188's mixer**: `S = Smash4Net::MatchSeed(the
+  host's record +0x654, the host's room link epoch, k)` (`RoomSeed`), the clock seed `MatchSeedPart(S, 1)` (`RoomClockSeed`), a re-arm
+  within one match (a second arming seed) `MatchSeedPart(S, 0x100 + n)` (`RoomRearmSeed`) with its clock seed `MatchSeedPart(that,
+  1)`; 0189's own `Mix32` / `RoomMatchSeed` are gone. 'S' gets a **serial** (each 'S' its own; 's' names it): an 'S' of a waiting stage
+  that ended without its battle (a quit, back to the select) is **dropped** at the exit (the host sends a new one, the same k; the
+  guest forgets it), so a stale 's' is ignored. The match's end logs whether 0147 armed ("only this PC's confirm needed"), and warns
+  when `CEMU_SMASH4_NET_RESULTS=off`.
+- **The host's rules in every match**: 'S' carries the room's rules from the host's own record (+0x14F, +0x155, +0x156, +0x157) and
+  their hash. The guest's 's' for an ok 'S' is no longer sent on receipt: the guest compares its own record's bytes with 'S''s at its
+  waiting stage's state 7 / 8 (the game thread) and sends 's' when they agree. **At state 8 (before its 0x40) it holds** (D1) while they
+  differ, or while 'S' hasn't come, at most `CEMU_SMASH4_ROOM_RULES_HOLD` ms (5000; `0` / `off`: no hold, 's' at once): logged HELD,
+  released (agree / the time up), and 's' says what happened (agree, held N ms, timed out, no hold). The host's state 9 waits for the
+  guest's 0x40, so the host waits with it. A time-out goes on with a WARNING (0177's first-frame rules take is the backstop, as before).
+  'E' carries the battle's own SETTINGS hash at the arming seed (what 0189 meant to compare); the two are compared at the end.
+- **Leaving mid-match**: when the room link loses the other PC during a marked match (0183's RbFp7PeerGone), the session is asked to
+  end at once (`Smash4Net::Session::Abort`, new: thread-safe; taken at the session's next boundary, in its stall, its agreement or its
+  hold) instead of after GekkoNet's 5 s stall; the battle plays on locally (as F4's after a disconnect) and **the det session is no
+  longer ended mid-battle** (0189 called Det_EndSession there); 0183's leave runs the game's own "a player left" (the station left
+  0x029EBFC4; a guest whose host left gets the network error 0x029EB730 -0x3EB). 0147's results are armed for a room match's session
+  that ends mid-match too. `CEMU_SMASH4_ROOM_LEAVE=wait`: 0189's (the session ends after its stall).
+- **A guest's quit in the waiting stage**: its Quit (0187's H1 9) now sends 'Q' too, and a waiting stage left by the result 7 / 9
+  that 0187 didn't send for (the pause item 4, the game's bounce) sends one with a reason byte (1 Quit, 2 back to the select, 3 the
+  game's bounce); never back for a 'Q' that bounced this PC. The host takes its room guest's 'Q' (0187 took only the host's): MODE
+  +0xB1C in phases 5 - 7 (the game's own way back to the select: the host lands on the room's character select with the room kept),
+  and **either PC's start machine is held in the states 5 - 8** while the other's quit is known (state 5's 10 s fallback would start
+  a battle without that player), until its waiting stage ends (logged each 3 s; at most 20 s, then released with a WARNING).
+  `CEMU_SMASH4_ROOM_GUEST_QUIT=off`: 0187's (the guest's quit not sent or taken; nothing held).
+- **The picks (fighter and stage) on the room's re-entry: NOT changed (blocked)**. The select keeps them (D 0x1048BDCC / 0x104FC094,
+  0187 logs "NOT cleared by the game"). The select reads D through 0x02868080 at about 30 sites and writes a slot through 0x0290ADA4;
+  what an unpicked human slot must hold (and whether the parameter 0 entry restores picks) is unread, and writing D blind could leave
+  a fighter id the select indexes with. 0187's picks lines stay; the next step is the field run's picks lines and the select's own
+  unpick (B) path as the template.
+- **The netplay hello is bumped to 0101-0190** ('S' / 's' / 'E' / 'Q' changed).
+
+Checked here (0190):
+- `rollback_store_test.cpp` `TestRoomRematch0190` (0189's model, 0187's P4 and 0190's D1): (A) a word not as read: D1 not placed;
+  then 1 hook, the defaults; (B) **three matches in a row** as the host: each 'S' the next k and serial, the seed
+  `MatchSeed(0xABCD1234, epoch, k)` and its clock seed, the room's rules from the record, 's' ok, marked, armed with that seed, a
+  re-arm `MatchSeedPart(S, 0x101)`, phase 8 not the end, phase 4 the end (result 1, 0147 armed once, 'E' with the arming hash, the
+  other's 'E' AGREE), three different seeds; (C) a stale 'S' dropped at the result 7 (a 'Q' reason 2), its 's' ignored, a new 'S' the
+  same k, serial + 1; (D) the guest: the host's new rules (+0x157 4) against its copy (1): no 's' at state 7, HELD at state 8 (D1 to the
+  epilogue), the copy updated after 1200 ms: 's' agree + held 1200, released, marked with the host's seed; never agreeing: held 5000
+  ms, 's' timed out, released; 'S' late: held until it comes; `RULES_HOLD=0`: no hold, 's' no-hold; (E) the guest's 'Q' on the host:
+  MODE +0xB1C, held at state 5 (logged each 3 s), the exit (9) ends it with no 'Q' back, the bounce puts MODE back; a 'Q' while on the
+  select holds nothing later; the 20 s bound; `GUEST_QUIT=off` (**without the fix**): ignored, state 5 not held; (F) a link loss mid
+  match: Session::Abort asked, the match ends next frame (0xFF in 'E') without the det session ended mid-battle; `LEAVE=wait`: no
+  abort; (G) D untouched; the summary line. `TestRoomQuit0187`: the guest's own Quit now sends 'Q' (reason 1). `TestRoomMatch0189`:
+  `RoomSeed`, the serial in 's', the 'S' line, the guest's 's' at phase 9's enter. The hello / build expectations 0101-0190, "0190 local".
+- `iroh_link_test.cpp` `TestRematch0190` (two GekkoNet sessions in memory, 2 % lost, 5 % reordered): three 300-frame matches in a row
+  on the same two muxes with the room link up between them (each a new session, the same states, no desync, CH_BATTLE detached after
+  each); then the guest stops at frame 100 as a closed Cemu: the host's session, stalled for its inputs, ends 1 ms after its Abort
+  (its stall timeout 5000 ms), no desync.
+- `check_gameplay_sites.py`: 38 0190 sites.
+- A fresh tree (29f2f1f + 0101-0190, 90 patches applied): the store test all passed (a first run under load had 5 timing
+  failures; two reruns, one on a new fresh tree, all passed), the net mapping test and the iroh link test all passed, 0 of 2252
+  sites differ, `check_loaded_words.py` 0 ERROR, the `tools/rollback` Python tests OK, 96 bat files 0 ERROR. D1's words
+  (`bctr` at 0x02FDC2A0, then `b 0x2fdc398`) are the same in both exes and neither is an import relocation.
+
+The delay: nothing added. D1 runs in the waiting stage (a menu), Abort only on a lost link, 'S' / 's' / 'Q' ride the room link before
+the battle; the battle's frames run exactly as 0189's (the same session, the same 0145 rule and preset round trip).
+
+The field run (one PC, two Cemus with the 0190 build, `F6_host.bat` / `F6_join.bat`, as 18.9 / 21.6): see
+docs/with-friends-piggyback.md 22.6.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

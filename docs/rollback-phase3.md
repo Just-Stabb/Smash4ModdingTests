@@ -3717,6 +3717,16 @@ the select and the waiting stage): 0145's rule, decided before frame 1, with 014
 120 / 200 ms: 2 / 2 / 2 / 4 frames, as before). The netplay hello 0101-0189. Details: docs/with-friends-piggyback.md 21;
 cemu/README.md "0189".
 
+**0190** (no run yet): the room's rematch, rules, leave and quit. With Friends has no phase 0xA (0x0217825C goes straight to phase 4),
+so the room's match ends at the room's select (phase 4), each next match a new session on the same room link (k + 1, a serial per 'S',
+the seed now 0188's `MatchSeed(+0x654, the room epoch, k)`); 0147's results (only this PC's confirm) armed also when the session ends
+mid-match. 'S' carries the room's rules (the host's record, as the game's rules watcher compares them): the guest's waiting stage
+holds at state 8 (one hook, the start machine's dispatch 0x02FDC2A0 sent to its own idle epilogue) until its copy agrees, at most
+`CEMU_SMASH4_ROOM_RULES_HOLD` ms (5000). A lost link mid-match ends the session at once (`Session::Abort`), not after 5 s, and the
+battle plays on locally; a guest's Quit in the waiting stage takes the host back to the select ('Q', MODE +0xB1C) with its start held
+meanwhile (no battle without the player). Clearing the picks on re-entry is not done (unread). No input delay. The netplay hello
+0101-0190. Details: docs/with-friends-piggyback.md 22; cemu/README.md "0190".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)

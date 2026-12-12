@@ -109,7 +109,7 @@
 // 0189: the room's match on the rollback session (TestRoomMatch0189: the friend sequence's phases 9 / 0xA, the battle start's input mode and
 // the seed call modelled; the settings, the install, the pings, 'S' / 's', the mark, the lockstep skipped, the arming seed, no hold, the
 // delay from 'S', the stand-in's slot, 0x80 - 0x8C dropped, 'E', the next match, a link loss, pia, without the fix).
-// Build and run against a Cemu tree with patches 0101-0189 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// Build and run against a Cemu tree with patches 0101-0190 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
@@ -6923,7 +6923,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0189" && build.size() >= 20);
+	CHECK(patches == "0101-0190" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6938,15 +6938,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0189, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0190, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0189 here, "
-		"0101-0127 there; this build: patches 0101-0189, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0190 here, "
+		"0101-0127 there; this build: patches 0101-0190, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9426,7 +9426,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0189\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0190\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12599,7 +12599,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0189\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0190\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13356,7 +13356,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0189\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0190\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13691,7 +13691,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0189\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0190\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13905,7 +13905,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0189\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0190\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14101,8 +14101,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0189\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0189\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0190\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0190\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15250,7 +15250,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0189");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0190");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15544,8 +15544,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0189, commit local (the protocol "
-		"both PCs need: patches 0101-0189") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0190, commit local (the protocol "
+		"both PCs need: patches 0101-0190") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15555,12 +15555,12 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0189 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
+	// 2. the hello: the protocol 0101-0190 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0189" && s_netBuildId == "0189 local");
+	CHECK(s_netHelloPatches == "0101-0190" && s_netBuildId == "0190 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0189\n") != std::string::npos && h.find("\n~build=0189 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0190\n") != std::string::npos && h.find("\n~build=0190 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -16229,7 +16229,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0189\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0190\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16525,7 +16525,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0189\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0190\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19668,7 +19668,7 @@ static void TestFriendsProbe0183()
 	RbFpInstall();
 	CHECK(s_fp7On && s_fpHooked == hooked6 + 1 && memory_readU32(RB_FP7_NAME) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (1 hook; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0189): this PC's player (the station 0x7e123456, the name "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0190): this PC's player (the station 0x7e123456, the name "
 		"\"\xC3\x85nne-Marie\" from smash4_net_name.txt)", std::size(s_fp7Words))));
 	CHECK(summary().find("level 7 (pass 7 (0183): pass 6 on two PCs") != std::string::npos);
 	// 2. the link up: the hellos both ways; nn_fp's friend the other PC's player, its Mii and name; not joinable until it hosts
@@ -20832,8 +20832,8 @@ static void TestFriendsProbe0185()
 	CHECK(s_fp7On && s_fp185On && s_fpHooked == hooked7 + 1 && memory_readU32(RB_FP185_GREETING) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0189)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0189" && s_netBuildId == "0189 local");
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0190)", std::size(s_fp7Words) + std::size(s_fp185Words))));
+	CHECK(s_netHelloPatches == "0101-0190" && s_netBuildId == "0190 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -21245,7 +21245,7 @@ static void TestRoomQuit0187()
 	CHECK(s_fp7On && s_rmqOn && s_rmqCss && hooked() && s_fpHooked == hooked7 + 6 && s_fp6Pid == pid);
 	CHECK(has(fmt::format("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): Quit in the waiting stage goes back to "
 		"the room's character select", std::size(s_rmqWords))));
-	CHECK(s_netHelloPatches == "0101-0189");
+	CHECK(s_netHelloPatches == "0101-0190");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -21289,7 +21289,7 @@ static void TestRoomQuit0187()
 	auto qGot = [&] {
 		size_t n = 0;
 		for (const auto& d : other->raw)
-			if (d.size() == 9 && d[0] == 'Q' && RbFp7Get32(&d[1]) == pid)
+			if (d.size() >= 9 && d[0] == 'Q' && RbFp7Get32(&d[1]) == pid)   // (0190: + a reason byte)
 				n++;
 		return n;
 	};
@@ -21478,18 +21478,24 @@ static void TestRoomQuit0187()
 	const uint32 bad0 = s_fp7Bad;
 	quitFrom(bob, 5);
 	CHECK(!s_rmqQuitDue && s_fp7Bad == bad0 + 1);
-	// the guest's own Quit: 9 (its own select), no 'Q' (the host stays)
+	// the guest's own Quit: 9 (its own select); 0190: a 'Q' to the host too (CEMU_SMASH4_ROOM_GUEST_QUIT=css, the default: its waiting stage
+	// goes back to the select instead of starting a battle without this player; 0187 sent none and the host stayed)
 	{
 		std::unique_lock _l(s_fpMutex);
 		s_fp6Phase = 7;
 	}
 	const size_t q0 = qGot();
-	CHECK(result() == RB_RMQ_ROOM_RESULT && has("not sent (this PC is a guest: the host stays in the waiting stage)"));
+	CHECK(result() == RB_RMQ_ROOM_RESULT && has("'Q' sent to the other PC (0x7e00b0b0, the room channel 4): its waiting stage goes back to the "
+		"select too (0190: Quit (the leave item 5), this PC the room's guest)"));
 	Fp7Pump(*other);
-	CHECK(qGot() == q0);
+	CHECK(qGot() == q0 + 1);
+	{
+		const auto lastQ = std::find_if(other->raw.rbegin(), other->raw.rend(), [](const std::vector<uint8>& d) { return !d.empty() && d[0] == 'Q'; });
+		CHECK(lastQ != other->raw.rend() && lastQ->size() == 10 && (*lastQ)[9] == 1);   // (the reason: 1, Quit)
+	}
 	const std::string sum = summary();
 	CHECK(sum.find("0187 (Quit keeps the room): placed, CEMU_SMASH4_ROOM_QUIT=css; the leave item 6 times (back to the select 4, the base game's "
-		"leave 2), pause items 1; 'Q' sent 2, taken 4, ignored 1; bounced back by the host's quit 2 (MODE +0xB1C put back 2);") != std::string::npos);
+		"leave 2), pause items 1; 'Q' sent 3, taken 4, ignored 1; bounced back by the host's quit 2 (MODE +0xB1C put back 2);") != std::string::npos);
 
 	// G. CEMU_SMASH4_ROOM_QUIT=leave (without the fix): the game's 4 (the room torn down), no 'Q'; the host's 'Q' ignored
 	std::vector<std::string> fails;
@@ -21704,7 +21710,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0189" && s_netBuildId == "0189 local");
+	CHECK(s_netHelloPatches == "0101-0190" && s_netBuildId == "0190 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -21846,10 +21852,10 @@ static void TestRoomMatch0189()
 	Start st;
 	CHECK(starts.size() == 1 && StartRead(starts[0], st));
 	const uint32 epoch = s_fp7Link->Epoch();
-	CHECK(st.k == 0 && st.epoch == epoch && st.seed == RoomMatchSeed(0xABCD1234, 0, epoch) && st.clockSeed == RoomClockSeed(st.seed));
-	CHECK(st.port1 == pid && st.port2 == bob && st.rulesHash == RmmRulesHash() && st.rulesHash != 0);
+	CHECK(st.k == 0 && st.epoch == epoch && st.seed == RoomSeed(0xABCD1234, epoch, 0) && st.clockSeed == RoomClockSeed(st.seed));
+	CHECK(st.port1 == pid && st.port2 == bob && st.rulesHash == RoomRulesHash(st.rules) && st.rulesHash != 0 && st.serial == 1);   // (0190)
 	CHECK(st.delay == 2 && st.stable == 1 && st.guestRttUs == 44000 && st.rttUs == 44000 && st.samples == 20);
-	CHECK(has("'S' sent (the waiting stage's state 7 (agreed 0x800)): the match 0:") && has("the delay 2 (0145's rule"));
+	CHECK(has("'S' sent (the waiting stage's state 7 (agreed 0x800)): the match 0 ('S' serial 1):") && has("the delay 2 (0145's rule"));
 	// the agreement before the reply: phase 9 isn't marked (the host waits for 's': none in the test's wait)
 	enter9();
 	CHECK(!s_rmmMark.load() && s_rmmNotMarked == 1 && has("NOT marked (no 's' from the other PC in 20 ms)"));
@@ -21860,11 +21866,13 @@ static void TestRoomMatch0189()
 		rp.code = REPLY_OK;
 		rp.delay = 2;
 		rp.rttUs = 44000;
+		rp.serial = st.serial;                           // (0190: the 'S''s serial)
+		rp.rulesFlags = RULES_AGREE;
 		const auto w = StartReplyMake(rp);
 		CHECK(other->link->Send(w.data(), w.size()));
 		Fp7Pump(*other);
 	}
-	CHECK(s_rmmReplyHave && has("'s' from the other PC: the match 0 (this 'S''s): ok: the match on the rollback session"));
+	CHECK(s_rmmReplyHave && has("'s' from the other PC: the match 0 ('S' serial 1; this 'S''s): ok: the match on the rollback session"));
 
 	// E. phase 9: the mark (the real battle only); Pia's lockstep skipped; the waiting stage's practice seed and another caller's not
 	// armed; the arming seed (0x02FF6A0C, mode 0xD) forced to 'S''s with its clock seed, and armed
@@ -21886,7 +21894,7 @@ static void TestRoomMatch0189()
 	memory_writeU8(RB_NG_MODE_AT, RB_RMM_FRIEND_MODE);
 	CHECK(battleSeed(RB_RMM_SEED_LR, 0x33333333, armed) == st.seed && armed && s_haveClockOverride && s_clockOverride == st.clockSeed);
 	CHECK(s_battleSeed == st.seed && has("the room battle's arming seed (0x02FF6A0C, battle mode 0x0D, the 1 of this match): 0x33333333 -> ") &&
-		has("the rules' hash here 0x") && has("the same as the host's") && has("a netplay match: the rollback session starts at its first battle frame"));
+		has("the battle's rules hash (SETTINGS) here 0x") && has("the same as the host's 'S'") && has("a netplay match: the rollback session starts at its first battle frame"));
 	CHECK(has("while marked: not the room battle's arming seed (0x02FF6A0C, mode 0x0D): left as it is") && has("played locally (no session)"));
 
 	// F. the session's start: the other PC's slot on the stand-in; no hold (the room's stable round trip), the delay from 'S' (not the
@@ -21933,10 +21941,11 @@ static void TestRoomMatch0189()
 	Fp7Pump(*other);
 	starts = takeRaw('S');
 	Start st1;
-	CHECK(starts.size() == 2 && StartRead(starts[1], st1) && st1.k == 1 && st1.seed == RoomMatchSeed(0xABCD1234, 1, epoch) && st1.seed != st.seed);
+	CHECK(starts.size() == 2 && StartRead(starts[1], st1) && st1.k == 1 && st1.seed == RoomSeed(0xABCD1234, epoch, 1) && st1.seed != st.seed);
 	{
 		StartReply rp;
 		rp.k = 1;
+		rp.serial = st1.serial;
 		const auto w = StartReplyMake(rp);
 		CHECK(other->link->Send(w.data(), w.size()));
 		Fp7Pump(*other);
@@ -21967,7 +21976,7 @@ static void TestRoomMatch0189()
 		h.port1 = bob;
 		h.port2 = pid;
 		h.epoch = ep;
-		h.rulesHash = RmmRulesHash();
+		h.rulesHash = RoomRulesHash(h.rules);
 		h.delay = 3;
 		h.stable = 0;
 		h.rttUs = 150000;
@@ -21982,10 +21991,20 @@ static void TestRoomMatch0189()
 		return -1;
 	};
 	CHECK(hostStart(5, 0xBAD) == REPLY_EPOCH && !s_rmmGotHave);
-	CHECK(hostStart(6, other->link->Epoch()) == REPLY_OK && s_rmmGotHave && s_rmmGot.k == 6);
+	// (0190: an ok 'S''s 's' waits for this PC's rules check: its waiting stage's state 7 / 8, or here phase 9's enter)
+	CHECK(hostStart(6, other->link->Epoch()) == -1 && s_rmmGotHave && s_rmmGot.k == 6 && s_rmrReplyDue);
 	bridge(true, 9, 2, bob);
 	enter9();
 	CHECK(s_rmmMark.load() && s_rmmAg.k == 6 && s_rmmAg.seed == 0x5EED0006 && has("this PC the room's guest: 'S' taken"));
+	Fp7Pump(*other);
+	{
+		StartReply rp;
+		bool ok6 = false;
+		for (const auto& d : takeRaw('s'))
+			if (StartReplyRead(d, rp) && rp.k == 6 && rp.code == REPLY_OK && (rp.rulesFlags & RULES_AGREE))
+				ok6 = true;
+		CHECK(ok6 && !s_rmrReplyDue && has("'s' sent for the match 6 ('S' serial 0) at phase 9's enter"));
+	}
 	CHECK(battleSeed(RB_RMM_SEED_LR, 0x55555555, armed) == 0x5EED0006 && armed);
 	// not stable: 0145's hold, the hold's own delay rule
 	c = s_netCfg;
@@ -22095,6 +22114,597 @@ static void TestRoomMatch0189()
 		"state 7 / 's', the mark at phase 9 (the host after 's', the guest after 'S'), the lockstep skipped, the arming seed only, no hold and "
 		"the delay from 'S', the other PC's slot on the stand-in, 0x80 - 0x8C dropped, phase 0xA ('E', the first frame's checksums, the match "
 		"1 next), a link loss, pia; without the fix these fail: %s\n", failText.c_str());
+}
+
+// patch 0190: the room's rematch, the host's rules in every match, a leave mid-match, a quit in the waiting stage (docs/with-friends-
+// piggyback.md 22). The game modelled as 0189's test (the room link's other PC by Fp7Other, the start machine by 0187's P4 and 0190's D1):
+// three matches in a row from the room (the index, the seed by 0188's MatchSeed, each ended at the room's select: phase 4, With Friends has
+// no phase 0xA; 0147's results armed at each); a stale 'S' dropped at a quit; the guest's start held until its copy of the room's rules is
+// the host's (released, timed out, 'S' late, no hold); the guest's quit taking the host back (its start machine held, no battle without the
+// player); a link loss mid-match (the session asked to end now, not after 5 s; the det session not ended mid-battle); the picks untouched
+static void RmrCode()
+{
+	for (const RbF2Word& w : s_rmrWords)
+		memory_writeU32(w.a, w.w);
+}
+static void TestRoomRematch0190()
+{
+	using namespace Smash4RoomMatch;
+	const auto cfg0 = s_netCfg;
+	const bool det0 = s_detOn;
+	const uint32 rbMode0 = s_rbMode;
+	const bool remap0 = s_netRemap, places0 = s_f2PlacesOn, ce0 = s_ceOn;
+	const auto standin0 = s_netStandin, local0 = s_netLocal;
+	const bool clockHad0 = s_haveClockOverride;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0190_room.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto summary = [] {
+		RbFpWriteSummary("the test");
+		std::ifstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"));
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const fs::path idFile = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
+	std::error_code ec;
+	for (const char* v : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS", "CEMU_SMASH4_ROOM_QUIT", "CEMU_SMASH4_ROOM_MATCH",
+		"CEMU_SMASH4_NET_DELAY", "CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_PADS", "CEMU_SMASH4_NET_COUNTDOWN", "CEMU_SMASH4_NET_RESULTS",
+		"CEMU_SMASH4_ROOM_GUEST_QUIT", "CEMU_SMASH4_ROOM_LEAVE", "CEMU_SMASH4_ROOM_RULES_HOLD" })
+		unsetenv(v);
+	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);
+	{
+		std::ofstream fo(idFile, std::ios::trunc);
+		fo << "Smash 4 netplay (patch 0172): this player's made-up id, a random value (no account's): 00123456\n";
+	}
+	s_fp3ProfDone = false;
+	setenv("CEMU_SMASH4_NET_NAME", "HOSTY", 1);
+	s_rmmWaitMs = 20;
+	s_rmqClock = [] { return s_rmqTestNow; };
+	const uint32 pid = 0x7E123456, bob = 0x7E00B0B0;
+	// the room: two stations, this PC the station 0 with its seed and the room's rules in its record (+0x14F 2, +0x155 3, +0x156 0,
+	// +0x157 1); the battle's SETTINGS and two humans
+	Fp4Room();
+	const uint32 R = FP4_NETROOM + RB_FP_REC;
+	auto rec = [&](uint32 i) { return R + 4 + i * RB_FP_REC_SIZE; };
+	memory_writeU32(rec(0) + 4, 2);
+	memory_writeU32(rec(1) + 4, 2);
+	memory_writeU8(FP4_NETROOM + 0x49, 0);
+	memory_writeU32(rec(0) + RB_RMM_SEED_OFF, 0xABCD1234);
+	auto setRules = [&](uint8 a, uint8 b, uint8 c, uint8 d) {
+		memory_writeU8(rec(0) + 0x14F, a);
+		memory_writeU8(rec(0) + 0x155, b);
+		memory_writeU8(rec(0) + 0x156, c);
+		memory_writeU8(rec(0) + 0x157, d);
+	};
+	setRules(2, 3, 0, 1);
+	memset(memory_base + RB_F2_SETTINGS, 0, RB_F2_SETTINGS_SIZE);
+	memory_writeU8(RB_F2_SETTINGS, 0x12);
+	memory_writeU8(RB_F2_SETTINGS + 0x20, 3);
+	memory_writeU8(RB_NG_MODE_AT, RB_RMM_FRIEND_MODE);
+	for (uint32 s = 0; s < 8; s++)
+	{
+		const uint32 e = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+		memory_writeU8(e + 2, s < 2 ? 0 : 3);
+		memory_writeU8(e + 1, s ? 0x21 : 0x05);
+		memory_writeU8(e + 3, s);
+		memory_writeU8(e + 9, s < 2 ? 0 : 0xFF);
+	}
+	// the select's picks (D): 0190 never writes them (item 5 not done: what an unpicked slot must hold isn't read)
+	for (uint32 d : { RB_RMQ_D, RB_RMQ_D_ONLINE })
+	{
+		memset(memory_base + d, 0, 0x480);
+		memory_writeU8(d + 0x1E, 2);
+		memory_writeU8(d + 0x1F, 0x12);
+		memory_writeU8(d + 0x471, 5);
+	}
+	const std::vector<uint8> picks0(memory_base + RB_RMQ_D, memory_base + RB_RMQ_D + 0x480);
+
+	// A. the install: 0187, 0189 and 0190's D1 (one hook), the settings' defaults
+	s_fp7MuxTest.reset();
+	s_fp7Call = Fp7Call;
+	s_fp7NoThread = true;
+	s_fp7OnCall = nullptr;
+	s_fp7Calls.clear();
+	auto other = std::make_unique<Fp7Other>(bob, "GUEST", 0xC1C1);
+	s_fp7MuxTest = other->mine;
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "rooms", 1);
+	setenv("CEMU_SMASH4_NET_FRIENDS_ROLE", "host", 1);
+	RbNetReadSettings();
+	CHECK(s_fpLevel == 7 && s_rmmNetOn && s_netCfg.kind == Smash4Net::Kind::Host && s_rresMode == RB_RRES_AUTO);
+	s_detOn = true;
+	auto install = [&] {
+		Fp7Code();
+		Fp185Code();
+		RmqCode();
+		RmmCode();
+		RmrCode();
+		RbFpInstall();
+	};
+	Fp7Code();
+	Fp185Code();
+	RmqCode();
+	RmmCode();
+	RmrCode();
+	memory_writeU32(0x02FDC398, 0x80010015);           // (a word not as read: D1 not placed, the rest are)
+	RbFpInstall();
+	CHECK(s_rmqOn && s_rmmOn && !s_rmrOn && has("[rm] 0190: D1 NOT placed (0x02fdc398 is 0x80010015, expected 0x80010014"));
+	const uint32 hooked0 = s_fpHooked;
+	install();
+	CHECK(s_rmqOn && s_rmmOn && s_rmrOn && memory_readU32(RB_RMR_DISPATCH) >> 26 == 1 && s_fpHooked == hooked0 + 1);
+	CHECK(s_rmrGuestQuit && s_rmrLeaveFast && s_rmrRulesHoldMs == 5000);
+	CHECK(has(fmt::format("[rm] 0190: placed (1 hook, {} code words as read, the same in both exes): the waiting stage's start machine held at "
+		"its dispatch 0x02FDC2A0", std::size(s_rmrWords))) && has("CEMU_SMASH4_ROOM_GUEST_QUIT=css, CEMU_SMASH4_ROOM_LEAVE=fast, "
+		"CEMU_SMASH4_ROOM_RULES_HOLD=5000 ms"));
+	CHECK(s_netHelloPatches == "0101-0190");
+	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
+		{
+			std::unique_lock _l(s_fpMutex);
+			s_fp6Room = room;
+			s_fp6Phase = phase;
+		}
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7MyState = state;
+		s_fp7RoomHost = host;
+	};
+	auto together = [&] {
+		std::unique_lock _l7(s_fp7Mu);
+		return s_fp7Alive && RbFp7Together();
+	};
+	const uint32 seqObj = 0x2F350000, sp0 = 0x0E220000, waitObj = 0x2F351000, rb = 0x2F343000;
+	memset(memory_base + waitObj, 0, 0x420);
+	auto enter9 = [&] {
+		cpu.gpr[1] = sp0;
+		cpu.gpr[3] = seqObj;
+		cpu.instructionPointer = RB_RMM_ENTER9;
+		HLE_RmmEnter9(&cpu);
+	};
+	auto battleSeed = [&](uint32 lr, uint32 seed, bool& armed) {
+		uint32 f = seed;
+		if (RmmSeed(lr, seed, f))
+			seed = f;
+		Det_OnBattleSeed(seed);
+		armed = s_detArmed;
+		s_detArmed = false;
+		return seed;
+	};
+	auto waitState = [&](uint32 st) {
+		memory_writeU32(waitObj + 0x3A4, st);
+		cpu.gpr[3] = waitObj;
+		cpu.spr.LR = 0x02FDBEE0;
+		cpu.instructionPointer = RB_RMQ_WAIT;
+		HLE_RmqWait(&cpu);
+	};
+	// D1 with the state's code in CTR (as the jump table's entry puts it): where the dispatch goes
+	auto dispatch = [&](uint32 ctr) {
+		cpu.gpr[31] = waitObj;
+		cpu.spr.CTR = ctr;
+		cpu.instructionPointer = RB_RMR_DISPATCH;
+		HLE_RmrDispatch(&cpu);
+		return cpu.instructionPointer;
+	};
+	auto exitWith = [&](uint8 r) {
+		memory_writeU8(rb + 0x27D5, r);
+		cpu.gpr[10] = rb;
+		cpu.instructionPointer = RB_RMQ_EXIT;
+		HLE_RmqExit(&cpu);
+	};
+	auto takeRaw = [&](uint8 kind) {
+		std::vector<std::vector<uint8>> out;
+		for (const auto& d : other->raw)
+			if (!d.empty() && d[0] == kind)
+				out.push_back(d);
+		return out;
+	};
+	auto reply = [&](uint32 k, uint32 serial, uint8 flags, uint32 heldMs) {
+		StartReply rp;
+		rp.k = k;
+		rp.code = REPLY_OK;
+		rp.delay = 2;
+		rp.serial = serial;
+		rp.rulesFlags = flags;
+		rp.heldMs = heldMs;
+		const auto w = StartReplyMake(rp);
+		CHECK(other->link->Send(w.data(), w.size()));
+		Fp7Pump(*other);
+	};
+	auto quitFrom = [&](uint32 from, uint8 reason) {
+		std::vector<uint8> d{ (uint8)'Q' };
+		RbFp7Put32(d, from);
+		RbFp7Put32(d, 1);
+		d.push_back(reason);
+		CHECK(other->link->Send(d.data(), d.size()));
+		Fp7Pump(*other);
+	};
+	auto lastStart = [&](Start& st) {
+		const auto v = takeRaw('S');
+		return !v.empty() && StartRead(v.back(), st);
+	};
+
+	// B. three matches in a row from the room (the host): each 'S' the next index and serial, the seed MatchSeed(the host's record seed,
+	// the room epoch, k) with its clock seed MatchSeedPart(S, 1), the room's rules from this PC's record; the match marked, armed with its
+	// seed; ended at the room's select (phase 4: no phase 0xA in With Friends) with the result 1 in 'E' (the battle's rules hash with it)
+	// and 0147's results armed (only this PC's confirm); a re-arm in the second match: MatchSeedPart(S, 0x101)
+	bridge(true, 4, 1, pid);
+	other->Hello(2, pid);
+	Fp7Pump(*other);
+	CHECK(together());
+	const uint32 epoch = s_fp7Link->Epoch();
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_rmmK = 0;                                      // (this Cemu run's room link: the 0189 test's matches before)
+		s_rmrSerial = 0;
+	}
+	std::set<uint32> seeds;
+	for (uint32 k = 0; k < 3; k++)
+	{
+		bridge(true, 7, 1, pid);
+		RmmFrame();
+		waitState(7);
+		waitState(8);
+		Fp7Pump(*other);
+		Start st;
+		CHECK(lastStart(st) && st.k == k && st.serial == k + 1 && st.epoch == epoch);
+		CHECK(st.seed == Smash4Net::MatchSeed(0xABCD1234, epoch, k) && st.seed == RoomSeed(0xABCD1234, epoch, k) &&
+			st.clockSeed == Smash4Net::MatchSeedPart(st.seed, 1));
+		CHECK(st.rules[0] == 2 && st.rules[1] == 3 && st.rules[2] == 0 && st.rules[3] == 1 && st.rulesHash == RoomRulesHash(st.rules));
+		CHECK(dispatch(0x02FDC374) == 0x02FDC374);           // (the host: not held)
+		reply(k, st.serial, RULES_AGREE, 0);
+		CHECK(has(fmt::format("'s' from the other PC: the match {} ('S' serial {}; this 'S''s): ok", k, st.serial)) &&
+			has("the room's rules agree there"));
+		bridge(true, 9, 1, pid);
+		enter9();
+		CHECK(s_rmmMark.load() && s_rmmAg.k == k && s_rmmMarks == k + 1);
+		bool armed = false;
+		CHECK(battleSeed(RB_RMM_SEED_LR, 0x1000 + k, armed) == st.seed && armed && s_clockOverride == st.clockSeed);
+		if (k == 1)
+		{
+			const uint32 again = battleSeed(RB_RMM_SEED_LR, 0x2000, armed);
+			CHECK(again == RoomRearmSeed(st.seed, 1) && again == Smash4Net::MatchSeedPart(st.seed, 0x101) && again != st.seed &&
+				s_clockOverride == Smash4Net::MatchSeedPart(again, 1) && has("(0190: MatchSeedPart(S, 0x100 + n))"));
+		}
+		CHECK(s_rmrArmHash == RmmRulesHash() && s_rmrArmHash != 0);
+		CHECK(RmrArmsMidMatch());                            // (marked: a session ended mid-match arms 0147)
+		RbRresArm("the test: the room match's session ended");   // (RbNetEnd's, at the battle's end)
+		bridge(true, 8, 1, pid);
+		RmmFrame();
+		CHECK(s_rmmMark.load());                             // (phase 8: not over)
+		bridge(true, 4, 1, pid);
+		RmmFrame();
+		CHECK(!s_rmmMark.load() && s_rmmEnds == k + 1 && !RmrArmsMidMatch());
+		CHECK(has(fmt::format("the room match {} ENDS (the battle and its results are over: the room's select (phase 4, +0xBC 3; With Friends "
+			"has no phase 0xA: 0x0217825C))", k)) && has("0147's results armed 1 time(s) at the session's end (the other player's \"confirms "
+			"here\" bit cleared: only this PC's confirm needed)") && has(fmt::format("the next room match is the match {}", k + 1)));
+		Fp7Pump(*other);
+		const auto ends = takeRaw('E');
+		End e;
+		CHECK(!ends.empty() && EndRead(ends.back(), e) && e.k == k && e.result == 1 && e.armHash == s_rmrArmHash);
+		{
+			End o = e;
+			const auto w = EndMake(o);
+			CHECK(other->link->Send(w.data(), w.size()));
+			Fp7Pump(*other);
+		}
+		CHECK(has("the battle's rules (SETTINGS at the arming seed) AGREE"));
+		exitWith(1);                                         // (the next waiting stage's object)
+		seeds.insert(st.seed);
+	}
+	CHECK(seeds.size() == 3 && s_rmrRematches == 2 && s_rmmK == 3 && !has("without the room's select"));
+
+	// C. a stale 'S': the host's 'S' for the match 3, then back to the select (the pause item 4: the result 7): the 'S' dropped (the next
+	// waiting stage sends a new one, the same index), a 'Q' with the reason 2 to the other PC; the old serial's 's' ignored
+	bridge(true, 7, 1, pid);
+	waitState(7);
+	Fp7Pump(*other);
+	Start s3;
+	CHECK(lastStart(s3) && s3.k == 3 && s3.serial == 4);
+	const size_t q0 = takeRaw('Q').size();
+	exitWith(7);
+	Fp7Pump(*other);
+	CHECK(!s_rmmSentHave && s_rmrStale == 1 && has("this PC's 'S' (the match 3, serial 4) dropped: the next waiting stage sends a new one"));
+	{
+		const auto qs = takeRaw('Q');
+		CHECK(qs.size() == q0 + 1 && qs.back().size() == 10 && qs.back()[9] == 2 && has("(0190: back to the select (the pause item 4), this PC "
+			"the room's host)"));
+	}
+	reply(3, 4, RULES_AGREE, 0);
+	CHECK(!s_rmmReplyHave && has("'s' from the other PC: the match 3 ('S' serial 4; NOT the 'S' sent: ignored)"));
+	bridge(true, 7, 1, pid);
+	waitState(7);
+	Fp7Pump(*other);
+	CHECK(lastStart(s3) && s3.k == 3 && s3.serial == 5);
+	exitWith(9);                                         // (a quit: 'Q' reason 1; the 'S' dropped again)
+	CHECK(s_rmrStale == 2 && s_rmrQExtra == 2);
+
+	// D. the guest: the host changed the rules after the last match: its 'S' carries the new ones (+0x157 4); this PC's copy still the
+	// old (+0x157 1): no 's' at state 7, the start machine HELD at state 8 (D1 to the epilogue: the host's state 9 waits for this PC's 0x40);
+	// the host's 0x95 lands (this PC's record +0x157 4): 's' ok (agree, held 1200 ms), released
+	bridge(true, 7, 2, bob);
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	CHECK(together());
+	other->raw.clear();
+	auto hostStart = [&](uint32 k, uint32 serial, std::array<uint8, 4> rules) {
+		Start h;
+		h.k = k;
+		h.serial = serial;
+		h.seed = Smash4Net::MatchSeed(0x5EED, other->link->Epoch(), k);
+		h.clockSeed = RoomClockSeed(h.seed);
+		h.port1 = bob;
+		h.port2 = pid;
+		h.epoch = other->link->Epoch();
+		memcpy(h.rules, rules.data(), 4);
+		h.rulesHash = RoomRulesHash(h.rules);
+		h.delay = 3;
+		h.rttUs = 150000;
+		const auto w = StartMake(h);
+		CHECK(other->link->Send(w.data(), w.size()));
+		Fp7Pump(*other);
+	};
+	auto guestReply = [&](uint32 k, StartReply& rp) {
+		Fp7Pump(*other);
+		for (const auto& d : takeRaw('s'))
+			if (StartReplyRead(d, rp) && rp.k == k)
+				return true;
+		return false;
+	};
+	hostStart(10, 1, { 2, 3, 0, 4 });
+	StartReply rp;
+	CHECK(s_rmmGotHave && s_rmrReplyDue && !guestReply(10, rp));
+	waitState(7);
+	CHECK(!guestReply(10, rp) && dispatch(0x02FDC358) == 0x02FDC358);   // (state 7: not held)
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == RB_RMR_IDLE && s_rmrRulesHeld == 1 && s_rmrHeldFrames == 1);
+	CHECK(has("the waiting stage's start machine (0x2f351000) HELD at state 8 (the guest's copy of the room's rules isn't the host's yet; D1 "
+		"0x02FDC2A0 to the epilogue 0x02FDC398): at most 5000 ms (CEMU_SMASH4_ROOM_RULES_HOLD); the room's rules here +0x14F 2, +0x155 03, "
+		"+0x156 00, +0x157 01"));
+	s_rmqTestNow += 1000;
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == RB_RMR_IDLE && !guestReply(10, rp));
+	s_rmqTestNow += 200;
+	setRules(2, 3, 0, 4);
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == 0x02FDC374 && guestReply(10, rp) && rp.code == REPLY_OK && rp.serial == 1 &&
+		rp.rulesFlags == (RULES_AGREE | RULES_HELD) && rp.heldMs == 1200);
+	CHECK(has("'s' sent for the match 10 ('S' serial 1) at its waiting stage's state 8: ok; the room's rules agree with the host's (the start "
+		"was held 1200 ms for it)") && has("released at state 8 after 1200 ms (the guest's copy of the room's rules isn't the host's yet no "
+		"longer: the rules agree)"));
+	exitWith(1);
+	bridge(true, 9, 2, bob);
+	enter9();
+	CHECK(s_rmmMark.load() && s_rmmAg.k == 10);
+	bool armed = false;
+	CHECK(battleSeed(RB_RMM_SEED_LR, 0x7777, armed) == Smash4Net::MatchSeed(0x5EED, other->link->Epoch(), 10) && armed &&
+		has("the same as the host's 'S'"));
+	bridge(true, 4, 2, bob);
+	RmmFrame();
+	CHECK(!s_rmmMark.load());
+	// the copy never agrees: held 5000 ms, then 's' with the time out (0177's take is the backstop), released
+	other->raw.clear();
+	hostStart(11, 2, { 9, 9, 9, 9 });
+	bridge(true, 7, 2, bob);
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == RB_RMR_IDLE);
+	s_rmqTestNow += 4999;
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == RB_RMR_IDLE && !guestReply(11, rp));
+	s_rmqTestNow += 1;
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == 0x02FDC374 && guestReply(11, rp) && rp.rulesFlags == (RULES_TIMED_OUT | RULES_HELD) && rp.heldMs == 5000 &&
+		s_rmrRulesTimedOut == 1);
+	CHECK(has("the room's rules DIFFER from the host's +0x14F 9, +0x155 09, +0x156 09, +0x157 09 after the start was held 5000 ms "
+		"(CEMU_SMASH4_ROOM_RULES_HOLD): it goes on") && has("no longer: the hold's time is up: the rules still differ"));
+	exitWith(1);
+	bridge(true, 9, 2, bob);
+	enter9();
+	bridge(true, 4, 2, bob);
+	RmmFrame();
+	// the host's 'S' late: held at state 8 without it, released when it comes (agreeing)
+	other->raw.clear();
+	bridge(true, 7, 2, bob);
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == RB_RMR_IDLE && s_rmrStartHeld == 1 && has("HELD at state 8 (the host's 'S' hasn't come yet;"));
+	s_rmqTestNow += 300;
+	hostStart(12, 3, { 2, 3, 0, 4 });
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == 0x02FDC374 && guestReply(12, rp) && rp.rulesFlags == (RULES_AGREE | RULES_HELD) && rp.heldMs == 300);
+	exitWith(1);
+	bridge(true, 9, 2, bob);
+	enter9();
+	bridge(true, 4, 2, bob);
+	RmmFrame();
+	// CEMU_SMASH4_ROOM_RULES_HOLD=0: no hold, 's' at once (said so)
+	setenv("CEMU_SMASH4_ROOM_RULES_HOLD", "0", 1);
+	RmrCode();
+	RmrInstall();
+	CHECK(s_rmrOn && s_rmrRulesHoldMs == 0);
+	other->raw.clear();
+	hostStart(13, 4, { 9, 9, 9, 9 });
+	bridge(true, 7, 2, bob);
+	waitState(8);
+	CHECK(dispatch(0x02FDC374) == 0x02FDC374 && guestReply(13, rp) && rp.rulesFlags == RULES_NO_HOLD);
+	exitWith(9);                                         // (a quit: the guest's 'Q' to the host; the 'S' not used: dropped)
+	CHECK(!s_rmmGotHave);
+	unsetenv("CEMU_SMASH4_ROOM_RULES_HOLD");
+	RmrCode();
+	RmrInstall();
+	CHECK(s_rmrRulesHoldMs == 5000);
+
+	// E. the guest quits the waiting stage (this PC the host): its 'Q' (the reason 1) taken: MODE +0xB1C set (phase 7: the game's own bounce
+	// to the select), the start machine held in state 5 (its 10 s fallback would start a battle without the guest's player), logged each
+	// 3 s; the exit (9, the bounce) ends the hold and sends no 'Q' back
+	const uint32 back = RB_RMQ_MODE + RB_RMQ_MODE_BACK;
+	memory_writeU8(back, 0);
+	bridge(true, 7, 1, pid);
+	other->Hello(2, pid);
+	Fp7Pump(*other);
+	CHECK(together());
+	other->raw.clear();
+	quitFrom(bob, 1);
+	CHECK(s_rmqQuitDue && s_rmrOtherQuit.load() && has("the other PC's 'Q' (0x7e00b0b0, its 1 quit): its quit back to the select taken: MODE "
+		"+0xB1C set on this PC's next frame") && has("0190: from the room's guest: Quit (the leave item 5)"));
+	RmqFrame();
+	CHECK(memory_readU8(back) == 1 && s_rmqBackOurs && has("the guest (0x7e00b0b0) quit to the select: MODE +0xB1C set to 1 (phase 7"));
+	waitState(5);
+	CHECK(dispatch(0x02FDC320) == RB_RMR_IDLE && s_rmrQuitHolds == 1 && has("HELD at state 5 (the other PC quit the waiting stage (a battle "
+		"would start without its player); D1 0x02FDC2A0 to the epilogue 0x02FDC398): the other PC (0x7e00b0b0) quit: Quit (the leave item 5); "
+		"until this waiting stage ends (MODE +0xB1C's bounce), at most 20 s"));
+	s_rmqTestNow += 3000;
+	waitState(5);
+	CHECK(dispatch(0x02FDC320) == RB_RMR_IDLE && has("the start machine still held at state 5 (3000 ms:"));
+	exitWith(9);
+	Fp7Pump(*other);
+	CHECK(!s_rmrOtherQuit.load() && takeRaw('Q').empty() && has("the other PC's quit taken (this exit its bounce)"));
+	waitState(5);
+	CHECK(dispatch(0x02FDC320) == 0x02FDC320);
+	{
+		cpu.gpr[12] = rb;
+		cpu.gpr[30] = seqObj;
+		memory_writeU8(rb + 0x27D5, 9);
+		cpu.instructionPointer = RB_RMQ_HANDLER;
+		HLE_RmqHandler(&cpu);
+	}
+	CHECK(memory_readU8(back) == 0);
+	// its quit known while this PC is on the select: nothing held later
+	bridge(true, 4, 1, pid);
+	quitFrom(bob, 2);
+	RmqFrame();
+	CHECK(!s_rmrOtherQuit.load());
+	// the bound: no bounce in 20 s: released (logged)
+	bridge(true, 7, 1, pid);
+	quitFrom(bob, 1);
+	RmqFrame();
+	waitState(5);
+	CHECK(dispatch(0x02FDC320) == RB_RMR_IDLE);
+	s_rmqTestNow += RB_RMR_QUIT_HOLD_MAX_MS;
+	waitState(5);
+	CHECK(dispatch(0x02FDC320) == 0x02FDC320 && s_rmrQuitBoundHit && has("WARNING: the start machine held 20000 ms for the other PC's quit"));
+	exitWith(9);
+	memory_writeU8(back, 0);
+	s_rmqBackOurs = false;
+	// CEMU_SMASH4_ROOM_GUEST_QUIT=off (without the fix): the guest's 'Q' ignored, nothing held: state 5's fallback would start the battle
+	setenv("CEMU_SMASH4_ROOM_GUEST_QUIT", "off", 1);
+	RmrCode();
+	RmrInstall();
+	CHECK(!s_rmrGuestQuit);
+	quitFrom(bob, 1);
+	CHECK(!s_rmqQuitDue && !s_rmrOtherQuit.load() && has("ignored (this PC's room's guest: CEMU_SMASH4_ROOM_GUEST_QUIT=off)"));
+	waitState(5);
+	CHECK(dispatch(0x02FDC320) == 0x02FDC320);
+	unsetenv("CEMU_SMASH4_ROOM_GUEST_QUIT");
+	RmrCode();
+	RmrInstall();
+
+	// F. a link loss mid-match (the host): the rollback session asked to end at once (Session::Abort: no 5 s stall), the match ended on the
+	// game thread's next frame without ending the det session mid-battle; CEMU_SMASH4_ROOM_LEAVE=wait: 0189's (no abort)
+	bridge(true, 7, 1, pid);
+	waitState(7);
+	Fp7Pump(*other);
+	Start s4;
+	CHECK(lastStart(s4) && s4.k == 3);
+	reply(3, s4.serial, RULES_AGREE, 0);
+	bridge(true, 9, 1, pid);
+	enter9();
+	CHECK(s_rmmMark.load() && s_rmmAg.k == 3);
+	const uint32 aborts0 = s_rmrAborts;
+	other->Hello(0, 0);
+	Fp7Pump(*other);
+	CHECK(s_rmmLinkLost.load() && s_rmrAborts == aborts0 + 1 && s_net.AbortAsked() && has("[rm] 0190 +") &&
+		has("the other PC left the room mid-match (its hello says"));
+	RmmFrame();
+	CHECK(!s_rmmMark.load() && has("the room match 3 ENDS (the other PC left: its hello says") && has("0147's results armed when the session ends"));
+	{
+		Fp7Pump(*other);
+		const auto ends = takeRaw('E');
+		End e;
+		CHECK(!ends.empty() && EndRead(ends.back(), e) && e.k == 3 && e.result == 0xFF);
+	}
+	setenv("CEMU_SMASH4_ROOM_LEAVE", "wait", 1);
+	RmrCode();
+	RmrInstall();
+	CHECK(!s_rmrLeaveFast);
+	other->Hello(2, pid);
+	Fp7Pump(*other);
+	bridge(true, 7, 1, pid);
+	waitState(7);
+	Fp7Pump(*other);
+	CHECK(lastStart(s4) && s4.k == 4);
+	reply(4, s4.serial, RULES_AGREE, 0);
+	bridge(true, 9, 1, pid);
+	enter9();
+	CHECK(s_rmmMark.load());
+	other->Hello(0, 0);
+	Fp7Pump(*other);
+	CHECK(s_rmmLinkLost.load() && s_rmrAborts == 0);
+	RmmFrame();
+	CHECK(!s_rmmMark.load());
+	unsetenv("CEMU_SMASH4_ROOM_LEAVE");
+	RmrCode();
+	RmrInstall();
+
+	// G. the picks: 0190 doesn't write them (the select keeps the pick, 0187 logs it)
+	CHECK(std::memcmp(memory_base + RB_RMQ_D, picks0.data(), picks0.size()) == 0);
+	const std::string sum = summary();
+	CHECK(sum.find("0190 (the room's rematch, rules, leave and quit): D1 placed, CEMU_SMASH4_ROOM_GUEST_QUIT=css, CEMU_SMASH4_ROOM_LEAVE=fast, "
+		"CEMU_SMASH4_ROOM_RULES_HOLD=5000 ms;") != std::string::npos);
+
+	// off again: the sites back to the game's for the tests after
+	bridge(false, 0xFFFFFFFF, 0, 0);
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_ROLE");
+	RbNetReadSettings();
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(!s_fpOn && !s_fp7On && !s_rmqOn && !s_rmmOn && !s_rmrOn);
+	RmqCode();
+	RmmCode();
+	RmrCode();
+	memory_writeU32(RB_FP_T1, RB_FP_T1_WORD);
+	for (uint32 a : { RB_FP_NETSYS_PTR, RB_FP_NETROOM_PTR, RB_FP_SESSION_PTR, RB_FP4_NEXF, RB_FP4_SESSION, RB_FP4_TRANSPORT, RB_FP6_CTX_PTR,
+		RB_FP6_MSG_PTR, RB_FP6_SEQ })
+		memory_writeU32(a, 0);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link.reset();
+		s_fp7Mux.reset();
+		s_fp7Peer = RbFp7Peer();
+		s_fp7Inbox.clear();
+		s_fp7Leave = RbFp7Leave();
+		s_fp7Alive = false;
+		s_fp7MyState = s_fp7RoomHost = 0;
+	}
+	s_fp7MuxTest.reset();
+	s_fp7Call = RbFp7CallGuest;
+	s_fp7OnCall = nullptr;
+	s_rmmWaitMs = 2500;
+	s_rmmPhase = 0xFFFFFFFF;
+	s_rmqClock = RmqNowMs;
+	other.reset();
+	s_netCfg = cfg0;
+	s_detOn = det0;
+	s_rbMode = rbMode0;
+	s_netRemap = remap0;
+	s_f2PlacesOn = places0;
+	s_ceOn = ce0;
+	s_netStandin = standin0;
+	s_netLocal = local0;
+	s_haveClockOverride = clockHad0;
+	s_log.close();
+	if (!s_fail)
+		std::remove(lp.c_str());                     // (kept when a check failed)
+	fs::remove(idFile, ec);
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	unsetenv("CEMU_SMASH4_NET_CLOCK");
+	Smash4NetName::SetOverride(nullptr);
+	Smash4NetName::Reload();
+	s_fp3ProfDone = false;
 }
 
 
@@ -23443,6 +24053,7 @@ int main()
 	TestRoomQuit0187();                                  // 0187
 	TestStages0188();                                    // 0188
 	TestRoomMatch0189();                                 // 0189
+	TestRoomRematch0190();                               // 0190
 	TestStream0178();                                    // 0178
 	TestNetClock0186();                                  // 0186
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
