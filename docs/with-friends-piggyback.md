@@ -906,8 +906,8 @@ Who writes the join state (proven; every store to R +0xED10 in the room code):
 
 **Open (the one gap in the reading):** on a guest the join state goes to 1 and no store of 2 was found: the host's answer 0x8E
 (below) is taken by 0x029EE424 -> R 0x029E763C, which sets R +0xED14 = 1 and the slot bytes but not +0xED10. Either a store reached
-indirectly was missed, or the guest's state 7 leaves another way. Stage 0181's write watch on the guest's NETROOM +0x11B10 answers it;
-its fallback is to write 2 through the game's own setter 0x029E7964 once 0x029EE424 has taken the host's record (section 15.6).
+indirectly was missed, or the guest's state 7 leaves another way. Stage 0183's reading answered it (section 18.1: R's per-frame 0x029E62B4 stores 2 at 0x029E65A4);
+the fallback planned here was to write 2 through the game's own setter 0x029E7964 once 0x029EE424 has taken the host's record (section 15.6).
 
 ### 15.2 TaskMatching's success path (kinds 3 and 5)
 
@@ -1045,7 +1045,7 @@ needs the NEX login this whole route exists to avoid, or a NEX server in Cemu.
 ### 15.8 Risks of C (honest)
 
 - **The guest's join state** (15.1's open point): the fallback (the setter 0x029E7964 with 2 after 0x029EE424) is one hook, but it
-  means a store the game would do is not understood; the 0181 log must say which.
+  means a store the game would do is not understood; the run's log must say which (0183 found the store: 18.1).
 - **lib::net's own messages** (types < 0x7F: membership 4 / 0xE / 0x11, maybe keep-alives and the session clock): dropped by design.
   If the room reads something they would have set (a member's +0 = 2, the round trips at +0xC / +0x10, the clock word 0x03395250),
   the bridge writes it into the session block instead. Not seen until the room runs.
@@ -1070,6 +1070,9 @@ needs the NEX login this whole route exists to avoid, or a NEX server in Cemu.
 | **0184** | leaving and errors: a guest's leave, the host's leave, link loss mid-room and mid-match, the 0x708-frame and 60 s timers, rooms and rematches in a row | **leaving shows the game's own popups and returns cleanly; a rematch from the room works** | the station-left path, Cleanup / TerminateStart, no stall | 3 - 6 days, 1 - 2 runs |
 | **0185** | 3 - 4 players: station ids per slot over the 0173 mesh, routing per destination, the session block of N, rollback-4p stage 2 fed by the room | **a room of 3, then 4, to a match** | the station tables of N, every route | 6 - 10 days, 2 - 4 runs |
 
+**Renumbered (2026-12):** 0181 and 0182 went to fixes from runs 123 / 124 (the music compare, the scene instances), so the
+two-PC row above is **0183** (section 18) and the rows after it move up by two (the room's traffic 0184, the hand-off 0185, ...).
+
 **Estimate:** two players (0180 - 0184) about **4 - 7 weeks** with 8 - 13 field runs; 3 - 4 players (0185) **1 - 2 weeks** more. The
 range is mostly 15.8's unknowns: each one found costs a run. 0180 is the cheap test of the whole idea: if the host's own room opens
 with only the session block and one result, the design holds; if it needs Pia objects, the log names them before any link work.
@@ -1091,7 +1094,7 @@ InetStart; everything about the battle hand-off past section 5's reading; all es
 ## 16. Stage 0180 (`F5_probe.bat` 6)
 
 The first stage of 15.9: **one PC, the host alone.** Create Room should open the game's own room (the With Friends character select,
-`CharacterSelectFriendScene`) with only this player in it. Nothing is connected: no iroh traffic (0181), no Nintendo or Pretendo server,
+`CharacterSelectFriendScene`) with only this player in it. Nothing is connected: no iroh traffic (0183), no Nintendo or Pretendo server,
 no NEX or Pia object made, no online files. Level 6 of `CEMU_SMASH4_NET_FRIENDS_PROBE` (also `room`) is level 5 plus this.
 
 ### 16.1 What the reading added beyond section 15 (proven: read in cross_f v288 and be400445, the 95 words the same in both)
@@ -1165,8 +1168,8 @@ no NEX or Pia object made, no online files. Level 6 of `CEMU_SMASH4_NET_FRIENDS_
 
 On one PC there is no host. Given 1, Join would take the guest's path: its 0x8D to a host that isn't there (swallowed), the join
 state 1, the state 7 counting 0x708 frames and then NETROOM's -0x3EC, the same popup only later; and while it waits, R's per-frame
-0x029E62B4 reads the host's member from the context's +8 block, which on a guest only Pia (or the 0181 bridge with the host's real
-station) fills, so the bridge would have to invent a host. That is 0181's work (15.1's open point: how the guest's join state reaches
+0x029E62B4 reads the host's member from the context's +8 block, which on a guest only Pia (or the 0183 bridge with the host's real
+station) fills, so the bridge would have to invent a host. That is 0183's work (section 18; 15.1's open point: how the guest's join state reaches
 2). Pass 6 logs each kind 5 request and keeps the game's own "Unable to join room." path.
 
 ### 16.4 What the run must show (15.9's checklist: the summary's "pass 6 checklist" line)
@@ -1218,4 +1221,190 @@ One PC, the 0180 - 0182 kit (Actions run 48943922343), `F5_probe.bat` 6. **Creat
 - Leaving the room: TaskCleanup / TerminateStart, back to the With Friends screen with no error popup. Join (kind 5, still stopped
   with 2) showed "Unable to join room." as expected.
 - **Wrong:** the panel's name reads おなまえ (the game's placeholder "name"): the made-up profile gives no name where this screen reads
-  it. Stage 0183 gives each player a name (their own Mii's).
+  it. Stage 0183 gives each player a name: one per-PC setting, PLAYER when none is set (18.3).
+
+## 18. Stage 0183 (two PCs; `F6_host.bat` / `F6_join.bat`)
+
+The second stage of 15.9 (renumbered: 15.9's "0181" row): **two PCs in one room.** The guest sees the host in its With Friends list
+(the host's name and Mii), Join puts it in the host's room, and each PC shows both panels with each player's own name. The two Cemus
+talk over the iroh link of the F4 bats (an invite code; direct when the routers allow it, else n0's public relay); Cemu stays
+offline (no Nintendo or Pretendo server, no NEX or Pia object, no online files); every change is a runtime hook. Level 7 of
+`CEMU_SMASH4_NET_FRIENDS_PROBE` (also `rooms`) is level 6 plus this, with `CEMU_SMASH4_NET_FRIENDS_ROLE=host` / `join`.
+
+### 18.1 What the reading added beyond section 15 (proven: read in cross_f v288 and be400445, the 71 words the same in both)
+
+- **The guest's join state reaches 2 through the game's own store** (15.1's open point). R's per-frame 0x029E62B4 (r28 = R +0xED10,
+  0x029E6304) takes the guest's branch at 0x029E63A4 -> 0x029E656C: when the join state is 1 and 0x029E5C48 says joined (it reads
+  R +0xED14, which the host's 0x8E sets through 0x029EE424 -> 0x029E763C at 0x029E76A8), it stores **2 at 0x029E65A4** and calls
+  0x029E5ADC. So the guest needs only the host's 0x8E delivered: no setter call, no write watch, no fallback.
+- **The receive path.** lib::net's drain 0x033948B8 reads the listener `[NetSystem +0xA9874]` (registered at 0x0338D064 - 0x0338D06C),
+  gated on the enable byte +0xA9C7C (0x033948E0), and calls its vtable +0x14 (0x03394958 - 0x0339496C) with (the listener, the sender's
+  station, the type, the record). The record is lib::net's (0x0339571C - 0x03395728): +0 the type, +4 the sequence, +8 the
+  destination, +0xC the sender, +0x10 the flags, +0x14 the length, +0x18 a pointer to the data at +0x1C. The vtable's +0x14 is the
+  event hub **0x030B68B8**: the type's channel (0x030B63D8), the event (0x030B6418), the channel's listeners (0x030B67DC), the
+  event's station index (0x029EEB0C). Channel 3's 0x029E1ED4 reads the record (+0x10, +0x14, +0, +0x18), checks the data's CRC
+  (0x029E1BF0), takes only 0x8E / 0x8F before this PC's own record exists, and dispatches through the table 0x029E1F78: 0x8D's handler
+  0x029EE40C -> the host's join 0x029EBD0C (the station added 0x029EBBC8, its record 0x029E7304, 0x8E joined / 0x8F refused);
+  0x8E's handler 0x029EE444 (the session object, the id in the table, the merge 0x029EC1A4, each record 0x029E763C).
+- **The leave.** NETROOM's "station left" 0x029EBFC4(NETROOM, station): its index (0x029EBA50), out of the table (0x029EBB68), its
+  record freed (0x029E79DC); a station not in the table gets the error (0x029EC058); it is what NETROOM's own event path (0x029EC090 ->
+  0x029EC09C) runs. NETROOM's network error 0x029EB730 (`lis r3, 0x1034`, `li r7, 9`, `b 0x029CEA34`: the popup).
+- **The name.** The friend list builds the player block at 0x02295308 (the name's 0x16 bytes, 11 units at 0x0229534C, from the Mii
+  database's 0x0309EEFC: `[0x102F7350]`, FFL's record 0x033F7F28, the name copied 0x034005B8) and copies it into NETROOM +0xB0 with
+  0x029EE3B8 (0x022954A8; `li r6, 0x12` at 0x029EE3B8, NETROOM +0xAC / +0xB0 at 0x029EE3C4, +0x1C4 its players at 0x029EE3EC).
+
+### 18.2 What 0183 does
+
+- **The room link.** At the install, the iroh room of the F4 bats, kept for the Cemu run: the host opens it (its invite code in
+  Cemu's room window and on the clipboard, never logged), the guest pastes the code (or `CEMU_SMASH4_NET_CODE`). A new mux channel
+  **CH_ROOM = 4** carries `Smash4Net::RoomLink`: messages in order, each delivered once ("S4RL" v1; 'D' data with the sender's epoch
+  and a number from 1, 'A' acknowledgements; resent every 250 ms, a keep-alive every 1 s, the other side gone after 8 s without a
+  datagram; a new epoch from the other side, its Cemu started again, starts both directions from 1 and drops what was queued).
+- **The bridge's messages** on it: the hello 'H' (the made-up principal id, the room state: none / hosting / in the host's room, the
+  room's host, the name, the own account's Mii (0x60 bytes) and the build), sent at the start, on each change, when the link comes up and after the other PC's restart;
+  the game's messages 'G' (the type, the flags, the destination, the sender, the sequence, the data; types 0x7F - 0xFF, up to 0x4000
+  bytes). A thread ticks the link every 10 ms.
+- **The send hook (0180's 0x033949DC)** sends the game's own types (0x7F and up) to the other PC: to all; to the host when this PC is
+  the guest; to a station that is the other PC's id. lib::net's own types (below 0x7F) are still dropped, and the sequence is
+  returned as the game's rule makes it. Station ids are each player's made-up principal id (pass 3's `smash4_net_fake_id.txt`).
+- **The receive.** Each message from the other PC goes into an inbox (up to 1024) and is handed to the hub at the next 0x0339C25C
+  (0180's copy hook, after the session block's write; up to 64 a frame), as lib::net's record built on the guest stack below r1
+  (bounds-checked against the thread's stack, 0x4000 bytes of margin), with every register (GPR, FPR, CR, XER, CTR, FPSCR) saved and
+  put back. Guards: NetSystem, the listener and its vtable mapped, the vtable's +0x14 the hub, the enable byte set; one failing keeps
+  the message, counts it and logs why. No lock is held over a guest call (the send hook re-enters on the same thread).
+- **The friend list.** nn_fp's friend is the other PC's player: its principal id, its name and its own account's Mii (from the
+  hello), with the presence "in a joinable room" while it hosts one (the made-up friend of passes 3 - 6 when no other PC is there).
+- **Create Room** (kind 3 given 1, as pass 6) sets this PC's state to hosting; the host's session block gains the guest as a member
+  once its hello says it is in this room.
+- **Join (kind 5) given 1** when the link is up, the other PC's hello is fresh and it hosts its room, and this PC isn't in a room;
+  the guest's session block: +0 1, +4 0 (not the host), +8 1, +0xC this PC's id, +0x10 the host's; members the host and this PC.
+  Otherwise Join stays stopped with 2, logged with why ("pass 7 (0183): Join (the kind 5) kept stopped with 2 (..)").
+- **The name**: 18.3.
+- **A dropped link** (8 s, the other PC's restart, or its hello saying it left): the game's own "a player left": 0x029EBFC4(NETROOM,
+  the other PC's station) on the next frame; a guest whose host went also gets 0x029EB730(NETROOM, -0x3EB, 2, 0). Logged with the
+  station table before and after.
+- **Logged**: every message (sent to the other PC / kept on this PC and why / received / delivered / not delivered and why), the
+  hellos, the join state and the station table on each change ("both PCs' stations in the table"), the scenes and the popups as
+  before; the station records' line also gives +0x126 / +0x128 (18.4). The summary gains the pass 7 lines and the checklist (18.5).
+- **71 code words checked at the install, all or none**, with one new hook (0x029EE3B8); the receive and the forward run in 0180's
+  0x0339C25C / 0x033949DC hooks. One not as read: "[fp] 0183: pass 7 NOT placed (..): one PC, as pass 6". None of the words is at an
+  import relocation (`check_loaded_words.py`).
+- **The netplay hello is bumped to 0101-0183** (an 0182 build's mux drops channel 4): the F4 netplay refuses an older build at the
+  hello, with both builds named.
+
+### 18.3 The name, and where the Profile screen reads its own
+
+**One setting for every place the name shows** (the room's panel on both PCs, the friend list on the other PC, the link's hello):
+`smash4_net_name.txt` in Cemu's settings folder (`ActiveSettings::GetConfigPath`), one UTF-8 line, written atomically (a .tmp, then a
+rename). Printable ASCII and Latin-1 only (anything else dropped and counted), spaces trimmed, at most 10 UTF-16 units; missing, empty
+or all spaces: **PLAYER**. `CEMU_SMASH4_NET_NAME` is a test override only (logged as the source, never written). The module
+`Smash4NetName` (Get / Set / Source) is the one function; the later Profile name editor reuses it. The F6 bats ask for the name and
+write the file (Enter keeps it).
+
+The hook at **0x029EE3B8** (`li r6, 0x12`; r3 NETROOM, r4 the 0x120-byte player block) writes the setting's name (11 UTF-16BE units,
+zero-terminated) into the block's +0 before the game copies it into NETROOM +0xB0. That the room's panel and this PC's replicated
+record (the 0x92 the other PC shows) read that copy is **inferred** (the block's +0 is the name the friend list put there at
+0x02295308; the panel's reader is not traced). The own-name getter **0x0309ECCC** (`[0x102F72D0]`, 0x6F, out, 1; 78 callers) is not
+hooked: it serves offline screens too (the Profile screen among them).
+
+Where the Profile screen reads its name and icon (from the Profile editor's design, read only): the oval's name is 0x0309ECCC(
+`[0x102F72D0]`, 0x6F, scene +0x728, 1) at 0x021BF404, i.e. the Mii database's slot 0 via FFLGetAdditionalInfo; the square icon is the
+texture `my_mii_icon` made from slot 0 (0x021BEF20, 0x021C2164); slot 0 is loaded at boot from nn::act::GetMii (0x023A790C ->
+0x033F7CA0) only when FFL is available (0x023A78F8, the FFL manager `[0x1044D348]`). The room's name (this setting) and the Profile
+screen's (the Mii's) are therefore separate until the editor patch writes both.
+
+### 18.4 Run 127 (one PC, the 0180 - 0182 kit, F5L6): the waiting stage, and what it waits on
+
+- The player readied with Greninja (Smash, Stock 3, "ready to fight" shown), picked a stage (an Ω form, My Music on Y, the 3-player
+  icon) and reached the waiting stage: the overlay said "With Friends phase 7: the waiting stage (PracticeScene)", the scenes
+  SystemIngameCallScene then PracticeScene, "the game's popup 0 (after the scene PracticeScene)". P1 "Ready!", the other three
+  "Waiting for player...", a "Challenges" tip box; the name still おなまえ (0180 - 0182 have no name setting).
+- About 122 s in the waiting stage (+492.6 -> +614.3): no timeout, no popup. The game doesn't time a solo wait out. The player backed
+  out cleanly. Two rounds, the same both times: the character select -> StageSelect -> SystemIngameCallScene -> PracticeScene (phase
+  5 -> 7).
+- **The back-out** (both rounds): a 0x9A of 14 bytes to all, reliable, channel 3 (0x029E3968 < 0x029E965C < 0x0285A554 < 0x028595DC);
+  phase 7 -> 0xB; Cleanup (kind 9) -> 0xC -> TerminateStart (kind 10) -> 0; the popups 3 (from 0x021796D0) and 1 (from 0x02177C78)
+  -> MenuButtonSequenceScene; the bridge's block off at TaskCleanup. Entering the room also sent a 0x9A (0x029E95F0 < 0x02177AB0 <
+  0x0217626C). Popup 0 in PracticeScene came from 0x02FD98DC (r5 = 3); at the character select from 0x020511F0 (r5 = 3).
+- No crash; frames at 16.67 ms.
+- **What PracticeScene waits on** (proven by reading, both exes): its leave is 0x02859538 `bl 0x029EF2A8` with r4 0x40 (0x02859534),
+  r5 0: NETROOM's flag test, which needs this PC's record present (0x029E4C38: state 2) and the host's record's +0x138 to hold the
+  mask (0x029E5868). Phase 8's gate is the same test with 0x80 (0x02178FA4). **+0x138 is the room's agreed flags**: 0x029E37F0 makes
+  this PC's +0x138 the AND of every present station's +0x126 (from 0xFFFF), the bits of the mask at R +0xE9B0 taken from this PC's
+  own +0x126 instead (0x029E3880 `sth r28, 0x138(r3)`); the 0x9A message carries a station's +0x126 / +0x128 / +0x138 (its handler
+  0x029E97A8 writes them at 0x029E97D0 - 0x029E97E4). **A station's own flags +0x126 are set by 0x029EF2A0** (NETROOM +0x2E00 ->
+  0x029E3988: +0x126 |= the mask at 0x029E39C0, then 0x029E38E8, the 0x9A) and cleared by 0x029E5974 / 0x029E5A50 / 0x029E5DD8 /
+  0x029E957C. Its 11 callers are all in PracticeScene's code (0x02FDA298 0x80, 0x02FDB608 / 0x02FDB688 / 0x02FDB8A8 0x10, 0x02FDB808 /
+  0x02FDB850 / 0x02FDBA14 / 0x02FDC458 0x20, 0x02FDC0E0 0x800, 0x02FDA70C a register's), and **0x40 is set at 0x02FDC180** in
+  0x02FDC130 (called from 0x02FDC378) once 0x030C3460(`[0x102F9028]`) and 0x030BAC9C(`[0x102FACF4]`) both return non-zero (two list
+  checks: what they check, inferred "this PC's battle resources loaded", is not traced), followed by its state 9 (0x03400188(+0x3A4,
+  9)). So the waiting stage leaves when **every present station has set 0x40**; one PC alone needs only its own, which run 127 never
+  set (its record 0's "ready 0x0" was +0x138; next run's line also shows +0x126).
+- **The ready field.** The probe's "ready" column reads +0x138, the stage flow's agreed mask, not the character select's ready; the
+  character select's "ready to fight" is likely in +0x126 / +0x128 (inferred): 0183's station line prints both.
+- P2's "CPU / Open" in PracticeScene (P3 / P4 "Waiting for player...") is not traced; it is likely the slot map R +0xE867 / +0xE86B or
+  the rules' player count (inferred). The next run's room line has both.
+
+### 18.5 What the run must show (the summary's "pass 7 checklist" line, on the host's log and the guest's together)
+
+| summary / log | answers |
+| --- | --- |
+| `the room link is up (the other PC answers on the room channel 4 ...)`, `the other PC's hello: ...` on both | the link and CH_ROOM up |
+| `nn_fp's friend is the other PC's player ... in a joinable room` (the guest) | the host in the guest's friend list, its name and Mii |
+| `Join (the kind 5) ... given 1` (the guest), the guest's block | Join taken |
+| `SENT to the other PC (0183: the room channel 4)` 0x8D (the guest); `a message from the other PC DELIVERED to the receive path ... 0x8d` (the host) | the 0x8D reached the host |
+| the 0x8E sent (the host); `... DELIVERED ... 0x8e` (the guest) | the host answered |
+| the guest's join state `1 > 2`, the controller 7 -> 8 | the guest's join state 2 (the game's store) |
+| the station table's line `(both PCs' stations in it)` on both | each room has both stations |
+| CharacterSelectFriendScene on both, `the player block's name (0x029EE3B8 ...): ".." -> ".."` | both panels, each player's own name |
+| 0x92 / 0x95 / 0x9A sent and delivered both ways; the checklist's 0x8D / 0x8E counts | the room's traffic carried |
+| `the other PC's player ... left ... 0x029EBFC4` | a leave / dropped link: the game's "a player left" |
+
+**The field run (two PCs, each with the 0183 build and its F6 bat next to Cemu.exe):**
+1. The host starts `F6_host.bat`, the guest `F6_join.bat`; each types a name (or Enter: PLAYER).
+2. In Cemu's "Netplay room" window: the host's invite code is on its clipboard; the host sends it, the guest pastes it. Both wait for
+   "Connected" ("Friends probe: the other PC is connected").
+3. The host: ONLINE (OK to the Nintendo Network question: Cemu stays offline), With Friends, Create Room. The room opens.
+4. The guest: ONLINE, With Friends: note how the host shows in the list (name, Mii, Join). Pick the host, Join. Note every message.
+5. Both: note your own panel and name and the other's, wait about 30 s, then both change fighter once and note what the other sees.
+6. The guest backs out of the room (B, confirm); both note what shows. Then close both Cemus; send F6H_logs.zip and F6J_logs.zip.
+
+### 18.6 The next stage (recorded, not in 0183): Quit in the waiting stage keeps the room
+
+Wanted: Quit in the waiting stage sends host and guest back to the room's character select (CharacterSelectFriendScene), unreadied,
+picks cleared, with no Cleanup / TerminateStart / "player left", so the host can change the rules before the match; the others see it
+through the game's own room messages. The rules screen then works as on a first visit and a rules change reaches the guests through
+the game's rules message (probably a 0x95 size; every type from 0x7F is carried, 0x95 included), with 0177's first-frame copy still
+the backstop; guests always match the host's rules and have no rules control. Leaving for real stays on the character select's B
+with its confirmation (it leaves cleanly and the other PC gets "player left": 0183's leave path).
+
+Why not in 0183: run 127 shows today's Quit is the leave itself (the 0x9A, phase 7 -> 0xB, Cleanup, 0xC, TerminateStart), so the
+change is a new path through the friend sequence, not a hook beside it, and it cannot be checked on one PC. Where to look: the
+back-out's senders 0x028595DC / 0x0285A554 and the popup's result; the after-battle path 0xB -> 0xC (0x029EE23C / 0x029EE270), which
+returns to the room after a match and is the likely model (phase 0xC "back to the room" without Cleanup); the flags 0x029EF2A0 sets
+(18.4: clearing this PC's 0x40 / 0x80 so the waiting stage's tests start over). Its tests: both host and guest back at the character
+select, and the rules message carried after the return.
+
+### 18.7 Proven vs inferred
+
+**Proven (read in both exes):** 18.1; the store of 2 at 0x029E65A4 and what it waits on; the hub's arguments and the record's
+layout; 0x029EBFC4's work; the player block's copy at 0x029EE3B8; PracticeScene's leave test and phase 8's (18.4), +0x138 as the AND
+of the present stations' +0x126, 0x029EF2A0 as the setter and 0x02FDC180 as the setter of 0x40. **Proven in the tests** (a model of
+the game and of the other PC): the link, the forward and the receive, Join, the join state 2 through the modelled store, the name, the
+leave.
+**Inferred until the run:** that the panel and the replicated record read the block's name; that nothing in the room needs lib::net's
+own messages (dropped) once two stations are in; 0x029EB730 -0x3EB's popup for a guest whose host went; that the character select's
+ready is +0x126 / +0x128; what 0x030C3460 / 0x030BAC9C check before 0x40; what makes P2 "CPU / Open"; the Quit design (18.6).
+
+### 18.8 Checked here
+
+`rollback_store_test.cpp` `TestFriendsProbe0183` (the other PC modelled on the far end of an in-memory link: its own Mux and
+RoomLink, the probe's own encoders): (A) the name setting; (B) this PC hosts: the install (a pass 7 word not as read: pass 6 only),
+the hellos, Create Room, the other PC's 0x8D handed to the hub as lib::net's record (the registers back), the 0x8E back, its member in
+the block, 0x92 / 0x95 carried, lib::net's own not, the panel's name, a dropped link: the station left; (C) this PC joins: the
+joinable host, Join given 1, the guest's block, the 0x8D, the host's 0x8E delivered, the join state 2, the select, the checklist, the
+host leaving (the station left and the error), the other PC's restart. **Without the fix** (D: level 6, the same two PCs) 6 checks
+fail: the other PC's player in the friend list; Join given 1; the 0x8D to the host; the 0x8E delivered (so no join state 2); the
+panel's name (the block's +0 stays empty: the placeholder); the dropped link's station left. `iroh_link_test.cpp` `TestRoomLink`:
+loss, duplicates, reordering, the timeout, a restart, a bad version, a detach. `check_gameplay_sites.py`: the 71 sites.
+A fresh tree of 29f2f1f + 0101 - 0183: every test and check passed (0 of 1858 sites differ, 0 ERROR in the loaded words).

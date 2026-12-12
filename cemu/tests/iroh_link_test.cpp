@@ -477,6 +477,88 @@ static PairResult RunPair(std::shared_ptr<Mux> mh, std::shared_ptr<Mux> mg, cons
 
 // 0171: a match link opened again on the mux (0164's RbRoomRelink at each Online press) with the SAME hello text gets it to the other side
 // again (run 105: Open emptied the queue but kept the text, SetHello saw no change and queued nothing; the match never started)
+// 0183: the With Friends room link (RoomLink on the mux's room channel 4) in memory: every message once, in order, through 20 % loss,
+// 10 % repeats and 30 % reordering (fragmented ones too); the acknowledgements empty the queue; the other channels untouched; the link
+// taken as dropped after 8 s of nothing, alive again when the other side answers; the other side's restart (a new epoch): said once,
+// its earlier run's messages not delivered again, both directions from 1; a datagram of another kind or version counted as bad
+static void TestRoomLink()
+{
+	auto w = std::make_shared<MemWire>();
+	auto ma = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 0)), mb = std::make_shared<Mux>(std::make_shared<MemPipe>(w, 1));
+	auto a = std::make_unique<RoomLink>(ma, Mux::CH_ROOM, 0xA1), b = std::make_unique<RoomLink>(mb, Mux::CH_ROOM, 0xB1);
+	CHECK(ma->Attached(Mux::CH_ROOM) && mb->Attached(Mux::CH_ROOM) && !ma->Attached(Mux::CH_MATCH));
+	w->lossPct = 20;
+	w->dupPct = 10;
+	w->swapPct = 30;
+	std::vector<std::vector<uint8_t>> sentA, sentB, gotA, gotB;
+	uint64_t now = 1000;
+	for (uint32_t i = 0; i < 300; i++)
+	{
+		sentA.push_back(Pattern(i % 25 == 0 ? 3000 + i : 10 + i % 200, i));
+		sentB.push_back(Pattern(20 + i % 50, 9000 + i));
+		CHECK(a->Send(sentA.back().data(), sentA.back().size()) && b->Send(sentB.back().data(), sentB.back().size()));
+	}
+	std::vector<uint8_t> d;
+	for (int t = 0; t < 4000 && (gotA.size() < 300 || gotB.size() < 300 || a->Pending() || b->Pending()); t++)
+	{
+		now += 10;
+		a->Tick(now);
+		b->Tick(now);
+		while (a->Recv(d))
+			gotA.push_back(d);
+		while (b->Recv(d))
+			gotB.push_back(d);
+	}
+	CHECK(gotB == sentA && gotA == sentB && a->Pending() == 0 && b->Pending() == 0);
+	const RoomLink::Stats sa = a->GetStats();
+	CHECK(sa.sent == 300 && sa.resent > 0 && sa.acked == 300 && sa.received == 300 && b->GetStats().dups + b->GetStats().ahead > 0);
+	CHECK(a->PeerSeen() && a->PeerAlive(now) && a->PeerEpoch() == 0xB1 && b->PeerEpoch() == 0xA1 && !a->PeerRestarted());
+	CHECK(ma->Stats().received[Mux::CH_ROOM] > 0 && ma->Stats().received[Mux::CH_MATCH] == 0);
+	// nothing for 8 s: not alive; the keep-alive back: alive
+	w->lossPct = w->dupPct = w->swapPct = 0;
+	CHECK(!a->PeerAlive(now + RoomLink::TIMEOUT_MS + 1));
+	now += RoomLink::TIMEOUT_MS + 1;
+	a->Tick(now);
+	CHECK(!a->PeerAlive(now));
+	b->Tick(now);
+	a->Tick(now + 10);
+	CHECK(a->PeerAlive(now + 10));
+	now += 10;
+	// the other side's restart: a's message to b's earlier run dropped, not delivered to the new run; the restart said once; both from 1
+	CHECK(a->Send(Pattern(30, 1).data(), 30));
+	b.reset();
+	w->q[1].clear();
+	b = std::make_unique<RoomLink>(mb, Mux::CH_ROOM, 0xB2);
+	CHECK(b->Send(Pattern(31, 2).data(), 31));
+	for (int t = 0; t < 50; t++)
+	{
+		now += 10;
+		b->Tick(now);
+		a->Tick(now);
+	}
+	CHECK(a->PeerRestarted() && !a->PeerRestarted() && a->PeerEpoch() == 0xB2 && a->GetStats().restarts == 1 && a->GetStats().dropped == 1);
+	CHECK(a->Recv(d) && d == Pattern(31, 2) && !a->Recv(d) && !b->Recv(d));
+	CHECK(a->Send(Pattern(32, 3).data(), 32));
+	for (int t = 0; t < 20; t++)
+	{
+		now += 10;
+		a->Tick(now);
+		b->Tick(now);
+	}
+	CHECK(b->Recv(d) && d == Pattern(32, 3) && a->Pending() == 0);
+	// not the link's: counted as bad, nothing delivered
+	const uint8_t junk[] = { 'S', '4', 'R', 'L', 9, 'D', 1, 0, 0, 0, 1, 0, 0, 0, 7 };
+	CHECK(ma->Send(Mux::CH_ROOM, junk, sizeof(junk)));
+	b->Tick(now + 10);
+	CHECK(b->GetStats().bad == 1 && !b->Recv(d));
+	// the link gone: its channel detached
+	b.reset();
+	CHECK(!mb->Attached(Mux::CH_ROOM));
+	printf("0183: the room link: 300 messages each way whole and in order through loss, repeats and reordering (%llu sent again), the "
+		"queue emptied by the acknowledgements; dropped after 8 s, alive again; the other side's restart said once (its earlier run's "
+		"message dropped, both from 1); a datagram of another version bad\n", (unsigned long long)sa.resent);
+}
+
 static void TestRelinkHello()
 {
 	auto w = std::make_shared<MemWire>();
@@ -1413,6 +1495,7 @@ int main()
 	TestMuxEncode();
 	TestMuxMemory();
 	TestRelinkHello();
+	TestRoomLink();                                    // 0183
 	TestPairMemory();
 	TestMeshMemory(3);                                 // 0173
 	TestMeshMemory(4);

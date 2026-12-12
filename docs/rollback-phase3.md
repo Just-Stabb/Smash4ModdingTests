@@ -3574,6 +3574,17 @@ One PC, the 0180 - 0182 kit, `F5_probe.bat` 6: Create Room opened the game's own
 rules bar and Rules screen working, leaving it clean), with Cemu offline and no online files. The panel's name is the game's
 placeholder (おなまえ). Join still shows its error (no host on one PC). Details: docs/with-friends-piggyback.md section 17.
 
+## Run 127: the With Friends room readied to the waiting stage (F5L6); 0183
+
+One PC, the 0180 - 0182 kit, `F5_probe.bat` 6. The player readied with Greninja in the room (Smash, Stock 3, "ready to fight"),
+picked a stage and reached the waiting stage (PracticeScene: P1 "Ready!", the others "Waiting for player...", the name still
+おなまえ), twice. A solo wait of about two minutes never times out; backing out was the room's leave (a 0x9A to all, phase 7 -> 0xB,
+Cleanup, 0xC, TerminateStart, popups 3 and 1, the bridge's block off). No crash, frames at 16.67 ms. The reading after it found what
+the waiting stage waits on (every present station's flag 0x40, set at 0x02FDC180) and that the probe's "ready" column was the stage
+flow's agreed flags, not the character select's ready. 0183 (`F6_host.bat` / `F6_join.bat`) is the room on two PCs, each player's
+name from one per-PC setting (PLAYER by default). Details: docs/with-friends-piggyback.md 18.4 (the run) and 18 (0183); keeping the
+room on Quit (back to the character select to change the rules) is the next stage (18.6).
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,
