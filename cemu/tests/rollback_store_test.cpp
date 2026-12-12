@@ -17414,6 +17414,471 @@ static void TestFriendsProbe0172()
 		"no safe exit, the scene gone), the main menu and the summary; level 2 as before\n");
 }
 
+// 0176: the With Friends probe's pass 4 (CEMU_SMASH4_NET_FRIENDS_PROBE=4): the setting (4 / inet / pia), the install (pass 4's words, its
+// hook entries and NetSystem +0xF0's vtable slots all or none: a word not as read places none of it and InetStart stays stopped as pass 3;
+// level 3 doesn't place it), InetStart given 1 (its start and update not run, +0x74 = 1; the other NEX tasks still stopped), the game's
+// InetStart handler and the room controller logged, every Pia wrapper / +0xF0 hook (each runs its displaced word with its objects mapped;
+// a null or unmapped object returns 0 where the function has a failure value of its own, else said and run; the log rate limited), the
+// main menu vs the Online menu (both MenuButtonSequenceScene: the root's state at its change 0x02C88288; run 113's case, the Online menu
+// taken for the main menu), the screens after the friend list, the stall guard at level 4, the summary's pass 4 lines
+constexpr uint32 FP4_NETROOM = 0x2F300000, FP4_NETSYS = 0x2F320000, FP4_F0 = 0x2F321000, FP4_PIA = 0x2F322000, FP4_EC = 0x2F323000;
+constexpr uint32 FP4_PARAMS = 0x2F324000, FP4_NEXF = 0x2F325000, FP4_SESSION = 0x2F326000, FP4_TRANSPORT = 0x2F327000, FP4_OBJ = 0x2F328000;
+constexpr uint32 FP4_STACK = 0x0E20E000;
+static void Fp4Code()
+{
+	Fp3Code();
+	for (const RbF2Word& w : s_fpMenuWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_fp4Words)
+		memory_writeU32(w.a, w.w);
+	for (const RbFp4Fn& p : s_fp4Pia)
+		memory_writeU32(p.site, p.word);
+	for (const RbFp4Fn& p : s_fp4Net)
+	{
+		memory_writeU32(p.site, p.word);
+		memory_writeU32(RB_FP4_F0_VT + p.slot, p.site);
+	}
+}
+// NetSystem with its +0xEC / +0xF0 / +0xF4 as lib::net's init makes them (0x03396EF0), Pia's singletons (made: true); NETROOM
+static void Fp4Room()
+{
+	memset(memory_base + FP4_NETROOM, 0, RB_FP_NETROOM_SIZE);
+	memory_writeU32(RB_FP_NETROOM_PTR, FP4_NETROOM);
+}
+static void Fp4Objects(bool pia)
+{
+	memset(memory_base + FP4_NETSYS, 0, 0x200);
+	memset(memory_base + FP4_F0, 0, 0x100);
+	memset(memory_base + FP4_PIA, 0, 0x100);
+	memset(memory_base + FP4_PARAMS, 0, 0x80);
+	memset(memory_base + FP4_OBJ, 0, 0x40);
+	memory_writeU32(RB_FP_NETSYS_PTR, FP4_NETSYS);
+	memory_writeU32(FP4_NETSYS + 0xEC, FP4_EC);
+	memory_writeU32(FP4_NETSYS + 0xF0, FP4_F0);
+	memory_writeU32(FP4_NETSYS + 0xF4, FP4_PIA);
+	memory_writeU32(FP4_F0, FP4_NETSYS);
+	memory_writeU32(FP4_F0 + 0x5C, RB_FP4_F0_VT);
+	memory_writeU32(FP4_F0 + 0x60, FP4_PIA);
+	memory_writeU32(FP4_PIA, FP4_NETSYS);
+	memory_writeU8(FP4_PARAMS + 0x48, 1);
+	for (uint32 a : { FP4_NEXF, FP4_SESSION, FP4_TRANSPORT })
+		memset(memory_base + a, 0, 0x100);
+	memory_writeU32(RB_FP4_NEXF, pia ? FP4_NEXF : 0);
+	memory_writeU32(RB_FP4_SESSION, pia ? FP4_SESSION : 0);
+	memory_writeU32(RB_FP4_TRANSPORT, pia ? FP4_TRANSPORT : 0);
+}
+
+static void TestFriendsProbe0176()
+{
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0176_friends.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto count = [&](const std::string& what) {
+		const std::string t = logText();
+		size_t n = 0;
+		for (size_t at = t.find(what); at != std::string::npos; at = t.find(what, at + 1))
+			n++;
+		return n;
+	};
+	auto summary = [] {
+		std::ifstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"));
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const fs::path idFile = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
+	std::error_code ec;
+	unsetenv("CEMU_SMASH4_NET");
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS");
+	s_fp3ProfDone = false;
+
+	// 1. the setting: 4 / inet / pia; the others as before (a bad value still 1)
+	for (const auto& [v, l] : { std::pair<const char*, int>{ "4", 4 }, { "inet", 4 }, { "PIA", 4 }, { "3", 3 }, { "tasks", 3 }, { "2", 2 },
+		{ "1", 1 }, { "bogus", 1 }, { "5", 1 }, { "off", 0 } })
+	{
+		setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", v, 1);
+		RbNetReadSettings();
+		CHECK(s_fpLevel == l && FriendsProbeLevel() == l);
+	}
+
+	// 2. the install at level 4: a pass-4 word not as read (a failure exit, a hook's entry, a vtable slot): pass 3 placed, none of pass 4
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "4", 1);
+	RbNetReadSettings();
+	auto noneOf4 = [&] {
+		for (const RbFp4Fn& p : s_fp4Pia)
+			CHECK(memory_readU32(p.site) != (1u << 26));
+		for (const RbFp4Fn& p : s_fp4Net)
+			CHECK(memory_readU32(p.site) != (1u << 26));
+		CHECK(memory_readU32(RB_FP4_HANDLER) == 0x7C0802A6);
+	};
+	for (int k = 0; k < 3; k++)
+	{
+		Fp4Code();
+		if (k == 0)
+			memory_writeU32(0x0345E55C, 0x38600001);
+		else if (k == 1)
+			memory_writeU32(0x03399134, 0x9421FFF0);
+		else
+			memory_writeU32(RB_FP4_F0_VT + 0x4C, 0x03399138);
+		RbFpInstall();
+		CHECK(s_fpOn && s_fp3Hooks && !s_fp4On && s_fpMenuFix && s_fpHooked == 11 + 12 + 3);
+		noneOf4();
+	}
+	CHECK(logText().find("[fp] 0176: pass 4 NOT placed (0x0345e55c is 0x38600001, expected 0x38600000 (li r3, 0: its failure)): this exe's code "
+		"isn't the one read; InetStart stays stopped (pass 3)") != std::string::npos);
+	CHECK(logText().find("[fp] 0176: pass 4 NOT placed (0x03399134 is 0x9421fff0, expected 0x7c0802a6 (+0x4C (0x0345E944 on +0x60") != std::string::npos);
+	CHECK(logText().find("[fp] 0176: pass 4 NOT placed (+0xF0's vtable 0x1019B0F8 +0x4c is 0x03399138, expected 0x03399134)") != std::string::npos);
+	CHECK(summary().find("pass 4 (0176): NOT placed (its code words aren't the ones read: see smash4_probe.log): InetStart stopped as pass 3") !=
+		std::string::npos);
+	Fp3Task("InetStart");                                // not placed: InetStart stopped as pass 3
+	FpStart(cpu, FP3_TASK);
+	CHECK(s_fpTasks[FP3_TASK].forced == 2 && s_fpTasks[FP3_TASK].stop);
+	FpEnd(cpu, FP3_TASK, RB_FP_TERR);
+	// the main menu check's words not as read: off (0172's rule), said
+	Fp4Code();
+	memory_writeU32(0x02C87AFC, 0x39200005);
+	RbFpInstall();
+	CHECK(s_fpOn && s_fp4On && !s_fpMenuFix && logText().find("[fp] 0176: the main menu / Online menu check is off (0x02c87afc is 0x39200005") !=
+		std::string::npos);
+	// level 3: the main menu check, not pass 4
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "3", 1);
+	RbNetReadSettings();
+	Fp4Code();
+	RbFpInstall();
+	CHECK(s_fpOn && s_fp3Hooks && !s_fp4On && s_fpMenuFix && s_fpHooked == 11 + 12 + 3);
+	noneOf4();
+	Fp3Task("InetStart");                                // level 3 as before: stopped with 2
+	FpStart(cpu, FP3_TASK);
+	CHECK(s_fpTasks[FP3_TASK].forced == 2 && s_fpTasks[FP3_TASK].stop);
+	FpEnd(cpu, FP3_TASK, RB_FP_TERR);
+	// as read (0174's bla words too): 11 + 12 + 3 + 27 hooks
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "4", 1);
+	RbNetReadSettings();
+	Fp4Code();
+	memory_writeU32(0x03384EC8, 0x48E10D63);
+	memory_writeU32(0x03384EEC, 0x48E10D73);
+	g_notes.clear();
+	RbFpInstall();
+	CHECK(s_fpOn && s_fp3Hooks && s_fp4On && s_fpMenuFix && s_fpHooked == 11 + 12 + 3 + 27);
+	for (const RbFp4Fn& p : s_fp4Pia)
+		CHECK(memory_readU32(p.site) == (1u << 26));
+	for (const RbFp4Fn& p : s_fp4Net)
+		CHECK(memory_readU32(p.site) == (1u << 26));
+	CHECK(memory_readU32(RB_FP4_HANDLER) == (1u << 26) && memory_readU32(0x03399DD0) != (1u << 26));   // (its dtor not hooked)
+	CHECK(logText().find(fmt::format("[fp] 0176: pass 4 (27 hooks; {} more code words and NetSystem +0xF0's 13 vtable slots checked, the same in "
+		"both exes): InetStart given 1", std::size(s_fp4Words) + 26)) != std::string::npos);
+	CHECK(!g_notes.empty() && g_notes.back() == "Friends probe: on (level 4, the login trick, the tasks given results, a made-up friend, InetStart "
+		"given 1): Cemu offline, no netplay; press ONLINE on the main menu");
+	CHECK(summary().find("level 4 (pass 4 (0176): pass 3, InetStart given 1, the Pia wrapper and NetSystem +0xF0's calls logged and guarded)") !=
+		std::string::npos);
+
+	// 3. the press (NetSystem's objects and Pia's singletons logged: Pia's not made), WifiViewTopScene, the root
+	Fp4Objects(false);
+	Fp4Room();
+	cpu.instructionPointer = RB_FP_PRESS;
+	HLE_FpPress(&cpu);
+	CHECK(s_fpPressed && logText().find("[fp] 0176 +") != std::string::npos && logText().find(": at the Online press: NetSystem [0x104292EC] 0x2f320000 "
+		"(mapped): +0xEC 0x2f323000 (mapped), +0xF0 0x2f321000 (mapped) (its vtable +0x5C 0x1019b0f8, +0x60 the Pia manager 0x2f322000), the Pia "
+		"manager +0xF4 0x2f322000 (mapped); Pia's NexFacade [0x104501F8] 0x00000000 (null), session [0x10450290] 0x00000000 (null), transport "
+		"[0x10450294] 0x00000000 (null); [0x103408D8] byte 0") != std::string::npos);
+	FpScene(cpu, RB_FP_CHANGE, "WifiViewTopScene");
+	memset(memory_base + FP3_ROOT, 0, 0x100);
+	memory_writeU32(FP3_ROOT + 0x8C, 0x2A);
+	cpu.gpr[3] = FP3_ROOT;
+	cpu.instructionPointer = RB_FP3_ROOT;
+	HLE_Fp3Root(&cpu);
+	memset(memory_base + FP3_TOP, 0, 0x200);
+	memory_writeU32(FP3_TOP, FP3_OWNER);
+	memory_writeU32(FP3_TOP + 0x150, RB_FP3_TOPLOGIN_STEP);
+	cpu.gpr[31] = FP3_TOP;
+	cpu.instructionPointer = RB_FP3_TOPLOGIN;
+	HLE_Fp3TopLogin(&cpu);
+	memory_writeU32(FP3_TOP + 0x150, 0x022BFB68);       // its last step (run 113's)
+	FriendsProbeFrame();
+	CHECK(s_fp3Top == FP3_TOP && s_fp3TopStep == 0x022BFB68);
+
+	// 4. the main menu vs the Online menu: WifiViewTopScene's result 2 took the root to its state 4, its enter changes to
+	// MenuButtonSequenceScene from 0x02C88288 (r31 the root): not the main menu, the run and pass 3's state go on (run 113: "back at the
+	// main menu", s_fp3Top cleared)
+	auto menuChange = [&](uint32 state) {
+		memory_writeU32(FP3_ROOT + 0x8C, state);
+		memset(memory_base + FP_REQ, 0, 0x48);
+		memcpy(memory_base + FP_REQ + 8, "MenuButtonSequenceScene", 24);
+		cpu.gpr[3] = FP3_OWNER;
+		cpu.gpr[4] = FP_REQ;
+		cpu.gpr[31] = FP3_ROOT;
+		cpu.spr.LR = RB_FP4_MENU_CHANGE + 4;
+		cpu.instructionPointer = RB_FP_CHANGE;
+		HLE_FpScene(&cpu);
+		CHECK(cpu.instructionPointer == RB_FP_CHANGE + 4 && s_fpMenuState == state);
+		cpu.spr.LR = 0x02C87F00;
+		cpu.instructionPointer = RB_FP_MENU;
+		HLE_FpMenu(&cpu);
+		CHECK(cpu.instructionPointer == RB_FP_MENU + 4 && cpu.gpr[0] == 0x02C87F00 && s_fpMenuState == 0xFFFFFFFF);
+	};
+	menuChange(4);
+	CHECK(s_fpPressed && s_fpMenus == 0 && s_fpOnlineMenus == 1 && s_fp3Top == FP3_TOP && s_fp3TopGone && !RbFp3TopAlive());
+	CHECK(logText().find("MenuButtonSequenceScene's init (0x02189EEC) for the root's state 0x4 (the game's Online menu: 0x02C87AD0 - 0x02C87B04, "
+		"WifiViewTopScene's result 2): not the main menu (its state 2); the run goes on") != std::string::npos);
+	CHECK(logText().find("back at the main menu") == std::string::npos);
+	{
+		const std::string s = summary();
+		CHECK(s.find("written: the Online menu at ") != std::string::npos);
+		CHECK(s.find("Online presses: 1, back at the main menu: 0; the Online menu (MenuButtonSequenceScene, the root's state not 2: not the main "
+			"menu) shown: 1\n") != std::string::npos);
+		CHECK(s.find("pass 3: WifiViewTopScene's last step: 0x022bfb68 (the scene ended: the Online menu after it); the root's state 0x2a") !=
+			std::string::npos);
+		CHECK(s.find("scenes since the press: WifiViewTopScene > MenuButtonSequenceScene\n") != std::string::npos);
+	}
+	// a change from elsewhere (another sequence's): the root's state not taken
+	FpScene(cpu, RB_FP_CHANGE, "MenuButtonSequenceScene");
+	CHECK(s_fpMenuState == 0xFFFFFFFF);
+
+	// 5. With Friends: the friend list, InetStart given 1 (its start and update not run, +0x74 = 1, no stop), the game's handler
+	cpu.gpr[31] = 0;
+	FpScene(cpu, RB_FP_PUSH, "MeleeFriendSequenceScene");
+	FpScene(cpu, RB_FP_CHANGE, "WifiViewFriendListScene");
+	CHECK(s_fp4FlSeen && s_fp4AfterFl.empty());
+	Fp3Task("InetStart");
+	memory_writeU32(FP3_TASK + 0x74, 0x55);
+	const std::string stop0 = s_fpLastStop;
+	const uint32 stops0 = s_fpStops;
+	FpStart(cpu, FP3_TASK);
+	CHECK(cpu.instructionPointer == RB_FP_TSTARTED && s_fpTasks[FP3_TASK].forced == 1 && !s_fpTasks[FP3_TASK].stop && s_fp4InetGiven == 1);
+	CHECK(s_fpLastStop == stop0 && s_fpStops == stops0);
+	CHECK(logText().find("task InetStart (0x2f200000, vtable 0x2f201000) starts; NEX's login state 0; pass 3: given the result 1: pass 4 (0176): the "
+		"controller's InetStart handler 0x029DBE68 on 1 writes what its next step reads") != std::string::npos);
+	CHECK(logText().find("InetStart (0x2f200000) given 1 (the 1 time): its parameters +0xC: 00000000 00000000 00000000 00000000; NetSystem "
+		"[0x104292EC] 0x2f320000 (mapped)") != std::string::npos);
+	FpUpdate(cpu, FP3_TASK);
+	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == RB_FP_TRESULT && memory_readU32(FP3_TASK + 0x74) == 1);
+	FpEnd(cpu, FP3_TASK, RB_FP_TOK);
+	CHECK(s_fp3Given["InetStart 1"] == 1 && s_fpTasks.empty());
+	// the game's handler (through the delegate caller 0x033A8DFC): logged; then the controller as the handler leaves it, each frame
+	const uint32 ctl = FP4_NETROOM + RB_FP4_CTL;
+	memory_writeU8(FP4_NETROOM + 0x137B0, 1);
+	memory_writeU8(ctl + 0x451, 1);
+	FriendsProbeFrame();
+	CHECK(logText().find("the room controller (NETROOM +0x132C8): its state +0x444 0, result +0x44C 0, on +0x451 1, host +0x344 0, join +0x3E8 0, "
+		"+0x441 0; NETROOM +0x1379C (the inet state) 0, +0x137B0 (a request busy) 1") != std::string::npos);
+	cpu.gpr[3] = ctl;
+	cpu.gpr[5] = 1;
+	cpu.gpr[6] = 0x0E206260;
+	cpu.spr.LR = 0x033A8E24;
+	cpu.instructionPointer = RB_FP4_HANDLER;
+	HLE_Fp4Handler(&cpu);
+	CHECK(cpu.instructionPointer == RB_FP4_HANDLER + 4 && cpu.gpr[0] == 0x033A8E24 && s_fp4Handler == 1);
+	CHECK(logText().find("the game's InetStart handler 0x029DBE68 (from 0x033a8e20): the controller 0x2f3132c8 (NETROOM +0x132C8), the result 1: "
+		"NETROOM +0x1379C = 2, +0x137B0 = 0, +0x44C = 1 (0x029DBE9C - 0x029DBEB0) (before it: NETROOM +0x1379C 0, +0x137B0 1, the controller's "
+		"+0x44C 0)") != std::string::npos);
+	memory_writeU32(FP4_NETROOM + 0x1379C, 2);          // what 0x029DBE9C - 0x029DBEB0 write
+	memory_writeU8(FP4_NETROOM + 0x137B0, 0);
+	memory_writeU32(ctl + 0x44C, 1);
+	FriendsProbeFrame();
+	FriendsProbeFrame();                                 // no change: no line
+	CHECK(count("the room controller (NETROOM +0x132C8): ") == 3 && s_fp4Watch == "its state +0x444 0, result +0x44C 1, on +0x451 1, host +0x344 0, "
+		"join +0x3E8 0, +0x441 0; NETROOM +0x1379C (the inet state) 2, +0x137B0 (a request busy) 0");
+	// the other NEX tasks still stopped (pass 3)
+	for (const char* name : { "TaskMatching", "Search", "Referee", "Update", "DataStore" })
+	{
+		Fp3Task(name);
+		FpStart(cpu, FP3_TASK);
+		CHECK(s_fpTasks[FP3_TASK].forced == 2 && s_fpTasks[FP3_TASK].stop);
+		FpEnd(cpu, FP3_TASK, RB_FP_TERR);
+	}
+	FpScene(cpu, RB_FP_CHANGE, "CharacterSelectFriendScene");
+	CHECK(s_fp4AfterFl.size() == 1 && s_fp4AfterFl[0] == "CharacterSelectFriendScene");
+
+	// 6. the hooks: each runs its displaced word with its objects mapped (Pia's singletons made)
+	Fp4Objects(true);
+	auto call = [&](uint32 site, uint32 r3, uint32 r4, uint32 r5) {
+		cpu.gpr[0] = 0x1234;
+		cpu.gpr[1] = FP4_STACK;
+		cpu.gpr[3] = r3;
+		cpu.gpr[4] = r4;
+		cpu.gpr[5] = r5;
+		cpu.gpr[6] = 0x66;
+		cpu.spr.LR = 0x033AA1BC;
+		cpu.instructionPointer = site;
+		HLE_Fp4Call(&cpu);
+	};
+	auto ran = [&](const RbFp4Fn& p) {
+		if (cpu.instructionPointer != p.site + 4)
+			return false;
+		if (p.word == 0x7C0802A6)
+			return cpu.gpr[0] == 0x033AA1BC && cpu.gpr[1] == FP4_STACK;
+		if (p.word == 0x38600000)
+			return cpu.gpr[3] == 0;
+		const uint32 ea = FP4_STACK + (uint32)(sint32)(sint16)(p.word & 0xFFFF);   // stwu r1, -N(r1)
+		return cpu.gpr[1] == ea && memory_readU32(ea) == FP4_STACK;
+	};
+	auto guarded = [&] { return cpu.instructionPointer == 0x033AA1BC && cpu.gpr[3] == 0 && cpu.gpr[1] == FP4_STACK; };
+	for (const RbFp4Fn& p : s_fp4Pia)
+	{
+		call(p.site, FP4_PIA, FP4_PARAMS, FP4_OBJ);
+		CHECK(ran(p) && s_fp4Calls[p.site].calls == 1 && s_fp4Calls[p.site].guarded == 0);
+	}
+	for (const RbFp4Fn& p : s_fp4Net)
+	{
+		call(p.site, FP4_F0, FP4_OBJ, FP4_OBJ);
+		CHECK(ran(p) && s_fp4Calls[p.site].calls == 1);
+	}
+	CHECK(s_fp4Guarded == 0);
+	CHECK(logText().find("the Pia wrapper's 0x0345e518 the transport's buffers (r4 the parameters: +0x48 == 0 -> 0; [0x10450294]) from 0x033aa1b8 "
+		"(r3 0x2f322000 (mapped), the Pia manager [NetSystem +0xF4]; r4 0x2f324000 r5 0x2f328000 r6 0x00000066; NexFacade [0x104501F8] 0x2f325000, "
+		"session [0x10450290] 0x2f326000, transport [0x10450294] 0x2f327000): runs (call 1)") != std::string::npos);
+	CHECK(logText().find("NetSystem +0xF0's 0x033987e0 +0x1C (InetStart's update, state 0: 0 when [0x104501F8] is null) from 0x033aa1b8 (r3 "
+		"0x2f321000 (mapped), NetSystem +0xF0; r4") != std::string::npos);
+	// a null / unmapped object: the function's own failure value (0) where it has one, back to its caller
+	struct G { uint32 site, r3, r4, r5; std::function<void()> set; const char* why; };
+	const std::vector<G> gs = {
+		{ 0x0345E518, 0, FP4_PARAMS, 0, nullptr, "GUARDED (the Pia manager r3 0x00000000 null): returns 0 (0x0345E55C: its own exit when the "
+			"parameters' +0x48 is 0)" },
+		{ 0x0345E518, FP4_PIA, 0, 0, nullptr, "GUARDED (its parameters r4 0x00000000 null)" },
+		{ 0x0345E518, FP4_PIA, FP4_PARAMS, 0, [] { memory_writeU32(RB_FP4_TRANSPORT, 0); }, "GUARDED (the transport [0x10450294] 0x00000000 null)" },
+		{ 0x0345E7D0, FP4_PIA, 0, 0, [] { memory_writeU32(RB_FP4_SESSION, 0); }, "GUARDED (the session [0x10450290] 0x00000000 null): returns 0 "
+			"(0x0345E80C - 0x0345E824: 0 when 0x03B015E0 fails)" },
+		{ 0x0345E7D0, FP4_PIA, 0, 0, [] { memory_writeU32(FP4_PIA, 0); }, "GUARDED (its NetSystem [r3] 0x00000000 null)" },
+		{ 0x0345E83C, FP4_PIA, 0, 0, [] { memory_writeU32(FP4_PIA, 0x39800010); }, "GUARDED (its NetSystem [r3] 0x39800010 unmapped): returns 0 "
+			"(its callees' failure value)" },
+		{ 0x0345E944, FP4_PIA, 0, 0, nullptr, "GUARDED (the object r5 0x00000000 null): returns 0 (0x0345E980 when the manager +4 is set" },
+		{ 0x0345E944, 0x39800020, 0, FP4_OBJ, nullptr, "GUARDED (the Pia manager r3 0x39800020 unmapped)" },
+		{ 0x033987E0, 0, 0, 0, nullptr, "GUARDED (the +0xF0 object r3 0x00000000 null): returns 0 (0x0339881C: its own NexFacade-null exit)" },
+		{ 0x03398EF0, 0, 0, 0, nullptr, "returns 0 (0x03398F2C: its own session-null exit)" },
+		{ 0x03399BC4, 0, 0, 0, nullptr, "returns 0 (0x03399C00: its own session-null exit)" },
+		{ 0x03399134, FP4_F0, 0, 0, [] { memory_writeU32(FP4_F0 + 0x60, 0); }, "GUARDED (its Pia manager +0x60 0x00000000 null): returns 0 "
+			"(0x033991D0: its own failure exit)" },
+	};
+	g_unmappedLo = 0x39800000;
+	g_unmappedHi = 0x39900000;
+	g_notes.clear();
+	for (const G& g : gs)
+	{
+		Fp4Objects(true);
+		if (g.set)
+			g.set();
+		const uint32 n0 = s_fp4Calls[g.site].guarded;
+		call(g.site, g.r3, g.r4, g.r5);
+		CHECK(guarded() && s_fp4Calls[g.site].guarded == n0 + 1);
+		CHECK(logText().find(g.why) != std::string::npos);
+	}
+	CHECK(s_fp4Guarded == gs.size());
+	CHECK(!g_notes.empty() && g_notes.front().rfind("Friends probe: pass 4 guarded a call (the Pia wrapper's 0x0345e518: the Pia manager r3 "
+		"0x00000000 null)", 0) == 0);
+	// the manager +4 set: 0x0345E944 doesn't read r5 (its bne to 0x0345E980): runs
+	Fp4Objects(true);
+	memory_writeU8(FP4_PIA + 4, 1);
+	call(0x0345E944, FP4_PIA, 0, 0);
+	CHECK(cpu.instructionPointer == 0x0345E944 + 4);
+	// the parameters' +0x48 0: 0x0345E518 doesn't read the transport (its own exit 0x0345E55C): runs
+	memory_writeU8(FP4_PARAMS + 0x48, 0);
+	memory_writeU32(RB_FP4_TRANSPORT, 0);
+	call(0x0345E518, FP4_PIA, FP4_PARAMS, 0);
+	CHECK(cpu.instructionPointer == 0x0345E518 + 4);
+	// no failure return of its own: said, and it runs
+	Fp4Objects(true);
+	memory_writeU32(RB_FP4_TRANSPORT, 0);
+	call(0x0345E340, FP4_PIA, FP4_PARAMS, 0);
+	CHECK(cpu.instructionPointer == 0x0345E340 + 4 && cpu.gpr[0] == 0x033AA1BC);
+	CHECK(logText().find("UNGUARDED, it runs: the transport [0x10450294] 0x00000000 null (no failure return of its own: returns 1 on every path)") !=
+		std::string::npos);
+	memory_writeU32(RB_FP4_SESSION, 0);
+	call(0x03399CE0, FP4_F0, 0, 0);
+	CHECK(cpu.instructionPointer == 0x03399CE0 + 4 && logText().find("UNGUARDED, it runs: the session [0x10450290] 0x00000000 null (no failure "
+		"return of its own: void)") != std::string::npos);
+	call(0x033982C8, 0x39800040, 0, 0);
+	CHECK(cpu.instructionPointer == 0x033982C8 + 4 && cpu.gpr[1] == FP4_STACK - 0xC8 && logText().find("UNGUARDED, it runs: r3 0x39800040 unmapped "
+		"(no failure return of its own: its failure return not read)") != std::string::npos);
+	g_unmappedLo = g_unmappedHi = 0;
+	// the log rate limited: 1 - 8, then powers of two (its 1st call in the loop above)
+	Fp4Objects(true);
+	const size_t lines0 = count("NetSystem +0xF0's 0x03399c98 ");
+	for (int i = 0; i < 99; i++)
+		call(0x03399C98, FP4_F0, 0, 0);
+	CHECK(s_fp4Calls[0x03399C98].calls == 100 && count("NetSystem +0xF0's 0x03399c98 ") == lines0 + 7 + 3);   // 2 - 8, 16, 32, 64
+	CHECK(logText().find("(call 64)") != std::string::npos && logText().find("(call 65)") == std::string::npos);
+
+	// 7. the stall guard at level 4: idle with nothing pending (the scene ended, no task) said only; a running task ended with 2
+	FriendsProbeFrame();
+	s_fp3LastAct = NowNs() - (sint64)(s_fp3IdleMs + 1000) * 1000000;
+	const uint32 idles0 = s_fp3Idles;
+	FriendsProbeFrame();
+	CHECK(s_fp3Idles == idles0 + 1 && s_fp3Stalls == 0 && memory_readU32(FP3_TOP + 0x150) == 0x022BFB68);
+	Fp3Task("Login");
+	FpStart(cpu, FP3_TASK);
+	s_fp3LastAct = NowNs() - (sint64)(s_fp3IdleMs + 1000) * 1000000;
+	FriendsProbeFrame();
+	CHECK(s_fp3Stalls == 1 && s_fp3Tier == 1 && s_fpTasks[FP3_TASK].forced == 2);
+	FpUpdate(cpu, FP3_TASK);
+	FpEnd(cpu, FP3_TASK, RB_FP_TERR);
+
+	// 8. the Online menu again (popup 1, as run 113), then the main menu (the root's state 2): back at the main menu; the summary
+	menuChange(4);
+	CHECK(s_fpPressed && s_fpOnlineMenus == 2 && s_fpMenus == 0);
+	menuChange(2);
+	CHECK(!s_fpPressed && s_fpMenus == 1 && s_fp3Top == 0 && logText().find("back at the main menu (the root's state 2)") != std::string::npos);
+	{
+		const std::string s = summary();
+		CHECK(s.find("written: back at the main menu at ") != std::string::npos);
+		CHECK(s.find("Online presses: 1, back at the main menu: 1; the Online menu (MenuButtonSequenceScene, the root's state not 2: not the main "
+			"menu) shown: 2\n") != std::string::npos);
+		CHECK(s.find("pass 3: WifiViewTopScene's last step: 0x022bfb68 (the scene ended: back at the main menu); the root's state 0x2a") !=
+			std::string::npos);
+		CHECK(s.find("pass 3: results given (+0x74 written): ") != std::string::npos && s.find("InetStart 1 x1") != std::string::npos);
+		CHECK(s.find("pass 4 (0176): InetStart given 1 (its start and update not run, +0x74 = 1; Pia not started): 1; the game's InetStart handler "
+			"0x029DBE68 called: 1 (on 1: NETROOM +0x1379C = 2, +0x137B0 = 0, the controller's +0x44C = 1)\n") != std::string::npos);
+		CHECK(s.find("pass 4: the Pia wrapper's calls (0x0345E260 - 0x0345E944): 0x0345e260 x1, 0x0345e2f0 x1, 0x0345e340 x2, 0x0345e518 x5, ") !=
+			std::string::npos);
+		CHECK(s.find("pass 4: NetSystem +0xF0's calls (its vtable 0x1019B0F8): +0x14 0x033982c8 x2, +0x1C 0x033987e0 x2, ") != std::string::npos &&
+			s.find("+0x64 0x03399c98 x100, ") != std::string::npos);
+		CHECK(s.find("pass 4: guarded (a null / unmapped object: the function's own failure value returned): NetSystem +0xF0's +0x1C 0x033987e0 x1 "
+			"(the last: the +0xF0 object r3 0x00000000 null), ") != std::string::npos);
+		CHECK(s.find(", the Pia wrapper's 0x0345e518 x3 (the last: the transport [0x10450294] 0x00000000 null), ") != std::string::npos &&
+			s.find("NetSystem +0xF0's +0x4C 0x03399134 x1 (the last: its Pia manager +0x60 0x00000000 null)") != std::string::npos);
+		CHECK(s.find("pass 4: screens after the friend list: CharacterSelectFriendScene > MenuButtonSequenceScene > MenuButtonSequenceScene\n") !=
+			std::string::npos);
+		CHECK(s.find("pass 4: the room controller (NETROOM +0x132C8), last seen: its state +0x444 0, result +0x44C 1, on +0x451 1") != std::string::npos);
+	}
+	// a new press: pass 4's run state cleared
+	cpu.instructionPointer = RB_FP_PRESS;
+	HLE_FpPress(&cpu);
+	CHECK(!s_fp4FlSeen && s_fp4AfterFl.empty() && s_fp4Watch.empty() && !s_fp3TopGone && s_fp3TopEnd.empty() && s_fp3Top == 0);
+	cpu.spr.LR = 0x02C87F00;
+	cpu.instructionPointer = RB_FP_MENU;
+	HLE_FpMenu(&cpu);                                    // the root's state not seen: the old rule (the main menu)
+	CHECK(!s_fpPressed && s_fpMenus == 2 && summary().find("pass 4: screens after the friend list: (the friend list not reached)\n") != std::string::npos);
+
+	// 9. off again: nothing installed; the sites back to the game's for the tests after
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	RbNetReadSettings();
+	Fp4Code();
+	RbFpInstall();
+	CHECK(!s_fpOn && !s_fp4On && !s_fpMenuFix && FriendsProbeLevel() == 0);
+	memory_writeU32(RB_FP_T1, RB_FP_T1_WORD);
+	memory_writeU32(RB_FP3_LIBNET_PTR, 0);
+	for (uint32 a : { RB_FP_NETSYS_PTR, RB_FP_NETROOM_PTR, RB_FP4_NEXF, RB_FP4_SESSION, RB_FP4_TRANSPORT })
+		memory_writeU32(a, 0);
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_log.close();
+	std::remove(lp.c_str());
+	fs::remove(idFile, ec);
+	std::remove(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt").string().c_str());
+	printf("0176: the With Friends probe's pass 4: the setting (4 / inet / pia), the install (its words, entries and vtable slots all or none; "
+		"not at level 3; the main menu check's words), InetStart given 1 (+0x74 = 1, no stop; the other NEX tasks stopped), the game's handler "
+		"and the room controller logged, every Pia wrapper / NetSystem +0xF0 hook run with its objects mapped and guarded on a null or unmapped "
+		"one (its own failure value 0) or said and run, the log rate limited, the Online menu vs the main menu (run 113's case), the screens "
+		"after the friend list, the stall guard, the summary's pass 4 lines\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -17984,6 +18449,7 @@ int main()
 	TestSelectPads0166();                               // 0166
 	TestFriendsProbe0168();                              // 0168
 	TestFriendsProbe0172();                              // 0172
+	TestFriendsProbe0176();                              // 0176
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

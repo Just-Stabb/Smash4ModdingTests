@@ -3447,6 +3447,16 @@ rather than the 56 - 60 seen so far. What is known:
   - spreading a deep rollback's re-runs over more than one live frame where the picture allows it.
   Each one is kept only if the checksums stay identical (no desync) and the 600-frame lines show fewer late presents.
 
+## Run 113: pass 3 reached the friend list; InetStart is the next wall (0176)
+
+The 0175 kit, `F5_probe.bat` 3, three tries. Pass 3 worked through the Online menu's whole start, With Friends opened the friend list
+with the made-up friend, then the list asked for InetStart (Pia's network start), which pass 3 stops by design: the game showed its
+error, tore down and went back to the Online menu. The probe also took that Online menu for the main menu (both are the same kind of
+screen), so its summary lost pass 3's state. 0176 is pass 4 (`F5_probe.bat` 4): InetStart given success without starting anything
+(the game's own handler then sets what it reads next, read in its code), every call into the game's Pia code logged and, where an
+object it reads was never made and the function has a failure answer of its own, given that answer; the Online menu told apart from
+the main menu by the menu state the game enters. Details: cemu/README.md "0176", docs/with-friends-piggyback.md 12.
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

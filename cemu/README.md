@@ -7425,8 +7425,81 @@ Checked here (0175):
 - 0x02A451F0 / 0x02A4557C (`lwz r3, 0x74(r3); blr`) and 0x033846AC read the same in cross_f v288 and be400445.
 - Sent as `cemu-smash4-0175-friend-kit-F5.zip` (sha1 3970d28b...), for `F5_probe.bat` 3.
 
+### 0176: the With Friends probe's pass 4: InetStart given 1, the Pia wrapper and NetSystem +0xF0 logged and guarded (run 113)
+
+Run 113 (the 0175 kit, `F5_probe.bat` 3, three tries, the same each time): pass 3 went through WifiViewTopScene's whole init chain
+and the Online menu; With Friends pushed `MeleeFriendSequenceScene` (from 0x02C887CC) and `WifiViewFriendListScene` (the made-up
+friend's Mii and name read); the list asked for `InetStart` (0x0338BBDC from 0x029D9258), pass 3 stopped it with 2 (its rule), and the
+game took its error path: popup 3 (from 0x02ABB1D8), Cleanup and TerminateStart (given 1), popup 1 (from 0x02177C78),
+`MenuButtonSequenceScene`. And the probe said "back at the main menu" at +16.0, when WifiViewTopScene's result 2 took the root
+(0x115F0AC8) to the Online menu, which is `MenuButtonSequenceScene` too: that cleared pass 3's scene, so the summary's
+"WifiViewTopScene's last step: (the scene not seen)" and "back at the main menu: 1" were wrong.
+
+What was read (cross_f v288 and be400445; all 96 + 10 words and the 13 vtable slots the same in both; docs/with-friends-piggyback.md
+12 has the full reading):
+- **InetStart's start 0x033AA144** sets up Pia on the Pia manager `[NetSystem +0xF4]`: 0x03397018 (-> 0x0345E260, the library), the
+  game's Pia wrapper 0x0345E2F0 / 0x0345E340 / 0x0345E518 / 0x0345E6A0 / 0x0345E700, `[0x103408D8]`, 0x03394D20, the backend's
+  vtable +0x24, 0x033934BC: it makes Pia's NexFacade (`[0x104501F8]`) and transport (`[0x10450294]`). Its update 0x033AA24C calls
+  `[NetSystem +0xF0]`'s vtable (0x1019B0F8 at +0x5C) +0x1C, then +0x24. Proven.
+- **Its requester and handler.** The room controller (NETROOM +0x132C8) requests kind 1 through 0x029D8EE8 (+0x44C = 0, NETROOM
+  +0x137B0 = 1) with the delegate 0x029DBE68; on **1** that handler writes NETROOM +0x1379C = 2 (0x029EE0DC), +0x137B0 = 0 and the
+  controller's +0x44C = 1; on **2** NETROOM's error 0x029EB9D0 (run 113's popup and teardown). So the game's handler writes all the
+  state its next step reads: **no extra state is needed** (proven). The controller then stays in its state 0 until a Join (+0x3E8,
+  0x029DAD74 -> kind 6) or Create Room (+0x344, 0x029DACE0 -> kind 2) or its Search countdown (kind 4), each a NEX task pass 3 stops
+  (read; which button takes which, inferred, is what the run shows). The friend list's state 1 doesn't wait for InetStart (0x022957C0:
+  its list, state 2).
+- **The Pia wrapper** 0x0345E260 - 0x0345E944 (13 functions; r3 the Pia manager, 0x4C bytes, ctor 0x0345DF14, made at lib::net's init
+  with NetSystem +0xF0, 0x03396EF0) is called only by `bl`: InetStart's start, TaskMatching's helpers, Cleanup's update, +0xF0's +0x4C.
+  Four have a failure return of their own (0x0345E518, 0x0345E7D0, 0x0345E83C, 0x0345E944: 0), as do +0xF0's +0x1C, +0x3C, +0x4C and
+  +0x5C (0); the others return 1 or nothing.
+- **The main menu vs the Online menu.** The root's state enter 0x02C881D4 (r31 the root) changes to `MenuButtonSequenceScene` for its
+  states 1 - 0x22 (0x02C84170; the change at 0x02C88288, r31 still the root at 0x033BA034's entry); the main menu is the state 2
+  (0x02C87E98, WifiViewTopScene's result 1), the Online menu the state 4 (0x02C87AD0 - 0x02C87B04, its result 2).
+
+What 0176 does (`CEMU_SMASH4_NET_FRIENDS_PROBE=4` / `inet` / `pia`; levels 1 - 3 as before, except the menu fix at level 3):
+- **Pass 4 = pass 3 + InetStart given 1**: its start and update not run, +0x74 = 1 (its getter 0x033AA334). Nothing else written,
+  nothing started: Cemu stays offline, the game's network calls are still refused, no Pia / NEX object is made or faked.
+  TaskMatching / Search / Referee / Update / DataStore stay stopped with 2.
+- **27 hooks, all or none**: the 13 Pia wrapper entries and the 13 +0xF0 methods (`fp4Pia` / `fp4Net`, the displaced `mflr r0` /
+  `stwu r1` / `li r3, 0` run by `RunDisplacedDet`) and the handler 0x029DBE68 (`fp4Handler`); 70 more words (the request, the handler,
+  the controller's reads, InetStart's calls, NetSystem's stores, every failure exit a guard returns) and the 13 vtable slots checked
+  at the install (`RbNgWordsOk`, so 0174's `bla` words pass). One not as read: none of pass 4 placed, InetStart stopped as pass 3, said.
+- **Each call logged**: the function, its caller (LR - 4), r3 - r6, r3 mapped / null / unmapped (and whether it is NetSystem +0xF0
+  or the Pia manager), Pia's three singletons; the first 8 calls per function, then the 16th, 32nd, ... (a guarded one up to 64).
+  **Guarded**: a function with a failure return of its own, called with an object it reads null or unmapped (`RbFpRead32` /
+  `memory_isAddressRangeAccessible`), returns that value (0) to its caller at once: "GUARDED (the session [0x10450290] 0x00000000
+  null): returns 0 (0x0345E80C - 0x0345E824: ...)". A function without one runs, said ("UNGUARDED, it runs: ... (no failure return of
+  its own: ...)"): the probe doesn't invent a return the game never gives.
+- **The room controller** (+0x444 / +0x44C / +0x451 / +0x344 / +0x3E8 / +0x441) and NETROOM +0x1379C / +0x137B0, each frame: a line
+  when they change (an event for the stall guard). The handler's call is logged with the result and the state before it.
+- **The menu fix** (levels 3 and 4; its 10 words checked, else the old rule, said): the root's state at the 0x02C88288 change is kept;
+  `MenuButtonSequenceScene`'s init after the press is the main menu only for the state 2 (or a state not seen); else "... for the
+  root's state 0x4 (the game's Online menu ...): not the main menu; the run goes on": the trail, the press and pass 3's state stay,
+  WifiViewTopScene is marked ended (its last step kept; the step watch and the stall guard no longer read it). At the real main menu
+  its last step is kept for the summary too.
+- **The summary**: "back at the main menu: N; the Online menu (...) shown: N"; WifiViewTopScene's last step "(the scene ended: ...)";
+  "pass 4 (0176): InetStart given 1 ...: N; the game's InetStart handler 0x029DBE68 called: N", the Pia wrapper's and +0xF0's calls
+  with counts, the guarded calls (with the last reason), "screens after the friend list", the controller's last state.
+- `F5_probe.bat` offers 4 (`F5L4_*`, `F5L4_logs.zip`), with its steps (Join "Net friend", then Create Room; the Online menu is fine).
+- Hello string unchanged (`0101-0173`): 0176 touches only the probe.
+- Open: whether the game calls into Pia at all before the next NEX task (run 113 stopped before any); what the list and each button
+  do with the controller idle; the +0xF0 methods +0x14 / +0x24 / +0x2C / +0x44 / +0x54 / +0x64 whose failure returns weren't read
+  (they run, logged).
+
+Checked here (0176):
+- `rollback_store_test.cpp` `TestFriendsProbe0176` (game words at their addresses, the stack in Cemu's area 0x0E20E000): the setting;
+  the install all or none (a failure exit, a hook entry, a vtable slot each refuse pass 4 and keep pass 3; level 3 doesn't place it;
+  the menu words' own check); InetStart given 1 (+0x74 = 1, no stop; the NEX tasks still stopped); the handler and the controller's
+  lines; every hook run with its objects mapped (its displaced word) and each guard on a null / unmapped object (12 cases) returning 0
+  to the caller, the unguarded ones said and run, the rate limit; the Online menu (the root's state 4) kept as not the main menu and
+  then the main menu (state 2); the screens after the friend list; the stall guard at level 4; the summary's lines. **Without the fix**
+  (the menu check and InetStart's rule turned off) the same test fails as run 113 did: the Online menu taken for the main menu (the
+  press and pass 3's scene cleared), InetStart stopped with 2. `TestFriendsProbe0168` / `0172` unchanged and pass.
+- A fresh tree of 29f2f1f + 0101 - 0176: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1482 differ),
+  `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (94 bats, 0 ERROR).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0175), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0176), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).

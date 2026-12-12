@@ -586,3 +586,137 @@ result wasn't written to +0x74 (the probe misread the tasks' getters 0x02A451F0 
 both exes, because its reader skipped code), and the stall guard didn't run (it hung off the root's update, which stops after the
 press). 0175 fixes both (cemu/README.md "0175"). The next run should show the steps after TaskProfile's wait (0x022BE32C on).
 
+
+## 12. Pass 4 (patch 0176, `F5_probe.bat` 4)
+
+Run 113 (the 0175 kit, pass 3, three tries, the same each time): WifiViewTopScene's whole init chain ran, the Online menu opened, With
+Friends pushed `MeleeFriendSequenceScene` (from 0x02C887CC) and `WifiViewFriendListScene` (the made-up friend's Mii and name read),
+then the list asked for `InetStart` (lib::net's 0x0338BBDC from 0x029D9258), pass 3 stopped it with 2 as designed, and the game took
+its own error path: popup 3 (0x02A5E100 from 0x02ABB1D8), `Cleanup` and `TerminateStart` (given 1), popup 1 (from 0x02177C78),
+`MenuButtonSequenceScene`. So InetStart is the wall pass 3 left, and pass 4 gives it 1. The run also showed the probe's "back at the
+main menu" at +16.0 was the Online menu (below). Everything here was read in both exes (cross_f v288, be400445): every word named is
+the same in both.
+
+### InetStart (read)
+
+- **Its start 0x033AA144** (vtable +0x14; the task +0 is NetSystem): copies the 0x50-byte parameters at task +0xC to task +0x7C and
+  into NetSystem +0x18 on; NetSystem +0x68 byte = 0; r31 = the Pia manager `[NetSystem +0xF4]` (0x033AA1AC); 0x03397018 (which
+  tail-calls the Pia library set-up 0x0345E260 with NetSystem +0x1A8 / +0x1AC); the Pia wrapper's 0x0345E2F0, 0x0345E340, 0x0345E518,
+  0x0345E6A0 (each with task +0x7C's parameters) and 0x0345E700 (0x033AA1B8 - 0x033AA1E4); `[0x103408D8]` byte 0 = 1, +4 = NetSystem;
+  0x03394D20([0x104292E8], 0); 0x03395E9C(NetSystem) (the backend: 0x0338EE3C's result or [NetSystem +0xEC]) and its vtable (at +0x5C)
+  +0x24; 0x033934BC(NetSystem +0x100). **It makes Pia's objects**: 0x0345E2F0 creates NexFacade (0x03ADB298 - 0x03ADB4BC; read as
+  `[0x104501F8]` by 0x0345E700 / 0x0345E8E8 / +0xF0's +0x1C), 0x0345E340 / 0x0345E518 the transport (`[0x10450294]`, read unchecked
+  at 0x0345E3B8 / 0x0345E598). Pass 4 doesn't run it, so these stay unmade (logged at the press and at InetStart).
+- **Its update 0x033AA24C** (state +0x78): r30 = `[NetSystem +0xF0]` (0x033AA270), its vtable at +0x5C (0x033AA284); state 0 calls
+  vtable +0x1C (0x033AA288): 0 -> the error (2, the error info from the object's +0x30 - +0x44), else state 1; state 1 calls +0x24
+  (0x033AA2B4): its result to +0x74 (0x033AA2CC). (Pass 3's "+0xF0's vtable +0x5C" meant the vtable at +0x5C, its methods +0x1C / +0x24.)
+  Its result getter 0x033AA334 is `lwz r3, 0x74(r3); blr` (run 113 wrote +0x74 through it).
+- **The request**: the room controller (NETROOM +0x132C8, 0x02294A38) sends a request with 0x029D8EE8(controller, kind): refused while
+  NETROOM +0x137B0 is set (a request busy: 0x029EB730, -0x3EC), else +0x44C = 0, +0x137B0 = 1 and the kind's case (jump table 0x029D8FB4):
+  0 a no-op 0x0338BBD4, **1 InetStart** (0x029D9148: its delegate the member function 0x029DBE68, 0x029D9190 / 0x029D919C; the request
+  at 0x029D9258), 2 0x029D92B0, 3 Matching B, 4 Search (0x029D9780), 5 Matching C, 6 0x029D9AC4 (Referee at 0x029D9B8C), 7 Matching A, 8
+  Update, 9 Cleanup (0x029D9F2C), 0xA TerminateStart (0x029D9F7C). Kind 1 comes from 0x029DAA68(controller, r4): when the controller
+  is idle (0x029DAA10: NETROOM not busy, +0x451 0) it calls 0x029ECC98, 0x0290C258, 0x02A1584C, sets +0x452 = r4, requests kind 1 and
+  sets +0x451 = 1 (0x029DAAC4). Its callers: the friend list's state 1 (0x0229577C -> 0x02295788, and 0x02296050) and a net scene's
+  init step (0x0217A2BC).
+- **Its handler 0x029DBE68** (controller, -, r5 the result, r6 the error info), **proven**: on **1** `0x029EE0DC(NETROOM, 2)`
+  (NETROOM +0x1379C = 2, 0x029EE0E0), NETROOM +0x137B0 = 0 (0x029DBEAC), the controller's +0x44C = 1 (0x029DBEB0); on **2**
+  `0x029EB9D0(NETROOM, error info, 0)` (NETROOM's error: run 113's popup 3 and teardown), +0x137B0 = 0, +0x44C = 2; else +0x137B0 = 0,
+  +0x44C = r5. So the game's own handler writes everything its next step reads; **pass 4 writes nothing else** (the task's +0x74 = 1,
+  as pass 3 writes 2).
+- **What comes after it (read up to here)**: the controller's update 0x029DA120 (while +0x451) waits while NETROOM +0x137B0 is set
+  (0x029DA188), then dispatches on its state +0x444 (0x029DA198; table 0x029DA1C8) with r5 = NETROOM +0x1379C (0x029DA1A8). In state 0:
+  the host flag +0x344 (set by 0x029DACE0, from 0x0217F024) with the inet state 1 -> kind 2, state 2; the join flag +0x3E8 (0x029DAD74,
+  a Join) with the inet state 2 -> kind 6, state 4; +0x441 with 2 -> kind 6, else kind 5, state 3; else the +0x3FE countdown / +0x400
+  (0x029DA888) -> kind 4, Search. States 2 / 3 / 6 on +0x44C == 1 -> 0x029D9FA0 (0x029EBE54, the own station added, state 7); state 9 ->
+  Cleanup, 0xA -> TerminateStart, 0xB -> off. With none of the flags set after InetStart's 1 the controller **stays in state 0**
+  (proven); the friend list's state 1 doesn't wait for InetStart (on the request taken it goes to its state 2, the list, 0x022957C0;
+  refused: NETROOM's error state 8, 0x029EB7FC). Join (0x02295C04 -> 0x029DAD74) or Create Room (0x029DACE0) is the player's, and the
+  next request is then kind 6 / 5 (Referee / Matching C) or kind 2 / 4 (Matching / Search), each stopped with 2 as pass 3
+  (**inferred**: which one each button takes, and what the list does while the controller idles, is what the run shows).
+
+### The Pia wrapper and NetSystem +0xF0 (read)
+
+The Pia manager is a 0x4C-byte object (ctor 0x0345DF14, no vtable; +0 NetSystem, +4 a byte (0x0345E83C: set -> 0x0345E7C8, clear
+-> the session's create 0x0345E7D0; a join, inferred), +0x20 an embedded Pia object), made at lib::net's init (0x03396EF0, from 0x0339BA54) and kept at NetSystem +0xF4 (0x03396F4C). NetSystem +0xF0 is a 0x68-byte
+object (ctor 0x033981AC; vtable 0x1019B0F8 at its +0x5C, 0x033981E8 - 0x033981F8; +0 NetSystem; +0x60 the Pia manager, set by its
++0x2C at 0x03398E20), stored at 0x03396F28. Both exist without InetStart; Pia's singletons (`[0x104501F8]` NexFacade, `[0x10450290]` the
+session, `[0x10450294]` the transport) are what InetStart (and the matching) would make. The wrapper is called only by direct `bl`
+(no pointers to it): InetStart's start, TaskMatching's helpers (0x033AB34C -> 0x0345E8E8, 0x033AB354 -> 0x0345E83C, 0x033AB5CC ->
+0x0345E890), Cleanup's update (0x033A9378 -> 0x0345E890), +0xF0's +0x4C (0x03399164 -> 0x0345E944), and 0x03397028's `b` to
+0x0345E260.
+
+| hooked entry | what it is | its failure return (read) | pass 4 on a null / unmapped object |
+| --- | --- | --- | --- |
+| 0x0345E260 | Pia's library set-up | none (1 on every path) | logged, runs |
+| 0x0345E2F0 | NexFacade's create | none (1) | logged, runs |
+| 0x0345E340 | the transport's set-up (`[0x10450294]` +0x28 unchecked) | none (1) | logged ("UNGUARDED"), runs |
+| 0x0345E518 | the transport's buffers (r4 the parameters) | **0** (0x0345E55C: parameters +0x48 == 0) | r3, r4, or (+0x48 set) `[0x10450294]` -> **0** |
+| 0x0345E6A0 | the session's jobs (reads [r4]) | none (1) | logged, runs |
+| 0x0345E700 | NexFacade +0x64's vtable +0xC (`[0x104501F8]` unchecked) | none (1) | logged ("UNGUARDED"), runs |
+| 0x0345E74C | the session's settings from [r3] | none (void) | logged, runs |
+| 0x0345E7C8 | `li r3, 0; blr` (0x0345E83C's when the manager +4 is set: a join, inferred) | always 0 | logged, runs |
+| 0x0345E7D0 | the session's create (0x03B015E0 on `[0x10450290]`; [r3] +0x6C) | **0** (0x0345E80C - 0x0345E824: 0x03B015E0 < 0) | r3, [r3] or `[0x10450290]` -> **0** |
+| 0x0345E83C | create or join (0x0345E74C on [r3], then 0x0345E7C8 / 0x0345E7D0) | **0** (its callees') | r3 or [r3] -> **0** |
+| 0x0345E890 | the session's end (checks `[0x10450290]`; [r3] unchecked) | none (1) | logged ("UNGUARDED" for [r3]), runs |
+| 0x0345E8E8 | NexFacade's 0x03ADC3BC / 0x03ADBADC | none (1) | logged, runs |
+| 0x0345E944 | 0x03ADB9E8(r5 + 8) when the manager +4 is 0 | **0** (0x0345E980; 0x03ADB9E8 < 0) | r3, or (+4 clear) r5 -> **0** |
+| +0x14 0x033982C8 | an update (only when +4 == 2) | not read | logged, runs |
+| +0x1C 0x033987E0 | InetStart's update state 0 | **0** (0x0339881C: NexFacade null) | r3 -> **0** |
+| +0x24 0x03398B74 | InetStart's update state 1 | not read | logged, runs |
+| +0x2C 0x03398DCC | the set-up (+0x60 = the Pia manager) | not read | logged, runs |
+| +0x34 0x03398E84 | a stop (`[0x10450290]` checked; its vtable +0x74) | none (1) | logged, runs |
+| +0x3C 0x03398EF0 | (session) | **0** (0x03398F2C: the session null) | r3 -> **0** |
+| +0x44 0x0339900C | | not read | logged, runs |
+| +0x4C 0x03399134 | 0x0345E944 on +0x60 | **0** (0x033991D0) | r3 or +0x60 -> **0** |
+| +0x54 0x033991EC | | not read | logged, runs |
+| +0x5C 0x03399BC4 | (+4 = 7; session) | **0** (0x03399C00: the session null) | r3 -> **0** |
+| +0x64 0x03399C98 | | not read | logged, runs |
+| +0x6C 0x03399CE0 | (`[0x10450290]` unchecked; `[0x103408D8]`) | none (void) | logged ("UNGUARDED"), runs |
+| +0x74 0x03399D80 | (`[0x103408D8]`) | none (void) | logged, runs |
+
+The vtable's +0xC (0x03399DD0) is the destructor (`cmpwi r3, 0`), not hooked. Where a function has no failure return of its own the
+hook **doesn't make one up**: it logs the call (with which object is null or unmapped: "UNGUARDED, it runs") and runs it. So a null
+read there is the game's own (its crash, if any, is the next wall, named in the log line just before it). Every call is logged with
+the function, its caller (LR - 4), r3 - r6, r3 as mapped / null / unmapped (and whether it is NetSystem +0xF0 or the Pia manager), and
+Pia's three singletons; per function the first 8 calls, then the 16th, 32nd, ... (a guarded or unguarded-null call up to 64).
+
+### The main menu vs the Online menu (read; the fix)
+
+Both are `MenuButtonSequenceScene`, so its init (0x02189EEC, the probe's "main menu" hook since 0168) runs for both. The root's state
+enter 0x02C881D4 (r31 the root, 0x02C881E0) reads its state +0x8C (0x02C881F8) and, for 1 - 0x22 (0x02C84170), changes to
+`MenuButtonSequenceScene` (its name 0x1010DB68, the change at 0x02C88288); r31 is still the root at the change request's entry
+(0x033BA034). The state 0x2A (WifiViewTopScene) takes its child's result 1 to the state 2 (the main menu, 0x02C87E98) and 2 to the state
+4 (0x02C87AD0 / 0x02C87AD4 -> 0x02C87AFC / 0x02C87B04): **the Online menu** (run 113: 0x2 -> 0x2A, the child's result 2, the change
+from 0x02C88288 at +16.0). The probe now takes the root's state at that change (levels 3 and 4): the state 2 (or a state not seen:
+the old rule) is the main menu; any other is said ("MenuButtonSequenceScene's init ... for the root's state 0x4 (the game's Online
+menu ...): not the main menu") and the run, the scene trail and pass 3's state go on. WifiViewTopScene is marked ended there (its last
+step kept for the summary, no longer read by the step watch or the stall guard). Its 10 words are checked at levels 3 and 4; not as
+read: the old rule, said.
+
+### What pass 4 does
+
+- Everything pass 3 does (level 4 is level 3 plus this), with the main menu fix above.
+- **InetStart given 1**: its start and update not run, +0x74 = 1 through its getter; the game's handler then writes the controller's
+  state. Nothing else is written, nothing is started: Cemu stays offline (no Pia, no NEX, no socket; the game's network calls still
+  refused). TaskMatching / Search / Referee / Update / DataStore stay stopped with 2.
+- **Hooks**: the 13 Pia wrapper entries, the 13 +0xF0 methods and the handler 0x029DBE68 (27). **All or none**: 70 words (the proof
+  above: the request, the handler, the controller's reads, InetStart's start / update calls, NetSystem's stores, the failure exits),
+  the 26 entries and the 13 vtable slots (data, checked at the install); one not as read places none of pass 4, and InetStart stays
+  stopped (pass 3), said in the log and on screen. `check_gameplay_sites.py` carries the 106 code words; `check_loaded_words.py`
+  checks them as Cemu's loader leaves them.
+- **Watched each frame**: the room controller (+0x444 state, +0x44C result, +0x451 on, +0x344 host, +0x3E8 join, +0x441) and NETROOM
+  +0x1379C / +0x137B0, a line when they change (an event for the stall guard). The stall guard covers pass 4 (it runs at level >= 3).
+- **The summary** (`smash4_friends_probe.txt`): the Online menu's count next to the main menu's; "pass 4 (0176): InetStart given 1
+  ...: N; the game's InetStart handler 0x029DBE68 called: N"; the Pia wrapper's calls and +0xF0's with their counts; the guarded calls
+  (the last reason each); the screens after the friend list; the controller's last state.
+
+### What pass 4's log will answer
+
+| log line | answers |
+| --- | --- |
+| `the game's InetStart handler 0x029DBE68 ...: the result 1`, `the room controller ...: ... +0x1379C (the inet state) 2` | that the game takes InetStart's 1 (no popup 3, no Cleanup) |
+| `screens after the friend list`, the net sequence's phases | whether the list stays open and what Join / Create Room open |
+| `lib::net request ...` after it, `task ... STOPPED` | which request each button makes next (kind 6 / 5 / 2 / 4) and that it is the next wall |
+| `the Pia wrapper's 0x...`, `NetSystem +0xF0's +0x..` (and `GUARDED` / `UNGUARDED`) | which Pia calls the game makes without InetStart's objects, from where, and which the guard answered |
+| `MenuButtonSequenceScene's init ... not the main menu` | the Online menu counted right (run 113's "back at the main menu" at +16.0) |
