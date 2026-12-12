@@ -720,3 +720,125 @@ read: the old rule, said.
 | `lib::net request ...` after it, `task ... STOPPED` | which request each button makes next (kind 6 / 5 / 2 / 4) and that it is the next wall |
 | `the Pia wrapper's 0x...`, `NetSystem +0xF0's +0x..` (and `GUARDED` / `UNGUARDED`) | which Pia calls the game makes without InetStart's objects, from where, and which the guard answered |
 | `MenuButtonSequenceScene's init ... not the main menu` | the Online menu counted right (run 113's "back at the main menu" at +16.0) |
+
+## 13. Pass 5 (patch 0179, `F5_probe.bat` 5)
+
+### Pass 4 in the field (run 116, F5L4)
+
+Two tries (`F5_probe.bat` 4, the 0175 kit plus 0176), the same both times:
+
+- Online pressed once; the Online menu shown 3 times (counted right now: "back at the main menu: 0"); With Friends opened
+  `MeleeFriendSequenceScene` and `WifiViewFriendListScene` each time. The stall guard saw no stall.
+- **InetStart given 1** (x2) and the game's handler 0x029DBE68 ran (x2): NETROOM +0x1379C = 2, the controller's +0x44C = 1, no popup.
+  Pass 4's question 1 answered: **the game takes InetStart's 1**.
+- **The Pia wrapper: no call.** NetSystem +0xF0: only +0x14 (0x033982C8, 27382 calls, the per-frame one). **Guarded: none.** So
+  without InetStart's objects, nothing on the way to the next wall touches Pia.
+- The next request: **Referee** (kind 6, from 0x029D9B8C, lib::net 0x0338BF18), stopped with 2 at +0x74; the probe's note said its
+  getter doesn't read +0x74. The controller then stayed in its **state 4** (+0x44C 0) until **popup 3, about 60 s later** (at +83.5
+  after +23.6 and at +152.5 after +92.6), then `Cleanup`, `TerminateStart` (given 1) and the Online menu. The controller's flags: the
+  first try +0x441, the second +0x3E8 ("join" in pass 4's watch).
+- Tasks: 14 started and ended; results given InetStart 1 x2, Referee 2 x2, Cleanup 1 x2, TerminateStart 1 x2, TaskConfig / Profile /
+  Report / WFP 2; network calls refused: 0.
+
+So the wall is Referee, and the reason it didn't move was the probe's own: its answer went to the wrong field.
+
+### Referee's result field (read; proven)
+
+Read in both exes (cross_f v288, be400445; every word the same):
+
+- **The getter** (vtable 0x1019BC28 +0x34) is 0x033ACB08: `lwz r3, 0x80(r3); blr`. Its name is at 0x1019BC20; its ctor is called at
+  0x033AC604.
+- **+0x74 is not a result here**: the ctor builds its own completion delegate there (0x033AC60C `addic. r3, r31, 0x74`, 0x033AC638
+  `stw r31, 0(r3)`), then +0x80 = 0 (0x033AC640) and its state +0x84 = 1 (0x033AC648).
+- **+0x80 is the result**: the update 0x033AC828 returns it (0x033ACA74); its success callback writes 1 (0x033ACA90 / 0x033ACA94), its
+  error path 2 (0x033AC904 / 0x033AC908); 3 when NetSystem +0x100 is null.
+- So pass 4's 2 at +0x74 overwrote the delegate and left +0x80 = 0: the delegate caller 0x033A8DFC read 0 ("running") and the
+  controller waited (run 116's state 4) until its own timer (below).
+
+**Every other task reads +0x74.** All 18 task classes (the callers of the base ctor 0x033A8A80, each class's vtable +0x34):
+
+| task | vtable | getter | reads |
+| --- | --- | --- | --- |
+| TaskCommunity | 0x100C2F90 | 0x02A44F28 | +0x74 |
+| TaskConfig | 0x100C2FD4 | 0x02A451F0 | +0x74 |
+| TaskProfile | 0x100C3018 | 0x02A4557C | +0x74 |
+| TaskReplay | 0x100C3064 | 0x02A45A24 | +0x74 |
+| TaskReport | 0x100C30A8 | 0x02A45D6C | +0x74 |
+| TaskShared | 0x100C30F4 | 0x02A464EC | +0x74 |
+| TaskTournament | 0x100C3148 | 0x02A46E8C | +0x74 |
+| TaskWFP | 0x100C3188 | 0x02A471E0 | +0x74 |
+| TaskCleanup | 0x1019BA84 | 0x033A95CC | +0x74 |
+| DataStore | 0x1019BAC8 | 0x033A9FA4 | +0x74 |
+| InetStart | 0x1019BB20 | 0x033AA334 | +0x74 |
+| Login | 0x1019BB60 | 0x033AAA00 | +0x74 |
+| Logout | 0x1019BBA0 | 0x033AABD8 | +0x74 |
+| TaskMatching | 0x1019BBE8 | 0x033AC148 | +0x74 |
+| **Referee** | 0x1019BC28 | 0x033ACB08 | **+0x80** |
+| Search | 0x1019BC68 | 0x033ACDA8 | +0x74 |
+| TerminateStart | 0x1019BCB0 | 0x033ACF9C | +0x74 |
+| Update | 0x1019BCF0 | 0x033AD230 | +0x74 |
+
+### What the game does with Referee's result (read)
+
+- **The request**: the room controller (NETROOM `[0x102F711C]` +0x132C8) asks through 0x029D8EE8 (its kinds' table 0x029D8FB4; 14
+  callers, each a kind: 0x029DA06C 7, 0x029DA090 3, 0x029DA0C4 5, 0x029DA214 2, 0x029DA2B8 6, 0x029DA354 6, 0x029DA390 5,
+  0x029DA3E4 4, 0x029DA450 0, 0x029DA77C 9, 0x029DA7E0 10, 0x029DA9C4 0, 0x029DAABC 1, 0x029DB12C 8). Kind 6 (0x029D9AC4) builds the
+  delegate with the handler **0x029DBD34** and calls lib::net 0x0338BF18 at 0x029D9B8C. The handler only writes NETROOM +0x137B0 = 0
+  and the controller's +0x44C = the result.
+- **The controller's update** 0x029DA120 (its jump table 0x029DA1C8), **state 4** (0x029DA4B4):
+  - +0x44C **0**: waits (run 116).
+  - **1**: state 5 (0x029DA4F4): 0x033931CC, 0x0338B590 (copies NetSystem +0x100's +0xA8 record: the one Referee fetches, never
+    fetched here), then 0x02A16714 (the save data 0x0300B404(0x104D162C) and its save calls; nonzero -> NETROOM error -0x3EF).
+  - **anything else**: 0x029DA52C -> **0x029DA030, the next matching request**: +0x3E8 set -> 0x029DA020 (+0x348 == 1) picks
+    TaskMatching **kind 7** (state 6) or **kind 3** (state 2); else +0x441 set -> **kind 5** (state 3); neither -> NETROOM error
+    -0x3EC (0x029DA0E8).
+- **Chosen: 2.** It is Referee's own error value; the game reads it as "no referee data" and goes on to the matching request,
+  without the record 1 would copy or the save write 1 would make. Proven from the code; what the run does next is the field's answer.
+
+### The tasks after Referee (read)
+
+- **TaskMatching** (vtable 0x1019BBE8, getter +0x74): kind 7 (0x029D9BE4), kind 3 (0x029D94AC -> 0x0338C270 at 0x029D95EC), kind 2
+  (0x029D92B0, 0x0338C270 at 0x029D9454) with the handler **0x029DBCB0**, kind 5 (0x029D97D8: 0x0338C61C at 0x029D994C, or
+  0x0338C5F4 -> 0x0338C438 at 0x029D9A6C) with **0x029DBD50**. On 2 / 3 the handlers write +0x458 = 2 and call NETROOM's error
+  0x029EB9D0 (0x029DBD04 / 0x029DBDA4); the states 2 / 3 / 6 then go to the state 0 (0x029DA5D4, 0x029D87A8). On **1** they go to
+  0x029D9FA0: the controller makes its own station through the lib::net session object (0x029EBE54), state 7 (0x029D8470), and waits
+  up to 0x708 frames for NETROOM +0x2E00 == 2, else -0x3EC. That needs a real NEX / Pia session (the matchmake session and its
+  station): **no local answer gets further, so TaskMatching stays stopped with 2** (as passes 3 and 4) and is logged.
+- **Cleanup** (kind 9) and **TerminateStart** (kind 10): the teardown after an error, given 1 (pass 3's rule).
+- **Search** (kind 4) and **Update** (kind 8): not on this path; stopped with 2.
+
+### The 60 s popup (read; proven)
+
+The flags come with a timer: 0x029DAD74 (from the friend list 0x02295C04, which copies 0xA0 bytes to +0x348 and sets +0x348 = 1)
+sets +0x3E8; 0x029DAEB8 (from 0x0217F114) and 0x029DAF4C (from 0x02295F48 / 0x02295F74; the list entry +0x988, words to +0x404 /
++0x408) set +0x441 (+0x440 0 / 1). Each starts 0x029DAC78 (+0x46C = 1, +0x474 = 0xE10 frames, +0x470 = 0). 0x029DB378, called
+from NETROOM's 0x029ED1D8, counts it; at the limit NETROOM's error -0x3EB (0x029ED1EC / 0x029ED1F4): **run 116's popup 3, 60 s
+after the flag**. Which button sets which flag is **inferred** (pass 4 called +0x3E8 "join"; the friend list's entry route makes
++0x441 look like joining the friend's room, the 0xA0-byte copy like a room's settings).
+
+### What pass 5 does
+
+- Everything pass 4 does (level 5 is level 4 plus this).
+- **Referee given 2 at +0x80**, the field its getter reads: its start and update not run, its +0x74 delegate left alone. The probe's
+  result writer now writes each task's getter field (the 18-entry table above; only Referee's isn't +0x74). Nothing else is written,
+  nothing started: Cemu stays offline (no Nintendo or Pretendo connection, no NEX or Pia object made or faked, no online files).
+- **Logged from Referee on**: each task's start ("[fp] 0179 ... task NAME: vtable, its result getter reads +0x..; asked by: ..."),
+  the request's kind and site and the caller's lr (a back-chain walk, at most 8 frames), the request at lib::net's queue, the game's
+  Referee handler 0x029DBD34 and the matching handlers 0x029DBCB0 / 0x029DBD50 (the controller, the result, its state). The watch
+  line adds +0x348, +0x440, +0x458, the timer (+0x46C, its limit +0x474) and NETROOM +0x2E00.
+- **3 hooks, all or none**: 86 code words (Referee's ctor / update / getter, the request, the kinds' builders, the handlers, the
+  controller's state 4 / 5 and 0x029DA030, the timer, the flag setters), the 18 getters (slot and word) and the 14 request sites,
+  checked at the install. One not as read: "pass 5 NOT placed", Referee stopped as pass 4. `check_gameplay_sites.py` carries the 134.
+- **TaskMatching stays stopped with 2**: the game then takes its error path (+0x458 = 2, NETROOM's error), which is what the log
+  should show.
+
+### What pass 5's log will answer
+
+| log line | answers |
+| --- | --- |
+| `task Referee ... reads +0x80`, `Referee given 2 through its getter's +0x80` | the answer reached the field the game reads |
+| `the game's Referee handler 0x029DBD34 ...: the result 2` | the game took it (+0x44C = 2) |
+| `task TaskMatching ...: asked by: ... the kind 7 / 3 / 5 ...` | which matching request each button makes (+0x3E8 or +0x441, +0x348) |
+| `the game's matching handler 0x029DBCB0 / 0x029DBD50 ...: the result 2`, the watch's +0x458 | the matching wall and the game's error path after it |
+| the popup's time against the flag's, the watch's timer | whether the 60 s timer or the matching error ends the try |
+| `tasks after Referee` | anything the reading missed (a task not in the table, a request site not in the 14) |

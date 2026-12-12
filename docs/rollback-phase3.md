@@ -3458,6 +3458,18 @@ object it reads was never made and the function has a failure answer of its own,
 the main menu by the menu state the game enters. Details: cemu/README.md "0176", docs/with-friends-piggyback.md 12.
 Built in Actions run 48913327000 (Cemu.exe sha1 0fdfb196...); kit `cemu-smash4-0176-friend-kit-F5.zip` sent.
 
+## Run 113b: pass 4 in the field (F5L4)
+
+The 0176 kit, `F5_probe.bat` 4, two tries, the same both times (logs F5L4; the run's field number is 116). InetStart's 1 was taken:
+the game's own handler ran, no popup, and nothing on the way to the next wall called the game's Pia code (none guarded). The next
+request was Referee (NEX's match-result service), which pass 4 stopped with 2; the game waited in place and showed its error about
+60 s later (its own room timer, read in its code), then tore down to the Online menu. Reading Referee's code showed why it never moved:
+its result lives at +0x80, not at +0x74 where every other task keeps it, so pass 4's answer overwrote Referee's completion delegate and
+the game kept reading "running". 0179 is pass 5 (`F5_probe.bat` 5): Referee given 2 at +0x80 (the value the room controller takes on
+to the matching request without copying a record never fetched or writing save data), each task from Referee on logged with its
+request kind, site and caller, and the game's Referee and matching handlers logged; TaskMatching (which needs a real session) stays
+stopped. Details: cemu/README.md "0179", docs/with-friends-piggyback.md 13.
+
 ## Run 114: the first two-PC match clean, the second refused for the rules (0177); runs 117 - 119
 
 Two PCs over iroh (the F4 bats), the host never opening the Rules screen.

@@ -86,7 +86,9 @@
 // watches each frame (OnPadRead: WifiViewTopScene's step and the stall guard without the root's update).
 // 0178 (run 120's rematch crash): the sound stream's FS objects left out again at every session's start, and at a rollback when noted
 // since the last live save; the crash report's guest thread (TestStream0178).
-// Build and run against a Cemu tree with patches 0101-0178 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0179: the With Friends probe's pass 5 (TestFriendsProbe0179: Referee given 2 through its getter's +0x80, the game's consumer modelled,
+// the tasks after it logged with their getters and who asked; the getter table and the request sites all or none).
+// Build and run against a Cemu tree with patches 0101-0179 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
@@ -17732,7 +17734,7 @@ static void TestFriendsProbe0176()
 
 	// 1. the setting: 4 / inet / pia; the others as before (a bad value still 1)
 	for (const auto& [v, l] : { std::pair<const char*, int>{ "4", 4 }, { "inet", 4 }, { "PIA", 4 }, { "3", 3 }, { "tasks", 3 }, { "2", 2 },
-		{ "1", 1 }, { "bogus", 1 }, { "5", 1 }, { "off", 0 } })
+		{ "1", 1 }, { "bogus", 1 }, { "6", 1 }, { "off", 0 } })
 	{
 		setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", v, 1);
 		RbNetReadSettings();
@@ -18107,6 +18109,386 @@ static void TestFriendsProbe0176()
 		"and the room controller logged, every Pia wrapper / NetSystem +0xF0 hook run with its objects mapped and guarded on a null or unmapped "
 		"one (its own failure value 0) or said and run, the log rate limited, the Online menu vs the main menu (run 113's case), the screens "
 		"after the friend list, the stall guard, the summary's pass 4 lines\n");
+}
+
+// 0179: the With Friends probe's pass 5 (CEMU_SMASH4_NET_FRIENDS_PROBE=5): the setting (5 / referee / match), the install (pass 5's words,
+// the 18 tasks' result getters and their vtable slots, the controller's 14 request sites all or none; not without pass 4; level 4 doesn't
+// place it), Referee given 2 through its getter's +0x80 (run 116: pass 3's 2 went nowhere, its getter isn't +0x74, the controller's state 4
+// waited for 60 s) with the game's consumer modelled (the delegate caller's getter call, the handler 0x029DBD34, the state 4 -> 0x029DA030's
+// next request by the flags), the request's call chain up to the controller's request site and its kind, the tasks after Referee logged and
+// left as pass 3 has them (TaskMatching stopped with 2 at its +0x74), a getter not in the table not written, the handlers' logs, the
+// watch line's extra fields, the summary's pass 5 lines
+constexpr uint32 FP5_CTL_OFF = 0x132C8, FP5_TASK2 = 0x2F210000, FP5_VT_X = 0x2F211000, FP5_GETTER_X = 0x2F212000;
+static void Fp5Code()
+{
+	Fp4Code();
+	for (const RbF2Word& w : s_fp5Words)
+		memory_writeU32(w.a, w.w);
+	for (const RbFp5Getter& g : s_fp5Getters)
+	{
+		memory_writeU32(g.vt + 0x34, g.getter);
+		memory_writeU32(g.getter, 0x80630000u | g.off);
+		memory_writeU32(g.getter + 4, 0x4E800020);
+	}
+	for (const RbFp5Kind& k : s_fp5Kinds)
+		memory_writeU32(k.site, k.word);
+}
+// a task as its ctor leaves it: its name, its vtable (the game's: the getter table finds it by it); Referee's +0x74 its completion
+// delegate's object (the task itself, 0x033AC638), its result +0x80 0, its state +0x84 1
+static void Fp5Task(uint32 task, const char* name, uint32 vt)
+{
+	FpTask(task, name, task == FP3_TASK ? FP_NAMES : FP_NAMES + 0x40);
+	memory_writeU32(task + 0x70, vt);
+	memory_writeU32(task + 0x80, 0);
+	if (strcmp(name, "Referee") == 0)
+	{
+		memory_writeU32(task + 0x74, task);
+		memory_writeU32(task + 0x84, 1);
+	}
+}
+// the stack at lib::net's task queue (0x033AC4D0, r1 0x033AC48C's frame): 0x0338B764's return, the request API's, the controller request's
+// (0x029D8EE8, its frame 0x298), the controller's (ctlSite: a bl 0x029D8EE8), the controller update's caller; the chain's end
+static uint32 Fp5Stack(uint32 apiRet, uint32 reqRet, uint32 ctlSite)
+{
+	const uint32 sp = FP3_STACK;
+	memset(memory_base + sp, 0, 0x800);
+	const uint32 f[] = { sp, sp + 0x18, sp + 0x30, sp + 0x60, sp + 0x60 + 0x298, sp + 0x60 + 0x298 + 0x30, sp + 0x60 + 0x298 + 0x60 };
+	const uint32 ret[] = { 0x0338B788, apiRet, reqRet, ctlSite + 4, 0x029ED1A0 };
+	for (int i = 0; i < 6; i++)
+		memory_writeU32(f[i], f[i + 1]);
+	for (int i = 0; i < 5; i++)
+		memory_writeU32(f[i + 1] + 4, ret[i]);
+	return sp;
+}
+static void Fp5Queue(PPCInterpreter_t& cpu, uint32 task, uint32 apiRet, uint32 reqRet, uint32 ctlSite)
+{
+	cpu.gpr[1] = Fp5Stack(apiRet, reqRet, ctlSite);
+	cpu.gpr[3] = task - 8;
+	cpu.instructionPointer = RB_FP3_QUEUE;
+	HLE_Fp3Queue(&cpu);
+}
+// the game's side of a finished task (read): the delegate caller 0x033A8DFC calls the getter (vtable +0x70's +0x34: "lwz r3, D(r3); blr")
+// and the controller's Referee handler 0x029DBD34 (NETROOM +0x137B0 = 0, +0x44C = r5); the state 4 (0x029DA4B4): 1 -> 5, 0 waits, else
+// 0x029DA030: +0x3E8 -> the kind 7 / state 6 (+0x348 == 1) or the kind 3 / state 2, +0x441 -> the kind 5 / state 3, else NETROOM's error.
+// Returns the kind asked for next (-1 none)
+static int Fp5Game(uint32 task, uint32 ctl, uint32 netroom)
+{
+	const uint32 g = memory_readU32(memory_readU32(task + 0x70) + 0x34);
+	const uint32 w = memory_readU32(g);
+	const uint32 r5 = (w >> 16) == 0x8063 ? memory_readU32(task + (w & 0xFFFF)) : 0;
+	memory_writeU8(netroom + 0x137B0, 0);
+	memory_writeU32(ctl + 0x44C, r5);
+	if (memory_readU32(ctl + 0x444) != 4)
+		return -1;
+	if (r5 == 1)
+	{
+		memory_writeU32(ctl + 0x444, 5);
+		return -1;
+	}
+	if (r5 == 0)
+		return -1;                                       // waits (run 116)
+	if (memory_readU8(ctl + 0x3E8))
+	{
+		const bool a = memory_readU32(ctl + 0x348) == 1;
+		memory_writeU32(ctl + 0x444, a ? 6 : 2);
+		return a ? 7 : 3;
+	}
+	if (memory_readU8(ctl + 0x441))
+	{
+		memory_writeU32(ctl + 0x444, 3);
+		return 5;
+	}
+	return -1;
+}
+
+static void TestFriendsProbe0179()
+{
+	const auto cfg0 = s_netCfg;
+	const int rbMode0 = s_rbMode;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0179_friends.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto summary = [] {
+		std::ifstream f(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt"));
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	const fs::path idFile = ActiveSettings::GetConfigPath("smash4_net_fake_id.txt");
+	std::error_code ec;
+	unsetenv("CEMU_SMASH4_NET");
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS");
+	s_fp3ProfDone = false;
+
+	// 1. the setting: 5 / referee / match; 4 as before; a bad value still 1
+	for (const auto& [v, l] : { std::pair<const char*, int>{ "5", 5 }, { "referee", 5 }, { "MATCH", 5 }, { "4", 4 }, { "inet", 4 }, { "3", 3 },
+		{ "6", 1 }, { "off", 0 } })
+	{
+		setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", v, 1);
+		RbNetReadSettings();
+		CHECK(s_fpLevel == l && FriendsProbeLevel() == l);
+	}
+
+	// 2. the install at level 5: a word not as read (a pass 5 word, a getter's vtable slot, a getter's word, a request site, a pass 4 word):
+	// pass 4 (or 3) placed, none of pass 5
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "5", 1);
+	RbNetReadSettings();
+	auto noneOf5 = [&] {
+		CHECK(memory_readU32(RB_FP5_REF_HANDLER) == 0x3D80102F && memory_readU32(RB_FP5_MATCH_HANDLER) == 0x7C0802A6 &&
+			memory_readU32(RB_FP5_MATCH5_HANDLER) == 0x7C0802A6);
+	};
+	const char* why5[] = {
+		"[fp] 0179: pass 5 NOT placed (0x029dbd48 is 0x90a30450, expected 0x90a3044c (stw r5, 0x44c(r3): the controller's result = r5)): Referee "
+			"stays stopped as pass 4",
+		"[fp] 0179: pass 5 NOT placed (Referee's vtable 0x1019bc28 +0x34 is 0x033acb10, expected 0x033acb08)",
+		"[fp] 0179: pass 5 NOT placed (TaskMatching's getter 0x033ac148 is 0x80630078 0x4e800020, expected lwz r3, 0x74(r3); blr)",
+		"[fp] 0179: pass 5 NOT placed (0x029da06c is 0x4bffee7c, expected 0x4bffee7d (the controller's request, the kind 7))",
+		"[fp] 0179: pass 5 NOT placed (pass 4 isn't placed)",
+	};
+	for (int k = 0; k < 5; k++)
+	{
+		Fp5Code();
+		if (k == 0)
+			memory_writeU32(0x029DBD48, 0x90A30450);
+		else if (k == 1)
+			memory_writeU32(0x1019BC28 + 0x34, 0x033ACB10);
+		else if (k == 2)
+			memory_writeU32(0x033AC148, 0x80630078);
+		else if (k == 3)
+			memory_writeU32(0x029DA06C, 0x4BFFEE7C);
+		else
+			memory_writeU32(0x0345E55C, 0x38600001);     // a pass 4 failure exit: pass 4 not placed
+		RbFpInstall();
+		CHECK(s_fpOn && s_fp3Hooks && !s_fp5On && (k == 4 ? !s_fp4On && s_fpHooked == 11 + 12 + 3 : s_fp4On && s_fpHooked == 11 + 12 + 3 + 27));
+		CHECK(has(why5[k]));
+		noneOf5();
+	}
+	CHECK(summary().find("pass 5 (0179): NOT placed (its code words or the getter table aren't the ones read, or pass 4 isn't placed: see "
+		"smash4_probe.log): Referee stopped as pass 4") != std::string::npos);
+	Fp5Task(FP3_TASK, "Referee", 0x1019BC28);           // not placed: Referee stopped (pass 3 / 4), its +0x80 not written
+	FpStart(cpu, FP3_TASK);
+	CHECK(s_fpTasks[FP3_TASK].forced == 2 && s_fpTasks[FP3_TASK].stop);
+	FpUpdate(cpu, FP3_TASK);
+	CHECK(memory_readU32(FP3_TASK + 0x80) == 0 && memory_readU32(FP3_TASK + 0x74) == FP3_TASK);
+	FpEnd(cpu, FP3_TASK, RB_FP_TERR);
+	// level 4: pass 5 not placed (nothing said of it), Referee stopped as before
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "4", 1);
+	RbNetReadSettings();
+	Fp5Code();
+	RbFpInstall();
+	CHECK(s_fp4On && !s_fp5On && s_fpHooked == 11 + 12 + 3 + 27);
+	noneOf5();
+	// as read: 11 + 12 + 3 + 27 + 3 hooks
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "5", 1);
+	RbNetReadSettings();
+	Fp5Code();
+	g_notes.clear();
+	RbFpInstall();
+	CHECK(s_fpOn && s_fp3Hooks && s_fp4On && s_fp5On && s_fpHooked == 11 + 12 + 3 + 27 + 3);
+	CHECK(memory_readU32(RB_FP5_REF_HANDLER) == (1u << 26) && memory_readU32(RB_FP5_MATCH_HANDLER) == (1u << 26) &&
+		memory_readU32(RB_FP5_MATCH5_HANDLER) == (1u << 26));
+	CHECK(has(fmt::format("[fp] 0179: pass 5 (3 hooks; {} more code words, the 18 tasks' result getters (vtable +0x34) and the controller's 14 "
+		"request sites checked, the same in both exes): each task's result written where its own getter reads it (Referee's +0x80",
+		std::size(s_fp5Words))));
+	CHECK(!g_notes.empty() && g_notes.back() == "Friends probe: on (level 5, the login trick, the tasks given results, a made-up friend, InetStart "
+		"given 1, Referee given 2): Cemu offline, no netplay; press ONLINE on the main menu");
+	CHECK(summary().find("level 5 (pass 5 (0179): pass 4, each task's result written where its getter reads it, Referee given 2 through its "
+		"+0x80, the tasks after it logged)") != std::string::npos);
+	{
+		size_t n80 = 0;                                  // the table: Referee's getter the only one not +0x74
+		for (const RbFp5Getter& g : s_fp5Getters)
+			n80 += g.off != 0x74;
+		CHECK(std::size(s_fp5Getters) == 18 && n80 == 1 && RbFp5GetterOf(0x1019BC28)->off == 0x80 && RbFp5GetterOf(0x1019BBE8)->off == 0x74);
+	}
+
+	// 3. the press, the friend list, the room controller as the list's Join leaves it (0x029DAD74: +0x3E8 = 1, +0x348 = 1 from its settings,
+	// the 60-s timer), InetStart given 1 and its handler's state (inet 2), then the controller's state 0 asks for Referee (the kind 6, 0x029DA2B8)
+	Fp4Objects(false);
+	Fp4Room();
+	cpu.instructionPointer = RB_FP_PRESS;
+	HLE_FpPress(&cpu);
+	FpScene(cpu, RB_FP_CHANGE, "WifiViewTopScene");
+	FpScene(cpu, RB_FP_PUSH, "MeleeFriendSequenceScene");
+	FpScene(cpu, RB_FP_CHANGE, "WifiViewFriendListScene");
+	const uint32 ctl = FP4_NETROOM + FP5_CTL_OFF;
+	memory_writeU8(ctl + 0x451, 1);
+	memory_writeU8(ctl + 0x3E8, 1);
+	memory_writeU32(ctl + 0x348, 1);
+	memory_writeU8(ctl + 0x46C, 1);
+	memory_writeU32(ctl + 0x474, 0xE10);
+	memory_writeU32(FP4_NETROOM + 0x1379C, 2);
+	memory_writeU32(ctl + 0x444, 4);                     // 0x029DA2B8's request taken: the state 4
+	memory_writeU8(FP4_NETROOM + 0x137B0, 1);
+	FriendsProbeFrame();
+	CHECK(has("the room controller (NETROOM +0x132C8): its state +0x444 4, result +0x44C 0, on +0x451 1, host +0x344 0, join +0x3E8 1, +0x441 0; "
+		"NETROOM +0x1379C (the inet state) 2, +0x137B0 (a request busy) 1; +0x348 1, +0x440 0, +0x458 0, the timer +0x46C 1 (its limit +0x474 3600); "
+		"NETROOM +0x2E00 0"));
+	Fp5Task(FP3_TASK, "Referee", 0x1019BC28);
+	Fp5Queue(cpu, FP3_TASK, 0x0338C02C, 0x029D9B90, 0x029DA2B8);
+	CHECK(cpu.instructionPointer == RB_FP3_QUEUE + 4 && cpu.gpr[3] == FP3_TASK && s_fp5AfterRef);
+	CHECK(has("[fp] 0172 +") && has(": task Referee (0x2f200000) requested by 0x0338c028 (lib::net's Referee)"));
+	CHECK(has(": task Referee (0x2f200000) requested: the call chain 0x0338b784 < 0x0338c028 < 0x029d9b8c < 0x029da2b8 < 0x029ed19c; the controller's "
+		"request 0x029D8EE8 from 0x029da2b8: the kind 6, Referee"));
+	// its start: given 2, no stop (the run's stop not changed); the log names its getter's field
+	const std::string stop0 = s_fpLastStop;
+	const uint32 stops0 = s_fpStops;
+	cpu.gpr[12] = 0;
+	FpStart(cpu, FP3_TASK);
+	CHECK(cpu.instructionPointer == RB_FP_TSTARTED && s_fpTasks[FP3_TASK].forced == 2 && !s_fpTasks[FP3_TASK].stop);
+	CHECK(s_fpLastStop == stop0 && s_fpStops == stops0);
+	CHECK(has("task Referee (0x2f200000, vtable 0x1019bc28) starts; NEX's login state 0; pass 3: given the result 2: pass 5 (0179): 2 through its "
+		"getter's +0x80: the game's Referee handler 0x029DBD34 writes NETROOM +0x137B0 = 0 and the controller's +0x44C = 2"));
+	CHECK(has(": task Referee (0x2f200000): vtable 0x1019bc28, its result getter (+0x34) 0x033acb08 reads +0x80 (the getter table's Referee); asked "
+		"by: the call chain 0x0338b784 < 0x0338c028 < 0x029d9b8c < 0x029da2b8 < 0x029ed19c; the controller's request 0x029D8EE8 from 0x029da2b8: the "
+		"kind 6, Referee; given 2"));
+	FpUpdate(cpu, FP3_TASK);
+	CHECK(cpu.gpr[3] == 2 && cpu.instructionPointer == RB_FP_TRESULT);
+	CHECK(memory_readU32(FP3_TASK + 0x80) == 2);         // where its getter reads it
+	CHECK(memory_readU32(FP3_TASK + 0x74) == FP3_TASK);  // its completion delegate kept
+	CHECK(s_fp5RefGiven == 1 && s_fp5Written["Referee +0x80 = 2"] == 1);
+	CHECK(has("task Referee (0x2f200000): the probe's result 2 (its update not run); +0x80 = 2 (pass 5, 0179: its getter 0x033acb08 reads +0x80; "
+		"+0x74 not written, its own completion delegate (0x033AC60C - 0x033AC638): the delegate caller 0x033A8DFC hands it to the game's handler)"));
+	FpEnd(cpu, FP3_TASK, RB_FP_TERR);
+	CHECK(s_fp5Req.find(FP3_TASK) == s_fp5Req.end());
+	// the game: its getter reads 2, its handler writes +0x44C = 2, the state 4 goes on: the kind 7 (Matching A), the state 6 (run 116: 0, waited)
+	CHECK(Fp5Game(FP3_TASK, ctl, FP4_NETROOM) == 7);
+	CHECK(memory_readU32(ctl + 0x44C) == 2 && memory_readU32(ctl + 0x444) == 6);
+	// the handler's hook: logged, its displaced lis r12 run
+	cpu.gpr[3] = ctl;
+	cpu.gpr[5] = 2;
+	cpu.spr.LR = 0x033A8E70;
+	cpu.instructionPointer = RB_FP5_REF_HANDLER;
+	memory_writeU32(ctl + 0x444, 4);
+	HLE_Fp5RefHandler(&cpu);
+	CHECK(cpu.instructionPointer == RB_FP5_REF_HANDLER + 4 && cpu.gpr[12] == 0x102F0000 && s_fp5RefHandler == 1 && s_fp5RefResult == 2);
+	CHECK(has("the game's Referee handler 0x029DBD34 (from 0x033a8e6c): the controller 0x2f3132c8 (NETROOM +0x132C8), the result 2: NETROOM "
+		"+0x137B0 = 0, the controller's +0x44C = 2 (0x029DBD44 / 0x029DBD48): its state 4 goes on to 0x029DA030, the next request: the kind 7, "
+		"Matching A (+0x3E8 set, +0x348 1), the state 6 (its state +0x444 4)"));
+	cpu.gpr[5] = 0;
+	cpu.instructionPointer = RB_FP5_REF_HANDLER;
+	HLE_Fp5RefHandler(&cpu);
+	CHECK(has("the result 0: NETROOM +0x137B0 = 0, the controller's +0x44C = 0 (0x029DBD44 / 0x029DBD48): its state 4 waits on 0 (run 116's, until "
+		"the room's 60-s timer)"));
+	// the other flags: +0x3E8 with +0x348 not 1 -> the kind 3; +0x441 -> the kind 5; neither -> NETROOM's error
+	memory_writeU32(ctl + 0x348, 0);
+	CHECK(RbFp5NextText(ctl) == "the kind 3, Matching B (+0x3E8 set, +0x348 not 1), the state 2");
+	memory_writeU32(ctl + 0x444, 4);
+	CHECK(Fp5Game(FP3_TASK, ctl, FP4_NETROOM) == 3 && memory_readU32(ctl + 0x444) == 2);
+	memory_writeU8(ctl + 0x3E8, 0);
+	memory_writeU8(ctl + 0x441, 1);
+	CHECK(RbFp5NextText(ctl) == "the kind 5, Matching C (+0x441 set), the state 3");
+	memory_writeU32(ctl + 0x444, 4);
+	CHECK(Fp5Game(FP3_TASK, ctl, FP4_NETROOM) == 5 && memory_readU32(ctl + 0x444) == 3);
+	memory_writeU8(ctl + 0x441, 0);
+	CHECK(RbFp5NextText(ctl) == "neither flag: NETROOM's error -0x3EC (0x029DA0E8)");
+	memory_writeU8(ctl + 0x3E8, 1);
+	memory_writeU32(ctl + 0x348, 1);
+
+	// 4. the task after it: TaskMatching (Matching A, the kind 7 from 0x029DA06C): logged with its getter (+0x74) and who asked, stopped with 2
+	// as pass 3 (+0x74 = 2: its handler's NETROOM error); the furthest step a matching request
+	Fp5Task(FP5_TASK2, "TaskMatching", 0x1019BBE8);
+	Fp5Queue(cpu, FP5_TASK2, 0x0338C1E0, 0x029D9D54, 0x029DA06C);
+	CHECK(has(": task TaskMatching (0x2f210000) requested: the call chain 0x0338b784 < 0x0338c1dc < 0x029d9d50 < 0x029da06c < 0x029ed19c; the "
+		"controller's request 0x029D8EE8 from 0x029da06c: the kind 7, Matching A (+0x3E8, +0x348 == 1)"));
+	CHECK(s_fpFurthest == 7 && s_fpFurthestText == "a matching request: TaskMatching (the kind 7, Matching A (+0x3E8, +0x348 == 1))");
+	FpStart(cpu, FP5_TASK2);
+	CHECK(s_fpTasks[FP5_TASK2].forced == 2 && s_fpTasks[FP5_TASK2].stop);
+	CHECK(has(": task TaskMatching (0x2f210000) after Referee: vtable 0x1019bbe8, its result getter (+0x34) 0x033ac148 reads +0x74 (the getter "
+		"table's TaskMatching); asked by: the call chain 0x0338b784 < 0x0338c1dc < 0x029d9d50 < 0x029da06c < 0x029ed19c; the controller's request "
+		"0x029D8EE8 from 0x029da06c: the kind 7, Matching A (+0x3E8, +0x348 == 1); stopped with 2"));
+	FpUpdate(cpu, FP5_TASK2);
+	CHECK(memory_readU32(FP5_TASK2 + 0x74) == 2 && memory_readU32(FP5_TASK2 + 0x80) == 0);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TERR);
+	// its handler (0x029DBCB0) and the kind 5's (0x029DBD50): logged, their displaced mflr r0 run
+	for (uint32 site : { RB_FP5_MATCH_HANDLER, RB_FP5_MATCH5_HANDLER })
+	{
+		cpu.gpr[0] = 0;
+		cpu.gpr[3] = ctl;
+		cpu.gpr[5] = 2;
+		cpu.spr.LR = 0x033A8E70;
+		cpu.instructionPointer = site;
+		HLE_Fp5MatchHandler(&cpu);
+		CHECK(cpu.instructionPointer == site + 4 && cpu.gpr[0] == 0x033A8E70);
+	}
+	CHECK(s_fp5MatchHandler == 2 && s_fp5MatchResult == 2);
+	CHECK(has("the game's matching handler 0x029dbcb0 (the kinds 2 / 3 / 7; from 0x033a8e6c): the controller 0x2f3132c8, the result 2: NETROOM's "
+		"error 0x029EB9D0 (0x029DBD04), +0x458 = 2, +0x44C = 2: its state back to 0 (0x029DA5D4)"));
+	CHECK(has("the game's matching handler 0x029dbd50 (the kind 5; from 0x033a8e6c): the controller 0x2f3132c8, the result 2: NETROOM's error "
+		"0x029EB9D0 (0x029DBDA4)"));
+	// a task whose getter isn't in the table and reads another field: not written (said), listed with it
+	Fp5Task(FP5_TASK2, "Unknown", FP5_VT_X);
+	memory_writeU32(FP5_VT_X + 0x34, FP5_GETTER_X);
+	memory_writeU32(FP5_GETTER_X, 0x80630090);
+	memory_writeU32(FP5_GETTER_X + 4, 0x4E800020);
+	memory_writeU32(FP5_TASK2 + 0x90, 0);
+	cpu.gpr[1] = 0;                                      // no stack: no chain
+	cpu.gpr[3] = FP5_TASK2 - 8;
+	cpu.instructionPointer = RB_FP3_QUEUE;
+	HLE_Fp3Queue(&cpu);
+	FpStart(cpu, FP5_TASK2);
+	CHECK(has(": task Unknown (0x2f210000) after Referee: vtable 0x2f211000 (not a task the getter table read), its result getter (+0x34) "
+		"0x2f212000 reads +0x90 (not in the getter table: read now); asked by: (no call chain read); given 2"));
+	FpUpdate(cpu, FP5_TASK2);
+	CHECK(memory_readU32(FP5_TASK2 + 0x90) == 0 && memory_readU32(FP5_TASK2 + 0x74) == 0);
+	CHECK(has("task Unknown (0x2f210000): the probe's result 2 (its update not run); its result getter (vtable 0x2f211000 +0x34 = 0x2f212000) "
+		"isn't \"lwz r3, 0x74(r3); blr\": +0x74 not written"));
+	FpEnd(cpu, FP5_TASK2, RB_FP_TERR);
+	// a teardown after it: given 1 at +0x74 as pass 3 (its getter the table's +0x74)
+	Fp5Task(FP5_TASK2, "TaskCleanup", 0x1019BA84);
+	FpStart(cpu, FP5_TASK2);
+	FpUpdate(cpu, FP5_TASK2);
+	CHECK(memory_readU32(FP5_TASK2 + 0x74) == 1);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+
+	// 5. the summary's pass 5 lines (written at the probe's next event: here by hand); a new press clears the run's list
+	RbFpWriteSummary("the test");
+	{
+		const std::string s = summary();
+		CHECK(s.find("pass 3: results given (written where each task's getter reads it: +0x74, Referee's +0x80 (0179)): ") != std::string::npos &&
+			s.find("Referee 2 x1") != std::string::npos);
+		CHECK(s.find("pass 5 (0179): Referee given 2 through its getter's +0x80 (0x033ACB08): 1; the game's Referee handler 0x029DBD34 called: 2 "
+			"(the last result 0); the matching handlers 0x029DBCB0 / 0x029DBD50 called: 2 (the last result 2)\n") != std::string::npos);
+		CHECK(s.find("pass 5: results written at a getter's own field (not +0x74): Referee +0x80 = 2 x1\n") != std::string::npos);
+		CHECK(s.find("pass 5: tasks after Referee: TaskMatching (vtable 0x1019bbe8, +0x74; the kind 7 from 0x029da06c; stopped with 2) > Unknown "
+			"(vtable 0x2f211000, +0x90; given 2) > TaskCleanup (vtable 0x1019ba84, +0x74; given 1)\n") != std::string::npos);
+		CHECK(s.find("got as far as: a matching request: TaskMatching (the kind 7, Matching A (+0x3E8, +0x348 == 1))") != std::string::npos);
+	}
+	cpu.instructionPointer = RB_FP_PRESS;
+	HLE_FpPress(&cpu);
+	CHECK(!s_fp5AfterRef && s_fp5After.empty() && s_fp5Req.empty());
+	cpu.spr.LR = 0x02C87F00;
+	cpu.instructionPointer = RB_FP_MENU;
+	HLE_FpMenu(&cpu);
+	CHECK(summary().find("pass 5: tasks after Referee: (Referee not requested)\n") != std::string::npos);
+
+	// 6. off again: nothing installed; the sites back to the game's for the tests after
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	RbNetReadSettings();
+	Fp5Code();
+	RbFpInstall();
+	CHECK(!s_fpOn && !s_fp4On && !s_fp5On && FriendsProbeLevel() == 0);
+	memory_writeU32(RB_FP_T1, RB_FP_T1_WORD);
+	memory_writeU32(RB_FP3_LIBNET_PTR, 0);
+	for (uint32 a : { RB_FP_NETSYS_PTR, RB_FP_NETROOM_PTR, RB_FP4_NEXF, RB_FP4_SESSION, RB_FP4_TRANSPORT })
+		memory_writeU32(a, 0);
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_log.close();
+	std::remove(lp.c_str());
+	fs::remove(idFile, ec);
+	std::remove(ActiveSettings::GetUserDataPath("smash4_friends_probe.txt").string().c_str());
+	printf("0179: the With Friends probe's pass 5: the setting (5 / referee / match), the install (its words, the 18 getters and their vtable "
+		"slots, the 14 request sites all or none; not without pass 4; not at level 4), Referee given 2 through its getter's +0x80 (its +0x74 "
+		"delegate kept; the game's getter, handler and state 4 modelled: the next request by the flags, the kinds 7 / 3 / 5), the request's "
+		"call chain and kind, the tasks after it logged and left as pass 3 has them (TaskMatching stopped with 2 at +0x74), a getter not in the "
+		"table not written, the handlers' hooks, the watch line, the summary's pass 5 lines\n");
 }
 
 // 0178 (run 120: the host crashed in the rematch, session 2 frame 3856): the sound stream's FS objects left out of the snapshot again
@@ -18860,6 +19242,7 @@ int main()
 	TestFriendsProbe0168();                              // 0168
 	TestFriendsProbe0172();                              // 0172
 	TestFriendsProbe0176();                              // 0176
+	TestFriendsProbe0179();                              // 0179
 	TestStream0178();                                    // 0178
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

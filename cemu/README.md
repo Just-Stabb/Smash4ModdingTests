@@ -7664,8 +7664,69 @@ Checked here (0178):
 - A fresh tree of 29f2f1f + 0101 - 0178: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1515 differ),
   `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (0 ERROR).
 
+### 0179: the With Friends probe's pass 5: Referee answered at its getter's +0x80, the tasks after it logged (run 116)
+
+Run 116 (`F5_probe.bat` 4, the F5L4 logs, two tries): pass 4 went through the Online menu and With Friends to the friend list;
+InetStart was given 1 both times and its handler 0x029DBE68 ran (twice), no Pia wrapper function was called, NetSystem +0xF0's +0x14
+was (27382 times, never guarded). Then the controller asked for **Referee** (from 0x029D9B8C, lib::net 0x0338BF18): pass 4 stopped it
+with 2 at +0x74, the run's note said its getter doesn't read +0x74, and the controller sat in its state 4 until popup 3 came up about
+60 s later (both tries), then Cleanup, TerminateStart and the Online menu.
+
+What was read (cross_f v288 and be400445; all 86 code words, the 14 request sites and the 18 getters' 34 words the same in both;
+docs/with-friends-piggyback.md 13 has the full reading):
+- **Referee's result is +0x80, not +0x74.** Its getter 0x033ACB08 is `lwz r3, 0x80(r3); blr`. Its ctor writes its own completion
+  delegate at +0x74 (0x033AC60C - 0x033AC638), +0x80 = 0 (0x033AC640) and its state +0x84 = 1; its update 0x033AC828 returns +0x80
+  (0x033ACA74), its success callback writes 1 (0x033ACA90), its error path 2 (0x033AC904), 3 when NetSystem +0x100 is null. So pass
+  4's 2 at +0x74 overwrote the delegate and the game read +0x80 = 0: "still running", run 116's wait. Proven.
+- **Every other task's getter reads +0x74** (all 18 found through the callers of the base ctor 0x033A8A80: TaskCommunity, Config,
+  Profile, Replay, Report, Shared, Tournament, WFP, Cleanup, DataStore, InetStart, Login, Logout, TaskMatching, Referee, Search,
+  TerminateStart, Update). Proven; the table's getter words are checked at the install.
+- **The consumer.** The Referee request (kind 6, 0x029D9AC4) hands the delegate caller 0x033A8DFC the game's handler 0x029DBD34, which
+  only writes NETROOM +0x137B0 = 0 and the controller's +0x44C = the result. The controller's update 0x029DA120 (its jump table
+  0x029DA1C8), state 4 (0x029DA4B4): **0** waits; **1** goes to state 5 (0x029DA4F4: 0x033931CC, 0x0338B590 copying NetSystem +0x100's
+  +0xA8 record, which Referee never fetched here, then 0x02A16714, a save-data write, nonzero -> NETROOM error -0x3EF); **anything
+  else** goes to 0x029DA52C -> 0x029DA030, the next matching request: +0x3E8 set -> TaskMatching kind 7 (state 6) or kind 3 (state
+  2, by +0x348 == 1, 0x029DA020); +0x441 set -> kind 5 (state 3); neither -> NETROOM error -0x3EC (0x029DA0E8). So **2** is the
+  value that moves the game a step on without the unfetched record or a save write. Proven (the reading); the run shows it.
+- **The tasks after Referee: TaskMatching** (vtable 0x1019BBE8, getter 0x033AC148 +0x74), kinds 2 / 3 / 7 (handler 0x029DBCB0) and
+  5 (0x029DBD50). On 2 / 3 those handlers write +0x458 = 2 and call NETROOM's error 0x029EB9D0; on 1 the controller makes its own
+  station through the lib::net session object (0x029D9FA0 -> 0x029EBE54, state 7) and waits up to 0x708 frames for NETROOM +0x2E00 == 2
+  (else -0x3EC). No local answer gets further without a real session, so **TaskMatching stays stopped with 2**, as pass 3 / 4 (logged).
+- **Run 116's 60 s popup is the controller's timer**: +0x3E8 (0x029DAD74, from the friend list 0x02295C04, which copies 0xA0 bytes to
+  +0x348) and +0x441 (0x029DAEB8 / 0x029DAF4C, from 0x0217F114 and 0x02295F48 / 0x02295F74) each start 0x029DAC78 with 0xE10 frames;
+  0x029DB378 (from NETROOM's 0x029ED1D8) counts it and on expiry calls NETROOM's error -0x3EB (0x029ED1EC). Proven. Which button sets
+  which flag is inferred (pass 4's watch calls +0x3E8 "join"; run 116's first try set +0x441, its second +0x3E8).
+
+What 0179 does (`CEMU_SMASH4_NET_FRIENDS_PROBE=5` / `referee` / `match`; levels 1 - 4 as before):
+- **Pass 5 = pass 4 + Referee given 2 at +0x80** (its getter's field): its start and update not run, +0x74 (its delegate) not
+  written. `RbFp3SetResult` writes the field each task's getter reads (the 18-entry table); only Referee's differs. Nothing else
+  written, nothing started: Cemu stays offline, no NEX / Pia object is made, no online files are needed. TaskMatching, Search,
+  Update and DataStore stay stopped with 2.
+- **Each task from Referee on logged**: "[fp] 0179 +T: task NAME (0x...): vtable .., its result getter (+0x34) .. reads +0x..; asked
+  by: ..", the request's kind and site (0x029D8EE8's 14 callers) and its caller's lr from the back chain (up to 8 frames), and the
+  request line at the queue ("requested: .."). The game's Referee handler 0x029DBD34 and the matching handlers 0x029DBCB0 / 0x029DBD50
+  are hooked (displaced `lis r12` / `mflr r0`): the controller, the result, its state. The watch line adds +0x348, +0x440, +0x458,
+  the timer +0x46C / +0x474 and NETROOM +0x2E00.
+- **3 hooks, all or none**, with 86 more code words, the 18 getters (vtable slot and its word) and the 14 request sites checked at the
+  install. One not as read, or pass 4 not placed: "[fp] 0179: pass 5 NOT placed (..): Referee stays stopped as pass 4".
+- The summary: "pass 5 (0179): Referee given 2 through its getter's +0x80 (0x033ACB08): N; the game's Referee handler 0x029DBD34
+  called: N (the last result R); the matching handlers .. called: N", the results written at a getter's own field, the tasks after
+  Referee; the reach ladder gains "a matching request: TaskMatching (the kind N, ..)".
+- `F5_probe.bat` offers 5 (F5L5_logs.zip); its steps 3 and 4 no longer fall through to the next level's text. The wire protocol is
+  unchanged, the hello stays `0101-0177`.
+
+Checked here (0179):
+- `rollback_store_test.cpp` `TestFriendsProbe0179`: Referee's vtable and getter as read, given 2 at +0x80 with its +0x74 delegate
+  kept; a model of the game's consumer (the handler and the state 4 branch) asks for TaskMatching kind 7 / 3 / 5 by the flags; the
+  task and request lines with their kinds, sites and back-chain callers; the handlers' lines; TaskMatching still stopped with 2; a
+  changed word (none placed, Referee stopped as pass 4); the summary lines. **Without the fix** (Referee's policy and the +0x80 write
+  taken out) 13 checks fail: Referee stopped, +0x80 not 2, the game model's +0x44C 0 and its state staying 4 (run 116's wait),
+  no matching request, the summary.
+- A fresh tree of 29f2f1f + 0101 - 0179: the store, net mapping and iroh link tests, `check_gameplay_sites.py` (0 of 1649 differ: the
+  134 0179 sites), `check_loaded_words.py` (0 ERROR), `tools/rollback/*_test.py`, `bat_paren_check.py` (0 ERROR).
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0178), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0179), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
