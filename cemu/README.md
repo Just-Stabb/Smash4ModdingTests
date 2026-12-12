@@ -8876,6 +8876,84 @@ pump and the copy hook's frame; the battle's inputs go over CH_BATTLE to GekkoNe
 
 The field run (one PC, two Cemus with the 0192 build, `F6_host.bat` / `F6_join.bat`): see docs/with-friends-piggyback.md 24.6.
 
+### 0193: a word filter that can't check keeps the keyboard's text (the Profile screen's name and greeting edits had no effect; `CEMU_SMASH4_KBD_FILTER`)
+
+The 0191 kit's field run (one PC, Online > Internet Options > Profile, probe level 7): "editing the profile name doesn't show any
+change" and "typing in the quote tab also doesn't save any changes". The log: 0184's name keyboard opened (`kind 2, max 10, text
+"HOST" ... the game's word filter on`), Cemu's keyboard appeared, no `[pn] 0184: the name typed` line ever came, and B left the screen
+for OptionViewWifiScene with nothing changed; 0185's reader saw the save's greeting unchanged for the whole run. The cause is in the
+base game as Cemu runs it, not in 0184 / 0185: **the game's own word filter empties every filtered keyboard's text, because its word
+list isn't in Cemu's mlc** (docs/with-friends-piggyback.md 25). Cemu stays offline; only Cemu code and runtime hooks; the exes unchanged.
+
+What was read (cross_f v288 and be400445: the 78 words below the same in both, none at an import relocation; no earlier patch hooks
+0x02907A60 - 0x02907EA0 or 0x033F8C40):
+- **The keyboard task** (0x02907A60; its state +0, the kind +8, the config copy +0xC, the result's string object +0x12C: +0 the hash,
+  +0x130 the length, +0x134 the units; decided +0x1B4 from 0x02907B70) goes to its state 3 for a decided text (0x02907C04). **State 3**
+  (0x02907CFC): unless the config's +0x11C (task +0x128) turns it off, the filter `[0x102FA31C]` (0x02907D08 / 0x02907D0C), then the
+  masker 0x033F8C40(f, units): no prefix (config +0x114, task +0x120): the whole text (0x02907E0C), `srwi r12, r3, 0x1f` (0x02907E10),
+  `xori`, and on -1 **the text emptied**: 0x02907E20 `stw r29, 0x12c(r30)` (the hash), 0x02907E24 `sth r29, 0(r27)` (the first unit),
+  0x02907E28 `stw r29, 0x130(r30)` (the length; r29 0 from 0x02907A74). A prefix: the text after it on a stack copy (0x02907D80, the
+  srwi 0x02907D84; the text emptied 0x02907D88 - 0x02907D98 and copied back only on >= 0), then the whole text (0x02907DD0, the srwi
+  0x02907DD4, its emptying 0x02907DE4 - 0x02907DEC). Then '%' / U+FF05 -> '*' (0x02907E3C / 0x02907E54) and the state 4.
+- **The masker** 0x033F8C40 returns -1 when the filter's ready byte +0x11C is 0 (0x033F8C5C - 0x033F8C64), when its loader is busy
+  (0x033FD0BC / 0x033FC154), or when the mask call's nn::Result (vtable +0x24, kept at +0x14: 0x033F8CB4 - 0x033F8CBC) is an error;
+  else its count of masked words (+0x118). The filter is nn::ngc's ProfanityFilter (statically linked); its word list is the system
+  title 0005001B10053000, `/vol/storage_mlc01/sys/title/0005001b/10053000/content/%d.txt` (0x10253CB8), which Cemu's mlc has only if
+  the player dumped it. The OK-time check 0x033F8BCC **fails open** (an error result: 0x033F8BF8 `li r3, 1`, "clean"), so Cemu's
+  keyboard accepts and closes normally and only state 3 empties the text: no message, just no change.
+- **The Profile screen's result frame** (0184's reading): decided? (0x021C3160) and the length (0x021C3178 `beq 0x21c31bc`): an empty
+  text is stored nowhere, **before 0184's H4 (0x021C31A4) and the greeting's store 0x021C1D10**. B with nothing changed asks no "save
+  changes?" and writes nothing (the run's `0x2c -> 0x2d (its child's result +0xA0 0)`). The screen starts no task: it writes the save
+  itself (its state 14); TaskProfile is WifiViewTopScene's upload of an already-saved profile (it only clears the "not uploaded" flag
+  +0x18C) and **is not touched** (giving it 1 would falsely mark the profile uploaded).
+
+What 0193 does (three hooks, all or none, after the 78 words are checked):
+- **K1 0x02907E10, K2 0x02907D84, K3 0x02907DD4**, each on the `srwi r12, r3, 0x1f` (0x546C0FFE) right after a `bl 0x33f8c40` (the
+  next words: K1 / K3 `xori r12, r12, 1` 0x698C0001, K2 `stw r29, 0x130(r30)` 0x93BE0130). The HLE: when r3 < 0 **and the filter
+  couldn't check** (`[0x102FA31C]` 0, or its +0x11C 0, or its +0x14 with the sign bit), r3 = 0 ("checked, nothing masked"); then the
+  displaced srwi (r12 = r3 >> 31), IP + 4. Any other result: only the word.
+- So the game keeps the text ('%' still made '*') and its own paths do the rest: the name reaches 0184's H4 (smash4_net_name.txt, the
+  oval at once, 0183's hello due), the greeting reaches the scene's store, its "save changes?" on B and its save (0185 then sends it).
+  The same holds for every other filtered keyboard of the game (the taunts, fighter names), which had the same bug in Cemu.
+- With the word list present the filter works and the hooks change nothing; a -1 with the filter ready and a good last result (its
+  loader busy) stays the game's own emptying (logged).
+- **`CEMU_SMASH4_KBD_FILTER=fallback`** (the default) / **`game`**: the hooks only log; the game's emptying (the proof of the cause on
+  0191's behaviour). Any other value: fallback, logged.
+- **0184's H2** now says when the name keyboard ended without H4: `[pn] 0184: the name keyboard ended without a decided, non-empty text
+  (the task ...: decided +0x1B4 .., the result's length +0x130 ..): nothing saved, the oval keeps "..."` (with 0193's note when the
+  filter step emptied it). H3 keeps the task's address for it.
+- **Logged** (`[kb] 0193`): the install (3 hooks, 78 words; the word list `sys/title/0005001b/10053000/content` in Cemu's mlc
+  "present" / "missing", from `ActiveSettings::GetMlcPath`, never the path itself) or why not; each kept / emptied text: the hook, the
+  masker's result, the filter's ready byte and +0x14, the task, **the text's kind and length** (the text itself only for 0184's name
+  keyboard, which 0184 logs anyway), kept or emptied (the game's emptying address). 200 lines at most. No overlay note (nothing for
+  the player to do: no system file is needed).
+- Menus only: no gameplay or netplay path runs the keyboard task. **The netplay hello is 0101-0193** (a 0192 PC empties the names and
+  greetings typed on it; the build line says 0193).
+
+Checked here (0193):
+- `rollback_store_test.cpp` `TestKbdFilter0193`: the keyboard task's state 3 (both branches, the emptying, '%', the state 4) and the
+  masker (its ready byte, its loader, the mask call's result, the words masked in place) modelled as read. The install (a word not as
+  read: nothing placed; a setting not understood; the mlc's word list missing, then present; the path never logged). The filter not
+  ready, its list's read failed (+0x14 an error), a null filter: **the old code (the game's words at K1 - K3) empties the text, 0193
+  keeps it**, logged with its length and kind, not the text. The filter working: the same masked text with and without 0193 ("oh
+  ****, *****"), nothing logged. Its loader busy with a good last result: emptied as the game does. The prefix branch (K2, K3): the old
+  code empties, 0193 keeps; masked the same with the filter working. '%' / U+FF05 still '*'. `game`: emptied, logged. **The Profile
+  screen** (0184's model, the user's steps: Up, A, "Ana", the task's state 3 with the filter not ready, the result frame; then Down,
+  Right, A, "Good luck!"): with 0193 the name saved ("Ana\n"), shown in the oval, 0183's hello due, the next visit's oval "Ana", the
+  greeting stored by 0x021C1D10; **without 0193 these 5 fail** (nothing saved, the oval, no hello, the next visit, the greeting not
+  stored) and 0184's H2 says the keyboard ended without a text; `game`: the same, with 0193's note. The hello / build expectations
+  0101-0193, "0193 local".
+- `check_gameplay_sites.py`: 78 0193 sites; 0 of 2405 differ in both exes.
+- A fresh tree (29f2f1f + 0101 - 0193, 93 patches applied): the store test all passed, the net mapping test and the iroh link test
+  all passed, 0 of 2405 sites differ, `check_loaded_words.py` 1839 words, 0 ERROR on both exes, the `tools/rollback` Python tests OK,
+  96 bat files 0 ERROR.
+
+The field run (one PC, the 0193 build; docs/with-friends-piggyback.md 25.5): Online > Internet Options > Profile; edit the name (the
+oval) and the greeting; B -> "save changes?" -> yes; reopen; restart Cemu; on two PCs the room panel / friend list. **Proven**: the
+code path and that its -1 empties the text; that 0193's hooks keep it (the tests). **Inferred until the run**: that the masker's -1 in
+the user's Cemu comes from the missing word list (the install line's "missing" and the `[kb]` line's ready byte / +0x14 will say);
+that the game's "save changes?" and save then run as read (state 13 / 14).
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

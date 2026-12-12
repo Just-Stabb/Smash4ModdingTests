@@ -109,7 +109,9 @@
 // 0189: the room's match on the rollback session (TestRoomMatch0189: the friend sequence's phases 9 / 0xA, the battle start's input mode and
 // the seed call modelled; the settings, the install, the pings, 'S' / 's', the mark, the lockstep skipped, the arming seed, no hold, the
 // delay from 'S', the stand-in's slot, 0x80 - 0x8C dropped, 'E', the next match, a link loss, pia, without the fix).
-// Build and run against a Cemu tree with patches 0101-0192 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0193: the keyboard's word filter that can't check keeps the text (TestKbdFilter0193: the keyboard task's state 3 and the masker modelled;
+// the old code empties the text, 0193 keeps it; the filter working unchanged; the Profile screen's name and greeting through 0184's model).
+// Build and run against a Cemu tree with patches 0101-0193 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
@@ -133,6 +135,7 @@ MMURange mmuRange_MEM1{ 0xF4000000, 0x02000000, MMU_MEM_AREA_ID::MEM1, "MEM1" };
 MMURange mmuRange_FGBUCKET{ 0xE0000000, 0x04000000, MMU_MEM_AREA_ID::FGBUCKET, "FGBUCKET" };
 MMURange::MMURange(const uint32 baseAddress, const uint32 size, MMU_MEM_AREA_ID areaId, const std::string_view name, MFLAG flags) : baseAddress(baseAddress), size(size), initSize(size), areaId(areaId), name(name), flags(flags) {}
 CPUMode ActiveSettings::GetCPUMode() { return CPUMode::SinglecoreRecompiler; }
+fs::path ActiveSettings::GetMlcPath() { return ActiveSettings::GetUserDataPath("rbtest_mlc01"); }   // 0193: the word list's check
 namespace MemMapper
 {
 	bool GetWrittenPages(void*, size_t, bool, std::vector<void*>&) { return false; }
@@ -6923,7 +6926,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0192" && build.size() >= 20);
+	CHECK(patches == "0101-0193" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6938,15 +6941,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0192, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0193, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0192 here, "
-		"0101-0127 there; this build: patches 0101-0192, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0193 here, "
+		"0101-0127 there; this build: patches 0101-0193, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9426,7 +9429,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0192\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0193\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12599,7 +12602,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0192\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0193\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13356,7 +13359,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0192\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0193\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13691,7 +13694,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0192\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0193\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13905,7 +13908,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0192\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0193\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14101,8 +14104,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0192\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0192\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0193\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0193\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15250,7 +15253,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0192");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0193");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15544,8 +15547,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0192, commit local (the protocol "
-		"both PCs need: patches 0101-0192") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0193, commit local (the protocol "
+		"both PCs need: patches 0101-0193") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15555,12 +15558,12 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0192 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
+	// 2. the hello: the protocol 0101-0193 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0192" && s_netBuildId == "0192 local");
+	CHECK(s_netHelloPatches == "0101-0193" && s_netBuildId == "0193 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0192\n") != std::string::npos && h.find("\n~build=0192 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0193\n") != std::string::npos && h.find("\n~build=0193 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -16229,7 +16232,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0192\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0193\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16525,7 +16528,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0192\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0193\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19672,7 +19675,7 @@ static void TestFriendsProbe0183()
 	RbFpInstall();
 	CHECK(s_fp7On && s_fpHooked == hooked6 + 1 && memory_readU32(RB_FP7_NAME) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (1 hook; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0192): this PC's player (the station 0x7e123456, the name "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0193): this PC's player (the station 0x7e123456, the name "
 		"\"\xC3\x85nne-Marie\" from smash4_net_name.txt)", std::size(s_fp7Words))));
 	CHECK(summary().find("level 7 (pass 7 (0183): pass 6 on two PCs") != std::string::npos);
 	// 2. the link up: the hellos both ways; nn_fp's friend the other PC's player, its Mii and name; not joinable until it hosts
@@ -20611,6 +20614,399 @@ static void TestProfileName0184()
 		"each hook: %s\n", failText.c_str());
 }
 
+// 0193: the keyboard's word filter that can't check keeps the text (TestKbdFilter0193). The keyboard task's state 3 (0x02907CFC -
+// 0x02907E58, cross_f v288 = be400445) modelled as read: config +0x11C (task +0x128) off: nothing; the filter [0x102FA31C]; no prefix
+// (config +0x114, task +0x120): the masker 0x033F8C40 on the whole text, then the srwi at 0x02907E10 (K1) and the emptying 0x02907E20 -
+// 0x02907E28 on -1; a prefix: a stack copy (the prefix, a space, the rest: the string calls 0x033FDED0 / 0x033FDE68 / 0x033FDD64, inferred)
+// masked, the srwi at 0x02907D84 (K2), the text emptied (0x02907D88 - 0x02907D98) and copied back on >= 0 (the prefix and the masked rest,
+// inferred), then the whole text masked again, the srwi at 0x02907DD4 (K3), its emptying 0x02907DE4 - 0x02907DEC; '%' / U+FF05 -> '*'
+// (0x02907E3C / 0x02907E54); the length and hash redone (0x033FDEE8); the state 4. The masker as read: its ready byte +0x11C 0 -> -1; its
+// loader busy -> -1 (+0x14 untouched); the mask call's nn::Result (kept at +0x14) an error -> -1; else the count of masked words (+0x118),
+// the words masked in place. Checked: the install (a word not as read: nothing placed; the setting; the mlc's word list present /
+// missing); the filter not ready, the list missing (its result an error), a null filter: the old code empties the text, 0193 keeps it (the
+// log: the length and kind, not the text); the filter working: the same masked text with and without 0193, nothing logged; its loader busy
+// with a good last result: emptied as the game does; CEMU_SMASH4_KBD_FILTER=game: emptied, logged; the prefix branch (K2, K3); '%' still
+// made '*'; the Profile screen's name through 0184's H4 (saved, the oval, the hello due, the next visit) and its greeting through the
+// scene's store, with 0193 and without it (the old code: nothing saved, nothing stored; 0184's H2 says so)
+namespace Kb193
+{
+	constexpr uint32 TASK = Pn184::TASK, FILTER = 0x2F531000, STACK = 0x2F532000;
+	struct Filter { bool busy = false, listOk = true; std::vector<std::u16string> ng = { u"darn", u"heck" }; uint32 calls = 0; };
+	static Filter s_f;
+	static std::u16string Read(uint32 a, uint32 max = 0x40) { return RbPnRead16(a, max); }
+	static void Code()
+	{
+		for (const RbF2Word& w : s_kbWords)
+			memory_writeU32(w.a, w.w);
+	}
+	// the masker 0x033F8C40(f, units) as read
+	static sint32 Masker(uint32 f, uint32 units)
+	{
+		s_f.calls++;
+		if (!memory_readU8(f + RB_KB_F_READY))
+			return -1;                               // 0x033F8C5C - 0x033F8C64
+		if (s_f.busy)
+			return -1;                               // 0x033FD0BC / 0x033FC154 (+0x14 untouched)
+		if (!s_f.listOk)
+		{
+			memory_writeU32(f + RB_KB_F_RESULT, 0xF8840C01);   // the list's read failed (an nn::Result error)
+			return -1;
+		}
+		memory_writeU32(f + RB_KB_F_RESULT, 0);
+		std::u16string t = Read(units);
+		uint32 n = 0;
+		for (const std::u16string& w : s_f.ng)
+			for (size_t at = t.find(w); at != std::u16string::npos; at = t.find(w, at + w.size()))
+			{
+				for (size_t i = 0; i < w.size(); i++)
+					t[at + i] = u'*';
+				n++;
+			}
+		RbPnWrite16(units, t, 0x3F);
+		memory_writeU32(f + 0x118, n);
+		return (sint32)n;
+	}
+	// a masker call's srwi: the game's word, or the hook (r3 the result, r30 the task, r31 the filter); r12
+	static uint32 Srwi(PPCInterpreter_t& cpu, uint32 site, sint32 r3, uint32 f)
+	{
+		const uint32 w = memory_readU32(site);
+		if (w == RB_KB_SRWI)
+			return (uint32)r3 >> 31;
+		CHECK(w == (1u << 26));
+		cpu.gpr[3] = (uint32)r3;
+		cpu.gpr[30] = TASK;
+		cpu.gpr[31] = f;
+		cpu.gpr[29] = 0;
+		cpu.gpr[12] = 0xDEAD;
+		if (site == RB_KB_K1)
+			HLE_KbK1(&cpu);
+		else if (site == RB_KB_K2)
+			HLE_KbK2(&cpu);
+		else
+			HLE_KbK3(&cpu);
+		CHECK(cpu.instructionPointer == site + 4);
+		return cpu.gpr[12];
+	}
+	static void SetText(const std::u16string& s) { RbPnSetString(TASK + 0x12C, s); }
+	static void Empty()
+	{
+		memory_writeU32(TASK + 0x12C, 0);
+		memory_writeU16(TASK + 0x134, 0);
+		memory_writeU32(TASK + 0x130, 0);
+	}
+	// the task as the keyboard leaves it for the state 3 (decided, the text, the kind, the config's +0x114 / +0x11C)
+	static void Task(const std::u16string& text, uint32 kind, uint32 prefix = 0, uint8 off = 0)
+	{
+		for (uint32 i = 0; i < 0x1B8; i += 4)
+			memory_writeU32(TASK + i, 0);
+		memory_writeU32(TASK, 3);
+		memory_writeU32(TASK + 8, kind);
+		memory_writeU32(TASK + 0x120, prefix);
+		memory_writeU8(TASK + 0x128, off);
+		memory_writeU8(TASK + 0x1B4, 1);
+		SetText(text);
+	}
+	// the state 3 (0x02907CFC - 0x02907E70): the result's text
+	static std::u16string State3(PPCInterpreter_t& cpu)
+	{
+		if (!memory_readU8(TASK + 0x128))
+		{
+			const uint32 f = memory_readU32(RB_KB_FILTER_PTR);
+			const sint32 pre = (sint32)memory_readU32(TASK + 0x120);
+			const uint32 len = memory_readU32(TASK + 0x130);
+			if (pre > 0 && pre < (sint32)len)
+			{
+				const std::u16string text = Read(TASK + 0x134);
+				RbPnSetString(STACK + 8, text.substr(0, pre) + u" " + text.substr(pre));
+				const uint32 r12 = Srwi(cpu, RB_KB_K2, Masker(f, STACK + 0x10), f);
+				Empty();                             // 0x02907D88 - 0x02907D98
+				if ((r12 ^ 1) != 0)
+				{
+					const std::u16string m = Read(STACK + 0x10);
+					SetText(m.substr(0, pre) + m.substr(pre + 1));
+				}
+				if ((Srwi(cpu, RB_KB_K3, Masker(f, TASK + 0x134), f) ^ 1) == 0)
+					Empty();                         // 0x02907DE4 - 0x02907DEC
+			}
+			else if ((Srwi(cpu, RB_KB_K1, Masker(f, TASK + 0x134), f) ^ 1) == 0)
+				Empty();                             // 0x02907E20 - 0x02907E28
+			std::u16string t = Read(TASK + 0x134, memory_readU32(TASK + 0x130));
+			for (char16_t& c : t)
+				if (c == u'%' || c == u'％')
+					c = u'*';
+			RbPnWrite16(TASK + 0x134, t, 0x3F);
+		}
+		SetText(Read(TASK + 0x134, 0x3F));           // 0x033FDEE8: the length and hash redone
+		memory_writeU32(TASK, 4);
+		return Read(TASK + 0x134);
+	}
+	// the filter: ready (its +0x11C), its last result (+0x14)
+	static void FilterAt(uint32 f, uint8 ready, uint32 last = 0)
+	{
+		memory_writeU32(RB_KB_FILTER_PTR, f);
+		if (f)
+		{
+			memory_writeU8(f + RB_KB_F_READY, ready);
+			memory_writeU32(f + RB_KB_F_RESULT, last);
+		}
+	}
+}
+
+static void TestKbdFilter0193()
+{
+	using namespace Kb193;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0193_kbd.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto count = [&](const std::string& what) {
+		const std::string t = logText();
+		size_t n = 0;
+		for (size_t at = t.find(what); at != std::string::npos; at = t.find(what, at + 1))
+			n++;
+		return n;
+	};
+	std::error_code ec;
+	{
+		std::unique_lock _l(s_pnMu);
+		s_pnKbd = false;                             // (0184's test may leave its name keyboard open on the same task)
+		s_pnTask = 0;
+	}
+	const fs::path mlcList = ActiveSettings::GetMlcPath(RB_KB_NG_TITLE);
+	fs::remove_all(ActiveSettings::GetMlcPath(), ec);
+	unsetenv("CEMU_SMASH4_KBD_FILTER");
+	s_f = Filter();
+	const uint32 hle = 1u << 26, sites[3] = { RB_KB_K1, RB_KB_K2, RB_KB_K3 };
+
+	// 1. the install: a word not as read: nothing placed; as read: the three hooks (the mlc's word list missing); a setting not understood
+	Code();
+	memory_writeU32(0x02907E24, 0xB3BB0002);
+	RbKbInstall();
+	CHECK(!s_kbOn && memory_readU32(RB_KB_K1) == RB_KB_SRWI && memory_readU32(RB_KB_K2) == RB_KB_SRWI && memory_readU32(RB_KB_K3) == RB_KB_SRWI);
+	CHECK(has("[kb] 0193: the keyboard's word filter fallback NOT placed (0x02907e24 is 0xb3bb0002, expected 0xb3bb0000 (sth r29, 0(r27): the "
+		"first unit 0)): the game's own"));
+	Code();
+	setenv("CEMU_SMASH4_KBD_FILTER", "maybe", 1);
+	RbKbInstall();
+	CHECK(s_kbOn && s_kbMode == RB_KB_FALLBACK && has("[kb] 0193: CEMU_SMASH4_KBD_FILTER=maybe: not fallback or game: fallback"));
+	unsetenv("CEMU_SMASH4_KBD_FILTER");
+	Code();
+	RbKbInstall();
+	CHECK(s_kbOn && s_kbMode == RB_KB_FALLBACK && s_kbNgList == 0);
+	for (uint32 s : sites)
+		CHECK(memory_readU32(s) == hle);
+	CHECK(has(fmt::format("[kb] 0193: install: 3 hooks (K1 0x02907E10, K2 0x02907D84, K3 0x02907DD4; {} words as read, the same in both exes): "
+		"the keyboard task's word filter (nn::ngc's ProfanityFilter, the masker 0x033F8C40) that can't check keeps the text "
+		"(CEMU_SMASH4_KBD_FILTER=fallback; the game would empty it); the NG word list sys/title/0005001b/10053000/content in Cemu's mlc: "
+		"missing", std::size(s_kbWords))));
+	CHECK(std::size(s_kbWords) == 78);
+	CHECK(logText().find(ActiveSettings::GetMlcPath().string()) == std::string::npos);   // (never the path itself)
+
+	// each case: the old code (the game's words at K1 - K3) and 0193's, the same task and filter
+	auto run = [&](bool fix, const std::u16string& text, uint32 kind, uint32 prefix, uint32 f, uint8 ready, uint32 last) {
+		Code();
+		RbKbInstall();
+		if (!fix)
+			for (uint32 s : sites)
+				memory_writeU32(s, RB_KB_SRWI);
+		FilterAt(f, ready, last);
+		Task(text, kind, prefix);
+		return State3(cpu);
+	};
+	// 2. the filter not ready (its +0x11C 0: the word list couldn't be set up): the old code empties the text; 0193 keeps it (logged with
+	// its length and kind, not the text)
+	const std::u16string greeting = u"Let's go, Ana!";
+	CHECK(run(false, greeting, 0, 0, FILTER, 0, 0).empty() && memory_readU32(TASK + 0x130) == 0 && memory_readU32(TASK) == 4);
+	CHECK(run(true, greeting, 0, 0, FILTER, 0, 0) == greeting && memory_readU32(TASK + 0x130) == 14 && memory_readU32(TASK + 0x12C) ==
+		RbPnHash(greeting) && memory_readU32(TASK) == 4 && s_kbKept == 1);
+	CHECK(has("[kb] 0193 K1 (0x02907e10): the word filter couldn't check the text (0x033F8C40 -> -1; [0x102FA31C] 0x2f531000: ready +0x11C 0, "
+		"its result +0x14 0x00000000; the NG word list sys/title/0005001b/10053000/content in Cemu's mlc: missing): the keyboard's text (the "
+		"task 0x2f521000: the kind 0, 14 units) kept (the game would have emptied it, 0x02907e20; CEMU_SMASH4_KBD_FILTER=fallback)"));
+	CHECK(!has("Ana!"));                             // (not the text: only 0184's name is logged)
+	// 3. ready, the word list's read failed (the mask call's result an error, kept at +0x14): the same
+	s_f.listOk = false;
+	CHECK(run(false, greeting, 0, 0, FILTER, 1, 0).empty());
+	CHECK(run(true, greeting, 0, 0, FILTER, 1, 0) == greeting && has("ready +0x11C 1, its result +0x14 0xf8840c01"));
+	// a null filter: kept (the masker isn't even reached in the model: its -1 given)
+	{
+		Code();
+		RbKbInstall();
+		FilterAt(0, 0);
+		Task(greeting, 0);
+		CHECK(Srwi(cpu, RB_KB_K1, -1, 0) == 0 && cpu.gpr[3] == 0 && has("[0x102FA31C] 0x00000000: ready +0x11C ?"));
+	}
+	// 4. the filter working (ready, the list read): the same masked text with and without 0193; nothing logged
+	s_f.listOk = true;
+	const size_t lines4 = count("[kb] 0193 K");
+	const std::u16string bad = u"oh darn, heck%";
+	const std::u16string oldMasked = run(false, bad, 0, 0, FILTER, 1, 0), newMasked = run(true, bad, 0, 0, FILTER, 1, 0);
+	CHECK(oldMasked == u"oh ****, *****" && newMasked == oldMasked && count("[kb] 0193 K") == lines4);
+	CHECK(run(true, greeting, 0, 0, FILTER, 1, 0) == greeting && count("[kb] 0193 K") == lines4);
+	// 5. ready with a good last result, its loader busy (-1, +0x14 untouched): the game's own emptying (0193 keeps only "couldn't check")
+	s_f.busy = true;
+	CHECK(run(true, greeting, 0, 0, FILTER, 1, 0).empty() && s_kbBusy == 1);
+	CHECK(has("[kb] 0193 K1 (0x02907e10): the word filter returned -1 with its list loaded (its loader busy?) on the text (0x033F8C40 -> -1; "
+		"[0x102FA31C] 0x2f531000: ready +0x11C 1, its result +0x14 0x00000000;") && has("emptied (the game's own, 0x02907e20: 0193 keeps only a "
+		"text the filter can't check)"));
+	s_f.busy = false;
+	// 6. the prefix branch (config +0x114 2): K2 then K3: the old code empties, 0193 keeps; the filter working: the same
+	const std::u16string pre = u"Mr darn Bob";
+	CHECK(run(false, pre, 2, 2, FILTER, 0, 0).empty());
+	CHECK(run(true, pre, 2, 2, FILTER, 0, 0) == pre && has("[kb] 0193 K2 (0x02907d84): the word filter couldn't check") &&
+		has("[kb] 0193 K3 (0x02907dd4): the word filter couldn't check"));
+	CHECK(run(false, pre, 2, 2, FILTER, 1, 0) == u"Mr **** Bob" && run(true, pre, 2, 2, FILTER, 1, 0) == u"Mr **** Bob");
+	// 7. '%' still made '*' (0x02907E3C) on a kept text
+	CHECK(run(true, u"50% off％", 0, 0, FILTER, 0, 0) == u"50* off*");
+	// 8. CEMU_SMASH4_KBD_FILTER=game: the hooks only log; the text emptied as the game does
+	setenv("CEMU_SMASH4_KBD_FILTER", "game", 1);
+	CHECK(run(true, greeting, 0, 0, FILTER, 0, 0).empty() && s_kbOn && s_kbMode == RB_KB_GAME && s_kbEmptied == 1);
+	CHECK(has("left as the game's: a text it can't check is emptied, logged (CEMU_SMASH4_KBD_FILTER=game)") && has("kind 0, 14 units) emptied "
+		"(the game's own, 0x02907e20; CEMU_SMASH4_KBD_FILTER=game)"));
+	setenv("CEMU_SMASH4_KBD_FILTER", "fallback", 1);
+	CHECK(run(true, greeting, 0, 0, FILTER, 0, 0) == greeting && s_kbMode == RB_KB_FALLBACK);
+	unsetenv("CEMU_SMASH4_KBD_FILTER");
+	// 9. the word list in Cemu's mlc: present
+	fs::create_directories(mlcList, ec);
+	Code();
+	RbKbInstall();
+	CHECK(s_kbOn && s_kbNgList == 1 && has("the NG word list sys/title/0005001b/10053000/content in Cemu's mlc: present (the filter can load it"));
+	fs::remove_all(ActiveSettings::GetMlcPath(), ec);
+
+	// 10. the Profile screen (0184's model): the name keyboard's "Ana" and the greeting, the keyboard task's state 3 with the filter not
+	// ready (the user's Cemu: the word list missing): with 0193 the name saved, shown, the hello due, the next visit; the greeting stored.
+	// Without 0193 (the old code): the text emptied, the scene's empty exit, nothing (0184's H2 now says so)
+	using Pn184::s_m;
+	auto other = std::make_unique<Fp7Other>(0x1234, "HOST", 0xC1C1);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link = std::make_unique<Smash4Net::RoomLink>(other->mine, Smash4Net::Mux::CH_ROOM, 0xD1D1);
+	}
+	s_pnCall = Pn184::Call;
+	s_pnClock = Pn184::Clock;
+	unsetenv("CEMU_SMASH4_NET_NAME");
+	unsetenv("CEMU_SMASH4_PROFILE_NAME");
+	Smash4NetName::SetOverride(nullptr);
+	struct Out { bool saved = false, shown = false, hello = false, reopened = false, greeting = false, h2Said = false; };
+	auto profile = [&](bool fix) {
+		Out o;
+		fs::remove(Smash4NetName::FilePath(), ec);
+		Smash4NetName::Reload();
+		Pn184::Code();
+		RbPnInstall();
+		Code();
+		RbKbInstall();
+		if (!fix)
+			for (uint32 s : sites)
+				memory_writeU32(s, RB_KB_SRWI);
+		FilterAt(FILTER, 0, 0);
+		{
+			std::unique_lock _l7(s_fp7Mu);
+			s_fp7HelloDue = false;
+		}
+		s_m = Pn184::Model();
+		Pn184::Init(cpu, Pn184::SCENE, u"");
+		const size_t h2 = count("[pn] 0184: the name keyboard ended without a decided, non-empty text");
+		// the name: Up, A (H3: kind 2), "Ana" typed and decided, the task's state 3, the scene's result frame (H4 when non-empty)
+		s_m.buttons = 0x40;
+		Pn184::Frame(cpu);
+		s_m.buttons = 1;
+		Pn184::Frame(cpu);
+		s_m.buttons = 0;
+		CHECK(s_m.kind == 2 && Pn184::Rd(0x168) == 1);
+		Task(u"Ana", s_m.kind, Pn184::CfgU32(0x114), s_m.cfg[0x11C]);
+		s_m.kbdText = State3(cpu);
+		Pn184::Frame(cpu);
+		o.saved = Pn184::FileText() == "Ana\n";
+		o.shown = s_m.slot[0] == u"Ana" && RbPnRead16(Pn184::SCENE + 0x728, 0x20) == u"Ana";
+		{
+			std::unique_lock _l7(s_fp7Mu);
+			o.hello = s_fp7HelloDue;
+		}
+		Pn184::s_now += 500;
+		Pn184::Frame(cpu);                           // (back in the state 3: H2)
+		o.h2Said = count("[pn] 0184: the name keyboard ended without a decided, non-empty text") == h2 + 1;
+		// the greeting: Down (back to 1), Right to 2, A (kind 0, the game's config), "Good luck!" through the state 3, the scene's store
+		// 0x021C1D10
+		s_m.buttons = 0x10;
+		Pn184::Frame(cpu);
+		CHECK(Pn184::Rd(0x160) == 1);
+		s_m.buttons = 8;
+		Pn184::Frame(cpu);
+		CHECK(Pn184::Rd(0x160) == 2);
+		s_m.buttons = 1;
+		Pn184::Frame(cpu);
+		s_m.buttons = 0;
+		CHECK(s_m.kind == 0 && Pn184::Rd(0x168) == 2);
+		Task(u"Good luck!", s_m.kind, Pn184::CfgU32(0x114), s_m.cfg[0x11C]);
+		s_m.kbdText = State3(cpu);
+		Pn184::Frame(cpu);
+		o.greeting = s_m.greeting == u"Good luck!" && s_m.slot[1] == u"Good luck!";
+		Pn184::Init(cpu, Pn184::SCENE, u"");
+		o.reopened = s_m.slot[0] == u"Ana";
+		return o;
+	};
+	const Out with = profile(true);
+	CHECK(with.saved && with.shown && with.hello && with.reopened && with.greeting && !with.h2Said);
+	CHECK(has("[kb] 0193 K1 (0x02907e10): the word filter couldn't check the text") && has("0184's name \"Ana\" in the keyboard's text (the "
+		"task 0x2f521000: the kind 2, 3 units) kept") && has("the kind 0, 10 units) kept"));
+	CHECK(has("[pn] 0184: the name typed: \"Ana\" -> saved \"Ana\" (smash4_net_name.txt, 4 bytes)"));
+	const Out without = profile(false);
+	std::vector<std::string> fails;
+	if (!without.saved)
+		fails.push_back("the name not saved (smash4_net_name.txt)");
+	if (!without.shown)
+		fails.push_back("the oval unchanged");
+	if (!without.hello)
+		fails.push_back("no hello due");
+	if (!without.reopened)
+		fails.push_back("the next visit's oval the old name");
+	if (!without.greeting)
+		fails.push_back("the greeting not stored (no \"save changes?\")");
+	CHECK(fails.size() == 5 && without.h2Said);
+	CHECK(has("[pn] 0184: the name keyboard ended without a decided, non-empty text (the task 0x2f521000: decided +0x1B4 1, the result's length "
+		"+0x130 0): nothing saved, the oval keeps \"PLAYER\""));
+	// game: the same as without, and H2's note says why
+	setenv("CEMU_SMASH4_KBD_FILTER", "game", 1);
+	const Out game = profile(true);
+	CHECK(!game.saved && !game.greeting && game.h2Said && has("nothing saved, the oval keeps \"PLAYER\"; 0193: K1: the word filter couldn't "
+		"check the text: emptied (the game's own; CEMU_SMASH4_KBD_FILTER=game)"));
+	unsetenv("CEMU_SMASH4_KBD_FILTER");
+	std::string failText;
+	for (const std::string& f : fails)
+		failText += (failText.empty() ? "" : "; ") + f;
+
+	// the sites back to the game's for the tests after
+	Code();
+	Pn184::Code();
+	s_kbOn = false;
+	s_pnOn = false;
+	memory_writeU32(RB_KB_FILTER_PTR, 0);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link.reset();
+		s_fp7HelloDue = false;
+	}
+	other.reset();
+	s_pnCall = RbPnCallGuest;
+	s_pnClock = RbPnClockMs;
+	s_log.close();
+	std::remove(lp.c_str());
+	fs::remove(Smash4NetName::FilePath(), ec);
+	Smash4NetName::Reload();
+	printf("0193: the keyboard task's word filter (its state 3 and the masker modelled): the install (all or none, the setting, the mlc's "
+		"word list); the filter not ready / its list's read failed / null: the old code empties the text, 0193 keeps it (logged without the "
+		"text); the filter working: the same masked text, nothing logged; its loader busy: the game's emptying; the prefix branch (K2, K3); "
+		"'%%' still '*'; game: emptied; the Profile screen's name (saved, the oval, the hello, the next visit) and greeting (stored); "
+		"without 0193 these fail: %s\n", failText.c_str());
+}
+
 // 0185 (run 128: the guest's With Friends list showed the host's entry with a stale presence, Join greyed out, no name): the game's friend
 // manager modelled from its code (cross_f v288 = be400445): its list fill 0x03385278 (GetFriendList, each friend added: 0x03385198), its
 // notification handler 0x033855C8 (6: the entry's update 0x03384E88, GetFriendPresence; 9: added), the entry's fields as 0x03384E88 stores
@@ -20836,8 +21232,8 @@ static void TestFriendsProbe0185()
 	CHECK(s_fp7On && s_fp185On && s_fpHooked == hooked7 + 1 && memory_readU32(RB_FP185_GREETING) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0192)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0192" && s_netBuildId == "0192 local");
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0193)", std::size(s_fp7Words) + std::size(s_fp185Words))));
+	CHECK(s_netHelloPatches == "0101-0193" && s_netBuildId == "0193 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -21249,7 +21645,7 @@ static void TestRoomQuit0187()
 	CHECK(s_fp7On && s_rmqOn && s_rmqCss && hooked() && s_fpHooked == hooked7 + 6 && s_fp6Pid == pid);
 	CHECK(has(fmt::format("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): Quit in the waiting stage goes back to "
 		"the room's character select", std::size(s_rmqWords))));
-	CHECK(s_netHelloPatches == "0101-0192");
+	CHECK(s_netHelloPatches == "0101-0193");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -21714,7 +22110,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0192" && s_netBuildId == "0192 local");
+	CHECK(s_netHelloPatches == "0101-0193" && s_netBuildId == "0193 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22312,7 +22708,7 @@ static void TestRoomRematch0190()
 	CHECK(has(fmt::format("[rm] 0190: placed (1 hook, {} code words as read, the same in both exes): the waiting stage's start machine held at "
 		"its dispatch 0x02FDC2A0", std::size(s_rmrWords))) && has("CEMU_SMASH4_ROOM_GUEST_QUIT=css, CEMU_SMASH4_ROOM_LEAVE=fast, "
 		"CEMU_SMASH4_ROOM_RULES_HOLD=5000 ms"));
-	CHECK(s_netHelloPatches == "0101-0192");
+	CHECK(s_netHelloPatches == "0101-0193");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22990,7 +23386,7 @@ static void TestJoin0191()
 	CHECK(s_fp191On && s_fp191Direct);
 	CHECK(has(fmt::format("[fp] 0191: the receive with lib::net's drain off ({} code words checked, the same in both exes; no hook): "
 		"CEMU_SMASH4_ROOM_DRAIN=direct", std::size(s_fp191Words))));
-	CHECK(has("the netplay hello's protocol 0101-0192") && s_netHelloPatches == "0101-0192");
+	CHECK(has("the netplay hello's protocol 0101-0193") && s_netHelloPatches == "0101-0193");
 
 	// B. this PC hosts, lib::net's byte 0: the room's messages kept until the guest is in; the 0x8D tried while the listener isn't the hub
 	// (kept first, taken at the third frame); delivered with the byte 0 (nothing written in lib::net); the 0x8E to all reaches the guest,
@@ -24803,6 +25199,7 @@ int main()
 	TestFriendsProbe0180();                              // 0180
 	TestFriendsProbe0183();                              // 0183
 	TestProfileName0184();                               // 0184
+	TestKbdFilter0193();                                 // 0193
 	TestFriendsProbe0185();                              // 0185
 	TestRoomQuit0187();                                  // 0187
 	TestStages0188();                                    // 0188

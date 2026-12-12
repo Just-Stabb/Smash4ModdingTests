@@ -3746,6 +3746,15 @@ change: run 130's host made the departed guest the room's host), and drops the r
 timeout kept). `CEMU_SMASH4_ROOM_STATION_LEFT=0183` / `CEMU_SMASH4_ROOM_LINK_CLOSE=wait` give the old behaviour. No input delay. The
 netplay hello 0101-0192. Details: docs/with-friends-piggyback.md 24; cemu/README.md "0192".
 
+**0193** (no run yet): the Profile screen's edits kept. The 0191 kit's field run: editing the name (0184's oval) showed no change and
+the greeting wasn't saved. The game's keyboard task runs every decided text through nn::ngc's word filter (state 3, the masker
+0x033F8C40) and empties it when the masker can't check (-1); its word list is a system title (0005001B10053000) Cemu's mlc doesn't
+have, so every filtered keyboard decided an empty text and the Profile screen took its empty exit before 0184's H4 and the greeting's
+store. Three hooks on the `srwi` after the masker's calls (K1 0x02907E10, K2 0x02907D84, K3 0x02907DD4; 78 words checked) turn a -1
+while the filter couldn't check into "nothing masked": the name is saved and shown, the greeting reaches the game's own "save
+changes?" and save; a working filter masks as before. `CEMU_SMASH4_KBD_FILTER=game` gives the game's emptying (logged). TaskProfile
+untouched. Menus only, no input delay. The netplay hello 0101-0193. Details: docs/with-friends-piggyback.md 25; cemu/README.md "0193".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)

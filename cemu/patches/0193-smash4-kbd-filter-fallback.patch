@@ -1,0 +1,345 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 1d67cb1..c207775 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19073,7 +19073,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0192";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0193";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19091,7 +19091,9 @@ namespace Smash4Probe
+ 	                                                     // host never answers a Join): 0101-0191; 0192: the room
+ 	                                                     // battle armed at its mode 2 (a 0191 PC plays it
+ 	                                                     // locally against this one's session) and the leave
+-	                                                     // NETROOM's station left: 0101-0192
++	                                                     // NETROOM's station left: 0101-0192; 0193: the
++	                                                     // keyboard's word filter fallback (the names and
++	                                                     // greetings a 0192 PC empties): 0101-0193
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19101,7 +19103,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0192"
++#define SMASH4_PATCH_LAST "0193"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -34972,6 +34974,8 @@ namespace Smash4Probe
+ 	static bool s_pnBlocked = false, s_pnArmed = false;   // a touch held when the screen came back (ignored until released); a press inside
+ 	static uint32 s_pnScene = 0, s_pnFrom = 2;        // the Profile screen; where Down from the oval goes back to (1 or 2)
+ 	static bool s_pnKbd = false;                      // H3 opened the name keyboard (H4 takes its result; H2 clears it)
++	static uint32 s_pnTask = 0;                       // 0193: its keyboard task (H3's r3: H2 reads its +0x1B4 / +0x130 when H4 never ran)
++	static std::string s_pnFilterNote;                // 0193: what the keyboard task's word filter step did with its text (K1 - K3)
+ 	static bool s_pnAtOval = false;                   // the cursor handler's last run had the position 7
+ 	static uint64 s_pnCursorMs = 0;                   // when it last ran (0: not since the screen's init)
+ 	static std::u16string s_pnShown;                  // the name in the oval
+@@ -35133,7 +35137,19 @@ namespace Smash4Probe
+ 			std::unique_lock _l(s_pnMu);
+ 			const bool resumed = !s_pnCursorMs || now - s_pnCursorMs > RB_PN_RESUME_MS;
+ 			s_pnCursorMs = now;
++			if (s_pnKbd)
++			{
++				// 0193: the name keyboard ended without H4 (a cancel, or a decided text the game emptied: the word filter's step 0x02907E20
++				// in 0191's run): said, so an empty result can't be silent again
++				const uint32 t = s_pnTask;
++				const bool ok = RbFp4Mapped(t, 0x1B8);
++				lines.push_back(fmt::format("[pn] 0184: the name keyboard ended without a decided, non-empty text (the task 0x{:08x}: decided "
++					"+0x1B4 {}, the result's length +0x130 {}): nothing saved, the oval keeps \"{}\"{}", t, ok ? fmt::format("{}", memory_readU8(t +
++					0x1B4)) : std::string("?"), ok ? fmt::format("{}", memory_readU32(t + 0x130)) : std::string("?"), RbPnUtf8(s_pnShown),
++					s_pnFilterNote.empty() ? std::string() : "; 0193: " + s_pnFilterNote));
++			}
+ 			s_pnKbd = false;                          // (a keyboard H3 opened is over: H2 runs only in the state 3)
++			s_pnFilterNote.clear();
+ 			if (resumed)
+ 			{
+ 				s_pnEdges.clear();
+@@ -35254,6 +35270,8 @@ namespace Smash4Probe
+ 		{
+ 			std::unique_lock _l(s_pnMu);
+ 			s_pnKbd = true;
++			s_pnTask = hCPU->gpr[3];                  // (0193: the task, for H2's note and the word filter's log)
++			s_pnFilterNote.clear();
+ 			s_pnAtOval = false;
+ 		}
+ 		s_pnOpens++;
+@@ -35276,6 +35294,7 @@ namespace Smash4Probe
+ 			if (!s_pnKbd)
+ 				return;
+ 			s_pnKbd = false;
++			s_pnFilterNote.clear();
+ 		}
+ 		const std::u16string typed = RbPnRead16(scene + RB_PN_SC_TYPED, 0x40), before = Smash4NetName::Get16();
+ 		const std::string utf8 = RbPnUtf8(typed);
+@@ -35333,6 +35352,8 @@ namespace Smash4Probe
+ 			std::unique_lock _l(s_pnMu);
+ 			s_pnEdges.clear();
+ 			s_pnKbd = s_pnAtOval = s_pnArmed = s_pnBlocked = false;
++			s_pnTask = 0;
++			s_pnFilterNote.clear();
+ 			s_pnScene = 0;
+ 			s_pnCursorMs = 0;
+ 			const float oval[4] = { 0.278f, 0.209f, 0.617f, 0.298f }, hit[4] = { 0.27f, 0.195f, 0.625f, 0.285f };
+@@ -35428,6 +35449,222 @@ namespace Smash4Probe
+ 		s_pnActGetMii++;
+ 	}
+ 
++	// ---- 0193: the keyboard's word filter that can't check keeps the text (docs/with-friends-piggyback.md 25) ----
++	// The game's one keyboard task (0x02907A60; its state at +0, the kind +8, the config copy +0xC, the result's string object +0x12C: +0
++	// the hash, +0x130 the length, +0x134 the units; decided +0x1B4) runs every decided text through nn::ngc's ProfanityFilter in its state 3
++	// (0x02907CFC - 0x02907E58) unless the config's +0x11C (task +0x128) turns it off: the filter [0x102FA31C], its masker 0x033F8C40(f, units)
++	// -> the count of masked words, or -1 when it couldn't check (+0x11C, its ready byte, 0: 0x033F8C5C - 0x033F8C64; its loader busy:
++	// 0x033FD0BC / 0x033FC154; the mask call's nn::Result an error: 0x033F8CB4 - 0x033F8CBC, kept at +0x14). On -1 the task EMPTIES the text
++	// (0x02907E20 - 0x02907E28: the hash 0, the first unit 0, the length 0). The filter's word list is the system title 0005001B10053000
++	// (/vol/storage_mlc01/sys/title/0005001b/10053000/content/%d.txt, 0x10253CB8), which Cemu's mlc doesn't have unless the player dumped it:
++	// every filtered keyboard (the Profile screen's name (0184) and greeting, the taunts, the fighters' names) then decided an empty text, the
++	// Profile screen took its empty exit 0x021C3178 before 0184's H4 and the greeting's store: nothing changed (kit 0191's field run). The
++	// game's own OK-time check (0x033F8BCC) already fails open (an error result: 1, "clean"). 0193's hooks, on the displaced `srwi r12, r3,
++	// 0x1f` after each masker call (every word below checked first, the same in both exes, none at an import relocation; all or none):
++	//  K1 0x02907E10 (the whole text; the next word xori r12, r12, 1), K2 0x02907D84 (the text after the config +0x114's prefix, a stack copy;
++	//  the next word stw r29, 0x130(r30)), K3 0x02907DD4 (the whole text after K2's; the next word xori): r3 < 0 and the filter couldn't
++	//  check ([0x102FA31C] 0, or its +0x11C 0, or its +0x14 with the sign bit) -> r3 = 0 ("checked, nothing masked"), then the srwi. The text
++	//  is kept ('%' still made '*': 0x02907E3C), so the game's own paths go on: 0184's H4 saves the name, the greeting reaches the scene's
++	//  store, its "save changes?" and its save. With the word list there the filter works and nothing changes; a -1 with the filter ready
++	//  and its last result good (its loader busy) is the game's own emptying. CEMU_SMASH4_KBD_FILTER=fallback (the default) / game (only
++	//  logged: the game's own emptying). TaskProfile (the upload) is not touched. Menus only: no gameplay or netplay path runs this code
++	constexpr uint32 RB_KB_K1 = 0x02907E10, RB_KB_K2 = 0x02907D84, RB_KB_K3 = 0x02907DD4;   // srwi r12, r3, 0x1f after 0x033F8C40
++	constexpr uint32 RB_KB_SRWI = 0x546C0FFE;
++	constexpr uint32 RB_KB_FILTER_PTR = 0x102FA31C;   // the ProfanityFilter object (0x02907D08 / 0x02907D0C)
++	constexpr uint32 RB_KB_F_RESULT = 0x14, RB_KB_F_READY = 0x11C;
++	constexpr uint32 RB_KB_T_KIND = 8, RB_KB_T_LEN = 0x130, RB_KB_T_UNITS = 0x134, RB_KB_T_DECIDED = 0x1B4;
++	constexpr const char* RB_KB_NG_TITLE = "sys/title/0005001b/10053000/content";   // the word list (Cemu's mlc)
++	static const RbF2Word s_kbWords[] = {
++		{ 0x02907A74, 0x3BA00000, "li r29, 0: the keyboard task 0x02907A60: r29 0" },
++		{ 0x02907A90, 0x4182026C, "beq 0x2907cfc: its state 3" },
++		{ 0x02907B6C, 0x48AF2249, "bl 0x33f9db4: the keyboard's decided byte" },
++		{ 0x02907B70, 0x987E01B4, "stb r3, 0x1b4(r30): +0x1B4 decided" },
++		{ 0x02907BFC, 0x897E01B4, "lbz r11, 0x1b4(r30)" },
++		{ 0x02907C04, 0x39800003, "li r12, 3: decided: the state 3" },
++		{ 0x02907CFC, 0x899E0128, "lbz r12, 0x128(r30): the state 3: config +0x11C (no word filter)" },
++		{ 0x02907D00, 0x2C0C0000, "cmpwi r12, 0" },
++		{ 0x02907D04, 0x40820154, "bne 0x2907e58: off: no filter" },
++		{ 0x02907D08, 0x3FE01030, "lis r31, 0x1030" },
++		{ 0x02907D0C, 0x83FFA31C, "lwz r31, -0x5ce4(r31): the filter [0x102FA31C]" },
++		{ 0x02907D14, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02907D18, 0x48AF0C85, "bl 0x33f899c: its set-up (f, 1)" },
++		{ 0x02907D1C, 0x839E0120, "lwz r28, 0x120(r30): config +0x114 (a prefix)" },
++		{ 0x02907D60, 0x3B7E0134, "addi r27, r30, 0x134: the text's units" },
++		{ 0x02907D74, 0x3B810010, "addi r28, r1, 0x10: the stack copy's units" },
++		{ 0x02907D78, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02907D7C, 0x7F84E378, "mr r4, r28" },
++		{ 0x02907D80, 0x48AF0EC1, "bl 0x33f8c40: the masker (the text after the prefix)" },
++		{ 0x02907D84, 0x546C0FFE, "srwi r12, r3, 0x1f (HOOK K2)" },
++		{ 0x02907D88, 0x93BE0130, "stw r29, 0x130(r30): the length 0" },
++		{ 0x02907D8C, 0x698C0001, "xori r12, r12, 1" },
++		{ 0x02907D90, 0xB3BE0134, "sth r29, 0x134(r30): the first unit 0" },
++		{ 0x02907D94, 0x2C0C0000, "cmpwi r12, 0" },
++		{ 0x02907D98, 0x93BE012C, "stw r29, 0x12c(r30): the hash 0" },
++		{ 0x02907D9C, 0x4182002C, "beq 0x2907dc8: -1: not copied back (emptied)" },
++		{ 0x02907DC8, 0x7F64DB78, "mr r4, r27" },
++		{ 0x02907DCC, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02907DD0, 0x48AF0E71, "bl 0x33f8c40: the masker (the whole text)" },
++		{ 0x02907DD4, 0x546C0FFE, "srwi r12, r3, 0x1f (HOOK K3)" },
++		{ 0x02907DD8, 0x698C0001, "xori r12, r12, 1" },
++		{ 0x02907DDC, 0x2C0C0000, "cmpwi r12, 0" },
++		{ 0x02907DE0, 0x40820010, "bne 0x2907df0: >= 0: kept" },
++		{ 0x02907DE4, 0x93BE012C, "stw r29, 0x12c(r30): -1: the hash 0" },
++		{ 0x02907DE8, 0xB3BB0000, "sth r29, 0(r27): the first unit 0" },
++		{ 0x02907DEC, 0x93BE0130, "stw r29, 0x130(r30): the length 0" },
++		{ 0x02907E00, 0x3B7E0134, "addi r27, r30, 0x134: no prefix: the text's units" },
++		{ 0x02907E04, 0x7FE3FB78, "mr r3, r31" },
++		{ 0x02907E08, 0x7F64DB78, "mr r4, r27" },
++		{ 0x02907E0C, 0x48AF0E35, "bl 0x33f8c40: the masker (the whole text)" },
++		{ 0x02907E10, 0x546C0FFE, "srwi r12, r3, 0x1f (HOOK K1)" },
++		{ 0x02907E14, 0x698C0001, "xori r12, r12, 1" },
++		{ 0x02907E18, 0x2C0C0000, "cmpwi r12, 0" },
++		{ 0x02907E1C, 0x40820010, "bne 0x2907e2c: >= 0: kept" },
++		{ 0x02907E20, 0x93BE012C, "stw r29, 0x12c(r30): -1: the hash 0" },
++		{ 0x02907E24, 0xB3BB0000, "sth r29, 0(r27): the first unit 0" },
++		{ 0x02907E28, 0x93BE0130, "stw r29, 0x130(r30): the length 0 (the text emptied)" },
++		{ 0x02907E2C, 0x809E0130, "lwz r4, 0x130(r30)" },
++		{ 0x02907E34, 0x38A00025, "li r5, 0x25: '%'" },
++		{ 0x02907E38, 0x38C0002A, "li r6, 0x2a: '*'" },
++		{ 0x02907E3C, 0x48AF8885, "bl 0x34006c0: replaced" },
++		{ 0x02907E60, 0x39800004, "li r12, 4" },
++		{ 0x02907E70, 0x919E0000, "stw r12, 0(r30): the state 4" },
++		{ 0x02907EC0, 0x909F0008, "stw r4, 8(r31): the set-up: +8 the kind" },
++		{ 0x033F8C40, 0x7C0802A6, "mflr r0: the masker 0x033F8C40" },
++		{ 0x033F8C54, 0x7C7F1B78, "mr r31, r3: the filter" },
++		{ 0x033F8C5C, 0x893F011C, "lbz r9, 0x11c(r31): its ready byte" },
++		{ 0x033F8C60, 0x2C090000, "cmpwi r9, 0" },
++		{ 0x033F8C64, 0x41820078, "beq 0x33f8cdc: not ready: -1" },
++		{ 0x033F8C6C, 0x48004451, "bl 0x33fd0bc: its loader" },
++		{ 0x033F8C84, 0x480034D1, "bl 0x33fc154: its wait" },
++		{ 0x033F8C90, 0x807F001C, "lwz r3, 0x1c(r31): the ProfanityFilter" },
++		{ 0x033F8CA0, 0x389F0118, "addi r4, r31, 0x118: the count" },
++		{ 0x033F8CAC, 0x4E800421, "bctrl: the mask call (vtable +0x24)" },
++		{ 0x033F8CB4, 0x54600001, "rlwinm. r0, r3, 0, 0, 0: its nn::Result's sign" },
++		{ 0x033F8CB8, 0x907F0014, "stw r3, 0x14(r31): kept at +0x14" },
++		{ 0x033F8CBC, 0x40820020, "bne 0x33f8cdc: an error: -1" },
++		{ 0x033F8CC4, 0x807F0118, "lwz r3, 0x118(r31): the count of masked words" },
++		{ 0x033F8CDC, 0x3860FFFF, "li r3, -1: couldn't check" },
++		{ 0x033F8BEC, 0x4BFFFDB9, "bl 0x33f89a4: the OK-time word check 0x033F8BCC" },
++		{ 0x033F8BF0, 0x813F0014, "lwz r9, 0x14(r31): its result" },
++		{ 0x033F8BF4, 0x55200001, "rlwinm. r0, r9, 0, 0, 0" },
++		{ 0x033F8BF8, 0x38600001, "li r3, 1: an error: clean (fails open)" },
++		{ 0x033F8BFC, 0x40820030, "bne 0x33f8c2c" },
++		{ 0x021C315C, 0x2C030000, "cmpwi r3, 0: the Profile screen's result: decided?" },
++		{ 0x021C3160, 0x41820060, "beq 0x21c31c0: not decided" },
++		{ 0x021C3174, 0x2C0C0000, "cmpwi r12, 0: the text's length" },
++		{ 0x021C3178, 0x41820044, "beq 0x21c31bc: empty: nothing stored (before 0184's H4)" },
++	};
++	enum : uint32 { RB_KB_FALLBACK = 0, RB_KB_GAME = 1 };
++	static std::atomic<bool> s_kbOn{ false };
++	static uint32 s_kbMode = RB_KB_FALLBACK;
++	static uint32 s_kbKept = 0, s_kbEmptied = 0, s_kbBusy = 0, s_kbLines = 0;
++	static int s_kbNgList = -1;                        // the word list in Cemu's mlc: 1 present, 0 missing (looked at the install)
++	static bool RbKbNgListPresent()
++	{
++		std::error_code ec;
++		return fs::exists(ActiveSettings::GetMlcPath(RB_KB_NG_TITLE), ec);   // (only "present" / "missing" logged, never the path)
++	}
++	static const char* RbKbNgListText() { return s_kbNgList < 0 ? "not looked at" : s_kbNgList ? "present" : "missing"; }
++	static const char* RbKbModeText() { return s_kbMode == RB_KB_GAME ? "game" : "fallback"; }
++
++	// K1 - K3: the displaced srwi r12, r3, 0x1f after the masker (r3 its result, r30 the task, r31 the filter as the task loaded it)
++	static void RbKbAt(PPCInterpreter_t* hCPU, uint32 site, const char* k, uint32 emptyAt)
++	{
++		hCPU->instructionPointer = site + 4;
++		const sint32 r = (sint32)hCPU->gpr[3];
++		if (s_kbOn && r < 0)
++		{
++			const uint32 f = memory_readU32(RB_KB_FILTER_PTR), task = hCPU->gpr[30];
++			const bool fOk = RbFp4Mapped(f, RB_KB_F_READY + 4);
++			const uint8 ready = fOk ? memory_readU8(f + RB_KB_F_READY) : 0;
++			const uint32 res = fOk ? memory_readU32(f + RB_KB_F_RESULT) : 0;
++			const bool cant = !f || (fOk && (!ready || (sint32)res < 0));
++			const bool keep = cant && s_kbMode == RB_KB_FALLBACK;
++			if (keep)
++				hCPU->gpr[3] = 0;                     // "checked, 0 words masked": the game keeps the text
++			const bool tOk = RbFp4Mapped(task, RB_KB_T_DECIDED + 4);
++			const uint32 kind = tOk ? memory_readU32(task + RB_KB_T_KIND) : 0xFFFFFFFF, len = tOk ? memory_readU32(task + RB_KB_T_LEN) : 0;
++			// the text itself only for 0184's name keyboard (the name is shown and sent anyway); any other: its length and kind
++			std::string name;
++			{
++				std::unique_lock _l(s_pnMu);
++				if (s_pnKbd && task == s_pnTask && tOk)
++				{
++					name = RbPnUtf8(RbPnRead16(task + RB_KB_T_UNITS, (std::min)(len, 0x40u)));
++					s_pnFilterNote = fmt::format("{}: {}", k, keep ? "the word filter couldn't check the text: kept" : cant ? "the word filter "
++						"couldn't check the text: emptied (the game's own; CEMU_SMASH4_KBD_FILTER=game)" : "the word filter returned -1 with its "
++						"list loaded: emptied (the game's own)");
++				}
++			}
++			const std::string what = tOk ? fmt::format("{}the keyboard's text (the task 0x{:08x}: the kind {}, {} units)", name.empty() ? "" :
++				"0184's name \"" + name + "\" in ", task, kind, len) : fmt::format("the keyboard's text (the task 0x{:08x})", task);
++			if (keep)
++				s_kbKept++;
++			else if (cant)
++				s_kbEmptied++;
++			else
++				s_kbBusy++;
++			if (s_kbLines++ < 200)
++				Log("[kb] 0193 {} (0x{:08x}): the word filter {} the text (0x033F8C40 -> {}; [0x102FA31C] 0x{:08x}: ready +0x11C {}, its result "
++					"+0x14 0x{:08x}; the NG word list {} in Cemu's mlc: {}): {} {}", k, site, cant ? "couldn't check" : "returned -1 with its list "
++					"loaded (its loader busy?) on", r, f, fOk ? fmt::format("{}", ready) : std::string("?"), res, RB_KB_NG_TITLE, RbKbNgListText(),
++					what, keep ? fmt::format("kept (the game would have emptied it, 0x{:08x}; CEMU_SMASH4_KBD_FILTER=fallback)", emptyAt) : cant ?
++					fmt::format("emptied (the game's own, 0x{:08x}; CEMU_SMASH4_KBD_FILTER=game)", emptyAt) : fmt::format("emptied (the game's "
++					"own, 0x{:08x}: 0193 keeps only a text the filter can't check)", emptyAt));
++			else if (s_kbLines == 201)
++				Log("[kb] 0193: further word filter lines not logged (kept {}, emptied {} so far)", s_kbKept, s_kbEmptied + s_kbBusy);
++		}
++		hCPU->gpr[12] = hCPU->gpr[3] >> 31;           // the displaced srwi r12, r3, 0x1f
++	}
++	static void HLE_KbK1(PPCInterpreter_t* hCPU) { RbKbAt(hCPU, RB_KB_K1, "K1", 0x02907E20); }
++	static void HLE_KbK2(PPCInterpreter_t* hCPU) { RbKbAt(hCPU, RB_KB_K2, "K2", 0x02907D88); }
++	static void HLE_KbK3(PPCInterpreter_t* hCPU) { RbKbAt(hCPU, RB_KB_K3, "K3", 0x02907DE4); }
++
++	static void RbKbInstall()
++	{
++		s_kbOn = false;
++		s_kbMode = RB_KB_FALLBACK;
++		s_kbKept = s_kbEmptied = s_kbBusy = s_kbLines = 0;
++		s_kbNgList = -1;
++		if (const char* v = Setting("CEMU_SMASH4_KBD_FILTER"))
++		{
++			if (IEq(v, "game"))
++				s_kbMode = RB_KB_GAME;
++			else if (!IEq(v, "fallback"))
++				Log("[kb] 0193: CEMU_SMASH4_KBD_FILTER={}: not fallback or game: fallback", v);
++		}
++		std::string bad;
++		if (!RbNgWordsOk(s_kbWords, std::size(s_kbWords), bad))
++		{
++			Log("[kb] 0193: the keyboard's word filter fallback NOT placed ({}): the game's own (a text the filter can't check is emptied)", bad);
++			return;
++		}
++		struct { uint32 site; const char* hle; const char* what; } hooks[] = {
++			{ RB_KB_K1, "kbK1", "the keyboard task's word filter result (0193 K1)" },
++			{ RB_KB_K2, "kbK2", "the keyboard task's word filter result after a prefix (0193 K2)" },
++			{ RB_KB_K3, "kbK3", "the keyboard task's word filter result after a prefix's (0193 K3)" },
++		};
++		size_t placed = 0;
++		for (; placed < std::size(hooks); placed++)
++			if (!HookExact(hooks[placed].site, RB_KB_SRWI, hooks[placed].hle, hooks[placed].what))
++				break;
++		if (placed != std::size(hooks))
++		{
++			for (size_t i = 0; i < placed; i++)
++				memory_writeU32(hooks[i].site, RB_KB_SRWI);   // all or none
++			Log("[kb] 0193: the keyboard's word filter fallback NOT placed (the hook at 0x{:08x}): the game's own", hooks[placed].site);
++			return;
++		}
++		s_kbNgList = RbKbNgListPresent() ? 1 : 0;
++		s_kbOn = true;
++		Log("[kb] 0193: install: 3 hooks (K1 0x02907E10, K2 0x02907D84, K3 0x02907DD4; {} words as read, the same in both exes): the keyboard "
++			"task's word filter (nn::ngc's ProfanityFilter, the masker 0x033F8C40) {}; the NG word list {} in Cemu's mlc: {}{}", std::size(s_kbWords),
++			s_kbMode == RB_KB_FALLBACK ? "that can't check keeps the text (CEMU_SMASH4_KBD_FILTER=fallback; the game would empty it)" :
++			"left as the game's: a text it can't check is emptied, logged (CEMU_SMASH4_KBD_FILTER=game)", RB_KB_NG_TITLE, RbKbNgListText(),
++			s_kbNgList ? " (the filter can load it: it masks as the game does)" : " (every filtered keyboard's text would be emptied: the "
++			"Profile screen's name and greeting, the taunts, fighter names)");
++	}
++
+ 	static void RegisterDeterminismHLE()
+ 	{
+ 		RmqRegisterHLE();                                         // 0187: the room's Quit, the waiting stage's probe
+@@ -35438,6 +35675,9 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "pnCursor", HLE_PnCursor);
+ 		osLib_addFunction("smash4probe", "pnKbd", HLE_PnKbd);
+ 		osLib_addFunction("smash4probe", "pnResult", HLE_PnResult);
++		osLib_addFunction("smash4probe", "kbK1", HLE_KbK1);       // 0193: the keyboard's word filter that can't check
++		osLib_addFunction("smash4probe", "kbK2", HLE_KbK2);
++		osLib_addFunction("smash4probe", "kbK3", HLE_KbK3);
+ 		osLib_addFunction("smash4probe", "detSceneStep", HLE_DetSceneStep);
+ 		osLib_addFunction("smash4probe", "detExtraStep", HLE_DetExtraStep);
+ 		osLib_addFunction("smash4probe", "detCatchup", HLE_DetCatchup);
+@@ -35843,6 +36083,7 @@ namespace Smash4Probe
+ 		if (probeOff && !Det_Wanted())
+ 		{
+ 			RbPnInstall();                            // 0184: the Profile screen's name editor (on by default; its log lines need the probe's log)
++			RbKbInstall();                            // 0193: the keyboard's word filter that can't check (on by default)
+ 			return;
+ 		}
+ 		s_log.open(ActiveSettings::GetUserDataPath("smash4_probe.log"), std::ios::out | std::ios::trunc);
+@@ -35867,6 +36108,7 @@ namespace Smash4Probe
+ 			Mem2Read();                               // 0151
+ 			InstallDeterminism();
+ 			RbPnInstall();                            // 0184
++			RbKbInstall();                            // 0193
+ 			return;
+ 		}
+ 		s_active = true;
+@@ -35878,6 +36120,7 @@ namespace Smash4Probe
+ 		InstallProbe2();
+ 		InstallDeterminism();
+ 		RbPnInstall();                                // 0184: the Profile screen's name editor (after the probe's settings: its name override)
++		RbKbInstall();                                // 0193: the keyboard's word filter that can't check keeps the text
+ 	}
+ }
+ 

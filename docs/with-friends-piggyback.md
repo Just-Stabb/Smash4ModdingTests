@@ -1918,3 +1918,71 @@ run.
    'E' (the first frame's checksums AGREE); at the leave `[fp] 0192 +x: the room link DROPPED (its connection closed ...)` or 0183's
    8 s line, `NETROOM's station left 0x029EBAFC called ...; this PC stays the room's host`, and the summary's `pass 7, 0192 (the
    leave): ...` line.
+
+## 25. The Profile screen's edits kept: a word filter that can't check (patch 0193)
+
+cemu/README.md "### 0193" has the words, the code paths in full and the tests.
+
+### 25.1 What the run showed (the 0191 kit, one PC, probe level 7, Online > Internet Options > Profile)
+
+The user: "editing the profile name doesn't show any change", and "typing in the quote tab also doesn't save any changes" (the
+greeting). The log: the Profile screen opened with the oval set to the name file's name, the cursor went Up onto the oval, 0184's
+name keyboard opened (`kind 2, max 10, text "..." ... the game's word filter on (config +0x11C 0)`), Cemu's keyboard appeared (its
+work heap, Cemu's 1-s SwkbdCreate frame), and then nothing: no `[pn] 0184: the name typed` line, no cursor move, and about 12 s later
+the scene left for OptionViewWifiScene (`the root sequence ...: state 0x2c -> 0x2d (its child's result +0xA0 0)`). The same on a
+second visit. 0185's reader logged the save's greeting at the start and never a change.
+
+### 25.2 The cause
+
+The game's one keyboard task (0x02907A60) runs every decided text through nn::ngc's ProfanityFilter in its state 3, unless the
+caller turns the filter off (config +0x11C; the Profile screen, the taunts and the fighter names leave it on). The masker 0x033F8C40
+returns -1 when it couldn't check, and on -1 the task **empties the text** (0x02907E20 - 0x02907E28: the hash, the first unit and
+the length 0). Its word list is the system title 0005001B10053000 (`/vol/storage_mlc01/sys/title/0005001b/10053000/content/%d.txt`),
+which Cemu's mlc doesn't have unless the player dumped it; the user's Cemu has no system titles (0184's Mii diagnosis: FFL's
+0005001B10056000 is missing too). The OK-time check (0x033F8BCC) fails open, so the keyboard accepts and closes as usual. The
+Profile screen's result frame then sees decided + length 0 and takes its empty exit (0x021C3178), before 0184's H4 and before the
+greeting's store: nothing reaches the oval, the name file, the greeting or the save, and B leaves without a "save changes?" (nothing
+differs). 0184 and 0185 are not at fault, and the Profile screen calls no network task: it writes the save itself; TaskProfile is
+only WifiViewTopScene's later upload of an already-saved profile and stays as it is.
+
+### 25.3 The fix
+
+Three runtime hooks on the `srwi r12, r3, 0x1f` after each of the masker's three calls in state 3 (K1 0x02907E10, the whole text; K2
+0x02907D84, the text after a prefix; K3 0x02907DD4, the whole text after K2's step): a -1 **while the filter couldn't check** (the
+filter object 0, its ready byte +0x11C 0, or its last result +0x14 an error) becomes 0, "checked, nothing masked", then the displaced
+srwi. The game keeps the text ('%' still made '*') and its own paths do the rest: the name through 0184's H4 (saved to
+smash4_net_name.txt, the oval updated at once, 0183's hello sent again with it), the greeting through the scene's store, its "save
+changes?" message on B and its local save (0185 sends it in the hello). With the word list present the filter works and nothing
+changes; the busy-loader -1 (a good last result) stays the game's. `CEMU_SMASH4_KBD_FILTER=game` only logs (the game's emptying).
+Players need no system or online file. 0184's H2 now logs a name keyboard that ended without a text, so this can't be silent again.
+The netplay hello 0101-0193.
+
+### 25.4 Proven vs inferred
+
+**Proven (both exes, 78 words checked at the install, none at an import relocation; no earlier patch hooks 0x02907A60 - 0x02907EA0
+or 0x033F8C40):** state 3's three masker calls, the srwi after each and the emptying on -1; the masker's three -1 exits and where it
+keeps the mask call's result; the OK-time check failing open; the Profile screen's empty exit before 0184's H4 and the greeting's
+store; the screen's own save path (B -> 0x021C22FC's compare -> state 13's message -> state 14 writes the save's profile) with no
+task. **Proven in the tests** (`TestKbdFilter0193`, the state 3 and the masker modelled): the old code empties the text whenever
+the filter can't check, 0193 keeps it; a working filter's masking is the same with and without 0193; on the Profile screen (0184's
+model) the name is saved, shown, re-sent and shown on the next visit and the greeting stored only with 0193. **Inferred until the
+run:** that the user's -1 is the missing word list (the `[kb] 0193` lines will show the ready byte, +0x14 and "missing" / "present");
+that the prefix branch's string calls are a prefix, a space and the rest (no screen reached here uses a prefix); that the "save
+changes?" message and the save then run as read; that the other PC's room panel / friend row show the new name and greeting as 0183
+/ 0185's paths do.
+
+### 25.5 The field run (one PC first, then two PCs, the 0193 build)
+
+1. Online > Internet Options > Profile. Up onto the oval, A, type a new name, Enter: the oval should show it at once.
+2. Down, Right to the greeting, A, type a new greeting, Enter: the greeting's balloon should show it.
+3. B: the game should ask "save changes?" (a yes / no message): yes.
+4. Open the Profile screen again: the new name in the oval, the new greeting. Close Cemu, start it again, open the Profile screen:
+   both still there (the name from smash4_net_name.txt, the greeting from the game's save).
+5. Two PCs (F6_host.bat / F6_join.bat): the other PC's room panel and its With Friends list should show the new name, and its
+   friend row's balloon the new greeting.
+6. Send the logs. The lines: `[kb] 0193: install: 3 hooks (... 78 words as read ...) ... the NG word list
+   sys/title/0005001b/10053000/content in Cemu's mlc: missing` (a `NOT placed` there is a bug: the words differ); at each Enter `[kb]
+   0193 K1 (0x02907e10): the word filter couldn't check the text (0x033F8C40 -> -1; ... ready +0x11C .., its result +0x14 0x........;
+   ...): ... kept`; then `[pn] 0184: the name typed: "..." -> saved "..."`; 0185's `this player's profile (CHANGED ...): the greeting
+   "..."` after the "save changes?" yes; any `[pn] 0184: the name keyboard ended without a decided, non-empty text` line (a bug: say
+   what was typed).
