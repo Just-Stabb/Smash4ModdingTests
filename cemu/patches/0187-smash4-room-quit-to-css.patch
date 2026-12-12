@@ -1,0 +1,741 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index 64612f2..d4355b3 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -26,6 +26,7 @@ add_library(CemuCafe
+   GamePatch.h
+   Smash4/Smash4Probe.cpp
+   Smash4/Smash4Probe.h
++  Smash4/Smash4RoomMatch.inl
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+   Smash4/Smash4NetName.cpp
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index b7330ae..6646259 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19018,11 +19018,12 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0185";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0187";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+-	                                                     // game's presence, the greeting): 0101-0185
++	                                                     // game's presence, the greeting): 0101-0185; 0187: the room link's 'Q' (the
++	                                                     // host's quit back to the select; an older build's guest stays behind): 0101-0187
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19032,7 +19033,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0186"
++#define SMASH4_PATCH_LAST "0187"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -29856,6 +29857,12 @@ namespace Smash4Probe
+ 
+ 	static void RbFp6Summary(std::ofstream& f);        // 0180 (below)
+ 	static void RbFp7Summary(std::ofstream& f);        // 0183 (below)
++	static void RmqSummary(std::ofstream& f);          // 0187 (Smash4RoomMatch.inl, below): the room's Quit and the waiting stage's probe
++	static void RmqOnLinkQuit(const std::vector<uint8>& d);
++	static void RmqNoteMsg(bool sent, uint32 type, uint32 from, const uint8* p, size_t n);
++	static void RmqFrame();
++	static void RmqOff();
++	static void RmqInstall();
+ 
+ 	// the probe's summary file (smash4_friends_probe.txt next to the logs: F5_probe.bat shows it and zips it)
+ 	static void RbFpWriteSummary(const char* why)
+@@ -29915,6 +29922,8 @@ namespace Smash4Probe
+ 			RbFp6Summary(f);                          // 0180
+ 		if (s_fpLevel >= 7)
+ 			RbFp7Summary(f);                          // 0183
++		if (s_fpLevel >= 7)
++			RmqSummary(f);                            // 0187
+ 	}
+ 
+ 	// the ladder of how far the run got (the summary's "got as far as")
+@@ -30414,6 +30423,8 @@ namespace Smash4Probe
+ 			RbFp7Msg m;
+ 			if (!d.empty() && d[0] == 'H' && RbFp7HelloRead(d, p))
+ 				RbFp7PeerHello(p);
++			else if (!d.empty() && d[0] == 'Q')
++				RmqOnLinkQuit(d);                     // 0187: the host's quit back to the select
+ 			else if (!d.empty() && d[0] == 'G' && RbFp7GameRead(d, m))
+ 			{
+ 				if (s_fp7Inbox.size() >= RB_FP7_INBOX_MAX)
+@@ -32001,6 +32012,7 @@ namespace Smash4Probe
+ 	// its leave
+ 	static void RbFp7Frame(PPCInterpreter_t* h, bool room)
+ 	{
++		RmqFrame();                                   // 0187: the host's quit taken here, the select's picks logged
+ 		std::deque<RbFp7Msg> in;
+ 		RbFp7Leave lv;
+ 		{
+@@ -32034,6 +32046,7 @@ namespace Smash4Probe
+ 			if (why.empty())
+ 			{
+ 				s_fp7Delivered++;
++				RmqNoteMsg(false, m.type, m.src, m.data.data(), m.data.size());  // 0187
+ 				s_fp7RecvTypes[m.type]++;
+ 				RbFp3Act(fmt::format("a message 0x{:02x} from the other PC", m.type));
+ 			}
+@@ -32165,6 +32178,8 @@ namespace Smash4Probe
+ 		const bool hdrOk = RbFp4Mapped(hdr, 0x14);
+ 		const uint32 type = hdrOk ? RbFpRead32(hdr) : 0xFFFFFFFF, station = hdrOk ? RbFpRead32(hdr + 8) : 0, flags = hdrOk ? RbFpRead32(hdr + 0x10) : 0;
+ 		const bool own = type < 0x7F;
++		if (hdrOk && !own && len && RbFp4Mapped(data, len))
++			RmqNoteMsg(true, type, s_fp6Pid, memory_base + data, len);  // 0187: the 0x92 / 0x95 changes
+ 		// 0183 (pass 7): the game's own types to the other PC when both are in one room (to all; to the host when it hosts; to its station)
+ 		std::string fwd;
+ 		bool sent = false;
+@@ -32868,6 +32883,7 @@ namespace Smash4Probe
+ 		s_fp6PhaseTrail.clear();
+ 		s_fp6Join = s_fp6Ctl = s_fp6Phase = 0xFFFFFFFF;
+ 		s_fp6Css = s_fp6Saw458 = s_fp6Saw378C = false;
++		RmqOff();                                     // 0187 (placed again only with pass 7)
+ 		s_fp7On = s_fp7WasGuest = s_fp7Both = false;  // 0183 (the link, the other PC's player and this PC's Mii kept: a game restart keeps them)
+ 		s_fp7Hellos = s_fp7PeerHellos = s_fp7Forwarded = s_fp7Kept = s_fp7Received = s_fp7Delivered = s_fp7NotDelivered = 0;
+ 		s_fp7InboxDropped = s_fp7Bad = s_fp7Lines = s_fp7Names = s_fp7Kind5 = s_fp7Kind5Kept = s_fp7Leaves = s_fp7LeftCalls = 0;
+@@ -33114,8 +33130,9 @@ namespace Smash4Probe
+ 					RbFpNotify("0185 not placed (this game's code isn't the one read): the friend list keeps its first read", 12000);
+ 				}
+ 				RbFp7ThreadStart();
++				RmqInstall();                         // 0187: Quit keeps the room; the waiting stage's probe
+ 				Log("[fp] 0183: pass 7 ({} hook{}; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs over the "
+-					"iroh room's room channel 4 (the netplay hello's protocol 0101-0185): this PC's player (the station 0x{:08x}, the name \"{}\" "
++					"iroh room's room channel 4 (the netplay hello's protocol 0101-0187): this PC's player (the station 0x{:08x}, the name \"{}\" "
+ 					"from {}) and its room state sent to the other PC; nn_fp's friend is the other PC's player (Join offered while it hosts); "
+ 					"Create Room hosts (the other PC's member added to the block when it joins), Join given 1 when the other PC hosts (a guest's "
+ 					"block: the host's member, its own); the game's messages (0x7F and up) to the other PC when both are in one room, the other "
+@@ -34323,6 +34340,8 @@ namespace Smash4Probe
+ 		RunDisplacedDet(hCPU, DET_PAD[K].site, DET_PAD[K].word);
+ 	}
+ 
++#include "Cafe/Smash4/Smash4RoomMatch.inl"         // patch 0187: the room's Quit back to the select, the waiting stage's probe
++
+ 	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
+ 	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:
+ 	// lm_prof's text slot 0 = the scene +0x728, filled by the Mii getter 0x0309ECCC(mgr, 0x6F, +0x728, 1) at the init 0x021BF3D8 (empty in
+@@ -34940,6 +34959,7 @@ namespace Smash4Probe
+ 
+ 	static void RegisterDeterminismHLE()
+ 	{
++		RmqRegisterHLE();                                         // 0187: the room's Quit, the waiting stage's probe
+ 		osLib_addFunction("smash4probe", "pnInit", HLE_PnInit);   // 0184: the Profile screen's name editor
+ 		osLib_addFunction("smash4probe", "pnCursor", HLE_PnCursor);
+ 		osLib_addFunction("smash4probe", "pnKbd", HLE_PnKbd);
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+new file mode 100644
+index 0000000..8bc7ae7
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -0,0 +1,603 @@
++// patch 0187: the With Friends room's Quit back to the character select, and the waiting stage's probe (docs/with-friends-piggyback.md 20).
++// Included by Smash4Probe.cpp inside namespace Smash4Probe, after 0183's room bridge (it uses the probe's hooks, its log and 0183's
++// state: s_fp6Room, s_fp6Phase, s_fp7Link, RbFp7Together ...). The room match code of the next stages (0188 / 0189) goes here too.
++//
++// What the code does (read in cross_f v288 and be400445: every word below the same in both, none at an import relocation):
++//  - the waiting stage's ingame call (SystemIngameCallScene, vtable 0x100A7DE0) gives its scene result in 0x02859720: +0x188 -> 6,
++//    +0x18C -> 4, +0x18B -> 0xA, +0x189 (left through the pause menu) -> by the item +0x19C (stored at 0x0285A4A4): 4 -> 7, 5 ->
++//    0x02859680 then **4** (0x02859890 `li r3, 4`), else 5; +0x18A (the battle) -> 1; none -> 9 when MODE +0xB1C is set (0x028598F0), else 0
++//  - 0x02859680 acts only when MODE +0x68 (the menu mode) is 0x37 (0x02FFC41C): 0x02869680, the tournament's report (room-design's
++//    "0x02869680 -> 0x02A1A494 -> NEX"). With Friends is 0x17 / 0x18: it does nothing there, so it doesn't tear the room down and the
++//    design's fallback (0x02859810: 5 taken as 4, +0x98 = 0) isn't needed
++//  - the friend sequence's handler after phase 7 (0x021787D0, the result byte [0x0300134C(..)] +0x127D5): 1 -> phase 8, 7 -> 4 (+0x98 0)
++//    or 5, 4 / 6 / 0xA -> 0xB (the leave), **9 -> 4** (the room's character select, pushed at phase 4 with +0xBC as its parameter:
++//    0 here, the select's "fresh entry" test 0x0204EAEC takes 0 / 1 / 6)
++//  - the waiting stage's exit 0x02FD8FE8 (the byte at 0x02FD903C): 7 / 9 -> the room's clean-up 0x029EF244 (0x029DA8BC(ctrl, 0),
++//    0x029EF23C(0x30): this PC's 0x10 / 0x20 cleared and a 0x9A sent, 0x029E6998); every other result but 1 -> 0x02A4C83C(0)
++//  - MODE +0xB1C is the game's own "back to the select": the rules watcher sets it (0x02A5C630) when the host's rules change, the
++//    ingame call's update (0x028595AC) then takes its end state 0x0285A8EC (+0x18D 0, the fade) and its result is 9, the stage select
++//    (0x02246340) ends with 4 (-> phase 4), and the select's confirm clears it (0x02178718)
++//
++// 0187: while this PC is in a room through the bridge (0183's level 7, the bridge's block on) and the With Friends sequence is in the
++// waiting stage (phase 7), the leave item's 4 becomes 9 (H1 at 0x02859890): Quit goes back to the room's character select with the
++// room kept (no Cleanup / TerminateStart, the clean-up 0x029EF244's 0x9A clears the flags on every PC). When this PC is the room's host
++// and the other PC is in its room, a 'Q' goes to it on the room link (in order, once); the other PC sets MODE +0xB1C on its game thread
++// (the same byte the game's rules change sets), so its waiting stage (or stage select) goes back to the select through the game's own
++// path. CEMU_SMASH4_ROOM_QUIT=css (the default) / leave (the base game's leave: 4, no 'Q' sent or taken). Nothing here runs in a battle,
++// and nothing adds input delay: the hooks are menu code, the 'Q' rides 0183's room channel.
++//
++// The probe (logs only): the start machine's state (+0x3A4) at each change with every station's +0x126 / +0x128 / +0x138, NETROOM
++// +0x137B5, the host record's rules; R +0xE860 - +0xE870 (the slot maps) and the present count each second in the waiting stage; the
++// state 1 setter 0x02FD9478; the pause item, the result byte, the exit's result; the bytes that change between successive 0x92 / 0x95
++// of one station (sent and delivered); the D slots and the stage pick at the quit and on the select after it.
++
++constexpr uint32 RB_RMQ_RESULT = 0x02859890;       // H1 "li r3, 4": the ingame call's result for the leave item (5)
++constexpr uint32 RB_RMQ_PAUSE = 0x0285A4A4;        // P1 "stw r3, 0x19c(r30)": the pause menu's item (r30 the ingame call)
++constexpr uint32 RB_RMQ_HANDLER = 0x021787D0;      // P2 "lbz r12, 0x27d5(r12)": the friend sequence's result byte after phase 7 (r30 the sequence)
++constexpr uint32 RB_RMQ_EXIT = 0x02FD903C;         // P3 "lbz r30, 0x27d5(r10)": the waiting stage's exit
++constexpr uint32 RB_RMQ_WAIT = 0x02FDC244;         // P4 "mflr r0": the start machine's per-frame (r3 the waiting stage's object)
++constexpr uint32 RB_RMQ_WAIT1 = 0x02FD9478;        // P5 "mflr r0": its state 1 setter
++constexpr uint32 RB_RMQ_MODE = 0x10488240;         // MODE (0x0300174C's block: 0148's RB_F2_MODE)
++constexpr uint32 RB_RMQ_MODE_BACK = 0xB1C;         // MODE +0xB1C: back to the select (0x02FFC910 reads, 0x02FFBA14 sets)
++constexpr uint32 RB_RMQ_D = 0x1048BDCC, RB_RMQ_D_ONLINE = 0x104FC094;   // D (offline) and its synced copy online (room-design 1.1)
++constexpr uint32 RB_RMQ_ROOM_RESULT = 9;
++constexpr uint32 RB_RMQ_PICKS_LATER_MS = 3000;     // the select's picks logged again this long after the quit's result
++static const RbF2Word s_rmqWords[] = {
++	{ 0x02859890, 0x38600004, "li r3, 4: the leave item's result (HOOK H1: 9 while bridged)" },
++	{ 0x0285A4A4, 0x907E019C, "stw r3, 0x19c(r30): the pause item stored (HOOK P1: logged)" },
++	{ 0x021787D0, 0x898C27D5, "lbz r12, 0x27d5(r12): the friend sequence's result byte (HOOK P2: logged)" },
++	{ 0x02FD903C, 0x8BCA27D5, "lbz r30, 0x27d5(r10): the waiting stage's exit reads it (HOOK P3: logged)" },
++	{ 0x02FDC244, 0x7C0802A6, "mflr r0: the start machine's per-frame (HOOK P4: logged)" },
++	{ 0x02FD9478, 0x7C0802A6, "mflr r0: the start machine's state 1 setter (HOOK P5: logged)" },
++	{ 0x02859804, 0x881F0189, "lbz r0, 0x189(r31): the result 0x02859720: +0x189 (left)" },
++	{ 0x02859810, 0x801F019C, "lwz r0, 0x19c(r31): the pause item" },
++	{ 0x02859814, 0x28000004, "cmplwi r0, 4" },
++	{ 0x02859818, 0x41820030, "beq 0x2859848: 7" },
++	{ 0x0285981C, 0x28000005, "cmplwi r0, 5" },
++	{ 0x02859820, 0x4182004C, "beq 0x285986c: 0x02859680, then 4" },
++	{ 0x02859864, 0x38600007, "li r3, 7: item 4" },
++	{ 0x02859870, 0x4BFFFE11, "bl 0x2859680: item 5 first" },
++	{ 0x02859894, 0x4E800020, "blr" },
++	{ 0x028598F0, 0x487A3021, "bl 0x2ffc910: none set: MODE +0xB1C" },
++	{ 0x028598FC, 0x3BE00009, "li r31, 9: set: 9" },
++	{ 0x028596C4, 0x487A8089, "bl 0x300174c: 0x02859680: MODE" },
++	{ 0x028596C8, 0x487A1E65, "bl 0x2ffb52c: +0x68 the menu mode" },
++	{ 0x028596CC, 0x487A2D51, "bl 0x2ffc41c: == 0x37" },
++	{ 0x028596D4, 0x41820030, "beq 0x2859704: else nothing" },
++	{ 0x02859700, 0x4800FF81, "bl 0x2869680: 0x37 only: the tournament's report" },
++	{ 0x02FFB52C, 0x38630068, "addi r3, r3, 0x68: MODE +0x68" },
++	{ 0x02FFC41C, 0x81830000, "lwz r12, 0(r3): the menu mode" },
++	{ 0x02FFC420, 0x698C0037, "xori r12, r12, 0x37" },
++	{ 0x0285A49C, 0x480A11E9, "bl 0x28fb684: the pause menu's item" },
++	{ 0x0285A4BC, 0x28030005, "cmplwi r3, 5: 4 / 5" },
++	{ 0x0285A4C0, 0x4081006C, "ble 0x285a52c: the leave path" },
++	{ 0x0285A550, 0x38800030, "li r4, 0x30: clear this PC's 0x10 | 0x20" },
++	{ 0x0285A554, 0x48194CE9, "bl 0x29ef23c: NETROOM's flag clear (a 0x9A)" },
++	{ 0x0285A86C, 0x995E0189, "stb r10, 0x189(r30): +0x189 = 1 (then the end state)" },
++	{ 0x028595AC, 0x487A3365, "bl 0x2ffc910: the update: MODE +0xB1C" },
++	{ 0x028595C0, 0x3000A8EC, "addic r0, r0, -0x5714: set: the end state 0x0285A8EC" },
++	{ 0x0285A918, 0x9BFD018D, "stb r31, 0x18d(r29): the end state: +0x18D = 0" },
++	{ 0x02FFC910, 0x89630B1C, "lbz r11, 0xb1c(r3): MODE +0xB1C read" },
++	{ 0x02FFBA14, 0x98830B1C, "stb r4, 0xb1c(r3): MODE +0xB1C set" },
++	{ 0x02A5C4F0, 0x8AE3014F, "lbz r23, 0x14f(r3): the rules watcher: the record's rules" },
++	{ 0x02A5C568, 0x998B37B5, "stb r12, 0x37b5(r11): NETROOM +0x137B5 = 1 (the rules differ)" },
++	{ 0x02A5C404, 0x9BCC37B5, "stb r30, 0x37b5(r12): NETROOM +0x137B5 = 0" },
++	{ 0x02A5C62C, 0x38800001, "li r4, 1" },
++	{ 0x02A5C630, 0x4859F3E5, "bl 0x2ffba14: MODE +0xB1C = 1 (the rules changed)" },
++	{ 0x02246340, 0x48DB65D1, "bl 0x2ffc910: the stage select: MODE +0xB1C" },
++	{ 0x02246350, 0x38800004, "li r4, 4: its result 4" },
++	{ 0x02246354, 0x48E851AD, "bl 0x30cb500" },
++	{ 0x0217867C, 0x919E00BC, "stw r12, 0xbc(r30): the select's result: +0xBC = 0" },
++	{ 0x02178714, 0x38800000, "li r4, 0" },
++	{ 0x02178718, 0x48E832FD, "bl 0x2ffba14: the select confirmed: MODE +0xB1C = 0" },
++	{ 0x021787D4, 0x2C0C0001, "cmpwi r12, 1: phase 8" },
++	{ 0x021787FC, 0x2C0C0007, "cmpwi r12, 7" },
++	{ 0x02178804, 0x899E0098, "lbz r12, 0x98(r30)" },
++	{ 0x02178830, 0x2C0C0009, "cmpwi r12, 9" },
++	{ 0x02178838, 0x39800004, "li r12, 4: 9 -> phase 4" },
++	{ 0x02178848, 0x3980000B, "li r12, 0xb: 4 / 6 / 0xA -> phase 0xB" },
++	{ 0x0217884C, 0x919E008C, "stw r12, 0x8c(r30): the phase" },
++	{ 0x021799AC, 0x809F00BC, "lwz r4, 0xbc(r31): phase 4: +0xBC" },
++	{ 0x021799B4, 0x48F519F5, "bl 0x30cb3a8: the select's parameter" },
++	{ 0x021794EC, 0x39800003, "li r12, 3: phase 0xA: +0xBC = 3" },
++	{ 0x02FD9040, 0x2C1E0007, "cmpwi r30, 7" },
++	{ 0x02FD9048, 0x2C1E0009, "cmpwi r30, 9" },
++	{ 0x02FD9058, 0x4BA161ED, "bl 0x29ef244: 7 / 9: the room's clean-up" },
++	{ 0x02FD9080, 0x4BA737BD, "bl 0x2a4c83c: the others: 0x02A4C83C(0)" },
++	{ 0x029EF264, 0x4BFEB659, "bl 0x29da8bc: the clean-up: 0x029DA8BC(ctrl, 0)" },
++	{ 0x029EF26C, 0x38800030, "li r4, 0x30" },
++	{ 0x029EF270, 0x4BFFFFCD, "bl 0x29ef23c" },
++	{ 0x029EF278, 0x4BFF7721, "bl 0x29e6998" },
++	{ 0x02FDC27C, 0x387F03A4, "addi r3, r31, 0x3a4: the start machine" },
++	{ 0x02FDC280, 0x484240A5, "bl 0x3400324: its state" },
++	{ 0x03400324, 0x80030040, "lwz r0, 0x40(r3): the state stack's index" },
++	{ 0x0340032C, 0x7C6C182E, "lwzx r3, r12, r3: its entry" },
++	{ 0x02FDB4F0, 0x898B37B5, "lbz r12, 0x37b5(r11): state 1: NETROOM +0x137B5" },
++	{ 0x02FDC180, 0x4BA13121, "bl 0x29ef2a0: state 8: 0x40 set" },
++	{ 0x02178FA4, 0x48876305, "bl 0x29ef2a8: phase 8: agreed 0x80" },
++};
++
++static bool s_rmqOn = false;                        // the hooks placed (pass 7 placed, the words as read)
++static bool s_rmqCss = true;                        // CEMU_SMASH4_ROOM_QUIT: css (the default) / leave
++static std::mutex s_rmqMu;                          // the 0x92 diff's state (the send hook, the delivery); taken last, never over a guest call
++static std::atomic<bool> s_rmqQuitDue{ false };     // the host's 'Q' came (the link's thread): taken on the game thread
++static uint32 s_rmqQuitFrom = 0;
++static bool s_rmqBackOurs = false;                  // MODE +0xB1C set by 0187 (the host's quit): put back after the bounce
++static bool s_rmqQuitHere = false;                  // this PC's last waiting stage ended through 0187's 9
++static uint32 s_rmqWaitObj = 0, s_rmqWaitState = 0xFFFFFFFF;   // the waiting stage's object, its start machine's last state
++static uint64 s_rmqWaitSecMs = 0;
++static std::string s_rmqWaitText, s_rmqSlotText, s_rmqPicksAtQuit;
++static uint64 s_rmqPicksLaterAt = 0;                // when to log the select's picks again (0: not due)
++static std::string s_rmqStates;                     // the states seen (the summary)
++static uint32 s_rmqItems = 0, s_rmqLeaves = 0, s_rmqToCss = 0, s_rmqKept = 0, s_rmqQSent = 0, s_rmqQGot = 0, s_rmqQIgnored = 0, s_rmqBounces = 0;
++static uint32 s_rmqResults = 0, s_rmqExits = 0, s_rmqState1 = 0, s_rmqDiffs = 0, s_rmqLines = 0, s_rmqDiffLines = 0, s_rmqBackPut = 0;
++static std::map<uint64, std::vector<uint8>> s_rmqLastMsg;   // (type, sender) -> its last data
++static std::string s_rmqLastQuit;
++
++static uint64 RmqNowMs() { return (uint64)(NowNs() / 1000000); }
++static uint64 (*s_rmqClock)() = RmqNowMs;            // the tests replace it
++
++// the start machine's state (+0x3A4: a state stack, 0x03400324: [+0x40] the index, the entry at +index * 4)
++static uint32 RmqStateOf(uint32 obj)
++{
++	const uint32 s = obj + 0x3A4;
++	if (!RbFp4Mapped(s, 0x44))
++		return 0xFFFFFFFF;
++	const uint32 i = memory_readU32(s + 0x40);
++	return i < 16 ? memory_readU32(s + i * 4) : 0xFFFFFFFF;
++}
++static const char* RmqStateName(uint32 st)
++{
++	switch (st)
++	{
++	case 0: return "idle (0)";
++	case 1: return "1: the rules check (NETROOM +0x137B5), then 0x10";
++	case 3: return "3: waits for agreed 0x10, then 0x20";
++	case 4: return "4: waits for agreed 0x20 and the timer";
++	case 5: return "5: waits for the players (or 10 s), the D block into NETROOM, then 0x80";
++	case 6: return "6";
++	case 7: return "7: 0x800, then on agreed 0x800 the next battle's set-up";
++	case 8: return "8: the two loaded checks, then 0x40 and the fade";
++	case 9: return "9: waits for agreed 0x40";
++	default: return "?";
++	}
++}
++static std::string RmqFlags(uint32 f)
++{
++	if (!f)
++		return "0";
++	std::string s = fmt::format("0x{:x}", f);
++	std::string n;
++	static const uint32 bits[] = { 0x10, 0x20, 0x80, 0x800, 0x40 };
++	for (uint32 b : bits)
++		if (f & b)
++			n += fmt::format("{}0x{:x}", n.empty() ? "" : " ", b);
++	return n.empty() ? s : s + " (" + n + ")";
++}
++// every station's record: its state, its own flags +0x126, its clear request +0x128, the agreed +0x138; NETROOM +0x137B5; the rules
++// the host's record carries (+0x14F, +0x155 - +0x157: what the rules watcher 0x02A5C474 compares)
++static std::string RmqRoomText(uint32& present)
++{
++	present = 0;
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (!RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++		return "NETROOM " + RbFp4Ptr(nr);
++	const uint32 R = nr + RB_FP_REC;
++	std::string t = fmt::format("NETROOM +0x137B5 (the rules changed) {}; the stations:", memory_readU8(nr + 0x137B5));
++	for (uint32 i = 0; i < 4; i++)
++	{
++		const uint32 rec = R + 4 + i * RB_FP_REC_SIZE, st = memory_readU32(rec + 4);
++		if (st == 2)
++			present++;
++		if (!st)
++			continue;
++		t += fmt::format(" {}: state {}, +0x126 {}, +0x128 {}, +0x138 {}, the rules +0x14F {} +0x155 - 157 {:02x} {:02x} {:02x};", i, st,
++			RmqFlags(memory_readU16(rec + 0x126)), RmqFlags(memory_readU16(rec + 0x128)), RmqFlags(memory_readU16(rec + 0x138)),
++			memory_readU8(rec + 0x14F), memory_readU8(rec + 0x155), memory_readU8(rec + 0x156), memory_readU8(rec + 0x157));
++	}
++	return t + fmt::format(" {} present", present);
++}
++static std::string RmqSlotsText()
++{
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (!RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++		return "NETROOM " + RbFp4Ptr(nr);
++	uint8 b[0x11];
++	memcpy(b, memory_base + nr + RB_FP_REC + 0xE860, sizeof(b));
++	return fmt::format("R +0xE860 - +0xE870 (the slot maps at +0xE867 / +0xE86B: CPU / Open?) {}; the local station NETROOM +0x49 {}",
++		RbFpBytes(b, sizeof(b)), memory_readU8(nr + 0x49));
++}
++// the D slots (+0x1E the type: 0 CPU, 1 none, 2 human; +0x1F the fighter's UI id, 0xFF none; +0x20 the costume) and the stage pick
++// (+0x470: +1 the stage's UI pick, +8 the form), offline's D and its synced copy online
++static std::string RmqPicks()
++{
++	std::string t;
++	for (uint32 d : { RB_RMQ_D, RB_RMQ_D_ONLINE })
++	{
++		if (!RbFp4Mapped(d, 0x480))
++			continue;
++		t += fmt::format("{}D 0x{:08x}:", t.empty() ? "" : "; ", d);
++		for (uint32 s = 0; s < 4; s++)
++			t += fmt::format(" {}:{:02x}:{}", memory_readU8(d + s * 0x80 + 0x1E), memory_readU8(d + s * 0x80 + 0x1F), memory_readU8(d + s * 0x80 + 0x20));
++		t += fmt::format(", the stage +0x470 {:02x} {:02x} {:02x} form {}", memory_readU8(d + 0x470), memory_readU8(d + 0x471), memory_readU8(d + 0x472),
++			(sint8)memory_readU8(d + 0x478));
++	}
++	return t.empty() ? std::string("D unmapped") : t;
++}
++// bridged: this PC is in a room through 0183's bridge (its block on) and the With Friends sequence is in the waiting stage (phase 7)
++static bool RmqBridged(std::string& why)
++{
++	std::unique_lock _l(s_fpMutex);
++	if (!s_fp7On)
++		why = "the room bridge (level 7) isn't placed";
++	else if (!s_fp6Room)
++		why = "this PC isn't in a room (the bridge's block is off)";
++	else if (s_fp6Phase != 7)
++		why = fmt::format("the With Friends sequence isn't in the waiting stage (phase {})", (sint32)s_fp6Phase);
++	return why.empty();
++}
++
++// H1 0x02859890 "li r3, 4": the ingame call's result for the leave item (r31 the ingame call; the return follows)
++static void HLE_RmqResult(PPCInterpreter_t* hCPU)
++{
++	hCPU->gpr[3] = 4;                              // the displaced li r3, 4
++	hCPU->instructionPointer = RB_RMQ_RESULT + 4;
++	if (!s_rmqOn)
++		return;
++	s_rmqLeaves++;
++	std::string why;
++	const bool bridged = RmqBridged(why);
++	if (!s_rmqCss || !bridged)
++	{
++		s_rmqKept++;
++		s_rmqQuitHere = false;
++		Log("[rm] 0187 +{:.1f}: Quit (the leave item 5): the result 4 kept ({}): the friend sequence leaves the room (phase 0xB)", RbFpSecs(),
++			!s_rmqCss ? "CEMU_SMASH4_ROOM_QUIT=leave" : why);
++		return;
++	}
++	hCPU->gpr[3] = RB_RMQ_ROOM_RESULT;
++	s_rmqToCss++;
++	s_rmqQuitHere = true;
++	s_rmqPicksAtQuit = RmqPicks();
++	std::string q;
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		if (s_fp7MyState != 1)
++			q = "'Q' not sent (this PC is a guest: the host stays in the waiting stage)";
++		else if (!s_fp7Link || !s_fp7Alive || !RbFp7Together())
++			q = "'Q' not sent (the other PC isn't in this room)";
++		else
++		{
++			std::vector<uint8> d{ (uint8)'Q' };
++			RbFp7Put32(d, s_fp6Pid);
++			RbFp7Put32(d, s_rmqToCss);
++			if (s_fp7Link->Send(d.data(), d.size()))
++			{
++				s_rmqQSent++;
++				q = fmt::format("'Q' sent to the other PC (0x{:08x}, the room channel 4): its waiting stage goes back to the select too", s_fp7Peer.pid);
++			}
++			else
++				q = "'Q' NOT sent (the link's queue is full)";
++		}
++	}
++	s_rmqLastQuit = fmt::format("+{:.1f}: 9 ({})", RbFpSecs(), q);
++	Log("[rm] 0187 +{:.1f}: Quit (the leave item 5) while in the room: the result 9, not 4 (the {} time): the room's character select "
++		"(phase 4) with the room kept, the exit's clean-up 0x029EF244 (this PC's 0x10 / 0x20 cleared, a 0x9A); {}; the picks now: {}",
++		RbFpSecs(), s_rmqToCss, q, s_rmqPicksAtQuit);
++	RbFpNotify("Quit: back to the room's character select (the room kept)", 6000);
++}
++
++// P1 0x0285A4A4 "stw r3, 0x19c(r30)": the pause menu's item (0 / 2 cancel, 4 / 5 the leave popup's)
++static void HLE_RmqPause(PPCInterpreter_t* hCPU)
++{
++	const uint32 obj = hCPU->gpr[30], item = hCPU->gpr[3];
++	memory_writeU32(obj + 0x19C, item);            // the displaced stw r3, 0x19c(r30)
++	hCPU->instructionPointer = RB_RMQ_PAUSE + 4;
++	if (!s_rmqOn)
++		return;
++	s_rmqItems++;
++	if (s_rmqLines++ < 300)
++		Log("[rm] 0187 +{:.1f}: the waiting stage's pause item {} ({}; the ingame call 0x{:08x}, MODE +0x68 the menu mode 0x{:x}: 0x02859680 "
++			"acts only for 0x37); the picks: {}", RbFpSecs(), item, item == 4 ? "4: the result 7" : item == 5 ? "5: the leave (Quit): the result 4, "
++			"0187: 9 in a room" : item == 0 || item == 2 ? "cancel" : "?", obj, RbFpRead32(RB_RMQ_MODE + 0x68), RmqPicks());
++}
++
++// P2 0x021787D0 "lbz r12, 0x27d5(r12)": the friend sequence's result byte after phase 7 (r30 the sequence)
++static void HLE_RmqHandler(PPCInterpreter_t* hCPU)
++{
++	const uint32 r = memory_readU8(hCPU->gpr[12] + 0x27D5);
++	hCPU->gpr[12] = r;                             // the displaced lbz r12, 0x27d5(r12)
++	hCPU->instructionPointer = RB_RMQ_HANDLER + 4;
++	if (!s_rmqOn)
++		return;
++	const uint32 seq = hCPU->gpr[30];
++	const uint32 p98 = RbFpRead8(seq + 0x98), bc = RbFpRead32(seq + 0xBC);
++	s_rmqResults++;
++	const std::string next = r == 1 ? "phase 8 (the battle's start)" : r == 7 ? (p98 ? "phase 5 (+0x98 set)" : "phase 4 (+0x98 0)") :
++		r == 4 || r == 6 || r == 0xA ? "phase 0xB: the leave (Cleanup, TerminateStart)" : r == 9 ? fmt::format("phase 4: the room's character "
++		"select (its parameter +0xBC {})", bc) : "no change";
++	std::string back;
++	if (r == RB_RMQ_ROOM_RESULT && s_rmqBackOurs)
++	{
++		// the bounce is done: MODE +0xB1C put back (only the ingame call and the stage select read it, and the select comes first)
++		s_rmqBackOurs = false;
++		if (RbFpRead8(RB_RMQ_MODE + RB_RMQ_MODE_BACK))
++		{
++			memory_writeU8(RB_RMQ_MODE + RB_RMQ_MODE_BACK, 0);
++			s_rmqBackPut++;
++		}
++		s_rmqBounces++;
++		back = "; the host's quit took this PC back (0187's MODE +0xB1C, put back to 0 now)";
++	}
++	if (r == RB_RMQ_ROOM_RESULT)
++		s_rmqPicksLaterAt = s_rmqClock() + RB_RMQ_PICKS_LATER_MS;
++	Log("[rm] 0187 +{:.1f}: the friend sequence 0x{:08x} after the waiting stage: the result {} -> {}; +0x98 {}{}{}", RbFpSecs(), seq, r, next,
++		p98, back, r == RB_RMQ_ROOM_RESULT ? "; the picks: " + RmqPicks() : std::string());
++}
++
++// P3 0x02FD903C "lbz r30, 0x27d5(r10)": the waiting stage's exit
++static void HLE_RmqExit(PPCInterpreter_t* hCPU)
++{
++	const uint32 r = memory_readU8(hCPU->gpr[10] + 0x27D5);
++	hCPU->gpr[30] = r;                             // the displaced lbz r30, 0x27d5(r10)
++	hCPU->instructionPointer = RB_RMQ_EXIT + 4;
++	if (!s_rmqOn)
++		return;
++	s_rmqExits++;
++	s_rmqWaitObj = 0;
++	s_rmqWaitState = 0xFFFFFFFF;
++	uint32 present;
++	Log("[rm] 0187 +{:.1f}: the waiting stage's exit: the result {} ({}); {}", RbFpSecs(), r, r == 7 || r == 9 ? "the room's clean-up 0x029EF244: "
++		"this PC's 0x10 / 0x20 cleared, a 0x9A" : r == 1 ? "the battle" : "0x02A4C83C(0)", RmqRoomText(present));
++}
++
++// P4 0x02FDC244 "mflr r0": the start machine's per-frame (r3 the waiting stage's object): its state at each change, the room each second
++static void HLE_RmqWait(PPCInterpreter_t* hCPU)
++{
++	hCPU->gpr[0] = hCPU->spr.LR;                   // the displaced mflr r0
++	hCPU->instructionPointer = RB_RMQ_WAIT + 4;
++	if (!s_rmqOn)
++		return;
++	const uint32 obj = hCPU->gpr[3], st = RmqStateOf(obj);
++	const uint64 now = s_rmqClock();
++	uint32 present;
++	if (obj != s_rmqWaitObj || st != s_rmqWaitState)
++	{
++		const std::string room = RmqRoomText(present);
++		Log("[rm] 0187 +{:.1f}: the waiting stage's start machine (0x{:08x} +0x3A4): state {} -> {}; {}; the timer +0x400 {}", RbFpSecs(), obj,
++			obj != s_rmqWaitObj || s_rmqWaitState == 0xFFFFFFFF ? std::string("(new)") : fmt::format("{}", s_rmqWaitState), RmqStateName(st), room,
++			RbFpRead32(obj + 0x400));
++		if (s_rmqStates.size() < 200)
++			s_rmqStates += fmt::format("{}{}", s_rmqStates.empty() ? "" : " ", st == 0xFFFFFFFF ? std::string("?") : fmt::format("{}", st));
++		s_rmqWaitObj = obj;
++		s_rmqWaitState = st;
++		s_rmqWaitText = room;
++	}
++	if (now - s_rmqWaitSecMs >= 1000)
++	{
++		s_rmqWaitSecMs = now;
++		const std::string room = RmqRoomText(present), slots = RmqSlotsText();
++		if (room != s_rmqWaitText || slots != s_rmqSlotText)
++		{
++			s_rmqWaitText = room;
++			s_rmqSlotText = slots;
++			if (s_rmqLines++ < 600)
++				Log("[rm] 0187 +{:.1f}: the waiting stage (each second, when it changes): state {}; {}; {}", RbFpSecs(), RmqStateName(st), room, slots);
++		}
++	}
++}
++
++// P5 0x02FD9478 "mflr r0": the start machine's state 1 setter (the practice battle's start)
++static void HLE_RmqWait1(PPCInterpreter_t* hCPU)
++{
++	hCPU->gpr[0] = hCPU->spr.LR;                   // the displaced mflr r0
++	hCPU->instructionPointer = RB_RMQ_WAIT1 + 4;
++	if (!s_rmqOn)
++		return;
++	s_rmqState1++;
++	uint32 present;
++	Log("[rm] 0187 +{:.1f}: 0x02FD9478 (the start machine's state 1) called from 0x{:08x} (the {} time); {}", RbFpSecs(), hCPU->spr.LR - 4,
++		s_rmqState1, RmqRoomText(present));
++}
++
++// 0183's link thread (s_fp7Mu held): a 'Q' from the other PC (its pid, its count)
++static void RmqOnLinkQuit(const std::vector<uint8>& d)
++{
++	if (d.size() < 9)
++	{
++		s_fp7Bad++;
++		return;
++	}
++	const uint32 pid = RbFp7Get32(&d[1]), n = RbFp7Get32(&d[5]);
++	std::string why;
++	if (!s_rmqOn)
++		why = "0187 isn't placed";
++	else if (!s_rmqCss)
++		why = "CEMU_SMASH4_ROOM_QUIT=leave";
++	else if (s_fp7MyState != 2 || !RbFp7Together() || pid != s_fp7RoomHost)
++		why = "it isn't this PC's room's host";
++	if (why.empty())
++	{
++		s_rmqQGot++;
++		s_rmqQuitFrom = pid;
++		s_rmqQuitDue = true;
++	}
++	else
++		s_rmqQIgnored++;
++	Log("[rm] 0187 +{:.1f}: the other PC's 'Q' (0x{:08x}, its {} quit): {}", RbFpSecs(), pid, n, why.empty() ? std::string("its quit back to the "
++		"select taken: MODE +0xB1C set on this PC's next frame (the game's own way back, as for a rules change)") : "ignored (" + why + ")");
++}
++
++// each lib::net update (0183's RbFp7Frame, the game thread; no lock held): the host's quit applied, the select's picks logged
++static void RmqFrame()
++{
++	if (!s_rmqOn)
++		return;
++	if (s_rmqQuitDue.exchange(false))
++	{
++		uint32 phase;
++		{
++			std::unique_lock _l(s_fpMutex);
++			phase = s_fp6Phase;
++		}
++		if (phase == 5 || phase == 6 || phase == 7)
++		{
++			const bool was = RbFpRead8(RB_RMQ_MODE + RB_RMQ_MODE_BACK) != 0;
++			memory_writeU8(RB_RMQ_MODE + RB_RMQ_MODE_BACK, 1);
++			s_rmqBackOurs = !was;
++			s_rmqPicksAtQuit = RmqPicks();
++			Log("[rm] 0187 +{:.1f}: the host (0x{:08x}) quit to the select: MODE +0xB1C {} (phase {}: {}); the picks now: {}", RbFpSecs(),
++				s_rmqQuitFrom, was ? "was already 1 (the game's rules change)" : "set to 1", phase, phase == 7 ? "the waiting stage's update takes its "
++				"end state 0x0285A8EC and gives 9: the select" : "the stage select gives 4: the select", s_rmqPicksAtQuit);
++		}
++		else
++			Log("[rm] 0187 +{:.1f}: the host (0x{:08x}) quit to the select: nothing to do here (the With Friends phase {}: {})", RbFpSecs(),
++				s_rmqQuitFrom, (sint32)phase, phase == 4 ? "already on the select" : "not the stage select or the waiting stage");
++	}
++	if (s_rmqPicksLaterAt && s_rmqClock() >= s_rmqPicksLaterAt)
++	{
++		s_rmqPicksLaterAt = 0;
++		const std::string now = RmqPicks();
++		Log("[rm] 0187 +{:.1f}: on the select {} s after the quit's result: the picks {}{}", RbFpSecs(), RB_RMQ_PICKS_LATER_MS / 1000, now,
++			s_rmqPicksAtQuit.empty() ? std::string() : now == s_rmqPicksAtQuit ? " (the same as at the quit: NOT cleared by the game)" :
++			" (changed since the quit: " + s_rmqPicksAtQuit + ")");
++	}
++}
++
++// a room message's data (0x92: a station's record part; 0x95: the rules) against the last one of that type from that station: the bytes
++// that changed (the send hook: this PC's; the delivery: the other PC's). Any lock but s_rmqMu may be held
++static void RmqNoteMsg(bool sent, uint32 type, uint32 from, const uint8* p, size_t n)
++{
++	if (!s_rmqOn || (type != 0x92 && type != 0x95) || !p)
++		return;
++	std::string line;
++	{
++		std::unique_lock _l(s_rmqMu);
++		std::vector<uint8>& last = s_rmqLastMsg[((uint64)type << 32) | from];
++		const std::vector<uint8> cur(p, p + n);
++		if (!last.empty())
++		{
++			std::string ch;
++			size_t ranges = 0, changed = 0;
++			for (size_t i = 0; i < (std::max)(last.size(), cur.size());)
++			{
++				if (i < last.size() && i < cur.size() && last[i] == cur[i])
++				{
++					i++;
++					continue;
++				}
++				size_t j = i;
++				while (j < (std::max)(last.size(), cur.size()) && !(j < last.size() && j < cur.size() && last[j] == cur[j]))
++					j++;
++				changed += j - i;
++				if (ranges++ < 12)
++				{
++					const size_t k = (std::min<size_t>)(j, i + 8);
++					auto bytes = [&](const std::vector<uint8>& v) {
++						return i < v.size() ? RbFpBytes(v.data() + i, (std::min)(k, v.size()) - i) : std::string("-");
++					};
++					ch += fmt::format("{}+0x{:x}..0x{:x}: {} -> {}{}", ch.empty() ? "" : "; ", i, j - 1, bytes(last), bytes(cur), j > k ? " .." : "");
++				}
++				i = j;
++			}
++			if (changed)
++			{
++				s_rmqDiffs++;
++				if (s_rmqDiffLines++ < 600)
++					line = fmt::format("[rm] 0187 +{:.1f}: a 0x{:02x} {} the station 0x{:08x} ({} bytes): {} bytes changed since its last: {}{}",
++						RbFpSecs(), type, sent ? "SENT by" : "delivered from", from, n, changed, ch, ranges > 12 ? fmt::format(" (and {} more ranges)",
++						ranges - 12) : std::string());
++			}
++		}
++		last = cur;
++	}
++	if (!line.empty())
++		Log("{}", line);
++}
++
++static void RmqSummary(std::ofstream& f)
++{
++	f << fmt::format("0187 (Quit keeps the room): {}, CEMU_SMASH4_ROOM_QUIT={}; the leave item {} times (back to the select {}, the base "
++		"game's leave {}), pause items {}; 'Q' sent {}, taken {}, ignored {}; bounced back by the host's quit {} (MODE +0xB1C put back {}); "
++		"results after the waiting stage {}, exits {}; the start machine's states {}; state 1 called {} times; 0x92 / 0x95 changes {}{}\n",
++		s_rmqOn ? "placed" : "NOT placed", s_rmqCss ? "css" : "leave", s_rmqLeaves, s_rmqToCss, s_rmqKept, s_rmqItems, s_rmqQSent, s_rmqQGot,
++		s_rmqQIgnored, s_rmqBounces, s_rmqBackPut, s_rmqResults, s_rmqExits, s_rmqStates.empty() ? std::string("(none)") : s_rmqStates, s_rmqState1,
++		s_rmqDiffs, s_rmqLastQuit.empty() ? std::string() : "; the last quit " + s_rmqLastQuit);
++}
++
++// the probe's install (each game start / settings change, before its passes): 0187 off until pass 7 places it again (a site the
++// install left hooked runs as the game's: each HLE runs its displaced instruction and nothing more while off)
++static void RmqOff()
++{
++	s_rmqOn = false;
++	s_rmqQuitDue = false;
++	if (s_rmqBackOurs && RbFpRead8(RB_RMQ_MODE + RB_RMQ_MODE_BACK))
++		memory_writeU8(RB_RMQ_MODE + RB_RMQ_MODE_BACK, 0);   // (0187's own bounce not taken: put back)
++	s_rmqBackOurs = false;
++}
++
++// pass 7's install (placed): the six hooks, all or none
++static void RmqInstall()
++{
++	RmqOff();
++	s_rmqQuitHere = false;
++	s_rmqWaitObj = 0;
++	s_rmqWaitState = 0xFFFFFFFF;
++	s_rmqWaitSecMs = s_rmqPicksLaterAt = 0;
++	s_rmqWaitText.clear();
++	s_rmqSlotText.clear();
++	s_rmqPicksAtQuit.clear();
++	s_rmqStates.clear();
++	s_rmqLastQuit.clear();
++	s_rmqItems = s_rmqLeaves = s_rmqToCss = s_rmqKept = s_rmqQSent = s_rmqQGot = s_rmqQIgnored = s_rmqBounces = 0;
++	s_rmqResults = s_rmqExits = s_rmqState1 = s_rmqDiffs = s_rmqLines = s_rmqDiffLines = s_rmqBackPut = 0;
++	{
++		std::unique_lock _l(s_rmqMu);
++		s_rmqLastMsg.clear();
++	}
++	const char* v = Setting("CEMU_SMASH4_ROOM_QUIT");
++	s_rmqCss = !(v && IEq(v, "leave"));
++	if (v && !IEq(v, "leave") && !IEq(v, "css"))
++		Log("[rm] 0187: CEMU_SMASH4_ROOM_QUIT={}: not css or leave: css", v);
++	std::string bad;
++	if (!RbNgWordsOk(s_rmqWords, std::size(s_rmqWords), bad))
++	{
++		Log("[rm] 0187: NOT placed ({}): Quit in the waiting stage leaves the room (the base game)", bad);
++		return;
++	}
++	struct { uint32 site, word; const char* hle; const char* what; } hooks[] = {
++		{ RB_RMQ_RESULT, 0x38600004, "rmqResult", "the ingame call's leave result (0187 H1)" },
++		{ RB_RMQ_PAUSE, 0x907E019C, "rmqPause", "the waiting stage's pause item (0187 P1)" },
++		{ RB_RMQ_HANDLER, 0x898C27D5, "rmqHandler", "the friend sequence's result byte (0187 P2)" },
++		{ RB_RMQ_EXIT, 0x8BCA27D5, "rmqExit", "the waiting stage's exit (0187 P3)" },
++		{ RB_RMQ_WAIT, 0x7C0802A6, "rmqWait", "the waiting stage's start machine (0187 P4)" },
++		{ RB_RMQ_WAIT1, 0x7C0802A6, "rmqWait1", "the start machine's state 1 (0187 P5)" },
++	};
++	size_t placed = 0;
++	for (; placed < std::size(hooks); placed++)
++		if (!HookExact(hooks[placed].site, hooks[placed].word, hooks[placed].hle, hooks[placed].what))
++			break;
++	if (placed != std::size(hooks))
++	{
++		for (size_t i = 0; i < placed; i++)
++			memory_writeU32(hooks[i].site, hooks[i].word);   // all or none
++		Log("[rm] 0187: NOT placed (the hook at 0x{:08x}): Quit in the waiting stage leaves the room (the base game)", hooks[placed].site);
++		return;
++	}
++	s_fpHooked += (uint32)placed;
++	s_rmqOn = true;
++	Log("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): {}; the waiting stage's start machine, the pause item, "
++		"the result byte, the exit and the 0x92 / 0x95 changes logged", std::size(s_rmqWords), s_rmqCss ? "Quit in the waiting stage goes back to "
++		"the room's character select with the room kept (the result 9, not 4; CEMU_SMASH4_ROOM_QUIT=css), and the host's quit takes the other "
++		"PC back too ('Q' on the room link, MODE +0xB1C there)" : "Quit leaves the room as the base game (CEMU_SMASH4_ROOM_QUIT=leave)");
++}
++
++static void RmqRegisterHLE()
++{
++	osLib_addFunction("smash4probe", "rmqResult", HLE_RmqResult);
++	osLib_addFunction("smash4probe", "rmqPause", HLE_RmqPause);
++	osLib_addFunction("smash4probe", "rmqHandler", HLE_RmqHandler);
++	osLib_addFunction("smash4probe", "rmqExit", HLE_RmqExit);
++	osLib_addFunction("smash4probe", "rmqWait", HLE_RmqWait);
++	osLib_addFunction("smash4probe", "rmqWait1", HLE_RmqWait1);
++}

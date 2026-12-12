@@ -3686,6 +3686,18 @@ and it is about one video frame behind the guest's.
 - A clip of both windows shows no repeat-then-jump on either side (run 129: 76 jumps on the host, 14 on the guest). If one side
   still jumps on the clock, its logic-step histogram shows whether its frames ran over 16.67 ms.
 
+## The room's next steps (plan, 2026-12-12): Quit keeps the room (0187), then the room's match
+
+The user: Quit from the waiting stage keeps the room and puts the host back on the character select (its picks reverted) to change
+the rules; the guests go back too. **0187** (no run yet): while in a room through the bridge, the waiting stage's Quit gives the
+scene result 9 instead of 4, so the friend sequence goes to the room's character select (phase 4) with the room kept; the host sends
+a 'Q' on the room link and the guest's game takes the same path as for a rules change (MODE +0xB1C); `CEMU_SMASH4_ROOM_QUIT=css`
+(default) / `leave`; the netplay hello 0101-0187. It also carries the waiting stage's probe (the start machine's states and flags,
+NETROOM +0x137B5, the slot maps, the 0x92 diffs, the picks after the quit) to explain run 127's missing 0x10 and the character
+select's ready. Open for the next stages: the fighter pick may survive the quit (logged; cleared in the next stage if so); a guest's
+own Quit leaves the host waiting (its 10-s fallback to test); then the room's Start into the rollback match. Details:
+docs/with-friends-piggyback.md 20; cemu/README.md "0187".
+
 ## The friends beta (the target, 2026-12-09)
 
 The user's goal: a build friends can play, then less input delay. A friends beta is: two players who can follow a short guide,

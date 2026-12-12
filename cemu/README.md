@@ -8253,8 +8253,88 @@ The field run (one PC with two Cemus, then two PCs; nothing else changed in the 
 - a clip of both windows: no jumps on either side (run 129: 76 on the host, 14 on the guest). If one side still jumps with
   "the even clock" in force, its logic steps' histogram says whether frames ran over 16.67 ms.
 
+### 0187: Quit in the waiting stage keeps the room (back to the room's character select); the waiting stage's probe (`CEMU_SMASH4_ROOM_QUIT`)
+
+The user: Quit from the waiting stage should keep the room up and put the host back on the character select, its fighter and stage
+choice reverted, so the rules can be changed before the match; the guests go back to the character select too. Today's Quit is the
+room's leave itself (run 127: the 0x9A, phase 7 -> 0xB, Cleanup, 0xC, TerminateStart). Netplay changes stay Cemu runtime hooks; the
+exes unchanged; nothing runs in a battle and nothing adds input delay (menu code; the host's message rides 0183's room channel).
+
+What was read (cross_f v288 and be400445: the 72 words the same in both, none at an import relocation; with-friends-piggyback.md 20):
+- **The waiting stage's ingame call** (SystemIngameCallScene) gives its scene result in **0x02859720**: +0x188 -> 6, +0x18C -> 4,
+  +0x18B -> 0xA, +0x189 (left through the pause menu) -> by the pause item +0x19C (stored at **0x0285A4A4**): 4 -> 7; 5 (the leave:
+  Quit) -> `bl 0x02859680`, then **0x02859890 `li r3, 4`**; else 5; +0x18A (the battle) -> 1; none set -> 9 when MODE +0xB1C is set
+  (0x028598F0 -> 0x02FFC910), else 0. The pause menu's leave path (items 4 / 5): a sound, 0x029EF23C(NETROOM, 0x30) (this PC's 0x10 /
+  0x20 cleared: a 0x9A), then +0x189 = 1 and the end state 0x0285A8EC (+0x18D = 0, the fade).
+- **0x02859680 acts only when MODE +0x68 (the menu mode) is 0x37** (0x02FFC41C `xori r12, r12, 0x37`): it calls 0x02869680, the
+  tournament's report. With Friends is 0x17 / 0x18, so it does nothing there: **the design's fallback hook at 0x02859810 is not
+  needed** (the leave's 5 is not what tears the room down; the friend sequence's handler is).
+- **The friend sequence's handler after phase 7** (**0x021787D0**, the result byte `+0x27D5` of 0x0300134C's object): 1 -> phase 8,
+  7 -> 4 (+0x98 0) or 5, 4 / 6 / 0xA -> 0xB (the leave: Cleanup, TerminateStart), **9 -> 4**, the room's character select, pushed at
+  phase 4 with the sequence's +0xBC as its parameter (0x021799AC / 0x021799B4); +0xBC is 0 after every select result (0x0217867C),
+  phase 0xA sets 3. The select's "fresh entry" test 0x0204EAEC takes 0 / 1 / 6 (the CPU defaults reset, scene +0x150 = 0).
+- **The waiting stage's exit** 0x02FD8FE8 (the result read at **0x02FD903C**): 7 / 9 -> the room's clean-up 0x029EF244
+  (0x029DA8BC(ctrl, 0), 0x029EF23C(0x30): the flags cleared and a 0x9A, 0x029E6998); every other result but 1 -> 0x02A4C83C(0).
+- **MODE +0xB1C is the game's own "back to the select"**: the rules watcher 0x02A5C474 sets it (0x02A5C630) when the host's record's
+  rules (+0x14F, +0x155 - +0x157) differ from this PC's copy (NETROOM +0x137B5 = 1 at 0x02A5C568; the copy taken, a popup); the ingame
+  call's update (0x028595AC) then takes the end state and its result is 9; the stage select (0x02246340) ends with 4 (-> phase 4); the
+  select's confirm clears it (0x02178714 / 0x02178718). 0x02FFC910 has those three callers only.
+- **The start machine** (the waiting stage's object +0x3A4, a state stack: [+0x40] the index, 0x03400324) runs each frame from
+  0x02FDC244; state 1 (0x02FDB4C4; its setter 0x02FD9478) holds while NETROOM +0x137B5 is set (0x02FDB4F0), else sets 0x10.
+
+What 0187 does (level 7, `CEMU_SMASH4_NET_FRIENDS_PROBE=7` / `rooms`, with 0183's pass 7 placed; 6 hooks):
+- **H1 0x02859890** (`38600004`): while this PC is in a room through the bridge (its block on) and the With Friends sequence is in the
+  waiting stage (phase 7), the leave item's 4 becomes **9**: the exit's clean-up (the 0x9A: this PC's 0x10 / 0x20 cleared on every
+  PC) and phase 4, the room's character select, with the room kept: no Cleanup, no TerminateStart, no "player left". Anywhere else
+  (not in a room, the stage select, `CEMU_SMASH4_ROOM_QUIT=leave`): the game's 4 (the leave).
+- **The host's quit takes the guest back**: when this PC hosts and the other PC is in its room, a **'Q'** (the host's station, a
+  count) goes on the room link (in order, once). The guest takes it only from its own room's host, sets MODE +0xB1C on its game thread
+  (the next lib::net update) while in the stage select or the waiting stage (phases 5 - 7), and the game takes it back through its
+  own rules-change path (the waiting stage: 9; the stage select: 4). The handler's 9 puts MODE +0xB1C back to 0 when 0187 set it; a
+  +0xB1C the game had set (a rules change) is left for the select's confirm. A guest's own Quit sends nothing (the host stays).
+- **The picks**: the select is re-entered as on a first visit (the parameter 0, the fresh-entry path) and the stage is picked again
+  after the next confirm (phase 5). **Whether the fighter is cleared is not confirmed** (D's slots may keep the last fighter): the
+  probe logs D's slots and the stage pick at the quit and on the select 3 s after, and says "NOT cleared by the game" when they're the
+  same. If the run shows them kept, the next stage clears them.
+- **A rules change after the quit** reaches the guest through the game's own path (proven by reading): the host's record's rules
+  travel in its 0x92; the guest's rules watcher sets NETROOM +0x137B5 and MODE +0xB1C, and the guest's next waiting stage holds state
+  1 until the copies agree; 0177's first-frame copy stays the backstop. The probe logs +0x137B5 and each station's record rules.
+- **`CEMU_SMASH4_ROOM_QUIT`**: `css` (the default) / `leave` (the base game's Quit: 4, no 'Q' sent or taken); anything else: css.
+- **The netplay hello is bumped to 0101-0187** (a room protocol change: a 0185 / 0186 guest ignores the 'Q' and stays in the waiting
+  stage for a host that left it), so the F4 netplay refuses a 0185 / 0186 build paired with this one.
+- **The probe** (`[rm] 0187` lines, logs only): the start machine's state at each change with every station's +0x126 / +0x128 /
+  +0x138 (named 0x10 / 0x20 / 0x80 / 0x800 / 0x40), NETROOM +0x137B5 and the record rules, the present count and the timer +0x400;
+  R +0xE860 - +0xE870 (the slot maps at +0xE867 / +0xE86B) each second when it changes; the state 1 setter's calls (P5 0x02FD9478);
+  the pause item (P1), the result byte and the next phase (P2), the exit's result (P3); the bytes that change between successive 0x92
+  / 0x95 of one station, sent and delivered (8 bytes per range, 12 ranges per line); the picks. These answer run 127's missing 0x10
+  (only three 0x9A: state 1 never ran, or +0x137B5 held it) and the character select's ready (a byte of the 0x92's station part).
+  A summary line `0187 (Quit keeps the room): ...` in `smash4_friends_probe.txt`. 72 code words checked, all or none ("NOT placed":
+  Quit leaves as the base game).
+
+Checked here (0187):
+- `rollback_store_test.cpp` `TestRoomQuit0187` (the ingame call's result, the handler and the exit modelled by their hooks; the other
+  PC on an in-memory room link): (A) the install (a word not as read: not placed, every word untouched; as read: 6 hooks, the protocol
+  0101-0187); (B) not in a room: 4, each hook's displaced instruction (the pause item stored, the result byte, the exit, mflr); (C) the
+  start machine's states, the room each second (only when it changes), the state 1 setter; (D) a 0x92's changed bytes (per type and
+  station, sent and delivered, a longer message); (E) the host: 9 and one 'Q' to the other PC, the handler's 9 -> phase 4 (+0xBC 0),
+  the picks 3 s later (the same: "NOT cleared"; changed: said), the exit's 9 / 4, the handler's other results, the stage select: 4,
+  the other PC not in the room: 9 and no 'Q'; (F) the guest: the 'Q' -> MODE +0xB1C on the next frame (the waiting stage, the stage
+  select), put back by the bounce's 9; on the select: nothing; already set by a rules change: kept; another station's 'Q' ignored; a
+  cut 'Q'; its own Quit sends nothing; the summary line; (G) `leave`, an unknown value (css), level 6 (off: the game's 4). **Without the
+  fix** (`leave`) 3 fail: the host's Quit back to the select; the other PC told; the guest taken back. The hello / build expectations
+  of the earlier tests follow (0101-0187, "0187 local").
+- `check_gameplay_sites.py`: 72 0187 sites.
+- A fresh tree of 29f2f1f + 0101 - 0187 (87 patches): the store test all passed (the 0187 checks; without the fix 3 fail), the net
+  mapping and iroh link tests all passed (the iroh crate's existing build, not rebuilt), `check_gameplay_sites.py` 0 of 2111 sites
+  differ on both exes, `check_loaded_words.py` 1534 words, 0 ERROR on both exes (no 0187 word at an import relocation), the tools'
+  tests (OK) and the bats' check (96 files, 0 ERROR).
+
+The field run (one PC, two Cemus with `F6_host.bat` / `F6_join.bat`, as 18.9; docs/with-friends-piggyback.md 20.8): both in the
+host's room, pick fighters and a stage to the waiting stage; the host pauses and Quits; both should be on the character select with
+the room kept; the host changes a rule; both pick again and start. The `[rm] 0187` lines and the summary line answer it.
+
 ## Updating the base
 
-When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0186), fix conflicts,
+When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
 regenerate the patch with `git diff`, update the commit above. A rebase is its own step with its own confirmation run, never in the
 same build as a fold step (`docs/rollback-phase3.md`).
