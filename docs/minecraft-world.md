@@ -1041,7 +1041,9 @@ the stage select (`0x0298BDE4`: `stage_mark_rep` / `stage_mark2_rep` <- `0x02918
 cosmetic)`, the series from `ui_stage_db` value [2], its name -> `mark_60_<name>`); My Music has no
 symbol. Series ids are named by a 204-entry `{id, name}` table (`0x1033CEE0`, read only by the stub
 `0x0293DD44`, count 0xCC); `tools/series_cave.py` puts a copy with `{0x2A, "minecraft"}` added in the
-cave at `0x04B8B000` (test: `series_test.py`, every id 0-0xFFFF as unpatched but 0x2A).
+cave at `0x04B8B000` (test: `series_test.py`, every id 0-0xFFFF as unpatched but 0x2A). Since
+css_portraits_fix_v2 the cave also holds Dragon Quest (0x2B) and My Hero Academia (0x2C): `series_cave.py` re-reads
+an existing cave and appends, and `tools/exe_chain.py` rebuilds the executable (101a3866) from Incineroar v5's.
 `tools/add_series.py` writes the cube in the game's three symbol sets (`ui/replace/append/mark/
 mark_00|30|60`), a `ui_mark_db.bin` row (`{0x2A, 1, 31, 0}`), the stage's series in `ui_stage_db.bin`
 and `Mmen_MarkN_minecraft` in `menu.msbt`. The mark folders are packed by the game: they need
