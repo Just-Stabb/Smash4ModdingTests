@@ -9434,6 +9434,21 @@ P2 is a deliberate difference from the base game (whose two consoles disagree); 
 - Sent as `cemu-smash4-0196-friend-kit-F6.zip` (sha1 bdb33cdb...), for F6 steps 5 - 7 (the quit alone, the stage choice, the
   picture); kit 0193's checks (the room battle on rollback, the leave, the Profile name) still to run.
 
+### Build record: 0197 (the room battle's players the same on both PCs)
+
+- Kit 0196's field run: the profiles worked; the first room battle was refused by 0147 at its first frame (P1's name-tag
+  controls and the players' numbers / colours differed between the PCs), so each PC played it locally. 0197 fixes both.
+- Actions run 49071122529 (dfe5599): success. Kit artifact 16657614755 (sha256 2d1ef558...); main artifact 16658622217 (sha256
+  ffa08700...). Cemu.exe sha1 62e8cda2... in both.
+- built-from-commit dfe5599; patches-applied ends with 0197; F6_host / F6_join and the guide match the repo; the hello is
+  `0101-0197`; the exe holds `CEMU_SMASH4_ROOM_PLAYERS` and `res_waiting_mii`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): H1 0x03015958 (`bl 0x3012d34`), 0150's
+  0x030B97A0 (`bl 0x30b6b74`), the gate's caller 0x021763B8 (`bl 0x3015844`, whose frame is 0x178: the saved LR at +0x17C) and
+  the base game's own-first numbering 0x02868F44 / 0x02868F6C.
+- Fresh tree before the push (0197 on d8a2ab2): 97 patches, every test and check passed (0 of 2902 sites differ; 0 ERROR).
+- Sent as `cemu-smash4-0197-friend-kit-F6.zip` (sha1 eeb02941...), for F6 step 4 (the room battle on rollback: host P1 / guest
+  P2 on both screens, name tags) and steps 5 - 7 (the quit alone, the stage choice, the picture).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
