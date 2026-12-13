@@ -151,6 +151,12 @@ echo    after each match only the player who lost sees the stage select, the oth
 echo    of the window says who is choosing^). With Host's Pick only the host picks; with Choose both pick. Check the stage
 echo    is the one the chooser picked, on both screens. Once, when you are NOT the chooser, pause in the waiting stage and
 echo    Quit: back on the character select, Ready again takes you straight back to the waiting stage.
+echo 7. 0196: your profile picture. Back on the main menu ^(B until you get there^) press ONLINE, Internet Options, Profile.
+echo    From your name move the cursor left onto the white Mii box ^(a red frame goes round it^) and press A, or tap / click
+echo    the box: a window asks you to choose a picture. Pick any photo or image ^(PNG, JPEG ...^): the box shows it at once.
+echo    Then join the host's room again: on the host's screen your picture should be where your Mii would be ^(the room's
+echo    character select, the friend list^); the host's on yours if they chose one. Write down where it shows and where the
+echo    white square or an empty plate stays.
 echo    Then close Cemu ^(both of you^). Write down anything odd: a freeze, a desync message, an error code, a wrong screen, a wrong stage.
 echo 4. Each of you: write down what your screen shows: your own panel and name, the other player's panel and name, any
 echo    message or error code. Wait about 30 seconds in the room. Then close Cemu ^(both of you^).

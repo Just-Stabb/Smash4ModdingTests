@@ -19,5 +19,5 @@ g++ -std=c++20 -w -O1 $SAN -DGEKKONET_STATIC -Dfar= -Dnear= -I"$C/src" -I"$G/inc
 wait
 g++ -std=c++20 -w -O1 $SAN -DFMT_HEADER_ONLY -DCEMU_DEBUG_ASSERT=0 -DENABLE_VULKAN -DENABLE_OPENGL -D__linux__ \
   -I"$C/src" -I"$C/src/Common" -I"$C/dependencies" -I"$C/dependencies/Vulkan-Headers/include" -I"$C/dependencies/ih264d/common" \
-  -I"$F" -include "$C/src/Common/precompiled.h" "$(dirname "$0")/rollback_store_test.cpp" "$OUT"/*.o -o "$OUT/t" -lpthread
+  -I"$F" -include "$C/src/Common/precompiled.h" "$(dirname "$0")/rollback_store_test.cpp" "$OUT"/*.o -o "$OUT/t" -lpthread -lpng
 "$OUT/t"

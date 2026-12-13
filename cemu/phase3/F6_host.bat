@@ -151,6 +151,12 @@ echo    Set Loser's Pick and play 3 matches: in the first both pick; after each 
 echo    stage select, the other goes straight to the waiting stage and the bottom of the window says who is choosing.
 echo    Lose one match each. Then set Host's Pick: only you pick. Then Choose again: both pick. Check the stage is the one
 echo    the chooser picked, on both screens. Once, as the chooser, pause in the waiting stage and Quit: you pick again.
+echo 7. 0196: your profile picture. Back on the main menu ^(B until you get there^) press ONLINE, Internet Options, Profile.
+echo    From your name move the cursor left onto the white Mii box ^(a red frame goes round it^) and press A, or tap / click
+echo    the box: a window asks you to choose a picture. Pick any photo or image ^(PNG, JPEG ...^): the box shows it at once.
+echo    Then Create Room again and let the other player join: on their screen your picture should be where your Mii would be
+echo    ^(the room's character select, the friend list^); theirs on yours if they chose one. Write down where it shows and
+echo    where the white square or an empty plate stays.
 echo    Then close Cemu ^(both of you^). Write down anything odd: a freeze, a desync message, an error code, a wrong screen, a wrong stage.
 echo    The bottom of the Cemu window shows "Friends probe: ..." lines on the way.
 echo This window renames and zips the logs when Cemu closes: leave it open.

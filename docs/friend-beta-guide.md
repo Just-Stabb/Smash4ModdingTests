@@ -183,6 +183,23 @@ reason). The logs zip is named by the role picked: **`F4H_logs.zip`** (hosted) /
 nobody picked (F4_host.bat / F4_join.bat: always F4H / F4J). Both players use F4 bats (F4 on one side and F3 on the other never
 connect). The invite code is never written to the logs.
 
+## 6d. Your profile picture (instead of the Mii)
+
+Cemu has no Miis, so the game shows a white square where your Mii would be. You can put a picture of your own there:
+
+1. In the game: **Online > Internet Options > Profile**.
+2. From your name (the purple oval) press **Left**: a red frame goes round the white box on the left. Press **A** (or tap / click
+   the box).
+3. A window asks: **Choose a picture...** (or, once you have one, **Remove the picture**). Pick any image (PNG, JPEG, BMP, GIF ...).
+   The middle square of it is used, so a photo with your face in the middle works best. The box shows it at once.
+4. That's it: in a With Friends room (the F6 bats) the other player sees your picture where your Mii would be, and you see theirs.
+   It goes over by itself when you connect (never during a battle), and comes back by itself after either of you restarts Cemu.
+
+The picture is kept as `smash4_profile_icon.png` in Cemu's settings folder (next to `settings.xml`); the other player's is kept there
+too as `smash4_peer_icon_....png`. Only the picture is sent, never the file's name or where it was. Some screens may still show the
+white square (that is the game's own path there; the log says which, so send it). `CEMU_SMASH4_PROFILE_ICON=off` in the bat turns
+the picture off.
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

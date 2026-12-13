@@ -1,0 +1,2528 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index 5c4ffaf..ac5643c 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -33,6 +33,8 @@ add_library(CemuCafe
+   Smash4/Smash4Net.h
+   Smash4/Smash4NetName.cpp
+   Smash4/Smash4NetName.h
++  Smash4/Smash4ProfileIcon.cpp
++  Smash4/Smash4ProfileIcon.h
+   GameProfile/GameProfile.cpp
+   GameProfile/GameProfile.h
+   GraphicPack/GraphicPack2.cpp
+@@ -665,6 +667,7 @@ target_link_libraries(CemuCafe PRIVATE
+   CURL::libcurl
+   ih264d
+   zstd::zstd
++  PNG::PNG # patch 0196: the profile picture's PNG files (Smash4ProfileIcon)
+   ${glslang_target}
+   PUBLIC
+   OpenSSL::SSL
+diff --git a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+index 68a729a..c7dee47 100644
+--- a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+@@ -870,15 +870,24 @@ void LatteRenderTarget_getScreenImageArea(sint32* x, sint32* y, sint32* width, s
+ // patch 0184: the Profile screen's name editor: while the game's cursor is on the purple oval (the position 7, where the game's own red
+ // cursor is hidden: it has frames for the six other positions only), the same red frame (#FF3A3A, about 0.65 % of the image's width
+ // thick, rounded ends, a thin white inner line, a slow pulse) drawn around the oval, on both windows (Smash4Probe::ProfileNameFrame)
++// patch 0196: the same frame around the white Mii box while the cursor is on it (the position 8; Smash4Probe::ProfileIconFrame), with
++// slightly rounded corners (the box is a square, not an oval)
+ static void Smash4_ProfileNameFrame(sint32 imageX, sint32 imageY, sint32 imageWidth, sint32 imageHeight)
+ {
+ 	float x0, y0, x1, y1, alpha;
+-	if (imageWidth <= 0 || imageHeight <= 0 || !Smash4Probe::ProfileNameFrame(x0, y0, x1, y1, alpha))
++	if (imageWidth <= 0 || imageHeight <= 0)
+ 		return;
++	bool box = false;
++	if (!Smash4Probe::ProfileNameFrame(x0, y0, x1, y1, alpha))
++	{
++		if (!Smash4Probe::ProfileIconFrame(x0, y0, x1, y1, alpha))
++			return;
++		box = true;
++	}
+ 	const float th = std::max(2.0f, imageWidth * 0.0065f);
+ 	const ImVec2 a(imageX + x0 * imageWidth - th * 0.5f, imageY + y0 * imageHeight - th * 0.5f);
+ 	const ImVec2 b(imageX + x1 * imageWidth + th * 0.5f, imageY + y1 * imageHeight + th * 0.5f);
+-	const float r = (b.y - a.y) * 0.5f;
++	const float r = box ? (b.y - a.y) * 0.06f : (b.y - a.y) * 0.5f;
+ 	ImDrawList* dl = ImGui::GetForegroundDrawList();
+ 	dl->AddRect(a, b, IM_COL32(0xFF, 0x3A, 0x3A, (int)(alpha * 255.0f)), r, 0, th);
+ 	const float in = th * 0.5f + 1.0f;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 288137d..ee24242 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -9,6 +9,7 @@
+ #include "Cafe/Smash4/Smash4Probe.h"
+ #include "Cafe/Smash4/Smash4Net.h"                 // patch 0120: GekkoNet (phase 3)
+ #include "Cafe/Smash4/Smash4NetName.h"             // patch 0183: this PC's player name
++#include "Cafe/Smash4/Smash4ProfileIcon.h"         // patch 0196: the profile picture
+ #include "Cafe/Smash4/Smash4RoomMatch.h"            // patch 0189: the room match's seed, round trip and messages
+ #include "Cafe/Filesystem/fsc.h"                     // patch 0127: the hello's file hashes
+ #include "Cafe/HW/Latte/Core/LatteOverlay.h"         // patch 0127: netplay's messages on screen
+@@ -19073,7 +19074,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0195";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0196";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19098,6 +19099,9 @@ namespace Smash4Probe
+ 	                                                     // PC still takes the other back): 0101-0194; 0195:
+ 	                                                     // the room link's 'P' (the room's stage plan; a 0194
+ 	                                                     // guest shows every player the stage select): 0101-0195
++	                                                     // 0196: the room link's hello carries the profile
++	                                                     // picture's hash, 'I' / 'i' carry the picture (a
++	                                                     // 0195 PC never sends or shows one): 0101-0196
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19107,7 +19111,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0195"
++#define SMASH4_PATCH_LAST "0196"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -28978,6 +28982,11 @@ namespace Smash4Probe
+ 		uint8 profByte = 0;
+ 		uint32 profWord = 0;
+ 		std::u16string greeting;
++		// 0196 (the hello's second tail, after 0185's; none from a build before 0196): its profile picture's hash (0: none) and PNG size,
++		// and the hash of this PC's picture it holds (0: none)
++		bool iconTail = false;
++		uint64 iconHash = 0, iconHeld = 0;
++		uint32 iconSize = 0;
+ 	};
+ 	struct RbFp7Msg { uint32 type = 0, flags = 0, dest = 0, src = 0, seq = 0; std::vector<uint8> data; };
+ 	struct RbFp7Leave { bool on = false; uint32 pid = 0; bool wasHost = false; std::string why; };
+@@ -30299,6 +30308,15 @@ namespace Smash4Probe
+ 	// (a 0183 / 0184 build reads past it): 0x85, the game mode (a flag byte, 0x2C bytes), the profile (a flag byte; the +8 byte, the +4
+ 	// word, the greeting's units (a count byte, 40 at most, UTF-16LE))
+ 	constexpr uint8 RB_FP185_TAIL = 0x85;
++	constexpr uint8 RB_PI_TAIL = 0x96;                // 0196's tail (after 0185's)
++	// 0196: the profile picture on the room link (the section "0196" below; all under s_fp7Mu)
++	static void PiFillHelloLocked(RbFp7Peer& me);
++	static void PiOnPeerHelloLocked(const RbFp7Peer& p);
++	static void PiOnPeerRestartLocked();
++	static void PiOnLinkLocked(bool up);
++	static bool PiOnDatagramLocked(const std::vector<uint8>& d);
++	static void PiLinkPumpLocked(uint64 nowMs);
++	static std::string PiHelloText(const RbFp7Peer& p);
+ 	static std::vector<uint8> RbFp7HelloMake(const RbFp7Peer& p)
+ 	{
+ 		std::vector<uint8> d{ (uint8)'H' };
+@@ -30329,36 +30347,44 @@ namespace Smash4Probe
+ 				d.push_back((uint8)(p.greeting[i] >> 8));
+ 			}
+ 		}
++		// 0196: the second tail (a build before it stops at 0185's: its reader doesn't look past it): 0x96, the picture's hash, its size,
++		// the hash of the other PC's picture held here
++		d.push_back(RB_PI_TAIL);
++		RbFp7Put32(d, (uint32)p.iconHash);
++		RbFp7Put32(d, (uint32)(p.iconHash >> 32));
++		RbFp7Put32(d, p.iconSize);
++		RbFp7Put32(d, (uint32)p.iconHeld);
++		RbFp7Put32(d, (uint32)(p.iconHeld >> 32));
+ 		return d;
+ 	}
+-	// 0185: the hello's tail from o (none, or not a whole one: nothing taken; the hello stands)
+-	static void RbFp185TailRead(const std::vector<uint8>& d, size_t o, RbFp7Peer& p)
++	// 0185: the hello's tail from o (none, or not a whole one: nothing taken; the hello stands); 0196: where it ends (0: no whole tail)
++	static size_t RbFp185TailRead(const std::vector<uint8>& d, size_t o, RbFp7Peer& p)
+ 	{
+ 		if (o >= d.size() || d[o] != RB_FP185_TAIL || o + 2 > d.size())
+-			return;
++			return 0;
+ 		o++;
+ 		RbFp7Peer t;
+ 		t.gmOk = d[o++] != 0;
+ 		if (t.gmOk)
+ 		{
+ 			if (o + 0x2C > d.size())
+-				return;
++				return 0;
+ 			memcpy(t.gm, &d[o], 0x2C);
+ 			o += 0x2C;
+ 		}
+ 		if (o >= d.size())
+-			return;
++			return 0;
+ 		t.profOk = d[o++] != 0;
+ 		if (t.profOk)
+ 		{
+ 			if (o + 6 > d.size())
+-				return;
++				return 0;
+ 			t.profByte = d[o++];
+ 			t.profWord = RbFp7Get32(&d[o]);
+ 			o += 4;
+ 			const size_t n = d[o++];
+ 			if (n > RB_FP185_GREETING_MAX || o + n * 2 > d.size())
+-				return;
++				return 0;
+ 			for (size_t i = 0; i < n; i++)
+ 			{
+ 				const char16_t c = (char16_t)(d[o + i * 2] | (d[o + i * 2 + 1] << 8));
+@@ -30366,6 +30392,7 @@ namespace Smash4Probe
+ 					break;
+ 				t.greeting.push_back(c);
+ 			}
++			o += n * 2;                               // (0196: past the greeting, to the next tail)
+ 		}
+ 		p.gmOk = t.gmOk;
+ 		memcpy(p.gm, t.gm, 0x2C);
+@@ -30373,6 +30400,18 @@ namespace Smash4Probe
+ 		p.profByte = t.profByte;
+ 		p.profWord = t.profWord;
+ 		p.greeting = t.greeting;
++		return o;
++	}
++	// 0196: the hello's second tail from o (none, or not whole: no picture known from that PC)
++	static void RbPiTailRead(const std::vector<uint8>& d, size_t o, RbFp7Peer& p)
++	{
++		if (!o || o + 1 + 20 > d.size() || d[o] != RB_PI_TAIL)
++			return;
++		o++;
++		p.iconHash = (uint64)RbFp7Get32(&d[o]) | ((uint64)RbFp7Get32(&d[o + 4]) << 32);
++		p.iconSize = RbFp7Get32(&d[o + 8]);
++		p.iconHeld = (uint64)RbFp7Get32(&d[o + 12]) | ((uint64)RbFp7Get32(&d[o + 16]) << 32);
++		p.iconTail = true;
+ 	}
+ 	static std::string RbFp185Text(const std::u16string& g)
+ 	{
+@@ -30412,7 +30451,7 @@ namespace Smash4Probe
+ 		if (o + bl > d.size() || !p.pid || p.state > 2)
+ 			return false;
+ 		p.build.assign((const char*)&d[o], bl);
+-		RbFp185TailRead(d, o + bl, p);
++		RbPiTailRead(d, RbFp185TailRead(d, o + bl, p), p);   // 0185's tail, then 0196's
+ 		// the name made fit here too (the other PC's build may differ): ASCII / Latin-1, 10 at most; none: PLAYER
+ 		const std::u16string n = Smash4NetName::Normalize(p.name);
+ 		p.name = n.empty() ? std::string(Smash4NetName::DEFAULT_NAME) : Smash4NetName::ToUtf8(n);
+@@ -30477,6 +30516,7 @@ namespace Smash4Probe
+ 			me.profWord = s_fp185OwnWord;
+ 			me.greeting = s_fp185OwnGreeting;
+ 		}
++		PiFillHelloLocked(me);                        // 0196: the picture's hash
+ 		const std::vector<uint8> d = RbFp7HelloMake(me);
+ 		if (!s_fp7Link->Send(d.data(), d.size()))
+ 			return;
+@@ -30484,10 +30524,10 @@ namespace Smash4Probe
+ 		s_fp7Hellos++;
+ 		if (s_fp7Lines++ < 400)
+ 			Log("[fp] 0183 +{:.1f}: this PC's hello to the other PC ({}; the room channel 4): the station 0x{:08x}, {}, the name \"{}\", the "
+-				"Mii {}, the build {}{}", RbFpSecs(), why, me.pid, RbFp7StateName(me.state, me.roomHost), me.name, me.miiOk ? "sent" : "none",
++				"Mii {}, the build {}{}{}", RbFpSecs(), why, me.pid, RbFp7StateName(me.state, me.roomHost), me.name, me.miiOk ? "sent" : "none",
+ 				me.build, s_fp185On ? fmt::format("; 0185: the game's presence {}, the greeting {}", me.gmOk ? RbFp185GmText(me.gm) :
+ 				std::string("(none yet)"), me.profOk ? "\"" + RbFp185Text(me.greeting) + "\"" : std::string("(the save not read yet)")) :
+-				std::string());
++				std::string(), PiHelloText(me));
+ 	}
+ 	static void RbFp7SendHello(const char* why)
+ 	{
+@@ -30528,12 +30568,13 @@ namespace Smash4Probe
+ 		s_fp7Rebuild = true;
+ 		const bool now = RbFp7Together();
+ 		if (s_fp7Lines++ < 400)
+-			Log("[fp] 0183 +{:.1f}: the other PC's hello: the station 0x{:08x}, {}, the name \"{}\", the Mii {}, the build {}{}{}{}", RbFpSecs(), p.pid,
++			Log("[fp] 0183 +{:.1f}: the other PC's hello: the station 0x{:08x}, {}, the name \"{}\", the Mii {}, the build {}{}{}{}{}", RbFpSecs(), p.pid,
+ 				RbFp7StateName(p.state, p.roomHost), p.name, p.miiOk ? "came" : "none", p.build.empty() ? std::string("(none)") : p.build,
+ 				p.pid == s_fp6Pid ? "; ITS ID IS THIS PC'S (both made the same: delete smash4_net_fake_id.txt on one)" : "", now && !was ?
+ 				"; both PCs in one room now" : "", s_fp185On ? fmt::format("; 0185: its game's presence {}, its greeting {}", p.gmOk ?
+ 				RbFp185GmText(p.gm) : std::string("(none: a build before 0185, or not made yet)"), p.profOk ? "\"" + RbFp185Text(p.greeting) +
+-				"\"" : std::string("(none came)")) : std::string());
++				"\"" : std::string("(none came)")) : std::string(), PiHelloText(p));
++		PiOnPeerHelloLocked(p);                       // 0196: its picture (the cache, the transfer)
+ 	}
+ 	// ---- 0185: the With Friends list (docs/with-friends-piggyback.md 18.9) ----
+ 	static uint16 RbFp3MiiCrc(const uint8* d, size_t n);   // (below)
+@@ -30698,6 +30739,7 @@ namespace Smash4Probe
+ 			Log("[fp] 0183 +{:.1f}: the other PC's link started again (its Cemu restarted): its player gone until its new hello", RbFpSecs());
+ 			RbFp7PeerGone("its Cemu started again", true);
+ 			s_fp7HelloDue = true;
++			PiOnPeerRestartLocked();                  // 0196: the picture sent again after its new hello
+ 		}
+ 		std::vector<uint8> d;
+ 		for (int k = 0; k < 512 && s_fp7Link->Recv(d); k++)
+@@ -30746,6 +30788,7 @@ namespace Smash4Probe
+ 				s_fp7HelloDue = true;
+ 				Log("[fp] 0183 +{:.1f}: the room link is up (the other PC answers on the room channel 4; the {} time)", RbFpSecs(), s_fp7Ups);
+ 				RbFpNotify("the other PC is connected (the room link): the host does Create Room, the guest opens With Friends", 10000);
++				PiOnLinkLocked(true);                 // 0196
+ 			}
+ 			else
+ 			{
+@@ -30761,6 +30804,7 @@ namespace Smash4Probe
+ 						Smash4Net::RoomLink::TIMEOUT_MS / 1000, s_fp7Drops);
+ 				RbFp7PeerGone(peerAlive ? "its connection closed" : "the link dropped", false);
+ 				RbFpNotify("the link to the other PC dropped", 10000);
++				PiOnLinkLocked(false);                // 0196
+ 			}
+ 		}
+ 		RbFp185OwnProfileLocked(nowMs);               // 0185
+@@ -30768,6 +30812,7 @@ namespace Smash4Probe
+ 			RbFp7HelloLocked(s_fp7Alive ? "the link is up" : "the start");
+ 		RbFp185CheckLocked();                         // 0185
+ 		RmmPumpLocked(nowMs);                         // 0189: the room's timed pings ('R' / 'r')
++		PiLinkPumpLocked(nowMs);                      // 0196: the profile picture ('I' / 'i')
+ 	}
+ 	static void RbFp7ThreadStart()
+ 	{
+@@ -31264,6 +31309,7 @@ namespace Smash4Probe
+ 		return p < 15 ? t[p] : "?";
+ 	}
+ 
++	static void PiSceneNote(const std::string& scene);   // 0196 (below): the Mii pictures C1 saw in the last scene
+ 	// what a scene's name tells of the run (the ladder)
+ 	static void RbFpSceneReach(const std::string& name)
+ 	{
+@@ -31411,6 +31457,7 @@ namespace Smash4Probe
+ 		if (s_fpScenes <= 600)
+ 			Log("[fp] 0168 +{:.1f}: scene {} {} (sequence 0x{:08x}, from 0x{:08x})", RbFpSecs(), site == RB_FP_PUSH ? "push" : "change", name,
+ 				hCPU->gpr[3], hCPU->spr.LR - 4);
++		PiSceneNote(name);                            // 0196: the last scene's Mii pictures (C1's tally)
+ 		if (!s_fpPressed)
+ 			return;
+ 		RbFpSceneReach(name);
+@@ -34998,6 +35045,22 @@ namespace Smash4Probe
+ 	static uint32 (*s_pnCall)(uint32, uint32, uint32, uint32) = RbPnCallGuest;   // the tests replace it
+ 	static uint64 RbPnClockMs() { return (uint64)(NowNs() / 1000000); }
+ 	static uint64 (*s_pnClock)() = RbPnClockMs;       // the tests replace it
++	// 0196: the Mii box as the cursor's position 8 (the section "0196" below: the picture, its texture, the picker). The game's A test
++	// returns the position before H2 runs (0x021C15AC - 0x021C15D0), so A on 8 comes to H3 as the selection 8 (0x021C3354 - 0x021C3404:
++	// a selection > 0 goes to the keyboard path); H3 then skips the keyboard task's set-up and start (0x021C3504: +0x168 = r30 = 0, the
++	// string dtors, 0x021C37E0's sound: the decide sound the A path asked for) and asks for the picker
++	constexpr uint32 RB_PI_POS = 8;
++	constexpr uint32 RB_PI_LEFT[2] = { 0x20, 0x200 }, RB_PI_RIGHT[2] = { 8, 0x80 };   // the pad / stick bits (the cursor table's)
++	constexpr uint32 RB_PI_KBD_SKIP = 0x021C3504;     // past the keyboard task's set-up (0x021C34F4) and start (0x021C34F8 - 0x021C3500)
++	static std::atomic<bool> s_piBoxOn{ false };      // position 8 offered (0196's C1 placed and 0184's H2 / H3 placed)
++	static float s_piBox[4] = { 0.0756f, 0.2115f, 0.2394f, 0.5042f };   // the white Mii box in the game image (screenshot 121: x 96 - 303,
++	                                                  // y 151 - 359 of 1270 x 714)
++	static float s_piHit[4] = { 0.065f, 0.195f, 0.255f, 0.52f };       // its touch area (the box with a margin; the oval's begins at 0.27)
++	static bool s_piArmed = false, s_piAtBox = false; // (s_pnMu) a press inside the box; the handler's last run had the position 8
++	static uint32 s_piFrom = 7;                       // where Right from the box goes back to (7 the oval, 1 the fighter icon)
++	static uint32 s_piMoves = 0, s_piPicks = 0, s_piBoxLines = 0;
++	static void PiRefreshOwn(PPCInterpreter_t* h, uint32 scene);   // (below) a picture chosen since: written into the screen's texture
++	static void PiPick(const char* how);                           // (below) the picker asked for
+ 
+ 	static bool RbPnScene(uint32 scene) { return RbFp4Mapped(scene, RB_PN_SC_SIZE) && memory_readU32(scene + 0x54) == RB_PN_VT; }
+ 	static bool RbPnInside(const float* r, float x, float y) { return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]; }
+@@ -35141,8 +35204,11 @@ namespace Smash4Probe
+ 			return;
+ 		const uint32 pos = hCPU->gpr[11], input = hCPU->gpr[29];
+ 		const uint64 now = s_pnClock();
++		const bool box = s_piBoxOn.load();
++		if (box)
++			PiRefreshOwn(hCPU, scene);                // 0196: a picture chosen since the texture was made (once per change)
+ 		// the touch: the presses and releases since the last run, in order
+-		bool press = false, open = false;
++		bool press = false, open = false, pressBox = false, openBox = false;
+ 		std::vector<std::string> lines;
+ 		{
+ 			std::unique_lock _l(s_pnMu);
+@@ -35166,10 +35232,12 @@ namespace Smash4Probe
+ 				s_pnEdges.clear();
+ 				s_pnBlocked = s_pnTouchDown;
+ 				s_pnArmed = false;
++				s_piArmed = false;
+ 			}
+ 			for (const RbPnTouchEdge& e : s_pnEdges)
+ 			{
+ 				const bool in = RbPnInside(s_pnHit, e.x, e.y);
++				const bool inBox = box && !in && RbPnInside(s_piHit, e.x, e.y);   // 0196 (the oval wins where both would)
+ 				if (s_pnBlocked)
+ 				{
+ 					if (!e.down)
+@@ -35181,15 +35249,23 @@ namespace Smash4Probe
+ 						"{:.3f} - {:.3f}){}", e.down ? "down" : "up", e.x, e.y, RbPnWindow(e.window), in ? "inside" : "outside", s_pnHit[0],
+ 						s_pnHit[2], s_pnHit[1], s_pnHit[3], e.down ? (in ? ": the cursor to the oval" : "") : (s_pnArmed && in ? ": the keyboard" :
+ 						s_pnArmed ? ": released outside (nothing)" : "")));
++				if ((inBox || s_piArmed) && s_piBoxLines++ < 200)
++					lines.push_back(fmt::format("[pi] 0196: touch {} at ({:.3f}, {:.3f}): {} the Mii box (the touch area x {:.3f} - {:.3f}, y {:.3f} - "
++						"{:.3f}){}", e.down ? "down" : "up", e.x, e.y, inBox ? "inside" : "outside", s_piHit[0], s_piHit[2], s_piHit[1], s_piHit[3],
++						e.down ? (inBox ? ": the cursor to the box" : "") : (s_piArmed && inBox ? ": the picker" : ": released outside (nothing)")));
+ 				if (e.down)
+ 				{
+ 					s_pnArmed = in;
++					s_piArmed = inBox;
+ 					press = press || (in && pos != RB_PN_POS);
++					pressBox = pressBox || (inBox && pos != RB_PI_POS);
+ 				}
+ 				else
+ 				{
+ 					open = open || (s_pnArmed && in);
++					openBox = openBox || (s_piArmed && inBox);
+ 					s_pnArmed = false;
++					s_piArmed = false;
+ 				}
+ 			}
+ 			s_pnEdges.clear();
+@@ -35198,6 +35274,11 @@ namespace Smash4Probe
+ 				s_pnArmed = false;                    // dragged out of the oval: nothing
+ 				lines.push_back(fmt::format("[pn] 0184: touch dragged out of the oval at ({:.3f}, {:.3f}): nothing", s_pnTouchX, s_pnTouchY));
+ 			}
++			if (s_piArmed && s_pnTouchDown && !RbPnInside(s_piHit, s_pnTouchX, s_pnTouchY))
++			{
++				s_piArmed = false;                    // 0196: dragged out of the box: nothing
++				lines.push_back(fmt::format("[pi] 0196: touch dragged out of the Mii box at ({:.3f}, {:.3f}): nothing", s_pnTouchX, s_pnTouchY));
++			}
+ 		}
+ 		for (const std::string& l : lines)
+ 			Log("{}", l);
+@@ -35215,7 +35296,45 @@ namespace Smash4Probe
+ 		auto atOval = [&](bool on) {
+ 			std::unique_lock _l(s_pnMu);
+ 			s_pnAtOval = on;
++			s_piAtBox = false;
++		};
++		// 0196: the Mii box (the position 8): the game's cursor hidden there too, Cemu's red frame around the box
++		auto atBox = [&](bool on) {
++			std::unique_lock _l(s_pnMu);
++			s_piAtBox = on;
++			if (on)
++				s_pnAtOval = false;
++		};
++		auto toBox = [&](const char* how) {
++			s_piFrom = pos == 1 ? 1 : 7;
++			memory_writeU32(scene + RB_PN_SC_POS, RB_PI_POS);
++			if ((sint32)memory_readU32(scene + RB_PN_SC_SOUND) <= 0)
++				memory_writeU32(scene + RB_PN_SC_SOUND, 1);   // the cursor sound (the update's tail)
++			RbPnGuest(hCPU, RB_PN_SHOW, scene + RB_PN_SC_CURSOLE, 0, 0);   // the game's cursor hidden: Cemu's frame instead
++			s_piMoves++;
++			if (s_pnLines++ < 300)
++				Log("[pi] 0196: cursor {} -> 8 ({}): the Mii box; the sound {}, the game's cursor hidden (0x03268704(+0x140, 0)), the red frame on "
++					"the box; A or a tap opens the picture picker", pos, how, memory_readU32(scene + RB_PN_SC_SOUND));
+ 		};
++		if (box && Smash4ProfileIcon::PickOpen())
++		{
++			atBox(pos == RB_PI_POS);                  // 0196: the picker's dialog is open: the moves swallowed (A / B are the game's own)
++			if (pos == RB_PN_POS)
++				atOval(true);
++			hCPU->instructionPointer = RB_PN_RET0;
++			return;
++		}
++		if (openBox)
++		{
++			if (pos != RB_PI_POS)
++				toBox("touch");
++			if ((sint32)memory_readU32(scene + RB_PN_SC_SOUND) < 3)
++				memory_writeU32(scene + RB_PN_SC_SOUND, 3);   // the decide sound (as A: 0x021C15B8 - 0x021C15CC)
++			atBox(true);
++			PiPick("a touch released inside the Mii box");
++			hCPU->instructionPointer = RB_PN_RET0;    // (no selection: the game does nothing more; the update's tail plays the sound)
++			return;
++		}
+ 		if (open)
+ 		{
+ 			if (pos != RB_PN_POS)
+@@ -35228,6 +35347,13 @@ namespace Smash4Probe
+ 			hCPU->instructionPointer = RB_PN_RET;
+ 			return;
+ 		}
++		if (pressBox)
++		{
++			toBox("a touch inside it");
++			atBox(true);
++			hCPU->instructionPointer = RB_PN_RET0;
++			return;
++		}
+ 		if (press || ((pos == 1 || pos == 2) && RbPnPressed(hCPU, input, RB_PN_UP)))
+ 		{
+ 			toOval(press ? "a touch inside it" : "Up");
+@@ -35235,6 +35361,44 @@ namespace Smash4Probe
+ 			hCPU->instructionPointer = RB_PN_RET0;    // (li r3, 0: no selection; the update's tail plays the sound)
+ 			return;
+ 		}
++		if (box && (pos == RB_PN_POS || pos == 1) && RbPnPressed(hCPU, input, RB_PI_LEFT))
++		{
++			toBox("Left");                            // 0196: Left from the oval (or the fighter icon, where the game has no Left)
++			atBox(true);
++			hCPU->instructionPointer = RB_PN_RET0;
++			return;
++		}
++		if (box && pos == RB_PI_POS)
++		{
++			const bool right = RbPnPressed(hCPU, input, RB_PI_RIGHT), down = !right && RbPnPressed(hCPU, input, RB_PN_DOWN);
++			if (right && s_piFrom == RB_PN_POS)
++			{
++				memory_writeU32(scene + RB_PN_SC_POS, RB_PN_POS);   // back to the oval (the game's cursor stays hidden: the frame moves)
++				if ((sint32)memory_readU32(scene + RB_PN_SC_SOUND) <= 0)
++					memory_writeU32(scene + RB_PN_SC_SOUND, 1);
++				atOval(true);
++				s_piMoves++;
++				if (s_pnLines++ < 300)
++					Log("[pi] 0196: cursor 8 -> 7 (Right): the oval; the sound {}", memory_readU32(scene + RB_PN_SC_SOUND));
++				hCPU->instructionPointer = RB_PN_RET0;
++				return;
++			}
++			if (right || down)
++			{
++				memory_writeU32(scene + RB_PN_SC_POS, 1);   // the fighter icon: the game's cursor shown again, the game's tail
++				RbPnGuest(hCPU, RB_PN_SHOW, scene + RB_PN_SC_CURSOLE, 1, 0);
++				atBox(false);
++				s_piMoves++;
++				if (s_pnLines++ < 300)
++					Log("[pi] 0196: cursor 8 -> 1 ({}): the game's cursor shown again, the game's tail 0x021C18F4 (the sound, cursole_1)", right ?
++						"Right" : "Down");
++				hCPU->gpr[30] = RB_PI_POS;            // (the old position: the tail sees a change)
++				hCPU->instructionPointer = RB_PN_TAIL;
++				return;
++			}
++			atBox(true);                              // Up / Left / nothing: the word's path ("no move" for 8: 8 - 1 > 5 at 0x021C1610)
++			return;
++		}
+ 		if (pos == RB_PN_POS)
+ 		{
+ 			if (RbPnPressed(hCPU, input, RB_PN_DOWN))
+@@ -35262,6 +35426,18 @@ namespace Smash4Probe
+ 		hCPU->gpr[4] = 0;                             // the displaced li r4, 0 (the kind 0: the greeting / the taunts)
+ 		hCPU->instructionPointer = RB_PN_KBD + 4;
+ 		const uint32 scene = hCPU->gpr[28], sel = hCPU->gpr[30], cfg = hCPU->gpr[5];
++		if (s_piBoxOn && s_pnOn && sel == RB_PI_POS && RbPnScene(scene))
++		{
++			// 0196: A on the Mii box: no keyboard (0x021C3504: the set-up 0x021C34F4 and the start 0x021C3500 skipped; +0x168 = r30 = 0, so
++			// the next frames are the state 3's again; the string objects' dtors and 0x021C37E0's sound run as after a keyboard's start)
++			hCPU->gpr[30] = 0;
++			hCPU->instructionPointer = RB_PI_KBD_SKIP;
++			if (s_pnLines++ < 300)
++				Log("[pi] 0196: A on the Mii box (the selection 8 at the keyboard start 0x021C34F0): the keyboard task neither set up nor started "
++					"(0x021C3504, +0x168 = 0), the decide sound the A path asked for; the picker asked for");
++			PiPick("A on the Mii box");
++			return;
++		}
+ 		if (!s_pnOn || sel != RB_PN_POS || !RbPnScene(scene))
+ 			return;
+ 		hCPU->gpr[30] = 1;                            // +0x168 = 1: the result shows in the slot 0 (the oval), 0x021C1D10 stores nothing
+@@ -35453,6 +35629,23 @@ namespace Smash4Probe
+ 		return true;
+ 	}
+ 
++	// 0196: the Mii box's frame (the position 8), as ProfileNameFrame's for the oval
++	bool ProfileIconFrame(float& x0, float& y0, float& x1, float& y1, float& alpha)
++	{
++		if (!s_pnOn || !s_piBoxOn)
++			return false;
++		std::unique_lock _l(s_pnMu);
++		const uint64 now = s_pnClock();
++		if (!s_piAtBox || !s_pnCursorMs || now - s_pnCursorMs > RB_PN_FRAME_MS)
++			return false;
++		x0 = s_piBox[0];
++		y0 = s_piBox[1];
++		x1 = s_piBox[2];
++		y1 = s_piBox[3];
++		alpha = 0.8f + 0.2f * std::cos((float)(now % 1200) / 1200.0f * 6.2831853f);
++		return true;
++	}
++
+ 	void NoteActGetMii(const uint8* ffl, size_t size, uint32 result)
+ 	{
+ 		s_pnActResult = result;
+@@ -35460,6 +35653,738 @@ namespace Smash4Probe
+ 		s_pnActGetMii++;
+ 	}
+ 
++	// ---- 0196: the profile picture (docs/with-friends-piggyback.md 28) ----
++	// The game's Mii pictures are textures FFL draws: every one comes from the creator 0x0309EBCC (r3 the manager, r4 the Mii id, r6 the
++	// name object, r7 / r8 the size; its slot r27 = 0x0309E7F8(id): 0x6F -> 0, 0x70 - 0x77 -> 1 - 8), which calls 0x033006B0 at 0x0309EC38;
++	// without FFL (Cemu has no FFLResHigh.dat) that returns 0 and creates nothing: the white square. C1 at 0x0309EC34 ("mr r3, r27", the
++	// call's first argument) answers the names 0196 has a picture for with the game's own FFL-free texture API, the Share screens'
++	// (0x03301BB0(kind 2, w, h, 1, 0, 0) -> a handle; 0x03301C48 its pitch; 0x03301C7C / 0x03301CB0 lock / unlock; 0x0330087C free):
++	// the picture written row by row, the handle in r3 at 0x0309EC3C ("mr r6, r3": the registry 0x0335EAA0, as the game's own). Any other
++	// name: the displaced "mr r3, r27" and the call (0x0309EC38): the base game's path. The texture's GX2 surface is read before a pixel is
++	// written: anything but 32 bits a texel (GX2 0x1A / 0x41A: the bytes R, G, B, A) or not the size asked is freed and refused (said).
++	constexpr uint32 RB_PI_SITE = 0x0309EC34, RB_PI_SITE_WORD = 0x7F63DB78;   // mr r3, r27
++	constexpr uint32 RB_PI_CALL = 0x0309EC38, RB_PI_AFTER = 0x0309EC3C;        // bl 0x033006B0; mr r6, r3
++	constexpr uint32 RB_PI_MAKE = 0x03301BB0, RB_PI_PITCH = 0x03301C48, RB_PI_LOCK = 0x03301C7C, RB_PI_UNLOCK = 0x03301CB0, RB_PI_FREE = 0x0330087C;
++	constexpr uint32 RB_PI_MGR = 0x10423B18;          // the texture manager (its records [mgr] + handle * 0x68, the texture at +0x1C)
++	constexpr uint32 RB_PI_MAX_TEX = 256;             // the largest texture 0196 makes (the Profile screen asks 512: the pane scales it)
++	constexpr uint32 GX2_RGBA8 = 0x1A, GX2_RGBA8_SRGB = 0x41A;
++	static const RbF2Word s_piWords[] = {
++		{ 0x0309EBCC, 0x9421FFD8, "the Mii picture creator's entry: stwu r1, -0x28(r1)" },
++		{ 0x0309EBD0, 0xBF21000C, "stmw r25, 0xc(r1)" },
++		{ 0x0309EBD4, 0x7C7A1B78, "mr r26, r3 (the manager)" },
++		{ 0x0309EBDC, 0x7C832378, "mr r3, r4 (the Mii id)" },
++		{ 0x0309EBE0, 0x7CBC2B78, "mr r28, r5 (1000)" },
++		{ 0x0309EBE4, 0x7CFE3B78, "mr r30, r7 (the width)" },
++		{ 0x0309EBE8, 0x7D194378, "mr r25, r8 (the height)" },
++		{ 0x0309EBEC, 0x9001002C, "stw r0, 0x2c(r1) (the caller: C1's log)" },
++		{ 0x0309EBF0, 0x7CDD3378, "mr r29, r6 (the name object)" },
++		{ 0x0309EBF4, 0x4BFFFC05, "bl 0x309e7f8 (the slot)" },
++		{ 0x0309EBF8, 0x7C7B1B78, "mr r27, r3 (the slot)" },
++		{ 0x0309EC08, 0x482C145D, "bl 0x3360064 (the name registered already?)" },
++		{ 0x0309EC14, 0x41820040, "beq 0x309ec54 (registered: nothing made)" },
++		{ 0x0309EC24, 0x38800002, "li r4, 2" },
++		{ 0x0309EC2C, 0x7F26CB78, "mr r6, r25" },
++		{ 0x0309EC30, 0x7FC5F378, "mr r5, r30" },
++		{ RB_PI_SITE, RB_PI_SITE_WORD, "mr r3, r27: the FFL texture call's first argument (HOOK C1)" },
++		{ RB_PI_CALL, 0x48261A79, "bl 0x33006b0 (the FFL texture: 0 without FFL)" },
++		{ RB_PI_AFTER, 0x7C661B78, "mr r6, r3 (the handle to the registry: C1's answer)" },
++		{ 0x0309EC40, 0x807A0000, "lwz r3, 0(r26)" },
++		{ 0x0309EC48, 0x7F85E378, "mr r5, r28" },
++		{ 0x0309EC4C, 0x7FA4EB78, "mr r4, r29 (the name object)" },
++		{ 0x0309EC50, 0x482BFE51, "bl 0x335eaa0 (the registry: the name -> the handle)" },
++		{ 0x0309EC54, 0xBB21000C, "lmw r25, 0xc(r1)" },
++		{ 0x0309EC7C, 0x38A003E8, "the creator's wrapper: li r5, 0x3e8" },
++		{ 0x0309EC80, 0x4BFFFF4C, "b 0x309ebcc" },
++		{ 0x0309E81C, 0x3963FF90, "the slot map: addi r11, r3, -0x70 (0x70 - 0x77)" },
++		{ 0x0309E828, 0x3983FF91, "addi r12, r3, -0x6f (-> 1 - 8)" },
++		{ RB_PI_MAKE, 0x7C0802A6, "the FFL-free texture 0x03301BB0: mflr r0" },
++		{ 0x03301BDC, 0x3C601042, "lis r3, 0x1042" },
++		{ 0x03301BE0, 0x80633B18, "lwz r3, 0x3b18(r3) (the manager)" },
++		{ 0x03301BEC, 0x28000002, "cmplwi r0, 2 (the kind)" },
++		{ 0x03301BFC, 0xA08A272C, "lhz r4, 0x272c(r10) (the kind's engine format)" },
++		{ 0x03301C10, 0x4803D485, "bl 0x333f094 (the empty texture)" },
++		{ 0x10192730, 0x04000000, "the kind 2's engine format 0x0400 (the Mii icon's: 0x10195C50)" },
++		{ RB_PI_PITCH, 0x7C0802A6, "the pitch 0x03301C48: mflr r0" },
++		{ 0x03301C68, 0x4803DA01, "bl 0x333f668" },
++		{ RB_PI_LOCK, 0x7C0802A6, "the lock 0x03301C7C: mflr r0" },
++		{ 0x03301C9C, 0x4803DA79, "bl 0x333f714" },
++		{ RB_PI_UNLOCK, 0x7C641B78, "the unlock 0x03301CB0: mr r4, r3" },
++		{ 0x03301CC4, 0x4803DC0C, "b 0x333f8d0" },
++		{ RB_PI_FREE, 0x7C0802A6, "the free 0x0330087C: mflr r0" },
++		{ 0x0333F644, 0x28040800, "the record: cmplwi r4, 0x800" },
++		{ 0x0333F650, 0x1D840068, "mulli r12, r4, 0x68" },
++		{ 0x0333F654, 0x81630000, "lwz r11, 0(r3)" },
++		{ 0x0333F65C, 0x800C001C, "lwz r0, 0x1c(r12) (the texture)" },
++		{ 0x0333F680, 0x81830000, "lwz r12, 0(r3)" },
++		{ 0x0333F684, 0x800C002C, "lwz r0, 0x2c(r12) (its virtual +0x2C: the object)" },
++		{ 0x0333F694, 0x80630048, "lwz r3, 0x48(r3) (the pitch: the surface +0x3C)" },
++		{ 0x0333F7A4, 0x8003003C, "lwz r0, 0x3c(r3) (the tile mode: the surface +0x30)" },
++		{ 0x0333F7AC, 0x3983000C, "addi r12, r3, 0xc (the surface)" },
++		// the Profile screen: its own picture (0x6F, 512 x 512) and the A path C1's position 8 takes (0184's H3 bail)
++		{ 0x021BEF0C, 0x38C00200, "the Profile screen's init: li r6, 0x200" },
++		{ 0x021BEF10, 0x3880006F, "li r4, 0x6f (the own Mii)" },
++		{ 0x021BEF20, 0x48EDFD49, "bl 0x309ec68 (my_mii_icon)" },
++		{ 0x021C15AC, 0x48ED74A5, "the cursor handler's A test: bl 0x3098a50" },
++		{ 0x021C15D0, 0x4800039C, "b 0x21c196c (A: the position returned before H2)" },
++		{ 0x021C30F4, 0x3BFC0168, "addi r31, r28, 0x168" },
++		{ 0x021C335C, 0x7C7E1B79, "or. r30, r3, r3 (the selection)" },
++		{ 0x021C3360, 0x41810098, "bgt 0x21c33f8 (> 0: the keyboard path)" },
++		{ 0x021C33F8, 0x93BC0174, "stw r29, 0x174(r28)" },
++		{ 0x021C34F4, 0x487449AD, "bl 0x2907ea0 (the keyboard task's set-up: skipped for 8)" },
++		{ 0x021C34F8, 0x807B7348, "lwz r3, 0x7348(r27)" },
++		{ 0x021C34FC, 0x4875F23D, "bl 0x2922738" },
++		{ 0x021C3500, 0x48744A05, "bl 0x2907f04 (the keyboard task's start: skipped for 8)" },
++		{ RB_PI_KBD_SKIP, 0x38800002, "li r4, 2 (H3's bail for 8 lands here)" },
++		{ 0x021C3508, 0x386100DC, "addi r3, r1, 0xdc" },
++		{ 0x021C350C, 0x93DF0000, "stw r30, 0(r31) (+0x168 = 0 for 8)" },
++		{ 0x021C3510, 0x4923A7A9, "bl 0x33fdcb8 (a string's dtor)" },
++		{ 0x021C351C, 0x4923A79D, "bl 0x33fdcb8" },
++		{ 0x021C3528, 0x490A551D, "bl 0x3268a44" },
++		{ 0x021C352C, 0x480002B4, "b 0x21c37e0" },
++		{ 0x021C37E0, 0x819C0164, "lwz r12, 0x164(r28) (the sound)" },
++		// the room's character select's name plates (C1's slot names: the slot 0x77 - the station index)
++		{ 0x0290BBC0, 0x480E2D8D, "the name plate: bl 0x29ee94c (the station index)" },
++		{ 0x0290BBFC, 0x480E2CB5, "bl 0x29ee8b0 (this PC's station?)" },
++		{ 0x0290BC18, 0x48AEC355, "bl 0x33f7f6c (the own Mii: FFL's)" },
++		{ 0x0290BC1C, 0x2C030000, "cmpwi r3, 0" },
++		{ 0x0290BC40, 0x23BB0077, "subfic r29, r27, 0x77 (the slot id)" },
++		{ 0x0290BC50, 0x48792CE5, "bl 0x309e934" },
++		{ 0x0290BC74, 0x48792FF5, "bl 0x309ec68 (res_chara_sel_mii_%d)" },
++		{ 0x029EE8B0, 0x7C0802A6, "the own station test: mflr r0" },
++		{ 0x029EE8BC, 0x4BFFD305, "bl 0x29ebbc0" },
++		{ 0x029EBBC0, 0x38630048, "addi r3, r3, 0x48" },
++		{ 0x029EBBB8, 0x88630001, "lbz r3, 1(r3) (NETROOM +0x49: this PC's index)" },
++		{ 0x029EBBEC, 0x391B0018, "the station table: addi r8, r27, 0x18" },
++		{ 0x029EBC48, 0x901E0004, "stw r0, 4(r30) (the entry's principal id)" },
++	};
++	static bool s_piOn = false;                       // C1 placed
++	struct RbPiTex
++	{
++		uint32 handle = 0, size = 0, gen = 0, scene = 0;
++		uint8 map[4] = { 0, 1, 2, 3 };                // the memory's byte m <- the picture's channel map[m] (4: 0, 5: 0xFF)
++		bool own = false;
++	};
++	static RbPiTex s_piProf;                          // (the game thread) my_mii_icon's texture (the Profile screen's live update)
++	static std::mutex s_piMu;                         // (the counters and the scene's tally: the game thread and the tests)
++	static std::map<std::string, uint32> s_piSeen;    // the names C1 saw (the log's first few of each)
++	static std::string s_piScene;                     // the scene C1's last calls came in
++	static uint32 s_piSceneCalls = 0, s_piSceneAnswered = 0;
++	static std::string s_piSceneNames;
++	static uint32 s_piCalls = 0, s_piAnswered = 0, s_piRefused = 0, s_piProbeLines = 0, s_piRefreshes = 0;
++	static std::string s_piLastRefusal;
++	static std::atomic<uint32> s_piPeerPid{ 0 };      // the other PC's made-up principal id (its last 0196 hello; 0: none)
++	static uint32 RbPiCallGuest(uint32 fn, uint32 a, uint32 b, uint32 c, uint32 d, uint32 e, uint32 f)
++	{
++		return PPCCoreCallback(fn, a, b, c, d, e, f);
++	}
++	static uint32 (*s_piCall)(uint32, uint32, uint32, uint32, uint32, uint32, uint32) = RbPiCallGuest;   // the tests replace it
++	static uint32 RbPiGuest(PPCInterpreter_t* h, uint32 fn, uint32 a, uint32 b = 0, uint32 c = 0, uint32 d = 0, uint32 e = 0, uint32 f = 0)
++	{
++		RbFp7Regs r;
++		RbFp7Save(h, r);
++		const uint32 v = s_piCall(fn, a, b, c, d, e, f);
++		RbFp7Restore(h, r);
++		return v;
++	}
++	// the name object (+4 the length, 63 at most; +8 the 8-bit characters)
++	static std::string RbPiName(uint32 obj)
++	{
++		if (!RbFp4Mapped(obj, 0x48))
++			return std::string();
++		const uint32 n = (std::min)(memory_readU32(obj + 4), (uint32)0x3F);
++		std::string s;
++		for (uint32 i = 0; i < n; i++)
++		{
++			const char c = (char)memory_readU8(obj + 8 + i);
++			if (!c)
++				break;
++			s.push_back((c >= 0x20 && c < 0x7F) ? c : '?');
++		}
++		return s;
++	}
++	// the texture's surface (its record's object +0xC: a GX2Surface; the object read through its virtual +0x2C, as 0x0333F668 does)
++	struct RbPiSurface
++	{
++		uint32 obj = 0, dim = 0, w = 0, h = 0, format = 0, aa = 0, imageSize = 0, imagePtr = 0, tileMode = 0, pitch = 0, compSel = 0;
++		bool compOk = false;
++	};
++	static std::string RbPiReadSurface(PPCInterpreter_t* hc, uint32 handle, RbPiSurface& s)
++	{
++		const uint32 mgr = RbFpRead32(RB_PI_MGR);
++		if (!RbFp4Mapped(mgr, 4) || handle >= 0x800)
++			return fmt::format("the texture manager [0x10423B18] {} (the handle 0x{:x})", RbFp4Ptr(mgr), handle);
++		const uint32 recs = RbFpRead32(mgr), rec = recs + handle * 0x68;
++		const uint32 tex = RbFp4Mapped(rec, 0x68) ? RbFpRead32(rec + 0x1C) : 0;
++		const uint32 vt = RbFp4Mapped(tex, 4) ? RbFpRead32(tex) : 0;
++		const uint32 fn = RbFp4Mapped(vt, 0x30) ? RbFpRead32(vt + 0x2C) : 0;
++		if (!fn)
++			return fmt::format("the handle 0x{:x}'s record 0x{:08x}: its texture {} has no object call", handle, rec, RbFp4Ptr(tex));
++		s.obj = RbPiGuest(hc, fn, tex);
++		const uint32 sf = s.obj + 0xC;
++		if (!RbFp4Mapped(sf, 0x88))
++			return fmt::format("the texture's object {} (its surface not readable)", RbFp4Ptr(s.obj));
++		s.dim = memory_readU32(sf);
++		s.w = memory_readU32(sf + 4);
++		s.h = memory_readU32(sf + 8);
++		s.format = memory_readU32(sf + 0x14);
++		s.aa = memory_readU32(sf + 0x18);
++		s.imageSize = memory_readU32(sf + 0x20);
++		s.imagePtr = memory_readU32(sf + 0x24);
++		s.tileMode = memory_readU32(sf + 0x30);
++		s.pitch = memory_readU32(sf + 0x3C);
++		// a GX2Texture's component selection (+0x84; [I] that the object's +0xC is a GX2Texture and not a bare surface): used only when
++		// each of its bytes is a selector (0 - 5)
++		s.compSel = memory_readU32(sf + 0x84);
++		s.compOk = ((s.compSel >> 24) & 0xFF) <= 5 && ((s.compSel >> 16) & 0xFF) <= 5 && ((s.compSel >> 8) & 0xFF) <= 5 && (s.compSel & 0xFF) <= 5;
++		return std::string();
++	}
++	static std::string RbPiSurfaceText(const RbPiSurface& s)
++	{
++		return fmt::format("the GX2 surface: format 0x{:x}, {} x {}, the pitch {}, the tile mode {}, aa {}, dim {}, {} bytes at 0x{:08x}, the "
++			"component selection 0x{:08x}{}", s.format, s.w, s.h, s.pitch, s.tileMode, s.aa, s.dim, s.imageSize, s.imagePtr, s.compSel, s.compOk ?
++			"" : " (not a selection: ignored)");
++	}
++	// the memory's bytes from the picture's R G B A through the component selection (the identity when it isn't one)
++	static void RbPiMap(const RbPiSurface& s, uint8 (&map)[4])
++	{
++		map[0] = 0, map[1] = 1, map[2] = 2, map[3] = 3;
++		if (!s.compOk || s.compSel == 0x00010203)
++			return;
++		const uint8 sel[4] = { (uint8)(s.compSel >> 24), (uint8)(s.compSel >> 16), (uint8)(s.compSel >> 8), (uint8)s.compSel };
++		for (uint8 m = 0; m < 4; m++)
++		{
++			map[m] = m == 3 ? 5 : 4;
++			for (uint8 i = 0; i < 4; i++)
++				if (sel[i] == m)
++				{
++					map[m] = i;
++					break;
++				}
++		}
++	}
++	// the picture into the locked texture (rows of the pitch's texels, 4 bytes each)
++	static std::string RbPiWrite(PPCInterpreter_t* hc, uint32 handle, uint32 pitch, const Smash4ProfileIcon::Image& im, const uint8 (&map)[4])
++	{
++		const uint32 p = RbPiGuest(hc, RB_PI_LOCK, handle);
++		const uint32 bytes = (pitch * (im.h - 1) + im.w) * 4;
++		if (!RbFp4Mapped(p, bytes))
++		{
++			if (p)
++				RbPiGuest(hc, RB_PI_UNLOCK, handle);
++			return fmt::format("the lock 0x03301C7C gave {} ({} bytes wanted)", RbFp4Ptr(p), bytes);
++		}
++		std::vector<uint8> row((size_t)im.w * 4);
++		for (uint32 y = 0; y < im.h; y++)
++		{
++			const uint8* src = im.rgba.data() + (size_t)y * im.w * 4;
++			for (uint32 x = 0; x < im.w; x++)
++				for (int m = 0; m < 4; m++)
++					row[(size_t)x * 4 + m] = map[m] < 4 ? src[(size_t)x * 4 + map[m]] : (map[m] == 5 ? 0xFF : 0);
++			memcpy(memory_base + p + (size_t)y * pitch * 4, row.data(), row.size());
++		}
++		RbPiGuest(hc, RB_PI_UNLOCK, handle);          // (GX2FreeTilingAperture for a tiled one, then GX2Invalidate)
++		return std::string();
++	}
++
++	// which picture a name gets: this PC's, the other PC's, the placeholder (my_mii_icon with none chosen), or none ("")
++	static std::string RbPiChoose(const std::string& name, uint32 slot, Smash4ProfileIcon::Image& im, bool& own, std::string& why)
++	{
++		using namespace Smash4ProfileIcon;
++		own = false;
++		const NameClass c = Classify(name);
++		why = c.rule;
++		if (c.kind == Kind::None)
++			return std::string();
++		bool mine = c.kind == Kind::Own, theirs = false;
++		if (c.kind == Kind::Pid)
++		{
++			const uint32 peer = s_piPeerPid.load();
++			mine = s_fp6Pid && c.pid == s_fp6Pid;
++			theirs = peer && c.pid == peer;
++			why += mine ? ": this PC's id" : theirs ? ": the other PC's id" : ": neither PC's id";
++		}
++		else if (c.kind == Kind::Slot)
++		{
++			const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++			if (slot == 0)
++				mine = true, why += ": the slot 0 (this PC's own)";
++			else if (slot < 5 || slot > 8)
++				why += fmt::format(": the slot {} (not a station's)", slot);
++			else if (!RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++				why += ": no NETROOM";
++			else
++			{
++				const uint32 idx = 8 - slot, e = nr + 0x60 + idx * 0x14, peer = s_piPeerPid.load();
++				const uint32 used = RbFpRead32(e + 0xC), id = RbFpRead32(e), pid = RbFpRead32(e + 4);
++				mine = used && idx == RbFpRead8(nr + 0x49);
++				theirs = !mine && used && peer && (id == peer || pid == peer);
++				why += fmt::format(": the slot {} = the station index {} ({}{})", slot, idx, !used ? "not in use" : mine ? "this PC's" : theirs ?
++					"the other PC's" : "a station neither PC's", used ? fmt::format(", its id 0x{:08x}", id) : std::string());
++			}
++		}
++		if (mine)
++		{
++			own = true;
++			if (GetOwn(im))
++				return "this PC's picture";
++			if (IsProfileName(name))
++			{
++				im = Placeholder(OWN_SIZE);
++				return "the placeholder (no picture chosen yet)";
++			}
++			why += " (no picture chosen)";
++			return std::string();
++		}
++		if (theirs)
++		{
++			uint64_t h = 0;
++			if (GetPeer(im, h))
++				return "the other PC's picture " + HashText(h);
++			why += " (its picture not here yet)";
++		}
++		return std::string();
++	}
++
++	// the scene's tally (PiSceneNote): a screen whose Mii pictures never reach the creator is said
++	static void PiTallyLocked(const std::string& name, bool answered)
++	{
++		s_piSceneCalls++;
++		if (answered)
++			s_piSceneAnswered++;
++		if (s_piSceneNames.size() < 300 && s_piSceneNames.find(name) == std::string::npos)
++			s_piSceneNames += (s_piSceneNames.empty() ? "" : ", ") + name + (answered ? " (answered)" : "");
++	}
++	static void PiSceneNote(const std::string& scene)
++	{
++		if (!s_piOn)
++			return;
++		std::unique_lock _l(s_piMu);
++		static const char* miiScenes[] = { "OptionViewProfileScene", "WifiViewFriendListScene", "CharacterSelectFriendScene",
++			"CharacterSelectCommunityScene", "MeleeViewMatchingScene", "MeleeViewResultScene" };
++		const bool known = std::find_if(std::begin(miiScenes), std::end(miiScenes), [&](const char* s) { return s_piScene == s; }) != std::end(miiScenes);
++		if (!s_piScene.empty() && (s_piSceneCalls || known) && s_piProbeLines < 400)
++		{
++			s_piProbeLines++;
++			Log("[pi] 0196: the scene {}: {}", s_piScene, s_piSceneCalls ? fmt::format("{} Mii pictures asked of the creator, {} answered: {}",
++				s_piSceneCalls, s_piSceneAnswered, s_piSceneNames) : std::string("NO Mii picture reached the creator 0x0309EBCC (this screen's "
++				"pictures take another path: the base game's there; the own plate of the room's character select is gated by FFL at 0x0290BC18)"));
++		}
++		s_piScene = scene;
++		s_piSceneCalls = s_piSceneAnswered = 0;
++		s_piSceneNames.clear();
++	}
++
++	// C1 0x0309EC34 "mr r3, r27": the FFL texture call's first argument (r29 the name object, r27 the slot, r30 / r25 the size)
++	static void HLE_PiIcon(PPCInterpreter_t* hCPU)
++	{
++		const uint32 slot = hCPU->gpr[27], w = hCPU->gpr[30], hgt = hCPU->gpr[25], nameObj = hCPU->gpr[29];
++		const uint32 caller = RbFpRead32(hCPU->gpr[1] + 0x2C) - 4;
++		const std::string name = RbPiName(nameObj);
++		auto vanilla = [&] {
++			hCPU->gpr[3] = slot;                      // the displaced mr r3, r27; the game's own call next
++			hCPU->instructionPointer = RB_PI_CALL;
++		};
++		using namespace Smash4ProfileIcon;
++		const bool prof = IsProfileName(name);
++		if (prof)
++			s_piProf = RbPiTex();                     // (a new Profile screen: its texture made again here, or not at all)
++		Image im;
++		bool own = false;
++		std::string why;
++		const std::string what = s_piOn ? RbPiChoose(name, slot, im, own, why) : std::string();
++		std::unique_lock _l(s_piMu);
++		s_piCalls++;
++		const uint32 seen = ++s_piSeen[name];
++		const bool say = seen <= 3 && s_piProbeLines < 400;
++		auto refuse = [&](const std::string& r) {
++			s_piRefused++;
++			s_piLastRefusal = r;
++			PiTallyLocked(name, false);
++			if (say || s_piRefused <= 20)
++			{
++				s_piProbeLines++;
++				Log("[pi] 0196: C1 \"{}\" ({} x {}, the slot {}, from 0x{:08x}): REFUSED: {}; the base game's path", name, w, hgt, slot, caller, r);
++			}
++			vanilla();
++		};
++		if (what.empty())
++		{
++			PiTallyLocked(name, false);
++			if (say)
++			{
++				s_piProbeLines++;
++				Log("[pi] 0196: C1 \"{}\" ({} x {}, the slot {}, from 0x{:08x}, the {} time): not answered ({}): the base game's path", name, w, hgt,
++					slot, caller, seen, why);
++			}
++			vanilla();
++			return;
++		}
++		if (w != hgt || w < 8 || w > 1024)
++		{
++			refuse(fmt::format("the size {} x {} isn't a square 0196 makes", w, hgt));
++			return;
++		}
++		const uint32 size = (std::min)(w, RB_PI_MAX_TEX);
++		if (im.w != size)
++			im = SquareScale(im.rgba.data(), im.w, im.h, size);
++		FlattenOnWhite(im);
++		_l.unlock();
++		const uint32 handle = RbPiGuest(hCPU, RB_PI_MAKE, 2, size, size, 1, 0, 0);
++		_l.lock();
++		if (!handle || handle >= 0x800)
++		{
++			refuse(fmt::format("the texture 0x03301BB0(2, {}, {}) gave 0x{:x}", size, size, handle));
++			return;
++		}
++		_l.unlock();
++		RbPiSurface sf;
++		std::string bad = RbPiReadSurface(hCPU, handle, sf);
++		const uint32 pitch = bad.empty() ? RbPiGuest(hCPU, RB_PI_PITCH, handle) : 0;
++		if (bad.empty() && sf.format != GX2_RGBA8 && sf.format != GX2_RGBA8_SRGB)
++			bad = fmt::format("the texture isn't 32 bits a texel R G B A ({}): nothing written", RbPiSurfaceText(sf));
++		else if (bad.empty() && (sf.w != size || sf.h != size || sf.aa || pitch < size || pitch != sf.pitch))
++			bad = fmt::format("the texture isn't the {} x {} asked ({}; the pitch call {})", size, size, RbPiSurfaceText(sf), pitch);
++		uint8 map[4];
++		RbPiMap(sf, map);
++		if (bad.empty())
++			bad = RbPiWrite(hCPU, handle, pitch, im, map);
++		if (!bad.empty())
++		{
++			RbPiGuest(hCPU, RB_PI_FREE, handle);
++			_l.lock();
++			refuse(bad + fmt::format("; the handle 0x{:x} freed (0x0330087C)", handle));
++			return;
++		}
++		_l.lock();
++		s_piAnswered++;
++		PiTallyLocked(name, true);
++		if (prof)
++		{
++			s_piProf.handle = handle;
++			s_piProf.size = size;
++			s_piProf.gen = Generation();
++			s_piProf.own = own;
++			memcpy(s_piProf.map, map, sizeof(map));
++		}
++		if (say || s_piAnswered <= 20)
++		{
++			s_piProbeLines++;
++			Log("[pi] 0196: C1 \"{}\" ({} x {}, the slot {}, from 0x{:08x}): ANSWERED with {} ({}): the texture 0x{:x} ({} x {}, kind 2), {}; "
++				"the bytes {}; the handle to the registry (0x0309EC3C){}", name, w, hgt, slot, caller, what, why, handle, size, size,
++				RbPiSurfaceText(sf), map[0] == 0 && map[1] == 1 && map[2] == 2 && map[3] == 3 ? std::string("R G B A as the picture's") :
++				fmt::format("through the component selection ({} {} {} {})", map[0], map[1], map[2], map[3]), w != size ?
++				fmt::format(" (the {} asked: the pane scales the {} made)", w, size) : std::string());
++		}
++		hCPU->gpr[3] = handle;
++		hCPU->instructionPointer = RB_PI_AFTER;
++	}
++
++	// H2's call (the Profile screen's cursor handler, each frame of its state 3): a picture chosen (or removed) since my_mii_icon was made
++	// is written into the same texture (its record and surface read again first); once per change
++	static void PiRefreshOwn(PPCInterpreter_t* h, uint32 scene)
++	{
++		if (!s_piOn || !s_piProf.handle)
++			return;
++		if (!s_piProf.scene)
++			s_piProf.scene = scene;                   // (the texture C1 made at this screen's init)
++		if (s_piProf.scene != scene)
++			return;
++		const uint32 gen = Smash4ProfileIcon::Generation();
++		if (gen == s_piProf.gen)
++			return;
++		s_piProf.gen = gen;
++		using namespace Smash4ProfileIcon;
++		Image im;
++		const bool have = GetOwn(im);
++		if (!have)
++			im = Placeholder(OWN_SIZE);
++		if (im.w != s_piProf.size)
++			im = SquareScale(im.rgba.data(), im.w, im.h, s_piProf.size);
++		FlattenOnWhite(im);
++		RbPiSurface sf;
++		std::string bad = RbPiReadSurface(h, s_piProf.handle, sf);
++		const uint32 pitch = bad.empty() ? RbPiGuest(h, RB_PI_PITCH, s_piProf.handle) : 0;
++		if (bad.empty() && ((sf.format != GX2_RGBA8 && sf.format != GX2_RGBA8_SRGB) || sf.w != s_piProf.size || sf.h != s_piProf.size ||
++			pitch != sf.pitch || pitch < sf.w))
++			bad = "the texture changed (" + RbPiSurfaceText(sf) + ")";
++		if (bad.empty())
++			bad = RbPiWrite(h, s_piProf.handle, pitch, im, s_piProf.map);
++		std::unique_lock _l(s_piMu);
++		if (!bad.empty())
++		{
++			Log("[pi] 0196: the Profile screen's picture NOT updated ({}): the next visit shows the new one", bad);
++			s_piProf = RbPiTex();
++			return;
++		}
++		s_piRefreshes++;
++		Log("[pi] 0196: the Profile screen's picture updated at once (the texture 0x{:x}, {} x {}): {}", s_piProf.handle, s_piProf.size,
++			s_piProf.size, have ? "the new picture" : "the placeholder (the picture removed)");
++	}
++
++	// the picker asked for (H2's touch, H3's A on the box): the UI's file dialog (its own thread; the game never waits for it)
++	static void PiPick(const char* how)
++	{
++		s_piPicks++;
++		Smash4ProfileIcon::RequestPick(how);          // (its log line: the UI's file dialog, or no UI)
++	}
++
++	// ---- 0196: the picture over the room link (the link's thread, s_fp7Mu held) ----
++	// The hello's 0196 tail: this PC's picture's hash and size, the hash of the other PC's it holds. A peer whose hello says it doesn't hold
++	// this PC's picture gets it as 'I' datagrams (the 64 x 64 PNG in chunks of 1100 bytes, 4 each 50 ms, rounds 1.5 s apart until its 'i'
++	// acknowledgement, 8 rounds at most), never while a room battle is under way (0189's mark, the phases 7 - 9, a rollback session)
++	static Smash4ProfileIcon::Sender s_piSend;
++	static Smash4ProfileIcon::Receiver s_piRecv;
++	static bool s_piPeerTail = false, s_piCheckDue = false, s_piOldLogged = false;
++	static uint64 s_piPeerIcon = 0, s_piPeerHeld = 0;
++	static uint32 s_piSentGen = 0;
++	static uint32 s_piChunksIn = 0, s_piAcksIn = 0, s_piAcksOut = 0, s_piPicturesIn = 0, s_piCacheHits = 0, s_piSends = 0, s_piDone = 0;
++	static uint32 s_piGaveUp = 0, s_piLinkLines = 0;
++	static bool PiBattle()
++	{
++		const uint32 ph = s_rmmPhase.load();
++		return s_rmmMark.load() || (ph >= 7 && ph <= 9) || s_rbSession.load();
++	}
++	static std::string PiHash(uint64 h) { return h ? Smash4ProfileIcon::HashText(h) : std::string("none"); }
++	static std::string PiHelloText(const RbFp7Peer& p)
++	{
++		if (!p.iconTail)
++			return "; 0196: no picture tail (a build before 0196)";
++		return fmt::format("; 0196: the profile picture {}{}, holds the other's {}", PiHash(p.iconHash), p.iconHash ? fmt::format(" ({} bytes)",
++			p.iconSize) : std::string(), PiHash(p.iconHeld));
++	}
++	static void PiFillHelloLocked(RbFp7Peer& me)
++	{
++		std::vector<uint8_t> png;
++		uint64_t hash = 0;
++		me.iconTail = true;
++		if (Smash4ProfileIcon::GetOwnWire(png, hash))
++		{
++			me.iconHash = hash;
++			me.iconSize = (uint32)png.size();
++		}
++		me.iconHeld = Smash4ProfileIcon::PeerHash();
++	}
++	static void PiAckLocked(uint64 hash)
++	{
++		const std::vector<uint8_t> a = Smash4ProfileIcon::AckMake(hash);
++		if (s_fp7Link && s_fp7Link->SendDatagram(a.data(), a.size()))
++			s_piAcksOut++;
++	}
++	static void PiOnPeerHelloLocked(const RbFp7Peer& p)
++	{
++		s_piPeerPid = p.pid;
++		if (!p.iconTail)
++		{
++			s_piPeerTail = false;
++			s_piSend.Stop();
++			if (!s_piOldLogged)
++			{
++				s_piOldLogged = true;
++				Log("[pi] 0196 +{:.1f}: the other PC's build has no profile picture (before 0196): none sent, its plates as the base game's",
++					RbFpSecs());
++			}
++			return;
++		}
++		s_piPeerTail = true;
++		s_piPeerIcon = p.iconHash;
++		s_piPeerHeld = p.iconHeld;
++		s_piCheckDue = true;
++		const uint64 have = Smash4ProfileIcon::PeerHash();
++		if (!p.iconHash)
++		{
++			if (have)
++			{
++				Smash4ProfileIcon::ClearPeer();
++				Log("[pi] 0196 +{:.1f}: the other PC has no profile picture now: its plates as the base game's again", RbFpSecs());
++			}
++			s_piRecv.Reset();
++		}
++		else if (p.iconHash != have)
++		{
++			if (Smash4ProfileIcon::LoadPeerCache(p.iconHash))
++			{
++				s_piCacheHits++;
++				s_piRecv.Done(p.iconHash);
++				PiAckLocked(p.iconHash);
++				Log("[pi] 0196 +{:.1f}: the other PC's profile picture {} taken from the cache ({}): nothing to send", RbFpSecs(),
++					PiHash(p.iconHash), Smash4ProfileIcon::PeerCachePath(p.iconHash).filename().string());
++			}
++			else if (s_piLinkLines++ < 100)
++				Log("[pi] 0196 +{:.1f}: the other PC's profile picture {} ({} bytes): not here yet, it comes as 'I' datagrams", RbFpSecs(),
++					PiHash(p.iconHash), p.iconSize);
++		}
++	}
++	static void PiOnPeerRestartLocked()
++	{
++		s_piSend.Stop();
++		s_piRecv.Reset();
++		s_piPeerTail = false;
++		s_piPeerHeld = 0;
++		s_piPeerPid = 0;
++	}
++	static void PiOnLinkLocked(bool up)
++	{
++		if (up)
++		{
++			s_piCheckDue = true;                      // (the decision waits for its hello: the tail says what it holds)
++			return;
++		}
++		if (s_piSend.Busy())
++			Log("[pi] 0196 +{:.1f}: the room link dropped: the picture's sending stopped ({} chunks sent)", RbFpSecs(), s_piSend.Sent());
++		s_piSend.Stop();
++		s_piRecv.Reset();
++		s_piPeerTail = false;
++		s_piPeerHeld = 0;
++	}
++	static bool PiOnDatagramLocked(const std::vector<uint8>& d)
++	{
++		using namespace Smash4ProfileIcon;
++		if (d.empty() || (d[0] != MSG_CHUNK && d[0] != MSG_ACK))
++			return false;
++		if (d[0] == MSG_ACK)
++		{
++			uint64_t h = 0;
++			if (!AckRead(d, h))
++				return false;
++			s_piAcksIn++;
++			if (s_piSend.Acked(h))
++			{
++				s_piDone++;
++				s_piPeerHeld = h;
++				Log("[pi] 0196 +{:.1f}: the other PC has this PC's profile picture {} (its 'i'; {} chunks in {} rounds)", RbFpSecs(), PiHash(h),
++					s_piSend.Sent(), s_piSend.Round());
++			}
++			return true;
++		}
++		Chunk c;
++		if (!ChunkRead(d, c))
++			return false;
++		s_piChunksIn++;
++		if (PeerHash() != c.hash)
++			s_piRecv.Done(0);                         // (a picture taken before and dropped since: taken again, not "again")
++		std::vector<uint8_t> whole;
++		const Receiver::Result r = s_piRecv.Take(c, whole);
++		if (r == Receiver::Result::Again)
++			PiAckLocked(c.hash);                      // (its acknowledgement was lost)
++		else if (r == Receiver::Result::Whole)
++		{
++			std::string why;
++			if (SetPeer(c.hash, whole, why))
++			{
++				s_piPicturesIn++;
++				s_piRecv.Done(c.hash);
++				PiAckLocked(c.hash);
++				Log("[pi] 0196 +{:.1f}: the other PC's profile picture {} came ({} bytes in {} chunks): its plates show it, kept as {}", RbFpSecs(),
++					PiHash(c.hash), whole.size(), c.count, PeerCachePath(c.hash).filename().string());
++			}
++			else
++			{
++				s_piRecv.Reset();
++				Log("[pi] 0196 +{:.1f}: the other PC's profile picture {} came but isn't taken ({}): its plates as the base game's", RbFpSecs(),
++					PiHash(c.hash), why);
++			}
++		}
++		return true;
++	}
++	static void PiLinkPumpLocked(uint64 nowMs)
++	{
++		if (!s_fp7Link)
++			return;
++		if (!s_rmmOn)
++		{
++			std::vector<uint8_t> d;
++			uint64 takenUs = 0;
++			for (int i = 0; i < 64 && s_fp7Link->RecvDatagram(d, takenUs); i++)
++				if (!PiOnDatagramLocked(d))
++					s_fp7Bad++;                       // (0189's pings aren't read without 0189's hooks)
++		}
++		const bool battle = PiBattle();
++		const uint32 gen = Smash4ProfileIcon::Generation();
++		if (gen != s_piSentGen && !battle)
++		{
++			s_piSentGen = gen;                        // this PC's picture changed (or the first pump): the new hash in a hello, then sent
++			s_fp7HelloDue = true;
++			s_piCheckDue = true;
++		}
++		if (s_piCheckDue && s_fp7Alive && s_fp7Peer.hello && s_piPeerTail)
++		{
++			s_piCheckDue = false;
++			std::vector<uint8_t> png;
++			uint64_t hash = 0;
++			if (!Smash4ProfileIcon::GetOwnWire(png, hash))
++				s_piSend.Stop();
++			else if (s_piPeerHeld == hash)
++				s_piSend.Stop();                      // (it holds it: its hello says so)
++			else if (!(s_piSend.Busy() && s_piSend.Hash() == hash))
++			{
++				s_piSend.Start(png, hash, nowMs);
++				s_piSends++;
++				Log("[pi] 0196 +{:.1f}: this PC's profile picture {} to the other PC ({} bytes, {} 'I' chunks; it holds {}){}", RbFpSecs(),
++					PiHash(hash), png.size(), s_piSend.Count(), PiHash(s_piPeerHeld), battle ? ": held until the battle is over" : "");
++			}
++		}
++		if (s_piSend.Busy())
++		{
++			s_piSend.Pump(nowMs, s_fp7Alive && !battle, [&](const std::vector<uint8_t>& d) { return s_fp7Link->SendDatagram(d.data(), d.size()); });
++			if (s_piSend.GaveUp())
++			{
++				s_piGaveUp++;
++				Log("[pi] 0196 +{:.1f}: this PC's profile picture {}: no acknowledgement after {} rounds ({} chunks sent): given up until the "
++					"other PC's next hello", RbFpSecs(), PiHash(s_piSend.Hash()), s_piSend.Round(), s_piSend.Sent());
++				s_piSend = Smash4ProfileIcon::Sender();
++			}
++		}
++	}
++
++	static void PiInstall()
++	{
++		using namespace Smash4ProfileIcon;
++		s_piOn = false;
++		s_piBoxOn = false;
++		s_piProf = RbPiTex();
++		{
++			std::unique_lock _l(s_piMu);
++			s_piSeen.clear();
++			s_piScene.clear();
++			s_piSceneCalls = s_piSceneAnswered = 0;
++			s_piSceneNames.clear();
++			s_piCalls = s_piAnswered = s_piRefused = s_piProbeLines = s_piRefreshes = 0;
++		}
++		s_piMoves = s_piPicks = s_piBoxLines = 0;
++		SetLog([](const std::string& l) { Log("{}", l); });   // (its lines begin "[pi] 0196:")
++		Configure(Setting("CEMU_SMASH4_PROFILE_ICON"));
++		if (GetMode() == Mode::Off)
++		{
++			Log("[pi] 0196: the profile picture off (CEMU_SMASH4_PROFILE_ICON={}): the Mii pictures as the base game's, none sent", Setting(
++				"CEMU_SMASH4_PROFILE_ICON"));
++			return;
++		}
++		{
++			std::unique_lock _l(s_pnMu);
++			const float box[4] = { 0.0756f, 0.2115f, 0.2394f, 0.5042f }, hit[4] = { 0.065f, 0.195f, 0.255f, 0.52f };
++			memcpy(s_piBox, box, sizeof(box));
++			memcpy(s_piHit, hit, sizeof(hit));
++		}
++		RbPnRect("CEMU_SMASH4_PROFILE_ICON_BOX", s_piBox);
++		RbPnRect("CEMU_SMASH4_PROFILE_ICON_TOUCH", s_piHit);
++		std::string bad;
++		if (!RbNgWordsOk(s_piWords, std::size(s_piWords), bad) || !HookExact(RB_PI_SITE, RB_PI_SITE_WORD, "piIcon",
++			"the Mii picture creator's FFL call: the profile picture (0196 C1)"))
++		{
++			Log("[pi] 0196: the profile picture NOT placed ({}): the Mii pictures as the base game's", bad.empty() ? std::string("C1's word") : bad);
++			LatteOverlay_pushNotification("Smash 4: the profile picture isn't placed (this game's code isn't the one read)", 12000);
++			return;
++		}
++		s_piOn = true;
++		s_piBoxOn = s_pnOn.load();                          // (the box is 0184's H2 / H3's position 8)
++		Log("[pi] 0196: install: C1 at 0x{:08x} ({} words as read, the same in both exes): the picture {} ({}); the Profile screen's Mii box {} "
++			"(x {:.3f} - {:.3f}, y {:.3f} - {:.3f}: screenshot 121's white box; the touch area x {:.3f} - {:.3f}, y {:.3f} - {:.3f}); "
++			"CEMU_SMASH4_PROFILE_ICON=off turns it off", RB_PI_SITE, std::size(s_piWords), HaveOwn() ? "chosen" : "not chosen yet", SourceText(),
++			s_pnOn ? "is the cursor's position 8 (Left from the name or the fighter icon, A or a tap opens the picker)" :
++			"NOT offered (0184's name editor isn't placed: CEMU_SMASH4_PROFILE_ICON or the file still sets the picture)", s_piBox[0], s_piBox[2],
++			s_piBox[1], s_piBox[3], s_piHit[0], s_piHit[2], s_piHit[1], s_piHit[3]);
++	}
++
+ 	// ---- 0193: the keyboard's word filter that can't check keeps the text (docs/with-friends-piggyback.md 25) ----
+ 	// The game's one keyboard task (0x02907A60; its state at +0, the kind +8, the config copy +0xC, the result's string object +0x12C: +0
+ 	// the hash, +0x130 the length, +0x134 the units; decided +0x1B4) runs every decided text through nn::ngc's ProfanityFilter in its state 3
+@@ -35684,6 +36609,7 @@ namespace Smash4Probe
+ 		StRegisterHLE();                                          // 0188: the room's stages, the biome, the stage folder
+ 		osLib_addFunction("smash4probe", "pnInit", HLE_PnInit);   // 0184: the Profile screen's name editor
+ 		osLib_addFunction("smash4probe", "pnCursor", HLE_PnCursor);
++		osLib_addFunction("smash4probe", "piIcon", HLE_PiIcon);   // 0196 C1
+ 		osLib_addFunction("smash4probe", "pnKbd", HLE_PnKbd);
+ 		osLib_addFunction("smash4probe", "pnResult", HLE_PnResult);
+ 		osLib_addFunction("smash4probe", "kbK1", HLE_KbK1);       // 0193: the keyboard's word filter that can't check
+@@ -36095,6 +37021,7 @@ namespace Smash4Probe
+ 		{
+ 			RbPnInstall();                            // 0184: the Profile screen's name editor (on by default; its log lines need the probe's log)
+ 			RbKbInstall();                            // 0193: the keyboard's word filter that can't check (on by default)
++			PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
+ 			return;
+ 		}
+ 		s_log.open(ActiveSettings::GetUserDataPath("smash4_probe.log"), std::ios::out | std::ios::trunc);
+@@ -36120,6 +37047,7 @@ namespace Smash4Probe
+ 			InstallDeterminism();
+ 			RbPnInstall();                            // 0184
+ 			RbKbInstall();                            // 0193
++			PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
+ 			return;
+ 		}
+ 		s_active = true;
+@@ -36132,6 +37060,7 @@ namespace Smash4Probe
+ 		InstallDeterminism();
+ 		RbPnInstall();                                // 0184: the Profile screen's name editor (after the probe's settings: its name override)
+ 		RbKbInstall();                                // 0193: the keyboard's word filter that can't check keeps the text
++		PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
+ 	}
+ }
+ 
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 3b58328..13c9221 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -112,6 +112,8 @@ namespace Smash4Probe
+ 	// Profile screen's Mii diagnosis: whether the game asked for the account's Mii and whether its record is valid)
+ 	void ProfileNameTouch(bool down, float x, float y, int window);
+ 	bool ProfileNameFrame(float& x0, float& y0, float& x1, float& y1, float& alpha);
++	// patch 0196: the Mii box's frame while the cursor is on it (the position 8: the profile picture's picker), as ProfileNameFrame's
++	bool ProfileIconFrame(float& x0, float& y0, float& x1, float& y1, float& alpha);
+ 	void NoteActGetMii(const uint8* ffl, size_t size, uint32 result);
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
+diff --git a/src/Cafe/Smash4/Smash4ProfileIcon.cpp b/src/Cafe/Smash4/Smash4ProfileIcon.cpp
+new file mode 100644
+index 0000000..0e271bc
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4ProfileIcon.cpp
+@@ -0,0 +1,841 @@
++// patch 0196: the profile picture (see Smash4ProfileIcon.h)
++#include "Cafe/Smash4/Smash4ProfileIcon.h"
++#include "config/ActiveSettings.h"
++
++#include <png.h>
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstring>
++#include <fstream>
++#include <mutex>
++
++namespace fs = std::filesystem;
++
++namespace Smash4ProfileIcon
++{
++	// ---- pure image code ----
++	Image SquareScale(const uint8_t* rgba, uint32_t w, uint32_t h, uint32_t size)
++	{
++		Image o;
++		if (!rgba || !w || !h || !size)
++			return o;
++		const uint32_t side = (std::min)(w, h), ox = (w - side) / 2, oy = (h - side) / 2;
++		const double step = (double)side / size;
++		// premultiplied averages (a transparent pixel's colour weighs nothing), x first into a side x size buffer, then y
++		std::vector<float> mid((size_t)side * size * 4, 0.0f);
++		for (uint32_t i = 0; i < size; i++)
++		{
++			const double a = i * step, b = (i + 1) * step;
++			const uint32_t s0 = (uint32_t)std::floor(a), s1 = (std::min)(side, (uint32_t)std::ceil(b));
++			for (uint32_t y = 0; y < side; y++)
++			{
++				float acc[4] = {}, wsum = 0.0f;
++				const uint8_t* row = rgba + ((size_t)(oy + y) * w + ox) * 4;
++				for (uint32_t s = s0; s < s1; s++)
++				{
++					const float wt = (float)((std::min)(b, (double)s + 1) - (std::max)(a, (double)s));
++					if (wt <= 0.0f)
++						continue;
++					const uint8_t* p = row + (size_t)s * 4;
++					const float al = p[3] / 255.0f;
++					acc[0] += wt * p[0] * al;
++					acc[1] += wt * p[1] * al;
++					acc[2] += wt * p[2] * al;
++					acc[3] += wt * p[3];
++					wsum += wt;
++				}
++				float* m = &mid[((size_t)y * size + i) * 4];
++				for (int c = 0; c < 4; c++)
++					m[c] = wsum > 0.0f ? acc[c] / wsum : 0.0f;
++			}
++		}
++		o.w = o.h = size;
++		o.rgba.assign((size_t)size * size * 4, 0);
++		for (uint32_t j = 0; j < size; j++)
++		{
++			const double a = j * step, b = (j + 1) * step;
++			const uint32_t s0 = (uint32_t)std::floor(a), s1 = (std::min)(side, (uint32_t)std::ceil(b));
++			for (uint32_t i = 0; i < size; i++)
++			{
++				float acc[4] = {}, wsum = 0.0f;
++				for (uint32_t s = s0; s < s1; s++)
++				{
++					const float wt = (float)((std::min)(b, (double)s + 1) - (std::max)(a, (double)s));
++					if (wt <= 0.0f)
++						continue;
++					const float* m = &mid[((size_t)s * size + i) * 4];
++					for (int c = 0; c < 4; c++)
++						acc[c] += wt * m[c];
++					wsum += wt;
++				}
++				uint8_t* d = &o.rgba[((size_t)j * size + i) * 4];
++				const float al = wsum > 0.0f ? acc[3] / wsum : 0.0f;
++				for (int c = 0; c < 3; c++)
++				{
++					const float v = al > 0.0f ? (acc[c] / wsum) / (al / 255.0f) : 0.0f;
++					d[c] = (uint8_t)(std::min)(255.0f, (std::max)(0.0f, v + 0.5f));
++				}
++				d[3] = (uint8_t)(std::min)(255.0f, (std::max)(0.0f, al + 0.5f));
++			}
++		}
++		return o;
++	}
++
++	void FlattenOnWhite(Image& im)
++	{
++		for (size_t i = 0; i + 3 < im.rgba.size(); i += 4)
++		{
++			const uint32_t a = im.rgba[i + 3];
++			for (int c = 0; c < 3; c++)
++				im.rgba[i + c] = (uint8_t)((im.rgba[i + c] * a + 255 * (255 - a) + 127) / 255);
++			im.rgba[i + 3] = 255;
++		}
++	}
++
++	Image Placeholder(uint32_t size)
++	{
++		Image o;
++		o.w = o.h = size;
++		o.rgba.assign((size_t)size * size * 4, 255);
++		// a head (a circle) and shoulders (the top of an ellipse), 4 x 4 samples a pixel; the figure light grey (0xD2) on white
++		auto inside = [](double x, double y) {
++			const double hx = x - 0.5, hy = y - 0.38;
++			if (hx * hx + hy * hy <= 0.17 * 0.17)
++				return true;
++			const double sx = (x - 0.5) / 0.34, sy = (y - 0.98) / 0.36;
++			return y <= 0.98 && sx * sx + sy * sy <= 1.0;
++		};
++		for (uint32_t j = 0; j < size; j++)
++			for (uint32_t i = 0; i < size; i++)
++			{
++				int n = 0;
++				for (int sy = 0; sy < 4; sy++)
++					for (int sx = 0; sx < 4; sx++)
++						n += inside((i + (sx + 0.5) / 4.0) / size, (j + (sy + 0.5) / 4.0) / size) ? 1 : 0;
++				const uint8_t v = (uint8_t)(255 - (255 - 0xD2) * n / 16);
++				uint8_t* d = &o.rgba[((size_t)j * size + i) * 4];
++				d[0] = d[1] = d[2] = v;
++			}
++		return o;
++	}
++
++	uint64_t Hash(const uint8_t* d, size_t n)
++	{
++		uint64_t h = 0xCBF29CE484222325ull;
++		for (size_t i = 0; i < n; i++)
++			h = (h ^ d[i]) * 0x100000001B3ull;
++		return h;
++	}
++
++	std::string HashText(uint64_t h)
++	{
++		char b[17];
++		snprintf(b, sizeof(b), "%016llx", (unsigned long long)h);
++		return b;
++	}
++
++	bool PngEncode(const Image& im, std::vector<uint8_t>& out, std::string& why)
++	{
++		out.clear();
++		if (!im.Ok())
++		{
++			why = "no picture";
++			return false;
++		}
++		png_image p;
++		memset(&p, 0, sizeof(p));
++		p.version = PNG_IMAGE_VERSION;
++		p.width = im.w;
++		p.height = im.h;
++		p.format = PNG_FORMAT_RGBA;
++		png_alloc_size_t size = 0;
++		if (!png_image_write_to_memory(&p, nullptr, &size, 0, im.rgba.data(), 0, nullptr) || !size)
++		{
++			why = std::string("libpng: ") + p.message;
++			png_image_free(&p);
++			return false;
++		}
++		out.resize((size_t)size);
++		if (!png_image_write_to_memory(&p, out.data(), &size, 0, im.rgba.data(), 0, nullptr))
++		{
++			why = std::string("libpng: ") + p.message;
++			png_image_free(&p);
++			out.clear();
++			return false;
++		}
++		out.resize((size_t)size);
++		png_image_free(&p);
++		return true;
++	}
++
++	bool PngDecode(const uint8_t* d, size_t n, Image& out, std::string& why, uint32_t maxDim)
++	{
++		out = Image();
++		if (!d || n < 8 || png_sig_cmp((png_const_bytep)d, 0, 8) != 0)
++		{
++			why = "not a PNG";
++			return false;
++		}
++		png_image p;
++		memset(&p, 0, sizeof(p));
++		p.version = PNG_IMAGE_VERSION;
++		if (!png_image_begin_read_from_memory(&p, d, n))
++		{
++			why = std::string("libpng: ") + p.message;
++			png_image_free(&p);
++			return false;
++		}
++		if (!p.width || !p.height || p.width > maxDim || p.height > maxDim)
++		{
++			why = "the picture is " + std::to_string(p.width) + " x " + std::to_string(p.height) + " (at most " + std::to_string(maxDim) + ")";
++			png_image_free(&p);
++			return false;
++		}
++		p.format = PNG_FORMAT_RGBA;
++		Image im;
++		im.w = p.width;
++		im.h = p.height;
++		im.rgba.resize(PNG_IMAGE_SIZE(p));
++		if (!png_image_finish_read(&p, nullptr, im.rgba.data(), 0, nullptr) || !im.Ok())
++		{
++			why = std::string("libpng: ") + p.message;
++			png_image_free(&p);
++			return false;
++		}
++		png_image_free(&p);
++		out = std::move(im);
++		return true;
++	}
++
++	bool WriteFileAtomic(const fs::path& p, const std::vector<uint8_t>& data, std::string& why)
++	{
++		const fs::path tmp = p.string() + ".tmp";
++		std::error_code ec;
++		{
++			std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
++			if (!o)
++			{
++				why = "the file can't be written";
++				return false;
++			}
++			o.write((const char*)data.data(), (std::streamsize)data.size());
++			if (!o)
++			{
++				why = "the file can't be written";
++				o.close();
++				fs::remove(tmp, ec);
++				return false;
++			}
++		}
++		fs::rename(tmp, p, ec);
++		if (ec)
++		{
++			fs::remove(tmp, ec);
++			why = "the file can't be replaced";
++			return false;
++		}
++		return true;
++	}
++
++	bool ReadFile(const fs::path& p, std::vector<uint8_t>& data, size_t max, std::string& why)
++	{
++		data.clear();
++		std::error_code ec;
++		const uintmax_t n = fs::file_size(p, ec);
++		if (ec)
++		{
++			why = "no file";
++			return false;
++		}
++		if (n > max)
++		{
++			why = "the file is " + std::to_string((unsigned long long)n) + " bytes (at most " + std::to_string((unsigned long long)max) + ")";
++			return false;
++		}
++		std::ifstream f(p, std::ios::binary);
++		if (!f)
++		{
++			why = "the file can't be read";
++			return false;
++		}
++		data.resize((size_t)n);
++		f.read((char*)data.data(), (std::streamsize)n);
++		if ((size_t)f.gcount() != (size_t)n)
++		{
++			data.clear();
++			why = "the file can't be read";
++			return false;
++		}
++		return true;
++	}
++
++	// ---- the names ----
++	static bool AllDigits(const std::string& s, size_t from)
++	{
++		if (from >= s.size() || s.size() - from > 20)
++			return false;
++		for (size_t i = from; i < s.size(); i++)
++			if (s[i] < '0' || s[i] > '9')
++				return false;
++		return true;
++	}
++
++	NameClass Classify(const std::string& n)
++	{
++		NameClass c;
++		auto starts = [&](const char* p) { return n.rfind(p, 0) == 0; };
++		if (n == "my_mii_icon")
++			c = { Kind::Own, 0, "my_mii_icon: the Profile screen (this PC's player)" };
++		else if (n == "res_profile_mii")
++			c = { Kind::Own, 0, "res_profile_mii: the friend list's own entry" };
++		else if (n == "resource_mii_profile")
++			c = { Kind::Own, 0, "resource_mii_profile: the matching screen's own panel" };
++		else if (n == "prof_mii_icon")
++			c = { Kind::Own, 0, "prof_mii_icon: the results' own panel" };
++		else if (starts("res_pid_") && AllDigits(n, 8))
++			c = { Kind::Pid, std::stoull(n.substr(8)), "res_pid_<pid>: a friend list row (its principal id)" };
++		else if (starts("r_mii_") && AllDigits(n, 6))
++			c = { Kind::Pid, std::stoull(n.substr(6)), "r_mii_<id>: the matching screen's other player (the id taken as a principal id)" };
++		else if (starts("res_chara_sel_mii_") && AllDigits(n, 18))
++			c = { Kind::Slot, 0, "res_chara_sel_mii_<n>: the room's character select's name plate (the slot 0x77 - the station index)" };
++		else if (starts("prof_mii_icon_") && AllDigits(n, 14))
++			c = { Kind::Slot, 0, "prof_mii_icon_<n>: a results / profile popup's other player (by its slot)" };
++		return c;
++	}
++
++	bool IsProfileName(const std::string& name) { return name == "my_mii_icon"; }
++
++	// ---- the state ----
++	static std::mutex s_mu;
++	static std::function<void(const std::string&)> s_sayFn;
++	static Mode s_mode = Mode::Saved;
++	static fs::path s_userPath;                          // CEMU_SMASH4_PROFILE_ICON's file (Mode::Path)
++	static bool s_pickedOverride = false;                // a pick (or a removal) in this run wins over CEMU_SMASH4_PROFILE_ICON's file
++	static Image s_own;
++	static bool s_haveOwn = false;
++	static std::vector<uint8_t> s_wirePng;
++	static uint64_t s_wireHash = 0;
++	static std::atomic<uint32_t> s_gen{ 1 };
++	static std::atomic<bool> s_pickWanted{ false }, s_pickOpen{ false };
++	static std::atomic<uint32_t> s_pickRequests{ 0 };
++	static std::function<void()> s_pickHook;
++	static Image s_peer;
++	static uint64_t s_peerHash = 0;
++
++	void SetLog(std::function<void(const std::string&)> log)
++	{
++		std::unique_lock _l(s_mu);
++		s_sayFn = std::move(log);
++	}
++	static void Say(const std::string& s)
++	{
++		std::function<void(const std::string&)> f;
++		{
++			std::unique_lock _l(s_mu);
++			f = s_sayFn;
++		}
++		if (f)
++			f(s);
++	}
++
++	fs::path SavedPath() { return ActiveSettings::GetConfigPath("smash4_profile_icon.png"); }
++
++	// (s_mu held) the picture taken as this PC's: 256 x 256 opaque, the 64 x 64 PNG and its hash made
++	static bool TakeOwnLocked(const Image& src, std::string& why)
++	{
++		Image im = (src.w == OWN_SIZE && src.h == OWN_SIZE) ? src : SquareScale(src.rgba.data(), src.w, src.h, OWN_SIZE);
++		if (!im.Ok())
++		{
++			why = "the picture can't be scaled";
++			return false;
++		}
++		FlattenOnWhite(im);
++		Image wire = SquareScale(im.rgba.data(), im.w, im.h, WIRE_SIZE);
++		std::vector<uint8_t> png;
++		if (!PngEncode(wire, png, why))
++			return false;
++		s_own = std::move(im);
++		s_haveOwn = true;
++		s_wirePng = std::move(png);
++		s_wireHash = Hash(s_wirePng.data(), s_wirePng.size());
++		s_gen++;
++		return true;
++	}
++	static void DropOwnLocked()
++	{
++		const bool had = s_haveOwn;
++		s_own = Image();
++		s_haveOwn = false;
++		s_wirePng.clear();
++		s_wireHash = 0;
++		if (had)
++			s_gen++;
++	}
++
++	static bool ReloadLocked(std::string& why)
++	{
++		if (s_mode == Mode::Off)
++		{
++			DropOwnLocked();
++			why = "CEMU_SMASH4_PROFILE_ICON=off";
++			return false;
++		}
++		const bool user = s_mode == Mode::Path && !s_pickedOverride;
++		const fs::path p = user ? s_userPath : SavedPath();
++		std::vector<uint8_t> data;
++		Image im;
++		if (!ReadFile(p, data, user ? MAX_FILE_BYTES : MAX_PNG_BYTES, why) || !PngDecode(data.data(), data.size(), im, why))
++		{
++			DropOwnLocked();
++			return false;
++		}
++		return TakeOwnLocked(im, why);
++	}
++
++	void Configure(const char* setting)
++	{
++		std::string why;
++		bool ok = false;
++		uint64_t hash = 0;
++		{
++			std::unique_lock _l(s_mu);
++			s_pickedOverride = false;
++			const std::string v = setting ? setting : "";
++			std::string lower;
++			for (char ch : v)
++				lower.push_back((char)tolower((unsigned char)ch));
++			if (v.empty())
++				s_mode = Mode::Saved;
++			else if (lower == "off" || lower == "0" || lower == "false" || lower == "no")
++				s_mode = Mode::Off;
++			else
++			{
++				s_mode = Mode::Path;
++				s_userPath = fs::path(v);
++			}
++			ok = ReloadLocked(why);
++			hash = s_wireHash;
++		}
++		Say(fmt::format("[pi] 0196: this PC's picture: {}", ok ? "read (" + SourceText() + ", 256 x 256; its 64 x 64 for the other PC: hash " +
++			HashText(hash) + ")" : "none (" + why + ")"));
++	}
++
++	Mode GetMode()
++	{
++		std::unique_lock _l(s_mu);
++		return s_mode;
++	}
++
++	std::string SourceText()
++	{
++		std::unique_lock _l(s_mu);
++		if (s_mode == Mode::Off)
++			return "CEMU_SMASH4_PROFILE_ICON=off (the base game's Mii square)";
++		if (s_mode == Mode::Path && !s_pickedOverride)
++			return "CEMU_SMASH4_PROFILE_ICON (a file of the user's, read only)";
++		return "smash4_profile_icon.png";
++	}
++
++	bool Reload(std::string& why)
++	{
++		std::unique_lock _l(s_mu);
++		return ReloadLocked(why);
++	}
++
++	uint32_t Generation() { return s_gen.load(); }
++
++	bool HaveOwn()
++	{
++		std::unique_lock _l(s_mu);
++		return s_haveOwn;
++	}
++
++	bool GetOwn(Image& out, uint32_t* gen)
++	{
++		std::unique_lock _l(s_mu);
++		if (gen)
++			*gen = s_gen.load();
++		if (!s_haveOwn)
++			return false;
++		out = s_own;
++		return true;
++	}
++
++	bool GetOwnWire(std::vector<uint8_t>& png, uint64_t& hash)
++	{
++		std::unique_lock _l(s_mu);
++		if (!s_haveOwn || s_wirePng.empty())
++		{
++			png.clear();
++			hash = 0;
++			return false;
++		}
++		png = s_wirePng;
++		hash = s_wireHash;
++		return true;
++	}
++
++	bool SetOwnPicture(const uint8_t* rgba, uint32_t w, uint32_t h, std::string& why)
++	{
++		if (!rgba || !w || !h || w > MAX_DIM || h > MAX_DIM)
++		{
++			why = "the picture is " + std::to_string(w) + " x " + std::to_string(h) + " (1 - " + std::to_string(MAX_DIM) + " each way)";
++			return false;
++		}
++		Image im = SquareScale(rgba, w, h, OWN_SIZE);
++		FlattenOnWhite(im);
++		std::vector<uint8_t> png;
++		if (!PngEncode(im, png, why))
++			return false;
++		uint64_t hash = 0;
++		{
++			std::unique_lock _l(s_mu);
++			if (s_mode == Mode::Off)
++			{
++				why = "CEMU_SMASH4_PROFILE_ICON=off";
++				return false;
++			}
++			if (!WriteFileAtomic(SavedPath(), png, why))
++				return false;
++			if (s_mode == Mode::Path)
++				s_pickedOverride = true;
++			if (!TakeOwnLocked(im, why))
++				return false;
++			hash = s_wireHash;
++		}
++		Say(fmt::format("[pi] 0196: a new picture chosen ({} x {} -> the centre square at 256 x 256, opaque), saved as smash4_profile_icon.png ({} "
++			"bytes); the other PC's copy: hash {}", w, h, png.size(), HashText(hash)));
++		return true;
++	}
++
++	bool RemoveOwnPicture(std::string& why)
++	{
++		std::error_code ec;
++		{
++			std::unique_lock _l(s_mu);
++			fs::remove(SavedPath(), ec);
++			if (ec)
++			{
++				why = "the file can't be removed";
++				return false;
++			}
++			if (s_mode == Mode::Path)
++				s_pickedOverride = true;
++			DropOwnLocked();
++		}
++		Say("[pi] 0196: the picture removed (smash4_profile_icon.png deleted): the Profile screen's placeholder, the base game's Mii square elsewhere");
++		return true;
++	}
++
++	// ---- the picker ----
++	void RequestPick(const std::string& how)
++	{
++		const uint32_t n = ++s_pickRequests;
++		std::function<void()> hook;
++		{
++			std::unique_lock _l(s_mu);
++			hook = s_pickHook;
++		}
++		if (s_pickOpen.load())
++		{
++			Say(fmt::format("[pi] 0196: the picker asked for again ({}, the {} time) while it is open: nothing more", how, n));
++			return;
++		}
++		s_pickWanted = true;
++		Say(fmt::format("[pi] 0196: the picker asked for ({}, the {} time): {}", how, n, hook ? "the UI thread opens the file dialog (CallAfter; the "
++			"game keeps running)" : "no UI has registered (it is taken by MainWindow's timer if there is one)"));
++		if (hook)
++			hook();
++	}
++
++	bool TakePickRequest() { return s_pickWanted.exchange(false); }
++
++	void SetPickHook(std::function<void()> hook)
++	{
++		std::unique_lock _l(s_mu);
++		s_pickHook = std::move(hook);
++	}
++
++	void SetPickOpen(bool open, const std::string& result)
++	{
++		s_pickOpen = open;
++		if (!open && !result.empty())
++			Say("[pi] 0196: the picker closed: " + result);
++	}
++
++	bool PickOpen() { return s_pickOpen.load(); }
++	uint32_t PickRequests() { return s_pickRequests.load(); }
++
++	// ---- the other PC's picture ----
++	fs::path PeerCachePath(uint64_t hash) { return ActiveSettings::GetConfigPath("smash4_peer_icon_" + HashText(hash) + ".png"); }
++
++	static void PruneCache()
++	{
++		std::error_code ec;
++		const fs::path dir = PeerCachePath(0).parent_path();
++		std::vector<std::pair<fs::file_time_type, fs::path>> v;
++		for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
++		{
++			const std::string n = it->path().filename().string();
++			if (n.rfind("smash4_peer_icon_", 0) == 0 && n.size() == 17 + 16 + 4 && n.compare(n.size() - 4, 4, ".png") == 0)
++			{
++				std::error_code e2;
++				v.push_back({ fs::last_write_time(it->path(), e2), it->path() });
++			}
++		}
++		if (v.size() <= PEER_CACHE_KEEP)
++			return;
++		std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
++		for (size_t i = PEER_CACHE_KEEP; i < v.size(); i++)
++			fs::remove(v[i].second, ec);
++	}
++
++	static bool TakePeer(uint64_t hash, const std::vector<uint8_t>& png, std::string& why)
++	{
++		Image im;
++		if (Hash(png.data(), png.size()) != hash)
++		{
++			why = "its hash doesn't match";
++			return false;
++		}
++		if (!PngDecode(png.data(), png.size(), im, why, OWN_SIZE))
++			return false;
++		if (im.w != WIRE_SIZE || im.h != WIRE_SIZE)
++			im = SquareScale(im.rgba.data(), im.w, im.h, WIRE_SIZE);
++		FlattenOnWhite(im);
++		std::unique_lock _l(s_mu);
++		s_peer = std::move(im);
++		s_peerHash = hash;
++		return true;
++	}
++
++	bool SetPeer(uint64_t hash, const std::vector<uint8_t>& png, std::string& why)
++	{
++		if (!TakePeer(hash, png, why))
++			return false;
++		std::string w2;
++		if (WriteFileAtomic(PeerCachePath(hash), png, w2))
++			PruneCache();
++		return true;
++	}
++
++	bool LoadPeerCache(uint64_t hash)
++	{
++		if (!hash)
++			return false;
++		std::vector<uint8_t> png;
++		std::string why;
++		if (!ReadFile(PeerCachePath(hash), png, 256u << 10, why))
++			return false;
++		if (!TakePeer(hash, png, why))
++			return false;
++		std::error_code ec;
++		fs::last_write_time(PeerCachePath(hash), fs::file_time_type::clock::now(), ec);   // (the newest: kept by the pruning)
++		return true;
++	}
++
++	bool GetPeer(Image& out, uint64_t& hash)
++	{
++		std::unique_lock _l(s_mu);
++		hash = s_peerHash;
++		if (!s_peerHash || !s_peer.Ok())
++			return false;
++		out = s_peer;
++		return true;
++	}
++
++	uint64_t PeerHash()
++	{
++		std::unique_lock _l(s_mu);
++		return s_peerHash;
++	}
++
++	void ClearPeer()
++	{
++		std::unique_lock _l(s_mu);
++		s_peer = Image();
++		s_peerHash = 0;
++	}
++
++	// ---- the messages ----
++	static void Put(std::vector<uint8_t>& d, uint64_t v, int n)
++	{
++		for (int i = 0; i < n; i++)
++			d.push_back((uint8_t)(v >> (8 * i)));
++	}
++	static uint64_t Get(const uint8_t* p, int n)
++	{
++		uint64_t v = 0;
++		for (int i = 0; i < n; i++)
++			v |= (uint64_t)p[i] << (8 * i);
++		return v;
++	}
++
++	std::vector<uint8_t> ChunkMake(const Chunk& c)
++	{
++		std::vector<uint8_t> d{ MSG_CHUNK, VERSION };
++		Put(d, c.hash, 8);
++		Put(d, c.total, 4);
++		Put(d, c.index, 2);
++		Put(d, c.count, 2);
++		d.insert(d.end(), c.data.begin(), c.data.end());
++		return d;
++	}
++
++	bool ChunkRead(const std::vector<uint8_t>& d, Chunk& c)
++	{
++		if (d.size() < CHUNK_HEAD || d[0] != MSG_CHUNK || d[1] != VERSION || d.size() - CHUNK_HEAD > CHUNK_DATA)
++			return false;
++		c.hash = Get(&d[2], 8);
++		c.total = (uint32_t)Get(&d[10], 4);
++		c.index = (uint16_t)Get(&d[14], 2);
++		c.count = (uint16_t)Get(&d[16], 2);
++		c.data.assign(d.begin() + CHUNK_HEAD, d.end());
++		return c.hash != 0;
++	}
++
++	std::vector<uint8_t> AckMake(uint64_t hash)
++	{
++		std::vector<uint8_t> d{ MSG_ACK, VERSION };
++		Put(d, hash, 8);
++		return d;
++	}
++
++	bool AckRead(const std::vector<uint8_t>& d, uint64_t& hash)
++	{
++		if (d.size() != 10 || d[0] != MSG_ACK || d[1] != VERSION)
++			return false;
++		hash = Get(&d[2], 8);
++		return hash != 0;
++	}
++
++	void Sender::Start(const std::vector<uint8_t>& png, uint64_t hash, uint64_t nowMs)
++	{
++		*this = Sender();
++		if (png.empty() || png.size() > CHUNK_DATA * MAX_CHUNKS || !hash)
++			return;
++		const uint16_t count = (uint16_t)((png.size() + CHUNK_DATA - 1) / CHUNK_DATA);
++		for (uint16_t i = 0; i < count; i++)
++		{
++			Chunk c;
++			c.hash = hash;
++			c.total = (uint32_t)png.size();
++			c.index = i;
++			c.count = count;
++			const size_t from = (size_t)i * CHUNK_DATA, n = (std::min)(CHUNK_DATA, png.size() - from);
++			c.data.assign(png.begin() + from, png.begin() + from + n);
++			m_chunks.push_back(ChunkMake(c));
++		}
++		m_hash = hash;
++		m_paceMs = nowMs;
++		m_on = true;
++	}
++
++	void Sender::Stop()
++	{
++		m_on = false;
++	}
++
++	bool Sender::Acked(uint64_t hash)
++	{
++		if (!hash || hash != m_hash)
++			return false;
++		m_on = false;
++		m_done = true;
++		return true;
++	}
++
++	bool Sender::Pump(uint64_t nowMs, bool canSend, const std::function<bool(const std::vector<uint8_t>&)>& send)
++	{
++		if (!m_on)
++			return false;
++		if (nowMs < m_paceMs)
++			return true;
++		if (m_next >= m_chunks.size())
++		{
++			if (nowMs < m_roundEndMs + ROUND_WAIT_MS)
++				return true;
++			if (m_round >= MAX_ROUNDS)
++			{
++				m_on = false;
++				m_gaveUp = true;
++				return false;
++			}
++			m_next = 0;                                  // no acknowledgement: the next round
++		}
++		m_paceMs = nowMs + PACE_MS;
++		if (!canSend)
++		{
++			m_held++;
++			return true;
++		}
++		if (m_next == 0)
++			m_round++;
++		for (uint32_t k = 0; k < PER_PACE && m_next < m_chunks.size(); k++)
++		{
++			if (!send(m_chunks[m_next]))
++				break;
++			m_next++;
++			m_sent++;
++		}
++		if (m_next >= m_chunks.size())
++			m_roundEndMs = nowMs;
++		return true;
++	}
++
++	void Receiver::Reset()
++	{
++		m_hash = 0;
++		m_total = m_have = 0;
++		m_parts.clear();
++		m_got.clear();
++	}
++
++	Receiver::Result Receiver::Take(const Chunk& c, std::vector<uint8_t>& whole)
++	{
++		if (!c.hash || !c.count || c.count > MAX_CHUNKS || c.index >= c.count || !c.total || c.total > CHUNK_DATA * MAX_CHUNKS ||
++			(c.total + CHUNK_DATA - 1) / CHUNK_DATA != c.count)
++		{
++			m_bad++;
++			return Result::Bad;
++		}
++		const size_t want = c.index + 1 < c.count ? CHUNK_DATA : c.total - (size_t)(c.count - 1) * CHUNK_DATA;
++		if (c.data.size() != want)
++		{
++			m_bad++;
++			return Result::Bad;
++		}
++		if (c.hash == m_doneHash)
++			return Result::Again;
++		if (c.hash != m_hash || c.total != m_total || m_parts.size() != c.count)
++		{
++			Reset();
++			m_hash = c.hash;
++			m_total = c.total;
++			m_parts.assign(c.count, {});
++			m_got.assign(c.count, false);
++		}
++		if (!m_got[c.index])
++		{
++			m_got[c.index] = true;
++			m_parts[c.index] = c.data;
++			m_have++;
++		}
++		if (m_have < c.count)
++			return Result::Partial;
++		whole.clear();
++		for (const auto& p : m_parts)
++			whole.insert(whole.end(), p.begin(), p.end());
++		const uint64_t h = m_hash;
++		Reset();
++		if (Smash4ProfileIcon::Hash(whole.data(), whole.size()) != h)
++		{
++			m_bad++;
++			whole.clear();
++			return Result::Bad;
++		}
++		m_doneHash = h;
++		return Result::Whole;
++	}
++}
+diff --git a/src/Cafe/Smash4/Smash4ProfileIcon.h b/src/Cafe/Smash4/Smash4ProfileIcon.h
+new file mode 100644
+index 0000000..5d740c1
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4ProfileIcon.h
+@@ -0,0 +1,162 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <filesystem>
++#include <functional>
++#include <string>
++#include <vector>
++
++// patch 0196 (docs/with-friends-piggyback.md 28): the profile picture that replaces the Mii square. This file is the part without the game:
++// the pictures themselves (this PC's, the other PC's), the picker's request between the emulation thread and the UI thread, the PNG
++// read / write (libpng), the crop and scale (pure code: the tests run it), the texture names' rules and the room link's transfer messages.
++// Smash4Probe.cpp's 0196 section makes the game's textures from these (the hook C1 0x0309EC34) and carries the messages on 0183's room
++// link; src/gui/wxgui/Smash4ProfileIconPicker.cpp opens the file dialog on the UI thread and hands the decoded picture to SetOwnPicture.
++//  - this PC's picture: smash4_profile_icon.png next to Cemu's settings (ActiveSettings::GetConfigPath), 256 x 256 RGBA, opaque (flattened
++//    on white), written atomically (a temporary file, then a rename). CEMU_SMASH4_PROFILE_ICON: a path (that PNG instead, read only),
++//    "off" (the base game's Mii square everywhere), unset (the saved file when there is one)
++//  - the other PC's picture: 64 x 64, sent as a PNG over the room link; kept in memory and in smash4_peer_icon_<hash>.png (a cache by the
++//    picture's hash: a PC that already has it acknowledges at the hello and nothing is sent)
++//  - nothing here reads a name, an address or a path into what goes over the network: a picture and its hash only
++namespace Smash4ProfileIcon
++{
++	constexpr uint32_t OWN_SIZE = 256;                 // this PC's picture (the largest texture made: the Profile screen asks 512)
++	constexpr uint32_t WIRE_SIZE = 64;                 // the picture sent to the other PC
++	constexpr size_t MAX_FILE_BYTES = 20u << 20;       // a picked file larger than this is refused
++	constexpr uint32_t MAX_DIM = 8192;                 // a picture wider or taller than this is refused
++	constexpr size_t MAX_PNG_BYTES = 4u << 20;         // a PNG the core reads (its own 256 x 256 file, a cache file)
++
++	struct Image
++	{
++		uint32_t w = 0, h = 0;
++		std::vector<uint8_t> rgba;                     // w * h * 4 bytes, rows top to bottom, R G B A
++		bool Ok() const { return w && h && rgba.size() == (size_t)w * h * 4; }
++	};
++
++	// ---- pure image code ----
++	// the centre square (the shorter side) scaled to size x size: each output pixel the average of the source area it covers (a box
++	// filter, exact for whole and fractional pixels); a smaller source is scaled up the same way (nearest within the area)
++	Image SquareScale(const uint8_t* rgba, uint32_t w, uint32_t h, uint32_t size);
++	// alpha composited onto white, alpha 255 (the pane's blending then can't matter: premultiplied or not)
++	void FlattenOnWhite(Image& im);
++	// the Profile screen's picture while none is chosen: a light grey figure on white (the base game's white square, with a hint)
++	Image Placeholder(uint32_t size);
++	uint64_t Hash(const uint8_t* d, size_t n);         // FNV-1a 64
++	std::string HashText(uint64_t h);                  // 16 hex digits
++	bool PngEncode(const Image& im, std::vector<uint8_t>& out, std::string& why);
++	bool PngDecode(const uint8_t* d, size_t n, Image& out, std::string& why, uint32_t maxDim = MAX_DIM);
++	bool WriteFileAtomic(const std::filesystem::path& p, const std::vector<uint8_t>& data, std::string& why);
++	bool ReadFile(const std::filesystem::path& p, std::vector<uint8_t>& data, size_t max, std::string& why);
++
++	// ---- the texture names (the creator 0x0309EBCC's name object, r29) ----
++	// Own: this PC's player's (the Profile screen's my_mii_icon, the friend list's own entry res_profile_mii, the matching screen's
++	// resource_mii_profile, the results' prof_mii_icon); Pid: a principal id in the name (res_pid_<pid>, r_mii_<pid>); Slot: a player by
++	// the creator's database slot (res_chara_sel_mii_<n> on the room's character select: the slot 0x77 - the station index, 0x0290BC40;
++	// prof_mii_icon_<n> on the results, assumed the same); None: not a Mii picture this patch answers (left to the game)
++	enum class Kind { None, Own, Pid, Slot };
++	struct NameClass
++	{
++		Kind kind = Kind::None;
++		uint64_t pid = 0;                              // Pid: the number in the name
++		const char* rule = "not a name 0196 answers";
++	};
++	NameClass Classify(const std::string& name);
++	bool IsProfileName(const std::string& name);       // my_mii_icon (the Profile screen's own picture)
++
++	// ---- this PC's picture (thread-safe) ----
++	enum class Mode { Saved, Path, Off };
++	// the setting (the probe at its install, from CEMU_SMASH4_PROFILE_ICON: nullptr / "" unset, "off", else a path); the file read now
++	void Configure(const char* setting);
++	Mode GetMode();
++	std::string SourceText();                          // "smash4_profile_icon.png", "CEMU_SMASH4_PROFILE_ICON (a file of the user's)", ...
++	std::filesystem::path SavedPath();                 // the settings folder's smash4_profile_icon.png
++	bool Reload(std::string& why);                     // the mode's file read again (false: none, or not a picture: why)
++	uint32_t Generation();                             // counts up each time this PC's picture changes (a pick, a removal, a reload)
++	bool HaveOwn();
++	bool GetOwn(Image& out, uint32_t* gen = nullptr);  // 256 x 256 (false: no picture)
++	bool GetOwnWire(std::vector<uint8_t>& png, uint64_t& hash);   // the 64 x 64 PNG the other PC gets, its hash (false: no picture)
++	// the picker's result: rgba (w x h) cropped, scaled to 256, flattened, saved atomically as smash4_profile_icon.png, taken at once
++	bool SetOwnPicture(const uint8_t* rgba, uint32_t w, uint32_t h, std::string& why);
++	bool RemoveOwnPicture(std::string& why);
++
++	// ---- the picker (the emulation thread asks, the UI thread opens it; nobody waits) ----
++	void RequestPick(const std::string& how);          // the hook (the UI's CallAfter) called, else the flag the UI's timer polls
++	bool TakePickRequest();                            // the UI: a request since the last take
++	void SetPickHook(std::function<void()> hook);      // the UI registers its CallAfter
++	void SetPickOpen(bool open, const std::string& result = std::string());   // the UI: the dialog open / closed (the result for the log)
++	bool PickOpen();
++	uint32_t PickRequests();
++
++	// ---- the other PC's picture ----
++	bool SetPeer(uint64_t hash, const std::vector<uint8_t>& png, std::string& why);   // decoded (64 x 64 at most), kept, cached
++	bool LoadPeerCache(uint64_t hash);                 // the cache file of that hash (false: none, or not a picture)
++	bool GetPeer(Image& out, uint64_t& hash);
++	uint64_t PeerHash();                               // 0: none
++	void ClearPeer();
++	std::filesystem::path PeerCachePath(uint64_t hash);
++	constexpr size_t PEER_CACHE_KEEP = 8;              // the newest cache files kept
++
++	// ---- the room link's messages (unreliable datagrams, 0189's RoomLink::SendDatagram; 'I' and 'i' are free on the room channel) ----
++	// 'I' a chunk: the version, the picture's hash, its size, the chunk's index and count, at most CHUNK_DATA bytes of the PNG
++	// 'i' the acknowledgement: the version, the hash of the picture the receiver now holds (whole and checked)
++	constexpr uint8_t MSG_CHUNK = 'I', MSG_ACK = 'i', VERSION = 1;
++	constexpr size_t CHUNK_HEAD = 18, CHUNK_DATA = 1100, MAX_CHUNKS = 48;   // 18 + 1100 <= 1147 (SendDatagram's most)
++	struct Chunk
++	{
++		uint64_t hash = 0;
++		uint32_t total = 0;
++		uint16_t index = 0, count = 0;
++		std::vector<uint8_t> data;
++	};
++	std::vector<uint8_t> ChunkMake(const Chunk& c);
++	bool ChunkRead(const std::vector<uint8_t>& d, Chunk& c);
++	std::vector<uint8_t> AckMake(uint64_t hash);
++	bool AckRead(const std::vector<uint8_t>& d, uint64_t& hash);
++
++	// the sender: the chunks paced (PER_PACE every PACE_MS), a round, then ROUND_WAIT_MS for the acknowledgement before the next round;
++	// MAX_ROUNDS without one: stopped (until the next trigger: the hello, a restart, a change). canSend false (a battle): nothing sent, the
++	// place kept
++	class Sender
++	{
++	public:
++		static constexpr uint64_t PACE_MS = 50, ROUND_WAIT_MS = 1500;
++		static constexpr uint32_t PER_PACE = 4, MAX_ROUNDS = 8;
++		void Start(const std::vector<uint8_t>& png, uint64_t hash, uint64_t nowMs);
++		void Stop();
++		bool Acked(uint64_t hash);                     // true: this sender's picture (stopped, done)
++		// sends what is due now through send (false from send: tried again at the next pace); true while sending or waiting
++		bool Pump(uint64_t nowMs, bool canSend, const std::function<bool(const std::vector<uint8_t>&)>& send);
++		bool Busy() const { return m_on; }
++		bool Done() const { return m_done; }
++		uint64_t Hash() const { return m_hash; }
++		uint32_t Round() const { return m_round; }
++		uint32_t Sent() const { return m_sent; }
++		uint32_t Held() const { return m_held; }     // paces skipped for canSend false
++		bool GaveUp() const { return m_gaveUp; }
++		uint16_t Count() const { return (uint16_t)m_chunks.size(); }
++	private:
++		std::vector<std::vector<uint8_t>> m_chunks;
++		uint64_t m_hash = 0, m_paceMs = 0, m_roundEndMs = 0;
++		uint32_t m_next = 0, m_round = 0, m_sent = 0, m_held = 0;
++		bool m_on = false, m_done = false, m_gaveUp = false;
++	};
++	// the receiver: one picture at a time (a new hash starts over), chunks in any order, each once; whole: the hash checked
++	class Receiver
++	{
++	public:
++		enum class Result { Bad, Partial, Whole, Again };   // Again: a chunk of the picture already taken (the acknowledgement was lost)
++		Result Take(const Chunk& c, std::vector<uint8_t>& whole);
++		void Done(uint64_t hash) { m_doneHash = hash; }
++		void Reset();
++		uint64_t Hash() const { return m_hash; }
++		uint32_t Have() const { return m_have; }
++		uint32_t Bad() const { return m_bad; }
++	private:
++		uint64_t m_hash = 0, m_doneHash = 0;
++		uint32_t m_total = 0, m_have = 0, m_bad = 0;
++		std::vector<std::vector<uint8_t>> m_parts;
++		std::vector<bool> m_got;
++	};
++
++	// the probe's log (lines without names, addresses or paths)
++	void SetLog(std::function<void(const std::string&)> log);
++}
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index a22b18a..7e8ca11 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -1213,7 +1213,7 @@ static void RmmPumpLocked(uint64 nowMs)
+ 					"not stable yet", RmmMs(s_rmmPeerMedUs), s_rmmPeerCount, s_rmmPeerStable ? "stable" : "not stable");
+ 			}
+ 		}
+-		else
++		else if (!PiOnDatagramLocked(d))              // 0196: the profile picture's 'I' / 'i'
+ 			s_fp7Bad++;
+ 	}
+ 	const uint32 ph = s_rmmPhase.load();
+diff --git a/src/gui/wxgui/CMakeLists.txt b/src/gui/wxgui/CMakeLists.txt
+index 74c210b..7291aff 100644
+--- a/src/gui/wxgui/CMakeLists.txt
++++ b/src/gui/wxgui/CMakeLists.txt
+@@ -94,6 +94,8 @@ add_library(CemuWxGui STATIC
+   MainWindow.h
+   Smash4RoomWindow.cpp
+   Smash4RoomWindow.h
++  Smash4ProfileIconPicker.cpp
++  Smash4ProfileIconPicker.h
+   MemorySearcherTool.cpp
+   MemorySearcherTool.h
+   PadViewFrame.cpp
+diff --git a/src/gui/wxgui/MainWindow.cpp b/src/gui/wxgui/MainWindow.cpp
+index 5473021..0630ad5 100644
+--- a/src/gui/wxgui/MainWindow.cpp
++++ b/src/gui/wxgui/MainWindow.cpp
+@@ -22,6 +22,7 @@
+ #include "helpers/wxHelpers.h"
+ #include "PadViewFrame.h"
+ #include "Smash4RoomWindow.h"                       // patch 0162: the netplay room window
++#include "Smash4ProfileIconPicker.h"                // patch 0196: the profile picture's picker
+ 
+ #if BOOST_OS_LINUX || BOOST_OS_MACOS || BOOST_OS_BSD
+ #include "resource/embedded/resources.h"
+@@ -1856,6 +1857,7 @@ bool MainWindow::IsMenuHidden() const
+ void MainWindow::OnTimer(wxTimerEvent& event)
+ {
+ 	Smash4RoomWindow::Poll(this);                   // patch 0162: the netplay room (CEMU_SMASH4_NET_TRANSPORT=iroh)
++	Smash4ProfileIconPicker::Poll(this);            // patch 0196: the profile picture's picker (the Profile screen's Mii box)
+ 
+ 	if(m_update_available.valid() && future_is_ready(m_update_available))
+ 	{
+diff --git a/src/gui/wxgui/Smash4ProfileIconPicker.cpp b/src/gui/wxgui/Smash4ProfileIconPicker.cpp
+new file mode 100644
+index 0000000..e27e122
+--- /dev/null
++++ b/src/gui/wxgui/Smash4ProfileIconPicker.cpp
+@@ -0,0 +1,132 @@
++// Smash 4 (patch 0196): the profile picture's picker (see Smash4ProfileIconPicker.h)
++#include "wxgui/Smash4ProfileIconPicker.h"
++#include "wxgui/wxgui.h"
++#include "wxgui/wxHelper.h"
++#include "Cafe/Smash4/Smash4ProfileIcon.h"
++
++#include <wx/app.h>
++#include <wx/filedlg.h>
++#include <wx/image.h>
++#include <wx/log.h>
++#include <wx/msgdlg.h>
++
++#include <atomic>
++#include <system_error>
++
++namespace Smash4ProfileIconPicker
++{
++	static wxWindow* s_parent = nullptr;
++	static bool s_hooked = false, s_running = false;
++
++	// the picked file into RGBA (wxImage's RGB and its alpha, or its mask as alpha); false and why when it isn't a picture 0196 takes
++	static bool Load(const fs::path& path, std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h, std::string& why)
++	{
++		std::error_code ec;
++		const uintmax_t size = fs::file_size(path, ec);
++		if (ec)
++		{
++			why = "the file can't be read";
++			return false;
++		}
++		if (size > Smash4ProfileIcon::MAX_FILE_BYTES)
++		{
++			why = fmt::format("the file is larger than {} MB", Smash4ProfileIcon::MAX_FILE_BYTES >> 20);
++			return false;
++		}
++		wxLogNull quiet;                              // (wxImage's own error popups: the message below instead)
++		wxImage img;
++		if (!img.LoadFile(wxHelper::FromPath(path)) || !img.IsOk())
++		{
++			why = "it isn't a picture this build reads (PNG, JPEG, BMP, GIF, TGA, TIFF ...)";
++			return false;
++		}
++		if (img.GetWidth() <= 0 || img.GetHeight() <= 0 || (uint32_t)img.GetWidth() > Smash4ProfileIcon::MAX_DIM ||
++			(uint32_t)img.GetHeight() > Smash4ProfileIcon::MAX_DIM)
++		{
++			why = fmt::format("the picture is {} x {} (at most {} x {})", img.GetWidth(), img.GetHeight(), Smash4ProfileIcon::MAX_DIM,
++				Smash4ProfileIcon::MAX_DIM);
++			return false;
++		}
++		if (!img.HasAlpha() && img.HasMask())
++			img.InitAlpha();                          // (a GIF's transparent colour)
++		w = (uint32_t)img.GetWidth();
++		h = (uint32_t)img.GetHeight();
++		const unsigned char* rgb = img.GetData();
++		const unsigned char* al = img.HasAlpha() ? img.GetAlpha() : nullptr;
++		rgba.resize((size_t)w * h * 4);
++		for (size_t i = 0; i < (size_t)w * h; i++)
++		{
++			rgba[i * 4] = rgb[i * 3];
++			rgba[i * 4 + 1] = rgb[i * 3 + 1];
++			rgba[i * 4 + 2] = rgb[i * 3 + 2];
++			rgba[i * 4 + 3] = al ? al[i] : 0xFF;
++		}
++		return true;
++	}
++
++	static void Run()
++	{
++		if (s_running)
++			return;
++		s_running = true;
++		Smash4ProfileIcon::SetPickOpen(true);
++		std::string result = "cancelled";
++		const bool have = Smash4ProfileIcon::HaveOwn();
++		wxMessageDialog ask(s_parent, have ? _("Your profile picture shows in the Mii box on the Profile screen and on the other player's "
++			"screens. Choose another picture, or remove it?") : _("Choose a picture to show in the Mii box on the Profile screen and on the "
++			"other player's screens. It is cropped to a square from its centre."), _("Smash 4: profile picture"), have ? (wxYES_NO | wxCANCEL |
++			wxCANCEL_DEFAULT) : (wxOK | wxCANCEL));
++		if (have)
++			ask.SetYesNoCancelLabels(_("Choose a picture..."), _("Remove the picture"), _("Cancel"));
++		else
++			ask.SetOKCancelLabels(_("Choose a picture..."), _("Cancel"));
++		const int a = ask.ShowModal();
++		if (a == wxID_YES || a == wxID_OK)
++		{
++			wxFileDialog fd(s_parent, _("Choose your profile picture"), wxEmptyString, wxEmptyString, _("Pictures") +
++				" (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tga;*.tif;*.tiff;*.webp)|*.png;*.PNG;*.jpg;*.JPG;*.jpeg;*.JPEG;*.bmp;*.BMP;*.gif;*.GIF;*.tga;"
++				"*.TGA;*.tif;*.TIF;*.tiff;*.TIFF;*.webp;*.WEBP|" + _("All files") + " (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
++			if (fd.ShowModal() == wxID_OK)
++			{
++				std::vector<uint8_t> rgba;
++				uint32_t w = 0, h = 0;
++				std::string why;
++				if (Load(wxHelper::MakeFSPath(fd.GetPath()), rgba, w, h, why) && Smash4ProfileIcon::SetOwnPicture(rgba.data(), w, h, why))
++					result = fmt::format("a picture chosen ({} x {})", w, h);
++				else
++				{
++					result = "a picture NOT taken: " + why;
++					wxMessageBox(wxString::FromUTF8("The picture isn't taken: " + why), _("Smash 4: profile picture"), wxOK | wxICON_WARNING,
++						s_parent);
++				}
++			}
++		}
++		else if (a == wxID_NO)
++		{
++			std::string why;
++			result = Smash4ProfileIcon::RemoveOwnPicture(why) ? "the picture removed" : "the picture NOT removed: " + why;
++		}
++		Smash4ProfileIcon::SetPickOpen(false, result);
++		s_running = false;
++	}
++
++	void Poll(wxWindow* parent)
++	{
++		s_parent = parent;
++		if (!s_hooked)
++		{
++			s_hooked = true;
++			// the emulation thread's request: the dialog on the UI thread at once (CallAfter is safe from any thread); the timer's poll below
++			// catches a request made before this hook
++			Smash4ProfileIcon::SetPickHook([] {
++				if (wxTheApp)
++					wxTheApp->CallAfter([] {
++						if (Smash4ProfileIcon::TakePickRequest())
++							Run();
++					});
++			});
++		}
++		if (!s_running && Smash4ProfileIcon::TakePickRequest())
++			Run();
++	}
++}
+diff --git a/src/gui/wxgui/Smash4ProfileIconPicker.h b/src/gui/wxgui/Smash4ProfileIconPicker.h
+new file mode 100644
+index 0000000..06c4963
+--- /dev/null
++++ b/src/gui/wxgui/Smash4ProfileIconPicker.h
+@@ -0,0 +1,13 @@
++#pragma once
++
++// Smash 4 (patch 0196; docs/with-friends-piggyback.md 28 in the Smash4ModdingTests repository): the profile picture's picker. On the
++// game's Profile screen (Online > Internet Options > Profile) the white Mii box is the cursor's position 8; A or a tap on it asks for this
++// dialog (Smash4ProfileIcon::RequestPick from the emulation thread, which never waits for it). It offers Choose a picture / Remove the
++// picture / Cancel, then a file dialog; the picture (any format wxImage reads) is centre-cropped to a square, scaled to 256 x 256 and saved
++// as smash4_profile_icon.png in Cemu's settings folder (Smash4ProfileIcon::SetOwnPicture). MainWindow's timer calls Poll.
++class wxWindow;
++
++namespace Smash4ProfileIconPicker
++{
++	void Poll(wxWindow* parent);
++}

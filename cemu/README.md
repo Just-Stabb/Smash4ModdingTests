@@ -9184,6 +9184,117 @@ first check; that the layout draws frame item_8 ("Host's Pick") and the help tex
 the chooser's pick (the game's own gates, read for 0194: no timeout before agreed 0x20); that the game's rules watcher doesn't treat
 a MODE +5 change as a rules change (it compares +0x14F / +0x155 - +0x157 only, as read for 0194).
 
+### 0196: a profile picture instead of the Mii (`CEMU_SMASH4_PROFILE_ICON`)
+
+The user: "please replace the mii profile picture with a small profile image a player can choose with an uploaded image in the
+Profile menu by navigating or clicking on the where the mii profile box would be". Cemu has no FFL (the Mii library's
+FFLResHigh.dat is a system title), so every Mii picture in the game is a white square (0184's diagnosis). 0196 lets the player pick
+an image on the Profile screen (Online > Internet Options > Profile) by moving the cursor onto the white Mii box or tapping it, shows
+it there and wherever the game draws this player's Mii picture, and sends a small copy to the other PC of a With Friends room, which
+shows it where that player's Mii would be. Cemu stays offline; no FFL, system or online files; only Cemu code and runtime hooks; the
+exes unchanged. Menus only: no input delay, nothing per frame in a battle, the battle session (0189 / 0192) isn't touched.
+
+What was read (cross_f v288 and be400445: the 85 words of `s_piWords` the same in both, none at a relocation; docs/with-friends-piggyback.md
+28 has the full reading):
+- **Every Mii picture comes from one creator**, 0x0309EBCC (r4 the Mii id, r6 the name object: +4 the length, +8 the 8-bit text; r7 /
+  r8 the size; its wrapper 0x0309EC68 passes 1000). Its slot r27 = 0x0309E7F8(id): 0x6F (this player) -> 0, ids < 0x64 (friends) ->
+  id + 9, 0x70 - 0x77 -> 1 - 8, 0xD0 -> 0x6D. Unless the name is registered already (0x03360064), it calls **0x033006B0(slot, 2, w,
+  h, 0, 0, 3, 0) at 0x0309EC38**, which without FFL (`[0x1044D348]` 0) **returns 0** and makes nothing; 0x0309EC3C `mr r6, r3` hands
+  the handle to the registry 0x0335EAA0 (name -> handle). Handle 0 is "none" to the texture manager: the white square.
+- **The names** (the scenes found by vtable): `my_mii_icon` (the Profile screen, 0x021BEF20: 0x6F, 512 x 512, bound to `prof_mii_rep`
+  in the first state), `res_profile_mii` (the friend list's own), `res_pid_%llu` (a friend list row: the friend's principal id),
+  `prof_mii_icon_%d` (a friend's popup, the results' others), `res_chara_sel_mii_%d` (the room's character select's name plates:
+  the slot id 0x77 - the station index at 0x0290BC40, so the slot 8 - the index), `resource_mii_profile` / `r_mii_%llu` (the
+  matching screen's own / others', 64), `prof_mii_icon` (the results' own). The character select's own plate first asks FFL itself
+  (0x033F7F6C at 0x0290BC18) and shows `no_mii_icon` without it, so it may never reach the creator (logged).
+- **The game's own FFL-free texture API** (the Miiverse / Share screens' streaming pictures): **0x03301BB0**(kind, w, h, cpu flag,
+  triple, x) -> a handle in the same manager `[0x10423B18]` (kind 2: the engine format 0x0400 (0x10192730), the Mii icon's own;
+  cleared, invalidated; -1 failed, 0 no manager); **0x03301C48** the pitch (the record `[mgr] + h * 0x68 + 0x1C`, its object through
+  its virtual +0x2C, the object +0x48 = its GX2 surface (object +0xC) +0x3C); **0x03301C7C** the lock (the image itself for the tile
+  modes 1 / 0x10, else GX2AllocateTilingApertureEx); **0x03301CB0** the unlock (GX2FreeTilingAperture, GX2Invalidate);
+  **0x0330087C** the free. The registry's delete at the screen's exit frees it like the game's own.
+- **The Profile screen** (0184's OptionViewProfileScene): the white box is at x 96 - 303, y 151 - 359 of the 1270 x 714 game image
+  (screenshot 121: x 0.0756 - 0.2394, y 0.2115 - 0.5042). The cursor handler's A test returns the position **before** 0184's H2
+  (0x021C15AC - 0x021C15D0), and the update's state 3 sends a selection > 0 to the keyboard path (0x021C335C / 0x021C3360) whose start
+  0184's H3 (0x021C34F0) already hooks; after the task's set-up and start (0x021C34F4 - 0x021C3500) come `stw r30, 0(r31)` (+0x168),
+  the string dtors and `b 0x21c37e0` (the sound +0x164 played and cleared).
+
+What 0196 does (one new hook, C1; 0184's H2 / H3 extended):
+- **C1 0x0309EC34** (`mr r3, r27`, the FFL call's first argument): a name 0196 has a picture for gets one: 0x03301BB0(2, S, S, 1, 0,
+  0) with S = the size asked, at most 256 (the Profile screen asks 512: the pane scales the 256 made); the surface read before any
+  pixel is written: **GX2 0x1A / 0x41A (R G B A, 32 bits), S x S, the pitch the API's and the surface's** (anything else: the handle
+  freed and the base game's path, logged with the format); the rows written through the lock / unlock, R G B A (through the
+  texture's component selection, object +0x90, only when each byte is a selector 0 - 5: inferred to be a GX2Texture's); r3 = the
+  handle, on at 0x0309EC3C (the game's registry). Any other name: the displaced `mr r3, r27` and the game's call. Every name C1 sees
+  is logged (the first 3 of each: answered or why not), and each scene's tally at the next scene (a Mii screen whose pictures never
+  reach the creator is said).
+- **Whose picture:** `my_mii_icon`, `res_profile_mii`, `resource_mii_profile`, `prof_mii_icon`: this player's (`my_mii_icon` gets a
+  plain placeholder until one is chosen, so the first pick shows at once); `res_pid_<n>` / `r_mii_<n>`: this player's when n is this
+  PC's made-up principal id, the other PC's when it is the other PC's (its 0196 hello); `res_chara_sel_mii_<n>` / `prof_mii_icon_<n>`:
+  by the slot r27 (the station index 8 - slot; this PC's when it is NETROOM +0x49, the other PC's when the station table's entry is
+  in use with the other PC's id). Nothing else is answered (a friend's slot id + 9, a station neither PC's, no picture: the base
+  game's).
+- **The box (H2 0x021C1608, H3 0x021C34F0):** the cursor's position **8**: Left from the name (7) or the fighter icon (1); Right back
+  to where it came from, Down to the icon; the game's cursor hidden there and Cemu's red frame drawn round the box
+  (`ProfileIconFrame`, LatteRenderTarget.cpp). **A on 8** comes to H3 as the selection 8: H3 sets r30 = 0 and goes to 0x021C3504
+  (the keyboard task neither set up nor started; +0x168 = 0, the next frame is the state 3's again; the dtors and the decide sound the
+  A path asked for as after a keyboard's start) and asks for the picker. **A touch:** a press in the box moves the cursor there, its
+  release opens the picker (the decide sound, no selection), dragged out: nothing; the oval's area wins where both would.
+  `CEMU_SMASH4_PROFILE_ICON_BOX` / `_TOUCH` = x0,y0,x1,y1 (0 - 1) calibrate the frame and the touch area (the defaults: screenshot 121's
+  box; the touch area x 0.065 - 0.255, y 0.195 - 0.52, the oval's starts at 0.27). While the dialog is open the moves are swallowed.
+- **The picker** (Smash4ProfileIconPicker, the UI thread: a CallAfter registered from MainWindow's timer, which also polls; the
+  emulation thread never waits): Choose a picture... / Remove the picture / Cancel, then a file dialog; wxImage reads it (20 MB, 8192 x
+  8192 at most; a mask made alpha), the centre square scaled to 256 x 256 (a premultiplied box filter), flattened on white, saved
+  atomically as **`smash4_profile_icon.png`** in Cemu's settings folder; the core reads only that PNG (libpng, 4 MB at most).
+  **The Profile screen updates at once**: H2 sees the picture's generation change and writes it into the same texture (its record and
+  surface read again first); other screens take it the next time they make their pictures.
+- **To the other PC** (the room link, 0183 / 0189): the hello's second tail (after 0185's; 0x96, the 64 x 64 PNG's hash and size, the
+  hash of the other PC's picture held here; a build before 0196 reads no further than 0185's tail). When the other PC's hello says it
+  doesn't hold this PC's picture: **'I'** datagrams (`SendDatagram`, 18 + 1100 bytes each, 4 every 50 ms, rounds 1.5 s apart until its
+  **'i'** acknowledgement of the hash, 8 rounds at most; again at its next hello), **never while a room battle is under way** (0189's
+  mark, the phases 7 - 9, a rollback session: held, sent after). Sent at the link's start (after the hellos), after the other PC
+  restarts (its new hello holds nothing) and when this PC's picture changes (a new hello first). The receiver checks the chunks'
+  count, sizes and the whole's hash, decodes it (64 x 64), keeps it in memory and as `smash4_peer_icon_<hash>.png` (the 8 newest
+  kept): a hello naming a cached hash takes it from the file (acknowledged, nothing sent). A removed picture (hash 0 in the hello):
+  forgotten. The netplay hello **0101-0196**.
+- **`CEMU_SMASH4_PROFILE_ICON`**: unset (the default: the saved file and the picker), a file's path (that file's picture; a pick in
+  the run still wins; the path never logged), `off` (nothing placed: the base game's white squares, nothing sent). Logs: `[pi] 0196 ...`.
+  No names, paths or addresses are ever sent: the picture and its hash only.
+- **Known limits:** a 256 texture where the Profile screen asks 512 (the pane scales it; a 512 one is possible if it looks soft);
+  screens whose own Mii path doesn't reach the creator (the character select's own plate behind FFL's check) stay the base game's
+  until the log shows the path (no gate hook: not proven needed or safe); the results' `prof_mii_icon_<n>` slot domain is taken as the
+  character select's (inferred).
+
+Checked here (0196):
+- `rollback_store_test.cpp` `TestProfileIcon0196`: the image code (the centre crop of a wide and a tall picture, the scale, a
+  transparent pixel's colour, the flatten, the PNG round trip, a bad PNG); the names (each rule and near misses); the install (a word
+  not as read, `off`, placed); **C1** answered (the placeholder, the picture, 512 -> 256, 64, 100 with its pitch's rows, a component
+  selection), not answered (no picture, not a name), refused (a 16-bit format, the wrong width, a failed make, a size it doesn't
+  make: each freed, the base game's path); the registers kept; the id and slot mapping (this PC's, the other PC's, neither, a slot not
+  a station's, not in use) through a modelled NETROOM; the live update (once per change, the removal's placeholder); the scene tally;
+  **the cursor** through 0184's model: 7 -> 8 -> 7, 1 -> 8 -> 1, 8 -> 1 (Down), A on 8 (no keyboard, +0x168 0, the decide sound, the
+  picker asked for, the UI hook called), a tap (press: the cursor; release: the picker), dragged out, the oval's area, the dialog open;
+  **the chunks** with loss, reordering and a lost acknowledgement (done in 2 - 3 rounds), all lost (given up after 8), held, bad
+  chunks and a tampered whole; **the hello** with the tail, without it (a 0195 hello) and cut; **the link** over a real `RoomLink`:
+  held during a battle (0189's mark, a rollback session, the phase 9), sent after, acknowledged, not sent again, the other PC's picture with a lost chunk (taken, cached,
+  acknowledged, shown by C1), a restart (sent again, the cache), a removal, a change (a new hello, sent), a build before 0196 (nothing
+  sent), 0189's pump handing 'I' / 'i' on. **Without the fix these 4 fail** (the base game's creator: the Profile screen's box and the
+  other player's plate get 0; 0184 alone: the box isn't reached and a tap does nothing). The hello / build expectations 0101-0196.
+- `check_gameplay_sites.py`: 84 0196 sites and 1 data word; 0 of 2850 differ in both exes.
+- A fresh tree (29f2f1f + 0101 - 0196, 96 patches applied): the net mapping test and the iroh link test all passed, 0 of 2850 sites
+  differ, `check_loaded_words.py` 2273 words, 0 ERROR on both exes, the `tools/rollback` Python tests OK, 96 bat files 0 ERROR; the
+  store test's first run had 12 failures in the test itself (the build "0195 local" expected, 0185's tail check not knowing the
+  0196 tail after it, an earlier test's rollback session flag left on), fixed in the test; the store test again on the same tree:
+  all passed.
+
+The field run (two PCs, F6_host.bat / F6_join.bat, the 0196 build; their step 7; docs/with-friends-piggyback.md 28.5). **Proven**: the
+code paths above (both exes) and, in the tests, the hooks' effects and that the old code fails where it should. **Inferred until the
+run**: that the kind 2 texture is GX2 0x1A / 0x41A (the Share screens write 32-bit texels into it; C1 logs the format and refuses any
+other); that the pane scales a 256 texture to its 512 box; that Cemu's texture cache picks up the live update after the unlock's
+GX2Invalidate; that `res_pid_<n>` and `r_mii_<n>` carry the principal id (the friend list's row is the other PC's made-up id); that
+the other PC's plate on the room's character select reaches the creator (its Mii from the station record); that the file dialog
+shows over Cemu's borderless fullscreen.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256
