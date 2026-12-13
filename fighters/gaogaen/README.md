@@ -271,7 +271,11 @@ Every item below also says why `tools/gaogaen_specials_test.py` passed while the
 **The executable** (`INSTALL_TO_code/cross_f.rpx`): v3's (`4edb0479`) with `tools/gaogaen_motion_flags.py` alone (test
 `tools/gaogaen_motion_flags_test.py`): 40 words of gaogaen's motion table (the table kind_expand copied from Bowser's,
 0x04BA3620, descriptor 0x04BA35D0) set to Ultimate's motion_list bits, move 0x4 / loop 0x2, each original word asserted;
-a second run adds nothing; stacks with the Kirby builder.
+a second run adds nothing; stacks with the Kirby builder. **As shipped** (`$S/incineroar_v4_final.zip`, sha1 d938f080,
+installed over v3 and kirby_copies_v1): the builder run on kirby_copies_v1's executable (`192d299e`, v3's + the Kirby
+builder) instead: sha1 `34572ef7`, Cemu hash `f6e12365`; its words against 192d299e are exactly the 40 above (the same
+values as against 4edb0479), no import relocation, `gaogaen_motion_flags_test.py` 0 problems. The agent's first zip
+(on 4edb0479 alone, sha1 73585bd1 / Cemu 60a66f3f) was not sent: it would have dropped Kirby's Incineroar copy.
 
 | user report (v3) | cause | v4 | from / check |
 |---|---|---|---|
