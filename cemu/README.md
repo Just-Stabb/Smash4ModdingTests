@@ -9636,6 +9636,21 @@ The field run (two PCs, F6_host.bat / F6_join.bat, the 0199 build; their step 4)
 - Sent as `cemu-smash4-0198-friend-kit-F6.zip` (sha1 7088c3a2...), for F6 step 4 (the room battle on rollback: the host P1, the guest
   P2 on both screens) and steps 5 - 7.
 
+### Build record: 0199 (the room battle's fighter entries, the friend heart, the plate's spare picture)
+
+- Kit 0198's field run: the numbers and the controls agreed and the results lined up; the battle was refused for g / g.e0 / g.e1
+  (the FighterEntries' match records, +0x80 - +0x9EC) only, with no word named. 0199 names the differing words (`~g.e<i>.w`,
+  `~pi.P<n>`), takes them at the battle's first frame when they are the only difference (E1, `CEMU_SMASH4_ROOM_ENTRIES_TAKE`),
+  hides the name plate's friend heart (F1 0x028BCAA8) and keeps a spare texture for the plate (0196's C1). Root cause unconfirmed.
+- Actions run 49085424598 (9309882): success. Kit artifact 16664398433 (sha256 76f95880...); main artifact 16664722482 (sha256
+  5beae83d...). Cemu.exe sha1 5c09c99d... in both.
+- built-from-commit 9309882; patches-applied ends with 0199; F6_host / F6_join and the guide match the repo; the hello is
+  `0101-0199`; the exe holds `CEMU_SMASH4_ROOM_ENTRIES_TAKE` and `CEMU_SMASH4_ROOM_FRIEND_HEART`.
+- Checked in cross_f v288, be400445 and the user's current 192d299e (the same words, no import relocation): F1 0x028BCAA8 (`mr r4,
+  r30`, before 0x028BCAB0 `bl 0x3268704`) and the 25 numeric words of `s_fhWords`.
+- Fresh tree before the push: 99 patches, every test and check passed (0 of 2979 sites differ; 0 ERROR).
+- Sent as `cemu-smash4-0199-friend-kit-F6.zip` (sha1 62a5d249...), for F6 step 4 (the first room battle) and steps 5 - 7.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
