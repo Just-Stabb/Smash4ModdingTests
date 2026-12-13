@@ -9788,6 +9788,117 @@ both exes and both logs; in the tests, G1 opening both PCs at one frame from the
 - that nothing after the gate waits on the network in the same way (in the field run the world stepped in the same frame as the
   0x9A, with no other wait seen).
 
+### 0202: the rollback's save and restore made cheaper, the same state (`CEMU_SMASH4_RB_COPY_THREADS`, `CEMU_SMASH4_RB_COPY_MIN`, `CEMU_SMASH4_RB_WW_JOIN`, `CEMU_SMASH4_RB_WW_SPLIT`, `CEMU_SMASH4_RB_PAGE_STATS`, `CEMU_SMASH4_RB_DROP_PAGES`)
+
+Host-side only: no guest hook, no new word read in the exe, nothing in the netplay protocol. **A save holds the same bytes and a
+restore puts back the same bytes as in 0201** (proven in the tests, below). Nothing adds input delay or buffering: every change runs
+inside the save or the restore it speeds up, and the emulation thread waits for its own copies before it goes on.
+
+Where the time went (F4's host, session 2's 0060 line; F6's two PCs):
+- **The write watch, about 0.45 - 0.76 ms a save.** Cemu reserves the guest's 4 GiB as one `VirtualAlloc(MEM_RESERVE |
+  MEM_WRITE_WATCH)` (`MemMapperWin.cpp` `ReserveMemoryWriteWatch`, from `MMU.cpp`) and commits inside it, so one `GetWriteWatch` may
+  cover any span of it. 0007 already asks with `WRITE_WATCH_FLAG_RESET` (the reset is in the query). The cost follows the pages the
+  call walks, not the dirty ones: F6's PCs pay 0.48 ms at 168 dirty pages a save, F4's host 0.45 ms at about 1074. The regions are
+  778.5 MiB (199284 pages: data, root 463.8 MiB, fm, nu, cave, eft, anim), so most of it is the kernel walking those pages' entries.
+- **The copies, about 0.3 ms a save** (1074 pages: the pre-image and the mirror, 8.4 MiB moved).
+- **A restore**: 0025's ranges 0.207 ms (about 1331 ranges a restore), 0041 / 0053 0.488 ms (mostly 0053's walk of the effect heap),
+  the pages put back 0.51 ms (the copies and the whole reset after them), 0058 / 0059's copies 0.19 ms, the heap check before it
+  0.043 ms on average (0023's walk, about 1.2 ms every 30th restore, about 29800 blocks).
+
+What 0202 does:
+1. **The write watch: one call per run of touching regions.** Consecutive regions whose pages touch are asked in one call (F4's
+   layout: 7 calls become 4: data; root + fm + nu; cave; eft + anim). The pages come back in the same order as 0201's region by region
+   calls, so the store's lists are the same. If a call fails, its regions are asked again one by one (logged, and the failing region
+   named, as before). The restore's whole `ResetWriteWatch` stays (it forgets writes since the live save that the restore doesn't put
+   back) and goes the same way. `CEMU_SMASH4_RB_WW_SPLIT` = 2 - 8 (default 1, off) also cuts a run of at least 64 pages a slice into
+   that many slices, asked on the copy pool at once: the kernel's walk is then parallel. It is opt-in until a run shows it is safe to
+   leave on (unmeasured on Windows).
+   - `CEMU_SMASH4_RB_WW_JOIN` = on (default) / 0 (region by region, as 0201).
+2. **The copies on a small pool of host threads.** A save's pre-images and mirror copies, and a restore's put-back pages and mirror
+   copies, run on `CEMU_SMASH4_RB_COPY_THREADS` threads (this one included) when the list has at least `CEMU_SMASH4_RB_COPY_MIN`
+   pages (default 64); below that, on this thread alone. The list is cut into pieces of 16 pages; every page is a different page and
+   is copied by exactly one thread, so the bytes are the single thread's. The emulation thread takes pieces too, so it never waits for
+   a late worker to start, then waits for the last piece: about 20 us spinning, then a condition variable. The threads start with the
+   rollback session and stop at its end (none made per frame); between jobs they spin about 20 us, then sleep.
+   - `CEMU_SMASH4_RB_COPY_THREADS` = 0 or 1: off (one thread, as 0201); 2 - 8 threads. **Default: 3 on a PC with 8 or more host
+     threads, 2 with 4 - 7, off below.** The start line says which and whether it is the default.
+   - `CEMU_SMASH4_RB_COPY_MIN` = pages (default 64, at least 1).
+3. **Fewer pages: nothing left out by default** (the finding below). `CEMU_SMASH4_RB_PAGE_STATS` (default 60; 0 = off) counts every
+   60th live save's pages by region, the ones wholly in the store's exclusions, and the ones with the same bytes as the mirror (a
+   memcmp of each page, about 0.3 - 0.5 ms once a second). `CEMU_SMASH4_RB_DROP_PAGES` = ranges (unset by default) drops whole pages in
+   them from the saves (live across restores, as if left out); `count:ranges` only counts what it would drop, and the 0202 line gives
+   the pages a save and the copy time that would save at the period's rate. **Not safe without a run's proof:** only for testing.
+4. **The restore's checks, the same detection.**
+   - 0023's heap walk, 0025's own walk and 0053's effect-heap walk keep the blocks the walk before found (per heap and chain) and
+     prefetch the one 16 ahead. The prefetch is a hint: the walk reads the same words in the same order and gives the same verdict
+     (a wrong history only costs time). The chains change little between restores, so most prefetches hit.
+   - 0025's ties: each range's block is found once, each tied block is checked once a restore (sorted, its header prefetched), and the
+     ranges take its verdict. The same ranges are found bad and dropped as in 0201.
+   - The heap check stays on by default (`CEMU_SMASH4_RB_HEAP_CHECK`, `CEMU_SMASH4_RB_HEAP_WALK_EVERY` unchanged).
+5. **Timing.** A `0202:` line every 600 frames (with 0060's): the queries (calls each, runs, the average and longest), the resets,
+   a save's copies (pages, ms, ms a page, how many on the pool, the threads and whether it is the default), a restore's list and
+   copies, the pool's jobs, pieces and sleeps, 0025's ties (ranges, blocks), the heap walks' prefetched blocks, the sampled page counts,
+   and DROP's counts.
+
+**Step 3's finding (nothing left out).**
+- The attribution (0060's): the logic thread changes 25149 bytes in its step and 36468 on its draw side. The draw side's writes are
+  read by the next step (run 1's P2: the collision, the joint matrices, the camera), so they can't be left out.
+- The parked render thread NU::CommandManager's 559924 bytes are in the store on purpose (they are rewound with it).
+- The other threads' ranges, GPU command memory and 0051's buffers are already left out.
+- `RB_EXCLUDE` doesn't make the copies smaller: a dirty page is still copied whole.
+- Skipping the pages wholly in the exclusions is not exact: exclusions are taken away again (0025's drops, the thread refresh, 0051),
+  and 0024's repair uses the deltas.
+- Skipping the pages with the mirror's bytes is not exact: the render thread can write between the live save and the restore, and
+  those writes would be kept.
+- So no range is proven rebuilt every frame before it is read; the counts (step 3's line) will say what a drop could save.
+
+**Why the guest cost about twice the host in run 114** (from the code; inferred until a run's 0202 line):
+- A restore's checks are latency-bound walks: 0023's heap walk, 0025's ties' map lookups and 0053's effect-heap walk. The guest rolls
+  back about 15 times less often, so its caches are cold at each restore and each block costs a miss. 0202's prefetch and the ties'
+  single pass are aimed at this.
+- The GPU drain before a restore (`RbGpuDrain`) is in the restore's time and depends on the PC's GPU.
+- The saves run every frame on both PCs over the same regions, so the code doesn't explain a difference there. The machine or its
+  kernel can (e.g. virtualization-based security making page-table walks and TLB flushes dearer). The 0202 line's query / reset /
+  copy times will separate it.
+
+Expected against measured (per save unless said):
+- The copies: about 0.3 -> 0.1 ms with 3 threads. **Measured here** (a 4-thread Linux VM, 1074 pages, 8.4 MiB): 1 thread 0.79 ms,
+  2 threads 0.40, 3 threads 0.26, 4 threads 0.21.
+- The write watch: only the calls' fixed cost (7 -> 4 calls, the kernel's entry and TLB flush each): about 0.01 - 0.03 ms, for the
+  query and the restore's reset. The page walk is the same. The split's gain is unknown (opt-in).
+- A restore's put-back copies: about 0.2 -> 0.07 ms; its reset unchanged.
+- 0025's ties: about 0.2 -> 0.05 ms (each block once, one lookup a range). Unmeasured on the game's heaps.
+- The heap walks: **measured here** on 30000 blocks scattered over 64 MiB, cold caches: 4.8 ms with no history, 0.78 ms prefetching
+  (about 6 times faster); 4.8 ms with a wrong history. On the game: the 1.2 ms walk every 30th restore and most of 0053's 0.49 ms,
+  if the chains' order stays as stable as expected.
+- GCC 13 drops a call to an inline helper that only prefetches (it finds no side effect). The helper counts its prefetches, which
+  keeps it, and the tests check the count. MSVC's `_mm_prefetch` is kept either way.
+
+Checked here (0202):
+- `rollback_store_test.cpp` `TestCopy0202` (with a fake write watch in place of the MemMapper stubs: a page set per call, with a
+  failure at a chosen page):
+  - the pool: 300 jobs on 4 threads, every index once; start, stop, restart; one thread; one piece on the caller only; workers asleep
+    then woken;
+  - the settings and their bounds;
+  - byte identity: random sessions of saves and restores, the state hashed after each, the same single-threaded and on the pool
+    (276 states: 1 thread; 4 threads from 1 page; 3 threads from 64 pages); 40 random page lists through the save's and the restore's
+    copies byte for byte the single thread's; the threshold (63 pages on this thread, 64 on the pool);
+  - the runs and slices (F4's 7 regions in 4 calls), the query joined, split and region by region giving the same pages in the same
+    order, the reset, a failed call asked again region by region, `RbCollectDirty` with DROP and `count:`, the verify mode skipping
+    dropped pages;
+  - the page counts (by region, wholly left out, the same as the mirror);
+  - the heap walk with no history, its own and a wrong one: the same blocks and verdict; a broken link still found; each block
+    prefetched once;
+  - the copy speed on 1 - 4 threads (printed).
+- A fresh tree (29f2f1f + 0101 - 0202, 102 patches applied; GekkoNet 5d7b05c, fmt 10.2.1): the store test all passed (0202's lines:
+  276 states the same, 40 random lists byte for byte, 7 regions in 4 calls; the heap walk 3.54 ms with no history, 0.62 ms
+  prefetching; a save's copies 0.96 / 0.47 / 0.29 / 0.24 ms on 1 - 4 threads), the net mapping test all passed, 0 of 3049 sites differ,
+  `check_loaded_words.py` 2464 words, 0 ERROR on both exes, the `tools/rollback` Python tests OK, 300 bat files 0 ERROR.
+
+**Proven:** the state is the same (the tests' hashes and byte compares); the pool's start and stop; the joined query's pages and order.
+**Inferred until the run:** the savings on Windows (the 0202 line will give them), the split's safety and gain, and the guest's
+cache-cold restore as the cause of run 114's difference.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

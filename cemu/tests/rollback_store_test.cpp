@@ -131,7 +131,11 @@
 // 0201: the room battle's start gate made the same on both PCs (TestStartGate0201: G1's battle start polled from the frame each PC's
 // room came up, the field run's 12 / 13, both opened at the gate's frame; re-runs, a late room, not a room battle; the descriptor's
 // "room.gate"; T1's lines; S1's compare and take on two PCs' records and a stage object, the store's blocks; 0200's behaviour fails).
-// Build and run against a Cemu tree with patches 0101-0201 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0202: the save and the restore made cheaper (TestCopy0202: the copy pool's jobs, start and stop; the copies on the pool byte for byte the
+// single thread's over random sessions and random page lists, the threshold; the write watch's runs and slices, a fake write watch's
+// pages in the same order joined / split / region by region, a failing run, the reset, CEMU_SMASH4_RB_DROP_PAGES; the page counts; the
+// heap walk's prefetch with no, its own and a wrong history; the copies' and the walk's time here).
+// Build and run against a Cemu tree with patches 0101-0202 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -157,11 +161,42 @@ MMURange mmuRange_FGBUCKET{ 0xE0000000, 0x04000000, MMU_MEM_AREA_ID::FGBUCKET, "
 MMURange::MMURange(const uint32 baseAddress, const uint32 size, MMU_MEM_AREA_ID areaId, const std::string_view name, MFLAG flags) : baseAddress(baseAddress), size(size), initSize(size), areaId(areaId), name(name), flags(flags) {}
 CPUMode ActiveSettings::GetCPUMode() { return CPUMode::SinglecoreRecompiler; }
 fs::path ActiveSettings::GetMlcPath() { return ActiveSettings::GetUserDataPath("rbtest_mlc01"); }   // 0193: the word list's check
+// 0202: a fake write watch for TestCopy0202 (off: none, as before)
+static bool g_wwFake = false;
+static std::mutex g_wwMx;
+static std::set<uint32> g_wwDirty;
+static std::vector<std::pair<uint32, uint32>> g_wwCalls;   // (start, size) of each GetWrittenPages / ResetWrittenPages
+static uint32 g_wwFailAt = 0;                              // a call whose range holds this address fails (0: none)
 namespace MemMapper
 {
-	bool GetWrittenPages(void*, size_t, bool, std::vector<void*>&) { return false; }
-	bool ResetWrittenPages(void*, size_t) { return false; }
-	bool WriteWatchAvailable() { return false; }
+	bool GetWrittenPages(void* base, size_t size, bool reset, std::vector<void*>& out)
+	{
+		if (!g_wwFake || !size)
+			return false;
+		const uint32 a = (uint32)((uint8*)base - memory_base);
+		std::lock_guard g(g_wwMx);
+		g_wwCalls.push_back({ a, (uint32)size });
+		if (g_wwFailAt && g_wwFailAt >= a && g_wwFailAt - a < size)
+			return false;
+		for (auto it = g_wwDirty.lower_bound(a); it != g_wwDirty.end() && *it - a < size;)
+		{
+			out.push_back(memory_base + *it);
+			it = reset ? g_wwDirty.erase(it) : std::next(it);
+		}
+		return true;
+	}
+	bool ResetWrittenPages(void* base, size_t size)
+	{
+		if (!g_wwFake || !size)
+			return false;
+		const uint32 a = (uint32)((uint8*)base - memory_base);
+		std::lock_guard g(g_wwMx);
+		g_wwCalls.push_back({ a, (uint32)size });
+		for (auto it = g_wwDirty.lower_bound(a); it != g_wwDirty.end() && *it - a < size;)
+			it = g_wwDirty.erase(it);
+		return true;
+	}
+	bool WriteWatchAvailable() { return g_wwFake; }
 }
 PPCInterpreter_t* PPCCore_executeCallbackInternal(uint32) { return nullptr; }
 // 0186: LatteTiming's vsync source (the even clock signals through it; the test counts the signals)
@@ -6947,7 +6982,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0201" && build.size() >= 20);
+	CHECK(patches == "0101-0202" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6962,15 +6997,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0201, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0202, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0201 here, "
-		"0101-0127 there; this build: patches 0101-0201, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0202 here, "
+		"0101-0127 there; this build: patches 0101-0202, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9450,7 +9485,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0201\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0202\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12623,7 +12658,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0201\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0202\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13380,7 +13415,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0201\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0202\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13715,7 +13750,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0201\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0202\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13929,7 +13964,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0201\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0202\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14125,8 +14160,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0201\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0201\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0202\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0202\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15274,7 +15309,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0201");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0202");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15568,8 +15603,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0201, commit local (the protocol "
-		"both PCs need: patches 0101-0201") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0202, commit local (the protocol "
+		"both PCs need: patches 0101-0202") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15579,12 +15614,12 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0201 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
+	// 2. the hello: the protocol 0101-0202 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0201" && s_netBuildId == "0201 local");
+	CHECK(s_netHelloPatches == "0101-0202" && s_netBuildId == "0202 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0201\n") != std::string::npos && h.find("\n~build=0201 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0202\n") != std::string::npos && h.find("\n~build=0202 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -16253,7 +16288,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0201\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0202\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16549,7 +16584,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0201\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0202\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19696,7 +19731,7 @@ static void TestFriendsProbe0183()
 	RbFpInstall();
 	CHECK(s_fp7On && s_fpHooked == hooked6 + 1 && memory_readU32(RB_FP7_NAME) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (1 hook; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0201): this PC's player (the station 0x7e123456, the name "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0202): this PC's player (the station 0x7e123456, the name "
 		"\"\xC3\x85nne-Marie\" from smash4_net_name.txt)", std::size(s_fp7Words))));
 	CHECK(summary().find("level 7 (pass 7 (0183): pass 6 on two PCs") != std::string::npos);
 	// 2. the link up: the hellos both ways; nn_fp's friend the other PC's player, its Mii and name; not joinable until it hosts
@@ -21266,8 +21301,8 @@ static void TestFriendsProbe0185()
 	CHECK(s_fp7On && s_fp185On && s_fpHooked == hooked7 + 1 && memory_readU32(RB_FP185_GREETING) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0201)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0201" && s_netBuildId == "0201 local");
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0202)", std::size(s_fp7Words) + std::size(s_fp185Words))));
+	CHECK(s_netHelloPatches == "0101-0202" && s_netBuildId == "0202 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -21679,7 +21714,7 @@ static void TestRoomQuit0187()
 	CHECK(s_fp7On && s_rmqOn && s_rmqCss && !s_rmuAlone && hooked() && s_fpHooked == hooked7 + 6 && s_fp6Pid == pid);
 	CHECK(has(fmt::format("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): Quit in the waiting stage goes back to "
 		"the room's character select", std::size(s_rmqWords))));
-	CHECK(s_netHelloPatches == "0101-0201");
+	CHECK(s_netHelloPatches == "0101-0202");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22144,7 +22179,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0201" && s_netBuildId == "0201 local");
+	CHECK(s_netHelloPatches == "0101-0202" && s_netBuildId == "0202 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22742,7 +22777,7 @@ static void TestRoomRematch0190()
 	CHECK(has(fmt::format("[rm] 0190: placed (1 hook, {} code words as read, the same in both exes): the waiting stage's start machine held at "
 		"its dispatch 0x02FDC2A0", std::size(s_rmrWords))) && has("CEMU_SMASH4_ROOM_GUEST_QUIT=css, CEMU_SMASH4_ROOM_LEAVE=fast, "
 		"CEMU_SMASH4_ROOM_RULES_HOLD=5000 ms"));
-	CHECK(s_netHelloPatches == "0101-0201");
+	CHECK(s_netHelloPatches == "0101-0202");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -23422,7 +23457,7 @@ static void TestJoin0191()
 	CHECK(s_fp191On && s_fp191Direct);
 	CHECK(has(fmt::format("[fp] 0191: the receive with lib::net's drain off ({} code words checked, the same in both exes; no hook): "
 		"CEMU_SMASH4_ROOM_DRAIN=direct", std::size(s_fp191Words))));
-	CHECK(has("the netplay hello's protocol 0101-0201") && s_netHelloPatches == "0101-0201");
+	CHECK(has("the netplay hello's protocol 0101-0202") && s_netHelloPatches == "0101-0202");
 
 	// B. this PC hosts, lib::net's byte 0: the room's messages kept until the guest is in; the 0x8D tried while the listener isn't the hub
 	// (kept first, taken at the third frame); delivered with the byte 0 (nothing written in lib::net); the 0x8E to all reaches the guest,
@@ -24034,7 +24069,7 @@ static void TestRoomPerPlayer0194()
 	CHECK(has(fmt::format("[rm] 0194: placed (1 hook, {} code words as read, the same in both exes): CEMU_SMASH4_ROOM_QUIT=css (per player): a "
 		"player who goes back to the select goes ALONE", std::size(s_rmuWords))) && has("that player ALONE (0194: 'Q' on the room link, the other "
 		"PC waits in its waiting stage)"));
-	CHECK(s_netHelloPatches == "0101-0201");
+	CHECK(s_netHelloPatches == "0101-0202");
 	setenv("CEMU_SMASH4_ROOM_QUIT", "both", 1);
 	install();
 	CHECK(s_rmqCss && !s_rmuAlone && s_rmuOn && has("CEMU_SMASH4_ROOM_QUIT=both (0187 / 0190's: the quit takes the other PC back too)"));
@@ -26825,7 +26860,7 @@ static void TestProfileIcon0196()
 		d = RbFp7HelloMake(h);
 		d.resize(d.size() - 3);                          // (a cut tail: not taken)
 		CHECK(RbFp7HelloRead(d, r) && !r.iconTail);
-		CHECK(s_netHelloPatches == std::string("0101-0201"));
+		CHECK(s_netHelloPatches == std::string("0101-0202"));
 	}
 
 	// L. the link: the other PC's hello with the tail: this PC's picture sent ('I', paced), acknowledged ('i'); held in a battle; the
@@ -27221,7 +27256,7 @@ static void TestRoomPlayers0197()
 		has(fmt::format("the name tags' controls: 0150's hook at 0x030b97a0 placed ({} code words checked)", std::size(s_f2CtlWords))));
 	CHECK(has(fmt::format("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): "
 		"CEMU_SMASH4_ROOM_PLAYERS=host", std::size(s_rc8Words))) && has("CEMU_SMASH4_ROOM_PLAYERS_LATE=fix"));
-	CHECK(s_netHelloPatches == "0101-0201" && s_netBuildId == "0201 local");
+	CHECK(s_netHelloPatches == "0101-0202" && s_netBuildId == "0202 local");
 	auto bridge = [&](bool inRoom, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -28978,6 +29013,561 @@ static void TestStartGate0201()
 		"expectations fail: %s\n", fails, failText.c_str());
 }
 
+
+// ---- 0202: the save and the restore made cheaper (the write watch's runs, the copy pool, the page counts, the walks' prefetch) ----
+// the regions for 0202's tests: "big" (512 pages), "next" touching it (16 pages), "far" apart (8 pages), "far2" touching far (8)
+constexpr uint32 C2_BIG = 0x21000000, C2_BIGN = 512, C2_FAR = 0x22000000;
+static void Setup202()
+{
+	s_rbRegions.clear();
+	s_rbEx.clear();
+	s_rbExSeen.clear();
+	s_rbExDirty = true;
+	s_rbPages = 0;
+	RbAddRegion("big", C2_BIG + 0x40, C2_BIG + C2_BIGN * RB_PAGE, "test");          // an edge at its start
+	RbAddRegion("next", C2_BIG + C2_BIGN * RB_PAGE, C2_BIG + (C2_BIGN + 16) * RB_PAGE - 0x10, "test");
+	RbAddRegion("far", C2_FAR, C2_FAR + 8 * RB_PAGE, "test");
+	RbAddRegion("far2", C2_FAR + 8 * RB_PAGE, C2_FAR + 16 * RB_PAGE, "test");
+	RbAddEx(C2_BIG + 3 * RB_PAGE, C2_BIG + 5 * RB_PAGE, RBX_OTHER);                 // pages 3 - 4 wholly left out
+	RbAddEx(C2_BIG + 9 * RB_PAGE + 0x100, C2_BIG + 9 * RB_PAGE + 0x180, RBX_GPU);    // a piece of page 9
+	RbExMerge();
+	s_rbWatch = false;
+	s_rbCheck = false;
+	s_rbRingSize = 12;
+	s_rbRingBuf.assign(s_rbRingSize, RbFrame());
+	s_rbStamp.assign(s_rbPages, 0);
+	s_rbStampGen = 1;
+	s_rbPending.clear();
+	for (auto& r : s_rbRegions)
+		memset(memory_base + r.pstart, 0, r.pend - r.pstart);
+	s_rbMirror.assign((size_t)s_rbPages * RB_PAGE, 0);
+	RbCopyAll(s_rbMirror.data());
+	s_rbFirstFrame = 1;
+	s_rbSession = true;
+	s_rbEvenMode = RB_EVEN_OFF;
+	s_rbSaveReachOn = false;
+}
+// a frame's writes: a random set of pages (up to all of them), a few bytes each
+static void Frame202(uint64 seed, uint64 k)
+{
+	std::mt19937 r((uint32)(seed * 7777 + k * 131));
+	const uint32 total = s_rbPages;
+	const uint32 n = r() % (total + 1);
+	for (uint32 i = 0; i < n; i++)
+	{
+		const RbRegion& g = s_rbRegions[r() % s_rbRegions.size()];
+		const uint32 a = g.start + r() % (g.end - g.start);
+		memory_base[a] = (uint8)r();
+		memory_base[(a & ~(RB_PAGE - 1)) + r() % RB_PAGE] = (uint8)r();   // the page's edge bytes too (left out: never put back)
+	}
+}
+static uint64 Hash202()
+{
+	uint64 h = 0x0202;
+	for (auto& r : s_rbRegions)
+		h = HashBytes(memory_base + r.pstart, r.pend - r.pstart, h);
+	h = HashBytes(s_rbMirror.data(), s_rbMirror.size(), h);
+	for (auto& f : s_rbRingBuf)
+		if (f.deltaValid)
+		{
+			h = HashBytes((const uint8*)f.pages.data(), f.pages.size() * 4, h ^ (uint64)f.frame);
+			h = HashBytes(f.pre.data(), f.pre.size(), h);
+		}
+	return h;
+}
+
+
+static void TestCopy0202()
+{
+	// the pool: every index of a job run exactly once, whatever the pieces; started, stopped, started again; a job of one piece
+	// stays on this thread
+	{
+		RbCopyPool pool;
+		CHECK(pool.Threads() == 1);
+		pool.Start(4);
+		CHECK(pool.Threads() == 4 && pool.m_started == 1);
+		std::vector<std::atomic<uint32>> hits(6000);
+		struct J { std::vector<std::atomic<uint32>>* h; };
+		J j{ &hits };
+		std::mt19937 r(202);
+		uint64 bad = 0;
+		for (int job = 0; job < 300; job++)
+		{
+			const size_t count = 1 + r() % 6000, piece = 1 + r() % 80;
+			for (size_t i = 0; i < count; i++)
+				hits[i] = 0;
+			pool.Run(count, piece, [](void* c, size_t b, size_t e) { for (size_t i = b; i < e; i++) (*((J*)c)->h)[i]++; }, &j);
+			for (size_t i = 0; i < count; i++)
+				bad += hits[i] != 1;
+		}
+		CHECK(bad == 0 && pool.m_jobs >= 250);
+		printf("0202 pool: 300 jobs on 4 threads, every index once (%llu jobs through the pool, %llu pieces by the workers, the workers "
+			"slept %llu times, this thread %llu)\n", (unsigned long long)pool.m_jobs, (unsigned long long)pool.m_workerPieces.load(),
+			(unsigned long long)pool.m_workerSlept.load(), (unsigned long long)pool.m_callerSlept);
+		pool.Stop();
+		CHECK(pool.Threads() == 1 && pool.m_stopped == 1);
+		pool.Stop();                                  // twice: nothing to do
+		CHECK(pool.m_stopped == 1);
+		const uint64 jobs = pool.m_jobs;
+		for (size_t i = 0; i < 100; i++)
+			hits[i] = 0;
+		pool.Run(100, 10, [](void* c, size_t b, size_t e) { for (size_t i = b; i < e; i++) (*((J*)c)->h)[i]++; }, &j);
+		bad = 0;
+		for (size_t i = 0; i < 100; i++)
+			bad += hits[i] != 1;
+		CHECK(bad == 0 && pool.m_jobs == jobs);       // stopped: on this thread, not a pool job
+		pool.Start(1);
+		CHECK(pool.Threads() == 1);                   // 1: no workers
+		pool.Start(3);
+		CHECK(pool.Threads() == 3 && pool.m_started == 3);
+		pool.Run(5, 10, [](void* c, size_t b, size_t e) { for (size_t i = b; i < e; i++) (*((J*)c)->h)[i]++; }, &j);
+		CHECK(pool.m_jobs == jobs);                   // one piece: this thread
+		// the workers asleep (past their spin), then a job: they wake for it
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		const uint64 slept = pool.m_workerSlept.load();
+		for (size_t i = 0; i < 4000; i++)
+			hits[i] = 0;
+		pool.Run(4000, 1, [](void* c, size_t b, size_t e) { for (size_t i = b; i < e; i++) { (*((J*)c)->h)[i]++; } }, &j);
+		bad = 0;
+		for (size_t i = 0; i < 4000; i++)
+			bad += hits[i] != 1;
+		CHECK(bad == 0 && pool.m_jobs == jobs + 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		CHECK(pool.m_workerSlept.load() >= slept);
+	}                                                 // the destructor stops it
+	// the settings
+	{
+		unsetenv("CEMU_SMASH4_RB_COPY_THREADS");
+		unsetenv("CEMU_SMASH4_RB_COPY_MIN");
+		unsetenv("CEMU_SMASH4_RB_WW_JOIN");
+		unsetenv("CEMU_SMASH4_RB_WW_SPLIT");
+		unsetenv("CEMU_SMASH4_RB_PAGE_STATS");
+		unsetenv("CEMU_SMASH4_RB_DROP_PAGES");
+		RbCopySettings();
+		const uint32 hw = std::thread::hardware_concurrency();
+		CHECK(!s_rbCopyThreadsSet && s_rbCopyThreads == (hw >= 8 ? 3u : hw >= 4 ? 2u : 1u) && s_rbCopyMin == 64 && s_rbWwJoin && s_rbWwSplit == 1);
+		CHECK(s_rbPageStatsEvery == 60 && s_rbDrop.empty() && !s_rbDropOn);
+		setenv("CEMU_SMASH4_RB_COPY_THREADS", "0", 1);
+		RbCopySettings();
+		CHECK(s_rbCopyThreadsSet && s_rbCopyThreads == 1);
+		setenv("CEMU_SMASH4_RB_COPY_THREADS", "99", 1);
+		setenv("CEMU_SMASH4_RB_COPY_MIN", "0", 1);
+		setenv("CEMU_SMASH4_RB_WW_JOIN", "0", 1);
+		setenv("CEMU_SMASH4_RB_WW_SPLIT", "3", 1);
+		setenv("CEMU_SMASH4_RB_DROP_PAGES", "0x21000010-0x21003000,0x22000000+0x1000", 1);
+		RbCopySettings();
+		CHECK(s_rbCopyThreads == 8 && s_rbCopyMin == 1 && !s_rbWwJoin && s_rbWwSplit == 3 && s_rbDropOn && s_rbDrop.size() == 2);
+		CHECK(s_rbDrop[0].start == 0x21001000 && s_rbDrop[0].end == 0x21003000 && s_rbDrop[1].start == 0x22000000 && s_rbDrop[1].end == 0x22001000);
+		setenv("CEMU_SMASH4_RB_DROP_PAGES", "count:0x21000000-0x21001000", 1);
+		RbCopySettings();
+		CHECK(!s_rbDropOn && s_rbDrop.size() == 1);
+		for (const char* n : { "CEMU_SMASH4_RB_COPY_THREADS", "CEMU_SMASH4_RB_COPY_MIN", "CEMU_SMASH4_RB_WW_JOIN", "CEMU_SMASH4_RB_WW_SPLIT",
+			"CEMU_SMASH4_RB_DROP_PAGES" })
+			unsetenv(n);
+		RbCopySettings();
+	}
+	// the copies byte for byte: the same random sessions (saves, restores of random depth) single-threaded and on the pool with every
+	// list on it (CEMU_SMASH4_RB_COPY_MIN=1) and at the default threshold; the regions, the mirror and the deltas hashed after each step
+	{
+		const auto session = [&](uint32 threads, uint32 copyMin, std::vector<uint64>& out, uint64& pooled) {
+			Setup202();
+			s_rbMode = RB_SYNC;
+			s_rbCopyMin = copyMin;
+			if (threads > 1)
+				s_rbPool.Start(threads);
+			else
+				s_rbPool.Stop();
+			s_rb202 = Rb202Stats();
+			std::mt19937 r(0x202);
+			uint64 k = 1;
+			s_frame = 1;
+			RbSave(1, true);
+			out.push_back(Hash202());
+			for (int step = 0; step < 120; step++)
+			{
+				Frame202(7, k);
+				RbSave(k + 1, true);
+				k++;
+				out.push_back(Hash202());
+				if (k > 6 && r() % 3 == 0)
+				{
+					const uint64 back = 1 + r() % 4;
+					uint64 pages = 0;
+					CHECK(RbRestore(k - back, k, pages));
+					out.push_back(Hash202() ^ pages);
+					for (uint64 j = k - back; j < k; j++)
+					{
+						Frame202(9, j);
+						RbSave(j + 1, false);
+						out.push_back(Hash202());
+					}
+				}
+			}
+			pooled = s_rb202.saveCopyPooled + s_rb202.rsCopyPooled;
+			s_rbPool.Stop();
+		};
+		std::vector<uint64> one, many, dflt;
+		uint64 p1 = 0, p4 = 0, pd = 0;
+		session(1, 64, one, p1);
+		session(4, 1, many, p4);
+		session(3, 64, dflt, pd);
+		CHECK(one.size() > 150 && one == many && one == dflt && p1 == 0 && p4 > 0 && pd > 0 && pd < p4);
+		printf("0202 copies: %zu states the same single-threaded and on the pool (lists on the pool: %llu with every list, %llu from 64 pages)\n",
+			one.size(), (unsigned long long)p4, (unsigned long long)pd);
+	}
+	// random page lists straight through the save's copy and the restore's: the pool's bytes the single thread's
+	{
+		Setup202();
+		std::mt19937 r(0x0202);
+		for (auto& g : s_rbRegions)
+			for (uint32 a = g.pstart; a < g.pend; a += 4)
+				memory_writeU32(a, r());
+		for (auto& b : s_rbMirror)
+			b = (uint8)r();
+		const std::vector<uint8> mem0 = [&] { std::vector<uint8> v((size_t)s_rbPages * RB_PAGE); RbCopyAll(v.data()); return v; }(), mir0 = s_rbMirror;
+		uint64 bad = 0;
+		for (int t = 0; t < 40; t++)
+		{
+			std::vector<uint32> all;
+			for (auto& g : s_rbRegions)
+				for (uint32 p = g.pstart; p < g.pend; p += RB_PAGE)
+					all.push_back(p);
+			std::shuffle(all.begin(), all.end(), r);
+			all.resize(1 + r() % all.size());
+			std::vector<uint8> preA(all.size() * RB_PAGE), preB(all.size() * RB_PAGE);
+			s_rbPool.Stop();
+			std::vector<uint8> memA, mirA, memB, mirB;
+			for (int w = 0; w < 2; w++)
+			{
+				for (size_t g = 0; g < s_rbRegions.size(); g++)
+					memcpy(memory_base + s_rbRegions[g].pstart, mem0.data() + (size_t)s_rbRegions[g].firstPage * RB_PAGE, s_rbRegions[g].pend - s_rbRegions[g].pstart);
+				s_rbMirror = mir0;
+				if (w)
+				{
+					s_rbPool.Start(1 + r() % 4);
+					s_rbCopyMin = 1;
+				}
+				Rb202SaveCopy(all, (w ? preB : preA).data());
+				// a restore of the same list from the pre-images just taken
+				s_rbRestoredTmp = all;
+				s_rbRestoreSrc.clear();
+				for (size_t i = 0; i < all.size(); i++)
+					s_rbRestoreSrc.push_back((w ? preB : preA).data() + i * RB_PAGE);
+				Frame202(t, 1);
+				if (s_rbRestoredTmp.size() >= s_rbCopyMin && s_rbPool.Threads() > 1)
+					s_rbPool.Run(s_rbRestoredTmp.size(), RB_COPY_PIECE, RbRestoreCopyRange, nullptr);
+				else
+					RbRestoreCopyRange(nullptr, 0, s_rbRestoredTmp.size());
+				std::vector<uint8>& m = w ? memB : memA;
+				m.resize((size_t)s_rbPages * RB_PAGE);
+				RbCopyAll(m.data());
+				(w ? mirB : mirA) = s_rbMirror;
+				s_rbPool.Stop();
+				s_rbCopyMin = 64;
+			}
+			bad += preA != preB || memA != memB || mirA != mirB;
+		}
+		CHECK(bad == 0);
+		s_rbRestoredTmp.clear();
+		s_rbRestoreSrc.clear();
+		printf("0202 copies: 40 random page lists, the save's and the restore's copies on the pool byte for byte the single thread's\n");
+	}
+	// the threshold: a list under CEMU_SMASH4_RB_COPY_MIN stays on this thread
+	{
+		Setup202();
+		s_rbPool.Start(3);
+		s_rbCopyMin = 64;
+		s_rb202 = Rb202Stats();
+		std::vector<uint32> few, lots;
+		for (uint32 i = 0; i < 63; i++)
+			few.push_back(C2_BIG + i * RB_PAGE);
+		for (uint32 i = 0; i < 64; i++)
+			lots.push_back(C2_BIG + i * RB_PAGE);
+		std::vector<uint8> pre(64 * RB_PAGE);
+		Rb202SaveCopy(few, pre.data());
+		CHECK(s_rb202.saveCopyPooled == 0 && s_rb202.saveCopies == 1);
+		Rb202SaveCopy(lots, pre.data());
+		CHECK(s_rb202.saveCopyPooled == 1 && s_rb202.saveCopies == 2 && s_rb202.saveCopyPages == 127);
+		s_rbPool.Stop();
+		Rb202SaveCopy(lots, pre.data());
+		CHECK(s_rb202.saveCopyPooled == 1);       // no pool: this thread
+	}
+	// the write watch's runs: big + next touch (one call), far + far2 touch (one call); CEMU_SMASH4_RB_WW_JOIN=0 one per region; the
+	// slices with CEMU_SMASH4_RB_WW_SPLIT cover each run exactly, in order
+	{
+		Setup202();
+		s_rbWwJoin = true;
+		RbWwBuildRuns();
+		CHECK(s_rbWwRuns.size() == 2 && s_rbWwRuns[0].pstart == C2_BIG && s_rbWwRuns[0].pend == C2_BIG + (C2_BIGN + 16) * RB_PAGE &&
+			s_rbWwRuns[0].first == 0 && s_rbWwRuns[0].last == 1 && s_rbWwRuns[1].pstart == C2_FAR && s_rbWwRuns[1].pend == C2_FAR + 16 * RB_PAGE &&
+			s_rbWwRuns[1].first == 2 && s_rbWwRuns[1].last == 3);
+		s_rbWwJoin = false;
+		RbWwBuildRuns();
+		CHECK(s_rbWwRuns.size() == 4);
+		s_rbWwJoin = true;
+		s_rbWwSplit = 3;
+		s_rbPool.Start(3);
+		RbWwBuildSlices();
+		CHECK(s_rbWwSlices.size() == 4);              // the big run in 3 (528 pages), the far one whole (16 pages: under 3 x 64)
+		bool cover = s_rbWwSlices[0].start == C2_BIG && s_rbWwSlices[3].start == C2_FAR && s_rbWwSlices[3].end == C2_FAR + 16 * RB_PAGE;
+		for (size_t i = 0; i + 1 < 3; i++)
+			cover = cover && s_rbWwSlices[i].end == s_rbWwSlices[i + 1].start && !(s_rbWwSlices[i].end & (RB_PAGE - 1));
+		CHECK(cover && s_rbWwSlices[2].end == C2_BIG + (C2_BIGN + 16) * RB_PAGE);
+		s_rbPool.Stop();
+		RbWwBuildSlices();
+		CHECK(s_rbWwSlices.size() == 2);              // no pool: no split
+		s_rbWwSplit = 1;
+		// the regions the live game has (F4's): data apart, root + fm + nu, cave apart, eft + anim: 7 regions, 4 calls
+		s_rbRegions.clear();
+		s_rbPages = 0;
+		RbAddRegion("data", 0x102f6c00, 0x10cfaad4, "t");
+		RbAddRegion("root", 0x11039068, 0x2e000000, "t");
+		RbAddRegion("fm", 0x2e000000, 0x2e200000, "t");
+		RbAddRegion("nu", 0x2e200000, 0x2f000000, "t");
+		RbAddRegion("cave", 0x04b77e20, 0x04c1f000, "t");
+		RbAddRegion("eft", 0x6c800000, 0x74800000, "t");
+		RbAddRegion("anim", 0x74800000, 0x7e800000, "t");
+		RbWwBuildRuns();
+		CHECK(s_rbWwRuns.size() == 4 && s_rbWwRuns[1].first == 1 && s_rbWwRuns[1].last == 3 && s_rbWwRuns[3].first == 5 && s_rbWwRuns[3].last == 6);
+		printf("0202 write watch: F4's 7 regions in %zu calls (data; root + fm + nu; cave; eft + anim)\n", s_rbWwRuns.size());
+	}
+	// the query through a fake write watch: the same pages in the same order joined, split or region by region, reset as read; a run
+	// that fails asked again region by region up to the failing one; the restore's reset over the runs; CEMU_SMASH4_RB_DROP_PAGES
+	{
+		Setup202();
+		g_wwFake = true;
+		const auto dirtyAll = [&](uint32 seed) {
+			std::lock_guard g(g_wwMx);
+			g_wwDirty.clear();
+			std::mt19937 r(seed);
+			for (auto& rg : s_rbRegions)
+				for (uint32 p = rg.pstart; p < rg.pend; p += RB_PAGE)
+					if (r() % 3 == 0)
+						g_wwDirty.insert(p);
+			g_wwDirty.insert(0x30000000);             // outside the regions: never reported, never reset
+		};
+		const auto query = [&](bool join, uint32 split, std::vector<uint32>& got, size_t& calls) {
+			s_rbWwJoin = join;
+			s_rbWwSplit = split;
+			if (split > 1)
+				s_rbPool.Start(4);
+			else
+				s_rbPool.Stop();
+			g_wwCalls.clear();
+			std::vector<void*> out;
+			size_t failed = 99;
+			const bool ok = RbWwQuery(out, failed);
+			got.clear();
+			for (void* p : out)
+				got.push_back((uint32)((uint8*)p - memory_base));
+			calls = g_wwCalls.size();
+			s_rbPool.Stop();
+			return ok ? -1 : (int)failed;
+		};
+		std::vector<uint32> a, b, c;
+		size_t ca = 0, cb = 0, cc = 0;
+		dirtyAll(1);
+		const std::set<uint32> want = g_wwDirty;
+		CHECK(query(false, 1, a, ca) == -1);
+		dirtyAll(1);
+		CHECK(query(true, 1, b, cb) == -1);
+		dirtyAll(1);
+		CHECK(query(true, 3, c, cc) == -1);
+		CHECK(a == b && a == c && !a.empty() && std::is_sorted(a.begin(), a.end()) && a.size() + 1 == want.size());
+		CHECK(ca == 4 && cb == 2 && cc == 4);         // one per region; one per run; the big run in 3 slices + the far run
+		CHECK(g_wwDirty.size() == 1 && g_wwDirty.count(0x30000000));   // each read reset its pages, nothing outside the regions
+		// a failing run: big + next fails at next's page 2; asked again: big's pages, then next fails (failed = 1); far not asked
+		dirtyAll(2);
+		g_wwFailAt = C2_BIG + (C2_BIGN + 2) * RB_PAGE;
+		std::vector<uint32> fa, fb;
+		size_t fca = 0, fcb = 0;
+		const int ra = query(false, 1, fa, fca);
+		dirtyAll(2);
+		const int rb = query(true, 1, fb, fcb);
+		CHECK(ra == 1 && rb == 1 && fa == fb && !fa.empty() && fa.back() < C2_BIG + C2_BIGN * RB_PAGE);
+		g_wwFailAt = 0;
+		// the reset (a restore's): every run once, nothing outside
+		dirtyAll(3);
+		s_rbWwJoin = true;
+		g_wwCalls.clear();
+		s_rb202 = Rb202Stats();
+		RbWwResetRegions();
+		CHECK(g_wwCalls.size() == 2 && s_rb202.resets == 1 && s_rb202.resetCalls == 2 && g_wwDirty.size() == 1);
+		// RbCollectDirty with the watch: the same pages; CEMU_SMASH4_RB_DROP_PAGES drops a range's whole pages (count: counts them)
+		s_rbWatch = true;
+		dirtyAll(4);
+		std::vector<uint32> pages;
+		RbCollectDirty(pages, false);
+		dirtyAll(4);
+		s_rbDrop = { { C2_BIG + 10 * RB_PAGE, C2_BIG + 40 * RB_PAGE } };
+		s_rbDropOn = true;
+		std::vector<uint32> dropped;
+		RbCollectDirty(dropped, false);
+		uint64 inDrop = 0;
+		for (uint32 p : pages)
+			inDrop += p >= C2_BIG + 10 * RB_PAGE && p < C2_BIG + 40 * RB_PAGE;
+		CHECK(inDrop > 0 && dropped.size() + inDrop == pages.size() && s_rbDrop[0].pages == inDrop && s_rb202.dropped == inDrop);
+		dirtyAll(4);
+		s_rbDropOn = false;                           // count:
+		std::vector<uint32> counted;
+		RbCollectDirty(counted, false);
+		CHECK(counted == pages && s_rbDrop[0].pages == 2 * inDrop);
+		// the drop's pages aren't "missed" by a verify (the compare): one changed in memory isn't reported
+		s_rbDropOn = true;
+		memory_base[C2_BIG + 11 * RB_PAGE + 5] ^= 0xFF;
+		{
+			std::lock_guard g(g_wwMx);
+			g_wwDirty.clear();
+		}
+		std::vector<uint32> verified;
+		s_rbSt = RbStats();
+		RbCollectDirty(verified, true);
+		CHECK(s_rbSt.missed == 0 && std::find(verified.begin(), verified.end(), C2_BIG + 11 * RB_PAGE) == verified.end());
+		memory_base[C2_BIG + 11 * RB_PAGE + 5] ^= 0xFF;
+		s_rbDrop.clear();
+		s_rbDropOn = false;
+		s_rbWatch = false;
+		g_wwFake = false;
+		s_rbWwJoin = true;
+		s_rbWwSplit = 1;
+	}
+	// the page counts (a sampled live save): by region, wholly left out (pages 3 - 4 of big), the same bytes as the mirror
+	{
+		Setup202();
+		s_rb202 = Rb202Stats();
+		memory_base[C2_BIG + 2 * RB_PAGE] = 1;        // changed
+		memory_base[C2_FAR + RB_PAGE] = 2;            // changed
+		const std::vector<uint32> pages = { C2_BIG + 2 * RB_PAGE, C2_BIG + 3 * RB_PAGE, C2_BIG + 4 * RB_PAGE, C2_BIG + 9 * RB_PAGE, C2_FAR + RB_PAGE,
+			C2_FAR + 9 * RB_PAGE };
+		Rb202PageStats(pages);
+		CHECK(s_rb202.statSaves == 1 && s_rb202.statPages == 6 && s_rb202.statRegion[0] == 4 && s_rb202.statRegion[2] == 1 && s_rb202.statRegion[3] == 1);
+		CHECK(s_rb202.statWholeOut == 2 && s_rb202.statSame == 4);
+		memory_base[C2_BIG + 2 * RB_PAGE] = 0;
+		memory_base[C2_FAR + RB_PAGE] = 0;
+	}
+	// the heap walk's prefetch: a heap of blocks scattered in memory, walked with no history, its own history and a wrong one: the same
+	// verdict and blocks every time; a broken link still found; the time printed (a hint: the walk reads the same words)
+	{
+		const uint16 UD = 0x5544;
+		const uint32 H = 0x23000000, lo = 0x23100000, n = 30000, span = 0x4000000;   // 30000 blocks in 64 MiB
+		const uint32 hi = lo + span;
+		std::vector<uint32> at(n);
+		{
+			std::mt19937 r(0x202);
+			std::vector<uint32> slots(span / 0x40);
+			for (uint32 i = 0; i < slots.size(); i++)
+				slots[i] = lo + i * 0x40;
+			std::shuffle(slots.begin(), slots.end(), r);
+			for (uint32 i = 0; i < n; i++)
+				at[i] = slots[i];
+		}
+		memset(memory_base + H, 0, 0x100);
+		memory_writeU32(H, RB_EXPH);
+		memory_writeU32(H + 0x18, lo);
+		memory_writeU32(H + 0x1C, hi);
+		memory_writeU32(H + 0x48, at[0]);
+		memory_writeU32(H + 0x4C, at[n - 1]);
+		for (uint32 i = 0; i < n; i++)
+		{
+			memory_writeU32(at[i] + 4, 0x2C);
+			memory_writeU32(at[i] + 8, i ? at[i - 1] : 0);
+			memory_writeU32(at[i] + 0xC, i + 1 < n ? at[i + 1] : 0);
+			memory_writeU16(at[i] + 0x10, UD);
+		}
+		s_rbHcHist.clear();
+		const auto walk = [&](std::vector<std::pair<uint32, uint32>>& used, double& ms) {
+			std::string why;
+			used.clear();
+			static std::vector<uint8> junk(256 << 20);  // the caches emptied as far as a test can
+			for (size_t i = 0; i < junk.size(); i += 64)
+				junk[i]++;
+			const sint64 t0 = NowNs();
+			const bool ok = RbHeapChainOk(H, 0x48, lo, hi, why, &used);
+			ms = (NowNs() - t0) / 1e6;
+			return ok;
+		};
+		std::vector<std::pair<uint32, uint32>> u0, u1, u2;
+		double m0 = 0, m2 = 0;
+		CHECK(walk(u0, m0));                          // no history
+		CHECK(RbHcHistOf(H, 0x48).size() == n);
+		// the time: none against its own history, alternated, the medians
+		std::vector<double> tNone, tOwn;
+		for (int rep = 0; rep < 7; rep++)
+		{
+			double m = 0;
+			const std::vector<uint32> keep = RbHcHistOf(H, 0x48);
+			RbHcHistOf(H, 0x48).clear();
+			CHECK(walk(u1, m) && u1 == u0);
+			tNone.push_back(m);
+			RbHcHistOf(H, 0x48) = keep;
+			const uint64 pf0 = s_rbPrefetched;
+			CHECK(walk(u1, m) && u1 == u0);
+			CHECK(s_rbPrefetched - pf0 == n);         // each block prefetched once, ahead (the count keeps the compiler from dropping it)
+			tOwn.push_back(m);
+		}
+		std::sort(tNone.begin(), tNone.end());
+		std::sort(tOwn.begin(), tOwn.end());
+		std::vector<uint32>& hist = RbHcHistOf(H, 0x48);
+		std::mt19937 r(5);
+		for (auto& a : hist)
+			a = r();                                  // a wrong one (anywhere, out of bounds too)
+		CHECK(walk(u2, m2));
+		CHECK(u0.size() == n && u0 == u1 && u0 == u2);
+		memory_writeU32(at[n / 2] + 8, 0x1234);       // a broken back link
+		std::string why;
+		CHECK(!RbHeapChainOk(H, 0x48, lo, hi, why, nullptr) && why.find("back link") != std::string::npos);
+		memory_writeU32(at[n / 2] + 8, at[n / 2 - 1]);
+		printf("0202 heap walk: 30000 blocks scattered over 64 MiB, the medians of 7: %.3f ms with no history, %.3f ms prefetching the walk "
+			"before's blocks; %.3f ms with a wrong history; the same %zu blocks each time\n", tNone[3], tOwn[3], m2, u0.size());
+		s_rbHcHist.clear();
+	}
+	// the copies' speed here: 1074 random pages (F4's save) of a 96 MiB region, single-threaded and on 2 - 4 threads
+	{
+		s_rbRegions.clear();
+		s_rbEx.clear();
+		s_rbExDirty = true;
+		s_rbPages = 0;
+		RbAddRegion("speed", 0x24000000, 0x24000000 + (96u << 20), "test");
+		RbExMerge();
+		s_rbMirror.assign((size_t)s_rbPages * RB_PAGE, 1);
+		memset(memory_base + 0x24000000, 2, 96u << 20);
+		std::mt19937 r(1074);
+		std::vector<uint32> all;
+		for (uint32 p = 0; p < s_rbPages; p++)
+			all.push_back(0x24000000 + p * RB_PAGE);
+		std::string text;
+		for (uint32 th : { 1u, 2u, 3u, 4u })
+		{
+			if (th > 1)
+				s_rbPool.Start(th);
+			s_rbCopyMin = 64;
+			double best = 1e9, sum = 0;
+			std::vector<uint8> pre(1074 * RB_PAGE);
+			for (int rep = 0; rep < 30; rep++)
+			{
+				std::shuffle(all.begin(), all.end(), r);
+				std::vector<uint32> pages(all.begin(), all.begin() + 1074);
+				const sint64 t0 = NowNs();
+				Rb202SaveCopy(pages, pre.data());
+				const double ms = (NowNs() - t0) / 1e6;
+				best = std::min(best, ms);
+				sum += ms;
+			}
+			text += fmt::format("{}{} threads {:.3f} ms ({:.3f} best)", th > 1 ? ", " : "", th, sum / 30, best);
+			s_rbPool.Stop();
+		}
+		printf("0202 copies here: a save's 1074 pages (pre-image + mirror, 8.4 MiB moved): %s\n", text.c_str());
+		std::vector<uint8>().swap(s_rbMirror);
+		madvise(memory_base + 0x24000000, 96u << 20, MADV_DONTNEED);
+		madvise(memory_base + 0x23100000, 0x4000000, MADV_DONTNEED);
+	}
+	s_rbPool.Stop();
+	s_rbCopyMin = 64;
+	s_rbSaveReachOn = true;
+	s_rb202 = Rb202Stats();
+	Setup();
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -29573,6 +30163,7 @@ int main()
 	TestStartGate0201();                                 // 0201
 	TestStream0178();                                    // 0178
 	TestNetClock0186();                                  // 0186
+	TestCopy0202();                                      // 0202
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

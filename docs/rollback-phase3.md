@@ -3851,6 +3851,21 @@ stage's decision reads them (E1's swap rule). S1 would not have caught this run 
 checksums, dumps, rollback diffs and the replay. The netplay hello 0101-0201. Details: docs/with-friends-piggyback.md 33;
 cemu/README.md "0201".
 
+**0202** (no run yet): the rollback's save and restore made cheaper, host-side only, with the same state (a save holds and a restore
+puts back the same bytes as 0201's; no input delay). The write watch is asked once per run of touching regions (F4's 7 regions in 4
+calls, `CEMU_SMASH4_RB_WW_JOIN`; the reset was already in the query), and can be cut into slices asked at once
+(`CEMU_SMASH4_RB_WW_SPLIT`, off). Its cost follows the 199284 pages the calls walk, not the dirty ones (0.48 ms at 168 dirty pages on
+F6's PCs, 0.45 at 1074 on F4's host), so joining saves only the calls' fixed cost. The page copies (a save's pre-images and mirror, a
+restore's pages and mirror) run on a pool of host threads started with the session (`CEMU_SMASH4_RB_COPY_THREADS`: 3 at 8+ host
+threads, 2 at 4 - 7, off below; from `CEMU_SMASH4_RB_COPY_MIN` 64 pages), each page copied by one thread (measured here: 1074
+pages 0.79 ms on one thread, 0.26 on three). The heap walks (0023, 0025, 0053) prefetch the blocks the walk before found (cold
+caches here: 4.8 -> 0.78 ms for 30000 blocks; the same reads and verdict), and 0025's ties check each block once. Nothing is left out
+of the saves: no range is proven rebuilt before it is read (the draw side's writes are read by the next step, the render thread's are
+rewound on purpose, and skipping excluded or unchanged pages isn't exact); `CEMU_SMASH4_RB_PAGE_STATS` counts the pages and
+`CEMU_SMASH4_RB_DROP_PAGES` (unset; `count:`) is for testing. Run 114's guest costing twice the host is most likely its cache-cold
+restores (it rolls back about 15 times less often) and the GPU drain; the saves' difference isn't in the code (the same regions), so
+the new `0202:` line separates the query, reset and copy times. The netplay hello 0101-0202. Details: cemu/README.md "0202".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
