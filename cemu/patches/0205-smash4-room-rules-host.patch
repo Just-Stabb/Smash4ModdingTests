@@ -1,0 +1,503 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 9cd9126e..f02abdce 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -3808,12 +3808,14 @@ namespace Smash4Probe
+ 	{
+ 		uint64 presses = 0, matched = 0, unmatched = 0, gameOnly = 0, sumGP = 0, sumGT = 0, minGP = ~0ull, maxGP = 0, hist[8] = {};
+ 		uint64 tapeMatched = 0, noStruct = 0;
++		uint64 stickMoves = 0;                         // 0205: the left stick off the centre (not timed: the game's counters are buttons')
+ 		uint32 logged = 0;
+ 	};
+ 	static RbPuStats s_puSt;
+ 	static std::vector<RbPuPress> s_puPending;
+ 	static uint32 s_puPrevHeld = 0;
+ 	static bool s_puPrevOk = false;
++	static bool s_puPrevStick = false;                 // 0205: the last record's left stick off the centre
+ 	static uint64 s_puLiveFrame = 0;                   // the frame of the latest live read of this side's pad
+ 	static uint64 s_puLastK = ~0ull;                   // the last boundary read (a boundary taken again after a batch: once)
+ 	static uint8 s_puCnt[16] = {};
+@@ -19739,7 +19741,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0204";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0205";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19790,6 +19792,10 @@ namespace Smash4Probe
+ 	                                                     // 0204: a room battle's fighters read the local
+ 	                                                     // (GekkoNet) pads: the battle observer's start
+ 	                                                     // keeps the input manager local: 0101-0204
++	                                                     // 0205: the room host kept as the rules chooser after
++	                                                     // a match, the battle's places' pads at this
++	                                                     // console's own places (a 0204 PC hands the Rules
++	                                                     // to the loser): 0101-0205
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19799,7 +19805,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0204"
++#define SMASH4_PATCH_LAST "0205"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -21666,6 +21672,7 @@ namespace Smash4Probe
+ 		s_puPending.clear();
+ 		s_puPrevHeld = 0;
+ 		s_puPrevOk = false;
++		s_puPrevStick = false;
+ 		s_puLiveFrame = 0;
+ 		s_puLastK = s_puCntK = ~0ull;
+ 		s_puCntStruct = s_puLoggedStruct = 0;
+@@ -21755,6 +21762,13 @@ namespace Smash4Probe
+ 			memcpy(s_puCnt, c, 16);
+ 			s_puCntK = K;
+ 			s_puCntStruct = st;
++			// 0205: the presses past their 8 frames go first (a press counted on a second button within a few frames of the last
++			// must not be matched to a stale one the game never took)
++			while (!s_puPending.empty() && s_puPending.front().T + 8 < K)
++			{
++				s_puSt.unmatched++;
++				s_puPending.erase(s_puPending.begin());
++			}
+ 			if (took)
+ 			{
+ 				// the oldest press whose record is in the game by now (frame T or later)
+@@ -21784,7 +21798,7 @@ namespace Smash4Probe
+ 					}
+ 				}
+ 				else
+-					s_puSt.gameOnly++;                // a press the game took that no record started from rest (another button held)
++					s_puSt.gameOnly++;                // a press the game took that no record started (0205: a button newly down)
+ 			}
+ 		}
+ 		// presses the game never took within 8 frames of their frame (a button it doesn't map, the fighter not reading its pad)
+@@ -21795,8 +21809,18 @@ namespace Smash4Probe
+ 		}
+ 		return true;
+ 	}
+-	// the record handed GekkoNet (for frame T): a press from rest. K: the boundary after frame K (atRead (0143): the read in frame K);
+-	// P: the frame whose read it is (a tape's: T)
++	// 0205: the left stick's place in a record ([16..23], two big-endian floats): off the centre past RB_PU_STICK
++	constexpr float RB_PU_STICK = 0.5f, RB_PU_STICK_BACK = 0.25f;
++	static float RbPuRecFloat(const uint8* b)
++	{
++		const uint32 u = ((uint32)b[0] << 24) | ((uint32)b[1] << 16) | ((uint32)b[2] << 8) | b[3];
++		float f;
++		memcpy(&f, &u, 4);
++		return f == f ? f : 0.f;
++	}
++	// the record handed GekkoNet (for frame T): a press when a button goes down (0205: any button newly down, not only from no button:
++	// kit 0204's host held one through most of the match, so its presses went uncounted while the game took them). K: the boundary after
++	// frame K (atRead (0143): the read in frame K); P: the frame whose read it is (a tape's: T)
+ 	static void RbPuSent(uint64 P, uint64 K, uint64 T, const uint8* rec, bool tape, bool atRead)
+ 	{
+ 		using namespace Smash4Net;
+@@ -21804,12 +21828,13 @@ namespace Smash4Probe
+ 		{
+ 			s_puPrevHeld = 0;                         // 0145: the filler went instead (nothing pressed): a button held into the control frame is a press there
+ 			s_puPrevOk = true;
++			s_puPrevStick = false;
+ 			return;
+ 		}
+ 		if ((rec[0] == PAD_VPAD || rec[0] == PAD_KPAD) && (rec[1] & PADF_SAMPLE))
+ 		{
+ 			const uint32 held = (((uint32)rec[6] << 8) | rec[7]);    // the held word's low 16 bits (big-endian at +4): the buttons
+-			if (s_puPrevOk && !s_puPrevHeld && held)
++			if (s_puPrevOk && (held & ~s_puPrevHeld))
+ 			{
+ 				RbPuPress p;
+ 				p.tape = tape;
+@@ -21824,6 +21849,17 @@ namespace Smash4Probe
+ 			}
+ 			s_puPrevHeld = held;
+ 			s_puPrevOk = true;
++			// 0205: the stick too (kit 0204's guest moved with the stick only for its first 3,475 frames: no press counted, the game
++			// taking it all the same): off the centre past 0.5 from back within 0.25 is a move (counted, not timed)
++			const float x = RbPuRecFloat(rec + 16), y = RbPuRecFloat(rec + 20);
++			const float m = (std::max)(std::fabs(x), std::fabs(y));
++			if (!s_puPrevStick && m > RB_PU_STICK)
++			{
++				s_puPrevStick = true;
++				s_puSt.stickMoves++;
++			}
++			else if (s_puPrevStick && m < RB_PU_STICK_BACK)
++				s_puPrevStick = false;
+ 		}
+ 	}
+ 	static void RbPuLog(const char* when)
+@@ -21834,12 +21870,13 @@ namespace Smash4Probe
+ 			hist += fmt::format("{}{}", i ? " / " : "", t.hist[i]);
+ 		const uint64 pn = s_puPathN.load(), rn = s_puStepRetN.load();
+ 		const auto ms = [](uint64 ns, uint64 n) { return n ? ns / 1e6 / n : 0.0; };
+-		Log("[net] {} frame {}: 0139: presses (this side's records from no button to some) {}, taken by the game {} (the tape's {}), not within 8 frames {}, "
+-			"presses the game took that no record started {}; press-to-use (the frames from the read to the step that took it) {:.2f} avg ({} - {}; 0 / 1 / "
++		Log("[net] {} frame {}: 0139: presses (this side's records with a button newly down; 0205: not only from no button) {}, taken by the game {} "
++			"(the tape's {}), not within 8 frames {}, presses the game took that no record started {}; the left stick off the centre {} times (0205: "
++			"counted, not timed: the game's counters are the buttons'); press-to-use (the frames from the read to the step that took it) {:.2f} avg ({} - {}; 0 / 1 / "
+ 			"2 / 3 / 4 / 5 / 6 / 7+: {}), the game's own {:.2f} avg, input delay {}{}; the path to the screen (live frames, {}): this side's read -> its "
+ 			"step's return {:.2f} ms avg, -> the draw side's kick {:.2f} ms, kick -> the render side's next GX2SwapScanBuffers {:.2f} ms, read -> swap "
+ 			"{:.2f} ms avg ({:.2f} max; Cemu's own presenter after it)", when, s_frame, t.presses, t.matched, t.tapeMatched, t.unmatched, t.gameOnly,
+-			t.matched ? (double)t.sumGP / t.matched : 0.0, t.matched ? t.minGP : 0, t.maxGP, hist, t.matched ? (double)t.sumGT / t.matched : 0.0,
++			t.stickMoves, t.matched ? (double)t.sumGP / t.matched : 0.0, t.matched ? t.minGP : 0, t.maxGP, hist, t.matched ? (double)t.sumGT / t.matched : 0.0,
+ 			s_netCfg.delay, t.noStruct ? fmt::format(" (no fighter struct at {} boundaries)", t.noStruct) : std::string(), pn, ms(s_puStepRetSum.load(), rn),
+ 			ms(s_puReadToKickNs.load(), pn), ms(s_puKickToSwapNs.load(), pn), ms(s_puReadToSwapNs.load(), pn), s_puReadToSwapMaxNs.load() / 1e6);
+ 	}
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index c8d01b82..149e0f59 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -834,6 +834,11 @@ static void HLE_InObsStart(PPCInterpreter_t* hCPU);  // 0204 I1 / I2 (below)
+ static void InInstall();
+ static void InWatch();
+ static void InSummary(std::ofstream& f);
++static void HLE_RoOwner(PPCInterpreter_t* hCPU);     // 0205 R1 / R2 / W (below)
++static void HLE_RoPlace(PPCInterpreter_t* hCPU);
++static void RoInstall();
++static void RoFrame(uint32 phase);
++static void RoSummary(std::ofstream& f);
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
+ static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
+ static void HLE_RcPlace(PPCInterpreter_t* hCPU);
+@@ -1379,6 +1384,7 @@ static void RmmFrame()
+ 	}
+ 	s_rmmPhase = phase;
+ 	RcWatchFrame();                                // 0198: PLAYERINFO's numbers / colours changing in phases 7 - 9, their writers
++	RoFrame(phase);                                // 0205 W: the room's select after a room match
+ 	if (!s_rmmMark.load())
+ 		return;
+ 	if (s_rmmLinkLost.exchange(false))
+@@ -1795,6 +1801,7 @@ static void RmmInstall()
+ 	SgInstall();                                   // 0201: the battle start's gate the same on both PCs, the stage's trace
+ 	BsInstall();                                   // 0203: the battle's start sync the base game's local one
+ 	InInstall();                                   // 0204: the battle observer's start keeps the input manager local
++	RoInstall();                                   // 0205: the host keeps the Rules after a room match; the places' pads
+ }
+ 
+ static void RmmRegisterHLE()
+@@ -1813,6 +1820,8 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "bsStart", HLE_BsStart);   // 0203 B1
+ 	osLib_addFunction("smash4probe", "bsWatch", HLE_BsWatch);   // 0203 W1
+ 	osLib_addFunction("smash4probe", "inObsStart", HLE_InObsStart);   // 0204 I1
++	osLib_addFunction("smash4probe", "roOwner", HLE_RoOwner);   // 0205 R1
++	osLib_addFunction("smash4probe", "roPlace", HLE_RoPlace);   // 0205 R2
+ }
+ 
+ // ============================================================================================================================================
+@@ -3772,6 +3781,7 @@ static void RcEtSummary(std::ofstream& f)
+ 	SgSummary(f);                                  // 0201
+ 	BsSummary(f);                                  // 0203
+ 	InSummary(f);                                  // 0204
++	RoSummary(f);                                  // 0205
+ }
+ 
+ // ============================================================================================================================================
+@@ -5046,3 +5056,276 @@ static void InSummary(std::ofstream& f)
+ 		"NOT placed", s_inLocal ? "local" : "game", s_inLocals, s_inOther, s_inGame, s_inLast.empty() ? std::string() : "; the last: " + s_inLast,
+ 		s_inLines, s_inLinesDropped, s_inWarnings, s_inLockstepFrames, s_inLocalFrames);
+ }
++
++// ============================================================================================================================================
++// patch 0205: after a room match the room's host keeps the Rules, and each console's own player keeps its own controller in the room's
++// select (docs/with-friends-piggyback.md 36). Kit 0204 played a whole room match in sync; back in the select the guest's rule bar was lit
++// (the host's dimmed) and the guest's cursor never moved. Read in cross_f v288 and be400445 (every word below the same in both, none at an
++// import relocation):
++//  - the Rules chooser 0x0290967C: offline 1; online this PC's station (0x029EBBC0: NETROOM +0x49) == 0x029EEFD0(NETROOM) -> 0x029E409C:
++//    the host's record (0x029E2DE4 -> 0x029E2BC4 -> 0x029EE590: NETROOM +0x48's station; the records NETROOM +0x2E04 + i x 0x3A18) +0x14F,
++//    the host's station with no record. Its users: the rule bar (0x028AC8D0 / 0x028ACA30: lit for the chooser only), the select's
++//    places (0x0289FD90: the chooser also drives the places no station owns, 0x02909640), the rules' save (0x02867FF0), the CPUs ...
++//  - the base game's rule at a battle's end (0x029E9924, from 0x029EF298 at 0x02FBC420, 0195's G): on each PC the host's record
++//    (0x029E2BD0) r24 = +0xC; the station with the highest result byte (NETROOM +0x11684 + slot, the slot map +0x11667: the loser), the
++//    host's station when none (0x029E99C0 - 0x029E99D0); in With Friends (0x029E9A08 0x02FFCF7C) **0x029E9A14 stb r31, 0x143(r24): the
++//    host's record +0x14F = the loser**, then 0x029E9A18 bl 0x0290C8CC. Nothing puts the host back: With Friends hands the Rules to the
++//    last match's loser. Kit 0204's logs: 0195's G "the game's (the host record +0x14F after 0x029E9924) 1: AGREES" on both PCs (the
++//    guest lost), the 0x92s' "+0x14b: 00 -> 01" (+0x14F) on both at the battle's end. The rules watcher 0x02A5C474 (0194) then saw +0x14F
++//    become the guest's own station on the guest (0x02A5C5C4 / 0x02A5C5C8): its notice, MODE +0xB1C = 1 (0x02A5C630), the sound 6.
++//    0177 / 0190 / 0194 take the host's rules in every match (RmrOwnRules, 'S'): a guest's rules there would be lost or refused
++//  - a battle's install sets each slot's pad (0x030B951C / 0x030B98D0 -> 0x02A486D4 -> 0x02A484AC(slot, pad)): PLAYERINFO +9 = the pad
++//    (0x02A48594), and for a human (PLAYERINFO +2 0, 0x02A485EC) MENUSAVE +0x4AC [PLAYERINFO +3] = the pad (the block to the stack at
++//    0x02A4861C - 0x02A48634, **0x02A48650 stbx r31, r12, r7**, written back 0x02A48674): the places' pads a select binds its local
++//    panels to (0x0204F070 -> 0x0289E98C, panel i to place i: 0166). With 0198's host numbering the guest's P1 is the host's player,
++//    number 0, on the stand-in pad 3 (0147; kit 0204's results line: "panel 0 is slot P1: pad index 3"), so place 0 - the guest's own
++//    player's in its select - became pad 3: the guest's one local panel bound to the stand-in nobody moves. 0198's H3 covered only the
++//    results' writer 0x0222E638, which the room never runs (its "the places' pads 0" on both PCs)
++// R1 (0x029E9A14; CEMU_SMASH4_ROOM_RULES_OWNER=host, the default / game): in a room the host's record +0x14F gets the room host's station
++// (NETROOM +0x48) instead of the loser, on both PCs at the same fixed point of the battle's end (no message, no wait: the guest's copy is
++// the host's own value either way). 0195 keeps its own loser for Loser's Pick. game: the base game's (the loser picks the rules)
++// R2 (0x02A48650; CEMU_SMASH4_ROOM_PLACE_PADS=own, the default / game): in phases 7 - 9 an entry numbered by the host's numbering on a
++// console whose own numbering gives its slot another number has its pad at this console's own place (as 0198's H3: the guest's own
++// player's place 0 keeps the guest's pad 2, the host's player's place 1 the stand-in), as the base game numbers it. Nothing here runs in
++// a battle's frame but the install (menu memory; the same value in a re-run): no input delay
++// W (logs only): 1.5 s and 6 s into the room's select after a room match, the places' pads, the select's panels and the chooser
++// ============================================================================================================================================
++constexpr uint32 RB_RO_SITE = 0x029E9A14, RB_RO_WORD = 0x9BF80143, RB_RO_NEXT = 0x029E9A18;            // R1
++constexpr uint32 RB_RO_PLACE = 0x02A48650, RB_RO_PLACE_WORD = 0x7FEC39AE, RB_RO_PLACE_NEXT = 0x02A48654;   // R2
++constexpr uint32 RB_RO_REC_CHOOSER = 0x143;          // r24 = the host's record + 0xC: +0x14F
++static const RbF2Word s_roWords[] = {
++	{ 0x029E9924, 0x9421FFD0, "0x029E9924 (the battle's end in a room: the loser): stwu r1, -0x30(r1)" },
++	{ 0x029E993C, 0x83BD711C, "lwz r29, 0x711c(r29): NETROOM" },
++	{ 0x029E9940, 0x4BFF9291, "bl 0x29e2bd0: the host's record" },
++	{ 0x029E994C, 0x3B03000C, "addi r24, r3, 0xc" },
++	{ 0x029E9958, 0x3BE000FF, "li r31, 0xff: no loser yet" },
++	{ 0x029E998C, 0x7C1CC8AE, "lbzx r0, r28, r25: a station's result byte" },
++	{ 0x029E99A8, 0x4BFFE3ED, "bl 0x29e7d94: its station" },
++	{ 0x029E99C0, 0x2C1F00FF, "cmpwi r31, 0xff" },
++	{ 0x029E99CC, 0x48004BC5, "bl 0x29ee590: none: the host's station" },
++	{ 0x029E9A08, 0x48613575, "bl 0x2ffcf7c: With Friends?" },
++	{ 0x029E9A10, 0x4182000C, "beq 0x29e9a1c" },
++	{ 0x029E9A14, 0x9BF80143, "stb r31, 0x143(r24): the host's record +0x14F = the loser (HOOK R1: the host's station)" },
++	{ 0x029E9A18, 0x4BF22EB5, "bl 0x290c8cc" },
++	{ 0x029E2BD0, 0x7C0802A6, "0x029E2BD0 (the host's record): mflr r0" },
++	{ 0x029E2BE4, 0x4BFFFFE1, "bl 0x29e2bc4: NETROOM +0x48's station (0x029EE590)" },
++	{ 0x029E2BCC, 0x4800B9C4, "0x029E2BC4: b 0x29ee590" },
++	{ 0x0290967C, 0x7C0802A6, "0x0290967C (the Rules chooser): mflr r0" },
++	{ 0x0290968C, 0x4BFFFE51, "bl 0x29094dc: online?" },
++	{ 0x02909698, 0x38600001, "li r3, 1: offline: this PC" },
++	{ 0x029096AC, 0x480E2515, "bl 0x29ebbc0: this PC's station" },
++	{ 0x029096C4, 0x480E590D, "bl 0x29eefd0: the chooser's station" },
++	{ 0x029E40A8, 0x4BFFED3D, "0x029E409C: bl 0x29e2de4: the host's record" },
++	{ 0x029E40B4, 0x8863014F, "lbz r3, 0x14f(r3): its +0x14F" },
++	{ 0x029E40C4, 0x4800A4CD, "bl 0x29ee590: no record: the host's station" },
++	{ 0x02A5C4D8, 0x4BF866F9, "the rules watcher 0x02A5C474: bl 0x29e2bd0" },
++	{ 0x02A5C5C4, 0x4BF8F5FD, "bl 0x29ebbc0: this PC's station" },
++	{ 0x02A5C5C8, 0x7C03B840, "cmplw r3, r23: this PC now the chooser" },
++	{ 0x02A484AC, 0x7C0802A6, "0x02A484AC (a slot's pad at a battle's install): mflr r0" },
++	{ 0x02A484B0, 0x9421FDA0, "stwu r1, -0x260(r1)" },
++	{ 0x02A48554, 0x1CBD03A0, "mulli r5, r29, 0x3a0: PLAYERINFO[slot]" },
++	{ 0x02A4855C, 0x7EE32A14, "add r23, r3, r5" },
++	{ 0x02A48594, 0x9BF70009, "stb r31, 9(r23): PLAYERINFO +9 = the pad" },
++	{ 0x02A485EC, 0x88170002, "lbz r0, 2(r23): a human?" },
++	{ 0x02A48618, 0x485BA055, "bl 0x300266c: MENUSAVE" },
++	{ 0x02A4861C, 0x38000089, "li r0, 0x89: its +0x490 - +0x6B3 to the stack" },
++	{ 0x02A48620, 0x38E3048C, "addi r7, r3, 0x48c" },
++	{ 0x02A48628, 0x39010014, "addi r8, r1, 0x14: the copy at r1 + 0x18" },
++	{ 0x02A48638, 0x88F70003, "lbz r7, 3(r23): the number" },
++	{ 0x02A4863C, 0x28070008, "cmplwi r7, 8" },
++	{ 0x02A48640, 0x40800038, "bge 0x2a48678" },
++	{ 0x02A48648, 0x39810034, "addi r12, r1, 0x34: the copy's +0x4AC (the places' pads)" },
++	{ 0x02A48650, 0x7FEC39AE, "stbx r31, r12, r7: the place's pad (HOOK R2: this console's own place)" },
++	{ 0x02A48670, 0x38810018, "addi r4, r1, 0x18" },
++	{ 0x02A48674, 0x4BE209D1, "bl 0x2869044: written back" },
++	{ 0x02A48708, 0x4BFFFDA5, "0x02A486D4: bl 0x2a484ac" },
++	{ 0x030B951C, 0x4B98F1B9, "the input manager's install: bl 0x2a486d4" },
++	{ 0x030B98D0, 0x4B98EE05, "bl 0x2a486d4" },
++};
++static bool s_roOn = false, s_roPlaceOn = false;     // R1 / R2 placed
++static bool s_roHost = true;                         // CEMU_SMASH4_ROOM_RULES_OWNER=host (the default) / game
++static bool s_roOwn = true;                          // CEMU_SMASH4_ROOM_PLACE_PADS=own (the default) / game
++static uint32 s_roCalls = 0, s_roKept = 0, s_roSame = 0, s_roGame = 0, s_roOut = 0, s_roPlaces = 0, s_roMoved = 0, s_roSelLines = 0;
++static uint32 s_roPrevPhase = 0xFFFFFFFF, s_roSelStep = 0, s_roMatchN = 0;
++static uint64 s_roSelAt = 0;
++static std::string s_roLast;
++constexpr uint32 RO_SEL_LINES_MAX = 40;
++
++static bool RoRoom()
++{
++	std::unique_lock _l(s_fpMutex);
++	return s_fp6On && s_fp6Room;
++}
++
++// R1 0x029E9A14 "stb r31, 0x143(r24)": the battle's end (r24 the host's record + 0xC, r31 the base game's loser)
++static void HLE_RoOwner(PPCInterpreter_t* hCPU)
++{
++	const uint32 at = hCPU->gpr[24] + RB_RO_REC_CHOOSER;
++	const uint8 loser = (uint8)hCPU->gpr[31];
++	uint8 v = loser;
++	hCPU->instructionPointer = RB_RO_NEXT;
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (RoRoom() && RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++	{
++		const uint8 host = RbFpRead8(nr + RB_RC_NR_HOST), before = memory_readU8(at);
++		if (!s_rbRerun)
++			s_roCalls++;
++		if (!s_roHost)
++		{
++			if (!s_rbRerun)
++			{
++				s_roGame++;
++				s_roLast = fmt::format("the base game's: the loser {} (CEMU_SMASH4_ROOM_RULES_OWNER=game)", loser);
++				Log("[rm] 0205 +{:.1f}: R1 (0x029E9A14, the battle's end): the host's record +0x14F (the Rules chooser) {} -> {}, the base game's "
++					"loser (CEMU_SMASH4_ROOM_RULES_OWNER=game: With Friends hands the Rules to the last match's loser)", RbFpSecs(), before, loser);
++			}
++		}
++		else if (host < 4)
++		{
++			v = host;
++			if (!s_rbRerun)
++			{
++				(loser == host ? s_roSame : s_roKept)++;
++				s_roLast = fmt::format("the room host's station {} kept (the base game's loser {})", host, loser);
++				Log("[rm] 0205 +{:.1f}: R1 (0x029E9A14, the battle's end): the host's record +0x14F (the Rules chooser, 0x0290967C) {} -> {}: the "
++					"room's host (NETROOM +0x48) keeps the Rules{} (CEMU_SMASH4_ROOM_RULES_OWNER=host)", RbFpSecs(), before, host, loser == host ?
++					fmt::format("; the base game's loser rule gives it too ({})", loser) : fmt::format(", not the base game's loser {} (0x029E9924: "
++					"With Friends hands the Rules to the last match's loser)", loser));
++			}
++		}
++		else if (!s_rbRerun)
++		{
++			s_roOut++;
++			Log("[rm] 0205 +{:.1f}: R1 (0x029E9A14): no host station (NETROOM +0x48 = 0x{:02x}): the base game's loser {}", RbFpSecs(), host, loser);
++		}
++	}
++	memory_writeU8(at, v);                         // the displaced stb r31, 0x143(r24)
++}
++
++// R2 0x02A48650 "stbx r31, r12, r7": MENUSAVE +0x4AC [PLAYERINFO +3] = the pad for the entry at r23 (a battle's install)
++static void HLE_RoPlace(PPCInterpreter_t* hCPU)
++{
++	const uint32 e = hCPU->gpr[23], places = hCPU->gpr[12];
++	uint32 idx = hCPU->gpr[7] & 0xFF;
++	const uint8 pad = (uint8)hCPU->gpr[31];
++	hCPU->instructionPointer = RB_RO_PLACE_NEXT;
++	uint32 phase = 0;
++	if (s_roOwn && s_rmmOn && RcPhase(phase) && e >= RB_PLAYERINFO && e < RB_PLAYERINFO + 8 * RB_PLAYERINFO_STRIDE &&
++		(e - RB_PLAYERINFO) % RB_PLAYERINFO_STRIDE == 0)
++	{
++		if (!s_rbRerun)
++			s_roPlaces++;
++		const uint32 slot = (e - RB_PLAYERINFO) / RB_PLAYERINFO_STRIDE;
++		std::string why;
++		const int hs = RcHostSlot(why), own = RcOwnSlot();
++		if (hs >= 0 && own >= 0 && hs != own && idx == RcHostNumber(slot, (uint32)hs))
++		{
++			const uint32 mine = RcHostNumber(slot, (uint32)own);   // this console's own numbering (0x02868E0C: its own slot first)
++			if (mine != idx)
++			{
++				if (!s_rbRerun)
++				{
++					s_roMoved++;
++					RcLog(fmt::format("[rm] 0205 +{:.1f}: R2 (0x02A48650, a slot's pad at the battle's install, {}): P{} (the number {}, the host's) "
++						"on the pad {}: its place's pad (MENUSAVE +0x4AC) at this console's own place {} (as its game numbers it: the select's local "
++						"panel {} keeps its own controller after the match), not {}", RbFpSecs(), RcPhaseText(phase), slot + 1, idx, (sint8)pad,
++						mine, mine, idx));
++				}
++				idx = mine;
++			}
++		}
++	}
++	if (idx < 8)
++		memory_writeU8(places + idx, pad);            // the displaced stbx r31, r12, r7
++}
++
++// W (RmmFrame, each frame): the room's select after a room match (phase 7 - 9 -> 4), 1.5 s and 6 s in
++static std::string RoSelText()
++{
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	std::string ch = "no NETROOM";
++	if (RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++	{
++		const uint8 host = RbFpRead8(nr + RB_RC_NR_HOST), self = RbFpRead8(nr + RB_RC_NR_SELF);
++		const uint8 c = host < 4 ? RbFpRead8(nr + RB_FP_REC + 4 + host * RB_FP_REC_SIZE + 0x14F) : 0xFF;
++		ch = fmt::format("the Rules chooser (the host's record +0x14F) {}{} (this PC's station {}, the host's {})", c, c == self ? ": THIS PC" :
++			"", self, host);
++	}
++	return fmt::format("the places' pads (MENUSAVE +0x4AC) {}; {}; {}", RbF2PlacesText(memory_base + RB_F2_D + RB_F2_PLACE_PADS), ch,
++		RbCePanelsText());
++}
++static void RoFrame(uint32 phase)
++{
++	const uint32 prev = s_roPrevPhase;
++	s_roPrevPhase = phase;
++	if (prev >= 7 && prev <= 9 && phase == 4)
++	{
++		s_roMatchN++;
++		s_roSelAt = RmqNowMs();
++		s_roSelStep = 1;
++	}
++	if (phase != 4)
++	{
++		s_roSelStep = 0;
++		return;
++	}
++	if (!s_roSelStep || s_roSelLines >= RO_SEL_LINES_MAX)
++		return;
++	const uint64 in = RmqNowMs() - s_roSelAt;
++	if (in < (s_roSelStep == 1 ? 1500u : 6000u))
++		return;
++	s_roSelLines++;
++	Log("[rm] 0205 +{:.1f}: W: the room's select {:.1f} s after the room match {}'s end: {}", RbFpSecs(), in / 1000.0, s_roMatchN, RoSelText());
++	s_roSelStep = s_roSelStep == 1 ? 2 : 0;
++}
++
++static void RoInstall()
++{
++	s_roOn = s_roPlaceOn = false;
++	const char* v = Setting("CEMU_SMASH4_ROOM_RULES_OWNER");
++	s_roHost = !(v && IEq(v, "game"));
++	if (v && *v && !IEq(v, "game") && !IEq(v, "host"))
++		Log("[rm] 0205: CEMU_SMASH4_ROOM_RULES_OWNER={}: not host or game: host", v);
++	const char* p = Setting("CEMU_SMASH4_ROOM_PLACE_PADS");
++	s_roOwn = !(p && IEq(p, "game"));
++	if (p && *p && !IEq(p, "game") && !IEq(p, "own"))
++		Log("[rm] 0205: CEMU_SMASH4_ROOM_PLACE_PADS={}: not own or game: own", p);
++	const uint32 r1 = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "roOwner");
++	const uint32 r2 = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "roPlace");
++	const bool had1 = memory_readU32(RB_RO_SITE) == r1, had2 = memory_readU32(RB_RO_PLACE) == r2;
++	std::string bad;
++	for (const RbF2Word& w : s_roWords)
++		if (!(w.a == RB_RO_SITE && had1) && !(w.a == RB_RO_PLACE && had2) && !RbWordAsLoaded(memory_readU32(w.a), w.w))
++			bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", bad.empty() ? "" : "; ", w.a, memory_readU32(w.a), w.w, w.what);
++	if (!bad.empty())
++	{
++		Log("[rm] 0205: R1 / R2 NOT placed ({}): after a room match the base game's (the loser picks the Rules; the guest's select panel on "
++			"the stand-in's pad)", bad);
++		return;
++	}
++	s_roOn = had1 || HookExact(RB_RO_SITE, RB_RO_WORD, "roOwner", "the Rules chooser at a room battle's end (0205 R1)");
++	s_roPlaceOn = had2 || HookExact(RB_RO_PLACE, RB_RO_PLACE_WORD, "roPlace", "a slot's place pad at a battle's install (0205 R2)");
++	if (s_roOn != s_roPlaceOn)
++	{
++		memory_writeU32(RB_RO_SITE, RB_RO_WORD);   // both or none
++		memory_writeU32(RB_RO_PLACE, RB_RO_PLACE_WORD);
++		s_roOn = s_roPlaceOn = false;
++	}
++	Log("[rm] 0205: R1 / R2 {} ({} words as read, the same in both exes): after a room match {}; {}; W: the room's select 1.5 s and 6 s after "
++		"each room match logged", s_roOn ? "placed" : "NOT placed", std::size(s_roWords), s_roOn && s_roHost ? "the room's host keeps the Rules "
++		"(CEMU_SMASH4_ROOM_RULES_OWNER=host)" : "the loser picks the Rules, the base game's (CEMU_SMASH4_ROOM_RULES_OWNER=game, or R1 not placed)",
++		s_roOn && s_roOwn ? "a battle's places' pads at this console's own places (CEMU_SMASH4_ROOM_PLACE_PADS=own: the select's panel keeps "
++		"its own controller)" : "the places' pads as the battle's numbers give them (CEMU_SMASH4_ROOM_PLACE_PADS=game, or R2 not placed)");
++}
++
++// 0195's G: what R1 did to +0x14F (its "AGREES / DIFFERS" for the game's value)
++static bool RoHostKeeps() { return s_roOn && s_roHost; }
++
++static void RoSummary(std::ofstream& f)
++{
++	f << fmt::format("0205 (the Rules chooser and the places' pads after a room match): R1 / R2 {} (CEMU_SMASH4_ROOM_RULES_OWNER={}, "
++		"CEMU_SMASH4_ROOM_PLACE_PADS={}): the battle's ends {} (the host kept over the loser {}, the loser the host already {}, the game's {}, no "
++		"host {}){}; R2's places {} (moved to this console's place {}); W's lines {}\n", s_roOn ? "placed" : "NOT placed", s_roHost ? "host" :
++		"game", s_roOwn ? "own" : "game", s_roCalls, s_roKept, s_roSame, s_roGame, s_roOut, s_roLast.empty() ? std::string() : "; the last: " +
++		s_roLast, s_roPlaces, s_roMoved, s_roSelLines);
++}
+diff --git a/src/Cafe/Smash4/Smash4Stages.inl b/src/Cafe/Smash4/Smash4Stages.inl
+index 06c16baf..392b3381 100644
+--- a/src/Cafe/Smash4/Smash4Stages.inl
++++ b/src/Cafe/Smash4/Smash4Stages.inl
+@@ -1854,7 +1854,8 @@ static void HLE_ScLoser(PPCInterpreter_t* hCPU)
+ 				"the loser {} (slot {}); the game's (the host record +0x14F after 0x029E9924) {}: {}{}", s_scGBytes[0], s_scGBytes[1], s_scGBytes[2],
+ 				s_scGBytes[3], s_scGMap[0], s_scGMap[1], s_scGMap[2], s_scGMap[3], s_scGOurs < 4 ? ScStationText(s_scGOurs) : std::string("none"), s_scGSlot == 0xFF ? std::string("none") :
+ 				fmt::format("{}", s_scGSlot), game, s_scGOurs >= 4 ? (game == hostSt ? "the host (the game's for no result)" : "?") : game == s_scGOurs ?
+-				"AGREES" : "DIFFERS", host ? fmt::format("; kept for the next match (the host): {}", ScLoserText(s_scLoser.load())) : std::string());
++				"AGREES" : RoHostKeeps() && game == hostSt ? "the room's host kept as the Rules chooser (0205 R1; the base game's rule gives the "
++				"loser)" : "DIFFERS", host ? fmt::format("; kept for the next match (the host): {}", ScLoserText(s_scLoser.load())) : std::string());
+ 		return;
+ 	}
+ 	s_scGWait = false;
+@@ -2026,7 +2027,11 @@ static void ScInstall()
+ 		return;
+ 	}
+ 	std::string bad;
+-	if (!RbNgWordsOk(s_scWords, std::size(s_scWords), bad))
++	// 0205: R1 (placed by RmmInstall, before this) may hold its call at 0x029E9A14 already: that word is checked there
++	std::vector<RbF2Word> scWords(std::begin(s_scWords), std::end(s_scWords));
++	if (RbNgHookedWith(RB_RO_SITE, "roOwner"))
++		scWords.erase(std::remove_if(scWords.begin(), scWords.end(), [](const RbF2Word& w) { return w.a == RB_RO_SITE; }), scWords.end());
++	if (!RbNgWordsOk(scWords.data(), scWords.size(), bad))
+ 	{
+ 		s_scWhy = bad;
+ 		Log("[sc] 0195: the room's stage choice NOT placed ({}): the base game's (the row locked, every player picks)", bad);

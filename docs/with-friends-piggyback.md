@@ -2849,3 +2849,120 @@ Cross_f v288 and be400445: every word the same, none at an import relocation.
    - 0139's "taken by the game" counting the presses;
    - W1's finish (code 0) then state 6, and the results.
 3. Send both F6 zips.
+
+## 36. After a room match the host keeps the Rules and the guest keeps its controller (patch 0205)
+
+### 36.1 What was asked
+
+Kit 0204 played a whole room match with no desync (battle frames 1 - 3854 identical; the results screen fine). Back in the room's
+select after the results:
+- the guest's rule bar was lit (the host's dimmed), as if the guest had become the room's host;
+- the guest's cursor never moved: the guest could not move around the select.
+
+Restore the base game's With Friends behaviour after a match: the host keeps the rules, each PC's own player stays own-first on its
+own select, the guest's cursor is its own pad's, and a rematch plays the same way. Nothing may add input delay or depend on when a
+message arrives. Also: is compare_checksums' G-line e1 difference harmless, and why did the guest's 0139 count no presses ("The guest
+did play, I was moving Mario")?
+
+### 36.2 As read
+
+Cross_f v288 and be400445: every word below the same in both, none at an import relocation.
+- **The Rules chooser** is 0x0290967C. Offline it is always this PC. Online it is this PC when its station (0x029EBBC0: NETROOM +0x49)
+  equals 0x029EEFD0(NETROOM) -> 0x029E409C: the host's record (0x029E2DE4 -> 0x029E2BC4 -> 0x029EE590: NETROOM +0x48's station; the
+  records are NETROOM +0x2E04 + i × 0x3A18) **+0x14F**, or the host's station when there is no record.
+  - Its users: the rule bar (0x028AC8D0 / 0x028ACA30: lit for the chooser only), the select's places (0x0289FD90: the chooser also
+    drives the places no station owns, 0x02909640), the rules' save (0x02867FF0), the CPU set-up (0x028682DC, 0x028689CC).
+- **The base game's rule at a room battle's end** is 0x029E9924 (called through 0x029EF298 at 0x02FBC420, 0195's G), on each PC:
+  - r24 = the host's record (0x029E2BD0) + 0xC;
+  - the loser is the station with the highest result byte (NETROOM +0x11684 + slot, through the slot map +0x11667), or the host's
+    station when there is none (0x029E99C0 - 0x029E99D0);
+  - in With Friends (0x029E9A08: 0x02FFCF7C) **0x029E9A14 `stb r31, 0x143(r24)`: the host's record +0x14F = the loser**, then
+    0x029E9A18 `bl 0x0290C8CC`.
+  - The other writers of +0x14F are the join (0x029E6DB4), the leave paths (0x029E4678) and a freed record (0x029E7BB4 / 0x029E7BCC).
+    Nothing puts the host back after a match.
+  - **So the base game's With Friends hands the Rules to the last match's loser.**
+- **Kit 0204's logs agree on both PCs:**
+  - 0195's G: "the loser station 1 (slot 1); the game's (the host record +0x14F after 0x029E9924) 1: AGREES";
+  - the 0x92 diffs at the battle's end, "+0x14b: 00 -> 01" (message +8 = record +0xC, so +0x14B is +0x14F), on the host at +186.5 and
+    on the guest at +167.6.
+  - The guest lost (Mario), so the guest became the chooser on both PCs.
+- **The rules watcher** 0x02A5C474 (0194) saw +0x14F become the guest's own station on the guest (0x02A5C5C4 / 0x02A5C5C8). It shows
+  its notice, sets MODE +0xB1C = 1 (0x02A5C630) and plays the sound 6. 0177 / 0190 / 0194 take the host's rules in every match
+  (RmrOwnRules, 'S', the first-frame rules take), so a guest's rule changes would be lost or refused.
+- **The guest's dead cursor.** A battle's install sets each slot's pad: 0x030B951C / 0x030B98D0 -> 0x02A486D4 -> 0x02A484AC(slot, pad).
+  - It sets PLAYERINFO +9 = the pad (0x02A48594).
+  - For a human (PLAYERINFO +2 = 0, 0x02A485EC) it also sets **MENUSAVE +0x4AC [PLAYERINFO +3] = the pad**: the block goes to the stack
+    (0x02A4861C - 0x02A48634), the store is 0x02A48650 `stbx r31, r12, r7`, and it is written back at 0x02A48674.
+  - Those are the places' pads that a select binds its local panels to (0x0204F070 -> 0x0289E98C: panel i to place i's pad; 0166).
+  - With 0198's host numbering, the guest's P1 is the host's player: number 0, on the stand-in pad 3 (0147). Kit 0204's guest log at the
+    results: "panel 0 is slot P1 (a human): pad index 3 (PLAYERINFO +9) = the other side's pad kpad1".
+  - So place 0, which is the guest's own player's place in its own-first select, became pad 3. The guest's one local panel was bound to
+    the stand-in, which nobody moves, and its own pad 2 could not join, because the one panel was taken. This is the same symptom as
+    0166's run 103, by another writer.
+  - 0198's H3 covered only the results' writer 0x0222E638 (0x0222E4E0). The room never runs it: H3 logged "the places' pads 0" on both
+    PCs.
+
+### 36.3 What 0205 does
+
+- **R1 0x029E9A14**, with `CEMU_SMASH4_ROOM_RULES_OWNER` = host (default) / game.
+  - In a room, the host's record +0x14F gets the room host's station (NETROOM +0x48) instead of the loser.
+  - It runs on both PCs at the same fixed point of the battle's end. It needs no message and has no wait. The guest's copy of the
+    host's record carries the host's own value either way, so the two PCs cannot disagree.
+  - The chooser never changes, so the watcher shows no notice and doesn't send the guest back.
+  - 0195 keeps its own loser for Loser's Pick, so the stage choice is unchanged. Its G line now says "the room's host kept as the
+    Rules chooser (0205 R1; the base game's rule gives the loser)" instead of DIFFERS.
+  - `game` keeps the base game's rule: the loser picks the rules.
+  - Why host is the default, and why it is rebuilt locally rather than taken from a room message: the user asked for it, the other
+    patches assume the host's rules, and the base game's own store at a fixed point is the one place both PCs reach in step.
+- **R2 0x02A48650**, with `CEMU_SMASH4_ROOM_PLACE_PADS` = own (default) / game.
+  - In phases 7 - 9, an entry numbered by the host's numbering, on a console whose own numbering gives its slot another number, gets
+    its pad at this console's own place, as 0198's H3 does.
+  - On the guest, place 0 (its own player) keeps pad 2 and place 1 (the host's player) gets the stand-in. The host's places are
+    unchanged.
+  - It runs only at a battle's install, in menu memory, with the same value in a re-run: no input delay.
+- **W** (logs only): 1.5 s and 6 s into the room's select after each room match, the places' pads, the chooser (and whether it is this
+  PC) and the select's panels with their pads (`[rm] 0205 +..: W: ...`).
+- **0139's count.** A press is now any button newly down, not only a press from no button. A stale press is dropped before a match is
+  looked for. The left stick's moves off the centre are counted too, but not timed.
+- The netplay hello is 0101-0205.
+
+### 36.4 The smaller items
+
+- **0139 on the guest (a counting limit, not a wrong port).** 0139 counted a press only from no button, and buttons only.
+  - The guest's fighter is port 2 = FighterEntry 1 under the host's numbering, which is correct.
+  - The game's own counters show no button press on the guest's fighter before frame 3477. The guest moved with the stick until then,
+    and 0139 doesn't count the stick.
+  - On the host, "presses the game took that no record started" grew from 8 to 22: a button stayed held, so "from rest" never re-armed.
+  - 0137's auto delay (decided at frame 2), the press-to-use timing and 0143's late input don't read 0139's port beyond its stats. No
+    other site reads a wrong port (inferred from the code read: RbPuStruct's port is host 1 / guest 2).
+- **compare_checksums' e1.** e1 differs only at frame 0 and at frames 5329 - 5341, after the battle.
+  - At frame 0 the guest's decoded words are a4 = 4124e480, b0 = 40052378, 13c = 8, and the host's are none / 40. These are the
+    per-console marks 0203 described (+0xA4, +0xB0, +0x13C), and E1 settles them at the first frame (frame 1 equal).
+  - The other fields differ from frame 4016 (the match's end and the results, the presentation). The F line's rng differs from 4091.
+  - Harmless: GekkoNet saw no desync, and battle frames 1 - 3854 were identical.
+
+### 36.5 Proven vs inferred
+
+**Proven:**
+- the chooser rule and the base game's loser rule, from the code (above) and both PCs' logs;
+- R1 and R2 on the code read, in TestRoomRules0205. With 0204's behaviour 3 expectations fail: the host keeps the Rules after the
+  guest lost; the guest's select panel keeps its own controller (place 0 not the stand-in's pad 3); a button pressed while another is
+  held is counted.
+
+**Inferred until the run:**
+- that place 0 = pad 3 is the whole of the guest's dead cursor. The log at the results shows P1 on pad 3, and 0x02A484AC is the path
+  that writes PLAYERINFO +9 at a battle's install and the places' pads with it. But no log covered the select's places, so W's lines
+  now show them;
+- that the rematch plays the same way: R1 / R2 act again on every match.
+
+### 36.6 The field run
+
+1. Both PCs: F6 bats, the 0205 build. Make the room, play a room battle, let the guest lose once, go back to the select, then play a
+   rematch.
+2. Check on both PCs:
+   - `[rm] 0205 +..: R1 (0x029E9A14, the battle's end): the host's record +0x14F (the Rules chooser, 0x0290967C) 0 -> 0: the room's host
+     (NETROOM +0x48) keeps the Rules, not the base game's loser 1`;
+   - on the guest, `[rm] 0205 +..: R2 (0x02A48650 ...): P2 (the number 1, the host's) on the pad 2: ... own place 0`;
+   - W's lines: the places' pads `2 3 ...` on the guest, the chooser 0, the panel's pad 2;
+   - the host's rule bar is lit, the guest's dimmed, and the guest's cursor moves.
+3. Send both F6 zips.

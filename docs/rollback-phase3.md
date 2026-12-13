@@ -3903,6 +3903,23 @@ and stayed in sync (1711 identical frames), but no fighter took any input. The e
   next battle's new object don't depend on the mode.
 - The netplay hello 0101-0204. Details: docs/with-friends-piggyback.md 35; cemu/README.md "0204".
 
+**0205** (no run yet): after a room match the host keeps the Rules and the guest keeps its controller. Kit 0204 played a whole room
+match in sync (battle frames 1 - 3854 identical), but back in the select the guest's rule bar was lit and its cursor never moved.
+- **The Rules (the base game's rule).** The chooser 0x0290967C is the station in the host's record +0x14F. At a room battle's end
+  0x029E9924 stores the loser there (0x029E9A14), on each PC: With Friends hands the Rules to the last match's loser. Kit 0204's guest
+  lost, and both PCs' logs show +0x14F 0 -> 1.
+- **R1** (0x029E9A14; `CEMU_SMASH4_ROOM_RULES_OWNER` = host / game) stores the room host's station there instead, on both PCs at the
+  same fixed point: no message, no wait. 0195 keeps its own loser for Loser's Pick.
+- **The dead cursor.** A battle's install (0x02A484AC) also writes MENUSAVE +0x4AC [PLAYERINFO +3] = the pad (0x02A48650), the place
+  pads a select binds its panels to. Under 0198's host numbering the guest's P1 (number 0) is the host's player on the stand-in pad 3,
+  so the guest's own place 0 became pad 3. **R2** (0x02A48650; `CEMU_SMASH4_ROOM_PLACE_PADS` = own / game) stores it at this console's
+  own place, as 0198's H3 does for the results' writer, which the room never runs.
+- **W** logs the places' pads, the chooser and the panels in the select after each room match.
+- **0139** counts any button newly down and the stick's moves: kit 0204's guest moved with the stick only until frame 3477, and the
+  host held a button. The port is right; the auto delay and the late input don't use it.
+- compare_checksums' e1 differs only at frame 0 (0203's per-console marks) and after the battle: harmless.
+- The netplay hello 0101-0205. Details: docs/with-friends-piggyback.md 36; cemu/README.md "0205".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent. 0201 in Actions run 49149035021 (Cemu.exe sha1 b4a0ff53...), kit `cemu-smash4-0201-friend-kit-F6.zip` sent. 0202 - 0203 in Actions run 49161670816 (Cemu.exe sha1 306f2ec3...), kit `cemu-smash4-0203-friend-kit-F6.zip` sent. 0204 in Actions run 49170679953 (Cemu.exe sha1 75d38dcb...), kit `cemu-smash4-0204-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
