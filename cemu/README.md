@@ -9916,6 +9916,25 @@ both exes and both logs; in the tests, G1 opening both PCs at one frame from the
   check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
 - Sent as `cemu-smash4-0200-friend-kit-F6.zip` (sha1 e4fad660...), for F6 step 4 (the first room battle) and steps 5 - 7.
 
+### Build record: 0201 (the room battle's start at the same frame on both PCs)
+
+- Kit 0200's field run (Town and City, Player Random): no refusal, E1 took 4 entry words, then GekkoNet found a desync at session
+  frame 11 (battle frame 13) with no rollback run. Both PCs' checksum logs: frames 1 - 12 identical; the battle world's next step
+  (0x02BF2544) came at frame 13 on the host and 14 on the guest, to the same state (total 654ae30d..., rng dd405b4e...), the stage
+  spectators' 9 draws with it. The room battle's start (0x02FF2868, polled by state 0x6D) opens when the room's sync state is 4,
+  i.e. when the other PC's room messages arrive. 0201's G1 opens it at session frame 60 on both PCs (`CEMU_SMASH4_ROOM_START_GATE`),
+  moves 0145's control frame and RB_FROM with it, traces the spectators (T1) and compares the start state (S1).
+- Actions run 49149035021 (76e4a8f): success. Kit artifact 16690309568 (sha256 1856f615...); main artifact 16690444192 (sha256
+  f4a1d1c6...). Cemu.exe sha1 b4a0ff53... in both.
+- built-from-commit 76e4a8f; patches-applied ends with 0201 (101 patches); the F* bats match the repo and the guide is
+  docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0201`; the exe holds `CEMU_SMASH4_ROOM_START_GATE`,
+  `CEMU_SMASH4_ROOM_START_TAKE` and `CEMU_SMASH4_ROOM_STAGE_TRACE`; the F6 bats zip the checksums log, dumps and replay.
+- Checked in cross_f v288 (sha1 a4cc56d8...) and be400445 (the same words, no import relocation): G1 0x02FF28D0 (0x807D0000), the
+  wait 0x02FF2B7C, T1 0x02539920 / 0x0253A0DC (mflr r0), 0x02FF28C4 / 0x02FF28E0.
+- Fresh tree before the push: 101 patches applied; the store test and the net mapping test passed; 0 of 3049 sites differ and
+  check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
+- Sent as `cemu-smash4-0201-friend-kit-F6.zip` (sha1 6cd2f238...), built ahead of 0202 at the user's request to test the fix.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
