@@ -193,6 +193,11 @@ def face_gaps(pac, nud_data):
         os.unlink(f.name)
         os.unlink(g.name)
     out = []
+    # a pac of overlays only (Bowser's eyelid: the blinks over eyes another slot draws, Incineroar's open eyelids in the
+    # body slot): its default shows none of its meshes, so no motion needs one shown
+    dflt = [mta.read(d) for n, d in ents if n == 'default.mta' and d.startswith(b'MTA4')]
+    if dflt and not any([k[1] for k in v['keys'] if k[0] <= 0][-1:] == [1] for v in dflt[0]['vis'] if v['name'] in real):
+        return out
     for name, data in ents:
         if not data.startswith(b'MTA4') or name.startswith(('display', 'default')):
             continue
@@ -207,6 +212,45 @@ def face_gaps(pac, nud_data):
                 hidden += 1
         if hidden:
             out.append((name.replace('.mta', ''), hidden, frames + 1))
+    return out
+
+
+def body_hidden(pacs, nud_data):
+    """F6: [(pac, motion, frames hiding)] where a material_anime pac's motion entry hides the mesh slot that carries most
+    of the model's vertices (the port's body in a base slot: Bowser's shell moves hid Incineroar, v1's up special)"""
+    import mta
+    import nud
+    import omo
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix='.nud', delete=False) as f:
+        f.write(nud_data)
+    try:
+        sizes = {}
+        for m in nud.read(f.name):
+            sizes[m.name] = sizes.get(m.name, 0) + sum(p.nv for p in m.polygons)
+    finally:
+        os.unlink(f.name)
+    if not sizes:
+        return []
+    body = max(sizes, key=sizes.get)
+    out = []
+    for pac, data in pacs:
+        with tempfile.NamedTemporaryFile(suffix='.pac', delete=False) as g:
+            g.write(data)
+        try:
+            ents = omo.pac_read(g.name)
+        finally:
+            os.unlink(g.name)
+        for name, d in ents:
+            if not d.startswith(b'MTA4'):
+                continue
+            m = mta.read(d)
+            # an entry hiding every slot hides the whole fighter on purpose (Bowser's display.mta), the port too
+            if m['vis'] and all(v['keys'] and all(k[1] == 0 for k in v['keys']) for v in m['vis']):
+                continue
+            for v in m['vis']:
+                if v['name'] == body and any(k[1] == 0 for k in v['keys']):
+                    out.append((pac, name.replace('.mta', ''), sum(1 for k in v['keys'] if k[1] == 0)))
     return out
 
 
@@ -334,6 +378,15 @@ def check_model(inst, name, rep):
                             'hole / black face: the base\'s keys hide meshes that are part of the port\'s face; drive '
                             'the slots from Ultimate\'s visibility tracks): %s' % (tag, pac, len(gaps), ', '.join(
                                 '%s (%d of %d frames)' % g for g in gaps[:8])))
+        # F6 a material animation hiding the port's body (Incineroar v1: Bowser's up special / shell moves hid him)
+        pacs = [(p.split('/')[-1], inst.get(p)) for p in sorted(inst.glob(re.escape(d) + r'/material_anime_[^/]+\.pac'))]
+        if nd and pacs:
+            hid = body_hidden(pacs, nd)
+            if hid:
+                rep.add('ERROR', 'F6 body-hidden', '%s: %d material animation entries hide the slot carrying the model\'s '
+                        'body (the base\'s keys for its own meshes: Bowser\'s shell moves hid Incineroar, v1\'s up special; '
+                        'profile "shown" in tools/ultimate_fighter.py): %s' % (tag, len(hid), ', '.join(
+                            '%s %s' % (p, n) for p, n, _k in hid[:8])))
         # F5 the face pacs' entries name the fighter's own motions (GigaMac v3 - v23: none did, his face never moved)
         for pac, n, hit, ex in face_name_misses(inst, name, d):
             if n and not hit:
@@ -1781,6 +1834,37 @@ def check_body_effect_leaks(inst, name, rec, rep):
     if soft:
         rep.add('WARN', 'E12 effect-leak', 'following effects that outlive their move, ended only at a frame of their '
                 'script (a hit, a grab or a cancel skips it; kill them in the MSC at the status change): %s' % fmt(soft))
+
+
+def check_base_effects(inst, name, rec, rep):
+    """E17 base-effects (Incineroar v2: Bowser's Wait2 breath smoke puffed from Incineroar's mouth): a body effect script
+    that starts one of the base's own effect sets kept in the port's bank (its ids below the first of the port's own,
+    fighters/NAME/NAME_effects.json) on a motion that isn't a Final Smash one: Ultimate's motion has no effect script
+    (Wait2), so the base's stayed on Ultimate's animation. WARN; empty it (tools/gaogaen_build.py base_effects) or
+    list it in port.json base_scripts_kept"""
+    ids_path = os.path.join(ROOT, 'fighters', name, name + '_effects.json')
+    eff = scripts(inst, 'fighter/%s/script/animcmd/body/effect.bin' % name)
+    mt = inst.get('fighter/%s/script/animcmd/body/motion.mtable' % name)
+    if not eff or not mt or not os.path.exists(ids_path):
+        return
+    own = [int(v, 16) for k, v in json.load(open(ids_path)).items() if not k.startswith('_') and isinstance(v, str)]
+    if not own:
+        return
+    first = min(own)
+    hashes = list(struct.unpack('>%dI' % (len(mt) // 4), mt))
+    names = {acmd.crc(n): n for n in vocabulary()}
+    kept = {acmd.crc(k.lower()) for k in (load_port_cfg(name).get('base_scripts_kept') or {})}
+    left = []
+    for h, cmds in eff.items():
+        n = names.get(h, '')
+        if h in kept or n.startswith('final') or (h in hashes and hashes.index(h) >= 0x255 and not n):
+            continue
+        if any(('Graphic' in c.name or c.name.startswith('EFFECT')) and c.params and isinstance(c.params[0], int)
+               and c.params[0] >> 16 == first >> 16 and c.params[0] < first for c in cmds):
+            left.append(n or ('0x%X' % hashes.index(h) if h in hashes else '%08X' % h))
+    if left:
+        rep.add('WARN', 'E17 base-effects', '%d effect scripts start the base\'s own effects (its sets below 0x%07X in '
+                'the port\'s bank) on the port\'s moves: %s' % (len(left), first, ', '.join(sorted(left)[:20])))
 
 
 def check_msc_effect_leaks(inst, name, rec, rep):
@@ -4585,6 +4669,7 @@ def main():
     check_weapon_custom_source(a.name, rep)
     check_weapon_endless_effects(inst, a.name, rec, vanilla, rep)
     check_body_effect_leaks(inst, a.name, rec, rep)
+    check_base_effects(inst, a.name, rec, rep)
     check_weapon_step(inst, a.name, rec, rep)
     check_shield_damage(inst, a.name, rep)
     check_motions(inst, a.name, rec, rep)

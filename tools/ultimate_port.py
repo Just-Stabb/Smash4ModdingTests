@@ -485,6 +485,16 @@ def cmd_unpack_body(a):
     base = cfg['base']
     van = os.path.join(src['vanilla'], 'fighter', base, 'script/animcmd/body')
     os.makedirs(a.dest, exist_ok=True)
+    # port_sources "installed": {NAME: {"body": DIR, "vl": FILE}}: a port shipped before the framework (Incineroar v1:
+    # Bowser's universal-mechanics scripts) is rebuilt on its installed body scripts and vl file, not vanilla's: the
+    # roll-off, the user's edits and every earlier package's vl bytes stay (bug catalogue: "body scripts from vanilla")
+    inst = (src.get('installed') or {}).get(a.name) or {}
+    if inst.get('body'):
+        for f in ('game.bin', 'effect.bin', 'sound.bin', 'expression.bin', 'motion.mtable'):
+            shutil.copy(os.path.join(inst['body'], f), a.dest)
+        shutil.copy(inst['vl'], os.path.join(a.dest, 'vl.bin'))
+        print('%s: the installed body scripts (%s) and vl (%s)' % (a.dest, inst['body'], inst['vl']))
+        return
     for f in ('effect.bin', 'sound.bin', 'expression.bin', 'motion.mtable'):
         shutil.copy(os.path.join(van, f), a.dest)
     z = zipfile.ZipFile(os.path.join(ROOT, 'build/universal_mechanics_all.zip'))

@@ -49,7 +49,9 @@
   "fighter": "Bowser", "profile": "koopa", "vl_kind": "koopa",
   "ports": ["gaogaen"],
   "traps": [
-   "Part pacs koopapt1-3 / lhand / rhand are his own bones: keep them next to the new main.pac."
+   "Part pacs koopapt1-3 / lhand / rhand are his own bones: keep them next to the new main.pac.",
+   "His shell moves (up special, down air's landing, Fortress / Bomb) key koopa_body / Eye off in material_anime_body.pac: the port's body in that slot vanished (Incineroar v1); the koopa profile's shown slots stay on (ultimate_fighter.py KOOPA_SHOWN) [port_check F6].",
+   "His custom-move scripts (_c2 / _c3 / the fourth slot of each special) stay in game.bin and vl: empty the ones the port's specials don't play (tools/gaogaen_build.py orphans) [S14 / V1]."
   ]
  },
  "szerosuit": {

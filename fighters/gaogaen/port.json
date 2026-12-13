@@ -26,7 +26,10 @@
   "_max_bones": "v1's count (README v1: 143 bones on Bowser's koopa profile, no table-1 joints); v1's own skeleton isn't kept, so this is today's converter at that count (Bowser's horn stand-ins HornBRa / HornFL / HornFR / HornR folded)"
  },
  "motions": {
-  "add": []
+  "add": [
+   "C00Attack13"
+  ],
+  "_add": "v2: Ultimate's third jab (Bowser's motion table has Attack11 / Attack12 only): slot 0x52 (extra_kinds.json motions, the executable's table)"
  },
  "effects": {
   "own": [
@@ -100,17 +103,23 @@
   ],
   "tint_for": {},
   "hdr_white_for": [],
-  "bone_path": {}
+  "bone_path": {},
+  "kept_out": [
+   "gaogaen_belt_fire",
+   "gaogaen_chop_belt",
+   "gaogaen_final_bg",
+   "gaogaen_mouth_fire",
+   "gaogaen_revenge_end",
+   "gaogaen_smash_line"
+  ],
+  "_kept_out": "v2: in ef_gaogaen.eff, but no ACMD script plays them and his status code (lua2cpp_gaogaen, tools/recomp_hashes.py) builds none of their names"
  },
  "stats": {
   "jump_scale": [
    1.0,
    1.0
   ],
-  "override": {
-   "263": 2
-  },
-  "_override": "fighter_params_v2: 263 attack_combo_max stays 2 (Bowser's) while his jab is Bowser's moves: his motion pack and game scripts have Attack11 / Attack12 only, no Attack13 (Ultimate's 3 needs a jab-3 slot first)"
+  "_override": "v2: none (v1's 263 attack_combo_max 2 dropped: his jab 3 has its slot, 0x52, and its script; the stats step takes Ultimate's 3)"
  },
  "portraits": {
   "cross": null,
@@ -119,6 +128,12 @@
  "specials": {
   "msc": "gaogaen.c",
   "acmd": "specials_acmd.json",
-  "build": null
+  "build": "tools/gaogaen_build.py",
+  "build_args": [
+   "{model}",
+   "{base}",
+   "{pkg}"
+  ],
+  "_build_args": "MODEL KOOPA PKG: {base} = vanilla fighter/koopa (port_sources base_fighter_dirs.koopa); edits the package in place, after the scripts step"
  }
 }

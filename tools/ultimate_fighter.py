@@ -1201,17 +1201,43 @@ KOOPA_SLOTS = [
     ('koopa_Blink_VIS_O_OBJ', ['gaogaen_Blink_VIS_O_OBJShape']),
     ('koopa_Shell_VIS_O_OBJ', []),
 ]
+# Bowser's shell moves (up special, down smash / air, the special fall) hide his body / eyes / mouth in his
+# material_anime_body / face pacs and show the shell slots: Incineroar's whole body is the koopa_body slot, so v1's up
+# special hid him (port_check F6 body-hidden, F1). These slots are always on in every pac entry that keys them (profile
+# "shown"); his mouths follow Ultimate's own mouth tracks per frame (profile "drive"), the neutral one where Ultimate
+# shows a mouth with no slot here
+KOOPA_SHOWN = ('koopa_body_VIS_O_OBJ', 'koopa_Eye_VIS_O_OBJ')
+KOOPA_MOUTHS = {
+    'koopa_faceN_VIS_O_OBJ': ['gaogaen_FaceN_Mouth'],
+    'koopa_FaceOuchM_VIS_O_OBJ': ['gaogaen_Ouch_Mouth', 'gaogaen_HeavyHit_Mouth'],
+    'koopa_FaceTalkM_VIS_O_OBJ': ['gaogaen_Talk_Mouth', 'gaogaen_VoiceB_Mouth'],
+    'koopa_FaceDownM_VIS_O_OBJ': ['gaogaen_Bound_Mouth'],
+    'koopa_AttackM_VIS_O_OBJ': ['gaogaen_Attack_Mouth'],
+    'koopa_Capture_VIS_O_OBJ': ['gaogaen_Capture_Mouth', 'gaogaen_Capture_MouthFLIP'],
+    'koopa_HeavyOuch_VIS_O_OBJ': ['gaogaen_HeavyOuch_Mouth', 'gaogaen_HeavyOuch_MouthFLIP'],
+    'koopa_Cliff_VIS_O_OBJ': ['gaogaen_Heavyattack_Mouth'],
+    'koopa_Furafura_VIS_O_OBJ': ['gaogaen_Furafura_Mouth'],
+    'koopa_Escape_VIS_O_OBJ': ['gaogaen_Escape_Mouth', 'gaogaen_Escape_MouthFLIP'],
+    'koopa_Ottotto_VIS_O_OBJ': ['gaogaen_Ottotto_Mouth', 'gaogaen_Ottotto_MouthFLIP'],
+}
 KOOPA_JOINTS = {'TailNa': 'Tail1', 'TailNb': 'Tail2', 'TailNc': 'Tail3', 'TailNd': 'Tail4',
                 'LHornN': 'EarL', 'RHornN': 'EarR', 'LToe1stN': 'ToeL', 'LToe2ndN': 'ToeL', 'LToe3rdN': 'ToeL',
                 'RToe1stN': 'ToeR', 'RToe2ndN': 'ToeR', 'RToe3rdN': 'ToeR'}
+# Bowser's 17 special animations carry Incineroar's specials (v2; fighters/gaogaen/specials_acmd.json puts the
+# scripts in the same slots and gaogaen.c plays them): Darkest Lariat on D00SpecialN / AirN; Alolan Whip on the
+# Flying Slam's (SCatch / SAirCatch the start, SSquat the toss, SLanding the Lariat, SJump the Shoulder); Cross Chop
+# on D02SpecialHi / AirHi (the start) and the free fire-breath ones (NStart the dive, NEnd the landing, AirNStart the
+# air end, AirNEnd the hover); Revenge on D03SpecialLw / AirLw (the stance), LwLanding and SFall (the hit). v1 put
+# them on Bowser's statuses as they were (his breath / Flying Slam / Fortress / Bomb with Bowser's scripts)
 KOOPA_MOTIONS = {
-    'd00specialnstart': 'd00specialn', 'd00specialnend': 'd00specialn',
-    'd00specialairnstart': 'd00specialairn', 'd00specialairnend': 'd00specialairn',
-    'd01specialssquat': 'd01specialsstart', 'd01specialscatch': 'd01specialslariat',
-    'd01specialsaircatch': 'd01specialairslariat', 'd01specialsjump': 'd01specialsthrow',
-    'd01specialsfall': 'd01specialairsthrow', 'd01specialslanding': 'd01specialsend',
+    'd00specialn': 'd00specialn', 'd00specialairn': 'd00specialairn',
+    'd00specialnstart': 'd02specialairhifall', 'd00specialnend': 'd02specialhibound',
+    'd00specialairnstart': 'd02specialairhiend', 'd00specialairnend': 'd02specialairhiturn',
+    'd01specialscatch': 'd01specialsstart', 'd01specialsaircatch': 'd01specialairsstart',
+    'd01specialssquat': 'd01specialsthrow', 'd01specialslanding': 'd01specialslariat',
+    'd01specialsjump': 'd01specialsshoulder', 'd01specialsfall': 'd03specialairlw',
     'd02specialhi': 'd02specialhistart', 'd02specialairhi': 'd02specialairhistart',
-    'd03speciallw': 'd03speciallw', 'd03specialairlw': 'd03specialairlw', 'd03speciallwlanding': 'd03speciallwstart',
+    'd03speciallw': 'd03speciallwstart', 'd03specialairlw': 'd03specialairlwstart', 'd03speciallwlanding': 'd03speciallw',
     'd04finalstart': 'd04finalstart', 'd04finalend': 'd04finalend',
     'd04finalairstart': 'd04finalairstart', 'd04finalairend': 'd04finalairend',
     'a05squatb': 'a05squat', 'a05squatf': 'a05squat', 'e01specialszitabata': 'e01thrownf',
@@ -1219,6 +1245,9 @@ KOOPA_MOTIONS = {
     'i00swimend': 'i00swimrise', 'i00swimf': 'i00swim', 'j01appealhi': 'j01appealhir', 'j01appeals': 'j01appealsr',
     'j00entry': 'j00entryr',
 }
+# Bowser slots whose name Ultimate has an animation of, but another plays there: Revenge's stance on D03SpecialLw / AirLw
+# (Ultimate's d03speciallw / d03specialairlw are the hit, on LwLanding / SFall)
+KOOPA_MOTION_OVERRIDES = {'d03speciallw': 'd03speciallwstart', 'd03specialairlw': 'd03specialairlwstart'}
 # Pit's mesh slots for Steve: his body is one mesh (the face is in its texture; the eyes open / shut
 # are two small meshes); Pit's eyes, half blinks and expression eyes take one or the other; his
 # mouths, wings, bow / weapons, bracelets, boots and blush are left empty. Steve's held items (flint,
@@ -1556,8 +1585,9 @@ SZEROSUIT_MOTION_OVERRIDES = {'g04aircatch': 'd02specialairhi'}
 PROFILES = {
     'zelda': dict(slots=MESH_SLOTS, joints=JOINT_STANDINS, motions=MOTION_STANDINS, vis=VIS_SLOTS,
                   vis_default={'skirt_VIS_O_OBJ16': 1}, hidden=HIDDEN_SLOTS),
-    'koopa': dict(slots=KOOPA_SLOTS, joints=KOOPA_JOINTS, motions=dict(MOTION_STANDINS, **KOOPA_MOTIONS), vis={},
-                  vis_default={}, hidden=()),
+    'koopa': dict(motion_overrides=KOOPA_MOTION_OVERRIDES, slots=KOOPA_SLOTS, joints=KOOPA_JOINTS, motions=dict(MOTION_STANDINS, **KOOPA_MOTIONS), vis={},
+                  vis_default={}, hidden=(), shown=KOOPA_SHOWN,
+                  drive={'material_anime_face.pac': (KOOPA_MOUTHS, 'koopa_faceN_VIS_O_OBJ')}),
     # own_joints: the joint table bones that get a bone of their own (Skeleton.add_joint_bones; default
     # all). layers: Ultimate motions with another one baked over them (add_layers)
     'pit': dict(slots=PIT_SLOTS, joints={}, motions=dict(MOTION_STANDINS, **PIT_MOTIONS), vis=PIT_TOOL_VIS,
@@ -1864,7 +1894,15 @@ def face_vis(pac, old, mname, frames, vis_m, cprof, default=None):
     drive = cprof.get('drive', {}).get('material_anime_face.pac' if face else pac)
     if drive and vis_m:
         vis = drive_slots(vis, drive, vis_m, frames)
-    return vis
+    return shown_slots(vis, cprof)
+
+
+def shown_slots(vis, cprof, keyed=()):
+    """profile "shown": slots always on (the port's body in a base slot its own moves hide: Bowser's shell moves),
+    where the entry keys them or the pac's default does (keyed)"""
+    shown = cprof.get('shown', ())
+    names = {v[0] for v in vis} | set(keyed)
+    return [v for v in vis if v[0] not in shown] + [(slot, [(0, 1)]) for slot in shown if slot in names]
 
 
 RESULT_FACE_PACS = ('material_anime_face.pac', 'material_anime_face_lang.pac')
@@ -2081,10 +2119,24 @@ def build_motions(motion_dir, src_model, base, out, log=print, add=(), max_bones
                            for v in m['vis'] if v['name'] not in cprof['hidden'] and v['name'] not in cprof['vis'].values()]
                     vis += [(slot, [(0, cprof['vis_default'].get(slot, 0))]) for slot in cprof['vis'].values()]
                     vis += [(slot, [(0, 0)]) for slot in cprof['hidden']]
-                    d = mta.write(m['frames'], [], m['rate'], m['unk'], vis)
+                    d = mta.write(m['frames'], [], m['rate'], m['unk'], shown_slots(vis, cprof))
                 ents.append((name, d))
             os.makedirs(out + '/model/body/' + cdir, exist_ok=True)
             omo.pac_write(os.path.join(out, 'model/body', cdir, pac), ents)
+        # the base's other material animations (Bowser's material_anime_body.pac: the shell moves hide the body slot):
+        # every entry with the profile's "shown" slots on
+        src = os.path.join(cpath, 'material_anime_body.pac')
+        if cprof.get('shown') and os.path.exists(src):
+            ents = []
+            for name, d in omo.pac_read(src):
+                m = mta.read(d) if name.endswith('.mta') and d[:4] == b'MTA4' else None
+                if m and not m['mats']:                 # display.mta's eye materials kept as they are
+                    vis = [(v['name'], sorted(set((min(k[0], max(m['frames'] - 1, 0)), k[1]) for k in v['keys'])))
+                           for v in m['vis']]
+                    d = mta.write(m['frames'], [], m['rate'], m['unk'], shown_slots(vis, cprof))
+                ents.append((name, d))
+            os.makedirs(out + '/model/body/' + cdir, exist_ok=True)
+            omo.pac_write(os.path.join(out, 'model/body', cdir, 'material_anime_body.pac'), ents)
         done.append((os.path.join(out, 'model/body', cdir), os.path.join(out, 'model/body', cdir), cpath))
     # (Byleth v16) the result poses' faces (face.pac and face_lang.pac): result_faces
     if os.path.exists(os.path.join(base, 'motion', 'bodyresult', 'main.pac')) and done:

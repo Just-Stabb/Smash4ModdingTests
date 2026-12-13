@@ -277,11 +277,23 @@ def main():
         seq_names.update(re.findall(r'Hash40::new\("(seq_[a-z0-9_]+)"\)', open(path, errors='replace').read()))
     seq_names = {hash40(n): n for n in seq_names}
 
+    def row_for(bank_id, key):
+        """the soundlabeltable row of a bank: its own id's, else (a bank renumbered to the kind's own id:
+        ported_sound_ids_v1, tools/sound_bank_ids.py) its alias's (the base's id in reference/port_sound_ids.json),
+        which sound_alias_cave.py maps to it in the executable; the bank keeps its own id (Incineroar v2: se 46064
+        on Bowser's row 2016)"""
+        if any(r[0] == bank_id for r in table.rows):
+            return table.row_of(bank_id)
+        rec = sbi.load_json(sbi.IDS)['fighters'].get(folder, {})
+        alias = rec.get('alias', {}).get(key)
+        assert alias is not None, 'bank id %d: no soundlabeltable row and no %s alias for %s' % (bank_id, key, folder)
+        return table.row_of(alias)
+
     def build(kind, ult_path, lo, hi, want_id, want_row, tmpl_suffix):
         base_path = os.path.join(snd, 'snd_%s_%s.nus3bank' % (kind, a.name))
         data = open(base_path, 'rb').read()
         old_name, old_id = fb.binf(data)
-        old_row = table.row_of(old_id)
+        old_row = row_for(old_id, kind)
         old_tones = table.tones(old_row)
         if a.new_ids:
             bank_id = want_id if want_id is not None else max(i for i in taken if lo <= i < hi) + 1
@@ -374,7 +386,7 @@ def main():
     if os.path.exists(ouen) and os.path.exists(cheer + '.nus3audio'):
         data = open(ouen, 'rb').read()
         _n, oid = fb.binf(data)
-        first_label = next(t for t in table.tones(table.row_of(oid)) if t >= 0)
+        first_label = next(t for t in table.tones(row_for(oid, 'ouen')) if t >= 0)
         (cname, cblob, cvol), = [t for t in ult_tones(cheer)[0] if t[1]]
         blob, _f = bank(data, '', 'snd_vc_%s_ouen' % a.name, oid, [], template_tone(data), {first_label: (cblob, cvol)})
         open(os.path.join(out_fighter, 'sound', os.path.basename(ouen)), 'wb').write(blob)

@@ -85,6 +85,9 @@
         "id": 61,
         "name": "Incineroar",
         "subtitle": "Heel Pokémon"
+      },
+      "motions": {
+        "0x52": {"anim": "FitKoopaBodyMainC00Attack13", "flags": "0x4", "motion": "attack13 (jab 3: Bowser has a 2-hit jab, slot 0x52 is empty in his table)"}
       }
     },
     {

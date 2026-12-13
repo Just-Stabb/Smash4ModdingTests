@@ -1823,6 +1823,14 @@ def motion_frames(args, done):
         if byte(i, 2) != ent[0]['extra'][2]:
             print('  0x%03X %-16s cancel %2d (was %d)' % (i, name, ent[0]['extra'][2], byte(i, 2)))
             byte(i, 2, ent[0]['extra'][2])
+    # common motions that loop in Ultimate (motion_list flag 0x2) and play Ultimate's animation with no script to
+    # translate: the results screen's win waits and lose kept the base's byte 0 = 1 and held their last frame
+    # (Incineroar v2 on Bowser; port_check V1 vl-loop)
+    loops = {e['game'] for e in ml if e['flags'] & 2}
+    for name, i in sorted(common.items(), key=lambda kv: kv[1]):
+        if i < len(mt) and mt[i] == acmd.crc(name) and hash40('game_' + name) in loops and byte(i, 0):
+            byte(i, 0, 0)
+            print('  0x%03X %-16s loops (no script)' % (i, name))
     import ultimate_vl_blend
     ultimate_vl_blend.apply_blends(vf, ml)      # Ultimate's blend into each common motion (byte 1)
     open(args.mtable[1], 'wb').write(struct.pack('>%dI' % len(mt), *mt))

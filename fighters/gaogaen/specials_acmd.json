@@ -1,0 +1,20 @@
+{
+  "_about": "Incineroar's special scripts for tools/ultimate_acmd.py --translate: Ultimate file -> Smash 4 script name, in Bowser's special motion slots (fighters/gaogaen/README.md v2 'Specials'). Each slot's animation is the Ultimate one tools/ultimate_fighter.py KOOPA_MOTIONS puts under that slot's Bowser animation name, so no motion-table change is needed. gaogaen.c plays them: Darkest Lariat (status 0x152) specialn / specialairn; Alolan Whip on Bowser's Flying Slam statuses (0x15C / 0x15D start, 0x15E the toss, 0x161 the Lariat or Shoulder); Cross Chop (status 0x154) specialhi / specialairhi, then the hover, the dive, the landing; Revenge (status 0x155) speciallw / specialairlw, then the hit.",
+  "SpecialN": "specialn",
+  "SpecialAirN": "specialairn",
+  "SpecialSStart": "specialscatch",
+  "SpecialAirSStart": "specialsaircatch",
+  "SpecialSThrow": "specialssquat",
+  "SpecialSLariat": "specialslanding",
+  "SpecialSShoulder": "specialsjump",
+  "SpecialHiStart": "specialhi",
+  "SpecialAirHiStart": "specialairhi",
+  "SpecialAirHiTurn": "specialairnend",
+  "SpecialAirHiFall": "specialnstart",
+  "SpecialHiBound": "specialnend",
+  "SpecialAirHiEnd": "specialairnstart",
+  "SpecialLwStart": "speciallw",
+  "SpecialAirLwStart": "specialairlw",
+  "SpecialLw": "speciallwlanding",
+  "SpecialAirLw": "specialsfall"
+}

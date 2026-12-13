@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Incineroar's specials (fighters/gaogaen/README.md): his MSC and the special slots' scripts, on Bowser's.
+
+  python3 tools/gaogaen_build.py MODEL KOOPA PKG
+
+The pipeline's `specials` step (port.json specials.build), after `scripts` has translated his specials into
+Bowser's special slots (fighters/gaogaen/specials_acmd.json). MODEL: his converted model/body/c00 (the joints the
+Revenge aura follows); KOOPA: vanilla fighter/koopa (port_sources base_fighter_dirs.koopa: Flying Slam's throw for
+the fighters a thrown one hits); PKG: the package (its fighter/gaogaen, param/fighter), edited in place:
+- fighter/gaogaen/script/msc/gaogaen.mscsb from fighters/gaogaen/gaogaen.c, GAO_* below;
+- game.bin: Alolan Whip's grabs take Bowser's grab status (0xBE: his catch; Ultimate's 0x3F left the opponent
+  in a common capture Bowser's statuses never let go of); the hits (SpecialSLariat / SpecialSShoulder) are the
+  throw's release: the Throw_Specifier kind 0 gets the hit's numbers, kind 1 Bowser's, and the hit's place an
+  ON_FLAG(0x2100000D) (the flag his status 0x161 lets go at);
+- vl byte 5 of the special slots he plays: 0 (none in Ultimate; Bowser's 1 on his up special: port_check V1);
+- the special slots no special plays (Bowser's custom-move scripts, 0x211 - 0x254 outside specials_acmd.json):
+  their four scripts emptied and their vl group 1 bytes 2-5 zeroed (port_check S14 / V1 / E12 found Bowser's
+  custom side special, its grab and effects on them);
+- effect scripts that start Bowser's own effects (his bank's sets below Incineroar's first id: Bowser's Wait2
+  breath on Ultimate's Wait2, which has no effect script) outside Bowser's Final Smash slots: emptied.
+Run again after `scripts` (it reads what that step wrote); running it twice changes nothing more.
+"""
+import json
+import math
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import acmd  # noqa: E402
+import ultimate_acmd as U  # noqa: E402
+
+NAME = 'gaogaen'
+GDIR = os.path.join(ROOT, 'fighters', NAME)
+# Ultimate's vl.prc (fighter/gaogaen/param/vl.prc, ParamLabels' names), param_special_n / _hi / _lw [0]
+DIVE = (4.7, 302.0)               # special_air_hi_fall_speed / _vector
+DIVE_AIR = (5.3, 307.0)           # special_air_hi_fall_speed_for_air / _vector_for_air
+CONSTS = dict(
+    # Darkest Lariat: param_special_n
+    GAO_N_ACCEL='0.075f', GAO_N_MAX='0.5f', GAO_N_BRAKE='0.01f', GAO_N_AIR_VY='0.4f', GAO_N_AIR_ACCEL='0.06f',
+    GAO_N_AIR_VY_MAX='1.1f',
+    # Cross Chop: param_special_hi; the air start's rise GAO_HI_AIR_VY = sqrt(2 x 0.06 x 15): his ground rise
+    # (SpecialHiStart's root, ~50 units) x special_air_hi_start_y_mul 0.3, from FLAG_MOVE_TRANS (frame 9) with
+    # special_air_hi_accel_y (derived: Ultimate's status code isn't in the dumps)
+    GAO_HI_LR_STICK='0.3f', GAO_HI_START_X_MUL='0.8f', GAO_HI_AIR_VY='1.34f', GAO_HI_AIR_ACCEL='0.06f',
+    GAO_HI_TURN_ACCEL='0.01f', GAO_HI_TURN_VY_MAX='0.3f', GAO_HI_TURN_BRAKE='0.12f', GAO_HI_TURN_FRAME='10.0f',
+    GAO_HI_FALL_X='%.4ff' % (DIVE[0] * math.cos(math.radians(DIVE[1]))),
+    GAO_HI_FALL_Y='%.4ff' % (DIVE[0] * math.sin(math.radians(DIVE[1]))),
+    GAO_HI_FALL_X_AIR='%.4ff' % (DIVE_AIR[0] * math.cos(math.radians(DIVE_AIR[1]))),
+    GAO_HI_FALL_Y_AIR='%.4ff' % (DIVE_AIR[0] * math.sin(math.radians(DIVE_AIR[1]))),
+    # SpecialHiStart's damage! (DAMAGE_NO_REACTION_MODE_DAMAGE_POWER 11.99) frames 4 - 16
+    GAO_HI_ARMOR='11.99f', GAO_HI_ARMOR_START='4.0f', GAO_HI_ARMOR_END='16.0f',
+    # Revenge: SpecialLwStart's FLAG_STANCE_START 8 / STANCE_END 28; param_special_lw; the timer is
+    # special_lw_revenge_time 60 x the ExeFS's 60.0 (main.bin 0xaba084, the float at 0x4471e0c) frames
+    GAO_LW_STANCE_START='8.0f', GAO_LW_STANCE_END='28.0f', GAO_LW_AIR_Y_MUL='0.7f', GAO_LW_HIT_ACCEL='0.02f',
+    GAO_RV_BASE_ADD='0.5f', GAO_RV_ATTACK_MUL_ADD='0.075f', GAO_RV_RATE_MAX='3.0f', GAO_RV_CANCEL_PERCENT='36.0f',
+    GAO_RV_CORRECT_MAX='0.5f', GAO_RV_TIME='%d' % (60 * 60))
+# Revenge's aura (Ultimate's SpecialLwRevenge effect script: shoulderr / l, kneer / l, feelerca at z 3; feelerca
+# isn't one of his Smash 4 joints: its parent, the hip)
+AURA_JOINTS = dict(GAO_J_SHOULDER_R='shoulderr', GAO_J_SHOULDER_L='shoulderl', GAO_J_KNEE_R='kneer',
+                   GAO_J_KNEE_L='kneel', GAO_J_HIP='hip')
+# the effects gaogaen.c starts / ends by id (literal there, so port_check E12 / E15 read them): his ids file's
+EFFECTS = {0x343002C: 'gaogaen_revenge_aura', 0x3430016: 'gaogaen_belt_fire2', 0x3430017: 'gaogaen_belt_fire3',
+           0x343001A: 'gaogaen_chop_arm', 0x343001B: 'gaogaen_chop_hand', 0x343001C: 'gaogaen_chop_line'}
+GRAB_STATUS = 0xBE                 # Bowser's Flying Slam grabs (vanilla specialscatch / specialsaircatch)
+GRABS = ('specialscatch', 'specialsaircatch')
+THROWS = ('specialslanding', 'specialsjump')       # SpecialSLariat, SpecialSShoulder (specials_acmd.json)
+FINAL = range(0x255, 0x259)                        # Bowser's Final Smash (Giga Bowser), kept
+SPECIAL_SLOTS = range(0x211, 0x255)
+
+
+def compile_msc(src, out_path, consts):
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    text = open(src).read()
+    for k in sorted(consts, key=len, reverse=True):
+        text = text.replace(k, consts[k])
+    left = sorted(set(re.findall(r'\bGAO_[A-Z0-9_]+\b', text)))
+    assert not left, 'GAO_ names left: %s' % left
+    with tempfile.NamedTemporaryFile('w', suffix='.c', delete=False) as f:
+        f.write(text)
+    try:
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'msclang/msclang.py'), '-x', os.path.join(HERE, 'mscinfo.xml'),
+                            f.name, '-o', out_path], capture_output=True, text=True)
+        if r.returncode:
+            sys.exit('msclang failed:\n%s%s' % (r.stdout, r.stderr))
+    finally:
+        os.unlink(f.name)
+    assert os.path.getsize(out_path) > 0
+    return '%s: %d bytes' % (os.path.relpath(out_path), os.path.getsize(out_path))
+
+
+def consts(model):
+    out = dict(CONSTS)
+    j = U.joint_ids(model)
+    for k, n in AURA_JOINTS.items():
+        out[k] = '0x%X' % j[n]
+    ids = {k: v for k, v in json.load(open(os.path.join(GDIR, NAME + '_effects.json'))).items() if not k.startswith('_')}
+    for fx, n in EFFECTS.items():
+        assert int(ids[n], 16) == fx, '%s is %s now: change gaogaen.c' % (n, ids[n])
+    return out
+
+
+def p(c, field):
+    return c.params[c.info['syntax'].index(field)]
+
+
+def setp(c, field, v):
+    c.params[c.info['syntax'].index(field)] = v
+
+
+def special_s(game, vanilla):
+    """Alolan Whip's grab status and throw releases (module docstring)"""
+    log = []
+    for n in GRABS:
+        for c in game.scripts.get(acmd.crc(n), []):
+            if 'TargetStatus' in c.info['syntax'] and p(c, 'TargetStatus') != GRAB_STATUS:
+                setp(c, 'TargetStatus', GRAB_STATUS)
+                log.append('%s grab -> 0x%X' % (n, GRAB_STATUS))
+    kind1 = [c for c in vanilla.scripts[acmd.crc('specialslanding')] if c.name == 'Throw_Specifier' and p(c, 'Kind') == 1]
+    for n in THROWS:
+        sc = game.scripts.get(acmd.crc(n), [])
+        hits = [i for i, c in enumerate(sc) if c.name in ('Special_Hitbox', 'Extended_Special_Hitbox', 'Hitbox')
+                and p(c, 'ID') == 0]
+        if not hits:
+            continue                                   # done already
+        hb = sc[hits[0]]
+        t0 = [c for c in sc if c.name == 'Throw_Specifier' and p(c, 'Kind') == 0]
+        assert t0, '%s: no Throw_Specifier' % n
+        t = t0[0]
+        for tf, hf in (('Damage', 'Damage'), ('Angle', 'Angle'), ('KBG', 'KBG'), ('WBKB', 'FKB'), ('BKB', 'BKB'),
+                       ('Effect', 'Effect'), ('HitlagMult', 'Hitlag'), ('SFXLevel', 'SFXLevel'), ('SFXType', 'SFXType')):
+            setp(t, tf, p(hb, hf))
+        rest = [c for i, c in enumerate(sc) if i not in hits[1:] and not (c.name == 'Throw_Specifier' and p(c, 'Kind') == 1)]
+        k = rest.index(hb)
+        rest[k] = U.cmd('ON_FLAG', 0x2100000D)
+        rest.insert(rest.index(t) + 1, acmd.Command(kind1[0].ident, list(kind1[0].params)))
+        game.scripts[acmd.crc(n)] = rest
+        log.append('%s: throw %g%% %d deg, KBG %d, BKB %d (the hit\'s), released by ON_FLAG at its frame'
+                   % (n, p(t, 'Damage'), p(t, 'Angle'), p(t, 'KBG'), p(t, 'BKB')))
+    return log
+
+
+def orphans(body, vl_path, files):
+    """the special slots no special plays: four scripts emptied, vl bytes 2-5 zeroed"""
+    import fighter_param_vl as V
+    mt = open(os.path.join(body, 'motion.mtable'), 'rb').read()
+    h = list(struct.unpack('>%dI' % (len(mt) // 4), mt))
+    tr = json.load(open(os.path.join(GDIR, 'specials_acmd.json')))
+    played = {acmd.crc((v['name'] if isinstance(v, dict) else v).lower()) for k, v in tr.items() if not k.startswith('_')}
+    end = [acmd.Command(acmd.END)]
+    vf = V.load(vl_path, 'koopa')
+    gone, zeroed = [], []
+    for i in SPECIAL_SLOTS:
+        if i >= len(h) or not h[i]:
+            continue
+        if h[i] in played:                             # byte 5: none in Ultimate (Bowser's 1 on his up special)
+            (_p, t), = V.find(vf, 'm0[%d].5' % i, '0', {})
+            if t.value:
+                t.set(0)
+                zeroed.append('0x%X.5' % i)
+            continue
+        live = False
+        for f in files.values():
+            if [c for c in f.scripts.get(h[i], []) if c.ident != acmd.END]:
+                live = True
+                f.scripts[h[i]] = list(end)
+        if live:
+            gone.append('0x%X' % i)
+        for k in (2, 3, 4, 5):
+            (_p, t), = V.find(vf, 'm0[%d].%d' % (i, k), '0', {})
+            if t.value:
+                t.set(0)
+                zeroed.append('0x%X.%d' % (i, k))
+    open(vl_path, 'wb').write(vf.build())
+    return ['orphan special slots emptied: %s' % (', '.join(gone) or 'none'),
+            'their vl bytes zeroed: %s' % (', '.join(zeroed) or 'none')]
+
+
+def base_effects(body, eff):
+    """effect scripts starting Bowser's own sets (below his first id), outside the Final Smash: emptied"""
+    ids = [int(v, 16) for k, v in json.load(open(os.path.join(GDIR, NAME + '_effects.json'))).items() if not k.startswith('_')]
+    first = min(ids)
+    mt = open(os.path.join(body, 'motion.mtable'), 'rb').read()
+    h = list(struct.unpack('>%dI' % (len(mt) // 4), mt))
+    final = {h[i] for i in FINAL if i < len(h)}
+    out = []
+    for k, sc in eff.scripts.items():
+        if k in final:
+            continue
+        if any(('Graphic' in c.name or c.name.startswith('EFFECT')) and c.params and isinstance(c.params[0], int)
+               and first >> 16 == c.params[0] >> 16 and c.params[0] < first for c in sc):
+            eff.scripts[k] = [acmd.Command(acmd.END)]
+            out.append('0x%X' % h.index(k) if k in h else '%08X' % k)
+    return ['effect scripts with Bowser\'s own effects emptied: %s' % (', '.join(out) or 'none')]
+
+
+def main():
+    model, koopa, pkg = sys.argv[1:4]
+    fighter = os.path.join(pkg, 'fighter', NAME)
+    body = os.path.join(fighter, 'script/animcmd/body')
+    print(compile_msc(os.path.join(GDIR, NAME + '.c'), os.path.join(fighter, 'script/msc', NAME + '.mscsb'), consts(model)))
+    files = {fn: acmd.ACMDFile.load(os.path.join(body, fn + '.bin')) for fn in ('game', 'effect', 'sound', 'expression')}
+    vanilla = acmd.ACMDFile.load(os.path.join(koopa, 'script/animcmd/body/game.bin'))
+    log = special_s(files['game'], vanilla)
+    log += orphans(body, os.path.join(pkg, 'param/fighter/fighter_param_vl_%s.bin' % NAME), files)
+    log += base_effects(body, files['effect'])
+    for fn, f in files.items():
+        f.save(os.path.join(body, fn + '.bin'))
+    print('\n'.join(log))
+
+
+if __name__ == '__main__':
+    main()

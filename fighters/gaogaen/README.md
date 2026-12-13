@@ -99,11 +99,95 @@ air-jump x 0.9 -> 1.0, 17 full hop 33 -> 31.6, 18 short hop 15.7 -> 14.4, 19 dou
 brake y 0.0075 -> 0.015, 27 fast fall 2.224 -> 2.816, 28-32 landing lag n / f / b / hi / lw 20 / 24 / 40 / 28 / 40 -> 11 / 14
 / 11 / 8 / 16, 33 weight 130 -> 116, 81 jab 2 window 30 -> 24, 82 jab 3 window 0 -> 32 (unused while 263 is 2). Already
 Ultimate's: 13 (0.9), 21 (0.01), 34 jumps (2), 86 / 264 (no rapid jab), 262 (combo kind hit), 268 (normal jumps).
-- **263 jab count kept at Bowser's 2** (`port.json` `stats.override`): Ultimate's is 3, but his jab is still Bowser's
-  moves: his motion pack has `Attack11` / `Attack12` only (no Attack13 motion, no Attack13 game script), so a third jab
-  would start a move he has nothing for. Give him Ultimate's 3 once he has a jab 3 (drop the override).
+- **263 jab count kept at Bowser's 2** (`port.json` `stats.override`) until v2: Ultimate's is 3, but his jab was still
+  Bowser's moves (no Attack13 motion or script). v2 gives him jab 3 and drops the override (below).
 - Not from Ultimate (no equal quantity, left as Bowser's): 39 / 40 soft / hard landing lag (1 / 5; Ultimate's
   landing_frame_light 1, landing_frame 3, landing_heavy_frame 8: not the same quantity, `ultimate_stats.REPORT`), 46
   shield break height 39.6 (Ultimate's shield_break_y 44: no fitted rule), 50 GFX size 2 (1.8), and every other word
   outside MAP / SIZE (camera boxes, items, footstool ...). 4-6 walk thresholds 0.2 / 0.5 / 0.75 are already Ultimate's.
 - `port_check gaogaen` over the result: P1 - P4 clean (P2 INFO: the 263 override).
+
+## v2 (`$S/incineroar_v2.zip`): his own moveset (Ultimate's scripts, specials, cancel windows), v1's bugs fixed
+
+The whole fighter through the framework (`tools/ultimate_port.py run gaogaen ... --out $S/gao_build`), over the user's
+install (v1 + texture-id / sound-id / low-model / results / size / stats fixes) and Persistent trails crash fix.
+
+**Sources** (port_sources.json; the user's Drive files unzipped one to a directory under `$S/gao_src/`): Ultimate's
+`fighter/gaogaen` motions + motion_list, `vl.prc` (`param_special_*`), the scripts (WuBoytH's lua2cpp dump; the
+recompiled NRO `gen_nro_eh_o2` for the status code), `ef_gaogaen.eff` and `system/common/ef_common.eff`, the sound
+bank (nus3audio), `fighter/common/param/fighter_param.prc`, and the ExeFS `main.bin` (port_sources ult_exefs) for
+Revenge's rate. Not found: his fur physics data in a form Smash 4 takes; footage of his moves (none of the user's
+clips is of him), so the effects are compared with Ultimate's files only (fx_render).
+
+**v1's bugs (the user's install audited with `port_check`: 26 errors) and what v2 does:**
+- Bowser's up special / shell moves hid his body (**F6** body-hidden, new check): Ultimate's specials on their own
+  statuses (below); the profile's `shown` slots keep the body mesh shown in every material animation.
+- Bowser's moves under his animations (**C1** cancel frames not Ultimate's): every move's script is now
+  Ultimate's (scripts step: game / effect / sound / expression) and every vl cancel byte Ultimate's motion_list
+  cancel frame (n 85, s_start 64, s_throw 80, shoulder 45, lariat 50, lw_start 59, lw 27, the Cross Chop parts 0);
+  the MSC statuses he plays test `CancelModule(0x2713)`.
+- No jab 3 (**M8** / P2 263 = 2): Ultimate's `Attack13` in slot 0x52 (`tools/extra_kinds.json` motions: the
+  executable's motion table entry 0x52 = crc32 `FitKoopaBodyMainC00Attack13`, rpx 0x04BA38B0 = 0x004D1779 /
+  0x04BA38B4 = 4), its script, and fighter_param 263 = 3 (Ultimate's). No rapid jab (Ultimate has none).
+- Bowser's breath smoke on his Wait2 and other base effect scripts on Ultimate's motions (**E17** base-effects,
+  new check, WARN): the scripts that start Bowser's own sets are emptied (`tools/gaogaen_build.py`).
+- Bowser's leftover vl bytes on the special slots he doesn't play (**V1** 7 slots) and win waits / lose playing once
+  (**V1** loop): the unplayed slots' scripts and bytes 2-5 zeroed; Ultimate's looping motions byte 0 = 0
+  (`ultimate_acmd.py`).
+- Effects that outlived their move (**E12**: belt fire, chop, final smoke): ended in the MSC (`gao_frame`) as
+  Ultimate's `EFFECT_OFF_KIND` does (emission stops).
+- Face / eyelid holes (**F1**): v2's rebuilt face pacs show no hole (F1 clean over v2); Bowser's eyelid pac is an
+  overlay (its default shows none of its meshes), which port_check now skips.
+- Alolan Whip's grab box with a fighter hitbox out (**S14**): the catch is Bowser's grab (target status 0xBE).
+- Revenge's turns without the model's turn (**S26**): `PostureModule(0x1)` + `(0x2)`.
+- The MSC (**C3**): rebuilt on Bowser's universal-mechanics source (`universal_mechanics.py fighters/koopa/koopa.c`
+  compiles byte-identical to the user's installed `gaogaen.mscsb`: it is vanilla Bowser + today's universal
+  mechanics), now `fighters/gaogaen/gaogaen.c`.
+- Not fixed: fur physics (none in Smash 4's form); Bowser's Final Smash (Giga Bowser) is still his; Kirby's copy is
+  Bowser's.
+
+**Specials** (`gaogaen.c` "Incineroar's specials", constants from `tools/gaogaen_build.py`, scripts by
+`specials_acmd.json`; each slot plays the Ultimate animation `ultimate_fighter.py` KOOPA_MOTIONS puts there):
+- **Darkest Lariat** (status 0x152, specialn / specialairn): Ultimate's script; movement from `param_special_n`
+  (stick 0.075 a frame up to 0.5, brake 0.01; air rise 0.4, gravity 0.06 up to 1.1).
+- **Alolan Whip** (Bowser's Flying Slam statuses): the catch (0x22D / air 0x229), the toss (SpecialSThrow 0x23D,
+  status 0x15E), then the hit in status 0x161: SpecialSLariat (0x239) when special was pressed during the toss, else
+  SpecialSShoulder (0x235). The throw lets go at the hit's frame (Throw_Specifier = the hit's numbers: Lariat 20 % at
+  145, KBG 40, BKB 88; Shoulder 12 % at 105, KBG 34, BKB 128). APPROXIMATED: the timing choice (Ultimate's is the
+  press timing against `critical_frame` 46 and the rope rebound), no ropes / rebound / Failure, the bystander hitbox
+  of the Lariat dropped, the air version on the ground scripts.
+- **Cross Chop** (status 0x154): start (armor 11.99 on frames 4 - 16: SpecialHiStart's damage-power flag), hover
+  (`param_special_hi` turn accel 0.01, max 0.3, brake 0.12, a turn on the stick back), dive (4.7 at 302 degrees,
+  5.3 at 307 from the air: `fall` / `for_air`), bound on landing (speed x 1.0 / y 1.3). APPROXIMATED: the air start's
+  rise 1.34 (derived), `fall_2` vectors unused, no 35-frame end landing.
+- **Revenge** (status 0x155): stance frames 8 - 28 (FLAG_STANCE_START / END) super armor; a hit there is taken back
+  off his percent, he turns to the attacker (nearest opponent) and plays the counter (0x251 / air 0x231); air
+  stance keeps 0.7 of his fall speed, the counter falls 0.02. **The rate** is Ultimate's ExeFS code
+  (main.bin 0xaba000 - 0xaba260, read with capstone): each countered hit adds
+  `(1 - (1 - correct_max 0.5) x (rate - 1) / (rate_max 3 - 1)) x (base_add 0.5 + attack_mul_add 0.075 x damage)`
+  (rate 1 with none), capped at rate_max 3.0 (rate_max_team 1.5 for a team-mate's hit: not done, Smash 4 rarely
+  counters one), and sets a timer of revenge_time 60 x 60.0 = 3600 frames. The damage there is the stored hit's /
+  hit_damage_mul (0.4): the full hit's damage, as v2 records it. Spent on his next hit that lands outside
+  Revenge (the "connected this frame" variable), or after 36 % taken (cancel_percent), a KO or the timer.
+  APPROXIMATED: Smash 4 has no attack-power multiplier, so the trait marker's damage bits stand in, nearest the
+  rate (x1.6 / x1.1 kb for rate < 1.8, x2 below 2.6, else x3.2); the counter hit itself isn't boosted (the buff starts
+  as the status ends); whether Ultimate's counter takes 0.4 x the damage isn't read (v2: none); hit_stop_mul 1.5
+  not done. The aura `gaogaen_revenge_aura` (endless) on shoulders, knees and belt while it lasts, stopped with it.
+
+**Effects**: 40 sets of `ef_gaogaen.eff` converted (`vfxb_to_ptcl.py`, Ultimate's own shaders on the universal
+path), Ultimate's sys_* through `--extra-eff`; the lariat's costume-0 tint (1, 0.1, 0.1) on every costume
+(APPROXIMATED: Ultimate's script picks a colour per costume, `LAST_PARTICLE_SET_COLOR` by INT_COLOR). fx_render
+(`$S/gao_fx/`): forward smash, Darkest Lariat (Ultimate's 6-pass loop not unrolled by fx_render's reader: the
+converted is right) and Cross Chop's start match in colour and shape; **open:** Revenge's `gaogaen_revenge_start`
+fire rings (fireRing, an eft2 type-6 mesh sent along the emitter's -Z with random X / Z tilt and a Y spin) stand
+upright in the converted bank's own vertex program and lie nearly flat in Ultimate's; Cross Chop's `chop_arc` shows
+two faint streaks where Ultimate's is edge-on. `EFFECT_FOLLOW_FLIP` arcs (chop_arc, sys_spin_wind) are mirrored
+by the game per facing (port_check E1 WARN).
+
+**Stats**: the stats step over the user's file (263 = 3 now; size and the rest as fighter_params_v2).
+
+**Checks**: `tools/gaogaen_specials_test.py` (the MSC in the VM: Revenge's armor window, the counter, the turn, the
+rate and its stacking, the timer, the spend / loss rules; Cross Chop's phases; Alolan Whip's toss to the hit;
+Darkest Lariat's movement; the effect sweep): 0 problems. `port_check gaogaen` over the user's install +
+Persistent trails crash fix + v2: 0 errors (WARN E1 FLIP arcs, E3 four Smash 4 common effects, E7 FLASH, M2 / M5 / M6
+as before).
