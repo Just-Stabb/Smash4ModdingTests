@@ -263,3 +263,48 @@ Chop's fall_2, the bound, its landing / end): 0 problems. `tools/power_mul_test.
 E1 FLIP arcs, E3 four Smash 4 common effects, E7 FLASH, M2 / M5 / M6), E8 192 costume tests setting a colour. v3
 ships `gaogaen.mscsb`, `effect.bin`, `gaogaen.010d0000.ptcl` (the lariat untinted) and the executable; game.bin and
 the vl file are v2's.
+
+## v4 (`$S/incineroar_v4.zip`, installed over v3): the user's v3 field bugs
+
+Every item below also says why `tools/gaogaen_specials_test.py` passed while the game failed, and what now checks it.
+
+**The executable** (`INSTALL_TO_code/cross_f.rpx`): v3's (`4edb0479`) with `tools/gaogaen_motion_flags.py` alone (test
+`tools/gaogaen_motion_flags_test.py`): 40 words of gaogaen's motion table (the table kind_expand copied from Bowser's,
+0x04BA3620, descriptor 0x04BA35D0) set to Ultimate's motion_list bits, move 0x4 / loop 0x2, each original word asserted;
+a second run adds nothing; stacks with the Kirby builder.
+
+| user report (v3) | cause | v4 | from / check |
+|---|---|---|---|
+| Cross Chop and Alolan Whip don't move him | Bowser's table flags 0x0 under Ultimate's 0x84: the root's rise / dash drawn as an offset and snapped back; the MSC kept Bowser's kinetic types | flag 0x4 on 0x219 / 0x229 / 0x22D / 0x231 / 0x241 / 0x245 / 0x251 / 0x255 / 0x257; each phase of Cross Chop a re-entry of the status with its kinetics in main (SPECIAL_HI / _TURN / _FALL / _BOUND); the Whip's air start on the motion energy | motion_list; lua2cpp 0x720581d4b0, 0x7205816830, 0x72058181c4; M13 slot-flags, test motion_flags / cross_chop (the test ran the MSC only, never the table) |
+| Darkest Lariat loops with no input | Bowser's fire-breath loop bit 0x2 on special_n | bit cleared; vl byte 0 = 1 on every de-looped and every unplayed special slot | special_n main 0x7205825e60 (is_end -> Wait / Fall); test darkest_lariat_end, motion_flags (GAO_VL) |
+| down tilt leaves him crouching | not a bug: Ultimate's AttackLw3 main (0x7200087550) ends in SQUAT_WAIT (the constant at 696, as status_Squat's), Smash 4's func_282 -> 0x12 the same; the last pose is SquatWait's | unchanged | tell us if you mean something else (the frame he can act, the pose) |
+| jab 1 - 3 grow | Ultimate's compensate_scale tracks converted as inherited scale | converter applies it; **forward air kept as it was (the user's choice)** in `ultimate_fighter.py` COMPENSATE_KEEP | M14 scale-compensate |
+| down / side special keep his fall | the base's kinetic type kept in the air | Ultimate's air kinetics (Revenge 0x7205813e50, the Whip's air catch, the toss) | test air_momentum |
+| HUD / stock icon / CSS show Bowser | no chr_00 / 10 / 11 / 12 / 13 / 70 / 90 / chrn / stock_90 of his own shipped | 47 files from Ultimate's chara art (ui-SSBU chara_0 - 7) over the user's own `*_Incineroar_*` files (their frames): chr_00 x 8, chr_10, chr_11 / 12 / 13 x 8, chr_70, chr_90 x 2, chrn_11 / 12 / 40, stock_90 x 8 | U1 is an ERROR for a port missing any (it was INFO); fits by hand in port.json (`cross`, `set_fits`, `hexes`) |
+| Bowser leftover params | words the stats map didn't cover | 18 more words from Ultimate (39 / 40 landing lag, 46 shield break height, 54 tread jump, 59 / 60 / 64 item walk / throw, 67 / 68 ledge jump, 76, 96 result scale, **98 respawn platform 1.3 (was 1.9)**, 118 - 121 camera box, 188 / 189 star KO); only his row changed | `ultimate_stats.py` MAP; P5 base-params (new: ERROR for a map word still the base's, WARN for the base's own unmapped words) |
+| up special landing: Smash 4's explosion, a low fast bounce | the translator kept the Smash 4 stand-in 0x1000022 (sys_bomb_b is an ef_common group); the bound had no move flag | Ultimate's sys_bomb_b: P_CmnBombGround1 + Main2 + Start2, one set each (16 emitters a set at most), no colour set on the call (as Ultimate's script); the bound 14.8 high, 26 frames (v3: 6.1, 20) | effect_specialhibound; test effects (GAO_EFF), bounce |
+| (found) Win2, CatchDash | Ultimate has no effect script there; Bowser's (Smash 4 common effects) stayed | emptied; the translator now does it for every such motion | E3 |
+
+**The effect bank**: three sets added (in name order, so every common set after them moved up 3, 0x343003D -> 0x3430040
+...): v4 ships the **efc** with the ptcl (v3 shipped the ptcl alone over v2's efc, fine while the sets didn't change);
+v3's effect.bin renumbered (all 155 id parameters, EFFECT_FLIP's flipped ids and LANDING_EFFECT_FLIP / DOWN_EFFECT
+included, each checked to land on the same set name). New check E18 bank-pair.
+
+**Still the Smash 4 stand-in**: sys_screw (0x100005E, the up special's screw): not in ef_common.eff.
+
+**Unmapped words still Bowser's** (P5 WARN, 99; no Ultimate label for them): the item grab boxes (143 - 150), tag
+height 113, the zoom / target camera (117, 122, 125, 126, 129, 131), the cursor (134 - 137), the walk / run cycle
+frames (270 - 277: Bowser's animation lengths, under Ultimate's animations), the attack effect colours (317 - 327),
+the egg / freeze / bury sizes (181 - 197), the screen-KO depth (305 / 306), the shoot walk / dash (62 - 66), wall jump
+71, height 97. Each needs its own reading; none is in `params_base_kept` yet.
+
+**Not done in v4** (found, not fixed): the belt fire's glow / motion, in general and in Revenge (lead: vl
+`special_lw_revenge_emmisive_scale_max` 1.0 / `_min` 0.1, Ultimate's emissive by the rate); the glowing fur lines in
+Revenge; the hit / success poses; the darker look facing left (tangent handedness under the mirror not yet measured);
+the ftilt / dash attack speed lines' height (the translation is Ultimate's: top, y 11, z -13 / EFFECT_FOLLOW_FLIP y 7.5,
+z 8, so the converted attack_line / speedline sets are the suspects: an fx_render comparison is next); the ropes; the fur.
+
+**Checks**: `gaogaen_specials_test.py` with GAO_PAC / GAO_VBN / GAO_RPX / GAO_VL / GAO_EFF / GAO_FX on the v4 files: 0
+problems (v3's effect.bin / v2's vl fail the new checks). `gaogaen_motion_flags_test.py`: 0 problems. `port_check
+gaogaen` over the user's install + Persistent trails crash fix + v2 + v3 + v4: 0 errors (warnings: B1 effect / sound /
+expression leftovers, E1, E3 sys_screw, E7 FLASH, M2 / M5 / M6, S23 finalstart).

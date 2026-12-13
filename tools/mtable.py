@@ -183,6 +183,22 @@ def motion_table(rpx, kind):
                         if t and isd(t):
                             parts[part] = [at(t + 4 * m) for m in range(cnt)]
                 return {'desc': base + 4 * i, 'count': cnt, 'main': main, 'parts': parts}
+    # a new kind's table (kind_expand.py's copy) lives in the grown text, not in .data: every loaded section
+    import kind_expand as K
+    img = K.Image(rpx)
+    for sbase, sdata in img.mem:
+        for o in range(0, len(sdata) - 8, 4):
+            if struct.unpack_from('>I', sdata, o)[0] != kind:
+                continue
+            p = struct.unpack_from('>I', sdata, o + 4)[0]
+            try:
+                tbl, cnt = img.w(p), img.w(p + 4)
+                if not 200 < cnt < 2000:
+                    continue
+                main = [(img.w(tbl + 8 * k), img.w(tbl + 8 * k + 4)) for k in range(cnt)]
+            except KeyError:
+                continue
+            return {'desc': sbase + o, 'count': cnt, 'main': main, 'parts': {}}
     sys.exit('no motion table for kind %d' % kind)
 
 

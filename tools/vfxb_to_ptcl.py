@@ -3093,6 +3093,19 @@ def rotation_xyz(rot):
             @ np.array([[1, 0, 0], [0, ca, -sa], [0, sa, ca]]))
 
 
+def extra_sets(x, sname):
+    """an --extra-eff SET: an emitter set's name (P_CmnAttackLine), SET+SET+... (one effect of several sets), or an
+    effect's own name in the file (sys_bomb_b: ef_common.eff's name table, a group of sets or one)"""
+    k = sname.lower()
+    if '+' in k:
+        return tuple(x.effects[v] for v in k.split('+'))
+    if k in x.effects:
+        return x.effects[k]
+    if k in getattr(x, 'groups', {}):
+        return tuple(x.groups[k])
+    return x.named[k]
+
+
 def set_name(prefix, ult):
     return prefix + ult[len('P_Edge'):] if ult.startswith('P_Edge') else prefix + ult.replace('P_', '')
 
@@ -3217,8 +3230,20 @@ def main():
         x = vfxb.Eff(path)
         SRGB_TEXTURES.update(t for t, f in x.formats().items() if f & 0xFF == 6)
         sources.append((x, x.textures()[0], x.images(),
-                        [(n, x.effects[sname.lower()]) for n, sname in (w.split('=') for w in wanted)]))
+                        [(n, extra_sets(x, sname)) for n, sname in (w.split('=') for w in wanted)]))
     ids, done, dropped = {}, {}, []
+
+    def set_label(eff, si):
+        return '+'.join(eff.sets[i] for i in si) if isinstance(si, tuple) else eff.sets[si]
+
+    def set_emitters(eff, si):
+        # several sets played as one effect (an ef_common group, SYS_BOMB_B): their emitters in one set
+        out = []
+        for i in (si if isinstance(si, tuple) else (si,)):
+            for e in eff.emitters(i):
+                e['_set'] = eff.sets[i]
+                out.append(e)
+        return out
 
     def convert_source(src, eff, names, images, wanted):
         prims, prim_index = eff.primitives(), {}
@@ -3227,12 +3252,12 @@ def main():
                 ids[name] = done[src, si_ult]
                 continue
             made, log = [], []
-            for e in promote_children(eff.emitters(si_ult)):
+            for e in promote_children(set_emitters(eff, si_ult)):
                 notes = []
                 if e.get('_promoted_from'):
                     notes.append('a child of %s, as an emitter of its own (promote_children), from frame %d' % (
                         e['_promoted_from'], e['emission']['start']))
-                e['_set'] = eff.sets[si_ult]
+                e.setdefault('_set', set_label(eff, si_ult))
                 templates.no_graft = name in no_graft or '%s/%s' % (name, e['name']) in no_graft
                 templates.test_white1 = name in white1 or '%s/%s' % (name, e['name']) in white1
                 templates.hdr_white = name in hdr_white or '%s/%s' % (name, e['name']) in hdr_white
@@ -3307,17 +3332,17 @@ def main():
                     made.append((em, e['name']))
                 log.append('    %-24s %s' % (e['name'], '; '.join(dict.fromkeys(notes))))
             if not made:
-                print('%-30s %s: nothing convertible' % (name, eff.sets[si_ult]))
+                print('%-30s %s: nothing convertible' % (name, set_label(eff, si_ult)))
                 print('\n'.join(log))
                 dropped.append(name)
                 continue
             if len(made) > MAX_EMITTERS:
                 log.append('    %d emitters: the first %d kept' % (len(made), MAX_EMITTERS))
                 made = made[:MAX_EMITTERS]
-            sname = set_name(a.prefix, eff.sets[si_ult])
+            sname = set_name(a.prefix, eff.sets[si_ult[0]] + 'Grp' if isinstance(si_ult, tuple) else eff.sets[si_ult])
             si = p.new_set(sname, [m[0] for m in made], [m[1] for m in made])
             ids[name] = done[src, si_ult] = (0x300 + a.kind) << 16 | ef.add(si + 1)
-            print('%-30s %-28s -> %-28s 0x%07X  %d emitters' % (name, eff.sets[si_ult], sname, ids[name], len(made)))
+            print('%-30s %-28s -> %-28s 0x%07X  %d emitters' % (name, set_label(eff, si_ult), sname, ids[name], len(made)))
             print('\n'.join(log))
     convert_source(0, *sources[0])
     for bp in a.bone_path:

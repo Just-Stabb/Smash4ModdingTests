@@ -1662,6 +1662,40 @@ def _euler_mats(rx, ry, rz):
     return np.stack([euler_mat(a, b, c) for a, b, c in zip(rx, ry, rz)])
 
 
+# Ultimate motions whose tracks' compensate_scale is left as the converter had it before v4 (the parent's scale passed
+# on to the child): Incineroar's forward air looks the way the user likes it so ("I like forward air this way, it can
+# stay", v3): fighters/gaogaen/README.md
+COMPENSATE_KEEP = {'gaogaen': ('c05attackairf',)}
+
+
+def compensate_scale(anim, tracks, parent, bind, keep=False):
+    """Ultimate's segment scale compensation (a track's compensate_scale: the bone doesn't inherit its parent's own
+    scale, as Maya's joints): the bone's local becomes T x diag(1 / parent's local scale) x R x S (the order
+    ssbh_wgpu applies: scale, rotation, compensation, translation), the parent's scale from its track (frame by frame)
+    or its bind local. Smash 4 has no such flag: without this a scaled parent (Incineroar's jab 3 ShoulderL x 1.5) grew
+    every child with it ("jab 1-3 have incorrect scale increases", user v3). keep: leave the motion as it was
+    (COMPENSATE_KEEP). Returns the compensated bones"""
+    if keep:
+        return []
+    done = []
+    comp = {n.name for g in anim.groups if g.group_type.name == 'Transform' for n in g.nodes
+            for t in n.tracks if getattr(t, 'compensate_scale', False)}
+    orig = {b: tracks[b] for b in tracks}            # the parents' own scales, before any bone is compensated
+    for b in sorted(comp):
+        p = parent.get(b)
+        if b not in tracks or p is None:
+            continue
+        pm = orig[p] if p in orig else np.broadcast_to(bind[p], tracks[b].shape)
+        sp = np.linalg.norm(pm[:, :3, :3], axis=1)                     # [F, 3]: the parent's local scale
+        if np.allclose(sp, 1.0, atol=1e-5):
+            continue
+        m = np.array(tracks[b], dtype=np.float64)
+        m[:, :3, :3] = m[:, :3, :3] / sp[:, :, None]                    # diag(1 / sp) applied after R x S
+        tracks[b] = m
+        done.append(b)
+    return done
+
+
 def ult_tracks(anim, frames):
     """{bone: [F, 4, 4] local (column vectors)}, {visibility name: [F] bool}"""
     out, vis = {}, {}
@@ -1728,10 +1762,26 @@ def helper_constraints(src):
     return list(s.hlpb_data.read_hlpb(path).orient_constraints)
 
 
-def pose(sk, tracks, frames, constraints):
+def _trs(m):
+    """[F, 4, 4] -> the nearest translation x rotation x scale (column lengths, the rotation the polar factor): what an
+    omo key can hold (no shear)"""
+    sc = np.linalg.norm(m[:, :3, :3], axis=1)
+    u, _s, vt = np.linalg.svd(m[:, :3, :3] / sc[:, None, :])
+    r = u @ vt
+    out = np.zeros(m.shape)
+    out[:, :3, :3] = r * sc[:, None, :]
+    out[:, :3, 3] = m[:, :3, 3]
+    out[:, 3, 3] = 1
+    return out
+
+
+def pose(sk, tracks, frames, constraints, by_world=False):
     """our bones' [F, 4, 4] locals for one motion: Ultimate's animated locals (the bind where a bone
     has no track), the folded chains multiplied, the helper bones turned by their orient constraints
-    (a share of the source bone's turn away from its bind, axis by axis, in the parent bone's frame)"""
+    (a share of the source bone's turn away from its bind, axis by axis, in the parent bone's frame).
+    by_world (a motion with compensated scale: its locals sheared, which an omo key can't hold): each bone's
+    local is taken from Ultimate's world against its parent's world as the omo will have it (translation x rotation
+    x scale), so the shear a key drops doesn't add up down the chain (Incineroar's hands under a scaled arm)"""
     loc = {u: tracks.get(u, np.broadcast_to(sk.ult_local[u], (frames, 4, 4))) for u in sk.ult_names}
 
     def ult_world(name, cache):
@@ -1770,6 +1820,14 @@ def pose(sk, tracks, frames, constraints):
         for u in chain[1:]:
             m = m @ loc[u]
         out.append(m)
+    if by_world:
+        cache, world = {}, []
+        for i, (name, p, _h, chain) in enumerate(sk.bones):
+            pw = world[p] if p is not None and 0 <= p < i else np.broadcast_to(np.eye(4), (frames, 4, 4))
+            if chain:
+                want = np.broadcast_to(ult_world(chain[-1], cache), (frames, 4, 4))
+                out[i] = _trs(np.linalg.inv(pw) @ want)
+            world.append(pw @ np.broadcast_to(out[i], (frames, 4, 4)))
     return out
 
 
@@ -2057,6 +2115,9 @@ def build_motions(motion_dir, src_model, base, out, log=print, add=(), max_bones
             anim = s.anim_data.read_anim(os.path.join(motion_dir, have[ult]))
             frames = int(round(anim.final_frame_index)) + 1
             tracks, vis = ult_tracks(anim, frames)
+            comp = compensate_scale(anim, tracks, sk.ult_parent, sk.ult_local,
+                                    keep=ult in COMPENSATE_KEEP.get(os.path.basename(os.path.dirname(os.path.dirname(
+                                        os.path.dirname(motion_dir.rstrip('/'))))), ()))
             if ult in prof.get('layers', {}):
                 tracks = add_layers(tracks, frames, prof['layers'][ult], motion_dir, have)
             for uname, keys in (extra_vis or {}).get(ult, {}).items():
@@ -2064,7 +2125,7 @@ def build_motions(motion_dir, src_model, base, out, log=print, add=(), max_bones
                 for f, on in sorted(keys, key=lambda kv: kv[0]):     # a frame's keys in their order
                     st[min(int(f), frames - 1):] = bool(on)
                 vis[uname] = st
-            locs = pose(sk, tracks, frames, constraints)
+            locs = pose(sk, tracks, frames, constraints, by_world=bool(comp))
             entries.append((name, omo_bytes(head, locs, sk, frames)))
             if folder == 'body':
                 frames_of[name[:-4]] = frames

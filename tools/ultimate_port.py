@@ -91,14 +91,23 @@ def used_effects(src, ult):
 
 
 def common_sets(names, eff_path):
-    """{sys name: ef_common.eff emitter set} by Ultimate's naming (P_Cmn + the words); unmatched -> None"""
+    """{sys name: ef_common.eff emitter set} by Ultimate's naming (P_Cmn + the words), else by the file's own name
+    table (an effect of several sets: NAME, NAME#2, ... one set each, ultimate_acmd.py playing them together:
+    sys_bomb_b = P_CmnBombGround1 + P_CmnBombMain2 + P_CmnBombStart2, Incineroar v4's Cross Chop bound); unmatched
+    -> None"""
     import vfxb
-    sets = {s.lower(): s for s in vfxb.Eff(eff_path).sets}
+    eff = vfxb.Eff(eff_path)
+    sets = {s.lower(): s for s in eff.sets}
     out = {}
     for n in names:
         raw = n[4:].split('_')
         tries = ['p_cmn' + ''.join(COMMON_WORDS.get(w, w) for w in raw), 'p_cmn' + ''.join(raw)]
         out[n] = next((sets[t] for t in tries if t in sets), None)
+        if out[n] is None and n.lower() in eff.named:
+            out[n] = eff.sets[eff.named[n.lower()]]
+        elif out[n] is None and n.lower() in eff.groups:
+            for k, i in enumerate(eff.groups[n.lower()]):
+                out[n if not k else '%s#%d' % (n, k + 1)] = eff.sets[i]
     return out
 
 
@@ -409,6 +418,7 @@ def plan(name, out):
                    '--s4-base', base.capitalize(), '--out', pkg] + (['--stock-icon'] if p.get('stock_icon', True) else [])
                   + (['--cross', p['cross']] if p.get('cross') else [])
                   + [x for k, v in sorted((p.get('set_fits') or {}).items()) for x in ('--set-fit', '%s=%s' % (k, v))]
+                  + [x for k, v in sorted((p.get('hexes') or {}).items()) for x in ('--hex', '%s=%s' % (k, v))]
                   + (['--sets', ','.join(p['sets'])] if p.get('sets') else [])))
     steps.append(('check', 'the package against every bug class so far', [py, t('port_check.py'), name, pkg]))
     return steps
