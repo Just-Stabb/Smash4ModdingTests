@@ -486,12 +486,11 @@ the user installed.
 `sound/config/commonsoundtable.csb` (62 records) gives record 0x40 = Bowser's (47/43 48/43 3D/43, chant 0/8C8), but that
 file would replace the user's, which already carries the other added kinds' records (Squirtle v6 extras 3: records 62 -
 67, Incineroar's 64 among them; Byleth userdata_v2 0x44, built on the user's file; Giga Mac 0x46). So it is not
-shipped; the user's installed `data/sound/config/commonsoundtable.csb` is needed to check record 64 and add it if it
-is missing (`fighter_extras.py common THEIRS OUT --only gaogaen`).
+shipped. The user's installed `data/sound/config/commonsoundtable.csb` (sent after the v6 build) already has record
+64, so nothing is needed.
 
 **Checks**:
 - `gaogaen_specials_test.py` on the v5 install + the v6 MSC / pac: 0 problems, 252 ok.
 - `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4, kirby_copies_v1, v5, v6 and the user's
-  result_param.bin / soundlabeltable.bin (`--rpx` v5's executable): 1 error, 53 warnings. The error is A3
-  common-voices (commonsoundtable.csb record 64: no csb in the chain, see above); with the vanilla-built csb added as a
-  diagnostic layer, 0 errors.
+  result_param.bin / soundlabeltable.bin / commonsoundtable.csb (`--rpx` v5's executable): 0 errors, 53 warnings
+  (A4: no victory fanfare record in bgm_fighter.fbb, a warning; noted in the package README).
