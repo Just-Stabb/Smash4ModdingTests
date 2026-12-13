@@ -3803,7 +3803,7 @@ name-tag text written to its PLAYERINFO +0xE8. 0196's gaps: `res_waiting_mii_<n>
 placeholder for a player without a picture. `CEMU_SMASH4_ROOM_PLAYERS` = host (default) / game. The netplay hello 0101-0197. Details:
 docs/with-friends-piggyback.md 29; cemu/README.md "0197".
 
-**0198** (no run yet): the numbers where the room battle's PLAYERINFO is built. Kit 0197's run: the controls agreed, the numbers didn't
+**0198** (kit 0198's run: the numbers, colours, controls and results agreed; refused at frame 1 for the fighter entries, see 0199): the numbers where the room battle's PLAYERINFO is built. Kit 0197's run: the controls agreed, the numbers didn't
 (the guest "P1:1/1,P2:0/0" again). Online, 0x03015844 builds only this console's own slot (0x02909B18), so the practice's H1 saw one
 slot. The battle's PLAYERINFO is built again later by another caller of 0x03012D34, from the own-first table (0x02909BB4: MENUSAVE
 +0x490 [key]), before phase 9's enter. H2 0x03012E0C (`lwz r12, 0x98(r30)`, 0x03012D34's one read of the number) gives every build
@@ -3811,6 +3811,18 @@ in phases 7 - 9 the host's number, and a human's controls id 0x78. A late check 
 way and names its writer (`CEMU_SMASH4_ROOM_PLAYERS_LATE` = fix / check). H3 0x0222E638 keeps the guest's places' pads (MENUSAVE
 +0x4AC) at its own numbering after the results, so its select panel keeps its controller. A watch line logs each change of +3 / +0xC,
 with a line right before battle frame 1. The netplay hello 0101-0198. Details: docs/with-friends-piggyback.md 30; cemu/README.md "0198".
+
+**0199** (no run yet): the room battle's fighter entries, the friend heart, the plate's spare picture. Kit 0198's run was refused at
+battle frame 1 for "g.e0" / "g.e1" alone (each FighterEntry's match record +0x80 - +0x9EC; the fighters, RNG and ground the same),
+and its descriptor had no per-word data. The descriptor now lists each record's words (`~g.e<i>.w`) and each player's PLAYERINFO
+without its texts (`~pi.P<n>`), so a refusal names the offsets and both values. E1, the entries' take at the agreement (the first
+frame, F0 saved, before the first step; a room battle, both sides' `~entries.take`): a word swapped between two entries gets this PC's
+own player's value (the same on both PCs, every player local as in F2), any other the host's, written to memory, F0's copy and the
+shadow (`CEMU_SMASH4_ROOM_ENTRIES_TAKE` = first / off). F1 0x028BCAA8 (`mr r4, r30`, the online select's name plate's `friend_mc`
+visibility from the friend list) gives r4 = 0: no friend heart, the display only (`CEMU_SMASH4_ROOM_FRIEND_HEART` = hide / show).
+The host's white square: 0x0333F094's handle table was full (-1 at 0x0333F180); C1 keeps a checked spare texture for that. The room
+select stays own-first: its local panel i is bound to place i's pad (0x0289E98C ...). The netplay hello 0101-0199. Details:
+docs/with-friends-piggyback.md 31; cemu/README.md "0199".
 
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent.
 

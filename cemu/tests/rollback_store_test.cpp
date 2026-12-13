@@ -122,7 +122,10 @@
 // fix). 0198: the same test with the game's real order (the practice builds this console's own slot only, the battle's PLAYERINFO built
 // again after it by another caller of 0x03012D34; H2 in the build, the late check at M1 with a writer the watch names, H3's places' pads
 // after the results, the line before battle frame 1; 0197's behaviour fails as kit 0197's run did).
-// Build and run against a Cemu tree with patches 0101-0198 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0199: the room battle's fighter entries (TestEntries0199: the descriptor's words, a refusal naming them, E1's take on two PCs'
+// FighterEntries modelled), the name plates' friend heart (F1), C1's spare texture (a make that finds the texture table full; 0198's
+// behaviour fails: the words not named, the first frame refused, the heart shown, the picture refused).
+// Build and run against a Cemu tree with patches 0101-0199 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -6938,7 +6941,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0198" && build.size() >= 20);
+	CHECK(patches == "0101-0199" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6953,15 +6956,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0198, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0199, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0198 here, "
-		"0101-0127 there; this build: patches 0101-0198, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0199 here, "
+		"0101-0127 there; this build: patches 0101-0199, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9441,7 +9444,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0198\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0199\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12614,7 +12617,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0198\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0199\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13371,7 +13374,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0198\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0199\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13706,7 +13709,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0198\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0199\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13920,7 +13923,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0198\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0199\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14116,8 +14119,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0198\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0198\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0199\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0199\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15265,7 +15268,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0198");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0199");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15559,8 +15562,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0198, commit local (the protocol "
-		"both PCs need: patches 0101-0198") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0199, commit local (the protocol "
+		"both PCs need: patches 0101-0199") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15570,12 +15573,12 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0198 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
+	// 2. the hello: the protocol 0101-0199 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0198" && s_netBuildId == "0198 local");
+	CHECK(s_netHelloPatches == "0101-0199" && s_netBuildId == "0199 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0198\n") != std::string::npos && h.find("\n~build=0198 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0199\n") != std::string::npos && h.find("\n~build=0199 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -16244,7 +16247,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0198\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0199\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16540,7 +16543,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0198\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0199\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19687,7 +19690,7 @@ static void TestFriendsProbe0183()
 	RbFpInstall();
 	CHECK(s_fp7On && s_fpHooked == hooked6 + 1 && memory_readU32(RB_FP7_NAME) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (1 hook; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0198): this PC's player (the station 0x7e123456, the name "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0199): this PC's player (the station 0x7e123456, the name "
 		"\"\xC3\x85nne-Marie\" from smash4_net_name.txt)", std::size(s_fp7Words))));
 	CHECK(summary().find("level 7 (pass 7 (0183): pass 6 on two PCs") != std::string::npos);
 	// 2. the link up: the hellos both ways; nn_fp's friend the other PC's player, its Mii and name; not joinable until it hosts
@@ -21257,8 +21260,8 @@ static void TestFriendsProbe0185()
 	CHECK(s_fp7On && s_fp185On && s_fpHooked == hooked7 + 1 && memory_readU32(RB_FP185_GREETING) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0198)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0198" && s_netBuildId == "0198 local");
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0199)", std::size(s_fp7Words) + std::size(s_fp185Words))));
+	CHECK(s_netHelloPatches == "0101-0199" && s_netBuildId == "0199 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -21670,7 +21673,7 @@ static void TestRoomQuit0187()
 	CHECK(s_fp7On && s_rmqOn && s_rmqCss && !s_rmuAlone && hooked() && s_fpHooked == hooked7 + 6 && s_fp6Pid == pid);
 	CHECK(has(fmt::format("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): Quit in the waiting stage goes back to "
 		"the room's character select", std::size(s_rmqWords))));
-	CHECK(s_netHelloPatches == "0101-0198");
+	CHECK(s_netHelloPatches == "0101-0199");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22135,7 +22138,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0198" && s_netBuildId == "0198 local");
+	CHECK(s_netHelloPatches == "0101-0199" && s_netBuildId == "0199 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22733,7 +22736,7 @@ static void TestRoomRematch0190()
 	CHECK(has(fmt::format("[rm] 0190: placed (1 hook, {} code words as read, the same in both exes): the waiting stage's start machine held at "
 		"its dispatch 0x02FDC2A0", std::size(s_rmrWords))) && has("CEMU_SMASH4_ROOM_GUEST_QUIT=css, CEMU_SMASH4_ROOM_LEAVE=fast, "
 		"CEMU_SMASH4_ROOM_RULES_HOLD=5000 ms"));
-	CHECK(s_netHelloPatches == "0101-0198");
+	CHECK(s_netHelloPatches == "0101-0199");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -23413,7 +23416,7 @@ static void TestJoin0191()
 	CHECK(s_fp191On && s_fp191Direct);
 	CHECK(has(fmt::format("[fp] 0191: the receive with lib::net's drain off ({} code words checked, the same in both exes; no hook): "
 		"CEMU_SMASH4_ROOM_DRAIN=direct", std::size(s_fp191Words))));
-	CHECK(has("the netplay hello's protocol 0101-0198") && s_netHelloPatches == "0101-0198");
+	CHECK(has("the netplay hello's protocol 0101-0199") && s_netHelloPatches == "0101-0199");
 
 	// B. this PC hosts, lib::net's byte 0: the room's messages kept until the guest is in; the 0x8D tried while the listener isn't the hub
 	// (kept first, taken at the third frame); delivered with the byte 0 (nothing written in lib::net); the 0x8E to all reaches the guest,
@@ -24025,7 +24028,7 @@ static void TestRoomPerPlayer0194()
 	CHECK(has(fmt::format("[rm] 0194: placed (1 hook, {} code words as read, the same in both exes): CEMU_SMASH4_ROOM_QUIT=css (per player): a "
 		"player who goes back to the select goes ALONE", std::size(s_rmuWords))) && has("that player ALONE (0194: 'Q' on the room link, the other "
 		"PC waits in its waiting stage)"));
-	CHECK(s_netHelloPatches == "0101-0198");
+	CHECK(s_netHelloPatches == "0101-0199");
 	setenv("CEMU_SMASH4_ROOM_QUIT", "both", 1);
 	install();
 	CHECK(s_rmqCss && !s_rmuAlone && s_rmuOn && has("CEMU_SMASH4_ROOM_QUIT=both (0187 / 0190's: the quit takes the other PC back too)"));
@@ -26362,6 +26365,7 @@ static void TestProfileIcon0196()
 	using namespace Pi196;
 	using namespace Smash4ProfileIcon;
 	PPCInterpreter_t cpu{};
+	s_piSpareOn = false;                                 // (0199's spare left out here: TestEntries0199 has it)
 	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0196_profile_icon.log").string();
 	if (s_log.is_open())
 		s_log.close();
@@ -26815,7 +26819,7 @@ static void TestProfileIcon0196()
 		d = RbFp7HelloMake(h);
 		d.resize(d.size() - 3);                          // (a cut tail: not taken)
 		CHECK(RbFp7HelloRead(d, r) && !r.iconTail);
-		CHECK(s_netHelloPatches == std::string("0101-0198"));
+		CHECK(s_netHelloPatches == std::string("0101-0199"));
 	}
 
 	// L. the link: the other PC's hello with the tail: this PC's picture sent ('I', paced), acknowledged ('i'); held in a battle; the
@@ -27081,6 +27085,7 @@ static void TestProfileIcon0196()
 	s_piBoxOn = false;
 	s_piProf = RbPiTex();
 	s_piCall = call0;
+	s_piSpareOn = true;
 }
 
 // 0197: the room battle's players the same on both PCs (TestRoomPlayers0197). Phase 7's PLAYERINFO build modelled: 0x03015844's loop
@@ -27210,7 +27215,7 @@ static void TestRoomPlayers0197()
 		has(fmt::format("the name tags' controls: 0150's hook at 0x030b97a0 placed ({} code words checked)", std::size(s_f2CtlWords))));
 	CHECK(has(fmt::format("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): "
 		"CEMU_SMASH4_ROOM_PLAYERS=host", std::size(s_rc8Words))) && has("CEMU_SMASH4_ROOM_PLAYERS_LATE=fix"));
-	CHECK(s_netHelloPatches == "0101-0198" && s_netBuildId == "0198 local");
+	CHECK(s_netHelloPatches == "0101-0199" && s_netBuildId == "0199 local");
 	auto bridge = [&](bool inRoom, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -27724,6 +27729,426 @@ static void TestRoomPlayers0197()
 		"another writer, the results' places modelled): H2 in every build of phases 7 - 9, the late check at phase 9's enter naming the "
 		"writer, H3's places, the line before battle frame 1; with 0197's behaviour (or without the late check / H3) %u expectations fail: %s\n",
 		fails198, fail198Text.c_str());
+}
+
+// 0199: the room battle's fighter entries (the descriptor's words, a refusal naming them, E1's take at the agreement on both PCs), the
+// name plates' friend heart (F1), C1's spare texture (the plate's picture when the texture table is full). The fails list: what 0198
+// does (no words in the descriptor, no take: the first frame refused; the heart shown; the picture refused)
+static void TestEntries0199()
+{
+	using namespace Pi196;
+	using namespace Smash4ProfileIcon;
+	const auto cfg0 = s_netCfg;
+	const bool rmmOn0 = s_rmmOn;
+	const uint32 arms0 = s_rmmArms;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0199_entries.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	std::string failText;
+	uint32 fails = 0;
+	auto without = [&](const char* what, bool failsWithout) {
+		if (!failsWithout)
+			return;
+		fails++;
+		failText += failText.empty() ? what : std::string("; ") + what;
+	};
+	unsetenv("CEMU_SMASH4_ROOM_ENTRIES_TAKE");
+	unsetenv("CEMU_SMASH4_ROOM_FRIEND_HEART");
+	constexpr size_t npos = std::string::npos;
+
+	// A. the words as a descriptor value: the non-zero big-endian words, "0" when none; the parse; the words that differ
+	{
+		const uint8 rec[16] = { 0, 0, 0, 0, 0, 0, 0, 5, 0xDE, 0xAD, 0xBE, 0xEF, 0, 0, 0, 0 };
+		const uint8 zero[16] = {};
+		CHECK(Smash4Net::RecordWordsText(rec, 0, 16) == "4:5,8:deadbeef" && Smash4Net::RecordWordsText(zero, 0, 16) == "0");
+		CHECK(Smash4Net::RecordWordsText(rec, 8, 12) == "8:deadbeef");
+		std::map<uint32_t, uint32_t> m;
+		CHECK(Smash4Net::RecordWordsParse("4:5,8:deadbeef", m) && m.size() == 2 && m[4] == 5 && m[8] == 0xDEADBEEF);
+		CHECK(Smash4Net::RecordWordsParse("0", m) && m.empty());
+		for (const char* bad : { "4:5,4:6", "3:1", "x:1", "4:", ":4", "4:5,", "4:5,8", "4:123456789", "", ",4:5", "4:5,,8:1" })
+			CHECK(!Smash4Net::RecordWordsParse(bad, m));
+		CHECK(Smash4Net::RecordWordsDiff("4:5,8:deadbeef", "4:5,8:deadbeee,c:1") == "+0x8 here deadbeef, there deadbeee; +0xc here 00000000, "
+			"there 00000001");
+		CHECK(Smash4Net::RecordWordsDiff("4:5,8:deadbeef", "8:deadbeef", 12) == "+0x4 here 00000005, there 00000000");
+		CHECK(Smash4Net::RecordWordsDiff("4:5,8:1,c:1", "0", 1) == "+0x4 here 00000005, there 00000000; and 2 more");
+		CHECK(Smash4Net::RecordWordsDiff("4:5", "4:5") == "the same words" && Smash4Net::RecordWordsDiff("4:5", "zz") == "(the words couldn't be read)");
+	}
+
+	// B. a refusal names the words (g.e<i>'s, and PLAYERINFO's in the "also" part); the take's keys never refuse on their own
+	{
+		const std::string here = "g=1111\ng.e0=aaaa\n~g.e0.w=80:ffffffff,6c0:1ff0101\n~pi.P1=0:1\n~pi.P1.t=01\n~entries.take=will\n";
+		const std::string there = "g=2222\ng.e0=bbbb\n~g.e0.w=80:ffffffff,6c0:ff0101\n~pi.P1=0:1,c:1\n~pi.P1.t=02\n~entries.take=done\n";
+		const std::string c = Smash4Net::Compare(here, there);
+		CHECK(c.find("g.e0: here aaaa, there bbbb (FighterEntry 0's match record +0x80 - +0x9EC, the words that differ: +0x6c0 here 01ff0101, "
+			"there 00ff0101)") != npos);
+		CHECK(c.find("PLAYERINFO P1 differs: +0xc here 00000000, there 00000001") != npos && c.find("PLAYERINFO P1's texts (its names) differ") != npos);
+		CHECK(Smash4Net::Compare("g=1\n~g.e0.w=80:1\n~pi.P1=0:1\n~entries.take=will\n", "g=1\n~g.e0.w=80:2\n~pi.P1=0:2\n~entries.take=failed\n").empty());
+		// C. what a take can settle: the rules; with both sides' ~entries.take the fighter entries' records ("g", "g.e<i>") too
+		CHECK(Smash4Net::TakeableDiff(here, there));
+		CHECK(!Smash4Net::TakeableDiff("g=1111\ng.e0=aaaa\n", "g=2222\ng.e0=bbbb\n~entries.take=will\n"));
+		CHECK(!Smash4Net::TakeableDiff(here + "g.f0=1\n", there + "g.f0=2\n") && !Smash4Net::TakeableDiff(here + "stage=1\n", there + "stage=2\n"));
+		CHECK(Smash4Net::TakeableDiff("rules=1\ng=1\n", "rules=2\ng=1\n") && Smash4Net::TakeableDiff(here + "rules=1\n", there + "rules=2\n"));
+	}
+
+	// D. E1: two PCs' FighterEntries (the host's player the slot 0, the guest's the slot 1). +0x6C0 a "this console's player" mark: each
+	// PC's own player's 01ff0101, the other's 00ff0101 (swapped between the PCs); +0x700 a word of the host's 0x11, the guest's 0x22
+	constexpr uint32 ET_FM = 0x41000000, ET_FE[2] = { 0x41010000, 0x41020000 };
+	constexpr uint32 REC = G_FE_RECORD_END - G_FE_RECORD;
+	struct Pc
+	{
+		std::vector<uint8> rec[2];
+		uint32 self = 0;
+		Smash4Net::Kind kind = Smash4Net::Kind::Host;
+		int state = RC_ET_WILL;
+	};
+	auto setw = [&](Pc& pc, uint32 i, uint32 off, uint32 v) {
+		for (uint32 b = 0; b < 4; b++)
+			pc.rec[i][off - G_FE_RECORD + b] = (uint8)(v >> (24 - 8 * b));
+	};
+	auto getw = [&](const Pc& pc, uint32 i, uint32 off) {
+		const uint8* p = &pc.rec[i][off - G_FE_RECORD];
+		return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) | ((uint32)p[2] << 8) | p[3];
+	};
+	auto makePc = [&](uint32 self) {
+		Pc pc;
+		pc.self = self;
+		pc.kind = self == 0 ? Smash4Net::Kind::Host : Smash4Net::Kind::Join;
+		for (uint32 i = 0; i < 2; i++)
+		{
+			pc.rec[i].assign(REC, 0);
+			setw(pc, i, 0x80, 0xFFFFFFFF);
+			setw(pc, i, 0x9C, i);
+			setw(pc, i, 0x6C0, i == self ? 0x01FF0101 : 0x00FF0101);
+		}
+		setw(pc, 0, 0x700, self == 0 ? 0x11 : 0x22);
+		return pc;
+	};
+	memset(memory_base + ET_FM, 0, 0x200);
+	memory_writeU32(G_FIGHTER_MGR, ET_FM);
+	memory_writeU32(ET_FM + 0x18, 2);
+	for (uint32 i = 0; i < 2; i++)
+	{
+		memset(memory_base + ET_FE[i], 0, G_FE_SIZE);
+		memory_writeU32(ET_FM + 0x24 + 4 * i, ET_FE[i]);
+		memory_writeU32(ET_FE[i] + 4, i);                // (the PLAYERINFO slot)
+	}
+	for (uint32 sl = 0; sl < 8; sl++)
+		memory_writeU8(RB_PLAYERINFO + sl * RB_PLAYERINFO_STRIDE + 2, 2);   // (no one)
+	auto enter = [&](const Pc& pc) {
+		for (uint32 i = 0; i < 2; i++)
+			memcpy(memory_base + ET_FE[i] + G_FE_RECORD, pc.rec[i].data(), REC);
+		Fp4Room();
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SELF, (uint8)pc.self);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_VALID, 1);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 0, 0);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SLOTS + 2, 1);
+		s_netCfg.kind = pc.kind;
+		s_etState = pc.state;
+	};
+	auto leave = [&](Pc& pc) {
+		for (uint32 i = 0; i < 2; i++)
+			memcpy(pc.rec[i].data(), memory_base + ET_FE[i] + G_FE_RECORD, REC);
+		pc.state = s_etState;
+	};
+	auto descOf = [&](Pc& pc) {
+		enter(pc);
+		const std::string d = RbNetDescriptor();
+		leave(pc);
+		return d;
+	};
+	auto take = [&](Pc& pc, const std::string& theirs, const std::string& ours) {
+		enter(pc);
+		const std::string d = RbNetTake(theirs, ours, pc.kind == Smash4Net::Kind::Host ? "join" : "host");
+		leave(pc);
+		return d;
+	};
+	s_rmmOn = true;
+	s_rmmMark = true;
+	s_rmmArms = 1;
+	RcEtReset();
+	CHECK(s_etMode == RC_ET_FIRST);
+	Pc host = makePc(0), guest = makePc(1);
+	const std::string hD = descOf(host), gD = descOf(guest);
+	CHECK(hD.find("\n~g.e0.w=80:ffffffff,6c0:1ff0101,700:11\n") != npos && hD.find("\n~g.e1.w=80:ffffffff,9c:1,6c0:ff0101\n") != npos &&
+		hD.find("\n~entries.take=will\n") != npos && hD.find("~pi.P") == npos);
+	const std::string cmp = Smash4Net::Compare(hD, gD);
+	CHECK(cmp.find("g.e0: here ") != npos && cmp.find("(FighterEntry 0's match record +0x80 - +0x9EC, the words that differ: +0x6c0 here "
+		"01ff0101, there 00ff0101; +0x700 here 00000011, there 00000022)") != npos);
+	CHECK(cmp.find("(FighterEntry 1's match record +0x80 - +0x9EC, the words that differ: +0x6c0 here 00ff0101, there 01ff0101)") != npos);
+	CHECK(Smash4Net::TakeableDiff(hD, gD) && Smash4Net::TakeableDiff(gD, hD));
+	{
+		// 0198's descriptor: no words (its refusal said "g.e0: here .., there .." alone)
+		auto strip = [](const std::string& d) {
+			std::string out, line;
+			std::istringstream in(d);
+			while (std::getline(in, line))
+				if (line.compare(0, 4, "~g.e") != 0 && line.compare(0, 4, "~pi.") != 0 && line.compare(0, 9, "~entries.") != 0)
+					out += line + "\n";
+			return out;
+		};
+		const std::string c198 = Smash4Net::Compare(strip(hD), strip(gD));
+		CHECK(!c198.empty() && c198.find("g.e0: here ") != npos);
+		without("a refusal names the fighter entries' words that differ and both values", c198.find("the words that differ") == npos);
+		CHECK(!Smash4Net::TakeableDiff(strip(hD), strip(gD)));
+	}
+	// the host takes from the guest's descriptor: the swapped mark its own player's (01ff0101) in both entries, +0x700 its own (0x11)
+	const uint32 shadowPage = (ET_FE[1] + 0x6C0) & ~(RB_PAGE - 1);
+	s_rbShadow[shadowPage] = std::vector<uint8>(RB_PAGE, 0);
+	const uint32 takes0 = s_etTakes;
+	const std::string hN = take(host, gD, hD);
+	CHECK(host.state == RC_ET_DONE && hN.find("\n~entries.take=done\n") != npos && s_etTakes == takes0 + 1);
+	CHECK(getw(host, 0, 0x6C0) == 0x01FF0101 && getw(host, 1, 0x6C0) == 0x01FF0101 && getw(host, 0, 0x700) == 0x11);
+	CHECK(s_rbShadow[shadowPage][(ET_FE[1] + 0x6C0) - shadowPage] == 0x01);   // (F0's attribution shadow too: RbRfPoke)
+	s_rbShadow.erase(shadowPage);
+	CHECK(has("[rm] 0199 +") && has("E1, the room match ") && has("(the agreement, F0's saved copy written too; this PC the host, the other "
+		"PC's words (the swapped ones this PC's own player's, the rest the host's)): the records of entries 0, 1 differed: 1 words written: "
+		"e1 +0x6c0 00ff0101 -> 01ff0101 (swapped: this PC's own player's)"));
+	// the guest from the host's (before its take): the same targets
+	Pc guestA = guest;
+	const std::string gN = take(guestA, hD, gD);
+	CHECK(guestA.state == RC_ET_DONE && getw(guestA, 0, 0x6C0) == 0x01FF0101 && getw(guestA, 1, 0x6C0) == 0x01FF0101 &&
+		getw(guestA, 0, 0x700) == 0x11);
+	CHECK(has("this PC the guest, the other PC's words (the swapped ones this PC's own player's, the rest the host's)): the records of "
+		"entries 0, 1 differed: 2 words written: e0 +0x6c0 00ff0101 -> 01ff0101 (swapped: this PC's own player's), e0 +0x700 00000022 -> "
+		"00000011"));
+	const bool agreed = Smash4Net::Compare(hN, gN).empty();
+	CHECK(agreed && Smash4Net::ParseKeys(hN).at("g") == Smash4Net::ParseKeys(gN).at("g"));
+	// the guest from the host's after its take ("done": its words the targets)
+	Pc guestB = guest;
+	const std::string gN2 = take(guestB, hN, gD);
+	CHECK(guestB.state == RC_ET_DONE && Smash4Net::Compare(hN, gN2).empty() && has("the other PC's take made: its words taken"));
+	// once a battle session: the next descriptor's take changes nothing
+	CHECK(take(host, gD, hN) == hN && getw(host, 0, 0x700) == 0x11);
+	// nothing differs: nothing taken, the state kept
+	{
+		Pc h2 = host, g2 = guestA;
+		h2.state = g2.state = RC_ET_WILL;
+		const std::string a = descOf(h2), b = descOf(g2);
+		CHECK(Smash4Net::Compare(a, b).empty() && take(h2, b, a) == a && h2.state == RC_ET_WILL);
+	}
+	// off (0198's behaviour): no "~entries.take", the two descriptors differ in g.e0 / g.e1 and can't be settled: refused
+	setenv("CEMU_SMASH4_ROOM_ENTRIES_TAKE", "off", 1);
+	RcEtReset();
+	{
+		Pc h3 = makePc(0), g3 = makePc(1);
+		const std::string a = descOf(h3), b = descOf(g3);
+		CHECK(a.find("~entries.take") == npos && !Smash4Net::Compare(a, b).empty() && !Smash4Net::TakeableDiff(a, b));
+		CHECK(take(h3, b, a) == a && getw(h3, 1, 0x6C0) == 0x00FF0101);
+		without("the room battle's first frame agrees (the fighter entries' records the same on both PCs)", !Smash4Net::TakeableDiff(a, b));
+	}
+	unsetenv("CEMU_SMASH4_ROOM_ENTRIES_TAKE");
+	RcEtReset();
+	// this PC's own slot unknown (no NETROOM): a swapped word can't be settled: failed, and the other side fails on "failed"
+	{
+		Pc g4 = makePc(1), h4 = makePc(0);
+		enter(g4);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_VALID, 0);
+		const std::string f = RbNetTake(hD, gD, "host");
+		leave(g4);
+		CHECK(g4.state == RC_ET_FAILED && f.find("\n~entries.take=failed\n") != npos && getw(g4, 0, 0x6C0) == 0x00FF0101);
+		CHECK(has("E1, the room match ") && has("'s fighter entries NOT taken at the battle's first frame: FighterEntry 0 +0x6c0 here 00ff0101, "
+			"there 01ff0101 swapped with entry 1, but this PC's own player's entry isn't known (the match is refused)"));
+		CHECK(take(h4, f, hD) != hD && h4.state == RC_ET_FAILED && has("NOT taken at the battle's first frame: the other PC's take failed"));
+		CHECK(getw(h4, 1, 0x6C0) == 0x00FF0101);
+		// the other side without "~entries.take" (a 0198 PC): failed
+		Pc h5 = makePc(0);
+		std::string no = gD;
+		no.erase(no.find("~entries.take=will\n"), std::strlen("~entries.take=will\n"));
+		take(h5, no, hD);
+		CHECK(h5.state == RC_ET_FAILED && has("the other PC's descriptor has no ~entries.take"));
+	}
+	// more than RC_ET_MAX words differ: the battles' set-ups differ, failed (nothing written)
+	{
+		Pc h6 = makePc(0), g6 = makePc(1);
+		for (uint32 k = 0; k < RC_ET_MAX + 4; k++)
+		{
+			setw(h6, 1, 0x100 + 4 * k, k + 1);
+			setw(g6, 1, 0x100 + 4 * k, k + 0x1000);
+		}
+		const std::string a = descOf(h6), b = descOf(g6);
+		take(g6, a, b);
+		CHECK(g6.state == RC_ET_FAILED && getw(g6, 1, 0x100) == 0x1000 && has(fmt::format("more than {} words of the fighter entries' records "
+			"differ", RC_ET_MAX)));
+	}
+	// not a room battle (the mark off): no "~entries.take", no take
+	s_rmmMark = false;
+	{
+		Pc h7 = makePc(0);
+		const std::string a = descOf(h7);
+		CHECK(a.find("~entries.take") == npos && take(h7, gD, a) == a && getw(h7, 1, 0x6C0) == 0x00FF0101);
+	}
+	// the descriptor's PLAYERINFO words: its texts left out (a hash), no name over the link
+	{
+		const uint32 p1 = RB_PLAYERINFO;
+		memset(memory_base + p1, 0, RB_PLAYERINFO_STRIDE);
+		memory_writeU8(p1 + 2, 0);
+		memory_writeU32(p1 + 0xC, 1);
+		const char* nm = "TAGGY";
+		memcpy(memory_base + p1 + 0xE8, nm, 5);
+		Pc h8 = makePc(0);
+		const std::string a = descOf(h8);
+		const auto keys = Smash4Net::ParseKeys(a);
+		std::map<uint32_t, uint32_t> w;
+		CHECK(keys.count("~pi.P1") && keys.count("~pi.P1.t") && keys.at("~pi.P1.t").size() == 16 && !keys.count("~pi.P2"));
+		CHECK(Smash4Net::RecordWordsParse(keys.at("~pi.P1"), w) && w.size() == 1 && w[0xC] == 1);
+		memory_writeU8(p1 + 0xE8, 'B');
+		CHECK(Smash4Net::ParseKeys(descOf(h8)).at("~pi.P1.t") != keys.at("~pi.P1.t") && Smash4Net::ParseKeys(descOf(h8)).at("~pi.P1") == keys.at("~pi.P1"));
+		memset(memory_base + p1, 0, RB_PLAYERINFO_STRIDE);
+		memory_writeU8(p1 + 2, 2);
+	}
+	{
+		const fs::path sp = ActiveSettings::GetUserDataPath("rbtest_0199_summary.txt");
+		{
+			std::ofstream f(sp, std::ios::trunc);
+			RcEtSummary(f);
+		}
+		std::ifstream f(sp);
+		const std::string sm((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		CHECK(sm.find("0199 (the fighter entries, the friend heart, the picture's spare): E1 CEMU_SMASH4_ROOM_ENTRIES_TAKE=first: takes ") != npos &&
+			sm.find("swapped") != npos);
+		f.close();
+		std::error_code ec2;
+		fs::remove(sp, ec2);
+	}
+	memory_writeU32(G_FIGHTER_MGR, 0);
+	memset(memory_base + ET_FM, 0, 0x200);
+	for (uint32 i = 0; i < 2; i++)
+		memset(memory_base + ET_FE[i], 0, G_FE_SIZE);
+	Fp4Room();
+	memory_writeU32(RB_FP_NETROOM_PTR, 0);
+	s_rmmMark = false;
+	s_rmmArms = arms0;
+	s_rmmOn = rmmOn0;
+	s_netCfg = cfg0;
+	RcEtReset();
+
+	// E. F1: the name plate's friend heart. The base game: 0x028BCAA8 "mr r4, r30" shows friend_mc when the friend list says a friend
+	for (const RbF2Word& w : s_fhWords)
+		memory_writeU32(w.a, w.w);
+	without("a friend's name plate shows no heart (the base game: r4 = r30, the friend list's answer)", memory_readU32(RB_FH_SITE) == 0x7FC4F378);
+	FhInstall();
+	CHECK(s_fhOn && s_fhHide && memory_readU32(RB_FH_SITE) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "fhHeart")));
+	CHECK(has(fmt::format("[rm] 0199: F1 placed (0x028BCAA8, {} words as read, the same in both exes)", std::size(s_fhWords))));
+	CHECK(std::size(s_fhWords) == 28);
+	cpu.gpr[30] = 1;
+	cpu.gpr[4] = 0x1234;
+	cpu.instructionPointer = RB_FH_SITE;
+	HLE_FhHeart(&cpu);
+	CHECK(cpu.gpr[4] == 0 && cpu.gpr[30] == 1 && cpu.instructionPointer == RB_FH_NEXT && s_fhHidden == 1 && s_fhCalls == 1);
+	CHECK(has("F1 (0x028BCAA8): the name plate's friend heart (friend_mc) kept hidden: the friend list says the station is a friend"));
+	cpu.gpr[30] = 0;
+	HLE_FhHeart(&cpu);
+	CHECK(cpu.gpr[4] == 0 && s_fhHidden == 1 && s_fhCalls == 2);
+	FhInstall();                                         // (again: placed already)
+	CHECK(s_fhOn && memory_readU32(RB_FH_SITE) == (1u << 26));
+	// show: the base game's (not placed)
+	memory_writeU32(RB_FH_SITE, RB_FH_WORD);
+	setenv("CEMU_SMASH4_ROOM_FRIEND_HEART", "show", 1);
+	FhInstall();
+	CHECK(!s_fhOn && !s_fhHide && memory_readU32(RB_FH_SITE) == RB_FH_WORD && has("CEMU_SMASH4_ROOM_FRIEND_HEART=show: the name plates' "
+		"friend heart as the base game shows it (F1 not placed)"));
+	cpu.gpr[30] = 1;
+	HLE_FhHeart(&cpu);                                   // (the hook's own choice when show: r30)
+	CHECK(cpu.gpr[4] == 1);
+	unsetenv("CEMU_SMASH4_ROOM_FRIEND_HEART");
+	// a word not as read: not placed
+	memory_writeU32(0x028BCA5C, 0x38800001);
+	FhInstall();
+	CHECK(!s_fhOn && memory_readU32(RB_FH_SITE) == RB_FH_WORD && has("[rm] 0199: F1 NOT placed (0x028bca5c is 0x38800001, expected 0x38800000"));
+	for (const RbF2Word& w : s_fhWords)
+		memory_writeU32(w.a, 0);
+
+	// F. C1's spare: made after an answer; a make that finds the texture table full (0x0333F094: -1) uses it (0198: REFUSED, the white
+	// square); its entry freed or its image another's: forgotten, nothing written
+	std::error_code ec;
+	fs::remove(SavedPath(), ec);
+	for (const char* v : { "CEMU_SMASH4_PROFILE_ICON", "CEMU_SMASH4_PROFILE_ICON_BOX", "CEMU_SMASH4_PROFILE_ICON_TOUCH", "CEMU_SMASH4_PROFILE_NAME",
+		"CEMU_SMASH4_NET_NAME" })
+		unsetenv(v);
+	Smash4NetName::SetOverride(nullptr);
+	ClearPeer();
+	const auto call0 = s_piCall;
+	s_piCall = Call;
+	s_pnCall = Pn184::Call;
+	s_pnClock = Pn184::Clock;
+	s_m = Model();
+	Pn184::Code();
+	RbPnInstall();
+	Code();
+	PiInstall();
+	CHECK(s_piOn && memory_readU32(RB_PI_SITE) == (1u << 26) && !s_piSpare.handle && s_piSpareOn);
+	Made m = Create(cpu, "res_profile_mii", 0, 256);
+	CHECK(m.handle == 1 && s_m.makes == 2 && s_piSpare.handle == 2 && s_piSpareMade == 1 && s_m.tex.count(2));
+	CHECK(has("0199: a spare 256 x 256 texture 0x2 made (for a make the full texture table refuses)"));
+	s_m.failMake = true;
+	m = Create(cpu, "res_profile_mii", 0, 256);
+	CHECK(m.handle == 2 && m.ip == RB_PI_AFTER && s_piSpareUsed == 1 && s_piFull == 1 && !s_piSpare.handle);
+	{
+		const Image ph = Placeholder(256);
+		CHECK(memcmp(Px(2, 0, 0), ph.rgba.data(), 4) == 0 && memcmp(Px(2, 255, 255), &ph.rgba[((size_t)255 * 256 + 255) * 4], 4) == 0);
+	}
+	CHECK(has("C1 \"res_profile_mii\" (256 x 256, the slot 0, from 0x021bef20): ANSWERED with the placeholder") &&
+		has("; 0199: the texture 0x03301BB0(2, 256, 256) gave 0xffffffff (no free entry in the texture table: 0 of its 2047 free now): the "
+		"spare made earlier used"));
+	m = Create(cpu, "res_profile_mii", 0, 256);         // (the spare used: none left)
+	CHECK(m.handle == 0 && m.ip == RB_PI_CALL && has("REFUSED: the texture 0x03301BB0(2, 256, 256) gave 0xffffffff (no free entry in the "
+		"texture table: 0 of its 2047 free now) and no spare (0199) to use"));
+	s_m.failMake = false;
+	m = Create(cpu, "res_profile_mii", 0, 256);
+	CHECK(m.handle == 3 && s_piSpare.handle == 4);
+	memory_writeU32(RECS + 0x3401C + 4 * 4, 0xFFFFFFFF);   // (the spare's entry freed)
+	s_m.failMake = true;
+	m = Create(cpu, "res_profile_mii", 0, 256);
+	CHECK(m.handle == 0 && s_piSpareBad == 1 && !s_piSpare.handle && has("[pi] 0199: C1's spare texture 0x4 isn't the one made any more") &&
+		has("(no free entry in the texture table: 1 of its 2047 free now) and no spare (0199) to use"));
+	memory_writeU32(RECS + 0x3401C + 4 * 4, 0);
+	s_m.failMake = false;
+	m = Create(cpu, "res_profile_mii", 0, 256);
+	CHECK(m.handle == 5 && s_piSpare.handle == 6);
+	memory_writeU32(OBJ + 6 * 0x100 + 0xC + 0x24, PIX + 0x7F0000);   // (its image another's)
+	s_m.failMake = true;
+	m = Create(cpu, "res_profile_mii", 0, 256);
+	CHECK(m.handle == 0 && s_piSpareBad == 2 && has("the spare's image isn't the one made") && has("; the spare 0x6 dropped (0199)"));
+	CHECK(s_m.tex.count(6));                             // (never freed)
+	// 0198's behaviour (no spare): the full table's make refused (the white square)
+	s_piSpareOn = false;
+	s_m.failMake = false;
+	m = Create(cpu, "res_profile_mii", 0, 256);
+	CHECK(m.handle == 7 && !s_piSpare.handle);
+	s_m.failMake = true;
+	const bool refused198 = Create(cpu, "res_profile_mii", 0, 256).handle == 0;
+	without("the plate's picture when the texture table is full (0198: refused, the white square)", refused198);
+	s_piSpareOn = true;
+	s_m.failMake = false;
+	for (const RbF2Word& w : s_piWords)
+		memory_writeU32(w.a, w.w);
+	fs::remove(SavedPath(), ec);
+	Configure(nullptr);
+	s_piOn = false;
+	s_piBoxOn = false;
+	s_piProf = RbPiTex();
+	s_piSpare = RbPiTex();
+	s_piCall = call0;
+	for (const RbF2Word& w : s_fhWords)
+		memory_writeU32(w.a, 0);
+	s_fhOn = false;
+
+	CHECK(fails == 4);
+	s_log.close();
+	std::remove(lp.c_str());
+	printf("0199: the room battle's fighter entries, the friend heart and the plate's picture (two PCs' FighterEntries modelled, the host's "
+		"player's mark swapped, a host-only word; the takes both ways, from a done take, once, nothing to take, off, an unknown own slot, a "
+		"failed other, a 0198 other, too many words, not a room battle; the PLAYERINFO words without texts; F1 hide / show / a word not as "
+		"read; C1's spare made, used, none left, freed, another's image): with 0198's behaviour %u expectations fail: %s\n", fails,
+		failText.c_str());
 }
 
 int main()
@@ -28316,6 +28741,7 @@ int main()
 	TestStageChoice0195();                               // 0195
 	TestProfileIcon0196();                               // 0196
 	TestRoomPlayers0197();                               // 0197
+	TestEntries0199();                                   // 0199
 	TestStream0178();                                    // 0178
 	TestNetClock0186();                                  // 0186
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);

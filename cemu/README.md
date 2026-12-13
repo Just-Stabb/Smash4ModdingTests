@@ -9443,6 +9443,105 @@ The field run (two PCs, F6_host.bat / F6_join.bat, the 0198 build; their step 4)
 - that 0x0222E4E0 runs after a room battle's results (H3 logs when it moves a place);
 - that nothing else in phases 7 - 9 needs this console's own player to be number 0.
 
+### 0199: the room battle's fighter entries, the friend heart, the plate's spare picture (`CEMU_SMASH4_ROOM_ENTRIES_TAKE`, `CEMU_SMASH4_ROOM_FRIEND_HEART`)
+
+Kit 0198's field run: the numbers, the colours, the controls (0149) and the results agreed on both PCs, but the room battle was still
+refused at its first frame. Only the gameplay checksum's fighter entries differed: "g", "g.e0" and "g.e1" (each FighterEntry's match
+record, +0x80 - +0x9EC of the FighterEntry, `G_FE_RECORD` - `G_FE_RECORD_END`). The fighters themselves ("g.f0", "g.f1"), the RNG,
+the ground and the FighterManager's words were the same. The descriptor carried only the records' hashes, so the log can't say which
+word differed. The host's room select also showed a white square for the guest's picture, and the user asked for the friend heart on
+the name plates to go.
+
+What was read (cross_f v288 and be400445: the 28 words of `s_fhWords` the same in both, none at an import relocation):
+- **What fills the record.** The battle's set-up (0x02FE3F18) builds each fighter's entry from PLAYERINFO, and PLAYERINFO is built
+  (0x0301491C, 0x03012D34) from the room's synced records and from this console's own data. Some per-console inputs: MODE +0x12's nine
+  Special Smash bytes into PSEL +0x8E (0x03014A24 - 0x03014A34, applied by 0x02FFDAC8 at 0x030130AC), MODE's +0x127 (0x03014B1C), and
+  the pad entries' +0x9C / +0x121. The record also holds the tallies the battle keeps. F2's dumps (run 90) show the record's shape:
+  +0x80 ffffffff, the number at +0x9C, the facing and x position at +0x690 / +0x694, +0x6C0 00ff0101 / 01ff0101. F2 runs 95 / 97 had
+  the pads the other way round and passed, so the pad isn't the cause.
+- **The friend heart.** The online select's name plate update 0x028BC9C0 (its event 2, the other station's plate) finds the plate's
+  `friend_mc` pane (the name at 0x100AE69C; 0x0309F114 the child, 0x03268704 its visibility) and hides it (0x028BCA5C `li r4, 0`).
+  Then it asks the friend list (0x0338D130's object, 0x03386074) whether the station's principal id (0x029EE94C / 0x029EEA1C) is a
+  friend (r30), and shows the pane with that answer: **0x028BCAA8** `mr r4, r30`, 0x028BCAB0 `bl 0x3268704`. The plate's init hides it
+  too (0x028BC69C / 0x028BC6A4). The waiting stage's plates (`res_waiting_mii_%d`) and the results' panels (`prof_mii_icon_%d`)
+  have no friend pane in their layouts. For the room list / matching, the only friend pane found is the matching scene's
+  `icon_friend` (0x0217DB64), shown from 0x029DFD90, which always returns 0.
+- **The white square.** The host's first room select's C1 `res_chara_sel_mii_2` was refused: "the texture 0x03301BB0(2, 256, 256)
+  gave 0xffffffff". 0x0333F094 returns -1 at **0x0333F180** when its handle table has no free entry (the manager [0x10423B18]; 0x7FF
+  entries from +0x34020 (0x0333F11C), -1 a free one (0x0333F134)). The guest's at the same point got the handle 0x416, and the host's
+  second select, after the battle, got 0x417. So the table was full on the host at that moment; the base game's own creator would have
+  drawn nothing there either.
+- **The room select's numbering stays own-first.** Each local panel i of the room's select is bound to place i's pad (0x0289E98C,
+  0x0289EA78 / 0x0289EA80, 0x0289EBB8, 0x0289EBF4; the join scan 0x0289F0E4 compares against the local panel count). The base game's
+  numbering (0x02868E0C, this console's own slot 0 at 0x02868F6C) is what puts the local panel in the first place. Numbered host-first,
+  the guest's local panel 0 would be bound to the host's place and its own controller would drive the host's panel. So the room's
+  select is left as the game builds it; from the waiting stage on, 0198 gives both PCs the host's numbering.
+
+What 0199 does (one new code hook; nothing in a battle frame, no input delay):
+- **The words in the descriptor** (information, never refused on their own). `~g.e<i>.w` lists each FighterEntry record's non-zero
+  words ("off:value", hex). `~pi.P<n>` lists each player's PLAYERINFO with its texts zeroed (+0x10 - +0x25, +0x66 - +0xE5, +0xE8 -
+  +0x167, +0x2CC - +0x39F: the names and the amiibo / profile strings), and `~pi.P<n>.t` is a hash of those texts. No name goes over
+  the link. A refusal now names the words: "g.e0: here .., there .. (FighterEntry 0's match record +0x80 - +0x9EC, the words that
+  differ: +0x6c0 here 01ff0101, there 00ff0101; ...)", with "PLAYERINFO P1 differs: ..." in its "also" part. This applies to F2's
+  descriptors too.
+- **E1, the entries' take at the agreement.** It runs at the battle's first frame, with F0 saved and before the first step (0177's
+  rules take, `Config::rulesTake`, now `RbNetTake`), in a marked and armed room battle only. Both descriptors carry
+  `~entries.take=will|done|failed`. When the two differ only in "g" / "g.e<i>" (`Smash4Net::TakeableDiff`: every fighter, weapon,
+  item, ground, RNG and FighterManager field the same), each side works out the same targets from the two lists and writes its own
+  records. The writes go to memory, F0's saved copy and the attribution's shadow (`RbRfPoke`).
+  - A word whose two values are swapped between two entries (A / B here, B / A there, the shape a "this console's player" mark would
+    have) gets this PC's own player's value in both entries. Each PC writes its own player's value, which is the same value on both,
+    so every player is marked local, as in F2's local-on-both-PCs match.
+  - Any other word gets the host's value.
+  - A side that has the other's `done` takes the other's words (they are the targets).
+  - More than 96 words (`RC_ET_MAX`), a missing list, this PC's own slot unknown for a swapped word, or a 0198 / take-off other side
+    fail the take, and the match is refused as before, with the words named.
+  - `CEMU_SMASH4_ROOM_ENTRIES_TAKE` = first (the default) / off. The log has a "[rm] 0199 +..: E1, the room match k's fighter
+    entries ..." line with every word written.
+- **F1 0x028BCAA8** (`mr r4, r30`, 0x7FC4F378): r4 = 0, so the online select's name plates never show the friend heart. Only this
+  display changes: the friend list, the room's records and the station's data are untouched. `CEMU_SMASH4_ROOM_FRIEND_HEART` = hide
+  (the default) / show (not placed). The first 8 hidden hearts are logged.
+- **C1's spare** (0196's HLE). After an answer, while the table has room, C1 makes one spare 256 x 256 texture. It keeps the
+  texture's record object (+0x1C) and its image address. A make that gets -1 uses the spare after checking that its entry is still in
+  use, that it is the same object and image, and its surface. So the plate gets its picture (or 0196's placeholder) instead of the
+  white square. A spare whose entry was freed or whose image is another's is forgotten and never written. The refusal and the log now
+  say how many of the table's 2047 entries are free.
+- The summary has a "0199" line. The netplay hello is **0101-0199** (a 0198 PC has neither the words nor the take).
+
+Checked here (0199):
+- `rollback_store_test.cpp` `TestEntries0199`:
+  - A: the words' text, parse and diff;
+  - B: a refusal naming the words and PLAYERINFO's;
+  - C: `TakeableDiff`;
+  - D: two PCs' FighterEntries modelled (the host's player's +0x6C0 mark swapped between the PCs, a host-only word at +0x700):
+    - each side's take from the other's `will`, and from a `done`: the descriptors then agree;
+    - the shadow written, once a session, nothing to take, the mark off;
+    - `off`, an unknown own slot, a failed other side, a 0198 other side, more than 96 words;
+    - the PLAYERINFO words without the texts, the summary;
+  - E: F1 hide / show / a word not as read;
+  - F: C1's spare made, used on a -1, none left, its entry freed, its image another's.
+- **With 0198's behaviour 4 expectations fail**: the refusal names no word, the first frame is refused, the heart shows, and the
+  picture is refused.
+- `TestProfileIcon0196` runs with the spare off (its counts are 0196's).
+- `check_gameplay_sites.py`: 26 0199 code sites and 2 data words; 0 of 2979 differ in both exes.
+- A fresh tree (29f2f1f + 0101 - 0199, 99 patches applied): the store test all passed (0199's line: 4 expectations fail without the
+  fix), the net mapping test and the iroh link test all passed, 0 of 2979 sites differ, `check_loaded_words.py` 2398 words, 0 ERROR on
+  both exes, the `tools/rollback` Python tests OK, 96 bat files 0 ERROR.
+
+The field run (two PCs, F6_host.bat / F6_join.bat, the 0199 build; their step 4).
+
+**Proven**:
+- the reads above, in both exes;
+- in the tests: two PCs whose records differ in a swapped word and a host-only word agree after the take, and 0198's behaviour gives
+  back the field run's refusal.
+
+**Inferred until the run** (the log's E1 line and the refusal's named words will show):
+- which words differed in kit 0198's run;
+- that they are a swapped per-console mark and / or set-up words the take can settle. A word with a local meaning to the battle (input
+  routing, the HUD) taken from the host would show in the run;
+- that the first room battle then runs;
+- that the full texture table on the host was momentary (the spare covers one picture).
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

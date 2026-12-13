@@ -1,0 +1,769 @@
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 8b401f2..3c93d93 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -781,6 +781,83 @@ namespace Smash4Net
+ 		return desc + (desc.empty() || desc.back() == '\n' ? "" : "\n") + line;
+ 	}
+ 
++	std::string RecordWordsText(const uint8_t* rec, uint32_t from, uint32_t to)
++	{
++		std::string out;
++		for (uint32_t o = from & ~3u; o + 4 <= to; o += 4)
++		{
++			const uint32_t w = ((uint32_t)rec[o] << 24) | ((uint32_t)rec[o + 1] << 16) | ((uint32_t)rec[o + 2] << 8) | rec[o + 3];
++			if (w)
++				out += Fmt("%s%x:%x", out.empty() ? "" : ",", (unsigned)o, (unsigned)w);
++		}
++		return out.empty() ? std::string("0") : out;   // (all zero: "0", so the key is never empty)
++	}
++
++	bool RecordWordsParse(const std::string& text, std::map<uint32_t, uint32_t>& out)
++	{
++		out.clear();
++		if (text == "0")
++			return true;
++		if (text.empty() || text.back() == ',')
++			return false;
++		size_t at = 0;
++		while (at < text.size())
++		{
++			size_t e = text.find(',', at);
++			if (e == std::string::npos)
++				e = text.size();
++			const std::string item = text.substr(at, e - at);
++			const size_t c = item.find(':');
++			if (c == std::string::npos || c == 0 || c > 8 || c + 1 >= item.size() || item.size() - c - 1 > 8)
++				return false;
++			for (size_t i = 0; i < item.size(); i++)
++				if (i != c && !isxdigit((unsigned char)item[i]))
++					return false;
++			const uint32_t o = (uint32_t)strtoul(item.substr(0, c).c_str(), nullptr, 16);
++			const uint32_t v = (uint32_t)strtoul(item.substr(c + 1).c_str(), nullptr, 16);
++			if ((o & 3) || out.count(o))
++				return false;
++			out[o] = v;
++			at = e + 1;
++		}
++		return true;
++	}
++
++	std::string RecordWordsDiff(const std::string& here, const std::string& there, size_t max)
++	{
++		std::map<uint32_t, uint32_t> a, b;
++		if (!RecordWordsParse(here, a) || !RecordWordsParse(there, b))
++			return "(the words couldn't be read)";
++		std::map<uint32_t, std::pair<uint32_t, uint32_t>> d;
++		for (auto& [o, v] : a)
++			if (!b.count(o) || b.at(o) != v)
++				d[o] = { v, b.count(o) ? b.at(o) : 0 };
++		for (auto& [o, v] : b)
++			if (!a.count(o))
++				d[o] = { 0, v };
++		std::string out;
++		size_t n = 0;
++		for (auto& [o, v] : d)
++			if (n++ < max)
++				out += Fmt("%s+0x%x here %08x, there %08x", out.empty() ? "" : "; ", (unsigned)o, (unsigned)v.first, (unsigned)v.second);
++		if (d.size() > max)
++			out += Fmt("; and %u more", (unsigned)(d.size() - max));
++		return d.empty() ? std::string("the same words") : out;
++	}
++
++	bool TakeableDiff(const std::string& mine, const std::string& theirs)
++	{
++		if (Compare(mine, theirs, { "rules" }).empty())
++			return true;
++		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
++		if (!a.count("~entries.take") || !b.count("~entries.take"))
++			return false;
++		std::vector<std::string> skip = { "rules", "g" };
++		for (int i = 0; i < 8; i++)
++			skip.push_back(Fmt("g.e%d", i));
++		return Compare(mine, theirs, skip).empty();
++	}
++
+ 	std::string BuildWords(const std::string& protocol, const std::string& build)
+ 	{
+ 		std::string last, commit;
+@@ -882,6 +959,20 @@ namespace Smash4Net
+ 				continue;                              // 0151: in "files"' words (FilesWords)
+ 			if (k == "~rules.bytes" || k == "~rules.take" || k == "~rules.setup" || k == "~build")
+ 				continue;                              // 0177: in "rules"' / "patches"' words below
++			if (k == "~entries.take" || (k.compare(0, 4, "~g.e") == 0 && k.size() > 6 && k.compare(k.size() - 2, 2, ".w") == 0))
++				continue;                              // 0199: in "g.e<i>"'s words below
++			if (k.compare(0, 4, "~pi.") == 0)
++			{
++				// 0199: a player's PLAYERINFO words (information: what the battle's entries were built from): the words that differ, named
++				if (va != vb && ia != a.end() && ib != b.end())
++				{
++					const bool text = k.size() > 2 && k.compare(k.size() - 2, 2, ".t") == 0;
++					const std::string who = k.substr(4, text ? k.size() - 6 : std::string::npos);
++					info += (info.empty() ? "" : "; ") + (text ? "PLAYERINFO " + who + "'s texts (its names) differ" : "PLAYERINFO " + who + " differs: " +
++						RecordWordsDiff(va, vb, 8));
++				}
++				continue;
++			}
+ 			if (k == "exe")
+ 			{
+ 				// 0147: the RPX Cemu loaded: its SHA-1's first 8 hex digits (the modpack's exe names), size, Cemu's own hash, the probe's hash
+@@ -1012,6 +1103,18 @@ namespace Smash4Net
+ 				if (!remap && va == vb && va != "none")
+ 					why = "both sides play on " + va + " (the two players need two different pads: set CEMU_SMASH4_NET_LOCAL_PAD on one side)";
+ 			}
++			else if (k.size() == 4 && k.compare(0, 3, "g.e") == 0 && isdigit((unsigned char)k[3]))
++			{
++				// 0199: a fighter entry's match record (FighterEntry +0x80 - +0x9EC): the words that differ, named when both sides list them
++				if (va != vb)
++				{
++					why = "here " + va + ", there " + vb;
++					const std::string wk = "~" + k + ".w";
++					if (a.count(wk) && b.count(wk))
++						why += " (FighterEntry " + k.substr(3) + "'s match record +0x80 - +0x9EC, the words that differ: " + RecordWordsDiff(a.at(wk),
++							b.at(wk)) + ")";
++				}
++			}
+ 			else if (va != vb)
+ 				why = "here " + va + ", there " + vb;
+ 			if (why.empty() && plain.empty())
+@@ -1440,9 +1543,10 @@ namespace Smash4Net
+ 			std::string diff = Compare(ours, text);
+ 			if (!isHello)
+ 				peerDescOk = false;
+-			if (!diff.empty() && !isHello && Compare(ours, text, { "rules" }).empty())
++			if (!diff.empty() && !isHello && TakeableDiff(ours, text))
+ 			{
+-				// 0177: only the rules differ: the guest takes the host's (the probe's rulesTake), then this side's descriptor is sent again
++				// 0177: only the rules differ: the guest takes the host's (the probe's rulesTake), then this side's descriptor is sent again;
++				// 0199: or (a room battle's, both sides' "~entries.take") only the fighter entries' records: each side's take (the probe's)
+ 				const std::string role = ParseKeys(peerHello).count("role") ? ParseKeys(peerHello).at("role") : std::string();
+ 				if (rulesTake)
+ 				{
+@@ -1459,7 +1563,7 @@ namespace Smash4Net
+ 				}
+ 				auto will = [](const std::string& d) {
+ 					const auto k = ParseKeys(d);
+-					return k.count("~rules.take") && k.at("~rules.take") == "will";
++					return (k.count("~rules.take") && k.at("~rules.take") == "will") || (k.count("~entries.take") && k.at("~entries.take") == "will");
+ 				};
+ 				// a side that takes them yet (the other side's descriptor before its take, or this side's before the host's came): held
+ 				if (!diff.empty() && (will(text) || will(desc)))
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 944dfca..a1f5161 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -1074,6 +1074,17 @@ namespace Smash4Net
+ 	std::vector<uint32_t> SettingsTakeOffsets(const uint8_t* mine, const uint8_t* host);
+ 	// 0177: a descriptor's or hello's "key=value" line replaced (added at the end when it has none)
+ 	std::string DescSetKey(const std::string& desc, const std::string& key, const std::string& value);
++	// 0199 (kit 0198's room battle refused at its first frame: "g.e0 / g.e1" differed, every other field the same): a record's words as a
++	// descriptor value, "off:value,..." (hex, no 0x) for every non-zero big-endian 32-bit word of [from, to) of the record at rec (the
++	// FighterEntry's +0x80 - +0x9EC: "~g.e<i>.w"; PLAYERINFO's: "~pi.P<n>", its texts left out); its parse (false: not such a list); the
++	// words that differ between two lists ("+0x6c0 here 01ff0101, there 00ff0101; ..." the first max of them, then "and N more")
++	std::string RecordWordsText(const uint8_t* rec, uint32_t from, uint32_t to);
++	bool RecordWordsParse(const std::string& text, std::map<uint32_t, uint32_t>& out);
++	std::string RecordWordsDiff(const std::string& here, const std::string& there, size_t max = 12);
++	// 0199: whether two match descriptors differ only where a take at the agreement can settle it (the probe's Config::rulesTake): the
++	// rules (0177: the guest takes the host's), or, when both carry "~entries.take" (a With Friends room battle's), the gameplay
++	// checksum's fighter entries' records ("g", "g.e<i>"), every other key the same
++	bool TakeableDiff(const std::string& mine, const std::string& theirs);
+ 	// 0177 (the user: "let each player see which build the other runs"): the hello's "~build" (info, not compared: builds of one protocol
+ 	// play together): "0177 abc1234" (the last patch applied, the commit built from; "local" without one); its words for the logs and the
+ 	// screen ("patches 0101-0177, commit abc1234"), and the two sides' builds compared ("the same build" / "different builds (...)")
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index ac693da..80d7031 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19074,7 +19074,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0198";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0199";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19108,6 +19108,9 @@ namespace Smash4Probe
+ 	                                                     // 0198: the host's numbering in every build of the
+ 	                                                     // room battle's PLAYERINFO (a 0197 PC's differs):
+ 	                                                     // 0101-0198
++	                                                     // 0199: the descriptor's fighter entries' words and the
++	                                                     // room battle's entries' take at the agreement (a 0198
++	                                                     // PC has neither): 0101-0199
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19117,7 +19120,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0198"
++#define SMASH4_PATCH_LAST "0199"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -20179,6 +20182,45 @@ namespace Smash4Probe
+ 	}
+ 
+ 	static std::string StDescriptorKeys();         // 0188 (Smash4Stages.inl): stage.folder, ~stage.biome, ~seeds
++	static std::string RcEtDescKey();              // 0199 (Smash4RoomMatch.inl): a room battle's "~entries.take"
++	// 0199 (kit 0198's room battle refused at its first frame: only "g.e0" / "g.e1" differed): what the checksum's fighter entries hold and
++	// what they were built from, as words (information; a refusal names the words that differ): "~g.e<i>.w" each FighterEntry's match
++	// record (+0x80 - +0x9EC, the "e<i>" field's bytes), "~pi.P<n>" each player's PLAYERINFO (+0x00 - +0x3A0) with its texts zeroed and
++	// "~pi.P<n>.t" a hash of the texts (+0x10 - +0x25 the fighter's name copy, +0x66 - +0xE5 the character's name, +0xE8 - +0x167 the
++	// player's name, +0x2CC - +0x39F the amiibo's and the profile's strings: no name goes over the link)
++	static constexpr uint32 RB_PI_TEXTS[][2] = { { 0x10, 0x26 }, { 0x66, 0xE6 }, { 0xE8, 0x168 }, { 0x2CC, 0x3A0 } };
++	static std::string RbNetRecordKeys()
++	{
++		std::string d;
++		const uint32 fm = GU32(G_FIGHTER_MGR);
++		if (GOk(fm, 0x200))
++		{
++			const uint32 n = std::min<uint32>(GU32(fm + 0x18), 8);
++			for (uint32 i = 0; i < n; i++)
++			{
++				const uint32 e = GU32(fm + 0x24 + 4 * i);
++				if (GOk(e, G_FE_SIZE))
++					d += fmt::format("~g.e{}.w=", i) + Smash4Net::RecordWordsText(memory_base + e, G_FE_RECORD, G_FE_RECORD_END) + "\n";
++			}
++		}
++		for (uint32 slot = 0; slot < 8; slot++)
++		{
++			const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++			if (memory_readU8(e + 2) == 2)
++				continue;                              // none
++			uint8 rec[RB_PLAYERINFO_STRIDE];
++			memcpy(rec, memory_base + e, sizeof(rec));
++			uint64 th = 0x5445585453ull;               // "TEXTS"
++			for (const auto& r : RB_PI_TEXTS)
++			{
++				th = HashBytes(rec + r[0], r[1] - r[0], th);
++				memset(rec + r[0], 0, r[1] - r[0]);
++			}
++			d += fmt::format("~pi.P{}=", slot + 1) + Smash4Net::RecordWordsText(rec, 0, RB_PLAYERINFO_STRIDE) + "\n";
++			d += fmt::format("~pi.P{}.t={:016x}\n", slot + 1, th);
++		}
++		return d + RcEtDescKey();
++	}
+ 	static std::string RbNetDescriptor()
+ 	{
+ 		std::vector<std::string> v;
+@@ -20213,6 +20255,7 @@ namespace Smash4Probe
+ 		d += "controls=" + RbNetControlsText(true, &mgr) + "\n";
+ 		d += "~controlsmgr=" + mgr + "\n";
+ 		d += "players=" + RbNetPlayersText(true) + "\n";   // 0152
++		d += RbNetRecordKeys();                       // 0199
+ 		// 0159: the battle's SETTINGS (the seed out): compared (CEMU_SMASH4_NET_RULES_CHECK=info: information), and the rest past +0xB3
+ 		constexpr uint32 SETTINGS_AT = 0x10470D30;   // (0148's RB_F2_SETTINGS, below)
+ 		d += std::string(s_rulesCheck ? "rules=" : "~rules=") + Smash4Net::SettingsRulesValue(memory_base + SETTINGS_AT) + "\n";
+@@ -20317,6 +20360,17 @@ namespace Smash4Probe
+ 		return RbNetDescriptor();
+ 	}
+ 
++	// 0199: the agreement's takes (Config::rulesTake): the rules (0177: the guest, when the two "rules" differ) and a With Friends room
++	// battle's fighter entries' records (both sides: Smash4RoomMatch.inl's RcEtTake); returns this side's descriptor after them
++	static std::string RcEtTake(const std::string& theirs, const std::string& ours, const std::string& role);
++	static void RcEtReset();
++	static std::string RbNetTake(const std::string& theirs, const std::string& ours, const std::string& role)
++	{
++		const auto k = Smash4Net::ParseKeys(theirs), m = Smash4Net::ParseKeys(ours);
++		const bool rules = k.count("rules") && m.count("rules") && k.at("rules") != m.at("rules");
++		return RcEtTake(theirs, rules ? RbNetRulesTake(theirs, ours, role) : ours, role);
++	}
++
+ 	// both sides agreed: the ports' pads, rest records and delays from their hellos
+ 	static void RbNetSetPorts(const std::string& h1, const std::string& h2)
+ 	{
+@@ -26015,8 +26069,9 @@ namespace Smash4Probe
+ 				RbRfNoticeClear("a new battle session");
+ 				s_rfTaken = false;                    // 0177: this battle session's take (the guest's, at the agreement)
+ 				s_rfFailed.clear();
++				RcEtReset();                          // 0199: a room battle's entries' take (both sides', at the agreement)
+ 				cfg.descriptor = RbNetDescriptor();
+-				cfg.rulesTake = RbNetRulesTake;       // 0177
++				cfg.rulesTake = RbNetTake;            // 0177 / 0199
+ 				if (cfg.kind != Smash4Net::Kind::Replay)
+ 				{
+ 					// 0177 (the 0163 line, as the match plays it): the rules at the battle's first frame, and what changed since the set-up
+@@ -35774,6 +35829,37 @@ namespace Smash4Probe
+ 		bool own = false;
+ 	};
+ 	static RbPiTex s_piProf;                          // (the game thread) my_mii_icon's texture (the Profile screen's live update)
++	// 0199: C1's spare texture (RB_PI_MAX_TEX square, made after an answer while the texture table has room; used when a make gets -1, the
++	// table full: kit 0198's host's white square on the room select's other plate); s_piSpareOn: off in 0196's own test (its counts)
++	static RbPiTex s_piSpare;
++	static uint32 s_piSpareObj = 0, s_piSpareImg = 0;   // its record's texture object (+0x1C) and image, as made (still ours when used)
++	static bool s_piSpareOn = true;
++	// a handle's texture object (the manager's record +0x1C) when its table entry is in use (not -1); 0 otherwise
++	static uint32 RbPiHandleObj(uint32 handle)
++	{
++		const uint32 mgr = memory_readU32(RB_PI_MGR);
++		if (!handle || handle >= 0x800 || !RbFp4Mapped(mgr, 4))
++			return 0;
++		const uint32 t = memory_readU32(mgr);
++		if (!RbFp4Mapped(t, 0x34020 + 0x7FF * 4) || memory_readU32(t + 0x3401C + 4 * handle) == 0xFFFFFFFFu)
++			return 0;
++		const uint32 rec = t + handle * 0x68;
++		return RbFp4Mapped(rec, 0x68) ? memory_readU32(rec + 0x1C) : 0;
++	}
++	// the texture table's free entries (the manager [0x10423B18] -> its table: 0x7FF entries from +0x34020, -1 free; -1: not readable)
++	static int RbPiFreeHandles()
++	{
++		const uint32 mgr = memory_readU32(RB_PI_MGR);
++		if (!RbFp4Mapped(mgr, 4))
++			return -1;
++		const uint32 t = memory_readU32(mgr);
++		if (!RbFp4Mapped(t, 0x34020 + 0x7FF * 4))
++			return -1;
++		int n = 0;
++		for (uint32 k = 0; k < 0x7FF; k++)
++			n += memory_readU32(t + 0x34020 + 4 * k) == 0xFFFFFFFFu ? 1 : 0;
++		return n;
++	}
+ 	static std::mutex s_piMu;                         // (the counters and the scene's tally: the game thread and the tests)
+ 	static std::map<std::string, uint32> s_piSeen;    // the names C1 saw (the log's first few of each)
+ 	static std::string s_piScene;                     // the scene C1's last calls came in
+@@ -36041,18 +36127,47 @@ namespace Smash4Probe
+ 			im = SquareScale(im.rgba.data(), im.w, im.h, size);
+ 		FlattenOnWhite(im);
+ 		_l.unlock();
+-		const uint32 handle = RbPiGuest(hCPU, RB_PI_MAKE, 2, size, size, 1, 0, 0);
++		uint32 handle = RbPiGuest(hCPU, RB_PI_MAKE, 2, size, size, 1, 0, 0);
+ 		_l.lock();
++		bool spare = false;
++		std::string spareText;
+ 		if (!handle || handle >= 0x800)
+ 		{
+-			refuse(fmt::format("the texture 0x03301BB0(2, {}, {}) gave 0x{:x}", size, size, handle));
+-			return;
++			// 0199: -1 is 0x0333F094's "no free entry in the texture table": the spare made earlier, when there is one of this size
++			if (handle == 0xFFFFFFFFu)
++				s_piFull++;
++			const int freeN = RbPiFreeHandles();
++			const std::string table = handle != 0xFFFFFFFFu ? std::string() : freeN < 0 ? std::string(" (no free entry in the texture table)") :
++				fmt::format(" (no free entry in the texture table: {} of its 2047 free now)", freeN);
++			if (handle == 0xFFFFFFFFu && s_piSpare.handle && (!s_piSpareObj || RbPiHandleObj(s_piSpare.handle) != s_piSpareObj))
++			{
++				// (the spare's entry freed or another texture's since it was made: forgotten, never written)
++				s_piSpareBad++;
++				Log("[pi] 0199: C1's spare texture 0x{:x} isn't the one made any more (its entry freed or another texture's): forgotten",
++					s_piSpare.handle);
++				s_piSpare = RbPiTex();
++			}
++			if (handle == 0xFFFFFFFFu && s_piSpare.handle && s_piSpare.size == size)
++			{
++				handle = s_piSpare.handle;
++				s_piSpare = RbPiTex();
++				spare = true;
++				spareText = fmt::format("; 0199: the texture 0x03301BB0(2, {}, {}) gave 0xffffffff{}: the spare made earlier used", size, size, table);
++			}
++			else
++			{
++				refuse(fmt::format("the texture 0x03301BB0(2, {}, {}) gave 0x{:x}{}{}", size, size, handle, table, handle != 0xFFFFFFFFu ? "" :
++					s_piSpare.handle ? " and the spare isn't this size" : " and no spare (0199) to use"));
++				return;
++			}
+ 		}
+ 		_l.unlock();
+ 		RbPiSurface sf;
+ 		std::string bad = RbPiReadSurface(hCPU, handle, sf);
+ 		const uint32 pitch = bad.empty() ? RbPiGuest(hCPU, RB_PI_PITCH, handle) : 0;
+-		if (bad.empty() && sf.format != GX2_RGBA8 && sf.format != GX2_RGBA8_SRGB)
++		if (bad.empty() && spare && sf.imagePtr != s_piSpareImg)
++			bad = fmt::format("the spare's image isn't the one made (0x{:08x}, made 0x{:08x})", sf.imagePtr, s_piSpareImg);
++		else if (bad.empty() && sf.format != GX2_RGBA8 && sf.format != GX2_RGBA8_SRGB)
+ 			bad = fmt::format("the texture isn't 32 bits a texel R G B A ({}): nothing written", RbPiSurfaceText(sf));
+ 		else if (bad.empty() && (sf.w != size || sf.h != size || sf.aa || pitch < size || pitch != sf.pitch))
+ 			bad = fmt::format("the texture isn't the {} x {} asked ({}; the pitch call {})", size, size, RbPiSurfaceText(sf), pitch);
+@@ -36062,11 +36177,39 @@ namespace Smash4Probe
+ 			bad = RbPiWrite(hCPU, handle, pitch, im, map);
+ 		if (!bad.empty())
+ 		{
++			if (spare)
++			{
++				_l.lock();
++				s_piSpareBad++;                       // (the spare not as made: dropped, never freed twice)
++				refuse(bad + fmt::format("; the spare 0x{:x} dropped (0199)", handle));
++				return;
++			}
+ 			RbPiGuest(hCPU, RB_PI_FREE, handle);
+ 			_l.lock();
+ 			refuse(bad + fmt::format("; the handle 0x{:x} freed (0x0330087C)", handle));
+ 			return;
+ 		}
++		if (spare)
++			s_piSpareUsed++;
++		else if (s_piSpareOn && !s_piSpare.handle && size == RB_PI_MAX_TEX)
++		{
++			// 0199: the spare for a later make that finds the table full (kept unregistered: nothing frees it)
++			const uint32 sh = RbPiGuest(hCPU, RB_PI_MAKE, 2, size, size, 1, 0, 0);
++			RbPiSurface ss;
++			if (sh && sh < 0x800 && RbPiReadSurface(hCPU, sh, ss).empty() && (s_piSpareObj = RbPiHandleObj(sh)) != 0)
++			{
++				s_piSpareImg = ss.imagePtr;
++				s_piSpare.handle = sh;
++				s_piSpare.size = size;
++				s_piSpareMade++;
++				spareText = fmt::format("; 0199: a spare {} x {} texture 0x{:x} made (for a make the full texture table refuses)", size, size, sh);
++			}
++			else if (sh && sh < 0x800)
++			{
++				s_piSpareObj = 0;
++				RbPiGuest(hCPU, RB_PI_FREE, sh);          // (its surface not readable: freed again, no spare)
++			}
++		}
+ 		_l.lock();
+ 		s_piAnswered++;
+ 		PiTallyLocked(name, true);
+@@ -36082,11 +36225,13 @@ namespace Smash4Probe
+ 		{
+ 			s_piProbeLines++;
+ 			Log("[pi] 0196: C1 \"{}\" ({} x {}, the slot {}, from 0x{:08x}): ANSWERED with {} ({}): the texture 0x{:x} ({} x {}, kind 2), {}; "
+-				"the bytes {}; the handle to the registry (0x0309EC3C){}", name, w, hgt, slot, caller, what, why, handle, size, size,
++				"the bytes {}; the handle to the registry (0x0309EC3C){}{}", name, w, hgt, slot, caller, what, why, handle, size, size,
+ 				RbPiSurfaceText(sf), map[0] == 0 && map[1] == 1 && map[2] == 2 && map[3] == 3 ? std::string("R G B A as the picture's") :
+ 				fmt::format("through the component selection ({} {} {} {})", map[0], map[1], map[2], map[3]), w != size ?
+-				fmt::format(" (the {} asked: the pane scales the {} made)", w, size) : std::string());
++				fmt::format(" (the {} asked: the pane scales the {} made)", w, size) : std::string(), spareText);
+ 		}
++		else if (spare && s_piSpareUsed <= 8)
++			Log("[pi] 0196: C1 \"{}\" ({} x {}, the slot {}, from 0x{:08x}): ANSWERED with {}{}", name, w, hgt, slot, caller, what, spareText);
+ 		hCPU->gpr[3] = handle;
+ 		hCPU->instructionPointer = RB_PI_AFTER;
+ 	}
+@@ -36354,6 +36499,10 @@ namespace Smash4Probe
+ 		s_piOn = false;
+ 		s_piBoxOn = false;
+ 		s_piProf = RbPiTex();
++		FhInstall();                                // 0199 F1: the name plates' friend heart (Smash4RoomMatch.inl)
++		if (s_piSpare.handle)
++			s_piSpare = RbPiTex();                  // (an install: the game's textures are new; the spare isn't freed)
++		s_piSpareMade = s_piSpareUsed = s_piSpareBad = s_piFull = 0;
+ 		{
+ 			std::unique_lock _l(s_piMu);
+ 			s_piSeen.clear();
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index bad59b7..5ccadb5 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -816,6 +816,8 @@ static void RcAtMark();
+ static void RcAtCopy();
+ static void RcPeerGoneLocked();
+ static void RcSummary(std::ofstream& f);
++static void RcEtSummary(std::ofstream& f);         // 0199 (below)
++static void HLE_FhHeart(PPCInterpreter_t* hCPU);
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
+ static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
+ static void HLE_RcPlace(PPCInterpreter_t* hCPU);
+@@ -1785,6 +1787,7 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "rcBuild", HLE_RcBuild);   // 0197 H1
+ 	osLib_addFunction("smash4probe", "rcNumber", HLE_RcNumber);   // 0198 H2
+ 	osLib_addFunction("smash4probe", "rcPlace", HLE_RcPlace);   // 0198 H3
++	osLib_addFunction("smash4probe", "fhHeart", HLE_FhHeart);   // 0199 F1
+ }
+ 
+ // ============================================================================================================================================
+@@ -3310,6 +3313,7 @@ static void RcSummary(std::ofstream& f)
+ 		"{} (moved to this console's place {}); the watch's changes {} (not by 0x03012D34 {}){}\n", s_rcOn ? "placed" : "NOT placed",
+ 		s_rcLateFix ? "fix" : "check", s_rcH2, s_rcH2Fix, s_rcH2Same, s_rcH2Unknown, s_rcH2Out, s_rcLate, s_rcLateLeft, s_rcPlaces, s_rcPlaceMoved,
+ 		s_rcWatch, s_rcWatchOther, s_rcAtStart.empty() ? std::string() : "; before battle frame 1: " + s_rcAtStart);
++	RcEtSummary(f);                                // 0199
+ }
+ 
+ static void RcOff()
+@@ -3434,3 +3438,295 @@ static void RcInstall()
+ 		"builds left as the game makes them", std::size(s_rc8Words), s_rcLateFix ? "fix: an entry not the host's written there" :
+ 		"check: logged, not written");
+ }
++
++// ============================================================================================================================================
++// patch 0199: the room battle's fighter entries the same at its first frame, the friend heart off the name plates, the name plate's
++// picture when the texture table is full (docs/with-friends-piggyback.md 31). Kit 0198's run: the numbers, the colours, the controls
++// and the results agreed, the battle was still refused at its first frame with only the checksum's fighter entries differing ("g.e0",
++// "g.e1": each FighterEntry's match record +0x80 - +0x9EC, the "e<i>" fields of the G line), the fighters themselves ("g.f0", "g.f1")
++// the same. The record holds what the battle's set-up copied in per player (0x02FE3F18 builds the fighters' set-up from PLAYERINFO;
++// 0x0301491C / 0x03012D34 build PLAYERINFO from the room's synced records and this console's own: MODE +0x12's nine bytes into PSEL
++// +0x8E (0x03014A24 - 0x03014A34, applied by 0x02FFDAC8 at 0x030130AC), MODE's +0x127 (0x03014B1C), the pad entries' +0x9C / +0x121)
++// and the tallies the battle keeps. Which word differed isn't in kit 0198's logs (it had no per-word key), so 0199 does two things:
++//  - every descriptor names the words ("~g.e<i>.w", "~pi.P<n>": RbNetRecordKeys), so a refusal says which words differ and both values
++//    (Smash4Net::Compare: "g.e0: here .., there .. (FighterEntry 0's match record ..., the words that differ: +0x.. here .., there ..)",
++//    "PLAYERINFO P1 differs: ..." in its "also" part);
++//  - E1, the entries' take at the agreement (the battle's first frame, its save point F0 taken, before its first step: 0177's rules
++//    take's barrier, Config::rulesTake), a room battle only (marked and armed), both sides: when the two descriptors differ only in
++//    "g" / "g.e<i>" (Smash4Net::TakeableDiff; every fighter, weapon, item, ground, RNG and FighterManager field the same), each side
++//    computes the same targets from the two lists and writes its own records (memory, F0's saved copy, the attribution's shadow:
++//    RbRfPoke): a word whose two values are swapped between two entries (here A / B, there B / A: a "this console's player" mark, the
++//    kind 0x02FE3F18's set-up would give a local player) gets this PC's own player's value in both entries (on each PC its own player's:
++//    the same value, as F2's local-on-both-PCs match has it); any other word the host's. A side that has the other's "done" takes the
++//    other's words (they are the targets). At most RC_ET_MAX words; more (or a list missing, or this PC's own slot unknown for a swapped
++//    word) fails the take and the match is refused as before. CEMU_SMASH4_ROOM_ENTRIES_TAKE=first (the default) / off.
++//  - the friend heart (the user: "make the heart shown for friends not appear in the lobby"): the online character select's name plate
++//    update 0x028BC9C0 (its event 2, the other station's plate: 0x028BCA10 - 0x028BCAB0) finds the plate's "friend_mc" pane (0x100AE69C;
++//    0x0309F114 the child, 0x03268704 its visibility), hides it (0x028BCA5C li r4, 0), asks the friend list whether the station's
++//    principal id (0x029EE94C / 0x029EEA1C) is a friend (0x0338D130's object, 0x03386074: r30) and shows the pane with that (0x028BCAA8
++//    "mr r4, r30", 0x028BCAB0 "bl 0x3268704"). F1 at 0x028BCAA8: r4 = 0 (CEMU_SMASH4_ROOM_FRIEND_HEART=hide, the default) or r30 (show);
++//    only this display: the friend list, the room's records and the station's data are untouched. The plate's own init hides it too
++//    (0x028BC69C). The waiting stage's plates (res_waiting_mii_%d, ui/info/waiting), the results' panels (prof_mii_icon_%d) and the
++//    matching scene have no friend pane of their own (their layouts' names have none; the matching scene's "icon_friend" is shown with
++//    0x029DFD90, which returns 0); the friend list is the friend list.
++//  - the picture's spare (the host's white square in kit 0198's run: C1 "res_chara_sel_mii_2" refused, "the texture 0x03301BB0(2, 256,
++//    256) gave 0xffffffff"): 0x0333F094 returns -1 when its handle table (the manager [0x10423B18], 0x7FF entries from +0x34020, -1 free)
++//    has no free entry; the game's own creator would have drawn nothing too. C1 keeps one spare 256 x 256 texture, made after an answer
++//    while the table has room; a make that gets -1 uses it (its surface read and checked first) and the next answer makes a new one.
++// Every word below read in cross_f v288 and be400445 (the same in both, none at an import relocation).
++constexpr uint32 RB_FH_SITE = 0x028BCAA8, RB_FH_WORD = 0x7FC4F378, RB_FH_NEXT = 0x028BCAAC;   // F1 "mr r4, r30": the heart's visibility
++static const RbF2Word s_fhWords[] = {
++	{ 0x028BC9C0, 0x7C0802A6, "the online select's name plate update 0x028BC9C0: mflr r0" },
++	{ 0x028BC9E4, 0x80040000, "lwz r0, 0(r4) (the event)" },
++	{ 0x028BC9E8, 0x2C000002, "cmpwi r0, 2" },
++	{ 0x028BC9EC, 0x408200E0, "bne 0x28bcacc" },
++	{ 0x028BCA10, 0x887D0018, "lbz r3, 0x18(r29) (the plate's slot)" },
++	{ 0x028BCA18, 0x4804CEAD, "bl 0x29098c4 (the slot's station)" },
++	{ 0x028BCA24, 0x48131F29, "bl 0x29ee94c (NETROOM's station)" },
++	{ 0x028BCA30, 0x48131FED, "bl 0x29eea1c (its principal id)" },
++	{ 0x028BCA44, 0x3FE0100B, "lis r31, 0x100b" },
++	{ 0x028BCA4C, 0x38BFE69C, "addi r5, r31, -0x1964 (\"friend_mc\")" },
++	{ 0x028BCA54, 0x487E26C1, "bl 0x309f114 (the pane)" },
++	{ 0x028BCA5C, 0x38800000, "li r4, 0 (hidden first)" },
++	{ 0x028BCA60, 0x489ABCA5, "bl 0x3268704 (its visibility)" },
++	{ 0x028BCA7C, 0x48AD06B5, "bl 0x338d130 (the friend list's object)" },
++	{ 0x028BCA84, 0x48AC95F1, "bl 0x3386074 (a friend?)" },
++	{ 0x028BCA88, 0x7C7E1B78, "mr r30, r3" },
++	{ 0x028BCA98, 0x38BFE69C, "addi r5, r31, -0x1964 (\"friend_mc\")" },
++	{ 0x028BCAA4, 0x487E2671, "bl 0x309f114 (the pane)" },
++	{ RB_FH_SITE, RB_FH_WORD, "mr r4, r30: the pane shown when a friend (HOOK F1)" },
++	{ 0x028BCAAC, 0x3861000C, "addi r3, r1, 0xc" },
++	{ 0x028BCAB0, 0x489ABC55, "bl 0x3268704 (its visibility)" },
++	{ 0x028BC69C, 0x38800000, "the plate's init: li r4, 0" },
++	{ 0x028BC6A4, 0x489AC061, "bl 0x3268704 (friend_mc hidden)" },
++	{ 0x100AE69C, 0x66726965, "\"frie\" (\"friend_mc\", the pane's name)" },
++	{ 0x100AE6A0, 0x6E645F6D, "\"nd_m\"" },
++	{ 0x0333F11C, 0x390007FF, "the texture make 0x0333F094: li r8, 0x7ff (its handle table's entries)" },
++	{ 0x0333F134, 0x2C09FFFF, "cmpwi r9, -1 (a free entry)" },
++	{ 0x0333F180, 0x3860FFFF, "li r3, -1 (no free entry)" },
++};
++static bool s_fhOn = false, s_fhHide = true;
++static uint32 s_fhCalls = 0, s_fhHidden = 0, s_fhLines = 0;
++static uint32 s_piSpareMade = 0, s_piSpareUsed = 0, s_piSpareBad = 0, s_piFull = 0;   // 0199: C1's spare (Smash4Probe.cpp's HLE_PiIcon)
++
++// F1 0x028BCAA8 "mr r4, r30": the friend pane's visibility (r30: the friend list's answer)
++static void HLE_FhHeart(PPCInterpreter_t* hCPU)
++{
++	const uint32 friendly = hCPU->gpr[30];
++	s_fhCalls++;
++	hCPU->gpr[4] = s_fhHide ? 0 : friendly;
++	if (s_fhHide && (friendly & 0xFF))
++	{
++		s_fhHidden++;
++		if (s_fhLines < 8)
++		{
++			s_fhLines++;
++			Log("[rm] 0199 +{:.1f}: F1 (0x028BCAA8): the name plate's friend heart (friend_mc) kept hidden: the friend list says the station is a "
++				"friend (CEMU_SMASH4_ROOM_FRIEND_HEART=hide; the {} time)", RbFpSecs(), s_fhHidden);
++		}
++	}
++	hCPU->instructionPointer = RB_FH_NEXT;
++}
++
++static void FhInstall()
++{
++	s_fhOn = false;
++	s_fhCalls = s_fhHidden = s_fhLines = 0;
++	const char* v = Setting("CEMU_SMASH4_ROOM_FRIEND_HEART");
++	s_fhHide = !(v && IEq(v, "show"));
++	if (v && *v && !IEq(v, "show") && !IEq(v, "hide"))
++		Log("[rm] 0199: CEMU_SMASH4_ROOM_FRIEND_HEART={}: not hide or show: hide", v);
++	if (!s_fhHide)
++	{
++		Log("[rm] 0199: CEMU_SMASH4_ROOM_FRIEND_HEART=show: the name plates' friend heart as the base game shows it (F1 not placed)");
++		return;
++	}
++	const uint32 hle = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "fhHeart");
++	std::string bad;
++	if (memory_readU32(RB_FH_SITE) != hle && (!RbNgWordsOk(s_fhWords, std::size(s_fhWords), bad) || !HookExact(RB_FH_SITE, RB_FH_WORD, "fhHeart",
++		"the online select's name plate: its friend heart (0199 F1)")))
++	{
++		Log("[rm] 0199: F1 NOT placed ({}): the name plates' friend heart as the base game shows it", bad.empty() ? std::string("its word") : bad);
++		return;
++	}
++	s_fhOn = true;
++	Log("[rm] 0199: F1 placed (0x028BCAA8, {} words as read, the same in both exes): the online character select's name plates never show "
++		"the friend heart (the plate's friend_mc pane kept hidden: only this display; the friend list and the room's data untouched); "
++		"CEMU_SMASH4_ROOM_FRIEND_HEART=show gives it back", std::size(s_fhWords));
++}
++
++// E1: the entries' take
++enum { RC_ET_OFF = 0, RC_ET_FIRST = 1 };
++enum { RC_ET_WILL = 0, RC_ET_DONE = 1, RC_ET_FAILED = 2 };
++constexpr size_t RC_ET_MAX = 96;                     // the most words a take writes (more: the battles' set-ups differ, refused)
++static int s_etMode = RC_ET_FIRST;                   // CEMU_SMASH4_ROOM_ENTRIES_TAKE=first (the default) / off
++static int s_etState = RC_ET_WILL;                   // this battle session's
++static std::string s_etFailed, s_etLast;
++static uint32 s_etTakes = 0, s_etWords = 0, s_etSwapped = 0, s_etFails = 0, s_etNone = 0;
++
++static bool RcEtActive()
++{
++	return s_etMode == RC_ET_FIRST && s_rmmOn && s_rmmMark.load() && s_rmmArms > 0 && (s_netCfg.kind == Smash4Net::Kind::Host ||
++		s_netCfg.kind == Smash4Net::Kind::Join);
++}
++static std::string RcEtDescKey()
++{
++	if (!RcEtActive())
++		return std::string();
++	return std::string("~entries.take=") + (s_etState == RC_ET_DONE ? "done" : s_etState == RC_ET_FAILED ? "failed" : "will") + "\n";
++}
++static void RcEtReset()
++{
++	s_etState = RC_ET_WILL;
++	s_etFailed.clear();
++	const char* v = Setting("CEMU_SMASH4_ROOM_ENTRIES_TAKE");
++	s_etMode = v && IEq(v, "off") ? RC_ET_OFF : RC_ET_FIRST;
++}
++
++// a planned write: entry i's record word at +off, was -> now
++struct RcEtWrite
++{
++	uint32 entry, off, was, now;
++	bool swapped;
++};
++// the targets from this side's records and the other's lists (theirsDone: the other side's take made, its words the targets)
++static bool RcEtPlan(const uint32* ent, uint32 n, const std::map<uint32, uint32>* theirs, const bool* differs, bool theirsDone, bool host,
++	int ownEntry, std::vector<RcEtWrite>& out, std::string& why)
++{
++	out.clear();
++	auto mine = [&](uint32 i, uint32 off) { return memory_readU32(ent[i] + off); };
++	auto their = [&](uint32 i, uint32 off) { auto it = theirs[i].find(off); return it == theirs[i].end() ? 0u : it->second; };
++	for (uint32 i = 0; i < n; i++)
++	{
++		if (!differs[i])
++			continue;
++		for (uint32 off = G_FE_RECORD; off + 4 <= G_FE_RECORD_END; off += 4)
++		{
++			const uint32 m = mine(i, off), t = their(i, off);
++			if (m == t)
++				continue;
++			uint32 now = host ? m : t;
++			bool swapped = false;
++			if (theirsDone)
++				now = t;
++			else
++				for (uint32 j = 0; j < n; j++)
++					if (j != i && differs[j] && m == their(j, off) && mine(j, off) == t && m != mine(j, off))
++					{
++						swapped = true;
++						if (ownEntry != (int)i && ownEntry != (int)j)
++						{
++							why = fmt::format("FighterEntry {} +0x{:x} here {:08x}, there {:08x} swapped with entry {}, but this PC's own player's "
++								"entry isn't known", i, off, m, t, j);
++							return false;
++						}
++						now = mine((uint32)ownEntry, off);
++						break;
++					}
++			if (now != m)
++				out.push_back({ i, off, m, now, swapped });
++			if (out.size() > RC_ET_MAX)
++			{
++				why = fmt::format("more than {} words of the fighter entries' records differ (the battles' set-ups differ)", RC_ET_MAX);
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++static std::string RcEtTake(const std::string& theirs, const std::string& ours, const std::string& role)
++{
++	if (!RcEtActive() || s_etState != RC_ET_WILL)
++		return ours;
++	const bool host = role == "join";                // (the other side's role)
++	const auto k = Smash4Net::ParseKeys(theirs), mk = Smash4Net::ParseKeys(ours);
++	auto fail = [&](const std::string& why) {
++		s_etState = RC_ET_FAILED;
++		s_etFailed = why;
++		s_etFails++;
++		s_etLast = "failed: " + why;
++		Log("[rm] 0199 +{:.1f}: E1, the room match {}'s fighter entries NOT taken at the battle's first frame: {} (the match is refused)",
++			RbFpSecs(), s_rmmAg.k, why);
++		return RbNetDescriptor();
++	};
++	// (no entry differs: nothing to take, whatever the other side's descriptor says; the rules' take alone, 0177)
++	bool any = false;
++	for (uint32 i = 0; i < 8; i++)
++	{
++		const std::string g = fmt::format("g.e{}", i);
++		any = any || (mk.count(g) && k.count(g) && mk.at(g) != k.at(g));
++	}
++	if (!any)
++		return ours;
++	if (!k.count("~entries.take"))
++		return fail("the other PC's descriptor has no ~entries.take (a build before 0199, or its take off)");
++	const std::string ts = k.at("~entries.take");
++	if (ts == "failed")
++		return fail("the other PC's take failed");
++	const uint32 fm = GU32(G_FIGHTER_MGR);
++	if (!GOk(fm, 0x200))
++		return fail("no FighterManager");
++	const uint32 n = std::min<uint32>(GU32(fm + 0x18), 8);
++	uint32 ent[8] = {};
++	bool differs[8] = {};
++	std::map<uint32, uint32> lists[8];
++	std::string which;
++	const int ownSlot = RcOwnSlot();
++	int ownEntry = -1;
++	for (uint32 i = 0; i < n; i++)
++	{
++		ent[i] = GU32(fm + 0x24 + 4 * i);
++		if (!GOk(ent[i], G_FE_SIZE))
++			return fail(fmt::format("FighterEntry {} isn't mapped", i));
++		if (ownSlot >= 0 && GU32(ent[i] + 4) == (uint32)ownSlot)
++			ownEntry = (int)i;
++		const std::string g = fmt::format("g.e{}", i), w = fmt::format("~g.e{}.w", i);
++		if (!mk.count(g) || !k.count(g) || mk.at(g) == k.at(g))
++			continue;
++		if (!k.count(w) || !Smash4Net::RecordWordsParse(k.at(w), lists[i]))
++			return fail(fmt::format("the other PC's descriptor has no words for FighterEntry {} ({})", i, w));
++		differs[i] = true;
++		which += fmt::format("{}{}", which.empty() ? "" : ", ", i);
++	}
++	std::vector<RcEtWrite> plan;
++	std::string why;
++	if (!RcEtPlan(ent, n, lists, differs, ts == "done", host, ownEntry, plan, why))
++		return fail(why);
++	std::string text;
++	uint32 swapped = 0;
++	for (const RcEtWrite& x : plan)
++	{
++		for (uint32 b = 0; b < 4; b++)
++			RbRfPoke(ent[x.entry] + x.off + b, (uint8)(x.now >> (24 - 8 * b)));
++		swapped += x.swapped ? 1 : 0;
++		if (text.size() < 1500)
++			text += fmt::format("{}e{} +0x{:x} {:08x} -> {:08x}{}", text.empty() ? "" : ", ", x.entry, x.off, x.was, x.now, x.swapped ?
++				" (swapped: this PC's own player's)" : "");
++	}
++	s_etState = RC_ET_DONE;
++	s_etTakes++;
++	s_etWords += (uint32)plan.size();
++	s_etSwapped += swapped;
++	if (which.empty())
++		s_etNone++;
++	if (s_rmmFirstKnown)
++		s_rmmFirstCs = RbNetChecksum(nullptr);       // ('E''s first frame's checksum: the state the match plays from)
++	s_etLast = which.empty() ? std::string("the same on both PCs") : fmt::format("entries {}: {} words ({} swapped){}", which, plan.size(),
++		swapped, text.empty() ? std::string() : ": " + text);
++	Log("[rm] 0199 +{:.1f}: E1, the room match {}'s fighter entries at the battle's first frame (the agreement, F0's saved copy written too; "
++		"this PC the {}, the other PC's {}): {}", RbFpSecs(), s_rmmAg.k, host ? "host" : "guest", ts == "done" ? "take made: its words taken" :
++		"words (the swapped ones this PC's own player's, the rest the host's)", which.empty() ? std::string("the records agree: nothing written") :
++		fmt::format("the records of entries {} differed: {} words written{}", which, plan.size(), text.empty() ? std::string(" (this PC's "
++		"already the targets)") : ": " + text));
++	return RbNetDescriptor();
++}
++
++static void RcEtSummary(std::ofstream& f)
++{
++	f << fmt::format("0199 (the fighter entries, the friend heart, the picture's spare): E1 CEMU_SMASH4_ROOM_ENTRIES_TAKE={}: takes {} ({} words "
++		"written, {} swapped; agreeing already {}), failed {}{}; F1 {} (CEMU_SMASH4_ROOM_FRIEND_HEART={}): the plates' updates {}, a friend's "
++		"heart kept hidden {}; C1's spare: made {}, used {} (the table full {}), dropped {}\n", s_etMode == RC_ET_FIRST ? "first" : "off",
++		s_etTakes, s_etWords, s_etSwapped, s_etNone, s_etFails, s_etLast.empty() ? std::string() : "; the last: " + s_etLast, s_fhOn ? "placed" :
++		"NOT placed", s_fhHide ? "hide" : "show", s_fhCalls, s_fhHidden, s_piSpareMade, s_piSpareUsed, s_piFull, s_piSpareBad);
++}

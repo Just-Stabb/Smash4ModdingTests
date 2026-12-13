@@ -2378,3 +2378,96 @@ slot's number and its writer right before battle frame 1.
 4. The results: the host P1 on both screens. Back in the room's select the guest's controller still moves the guest's panel (`H3 ...`
    lines on the guest).
 5. Send both logs.
+
+## 31. The room battle's fighter entries, the friend heart, the plate's spare picture (patch 0199)
+
+### 31.1 What was asked
+
+Kit 0198's field run: the numbers, the colours, the controls and the results agreed, but the room battle was still refused at its
+first frame. Only "g", "g.e0" and "g.e1" differed: the checksum's fighter entries, each FighterEntry's match record +0x80 - +0x9EC.
+The fighters "g.f0" / "g.f1" were the same. Find what differs, with the offsets and both values in the refusal and the log, and make
+the words the same at the latest safe point (or leave a word out of the hash only if it provably can't matter), so the first room
+battle runs. Compare with F2's path. Also:
+- make the room select host-first if that is safe with the pads, else say why not;
+- answer the host's white square for the guest's plate with 0196's placeholder;
+- (the user) take the friend heart off the lobby's name plates, and check the other screens of the room's flow.
+
+### 31.2 As read
+
+- **The record's inputs.** 0x02FE3F18 builds the fighters' set-up from PLAYERINFO. 0x0301491C / 0x03012D34 build PLAYERINFO from the
+  room's synced records (NETROOM +0x2E00, slot x 0x80, the rules at +0x458) and from this console's own data:
+  - MODE +0x12's nine Special Smash bytes (PSEL +0x8E, 0x03014A24 - 0x03014A34; applied by 0x02FFDAC8 at 0x030130AC: stamina,
+    size, the bits at +0x28);
+  - MODE's +0x127 (0x03014B1C);
+  - the customs flag PSEL +0x76 (0x03012270, else 0x03012BE0);
+  - the pad entries' +0x9C / +0x121.
+
+  The battle then keeps its tallies in the record. Kit 0198's logs have no per-word data, so which of these (or something else)
+  differed isn't known.
+- **F2's path.** F2's run 90 dump: +0x80 ffffffff, +0x88 0x608, +0x9C the number, the floats 1.0 at +0x554 - +0x65C, +0x690 / +0x6A0
+  the facing, +0x694 the x position, +0x6C0 00ff0101 / 01ff0101. F2's runs 95 / 97 had the pads the other way round and passed, so the
+  pad isn't it. In F2 both players are local on both PCs, which a room battle isn't: anything the set-up marks per console ("this
+  console's player") differs by design in a room and not in F2.
+- **The friend heart** is the `friend_mc` pane of the online select's name plate. 0x028BC9C0's event 2 hides it (0x028BCA5C), asks the
+  friend list (0x0338D130, 0x03386074) about the station's principal id (0x029EE94C / 0x029EEA1C) and shows it with the answer at
+  0x028BCAA8 `mr r4, r30` / 0x028BCAB0 `bl 0x3268704`. Its init hides it too (0x028BC69C). The other screens of the room's flow:
+  - the waiting stage's plates (`res_waiting_mii_%d`) and the results' panels (`prof_mii_icon_%d`) have no friend pane in their
+    layouts;
+  - for the room list / matching, the only friend pane found is the matching scene's `icon_friend` (0x0217DB64), shown from
+    0x029DFD90, which always returns 0 (so it never shows);
+  - an `inf_plycursor_heart` reference (0x0287FA80) turned out not to be this heart.
+- **The white square.** 0x0333F094 returns -1 (0x0333F180) when its handle table has no free entry: 0x7FF entries (0x0333F11C) from
+  [[0x10423B18]] +0x34020, -1 free (0x0333F134). The host's first room select got -1 for `res_chara_sel_mii_2`. The guest got 0x416
+  there, and the host's second select 0x417, so the host's table was full at that moment.
+- **Host-first numbering in the room select isn't safe.** Local panel i is bound to place i's pad (0x0289E98C, 0x0289EA78 /
+  0x0289EA80, 0x0289EBB8, 0x0289EBF4; the join scan 0x0289F0E4 against the local panel count). The own-first numbering (0x02868E0C,
+  the own slot 0 at 0x02868F6C) puts the local panel in place 0. Host-first on the guest would bind its local panel to the host's
+  place: the guest's controller would drive the host's panel. It stays own-first. 0198 gives the host's numbering from the waiting
+  stage on, and H3 keeps the places' pads after the results.
+
+### 31.3 What 0199 does
+
+- **The descriptor's words** (`~g.e<i>.w`, `~pi.P<n>` with the texts zeroed, `~pi.P<n>.t` their hash): a refusal names every word
+  that differs, with both values. They are information only, never refused on their own.
+- **E1, the entries' take** at the agreement: the battle's first frame, F0 saved, before the first step, a room battle only. When
+  only the records differ (`TakeableDiff`), both sides compute the same targets and write their own records: memory, F0's copy and the
+  shadow.
+  - A word swapped between two entries (a per-console mark) gets this PC's own player's value in both entries: the same value on both
+    PCs, every player "local" as in F2.
+  - Any other word gets the host's value. From a `done` descriptor, its words are taken.
+  - The take fails at more than 96 words, with a list missing or this PC's own slot unknown, and the match is then refused with the
+    words named.
+  - `CEMU_SMASH4_ROOM_ENTRIES_TAKE` = first / off.
+- **F1 0x028BCAA8** `mr r4, r30` -> r4 = 0: the pane is kept hidden. This changes the display only, not the friend data.
+  `CEMU_SMASH4_ROOM_FRIEND_HEART` = hide / show.
+- **C1's spare**: one 256 x 256 texture made after an answer while the table has room, used when a make gets -1. Before it is used,
+  C1 checks that its entry is still in use, its object and image are the same, and its surface. If any check fails it is forgotten
+  and never written.
+
+### 31.4 Proven vs inferred
+
+**Proven (both exes, 28 more words, none at a relocation):** the plate update's friend pane and its one visibility call from the
+friend list's answer, the texture table's -1, and the room select's panel / place binding.
+
+**Proven in the tests:**
+- two PCs whose records differ in a swapped word and a host-only word agree after the take, either way round and from a `done`;
+- 0198's behaviour refuses them and names no word;
+- F1 hides the heart;
+- the spare answers the full table's make.
+
+**Inferred until the run:**
+- which words kit 0198's entries differed in;
+- that they are of the two kinds the take settles. A word with a local meaning taken from the host (input routing, the HUD) would show
+  in the battle;
+- that the first room battle then runs;
+- that the full table was momentary.
+
+### 31.5 The field run
+
+1. Both PCs: F6 bats, the 0199 build. Create the room, join, pick, Ready.
+2. The room's character select: no heart on the other player's plate (`[rm] 0199: F1 placed ...`, `F1 (0x028BCAA8): ... kept hidden`
+   lines). The host sees the guest's picture or the placeholder; a `0199: the texture ... the spare made earlier used` line shows when
+   the table was full.
+3. The first battle starts on both. The log's `[rm] 0199 +..: E1, the room match k's fighter entries ...` line names every word
+   written (or "the records agree"). If it is refused, the refusal names the words: send both logs.
+4. Send both logs.

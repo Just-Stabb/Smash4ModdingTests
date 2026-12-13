@@ -147,6 +147,8 @@ echo    Play one match with a name tag picked ^(on your panel, before Ready^) on
 echo    battle and its name show over your fighter on both screens.
 echo    0198: in the waiting stage too the guest is P2 ^(blue^). On the results screen both screens show the host as P1.
 echo    Back in the room's character select the guest's controller must still move the guest's own panel.
+echo    0199: the first room battle must start ^(kit 0198's was refused at its first frame^). In the room's character
+echo    select no heart shows on the other player's name plate, and the host sees the guest's picture, not a white square.
 echo 5. 0194: going back alone. Pick again and go to the waiting stage. One of you pauses and picks Quit: only that player
 echo    goes back to the character select ^(a new fighter and stage; the host can also change the rules^). The other one
 echo    stays in the waiting stage and waits. When the first one is back, the battle starts for both ^(with the new rules^).

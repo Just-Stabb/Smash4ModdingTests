@@ -3087,12 +3087,45 @@ SITES += [
     (0x0222E404, "bl 0x3012d34", "0198: bl 0x3012d34: and the build (H2 numbers it)"),
 ]
 
+# 0199: the online select's name plate update 0x028BC9C0 (F1 at 0x028BCAA8: the friend heart's visibility) and the texture make
+# 0x0333F094's full table (C1's spare): the same in cross_f v288 and be400445
+SITES += [
+    (0x028BC9C0, "mflr r0", "0199: mflr r0: the online select's name plate update 0x028BC9C0"),
+    (0x028BC9E4, "lwz r0, 0(r4)", "0199: lwz r0, 0(r4) (the event)"),
+    (0x028BC9E8, "cmpwi r0, 2", "0199: cmpwi r0, 2"),
+    (0x028BC9EC, "bne 0x28bcacc", "0199: bne 0x28bcacc"),
+    (0x028BCA10, "lbz r3, 0x18(r29)", "0199: lbz r3, 0x18(r29) (the plate's slot)"),
+    (0x028BCA18, "bl 0x29098c4", "0199: bl 0x29098c4 (the slot's station)"),
+    (0x028BCA24, "bl 0x29ee94c", "0199: bl 0x29ee94c (NETROOM's station)"),
+    (0x028BCA30, "bl 0x29eea1c", "0199: bl 0x29eea1c (its principal id)"),
+    (0x028BCA44, "lis r31, 0x100b", "0199: lis r31, 0x100b"),
+    (0x028BCA4C, "addi r5, r31, -0x1964", "0199: addi r5, r31, -0x1964 (\"friend_mc\")"),
+    (0x028BCA54, "bl 0x309f114", "0199: bl 0x309f114 (the pane)"),
+    (0x028BCA5C, "li r4, 0", "0199: li r4, 0 (hidden first)"),
+    (0x028BCA60, "bl 0x3268704", "0199: bl 0x3268704 (its visibility)"),
+    (0x028BCA7C, "bl 0x338d130", "0199: bl 0x338d130 (the friend list's object)"),
+    (0x028BCA84, "bl 0x3386074", "0199: bl 0x3386074 (a friend?)"),
+    (0x028BCA88, "mr r30, r3", "0199: mr r30, r3"),
+    (0x028BCA98, "addi r5, r31, -0x1964", "0199: addi r5, r31, -0x1964 (\"friend_mc\")"),
+    (0x028BCAA4, "bl 0x309f114", "0199: bl 0x309f114 (the pane)"),
+    (0x028BCAA8, "mr r4, r30", "0199: mr r4, r30: the pane shown when a friend (HOOK F1)"),
+    (0x028BCAAC, "addi r3, r1, 0xc", "0199: addi r3, r1, 0xc"),
+    (0x028BCAB0, "bl 0x3268704", "0199: bl 0x3268704 (its visibility)"),
+    (0x028BC69C, "li r4, 0", "0199: li r4, 0: the plate's init (0x028BC69C)"),
+    (0x028BC6A4, "bl 0x3268704", "0199: bl 0x3268704 (friend_mc hidden)"),
+    (0x0333F11C, "li r8, 0x7ff", "0199: li r8, 0x7ff: the texture make 0x0333F094 (its handle table's entries)"),
+    (0x0333F134, "cmpwi r9, -1", "0199: cmpwi r9, -1 (a free entry)"),
+    (0x0333F180, "li r3, -1", "0199: li r3, -1 (no free entry)"),
+]
+
 DATA_SITES = [
     (0x10020C5C, 0x02176380, "0192: the friend sequence's vt+0xCC: 0x02176380 (phase 7's: the waiting stage's practice)"),
     (0x10020C64, 0x02176590, "0192: its vt+0xD4: 0x02176590 (phase 9's: the room battle)"),
     (0x100C050C, 0x029EBB58, "0192: NETROOM's vt slot 8: 0x029EBB58 (the station left)"),
     (0x100C0514, 0x029EC090, "0192: NETROOM's vt slot 9: 0x029EC090 (the host change)"),
     (0x10192730, 0x04000000, "0196: 0x03301BB0's kind table: the kind 2's engine format 0x0400 (the Mii icon's, 0x10195C50)"),
+    (0x100AE69C, 0x66726965, "0199: \"frie\" (\"friend_mc\", the pane's name)"),
+    (0x100AE6A0, 0x6E645F6D, "0199: \"nd_m\""),
 ]
 
 # 0188: Miiverse in the room (the select's online lock H1, the random pickers' H2 x6, the bags' Miiverse clears H3 / H4, the posts'
