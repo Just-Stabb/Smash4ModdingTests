@@ -28,7 +28,14 @@ POWER_MUL_5TH 0x0F0003FA, REACTION_MUL_3RD 0x0F0003FC, work float 0) are the tes
  4. Darkest Lariat: the stick moves him 0.075 a frame up to 0.5 (world X), brakes 0.01 without it;
  5. the sweep: the entry's belt fire killed outside the entry motions only; the chop's effects outside the dive;
  6. with GAO_EFF (effect.bin) / GAO_FX (the bank's folder): the bound's sys_bomb_b on its three sets, no effects
-    where Ultimate has no effect script, every id inside the efc and every efc entry on a ptcl set (effects()).
+    where Ultimate has no effect script, every id inside the efc and every efc entry on a ptcl set (effects());
+ 8. v5, the down tilt's end (the user, v4: "keeps him in a crouching state"): AttackLw3 (0x2A) at its motion's end ->
+    SquatWait (0x12, as Ultimate's status_AttackLw3_Main 0x7200087550), which with the stick let go (above the
+    common squat threshold -0.66, 0x200001A) -> SquatRv (0x15) -> Wait (0) at its end; held down, he stays crouched;
+ 7. v5, the follow-through poses: jab 3 / dash attack / forward, up, down smash that hit a hurtbox
+    (AttackModule(0x2726, 0x2): the test's hit kinds) change to their hit motion (0x53 / 0x54 / 0x60 / 0x55 / 0x66) at
+    Ultimate's FOLLOW_THROUGH frame (14 / 20 / 24 / 24 / 30), once; not on a whiff, a shield hit, a hit in an earlier
+    jab, another status; never from the tilts (Ultimate has no hit pose for them).
 """
 import os
 import re
@@ -72,6 +79,8 @@ class Game:
         self.lr, self.rot, self.stick_x, self.vy = 1.0, 1.0, 0.0, 0.0
         self.f = {PCT: 30.0, SIDE: 0.0, HIT_NOW: 0.0, HITSTOP: 10.0}
         self.calls, self.status, self.ints = [], [], {}
+        self.terms = set()
+        self.hit_kinds = 0                                    # AttackModule +0xC4: 1 << kind (1 hurtbox, 2 shield)
 
     pct = property(lambda self: self.f[PCT], lambda self, v: self.f.__setitem__(PCT, v))
     side = property(lambda self: self.f[SIDE], lambda self, v: self.f.__setitem__(SIDE, v))
@@ -88,6 +97,8 @@ class Game:
         if sid == 0x12 and a and a[0] in (1, 3):            # MotionModule(1 / 3, motion ...): it plays
             self.motion = a[1]
             return 0
+        if sid == 0x2E and a and a[0] == 0x2726:              # AttackModule(0x2726, mask): connected this frame
+            return int(bool(self.hit_kinds & (a[1] if len(a) > 1 else 0x7F)))
         if sid == 0xE and a == [0x2710, 1]:                   # special pressed
             return int(self.special_pressed)
         if sid == 0x18 and a == [1]:
@@ -112,6 +123,11 @@ class Game:
         if sid == 0x16 and len(a) == 3 and a[0] == 0:          # WorkModule(0, value, float)
             self.f[a[2]] = i2f(a[1])
             return 0
+        if sid == 0x16 and len(a) == 2 and a[0] == 0x16:       # WorkModule(0x16 / 0x15, term): enable / is enabled
+            self.terms.add(a[1])
+            return 0
+        if sid == 0x16 and len(a) == 2 and a[0] == 0x15:
+            return int(a[1] in self.terms)
         if sid == 0x16 and len(a) == 3 and a[0] == 7:          # WorkModule(7, value, int)
             self.ints[a[2]] = a[1]
             return 0
@@ -717,8 +733,98 @@ def sweep(path):
               '%s' % sorted(hex(x) for x in k))
 
 
+# (name, status, motion, FOLLOW_THROUGH frame, hit slot): fighters/gaogaen/README.md "v5"
+FOLLOW = [('jab 3', 0x25, 0x52, 14, 0x53), ('dash attack', 0x27, 0x56, 20, 0x54), ('forward smash', 0x2D, 0x5F, 24, 0x60),
+          ('up smash', 0x33, 0x63, 24, 0x55), ('down smash', 0x30, 0x65, 30, 0x66)]
+
+
+def follow_run(path, status, motion, hit_at, kinds=0x2, frames=40, motion_at=None):
+    """frames of his status / motion; the attack connects (kinds) at hit_at (None: never); motion_at: (frame, motion)
+    the status's own change of motion (a jab's next hit). Returns (the frame the motion changed, the MotionModule(1)
+    calls to another motion)"""
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    b.g('global4', 0)
+    b.call('gao_frame')
+    b.g('global4', status)
+    gm.motion = motion
+    changed, calls = None, []
+    for f in range(0, frames):
+        if motion_at and f == motion_at[0]:
+            gm.motion = motion_at[1]
+            gm.frame = 0.0
+        gm.frame = float(f) if not motion_at or f < motion_at[0] else float(f - motion_at[0])
+        gm.hit_kinds = kinds if f == hit_at else 0
+        m0, n0 = gm.motion, len(gm.calls)
+        b.call('gao_frame')
+        calls += [a[1] for s, a in gm.calls[n0:] if s == 0x12 and a[:1] == [1]]
+        if gm.motion != m0 and changed is None:
+            changed = gm.frame
+    return changed, calls
+
+
+def follow_through(path):
+    for name, status, motion, at, slot in FOLLOW:
+        changed, calls = follow_run(path, status, motion, 8)
+        check('follow-through (%s): a hit -> motion 0x%X at frame %d, once' % (name, slot, at),
+              changed == at and calls == [slot], '%s %s' % (changed, [hex(c) for c in calls]))
+        late, calls = follow_run(path, status, motion, at + 3)
+        check('follow-through (%s): a hit after frame %d -> at that hit' % (name, at),
+              late == at + 3 and calls == [slot], '%s %s' % (late, [hex(c) for c in calls]))
+        for why, hit_at, kinds in (('a whiff', None, 0x2), ('a shield hit', 8, 0x4)):
+            changed, calls = follow_run(path, status, motion, hit_at, kinds)
+            check('follow-through (%s): %s -> no hit pose' % (name, why), changed is None and not calls,
+                  '%s %s' % (changed, [hex(c) for c in calls]))
+        changed, calls = follow_run(path, 0x28, motion, 8)
+        check('follow-through (%s\'s motion in the forward tilt\'s status): no hit pose' % name,
+              changed is None and not calls, '%s %s' % (changed, [hex(c) for c in calls]))
+    # jab 1 hits, jab 3 (the status's own motion change at 10) whiffs
+    changed, calls = follow_run(path, 0x25, 0x50, 4, motion_at=(10, 0x52))
+    check('follow-through: a hit in jab 1, a whiffed jab 3 -> no hit pose', not calls, '%s' % [hex(c) for c in calls])
+    for name, status, motion in (('forward tilt', 0x28, 0x58), ('up tilt', 0x29, 0x5C), ('down tilt', 0x2A, 0x5D)):
+        changed, calls = follow_run(path, status, motion, 8)
+        check('follow-through (%s): a hit, no hit pose (Ultimate has none)' % name, not calls, '%s' % calls)
+
+
+def down_tilt_end(path):
+    for stick, want in ((0.0, [0x12, 0x15]), (-0.3, [0x12, 0x15]), (-1.0, [0x12])):
+        b = Gao(path)
+        gm = b.gm
+        b.situation(0)
+        gm.f[0x200001A] = -0.66
+        b.g('global4', 0x2A)
+        gm.motion, gm.end = 0x5D, True
+        b.call('func_282')
+        b.g('global4', 0x12)
+        gm.end = False
+        gm.status = gm.status[:1]
+        b.g('global32', stick)
+        b.call('func_601')                  # (its func_78 runs the loop once: the first frame)
+        squat = gm.motion
+        for f in range(1, 4):
+            if len(gm.status) > 1:
+                break
+            gm.frame = float(f)
+            b.call('func_602')
+        check('down tilt (stick %g): its end -> SquatWait (motion 0x34)%s' % (
+            stick, ', then SquatRv' if 0x15 in want else ', stays crouched'),
+              gm.status == want and squat == 0x34, '%s 0x%X' % ([hex(x) for x in gm.status], squat))
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    b.g('global4', 0x15)
+    b.call('func_609')
+    m = gm.motion
+    gm.end = True
+    b.call('func_610')
+    check('SquatRv: motion 0x39, Wait at its end', m == 0x39 and gm.status == [0], '0x%X %s' % (m, gm.status))
+
+
 def main():
     path = sys.argv[1] if len(sys.argv) > 1 else compiled()
+    follow_through(path)
+    down_tilt_end(path)
     revenge(path)
     cross_chop(path)
     alolan_whip(path)

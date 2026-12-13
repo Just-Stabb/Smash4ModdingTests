@@ -1041,6 +1041,24 @@ def check_cancel(inst, name, base, motion_list, rep):
             wrong.append('0x%X %s %d (Ultimate %d)' % (i, n, tk.value, w))
     if wrong:
         rep.add('ERROR', 'C1 cancel-window', 'vl byte 2 (the cancel frame) is not Ultimate\'s: %s' % ', '.join(wrong))
+    # the crouch and its stand-up (Incineroar v5: his down tilt ends in SquatWait, then SquatRv; Bowser's 8 / 10 for
+    # Ultimate's 7; ultimate_acmd.py CANCEL_ONLY): a warning, the ports before it kept their bases'
+    soft = []
+    for n in ('squat', 'squatrv'):
+        if acmd.crc(n) not in hashes:
+            continue
+        i = hashes.index(acmd.crc(n))
+        ent = [e for e in ml if UA.hash40('game_' + n) == e['game'] or UA.hash40('game_' + n) in e['scripts']]
+        w = ent[0]['extra'][2] if ent and len(ent[0]['extra']) >= 3 else 0
+        try:
+            (_p, tk), = V.find(vf, 'm0[%d].2' % i, '0', {})
+        except Exception:
+            continue
+        if w and tk.value != w:
+            soft.append('0x%X %s %d (Ultimate %d)' % (i, n, tk.value, w))
+    if soft:
+        rep.add('WARN', 'C1 cancel-squat', 'the crouch\'s vl cancel frame is not Ultimate\'s (ultimate_acmd.py CANCEL_ONLY): '
+                '%s' % ', '.join(soft))
     check_vl_leftovers(inst, name, vf, hashes, ml, ult_of, rep)
     try:
         cfg = json.load(open(os.path.join(ROOT, 'fighters', name, 'port.json')))
@@ -3238,6 +3256,62 @@ def check_universal(p, rep):
     return uni
 
 
+def check_universal_gpu(inst, name, src, ult, rep):
+    """E19 universal-gpu-emitter: an Ultimate GPU emitter (shape gpu_emitter 1) drawn by its own programs (the universal
+    path): its vertex program moves the particle itself from the birth position / velocity, but eft's CPU hands it the
+    particle already moved, so the motion lands twice and off the emitter's turn. Incineroar v4 (user): the forward tilt
+    and dash attack speed lines (sys_attack_speedline line2, gaogaen_thrust line1) stood vertical, about 6 units above
+    the move (fx_render). vfxb_to_ptcl.py keeps them on the converted shader unless --universal-gpu (ERROR)"""
+    import eft_vertex
+    import ptcl
+    import vfxb
+    from vfxb_to_ptcl import set_name
+    effs = [f for f in (src.eff(ult), src.find('ult_effects', 'system/common/ef_common.eff') or src.get('ef_common')) if f]
+    if not effs:
+        rep.add('NOTE', 'E19 universal-gpu-emitter', 'no Ultimate .eff in port_sources: not checked')
+        return
+    prefix = 'Ptc' + name[:1].upper() + name[1:]
+    gpu = {}                                    # converted set name -> {emitter names that are GPU emitters}
+    for f in effs:
+        try:
+            eff = vfxb.Eff(f)
+        except Exception:                       # noqa: BLE001
+            continue
+        for si, sname in enumerate(eff.sets):
+            try:
+                ems = eff.emitters(si)
+            except Exception:                   # noqa: BLE001
+                continue
+            names = {e['name'] for e in ems if e['shape'].get('gpu_emitter')}
+            if names:
+                gpu[set_name(prefix, sname)] = names
+    bad = []
+    for path in inst.glob(r'fighter/%s/effect/[^/]+/[^/]+\.ptcl' % re.escape(name)):
+        try:
+            p = ptcl.Ptcl(inst.get(path))
+        except Exception:                       # noqa: BLE001
+            continue
+        uni = set()
+        for i in range(p.shader_count()):
+            h = eft_vertex.vertex_header(bytes(p.shader_binary(i)))
+            if h is not None and not any(nm == 'emitterStaticUniformBlock' for nm, _c, _s in h['blocks']):
+                uni.add(i)
+        for si in range(len(p.sets)):
+            sn = p.set_name(si)
+            names = next((v for k, v in gpu.items() if sn == k or (sn.startswith(k) and re.fullmatch(r'R\d+', sn[len(k):]))),
+                         None)
+            if not names:
+                continue
+            for x in p.sets[si]['emitters']:
+                d = x['data']
+                if d is not None and p.field(d, 'shader_index') in uni and p.emitter_name(d) in names:
+                    bad.append('%s/%s' % (sn, p.emitter_name(d)))
+    if bad:
+        rep.add('ERROR', 'E19 universal-gpu-emitter', '%d Ultimate GPU emitters drawn by the universal shader: their programs '
+                'move the particle again on top of eft\'s CPU (speed lines turned and displaced, Incineroar v4); rebuild the '
+                'bank without --universal-gpu: %s' % (len(bad), ', '.join(sorted(set(bad))[:10])))
+
+
 # Ultimate effect macros the script translator has no form for, known and left out on purpose (the body flash /
 # burn colour overlays: not effects in Smash 4's sense, docs/ultimate-fighter-port.md "Not yet in the scripts")
 EFFECT_MACRO_GAPS = ('FLASH', 'FLASH_FRM', 'FLASH_END', 'COL_NORMAL', 'BURN_COLOR', 'BURN_COLOR_FRAME', 'BURN_COLOR_NORMAL')
@@ -5057,6 +5131,7 @@ def main():
     check_effect_heap(inst, a.name, rep)
     check_cave_hooks(inst, rep)
     check_effect_scripts(src, base['ult'], rep)
+    check_universal_gpu(inst, a.name, src, base['ult'], rep)
     check_costume_colours(inst, a.name, src, base['ult'], rep)
     check_vec_targets(src, a.name, base['ult'], rep)
     check_tether_latch(a.name, rep)

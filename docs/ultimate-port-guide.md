@@ -306,6 +306,11 @@ Then `python3 tools/port_check.py NAME <install> <new package>`: no E16. Status 
 | Incineroar (`gaogaen`), Steve (`pickel`) | none converted (their effects lists aren't built yet) | nothing to fix: their first effects build uses the fixed converter |
 | Greninja (`gekkouga`) | his own build (`gekkouga_fx.py`) | fixed in skeleton v1.3 (his bank writes 0x44C itself) |
 
+**GPU emitters (Incineroar v5, `port_check` E19):** banks converted before v5 drew Ultimate's GPU emitters (shape
+`gpu_emitter` 1) on the universal path (the bug catalogue's GPU-emitter row). Incineroar's v5 bank is rebuilt; every
+other converted bank (Byleth, Hero, Sephiroth, Squirtle) is expected to show E19 until its next rebuild, which the same
+"next time it is worked on" rule covers (a rebuild, not the delay patch: the shader choice is made at conversion).
+
 ## Bug catalogue
 
 Each row: the bug, where it happened, and what now stops it. `port_check` codes in brackets.
@@ -561,10 +566,15 @@ Each row: the bug, where it happened, and what now stops it. `port_check` codes 
 | an Ultimate motion with no effect script whose slot kept the base's script with Smash 4 common effects (E17 only looks for the base's own sets) | Incineroar v1 - v3 (Win2: Bowser's two win-pose flashes; CatchDash: his dust) | `ultimate_acmd.translate_effects`: a dump motion with game / sound / expression functions but no effect one empties the base's effect script of that slot when it starts effects [E3 common-effects lists what is left] |
 | fighter_param stats the stats map didn't cover stayed the base's: Bowser's respawn platform (entry_stand_scale 1.9), landing lag, item throw / lift speeds, ledge jump, camera box, star KO | Incineroar v1 - v3 (the user: "Bowser leftover params: respawn platform size, ...") | `ultimate_stats.py` MAP: every field whose Ultimate label is Smash 4's (checked over 61 fighters) [P2; P5 base-params: a map word still the base's where Ultimate's differs ERROR, the unmapped words still the base's own (shared by at most a quarter of vanilla) WARN, port.json `params_base_kept` for deliberate ones]; the rest (item grab boxes, tag height, zoom camera, egg size) listed in the fighter's README |
 | status code that leaves the kinetic type the base's ground one in the air: the special kept his falling speed (no Ultimate air brake / gravity) | Incineroar v1 - v3 (the user: "down special and side special keep his falling momentum") | Ultimate's air kinetics in the port's MSC (`gaogaen.c`: Revenge, the Whip's air start, the toss); `gaogaen_specials_test.py` air_momentum. MSC logic: no port_check code |
+| Ultimate GPU emitters (shape `gpu_emitter` 1) drawn by their own programs on the universal path: the program moves the particle from its birth position / velocity + age, but eft's CPU hands it the particle already moved (v_inWldPos), so the motion lands twice and off the emitter's turn | Incineroar v4 (user: the forward tilt / dash attack speed lines displaced vertically: `sys_attack_speedline` line2, `gaogaen_thrust` line1 stood upright ~6 units above the move in fx_render; also Revenge's fire rings stood up, up throw's `impact3` drew a giant disc) | pipeline default: `vfxb_to_ptcl.py` keeps GPU emitters on the converted shader (`--universal-gpu` for the old way); [E19 universal-gpu-emitter, ERROR] |
+| Ultimate's follow-through hit poses (`attack_*_hit`: jab 3, dash attack, forward / up / down smash) missing: the status mains change motion when FLAG_IS_FOLLOW_THROUGH (a script frame) and the hit are both on; the base has no slot for them | Incineroar v1 - v4 (user: "the hit success poses") | the hit motions in unused slots (`specials_acmd.json` / `port.json` motions, the executable's motion table: `gaogaen_motion_flags.py` NEW) and the change in the port's per-frame MSC (`gaogaen.c` `gao_follow`); `gaogaen_specials_test.py` follow-through |
+| the crouch's own cancel frames (squat / squat_rv: the down tilt ends in them) left the base's: Bowser's 8 / 10 against Ultimate's 7, so getting up out of the down tilt felt slow ("keeps him crouching") | Incineroar v1 - v4 | `ultimate_acmd.py` CANCEL_ONLY gains squat / squatrv; [C1 cancel-squat WARN] |
+| Ultimate parts whose emissive map is their look (Incineroar's belt and its flames, skin_gaogaen_001: emission map = colour map) drawn by the lit body material, the fire shaded like fur; the belt's flame cards (`gaogaen_emissivefur_beltfire`) left out of every slot | Incineroar v1 - v4 (user: "the belt fire doesn't glow") | the profile's `unlit` meshes: Smash 4's unlit 0x92101001 (one texture, vanilla's own on ZSS's c04 suit lights), `ultimate_fighter.unlit_material`; the flame cards in the body slot |
 
 ## Open
 
 - Statuses written by hand still need the status code for accuracy (Withdraw's speeds): ssbu-recomp.
 - eft2 type-6 meshes sent along an emitter axis with a random tilt / spin (Incineroar v2's `gaogaen_revenge_start`
-  fireRing): converted as eft type 4 (Y along the motion), fx_render draws the rings upright where Ultimate's lie
-  nearly flat; the rotation's frame for this case isn't derived yet (not changed: other fighters' type-6 meshes).
+  fireRing): converted as eft type 4 (Y along the motion), fx_render drew the rings upright where Ultimate's lie
+  nearly flat. Incineroar v5: that fireRing is a GPU emitter; off the universal path (the bug catalogue's GPU-emitter
+  row) fx_render draws its rings flat as Ultimate's. Other type-6 meshes on the universal path are not re-checked.

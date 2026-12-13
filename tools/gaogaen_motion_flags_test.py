@@ -3,8 +3,10 @@
 
   python3 tools/gaogaen_motion_flags_test.py OUT.rpx IN.rpx
 
-IN: Incineroar v3's executable (4edb0479); OUT: IN with the builder's words (rpx_patch.py). Checked: every slot of
-FLAGS has Ultimate's flags in OUT and Bowser's in IN, with the animation it plays unchanged; nothing else in the loaded
+IN: Incineroar v3's executable (4edb0479) or v4's (34572ef7, FLAGS already there); OUT: IN with the builder's words
+(rpx_patch.py). Checked: every slot of FLAGS has Ultimate's flags in OUT and Bowser's (or, on v4's, already Ultimate's)
+in IN, with the animation it plays unchanged; every NEW slot (v5) empty in IN and its animation / flags in OUT; nothing
+else in the loaded
 sections differs; the builder gives nothing more on OUT (a second run adds nothing); kind 0x43's other slots, and every
 other kind's motion table (Kirby's copy builders' rows among them), are byte for byte IN's.
 """
@@ -33,10 +35,16 @@ def main():
     check('the table found at the same place in both (0x%08X, %d entries)' % (t, n), (t, n) == (t2, n2))
     wrong = []
     for i, (old, new, _anim, _u) in sorted(MF.FLAGS.items()):
-        if b.w(t + 8 * i + 4) != old or a.w(t + 8 * i + 4) != new or a.w(t + 8 * i) != b.w(t + 8 * i):
+        if b.w(t + 8 * i + 4) not in (old, new) or a.w(t + 8 * i + 4) != new or a.w(t + 8 * i) != b.w(t + 8 * i):
             wrong.append('0x%X (in 0x%X, out 0x%X)' % (i, b.w(t + 8 * i + 4), a.w(t + 8 * i + 4)))
     check('%d slots: Bowser\'s flags in, Ultimate\'s out, the same animation' % len(MF.FLAGS), not wrong, ', '.join(wrong))
-    want = {t + 8 * i + 4 for i in MF.FLAGS}
+    wrong = []
+    for i, (anim, fl, _u) in sorted(MF.NEW.items()):
+        if (b.w(t + 8 * i), b.w(t + 8 * i + 4)) != (0, 0) or (a.w(t + 8 * i), a.w(t + 8 * i + 4)) != (MF.crc(anim), fl):
+            wrong.append('0x%X (in 0x%08X / 0x%X, out 0x%08X / 0x%X)' % (
+                i, b.w(t + 8 * i), b.w(t + 8 * i + 4), a.w(t + 8 * i), a.w(t + 8 * i + 4)))
+    check('%d new slots: empty in, their animation and Ultimate\'s flags out' % len(MF.NEW), not wrong, ', '.join(wrong))
+    want = {t + 8 * i + 4 for i in MF.FLAGS} | {t + 8 * i + k for i in MF.NEW for k in (0, 4)}
     diff = []
     for (ba, da), (bb, db) in zip(a.mem, b.mem):
         if ba != bb:

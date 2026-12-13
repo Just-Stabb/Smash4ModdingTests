@@ -312,3 +312,72 @@ z 8, so the converted attack_line / speedline sets are the suspects: an fx_rende
 problems (v3's effect.bin / v2's vl fail the new checks). `gaogaen_motion_flags_test.py`: 0 problems. `port_check
 gaogaen` over the user's install + Persistent trails crash fix + v2 + v3 + v4: 0 errors (warnings: B1 effect / sound /
 expression leftovers, E1, E3 sys_screw, E7 FLASH, M2 / M5 / M6, S23 finalstart).
+
+## v5 (`$S/incineroar_v5.zip`, installed over v4): the v4 report's open items
+
+**Follow-through hit poses** (the user's "hit success poses"). Ultimate's status mains for jab 3, the dash attack and
+the forward / up / down smash (lua2cpp_gaogaen 0x7205810da0, 0x72058111b0, 0x7205811430, 0x72058116b0, 0x7205811930)
+`change_motion(attack_*_hit)` once FIGHTER_GAOGAEN_INSTANCE_WORK_ID_FLAG_IS_FOLLOW_THROUGH (set by the move's game script
+at frame 14 / 20 / 24 / 24 / 30) and the hit flag (set by the ExeFS on a hit) are both on. Here `gao_follow` (gaogaen.c,
+every frame) does the same: a hurtbox connected (`AttackModule(0x2726, 0x2)`) in that status and motion, the frame
+past the script's, then the hit motion once. The five hit motions are Ultimate's animations and scripts (game: none;
+effect: attack_s4_s_hit's sys_down_smoke; sounds), in slots no status of his reaches (fighter_param 263 / 264: 3 jabs, no
+rapid jab, so Attack100's 0x53 - 0x55 and the combo slots 0x60 / 0x66 are free): Attack13Hit 0x53, AttackDashHit 0x54,
+AttackHi4Hit 0x55, AttackS4SHit 0x60, AttackLw4Hit 0x66 (`specials_acmd.json`, `port.json` motions, ModAnimNames). The
+executable's motion table (0x04BA3620) gets their animations and Ultimate's flags (motion_list: attack_13_hit /
+dash_hit / s4_s_hit 0x84, hi4_hit / lw4_hit 0x80): `tools/gaogaen_motion_flags.py` NEW, 8 data words on 34572ef7
+(c5f30431). Their vl rows are motion_list's: cancel 25 / 23 / 25 / 29 / 29, blend 0, play once.
+APPROXIMATED: the hit flag is a hurtbox hit only (Ultimate's ExeFS flag also takes other hits; shields don't count in
+either as far as the scripts show); the tilts have no hit pose in Ultimate.
+
+**Down tilt "keeps him crouching"**: not a stuck state. AttackLw3's end goes to SquatWait as Ultimate's
+status_AttackLw3_Main does, then SquatRv once the stick is above -0.66, then Wait: he stays down only while the stick is
+held down (`gaogaen_specials_test.py` down_tilt_end). What was off: the crouch's cancel frames were Bowser's (squat 8,
+squat_rv 10) against Ultimate's 7 (motion_list), so standing up felt late. Fixed (vl 0x33 / 0x39 byte 2 = 7;
+`ultimate_acmd.py` CANCEL_ONLY gains squat / squatrv; port_check C1 cancel-squat WARN). The animations' lengths are
+Ultimate's (attack_lw3 50, squat 13, squat_rv 14, squat_wait 66).
+
+**Speed lines displaced (forward tilt, dash attack)**: the scripts' offsets were already Ultimate's; the culprits were
+Ultimate GPU emitters (shape gpu_emitter 1: `sys_attack_speedline` line2, `gaogaen_thrust` line1) drawn by their own
+programs: those integrate the particle from its birth position / velocity, eft's CPU had already moved it, so the motion
+landed twice and off the emitter's turn (fx_render: upright streaks ~6 units above, Ultimate's lie flat at y ~10). The
+converter now keeps GPU emitters on the converted shader (`vfxb_to_ptcl.py`, `--universal-gpu` the old way); 59 of his
+emitters (63 drawn: the monster ball's turned copy has 4). fx_render after: the lines flat at Ultimate's height; Revenge's fire rings (`gaogaen_revenge_start` fireRing,
+v2's open note) lie flat as Ultimate's; up throw's `impact3` no longer a giant disc. Effect ids unchanged (the same 67
+effects / 66 sets / efc). New port_check E19 universal-gpu-emitter.
+
+**Belt fire**: (1) the belt and its flames drawn unlit: Ultimate's skin_gaogaen_001 has its emissive map = its colour map
+(emission 1, CustomVector3), so the belt shows its own colours whatever the light; through the lit body material the
+fire was shaded like fur. Now Smash 4's unlit 0x92101001 (one texture: colour with the emissive map over it; vanilla's own
+on ZSS's c04 suit lights) for `gaogaen_belt_high` and the flame cards (`ultimate_fighter.py` KOOPA_UNLIT /
+unlit_material). (2) The flame cards themselves (`gaogaen_emissivefur_beltfire`, 224 vertices, shown in 304 of Ultimate's
+316 motions) were left out of every slot: now in the body. (3) The belt-fire effects (BeltFire fireS / fireL /
+fire_Add, belt_fire2 / 3 / appeal) were GPU emitters too: now eft moves them (the item above).
+APPROXIMATED / not done: the flame cards hang on Horn* swing bones, which Ultimate's swing physics move (no animation
+track: every motion holds them still) and Smash 4 doesn't, so they stand still with the belt; Revenge's glow (the
+emissive fur lines, alp_gaogaen_002: added, emission 10 x `special_lw_revenge_emmisive_scale` 0.1 - 1.0 by the
+rate, and the brighter belt) is set by his native code on the material at run time, which Smash 4's MSC has no call for
+(no MSC route to a mesh's material or by-name visibility was found); the fur lines stay the lit added layer.
+
+**Darker facing left** (measured, not changed): Smash 4 turns the model about Y (PostureModule lr x 90), it doesn't
+mirror it. His NUD: tangents along +dU on both halves, the bitangent stored as +dV everywhere (consistent: vanilla
+Bowser's is -dV everywhere, mixed handedness per triangle there shows the shader takes the stored bitangent); normals,
+outwardness and culling symmetric. Nothing on the model's side differs by side; the likely cause is the stage's light on
+the side he shows. A side-by-side screenshot with Bowser facing both ways would settle it.
+
+**Not done**: the ropes (Alolan Whip's rope article and the opponent's SWING_GAOGAEN status: ExeFS
+`FighterSpecializer_Gaogaen::generate_rope`, not in the dumps); fur physics (no source in a form Smash 4 takes); the 99
+P5 words. fighter_param 270 - 277 (Bowser 73, 32, 38, 14, 22, 11, 32, 14) are not his animation lengths (WalkSlow 101,
+WalkMiddle 51, WalkFast 33, Run 41): what they time isn't known, so they stay Bowser's.
+
+**Package**: INSTALL_TO_code/cross_f.rpx (c5f30431); the body scripts (game / effect / sound / expression, motion.mtable),
+gaogaen.mscsb, motion/body/main.pac (v4's 301 animations byte-identical + the 5 hit poses), material_anime_face.pac
+c00 - c07 and l00 - l07 (+ the 5 hit poses' .mta), model.nud / metal.nud / model.nut c00 - c07 and l00 - l07 (the
+model steps rebuilt: only the body mesh differs, the .nut is v2's to the byte), the effect bank (ptcl + efc, one
+build), fighter_param_vl_gaogaen.bin.
+
+**Checks**: `gaogaen_specials_test.py` (GAO_MODEL / PAC / VBN / RPX / VL / EFF / FX on v4 + v5): 0 problems,
+including follow-through (each pose at its frame, none before it or without a hit) and down_tilt_end.
+`gaogaen_motion_flags_test.py c5f30431 34572ef7`: 0 problems (5 new slots). `port_check gaogaen` over the install +
+Persistent trails crash fix + v2 + v3 + kirby_copies_v1 + v4 + v5: 0 errors, 56 warnings (the same as v4's list); over
+v4 alone the new E19 errors (63 universal GPU emitters).

@@ -27,6 +27,15 @@ slots with Ultimate's animations (tools/ultimate_fighter.py KOOPA_MOTIONS), whos
 Each word is asserted to be Bowser's (v3's) before it changes; a second run on the result adds nothing. The table's
 words carry no relocation (asserted). Kirby's copy builders touch other kinds' rows only, so the two apply in either
 order. tools/extra_kinds.json's gaogaen record "motions" holds the same flags (kind_expand_incremental.py keeps them).
+
+v5 (NEW): Ultimate's follow-through poses (its status_Attack*_Main change_motion to attack_*_hit after a hit:
+lua2cpp_gaogaen 0x7205810da0 and the others; fighters/gaogaen/README.md "v5") get slots of their own, empty in
+Bowser's table and in v4's (crc 0, flags 0, asserted) and reached by no status of his: 0x53 - 0x55 (the rapid jab's
+start / loop / end: Attack100 only on fighter_param 264 "has rapid jab", 0 for him) and 0x60 / 0x66 (the forward /
+down smash's second combo hit: fighter_param 266 / 267 = 1). Each gets its animation's crc32 and Ultimate's
+motion_list move bit (attack_13_hit / attack_dash_hit / attack_s4_s_hit 0x84, attack_hi4_hit / attack_lw4_hit 0x80);
+fighters/gaogaen/specials_acmd.json names their scripts at those slots (motion.mtable, vl) and gaogaen.c gao_follow
+plays them. Built on Incineroar v4's executable (34572ef7); a second run adds nothing.
 """
 import argparse
 import os
@@ -56,6 +65,21 @@ for _lo, _hi, _old, _new, _anim, _ult in (
         (0x257, 0x257, 0x0, 0x4, 'FitKoopaBodyMainD04FinalAirStart', 'final_air_start 0x84')):
     for _i in range(_lo, _hi + 1):
         FLAGS[_i] = (_old, _new, _anim, _ult)
+
+
+# v5: slot -> (the animation, Ultimate's flags, the motion): words (0, 0) before
+NEW = {
+    0x53: ('FitKoopaBodyMainC00Attack13Hit', 0x4, 'attack_13_hit 0x84'),
+    0x54: ('FitKoopaBodyMainC00AttackDashHit', 0x4, 'attack_dash_hit 0x84'),
+    0x55: ('FitKoopaBodyMainC04AttackHi4Hit', 0x0, 'attack_hi4_hit 0x80'),
+    0x60: ('FitKoopaBodyMainC03AttackS4SHit', 0x4, 'attack_s4_s_hit 0x84'),
+    0x66: ('FitKoopaBodyMainC04AttackLw4Hit', 0x0, 'attack_lw4_hit 0x80'),
+}
+
+
+def crc(anim):
+    import zlib
+    return zlib.crc32(anim.encode(), 0xFFFFFFFF) & 0xFFFFFFFF
 
 
 def table(img):
@@ -96,6 +120,15 @@ def build(img):
             continue
         assert fl == old, 'slot 0x%X flags 0x%X: neither Bowser\'s 0x%X nor Ultimate\'s 0x%X' % (i, fl, old, new)
         out[t + 8 * i + 4] = new
+    for i, (anim, fl_new, _ult) in sorted(NEW.items()):
+        assert i < n, 'slot 0x%X past the table (%d)' % (i, n)
+        h, fl = img.w(t + 8 * i), img.w(t + 8 * i + 4)
+        if (h, fl) == (crc(anim), fl_new):
+            continue
+        assert (h, fl) == (0, 0), 'slot 0x%X is not empty: 0x%08X / 0x%X' % (i, h, fl)
+        out[t + 8 * i] = crc(anim)
+        if fl_new:
+            out[t + 8 * i + 4] = fl_new
     return out
 
 
@@ -105,7 +138,7 @@ def args(img):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--rpx', required=True, help='Incineroar v3\'s executable (4edb0479) or one built on it')
+    p.add_argument('--rpx', required=True, help='Incineroar v3\'s executable (4edb0479) or one built on it (v4\'s 34572ef7 for NEW)')
     p.add_argument('--out', help='write the rpx_patch.py arguments here (else stdout)')
     a = p.parse_args()
     import kind_expand as K
@@ -121,7 +154,7 @@ def main():
         print(text)
     d, m, t, n = table(img)
     sys.stderr.write('gaogaen_motion_flags: kind 0x%X table 0x%08X (descriptor 0x%08X, %d entries): %s\n' % (
-        KIND, t, d, n, '%d flag words' % len(words) if words else 'already applied'))
+        KIND, t, d, n, '%d words' % len(words) if words else 'already applied'))
 
 
 if __name__ == '__main__':

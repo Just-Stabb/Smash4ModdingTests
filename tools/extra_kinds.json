@@ -127,7 +127,12 @@
         "0x251": {"anim": "FitKoopaBodyMainD03SpecialLwLanding", "flags": "0x4", "motion": "Ultimate special_lw 0x84 (v4: tools/gaogaen_motion_flags.py)"},
         "0x252": {"anim": "FitKoopaBodyMainD03SpecialLwLanding", "flags": "0x4", "motion": "Ultimate special_lw 0x84 (v4: tools/gaogaen_motion_flags.py)"},
         "0x253": {"anim": "FitKoopaBodyMainD03SpecialLwLanding", "flags": "0x4", "motion": "Ultimate special_lw 0x84 (v4: tools/gaogaen_motion_flags.py)"},
-        "0x254": {"anim": "FitKoopaBodyMainD03SpecialLwLanding", "flags": "0x4", "motion": "Ultimate special_lw 0x84 (v4: tools/gaogaen_motion_flags.py)"}
+        "0x254": {"anim": "FitKoopaBodyMainD03SpecialLwLanding", "flags": "0x4", "motion": "Ultimate special_lw 0x84 (v4: tools/gaogaen_motion_flags.py)"},
+        "0x53": {"anim": "FitKoopaBodyMainC00Attack13Hit", "flags": "0x4", "motion": "Ultimate attack_13_hit 0x84 (v5 follow-through: tools/gaogaen_motion_flags.py NEW)"},
+        "0x54": {"anim": "FitKoopaBodyMainC00AttackDashHit", "flags": "0x4", "motion": "Ultimate attack_dash_hit 0x84 (v5 follow-through: tools/gaogaen_motion_flags.py NEW)"},
+        "0x55": {"anim": "FitKoopaBodyMainC04AttackHi4Hit", "flags": "0x0", "motion": "Ultimate attack_hi4_hit 0x80 (v5 follow-through: tools/gaogaen_motion_flags.py NEW)"},
+        "0x60": {"anim": "FitKoopaBodyMainC03AttackS4SHit", "flags": "0x4", "motion": "Ultimate attack_s4_s_hit 0x84 (v5 follow-through: tools/gaogaen_motion_flags.py NEW)"},
+        "0x66": {"anim": "FitKoopaBodyMainC04AttackLw4Hit", "flags": "0x0", "motion": "Ultimate attack_lw4_hit 0x80 (v5 follow-through: tools/gaogaen_motion_flags.py NEW)"}
       }
     },
     {
