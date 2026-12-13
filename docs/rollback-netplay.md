@@ -3236,3 +3236,15 @@ In priority order; a "round" is a patch plus a test run by the user (about half 
 - **Floating point.** Both sides run the same recompiler on x86-64, so results should match between PCs. To be
   confirmed by the phase 1 test. Orca (Dolphin, Brawl) found JIT floating-point edge cases between Macs and PCs; with
   Windows x86-64 players only, that case doesn't arise.
+
+## A console version (future; the user, 2026-12-13)
+
+Not planned work: the assumption above (PC only) still holds. If a Wii U version is tried later:
+- **1v1 only**, and **cross-compatible with Cemu**: a console player and a Cemu player in the same match.
+- Pretendo's own online already works between Cemu and consoles. That is evidence that Cemu's game simulation
+  matches the console closely enough for the game's input-synced netcode. It is not proof for rollback, which also
+  needs every saved and restored state, and our own determinism hooks, to match bit for bit on both sides.
+- First step: measure, with an Aroma plugin on a console, the cost of one re-run game frame and one ~4 MB memory copy
+  (a frame's writes, "Memory" above). The rollback depth the console can afford follows from those two numbers.
+- Every Cemu-side hook that changes game state in a session (seeds, the determinism fixes, the room's rules) would
+  need a console twin, and both sides would have to agree on the patch set (the hello).
