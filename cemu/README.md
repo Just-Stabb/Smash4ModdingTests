@@ -9066,6 +9066,124 @@ code entered from state 7 - 9 resets cleanly (state 8's fade 0x03023B18 already 
 few frames of state 9 is the one window not exercised); a quit racing agreed 0x40 (both already past state 9 on this PC) is logged
 with a WARNING and the battle session isn't touched.
 
+### 0195: the room's stage choice: Player Random, Loser's Pick, Host's Pick (`CEMU_SMASH4_ROOM_STAGE_CHOICE`)
+
+The user: "please add a selection in the Rules menu for stage choice and allow Loser's pick add an option for Host's choice and
+Player Random (random between the players between their stage choices)". The With Friends room's Rules menu already has the row
+("Stage Choice", page 0 row 7, btn_16) but the game locks it in the room, and the room always shows every player the stage select
+and draws between the picks. 0195 unlocks the row on the room's host with three values and applies them. Cemu stays offline; only
+Cemu code and runtime hooks; the exes unchanged. Menus only, plus one read at a battle's end: no input delay, the battle session
+(0189 / 0192) isn't touched.
+
+What was read (cross_f v288 and be400445: the 286 words of `s_scWords` the same in both, none at an import relocation; no earlier
+patch hooks any of them; docs/with-friends-piggyback.md 27 has the full reading):
+- **The row.** RuleViewRuleScene's items are at scene +0x178 + row * 0x1C (row 7: +0x23C; +0 hidden, +1 enabled, +8 the UI index).
+  The load 0x021F4B48 sets each item's +1 from 0x021F4A14, which gives **0 for page 0 row 7 in the modes 0x35 / 0x17 / 0x18**
+  (0x021F4A9C - 0x021F4B40: the room locks it), and row 7's value from MODE +5 (0x021F4E0C `lbz r0, 5(r26)`): 0 - 4 through the table
+  0x1002E200 (0 1 3 4 6), 6 -> UI 2, 7 -> UI 5; **5 (Host's Pick) and > 7 store nothing** (0x021F4E28). The UI order: 0 Choose, 1
+  Random, 2 Random Omega, 3 Turns, 4 In Order, 5 In Order Omega, 6 Loser's Pick, 7 Host's Pick; the text is the layout's frames
+  item_1 - item_8 (the draw 0x021F6010), so Player Random keeps the game's label "Choose".
+- **The change** 0x021F8FD8 (r28 the scene, r30 the item, r29 the direction at the switch 0x021F90F0): case 0 right -> 1, case 1 left
+  -> 0 (both with the sound 0x021F830C first), case 5 right -> 6 only with scene +0x142, case 6 left -> 5 and **no right** (UI 7 can't be
+  reached), case 7 left -> 6; the exit 0x021F9888 destroys the frame's string. **The save** 0x021F78F8: if the row is enabled and UI <= 6
+  (0x021F7918 `cmplwi r6, 6`), MODE +5 = 0x1002E6E0[UI] (00 01 06 02 03 07 04): UI 7 is never saved.
+- **Who sees the stage select.** After the character select 0x02178094 calls 0x0301B858 (0x021780A8): 1 -> phase 5 (the stage select,
+  +0x98 1); 0 -> 0x0217804C (the host stores a random own pick 0x03014E80 / 0x0290D1DC) and phase 7 (the waiting stage, +0x98 0).
+  For With Friends 0x0301B858 always gives 1 (0x0301B8C8); the other rooms answer from the host record's +0x160 (2 / 4: only the
+  station +0x150, 5: the host only): the game's own Loser's / Host's Pick path, which 0195 reuses.
+- **The decision.** The host's waiting stage state 5 (0x02FDA008) calls, for With Friends, 0x029EEECC -> 0x029E9D38 (0x02FDA254):
+  the picks (the records' +0x54: +0 the panel, +1 the stage, +2 the form) counted, the most picked wins, a tie drawn by the game's
+  xorshift; the winner's block into the host record's +0x61C - +0x627 and its station at +0x660; the game sends the record and every
+  PC builds the stage from it at state 7 (0x03014E28: D +0x470 = the host record's +0x61C). The other rooms call 0x029EEED4 ->
+  **0x029EA444** instead: +0x61C / +0x620 / +0x624 = the chooser's +0x54 / +0x58 / +0x5C, +0x660 = the chooser.
+- **The loser.** At the battle's end 0x02FBBB40 (types 0x12 / 0x13 / 0x17 / 0x18 / 0x1B / 0x1C / 0x1F - 0x21 / 0x28 - 0x2A, NETROOM
+  present, r5 1) writes each human slot's result byte (0x0300134C + slot * 0x24CC + 0x3C) into NETROOM +0x11684 + slot (0x029E9910),
+  then 0x029EF298 -> **0x029E9924** (0x02FBC420): the slot with the strictly largest byte (`cmplw; bge`: the first on a tie; 0xFF
+  skipped; a byte 0 never), its station through the slot map NETROOM +0x11667 (0x029E7D94), none: the host; With Friends: the host
+  record's **+0x14F** = the loser (0x029E9A14), the bytes reset to 0xFF, the record sent.
+- Phase 7's practice set-up (0x02176380, its `bl 0x290d594` at 0x02176560) writes the host's own pick into +0x61C: before state 5,
+  whose decision (F) overwrites it, so the research's optional hook H isn't placed.
+
+What 0195 does (pass 7, Smash4Stages.inl; 7 hooks, all or none, behind every word as read):
+- **The row (the room's host):** **A** 0x021F4E08 (`stb r3, 1(r4)`) stores 1 for row 7 in With Friends (the row unlocked); **B**
+  0x021F4E0C (`lbz r0, 5(r26)`) sets row 7's UI index in the room (0 -> 0, 4 -> 6, 5 -> 7, anything else -> 0) and goes to the load's
+  join 0x021F4ED8; **C** 0x021F90F0 (`lwz r11, 8(r30)`) makes row 7 cycle **Choose (UI 0) <-> Loser's Pick (6) <-> Host's Pick (7)**,
+  no wrap: (0, right) is the game's case 5 (its slide to 6), (6, left) case 1 (its slide to 0), (7, left) the game's own; (6, right)
+  has no case: the sound 0x021F830C (LR the hook), then UI 7 written and the row drawn (0x021F6010, LR the exit 0x021F9888), no slide;
+  (0, right) without +0x142 the same with 6. **D** 0x021F7918 (`cmplwi r6, 6`) saves UI 7 as MODE +5 = 5 in the room (the game's
+  cmplwi otherwise, unsigned cr0). The guest's row stays locked and shows the host's choice (from 'P').
+- **The plan (the host):** the mode (`rules`: MODE +5 of the host's own Rules; or forced by the setting), the chooser: Host's Pick the
+  host's station; Loser's Pick the last battle's loser; **match 1 (no loser yet), a battle with no result, or the loser gone from the
+  room: Player Random**; Player Random: everyone. Sent as **'P'** on the room link (the host -> the guest, reliable, in order): the
+  host's pid, the mode, the chooser (0xFF everyone), the match number, a serial, why (`Smash4RoomMatch::StagePlan`); at the room's
+  character select, at each change (a Rules save, the loser, who is in the room), never during a battle. The guest never works out the
+  chooser itself.
+- **E** 0x021780A8 (`bl 0x301b858`): Loser's / Host's Pick: 1 for the chooser (the stage select), 0 for the others (straight to the
+  waiting stage, the game's own path); the Cemu overlay says `Stage choice: Loser's Pick: you pick the stage` to the chooser and
+  `Stage choice: Loser's Pick: the host (station 0) is choosing the stage` / `the other player (station 1) ...` to the others (again
+  every 20 s in the waiting stage; station numbers only, no names). Player Random, a guest without this match's 'P' (none came, or the
+  last match's: it goes stale at the battle), out of the room: the game's call (everyone picks).
+- **F** 0x02FDA254 (`bl 0x29eeecc`, the host): Loser's / Host's Pick: the chooser's +0x54 block copied into the host record's +0x61C -
+  +0x627 and +0x660 = the chooser, as 0x029EA444 does; the game then sends the record as always (the guest needs no stage hook).
+  0188's biome (Minecraft World) is decided from it: 0188's H10 / H11 are inside 0x029E9D38, so their body is now `StRoomDecide`, called
+  by them and by F. **The chooser gone or without a pick: the game's own call (Player Random).** **Player Random** with 2 players:
+  the game's own 0x029E9D38 (the two picks drawn 50 / 50; the same pick wins; a Random press loses to a real pick). With 3 - 4 picks
+  (**F2**): one station's pick uniformly from the host's own roll (a Cemu RNG on the host only; the game's call would take the most
+  picked). The room bridge has two PCs today, so F2 is tested but not reached in a real room yet.
+- **G** 0x02FBC420 (`bl 0x29ef298`, both PCs, once at the battle's end): the result bytes and the slot map read, the game's rule applied
+  to them (`LoserSlotOf`), the call made (LR the hook), the host record's +0x14F read after it; both logged (`AGREES` / `DIFFERS`); the
+  host keeps the loser for the next match's plan. **Not reached in a battle** (its type gate): at phase 9's end the host reads the
+  result table itself (0x10475A18 + slot * 0x24CC + 0x3C for the human slots, PLAYERINFO +2 == 0; mapped through NETROOM +0x11667),
+  logged `G wasn't reached ... (inferred)`.
+- **'S'** (0190): the host's mode is its last byte and in its rules hash (`RoomRulesHashSc`; none: 0190's hash as it was); the guest
+  logs whether it `AGREES` with its 'P' (nothing waits on it).
+- **0194:** the chooser who goes back to the select alone comes back through E: the stage select again (it repicks; F takes the new
+  pick); a non-chooser who goes back is sent past the stage select again. The plan doesn't change without a battle, so both see the
+  same chooser; 0194's holds are untouched.
+- **`CEMU_SMASH4_ROOM_STAGE_CHOICE`**: `rules` (the default: the host's Rules menu), `random`, `loser`, `host` (forced on the host, the
+  row locked), `off` (nothing placed: the base game's, the row locked, every player picks). Anything else: rules, logged. Only the
+  host's setting counts (it goes out in 'P'); a guest with `off` sees the stage select every time (its pick is then ignored when it
+  isn't the chooser). The netplay hello **0101-0195** (a 0194 guest would see the stage select every match). Logs: `[sc] 0195 ...`; the
+  summary's `0195 (the room's stage choice): ...` line.
+- **Decisions the user can change:** match 1 and a loser who left are Player Random (the game's own rule would give the host); Player
+  Random keeps the game's label "Choose" (new text needs a layout / msbt edit); the chooser is the host's decision, sent in 'P'.
+- **Known limits:** a Stage Choice change after the other player already passed its stage select applies with that player's old pick
+  (the plan is sent at once; the select isn't re-entered); the chooser takes as long as it likes (the game's waiting stage has no
+  timeout there); whether offline Smash's Rules read the same MODE +5 isn't checked (a 5 there shows the game's default: its load
+  stores nothing for 5; a 4 is the game's own Loser's Pick).
+
+Checked here (0195):
+- `rollback_store_test.cpp` `TestStageChoice0195`: the maps (load and save) and the cycle both ways (with and without +0x142); 'P'
+  made / read / refused (a bad mode, a bad chooser, short, another letter) and its rules (Host's / Loser's Pick, match 1, a loser gone,
+  no host station); the loser rule (the largest, the first on a tie, 0xFF / 0 never, none); F2's draw uniform; 'S''s byte (a 0194 'S'
+  without it: none) and hash; the install (no pass 7, `off`, a word not as read: nothing placed; a bad value: rules); **A - D** on the
+  host, on the guest (locked, the host's 'P' shown), out of the room and forced; C's own step's registers (the sound's LR the hook, the
+  draw's r3 / r4 / r5 and LR the exit); D's cr0 (unsigned); **'P'** sent by the host over a real `RoomLink`, not sent again unchanged,
+  sent again after a Rules save, taken by the guest, another PC's ignored; **E** (the chooser 1, the other 0 with the overlay line and no
+  name, again after 20 s, a guest's stale / missing 'P', Player Random, out of the room: the game's call); **F** (the chooser's
+  Minecraft World pick copied and 0188's biome armed from it, the chooser without a pick / gone, the guest, out of the room: the game's;
+  Host's Pick; Player Random 2 picks: the game's, 3 picks: each about a third over 600); **G** (the loser kept, a tie, no result, the
+  guest's not kept, out of the room) and the result table's fall back; **0194** (the chooser back on the select: the stage select
+  again and F takes its new pick; the non-chooser: the waiting stage again); the loser leaving (Player Random); the summary; out of the
+  room everything forgotten. **Without the fix these 9 fail** (the game's own code paths: Host's Pick unreachable, the cycle through
+  Random / Turns ..., the row locked, a saved Host's Pick not shown, UI 7 not saved, right from Choose lands on Random, the non-chooser
+  sees the stage select, the loser's pick not taken, 0190's hash blind to the stage choice). The hello / build expectations 0101-0195,
+  "0195 local".
+- `check_gameplay_sites.py`: 286 0195 sites; 0 of 2765 differ in both exes.
+- A fresh tree (29f2f1f + 0101 - 0195, 95 patches applied): the store test all passed, the net mapping test and the iroh link
+  test all passed, 0 of 2765 sites differ, `check_loaded_words.py` 2198 words, 0 ERROR on both exes, the `tools/rollback` Python
+  tests OK, 96 bat files 0 ERROR.
+
+The field run (two PCs, F6_host.bat / F6_join.bat, the 0195 build; docs/with-friends-piggyback.md 27.6): on the room's select the
+host opens Rules: Stage Choice changes (Choose / Loser's Pick / Host's Pick); Loser's Pick over 3 matches (the first everyone picks,
+then only the loser, the other waits with the overlay line), Host's Pick, Choose; the stage the chooser picked on both PCs; a quit by
+the chooser and by the other. **Proven**: the code paths above (both exes) and, in the tests, the hooks' effects and that the old
+code fails where it should. **Inferred until the run**: that G is reached in the rollback room battle (its type gate; else the
+result-table fall back, itself inferred: which one ran is in the log), so whether the loser comes from G or the table is the run's
+first check; that the layout draws frame item_8 ("Host's Pick") and the help text 25h; that the non-chooser's waiting stage waits for
+the chooser's pick (the game's own gates, read for 0194: no timeout before agreed 0x20); that the game's rules watcher doesn't treat
+a MODE +5 change as a rules change (it compares +0x14F / +0x155 - +0x157 only, as read for 0194).
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

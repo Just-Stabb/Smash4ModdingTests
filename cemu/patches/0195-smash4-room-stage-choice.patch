@@ -1,0 +1,1474 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index a74be91..288137d 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19073,7 +19073,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0194";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0195";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19095,7 +19095,9 @@ namespace Smash4Probe
+ 	                                                     // keyboard's word filter fallback (the names and
+ 	                                                     // greetings a 0192 PC empties): 0101-0193; 0194: 'Q'
+ 	                                                     // carries the quitter's mode (alone / both: a 0193
+-	                                                     // PC still takes the other back): 0101-0194
++	                                                     // PC still takes the other back): 0101-0194; 0195:
++	                                                     // the room link's 'P' (the room's stage plan; a 0194
++	                                                     // guest shows every player the stage select): 0101-0195
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19105,7 +19107,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0194"
++#define SMASH4_PATCH_LAST "0195"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -30113,6 +30115,9 @@ namespace Smash4Probe
+ 	static void StSummary(std::ofstream& f);           // 0188 (Smash4Stages.inl, below): the room's stages, the biome, the seeds
+ 	static void StOnRoomMsg(const std::vector<uint8>& d);   // 0188: the room link's 'b' / 'd' (s_fp7Mu held)
+ 	static void StInstall();
++	static void ScFrame();                             // 0195 (Smash4Stages.inl, below): the room's stage choice
++	static void ScOnPlanMsg(const std::vector<uint8>& d);   // 0195: the room link's 'P' (s_fp7Mu held)
++	static void ScOnPeerGoneLocked();
+ 	static void RmqOnLinkQuit(const std::vector<uint8>& d);
+ 	static void RmqNoteMsg(bool sent, uint32 type, uint32 from, const uint8* p, size_t n);
+ 	static void RmqFrame();
+@@ -30504,6 +30509,7 @@ namespace Smash4Probe
+ 				"0x029EBFC4 (0183's: the host change)",
+ 				s_fp7Leave.wasHost ? ", then its network error 0x029EB730 -0x3EB: the host is gone" : "");
+ 			RmmOnLinkGone(why);                       // 0189: a room match under way ends on the game thread
++			ScOnPeerGoneLocked();                     // 0195: its 'P' forgotten, a loser gone
+ 		}
+ 		s_fp7Peer.state = 0;
+ 		s_fp7Peer.roomHost = 0;
+@@ -30706,6 +30712,8 @@ namespace Smash4Probe
+ 				RmmOnLinkMsg(d);                      // 0189: the room match's start, its answer, its end
+ 			else if (!d.empty() && (d[0] == 'b' || d[0] == 'd'))
+ 				StOnRoomMsg(d);                       // 0188: the guest's biome request / the host's biome decision
++			else if (!d.empty() && d[0] == 'P')
++				ScOnPlanMsg(d);                       // 0195: the room host's stage plan
+ 			else if (!d.empty() && d[0] == 'G' && RbFp7GameRead(d, m))
+ 			{
+ 				if (s_fp7Inbox.size() >= RB_FP7_INBOX_MAX)
+@@ -32334,6 +32342,7 @@ namespace Smash4Probe
+ 	{
+ 		RmqFrame();                                   // 0187: the host's quit taken here, the select's picks logged
+ 		RmmFrame();                                   // 0189: the room match's phase, its end on a link loss
++		ScFrame();                                    // 0195: the room's stage choice (the host's plan, 'P', the phases)
+ 		std::deque<RbFp7Msg> in;
+ 		RbFp7Leave lv;
+ 		{
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.h b/src/Cafe/Smash4/Smash4RoomMatch.h
+index a2756cf..7226f0d 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.h
++++ b/src/Cafe/Smash4/Smash4RoomMatch.h
+@@ -112,6 +112,9 @@ namespace Smash4RoomMatch
+ 		// 0x02A5C474 compares, 0x02A5C4F0 - 0x02A5C4FC); rulesHash is RoomRulesHash of them
+ 		uint32_t serial = 0;
+ 		uint8_t rules[4] = {};
++		// 0195: the room's stage choice the host's plan has for this match (StageMode: 0 Player Random, 1 Loser's Pick, 2 Host's Pick;
++		// 0xFF none: 0195 off, or a 0194 host's 'S' without the byte); in rulesHash (RoomRulesHashSc) so a guest with another sees it
++		uint8_t stageChoice = 0xFF;
+ 	};
+ 	// 0190: 's' says which 'S' (serial) and how the guest's rules check went (RULES_* bits) and how long it held its start for it
+ 	enum : uint8_t { RULES_AGREE = 1, RULES_HELD = 2, RULES_TIMED_OUT = 4, RULES_NO_HOLD = 8 };
+@@ -208,6 +211,7 @@ namespace Smash4RoomMatch
+ 		Put32(d, s.serial);
+ 		for (uint8_t b : s.rules)
+ 			Put8(d, b);
++		Put8(d, s.stageChoice);                    // 0195 (a 0194 reader stops before it)
+ 		return d;
+ 	}
+ 	inline bool StartRead(const std::vector<uint8_t>& d, Start& s)
+@@ -233,6 +237,7 @@ namespace Smash4RoomMatch
+ 		s.serial = (uint32_t)r.Get(4);
+ 		for (uint8_t& b : s.rules)
+ 			b = (uint8_t)r.Get(1);
++		s.stageChoice = r.ok && r.at < d.size() ? (uint8_t)r.Get(1) : 0xFF;   // 0195 (a 0194 host's 'S' hasn't it)
+ 		return r.ok && s.delay >= 1 && s.delay <= 8;
+ 	}
+ 	inline std::vector<uint8_t> StartReplyMake(const StartReply& s)
+@@ -305,6 +310,14 @@ namespace Smash4RoomMatch
+ 
+ 	// 0190: the room's rules (the 4 bytes the game's rules watcher compares) hashed for 'S' (FNV-1a 64, as RulesHash)
+ 	inline uint64_t RoomRulesHash(const uint8_t rules[4]) { return RulesHash(rules, 4, nullptr); }
++	// 0195: + the stage choice (0xFF none: the 0190 hash as it was, so a PC without 0195's plan hashes as before)
++	inline uint64_t RoomRulesHashSc(const uint8_t rules[4], uint8_t stageChoice)
++	{
++		if (stageChoice == 0xFF)
++			return RoomRulesHash(rules);
++		const uint8_t b[5] = { rules[0], rules[1], rules[2], rules[3], stageChoice };
++		return RulesHash(b, 5, nullptr);
++	}
+ 	inline std::string RoomRulesText(const uint8_t r[4])
+ 	{
+ 		char b[64];
+@@ -369,4 +382,155 @@ namespace Smash4RoomMatch
+ 	// 0194: a 'Q' takes the other PC back to the select only when both PCs asked for it (CEMU_SMASH4_ROOM_QUIT=both on both; a 'Q' without
+ 	// the mode byte is 0187 / 0190's, "both"); else the quitter went back alone and the other PC stays
+ 	inline bool QuitBounces(bool hereBoth, size_t qSize, uint8_t qMode) { return hereBoth && (qSize < 11 || qMode == 0); }
++
++	// ---- 0195: the room's stage choice (docs/with-friends-piggyback.md 27) ----
++	// The Rules menu's row "Stage Choice" (RuleViewRuleScene page 0 row 7, btn_16) in the room: three values. Its UI index (the item's +8,
++	// the frame item_1 .. item_8) and the stored value (MODE +5: 0x1002E6E0 saves UI -> value, 0x1002E200 loads value -> UI):
++	//   UI 0 "Choose"       value 0  Player Random (the game's own pick of the players' picks, 0x029E9D38; 3 - 4 players: uniform)
++	//   UI 6 "Loser's Pick" value 4  the last battle's loser picks the stage (match 1, or the loser gone: Player Random)
++	//   UI 7 "Host's Pick"  value 5  the room's host picks (the game never saves UI 7: 0x021F7918 `cmplwi r6, 6`; nor loads 5)
++	enum class StageMode : uint8_t { Random = 0, Loser = 1, Host = 2 };
++	constexpr uint8_t STAGE_CHOOSER_ALL = 0xFF;          // every player picks (Player Random)
++	constexpr uint8_t STAGE_LOSER_NONE = 0xFF;           // no loser known (the room's first match, or a battle with no result)
++	constexpr uint8_t STAGE_LOSER_LEFT = 0xFE;           // the last loser's player left the room
++	inline const char* StageModeName(StageMode m)
++	{
++		return m == StageMode::Loser ? "Loser's Pick" : m == StageMode::Host ? "Host's Pick" : "Player Random";
++	}
++	inline StageMode StageModeOfValue(uint8_t v) { return v == 4 ? StageMode::Loser : v == 5 ? StageMode::Host : StageMode::Random; }
++	inline uint8_t StageValueOfMode(StageMode m) { return m == StageMode::Loser ? 4 : m == StageMode::Host ? 5 : 0; }
++	inline uint8_t StageUiOfMode(StageMode m) { return m == StageMode::Loser ? 6 : m == StageMode::Host ? 7 : 0; }
++	// the load (B): MODE +5 -> the row's UI index (0 -> 0, 4 -> 6, 5 -> 7, anything else -> 0: Player Random)
++	inline uint8_t StageUiOfValue(uint8_t v) { return StageUiOfMode(StageModeOfValue(v)); }
++	// the save (D, with the game's table for UI 0 / 6): the row's UI index -> MODE +5 (7 -> 5; the others the room never shows -> 0)
++	inline uint8_t StageValueOfUi(uint32_t ui) { return ui == 6 ? 4 : ui == 7 ? 5 : 0; }
++
++	// the change (C at 0x021F90F0, the switch on the UI index r11): the three values in a cycle with no wrap, 0 <-> 6 <-> 7, through the
++	// game's own cases where one lands right (their sound, their slide): (0, right) -> case 5's right (6, only with scene +0x142, the
++	// "full" list); (6, left) -> case 1's left (0); (7, left) is case 7's own (6). (6, right) has no case (vanilla stops at 6): Own 7 (the
++	// sound 0x021F830C, the value written, the row drawn 0x021F6010); (0, right) without +0x142 the same with 6. (0, left) / (7, right):
++	// the game's (nothing). An index the room never shows (1 - 5): the game's
++	struct StageChange { enum Kind : uint8_t { Game, Remap, Own } kind = Game; uint32_t r11 = 0, value = 0; };
++	inline StageChange StageChangeFor(uint32_t ui, int dir, bool full)
++	{
++		StageChange c;
++		c.r11 = ui;
++		if (ui == 0 && dir > 0)
++		{
++			if (full)
++				c.kind = StageChange::Remap, c.r11 = 5;
++			else
++				c.kind = StageChange::Own, c.value = 6;
++		}
++		else if (ui == 6 && dir < 0)
++			c.kind = StageChange::Remap, c.r11 = 1;
++		else if (ui == 6 && dir > 0)
++			c.kind = StageChange::Own, c.value = 7;
++		return c;
++	}
++	// what a change ends at (the game's cases as read: 0 right -> 1, 1 left -> 0, 5 right -> 6 with +0x142, 6 left -> 5, 7 left -> 6; the
++	// rest of the switch isn't used in the room): the tests walk the cycle with it
++	inline uint32_t StageChangeResult(uint32_t ui, int dir, bool full)
++	{
++		const StageChange c = StageChangeFor(ui, dir, full);
++		if (c.kind == StageChange::Own)
++			return c.value;
++		switch (c.r11)
++		{
++		case 0: return dir > 0 ? 1 : ui;
++		case 1: return dir > 0 ? 2 : 0;
++		case 5: return dir > 0 ? (full ? 6 : ui) : 4;
++		case 6: return dir > 0 ? ui : 5;
++		case 7: return dir > 0 ? ui : 6;
++		default: return ui;
++		}
++	}
++
++	// 'P' (the room's host -> its guests, reliable, in order): the stage plan for the next match: the host's pid, the mode, the chooser (a
++	// station, STAGE_CHOOSER_ALL: everyone), the match number k (the room's battles so far), the serial (the host's count), why (StagePlanWhy)
++	enum : uint8_t { MSG_STAGE_PLAN = 'P' };
++	enum : uint8_t { PLAN_AS_SET = 0, PLAN_FIRST_MATCH = 1, PLAN_LOSER_LEFT = 2, PLAN_NO_HOST = 3 };
++	inline const char* StagePlanWhy(uint8_t w)
++	{
++		switch (w)
++		{
++		case PLAN_AS_SET: return "as set";
++		case PLAN_FIRST_MATCH: return "no loser known yet (the room's first match, or a battle with no result): Player Random";
++		case PLAN_LOSER_LEFT: return "the last loser isn't in the room: Player Random";
++		case PLAN_NO_HOST: return "the host's station isn't known: Player Random";
++		default: return "?";
++		}
++	}
++	struct StagePlan { uint32_t hostPid = 0; uint8_t mode = 0, chooser = STAGE_CHOOSER_ALL; uint32_t k = 0, serial = 0; uint8_t why = 0; };
++	inline std::vector<uint8_t> StagePlanMake(const StagePlan& p)
++	{
++		std::vector<uint8_t> d{ MSG_STAGE_PLAN };
++		Put32(d, p.hostPid);
++		Put8(d, p.mode);
++		Put8(d, p.chooser);
++		Put32(d, p.k);
++		Put32(d, p.serial);
++		Put8(d, p.why);
++		return d;
++	}
++	inline bool StagePlanRead(const std::vector<uint8_t>& d, StagePlan& p)
++	{
++		if (d.empty() || d[0] != MSG_STAGE_PLAN)
++			return false;
++		Reader r(d);
++		p.hostPid = (uint32_t)r.Get(4);
++		p.mode = (uint8_t)r.Get(1);
++		p.chooser = (uint8_t)r.Get(1);
++		p.k = (uint32_t)r.Get(4);
++		p.serial = (uint32_t)r.Get(4);
++		p.why = (uint8_t)r.Get(1);
++		return r.ok && p.mode <= 2 && (p.chooser < 4 || p.chooser == STAGE_CHOOSER_ALL);
++	}
++	// the host's plan: the mode as set; Host's Pick: the host's station; Loser's Pick: the last battle's loser (STAGE_LOSER_NONE: the
++	// room's first match; STAGE_LOSER_LEFT, or not present: it left) else Player Random. present: bit i the station i is in the room (its
++	// record +4 == 2)
++	inline StagePlan StagePlanFor(StageMode mode, uint8_t hostStation, uint8_t loser, uint8_t present)
++	{
++		StagePlan p;
++		p.mode = (uint8_t)mode;
++		if (mode == StageMode::Host)
++		{
++			if (hostStation < 4)
++				p.chooser = hostStation;
++			else
++				p.why = PLAN_NO_HOST;
++		}
++		else if (mode == StageMode::Loser)
++		{
++			if (loser == STAGE_LOSER_LEFT)
++				p.why = PLAN_LOSER_LEFT;
++			else if (loser >= 4)
++				p.why = PLAN_FIRST_MATCH;
++			else if (!(present & (1u << loser)))
++				p.why = PLAN_LOSER_LEFT;
++			else
++				p.chooser = loser;
++		}
++		return p;
++	}
++	// does the station pick the stage under the plan (everyone under Player Random)
++	inline bool StageChooses(const StagePlan& p, uint8_t station) { return p.chooser == STAGE_CHOOSER_ALL || p.chooser == station; }
++	// the plan the same (the guest needs no new 'P'): the mode, the chooser, the match
++	inline bool StagePlanSame(const StagePlan& a, const StagePlan& b) { return a.mode == b.mode && a.chooser == b.chooser && a.k == b.k && a.why == b.why; }
++
++	// the battle's loser as the game decides it (0x029E9924): the slot with the strictly largest result byte (NETROOM +0x11684 + slot,
++	// 0xFF none; the place: 1 the winner), the first on a tie (`cmplw r23, r0; bge`); none: 0xFF (the game then takes the host)
++	inline uint8_t LoserSlotOf(const uint8_t bytes[4], const bool present[4])
++	{
++		uint8_t best = 0, slot = 0xFF;
++		for (uint8_t i = 0; i < 4; i++)
++			if (present[i] && bytes[i] != 0xFF && best < bytes[i])
++			{
++				best = bytes[i];
++				slot = i;
++			}
++		return slot;
++	}
++	// F2 (Player Random with 3 - 4 players' picks): one of the stations with a real pick, uniform, from the host's roll (only the host rolls)
++	inline uint8_t UniformPick(const uint8_t* stations, size_t n, uint32_t roll) { return n ? stations[roll % n] : STAGE_CHOOSER_ALL; }
+ }
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 902866c..a22b18a 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -186,6 +186,8 @@ static void RmuSummary(std::ofstream& f);
+ static void RmuOff();
+ static void RmuInstall();
+ static void HLE_RmuClean(PPCInterpreter_t* hCPU);
++static uint8 ScChoiceForStartLocked();                                                             // 0195 (Smash4Stages.inl)
++static std::string ScStartCheckLocked(uint8 sc);
+ static const char* RmuCleanText() { return s_rmuOn && s_rmuAlone ? "this PC's start bits 0x8F0 cleared (0194's C1), a 0x9A" :
+ 	"this PC's 0x10 / 0x20 cleared, a 0x9A"; }
+ static const char* RmrQuitReason(uint8 r)
+@@ -1025,7 +1027,9 @@ static void RmmSendStartLocked(const char* when)
+ 	const bool linkHost = s_netCfg.kind == Smash4Net::Kind::Host;
+ 	st.port1 = linkHost ? s_fp6Pid : s_fp7Peer.pid;
+ 	st.port2 = linkHost ? s_fp7Peer.pid : s_fp6Pid;
+-	st.rulesHash = RoomRulesHash(st.rules);         // 0190: the room's rules (0189 hashed SETTINGS: still the waiting stage's practice here)
++	st.stageChoice = ScChoiceForStartLocked();      // 0195: the host's stage choice (0xFF: none)
++	st.rulesHash = RoomRulesHashSc(st.rules, st.stageChoice);   // 0190: the room's rules (0189 hashed SETTINGS: still the waiting stage's
++	                                                // practice here); 0195: and the stage choice
+ 	const float mine = s_rmmRtt.Median(), theirs = s_rmmPeerMedUs / 1000.f;
+ 	st.hostRttUs = (uint32)(mine * 1000.f);
+ 	st.guestRttUs = s_rmmPeerMedUs;
+@@ -1051,9 +1055,10 @@ static void RmmSendStartLocked(const char* when)
+ 	s_rmmStarts++;
+ 	s_rmrLastRules = RoomRulesText(st.rules);
+ 	Log("[rm] 0189 +{:.1f}: 'S' sent ({}): the match {} ('S' serial {}): the seed 0x{:08x} (0190: Smash4Net::MatchSeed({}, the room epoch "
+-		"0x{:08x}, k {})), the clock seed 0x{:08x} (MatchSeedPart(S, 1)), port 1 0x{:08x}, port 2 0x{:08x}, the room's rules {} ({}; their hash "
+-		"0x{:016x}); the delay {} ({}: the room's round trip {} here ({} samples, {}), {} on the other PC ({} samples, {}): the larger {}); {}",
+-		RbFpSecs(), when, st.k, st.serial, st.seed, from, st.epoch, st.k, st.clockSeed, st.port1, st.port2, s_rmrLastRules, rulesFrom, st.rulesHash,
++		"0x{:08x}, k {})), the clock seed 0x{:08x} (MatchSeedPart(S, 1)), port 1 0x{:08x}, port 2 0x{:08x}, the room's rules {} ({}; 0195: the "
++		"stage choice {}; their hash 0x{:016x}); the delay {} ({}: the room's round trip {} here ({} samples, {}), {} on the other PC ({} samples, "
++		"{}): the larger {}); {}", RbFpSecs(), when, st.k, st.serial, st.seed, from, st.epoch, st.k, st.clockSeed, st.port1, st.port2,
++		s_rmrLastRules, rulesFrom, st.stageChoice <= 2 ? StageModeName((StageMode)st.stageChoice) : "none", st.rulesHash,
+ 		st.delay, s_netDelayAuto ? "0145's rule" : "fixed, CEMU_SMASH4_NET_DELAY", RmmMs(st.hostRttUs), st.samples,
+ 		s_rmmRtt.Stable() ? "stable" : "NOT stable", RmmMs(st.guestRttUs), st.guestSamples, s_rmmPeerStable ? "stable" : "NOT stable", RmmMs(st.rttUs),
+ 		st.stable ? "both stable: the session starts without 0145's hold" : "not both stable: the session holds as 0145's (its own pings)");
+@@ -1093,10 +1098,11 @@ static void RmmOnLinkMsg(const std::vector<uint8>& d)
+ 			reply = fmt::format("'s' {}: {}", sent ? "sent" : "NOT sent", ReplyName(rp.code));
+ 		}
+ 		Log("[rm] 0189 +{:.1f}: 'S' from the room's host: the match {} ('S' serial {}): the seed 0x{:08x}, the clock seed 0x{:08x}, port 1 0x{:08x}, "
+-			"port 2 0x{:08x} (this PC 0x{:08x}), the room's rules {} (their hash 0x{:016x}{}), the delay {} (the round trip {}: the host's {}, this "
+-			"PC's {}; {}), the room epoch 0x{:08x}; {}", RbFpSecs(), st.k, st.serial, st.seed, st.clockSeed, st.port1, st.port2, s_fp6Pid,
+-			RoomRulesText(st.rules), st.rulesHash, st.rulesHash == RoomRulesHash(st.rules) ? "" : ": NOT theirs", st.delay, RmmMs(st.rttUs),
+-			RmmMs(st.hostRttUs), RmmMs(st.guestRttUs), st.stable ? "both stable: no hold" : "not both stable: 0145's hold", st.epoch, reply);
++			"port 2 0x{:08x} (this PC 0x{:08x}), the room's rules {} (their hash 0x{:016x}{}{}), the delay {} (the round trip {}: the host's {}, "
++			"this PC's {}; {}), the room epoch 0x{:08x}; {}", RbFpSecs(), st.k, st.serial, st.seed, st.clockSeed, st.port1, st.port2, s_fp6Pid,
++			RoomRulesText(st.rules), st.rulesHash, st.rulesHash == RoomRulesHashSc(st.rules, st.stageChoice) ? "" : ": NOT theirs",
++			ScStartCheckLocked(st.stageChoice), st.delay, RmmMs(st.rttUs), RmmMs(st.hostRttUs), RmmMs(st.guestRttUs), st.stable ?
++			"both stable: no hold" : "not both stable: 0145's hold", st.epoch, reply);
+ 		return;
+ 	}
+ 	if (d[0] == MSG_START_REPLY)
+diff --git a/src/Cafe/Smash4/Smash4Stages.inl b/src/Cafe/Smash4/Smash4Stages.inl
+index 1c847bb..06c16ba 100644
+--- a/src/Cafe/Smash4/Smash4Stages.inl
++++ b/src/Cafe/Smash4/Smash4Stages.inl
+@@ -58,6 +58,10 @@ constexpr uint32 RB_MC_H9[3] = { 0x02D1FDE0, 0x02D1FDF4, 0x02D1FE08 };
+ constexpr uint32 RB_MC_H10 = 0x029EA3FC, RB_MC_H11 = 0x029EA418;
+ constexpr uint32 RB_MC_SETTING_RET = 0x03158060;   // the stage setting build's call (0x0315805C bl 0x02D1FDA0)
+ constexpr uint32 RB_MC_CAVE_DATA = 0x04B7F154;     // the cave's data: +0 the time, +4 the pick, +8 the folder pointers
++// 0195 (the room's stage choice: below)
++static void ScInstall();
++static void ScSummary(std::ofstream& f);
++static void ScRegisterHLE();
+ constexpr uint32 RB_MC_PADS = 0x1057581C;          // the pad manager's slot array (biome_select_cave.PADS)
+ constexpr uint32 RB_MC_BDATA = 0x04B8292C, RB_MC_BWRAP = 0x04B8294C, RB_MC_BLOCKS_MAX = 99;   // monster_roll_cave.py's block tables
+ constexpr uint32 RB_ST_DB = 0x102F7188;            // the stage db: [0x102F7188] + 4 (0x02245C08 / 0x03019794)
+@@ -718,19 +722,13 @@ static void HLE_McUse(PPCInterpreter_t* hCPU)
+ 	hCPU->instructionPointer = RB_MC_H8 + 4;
+ }
+ 
+-// H10 0x029EA3FC / H11 0x029EA418 "stb r10, 0x660(r28)" (the room's resolution, the host: r10 the winning station; H10's record r3)
+-static void HLE_McRoomWin(PPCInterpreter_t* hCPU)
++// the room's stage decided (the host): the winning station and its block (+0x54): the biome decided from it and its station's request,
++// armed and sent ('d') to the other PC. 0188's H10 / H11 (inside 0x029E9D38); 0195's F (Loser's / Host's Pick, the 3 - 4 player draw:
++// 0x029E9D38 isn't called, so H10 / H11 don't run) calls it with its chooser (site: the caller, for the log). No lock held
++static void StRoomDecide(uint32 site, uint32 station, const uint8* b)
+ {
+-	const uint32 site = hCPU->instructionPointer;
+-	memory_writeU8(hCPU->gpr[28] + 0x660, (uint8)hCPU->gpr[10]);   // the displaced stb
+-	hCPU->instructionPointer = site + 4;
+ 	if (!s_mcRoomOn || !StRoom())
+ 		return;
+-	const uint32 rec = site == RB_MC_H10 ? hCPU->gpr[3] : hCPU->gpr[28];
+-	if (!memory_isAddressRangeAccessible(rec + 0x54, 12))
+-		return;
+-	uint8 b[12];
+-	memcpy(b, memory_base + rec + 0x54, 12);
+ 	std::unique_lock _l7(s_fp7Mu);
+ 	if (s_fp7MyState != 1)
+ 		return;                                       // (only the room's host resolves)
+@@ -769,11 +767,27 @@ static void HLE_McRoomWin(PPCInterpreter_t* hCPU)
+ 		}
+ 	}
+ 	Log("[mc] 0188: the room's stage (0x{:08x}: station {}, block {}{}): {}; host req {}, the other PC's {}; round {}, S 0x{:08x}; {}", site,
+-		(uint32)(uint8)hCPU->gpr[10], RbF2Hex(b, 12), StKindText(b), idx < 0 ? std::string("no biome (not Minecraft World's normal form)") :
++		station, RbF2Hex(b, 12), StKindText(b), idx < 0 ? std::string("no biome (not Minecraft World's normal form)") :
+ 		fmt::format("biome {} (index {}), source {}", McBiomeName(idx), idx, McSourceText(source)), McReqText(hreq), McReqText(oreq), round, S,
+ 		sent);
+ }
+ 
++// H10 0x029EA3FC / H11 0x029EA418 "stb r10, 0x660(r28)" (the room's resolution, the host: r10 the winning station; H10's record r3)
++static void HLE_McRoomWin(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	memory_writeU8(hCPU->gpr[28] + 0x660, (uint8)hCPU->gpr[10]);   // the displaced stb
++	hCPU->instructionPointer = site + 4;
++	if (!s_mcRoomOn || !StRoom())
++		return;
++	const uint32 rec = site == RB_MC_H10 ? hCPU->gpr[3] : hCPU->gpr[28];
++	if (!memory_isAddressRangeAccessible(rec + 0x54, 12))
++		return;
++	uint8 b[12];
++	memcpy(b, memory_base + rec + 0x54, 12);
++	StRoomDecide(site, (uint32)(uint8)hCPU->gpr[10], b);   // 0195: factored out (0195's F calls it too)
++}
++
+ // the room link (0183's pump thread, s_fp7Mu held): 'b' [pid, req, block] the guest's request to its host; 'd' [pid, round, index,
+ // source, host req, other req, S, block] the host's decision
+ static void StOnRoomMsg(const std::vector<uint8>& d)
+@@ -882,6 +896,7 @@ static void StSummary(std::ofstream& f)
+ 		s_mvH1, s_mvSecondGate, s_mvH2, s_mvH3, s_mvH5, s_mvH6, s_mcOn ? "placed" : "NOT placed", s_mcPicks, s_mcReqs, s_mcCaveOn ? "hooked" :
+ 		"not hooked", s_mcCaveOn ? std::string() : " (" + s_stCaveWhy + ")", s_mcBuilds, s_mcUses, s_mcRoomSent, s_mcRoomGot, s_mcRoomIgnored,
+ 		armed ? fmt::format("{} ({})", idx, McBiomeName(idx)) : std::string("no"), s_stFolder.empty() ? std::string("(none)") : s_stFolder);
++	ScSummary(f);                                  // 0195
+ }
+ 
+ // the cave's signature and folder names (be400445: 12)
+@@ -923,6 +938,7 @@ static void StInstall()
+ 		s_stRoomRound = 0;
+ 		s_stRoomSeed = (uint32)std::random_device{}() ^ (uint32)NowNs();
+ 	}
++	ScInstall();                                   // 0195: the room's stage choice (pass 7)
+ 	const bool room = s_fp6On, net = StNet() && s_f2Hooked;
+ 	if (!room && !net)
+ 		return;
+@@ -993,4 +1009,1066 @@ static void StRegisterHLE()
+ 	osLib_addFunction("smash4probe", "mcFolder", HLE_McFolder);
+ 	osLib_addFunction("smash4probe", "mcUse", HLE_McUse);
+ 	osLib_addFunction("smash4probe", "mcRoomWin", HLE_McRoomWin);
++	ScRegisterHLE();                               // 0195
++}
++
++// ---- patch 0195: the room's stage choice (docs/with-friends-piggyback.md 27) ----
++// The Rules menu's "Stage Choice" row in the With Friends room (RuleViewRuleScene page 0 row 7, locked there by the game: 0x021F4A14
++// gives 0 for the modes 0x17 / 0x18 / 0x35) offers three values on the room's host: Player Random (UI 0, the game's "Choose": every
++// player picks, the stage drawn from the picks), Loser's Pick (UI 6: the last battle's loser picks) and Host's Pick (UI 7: the host
++// picks; the game can't reach, save or load it: 0x021F90F0's case 6 has no right, 0x021F7918 saves UI <= 6, 0x1002E200 has no entry
++// for 5). Only the host's choice counts: the host plans each match (the chooser: a station, or everyone) and sends it to the other PC
++// ('P' on the room link); the chooser sees the stage select, the others go straight to the waiting stage (the game's own path for the
++// other rooms' Loser's / Host's Pick: 0x0301B858 answered 0); the host copies the chooser's pick into its record as the game's own
++// 0x029EA444 does (the other rooms' Loser's Pick) instead of 0x029E9D38's draw, and the game sends it. Read in cross_f v288 and
++// be400445 (every word below the same in both, none at an import relocation; tools/rollback/check_gameplay_sites.py):
++//  A 0x021F4E08 "stb r3, 1(r4)": row 7's enabled flag (r4 the item, r31 the scene): 1 on the room's host (CEMU_SMASH4_ROOM_STAGE_CHOICE
++//    =rules); the guest's row stays locked (it shows the host's value)
++//  B 0x021F4E0C "lbz r0, 5(r26)": row 7's value (MODE +5, r26 MODE): in the room the UI index set here (0 -> 0, 4 -> 6, 5 -> 7, else 0;
++//    the guest: its 'P''s mode), then the load's join 0x021F4ED8
++//  C 0x021F90F0 "lwz r11, 8(r30)": the change's switch (r28 the scene, r30 the item, r29 the direction): row 7 on the host cycles
++//    0 <-> 6 <-> 7 (Smash4RoomMatch::StageChangeFor: the game's own cases where one lands right; 6 -> 7 and 0 -> 6 without +0x142: the
++//    sound 0x021F830C (LR the site), then the value and the row's draw 0x021F6010 (LR the exit 0x021F9888))
++//  D 0x021F7918 "cmplwi r6, 6": the save (r29 MODE, r6 the UI index): UI 7 saved as 5 in the room; the rest the game's (unsigned cr0)
++//  E 0x021780A8 "bl 0x301b858": the stage select or not (With Friends: always 1): Loser's / Host's Pick: 1 for the chooser, 0 for the
++//    others (the waiting stage: phase 7, +0x98 0; 0x0217804C's own random pick, which F ignores); Player Random, or no 'P': the game's
++//  F 0x02FDA254 "bl 0x29eeecc" (the host's waiting stage, state 5; r3 NETROOM): Loser's / Host's Pick: the chooser's block (+0x54) into
++//    the host record's +0x61C - +0x627 and +0x660 the station (0x029EA444's copy), then 0188's biome (StRoomDecide); Player Random with
++//    3 - 4 picks (F2): one player's pick, uniform, the host's own roll; otherwise (2 players, the chooser gone or without a pick) the game's
++//  G 0x02FBC420 "bl 0x29ef298" (the battle's end, 0x02FBBB40; r3 NETROOM): the result bytes (NETROOM +0x11684 + slot) and the slot map
++//    (+0x11667 + slot) read, the game's loser rule (0x029E9924) applied to them, the call made (LR the site), the host record's +0x14F
++//    read after it; both logged; the host keeps the loser for the next match. Not reached in a battle: the host reads the result table
++//    (0x10475A18 + slot * 0x24CC + 0x3C, the human slots: PLAYERINFO 0x10472888 + slot * 0x3A0 + 2 == 0) when phase 9 ends (inferred)
++// H (0x02176560, phase 7's practice set-up writing the host's own pick into +0x61C via 0x0290D594) isn't hooked: it runs before state 5,
++// whose resolution (F) writes +0x61C after it.
++// CEMU_SMASH4_ROOM_STAGE_CHOICE: rules (the default: the host's Rules menu) / random / loser / host (forced on the host) / off (nothing
++// placed: the base game's). Nothing here runs in a battle's frames but G (once, at its end); no input delay, nothing waits on the link.
++constexpr uint32 RB_SC_A = 0x021F4E08, RB_SC_B = 0x021F4E0C, RB_SC_B_JOIN = 0x021F4ED8;
++constexpr uint32 RB_SC_C = 0x021F90F0, RB_SC_C_EXIT = 0x021F9888, RB_SC_DRAW = 0x021F6010, RB_SC_SOUND = 0x021F830C;
++constexpr uint32 RB_SC_D = 0x021F7918, RB_SC_D_NEXT = 0x021F792C;
++constexpr uint32 RB_SC_E = 0x021780A8, RB_SC_E_FN = 0x0301B858;
++constexpr uint32 RB_SC_F = 0x02FDA254, RB_SC_F_FN = 0x029EEECC;
++constexpr uint32 RB_SC_G = 0x02FBC420, RB_SC_G_FN = 0x029EF298, RB_SC_G_NEXT = 0x02FBC424;
++constexpr uint32 RB_SC_ROW7 = 0x178 + 7 * 0x1C;   // the scene's page 0 row 7 (0x021F4784: +0x178 + row * 0x1C)
++constexpr uint32 RB_SC_RESULTS = 0x10475A18, RB_SC_RESULT_STRIDE = 0x24CC, RB_SC_RESULT_OFF = 0x3C;   // 0x0300134C's (G's fallback)
++constexpr uint32 RB_SC_NR_BYTES = 0x11684, RB_SC_NR_SLOTMAP = 0x11667;   // NETROOM: the result bytes (R +0xE884), the slot map (R +0xE867)
++constexpr uint32 RB_SC_NOTIFY_MS = 20000;         // the waiting player's overlay line again this often (the waiting stage)
++static const RbF2Word s_scWords[] = {
++	{ 0x021F4A64, 0x48000038, "b 0x21f4a9c" },
++	{ 0x021F4A9C, 0x81830144, "lwz r12, 0x144(r3): the row's lock 0x021F4A14: the scene's mode +0x144" },
++	{ 0x021F4AA0, 0x2C0C0035, "cmpwi r12, 0x35" },
++	{ 0x021F4AA4, 0x4082007C, "bne 0x21f4b20" },
++	{ 0x021F4AA8, 0x48000098, "b 0x21f4b40" },
++	{ 0x021F4B20, 0x2C0C0017, "cmpwi r12, 0x17: 0x17 / 0x18 (With Friends): page 0 row 7 locked" },
++	{ 0x021F4B24, 0x4182001C, "beq 0x21f4b40" },
++	{ 0x021F4B28, 0x2C0C0018, "cmpwi r12, 0x18" },
++	{ 0x021F4B2C, 0x41820014, "beq 0x21f4b40" },
++	{ 0x021F4B30, 0x38600001, "li r3, 1" },
++	{ 0x021F4B34, 0x4E800020, "blr" },
++	{ 0x021F4B40, 0x38600000, "li r3, 0: locked: 0" },
++	{ 0x021F4B88, 0x48E0CBC5, "bl 0x300174c" },
++	{ 0x021F4B8C, 0x60000000, "nop" },
++	{ 0x021F4B90, 0x80FD0000, "lwz r7, 0(r29)" },
++	{ 0x021F4B94, 0x2C070000, "cmpwi r7, 0" },
++	{ 0x021F4B98, 0x7C7A1B78, "mr r26, r3: r26 = MODE (0x0300174C's)" },
++	{ 0x021F4DF4, 0x7C641B78, "mr r4, r3" },
++	{ 0x021F4DF8, 0x38C00007, "li r6, 7: row 7 (Stage Choice)" },
++	{ 0x021F4DFC, 0x38A00000, "li r5, 0" },
++	{ 0x021F4E00, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x021F4E04, 0x4BFFFC11, "bl 0x21f4a14: its enabled flag (0x021F4A14)" },
++	{ 0x021F4E08, 0x98640001, "stb r3, 1(r4): HOOK A: the enabled flag (the room's host: 1)" },
++	{ 0x021F4E0C, 0x881A0005, "lbz r0, 5(r26): HOOK B: MODE +5 (the room: the row's UI index set here)" },
++	{ 0x021F4E10, 0x28000004, "cmplwi r0, 4" },
++	{ 0x021F4E14, 0x4081009C, "ble 0x21f4eb0: value <= 4: the table 0x1002E200" },
++	{ 0x021F4E18, 0x28000006, "cmplwi r0, 6" },
++	{ 0x021F4E1C, 0x418200A8, "beq 0x21f4ec4" },
++	{ 0x021F4E20, 0x28000007, "cmplwi r0, 7" },
++	{ 0x021F4E24, 0x418200AC, "beq 0x21f4ed0" },
++	{ 0x021F4E28, 0x38A00008, "li r5, 8: 5 / > 7: nothing stored (the vanilla gap)" },
++	{ 0x021F4EB8, 0x7C0500AE, "lbzx r0, r5, r0" },
++	{ 0x021F4EBC, 0x90040008, "stw r0, 8(r4): the item's +8" },
++	{ 0x021F4EC0, 0x48000018, "b 0x21f4ed8" },
++	{ 0x021F4EC4, 0x38000002, "li r0, 2" },
++	{ 0x021F4EC8, 0x90040008, "stw r0, 8(r4)" },
++	{ 0x021F4ECC, 0x4800000C, "b 0x21f4ed8" },
++	{ 0x021F4ED0, 0x38000005, "li r0, 5" },
++	{ 0x021F4ED4, 0x90040008, "stw r0, 8(r4)" },
++	{ 0x021F4ED8, 0x38A00008, "li r5, 8: B's join (every mapped path after its stw)" },
++	{ 0x021F9004, 0x7C7C1B78, "mr r28, r3: r28 = the scene" },
++	{ 0x021F900C, 0x7CBE2B78, "mr r30, r5: r30 = the item" },
++	{ 0x021F902C, 0x893E0000, "lbz r9, 0(r30)" },
++	{ 0x021F903C, 0x83BE0008, "lwz r29, 8(r30)" },
++	{ 0x021F9078, 0x2C1D0000, "cmpwi r29, 0: r29: the direction" },
++	{ 0x021F90F0, 0x817E0008, "lwz r11, 8(r30): HOOK C: the switch's UI index (row 7 in the room: the 3-value cycle)" },
++	{ 0x021F90F4, 0x280B0007, "cmplwi r11, 7" },
++	{ 0x021F90F8, 0x3BE00000, "li r31, 0" },
++	{ 0x021F90FC, 0x4181078C, "bgt 0x21f9888: > 7: the exit" },
++	{ 0x021F9100, 0x556B103A, "slwi r11, r11, 2" },
++	{ 0x021F910C, 0x7D8903A6, "mtctr r12" },
++	{ 0x021F9110, 0x4E800420, "bctr: the switch" },
++	{ 0x021F9114, 0x48000020, "b 0x21f9134: case 0" },
++	{ 0x021F9118, 0x480000D0, "b 0x21f91e8: case 1" },
++	{ 0x021F911C, 0x48000220, "b 0x21f933c" },
++	{ 0x021F9120, 0x48000380, "b 0x21f94a0" },
++	{ 0x021F9124, 0x4800042C, "b 0x21f9550" },
++	{ 0x021F9128, 0x4800058C, "b 0x21f96b4: case 5" },
++	{ 0x021F912C, 0x480006A0, "b 0x21f97cc: case 6" },
++	{ 0x021F9130, 0x480006FC, "b 0x21f982c: case 7" },
++	{ 0x021F9134, 0x2C1D0000, "cmpwi r29, 0" },
++	{ 0x021F9138, 0x40810750, "ble 0x21f9888" },
++	{ 0x021F913C, 0x7F83E378, "mr r3, r28" },
++	{ 0x021F9140, 0x4BFFF1CD, "bl 0x21f830c: case 0 right: the sound" },
++	{ 0x021F9144, 0x895C0142, "lbz r10, 0x142(r28)" },
++	{ 0x021F914C, 0x2C0A0000, "cmpwi r10, 0" },
++	{ 0x021F9150, 0x901E0008, "stw r0, 8(r30): case 0 right: 1" },
++	{ 0x021F91E8, 0x7F83E378, "mr r3, r28" },
++	{ 0x021F91EC, 0x4BFFF121, "bl 0x21f830c: case 1: the sound (both ways)" },
++	{ 0x021F91F0, 0x2C1D0000, "cmpwi r29, 0" },
++	{ 0x021F91F4, 0x408100A8, "ble 0x21f929c" },
++	{ 0x021F929C, 0x881C0142, "lbz r0, 0x142(r28)" },
++	{ 0x021F92A0, 0x2C000000, "cmpwi r0, 0" },
++	{ 0x021F92A4, 0x93FE0008, "stw r31, 8(r30): case 1 left: 0" },
++	{ 0x021F96B4, 0x2C1D0000, "cmpwi r29, 0" },
++	{ 0x021F96B8, 0x40810068, "ble 0x21f9720" },
++	{ 0x021F96BC, 0x895C0142, "lbz r10, 0x142(r28): case 5 right: only with +0x142" },
++	{ 0x021F96C0, 0x2C0A0000, "cmpwi r10, 0" },
++	{ 0x021F96C4, 0x418201C4, "beq 0x21f9888" },
++	{ 0x021F96C8, 0x7F83E378, "mr r3, r28" },
++	{ 0x021F96CC, 0x4BFFEC41, "bl 0x21f830c" },
++	{ 0x021F96D0, 0x38000006, "li r0, 6" },
++	{ 0x021F96D4, 0x38610058, "addi r3, r1, 0x58" },
++	{ 0x021F96D8, 0x3881000C, "addi r4, r1, 0xc" },
++	{ 0x021F96DC, 0x901E0008, "stw r0, 8(r30): case 5 right: 6" },
++	{ 0x021F97CC, 0x2C1D0000, "cmpwi r29, 0" },
++	{ 0x021F97D0, 0x418100B8, "bgt 0x21f9888: case 6 right: nothing (vanilla stops at 6)" },
++	{ 0x021F982C, 0x2C1D0000, "cmpwi r29, 0" },
++	{ 0x021F9830, 0x41810058, "bgt 0x21f9888: case 7 right: nothing" },
++	{ 0x021F9834, 0x7F83E378, "mr r3, r28" },
++	{ 0x021F9838, 0x4BFFEAD5, "bl 0x21f830c" },
++	{ 0x021F983C, 0x38E00006, "li r7, 6" },
++	{ 0x021F9840, 0x38610068, "addi r3, r1, 0x68" },
++	{ 0x021F9844, 0x3881000C, "addi r4, r1, 0xc" },
++	{ 0x021F9848, 0x90FE0008, "stw r7, 8(r30): case 7 left: 6" },
++	{ 0x021F9888, 0x3861000C, "addi r3, r1, 0xc: the exit (C's draw returns here)" },
++	{ 0x021FA2CC, 0x4BFFED0D, "bl 0x21f8fd8: the change's call" },
++	{ 0x021F6010, 0x7C0802A6, "mflr r0: the row's draw 0x021F6010 (C tail-calls it)" },
++	{ 0x021F6014, 0x90010004, "stw r0, 4(r1)" },
++	{ 0x021F6018, 0x9421FFF0, "stwu r1, -0x10(r1)" },
++	{ 0x021F601C, 0x89240000, "lbz r9, 0(r4)" },
++	{ 0x021F6020, 0x2C090000, "cmpwi r9, 0" },
++	{ 0x021F6024, 0x40820184, "bne 0x21f61a8" },
++	{ 0x021F6028, 0x81640008, "lwz r11, 8(r4): the item's +8" },
++	{ 0x021F602C, 0x280B0007, "cmplwi r11, 7" },
++	{ 0x021F830C, 0x7C0802A6, "mflr r0: the sound 0x021F830C (C calls it)" },
++	{ 0x021F8310, 0x90010004, "stw r0, 4(r1)" },
++	{ 0x021F8314, 0x9421FFC8, "stwu r1, -0x38(r1)" },
++	{ 0x021F831C, 0x38A00023, "li r5, 0x23" },
++	{ 0x021F7778, 0x7C7D1B78, "mr r29, r3: r29 = MODE" },
++	{ 0x021F78F8, 0x38A00007, "li r5, 7: the save: row 7" },
++	{ 0x021F78FC, 0x38800000, "li r4, 0" },
++	{ 0x021F7900, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x021F7904, 0x4BFFCE81, "bl 0x21f4784: its item" },
++	{ 0x021F7908, 0x89630001, "lbz r11, 1(r3): enabled?" },
++	{ 0x021F790C, 0x2C0B0000, "cmpwi r11, 0" },
++	{ 0x021F7910, 0x4182001C, "beq 0x21f792c" },
++	{ 0x021F7914, 0x80C30008, "lwz r6, 8(r3): its UI index" },
++	{ 0x021F7918, 0x28060006, "cmplwi r6, 6: HOOK D: UI <= 6 saved (the room: 7 saved as 5)" },
++	{ 0x021F791C, 0x41810010, "bgt 0x21f792c: 7: not saved (vanilla)" },
++	{ 0x021F7928, 0x981D0005, "stb r0, 5(r29): MODE +5" },
++	{ 0x021F792C, 0x38A00002, "li r5, 2: D's next" },
++	{ 0x0217804C, 0x7C0802A6, "mflr r0: the non-chooser's own pick 0x0217804C" },
++	{ 0x02178050, 0x90010004, "stw r0, 4(r1)" },
++	{ 0x02178054, 0x9421FFE8, "stwu r1, -0x18(r1)" },
++	{ 0x02178060, 0x488765D9, "bl 0x29ee638: the host?" },
++	{ 0x02178064, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x02178068, 0x4182001C, "beq 0x2178084" },
++	{ 0x0217806C, 0x38610008, "addi r3, r1, 8" },
++	{ 0x02178070, 0x48E9CE11, "bl 0x3014e80: a random pick" },
++	{ 0x02178074, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x02178078, 0x4182000C, "beq 0x2178084" },
++	{ 0x0217807C, 0x38610008, "addi r3, r1, 8" },
++	{ 0x02178080, 0x4879515D, "bl 0x290d1dc: stored and posted" },
++	{ 0x02178084, 0x8001001C, "lwz r0, 0x1c(r1)" },
++	{ 0x02178088, 0x7C0803A6, "mtlr r0" },
++	{ 0x0217808C, 0x38210018, "addi r1, r1, 0x18" },
++	{ 0x02178090, 0x4E800020, "blr" },
++	{ 0x02178094, 0x7C0802A6, "mflr r0: after the select's confirm 0x02178094" },
++	{ 0x02178098, 0x9421FFF0, "stwu r1, -0x10(r1)" },
++	{ 0x0217809C, 0x93E1000C, "stw r31, 0xc(r1)" },
++	{ 0x021780A0, 0x7C7F1B78, "mr r31, r3" },
++	{ 0x021780A4, 0x90010014, "stw r0, 0x14(r1)" },
++	{ 0x021780A8, 0x48EA37B1, "bl 0x301b858: HOOK E: the stage select or not (With Friends: always 1)" },
++	{ 0x021780AC, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x021780B0, 0x41820014, "beq 0x21780c4" },
++	{ 0x021780B4, 0x39800005, "li r12, 5: 1: phase 5 (the stage select)" },
++	{ 0x021780B8, 0x919F008C, "stw r12, 0x8c(r31)" },
++	{ 0x021780BC, 0x39800001, "li r12, 1" },
++	{ 0x021780C0, 0x48000018, "b 0x21780d8" },
++	{ 0x021780C4, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x021780C8, 0x4BFFFF85, "bl 0x217804c: 0: the own pick" },
++	{ 0x021780CC, 0x39800007, "li r12, 7: 0: phase 7 (the waiting stage)" },
++	{ 0x021780D0, 0x919F008C, "stw r12, 0x8c(r31)" },
++	{ 0x021780D4, 0x39800000, "li r12, 0" },
++	{ 0x021780D8, 0x999F0098, "stb r12, 0x98(r31): +0x98" },
++	{ 0x02FDA218, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x02FDA21C, 0x4BA1441D, "bl 0x29ee638: state 5: the host?" },
++	{ 0x02FDA220, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x02FDA224, 0x41820058, "beq 0x2fda27c" },
++	{ 0x02FDA228, 0x7F83E378, "mr r3, r28" },
++	{ 0x02FDA22C, 0x48022D89, "bl 0x2ffcfb4" },
++	{ 0x02FDA230, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x02FDA234, 0x41820014, "beq 0x2fda248" },
++	{ 0x02FDA238, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x02FDA23C, 0x4BA14C89, "bl 0x29eeec4" },
++	{ 0x02FDA240, 0x38600001, "li r3, 1" },
++	{ 0x02FDA244, 0x4B930AED, "bl 0x290ad30" },
++	{ 0x02FDA248, 0x2C1D0000, "cmpwi r29, 0: r29: With Friends" },
++	{ 0x02FDA24C, 0x41820018, "beq 0x2fda264" },
++	{ 0x02FDA250, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x02FDA254, 0x4BA14C79, "bl 0x29eeecc: HOOK F: the host's resolution 0x029EEECC (0x029E9D38)" },
++	{ 0x02FDA258, 0x38600001, "li r3, 1: F's next" },
++	{ 0x02FDA25C, 0x4B930AD5, "bl 0x290ad30" },
++	{ 0x02FDA260, 0x4800001C, "b 0x2fda27c" },
++	{ 0x02FDA264, 0x2C1E0000, "cmpwi r30, 0" },
++	{ 0x02FDA268, 0x41820014, "beq 0x2fda27c" },
++	{ 0x02FDA26C, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x02FDA270, 0x4BA14C65, "bl 0x29eeed4: the other rooms: 0x029EEED4 (0x029EA444: the chooser's copy)" },
++	{ 0x02FDA274, 0x38600001, "li r3, 1" },
++	{ 0x02FDA278, 0x4B930AB9, "bl 0x290ad30" },
++	{ 0x02FDA27C, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x02FDA280, 0x4BA14C5D, "bl 0x29eeedc: the record sent" },
++	{ 0x02FDA284, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x02FDA288, 0x38800001, "li r4, 1" },
++	{ 0x02FDA28C, 0x4BA14BA1, "bl 0x29eee2c" },
++	{ 0x02FDA290, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x02FDA294, 0x38800080, "li r4, 0x80" },
++	{ 0x02FDA298, 0x4BA15009, "bl 0x29ef2a0" },
++	{ 0x029EEECC, 0x38632E00, "addi r3, r3, 0x2e00: 0x029EEECC: R" },
++	{ 0x029EEED0, 0x4BFFAE68, "b 0x29e9d38: 0x029E9D38" },
++	{ 0x029EA444, 0x7C0802A6, "mflr r0: 0x029EA444 (F's copy is this one's)" },
++	{ 0x029EA448, 0x9421FFF0, "stwu r1, -0x10(r1)" },
++	{ 0x029EA44C, 0x93E1000C, "stw r31, 0xc(r1)" },
++	{ 0x029EA450, 0x90010014, "stw r0, 0x14(r1)" },
++	{ 0x029EA454, 0x7C7F1B78, "mr r31, r3" },
++	{ 0x029EA458, 0x4BFF8779, "bl 0x29e2bd0: the host record" },
++	{ 0x029EA45C, 0x7C691B79, "or. r9, r3, r3" },
++	{ 0x029EA460, 0x4182002C, "beq 0x29ea48c" },
++	{ 0x029EA464, 0x88890150, "lbz r4, 0x150(r9): +0x150: the chooser" },
++	{ 0x029EA468, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x029EA46C, 0x4BFF8221, "bl 0x29e268c: its record" },
++	{ 0x029EA470, 0x8183005C, "lwz r12, 0x5c(r3): +0x5C" },
++	{ 0x029EA474, 0x80030058, "lwz r0, 0x58(r3)" },
++	{ 0x029EA478, 0x91890624, "stw r12, 0x624(r9): +0x624" },
++	{ 0x029EA47C, 0x90090620, "stw r0, 0x620(r9)" },
++	{ 0x029EA480, 0x80030054, "lwz r0, 0x54(r3): +0x54" },
++	{ 0x029EA484, 0x98890660, "stb r4, 0x660(r9): +0x660: the station" },
++	{ 0x029EA488, 0x9009061C, "stw r0, 0x61c(r9): +0x61C" },
++	{ 0x02FBC380, 0x2C080000, "cmpwi r8, 0" },
++	{ 0x02FBC384, 0x418200A0, "beq 0x2fbc424: no NETROOM: past" },
++	{ 0x02FBC388, 0x2C050001, "cmpwi r5, 1: r5 == 1" },
++	{ 0x02FBC38C, 0x40820098, "bne 0x2fbc424" },
++	{ 0x02FBC3DC, 0x48044F71, "bl 0x300134c: the results 0x0300134C" },
++	{ 0x02FBC3E0, 0x1C1A03A0, "mulli r0, r26, 0x3a0" },
++	{ 0x02FBC3E4, 0x7D9F0214, "add r12, r31, r0" },
++	{ 0x02FBC3E8, 0x880C0002, "lbz r0, 2(r12): PLAYERINFO +2: a human" },
++	{ 0x02FBC3EC, 0x2C000000, "cmpwi r0, 0" },
++	{ 0x02FBC3F0, 0x7C671B78, "mr r7, r3" },
++	{ 0x02FBC3F4, 0x4082001C, "bne 0x2fbc410" },
++	{ 0x02FBC3F8, 0x1C1A24CC, "mulli r0, r26, 0x24cc: the result's stride 0x24CC" },
++	{ 0x02FBC400, 0x7D070214, "add r8, r7, r0" },
++	{ 0x02FBC404, 0x88A8003C, "lbz r5, 0x3c(r8): +0x3C: the result byte" },
++	{ 0x02FBC408, 0x5744063E, "clrlwi r4, r26, 0x18" },
++	{ 0x02FBC40C, 0x4BA32E85, "bl 0x29ef290: 0x029EF290: NETROOM +0x11684 + slot" },
++	{ 0x02FBC410, 0x3718FFFF, "addic. r24, r24, -1" },
++	{ 0x02FBC414, 0x3B5A0001, "addi r26, r26, 1" },
++	{ 0x02FBC418, 0x4082FF84, "bne 0x2fbc39c" },
++	{ 0x02FBC420, 0x4BA32E79, "bl 0x29ef298: HOOK G: the loser 0x029EF298 (0x029E9924)" },
++	{ 0x02FBC424, 0xBA610104, "lmw r19, 0x104(r1): G's next (no LR / r3)" },
++	{ 0x029EF290, 0x38632E00, "addi r3, r3, 0x2e00" },
++	{ 0x029EF294, 0x4BFFA67C, "b 0x29e9910: 0x029E9910" },
++	{ 0x029EF298, 0x38632E00, "addi r3, r3, 0x2e00" },
++	{ 0x029EF29C, 0x4BFFA688, "b 0x29e9924: 0x029E9924" },
++	{ 0x029E9910, 0x39630004, "addi r11, r3, 4" },
++	{ 0x029E9914, 0x3D8B0001, "addis r12, r11, 1" },
++	{ 0x029E9918, 0x398CE880, "addi r12, r12, -0x1780" },
++	{ 0x029E991C, 0x7CAC21AE, "stbx r5, r12, r4: R +0xE884 + slot (NETROOM +0x11684)" },
++	{ 0x029E9940, 0x4BFF9291, "bl 0x29e2bd0: the host record" },
++	{ 0x029E9944, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x029E9948, 0x418201B0, "beq 0x29e9af8" },
++	{ 0x029E994C, 0x3B03000C, "addi r24, r3, 0xc" },
++	{ 0x029E9950, 0x89630161, "lbz r11, 0x161(r3): +0x161" },
++	{ 0x029E9954, 0x399A0004, "addi r12, r26, 4" },
++	{ 0x029E9958, 0x3BE000FF, "li r31, 0xff: none: 0xFF" },
++	{ 0x029E995C, 0x3AE00000, "li r23, 0: the largest so far: 0" },
++	{ 0x029E9960, 0x7D7E0774, "extsb r30, r11" },
++	{ 0x029E9964, 0x3F8C0001, "addis r28, r12, 1" },
++	{ 0x029E9968, 0x3B600004, "li r27, 4" },
++	{ 0x029E996C, 0x7EF9BB78, "mr r25, r23" },
++	{ 0x029E9970, 0x3B9CE880, "addi r28, r28, -0x1780" },
++	{ 0x029E9974, 0x9BC30048, "stb r30, 0x48(r3)" },
++	{ 0x029E9978, 0x7F43D378, "mr r3, r26" },
++	{ 0x029E997C, 0x5724063E, "clrlwi r4, r25, 0x18" },
++	{ 0x029E9980, 0x4BFFA2D5, "bl 0x29e3c54: the slot's state" },
++	{ 0x029E9984, 0x2C030001, "cmpwi r3, 1" },
++	{ 0x029E9988, 0x4082002C, "bne 0x29e99b4" },
++	{ 0x029E998C, 0x7C1CC8AE, "lbzx r0, r28, r25: the slot's byte" },
++	{ 0x029E9990, 0x2C0000FF, "cmpwi r0, 0xff: 0xFF: skipped" },
++	{ 0x029E9994, 0x41820020, "beq 0x29e99b4" },
++	{ 0x029E9998, 0x7C170040, "cmplw r23, r0: strictly larger" },
++	{ 0x029E999C, 0x40800018, "bge 0x29e99b4: (the first on a tie)" },
++	{ 0x029E99A0, 0x7F43D378, "mr r3, r26" },
++	{ 0x029E99A4, 0x5724063E, "clrlwi r4, r25, 0x18" },
++	{ 0x029E99A8, 0x4BFFE3ED, "bl 0x29e7d94: its station (0x029E7D94)" },
++	{ 0x029E99AC, 0x7C170378, "mr r23, r0" },
++	{ 0x029E99B0, 0x7C7F1B78, "mr r31, r3" },
++	{ 0x029E99B4, 0x377BFFFF, "addic. r27, r27, -1" },
++	{ 0x029E99B8, 0x3B390001, "addi r25, r25, 1" },
++	{ 0x029E99BC, 0x4082FFBC, "bne 0x29e9978" },
++	{ 0x029E99C0, 0x2C1F00FF, "cmpwi r31, 0xff" },
++	{ 0x029E99C4, 0x40820010, "bne 0x29e99d4" },
++	{ 0x029E99C8, 0x7FA3EB78, "mr r3, r29" },
++	{ 0x029E99CC, 0x48004BC5, "bl 0x29ee590: none: the host" },
++	{ 0x029E99D0, 0x7C7F1B78, "mr r31, r3" },
++	{ 0x029E9A08, 0x48613575, "bl 0x2ffcf7c: With Friends?" },
++	{ 0x029E9A0C, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x029E9A10, 0x4182000C, "beq 0x29e9a1c" },
++	{ 0x029E9A14, 0x9BF80143, "stb r31, 0x143(r24): host record +0x14F: the loser" },
++	{ 0x029E9A18, 0x4BF22EB5, "bl 0x290c8cc" },
++	{ 0x03001734, 0x387F4D18, "addi r3, r31, 0x4d18: the results 0x10475A18" },
++	{ 0x03000B34, 0x387F1B88, "addi r3, r31, 0x1b88: PLAYERINFO 0x10472888" },
++	{ 0x029E7DA4, 0x396C0004, "addi r11, r12, 4" },
++	{ 0x029E7DA8, 0x3D8B0001, "addis r12, r11, 1" },
++	{ 0x029E7DAC, 0x398CE863, "addi r12, r12, -0x179d: the slot map R +0xE867 (NETROOM +0x11667)" },
++	{ 0x029E7DB0, 0x7C6C20AE, "lbzx r3, r12, r4" },
++};
++enum class ScSet : uint8 { Rules, Random, Loser, Host, Off };
++static const char* ScSetName(ScSet s)
++{
++	return s == ScSet::Random ? "random" : s == ScSet::Loser ? "loser" : s == ScSet::Host ? "host" : s == ScSet::Off ? "off" : "rules";
++}
++static bool s_scOn = false;                        // A - G placed (pass 7 placed, the words as read, the setting not off)
++static ScSet s_scSet = ScSet::Rules;
++static std::string s_scWhy;                        // why not placed
++static std::mt19937 s_scRng;                       // the host's own roll (F2): never another PC's
++static std::atomic<uint8> s_scLoser{ Smash4RoomMatch::STAGE_LOSER_NONE };   // (the host) the last battle's loser's station
++static std::atomic<bool> s_scPeerGone{ false };    // the other PC's player left the room (the link's thread): taken on the game thread
++static std::atomic<bool> s_scRefreshDue{ false };  // a Rules save (D): the plan again
++static std::string s_scLoserFrom;                  // where the loser came from (the game thread)
++static uint32 s_scBattles = 0, s_scGBattle = 0xFFFFFFFF, s_scPhase = 0xFFFFFFFF;   // the game thread
++static bool s_scInRoom = false;
++// (s_fp7Mu) the host's plan and what it sent; the guest's 'P'
++static Smash4RoomMatch::StagePlan s_scPlan, s_scSentPlan, s_scGot;
++static bool s_scPlanHave = false, s_scSentHave = false, s_scGotHave = false, s_scGotFresh = false;
++static uint32 s_scSerial = 0, s_scSentPid = 0;
++// C's and G's return to their hook (the game thread)
++static uint32 s_scCStep = 0, s_scCItem = 0, s_scCValue = 0;
++static bool s_scGWait = false;
++static uint32 s_scGSp = 0;
++static uint8 s_scGOurs = 0xFF, s_scGSlot = 0xFF, s_scGBytes[4] = {}, s_scGMap[4] = {};
++static uint64 s_scNotifyAt = 0;
++static std::string s_scNotifyText;
++static uint32 s_scA = 0, s_scB = 0, s_scC = 0, s_scCOwn = 0, s_scD = 0, s_scE = 0, s_scEChooser = 0, s_scEWait = 0, s_scEGame = 0;
++static uint32 s_scF = 0, s_scFCopy = 0, s_scFDraw = 0, s_scFGame = 0, s_scFFall = 0, s_scG = 0, s_scGHost = 0, s_scGFall = 0;
++static uint32 s_scPSent = 0, s_scPGot = 0, s_scPIgnored = 0, s_scLines = 0;
++static std::string s_scLast;
++
++static uint32 ScNetRoom()
++{
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	return RbFp4Mapped(nr, RB_FP_NETROOM_SIZE) ? nr : 0;
++}
++static uint32 ScRec(uint32 nr, uint32 i) { return nr + RB_FP_REC + 4 + i * RB_FP_REC_SIZE; }
++// bit i: the station i is in the room (its record +4 == 2)
++static uint8 ScPresent(uint32 nr)
++{
++	uint8 m = 0;
++	for (uint32 i = 0; i < 4; i++)
++		if (memory_readU32(ScRec(nr, i) + 4) == 2)
++			m |= (uint8)(1u << i);
++	return m;
++}
++// the Rules scene in With Friends (its mode +0x144: 0x17 / 0x18)
++static bool ScSceneFriends(uint32 scene)
++{
++	if (!RbFp4Mapped(scene, 0x260))
++		return false;
++	const uint32 m = memory_readU32(scene + 0x144);
++	return m == 0x17 || m == 0x18;
++}
++static bool ScFriendsMenu()
++{
++	const uint32 m = RbFpRead32(RB_F2_MENU);
++	return m == 0x17 || m == 0x18;
++}
++static uint32 ScMyState()
++{
++	std::unique_lock _l7(s_fp7Mu);
++	return s_fp7MyState;
++}
++// the host's stage choice now: forced by the setting, else its Rules menu's (MODE +5)
++static Smash4RoomMatch::StageMode ScModeNow()
++{
++	using Smash4RoomMatch::StageMode;
++	switch (s_scSet)
++	{
++	case ScSet::Random: return StageMode::Random;
++	case ScSet::Loser: return StageMode::Loser;
++	case ScSet::Host: return StageMode::Host;
++	default: return Smash4RoomMatch::StageModeOfValue(RbFpRead8(RB_RMQ_MODE + 5));
++	}
++}
++static std::string ScStationText(uint8 st)
++{
++	return st == Smash4RoomMatch::STAGE_CHOOSER_ALL ? std::string("every player") : fmt::format("station {}", st);
++}
++static std::string ScPlanText(const Smash4RoomMatch::StagePlan& p)
++{
++	using namespace Smash4RoomMatch;
++	return fmt::format("{}, the chooser {} (match {}, serial {}; {})", StageModeName((StageMode)p.mode), ScStationText(p.chooser), p.k, p.serial,
++		StagePlanWhy(p.why));
++}
++static std::string ScLoserText(uint8 l)
++{
++	using namespace Smash4RoomMatch;
++	return l == STAGE_LOSER_NONE ? std::string("none yet") : l == STAGE_LOSER_LEFT ? std::string("left the room") : fmt::format("station {}", l);
++}
++
++// (s_fp7Mu held) the host's plan sent when it changed, or to a new other PC (the room link's reliable, in-order channel)
++static void ScSendLocked(const char* when)
++{
++	using namespace Smash4RoomMatch;
++	if (!s_fp7Link || s_fp7MyState != 1 || !s_scPlanHave || !RbFp7Together())
++		return;
++	if (s_scSentHave && s_scSentPid == s_fp7Peer.pid && StagePlanSame(s_scSentPlan, s_scPlan))
++		return;
++	StagePlan p = s_scPlan;
++	p.serial = s_scSerial + 1;
++	const std::vector<uint8_t> d = StagePlanMake(p);
++	if (!s_fp7Link->Send(d.data(), d.size()))
++	{
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 +{:.1f}: 'P' NOT sent (the link's queue is full): sent again next frame", RbFpSecs());
++		return;
++	}
++	s_scSerial = p.serial;
++	s_scPlan.serial = p.serial;
++	s_scSentPlan = p;
++	s_scSentHave = true;
++	s_scSentPid = s_fp7Peer.pid;
++	s_scPSent++;
++	if (s_scLines++ < 3000)
++		Log("[sc] 0195 +{:.1f}: 'P' sent to the other PC ({}): {}", RbFpSecs(), when, ScPlanText(p));
++}
++// the host (the game thread, no lock held): the plan for the next match from the mode, the host's station, the loser and who is here
++static void ScRefreshHost(const char* when)
++{
++	using namespace Smash4RoomMatch;
++	const uint32 nr = ScNetRoom();
++	if (!nr)
++		return;
++	StagePlan p = StagePlanFor(ScModeNow(), memory_readU8(nr + 0x48), s_scLoser.load(), ScPresent(nr));
++	p.k = s_scBattles;
++	std::unique_lock _l7(s_fp7Mu);
++	if (s_fp7MyState != 1)
++		return;
++	p.hostPid = s_fp6Pid;
++	const bool changed = !s_scPlanHave || !StagePlanSame(p, s_scPlan);
++	p.serial = s_scPlan.serial;
++	s_scPlan = p;
++	s_scPlanHave = true;
++	if (changed && s_scLines++ < 3000)
++		Log("[sc] 0195 +{:.1f}: the room's stage plan ({}; CEMU_SMASH4_ROOM_STAGE_CHOICE={}{}): {}; the last loser {} ({})", RbFpSecs(), when,
++			ScSetName(s_scSet), s_scSet == ScSet::Rules ? fmt::format(", MODE +5 {}", RbFpRead8(RB_RMQ_MODE + 5)) : std::string(), ScPlanText(p),
++			ScLoserText(s_scLoser.load()), s_scLoserFrom.empty() ? std::string("-") : s_scLoserFrom);
++	ScSendLocked(when);
++}
++
++// the room link's 'P' (0183's pump thread, s_fp7Mu held): the room host's plan
++static void ScOnPlanMsg(const std::vector<uint8>& d)
++{
++	using namespace Smash4RoomMatch;
++	StagePlan p;
++	if (!StagePlanRead(d, p))
++	{
++		s_fp7Bad++;
++		return;
++	}
++	if (s_fp7MyState != 2 || !RbFp7Together() || p.hostPid != s_fp7RoomHost)
++	{
++		s_scPIgnored++;
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 +{:.1f}: 'P' from 0x{:08x} ignored (not this PC's room host): {}", RbFpSecs(), p.hostPid, ScPlanText(p));
++		return;
++	}
++	s_scGot = p;
++	s_scGotHave = true;
++	s_scGotFresh = true;
++	s_scPGot++;
++	if (s_scLines++ < 3000)
++		Log("[sc] 0195 +{:.1f}: 'P' from the room's host: {}{}", RbFpSecs(), ScPlanText(p), s_scOn ? "" :
++			" (0195's hooks aren't placed here: CEMU_SMASH4_ROOM_STAGE_CHOICE=off or not placed; this PC sees the stage select as the base game)");
++}
++// the other PC's player gone from this room (RbFp7PeerGone, s_fp7Mu held)
++static void ScOnPeerGoneLocked()
++{
++	s_scGotHave = s_scGotFresh = false;
++	s_scSentHave = false;
++	s_scSentPid = 0;
++	s_scPeerGone = true;
++}
++// 0190's 'S' (s_fp7Mu held): the host's stage choice in it (0xFF none) and the guest's check of it against its 'P'
++static uint8 ScChoiceForStartLocked() { return s_scOn && s_scPlanHave ? s_scPlan.mode : 0xFF; }
++static std::string ScStartCheckLocked(uint8 sc)
++{
++	using namespace Smash4RoomMatch;
++	if (sc > 2)
++		return "; 0195: no stage choice in it (0195 off or not placed on the host, or its build is older)";
++	const char* n = StageModeName((StageMode)sc);
++	if (!s_scGotHave)
++		return fmt::format("; 0195: the stage choice {} (no 'P' here to compare)", n);
++	return s_scGot.mode == sc ? fmt::format("; 0195: the stage choice {} AGREES with this PC's 'P'", n) :
++		fmt::format("; 0195: the stage choice {} DIFFERS from this PC's 'P' ({})", n, StageModeName((StageMode)s_scGot.mode));
++}
++
++// A 0x021F4E08 "stb r3, 1(r4)": row 7's enabled flag (r31 the scene)
++static void HLE_ScEnable(PPCInterpreter_t* hCPU)
++{
++	const uint32 item = hCPU->gpr[4], scene = hCPU->gpr[31];
++	uint8 v = (uint8)hCPU->gpr[3];
++	if (s_scOn && s_scSet == ScSet::Rules && !v && item == scene + RB_SC_ROW7 && ScSceneFriends(scene) && StRoom() && ScMyState() == 1)
++	{
++		v = 1;
++		s_scA++;
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 A: the Rules menu's Stage Choice row unlocked (the room's host; the game locks it in With Friends: 0x021F4A14)");
++	}
++	memory_writeU8(item + 1, v);                   // the displaced stb
++	hCPU->instructionPointer = RB_SC_A + 4;
++}
++// B 0x021F4E0C "lbz r0, 5(r26)": row 7's value (r26 MODE, r4 the item, r31 the scene)
++static void HLE_ScLoad(PPCInterpreter_t* hCPU)
++{
++	using namespace Smash4RoomMatch;
++	const uint32 item = hCPU->gpr[4], scene = hCPU->gpr[31];
++	const uint8 v = memory_readU8(hCPU->gpr[26] + 5);
++	hCPU->gpr[0] = v;                              // the displaced lbz
++	hCPU->instructionPointer = RB_SC_B + 4;
++	if (!s_scOn || item != scene + RB_SC_ROW7 || !ScSceneFriends(scene) || !StRoom())
++		return;
++	uint32 ui = StageUiOfValue(v);
++	std::string from = fmt::format("MODE +5 {}", v);
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		if (s_fp7MyState == 1 && s_scSet != ScSet::Rules)
++		{
++			ui = StageUiOfMode(ScModeNow());
++			from = fmt::format("CEMU_SMASH4_ROOM_STAGE_CHOICE={}", ScSetName(s_scSet));
++		}
++		else if (s_fp7MyState == 2 && s_scGotHave)
++		{
++			ui = StageUiOfMode((StageMode)s_scGot.mode);
++			from = "the room host's 'P'";
++		}
++	}
++	memory_writeU32(item + 8, ui);
++	hCPU->gpr[0] = ui;
++	hCPU->instructionPointer = RB_SC_B_JOIN;
++	s_scB++;
++	if (s_scLines++ < 3000)
++		Log("[sc] 0195 B: the Stage Choice row shows UI {} ({}; from {})", ui, StageModeName(StageModeOfValue(StageValueOfUi(ui))), from);
++}
++// C 0x021F90F0 "lwz r11, 8(r30)": the change's switch (r28 the scene, r30 the item, r29 the direction); its return from the sound
++static void HLE_ScChange(PPCInterpreter_t* hCPU)
++{
++	using namespace Smash4RoomMatch;
++	const uint32 scene = hCPU->gpr[28], item = hCPU->gpr[30];
++	if (s_scCStep == 1 && item == s_scCItem)
++	{
++		// back from the sound (LR the site): the value, then the row drawn (the draw returns to the change's exit)
++		s_scCStep = 0;
++		memory_writeU32(item + 8, s_scCValue);
++		hCPU->gpr[3] = scene;
++		hCPU->gpr[4] = item;
++		hCPU->gpr[5] = 1;
++		hCPU->spr.LR = RB_SC_C_EXIT;
++		hCPU->instructionPointer = RB_SC_DRAW;
++		return;
++	}
++	s_scCStep = 0;
++	const uint32 ui = memory_readU32(item + 8);
++	hCPU->gpr[11] = ui;                            // the displaced lwz
++	hCPU->instructionPointer = RB_SC_C + 4;
++	const sint32 r29 = (sint32)hCPU->gpr[29];
++	const int dir = r29 > 0 ? 1 : r29 < 0 ? -1 : 0;
++	if (!s_scOn || s_scSet != ScSet::Rules || !dir || item != scene + RB_SC_ROW7 || !ScSceneFriends(scene) || !StRoom() || ScMyState() != 1)
++		return;
++	const bool full = memory_readU8(scene + 0x142) != 0;
++	const StageChange c = StageChangeFor(ui, dir, full);
++	s_scC++;
++	const uint32 to = StageChangeResult(ui, dir, full);
++	if (c.kind == StageChange::Remap)
++		hCPU->gpr[11] = c.r11;
++	else if (c.kind == StageChange::Own)
++	{
++		s_scCOwn++;
++		s_scCStep = 1;
++		s_scCItem = item;
++		s_scCValue = c.value;
++		hCPU->gpr[3] = scene;
++		hCPU->spr.LR = RB_SC_C;
++		hCPU->instructionPointer = RB_SC_SOUND;
++	}
++	if (s_scLines++ < 3000)
++		Log("[sc] 0195 C: Stage Choice {} {} -> {} ({}; {})", dir > 0 ? "right" : "left", ui, to, StageModeName(StageModeOfValue(StageValueOfUi(to))),
++			c.kind == StageChange::Remap ? fmt::format("the game's case {}", c.r11) : c.kind == StageChange::Own ? std::string("the sound, the value, "
++			"the row drawn") : std::string("the game's"));
++}
++// D 0x021F7918 "cmplwi r6, 6": the save of row 7 (r3 the item, r6 its UI index, r29 MODE, r31 the scene)
++static void HLE_ScSave(PPCInterpreter_t* hCPU)
++{
++	const uint32 ui = hCPU->gpr[6];
++	const bool room = s_scOn && hCPU->gpr[3] == hCPU->gpr[31] + RB_SC_ROW7 && ScSceneFriends(hCPU->gpr[31]) && StRoom();
++	if (room)
++		s_scRefreshDue = true;
++	if (room && ui == 7)
++	{
++		memory_writeU8(hCPU->gpr[29] + 5, Smash4RoomMatch::StageValueOfUi(7));
++		hCPU->instructionPointer = RB_SC_D_NEXT;
++		s_scD++;
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 D: Stage Choice saved: Host's Pick (UI 7 -> MODE +5 = 5; the game saves UI <= 6 only)");
++		return;
++	}
++	hCPU->cr[0] = ui < 6;                          // the displaced cmplwi r6, 6 (cr0, unsigned)
++	hCPU->cr[1] = ui > 6;
++	hCPU->cr[2] = ui == 6;
++	hCPU->cr[3] = hCPU->xer_so;
++	hCPU->instructionPointer = RB_SC_D + 4;
++	if (room && s_scLines++ < 3000)
++		Log("[sc] 0195 D: Stage Choice saved by the game: UI {}", ui);
++}
++// E 0x021780A8 "bl 0x301b858": whether this PC sees the stage select (r3 the friend sequence)
++static void HLE_ScSelect(PPCInterpreter_t* hCPU)
++{
++	using namespace Smash4RoomMatch;
++	const uint32 site = RB_SC_E;
++	if (!s_scOn || !StRoom() || !ScFriendsMenu())
++	{
++		StCall(hCPU, site, RB_SC_E_FN);
++		return;
++	}
++	const uint32 nr = ScNetRoom();
++	const uint8 local = nr ? memory_readU8(nr + 0x49) : 0xFF, hostSt = nr ? memory_readU8(nr + 0x48) : 0xFF;
++	const uint32 my = ScMyState();
++	if (my == 1)
++		ScRefreshHost("this PC's character select done");
++	StagePlan p;
++	bool have = false;
++	std::string why;
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		if (my == 1)
++		{
++			p = s_scPlan;
++			have = s_scPlanHave;
++		}
++		else if (my == 2 && s_scGotHave && s_scGotFresh)
++		{
++			p = s_scGot;
++			have = true;
++		}
++		else
++			why = my == 2 ? (s_scGotHave ? "the host's 'P' is the last match's (none for this one yet)" : "no 'P' from the room's host") :
++				"this PC isn't in a room over the link";
++	}
++	s_scE++;
++	if (have && local >= 4)
++	{
++		have = false;
++		why = fmt::format("this PC's station isn't known (NETROOM +0x49 {})", local);
++	}
++	if (!have || p.chooser == STAGE_CHOOSER_ALL)
++	{
++		s_scEGame++;
++		StCall(hCPU, site, RB_SC_E_FN);
++		s_scNotifyAt = 0;
++		if (have)
++			RbFpNotify("Stage choice: Player Random: every player picks a stage; the stage is drawn from the picks", 8000);
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 E: the stage select as the game's (every player picks): {}", have ? ScPlanText(p) : why);
++		return;
++	}
++	const bool me = p.chooser == local;
++	hCPU->gpr[3] = me ? 1 : 0;
++	hCPU->instructionPointer = site + 4;
++	const char* mode = StageModeName((StageMode)p.mode);
++	if (me)
++	{
++		s_scEChooser++;
++		s_scNotifyAt = 0;
++		RbFpNotify(fmt::format("Stage choice: {}: you pick the stage", mode), 8000);
++	}
++	else
++	{
++		s_scEWait++;
++		const std::string who = p.chooser == hostSt ? fmt::format("the host (station {})", p.chooser) : fmt::format("the other player (station {})",
++			p.chooser);
++		s_scNotifyText = fmt::format("Stage choice: {}: {} is choosing the stage", mode, who);
++		RbFpNotify(s_scNotifyText, RB_SC_NOTIFY_MS);
++		s_scNotifyAt = s_rmqClock() + RB_SC_NOTIFY_MS;
++	}
++	if (s_scLines++ < 3000)
++		Log("[sc] 0195 E: this PC (station {}) {}: {}", local, me ? "is the chooser: the stage select" : "isn't the chooser: straight to the waiting "
++			"stage (phase 7; the game's path for the other rooms' Loser's / Host's Pick)", ScPlanText(p));
++}
++// F 0x02FDA254 "bl 0x29eeecc": the host's resolution of the room's stage (r3 NETROOM)
++static void HLE_ScDecide(PPCInterpreter_t* hCPU)
++{
++	using namespace Smash4RoomMatch;
++	const uint32 site = RB_SC_F, nr = hCPU->gpr[3];
++	if (!s_scOn || !StRoom())
++	{
++		StCall(hCPU, site, RB_SC_F_FN);
++		return;
++	}
++	StagePlan p;
++	bool have;
++	uint32 my;
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		my = s_fp7MyState;
++		p = s_scPlan;
++		have = s_scPlanHave;
++	}
++	if (my != 1 || !have || !RbFp4Mapped(nr, RB_FP_NETROOM_SIZE) || memory_readU8(nr + 0x48) >= 4)
++	{
++		StCall(hCPU, site, RB_SC_F_FN);
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 F: the game's resolution (0x029E9D38): {}", my != 1 ? "this PC isn't the room's host" : !have ? "no plan" :
++				"NETROOM or the host's station not as expected");
++		return;
++	}
++	s_scF++;
++	const uint8 hostSt = memory_readU8(nr + 0x48);
++	auto block = [&](uint8 st, uint8* b) { memcpy(b, memory_base + ScRec(nr, st) + 0x54, 12); };
++	auto present = [&](uint8 st) { return st < 4 && memory_readU32(ScRec(nr, st) + 4) == 2; };
++	uint8 pick = 0xFF;
++	std::string how, fall;
++	if (p.chooser == STAGE_CHOOSER_ALL)
++	{
++		// F2: Player Random with 3 - 4 players' picks: one pick, uniform (0x029E9D38 takes the most picked); 2 players: the game's (a draw)
++		uint8 st[4];
++		size_t n = 0;
++		std::string picks;
++		for (uint8 i = 0; i < 4; i++)
++		{
++			uint8 b[12];
++			if (!present(i))
++				continue;
++			block(i, b);
++			if (b[0] != 0 && b[1] != 0)
++				st[n++] = i;
++			picks += fmt::format(" {}: {}", i, RbF2Hex(b, 3));
++		}
++		if (p.mode == (uint8)StageMode::Random && n >= 3)
++		{
++			const uint32 roll = s_scRng();
++			pick = UniformPick(st, n, roll);
++			how = fmt::format("Player Random, {} players' picks ({}): station {} drawn (the host's roll 0x{:08x})", n, picks, pick, roll);
++		}
++		else
++			fall = fmt::format("Player Random with {} real pick{} ({}): the game's own draw", n, n == 1 ? "" : "s", picks.empty() ? std::string(" none") :
++				picks);
++	}
++	else if (!present(p.chooser))
++		fall = fmt::format("the chooser (station {}) isn't in the room: the game's own draw (Player Random)", p.chooser);
++	else
++	{
++		uint8 b[12];
++		block(p.chooser, b);
++		if (b[1] == 0)
++			fall = fmt::format("the chooser (station {}) has no pick ({}): the game's own draw (Player Random)", p.chooser, RbF2Hex(b, 12));
++		else
++		{
++			pick = p.chooser;
++			how = fmt::format("{}: the chooser's pick (station {})", StageModeName((StageMode)p.mode), pick);
++		}
++	}
++	if (pick >= 4)
++	{
++		if (p.chooser == STAGE_CHOOSER_ALL)
++			s_scFGame++;
++		else
++			s_scFFall++;
++		StCall(hCPU, site, RB_SC_F_FN);
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 F: {}; {}", fall, ScPlanText(p));
++		return;
++	}
++	uint8 b[12];
++	block(pick, b);
++	const uint32 hostRec = ScRec(nr, hostSt);
++	memcpy(memory_base + hostRec + 0x61C, b, 12);  // 0x029EA444's copy: +0x54 / +0x58 / +0x5C -> +0x61C / +0x620 / +0x624
++	memory_writeU8(hostRec + 0x660, pick);
++	hCPU->instructionPointer = site + 4;           // (its result isn't used: li r3, 1 follows)
++	if (p.chooser == STAGE_CHOOSER_ALL)
++		s_scFDraw++;
++	else
++		s_scFCopy++;
++	s_scLast = fmt::format("{} -> block {}", how, RbF2Hex(b, 12));
++	if (s_scLines++ < 3000)
++		Log("[sc] 0195 F: the room's stage: {}; its block {}{} into the host record (station {}) +0x61C, +0x660 {}; {}", how, RbF2Hex(b, 12),
++			StKindText(b), hostSt, pick, ScPlanText(p));
++	StRoomDecide(site, pick, b);                   // 0188's biome (H10 / H11 are inside 0x029E9D38, not run)
++}
++// the loser by the game's rule (0x029E9924) from the result bytes and the slot map: the station (0xFF none)
++static uint8 ScLoserOf(const uint8 bytes[4], const uint8 map[4], uint8& slot)
++{
++	const bool all[4] = { true, true, true, true };
++	slot = Smash4RoomMatch::LoserSlotOf(bytes, all);
++	return slot < 4 && map[slot] < 4 ? map[slot] : 0xFF;
++}
++// G 0x02FBC420 "bl 0x29ef298": the battle's loser (r3 NETROOM); its return from the call
++static void HLE_ScLoser(PPCInterpreter_t* hCPU)
++{
++	using namespace Smash4RoomMatch;
++	const uint32 site = RB_SC_G;
++	if (s_scGWait && hCPU->gpr[1] == s_scGSp)
++	{
++		s_scGWait = false;
++		hCPU->instructionPointer = RB_SC_G_NEXT;
++		const uint32 nr = ScNetRoom();
++		const uint8 hostSt = nr ? memory_readU8(nr + 0x48) : 0xFF;
++		const uint8 game = nr && hostSt < 4 ? memory_readU8(ScRec(nr, hostSt) + 0x14F) : 0xFF;
++		const bool host = ScMyState() == 1;
++		s_scG++;
++		s_scGBattle = s_scBattles;
++		if (host)
++		{
++			s_scGHost++;
++			s_scLoser = s_scGOurs < 4 ? s_scGOurs : STAGE_LOSER_NONE;
++			s_scLoserFrom = "G: the battle's result bytes, the game's rule";
++		}
++		if (s_scLines++ < 3000)
++			Log("[sc] 0195 G: the battle's end: the result bytes (NETROOM +0x11684) {:02x} {:02x} {:02x} {:02x}, the slot map {:02x} {:02x} {:02x} {:02x}: "
++				"the loser {} (slot {}); the game's (the host record +0x14F after 0x029E9924) {}: {}{}", s_scGBytes[0], s_scGBytes[1], s_scGBytes[2],
++				s_scGBytes[3], s_scGMap[0], s_scGMap[1], s_scGMap[2], s_scGMap[3], s_scGOurs < 4 ? ScStationText(s_scGOurs) : std::string("none"), s_scGSlot == 0xFF ? std::string("none") :
++				fmt::format("{}", s_scGSlot), game, s_scGOurs >= 4 ? (game == hostSt ? "the host (the game's for no result)" : "?") : game == s_scGOurs ?
++				"AGREES" : "DIFFERS", host ? fmt::format("; kept for the next match (the host): {}", ScLoserText(s_scLoser.load())) : std::string());
++		return;
++	}
++	s_scGWait = false;
++	const uint32 nr = hCPU->gpr[3];
++	if (!s_scOn || !StRoom() || !RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++	{
++		StCall(hCPU, site, RB_SC_G_FN);
++		return;
++	}
++	for (uint32 i = 0; i < 4; i++)
++	{
++		s_scGBytes[i] = memory_readU8(nr + RB_SC_NR_BYTES + i);
++		s_scGMap[i] = memory_readU8(nr + RB_SC_NR_SLOTMAP + i);
++	}
++	s_scGOurs = ScLoserOf(s_scGBytes, s_scGMap, s_scGSlot);
++	s_scGWait = true;
++	s_scGSp = hCPU->gpr[1];
++	hCPU->spr.LR = site;                           // back here after the call (the read of +0x14F)
++	hCPU->instructionPointer = RB_SC_G_FN;
++}
++// G not reached in this battle (the host, phase 9's end): the loser from the result table itself (inferred: 0x0300134C's table and
++// 0x02FBC3E8's human test, as 0x02FBBB40 reads them)
++static void ScLoserFallback()
++{
++	using namespace Smash4RoomMatch;
++	const uint32 nr = ScNetRoom();
++	if (!nr || !RbFp4Mapped(RB_SC_RESULTS, 4 * RB_SC_RESULT_STRIDE) || !RbFp4Mapped(RB_PLAYERINFO, 4 * RB_PLAYERINFO_STRIDE))
++		return;
++	uint8 bytes[4], map[4], slot;
++	for (uint32 i = 0; i < 4; i++)
++	{
++		const bool human = memory_readU8(RB_PLAYERINFO + i * RB_PLAYERINFO_STRIDE + 2) == 0;
++		bytes[i] = human ? memory_readU8(RB_SC_RESULTS + i * RB_SC_RESULT_STRIDE + RB_SC_RESULT_OFF) : 0xFF;
++		map[i] = memory_readU8(nr + RB_SC_NR_SLOTMAP + i);
++	}
++	const uint8 l = ScLoserOf(bytes, map, slot);
++	s_scGFall++;
++	s_scLoser = l < 4 ? l : STAGE_LOSER_NONE;
++	s_scLoserFrom = "the result table at phase 9's end (G wasn't reached: inferred)";
++	if (s_scLines++ < 3000)
++		Log("[sc] 0195: G wasn't reached in this battle: the result table's bytes {:02x} {:02x} {:02x} {:02x} (the human slots), the slot map {:02x} {:02x} "
++			"{:02x} {:02x}: the loser {} (inferred)", bytes[0], bytes[1], bytes[2], bytes[3], map[0], map[1], map[2], map[3], ScLoserText(s_scLoser.load()));
++}
++static void ScReset()
++{
++	s_scLoser = Smash4RoomMatch::STAGE_LOSER_NONE;
++	s_scLoserFrom.clear();
++	s_scBattles = 0;
++	s_scGBattle = s_scPhase = 0xFFFFFFFF;
++	s_scGWait = false;
++	s_scCStep = 0;
++	s_scNotifyAt = 0;
++	s_scPeerGone = s_scRefreshDue = false;
++	std::unique_lock _l7(s_fp7Mu);
++	s_scPlan = s_scSentPlan = s_scGot = Smash4RoomMatch::StagePlan();
++	s_scPlanHave = s_scSentHave = s_scGotHave = s_scGotFresh = false;
++	s_scSentPid = 0;
++}
++// each lib::net update (0183's RbFp7Frame, the game thread; no lock held): the phases, the host's plan and 'P', the overlay line
++static void ScFrame()
++{
++	using namespace Smash4RoomMatch;
++	if (!s_scOn)
++		return;
++	uint32 phase;
++	bool inRoom;
++	{
++		std::unique_lock _l(s_fpMutex);
++		phase = s_fp6Phase;
++		inRoom = s_fp6On && s_fp6Room;
++	}
++	if (!inRoom)
++	{
++		if (s_scInRoom)
++		{
++			s_scInRoom = false;
++			ScReset();
++			if (s_scLines++ < 3000)
++				Log("[sc] 0195 +{:.1f}: out of the room: the stage plan and the last loser forgotten", RbFpSecs());
++		}
++		return;
++	}
++	s_scInRoom = true;
++	const uint32 my = ScMyState();
++	const uint32 nr = ScNetRoom();
++	if (s_scPeerGone.exchange(false))
++	{
++		const uint8 l = s_scLoser.load(), local = nr ? memory_readU8(nr + 0x49) : 0xFF;
++		if (l < 4 && l != local)
++		{
++			s_scLoser = STAGE_LOSER_LEFT;
++			if (s_scLines++ < 3000)
++				Log("[sc] 0195 +{:.1f}: the last loser (station {}) left the room: the next match Player Random", RbFpSecs(), l);
++		}
++	}
++	if (phase != s_scPhase)
++	{
++		const uint32 was = s_scPhase;
++		s_scPhase = phase;
++		if (phase == 9)
++		{
++			s_scBattles++;
++			{
++				std::unique_lock _l7(s_fp7Mu);
++				s_scGotFresh = false;                  // the guest: this 'P' was for this battle
++			}
++		}
++		if (was == 9 && my == 1 && s_scGBattle != s_scBattles)
++			ScLoserFallback();
++		if (phase != 7)
++			s_scNotifyAt = 0;
++	}
++	if (my == 1 && phase != 9)
++		ScRefreshHost(s_scRefreshDue.exchange(false) ? "the Rules menu saved" : phase == 4 ? "the room's character select" : "the room");
++	if (s_scNotifyAt && phase == 7 && s_rmqClock() >= s_scNotifyAt)
++	{
++		RbFpNotify(s_scNotifyText, RB_SC_NOTIFY_MS);
++		s_scNotifyAt = s_rmqClock() + RB_SC_NOTIFY_MS;
++	}
++}
++static void ScSummary(std::ofstream& f)
++{
++	std::string plan;
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		plan = s_fp7MyState == 1 && s_scPlanHave ? "the plan " + ScPlanText(s_scPlan) : s_fp7MyState == 2 && s_scGotHave ? "the host's 'P' " +
++			ScPlanText(s_scGot) : std::string("no plan");
++	}
++	f << fmt::format("0195 (the room's stage choice): {}, CEMU_SMASH4_ROOM_STAGE_CHOICE={}; A {} B {} C {} (own {}) D {}; E {} (chooser {}, "
++		"waiting {}, the game's {}); F {} (copied {}, drawn {}, the game's {}, fell back {}); G {} (the host {}), the result table {}; 'P' sent {} "
++		"taken {} ignored {}; battles {}; the last loser {} ({}); {}; the last stage {}\n", s_scOn ? "placed" : "NOT placed (" + s_scWhy + ")",
++		ScSetName(s_scSet), s_scA, s_scB, s_scC, s_scCOwn, s_scD, s_scE, s_scEChooser, s_scEWait, s_scEGame, s_scF, s_scFCopy, s_scFDraw, s_scFGame,
++		s_scFFall, s_scG, s_scGHost, s_scGFall, s_scPSent, s_scPGot, s_scPIgnored, s_scBattles, ScLoserText(s_scLoser.load()), s_scLoserFrom.empty() ?
++		std::string("-") : s_scLoserFrom, plan, s_scLast.empty() ? std::string("(none)") : s_scLast);
++}
++// placed from StInstall (both of its callers): the room bridge's pass 7 (the room link)
++static void ScInstall()
++{
++	s_scOn = false;
++	s_scWhy.clear();
++	s_scLast.clear();
++	s_scInRoom = false;
++	s_scA = s_scB = s_scC = s_scCOwn = s_scD = s_scE = s_scEChooser = s_scEWait = s_scEGame = 0;
++	s_scF = s_scFCopy = s_scFDraw = s_scFGame = s_scFFall = s_scG = s_scGHost = s_scGFall = 0;
++	s_scPSent = s_scPGot = s_scPIgnored = s_scLines = 0;
++	s_scSerial = 0;
++	ScReset();
++	const char* v = Setting("CEMU_SMASH4_ROOM_STAGE_CHOICE");
++	s_scSet = ScSet::Rules;
++	if (v && IEq(v, "random"))
++		s_scSet = ScSet::Random;
++	else if (v && IEq(v, "loser"))
++		s_scSet = ScSet::Loser;
++	else if (v && IEq(v, "host"))
++		s_scSet = ScSet::Host;
++	else if (v && IEq(v, "off"))
++		s_scSet = ScSet::Off;
++	else if (v && *v && !IEq(v, "rules"))
++		Log("[sc] 0195: CEMU_SMASH4_ROOM_STAGE_CHOICE={}: not rules, random, loser, host or off: rules", v);
++	if (s_scSet == ScSet::Off)
++	{
++		s_scWhy = "CEMU_SMASH4_ROOM_STAGE_CHOICE=off";
++		Log("[sc] 0195: the room's stage choice NOT placed (CEMU_SMASH4_ROOM_STAGE_CHOICE=off): the base game's (the row locked, every player picks)");
++		return;
++	}
++	if (!s_fp7On)
++	{
++		s_scWhy = "the room bridge's pass 7 isn't placed";
++		return;
++	}
++	std::string bad;
++	if (!RbNgWordsOk(s_scWords, std::size(s_scWords), bad))
++	{
++		s_scWhy = bad;
++		Log("[sc] 0195: the room's stage choice NOT placed ({}): the base game's (the row locked, every player picks)", bad);
++		return;
++	}
++	struct { uint32 site, word; const char* hle; const char* what; } hooks[] = {
++		{ RB_SC_A, 0x98640001, "scEnable", "the Stage Choice row's lock (0195 A)" },
++		{ RB_SC_B, 0x881A0005, "scLoad", "the Stage Choice row's load (0195 B)" },
++		{ RB_SC_C, 0x817E0008, "scChange", "the Stage Choice row's change (0195 C)" },
++		{ RB_SC_D, 0x28060006, "scSave", "the Stage Choice row's save (0195 D)" },
++		{ RB_SC_E, 0x48EA37B1, "scSelect", "the stage select or not (0195 E)" },
++		{ RB_SC_F, 0x4BA14C79, "scDecide", "the host's stage resolution (0195 F)" },
++		{ RB_SC_G, 0x4BA32E79, "scLoser", "the battle's loser (0195 G)" },
++	};
++	size_t placed = 0;
++	for (; placed < std::size(hooks); placed++)
++		if (!HookExact(hooks[placed].site, hooks[placed].word, hooks[placed].hle, hooks[placed].what))
++			break;
++	if (placed != std::size(hooks))
++	{
++		for (size_t i = 0; i < placed; i++)
++			memory_writeU32(hooks[i].site, hooks[i].word);   // all or none
++		s_scWhy = fmt::format("the hook at 0x{:08x}", hooks[placed].site);
++		Log("[sc] 0195: the room's stage choice NOT placed ({}): the base game's", s_scWhy);
++		return;
++	}
++	s_fpHooked += (uint32)placed;
++	s_scRng.seed((uint32)std::random_device{}() ^ (uint32)NowNs());
++	s_scOn = true;
++	Log("[sc] 0195: the room's stage choice placed (7 hooks, {} code words as read, the same in both exes; CEMU_SMASH4_ROOM_STAGE_CHOICE={}): {}; "
++		"Loser's / Host's Pick: only the chooser sees the stage select (the others wait in the waiting stage), the host copies the chooser's "
++		"pick; the room's first match, or a loser gone: Player Random; the host's plan to the other PC in 'P'", std::size(s_scWords),
++		ScSetName(s_scSet), s_scSet == ScSet::Rules ? "the room host's Rules menu's Stage Choice: Player Random (\"Choose\") / Loser's Pick / "
++		"Host's Pick" : fmt::format("forced on the host ({}; the Rules row locked)", ScSetName(s_scSet)));
++}
++static void ScRegisterHLE()
++{
++	osLib_addFunction("smash4probe", "scEnable", HLE_ScEnable);
++	osLib_addFunction("smash4probe", "scLoad", HLE_ScLoad);
++	osLib_addFunction("smash4probe", "scChange", HLE_ScChange);
++	osLib_addFunction("smash4probe", "scSave", HLE_ScSave);
++	osLib_addFunction("smash4probe", "scSelect", HLE_ScSelect);
++	osLib_addFunction("smash4probe", "scDecide", HLE_ScDecide);
++	osLib_addFunction("smash4probe", "scLoser", HLE_ScLoser);
+ }

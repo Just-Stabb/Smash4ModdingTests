@@ -145,7 +145,13 @@ echo 5. 0194: going back alone. Pick again and go to the waiting stage. One of y
 echo    goes back to the character select ^(a new fighter and stage; the host can also change the rules^). The other one
 echo    stays in the waiting stage and waits. When the first one is back, the battle starts for both ^(with the new rules^).
 echo    Try it once each way ^(the host quits, then the guest^).
-echo    Then close Cemu ^(both of you^). Write down anything odd: a freeze, a desync message, an error code, a wrong screen.
+echo 6. 0195: the stage choice. The host sets it in Rules ^(Choose, Loser's Pick, Host's Pick^); if you open Rules, the
+echo    "Stage Choice" row shows the host's choice and can't be changed. With Loser's Pick: in the first match both pick;
+echo    after each match only the player who lost sees the stage select, the other waits in the waiting stage ^(the bottom
+echo    of the window says who is choosing^). With Host's Pick only the host picks; with Choose both pick. Check the stage
+echo    is the one the chooser picked, on both screens. Once, when you are NOT the chooser, pause in the waiting stage and
+echo    Quit: back on the character select, Ready again takes you straight back to the waiting stage.
+echo    Then close Cemu ^(both of you^). Write down anything odd: a freeze, a desync message, an error code, a wrong screen, a wrong stage.
 echo 4. Each of you: write down what your screen shows: your own panel and name, the other player's panel and name, any
 echo    message or error code. Wait about 30 seconds in the room. Then close Cemu ^(both of you^).
 echo    The bottom of the Cemu window shows "Friends probe: ..." lines on the way.

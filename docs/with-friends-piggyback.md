@@ -2070,3 +2070,80 @@ reset); a Quit in the frames where agreed 0x40 already came is a race the game i
    the select ALONE ...`, `HELD at state ...`, `the other PC's flags dropped here`, maybe `at state 7 / 8 / 9 RESET`, then `the other PC
    is back in its waiting stage` and the battle's `0189 ... the room-match mark SET`. A `WARNING` line from 0194 (20 s without the
    flags dropping, the rules not taken in 5 s, a quit racing the battle's start) is what to look at.
+
+## 27. The room's stage choice: Player Random, Loser's Pick, Host's Pick (patch 0195)
+
+cemu/README.md "### 0195" has the 286 words, the hooks and the tests.
+
+### 27.1 What was asked
+
+The user: "please add a selection in the Rules menu for stage choice and allow Loser's pick add an option for Host's choice and
+Player Random (random between the players between their stage choices)". In the base game's With Friends room every player sees the
+stage select and the host draws between the picks (with 2 players: the same pick wins, else 50 / 50; a Random press loses to a real
+pick; with 3 - 4 the most picked wins); the Rules menu's Stage Choice row is shown but locked.
+
+### 27.2 The Rules menu's row as read
+
+- RuleViewRuleScene (ui/lumen/rule): page 0 row 7 is btn_16, "Stage Choice"; its item at scene +0x23C (+1 enabled, +8 the UI index).
+  0x021F4A14 (the load's only call of it) gives 0 for that row in the modes 0x35 / 0x17 / 0x18: locked in the room.
+- The UI order 0 Choose, 1 Random, 2 Random Omega, 3 Turns, 4 In Order, 5 In Order Omega, 6 Loser's Pick, 7 Host's Pick; MODE +5
+  holds the value (0 Choose, 1 Random, 2 Turns, 3 In Order, 4 Loser's Pick, 5 Host's Pick, 6 Random Omega, 7 In Order Omega). The load
+  maps 0 - 4 through 0x1002E200, 6 and 7 by code, and **stores nothing for 5**; the save maps UI 0 - 6 through 0x1002E6E0 and **skips
+  UI 7**; the change's switch has **no right from 6**. So Host's Pick exists in the menu's text (the layout's frame item_8, the help
+  25h "The host of the battle selects the stage.") but the game can't reach, save or load it.
+- The text is the layout's frames: the code only picks one. Player Random keeps the label "Choose" (a new label needs a layout or msbt
+  edit; the overlay names it).
+
+### 27.3 How the room's stage is decided, and where the other rooms differ
+
+- 0x0301B858 (called at 0x021780A8 after the character select) decides whether this PC sees the stage select; With Friends: always 1.
+  The other rooms read the host record's +0x160 (0 everyone; 2 / 4 the station +0x150; 5 the host). A 0 sends the PC to the waiting
+  stage (phase 7) at once; on the host 0x0217804C first stores a random own pick.
+- The host's waiting stage state 5 resolves: With Friends 0x029EEECC -> 0x029E9D38 (the draw above) at 0x02FDA254; the other rooms
+  0x029EEED4 -> 0x029EA444 (the chooser's +0x54 into the host record's +0x61C, its station at +0x660). The game sends the record and
+  every PC builds the stage from +0x61C at state 7: the guest needs nothing.
+- The battle's end 0x02FBBB40 -> 0x029E9924 (0x02FBC420): the loser is the human slot with the strictly largest result byte (the
+  first on a tie), as a station through NETROOM +0x11667; With Friends stores it in the host record's +0x14F (the rules watcher sets
+  MODE +0xB1C when +0x14F changes: the game's own, unchanged). Whether this runs for our rollback room battle (its battle-type gate)
+  is the one thing the logs must show.
+
+### 27.4 What 0195 does
+
+1. The host's Rules: the row unlocked (A), loaded with 0 / 4 / 5 as Choose / Loser's Pick / Host's Pick (B), cycling Choose <-> Loser's
+   Pick <-> Host's Pick (C: the game's own cases and slides where one lands right; 6 -> 7 the sound and the redraw), Host's Pick saved
+   as 5 (D). The guest's row stays locked and shows the host's choice.
+2. The host plans each match: Host's Pick: the host; Loser's Pick: the last loser (match 1, no result, or the loser gone: Player
+   Random); Player Random: everyone. It sends the plan as 'P' (the room link; at the character select and at every change).
+3. E: the chooser sees the stage select, the others go straight to the waiting stage with an overlay line ("the host (station 0) is
+   choosing the stage" / "the other player (station 1) ...", every 20 s). No 'P' for this match on the guest: the game's (everyone).
+4. F (the host's state 5): the chooser's pick copied into the host record as 0x029EA444 does; 0188's biome from it. The chooser gone
+   or without a pick: the game's draw. Player Random with 3 - 4 picks: one player's pick, uniform, from the host's own roll.
+5. G: the loser read at the battle's end (the result bytes with the game's rule, and +0x14F after the game's call, both logged); not
+   reached: the host reads the result table at phase 9's end (inferred).
+6. 'S' carries the mode (its rules hash too); the guest logs whether it agrees with its 'P'.
+`CEMU_SMASH4_ROOM_STAGE_CHOICE=rules` (default) / `random` / `loser` / `host` / `off` (the base game's); only the host's counts.
+
+### 27.5 Proven vs inferred
+
+**Proven (both exes, 286 words, none at an import relocation):** the row's lock, load, change and save as above; 0x0301B858's With
+Friends 1 and its 0 path; the two resolutions 0x029E9D38 / 0x029EA444; 0x029E9924's rule and its store. **Proven in the tests**
+(`TestStageChoice0195`): every hook's effect in and out of the room on both PCs, 'P', F's copy and fall backs, the loser cases, 0194's
+quits; without the fix 9 expectations fail. **Inferred until the run:** that G is reached in the rollback room battle (else the result
+table's fall back, itself read from 0x02FBBB40's loads, not run); that frame item_8 draws "Host's Pick"; that the non-chooser's waiting
+stage waits for the chooser without a timeout (0194's reading: none before agreed 0x20); that MODE +5 in the room is only the Rules
+block's (the rules watcher compares the record's +0x14F / +0x155 - +0x157).
+
+### 27.6 The field run (two PCs, F6_host.bat / F6_join.bat, the 0195 build; their step 6)
+
+1. The host: Rules on the room's select: Stage Choice changes with left / right: Choose, Loser's Pick, Host's Pick (no other value);
+   leave and come back: it keeps the choice. The guest's Rules (if it opens): the row locked, the host's value shown.
+2. Loser's Pick, 3 matches, each player losing once: match 1 both pick; then only the loser sees the stage select and the other gets
+   "... is choosing the stage" and waits in the waiting stage; the battle is on the loser's stage on both PCs.
+3. Host's Pick: only the host picks. Choose: both pick; over several matches with different picks each wins sometimes.
+4. With Loser's Pick: the chooser quits the waiting stage: back on the select it picks the stage again; the other quits: it goes past
+   the stage select again.
+5. Send the logs. The lines: `[sc] 0195: the room's stage choice placed (7 hooks, 286 code words ...)`; `[sc] 0195 C` / `D` at the
+   Rules changes; the host's `the room's stage plan` and `'P' sent`; the guest's `'P' from the room's host`; `[sc] 0195 E: this PC
+   (station N) is the chooser` / `isn't the chooser`; the host's `[sc] 0195 F: the room's stage: Loser's Pick: the chooser's pick`;
+   at each battle's end `[sc] 0195 G: the battle's end: ... AGREES` or, if G isn't reached, `G wasn't reached in this battle` (say
+   which). A `DIFFERS` from G or from 'S''s check is what to look at.

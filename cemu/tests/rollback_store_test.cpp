@@ -111,7 +111,10 @@
 // delay from 'S', the stand-in's slot, 0x80 - 0x8C dropped, 'E', the next match, a link loss, pia, without the fix).
 // 0193: the keyboard's word filter that can't check keeps the text (TestKbdFilter0193: the keyboard task's state 3 and the masker modelled;
 // the old code empties the text, 0193 keeps it; the filter working unchanged; the Profile screen's name and greeting through 0184's model).
-// Build and run against a Cemu tree with patches 0101-0194 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0195: the room's stage choice (TestStageChoice0195: the Rules scene's Stage Choice row, the friend sequence's stage select call, the
+// host's resolution and the battle's end modelled; the maps and the cycle, 'P', A - G in and out of the room on both PCs, F's copy / biome /
+// fall backs / the 3 - 4 player draw, the loser (ties, none, gone, the result table), 0194's quits, 'S''s byte, without the fix).
+// Build and run against a Cemu tree with patches 0101-0195 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
@@ -6926,7 +6929,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0194" && build.size() >= 20);
+	CHECK(patches == "0101-0195" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -6941,15 +6944,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0194, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0195, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0194 here, "
-		"0101-0127 there; this build: patches 0101-0194, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0195 here, "
+		"0101-0127 there; this build: patches 0101-0195, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9429,7 +9432,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0194\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0195\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12602,7 +12605,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0194\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0195\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13359,7 +13362,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0194\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0195\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13694,7 +13697,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0194\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0195\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13908,7 +13911,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0194\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0195\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14104,8 +14107,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0194\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0194\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0195\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0195\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15253,7 +15256,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0194");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0195");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15547,8 +15550,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0194, commit local (the protocol "
-		"both PCs need: patches 0101-0194") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0195, commit local (the protocol "
+		"both PCs need: patches 0101-0195") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15558,12 +15561,12 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0194 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
+	// 2. the hello: the protocol 0101-0195 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0194" && s_netBuildId == "0194 local");
+	CHECK(s_netHelloPatches == "0101-0195" && s_netBuildId == "0195 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0194\n") != std::string::npos && h.find("\n~build=0194 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0195\n") != std::string::npos && h.find("\n~build=0195 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -16232,7 +16235,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0194\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0195\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16528,7 +16531,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0194\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0195\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19675,7 +19678,7 @@ static void TestFriendsProbe0183()
 	RbFpInstall();
 	CHECK(s_fp7On && s_fpHooked == hooked6 + 1 && memory_readU32(RB_FP7_NAME) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (1 hook; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0194): this PC's player (the station 0x7e123456, the name "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0195): this PC's player (the station 0x7e123456, the name "
 		"\"\xC3\x85nne-Marie\" from smash4_net_name.txt)", std::size(s_fp7Words))));
 	CHECK(summary().find("level 7 (pass 7 (0183): pass 6 on two PCs") != std::string::npos);
 	// 2. the link up: the hellos both ways; nn_fp's friend the other PC's player, its Mii and name; not joinable until it hosts
@@ -21232,8 +21235,8 @@ static void TestFriendsProbe0185()
 	CHECK(s_fp7On && s_fp185On && s_fpHooked == hooked7 + 1 && memory_readU32(RB_FP185_GREETING) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0194)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0194" && s_netBuildId == "0194 local");
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0195)", std::size(s_fp7Words) + std::size(s_fp185Words))));
+	CHECK(s_netHelloPatches == "0101-0195" && s_netBuildId == "0195 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -21645,7 +21648,7 @@ static void TestRoomQuit0187()
 	CHECK(s_fp7On && s_rmqOn && s_rmqCss && !s_rmuAlone && hooked() && s_fpHooked == hooked7 + 6 && s_fp6Pid == pid);
 	CHECK(has(fmt::format("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): Quit in the waiting stage goes back to "
 		"the room's character select", std::size(s_rmqWords))));
-	CHECK(s_netHelloPatches == "0101-0194");
+	CHECK(s_netHelloPatches == "0101-0195");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22110,7 +22113,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0194" && s_netBuildId == "0194 local");
+	CHECK(s_netHelloPatches == "0101-0195" && s_netBuildId == "0195 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22708,7 +22711,7 @@ static void TestRoomRematch0190()
 	CHECK(has(fmt::format("[rm] 0190: placed (1 hook, {} code words as read, the same in both exes): the waiting stage's start machine held at "
 		"its dispatch 0x02FDC2A0", std::size(s_rmrWords))) && has("CEMU_SMASH4_ROOM_GUEST_QUIT=css, CEMU_SMASH4_ROOM_LEAVE=fast, "
 		"CEMU_SMASH4_ROOM_RULES_HOLD=5000 ms"));
-	CHECK(s_netHelloPatches == "0101-0194");
+	CHECK(s_netHelloPatches == "0101-0195");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -23388,7 +23391,7 @@ static void TestJoin0191()
 	CHECK(s_fp191On && s_fp191Direct);
 	CHECK(has(fmt::format("[fp] 0191: the receive with lib::net's drain off ({} code words checked, the same in both exes; no hook): "
 		"CEMU_SMASH4_ROOM_DRAIN=direct", std::size(s_fp191Words))));
-	CHECK(has("the netplay hello's protocol 0101-0194") && s_netHelloPatches == "0101-0194");
+	CHECK(has("the netplay hello's protocol 0101-0195") && s_netHelloPatches == "0101-0195");
 
 	// B. this PC hosts, lib::net's byte 0: the room's messages kept until the guest is in; the 0x8D tried while the listener isn't the hub
 	// (kept first, taken at the third frame); delivered with the byte 0 (nothing written in lib::net); the 0x8E to all reaches the guest,
@@ -24000,7 +24003,7 @@ static void TestRoomPerPlayer0194()
 	CHECK(has(fmt::format("[rm] 0194: placed (1 hook, {} code words as read, the same in both exes): CEMU_SMASH4_ROOM_QUIT=css (per player): a "
 		"player who goes back to the select goes ALONE", std::size(s_rmuWords))) && has("that player ALONE (0194: 'Q' on the room link, the other "
 		"PC waits in its waiting stage)"));
-	CHECK(s_netHelloPatches == "0101-0194");
+	CHECK(s_netHelloPatches == "0101-0195");
 	setenv("CEMU_SMASH4_ROOM_QUIT", "both", 1);
 	install();
 	CHECK(s_rmqCss && !s_rmuAlone && s_rmuOn && has("CEMU_SMASH4_ROOM_QUIT=both (0187 / 0190's: the quit takes the other PC back too)"));
@@ -25447,6 +25450,730 @@ static void TestNetClock0186()
 	printf("0186: the even frame clock: off, not netplay, auto on Cemu's timer and with silent vblanks (the clock), on 60 Hz (kept) and 165 Hz (the clock, 30 vsyncs in 500 ms), the pacing's stretch, the lines\n");
 }
 
+// 0195: the room's stage choice (TestStageChoice0195). The Rules scene's Stage Choice row (its item at scene +0x23C: +1 enabled, +8 the UI
+// index), the change function's registers, the save's, the friend sequence's 0x021780A8, the host's state 5 0x02FDA254 and the battle's
+// end 0x02FBC420 modelled as read (docs/with-friends-piggyback.md 27); NETROOM's records (+4 present, +0x54 the pick, +0x61C / +0x660 the
+// decided stage, +0x14F the loser), its result bytes and slot map. Cases: the maps and the cycle both ways; 'P' made / read / refused /
+// missing; A - G on the host, on the guest and out of the room; F's copy, its biome (0188), its fall backs and the 3 - 4 player draw; the
+// loser (ties, none, match 1, gone; G and the result table's fall back); 0194's quits (the chooser repicks, the other skips again); 'S''s
+// byte and hash; the setting; without the fix (the game's own paths) the expectations that fail are counted
+static void ScCode()
+{
+	for (const RbF2Word& w : s_scWords)
+		memory_writeU32(w.a, w.w);
+}
+static void TestStageChoice0195()
+{
+	using namespace Smash4RoomMatch;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0195_stage_choice.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto hooked = [](uint32 a) { return memory_readU32(a) == (1u << 26); };
+	std::string failText;
+	uint32 fails = 0;
+	auto without = [&](const char* what, bool failsWithout) {
+		if (!failsWithout)
+			return;
+		fails++;
+		failText += failText.empty() ? what : std::string("; ") + what;
+	};
+	const auto clock0 = s_rmqClock;
+	s_rmqClock = [] { return s_rmqTestNow; };
+	unsetenv("CEMU_SMASH4_ROOM_STAGE_CHOICE");
+
+	// A. the maps (the load: MODE +5 -> UI; the save: UI -> MODE +5) and the cycle 0 <-> 6 <-> 7 both ways, with and without +0x142
+	CHECK(StageUiOfValue(0) == 0 && StageUiOfValue(4) == 6 && StageUiOfValue(5) == 7);
+	for (uint8 v : { 1, 2, 3, 6, 7, 8, 0xFF })
+		CHECK(StageUiOfValue(v) == 0);
+	CHECK(StageValueOfUi(0) == 0 && StageValueOfUi(6) == 4 && StageValueOfUi(7) == 5 && StageValueOfUi(3) == 0);
+	for (StageMode m : { StageMode::Random, StageMode::Loser, StageMode::Host })
+		CHECK(StageModeOfValue(StageValueOfMode(m)) == m && StageValueOfUi(StageUiOfMode(m)) == StageValueOfMode(m) && StageUiOfValue(StageValueOfMode(m)) ==
+			StageUiOfMode(m));
+	for (bool full : { true, false })
+	{
+		uint32 ui = 0;
+		std::vector<uint32> right, left;
+		for (int i = 0; i < 3; i++)
+			right.push_back(ui = StageChangeResult(ui, 1, full));
+		for (int i = 0; i < 3; i++)
+			left.push_back(ui = StageChangeResult(ui, -1, full));
+		CHECK(right == std::vector<uint32>({ 6, 7, 7 }) && left == std::vector<uint32>({ 6, 0, 0 }));
+	}
+	CHECK(StageChangeFor(0, 1, true).kind == StageChange::Remap && StageChangeFor(0, 1, true).r11 == 5);
+	CHECK(StageChangeFor(0, 1, false).kind == StageChange::Own && StageChangeFor(0, 1, false).value == 6);
+	CHECK(StageChangeFor(6, -1, true).kind == StageChange::Remap && StageChangeFor(6, -1, true).r11 == 1);
+	CHECK(StageChangeFor(6, 1, true).kind == StageChange::Own && StageChangeFor(6, 1, true).value == 7);
+	CHECK(StageChangeFor(7, -1, true).kind == StageChange::Game && StageChangeFor(7, 1, true).kind == StageChange::Game &&
+		StageChangeFor(0, -1, true).kind == StageChange::Game && StageChangeFor(3, 1, true).kind == StageChange::Game);
+	// the game's own switch (every case as read): right from 0 goes to 1 (Random), right from 6 nowhere: Host's Pick can't be reached
+	{
+		auto vanilla = [](uint32 ui, int dir, bool full) {
+			switch (ui)
+			{
+			case 0: return dir > 0 ? 1u : ui;
+			case 1: return dir > 0 ? 2u : 0u;
+			case 5: return dir > 0 ? (full ? 6u : ui) : 4u;
+			case 6: return dir > 0 ? ui : 5u;
+			case 7: return dir > 0 ? ui : 6u;
+			default: return ui;
+			}
+		};
+		uint32 ui = 0;
+		bool reached7 = false, other = false;
+		for (int i = 0; i < 10; i++)
+		{
+			ui = vanilla(ui, 1, true);
+			reached7 |= ui == 7;
+			other |= ui != 0 && ui != 6 && ui != 7;
+		}
+		without("Host's Pick reached by pressing right (the game's case 6 has no right)", !reached7);
+		without("only the room's three values shown (the game's right goes through Random, Turns, ...)", other);
+	}
+
+	// B. 'P': made / read; a bad mode or chooser, a short one refused; the plan's rules (Host's / Loser's Pick, match 1, a loser gone)
+	{
+		StagePlan p;
+		p.hostPid = 0x7E123456;
+		p.mode = (uint8)StageMode::Loser;
+		p.chooser = 1;
+		p.k = 3;
+		p.serial = 9;
+		p.why = PLAN_AS_SET;
+		const std::vector<uint8_t> d = StagePlanMake(p);
+		CHECK(d.size() == 16 && d[0] == 'P' && d[0] == MSG_STAGE_PLAN);
+		StagePlan q;
+		CHECK(StagePlanRead(d, q) && q.hostPid == p.hostPid && q.mode == p.mode && q.chooser == 1 && q.k == 3 && q.serial == 9 && StagePlanSame(p, q));
+		std::vector<uint8_t> bad = d;
+		bad[5] = 3;
+		CHECK(!StagePlanRead(bad, q));
+		bad = d;
+		bad[6] = 4;
+		CHECK(!StagePlanRead(bad, q));
+		bad = d;
+		bad[6] = STAGE_CHOOSER_ALL;
+		CHECK(StagePlanRead(bad, q) && q.chooser == STAGE_CHOOSER_ALL);
+		bad = d;
+		bad.pop_back();
+		CHECK(!StagePlanRead(bad, q));
+		bad = d;
+		bad[0] = 'Q';
+		CHECK(!StagePlanRead(bad, q));
+		CHECK(StagePlanFor(StageMode::Host, 0, STAGE_LOSER_NONE, 3).chooser == 0 && StagePlanFor(StageMode::Host, 1, 0, 3).chooser == 1);
+		CHECK(StagePlanFor(StageMode::Host, 0xFF, 0, 3).chooser == STAGE_CHOOSER_ALL && StagePlanFor(StageMode::Host, 0xFF, 0, 3).why == PLAN_NO_HOST);
+		CHECK(StagePlanFor(StageMode::Loser, 0, 1, 3).chooser == 1 && StagePlanFor(StageMode::Loser, 0, 0, 3).chooser == 0);
+		CHECK(StagePlanFor(StageMode::Loser, 0, STAGE_LOSER_NONE, 3).chooser == STAGE_CHOOSER_ALL &&
+			StagePlanFor(StageMode::Loser, 0, STAGE_LOSER_NONE, 3).why == PLAN_FIRST_MATCH);
+		CHECK(StagePlanFor(StageMode::Loser, 0, 1, 1).chooser == STAGE_CHOOSER_ALL && StagePlanFor(StageMode::Loser, 0, 1, 1).why == PLAN_LOSER_LEFT);
+		CHECK(StagePlanFor(StageMode::Loser, 0, STAGE_LOSER_LEFT, 3).why == PLAN_LOSER_LEFT);
+		CHECK(StagePlanFor(StageMode::Random, 0, 1, 3).chooser == STAGE_CHOOSER_ALL && StageChooses(StagePlanFor(StageMode::Random, 0, 1, 3), 1));
+		CHECK(StageChooses(p, 1) && !StageChooses(p, 0));
+		// the loser by the game's rule: the strictly largest byte (the worst place), the first on a tie, 0xFF skipped, none: 0xFF
+		const bool all[4] = { true, true, true, true }, two[4] = { true, true, false, false };
+		const uint8 b1[4] = { 1, 2, 0xFF, 0xFF }, tie[4] = { 2, 2, 0xFF, 0xFF }, none[4] = { 0xFF, 0xFF, 0xFF, 0xFF }, zero[4] = { 0, 0, 0xFF, 0xFF };
+		const uint8 four[4] = { 3, 1, 4, 2 }, gone[4] = { 1, 2, 3, 0xFF };
+		CHECK(LoserSlotOf(b1, all) == 1 && LoserSlotOf(tie, all) == 0 && LoserSlotOf(none, all) == 0xFF && LoserSlotOf(zero, all) == 0xFF);
+		CHECK(LoserSlotOf(four, all) == 2 && LoserSlotOf(four, two) == 0 && LoserSlotOf(gone, all) == 2);
+		// F2's draw: uniform over the picks
+		const uint8 st[3] = { 0, 2, 3 };
+		uint32 n[4] = {};
+		std::mt19937 r(5);
+		for (int i = 0; i < 3000; i++)
+			n[UniformPick(st, 3, r())]++;
+		CHECK(n[1] == 0 && n[0] > 850 && n[0] < 1150 && n[2] > 850 && n[2] < 1150 && n[3] > 850 && n[3] < 1150);
+		CHECK(UniformPick(st, 0, 7) == STAGE_CHOOSER_ALL);
+		// 'S' (0190): the stage choice its last byte (a 0194 'S' without it: none) and in its rules hash (none: 0190's hash as it was)
+		const uint8 rules[4] = { 2, 3, 0, 1 };
+		CHECK(RoomRulesHashSc(rules, 0xFF) == RoomRulesHash(rules) && RoomRulesHashSc(rules, 0) != RoomRulesHash(rules) &&
+			RoomRulesHashSc(rules, 0) != RoomRulesHashSc(rules, 1) && RoomRulesHashSc(rules, 1) != RoomRulesHashSc(rules, 2));
+		Start s;
+		s.delay = 2;
+		memcpy(s.rules, rules, 4);
+		s.stageChoice = 1;
+		s.rulesHash = RoomRulesHashSc(rules, 1);
+		std::vector<uint8_t> sd = StartMake(s);
+		Start t;
+		CHECK(StartRead(sd, t) && t.stageChoice == 1 && t.rulesHash == RoomRulesHashSc(t.rules, t.stageChoice));
+		sd.pop_back();
+		CHECK(StartRead(sd, t) && t.stageChoice == 0xFF && t.rulesHash != RoomRulesHashSc(t.rules, t.stageChoice));
+		without("a guest with another stage choice sees the 'S' rules differ (0190's hash had only the 4 rule bytes)",
+			RoomRulesHash(rules) == RoomRulesHash(rules));
+	}
+
+	// C. the install: off / no room bridge / a word not as read: nothing placed (all or none); rules: the seven hooks
+	{
+		std::unique_lock _l(s_fpMutex);
+		s_fp6On = s_fp6Room = true;
+	}
+	StCode(true);
+	ScCode();
+	s_fp7On = false;
+	StInstall();
+	CHECK(!s_scOn && !hooked(RB_SC_A) && memory_readU32(RB_SC_A) == 0x98640001 && s_scWhy == "the room bridge's pass 7 isn't placed");
+	s_fp7On = true;
+	setenv("CEMU_SMASH4_ROOM_STAGE_CHOICE", "off", 1);
+	StInstall();
+	CHECK(!s_scOn && s_scSet == ScSet::Off && memory_readU32(RB_SC_E) == 0x48EA37B1 && has("[sc] 0195: the room's stage choice NOT placed "
+		"(CEMU_SMASH4_ROOM_STAGE_CHOICE=off)"));
+	unsetenv("CEMU_SMASH4_ROOM_STAGE_CHOICE");
+	StCode(true);
+	ScCode();
+	memory_writeU32(0x02FBC424, 0xBA610108);           // (G's next word not as read)
+	StInstall();
+	CHECK(!s_scOn && memory_readU32(RB_SC_A) == 0x98640001 && memory_readU32(RB_SC_G) == 0x4BA32E79 && has("[sc] 0195: the room's stage choice NOT "
+		"placed (0x02fbc424 is 0xba610108, expected 0xba610104"));
+	setenv("CEMU_SMASH4_ROOM_STAGE_CHOICE", "Bogus", 1);
+	StCode(true);
+	ScCode();
+	StInstall();
+	CHECK(s_scOn && s_scSet == ScSet::Rules && s_mcRoomOn && has("CEMU_SMASH4_ROOM_STAGE_CHOICE=Bogus: not rules, random, loser, host or off: rules"));
+	for (uint32 a : { RB_SC_A, RB_SC_B, RB_SC_C, RB_SC_D, RB_SC_E, RB_SC_F, RB_SC_G })
+		CHECK(hooked(a));
+	CHECK(has(fmt::format("[sc] 0195: the room's stage choice placed (7 hooks, {} code words as read, the same in both exes; "
+		"CEMU_SMASH4_ROOM_STAGE_CHOICE=rules)", std::size(s_scWords))));
+	unsetenv("CEMU_SMASH4_ROOM_STAGE_CHOICE");
+
+	// the room: NETROOM (the host station 0, this PC station 0), two stations present, MODE's menu mode With Friends; the Rules scene
+	Fp4Room();
+	const uint32 nr = FP4_NETROOM;
+	auto rec = [&](uint32 i) { return nr + RB_FP_REC + 4 + i * RB_FP_REC_SIZE; };
+	memory_writeU32(rec(0) + 4, 2);
+	memory_writeU32(rec(1) + 4, 2);
+	memory_writeU8(nr + 0x48, 0);
+	memory_writeU8(nr + 0x49, 0);
+	memory_writeU32(RB_F2_MENU, 0x17);
+	memory_writeU8(RB_RMQ_MODE + 5, 0);
+	const uint32 scene = 0x10E70000, item = scene + RB_SC_ROW7, other = scene + 0x178 + 6 * 0x1C;
+	memset(memory_base + scene, 0, 0x300);
+	memory_writeU32(scene + 0x144, 0x17);
+	memory_writeU8(scene + 0x142, 1);
+	const uint32 me = 0x7E123456, bob = 0x7E00B0B0;
+	auto asHost = [&] {
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp6Pid = me;
+		s_fp7MyState = 1;
+		s_fp7RoomHost = me;
+		s_fp7Peer.hello = true;
+		s_fp7Peer.pid = bob;
+		s_fp7Peer.state = 2;
+		s_fp7Peer.roomHost = me;
+		memory_writeU8(nr + 0x49, 0);
+	};
+	auto asGuest = [&] {
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp6Pid = bob;
+		s_fp7MyState = 2;
+		s_fp7RoomHost = me;
+		s_fp7Peer.hello = true;
+		s_fp7Peer.pid = me;
+		s_fp7Peer.state = 1;
+		s_fp7Peer.roomHost = 0;
+		memory_writeU8(nr + 0x49, 1);
+	};
+	auto setRoom = [&](bool on) {
+		std::unique_lock _l(s_fpMutex);
+		s_fp6Room = on;
+	};
+	auto enable = [&](uint32 r3) {
+		cpu.gpr[3] = r3;
+		cpu.gpr[4] = item;
+		cpu.gpr[31] = scene;
+		memory_writeU8(item + 1, 0xEE);
+		cpu.instructionPointer = RB_SC_A;
+		HLE_ScEnable(&cpu);
+		CHECK(cpu.instructionPointer == RB_SC_A + 4);
+		return memory_readU8(item + 1);
+	};
+	auto load = [&](uint8 v) {
+		memory_writeU8(RB_RMQ_MODE + 5, v);
+		memory_writeU32(item + 8, 0xEEEE);
+		cpu.gpr[26] = RB_RMQ_MODE;
+		cpu.gpr[4] = item;
+		cpu.gpr[31] = scene;
+		cpu.gpr[0] = 0x1234;
+		cpu.instructionPointer = RB_SC_B;
+		HLE_ScLoad(&cpu);
+		return memory_readU32(item + 8);
+	};
+
+	// D. A (the row's lock) and B (its value): the host unlocks it; the guest's stays locked and shows the host's 'P'; out of the room the
+	// game's (locked, MODE +5 to the game's own mapping)
+	asHost();
+	CHECK(enable(0) == 1 && enable(1) == 1);
+	cpu.gpr[4] = other;                                // (another row: the game's)
+	cpu.gpr[3] = 0;
+	cpu.instructionPointer = RB_SC_A;
+	HLE_ScEnable(&cpu);
+	CHECK(memory_readU8(other + 1) == 0);
+	CHECK(load(5) == 7 && cpu.gpr[0] == 7 && cpu.instructionPointer == RB_SC_B_JOIN);
+	CHECK(load(4) == 6 && cpu.instructionPointer == RB_SC_B_JOIN && load(0) == 0 && load(2) == 0 && load(7) == 0);
+	asGuest();
+	CHECK(enable(0) == 0);
+	CHECK(load(4) == 6 && cpu.instructionPointer == RB_SC_B_JOIN);   // (no 'P' yet: its own MODE +5)
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		StagePlan p;
+		p.hostPid = me;
+		p.mode = (uint8)StageMode::Host;
+		p.chooser = 0;
+		ScOnPlanMsg(StagePlanMake(p));
+	}
+	CHECK(s_scGotHave && s_scGotFresh && s_scPGot == 1 && has("[sc] 0195 +") && has("'P' from the room's host: Host's Pick, the chooser station 0"));
+	CHECK(load(0) == 7 && cpu.instructionPointer == RB_SC_B_JOIN && has("the Stage Choice row shows UI 7 (Host's Pick; from the room host's 'P')"));
+	asHost();
+	setRoom(false);
+	CHECK(enable(0) == 0);
+	CHECK(load(5) == 0xEEEE && cpu.gpr[0] == 5 && cpu.instructionPointer == RB_SC_B + 4);
+	without("the row unlocked in the room (0x021F4A14 locks it in With Friends)", enable(0) == 0);
+	without("a saved Host's Pick shown (the game stores nothing for 5)", load(5) == 0xEEEE);
+	setRoom(true);
+	s_scSet = ScSet::Loser;                            // (forced on the host: locked, the forced value shown)
+	CHECK(enable(0) == 0 && load(0) == 6);
+	s_scSet = ScSet::Rules;
+
+	// E. C (the change): the host's row cycles 0 -> 6 -> 7 and back through the game's cases where one lands right; 6 -> 7 its own (the
+	// sound with LR the hook, the value, the row drawn returning to the exit); the guest's, another row's and out of the room: the game's
+	auto change = [&](uint32 ui, sint32 dir) {
+		memory_writeU32(item + 8, ui);
+		cpu.gpr[28] = scene;
+		cpu.gpr[30] = item;
+		cpu.gpr[29] = (uint32)dir;
+		cpu.gpr[11] = 0xAAAA;
+		cpu.spr.LR = 0x1111;
+		cpu.instructionPointer = RB_SC_C;
+		HLE_ScChange(&cpu);
+	};
+	change(0, 1);
+	CHECK(cpu.gpr[11] == 5 && cpu.instructionPointer == RB_SC_C + 4);
+	change(6, -1);
+	CHECK(cpu.gpr[11] == 1 && cpu.instructionPointer == RB_SC_C + 4);
+	change(7, -1);
+	CHECK(cpu.gpr[11] == 7 && cpu.instructionPointer == RB_SC_C + 4);
+	change(0, -1);
+	CHECK(cpu.gpr[11] == 0 && cpu.instructionPointer == RB_SC_C + 4);
+	change(7, 1);
+	CHECK(cpu.gpr[11] == 7 && cpu.instructionPointer == RB_SC_C + 4);
+	change(6, 1);
+	CHECK(cpu.instructionPointer == RB_SC_SOUND && cpu.spr.LR == RB_SC_C && cpu.gpr[3] == scene && memory_readU32(item + 8) == 6);
+	cpu.instructionPointer = RB_SC_C;                  // the sound returns to the hook
+	HLE_ScChange(&cpu);
+	CHECK(memory_readU32(item + 8) == 7 && cpu.instructionPointer == RB_SC_DRAW && cpu.spr.LR == RB_SC_C_EXIT && cpu.gpr[3] == scene &&
+		cpu.gpr[4] == item && cpu.gpr[5] == 1);
+	CHECK(has("[sc] 0195 C: Stage Choice right 6 -> 7 (Host's Pick; the sound, the value, the row drawn)"));
+	memory_writeU8(scene + 0x142, 0);                  // (no "full" list: case 5's right is off; 0 -> 6 its own)
+	change(0, 1);
+	CHECK(cpu.instructionPointer == RB_SC_SOUND);
+	cpu.instructionPointer = RB_SC_C;
+	HLE_ScChange(&cpu);
+	CHECK(memory_readU32(item + 8) == 6 && cpu.instructionPointer == RB_SC_DRAW);
+	memory_writeU8(scene + 0x142, 1);
+	asGuest();
+	change(6, 1);
+	CHECK(cpu.gpr[11] == 6 && cpu.instructionPointer == RB_SC_C + 4);
+	asHost();
+	cpu.gpr[30] = other;
+	memory_writeU32(other + 8, 0);
+	cpu.gpr[29] = 1;
+	cpu.instructionPointer = RB_SC_C;
+	HLE_ScChange(&cpu);
+	CHECK(cpu.gpr[11] == 0 && cpu.instructionPointer == RB_SC_C + 4);
+	setRoom(false);
+	change(0, 1);
+	CHECK(cpu.gpr[11] == 0 && cpu.instructionPointer == RB_SC_C + 4);
+	without("right from Player Random lands on Loser's Pick (the game's case 0 goes to Random)", cpu.gpr[11] == 0);
+	setRoom(true);
+
+	// F. D (the save): UI 7 saved as 5 in the room; UI 6 / 0 the game's (cr0 as cmplwi r6, 6); out of the room UI 7 isn't saved
+	auto save = [&](uint32 ui) {
+		memory_writeU8(RB_RMQ_MODE + 5, 0xEE);
+		cpu.gpr[3] = item;
+		cpu.gpr[31] = scene;
+		cpu.gpr[29] = RB_RMQ_MODE;
+		cpu.gpr[6] = ui;
+		memset(cpu.cr, 0, 4);
+		cpu.instructionPointer = RB_SC_D;
+		HLE_ScSave(&cpu);
+	};
+	s_scRefreshDue = false;
+	save(7);
+	CHECK(memory_readU8(RB_RMQ_MODE + 5) == 5 && cpu.instructionPointer == RB_SC_D_NEXT && s_scRefreshDue);
+	save(6);
+	CHECK(memory_readU8(RB_RMQ_MODE + 5) == 0xEE && cpu.instructionPointer == RB_SC_D + 4 && !cpu.cr[0] && !cpu.cr[1] && cpu.cr[2]);
+	save(0);
+	CHECK(cpu.instructionPointer == RB_SC_D + 4 && cpu.cr[0] && !cpu.cr[1] && !cpu.cr[2]);
+	save(0xFFFFFFFF);                                  // (unsigned: above 6)
+	CHECK(cpu.instructionPointer == RB_SC_D + 4 && !cpu.cr[0] && cpu.cr[1]);
+	setRoom(false);
+	save(7);
+	CHECK(memory_readU8(RB_RMQ_MODE + 5) == 0xEE && cpu.instructionPointer == RB_SC_D + 4 && cpu.cr[1]);
+	without("Host's Pick saved (the game saves UI <= 6: bgt past the store)", cpu.cr[1]);
+	setRoom(true);
+
+	// G. the plan and 'P': the host plans at the room's select and sends it to the other PC over the room link; a change sends it again
+	auto o = std::make_unique<Fp7Other>(bob, "GUEST", 0xC1C2);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link = std::make_unique<Smash4Net::RoomLink>(o->mine, Smash4Net::Mux::CH_ROOM, 0xA1A2);
+	}
+	auto pump = [&] {
+		for (int i = 0; i < 4; i++)
+		{
+			s_fp7TestNow += 20;
+			{
+				std::unique_lock _l7(s_fp7Mu);
+				s_fp7Link->Tick(s_fp7TestNow);
+			}
+			o->link->Tick(s_fp7TestNow);
+			o->Take();
+		}
+	};
+	auto lastP = [&](StagePlan& p) {
+		bool got = false;
+		for (const auto& d : o->raw)
+			if (!d.empty() && d[0] == 'P')
+				got = StagePlanRead(d, p);
+		return got;
+	};
+	auto phase = [&](uint32 ph) {
+		{
+			std::unique_lock _l(s_fpMutex);
+			s_fp6Phase = ph;
+		}
+		ScFrame();
+	};
+	asHost();
+	ScReset();
+	memory_writeU8(RB_RMQ_MODE + 5, 4);                // Loser's Pick
+	phase(4);
+	pump();
+	StagePlan p;
+	CHECK(lastP(p) && p.hostPid == me && p.mode == (uint8)StageMode::Loser && p.chooser == STAGE_CHOOSER_ALL && p.why == PLAN_FIRST_MATCH && p.k == 0);
+	CHECK(has("'P' sent to the other PC") && has("Loser's Pick, the chooser every player (match 0, serial 1; no loser known yet"));
+	const uint32 sent0 = s_scPSent;
+	phase(4);
+	ScFrame();
+	pump();
+	CHECK(s_scPSent == sent0);                         // (nothing changed: not sent again)
+	memory_writeU8(RB_RMQ_MODE + 5, 5);                // Host's Pick (a Rules save)
+	s_scRefreshDue = true;
+	ScFrame();
+	pump();
+	CHECK(s_scPSent == sent0 + 1 && lastP(p) && p.mode == (uint8)StageMode::Host && p.chooser == 0 && p.serial == 2 &&
+		has("'P' sent to the other PC (the Rules menu saved)"));
+
+	// H. E: Host's Pick: the host (the chooser) sees the stage select, the guest goes to the waiting stage with the overlay line (no name)
+	auto select = [&] {
+		cpu.gpr[3] = 0x10E80000;
+		cpu.spr.LR = 0x2222;
+		cpu.instructionPointer = RB_SC_E;
+		HLE_ScSelect(&cpu);
+	};
+	select();
+	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == RB_SC_E + 4 && !g_notes.empty() && g_notes.back() ==
+		"Friends probe: Stage choice: Host's Pick: you pick the stage");
+	asGuest();
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		ScOnPlanMsg(o->raw.empty() ? std::vector<uint8>() : [&] { std::vector<uint8> d; for (const auto& x : o->raw) if (x[0] == 'P') d = x; return d; }());
+	}
+	select();
+	CHECK(cpu.gpr[3] == 0 && cpu.instructionPointer == RB_SC_E + 4 && g_notes.back() == "Friends probe: Stage choice: Host's Pick: the host "
+		"(station 0) is choosing the stage" && g_notes.back().find("HOSTY") == std::string::npos && g_notes.back().find("GUEST") == std::string::npos);
+	// the waiting stage: the line again every 20 s
+	const size_t notes0 = g_notes.size();
+	phase(7);
+	s_scNotifyAt = s_rmqTestNow + RB_SC_NOTIFY_MS;
+	s_rmqTestNow += RB_SC_NOTIFY_MS + 1;
+	ScFrame();
+	CHECK(g_notes.size() == notes0 + 1 && g_notes.back().find("is choosing the stage") != std::string::npos);
+	phase(4);
+	// 0194: the guest (not the chooser) goes back to the select alone and confirms again: the waiting stage again (its 'P' still this match's)
+	select();
+	CHECK(cpu.gpr[3] == 0 && cpu.instructionPointer == RB_SC_E + 4);
+	// a 'P' from another PC (not this PC's room host): ignored
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		StagePlan x;
+		x.hostPid = 0x7E999999;
+		x.mode = (uint8)StageMode::Host;
+		x.chooser = 1;
+		ScOnPlanMsg(StagePlanMake(x));
+		CHECK(s_scPIgnored == 1 && s_scGot.chooser == 0);
+	}
+	// out of the room / with no 'P' / with the last match's 'P' / Player Random: the game's call (everyone picks)
+	auto gameCall = [&] { return cpu.instructionPointer == RB_SC_E_FN && cpu.spr.LR == RB_SC_E + 4; };
+	setRoom(false);
+	select();
+	CHECK(gameCall());
+	setRoom(true);
+	without("the non-chooser skips the stage select (With Friends: 0x0301B858 always 1)", gameCall());
+	phase(9);                                          // the battle: the guest's 'P' is the last match's
+	CHECK(!s_scGotFresh);
+	phase(4);
+	select();
+	CHECK(gameCall() && has("the stage select as the game's (every player picks): the host's 'P' is the last match's"));
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_scGotHave = false;
+	}
+	select();
+	CHECK(gameCall() && has("no 'P' from the room's host"));
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		StagePlan x;
+		x.hostPid = me;
+		x.mode = (uint8)StageMode::Random;
+		ScOnPlanMsg(StagePlanMake(x));
+	}
+	select();
+	CHECK(gameCall() && g_notes.back().find("Player Random: every player picks a stage") != std::string::npos);
+
+	// I. F (the host's state 5): Host's / Loser's Pick: the chooser's block into the host record (+0x61C, +0x660), 0188's biome from it;
+	// the chooser gone or without a pick, Player Random with 2 picks, the guest, out of the room: the game's 0x029E9D38
+	asHost();
+	ScReset();
+	s_scBattles = 1;
+	memory_writeU8(RB_RMQ_MODE + 5, 4);
+	s_scLoser = 1;                                     // (the last battle's loser: station 1, the guest)
+	phase(4);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		CHECK(s_scPlan.chooser == 1 && s_scPlan.mode == (uint8)StageMode::Loser && s_scPlan.k == 1);
+	}
+	const uint8 mc[12] = { 0x38, 0x38, 1 }, bf[12] = { 0x01, 0x01, 1 }, dk[12] = { 0x05, 0x05, 0 };
+	memcpy(memory_base + rec(0) + 0x54, bf, 12);
+	memcpy(memory_base + rec(1) + 0x54, mc, 12);
+	memset(memory_base + rec(0) + 0x61C, 0, 12);
+	memory_writeU8(rec(0) + 0x660, 0xEE);
+	McArm(-1, 0, 0, 0, 0);
+	auto decide = [&] {
+		cpu.gpr[3] = nr;
+		cpu.spr.LR = 0x3333;
+		cpu.instructionPointer = RB_SC_F;
+		HLE_ScDecide(&cpu);
+	};
+	auto decided = [&](const uint8* b, uint8 st) { return !memcmp(memory_base + rec(0) + 0x61C, b, 12) && memory_readU8(rec(0) + 0x660) == st; };
+	auto fCall = [&] { return cpu.instructionPointer == RB_SC_F_FN && cpu.spr.LR == RB_SC_F + 4; };
+	decide();
+	CHECK(cpu.instructionPointer == RB_SC_F + 4 && decided(mc, 1) && s_scFCopy == 1);
+	{
+		std::unique_lock _l(s_stMu);
+		CHECK(s_mcArmed);                              // 0188's biome decided from the chooser's Minecraft World pick (H10 / H11 not run)
+	}
+	CHECK(has("[sc] 0195 F: the room's stage: Loser's Pick: the chooser's pick (station 1); its block 383801") &&
+		has("[mc] 0188: the room's stage (0x02fda254: station 1, block 383801000000000000000000"));
+	memset(memory_base + rec(0) + 0x61C, 0, 12);
+	memset(memory_base + rec(1) + 0x54, 0, 12);        // the chooser has no pick: the game's
+	decide();
+	CHECK(fCall() && s_scFFall == 1 && has("the chooser (station 1) has no pick"));
+	memcpy(memory_base + rec(1) + 0x54, dk, 12);
+	memory_writeU32(rec(1) + 4, 0);                    // the chooser not in the room: the game's
+	decide();
+	CHECK(fCall() && s_scFFall == 2 && has("the chooser (station 1) isn't in the room"));
+	memory_writeU32(rec(1) + 4, 2);
+	asGuest();
+	decide();
+	CHECK(fCall());
+	asHost();
+	setRoom(false);
+	decide();
+	CHECK(fCall());
+	setRoom(true);
+	without("the loser's pick taken (0x029E9D38 draws between the picks)", fCall());
+	// Host's Pick: the host's own
+	memory_writeU8(RB_RMQ_MODE + 5, 5);
+	phase(4);
+	ScFrame();
+	decide();
+	CHECK(cpu.instructionPointer == RB_SC_F + 4 && decided(bf, 0));
+	// Player Random: 2 picks: the game's draw; 3 picks: one of them, uniform (the host's own roll)
+	memory_writeU8(RB_RMQ_MODE + 5, 0);
+	ScFrame();
+	decide();
+	CHECK(fCall() && s_scFGame >= 1);
+	memory_writeU32(rec(2) + 4, 2);
+	memcpy(memory_base + rec(2) + 0x54, dk, 12);
+	memory_writeU8(rec(2) + 0x54 + 1, 0x07);
+	ScFrame();
+	uint32 won[4] = {};
+	for (int i = 0; i < 600; i++)
+	{
+		decide();
+		CHECK(cpu.instructionPointer == RB_SC_F + 4);
+		won[memory_readU8(rec(0) + 0x660) & 3]++;
+	}
+	CHECK(won[0] > 140 && won[1] > 140 && won[2] > 140 && won[3] == 0 && s_scFDraw == 600);
+	printf("0195: Player Random over 3 picks, 600 resolutions: %u %u %u\n", won[0], won[1], won[2]);
+	s_scLines = 0;                                     // (the draws' lines)
+	memory_writeU32(rec(2) + 4, 0);
+
+	// J. G (the battle's end): the result bytes and the slot map read, the game's call (LR the hook), +0x14F read after it; the host keeps
+	// the loser; a tie: the first slot; no result: none (the next match Player Random); out of the room: the game's
+	auto battleEnd = [&](std::array<uint8, 4> bytes, std::array<uint8, 4> map, uint8 gameLoser) {
+		for (uint32 i = 0; i < 4; i++)
+		{
+			memory_writeU8(nr + RB_SC_NR_BYTES + i, bytes[i]);
+			memory_writeU8(nr + RB_SC_NR_SLOTMAP + i, map[i]);
+		}
+		cpu.gpr[3] = nr;
+		cpu.gpr[1] = 0x10F00000;
+		cpu.spr.LR = 0x4444;
+		cpu.instructionPointer = RB_SC_G;
+		HLE_ScLoser(&cpu);
+		CHECK(cpu.instructionPointer == RB_SC_G_FN && cpu.spr.LR == RB_SC_G);
+		memory_writeU8(rec(0) + 0x14F, gameLoser);     // (0x029E9924's store, With Friends)
+		cpu.instructionPointer = RB_SC_G;              // its return to the hook
+		HLE_ScLoser(&cpu);
+		CHECK(cpu.instructionPointer == RB_SC_G_NEXT);
+	};
+	phase(9);
+	CHECK(s_scBattles == 2);
+	battleEnd({ 1, 2, 0xFF, 0xFF }, { 0, 1, 0xFF, 0xFF }, 1);
+	CHECK(s_scLoser.load() == 1 && s_scGBattle == s_scBattles && has("the loser station 1 (slot 1); the game's (the host record +0x14F after "
+		"0x029E9924) 1: AGREES; kept for the next match (the host): station 1"));
+	phase(4);
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		CHECK(s_scPlan.chooser == STAGE_CHOOSER_ALL && s_scPlan.k == 2);   // (Player Random as set)
+	}
+	memory_writeU8(RB_RMQ_MODE + 5, 4);
+	ScFrame();
+	pump();
+	CHECK(lastP(p) && p.mode == (uint8)StageMode::Loser && p.chooser == 1 && p.k == 2 && p.why == PLAN_AS_SET);
+	phase(9);
+	battleEnd({ 2, 2, 0xFF, 0xFF }, { 1, 0, 0xFF, 0xFF }, 1);   // a tie: the first slot (slot 0, station 1)
+	CHECK(s_scLoser.load() == 1);
+	phase(9);
+	battleEnd({ 0xFF, 0xFF, 0xFF, 0xFF }, { 0, 1, 0xFF, 0xFF }, 0);   // no result: none (the game's: the host)
+	CHECK(s_scLoser.load() == STAGE_LOSER_NONE && has("the loser none (slot none); the game's (the host record +0x14F after 0x029E9924) "
+		"0: the host (the game's for no result)"));
+	phase(4);
+	ScFrame();
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		CHECK(s_scPlan.chooser == STAGE_CHOOSER_ALL && s_scPlan.why == PLAN_FIRST_MATCH);
+	}
+	setRoom(false);
+	cpu.gpr[3] = nr;
+	cpu.instructionPointer = RB_SC_G;
+	HLE_ScLoser(&cpu);
+	CHECK(cpu.instructionPointer == RB_SC_G_FN && cpu.spr.LR == RB_SC_G + 4);
+	setRoom(true);
+	// the guest's G: logged, nothing kept
+	asGuest();
+	s_scLoser = STAGE_LOSER_NONE;
+	battleEnd({ 2, 1, 0xFF, 0xFF }, { 0, 1, 0xFF, 0xFF }, 0);
+	CHECK(s_scLoser.load() == STAGE_LOSER_NONE);
+	asHost();
+	// G not reached in a battle: the host reads the result table at phase 9's end (the human slots)
+	phase(9);
+	const uint32 battles = s_scBattles, gFall0 = s_scGFall;
+	for (uint32 s = 0; s < 4; s++)
+	{
+		memory_writeU8(RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE + 2, s < 2 ? 0 : 3);
+		memory_writeU8(RB_SC_RESULTS + s * RB_SC_RESULT_STRIDE + RB_SC_RESULT_OFF, s == 0 ? 2 : s == 1 ? 1 : 4);   // (slot 2's a CPU: skipped)
+		memory_writeU8(nr + RB_SC_NR_SLOTMAP + s, s < 2 ? s : 0xFF);
+	}
+	phase(4);
+	CHECK(s_scBattles == battles && s_scGFall == gFall0 + 1 && s_scLoser.load() == 0 && has("G wasn't reached in this battle: the result table's "
+		"bytes 02 01 ff ff (the human slots)"));
+
+	// K. 0194: the chooser goes back to the select alone and confirms again: the stage select again (it repicks); F takes its new pick
+	memory_writeU8(RB_RMQ_MODE + 5, 4);
+	s_scLoser = 1;
+	ScFrame();
+	pump();
+	asGuest();
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		std::vector<uint8> d;
+		for (const auto& x : o->raw)
+			if (x[0] == 'P')
+				d = x;
+		ScOnPlanMsg(d);
+		CHECK(s_scGot.chooser == 1 && s_scGotFresh);
+	}
+	select();
+	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == RB_SC_E + 4);
+	phase(5);
+	phase(4);                                          // (its quit back to the select: no battle between)
+	select();
+	CHECK(cpu.gpr[3] == 1 && cpu.instructionPointer == RB_SC_E + 4 && g_notes.back() == "Friends probe: Stage choice: Loser's Pick: you pick the stage");
+	asHost();
+	select();                                          // the host: not the chooser
+	CHECK(cpu.gpr[3] == 0 && g_notes.back() == "Friends probe: Stage choice: Loser's Pick: the other player (station 1) is choosing the stage");
+	memcpy(memory_base + rec(1) + 0x54, dk, 12);       // its new pick
+	decide();
+	CHECK(decided(dk, 1));
+
+	// L. the loser leaves the room: the next match Player Random; 'S': the host's stage choice in it, the guest's check
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		ScOnPeerGoneLocked();
+	}
+	memory_writeU32(rec(1) + 4, 0);
+	ScFrame();
+	CHECK(s_scLoser.load() == STAGE_LOSER_LEFT && has("the last loser (station 1) left the room: the next match Player Random"));
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		CHECK(s_scPlan.chooser == STAGE_CHOOSER_ALL && s_scPlan.why == PLAN_LOSER_LEFT && ScChoiceForStartLocked() == (uint8)StageMode::Loser);
+		s_scGotHave = true;
+		s_scGot.mode = (uint8)StageMode::Loser;
+		CHECK(ScStartCheckLocked(1).find("Loser's Pick AGREES") != std::string::npos);
+		CHECK(ScStartCheckLocked(2).find("Host's Pick DIFFERS from this PC's 'P' (Loser's Pick)") != std::string::npos);
+		CHECK(ScStartCheckLocked(0xFF).find("no stage choice in it") != std::string::npos);
+	}
+	memory_writeU32(rec(1) + 4, 2);
+
+	// M. the summary; out of the room: the plan and the loser forgotten
+	{
+		std::ofstream sf(ActiveSettings::GetUserDataPath("rbtest_0195_summary.txt"));
+		ScSummary(sf);
+		sf.close();
+		std::ifstream f(ActiveSettings::GetUserDataPath("rbtest_0195_summary.txt"));
+		const std::string sum((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		CHECK(sum.find("0195 (the room's stage choice): placed, CEMU_SMASH4_ROOM_STAGE_CHOICE=rules") != std::string::npos);
+	}
+	setRoom(false);
+	ScFrame();
+	CHECK(s_scLoser.load() == STAGE_LOSER_NONE && s_scBattles == 0 && has("out of the room: the stage plan and the last loser forgotten"));
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		CHECK(!s_scPlanHave && !s_scGotHave);
+	}
+
+	CHECK(fails == 9);
+	printf("0195: without the fix %u expectations fail: %s\n", fails, failText.c_str());
+	// put back
+	{
+		std::unique_lock _l7(s_fp7Mu);
+		s_fp7Link.reset();
+		s_fp7MyState = 0;
+		s_fp7Peer = RbFp7Peer();
+		s_fp6Pid = 0;
+		s_fp7RoomHost = 0;
+	}
+	o.reset();
+	{
+		std::unique_lock _l(s_fpMutex);
+		s_fp6On = s_fp6Room = false;
+		s_fp6Phase = 0xFFFFFFFF;
+	}
+	s_fp7On = false;
+	s_scOn = false;
+	ScCode();
+	StCode(true);
+	memory_writeU32(RB_F2_MENU, 0);
+	s_rmqClock = clock0;
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -26034,6 +26761,7 @@ int main()
 	TestJoin0191();                                      // 0191
 	TestLeave0192();                                     // 0192
 	TestRoomPerPlayer0194();                             // 0194
+	TestStageChoice0195();                               // 0195
 	TestStream0178();                                    // 0178
 	TestNetClock0186();                                  // 0186
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);

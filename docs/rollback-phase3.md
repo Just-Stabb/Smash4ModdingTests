@@ -3767,6 +3767,19 @@ idle. Read: state 5's 10 s and 6's 60 s need both players' 0x20 (0190's "lone ba
 host's record and sets MODE +0xB1C only for +0x14F (0190's rules read fixed to the host's record). No input delay, the battle session
 untouched. The netplay hello 0101-0194. Details: docs/with-friends-piggyback.md 26; cemu/README.md "0194".
 
+**0195** (no run yet): the room's stage choice. The user: "please add a selection in the Rules menu for stage choice and allow
+Loser's pick add an option for Host's choice and Player Random (random between the players between their stage choices)". The
+room's Rules menu already has the Stage Choice row, locked by the game in With Friends (0x021F4A14), and the game can't reach, save or
+load Host's Pick. Seven hooks on the room's host unlock the row and make it cycle Choose (Player Random) / Loser's Pick / Host's Pick
+(A - D at 0x021F4E08, 0x021F4E0C, 0x021F90F0, 0x021F7918); the host plans each match (the chooser: the host, the last loser, or
+everyone; match 1 and a loser who left: Player Random) and sends it to the guest as 'P' on the room link; only the chooser sees the
+stage select (E 0x021780A8: the game's own 0 path for the other rooms' Loser's / Host's Pick), the other waits with an overlay line;
+the host copies the chooser's pick into its record as the game's 0x029EA444 does (F 0x02FDA254; 0188's biome from it; Player Random
+with 3 - 4 picks: uniform); the loser is read at the battle's end (G 0x02FBC420: the game's rule on its result bytes, +0x14F after
+it; not reached: the result table at phase 9's end, inferred). `CEMU_SMASH4_ROOM_STAGE_CHOICE=rules` / `random` / `loser` / `host` /
+`off`; 'S' carries the mode. No input delay, the battle session untouched. The netplay hello 0101-0195. Details:
+docs/with-friends-piggyback.md 27; cemu/README.md "0195".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
