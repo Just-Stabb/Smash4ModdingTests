@@ -205,14 +205,31 @@ class Eff:
     def __init__(self, path):
         d = open(path, 'rb').read()
         assert d[:4] == b'EFFN', d[:4]
-        n = struct.unpack_from('<I', d, 8)[0]
-        idx = [struct.unpack_from('<I', d, 0x10 + 16 * i + 4)[0] for i in range(n)]
-        names = d[0x10 + 16 * n:].split(b'\0')[:n]
+        # header: u16 effect count at 8, u16 group count at 12 (ef_common.eff: 205, 11; a fighter's: N, 0); then 16
+        # bytes an effect (u32 flags, u32 emitter set 1-based or 0, u32, u32 group: count << 16 | first, 1-based),
+        # 4 bytes a group entry (u16, u16 emitter set 1-based), the names (upper case, NUL-separated)
+        n, nsub = struct.unpack_from('<H', d, 8)[0], struct.unpack_from('<H', d, 12)[0]
+        ents = [struct.unpack_from('<IIII', d, 0x10 + 16 * i) for i in range(n)]
+        sub = [struct.unpack_from('<HH', d, 0x10 + 16 * n + 4 * k)[1] for k in range(nsub)]
+        o = 0x10 + 16 * n + 4 * nsub
+        while nsub and d[o] == 0:        # ef_common.eff: a NUL of padding after the groups
+            o += 1
+        names = d[o:].split(b'\0')[:n]
         # emitter set indices are 1-based (0: none)
+        # an effect played as several sets at once (ef_common's SYS_BOMB_B: P_CmnBombGround1 + P_CmnBombMain2 +
+        # P_CmnBombStart2, as SYS_DEAD2_GROUND is P_CmnDead2 + P_CmnDead2Ground): {name: [set index, ...]}
+        self.groups, self.named = {}, {}
         try:
-            self.effects = {nm.decode().lower(): i - 1 for nm, i in zip(names, idx)}
+            self.effects = {nm.decode().lower(): e[1] - 1 for nm, e in zip(names, ents)}
+            for nm, e in zip(names, ents):
+                if not e[1] and e[3]:
+                    c, first = e[3] >> 16, e[3] & 0xFFFF
+                    self.groups[nm.decode().lower()] = [sub[first - 1 + k] - 1 for k in range(c)]
         except UnicodeDecodeError:
-            self.effects = None         # ef_common.eff: effects named by hash only, no name table
+            self.effects = None
+        if nsub:
+            self.effects = None         # ef_common.eff: by emitter set name (as before), its sys_ names in groups / named
+            self.named = {nm.decode().lower(): e[1] - 1 for nm, e in zip(names, ents) if e[1]}
         self.vfxb = d[d.find(b'VFXB'):]
         assert struct.unpack_from('<H', self.vfxb, 10)[0] == 22, 'VFX version'
         self.top = top_sections(self.vfxb)

@@ -1475,6 +1475,9 @@ def main():
         for nm, sname in ultimate_port.common_sets(cfg['effects'].get('common', []), common).items():
             if sname:
                 ult[nm] = ult_emitters(ce, ce.sets.index(sname), cimg, cnames, cprims)
+        # a group (ef_common: sys_bomb_b = three sets, converted as NAME, NAME#2, ...): Ultimate's one call draws all
+        for nm in [n for n in ult if '#' in n]:
+            ult.setdefault(nm.split('#')[0], []).extend(ult.pop(nm))
     import ultimate_tints
     for nm, t in ultimate_tints.tints(ult_name, a.dump).items():
         for em in ult.get(nm, []):

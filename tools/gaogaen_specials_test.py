@@ -26,7 +26,9 @@ POWER_MUL_5TH 0x0F0003FA, REACTION_MUL_3RD 0x0F0003FC, work float 0) are the tes
     lariat area (the toss's last 24 / 2.8 frames before 80) -> the Shoulder (0x235) at the area, in it -> the Lariat
     (0x239) at once at motion rate 1 - 2 by how far in, none -> the Shoulder at 80; the toss's exit keeps the catch;
  4. Darkest Lariat: the stick moves him 0.075 a frame up to 0.5 (world X), brakes 0.01 without it;
- 5. the sweep: the entry's belt fire killed outside the entry motions only; the chop's effects outside the dive.
+ 5. the sweep: the entry's belt fire killed outside the entry motions only; the chop's effects outside the dive;
+ 6. with GAO_EFF (effect.bin) / GAO_FX (the bank's folder): the bound's sys_bomb_b on its three sets, no effects
+    where Ultimate has no effect script, every id inside the efc and every efc entry on a ptcl set (effects()).
 """
 import os
 import re
@@ -360,6 +362,38 @@ def revenge(path):
     check('Revenge: no hit, no power', b.g('gao_rv_on') == 0 and rv_muls(b) == (None, None), '%s' % (rv_muls(b),))
 
 
+def resets(gm, n0, energy):
+    """KineticModule(0xE, energy, type, x, y, ...) calls since n0: [(type, x, y)]"""
+    return [(a[2], round(i2f(a[3]), 4), round(i2f(a[4]), 4)) for s, a in gm.calls[n0:]
+            if s == 0x10 and len(a) >= 5 and a[:2] == [0xE, energy]]
+
+
+def kops(gm, n0, op, energy):
+    return [round(i2f(a[2]), 4) for s, a in gm.calls[n0:] if s == 0x10 and len(a) >= 3 and a[:2] == [op, energy]]
+
+
+def ktype(gm, n0):
+    return [a[1] for s, a in gm.calls[n0:] if s == 0x10 and len(a) == 2 and a[0] == 0]
+
+
+def loop_sets(gm, n0):
+    """speed sets (op 0x11 on energies 1 / 3, op 0xE) since n0: none may come from a loop (S21: in game they didn't move)"""
+    return [a[:2] for s, a in gm.calls[n0:] if s == 0x10 and len(a) >= 2 and a[0] in (0x11, 0xE) and a[1] in (1, 3)]
+
+
+def hi_enter(b):
+    """the status change the loop asked for: Cross Chop again (its next part: gao_hi_main), anything else recorded"""
+    gm = b.gm
+    if gm.status[-1:] == [0x154]:
+        gm.status.pop()
+        gm.frame, gm.end = 0.0, False
+        n0 = len(gm.calls)
+        b.call('gao_hi_end')
+        b.call('gao_hi_main')
+        return n0
+    return None
+
+
 def cross_chop(path):
     import math
     for air, back, bound_end in ((0, False, 'land'), (2, False, 'land'), (0, True, 'air'), (2, True, 'land')):
@@ -375,56 +409,80 @@ def cross_chop(path):
         check('Cross Chop (%s): the start %s' % (tag, '0x245' if air else '0x241'),
               gm.motion == (0x245 if air else 0x241), hex(gm.motion))
         if air:
-            vy = [i2f(a[2]) for s, a in gm.calls[n0:] if s == 0x10 and a[:2] == [0x11, 1]]
-            check('Cross Chop (air): the start keeps 0.3 of his vertical speed (special_air_hi_start_y_mul)',
-                  vy and abs(vy[0] + 0.3) < 1e-4, '%s' % vy)
+            r = resets(gm, n0, 1)
+            check('Cross Chop (air): the start keeps 0.3 of his vertical speed (special_air_hi_start_y_mul), set in the '
+                  'main (gravity reset)', r and abs(r[0][2] + 0.3) < 1e-4, '%s' % r)
+        else:
+            check('Cross Chop (ground): the start on the motion kinetic type 0x6 (its root rises 50: motion flag 0x4)',
+                  ktype(gm, n0)[-1:] == [0x6], '%s' % ktype(gm, n0))
         gm.stick_x = 0.0
-        arm, rose = [], None
+        arm, moved, sets = [], None, []
         for f in range(1, 31):
             gm.frame = float(f)
             gm.end = f == 30
             n0 = len(gm.calls)
             b.call('gao_hi_loop')
+            sets += loop_sets(gm, n0)
             d = [a for s, a in gm.calls[n0:] if s == 0x24 and a[:2] == [0xB, 3]]
             if d and abs(i2f(d[-1][2]) - 11.99) < 1e-3:
                 arm.append(f)
-            if rose is None and [a for s, a in gm.calls[n0:] if s == 0x10 and a[:2] == [0x11, 1] and i2f(a[2]) > 1.0]:
-                rose = f
+            if moved is None and 0x6 in ktype(gm, n0):
+                moved = f
             if not air and f == 6:
                 check('Cross Chop (ground): in the air at 6 (func_20(2): its situation set)',
                       bool([a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]]))
         check('Cross Chop (%s): the armor (11.99) on 4 - 15 only' % tag, arm == list(range(4, 16)), '%s' % arm)
         if air:
-            check('Cross Chop (%s): the rise at frame 9' % tag, rose == 9, '%s' % rose)
-        check('Cross Chop (%s): the hover 0x225 at the start\'s end' % tag, gm.motion == 0x225, hex(gm.motion))
-        gm.end = False
+            check('Cross Chop (%s): the motion moves him from frame 9 (FLAG_MOVE_TRANS: kinetic type 0x6)' % tag,
+                  moved == 9, '%s' % moved)
+        check('Cross Chop (%s): the start\'s loop sets no speed' % tag, not sets, '%s' % sets)
+        check('Cross Chop (%s): Cross Chop again at the start\'s end (its next part)' % tag, gm.status == [0x154],
+              '%s' % gm.status)
         b.situation(2)
+        gm.vy = 0.0
+        n0 = hi_enter(b)
+        check('Cross Chop (%s): the hover 0x225, set up in its main (gravity from 0, -0.01 to 0.3; brake 0.12)' % tag,
+              gm.motion == 0x225 and resets(gm, n0, 1)[:1] == [(0, 0.0, 0.0)] and kops(gm, n0, 0xF, 1) == [-0.01]
+              and 0.3 in kops(gm, n0, 0x14, 1) and kops(gm, n0, 0x10, 3) == [0.12],
+              '%s %s %s' % (hex(gm.motion), resets(gm, n0, 1), kops(gm, n0, 0x10, 3)))
+        sets = []
         for f in range(1, 12):
             gm.frame = float(f)
             gm.stick_x = -0.7 * gm.lr if back else 0.5 * gm.lr     # back past 0.6 / forward
             n0 = len(gm.calls)
             b.call('gao_hi_loop')
-            if gm.motion == 0x211:
+            sets += loop_sets(gm, n0)
+            if gm.status:
                 break
         gm.stick_x = 0.0
-        check('Cross Chop (%s): the dive 0x211 at the hover\'s 10' % tag, gm.motion == 0x211 and f == 10,
-              '%s %d' % (hex(gm.motion), f))
+        check('Cross Chop (%s): the hover\'s loop sets no speed, the dive at its 10' % tag,
+              not sets and gm.status == [0x154] and f == 10, '%s %s %d' % (sets, gm.status, f))
+        n0 = hi_enter(b)
         sp, ang = {(0, False): (4.7, 302.0), (2, False): (5.3, 307.0), (0, True): (4.7, 285.0),
                    (2, True): (5.3, 294.0)}[(air, back)]
-        want = (sp * math.cos(math.radians(ang)) * gm.lr, sp * math.sin(math.radians(ang)))
-        vx = [i2f(a[2]) for s, a in gm.calls[n0:] if s == 0x10 and a[:2] == [0x11, 3]]
-        vy = [i2f(a[2]) for s, a in gm.calls[n0:] if s == 0x10 and a[:2] == [0x11, 1]]
-        check('Cross Chop (%s): the dive at %g / %g degrees (%.2f, %.2f)' % (tag, sp, ang, *want),
-              vx and vy and abs(vx[-1] - want[0]) < 0.01 and abs(vy[-1] - want[1]) < 0.01, '%s %s' % (vx, vy))
+        want = (round(sp * math.cos(math.radians(ang)) * gm.lr, 4), round(sp * math.sin(math.radians(ang)), 4))
+        r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
+        check('Cross Chop (%s): the dive 0x211 at %g / %g degrees (%.2f, %.2f), set in its main' % (tag, sp, ang, *want),
+              gm.motion == 0x211 and r1 and r3 and abs(r3[0][1] - want[0]) < 0.01 and abs(r1[0][2] - want[1]) < 0.01,
+              '%s %s %s' % (hex(gm.motion), r1, r3))
+        for f in range(1, 4):
+            gm.frame = float(f)
+            n0 = len(gm.calls)
+            b.call('gao_hi_loop')
+            check('Cross Chop (%s): the dive\'s loop frame %d sets no speed' % (tag, f), not loop_sets(gm, n0))
         b.situation(0, prev=2)
         gm.frame = 5.0
-        n0 = len(gm.calls)
         b.call('gao_hi_loop')
-        k = [(a[:2], round(i2f(a[2]), 4)) for s, a in gm.calls[n0:] if s == 0x10 and len(a) >= 3]
-        check('Cross Chop (%s): the bound 0x219 on landing, back in the air (1.3 up, 1.0 forward, brake 0.02)' % tag,
-              gm.motion == 0x219 and ([0x11, 1], 1.3) in k and ([0x11, 3], round(1.0 * gm.lr, 4)) in k
-              and ([0x10, 3], 0.02) in k and [a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]],
-              '%s %s' % (hex(gm.motion), k))
+        check('Cross Chop (%s): landing from the dive: Cross Chop again (the bound)' % tag, gm.status == [0x154],
+              '%s' % gm.status)
+        n0 = hi_enter(b)
+        r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
+        check('Cross Chop (%s): the bound 0x219 back in the air, in its main: motion type 0x6 (its root\'s 12.9 hop), '
+              'gravity from 1.3 up falling at most 2.3, 1.0 forward braking 0.02 (HI_BOUND 0x72058181c4)' % tag,
+              gm.motion == 0x219 and 0x6 in ktype(gm, n0) and r1 and r1[0][2] == 1.3 and 2.3 in kops(gm, n0, 0x14, 1)
+              and r3 and r3[0][1] == round(1.0 * gm.lr, 4) and kops(gm, n0, 0x10, 3) == [0.02]
+              and [a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]] and b.g('global18') == 2,
+              '%s %s %s %s' % (hex(gm.motion), ktype(gm, n0), r1, r3))
         b.situation(2, prev=0)
         gm.frame = 1.0
         b.call('gao_hi_loop')
@@ -444,6 +502,150 @@ def cross_chop(path):
             b.call('gao_hi_loop')
             check('Cross Chop (%s): its end in the air: SpecialFall (0x10), 35 frames of landing' % tag,
                   gm.status[-1:] == [0x10] and gm.f.get(0) == 35.0, '%s %s' % (gm.status, gm.f.get(0)))
+    bounce()
+
+
+def bounce():
+    """the bound's height and air time as Ultimate's: gravity (his air_accel_y 0.126) from 1.3, at most 2.3 down, plus
+    the motion's root (SpecialHiBound's TransN, from GAO_PAC: a main.pac) on the motion energy. Ultimate: 14.8 high,
+    26 frames (v3's game: gravity alone, the root drawn then snapped back: 6.1 high, 20 frames)"""
+    pac = os.environ.get('GAO_PAC')
+    if not pac:
+        print('note bounce: GAO_PAC (his main.pac) not set: the bound\'s height not measured')
+        return
+    import omo
+    vbn = os.environ.get('GAO_VBN')
+    anims = dict(omo.pac_read(pac))
+    t = [h for n, _p, h in omo.vbn_read(vbn) if n == 'TransN'][0]
+    o = omo.Omo(anims['FitKoopaBodyMainD00SpecialNEnd.omo'])
+    m = [o.sample(t, f)[0][1] for f in range(o.frames)]
+    vy, y, peak, land = 1.3, 0.0, 0.0, None
+    for f in range(1, 80):
+        vy = max(vy - 0.126, -2.3)
+        y += vy
+        tot = y + m[min(f, len(m) - 1)]
+        peak = max(peak, tot)
+        if tot <= 0 and land is None:
+            land = f
+    check('Cross Chop: the bound %.1f high, landing at %s (Ultimate 14.8, 26)' % (peak, land),
+          abs(peak - 14.8) < 0.5 and land == 26)
+
+
+def motion_flags():
+    """the slots' motion table flags (tools/gaogaen_motion_flags.py) are Ultimate's motion_list move / loop bits, and
+    the vl byte 0 of the de-looped slots 1 (tools/gaogaen_build.py), as ultimate_acmd.py's rule"""
+    import gaogaen_motion_flags as MF
+    want = {0x215: 0x0, 0x221: 0x0, 0x219: 0x4, 0x229: 0x4, 0x22D: 0x4, 0x231: 0x4, 0x241: 0x4, 0x245: 0x4, 0x251: 0x4,
+            0x255: 0x4, 0x257: 0x4}
+    got = {i: MF.FLAGS[i][1] for i in want if i in MF.FLAGS}
+    check('motion flags: Cross Chop\'s start / bound, Alolan Whip\'s start, Revenge\'s counters move him (0x4); '
+          'Darkest Lariat doesn\'t loop', got == want, '%s' % {hex(k): hex(v) for k, v in got.items()})
+    rpx = os.environ.get('GAO_RPX')
+    if rpx:
+        import mtable
+        t = mtable.motion_table(rpx, 0x43)['main']
+        bad = ['0x%X' % i for i, (o, n, _a, _u) in MF.FLAGS.items() if t[i][1] != n]
+        check('motion flags in %s' % os.path.basename(rpx), not bad, ', '.join(bad))
+    vl = os.environ.get('GAO_VL')
+    if vl:
+        import fighter_param_vl as V
+        vf = V.load(vl, 'koopa')
+        loop = [i for i, (_o, n, _a, _u) in MF.FLAGS.items() if not n & 2 and 0x211 <= i < 0x255
+                and V.find(vf, 'm0[%d].0' % i, '0', {})[0][1].value != 1]
+        check('vl byte 0 = 1 (played once) on every de-looped special slot in %s' % os.path.basename(vl), not loop,
+              ', '.join('0x%X' % i for i in loop))
+
+
+def effects():
+    """the effect scripts (GAO_EFF: effect.bin) against the bank (GAO_FX: the folder with gaogaen.010d0000.efc /
+    .ptcl): Cross Chop's bound plays Ultimate's sys_bomb_b, all three of ef_common's members (P_CmnBombGround1 /
+    Main2 / Start2, one set each: 16 emitters a set at most), not Smash 4's common explosion (v1 - v3: 0x1000022);
+    every id of the bank's inside the efc's entries and its entry on a set of the ptcl (v4 added three sets: an
+    efc left from an earlier package points past them); Win2 / CatchDash, no effect script in Ultimate, draw none
+    (v1 - v3: Bowser's win flashes, his dash-grab dust)"""
+    eff, fx = os.environ.get('GAO_EFF'), os.environ.get('GAO_FX')
+    if not eff:
+        return
+    import json
+    import acmd
+    import efc
+    ids = json.load(open(os.path.join(ROOT, 'fighters', 'gaogaen', 'gaogaen_effects.json')))
+    f = acmd.ACMDFile.load(eff)
+    gfx = lambda sc: [p for c in sc for p in (c.params or [])[:1]   # noqa: E731
+                      if ('Graphic' in c.name or 'EFFECT' in c.name) and isinstance(p, int)]
+    bound = gfx(f.scripts.get(0x179E4623, []))    # slot 0x219 (FitKoopaSpecialHiBound)
+    want = [int(ids[k], 16) for k in ('sys_bomb_b', 'sys_bomb_b#2', 'sys_bomb_b#3')]
+    check('Cross Chop\'s bound plays sys_bomb_b\'s three sets', bound == want,
+          ' '.join('0x%X' % i for i in bound))
+    quiet = [n for n in ('win2', 'catchdash') if gfx(f.scripts.get(acmd.crc(n), []))]
+    check('no effects where Ultimate has no effect script', not quiet, ', '.join(quiet))
+    if fx:
+        import ptcl
+        e = efc.Efc(open(os.path.join(fx, 'gaogaen.010d0000.efc'), 'rb').read())
+        bank = want[0] >> 16
+        past = sorted({'0x%X' % p for sc in f.scripts.values() for c in sc for p in (c.params or [])
+                       if isinstance(p, int) and p >> 16 == bank and (p & 0xFFFF) >= len(e.entries)})
+        check('every id inside the efc\'s %d entries' % len(e.entries), not past, ' '.join(past))
+        n = sum(ln.startswith('set ') for ln in
+                ptcl.Ptcl(open(os.path.join(fx, 'gaogaen.010d0000.ptcl'), 'rb').read()).info().splitlines())
+        off = [i for i, ent in enumerate(e.entries) if ent[1] > n]
+        check('every efc entry on one of the ptcl\'s %d sets' % n, not off, ' '.join('0x%X' % i for i in off))
+
+
+def air_momentum(path):
+    """the air specials start with Ultimate's momentum, set in their mains (v3, user: "down special and side special
+    keep his falling momentum")"""
+    b = Gao(path)
+    gm = b.gm
+    b.situation(2)
+    gm.vy = -1.5
+    n0 = len(gm.calls)
+    b.call('gao_lw_main')
+    r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
+    check('Revenge (air): gravity reset to 0.7 of his fall (-1.05), the stop energy reset (x 0.6) braking 0.015',
+          r1 and r1[0][2] == -1.05 and r3 and kops(gm, n0, 0x10, 3) == [0.015] and 0 in ktype(gm, n0),
+          '%s %s' % (r1, r3))
+    b = Gao(path)
+    gm = b.gm
+    b.situation(2)
+    n0 = len(gm.calls)
+    b.call('func_2317')
+    check('Alolan Whip (air start): the motion type 0x6 alone (the root\'s dash, no fall; not Bowser\'s 0xA)',
+          ktype(gm, n0)[-1:] == [0x6], '%s' % ktype(gm, n0))
+    b = Gao(path)
+    gm = b.gm
+    b.situation(2)
+    n0 = len(gm.calls)
+    b.call('func_2319')
+    r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
+    check('Alolan Whip (air toss): gravity from 0 at 0.01 to 0.05, x 0.2 braking 0.25',
+          r1 and r1[0][2] == 0.0 and kops(gm, n0, 0xF, 1) == [-0.01] and 0.05 in kops(gm, n0, 0x14, 1)
+          and r3 and kops(gm, n0, 0x10, 3) == [0.25], '%s %s' % (r1, r3))
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    n0 = len(gm.calls)
+    b.call('gao_n_main')
+    b.call('gao_n_kinetic')
+    check('Darkest Lariat (ground): the stick\'s energy 3 on under the motion type',
+          [a for s, a in gm.calls[n0:] if s == 0x10 and a == [0xB, 3]])
+
+
+def darkest_lariat_end(path):
+    """Darkest Lariat ends at its motion's end (Ultimate's special_n main loop 0x7205825e60: MotionModule::is_end ->
+    Wait / Fall), with nothing pressed"""
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    b.call('gao_n_main')
+    for f in range(1, 90):
+        gm.frame = float(f)
+        gm.end = f == 85
+        b.call('gao_n_loop')
+        if gm.status:
+            break
+    check('Darkest Lariat: ends with no input at the motion\'s end (Wait)', gm.status[:1] == [0] and f == 85,
+          '%s at %d' % (gm.status, f))
 
 
 def alolan_whip(path):
@@ -521,6 +723,10 @@ def main():
     cross_chop(path)
     alolan_whip(path)
     darkest_lariat(path)
+    darkest_lariat_end(path)
+    air_momentum(path)
+    motion_flags()
+    effects()
     sweep(path)
     print('%d problem(s)' % len(PROBLEMS))
     return 1 if PROBLEMS else 0

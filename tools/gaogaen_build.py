@@ -70,13 +70,15 @@ CONSTS = dict(
     # special_hi_bound_speed_x 1.0 forward braking special_hi_bound_brake_x 0.02; its loop (0x7205819500): a landing
     # is LandingFallSpecial with special_hi_end_landing_frame 35 (set by SPECIAL_HI main), its end in the air
     # SpecialFall; ledges from the script's GROUND_CLIFF_CHECK at 16
-    GAO_HI_BOUND_VX='1.0f', GAO_HI_BOUND_VY='1.3f', GAO_HI_BOUND_BRAKE='0.02f', GAO_HI_END_LANDING='35.0f',
+    GAO_HI_BOUND_VX='1.0f', GAO_HI_BOUND_VY='1.3f', GAO_HI_BOUND_VY_MAX='2.3f', GAO_HI_BOUND_BRAKE='0.02f', GAO_HI_END_LANDING='35.0f',
     GAO_HI_BOUND_CLIFF='16.0f',
     # SpecialHiStart's damage! (DAMAGE_NO_REACTION_MODE_DAMAGE_POWER 11.99) frames 4 - 16
     GAO_HI_ARMOR='11.99f', GAO_HI_ARMOR_START='4.0f', GAO_HI_ARMOR_END='16.0f',
     # Revenge: SpecialLwStart's FLAG_STANCE_START 8 / STANCE_END 28; param_special_lw; the timer is
     # special_lw_revenge_time 60 x the ExeFS's 60.0 (main.bin 0xaba084, the float at 0x4471e0c) frames
-    GAO_LW_STANCE_START='8.0f', GAO_LW_STANCE_END='28.0f', GAO_LW_AIR_Y_MUL='0.7f', GAO_LW_HIT_ACCEL='0.02f',
+    GAO_LW_STANCE_START='8.0f', GAO_LW_STANCE_END='28.0f', GAO_LW_AIR_Y_MUL='0.7f', GAO_LW_START_X_MUL='0.6f', GAO_AIR_BRAKE_X='0.015f',
+    # Alolan Whip's air catch (param_special_s): special_air_s_catch_speed_x_mul / _brake_x / _accel_y / _speed_y_max
+    GAO_S_AIR_CATCH_X_MUL='0.2f', GAO_S_AIR_CATCH_BRAKE='0.25f', GAO_S_AIR_CATCH_ACCEL='0.01f', GAO_S_AIR_CATCH_VY_MAX='0.05f', GAO_LW_HIT_ACCEL='0.02f',
     GAO_RV_BASE_ADD='0.5f', GAO_RV_ATTACK_MUL_ADD='0.075f', GAO_RV_RATE_MAX='3.0f', GAO_RV_CANCEL_PERCENT='36.0f',
     GAO_RV_CORRECT_MAX='0.5f', GAO_RV_TIME='%d' % (60 * 60),
     # v3: the stance's DamageModule::set_damage_mul_2nd(special_lw_hit_damage_mul) / HitModule::set_hit_stop_mul(
@@ -195,13 +197,31 @@ def special_s(game, vanilla):
     return log
 
 
+def ult_loops(tr):
+    """the Ultimate scripts (specials_acmd.json keys) whose motion_list entry has the loop bit 0x2"""
+    import port_sources
+    ml = port_sources.load().ult_file('gaogaen', 'motion/body/c00/motion_list.bin')
+    assert ml, 'no Ultimate gaogaen motion_list.bin (port_sources.json ult_fighters)'
+    ents = U.read_motion_list(ml)
+    out = set()
+    for k in tr:
+        if k.startswith('_'):
+            continue
+        g = U.hash40('game_' + k.lower())
+        e = [x for x in ents if g == x['game'] or g in x['scripts']]
+        if e and e[0]['flags'] & 2:
+            out.add(k)
+    return out
+
+
 def orphans(body, vl_path, files):
     """the special slots no special plays: four scripts emptied, vl bytes 2-5 zeroed"""
     import fighter_param_vl as V
     mt = open(os.path.join(body, 'motion.mtable'), 'rb').read()
     h = list(struct.unpack('>%dI' % (len(mt) // 4), mt))
     tr = json.load(open(os.path.join(GDIR, 'specials_acmd.json')))
-    played = {acmd.crc((v['name'] if isinstance(v, dict) else v).lower()) for k, v in tr.items() if not k.startswith('_')}
+    played = {acmd.crc((v['name'] if isinstance(v, dict) else v).lower()): k for k, v in tr.items() if not k.startswith('_')}
+    loops = ult_loops(tr)
     end = [acmd.Command(acmd.END)]
     vf = V.load(vl_path, 'koopa')
     gone, zeroed = [], []
@@ -213,6 +233,14 @@ def orphans(body, vl_path, files):
             if t.value:
                 t.set(0)
                 zeroed.append('0x%X.5' % i)
+            # byte 0: 0 on a looping motion, 1 on one played once, as Ultimate's motion_list loop bit (0x2) has it.
+            # Bowser's fire breath (Darkest Lariat's slots) and Flying Slam fall (Revenge's air counter) loop, so
+            # their 0 kept the motion going for good (v3, user: "his neutral special loops if no input is pressed")
+            want = 0 if played[h[i]] in loops else 1
+            (_p, t), = V.find(vf, 'm0[%d].0' % i, '0', {})
+            if t.value != want:
+                t.set(want)
+                zeroed.append('0x%X.0=%d' % (i, want))
             continue
         live = False
         for f in files.values():
@@ -226,6 +254,12 @@ def orphans(body, vl_path, files):
             if t.value:
                 t.set(0)
                 zeroed.append('0x%X.%d' % (i, k))
+        # byte 0: nothing plays these, but a stray play of a looping one (Bowser's fire-breath / Flying Slam
+        # siblings) would never end, so they're played-once
+        (_p, t), = V.find(vf, 'm0[%d].0' % i, '0', {})
+        if t.value != 1:
+            t.set(1)
+            zeroed.append('0x%X.0=1' % i)
     open(vl_path, 'wb').write(vf.build())
     return ['orphan special slots emptied: %s' % (', '.join(gone) or 'none'),
             'their vl bytes zeroed: %s' % (', '.join(zeroed) or 'none')]

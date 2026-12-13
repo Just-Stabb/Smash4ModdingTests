@@ -1192,7 +1192,14 @@ class EffectTranslator(Translator):
             # not capped at 255: vanilla passes more (Falco 714 / 76 / 280); capping one channel shifts
             # the hue (his jab tint (0.75, 0.5, 1.5) drew pink as (191, 127, 255), test 51)
             rest += [float(v) * 255.0 for v in extra[:3]]
-        return [cmd(target, eid, bone, *place, *rest)]
+        out = [cmd(target, eid, bone, *place, *rest)]
+        # an Ultimate effect that is several emitter sets at once (ef_common's sys_bomb_b: three, 34 emitters; a
+        # Smash 4 set holds 16): the bank has one set a member, NAME, NAME#2, ...; each played where Ultimate plays it
+        k = 2
+        while '%s#%d' % (a[1], k) in self.ids:
+            out.append(cmd(target, self.ids['%s#%d' % (a[1], k)], bone, *place, *rest))
+            k += 1
+        return out
 
 
 def _same_name(self, short, a):
@@ -1326,11 +1333,26 @@ def translate_effects(scripts_dir, effect_bin, joints, ids, parents, skip=('spec
     if nusktb and motion_list:
         tr.pose, anims = BonePose(nusktb), script_anims(motion_list)
     out = {}
+    silent = []
     for path in sorted(os.listdir(scripts_dir)):
         if not path.endswith('.txt'):
             continue
         src = path[:-4]
-        for fn, body in functions(open(os.path.join(scripts_dir, path)).read()).items():
+        fns = functions(open(os.path.join(scripts_dir, path)).read())
+        # a motion Ultimate scripts (game_ / sound_ ...) with no effect_ function draws no effects: the base's
+        # effect script of that slot, played over Ultimate's animation, is emptied rather than kept (Incineroar
+        # v1 - v3 Win2: Bowser's two win-pose flashes, Smash 4 common ids, so E17 base-effects didn't see them)
+        if fns and not any(f.startswith('effect_') for f in fns):
+            for name in sorted({f.split('_', 1)[1] for f in fns if '_' in f}):
+                if name == src.lower():
+                    name = TRANSLATE.get(src, name)
+                base = effect_bin.scripts.get(acmd.crc(name), [])
+                if (name not in TRANSLATE.values() and name.startswith(skip)) or not any(
+                        'Graphic' in c.name or c.name.startswith('EFFECT') for c in base):
+                    continue
+                out[name] = [acmd.Command(acmd.END)]
+                silent.append(name)
+        for fn, body in fns.items():
             if not fn.startswith('effect_'):
                 continue
             name = fn[len('effect_'):]
@@ -1354,6 +1376,8 @@ def translate_effects(scripts_dir, effect_bin, joints, ids, parents, skip=('spec
     DYNAMIC_CONDS.pop(LR_TAG, None)
     if tr.unposed:
         print('%d position-following effects without their animation: angles taken in the bone\'s frame' % tr.unposed)
+    if silent:
+        print('no effect script in Ultimate, the base\'s emptied: %s' % ', '.join(silent))
     return out, tr.missing
 
 

@@ -432,12 +432,33 @@ def bone_params(c):
     return [c.params[i] for i, s in enumerate(syn) if s == 'Bone' and i < len(c.params)]
 
 
+def base_body_dir(vanilla, base_name):
+    """the base's vanilla body scripts: VANILLA/fighter/BASE/script/animcmd/body, else port_sources base_fighter_dirs
+    (a vanilla root without that fighter's scripts: Incineroar's S7 / B1 were skipped without a word up to v3, Win2
+    keeping Bowser's win-pose effects); None when neither has them"""
+    dirs = [os.path.join(vanilla, 'fighter', base_name)] if vanilla else []
+    import port_sources
+    try:
+        d = (port_sources.load().get('base_fighter_dirs') or {}).get(base_name)
+        dirs += [d] if d else []
+    except (OSError, ValueError, SystemExit):       # no / a bad port_sources.json
+        pass
+    for d in dirs:
+        if os.path.exists(os.path.join(d, 'script/animcmd/body/game.bin')):
+            return os.path.join(d, 'script/animcmd/body')
+    return None
+
+
 def check_scripts(inst, name, kind, base, joints, vanilla, rep):
     body = 'fighter/%s/script/animcmd/body/' % name
     game = scripts(inst, body + 'game.bin')
     if game is None:
         rep.add('INFO', 'scripts', 'no body game.bin in the packages')
         return
+    vbody = base_body_dir(vanilla, base['base'])
+    if vbody is None:
+        rep.add('WARN', 'B0 base-scripts', 'no vanilla body scripts for %s (--vanilla / port_sources vanilla or '
+                'base_fighter_dirs): S7, B1 and S35 (the base\'s leftovers) not checked' % base['base'])
     # S1 roll-off: the universal mechanics' rolls (EscapeF / EscapeB momentum)
     for n in ('escapef', 'escapeb'):
         s = game.get(acmd.crc(n), [])
@@ -470,8 +491,13 @@ def check_scripts(inst, name, kind, base, joints, vanilla, rep):
     other = {}
     for h, cmds in eff.items():
         for c in cmds:
-            if c.name.startswith(('External_Graphic', 'Graphic_Effect', 'EFFECT', 'Terminate_Graphic')) and c.params:
-                g = c.params[0]
+            # every id the command carries (EFFECT_FLIP's flipped one, LANDING_EFFECT_FLIP / DOWN_EFFECT's: Incineroar
+            # v4's renumbering missed those when it read the first parameter of Graphic / EFFECT* commands only)
+            if not ('Graphic' in c.name or 'EFFECT' in c.name) or not c.params:
+                continue
+            for g in c.params:
+                if not isinstance(g, int) or not 0x1000000 <= g < 0x5000000:
+                    continue
                 bank, idx = g >> 16, g & 0xFFFF
                 if bank == 0x300 + kind and n_own is not None and idx >= n_own:
                     rep.add('ERROR', 'S3 effect-ids', 'effect 0x%07X past the bank\'s %d entries (script %08X)' % (g, n_own, h))
@@ -525,8 +551,8 @@ def check_scripts(inst, name, kind, base, joints, vanilla, rep):
                 '--extra-eff, as Hero\'s attack line): %s' % (len(common), len(set().union(*common.values())),
                                                          ', '.join('%07X' % g for g in sorted(common)[:12])))
     # S7 the base's own scripts still in the port's moves
-    if vanilla:
-        vg = os.path.join(vanilla, 'fighter', base['base'], 'script/animcmd/body/game.bin')
+    if vbody:
+        vg = os.path.join(vbody, 'game.bin')
         mt = inst.get(body + 'motion.mtable')
         if os.path.exists(vg) and mt:
             import mtable
@@ -550,7 +576,7 @@ def check_scripts(inst, name, kind, base, joints, vanilla, rep):
     # vanilla one that does something (hitbox / grab / body state / intangibility; an effect, sound, rumble, quake,
     # visibility) runs the base's move on the port's animation. ERROR for game scripts that act, WARN for effect /
     # sound / expression ones; port.json "base_scripts_kept" {script name: reason} lists the ones kept on purpose
-    if vanilla:
+    if vbody:
         kept = {k.lower() for k in (load_port_cfg(name).get('base_scripts_kept') or {})}
         kept_crc = {acmd.crc(k) for k in kept}       # (names the vocabulary lacks: Byleth's batswing4)
         vocab = {acmd.crc(n): n for n in vocabulary()}
@@ -564,7 +590,7 @@ def check_scripts(inst, name, kind, base, joints, vanilla, rep):
                 'sound': ('Sound', 'PLAY', 'Voice', 'SFX'),
                 'expression': ('Rumble', 'QUAKE', 'Screen', 'Visibility', 'Model_Changer', 'Flash')}
         for fn, words in acts.items():
-            vp = os.path.join(vanilla, 'fighter', base['base'], 'script/animcmd/body/%s.bin' % fn)
+            vp = os.path.join(vbody, '%s.bin' % fn)
             mine = game if fn == 'game' else (scripts(inst, body + fn + '.bin') or {})
             if not os.path.exists(vp) or not mine:
                 continue
@@ -586,8 +612,8 @@ def check_scripts(inst, name, kind, base, joints, vanilla, rep):
     import ultimate_acmd
     expr = scripts(inst, body + 'expression.bin') or {}
     vexpr = {}
-    if vanilla:
-        ve = os.path.join(vanilla, 'fighter', base['base'], 'script/animcmd/body/expression.bin')
+    if vbody:
+        ve = os.path.join(vbody, 'expression.bin')
         vexpr = acmd.ACMDFile.load(ve).scripts if os.path.exists(ve) else {}
     endless = set()
     for h, cmds in expr.items():
@@ -710,6 +736,70 @@ def check_params(inst, name, kind, base, vanilla, ult_param, labels, rep):
         rep.add('ERROR', 'P3 rapid-count', 'kind 0x%X has a rapid jab (fighter_param 264 = 1) needing 0 presses (86 = 0): '
                 'the jab chain goes into it the moment ENABLE_100 opens (its later jabs never come). 86 = Ultimate\'s '
                 'attack_100_enable_cnt + 1 (tools/ultimate_stats.py)' % kind)
+
+
+def check_param_leftovers(inst, name, kind, base, vanilla, ult_param, labels, rep):
+    """P5 base-params (Incineroar v3, user: "Bowser leftover params: respawn platform size, ..."; 317 of his 353 fighter_param
+    words were still Bowser's): the port's fighter_param row against its base's vanilla one. ERROR: a word the stats
+    map (tools/ultimate_stats.py MAP) gives from Ultimate still the base's where Ultimate's differs (the stats step not
+    run since the map grew). WARN: the words the map doesn't cover that are still the base's and that are the base's
+    own (its value shared by at most a quarter of the vanilla fighters: a size, a box, a camera, not a common default),
+    but those port.json "params_base_kept" lists ({index: reason})"""
+    fp = inst.get('param/fighter/fighter_param.bin')
+    vpath = vanilla and os.path.join(vanilla, 'param/fighter/fighter_param.bin')
+    if fp is None or not vpath or not os.path.exists(vpath):
+        return
+    import tempfile
+    import fighter_param as FP
+    f = tempfile.NamedTemporaryFile(suffix='fighter_param.bin', delete=False)
+    f.write(fp)
+    f.close()
+    try:
+        pf, vf = FP.ParamFile(f.name), FP.ParamFile(vpath)
+    finally:
+        os.unlink(f.name)
+    rows = {e[0].v: [x.v for x in e] for e in vf.entries()}
+    mine = {e[0].v: [x.v for x in e] for e in pf.entries()}.get(kind)
+    b = rows.get(FP.kind_of(base['base']))
+    if not mine or not b:
+        return
+    names = FP.load_labels(pf.kind)
+    label = lambda i: str((names.get(i) or {}).get('name', i)) if isinstance(names.get(i), dict) else str(i)  # noqa: E731
+    want, so, size = {}, {}, set()
+    if ult_param and labels:
+        import ultimate_stats as US
+        try:
+            js = tuple(json.load(open(os.path.join(ROOT, 'fighters', name, 'port.json')))['stats']['jump_scale'])
+        except (OSError, KeyError, ValueError):
+            js = (1.0, 1.0)
+        so = US.stats_override(name)
+        try:
+            ent = US.entry(ult_param, labels, base.get('ult', name))
+            want = US.values(ent, js, so)
+            size = set(US.size_values(ent, US.size_override(name)))
+        except SystemExit:
+            return
+    kept = {int(k) for k in (load_port_cfg(name).get('params_base_kept') or {})}
+    same = lambda x, y: abs(float(x) - float(y)) <= 1e-6 * max(1.0, abs(float(y)))  # noqa: E731
+    err, warn = [], []
+    for i in range(1, min(len(mine), len(b))):
+        if not same(mine[i], b[i]) or i in kept or i in so:
+            continue
+        if i in want:
+            if not same(b[i], float(want[i][0])) and abs(float(b[i]) - float(want[i][0])) > 0.011 * max(1, abs(float(want[i][0]))):
+                err.append('%d %s %g (Ultimate %s)' % (i, label(i), float(b[i]), want[i][0]))
+            continue
+        if i in size:
+            continue
+        share = sum(1 for k, r in rows.items() if k != FP.kind_of(base['base']) and len(r) > i and same(r[i], b[i]))
+        if share <= len(rows) // 4:
+            warn.append('%d %s %g' % (i, label(i), float(b[i])))
+    if err:
+        rep.add('ERROR', 'P5 base-params', 'kind 0x%X: stats-map words still %s\'s, not Ultimate\'s (re-run the stats step): %s'
+                % (kind, base['base'], '; '.join(err[:15])))
+    if warn:
+        rep.add('WARN', 'P5 base-params', 'kind 0x%X: %d words still %s\'s own (no Ultimate label mapped; port.json '
+                'params_base_kept for the deliberate ones): %s' % (kind, len(warn), base['base'], ', '.join(warn[:200])))
 
 
 def load_port_cfg(name):
@@ -1867,6 +1957,30 @@ def check_base_effects(inst, name, rec, rep):
                 'the port\'s bank) on the port\'s moves: %s' % (len(left), first, ', '.join(sorted(left)[:20])))
 
 
+def check_bank_pair(inst, name, rec, rep):
+    """E18 bank-pair: the installed .efc and .ptcl of the port's bank from one build. An ACMD id's low 16 bits are an
+    efc entry and the entry names the ptcl set (1-based), so a ptcl shipped without its efc after the sets changed
+    (Incineroar v4 added sys_bomb_b's three sets in name order: every later set moved up 3) keeps the older efc,
+    whose entries still lie in range (S3 sees nothing) but point at the sets before the move. A converted bank has
+    an entry on every set (and so do 60 of the 61 vanilla banks: Pikmin leaves one unused), so sets past the efc's
+    highest are an older efc's: ERROR, as is an entry past the ptcl's sets"""
+    import efc
+    import ptcl
+    p = sorted(inst.glob(r'fighter/%s/effect/%s/[^/]+\.ptcl' % (name, name)))
+    e = sorted(inst.glob(r'fighter/%s/effect/%s/[^/]+\.efc' % (name, name)))
+    if not (p and e):
+        return
+    n = len(ptcl.Ptcl(inst.get(p[0])).sets)
+    used = {x[1] for x in efc.Efc(inst.get(e[0])).entries if x[1]}
+    top = max(used) if used else 0
+    if top > n:
+        rep.add('ERROR', 'E18 bank-pair', '%s: entries on sets up to %d, the ptcl has %d' % (
+            os.path.basename(e[0]), top, n))
+    elif top < n:
+        rep.add('ERROR', 'E18 bank-pair', '%s: no entry on the ptcl\'s sets %d - %d (an efc from an older bank: '
+                'ship the build\'s efc with its ptcl)' % (os.path.basename(e[0]), top + 1, n))
+
+
 def check_msc_effect_leaks(inst, name, rec, rep):
     """E15 msc-effect-leak: an effect of the port's own bank started from the fighter's MSC (EffectModule 0x2710 /
     0x2711 / 0x2717, or a helper called with the id) whose emitters never stop (end frame or life 0x7FFFFFFF), with no
@@ -2112,6 +2226,202 @@ def check_root_motion(inst, name, rec, rep):
     if bad:
         rep.add('ERROR', 'M12 root-motion', '%d motion slots whose root (TransN) moves have no move flag (0x4): the '
                 'model is drawn away from the fighter and snaps back at the motion\'s end: %s' % (len(bad), '; '.join(bad)))
+
+
+def check_slot_flags(inst, name, rec, motion_list, rep):
+    """M13 slot-flags: every motion slot that plays an Ultimate move (its motion.mtable script is a translated Ultimate
+    script: the same name or the port's --translate map) must have that move's motion_list move (0x4) and loop (0x2)
+    bits in the installed executable's motion table for the port's kind (the table kind_expand.py copied from the base,
+    found in any section). The move bit only matters where the slot's animation's root (TransN) moves. Incineroar v3
+    (user): "up special and side special don't move him" (Bowser's 0x0 under Ultimate's 0x84: the rise / dash drawn as an
+    offset, snapping back) and "his neutral special loops if no input is pressed" (Bowser's fire breath's loop bit 0x2
+    under Ultimate's special_n 0x80: the motion never ends). M9 / M12 missed both: M9 compares script names with the
+    base's (the special slots keep Bowser's names), M12 only the record's "motions". Fix: the record's "motions" flags
+    and the executable's table (tools/gaogaen_motion_flags.py for Incineroar)"""
+    import tempfile
+    import zlib
+    import mtable
+    import omo
+    import ultimate_acmd as UA
+    mt = inst.get('fighter/%s/script/animcmd/body/motion.mtable' % name)
+    rpx = inst.get('code/cross_f.rpx') if 'code/cross_f.rpx' in inst.files else None
+    pac = inst.get('fighter/%s/motion/body/main.pac' % name)
+    vbn = inst.get('fighter/%s/model/body/c00/model.vbn' % name)
+    if mt is None or rpx is None or pac is None or vbn is None or not motion_list:
+        return
+    hashes = list(struct.unpack('>%dI' % (len(mt) // 4), mt))
+    kind = int(rec['kind'], 0)
+    with tempfile.TemporaryDirectory() as td:
+        rp, pp, vp = (os.path.join(td, n) for n in ('cross_f.rpx', 'main.pac', 'model.vbn'))
+        open(rp, 'wb').write(rpx)
+        open(pp, 'wb').write(pac)
+        open(vp, 'wb').write(vbn)
+        try:
+            table = mtable.motion_table(rp, kind)['main']
+        except SystemExit:
+            rep.add('NOTE', 'M13 slot-flags', 'no motion table for kind 0x%X in the installed executable' % kind)
+            return
+        anims = dict(omo.pac_read(pp))
+        bones = omo.vbn_read(vp)
+    trans = [h for n, _p, h in bones if n == 'TransN']
+    by_hash = {zlib.crc32(k[:-4].encode(), 0xFFFFFFFF) & 0xFFFFFFFF: k for k in anims}
+    ml = UA.read_motion_list(motion_list)
+    ult_of = translate_map(name)
+    names = {acmd.crc(n): n for n in vocabulary() | set(ult_of)}
+
+    def root_move(anim):
+        if not trans or anim not in anims:
+            return 0.0
+        o = omo.Omo(anims[anim])
+        first = o.sample(trans[0], 0)
+        if first is None:
+            return 0.0
+        return max(sum((a - b) ** 2 for a, b in zip((o.sample(trans[0], f) or first)[0], first[0])) ** 0.5
+                   for f in range(o.frames))
+    bad = []
+    for i, h in enumerate(hashes):
+        if not h or i >= len(table) or h not in names:
+            continue
+        n = names[h]
+        g = UA.hash40('game_' + ult_of.get(n, n).lower())
+        ent = [e for e in ml if g == e['game'] or g in e['scripts']]
+        if not ent:
+            continue
+        uf, (ah, fl) = ent[0]['flags'], table[i]
+        anim = by_hash.get(ah)
+        why = []
+        if bool(uf & 2) != bool(fl & 2):
+            why.append('loop %d (Ultimate %d)' % (bool(fl & 2), bool(uf & 2)))
+        if bool(uf & 4) != bool(fl & 4):
+            mv = root_move(anim)
+            if mv > 1.0:
+                why.append('move %d (Ultimate %d; the root moves %.1f)' % (bool(fl & 4), bool(uf & 4), mv))
+        if why:
+            bad.append('0x%X %s (%s): %s' % (i, n, (anim or '?')[:-4] if anim else '?', ', '.join(why)))
+    if bad:
+        rep.add('ERROR', 'M13 slot-flags', '%d slots whose motion table flags are not Ultimate\'s motion_list move / loop '
+                'bits (a moving root drawn as an offset and snapping back; a move whose motion never ends): %s' % (
+                    len(bad), '; '.join(bad)))
+
+
+def _qmat(q):
+    import numpy as np
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def check_scale_compensate(inst, name, rec, rep, ult_motion_dir=None):
+    """M14 scale-compensate: a bone grown in the port's motion where Ultimate's isn't. Ultimate's tracks can carry
+    compensate_scale (the bone doesn't inherit its parent's scale, Maya's segment scale compensation; ssbh_wgpu applies
+    scale, rotation, the parent's inverse scale, translation); Smash 4 always inherits it, so a converter ignoring the
+    flag grows every child of a scaled bone (Incineroar v1 - v3, user: "jab 1-3 have incorrect scale increases": jab
+    3's ShoulderL x 1.5 grew his arm to x 2.0 where Ultimate's is x 1.4). Per motion of main.pac whose Ultimate
+    animation is found (the same name, or the base profile's motion map) and has such tracks: the world scale (column
+    lengths of the world matrix) of each compensated bone and its children, port vs Ultimate, on a dozen frames:
+    ERROR over 15 % bigger. Motions in ultimate_fighter.py COMPENSATE_KEEP (the user's keeps) are left out"""
+    import tempfile
+    import numpy as np
+    import omo
+    import ultimate_fighter as UF
+    if not ult_motion_dir or not os.path.isdir(ult_motion_dir):
+        return
+    skel = os.path.join(ult_motion_dir, '..', '..', '..', 'model', 'body', 'c00', 'model.nusktb')
+    try:
+        import ssbh_data_py as sd
+    except ImportError:
+        rep.add('NOTE', 'M14 scale-compensate', 'no ssbh_data_py: not checked')
+        return
+    pac = inst.get('fighter/%s/motion/body/main.pac' % name)
+    vbn = inst.get('fighter/%s/model/body/c00/model.vbn' % name)
+    if pac is None or vbn is None or not os.path.exists(skel):
+        return
+    with tempfile.TemporaryDirectory() as td:
+        pp, vp = os.path.join(td, 'main.pac'), os.path.join(td, 'model.vbn')
+        open(pp, 'wb').write(pac)
+        open(vp, 'wb').write(vbn)
+        anims = omo.pac_read(pp)
+        bones = omo.vbn_read(vp)
+    sk = sd.skel_data.read_skel(skel)
+    ub = {b.name: b for b in sk.bones}
+    to_s4 = {u: s4 for s4, u in UF.STANDARD}
+    s4i = {n: i for i, (n, _p, _h) in enumerate(bones)}
+    have = {f[:-7]: f for f in os.listdir(ult_motion_dir) if f.endswith('.nuanmb')}
+    mmap = getattr(UF, '%s_MOTIONS' % rec['base'].upper(), {})
+    keep = set(UF.COMPENSATE_KEEP.get(name, ()))
+    bad = []
+    for pname, data in anims:
+        key = pname[:-4].split('Main', 1)[-1].lower()
+        ult = key if key in have else mmap.get(key)
+        if ult not in have or ult in keep:
+            continue
+        a = sd.anim_data.read_anim(os.path.join(ult_motion_dir, have[ult]))
+        tracks, comp = {}, set()
+        for g in a.groups:
+            if g.group_type.name != 'Transform':
+                continue
+            for n in g.nodes:
+                for t in n.tracks:
+                    tracks[n.name] = t.values
+                    if getattr(t, 'compensate_scale', False):
+                        comp.add(n.name)
+        if not comp:
+            continue
+        o = omo.Omo(data)
+        check_b = {b for b in comp} | {b.name for b in sk.bones if b.parent_index is not None
+                                       and sk.bones[b.parent_index].name in comp}
+        for f in range(0, o.frames, max(1, o.frames // 12)):
+            uloc = {}
+            for b in sk.bones:
+                v = tracks.get(b.name)
+                if v:
+                    k = v[min(f, len(v) - 1)]
+                    uloc[b.name] = (np.array(k.translation), _qmat(k.rotation), np.array(k.scale))
+            uw, pw = {}, {}
+
+            def ult_world(nm):
+                if nm in uw:
+                    return uw[nm]
+                b = ub[nm]
+                if nm in uloc:
+                    t, r, sc = uloc[nm]
+                    m = np.eye(4)
+                    m[:3, :3] = r * sc[None, :]
+                    if nm in comp and b.parent_index is not None:
+                        pn = sk.bones[b.parent_index].name
+                        ps = uloc[pn][2] if pn in uloc else np.linalg.norm(np.array(ub[pn].transform).T[:3, :3], axis=0)
+                        m[:3, :3] = m[:3, :3] / ps[:, None]
+                    m[:3, 3] = t
+                else:
+                    m = np.array(b.transform).T
+                uw[nm] = (ult_world(sk.bones[b.parent_index].name) if b.parent_index is not None else np.eye(4)) @ m
+                return uw[nm]
+
+            def port_world(i):
+                if i in pw:
+                    return pw[i]
+                n, p, h = bones[i]
+                r = o.sample(h, f)
+                m = np.eye(4)
+                if r is not None:
+                    m[:3, :3] = _qmat(r[1]) * np.array(r[2])[None, :]
+                    m[:3, 3] = r[0]
+                pw[i] = (port_world(p) if p < len(bones) else np.eye(4)) @ m
+                return pw[i]
+            for u in sorted(check_b):
+                s4 = to_s4.get(u, u)
+                if s4 not in s4i or u not in ub:
+                    continue
+                us = np.linalg.norm(ult_world(u)[:3, :3], axis=0).max()
+                ps = np.linalg.norm(port_world(s4i[s4])[:3, :3], axis=0).max()
+                if ps > us * 1.15:
+                    bad.append('%s %s frame %d (x%.2f, Ultimate x%.2f)' % (key, s4, f, ps, us))
+                    check_b.discard(u)
+    if bad:
+        rep.add('ERROR', 'M14 scale-compensate', '%d bones bigger than in Ultimate\'s motion (a compensate_scale track '
+                'converted as if its parent\'s scale reached it: ultimate_fighter.py compensate_scale): %s' % (
+                    len(bad), '; '.join(bad[:20])))
 
 
 def check_tether_ledge(name, rep):
@@ -2533,9 +2843,20 @@ def check_loop_spin(inst, name, rep):
 
 def check_assets(inst, name, base, rep):
     ui = (base.get('ui') or {}).get('name') or base.get('cap') or name.capitalize()
-    for s in ('chr_00', 'chr_11', 'chr_12', 'chr_13', 'stock_90'):
+    # an Ultimate port (fighters/NAME/port.json) whose packages ship none of a set: the game shows tools/add_fighter.py's
+    # template for it, the base's own art under the new ids (Incineroar v1 - v3, user: "The CSS still shows Bowser", the
+    # HUD / stock icon Bowser's): an ERROR, the set built from Ultimate's chara_N (tools/ultimate_portraits.py)
+    port = os.path.exists(os.path.join(ROOT, 'fighters', name, 'port.json'))
+    # every set add_fighter.py makes a template of: the name plates (chrn_*: "BOWSER" on Incineroar's v3 plates) and the
+    # big renders (chr_70 / chr_90) too, for a port
+    sets = ('chr_00', 'chr_10', 'chr_11', 'chr_12', 'chr_13', 'stock_90')
+    for s in sets + (('chr_70', 'chr_90', 'chrn_11', 'chrn_12', 'chrn_40') if port else ()):
         if not inst.glob(r'ui/replace/chr/%s/%s_%s_\d\d\.nut' % (s, s, re.escape(ui))):
-            rep.add('INFO', 'U1 portraits', 'no %s portraits for %s in the packages' % (s, ui))
+            if port:
+                rep.add('ERROR', 'U1 portraits', 'no %s portraits for %s in the packages: the game shows the base\'s art '
+                        '(add_fighter.py\'s template) for this Ultimate port (tools/ultimate_portraits.py)' % (s, ui))
+            else:
+                rep.add('INFO', 'U1 portraits', 'no %s portraits for %s in the packages' % (s, ui))
     if not inst.glob(r'fighter/%s/sound/.*' % name):
         rep.add('INFO', 'A1 sounds', 'no fighter/%s/sound in the packages (the base\'s banks play)' % name)
     elif not inst.get('sound/config/soundlabeltable.bin'):
@@ -4679,6 +5000,7 @@ def main():
     check_texture_ids(inst, a.name, rec['base'], vanilla, src, rep)
     check_scripts(inst, a.name, kind, base, joints, vanilla, rep)
     check_params(inst, a.name, kind, base, vanilla, ult_param, labels, rep)
+    check_param_leftovers(inst, a.name, kind, base, vanilla, ult_param, labels, rep)
     check_vl(inst, a.name, base, motion_list, rep)
     check_cancel(inst, a.name, base, motion_list, rep)
     check_msc(inst, a.name, rep)
@@ -4707,11 +5029,14 @@ def main():
     check_weapon_endless_effects(inst, a.name, rec, vanilla, rep)
     check_body_effect_leaks(inst, a.name, rec, rep)
     check_base_effects(inst, a.name, rec, rep)
+    check_bank_pair(inst, a.name, rec, rep)
     check_weapon_step(inst, a.name, rec, rep)
     check_shield_damage(inst, a.name, rep)
     check_motions(inst, a.name, rec, rep)
     check_loop_slots(inst, a.name, rec, base, vanilla, rep)
     check_root_motion(inst, a.name, rec, rep)
+    check_slot_flags(inst, a.name, rec, motion_list, rep)
+    check_scale_compensate(inst, a.name, rec, rep, os.path.dirname(motion_list) if motion_list else None)
     check_assets(inst, a.name, base, rep)
     check_portraits(inst, a.name, rep)
     check_lod_and_camera(inst, a.name, src, base['ult'], rep)

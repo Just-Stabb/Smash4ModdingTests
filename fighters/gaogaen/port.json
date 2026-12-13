@@ -122,8 +122,21 @@
   "_override": "v2: none (v1's 263 attack_combo_max 2 dropped: his jab 3 has its slot, 0x52, and its script; the stats step takes Ultimate's 3)"
  },
  "portraits": {
-  "cross": null,
-  "stock_icon": true
+  "cross": "5.1,943.5,150.6",
+  "set_fits": {
+   "chr_10": "3.815,972.0,154.2"
+  },
+  "hexes": {
+   "chr_10": "95.75,64,49.75,57"
+  },
+  "stock_icon": true,
+  "_cross": "v4 (by hand, landmarks): Ultimate Bowser's chara_0 c00 pupil (73.6, 42.6) / nostril (95.6, 65) -> Smash 4 chr_90_Koopa_01 (1310, 377.5) / (1440, 472.5); matched it scored 0.435 at 5.80 (his fist in front in Ultimate's art), the eye 100 px off",
+  "_set_fits": "v4: Bowser's chr_10 isn't a crop of chr_90's render (matched: 1.31 at 0.977 on a patch of snout); its face is 1.12 x chr_00's (eye / nostril / head width), placed through chr_00's fit (0.99)",
+  "_hexes": "v4: chr_10's inner hexagon measured on its dark ring (x 46 - 145.5, y 7 - 121); found from the rough fit it was 42 / 48.5 and Bowser's teeth stayed in the ring",
+  "_templates": "the user's ui/replace/chr: add_fighter.py's *_Incineroar_* (Bowser's art with his ids) are the templates; v1 - v3 shipped none of his own, so the game showed those (user, v3: \"the CSS still shows Bowser\")"
+ },
+ "base_scripts_kept": {
+  "batswing4": "Bowser's home-run bat smash: Ultimate's BatSwing4 hits through its common item functions (game_BatSwing4Common1 / 2, not in the dump; only the SEARCH and the reflector are his own), so Bowser's timing stays (v4: port_check B1, found once the base's scripts were read from port_sources base_fighter_dirs)"
  },
  "specials": {
   "msc": "gaogaen.c",

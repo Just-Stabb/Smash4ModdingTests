@@ -37463,7 +37463,10 @@ void func_2317()
     func_33();
     func_22(0x229, 0, 1.0f);
     GroundModule(0x2710, 0x5);
-    KineticModule(0, 0xa);
+    // Alolan Whip v4: Ultimate's air start (0x720581d4b0) moves him by the motion energy alone (SpecialAirSStart's root
+    // dashes 34.9 forward: motion table flag 0x4): no fall, his momentum dropped (Bowser's type 0xA kept his fall)
+    func_2270();
+    KineticModule(0, 0x6);
     func_78(func_2318);
 }
 
@@ -37487,10 +37490,28 @@ void func_2318()
 
 void func_2319()
 {
+    float vx;
     gao_s_lariat = 0;                       // Alolan Whip
     gao_s_early = 0;
     gao_s_rate = 1.0f;
     func_22(0x23d, 0, 1.0f);
+    if (global18 == 0x2)
+    {
+        // Alolan Whip v4: Ultimate's air catch (0x720581d4b0): special_air_s_catch_speed_x_mul of his speed braking
+        // special_air_s_catch_brake_x, falling special_air_s_catch_accel_y up to special_air_s_catch_speed_y_max
+        vx = KineticModuleF(0, 0xffffffff) * GAO_S_AIR_CATCH_X_MUL;
+        func_2270();
+        KineticModule(0, 0);
+        GroundModule(0x2710, 0x5);
+        KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
+        KineticModule(0xf, 0x1, -GAO_S_AIR_CATCH_ACCEL);
+        KineticModule(0x15, 0x1, GAO_S_AIR_CATCH_VY_MAX);
+        KineticModule(0x14, 0x1, GAO_S_AIR_CATCH_VY_MAX);
+        KineticModule(0xb, 0x1);
+        KineticModule(0xe, 0x3, 0x9, vx, 0, 0, 0, 0);
+        KineticModule(0x10, 0x3, GAO_S_AIR_CATCH_BRAKE, 0);
+        KineticModule(0xb, 0x3);
+    }
     func_78(func_2320);
 }
 
@@ -38372,6 +38393,7 @@ void gao_n_kinetic()
     {
         KineticModule(0, 0x6);
         GroundModule(0x2710, 0x9);
+        KineticModule(0xb, 0x3);            // v4: the stick's speed (energy 3) on under the motion type
     }
     else
     {
@@ -38469,6 +38491,7 @@ int gao_hi_phase;
 int gao_hi_air_start;
 int gao_hi_fall2;
 float gao_hi_vx;
+int gao_hi_next;
 
 int gao_hi_pre()
 {
@@ -38498,44 +38521,128 @@ int gao_hi_motion()
     return 0x241;
 }
 
-void gao_hi_set(int phase)
+// v4: each part of the move (Ultimate's statuses SPECIAL_HI, _TURN, _FALL, _BOUND) is the status entered again with
+// gao_hi_next set: its kinetic energies are set in the status's main, as the game's own statuses do (a speed set in a
+// per-frame loop didn't move Byleth in game: docs/ultimate-port-guide.md S21), and Revenge's status-end rules see
+// Ultimate's status changes (gao_rv_kind)
+void gao_hi_go(int phase)
 {
-    gao_hi_phase = phase;
-    MotionModule(0x1, gao_hi_motion(), 0, 1.0f);
+    gao_hi_next = phase;
+    func_16(0x154, 0);
 }
 
 void gao_hi_main()
 {
-    gao_hi_phase = 0;
-    gao_hi_air_start = 0;
-    gao_hi_fall2 = 0;
-    if (global18 == 0x2)
+    float vx;
+    float vy;
+    int phase;
+    phase = gao_hi_next;
+    gao_hi_next = 0;
+    gao_hi_phase = phase;
+    if (phase == 0)
     {
-        gao_hi_air_start = 0x1;
+        gao_hi_air_start = 0;
+        gao_hi_fall2 = 0;
+        if (global18 == 0x2)
+        {
+            gao_hi_air_start = 0x1;
+        }
+        if (ControlModuleF(0) * PostureModuleF(0) < -GAO_HI_LR_STICK)
+        {
+            PostureModule(0x1);             // reverse_lr (docs/native-notes.md "Facing"), then the model's turn
+            PostureModule(0x2);
+        }
+        gao_hi_vx = KineticModuleF(0, 0xffffffff) * GAO_HI_START_X_MUL;
+        vy = KineticModuleF(0x1, 0xffffffff) * GAO_HI_START_Y_MUL;
+        if (gao_hi_air_start)
+        {
+            // the air start keeps special_air_hi_start_y_mul / _x_mul of his speeds until FLAG_MOVE_TRANS (frame 9),
+            // then rises by the motion (motion_list 0x84: the root moves him, kinetic type 0x6 from the loop)
+            func_2270();
+            KineticModule(0, 0);
+            GroundModule(0x2710, 0x5);
+            KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
+            KineticModule(0xf, 0x1, 0);
+            KineticModule(0xb, 0x1);
+            KineticModule(0xe, 0x3, 0x9, gao_hi_vx, 0, 0, 0, 0);
+            KineticModule(0x10, 0x3, 0, 0);
+            KineticModule(0xb, 0x3);
+        }
+        else
+        {
+            // the ground start rises by its motion (SpecialHiStart's root goes 50 up: motion table flag 0x4, kinetic
+            // type 0x6, which Bowser's Flying Slam rises by too), in the air from frame 6
+            KineticModule(0, 0x6);
+            GroundModule(0x2710, 0x9);
+        }
     }
-    if (ControlModuleF(0) * PostureModuleF(0) < -GAO_HI_LR_STICK)
+    else if (phase == 0x1)
     {
-        PostureModule(0x1);                 // reverse_lr (docs/native-notes.md "Facing"), then the model's turn
-        PostureModule(0x2);
-    }
-    gao_hi_vx = KineticModuleF(0, 0xffffffff) * GAO_HI_START_X_MUL;
-    if (gao_hi_air_start)
-    {
+        // the hover (SPECIAL_HI_TURN, kinetic helper 0x7205816830): falls special_air_hi_turn_accel_y up to
+        // special_air_hi_turn_speed_y_max from 0, braking special_air_hi_turn_brake_x from his speed
+        func_2270();
         KineticModule(0, 0);
         GroundModule(0x2710, 0x5);
-        KineticModule(0x11, 0x1, KineticModuleF(0x1, 0xffffffff) * GAO_HI_START_Y_MUL);
-        KineticModule(0xf, 0x1, 0);
+        KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
+        KineticModule(0xf, 0x1, -GAO_HI_TURN_ACCEL);
+        KineticModule(0x15, 0x1, GAO_HI_TURN_VY_MAX);
+        KineticModule(0x14, 0x1, GAO_HI_TURN_VY_MAX);
         KineticModule(0xb, 0x1);
-        KineticModule(0x11, 0x3, gao_hi_vx, 0);
+        KineticModule(0xe, 0x3, 0x9, KineticModuleF(0, 0xffffffff), 0, 0, 0, 0);
+        KineticModule(0x10, 0x3, GAO_HI_TURN_BRAKE, 0);
+        KineticModule(0xb, 0x3);
+    }
+    else if (phase == 0x2)
+    {
+        // the dive (SPECIAL_HI_FALL): special_air_hi_fall_speed at the fall vector, no control
+        vx = GAO_HI_FALL_X * PostureModuleF(0);
+        vy = GAO_HI_FALL_Y;
+        if (gao_hi_air_start)
+        {
+            vx = GAO_HI_FALL_X_AIR * PostureModuleF(0);
+            vy = GAO_HI_FALL_Y_AIR;
+        }
+        if (gao_hi_fall2)
+        {
+            vx = GAO_HI_FALL2_X * PostureModuleF(0);
+            vy = GAO_HI_FALL2_Y;
+            if (gao_hi_air_start)
+            {
+                vx = GAO_HI_FALL2_X_AIR * PostureModuleF(0);
+                vy = GAO_HI_FALL2_Y_AIR;
+            }
+        }
+        func_2270();
+        KineticModule(0, 0);
+        GroundModule(0x2710, 0x5);
+        KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
+        KineticModule(0xf, 0x1, 0);
+        KineticModule(0x15, 0x1, 20.0f);
+        KineticModule(0x14, 0x1, 20.0f);
+        KineticModule(0xb, 0x1);
+        KineticModule(0xe, 0x3, 0x9, vx, 0, 0, 0, 0);
         KineticModule(0x10, 0x3, 0, 0);
         KineticModule(0xb, 0x3);
     }
     else
     {
-        KineticModule(0, 0x11);
+        // the bound (SPECIAL_HI_BOUND, 0x72058181c4): back in the air; the motion energy on (special_hi_bound's root
+        // goes 12.9 up and back: motion_list 0x84, kinetic type 0x6) and on it gravity from special_hi_bound_speed_y up,
+        // falling no faster than special_hi_bound_speed_y_max, special_hi_bound_speed_x forward braking
+        // special_hi_bound_brake_x
+        func_20(0x2);
+        func_2270();
+        KineticModule(0, 0x6);
         GroundModule(0x2710, 0x5);
+        KineticModule(0xe, 0x1, 0, 0, GAO_HI_BOUND_VY, 0, 0, 0);
+        KineticModule(0x15, 0x1, GAO_HI_BOUND_VY_MAX);
+        KineticModule(0x14, 0x1, GAO_HI_BOUND_VY_MAX);
+        KineticModule(0xb, 0x1);
+        KineticModule(0xe, 0x3, 0x9, GAO_HI_BOUND_VX * PostureModuleF(0), 0, 0, 0, 0);
+        KineticModule(0x10, 0x3, GAO_HI_BOUND_BRAKE, 0);
+        KineticModule(0xb, 0x3);
     }
-    gao_hi_set(0);
+    MotionModule(0x1, gao_hi_motion(), 0, 1.0f);
     func_78(gao_hi_loop);
 }
 
@@ -38552,36 +38659,6 @@ void gao_hi_armor(float f)
     }
 }
 
-void gao_hi_dive()
-{
-    float vx;
-    float vy;
-    vx = GAO_HI_FALL_X * PostureModuleF(0);
-    vy = GAO_HI_FALL_Y;
-    if (gao_hi_air_start)
-    {
-        vx = GAO_HI_FALL_X_AIR * PostureModuleF(0);
-        vy = GAO_HI_FALL_Y_AIR;
-    }
-    if (gao_hi_fall2)
-    {
-        vx = GAO_HI_FALL2_X * PostureModuleF(0);
-        vy = GAO_HI_FALL2_Y;
-        if (gao_hi_air_start)
-        {
-            vx = GAO_HI_FALL2_X_AIR * PostureModuleF(0);
-            vy = GAO_HI_FALL2_Y_AIR;
-        }
-    }
-    KineticModule(0x11, 0x3, vx, 0);
-    KineticModule(0x10, 0x3, 0, 0);
-    KineticModule(0x11, 0x1, vy);
-    KineticModule(0xf, 0x1, 0);
-    KineticModule(0x14, 0x1, 20.0f);
-    KineticModule(0x11, 0x2, 0.0f, 0.0f);   // no air control in the dive
-    KineticModule(0xc, 0x2);
-}
-
 void gao_hi_loop()
 {
     float f;
@@ -38591,14 +38668,13 @@ void gao_hi_loop()
     {
         if (gao_hi_air_start == 0 && global18 == 0 && f >= 6.0f)
         {
-            func_20(0x2);                    // Ultimate's SA_SET(SITUATION_KIND_AIR) at 6
+            func_20(0x2);                    // Ultimate's SA_SET(SITUATION_KIND_AIR) at 6 (kinetic 0x6 kept)
             GroundModule(0x2710, 0x5);
         }
         if (gao_hi_air_start && f >= 9.0f && f < 10.0f)
         {
-            KineticModule(0x11, 0x1, GAO_HI_AIR_VY);       // FLAG_MOVE_TRANS at 9
-            KineticModule(0xf, 0x1, -GAO_HI_AIR_ACCEL);
-            KineticModule(0x14, 0x1, 20.0f);
+            KineticModule(0, 0x6);           // FLAG_MOVE_TRANS at 9: from here the motion's root moves him
+            GroundModule(0x2710, 0x5);
         }
         if (f >= 13.0f && func_56())
         {
@@ -38606,17 +38682,7 @@ void gao_hi_loop()
         }
         if (MotionModule(0x2712))
         {
-            func_2270();
-            KineticModule(0, 0);
-            GroundModule(0x2710, 0x5);
-            KineticModule(0x11, 0x1, 0);
-            KineticModule(0xf, 0x1, -GAO_HI_TURN_ACCEL);
-            KineticModule(0x14, 0x1, GAO_HI_TURN_VY_MAX);
-            KineticModule(0xb, 0x1);
-            gao_hi_vx = KineticModuleF(0, 0xffffffff);
-            KineticModule(0x11, 0x3, gao_hi_vx, 0);
-            KineticModule(0xb, 0x3);
-            gao_hi_set(0x1);
+            gao_hi_go(0x1);
         }
         return;
     }
@@ -38626,19 +38692,6 @@ void gao_hi_loop()
         {
             return 0x1;
         }
-        if (gao_hi_vx > GAO_HI_TURN_BRAKE)
-        {
-            gao_hi_vx -= GAO_HI_TURN_BRAKE;
-        }
-        else if (gao_hi_vx < -GAO_HI_TURN_BRAKE)
-        {
-            gao_hi_vx += GAO_HI_TURN_BRAKE;
-        }
-        else
-        {
-            gao_hi_vx = 0;
-        }
-        KineticModule(0x11, 0x3, gao_hi_vx, 0);
         if (f >= GAO_HI_TURN_FRAME)
         {
             // FALL_TYPE_CHECK: the stick held back -> the steeper fall_2
@@ -38646,8 +38699,7 @@ void gao_hi_loop()
             {
                 gao_hi_fall2 = 0x1;
             }
-            gao_hi_set(0x2);
-            gao_hi_dive();
+            gao_hi_go(0x2);
         }
         return;
     }
@@ -38659,19 +38711,8 @@ void gao_hi_loop()
         }
         if (global18 == 0)
         {
-            // the bound: back in the air, up and forward (Ultimate's HI_BOUND)
-            func_2270();
-            gao_hi_set(0x3);
-            func_20(0x2);
-            GroundModule(0x2710, 0x5);
-            KineticModule(0, 0);
-            KineticModule(0x11, 0x1, GAO_HI_BOUND_VY);
-            KineticModule(0x11, 0x3, GAO_HI_BOUND_VX * PostureModuleF(0), 0);
-            KineticModule(0x10, 0x3, GAO_HI_BOUND_BRAKE, 0);
-            KineticModule(0xb, 0x3);
-            return;
+            gao_hi_go(0x3);                  // landed: the bound
         }
-        gao_hi_dive();
         return;
     }
     if (f >= GAO_HI_BOUND_CLIFF && func_56())
@@ -38760,11 +38801,25 @@ void gao_lw_kinetic()
 
 void gao_lw_main()
 {
+    float vx;
+    float vy;
     gao_lw_phase = 0;
     gao_lw_last = WorkModuleF(0, 0x0f000117);
     if (global18 == 0x2)
     {
-        KineticModule(0x11, 0x1, KineticModuleF(0x1, 0xffffffff) * GAO_LW_AIR_Y_MUL);
+        // v4: Ultimate's air stance (0x7205813e50): the air kinetic type, gravity from special_air_lw_speed_y_mul of
+        // his vertical speed, special_lw_start_x_mul of his horizontal braking at his air brake (v3 set the vertical
+        // speed alone on the kinetic type he came in with: his fall and drift kept, user v3)
+        vx = KineticModuleF(0, 0xffffffff) * GAO_LW_START_X_MUL;
+        vy = KineticModuleF(0x1, 0xffffffff) * GAO_LW_AIR_Y_MUL;
+        func_2270();
+        KineticModule(0, 0);
+        GroundModule(0x2710, 0x5);
+        KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
+        KineticModule(0xb, 0x1);
+        KineticModule(0xe, 0x3, 0x9, vx, 0, 0, 0, 0);
+        KineticModule(0x10, 0x3, GAO_AIR_BRAKE_X, 0);
+        KineticModule(0xb, 0x3);
     }
     func_78(gao_lw_loop);
 }

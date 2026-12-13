@@ -85,6 +85,23 @@ MAP = {
     263: ('attack_combo_max', 'same'),
     264: ('attack100_type', lambda v: 1 if v else 0),
     268: ('aerial_type', lambda v: 2 if v[1].endswith('_fly') else 1),
+    # v18 (Incineroar v4, user: "he seems to have some of Bowser's leftover params like respawn platform size"): the
+    # per-fighter values the stats step left as the base's, matched by the same comparison over the 61 fighters both
+    # games have (equal / median ratio): 98 the respawn platform's size = entry_stand_scale (61 of 61; Bowser's 1.9 on
+    # Incineroar for his 1.3), 39 / 40 the soft / normal landing lag = landing_frame_light / landing_frame (60 / 59;
+    # REPORT had them as landing_frame / landing_heavy_frame), 67 / 68 the ledge jump (61 / 53), 96 the results-screen
+    # model (61), 118 - 121 the camera box (61, 61, 44, 43; quartiles 1.00 - 1.05), 54 the footstool jump (61), 76 the
+    # rare KO scream odds (61), 60 the item toss speed (37; quartiles 1.00 - 1.00), 59 the heavy-item walk speed (ratio
+    # 0.998, quartiles 0.997 - 1.005), 46 the shield-break launch height (20; median 1.00, quartiles 0.95 - 1.08), 188 /
+    # 189 the inhaled star's size / damage (median 1.00, quartiles 0.97 - 1.03 / 0.93 - 1.00); 64 the walk speed with a
+    # shooting item: Ultimate's / 1.05 for all 61 (Ultimate's walk x1.05 by design), so Ultimate's, as the walk's (3)
+    39: ('landing_frame_light', 'same'), 40: ('landing_frame', 'same'), 46: ('shield_break_y', 'same'),
+    54: ('tread_jump_speed_y_mul', 'same'), 59: ('item_lift_speed_max', 'same'),
+    60: ('throw_item_speed_mul', 'same'), 64: ('shoot_walk_speed_max', 'ult'), 67: ('cliff_jump_x_speed', 'same'),
+    68: ('cliff_jump_y', 'same'), 76: ('dead_rare_se_rate', 'same'), 96: ('result_scale_mul', 'same'),
+    98: ('entry_stand_scale', 'same'), 118: ('camera_range_front', 'same'), 119: ('camera_range_back', 'same'),
+    120: ('camera_range_up', 'same'), 121: ('camera_range_down', 'same'), 188: ('star_scale', 'same'),
+    189: ('star_attack_power', 'same'),
 }
 # The fighter's size (module doc): Smash 4 index: (Ultimate name, rule); written by the stats step and by `sizes`
 SHIELD_RATIO = 0.88      # Smash 4 shield_radius / Ultimate's, median of the 57 fighters both games have (scale equal)
@@ -100,8 +117,7 @@ SIZE_NAMES = {44: 'scale', 45: 'shield_radius', 48: 'tumble_attack_size', 49: 'e
 SIZE_INDEX = {v: k for k, v in SIZE_NAMES.items()}
 # left as the base's, reported with Ultimate's value: not the same quantity in both games (median
 # Smash 4 / Ultimate ratio over 51 fighters in brackets) or not checked yet
-REPORT = {39: 'landing_frame', 40: 'landing_heavy_frame',
-          265: 's3_combo_max', 266: 's4_combo_max', 267: 'lw4_combo_max'}
+REPORT = {265: 's3_combo_max', 266: 's4_combo_max', 267: 'lw4_combo_max'}
 
 
 def entry(prc_path, labels_path, ult):
