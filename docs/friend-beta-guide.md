@@ -196,9 +196,17 @@ Cemu has no Miis, so the game shows a white square where your Mii would be. You 
    It goes over by itself when you connect (never during a battle), and comes back by itself after either of you restarts Cemu.
 
 The picture is kept as `smash4_profile_icon.png` in Cemu's settings folder (next to `settings.xml`); the other player's is kept there
-too as `smash4_peer_icon_....png`. Only the picture is sent, never the file's name or where it was. Some screens may still show the
-white square (that is the game's own path there; the log says which, so send it). `CEMU_SMASH4_PROFILE_ICON=off` in the bat turns
+too as `smash4_peer_icon_....png`. Only the picture is sent, never the file's name or where it was. A player with no picture gets
+a plain placeholder picture instead of the white square (also the guest's "Create Room" box, the waiting stage's plates and the
+results). If a white square still shows somewhere, the log says why, so send it. `CEMU_SMASH4_PROFILE_ICON=off` in the bat turns
 the picture off.
+
+## 6e. Who is P1 in a With Friends room (the F6 bats)
+
+In a room the **host is P1 (red) and the guest P2 (blue) on both screens**, in the waiting stage's practice and in the battle (the
+game on its own shows each player as P1 on their own screen; the two PCs must play the same battle, so both use the host's way).
+A name tag with its own controls works for both of you: each PC sends its player's controls to the other, so your layout is the
+same on both screens. If the battle says "This match isn't synced", send both logs.
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
