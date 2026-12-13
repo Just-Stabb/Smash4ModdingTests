@@ -1,0 +1,262 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 41438808..9cd9126e 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19739,7 +19739,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0203";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0204";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19787,6 +19787,9 @@ namespace Smash4Probe
+ 	                                                     // 0203: the room battle's start sync the local one
+ 	                                                     // at G1's frame (a 0202 PC waits 20 s and ends
+ 	                                                     // the match at its countdown): 0101-0203
++	                                                     // 0204: a room battle's fighters read the local
++	                                                     // (GekkoNet) pads: the battle observer's start
++	                                                     // keeps the input manager local: 0101-0204
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19796,7 +19799,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0203"
++#define SMASH4_PATCH_LAST "0204"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 30590e38..c8d01b82 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -830,6 +830,10 @@ static void HLE_BsWatch(PPCInterpreter_t* hCPU);
+ static void BsInstall();
+ static void BsSummary(std::ofstream& f);
+ static std::string SgRecWordsDiff(const std::string& here, const std::string& there, uint32& n);
++static void HLE_InObsStart(PPCInterpreter_t* hCPU);  // 0204 I1 / I2 (below)
++static void InInstall();
++static void InWatch();
++static void InSummary(std::ofstream& f);
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
+ static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
+ static void HLE_RcPlace(PPCInterpreter_t* hCPU);
+@@ -1790,6 +1794,7 @@ static void RmmInstall()
+ 	RcInstall();                                   // 0197: the players' numbers and name tags the same on both PCs
+ 	SgInstall();                                   // 0201: the battle start's gate the same on both PCs, the stage's trace
+ 	BsInstall();                                   // 0203: the battle's start sync the base game's local one
++	InInstall();                                   // 0204: the battle observer's start keeps the input manager local
+ }
+ 
+ static void RmmRegisterHLE()
+@@ -1807,6 +1812,7 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "sgDecide", HLE_SgDecide);   // 0201 T1
+ 	osLib_addFunction("smash4probe", "bsStart", HLE_BsStart);   // 0203 B1
+ 	osLib_addFunction("smash4probe", "bsWatch", HLE_BsWatch);   // 0203 W1
++	osLib_addFunction("smash4probe", "inObsStart", HLE_InObsStart);   // 0204 I1
+ }
+ 
+ // ============================================================================================================================================
+@@ -3765,6 +3771,7 @@ static void RcEtSummary(std::ofstream& f)
+ 	RfrSummary(f);                                 // 0200
+ 	SgSummary(f);                                  // 0201
+ 	BsSummary(f);                                  // 0203
++	InSummary(f);                                  // 0204
+ }
+ 
+ // ============================================================================================================================================
+@@ -4748,6 +4755,7 @@ static void HLE_BsWatch(PPCInterpreter_t* hCPU)
+ 	hCPU->instructionPointer = RB_BS_W_NEXT;
+ 	if (!SgRoomBattle() || !s_session || s_rbRerun || !obj)
+ 		return;
++	InWatch();                                     // 0204 I2: the input manager's mode, stations and lock
+ 	if (s_bsWatchSession != s_sessionIndex || s_bsWatchObj != obj)
+ 	{
+ 		s_bsWatchSession = s_sessionIndex;
+@@ -4859,3 +4867,182 @@ static std::string SgRecWordsDiff(const std::string& here, const std::string& th
+ 	}
+ 	return s;
+ }
++
++// ============================================================================================================================================
++// patch 0204: a room battle's fighters read the local (GekkoNet) pads: the battle observer's start keeps the input manager local
++// (docs/with-friends-piggyback.md 35). Kit 0203's room battle started at frame 60 on both PCs and stayed in sync, but no fighter took any
++// input all match (0139: "presses 1, taken by the game 0"). The input manager [0x102F7038] (0x030BA1C8 sets +0 = the mode, clears the
++// lock +0x47B):
++//  - each frame 0x030B9F6C (the battle's step gate, via vt+0x40C) reads the inputs by the mode: 0 -> 0x030B9A38, every pad i read into
++//    +0x314 + i * 4 (always "go"); 1 -> 0x030B9C10, Pia's lockstep: for each station in +5 a frame from its ring (+0x334 + i * 0x24), the
++//    pads of no station 0 (no input); the step waits while a station in +5 has no frame. The controllers read +0x314 + pad * 4
++//    (0x030BA208, e.g. 0x02C1B80C)
++//  - the ready path (0x02FF2868 at 4): 0x02FF298C / 0x02FF2990 the mode 1 (0189's L1: 0 in a marked room battle), then, with the battle's
++//    observer online (vt+0x94 0x02FCAB8C: +0xD), its start vt+0x4C (0x02FF2A04 -> 0x02FCA744): 0x030BA1C8(the manager, 1) AGAIN at
++//    0x02FCA76C / 0x02FCA770 (0189 didn't see it), [0x104155FC] = it, the start sync's callbacks +0x54 / +0x58; then vt+0x8C(1)
++//    (0x02FF2A34 -> 0x02FCAB2C) the lock +0x47B = 1 (read only by 0x030BA218, the lockstep's send of the local pads: 0x029F28B8)
++//  - the start sync's mode 0 sets +5 to its stations every frame (0x029F1D6C at 0x029F1DA0); at its state 6 +5 = 0 (0x029F13B8)
++//  - the observer's end: the start sync's state 6 runs its callback (0x029F124C -> +0x58 0x02FCA6F4 -> vt+0x6C 0x02FCA96C: +0xE = 1,
++//    +0x20 = the code); the battle's end check 0x02FF42B8 (vt+0x64 0x02FCA890) then sets the mode 0 again (0x02FCA948, 0x02FF4374)
++// So, proven: kit 0201 (the start sync's mode 0): the mode 1 with +5 = both stations held the step (61 - 1289: no lockstep frame ever
++// came, 0x80 - 0x8C dropped by 0189) until the timeout's error 2 reached state 6 (+5 = 0, the observer's end: the mode 0): the fighters
++// then read the local pads and the observer's end ended the match. Kit 0203 (B1's mode 1): no +5 ever (0x029F1D6C runs in the mode 0
++// only), so the step never waits, but the mode stays 1: every pad's input is 0 (0x030B9D20) all match, on both PCs alike (in sync).
++// I1 (0x02FCA76C "li r4, 1", the observer's start; CEMU_SMASH4_ROOM_START_INPUT=local, the default / game): in a marked room battle
++// r4 = 0: the manager stays in the mode 0 that 0189's L1 set, so every frame reads the pads (the GekkoNet ones: the host port 1 kpad0, the
++// guest port 2 kpad1, 0147's remap) as in F4 and kit 0201 after its error. Nothing waits on a message; no delay, no buffer (the same
++// frame's pads). The callbacks and [0x104155FC] stay the game's (the finish at the battle's end: state 6, the observer's end, the
++// results). The lock +0x47B = 1 stays the game's: in the mode 0 nothing reads it (0x030BA218 is the mode-0 start sync's lockstep send).
++// I2 (in W1's update, once a frame in a room battle): the manager's mode, +5 and +0x47B logged at each change; a mode 1 in a room
++// battle is a WARNING (the fighters would get no input), its frames counted.
++// Every word below read in cross_f v288 and be400445 (the same in both, none at an import relocation; be400445's 0x030B9AB0, the pad's
++// copy in 0x030B9A38, is the mod's cave call and not listed)
++// ============================================================================================================================================
++constexpr uint32 RB_IN_SITE = 0x02FCA76C, RB_IN_WORD = 0x38800001, RB_IN_NEXT = 0x02FCA770;   // I1
++constexpr uint32 RB_IN_MGR = 0x102F7038;                          // the input manager's pointer
++constexpr uint32 RB_IN_LR = 0x02FF2A10;                           // the ready path's observer start returns here
++static const RbF2Word s_inWords[] = {
++	{ 0x02FCA744, 0x7C0802A6, "the battle observer's start 0x02FCA744 (vt+0x4C of 0x1014C2E0): mflr r0" },
++	{ 0x02FCA748, 0x9421FFF0, "stwu r1, -0x10(r1)" },
++	{ 0x02FCA754, 0x90010014, "stw r0, 0x14(r1): its caller (I1's log)" },
++	{ 0x02FCA758, 0x891F000D, "lbz r8, 0xd(r31): online (the constructor's +0xD, 0x02FCA590)" },
++	{ 0x02FCA764, 0x3C60102F, "lis r3, 0x102f" },
++	{ 0x02FCA768, 0x80637038, "lwz r3, 0x7038(r3): the input manager [0x102F7038]" },
++	{ 0x02FCA76C, 0x38800001, "li r4, 1: Pia's lockstep input (HOOK I1: 0 in a marked room battle)" },
++	{ 0x02FCA770, 0x480EFA59, "bl 0x30ba1c8: the input manager's mode set" },
++	{ 0x02FCA784, 0x93EB55FC, "stw r31, 0x55fc(r11): [0x104155FC] = the observer" },
++	{ 0x02FCA79C, 0x912C0058, "stw r9, 0x58(r12): the start sync's end callback 0x02FCA6F4" },
++	{ 0x02FF29D4, 0x800C0094, "the ready path: lwz r0, 0x94(r12): the observer online? (0x02FCAB8C)" },
++	{ 0x02FF2A04, 0x800C004C, "lwz r0, 0x4c(r12): the observer's start (after 0189's L1)" },
++	{ 0x02FF2A0C, 0x4E800421, "bctrl (returns to 0x02FF2A10)" },
++	{ 0x02FF2A2C, 0x814C008C, "lwz r10, 0x8c(r12): the observer's vt+0x8C (0x02FCAB2C)" },
++	{ 0x02FF2A34, 0x38800001, "li r4, 1: the input manager's lock +0x47B = 1" },
++	{ 0x02FCAB34, 0x988C047B, "0x02FCAB2C: stb r4, 0x47b(r12): the lock" },
++	{ 0x030BA1E8, 0x90890000, "0x030BA1C8: stw r4, 0(r9): the mode" },
++	{ 0x030BA1D4, 0x9989047B, "stb r12, 0x47b(r9): the lock cleared" },
++	{ 0x030B9FC4, 0x801E0000, "the input manager's step 0x030B9F6C: lwz r0, 0(r30): the mode" },
++	{ 0x030B9FD4, 0x4BFFFA65, "bl 0x30b9a38: the mode 0: every pad read" },
++	{ 0x030B9FFC, 0x4BFFFC15, "bl 0x30b9c10: the mode 1: the stations' lockstep frames" },
++	{ 0x030B9C24, 0x89830005, "0x030B9C10: lbz r12, 5(r3): the stations it takes frames from" },
++	{ 0x030B9CA0, 0x81280338, "lwz r9, 0x338(r8): a station's frames" },
++	{ 0x030B9D20, 0x7CEA332E, "sthx r7, r10, r6: a pad of no station: no input" },
++	{ 0x030B9A68, 0x4BFFFFC1, "0x030B9A38: bl 0x30b9a28: each pad" },
++	{ 0x030BA208, 0x39830314, "0x030BA208: addi r12, r3, 0x314: a pad's input (+0x314 + pad * 4)" },
++	{ 0x02C1B834, 0x4849E9D5, "the controller's read 0x02C1B80C: bl 0x30ba208" },
++	{ 0x030BA254, 0x893C047B, "0x030BA218: lbz r9, 0x47b(r28): the lock (the lockstep's send only)" },
++	{ 0x029F2940, 0x486C79F9, "0x029F28B8: bl 0x30ba338: the lockstep's send (the mode 0 start sync only)" },
++	{ 0x02FCA948, 0x480EF881, "0x02FCA890 (the end check): bl 0x30ba1c8: the local pads again" },
++	{ 0x02FCA98C, 0x9803000E, "0x02FCA96C (the end callback): stb r0, 0xe(r3): the observer's end" },
++	{ 0x02FF4354, 0x81480064, "0x02FF42B8: lwz r10, 0x64(r8): the end check 0x02FCA890" },
++	{ 0x02FF4374, 0x480C5E55, "bl 0x30ba1c8: the local pads (at the end)" },
++	{ 0x029F1328, 0x815F0058, "0x029F124C: lwz r10, 0x58(r31): the end callback" },
++	{ 0x029F133C, 0x4E800421, "bctrl" },
++};
++static bool s_inOn = false;                          // I1 placed
++static bool s_inLocal = true;                        // CEMU_SMASH4_ROOM_START_INPUT=local (the default) / game
++static uint32 s_inLocals = 0, s_inGame = 0, s_inOther = 0, s_inLines = 0, s_inLinesDropped = 0, s_inWarnings = 0, s_inSession = 0;
++static uint64 s_inLockstepFrames = 0, s_inLocalFrames = 0;
++static std::string s_inLast, s_inKey;
++constexpr uint32 IN_LINES_MAX = 60;
++
++static std::string InMgrText(uint32 mgr)
++{
++	if (!mgr)
++		return "the input manager not made";
++	const uint32 mode = memory_readU32(mgr);
++	return fmt::format("the input manager 0x{:08x}: mode {} ({}), the stations +5 0x{:02x}, the lock +0x47B {}", mgr, mode, mode == 0 ?
++		"the local pads" : mode == 1 ? "Pia's lockstep input" : "?", memory_readU8(mgr + 5), memory_readU8(mgr + 0x47B));
++}
++
++// I1 0x02FCA76C "li r4, 1": the battle observer's start (r3 the input manager, [r1 + 0x14] its caller)
++static void HLE_InObsStart(PPCInterpreter_t* hCPU)
++{
++	hCPU->gpr[4] = 1;                              // the displaced li r4, 1
++	hCPU->instructionPointer = RB_IN_NEXT;
++	if (!s_rmmOn || !s_rmmMark.load())
++		return;
++	const uint32 lr = memory_readU32(hCPU->gpr[1] + 0x14);
++	if (!s_inLocal)
++	{
++		if (!s_rbRerun)
++		{
++			s_inGame++;
++			Log("[rm] 0204 +{:.1f}: I1: the room match {}'s battle observer's start (from 0x{:08x}) at session frame {} left the game's "
++				"(CEMU_SMASH4_ROOM_START_INPUT=game: the input manager to Pia's lockstep input: the fighters get no input); {}", RbFpSecs(),
++				s_rmmAg.k, lr, s_frame, InMgrText(hCPU->gpr[3]));
++		}
++		return;
++	}
++	hCPU->gpr[4] = 0;
++	if (s_rbRerun)
++		return;
++	s_inLocals++;
++	s_inOther += lr != RB_IN_LR ? 1 : 0;
++	s_inLast = fmt::format("session {}: the local pads kept at frame {}{}", s_sessionIndex, s_frame, lr != RB_IN_LR ? fmt::format(" (from "
++		"0x{:08x}, not the ready path)", lr) : std::string());
++	Log("[rm] 0204 +{:.1f}: I1, the room match {}'s battle observer's start (0x02FCA744, from 0x{:08x}{}) at session frame {}: the input "
++		"manager stays on the local pads (0x030BA1C8(the manager, 0), not 1: Pia's lockstep input, which the rollback session replaces; 0189's "
++		"L1 set 0 just before): the fighters read the GekkoNet pads; {}", RbFpSecs(), s_rmmAg.k, lr, lr == RB_IN_LR ? ", the ready path" :
++		", NOT the ready path", s_frame, InMgrText(hCPU->gpr[3]));
++}
++
++// I2: the input manager in a room battle, from W1 (once a frame, not in a re-run)
++static void InWatch()
++{
++	const uint32 mgr = memory_readU32(RB_IN_MGR);
++	if (s_inSession != s_sessionIndex)
++	{
++		s_inSession = s_sessionIndex;
++		s_inKey.clear();
++	}
++	const uint32 mode = mgr ? memory_readU32(mgr) : 0xFFFFFFFF;
++	if (mode == 1)
++		s_inLockstepFrames++;
++	else if (mode == 0)
++		s_inLocalFrames++;
++	const std::string key = mgr ? fmt::format("{} {} {}", mode, memory_readU8(mgr + 5), memory_readU8(mgr + 0x47B)) : std::string("-");
++	if (key == s_inKey)
++		return;
++	const bool first = s_inKey.empty();
++	s_inKey = key;
++	if (mode == 1)
++		s_inWarnings++;
++	if (s_inLines >= IN_LINES_MAX)
++	{
++		s_inLinesDropped++;
++		return;
++	}
++	s_inLines++;
++	Log("[rm] 0204 I2 f{}: {}{}{}", s_frame, first ? "(the battle's first update) " : "", InMgrText(mgr), mode == 1 ? "; WARNING: Pia's "
++		"lockstep input in a room battle: every pad of no station in +5 reads no input (0x030B9C10), the fighters don't move" : std::string());
++}
++
++static void InInstall()
++{
++	s_inOn = false;
++	const char* v = Setting("CEMU_SMASH4_ROOM_START_INPUT");
++	s_inLocal = !(v && IEq(v, "game"));
++	if (v && *v && !IEq(v, "game") && !IEq(v, "local"))
++		Log("[rm] 0204: CEMU_SMASH4_ROOM_START_INPUT={}: not local or game: local", v);
++	const uint32 i1 = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "inObsStart");
++	std::string bad;
++	if (memory_readU32(RB_IN_SITE) != i1 && !RbNgWordsOk(s_inWords, std::size(s_inWords), bad))
++	{
++		Log("[rm] 0204: I1 NOT placed ({}): a room battle's input manager goes to Pia's lockstep input at the battle observer's start (the "
++			"fighters get no input)", bad);
++		return;
++	}
++	s_inOn = memory_readU32(RB_IN_SITE) == i1 || HookExact(RB_IN_SITE, RB_IN_WORD, "inObsStart", "the battle observer's input mode (0204 I1)");
++	Log("[rm] 0204: I1 {} ({} words as read, the same in both exes): a room battle's input manager {}; I2 in W1 (its mode logged at each change)",
++		s_inOn ? "placed" : "NOT placed", std::size(s_inWords), s_inOn && s_inLocal ? "stays on the local pads at the battle observer's start "
++		"(CEMU_SMASH4_ROOM_START_INPUT=local)" : "goes to Pia's lockstep input there (CEMU_SMASH4_ROOM_START_INPUT=game, or I1 not placed: the "
++		"fighters get no input)");
++}
++
++static void InSummary(std::ofstream& f)
++{
++	f << fmt::format("0204 (the room battle's input manager): I1 {} (CEMU_SMASH4_ROOM_START_INPUT={}): kept local {} (not from the ready path {}), "
++		"left the game's {}{}; I2: lines {} (dropped {}), Pia's lockstep input seen {} times ({} frames), local {} frames\n", s_inOn ? "placed" :
++		"NOT placed", s_inLocal ? "local" : "game", s_inLocals, s_inOther, s_inGame, s_inLast.empty() ? std::string() : "; the last: " + s_inLast,
++		s_inLines, s_inLinesDropped, s_inWarnings, s_inLockstepFrames, s_inLocalFrames);
++}

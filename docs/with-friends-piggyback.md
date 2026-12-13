@@ -2772,3 +2772,80 @@ Cross_f v288 and be400445: every word the same, none at an import relocation.
    - 0145's control line at about 279;
    - S1's line with the record words, if any differ.
 3. The battle starts about a second after the waiting stage, plays to its time or stocks, and goes to the results. Send both F6 zips.
+
+## 35. A room battle's fighters read the local (GekkoNet) pads (patch 0204)
+
+### 35.1 What was asked
+
+Kit 0203's room battle: no 20 s freeze and no desync (the checksums were identical over 1711 frames), but neither fighter could move all
+match.
+- Find from the code why the fighters get no input when the start sync is in mode 1:
+  - the input manager [0x102F7038]'s state, its +5 and its mode;
+  - which controller each fighter reads;
+  - what mode 0 sets that mode 1 doesn't;
+  - whether a "go" flag is gated on the start sync.
+- Fix it so the fighters read the GekkoNet pads as in 0201, keeping 0203's message-free start. No input delay or buffering.
+- Check what else mode 1 changes during and at the end of a battle, and explain the missing entry animation (st 335).
+
+### 35.2 As read
+
+Cross_f v288 and be400445: every word the same, none at an import relocation.
+- **The manager.**
+  - 0x030BA1C8 sets the mode at +0 and clears the lock +0x47B.
+  - Its step 0x030B9F6C (the world's gate, through vt+0x40C) reads by mode:
+    - mode 0: 0x030B9A38 reads every pad into +0x314 + i × 4;
+    - mode 1: 0x030B9C10 takes each station's frame for the stations in +5, and a pad of no station gets 0. It holds while a station
+      has no frame.
+  - The controllers read +0x314 + pad × 4 (0x030BA208; 0x02C1B80C).
+- **The ready path.**
+  - 0x02FF298C / 0x02FF2990 set mode 1; 0189's L1 makes that 0.
+  - Then the observer's start runs (vt+0x4C: 0x02FF2A04 -> 0x02FCA744, when online by vt+0x94 0x02FCAB8C). It calls
+    0x030BA1C8(manager, 1) at 0x02FCA76C / 0x02FCA770, then sets [0x104155FC] and the start sync's callbacks.
+  - vt+0x8C(1) (0x02FF2A34 -> 0x02FCAB2C) sets the lock +0x47B = 1. Only 0x030BA218 reads the lock: the lockstep's send in
+    0x029F28B8.
+- **The start sync.** Its mode 0 puts its stations in +5 every frame (0x029F1DA0). Its state 6 clears +5 (0x029F13B8) and runs the
+  observer's end (0x029F124C -> 0x02FCA6F4 -> 0x02FCA96C). The end check 0x02FF42B8 / 0x02FCA890 then sets mode 0 (0x02FCA948,
+  0x02FF4374).
+- **The two kits.**
+  - Kit 0201: mode 1 with +5 = 3 held the world (61 - 1289). The error's state 6 released it, and the observer's end set mode 0: the
+    fighters moved, and that end ended the match.
+  - Kit 0203: mode 1 with +5 = 0. The world stepped, and every pad read 0 on both PCs.
+  - There is no separate "go" flag on the start sync. The control frame (0145) was 277, after the countdown.
+- **The entry animation was there.** The checksums' V lines show st 335 (mo 0x1A5 / 0x1A6) at frames 120 and 180 for both fighters,
+  then st 0 from 240. The 60-frame samples simply caught it there.
+
+### 35.3 What 0204 does
+
+- **I1 0x02FCA76C** (`li r4, 1`), with `CEMU_SMASH4_ROOM_START_INPUT` = local (default) / game.
+  - In a marked room battle, r4 = 0, so the manager stays local. That is the same frame's GekkoNet pads: no delay, no buffer.
+  - Its log line names the caller.
+  - The observer's callbacks and lock stay the game's.
+- **I2** in W1's update logs the manager's mode, +5 and +0x47B at each change, with a WARNING for mode 1.
+- **The rest of mode 1, read:**
+  - The finish's type 7 message is 0x82, which is dropped.
+  - State 6, the observer's code 0 end, 0x02FB2230's wait for state 6, and the object's free and remake for a rematch don't depend on
+    the mode.
+- The netplay hello is 0101-0204.
+
+### 35.4 Proven vs inferred
+
+**Proven:**
+- the input path in both exes;
+- kit 0203's mode 1 with no station, and kit 0201's hold and release;
+- the entries in kit 0203's checksums;
+- I1 and the model, in TestRoomInput0204 (with 0203's behaviour no press is taken).
+
+**Inferred until the run:**
+- I2 shows mode 0 from frame 61 on both PCs;
+- the battle's end: a code 0 finish, then the results, then the rematch's B1 / I1.
+
+### 35.5 The field run
+
+1. Both PCs: F6 bats, the 0204 build. Make the room, pick, confirm, and play a room battle to its time or stocks, then a rematch.
+2. Check the logs on both PCs:
+   - `[rm] 0204 +..: I1, the room match k's battle observer's start (0x02FCA744, from 0x02ff2a10, the ready path) at session frame 60:
+     the input manager stays on the local pads`;
+   - `[rm] 0204 I2 f61: (the battle's first update) the input manager ...: mode 0 (the local pads)`, with no WARNING;
+   - 0139's "taken by the game" counting the presses;
+   - W1's finish (code 0) then state 6, and the results.
+3. Send both F6 zips.

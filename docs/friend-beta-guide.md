@@ -226,6 +226,9 @@ ends by itself soon after the fight starts: it starts about a second later, at t
 stocks. If it still freezes at the start or ends early, send both zips. (`CEMU_SMASH4_ROOM_START_SYNC=game` in the bat brings the old
 start back, for testing only.)
 
+In the room battle both fighters now move: with the 0203 build the match ran but neither fighter took any input. If a fighter
+still doesn't move, send both zips. (`CEMU_SMASH4_ROOM_START_INPUT=game` in the bat brings the frozen controls back, for testing only.)
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

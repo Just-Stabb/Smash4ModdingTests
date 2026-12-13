@@ -10020,6 +10020,89 @@ and the world's step at init + 1230 in all four runs; B1's path in the tests.
 - that +0x1C is +0x3F in a room (B1's line says);
 - that the records' piece 0 differs in a per-console byte (0203's word log will say).
 
+### 0204: a room battle's fighters read the local (GekkoNet) pads (`CEMU_SMASH4_ROOM_START_INPUT`)
+
+Kit 0203's room battle started at frame 60 on both PCs and stayed in sync (the checksums were identical over 1711 frames). But no
+fighter took any input all match, on either PC. 0139 counted "presses 1, taken by the game 0". Both fighters still played their
+entry (st 335 at frames 120 - 180, then st 0 from 240). The fighters simply read no input.
+
+**The input manager** `[0x102F7038]`. Every word below was read in cross_f v288 and be400445: the same in both, none at an import
+relocation.
+- 0x030BA1C8(manager, mode) sets the mode at +0 and clears the lock +0x47B (0x030BA1D4 / 0x030BA1E8).
+- Each frame the step 0x030B9F6C reads the inputs by mode (0x030B9FC4 - 0x030B9FFC):
+  - **mode 0:** 0x030B9A38 reads every pad i into +0x314 + i × 4, and the step always goes on.
+  - **mode 1 (Pia's lockstep input):** 0x030B9C10 takes, for each station in +5, a frame from that station's ring. A pad of no
+    station gets 0, no input (0x030B9D20). The step waits while a station in +5 has no frame.
+- The controllers read +0x314 + pad × 4 (0x030BA208, e.g. 0x02C1B80C at 0x02C1B834).
+
+**The ready path** (0x02FF2868 once the room is up):
+- 0x02FF298C / 0x02FF2990 set mode 1. 0189's L1 makes that 0 in a marked room battle.
+- **Then the battle's observer, when online (vt+0x94 0x02FCAB8C), gets its start** (vt+0x4C: 0x02FF2A04 -> 0x02FCA744). That start
+  calls 0x030BA1C8(manager, **1**) again, at 0x02FCA76C / 0x02FCA770. 0189 never saw this call. The start also sets [0x104155FC] and
+  the start sync's callbacks +0x54 / +0x58.
+- vt+0x8C(1) (0x02FF2A34 -> 0x02FCAB2C) then sets the lock +0x47B = 1. The lock's only reader is 0x030BA218, the lockstep's send of
+  the local pads (0x029F28B8).
+
+**The start sync's part:**
+- Its mode 0 sets +5 to its stations every frame (0x029F1D6C at 0x029F1DA0).
+- Its state 6 sets +5 = 0 (0x029F13B8) and runs the observer's end: 0x029F124C -> +0x58 0x02FCA6F4 -> vt+0x6C 0x02FCA96C, which sets
+  +0xE. After that, the battle's end check 0x02FF42B8 (vt+0x64 0x02FCA890) sets mode 0 again (0x02FCA948, 0x02FF4374).
+
+**So (proven from the code and both kits' runs):**
+- **Kit 0201** (start sync mode 0):
+  - Mode 1 with +5 = both stations held the world: 61 - 1289, because no lockstep frame ever came (0189 drops 0x80 - 0x8C).
+  - Then the timeout's error 2 reached state 6: +5 = 0, the observer's end, mode 0.
+  - The fighters then read the local pads, and the observer's end ended the match.
+  - This also proves 0203's "inferred" release: the world gate was this input step.
+- **Kit 0203** (B1's mode 1):
+  - Nothing ever sets +5, because 0x029F1D6C runs only in mode 0. So the step never waits.
+  - The manager stays in mode 1 all match, so every pad reads 0, on both PCs alike.
+
+**What 0204 does.**
+- **I1 (0x02FCA76C `li r4, 1`, in the observer's start)**, with `CEMU_SMASH4_ROOM_START_INPUT` = local (default) or game:
+  - In a marked room battle it sets r4 = 0. The manager stays in the mode 0 that L1 set.
+  - Every frame then reads the pads, the GekkoNet ones: the host's port 1 kpad0, the guest's port 2 kpad1, with 0147's remap. That is
+    how F4 reads them, and how kit 0201 read them after its error.
+  - It is the same frame's pads: no delay, no buffer, and nothing waits on a message.
+  - The observer's callbacks, [0x104155FC] and the lock stay the game's. In mode 0 nothing reads the lock.
+  - `game` leaves Pia's lockstep input on (the fighters get no input), for testing.
+- **I2** (in W1's update, once a frame in a room battle):
+  - It logs the manager's mode, +5 and +0x47B at each change (`[rm] 0204 I2 f..`, 60 lines at most).
+  - Mode 1 in a room battle is a WARNING.
+  - The summary counts the frames spent in each mode.
+
+**What else mode 1 changes (read; nothing else found that waits or differs at the end):**
+- **The finish at the battle's end** (0x02FB83B8 -> 0x029F07F0(obj, 0)):
+  - In mode 1 it also sends a type 7 message. That is 0x82, which 0189 drops; nothing waits for it.
+  - 0x029F3020's 30 frames, 0x029F124C's callback (code 0: the observer's +0x20 = 0, a normal end) and state 6 don't depend on the
+    mode. 0x029F3688 (state 6) is what vt+0x584 (0x02FB83E0) and 0x02FB2230 wait for before the results.
+- **The end check** sets mode 0 again: already 0.
+- **The object** is freed at the battle's end (0x02FF5A84 - 0x02FF5AB4, [0x10338E10] = 0). The set-up makes it again in mode 0
+  for the next battle (0x02FF5988), so B1 and I1 act again on a rematch (inferred: no rematch run yet).
+- **0x029F2200's other checks** (a station count change, the room's session lost) don't depend on the mode.
+
+Checked here (0204):
+- I1's 35 words were read in both exes:
+  - the observer's start, the ready path's calls and the lock, the mode set;
+  - the step's mode 0 / mode 1 reads, a controller's read, the lock's reader;
+  - the observer's end.
+  - be400445's 0x030B9AB0 (the pad's copy in 0x030B9A38) is that mod's own cave call, so it is not listed.
+- `rpx_reloc_at.py` flags none of the 35. `check_gameplay_sites.py`: 0 of 3145 sites differ on both exes.
+- `rollback_store_test.cpp` `TestRoomInput0204`:
+  - the install (a bad word: nothing placed; the setting);
+  - I1 in a marked room battle, a re-run, another caller, not marked, game;
+  - the two PCs' fighters modelled on the code read:
+    - kit 0203's mode 1 with no station: the world steps, no press taken;
+    - kit 0201's hold and its release at state 6 and the observer's end;
+    - 0204 with either start sync: the pads read;
+  - I2's lines;
+  - the summary.
+  - With 0203's behaviour, 1 expectation fails: the fighters read the pads.
+
+**Proven:** the input path above, and why kit 0203's fighters got no input (mode 1 with +5 = 0) while kit 0201's moved after the
+error (mode 0 again).
+**Inferred until the run:** I2's lines in the field: mode 0 from frame 61 on both PCs, no WARNING.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

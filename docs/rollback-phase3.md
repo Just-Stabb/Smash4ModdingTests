@@ -3887,6 +3887,22 @@ ready path at 0x029F340C).
   0190. 0197 / 0198 number the battle the host's way on purpose.
 - The netplay hello 0101-0203. Details: docs/with-friends-piggyback.md 34; cemu/README.md "0203".
 
+**0204** (no run yet): a room battle's fighters read the local (GekkoNet) pads. Kit 0203's room battle started at frame 60 on both PCs
+and stayed in sync (1711 identical frames), but no fighter took any input. The entries played; 0139 counted presses with none taken.
+- **The cause.** After 0189's L1 set the input manager `[0x102F7038]` to mode 0, the battle observer's start (0x02FCA744, called from
+  the ready path at 0x02FF2A04) set it to mode 1 again: Pia's lockstep input, at 0x02FCA76C / 0x02FCA770.
+- **What mode 1 does.** The manager's step 0x030B9F6C then takes inputs only from the stations in +5's lockstep rings (0x030B9C10),
+  and a pad of no station reads 0.
+  - In kit 0201 the start sync's mode 0 put both stations in +5 (0x029F1DA0). That held the world until the timeout's state 6 cleared
+    +5 and the observer's end set mode 0. So the fighters moved, and the match ended. This proves 0203's inferred world gate.
+  - In kit 0203 B1's mode 1 never sets +5, so the world stepped with every pad 0.
+- **I1** (0x02FCA76C; `CEMU_SMASH4_ROOM_START_INPUT` = local / game) keeps r4 = 0 in a marked room battle. The manager stays local, and
+  every frame reads that frame's GekkoNet pads (host port 1 kpad0, guest port 2 kpad1, 0147's remap): no delay, no buffer, no message.
+- **I2** logs the manager's mode, +5 and lock in a room battle, with a WARNING for mode 1.
+- **Mode 1 at the end, read:** the finish sends one dropped 0x82 message; state 6, the observer's code 0 end, the results' wait and the
+  next battle's new object don't depend on the mode.
+- The netplay hello 0101-0204. Details: docs/with-friends-piggyback.md 35; cemu/README.md "0204".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent. 0201 in Actions run 49149035021 (Cemu.exe sha1 b4a0ff53...), kit `cemu-smash4-0201-friend-kit-F6.zip` sent. 0202 - 0203 in Actions run 49161670816 (Cemu.exe sha1 306f2ec3...), kit `cemu-smash4-0203-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
