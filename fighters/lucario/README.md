@@ -190,9 +190,15 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
       python3 -I tools/xv2acb.py extract CAR_BTL_U040_GKD_SE.acb HCA 0 1 2 3 4 5
       node tools/xv2acb_decode.mjs HCA_JS_DIR HCA WAV
       python3 -I tools/lucario_spiritbomb_sound.py WAV fighter/lucario fighter/lucariom OUT
-- **Kirby's copy:** unchanged. The weapon's new code runs only for a Lucario's ball (kind 0x1E, below); for a
-  Kirby's (kind 8: a Kirby nearer the ball than any Lucario in the move, within 20 units) the vanilla mains
-  (`func_48` / `52` / `59`) run and VAR_0 stays 0 (the vanilla ACMD: Aura Sphere's look, kept for the copy).
+- **Kirby's copy (v1.5, Kirby's package kirby_copies_v1):** Spirit Bomb, as Lucario's. Kirby's MSC (`kirby.c`
+  `lsbk_*`) sets his VAR_30 in his copy's Start / Hold / Max / Shoot (as `sb_flag_update`) and VAR_29 to his charge +
+  1, slows the charge 1.25 x, plays the Charge sound and the hand aura, B-reverse, no cancel window, Shoot's 9 + 61
+  frames; `auraball.c` v1.5's `sb_find_owner` takes a Kirby (kind 8) with that flag as an owner as well as a Lucario,
+  so the ball's whole Spirit Bomb (flight, stages, latch, final hit, burst, look, sounds) runs for him. Aura: no Aura
+  Charges for Kirby (no taunt levels, no Mega); the ball's aura is the native one from Kirby's damage. Trait Normal.
+  A Kirby without the flag (any other status) is never an owner: his vanilla Aura Sphere copy path (`func_48` / `52`
+  / `59`, VAR_0 0) is what it was. Lucario's and Mega Lucario's files are unchanged but `auraball.mscsb`.
+  `fighters/kirby/specials.md` "Lucario copy". (v1.4 - v1.3: the copy was Aura Sphere, unchanged.)
 - **Whose ball (v1.2).** Lucario's MSC sets his VAR_30 (`SB_VAR_ON`) to 1 in the Start main (ground and air, before
   his ACMD's `GENERATE_ARTICLE` at frame 0) and every frame of Start / Hold / Max / Shoot (`sb_flag_update`, 0
   otherwise). The ball reads it through SLOTn_SHARED_6 (`0x0F000340 + 8 x slot + 6`) and takes the nearest Lucario
@@ -351,6 +357,9 @@ end of the file). Package: `tools/lucario_spiritbomb_build.py` (with `_anim.py`,
   built ACMD read back; listed in the move sections), and v1.1's sounds: the MSC's plays / stops (each small hit,
   the stage ups, Max every 36 frames, the contact, the removal's stops), the ACMD's, and the banks (above). Run with
   both the vanilla Kirby and the user's.
+- v1.5 (kirby_copies_v1): `lucario_spiritbomb_test.py` (MSC only) 167 checks, 0 failures: adds the flagged Kirby as
+  owner (near / far, with a Lucario, the flag off), and Kirby's code naming the Charge sound only in its charge
+  helper; `lucario_msc_test.py` 0 failures; `auraball.mscsb` 0 stack problems, globals 43.
 - `tools/msc_stack_check.py`: 0 stack problems; globals 77 of 128 (v1.4 and v1.3; lucariom 77, kirby 118; the
   auraballs 43 / 34).
 - `tools/effect_ref_check.py lucario lucariom --vanilla VANILLA --install V1 V1.1 V1.2 V1.3 V1.4` (v1.4: 45 effect

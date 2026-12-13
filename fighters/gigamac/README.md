@@ -4505,6 +4505,15 @@ smaller face symbol than the count before). `gigamac_build.py css-preview` draws
 `kirby.c`: kind 0x49 is copied as Little Mac's copy with Giga Mac's own game scripts (`gmcopy_*`, marker 0x49), KO
 punch included; trait Juggernaut. `fighters/kirby/specials.md` "Added: Giga Mac copy".
 
+**kirby_copies_v1 (Kirby's package):** the copy's neutral special is now his **Flash Fist** (v18+; it had bound his
+empty v18 game scripts: no hitbox, and Little Mac's lunge at a full charge). Kirby's `0x213` / `0x217` (his `0x157` /
+`0x15B`) run `gm_ns_*`'s move with his numbers (`kirby.c` `gmk_*`): the startup to frame 19, the pull boxes at 1, the
+line at 2 / 3 (17 %, 48 degrees, KBG 75, BKB 80, r 6, to 1010 ahead), gone at 6, the 0.729 recovery to 49, the air
+stall, the quakes, the flash, and the blue effects with v21's beam and v22's slash, at Kirby's fist. Kept: the KO punch
+(`0x219`, his KO Uppercut script) and Little Mac's hat (no Giga Mac hat exists). Left out: his body boxes / clank win
+(`gigamac_nspec_cave.py`, kind 0x49 only: Kirby's line has Clang 0), the shield stun / slide, the burst sound. Trait
+Juggernaut (unchanged). Nothing of Giga Mac's own files changes. `fighters/kirby/specials.md` "Giga Mac copy".
+
 ## Not confirmed in game / approximated
 
 - The KO meter and KO Uppercut for kind 0x49 (Little Mac's code reads them by kind in places).

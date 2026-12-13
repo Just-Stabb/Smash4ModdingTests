@@ -12,8 +12,8 @@ tools/rolloff_hold_test.py's interpreter with kirby_newcopy_test.py's stubbed mo
   aim), the ball (article 6) on its frame 1 with VAR_24 = 1 (alpha ball), VAR_25 / 26 Kirby's hand, VAR_27 the aim on
   screen (0 facing right level, 180 facing left, 90 up), Kirby's swing sound 0xA006E; the wait status at frame 43
   (fall in the air);
-- the magazine: 5 shots, then no neutral special (func_2349 0) until the penalty (2 + 8.5 s) is over; one shot back
-  2.5 s after a 1 s delay;
+- the magazine: kirby_copies_v1, no cooldown for Kirby (cemk_no_cooldown): it stays full, the special always allowed
+  (before: 5 shots, then the 2 + 8.5 s penalty; one shot back 2.5 s after a 1 s delay);
 - the ball's pillar request (VAR_28 = 3 + 256 x surface): the pillar (article 7) with code 3 + 256 x its count, the
   point / surface passed on, Kirby's Stone sound 0xA005A, VAR_28 cleared; VAR_24 still taken: the spawn waits (and a
   VAR_24 never taken is freed after 30 frames);
@@ -157,7 +157,8 @@ def main():
     check('the copy motion\'s scripts silenced every frame (from the first)', len([x for x in g.animcmd
                                                                                     if x[1:] == SILENCE]) >= n, True)
     check('the wait status (0) at the end, frame %d' % n, (g.statuses, n), ([0], 10 + 43))
-    check('a shot spent: 4 left, its reload delay running', (r.var(4), r.var(6)), (4.0, 1.0))
+    # kirby_copies_v1 (the user: "make Kirby's Cementoss copy ability have no cooldown"): cemk_no_cooldown()
+    check('no cooldown: a shot spent, the magazine still full (5), nothing waiting', (r.var(4), r.var(6)), (5.0, 0.0))
     # ---- facing left, the stick up; in the air
     r2 = Run(path, src, situation=2)
     r2.game.lr = -1.0
@@ -172,20 +173,13 @@ def main():
     r3.frame()
     r3.special(3)
     check('facing left, level: aim 180 on screen', round(r3.game.gen[0][4], 3), 180.0)
-    # ---- the magazine
-    for i in range(4):
+    # ---- the magazine: no cooldown for Kirby (kirby_copies_v1)
+    for i in range(6):
         r.special(2)
-    check('5 thrown: no shot, no neutral special; the 2 s delay 42 frames in (the throw\'s rest)',
-          (r.var(4), r.call('func_2349'), r.var(6), r.var(5)), (0.0, 0, 3.0, 120.0 - 42))
-    for _ in range(120 - 42 + 510 - 1):
-        r.frame()
-    check('the penalty: still empty at 2 + 8.5 s - 1 frame after the throw', (r.var(4), r.var(6)), (0.0, 4.0))
-    r.frame()
-    check('... full at 2 + 8.5 s', (r.var(4), r.call('func_2349')), (5.0, 1))
+    check('7 thrown in a row: still 5 shots, the neutral special allowed, no delay / penalty running',
+          (r.var(4), r.call('func_2349'), r.var(6), r.var(5)), (5.0, 1, 0.0, 0.0))
     r.special(2)
-    for _ in range(60 + 150):
-        r.frame()
-    check('one shot back 1 + 2.5 s after the throw', r.var(4), 5.0)
+    check('and again at once: the ball (article 6) made', [x[0] for x in g.gen][-1:], [6])
     # ---- the ball's pillar request
     g.gen, g.sounds = [], []
     r.setvar(28, 3 + 256 * 1)

@@ -1767,6 +1767,7 @@ WorkModule(0x0, WorkModule(0x6, 0x208000C2), 0x02000340); //Common Param Name 83
     crouchjump_update();    // jump out of a crouch: higher, keeps momentum, trail effect (added)
     newcopy_update();       // Hero / Sephiroth copies: Kirby's MP (end of the file)
     cemk_frame();           // Cementoss copy: the magazine, the cement articles' mail ("Copy: Cementoss")
+    lsbk_frame();           // Lucario copy: Spirit Bomb's ball owner flag, the hand aura's end ("Copy: Lucario's Spirit Bomb")
     khm_update();           // Hero copy: Stone = Command Selection, the spells, the buffs, the panel (end of the file)
     kirby_trait_update();   // copy ability trait: stat boosts / moveset changes (added), see the end of the file
     upb_air_update();       // up B available again on the ground / when hit (added)
@@ -48478,6 +48479,11 @@ int func_2868()
 // [Copy: Bowser 0x1F6] main
 void func_2869()
 {
+    if (gaok_copy())
+    {
+        gaok_main();    // the Incineroar copy: Darkest Lariat ("Copy: Incineroar")
+        return;
+    }
     func_2865();
     WorkModule(0x2711, 0x2100000d);
     WorkModule(0x2711, 0x2100000e);
@@ -48668,13 +48674,20 @@ void func_2872()
 // [Copy: Bowser 0x1F6] end
 void func_2873()
 {
-    
+    if (gaok_copy())
+    {
+        gaok_end();
+    }
 }
 
 // [Copy: Bowser 0x1F6] init
 void func_2874()
 {
     int var0;
+    if (gaok_copy())
+    {
+        return;         // no fire breath for the Incineroar copy
+    }
     WorkModule(0x7, 0xffffffff, 0x11000005);
     WorkModule(0x7, 0xffffffff, 0x11000007);
     WorkModule(0x7, 0xffffffff, 0x1100000a);
@@ -48720,6 +48733,10 @@ void func_2875()
     float var19;
     float var20;
     float var21;
+    if (gaok_copy())
+    {
+        return;         // no fire breath for the Incineroar copy
+    }
     var0 = WorkModule(0x6, 0x11000004);
     if (var0 != WorkModule(0x6, 0x11000005))
     {
@@ -48806,7 +48823,10 @@ void func_2875()
 // [Copy: Bowser 0x1F6] exit
 void func_2876()
 {
-    
+    if (gaok_copy())
+    {
+        gaok_end();
+    }
 }
 
 // [Copy: shared] helper used by Kirby, Zelda
@@ -56793,10 +56813,12 @@ int func_3393()
 void func_3394()
 {
     int var0;
+    lsbk_start_main(); // Spirit Bomb (end of the file): VAR_30 on before Lucario's ACMD makes the ball
     WorkModule(0x2711, 0x20000079);
     WorkModule(0x7, 0x211, 0x10000087);
     WorkModule(0x7, 0x215, 0x10000088);
     func_3397();
+    lsbk_start_rate(); // Spirit Bomb's 18-frame Start
     var0 = (int)WorkModuleF(0, 0x5000000);
     if (WorkModule(0x6, 0x10000083) >= var0)
     {
@@ -56821,18 +56843,9 @@ void func_3395()
     if (StatusModule(0x6) == 0 && global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
     {
         func_3397();
+        lsbk_start_rate();
     }
-    if (CancelModule(0x2713) == 0x1)
-    {
-        if (global18 == 0 && func_39() != 0)
-        {
-            return;
-        }
-        else if (global18 == 0x2 && func_41() != 0)
-        {
-            return;
-        }
-    }
+    lsbk_brev(); // Spirit Bomb: the B-reverse; no cancel window in Start / Hold / Max (Lucario v1.4)
     if (MotionModule(0x2712))
     {
         ControlModule(0xd);
@@ -56971,6 +56984,7 @@ void func_3404()
     var2 = (float)MotionModule(0);
     MotionModule(0x2711, var2 * var1 / var0);
     MotionModule(0x4, var2 / var0);
+    lsbk_hold_main(var1); // Spirit Bomb: the charge 1.25 x slower, told to the ball
     func_3399();
     if (global18 == 0)
     {
@@ -56993,7 +57007,9 @@ void func_3405()
     if (StatusModule(0x6) == 0 && global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
     {
         func_3406();
+        lsbk_hold_rate();
     }
+    lsbk_charge(); // Spirit Bomb: the slowed charge; no cancel window (Lucario v1.4)
     if (func_49())
     {
         return;
@@ -57001,17 +57017,6 @@ void func_3405()
     if (func_62())
     {
         return;
-    }
-    if (CancelModule(0x2713) == 0x1)
-    {
-        if (global18 == 0 && func_39() != 0)
-        {
-            return;
-        }
-        else if (global18 == 0x2 && func_41() != 0)
-        {
-            return;
-        }
     }
     if (func_3400())
     {
@@ -57071,12 +57076,14 @@ void func_3409()
     BattleObject(0x75);
     func_3399();
     func_3411();
+    kcv_set(4, 0); // Spirit Bomb: the Charge sound's count at full
     func_78(func_3410);
 }
 
 // [Copy: Lucario 0x1ED] loop
 void func_3410()
 {
+    lsbk_max(); // Spirit Bomb: the Charge sound held at full; no cancel window (Lucario v1.4)
     if (StatusModule(0x6) == 0 && global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
     {
         func_3411();
@@ -57088,17 +57095,6 @@ void func_3410()
     if (func_62())
     {
         return;
-    }
-    if (CancelModule(0x2713) == 0x1)
-    {
-        if (global18 == 0 && func_39() != 0)
-        {
-            return;
-        }
-        else if (global18 == 0x2 && func_41() != 0)
-        {
-            return;
-        }
     }
     if (func_3400())
     {
@@ -57151,6 +57147,7 @@ void func_3414()
     WorkModule(0x7, 0x229, 0x10000087);
     WorkModule(0x7, 0x22d, 0x10000088);
     func_3416();
+    kcv_set(6, 0); // Spirit Bomb: the rate after the release not set yet
     func_78(func_3415);
 }
 
@@ -57160,7 +57157,9 @@ void func_3415()
     if (StatusModule(0x6) == 0 && global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
     {
         func_3416();
+        lsbk_shoot(0x1);
     }
+    lsbk_shoot(0); // Spirit Bomb's 61 frames after the release
     if (CancelModule(0x2713) == 0x1)
     {
         if (global18 == 0 && func_39() != 0)
@@ -61769,19 +61768,26 @@ void func_3660()
 {
     float var0;
     float var1;
+    float var2;
     func_3680();
     var0 = KineticModuleF(0, 0x1);
     var1 = KineticModuleF(0x1, 0x1);
     KineticModule(0x3);
     KineticModule(0xc, 0x2);
+    var2 = WorkModuleF(0, 0x5000016);
+    if (gmcopy())
+    {
+        gmk_begin(); // Giga Mac's Flash Fist (end of the file): the startup at the animation's own speed
+        var2 = 1.0f;
+    }
     if (global18 == 0)
     {
-        func_3653(0x22d, 0, WorkModuleF(0, 0x5000016));
+        func_3653(0x22d, 0, var2);
         KineticModule(0xe, 0x3, 0, 0, 0, 0, 0, 0);
     }
     else
     {
-        func_3653(0x241, 0, WorkModuleF(0, 0x5000016));
+        func_3653(0x241, 0, var2);
         KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
     }
     KineticModule(0x11, 0x3, var0, 0);
@@ -61796,6 +61802,10 @@ void func_3660()
     {
         KineticModule(0xe, 0x1, 0, 0, var1, 0, 0, 0);
         KineticModule(0xb, 0x1);
+    }
+    if (gmcopy())
+    {
+        gmk_grav(); // the air's lighter gravity in the startup
     }
     KineticModule(0xb, 0);
     DamageModule(0xb, 0x3, WorkModuleF(0, 0x500000d) + 0);
@@ -61825,6 +61835,32 @@ void func_3662()
     else if (global19 == 0 && global18 == 0x2)
     {
         KineticModule(0x3);
+    }
+    if (gmcopy())
+    {
+        // Giga Mac's Flash Fist: no charge and no release, the punch (0x217) on its own
+        if (gmk_charge())
+        {
+            DamageModule(0xb, 0, (float)0 + 0);
+            func_16(0x217, 0);
+            return 0x1;
+        }
+        if (global19 != 0 && global18 == 0)
+        {
+            func_3654(0x22d);
+            MotionModule(0x4, 1.0f);
+            KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
+            KineticModule(0xc, 0x1);
+        }
+        else if (global19 == 0 && global18 != 0)
+        {
+            func_3654(0x241);
+            MotionModule(0x4, 1.0f);
+            KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
+            KineticModule(0xb, 0x1);
+            gmk_grav();
+        }
+        return;
     }
     var0 = (float)WorkModule(0x6, 0x15000001) + 0;
     var1 = global20 * 1.0f / var0;
@@ -61860,7 +61896,10 @@ void func_3662()
 // [Copy: Little Mac 0x213] end
 void func_3663()
 {
-    
+    if (gmcopy())
+    {
+        gmk_end(global6 != 0x217); // Giga Mac's Flash Fist: anything but the punch cuts its effects
+    }
 }
 
 // [Copy: Little Mac 0x214] pre
@@ -62059,6 +62098,11 @@ void func_3673()
     float var7;
     float var8;
     func_3680();
+    if (gmcopy())
+    {
+        gmk_punch_main(); // Giga Mac's Flash Fist (end of the file)
+        return;
+    }
     if (global18 == 0)
     {
         func_3653(0x239, 0, 1.0f);
@@ -62171,7 +62215,11 @@ void func_3674()
 // [Copy: Little Mac 0x217] end
 void func_3675()
 {
-    
+    if (gmcopy())
+    {
+        // Giga Mac's Flash Fist: anything but its own end (Wait / Fall from its end frame) cuts its effects
+        gmk_end(!(MotionModuleF(0x1) >= gmk_end_f() && (global6 == 0 || global6 == 0xe)));
+    }
 }
 
 // [Copy: Little Mac 0x219] pre
@@ -72890,6 +72938,7 @@ int kirby_copy_trait(int kind)
     if (kind == 0x2d) { return trait_shooter(); }   // Duck Hunt
     if (kind == 0x49) { return trait_juggernaut(); } // Giga Mac (gigamac, new kind, Little Mac base; granted as Little Mac's copy, "Giga Mac copy" at the end)
     if (kind == 0x1e) { return trait_normal(); }    // Lucario
+    if (kind == 0x16) { return trait_juggernaut(); } // Wario
     return trait_normal();                       // not listed yet
 }
 
@@ -74348,7 +74397,8 @@ void rolloff_hold_update()
 // throw (the 44-frame shot strip, 13 + 13 t + aim), the ball from Kirby's throwing hand on its frame 1; the ball
 // becomes a pillar where it lands (the ball asks for it in his VAR_28, as Cementoss's). The magazine is alpha's: 5
 // shots, one back every 2.5 s after a 1 s delay, an emptied one all back after 2 + 8.5 s; no shot, no neutral special
-// (func_2349). No HUD (the executable draws Cementoss's only for kind 0x48).
+// (func_2349). Kirby's copy has no cooldown (cemk_no_cooldown(): the magazine stays full, so the special is never
+// refused). No HUD (the executable draws Cementoss's only for kind 0x48), so nothing shows a cooldown for Kirby.
 // The articles (fighters/cementoss/weapons/*.c, tools/cementoss_articles_msc.py) take a Kirby as their owner while his
 // VAR_31 has the marker 8388608 (2^23) on (written every frame with the pillars' newest count, cem_ctl's word); lost
 // copy (or a KO): VAR_31 / 24 / 28 cleared, so his balls and pillars go at once (cm_owner_gone).
@@ -74431,9 +74481,18 @@ void cemk_fill()
     cemk_mag(5, 0, 0);
 }
 
+// The user: "make Kirby's Cementoss copy ability have no cooldown". 1 = Kirby's magazine never empties and never
+// reloads (every throw is ready at once; Cementoss's own alpha keeps its magazine and cooldowns: cementoss.c).
+int cemk_no_cooldown() { return 0x1; }
+
 void cemk_use()
 {
     int s;
+    if (cemk_no_cooldown())
+    {
+        cemk_fill();                        // no cooldown: still 5 shots, no reload timer
+        return;
+    }
     s = cemk_ivar(4) - 1;
     if (s <= 0)
     {
@@ -74453,6 +74512,11 @@ void cemk_tick()
     int s;
     int tm;
     int ph;
+    if (cemk_no_cooldown())
+    {
+        cemk_fill();
+        return;
+    }
     s = cemk_ivar(4);
     tm = cemk_ivar(5);
     ph = cemk_ivar(6);
@@ -74974,6 +75038,10 @@ int newcopy_real_kind()
     if (cemk_copy())
     {
         return 0x48;        // Cementoss: granted as Mario's copy ("Copy: Cementoss")
+    }
+    if (gaok_copy())
+    {
+        return 0x43;        // Incineroar: granted as Bowser's copy ("Copy: Incineroar")
     }
     return WorkModule(0x6, 0x100000a4);
 }
@@ -77770,4 +77838,1217 @@ int gmcopy_kind()
 int gmcopy_motion(int motion)
 {
     return motion;
+}
+
+// ===================================================================
+// Kirby copies (v1, kirby_copies_v1): state kept in Kirby's free New_Var slots 0x0F000380 - 0x0F000399 (the Hero
+// copy's khm_* take 0x0F00039A - 0x3BF from the top; Kirby's own scripts declare none), not in MSC globals (the
+// 128-global limit). Only one copy runs at a time, so the Incineroar, Giga Mac and Lucario copies share them:
+//   0 the previous motion frame (float: the frame triggers, as the ACMD's frame())   1 a speed (float)
+//   2 - 8 per copy (each copy's block says)
+//   9 the Lucario copy's hand aura is up (lsbk_frame reads it every frame, in any copy: no other copy writes it)
+// ===================================================================
+float kcv_f(int n)
+{
+    return WorkModuleF(0, 0x0f000380 + n);
+}
+
+int kcv_i(int n)
+{
+    return (int)(WorkModuleF(0, 0x0f000380 + n) + 0.5f);
+}
+
+void kcv_set(int n, float v)
+{
+    WorkModule(0, v + 0, 0x0f000380 + n);
+}
+
+// the motion frame f crossed F this frame (the previous frame in slot 0): the ACMD's frame(F)
+int kcv_at(float f, float F)
+{
+    return kcv_f(0) < F && f >= F;
+}
+
+// ===================================================================
+// Copy: Incineroar (added, kirby_copies_v1; the user: "Please port ... Copy ability" of Incineroar).
+// fighters/kirby/specials.md "Incineroar copy". The executable (tools/kirby_copy_more_cave.py) adds Incineroar (kind
+// 0x43) to tools/gigamac_copy_cave.py's copy list as Bowser's copy (0xF: Bowser's copy status 0x1F6 and Bowser's vl, which
+// his vl load case loads first as his base) with the marker int 0x100000A0 = 0x43, his own Kirby-copy bank
+// (fighter/gaogaen/sound/snd_se_vc_Kirby_copy_Gaogaen: Ultimate's vc_kirby_copy_gaogaen_01 and Darkest Lariat's five
+// sounds, tools/kirby_gao_copy_sound.py), and loads motion/gaogaenbody (his lariat retargeted onto Kirby:
+// tools/kirby_gao_copy_motions.py) and model/gaogaencap (the top of his head: tools/kirby_gao_copy_hat.py) in place of
+// koopabody / koopacap for his slot. Kirby's Bowser copy status (0x1F6) then runs Ultimate's Kirby Darkest Lariat
+// instead of the fire breath (gaok_*):
+// - the move: Ultimate's game_specialn / game_specialairn (lua2cpp_gaogaen: Kirby's copy runs Incineroar's own game
+//   script, with its `KIND == KIRBY` branches), its hitboxes made here (bone 0 = top; Ultimate's values as they are:
+//   Kirby's copy uses Incineroar's numbers): frame 5 the opening hit (17 / 13 / 13 %, hitlag x1.2, sound level L),
+//   then 12 / 10 / 10 at 9 and 15, 11 / 9 / 9 at 23 and 29, 10 / 8 / 8 at 37 and 42, 8 / 6 / 6 at 50 and 56 (front and
+//   back boxes alternating as the spin goes round), each out 2 frames (42: 3) and then shrunk to 0.1 (Ultimate's
+//   set_size 0.1, the hit records kept: AttackModule(0x271B)), all gone at 58; 45 degrees, KBG 47 - 50 / 40, BKB 85 /
+//   80, rehit 15 on the ground and 30 in the air; the air's first hit smaller (4.6 / 4.2 / 4.6, Y 10). Invincible on the
+//   ground frames 5 - 7 (WHOLE_HIT INVINCIBLE 5 - 6, Kirby's HIT_NODE body at 7; his shoulders' own intangibility 8 - 57
+//   left out: Kirby's Smash 4 hurtboxes have no shoulders). Moves with the stick (Incineroar's param_special_n:
+//   special_n_stick_accel_x 0.075 up to 0.5, braking 0.01; in the air it rises 0.4, then falls 0.06 a frame down to
+//   1.1). Actionable from frame 85 (Incineroar's motion_list cancel frame; Kirby's copy motion_list wasn't available),
+//   over at the motion's end (118).
+// - effects / sounds / rumble: Ultimate's Kirby copy scripts (kirby copy/GaogaenSpecialN, GaogaenSpecialAirN):
+//   gaogaen_lariat_start at 5 (top 0 / 10 / 0.5, air Y 11, rot 11 / -40 / 21, size 0.9), the ground's sys_atk_smoke
+//   (3 / 0 / 0, 0.6); from 8, six turns of 8 frames: gaogaen_lariat (0 / 12 / 1, rot 11 / 9 / 21, 1.5), 4 frames
+//   later the ground's sys_whirlwind_l / _r (0.8) and gaogaen_lariat at Y 11; sys_down_smoke at 54 on the ground. The
+//   ids are Incineroar's bank's (fighters/gaogaen/gaogaen_effects.json: it loads with him). Colour: Ultimate's Kirby
+//   script sets none; gaok_tint() 1 (the brief: v3's per-costume colour) tints each lariat with Incineroar's own
+//   INT_COLOR table for Kirby's costume (his hat is Incineroar's costume of that number too), 0 leaves it as the bank
+//   draws it (Ultimate's Kirby script). Sounds at 1 (vc_kirby_copy_gaogaen_01 0x6E0000 and se_gaogaen_special_n01),
+//   19, 33, 45, 58 (n02 - n05): ids 0x6E0004 - 0x6E0008 in his Kirby-copy bank. Rumble 0x11 at 5, 17, 29, 41, 53, 0xC
+//   at 60 (as the port's translated expression script). The copy motion's own scripts are silenced (copy_fx_cave.py
+//   SILENCE) after every motion change and every frame.
+// Without the marker (a Kirby who had the copy swallowed by another Kirby passes the copy kind only) it is
+// Incineroar's copy when the match has an Incineroar and no Bowser (gaok_guess), as the other new copies' guess.
+// Slots (kcv): 2 the invincibility given (1 while on).
+// ===================================================================
+int gaok_tint() { return 0x1; }        // 1: the lariat tinted per costume (v3's colours); 0: Ultimate's Kirby script's
+float gaok_cancel() { return 85.0f; }
+float gaok_end_f() { return 117.0f; }  // the 118-frame motion's last frame
+float gaok_accel() { return 0.075f; }
+float gaok_max() { return 0.5f; }
+float gaok_brake() { return 0.01f; }
+float gaok_air_vy() { return 0.4f; }
+float gaok_air_accel() { return 0.06f; }
+float gaok_air_vy_max() { return 1.1f; }
+int gaok_fx_start() { return 0x343002b; }     // gaogaen_lariat_start
+int gaok_fx_lariat() { return 0x343002a; }    // gaogaen_lariat
+int gaok_fx_smoke() { return 0x3430037; }     // sys_atk_smoke
+int gaok_fx_wind_l() { return 0x3430052; }    // sys_whirlwind_l
+int gaok_fx_wind_r() { return 0x3430053; }    // sys_whirlwind_r
+int gaok_fx_down() { return 0x3430041; }      // sys_down_smoke
+int gaok_vc() { return 0x6e0000; }            // vc_kirby_copy_gaogaen_01
+int gaok_se(int n) { return 0x6e0003 + n; }   // se_gaogaen_special_n0n: 0x6E0004 - 0x6E0008
+
+int gaok_guess()
+{
+    int s;
+    int k;
+    int bowser;
+    int gao;
+    bowser = 0;
+    gao = 0;
+    s = 0;
+    while (s < 0x8)
+    {
+        k = (int)WorkModuleF(0, 0x0f0000bd + 0x8 * s);
+        if (k == 0xf) { bowser = 0x1; }
+        if (k == 0x43) { gao = 0x1; }
+        s += 1;
+    }
+    return gao && bowser == 0;
+}
+
+int gaok_copy()
+{
+    if (!WorkModule(0x10, 0x2000009a) || WorkModule(0x6, 0x100000a4) != 0xf)
+    {
+        return 0;
+    }
+    if (WorkModule(0x6, 0x100000a0) == 0x43)
+    {
+        return 0x1;
+    }
+    if (WorkModule(0x6, 0x100000a0) == 0)
+    {
+        return gaok_guess();
+    }
+    return 0;
+}
+
+int gaok_motion()
+{
+    if (global18 == 0x2)
+    {
+        return func_2862(0x221);
+    }
+    return func_2862(0x215);
+}
+
+void gaok_silence()
+{
+    MotionAnimcmdModule(0, 0x11, 0, 0x8);
+}
+
+void gaok_kinetic()
+{
+    if (global18 == 0)
+    {
+        KineticModule(0, 0x6);
+        GroundModule(0x2710, 0x9);
+    }
+    else
+    {
+        KineticModule(0, 0);
+        GroundModule(0x2710, 0x5);
+        KineticModule(0xf, 0x1, -gaok_air_accel());
+        KineticModule(0x14, 0x1, gaok_air_vy_max());
+        KineticModule(0xb, 0x1);
+    }
+}
+
+// Incineroar's INT_COLOR table (his effect_specialn), channel c (0 r, 1 g, 2 b) of costume n, x 255 for 0x2730
+float gaok_col(int n, int c)
+{
+    float r;
+    float g;
+    float b;
+    r = 1.0f;
+    g = 0.1f;
+    b = 0.1f;
+    if (n == 0x1) { r = 0.1f; g = 1.0f; b = 0.2f; }
+    if (n == 0x2) { r = 0.8f; g = 0.1f; b = 0.1f; }
+    if (n == 0x3) { r = 0.2f; g = 0.4f; b = 1.0f; }
+    if (n == 0x4) { r = 1.2f; g = 0.7f; b = 0.1f; }
+    if (n == 0x5) { r = 0.7f; g = 0.1f; b = 0.5f; }
+    if (n == 0x6) { r = 0.4f; g = 0.4f; b = 0.4f; }
+    if (n == 0x7) { r = 1.4f; g = 0.3f; b = 0.3f; }
+    if (c == 0) { return r * 255.0f; }
+    if (c == 0x1) { return g * 255.0f; }
+    return b * 255.0f;
+}
+
+// a following effect on bone 0 (EFFECT_FOLLOW_FLIP, EF_FLIP_YZ: facing left, the Y / Z turns negated); tinted when
+// asked (0x2730: the following request with a colour) else plain (0x2717)
+void gaok_fx(int id, float y, float z, float rx, float ry, float rz, float size, int tint)
+{
+    int n;
+    if (PostureModuleF(0) < 0)
+    {
+        ry = -ry;
+        rz = -rz;
+    }
+    if (tint && gaok_tint())
+    {
+        n = WorkModule(0x6, 0x0f000500);
+        if (n < 0 || n > 0x7)
+        {
+            n = 0;
+        }
+        EffectModule(0x2730, id, 0, 0.0f, y, z, rx, ry, rz, size, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1,
+                     gaok_col(n, 0), gaok_col(n, 0x1), gaok_col(n, 0x2));
+        return;
+    }
+    EffectModule(0x2717, id, 0, 0.0f, y, z, rx, ry, rz, size, 0);
+}
+
+// a landing effect (on the ground only) on bone 0
+void gaok_land_fx(int id, float x, float size)
+{
+    if (global18 == 0)
+    {
+        EffectModule(0x2710, id, 0, x, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0);
+    }
+}
+
+// one of the lariat's hitboxes (Extended_Special_Hitbox's fields, as the port's translated game script: Type 4, SFX
+// punch, Clang 1, shieldable, every target; x 0)
+void gaok_box(int id, float dmg, int kbg, int bkb, float r, float y, float z, float y2, float z2, float hitlag, int lvl)
+{
+    int rehit;
+    rehit = 15;
+    if (global18 == 0x2)
+    {
+        rehit = 30;
+    }
+    AttackModule(0x272c, id, 0, 0, dmg, 45, kbg, 0, bkb, r, 0.0f, y, z, 0, 0.0f, hitlag, 1.0f, 0x1, 0, 0, lvl, 0x1,
+                 0x3, 0x1, 0x4, 0x3f, 0, 0xf, 0, 0x1, 0, 0, rehit, 0, 0, 0, 0, 0, 0, 0, 0, 0.0f, y2, z2);
+}
+
+// a turn of the spin: id 0 the strong box (front or back, z0 - z1), id 1 the other side, id 2 the middle
+void gaok_turn(float d0, float d1, float y, int front)
+{
+    if (front)
+    {
+        gaok_box(0, d0, 50, 85, 4.2f, y, 4.0f, y, 8.0f, 1.0f, 0x1);
+        gaok_box(0x1, d1, 40, 80, 3.8f, y, -2.0f, y, -8.0f, 1.0f, 0x1);
+    }
+    else
+    {
+        gaok_box(0, d0, 50, 85, 4.2f, y, -2.0f, y, -8.0f, 1.0f, 0x1);
+        gaok_box(0x1, d1, 40, 80, 3.8f, y, 4.0f, y, 8.0f, 1.0f, 0x1);
+    }
+    gaok_box(0x2, d1, 40, 80, 4.2f, 8.0f, 2.0f, 8.0f, 2.0f, 1.0f, 0x1);
+}
+
+void gaok_shrink()
+{
+    AttackModule(0x271b, 0, 0.1f);
+    AttackModule(0x271b, 0x1, 0.1f);
+    AttackModule(0x271b, 0x2, 0.1f);
+}
+
+void gaok_hits(float f)
+{
+    float y1;
+    y1 = 11.0f;
+    if (global18 == 0x2)
+    {
+        y1 = 10.0f;
+    }
+    if (kcv_at(f, 5.0f))
+    {
+        if (global18 == 0x2)
+        {
+            gaok_box(0, 17.0f, 47, 85, 4.6f, 10.0f, 4.0f, 10.0f, 8.0f, 1.2f, 0x2);
+            gaok_box(0x1, 13.0f, 50, 80, 4.2f, 10.0f, -4.0f, 10.0f, -4.0f, 1.2f, 0x2);
+        }
+        else
+        {
+            gaok_box(0, 17.0f, 47, 85, 5.8f, 11.0f, 4.0f, 11.0f, 8.0f, 1.2f, 0x2);
+            gaok_box(0x1, 13.0f, 50, 80, 5.4f, 11.0f, -4.0f, 11.0f, -4.0f, 1.2f, 0x2);
+        }
+        gaok_box(0x2, 13.0f, 50, 80, 4.6f, 8.0f, 2.0f, 8.0f, 2.0f, 1.2f, 0x2);
+    }
+    if (kcv_at(f, 9.0f)) { gaok_turn(12.0f, 10.0f, y1, 0x1); }
+    if (kcv_at(f, 15.0f)) { gaok_turn(12.0f, 10.0f, 10.0f, 0x1); }
+    if (kcv_at(f, 23.0f)) { gaok_turn(11.0f, 9.0f, 10.0f, 0); }
+    if (kcv_at(f, 29.0f)) { gaok_turn(11.0f, 9.0f, 10.0f, 0x1); }
+    if (kcv_at(f, 37.0f)) { gaok_turn(10.0f, 8.0f, 10.0f, 0); }
+    if (kcv_at(f, 42.0f)) { gaok_turn(10.0f, 8.0f, 10.0f, 0x1); }
+    if (kcv_at(f, 50.0f)) { gaok_turn(8.0f, 6.0f, 10.0f, 0); }
+    if (kcv_at(f, 56.0f)) { gaok_turn(8.0f, 6.0f, 10.0f, 0x1); }
+    if (kcv_at(f, 7.0f) || kcv_at(f, 11.0f) || kcv_at(f, 17.0f) || kcv_at(f, 25.0f) || kcv_at(f, 31.0f) ||
+        kcv_at(f, 39.0f) || kcv_at(f, 45.0f) || kcv_at(f, 52.0f))
+    {
+        gaok_shrink();
+    }
+    if (kcv_at(f, 58.0f))
+    {
+        AttackModule(0x2719);
+    }
+    // the ground's invincibility: 5 - 7 (WHOLE_HIT 5 - 6, Kirby's body at 7)
+    if (global18 == 0 && kcv_at(f, 5.0f))
+    {
+        HitModule(0x2710, 0x1);
+        kcv_set(2, 1.0f);
+    }
+    if (kcv_i(2) && (f >= 8.0f || global18 != 0))
+    {
+        HitModule(0x2710, 0);
+        kcv_set(2, 0);
+    }
+}
+
+void gaok_effects(float f)
+{
+    int k;
+    float t;
+    if (kcv_at(f, 5.0f))
+    {
+        if (global18 == 0x2)
+        {
+            gaok_fx(gaok_fx_start(), 11.0f, 0.5f, 11.0f, -40.0f, 21.0f, 0.9f, 0);
+        }
+        else
+        {
+            gaok_fx(gaok_fx_start(), 10.0f, 0.5f, 11.0f, -40.0f, 21.0f, 0.9f, 0);
+        }
+        gaok_land_fx(gaok_fx_smoke(), 3.0f, 0.6f);
+    }
+    k = 0;
+    while (k < 0x6)
+    {
+        t = 8.0f + 8.0f * (float)k;
+        if (kcv_at(f, t))
+        {
+            gaok_fx(gaok_fx_lariat(), 12.0f, 1.0f, 11.0f, 9.0f, 21.0f, 1.5f, 0x1);
+        }
+        if (kcv_at(f, t + 4.0f))
+        {
+            if (PostureModuleF(0) < 0)
+            {
+                gaok_land_fx(gaok_fx_wind_r(), 0.0f, 0.8f);
+            }
+            else
+            {
+                gaok_land_fx(gaok_fx_wind_l(), 0.0f, 0.8f);
+            }
+            gaok_fx(gaok_fx_lariat(), 11.0f, 1.0f, 11.0f, 9.0f, 21.0f, 1.5f, 0x1);
+        }
+        k += 1;
+    }
+    if (kcv_at(f, 54.0f))
+    {
+        gaok_land_fx(gaok_fx_down(), 0.0f, 0.8f);
+    }
+}
+
+void gaok_sounds(float f)
+{
+    if (kcv_at(f, 1.0f))
+    {
+        SoundModule(0x2710, gaok_vc());
+        SoundModule(0x2710, gaok_se(0x1));
+    }
+    if (kcv_at(f, 19.0f)) { SoundModule(0x2710, gaok_se(0x2)); }
+    if (kcv_at(f, 33.0f)) { SoundModule(0x2710, gaok_se(0x3)); }
+    if (kcv_at(f, 45.0f)) { SoundModule(0x2710, gaok_se(0x4)); }
+    if (kcv_at(f, 58.0f)) { SoundModule(0x2710, gaok_se(0x5)); }
+    if (kcv_at(f, 5.0f) || kcv_at(f, 17.0f) || kcv_at(f, 29.0f) || kcv_at(f, 41.0f) || kcv_at(f, 53.0f))
+    {
+        ControlModule(0x2714, 0x11, 0);
+    }
+    if (kcv_at(f, 60.0f))
+    {
+        ControlModule(0x2714, 0xc, 0);
+    }
+}
+
+// the stick moves him (world X, as Incineroar's gao_n_move)
+void gaok_move()
+{
+    float x;
+    float vx;
+    vx = kcv_f(1);
+    x = ControlModuleF(0);
+    if (x > 0.2f || x < -0.2f)
+    {
+        vx += gaok_accel() * x;
+    }
+    else if (vx > gaok_brake())
+    {
+        vx -= gaok_brake();
+    }
+    else if (vx < -gaok_brake())
+    {
+        vx += gaok_brake();
+    }
+    else
+    {
+        vx = 0;
+    }
+    if (vx > gaok_max())
+    {
+        vx = gaok_max();
+    }
+    else if (vx < -gaok_max())
+    {
+        vx = -gaok_max();
+    }
+    kcv_set(1, vx);
+    KineticModule(0x11, 0x3, vx, KineticModuleF(0xb, 0x3));
+    KineticModule(0x15, 0x3, -1.0f, -1.0f);
+}
+
+void gaok_end()
+{
+    EffectModule(0x2723, gaok_fx_lariat(), 0, 0);
+    EffectModule(0x2723, gaok_fx_start(), 0, 0);
+    if (kcv_i(2))
+    {
+        HitModule(0x2710, 0);
+        kcv_set(2, 0);
+    }
+    AttackModule(0x2719);
+}
+
+void gaok_loop()
+{
+    float f;
+    if (StatusModule(0x6) == 0x1 || global19 == 0 && global18 == 0x2 || global19 != 0 && global18 == 0)
+    {
+        gaok_kinetic();
+        MotionModule(0x3, gaok_motion());
+    }
+    gaok_silence();
+    f = MotionModuleF(0x1);
+    gaok_hits(f);
+    gaok_effects(f);
+    gaok_sounds(f);
+    kcv_set(0, f);
+    if (f >= gaok_cancel() && (func_39() != 0 || func_41() != 0))
+    {
+        return;
+    }
+    gaok_move();
+    if (f >= gaok_end_f() || MotionModule(0x2712))
+    {
+        if (global18 == 0)
+        {
+            func_16(0, 0);
+        }
+        else
+        {
+            func_16(0xe, 0);
+        }
+    }
+}
+
+void gaok_main()
+{
+    float vx;
+    vx = KineticModuleF(0, 0xffffffff);
+    if (vx > gaok_max())
+    {
+        vx = gaok_max();
+    }
+    else if (vx < -gaok_max())
+    {
+        vx = -gaok_max();
+    }
+    kcv_set(0, -1.0f);
+    kcv_set(1, vx);
+    kcv_set(2, 0);
+    gaok_kinetic();
+    MotionModule(0x1, gaok_motion(), 0, 1.0f);
+    global20 = 0;
+    gaok_silence();
+    if (global18 == 0x2)
+    {
+        KineticModule(0x11, 0x1, gaok_air_vy());
+    }
+    func_78(gaok_loop);
+}
+
+// ===================================================================
+// Copy: Giga Mac's Flash Fist (added, kirby_copies_v1; the user: "make Giga Mac's copy ability match what Giga Mac
+// does"). fighters/kirby/specials.md "Giga Mac copy". Giga Mac's neutral special since v18 is the Flash Fist
+// (fighters/gigamac/gigamac.c gm_ns_*, README "GigaMac v18" - v24): no charge and no release, the startup plays and
+// the punch comes out on its own; his game scripts for the punch are empty (every box is his MSC's). Kirby's Little
+// Mac copy statuses mirror Little Mac's (0x213 = Giga Mac's 0x157 the startup, 0x217 = 0x15B the punch), so the copy
+// runs Giga Mac's move there, with his numbers (gmk_* = gm_ns_*):
+// - 0x213 (SpecialNStart, at rate 1): the punch (0x217, SpecialNDash) at its motion frame 19; in the air his
+//   gravity x 0.75.
+// - 0x217: the pull boxes at motion frame 1 (windboxes 270 / 90 above / below the line, KBG 100, set 90, r 4.6,
+//   +-8.5), the line at 2 (half its length) and 3 (all of it, to 1010 ahead): 17 %, 48 degrees, KBG 75, BKB 80,
+//   hitlag x2, r 6, shield damage 0; gone at 6, then the rest at 0.729 (60 frames of recovery) to frame 49. Barely
+//   forward (0.5, braking 0.05). In the air at the release his vertical speed stops for 8 frames, then a gentle fall
+//   (0.025 a frame, at most 0.6).
+// - the release's quake (4), and on a hit the stronger quake (6) and rumble 0x12; on any connection 12 frames of the
+//   white / blue flash (every 2 frames), then blue redraws every 4 while the line is out.
+// - effects: Giga Mac's blue Flash Fist (tools/gigamac_neutral_special.py's): the fist's glow (HOLD_BLUE) in the
+//   startup, at the release the blue fist flash, the white shockwave cone, the blue gust, the line (16 particles), the
+//   v21 core beam (PtcCommonDragoonAttack, 8) and the v22 travelling slash (PtcCommonAttackLineB, 13 pieces) in his
+//   colours, half of each with the line's half length; ended with the line, faded after the flash's redraws.
+//   Little Mac's bank (0x329....) loads with Giga Mac (his base). Kirby's own Little Mac copy scripts still run
+//   (sounds, rumble, dash smoke / dust); their uncoloured line / fist flash / glow are ended and drawn again in blue.
+// Kirby's sizes: his fist is 4 above bone 0 (Giga Mac 9.2 / 5.5) and 14 ahead (Giga Mac 24): the line's height is 4,
+// the effects along it 10 nearer; the line's reach, radius and numbers are Giga Mac's.
+// Left out (Giga Mac's own code): the body boxes (tools/gigamac_nspec_cave.py, kind 0x49 only), so Kirby's line has
+// Clang 0 (it goes through other hitboxes instead of winning the clank); the shield stun / slide (gm_bomb_track); the
+// hit burst sound (snd_se_LittlemacG_KOgeuge_Burst: Little Mac's se bank, not Kirby's). The KO punch (the KO meter
+// full) is unchanged: 0x219, Giga Mac's own game scripts.
+// Slots (kcv): 2 the phase (0 nothing out, 1 the pull, 2 the half line, 3 the line, 4 gone), 3 the air's gravity (0
+// the startup's, 1 the stall, 2 the fall), 4 the stall's frames left, 5 the flash's frame + 1 (0: no connection), 6 the
+// beam drawn, 7 the slash drawn, 8 the redraws of the script's own effects done.
+// ===================================================================
+float gmk_go() { return 19.0f; }
+float gmk_pull_f() { return 1.0f; }
+float gmk_line_f() { return 2.0f; }
+float gmk_off_f() { return 6.0f; }
+float gmk_end_f() { return 49.0f; }
+float gmk_rate() { return 0.729f; }
+float gmk_y() { return 4.0f; }       // Kirby's fist (RHandN 3.6 - 4.3 above bone 0 in SpecialNDash / SpecialAirNDash 3 - 12)
+float gmk_dz() { return -10.0f; }    // Kirby's fist 14 ahead of bone 0, Giga Mac's 24
+float gmk_z0() { return 4.0f; }
+float gmk_z1() { return 1010.0f; }
+float gmk_v() { return 0.5f; }
+float gmk_brake() { return 0.05f; }
+int gmk_ph() { return kcv_i(2); }
+int gmk_flt() { return kcv_i(5) - 0x1; }
+
+void gmk_begin()
+{
+    kcv_set(2, 0);
+    kcv_set(3, 0);
+    kcv_set(4, 0);
+    kcv_set(5, 0);
+    kcv_set(8, 0);
+    WorkModule(0, 1.0f, 0x1000006); // Kirby's punch sound script: the strong punch (var >= 0.6)
+}
+
+// the air's gravity for the stage he's at
+void gmk_grav()
+{
+    int gs;
+    if (global18 == 0)
+    {
+        return;
+    }
+    gs = kcv_i(3);
+    if (gs == 0)
+    {
+        KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018) * 0.75f);
+        KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+    }
+    else if (gs == 0x1)
+    {
+        KineticModule(0x11, 0x1, 0.0f);
+        KineticModule(0xf, 0x1, 0.0f);
+    }
+    else
+    {
+        KineticModule(0xf, 0x1, -0.025f);
+        KineticModule(0x15, 0x1, 0.6f);
+    }
+}
+
+// the line, k of its length out (gm_ns_line; Clang 0)
+void gmk_line(float k)
+{
+    float y;
+    float z1;
+    y = gmk_y();
+    z1 = gmk_z0() + (gmk_z1() - gmk_z0()) * k;
+    AttackModule(0x272c, 0, 0, 0, 17.0f, 48, 75, 0, 80, 6.0f, 0.0f, y, gmk_z0(), 0, 0.0f, 2.0f, 0.0f, 0, 0, 0, 0x2,
+                 0x1, 0x3, 0x1, 0x4, 0x3f, 0, 0xf, 0, 0x1, 0, 0, 0, 0, 0, 0x3, 0x1, 0, 0, 0, 0, 0.0f, y, z1);
+}
+
+void gmk_pull1(int id, int ang, int ga, float dy)
+{
+    float y;
+    y = gmk_y() + dy;
+    AttackModule(0x272c, id, 0x1, 0, 0.0f, ang, 100, 90, 0, 4.6f, 0.0f, y, 10.0f + gmk_dz(), 0, 0.0f, 1.0f, 0.0f, 0, 0,
+                 0, 0, 0, ga, 0, 0xd, 0x3f, 0, 0xf, 0, 0, 0, 0, 0, 0, 0, 0x3, 0, 0, 0x1, 0x1, 0x1, 0.0f, y,
+                 28.0f + gmk_dz());
+}
+
+void gmk_pull()
+{
+    if (global18 == 0)
+    {
+        gmk_pull1(0x1, 270, 0x2, 8.5f);
+    }
+    else
+    {
+        gmk_pull1(0x1, 270, 0x3, 8.5f);
+        gmk_pull1(0x2, 90, 0x3, -8.5f);
+    }
+}
+
+// a bone request with a colour (0x272C: not following, it plays in the hitlag; 0x2730: following)
+void gmk_e(int id, int bone, float y, float z, float ry, float size, float r, float g, float b, int follow)
+{
+    if (follow)
+    {
+        EffectModule(0x2730, id, bone, 0.0f, y, z, 0.0f, ry, 0.0f, size, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, r,
+                     g, b);
+        return;
+    }
+    EffectModule(0x272c, id, bone, 0.0f, y, z, 0.0f, ry, 0.0f, size, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0x1, r, g,
+                 b);
+}
+
+float gmk_slash_z(int i)
+{
+    if (i == 0)
+    {
+        return 38.0f + gmk_dz();
+    }
+    if (i == 0x1)
+    {
+        return 85.0f + gmk_dz();
+    }
+    if (i == 0x2)
+    {
+        return 155.0f + gmk_dz();
+    }
+    return 245.0f + gmk_dz() + 90.0f * (float)(i - 0x3);
+}
+
+float gmk_slash_size(int i)
+{
+    if (i < 0x3)
+    {
+        return 2.0f + (float)i;
+    }
+    return 5.0f;
+}
+
+// the line, the beam, the slash and the fist's glow: from piece `from` (0, or the far half's first) to the count for
+// the phase (half while the line is half out), white or blue (gm_ns_fx / the effect script's)
+void gmk_fx_from(int white, int from_l, int from_b, int from_s)
+{
+    float y;
+    float r;
+    float g;
+    float b;
+    float bb;
+    int i;
+    int n;
+    int nb;
+    int ns;
+    y = gmk_y();
+    n = 0x10;
+    nb = 0x8;
+    ns = 0xd;
+    if (gmk_ph() == 0x2)
+    {
+        n = 0x8;
+        nb = 0x4;
+        ns = 0x7;
+    }
+    r = 40.0f;
+    g = 120.0f;
+    b = 380.0f;
+    bb = 480.0f;
+    if (white)
+    {
+        r = 280.0f;
+        g = 280.0f;
+        b = 340.0f;
+        bb = 340.0f;
+    }
+    i = from_l;
+    while (i < n)
+    {
+        gmk_e(0x3290001, 0, y, 40.0f + gmk_dz() + 70.0f * (float)i, 0.0f, 2.0f, r, g, b, 0);
+        i += 1;
+    }
+    i = from_b;
+    while (i < nb)
+    {
+        if (white)
+        {
+            gmk_e(0x1000070, 0, y, 144.0f + gmk_dz() + 130.0f * (float)i, 0.0f, 0.6f, r, g, bb, 0);
+        }
+        else
+        {
+            gmk_e(0x1000070, 0, y, 144.0f + gmk_dz() + 130.0f * (float)i, 0.0f, 0.6f, 70.0f, 150.0f, bb, 0);
+        }
+        i += 1;
+    }
+    kcv_set(6, 1.0f);
+    i = from_s;
+    while (i < ns)
+    {
+        if (white)
+        {
+            gmk_e(0x1000092, 0, y, gmk_slash_z(i), 0.0f, gmk_slash_size(i), r, g, b, 0);
+        }
+        else
+        {
+            gmk_e(0x1000092, 0, y, gmk_slash_z(i), 0.0f, gmk_slash_size(i), 90.0f, 170.0f, 560.0f, 0);
+        }
+        i += 1;
+    }
+    kcv_set(7, 1.0f);
+    if (from_l == 0)
+    {
+        gmk_e(0x3290002, 0x17, 0.0f, 0.0f, 0.0f, 0.6f, r, g, b, 0x1);
+    }
+}
+
+// all of it again (the flash): the old pieces ended at once
+void gmk_fx(int white)
+{
+    EffectModule(0x2723, 0x3290001, 0x1, 0x1);
+    EffectModule(0x2723, 0x3290002, 0x1, 0x1);
+    EffectModule(0x2723, 0x1000070, 0x1, 0x1);
+    EffectModule(0x2723, 0x1000092, 0x1, 0x1);
+    gmk_fx_from(white, 0, 0, 0);
+}
+
+// the fist's flash in FIST_BLUE (Kirby's script's own, uncoloured, ended)
+void gmk_fist_fx()
+{
+    EffectModule(0x2723, 0x3290000, 0x1, 0x1);
+    gmk_e(0x3290000, 0, gmk_y() + 0.3f, 24.0f + gmk_dz(), 0.0f, 1.2f, 50.0f, 130.0f, 360.0f, 0x1);
+}
+
+// the release (the line's first frame): the fist's flash, the shockwave cone, the gust (the effect script's ACMD 4)
+void gmk_release_fx()
+{
+    float sz;
+    sz = 25.0f + gmk_dz();
+    if (global18 != 0)
+    {
+        sz = 27.5f + gmk_dz();
+    }
+    gmk_fist_fx();
+    gmk_e(0x1000001, 0, gmk_y(), sz, 180.0f, 0.2f, 765.0f, 765.0f, 765.0f, 0x1);
+    gmk_e(0x10000b0, 0, gmk_y(), 34.0f + gmk_dz(), 0.0f, 1.0f, 90.0f, 170.0f, 330.0f, 0x1);
+}
+
+// the connection's flash (gm_ns_flash)
+void gmk_flash(int was)
+{
+    int grew;
+    int t;
+    grew = was == 0x2 && gmk_ph() == 0x3;
+    if ((was == 0x2 || was == 0x3) && AttackModule(0x2727, 0x6))
+    {
+        if (AttackModule(0x2727, 0x2))
+        {
+            CameraModule(0x3, 0x6);
+            ControlModule(0x2714, 0x12, 0);
+        }
+        AttackModule(0x2724);
+        kcv_set(5, 1.0f);
+    }
+    t = gmk_flt();
+    if (t < 0)
+    {
+        return;
+    }
+    if (t < 0xc)
+    {
+        if (t % 0x2 == 0 || grew)
+        {
+            gmk_fx((t / 0x2) % 0x2 == 0);
+        }
+    }
+    else if ((gmk_ph() == 0x2 || gmk_ph() == 0x3) && ((t - 0xc) % 0x4 == 0x2 || grew))
+    {
+        gmk_fx(0);
+    }
+    kcv_set(5, (float)(t + 0x2));
+}
+
+void gmk_beam_slash_end()
+{
+    if (kcv_i(6))
+    {
+        EffectModule(0x2723, 0x1000070, 0, 0);
+        kcv_set(6, 0);
+    }
+    if (kcv_i(7))
+    {
+        EffectModule(0x2723, 0x1000092, 0, 0);
+        kcv_set(7, 0);
+    }
+}
+
+// 0x213's loop: the script's glow on the fist drawn again blue (its first two loops: whichever runs first), the punch
+int gmk_charge()
+{
+    int k;
+    WorkModule(0, 1.0f, 0x1000006);
+    k = kcv_i(8);
+    if (k < 0x2)
+    {
+        EffectModule(0x2723, 0x3290002, 0x1, 0x1);
+        gmk_e(0x3290002, 0x17, 0.0f, -4.0f, 0.0f, 1.0f, 60.0f, 140.0f, 330.0f, 0x1);
+        kcv_set(8, (float)(k + 0x1));
+    }
+    return MotionModuleF(0x1) >= gmk_go();
+}
+
+// 0x217's loop (gm_ns_punch)
+void gmk_punch()
+{
+    float f;
+    int was;
+    int k;
+    f = MotionModuleF(0x1);
+    was = gmk_ph();
+    if (kcv_i(3) == 0x1)
+    {
+        kcv_set(4, kcv_f(4) - 1.0f);
+        if (kcv_i(4) <= 0)
+        {
+            kcv_set(3, 2.0f);
+            gmk_grav();
+        }
+    }
+    if (was < 0x2)
+    {
+        EffectModule(0x2723, 0x3290001, 0x1, 0x1); // the script's own line (frame 0), not out yet
+    }
+    if (was == 0 && f >= gmk_pull_f())
+    {
+        gmk_pull();
+        kcv_set(2, 1.0f);
+    }
+    if (gmk_ph() == 0x1 && f >= gmk_line_f())
+    {
+        AttackModule(0x2718, 0x1);
+        AttackModule(0x2718, 0x2);
+        AttackModule(0x2724);
+        gmk_line(0.5f);
+        CameraModule(0x3, 0x4);
+        kcv_set(2, 2.0f);
+        kcv_set(3, 1.0f);
+        kcv_set(4, 8.0f);
+        gmk_grav();
+        EffectModule(0x2723, 0x3290002, 0x1, 0x1);
+        gmk_release_fx();
+        gmk_fx_from(0, 0, 0, 0);
+        kcv_set(8, 1.0f);
+    }
+    else if (gmk_ph() == 0x2 && f >= gmk_line_f() + 1.0f)
+    {
+        gmk_line(1.0f);
+        kcv_set(2, 3.0f);
+        gmk_fx_from(0, 0x8, 0x4, 0x7);
+    }
+    else if (gmk_ph() == 0x3 && f >= gmk_off_f())
+    {
+        AttackModule(0x2718, 0);
+        MotionModule(0x4, gmk_rate());
+        kcv_set(2, 4.0f);
+        EffectModule(0x2723, 0x3290001, 0, 0);
+        EffectModule(0x2723, 0x3290002, 0, 0);
+        gmk_beam_slash_end();
+    }
+    k = kcv_i(8);
+    if (k == 0x1 && was >= 0x2)
+    {
+        gmk_fist_fx(); // the next loop again: the script's own fist flash (its ACMD 4) ended, whichever ran first
+        kcv_set(8, 2.0f);
+    }
+    if (k == 0x2 && f >= 11.0f)
+    {
+        EffectModule(0x2723, 0x10000b0, 0, 0);
+        kcv_set(8, 3.0f);
+    }
+    gmk_flash(was);
+    if (gmk_ph() == 0x4 && gmk_flt() >= 0xc)
+    {
+        gmk_beam_slash_end();
+    }
+}
+
+void gmk_rate_again()
+{
+    if (gmk_ph() == 0x4)
+    {
+        MotionModule(0x4, gmk_rate());
+    }
+    else
+    {
+        MotionModule(0x4, 1.0f);
+    }
+}
+
+// 0x213's / 0x217's end; cut: interrupted (every effect and the scripts' sounds ended at once)
+void gmk_end(int cut)
+{
+    int ph;
+    ph = gmk_ph();
+    if (ph >= 0x1 && ph <= 0x3)
+    {
+        AttackModule(0x2718, 0);
+        AttackModule(0x2718, 0x1);
+        AttackModule(0x2718, 0x2);
+    }
+    if (cut)
+    {
+        EffectModule(0x2723, 0x3290000, 0x1, 0x1);
+        EffectModule(0x2723, 0x3290001, 0x1, 0x1);
+        EffectModule(0x2723, 0x3290002, 0x1, 0x1);
+        EffectModule(0x2723, 0x1000001, 0x1, 0x1);
+        EffectModule(0x2723, 0x10000b0, 0x1, 0x1);
+        EffectModule(0x2723, 0x1000070, 0x1, 0x1);
+        EffectModule(0x2723, 0x1000092, 0x1, 0x1);
+        EffectModule(0x2723, 0x1000009, 0x1, 0x1);
+        EffectModule(0x2723, 0x100008c, 0x1, 0x1);
+        SoundModule(0x2714, 0x8b30000);
+        SoundModule(0x2714, 0x8b30001);
+        SoundModule(0x2714, 0x7630020);
+        SoundModule(0x2714, 0x7630022);
+        SoundModule(0x2714, 0x7630023);
+        kcv_set(6, 0);
+        kcv_set(7, 0);
+    }
+    else
+    {
+        gmk_beam_slash_end();
+    }
+    kcv_set(2, 0);
+    kcv_set(3, 0);
+    KineticModule(0xf, 0x1, -WorkModuleF(0, 0x3000018));
+    KineticModule(0x15, 0x1, WorkModuleF(0, 0x3000019));
+}
+
+// 0x217's main with the copy (func_2269's)
+void gmk_punch_main()
+{
+    float v;
+    gmk_begin();
+    if (global18 == 0)
+    {
+        func_3653(0x239, 0, 1.0f);
+    }
+    else
+    {
+        func_3653(0x24d, 0, 1.0f);
+    }
+    KineticModule(0xc, 0x2);
+    if (global18 == 0)
+    {
+        KineticModule(0xe, 0, 0x2, 0, 0, 0, 0, 0);
+    }
+    else
+    {
+        KineticModule(0xe, 0, 0x4, 0, 0, 0, 0, 0);
+    }
+    KineticModule(0xc, 0);
+    v = gmk_v() * PostureModuleF(0);
+    if (global18 == 0)
+    {
+        KineticModule(0xe, 0x3, 0, 0, 0, 0, 0, 0);
+    }
+    else
+    {
+        KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
+    }
+    KineticModule(0x11, 0x3, v, 0);
+    KineticModule(0x14, 0x3, v, 0);
+    KineticModule(0xf, 0x3, 0, 0);
+    KineticModule(0x10, 0x3, gmk_brake(), 0);
+    KineticModule(0xb, 0x3);
+    if (global18 == 0)
+    {
+        KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
+        KineticModule(0xc, 0x1);
+    }
+    gmk_grav();
+    func_78(gmk_punch_loop);
+}
+
+// 0x217's loop with the copy (func_2270's)
+void gmk_punch_loop()
+{
+    float v;
+    gmk_punch();
+    if (MotionModuleF(0x1) >= gmk_end_f() || MotionModule(0x2712))
+    {
+        if (global18 == 0)
+        {
+            func_16(0, 0);
+        }
+        else
+        {
+            func_16(0xe, 0);
+        }
+        return 0x1;
+    }
+    if (global19 != 0 && global18 == 0 || global19 == 0 && global18 != 0)
+    {
+        v = KineticModuleF(0, 0x1);
+        if (global18 == 0)
+        {
+            KineticModule(0xe, 0x3, 0, 0, 0, 0, 0, 0);
+        }
+        else
+        {
+            KineticModule(0xe, 0x3, 0x6, 0, 0, 0, 0, 0);
+        }
+        KineticModule(0x11, 0x3, v, 0);
+        KineticModule(0x14, 0x3, v, 0);
+        KineticModule(0xf, 0x3, 0, 0);
+        KineticModule(0x10, 0x3, gmk_brake(), 0);
+        if (global18 == 0)
+        {
+            func_3654(0x239);
+        }
+        else
+        {
+            func_3654(0x24d);
+        }
+        gmk_rate_again();
+        KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
+        if (global18 == 0)
+        {
+            KineticModule(0xc, 0x1);
+        }
+        else
+        {
+            KineticModule(0xb, 0x1);
+            gmk_grav();
+        }
+    }
+}
+
+// ===================================================================
+// Copy: Lucario's Spirit Bomb (added, kirby_copies_v1; the user: "give Kirby Lucario's spirit bomb copy ability").
+// fighters/kirby/specials.md "Lucario copy", fighters/lucario/README.md "Spirit Bomb". Kirby's Lucario copy statuses
+// (0x1EB Start, 0x1EC Hold, 0x1ED Max, 0x1EE Shoot) already run Lucario's game scripts (his v1 Spirit Bomb ones: the
+// ball made at Start's frame 0, thrown at Shoot's frame 9); here, as Lucario v1.4's (lucario.c sb_*):
+// - whose ball: his VAR_30 (0x0F00031E, the ball reads SLOTn_SHARED_6) 1 in those four statuses (set in Start's main
+//   before the ball is made, then every frame), else 0; Lucario's auraball (fighters/lucario/weapons/auraball.c v1.5)
+//   takes such a Kirby as its owner: Spirit Bomb's flight, stages, tracking, latch, final hit, burst, look and sounds,
+//   by the charge, as Lucario's. VAR_29 (0x0F00031D, SLOTn_SHARED_5) his charge + 1 (sb_tell_charge).
+// - the charge 1.25 x slower (the Hold's rate and int 0x10000083 from the slowed count every frame: 112.5 frames to
+//   full); XV2's Charge sound (0x230060, Lucario's bank) at each stage up and every 36 frames held at full (Max);
+//   Aura Sphere's charge loops (0x2300A1 - A3, 0x23005F: Kirby's copy sound scripts) stopped; his voice kept.
+// - Start lasts Spirit Bomb's 18 frames (Kirby's 14-frame motion slowed to it); the B-reverse (the stick held back in
+//   Start's first 4 frames turns him once, his air speed with him); no cancel window in Start / Hold / Max (v1.4: the
+//   shield / dodge cancel, the release and a hit are the exits). Shoot: the ball thrown at 9 (Lucario's script), then
+//   Spirit Bomb's 61 frames after it (Kirby's 65 / 58-frame motions slowed to them).
+// - XV2's charge aura (Gkd_Aura 0x31E0020, 0.5) and fire (Gkd_Fire 0x31E0026, 0.6) on his right hand (RHandN 0x14) from
+//   Start, ended once he is out of Start / Hold / Max; Aura Sphere's full-charge ball on him (0x31E0016, Kirby's Max
+//   script) ended. Lucario's bank loads with him.
+// Aura Charges: none for Kirby (his copy has no taunt levels and no Mega Lucario): the ball's aura is the native one
+// (Kirby's own damage, as his vanilla Aura Sphere copy), its damage / size / speed scaled by it as Lucario's. Trait:
+// Normal (kirby_copy_trait 0x1E, unchanged).
+// Slots (kcv): 2 the slowed charge, 3 the B-reverse done, 4 frames since the Charge sound, 6 the Shoot's rate set;
+// 9 the hand aura may be out (read every frame: no other copy uses it).
+// ===================================================================
+float lsbk_slow() { return 1.25f; }
+float lsbk_start_len() { return 18.0f; }
+float lsbk_after() { return 61.0f; }          // Shoot: frames after the release (Lucario's 70-frame motion, thrown at 9)
+float lsbk_release() { return 9.0f; }
+int lsbk_se_charge() { return 0x230060; }
+int lsbk_aura() { return 0x31e0020; }
+int lsbk_fire() { return 0x31e0026; }
+
+int lsbk_status()
+{
+    return global4 == 0x1eb || global4 == 0x1ec || global4 == 0x1ed || global4 == 0x1ee;
+}
+
+// every frame (func_74's end): VAR_30 for the ball, the hand aura's end
+void lsbk_frame()
+{
+    if (lsbk_status())
+    {
+        WorkModule(0, 1.0f, 0x0f00031e);
+    }
+    else
+    {
+        WorkModule(0, 0.0f, 0x0f00031e);
+    }
+    if (global4 == 0x1eb || global4 == 0x1ec || global4 == 0x1ed)
+    {
+        kcv_set(9, 1.0f);
+    }
+    else if (kcv_i(9))
+    {
+        kcv_set(9, 0);
+        EffectModule(0x2723, lsbk_aura(), 0x1, 0x1);
+        EffectModule(0x2723, lsbk_fire(), 0x1, 0x1);
+    }
+}
+
+void lsbk_tell()
+{
+    WorkModule(0, kcv_f(2) + 1.0f, 0x0f00031d);
+}
+
+int lsbk_stage(int c, float m)
+{
+    float r;
+    if (m <= 0)
+    {
+        return 0x1;
+    }
+    r = (float)c / m;
+    if (r >= 1.0f) { return 0x5; }
+    if (r >= 0.75f) { return 0x4; }
+    if (r >= 0.5f) { return 0x3; }
+    if (r >= 0.25f) { return 0x2; }
+    return 0x1;
+}
+
+void lsbk_se()
+{
+    kcv_set(4, 0);
+    SoundModule(0x2710, lsbk_se_charge());
+}
+
+// Start's main: VAR_30 on before the ball is made, the B-reverse ready, the hand aura
+void lsbk_start_main()
+{
+    WorkModule(0, 1.0f, 0x0f00031e);
+    kcv_set(3, 0);
+    kcv_set(9, 1.0f);
+    EffectModule(0x2723, lsbk_aura(), 0x1, 0x1);
+    EffectModule(0x2723, lsbk_fire(), 0x1, 0x1);
+    EffectModule(0x2717, lsbk_aura(), 0x14, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0);
+    EffectModule(0x2717, lsbk_fire(), 0x14, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.6f, 0);
+    lsbk_se(); // the charge's start (Lucario's SpecialNStart ACMD)
+}
+
+void lsbk_start_rate()
+{
+    MotionModule(0x4, (float)MotionModule(0) / lsbk_start_len());
+}
+
+// the B-reverse (sb_brev_check)
+void lsbk_brev()
+{
+    float x;
+    if (kcv_i(3) != 0 || MotionModuleF(0x1) >= 4.0f * (float)MotionModule(0) / lsbk_start_len())
+    {
+        return;
+    }
+    if (WorkModuleF(0, 0x0f000110) >= -0.5f)
+    {
+        return;
+    }
+    kcv_set(3, 1.0f);
+    PostureModule(0x1);
+    PostureModule(0x2);
+    if (global18 != 0)
+    {
+        x = KineticModuleF(0xa, 0x2);
+        KineticModule(0x11, 0x2, -x, KineticModuleF(0xb, 0x2));
+        x = KineticModuleF(0xa, 0x3);
+        KineticModule(0x11, 0x3, -x, KineticModuleF(0xb, 0x3));
+    }
+}
+
+// Hold: the slowed rate (its main and every landing / take-off)
+void lsbk_hold_rate()
+{
+    MotionModule(0x4, (float)MotionModule(0) / (WorkModuleF(0, 0x5000000) * lsbk_slow()));
+}
+
+void lsbk_hold_main(float c)
+{
+    kcv_set(2, c);
+    lsbk_tell();
+    lsbk_hold_rate();
+}
+
+// Hold's loop (sb_charge): the slowed charge, a stage up's sound; Aura Sphere's charge loops stopped
+void lsbk_charge()
+{
+    float m;
+    float a;
+    int lv;
+    m = WorkModuleF(0, 0x5000000);
+    a = kcv_f(2);
+    lv = lsbk_stage((int)(a + 0.001f), m);
+    a = a + 1.0f / lsbk_slow();
+    if (a > m)
+    {
+        a = m;
+    }
+    kcv_set(2, a);
+    WorkModule(0x7, (int)(a + 0.001f), 0x10000083);
+    lsbk_tell();
+    if (lsbk_stage((int)(a + 0.001f), m) > lv)
+    {
+        lsbk_se();
+    }
+    SoundModule(0x2714, 0x2300a1);
+    SoundModule(0x2714, 0x2300a2);
+    SoundModule(0x2714, 0x2300a3);
+}
+
+// Max's loop: the Charge sound every 36 frames; Aura Sphere's full-charge ball and loop gone
+void lsbk_max()
+{
+    kcv_set(4, kcv_f(4) + 1.0f);
+    if (kcv_i(4) >= 36)
+    {
+        lsbk_se();
+    }
+    EffectModule(0x2723, 0x31e0016, 0x1, 0x1);
+    SoundModule(0x2714, 0x23005f);
+}
+
+// Shoot's loop: Spirit Bomb's 61 frames after the release
+void lsbk_shoot(int again)
+{
+    float f;
+    float n;
+    f = MotionModuleF(0x1);
+    if (f >= lsbk_release() && (kcv_i(6) == 0 || again))
+    {
+        n = (float)MotionModule(0) - lsbk_release();
+        if (n > 0)
+        {
+            MotionModule(0x4, n / lsbk_after());
+        }
+        kcv_set(6, 1.0f);
+    }
 }

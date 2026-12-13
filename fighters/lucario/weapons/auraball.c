@@ -733,7 +733,8 @@ void func_61()
 //     ceiling in its way (sb_terrain: the game's line test, Line_Test's MSC variables, passable platforms left out)
 //     the same, placed short of it; an absorber takes it; the native wall check, or its SB_LIFE frames, ends it
 //     (sb_phase 6).
-// Anything else (Kirby's copy of the move: kind 8) runs the vanilla scripts (sb_mode 0, VAR_0 0).
+// Anything else runs the vanilla scripts (sb_mode 0, VAR_0 0). v1.5: Kirby's copy (kind 8) is a Spirit Bomb too when
+// his VAR_30 is 1 (fighters/kirby/kirby.c lsbk_*: his Lucario copy's neutral special); without it, vanilla.
 // The ACMD (tools/lucario_spiritbomb_build.py): motions 4 and 5 in turn, a phase each (sb_play), each block making
 // its whole look after ending the others and Aura Sphere's own (0x31E0012 / 0x31E000F); it reads VAR_0 (what it is doing), VAR_1 (its hitbox radius, |FOLLOW),
 // VAR_2 / VAR_3 (small / final damage) and VAR_4 (the stage).
@@ -768,7 +769,7 @@ void func_61()
 #define SB_PEND 4                   // v1.3: frames after a connected hit to find the fighter it struck
 #define SB_SH_CHARGE 0x5            // v1.3: Lucario's VAR_29 (SLOTn_SHARED_5): his charge + 1 (0: not told)
 #define SB_SH_ON 0x6                // v1.2: Lucario's VAR_30 (SLOTn_SHARED_6): 1 while in his neutral special
-#define SB_KIRBY 8                  // Kirby: his copy of the move makes this ball too (vanilla)
+#define SB_KIRBY 8                  // Kirby: his copy of the move makes this ball too
 #define SB_KIRBY_D2 400.0f          //   a Kirby this near (20 units, squared) and nearer than the Lucario: his
 #define SB_SE_SHOT 0x230061         // XV2's Shot_L (snd_se_Lucario_Special_N03)
 #define SB_SE_HIT 0x230063          // XV2's Shot_Short (snd_se_Lucario_Special_N05)
@@ -911,6 +912,9 @@ float sb_d2(int s)
 // status one of the move's), wherever it is when it asks: v1 wanted him within 40 units of the ball and in Start
 // (0x152) when it was made, and the ball is not at his hand yet then (its place is set after), so the test failed by
 // where he stood: the vanilla Aura Sphere. -1 none, or a Kirby nearer than him within 20 (his copy's ball): vanilla.
+// v1.5 (kirby_copies_v1, the user: "give Kirby Lucario's spirit bomb copy ability"): a Kirby whose VAR_30 is 1 (his
+// Lucario copy's neutral special: fighters/kirby/kirby.c lsbk_*, every frame of Start / Hold / Max / Shoot) is an owner
+// as a Lucario is (the nearest of them wins); a Kirby without it (an older kirby.mscsb) still gives the vanilla ball
 int sb_find_owner()
 {
     int s;
@@ -930,7 +934,9 @@ int sb_find_owner()
         {
             d = sb_d2(s);
             if (WorkModuleF(0, 0x0f0000bd + 0x8 * s) == (float)SB_KIND &&
-                (WorkModuleF(0, 0x0f000340 + 0x8 * s + SB_SH_ON) != 0 || sb_in_nspecial(s)))
+                (WorkModuleF(0, 0x0f000340 + 0x8 * s + SB_SH_ON) != 0 || sb_in_nspecial(s)) ||
+                WorkModuleF(0, 0x0f0000bd + 0x8 * s) == (float)SB_KIRBY &&
+                WorkModuleF(0, 0x0f000340 + 0x8 * s + SB_SH_ON) != 0)
             {
                 if (best < 0 || d < bd)
                 {

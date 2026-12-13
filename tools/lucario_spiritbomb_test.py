@@ -629,6 +629,39 @@ def fire_path_tests(built):
     check('a Kirby 5 units, the Lucario 2: Spirit Bomb', p.G('sb_mode') == 1)
     _, b, p = make(lucario(150.0, on=1.0), {1: lucario(40.0, on=1.0)})
     check('two Lucarios in the move: the nearer\'s (slot 1)', p.G('sb_owner') == 1)
+    # v1.5 (kirby_copies_v1): a Kirby whose VAR_30 is 1 (his Lucario copy's Spirit Bomb, kirby.c lsbk_frame) owns it
+    def kirby(x, on=1.0, status=0x1EB):
+        sl = Slot(x, 0.0, 1.0, status, KIRBY)
+        sl.vars[0x0F00031E] = on
+        return sl
+    w = World()
+    w.slots[1] = kirby(3.0)
+    b, p = weapon('lucario', mscsb, w, 1, dict(x=0.0, y=0.0))
+    check('v1.5: a Kirby with VAR_30 1 (no Lucario): Spirit Bomb, his (slot 1)', p.G('sb_mode') == 1 and
+          p.G('sb_owner') == 1 and b.mode == 1.0)
+    _, b, p = make(lucario(150.0, on=1.0), {1: kirby(3.0)})
+    check('v1.5: a Kirby with VAR_30 1 5 units from it, a Lucario in his move 150: the Kirby\'s Spirit Bomb',
+          p.G('sb_mode') == 1 and p.G('sb_owner') == 1)
+    _, b, p = make(lucario(2.0, on=1.0), {1: kirby(5.0)})
+    check('v1.5: the Lucario nearer than the flagged Kirby: the Lucario\'s', p.G('sb_mode') == 1 and p.G('sb_owner') == 0)
+    w = World()
+    w.slots[1] = kirby(3.0, on=0.0)
+    b, p = weapon('lucario', mscsb, w, 1, dict(x=0.0, y=0.0))
+    check('v1.5: a Kirby with VAR_30 0 (an older kirby.mscsb): the vanilla ball', p.G('sb_mode') == 0 and b.mode == 0.0)
+    w = World()
+    w.slots[1] = kirby(3.0, on=0.0)
+    b, p = weapon('lucario', mscsb, w, 1, dict(x=0.0, y=0.0))
+    w.slots[1].vars[0x0F00031E] = 1.0
+    w.slots[1].vars[0x0F00031D] = 46.0
+    p.run(b.main1)
+    b.frame()
+    check('v1.5: a Kirby found at the ball\'s status 1, its charge his (VAR_29 = 45 + 1)', p.G('sb_mode') == 1 and
+          b.ints[0x10000007] == 45, b.ints.get(0x10000007))
+    b.ints[0x10000007] = 90
+    w.slots[1].status = 0x1EE
+    p.run(b.main2)
+    check('v1.5: the Kirby\'s full charge thrown: stage 5, flying', p.G('sb_lv') == 5 and b.mode == 2.0 and
+          b.status == 1)
     # the phases: motions 4 and 5 in turn (each a real motion change: the script from the top, its effects made)
     w, b, p = make(lucario(0.0, status=NSPECIAL), ball=(6.0, 10.0))
     p.run(b.main1)
@@ -1566,13 +1599,22 @@ def msc_sound_ids():
 
 def msc_sound_tests():
     print('--- the sounds (the MSC)')
-    ids = msc_sound_ids()
+    allids = msc_sound_ids()
+    # v1.5 (kirby_copies_v1): Kirby's Lucario copy plays XV2's Charge from his MSC (kirby.c lsbk_se_charge, as
+    # lucario.c's sb_se_charge); every other use is Lucario's / Mega Lucario's #defines
+    kirby = {v: [r for r, _n in us if r.startswith('fighters/kirby')] for v, us in allids.items()}
+    ids = {v: [(r, n) for r, n in us if not r.startswith('fighters/kirby')] for v, us in allids.items()}
+    ids = {v: us for v, us in ids.items() if us}
     named = {rel: {n for v in ids.values() for r, n in v if r == rel} for rel in SE_DEFINES}
     check('the MSC names the replaced tones\' IDs only in its #defines (SB_SE_* / SSB_SE_*), as '
           'tools/lucario_spiritbomb_sound.py has them', all(n is not None for v in ids.values() for _r, n in v) and
           named == SE_DEFINES and all(getattr(SND, n) == v for v, us in ids.items() for _r, n in us), ids)
-    check('Kirby\'s MSC (kirby.c, his weapons) names none of them', not any(
-        r.startswith('fighters/kirby') for v in ids.values() for r, _n in v))
+    klines = [line.split('//')[0] for line in open(os.path.join(ROOT, 'fighters/kirby/kirby.c'))]
+    klines = [line for line in klines if '0x230060' in line.lower()]
+    check('v1.5: Kirby\'s MSC (kirby.c, his weapons) names only XV2\'s Charge (0x230060), in code once, in '
+          'lsbk_se_charge (his Lucario copy\'s Spirit Bomb)', {v for v, rs in kirby.items() if rs} == {SND.SB_SE_CHARGE}
+          and set(kirby[SND.SB_SE_CHARGE]) == {'fighters/kirby/kirby.c'} and len(klines) == 1 and
+          'lsbk_se_charge' in klines[0], (kirby, klines))
 
 
 def acmd_ids(path):

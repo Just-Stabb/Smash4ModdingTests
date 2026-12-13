@@ -2693,3 +2693,118 @@ c00 head texture) on Kirby's crown, template Hero's `bravecap`; v7: a straight b
 narrowed to 6.96 wide so its bottom corners stand 4.2 from the body sphere's axis, lowered 1.43 until they sit on
 Kirby's skin (the walls' middles hidden in his body), his topknot (0.55) lifted up the back until it clears his skin,
 the shadow behind it painted over (see its docstring for v1 - v7). Every costume uses his c00 textures.
+
+## Added: Incineroar / Giga Mac Flash Fist / Lucario Spirit Bomb copies, Cementoss without a cooldown (`kirby_copies_v1`)
+
+Users: "Please port the Alolan Whip ropes, fur and Copy ability" (Incineroar: this is the copy ability; the ropes and
+fur are `fighters/gaogaen/`'s), "make Giga Mac's copy ability match what Giga Mac does", "make Giga Mac's trait
+Juggernaut and Wario's trait also juggernaut", "give Kirby Lucario's spirit bomb copy ability, and make Kirby's
+Cementoss copy ability have no cooldown". Package `kirby_copies_v1` (first called `kirby_copy_incineroar_gigamac_v1`):
+over Incineroar v3 and GigaMac v28.5. `fighters/kirby/README.md` has the summary, the files and what is approximated.
+
+The four copies share Kirby's free New_Var slots `0x0F000380` - `0x0F000399` (`kcv_*`, floats: 0 the previous motion
+frame, 1 a speed, 2 - 8 per copy, 9 the Lucario copy's hand aura), not MSC globals (Kirby is at 118 of 128).
+
+### Incineroar copy (kind `0x43`, trait Juggernaut)
+
+**Executable** (`tools/kirby_copy_more_cave.py`, region `kirby_copy_more` `0x04C24000` - `0x04C25000`, after
+`power_mul`; `0x04C22000` - `0x04C24000` left for the ropes' cave): copy_grant refuses kinds >= `0x3A`, so Incineroar
+is granted as **Bowser's copy** (`0xF`; his base: his vl load case loads Bowser's first, so the special params are
+there) with the marker int `0x100000A0` = `0x43`:
+- the row `(0x43, 0xF, 0x43, COPY_VOICE)` in `tools/gigamac_copy_cave.py`'s copy list (`0x04C13020`, in place of the end
+  mark; the end mark moves to `0x04C13030`). Every hook of that cave reads the list: the grant (r28 = `0xF`), the store
+  (`0x100000A4` = `0xF`, the marker), the copy resources (his slot loads as Bowser's: the loader, its other user, the
+  release) and his own Kirby-copy voice bank (`fighter/gaogaen/sound/snd_se_vc_Kirby_copy_Gaogaen.nus3bank`);
+- the names the resource loader reads for his slot: `0x030C4714` (the motion folder: `motion/gaogaenbody` for
+  `koopabody`) and `0x030C4834` (the hat: `model/gaogaencap` for `koopacap`), when `kirby_cem_copy_cave.py`'s
+  RES_KIND (`0x04C14008`) is `0x43`. Both words are already `kirby_cem_copy_cave.py`'s `bl`s (to `0x04C14140` /
+  `0x04C14164`): the new stubs (r12 and r7, plus r10 for the body) end with a `b` to those, so Cementoss's names still
+  work. Original words when vanilla: `cmpwi r10, 0` (`0x2C0A0000`), `lbz r11, 0(r7)` (`0x89670000`).
+- No article list (the lariat makes none). A second run prints nothing; it applies before or after the ropes' builder.
+  Test: `tools/kirby_copy_more_test.py PATCHED ORIGINAL` (unicorn, the executable's own code: the words changed, the
+  list rows, the grant / resources / voice bank for kinds 0 - `0x50`, Cementoss's names kept).
+
+**MSC** (`kirby.c` "Copy: Incineroar", `gaok_*`): Bowser's copy status (`0x1F6`) with the marker runs Ultimate's Kirby
+Darkest Lariat instead of the fire breath (without the marker: an Incineroar in the match and no Bowser,
+`gaok_guess`). From Ultimate's `game_specialn` / `game_specialairn` (lua2cpp_gaogaen; Kirby's copy runs Incineroar's
+own script with its `KIND == KIRBY` branches): the opening hit at 5 (17 / 13 / 13 %, hitlag x1.2), then 12 / 10 / 10
+at 9 and 15, 11 / 9 / 9 at 23 and 29, 10 / 8 / 8 at 37 and 42, 8 / 6 / 6 at 50 and 56, each out 2 frames (42: 3) then
+shrunk to 0.1 (Ultimate's `set_size`, the hit records kept), 45 degrees, KBG 47 - 50 / 40, BKB 85 / 80, rehit 15 /
+30 (air); the air's first hit smaller. Invincible on the ground 5 - 7. Stick drift from `param_special_n`
+(accel 0.075 up to 0.5, braking 0.01; in the air it rises 0.4, then falls 0.06 a frame down to 1.1). Actionable at 85
+(Incineroar's motion_list cancel frame), over at 118. Effects, sounds and rumble from Ultimate's Kirby copy scripts
+(`kirby copy/GaogaenSpecialN`, `GaogaenSpecialAirN`): `gaogaen_lariat_start` at 5, six `gaogaen_lariat` turns every
+8 frames from 8, `sys_whirlwind_l` / `_r` and `sys_atk_smoke` / `sys_down_smoke` on the ground; the voice and
+`se_gaogaen_special_n01` at 1, n02 - n05 at 19 / 33 / 45 / 58. `gaok_tint()` 1: each lariat tinted with Incineroar's
+own per-costume colour table for Kirby's costume (v3's colours; Ultimate's Kirby script sets none: 0 draws it as the
+bank does). The copy motion's own scripts are silenced. Trait Juggernaut (`kirby_copy_trait`).
+
+**Files:** `motion/gaogaenbody` (`tools/kirby_gao_copy_motions.py`: Incineroar's own 118-frame SpecialN /
+SpecialAirN retargeted onto Kirby into the Bowser copy's loop slots `0x215` / `0x221`); `model/gaogaencap/c00 - c07`
+(`tools/kirby_gao_copy_hat.py`: the top of his head - the black cap, ears, the red stripe and brows - from each
+costume's own model and textures, fitted on Kirby's crown); the voice bank and `soundlabeltable.bin` row `0x6E`
+(`tools/kirby_gao_copy_sound.py`: Ultimate's `vc_kirby_copy_gaogaen_01` as tone 0, Darkest Lariat's five sounds as
+tones 4 - 8, ids `0x6E0004` - `0x6E0008`; the table is Incineroar v2's with that row grown).
+
+### Giga Mac copy (kind `0x49`): the Flash Fist (trait Juggernaut)
+
+Since GigaMac v18 his neutral special is the **Flash Fist** (`fighters/gigamac/gigamac.c` `gm_ns_*`): no charge and
+no release; the startup plays and the punch comes out by itself, every hitbox his MSC's (his game scripts for it are
+empty). Kirby's copy used to bind those empty scripts (no hitbox) and, at a full charge, Little Mac's lunge with Giga
+Mac's big boxes. Now Kirby's Little Mac copy statuses (they mirror Little Mac's: `0x213` = Giga Mac's `0x157`, the
+startup; `0x217` = `0x15B`, the punch) run Giga Mac's move with his numbers (`gmk_*` = `gm_ns_*`):
+- `0x213` at rate 1, the punch at its frame 19; in the air his gravity x 0.75.
+- `0x217`: the pull windboxes at frame 1, the line at 2 (half) and 3 (to 1010 ahead): 17 %, 48 degrees, KBG 75, BKB 80,
+  hitlag x2, r 6, shield damage 0; gone at 6, then the rest at rate 0.729 to frame 49; barely forward (0.5, braking
+  0.05); in the air the vertical speed stops 8 frames, then a gentle fall.
+- the release's quake, the hit's stronger quake and rumble, the 12-frame white / blue flash on a connection.
+- effects: his blue Flash Fist set (the fist's glow in the startup, the fist flash, the white shockwave cone, the blue
+  gust, the 16-particle line, v21's core beam and v22's travelling slash), at Kirby's fist (4 up, the effects 10
+  nearer); Little Mac's bank loads with him. Kirby's own Little Mac copy scripts still give the sounds, rumble and dust.
+- The KO punch is unchanged (as GigaMac v3 set it up, above): when the copy's KO punch is available, `0x219` runs
+  Giga Mac's own KO Uppercut game script; the KO meter rules are the Little Mac copy's, untouched. The hat is Little Mac's (no Giga Mac hat exists; Kirby's Little Mac copy
+  look). Trait Juggernaut (already: `kirby_copy_trait`).
+- Left out (Giga Mac's own executable / weapon code): the body boxes and the clank win (`gigamac_nspec_cave.py`, kind
+  `0x49` only: Kirby's line has Clang 0), the shield stun / slide, the hit burst sound (Little Mac's se bank).
+
+### Wario trait
+
+`kirby_copy_trait()`: kind `0x16` (Wario) is **Juggernaut** (was Normal); Giga Mac (`0x49`) is already Juggernaut.
+`docs/character-traits.md` has the row.
+
+### Lucario copy: Spirit Bomb (trait Normal)
+
+Kirby's Lucario copy statuses (`0x1EB` Start, `0x1EC` Hold, `0x1ED` Max, `0x1EE` Shoot) run Lucario's v1 game scripts
+(the ball made at Start's frame 0, thrown at Shoot's 9). `kirby.c` "Copy: Lucario's Spirit Bomb" (`lsbk_*`) makes the
+rest as Lucario v1.4 does (`lucario.c` `sb_*`):
+- **whose ball:** Kirby's VAR_30 (`0x0F00031E`, the ball's SLOTn_SHARED_6) is 1 in those four statuses (set in Start's
+  main before the ball is made, then every frame), else 0; VAR_29 (`0x0F00031D`) is his charge + 1. Lucario's
+  `auraball.c` v1.5 takes such a Kirby as its owner (`sb_find_owner`: kind 8 with the flag, beside Lucario), so the
+  ball's Spirit Bomb flight, stages, tracking, latch, final hit, burst, look and sounds are Lucario's, by the charge.
+- the charge 1.25 x slower (112.5 frames to full); XV2's Charge sound (`0x230060`, Lucario's bank) at each stage up
+  and every 36 frames at full; Aura Sphere's charge loops stopped; Kirby's voice kept.
+- Start lasts 18 frames, the B-reverse in its first 4; no cancel window in Start / Hold / Max (shield / dodge, the
+  release and a hit are the exits, as v1.4); Shoot: the ball thrown at 9, then 61 frames.
+- XV2's charge aura and fire on his right hand from Start, ended out of Start / Hold / Max; Aura Sphere's full-charge
+  ball on him ended.
+- **Aura rules:** no Aura Charges for Kirby (his copy has no taunt levels and no Mega Lucario); the ball's aura is
+  the native one, from Kirby's damage as with the vanilla Aura Sphere copy, and scales its damage / size / speed as
+  Lucario's. Trait stays Normal. Lucario and Mega Lucario are unchanged (`lucario_msc_test.py`,
+  `lucario_spiritbomb_test.py`).
+- Approximated: the animations are Kirby's own Aura Sphere ones retimed (Start 14 -> 18 frames, Shoot 65 / 58 -> the
+  9 + 61), not Lucario's XV2 motions retargeted.
+
+### Cementoss copy: no cooldown
+
+`cemk_no_cooldown()` 1: the magazine is filled again after each throw (still 5 shots a magazine, no reload timer),
+so `func_2349` never refuses the special. Cementoss himself keeps his.
+
+### Tests
+
+- `tools/kirby_copies_msc_test.py KIRBY.mscsb BASE_KIRBY.mscsb [kirby.c BASE_kirby.c]` (the MSC VM): the traits
+  against the base, the lariat (frames, boxes, invincibility, effects, sounds, drift, the cancel), the Flash Fist
+  (the phases, the boxes, the effects, the air stall, the cut paths), the Spirit Bomb (the flags, the rates, the
+  charge, the sounds, the B-reverse, the aura), Cementoss's no cooldown.
+- `tools/kirby_copy_more_test.py` (the executable), `tools/kirby_newcopy_test.py`, `tools/kirby_cem_copy_msc_test.py`
+  (the no-cooldown rule), `tools/lucario_spiritbomb_test.py` (the v1.5 Kirby owner), `tools/lucario_msc_test.py`,
+  `tools/msc_stack_check.py`.
