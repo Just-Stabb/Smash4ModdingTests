@@ -23,6 +23,17 @@
   "max_bones": 143,
   "joints": [],
   "have": null,
+  "keep_bones": [
+   "HornBLa",
+   "HornBLb",
+   "HornBRa",
+   "HornBRb",
+   "HornFL",
+   "HornFR",
+   "HornL",
+   "HornR"
+  ],
+  "_keep_bones": "v7: the eight keyframed belt-flame bones (the flame cards' skin): the 143 cut had folded HornBRa / HornFL / HornFR / HornR into Feeler (half the flames stood still); all kept, the cut merges DownlipC, DownlipC_offset, TailCe and TeethL1 instead (the fewest-vertex leaves after them: the lower lip's centre and a tooth ride the jaw, the tail's tip its previous segment)",
   "_max_bones": "v1's count (README v1: 143 bones on Bowser's koopa profile, no table-1 joints); v1's own skeleton isn't kept, so this is today's converter at that count (Bowser's horn stand-ins HornBRa / HornFL / HornFR / HornR folded)"
  },
  "motions": {
@@ -153,5 +164,9 @@
    "{pkg}"
   ],
   "_build_args": "MODEL KOOPA PKG: {base} = vanilla fighter/koopa (port_sources base_fighter_dirs.koopa); edits the package in place, after the scripts step"
+ },
+ "air_once": {
+  "_comment": "v7: Ultimate's once-an-airtime specials (INVALID_SPECIAL_AIR_S; port_check S39): status -> the MSC gate",
+  "0x153": "gao_s_ok"
  }
 }

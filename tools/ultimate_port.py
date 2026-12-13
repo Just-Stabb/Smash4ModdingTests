@@ -250,6 +250,9 @@ def plan(name, out):
     m = cfg.get('model', {})
     joints = ['--joints', ','.join(m['joints'])] if m.get('joints') else []
     have = ['--have', m['have']] if m.get('have') else []
+    # model.keep_bones: bones the --max-bones cut must keep (merged others instead): Incineroar's keyframed belt-flame
+    # bones HornBRa / HornFL / HornFR / HornR (v7: the cut folded them into Feeler, half his flames stood still)
+    have += ['--keep-bones', ','.join(m['keep_bones'])] if m.get('keep_bones') else []
     # model.snake: Sephiroth's EdgeBladeL (tools/snake_sword.py), table 1 after the joints; a JSON spec or true
     snake = (['--snake'] + ([os.path.join(ROOT, 'fighters', name, m['snake'])] if isinstance(m['snake'], str) else [])
              if m.get('snake') else [])

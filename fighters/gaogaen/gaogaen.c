@@ -697,7 +697,7 @@ int func_43()
     {
         if (WorkModule(0x15, 0x1e000063))
         {
-            if (func_72(global25))
+            if (func_72(global25) && gao_s_ok())
             {
                 func_16(0x153, 0x1);
                 return 0x1;
@@ -1260,7 +1260,7 @@ int func_58()
     {
         if (WorkModule(0x15, 0x1e000063))
         {
-            if (func_72(global25))
+            if (func_72(global25) && gao_s_ok())
             {
                 func_16(0x153, 0x1);
                 return 0x1;
@@ -14125,7 +14125,7 @@ void func_715()
     {
         if (global24 & 0x2000)
         {
-            if (func_72(global25))
+            if (func_72(global25) && gao_s_ok())
             {
                 func_16(0x153, 0x1);
                 return;
@@ -14807,7 +14807,7 @@ void func_730()
     {
         if (WorkModule(0x15, 0x1e000063))
         {
-            if (func_72(global25))
+            if (func_72(global25) && gao_s_ok())
             {
                 if (global24 & 0x2000)
                 {
@@ -37478,17 +37478,66 @@ void func_2317()
     func_33();
     func_22(0x229, 0, 1.0f);
     GroundModule(0x2710, 0x5);
-    // Alolan Whip: Ultimate's air start (0x720581d4b0) moves him by the motion energy alone (SpecialAirSStart's root
-    // dashes 34.9 x special_air_s_start_speed_mul 1.3 forward: motion table flag 0x4): no fall, his momentum dropped.
-    // v6: the air motion type 0x11 (FIGHTER_KINETIC_TYPE_MOTION_AIR, Ultimate's CONST[1072]); v4 / v5's 0x6 has no
-    // motion energy (the exe's type set-up 0x02E7A4DC: 0x6 resets the stop energy only), so he stood still
+    // Alolan Whip v7: Ultimate's air start (SPECIAL_S main 0x7205804070, its kinetic helper 0x720581d4b0 and sub
+    // 0x7205823970), by the phases game_specialairsstart's flags set (gao_s_air_kinetic): frame 0 his fall and his
+    // speed braking, MOVE_START (1) the motion energy alone (the root's dash, special_air_s_start_speed_mul: in
+    // SpecialAirSStart's root), MOVE_END (39) gravity from 0 and his speed braking at his air brake, AIR_CONTROL (67)
+    // the drift; then Fall. v6 had the motion type from frame 0 to the end: Smash 4's type 0x11 has no gravity energy
+    // (the exe's type set-up, tools/gaogaen_kinetic_test.py), so he hung in the air ("stalls but never begins
+    // falling"). Once an airtime (Ultimate's INVALID_SPECIAL_AIR_S, on in SPECIAL_S main: gao_s_ok / gao_frame)
+    gao_s_air_used = 0x1;
+    gao_s_air_phase = 0;
+    gao_s_air_kinetic(0);
+    func_78(func_2318);
+}
+
+// Alolan Whip's air kinetics by phase: 0 his fall, his speed braking (Ultimate's frame 0: CONST[1072]'s gravity, the
+// stop energy from his speed, AIR brake); 1 the motion energy alone (MOVE_START: gravity, control, stop cleared);
+// 2 gravity from 0 and his speed braking (MOVE_END / FLAG_ENABLE_GRAVITY); 3 phase 2 with the air drift
+// (AIR_CONTROL: the control energy, his air speed x special_s_attack_after_control_speed_x_stable). On Smash 4's air
+// motion type 0x11 (motion energy only) with the others set and enabled on it, as gao_lw_kinetic
+void gao_s_air_kinetic(int phase)
+{
+    float vx;
+    float vy;
+    vx = KineticModuleF(0, 0xffffffff);
+    vy = KineticModuleF(0x1, 0xffffffff);
+    if (phase >= 0x2)
+    {
+        vy = 0;
+    }
     func_2270();
     KineticModule(0, 0x11);
-    func_78(func_2318);
+    GroundModule(0x2710, 0x5);
+    if (phase == 0x1)
+    {
+        return;
+    }
+    KineticModule(0xc, 0);
+    KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
+    KineticModule(0xb, 0x1);
+    KineticModule(0xe, 0x3, 0x9, vx, 0, 0, 0, 0);
+    KineticModule(0x10, 0x3, GAO_AIR_BRAKE_X, 0);
+    KineticModule(0xb, 0x3);
+    if (phase == 0x3)
+    {
+        gao_s_air_control();
+    }
+}
+
+// the air drift (Ultimate's AIR_CONTROL: the CONTROL energy reset from 0, stable speed his air speed x
+// special_s_attack_after_control_speed_x_stable; its accel x special_s_attack_after_control_speed_x_mul 0.9 isn't
+// set: Smash 4's control energy takes his own)
+void gao_s_air_control()
+{
+    KineticModule(0xe, 0x2, 0, 0, 0, 0, 0, 0);
+    KineticModule(0x15, 0x2, WorkModuleF(0, 0x3000016) * GAO_S_CONTROL_STABLE, 100.0f);
+    KineticModule(0xb, 0x2);
 }
 
 void func_2318()
 {
+    float f;
     if (CancelModule(0x2713) == 0x1 && (func_39() != 0 || func_41() != 0))
     {
         return;
@@ -37503,6 +37552,22 @@ void func_2318()
         func_16(0xe, 0);
         return 0x1;
     }
+    f = MotionModuleF(0x1);
+    if (gao_s_air_phase == 0 && f >= GAO_S_AIR_MOVE_START)
+    {
+        gao_s_air_phase = 0x1;
+        gao_s_air_kinetic(0x1);
+    }
+    if (gao_s_air_phase == 0x1 && f >= GAO_S_AIR_MOVE_END)
+    {
+        gao_s_air_phase = 0x2;
+        gao_s_air_kinetic(0x2);
+    }
+    if (gao_s_air_phase == 0x2 && f >= GAO_S_AIR_CONTROL)
+    {
+        gao_s_air_phase = 0x3;
+        gao_s_air_control();
+    }
 }
 
 void func_2319()
@@ -37514,17 +37579,15 @@ void func_2319()
     func_22(0x23d, 0, 1.0f);
     if (global18 == 0x2)
     {
-        // Alolan Whip v4: Ultimate's air catch (0x720581d4b0): special_air_s_catch_speed_x_mul of his speed braking
-        // special_air_s_catch_brake_x, falling special_air_s_catch_accel_y up to special_air_s_catch_speed_y_max
+        // Alolan Whip v7: Ultimate's air toss (SPECIAL_S_THROW main 0x72058048c0): the motion, gravity and control
+        // energies cleared, the stop energy special_air_s_catch_speed_x_mul of his speed braking
+        // special_air_s_catch_brake_x: he hangs while he throws (_accel_y / _speed_y_max are loaded, never used).
+        // v4 - v6 fell at those on the FALL type 0 (its control energy on: a drift Ultimate doesn't have)
         vx = KineticModuleF(0, 0xffffffff) * GAO_S_AIR_CATCH_X_MUL;
         func_2270();
-        KineticModule(0, 0);
+        KineticModule(0, 0x11);
         GroundModule(0x2710, 0x5);
-        KineticModule(0xe, 0x1, 0, 0, 0, 0, 0, 0);
-        KineticModule(0xf, 0x1, -GAO_S_AIR_CATCH_ACCEL);
-        KineticModule(0x15, 0x1, GAO_S_AIR_CATCH_VY_MAX);
-        KineticModule(0x14, 0x1, GAO_S_AIR_CATCH_VY_MAX);
-        KineticModule(0xb, 0x1);
+        KineticModule(0xc, 0);
         KineticModule(0xe, 0x3, 0x9, vx, 0, 0, 0, 0);
         KineticModule(0x10, 0x3, GAO_S_AIR_CATCH_BRAKE, 0);
         KineticModule(0xb, 0x3);
@@ -37615,6 +37678,14 @@ void func_2325()
     {
         func_22(0x235, 0, 1.0f);
     }
+    // v7: in the air Ultimate's S_LARIAT / S_SHOULDER (0x7205805c50 / 0x7205805550): the motion energy alone (he
+    // hangs), from FLAG_ENABLE_GRAVITY gravity from 0, from AIR_CONTROL the drift; their end Fall. v6 kept the
+    // toss's kinetics (falling 0.01 a frame up to 0.05: "floats in place after finishing his attack")
+    gao_s_air_phase = 0x1;
+    if (global18 == 0x2)
+    {
+        gao_s_air_kinetic(0x1);
+    }
     func_78(func_2326);
 }
 
@@ -37641,6 +37712,36 @@ void func_2326()
     {
         func_16(0x16, 0);
         return 0x1;
+    }
+    if (global18 == 0x2)
+    {
+        gao_s_hit_kinetic();
+    }
+}
+
+// the hit's air phases (func_2325): FLAG_ENABLE_GRAVITY / AIR_CONTROL at the Lariat's frames, else the Shoulder's
+void gao_s_hit_kinetic()
+{
+    float f;
+    float g;
+    float c;
+    f = MotionModuleF(0x1);
+    g = GAO_S_SHOULDER_GRAVITY;
+    c = GAO_S_SHOULDER_CONTROL;
+    if (gao_s_lariat)
+    {
+        g = GAO_S_LARIAT_GRAVITY;
+        c = GAO_S_LARIAT_CONTROL;
+    }
+    if (gao_s_air_phase == 0x1 && f >= g)
+    {
+        gao_s_air_phase = 0x2;
+        gao_s_air_kinetic(0x2);
+    }
+    if (gao_s_air_phase == 0x2 && f >= c)
+    {
+        gao_s_air_phase = 0x3;
+        gao_s_air_control();
     }
 }
 
@@ -38516,6 +38617,30 @@ int gao_hi_air_start;
 int gao_hi_fall2;
 float gao_hi_vx;
 int gao_hi_next;
+int gao_hi_turned;
+
+// v7: the start's turn, Ultimate's SPECIAL_HI loop (0x720581cfa0): until it has turned once (FLAG C[46556]) and while
+// the frame is under special_air_hi_fall_play_all_rise_frame (10), the stick past special_hi_lr_stick_x either way
+// faces him that way (PostureModule::set_stick_lr, update_rot_y_lr). v1 - v6 checked the stick held back at the
+// status's first frame only ("can't turn up special's leap before it happens")
+void gao_hi_turn(float f)
+{
+    float x;
+    if (gao_hi_turned || f >= GAO_HI_TURN_LR_FRAME)
+    {
+        return;
+    }
+    x = ControlModuleF(0);
+    if (x > GAO_HI_LR_STICK || x < -GAO_HI_LR_STICK)
+    {
+        if (x * PostureModuleF(0) < 0)
+        {
+            PostureModule(0x1);             // reverse_lr (docs/native-notes.md "Facing"), then the model's turn
+            PostureModule(0x2);
+        }
+        gao_hi_turned = 0x1;
+    }
+}
 
 int gao_hi_pre()
 {
@@ -38571,11 +38696,8 @@ void gao_hi_main()
         {
             gao_hi_air_start = 0x1;
         }
-        if (ControlModuleF(0) * PostureModuleF(0) < -GAO_HI_LR_STICK)
-        {
-            PostureModule(0x1);             // reverse_lr (docs/native-notes.md "Facing"), then the model's turn
-            PostureModule(0x2);
-        }
+        gao_hi_turned = 0;
+        gao_hi_turn(0);
         gao_hi_vx = KineticModuleF(0, 0xffffffff) * GAO_HI_START_X_MUL;
         vy = KineticModuleF(0x1, 0xffffffff) * GAO_HI_START_Y_MUL;
         if (gao_hi_air_start)
@@ -38669,6 +38791,11 @@ void gao_hi_main()
         KineticModule(0xe, 0x3, 0x9, GAO_HI_BOUND_VX * PostureModuleF(0), 0, 0, 0, 0);
         KineticModule(0x10, 0x3, GAO_HI_BOUND_BRAKE, 0);
         KineticModule(0xb, 0x3);
+        // v7: the drift (HI_BOUND main 0x720580a6c0: the CONTROL energy reset and enabled, its speed max his air
+        // speed x special_hi_bound_control_x_mul); v4 - v6 had none ("can't drift during the bounce")
+        KineticModule(0xe, 0x2, 0, 0, 0, 0, 0, 0);
+        KineticModule(0x15, 0x2, WorkModuleF(0, 0x3000016) * GAO_HI_BOUND_CONTROL_X_MUL, 100.0f);
+        KineticModule(0xb, 0x2);
     }
     MotionModule(0x1, gao_hi_motion(), 0, 1.0f);
     func_78(gao_hi_loop);
@@ -38694,6 +38821,7 @@ void gao_hi_loop()
     gao_hi_armor(f);
     if (gao_hi_phase == 0)
     {
+        gao_hi_turn(f);
         if (gao_hi_air_start == 0 && global18 == 0 && f >= 6.0f)
         {
             func_20(0x2);                    // Ultimate's SA_SET(SITUATION_KIND_AIR) at 6: the air motion type
@@ -39352,9 +39480,10 @@ void gao_frame()
 {
     float p;
     int k;
-    if (global18 != 0x2)
+    if (gao_air_reset())
     {
-        gao_lw_air_used = 0;                // Revenge's air stall: back on the ground / a ledge
+        gao_lw_air_used = 0;                // Revenge's air stall (v7: Ultimate's reset rules, gao_air_reset)
+        gao_s_air_used = 0;                 // v7: the air Alolan Whip
     }
     k = gao_rv_ukind();
     if (k != gao_rv_kind)
@@ -39421,3 +39550,42 @@ void gao_frame()
 int gao_s_lariat;
 int gao_s_early;
 float gao_s_rate;
+int gao_s_air_phase;
+// v7: Ultimate's FIGHTER_GAOGAEN_INSTANCE_WORK_ID_FLAG_INVALID_SPECIAL_AIR_S (on in SPECIAL_S main: one air Alolan
+// Whip an airtime; its callback 0x7205800d00 unables the SPECIAL_S transition while it's on): gao_s_ok, gao_frame
+int gao_s_air_used;
+
+// may he start Alolan Whip (the four SPECIAL_S transitions): not when an air one already went this airtime
+int gao_s_ok()
+{
+    if (global18 == 0x2 && gao_s_air_used)
+    {
+        return 0;
+    }
+    return 0x1;
+}
+
+// v7: the air specials' once-an-airtime flags off as Ultimate's FighterSpecializer_Gaogaen (main.bin 0xab88e0): on
+// the ground, a ledge or in water, or entering CATCH_CUT / CATCH_JUMP / CAPTURE_CUT / CAPTURE_JUMP or a damage status
+// (DAMAGE, DAMAGE_AIR, DAMAGE_FLY, DAMAGE_FLY_ROLL, DAMAGE_FLY_METEOR: Smash 4's 0x3C / 0x3D / 0x42 / 0x43, 0x45 -
+// 0x48), and at a KO / rebirth (0xab83c0 offs them all: 0xB1 / 0xB2)
+int gao_air_reset()
+{
+    if (global18 != 0x2)
+    {
+        return 0x1;
+    }
+    if (global4 == 0x3c || global4 == 0x3d || global4 == 0x42 || global4 == 0x43)
+    {
+        return 0x1;
+    }
+    if (global4 >= 0x45 && global4 <= 0x48)
+    {
+        return 0x1;
+    }
+    if (global4 == 0xb1 || global4 == 0xb2)
+    {
+        return 0x1;
+    }
+    return 0;
+}

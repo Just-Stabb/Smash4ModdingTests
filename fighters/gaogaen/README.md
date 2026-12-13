@@ -494,3 +494,123 @@ shipped. The user's installed `data/sound/config/commonsoundtable.csb` (sent aft
 - `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4, kirby_copies_v1, v5, v6 and the user's
   result_param.bin / soundlabeltable.bin / commonsoundtable.csb (`--rpx` v5's executable): 0 errors, 53 warnings
   (A4: no victory fanfare record in bgm_fighter.fbb, a warning; noted in the package README).
+
+## v7 (`$S/incineroar_v7.zip`, installed over v6): the v6 report's items
+
+No executable change (v5's c5f30431 stays). The package is `gaogaen.mscsb`, `motion/body`, `bodyentry`, `bodyresult` and
+`bodyroutemap` `main.pac`, and `model.nud` / `metal.nud` / `model.vbn` / `model.nut` for c00 - c07 and l00 - l07 (the
+.nut is v5's to the byte; it is shipped with the .nud as port_check M5 asks). The vl file, the face / eyelid packs and
+everything else stay v6's.
+
+**Up special (Cross Chop): drift on the bounce, turning the leap.** Read from Ultimate's code:
+- SPECIAL_HI's loop (lua2cpp_gaogaen 0x720581cfa0) turns him **once**, toward the stick, when |stick x| >
+  `special_hi_lr_stick_x` 0.3, while the frame is under 10 (`special_air_hi_fall_play_all_rise_frame`).
+- v6 checked the back stick on the first frame only. Now `gao_hi_turn` runs every frame of the start until 10, once
+  (`gao_hi_turned`).
+- HI_BOUND's main (0x720580a6c0) resets and enables the **control energy**, its max speed = his air speed ×
+  `special_hi_bound_control_x_mul` 0.5. v6 had no control energy there, so he couldn't drift. Now the same (energy 2
+  reset, limit `WorkModuleF(0, 0x3000016)` × 0.5, enabled).
+
+**Air side special (Alolan Whip): the stall, the fall, once per airtime.** Ultimate's SPECIAL_S main 0x7205804070 / sub
+0x7205823970, with the flags game_specialairsstart sets:
+- frame 0: gravity on, the stop energy braking from his speed;
+- MOVE_START (frame 1): the motion energy alone (the stall);
+- MOVE_END (frame 39): gravity on from 0, the stop energy braking at his air brake (`GAO_AIR_BRAKE_X` 0.015);
+- AIR_CONTROL (frame 67): the control energy on, max speed his air speed × `special_s_attack_after_control_speed_x_stable`
+  0.7.
+
+v6 put the whole move on Smash 4's kinetic type 0x11 only. On the real exe (`tools/gaogaen_kinetic_test.py`, unicorn on
+c5f30431) 0x11 enables the motion energy alone, with no gravity or control: so he "air stalls but never begins falling".
+Now `gao_s_air_kinetic` steps through the phases on top of 0x11 (KineticModule resets / enables). On the exe: from frame
+39 he falls -0.126 a frame, accelerating to his max fall of -1.76; his x speed brakes.
+
+**Once per airtime.** Ultimate sets INVALID_SPECIAL_AIR_S on the air start. The fighter specializer clears it
+(main.bin 0xab88e0) on the ground, a cliff or water, at rebirth, and on entering CATCH_CUT, CATCH_JUMP, CAPTURE_CUT,
+CAPTURE_JUMP, DAMAGE, DAMAGE_AIR, DAMAGE_FLY, DAMAGE_FLY_ROLL and DAMAGE_FLY_METEOR. Here:
+- the 4 places that change to 0x153 test `gao_s_ok()`;
+- `gao_air_reset()` (in `gao_frame`) clears the flag in the Smash 4 equivalents: not in the air, or in status 0x3c,
+  0x3d, 0x42, 0x43, 0x45 - 0x48, 0xb1 or 0xb2.
+
+Down special's flag (`gao_lw_air_used`) uses the same reset.
+
+**Air side special after the hit: a gentle fall.** S_LARIAT (0x7205805c50) and S_SHOULDER (0x7205805550) run the motion
+alone until FLAG_ENABLE_GRAVITY (Lariat 50, Shoulder 42), then gravity from 0, then the drift from AIR_CONTROL (58 /
+52). v6 left them on 0x11 alone, so he floated. Now `gao_s_hit_kinetic` does the same.
+
+The air toss (SPECIAL_S_THROW, 0x72058048c0) has **no gravity** in Ultimate: the stop energy runs at 0.2 × his speed
+(`special_air_s_catch_speed_x_mul`), braking 0.25 (`_brake_x`). Its `_accel_y` / `_speed_y_max` are loaded but never
+used, so v6's 0.01 / 0.05 slow sink is gone.
+
+**Down special (Revenge) in the air.** v6's stall already matched Ultimate's code (`special_air_lw_speed_y_mul` etc.):
+- his own gravity (0.126) and max fall (1.76) are small, so the stall looks like a normal fall;
+- only the once-per-airtime reset rules are new here (above).
+
+**Belt flames.** Ultimate has no swing physics for him: no swing.prc, his `update.prc` only lists the bones, the
+model.nuanmb is empty, and no helper bone drives a Horn bone. So the flame cards (`gaogaen_emissivefur_beltfire`) move
+only by his motions' keyframes on Feeler + the 8 Horn bones:
+- **108 of Ultimate's 367 animations move them.** The other 259 hold them still, wait, walk, run and jumps among them
+  (Ultimate's a00wait1 / a02run: every Horn track is 1 key).
+- **Fix:** v1's 143-bone cut had folded HornBRa / HornFL / HornFR / HornR into Feeler, so half the flames stood still
+  even in the 108. Now port.json `model.keep_bones` keeps all 8 (`ultimate_fighter.py --keep-bones`). The cut takes the
+  next fewest-vertex leaves instead:
+  - DownlipC (40 face vertices) goes to Jaw;
+  - TeethL1 to TeethL1_offset (its own child);
+  - TailCe (34 vertices) to Roottail;
+  - DownlipC_offset (no vertices).
+- **Rebuilt:** c00 - c07 with every motion pac (body, entry, result, routemap) and l00 - l07 (`low-models`, with cNN's
+  ids as installed).
+- **Unchanged:**
+  - the joint table (every ACMD joint id names the same bone: hitboxes, effects);
+  - the .nut, the mesh list and every material's texture refs;
+  - the beltfire polygon's vertices (now skinned to all 8 Horns again: 19 - 24 vertices on each of the 4 that were folded);
+  - Kirby's copy (its own gaogaencap / gaogaenbody, not his skeleton).
+
+**The opponent "scrunched into a ball" during side special (item 8).** Bowser's grab status 0xBE makes the victim play
+the thrower's victim slots (`E01SpecialS*Zitabata` while held, `E01Thrown*` in the throws). Those animate the 26
+standard bones only (positions only on TransN / HipN / ThrowN; vanilla ThrowN at (0, -10.69, -0.28)). Ultimate's victim
+animations (e01thrown*, d01gaogaenspecials*) are on the same skeleton (Throw (0, -10.688, -0.282)).
+- **Cause:** v1 - v6 converted them onto Incineroar's own 143 bones, a position, rotation and scale on every bone at his
+  lengths. On another fighter that draws a small curled heap. The throws' victims had the same fault.
+- **Fix:** `ultimate_fighter.py` victim slots (`victim_omo`, `victim-slots`) write the standard bones only, as vanilla
+  does.
+- **Held pose:** Ultimate's SwingGaogaenCatched plays the victim's own `capture_pulled_hi` (lua2cpp_common
+  0x720028a510). Here `e02capturepulledhi` is used, held on its last frame for 240 frames. The 3 zitabata slots are the
+  held pose.
+- **Throws:** all 12 `E01Thrown*` come from Ultimate's e01thrown*.
+- New port_check **S37 victim-skeleton** (ERROR).
+
+APPROXIMATED:
+- Ultimate plays each victim's own capture_pulled_hi; Smash 4 plays the thrower's slot, so everyone gets Incineroar's
+  `e02capturepulledhi`, bent onto their own bones.
+- Ultimate's victim then runs to the ropes, bounces and takes the lariat in its own statuses: SWING_GAOGAEN_* (the
+  rope run / bounce / hit motions are the victim's own). Here the victim stays in 0xBE held at ThrowN until the release,
+  so the run / bounce / lariat-damage poses are not played. They would need the victim moved into other statuses from
+  the thrower's MSC; that was not attempted.
+
+**Ropes (not done).** Ultimate's ropes are articles (`model/rope` 9 bones, 7 meshes; `rope2` for the Final Smash;
+`motion/rope/c00` d01specialsappear / bend / wait / end). FighterSpecializer_Gaogaen::generate_rope places them, which
+is native code.
+- **Why not:** Smash 4 creates and loads an article (its model resource, its motion) from per-kind tables in the
+  executable. Bowser's only article (the breath) has no model folder. A rope article needs an executable change, which
+  the task rules say to clear with the user first, so it was not done.
+- **Possible without an exe change, not done:** the rope meshes inside his body model, on bones keyed in the side
+  special motions and shown only there (visibility in material_anime_body.pac). This needs about 9 more bones out of the
+  full 143 budget. The rope would stay where it is only as long as the motion's root movement matches (it comes from
+  his own root, not a world spot).
+
+**Other specials checked (item 7):**
+- Cancel windows: port_check C1 clean (each status's loop tests CancelModule and the motion_list frame).
+- Revenge: as Ultimate's.
+- Darkest Lariat's air rise: `special_air_n_speed_y` 0.4 sits in helper 0x72058253c0 behind status flags. The
+  instance flag INVALID_SPECIAL_AIR_N_SPPED_Y (once per airtime in name) is never read by the lua code. v6's handling
+  is kept and is NOT proven either way.
+
+**Checks**:
+- `gaogaen_specials_test.py` (GAO_MODEL / PAC / VBN / RPX on the v7 files): 0 problems, 284 ok. New cases:
+  - controls, alolan_whip_air (the phases, the gate and its resets, the toss, the Lariat / Shoulder phases);
+  - cross_chop_turn (once only), and the bound's control energy.
+- `gaogaen_kinetic_test.py c5f30431`: 0 failures (v6's 0x11 never falls; v7's phases, toss, hit and bound on the real
+  exe).
+- `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4_final, kirby_copies_v1, v5, v6, the user's files,
+  then v7 (`--rpx` c5f30431): **0 errors, 53 warnings**, the same warnings as v6. v6 alone now shows the new S37 ERROR,
+  and v6's gaogaen.c the new S38 WARN / S39 ERROR.

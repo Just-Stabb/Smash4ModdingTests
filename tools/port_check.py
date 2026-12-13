@@ -2691,6 +2691,94 @@ def check_motions(inst, name, rec, rep):
                 'moves T-pose: %s' % (len(miss), inst.where('fighter/%s/motion/body/main.pac' % name), ', '.join(miss)))
 
 
+def check_victim_skeleton(inst, name, rep):
+    """S37 victim-skeleton (ERROR): a thrower-side victim slot (E01Thrown* / E01SpecialS*Zitabata: the animation the
+    held or thrown fighter plays on its own skeleton) carrying bones other than the 26 standard ones, or positions on
+    them but TransN / HipN / ThrowN: it was posed onto the port's skeleton, and on the opponent his bind and lengths
+    curl it into a small heap (Incineroar v1 - v6: "the opponent looks scrunched into a ball during side special").
+    ultimate_fighter.victim_omo writes them on the standard bones; `ultimate_fighter.py victim-slots` rewrites an
+    installed main.pac's"""
+    import omo
+    import tempfile
+    import ultimate_fighter as UF
+    pac = inst.get('fighter/%s/motion/body/main.pac' % name)
+    if pac is None:
+        return
+    with tempfile.NamedTemporaryFile(suffix='.pac') as f:
+        f.write(pac)
+        f.flush()
+        ents = omo.pac_read(f.name)
+    std = set(UF.VICTIM_HASHES.values())
+    pos_ok = {UF.VICTIM_HASHES[n] for n in UF.VICTIM_POS}
+    bad = []
+    for n, d in ents:
+        key = re.sub(r'^Fit\w+?BodyMain', '', n[:-4]).lower()
+        if not (key.startswith(('e01thrown', 'e01specials')) and ('thrown' in key or 'zitabata' in key)):
+            continue
+        o = omo.Omo(d)
+        extra = [x for x in o.nodes if x[1] not in std]
+        pos = [x for x in o.nodes if x[1] in std and x[1] not in pos_ok and x[0] & omo.POS]
+        if extra or pos:
+            bad.append('%s (%d other bones, %d positions)' % (n[:-4], len(extra), len(pos)))
+    if bad:
+        rep.add('ERROR', 'S37 victim-skeleton', 'victim slots posed on the port\'s skeleton (%s): the opponent curls into a '
+                'heap; ultimate_fighter.py victim-slots: %s' % (inst.where('fighter/%s/motion/body/main.pac' % name),
+                                                                ', '.join(bad)))
+
+
+def check_air_hang(name, rep):
+    """S38 air-hang (WARN): an air status set up on Smash 4's kinetic type 0x11 (MOTION_AIR: the motion energy only,
+    no gravity: the exe's type set-up, tools/gaogaen_kinetic_test.py) whose main and loop never enable the gravity
+    energy (KineticModule(0xB, 0x1)) and end to Fall: he hangs in the air to the motion's end. Ultimate's
+    FIGHTER_KINETIC_TYPE_MOTION_AIR (CONST[1072]) has gravity; its statuses clear it for the frames the motion alone
+    moves (MOVE_START) and give it back (MOVE_END / FLAG_ENABLE_GRAVITY). Incineroar v6's air Alolan Whip: "stalls but
+    never begins falling" """
+    funcs = _c_funcs(name)
+    if not funcs:
+        return
+    c = open(os.path.join(ROOT, 'fighters', name, name + '.c'), encoding='utf-8', errors='replace').read()
+    bad = []
+    for st, main in re.findall(r'sv_set_mem\(0x1, 0x1, (0x[0-9a-f]+), (\w+)\);', c):
+        if main not in funcs:
+            continue
+        reach = _reach(funcs, main, 3)
+        if 'KineticModule(0, 0x11)' not in funcs[main] and not re.search(
+                r'KineticModule\(0, 0x11\)', ''.join(funcs.get(g, '') for g in re.findall(r'\b(\w+)\(', funcs[main]))):
+            continue
+        if 'KineticModule(0xb, 0x1)' in reach or 'func_16(0xe' not in reach:
+            continue
+        bad.append('%s (%s)' % (st, main))
+    if bad:
+        rep.add('WARN', 'S38 air-hang', '%s.c: air statuses on kinetic type 0x11 (no gravity) that never turn gravity on '
+                'before Fall: %s' % (name, ', '.join(bad)))
+
+
+def check_air_once(name, rep):
+    """S39 air-once (ERROR): port.json "air_once" {status: gate function}: Ultimate's once-an-airtime specials
+    (INVALID_SPECIAL_AIR_* instance flags, reset by the fighter's specializer on the ground, a ledge, a hit, a grab
+    escape, a KO): every transition into the status (func_16(status, ...)) must test the gate. Incineroar v6: "infinite
+    side specials in the air rather than one until he gets hit, lands, grabs ledge, or is KO'd" """
+    cfg = load_port_cfg(name).get('air_once') or {}
+    c = os.path.join(ROOT, 'fighters', name, name + '.c')
+    if not cfg or not os.path.exists(c):
+        return
+    lines = open(c, encoding='utf-8', errors='replace').read().split('\n')
+    funcs = _c_funcs(name)
+    bad = []
+    for st, gate in cfg.items():
+        if st.startswith('_'):
+            continue
+        if gate not in funcs:
+            bad.append('%s: no function %s' % (st, gate))
+            continue
+        for i, ln in enumerate(lines):
+            if re.search(r'func_16\(%s, 0x1\)' % st, ln) and not any(gate + '()' in x for x in lines[max(0, i - 8):i]):
+                bad.append('%s at line %d' % (st, i + 1))
+    if bad:
+        rep.add('ERROR', 'S39 air-once', '%s.c: transitions into a once-an-airtime special without its gate: %s'
+                % (name, ', '.join(bad)))
+
+
 def _frames(script):
     """(frame, command) along a script, branches walked as if taken (the timers FRAME / WAIT)"""
     fr = 0.0
@@ -5355,6 +5443,9 @@ def main():
     check_tether_reach(a.name, rep)
     check_article_status_reuse(inst, a.name, rep)
     check_result_faces(inst, a.name, base, vanilla, rep)
+    check_victim_skeleton(inst, a.name, rep)
+    check_air_hang(a.name, rep)
+    check_air_once(a.name, rep)
     n = rep.show()
     sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
 

@@ -417,12 +417,19 @@ def cross_chop(path):
         tag = '%s%s' % ('air' if air else 'ground', ', stick back at the hover' if back else '')
         b = Gao(path)
         gm = b.gm
+        gm.f[0x3000016] = 1.0                   # his air speed
         b.situation(air)
         gm.stick_x = -0.6
         gm.vy = -1.0
         n0 = len(gm.calls)
         b.call('gao_hi_main')
         check('Cross Chop (%s): the stick back turns him' % tag, (gm.lr, gm.rot) == (-1.0, -1.0))
+        gm.stick_x = 0.6
+        gm.frame = 1.0
+        b.call('gao_hi_loop')
+        check('Cross Chop (%s): once only (FLAG C[46556]): the stick forward again doesn\'t turn him back' % tag,
+              (gm.lr, gm.rot) == (-1.0, -1.0))
+        gm.frame = 0.0
         check('Cross Chop (%s): the start %s' % (tag, '0x245' if air else '0x241'),
               gm.motion == (0x245 if air else 0x241), hex(gm.motion))
         if air:
@@ -503,6 +510,8 @@ def cross_chop(path):
               and r3 and r3[0][1] == round(1.0 * gm.lr, 4) and kops(gm, n0, 0x10, 3) == [0.02]
               and [a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]] and b.g('global18') == 2,
               '%s %s %s %s' % (hex(gm.motion), ktype(gm, n0), r1, r3))
+        check('Cross Chop (%s): the bound drifts (the control energy, 0.5 of his air speed: HI_BOUND 0x720580a6c0)'
+              % tag, controls(gm, n0) == [(0.5, 100.0)], '%s' % controls(gm, n0))
         b.situation(2, prev=0)
         gm.frame = 1.0
         b.call('gao_hi_loop')
@@ -523,6 +532,26 @@ def cross_chop(path):
             check('Cross Chop (%s): its end in the air: SpecialFall (0x10), 35 frames of landing' % tag,
                   gm.status[-1:] == [0x10] and gm.f.get(0) == 35.0, '%s %s' % (gm.status, gm.f.get(0)))
     bounce()
+
+
+def cross_chop_turn(path):
+    """v7 (user, v6: "can't turn up special's leap before it happens"): Ultimate's SPECIAL_HI loop (0x720581cfa0)
+    turns him toward the stick past 0.3 once, on any of frames 0 - 9; not from 10"""
+    for at, stick, want in ((5, -0.5, -1.0), (9, -0.4, -1.0), (10, -0.9, 1.0), (3, 0.5, 1.0), (3, -0.2, 1.0)):
+        for air in (0, 2):
+            b = Gao(path)
+            gm = b.gm
+            b.situation(air)
+            b.call('gao_hi_main')
+            for f in range(1, 14):
+                gm.frame = float(f)
+                gm.stick_x = stick if f == at else 0.0
+                b.call('gao_hi_loop')
+                if air == 0 and f == 6:
+                    b.situation(2, 0)
+            check('Cross Chop (%s): the stick at %g on frame %d: facing %g' % ('air' if air else 'ground', stick, at,
+                                                                                want),
+                  (gm.lr, gm.rot) == (want, want), '%s' % ((gm.lr, gm.rot),))
 
 
 def bounce():
@@ -666,14 +695,7 @@ def air_momentum(path):
           'Set_Frame_Duration 0.5 / 1.5 not kept; user v5: "acting out of a successful counter takes much longer")',
           len(mm) >= 2 and mm[0][0] == 0x35 and abs(i2f(mm[0][1]) - 1.0) < 1e-6 and mm[1][:2] == [1, 0x231],
           '%s' % mm)
-    b = Gao(path)
-    gm = b.gm
-    b.situation(2)
-    n0 = len(gm.calls)
-    b.call('func_2317')
-    # v6: 0x11 (MOTION_AIR: the motion energy alone, Ultimate's CONST[1072]); v4 / v5's 0x6 had no motion energy
-    check('Alolan Whip (air start): the air motion type 0x11 alone (the root\'s dash, no fall; not 0x6 / Bowser\'s 0xA)',
-          ktype(gm, n0)[-1:] == [0x11], '%s' % ktype(gm, n0))
+    alolan_whip_air(path)
     b = Gao(path)
     gm = b.gm
     b.situation(0)
@@ -683,21 +705,113 @@ def air_momentum(path):
           ktype(gm, n0)[-1:] == [0xF], '%s' % ktype(gm, n0))
     b = Gao(path)
     gm = b.gm
-    b.situation(2)
-    n0 = len(gm.calls)
-    b.call('func_2319')
-    r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
-    check('Alolan Whip (air toss): gravity from 0 at 0.01 to 0.05, x 0.2 braking 0.25',
-          r1 and r1[0][2] == 0.0 and kops(gm, n0, 0xF, 1) == [-0.01] and 0.05 in kops(gm, n0, 0x14, 1)
-          and r3 and kops(gm, n0, 0x10, 3) == [0.25], '%s %s' % (r1, r3))
-    b = Gao(path)
-    gm = b.gm
     b.situation(0)
     n0 = len(gm.calls)
     b.call('gao_n_main')
     b.call('gao_n_kinetic')
     check('Darkest Lariat (ground): the stick\'s energy 3 on under the motion type',
           [a for s, a in gm.calls[n0:] if s == 0x10 and a == [0xB, 3]])
+
+
+def controls(gm, n0):
+    """the control energy's set-ups since n0: [(its limit x, y)] when reset (op 0xE, 2), limited (0x15, 2), enabled"""
+    if not resets(gm, n0, 2) or not [a for s, a in gm.calls[n0:] if s == 0x10 and a == [0xB, 2]]:
+        return []
+    return [(round(i2f(a[2]), 4), round(i2f(a[3]), 4)) for s, a in gm.calls[n0:]
+            if s == 0x10 and len(a) == 4 and a[:2] == [0x15, 2]]
+
+
+def alolan_whip_air(path):
+    """v7 (user, v6: "his side special air stalls but never begins falling and he has infinite in the air"; "floats in
+    place after finishing his attack"): Ultimate's air Alolan Whip kinetics (SPECIAL_S main 0x7205804070, sub
+    0x7205823970; S_THROW 0x72058048c0; S_LARIAT / S_SHOULDER 0x7205805c50 / 0x7205805550) and its once-an-airtime
+    flag (INVALID_SPECIAL_AIR_S, reset by FighterSpecializer_Gaogaen main.bin 0xab88e0)"""
+    b = Gao(path)
+    gm = b.gm
+    gm.f[0x3000016] = 1.0                       # his air speed
+    b.situation(2)
+    gm.vy = -1.5
+    n0 = len(gm.calls)
+    b.call('func_2317')
+    r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
+    check('Alolan Whip (air start, frame 0): his fall kept (gravity from -1.5), his speed braking 0.015, on the air '
+          'motion type 0x11 with the motion energy off',
+          ktype(gm, n0)[-1:] == [0x11] and r1 == [(0, 0.0, -1.5)] and r3 and kops(gm, n0, 0x10, 3) == [0.015]
+          and [a for s, a in gm.calls[n0:] if s == 0x10 and a == [0xC, 0]], '%s %s %s' % (ktype(gm, n0), r1, r3))
+    check('Alolan Whip (air start): no second one this airtime (gao_s_ok)', b.call('gao_s_ok') == 0)
+    seen = {}
+    for f in range(1, 80):
+        gm.frame = float(f)
+        n0 = len(gm.calls)
+        b.call('func_2318')
+        seen[f] = (ktype(gm, n0), resets(gm, n0, 1), resets(gm, n0, 3), controls(gm, n0))
+    moves = {f: v for f, v in seen.items() if v != ([], [], [], [])}
+    check('Alolan Whip (air start): the motion energy alone from MOVE_START (1): type 0x11, no gravity / stop',
+          moves.get(1) == ([0x11], [], [], []), '%s' % (moves.get(1),))
+    check('Alolan Whip (air start): MOVE_END (39): gravity from 0 (his fall begins), his speed braking',
+          moves.get(39, ([],))[1:3] == ([(0, 0.0, 0.0)], [(9, 0.0, 0.0)]), '%s' % (moves.get(39),))
+    check('Alolan Whip (air start): AIR_CONTROL (67): the drift, 0.7 of his air speed',
+          moves.get(67) == ([], [], [], [(0.7, 100.0)]), '%s' % (moves.get(67),))
+    check('Alolan Whip (air start): nothing set on the other frames', sorted(moves) == [1, 39, 67], '%s' % sorted(moves))
+    b.call('gao_frame')
+    check('Alolan Whip: still none in the same airtime', b.call('gao_s_ok') == 0)
+    for st, what in ((0x46, 'a hit (Damage 0x46)'), (0x47, 'DamageFly'), (0x3C, 'CatchCut'), (0x43, 'CaptureJump'),
+                     (0xB2, 'the rebirth')):
+        b.g('gao_s_air_used', 1)
+        b.g('global4', st)
+        b.call('gao_frame')
+        check('Alolan Whip: one air use again after %s' % what, b.call('gao_s_ok') == 1)
+    b.g('global4', 0xE)
+    for sit, what in ((0, 'landing'), (1, 'a ledge')):
+        b.g('gao_s_air_used', 1)
+        b.situation(sit)
+        b.call('gao_frame')
+        b.situation(2, sit)
+        b.call('gao_frame')
+        check('Alolan Whip: one air use again after %s' % what, b.call('gao_s_ok') == 1)
+    b.g('gao_s_air_used', 1)
+    b.g('global4', 0x10)
+    b.call('gao_frame')
+    check('Alolan Whip: not after an air move (SpecialFall 0x10)', b.call('gao_s_ok') == 0)
+    b.situation(0)
+    check('Alolan Whip: on the ground always', b.call('gao_s_ok') == 1)
+    # the toss: Ultimate's S_THROW, no gravity, no drift: the stop energy alone
+    b = Gao(path)
+    gm = b.gm
+    b.situation(2)
+    n0 = len(gm.calls)
+    b.call('func_2319')
+    r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
+    check('Alolan Whip (air toss): no gravity (S_THROW clears it), x 0.2 braking 0.25, type 0x11 with the motion '
+          'energy off',
+          not r1 and r3 and kops(gm, n0, 0x10, 3) == [0.25] and ktype(gm, n0)[-1:] == [0x11]
+          and [a for s, a in gm.calls[n0:] if s == 0x10 and a == [0xC, 0]], '%s %s %s' % (r1, r3, ktype(gm, n0)))
+    # the hit: hangs on the motion, gravity from FLAG_ENABLE_GRAVITY, the drift from AIR_CONTROL
+    for lariat, g, c in ((0, 42, 52), (1, 50, 58)):
+        b = Gao(path)
+        gm = b.gm
+        gm.f[0x3000016] = 1.0
+        b.situation(2)
+        b.g('gao_s_lariat', lariat)
+        b.g('gao_s_rate', 1.0)
+        n0 = len(gm.calls)
+        b.call('func_2325')
+        tag = 'Lariat' if lariat else 'Shoulder'
+        check('Alolan Whip (air %s): the motion energy alone at first (type 0x11, no gravity)' % tag,
+              ktype(gm, n0)[-1:] == [0x11] and not resets(gm, n0, 1), '%s %s' % (ktype(gm, n0), resets(gm, n0, 1)))
+        moves = {}
+        for f in range(1, 70):
+            gm.frame = float(f)
+            gm.end = f == 69
+            n0 = len(gm.calls)
+            b.call('func_2326')
+            v = (resets(gm, n0, 1), controls(gm, n0))
+            if v != ([], []):
+                moves[f] = v
+        check('Alolan Whip (air %s): gravity from 0 at %d (FLAG_ENABLE_GRAVITY), the drift at %d (AIR_CONTROL), '
+              'Fall at its end' % (tag, g, c),
+              moves == {g: ([(0, 0.0, 0.0)], []), c: ([], [(0.7, 100.0)])} and gm.status[-1:] == [0xE],
+              '%s %s' % (moves, gm.status))
 
 
 def darkest_lariat_end(path):
@@ -896,6 +1010,7 @@ def main():
     down_tilt_end(path)
     revenge(path)
     cross_chop(path)
+    cross_chop_turn(path)
     alolan_whip(path)
     darkest_lariat(path)
     darkest_lariat_end(path)

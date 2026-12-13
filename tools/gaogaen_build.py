@@ -73,13 +73,26 @@ CONSTS = dict(
     # SpecialFall; ledges from the script's GROUND_CLIFF_CHECK at 16
     GAO_HI_BOUND_VX='1.0f', GAO_HI_BOUND_VY='1.3f', GAO_HI_BOUND_VY_MAX='2.3f', GAO_HI_BOUND_BRAKE='0.02f', GAO_HI_END_LANDING='35.0f',
     GAO_HI_BOUND_CLIFF='16.0f',
+    # v7: the bound's air drift (HI_BOUND main 0x720580a6c0: the CONTROL energy reset and enabled, its speed max his air
+    # speed x special_hi_bound_control_x_mul 0.5); the start's turn (SPECIAL_HI loop 0x720581cfa0: once, toward the
+    # stick past special_hi_lr_stick_x, while the frame is under special_air_hi_fall_play_all_rise_frame 10)
+    GAO_HI_BOUND_CONTROL_X_MUL='0.5f', GAO_HI_TURN_LR_FRAME='10.0f',
     # SpecialHiStart's damage! (DAMAGE_NO_REACTION_MODE_DAMAGE_POWER 11.99) frames 4 - 16
     GAO_HI_ARMOR='11.99f', GAO_HI_ARMOR_START='4.0f', GAO_HI_ARMOR_END='16.0f',
     # Revenge: SpecialLwStart's FLAG_STANCE_START 8 / STANCE_END 28; param_special_lw; the timer is
     # special_lw_revenge_time 60 x the ExeFS's 60.0 (main.bin 0xaba084, the float at 0x4471e0c) frames
     GAO_LW_STANCE_START='8.0f', GAO_LW_STANCE_END='28.0f', GAO_LW_AIR_Y_MUL='0.7f', GAO_LW_START_X_MUL='0.6f', GAO_AIR_BRAKE_X='0.015f',
     # Alolan Whip's air catch (param_special_s): special_air_s_catch_speed_x_mul / _brake_x / _accel_y / _speed_y_max
-    GAO_S_AIR_CATCH_X_MUL='0.2f', GAO_S_AIR_CATCH_BRAKE='0.25f', GAO_S_AIR_CATCH_ACCEL='0.01f', GAO_S_AIR_CATCH_VY_MAX='0.05f', GAO_LW_HIT_ACCEL='0.02f',
+    # (v7: _accel_y / _speed_y_max are loaded by SPECIAL_S_THROW's main 0x72058048c0 but never used: no gravity there)
+    GAO_S_AIR_CATCH_X_MUL='0.2f', GAO_S_AIR_CATCH_BRAKE='0.25f', GAO_LW_HIT_ACCEL='0.02f',
+    # v7: the air start's kinetic phases (SPECIAL_S main 0x7205804070 / sub 0x7205823970, the flags set by
+    # game_specialairsstart): MOVE_START 1 (the motion energy alone), MOVE_END 39 (gravity from 0, his speed braking),
+    # AIR_CONTROL 67 (the air drift at special_s_attack_after_control_speed_x_stable 0.7 of his air speed). The hit /
+    # throw ends (S_LARIAT 0x7205805c50, S_SHOULDER 0x7205805550): the motion alone until FLAG_ENABLE_GRAVITY (Lariat
+    # 50, Shoulder 42), gravity from 0, the drift from AIR_CONTROL (58 / 52)
+    GAO_S_AIR_MOVE_START='1.0f', GAO_S_AIR_MOVE_END='39.0f', GAO_S_AIR_CONTROL='67.0f', GAO_S_CONTROL_STABLE='0.7f',
+    GAO_S_LARIAT_GRAVITY='50.0f', GAO_S_LARIAT_CONTROL='58.0f', GAO_S_SHOULDER_GRAVITY='42.0f',
+    GAO_S_SHOULDER_CONTROL='52.0f',
     GAO_RV_BASE_ADD='0.5f', GAO_RV_ATTACK_MUL_ADD='0.075f', GAO_RV_RATE_MAX='3.0f', GAO_RV_CANCEL_PERCENT='36.0f',
     GAO_RV_CORRECT_MAX='0.5f', GAO_RV_TIME='%d' % (60 * 60),
     # v3: the stance's DamageModule::set_damage_mul_2nd(special_lw_hit_damage_mul) / HitModule::set_hit_stop_mul(
