@@ -89,6 +89,10 @@ REGIONS = [
      'power_mul_5th / reaction_mul / reaction_mul_3rd, Ultimate\'s set_power_mul family) on hv_var\'s chain, the '
      'status-scoped one reset at the fighter\'s status change (STATUS_AT, chained in front of got_hit\'s); over '
      'motion_trail\'s 6aedc74c chain (Incineroar v2\'s bb57c70e); the text grows to here'),
+    ('kirby_copy_more', 0x04C24000, 0x04C25000, 'tools/kirby_copy_more_cave.py',
+     'Kirby copies Incineroar (0x43) as Bowser\'s copy: one more row in gigamac_copy\'s copy list, his motion folder / '
+     'hat names chained in front of kirby_cem_copy\'s stubs (kirby_copies_v1, on Incineroar v3\'s 4edb0479; '
+     '0x04C22000 - 0x04C24000 left for the Incineroar ropes cave); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)
