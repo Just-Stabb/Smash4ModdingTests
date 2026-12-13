@@ -10354,6 +10354,25 @@ that a rematch plays the same way.
   passed; 0 of 3145 sites differ and check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
 - Sent as `cemu-smash4-0204-friend-kit-F6.zip` (sha1 90b48499...).
 
+### Build record: 0205 (the host keeps the Rules after a room match; the guest keeps its controller)
+
+- Kit 0204's field run: a full room match with no desync (battle frames 1 - 3854 identical; I1 / I2 mode 0 on both PCs).
+  Back at the select, the guest's screen had the Rules and its cursor didn't move. The base game's With Friends hands the
+  Rules to the last match's loser (0x029E9924, `stb r31,0x143(r24)` at 0x029E9A14 into the host's record +0x14F); the
+  user chose to keep them with the host. The battle's install wrote the host-numbered P1's pad (the stand-in 3) to the
+  guest's own place 0 (MENUSAVE +0x4AC, 0x02A48650). 0205's R1 stores the room host's station, R2 the place at this
+  console's own number, W logs the select after the match; 0139 now counts any newly pressed button and stick moves.
+- Actions run 49179420369 (d9de236): success. Kit artifact 16703279116 (sha256 509fb257...); main artifact 16703692963 (sha256
+  075ab917...). Cemu.exe sha1 09d25860... in both.
+- built-from-commit d9de236; patches-applied ends with 0205 (105 patches); the F* bats match the repo and the guide is
+  docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0205`; the exe holds `CEMU_SMASH4_ROOM_RULES_OWNER` and
+  `CEMU_SMASH4_ROOM_PLACE_PADS`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): R1 0x029E9A14 (0x9BF80143), R2 0x02A48650
+  (0x7FEC39AE; r7 < 8 by the cmplwi / bge at 0x02A4863C). The CSS fix v2 executable (101a3866) also gives 0 of 3177 sites.
+- Fresh tree before the push (d9de236): 105 patches applied; the store test (with TestRoomRules0205) and the net mapping test
+  passed; 0 of 3177 sites differ and check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
+- Sent as `cemu-smash4-0205-friend-kit-F6.zip` (sha1 9287935f...).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
