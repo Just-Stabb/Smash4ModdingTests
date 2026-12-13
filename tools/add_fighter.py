@@ -409,7 +409,7 @@ def edit_msbt(recs, a, log):
 
 def copy_portraits(recs, a, log):
     out = []
-    used = used_texture_ids(a.ui)
+    used = used_texture_ids(os.pathsep.join(x for x in [a.ui, getattr(a, 'ui_used', '')] if x))
     for r in recs:
         if r['id'] is None:
             continue
@@ -624,6 +624,8 @@ def main():
     ap.add_argument('--msbt', help='melee.msbt to add the names to (default UI_DIR/message/melee.msbt); '
                                    'use the pack\'s current one when it already has other edits')
     ap.add_argument('--no-portraits', action='store_true')
+    ap.add_argument('--ui-used', default='', help='more ui folders the install has (the mod packages\' ui/), '
+                    'joined with the path separator: their portraits\' texture ids count as taken (port_check U3)')
     ap.add_argument('--folder', nargs=2, metavar=('BASE_DIR', 'OUT_DIR'))
     ap.add_argument('--model', help='with --folder: where model/ comes from')
     ap.add_argument('--articles', action='store_true', help='with --folder: copy article folders too')

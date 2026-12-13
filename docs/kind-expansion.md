@@ -84,6 +84,18 @@ Left as they are, with the reason:
 - `sound/config/*`: the copied banks keep the base's BINF ids, so they reuse the base's
   `soundlabeltable` rows.
 
+**What a select-screen face shows** (the user: "some character portraits aren't visible (ex. Supamario, Wario)").
+The screen goes to `chara.lm`'s `num_<count>` (`0x028BEE20`) and, for the NNth entry, `0x028BE920` builds
+`chr_10_<UI name>_<costume 1's index>.nut` (`0x02917A84`; the index is the `ui_character_db` row's `+0x2C`, read by
+position = id, `0x030A0C58`) and binds it to the texture `chara_face_rep_NN` (texlist.lst: atlas NN + 2) that face_NNN's
+`face_rep` / `rep_lock_mc` frame `face_NNN` draws. In one select mode (the CSS scene's byte `+0x38D` 0: the two
+constructors at `0x0204B114` / `0x020552B4` set it to 1) each face also goes to `face_rep`'s `lock` frame unless one of
+the character's 10 records (`0x02A4CC54`: `(id * 10 + k) * 0x104`, word `+0x1C` & 0x80000) is set, or for the Mii tile a
+Mii fighter exists. A face can lose its portrait to: a shared texture id (one of two icons blank, as on the stage
+select), no placement / no `face_rep` / scale 0 / off screen in that keyframe, a `rep_lock_mc` frame showing another
+image, a texlist without the name, or a missing chr_10 file. `port_check` U3 / U4 check all of these (the data on disk
+of Dec 5 had none of them for Wario or Supamario); the `lock` mode is not checked (it needs the save).
+
 **The fighter folder** (`--folder BASE_DIR OUT_DIR` → `OUT_DIR/fighter/<name>/`). Paths the executable
 builds with the names get the new name (`%L` = lowercase, `%C` = Capitalised):
 - `script/msc/%L.mscsb`

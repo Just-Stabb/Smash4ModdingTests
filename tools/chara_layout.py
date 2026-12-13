@@ -579,6 +579,140 @@ def frame_symbol(states, labels, n):
     return chars.pop() if len(chars) == 1 else None
 
 
+# ---------------------------------------------------------------- what each face shows (port_check U4)
+SCREEN = (960.0, 540.0)          # the layout's half size: faces are placed about the screen's centre (x -870 .. 610)
+
+
+def texlist_names(data):
+    """{texture name: atlas index} of a lumen texlist.lst (ui/lumen/chara/texlist.lst: chara_face_rep_01 .. 96 are
+    atlases 3 .. 98; the face binder 0x028BE920 replaces the texture named chara_face_rep_%02d, the 1-based face
+    number, with the entry's chr_10 portrait)"""
+    _na, ne, _fo, eo, no = struct.unpack('>IHHHH', data[4:16])
+    out = {}
+    for k in range(ne):
+        o = eo + 0x20 * k
+        n1 = struct.unpack('>I', data[o:o + 4])[0]
+        atlas = struct.unpack('>H', data[o + 0x1C:o + 0x1E])[0]
+        e = data.index(b'\0', no + n1)
+        out[data[no + n1:e].decode('latin1')] = atlas
+    return out
+
+
+def sprite_frames(lm, cid):
+    """(labels {name: frame}, frames [[tag index]], keyframes {frame: [tag index]}) of sprite cid"""
+    i = char_tags(lm).get(cid)
+    if i is None or lm.tags[i][0] != T_SPRITE:
+        return None
+    labels, frames, keys = {}, [], {}
+    j = i + 1
+    while j < len(lm.tags) and lm.tags[j][0] in (T_FRAME, T_LABEL, T_PLACE, T_REMOVE, 0xC, T_KEYFRAME, 0xF014):
+        t, body = lm.tags[j]
+        w = words(body)
+        if t == T_LABEL:
+            labels[lm.sy[w[0]]] = w[1]
+        elif t in (T_FRAME, T_KEYFRAME):
+            kids = list(range(j + 1, j + 1 + w[1]))
+            if t == T_FRAME:
+                frames.append(kids)
+            else:
+                keys[w[0]] = kids
+            j += 1 + w[1]
+            continue
+        j += 1
+    return labels, frames, keys
+
+
+def shape_atlases(lm):
+    """{shape id: {atlas index}} (a shape's F024 graphics)"""
+    if not hasattr(lm, '_atl'):
+        lm._atl, cur = {}, None
+        for t, b in lm.tags:
+            if t == 0xF022:
+                cur = words(b)[0]
+            elif t == 0xF024 and cur is not None:
+                lm._atl.setdefault(cur, set()).add(words(b)[0])
+            else:
+                cur = None
+    return lm._atl
+
+
+def face_problems(lm, count, tex=None):
+    """errors of what the select screen's faces 1 .. count show at frame num_<count>'s keyframe (the game's goto):
+    a face not placed, placed with a symbol that has no face_rep (no portrait), a transform that hides it (scale ~0,
+    not finite) or puts its centre off the screen; the portrait sprite (face_rep's rep_lock_mc: labels face_NNN, each
+    showing one texlist image) without face_NNN, or showing another image than chara_face_rep_NN (the texture the face
+    binder replaces with entry NN's chr_10); with tex (texlist_names()), no chara_face_rep_NN. [] when all is well."""
+    err = []
+    fr, labels = lm.frames()
+    f = {v: k for k, v in labels.items()}.get('num_%03d' % count)
+    if f is None:
+        return ['no frame num_%03d' % count]
+    pos = table(lm.tags[lm.ti[T_POSITIONS]][1], 2)
+    xf = table(lm.tags[lm.ti[T_TRANSFORMS]][1], 6)
+    st = lm.simulate()[f]
+    names = {d: e['name'] for d, e in st.items()}
+    placed = {}
+    for i in lm.keyframes().get(f, []):
+        t, b = lm.tags[i]
+        if t != T_PLACE:
+            continue
+        w = words(b)
+        d = w[5] >> 16
+        nm = lm.sy[w[3]] if w[3] else names.get(d, '')
+        if nm.startswith('face_0'):
+            placed[int(nm[5:])] = (w[0] or st.get(d, {}).get('char'), w[7])
+    rep_sprites = set()
+    for k in range(1, count + 1):
+        if k not in placed:
+            err.append('face_%03d: not placed in the keyframe (no portrait)' % k)
+            continue
+        cid, r = placed[k]
+        parts = {name: c for c, _m, name in first_frame(lm, char_tags(lm)[cid])} if cid in char_tags(lm) else {}
+        if 'face_rep' not in parts:
+            err.append('face_%03d: its symbol 0x%x has no face_rep (no portrait)' % (k, cid or 0))
+        else:
+            rep_sprites.add(parts['face_rep'])
+        if r == NONE:
+            continue
+        m = (1.0, 0.0, 0.0, 1.0) + tuple(pos[r & 0xFFFF]) if r & POS_FLAG else tuple(xf[r])
+        if not all(math.isfinite(v) for v in m):
+            err.append('face_%03d: transform not finite %s' % (k, m))
+            continue
+        if abs(m[0] * m[3] - m[1] * m[2]) < 1e-4:
+            err.append('face_%03d: scale 0 (%g, %g): drawn at no size' % (k, m[0], m[3]))
+        if abs(m[4]) > SCREEN[0] or abs(m[5]) > SCREEN[1]:
+            err.append('face_%03d: centre (%.0f, %.0f) off the screen' % (k, m[4], m[5]))
+    for rs in sorted(rep_sprites):
+        lock = {name: c for c, _m, name in first_frame(lm, char_tags(lm)[rs])}.get('rep_lock_mc') \
+            if rs in char_tags(lm) and lm.tags[char_tags(lm)[rs]][0] == T_SPRITE else None
+        sf = sprite_frames(lm, lock) if lock is not None else None
+        if sf is None:
+            err.append('face_rep 0x%x: no rep_lock_mc sprite (the portrait)' % rs)
+            continue
+        labs, frames, keys = sf
+        atl = shape_atlases(lm)
+        for k in range(1, count + 1):
+            want = tex.get('chara_face_rep_%02d' % k) if tex is not None else None
+            if tex is not None and want is None:
+                err.append('face_%03d: texlist.lst has no chara_face_rep_%02d (nothing for the binder to replace)' % (k, k))
+            fi = labs.get('face_%03d' % k)
+            if fi is None:
+                err.append('face_%03d: rep_lock_mc 0x%x has no label face_%03d' % (k, lock, k))
+                continue
+            tags = keys.get(fi, frames[fi] if fi < len(frames) else [])
+            shown = set()
+            for i in tags:
+                t, b = lm.tags[i]
+                if t == T_PLACE and words(b)[0]:
+                    shown |= atl.get(words(b)[0], set())
+            if not shown:
+                err.append('face_%03d: rep_lock_mc frame face_%03d shows no image' % (k, k))
+            elif want is not None and shown != {want}:
+                err.append('face_%03d: rep_lock_mc frame face_%03d shows atlas %s, chara_face_rep_%02d is atlas %d'
+                           % (k, k, sorted(shown), k, want))
+    return err
+
+
 def relayout(lm, first, style, last=None, face_char='auto'):
     """rewrite frames num_<first>..num_<last>; face_char: the face symbol (character id) their faces get, or 'auto':
     a count whose frame places every face anew (a symbol range's first count: num_066 ...) keeps the previous count's

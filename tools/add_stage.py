@@ -105,11 +105,21 @@ def texture_ids(data):
 
 
 def used_texture_ids(ui_dir):
+    """every GIDX texture id of the .nut files under ui_dir (several folders: joined with os.pathsep). A built pack's
+    loose files are zlib-packed (78 9C): read unpacked, else their ids were not seen as used and a new portrait could
+    take one (port_check U3)."""
     used = set()
-    for root, _dirs, files in os.walk(ui_dir):
-        for f in files:
-            if f.endswith('.nut'):
-                used.update(t for _, t in texture_ids(open(os.path.join(root, f), 'rb').read()))
+    for d in ui_dir.split(os.pathsep):
+        for root, _dirs, files in os.walk(d):
+            for f in files:
+                if f.endswith('.nut'):
+                    data = open(os.path.join(root, f), 'rb').read()
+                    if data[:2] == b'\x78\x9c':
+                        try:
+                            data = zlib.decompress(data)
+                        except zlib.error:
+                            pass
+                    used.update(t for _, t in texture_ids(data))
     return used
 
 

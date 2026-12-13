@@ -6,7 +6,7 @@ fixes, Squirtle v1-v5, Sephiroth's tests, Steve's, Incineroar's).
   python3 tools/port_check.py NAME PKG [PKG ...] [--vanilla DIR] [--ult-param PRC] [--labels CSV]
                               [--motion-list BIN] [--rpx RPX] [--strict]
   python3 tools/port_check.py --results NAME PKG [PKG ...] [--vanilla DIR] [--rpx RPX]
-      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R6 / R5), for any fighter put on
+      only the results-screen, select-screen and Kirby-copy checks (R1 / R2 / R3 / R4 / R6 / U3 / U4 / R5), for any fighter put on
       the character select screen (a vanilla kind such as littlemacg as well as a port)
 
 NAME: the port (an extra_kinds.json record: brave, pzenigame, ...). PKG: zips or folders, in the
@@ -4258,6 +4258,173 @@ def check_css_grid(inst, src, rep):
             % (count, count, '/'.join(str(len(r)) for _y, r in sorted(rows.items())), order[-3], order[-1]))
 
 
+PORTRAIT_RE = r'ui/replace/(?:append/)?chr/((?:chr|chrn|stock)_\d\d)/[^/]+\.nut'
+
+
+def _ui_files(inst, src, pattern):
+    """{rel: (loader, where)} of the install's files matching pattern, then the vanilla game's (--vanilla DIR's ui/)
+    the packages don't replace (where 'vanilla')"""
+    out = {rel: (inst.files[rel][0], inst.where(rel)) for rel in inst.glob(pattern)}
+    van = src.get('vanilla')
+    if van and os.path.isdir(os.path.join(van, 'ui')):
+        r = re.compile(pattern)
+        for d, _ds, fs in os.walk(os.path.join(van, 'ui')):
+            for f in fs:
+                full = os.path.join(d, f)
+                rel = os.path.relpath(full, van).replace('\\', '/')
+                if rel not in out and r.fullmatch(rel):
+                    out[rel] = ((lambda full=full: open(full, 'rb').read()), 'vanilla')
+    return out
+
+
+def portrait_texture_ids(files):
+    """{texture id: [rel]} of the portraits' (and the select screen's lumen images') GIDX ids; files {rel: (loader,
+    where)}; zlib-packed files (a built pack's loose files) unpacked first"""
+    import zlib
+    from add_stage import texture_ids
+    ids = {}
+    for rel, (load, _where) in sorted(files.items()):
+        data = load()
+        if data[:2] == b'\x78\x9c':
+            try:
+                data = zlib.decompress(data)
+            except zlib.error:
+                continue
+        for _off, t in texture_ids(data):
+            ids.setdefault(t, []).append(rel)
+    return ids
+
+
+def check_portrait_ids(inst, src, rep):
+    """U3 portrait-ids (CSS: user, "some character portraits aren't visible (ex. Supamario, Wario)"; the stage select's
+    icons went blank on a shared texture id, docs/stage-expansion.md): every portrait .nut (ui/replace[/append]/chr/
+    chr_*, chrn_*, stock_*: the packages overlaid, then the vanilla game's ui/ with --vanilla) and the select screen's
+    lumen images (ui/lumen/chara/img-*.nut) by GIDX texture id. ERROR: an id shared by two files of which one is a
+    select-screen grid icon (chr_10) or a lumen chara image, and a package ships one of them (the grid loads them all
+    at once: one replaces the other, the other face is blank); WARN: other sets' shared ids (one line per set; the
+    user's own chr_00 mod files all share 0x280008B0, shown one at a time). The tools that give new ids
+    (add_fighter.py, gigamac_css_data.py) skip every id the install's ui/ already holds (zlib-packed files included)."""
+    files = _ui_files(inst, src, PORTRAIT_RE)
+    files.update(_ui_files(inst, src, r'ui/lumen/chara/img-\d+\.nut'))
+    if not files:
+        return
+    ids = portrait_texture_ids(files)
+    set_of = {rel: (re.fullmatch(PORTRAIT_RE, rel).group(1) if re.fullmatch(PORTRAIT_RE, rel) else 'lumen/chara')
+              for rel in files}
+    pkg = {rel for rel, (_l, where) in files.items() if where != 'vanilla'}
+    warn = {}
+    nerr = 0
+    for t, rels in sorted(ids.items()):
+        rels = sorted(set(rels))
+        if len(rels) < 2:
+            continue
+        css = [r for r in rels if set_of[r] in ('chr_10', 'lumen/chara')]
+        if css and any(r in pkg for r in rels):
+            nerr += 1
+            if nerr <= 12:
+                rep.add('ERROR', 'U3 portrait-ids', 'texture id 0x%08X in %d files: %s (a select-screen face shows '
+                        'blank: give one a free id, tools/add_fighter.py)' % (t, len(rels), ', '.join(
+                            '%s [%s]' % (r[len('ui/replace/'):] if r.startswith('ui/replace/') else r, files[r][1])
+                            for r in rels[:4])))
+        else:
+            for s in {set_of[r] for r in rels}:
+                warn.setdefault(s, []).append((t, rels))
+    if nerr > 12:
+        rep.add('ERROR', 'U3 portrait-ids', '%d more shared select-screen texture ids' % (nerr - 12))
+    for s, lst in sorted(warn.items()):
+        t, rels = lst[0]
+        rep.add('WARN', 'U3 portrait-ids', '%s: %d texture ids shared by more than one file (0x%08X: %d files, %s ...)'
+                % (s, len(lst), t, len(rels), ', '.join(r.split('/')[-1] for r in rels[:3])))
+    rep.add('INFO', 'U3 portrait-ids', '%d portrait / lumen chara textures, %d ids, from %d files'
+            % (sum(len(v) for v in ids.values()), len(ids), len(files)))
+
+
+def check_css_faces(inst, name, kind, src, rep, rpx=None):
+    """U4 css-faces (CSS: user, "some character portraits aren't visible (ex. Supamario, Wario)"): what each select-
+    screen face shows. The game goes to chara.lm's num_<count> (0x028BEE20) and binds face_NNN to the NNth entry
+    (0x028BE920): the texture chara_face_rep_NN (texlist.lst) inside face_NNN's face_rep / rep_lock_mc becomes
+    ui/replace[/append]/chr/chr_10/chr_10_<UI name>_<costume 1's index, ui_character_db +0x2C>.nut (0x02917A84,
+    0x030A0C58). ERROR: a face not placed in the keyframe, its symbol without face_rep, scale 0 / not finite / off
+    the screen, rep_lock_mc without label face_NNN or showing another image than chara_face_rep_NN, texlist.lst
+    without chara_face_rep_NN (tools/chara_layout.py face_problems); the chr_10 file missing for an entry (for every
+    entry with --vanilla DIR holding the game's ui/, else for this fighter's and the new ids' (59+) the packages
+    should ship); WARN: no executable (the UI names) to check the files with."""
+    import chara_layout as CL
+    import s4param
+
+    def get(rel):
+        d = inst.get(rel)
+        if d is None and src.get('vanilla') and os.path.exists(os.path.join(src['vanilla'], rel)):
+            d = open(os.path.join(src['vanilla'], rel), 'rb').read()
+        return d
+    db, lm_data, tl = get('param/ui/ui_character_db.bin'), get('ui/lumen/chara/chara.lm'), get('ui/lumen/chara/texlist.lst')
+    if db is None or lm_data is None:
+        rep.add('INFO', 'U4 css-faces', 'no %s in the packages or the vanilla game: the faces not checked'
+                % ('ui_character_db.bin' if db is None else 'chara.lm'))
+        return
+    order = CL.css_entries(db)
+    count = len(order)
+    try:
+        tex = CL.texlist_names(tl) if tl else None
+    except Exception as e:  # noqa: BLE001
+        rep.add('ERROR', 'U4 css-faces', 'ui/lumen/chara/texlist.lst unreadable (%s)' % e)
+        tex = None
+    errs = CL.face_problems(CL.Lm(lm_data), count, tex)
+    for e in errs[:20]:
+        rep.add('ERROR', 'U4 css-faces', 'num_%03d %s (entry %s)' % (
+            count, e, order[int(e[5:8]) - 1] if e.startswith('face_') and int(e[5:8]) <= count else '-'))
+    if len(errs) > 20:
+        rep.add('ERROR', 'U4 css-faces', '%d more face problems' % (len(errs) - 20))
+    if tl is None:
+        rep.add('INFO', 'U4 css-faces', 'no ui/lumen/chara/texlist.lst in the packages or the vanilla game: the faces\' '
+                'texture names not checked')
+    exe = _install_rpx(inst, rpx)
+    if not exe:
+        rep.add('WARN', 'U4 css-faces', 'no executable (--rpx, or code/cross_f.rpx in a package): the %d entries\' chr_10 '
+                'files not checked' % count)
+        return
+    try:
+        import kind_expand as K
+        img = K.Image(exe)
+        w = img.w
+        hi, cnt, lo = w(0x0293DCD0), w(0x0293DCD4), w(0x0293DCD8)
+        table = ((hi & 0xFFFF) << 16) + (lo & 0xFFFF) - (0x10000 if lo & 0x8000 else 0)
+        names = {w(table + 8 * i): img.cstr(w(table + 8 * i + 4)) for i in range(cnt & 0xFFFF)}
+    finally:
+        if exe != rpx:
+            os.unlink(exe)
+    items = s4param.parse(db)
+    ents = [it for it in items if isinstance(it, list) and it[0] == 'group'][0][2]
+    rows = {e[0][1]: e for e in ents}
+    have = set(_ui_files(inst, src, r'ui/replace/(?:append/)?chr/chr_10/[^/]+\.nut'))
+    van_ui = bool(src.get('vanilla') and os.path.isdir(os.path.join(src['vanilla'], 'ui', 'replace')))
+    mine = kind is not None and [e[0][1] for e in ents if e[5][1] == 1 and e[6][1] == kind and e[2][1]]
+    missing, unchecked = [], 0
+    for k, ent in enumerate(order, 1):
+        if ent == 'mii':
+            files = ['chr_10_Miiall_01.nut']
+        elif ent == 'random':
+            files = ['chr_10_Omakase_01.nut']
+        else:
+            nm = names.get(ent)
+            if nm is None:
+                continue                                    # R4 css-id reports a missing name
+            files = ['chr_10_%s_%02d.nut' % (nm, rows[ent][21][1] or 1)]
+        rels = ['ui/replace/%schr/chr_10/%s' % (a, f) for f in files for a in ('', 'append/')]
+        if any(r in have for r in rels):
+            continue
+        if van_ui or ent in (mine or []) or (isinstance(ent, int) and 59 <= ent < 200):
+            missing.append('face_%03d %s' % (k, files[0]))
+        else:
+            unchecked += 1
+    if missing:
+        rep.add('ERROR', 'U4 css-faces', 'no chr_10 portrait for %s (ui/replace[/append]/chr/chr_10/): that face is blank'
+                % ', '.join(missing))
+    rep.add('INFO', 'U4 css-faces', 'num_%03d: %d faces checked%s%s' % (
+        count, count, '' if not unchecked else '; %d vanilla entries\' chr_10 not in the packages (no --vanilla ui/ '
+        'to look in)' % unchecked, '' if errs or missing else ', all placed and bound'))
+
+
 def check_kirby_copy(inst, name, kind, rep, rpx=None):
     """R5 kirby-copy (Giga Mac, user: "allow Kirby to take Giga Mac's copy ability"): tools/gigamac_copy_cave.py's copy
     list (the executable's region at LIST_AT: {kind, granted kind, marker, flags}; v2's gigamac_css_cave.py had it for
@@ -4348,7 +4515,7 @@ def main():
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
     ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
-                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
+                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U3 portrait texture ids, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
     ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
@@ -4369,6 +4536,8 @@ def main():
         check_result_motions(inst, a.name, kind, src, rep, a.rpx)
         check_css_id(inst, a.name, kind, src, rep, a.rpx)
         check_css_grid(inst, src, rep)
+        check_css_faces(inst, a.name, kind, src, rep, a.rpx)
+        check_portrait_ids(inst, src, rep)
         check_kirby_copy(inst, a.name, kind, rep, a.rpx)
         n = rep.show()
         sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
@@ -4458,6 +4627,8 @@ def main():
     check_result_motions(inst, a.name, kind, src, rep, a.rpx)
     check_css_id(inst, a.name, kind, src, rep, a.rpx)
     check_css_grid(inst, src, rep)
+    check_css_faces(inst, a.name, kind, src, rep, a.rpx)
+    check_portrait_ids(inst, src, rep)
     check_kirby_copy(inst, a.name, kind, rep, a.rpx)
     check_rapid_slide(inst, a.name, rep)
     check_camera_effect_exe(inst, a.name, rep)
