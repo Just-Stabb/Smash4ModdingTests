@@ -6,6 +6,13 @@ to it. The executable side (the id -> name table) is tools/series_cave.py.
       --templates VANILLA_UI --mark-db param/ui/ui_mark_db.bin --stage-db param/ui/ui_stage_db.bin \\
       --stage 0x38 --menu ui/message/menu.msbt --out OUT [--tex-id 0x2803A000]
 
+      --result-model DIR --result-tex-id ID: the results screen's 3D emblem (ui/result/mark/model/<name>/, which
+      the results scene loads for the winner's series; Smash 4 has a model for its own series only): a copy of DIR
+      (a vanilla emblem, e.g. ui/result/mark/model/smashbros) with its texture id (the .nut's GIDX and the .nud's
+      material reference) changed to ID, so it shows that emblem instead of nothing.
+      --no-marks: the marks are made elsewhere (tools/logo_to_mark.py), only the row and the name written; without
+      --mark-db, no row (e.g. a name missing from a menu.msbt: a series whose row exists already).
+
 SYMBOL: a white symbol on black or transparency (Smash Ultimate's series_1_<series>.bntx: tools/bntx.py png).
 Writes, under OUT:
 - ui/replace/append/mark/mark_00|30|60/mark_NN_<name>.nut: the game's mark sets drawn the way its
@@ -92,23 +99,27 @@ def rows_of(path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('symbol')
+    ap.add_argument('symbol', nargs='?')
     ap.add_argument('--name', required=True)
     ap.add_argument('--title', required=True)
     ap.add_argument('--id', required=True)
-    ap.add_argument('--templates', required=True, help='a ui folder with replace/append/mark/mark_NN/mark_NN_bayonetta.nut')
-    ap.add_argument('--mark-db', required=True)
+    ap.add_argument('--no-marks', action='store_true', help='write no mark textures (made by tools/logo_to_mark.py)')
+    ap.add_argument('--templates', help='a ui folder with replace/append/mark/mark_NN/mark_NN_bayonetta.nut')
+    ap.add_argument('--mark-db')
     ap.add_argument('--stage-db')
     ap.add_argument('--stage', action='append', default=[], help='cosmetic id of a stage to set to the series')
     ap.add_argument('--menu')
     ap.add_argument('--tex-id', default='0x2803A000')
+    ap.add_argument('--result-model', help='a vanilla ui/result/mark/model/<series> folder to copy as this one\'s')
+    ap.add_argument('--result-tex-id', help='the copy\'s texture id')
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
     sid, tex = int(a.id, 0), int(a.tex_id, 0)
-    mask = symbol_mask(a.symbol)
     log = []
+    assert a.no_marks or (a.symbol and a.templates), 'a symbol and --templates, or --no-marks'
+    mask = None if a.no_marks else symbol_mask(a.symbol)
 
-    for s, (size, outline) in SETS.items():
+    for s, (size, outline) in ({} if a.no_marks else SETS).items():
         src = os.path.join(a.templates, 'replace', 'append', 'mark', 'mark_' + s, 'mark_%s_bayonetta.nut' % s)
         d, texs = nut.load(src)
         t = texs[0]
@@ -123,6 +134,34 @@ def main():
         Image.fromarray(nut.decode(bytes(data), nut.load(dst)[1][0])).save(dst[:-4] + '.png')
         tex += 1
 
+    if a.result_model:
+        result_model(a, log)
+    if a.mark_db:
+        mark_row(a, sid, log)
+    stages_and_name(a, sid, log)
+    print('\n'.join(log))
+
+
+def result_model(a, log):
+    new = int(a.result_tex_id, 0)
+    src = a.result_model
+    dst = os.path.join(a.out, 'ui', 'result', 'mark', 'model', a.name)
+    os.makedirs(dst, exist_ok=True)
+    nutd = open(os.path.join(src, 'model.nut'), 'rb').read()
+    ids = texture_ids(nutd)
+    assert len(ids) == 1, ids
+    old = ids[0][1]
+    for f in sorted(os.listdir(src)):
+        data = open(os.path.join(src, f), 'rb').read()
+        if f in ('model.nut', 'model.nud'):
+            n = data.count(struct.pack('>I', old))
+            assert n == 1, (f, n)
+            data = data.replace(struct.pack('>I', old), struct.pack('>I', new))
+        open(os.path.join(dst, f), 'wb').write(data)
+    log.append('ui/result/mark/model/%s/: %s with texture 0x%08X -> 0x%08X' % (a.name, src, old, new))
+
+
+def mark_row(a, sid, log):
     data, p = rows_of(a.mark_db)
     g = p[0]
     assert g[0] == 'group'
@@ -144,6 +183,8 @@ def main():
     open(dst, 'wb').write(out)
     log.append('param/ui/ui_mark_db.bin: row %s at position %d (%d rows)' % ([x[1] for x in row], last + 1, g[1]))
 
+
+def stages_and_name(a, sid, log):
     if a.stage_db and a.stage:
         data, p = rows_of(a.stage_db)
         g = [x for x in p if x[0] == 'group'][0]
@@ -175,7 +216,6 @@ def main():
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         open(dst, 'wb').write(out)
         log.append('ui/message/menu.msbt: %s = %r' % (lab, a.title))
-    print('\n'.join(log))
 
 
 if __name__ == '__main__':

@@ -11,7 +11,11 @@ LOGO       a logo picture (RGBA). Its symbol is its dark, unsaturated, opaque pa
              keep the letters apart, as on the game's own text symbols (F-Zero, Star Fox, Wrecking Crew);
            - coloured effects (saturation >= --glow-sat, and their light cores within --glow-grow px: My Hero
              Ultra Rumble's cyan lightning) are dropped, shape and all; a thin stroke (<= 8 px) with the symbol
-             on both sides (across a letter's stem) is healed, the rest left as background;
+             on both sides (across a letter's stem) is healed, the rest left as background; or, with
+             --effect keep, the effect is part of the symbol: solid, in the symbol's one tone (its colour dropped),
+             its glow from --effect-alpha up and its light cores, grown --effect-grow px (My Hero Ultra Rumble's
+             lightning as the user asked: "make the lightning part of the icon rather than turning it into
+             lines", "The lightning should still be gray");
            - holes in the symbol of fewer than --speckle px and at most 6 px across (the grunge texture's
              flecks) are filled; letter counters (O, R, A, B) and the gaps between letters and bars stay.
 MARK_DIR   a ui/replace[/append]/mark folder holding any vanilla series' mark_00 / 30 / 60 files (the format,
@@ -113,8 +117,12 @@ def _fill_across(sym, unknown, limit=8):
     return out
 
 
-def silhouette(rgba, dark=0.35, glow_sat=0.15, glow_grow=3, speckle=40, keep_light=False):
-    """the logo's symbol, a bool mask (its size), and a dict of what was taken out"""
+def silhouette(rgba, dark=0.35, glow_sat=0.15, glow_grow=3, speckle=40, keep_light=False, effect='drop',
+               effect_alpha=0.3, effect_grow=1):
+    """the logo's symbol, a bool mask (its size), and a dict of what was taken out.
+    effect 'drop': the coloured effect (glow and the light cores in it) left out, filled from the symbol around it;
+    'keep': the effect is part of the symbol, solid, in its tone (its colour dropped): its glow from effect_alpha up
+    and the light cores inside it, grown effect_grow px so a thin stroke stays a shape at the marks' size"""
     f = rgba.astype(np.float64) / 255
     a, rgb = f[..., 3], f[..., :3]
     lum = rgb @ np.array([0.299, 0.587, 0.114])
@@ -124,7 +132,16 @@ def silhouette(rgba, dark=0.35, glow_sat=0.15, glow_grow=3, speckle=40, keep_lig
     sym = (a > 0.5) & (sat < glow_sat) & tone
     # the effect: its coloured glow and the light cores inside it; unknown, filled from around
     unknown = _grow(glow, glow_grow) & ~sym | glow
-    sym = _fill_across(sym, unknown)
+    kept = 0
+    if effect == 'keep':
+        light = (a > 0.5) & (lum >= 0.6) & _grow(glow, 2)          # the white cores the glow surrounds
+        fx = ((a >= effect_alpha) & glow) | light
+        fx = _grow(fx, effect_grow) if effect_grow else fx
+        kept = int((fx & ~sym).sum())
+        sym = sym | fx
+        unknown = np.zeros_like(sym)
+    else:
+        sym = _fill_across(sym, unknown)
     # flecks: holes (not reaching the picture's edge) of fewer than speckle px, none longer than 6 px (the slivers
     # of gap between a letter and a bar are longer: filled, they joined them)
     filled = 0
@@ -135,7 +152,7 @@ def silhouette(rgba, dark=0.35, glow_sat=0.15, glow_grow=3, speckle=40, keep_lig
             filled += len(ys)
     ys, xs = np.nonzero(sym)
     sym = sym[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    return sym, {'effect px dropped': int(unknown.sum()), 'fleck px filled': filled,
+    return sym, {'effect px dropped': int(unknown.sum()), 'effect px kept': kept, 'fleck px filled': filled,
                  'symbol': '%dx%d' % (sym.shape[1], sym.shape[0])}
 
 
@@ -183,9 +200,14 @@ def main():
     ap.add_argument('--glow-sat', type=float, default=0.15)
     ap.add_argument('--glow-grow', type=int, default=3)
     ap.add_argument('--speckle', type=int, default=40)
+    ap.add_argument('--effect', choices=('drop', 'keep'), default='drop',
+                    help='the coloured effect (glow, lightning): left out, or part of the symbol in its flat tone')
+    ap.add_argument('--effect-alpha', type=float, default=0.3)
+    ap.add_argument('--effect-grow', type=int, default=1)
     a = ap.parse_args()
     rgba = np.asarray(Image.open(a.logo).convert('RGBA'))
-    sym, info = silhouette(rgba, a.dark, a.glow_sat, a.glow_grow, a.speckle, a.keep_light)
+    sym, info = silhouette(rgba, a.dark, a.glow_sat, a.glow_grow, a.speckle, a.keep_light, a.effect, a.effect_alpha,
+                           a.effect_grow)
     wide = sym.shape[1] / sym.shape[0] >= WIDE
     sets = WIDE_SETS if wide else SETS
     os.makedirs(a.out, exist_ok=True)

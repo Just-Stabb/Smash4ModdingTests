@@ -530,9 +530,25 @@ with Bowser's numbers Incineroar came out ~1.4 - 1.6x the size of a vanilla figh
 `tools/series_ids.py`); port_check U5 checks it.
 
 **The package** also carries the user's ui_character_db.bin with Sephiroth, Steve and Squirtle's series, the
-Extended Memory pack for the missing panel portraits (docs/ultimate-port-guide.md, the CSS preload row) and a
-stand-in results emblem for Minecraft.
+Extended Memory pack for the missing panel portraits and a stand-in results emblem for Minecraft. The pack was a
+mistake: the user's log shows it was already on (see v2 below).
 
 **Checks**: port_check over v2, v3, Persistent trails, v4, kirby_copies_v1, v5, v6, the user's layer and this
 package (`--rpx` the user's executable): 0 errors; U1 warns for the 36 replaced portraits (expected), U5 gaogaen
 pokemon, U6 Extended Memory 704 MiB.
+
+## CSS fix v2 (`$S/css_portraits_fix_v2.zip`, replaces v1)
+
+- The same reframed portraits and series as v1; Hero (Dragon Quest) and Cementoss (My Hero Academia) get their series
+  through a new executable (user: "Yes, build the new executable for both series"): 101a3866 (Cemu c4ed81a3),
+  `tools/exe_chain.py` = Incineroar v5's c5f30431 (the newest of the chain: every executable fix up to v5) + the
+  series step. `check_gameplay_sites.py` 0 of 3111 sites differ, `check_loaded_words.py` 0 ERROR, no Cemu patch site
+  in or near the cave. Both netplay PCs need it (the user's netplay hello still reports be400445).
+- No Extended Memory pack: the missing panel portraits are not the heap's size (the user's log: 704 MiB, the pack on;
+  `tools/resource_heap_emu.py`). The cause is open (docs/kind-expansion.md, "The panel portrait").
+- `Mmen_MarkN_minecraft` / `_dragonquest` / `_myheroacademia` in the user's en / fr / sp menu.msbt (minecraft's was
+  missing); stand-in results emblems for all three (`add_series.py --result-model`).
+- **Checks**: port_check over v2, v3, Persistent trails, v4, kirby_copies_v1, v5, v6, the user's layer and v2
+  (`--rpx` 101a3866): 0 errors, 89 warnings (U1: the 36 replaced portraits). `--results` for brave, cementoss,
+  pickel, edge, pzenigame: U5 right for each (43, 44, 42, 40, 7); their R3 / R5 errors are the check's view (the
+  fighters' own packages not given), the files are in the user's install.

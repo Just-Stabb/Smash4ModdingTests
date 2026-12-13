@@ -61,6 +61,9 @@ class Install:
         i = path.find('INSTALL_TO_code/')
         if i >= 0:
             return 'code/' + path[i + len('INSTALL_TO_code/'):]
+        m = re.search(r'INSTALL_TO_data(\(\w+\))/', path)         # a region's own data folder: data(us_fr)/X
+        if m:
+            return 'data%s/%s' % (m.group(1), path[m.end():])
         for i in range(len(path)):
             if (i == 0 or path[i - 1] == '/') and path.startswith(TOPS, i):
                 return path[i:]
@@ -5218,35 +5221,40 @@ def check_series(inst, name, kind, src, rep, rpx=None):
         rows = [it for it in s4param.parse(mdb) if isinstance(it, list) and it[0] == 'group'][0][2]
         if not any(e[0][1] == sid for e in rows):
             rep.add('ERROR', 'U5 series', 'ui_mark_db.bin has no row for series %d (%s)' % (sid, sname))
+    if sname not in series_ids.VANILLA:
+        import msbt
+        for rel in ('ui/message/menu.msbt', 'data(us_fr)/ui/message/menu.msbt', 'data(us_sp)/ui/message/menu.msbt'):
+            m = inst.get(rel)
+            if m is not None and 'Mmen_MarkN_' + sname not in msbt.Msbt(m).labels:
+                rep.add('WARN', 'U5 series', '%s has no Mmen_MarkN_%s: the series has no name where the game shows it '
+                        '(tools/add_series.py --no-marks --menu)' % (rel, sname))
     if sname not in series_ids.VANILLA and get('ui/result/mark/model/%s/model.nud' % sname) is None:
         rep.add('WARN', 'U5 series', 'no ui/result/mark/model/%s/ (the results screen\'s 3D emblem) in the packages' % sname)
     rep.add('INFO', 'U5 series', '%s: series %d (%s, %s)' % (name, sid, sname, how))
 
 
-# the select screen's preloads (0x0204D790 / 0x0204E4E8): whole folders read into the file resource heap when it
-# opens, replace + append (the folder pair 0x02918974): chr_10 (grid), chrn_11 (name plates), mark_30 (series), chr_00,
-# chr_13 (the panel portraits, [scene + 0x338] = 0xD) and chr_12. Their vanilla sizes (decompressed, the user's
-# unmodified ui of 2026-12: chr_13 replace 454 files 107.0 MB + append 60 files 14.0 MB; all six ~209.2 MB)
+# the select screen's preloads (0x0204D790 / 0x0204E4E8): whole folders requested when it opens, replace + append (the
+# folder pair 0x02918974): chr_10 (grid), chrn_11 (name plates), mark_30 (series), chr_00, chr_13 (the panel
+# portraits, [scene + 0x338] = 0xD) and chr_12. Their vanilla sizes (decompressed, the user's unmodified ui of
+# 2026-12: chr_13 replace 454 files 107.0 MB + append 60 files 14.0 MB; all six ~209.2 MB)
 CSS_PRELOAD_SETS = ('chr/chr_10', 'chr/chrn_11', 'mark/mark_30', 'chr/chr_00', 'chr/chr_13', 'chr/chr_12')
 CSS_PRELOAD_VANILLA = 209200000
-RESOURCE_HEAP_VANILLA = 0x1CC00000                 # 0x02010AF8 lis r3, 0x1CC0: 460 MiB
-CSS_HEADROOM_WARN, CSS_HEADROOM_ERROR = 8 << 20, 24 << 20
 
 
 def check_css_preload(inst, pkgs, rep, rpx=None):
-    """U6 css-preload (the user, Dec 2026: "The character portraits that are gone are Yoshi, Wario, Zelda, Sheik, Toon
-    Link, Samus, Zero Suit Samus, Wii Fit Trainer, Shulk, Sonic, Supamario, Sephiroth, Steve and Squirtle": every
-    UI name from Samus on, the table's order): the select screen loads whole portrait folders into the file
-    resource heap (CSS_PRELOAD_SETS); a folder load that can't get its memory loads the files one at a time and a
-    file that doesn't fit stays unloaded, silently (0x032DDB48, 0x032D48C8 returns 0), and the panel shows nothing
-    for it (0x3096830 skips a file not loaded). The user's chr_13 had 524 files / 123.6 MB (vanilla 454 / 107.0)
-    and the resource heap was 444 MiB (tools/effect_heap_patch.py took 16 MiB of vanilla's 460): ~45 MB less room
-    than vanilla, and the files past Rosetta_08 (index 401) went missing. The memory left at that point isn't
-    measured: the thresholds (WARN 8 MiB, ERROR 24 MiB less room than vanilla) are from that one case.
-    Counted: the bytes the packages add to the preloaded folders (files of a UI name the vanilla game has none of;
-    a replaced file is taken as the same size) + what the executable takes from the heap. With the Extended
-    Memory pack (tools/extended_memory.py: the executable's hooks AND the pack's rules.txt in a package) the heap
-    is 704 MiB: INFO."""
+    """U6 css-preload, INFO only (the user, Dec 2026: "The character portraits that are gone are Yoshi, Wario, Zelda,
+    Sheik, Toon Link, Samus, Zero Suit Samus, Wii Fit Trainer, Shulk, Sonic, Supamario, Sephiroth, Steve and
+    Squirtle": every UI name from Samus on, chr_13's order). The select screen requests whole portrait folders
+    (CSS_PRELOAD_SETS) into the file resource heap (the heap [[0x102F9140] + 0x9C] if set, else the resource system's
+    own, 0x03096280); a folder load that can't get its memory loads the files one at a time and one that still
+    doesn't fit stays unloaded, silently (0x032DDB48; 0x032D48C8 returns 0 and, its purge throttle [ctx + 0x133A7C]
+    past 60, keeps failing), and the panel shows nothing for it (0x3096830). css_portraits_fix_v1 took the heap's size
+    for the cause (444 MiB in the user's executable) and shipped the Extended Memory pack; the user's own log (kit
+    0204's probe, Dec 2026) shows the pack was on all along: the exe's flag set, the heap 704 MiB (0x2F000000 -
+    0x5B000000), and the heap's allocator (tools/resource_heap_emu.py) gives 680 MiB of 237 KB blocks from it.
+    The preload is 237 MB, the portraits stop at ~155 MB of it: the heap's size is not the cause (the real one is
+    not found). So this check only reports what the packages add to these folders, the number for a probe of the
+    load (docs/kind-expansion.md "The panel portrait")."""
     import add_fighter
     vanilla_names = set(add_fighter.UI_NAMES)
     added = 0
@@ -5259,62 +5267,8 @@ def check_css_preload(inst, pkgs, rep, rpx=None):
                     if m and m.group(1) not in vanilla_names and st != 'mark/mark_30':
                         added += len(inst.get(rel))
                         files += 1
-    heap, ext = None, False
-    exe = _install_rpx(inst, rpx)
-    if exe:
-        try:
-            import rpx_patch
-            d, _a, _b, secs = rpx_patch.load(exe)
-            cache = {}
-            w = rpx_patch.read_u32(d, secs, 0x02010AF8, cache)
-            if w >> 16 == 0x3C60:
-                heap = (w & 0xFFFF) << 16
-            import extended_memory as X
-            sites = [sites for n_, _g, sites, _size in X.POOLS if n_ == 'resource'][0]
-            ws = [rpx_patch.read_u32(d, secs, a, cache) for a in sites]
-            # every call of the resource getter a bl into extended_memory.py's cave
-            ext = all(v >> 26 == 18 and X.CAVE <= a + ((v & 0x03FFFFFC) ^ 0x02000000) - 0x02000000 < X.LIMIT
-                      for a, v in zip(sites, ws))
-        finally:
-            if exe != rpx:
-                os.unlink(exe)
-    pack = False
-    for p in pkgs:
-        names = []
-        if os.path.isdir(p):
-            for dd, _ds, fs in os.walk(p):
-                names += [os.path.join(dd, f) for f in fs]
-        elif zipfile.is_zipfile(p):
-            z = zipfile.ZipFile(p)
-            names = [n for n in z.namelist()]
-        for n in names:
-            if os.path.basename(n) == 'rules.txt':
-                txt = (open(n, 'rb').read() if os.path.isdir(p) else zipfile.ZipFile(p).read(n)).decode('latin1')
-                if re.search(r'mapping\d*\s*=\s*0x10000000', txt):
-                    pack = True
-    if heap is None:
-        rep.add('INFO', 'U6 css-preload', 'the packages add %.1f MB (%d files) to the select screen\'s preloaded '
-                'portrait folders; no executable to read the resource heap from (--rpx)' % (added / 1e6, files))
-        return
-    if ext and pack:
-        rep.add('INFO', 'U6 css-preload', 'Extended Memory (the executable\'s hooks and the pack\'s rules.txt): resource '
-                'heap 704 MiB; the packages add %.1f MB to the select screen\'s preloads' % (added / 1e6))
-        return
-    loss = added + max(0, RESOURCE_HEAP_VANILLA - heap)
-    msg = ('the select screen preloads its portrait folders whole (%s): the packages add %.1f MB (%d files) and the '
-           'resource heap is %d MiB (vanilla 460): %.1f MiB less room than vanilla%s. Past the heap\'s end the '
-           'portraits from the alphabetical end (Samus ... Zelda) don\'t load and their panels are blank (the user\'s '
-           'install, Dec 2026). Fix: the Extended Memory pack (tools/extended_memory.py --pack; the executable %s '
-           'its hooks), or fewer added portraits' % (
-               ', '.join(CSS_PRELOAD_SETS), added / 1e6, files, heap >> 20, loss / 1048576.0,
-               '' if not ext else ' (the executable has the Extended Memory hooks; no pack in the packages)',
-               'has' if ext else 'needs'))
-    if loss >= CSS_HEADROOM_ERROR:
-        rep.add('ERROR', 'U6 css-preload', msg)
-    elif loss >= CSS_HEADROOM_WARN:
-        rep.add('WARN', 'U6 css-preload', msg)
-    else:
-        rep.add('INFO', 'U6 css-preload', msg)
+    rep.add('INFO', 'U6 css-preload', 'the packages add %.1f MB (%d files) to the select screen\'s preloaded portrait '
+            'folders (vanilla ~%.0f MB)' % (added / 1e6, files, CSS_PRELOAD_VANILLA / 1e6))
 
 
 def check_kirby_copy(inst, name, kind, rep, rpx=None):

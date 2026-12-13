@@ -105,12 +105,25 @@ The CSS does not load the files a panel needs: it preloads whole folders, chr_10
 (`0x032DDB48`, 512 KB chunks) falls back to one child at a time when it fails, and a child that doesn't fit stays
 unloaded with no error (the allocator `0x032D48C8` returns 0; the draw, `0x3096830`, skips a file that isn't loaded).
 Every portrait added grows the preload: the user's chr_13 is 524 files / 123.6 MB against vanilla's 454 / 107.0, the
-preload 237.2 MB against ~209, and their executable's resource heap 444 MiB (vanilla 460: the getter `0x02010AF8`,
-`lis 0x1BC0` / `0x1CC0`). The blank ones are exactly those after Rosetta_08 (index 401) in folder order, the files
-the load reached last. That the heap ran out is INFERRED from the sizes and the code, not traced live. The fix is
-the Extended Memory pack (`tools/extended_memory.py --pack`): the executable's hooks at `0x033FA278` / `284` / `330`
-/ `33C` (-> `0x04BAF05C`) give 704 MiB when it is enabled. `port_check` U6 css-preload sums the bytes added to these
-folders and compares them with the heap the executable gives (and the pack, if one is in the packages).
+preload 237.2 MB against ~209. The blank ones are exactly those after Rosetta_08 (index 401) in folder order, the
+files the load reached last (~155 MB into the preload).
+
+**Not the heap's size** (css_portraits_fix_v1 said it was, and shipped the Extended Memory pack: wrong). The folder
+load allocates from the node's heap (`0x032D48C8` -> `0x032D4008`; heap from `0x032D3FE8` / `0x032D3F9C`: the node's
+byte `+0x13` when set, else the context's `+0x64`, the default resource heap). The CSS path (`0x30961F4`) passes a
+heap only when `[0x102F9140]+0x9C` is set; that object's constructor (`0x309C5DC`) and reset zero it and no setter
+was found, so the default resource heap is used. The user's own log (Dec 2026, friend kit 0204) has the pack on and
+that heap at `0x2F000000` - `0x5B000000`, 704 MiB (the Extended Memory flag `0x04BAF078` set; the default heap
+463.8 MiB, which only the pack gives). `tools/resource_heap_emu.py` runs the executable's own heap code (constructor
+`0x032D2C0C`, init `0x032D2DAC`, alloc `0x032D2AC8`) in Unicorn: a 704 MiB heap takes 3000 blocks of the CSS's
+512 KB-span size (680 MiB), so the 237 MB preload fits with room to spare (a 444 MiB heap fails at 443.6 MiB).
+Also ruled out: the resource table's node count (Samus_01 is entry 88518 of 99712), the packed data (`rf_check
+--packed`: 0 bad), a span boundary between Rosetta_08 and Samus_01 (span 75 holds files 400 - 407), the patchlist
+(lists `data/ui/replace/chr/chr_13/packed`). Still open: the failed-allocation throttle (`[ctx+0x133A7C]` += 0x32 a
+failed attempt, refuses past 0x3C, decremented by 1 at `0x032E1F04`), the purge's 100000-entry hash set
+(`ctx+0xC8390`, insert `0x032D661C`), and whether the DLC fighters' append panels show. The next step is a probe at
+`0x032D48C8`'s return / the `0x032DDB48` fallback logging the size, node path and the heap's free space. `port_check`
+U6 css-preload reports the bytes the packages add to these folders (INFO).
 
 **The series symbol** (panel, pre-battle, results) comes from the `ui_character_db` row's `+0x08` (value [4]): an id
 of the executable's id -> name table (`0x1033CEE0`, through the stub `0x0293DD44`). The name picks
@@ -119,9 +132,16 @@ symbol on black; mark_60 256 px BC3, the symbol black in a ~5 px white outline o
 transparency are the layout's, the same for every series), the results 3D emblem `ui/result/mark/model/<name>/`
 (the string at `0x100a3ae4`; whole-folder preloads at `0x02826E1C` / `0x028300DC`), `Mmen_MarkN_<name>` and the
 `ui_mark_db` row. A new series needs an id in that table (`tools/series_cave.py --add`: a new executable) and its
-files (`tools/add_series.py`; from a logo, `tools/logo_to_mark.py`: the dark lettering kept, colour and glow
-effects dropped, fitted as the vanilla symbols are: centred, the long side 0.74 - 0.89 of the texture for a square
+files (`tools/add_series.py`: the `ui_mark_db` row, `Mmen_MarkN_<name>`, the marks, and with `--result-model` a
+stand-in results emblem; from a logo, `tools/logo_to_mark.py`: the dark lettering kept, colour and glow effects
+dropped, or with `--effect keep` kept as solid shapes in the symbol's one tone; fitted as the vanilla symbols are: centred, the long side 0.74 - 0.89 of the texture for a square
 symbol and 0.95 - 0.99 for a wide one). `tools/series_ids.py` lists the table (`--rpx`) and resolves names.
+`series_cave.py` also rebuilds on an executable that already has the cave (it reads the cave's table back, keeps
+its names and appends; `series_test.py` checks every old id keeps its name and the new ones are added). The
+executable the user runs is built by `tools/exe_chain.py`: a fixed base (`BASE_SHA1`, Incineroar v5's c5f30431)
+then ordered steps (now one, `series`: Minecraft 0x2A, Dragon Quest 0x2B, My Hero Academia 0x2C -> 101a3866), each
+in its own `tools/exe_layout.py` region, each run through `rpx_patch.py` and its test, so a later step (another
+fix) is stacked on the same base and the final executable rebuilt byte for byte.
 
 **The fighter folder** (`--folder BASE_DIR OUT_DIR` → `OUT_DIR/fighter/<name>/`). Paths the executable
 builds with the names get the new name (`%L` = lowercase, `%C` = Capitalised):

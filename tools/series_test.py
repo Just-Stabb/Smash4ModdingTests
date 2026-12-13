@@ -2,7 +2,10 @@
 """Runs the game's mark name lookup 0x0293DDD0(7, id) (what ui_mark_db.bin's loader calls for each row)
 in a patched RPX and the original, in unicorn.
 
-  python3 tools/series_test.py PATCHED.rpx ORIGINAL.rpx [--others ARGS_FILE ...]
+  python3 tools/series_test.py PATCHED.rpx ORIGINAL.rpx [--others ARGS_FILE ...] [--add ID:NAME ...]
+
+(--add as given to series_cave.py; default 0x2A:minecraft. ORIGINAL may already have the cave: then only the
+--add ids are new, and the ids it had keep their names.)
 
 Checks: the stub's three words and the cave are the generator's; no word overlaps another cave script
 (--others); every id 0-0xFFFF gives the same name as unpatched (the same pointer, or none), but the
@@ -40,8 +43,10 @@ def words_of(path):
 def main():
     a = sys.argv[1:]
     others = [a[i + 1] for i, x in enumerate(a) if x == '--others']
+    add = [(int(x.split(':')[0], 0), x.split(':')[1]) for x in (a[i + 1] for i, y in enumerate(a) if y == '--add')]
+    add = add or C.DEFAULT
     patched, original = a[0], a[1]
-    patches, n = C.build(original)
+    patches, n = C.build(original, add)
     pm, om = machine(patched), machine(original)
 
     def r32(mu, addr):
@@ -79,10 +84,11 @@ def main():
         if p != o:
             if o == 0 or (o and r32(om, 0x10340610) == o):      # none (the fallback) before
                 new[i] = cstr(pm, p)
-            else:
+            elif cstr(pm, p) != cstr(om, o):      # a name the cave held before moves with the longer table
                 diffs.append(i)
     check('every game id: the same name', diffs, [])
-    check('new ids', new, {0x2A: 'minecraft'})
+    check('new ids', new, dict(add))
+    check('the count', r32(pm, C.STUB + 8) & 0xFFFF, n)
     check('0x29 still bayonetta, 0 smashbros, 0x190 cs_all', [cstr(pm, lookup(pm, i)) for i in (0x29, 0, 0x190)],
           ['bayonetta', 'smashbros', 'cs_all'])
     print('%d failed' % fails)

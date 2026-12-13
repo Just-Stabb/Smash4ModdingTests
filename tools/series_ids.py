@@ -35,11 +35,10 @@ VANILLA = {
     'braintraining': 0x24, 'balloonfight': 0x25, 'diary': 0x26, 'streetfighter': 0x27, 'finalfantasy': 0x28,
     'bayonetta': 0x29, 'etc': 0x63,
 }
-# added by tools/series_cave.py (the executable): Minecraft for Minecraft World (exe since the stage's v18e), and
-# the ids the ports' series would take (not in any executable yet: Dragon Quest for Hero, My Hero Academia for
-# Cementoss)
-ADDED = {'minecraft': 0x2A}
-PLANNED = {'dragonquest': 0x2B, 'myheroacademia': 0x2C}
+# added by tools/series_cave.py (the executable): Minecraft for Minecraft World (exe since the stage's v18e); Dragon
+# Quest for Hero and My Hero Academia for Cementoss (css_portraits_fix_v2's executable 101a3866, tools/exe_chain.py)
+ADDED = {'minecraft': 0x2A, 'dragonquest': 0x2B, 'myheroacademia': 0x2C}
+PLANNED = {}
 # a vanilla series with DLC (ui_mark_db flag 1): its symbols in ui/replace/append/mark and the DLC content needed
 DLC = {'streetfighter', 'finalfantasy', 'bayonetta', 'minecraft'}
 
