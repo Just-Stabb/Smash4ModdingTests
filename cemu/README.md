@@ -9776,6 +9776,25 @@ The field run (two PCs, F6_host.bat / F6_join.bat, the 0200 build; their step 4)
 - Fresh tree before the push: 99 patches, every test and check passed (0 of 2979 sites differ; 0 ERROR).
 - Sent as `cemu-smash4-0199-friend-kit-F6.zip` (sha1 62a5d249...), for F6 step 4 (the first room battle) and steps 5 - 7.
 
+### Build record: 0200 (a refused room battle ends on both PCs; E1's entries as the checksum's; a clean shutdown)
+
+- Kit 0199's field run: E1 failed on the 1v1's empty slot ("FighterEntry 2 isn't mapped") before comparing anything, and the
+  agreement's hold (`~rules.take=will` never leaves "will" when the rules agree) kept both PCs waiting for good; the guest's
+  CRASH REPORTs came from the user closing Cemu in that state (the room-link pump thread reading unmapped guest memory). 0200
+  enumerates the entries as the checksum does (`GEntries()`), holds only while a take can still settle the difference (2 s at
+  most), ends a refused room battle with the game's own network error (R1, 0x029EB730(-0x3EB, 3); `CEMU_SMASH4_ROOM_REFUSED`) and
+  stops the probe's threads at the title's shutdown. The differing entry words are still unknown (no run has compared them yet).
+- Actions run 49137909588 (4ace872): success. Kit artifact 16686034283 (sha256 56473a78...); main artifact 16686463610 (sha256
+  1d052f6b...). Cemu.exe sha1 1df27884... in both.
+- built-from-commit 4ace872; patches-applied ends with 0200 (100 patches); the F* bats match the repo and the guide is
+  docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0200`; the exe holds `CEMU_SMASH4_ROOM_REFUSED` and
+  `CEMU_SMASH4_ROOM_ENTRIES_TAKE`.
+- Checked in cross_f v288 (sha1 a4cc56d8...) and be400445 (the same words, no import relocation): R1's 16 words (0x02FF28C4 -
+  0x02FF2B60, 0x029EB730 - 0x029EB73C, 0x029CEA34). No new code hooks.
+- Fresh tree before the push: 100 patches applied; the store test and the net mapping test passed; 0 of 2999 sites differ and
+  check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
+- Sent as `cemu-smash4-0200-friend-kit-F6.zip` (sha1 e4fad660...), for F6 step 4 (the first room battle) and steps 5 - 7.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
