@@ -5131,6 +5131,192 @@ def check_css_faces(inst, name, kind, src, rep, rpx=None):
         'to look in)' % unchecked, '' if errs or missing else ', all placed and bound'))
 
 
+def check_series(inst, name, kind, src, rep, rpx=None):
+    """U5 series (the user, Dec 2026: "All of the ports still use their base fighter's series except for Byleth":
+    Incineroar's select-screen panel and pre-battle strip showed Bowser's Super Mushroom, not the Poke Ball): a
+    fighter's series is ui_character_db.bin value [4]; add_fighter.py copied the base's entry, series and all, unless
+    extra_kinds.json ui.series said otherwise (only Byleth's did). The id's name (the executable's table, 0x0293DD44;
+    tools/series_ids.py) picks the symbol textures (ui/replace[/append]/mark/mark_00|30|60/mark_NN_<name>.nut), the
+    results screen's 3D emblem (ui/result/mark/model/<name>/) and the ui_mark_db.bin row.
+    Expected: ui.series, else ui.series_wanted, else tools/series_ids.ULT_SERIES. ERROR: the entry's series isn't the
+    expected one; the expected name has no id in the executable (a new series: tools/series_cave.py --add, an
+    executable change); a series the vanilla game doesn't have lacks its mark_00 / 30 / 60 textures or its
+    ui_mark_db.bin row in the packages. WARN: no ui/result/mark/model/<name>/ for such a series (what the results
+    screen does without one is unread; a copy of a vanilla emblem's model under the name is the safe stand-in)."""
+    import s4param
+    import series_ids
+    try:
+        rec = record(name)
+    except SystemExit:
+        return
+    ui = rec.get('ui') or {}
+    uid = ui.get('id')
+    want = ui.get('series', ui.get('series_wanted', series_ids.ULT_SERIES.get(rec.get('name'))))
+
+    def get(rel):
+        d = inst.get(rel)
+        if d is None and src.get('vanilla') and os.path.exists(os.path.join(src['vanilla'], rel)):
+            d = open(os.path.join(src['vanilla'], rel), 'rb').read()
+        return d
+    db = get('param/ui/ui_character_db.bin')
+    if db is None or uid is None:
+        rep.add('INFO', 'U5 series', 'no ui_character_db.bin in the packages (or no --vanilla): %s\'s series not checked'
+                % name)
+        return
+    ents = [it for it in s4param.parse(db) if isinstance(it, list) and it[0] == 'group'][0][2]
+    row = [e for e in ents if e[0][1] == uid]
+    if not row:
+        return
+    have = row[0][4][1]
+    bkind = None
+    try:
+        import port_sources
+        bkind = port_sources.kind_of(rec['base'])
+    except Exception:                                  # noqa: BLE001
+        pass
+    bser = [e[4][1] for e in ents if e[0][1] < 59 and e[5][1] == 1 and e[6][1] == bkind]
+    exe = _install_rpx(inst, rpx)
+    names = None
+    if exe:
+        try:
+            names = series_ids.exe_table(exe)
+        except SystemExit:
+            names = None
+        finally:
+            if exe != rpx:
+                os.unlink(exe)
+    how = 'the executable\'s table' if names else 'tools/series_ids.py (vanilla + series_cave.py\'s; no --rpx)'
+    if want is None:
+        if bser and have == bser[0]:
+            rep.add('WARN', 'U5 series', '%s (id %d) has its base\'s series %d and no ui.series in extra_kinds.json'
+                    % (name, uid, have))
+        return
+    sid, sname = series_ids.resolve(want, names)
+    if sid is None:
+        rep.add('ERROR', 'U5 series', '%s\'s series %r has no id in %s: a new series needs an executable change '
+                '(tools/series_cave.py --add 0x%X:%s; then its marks, ui_mark_db row and menu.msbt name: '
+                'tools/logo_to_mark.py, add_series.py). Now: series %d%s' % (
+                    name, want, how, series_ids.PLANNED.get(want, 0), want, have,
+                    ' (the base\'s)' if bser and have == bser[0] else ''))
+        return
+    if have != sid:
+        rep.add('ERROR', 'U5 series', 'ui_character_db.bin id %d (%s): series %d%s, should be %d (%s): his select-screen '
+                'panel, pre-battle strip and results emblem are the wrong series' % (
+                    uid, name, have, ' (the base\'s)' if bser and have == bser[0] else '', sid, sname))
+        return
+    if sname in series_ids.VANILLA and sname not in series_ids.DLC:
+        rep.add('INFO', 'U5 series', '%s: series %d (%s, %s), a vanilla one' % (name, sid, sname, how))
+        return
+    miss = [s for s in ('00', '30', '60') if not any(
+        get('ui/replace/%smark/mark_%s/mark_%s_%s.nut' % (ap, s, s, sname)) is not None for ap in ('append/', ''))]
+    if miss and sname not in series_ids.VANILLA:
+        rep.add('ERROR', 'U5 series', 'series %s (%d) has no mark_%s texture in the packages (ui/replace/append/mark/): '
+                'no symbol where %s\'s should be (tools/logo_to_mark.py / add_series.py; give the package that has them, e.g. '
+                'the Minecraft World stage\'s for minecraft)' % (sname, sid, '/'.join(miss), name))
+    mdb = get('param/ui/ui_mark_db.bin')
+    if mdb is not None and sname not in series_ids.VANILLA:
+        rows = [it for it in s4param.parse(mdb) if isinstance(it, list) and it[0] == 'group'][0][2]
+        if not any(e[0][1] == sid for e in rows):
+            rep.add('ERROR', 'U5 series', 'ui_mark_db.bin has no row for series %d (%s)' % (sid, sname))
+    if sname not in series_ids.VANILLA and get('ui/result/mark/model/%s/model.nud' % sname) is None:
+        rep.add('WARN', 'U5 series', 'no ui/result/mark/model/%s/ (the results screen\'s 3D emblem) in the packages' % sname)
+    rep.add('INFO', 'U5 series', '%s: series %d (%s, %s)' % (name, sid, sname, how))
+
+
+# the select screen's preloads (0x0204D790 / 0x0204E4E8): whole folders read into the file resource heap when it
+# opens, replace + append (the folder pair 0x02918974): chr_10 (grid), chrn_11 (name plates), mark_30 (series), chr_00,
+# chr_13 (the panel portraits, [scene + 0x338] = 0xD) and chr_12. Their vanilla sizes (decompressed, the user's
+# unmodified ui of 2026-12: chr_13 replace 454 files 107.0 MB + append 60 files 14.0 MB; all six ~209.2 MB)
+CSS_PRELOAD_SETS = ('chr/chr_10', 'chr/chrn_11', 'mark/mark_30', 'chr/chr_00', 'chr/chr_13', 'chr/chr_12')
+CSS_PRELOAD_VANILLA = 209200000
+RESOURCE_HEAP_VANILLA = 0x1CC00000                 # 0x02010AF8 lis r3, 0x1CC0: 460 MiB
+CSS_HEADROOM_WARN, CSS_HEADROOM_ERROR = 8 << 20, 24 << 20
+
+
+def check_css_preload(inst, pkgs, rep, rpx=None):
+    """U6 css-preload (the user, Dec 2026: "The character portraits that are gone are Yoshi, Wario, Zelda, Sheik, Toon
+    Link, Samus, Zero Suit Samus, Wii Fit Trainer, Shulk, Sonic, Supamario, Sephiroth, Steve and Squirtle": every
+    UI name from Samus on, the table's order): the select screen loads whole portrait folders into the file
+    resource heap (CSS_PRELOAD_SETS); a folder load that can't get its memory loads the files one at a time and a
+    file that doesn't fit stays unloaded, silently (0x032DDB48, 0x032D48C8 returns 0), and the panel shows nothing
+    for it (0x3096830 skips a file not loaded). The user's chr_13 had 524 files / 123.6 MB (vanilla 454 / 107.0)
+    and the resource heap was 444 MiB (tools/effect_heap_patch.py took 16 MiB of vanilla's 460): ~45 MB less room
+    than vanilla, and the files past Rosetta_08 (index 401) went missing. The memory left at that point isn't
+    measured: the thresholds (WARN 8 MiB, ERROR 24 MiB less room than vanilla) are from that one case.
+    Counted: the bytes the packages add to the preloaded folders (files of a UI name the vanilla game has none of;
+    a replaced file is taken as the same size) + what the executable takes from the heap. With the Extended
+    Memory pack (tools/extended_memory.py: the executable's hooks AND the pack's rules.txt in a package) the heap
+    is 704 MiB: INFO."""
+    import add_fighter
+    vanilla_names = set(add_fighter.UI_NAMES)
+    added = 0
+    files = 0
+    for rel in inst.files:
+        for st in CSS_PRELOAD_SETS:
+            for pre in ('ui/replace/', 'ui/replace/append/'):
+                if rel.startswith(pre + st + '/'):
+                    m = re.match(r'(?:chrn?_\d\d|mark_\d\d)_([A-Za-z]+)', os.path.basename(rel))
+                    if m and m.group(1) not in vanilla_names and st != 'mark/mark_30':
+                        added += len(inst.get(rel))
+                        files += 1
+    heap, ext = None, False
+    exe = _install_rpx(inst, rpx)
+    if exe:
+        try:
+            import rpx_patch
+            d, _a, _b, secs = rpx_patch.load(exe)
+            cache = {}
+            w = rpx_patch.read_u32(d, secs, 0x02010AF8, cache)
+            if w >> 16 == 0x3C60:
+                heap = (w & 0xFFFF) << 16
+            import extended_memory as X
+            sites = [sites for n_, _g, sites, _size in X.POOLS if n_ == 'resource'][0]
+            ws = [rpx_patch.read_u32(d, secs, a, cache) for a in sites]
+            # every call of the resource getter a bl into extended_memory.py's cave
+            ext = all(v >> 26 == 18 and X.CAVE <= a + ((v & 0x03FFFFFC) ^ 0x02000000) - 0x02000000 < X.LIMIT
+                      for a, v in zip(sites, ws))
+        finally:
+            if exe != rpx:
+                os.unlink(exe)
+    pack = False
+    for p in pkgs:
+        names = []
+        if os.path.isdir(p):
+            for dd, _ds, fs in os.walk(p):
+                names += [os.path.join(dd, f) for f in fs]
+        elif zipfile.is_zipfile(p):
+            z = zipfile.ZipFile(p)
+            names = [n for n in z.namelist()]
+        for n in names:
+            if os.path.basename(n) == 'rules.txt':
+                txt = (open(n, 'rb').read() if os.path.isdir(p) else zipfile.ZipFile(p).read(n)).decode('latin1')
+                if re.search(r'mapping\d*\s*=\s*0x10000000', txt):
+                    pack = True
+    if heap is None:
+        rep.add('INFO', 'U6 css-preload', 'the packages add %.1f MB (%d files) to the select screen\'s preloaded '
+                'portrait folders; no executable to read the resource heap from (--rpx)' % (added / 1e6, files))
+        return
+    if ext and pack:
+        rep.add('INFO', 'U6 css-preload', 'Extended Memory (the executable\'s hooks and the pack\'s rules.txt): resource '
+                'heap 704 MiB; the packages add %.1f MB to the select screen\'s preloads' % (added / 1e6))
+        return
+    loss = added + max(0, RESOURCE_HEAP_VANILLA - heap)
+    msg = ('the select screen preloads its portrait folders whole (%s): the packages add %.1f MB (%d files) and the '
+           'resource heap is %d MiB (vanilla 460): %.1f MiB less room than vanilla%s. Past the heap\'s end the '
+           'portraits from the alphabetical end (Samus ... Zelda) don\'t load and their panels are blank (the user\'s '
+           'install, Dec 2026). Fix: the Extended Memory pack (tools/extended_memory.py --pack; the executable %s '
+           'its hooks), or fewer added portraits' % (
+               ', '.join(CSS_PRELOAD_SETS), added / 1e6, files, heap >> 20, loss / 1048576.0,
+               '' if not ext else ' (the executable has the Extended Memory hooks; no pack in the packages)',
+               'has' if ext else 'needs'))
+    if loss >= CSS_HEADROOM_ERROR:
+        rep.add('ERROR', 'U6 css-preload', msg)
+    elif loss >= CSS_HEADROOM_WARN:
+        rep.add('WARN', 'U6 css-preload', msg)
+    else:
+        rep.add('INFO', 'U6 css-preload', msg)
+
+
 def check_kirby_copy(inst, name, kind, rep, rpx=None):
     """R5 kirby-copy (Giga Mac, user: "allow Kirby to take Giga Mac's copy ability"): tools/gigamac_copy_cave.py's copy
     list (the executable's region at LIST_AT: {kind, granted kind, marker, flags}; v2's gigamac_css_cave.py had it for
@@ -5221,7 +5407,7 @@ def main():
     ap.add_argument('--motion-list')
     ap.add_argument('--strict', action='store_true')
     ap.add_argument('--results', action='store_true', help='only the results-screen checks (R1 win cameras, R2 '
-                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U3 portrait texture ids, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
+                    'result_param, R3 result motions, R4 select-screen id, R6 select-screen grid, U4 select-screen faces, U3 portrait texture ids, U5 series, U6 select-screen preloads, R5 Kirby copy), for any fighter made playable (a vanilla kind too: littlemacg)')
     ap.add_argument('--rpx', help='the executable (motion tables) when the packages hold none (code/cross_f.rpx)')
     a = ap.parse_args()
     import port_sources
@@ -5244,6 +5430,8 @@ def main():
         check_css_grid(inst, src, rep)
         check_css_faces(inst, a.name, kind, src, rep, a.rpx)
         check_portrait_ids(inst, src, rep)
+        check_series(inst, a.name, kind, src, rep, a.rpx)
+        check_css_preload(inst, a.pkgs, rep, a.rpx)
         check_kirby_copy(inst, a.name, kind, rep, a.rpx)
         n = rep.show()
         sys.exit(1 if n['ERROR'] or (a.strict and n['WARN']) else 0)
@@ -5344,6 +5532,8 @@ def main():
     check_css_grid(inst, src, rep)
     check_css_faces(inst, a.name, kind, src, rep, a.rpx)
     check_portrait_ids(inst, src, rep)
+    check_series(inst, a.name, kind, src, rep, a.rpx)
+    check_css_preload(inst, a.pkgs, rep, a.rpx)
     check_kirby_copy(inst, a.name, kind, rep, a.rpx)
     check_rapid_slide(inst, a.name, rep)
     check_camera_effect_exe(inst, a.name, rep)

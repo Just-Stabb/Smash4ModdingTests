@@ -199,7 +199,7 @@ Because a reused slot already has an entry in each of these, nothing needs resiz
 | `+0x00` | 0 | character (UI) id: 0 random, 1-3 Miis, 4-58 fighters, 200+ special |
 | `+0x04` | 1 | 1 for fighters / 200 |
 | `+0x05` | 2 | shown (availability `0x0293F038`, `0x030A0660`; `0x0309FB24` with flag) |
-| `+0x08` | 4 | series |
+| `+0x08` | 4 | series: an id of the executable's id -> name table (0x1033CEE0, read through the stub `0x0293DD44`; `tools/series_ids.py` lists it, `series_cave.py` adds ids). The name picks `ui/.../mark/mark_00 / 30 / 60/mark_NN_<name>.nut`, the results emblem `ui/result/mark/model/<name>/`, `Mmen_MarkN_<name>` and the `ui_mark_db` row. A copied row keeps the base's: set it (extra_kinds `ui.series`, by name) [port_check U5] |
 | `+0x0C` | 5 | is a fighter (kind → id search `0x0309FE50` skips 0) |
 | `+0x10` | 6 | **fighter kind** (`0x0309FDC8`) |
 | `+0x14` | 7 | costume count (Little Mac 16) |

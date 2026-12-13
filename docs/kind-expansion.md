@@ -96,6 +96,33 @@ select), no placement / no `face_rep` / scale 0 / off screen in that keyframe, a
 image, a texlist without the name, or a missing chr_10 file. `port_check` U3 / U4 check all of these (the data on disk
 of Dec 5 had none of them for Wario or Supamario); the `lock` mode is not checked (it needs the save).
 
+**The panel portrait** (the big picture in a player's panel; the user: "The character portraits that are gone are
+Yoshi, Wario, Zelda, Sheik, Toon Link, Samus, Zero Suit Samus, Wii Fit Trainer, Shulk, Sonic, Supamario, Sephiroth,
+Steve and Squirtle"). Its set is chr_13: the scene constructor sets `[scene+0x338]` = 0xD (`0x0204D404` / `0x0204D414`).
+The CSS does not load the files a panel needs: it preloads whole folders, chr_10 / chrn_11 / mark_30 / chr_00
+(`0x0204D790`), then chr_13 (`0x0204E4E8` -> `0x0204E6A8`, the folder pair replace (root 0) / append (root 1) through
+`0x2918974`, then `0x0204E6F0` -> `0x3096758`) and chr_12 (`0x0204E72C` / `0x0204E774`). The folder load
+(`0x032DDB48`, 512 KB chunks) falls back to one child at a time when it fails, and a child that doesn't fit stays
+unloaded with no error (the allocator `0x032D48C8` returns 0; the draw, `0x3096830`, skips a file that isn't loaded).
+Every portrait added grows the preload: the user's chr_13 is 524 files / 123.6 MB against vanilla's 454 / 107.0, the
+preload 237.2 MB against ~209, and their executable's resource heap 444 MiB (vanilla 460: the getter `0x02010AF8`,
+`lis 0x1BC0` / `0x1CC0`). The blank ones are exactly those after Rosetta_08 (index 401) in folder order, the files
+the load reached last. That the heap ran out is INFERRED from the sizes and the code, not traced live. The fix is
+the Extended Memory pack (`tools/extended_memory.py --pack`): the executable's hooks at `0x033FA278` / `284` / `330`
+/ `33C` (-> `0x04BAF05C`) give 704 MiB when it is enabled. `port_check` U6 css-preload sums the bytes added to these
+folders and compares them with the heap the executable gives (and the pack, if one is in the packages).
+
+**The series symbol** (panel, pre-battle, results) comes from the `ui_character_db` row's `+0x08` (value [4]): an id
+of the executable's id -> name table (`0x1033CEE0`, through the stub `0x0293DD44`). The name picks
+`ui/replace[/append]/mark/mark_00 / 30 / 60/mark_NN_<name>.nut` (mark_00 128 and mark_30 256 px are BC4, a white
+symbol on black; mark_60 256 px BC3, the symbol black in a ~5 px white outline on transparency; the grey and the
+transparency are the layout's, the same for every series), the results 3D emblem `ui/result/mark/model/<name>/`
+(the string at `0x100a3ae4`; whole-folder preloads at `0x02826E1C` / `0x028300DC`), `Mmen_MarkN_<name>` and the
+`ui_mark_db` row. A new series needs an id in that table (`tools/series_cave.py --add`: a new executable) and its
+files (`tools/add_series.py`; from a logo, `tools/logo_to_mark.py`: the dark lettering kept, colour and glow
+effects dropped, fitted as the vanilla symbols are: centred, the long side 0.74 - 0.89 of the texture for a square
+symbol and 0.95 - 0.99 for a wide one). `tools/series_ids.py` lists the table (`--rpx`) and resolves names.
+
 **The fighter folder** (`--folder BASE_DIR OUT_DIR` → `OUT_DIR/fighter/<name>/`). Paths the executable
 builds with the names get the new name (`%L` = lowercase, `%C` = Capitalised):
 - `script/msc/%L.mscsb`

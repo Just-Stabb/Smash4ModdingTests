@@ -3201,3 +3201,30 @@ card renders in `_renders/`, and `SUMMARY.md` (what each item is). The points th
 - **Voices**: every in-battle cue by name (attacks, AttackUnique1-3 S/M/L, PlusUltraH, damage, KO, Win, CharaSelect).
 - Not in the upload: the English (or any) **text**: MHUR's StringTables hold placeholder keys; the translations live in
   `Localization/Game/<culture>/Game.locres`. The Japanese voice AWBs. Ch101's `Unique*_2` skill icons.
+
+## Series (not installed yet: needs a new executable)
+
+User: "This should be the logo used for Cementoss. Please make it match the style of the other Series symbols (Grey
+semitransparent)" (the MHUR logo, a user file: neither it nor the textures are in the repo). Cementoss keeps
+Bowser's series until the executable has a My Hero Academia id: Smash 4's series are the executable's id -> name
+table (docs/kind-expansion.md, "The series symbol"), so it needs `tools/series_cave.py --add 0x2C:myheroacademia`
+(planned id in `tools/series_ids.py`; extra_kinds `ui.series.cementoss.series_wanted`), which the user has not
+cleared. port_check U5 is an ERROR until then.
+
+**The symbol** (staged in css_portraits_fix_v1's `not_for_install/series_marks/mark_mha/`):
+
+    python3 tools/logo_to_mark.py LOGO.png --name myheroacademia --templates <install>/ui/replace/mark \
+        --out OUT --tex-id 0x2803A010 --preview OUT/preview.png
+
+- Kept: the logo's black lettering and bars (dark, unsaturated, opaque pixels). Its white rims become the gaps
+  between letters and bars.
+- Dropped: the cyan lightning (saturation >= 0.15, grown 3 px). A lightning pixel becomes symbol only where the
+  lettering is on both sides of it within 8 px along its row or column (the strokes it crossed), so the lightning's
+  own shape is NOT kept.
+- One flat tone, as every vanilla symbol: mark_00 / 30 white on black BC4, mark_60 black with a 5 px white outline,
+  BC3. The game's layouts draw them grey and semi-transparent.
+- Fit: the logo is wide (~3:1), so it is fitted as Smash 4's wide symbols are (Duck Hunt 0.977, F-Zero 0.961,
+  Street Fighter 0.992 of the texture's width): 0.96 / 0.96 / 0.92, centred. At ~3:1 it is short on the screen; a
+  tighter crop (the "MY HERO" line alone) would read larger if the user wants one.
+- Still needed with the executable: a `ui_mark_db` row, `Mmen_MarkN_myheroacademia` in menu.msbt and a results
+  emblem (`ui/result/mark/model/myheroacademia/`: no such model exists; a stand-in as Minecraft's).
