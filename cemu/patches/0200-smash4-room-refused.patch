@@ -1,0 +1,602 @@
+diff --git a/src/Cafe/CafeSystem.cpp b/src/Cafe/CafeSystem.cpp
+index 3c747b61..693d7918 100644
+--- a/src/Cafe/CafeSystem.cpp
++++ b/src/Cafe/CafeSystem.cpp
+@@ -1114,6 +1114,7 @@ namespace CafeSystem
+ 	{
+ 		if(!sSystemRunning)
+ 			return;
++		Smash4Probe::OnTitleShutdown(); // patch 0200: before the scheduler ends and the title's memory goes
+ 		coreinit::OSSchedulerEnd();
+ 		Latte_Stop();
+ 		// reset Cafe OS userspace modules
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 3c93d93f..3a2a5a73 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -858,6 +858,34 @@ namespace Smash4Net
+ 		return Compare(mine, theirs, skip).empty();
+ 	}
+ 
++	std::string TakeHeldWhy(const std::string& mine, const std::string& theirs)
++	{
++		const auto a = ParseKeys(mine), b = ParseKeys(theirs);
++		auto differ = [&](const std::string& k) {
++			const auto ia = a.find(k), ib = b.find(k);
++			return (ia == a.end()) != (ib == b.end()) || (ia != a.end() && ia->second != ib->second);
++		};
++		auto state = [](const std::map<std::string, std::string>& m, const char* k) {
++			const auto it = m.find(k);
++			return it == m.end() ? std::string() : it->second;
++		};
++		bool entries = differ("g");
++		for (int i = 0; i < 8 && !entries; i++)
++			entries = differ(Fmt("g.e%d", i));
++		const bool rules = a.count("rules") && b.count("rules") && a.at("rules") != b.at("rules");
++		// a take that failed on either side settles nothing: no hold (the refusal names the words)
++		if ((entries && (state(a, "~entries.take") == "failed" || state(b, "~entries.take") == "failed")) ||
++			(rules && (state(a, "~rules.take") == "failed" || state(b, "~rules.take") == "failed")))
++			return std::string();
++		// 0199's hold looked at "~rules.take=will" whatever differed: a guest's descriptor says "will" until it takes the host's rules, which it
++		// only does when they differ, so with the rules the same (every room battle) both sides held each other's for good
++		if (entries && (state(a, "~entries.take") == "will" || state(b, "~entries.take") == "will"))
++			return Fmt("the fighter entries' take (%s %s, %s %s)", "here", state(a, "~entries.take").c_str(), "there", state(b, "~entries.take").c_str());
++		if (rules && (state(a, "~rules.take") == "will" || state(b, "~rules.take") == "will"))
++			return "the guest's take of the host's rules";
++		return std::string();
++	}
++
+ 	std::string BuildWords(const std::string& protocol, const std::string& build)
+ 	{
+ 		std::string last, commit;
+@@ -1386,6 +1414,10 @@ namespace Smash4Net
+ 		bool helloAcked = false, descAcked = false, peerHelloOk = false, peerDescOk = false;
+ 		std::function<std::string(const std::string&, const std::string&, const std::string&)> rulesTake;   // 0177
+ 		uint32_t rulesWaits = 0;
++		// 0200: the descriptor held for a take since holdSince (holdWhy: which); holdOver: the refusal's note when the hold ran out
++		bool holdHave = false;
++		std::chrono::steady_clock::time_point holdSince{};
++		std::string holdWhy, holdOver;
+ 		uint64_t helloSent = 0, descSent = 0;
+ 		std::chrono::steady_clock::time_point lastHello{}, lastDesc{};
+ 		std::vector<Packet> queue;                  // GekkoNet's datagrams not taken yet
+@@ -1561,24 +1593,32 @@ namespace Smash4Net
+ 						diff = Compare(desc, text);
+ 					}
+ 				}
+-				auto will = [](const std::string& d) {
+-					const auto k = ParseKeys(d);
+-					return (k.count("~rules.take") && k.at("~rules.take") == "will") || (k.count("~entries.take") && k.at("~entries.take") == "will");
+-				};
+-				// a side that takes them yet (the other side's descriptor before its take, or this side's before the host's came): held
+-				if (!diff.empty() && (will(text) || will(desc)))
++				// a side that takes them yet (the other side's descriptor before its take, or this side's before the host's came): held. 0200:
++				// only while a take that can settle what differs is still to come (TakeHeldWhy), and TAKE_HOLD_MS at most (Pump refuses then)
++				const std::string held = diff.empty() ? std::string() : TakeHeldWhy(desc, text);
++				const auto now = std::chrono::steady_clock::now();
++				if (!held.empty() && (!holdHave || now - holdSince < std::chrono::milliseconds(TAKE_HOLD_MS)))
+ 				{
++					if (!holdHave)
++					{
++						holdHave = true;
++						holdSince = now;
++					}
++					holdWhy = held;
+ 					rulesWaits++;
+ 					return;
+ 				}
++				if (!held.empty())
++					holdOver = Fmt(" (0200: held %u ms for %s, which didn't come)", (unsigned)TAKE_HOLD_MS, held.c_str());
+ 			}
++			holdHave = false;
+ 			if (!diff.empty())
+ 			{
+ 				if (isHello)
+ 					SendParts();                       // 0147: the other side names the mod folders that differ
+ 				if (refused.empty())
+ 					refused = std::string(isHello ? "the builds or setups differ: " : "the matches differ (0147: on both PCs the same stage and rules, "
+-						"the host's fighter in P1 and the guest's in P2, the same fighters and colours): ") + diff;
++						"the host's fighter in P1 and the guest's in P2, the same fighters and colours): ") + diff + holdOver;
+ 				Control('X', refused);
+ 				return;
+ 			}
+@@ -1938,6 +1978,10 @@ namespace Smash4Net
+ 	{
+ 		m->Drain();
+ 		const auto now = std::chrono::steady_clock::now();
++		// 0200: a descriptor held for a take that hasn't come in TAKE_HOLD_MS: compared again (refused now), even when the other side sends
++		// nothing more (kit 0199's room battle: both PCs held each other's for good)
++		if (m->holdHave && m->refused.empty() && !m->peerDesc.empty() && now - m->holdSince >= std::chrono::milliseconds(TAKE_HOLD_MS))
++			m->OnText(false, std::string(m->peerDesc));
+ 		const auto every = std::chrono::milliseconds(100);
+ 		if (!m->helloAcked && now - m->lastHello >= every)
+ 		{
+@@ -2971,11 +3015,7 @@ namespace Smash4Net
+ 		m_held.clear();
+ 		m_lst = LateStats();
+ 		m_holdPending = m_holdDone = false;             // 0145
+-		{
+-			std::lock_guard<std::mutex> _a(m_abortMu);   // 0190: an earlier session's Abort forgotten
+-			m_abortWhy.clear();
+-			m_abortAsked = false;
+-		}
++		ForgetAbort();                                  // 0190: an earlier session's Abort forgotten
+ 		m_holdInfo = HoldInfo();
+ 		m_pending.clear();
+ 		m_st = Stats();
+@@ -4459,6 +4499,13 @@ namespace Smash4Net
+ 		m_abortWhy = why;
+ 		m_abortAsked = true;
+ 	}
++	// 0200: (Start's, and the tests') an earlier session's Abort forgotten
++	void Session::ForgetAbort()
++	{
++		std::lock_guard<std::mutex> _a(m_abortMu);
++		m_abortWhy.clear();
++		m_abortAsked = false;
++	}
+ 	// the session's own thread: an Abort asked ends it here (true)
+ 	bool Session::TakeAbort()
+ 	{
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index a1f51611..00d98995 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -880,6 +880,7 @@ namespace Smash4Net
+ 		// or at once in a stall, the agreement or the hold, instead of after their timeouts (GekkoNet's 5 s); thread-safe, once per Start
+ 		void Abort(const std::string& why);
+ 		bool AbortAsked() const { return m_abortAsked.load(); }
++		void ForgetAbort();                          // 0200: an earlier session's Abort forgotten (Start; the tests)
+ 		const std::string& Port1Hello() const { return m_hello[0]; }
+ 		const std::string& Port2Hello() const { return m_hello[1]; }
+ 		std::string RecordingPath() const { return m_recorded; }  // the recording written at the end (empty: none)
+@@ -1085,6 +1086,13 @@ namespace Smash4Net
+ 	// rules (0177: the guest takes the host's), or, when both carry "~entries.take" (a With Friends room battle's), the gameplay
+ 	// checksum's fighter entries' records ("g", "g.e<i>"), every other key the same
+ 	bool TakeableDiff(const std::string& mine, const std::string& theirs);
++	// 0200 (kit 0199's field run: both PCs waited for each other's descriptor for good after the entries' take failed): why the agreement
++	// holds the other side's descriptor (a take still to come that can settle what differs: the fighter entries' records with a side's
++	// "~entries.take=will", the rules with a side's "~rules.take=will"); empty: no hold (agreed, or refused now: nothing differs that a take
++	// settles, or a side's take failed). 0199 held on any "will", and a guest's "~rules.take" stays "will" while the rules are the same. A
++	// hold lasts TAKE_HOLD_MS at most: then the match is refused, with what was waited for
++	std::string TakeHeldWhy(const std::string& mine, const std::string& theirs);
++	constexpr uint32_t TAKE_HOLD_MS = 2000;
+ 	// 0177 (the user: "let each player see which build the other runs"): the hello's "~build" (info, not compared: builds of one protocol
+ 	// play together): "0177 abc1234" (the last patch applied, the commit built from; "local" without one); its words for the logs and the
+ 	// screen ("patches 0101-0177, commit abc1234"), and the two sides' builds compared ("the same build" / "different builds (...)")
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 80d70314..4e1c9de3 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -143,6 +143,9 @@ namespace Smash4Probe
+ 	static void RmmSessionCfg(Smash4Net::Config& cfg);
+ 	static bool RmmHoldDelay(uint32_t& d);
+ 	static bool RmrArmsMidMatch();                // patch 0190 (Smash4RoomMatch.inl): a room match's session ended mid-match: 0147 armed
++	static void RfrNote(const std::string& why);  // patch 0200 (Smash4RoomMatch.inl): a room battle refused at its first frame
++	static void RfrFrame(PPCInterpreter_t* h);    // 0200: its end, the game's own network error (RbFp7Frame)
++	static bool RfrWillError();                   // 0200: the refusal's notice says the room closes
+ 	static std::string s_settingsFile;
+ 	static std::map<std::string, std::string> s_settings;
+ 
+@@ -2563,6 +2566,26 @@ namespace Smash4Probe
+ 		return s;
+ 	}
+ 
++	// 0200: the FighterEntries the checksum hashes (the G line's "e<i>" fields, the descriptor's "g.e<i>" keys), by slot: FighterManager
++	// +0x24 + 4 i for i < min(+0x18, 8), a pointer that isn't a mapped FighterEntry left out (0: an empty slot; +0x18 is the slots' count,
++	// 8 in a 1v1 with 2 entries: kit 0199's E1 took slot 2's null for a failure). GFrame, the descriptor's words (RbNetRecordKeys) and E1's
++	// take (RcEtTake) share it, so a take looks at exactly the entries the checksum has. Returns the slots looked at (0: no FighterManager)
++	static uint32 GEntries(uint32 (&ent)[8])
++	{
++		for (uint32& e : ent)
++			e = 0;
++		const uint32 fm = GU32(G_FIGHTER_MGR);
++		if (!GOk(fm, 0x200))
++			return 0;
++		const uint32 n = (std::min)(GU32(fm + 0x18), (uint32)8);
++		for (uint32 i = 0; i < n; i++)
++		{
++			const uint32 e = GU32(fm + 0x24 + 4 * i);
++			ent[i] = GOk(e, G_FE_SIZE) ? e : 0;
++		}
++		return n;
++	}
++
+ 	static std::string s_lastG, s_lastGFields;     // 0007: the latest G total (and fields) CsFrame wrote, and its frame
+ 	static sint64 s_lastGFrame = -1;
+ 
+@@ -2614,12 +2637,13 @@ namespace Smash4Probe
+ 		{
+ 			add("fm", HashBytes(memory_base + fm + G_FM_WORDS, G_FM_WORDS_END - G_FM_WORDS, 0x464D));
+ 			vlines.push_back(fmt::format("fm entries={}{}", GU32(fm + 0x18), GNonZero(fm, G_FM_WORDS, G_FM_WORDS_END)));
+-			const uint32 n = std::min<uint32>(GU32(fm + 0x18), 8);
++			uint32 ent[8];
++			const uint32 n = GEntries(ent);           // 0200: the one enumeration (the descriptor's words and E1's take use it too)
+ 			for (uint32 i = 0; i < n; i++)
+ 			{
+-				const uint32 e = GU32(fm + 0x24 + 4 * i);
+-				if (!GOk(e, G_FE_SIZE))
+-					continue;
++				const uint32 e = ent[i];
++				if (!e)
++					continue;                          // (an empty slot: no "e<i>")
+ 				add(fmt::format("e{}", i), HashBytes(memory_base + e + G_FE_RECORD, G_FE_RECORD_END - G_FE_RECORD, 0x454E5452ull + i)); // "ENTR"
+ 				vlines.push_back(fmt::format("e{} dmg={:.3f}{}", i, GBitsF(GU32(e + 0xB4)), GNonZero(e, G_FE_RECORD, 0x150, 0xB4)));
+ 			}
+@@ -3958,6 +3982,9 @@ namespace Smash4Probe
+ 	static bool RbHave(uint64 f) { return s_rbRingSize && RbRec(f).frame == (sint64)f; }
+ 
+ 	static std::atomic<bool> s_rbSession{ false }; // the store is set up for this battle session (Latte's thread reads it too)
++	// 0200: the title is shutting down (CafeSystem::ShutdownTitle, before its memory goes): the probe's own threads (the room link's
++	// pump, the even clock, the watchdog) touch no guest memory from now until the next title's Install
++	static std::atomic<bool> s_titleGone{ false };
+ 	static bool s_rbStopped = false;               // rollbacks stopped for the rest of the session (logged why)
+ 	static bool s_rbRerun = false;                 // re-running frames (from the restore to the last re-run frame's step return)
+ 	static bool s_rbCorrecting = false;            // ... to correct a misprediction (else the sync test)
+@@ -6101,6 +6128,8 @@ namespace Smash4Probe
+ 		while (true)
+ 		{
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(250));
++			if (s_titleGone.load())
++				continue;                             // 0200: the title is shutting down
+ 			RbGsDog();                                // 0146: the GPU stopped and the logic thread didn't end the session
+ 			if (!s_rbSession || !s_rbEverRolled)
+ 			{
+@@ -11723,8 +11752,12 @@ namespace Smash4Probe
+ 			s_ncVsyncs.Add((now - s_ncLastVsync) / 1e6);
+ 		s_ncLastVsync = now;
+ 	}
++	static std::mutex s_ncFireMu;                     // 0200: a fire in flight finishes before the title's memory goes
+ 	static void NcFire()
+ 	{
++		std::unique_lock _l(s_ncFireMu);
++		if (s_titleGone.load())
++			return;                                   // 0200: LatteTiming_signalVsync writes the guest's GX2 shared area
+ 		LatteTiming_signalVsync();
+ 	}
+ 	// Session::Pace's choice (RbNetGame::PaceClock)
+@@ -19074,7 +19107,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0199";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0200";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19111,6 +19144,9 @@ namespace Smash4Probe
+ 	                                                     // 0199: the descriptor's fighter entries' words and the
+ 	                                                     // room battle's entries' take at the agreement (a 0198
+ 	                                                     // PC has neither): 0101-0199
++	                                                     // 0200: the agreement's hold only for a take still to
++	                                                     // come, 2 s at most (a 0199 PC holds a guest's
++	                                                     // "~rules.take=will" for good): 0101-0200
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19120,7 +19156,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0199"
++#define SMASH4_PATCH_LAST "0200"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -20192,17 +20228,11 @@ namespace Smash4Probe
+ 	static std::string RbNetRecordKeys()
+ 	{
+ 		std::string d;
+-		const uint32 fm = GU32(G_FIGHTER_MGR);
+-		if (GOk(fm, 0x200))
+-		{
+-			const uint32 n = std::min<uint32>(GU32(fm + 0x18), 8);
+-			for (uint32 i = 0; i < n; i++)
+-			{
+-				const uint32 e = GU32(fm + 0x24 + 4 * i);
+-				if (GOk(e, G_FE_SIZE))
+-					d += fmt::format("~g.e{}.w=", i) + Smash4Net::RecordWordsText(memory_base + e, G_FE_RECORD, G_FE_RECORD_END) + "\n";
+-			}
+-		}
++		uint32 ent[8];
++		const uint32 n = GEntries(ent);               // 0200: the entries the checksum's "g.e<i>" are of
++		for (uint32 i = 0; i < n; i++)
++			if (ent[i])
++				d += fmt::format("~g.e{}.w=", i) + Smash4Net::RecordWordsText(memory_base + ent[i], G_FE_RECORD, G_FE_RECORD_END) + "\n";
+ 		for (uint32 slot = 0; slot < 8; slot++)
+ 		{
+ 			const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
+@@ -25986,6 +26016,8 @@ namespace Smash4Probe
+ 			t += (i == 0 ? "" : i + 1 == w.size() ? " and " : ", ") + w[i];
+ 		if (t.empty())
+ 			t = "the two games' matches differ";
++		if (RfrWillError())
++			return "This match isn't synced: " + t + ". The room closes (the game's communication error): make the room again.";   // 0200
+ 		return "This match isn't synced: " + t + ". Leave the match (pause, then press L + R + A + Start together) and start again from the "
+ 			"character select.";
+ 	}
+@@ -26210,6 +26242,7 @@ namespace Smash4Probe
+ 				if (!s_net.Started())
+ 				{
+ 					RbRfNoticeSet(s_net.EndReason()); // 0177: the refused match's notice
++					RfrNote(s_net.EndReason());       // 0200: a room battle's: the game's own network error next (R1)
+ 					RbRresArm("the match refused at its first frame: " + s_net.EndReason());   // 0177: the other player's results panel
+ 				}
+ 				else if (RmrArmsMidMatch())       // 0190: the room match's session ended mid-match (RbNetEnd returns early for it)
+@@ -30317,8 +30350,9 @@ namespace Smash4Probe
+ 	// 0175: any address Cemu maps, not only MEM2: the game's code (a task's result getter, run 111: 0x02A451F0 read as 0, so +0x74 was
+ 	// never written and WifiViewTopScene waited for TaskConfig / TaskProfile's results for good) and the stacks in Cemu's own area
+ 	// (0x0E000000: a request's call site, the traced calls' out values)
+-	static uint32 RbFpRead32(uint32 a) { return memory_isAddressRangeAccessible(a, 4) ? memory_readU32(a) : 0; }
+-	static uint32 RbFpRead8(uint32 a) { return memory_isAddressRangeAccessible(a, 1) ? memory_readU8(a) : 0; }   // 0172
++	// 0200: 0 once the title is shutting down (s_titleGone: the room link's thread read 0x102F79E0 after its memory went)
++	static uint32 RbFpRead32(uint32 a) { return !s_titleGone.load() && memory_isAddressRangeAccessible(a, 4) ? memory_readU32(a) : 0; }
++	static uint32 RbFpRead8(uint32 a) { return !s_titleGone.load() && memory_isAddressRangeAccessible(a, 1) ? memory_readU8(a) : 0; }   // 0172
+ 
+ 	// 0176: an object pointer as the guards read it: null, unmapped, or mapped (n bytes from it)
+ 	static bool RbFp4Mapped(uint32 a, uint32 n = 4) { return a != 0 && memory_isAddressRangeAccessible(a, n); }
+@@ -30793,8 +30827,8 @@ namespace Smash4Probe
+ 	static void RbFp7Pump(uint64 nowMs)
+ 	{
+ 		std::unique_lock _l(s_fp7Mu);
+-		if (!s_fp7Link)
+-			return;
++		if (!s_fp7Link || s_titleGone.load())
++			return;                                   // 0200: not while the title shuts down (the link drops on the other PC after 8 s)
+ 		s_fp7Link->Tick(nowMs);
+ 		if (s_fp7Link->PeerRestarted())
+ 		{
+@@ -32462,6 +32496,8 @@ namespace Smash4Probe
+ 			lv = s_fp7Leave;
+ 			s_fp7Leave = RbFp7Leave();
+ 		}
++		if (room)
++			RfrFrame(h);                              // 0200: a refused room battle: the game's own network error (R1)
+ 		if (!room)
+ 		{
+ 			if (!in.empty())
+@@ -37169,8 +37205,32 @@ namespace Smash4Probe
+ 		return ok;
+ 	}
+ 
++	// 0200: CafeSystem::ShutdownTitle's first step (closing Cemu, or stopping the game), before the scheduler ends and the title's
++	// memory goes. The field run's guest (closed while it hung after a refused room battle) faulted twice: the room link's pump thread
++	// reading 0x102F79E0 (libnet's object: RbFp7FriendOf) and another host thread reading through a null host pointer (the even
++	// clock's LatteTiming_signalVsync after GX2's reset, by its timing: inferred). From here the probe's threads touch nothing of
++	// the guest's: a pump or a fire in flight finishes first (their locks), and a session still agreeing is ended (its Agree loop
++	// returns, so the core thread it holds isn't left waiting up to 600 s for the scheduler's join).
++	void OnTitleShutdown()
++	{
++		if (s_titleGone.exchange(true))
++			return;
++		{
++			std::unique_lock _l(s_fp7Mu);             // a pump in flight has finished
++		}
++		{
++			std::unique_lock _l(s_ncFireMu);          // a fire in flight has finished
++		}
++		const bool net = s_net.Active();
++		if (net)
++			s_net.Abort("Cemu is stopping the game (0200)");
++		Log("[rm] 0200: the title is shutting down: the probe's threads stopped touching the game's memory{}", net ?
++			"; the netplay session asked to end" : "");
++	}
++
+ 	void Install()
+ 	{
++		s_titleGone = false;                          // 0200: a title runs again
+ 		s_active = false;
+ 		if (!Matches(SEED_SITE, SEED_WORDS) || !Matches(CLOCKSEED_SITE, CLOCKSEED_WORDS))
+ 			return;
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 13c92213..162efb3f 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -9,6 +9,7 @@ namespace Smash4Net { struct RoomView; }    // patch 0162 (Smash4Net.h)
+ namespace Smash4Probe
+ {
+ 	void Install();                   // from GamePatch_scan(), after the game's code is loaded
++	void OnTitleShutdown();           // patch 0200: CafeSystem::ShutdownTitle, first (the probe's threads stop touching guest memory)
+ 	// patch 0151: from CafeSystem.cpp right after Cemu activated the title's graphic packs: every active one. The netplay hellos compare
+ 	// those that change the game's memory ([RAM] mappings) or code (patches), carry the whole list (names and presets, as Cemu's log's
+ 	// "Activate graphic pack:" lines) and name the files a pack's content replacement gives (the hashes' thread starts here, once the
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 5ccadb56..04344032 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -3575,8 +3575,11 @@ static std::string RcEtDescKey()
+ 		return std::string();
+ 	return std::string("~entries.take=") + (s_etState == RC_ET_DONE ? "done" : s_etState == RC_ET_FAILED ? "failed" : "will") + "\n";
+ }
++static void RfrReset();                            // 0200 (below)
++static void RfrSummary(std::ofstream& f);
+ static void RcEtReset()
+ {
++	RfrReset();                                    // 0200: CEMU_SMASH4_ROOM_REFUSED
+ 	s_etState = RC_ET_WILL;
+ 	s_etFailed.clear();
+ 	const char* v = Setting("CEMU_SMASH4_ROOM_ENTRIES_TAKE");
+@@ -3655,7 +3658,7 @@ static std::string RcEtTake(const std::string& theirs, const std::string& ours,
+ 	for (uint32 i = 0; i < 8; i++)
+ 	{
+ 		const std::string g = fmt::format("g.e{}", i);
+-		any = any || (mk.count(g) && k.count(g) && mk.at(g) != k.at(g));
++		any = any || mk.count(g) != k.count(g) || (mk.count(g) && mk.at(g) != k.at(g));   // 0200: an entry on one PC only differs too
+ 	}
+ 	if (!any)
+ 		return ours;
+@@ -3664,26 +3667,32 @@ static std::string RcEtTake(const std::string& theirs, const std::string& ours,
+ 	const std::string ts = k.at("~entries.take");
+ 	if (ts == "failed")
+ 		return fail("the other PC's take failed");
+-	const uint32 fm = GU32(G_FIGHTER_MGR);
+-	if (!GOk(fm, 0x200))
++	// 0200: the entries exactly as the checksum's "g.e<i>" are made (GEntries: the slots below FighterManager +0x18, an empty slot left out;
++	// kit 0199 failed every room battle on slot 2's null pointer: +0x18 is 8 in a 1v1); only an entry whose "g.e<i>" differs is taken
++	uint32 ent[8];
++	const uint32 n = GEntries(ent);
++	if (!n)
+ 		return fail("no FighterManager");
+-	const uint32 n = std::min<uint32>(GU32(fm + 0x18), 8);
+-	uint32 ent[8] = {};
+ 	bool differs[8] = {};
+ 	std::map<uint32, uint32> lists[8];
+ 	std::string which;
+ 	const int ownSlot = RcOwnSlot();
+ 	int ownEntry = -1;
+-	for (uint32 i = 0; i < n; i++)
++	for (uint32 i = 0; i < 8; i++)
+ 	{
+-		ent[i] = GU32(fm + 0x24 + 4 * i);
+-		if (!GOk(ent[i], G_FE_SIZE))
+-			return fail(fmt::format("FighterEntry {} isn't mapped", i));
+-		if (ownSlot >= 0 && GU32(ent[i] + 4) == (uint32)ownSlot)
+-			ownEntry = (int)i;
+ 		const std::string g = fmt::format("g.e{}", i), w = fmt::format("~g.e{}.w", i);
+-		if (!mk.count(g) || !k.count(g) || mk.at(g) == k.at(g))
++		const bool here = mk.count(g) != 0, there = k.count(g) != 0;
++		if (here && i < n && ent[i] && ownSlot >= 0 && GU32(ent[i] + 4) == (uint32)ownSlot)
++			ownEntry = (int)i;
++		if (!here && !there)
++			continue;                                  // (an empty slot on both PCs: the checksum has no "g.e<i>" for it)
++		if (here != there)
++			return fail(fmt::format("FighterEntry {} is in {} PC's checksum only (the battles have different fighter slots)", i, here ? "this" :
++				"the other"));
++		if (mk.at(g) == k.at(g))
+ 			continue;
++		if (i >= n || !ent[i])
++			return fail(fmt::format("FighterEntry {} differs but isn't mapped here any more", i));
+ 		if (!k.count(w) || !Smash4Net::RecordWordsParse(k.at(w), lists[i]))
+ 			return fail(fmt::format("the other PC's descriptor has no words for FighterEntry {} ({})", i, w));
+ 		differs[i] = true;
+@@ -3691,7 +3700,7 @@ static std::string RcEtTake(const std::string& theirs, const std::string& ours,
+ 	}
+ 	std::vector<RcEtWrite> plan;
+ 	std::string why;
+-	if (!RcEtPlan(ent, n, lists, differs, ts == "done", host, ownEntry, plan, why))
++	if (!RcEtPlan(ent, 8, lists, differs, ts == "done", host, ownEntry, plan, why))
+ 		return fail(why);
+ 	std::string text;
+ 	uint32 swapped = 0;
+@@ -3729,4 +3738,121 @@ static void RcEtSummary(std::ofstream& f)
+ 		"heart kept hidden {}; C1's spare: made {}, used {} (the table full {}), dropped {}\n", s_etMode == RC_ET_FIRST ? "first" : "off",
+ 		s_etTakes, s_etWords, s_etSwapped, s_etNone, s_etFails, s_etLast.empty() ? std::string() : "; the last: " + s_etLast, s_fhOn ? "placed" :
+ 		"NOT placed", s_fhHide ? "hide" : "show", s_fhCalls, s_fhHidden, s_piSpareMade, s_piSpareUsed, s_piFull, s_piSpareBad);
++	RfrSummary(f);                                 // 0200
++}
++
++// ============================================================================================================================================
++// patch 0200: a refused room battle ends on both PCs (docs/with-friends-piggyback.md 32). Kit 0199's field run: E1 failed on its own
++// enumeration (slot 2's null: FighterManager +0x18 is the slots' count, 8 in a 1v1; fixed by GEntries), then both PCs waited for each
++// other's descriptor for good (0199's hold looked at any "~rules.take=will", and a guest's says "will" while the rules are the same:
++// Smash4Net::TakeHeldWhy). A room battle refused at its first frame then played alone on each PC (0177's way: "leave the match"), with the
++// other player's fighter idle. R1 instead takes the base game's own path for a room battle that can't start: the battle start 0x02FF2868,
++// when the room isn't up (0x02FF28C4's 0x029EF648 not 4: 0x02FF28CC bne 0x02FF2B30, the states 5 / 6 or 0x029EB79C's 0), calls NETROOM's
++// network error 0x029EB730 with -0x3EB and 3 (0x02FF2B50 - 0x02FF2B60): the error manager [0x103408F4] gets the error (0x029CEA34, r7 9) and
++// the game shows its communication error and leaves the room (kit 0199's guest took the same function's -0x3EB, 2 when its host was gone:
++// the popup, TaskCleanup, TerminateStart, Logout, in its battle). R1 makes that call on each PC the frame after the refusal (after lib::net's
++// copy, where 0192's leave calls are made), the room match's mark cleared ('E' sent). The refusal's reason stays in the log and on screen.
++// A session that ended because the other PC left (0190's Abort), or Cemu closing, isn't a refusal: 0190 / 0192 have it.
++// CEMU_SMASH4_ROOM_REFUSED=error (the default) / local (0177's: each PC plays the battle alone). Nothing in a battle frame: no input delay.
++// Every word below read in cross_f v288 and be400445 (the same in both, none at an import relocation)
++// ============================================================================================================================================
++static const RbF2Word s_rfrWords[] = {
++	{ 0x02FF28C4, 0x4B9FCD85, "the battle start: bl 0x29ef648 (the room up?)" },
++	{ 0x02FF28C8, 0x2C030004, "cmpwi r3, 4" },
++	{ 0x02FF28CC, 0x40820264, "bne 0x2ff2b30: not 4: the start's failure" },
++	{ 0x02FF2B30, 0x2C030005, "cmpwi r3, 5" },
++	{ 0x02FF2B38, 0x2C030006, "cmpwi r3, 6" },
++	{ 0x02FF2B44, 0x4B9F8C59, "bl 0x29eb79c (else: a retried start?)" },
++	{ 0x02FF2B50, 0x807D0000, "lwz r3, 0(r29) (NETROOM)" },
++	{ 0x02FF2B54, 0x38C00000, "li r6, 0" },
++	{ 0x02FF2B58, 0x38A00003, "li r5, 3" },
++	{ 0x02FF2B5C, 0x3880FC15, "li r4, -0x3eb" },
++	{ 0x02FF2B60, 0x4B9F8BD1, "bl 0x29eb730: the game's own network error for a room battle that can't start" },
++	{ 0x029EB730, 0x3C601034, "NETROOM's network error 0x029EB730: lis r3, 0x1034" },
++	{ 0x029EB734, 0x806308F4, "lwz r3, 0x8f4(r3): the error manager [0x103408F4]" },
++	{ 0x029EB738, 0x38E00009, "li r7, 9" },
++	{ 0x029EB73C, 0x4BFE32F8, "b 0x29cea34: the error posted" },
++	{ 0x029CEA34, 0x7C0802A6, "0x029CEA34: mflr r0" },
++};
++enum { RC_RFR_ERROR = 0, RC_RFR_LOCAL = 1 };
++static int s_rfrMode = RC_RFR_ERROR;               // CEMU_SMASH4_ROOM_REFUSED=error (the default) / local
++static bool s_rfrDue = false;                      // (the game thread) R1 to call at the next RbFp7Frame
++static std::string s_rfrWhy, s_rfrLast;
++static uint32 s_rfrNotes = 0, s_rfrCalls = 0, s_rfrNot = 0;
++
++static void RfrReset()
++{
++	const char* v = Setting("CEMU_SMASH4_ROOM_REFUSED");
++	s_rfrMode = v && IEq(v, "local") ? RC_RFR_LOCAL : RC_RFR_ERROR;
++	s_rfrDue = false;
++	if (v && *v && !IEq(v, "local") && !IEq(v, "error"))
++		Log("[rm] 0200: CEMU_SMASH4_ROOM_REFUSED={}: not error or local: error", v);
++}
++
++// a room battle's R1 takes the refusal (RbRfNoticeSet's words then say the room closes)
++static bool RfrWillError()
++{
++	return s_rfrMode == RC_RFR_ERROR && s_rmmOn && s_rmmMark.load() && !s_net.AbortAsked();
++}
++
++// (the game thread, the boundary that ended the session before it started) a room battle refused at its first frame
++static void RfrNote(const std::string& why)
++{
++	if (!s_rmmOn || !s_rmmMark.load())
++		return;                                    // (not a room battle: 0177's)
++	s_rfrNotes++;
++	if (s_net.AbortAsked())
++	{
++		s_rfrNot++;
++		s_rfrLast = "not a refusal (the session asked to end: the other PC left or Cemu is closing): " + why;
++		return;                                    // (0190 / 0192's leave, or the shutdown)
++	}
++	if (s_rfrMode == RC_RFR_LOCAL)
++	{
++		s_rfrNot++;
++		s_rfrLast = "local (CEMU_SMASH4_ROOM_REFUSED=local): " + why;
++		Log("[rm] 0200 +{:.1f}: the room match {} refused at its first frame ({}): CEMU_SMASH4_ROOM_REFUSED=local: each PC plays the battle "
++			"alone (0177's)", RbFpSecs(), s_rmmAg.k, why);
++		return;
++	}
++	s_rfrDue = true;
++	s_rfrWhy = why;
++	Log("[rm] 0200 +{:.1f}: the room match {} refused at its first frame ({}): the base game's own path for a room battle that can't start "
++		"next (NETROOM's network error 0x029EB730(-0x3EB, 3), the battle start's own call at 0x02FF2B60): its communication error, the room "
++		"left, on this PC (the other PC refuses too and does the same)", RbFpSecs(), s_rmmAg.k, why);
++}
++
++// (the game thread, RbFp7Frame after lib::net's copy, in a room) R1
++static void RfrFrame(PPCInterpreter_t* h)
++{
++	if (!s_rfrDue)
++		return;
++	s_rfrDue = false;
++	std::string bad;
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (!RbNgWordsOk(s_rfrWords, std::size(s_rfrWords), bad) || !RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++	{
++		s_rfrNot++;
++		s_rfrLast = "NOT called (" + (bad.empty() ? "NETROOM " + RbFp4Ptr(nr) : bad) + "): " + s_rfrWhy;
++		Log("[rm] 0200 +{:.1f}: R1 NOT called ({}): the refused room match plays alone on each PC (0177's)", RbFpSecs(), bad.empty() ?
++			"NETROOM " + RbFp4Ptr(nr) : bad);
++		return;
++	}
++	RbFp7Regs r;
++	RbFp7Save(h, r);
++	s_fp7Call(RB_FP7_ERROR, nr, (uint32)-0x3EB, 3, 0);
++	RbFp7Restore(h, r);
++	s_rfrCalls++;
++	s_rfrLast = "the game's network error called (-0x3EB, 3): " + s_rfrWhy;
++	Log("[rm] 0200 +{:.1f}: R1: NETROOM's network error 0x029EB730(-0x3EB, 3) called (the base game's own for a room battle that can't start, "
++		"0x02FF2B60; {} words as read): the game's communication error and its leave of the room next; the refusal: {}", RbFpSecs(),
++		std::size(s_rfrWords), s_rfrWhy);
++	RmmEndMatch("refused at its first frame: " + s_rfrWhy, 0xFD, false);
++}
++
++static void RfrSummary(std::ofstream& f)
++{
++	f << fmt::format("0200 (a refused room battle): R1 CEMU_SMASH4_ROOM_REFUSED={}: refusals {}, the game's network error called {}, not called "
++		"{}{}\n", s_rfrMode == RC_RFR_ERROR ? "error" : "local", s_rfrNotes, s_rfrCalls, s_rfrNot, s_rfrLast.empty() ? std::string() :
++		"; the last: " + s_rfrLast);
+ }

@@ -212,8 +212,10 @@ same on both screens. If the battle says "This match isn't synced", send both lo
 In the room's character select the game marks a friend's name plate with a red heart; these builds leave it off (on every plate),
 since every room player is your friend anyway. `CEMU_SMASH4_ROOM_FRIEND_HEART=show` in the bat gives it back. The first battle of a
 room has to start on both PCs: if the two games set up a player's battle record slightly differently, the builds now settle it right
-at the battle's start (each log names the words it set); if they can't, the match is refused as before and the message names the
-words that differ, so send both logs.
+at the battle's start (each log names the words it set). If they can't, the match is refused: within about 2 seconds both PCs show
+the game's own communication error and leave the room (the message on top names the words that differ). Make the room again and
+send both logs. `CEMU_SMASH4_ROOM_REFUSED=local` in the bat instead lets each PC play the refused battle on its own, as older builds
+did.
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
@@ -230,6 +232,7 @@ words that differ, so send both logs.
 | `refused: ... the matches differ` | the same: the other PC's pick or the host's match didn't arrive in time |
 | `refused: ... the controls differ for P1 / P2` | a name tag's controls didn't reach the other PC (its pick came too late, or a bat without F2): start both again |
 | `This match isn't synced: ... Leave the match (pause, then press L + R + A + Start together) and start again from the character select.` | the match was refused at its start (the reason in the message and the `refused: ...` line): each PC is playing on alone. Leave it as it says (the results then go on without waiting for the other player) and pick again; send the logs if it happens twice |
+| `This match isn't synced: ... The room closes (the game's communication error): make the room again.` | a room battle (F6 bats) was refused at its start: the game shows its communication error and both PCs leave the room. Make the room again; send both logs (the message names what differed) |
 | `refused: ... the match's rules differ ... (SETTINGS +0x.. here .., there ..)` | the two games built different rules even after the guest took the host's (0177): start again from the character select, send both PCs' logs (the bytes named are what to look at) |
 | `the other player's build: ...; different from this one ..., the protocol the same, so you can play` | the two PCs run different kits that still play together; the same kit on both is best |
 | `refused: ... two players have the same player number` | the match set-up is broken (an old or mixed copy): back to the character select, start again; send the logs |

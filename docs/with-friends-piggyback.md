@@ -2471,3 +2471,103 @@ friend list's answer, the texture table's -1, and the room select's panel / plac
 3. The first battle starts on both. The log's `[rm] 0199 +..: E1, the room match k's fighter entries ...` line names every word
    written (or "the records agree"). If it is refused, the refusal names the words: send both logs.
 4. Send both logs.
+
+## 32. A refused room battle ends on both PCs; E1's entries as the checksum's; a clean shutdown (patch 0200)
+
+### 32.1 What was asked
+
+Kit 0199's field run (two PCs, a room battle from the lobby): the first room battle was refused, then both PCs hung, and the guest's
+Cemu reported a crash when it was closed. Three items:
+1. E1 should look at the entries exactly as the checksum builds its "g.e<i>" keys (empty slots skipped) and fail only for an entry
+   that differs. Say whether any per-word "g.e<i>: here .., there .." line is in either log.
+2. A refused match must never hang: it ends cleanly on both PCs within a couple of seconds, the way the base game handles a failed
+   online match (its own way back, or its own communication error), with the refusal's reason kept in the log. No input delay or
+   buffering.
+3. (Lower priority) Find why closing the guest's Cemu from that state faulted, and make the shutdown clean if the fix is small and safe.
+
+### 32.2 As read
+
+- **The logs.** The host: "E1, the room match 0's fighter entries NOT taken at the battle's first frame: FighterEntry 2 isn't mapped
+  (the match is refused)". The guest: "... NOT taken ...: the other PC's take failed". Then both: "waiting for the other side ...: the
+  hello agreed, its hello agreed; the match not answered, its match not yet", every 5 s. Neither PC refused. At +195.7 the guest's
+  room link dropped (8 s without the host), 0190 aborted its session, and the game's own leave ran inside the battle: the station
+  left, 0x029EB730(-0x3EB, 2), popup 3 at once, TaskCleanup, TerminateStart, Logout. Then the user closed it:
+  - thread A read guest 0x102F79E0 (lib::net's object), from a std::thread's entry;
+  - thread B read through a null host pointer;
+  - then abort();
+  - log.txt: no PPC instance, no PPC thread active (the title already torn down).
+
+  **No per-word "g.e<i>: here .., there .." line is in either log**: E1 failed before it compared, and the agreement never refused,
+  so nothing printed the words. That E1 passed its "any entry differs" test shows that at least one g.e<i> hash differed.
+- **E1's slots.** FighterManager +0x18 is the slots' count (8 in a 1v1), the entries at +0x24 + 4 i, a null for an empty slot.
+  GFrame skips a slot that isn't a mapped FighterEntry; 0199's RcEtTake failed on it.
+- **The hold.** 0199's Link held the other side's descriptor while either said "~rules.take=will" or "~entries.take=will". A guest's
+  "~rules.take" is "will" until it takes the host's rules (0177), which happens only when they differ. With the rules the same, that
+  "will" stays, so both PCs held each other's descriptor and the agreement waited for its 600 s barrier. A two-Link harness with the
+  field's descriptors gave back the same "match not answered, its match not yet" on both sides. A successful E1 take would have hung
+  the same way (the held descriptors never compared again).
+- **The game's own end for a room battle that can't start.** The battle start 0x02FF2868 tests the room's state (0x02FF28C4 `bl
+  0x29ef648`, `cmpwi r3, 4`, `bne 0x2ff2b30`). The states 5 / 6 (or 0x029EB79C's 0) call NETROOM's network error at 0x02FF2B50 -
+  0x02FF2B60: r3 NETROOM, r4 -0x3EB, r5 3, r6 0, `bl 0x29eb730`. 0x029EB730 loads the error manager [0x103408F4], r7 = 9, and
+  branches to 0x029CEA34. The same in cross_f v288 and be400445, none at an import relocation.
+- **The shutdown.** The room link's pump thread (`RbFp7ThreadStart`) and 0186's even clock (`NcThreadMain`) are detached threads
+  that run until Cemu exits. `CafeSystem::ShutdownTitle` ends the scheduler, stops Latte, resets GX2, unloads the RPLs and unmaps the
+  title's memory; neither thread is told. The pump reads guest memory every 2 - 10 ms (0x102F79E0 through `RbFp7FriendOf`, the save
+  through `RbFp185OwnProfileLocked`): thread A. Its guard (`memory_isAddressRangeAccessible`, then the read) is a race with the unmap.
+  The clock calls `LatteTiming_signalVsync`, which writes GX2's shared area and signals its events: thread B, by its timing (inferred).
+
+### 32.3 What 0200 does
+
+- **GEntries** is the one enumeration of the FighterEntries, used by the checksum, the descriptor's words and E1. E1 walks the "g.e<i>"
+  keys:
+  - a slot empty on both PCs is skipped;
+  - an entry on one PC only fails, named;
+  - an equal entry is left alone;
+  - a differing one must be mapped and have the other PC's words.
+- **The hold** (`Smash4Net::TakeHeldWhy`) lasts only while a take still to come can settle what differs (the entries with a side's
+  `~entries.take=will`, the rules with a side's `~rules.take=will`), and `TAKE_HOLD_MS` (2 s) at most. A failed take on either side
+  ends it at once. When the 2 s run out, `Link::Pump` compares the held descriptor again and the refusal says what was waited for. The
+  netplay hello is 0101-0200.
+- **R1**: a marked room battle refused before its session started calls the game's own network error, 0x029EB730(NETROOM, -0x3EB,
+  3, 0), at the next `RbFp7Frame` (after lib::net's copy, where 0183 / 0192's leave calls are made). Each PC does it, as each refuses.
+  The game shows its communication error and leaves the room. The refusal's reason stays in the log and in the notice ("This match
+  isn't synced: ... The room closes (the game's communication error): make the room again.").
+  - Not for a session ended by 0190's Abort (the other PC left; or Cemu closing): 0190 / 0192 have that.
+  - The 16 words are checked first.
+  - `CEMU_SMASH4_ROOM_REFUSED` = error (the default) / local (0177's: each PC plays alone).
+- **The shutdown**: `Smash4Probe::OnTitleShutdown`, first in `CafeSystem::ShutdownTitle`, sets a flag:
+  - the pump returns and the room-link reads give 0;
+  - the clock's fire does nothing;
+  - the watchdog skips.
+
+  A pump or fire in flight finishes first (their locks), and an active session is asked to end (an Agree() loop returns). The next
+  title's `Install` clears the flag.
+
+### 32.4 Proven vs inferred
+
+**Proven (both exes):** the battle start's failure path and its call, 0x029EB730's body, the words R1 checks.
+
+**Proven in the tests (TestRefused0200):**
+- E1 on the field's 1v1 (8 slots, entries 0 / 1) and with slot 0 empty;
+- an entry on one PC only;
+- two Links through `RbNetTake`: agreed when both take, both refused within a second after a failed take, held 2 s then refused when
+  a take never comes;
+- R1's call, once, with the registers kept;
+- the shutdown's guards;
+- 0199's behaviour fails 4 of them (the field's failure and its hang).
+
+**Inferred until the run:**
+- which words differ in the room battle's entries (the next run's E1 line or refusal names them), and that E1's take settles them;
+- that 0x029EB730(-0x3EB, 3) called from the battle's first frames shows the error and leaves the room on both PCs (proven in the field
+  for -0x3EB, 2 from 0183's leave);
+- that closing Cemu after this no longer faults; that thread B was the even clock.
+
+### 32.5 The field run
+
+1. Both PCs: F6 bats, the 0200 build. Create the room, join, pick, Ready.
+2. The first battle: either it starts on both (an `[rm] 0199 +..: E1 ...` line names the words written), or within about 2 s both
+   PCs show the game's communication error and leave the room. The log then has a `refused: ...` line naming the words, an
+   `[rm] 0200 +..: R1: NETROOM's network error 0x029EB730(-0x3EB, 3) called` line, and the popup / TaskCleanup lines after it.
+3. Close Cemu on one PC (from the menu or the error): the log's last lines have `[rm] 0200: the title is shutting down ...` and no
+   CRASH REPORT.
+4. Send both logs.

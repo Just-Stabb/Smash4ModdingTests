@@ -3812,7 +3812,7 @@ way and names its writer (`CEMU_SMASH4_ROOM_PLAYERS_LATE` = fix / check). H3 0x0
 +0x4AC) at its own numbering after the results, so its select panel keeps its controller. A watch line logs each change of +3 / +0xC,
 with a line right before battle frame 1. The netplay hello 0101-0198. Details: docs/with-friends-piggyback.md 30; cemu/README.md "0198".
 
-**0199** (no run yet): the room battle's fighter entries, the friend heart, the plate's spare picture. Kit 0198's run was refused at
+**0199** (kit 0199's run: E1 failed on its own enumeration, then both PCs hung; see 0200): the room battle's fighter entries, the friend heart, the plate's spare picture. Kit 0198's run was refused at
 battle frame 1 for "g.e0" / "g.e1" alone (each FighterEntry's match record +0x80 - +0x9EC; the fighters, RNG and ground the same),
 and its descriptor had no per-word data. The descriptor now lists each record's words (`~g.e<i>.w`) and each player's PLAYERINFO
 without its texts (`~pi.P<n>`), so a refusal names the offsets and both values. E1, the entries' take at the agreement (the first
@@ -3823,6 +3823,18 @@ visibility from the friend list) gives r4 = 0: no friend heart, the display only
 The host's white square: 0x0333F094's handle table was full (-1 at 0x0333F180); C1 keeps a checked spare texture for that. The room
 select stays own-first: its local panel i is bound to place i's pad (0x0289E98C ...). The netplay hello 0101-0199. Details:
 docs/with-friends-piggyback.md 31; cemu/README.md "0199".
+
+**0200** (no run yet): a refused room battle ends on both PCs. Kit 0199's run froze on both PCs at the first room battle's first frame:
+E1 failed on slot 2's null (FighterManager +0x18 is the slots' count, 8 in a 1v1; the checksum skips an empty slot), then the
+agreement held each other's descriptor for good (0199's hold looked at any `~rules.take=will`, and a guest's stays "will" while the
+rules are the same). No per-word line was printed, so the words that differ are still unknown. GEntries is now the one enumeration
+(the checksum, the descriptor's words, E1). The hold (`Smash4Net::TakeHeldWhy`) lasts only while a take still to come can settle what
+differs, 2 s at most (`TAKE_HOLD_MS`); a failed take refuses at once. R1: a refused room battle calls the game's own network error
+0x029EB730(NETROOM, -0x3EB, 3) (the battle start's own call at 0x02FF2B60 for a room battle that can't start), so the game shows its
+communication error and leaves the room on each PC (`CEMU_SMASH4_ROOM_REFUSED` = error / local). The guest's fault at Cemu's close: the
+room link's pump thread read guest 0x102F79E0 after the title's memory went; `OnTitleShutdown` (first in `CafeSystem::ShutdownTitle`)
+stops the probe's threads from touching guest memory. The netplay hello 0101-0200. Details: docs/with-friends-piggyback.md 32;
+cemu/README.md "0200".
 
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent.
 
