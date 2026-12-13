@@ -29,9 +29,10 @@ POWER_MUL_5TH 0x0F0003FA, REACTION_MUL_3RD 0x0F0003FC, work float 0) are the tes
  5. the sweep: the entry's belt fire killed outside the entry motions only; the chop's effects outside the dive;
  6. with GAO_EFF (effect.bin) / GAO_FX (the bank's folder): the bound's sys_bomb_b on its three sets, no effects
     where Ultimate has no effect script, every id inside the efc and every efc entry on a ptcl set (effects());
- 8. v5, the down tilt's end (the user, v4: "keeps him in a crouching state"): AttackLw3 (0x2A) at its motion's end ->
-    SquatWait (0x12, as Ultimate's status_AttackLw3_Main 0x7200087550), which with the stick let go (above the
-    common squat threshold -0.66, 0x200001A) -> SquatRv (0x15) -> Wait (0) at its end; held down, he stays crouched;
+ 8. v6, the down tilt's end (the user, v4 / v5: "leaves him crouching unless he does another action"): AttackLw3
+    (0x2A) at its motion's end with the stick above the common squat threshold (-0.66, 0x200001A) -> SquatRv (0x15)
+    at once -> Wait (0) at its end; held down -> SquatWait (0x12, as Ultimate's status_AttackLw3_Main 0x7200087550),
+    where he stays while it is held, and SquatWait still stands him up once it is let go;
  7. v5, the follow-through poses: jab 3 / dash attack / forward, up, down smash that hit a hurtbox
     (AttackModule(0x2726, 0x2): the test's hit kinds) change to their hit motion (0x53 / 0x54 / 0x60 / 0x55 / 0x66) at
     Ultimate's FOLLOW_THROUGH frame (14 / 20 / 24 / 24 / 30), once; not on a whiff, a shield hit, a hit in an earlier
@@ -429,8 +430,9 @@ def cross_chop(path):
             check('Cross Chop (air): the start keeps 0.3 of his vertical speed (special_air_hi_start_y_mul), set in the '
                   'main (gravity reset)', r and abs(r[0][2] + 0.3) < 1e-4, '%s' % r)
         else:
-            check('Cross Chop (ground): the start on the motion kinetic type 0x6 (its root rises 50: motion flag 0x4)',
-                  ktype(gm, n0)[-1:] == [0x6], '%s' % ktype(gm, n0))
+            # v6: 0xF (FIGHTER_KINETIC_TYPE_MOTION: the motion energy); v4 / v5's 0x6 (GROUND_STOP) had none
+            check('Cross Chop (ground): the start on the motion kinetic type 0xF (its root rises 50: motion flag 0x4)',
+                  ktype(gm, n0)[-1:] == [0xF], '%s' % ktype(gm, n0))
         gm.stick_x = 0.0
         arm, moved, sets = [], None, []
         for f in range(1, 31):
@@ -442,14 +444,16 @@ def cross_chop(path):
             d = [a for s, a in gm.calls[n0:] if s == 0x24 and a[:2] == [0xB, 3]]
             if d and abs(i2f(d[-1][2]) - 11.99) < 1e-3:
                 arm.append(f)
-            if moved is None and 0x6 in ktype(gm, n0):
+            if moved is None and 0x11 in ktype(gm, n0):
                 moved = f
             if not air and f == 6:
-                check('Cross Chop (ground): in the air at 6 (func_20(2): its situation set)',
-                      bool([a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]]))
+                check('Cross Chop (ground): in the air at 6 (func_20(2): its situation set) on the air motion type 0x11',
+                      bool([a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]])
+                      and ktype(gm, n0) == [0x11], '%s' % ktype(gm, n0))
+                b.situation(2, 0)
         check('Cross Chop (%s): the armor (11.99) on 4 - 15 only' % tag, arm == list(range(4, 16)), '%s' % arm)
         if air:
-            check('Cross Chop (%s): the motion moves him from frame 9 (FLAG_MOVE_TRANS: kinetic type 0x6)' % tag,
+            check('Cross Chop (%s): the motion alone moves him from frame 9 (FLAG_MOVE_TRANS: kinetic type 0x11)' % tag,
                   moved == 9, '%s' % moved)
         check('Cross Chop (%s): the start\'s loop sets no speed' % tag, not sets, '%s' % sets)
         check('Cross Chop (%s): Cross Chop again at the start\'s end (its next part)' % tag, gm.status == [0x154],
@@ -493,9 +497,9 @@ def cross_chop(path):
               '%s' % gm.status)
         n0 = hi_enter(b)
         r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
-        check('Cross Chop (%s): the bound 0x219 back in the air, in its main: motion type 0x6 (its root\'s 12.9 hop), '
+        check('Cross Chop (%s): the bound 0x219 back in the air, in its main: motion type 0x11 (its root\'s 12.9 hop), '
               'gravity from 1.3 up falling at most 2.3, 1.0 forward braking 0.02 (HI_BOUND 0x72058181c4)' % tag,
-              gm.motion == 0x219 and 0x6 in ktype(gm, n0) and r1 and r1[0][2] == 1.3 and 2.3 in kops(gm, n0, 0x14, 1)
+              gm.motion == 0x219 and 0x11 in ktype(gm, n0) and r1 and r1[0][2] == 1.3 and 2.3 in kops(gm, n0, 0x14, 1)
               and r3 and r3[0][1] == round(1.0 * gm.lr, 4) and kops(gm, n0, 0x10, 3) == [0.02]
               and [a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]] and b.g('global18') == 2,
               '%s %s %s %s' % (hex(gm.motion), ktype(gm, n0), r1, r3))
@@ -618,16 +622,65 @@ def air_momentum(path):
     n0 = len(gm.calls)
     b.call('gao_lw_main')
     r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
-    check('Revenge (air): gravity reset to 0.7 of his fall (-1.05), the stop energy reset (x 0.6) braking 0.015',
-          r1 and r1[0][2] == -1.05 and r3 and kops(gm, n0, 0x10, 3) == [0.015] and 0 in ktype(gm, n0),
-          '%s %s' % (r1, r3))
+    check('Revenge (air): gravity reset to 0.7 of his fall (-1.05), the stop energy reset (x 0.6) braking 0.015, on the '
+          'air motion type 0x11 (no air drift)',
+          r1 and r1[0][2] == -1.05 and r3 and kops(gm, n0, 0x10, 3) == [0.015] and ktype(gm, n0) == [0x11],
+          '%s %s %s' % (r1, r3, ktype(gm, n0)))
+    # v6: Ultimate's stall rule (0x7205813e50, FLAG 0xb608): the first air stance of an airtime only
+    b.call('gao_frame')
+    b.call('gao_lw_end')
+    n0 = len(gm.calls)
+    b.call('gao_lw_main')
+    r1 = resets(gm, n0, 1)
+    check('Revenge (air, again before landing): no stall (his fall -1.5 kept)', r1 and r1[0][2] == -1.5, '%s' % r1)
+    b.situation(0)
+    b.call('gao_frame')
+    b.situation(2, 0)
+    b.call('gao_frame')
+    n0 = len(gm.calls)
+    b.call('gao_lw_main')
+    r1 = resets(gm, n0, 1)
+    check('Revenge (air, after landing): the stall again (-1.05)', r1 and r1[0][2] == -1.05, '%s' % r1)
+    b = Gao(path)
+    gm = b.gm
+    b.g('gao_lw_air_used', 1)
+    b.situation(1)
+    b.call('gao_frame')
+    b.situation(2, 1)
+    gm.vy = -1.5
+    b.call('gao_frame')
+    n0 = len(gm.calls)
+    b.call('gao_lw_main')
+    r1 = resets(gm, n0, 1)
+    check('Revenge (air): a ledge resets the stall', r1 and r1[0][2] == -1.05, '%s' % r1)
+    # the counter (Ultimate's SPECIAL_LW_HIT): from 0 falling special_air_lw_hit_accel_y, no stop energy, its rate 1
+    gm.pct += 10.0
+    n0 = len(gm.calls)
+    b.call('gao_lw_counter', f2i(10.0))
+    r1, r3 = resets(gm, n0, 1), resets(gm, n0, 3)
+    mm = [a for s, a in gm.calls[n0:] if s == 0x12 and a and a[0] in (0x35, 1)]
+    check('Revenge (air counter): gravity from 0 at 0.02, no stop energy, on type 0x11',
+          r1 == [(0, 0.0, 0.0)] and kops(gm, n0, 0xF, 1) == [-0.02] and not r3 and ktype(gm, n0) == [0x11],
+          '%s %s %s %s' % (r1, kops(gm, n0, 0xF, 1), r3, ktype(gm, n0)))
+    check('Revenge (counter): its motion at rate 1 (MotionModule 0x35, 1.0 before the motion: the stance\'s '
+          'Set_Frame_Duration 0.5 / 1.5 not kept; user v5: "acting out of a successful counter takes much longer")',
+          len(mm) >= 2 and mm[0][0] == 0x35 and abs(i2f(mm[0][1]) - 1.0) < 1e-6 and mm[1][:2] == [1, 0x231],
+          '%s' % mm)
     b = Gao(path)
     gm = b.gm
     b.situation(2)
     n0 = len(gm.calls)
     b.call('func_2317')
-    check('Alolan Whip (air start): the motion type 0x6 alone (the root\'s dash, no fall; not Bowser\'s 0xA)',
-          ktype(gm, n0)[-1:] == [0x6], '%s' % ktype(gm, n0))
+    # v6: 0x11 (MOTION_AIR: the motion energy alone, Ultimate's CONST[1072]); v4 / v5's 0x6 had no motion energy
+    check('Alolan Whip (air start): the air motion type 0x11 alone (the root\'s dash, no fall; not 0x6 / Bowser\'s 0xA)',
+          ktype(gm, n0)[-1:] == [0x11], '%s' % ktype(gm, n0))
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    n0 = len(gm.calls)
+    b.call('func_2315')
+    check('Alolan Whip (ground start): the motion type 0xF (the root\'s dash; not Bowser\'s 0x6)',
+          ktype(gm, n0)[-1:] == [0xF], '%s' % ktype(gm, n0))
     b = Gao(path)
     gm = b.gm
     b.situation(2)
@@ -788,28 +841,44 @@ def follow_through(path):
 
 
 def down_tilt_end(path):
-    for stick, want in ((0.0, [0x12, 0x15]), (-0.3, [0x12, 0x15]), (-1.0, [0x12])):
+    # v6: the stick where it is at AttackLw3's end decides: above the squat threshold (neutral, -0.3) straight to
+    # SquatRv (user v5: "leaves him crouching unless he does another action"), held down SquatWait and he stays there
+    for stick, want in ((0.0, [0x15]), (-0.3, [0x15]), (-1.0, [0x12])):
         b = Gao(path)
         gm = b.gm
         b.situation(0)
         gm.f[0x200001A] = -0.66
         b.g('global4', 0x2A)
+        b.g('global32', stick)
         gm.motion, gm.end = 0x5D, True
         b.call('func_282')
-        b.g('global4', 0x12)
-        gm.end = False
-        gm.status = gm.status[:1]
-        b.g('global32', stick)
-        b.call('func_601')                  # (its func_78 runs the loop once: the first frame)
-        squat = gm.motion
-        for f in range(1, 4):
-            if len(gm.status) > 1:
-                break
-            gm.frame = float(f)
-            b.call('func_602')
-        check('down tilt (stick %g): its end -> SquatWait (motion 0x34)%s' % (
-            stick, ', then SquatRv' if 0x15 in want else ', stays crouched'),
-              gm.status == want and squat == 0x34, '%s 0x%X' % ([hex(x) for x in gm.status], squat))
+        ok = gm.status == want
+        squat = None
+        if want == [0x12]:
+            b.g('global4', 0x12)
+            gm.end = False
+            gm.status = gm.status[:1]
+            b.call('func_601')              # (its func_78 runs the loop once: the first frame)
+            squat = gm.motion
+            for f in range(1, 4):
+                gm.frame = float(f)
+                b.call('func_602')
+            ok = ok and gm.status == [0x12] and squat == 0x34
+        check('down tilt (stick %g): its end -> %s' % (
+            stick, 'SquatRv at once' if want == [0x15] else 'SquatWait (motion 0x34), stays crouched'),
+              ok, '%s %s' % ([hex(x) for x in gm.status], squat))
+    # SquatWait's own release (Ultimate's status_SquatWait_Main) still stands him up from a held-down end
+    b = Gao(path)
+    gm = b.gm
+    b.situation(0)
+    gm.f[0x200001A] = -0.66
+    b.g('global4', 0x12)
+    b.g('global32', -1.0)
+    b.call('func_601')
+    b.g('global32', 0.0)
+    gm.frame = 1.0
+    b.call('func_602')
+    check('SquatWait: the stick let go -> SquatRv', gm.status == [0x15], str([hex(x) for x in gm.status]))
     b = Gao(path)
     gm = b.gm
     b.situation(0)

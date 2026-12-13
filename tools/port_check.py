@@ -2296,6 +2296,7 @@ def check_slot_flags(inst, name, rec, motion_list, rep):
             return 0.0
         return max(sum((a - b) ** 2 for a, b in zip((o.sample(trans[0], f) or first)[0], first[0])) ** 0.5
                    for f in range(o.frames))
+    check_root_kinetic(name, table, lambda sl: root_move(by_hash.get(table[sl][0])), rep)
     bad = []
     for i, h in enumerate(hashes):
         if not h or i >= len(table) or h not in names:
@@ -2320,6 +2321,155 @@ def check_slot_flags(inst, name, rec, motion_list, rep):
         rep.add('ERROR', 'M13 slot-flags', '%d slots whose motion table flags are not Ultimate\'s motion_list move / loop '
                 'bits (a moving root drawn as an offset and snapping back; a move whose motion never ends): %s' % (
                     len(bad), '; '.join(bad)))
+
+
+def msc_source(name):
+    """the port's MSC C source (port.json specials.msc, else fighters/NAME/NAME.c), or None"""
+    try:
+        cfg = json.load(open(os.path.join(ROOT, 'fighters', name, 'port.json')))
+        src = os.path.join(ROOT, 'fighters', name, cfg['specials']['msc'])
+    except (OSError, KeyError, ValueError):
+        src = os.path.join(ROOT, 'fighters', name, name + '.c')
+    return src if os.path.exists(src) else None
+
+
+# the kinetic types whose set-up resets the motion energy (energy 0): the executable's type set-up 0x02E7A4DC
+# (vanilla 1.1.7) resets energy 0 for 0xE - 0x1A only (MOTION_LOOP, MOTION 0xF, MOTION_IGNORE_NORMAL, MOTION_AIR 0x11,
+# MOTION_AIR_ANGLE 0x12, MOTION_FALL 0x13, the cliff / ladder / bind ones: reference/msc-note-sheet/Kinetic_Types.csv)
+MOTION_KINETIC_TYPES = range(0xE, 0x1B)
+
+
+def msc_played_slots(fns):
+    """{function: (the motion slots it plays, the kinetic types it sets)}: the slots are the literal ones on its lines
+    that play a motion (MotionModule 0x1 / 0x3, func_22 / func_23, or a function of the source that does) and the
+    literal returns of the source's functions those lines call (a motion picker: gaogaen.c gao_hi_motion)"""
+    wrappers = {'func_22', 'func_23'} | {f for f, b in fns.items() if re.search(r'MotionModule\(0x[13],', b)}
+    out = {}
+    for fn, body in fns.items():
+        slots, types = set(), {int(t, 16) for t in re.findall(r'KineticModule\(0, 0x([0-9a-fA-F]+)\)', body)}
+        types |= {0} if 'KineticModule(0, 0)' in body else set()
+        for line in body.split('\n'):
+            calls = set(re.findall(r'\b(\w+)\(', line))
+            if not (re.search(r'MotionModule\(0x[13],', line) or calls & wrappers):
+                continue
+            slots.update(int(x, 16) for x in re.findall(r'\b0x([0-9a-fA-F]{3})\b', line))
+            for c in calls & set(fns):
+                slots.update(int(x, 16) for x in re.findall(r'return 0x([0-9a-fA-F]{3});', fns[c]))
+        out[fn] = (slots, types)
+    return out
+
+
+def msc_live(fns, first_own=0x156):
+    """the functions the game can run: the ones reached from the status functions (sv_set_mem(0x1, table, status, fn))
+    of the live statuses: the common ones and the four specials (below first_own, entered by the game itself), and
+    every status a live function enters (func_16(status, ...), StatusModule(0x2711 / 0x3, status)). A base's own status chains the port replaced (Bowser's
+    Bomb 0x159 - 0x15B, behind his down special) are left out"""
+    reg = []
+    for body in fns.values():
+        reg += [(int(st, 16), fn) for st, fn in re.findall(r'sv_set_mem\(0x1, 0x[0-9a-fA-F]+, 0x([0-9a-fA-F]+), (\w+)\)',
+                                                          body.replace('sv_set_mem(0x1, 0, ', 'sv_set_mem(0x1, 0x0, '))]
+    live_st = {st for st, _f in reg if st < first_own}
+    live = set()
+    while True:
+        todo = [fn for st, fn in reg if st in live_st and fn in fns and fn not in live]
+        if not todo:
+            return live
+        while todo:
+            fn = todo.pop()
+            if fn in live:
+                continue
+            live.add(fn)
+            body = fns[fn]
+            live_st |= {int(x, 16) for x in re.findall(r'(?:func_16\(|StatusModule\(0x(?:2711|3), )0x([0-9a-fA-F]+)', body)}
+            todo += [c for c in set(re.findall(r'\b(\w+)\(', body)) | set(re.findall(r'(?:func_78\(|global16 = )(\w+)', body))
+                     if c in fns and c not in live]
+
+
+def check_root_kinetic(name, table, root_of, rep):
+    """M15 root-kinetic: an MSC function that plays a motion slot whose root (TransN) moves and whose motion table flag
+    has the move bit 0x4 (M13's), and sets kinetic types (KineticModule(0, T)) none of which has the motion energy
+    (MOTION_KINETIC_TYPES): the root's movement is taken off the model and never given to the fighter, he stays where
+    he is. Incineroar v1 - v5 (user v5: "side special and up special still don't move him"): Alolan Whip's starts and
+    Cross Chop's on 0x6 (GROUND_STOP: the stop energy only), Revenge's counter on 0x6 / 0x0; v4 / v5 had set the flags
+    (M13) and believed 0x6 moved by the motion. Fix: 0xF on the ground, 0x11 in the air (Ultimate's MOTION /
+    MOTION_AIR: lua2cpp change_kinetic's ground / air pair)"""
+    src = msc_source(name)
+    if not src:
+        return
+    fns = c_functions(open(src, errors='replace').read())
+    live = msc_live(fns)
+    bad = []
+    for fn, (slots, types) in sorted(msc_played_slots(fns).items()):
+        if fn not in live or not types or any(t in MOTION_KINETIC_TYPES for t in types):
+            continue
+        moving = sorted(sl for sl in slots if sl < len(table) and table[sl][1] & 4 and root_of(sl) > 1.0)
+        if moving:
+            bad.append('%s (types %s; %s)' % (fn, '/'.join('0x%X' % t for t in sorted(types)),
+                                              ', '.join('0x%X root %.1f' % (sl, root_of(sl)) for sl in moving)))
+    if bad:
+        rep.add('ERROR', 'M15 root-kinetic', 'MSC functions that play a moving-root motion (move flag 0x4) on kinetic '
+                'types without the motion energy (0xE - 0x1A have it; 0x6 / 0x0 / 0xA do not): he doesn\'t move: %s'
+                % '; '.join(bad))
+
+
+RATE_COMMANDS = ('Set_Frame_Duration', 'Set_Frame_Speed')
+
+
+def check_rate_carry(inst, name, rep):
+    """C7 rate-carry: a motion change inside a status (a port-written function its loop reaches calls
+    MotionModule(0x1, ...)) with no MotionModule(0x35, 1.0f) before it in that function. Set_Frame_Duration (Ultimate's
+    FT_MOTION_RATE) sets MotionModule +0xF0, which a motion change keeps (only a status change resets it): the new
+    motion runs at the old one's last rate, its cancel frame late. Incineroar v5 (user: "acting out of a successful
+    counter takes much longer"): the counter, a motion change in Revenge's stance status, ran at the stance's 0.5.
+    ERROR where a motion the status plays has a rate command in its game script, else WARN. func_22 / func_23 (the
+    game's own) are left out"""
+    src = msc_source(name)
+    if not src:
+        return
+    fns = c_functions(open(src, errors='replace').read())
+    played = msc_played_slots(fns)
+    mt = inst.get('fighter/%s/script/animcmd/body/motion.mtable' % name)
+    game = scripts(inst, 'fighter/%s/script/animcmd/body/game.bin' % name) or {}
+    hashes = list(struct.unpack('>%dI' % (len(mt) // 4), mt)) if mt else []
+
+    def rated(sl):
+        sc = game.get(hashes[sl]) if sl < len(hashes) else None
+        return bool(sc) and any(c.name in RATE_COMMANDS for c in sc)
+
+    def reach(starts):
+        seen, todo = set(), [(f, 0) for f in starts if f in fns]
+        while todo:
+            fn, d = todo.pop()
+            if fn in seen:
+                continue
+            seen.add(fn)
+            if d < 4:
+                todo += [(c, d + 1) for c in set(re.findall(r'\b(\w+)\(', fns[fn])) if c in fns and c != fn]
+        return seen
+    errs, warns = set(), set()
+    for main, body in fns.items():
+        for lp in re.findall(r'func_78\((\w+)\)', body):
+            inside = reach([lp])
+            slots = set().union(*(played[f][0] for f in reach([main, lp])))
+            for fn in inside - {'func_22', 'func_23'}:
+                b = fns[fn]
+                k = b.find('MotionModule(0x1,')
+                if k < 0 or 'MotionModule(0x35,' in b[:k]:
+                    continue
+                hit = sorted(sl for sl in slots if rated(sl))
+                if hit:
+                    errs.add('%s (in %s / %s; %s set a rate)' % (fn, main, lp, ', '.join('0x%X' % x for x in hit)))
+                else:
+                    warns.add(fn)
+    if errs:
+        rep.add('ERROR', 'C7 rate-carry', 'a motion change within a status (reached from its loop) without '
+                'MotionModule(0x35, 1.0f) before it, where the status\'s motions set a rate (Set_Frame_Duration): the '
+                'new motion keeps the old one\'s rate: %s' % '; '.join(sorted(errs)))
+    warns -= {e.split(' ')[0] for e in errs}
+    if warns:
+        rep.add('WARN', 'C7 rate-carry', 'motion changes within a status without MotionModule(0x35, 1.0f) before '
+                'them (no rate set by the status\'s scripts found; one set later would carry): %s'
+                % ', '.join(sorted(warns)))
 
 
 def _qmat(q):
@@ -2746,6 +2896,46 @@ def check_smash_holds(inst, name, base, vanilla, rep):
     if same:
         rep.add('ERROR', 'E13 smash-hold', 'the smash holds\' effects still the base\'s (its charge flash on its hand): %s'
                 % ', '.join(same))
+
+
+def check_charge_joints(inst, name, joints, rep):
+    """S36 charge-joints: a smash hold's expression (attacks4hold / attackhi4hold / attacklw4hold) whose START_CHARGE
+    (6- / 2-joint form) has its third rate of a chain live (RateA3 / RateB3 >= 0) on a joint that the costume's model.jtb
+    points at the same bone as another joint of that chain: Incineroar v5's up smash (Bowser's vanilla
+    START_CHARGE_6_joint_form, rates 0.1 / 0.1 on joints 0x3F4 / 0x3F7, every joint of a chain on bone 6 or 10 through
+    table 1) froze the game ~5 s from the hold's first frame, the forward / down smash holds (third rates -1) didn't.
+    Ultimate's charges have the third rates -1 (ultimate_acmd.py CHARGE_SCRIPTS puts their rates on the base's
+    command). ERROR per script and costume"""
+    exp = scripts(inst, 'fighter/%s/script/animcmd/body/expression.bin' % name)
+    if not exp or not joints:
+        return
+    bad = []
+    for n in ('attacks4hold', 'attackhi4hold', 'attacklw4hold'):
+        for c in exp.get(acmd.crc(n), []):
+            if c.name not in ('START_CHARGE_6_joint_form', 'START_CHARGE_2_joint_form'):
+                continue
+            rates, js = [float(x) for x in c.params[:6]], [int(x) for x in c.params[6:]]
+            for tag, (t0, t1) in sorted(joints.items()):
+                def bone(j):
+                    if j >= 1000 and j - 1000 < len(t1):
+                        return t1[j - 1000]
+                    return t0[j] if 0 <= j < len(t0) else None
+                for ch in (0, 1):
+                    chain = js[3 * ch:3 * ch + 3]
+                    if len(chain) < 3 or rates[3 * ch + 2] < 0:
+                        continue
+                    bones = [bone(j) for j in chain]
+                    if bones[2] is not None and bones[2] in bones[:2]:
+                        bad.append('%s %s chain %s (joints %s -> bones %s)' % (n, tag, 'AB'[ch],
+                                   ', '.join('0x%X' % j for j in chain), bones))
+                        break
+                else:
+                    continue
+                break
+    if bad:
+        rep.add('ERROR', 'S36 charge-joints', 'a smash hold\'s START_CHARGE runs its third rate on a joint standing in on '
+                'its chain\'s bone (Incineroar v5: the up smash froze the game ~5 s; Ultimate\'s charges: third rates -1, '
+                'ultimate_acmd.py CHARGE_SCRIPTS): %s' % '; '.join(bad))
 
 
 def check_throw_joint_hitboxes(inst, name, rep):
@@ -5077,6 +5267,7 @@ def main():
     check_param_leftovers(inst, a.name, kind, base, vanilla, ult_param, labels, rep)
     check_vl(inst, a.name, base, motion_list, rep)
     check_cancel(inst, a.name, base, motion_list, rep)
+    check_rate_carry(inst, a.name, rep)
     check_msc(inst, a.name, rep)
     check_tether_ledge(a.name, rep)
     check_status_effects(a.name, src, rec, rep)
@@ -5122,6 +5313,7 @@ def main():
     check_article_motions(inst, a.name, rec, rep)
     check_tether_window(inst, a.name, rep)
     check_smash_holds(inst, a.name, base, vanilla, rep)
+    check_charge_joints(inst, a.name, joints, rep)
     check_loop_spin(inst, a.name, rep)
     check_sound_tables(inst, a.name, kind, rep)
     check_sound_ids(inst, a.name, rep)

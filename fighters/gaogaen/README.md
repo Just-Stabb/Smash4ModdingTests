@@ -25,7 +25,8 @@ Slot + model + animations on Bowser's moves, built on Sephiroth v1's data:
   joints -> Incineroar's tail / ears / toes): 143 bones, all 8 colours, 300 motions (3 item ones
   fall back to Wait1).
 
-Known: Bowser's up special hides the body (his shell); no fur physics or effects.
+Known: Bowser's up special hides the body (his shell); no fur physics or effects. (Corrected in v6: Ultimate has no
+fur / flame physics for him; his belt flames are keyframed Horn* bones, see "## v6".)
 
 ## Texture-id fix v1 (`$S/fighters_texid_fix_v1.zip`, with the other new fighters)
 
@@ -116,7 +117,7 @@ install (v1 + texture-id / sound-id / low-model / results / size / stats fixes) 
 `fighter/gaogaen` motions + motion_list, `vl.prc` (`param_special_*`), the scripts (WuBoytH's lua2cpp dump; the
 recompiled NRO `gen_nro_eh_o2` for the status code), `ef_gaogaen.eff` and `system/common/ef_common.eff`, the sound
 bank (nus3audio), `fighter/common/param/fighter_param.prc`, and the ExeFS `main.bin` (port_sources ult_exefs) for
-Revenge's rate. Not found: his fur physics data in a form Smash 4 takes; footage of his moves (none of the user's
+Revenge's rate. Not found: his fur physics data in a form Smash 4 takes (v6: there is none to find, the flames are keyframed); footage of his moves (none of the user's
 clips is of him), so the effects are compared with Ultimate's files only (fx_render).
 
 **v1's bugs (the user's install audited with `port_check`: 26 errors) and what v2 does:**
@@ -143,7 +144,7 @@ clips is of him), so the effects are compared with Ultimate's files only (fx_ren
 - The MSC (**C3**): rebuilt on Bowser's universal-mechanics source (`universal_mechanics.py fighters/koopa/koopa.c`
   compiles byte-identical to the user's installed `gaogaen.mscsb`: it is vanilla Bowser + today's universal
   mechanics), now `fighters/gaogaen/gaogaen.c`.
-- Not fixed: fur physics (none in Smash 4's form); Bowser's Final Smash (Giga Bowser) is still his; Kirby's copy is
+- Not fixed: fur physics (v6: Ultimate has none for him; the belt flames are keyframed, see "## v6"); Bowser's Final Smash (Giga Bowser) is still his; Kirby's copy is
   Bowser's.
 
 **Specials** (`gaogaen.c` "Incineroar's specials", constants from `tools/gaogaen_build.py`, scripts by
@@ -281,7 +282,7 @@ values as against 4edb0479), no import relocation, `gaogaen_motion_flags_test.py
 |---|---|---|---|
 | Cross Chop and Alolan Whip don't move him | Bowser's table flags 0x0 under Ultimate's 0x84: the root's rise / dash drawn as an offset and snapped back; the MSC kept Bowser's kinetic types | flag 0x4 on 0x219 / 0x229 / 0x22D / 0x231 / 0x241 / 0x245 / 0x251 / 0x255 / 0x257; each phase of Cross Chop a re-entry of the status with its kinetics in main (SPECIAL_HI / _TURN / _FALL / _BOUND); the Whip's air start on the motion energy | motion_list; lua2cpp 0x720581d4b0, 0x7205816830, 0x72058181c4; M13 slot-flags, test motion_flags / cross_chop (the test ran the MSC only, never the table) |
 | Darkest Lariat loops with no input | Bowser's fire-breath loop bit 0x2 on special_n | bit cleared; vl byte 0 = 1 on every de-looped and every unplayed special slot | special_n main 0x7205825e60 (is_end -> Wait / Fall); test darkest_lariat_end, motion_flags (GAO_VL) |
-| down tilt leaves him crouching | not a bug: Ultimate's AttackLw3 main (0x7200087550) ends in SQUAT_WAIT (the constant at 696, as status_Squat's), Smash 4's func_282 -> 0x12 the same; the last pose is SquatWait's | unchanged | tell us if you mean something else (the frame he can act, the pose) |
+| down tilt leaves him crouching | (v6: still reported; see "## v6") not a bug: Ultimate's AttackLw3 main (0x7200087550) ends in SQUAT_WAIT (the constant at 696, as status_Squat's), Smash 4's func_282 -> 0x12 the same; the last pose is SquatWait's | unchanged | tell us if you mean something else (the frame he can act, the pose) |
 | jab 1 - 3 grow | Ultimate's compensate_scale tracks converted as inherited scale | converter applies it; **forward air kept as it was (the user's choice)** in `ultimate_fighter.py` COMPENSATE_KEEP | M14 scale-compensate |
 | down / side special keep his fall | the base's kinetic type kept in the air | Ultimate's air kinetics (Revenge 0x7205813e50, the Whip's air catch, the toss) | test air_momentum |
 | HUD / stock icon / CSS show Bowser | no chr_00 / 10 / 11 / 12 / 13 / 70 / 90 / chrn / stock_90 of his own shipped | 47 files from Ultimate's chara art (ui-SSBU chara_0 - 7) over the user's own `*_Incineroar_*` files (their frames): chr_00 x 8, chr_10, chr_11 / 12 / 13 x 8, chr_70, chr_90 x 2, chrn_11 / 12 / 40, stock_90 x 8 | U1 is an ERROR for a port missing any (it was INFO); fits by hand in port.json (`cross`, `set_fits`, `hexes`) |
@@ -330,7 +331,8 @@ dash_hit / s4_s_hit 0x84, hi4_hit / lw4_hit 0x80): `tools/gaogaen_motion_flags.p
 APPROXIMATED: the hit flag is a hurtbox hit only (Ultimate's ExeFS flag also takes other hits; shields don't count in
 either as far as the scripts show); the tilts have no hit pose in Ultimate.
 
-**Down tilt "keeps him crouching"**: not a stuck state. AttackLw3's end goes to SquatWait as Ultimate's
+**Down tilt "keeps him crouching"** (v6: the user still sees it with the stick neutral, so the claim below was not
+enough; v6 stands him up directly, see "## v6"): not a stuck state. AttackLw3's end goes to SquatWait as Ultimate's
 status_AttackLw3_Main does, then SquatRv once the stick is above -0.66, then Wait: he stays down only while the stick is
 held down (`gaogaen_specials_test.py` down_tilt_end). What was off: the crouch's cancel frames were Bowser's (squat 8,
 squat_rv 10) against Ultimate's 7 (motion_list), so standing up felt late. Fixed (vl 0x33 / 0x39 byte 2 = 7;
@@ -353,8 +355,9 @@ on ZSS's c04 suit lights) for `gaogaen_belt_high` and the flame cards (`ultimate
 unlit_material). (2) The flame cards themselves (`gaogaen_emissivefur_beltfire`, 224 vertices, shown in 304 of Ultimate's
 316 motions) were left out of every slot: now in the body. (3) The belt-fire effects (BeltFire fireS / fireL /
 fire_Add, belt_fire2 / 3 / appeal) were GPU emitters too: now eft moves them (the item above).
-APPROXIMATED / not done: the flame cards hang on Horn* swing bones, which Ultimate's swing physics move (no animation
-track: every motion holds them still) and Smash 4 doesn't, so they stand still with the belt; Revenge's glow (the
+APPROXIMATED / not done: the flame cards hang on Horn* bones (v6 CORRECTION: this was wrong. Ultimate has no
+swing.prc for him; the Horn bones are keyframed in his motions, and the v1 skeleton folded 4 of the 8 into Feeler, so
+half the flames stand still; see "## v6"); Revenge's glow (the
 emissive fur lines, alp_gaogaen_002: added, emission 10 x `special_lw_revenge_emmisive_scale` 0.1 - 1.0 by the
 rate, and the brighter belt) is set by his native code on the material at run time, which Smash 4's MSC has no call for
 (no MSC route to a mesh's material or by-name visibility was found); the fur lines stay the lit added layer.
@@ -366,7 +369,8 @@ outwardness and culling symmetric. Nothing on the model's side differs by side; 
 the side he shows. A side-by-side screenshot with Bowser facing both ways would settle it.
 
 **Not done**: the ropes (Alolan Whip's rope article and the opponent's SWING_GAOGAEN status: ExeFS
-`FighterSpecializer_Gaogaen::generate_rope`, not in the dumps); fur physics (no source in a form Smash 4 takes); the 99
+`FighterSpecializer_Gaogaen::generate_rope`, not in the dumps); fur physics (v6 correction: Smash 4 does have model.sb swing physics, but Ultimate has no such data for him: his
+flames are keyframed); the 99
 P5 words. fighter_param 270 - 277 (Bowser 73, 32, 38, 14, 22, 11, 32, 14) are not his animation lengths (WalkSlow 101,
 WalkMiddle 51, WalkFast 33, Run 41): what they time isn't known, so they stay Bowser's.
 
@@ -381,3 +385,98 @@ including follow-through (each pose at its frame, none before it or without a hi
 `gaogaen_motion_flags_test.py c5f30431 34572ef7`: 0 problems (5 new slots). `port_check gaogaen` over the install +
 Persistent trails crash fix + v2 + v3 + kirby_copies_v1 + v4 + v5: 0 errors, 56 warnings (the same as v4's list); over
 v4 alone the new E19 errors (63 universal GPU emitters).
+
+## v6 (`$S/incineroar_v6.zip`, installed over v5): the v5 report's items
+
+No executable change (v5's c5f30431 stays). The package is gaogaen.mscsb, `script/animcmd/body/expression.bin` and
+`motion/body/main.pac`. The build writes no vl change, so v5's vl file stays.
+
+**Up smash freeze (~5 s)**: the charge hold was Bowser's. Bowser's attackhi4hold expression script runs START_CHARGE
+with rates for his own joints, and the v1 skeleton folds some of them into one bone, so the hold read a bad rate and
+stalled. Now Ultimate's own PHYSICS_START_CHARGE holds go into the base's START_CHARGE scripts (`ultimate_acmd.py`
+CHARGE_SCRIPTS / charge_command), taken from Ultimate's expression scripts. New port_check **S36 charge-joints**
+(ERROR: a charge hold naming joints the port's skeleton folded).
+
+**Down tilt leaves him crouching**: the harness never reproduced it. AttackLw3's end runs as vanilla does: SquatWait,
+then SquatRv once the stick rises above the squat threshold (fighter_param 0x200001A). The in-game cause is still not
+pinned. v6 sidesteps it: at the motion's end, func_282 (gaogaen.c) goes straight to SquatRv (0x15) unless the stick
+is held below the threshold, and only then to SquatWait (0x12). `gaogaen_specials_test.py` down_tilt_end now covers:
+- stick at 0 and at -0.3: SquatRv at once;
+- stick at -1.0: SquatWait, which holds there with motion 0x34;
+- SquatWait then releases to SquatRv when the stick is let go.
+
+**Revenge acts out too slowly**: this was a rate carry. The stance's game script sets Set_Frame_Duration (1.5 on
+f9 - 21, 0.5 after f28), which lives on MotionModule +0xF0. That value outlives a motion change; only a status
+change resets it. The counter started at the stance's leftover rate.
+- Fix: `gao_motion` resets the rate with `MotionModule(0x35, 1.0f)` before each new motion, as vanilla Kirby does.
+- The cancel frame is already Ultimate's: special_lw_hit and special_air_lw_hit at 27 (motion_list, vl 0x231 / 0x251
+  byte 2).
+- The counter loop tests `gao_cancel`.
+- New port_check **C7 rate-carry**. It flags a status that changes motion inside itself without resetting the rate.
+  It is an ERROR when that status's game scripts set a rate, else a WARN.
+
+**Revenge in the air**: Ultimate's rule is lua2cpp f_7205813e50.
+- The first air stance of an airtime multiplies vy by `special_lw_air_spd_y_mul` 0.7 (vl.prc) and sets an instance
+  flag (CONST 0xb608). Later stances leave vy alone. So it is not "full stall first, diminishing after": one 0.7 cut,
+  then none.
+- vx is multiplied by 0.6 (`special_lw_start_x_mul`), with air brake 0.015.
+- The counter sets vy to 0 with accel -0.02 (`special_lw_hit_accel_y`).
+- Both use the motion-air kinetic type (0x11), as Ultimate's change_kinetic does, so there is no stick drift.
+- APPROXIMATED: the flag's reset isn't in the dumps. Here it clears on the ground or a ledge (`gao_lw_air_used`, gao_frame).
+- Tests: air_momentum, including no second stall before landing, a stall again after landing, and a ledge resetting it.
+
+**Alolan Whip and Cross Chop don't move him**: the motion flags were fine (v4). The MSC still set **kinetic type 0x6**
+(GROUND_STOP), and 0x0 in Cross Chop's air start. Neither type has the motion energy: the exe's type set-up (vanilla
+0x02E7A4DC, table 0x02E7A5B0) resets e0 only for types 0xE - 0x1A, so root motion was cut whatever the flags said.
+That is why v3 / v4's flag fixes didn't help. Now each status uses Ultimate's change_kinetic pair (CONST 1040 ground
+/ 1072 air):
+- type 0xF (MOTION) on the ground, with GroundModule kept;
+- type 0x11 (MOTION_AIR) in the air: the Whip's air start (func_2317), Cross Chop's air start (gravity vy x 0.3, then
+  energy 3), the rise from frame 6 on the ground and frame 9 in the air, and the bound.
+
+The Whip's dash is also faster: Ultimate's start resets the motion energy and sets `special_s_start_speed_mul` 1.3
+(vl.prc) on it. Smash 4 has no MSC speed multiplier for the motion energy, so `gaogaen_build.py` whip_root scales the
+TransN z track of SpecialSCatch / SAirCatch by 1.3 (34.9 -> 45.4 units).
+
+New port_check **M15 root-kinetic** (ERROR: a live status plays a root-moving motion under a type with no motion energy).
+It flags func_2315 / func_2317 / gao_hi_main / gao_lw_kinetic in v5's source and nothing in v6's.
+
+APPROXIMATED:
+- Cross Chop's rise runs through Ultimate's common super_jump_punch code, which is not in the dumps. Only its work
+  values are known: start y_mul 0.3, x_mul 0.8, accel_y 0.06, pass_mul 0.76 / 1.0, landing 35. The air start rises the
+  full root (50) from frame 9.
+- pass_mul's exact meaning isn't reproduced.
+
+**Darker facing left**: measured, not changed. In the user's walk / turn clip, the red fur is equally bright both
+ways: mean R 138.1 - 139.1 left, 138.4 - 138.9 right. The grey chest is about 5.6 % darker facing left: 85.7 - 86.7 left,
+90.6 - 91.1 right. The c00 model data is consistent on both halves:
+- the normals mirror (Nx mean -0.17 / +0.18);
+- the bitangent handedness flips across the mirror, as mirrored UVs need;
+- T . dP/du and B . dP/dv are positive everywhere;
+- tangent w is 1 everywhere.
+
+The likely cause is the stage's light on the side he shows (Smash 4 turns the model 180 degrees, it doesn't mirror it).
+The clip has no vanilla fighter facing both ways to compare with. A clip of Bowser walking both ways on the same stage
+would settle it.
+
+**Belt flames**: CORRECTION of v5's "swing physics". Ultimate has no swing.prc for him, and its model.nuanmb is empty.
+- The flame cards (`gaogaen_emissivefur_beltfire`, 224 vertices) are skinned to Feeler and the Horn bones HornBLa / b,
+  HornBRa / b, HornFL / FR, HornL / R.
+- Those bones are **keyframed in his motions**: 321 of Ultimate's 367 animations have Horn tracks, 789 of them moving
+  rotations.
+- The v1 skeleton is cut to Bowser's 143 bones (port.json `max_bones`). It folded HornBRa / HornFL / HornFR / HornR into
+  Feeler, so their tracks were dropped. v5's main.pac keeps 612 Horn tracks (172 moving) on the other 4.
+- Half the flames move as Ultimate's; the folded half stands still.
+- Not done in v6. The fix is a 147-bone skeleton (or reusing 4 bones Bowser's scripts don't need) and rebuilding every
+  model slot (c00 - c07, l00 - l07) and the motions. Smash 4 does have model.sb swing physics, but Ultimate has no such
+  data for this to come from.
+
+**Checks**:
+- `gaogaen_specials_test.py` on the v5 install + the v6 MSC / pac: 0 problems, 252 ok.
+- `port_check gaogaen` over the install, Persistent trails crash fix, v2, v3, kirby_copies_v1, v4, v5 and v6:
+  3 errors, 55 warnings. All 3 errors are older than v6:
+  - A3 common-voices (commonsoundtable.csb record 64);
+  - R1 win-camera (Ultimate's camera/fighter/gaogaen/c00 j02win1 - 3 were never in the sources);
+  - R2 result-param (no result_param.bin in the chain).
+
+  Fixing these needs the user's current shared files, which hold his other ports' entries.

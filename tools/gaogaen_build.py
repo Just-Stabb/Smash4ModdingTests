@@ -17,7 +17,8 @@ the fighters a thrown one hits); PKG: the package (its fighter/gaogaen, param/fi
   their four scripts emptied and their vl group 1 bytes 2-5 zeroed (port_check S14 / V1 / E12 found Bowser's
   custom side special, its grab and effects on them);
 - effect scripts that start Bowser's own effects (his bank's sets below Incineroar's first id: Bowser's Wait2
-  breath on Ultimate's Wait2, which has no effect script) outside Bowser's Final Smash slots: emptied.
+  breath on Ultimate's Wait2, which has no effect script) outside Bowser's Final Smash slots: emptied;
+- motion/body/main.pac: Alolan Whip's start animations' root dash x special_s_start_speed_mul (whip_root).
 Run again after `scripts` (it reads what that step wrote); running it twice changes nothing more.
 """
 import json
@@ -283,6 +284,47 @@ def base_effects(body, eff):
     return ['effect scripts with Bowser\'s own effects emptied: %s' % (', '.join(out) or 'none')]
 
 
+# v6: Alolan Whip's start dash. Ultimate's start (lua2cpp_gaogaen 0x720581d4b0) resets the motion energy (CONST[628],
+# with the GROUND_TRANS / AIR_TRANS reset types CONST[10252] / [10256]) and sets its speed_mul to
+# special_s_start_speed_mul / special_air_s_start_speed_mul (1.3, 1.3): the root's dash x 1.3. Smash 4's MSC has no
+# motion-energy multiplier, so the two start animations' root (TransN) forward track is scaled instead
+WHIP_ROOT_ANIMS = ('FitKoopaBodyMainD01SpecialSCatch', 'FitKoopaBodyMainD01SpecialSAirCatch')
+WHIP_ROOT = 34.9                   # their root's forward travel as converted from Ultimate's special_(air_)s_start
+WHIP_SPEED_MUL = 1.3
+
+
+def whip_root(pkg, model):
+    import omo
+    pac = os.path.join(pkg, 'fighter', NAME, 'motion/body/main.pac')
+    if not os.path.exists(pac):
+        return ['no motion/body/main.pac: the Whip\'s start dash not scaled']
+    trans = [h for n, _p, h in omo.vbn_read(os.path.join(model, 'model.vbn')) if n == 'TransN'][0]
+    ents = omo.pac_read(pac)
+    out, changed = [], False
+    for i, (name, data) in enumerate(ents):
+        if name[:-4] not in WHIP_ROOT_ANIMS:
+            continue
+        o = omo.Omo(data)
+        n = o.node(trans)
+        assert n is not None, name
+        zs = [o.sample(trans, f)[0][2] for f in range(o.frames)]
+        top = max(zs)
+        if abs(top - WHIP_ROOT * WHIP_SPEED_MUL) < 0.3:
+            out.append('%s: root already x %g (%.1f)' % (name[:-4], WHIP_SPEED_MUL, top))
+            continue
+        assert abs(top - WHIP_ROOT) < 0.3, (name, top)
+        poss = [o.sample(trans, f)[0] for f in range(o.frames)]
+        rots = [o.sample(trans, f)[1] for f in range(o.frames)] if 'rot' in omo.tracks(o, trans) else None
+        scls = [o.sample(trans, f)[2] for f in range(o.frames)] if 'scl' in omo.tracks(o, trans) else None
+        omo.set_node(o, trans, [(x, y, z * WHIP_SPEED_MUL) for x, y, z in poss], rots, scls)
+        ents[i] = (name, o.encode())
+        changed = True
+        out.append('%s: root forward x %g (%.1f -> %.1f)' % (name[:-4], WHIP_SPEED_MUL, top, top * WHIP_SPEED_MUL))
+    if changed:
+        omo.pac_write(pac, ents)
+    return out
+
+
 def main():
     model, koopa, pkg = sys.argv[1:4]
     fighter = os.path.join(pkg, 'fighter', NAME)
@@ -293,6 +335,7 @@ def main():
     log = special_s(files['game'], vanilla)
     log += orphans(body, os.path.join(pkg, 'param/fighter/fighter_param_vl_%s.bin' % NAME), files)
     log += base_effects(body, files['effect'])
+    log += whip_root(pkg, model)
     for fn, f in files.items():
         f.save(os.path.join(body, fn + '.bin'))
     print('\n'.join(log))

@@ -6935,6 +6935,16 @@ int func_282()
     }
     if (MotionModule(0x2712) == 0x1)
     {
+        // v6, the down tilt's end (user v4 / v5: "leaves him crouching unless he does another action", down not
+        // held): the stick above the squat threshold (common 0x200001A, -0.66) -> SquatRv (0x15) at once, what
+        // Ultimate's SquatWait does on its first frame (status_SquatWait_Main: the stick up -> SQUAT_RV); held down
+        // -> SquatWait (0x12) as Ultimate's status_AttackLw3_Main (0x7200087550). v5 went to 0x12 in every case and
+        // relied on its loop to stand him up: right in the MSC test, not in game (the cause there not pinned)
+        if (global32 > WorkModuleF(0, 0x200001a))
+        {
+            func_16(0x15, 0x1);
+            return 0x1;
+        }
         func_16(0x12, 0);
         return 0x1;
     }
@@ -37430,7 +37440,12 @@ void func_2315()
     func_33();
     func_22(0x22d, 0, 1.0f);
     GroundModule(0x2710, 0x9);
-    KineticModule(0, 0x6);
+    // Alolan Whip v6: the motion kinetic type (0xF, FIGHTER_KINETIC_TYPE_MOTION: the motion energy, energy 0, moves
+    // him by the root), as Ultimate's start (0x720581d4b0: change_kinetic CONST[1040], the ground type of every
+    // situation change in lua2cpp_gaogaen). v1 - v5 kept Bowser's 0x6 (GROUND_STOP: only the stop energy, the root's
+    // dash drawn and dropped): "side special doesn't move him". Ultimate's set_speed_mul(special_s_start_speed_mul 1.3)
+    // on the motion energy is in SpecialSCatch's root (scaled x 1.3 in main.pac)
+    KineticModule(0, 0xf);
     var0 = WorkModule(0x6, 0x10000049);
     if (var0 == 0x1 || var0 == 0x2)
     {
@@ -37463,10 +37478,12 @@ void func_2317()
     func_33();
     func_22(0x229, 0, 1.0f);
     GroundModule(0x2710, 0x5);
-    // Alolan Whip v4: Ultimate's air start (0x720581d4b0) moves him by the motion energy alone (SpecialAirSStart's root
-    // dashes 34.9 forward: motion table flag 0x4): no fall, his momentum dropped (Bowser's type 0xA kept his fall)
+    // Alolan Whip: Ultimate's air start (0x720581d4b0) moves him by the motion energy alone (SpecialAirSStart's root
+    // dashes 34.9 x special_air_s_start_speed_mul 1.3 forward: motion table flag 0x4): no fall, his momentum dropped.
+    // v6: the air motion type 0x11 (FIGHTER_KINETIC_TYPE_MOTION_AIR, Ultimate's CONST[1072]); v4 / v5's 0x6 has no
+    // motion energy (the exe's type set-up 0x02E7A4DC: 0x6 resets the stop energy only), so he stood still
     func_2270();
-    KineticModule(0, 0x6);
+    KineticModule(0, 0x11);
     func_78(func_2318);
 }
 
@@ -38335,6 +38352,13 @@ void gao_motion(int m)
     }
     else
     {
+        // v6: the motion's rate back to 1 (MotionModule +0xF0, what Set_Frame_Duration / Ultimate's FT_MOTION_RATE
+        // set): a motion change keeps it (docs/native-notes.md "MotionModule"), only a status change resets it.
+        // Revenge's counter is a motion change in the stance's status, so it ran at the stance's last rate (its
+        // FT_MOTION_RATE 0.5 from frame 28; 1.5 in frames 9 - 21): the counter's 27 frames to its cancel took up to
+        // ~54 ("acting out of a successful counter takes much longer", user v5). Ultimate's counter is a status of
+        // its own (SPECIAL_LW_HIT): rate 1. Vanilla Kirby sets 0x35 to 1 before his own in-status motion changes
+        MotionModule(0x35, 1.0f);
         MotionModule(0x1, m, 0, 1.0f);
         WorkModule(0x2710, 0x2100000d);
     }
@@ -38557,9 +38581,11 @@ void gao_hi_main()
         if (gao_hi_air_start)
         {
             // the air start keeps special_air_hi_start_y_mul / _x_mul of his speeds until FLAG_MOVE_TRANS (frame 9),
-            // then rises by the motion (motion_list 0x84: the root moves him, kinetic type 0x6 from the loop)
+            // then rises by the motion (motion_list 0x84: the root moves him). v6: the air motion type 0x11
+            // (MOTION_AIR, Ultimate's air type CONST[1072]) with the gravity / stop energies set on it, as Ultimate's
+            // SPECIAL_HI main (0x7205807820: set_speed + enable_energy on the pre's type)
             func_2270();
-            KineticModule(0, 0);
+            KineticModule(0, 0x11);
             GroundModule(0x2710, 0x5);
             KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
             KineticModule(0xf, 0x1, 0);
@@ -38570,9 +38596,11 @@ void gao_hi_main()
         }
         else
         {
-            // the ground start rises by its motion (SpecialHiStart's root goes 50 up: motion table flag 0x4, kinetic
-            // type 0x6, which Bowser's Flying Slam rises by too), in the air from frame 6
-            KineticModule(0, 0x6);
+            // the ground start rises by its motion (SpecialHiStart's root goes 50 up, frames 13 - 27: motion table
+            // flag 0x4), in the air from frame 6. v6: the motion type 0xF (FIGHTER_KINETIC_TYPE_MOTION), then the air
+            // one 0x11 at 6; v1 - v5's 0x6 (GROUND_STOP) has no motion energy (the exe's type set-up 0x02E7A4DC), so
+            // the root's rise was drawn and dropped: "up special doesn't move him"
+            KineticModule(0, 0xf);
             GroundModule(0x2710, 0x9);
         }
     }
@@ -38627,12 +38655,12 @@ void gao_hi_main()
     else
     {
         // the bound (SPECIAL_HI_BOUND, 0x72058181c4): back in the air; the motion energy on (special_hi_bound's root
-        // goes 12.9 up and back: motion_list 0x84, kinetic type 0x6) and on it gravity from special_hi_bound_speed_y up,
-        // falling no faster than special_hi_bound_speed_y_max, special_hi_bound_speed_x forward braking
-        // special_hi_bound_brake_x
+        // goes 12.9 up and back: motion_list 0x84; v6: kinetic type 0x11, MOTION_AIR, which has it: v4 / v5's 0x6
+        // didn't) and on it gravity from special_hi_bound_speed_y up, falling no faster than
+        // special_hi_bound_speed_y_max, special_hi_bound_speed_x forward braking special_hi_bound_brake_x
         func_20(0x2);
         func_2270();
-        KineticModule(0, 0x6);
+        KineticModule(0, 0x11);
         GroundModule(0x2710, 0x5);
         KineticModule(0xe, 0x1, 0, 0, GAO_HI_BOUND_VY, 0, 0, 0);
         KineticModule(0x15, 0x1, GAO_HI_BOUND_VY_MAX);
@@ -38668,12 +38696,13 @@ void gao_hi_loop()
     {
         if (gao_hi_air_start == 0 && global18 == 0 && f >= 6.0f)
         {
-            func_20(0x2);                    // Ultimate's SA_SET(SITUATION_KIND_AIR) at 6 (kinetic 0x6 kept)
+            func_20(0x2);                    // Ultimate's SA_SET(SITUATION_KIND_AIR) at 6: the air motion type
+            KineticModule(0, 0x11);
             GroundModule(0x2710, 0x5);
         }
         if (gao_hi_air_start && f >= 9.0f && f < 10.0f)
         {
-            KineticModule(0, 0x6);           // FLAG_MOVE_TRANS at 9: from here the motion's root moves him
+            KineticModule(0, 0x11);          // FLAG_MOVE_TRANS at 9: from here the motion's root alone moves him
             GroundModule(0x2710, 0x5);
         }
         if (f >= 13.0f && func_56())
@@ -38753,6 +38782,10 @@ void gao_hi_end()
 // fall speed; the counter falls special_air_lw_hit_accel_y
 int gao_lw_phase;
 float gao_lw_last;
+// v6: Ultimate's FLAG (CONST 0xb608) of the air stance's stall: the first air Revenge of an airtime keeps
+// special_air_lw_speed_y_mul of his vertical speed, later ones none (0x7205813e50); back off on the ground or a ledge
+// (gao_frame: Ultimate's reset of the flag isn't in lua2cpp_gaogaen)
+int gao_lw_air_used;
 
 int gao_lw_pre()
 {
@@ -38778,22 +38811,54 @@ int gao_lw_motion()
     return 0x249;
 }
 
-void gao_lw_kinetic()
+// v6: Ultimate's kinetics (0x7205813e50, init: the status's first frame / the counter; else a ground / air change):
+// on the ground the motion type (0xF, CONST[1040]); in the air the air motion type (0x11, CONST[1072]: no air drift,
+// v3 - v5's 0x0 FALL had his) with gravity on it from his vertical speed: the stance's first of an airtime x
+// special_air_lw_speed_y_mul (gao_lw_air_used), the counter (SPECIAL_LW_HIT, CONST[0xb574] / [0xb578]) from 0 falling
+// special_air_lw_hit_accel_y; the stance's horizontal speed x special_lw_start_x_mul at init, braking at his air brake
+void gao_lw_kinetic(int init)
 {
+    float vx;
+    float vy;
     if (global18 == 0)
     {
-        KineticModule(0, 0x6);
+        KineticModule(0, 0xf);
         GroundModule(0x2710, 0x9);
     }
     else
     {
-        KineticModule(0, 0);
-        GroundModule(0x2710, 0x5);
+        vx = KineticModuleF(0, 0xffffffff);
+        vy = KineticModuleF(0x1, 0xffffffff);
         if (gao_lw_phase == 0x1)
         {
-            KineticModule(0x11, 0x1, 0);
+            if (init)
+            {
+                vy = 0;
+            }
+        }
+        else if (init)
+        {
+            vx = vx * GAO_LW_START_X_MUL;
+            if (gao_lw_air_used == 0)
+            {
+                vy = vy * GAO_LW_AIR_Y_MUL;
+                gao_lw_air_used = 0x1;
+            }
+        }
+        func_2270();
+        KineticModule(0, 0x11);
+        GroundModule(0x2710, 0x5);
+        KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
+        if (gao_lw_phase == 0x1)
+        {
             KineticModule(0xf, 0x1, -GAO_LW_HIT_ACCEL);
-            KineticModule(0xb, 0x1);
+        }
+        KineticModule(0xb, 0x1);
+        if (gao_lw_phase == 0)
+        {
+            KineticModule(0xe, 0x3, 0x9, vx, 0, 0, 0, 0);
+            KineticModule(0x10, 0x3, GAO_AIR_BRAKE_X, 0);
+            KineticModule(0xb, 0x3);
         }
     }
     gao_motion(gao_lw_motion());
@@ -38801,26 +38866,11 @@ void gao_lw_kinetic()
 
 void gao_lw_main()
 {
-    float vx;
-    float vy;
     gao_lw_phase = 0;
     gao_lw_last = WorkModuleF(0, 0x0f000117);
-    if (global18 == 0x2)
-    {
-        // v4: Ultimate's air stance (0x7205813e50): the air kinetic type, gravity from special_air_lw_speed_y_mul of
-        // his vertical speed, special_lw_start_x_mul of his horizontal braking at his air brake (v3 set the vertical
-        // speed alone on the kinetic type he came in with: his fall and drift kept, user v3)
-        vx = KineticModuleF(0, 0xffffffff) * GAO_LW_START_X_MUL;
-        vy = KineticModuleF(0x1, 0xffffffff) * GAO_LW_AIR_Y_MUL;
-        func_2270();
-        KineticModule(0, 0);
-        GroundModule(0x2710, 0x5);
-        KineticModule(0xe, 0x1, 0, 0, vy, 0, 0, 0);
-        KineticModule(0xb, 0x1);
-        KineticModule(0xe, 0x3, 0x9, vx, 0, 0, 0, 0);
-        KineticModule(0x10, 0x3, GAO_AIR_BRAKE_X, 0);
-        KineticModule(0xb, 0x3);
-    }
+    // Ultimate's stance kinetics (0x7205813e50 with init): gao_lw_kinetic(1); v4 / v5 here always took
+    // special_air_lw_speed_y_mul of his fall (every air Revenge stalled)
+    gao_lw_kinetic(0x1);
     func_78(gao_lw_loop);
 }
 
@@ -38841,7 +38891,7 @@ void gao_lw_counter(float d)
     }
     gao_lw_phase = 0x1;
     WorkModule(0x2711, 0x2100000d);
-    gao_lw_kinetic();
+    gao_lw_kinetic(0x1);
 }
 
 void gao_lw_loop()
@@ -38850,7 +38900,7 @@ void gao_lw_loop()
     float p;
     if (gao_situation_changed())
     {
-        gao_lw_kinetic();
+        gao_lw_kinetic(0);
     }
     f = MotionModuleF(0x1);
     if (gao_lw_phase == 0)
@@ -39302,6 +39352,10 @@ void gao_frame()
 {
     float p;
     int k;
+    if (global18 != 0x2)
+    {
+        gao_lw_air_used = 0;                // Revenge's air stall: back on the ground / a ledge
+    }
     k = gao_rv_ukind();
     if (k != gao_rv_kind)
     {

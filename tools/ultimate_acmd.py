@@ -1516,6 +1516,8 @@ class ExpressionTranslator(Translator):
         self.loop = False
         self.has_rumble = False
         self.kept_rumble = []
+        self.charge = None              # physics!(START_CHARGE, 6 rates, joint): the rates (CHARGE_SCRIPTS)
+        self.charged = []
 
     def rumble(self, kind, n, loop):
         k = self.t['rumble'].get(kind)
@@ -1554,6 +1556,10 @@ class ExpressionTranslator(Translator):
             return [cmd('FT_ATTACK_ABS_CAMERA_QUAKE', 0, 0)]
         if name == 'ItemModule::set_have_item_visibility':
             return [cmd('Item_Visibility', int(bool(a[1])))]
+        if short == 'physics!' and str(a[1]).endswith('PHYSICS_START_CHARGE'):
+            # the smash charge's shake: put in by translate_others on the base's own START_CHARGE (its joints)
+            self.charge = [float(x) for x in a[2:8]]
+            return []
         m = re.search(r'expression_(\w+Rumble)$', name)
         if m:
             out = []
@@ -1684,6 +1690,25 @@ def merge_flat(a, b):
     return out + [acmd.Command(acmd.END)]
 
 
+# Ultimate's smash charge expressions -> the base's hold scripts (their Smash 4 motions: AttackS4Hold etc.). Incineroar v6
+# (user v5: "the up smash freezes the game for ~5 s, then goes on"): the hold scripts kept Bowser's vanilla expression,
+# START_CHARGE_6_joint_form with his third joint pair live (rates 0.1 / 0.1; his forward / down smash holds have -1
+# there) on joints 0x3F2 - 0x3F7, which the port's model.jtb table 1 points at bones 6, 6, 6 / 10, 10, 10 (one bone
+# for a whole chain); the game stalled from the hold's first frame. Ultimate's three charges set the third pair -1.
+CHARGE_SCRIPTS = {'attacks4charge': 'attacks4hold', 'attackhi4charge': 'attackhi4hold',
+                  'attacklw4charge': 'attacklw4hold'}
+START_CHARGE_CMDS = ('START_CHARGE', 'START_CHARGE_6_joint_form', 'START_CHARGE_2_joint_form')
+
+
+def charge_command(base, rates):
+    """the base script's START_CHARGE (any of its three forms: its joints, which the port's model.jtb maps) with
+    Ultimate's six rates; None when the base has none"""
+    for c in (base or []):
+        if c.name in START_CHARGE_CMDS:
+            return acmd.Command(c.ident, list(rates) + list(c.params[6:]))
+    return None
+
+
 def translate_others(kind, scripts_dir, base_bin, tr, skip=('special', 'final'), motions=()):
     """every sound_* / expression_* function (kind) of the dump -> the script of the same Smash 4 name, as
     translate_effects; a looping one (wait_loop_sync_mot) ends Loop_Rest, JUMP(itself) as vanilla's do.
@@ -1700,6 +1725,8 @@ def translate_others(kind, scripts_dir, base_bin, tr, skip=('special', 'final'),
             name = fn[len(kind) + 1:]
             if name == src.lower():
                 name = TRANSLATE.get(src, name)
+            if kind == 'expression':
+                name = CHARGE_SCRIPTS.get(name, name)
             if kind == 'sound':
                 name = SOUND_NAMES.get(name, name)
             known = acmd.crc(name) in base_bin.scripts or (kind == 'sound' and (
@@ -1707,13 +1734,24 @@ def translate_others(kind, scripts_dir, base_bin, tr, skip=('special', 'final'),
             if name not in TRANSLATE.values() and (name.startswith(skip) or not known):
                 continue
             tr.loop = False
+            tr.charge = None
             tr.has_rumble = 'set_rumble' in body
             tr.drop = set(n for k, v in getattr(tr, 'fail', {}).items() if k in body for n in v)
             cmds = self_jump(tr.script(fold_voice_variation(fold_tests(first_voice_region(body)) if kind == 'sound'
                                                             else body)), name)
             if tr.loop and not any(c.name == 'JUMP' for c in cmds):
                 cmds = cmds[:-1] + [cmd('Loop_Rest'), cmd('JUMP', acmd.crc(name)), acmd.Command(acmd.END)]
-            if kind == 'expression':
+            if kind == 'expression' and name in CHARGE_SCRIPTS.values():
+                # the charge: the base's START_CHARGE (its joints) with Ultimate's rates first, the base's rumble (the
+                # same kind, smashhold1 = RUMBLE_STATUS 34, at the base's length) in place of the translated one
+                base = base_bin.scripts.get(acmd.crc(name))
+                sc = charge_command(base, tr.charge) if tr.charge else None
+                cmds = [c for c in cmds if c.name not in RUMBLE_CMDS]
+                if sc is not None:
+                    cmds = [sc] + cmds
+                    tr.charged.append(name)
+                cmds, _kept = keep_base_rumble(cmds, base)
+            elif kind == 'expression':
                 # v19: a status motion's rumble (Ultimate's common status code: the dump's TODO helper) -> the base's
                 hm = RUMBLE_HELPER.search(body)
                 if hm or status_motion(name):
@@ -2054,6 +2092,8 @@ def main():
                           len(sc), ', '.join('%s x%d' % kv for kv in sorted(et.missing.items(), key=lambda kv: -kv[1]))
                           or '-', ', '.join('%s x%d' % kv for kv in sorted(et.skipped.items(), key=lambda kv: -kv[1]))
                           or '-', ', '.join(et.kept_rumble) or '-'))
+                print('smash charges with Ultimate\'s START_CHARGE rates on the base\'s joints: %s' % (
+                    ', '.join(et.charged) or '-'))
             o.save(os.path.join(a.others[1], fn))
     if a.motion_list:
         moves = motion_frames(a, done)
