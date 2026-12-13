@@ -84,6 +84,11 @@ REGIONS = [
      'EffectModule end-all 0x02C28550 (mflr r0 -> b mt_emend, which replays it from 0x02C28554), '
      'the frame tick and the set-up hooked; over got_hit\'s be400445; the text grows to here (its trampoline '
      '0x037EE518, next to got_hit\'s 0x037EE510 / 0x037EE514 in the Havok cave\'s zero run)'),
+    ('power_mul', 0x04C21000, 0x04C22000, 'tools/power_mul_cave.py',
+     'attack-power multipliers (user variables 0x3F8 - 0x3FC: the AttackModule\'s power_mul / a status-scoped one / '
+     'power_mul_5th / reaction_mul / reaction_mul_3rd, Ultimate\'s set_power_mul family) on hv_var\'s chain, the '
+     'status-scoped one reset at the fighter\'s status change (STATUS_AT, chained in front of got_hit\'s); over '
+     'motion_trail\'s 6aedc74c chain (Incineroar v2\'s bb57c70e); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

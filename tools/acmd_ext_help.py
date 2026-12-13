@@ -5305,3 +5305,99 @@ EXAMPLES['Trail_Stop'] = [
     '    }',
     '}',
 ]
+
+# --- power_mul v1 (tools/power_mul_cave.py, built on Incineroar v2's bb57c70e): the attack-power multipliers ----------
+# No command changed: SET_FLOAT / Float_Var_Compare (and MSC's WorkModule) take the new IDs 0x0F0003F8 - 0x0F0003FC.
+_ov = GROUP_HELP[NEW_GROUP]
+_ov[_ov.index('## More'):_ov.index('## More')] = [
+    '## Power multipliers (power_mul executable)',
+    'POWER_MUL, POWER_MUL_STATUS, POWER_MUL_5TH (0x0F0003F8 - 3FA) multiply the damage of every hitbox of the fighter '
+    '/ article whose script writes them, REACTION_MUL / REACTION_MUL_3RD (3FB / 3FC) its knockback: Ultimate\'s '
+    'AttackModule::set_power_mul family. SET_FLOAT and Float_Var_Compare are unchanged: they take these IDs. See '
+    'New_Var\'s help (group "Variables").',
+    '',
+]
+_PM_HELP = [
+    '## Attack power multipliers: POWER_MUL, POWER_MUL_STATUS, POWER_MUL_5TH, REACTION_MUL, REACTION_MUL_3RD (new '
+    'variables, the power_mul executable)',
+    'Five variables multiply what the hitboxes of the object that writes them do (a fighter\'s own hitboxes, or an '
+    'article\'s from the article\'s own script). They are the game\'s own attack multipliers (Smash 4\'s AttackModule '
+    'has all of Ultimate\'s), so every hitbox, the Extra ones too, is scaled where the game figures its damage, before '
+    'the staling; 1 is normal; write 1 to take one off. Floats: SET_FLOAT writes one, Float_Var_Compare tests it; MSC: '
+    'WorkModule(0, value, 0x0F0003F8) writes, WorkModuleF(0, 0x0F0003F8) reads.',
+    '- POWER_MUL (0x0F0003F8): damage x value; the knockback grows with it (a 10% hitbox at x1.5 knocks back as a 15% '
+    'one would). Kept until written again or the object is set up again: a KO (the respawn), a projectile\'s next shot. '
+    'Ultimate\'s set_power_mul. (The game sets it on some projectiles from their params: writing it there replaces it.)',
+    '- POWER_MUL_STATUS (0x0F0003F9): the same, but back to 1 at this fighter\'s next status change (every new status, '
+    'the same kind again too), as Ultimate\'s set_power_mul_status. Write it once the status has started (in its '
+    'ACMD, or its MSC loop). An article has no status change of the fighter\'s kind: it keeps it until its next shot.',
+    '- POWER_MUL_5TH (0x0F0003FA): damage x value, but the knockback is figured from the damage WITHOUT it (the game '
+    'reads its damage twice, once for the hit and once for the knockback formula, and skips this one there): '
+    'Ultimate\'s set_power_mul_5th, Incineroar\'s Revenge. Kept until written again or the KO.',
+    '- REACTION_MUL (0x0F0003FB): knockback x value, for every hitbox but set-knockback (fixed) ones; the game\'s own '
+    'reaction multiplier (MSC AttackModule(0x272E, value) sets the same one). Kept until written again or the KO.',
+    '- REACTION_MUL_3RD (0x0F0003FC): knockback x value, for every hitbox, set-knockback ones too: Ultimate\'s '
+    'set_reaction_mul_3rd (Revenge\'s). Kept until written again or the KO.',
+    '- They multiply together (POWER_MUL 1.5 and POWER_MUL_STATUS 2: x3), and with the game\'s own (a charged smash, '
+    'items). Values below 0 (or not a number) store 0, above 1000 store 1000. Reading one gives its value (1 '
+    'unwritten).',
+    '- Throws: a throw (Throw_Specifier\'s hit on the thrown fighter) takes POWER_MUL_STATUS x POWER_MUL_5TH on its '
+    'damage (the knockback figured without the 5th, as for hitboxes) and REACTION_MUL / REACTION_MUL_3RD on its '
+    'knockback (the game\'s own path); POWER_MUL is left off throws (the game sets it on some objects itself, so a '
+    'throw stays as it was unless a script writes the status / 5th ones). Before this executable a throw took none of '
+    'them. Write POWER_MUL_STATUS in the throw\'s own script (the throw is a status of its own).',
+    '- Not scaled: the grab, stage hazards. A projectile does not take its fighter\'s values: write them in the '
+    'projectile\'s own script. Shield damage is not checked here (not tested in game).',
+    '- On any other executable they read 0 and a write does nothing (no crash): read one after writing 1 to tell. The '
+    'Hitbox Viewer doesn\'t simulate them (they only act in game). Needs the power_mul executable (cross_f.rpx with '
+    'tools/power_mul_cave.py, Incineroar v3\'s and later).',
+    '',
+]
+HELP['New_Var'][-2:-2] = _PM_HELP
+_k = sum(1 for _l in EXAMPLES['New_Var'] if _l.startswith('// Example'))
+EXAMPLES['New_Var'] = EXAMPLES['New_Var'] + [
+    '',
+    '// Example %d (POWER_MUL, power_mul executable): a power-up taunt: from here on every attack deals x1.25 (and' % (
+        _k + 1),
+    '// knocks back as the bigger damage would) until this fighter is KO\'d',
+    'FRAME(Frames=30)',
+    'SET_FLOAT(Value=1.25, Variable=POWER_MUL)',
+    '',
+    '// Example %d (POWER_MUL_STATUS): this move only: a sweetspot window that hits x1.5 harder; the next status' % (
+        _k + 2),
+    '// (anything after this move) is back to normal by itself',
+    'FRAME(Frames=10)',
+    'SET_FLOAT(Value=1.5, Variable=POWER_MUL_STATUS)',
+    _hitbox('Hitbox', Damage=12, BKB=40, Size=6, Z=10),
+    'WAIT(Frames=3)',
+    'Remove_All_Hitboxes()',
+    '',
+    '// Example %d (POWER_MUL_5TH and REACTION_MUL_3RD, as Incineroar\'s Revenge): x2 damage, the knockback only x1.15' % (
+        _k + 3),
+    'SET_FLOAT(Value=2, Variable=POWER_MUL_5TH)',
+    'SET_FLOAT(Value=1.15, Variable=REACTION_MUL_3RD)',
+    '',
+    '// Example %d: is a boost up? (VAR_2 = 1 while POWER_MUL_5TH is over 1), and taking it off again' % (_k + 4),
+    'SET_FLOAT(Value=0, Variable=VAR_2)',
+    'Float_Var_Compare(Variable=POWER_MUL_5TH, Method=5, Value=1)',
+    'True(Offset=0){',
+    '    SET_FLOAT(Value=1, Variable=VAR_2)',
+    '    SET_FLOAT(Value=1, Variable=POWER_MUL_5TH)',
+    '    SET_FLOAT(Value=1, Variable=REACTION_MUL_3RD)',
+    '}',
+    '',
+    '// Example %d (REACTION_MUL): a heavy-hit stance: x1.3 knockback on every hitbox but set-knockback ones,' % (_k + 5),
+    '// kept until written again (here at the end of the move)',
+    'SET_FLOAT(Value=1.3, Variable=REACTION_MUL)',
+    'FRAME(Frames=40)',
+    'SET_FLOAT(Value=1, Variable=REACTION_MUL)',
+    '',
+    '// Example %d (POWER_MUL_STATUS on a throw): this throw deals x1.5 (8 -> 12) and knocks back as 12 would; the' % (
+        _k + 6),
+    '// next status is back to normal by itself',
+    'SET_FLOAT(Value=1.5, Variable=POWER_MUL_STATUS)',
+    _THROW,
+    'FRAME(Frames=17)',
+    'Throw_Applier(Kind=0, Bone=0x1A, TargetObjectVar=0x11000005, TargetHitGroupVar=0x11000006, '
+    'TargetHitNoVar=0x11000007)',
+]

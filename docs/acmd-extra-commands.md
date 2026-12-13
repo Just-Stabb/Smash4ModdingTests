@@ -1292,6 +1292,7 @@ nothing in this game: its handler is empty. Add by `SUB_FLOAT_2` of a variable h
 | `0x0F000380`–`3BF` | your `New_Var` names (slots 0–63; exe_v40) | the value (int or float commands) | set it (an int one keeps whole numbers) |
 | `0x0F0003CA`–`3CD` | `VAR_RESET_ID`, `VAR_RESET_VALUE`, `VAR_RESET_OWNER`, `VAR_RESET` (exe_v46w) | the selection; `VAR_RESET`: the picked variable's reset mask | pick a variable (its index), its value, its owner; `VAR_RESET` sets its reset ("Variable resets") |
 | `0x0F0003CF` | `PLAYER_KEEP` (Lucario's aura executable: `tools/lucario_cave.py`) | the player's kept value: one float per player slot, the same for every form of that fighter (Lucario / Mega Lucario), kept through KOs; 0 after the clear-all (match start / end, rematch, training reset); an article reads 0 | set it (a fighter's only; Lucario's MSC keeps his aura charges in it: `fighters/lucario/README.md`) |
+| `0x0F0003F8`–`3FC` | `POWER_MUL`, `POWER_MUL_STATUS`, `POWER_MUL_5TH`, `REACTION_MUL`, `REACTION_MUL_3RD` (power_mul executable: `tools/power_mul_cave.py`) | the multiplier (1 unwritten) | set it: this object's attack power / knockback multipliers ("Power multipliers" below) |
 
 ### Shared variables (another fighter's)
 
@@ -1989,3 +1990,64 @@ motion.mtable, 1 the drawn frame, 2 the rate; scripts and threads); other target
 | 0x04B99E68 | 0x04B99094 | 0x04C1F0C8 | Motion_Get's handler-table word (`h_mget` -> `mg_wrap`) |
 | 0x04BD4A0C | 0x4803C675 | 0x4804B361 | status_trail's `bl sh_tick` -> `bl mt_tick` (on to sh_tick) |
 | 0x04C1F000 - 0x04C20FFF | (grown) | 932 words | 'MTR1', the code, the data, the table |
+
+## Power multipliers: POWER_MUL, POWER_MUL_STATUS, POWER_MUL_5TH, REACTION_MUL, REACTION_MUL_3RD (power_mul v1: `tools/power_mul_cave.py`, Sm4shCommand v1.7.44)
+
+Five new user variables multiply what the hitboxes of the object that writes them do: a fighter's own hitboxes, or an
+article's from the article's own script. They are the game's own AttackModule multipliers: Smash 4's AttackModule
+(accessor +0x50, vtable 0x10103524) has every field of Ultimate's `AttackModule::set_power_mul` family, in the same
+product, so nothing on the damage path is hooked.
+
+| ID | Name | AttackModule field | Ultimate | Scales | Reset |
+|---|---|---|---|---|---|
+| `0x0F0003F8` | `POWER_MUL` | +0x84 | `set_power_mul` (+0xF0) | damage; the knockback grows with that damage | the object's set-up (KO / respawn, a projectile's next shot) |
+| `0x0F0003F9` | `POWER_MUL_STATUS` | +0x90 (the 4th: the game never sets it) | `set_power_mul_status` (+0xE0) | damage and knockback | back to 1 at the fighter's next status change, and at the set-up |
+| `0x0F0003FA` | `POWER_MUL_5TH` | +0x94 (the game never sets it) | `set_power_mul_5th` (+0x100: Revenge) | the damage only: the knockback formula reads the damage without it | the set-up |
+| `0x0F0003FB` | `REACTION_MUL` | +0x9C (MSC `AttackModule(0x272E)` sets it too) | `set_reaction_mul` | knockback, but not set-knockback hitboxes | the set-up |
+| `0x0F0003FC` | `REACTION_MUL_3RD` | +0xA0 (the game never sets it) | `set_reaction_mul_3rd` (Revenge) | knockback, every hitbox | the set-up |
+
+- **ACMD:** `SET_FLOAT(Value=1.5, Variable=POWER_MUL)`; `Float_Var_Compare(Variable=POWER_MUL_5TH, Method=5, Value=1)`.
+  **MSC:** `WorkModule(0, 1.5, 0x0F0003F8)` writes, `WorkModuleF(0, 0x0F0003F8)` reads. A write below 0 (or NaN)
+  stores 0, above 1000 stores 1000; a read gives the field (1 when never written). Examples: New_Var's help, examples
+  13 - 18.
+- **The damage.** The power function (vt +0x104, 0x02C09278) is hitbox damage (data +0x18) x +0x84 x +0x88 x +0x74 (+
+  +0x78, the add) x the speed term x +0x8C x +0x90 x +0x94 x the callback / lerp / type terms x the owner's module term,
+  then x the staling (vt +0x424). The hurt pass calls it with r6 = 0 (0x02C420F8: the damage dealt), the knockback with r6
+  = 1 (0x02C243C8), which skips +0x94 (0x02C09370 `cmpwi r29, 1` / `beq`): that is the 5th's "damage only". Ultimate's
+  get_power (main.bin, AttackModule vtable 0x4f695b8 + 0x158 = 0x3dd580) is the same product with the same skip. The
+  reaction (knockback) multiplier (vt +0x14C, 0x02C095B8) is the callback x +0x9C (unless vt +0x12C: a set-knockback
+  hitbox) x +0xAC x +0xA0 x the owner's (vt +0x26C).
+- **Defaults and resets.** The AttackModule's init (vt +0x2C 0x02C07F7C, from every object's set-up 0x02BF5954) stores
+  1.0 to all of them (0x02C08048 - 0x02C08080), as Ultimate's init (vt +0x38 0x3db3f0). Ultimate's status change resets
+  power_mul_status (vt +0x7E8 0x3e3f90); Smash 4's never resets +0x74 (its charged smashes set it), so POWER_MUL_STATUS
+  lives in +0x90 and the status change (`STATUS_AT` 0x02E88D00, a fighter's StatusModule storing the new kind) sets it
+  back to 1. Write POWER_MUL_STATUS after the status has started (its ACMD or its MSC loop). An article has no such
+  status change: it keeps it until its next set-up.
+- **Throws.** The thrown fighter's hit is built from the throw's data (0x02C2292C, only from 0x02E32F0C), not through the
+  power function: its damage is the data's (+0x18, `lfs f28` at 0x02C229F0), its knockback multiplier the thrower's
+  reaction function (0x02C22AA8, so REACTION_MUL / REACTION_MUL_3RD always applied), its knockback figured from f28
+  (`fmr f1, f28` at 0x02C22ACC before 0x02C216D8). power_mul multiplies f28 by +0x90 x +0x94 (POWER_MUL_STATUS x
+  POWER_MUL_5TH: fields nothing in the game sets, so a vanilla throw is unchanged) and hands the knockback f28 / +0x94
+  (the 5th damage-only, as for hitboxes; f28 when +0x94 is 0). POWER_MUL (+0x84) is left off throws: the game sets it on
+  some objects itself. Ultimate's Revenge scales throws (revenge_data's THROW entry; a throw ends the buff, main.bin
+  0xab9654). New_Var example 18.
+- **Not scaled:** grabs, stage hazards. A projectile has its own AttackModule: the fighter's values don't carry over
+  (write them in the projectile's script). Shield damage: not checked.
+- Without the executable they read 0 and a write does nothing. The Hitbox Viewer doesn't simulate them.
+
+**Hooks** (built on Incineroar v2's executable bb57c70e = motion_trail v1.1's 6aedc74c + his jab-3 motion entry and kind
+words; every replaced word asserted first, none has a relocation):
+
+| Address | bb57c70e | power_mul v1 | What |
+|---|---|---|---|
+| 0x04B97920 | 0x480826F8 | 0x480896F0 | hv_var's `hvv_zero`: `b lk_var_hook` (Lucario's) -> `b pm_var` (0x3F8 - 0x3FC; every other index on to 0x04C1A018) |
+| 0x02E88D00 | 0x49D93BD8 | 0x49D983DC | STATUS_AT: `b gh_chg` (got_hit's) -> `b pm_chg` (+0x90 = 1.0 by an integer store: no FPR touched; then `b gh_chg`) |
+| 0x02C229F0 | 0xC3980018 | 0x49FFE760 | the throw's damage `lfs f28, 0x18(r24)` -> `b pm_thr` (the load, x +0x90 x +0x94 of the thrower's AttackModule r19; r0 r12 f0; back at 0x02C229F4) |
+| 0x02C22ACC | 0xFC20E090 | 0x49FFE6B0 | the throw knockback's damage `fmr f1, f28` -> `b pm_thk` (f1 = f28 / +0x94; f2 - f4 kept; back at 0x02C22AD0) |
+| 0x04C21000 - 0x04C21FFF | (grown) | 116 words | 'PMU1', the two old targets, the code, the field table |
+
+Result: sha1 4edb047942dd5766815bc5c553b8e230c2da6b46, Cemu hash 9b6cfe5e (bb57c70e's: 0c26649a). Test:
+`python3 tools/power_mul_test.py OUT.rpx bb57c70e.rpx` (unicorn on the game's own power, reaction and user_entry code):
+nothing written gives the same damage as bb57c70e, each variable writes its field, the 5th leaves the knockback's
+damage alone, the status change puts POWER_MUL_STATUS back to 1 (registers kept), the init puts all back to 1, a throw's damage takes the status / 5th ones and its knockback not the 5th.
+

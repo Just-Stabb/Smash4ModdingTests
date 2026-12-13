@@ -258,6 +258,10 @@ def _position_lines():
     out.append((0x0F0003C9, "Buffer clear", "Write: empties the input buffer of the fighter in player slot (value): 1-8, 0 = this fighter; add 16 x Buffer_Clear's Inputs bits for some inputs only (2 + 16 = player 2's attacks), else everything. The MSC's way to Buffer_Clear (WorkModule(0, slot, 0x0F0003C9)). Reads 0. Needs exe_v46l (tools/acmd_ext_cave.py)."))
     out.append((0x0F0003CE, "Slot face", "Write +n / -n: the fighter in player slot n (1-8) is turned to face right (+) / left (-), its model turned at once (as a turn-around); 0, past 8, an empty slot or a fighter not in play: nothing. Reads 0, so SUB_FLOAT_2(Variable=SLOT_FACE, SourceVariable=VAR_n) writes -VAR_n. Any object, ACMD or MSC (WorkModule(0, value, 0x0F0003CE)). Its own status may turn it back: write it every frame to hold it. Needs Giga Mac v23's executable (tools/gigamac_dspec_cave.py)."))
     out.append((0x0F0003CF, "Player keep", "A float per player, kept through KOs (stocks) and form changes: every form of the fighter in that player slot (Lucario and Mega Lucario; Bowser / Giga Bowser, Wario / Wario-Man the same way, untested) reads and writes the same value, and nothing in the game resets it in the match. Emptied (0) at match start, match end or quit, a rematch and a training reset. A fighter's only: an article reads 0 and its writes do nothing. Floats: SET_FLOAT / SUB_FLOAT_2 / Float_Var_Compare; MSC WorkModule(0, value, 0x0F0003CF) / WorkModuleF(0, 0x0F0003CF). Lucario's MSC keeps his aura charges in it (don't write it in his scripts). Needs Lucario's aura executable (tools/lucario_cave.py); without it reads 0 and writes do nothing."))
+    import sys
+    sys.path.insert(0, os.path.join(REPO, "tools"))
+    import power_mul_cave                                     # power_mul v1
+    out += [(0x0F000000 + vid, title, tip) for vid, title, tip in power_mul_cave.TIPS]
     out.append((0x0F000338, "Max fall speed", "Read only: this fighter's max fall speed in effect: Gravity_Set's while it holds, else its own (its gravity energy's). Other objects read 0. Needs exe_v42 (tools/acmd_ext_cave.py)."))
     hv = "Needs exe_v43 (tools/acmd_ext_cave.py)."
     for c, stick, base in ((0, "control stick", "STICK_X / STICK_Y"), (1, "C-stick", "CSTICK_X / CSTICK_Y")):
@@ -408,6 +412,8 @@ def alias_lines():
     import cementoss_cave                                     # Cementoss v2: his cement collision and skill HUD words
     out += [(name, 0x0F000000 + vid, note + (" (exe_v46z_gkb21_cem3)" if vid == cementoss_cave.VARS[0][0] else ""))
             for vid, name, note in cementoss_cave.VARS]
+    import power_mul_cave                                     # power_mul v1: the attack-power multipliers
+    out += [(name, 0x0F000000 + vid, note) for vid, name, note in power_mul_cave.ALIASES]
     out += [("SLOT%d_SHARED_%d" % (slot + 1, k), 0x0F000340 + 8 * slot + k,
              "VAR_24-VAR_31 of the fighter in that player slot (any object may use them)" if slot == k == 0 else "")
             for slot in range(8) for k in range(8)]
