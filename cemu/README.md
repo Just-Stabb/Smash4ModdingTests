@@ -9788,6 +9788,238 @@ both exes and both logs; in the tests, G1 opening both PCs at one frame from the
 - that nothing after the gate waits on the network in the same way (in the field run the world stepped in the same frame as the
   0x9A, with no other wait seen).
 
+### 0202: the rollback's save and restore made cheaper, the same state (`CEMU_SMASH4_RB_COPY_THREADS`, `CEMU_SMASH4_RB_COPY_MIN`, `CEMU_SMASH4_RB_WW_JOIN`, `CEMU_SMASH4_RB_WW_SPLIT`, `CEMU_SMASH4_RB_PAGE_STATS`, `CEMU_SMASH4_RB_DROP_PAGES`)
+
+Host-side only: no guest hook, no new word read in the exe, nothing in the netplay protocol. **A save holds the same bytes and a
+restore puts back the same bytes as in 0201** (proven in the tests, below). Nothing adds input delay or buffering: every change runs
+inside the save or the restore it speeds up, and the emulation thread waits for its own copies before it goes on.
+
+Where the time went (F4's host, session 2's 0060 line; F6's two PCs):
+- **The write watch, about 0.45 - 0.76 ms a save.** Cemu reserves the guest's 4 GiB as one `VirtualAlloc(MEM_RESERVE |
+  MEM_WRITE_WATCH)` (`MemMapperWin.cpp` `ReserveMemoryWriteWatch`, from `MMU.cpp`) and commits inside it, so one `GetWriteWatch` may
+  cover any span of it. 0007 already asks with `WRITE_WATCH_FLAG_RESET` (the reset is in the query). The cost follows the pages the
+  call walks, not the dirty ones: F6's PCs pay 0.48 ms at 168 dirty pages a save, F4's host 0.45 ms at about 1074. The regions are
+  778.5 MiB (199284 pages: data, root 463.8 MiB, fm, nu, cave, eft, anim), so most of it is the kernel walking those pages' entries.
+- **The copies, about 0.3 ms a save** (1074 pages: the pre-image and the mirror, 8.4 MiB moved).
+- **A restore**: 0025's ranges 0.207 ms (about 1331 ranges a restore), 0041 / 0053 0.488 ms (mostly 0053's walk of the effect heap),
+  the pages put back 0.51 ms (the copies and the whole reset after them), 0058 / 0059's copies 0.19 ms, the heap check before it
+  0.043 ms on average (0023's walk, about 1.2 ms every 30th restore, about 29800 blocks).
+
+What 0202 does:
+1. **The write watch: one call per run of touching regions.** Consecutive regions whose pages touch are asked in one call (F4's
+   layout: 7 calls become 4: data; root + fm + nu; cave; eft + anim). The pages come back in the same order as 0201's region by region
+   calls, so the store's lists are the same. If a call fails, its regions are asked again one by one (logged, and the failing region
+   named, as before). The restore's whole `ResetWriteWatch` stays (it forgets writes since the live save that the restore doesn't put
+   back) and goes the same way. `CEMU_SMASH4_RB_WW_SPLIT` = 2 - 8 (default 1, off) also cuts a run of at least 64 pages a slice into
+   that many slices, asked on the copy pool at once: the kernel's walk is then parallel. It is opt-in until a run shows it is safe to
+   leave on (unmeasured on Windows).
+   - `CEMU_SMASH4_RB_WW_JOIN` = on (default) / 0 (region by region, as 0201).
+2. **The copies on a small pool of host threads.** A save's pre-images and mirror copies, and a restore's put-back pages and mirror
+   copies, run on `CEMU_SMASH4_RB_COPY_THREADS` threads (this one included) when the list has at least `CEMU_SMASH4_RB_COPY_MIN`
+   pages (default 64); below that, on this thread alone. The list is cut into pieces of 16 pages; every page is a different page and
+   is copied by exactly one thread, so the bytes are the single thread's. The emulation thread takes pieces too, so it never waits for
+   a late worker to start, then waits for the last piece: about 20 us spinning, then a condition variable. The threads start with the
+   rollback session and stop at its end (none made per frame); between jobs they spin about 20 us, then sleep.
+   - `CEMU_SMASH4_RB_COPY_THREADS` = 0 or 1: off (one thread, as 0201); 2 - 8 threads. **Default: 3 on a PC with 8 or more host
+     threads, 2 with 4 - 7, off below.** The start line says which and whether it is the default.
+   - `CEMU_SMASH4_RB_COPY_MIN` = pages (default 64, at least 1).
+3. **Fewer pages: nothing left out by default** (the finding below). `CEMU_SMASH4_RB_PAGE_STATS` (default 60; 0 = off) counts every
+   60th live save's pages by region, the ones wholly in the store's exclusions, and the ones with the same bytes as the mirror (a
+   memcmp of each page, about 0.3 - 0.5 ms once a second). `CEMU_SMASH4_RB_DROP_PAGES` = ranges (unset by default) drops whole pages in
+   them from the saves (live across restores, as if left out); `count:ranges` only counts what it would drop, and the 0202 line gives
+   the pages a save and the copy time that would save at the period's rate. **Not safe without a run's proof:** only for testing.
+4. **The restore's checks, the same detection.**
+   - 0023's heap walk, 0025's own walk and 0053's effect-heap walk keep the blocks the walk before found (per heap and chain) and
+     prefetch the one 16 ahead. The prefetch is a hint: the walk reads the same words in the same order and gives the same verdict
+     (a wrong history only costs time). The chains change little between restores, so most prefetches hit.
+   - 0025's ties: each range's block is found once, each tied block is checked once a restore (sorted, its header prefetched), and the
+     ranges take its verdict. The same ranges are found bad and dropped as in 0201.
+   - The heap check stays on by default (`CEMU_SMASH4_RB_HEAP_CHECK`, `CEMU_SMASH4_RB_HEAP_WALK_EVERY` unchanged).
+5. **Timing.** A `0202:` line every 600 frames (with 0060's): the queries (calls each, runs, the average and longest), the resets,
+   a save's copies (pages, ms, ms a page, how many on the pool, the threads and whether it is the default), a restore's list and
+   copies, the pool's jobs, pieces and sleeps, 0025's ties (ranges, blocks), the heap walks' prefetched blocks, the sampled page counts,
+   and DROP's counts.
+
+**Step 3's finding (nothing left out).**
+- The attribution (0060's): the logic thread changes 25149 bytes in its step and 36468 on its draw side. The draw side's writes are
+  read by the next step (run 1's P2: the collision, the joint matrices, the camera), so they can't be left out.
+- The parked render thread NU::CommandManager's 559924 bytes are in the store on purpose (they are rewound with it).
+- The other threads' ranges, GPU command memory and 0051's buffers are already left out.
+- `RB_EXCLUDE` doesn't make the copies smaller: a dirty page is still copied whole.
+- Skipping the pages wholly in the exclusions is not exact: exclusions are taken away again (0025's drops, the thread refresh, 0051),
+  and 0024's repair uses the deltas.
+- Skipping the pages with the mirror's bytes is not exact: the render thread can write between the live save and the restore, and
+  those writes would be kept.
+- So no range is proven rebuilt every frame before it is read; the counts (step 3's line) will say what a drop could save.
+
+**Why the guest cost about twice the host in run 114** (from the code; inferred until a run's 0202 line):
+- A restore's checks are latency-bound walks: 0023's heap walk, 0025's ties' map lookups and 0053's effect-heap walk. The guest rolls
+  back about 15 times less often, so its caches are cold at each restore and each block costs a miss. 0202's prefetch and the ties'
+  single pass are aimed at this.
+- The GPU drain before a restore (`RbGpuDrain`) is in the restore's time and depends on the PC's GPU.
+- The saves run every frame on both PCs over the same regions, so the code doesn't explain a difference there. The machine or its
+  kernel can (e.g. virtualization-based security making page-table walks and TLB flushes dearer). The 0202 line's query / reset /
+  copy times will separate it.
+
+Expected against measured (per save unless said):
+- The copies: about 0.3 -> 0.1 ms with 3 threads. **Measured here** (a 4-thread Linux VM, 1074 pages, 8.4 MiB): 1 thread 0.79 ms,
+  2 threads 0.40, 3 threads 0.26, 4 threads 0.21.
+- The write watch: only the calls' fixed cost (7 -> 4 calls, the kernel's entry and TLB flush each): about 0.01 - 0.03 ms, for the
+  query and the restore's reset. The page walk is the same. The split's gain is unknown (opt-in).
+- A restore's put-back copies: about 0.2 -> 0.07 ms; its reset unchanged.
+- 0025's ties: about 0.2 -> 0.05 ms (each block once, one lookup a range). Unmeasured on the game's heaps.
+- The heap walks: **measured here** on 30000 blocks scattered over 64 MiB, cold caches: 4.8 ms with no history, 0.78 ms prefetching
+  (about 6 times faster); 4.8 ms with a wrong history. On the game: the 1.2 ms walk every 30th restore and most of 0053's 0.49 ms,
+  if the chains' order stays as stable as expected.
+- GCC 13 drops a call to an inline helper that only prefetches (it finds no side effect). The helper counts its prefetches, which
+  keeps it, and the tests check the count. MSVC's `_mm_prefetch` is kept either way.
+
+Checked here (0202):
+- `rollback_store_test.cpp` `TestCopy0202` (with a fake write watch in place of the MemMapper stubs: a page set per call, with a
+  failure at a chosen page):
+  - the pool: 300 jobs on 4 threads, every index once; start, stop, restart; one thread; one piece on the caller only; workers asleep
+    then woken;
+  - the settings and their bounds;
+  - byte identity: random sessions of saves and restores, the state hashed after each, the same single-threaded and on the pool
+    (276 states: 1 thread; 4 threads from 1 page; 3 threads from 64 pages); 40 random page lists through the save's and the restore's
+    copies byte for byte the single thread's; the threshold (63 pages on this thread, 64 on the pool);
+  - the runs and slices (F4's 7 regions in 4 calls), the query joined, split and region by region giving the same pages in the same
+    order, the reset, a failed call asked again region by region, `RbCollectDirty` with DROP and `count:`, the verify mode skipping
+    dropped pages;
+  - the page counts (by region, wholly left out, the same as the mirror);
+  - the heap walk with no history, its own and a wrong one: the same blocks and verdict; a broken link still found; each block
+    prefetched once;
+  - the copy speed on 1 - 4 threads (printed).
+- A fresh tree (29f2f1f + 0101 - 0202, 102 patches applied; GekkoNet 5d7b05c, fmt 10.2.1): the store test all passed (0202's lines:
+  276 states the same, 40 random lists byte for byte, 7 regions in 4 calls; the heap walk 3.54 ms with no history, 0.62 ms
+  prefetching; a save's copies 0.96 / 0.47 / 0.29 / 0.24 ms on 1 - 4 threads), the net mapping test all passed, 0 of 3049 sites differ,
+  `check_loaded_words.py` 2464 words, 0 ERROR on both exes, the `tools/rollback` Python tests OK, 300 bat files 0 ERROR.
+
+**Proven:** the state is the same (the tests' hashes and byte compares); the pool's start and stop; the joined query's pages and order.
+**Inferred until the run:** the savings on Windows (the 0202 line will give them), the split's safety and gain, and the guest's
+cache-cold restore as the cause of run 114's difference.
+
+### 0203: the room battle's start sync the base game's local one: no 20 s wait, no early end (`CEMU_SMASH4_ROOM_START_SYNC`)
+
+Kits 0200 / 0201's room battles: after the first world step (0201: session frame 60, G1's), the world stood still for 1229 frames on
+both PCs (to 1289; kit 0200: the host's 14 - 1242, the guest's 15 - 1243), then ran, and the match ended about 220 world steps later
+(around the countdown's end, when the players get control), with both fighters at 0 damage and no loser. Both come from the base
+game's **internet battle start sync**, the object `[0x10338E10]`. That path waits for messages 0189 drops on purpose (the rollback
+session replaces Pia's lockstep), then times out after 20 s and raises its network error.
+
+What the base game sends and expects (cross_f v288 and be400445, every word the same, none at an import relocation):
+- **The object.** 0x02FF5988 makes it in mode 0 for an internet battle type (0x02FFA6E8: 0x12 / 0x13 / 0x17 / 0x18 / 0x1B / 0x1C /
+  0x28 - 0x2A). 0x02FF59BC makes it in mode 1 (`li r4, 1`) for a local type. Its +0x1C is the expected stations' mask,
+  [0x10470D00 + 0x13C].
+- **The init 0x029F340C**, called from the battle start's ready path (0x02FF2980 / 0x02FF2AAC, after 0201's G1):
+  - 0x029F01B0 sets +4 (this PC's station) and +0x3F (the present stations' mask). It also stamps each present station's entry +8
+    with the time.
+  - It sets +0x34 = 1 in With Friends (0x02FFAA20's type), then the state +0x48 = 1.
+  - **In mode 1 only**, it then runs 0x029F23FC at once: state 4, the battle's. That function raises error 2 if +0x34 is set and
+    +0x1C isn't +0x3F.
+- **Mode 0, each frame** (0x029F304C from 0x02FF4B74; 0x029F2200 from 0x02FF4B40):
+  - The host (the Pia session's master) sends 0x82 type 2 (`23 01 01`, a ping). In state 2 it waits for every station's type 4 (the
+    pong, 0x029F1670: +0x45's bits). Then it sends 0x83 type 5 to each station (the start delay: half the latency + 20 ms) and goes
+    to state 3.
+  - The guest sends type 3 (`30 00 00`) and leaves state 2 only on type 5 (0x029F171C).
+  - On both: 0x029F2F44 sends type 9 heartbeats (`90 00 00`). Errors go out as type 7.
+  - 0x029F2200 runs the game's lockstep input 0x029F1D6C ([0x102F7038] +5 = the stations to wait for). States 4 / 5 run the lockstep
+    (0x029F28B8 / 0x029F2A70 / 0x029F2C94: messages 0x80 - 0x8C).
+- **The timeout.** 0x029F2468 (each frame from state 2) times a station out 20 s after its entry +8 (`li r27, 0x14` at 0x029F252C;
+  1200 frames on the virtual clock).
+  - With +0x34 set, it raises 0x029F07F0(obj, 2) at 0x029F2628. That function sets +0x36 (a network error), +0x4C = 2, +0x50 = the
+    code and the countdown +0x52 = 30.
+  - 0x029F3020 counts +0x52 down, then 0x029F124C(obj, 2) runs: the battle's network observer's callback (+0x58 0x02FCA6F4 -> vt+0x6C
+    of [0x104155FC], vtable 0x1014C2D0), state 6 (0x029F13B4) and [0x102F7038] +5 = 0.
+- **The battle's end.** vt+0x57C (0x02FB83B8) calls 0x029F07F0(obj, 0), the finish (+0x52 = 30); state 6 follows. The sequence's
+  0x02FB2230 waits for vt+0x584 (0x02FB83E0: state 6 in an internet battle type), then goes to the results.
+
+**The proof from the field logs** (the dropped messages' call chains):
+- The host's ping (type 2) at +362.3 s, from 0x029F30F4, at session frame 60, then 102 heartbeats.
+- Its `70 00 02` (type 7, code 2) at +382.3 s, from 0x029F0888 < 0x029F2628 (the timeout's call): exactly 20.0 s later.
+- The guest: its type 3 at +314.8 s, its `70 00 02` at +334.9 s.
+- Init + 1200 + 30 is the world's next step in all four runs: 0201's 60 + 1230 = 1290; 0200's 13 + 1230 = 1243 and 14 + 1230 = 1244.
+  The checksums' F lines show world_stepped 1 at 60, 0 on 61 - 1289, and 1 from 1290. Each PC's 20 s count started at its own init,
+  so in 0200 the two PCs resumed a frame apart.
+
+**What 0203 does.**
+- **B1 (0x029F348C `cmpwi r9, 1`, the init's mode test)**, with `CEMU_SMASH4_ROOM_START_SYNC` = local (default) / game. It acts only
+  on a marked room battle on the rollback session, for the object [0x10338E10], called from the ready path (the saved LR 0x02FF2984 /
+  0x02FF2AB0), in mode 0.
+  - It writes +0 = 1 (the local mode) and takes the test as 1, so the game's own local start runs: 0x029F23FC (state 4) in the init
+    itself, at G1's frame on both PCs.
+  - In mode 1 nothing waits on a message:
+    - 0x029F2468 skips every present station (0x029F2568 - 0x029F2580);
+    - 0x029F2200 runs no lockstep input (0x029F23A8);
+    - states 4 / 5 run no lockstep (0x029F33B0).
+  - +0x34 and +0x1C stay the game's, so 0x029F23FC's mask check stays too. If +0x1C isn't +0x3F, B1's line says WARNING (the game
+    would raise its error 2).
+  - The finish at the battle's end is the game's own: state 6 30 frames after it, then the results.
+  - Any other caller of the init or another object is left alone (logged once). `game` leaves the base game's internet start (the
+    20 s wait and its error, as in 0202).
+- **W1 (0x029F304C `stwu r1, -0x58(r1)`, the update's first word):**
+  - logs the object's mode, state, error (+0x4C / +0x50 / +0x52 / +0x36) and masks at each change in a room battle, 120 lines at
+    most (`[rm] 0203 W1 f<frame>: ...`);
+  - the summary gives the frames spent in each state, and the finishes / errors raised.
+- **No frame depends on when a message arrives.** The start is the init's own frame (G1's, the same on both PCs). There is no timeout,
+  so the post-gate frame counts are the same on both PCs. 0189 still drops 0x80 - 0x8C, and nothing waits for them now.
+- **The countdown.** With the world stepping from 60, 0201's move of 0145's control frame and RB_FROM (221 -> 277, 232 -> 288: the
+  gate less 4) is now right. In 0201 / 0202 it was measured from a world that didn't move until 1290. 0145's control line should show
+  +0xA7 at about 279.
+- **S1's record words (the records lead).**
+  - The descriptor gains `~s1.rp.P<n>`: the nonzero words of each record's first 0x200-byte piece. Information only, not compared.
+  - When piece 0 differs, S1's line names each differing word, here / there, with what the code says the word is.
+  - What the code says the piece holds. The record is 0x10475A18 + id * 0x24CC, with its player block at +0x28 (0x02E49EB8):
+    - +0x28 - +0x3D are PLAYERINFO's bytes, copied at the battle's set-up (0x0283401C / 0x02FD35DC);
+    - +0x3C is the result (0195's);
+    - +0x40 / +0x44 / +0x48 are what the stage spectators read (0x0253A154 / 0x0253A17C / 0x0253A180);
+    - nothing else in the piece is named by the code read.
+  - The start sync reads none of these words. **So the records' difference is separate from the wait and the early end (inferred).**
+- **The room's select is own-first in the base game (proven; not a regression).**
+  - Each select panel's place i shows the slot whose MENUSAVE +0x490 number is i: the plate's name `res_chara_sel_mii_<place + 1>`
+    (0x028BB55C - 0x028BB584) and its station 0x029098C4(place) (0x028BB5E8 - 0x028BB5F0), which scans +0x490 for the number (0x02909920 - 0x0290994C).
+  - 0x02868E0C fills +0x490 by the menu mode MODE +0x68 (0x10488240 + 0x68, 0x02868E6C - 0x02868E9C):
+    - for 0x1B / 0x1F / 0x18, in station order (host first: 0x02868EA8 - 0x02868F3C);
+    - for any other mode, this console's own slot gets 0 (0x02868F44 - 0x02868F6C) and the others 1, 2, .. in slot order.
+  - The room's menu mode is 0x17 (kit 0187's log: "MODE +0x68 the menu mode 0x17"). No patch writes MODE +0x68 (0155 / 0156 / 0187
+    only read it). So the game itself puts each PC's own player in place 0.
+  - The field logs agree on every build that logs it:
+    - kit 0190's guest results: panel 0 slot P2, its own;
+    - kits 0192 / 0194's guest PLAYERINFO: its own player number 0, before 0197;
+    - kit 0198's guest: H2 changed its own player's number 0 -> 1;
+    - kits 0194 - 0201: the other player's plate is `res_chara_sel_mii_2` (place 1) on both PCs (0196's C1 lines).
+  - 0197 / 0198 number the battle the host's way on purpose (from the waiting stage on). The select stays the game's (0199: panel i is
+    bound to place i's pad, so host-first there would hand the guest's controller the host's panel).
+- **Their relation to the records and E1 (inferred).**
+  - S1's differing record is P1's, the host's player (id 0, 0x10475A18 on both PCs), in piece 0 alone. That piece holds the record's
+    head and the PLAYERINFO copy. After H2 the numbers there agree, so what is left is most likely a per-console byte such as the
+    pad (the host's own pad on the host, the stand-in 3 on the guest). 0203's word log will name it.
+  - E1's 4 words (kit 0201's guest: e1 +0xA4, +0xB0, +0x13C, +0x550, set on this PC's own player's entry and 0 on the host) are
+    per-console marks of the same kind. They are settled by E1's rule.
+  - Neither follows from the select's order. Neither touches the start sync.
+
+Checked here (0203):
+- B1 and W1's 62 words were read in both exes: the init, the mode test, the local start, the timeout and its mode-1 skip, the error /
+  finish, the countdown, state 6, the lockstep input, the ready path's calls, the object's making and the battle's end. All are the
+  same, and `rpx_reloc_at.py` flags none. `check_gameplay_sites.py` has them (0 of 3111 sites differ on both exes).
+- `rollback_store_test.cpp` `TestStartSync0203`:
+  - the install (a bad word: nothing placed; the setting's values);
+  - B1 on both LRs, the mask's warning, a re-run, another caller or object, a local battle's mode 1, not marked, no session, off,
+    game;
+  - a model of the two PCs' worlds: from 60 with no error under 0203, from 1290 with error 2 under 0202's behaviour;
+  - W1's lines: the start, the finish, state 6, a network error, outside a room battle;
+  - S1's words named;
+  - the summary.
+  - With 0202's behaviour, 2 expectations fail: the world stepping from the init's frame, and no network error at the start.
+
+**Proven:** the start sync's code and its messages in both exes; in the field logs, the error 2 from the timeout's call at +20.0 s
+and the world's step at init + 1230 in all four runs; B1's path in the tests.
+**Inferred until the run:**
+- that the release at state 6 is the lockstep input stopping, so the mode-1 start never holds the world (the exact gate is not traced);
+- that the early end was the observer holding the error (0x02FCA7B8);
+- that +0x1C is +0x3F in a room (B1's line says);
+- that the records' piece 0 differs in a per-console byte (0203's word log will say).
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

@@ -1,0 +1,924 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index d3d033d4..f32a834c 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -44,6 +44,9 @@ bool LatteTiming_IsUsingHostDrivenVSync();            // patch 0186: Cemu's "mat
+ #include <deque>                                     // patch 0054
+ #include <condition_variable>                        // patch 0147: the hello's hashes' thread
+ #include <shared_mutex>                              // patch 0146: the display lists noted for the GPU's indirect buffers
++#if defined(_MSC_VER)
++#include <intrin.h>                                  // patch 0202: _mm_pause / _mm_prefetch (the copy pool, the heap walks)
++#endif
+ #include <vector>
+ #include <random>                                    // patch 0172: the made-up id
+ 
+@@ -5111,11 +5114,507 @@ namespace Smash4Probe
+ 	}
+ 
+ 	// ---- dirty pages and the store ----
++	// ---- 0202: the save and the restore made cheaper: the same pages, the same bytes ----
++	// The F4 field run's host: a save 0.776 ms (hooks 0.028, pages 0.748: the write watch 0.448, the copies most of the rest) for about
++	// 1074 pages; F6's two Cemus spend 0.48 ms in the write watch at 168 pages a save: its cost is the 778.5 MiB watched (199284 pages,
++	// Windows walks the range's page tables), hardly the pages written. Cemu reserves the guest's 4 GiB as one MEM_WRITE_WATCH allocation
++	// (MemMapperWin.cpp's ReserveMemoryWriteWatch, from MMU.cpp), so any range inside it is one valid GetWriteWatch range.
++	// (1) The write watch: regions that touch (root, fm, nu; eft, anim) are one call (a query: 7 calls -> 4, a reset the same), in the
++	//     regions' order, so the pages come back in the same order; the query keeps 0007's WRITE_WATCH_FLAG_RESET (one call, no separate
++	//     reset; a run that fails is asked again region by region, as before). A restore's reset (and 0029's undo's) is over the same runs:
++	//     it has to stay whole (it forgets the writes since the live save that the restore doesn't put back). CEMU_SMASH4_RB_WW_JOIN=0: a
++	//     call per region (0201). CEMU_SMASH4_RB_WW_SPLIT=N (1: off): each run cut into N slices queried / reset at once on the copy pool
++	//     (each slice its own call, the results joined in order): whether the kernel walks them in parallel is for a field run to show.
++	// (2) The page copies (a save's pre-images and mirror, a restore's pages and mirror) on a small pool of host threads living for the
++	//     battle session (CEMU_SMASH4_RB_COPY_THREADS: the threads copying, this one included; 0 / 1: off) when a list has
++	//     CEMU_SMASH4_RB_COPY_MIN (64) pages or more, single-threaded below. Every page of a list is a different page and each is copied
++	//     by exactly one thread, so the bytes are the single thread's. Workers spin about 20 us after a job, then sleep on a condition.
++	// (3) Pages counted every CEMU_SMASH4_RB_PAGE_STATS-th live save (60; 0 off): by region, wholly left out, the same bytes as the mirror;
++	//     CEMU_SMASH4_RB_DROP_PAGES (unset: nothing): ranges whose whole pages the saves drop (live across restores, as if left out);
++	//     "count:..." only counts them.
++	// (4) The heap walks (0023's, 0025's own, 0053's) prefetch the blocks the walk before found (a hint: the same reads, the same verdict);
++	//     0025's ties: one lookup a range, each tied block checked once a restore.
++	// (5) Timed: the query, the reset, the copies (threads), the restore's list, 0025's ties: a 0202 line every 600 frames.
++	static inline void RbCpuRelax()
++	{
++#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
++		_mm_pause();
++#elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
++		__builtin_ia32_pause();
++#else
++		std::this_thread::yield();
++#endif
++	}
++	static inline void RbPrefetch(const void* p)
++	{
++#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
++		_mm_prefetch((const char*)p, _MM_HINT_T0);
++#elif defined(__GNUC__) || defined(__clang__)
++		__builtin_prefetch(p);
++#else
++		(void)p;
++#endif
++	}
++	// a guest block header's bytes (0x14) prefetched; a hint only (an address outside guest memory isn't touched). The count is a side
++	// effect on purpose: a helper that only prefetches has none, and GCC 13 drops a call to it as if it did nothing (seen in the tests)
++	static uint64 s_rbPrefetched = 0;
++	static inline void RbPrefetchGuest(uint32 a)
++	{
++		if (memory_base && a)
++		{
++			s_rbPrefetched++;
++			RbPrefetch(memory_base + a);
++			RbPrefetch(memory_base + a + 0x13);
++		}
++	}
++
++	// the pool: fn(ctx, begin, end) over [0, count) in pieces; the calling thread takes pieces too, so a job never waits for a worker to
++	// wake (a late worker finds nothing left); Run returns when every piece is done and no worker is still inside the job
++	class RbCopyPool
++	{
++	public:
++		using Fn = void (*)(void* ctx, size_t begin, size_t end);
++		static constexpr sint64 SPIN_NS = 20000;   // a short spin before sleeping (a worker after a job, the caller waiting at the end)
++		~RbCopyPool() { Stop(); }
++		void Start(uint32 threads)
++		{
++			Stop();
++			const uint32 workers = threads > 1 ? (std::min<uint32>)(threads, 16) - 1 : 0;
++			uint64 gen;
++			{
++				std::unique_lock l(m_mx);
++				m_stop = false;
++				m_open = false;
++				gen = m_gen.load();
++			}
++			for (uint32 i = 0; i < workers; i++)
++				m_workers.emplace_back([this, gen] { Worker(gen); });   // the generation at its start: a Stop before it runs is seen
++			m_started++;
++		}
++		void Stop()
++		{
++			if (m_workers.empty())
++				return;
++			{
++				std::unique_lock l(m_mx);
++				m_stop = true;
++				m_gen.fetch_add(1);
++			}
++			m_cv.notify_all();
++			for (auto& t : m_workers)
++				t.join();
++			m_workers.clear();
++			m_stopped++;
++		}
++		uint32 Threads() const { return 1 + (uint32)m_workers.size(); }
++		void Run(size_t count, size_t piece, Fn fn, void* ctx)
++		{
++			if (!count)
++				return;
++			piece = (std::max<size_t>)(piece, 1);
++			const size_t n = (count + piece - 1) / piece;
++			if (m_workers.empty() || n < 2)
++			{
++				fn(ctx, 0, count);
++				return;
++			}
++			{
++				std::unique_lock l(m_mx);
++				m_fn = fn;
++				m_ctx = ctx;
++				m_count = count;
++				m_piece = piece;
++				m_n = n;
++				m_next.store(0);
++				m_done.store(0);
++				m_open = true;
++				m_gen.fetch_add(1);
++			}
++			m_cv.notify_all();
++			Work(fn, ctx, count, piece, n, false);
++			{
++				std::unique_lock l(m_mx);
++				m_open = false;                       // no worker enters from here on
++			}
++			const auto finished = [&] { return m_done.load(std::memory_order_acquire) == n && m_active.load(std::memory_order_acquire) == 0; };
++			const sint64 t0 = NowNs();
++			while (!finished())
++			{
++				if (NowNs() - t0 > SPIN_NS)
++				{
++					std::unique_lock l(m_mx);
++					m_doneCv.wait(l, finished);
++					m_callerSlept++;
++					break;
++				}
++				RbCpuRelax();
++			}
++			m_jobs++;
++		}
++		// counters (the logic thread reads them; the workers' piece count is atomic)
++		uint64 m_jobs = 0, m_callerSlept = 0, m_started = 0, m_stopped = 0;
++		std::atomic<uint64> m_workerPieces{ 0 }, m_workerSlept{ 0 };
++	private:
++		void Work(Fn fn, void* ctx, size_t count, size_t piece, size_t n, bool worker)
++		{
++			size_t i;
++			while ((i = m_next.fetch_add(1, std::memory_order_acq_rel)) < n)
++			{
++				const size_t b = i * piece;
++				fn(ctx, b, (std::min)(count, b + piece));
++				if (worker)
++					m_workerPieces.fetch_add(1, std::memory_order_relaxed);
++				m_done.fetch_add(1, std::memory_order_acq_rel);
++			}
++		}
++		void Worker(uint64 seen)
++		{
++			for (;;)
++			{
++				const sint64 t0 = NowNs();
++				while (m_gen.load(std::memory_order_acquire) == seen)
++				{
++					if (NowNs() - t0 > SPIN_NS)
++					{
++						std::unique_lock l(m_mx);
++						m_cv.wait(l, [&] { return m_gen.load() != seen || m_stop; });
++						m_workerSlept.fetch_add(1, std::memory_order_relaxed);
++						break;
++					}
++					RbCpuRelax();
++				}
++				Fn fn;
++				void* ctx;
++				size_t count, piece, n;
++				{
++					std::unique_lock l(m_mx);
++					if (m_stop)
++						return;
++					seen = m_gen.load();
++					if (!m_open)
++						continue;
++					m_active.fetch_add(1);
++					fn = m_fn;
++					ctx = m_ctx;
++					count = m_count;
++					piece = m_piece;
++					n = m_n;
++				}
++				Work(fn, ctx, count, piece, n, true);
++				m_active.fetch_sub(1, std::memory_order_acq_rel);
++				{
++					std::lock_guard g(m_mx);          // the caller checks under the lock: no lost wake-up
++				}
++				m_doneCv.notify_all();
++			}
++		}
++		std::vector<std::thread> m_workers;
++		std::mutex m_mx;
++		std::condition_variable m_cv, m_doneCv;
++		std::atomic<uint64> m_gen{ 0 };
++		std::atomic<size_t> m_next{ 0 }, m_done{ 0 };
++		std::atomic<uint32> m_active{ 0 };
++		Fn m_fn = nullptr;
++		void* m_ctx = nullptr;
++		size_t m_count = 0, m_piece = 1, m_n = 0;
++		bool m_open = false, m_stop = false;
++	};
++	static RbCopyPool s_rbPool;
++	static uint32 s_rbCopyThreads = 0;                // CEMU_SMASH4_RB_COPY_THREADS as taken (the threads copying, this one included)
++	static uint32 s_rbCopyThreadsDefault = 0;
++	static bool s_rbCopyThreadsSet = false;
++	static uint32 s_rbCopyMin = 64;                   // CEMU_SMASH4_RB_COPY_MIN: a list this long or longer goes to the pool
++	constexpr size_t RB_COPY_PIECE = 16;              // pages a piece (about 6 us of copying)
++	static bool s_rbWwJoin = true;                    // CEMU_SMASH4_RB_WW_JOIN
++	static uint32 s_rbWwSplit = 1;                    // CEMU_SMASH4_RB_WW_SPLIT
++	static uint32 s_rbPageStatsEvery = 60;            // CEMU_SMASH4_RB_PAGE_STATS
++	struct RbDropRange
++	{
++		uint32 start, end;                            // whole pages
++		uint64 pages = 0;                             // dirty pages in it at the live saves (in this period)
++	};
++	static std::vector<RbDropRange> s_rbDrop;         // CEMU_SMASH4_RB_DROP_PAGES (sorted)
++	static bool s_rbDropOn = false;                   // dropped (false: count only)
++	// the default pool size: the threads copying, this one included. Cemu runs the guest on one host thread (the single-core
++	// recompiler) beside its GPU thread, audio and shader compiles; the pool takes one or two more cores for about 0.1 ms a save
++	static uint32 RbCopyThreadsAuto()
++	{
++		const uint32 hw = std::thread::hardware_concurrency();
++		return hw >= 8 ? 3 : hw >= 4 ? 2 : 1;
++	}
++	static void RbCopySettings()
++	{
++		uint32 v = 0;
++		s_rbCopyThreadsDefault = RbCopyThreadsAuto();
++		s_rbCopyThreadsSet = ParseEnv("CEMU_SMASH4_RB_COPY_THREADS", v);
++		s_rbCopyThreads = s_rbCopyThreadsSet ? (std::min<uint32>)((std::max<uint32>)(v, 1), 8) : s_rbCopyThreadsDefault;
++		s_rbCopyMin = 64;
++		if (ParseEnv("CEMU_SMASH4_RB_COPY_MIN", v))
++			s_rbCopyMin = (std::max<uint32>)(v, 1);
++		s_rbWwJoin = !Setting("CEMU_SMASH4_RB_WW_JOIN") || SettingOn("CEMU_SMASH4_RB_WW_JOIN");
++		s_rbWwSplit = 1;
++		if (ParseEnv("CEMU_SMASH4_RB_WW_SPLIT", v))
++			s_rbWwSplit = (std::min<uint32>)((std::max<uint32>)(v, 1), 8);
++		s_rbPageStatsEvery = 60;
++		if (ParseEnv("CEMU_SMASH4_RB_PAGE_STATS", v))
++			s_rbPageStatsEvery = v;
++		s_rbDrop.clear();
++		s_rbDropOn = false;
++		if (const char* d = Setting("CEMU_SMASH4_RB_DROP_PAGES"))
++		{
++			const bool count = !strncmp(d, "count:", 6) || !strncmp(d, "COUNT:", 6);
++			std::vector<Range> r;
++			ParseRanges(count ? d + 6 : d, r, "CEMU_SMASH4_RB_DROP_PAGES");
++			for (auto& x : r)
++			{
++				const uint32 a = (x.start + RB_PAGE - 1) & ~(RB_PAGE - 1), b = x.end & ~(RB_PAGE - 1);
++				if (b > a)
++					s_rbDrop.push_back({ a, b });
++			}
++			std::sort(s_rbDrop.begin(), s_rbDrop.end(), [](const RbDropRange& x, const RbDropRange& y) { return x.start < y.start; });
++			s_rbDropOn = !count && !s_rbDrop.empty();
++		}
++	}
++	static RbDropRange* RbDropOf(uint32 p)
++	{
++		auto it = std::upper_bound(s_rbDrop.begin(), s_rbDrop.end(), p, [](uint32 a, const RbDropRange& r) { return a < r.start; });
++		if (it == s_rbDrop.begin())
++			return nullptr;
++		--it;
++		return p < it->end ? &*it : nullptr;
++	}
++	// the pool for this battle session (0202): started with the session, stopped at its end
++	static void RbPoolSessionStart()
++	{
++		if (s_rbCopyThreads > 1)
++			s_rbPool.Start(s_rbCopyThreads);
++		else
++			s_rbPool.Stop();
++	}
++	static void RbPoolSessionEnd()
++	{
++		s_rbPool.Stop();
++	}
++	struct Rb202Stats
++	{
++		uint64 queries = 0, queryCalls = 0, queryNs = 0, queryMaxNs = 0, queryRetries = 0;
++		uint64 resets = 0, resetCalls = 0, resetNs = 0, resetMaxNs = 0;
++		uint64 saveCopies = 0, saveCopyPages = 0, saveCopyNs = 0, saveCopyMaxNs = 0, saveCopyPooled = 0;
++		uint64 rsLists = 0, rsListNs = 0, rsCopyPages = 0, rsCopyNs = 0, rsCopyMaxNs = 0, rsCopyPooled = 0;
++		uint64 tieRanges = 0, tieBlocks = 0;
++		uint64 statSaves = 0, statPages = 0, statWholeOut = 0, statSame = 0, statRegion[16] = {};
++		uint64 dropped = 0, dropCountSaves = 0;
++	};
++	static Rb202Stats s_rb202;
++	static void Rb202Max(uint64& m, uint64 v) { m = (std::max)(m, v); }
++	// runs of regions the write watch takes in one call: consecutive in the regions' order and touching (pend == the next pstart)
++	struct RbWwRun
++	{
++		uint32 pstart, pend;
++		size_t first, last;                           // its regions
++	};
++	static std::vector<RbWwRun> s_rbWwRuns;
++	static void RbWwBuildRuns()
++	{
++		s_rbWwRuns.clear();
++		for (size_t i = 0; i < s_rbRegions.size(); i++)
++		{
++			const RbRegion& r = s_rbRegions[i];
++			if (s_rbWwJoin && !s_rbWwRuns.empty() && s_rbWwRuns.back().pend == r.pstart && r.pend > r.pstart &&
++				s_rbWwRuns.back().pend > s_rbWwRuns.back().pstart)
++			{
++				s_rbWwRuns.back().pend = r.pend;
++				s_rbWwRuns.back().last = i;
++			}
++			else
++				s_rbWwRuns.push_back({ r.pstart, r.pend, i, i });
++		}
++	}
++	// the slices the calls take: each run whole, or cut into CEMU_SMASH4_RB_WW_SPLIT pieces (whole pages)
++	struct RbWwSlice
++	{
++		uint32 start, end;
++		size_t run;
++		bool ok;
++		std::vector<void*> out;
++	};
++	static std::vector<RbWwSlice> s_rbWwSlices;
++	static void RbWwBuildSlices()
++	{
++		RbWwBuildRuns();
++		const uint32 split = s_rbPool.Threads() > 1 ? s_rbWwSplit : 1;
++		size_t n = 0;
++		for (size_t j = 0; j < s_rbWwRuns.size(); j++)
++		{
++			const RbWwRun& r = s_rbWwRuns[j];
++			const uint32 pages = (r.pend - r.pstart) / RB_PAGE;
++			const uint32 k = pages >= split * 64 ? split : 1;
++			for (uint32 i = 0; i < k; i++)
++			{
++				if (n >= s_rbWwSlices.size())
++					s_rbWwSlices.emplace_back();
++				RbWwSlice& s = s_rbWwSlices[n++];
++				s.start = r.pstart + (uint32)((uint64)pages * i / k) * RB_PAGE;
++				s.end = i + 1 == k ? r.pend : r.pstart + (uint32)((uint64)pages * (i + 1) / k) * RB_PAGE;
++				s.run = j;
++				s.ok = false;
++				s.out.clear();
++			}
++		}
++		s_rbWwSlices.resize(n);
++	}
++	static void RbWwQuerySlices(void*, size_t b, size_t e)
++	{
++		for (size_t i = b; i < e; i++)
++		{
++			RbWwSlice& s = s_rbWwSlices[i];
++			s.out.clear();
++			s.ok = MemMapper::GetWrittenPages(memory_base + s.start, s.end - s.start, true, s.out);
++		}
++	}
++	static void RbWwResetSlices(void*, size_t b, size_t e)
++	{
++		for (size_t i = b; i < e; i++)
++		{
++			RbWwSlice& s = s_rbWwSlices[i];
++			s.ok = MemMapper::ResetWrittenPages(memory_base + s.start, s.end - s.start);
++		}
++	}
++	// the regions' written pages since the last query or reset, in the regions' order, reset as they're read (WRITE_WATCH_FLAG_RESET);
++	// false when a call fails (failed: that region's index)
++	static bool RbWwQuery(std::vector<void*>& out, size_t& failed)
++	{
++		const sint64 t0 = NowNs();
++		RbWwBuildSlices();
++		if (s_rbWwSlices.size() > 1 && s_rbPool.Threads() > 1 && s_rbWwSplit > 1)
++			s_rbPool.Run(s_rbWwSlices.size(), 1, RbWwQuerySlices, nullptr);
++		else
++			RbWwQuerySlices(nullptr, 0, s_rbWwSlices.size());
++		s_rb202.queryCalls += s_rbWwSlices.size();
++		bool ok = true;
++		for (size_t i = 0; i < s_rbWwSlices.size() && ok; i++)
++		{
++			RbWwSlice& s = s_rbWwSlices[i];
++			if (s.ok)
++			{
++				out.insert(out.end(), s.out.begin(), s.out.end());
++				continue;
++			}
++			// the run (or slice) failed: its regions asked one by one, as 0201 did, up to the first that fails
++			s_rb202.queryRetries++;
++			const RbWwRun& r = s_rbWwRuns[s.run];
++			for (size_t g = r.first; g <= r.last && ok; g++)
++			{
++				const RbRegion& rg = s_rbRegions[g];
++				const uint32 a = (std::max)(rg.pstart, s.start), z = (std::min)(rg.pend, s.end);
++				if (z <= a && rg.pend > rg.pstart)
++					continue;
++				s_rb202.queryCalls++;
++				if (!MemMapper::GetWrittenPages(memory_base + a, z - a, true, out))
++				{
++					failed = g;
++					ok = false;
++				}
++			}
++		}
++		const uint64 dt = (uint64)(NowNs() - t0);
++		s_rb202.queries++;
++		s_rb202.queryNs += dt;
++		Rb202Max(s_rb202.queryMaxNs, dt);
++		return ok;
++	}
+ 	static void RbWwResetRegions()
+ 	{
+-		for (auto& r : s_rbRegions)
+-			MemMapper::ResetWrittenPages(memory_base + r.pstart, r.pend - r.pstart);
++		const sint64 t0 = NowNs();
++		RbWwBuildSlices();
++		if (s_rbWwSlices.size() > 1 && s_rbPool.Threads() > 1 && s_rbWwSplit > 1)
++			s_rbPool.Run(s_rbWwSlices.size(), 1, RbWwResetSlices, nullptr);
++		else
++			RbWwResetSlices(nullptr, 0, s_rbWwSlices.size());
++		const uint64 dt = (uint64)(NowNs() - t0);
++		s_rb202.resetCalls += s_rbWwSlices.size();
++		s_rb202.resets++;
++		s_rb202.resetNs += dt;
++		Rb202Max(s_rb202.resetMaxNs, dt);
++	}
++	// 0202: each chain's blocks as the last walk found them, by (heap, chain offset): a walk prefetches the one RB_HC_AHEAD further on
++	static std::unordered_map<uint64, std::vector<uint32>> s_rbHcHist;
++	static std::vector<uint32> s_rbHcHistNext;
++	constexpr size_t RB_HC_AHEAD = 16;
++	static std::vector<uint32>& RbHcHistOf(uint32 heap, uint32 off) { return s_rbHcHist[((uint64)heap << 8) | off]; }
++	static inline void RbHcAhead(const std::vector<uint32>& hist, size_t n, uint32 lo, uint32 hi)
++	{
++		if (n < hist.size())
++		{
++			const uint32 a = hist[n];
++			if (a >= lo && a + 0x14 <= hi && a + 0x14 > a)
++				RbPrefetchGuest(a);
++		}
++	}
++	static inline void RbHcAheadStart(const std::vector<uint32>& hist, uint32 lo, uint32 hi)
++	{
++		for (size_t i = 0; i < RB_HC_AHEAD && i < hist.size(); i++)
++			RbHcAhead(hist, i, lo, hi);
++	}
++
++	// 0202: a save's copies: each page's pre-image from the mirror (when the save keeps a delta), then the mirror from memory
++	struct RbSaveCopyJob
++	{
++		const uint32* pages;
++		uint8* pre;
++	};
++	static void RbSaveCopyRange(void* c, size_t b, size_t e)
++	{
++		const RbSaveCopyJob& j = *(const RbSaveCopyJob*)c;
++		for (size_t i = b; i < e; i++)
++		{
++			uint8* m = RbMirror(RbPageIndex(j.pages[i]));
++			if (j.pre)
++				memcpy(j.pre + i * RB_PAGE, m, RB_PAGE);
++			memcpy(m, memory_base + j.pages[i], RB_PAGE);
++		}
++	}
++	static void Rb202SaveCopy(const std::vector<uint32>& pages, uint8* pre)
++	{
++		const sint64 t0 = NowNs();
++		RbSaveCopyJob j{ pages.data(), pre };
++		if (pages.size() >= s_rbCopyMin && s_rbPool.Threads() > 1)
++		{
++			s_rbPool.Run(pages.size(), RB_COPY_PIECE, RbSaveCopyRange, &j);
++			s_rb202.saveCopyPooled++;
++		}
++		else
++			RbSaveCopyRange(&j, 0, pages.size());
++		const uint64 dt = (uint64)(NowNs() - t0);
++		s_rb202.saveCopies++;
++		s_rb202.saveCopyPages += pages.size();
++		s_rb202.saveCopyNs += dt;
++		Rb202Max(s_rb202.saveCopyMaxNs, dt);
+ 	}
++	// 0202: a sampled live save's pages, before its copies (the mirror still holds each page as the last save that took it left it)
++	static void Rb202PageStats(const std::vector<uint32>& pages)
++	{
++		RbExMerge();
++		s_rb202.statSaves++;
++		for (uint32 p : pages)
++		{
++			s_rb202.statPages++;
++			for (size_t g = 0; g < s_rbRegions.size() && g < 16; g++)
++				if (p >= s_rbRegions[g].pstart && p < s_rbRegions[g].pend)
++				{
++					s_rb202.statRegion[g]++;
++					break;
++				}
++			bool kept = false;
++			RbSpans(p, [&](uint32, uint32) { kept = true; });
++			if (!kept)
++				s_rb202.statWholeOut++;
++			const sint32 idx = RbPageIndex(p);
++			if (idx >= 0 && memcmp(memory_base + p, RbMirror(idx), RB_PAGE) == 0)
++				s_rb202.statSame++;
++		}
++	}
++	static uint64 s_rb202Collects = 0;                // RbCollectDirty calls (the drop counts' divisor)
+ 
+ 	// the region pages written since the last save, each once
+ 	static void RbCollectDirty(std::vector<uint32>& pages, bool verify)
+@@ -5126,11 +5625,22 @@ namespace Smash4Probe
+ 			std::fill(s_rbStamp.begin(), s_rbStamp.end(), 0);
+ 			s_rbStampGen = 1;
+ 		}
++		s_rb202Collects++;
+ 		auto add = [&](uint32 p) {
+ 			const sint32 i = RbPageIndex(p);
+ 			if (i < 0 || s_rbStamp[i] == s_rbStampGen)
+ 				return false;
+ 			s_rbStamp[i] = s_rbStampGen;
++			if (!s_rbDrop.empty())                    // 0202: CEMU_SMASH4_RB_DROP_PAGES (counted; dropped unless count:)
++				if (RbDropRange* dr = RbDropOf(p))
++				{
++					dr->pages++;
++					if (s_rbDropOn)
++					{
++						s_rb202.dropped++;
++						return false;
++					}
++				}
+ 			pages.push_back(p);
+ 			return true;
+ 		};
+@@ -5140,18 +5650,17 @@ namespace Smash4Probe
+ 		if (s_rbWatch)
+ 		{
+ 			const sint64 t0 = NowNs();
+-			for (auto& r : s_rbRegions)
++			// 0202: one call per run of touching regions (RbWwQuery), the pages in the regions' order as before
++			s_rbWwBuf.clear();
++			size_t failed = 0;
++			const bool ok = RbWwQuery(s_rbWwBuf, failed);
++			for (void* hp : s_rbWwBuf)
++				add((uint32)((uint8*)hp - memory_base));
++			if (!ok)
+ 			{
+-				s_rbWwBuf.clear();
+-				if (!MemMapper::GetWrittenPages(memory_base + r.pstart, r.pend - r.pstart, true, s_rbWwBuf))
+-				{
+-					Log("[rb] the write watch failed on region {}: comparing with the mirror from now on", r.name);
+-					s_rbWatch = false;
+-					verify = true;
+-					break;
+-				}
+-				for (void* hp : s_rbWwBuf)
+-					add((uint32)((uint8*)hp - memory_base));
++				Log("[rb] the write watch failed on region {}: comparing with the mirror from now on", s_rbRegions[failed].name);
++				s_rbWatch = false;
++				verify = true;
+ 			}
+ 			s_rbSt.watchNs += NowNs() - t0;
+ 		}
+@@ -5163,7 +5672,7 @@ namespace Smash4Probe
+ 				for (uint32 p = r.pstart; p < r.pend; p += RB_PAGE)
+ 				{
+ 					const sint32 i = (sint32)(r.firstPage + (p - r.pstart) / RB_PAGE);
+-					if (s_rbStamp[i] == s_rbStampGen || memcmp(memory_base + p, RbMirror(i), RB_PAGE) == 0)
++					if (s_rbStamp[i] == s_rbStampGen || (s_rbDropOn && RbDropOf(p)) || memcmp(memory_base + p, RbMirror(i), RB_PAGE) == 0)
+ 						continue;
+ 					add(p);
+ 					if (s_rbWatch)
+@@ -5404,13 +5913,9 @@ namespace Smash4Probe
+ 				d->pages.assign(pages.begin(), pages.end());
+ 				d->pre.resize(pages.size() * (size_t)RB_PAGE);
+ 			}
+-			for (size_t i = 0; i < pages.size(); i++)
+-			{
+-				uint8* m = RbMirror(RbPageIndex(pages[i]));
+-				if (d)
+-					memcpy(d->pre.data() + i * RB_PAGE, m, RB_PAGE);
+-				memcpy(m, memory_base + pages[i], RB_PAGE);
+-			}
++			if (live && s_rbPageStatsEvery && k % s_rbPageStatsEvery == 0)
++				Rb202PageStats(pages);                // 0202: sampled, before the copies
++			Rb202SaveCopy(pages, d ? d->pre.data() : nullptr); // 0202: the same copies, on the pool from CEMU_SMASH4_RB_COPY_MIN pages
+ 			if (d)
+ 				d->deltaValid = true;
+ 			if (live && s_rbScanEvery && k % s_rbScanEvery == 0)
+@@ -5480,6 +5985,18 @@ namespace Smash4Probe
+ 
+ 	// back to the start of frame f, from the start of frame F (after RbSave(F)); the deltas f .. F-1 are spent
+ 	static std::vector<uint32> s_rbRestoredTmp;
++	// 0202: the restore's page list first (which pre-image each page takes: the oldest), then the copies, on the pool from
++	// CEMU_SMASH4_RB_COPY_MIN pages: every page of the list is a different page, so the bytes are the same in any order
++	static std::vector<const uint8*> s_rbRestoreSrc;
++	static void RbRestoreCopyRange(void*, size_t b, size_t e)
++	{
++		for (size_t i = b; i < e; i++)
++		{
++			const uint32 p = s_rbRestoredTmp[i];
++			RbRestorePage(p, s_rbRestoreSrc[i]);
++			memcpy(RbMirror(RbPageIndex(p)), memory_base + p, RB_PAGE);
++		}
++	}
+ 
+ 	static bool RbRestore(uint64 f, uint64 F, uint64& pagesOut)
+ 	{
+@@ -5489,6 +6006,8 @@ namespace Smash4Probe
+ 		s_rbRestoredTmp.clear();
+ 		s_rbMergeBase = -1;                           // 0063 (a restore follows a live save: nothing is waiting)
+ 		// the oldest pre-image of each page wins: frames f, f+1, ... in order, each page once
++		const sint64 tList = NowNs();                 // 0202
++		s_rbRestoreSrc.clear();
+ 		s_rbStampGen++;
+ 		for (uint64 k = f; k < F; k++)
+ 		{
+@@ -5500,13 +6019,28 @@ namespace Smash4Probe
+ 				if (idx < 0 || s_rbStamp[idx] == s_rbStampGen)
+ 					continue;
+ 				s_rbStamp[idx] = s_rbStampGen;
+-				RbRestorePage(p, d.pre.data() + i * RB_PAGE);
+-				memcpy(RbMirror(idx), memory_base + p, RB_PAGE);
+ 				pagesOut++;
+ 				s_rbRestoredTmp.push_back(p);
++				s_rbRestoreSrc.push_back(d.pre.data() + i * RB_PAGE);
+ 			}
+ 			d.deltaValid = false;
+ 		}
++		const sint64 tCopy = NowNs();
++		if (s_rbRestoredTmp.size() >= s_rbCopyMin && s_rbPool.Threads() > 1)
++		{
++			s_rbPool.Run(s_rbRestoredTmp.size(), RB_COPY_PIECE, RbRestoreCopyRange, nullptr);
++			s_rb202.rsCopyPooled++;
++		}
++		else
++			RbRestoreCopyRange(nullptr, 0, s_rbRestoredTmp.size());
++		{
++			const sint64 tEnd = NowNs();
++			s_rb202.rsLists++;
++			s_rb202.rsListNs += (uint64)(tCopy - tList);
++			s_rb202.rsCopyPages += s_rbRestoredTmp.size();
++			s_rb202.rsCopyNs += (uint64)(tEnd - tCopy);
++			Rb202Max(s_rb202.rsCopyMaxNs, (uint64)(tEnd - tCopy));
++		}
+ 		// our own writes aren't the game's: the write watch starts over (the save before this took everything earlier)
+ 		if (s_rbWatch)
+ 			RbWwResetRegions();
+@@ -9467,6 +10001,8 @@ namespace Smash4Probe
+ 	// library's per-frame buffers the same way.
+ 	static bool s_rbExBlockOn = true;
+ 	static std::map<std::tuple<uint32, uint32, uint8>, std::pair<uint32, uint32>> s_rbExBlock;
++	static std::vector<decltype(s_rbExBlock)::iterator> s_rbTieIt;            // 0202: each range's tie, found once
++	static std::vector<std::pair<std::pair<uint32, uint32>, bool>> s_rbTieBlk; // 0202: the heap's tied blocks (data, size) and their verdicts
+ 	static std::vector<RbHeap> s_rbHeapCheckList;   // the heaps checked: in the snapshot and whole at the session's first check (0023)
+ 	static void RbValidateHeapEx()
+ 	{
+@@ -9490,20 +10026,43 @@ namespace Smash4Probe
+ 			{
+ 				// 0139: no walk before this restore: every range tied already is checked at its block; any not tied: the walk below
+ 				const sint64 t0 = NowNs();
++				// 0202: each range's tie looked up once (0139 looked twice), each tied block checked once and its header prefetched
++				// first: RbHcTieLocalOk reads only the heap's words, which nothing writes meanwhile, so a block's verdict is the
++				// same for every range tied to it (the counts stay per range)
+ 				bool allTied = true;
++				s_rbTieIt.clear();
+ 				for (const RbEx* e : cand)
+-					allTied = allTied && s_rbExBlock.count(std::make_tuple(e->start, e->end, e->kind));
++				{
++					auto it = s_rbExBlock.find(std::make_tuple(e->start, e->end, e->kind));
++					if (it == s_rbExBlock.end())
++					{
++						allTied = false;
++						break;
++					}
++					s_rbTieIt.push_back(it);
++				}
+ 				if (allTied)
+ 				{
+-					for (const RbEx* e : cand)
++					s_rbTieBlk.clear();
++					for (auto& it : s_rbTieIt)
++						s_rbTieBlk.push_back({ it->second, false });
++					std::sort(s_rbTieBlk.begin(), s_rbTieBlk.end());
++					s_rbTieBlk.erase(std::unique(s_rbTieBlk.begin(), s_rbTieBlk.end()), s_rbTieBlk.end());
++					for (auto& b : s_rbTieBlk)
++						if (b.first.first >= lo + 0x14 && b.first.first <= hi)
++							RbPrefetchGuest(b.first.first - 0x14);
++					for (auto& b : s_rbTieBlk)
++						b.second = RbHcTieLocalOk(h.start, lo, hi, b.first.first, b.first.second);
++					s_rb202.tieRanges += s_rbTieIt.size();
++					s_rb202.tieBlocks += s_rbTieBlk.size();
++					for (auto& it : s_rbTieIt)
+ 					{
+-						const auto key = std::make_tuple(e->start, e->end, e->kind);
+-						const auto& blk = s_rbExBlock[key];
+ 						s_rbHcTiesLocal++;
+-						if (!RbHcTieLocalOk(h.start, lo, hi, blk.first, blk.second))
++						const auto v = std::lower_bound(s_rbTieBlk.begin(), s_rbTieBlk.end(), std::make_pair(it->second, false));
++						if (!v->second)
+ 						{
+ 							s_rbHcTiesLocalBad++;
+-							drop.insert(key);
++							drop.insert(it->first);
+ 						}
+ 					}
+ 					s_rbHcTiesNs += (uint64)(NowNs() - t0);
+@@ -9519,11 +10078,17 @@ namespace Smash4Probe
+ 			{
+ 				s_rbHcUsedWalked++;
+ 				uint32 b = memory_readU32(h.start + 0x48);
++				std::vector<uint32>& hist = RbHcHistOf(h.start, 0x48);   // 0202: the blocks ahead prefetched
++				RbHcAheadStart(hist, lo, hi);
++				s_rbHcHistNext.clear();
+ 				for (uint32 n = 0; b && n < 2000000 && b >= lo && b < hi; n++)
+ 				{
++					RbHcAhead(hist, n + RB_HC_AHEAD, lo, hi);
++					s_rbHcHistNext.push_back(b);
+ 					blocks.push_back({ b + 0x14, memory_readU32(b + 4) });
+ 					b = memory_readU32(b + 0xC);
+ 				}
++				hist.swap(s_rbHcHistNext);
+ 			}
+ 			if (!std::is_sorted(blocks.begin(), blocks.end()))
+ 				std::sort(blocks.begin(), blocks.end());
+@@ -9714,12 +10279,26 @@ namespace Smash4Probe
+ 	// found, the frame and the heap's chains around it, and rollbacks stop for the session (CEMU_SMASH4_RB_HEAP_CHECK=0: no checks).
+ 	static uint64 s_rbHeapChecks = 0;
+ 	static bool s_rbHeapCheckBuilt = false;
++	static bool RbHeapChainWalk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why,
++		std::vector<std::pair<uint32, uint32>>* used, const std::vector<uint32>& hist, std::vector<uint32>& seen);
++	// 0202: the walk prefetches the blocks the walk before found (RB_HC_AHEAD on): the same reads in the same order, the same verdict
+ 	static bool RbHeapChainOk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why,
+ 		std::vector<std::pair<uint32, uint32>>* used = nullptr)
+ 	{
++		std::vector<uint32>& hist = RbHcHistOf(heap, off);
++		s_rbHcHistNext.clear();
++		const bool ok = RbHeapChainWalk(heap, off, lo, hi, why, used, hist, s_rbHcHistNext);
++		hist.swap(s_rbHcHistNext);
++		return ok;
++	}
++	static bool RbHeapChainWalk(uint32 heap, uint32 off, uint32 lo, uint32 hi, std::string& why,
++		std::vector<std::pair<uint32, uint32>>* used, const std::vector<uint32>& hist, std::vector<uint32>& seen)
++	{
++		RbHcAheadStart(hist, lo, hi);
+ 		uint32 b = memory_readU32(heap + off), prev = 0;
+ 		for (uint32 n = 0; b; n++)
+ 		{
++			RbHcAhead(hist, n + RB_HC_AHEAD, lo, hi);
+ 			if (n > 2000000)
+ 			{
+ 				why = fmt::format("{} chain: over 2000000 blocks (a cycle?)", off == 0x40 ? "free" : "used");
+@@ -9730,6 +10309,7 @@ namespace Smash4Probe
+ 				why = fmt::format("{} chain: block 0x{:08x} (after 0x{:08x}) outside the heap 0x{:08x}-0x{:08x}", off == 0x40 ? "free" : "used", b, prev, lo, hi);
+ 				return false;
+ 			}
++			seen.push_back(b);                        // 0202
+ 			const uint32 back = memory_readU32(b + 8), sz = memory_readU32(b + 4);
+ 			s_rbHcBlocks++;                           // 0060
+ 			if (back != prev)
+@@ -10622,6 +11202,49 @@ namespace Smash4Probe
+ 			s_rbLcSavesUsed++;
+ 		s_rbLcMaxBlocks = std::max<uint64>(s_rbLcMaxBlocks, used);
+ 	}
++	// 0202: where the save's and the restore's time goes, every 600 frames (ms per call; the copies with their pages and threads)
++	static void Rb202Log(const char* when)
++	{
++		Rb202Stats& s = s_rb202;
++		const auto avg = [](uint64 ns, uint64 n) { return n ? ns / 1e6 / n : 0.0; };
++		std::string regions;
++		for (size_t g = 0; g < s_rbRegions.size() && g < 16; g++)
++			regions += fmt::format("{}{} {:.1f}", g ? ", " : "", s_rbRegions[g].name, s.statSaves ? (double)s.statRegion[g] / s.statSaves : 0.0);
++		std::string drop;
++		for (auto& d : s_rbDrop)
++		{
++			drop += fmt::format("{}0x{:08x}-0x{:08x} {:.1f}", drop.empty() ? "" : ", ", d.start, d.end, s_rb202Collects ? (double)d.pages / s_rb202Collects : 0.0);
++			d.pages = 0;
++		}
++		const double msPage = s.saveCopyPages ? s.saveCopyNs / 1e6 / s.saveCopyPages : 0.0;
++		Log("[rb] {} session {} frame {}: 0202: the write watch: queries {} ({} calls each, {} runs of {} regions; CEMU_SMASH4_RB_WW_JOIN={}, "
++			"_WW_SPLIT={}) {:.3f} ms avg ({:.3f} max; asked again region by region {}), resets {} (restores' and 0029's undo; {} calls each) "
++			"{:.3f} ms avg ({:.3f} max); a save's copies {} ({:.0f} pages avg) {:.3f} ms avg ({:.3f} max, {:.4f} ms a page), on the pool {} "
++			"(CEMU_SMASH4_RB_COPY_THREADS={}{}, from CEMU_SMASH4_RB_COPY_MIN={} pages); a restore's pages: the list {:.3f} ms avg, the copies "
++			"{:.3f} ms avg ({:.3f} max, {:.0f} pages avg), on the pool {} of {}; the pool's jobs {} (pieces by its workers {}, the workers slept "
++			"{} times, this thread {}); 0025's ties {} ranges at {} blocks ({:.1f} ranges a block); the heap walks' blocks prefetched {}; pages at {} sampled live saves "
++			"(CEMU_SMASH4_RB_PAGE_STATS={}): {:.1f} avg, by region {}; wholly left out {:.1f}, the same bytes as the mirror {:.1f}; "
++			"CEMU_SMASH4_RB_DROP_PAGES {}",
++			when, s_sessionIndex, s_frame, s.queries, s.queries ? (double)s.queryCalls / s.queries : 0.0, s_rbWwRuns.size(), s_rbRegions.size(),
++			s_rbWwJoin ? "on" : "0", s_rbWwSplit, avg(s.queryNs, s.queries), s.queryMaxNs / 1e6, s.queryRetries, s.resets,
++			s.resets ? (double)s.resetCalls / s.resets : 0.0, avg(s.resetNs, s.resets), s.resetMaxNs / 1e6, s.saveCopies,
++			s.saveCopies ? (double)s.saveCopyPages / s.saveCopies : 0.0, avg(s.saveCopyNs, s.saveCopies), s.saveCopyMaxNs / 1e6, msPage,
++			s.saveCopyPooled, s_rbPool.Threads(), s_rbCopyThreadsSet ? "" : fmt::format(" by default, of {} host threads", std::thread::hardware_concurrency()),
++			s_rbCopyMin, avg(s.rsListNs, s.rsLists), avg(s.rsCopyNs, s.rsLists), s.rsCopyMaxNs / 1e6, s.rsLists ? (double)s.rsCopyPages / s.rsLists : 0.0,
++			s.rsCopyPooled, s.rsLists, s_rbPool.m_jobs, s_rbPool.m_workerPieces.load(), s_rbPool.m_workerSlept.load(), s_rbPool.m_callerSlept,
++			s.tieRanges, s.tieBlocks, s.tieBlocks ? (double)s.tieRanges / s.tieBlocks : 0.0, s_rbPrefetched, s.statSaves, s_rbPageStatsEvery,
++			s.statSaves ? (double)s.statPages / s.statSaves : 0.0, regions.empty() ? std::string("-") : regions,
++			s.statSaves ? (double)s.statWholeOut / s.statSaves : 0.0, s.statSaves ? (double)s.statSame / s.statSaves : 0.0,
++			s_rbDrop.empty() ? std::string("unset (nothing dropped)") : fmt::format("{} (pages a save in each: {}; {} dropped in all, about "
++			"{:.3f} ms a save of copies at this period's rate)", s_rbDropOn ? "on" : "count:", drop, s.dropped,
++			s_rb202Collects ? msPage * s.dropped / s_rb202Collects : 0.0));
++		s_rb202 = Rb202Stats();
++		s_rb202Collects = 0;
++		s_rbPrefetched = 0;
++		s_rbPool.m_jobs = s_rbPool.m_callerSlept = 0;
++		s_rbPool.m_workerPieces = 0;
++		s_rbPool.m_workerSlept = 0;
++	}
+ 	static void RbTagLog(const char* when)
+ 	{
+ 		Log("[rb] {} session {} frame {}: 0043: teardowns / frees held in a re-run's first step {} (the tag set to the restored point at {} "
+@@ -10638,6 +11261,7 @@ namespace Smash4Probe
+ 		RbPtLog(when);                                // 0063
+ 		NcLog(when);                                  // 0186
+ 		RbPsLog(when);                                // 0065
++		Rb202Log(when);                               // 0202
+ 	}
+ 	static void RbLcLog(const char* when)
+ 	{
+@@ -16035,11 +16659,17 @@ namespace Smash4Probe
+ 			return;
+ 		const uint32 lo = memory_readU32(h + 0x18), hi = memory_readU32(h + 0x1C);
+ 		uint32 b = memory_readU32(h + 0x48), n = 0;
++		std::vector<uint32>& hist = RbHcHistOf(h, 0x48);   // 0202: the blocks ahead prefetched (the effect heap's own walk, 0023's too)
++		RbHcAheadStart(hist, lo, hi);
++		s_rbHcHistNext.clear();
+ 		for (; b && n < 2000000 && b >= lo && b < hi && memory_isAddressRangeAccessible(b, 0x14); n++)
+ 		{
++			RbHcAhead(hist, n + RB_HC_AHEAD, lo, hi);
++			s_rbHcHistNext.push_back(b);
+ 			used.push_back({ b + 0x14, memory_readU32(b + 4) });
+ 			b = memory_readU32(b + 0xC);
+ 		}
++		hist.swap(s_rbHcHistNext);
+ 		std::sort(used.begin(), used.end());
+ 	}
+ 	static bool RbPbInEx(uint32 a)
+@@ -19109,7 +19739,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0201";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0202";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19152,6 +19782,8 @@ namespace Smash4Probe
+ 	                                                     // 0201: the room battle's start at a fixed session
+ 	                                                     // frame, the descriptor's "room.gate" (a 0200 PC
+ 	                                                     // starts it when the room's message comes): 0101-0201
++	                                                     // 0202: the save / restore made cheaper (host-side
++	                                                     // only: the same state either way): 0101-0202
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19161,7 +19793,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0201"
++#define SMASH4_PATCH_LAST "0202"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -27581,6 +28213,9 @@ namespace Smash4Probe
+ 			s_csLog.flush();
+ 		}
+ 		s_rbSession = false;
++		RbPoolSessionEnd();                           // 0202: the copy pool's threads end with the session
++		s_rbHcHist.clear();
++		s_rbPrefetched = 0;
+ 		s_rbAttrib = false;
+ 		s_rbRerun = s_rbInStepNow = s_rbSkipClose = false;
+ 		s_rbWin = false;
+@@ -27767,6 +28402,10 @@ namespace Smash4Probe
+ 			RbWwResetRegions();
+ 		s_rbFirstFrame = F;
+ 		s_rbSession = true;
++		s_rb202 = Rb202Stats();                       // 0202: the pool for this session, the counters from zero
++		s_rb202Collects = 0;
++		s_rbHcHist.clear();
++		RbPoolSessionStart();
+ 		{
+ 			std::vector<std::pair<std::string, uint64>> drop;
+ 			PPCInterpreter_hleCallCounts(drop, true);    // 0036: the census starts with the session
+@@ -28080,6 +28719,7 @@ namespace Smash4Probe
+ 			if (ParseEnv("CEMU_SMASH4_RB_HEAP_WALK_EVERY", v))
+ 				s_rbHcWalkEvery = std::min<uint32>(std::max<uint32>(v, 1), 100000);
+ 		}
++		RbCopySettings();                             // 0202
+ 		s_fjOn = SettingOn("CEMU_SMASH4_FXJUMP");     // 0061; 0118: watch (1 / 2 taken as watch)
+ 		RbFdParse(Setting("CEMU_SMASH4_FXDRAWS")); // 0063
+ 		s_rbSaveReachOn = !Setting("CEMU_SMASH4_RB_RERUN_SAVES") || !IEq(Setting("CEMU_SMASH4_RB_RERUN_SAVES"), "all"); // 0063
+@@ -34035,6 +34675,18 @@ namespace Smash4Probe
+ 			Log("[rb] 0063: re-run saves no later rollback goes back to {}; presents timed (late ones counted every 600 frames); 0025 takes "
+ 				"0023's used blocks from its walk before the restore", s_rbSaveReachOn ? "merged into the batch's next made save "
+ 				"(CEMU_SMASH4_RB_RERUN_SAVES=reach)" : "made all the same (CEMU_SMASH4_RB_RERUN_SAVES=all)");
++			Log("[rb] 0202: the write watch {}{}; the page copies {} (from CEMU_SMASH4_RB_COPY_MIN={} pages a list; this PC has {} host threads); "
++				"pages counted {}; CEMU_SMASH4_RB_DROP_PAGES {}; heap walks prefetch the blocks the walk before found, 0025's ties a block once",
++				s_rbWwJoin ? "asked once per run of touching regions (CEMU_SMASH4_RB_WW_JOIN on), each call reading and resetting (WRITE_WATCH_FLAG_RESET)"
++				: "asked region by region (CEMU_SMASH4_RB_WW_JOIN=0, as 0201)", s_rbWwSplit > 1 ? fmt::format(", each run cut into {} slices on the "
++				"copy pool (CEMU_SMASH4_RB_WW_SPLIT={})", s_rbWwSplit, s_rbWwSplit) : std::string(""), s_rbCopyThreads > 1 ? fmt::format("on {} "
++				"threads, this one included (CEMU_SMASH4_RB_COPY_THREADS={}{})", s_rbCopyThreads, s_rbCopyThreads, s_rbCopyThreadsSet ? "" : ", the "
++				"default") : fmt::format("on this thread only (CEMU_SMASH4_RB_COPY_THREADS={}{})", s_rbCopyThreads, s_rbCopyThreadsSet ? "" :
++				", the default here"), s_rbCopyMin, std::thread::hardware_concurrency(), s_rbPageStatsEvery ? fmt::format("every {}th live save "
++				"(CEMU_SMASH4_RB_PAGE_STATS)", s_rbPageStatsEvery) : std::string("never (CEMU_SMASH4_RB_PAGE_STATS=0)"), s_rbDrop.empty() ?
++				std::string("unset (nothing dropped)") : fmt::format("{} {} ranges ({} pages): {}", s_rbDropOn ? "DROPS the whole pages of" :
++				"counts (count:) the pages of", s_rbDrop.size(), [] { uint64 n = 0; for (auto& d : s_rbDrop) n += (d.end - d.start) / RB_PAGE; return n; }(),
++				[] { std::string t; for (auto& d : s_rbDrop) t += fmt::format(" 0x{:08x}-0x{:08x}", d.start, d.end); return t; }()));
+ 			Log("[rb] 0060: the model instances of render data 0046 tears down {}; heap checks {}; a rollback's parts timed", s_rbRdDeferFrames ?
+ 				fmt::format("released {} frames after the rollback (CEMU_SMASH4_RB_RD_DEFER={})", s_rbRdDeferFrames, s_rbRdDeferFrames) :
+ 				std::string("released at the teardown (CEMU_SMASH4_RB_RD_DEFER=0)"), !s_rbHeapCheckOn ? "off (CEMU_SMASH4_RB_HEAP_CHECK=0)" :
