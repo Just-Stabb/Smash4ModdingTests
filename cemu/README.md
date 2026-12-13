@@ -10167,6 +10167,29 @@ and the world's step at init + 1230 in all four runs; B1's path in the tests.
   check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
 - Sent as `cemu-smash4-0201-friend-kit-F6.zip` (sha1 6cd2f238...), built ahead of 0202 at the user's request to test the fix.
 
+### Build record: 0202 - 0203 (the cheaper save / restore; the room start sync the base game's local one)
+
+- Kit 0201's field run: G1 opened the room battle at session frame 60 on both PCs and GekkoNet found no desync (the checksum logs
+  identical to the match end), but the world stood still at 61 - 1289 (1229 frames, about 20.5 s) and the match ended at battle
+  frame 1518 with both fighters at 0 damage and no loser. 0203 traced it to the base game's internet start sync [0x10338E10]
+  (mode 0): its ping / pong / start messages are dropped by 0189, so 0x029F2468 timed the stations out after 20 s (the logs'
+  `70 00 02` from 0x029F2628 at +20.0 s) and state 6 came 30 frames later. 0203's B1 (0x029F348C) takes a marked room battle's
+  object to the local mode 1, which starts at the init on both PCs and waits for no message. The guest's own-first select order
+  was found to be the base game's (0x02868E0C in the room's menu mode 0x17), not a regression.
+- 0202 (built here for the first time): the write watch joined over touching regions, the page copies on a host thread pool,
+  the heap walks prefetched; the same state saved and restored.
+- Actions run 49161670816 (7520bcd): success. Kit artifact 16696932331 (sha256 6f6a54e9...); main artifact 16696294409 (sha256
+  35907f07...). Cemu.exe sha1 306f2ec3... in both.
+- built-from-commit 7520bcd; patches-applied ends with 0203 (103 patches); the F* bats match the repo and the guide is
+  docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0203`; the exe holds `CEMU_SMASH4_ROOM_START_SYNC`,
+  `CEMU_SMASH4_RB_COPY_THREADS` and `CEMU_SMASH4_RB_WW_JOIN`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): B1 0x029F348C (0x2C090001), W1 0x029F304C
+  (0x9421FFA8), the timeout 0x029F252C (0x3B600014), the error call 0x029F2628.
+- Fresh tree before the push (bc8d94b; the merge differs only in docs): 103 patches applied; the store test (with
+  TestCopy0202 and TestStartSync0203) and the net mapping test passed; 0 of 3111 sites differ and check_loaded_words 0 ERROR on
+  both exes; 300 bats, 0 ERROR.
+- Sent as `cemu-smash4-0203-friend-kit-F6.zip` (sha1 53857d3f...).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
