@@ -158,7 +158,9 @@ wasn't converted (they would land on the one before). `LAST_PARTICLE_SET_COLOR` 
 EffectModule vt+0x300: the last effect record's +0x160, not the `set_color` path) -> the command of the same
 name (0-1, as vanilla Smash 4's); when every call of an effect in the fighter's scripts is followed by the same
 colour it is baked into the bank instead and the command dropped (`tools/ultimate_tints.py`: Squirtle's speed
-line, (0.4, 1, 0.5) green). A `LAST_EFFECT_SET_COLOR` after one of the fighter-tinted effects below is divided
+line, (0.4, 1, 0.5) green); one set per costume (`if INT_COLOR == N`: Incineroar's Darkest Lariat, eight colours) is
+decided in game instead, a Float_Var_Compare on COSTUME (0x0F000500) == N around it, and not baked (port_check E8). A
+`LAST_EFFECT_SET_COLOR` after one of the fighter-tinted effects below is divided
 by the tint (Ultimate's replaces it; the bank has it baked in). `EFFECT_DETACH_KIND` -> `EFFECT_DETACH_KIND`
 (neutral air's burst detaches and plays out after the move). Read from Ultimate's executable below.
 Not yet in the scripts: FLASH / BURN_COLOR, `EffectModule::set_disable_render_offset_last` /

@@ -603,6 +603,12 @@ DYNAMIC_CONDS = {}
 COLOR_PARITY = 0x0F000501
 DYNAMIC_CONDS.update({'FIGHTER_INSTANCE_WORK_ID_INT_COLOR) % 2 != 0': ('float', COLOR_PARITY, 0, 1.0),
                       'FIGHTER_INSTANCE_WORK_ID_INT_COLOR) % 2 == 0': ('float', COLOR_PARITY, 0, 0.0)})
+# one costume: INT_COLOR == N -> the variable COSTUME (0x0F000500: c00 = 0 ... c07 = 7), Float_Var_Compare == N
+# (Incineroar's Darkest Lariat: a LAST_PARTICLE_SET_COLOR per costume; before incineroar_v3 every test was false and
+# costume 0's colour was baked into the bank for all eight). An older executable reads 0: costume 0's branch
+COSTUME_VAR = 0x0F000500
+DYNAMIC_CONDS.update({'FIGHTER_INSTANCE_WORK_ID_INT_COLOR) == %d' % n: ('float', COSTUME_VAR, 0, float(n))
+                      for n in range(8)})
 
 
 def dynamic_var(cond):

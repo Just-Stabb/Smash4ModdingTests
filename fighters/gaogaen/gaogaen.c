@@ -37488,17 +37488,45 @@ void func_2318()
 void func_2319()
 {
     gao_s_lariat = 0;                       // Alolan Whip
+    gao_s_early = 0;
+    gao_s_rate = 1.0f;
     func_22(0x23d, 0, 1.0f);
     func_78(func_2320);
 }
 
-// Alolan Whip: the toss; special pressed during it picks the Lariat. At its cancel frame (Ultimate's SpecialSThrow
-// 80, vl byte 2) or its end, the hit (0x161), not Bowser's jump (0x15F)
+// Alolan Whip: the toss, then the hit (0x161), not Bowser's jump (0x15F). Ultimate's SPECIAL_S_THROW loop (lua2cpp
+// 0x72058223b0): special pressed before the returning opponent is in the lariat area -> the Shoulder once he is;
+// pressed in it -> the Lariat at once, its motion rate special_s_lariat_motion_rate_min - _max by how far into the
+// area (|push pos - area pos| / the area's length); not pressed -> his Failure (no motion slot for it here: the
+// Shoulder). Here the opponent doesn't travel: the area is the toss's last GAO_S_AREA frames before its cancel frame
+// (Ultimate's SpecialSThrow 80, vl byte 2: the hand-off)
 void func_2320()
 {
-    if (ControlModule(0x2710, 0x1))
+    float f;
+    f = MotionModuleF(0x1);
+    if (ControlModule(0x2710, 0x1) && gao_s_lariat == 0)
     {
-        gao_s_lariat = 0x1;
+        if (f < GAO_S_HANDOFF - GAO_S_AREA)
+        {
+            gao_s_early = 0x1;
+        }
+        else if (gao_s_early == 0)
+        {
+            gao_s_lariat = 0x1;
+            gao_s_rate = (f - (GAO_S_HANDOFF - GAO_S_AREA)) / GAO_S_AREA_FRAMES;
+            if (gao_s_rate > 1.0f)
+            {
+                gao_s_rate = 1.0f;
+            }
+            gao_s_rate = GAO_S_RATE_MIN + (GAO_S_RATE_MAX - GAO_S_RATE_MIN) * gao_s_rate;
+            func_16(0x161, 0);
+            return 0x1;
+        }
+    }
+    if (gao_s_early && f >= GAO_S_HANDOFF - GAO_S_AREA)
+    {
+        func_16(0x161, 0);
+        return 0x1;
     }
     if (CancelModule(0x2713) == 0x1 || MotionModule(0x2712))
     {
@@ -37541,9 +37569,9 @@ void func_2324()
 
 void func_2325()
 {
-    if (gao_s_lariat)                       // Alolan Whip: SpecialSLariat / SpecialSShoulder
+    if (gao_s_lariat)                       // Alolan Whip: SpecialSLariat (at its motion rate) / SpecialSShoulder
     {
-        func_22(0x239, 0, 1.0f);
+        func_22(0x239, 0, gao_s_rate);
     }
     else
     {
@@ -38072,6 +38100,7 @@ void func_2356()
             if (var0 != 0x50000000)
             {
                 AttackModule(0x271d, 0, 0x1a, var0, 0, 0);
+                gao_rv_hit = gao_rv_on;     // Revenge: the Lariat / Shoulder landed (Ultimate's hits, here a throw)
             }
         }
         // Alolan Whip: the throw lets go here; Bowser's hop off the landing (vl 0x600000b / c) left out
@@ -38424,16 +38453,21 @@ void gao_n_loop()
 }
 
 // -- Cross Chop (status 0x154): SpecialHiStart (0x241) / SpecialAirHiStart (0x245), the hover SpecialAirHiTurn
-// (0x225), the dive SpecialAirHiFall (0x211) and the landing SpecialHiBound (0x219). Ultimate's param_special_hi:
-// the stick back past special_hi_lr_stick_x at the start turns him; the ground start rises by its animation
-// (motion_list flag 0x4; in the air from frame 6, Ultimate's SA_SET), the air one at special_air_hi_start_y_mul
-// of that (GAO_HI_AIR_VY: the rise's height x 0.3 with special_air_hi_accel_y) and special_air_hi_start_x_mul of
-// his speed; the hover falls special_air_hi_turn_accel_y up to special_air_hi_turn_speed_y_max and brakes
-// special_air_hi_turn_brake_x, until its frame 10 (FALL_TYPE_CHECK); the dive goes special_air_hi_fall_speed at
-// special_air_hi_fall_vector degrees (_for_air when the move started in the air) until he lands or catches a
-// ledge; the start's armor (damage! DAMAGE_NO_REACTION_MODE_DAMAGE_POWER 11.99, frames 4 - 16): DamageModule 3
+// (0x225), the dive SpecialAirHiFall (0x211) and the bound SpecialHiBound (0x219). Ultimate's param_special_hi and
+// status code (lua2cpp_gaogaen): the stick back past special_hi_lr_stick_x at the start turns him; the ground start
+// rises by its animation (motion_list flag 0x4; in the air from frame 6, Ultimate's SA_SET); the air one keeps
+// special_air_hi_start_y_mul of his vertical speed (SPECIAL_HI main 0x7205807440) and special_air_hi_start_x_mul of
+// his horizontal, then rises from FLAG_MOVE_TRANS (frame 9: GAO_HI_AIR_VY with special_air_hi_accel_y; the rise is
+// the common super_jump_punch code's, not in the dump: derived); the hover falls special_air_hi_turn_accel_y up to
+// special_air_hi_turn_speed_y_max and brakes special_air_hi_turn_brake_x, until its frame 10 (FALL_TYPE_CHECK: the
+// stick back past 0.6 picks the steeper fall_2, the turn loop 0x720581cad0); the dive goes special_air_hi_fall_speed
+// at special_air_hi_fall_vector / _fall_2_vector degrees (_for_air when the move started in the air) until he lands
+// or catches a ledge; landing, the bound throws him back up (special_hi_bound_speed_x / _y, brake_x) and its landing
+// is LandingFallSpecial for special_hi_end_landing_frame (its end in the air SpecialFall); the start's armor
+// (damage! DAMAGE_NO_REACTION_MODE_DAMAGE_POWER 11.99, frames 4 - 16): DamageModule 3
 int gao_hi_phase;
 int gao_hi_air_start;
+int gao_hi_fall2;
 float gao_hi_vx;
 
 int gao_hi_pre()
@@ -38474,6 +38508,7 @@ void gao_hi_main()
 {
     gao_hi_phase = 0;
     gao_hi_air_start = 0;
+    gao_hi_fall2 = 0;
     if (global18 == 0x2)
     {
         gao_hi_air_start = 0x1;
@@ -38488,7 +38523,7 @@ void gao_hi_main()
     {
         KineticModule(0, 0);
         GroundModule(0x2710, 0x5);
-        KineticModule(0x11, 0x1, 0);
+        KineticModule(0x11, 0x1, KineticModuleF(0x1, 0xffffffff) * GAO_HI_START_Y_MUL);
         KineticModule(0xf, 0x1, 0);
         KineticModule(0xb, 0x1);
         KineticModule(0x11, 0x3, gao_hi_vx, 0);
@@ -38527,6 +38562,16 @@ void gao_hi_dive()
     {
         vx = GAO_HI_FALL_X_AIR * PostureModuleF(0);
         vy = GAO_HI_FALL_Y_AIR;
+    }
+    if (gao_hi_fall2)
+    {
+        vx = GAO_HI_FALL2_X * PostureModuleF(0);
+        vy = GAO_HI_FALL2_Y;
+        if (gao_hi_air_start)
+        {
+            vx = GAO_HI_FALL2_X_AIR * PostureModuleF(0);
+            vy = GAO_HI_FALL2_Y_AIR;
+        }
     }
     KineticModule(0x11, 0x3, vx, 0);
     KineticModule(0x10, 0x3, 0, 0);
@@ -38596,6 +38641,11 @@ void gao_hi_loop()
         KineticModule(0x11, 0x3, gao_hi_vx, 0);
         if (f >= GAO_HI_TURN_FRAME)
         {
+            // FALL_TYPE_CHECK: the stick held back -> the steeper fall_2
+            if (ControlModuleF(0) * PostureModuleF(0) < -GAO_HI_FALL2_STICK)
+            {
+                gao_hi_fall2 = 0x1;
+            }
             gao_hi_set(0x2);
             gao_hi_dive();
         }
@@ -38609,23 +38659,41 @@ void gao_hi_loop()
         }
         if (global18 == 0)
         {
+            // the bound: back in the air, up and forward (Ultimate's HI_BOUND)
             func_2270();
-            KineticModule(0, 0x6);
-            GroundModule(0x2710, 0x2);
             gao_hi_set(0x3);
+            func_20(0x2);
+            GroundModule(0x2710, 0x5);
+            KineticModule(0, 0);
+            KineticModule(0x11, 0x1, GAO_HI_BOUND_VY);
+            KineticModule(0x11, 0x3, GAO_HI_BOUND_VX * PostureModuleF(0), 0);
+            KineticModule(0x10, 0x3, GAO_HI_BOUND_BRAKE, 0);
+            KineticModule(0xb, 0x3);
             return;
         }
         gao_hi_dive();
         return;
     }
-    if (global18 == 0x2)
+    if (f >= GAO_HI_BOUND_CLIFF && func_56())
     {
-        func_16(0xe, 0);
+        return 0x1;
+    }
+    if (f >= 2.0f && global19 != 0 && global18 == 0)
+    {
+        WorkModule(0, GAO_HI_END_LANDING, 0);   // LandingFallSpecial's length (work float 0)
+        func_16(0x19, 0);
         return;
     }
     if (MotionModule(0x2712))
     {
-        func_16(0, 0);
+        if (global18 == 0)
+        {
+            WorkModule(0, GAO_HI_END_LANDING, 0);
+            func_16(0x19, 0);
+            return;
+        }
+        WorkModule(0, GAO_HI_END_LANDING, 0);
+        func_16(0x10, 0);
     }
 }
 
@@ -38635,14 +38703,15 @@ void gao_hi_end()
 }
 
 // -- Revenge (status 0x155): the stance SpecialLwStart (0x249 / air 0x24D), the counter SpecialLw (0x251 / air
-// 0x231). In the stance's window (Ultimate's FLAG_STANCE_START 8 - STANCE_END 28) he has super armor and a hit
-// costs him nothing (his percent goes back: Ultimate's counter takes no damage); he turns to face the nearest
-// opponent (SpecialLwTurn's REVERSE_LR / SpecialAirLwTurn's REVERSE_LR: PostureModule(0x2) turns the model too) and
-// plays the counter, then has Revenge (gao_rv_*). In the air the stance keeps special_air_lw_speed_y_mul of his
+// 0x231). In the stance's window (Ultimate's FLAG_STANCE_START 8 - STANCE_END 28) Ultimate's stance (lua2cpp
+// 0x7205815a10) sets DamageModule::set_damage_mul_2nd(special_lw_hit_damage_mul 0.4), HitModule::set_hit_stop_mul(
+// special_lw_hit_stop_mul 1.5) and no reaction: here super armor, the hit's damage back off his percent but for
+// 0.4 of it, his hitstop x 1.5 (SELF_HITSTOP 0x0F000044); he turns to face the nearest opponent (SpecialLwTurn's
+// REVERSE_LR: PostureModule(0x2) turns the model too), plays the counter and has Revenge from that hit on (Ultimate's
+// damage callback, main.bin 0xab9ed0: gao_rv_add). In the air the stance keeps special_air_lw_speed_y_mul of his
 // fall speed; the counter falls special_air_lw_hit_accel_y
 int gao_lw_phase;
 float gao_lw_last;
-float gao_lw_taken;
 
 int gao_lw_pre()
 {
@@ -38692,7 +38761,6 @@ void gao_lw_kinetic()
 void gao_lw_main()
 {
     gao_lw_phase = 0;
-    gao_lw_taken = 0;
     gao_lw_last = WorkModuleF(0, 0x0f000117);
     if (global18 == 0x2)
     {
@@ -38701,12 +38769,19 @@ void gao_lw_main()
     func_78(gao_lw_loop);
 }
 
-void gao_lw_counter()
+// the countered hit (d: its full damage): he keeps GAO_LW_HIT_DAMAGE_MUL of it, his hitstop x GAO_LW_HIT_STOP_MUL,
+// Revenge's rate grows by it, the turn (the attacker behind: Ultimate's LW_TURN 0x1EC), the counter
+void gao_lw_counter(float d)
 {
     DamageModule(0xb, 0, 0);
+    WorkModule(0, gao_lw_last + d * GAO_LW_HIT_DAMAGE_MUL, 0x0f000117);
+    WorkModule(0, WorkModuleF(0, 0x0f000044) * GAO_LW_HIT_STOP_MUL, 0x0f000044);
+    gao_rv_add(d);
     if (WorkModuleF(0, 0x0f000010) > 0)
     {
-        PostureModule(0x1);                 // reverse_lr (docs/native-notes.md "Facing"), then the model's turn
+        // SpecialLwTurn's REVERSE_LR / SpecialAirLwTurn's REVERSE_LR, then the counter in this status: reverse_lr
+        // (docs/native-notes.md "Facing"), then the model's turn
+        PostureModule(0x1);
         PostureModule(0x2);
     }
     gao_lw_phase = 0x1;
@@ -38731,9 +38806,7 @@ void gao_lw_loop()
             DamageModule(0xb, 0x1, 0);
             if (p > gao_lw_last + 0.05f)
             {
-                gao_lw_taken += p - gao_lw_last;
-                WorkModule(0, gao_lw_last, 0x0f000117);
-                gao_lw_counter();
+                gao_lw_counter(p - gao_lw_last);
                 return;
             }
         }
@@ -38756,37 +38829,51 @@ void gao_lw_loop()
 void gao_lw_end()
 {
     DamageModule(0xb, 0, 0);
-    if (gao_lw_taken > 0)
-    {
-        gao_rv_on(gao_lw_taken);
-        gao_lw_taken = 0;
-    }
 }
 
-// -- Revenge's power: Ultimate's revenge rate (ExeFS main.bin 0xaba000 - 0xaba260, FighterSpecializer_Gaogaen's
-// counter-hit code): each countered hit adds (1 - (1 - special_lw_revenge_rate_correct_max) x (rate - 1) /
-// (special_lw_revenge_rate_max - 1)) x (special_lw_revenge_rate_base_add + special_lw_revenge_rate_attack_mul_add x
-// the hit's damage) to the rate (1 when he has none), up to special_lw_revenge_rate_max, and sets its timer to
-// special_lw_revenge_time x 60 frames; lost on his next hit or when he takes special_lw_revenge_cancel_percent.
-// Smash 4 has no attack-power op: the trait marker's damage bits (WorkModule int 0x1000008E = 0x4B49xxxx,
-// tools/strike_cave.py / hero_buff_cave.py: 0x20 x1.6 damage / x1.1 knockback, 0x10 x2 damage, both x3.2) stand in,
-// nearest the rate. The aura (gaogaen_revenge_aura on his shoulders, knees and belt: Ultimate's SpecialLwRevenge
-// effect) while it lasts
-int gao_rv_bits;
-float gao_rv_start;
+// -- Revenge's power: Ultimate's FighterSpecializer_Gaogaen code (ExeFS main.bin, read with capstone):
+// - the rate (the damage callback 0xab9ed0): each countered hit adds (1 - (1 - special_lw_revenge_rate_correct_max)
+//   x (rate - 1) / (special_lw_revenge_rate_max - 1)) x (special_lw_revenge_rate_base_add +
+//   special_lw_revenge_rate_attack_mul_add x the hit's damage) to the rate (1 without Revenge; the callback sees
+//   the damage x 0.4 and divides it back by special_lw_hit_damage_mul: the full damage), up to
+//   special_lw_revenge_rate_max, and sets the timer to special_lw_revenge_time x 60 frames;
+// - the power (the status-change callback 0xab9140 -> 0xab9800): entering one of revenge_data's statuses, the
+//   attack power x the rate (AttackModule::set_power_mul_5th: POWER_MUL_5TH, the damage only) and the knockback x
+//   1 + (rate - 1) / (rate_max - 1) x (revenge_data[n].reaction_mul - 1) (set_reaction_mul_3rd: REACTION_MUL_3RD);
+//   the getup / ledge / trip attacks, run, pummel, Cross Chop's start and Alolan Whip's failure: x1; any other
+//   status leaves them as they are (gao_rv_ukind / gao_rv_cat: Smash 4's statuses as Ultimate's);
+// - spent (the same callback) when the status a boosted hit landed in ends (but the getup / ledge / trip attacks,
+//   run, pummel, the side special's start / toss / failure / end, Cross Chop's start, Revenge itself), after
+//   Cross Chop's landing when the dive landed it, after any throw, when 36 % taken (special_lw_revenge_cancel_
+//   percent; the counters don't count) or the timer runs out (0xab8a20), a KO; a whiffed attack status costs
+//   revenge_data[n].sub_sec x 60 frames of the timer;
+// - revenge_off (0xab86f0): rate 1, timer 0, POWER_MUL_5TH / REACTION_MUL_3RD 1, the aura ended.
+// The aura (gaogaen_revenge_aura on his shoulders, knees and belt: Ultimate's SpecialLwRevenge effect) while it lasts
+int gao_rv_on;
 float gao_rv_rate;
 int gao_rv_timer;
+float gao_rv_taken;
+float gao_rv_pct;
+int gao_rv_kind;
+int gao_rv_hit;
+int gao_rv_cont;
 
 void gao_rv_aura(int bone, float z)
 {
     EffectModule(0x2717, 0x343002c, bone, 0, 0, z, 0, 0, 0, 1.0f, 0);
 }
 
-void gao_rv_on(float d)
+void gao_rv_mul(float pw, float re)
+{
+    WorkModule(0, pw, 0x0f0003fa);          // POWER_MUL_5TH (tools/power_mul_cave.py)
+    WorkModule(0, re, 0x0f0003fc);          // REACTION_MUL_3RD
+}
+
+void gao_rv_add(float d)
 {
     float r;
     r = gao_rv_rate;
-    if (r < 1.0f)
+    if (gao_rv_on == 0 || r < 1.0f)
     {
         r = 1.0f;
     }
@@ -38798,56 +38885,338 @@ void gao_rv_on(float d)
     }
     gao_rv_rate = r;
     gao_rv_timer = GAO_RV_TIME;
-    if (r < 1.8f)
+    if (gao_rv_on == 0)
     {
-        gao_rv_bits = 0x20;
+        gao_rv_taken = 0;
+        EffectModule(0x2723, 0x343002c, 0, 0x1);
+        gao_rv_aura(GAO_J_SHOULDER_R, 0);
+        gao_rv_aura(GAO_J_SHOULDER_L, 0);
+        gao_rv_aura(GAO_J_KNEE_R, 0);
+        gao_rv_aura(GAO_J_KNEE_L, 0);
+        gao_rv_aura(GAO_J_HIP, 3.0f);
     }
-    else if (r < 2.6f)
-    {
-        gao_rv_bits = 0x10;
-    }
-    else
-    {
-        gao_rv_bits = 0x30;
-    }
-    gao_rv_start = WorkModuleF(0, 0x0f000117);
-    WorkModule(0x7, 0x4b490000 + gao_rv_bits, 0x1000008e);
-    EffectModule(0x2723, 0x343002c, 0, 0x1);
-    gao_rv_aura(GAO_J_SHOULDER_R, 0);
-    gao_rv_aura(GAO_J_SHOULDER_L, 0);
-    gao_rv_aura(GAO_J_KNEE_R, 0);
-    gao_rv_aura(GAO_J_KNEE_L, 0);
-    gao_rv_aura(GAO_J_HIP, 3.0f);
+    gao_rv_on = 0x1;
 }
 
 void gao_rv_off()
 {
-    gao_rv_bits = 0;
-    gao_rv_rate = 0;
+    gao_rv_on = 0;
+    gao_rv_rate = 1.0f;
     gao_rv_timer = 0;
-    WorkModule(0x7, 0, 0x1000008e);
+    gao_rv_taken = 0;
+    gao_rv_hit = 0;
+    gao_rv_cont = 0;
+    gao_rv_mul(1.0f, 1.0f);
     EffectModule(0x2723, 0x343002c, 0, 0x1);
 }
 
-// every frame (func_82): Revenge spent on the hit that lands (the self "connected this frame" variable,
-// tools/position_vars_cave.py 0x0F0000A1), lost to damage, a KO or its timer; effects that outlive their move ended
-void gao_frame()
+// his status as Ultimate's status kind (the callbacks' numbers; Ultimate's 0x1DC - 0x1EC: lua2cpp_gaogaen's status
+// table, its const_value_table order, fighters/gaogaen/README.md); 0 for one Revenge doesn't know
+int gao_rv_ukind()
 {
-    float p;
-    if (gao_rv_bits)
+    int s;
+    s = global4;
+    if (s == 0x4)
     {
-        p = WorkModuleF(0, 0x0f000117);
-        gao_rv_timer -= 0x1;
-        if (global4 != 0x155 && WorkModuleF(0, 0x0f0000a1) >= 0.5f || p >= gao_rv_start + GAO_RV_CANCEL_PERCENT
-            || p < gao_rv_start - 1.0f || gao_rv_timer <= 0)
+        return 0x4;                         // RUN
+    }
+    if (s == 0x25)
+    {
+        return 0x27;                        // ATTACK (the jab, every hit)
+    }
+    if (s >= 0x27 && s <= 0x2a)
+    {
+        return s + 0x2;                     // ATTACK_DASH, S3, HI3, LW3
+    }
+    if (s == 0x2d)
+    {
+        return 0x2f;                        // ATTACK_S4 (the charge / hold: none)
+    }
+    if (s == 0x30)
+    {
+        return 0x32;                        // ATTACK_LW4
+    }
+    if (s == 0x33)
+    {
+        return 0x35;                        // ATTACK_HI4
+    }
+    if (s == 0x34)
+    {
+        return 0x36;                        // ATTACK_AIR
+    }
+    if (s == 0x3b)
+    {
+        return 0x3d;                        // CATCH_ATTACK
+    }
+    if (s == 0x3e)
+    {
+        return 0x40;                        // THROW
+    }
+    if (s == 0x56)
+    {
+        return 0x59;                        // DOWN_STAND_ATTACK
+    }
+    if (s == 0x75)
+    {
+        return 0x78;                        // CLIFF_ATTACK
+    }
+    if (s == 0x85 || s == 0x87)
+    {
+        return 0x8a;                        // SLIP_STAND_ATTACK
+    }
+    if (s == 0x8c || s == 0x8d || s == 0x91)
+    {
+        return 0x8f;                        // ITEM_THROW (light, dash, heavy)
+    }
+    if (s == 0x92 || s == 0x93 || s == 0x95 || s == 0x97)
+    {
+        return 0x95;                        // ITEM_SWING (jab, tilt, smash, dash)
+    }
+    if (s == 0x152)
+    {
+        return 0x1dc;                       // SPECIAL_N: Darkest Lariat
+    }
+    if (s == 0x153 || s == 0x156 || s == 0x15c || s == 0x15d || s == 0x15f || s == 0x160)
+    {
+        return 0x1dd;                       // SPECIAL_S: Alolan Whip's start / catch
+    }
+    if (s == 0x15e)
+    {
+        return 0x1e1;                       // SPECIAL_S_THROW: the toss
+    }
+    if (s == 0x161)
+    {
+        if (gao_s_lariat)
         {
-            gao_rv_off();
+            return 0x1e3;                   // SPECIAL_S_LARIAT
+        }
+        return 0x1e2;                       // SPECIAL_S_SHOULDER
+    }
+    if (s == 0x154)
+    {
+        if (gao_hi_phase == 0x1)
+        {
+            return 0x1e6;                   // SPECIAL_HI_TURN
+        }
+        if (gao_hi_phase == 0x2)
+        {
+            return 0x1e7;                   // SPECIAL_HI_FALL
+        }
+        if (gao_hi_phase >= 0x3)
+        {
+            return 0x1ea;                   // SPECIAL_HI_BOUND
+        }
+        return 0x1de;                       // SPECIAL_HI: the start
+    }
+    if (s == 0x155)
+    {
+        if (gao_lw_phase == 0x1)
+        {
+            return 0x1eb;                   // SPECIAL_LW_HIT
+        }
+        return 0x1df;                       // SPECIAL_LW
+    }
+    return 0;
+}
+
+// revenge_data's entry of an Ultimate status (the category table at the ExeFS's 0xab9800 callers), -1 for none
+int gao_rv_cat(int k)
+{
+    if (k == 0x27)
+    {
+        return 0;
+    }
+    if (k >= 0x29 && k <= 0x2c)
+    {
+        return k - 0x28;                    // 1 - 4: dash attack, the tilts
+    }
+    if (k == 0x2f)
+    {
+        return 0x5;
+    }
+    if (k == 0x32)
+    {
+        return 0x6;
+    }
+    if (k == 0x35)
+    {
+        return 0x7;
+    }
+    if (k == 0x36)
+    {
+        return 0x8;
+    }
+    if (k == 0x3d)
+    {
+        return 0x9;
+    }
+    if (k == 0x40)
+    {
+        return 0xa;
+    }
+    if (k == 0x8f)
+    {
+        return 0xb;
+    }
+    if (k == 0x95)
+    {
+        return 0xc;
+    }
+    if (k == 0x1dc)
+    {
+        return 0xd;
+    }
+    if (k == 0x1dd || k >= 0x1e1 && k <= 0x1e5)
+    {
+        return 0xe;
+    }
+    if (k >= 0x1e6 && k <= 0x1ea)
+    {
+        return 0xf;
+    }
+    return -1;
+}
+
+// revenge_data[n].reaction_mul and .sub_sec (fighter/gaogaen/param/vl.prc; power_mul is 1.0 in every entry)
+float gao_rv_react(int n)
+{
+    if (n == 0 || n >= 0x5 && n <= 0x7 || n == 0xe)
+    {
+        return GAO_RV_REACT_A;
+    }
+    if (n >= 0x1 && n <= 0x4 || n == 0x8)
+    {
+        return GAO_RV_REACT_B;
+    }
+    if (n == 0xa || n == 0xd)
+    {
+        return GAO_RV_REACT_C;
+    }
+    return 1.0f;
+}
+
+int gao_rv_sub(int n)
+{
+    if (n == 0)
+    {
+        return GAO_RV_SUB_A;
+    }
+    if (n >= 0x1 && n <= 0x4)
+    {
+        return GAO_RV_SUB_B;
+    }
+    if (n >= 0x5 && n <= 0x7 || n >= 0xd && n <= 0xf)
+    {
+        return GAO_RV_SUB_C;
+    }
+    if (n == 0x8 || n == 0xc)
+    {
+        return GAO_RV_SUB_D;
+    }
+    return 0;
+}
+
+// the status-change callback (main.bin 0xab9140), prev / k Ultimate's kinds
+void gao_rv_change(int prev, int k)
+{
+    int n;
+    float r;
+    if (gao_rv_on)
+    {
+        if (gao_rv_hit)
+        {
+            if (prev == 0x59 || prev == 0x78 || prev == 0x8a || prev == 0x4 || prev == 0x3d || prev == 0x1dd
+                || prev == 0x1de || prev == 0x1df || prev == 0x1e1 || prev == 0x1e4 || prev == 0x1e5 || prev == 0x1eb
+                || prev == 0x1ec)
+            {
+            }
+            else if (prev == 0x1e7)
+            {
+                gao_rv_cont = 0x1;          // a dive that landed: kept to the landing's end
+            }
+            else
+            {
+                gao_rv_off();
+                return;
+            }
         }
         else
         {
-            WorkModule(0x7, 0x4b490000 + gao_rv_bits, 0x1000008e);
+            n = gao_rv_cat(prev);
+            if (n == 0xe && k >= 0x1e1 && k <= 0x1e5 || n == 0xf && k >= 0x1e6 && k <= 0x1ea)
+            {
+            }
+            else if (n >= 0)
+            {
+                gao_rv_timer -= gao_rv_sub(n);
+            }
+        }
+        if (prev == 0x40 || prev == 0x1ea && gao_rv_cont)
+        {
+            gao_rv_off();
+            return;
         }
     }
+    gao_rv_hit = 0;
+    if (gao_rv_on == 0)
+    {
+        return;
+    }
+    if (k == 0x59 || k == 0x78 || k == 0x8a || k == 0x1e4 || k == 0x1de || k == 0x4 || k == 0x3d)
+    {
+        gao_rv_mul(1.0f, 1.0f);
+        return;
+    }
+    n = gao_rv_cat(k);
+    if (n >= 0)
+    {
+        r = gao_rv_rate - 1.0f;
+        if (r < 0)
+        {
+            r = 0;
+        }
+        gao_rv_mul(gao_rv_rate, 1.0f + r / (GAO_RV_RATE_MAX - 1.0f) * (gao_rv_react(n) - 1.0f));
+    }
+}
+
+// every frame (func_82): Revenge's status changes, the hit that lands (the self "connected this frame" variable,
+// tools/position_vars_cave.py 0x0F0000A1), the damage he takes, its timer; effects that outlive their move ended
+void gao_frame()
+{
+    float p;
+    int k;
+    k = gao_rv_ukind();
+    if (k != gao_rv_kind)
+    {
+        gao_rv_change(gao_rv_kind, k);
+        gao_rv_kind = k;
+    }
+    p = WorkModuleF(0, 0x0f000117);
+    if (gao_rv_on)
+    {
+        if (WorkModuleF(0, 0x0f0000a1) >= 0.5f)
+        {
+            gao_rv_hit = 0x1;
+        }
+        gao_rv_timer -= 0x1;
+        if (k != 0x1df && k != 0x1eb)
+        {
+            // (the counter's own percent changes aside: the hit, then the 0.6 of it taken back)
+            if (p > gao_rv_pct)
+            {
+                gao_rv_taken += p - gao_rv_pct;
+            }
+            if (p < 0.5f && gao_rv_pct >= 0.5f)
+            {
+                gao_rv_timer = 0;           // a KO (his percent back to 0)
+            }
+        }
+        if (gao_rv_timer <= 0 || gao_rv_taken >= GAO_RV_CANCEL_PERCENT)
+        {
+            gao_rv_off();
+        }
+    }
+    gao_rv_pct = p;
     // (ids: fighters/gaogaen/gaogaen_effects.json, checked by tools/gaogaen_build.py; off as Ultimate's
     // EFFECT_OFF_KIND(false, true): emission stops, the particles play out)
     // his entry's belt fire (EntryL / R: gaogaen_belt_fire3, endless) and Bowser's Final Smash smoke
@@ -38878,3 +39247,5 @@ void gao_frame()
 // special was pressed during the toss, else SpecialSShoulder (0x235); the throw lets go at the hit's frame
 // (its script's ON_FLAG 0x2100000D, the Throw_Specifier the hit's values: tools/gaogaen_build.py)
 int gao_s_lariat;
+int gao_s_early;
+float gao_s_rate;

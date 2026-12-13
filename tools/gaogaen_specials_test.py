@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
-"""Incineroar (gaogaen) v2 MSC checks: his compiled gaogaen.mscsb run in rolloff_hold_test's MSC interpreter against a
-small model of the game (fighters/gaogaen/README.md "v2").
+"""Incineroar (gaogaen) v3 MSC checks: his compiled gaogaen.mscsb run in rolloff_hold_test's MSC interpreter against a
+small model of the game (fighters/gaogaen/README.md "v2", "v3").
 
   python3 -I tools/gaogaen_specials_test.py [GAOGAEN.mscsb]   (default: compiled now from fighters/gaogaen/gaogaen.c)
 
 The model: the status functions are called as the game does (main, then the loop each frame, the end at the change); a
 status change is func_16 -> global11 (func_79: StatusModule(3, status)), recorded; the motion frame / end, the
-special button, the stick, the situation, his percent (0x0F000117), the nearest opponent's side (0x0F000010) and "a
-hit landed this frame" (0x0F0000A1) are the test's. Every other call answers 0. Checked:
- 1. Revenge: super armor (DamageModule 0xB, 1) only on the stance's frames 8 - 27; a hit there puts his percent back,
-    turns him (reverse_lr, then the model: PostureModule 1 / 2) to an opponent behind (not one in front) and plays the
-    counter (0x251 ground, 0x231 air); its end gives the power: the trait marker 0x1000008E = 0x4B49xxxx with the
-    damage bits by the rate (x1.6 / x2 / x3.2) and the aura on five joints; the next hit that lands, 36 % taken or a
-    KO end it (marker 0, aura off); no hit, no power;
- 2. Cross Chop: ground start 0x241 (air at 6), the hover 0x225 at the start's end, the dive 0x211 at the hover's 10 at
-    Ultimate's vector (4.7 at 302 degrees; from the air 5.3 at 307, start 0x245), the bound 0x219 on landing, Wait at its
-    end; the stick back turns him at the start; the start's armor (DamageModule 0xB, 3, 11.99) on frames 4 - 15 only;
- 3. Alolan Whip: the toss (0x15E) goes to the hit status 0x161 (not Bowser's jump 0x15F) at its end; special pressed
-    during it plays SpecialSLariat (0x239), else SpecialSShoulder (0x235); the toss's exit keeps the catch for 0x161;
+special button, the stick, his vertical speed, the situation, the float work variables (his percent 0x0F000117, the
+nearest opponent's side 0x0F000010, "a hit landed this frame" 0x0F0000A1, SELF_HITSTOP 0x0F000044; written ones kept:
+POWER_MUL_5TH 0x0F0003FA, REACTION_MUL_3RD 0x0F0003FC, work float 0) are the test's. Every other call answers 0. Checked:
+ 1. Revenge: super armor (DamageModule 0xB, 1) only on the stance's frames 8 - 27; a hit there costs him 0.4 of its
+    damage (special_lw_hit_damage_mul), his hitstop x 1.5, turns him (reverse_lr, then the model: PostureModule 1 / 2)
+    to an opponent behind (not one in front), plays the counter (0x251 ground, 0x231 air), starts Revenge (Ultimate's
+    rate, the aura on five joints); the counter itself unboosted and its damage not counted; then each of
+    revenge_data's statuses gets damage x rate / knockback x 1 + (rate - 1) / 2 x (reaction_mul - 1), the x1 ones x1,
+    the others leave them; spent at the end of a status a hit landed in (but the exceptions; Cross Chop's dive at the
+    bound's end), after a throw, 36 % taken, a KO, 3600 frames; a whiffed attack costs its sub_sec; stacking with the
+    correction; no hit, no power;
+ 2. Cross Chop: ground start 0x241 (air at 6), the air start keeping 0.3 of his vertical speed, the hover 0x225 at the
+    start's end, the dive 0x211 at the hover's 10 at Ultimate's vector (4.7 at 302 degrees; from the air 5.3 at 307;
+    the stick back at the hover: fall_2's 285 / 294), the bound 0x219 on landing back in the air (1.3 up, 1.0 forward,
+    brake 0.02), its landing LandingFallSpecial 35 frames, its end in the air SpecialFall; the stick back turns him at
+    the start; the start's armor (DamageModule 0xB, 3, 11.99) on frames 4 - 15 only;
+ 3. Alolan Whip: the toss (0x15E) goes to the hit status 0x161 (not Bowser's jump 0x15F); special pressed before the
+    lariat area (the toss's last 24 / 2.8 frames before 80) -> the Shoulder (0x235) at the area, in it -> the Lariat
+    (0x239) at once at motion rate 1 - 2 by how far in, none -> the Shoulder at 80; the toss's exit keeps the catch;
  4. Darkest Lariat: the stick moves him 0.075 a frame up to 0.5 (world X), brakes 0.01 without it;
  5. the sweep: the entry's belt fire killed outside the entry motions only; the chop's effects outside the dive.
 """
@@ -37,7 +44,8 @@ import rolloff_hold_test as R  # noqa: E402
 SRC = os.path.join(ROOT, 'fighters', 'gaogaen', 'gaogaen.c')
 PROBLEMS = []
 AURA, FIRE3, CHOP = 0x343002C, 0x3430017, (0x343001A, 0x343001B, 0x343001C)
-PCT, SIDE, HIT_NOW, MARKER = 0x0F000117, 0x0F000010, 0x0F0000A1, 0x1000008E
+PCT, SIDE, HIT_NOW, HITSTOP = 0x0F000117, 0x0F000010, 0x0F0000A1, 0x0F000044
+POWER_5TH, REACTION_3RD = 0x0F0003FA, 0x0F0003FC   # tools/power_mul_cave.py
 
 
 def check(name, ok, detail=''):
@@ -59,9 +67,13 @@ class Game:
         self.frame, self.end, self.motion = 0.0, False, 0
         self.special_pressed = False
         self.situation = 0
-        self.lr, self.rot, self.stick_x = 1.0, 1.0, 0.0
-        self.pct, self.side, self.hit_now = 30.0, 0.0, 0.0
+        self.lr, self.rot, self.stick_x, self.vy = 1.0, 1.0, 0.0, 0.0
+        self.f = {PCT: 30.0, SIDE: 0.0, HIT_NOW: 0.0, HITSTOP: 10.0}
         self.calls, self.status, self.ints = [], [], {}
+
+    pct = property(lambda self: self.f[PCT], lambda self, v: self.f.__setitem__(PCT, v))
+    side = property(lambda self: self.f[SIDE], lambda self, v: self.f.__setitem__(SIDE, v))
+    hit_now = property(lambda self: self.f[HIT_NOW], lambda self, v: self.f.__setitem__(HIT_NOW, v))
 
     def sys(self, sid, a):
         self.calls.append((sid, list(a)))
@@ -89,12 +101,14 @@ class Game:
             else:
                 self.rot = self.lr
             return 0
+        if sid == 0x11 and a == [1, 0xFFFFFFFF]:             # KineticModuleF(1, -1): his vertical speed
+            return f2i(self.vy)
         if sid == 0xF and a == [0]:
             return f2i(self.stick_x)
         if sid == 0x17 and len(a) == 2 and a[0] == 0:
-            return f2i({PCT: self.pct, SIDE: self.side, HIT_NOW: self.hit_now}.get(a[1], 0.0))
-        if sid == 0x16 and len(a) == 3 and a[0] == 0 and a[2] == PCT:
-            self.pct = i2f(a[1])
+            return f2i(self.f.get(a[1], 0.0))
+        if sid == 0x16 and len(a) == 3 and a[0] == 0:          # WorkModule(0, value, float)
+            self.f[a[2]] = i2f(a[1])
             return 0
         if sid == 0x16 and len(a) == 3 and a[0] == 7:          # WorkModule(7, value, int)
             self.ints[a[2]] = a[1]
@@ -148,103 +162,222 @@ def compiled():
     return out
 
 
+def rv_ready(path, d=10.0):
+    """a Gao with Revenge from a d % counter (rate 1 + 0.5 + 0.075 d), standing (Wait, status 0)"""
+    b = Gao(path)
+    b.situation(0)
+    b.g('global4', 0)
+    b.call('gao_frame')
+    b.call('gao_rv_add', f2i(d))
+    return b
+
+
+def rv_status(b, s, hit=False, **g):
+    """one frame in his status s (globals g: the move's phase), hit: one of his attacks lands"""
+    for k, v in g.items():
+        b.g(k, v)
+    b.g('global4', s)
+    b.gm.hit_now = 1.0 if hit else 0.0
+    b.call('gao_frame')
+    b.gm.hit_now = 0.0
+
+
+def rv_muls(b):
+    return b.gm.f.get(POWER_5TH), b.gm.f.get(REACTION_3RD)
+
+
+# revenge_data's reaction_mul by his status (fighter/gaogaen/param/vl.prc; the statuses as Ultimate's: gao_rv_ukind)
+RV_BOOST = [('jab', 0x25, {}, 1.2), ('dash attack', 0x27, {}, 1.15), ('forward tilt', 0x28, {}, 1.15),
+            ('up tilt', 0x29, {}, 1.15), ('down tilt', 0x2A, {}, 1.15), ('forward smash', 0x2D, {}, 1.2),
+            ('down smash', 0x30, {}, 1.2), ('up smash', 0x33, {}, 1.2), ('aerial', 0x34, {}, 1.15),
+            ('throw', 0x3E, {}, 1.1), ('item throw', 0x8C, {}, 1.0), ('item swing', 0x92, {}, 1.0),
+            ('Darkest Lariat', 0x152, {}, 1.1), ('Alolan Whip start', 0x153, {}, 1.2), ('Alolan Whip toss', 0x15E, {}, 1.2),
+            ('the Lariat', 0x161, {'gao_s_lariat': 1}, 1.2), ('the Shoulder', 0x161, {'gao_s_lariat': 0}, 1.2),
+            ('Cross Chop hover', 0x154, {'gao_hi_phase': 1}, 1.0), ('Cross Chop dive', 0x154, {'gao_hi_phase': 2}, 1.0),
+            ('Cross Chop landing', 0x154, {'gao_hi_phase': 3}, 1.0)]
+RV_ONE = [('run', 0x4, {}), ('pummel', 0x3B, {}), ('getup attack', 0x56, {}), ('ledge attack', 0x75, {}),
+          ('trip attack', 0x85, {}), ('Cross Chop start', 0x154, {'gao_hi_phase': 0})]
+RV_LEFT = [('Wait', 0, {}), ('a jump', 0xB, {}), ('Revenge', 0x155, {'gao_lw_phase': 0}),
+           ('forward smash charge', 0x2B, {})]
+
+
 def revenge(path):
-    for air, behind, hit in ((0, True, 12.0), (0, False, 12.0), (2, True, 30.0), (0, False, 2.0)):
+    for air, behind, hit, pct in ((0, True, 12.0, 30.0), (0, False, 12.0, 30.0), (2, True, 30.0, 30.0),
+                                  (0, False, 2.0, 30.0), (0, False, 1.0, 0.0)):
         b = Gao(path)
         gm = b.gm
         b.situation(air)
         gm.side = 5.0 if behind else -5.0
+        gm.pct = pct
+        b.g('global4', 0x155)
+        b.call('gao_frame')
         b.call('gao_lw_main')
-        armored, counter_at = [], None
+        armored, counter_at, aura, hitstop = [], None, [], None
         for f in range(1, 40):
             gm.frame = float(f)
             if f == 12:
                 gm.pct += hit
             n0 = len(gm.calls)
             b.call('gao_lw_loop')
+            b.call('gao_frame')
             arm = [a for s, a in gm.calls[n0:] if s == 0x24 and a[:2] == [0xB, 1]]
             if arm:
                 armored.append(f)
+            aura += [a for s, a in gm.calls[n0:] if s == 0x1C and a[:2] == [0x2717, AURA]]
             if gm.motion in (0x251, 0x231) and counter_at is None:
                 counter_at = f
+                hitstop = gm.f[HITSTOP]
                 break
-        tag = '%s, opponent %s, %g %%' % ('air' if air else 'ground', 'behind' if behind else 'in front', hit)
-        check('Revenge (%s): super armor on the stance frames 8 - 12 (the hit seen at 12)' % tag, armored == list(range(8, 13)),
-              '%s' % armored)
-        check('Revenge (%s): the hit costs nothing (percent back to 30)' % tag, abs(gm.pct - 30.0) < 1e-3, '%g' % gm.pct)
+        tag = '%s, opponent %s, %g %% at %g %%' % ('air' if air else 'ground', 'behind' if behind else 'in front', hit,
+                                                   pct)
+        check('Revenge (%s): super armor on the stance frames 8 - 12 (the hit seen at 12)' % tag,
+              armored == list(range(8, 13)), '%s' % armored)
+        check('Revenge (%s): he keeps 0.4 of the hit (special_lw_hit_damage_mul)' % tag,
+              abs(gm.pct - (pct + 0.4 * hit)) < 1e-3, '%g' % gm.pct)
+        check('Revenge (%s): his hitstop x 1.5 (special_lw_hit_stop_mul)' % tag, hitstop == 15.0, '%s' % hitstop)
         check('Revenge (%s): the counter %s at the next frame' % (tag, '0x231' if air else '0x251'),
               counter_at == 12 and gm.motion == (0x231 if air else 0x251), '%s %s' % (counter_at, hex(gm.motion)))
         check('Revenge (%s): %s' % (tag, 'turned to him, model too' if behind else 'not turned'),
               (gm.lr, gm.rot) == ((-1.0, -1.0) if behind else (1.0, 1.0)), '%s' % ((gm.lr, gm.rot),))
-        n0 = len(gm.calls)
-        b.call('gao_lw_end')
         r = min(1.5 + 0.075 * hit, 3.0)
-        bits = 0x20 if r < 1.8 else 0x10 if r < 2.6 else 0x30
-        check('Revenge (%s): the power, rate %.2f -> marker 0x%X' % (tag, r, 0x4B490000 + bits),
-              gm.ints.get(MARKER) == 0x4B490000 + bits, hex(gm.ints.get(MARKER, 0)))
-        aura = [a for s, a in gm.calls[n0:] if s == 0x1C and a[:2] == [0x2717, AURA]]
-        check('Revenge (%s): the aura on 5 joints' % tag, sorted(a[2] for a in aura) == [3, 5, 9, 15, 21],
-              '%s' % [a[2] for a in aura])
-        # spent: a hit that lands outside Revenge's status
-        b.g('global4', 0x2A)
-        b.call('gao_frame')
-        check('Revenge (%s): kept while nothing lands' % tag, gm.ints.get(MARKER) == 0x4B490000 + bits)
-        gm.hit_now = 1.0
-        n0 = len(gm.calls)
-        b.call('gao_frame')
-        off = [a for s, a in gm.calls[n0:] if s == 0x1C and a[:2] == [0x2723, AURA]]
-        check('Revenge (%s): the next hit that lands spends it (marker 0, aura off)' % tag,
-              gm.ints.get(MARKER) == 0 and off, hex(gm.ints.get(MARKER, 0)))
-    # lost to 36 % and to a KO
-    for what, pct in (('36 % taken', 30.0 + 36.0), ('a KO (percent back to 0)', 0.0)):
-        b = Gao(path)
-        gm = b.gm
-        b.situation(0)
-        b.call('gao_rv_on', f2i(10.0))
-        b.g('global4', 0)
-        gm.pct = pct
-        b.call('gao_frame')
-        check('Revenge: %s ends the power' % what, gm.ints.get(MARKER) == 0, hex(gm.ints.get(MARKER, 0)))
+        check('Revenge (%s): Revenge on, rate %.3f, the aura on 5 joints' % (tag, r),
+              b.g('gao_rv_on') == 1 and abs(i2f(b.g('gao_rv_rate')) - r) < 1e-4
+              and sorted(a[2] for a in aura) == [3, 5, 9, 15, 21],
+              '%s %g %s' % (b.g('gao_rv_on'), i2f(b.g('gao_rv_rate')), [a[2] for a in aura]))
+        check('Revenge (%s): the counter itself not boosted, its damage not counted' % tag,
+              rv_muls(b) == (None, None) and i2f(b.g('gao_rv_taken')) == 0.0,
+              '%s %g' % (rv_muls(b), i2f(b.g('gao_rv_taken'))))
+        b.call('gao_lw_end')
+        rv_status(b, 0)
+        rv_status(b, 0x2D)
+        p5, p3 = rv_muls(b)
+        check('Revenge (%s): then his forward smash x %.3f damage, x %.4f knockback' % (tag, r, 1 + (r - 1) / 2 * 0.2),
+              p5 is not None and abs(p5 - r) < 1e-4 and abs(p3 - (1 + (r - 1) / 2 * 0.2)) < 1e-4, '%s %s' % (p5, p3))
+    # the power by status (the ExeFS's 0xab9800): x rate damage, 1 + (rate - 1) / 2 x (reaction_mul - 1) knockback
+    r = 2.25
+    for name, s, g, react in RV_BOOST:
+        b = rv_ready(path)
+        rv_status(b, s, **g)
+        p5, p3 = rv_muls(b)
+        want = 1 + (r - 1) / 2 * (react - 1)
+        check('Revenge: %s (0x%X) x %.2f damage, x %.4f knockback' % (name, s, r, want),
+              p5 is not None and abs(p5 - r) < 1e-4 and abs(p3 - want) < 1e-4, '%s %s' % (p5, p3))
+    for name, s, g in RV_ONE:
+        b = rv_ready(path)
+        rv_status(b, 0x2D)
+        rv_status(b, s, **g)
+        check('Revenge: %s (0x%X) not boosted (x 1, Revenge kept)' % (name, s),
+              rv_muls(b) == (1.0, 1.0) and b.g('gao_rv_on') == 1, '%s' % (rv_muls(b),))
+    for name, s, g in RV_LEFT:
+        b = rv_ready(path)
+        rv_status(b, 0x25)
+        rv_status(b, s, **g)
+        check('Revenge: %s (0x%X) leaves the multipliers as they were' % (name, s),
+              rv_muls(b) == (r, 1 + (r - 1) / 2 * 0.2), '%s' % (rv_muls(b),))
+    # spent: the status a boosted hit landed in ends
+    for name, s, g, s2, g2, kept in (('jab', 0x25, {}, 0, {}, False), ('aerial', 0x34, {}, 0, {}, False),
+                                     ('the Lariat', 0x161, {'gao_s_lariat': 1}, 0, {}, False),
+                                     ('Darkest Lariat', 0x152, {}, 0, {}, False),
+                                     ('run', 0x4, {}, 0, {}, True), ('getup attack', 0x56, {}, 0, {}, True),
+                                     ('pummel', 0x3B, {}, 0x3E, {}, True),
+                                     ('Alolan Whip start', 0x153, {}, 0x15E, {}, True),
+                                     ('Cross Chop start', 0x154, {'gao_hi_phase': 0}, 0x154, {'gao_hi_phase': 1}, True),
+                                     ('Cross Chop dive (to its landing)', 0x154, {'gao_hi_phase': 2}, 0x154,
+                                      {'gao_hi_phase': 3}, True)):
+        b = rv_ready(path)
+        rv_status(b, s, hit=True, **g)
+        n0 = len(b.gm.calls)
+        rv_status(b, s2, **g2)
+        off = [a for sid, a in b.gm.calls[n0:] if sid == 0x1C and a[:2] == [0x2723, AURA]]
+        if kept:
+            check('Revenge: a hit landing in %s keeps it' % name, b.g('gao_rv_on') == 1)
+        else:
+            check('Revenge: a hit landing in %s spends it at its end (x 1, aura off)' % name,
+                  b.g('gao_rv_on') == 0 and rv_muls(b) == (1.0, 1.0) and off and abs(i2f(b.g('gao_rv_rate')) - 1) < 1e-6,
+                  '%s %s' % (b.g('gao_rv_on'), rv_muls(b)))
+    b = rv_ready(path)
+    rv_status(b, 0x154, hit=True, gao_hi_phase=2)
+    rv_status(b, 0x154, gao_hi_phase=3)
+    rv_status(b, 0)
+    check('Revenge: the dive\'s hit spent at the landing\'s end', b.g('gao_rv_on') == 0)
+    b = rv_ready(path)
+    rv_status(b, 0x3E)
+    rv_status(b, 0)
+    check('Revenge: any throw ends it (no hit needed)', b.g('gao_rv_on') == 0 and rv_muls(b) == (1.0, 1.0))
+    # a whiffed attack: revenge_data[n].sub_sec x 60 frames of the timer
+    for name, s, g, s2, sub in (('jab', 0x25, {}, 0, 120), ('dash attack', 0x27, {}, 0, 240), ('up tilt', 0x29, {}, 0, 240),
+                                ('forward smash', 0x2D, {}, 0, 300), ('aerial', 0x34, {}, 0, 180),
+                                ('item swing', 0x92, {}, 0, 180), ('Darkest Lariat', 0x152, {}, 0, 300),
+                                ('Alolan Whip start (to Wait)', 0x153, {}, 0, 300),
+                                ('Alolan Whip start (to the toss)', 0x153, {}, 0x15E, 0),
+                                ('the Shoulder', 0x161, {'gao_s_lariat': 0}, 0, 300),
+                                ('Cross Chop dive (to the landing)', 0x154, {'gao_hi_phase': 2}, 0x154, 0),
+                                ('pummel', 0x3B, {}, 0, 0), ('run', 0x4, {}, 0, 0)):
+        b = rv_ready(path)
+        t0 = b.g('gao_rv_timer')
+        rv_status(b, s, **g)
+        rv_status(b, s2, gao_hi_phase=3) if s2 == 0x154 else rv_status(b, s2)
+        t = b.g('gao_rv_timer')
+        check('Revenge: a whiffed %s costs %d frames' % (name, sub), t0 == 3600 and t == t0 - 2 - sub, '%d -> %d' % (t0, t))
+    # 36 % taken (not by the counters), a KO, the timer
+    for what, s, pct, on in (('35.9 % taken: kept', 0, 30.0 + 35.9, 1), ('36 % taken ends it', 0, 30.0 + 36.0, 0),
+                             ('40 % taken in the stance: not counted', 0x155, 70.0, 1),
+                             ('a KO (percent back to 0) ends it', 0, 0.0, 0)):
+        b = rv_ready(path)
+        b.gm.pct = pct
+        rv_status(b, s)
+        check('Revenge: %s' % what, b.g('gao_rv_on') == on, '%s' % b.g('gao_rv_on'))
     # a second counter stacks with the ExeFS's correction (main.bin 0xaba1b4): 10 % then 10 % -> 2.25, then
-    # 2.25 + (1 - 0.5 x 1.25 / 2) x 1.25 = 3.11, capped at 3.0
-    b = Gao(path)
-    gm = b.gm
-    b.situation(0)
-    b.g('global4', 0)
-    b.call('gao_rv_on', f2i(10.0))
-    check('Revenge: one 10 % counter, rate 2.25 -> x2 (0x10)', gm.ints.get(MARKER) == 0x4B490010,
-          hex(gm.ints.get(MARKER, 0)))
-    b.call('gao_rv_on', f2i(10.0))
-    check('Revenge: a second 10 % counter stacks to 3.0 -> x3.2 (0x30)', gm.ints.get(MARKER) == 0x4B490030,
-          hex(gm.ints.get(MARKER, 0)))
+    # 2.25 + (1 - 0.5 x 1.25 / 2) x 1.25 = 3.11, capped at 3.0; the timer back to 3600
+    b = rv_ready(path)
+    check('Revenge: one 10 % counter, rate 2.25', abs(i2f(b.g('gao_rv_rate')) - 2.25) < 1e-5, '%g' % i2f(b.g('gao_rv_rate')))
+    for f in range(100):
+        rv_status(b, 0)
+    b.call('gao_rv_add', f2i(10.0))
+    check('Revenge: a second 10 % counter stacks to 3.0 (capped), the timer back to 3600',
+          abs(i2f(b.g('gao_rv_rate')) - 3.0) < 1e-5 and b.g('gao_rv_timer') == 3600, '%g' % i2f(b.g('gao_rv_rate')))
+    b = rv_ready(path)
+    b.call('gao_rv_add', f2i(2.0))
+    want = 2.25 + (1 - 0.5 * 1.25 / 2) * (0.5 + 0.075 * 2)
+    check('Revenge: 10 %% then 2 %% -> %.4f' % want, abs(i2f(b.g('gao_rv_rate')) - want) < 1e-4, '%g' % i2f(b.g('gao_rv_rate')))
     # the timer: special_lw_revenge_time 60 x 60 frames
     for f in range(3599):
-        b.call('gao_frame')
-    kept = gm.ints.get(MARKER) == 0x4B490030
-    b.call('gao_frame')
-    check('Revenge: kept 3599 frames, ends at 3600 (60 s)', kept and gm.ints.get(MARKER) == 0,
-          '%s %s' % (kept, hex(gm.ints.get(MARKER, 0))))
+        rv_status(b, 0)
+    kept = b.g('gao_rv_on') == 1
+    rv_status(b, 0)
+    check('Revenge: kept 3599 frames, ends at 3600 (60 s)', kept and b.g('gao_rv_on') == 0)
     b = Gao(path)
     gm = b.gm
     b.situation(0)
+    b.g('global4', 0x155)
     b.call('gao_lw_main')
     for f in range(1, 60):
         gm.frame = float(f)
         b.call('gao_lw_loop')
+        b.call('gao_frame')
     b.call('gao_lw_end')
-    check('Revenge: no hit, no power', MARKER not in gm.ints)
+    rv_status(b, 0x2D)
+    check('Revenge: no hit, no power', b.g('gao_rv_on') == 0 and rv_muls(b) == (None, None), '%s' % (rv_muls(b),))
 
 
 def cross_chop(path):
-    for air in (0, 2):
+    import math
+    for air, back, bound_end in ((0, False, 'land'), (2, False, 'land'), (0, True, 'air'), (2, True, 'land')):
+        tag = '%s%s' % ('air' if air else 'ground', ', stick back at the hover' if back else '')
         b = Gao(path)
         gm = b.gm
         b.situation(air)
         gm.stick_x = -0.6
+        gm.vy = -1.0
+        n0 = len(gm.calls)
         b.call('gao_hi_main')
-        check('Cross Chop (%s): the stick back turns him' % ('air' if air else 'ground'), (gm.lr, gm.rot) == (-1.0, -1.0))
-        check('Cross Chop (%s): the start %s' % ('air' if air else 'ground', '0x245' if air else '0x241'),
+        check('Cross Chop (%s): the stick back turns him' % tag, (gm.lr, gm.rot) == (-1.0, -1.0))
+        check('Cross Chop (%s): the start %s' % (tag, '0x245' if air else '0x241'),
               gm.motion == (0x245 if air else 0x241), hex(gm.motion))
+        if air:
+            vy = [i2f(a[2]) for s, a in gm.calls[n0:] if s == 0x10 and a[:2] == [0x11, 1]]
+            check('Cross Chop (air): the start keeps 0.3 of his vertical speed (special_air_hi_start_y_mul)',
+                  vy and abs(vy[0] + 0.3) < 1e-4, '%s' % vy)
         gm.stick_x = 0.0
         arm, rose = [], None
         for f in range(1, 31):
@@ -260,65 +393,93 @@ def cross_chop(path):
             if not air and f == 6:
                 check('Cross Chop (ground): in the air at 6 (func_20(2): its situation set)',
                       bool([a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]]))
-        check('Cross Chop (%s): the armor (11.99) on 4 - 15 only' % ('air' if air else 'ground'), arm == list(range(4, 16)),
-              '%s' % arm)
+        check('Cross Chop (%s): the armor (11.99) on 4 - 15 only' % tag, arm == list(range(4, 16)), '%s' % arm)
         if air:
-            check('Cross Chop (air): the rise at frame 9', rose == 9, '%s' % rose)
-        check('Cross Chop (%s): the hover 0x225 at the start\'s end' % ('air' if air else 'ground'), gm.motion == 0x225,
-              hex(gm.motion))
+            check('Cross Chop (%s): the rise at frame 9' % tag, rose == 9, '%s' % rose)
+        check('Cross Chop (%s): the hover 0x225 at the start\'s end' % tag, gm.motion == 0x225, hex(gm.motion))
         gm.end = False
         b.situation(2)
         for f in range(1, 12):
             gm.frame = float(f)
+            gm.stick_x = -0.7 * gm.lr if back else 0.5 * gm.lr     # back past 0.6 / forward
             n0 = len(gm.calls)
             b.call('gao_hi_loop')
             if gm.motion == 0x211:
                 break
-        check('Cross Chop (%s): the dive 0x211 at the hover\'s 10' % ('air' if air else 'ground'),
-              gm.motion == 0x211 and f == 10, '%s %d' % (hex(gm.motion), f))
-        sp, ang = (5.3, 307.0) if air else (4.7, 302.0)
-        import math
+        gm.stick_x = 0.0
+        check('Cross Chop (%s): the dive 0x211 at the hover\'s 10' % tag, gm.motion == 0x211 and f == 10,
+              '%s %d' % (hex(gm.motion), f))
+        sp, ang = {(0, False): (4.7, 302.0), (2, False): (5.3, 307.0), (0, True): (4.7, 285.0),
+                   (2, True): (5.3, 294.0)}[(air, back)]
         want = (sp * math.cos(math.radians(ang)) * gm.lr, sp * math.sin(math.radians(ang)))
         vx = [i2f(a[2]) for s, a in gm.calls[n0:] if s == 0x10 and a[:2] == [0x11, 3]]
         vy = [i2f(a[2]) for s, a in gm.calls[n0:] if s == 0x10 and a[:2] == [0x11, 1]]
-        check('Cross Chop (%s): the dive at %g / %g degrees (%.2f, %.2f)' % ('air' if air else 'ground', sp, ang, *want),
+        check('Cross Chop (%s): the dive at %g / %g degrees (%.2f, %.2f)' % (tag, sp, ang, *want),
               vx and vy and abs(vx[-1] - want[0]) < 0.01 and abs(vy[-1] - want[1]) < 0.01, '%s %s' % (vx, vy))
         b.situation(0, prev=2)
         gm.frame = 5.0
+        n0 = len(gm.calls)
         b.call('gao_hi_loop')
-        check('Cross Chop (%s): the bound 0x219 on landing' % ('air' if air else 'ground'), gm.motion == 0x219,
-              hex(gm.motion))
-        b.situation(0)
-        gm.end = True
+        k = [(a[:2], round(i2f(a[2]), 4)) for s, a in gm.calls[n0:] if s == 0x10 and len(a) >= 3]
+        check('Cross Chop (%s): the bound 0x219 on landing, back in the air (1.3 up, 1.0 forward, brake 0.02)' % tag,
+              gm.motion == 0x219 and ([0x11, 1], 1.3) in k and ([0x11, 3], round(1.0 * gm.lr, 4)) in k
+              and ([0x10, 3], 0.02) in k and [a for s, a in gm.calls[n0:] if s == 0x1A and a == [0x2710, 0x5]],
+              '%s %s' % (hex(gm.motion), k))
+        b.situation(2, prev=0)
+        gm.frame = 1.0
         b.call('gao_hi_loop')
-        check('Cross Chop (%s): Wait at the bound\'s end' % ('air' if air else 'ground'), gm.status[-1:] == [0],
-              '%s' % gm.status)
+        b.situation(2)
+        for f in range(2, 8):
+            gm.frame = float(f)
+            b.call('gao_hi_loop')
+        check('Cross Chop (%s): the bound goes on in the air' % tag, gm.status == [], '%s' % gm.status)
+        if bound_end == 'land':
+            b.situation(0, prev=2)
+            gm.frame = 8.0
+            b.call('gao_hi_loop')
+            check('Cross Chop (%s): its landing: LandingFallSpecial (0x19), 35 frames' % tag,
+                  gm.status[-1:] == [0x19] and gm.f.get(0) == 35.0, '%s %s' % (gm.status, gm.f.get(0)))
+        else:
+            gm.end = True
+            b.call('gao_hi_loop')
+            check('Cross Chop (%s): its end in the air: SpecialFall (0x10), 35 frames of landing' % tag,
+                  gm.status[-1:] == [0x10] and gm.f.get(0) == 35.0, '%s %s' % (gm.status, gm.f.get(0)))
 
 
 def alolan_whip(path):
-    for press in (True, False):
+    area = 80.0 - 24.0 / 2.8                     # the lariat area: the toss's last 24 / 2.8 frames before its 80
+    for press, want_f, lariat in ((None, 80, False), (40, int(area) + 1, False), (70, int(area) + 1, False),
+                                  (72, 72, True), (74, 74, True), (76, 76, True), (79, 79, True)):
         b = Gao(path)
         gm = b.gm
         b.situation(0)
         b.call('func_2319')
+        at = None
         for f in range(1, 96):
             gm.frame = float(f)
-            gm.special_pressed = press and f == 40
-            gm.end = f == 95
+            gm.special_pressed = press is not None and f == press
+            gm.end = f == 80                     # the toss's hand-off (its cancel frame)
             b.call('func_2320')
             if gm.status:
+                at = f
                 break
-        check('Alolan Whip: the toss goes to the hit status 0x161 (not the jump 0x15F)', gm.status == [0x161],
-              '%s' % [hex(x) for x in gm.status])
+        tag = 'special %s' % ('not pressed' if press is None else 'pressed at %d' % press)
+        check('Alolan Whip (%s): the toss goes to the hit status 0x161 (not the jump 0x15F) at %d' % (tag, want_f),
+              gm.status == [0x161] and at == want_f, '%s at %s' % ([hex(x) for x in gm.status], at))
         b.g('global6', 0x161)
         n0 = len(gm.calls)
         b.call('func_2349')
-        check('Alolan Whip: the toss\'s exit keeps the catch for the hit',
+        check('Alolan Whip (%s): the toss\'s exit keeps the catch for the hit' % tag,
               not [a for s, a in gm.calls[n0:] if s == 0x3B])
+        n0 = len(gm.calls)
         b.call('func_2325')
-        want = 0x239 if press else 0x235
-        check('Alolan Whip: special %s -> %s' % ('pressed' if press else 'not pressed', hex(want)), gm.motion == want,
-              hex(gm.motion))
+        want = 0x239 if lariat else 0x235
+        rate = 1.0 + min(1.0, (press - area) / (14.0 / 2.8)) if lariat else 1.0
+        mm = [a for s, a in gm.calls[n0:] if s == 0x12 and a[:2] == [1, want]]
+        check('Alolan Whip (%s): %s at motion rate %.3f' % (tag, 'the Lariat 0x239' if lariat else 'the Shoulder 0x235',
+                                                              rate),
+              gm.motion == want and mm and abs(i2f(mm[-1][3]) - rate) < 1e-3,
+              '%s %s' % (hex(gm.motion), mm and i2f(mm[-1][3])))
 
 
 def darkest_lariat(path):

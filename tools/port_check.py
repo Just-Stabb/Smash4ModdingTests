@@ -2955,6 +2955,43 @@ def check_effect_scripts(src, ult, rep):
         rep.add('WARN', 'E7 effect-macros', 'known gaps, left out: %s' % ', '.join('%s x%d' % kv for kv in gaps.most_common()))
 
 
+def check_costume_colours(inst, name, src, ult, rep):
+    """E8: Ultimate's per-costume effect colours (`if INT_COLOR == N { LAST_PARTICLE_SET_COLOR }`: Incineroar's Darkest
+    Lariat) are decided in game: effect.bin tests the COSTUME variable (0x0F000500, Float_Var_Compare) and sets each
+    costume's colour. Until incineroar_v3 the translator took every such test as false and costume 0's colour was baked
+    into the bank (tools/ultimate_tints.py): all eight costumes drew c00's red lariat"""
+    dump = src.dump(ult)
+    d = os.path.join(dump, ult) if dump else None
+    if not d or not os.path.isdir(d):
+        return
+    import ultimate_acmd as U
+    want = 0
+    for f in sorted(os.listdir(d)):
+        if not f.endswith('.txt'):
+            continue
+        for fn, body in U.functions(open(os.path.join(d, f)).read()).items():
+            if fn.startswith('effect_') and re.search(r'INT_COLOR\) == \d[^{]*\{[^}]*LAST_PARTICLE_SET_COLOR', body):
+                want += 1
+    if not want:
+        return
+    sc = scripts(inst, 'fighter/%s/script/animcmd/body/effect.bin' % name)
+    if sc is None:
+        return
+    tests = sets = 0
+    for cmds in sc.values():
+        for i, c in enumerate(cmds):
+            if c.name == 'Float_Var_Compare' and c.params and int(c.params[0]) & 0xFFFFFFFF == U.COSTUME_VAR:
+                tests += 1
+                if any(x.name == 'LAST_PARTICLE_SET_COLOR' for x in cmds[i + 1:i + 4]):
+                    sets += 1
+    if not sets:
+        rep.add('ERROR', 'E8 costume-colours', '%d effect script(s) set a colour per costume in Ultimate, effect.bin tests '
+                'no costume (0x0F000500): every costume shows one colour' % want)
+    else:
+        rep.add('INFO', 'E8 costume-colours', '%d effect script(s) with per-costume colours: %d costume tests in effect.bin, '
+                '%d setting a colour' % (want, tests, sets))
+
+
 def effect_heap_estimate(data):
     """bytes a ptcl takes in eft's one effect heap at load (eft's loader 0x04A6CD18: a 0x6E8 object and a copy of
     each program part per shader entry, 4 bytes a shader, 0x34 a set, 0xA00 an emitter; MEMExpHeap blocks: size
@@ -4695,6 +4732,7 @@ def main():
     check_effect_heap(inst, a.name, rep)
     check_cave_hooks(inst, rep)
     check_effect_scripts(src, base['ult'], rep)
+    check_costume_colours(inst, a.name, src, base['ult'], rep)
     check_vec_targets(src, a.name, base['ult'], rep)
     check_tether_latch(a.name, rep)
     check_pull_gravity(a.name, rep)

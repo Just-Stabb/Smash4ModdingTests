@@ -40,26 +40,76 @@ GDIR = os.path.join(ROOT, 'fighters', NAME)
 # Ultimate's vl.prc (fighter/gaogaen/param/vl.prc, ParamLabels' names), param_special_n / _hi / _lw [0]
 DIVE = (4.7, 302.0)               # special_air_hi_fall_speed / _vector
 DIVE_AIR = (5.3, 307.0)           # special_air_hi_fall_speed_for_air / _vector_for_air
+# the stick held back past 0x284f8d34e0 (0.6) at the hover's FALL_TYPE_CHECK (SpecialAirHiTurn's frame 10; the turn
+# loop lua2cpp_gaogaen 0x720581cad0 sets FLAG_FALL_2): the same speeds at special_air_hi_fall_2_vector 285 /
+# _2_vector_for_air 294 (the dive's kinetics 0x7205816750)
+DIVE_2, DIVE_2_AIR = (4.7, 285.0), (5.3, 294.0)
 CONSTS = dict(
     # Darkest Lariat: param_special_n
     GAO_N_ACCEL='0.075f', GAO_N_MAX='0.5f', GAO_N_BRAKE='0.01f', GAO_N_AIR_VY='0.4f', GAO_N_AIR_ACCEL='0.06f',
     GAO_N_AIR_VY_MAX='1.1f',
-    # Cross Chop: param_special_hi; the air start's rise GAO_HI_AIR_VY = sqrt(2 x 0.06 x 15): his ground rise
-    # (SpecialHiStart's root, ~50 units) x special_air_hi_start_y_mul 0.3, from FLAG_MOVE_TRANS (frame 9) with
-    # special_air_hi_accel_y (derived: Ultimate's status code isn't in the dumps)
+    # Cross Chop: param_special_hi; the air start's rise GAO_HI_AIR_VY = sqrt(2 x 0.06 x 15) from FLAG_MOVE_TRANS
+    # (frame 9) with special_air_hi_accel_y: 15 units, 0.3 of his ground rise (SpecialHiStart's root, ~50 units).
+    # Derived: the rise is the common super_jump_punch code's (lua2cpp_common, not in the dumps); the SPECIAL_HI main
+    # (lua2cpp_gaogaen 0x7205807440) uses special_air_hi_start_y_mul on his vertical speed (GAO_HI_START_Y_MUL)
     GAO_HI_LR_STICK='0.3f', GAO_HI_START_X_MUL='0.8f', GAO_HI_AIR_VY='1.34f', GAO_HI_AIR_ACCEL='0.06f',
     GAO_HI_TURN_ACCEL='0.01f', GAO_HI_TURN_VY_MAX='0.3f', GAO_HI_TURN_BRAKE='0.12f', GAO_HI_TURN_FRAME='10.0f',
     GAO_HI_FALL_X='%.4ff' % (DIVE[0] * math.cos(math.radians(DIVE[1]))),
     GAO_HI_FALL_Y='%.4ff' % (DIVE[0] * math.sin(math.radians(DIVE[1]))),
     GAO_HI_FALL_X_AIR='%.4ff' % (DIVE_AIR[0] * math.cos(math.radians(DIVE_AIR[1]))),
     GAO_HI_FALL_Y_AIR='%.4ff' % (DIVE_AIR[0] * math.sin(math.radians(DIVE_AIR[1]))),
+    GAO_HI_FALL2_X='%.4ff' % (DIVE_2[0] * math.cos(math.radians(DIVE_2[1]))),
+    GAO_HI_FALL2_Y='%.4ff' % (DIVE_2[0] * math.sin(math.radians(DIVE_2[1]))),
+    GAO_HI_FALL2_X_AIR='%.4ff' % (DIVE_2_AIR[0] * math.cos(math.radians(DIVE_2_AIR[1]))),
+    GAO_HI_FALL2_Y_AIR='%.4ff' % (DIVE_2_AIR[0] * math.sin(math.radians(DIVE_2_AIR[1]))),
+    GAO_HI_FALL2_STICK='0.6f',
+    # the air start keeps special_air_hi_start_y_mul of his vertical speed (SPECIAL_HI main 0x7205807440: the gravity
+    # energy's set_speed(sum_speed_y x 0.3))
+    GAO_HI_START_Y_MUL='0.3f',
+    # the bound (HI_BOUND main / kinetics 0x7205816750 at 0x181a0): in the air again, special_hi_bound_speed_y 1.3 up,
+    # special_hi_bound_speed_x 1.0 forward braking special_hi_bound_brake_x 0.02; its loop (0x7205819500): a landing
+    # is LandingFallSpecial with special_hi_end_landing_frame 35 (set by SPECIAL_HI main), its end in the air
+    # SpecialFall; ledges from the script's GROUND_CLIFF_CHECK at 16
+    GAO_HI_BOUND_VX='1.0f', GAO_HI_BOUND_VY='1.3f', GAO_HI_BOUND_BRAKE='0.02f', GAO_HI_END_LANDING='35.0f',
+    GAO_HI_BOUND_CLIFF='16.0f',
     # SpecialHiStart's damage! (DAMAGE_NO_REACTION_MODE_DAMAGE_POWER 11.99) frames 4 - 16
     GAO_HI_ARMOR='11.99f', GAO_HI_ARMOR_START='4.0f', GAO_HI_ARMOR_END='16.0f',
     # Revenge: SpecialLwStart's FLAG_STANCE_START 8 / STANCE_END 28; param_special_lw; the timer is
     # special_lw_revenge_time 60 x the ExeFS's 60.0 (main.bin 0xaba084, the float at 0x4471e0c) frames
     GAO_LW_STANCE_START='8.0f', GAO_LW_STANCE_END='28.0f', GAO_LW_AIR_Y_MUL='0.7f', GAO_LW_HIT_ACCEL='0.02f',
     GAO_RV_BASE_ADD='0.5f', GAO_RV_ATTACK_MUL_ADD='0.075f', GAO_RV_RATE_MAX='3.0f', GAO_RV_CANCEL_PERCENT='36.0f',
-    GAO_RV_CORRECT_MAX='0.5f', GAO_RV_TIME='%d' % (60 * 60))
+    GAO_RV_CORRECT_MAX='0.5f', GAO_RV_TIME='%d' % (60 * 60),
+    # v3: the stance's DamageModule::set_damage_mul_2nd(special_lw_hit_damage_mul) / HitModule::set_hit_stop_mul(
+    # special_lw_hit_stop_mul) (lua2cpp_gaogaen 0x7205815a10)
+    GAO_LW_HIT_DAMAGE_MUL='0.4f', GAO_LW_HIT_STOP_MUL='1.5f')
+# Revenge's revenge_data (vl.prc): (sub_sec, power_mul, reaction_mul) by the category the ExeFS's status-change
+# callback (main.bin 0xab9140 / 0xab9800) gives a status: 0 jab, 1 dash attack, 2 - 4 tilts, 5 - 7 smashes, 8 aerials,
+# 9 pummel, 10 throw, 11 item throw, 12 item swing, 13 - 15 neutral / side / up special, 16 Final Smash
+REVENGE_DATA = [(2.0, 1.0, 1.2), (4.0, 1.0, 1.15), (4.0, 1.0, 1.15), (4.0, 1.0, 1.15), (4.0, 1.0, 1.15),
+                (5.0, 1.0, 1.2), (5.0, 1.0, 1.2), (5.0, 1.0, 1.2), (3.0, 1.0, 1.15), (0.0, 1.0, 1.0), (0.0, 1.0, 1.1),
+                (0.0, 1.0, 1.0), (3.0, 1.0, 1.0), (5.0, 1.0, 1.1), (5.0, 1.0, 1.2), (5.0, 1.0, 1.0), (0.5, 1.0, 1.0)]
+# gaogaen.c's gao_rv_react / gao_rv_sub group the entries by value: these are the groups
+RV_REACT = dict(GAO_RV_REACT_A=(1.2, (0, 5, 6, 7, 14)), GAO_RV_REACT_B=(1.15, (1, 2, 3, 4, 8)),
+                GAO_RV_REACT_C=(1.1, (10, 13)))
+RV_SUB = dict(GAO_RV_SUB_A=(2.0, (0,)), GAO_RV_SUB_B=(4.0, (1, 2, 3, 4)), GAO_RV_SUB_C=(5.0, (5, 6, 7, 13, 14, 15)),
+              GAO_RV_SUB_D=(3.0, (8, 12)))
+for _n, (_v, _ix) in RV_REACT.items():
+    assert all(REVENGE_DATA[i][2] == _v for i in _ix)
+    CONSTS[_n] = '%gf' % _v
+for _n, (_v, _ix) in RV_SUB.items():
+    assert all(REVENGE_DATA[i][0] == _v for i in _ix)
+    CONSTS[_n] = '%d' % round(_v * 60)
+assert all(r[1] == 1.0 for r in REVENGE_DATA)               # power_mul: the rate alone
+assert {i for _v, ix in RV_REACT.values() for i in ix} == {i for i, r in enumerate(REVENGE_DATA[:16]) if r[2] != 1.0}
+assert {i for _v, ix in RV_SUB.values() for i in ix} == {i for i, r in enumerate(REVENGE_DATA[:16]) if r[0]}
+# Alolan Whip (param_special_s): the lariat area is special_s_lariat_offset_x 24 units out, its end
+# special_s_lariat_end_offset_x 10, the opponent back at special_s_through_target_return_speed 2.8 a frame: the area
+# is the toss's last 24 / 2.8 frames before its hand-off (Ultimate's SpecialSThrow cancel frame 80), the Lariat's rate
+# from special_s_lariat_motion_rate_min 1.0 to _max 2.0 over (24 - 10) / 2.8 frames into it
+RETURN_SPEED, AREA_X, AREA_END_X = 2.8, 24.0, 10.0
+CONSTS.update(GAO_S_HANDOFF='80.0f', GAO_S_AREA='%.4ff' % (AREA_X / RETURN_SPEED),
+              GAO_S_AREA_FRAMES='%.4ff' % ((AREA_X - AREA_END_X) / RETURN_SPEED), GAO_S_RATE_MIN='1.0f',
+              GAO_S_RATE_MAX='2.0f')
 # Revenge's aura (Ultimate's SpecialLwRevenge effect script: shoulderr / l, kneer / l, feelerca at z 3; feelerca
 # isn't one of his Smash 4 joints: its parent, the hip)
 AURA_JOINTS = dict(GAO_J_SHOULDER_R='shoulderr', GAO_J_SHOULDER_L='shoulderl', GAO_J_KNEE_R='kneer',

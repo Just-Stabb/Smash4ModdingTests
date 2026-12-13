@@ -551,6 +551,7 @@ Each row: the bug, where it happened, and what now stops it. `port_check` codes 
 | the base's sound label rows aliased (two labels, one row): the sound step asserted (`(46064, [])`) | Incineroar v2 | `ultimate_sound.row_for` takes the alias row |
 | a fix built on the base's vanilla body instead of what the user runs (universal mechanics, earlier fixes) | Incineroar v2 | port_sources `installed.NAME` {body, vl}: `ultimate_port.py` unpacks those; for the MSC, `universal_mechanics.py` over the base's decompile recompiles to the installed bytes (Incineroar: identical), so the port's `.c` keeps the function names [C3 universal] |
 | Ultimate's thrown-then-hit specials (Alolan Whip: ATTACK_ABS throw + a hitbox at the hit frame) translated as both: the hitbox never met the held opponent, the throw released nothing | Incineroar v2 | the throw's Throw_Specifier takes the hit's numbers and an ON_FLAG at the hit's frame releases it in the base's throw status (`gaogaen_build.special_s`); test in game |
+| Ultimate's per-costume effect colours (`if INT_COLOR == N { LAST_PARTICLE_SET_COLOR }`) taken as false and costume 0's colour baked into the bank as if uniform: every costume drew c00's | Incineroar v1 - v2 (Darkest Lariat red on all eight) | the translator makes each test a Float_Var_Compare on COSTUME (0x0F000500), `ultimate_tints.script_colours` doesn't bake a colour set in a costume branch [E8 costume-colours] |
 
 ## Open
 

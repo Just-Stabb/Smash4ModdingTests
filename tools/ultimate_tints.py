@@ -27,6 +27,7 @@ TINTED = ('sys_attack_line', 'sys_attack_line_b', 'sys_attack_arc', 'sys_attack_
 
 _CALL = re.compile(r'macros::(\w+)\(agent, Hash40::new\("([^"]+)"\)')
 _COLOUR = re.compile(r'macros::LAST_PARTICLE_SET_COLOR\(agent, ([^)]*)\)')
+_COSTUME_TEST = re.compile(r'FIGHTER_INSTANCE_WORK_ID_INT_COLOR\) == \d')
 
 
 def fighter_tint(ult):
@@ -49,15 +50,23 @@ def script_colours(scripts_dir):
         if not path.endswith('.txt'):
             continue
         last = None
+        costume = False
         for line in open(os.path.join(scripts_dir, path)):
             m = _CALL.search(line)
             if m and ('EFFECT' in m.group(1)):
                 if last is not None:
                     seen.setdefault(last, set()).add(None)     # the previous call set none
                 last = m.group(2)
+                costume = False
                 continue
+            if _COSTUME_TEST.search(line):
+                costume = True
             m = _COLOUR.search(line)
-            if m and last is not None:
+            if m and last is not None and costume:
+                # a colour per costume (ultimate_acmd.py decides INT_COLOR == N in game): set at run time, not baked
+                seen.setdefault(last, set()).add(None)
+                last = None
+            elif m and last is not None:
                 seen.setdefault(last, set()).add(tuple(round(float(v.split(' as ')[0]), 4) for v in m.group(1).split(',')))
                 last = None
             elif re.search(r'\bfn \w+\(', line) and last is not None:

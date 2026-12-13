@@ -191,3 +191,75 @@ rate and its stacking, the timer, the spend / loss rules; Cross Chop's phases; A
 Darkest Lariat's movement; the effect sweep): 0 problems. `port_check gaogaen` over the user's install +
 Persistent trails crash fix + v2: 0 errors (WARN E1 FLIP arcs, E3 four Smash 4 common effects, E7 FLASH, M2 / M5 / M6
 as before).
+
+## v3 (`$S/incineroar_v3.zip`, installed over v2): Ultimate's Revenge, Alolan Whip and Cross Chop rules, power multipliers
+
+**The executable** (`INSTALL_TO_code/cross_f.rpx`): v2's (`bb57c70e`) with `tools/power_mul_cave.py` (power_mul v1,
+`docs/acmd-extra-commands.md` "Power multipliers"): the variables POWER_MUL (0x0F0003F8), POWER_MUL_STATUS (0x3F9,
+back to 1 at every status change), POWER_MUL_5TH (0x3FA: damage only), REACTION_MUL (0x3FB) and REACTION_MUL_3RD (0x3FC)
+are AttackModule's own multipliers (Ultimate's `AttackModule::set_power_mul` / `_status` / `_5th`,
+`set_reaction_mul` / `_3rd`), on every hitbox and throw of the fighter that sets them.
+
+Sources as v2's, plus the recompiled `lua2cpp_gaogaen` status code read with an annotator (import stubs and
+hash40s named; the status kinds by their order in `const_value_table`, checked against each status's motions) and the
+ExeFS `main.bin` (FighterSpecializer_Gaogaen).
+
+**Revenge** (status 0x155, `gao_lw_*` / `gao_rv_*`):
+
+| what | v3 | from |
+|---|---|---|
+| the countered hit | he keeps **0.4** of its damage (v2: none); his hitstop x **1.5** (SELF_HITSTOP 0x0F000044); no reaction (super armor) | the stance (lua2cpp 0x7205815a10): `DamageModule::set_damage_mul_2nd(special_lw_hit_damage_mul 0.4)`, `HitModule::set_hit_stop_mul(special_lw_hit_stop_mul 1.5)`, `set_no_reaction_mode_status` at FLAG_STANCE_START 8, all back at STANCE_END 28 |
+| the rate | each counter adds `(1 - (1 - correct_max 0.5) x (rate - 1) / (rate_max 3 - 1)) x (base_add 0.5 + attack_mul_add 0.075 x the full damage)` to the rate (1 without), capped at 3; the timer 60 x 60 frames | ExeFS damage callback 0xab9ed0 / 0xaba000 - 0xaba260; `param_special_lw` |
+| the power | entering one of revenge_data's statuses: damage x the rate (POWER_MUL_5TH), knockback x `1 + (rate - 1) / 2 x (reaction_mul - 1)` (REACTION_MUL_3RD); x1 in the getup / ledge / trip attacks, run, pummel, Cross Chop's start, Alolan Whip's failure; any other status leaves them | status-change callback 0xab9140 -> 0xab9800; `revenge_data` (vl.prc): reaction_mul jab 1.2, dash attack / tilts / aerials 1.15, smashes 1.2, throw 1.1, item throw / swing 1.0, Darkest Lariat 1.1, Alolan Whip 1.2, Cross Chop 1.0 (power_mul 1.0 in all) |
+| the counter hit | not boosted (Ultimate's SPECIAL_LW_HIT isn't in the table) | 0xab9800's table |
+| spent | when the status a boosted hit landed in ends (but the getup / ledge / trip attacks, run, pummel, Alolan Whip's start / toss / failure / end, Cross Chop's start, Revenge), after Cross Chop's bound when the dive landed it, after any throw, 36 % taken (the counters don't count), a KO, the timer | 0xab9140; `special_lw_revenge_cancel_percent` 36; the per-frame 0xab8a20 |
+| a whiffed attack | costs revenge_data's `sub_sec` x 60 frames of the timer: jab 2 s, dash attack / tilts 4, smashes / Darkest Lariat / Alolan Whip / Cross Chop 5, aerials / item swing 3 (none moving on within the same special) | 0xab9140; `revenge_data[n].sub_sec` |
+| the aura | gaogaen_revenge_aura on shoulders, knees and belt from the counter to the end | v2's |
+
+The status numbers are Ultimate's (`gao_rv_ukind`: Smash 4's statuses and the specials' phases as Ultimate's kinds),
+so the callback's lists are read as they are. The trait marker (v2's stand-in for the power) is gone.
+APPROXIMATED / not done: `rate_max_team` 1.5 (a team-mate's hit: the attacker's team isn't known to MSC); the timer
+counts every frame, hitstop too (whether Ultimate's per-frame 0xab8a20 pauses in hitstop isn't read); SpecialLwTurn (the turn has no motion slot: the turn plus the
+counter, as v2); the emissive glow / mesh visibility / voice pitch by the rate (`special_lw_revenge_emissive_*`,
+`pitch_*`) not ported; the hit's attacker is the nearest opponent (as v2).
+
+**Alolan Whip** (statuses 0x15E / 0x161, `func_2320` / `func_2325`): Ultimate's SPECIAL_S_THROW loop (lua2cpp
+0x72058223b0): special pressed **before** the returning opponent reaches the lariat area -> the **Shoulder** once he does;
+pressed **in** it -> the **Lariat at once**, played at `special_s_lariat_motion_rate_min 1.0 + (max 2.0 - min) x` how far
+into the area (lua2cpp 0x7205805870: |the push's position - the area's| / the area's length). Here the opponent doesn't
+travel: the area is the toss's last `special_s_lariat_offset_x 24 / special_s_through_target_return_speed 2.8` = 8.57
+frames before its hand-off (Ultimate's SpecialSThrow cancel frame 80), the rate reaching 2.0 over
+`(24 - lariat_end_offset_x 10) / 2.8` = 5 frames. Not pressed: Ultimate's **Failure** (the opponent bounces into him: 4 %
+to both, `special_s_fail_damage`) has no motion slot here (Bowser's 17 special slots are all used; a new one needs an
+executable motion-table entry), so it is still the Shoulder. NOT PORTED: the ropes article (`gaogaen_rope`; its
+behaviour is ExeFS `FighterSpecializer_Gaogaen::generate_rope` 0xabe800 ray checks + the opponent's common
+`SWING_GAOGAEN` status code, which isn't in the dumps), the opponent's run to the ropes and back, wall / ledge
+cases, weight; the air version on the ground scripts (as v2).
+
+**Cross Chop** (status 0x154): the stick held back past 0.6 (vl `0x284f8d34e0`) at the hover's FALL_TYPE_CHECK (frame 10)
+-> **fall_2**: the dive at `special_air_hi_fall_2_vector` **285** / `_for_air` **294** degrees, same speeds (the turn
+loop lua2cpp 0x720581cad0, the dive's kinetics 0x7205816750; Ultimate's SpecialAirHiFall2 motion has no slot: the
+Fall motion, its hitboxes being the same but for 0.5 of an offset). The **bound** (HI_BOUND, 0x720580a2e0 /
+0x7205819500): back in the air, `special_hi_bound_speed_y` **1.3** up, `_speed_x` **1.0** forward braking `_brake_x`
+**0.02**, ledges from its frame 16; landing -> LandingFallSpecial for `special_hi_end_landing_frame` **35** frames
+(set by SPECIAL_HI main); its end in the air -> SpecialFall (35 on landing). The air start keeps
+`special_air_hi_start_y_mul` **0.3** of his vertical speed (SPECIAL_HI main 0x7205807440). APPROXIMATED: the air start's
+rise (GAO_HI_AIR_VY 1.34, derived: it is the common super_jump_punch code's, not in the dumps); the bound's air control
+(`special_hi_bound_control_x_mul` 0.5 not applied); HI_LOOP / HI_END (the dive's later parts) not ported.
+
+**Effects**: Darkest Lariat's colour per costume, Ultimate's (`if INT_COLOR == N { LAST_PARTICLE_SET_COLOR }`, eight
+colours: c00 (1, 0.1, 0.1) red, c01 (0.1, 1, 0.2) green, c02 (0.8, 0.1, 0.1), c03 (0.2, 0.4, 1) blue, c04 (1.2, 0.7,
+0.1) gold, c05 (0.7, 0.1, 0.5), c06 (0.4, 0.4, 0.4), c07 (1.4, 0.3, 0.3)): the translator tests COSTUME (0x0F000500) and
+no longer bakes c00's red into the bank (`tools/ultimate_acmd.py`, `tools/ultimate_tints.py`; new check **E8**).
+Still open: Revenge's fire rings' orientation (v2's note) and Cross Chop's `chop_arc`.
+
+**Not done**: Darkest Lariat as Final Smash / Kirby's copy (Bowser's Giga Bowser and Kirby's Bowser copy stay: a
+Final Smash is a scene + cinematic in Ultimate, beyond this pass); fur (no source in a form Smash 4 takes).
+
+**Checks**: `tools/gaogaen_specials_test.py` (Revenge: the 0.4 kept, hitstop x 1.5, the rate, the power by status,
+spent / kept / whiff costs, 36 %, KO, the timer, stacking; Alolan Whip's press window and the Lariat's rate; Cross
+Chop's fall_2, the bound, its landing / end): 0 problems. `tools/power_mul_test.py`: 0 failures.
+`port_check gaogaen` over the user's install + Persistent trails crash fix + v2 + v3: 0 errors, 51 warnings (as v2's:
+E1 FLIP arcs, E3 four Smash 4 common effects, E7 FLASH, M2 / M5 / M6), E8 192 costume tests setting a colour. v3
+ships `gaogaen.mscsb`, `effect.bin`, `gaogaen.010d0000.ptcl` (the lariat untinted) and the executable; game.bin and
+the vl file are v2's.
