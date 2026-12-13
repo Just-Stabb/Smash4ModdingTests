@@ -9341,6 +9341,24 @@ shows over Cemu's borderless fullscreen.
 - Fresh trees before the push: 92 patches (0192) and 93 (0193): every test and check passed (0 of 2327 / 2405 sites differ).
 - Sent as `cemu-smash4-0193-friend-kit-F6.zip` (sha1 068150cb...), for the room's battle, the leave and the Profile screen (F6).
 
+### Build record: 0194 - 0196 (a player goes back alone, the room's stage choice, a profile picture)
+
+- Requests while kit 0193 waited for its field run: one player going back to the room's select alone (0194), a Rules
+  "Stage Choice" with Loser's Pick / Host's Pick / Player Random (0195), a chosen picture instead of the Mii (0196).
+- Actions run 49050992807 (6b90fb0): success. Kit artifact 16649733790 (sha256 b1932185...); main artifact 16649748079 (sha256
+  26529abc...). Cemu.exe sha1 3dfb0ab2... in both.
+- built-from-commit 6b90fb0; patches-applied ends with 0196; F6_host / F6_join and the guide match the repo; the hello is
+  `0101-0196`; the exe holds `CEMU_SMASH4_ROOM_QUIT`, `CEMU_SMASH4_ROOM_STAGE_CHOICE`, `CEMU_SMASH4_PROFILE_ICON`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): 0194's C1 0x029EF26C (`li r4, 0x30` before `bl
+  0x29ef23c`, whose 0x029E9614 stores the mask at the record's +0x128) and state 5's 0x02FDC320; 0195's A - G (0x021F4E08,
+  0x021F4E0C, 0x021F90F0, 0x021F7918, 0x021780A8, 0x02FDA254, 0x02FBC420) and the targets C / B jump to (0x021F9888, 0x021F4ED8,
+  the functions 0x021F830C / 0x021F6010); 0196's C1 0x0309EC34 (`mr r3, r27` before the FFL-gated `bl 0x33006b0`), 0184's H2
+  0x021C1608 and H3 0x021C34F0 / 0x021C3504.
+- Fresh trees before the push: 94 (0194), 95 (0195) and 96 patches (0196): every test and check passed (0 of 2479 / 2765 / 2850
+  sites differ).
+- Sent as `cemu-smash4-0196-friend-kit-F6.zip` (sha1 bdb33cdb...), for F6 steps 5 - 7 (the quit alone, the stage choice, the
+  picture); kit 0193's checks (the room battle on rollback, the leave, the Profile name) still to run.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
