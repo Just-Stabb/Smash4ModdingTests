@@ -10273,6 +10273,23 @@ error (mode 0 again).
   both exes; 300 bats, 0 ERROR.
 - Sent as `cemu-smash4-0203-friend-kit-F6.zip` (sha1 53857d3f...).
 
+### Build record: 0204 (a room battle's fighters read the local pads)
+
+- Kit 0203's field run: the room battle started at session frame 60 on both PCs with no wait and no desync (the checksum logs
+  identical over 1711 frames), the match clock ran, but both fighters stood in their wait state all match: 0139 counted the
+  presses and the game took none. The battle observer's start (0x02FCA744) set the input manager [0x102F7038] back to Pia's
+  lockstep input (mode 1, `li r4,1` at 0x02FCA76C) after 0189's L1 set it local; 0203's local start registers no station, so
+  every pad read 0. 0204's I1 keeps it local in a marked room battle (`CEMU_SMASH4_ROOM_START_INPUT`); I2 logs the manager.
+- Actions run 49170679953 (ef37fff): success. Kit artifact 16699324850 (sha256 57e28a94...); main artifact 16699394621 (sha256
+  c1509aa0...). Cemu.exe sha1 75d38dcb... in both.
+- built-from-commit ef37fff; patches-applied ends with 0204 (104 patches); the F* bats match the repo and the guide is
+  docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0204`; the exe holds `CEMU_SMASH4_ROOM_START_INPUT`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): I1 0x02FCA76C (0x38800001), the call
+  0x02FCA770 (bl 0x030BA1C8), the ready path's 0x02FF298C (0x38800001), 0x030BA1E8 (the mode store).
+- Fresh tree before the push (ef37fff): 104 patches applied; the store test (with TestRoomInput0204) and the net mapping test
+  passed; 0 of 3145 sites differ and check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
+- Sent as `cemu-smash4-0204-friend-kit-F6.zip` (sha1 90b48499...).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
