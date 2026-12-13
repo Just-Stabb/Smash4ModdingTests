@@ -27,9 +27,14 @@
  },
  "motions": {
   "add": [
-   "C00Attack13"
+   "C00Attack13",
+   "C00Attack13Hit",
+   "C00AttackDashHit",
+   "C03AttackS4SHit",
+   "C04AttackHi4Hit",
+   "C04AttackLw4Hit"
   ],
-  "_add": "v2: Ultimate's third jab (Bowser's motion table has Attack11 / Attack12 only): slot 0x52 (extra_kinds.json motions, the executable's table)"
+  "_add": "v2: Ultimate's third jab (Bowser's motion table has Attack11 / Attack12 only): slot 0x52 (extra_kinds.json motions, the executable's table). v5: Ultimate's follow-through poses (attack_*_hit) in slots 0x53 - 0x55 / 0x60 / 0x66 (tools/gaogaen_motion_flags.py NEW, specials_acmd.json, gaogaen.c gao_follow)"
  },
  "effects": {
   "own": [

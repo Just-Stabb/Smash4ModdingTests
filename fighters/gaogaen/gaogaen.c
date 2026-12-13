@@ -39234,6 +39234,68 @@ void gao_rv_change(int prev, int k)
     }
 }
 
+// v5: Ultimate's follow-through poses. Its status_Attack_Main / AttackDash / AttackS4 / AttackHi4 / AttackLw4 mains
+// (lua2cpp_gaogaen 0x7205810da0, 0x72058111b0, 0x7205811430, 0x72058116b0, 0x7205811930) change_motion(attack_*_hit,
+// 0, 1.0) once both FIGHTER_GAOGAEN_INSTANCE_WORK_ID_FLAG_IS_FOLLOW_THROUGH (the move's game script: Attack13 frame 14,
+// AttackDash 20, AttackS4 24, AttackHi4 24, AttackLw4 30) and the instance flag the ExeFS sets on a hit are on (both
+// then off). Here: a hurtbox connected (AttackModule(0x2726, 0x2), docs/native-notes.md "What an attack connected
+// with") in this motion of this status, and the motion's frame past the script's. The hit poses sit in slots no status
+// of his reaches (tools/gaogaen_motion_flags.py NEW, fighters/gaogaen/specials_acmd.json); the status goes on as
+// before (its end, its cancel window: the hit motion's own vl cancel frame, Ultimate's)
+int gao_ft_status;
+int gao_ft_motion;
+int gao_ft_hit;
+
+void gao_follow()
+{
+    int m;
+    int h;
+    float f;
+    m = MotionModule(0x7);
+    if (global4 != gao_ft_status || m != gao_ft_motion)
+    {
+        gao_ft_status = global4;
+        gao_ft_motion = m;
+        gao_ft_hit = 0;
+    }
+    if (AttackModule(0x2726, 0x2))
+    {
+        gao_ft_hit = 0x1;
+    }
+    if (gao_ft_hit == 0)
+    {
+        return;
+    }
+    f = MotionModuleF(0x1);
+    h = -1;
+    if (global4 == 0x25 && m == 0x52 && f >= 14.0f)
+    {
+        h = 0x53;                           // attack_13_hit
+    }
+    else if (global4 == 0x27 && m == 0x56 && f >= 20.0f)
+    {
+        h = 0x54;                           // attack_dash_hit
+    }
+    else if (global4 == 0x2d && m == 0x5f && f >= 24.0f)
+    {
+        h = 0x60;                           // attack_s4_s_hit
+    }
+    else if (global4 == 0x33 && m == 0x63 && f >= 24.0f)
+    {
+        h = 0x55;                           // attack_hi4_hit
+    }
+    else if (global4 == 0x30 && m == 0x65 && f >= 30.0f)
+    {
+        h = 0x66;                           // attack_lw4_hit
+    }
+    if (h >= 0)
+    {
+        MotionModule(0x1, h, 0, 1.0f);
+        gao_ft_motion = h;
+        gao_ft_hit = 0;
+    }
+}
+
 // every frame (func_82): Revenge's status changes, the hit that lands (the self "connected this frame" variable,
 // tools/position_vars_cave.py 0x0F0000A1), the damage he takes, its timer; effects that outlive their move ended
 void gao_frame()
@@ -39272,6 +39334,7 @@ void gao_frame()
         }
     }
     gao_rv_pct = p;
+    gao_follow();
     // (ids: fighters/gaogaen/gaogaen_effects.json, checked by tools/gaogaen_build.py; off as Ultimate's
     // EFFECT_OFF_KIND(false, true): emission stops, the particles play out)
     // his entry's belt fire (EntryL / R: gaogaen_belt_fire3, endless) and Bowser's Final Smash smoke

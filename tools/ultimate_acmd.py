@@ -87,7 +87,9 @@ GAME_ONLY = {'dash'}
 SLOT_MOVES = {'Attack100Start': 'attack100start', 'Attack100': 'attack100', 'Attack100End': 'attack100end',
               'AttackS4Hi': 'attacks4hi', 'AttackS4Lw': 'attacks4lw'}
 # their vl cancel frame (group 1 byte 2) from Ultimate's motion_list, the scripts left as they are
-CANCEL_ONLY = ('appealhil', 'appealhir', 'appeallwl', 'appeallwr', 'appealsl', 'appealsr')
+# (Incineroar v5: the crouch and its stand-up, which the down tilt ends in: Ultimate's squat / squat_rv cancel 7,
+# Bowser's 8 / 10 stayed; port_check C1 warns)
+CANCEL_ONLY = ('appealhil', 'appealhir', 'appeallwl', 'appeallwr', 'appealsl', 'appealsr', 'squat', 'squatrv')
 # Ultimate transition term -> Smash 4 STRANS id (vanilla dash scripts: STRANS_ON(0x1E00000A) at the run frame)
 TERMS = {'FIGHTER_STATUS_TRANSITION_TERM_ID_DASH_TO_RUN': 0x1E00000A}
 # --translate: script name -> motion slot for the run's extra translations

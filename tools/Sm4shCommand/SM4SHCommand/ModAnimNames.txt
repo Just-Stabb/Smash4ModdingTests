@@ -743,3 +743,18 @@ PlatinumHoldL -> platinum/FitGigamacPlatinumHoldL.omo
 // down air loop), SpecialAirHiStart (0x281) the finisher (LandingAirLw: the release, the bury, the launch) and
 // SpecialAirLwHit (0x291, unused since v23) the weak forward throw (ThrowF). v28: the hold 12 frames (a lead-in, then
 // the loop; the held fighter on his down fist), the weak throw's knockback x 3; no new slots.
+
+// ---- Incineroar (gaogaen)
+// v2: his third jab, motion slot 0x52 (Bowser, his base, has two; extra_kinds.json "motions", body/main.pac
+// FitKoopaBodyMainC00Attack13), scripts from Ultimate's: tools/ultimate_acmd.py
+Attack13
+// v5: Ultimate's follow-through poses (fighters/gaogaen/README.md "v5"): played by gaogaen.c gao_follow after jab 3 /
+// the dash attack / the forward, up and down smash hit. Slots 0x53 / 0x54 / 0x60 / 0x55 / 0x66 (tools/
+// gaogaen_motion_flags.py NEW), his own body pack's FitKoopaBodyMainC00Attack13Hit / C00AttackDashHit /
+// C03AttackS4SHit / C04AttackHi4Hit / C04AttackLw4Hit, so no "->" line; scripts from Ultimate's (no game script,
+// fighters/gaogaen/specials_acmd.json)
+Attack13Hit
+AttackDashHit
+AttackS4SHit
+AttackHi4Hit
+AttackLw4Hit

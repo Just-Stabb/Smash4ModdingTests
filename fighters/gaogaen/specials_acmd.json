@@ -16,5 +16,26 @@
   "SpecialLwStart": "speciallw",
   "SpecialAirLwStart": "specialairlw",
   "SpecialLw": "speciallwlanding",
-  "SpecialAirLw": "specialsfall"
+  "SpecialAirLw": "specialsfall",
+  "Attack13Hit": {
+    "name": "attack13hit",
+    "slot": "0x53"
+  },
+  "AttackDashHit": {
+    "name": "attackdashhit",
+    "slot": "0x54"
+  },
+  "AttackHi4Hit": {
+    "name": "attackhi4hit",
+    "slot": "0x55"
+  },
+  "AttackS4SHit": {
+    "name": "attacks4shit",
+    "slot": "0x60"
+  },
+  "AttackLw4Hit": {
+    "name": "attacklw4hit",
+    "slot": "0x66"
+  },
+  "_hit": "v5: Ultimate's follow-through poses (attack_13_hit, attack_dash_hit, attack_hi4_hit, attack_s4_s_hit, attack_lw4_hit: motion_list; no game scripts, their sound / expression / effect translated) in motion slots no status of his reaches: 0x53 - 0x55 (the rapid jab's, only on ENABLE_100, which his scripts never set), 0x60 (the forward smash's second combo hit) and 0x66 (the down smash's combo); tools/gaogaen_motion_flags.py gives them their animations, gaogaen.c gao_follow plays them"
 }

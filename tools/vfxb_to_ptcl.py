@@ -3138,6 +3138,10 @@ def main():
                     "shader converted here (the fallback), not Ultimate's own programs lowered (tools/ult_shader.py)")
     ap.add_argument('--no-universal-for', default='', help='comma-separated EFFECT or EFFECT/EMITTER (Ultimate names): '
                     'the converted shader for them, not the universal one')
+    ap.add_argument('--universal-gpu', action='store_true', help="Ultimate's GPU emitters (shape gpu_emitter 1) on the "
+                    'universal path too (before Incineroar v5: their programs move the particle from its birth '
+                    'values on top of the position eft\'s CPU has already moved, so the speed lines came out '
+                    'turned and displaced)')
     ap.add_argument('--no-graft-for', default='', help='comma-separated EFFECT or EFFECT/EMITTER (Ultimate names): no '
                     'grafted templates for them (A / B tests)')
     ap.add_argument('--hdr-white-for', default='', help='as --no-graft-for: their HDR colours (past 1) whitened '
@@ -3286,7 +3290,16 @@ def main():
                 unseen = any(re.match(r'fresnel alpha [\d.]+ - [\d.]+: x 0\.0[01]\b', n) for n in notes)
                 if unseen:
                     notes.append('fresnel alpha ~0 over the mesh: converted shader, not the universal one')
-                if em is not None and UNIVERSAL and not unseen and name not in no_universal and key not in no_universal:
+                # an Ultimate GPU emitter (shape gpu_emitter 1): its vertex program integrates the particle's motion
+                # itself, from the birth position / velocity (sysLocalPosAttr / sysLocalVecAttr + age), where the
+                # universal path hands it eft's CPU particle, already moved (v_inWldPos): the motion lands twice and
+                # off the emitter's turn. Incineroar v4: sys_attack_speedline line2 and gaogaen_thrust line1 stood
+                # vertical, ~6 units above the move (fx_render). The converted shader (eft's own motion) draws them
+                gpu = bool(e['shape'].get('gpu_emitter')) and not a.universal_gpu
+                if gpu and em is not None and UNIVERSAL:
+                    notes.append('Ultimate GPU emitter: converted shader, not the universal one (--universal-gpu)')
+                if em is not None and UNIVERSAL and not unseen and not gpu and name not in no_universal and \
+                        key not in no_universal:
                     lin = tint_lin.get(key) or tint_lin.get(name)
                     eu = e if lin is None else dict(e, info=dict(e['info'], **{
                         c: [float(v) * t for v, t in zip(e['info'][c][:3], lin)] + [float(e['info'][c][3])]

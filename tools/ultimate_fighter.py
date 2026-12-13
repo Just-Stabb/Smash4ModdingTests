@@ -767,6 +767,26 @@ def material_for(tex, mat, tmpl, part):
     return m
 
 
+def unlit_material(tex, mat, base_mt, mode):
+    """an Ultimate emissive part as Smash 4's unlit material (0x92101001: one texture, no light, drawn as it is; vanilla's
+    own on ZSS's c04 suit lights / gunship): the colour map with the emissive map over it (Textures.color), opaque
+    (mode 'opaque', src / dst 0 / 0) or added (mode 'add', 1 / 1). For parts whose emissive map is their look (Incineroar's
+    belt and its flames: skin_gaogaen_001's emissive map is the colour map, CustomVector3 emission 1): through the lit
+    body material they were shaded like fur, the fire dark on his shadowed side (user, v4: "the belt fire doesn't glow")"""
+    tx = {str(t.param_id).split('.')[-1].split(':')[0]: t.data for t in mat.textures}
+    vec = {str(v.param_id).split('.')[-1].split(':')[0]: v.data for v in mat.vectors}
+    gain = [a * b for a, b in zip(vec.get('CustomVector8', [1.0] * 3)[:3], vec.get('CustomVector13', [1.0] * 3)[:3])]
+    col = tex.color(tx['Texture0'], None, tx.get('Texture5'), gain)
+    m = nud.Material(0x92101001, *((1, 1) if mode == 'add' else (0, 0)), cull=base_mt.cull)
+    t = dict(base_mt.textures[0])
+    t['hash'] = col
+    m.textures = [t]
+    _bits, val = float_hash(mat.material_label)
+    m.props = [('NU_colorSamplerUV', [1.0, 1.0, 0.0, 0.0]), ('NU_blinkColor', [0.0, 0.0, 0.0, 0.0]),
+               ('NU_alphaBlendParams', [0.0, 0.0, 0.0, 0.0]), ('NU_materialHash', [val, 0.0, 0.0, 0.0])]
+    return m
+
+
 def float_hash(name):
     bits = 0x45800000 | (zlib.crc32(name.encode()) & 0x7FFFFF)
     return bits, struct.unpack('>f', struct.pack('>I', bits))[0]
@@ -1038,6 +1058,9 @@ def build_model(src, base, out, tex_id=TEX_ID, log=print, joints=(), max_bones=N
                 p.col = np.full((part['n'], 4), WHITE)
                 p.idx = part['idx']
                 p.materials = [material_for(tex, part['mat'], tmpl, part)]
+                if u in prof.get('unlit', {}):
+                    p.lit = p.materials[0]              # its normal map for the metal material
+                    p.materials = [unlit_material(tex, part['mat'], p.lit, prof['unlit'][u])]
                 polys.append(p)
         meshes.append(nud.Mesh(slot, polys or [empty_polygon(tmpl)], bone=-1, bind=4))
     if 'skin' in tmpl:          # the skin ramp is the base's own texture: a copy in ours (one per subsurface
@@ -1085,7 +1108,7 @@ def build_model(src, base, out, tex_id=TEX_ID, log=print, joints=(), max_bones=N
         for p in m.polygons:
             if materials_c:                     # cNN's metal materials (materials_of_c)
                 continue
-            q = p.materials[0]
+            q = getattr(p, 'lit', p.materials[0])
             mt = mm.copy()
             mt.textures[0]['hash'] = metal_tex
             mt.textures[2]['hash'] = q.textures[1]['hash']
@@ -1176,7 +1199,10 @@ _NAILS = ['gaogaen_handnail_%s%s_VIS_O_OBJShape' % (s, c) for s in 'LR' for c in
          ['gaogaen_footnail_LA_VIS_O_OBJShape', 'gaogaen_footnail_RA_VIS_O_OBJShape']
 KOOPA_SLOTS = [
     ('koopa_body_VIS_O_OBJ', ['GamemodelShape', 'gaogaen_fur_highShape', 'gaogaen_emissivefur_body_VIS_O_OBJShape',
-                              'gaogaen_belt_highShape', 'gaogaen_Openblink_VIS_O_OBJShape'] + _NAILS),
+                              'gaogaen_belt_highShape', 'gaogaen_Openblink_VIS_O_OBJShape'] + _NAILS +
+     # v5: the flames on his belt (224 vertices on the Horn* swing bones; shown in 304 of Ultimate's 316 motions, the
+     # rest hide them with the whole model): left out before, so the belt had no fire of its own (user, v4)
+     ['gaogaen_emissivefur_beltfire_VIS_O_OBJShape']),
     ('koopa_Eye_VIS_O_OBJ', ['gaogaen_Eye_VIS_O_OBJShape']),
     ('koopa_faceN_VIS_O_OBJ', ['gaogaen_FaceN_Mouth_VIS_O_OBJShape']),
     ('koopa_FaceOuchM_VIS_O_OBJ', ['gaogaen_Ouch_Mouth_VIS_O_OBJShape']),
@@ -1207,6 +1233,10 @@ KOOPA_SLOTS = [
 # "shown"); his mouths follow Ultimate's own mouth tracks per frame (profile "drive"), the neutral one where Ultimate
 # shows a mouth with no slot here
 KOOPA_SHOWN = ('koopa_body_VIS_O_OBJ', 'koopa_Eye_VIS_O_OBJ')
+# Incineroar's emissive parts drawn unlit (unlit_material): the belt and its flames (skin_gaogaen_001: emissive map =
+# colour map, emission 1). Not his glowing fur lines (alp_gaogaen_002, added, emission 10 x Revenge's
+# special_lw_revenge_emmisive_scale 0.1 - 1.0 set by his native code at run time): they stay the lit added layer
+KOOPA_UNLIT = {'gaogaen_belt_highShape': 'opaque', 'gaogaen_emissivefur_beltfire_VIS_O_OBJShape': 'opaque'}
 KOOPA_MOUTHS = {
     'koopa_faceN_VIS_O_OBJ': ['gaogaen_FaceN_Mouth'],
     'koopa_FaceOuchM_VIS_O_OBJ': ['gaogaen_Ouch_Mouth', 'gaogaen_HeavyHit_Mouth'],
@@ -1586,7 +1616,7 @@ PROFILES = {
     'zelda': dict(slots=MESH_SLOTS, joints=JOINT_STANDINS, motions=MOTION_STANDINS, vis=VIS_SLOTS,
                   vis_default={'skirt_VIS_O_OBJ16': 1}, hidden=HIDDEN_SLOTS),
     'koopa': dict(motion_overrides=KOOPA_MOTION_OVERRIDES, slots=KOOPA_SLOTS, joints=KOOPA_JOINTS, motions=dict(MOTION_STANDINS, **KOOPA_MOTIONS), vis={},
-                  vis_default={}, hidden=(), shown=KOOPA_SHOWN,
+                  vis_default={}, hidden=(), shown=KOOPA_SHOWN, unlit=KOOPA_UNLIT,
                   drive={'material_anime_face.pac': (KOOPA_MOUTHS, 'koopa_faceN_VIS_O_OBJ')}),
     # own_joints: the joint table bones that get a bone of their own (Skeleton.add_joint_bones; default
     # all). layers: Ultimate motions with another one baked over them (add_layers)
