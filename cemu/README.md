@@ -9295,6 +9295,81 @@ GX2Invalidate; that `res_pid_<n>` and `r_mii_<n>` carry the principal id (the fr
 the other PC's plate on the room's character select reaches the creator (its Mii from the station record); that the file dialog
 shows over Cemu's borderless fullscreen.
 
+### 0197: the room battle's players the same on both PCs (`CEMU_SMASH4_ROOM_PLAYERS`)
+
+Kit 0196's field run: the first With Friends room battle on the rollback session was refused by 0147's match check at its first
+frame, so each PC then played it locally. Two keys differed, and with them the fighter entries' checksums (`g`, `g.e0`, `g.e1`; the
+fighters `f0` / `f1`, the rules, the stage, the pads and the stand-in agreed):
+- **`players`** (PLAYERINFO +3 / +0xC): the host `P1:0/0,P2:1/1`, the guest `P1:1/1,P2:0/0`;
+- **`controls`** for P1: the host's player had a name tag (id 0x21, its own layout) on the host, none (0x78, the default) on the guest.
+
+What was read (cross_f v288 and be400445: the 52 words of `s_rcWords` the same in both, none at an import relocation; docs/with-friends-
+piggyback.md 29 has the full reading):
+- **The room's PLAYERINFO is built once per match, by phase 7's set-up** (the friend sequence's vt+0xCC 0x02176380: the waiting
+  stage's practice): 0x021763B8 `bl 0x03015844`(this PC's own slot, 0x62, 1). Its loop fills each slot's PSEL at r1 + 0x1C
+  (0x0301491C: +0x98 the number, MENUSAVE +0x490 [D slot +0x21] at 0x03014A14; +0x121 the controls id, the pad entry's byte 1 at
+  0x030149F8; +0x5C the name text), +0x9C the pad (0x03015954), then builds PLAYERINFO[slot] with **`bl 0x03012D34` at 0x03015958**:
+  +3 from +0x98 (0x03012E14), +0xC the colour 0x028E208C(rules, .., +0x9B) (a free-for-all: the number itself, 0x028E2098 /
+  0x028E20AC), +0x26 from +0x121 (0x03012E84; +0x32 / +0x34 from it too, 0x028E213C), +0xE8 the name: +0x5C's text, or "P<number + 1>"
+  when it is empty (0x03013164 - 0x030131B0). Phase 9's set-up (0x02176590) doesn't build it again: the real battle plays phase 7's.
+- **The base game numbers each console's own player first.** MENUSAVE +0x490 is written online by 0x02868E0C: in a With Friends room
+  (net types other than 0x1B / 0x1F / 0x18) this console's own first player's slot (0x02868F44 `bl 0x029094E8` -> 0x029EEBDC(NETROOM,
+  0) -> NETROOM +0x49's station -> its slot, NETROOM +0x1166F + station x 2 while +0x11B14 is set, 0x029E2F7C) gets 0 (0x02868F6C),
+  every other slot 1, 2, .. in slot order (0x02868F74 - 0x02868F9C); the team types number this console's two players 0 and 1. So the
+  two consoles **don't** agree (the user's "by station order, host first" isn't the game's): each shows its own player as P1, red,
+  the left HUD panel. Shown that way, the two games simulate different battles (the numbers are in the fighter entries).
+
+What 0197 does (one new hook, H1; 0150's controls hook placed for the room too; menus only, nothing in a battle frame: no input delay):
+- **H1 0x03015958** (`bl 0x3012d34`; only when 0x03015844's saved LR [r1 + 0x17C] is 0x021763BC, phase 7's set-up): before the build,
+  **the host's numbering on both PCs**, as the host's own game makes it: the room host's slot (NETROOM +0x48's station, its local
+  player 0) 0, the others 1, 2, .. in slot order (PSEL +0x98; the colour follows in a free-for-all). On the host a check (as built), on
+  the guest the fix: **the host is P1 and the guest P2 on both screens** (the guest no longer sees itself as P1). The room host's slot
+  unknown (no slot map): the number kept, a WARNING.
+- **The name tags' controls (0150's mechanism):** at H1 this PC's own player's block (0150's N block: its controls id, the record
+  0x030195F8 would install for its id and pad, its name text) goes to the other PC as **'C'** on the room link (reliable; [0] 'C', [1]
+  the version 1, [2] the sender's count, then the 0x60-byte block, its hash checked on receipt), and every human's controls id (PSEL
+  +0x121) is set to 0x78, none (as 0149: both games derive the same PLAYERINFO bytes; the match end's per-name records leave the save
+  alone). This PC's record is armed at once (the waiting stage's practice keeps the name tag's controls); at phase 9's enter (0189's M1)
+  and at the battle start's input copy (0192's P1, just before 0x030195F8's install) both players' records are armed and **0150's hook
+  0x030B97A0** installs them for their slots (placed by 0197 when F2 didn't place it: the F6 bats have F2 off). The other PC's name tag's
+  text (when it has one) is written into its PLAYERINFO +0xE8 there too, so both PCs draw it. The descriptor's `controls` is then
+  `P1:78/15/<the host's name's layout>,P2:78/15/<the guest's>` on both.
+- **0196's picture gaps:** `res_waiting_mii_<n>` (the waiting stage's plates, the same name plate 0x0290BC74: the slot 8 - the station
+  index) answered as the character select's plates; `prof_mii_icon_<n>` (the results / profile popup, 0x02182210: 0x028691C8's record n
+  of the four station records, the creator's slot n + 9) by **the station n in its name** (0196 took the slot: never a station's);
+  **a player of the two PCs without a picture gets 0196's placeholder** wherever the game asks for it (this PC's player's every name,
+  the guest's Create Room box `res_profile_mii` among them; the other PC's player when it has none or it isn't here yet): no white
+  squares left on those names.
+- **`CEMU_SMASH4_ROOM_PLAYERS`**: `host` (the default), `game` (the base game's own: nothing placed, each console its own player first;
+  the room battle is then refused at its first frame). Logs: `[rm] 0197 ...` (H1's per slot, 'C' sent / taken, the arming at M1 / P1
+  with any WARNING), the summary's "0197" line. The netplay hello **0101-0197**.
+
+Checked here (0197):
+- `rollback_store_test.cpp` `TestRoomPlayers0197`: phase 7's build modelled (each slot's PSEL with the base game's own-first number,
+  the pad entry's id and the name; 0x03012D34's PLAYERINFO bytes), both PCs on one probe (the guest, the host, the guest again; the
+  other PC's 'C' over a real `RoomLink`): the install (a word not as read: H1 not placed; 0150's hook placed for the room), the guest's
+  numbers 1 / 0 -> 0 / 1, the host's as built, the ids none, 'C' both ways (the host's carrying its own list's name-5 layout, the
+  guest's list's 5 another), both records armed at the input copy and installed by 0x030B97A0, the host's name tag drawn on the guest,
+  **the two PCs' `controls` / `players` the same (Smash4Net::Compare: nothing refused)**, another caller of 0x03015844 left alone, a
+  'C' with a bad hash not taken, the summary. **Without the fix these 3 fail** (`CEMU_SMASH4_ROOM_PLAYERS=game`: the players' numbers /
+  colours and P1's controls refused as in the field run; the host's name tag not drawn on the guest). `TestProfileIcon0196`: the names
+  (`res_waiting_mii_<n>`, `prof_mii_icon_<n>`'s station), the placeholder for `res_profile_mii` and the other PC's player, the
+  waiting stage's plate and the results' two players answered. The hello / build expectations 0101-0197.
+- `check_gameplay_sites.py`: 52 0197 sites; 0 of 2902 differ in both exes.
+- A fresh tree (29f2f1f + 0101 - 0197, 97 patches applied): the net mapping test and the iroh link test all passed, 0 of 2902 sites
+  differ, `check_loaded_words.py` 2324 words, 0 ERROR on both exes, the `tools/rollback` Python tests OK, 96 bat files 0 ERROR; the
+  store test's run there had 3 failures in 0145's free countdown (its held round trip 216 ms under the machine's load, so delay 5
+  where the test expects 4: timing, not 0197's code); the store test again on the same source: all passed.
+
+The field run (two PCs, F6_host.bat / F6_join.bat, the 0197 build; their step 4). **Proven**: the code paths above (both exes) and,
+in the tests, that the descriptors agree with the fix and differ as the field run's without it. **Inferred until the run**: that
+nothing else in the fighter entries differed (`g.e0` / `g.e1` aren't broken down in the log: the numbers and the controls ids are in
+them; the run shows whether the battle now passes its first frame); that the fighter entries and the HUD are built from PLAYERINFO
+after H1 (phase 7) and the names after M1; that 0150's hook sees the room battle's install with the stacks F2's battles have (0150's
+gate; logged); that the practice battle's install goes through it too (else the practice has the default controls); that
+`prof_mii_icon_<n>`'s n is the station index (0x028691C8's records; in a room of two it equals the slot). The guest seeing itself as
+P2 is a deliberate difference from the base game (whose two consoles disagree); `CEMU_SMASH4_ROOM_PLAYERS=game` shows the game's own.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

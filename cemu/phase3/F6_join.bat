@@ -141,6 +141,10 @@ echo    If they aren't in the list or there is no Join, go back to the Online me
 echo 4. 0189: play a match. Both pick a fighter and Ready; the host picks the stage. In the waiting stage wait for the battle
 echo    to start; play it to the end ^(a 1-stock or 1-minute match is enough^). The battle runs on our rollback netplay: the
 echo    bottom of the Cemu window says so. After the results you should both be back in the room's character select.
+echo    0197: the battle must not say "This match isn't synced" any more. The host is P1 ^(red, the left panel^) and the
+echo    guest P2 ^(blue^) on BOTH screens ^(the guest sees itself as P2 now: both games must number the players alike^).
+echo    Play one match with a name tag picked ^(on your panel, before Ready^) on each PC: its controls must work in the
+echo    battle and its name show over your fighter on both screens.
 echo 5. 0194: going back alone. Pick again and go to the waiting stage. One of you pauses and picks Quit: only that player
 echo    goes back to the character select ^(a new fighter and stage; the host can also change the rules^). The other one
 echo    stays in the waiting stage and waits. When the first one is back, the battle starts for both ^(with the new rules^).

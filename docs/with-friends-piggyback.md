@@ -2238,3 +2238,69 @@ creator for the other PC's player (its plate's Mii from the station record; the 
    `the scene X: NO Mii picture reached the creator` lines say why.
 4. Restart one Cemu and reconnect: the picture again (from the cache: `taken from the cache`).
 5. Send the logs. A `REFUSED: the texture isn't 32 bits a texel` line (with its format) is the first thing to look at.
+
+## 29. The room battle's players the same on both PCs (patch 0197)
+
+### 29.1 What was asked
+
+Kit 0196's field run: the first room battle on the rollback session was refused by 0147's match check at battle frame 1 ("This
+match isn't synced"), and each PC played it locally. The descriptors differed in `players` (PLAYERINFO +3 / +0xC: the host
+`P1:0/0,P2:1/1`, the guest `P1:1/1,P2:0/0`) and in `controls` for P1 (the host's player's name tag 0x21 with its own layout on the
+host, 0x78 the default on the guest), and with them in the fighter entries' checksums. Make both PCs build the same players (the
+host's numbers / colours, the name tags' controls carried as F2 does), as close to the base game's With Friends as possible.
+
+### 29.2 The players as read
+
+- **Built once, in phase 7.** The friend sequence's vt+0xCC (phase 7, 0x02176380: the waiting stage's practice) calls
+  `0x03015844(this PC's slot, 0x62, 1)` at 0x021763B8. Its loop over the eight slots fills a PSEL at r1 + 0x1C (0x0301491C: +0x98
+  the number from MENUSAVE +0x490 [D slot +0x21] at 0x03014A14, +0x121 the controls id from the pad entry's byte 1 at 0x030149F8,
+  +0x5C the name text) and the pad at +0x9C (0x03015954), then builds PLAYERINFO[slot] (0x10472888 + slot x 0x3A0) with
+  `bl 0x03012D34` at **0x03015958**: +3 the number (0x03012E14), +0xC the colour 0x028E208C(the rules, .., the number) (in a
+  free-for-all the number itself), +0x26 the controls id (0x03012E84) and +0x30 - +0x36 from it (0x028E213C), +0x2E from the rules
+  (0x028E20C0: the same on both), +0xE8 the name (+0x5C's text, else "P<number + 1>", 0x03013164 - 0x030131B0). Phase 9's set-up
+  (0x02176590, the real battle) doesn't build it again.
+- **Each console numbers its own player first.** MENUSAVE +0x490 comes from 0x02868E0C: in a room (net types other than 0x1B / 0x1F /
+  0x18) this console's own player's slot (0x02868F44 `bl 0x029094E8`: NETROOM +0x49's station, its slot from NETROOM +0x1166F +
+  station x 2 while NETROOM +0x11B14 is set) gets 0 at 0x02868F6C, the other slots 1, 2, .. in slot order (0x02868F74 - 0x02868F9C).
+  So the base game's two consoles don't agree: each draws its own player as P1 (red, the left HUD panel). It isn't "by station
+  order, host first". The two games then simulate different battles, which a rollback session can't play.
+- **The controls are each console's own.** The pad entry's id is the name tag this console's player chose; the other console's
+  player has 0x78 there. 0x030195F8 installs the record for (id, pad) at the battle start, as in F2's battles (0149 / 0150).
+
+### 29.3 What 0197 does
+
+- **H1 0x03015958** (`bl 0x3012d34`, the same in both exes; acting only when 0x03015844's saved LR [r1 + 0x17C] is 0x021763BC):
+  every slot's PSEL +0x98 gets **the host's numbering** (the room host's slot, NETROOM +0x48's station, 0, the others 1, 2, .. in
+  slot order), so both PCs build the host's PLAYERINFO: the host P1 (red), the guest P2 (blue) on both screens, the colours, the
+  HUD and the "P1" / "P2" names following. Every human's +0x121 becomes 0x78 (both PCs derive the same bytes, as 0149), and this PC's
+  own player's controls go into a 0150 N block (its id, the record for its id and pad, its name), armed for its slot and sent as
+  **'C'** on the room link: [0] 'C', [1] the version 1, [2] the sender's count, then the 0x60 bytes; the hash is checked on receipt.
+- **The arming:** at phase 9's enter (0189's M1) and at the battle start's input copy (0192's P1) both records are armed, and **0150's
+  hook 0x030B97A0** (placed by 0197 when F2 didn't place it) installs each for its slot at 0x030195F8's install. The other PC's name
+  tag's text, when it has one, goes into its PLAYERINFO +0xE8, so both PCs draw the name. 'C' is sent again there if it wasn't.
+- **0196's gaps:** `res_waiting_mii_<n>` (the waiting stage's plates: the slot 8 - n) and `prof_mii_icon_<n>` (the results / profile
+  popup: the station n) are answered; a player without a picture gets the placeholder everywhere (the guest's Create Room box
+  `res_profile_mii` among them), so no white squares stay.
+- `CEMU_SMASH4_ROOM_PLAYERS=game`: nothing placed (the base game's own numbering; the room battle is then refused at its first
+  frame). The hello 0101-0197. cemu/README.md's 0197 section has the tests.
+
+### 29.4 Proven vs inferred
+
+**Proven (both exes, 52 words, none at a relocation):** phase 7's build and its saved LR, the PSEL offsets, 0x03012D34's reads, the
+numbering at 0x02868E0C, the slot map, 0150's install path. **Proven in the tests** (`TestRoomPlayers0197`): with the fix the two PCs'
+`players` and `controls` are the same and Compare refuses nothing; without it (`game`) they differ as in the field run. **Inferred
+until the run:** that the numbers and the controls were all that differed in `g.e0` / `g.e1`; that the fighter entries and the HUD
+come from PLAYERINFO after H1 and the names after M1; that 0150's gate sees the room's install (and the practice's); that
+`prof_mii_icon_<n>`'s n is the station. The guest seeing itself as P2 differs from the base game on purpose; two players on one
+console aren't handled (a WARNING).
+
+### 29.5 The field run (two PCs, F6_host.bat / F6_join.bat, the 0197 build; their step 4)
+
+1. Make the room, both PCs choose fighters; one PC with a name tag that has its own controls. In the waiting stage's practice: the
+   host red P1 and the guest blue P2 on **both** screens (`[rm] 0197 ... the host's numbering`).
+2. Start the battle: no "This match isn't synced". `[rm] 0197 +x: the room match K's players at phase 9's enter (M1)` / `at the
+   battle start's input copy (P1)` with no WARNING; 0150's `installed` lines for both slots.
+3. The name-tag player's controls work on both PCs (its layout), and its name shows on both.
+4. The waiting stage's plates and the results show the pictures, or the placeholder: no white square (the guest's Create Room box
+   too).
+5. Send the logs. A `0197 ... WARNING` line, or 0147's refusal text, is the first thing to look at.
