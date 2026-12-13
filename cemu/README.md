@@ -9899,6 +9899,127 @@ Checked here (0202):
 **Inferred until the run:** the savings on Windows (the 0202 line will give them), the split's safety and gain, and the guest's
 cache-cold restore as the cause of run 114's difference.
 
+### 0203: the room battle's start sync the base game's local one: no 20 s wait, no early end (`CEMU_SMASH4_ROOM_START_SYNC`)
+
+Kits 0200 / 0201's room battles: after the first world step (0201: session frame 60, G1's), the world stood still for 1229 frames on
+both PCs (to 1289; kit 0200: the host's 14 - 1242, the guest's 15 - 1243), then ran, and the match ended about 220 world steps later
+(around the countdown's end, when the players get control), with both fighters at 0 damage and no loser. Both come from the base
+game's **internet battle start sync**, the object `[0x10338E10]`. That path waits for messages 0189 drops on purpose (the rollback
+session replaces Pia's lockstep), then times out after 20 s and raises its network error.
+
+What the base game sends and expects (cross_f v288 and be400445, every word the same, none at an import relocation):
+- **The object.** 0x02FF5988 makes it in mode 0 for an internet battle type (0x02FFA6E8: 0x12 / 0x13 / 0x17 / 0x18 / 0x1B / 0x1C /
+  0x28 - 0x2A). 0x02FF59BC makes it in mode 1 (`li r4, 1`) for a local type. Its +0x1C is the expected stations' mask,
+  [0x10470D00 + 0x13C].
+- **The init 0x029F340C**, called from the battle start's ready path (0x02FF2980 / 0x02FF2AAC, after 0201's G1):
+  - 0x029F01B0 sets +4 (this PC's station) and +0x3F (the present stations' mask). It also stamps each present station's entry +8
+    with the time.
+  - It sets +0x34 = 1 in With Friends (0x02FFAA20's type), then the state +0x48 = 1.
+  - **In mode 1 only**, it then runs 0x029F23FC at once: state 4, the battle's. That function raises error 2 if +0x34 is set and
+    +0x1C isn't +0x3F.
+- **Mode 0, each frame** (0x029F304C from 0x02FF4B74; 0x029F2200 from 0x02FF4B40):
+  - The host (the Pia session's master) sends 0x82 type 2 (`23 01 01`, a ping). In state 2 it waits for every station's type 4 (the
+    pong, 0x029F1670: +0x45's bits). Then it sends 0x83 type 5 to each station (the start delay: half the latency + 20 ms) and goes
+    to state 3.
+  - The guest sends type 3 (`30 00 00`) and leaves state 2 only on type 5 (0x029F171C).
+  - On both: 0x029F2F44 sends type 9 heartbeats (`90 00 00`). Errors go out as type 7.
+  - 0x029F2200 runs the game's lockstep input 0x029F1D6C ([0x102F7038] +5 = the stations to wait for). States 4 / 5 run the lockstep
+    (0x029F28B8 / 0x029F2A70 / 0x029F2C94: messages 0x80 - 0x8C).
+- **The timeout.** 0x029F2468 (each frame from state 2) times a station out 20 s after its entry +8 (`li r27, 0x14` at 0x029F252C;
+  1200 frames on the virtual clock).
+  - With +0x34 set, it raises 0x029F07F0(obj, 2) at 0x029F2628. That function sets +0x36 (a network error), +0x4C = 2, +0x50 = the
+    code and the countdown +0x52 = 30.
+  - 0x029F3020 counts +0x52 down, then 0x029F124C(obj, 2) runs: the battle's network observer's callback (+0x58 0x02FCA6F4 -> vt+0x6C
+    of [0x104155FC], vtable 0x1014C2D0), state 6 (0x029F13B4) and [0x102F7038] +5 = 0.
+- **The battle's end.** vt+0x57C (0x02FB83B8) calls 0x029F07F0(obj, 0), the finish (+0x52 = 30); state 6 follows. The sequence's
+  0x02FB2230 waits for vt+0x584 (0x02FB83E0: state 6 in an internet battle type), then goes to the results.
+
+**The proof from the field logs** (the dropped messages' call chains):
+- The host's ping (type 2) at +362.3 s, from 0x029F30F4, at session frame 60, then 102 heartbeats.
+- Its `70 00 02` (type 7, code 2) at +382.3 s, from 0x029F0888 < 0x029F2628 (the timeout's call): exactly 20.0 s later.
+- The guest: its type 3 at +314.8 s, its `70 00 02` at +334.9 s.
+- Init + 1200 + 30 is the world's next step in all four runs: 0201's 60 + 1230 = 1290; 0200's 13 + 1230 = 1243 and 14 + 1230 = 1244.
+  The checksums' F lines show world_stepped 1 at 60, 0 on 61 - 1289, and 1 from 1290. Each PC's 20 s count started at its own init,
+  so in 0200 the two PCs resumed a frame apart.
+
+**What 0203 does.**
+- **B1 (0x029F348C `cmpwi r9, 1`, the init's mode test)**, with `CEMU_SMASH4_ROOM_START_SYNC` = local (default) / game. It acts only
+  on a marked room battle on the rollback session, for the object [0x10338E10], called from the ready path (the saved LR 0x02FF2984 /
+  0x02FF2AB0), in mode 0.
+  - It writes +0 = 1 (the local mode) and takes the test as 1, so the game's own local start runs: 0x029F23FC (state 4) in the init
+    itself, at G1's frame on both PCs.
+  - In mode 1 nothing waits on a message:
+    - 0x029F2468 skips every present station (0x029F2568 - 0x029F2580);
+    - 0x029F2200 runs no lockstep input (0x029F23A8);
+    - states 4 / 5 run no lockstep (0x029F33B0).
+  - +0x34 and +0x1C stay the game's, so 0x029F23FC's mask check stays too. If +0x1C isn't +0x3F, B1's line says WARNING (the game
+    would raise its error 2).
+  - The finish at the battle's end is the game's own: state 6 30 frames after it, then the results.
+  - Any other caller of the init or another object is left alone (logged once). `game` leaves the base game's internet start (the
+    20 s wait and its error, as in 0202).
+- **W1 (0x029F304C `stwu r1, -0x58(r1)`, the update's first word):**
+  - logs the object's mode, state, error (+0x4C / +0x50 / +0x52 / +0x36) and masks at each change in a room battle, 120 lines at
+    most (`[rm] 0203 W1 f<frame>: ...`);
+  - the summary gives the frames spent in each state, and the finishes / errors raised.
+- **No frame depends on when a message arrives.** The start is the init's own frame (G1's, the same on both PCs). There is no timeout,
+  so the post-gate frame counts are the same on both PCs. 0189 still drops 0x80 - 0x8C, and nothing waits for them now.
+- **The countdown.** With the world stepping from 60, 0201's move of 0145's control frame and RB_FROM (221 -> 277, 232 -> 288: the
+  gate less 4) is now right. In 0201 / 0202 it was measured from a world that didn't move until 1290. 0145's control line should show
+  +0xA7 at about 279.
+- **S1's record words (the records lead).**
+  - The descriptor gains `~s1.rp.P<n>`: the nonzero words of each record's first 0x200-byte piece. Information only, not compared.
+  - When piece 0 differs, S1's line names each differing word, here / there, with what the code says the word is.
+  - What the code says the piece holds. The record is 0x10475A18 + id * 0x24CC, with its player block at +0x28 (0x02E49EB8):
+    - +0x28 - +0x3D are PLAYERINFO's bytes, copied at the battle's set-up (0x0283401C / 0x02FD35DC);
+    - +0x3C is the result (0195's);
+    - +0x40 / +0x44 / +0x48 are what the stage spectators read (0x0253A154 / 0x0253A17C / 0x0253A180);
+    - nothing else in the piece is named by the code read.
+  - The start sync reads none of these words. **So the records' difference is separate from the wait and the early end (inferred).**
+- **The room's select is own-first in the base game (proven; not a regression).**
+  - Each select panel's place i shows the slot whose MENUSAVE +0x490 number is i: the plate's name `res_chara_sel_mii_<place + 1>`
+    (0x028BB55C - 0x028BB584) and its station 0x029098C4(place) (0x028BB5E8 - 0x028BB5F0), which scans +0x490 for the number (0x02909920 - 0x0290994C).
+  - 0x02868E0C fills +0x490 by the menu mode MODE +0x68 (0x10488240 + 0x68, 0x02868E6C - 0x02868E9C):
+    - for 0x1B / 0x1F / 0x18, in station order (host first: 0x02868EA8 - 0x02868F3C);
+    - for any other mode, this console's own slot gets 0 (0x02868F44 - 0x02868F6C) and the others 1, 2, .. in slot order.
+  - The room's menu mode is 0x17 (kit 0187's log: "MODE +0x68 the menu mode 0x17"). No patch writes MODE +0x68 (0155 / 0156 / 0187
+    only read it). So the game itself puts each PC's own player in place 0.
+  - The field logs agree on every build that logs it:
+    - kit 0190's guest results: panel 0 slot P2, its own;
+    - kits 0192 / 0194's guest PLAYERINFO: its own player number 0, before 0197;
+    - kit 0198's guest: H2 changed its own player's number 0 -> 1;
+    - kits 0194 - 0201: the other player's plate is `res_chara_sel_mii_2` (place 1) on both PCs (0196's C1 lines).
+  - 0197 / 0198 number the battle the host's way on purpose (from the waiting stage on). The select stays the game's (0199: panel i is
+    bound to place i's pad, so host-first there would hand the guest's controller the host's panel).
+- **Their relation to the records and E1 (inferred).**
+  - S1's differing record is P1's, the host's player (id 0, 0x10475A18 on both PCs), in piece 0 alone. That piece holds the record's
+    head and the PLAYERINFO copy. After H2 the numbers there agree, so what is left is most likely a per-console byte such as the
+    pad (the host's own pad on the host, the stand-in 3 on the guest). 0203's word log will name it.
+  - E1's 4 words (kit 0201's guest: e1 +0xA4, +0xB0, +0x13C, +0x550, set on this PC's own player's entry and 0 on the host) are
+    per-console marks of the same kind. They are settled by E1's rule.
+  - Neither follows from the select's order. Neither touches the start sync.
+
+Checked here (0203):
+- B1 and W1's 62 words were read in both exes: the init, the mode test, the local start, the timeout and its mode-1 skip, the error /
+  finish, the countdown, state 6, the lockstep input, the ready path's calls, the object's making and the battle's end. All are the
+  same, and `rpx_reloc_at.py` flags none. `check_gameplay_sites.py` has them (0 of 3111 sites differ on both exes).
+- `rollback_store_test.cpp` `TestStartSync0203`:
+  - the install (a bad word: nothing placed; the setting's values);
+  - B1 on both LRs, the mask's warning, a re-run, another caller or object, a local battle's mode 1, not marked, no session, off,
+    game;
+  - a model of the two PCs' worlds: from 60 with no error under 0203, from 1290 with error 2 under 0202's behaviour;
+  - W1's lines: the start, the finish, state 6, a network error, outside a room battle;
+  - S1's words named;
+  - the summary.
+  - With 0202's behaviour, 2 expectations fail: the world stepping from the init's frame, and no network error at the start.
+
+**Proven:** the start sync's code and its messages in both exes; in the field logs, the error 2 from the timeout's call at +20.0 s
+and the world's step at init + 1230 in all four runs; B1's path in the tests.
+**Inferred until the run:**
+- that the release at state 6 is the lockstep input stopping, so the mode-1 start never holds the world (the exact gate is not traced);
+- that the early end was the observer holding the error (0x02FCA7B8);
+- that +0x1C is +0x3F in a room (B1's line says);
+- that the records' piece 0 differs in a per-console byte (0203's word log will say).
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

@@ -3866,6 +3866,27 @@ rewound on purpose, and skipping excluded or unchanged pages isn't exact); `CEMU
 restores (it rolls back about 15 times less often) and the GPU drain; the saves' difference isn't in the code (the same regions), so
 the new `0202:` line separates the query, reset and copy times. The netplay hello 0101-0202. Details: cemu/README.md "0202".
 
+**0203** (no run yet): the room battle's start sync made the base game's local one. In kits 0200 / 0201's room battles the world
+stood still for 1229 frames after its first step (0201: 61 - 1289 on both PCs), and the match ended about 220 steps after it resumed.
+Both come from the game's internet battle start sync ([0x10338E10], made in mode 0 for an internet type at 0x02FF5988, inited from the
+ready path at 0x029F340C).
+- The host pings (0x82 type 2) and waits for every station's pong (type 4), then sends the start (0x83 type 5). The guest sends type
+  3 and waits for type 5. Mode 0 also runs the game's lockstep input (0x029F1D6C) and its lockstep (0x80 - 0x8C).
+- 0189 drops those messages, so 0x029F2468 timed the stations out after 20 s and raised the error 2 (0x029F2628, the logs' `70 00 02`
+  at +20.0 s). Thirty frames later came state 6 and the world's step: init + 1230 in all four runs. The observer then held the error
+  (inferred: the match's early end).
+- B1 (0x029F348C, the init's mode test; `CEMU_SMASH4_ROOM_START_SYNC` = local / game) takes a marked room battle's object to the
+  local mode 1. The game's own local start (0x029F23FC, state 4) then runs in the init at G1's frame on both PCs. Mode 1 times no
+  present station out and runs no lockstep, so nothing waits for a message, and the post-gate frame counts are the same on both PCs.
+- W1 (0x029F304C) logs the object's state and errors.
+- 0201's countdown move (control 277, RB_FROM 288) now matches a world that steps from 60.
+- S1 names the differing words of the records' first piece: PLAYERINFO's copy at +0x28 - +0x3D, the result +0x3C, and the
+  spectators' +0x40 - +0x48. The start sync reads none of them (separate from the wait, inferred).
+- The room's select being own-first is the base game's, not a regression. 0x02868E0C numbers by station order only for the menu
+  modes 0x1B / 0x1F / 0x18; the room's is 0x17 (no patch writes it), so each PC's own slot gets place 0. The field logs show it since
+  0190. 0197 / 0198 number the battle the host's way on purpose.
+- The netplay hello 0101-0203. Details: docs/with-friends-piggyback.md 34; cemu/README.md "0203".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
