@@ -9667,6 +9667,127 @@ The field run (two PCs, F6_host.bat / F6_join.bat, the 0200 build; their step 4)
   guest showed it with -0x3EB, 2; 3 is the battle start's own argument);
 - that closing Cemu after a room battle no longer faults; thread B's identity (the even clock) is inferred from its timing.
 
+### 0201: the room battle's start at the same frame on both PCs; the stage's trace; the start state compared (`CEMU_SMASH4_ROOM_START_GATE`, `CEMU_SMASH4_ROOM_STAGE_TRACE`, `CEMU_SMASH4_ROOM_START_TAKE`)
+
+Kit 0200's field run (two PCs, a room battle on Town and City). The battle started on rollback and desynced in its first frames.
+Every gameplay field was the same at the agreement (frame 0) and at frame 1 on both PCs (the totals 576e732f... and ce13c2b9...):
+- the host: world_stepped 1 at session frame 1, 0 on frames 2 - 12, 1 at frame 13. Frames 1 - 12 have every G field the same; at 13
+  only rng and ground change;
+- the guest: world_stepped 1 at frames 0 and 1, 0 on 2 - 13, 1 at frame 14. Its total at 14 (654ae30d65ea0970) is the host's at 13:
+  the same state, one frame later.
+
+So the state was never wrong: the guest's battle world started one frame after the host's.
+
+What was read (cross_f v288 and be400445: every word the same in both, none at an import relocation):
+- **The wait.** The battle sequence's state 0x6C (0x02FB0E94) calls vt+0x184, 0x02FF2800. When online (0x02FFA61C) that calls
+  0x029EF5D8(NETROOM, 1, 1, 10) at 0x02FF2854: the room's sync starts (the messages 0x90 / 0x91). State 0x6D (0x02FB0EE4) then calls
+  vt+0x18C, the battle start 0x02FF2868, once a frame (`bctrl` at 0x02FB0F04) and moves on when it returns 1.
+- **The gate.** 0x02FF2868 asks for the room's sync state (0x02FF28C4 `bl 0x29ef648`, `cmpwi r3, 4`, `bne 0x2ff2b30`).
+  - Not 4: the states 5 / 6 are 0200's network error; otherwise (0x029EB79C not 0) it returns 0 from its epilogue 0x02FF2B7C (`lmw
+    r26, 8(r1)` ... `li r3, 0`, `blr`): wait.
+  - 4: the ready path 0x02FF28D0 (`lwz r3, 0(r29)`, `li r4, 1`, `bl 0x29ef688`, then 0x029EF0F0 at 0x02FF28E0, which sends 0x9A)
+    and returns 1.
+- **The world's step** 0x02BF2544 is called at 0x02FF4F4C in the battle sequence's frame function 0x02FF4DF8 (behind 0x02FEFDD0(8));
+  the stage's update 0x03164B80 at 0x02FF4EDC (behind 0x02FEFDD0(3)). Neither runs while the sequence waits in 0x6D.
+- **Both PCs' logs give the order:**
+  - the host: the guest's 0x90 (sequence 33, the data's last byte 4) came, then the ready path's 0x9A went out (the chain 0x029E95F0
+    < 0x02FF28E0 < 0x02FB0F04), then the world stepped at 13;
+  - the guest: the host's 0x91 (sequence 79, the last byte 4) came, then the 0x9A from 0x02FF28E0, then the world stepped at 14.
+
+**The root cause (proven):** the battle world's first frame is the frame in which the other PC's room sync message arrived, in real
+time, on each PC on its own. It came a frame later on the guest. **Frame 1's step is not such a gate**: the session starts at the
+battle's first step by construction, and both PCs' totals agree at frames 0 and 1.
+
+The stage's spectators (Town and City), read for the trace and S1:
+- the base vtable 0x1006B288 (the constructor 0x025390B4, an object of 0x88 bytes, the vtable at +0x84), derived 0x1006B308 /
+  0x1006B39C and the 0x1006BA70 family;
+- the update 0x02539450 calls vt+0x2C, 0x02539920. That counts the timer +0x4C down by f1 and, on state +0x44 2, calls vt+0x3C,
+  the target check 0x0253A0DC;
+- 0x0253A0DC reads the target's record: 0x0300134C's 0x10475A18 + the id (+0x5C) * 0x24CC. It compares that record's +0x40 with
+  +0x60 and +0x44 + u16 +0x48 with +0x64, then decides (0x02539C08) or shuffles (0x02539F84). A player's record id is PLAYERINFO +4
+  (0x02E49E54).
+
+What 0201 does (three new code hooks; nothing in a battle frame, no input delay):
+- **G1 0x02FF28D0** (`lwz r3, 0(r29)`, 0x807D0000), the battle start's ready path. In a marked room battle on the rollback session
+  (host / join) it holds the start until session frame `CEMU_SMASH4_ROOM_START_GATE` (default 60, one second). While holding it
+  returns 0 through the start's own wait (0x02FF2B7C). At that frame it opens on both PCs: it does `lwz r3, 0(r29)` itself and goes on
+  at 0x02FF28D4.
+  - The field run's rooms were up at frames 12 / 13: 47 frames to spare. The log says how many.
+  - A room that comes up after the gate's frame opens late, with a "WARNING: late" line; the PCs then differ by that many frames.
+  - A re-run uses the live frames' decision (it never gets there anyway: there are no corrections before RB_FROM 232).
+  - Not a room battle, no session, or a replay: the base game's start.
+  - The frame is in the descriptor as `room.gate` (compared: two PCs set otherwise are refused, named).
+  - The cost: the battle's world starts at frame 60 instead of about 13, about 0.8 s later. This happens once, before the countdown.
+    It is not input delay.
+  - **The countdown moves with it.** In F4's battles the world steps from frame 0 and the players get control (FighterManager +0xA7)
+    at battle frame 221, about 219 world steps later; 0145's free countdown is tuned to that (the records before 221 the filler,
+    lockstep to RB_FROM 232, the window from there). So for a room battle's session (`Det_StartSession`, not Sudden Death's) G1 moves
+    0145's control frame and RB_FROM by the gate's frame less 4: 221 -> 277 and 232 -> 288 at 60. The control frame then comes a few
+    frames before +0xA7 (277 against about 280), never after (a record after it the filler would be a lost press). Without the move the window would open
+    about 48 frames into the countdown. They are put back at the next session. The hello's `countdown=free:277` says so (compared).
+  - `CEMU_SMASH4_ROOM_START_GATE` = 2 - 200 / game (the base game's timing: G1 not placed).
+- **T1 0x02539920 / 0x0253A0DC** (both `mflr r0`): the stage spectators' first frames, from the session's start to 40 frames past
+  the gate. A line is logged each time an object's state, target, +0x60, +0x64 or +0x80 change (with the timer and the step's f1),
+  and at each target check (the target's record +0x40, +0x44, +0x48). There are at most 300 lines a session. The objects are noted
+  for S1 (since the room battle's mark).
+  - `CEMU_SMASH4_ROOM_STAGE_TRACE` = on (the default) / off.
+- **S1, the start state at the agreement** (`Config::startTake`, Smash4Net's `Session::Agree` / `AgreeMesh`, after the descriptors
+  agree, before GekkoNet's start). The descriptor gains information keys (never compared):
+  - `~s1.rec.P<n>`: each battle player's record address and 0x200-byte pieces' hashes;
+  - `~s1.recw.P<n>`: that record's words +0x40 - +0x4B;
+  - `~s1.st<i>`: each stage object T1 saw, with its vtable and words +0x40 - +0x83;
+  - `~s1.blk`: the rollback store's regions hashed in blocks (1 MiB; 16 MiB in a region over 64 MiB, so about 75 hashes), the
+    store's exclusions left out. It is made once a session.
+
+  Each difference is logged with its owner (`RbName`: the region and offset, the heap block, the vtable). The blocks are information
+  only: volatile ones may differ, and the checksum decides.
+  - `first` (the default): the words the stage's decision reads are written: the records' +0x40, +0x44 and +0x48's half (0x4A is not
+    written), and the stage objects' +0x40 - +0x83 (only for the same object at the same address on both PCs).
+    - A word swapped between two players gets this PC's own player's value in both, on both PCs (E1's rule). Any other word gets the
+      host's value.
+    - The writes go through `RbRfPoke` (memory, F0's saved copy, the shadow). An unknown own slot for a swapped word: the records are
+      not taken (named).
+  - `check`: logged, nothing written. `off`: no keys.
+  - The cost: one pass over the regions at the agreement (780 MB in the field's layout: about 65 ms here, measured with HashBytes),
+    about 2 KB more descriptor, nothing after.
+  - **S1 would not have caught kit 0200's desync**: the start state was equal. It is a net for a start state that differs.
+- The summary has a "0201 (the room battle's start gate)" line. The netplay hello is **0101-0201**: a 0200 PC starts the battle when
+  the room's message comes.
+- The F6 bats now zip `smash4_checksums.log`, `smash4_dump_*.bin`, `smash4_rbdiff_*.bin`, `smash4_net_replay.bin` and
+  `smash4_net_result.txt` (renamed F6H_ / F6J_), as F4's do, after moving an earlier run's to `earlier_` first.
+
+Checked here (0201):
+- `rollback_store_test.cpp` `TestStartGate0201`:
+  - A: the install (53 words), again, a word not as read, game, bad values, 45;
+  - B: G1 on the two PCs, their rooms up at 12 / 13 (the field's): both opened at 60, held 48 + 47 frames. Then a re-run (held before
+    the open frame, open after), a re-run in a session not yet open, a late room (75: opened at 75, the warning), and not a room
+    battle / no session / a replay / game (the base game's: open at once);
+  - C: `room.gate` in the descriptor, compared, and not outside a room battle;
+  - D: T1's lines (the object's first line, no line for the same words, the target check's record, nothing past the window), then
+    S1 on two PCs' records and a stage object: P2's +0x40 the host's, +0x44 swapped (this PC's own player's in both, on both),
+    +0x48's half, the object's timer, a record word outside the taken ones named only, the store's differing block named. Then
+    check, off, the own player unknown, not a room battle, and the summary.
+  - E: the countdown's move (221 -> 277, 232 -> 288, the hello's `countdown=free:277`), put back; not outside a room battle, in
+    Sudden Death's session, with the lockstep countdown or with the gate off.
+- **With 0200's behaviour 2 expectations fail**: the two PCs' battles start a frame apart (12 / 13), and the guest's record word
+  isn't taken.
+- `check_gameplay_sites.py`: 50 0201 code sites (0x02FF28C4 - 0x02FF28CC are 0200's); 0 of 3049 differ in both exes.
+  `rpx_reloc_at.py` 0x02FF28D0 / 0x02539920 / 0x0253A0DC: no relocation in either. `check_loaded_words.py` 2464 words (0201's 52
+  numeric words of `s_sgWords` among them), 0 ERROR on both exes.
+- A fresh tree (29f2f1f + 0101 - 0201, 101 patches applied; GekkoNet 5d7b05c, fmt 10.2.1): the store test all passed (0201's line:
+  2 expectations fail without the fix), the net mapping test all passed, 0 of 3049 sites differ, `check_loaded_words.py` 2464 words,
+  0 ERROR on both exes, the `tools/rollback` Python tests OK, 300 bat files 0 ERROR.
+
+**Proven:** the wait's code and both PCs' order of events (the room's message, the ready path's 0x9A, the world's first step), in
+both exes and both logs; in the tests, G1 opening both PCs at one frame from the field's two ready frames.
+**Inferred until the run:**
+- that the room is always up well before frame 60 (the field run: 12 / 13). The log's "frames to spare" and "late" lines will say;
+- that +0xA7 comes about 219 world steps after the gate (0145's line "the control: FighterManager +0xA7 ..." will give the frame:
+  277 - 280 expected);
+- that the stage's spectators then agree (the T1 lines on both PCs will show their decisions frame by frame);
+- that nothing after the gate waits on the network in the same way (in the field run the world stepped in the same frame as the
+  0x9A, with no other wait seen).
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

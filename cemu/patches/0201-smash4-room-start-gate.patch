@@ -1,0 +1,867 @@
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 3a2a5a73..36ea0096 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3231,6 +3231,8 @@ namespace Smash4Net
+ 				m_game->Log(mw.empty() ? Fmt("[net] 0181: the music the same on both PCs (BGM 0x%llx)", (unsigned long long)here) : "[net] 0181: " + mw);
+ 			}
+ 		}
++		if (m_cfg.startTake)
++			m_cfg.startTake(m_link->PeerDesc(), m_cfg.descriptor);   // 0201: S1
+ 		const bool host = m_cfg.kind == Kind::Host;
+ 		m_hello[host ? 0 : 1] = m_cfg.hello;
+ 		m_hello[host ? 1 : 0] = m_link->PeerHello();
+@@ -3345,6 +3347,16 @@ namespace Smash4Net
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ 		}
+ 		m_st.agreeMs = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
++		if (m_cfg.startTake)
++		{
++			// 0201: S1, a guest with the host's descriptor (slot 0), the host with its first guest's
++			int with = m_cfg.localSlot == 0 ? -1 : 0;
++			for (int i = 0; i < n && with < 0; i++)
++				if (i != m_cfg.localSlot && m_links[i])
++					with = i;
++			if (with >= 0 && with < n && m_links[with])
++				m_cfg.startTake(m_links[with]->PeerDesc(), m_cfg.descriptor);
++		}
+ 		m_hellos.assign((size_t)n, std::string());
+ 		for (int i = 0; i < n; i++)
+ 			m_hellos[i] = i == m_cfg.localSlot ? m_cfg.hello : m_links[i]->PeerHello();
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 00d98995..5468c50b 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -263,6 +263,10 @@ namespace Smash4Net
+ 		// probe's guest writes the host's SETTINGS +0x00 - +0xB3 (the seed kept) and returns its descriptor built again; the link sends it,
+ 		// compares again, and waits (no refusal) while a side's "~rules.take=will" says it takes them yet. Empty: as before (refused)
+ 		std::function<std::string(const std::string&, const std::string&, const std::string&)> rulesTake;
++		// 0201: called once the descriptors agreed (Session::Agree / AgreeMesh, before GekkoNet's start): (the other side's descriptor
++		// (the mesh: a guest the host's, the host the first guest's), this side's). The probe's S1 compares the start state's words there
++		// and writes the host's where proven. Empty: nothing
++		std::function<void(const std::string&, const std::string&)> startTake;
+ 		std::string recordPath;         // Host / Join: the recording (written when the session ends); empty: none
+ 		std::vector<uint8_t> replay;    // Replay: the recording played back
+ 		// 0129 (run 71's N3): a Replay that mispredicts. The ports in replayPredict (bit 0 port 1, bit 1 port 2) get their records
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 4e1c9de3..d3d033d4 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -144,6 +144,8 @@ namespace Smash4Probe
+ 	static bool RmmHoldDelay(uint32_t& d);
+ 	static bool RmrArmsMidMatch();                // patch 0190 (Smash4RoomMatch.inl): a room match's session ended mid-match: 0147 armed
+ 	static void RfrNote(const std::string& why);  // patch 0200 (Smash4RoomMatch.inl): a room battle refused at its first frame
++	static void SgSessionRestore();               // patch 0201 (Smash4RoomMatch.inl): G1's countdown move put back
++	static void SgSessionShift();                 // patch 0201: a room battle's countdown moved with G1's start
+ 	static void RfrFrame(PPCInterpreter_t* h);    // 0200: its end, the game's own network error (RbFp7Frame)
+ 	static bool RfrWillError();                   // 0200: the refusal's notice says the room closes
+ 	static std::string s_settingsFile;
+@@ -19107,7 +19109,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0200";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0201";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19147,6 +19149,9 @@ namespace Smash4Probe
+ 	                                                     // 0200: the agreement's hold only for a take still to
+ 	                                                     // come, 2 s at most (a 0199 PC holds a guest's
+ 	                                                     // "~rules.take=will" for good): 0101-0200
++	                                                     // 0201: the room battle's start at a fixed session
++	                                                     // frame, the descriptor's "room.gate" (a 0200 PC
++	                                                     // starts it when the room's message comes): 0101-0201
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19156,7 +19161,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0200"
++#define SMASH4_PATCH_LAST "0201"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -20219,6 +20224,8 @@ namespace Smash4Probe
+ 
+ 	static std::string StDescriptorKeys();         // 0188 (Smash4Stages.inl): stage.folder, ~stage.biome, ~seeds
+ 	static std::string RcEtDescKey();              // 0199 (Smash4RoomMatch.inl): a room battle's "~entries.take"
++	static std::string SgDescKeys();               // 0201 (Smash4RoomMatch.inl): "room.gate", S1's "~s1.*"
++	static void SgStartTake(const std::string& theirs, const std::string& ours);   // 0201: S1 (Config::startTake)
+ 	// 0199 (kit 0198's room battle refused at its first frame: only "g.e0" / "g.e1" differed): what the checksum's fighter entries hold and
+ 	// what they were built from, as words (information; a refusal names the words that differ): "~g.e<i>.w" each FighterEntry's match
+ 	// record (+0x80 - +0x9EC, the "e<i>" field's bytes), "~pi.P<n>" each player's PLAYERINFO (+0x00 - +0x3A0) with its texts zeroed and
+@@ -20249,7 +20256,7 @@ namespace Smash4Probe
+ 			d += fmt::format("~pi.P{}=", slot + 1) + Smash4Net::RecordWordsText(rec, 0, RB_PLAYERINFO_STRIDE) + "\n";
+ 			d += fmt::format("~pi.P{}.t={:016x}\n", slot + 1, th);
+ 		}
+-		return d + RcEtDescKey();
++		return d + RcEtDescKey() + SgDescKeys();
+ 	}
+ 	static std::string RbNetDescriptor()
+ 	{
+@@ -26104,6 +26111,7 @@ namespace Smash4Probe
+ 				RcEtReset();                          // 0199: a room battle's entries' take (both sides', at the agreement)
+ 				cfg.descriptor = RbNetDescriptor();
+ 				cfg.rulesTake = RbNetTake;            // 0177 / 0199
++				cfg.startTake = SgStartTake;          // 0201: S1, the start state compared at the agreement
+ 				if (cfg.kind != Smash4Net::Kind::Replay)
+ 				{
+ 					// 0177 (the 0163 line, as the match plays it): the rules at the battle's first frame, and what changed since the set-up
+@@ -34501,7 +34509,9 @@ namespace Smash4Probe
+ 	static void Det_StartSession(uint32 self)
+ 	{
+ 		AutoSession(true);                            // 0064
++		SgSessionRestore();                           // 0201: the last room battle's countdown move put back (before 0158 saves)
+ 		RbSdSessionStart();                           // 0158: Sudden Death's own start
++		SgSessionShift();                             // 0201: a room battle's countdown moved with G1's start
+ 		RbNetBattleStart();                           // 0127
+ 		s_session = true;
+ 		s_detArmed = false;
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 04344032..1af662c8 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -818,6 +818,13 @@ static void RcPeerGoneLocked();
+ static void RcSummary(std::ofstream& f);
+ static void RcEtSummary(std::ofstream& f);         // 0199 (below)
+ static void HLE_FhHeart(PPCInterpreter_t* hCPU);
++static void HLE_SgGate(PPCInterpreter_t* hCPU);      // 0201 G1 / T1 (below)
++static void HLE_SgSpect(PPCInterpreter_t* hCPU);
++static void HLE_SgDecide(PPCInterpreter_t* hCPU);
++static void SgInstall();
++static void SgAtMark();
++static void SgReset();
++static void SgSummary(std::ofstream& f);
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
+ static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
+ static void HLE_RcPlace(PPCInterpreter_t* hCPU);
+@@ -1776,6 +1783,7 @@ static void RmmInstall()
+ 		std::size(s_rmmWords), s_netCfg.kind == Smash4Net::Kind::Host ? "host" : "guest", s_netCfg.kind == Smash4Net::Kind::Host ? 1 : 2,
+ 		s_rmmBattleMode, RbF2StandinIndex(), Smash4RoomMatch::PING_EVERY_MS);
+ 	RcInstall();                                   // 0197: the players' numbers and name tags the same on both PCs
++	SgInstall();                                   // 0201: the battle start's gate the same on both PCs, the stage's trace
+ }
+ 
+ static void RmmRegisterHLE()
+@@ -1788,6 +1796,9 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "rcNumber", HLE_RcNumber);   // 0198 H2
+ 	osLib_addFunction("smash4probe", "rcPlace", HLE_RcPlace);   // 0198 H3
+ 	osLib_addFunction("smash4probe", "fhHeart", HLE_FhHeart);   // 0199 F1
++	osLib_addFunction("smash4probe", "sgGate", HLE_SgGate);   // 0201 G1
++	osLib_addFunction("smash4probe", "sgSpect", HLE_SgSpect);   // 0201 T1
++	osLib_addFunction("smash4probe", "sgDecide", HLE_SgDecide);   // 0201 T1
+ }
+ 
+ // ============================================================================================================================================
+@@ -3298,7 +3309,11 @@ static void RcApply(const char* when)
+ 		RmmPlayersText(), RcPlayersWriters(hs)));
+ }
+ 
+-static void RcAtMark() { RcApply("phase 9's enter (M1)"); }
++static void RcAtMark()
++{
++	SgAtMark();                                    // 0201: a new room battle's stage objects
++	RcApply("phase 9's enter (M1)");
++}
+ static void RcAtCopy() { RcApply("the battle start's input copy (P1)"); }
+ 
+ static void RcSummary(std::ofstream& f)
+@@ -3580,6 +3595,7 @@ static void RfrSummary(std::ofstream& f);
+ static void RcEtReset()
+ {
+ 	RfrReset();                                    // 0200: CEMU_SMASH4_ROOM_REFUSED
++	SgReset();                                     // 0201: CEMU_SMASH4_ROOM_START_TAKE
+ 	s_etState = RC_ET_WILL;
+ 	s_etFailed.clear();
+ 	const char* v = Setting("CEMU_SMASH4_ROOM_ENTRIES_TAKE");
+@@ -3739,6 +3755,7 @@ static void RcEtSummary(std::ofstream& f)
+ 		s_etTakes, s_etWords, s_etSwapped, s_etNone, s_etFails, s_etLast.empty() ? std::string() : "; the last: " + s_etLast, s_fhOn ? "placed" :
+ 		"NOT placed", s_fhHide ? "hide" : "show", s_fhCalls, s_fhHidden, s_piSpareMade, s_piSpareUsed, s_piFull, s_piSpareBad);
+ 	RfrSummary(f);                                 // 0200
++	SgSummary(f);                                  // 0201
+ }
+ 
+ // ============================================================================================================================================
+@@ -3856,3 +3873,679 @@ static void RfrSummary(std::ofstream& f)
+ 		"{}{}\n", s_rfrMode == RC_RFR_ERROR ? "error" : "local", s_rfrNotes, s_rfrCalls, s_rfrNot, s_rfrLast.empty() ? std::string() :
+ 		"; the last: " + s_rfrLast);
+ }
++
++// ============================================================================================================================================
++// patch 0201: the room battle's start gate made the same on both PCs (docs/with-friends-piggyback.md 33). Kit 0200's field run desynced
++// from the battle's first world steps with every gameplay field the same at the agreement: the host's world stepped at session frame 1,
++// then not on frames 2 - 12, then at 13; the guest's at 1, not on 2 - 13, then at 14 (its total at 14 the host's at 13: the same state one
++// frame later). The wait is the battle sequence's state 0x6D (0x02FB0EE4): it polls vt+0x18C, the battle start 0x02FF2868 (its bctrl at
++// 0x02FB0F04), once a frame and moves on when it returns 1; the frame function 0x02FF4DF8 steps the world (0x02BF2544, called at
++// 0x02FF4F4C) only once the sequence is past it. 0x02FF2868 returns 1 only when the room's sync state (0x02FF28C4's 0x029EF648) is 4:
++// state 0x6C's 0x02FF2800 (0x029EF5D8(NETROOM, 1, 1, 10) at 0x02FF2854) starts the room's sync, and the state turns 4 when the other
++// PC's sync message (0x90 / 0x91) arrives. In both PCs' logs the other PC's message came, then 0x02FF28E0's 0x9A (the ready path's) went
++// out, then the world stepped: the battle's first step was decided by when a network message arrived in real time, on each PC on its
++// own: a frame apart in this run. Frame 1's step is not such a gate: the session starts at the battle's first step by construction and
++// both PCs' totals agree at frames 0 and 1.
++// G1 (0x02FF28D0, the ready path's first word, "lwz r3, 0(r29)") makes the gate's opening a session frame: a marked room battle on the
++// rollback session holds the start (0x02FF2868 returns 0, its own wait: the epilogue 0x02FF2B7C) until session frame
++// CEMU_SMASH4_ROOM_START_GATE (60, a second: the room was up by frame 12 - 13 in the field run) and opens it there on both PCs (the room up
++// on both by then). The frame is in the descriptor ("room.gate", compared). A PC whose room comes up after it opens later (logged: "late";
++// the two PCs differ then). Only the start of the battle's world moves (once, before RB_FROM): no input delay, nothing in a battle frame.
++// T1 (CEMU_SMASH4_ROOM_STAGE_TRACE=on, the default): the stage spectators' (Town and City's, vtable 0x1006B288's family) decision in the
++// session's first frames: 0x02539920 (vt+0x2C: the timer +0x4C, the state +0x44, the target +0x5C, +0x60, +0x64, +0x80) and 0x0253A0DC
++// (vt+0x3C: the target's record 0x10475A18 + id * 0x24CC, its +0x40, +0x44, +0x48), each object's line when its words change.
++// S1 (CEMU_SMASH4_ROOM_START_TAKE=first, the default / check / off): the start state compared at the agreement beyond the checksum's
++// fields: each battle player's record (0x10475A18 + PLAYERINFO +4's id * 0x24CC, its 0x200-byte pieces hashed), the stage objects T1 saw
++// (their words +0x40 - +0x83) and the rollback store's regions (hashed in blocks), each difference logged with its owner. "first": the guest
++// writes the host's words where the stage's decision reads them (the records' +0x40, +0x44, +0x48's half; a word swapped between two
++// players this PC's own player's: E1's rule) and the stage objects' +0x40 - +0x83, through RbRfPoke (F0's saved copy too).
++// Every word below read in cross_f v288 and be400445 (the same in both, none at an import relocation)
++// ============================================================================================================================================
++constexpr uint32 RB_SG_SITE = 0x02FF28D0, RB_SG_WORD = 0x807D0000, RB_SG_NEXT = 0x02FF28D4, RB_SG_WAIT = 0x02FF2B7C;   // G1
++constexpr uint32 RB_SG_SP_SITE = 0x02539920, RB_SG_SP_WORD = 0x7C0802A6, RB_SG_SP_NEXT = 0x02539924;                 // T1: vt+0x2C
++constexpr uint32 RB_SG_DC_SITE = 0x0253A0DC, RB_SG_DC_WORD = 0x7C0802A6, RB_SG_DC_NEXT = 0x0253A0E0;                 // T1: vt+0x3C
++constexpr uint32 RB_SG_REC = 0x10475A18, RB_SG_REC_SIZE = 0x24CC;   // 0x0300134C's 0x10470D00 + 0x4D18: the players' records
++constexpr uint32 RB_SG_SENTINEL = 0x102FBAD4;                     // the "no target" id the objects' +0x5C starts with
++constexpr uint32 RB_SG_OBJ_FROM = 0x40, RB_SG_OBJ_TO = 0x84;       // the objects' words S1 compares / takes (+0x84: the vtable)
++constexpr uint32 RB_SG_PIECE = 0x200;                             // S1: a record hashed in pieces of this many bytes
++static const RbF2Word s_sgWords[] = {
++	{ 0x02FB0EF4, 0x8183037C, "the battle sequence's state 0x6D (0x02FB0EE4): lwz r12, 0x37c(r3) (its vtable)" },
++	{ 0x02FB0EF8, 0x800C018C, "lwz r0, 0x18c(r12): vt+0x18C, the battle start 0x02FF2868" },
++	{ 0x02FB0EFC, 0x7C0903A6, "mtctr r0" },
++	{ 0x02FB0F00, 0x7C7F1B78, "mr r31, r3" },
++	{ 0x02FB0F04, 0x4E800421, "bctrl: the battle start polled once a frame" },
++	{ 0x02FB0F08, 0x2C030000, "cmpwi r3, 0: 0 waits" },
++	{ 0x02FF2868, 0x9421FFE0, "the battle start 0x02FF2868: stwu r1, -0x20(r1)" },
++	{ 0x02FF286C, 0xBF410008, "stmw r26, 8(r1)" },
++	{ 0x02FF2870, 0x7C0802A6, "mflr r0" },
++	{ 0x02FF2874, 0x7C7E1B78, "mr r30, r3" },
++	{ 0x02FF2878, 0x90010024, "stw r0, 0x24(r1)" },
++	{ 0x02FF28C0, 0x38800001, "li r4, 1" },
++	{ 0x02FF28C4, 0x4B9FCD85, "bl 0x29ef648: the room's sync state" },
++	{ 0x02FF28C8, 0x2C030004, "cmpwi r3, 4: the room up" },
++	{ 0x02FF28CC, 0x40820264, "bne 0x2ff2b30: not up: waits (or the network error)" },
++	{ RB_SG_SITE, RB_SG_WORD, "lwz r3, 0(r29): the ready path (HOOK G1)" },
++	{ 0x02FF28D4, 0x38800001, "li r4, 1" },
++	{ 0x02FF28D8, 0x4B9FCDB1, "bl 0x29ef688" },
++	{ 0x02FF2B7C, 0xBB410008, "the start's wait: lmw r26, 8(r1)" },
++	{ 0x02FF2B80, 0x80010024, "lwz r0, 0x24(r1)" },
++	{ 0x02FF2B84, 0x7C0803A6, "mtlr r0" },
++	{ 0x02FF2B88, 0x38210020, "addi r1, r1, 0x20" },
++	{ 0x02FF2B8C, 0x38600000, "li r3, 0: not yet" },
++	{ 0x02FF2B90, 0x4E800020, "blr" },
++	{ 0x02FF4F48, 0x7EE3BB78, "the frame function 0x02FF4DF8: mr r3, r23" },
++	{ 0x02FF4F4C, 0x4BBFD5F9, "bl 0x2bf2544: the battle world's step" },
++	{ 0x02539920, 0x7C0802A6, "the stage spectator's vt+0x2C 0x02539920: mflr r0 (HOOK T1)" },
++	{ 0x02539924, 0x9421FFF0, "stwu r1, -0x10(r1)" },
++	{ 0x02539934, 0xC19F004C, "lfs f12, 0x4c(r31): its timer" },
++	{ 0x0253993C, 0xED6C0828, "fsubs f11, f12, f1: less the frame's" },
++	{ 0x02539964, 0x899F0080, "lbz r12, 0x80(r31)" },
++	{ 0x02539970, 0x899F0044, "lbz r12, 0x44(r31): its state" },
++	{ 0x025399C0, 0x818C006C, "lwz r12, 0x6c(r12): vt+0x6C (its motion)" },
++	{ 0x02539A30, 0x800C003C, "lwz r0, 0x3c(r12): vt+0x3C, 0x0253A0DC" },
++	{ 0x0253A0DC, 0x7C0802A6, "the target check 0x0253A0DC: mflr r0 (HOOK T1)" },
++	{ 0x0253A0E0, 0x9421FFE8, "stwu r1, -0x18(r1)" },
++	{ 0x0253A0FC, 0x815F005C, "lwz r10, 0x5c(r31): the target" },
++	{ 0x0253A140, 0x48AC720D, "bl 0x300134c: the players' records (0x10475A18)" },
++	{ 0x0253A148, 0x1C0024CC, "mulli r0, r0, 0x24cc: the target's" },
++	{ 0x0253A14C, 0x813F0060, "lwz r9, 0x60(r31)" },
++	{ 0x0253A154, 0x815D0040, "lwz r10, 0x40(r29): the record's +0x40" },
++	{ 0x0253A17C, 0x819D001C, "lwz r12, 0x1c(r29): its +0x44" },
++	{ 0x0253A180, 0xA11D0020, "lhz r8, 0x20(r29): its +0x48" },
++	{ 0x0253A188, 0x813F0064, "lwz r9, 0x64(r31)" },
++	{ 0x0253A1D8, 0x4BFFFA31, "bl 0x2539c08: the decision" },
++	{ 0x02539450, 0x7C0802A6, "the spectator's update 0x02539450: mflr r0" },
++	{ 0x025394AC, 0x8149002C, "lwz r10, 0x2c(r9): vt+0x2C" },
++	{ 0x025391CC, 0xD01F004C, "the constructor: stfs f0, 0x4c(r31) (the timer 0)" },
++	{ 0x02E49E9C, 0x801F0004, "0x02E49E54: lwz r0, 4(r31) (the PLAYERINFO slot)" },
++	{ 0x02E49EA0, 0x1D4003A0, "mulli r10, r0, 0x3a0" },
++	{ 0x02E49EAC, 0x8BEB0004, "lbz r31, 4(r11): PLAYERINFO +4, the record's id" },
++	{ 0x02E49EB4, 0x1C1F24CC, "mulli r0, r31, 0x24cc" },
++	{ 0x02E49EB8, 0x39830028, "addi r12, r3, 0x28" },
++};
++enum { RC_S1_OFF = 0, RC_S1_CHECK = 1, RC_S1_FIRST = 2 };
++static bool s_sgOn = false;                         // G1 placed
++static bool s_sgTraceOn = false;                    // T1 placed
++static uint32 s_sgAt = 60;                          // CEMU_SMASH4_ROOM_START_GATE: the session frame the start opens at (0: game, G1 off)
++static bool s_sgTrace = true;                       // CEMU_SMASH4_ROOM_STAGE_TRACE=on (the default) / off
++static int s_s1Mode = RC_S1_FIRST;                  // CEMU_SMASH4_ROOM_START_TAKE=first (the default) / check / off
++constexpr uint64 SG_NONE = ~0ull;
++static uint32 s_sgSession = 0;                      // the session the state below is of
++static uint64 s_sgReady = SG_NONE, s_sgOpen = SG_NONE;   // this session's: the frame the room was first up in, the frame it opened at
++static uint32 s_sgHeld = 0, s_sgPassed = 0, s_sgOpens = 0, s_sgLate = 0, s_sgOutside = 0, s_sgRerunHeld = 0;
++static std::string s_sgLast;
++static uint32 s_sgTraceLines = 0, s_sgTraceDropped = 0;
++constexpr uint32 SG_TRACE_MAX = 300, SG_OBJS_MAX = 32;
++static std::vector<uint32> s_sgObjs;                // the stage objects seen since the mark (T1's hook)
++static std::map<uint32, std::string> s_sgObjLast;   // each one's last traced words
++static std::string s_s1BlkText;                     // this session's block hashes (as at this PC's first descriptor)
++static uint32 s_s1BlkSession = 0;
++static double s_s1BlkMs = 0;
++static uint32 s_s1Checks = 0, s_s1Takes = 0, s_s1Words = 0, s_s1Swapped = 0, s_s1Fails = 0;
++static std::string s_s1Last;
++
++static bool SgRoomBattle()
++{
++	return s_rmmOn && s_rmmMark.load() && (s_netCfg.kind == Smash4Net::Kind::Host || s_netCfg.kind == Smash4Net::Kind::Join);
++}
++static void SgSessionCheck()
++{
++	if (s_sgSession == s_sessionIndex)
++		return;
++	s_sgSession = s_sessionIndex;
++	s_sgReady = s_sgOpen = SG_NONE;
++	s_sgObjLast.clear();
++	s_sgTraceLines = s_sgTraceDropped = 0;
++}
++// T1's window: the session's frames to 40 past the gate's (the stage's first battle frames)
++static bool SgTraceDue()
++{
++	return s_sgTrace && s_session && !s_rbRerun && s_frame < (uint64)(s_sgAt ? s_sgAt : 20) + 40;
++}
++static void SgTraceLine(const std::string& t)
++{
++	if (s_sgTraceLines >= SG_TRACE_MAX)
++	{
++		s_sgTraceDropped++;
++		return;
++	}
++	s_sgTraceLines++;
++	Log("[rm] 0201 T1 f{}: {}", s_frame, t);
++}
++
++// G1 0x02FF28D0 "lwz r3, 0(r29)": the battle start's ready path (the room's sync state 4)
++static void HLE_SgGate(PPCInterpreter_t* hCPU)
++{
++	auto open = [&] {
++		hCPU->gpr[3] = memory_readU32(hCPU->gpr[29]);
++		hCPU->instructionPointer = RB_SG_NEXT;
++	};
++	if (!s_sgAt || !SgRoomBattle() || !s_session)
++	{
++		s_sgOutside++;
++		open();                                    // (not a room battle on the rollback session: the base game's start)
++		return;
++	}
++	SgSessionCheck();
++	const uint64 f = s_frame;
++	bool go;
++	if (s_rbRerun)
++	{
++		go = s_sgOpen != SG_NONE && f >= s_sgOpen;   // (a re-run: the live frames' decision)
++		if (!go)
++			s_sgRerunHeld++;
++	}
++	else
++	{
++		if (s_sgReady == SG_NONE)
++		{
++			s_sgReady = f;
++			Log("[rm] 0201 +{:.1f}: G1, the room match {}'s battle start: the room up at session frame {} (0x02FF28C4's state 4); {}", RbFpSecs(),
++				s_rmmAg.k, f, f <= s_sgAt ? fmt::format("held to frame {} (CEMU_SMASH4_ROOM_START_GATE; {} frames to spare)", s_sgAt, s_sgAt - f) :
++				fmt::format("WARNING: late, after frame {} (CEMU_SMASH4_ROOM_START_GATE): opened now; the other PC opened at {} if its room was "
++				"up: the PCs' battles differ by {} frames", s_sgAt, s_sgAt, f - s_sgAt));
++		}
++		go = f >= s_sgAt;
++		if (go && s_sgOpen == SG_NONE)
++		{
++			s_sgOpen = f;
++			s_sgOpens++;
++			const bool late = f > s_sgAt;
++			s_sgLate += late ? 1 : 0;
++			s_sgLast = fmt::format("session {}: up at frame {}, opened at {}{}", s_sessionIndex, s_sgReady, f, late ? " (LATE)" : "");
++			Log("[rm] 0201 +{:.1f}: G1: the room match {}'s battle start opened at session frame {} (the room up since {}{}): the world's first "
++				"step next, at the same frame on both PCs", RbFpSecs(), s_rmmAg.k, f, s_sgReady, late ? "; LATE: the gate's frame was " +
++				std::to_string(s_sgAt) : "");
++		}
++	}
++	if (go)
++	{
++		s_sgPassed++;
++		open();
++		return;
++	}
++	s_sgHeld++;
++	hCPU->gpr[3] = 0;
++	hCPU->instructionPointer = RB_SG_WAIT;         // (the start's own wait: its epilogue returns 0)
++}
++
++static void SgSeeObj(uint32 obj)
++{
++	if (!s_rmmOn || std::find(s_sgObjs.begin(), s_sgObjs.end(), obj) != s_sgObjs.end())
++		return;
++	if (s_sgObjs.size() < SG_OBJS_MAX && memory_isAddressRangeAccessible(obj, RB_SG_OBJ_TO + 4))
++		s_sgObjs.push_back(obj);
++}
++static std::string SgObjText(uint32 obj)
++{
++	return fmt::format("state {} timer {:.3f} target 0x{:x} +60 {:x} +64 {:x} +80 {}", memory_readU8(obj + 0x44), std::bit_cast<float>(memory_readU32(obj + 0x4C)),
++		memory_readU32(obj + 0x5C), memory_readU32(obj + 0x60), memory_readU32(obj + 0x64), memory_readU8(obj + 0x80));
++}
++
++// T1 0x02539920 "mflr r0": a stage spectator's timer and state (r3 the object, f1 the frame's time)
++static void HLE_SgSpect(PPCInterpreter_t* hCPU)
++{
++	const uint32 obj = hCPU->gpr[3];
++	const double f1 = hCPU->fpr[1].fp0;
++	hCPU->gpr[0] = hCPU->spr.LR;
++	hCPU->instructionPointer = RB_SG_SP_NEXT;
++	SgSeeObj(obj);
++	if (!SgTraceDue() || !memory_isAddressRangeAccessible(obj, RB_SG_OBJ_TO + 4))
++		return;
++	SgSessionCheck();
++	const std::string key = fmt::format("{} {:x} {:x} {:x} {}", memory_readU8(obj + 0x44), memory_readU32(obj + 0x5C), memory_readU32(obj + 0x60),
++		memory_readU32(obj + 0x64), memory_readU8(obj + 0x80));
++	auto& last = s_sgObjLast[obj];
++	if (last == key)
++		return;
++	const bool first = last.empty();
++	last = key;
++	SgTraceLine(fmt::format("spectator 0x{:08x} (vt 0x{:08x}{}) step {:.3f}: {}", obj, memory_readU32(obj + 0x84), first ? ", first seen" : "", f1,
++		SgObjText(obj)));
++}
++
++// T1 0x0253A0DC "mflr r0": a spectator's target check (the target's record as the decision reads it)
++static void HLE_SgDecide(PPCInterpreter_t* hCPU)
++{
++	const uint32 obj = hCPU->gpr[3];
++	hCPU->gpr[0] = hCPU->spr.LR;
++	hCPU->instructionPointer = RB_SG_DC_NEXT;
++	if (!SgTraceDue() || !memory_isAddressRangeAccessible(obj, RB_SG_OBJ_TO + 4))
++		return;
++	SgSessionCheck();
++	const uint32 id = memory_readU32(obj + 0x5C);
++	const uint32 none = memory_readU32(RB_SG_SENTINEL);
++	std::string rec = "no target (the sentinel: the shuffle next)";
++	if (id != none && id < 8)
++	{
++		const uint32 r = RB_SG_REC + id * RB_SG_REC_SIZE;
++		rec = fmt::format("the target {}'s record 0x{:08x}: +40 {:x} +44 {:x} +48 {:x}", id, r, memory_readU32(r + 0x40), memory_readU32(r + 0x44),
++			memory_readU16(r + 0x48));
++	}
++	else if (id != none)
++		rec = fmt::format("the target id 0x{:x} (not a player's)", id);
++	SgTraceLine(fmt::format("decision 0x{:08x}: {}; {}", obj, SgObjText(obj), rec));
++}
++
++// G1's start moves the battle's countdown (the players' control, FighterManager +0xA7, comes about 219 world steps after the first) by
++// the gate's frame: 0145's control frame (the records before it the filler) and RB_FROM (the window 0 before it) move with it, so the
++// countdown keeps F4's timing (control at 221, lockstep to 232, the window from there: measured with the world stepping from frame 0).
++// Moved by the gate's frame less 4 (the control frame then a few frames before +0xA7, never after: a record after +0xA7 the filler
++// would be a press lost). Det_StartSession, a room battle's session only (not Sudden Death's: its own); put back at the next session
++static bool s_sgShifted = false;
++static uint64 s_sgCd0 = 0;
++static uint32 s_sgRbFrom0 = 0, s_sgShift = 0;
++static void SgSessionRestore()
++{
++	if (!s_sgShifted)
++		return;
++	s_cdControlAt = s_sgCd0;
++	s_rbFrom = s_sgRbFrom0;
++	s_sgShifted = false;
++}
++static void SgSessionShift()
++{
++	s_sgShift = 0;
++	if (s_sdSession || !s_cdOn || !s_sgOn || s_sgAt < 8 || !SgRoomBattle())
++		return;
++	s_sgShift = s_sgAt - 4;
++	s_sgCd0 = s_cdControlAt;
++	s_sgRbFrom0 = s_rbFrom;
++	s_cdControlAt += s_sgShift;
++	s_rbFrom += s_sgShift;
++	s_sgShifted = true;
++	Log("[rm] 0201: G1: this room battle's start opens at session frame {}: 0145's control frame {} -> {} and RB_FROM {} -> {} (moved {} "
++		"frames with the battle's countdown; put back after the session)", s_sgAt, s_sgCd0, s_cdControlAt, s_sgRbFrom0, s_rbFrom, s_sgShift);
++}
++
++static void SgAtMark()
++{
++	s_sgObjs.clear();                              // (a new room battle's stage)
++	s_sgObjLast.clear();
++}
++
++static void SgReset()
++{
++	const char* v = Setting("CEMU_SMASH4_ROOM_START_TAKE");
++	s_s1Mode = v && IEq(v, "off") ? RC_S1_OFF : v && IEq(v, "check") ? RC_S1_CHECK : RC_S1_FIRST;
++	if (v && *v && !IEq(v, "off") && !IEq(v, "check") && !IEq(v, "first"))
++		Log("[rm] 0201: CEMU_SMASH4_ROOM_START_TAKE={}: not first, check or off: first", v);
++	SgSessionCheck();
++}
++
++static void SgInstall()
++{
++	s_sgOn = s_sgTraceOn = false;
++	s_sgAt = 60;
++	if (const char* v = Setting("CEMU_SMASH4_ROOM_START_GATE"); v && *v)
++	{
++		if (IEq(v, "game") || IEq(v, "off"))
++			s_sgAt = 0;
++		else if (const long n = strtol(v, nullptr, 10); n >= 2 && n <= 200)
++			s_sgAt = (uint32)n;
++		else
++			Log("[rm] 0201: CEMU_SMASH4_ROOM_START_GATE={}: not a frame from 2 to 200 or game: 60", v);
++	}
++	const char* t = Setting("CEMU_SMASH4_ROOM_STAGE_TRACE");
++	s_sgTrace = !(t && (IEq(t, "off") || IEq(t, "0")));
++	SgReset();
++	std::string bad;
++	const uint32 g1 = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "sgGate");
++	const uint32 t1a = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "sgSpect");
++	const uint32 t1b = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "sgDecide");
++	const bool already = memory_readU32(RB_SG_SITE) == g1 || memory_readU32(RB_SG_SP_SITE) == t1a || memory_readU32(RB_SG_DC_SITE) == t1b;
++	if (!already && !RbNgWordsOk(s_sgWords, std::size(s_sgWords), bad))
++	{
++		s_sgAt = 0;
++		Log("[rm] 0201: G1 / T1 NOT placed ({}): the room battle's start as the base game times it", bad);
++		return;
++	}
++	if (s_sgAt)
++		s_sgOn = memory_readU32(RB_SG_SITE) == g1 || HookExact(RB_SG_SITE, RB_SG_WORD, "sgGate", "the battle start's ready path (0201 G1)");
++	if (!s_sgOn)
++		s_sgAt = 0;
++	s_sgTraceOn = (memory_readU32(RB_SG_SP_SITE) == t1a || HookExact(RB_SG_SP_SITE, RB_SG_SP_WORD, "sgSpect", "a stage spectator's timer (0201 T1)"))
++		&& (memory_readU32(RB_SG_DC_SITE) == t1b || HookExact(RB_SG_DC_SITE, RB_SG_DC_WORD, "sgDecide", "a stage spectator's target check (0201 T1)"));
++	Log("[rm] 0201: G1 {} ({} words as read, the same in both exes){}; T1 {} (the stage spectators' first frames {}; their objects for S1); "
++		"S1 CEMU_SMASH4_ROOM_START_TAKE={}", s_sgOn ? "placed" : "NOT placed", std::size(s_sgWords), s_sgOn ? fmt::format(": a room battle's "
++		"start opens at session frame {} on both PCs (CEMU_SMASH4_ROOM_START_GATE; game: the base game's timing)", s_sgAt) : std::string(
++		" (CEMU_SMASH4_ROOM_START_GATE=game: the base game's timing)"), s_sgTraceOn ? "placed" : "NOT placed", s_sgTrace ? "logged" :
++		"not logged (CEMU_SMASH4_ROOM_STAGE_TRACE=off)", s_s1Mode == RC_S1_FIRST ? "first" : s_s1Mode == RC_S1_CHECK ? "check" : "off");
++}
++
++// ---- S1: the start state compared (and the proven words taken) at the agreement ----
++static bool SgS1Active() { return s_s1Mode != RC_S1_OFF && SgRoomBattle(); }
++
++// the records of the battle's players: (PLAYERINFO slot, record address)
++static std::vector<std::pair<uint32, uint32>> SgRecords()
++{
++	std::vector<std::pair<uint32, uint32>> v;
++	for (uint32 slot = 0; slot < 8; slot++)
++	{
++		const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++		if (memory_readU8(e + 2) == 2)
++			continue;                              // none
++		const uint32 id = memory_readU8(e + 4);
++		if (id < 8)
++			v.push_back({ slot, RB_SG_REC + id * RB_SG_REC_SIZE });
++	}
++	return v;
++}
++
++static std::string SgHashList(uint32 a, uint32 n, uint32 piece)
++{
++	std::string s;
++	for (uint32 o = 0; o < n; o += piece)
++	{
++		const uint64 h = HashBytes(memory_base + a + o, (std::min)(piece, n - o), 0x5331);
++		s += fmt::format("{}{:08x}", s.empty() ? "" : ",", (uint32)(h ^ (h >> 32)));
++	}
++	return s;
++}
++
++// the rollback store's regions in blocks (1 MiB; 16 MiB in a region over 64 MiB), the store's exclusions left out: "name:size:h,h,...;"
++static std::string SgBlockText()
++{
++	if (s_s1BlkSession == s_sessionIndex && !s_s1BlkText.empty())
++		return s_s1BlkText;
++	const sint64 t0 = NowNs();
++	RbExMerge();
++	std::string s;
++	for (const RbRegion& r : s_rbRegions)
++	{
++		if (r.end <= r.start)
++			continue;
++		const uint32 bs = r.end - r.start > (64u << 20) ? (16u << 20) : (1u << 20);
++		s += fmt::format("{}{}:{:x}:", s.empty() ? "" : ";", r.name, bs);
++		for (uint32 a = r.start, k = 0; a < r.end; k++)
++		{
++			const uint32 e = (std::min)(r.end, a + bs);
++			uint64 h = 0x424C4Bull ^ a;
++			uint32 at = a;
++			auto it = std::upper_bound(s_rbExM.begin(), s_rbExM.end(), std::make_pair(at, 0xFFFFFFFFu));
++			if (it != s_rbExM.begin())
++				--it;
++			while (at < e)
++			{
++				while (it != s_rbExM.end() && it->second <= at)
++					++it;
++				uint32 stop = e;
++				if (it != s_rbExM.end() && it->first <= at)
++				{
++					at = (std::min)(e, it->second);   // (excluded)
++					continue;
++				}
++				if (it != s_rbExM.end() && it->first < stop)
++					stop = it->first;
++				if (memory_isAddressRangeAccessible(at, stop - at))
++					h = HashBytes(memory_base + at, stop - at, h);
++				else
++					h = Mix64(h ^ 0xDEAD);
++				at = stop;
++			}
++			s += fmt::format("{}{:08x}", k ? "," : "", (uint32)(h ^ (h >> 32)));
++			a = e;
++		}
++	}
++	s_s1BlkText = s.empty() ? std::string("none") : s;
++	s_s1BlkSession = s_sessionIndex;
++	s_s1BlkMs = (NowNs() - t0) / 1e6;
++	return s_s1BlkText;
++}
++
++// the descriptor's keys (RbNetRecordKeys): "room.gate" (compared) and S1's information
++static std::string SgDescKeys()
++{
++	std::string d;
++	if (s_sgOn && s_sgAt && SgRoomBattle())
++		d += fmt::format("room.gate={}\n", s_sgAt);
++	if (!SgS1Active())
++		return d;
++	for (const auto& [slot, rec] : SgRecords())
++	{
++		d += fmt::format("~s1.rec.P{}={:x}@", slot + 1, rec) + SgHashList(rec, RB_SG_REC_SIZE, RB_SG_PIECE) + "\n";
++		d += fmt::format("~s1.recw.P{}=", slot + 1) + Smash4Net::RecordWordsText(memory_base + rec, 0x40, 0x4C) + "\n";
++	}
++	for (size_t i = 0; i < s_sgObjs.size(); i++)
++		if (memory_isAddressRangeAccessible(s_sgObjs[i], RB_SG_OBJ_TO + 4))
++			d += fmt::format("~s1.st{}={:x}:{:x}@", i, s_sgObjs[i], memory_readU32(s_sgObjs[i] + RB_SG_OBJ_TO)) +
++				Smash4Net::RecordWordsText(memory_base + s_sgObjs[i], RB_SG_OBJ_FROM, RB_SG_OBJ_TO) + "\n";
++	d += "~s1.blk=" + SgBlockText() + "\n";
++	return d;
++}
++
++// a "x@list" value's halves
++static bool SgSplit(const std::string& v, std::string& head, std::string& tail)
++{
++	const size_t at = v.find('@');
++	if (at == std::string::npos)
++		return false;
++	head = v.substr(0, at);
++	tail = v.substr(at + 1);
++	return true;
++}
++static std::vector<std::string> SgComma(const std::string& s, char sep = ',')
++{
++	std::vector<std::string> v;
++	size_t at = 0;
++	while (at <= s.size())
++	{
++		size_t e = s.find(sep, at);
++		if (e == std::string::npos)
++			e = s.size();
++		v.push_back(s.substr(at, e - at));
++		at = e + 1;
++	}
++	return v;
++}
++
++// S1's plan for the records' words (+0x40, +0x44, +0x48's half): the host keeps its own; the guest the host's, a word swapped between two
++// players this PC's own player's (E1's rule)
++struct SgWrite
++{
++	uint32 addr, off, was, now, bytes;
++	bool swapped;
++	std::string who;
++};
++static bool SgPlanRecords(const std::vector<std::pair<uint32, uint32>>& recs, const std::map<uint32, std::map<uint32, uint32>>& theirs,
++	bool host, int ownSlot, std::vector<SgWrite>& out, std::string& why)
++{
++	static constexpr uint32 OFFS[] = { 0x40, 0x44, 0x48 };
++	auto mine = [&](size_t i, uint32 off) { return off == 0x48 ? (uint32)memory_readU16(recs[i].second + off) << 16 :
++		memory_readU32(recs[i].second + off); };
++	auto their = [&](size_t i, uint32 off) -> uint32 {
++		auto t = theirs.find(recs[i].first);
++		if (t == theirs.end())
++			return 0;
++		auto it = t->second.find(off);
++		const uint32 w = it == t->second.end() ? 0u : it->second;
++		return off == 0x48 ? w & 0xFFFF0000u : w;
++	};
++	for (size_t i = 0; i < recs.size(); i++)
++	{
++		if (!theirs.count(recs[i].first))
++			continue;
++		for (uint32 off : OFFS)
++		{
++			const uint32 m = mine(i, off), t = their(i, off);
++			if (m == t)
++				continue;
++			uint32 now = host ? m : t;
++			bool swapped = false;
++			for (size_t j = 0; j < recs.size(); j++)
++				if (j != i && theirs.count(recs[j].first) && m == their(j, off) && mine(j, off) == t && m != mine(j, off))
++				{
++					swapped = true;
++					size_t own = recs.size();
++					for (size_t o = 0; o < recs.size(); o++)
++						if ((int)recs[o].first == ownSlot)
++							own = o;
++					if (own != i && own != j)
++					{
++						why = fmt::format("P{}'s record +0x{:x} here {:08x}, there {:08x} swapped with P{}'s, but this PC's own player isn't known",
++							recs[i].first + 1, off, m, t, recs[j].first + 1);
++						return false;
++					}
++					now = mine(own, off);
++					break;
++				}
++			if (now != m)
++				out.push_back({ recs[i].second, off, m, now, off == 0x48 ? 2u : 4u, swapped, fmt::format("P{}", recs[i].first + 1) });
++		}
++	}
++	return true;
++}
++
++// Config::startTake (Smash4Net's Session::Agree / AgreeMesh, the game thread: the agreement made, the battle's first frame, F0 saved,
++// before its first step): S1
++static void SgStartTake(const std::string& theirs, const std::string& ours)
++{
++	if (!SgS1Active())
++		return;
++	const bool host = s_netCfg.kind == Smash4Net::Kind::Host;
++	const auto k = Smash4Net::ParseKeys(theirs), m = Smash4Net::ParseKeys(ours);
++	s_s1Checks++;
++	std::vector<std::string> notes;
++	// the regions' blocks
++	if (k.count("~s1.blk") && m.count("~s1.blk"))
++	{
++		const auto ra = SgComma(m.at("~s1.blk"), ';'), rb = SgComma(k.at("~s1.blk"), ';');
++		std::string diff;
++		uint32 nd = 0;
++		for (const std::string& a : ra)
++		{
++			const size_t c1 = a.find(':'), c2 = c1 == std::string::npos ? c1 : a.find(':', c1 + 1);
++			if (c2 == std::string::npos)
++				continue;
++			const std::string name = a.substr(0, c1);
++			for (const std::string& b : rb)
++				if (b.compare(0, c2 + 1, a, 0, c2 + 1) == 0)
++				{
++					const uint32 bs = (uint32)strtoul(a.substr(c1 + 1, c2 - c1 - 1).c_str(), nullptr, 16);
++					const auto ha = SgComma(a.substr(c2 + 1)), hb = SgComma(b.substr(c2 + 1));
++					uint32 start = 0;
++					for (const RbRegion& r : s_rbRegions)
++						if (r.name == name)
++							start = r.start;
++					for (size_t i = 0; i < ha.size(); i++)
++						if (i >= hb.size() || ha[i] != hb[i])
++						{
++							nd++;
++							if (diff.size() < 1200)
++								diff += fmt::format("{}{} block {} (0x{:08x}, {})", diff.empty() ? "" : ", ", name, i, start + (uint32)i * bs,
++									RbName(start + (uint32)i * bs));
++						}
++				}
++		}
++		notes.push_back(nd ? fmt::format("{} of the store's blocks differ (volatile ones among them: the checksum decides): {}", nd, diff) :
++			std::string("the store's blocks the same"));
++	}
++	// the records
++	const auto recs = SgRecords();
++	std::map<uint32, std::map<uint32, uint32>> theirW;
++	std::string recDiff;
++	for (const auto& [slot, rec] : recs)
++	{
++		const std::string kr = fmt::format("~s1.rec.P{}", slot + 1), kw = fmt::format("~s1.recw.P{}", slot + 1);
++		if (!k.count(kr) || !m.count(kr))
++		{
++			recDiff += fmt::format("{}P{}: on this PC only", recDiff.empty() ? "" : "; ", slot + 1);
++			continue;
++		}
++		std::string ha, la, hb, lb;
++		if (!SgSplit(m.at(kr), ha, la) || !SgSplit(k.at(kr), hb, lb))
++			continue;
++		const auto pa = SgComma(la), pb = SgComma(lb);
++		std::string pd;
++		for (size_t i = 0; i < pa.size(); i++)
++			if (i >= pb.size() || pa[i] != pb[i])
++				pd += fmt::format("{}+0x{:x}", pd.empty() ? "" : ",", (uint32)i * RB_SG_PIECE);
++		if (!pd.empty() || ha != hb)
++			recDiff += fmt::format("{}P{} (0x{:08x}{}): the pieces at {}", recDiff.empty() ? "" : "; ", slot + 1, rec, ha != hb ? ", there 0x" + hb :
++				std::string(), pd.empty() ? std::string("none") : pd);
++		std::map<uint32, uint32> w;
++		if (k.count(kw) && Smash4Net::RecordWordsParse(k.at(kw), w))
++			theirW[slot] = w;
++	}
++	notes.push_back(recDiff.empty() ? fmt::format("the {} players' records the same", recs.size()) : "the players' records differ: " + recDiff);
++	std::vector<SgWrite> plan;
++	std::string why;
++	if (!SgPlanRecords(recs, theirW, host, RcOwnSlot(), plan, why))
++	{
++		s_s1Fails++;
++		notes.push_back("the records' words NOT taken: " + why);
++		plan.clear();
++	}
++	// the stage objects
++	std::string stDiff;
++	for (size_t i = 0; i < SG_OBJS_MAX; i++)
++	{
++		const std::string ks = fmt::format("~s1.st{}", i);
++		if (!k.count(ks) && !m.count(ks))
++			continue;
++		if (!k.count(ks) || !m.count(ks))
++		{
++			stDiff += fmt::format("{}object {}: on {} PC only", stDiff.empty() ? "" : "; ", i, m.count(ks) ? "this" : "the other");
++			continue;
++		}
++		std::string ha, la, hb, lb;
++		if (!SgSplit(m.at(ks), ha, la) || !SgSplit(k.at(ks), hb, lb) || la == lb)
++			continue;
++		std::map<uint32, uint32> wa, wb;
++		Smash4Net::RecordWordsParse(la, wa);
++		Smash4Net::RecordWordsParse(lb, wb);
++		const uint32 obj = (uint32)strtoul(ha.c_str(), nullptr, 16);
++		std::string wd;
++		for (uint32 off = RB_SG_OBJ_FROM; off < RB_SG_OBJ_TO; off += 4)
++		{
++			const uint32 a = wa.count(off) ? wa.at(off) : 0, b = wb.count(off) ? wb.at(off) : 0;
++			if (a == b)
++				continue;
++			wd += fmt::format("{}+0x{:x} {:08x} / {:08x}", wd.empty() ? "" : ", ", off, a, b);
++			if (!host && ha == hb && i < s_sgObjs.size() && s_sgObjs[i] == obj)
++				plan.push_back({ obj, off, a, b, 4, false, fmt::format("object 0x{:08x}", obj) });
++		}
++		stDiff += fmt::format("{}object {} (0x{:08x}{}): {} (here / there)", stDiff.empty() ? "" : "; ", i, obj, ha != hb ? ", there " + hb +
++			": another object, not taken" : std::string(), wd);
++	}
++	notes.push_back(stDiff.empty() ? fmt::format("the {} stage objects seen the same", s_sgObjs.size()) : "the stage objects differ: " + stDiff);
++	std::string wrote;
++	uint32 swapped = 0;
++	const bool write = s_s1Mode == RC_S1_FIRST && !plan.empty();   // (the host's plan: a swapped word's only)
++	for (const SgWrite& x : plan)
++	{
++		if (write)
++			for (uint32 b = 0; b < x.bytes; b++)
++				RbRfPoke(x.addr + x.off + b, (uint8)(x.now >> (24 - 8 * b)));
++		swapped += x.swapped ? 1 : 0;
++		if (wrote.size() < 1500)
++			wrote += fmt::format("{}{} +0x{:x} {:08x} -> {:08x}{}", wrote.empty() ? "" : ", ", x.who, x.off, x.was, x.now, x.swapped ?
++				" (swapped: this PC's own player's)" : "");
++	}
++	if (write)
++	{
++		s_s1Takes++;
++		s_s1Words += (uint32)plan.size();
++		s_s1Swapped += swapped;
++	}
++	s_s1Last = fmt::format("session {}: {}", s_sessionIndex, plan.empty() ? std::string("nothing to take") : fmt::format("{} words {}", plan.size(),
++		write ? "taken" : "not taken (check)"));
++	std::string all;
++	for (const std::string& n : notes)
++		all += (all.empty() ? "" : "; ") + n;
++	Log("[rm] 0201 +{:.1f}: S1, the room match {}'s start state at the agreement (this PC the {}; the blocks hashed in {:.1f} ms): {}{}", RbFpSecs(),
++		s_rmmAg.k, host ? "host" : "guest", s_s1BlkMs, all, plan.empty() ? std::string("; nothing to take") : fmt::format("; {} ({}): {}",
++		write ? "written (F0's saved copy too)" : "NOT written (CEMU_SMASH4_ROOM_START_TAKE=check)",
++		plan.size(), wrote));
++}
++
++static void SgSummary(std::ofstream& f)
++{
++	f << fmt::format("0201 (the room battle's start gate): G1 {} (CEMU_SMASH4_ROOM_START_GATE={}): opened {} (late {}), held frames {}, passed {}, "
++		"outside a room battle {}, re-runs held {}{}; T1 {} (lines {}, dropped {}, objects {}); S1 CEMU_SMASH4_ROOM_START_TAKE={}: checks {}, "
++		"takes {} ({} words, {} swapped), failed {}{}\n", s_sgOn ? "placed" : "NOT placed", s_sgAt ? std::to_string(s_sgAt) : std::string("game"),
++		s_sgOpens, s_sgLate, s_sgHeld, s_sgPassed, s_sgOutside, s_sgRerunHeld, s_sgLast.empty() ? std::string() : "; the last: " + s_sgLast,
++		s_sgTraceOn ? "placed" : "NOT placed", s_sgTraceLines, s_sgTraceDropped, s_sgObjs.size(), s_s1Mode == RC_S1_FIRST ? "first" :
++		s_s1Mode == RC_S1_CHECK ? "check" : "off", s_s1Checks, s_s1Takes, s_s1Words, s_s1Swapped, s_s1Fails, s_s1Last.empty() ? std::string() :
++		"; the last: " + s_s1Last);
++}

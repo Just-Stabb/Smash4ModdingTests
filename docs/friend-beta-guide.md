@@ -217,6 +217,10 @@ the game's own communication error and leave the room (the message on top names 
 send both logs. `CEMU_SMASH4_ROOM_REFUSED=local` in the bat instead lets each PC play the refused battle on its own, as older builds
 did.
 
+A room battle now starts a little later than before (under a second) and at the same moment on both PCs: the
+start no longer waits for the room's network message, which reached the two PCs a frame apart and put the two battles out of step.
+The F6 bats now also zip the battle's checksum log, dumps and replay: send the whole zip.
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |
