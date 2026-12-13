@@ -9522,6 +9522,21 @@ The field run (two PCs, F6_host.bat / F6_join.bat, the 0198 build; their step 4)
 - Sent as `cemu-smash4-0197-friend-kit-F6.zip` (sha1 eeb02941...), for F6 step 4 (the room battle on rollback: host P1 / guest
   P2 on both screens, name tags) and steps 5 - 7 (the quit alone, the stage choice, the picture).
 
+### Build record: 0198 (the room battle's numbers where PLAYERINFO is built)
+
+- Kit 0197's field run: the controls agreed (0197's 'C' worked); the battle was refused again for the players' numbers: 0197's H1
+  saw only this PC's slot (the practice builds one) and the battle's PLAYERINFO was built again after it. 0198 numbers every build
+  in phases 7 - 9 (H2 0x03012E0C), checks again at M1 / the input copy, and keeps the guest's select pads (H3 0x0222E638).
+- Actions run 49077051281 (18b1240): success. Kit artifact 16660877004 (sha256 d06acc2f...); main artifact 16661325700 (sha256
+  55aeb0f1...). Cemu.exe sha1 ef86b529... in both.
+- built-from-commit 18b1240; patches-applied ends with 0198; F6_host / F6_join and the guide match the repo; the hello is
+  `0101-0198`; the exe holds `CEMU_SMASH4_ROOM_PLAYERS_LATE`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): H2 0x03012E0C (`lwz r12, 0x98(r30)`, before
+  0x03012E14 `stb r12, 3(r29)`), H3 0x0222E638 (`stbx r0, r10, r6`, after 0x0222E628 `lbz r6, 3(r12)`).
+- Fresh tree before the push: 98 patches, every test and check passed (0 of 2951 sites differ; 0 ERROR).
+- Sent as `cemu-smash4-0198-friend-kit-F6.zip` (sha1 7088c3a2...), for F6 step 4 (the room battle on rollback: the host P1, the guest
+  P2 on both screens) and steps 5 - 7.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
