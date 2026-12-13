@@ -9305,7 +9305,8 @@ fighters `f0` / `f1`, the rules, the stage, the pads and the stand-in agreed):
 
 What was read (cross_f v288 and be400445: the 52 words of `s_rcWords` the same in both, none at an import relocation; docs/with-friends-
 piggyback.md 29 has the full reading):
-- **The room's PLAYERINFO is built once per match, by phase 7's set-up** (the friend sequence's vt+0xCC 0x02176380: the waiting
+- **The room's PLAYERINFO is built once per match, by phase 7's set-up** (0198, kit 0197's run: wrong. Online that build covers this
+  console's own slot only, and the battle's PLAYERINFO is built again later: see 0198) (the friend sequence's vt+0xCC 0x02176380: the waiting
   stage's practice): 0x021763B8 `bl 0x03015844`(this PC's own slot, 0x62, 1). Its loop fills each slot's PSEL at r1 + 0x1C
   (0x0301491C: +0x98 the number, MENUSAVE +0x490 [D slot +0x21] at 0x03014A14; +0x121 the controls id, the pad entry's byte 1 at
   0x030149F8; +0x5C the name text), +0x9C the pad (0x03015954), then builds PLAYERINFO[slot] with **`bl 0x03012D34` at 0x03015958**:
@@ -9369,6 +9370,78 @@ after H1 (phase 7) and the names after M1; that 0150's hook sees the room battle
 gate; logged); that the practice battle's install goes through it too (else the practice has the default controls); that
 `prof_mii_icon_<n>`'s n is the station index (0x028691C8's records; in a room of two it equals the slot). The guest seeing itself as
 P2 is a deliberate difference from the base game (whose two consoles disagree); `CEMU_SMASH4_ROOM_PLAYERS=game` shows the game's own.
+
+### 0198: the numbers where the room battle's PLAYERINFO is built (`CEMU_SMASH4_ROOM_PLAYERS_LATE`)
+
+Kit 0197's field run: the controls now agreed on both PCs (0149: P1 2110ea3c, P2 e7e8d18c, "exchanged over the match link (0150)";
+'C' both ways), but the room battle was refused again at its first frame for the players' numbers / colours alone (the guest "here
+P1:1/1,P2:0/0, there P1:0/0,P2:1/1", and the fighter entries' hashes that follow from them). The guest's H1 had changed only its own
+slot (P2 0 -> 1); at phase 9's enter (M1) the guest's PLAYERINFO was P1 1, P2 0 again (0197's check warned there). So 0197's reading,
+"PLAYERINFO is built once, in phase 7", was wrong.
+
+What was read (cross_f v288 and be400445: the 49 words of `s_rc8Words` the same in both, none at an import relocation):
+- **The practice builds this console's own slot only.** Online, 0x03015844's loop builds a slot only when 0x02909B18(slot) holds
+  (0x030158F4 - 0x0301590C); the others are cleared (0x030132B4 at 0x03015968). The waiting stage's practice has this PC's player alone.
+- **The battle's PLAYERINFO is built again after the practice**, by another caller of the builder 0x03012D34 (between the practice at
+  +69.0 s and phase 9's enter at +77.1 s in the guest's log), from the same source. Every PSEL's number is 0x02909BB4(slot) (stored at
+  0x03014A14), and 0x02909BB4 reads MENUSAVE +0x490 [D slot +0x21] (0x02909C00 - 0x02909C14): the table 0x02868E0C fills with this
+  console's own player first. So the guest's battle came out own-first, whatever H1 did in the practice.
+- **One read covers every build.** 0x03012D34 (r27 the slot, r30 the PSEL; its caller's return at r1 + 0x54) reads the number once, at
+  **0x03012E0C** (`lwz r12, 0x98(r30)`). +3 is stored from it at 0x03012E14, the colour from its byte +0x9B (0x03012E70 -> 0x03012EA0),
+  and the name "P<n>" from +3 (0x0301318C). The controls id +0x121 is read after it (0x03012E80 / 0x03012EC8: +0x26 and +0x30 - +0x36).
+  The host's log shows the same late build: at M1 0197's fallback had to set P1's id 0x21 to 0x78 in PLAYERINFO +0x26 (+0x30 - +0x36
+  were left derived from 0x21).
+- **The places' pads after the results.** 0x0222E4E0 (after the results' rebuild 0x0222E32C) writes MENUSAVE +0x4AC [PLAYERINFO +3] =
+  PLAYERINFO +9 (0x0222E628 - 0x0222E638). That is the pad each place's local panel is bound to when the select is made (0166).
+
+What 0198 does (two new hooks; H1 now only makes and sends the 'C' block; nothing in a battle frame, no input delay):
+- **H2 0x03012E0C** (`lwz r12, 0x98(r30)`, 0x819E0098). While the friend sequence is in phases 7 - 9 (the waiting stage, the all-ready
+  gate, the battle and its results), every build gets the host's number in its PSEL before the read: the room host's slot 0, the others
+  1, 2, .. in slot order (as the host's own game numbers them). This covers the practice, the battle's own build and the results'. A
+  human's controls id is set to 0x78 there too (0197's rule, now in the build that counts), and this PC's 'C' block is made there when H1
+  didn't run. The room's select (phases 4 / 5) is left as the game builds it: each console's own player first, its local panel place 0.
+- **The late check at M1 and at the input copy (0192's P1).** At M1 PLAYERINFO is complete and MeleeScene isn't made yet, so nothing in
+  the battle has read it. An entry whose +3 isn't the host's number is written there: +3, +0xC when it equals the number (a
+  free-for-all's colour), and +0xE8 when it holds the game's "P<n>". The log names the entry's last writer. With
+  `CEMU_SMASH4_ROOM_PLAYERS_LATE=check` it is logged, not written.
+- **H3 0x0222E638** (`stbx r0, r10, r6`, 0x7C0A31AE). On a console whose own numbering differs from the host's (the guest), an entry
+  numbered the host's way puts its pad at this console's own place for it. So place 0 is the guest's own pad, as in the base game, and
+  the guest's panel in the room's select keeps its own controller (without H3 it would be bound to the stand-in's pad 3, 0166's bug).
+- **The watch**: each frame in phases 7 - 9, an entry whose +2 / +3 / +0xC changed is logged with its writer: H2's build (its caller), or
+  "NOT 0x03012D34 (another writer)". **Right before battle frame 1** (0189's session line) a 0198 line gives each slot's number /
+  colour and its last writer. The summary has a "0198" line. The netplay hello is **0101-0198**.
+
+Checked here (0198):
+- `rollback_store_test.cpp` `TestRoomPlayers0197` now models the game's order: the practice builds this console's own slot only, the
+  battle's own build follows (both slots, own-first numbers from the table, the host's id 5 again from its pad entry), and H2 sits in the
+  modelled 0x03012D34. Sections A - F pass as before (the descriptors the same on both PCs; without the fix the same 3 failures).
+- The 0198 sections:
+  - G: 0197's behaviour (H1 alone, the check only logging) gives the guest `P1:1/1,P2:0/0` and the refusal of kit 0197's run.
+  - H: another writer after the build. The watch names it "NOT 0x03012D34", and M1's late check writes the host's numbers back (the
+    colours, "P1" -> "P2"), so the descriptors are the same. Without the late check the match is refused. A later build is named by its
+    caller.
+  - I: H3 on the guest (place 0 its own pad 2, place 1 the stand-in's 3; without H3 place 0 is 3). On the host the places are untouched.
+  - J: the line before battle frame 1. K: the summary.
+- **With 0197's behaviour, or without the late check / H3, 3 expectations fail.**
+- `check_gameplay_sites.py`: 49 0198 sites; 0 of 2951 differ in both exes.
+- A fresh tree (29f2f1f + 0101 - 0198, 98 patches applied): the store test all passed (0197's and 0198's lines: 3 expectations fail
+  each without its fix), the net mapping test and the iroh link test all passed, 0 of 2951 sites differ, `check_loaded_words.py` 2373
+  words, 0 ERROR on both exes, the `tools/rollback` Python tests OK, 96 bat files 0 ERROR.
+
+The field run (two PCs, F6_host.bat / F6_join.bat, the 0198 build; their step 4).
+
+**Proven**:
+- the reads above, in both exes;
+- in the tests: the descriptors agree when the battle's PLAYERINFO is built after the practice, and the field run's refusal comes back
+  without the fix.
+
+**Inferred until the run**:
+- that the battle's own builder goes through 0x03012D34 (every PSEL filler and builder caller read does; a direct writer would show in
+  the watch's line and be fixed at M1);
+- that its build falls in phases 7 - 9 (the guest's log: after +69.0 s, before M1 at +77.1 s);
+- that the results' panels and the waiting stage take the number from PLAYERINFO (so the results now show the host as P1 on both);
+- that 0x0222E4E0 runs after a room battle's results (H3 logs when it moves a place);
+- that nothing else in phases 7 - 9 needs this console's own player to be number 0.
 
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 

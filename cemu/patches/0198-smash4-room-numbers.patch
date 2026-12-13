@@ -1,0 +1,719 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index c21ec1e..ac693da 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -19074,7 +19074,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0197";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0198";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19105,6 +19105,9 @@ namespace Smash4Probe
+ 	                                                     // 0197: the room link's 'C' (each player's name tag and
+ 	                                                     // controls), the host's numbering in the room's
+ 	                                                     // PLAYERINFO (a 0196 PC's differs): 0101-0197
++	                                                     // 0198: the host's numbering in every build of the
++	                                                     // room battle's PLAYERINFO (a 0197 PC's differs):
++	                                                     // 0101-0198
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19114,7 +19117,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0197"
++#define SMASH4_PATCH_LAST "0198"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 41e7cbf..bad59b7 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -817,6 +817,10 @@ static void RcAtCopy();
+ static void RcPeerGoneLocked();
+ static void RcSummary(std::ofstream& f);
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
++static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
++static void HLE_RcPlace(PPCInterpreter_t* hCPU);
++static void RcWatchFrame();
++static void RcAtSession();
+ static bool s_rmmNetOn = false;                     // netplay set up for the room's matches (level 7, rollback, the room link's role)
+ static bool s_rmmOn = false;                        // the three hooks placed, determinism on: the room's matches on the rollback session
+ static std::atomic<bool> s_rmmMark{ false };        // the room match under way (phase 9's enter to phase 0xA)
+@@ -1356,6 +1360,7 @@ static void RmmFrame()
+ 		phase = s_fp6Phase;
+ 	}
+ 	s_rmmPhase = phase;
++	RcWatchFrame();                                // 0198: PLAYERINFO's numbers / colours changing in phases 7 - 9, their writers
+ 	if (!s_rmmMark.load())
+ 		return;
+ 	if (s_rmmLinkLost.exchange(false))
+@@ -1594,6 +1599,7 @@ static void RmmBeforeCopy(uint32 pi)
+ // before the copy; a change here comes after the copy: the input manager doesn't see it)
+ static void RmmSessionPads()
+ {
++	RcAtSession();                                 // 0198: the players' numbers / colours and their writers before battle frame 1
+ 	if (!s_rmmMark.load() || s_rmmArms == 0)
+ 		return;
+ 	bool changed = false;
+@@ -1777,6 +1783,8 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "rmmInput", HLE_RmmInput);
+ 	osLib_addFunction("smash4probe", "rmmCopy", HLE_RmmCopy);
+ 	osLib_addFunction("smash4probe", "rcBuild", HLE_RcBuild);   // 0197 H1
++	osLib_addFunction("smash4probe", "rcNumber", HLE_RcNumber);   // 0198 H2
++	osLib_addFunction("smash4probe", "rcPlace", HLE_RcPlace);   // 0198 H3
+ }
+ 
+ // ============================================================================================================================================
+@@ -2529,8 +2537,9 @@ static void RmuInstall()
+ //    0x030149F8, +0x5C the name text from D slot +0x5C) and its pad (+0x9C at 0x03015954), then builds PLAYERINFO[slot] from it with
+ //    bl 0x03012D34 at 0x03015958 (+3 = +0x98's byte at 0x03012E14; +0xC the colour word = 0x028E208C(rules, .., +0x9B): in a free-for-all
+ //    the number itself, 0x028E2098 / 0x028E20AC; +0x26 = +0x121 at 0x03012E84; +0x32 / +0x34 from +0x121 too (0x028E213C); +0xE8 the name:
+-//    +0x5C's text, or "P<number + 1>" when it is empty, 0x03013164 - 0x030131B0). Phase 9's set-up 0x02176590 doesn't build it again: the
+-//    real battle plays phase 7's PLAYERINFO
++//    +0x5C's text, or "P<number + 1>" when it is empty, 0x03013164 - 0x030131B0). (0198, kit 0197's run: wrong: online this loop builds
++//    only this console's own slot, and the battle's PLAYERINFO is built again after the practice by another caller of 0x03012D34: 0198's
++//    H2 numbers every build there)
+ //  - the table MENUSAVE +0x490 is written online by 0x02868E0C: in a With Friends room (the net types other than 0x1B / 0x1F / 0x18) this
+ //    console's own first player's slot (0x02868F44 bl 0x029094E8 -> 0x029EEBDC(NETROOM, 0) -> the station NETROOM +0x49's slot, NETROOM
+ //    +0x1166F + station x 2, valid while NETROOM +0x11B14 is set: 0x029E2F7C) gets 0 (0x02868F6C), every other slot 1, 2, .. in slot
+@@ -2625,11 +2634,118 @@ static bool s_rcOwnHave = false, s_rcOwnSent = false;
+ static uint8 s_rcPeerN[RB_F2_N_SIZE];                // (s_fp7Mu) the other PC's player's block, its last 'C'
+ static bool s_rcPeerHave = false;
+ static uint32 s_rcPeerSerial = 0;
+-static uint32 s_rcBuilds = 0, s_rcOther = 0, s_rcNumFixes = 0, s_rcNumSame = 0, s_rcNumUnknown = 0, s_rcCtlNone = 0, s_rcSent = 0;
++static uint32 s_rcBuilds = 0, s_rcOther = 0, s_rcCtlNone = 0, s_rcSent = 0;
+ static uint32 s_rcGot = 0, s_rcBad = 0, s_rcApplies = 0, s_rcArmed = 0, s_rcNoPeer = 0, s_rcNames = 0, s_rcLines = 0;
+ static uint32 s_rcSerial = 0;
+ static std::string s_rcLast;
+ 
++// ============================================================================================================================================
++// patch 0198: the numbers where the room battle's PLAYERINFO is really built (docs/with-friends-piggyback.md 30). Kit 0197's field run:
++// the controls agreed, the numbers didn't (the guest "P1:1/1,P2:0/0" again). H1 saw only the guest's own slot: 0x03015844's loop builds
++// a slot only when 0x02909B18(slot) holds (0x03015900 - 0x0301590C; the others are cleared by 0x030132B4 at 0x03015968): the waiting
++// stage's practice has this console's player alone. The battle's PLAYERINFO was built again after the practice (the guest's M1 at phase
++// 9's enter read P1 1, P2 0 already), by another caller of 0x03012D34, from the same table: every PSEL's number is 0x02909BB4(slot) =
++// MENUSAVE +0x490 [D slot +0x21] (0x02909C00 - 0x02909C14, stored at 0x03014A14), the table 0x02868E0C fills with this console's own
++// player first. Read in cross_f v288 and be400445 (the words below the same in both, none at an import relocation):
++//  - H2 0x03012E0C (lwz r12, 0x98(r30), in PLAYERINFO's builder 0x03012D34: r27 the slot, r30 the PSEL; its saved LR at r1 + 0x54): every
++//    build of a PLAYERINFO entry reads the number here (+3 at 0x03012E14, the colour from its byte +0x9B at 0x03012E70 -> 0x03012EA0, the
++//    name "P<n>" from +3 at 0x0301318C), whoever calls it and however its PSEL was filled. While the friend sequence is in phases 7 - 9
++//    (the waiting stage, the all-ready gate, the battle and its results) the PSEL's number becomes the host's (RcHostNumber) before it is
++//    read: the practice, the battle's own build and the results' (0x0222E32C) all number the host's player P1 on both PCs. The select's
++//    (phase 4 / 5) builds are left as the game makes them (each console's own player first: its local panel is its place 0)
++//  - the late check at M1 (phase 9's enter: PLAYERINFO complete, MeleeScene not made yet: nothing in the battle has read it) and at the
++//    input copy (0192's P1): an entry whose +3 isn't the host's number is written there (+3; +0xC when it is the number, a free-for-all's
++//    colour; +0xE8 when it is the game's "P<n>"), the writer named (CEMU_SMASH4_ROOM_PLAYERS_LATE=check: logged, not written)
++//  - H3 0x0222E638 (stbx r0, r10, r6, in 0x0222E4E0 after the results: MENUSAVE +0x4AC [PLAYERINFO +3] = PLAYERINFO +9, the pad each
++//    place's local panel is bound to when the select is made, 0166): an entry numbered the host's way on a console whose own numbering
++//    differs (the guest) puts its pad at this console's own place for it (its own player's at place 0), as the base game would: the
++//    guest's panel in the room's select keeps its own controller (not the other PC's stand-in pad 3)
++//  - a log line each frame an entry's +3 / +0xC changes in phases 7 - 9 (by H2's build, or by another writer), and one right before battle
++//    frame 1 (the session's start) with each slot's number / colour and its last writer
++// Nothing here runs in a battle frame: no input delay, no buffering
++// ============================================================================================================================================
++constexpr uint32 RB_RC_NUM = 0x03012E0C;            // H2 "lwz r12, 0x98(r30)": 0x03012D34's read of the PSEL's number
++constexpr uint32 RB_RC_NUM_WORD = 0x819E0098, RB_RC_NUM_NEXT = 0x03012E10;
++constexpr uint32 RB_RC_NUM_LR_AT = 0x54;            // 0x03012D34's frame (stwu r1, -0x50): its caller's return at r1 + 0x54
++constexpr uint32 RB_RC_PLACE = 0x0222E638;          // H3 "stbx r0, r10, r6": MENUSAVE +0x4AC [number] = pad
++constexpr uint32 RB_RC_PLACE_WORD = 0x7C0A31AE, RB_RC_PLACE_NEXT = 0x0222E63C;
++static const RbF2Word s_rc8Words[] = {
++	{ 0x03012D34, 0x9421FFB0, "stwu r1, -0x50(r1): 0x03012D34, PLAYERINFO[r3] from the PSEL at r4" },
++	{ 0x03012D44, 0x7C0802A6, "mflr r0" },
++	{ 0x03012D48, 0x90010054, "stw r0, 0x54(r1): its caller's return at r1 + 0x54" },
++	{ 0x03012D4C, 0x7C7B1B78, "mr r27, r3: r27 the slot" },
++	{ 0x03012D50, 0x7C9E2378, "mr r30, r4: r30 the PSEL" },
++	{ 0x03012DE0, 0x4BFED96D, "bl 0x300074c: PLAYERINFO (0x10470D00 + 0x1B88)" },
++	{ 0x03012DE4, 0x1D9B03A0, "mulli r12, r27, 0x3a0" },
++	{ 0x03012DE8, 0x7FA36214, "add r29, r3, r12: r29 PLAYERINFO[slot]" },
++	{ 0x03012E08, 0x4B8CF215, "bl 0x28e201c: the type" },
++	{ 0x03012E0C, 0x819E0098, "lwz r12, 0x98(r30): the number (HOOK H2: the host's numbering in phases 7 - 9)" },
++	{ 0x03012E10, 0x987D0002, "stb r3, 2(r29): PLAYERINFO +2" },
++	{ 0x0301313C, 0x899D0003, "lbz r12, 3(r29): +3 read again for the name" },
++	{ 0x03000B34, 0x387F1B88, "addi r3, r31, 0x1b88: 0x0300074C's PLAYERINFO" },
++	{ 0x030158FC, 0x41820064, "beq 0x3015960: 0x03015844 online: a slot built only when 0x02909B18(slot) holds" },
++	{ 0x03015904, 0x4B8F4215, "bl 0x2909b18" },
++	{ 0x0301590C, 0x41820054, "beq 0x3015960: else cleared" },
++	{ 0x03015968, 0x4BFFD94D, "bl 0x30132b4: the slot cleared" },
++	{ 0x030149E4, 0x4B8F51D1, "bl 0x2909bb4: 0x0301491C: the number of the slot r27" },
++	{ 0x02909BF4, 0x486F8A79, "bl 0x300266c: 0x02909BB4: MENUSAVE" },
++	{ 0x02909C08, 0x898C0021, "lbz r12, 0x21(r12): D slot +0x21, the key" },
++	{ 0x02909C14, 0x7C6B60AE, "lbzx r3, r11, r12: MENUSAVE +0x490 [key]" },
++	{ 0x0222E4E0, 0x9421FDB0, "stwu r1, -0x250(r1): 0x0222E4E0 (after the results: the input manager's and the places' pads)" },
++	{ 0x0222E584, 0x48DD21C9, "bl 0x300074c: PLAYERINFO" },
++	{ 0x0222E598, 0x7C7A1B78, "mr r26, r3" },
++	{ 0x0222E5F8, 0x48DD4075, "bl 0x300266c: MENUSAVE" },
++	{ 0x0222E5FC, 0x38000089, "li r0, 0x89: its +0x490 - +0x6B3 to the stack" },
++	{ 0x0222E600, 0x3963048C, "addi r11, r3, 0x48c" },
++	{ 0x0222E604, 0x7C0903A6, "mtctr r0" },
++	{ 0x0222E608, 0x39810004, "addi r12, r1, 4: the copy at r1 + 8" },
++	{ 0x0222E60C, 0x840B0004, "lwzu r0, 4(r11)" },
++	{ 0x0222E610, 0x940C0004, "stwu r0, 4(r12)" },
++	{ 0x0222E614, 0x4200FFF8, "bdnz 0x222e60c" },
++	{ 0x0222E618, 0x38A00008, "li r5, 8" },
++	{ 0x0222E61C, 0x7F4CD378, "mr r12, r26: r12 PLAYERINFO[0]" },
++	{ 0x0222E620, 0x7CA903A6, "mtctr r5" },
++	{ 0x0222E624, 0x39410024, "addi r10, r1, 0x24: r10 the copy's +0x4AC (the places' pads)" },
++	{ 0x0222E628, 0x88CC0003, "lbz r6, 3(r12): the number" },
++	{ 0x0222E62C, 0x28060008, "cmplwi r6, 8" },
++	{ 0x0222E630, 0x4080000C, "bge 0x222e63c" },
++	{ 0x0222E634, 0x880C0009, "lbz r0, 9(r12): the pad" },
++	{ 0x0222E638, 0x7C0A31AE, "stbx r0, r10, r6: the place's pad (HOOK H3: this console's own place for it)" },
++	{ 0x0222E63C, 0x398C03A0, "addi r12, r12, 0x3a0" },
++	{ 0x0222E640, 0x4200FFE8, "bdnz 0x222e628" },
++	{ 0x0222E644, 0x38810008, "addi r4, r1, 8" },
++	{ 0x0222E648, 0x4863A9FD, "bl 0x2869044: written back" },
++	{ 0x0222E6B4, 0x4BFFFE2D, "bl 0x222e4e0: its caller's step 1 (after 0x0222E32C, the results' PLAYERINFO from the fighters)" },
++	{ 0x0222E69C, 0x4BFFFC91, "bl 0x222e32c" },
++	{ 0x0222E3F8, 0x48DE6525, "bl 0x301491c: 0x0222E32C: the PSEL" },
++	{ 0x0222E404, 0x48DE4931, "bl 0x3012d34: and the build (H2 numbers it)" },
++};
++static bool s_rcLateFix = true;                      // CEMU_SMASH4_ROOM_PLAYERS_LATE=fix (the default) / check
++struct RcWrite
++{
++	uint32 seq = 0;                                  // s_rcBuildSeq at the build (0: none)
++	uint32 lr = 0, phase = 0xFFFFFFFF;
++	uint8 was = 0, num = 0;
++	double t = 0;
++	std::string what;                                // the last writer, for the logs
++};
++static RcWrite s_rcWrite[8];                         // (the game thread) each slot's last writer seen
++static uint32 s_rcBuildSeq = 0;
++struct RcSeen
++{
++	bool have = false;
++	uint8 type = 2, num = 0;
++	uint32 col = 0;
++};
++static RcSeen s_rcSeen[8];                           // (the game thread) the watch: each slot's +2 / +3 / +0xC last frame
++static uint32 s_rcWatchSeq = 0;                      // s_rcBuildSeq at the watch's last frame
++static uint32 s_rcH2 = 0, s_rcH2Fix = 0, s_rcH2Same = 0, s_rcH2Out = 0, s_rcH2Unknown = 0, s_rcLate = 0, s_rcLateLeft = 0;
++static uint32 s_rcPlaces = 0, s_rcPlaceMoved = 0, s_rcWatch = 0, s_rcWatchOther = 0, s_rcWatchLines = 0;
++static std::string s_rcAtStart;                      // the line right before battle frame 1 (the summary)
++static bool RcPhase(uint32& phase);
++static void HLE_RcNumber(PPCInterpreter_t* hCPU);
++static void HLE_RcPlace(PPCInterpreter_t* hCPU);
++
+ // the room host's slot (NETROOM +0x48's station, its local player 0), -1 when the room doesn't tell (why)
+ static int RcHostSlot(std::string& why)
+ {
+@@ -2668,6 +2784,276 @@ static uint32 RcHostNumber(uint32 slot, uint32 hostSlot)
+ 	return slot == hostSlot ? 0 : slot < hostSlot ? slot + 1 : slot;
+ }
+ 
++static void RcLog(const std::string& s);
++// 0198: this console's own slot (NETROOM +0x49's station, its local player 0: 0x029094E8's), -1 when the room doesn't tell
++static int RcOwnSlot()
++{
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (!RbFp4Mapped(nr, RB_FP_NETROOM_SIZE) || !RbFpRead8(nr + RB_RC_NR_VALID))
++		return -1;
++	const uint32 self = RbFpRead8(nr + RB_RC_NR_SELF);
++	if (self >= 4)
++		return -1;
++	const uint32 slot = RbFpRead8(nr + RB_RC_NR_SLOTS + self * 2);
++	return slot < 8 ? (int)slot : -1;
++}
++
++// 0198: the friend sequence's phase, true in 7 - 9 (the waiting stage, the all-ready gate, the battle and its results)
++static bool RcPhase(uint32& phase)
++{
++	{
++		std::unique_lock _l(s_fpMutex);
++		phase = s_fp6Phase;
++	}
++	return phase >= 7 && phase <= 9;
++}
++
++static std::string RcPhaseText(uint32 phase)
++{
++	return phase == 0xFFFFFFFF ? std::string("no friend sequence") : fmt::format("phase {}", phase);
++}
++
++static std::string RcOwnBlock(uint32 slot, uint32 psel, const char* when);
++// 0198 H2 (the game thread): 0x03012D34 builds PLAYERINFO[slot] (its type: 0 a human) from the PSEL at psel, called from lr; the number is
++// read next, the controls id after it (0x03012E80 / 0x03012EC8): both the same on both PCs
++static void RcNumber(uint32 slot, uint32 psel, uint32 lr, uint32 type)
++{
++	uint32 phase;
++	if (!RcPhase(phase))
++	{
++		s_rcH2Out++;                                // (the select's / the menus' builds: the game's own numbering)
++		return;
++	}
++	if (slot >= 8 || !RbFp4Mapped(psel, RB_RC_PSEL_SIZE))
++		return;
++	s_rcH2++;
++	const uint32 was = memory_readU32(psel + RB_RC_PSEL_NUMBER);
++	std::string why;
++	const int hs = RcHostSlot(why);
++	RcWrite& w = s_rcWrite[slot];
++	w.seq = ++s_rcBuildSeq;
++	w.lr = lr;
++	w.phase = phase;
++	w.t = RbFpSecs();
++	w.was = (uint8)was;
++	std::string num;
++	if (hs < 0)
++	{
++		s_rcH2Unknown++;
++		w.num = (uint8)was;
++		w.what = fmt::format("0x03012D34 from 0x{:08x} at +{:.1f} ({}), the number {} kept (the host's slot not known)", lr, w.t, RcPhaseText(phase),
++			was);
++		num = fmt::format("the number {} kept (WARNING: the room host's slot isn't known: {}; the two PCs may number the players differently)",
++			was, why);
++	}
++	else
++	{
++		const uint32 want = RcHostNumber(slot, (uint32)hs);
++		w.num = (uint8)want;
++		if (want != was)
++		{
++			memory_writeU32(psel + RB_RC_PSEL_NUMBER, want);
++			s_rcH2Fix++;
++			num = fmt::format("the number {} -> {} (its HUD panel P{} and its colour: the host's numbering, {}; this console's own numbering "
++				"puts its own player first{})", was, want, want + 1, why, s_fp7MyState == 1 ? "; WARNING: on the host, where the game's own "
++				"numbering is the host's" : "");
++			w.what = fmt::format("0x03012D34 from 0x{:08x} at +{:.1f} ({}), H2: {} -> {}", lr, w.t, RcPhaseText(phase), was, want);
++		}
++		else
++		{
++			s_rcH2Same++;
++			num = fmt::format("the number {} (the host's numbering, {}: as this game built it)", was, why);
++			w.what = fmt::format("0x03012D34 from 0x{:08x} at +{:.1f} ({}), the number {} as built", lr, w.t, RcPhaseText(phase), was);
++		}
++	}
++	const int own = RcOwnSlot();
++	// the controls id (0197's, in every build now: the battle's own build came after H1's practice one)
++	std::string ctl;
++	if (s_rcCtlOn && type == 0)
++	{
++		const uint8 id = memory_readU8(psel + RB_RC_PSEL_CTL);
++		if ((int)slot == own && !s_rcOwnHave)
++			ctl = "; " + RcOwnBlock(slot, psel, "the battle's PLAYERINFO build (H2; H1 not seen)");
++		if (id != RB_CTL_NONE)
++		{
++			memory_writeU8(psel + RB_RC_PSEL_CTL, RB_CTL_NONE);
++			s_rcCtlNone++;
++			ctl += fmt::format("; the controls id 0x{:02x} -> 0x78 (none: PLAYERINFO +0x26 / +0x30 - +0x36 the same on both PCs; its record "
++				"exchanged as 'C')", id);
++		}
++	}
++	RcLog(fmt::format("[rm] 0198 +{:.1f}: H2 (0x03012E0C, PLAYERINFO's build from 0x{:08x}, {}): P{} ({}): {}{}", RbFpSecs(), lr, RcPhaseText(phase),
++		slot + 1, own < 0 ? "this PC's or the other's: the room doesn't say" : (int)slot == own ? "this PC's own player" : "the other PC's player",
++		num, ctl));
++}
++
++static void HLE_RcNumber(PPCInterpreter_t* hCPU)
++{
++	const uint32 slot = hCPU->gpr[27], psel = hCPU->gpr[30], r1 = hCPU->gpr[1];
++	if (s_rcOn && s_rmmOn)
++		RcNumber(slot, psel, RbFp4Mapped(r1 + RB_RC_NUM_LR_AT) ? memory_readU32(r1 + RB_RC_NUM_LR_AT) : 0, hCPU->gpr[3]);   // (r3 the type)
++	hCPU->gpr[12] = memory_readU32(psel + RB_RC_PSEL_NUMBER);   // the displaced lwz r12, 0x98(r30)
++	hCPU->instructionPointer = RB_RC_NUM_NEXT;
++}
++
++// 0198 H3 (the game thread): MENUSAVE +0x4AC [PLAYERINFO +3] = PLAYERINFO +9 for the entry at e (0x0222E4E0 after the results): an entry
++// with the host's number on a console whose own numbering gives its slot another place gets this console's own place, as its game would
++static void HLE_RcPlace(PPCInterpreter_t* hCPU)
++{
++	const uint32 e = hCPU->gpr[12], places = hCPU->gpr[10];
++	uint32 idx = hCPU->gpr[6] & 0xFF;
++	const uint8 pad = (uint8)hCPU->gpr[0];
++	if (s_rcOn && s_rmmOn && e >= RB_PLAYERINFO && e < RB_PLAYERINFO + 8 * RB_PLAYERINFO_STRIDE && (e - RB_PLAYERINFO) % RB_PLAYERINFO_STRIDE == 0)
++	{
++		s_rcPlaces++;
++		const uint32 slot = (e - RB_PLAYERINFO) / RB_PLAYERINFO_STRIDE;
++		std::string why;
++		const int hs = RcHostSlot(why), own = RcOwnSlot();
++		if (hs >= 0 && own >= 0 && hs != own && idx == RcHostNumber(slot, (uint32)hs))
++		{
++			// this console's own numbering (0x02868E0C as it runs here: its own slot first)
++			const uint32 mine = RcHostNumber(slot, (uint32)own);
++			if (mine != idx)
++			{
++				s_rcPlaceMoved++;
++				RcLog(fmt::format("[rm] 0198 +{:.1f}: H3 (0x0222E638, the places' pads after the results): P{} (the number {}, the host's) on the "
++					"pad {}: this console's own place {} (as its game numbers it: the select's local panel {} keeps its own controller), not {}",
++					RbFpSecs(), slot + 1, idx, (sint8)pad, mine, mine, idx));
++				idx = mine;
++			}
++		}
++	}
++	if (idx < 8)
++		memory_writeU8(places + idx, pad);            // the displaced stbx r0, r10, r6
++	hCPU->instructionPointer = RB_RC_PLACE_NEXT;
++}
++
++// 0198: the watch (each frame, RmmFrame): an entry's +2 / +3 / +0xC changing in phases 7 - 9 logged with its writer
++static void RcWatchFrame()
++{
++	if (!s_rcOn)
++		return;
++	uint32 phase;
++	if (!RcPhase(phase))
++	{
++		for (auto& s : s_rcSeen)
++			s = RcSeen();
++		s_rcWatchSeq = s_rcBuildSeq;
++		return;
++	}
++	for (uint32 slot = 0; slot < 8; slot++)
++	{
++		const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++		if (!RbFp4Mapped(e, 0x10))
++			break;
++		RcSeen now;
++		now.have = true;
++		now.type = memory_readU8(e + 2);
++		now.num = memory_readU8(e + 3);
++		now.col = memory_readU32(e + 0xC);
++		RcSeen& was = s_rcSeen[slot];
++		const bool changed = !was.have || was.type != now.type || (now.type != 2 && (was.num != now.num || was.col != now.col));
++		if (was.have && changed && (now.type != 2 || was.type != 2))
++		{
++			s_rcWatch++;
++			const RcWrite& w = s_rcWrite[slot];
++			const bool byBuild = w.seq > s_rcWatchSeq;
++			if (!byBuild)
++			{
++				s_rcWatchOther++;
++				s_rcWrite[slot].what = fmt::format("NOT 0x03012D34 (another writer: changed between frames at +{:.1f}, {}, with no build of it)",
++					RbFpSecs(), RcPhaseText(phase));
++				s_rcWrite[slot].num = now.num;
++			}
++			if (s_rcWatchLines++ < 60)
++				Log("[rm] 0198 +{:.1f}: PLAYERINFO P{} changed ({}): +2 {} -> {}, +3 {} -> {}, +0xC 0x{:x} -> 0x{:x}: {}", RbFpSecs(), slot + 1,
++					RcPhaseText(phase), was.type, now.type, was.num, now.num, was.col, now.col, byBuild ? "by " + w.what : s_rcWrite[slot].what);
++		}
++		was = now;
++	}
++	s_rcWatchSeq = s_rcBuildSeq;
++}
++
++// 0198: each slot's number / colour and its last writer (the late check's and the session's lines)
++static std::string RcPlayersWriters(int hs)
++{
++	std::string t;
++	for (uint32 slot = 0; slot < 8; slot++)
++	{
++		const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++		if (!RbFp4Mapped(e, 0x10))
++			break;
++		if (memory_readU8(e + 2) == 2)
++			continue;
++		const uint8 n = memory_readU8(e + 3);
++		const std::string& who = s_rcWrite[slot].what;
++		t += fmt::format("{}P{}: the number {} / the colour 0x{:x}{} (the last writer: {})", t.empty() ? "" : "; ", slot + 1, n,
++			memory_readU32(e + 0xC), hs >= 0 && n != RcHostNumber(slot, (uint32)hs) ? fmt::format(" (WARNING: not the host's {})",
++			RcHostNumber(slot, (uint32)hs)) : "", who.empty() ? std::string("none seen") : who);
++	}
++	return t.empty() ? std::string("no players") : t;
++}
++
++// 0198: the late check (M1 / P1): every entry the host's number before the battle reads it
++static std::string RcLateFix(const char* when, int hs)
++{
++	if (hs < 0)
++		return "; WARNING: the numbers not checked (the room host's slot isn't known)";
++	std::string out;
++	for (uint32 slot = 0; slot < 8; slot++)
++	{
++		const uint32 e = RB_PLAYERINFO + slot * RB_PLAYERINFO_STRIDE;
++		if (!RbFp4Mapped(e, RB_PLAYERINFO_STRIDE) || memory_readU8(e + 2) == 2)
++			continue;
++		const uint8 n = memory_readU8(e + 3), want = (uint8)RcHostNumber(slot, (uint32)hs);
++		if (n == want)
++			continue;
++		const std::string who = s_rcWrite[slot].what.empty() ? std::string("none seen") : s_rcWrite[slot].what;
++		if (!s_rcLateFix)
++		{
++			s_rcLateLeft++;
++			out += fmt::format("; WARNING: P{}'s number is {}, not the host's {} (its last writer: {}); NOT written "
++				"(CEMU_SMASH4_ROOM_PLAYERS_LATE=check: the match is refused at its first frame)", slot + 1, n, want, who);
++			continue;
++		}
++		s_rcLate++;
++		memory_writeU8(e + 3, want);
++		std::string more;
++		const uint32 col = memory_readU32(e + 0xC);
++		if (col == n)
++		{
++			memory_writeU32(e + 0xC, want);
++			more = fmt::format(", the colour {} -> {}", col, want);
++		}
++		else
++			more = fmt::format(", the colour 0x{:x} kept (WARNING: not the number: a team's colour?)", col);
++		// the game's own "P<n>" name (no name text) follows the number
++		uint8* pn = memory_base + e + RB_RC_PI_NAME;
++		if (pn[0] == 0 && pn[1] == 'P' && pn[2] == 0 && pn[3] == '1' + n && pn[4] == 0 && pn[5] == 0)
++		{
++			pn[3] = (uint8)('1' + want);
++			more += fmt::format(", the name \"P{}\" -> \"P{}\"", n + 1, want + 1);
++		}
++		s_rcWrite[slot].what = fmt::format("0198's late check at {} ({} -> {}; written before by: {})", when, n, want, who);
++		s_rcWrite[slot].num = want;
++		out += fmt::format("; P{}'s number {} -> {} at {} (WARNING: built after H2 or past it; its last writer: {}){}", slot + 1, n, want, when, who,
++			more);
++	}
++	return out;
++}
++
++// 0198: right before battle frame 1 (0189's session pads line): each slot's number / colour and its last writer
++static void RcAtSession()
++{
++	if (!s_rcOn || !s_rmmMark.load())
++		return;
++	std::string why;
++	const int hs = RcHostSlot(why);
++	s_rcAtStart = RcPlayersWriters(hs);
++	Log("[rm] 0198 +{:.1f}: the room match {}'s players right before battle frame 1 (the host's numbering: {}): {}", RbFpSecs(), s_rmmAg.k,
++		hs < 0 ? "the host's slot not known: " + why : why, s_rcAtStart);
++}
++
+ // this PC's own player's block from its PSEL (0150's N block: its controls id, the record this PC would install for it, its name)
+ static void RcMakeN(uint32 slot, uint8 id, int pad, uint32 nameAt, uint8 n[RB_F2_N_SIZE])
+ {
+@@ -2714,6 +3100,26 @@ static bool RcSendLocked(const char* when)
+ 	return sent;
+ }
+ 
++// this PC's own player's block from its PSEL (its controls id before it is set to none), armed for its slot and sent as 'C'
++static std::string RcOwnBlock(uint32 slot, uint32 psel, const char* when)
++{
++	const uint8 id = memory_readU8(psel + RB_RC_PSEL_CTL);
++	s_rcSerial++;
++	RcMakeN(slot, id, (int)(sint32)memory_readU32(psel + RB_RC_PSEL_PAD), psel + RB_RC_PSEL_NAME, s_rcOwnN);
++	s_rcOwnHave = true;
++	for (auto& c : s_f2Ctl)
++		c = RbF2Ctl();
++	s_f2Ctl[slot].on = true;
++	memcpy(s_f2Ctl[slot].n, s_rcOwnN, RB_F2_N_SIZE);
++	s_f2CtlArmed = true;                           // (this PC's own record for the waiting stage's practice; the other's at M1 / P1)
++	s_f2CtlOthers = 0;
++	{
++		std::unique_lock _l7(s_fp7Mu);
++		s_rcOwnSent = RcSendLocked(when);
++	}
++	return fmt::format("this PC's player: {}, its record installed through 0x030B97A0", RbF2NText(s_rcOwnN));
++}
++
+ // H1 (the game thread): PLAYERINFO[slot] about to be built from the PSEL at psel; own: this PC's own slot (0x03015844's r30)
+ static void RcBuild(uint32 slot, uint32 psel, uint32 own)
+ {
+@@ -2723,54 +3129,14 @@ static void RcBuild(uint32 slot, uint32 psel, uint32 own)
+ 		return;
+ 	}
+ 	s_rcBuilds++;
+-	std::string why;
+-	const int hs = RcHostSlot(why);
+-	std::string num;
+-	const uint32 was = memory_readU32(psel + RB_RC_PSEL_NUMBER);
+-	if (hs < 0)
+-	{
+-		s_rcNumUnknown++;
+-		num = fmt::format("the number {} kept (WARNING: the room host's slot isn't known: {}; the two PCs may number the players differently)",
+-			was, why);
+-	}
+-	else
+-	{
+-		const uint32 want = RcHostNumber(slot, (uint32)hs);
+-		if (want != was)
+-		{
+-			memory_writeU32(psel + RB_RC_PSEL_NUMBER, want);
+-			s_rcNumFixes++;
+-			num = fmt::format("the number {} -> {} (its HUD panel P{} and its colour: the host's numbering, {}; this console's own numbering "
+-				"puts its own player first{})", was, want, want + 1, why, s_fp7MyState == 1 ? "; WARNING: on the host, where the game's own "
+-				"numbering is the host's" : "");
+-		}
+-		else
+-		{
+-			s_rcNumSame++;
+-			num = fmt::format("the number {} (the host's numbering, {}: as this game built it)", was, why);
+-		}
+-	}
++	// (0198: the number is H2's, in the build this call makes: every build of PLAYERINFO reads it there)
++	const std::string num = fmt::format("the number {} (H2 gives it the host's in the build)", memory_readU32(psel + RB_RC_PSEL_NUMBER));
+ 	std::string ctl;
+ 	const uint8 id = memory_readU8(psel + RB_RC_PSEL_CTL);
+ 	if (s_rcCtlOn)
+ 	{
+ 		if (slot == own)
+-		{
+-			s_rcSerial++;
+-			RcMakeN(slot, id, (int)(sint32)memory_readU32(psel + RB_RC_PSEL_PAD), psel + RB_RC_PSEL_NAME, s_rcOwnN);
+-			s_rcOwnHave = true;
+-			for (auto& c : s_f2Ctl)
+-				c = RbF2Ctl();
+-			s_f2Ctl[slot].on = true;
+-			memcpy(s_f2Ctl[slot].n, s_rcOwnN, RB_F2_N_SIZE);
+-			s_f2CtlArmed = true;                       // (this PC's own record for the waiting stage's practice; the other's at M1 / P1)
+-			s_f2CtlOthers = 0;
+-			{
+-				std::unique_lock _l7(s_fp7Mu);
+-				s_rcOwnSent = RcSendLocked("phase 7's set-up (H1)");
+-			}
+-			ctl = fmt::format("this PC's player: {}, its record installed through 0x030B97A0", RbF2NText(s_rcOwnN));
+-		}
++			ctl = RcOwnBlock(slot, psel, "phase 7's set-up (H1)");
+ 		else
+ 			ctl = "the other PC's player (its name tag and controls from its 'C')";
+ 		if (id != RB_CTL_NONE)
+@@ -2861,17 +3227,10 @@ static void RcApply(const char* when)
+ 			humans.push_back(slot);
+ 	auto human = [&](uint32 s) { return std::find(humans.begin(), humans.end(), s) != humans.end(); };
+ 	std::string text, warn;
+-	// the numbers (H1's): checked
++	// the numbers (H2's in the build): checked, and written when an entry was built past H2 or written after it (0198's late check)
+ 	std::string why;
+ 	const int hs = RcHostSlot(why);
+-	for (uint32 s : humans)
+-	{
+-		const uint32 e = RB_PLAYERINFO + s * RB_PLAYERINFO_STRIDE;
+-		const uint32 n = memory_readU8(e + 3);
+-		if (hs >= 0 && n != RcHostNumber(s, (uint32)hs))
+-			warn += fmt::format("; WARNING: P{}'s number is {}, not the host's {} (H1 didn't build it: the match is refused at its first frame)", s + 1,
+-				n, RcHostNumber(s, (uint32)hs));
+-	}
++	warn += RcLateFix(when, hs);
+ 	if (s_rcCtlOn)
+ 	{
+ 		const int own = s_rcOwnHave ? s_rcOwnN[1] : -1;
+@@ -2932,8 +3291,8 @@ static void RcApply(const char* when)
+ 	}
+ 	s_rcLast = fmt::format("{}: {}{}", when, text.empty() ? std::string("nothing armed") : text.substr(2), warn);
+ 	RcLog(fmt::format("[rm] 0197 +{:.1f}: the room match {}'s players at {}: {} (installed through 0x030B97A0 at the battle's start){}; the "
+-		"players: {}", RbFpSecs(), s_rmmAg.k, when, text.empty() ? std::string("nothing armed") : "the controls armed" + text, warn,
+-		RmmPlayersText()));
++		"players: {}; 0198: {}", RbFpSecs(), s_rmmAg.k, when, text.empty() ? std::string("nothing armed") : "the controls armed" + text, warn,
++		RmmPlayersText(), RcPlayersWriters(hs)));
+ }
+ 
+ static void RcAtMark() { RcApply("phase 9's enter (M1)"); }
+@@ -2942,11 +3301,15 @@ static void RcAtCopy() { RcApply("the battle start's input copy (P1)"); }
+ static void RcSummary(std::ofstream& f)
+ {
+ 	f << fmt::format("0197 (the room battle's players the same on both PCs): H1 {}, CEMU_SMASH4_ROOM_PLAYERS={}, the controls {}; builds {} "
+-		"(other callers {}): numbers changed {}, as built {}, not known {}; controls ids set to none {}; 'C' sent {}, taken {} (not taken {}); "
+-		"armed {} (both players {}, the other's block missing {}); name tags written {}{}\n", s_rcOn ? "placed" : "NOT placed", s_rcWanted ?
+-		"host" : "game", s_rcCtlOn ? "exchanged (0x030B97A0)" : "NOT exchanged", s_rcBuilds, s_rcOther, s_rcNumFixes, s_rcNumSame, s_rcNumUnknown,
+-		s_rcCtlNone, s_rcSent, s_rcGot, s_rcBad, s_rcApplies, s_rcArmed, s_rcNoPeer, s_rcNames, s_rcLast.empty() ? std::string() : "; the last: " +
+-		s_rcLast);
++		"(other callers {}); controls ids set to none {}; 'C' sent {}, taken {} (not taken {}); armed {} (both players {}, the other's block "
++		"missing {}); name tags written {}{}\n", s_rcOn ? "placed" : "NOT placed", s_rcWanted ? "host" : "game", s_rcCtlOn ?
++		"exchanged (0x030B97A0)" : "NOT exchanged", s_rcBuilds, s_rcOther, s_rcCtlNone, s_rcSent, s_rcGot, s_rcBad, s_rcApplies, s_rcArmed,
++		s_rcNoPeer, s_rcNames, s_rcLast.empty() ? std::string() : "; the last: " + s_rcLast);
++	f << fmt::format("0198 (the numbers where PLAYERINFO is built): H2 / H3 {}, CEMU_SMASH4_ROOM_PLAYERS_LATE={}; H2's builds in phases 7 - 9 {} "
++		"(numbers changed {}, as built {}, the host not known {}; outside them {}); the late check wrote {} (left, check: {}); the places' pads "
++		"{} (moved to this console's place {}); the watch's changes {} (not by 0x03012D34 {}){}\n", s_rcOn ? "placed" : "NOT placed",
++		s_rcLateFix ? "fix" : "check", s_rcH2, s_rcH2Fix, s_rcH2Same, s_rcH2Unknown, s_rcH2Out, s_rcLate, s_rcLateLeft, s_rcPlaces, s_rcPlaceMoved,
++		s_rcWatch, s_rcWatchOther, s_rcAtStart.empty() ? std::string() : "; before battle frame 1: " + s_rcAtStart);
+ }
+ 
+ static void RcOff()
+@@ -2962,7 +3325,20 @@ static void RcOff()
+ static void RcInstall()
+ {
+ 	RcOff();
+-	s_rcBuilds = s_rcOther = s_rcNumFixes = s_rcNumSame = s_rcNumUnknown = s_rcCtlNone = s_rcSent = s_rcGot = s_rcBad = 0;
++	s_rcBuilds = s_rcOther = s_rcCtlNone = s_rcSent = s_rcGot = s_rcBad = 0;
++	s_rcH2 = s_rcH2Fix = s_rcH2Same = s_rcH2Out = s_rcH2Unknown = s_rcLate = s_rcLateLeft = 0;   // 0198
++	s_rcPlaces = s_rcPlaceMoved = s_rcWatch = s_rcWatchOther = s_rcWatchLines = s_rcBuildSeq = s_rcWatchSeq = 0;
++	for (auto& w : s_rcWrite)
++		w = RcWrite();
++	for (auto& x : s_rcSeen)
++		x = RcSeen();
++	s_rcAtStart.clear();
++	{
++		const char* lv = Setting("CEMU_SMASH4_ROOM_PLAYERS_LATE");
++		s_rcLateFix = !(lv && IEq(lv, "check"));
++		if (lv && *lv && !IEq(lv, "check") && !IEq(lv, "fix"))
++			Log("[rm] 0198: CEMU_SMASH4_ROOM_PLAYERS_LATE={}: not fix or check: fix", lv);
++	}
+ 	s_rcApplies = s_rcArmed = s_rcNoPeer = s_rcNames = s_rcLines = s_rcSerial = 0;
+ 	s_rcLast.clear();
+ 	const char* v = Setting("CEMU_SMASH4_ROOM_PLAYERS");
+@@ -2981,19 +3357,47 @@ static void RcInstall()
+ 		return;
+ 	}
+ 	std::string bad;
+-	const uint32 hleWord = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rcBuild");
+-	const bool already = memory_readU32(RB_RC_BUILD) == hleWord;
+-	if (!already)
++	// H1 (0197), H2 / H3 (0198): each placed unless its site already holds its HLE call; all three or none
++	struct Site
+ 	{
+-		if (!RbNgWordsOk(s_rcWords, std::size(s_rcWords), bad) || !HookExact(RB_RC_BUILD, RB_RC_BUILD_WORD, "rcBuild",
+-			"the room's PLAYERINFO build (0197 H1: the host's numbering, the controls ids none)"))
++		uint32 at, word;
++		const char* hle;
++		const char* what;
++	};
++	const Site sites[] = {
++		{ RB_RC_BUILD, RB_RC_BUILD_WORD, "rcBuild", "the room's practice PLAYERINFO build (0197 H1: the controls ids none, 'C')" },
++		{ RB_RC_NUM, RB_RC_NUM_WORD, "rcNumber", "PLAYERINFO's number read (0198 H2: the host's numbering in phases 7 - 9)" },
++		{ RB_RC_PLACE, RB_RC_PLACE_WORD, "rcPlace", "the places' pads after the results (0198 H3: this console's own place)" },
++	};
++	uint32 already = 0;
++	for (const Site& x : sites)
++		already += memory_readU32(x.at) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", x.hle));
++	if (already != std::size(sites))
++	{
++		bool ok = RbNgWordsOk(s_rcWords, std::size(s_rcWords), bad) && RbNgWordsOk(s_rc8Words, std::size(s_rc8Words), bad);
++		for (const Site& x : sites)
++			if (ok && memory_readU32(x.at) != x.word && memory_readU32(x.at) != ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", x.hle)))
++			{
++				ok = false;
++				bad = fmt::format("0x{:08x} is 0x{:08x}, expected 0x{:08x}", x.at, memory_readU32(x.at), x.word);
++			}
++		if (!ok)
+ 		{
+-			Log("[rm] 0197: NOT placed ({}): the room battle's players as the base game builds them (the match check refuses the battle at its "
+-				"first frame)", bad.empty() ? std::string("H1's word") : bad);
+-			RbFpNotify("0197 not placed (this game's code isn't the one read): the room's battles are refused", 12000);
++			Log("[rm] 0197 / 0198: NOT placed ({}): the room battle's players as the base game builds them (the match check refuses the battle at "
++				"its first frame)", bad.empty() ? std::string("a hook's word") : bad);
++			RbFpNotify("0197 / 0198 not placed (this game's code isn't the one read): the room's battles are refused", 12000);
+ 			return;
+ 		}
+-		s_fpHooked++;
++		for (const Site& x : sites)
++			if (memory_readU32(x.at) == x.word)
++			{
++				if (!HookExact(x.at, x.word, x.hle, x.what))
++				{
++					Log("[rm] 0197 / 0198: NOT all placed (0x{:08x}'s hook): the room battle's players as the base game builds them", x.at);
++					return;
++				}
++				s_fpHooked++;
++			}
+ 	}
+ 	s_rcOn = true;
+ 	std::string ctl;
+@@ -3018,10 +3422,15 @@ static void RcInstall()
+ 	s_rcCtlOn = s_f2CtlHooked;
+ 	if (s_rcCtlOn && RbOlLocal())
+ 		ctl += " (WARNING: CEMU_SMASH4_NET_ENTRY=online's Smash path is on: the hook does nothing there)";
+-	Log("[rm] 0197: placed ({}1 hook, {} code words as read, the same in both exes): CEMU_SMASH4_ROOM_PLAYERS=host: the room battle's players "
+-		"numbered as the room host's game numbers them on both PCs (the host's player P1, the others P2 - in slot order: the base game numbers "
+-		"each console's own player first, 0x02868E0C, and the two games would then differ) at its PLAYERINFO build (H1 0x03015958, phase 7's "
+-		"set-up); the name tags' controls: {}: each PC's own player's name tag and controls to the other PC as 'C' on the room link, the "
+-		"controls ids none (0x78) in PLAYERINFO on both, both records installed at the battle's start; nothing in a battle frame",
+-		already ? "already " : "", std::size(s_rcWords), ctl);
++	Log("[rm] 0197: placed ({}H1 0x03015958, {} code words as read, the same in both exes): the name tags' controls: {}: each PC's own "
++		"player's name tag and controls to the other PC as 'C' on the room link (at the waiting stage's practice build), the controls ids none "
++		"(0x78) in PLAYERINFO on both, both records installed at the battle's start; nothing in a battle frame", already == std::size(sites) ?
++		"already " : "", std::size(s_rcWords), ctl);
++	Log("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): CEMU_SMASH4_ROOM_PLAYERS=host: the "
++		"room battle's players numbered as the room host's game numbers them on both PCs (the host's player P1, the others P2 - in slot order: "
++		"the base game numbers each console's own player first, 0x02868E0C) in every PLAYERINFO build while the friend sequence is in phases 7 "
++		"- 9 (the practice, the battle's own build, the results'), checked at phase 9's enter and the input copy (CEMU_SMASH4_ROOM_PLAYERS_LATE="
++		"{}); the places' pads after the results at this console's own places (its select's panel keeps its controller); the select's "
++		"builds left as the game makes them", std::size(s_rc8Words), s_rcLateFix ? "fix: an entry not the host's written there" :
++		"check: logged, not written");
+ }

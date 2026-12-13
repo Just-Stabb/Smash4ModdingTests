@@ -2251,7 +2251,8 @@ host's numbers / colours, the name tags' controls carried as F2 does), as close 
 
 ### 29.2 The players as read
 
-- **Built once, in phase 7.** The friend sequence's vt+0xCC (phase 7, 0x02176380: the waiting stage's practice) calls
+- **Built once, in phase 7.** (Wrong, 0198: online this build covers this console's own slot only; see 30.) The friend
+  sequence's vt+0xCC (phase 7, 0x02176380: the waiting stage's practice) calls
   `0x03015844(this PC's slot, 0x62, 1)` at 0x021763B8. Its loop over the eight slots fills a PSEL at r1 + 0x1C (0x0301491C: +0x98
   the number from MENUSAVE +0x490 [D slot +0x21] at 0x03014A14, +0x121 the controls id from the pad entry's byte 1 at 0x030149F8,
   +0x5C the name text) and the pad at +0x9C (0x03015954), then builds PLAYERINFO[slot] (0x10472888 + slot x 0x3A0) with
@@ -2304,3 +2305,76 @@ console aren't handled (a WARNING).
 4. The waiting stage's plates and the results show the pictures, or the placeholder: no white square (the guest's Create Room box
    too).
 5. Send the logs. A `0197 ... WARNING` line, or 0147's refusal text, is the first thing to look at.
+
+## 30. The numbers where the room battle's PLAYERINFO is built (patch 0198)
+
+### 30.1 What was asked
+
+Kit 0197's field run: the controls agreed (0149's P1 2110ea3c and P2 e7e8d18c on both PCs, 'C' both ways), but the room battle was
+refused again at its first frame for the numbers / colours alone: on the guest "here P1:1/1,P2:0/0, there P1:0/0,P2:1/1". The results
+screen also showed each console's own player as P1. Find every writer of PLAYERINFO +3 / +0xC between the waiting stage and battle
+frame 1, give both PCs the host's numbers at the last point before the battle reads them, keep 0197's controls part, and log each
+slot's number and its writer right before battle frame 1.
+
+### 30.2 The writers as read
+
+- **The guest's H1 saw one slot.** Online, 0x03015844's loop builds a slot only when 0x02909B18(slot) holds (0x030158F4 - 0x0301590C)
+  and clears the others (0x030132B4 at 0x03015968). The waiting stage's practice has this console's player alone, so H1 changed P2 0 ->
+  1 and never saw P1.
+- **The battle's PLAYERINFO comes later**, from another caller of 0x03012D34, between the practice (+69.0 s in the guest's log) and
+  phase 9's enter (+77.1 s: M1 read P1 1, P2 0, own-first again). Its number has the same source as every PSEL: 0x0301491C stores
+  0x02909BB4(slot) at 0x03014A14, and that is MENUSAVE +0x490 [D slot +0x21] (0x02909C00 - 0x02909C14), the table 0x02868E0C fills with
+  this console's own player first. The host's log shows the same build: M1 had to set P1's controls id 0x21 to 0x78 in PLAYERINFO
+  +0x26 (0197's fallback), with +0x30 - +0x36 derived from 0x21.
+- **The builder reads the number once.** 0x03012D34 (r27 the slot, r30 the PSEL, the caller's return at r1 + 0x54) reads it at
+  0x03012E0C (`lwz r12, 0x98(r30)`). +3 is stored from it at 0x03012E14 and the colour from its byte +0x9B (0x03012E70 -> 0x028E208C ->
+  0x03012EA0). The game's "P<n>" name comes from +3 (0x0301318C), and the controls id +0x121 is read after it (0x03012E80, 0x03012EC8).
+- **Other stores to +3.** A scan of every store to +3 within 60 instructions of a `mulli 0x3a0` found these besides 0x03012E14:
+  0x021D1994, 0x026B671C, 0x0282A0E4, 0x02834054, 0x0285B3B0, 0x0285D294, 0x02FD35F4, 0x02FE3B38, 0x02FE4318 and 0x02FFDF9C. They are
+  menu and special-mode set-ups (a CPU entry, other 0x24CC-stride arrays); none was seen on the room's path. The run's watch line would
+  name one.
+- **After the results.** 0x0222E32C rebuilds PLAYERINFO from the fighters through 0x0301491C / 0x03012D34. Then 0x0222E4E0 writes
+  MENUSAVE +0x4AC [PLAYERINFO +3] = PLAYERINFO +9 (0x0222E628 - 0x0222E638): the pad each place's local panel is bound to when the
+  select is made (0166). Numbered the host's way, the guest's place 0 would get the host's player's stand-in pad 3, and its select panel
+  would be dead.
+
+### 30.3 What 0198 does
+
+- **H2 0x03012E0C**, in phases 7 - 9 (the waiting stage, the all-ready gate, the battle and its results). Every build's PSEL number
+  becomes the host's (the room host's slot 0, the others in slot order) before it is read, so the practice, the battle's own build and
+  the results' build all number the host's player P1 on both PCs, with the colours and "P<n>" following. A human's controls id is set
+  to 0x78 in the same build. This PC's 'C' block is made there if H1 didn't run. H1 keeps only the 'C' block and the ids. The room's
+  select is left as the game builds it.
+- **The late check** at M1 (PLAYERINFO complete, MeleeScene not made) and at the input copy. An entry not numbered the host's way is
+  written (+3, the colour when it equals the number, the game's "P<n>"), with its last writer in the log.
+  `CEMU_SMASH4_ROOM_PLAYERS_LATE=check` logs it without writing.
+- **H3 0x0222E638.** On the guest each entry's pad goes to the place this console's own numbering gives it, so its own panel keeps its
+  own controller back in the select.
+- **The watch** (each frame in phases 7 - 9): an entry's +2 / +3 / +0xC change is logged with its writer. **The line right before
+  battle frame 1** gives each slot's number / colour and its last writer.
+
+### 30.4 Proven vs inferred
+
+**Proven (both exes, 49 more words, none at a relocation):** the practice's one-slot build, the number's source and its single read in
+0x03012D34, the places' write after the results.
+
+**Proven in the tests:** with the battle's own build after the practice (the field run's order), both PCs' descriptors are the same.
+0197's behaviour gives back the field run's refusal. A writer after the build is named and fixed at M1. H3 keeps the guest's place 0.
+
+**Inferred until the run:**
+- that the room battle's builder is a 0x03012D34 caller in phases 7 - 9;
+- that the results and the HUD read PLAYERINFO +3 (the results should now show the host as P1 on both);
+- that 0x0222E4E0 runs after a room battle;
+- that nothing in phases 7 - 9 needs this console's own player to be number 0.
+
+### 30.5 The field run (two PCs, F6_host.bat / F6_join.bat, the 0198 build; their step 4)
+
+1. Make the room, both pick fighters (one with a name tag that has its own controls). In the waiting stage the guest is P2 (blue) on
+   both screens: `[rm] 0198 ... H2 (0x03012E0C ...): P2 (this PC's own player): the number 0 -> 1` on the guest.
+2. Start the battle: no "This match isn't synced". On the guest look for `H2 ... phase 7` or `phase 8` lines for P1 and P2 (the
+   battle's own build, its caller named). Then `the room match K's players right before battle frame 1`: P1 0 / P2 1 with their writers,
+   and no WARNING.
+3. If a `NOT 0x03012D34 (another writer ...)` line or a late-check WARNING shows, send it: it names when the other writer ran.
+4. The results: the host P1 on both screens. Back in the room's select the guest's controller still moves the guest's panel (`H3 ...`
+   lines on the guest).
+5. Send both logs.

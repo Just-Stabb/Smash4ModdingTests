@@ -203,8 +203,9 @@ the picture off.
 
 ## 6e. Who is P1 in a With Friends room (the F6 bats)
 
-In a room the **host is P1 (red) and the guest P2 (blue) on both screens**, in the waiting stage's practice and in the battle (the
-game on its own shows each player as P1 on their own screen; the two PCs must play the same battle, so both use the host's way).
+In a room the **host is P1 (red) and the guest P2 (blue) on both screens**, in the waiting stage's practice, in the battle and on the
+results screen (the game on its own shows each player as P1 on their own screen; the two PCs must play the same battle, so both use
+the host's way). Back in the room's character select each of you is the first player on your own screen again, as the game does it.
 A name tag with its own controls works for both of you: each PC sends its player's controls to the other, so your layout is the
 same on both screens. If the battle says "This match isn't synced", send both logs.
 

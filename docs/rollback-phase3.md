@@ -3803,6 +3803,15 @@ name-tag text written to its PLAYERINFO +0xE8. 0196's gaps: `res_waiting_mii_<n>
 placeholder for a player without a picture. `CEMU_SMASH4_ROOM_PLAYERS` = host (default) / game. The netplay hello 0101-0197. Details:
 docs/with-friends-piggyback.md 29; cemu/README.md "0197".
 
+**0198** (no run yet): the numbers where the room battle's PLAYERINFO is built. Kit 0197's run: the controls agreed, the numbers didn't
+(the guest "P1:1/1,P2:0/0" again). Online, 0x03015844 builds only this console's own slot (0x02909B18), so the practice's H1 saw one
+slot. The battle's PLAYERINFO is built again later by another caller of 0x03012D34, from the own-first table (0x02909BB4: MENUSAVE
++0x490 [key]), before phase 9's enter. H2 0x03012E0C (`lwz r12, 0x98(r30)`, 0x03012D34's one read of the number) gives every build
+in phases 7 - 9 the host's number, and a human's controls id 0x78. A late check at M1 / P1 writes any entry not numbered the host's
+way and names its writer (`CEMU_SMASH4_ROOM_PLAYERS_LATE` = fix / check). H3 0x0222E638 keeps the guest's places' pads (MENUSAVE
++0x4AC) at its own numbering after the results, so its select panel keeps its controller. A watch line logs each change of +3 / +0xC,
+with a line right before battle frame 1. The netplay hello 0101-0198. Details: docs/with-friends-piggyback.md 30; cemu/README.md "0198".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
