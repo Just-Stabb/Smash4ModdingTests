@@ -147,6 +147,8 @@ echo    Play one match with a name tag picked ^(on your panel, before Ready^) on
 echo    battle and its name show over your fighter on both screens.
 echo    0198: in the waiting stage too the guest is P2 ^(blue^). On the results screen both screens show the host as P1.
 echo    Back in the room's character select the guest's controller must still move the guest's own panel.
+echo    0201: after the waiting stage the battle starts a little later than before ^(under a second^), at the same moment on both
+echo    screens ^(the start no longer waits on the room's network message^). Tell us if the two screens drift apart.
 echo    0199: the first room battle must start ^(kit 0198's was refused at its first frame^). In the room's character
 echo    select no heart shows on the other player's name plate, and the host sees the guest's picture, not a white square.
 echo 5. 0194: going back alone. Pick again and go to the waiting stage. One of you pauses and picks Quit: only that player
@@ -169,16 +171,22 @@ echo    Then close Cemu ^(both of you^). Write down anything odd: a freeze, a de
 echo    The bottom of the Cemu window shows "Friends probe: ..." lines on the way.
 echo This window renames and zips the logs when Cemu closes: leave it open.
 echo.
-for %%D in ("%LOGDIR%\smash4_friends_probe.txt" "%LOGDIR%\%PFX%_*") do move /Y "%%~fD" "%LOGDIR%\earlier_%%~nxD" >nul 2>nul
+rem 0201: files left from an earlier session would be taken for this one's (the checksums, the dumps, the replay): set them aside
+for %%D in ("%LOGDIR%\smash4_friends_probe.txt" "%LOGDIR%\smash4_checksums.log" "%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR%\smash4_crash_*.dmp" "%LOGDIR%\smash4_gpuseq_*.txt" "%LOGDIR%\smash4_net_result.txt" "%LOGDIR%\smash4_net_replay.bin" "%LOGDIR%\%PFX%_*") do move /Y "%%~fD" "%LOGDIR%\earlier_%%~nxD" >nul 2>nul
 start "" /wait "%~dp0Cemu.exe"
 echo Cemu closed. Renaming the logs in %LOGDIR% ^(%PFX%_^) ...
-for %%F in (smash4_probe.log log.txt smash4_friends_probe.txt) do (
+for %%F in (smash4_probe.log log.txt smash4_friends_probe.txt smash4_checksums.log smash4_net_result.txt smash4_net_replay.bin) do (
   if exist "%LOGDIR%\%%F" (
     move /Y "%LOGDIR%\%%F" "%LOGDIR%\%PFX%_%%F" >nul
     echo   %PFX%_%%F
   ) else (
     echo   %%F not found
   )
+)
+rem 0201: the battles' dumps and rollback diffs too (as F4's; a crash's .dmp renamed but left out of the zip: it can be large)
+for %%D in ("%LOGDIR%\smash4_dump_*.bin" "%LOGDIR%\smash4_rbdiff_*.bin" "%LOGDIR%\smash4_crash_*.dmp" "%LOGDIR%\smash4_gpuseq_*.txt") do (
+  move /Y "%%~fD" "%LOGDIR%\%PFX%_%%~nxD" >nul
+  echo   %PFX%_%%~nxD
 )
 echo.
 if exist "%LOGDIR%\%PFX%_smash4_friends_probe.txt" (

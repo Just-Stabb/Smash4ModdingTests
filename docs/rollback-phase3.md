@@ -3836,6 +3836,21 @@ room link's pump thread read guest 0x102F79E0 after the title's memory went; `On
 stops the probe's threads from touching guest memory. The netplay hello 0101-0200. Details: docs/with-friends-piggyback.md 32;
 cemu/README.md "0200".
 
+**0201** (no run yet): the room battle's start at the same frame on both PCs. Kit 0200's run started its room battle on rollback and
+desynced from the first world steps, with every gameplay field the same at frames 0 and 1: the host's world resumed at session frame
+13, the guest's at 14 (its total at 14 the host's at 13). The battle sequence's state 0x6D polls the battle start 0x02FF2868 once a
+frame, and it returns 1 only once the room's sync state (0x029EF648) is 4, which happens when the other PC's sync message arrives:
+both PCs' logs show that message, then the ready path's 0x9A, then the world's step. So the start was decided by network timing, on
+each PC on its own (proven from both exes and both logs; frame 1's step is the session's start, not such a gate). G1 (0x02FF28D0, the
+ready path) holds the start to session frame `CEMU_SMASH4_ROOM_START_GATE` (60; game: the base game's timing) and opens it there on
+both PCs ("room.gate" in the descriptor, compared; a room up after it is logged "late"); 0145's control frame and RB_FROM move with
+it (221 -> 277, 232 -> 288) for that session. T1 traces the stage spectators' decision (0x02539920 / 0x0253A0DC) in the first frames
+(`CEMU_SMASH4_ROOM_STAGE_TRACE`). S1 compares the players' records (0x10475A18 + id * 0x24CC), the stage objects and the store's
+blocks at the agreement and, with `CEMU_SMASH4_ROOM_START_TAKE=first` (default; check / off), writes the host's words where the
+stage's decision reads them (E1's swap rule). S1 would not have caught this run (its start state was equal). The F6 bats zip the
+checksums, dumps, rollback diffs and the replay. The netplay hello 0101-0201. Details: docs/with-friends-piggyback.md 33;
+cemu/README.md "0201".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)
