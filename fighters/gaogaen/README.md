@@ -388,8 +388,9 @@ v4 alone the new E19 errors (63 universal GPU emitters).
 
 ## v6 (`$S/incineroar_v6.zip`, installed over v5): the v5 report's items
 
-No executable change (v5's c5f30431 stays). The package is gaogaen.mscsb, `script/animcmd/body/expression.bin` and
-`motion/body/main.pac`. The build writes no vl change, so v5's vl file stays.
+No executable change (v5's c5f30431 stays). The package is gaogaen.mscsb, `script/animcmd/body/expression.bin`,
+`motion/body/main.pac` and his win cameras (`motion/camera/result/gaogaen/1-3/`, below). The build writes no vl change,
+so v5's vl file stays.
 
 **Up smash freeze (~5 s)**: the charge hold was Bowser's. Bowser's attackhi4hold expression script runs START_CHARGE
 with rates for his own joints, and the v1 skeleton folds some of them into one bone, so the hold read a bad rate and
@@ -471,12 +472,26 @@ would settle it.
   model slot (c00 - c07, l00 - l07) and the motions. Smash 4 does have model.sb swing physics, but Ultimate has no such
   data for this to come from.
 
+**Win cameras (in the v6 package)**: Ultimate's `camera/fighter/gaogaen/c00/j02win1-3.nuanmb` (camera-SSBU.zip; c01 -
+c07 are the same files byte for byte) through the pipeline's `camera` step (`ultimate_port.py run gaogaen camera`,
+`port_sources` `ult_camera` + `camera_template` = vanilla `fighter/kamui/camera/final/2/camera_motion.vbn`) into
+`motion/camera/result/gaogaen/1-3/camera_motion.omo` + `.vbn` (131 frames each; his j02win1-3 are 130 / 131 / 130). The
+result scene (`data/script/xscene_result.xtal`, vanilla) needs no change: it builds `motion/camera/result/%s/%d/` from
+the winner's model name (`gaogaen`, kind_expand's name table in the v5 executable); its strings name no fighter (but
+the series-mark fallback `ui/result/mark/animation/mario/`), and Bowser's camera folder is not involved.
+APPROXIMATED: the field of view (Ultimate's 0.35 - 0.69 rad) is not in the motion, so the scene's own is used. results_panels_v1 shipped the same conversion; v6 carries it so the install has it whatever
+the user installed.
+
+**KO voices / chant (not in the package)**: `fighter_extras.py common --only gaogaen` on the vanilla
+`sound/config/commonsoundtable.csb` (62 records) gives record 0x40 = Bowser's (47/43 48/43 3D/43, chant 0/8C8), but that
+file would replace the user's, which already carries the other added kinds' records (Squirtle v6 extras 3: records 62 -
+67, Incineroar's 64 among them; Byleth userdata_v2 0x44, built on the user's file; Giga Mac 0x46). So it is not
+shipped; the user's installed `data/sound/config/commonsoundtable.csb` is needed to check record 64 and add it if it
+is missing (`fighter_extras.py common THEIRS OUT --only gaogaen`).
+
 **Checks**:
 - `gaogaen_specials_test.py` on the v5 install + the v6 MSC / pac: 0 problems, 252 ok.
-- `port_check gaogaen` over the install, Persistent trails crash fix, v2, v3, kirby_copies_v1, v4, v5 and v6:
-  3 errors, 55 warnings. All 3 errors are older than v6:
-  - A3 common-voices (commonsoundtable.csb record 64);
-  - R1 win-camera (Ultimate's camera/fighter/gaogaen/c00 j02win1 - 3 were never in the sources);
-  - R2 result-param (no result_param.bin in the chain).
-
-  Fixing these needs the user's current shared files, which hold his other ports' entries.
+- `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4, kirby_copies_v1, v5, v6 and the user's
+  result_param.bin / soundlabeltable.bin (`--rpx` v5's executable): 1 error, 53 warnings. The error is A3
+  common-voices (commonsoundtable.csb record 64: no csb in the chain, see above); with the vanilla-built csb added as a
+  diagnostic layer, 0 errors.
