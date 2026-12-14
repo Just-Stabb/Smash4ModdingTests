@@ -3040,3 +3040,78 @@ is different input). That both PCs played the host's Stock 3 in sessions 5 - 6.
 3. For the rules: close the room, make a new one with other rules, have the guest join after the host is ready, and note what each
    PC's top bar shows. W2's lines log both.
 4. Send both F6 zips.
+
+## 38. The waiting stage's name plates: no friend heart, the players' names and pictures (patch 0225)
+
+### 38.1 What was asked
+
+Kit 0223 on two PCs, the waiting stage (phase 7): on the host P1 "Stabb" with its picture, P2 "Player 2 / GUEST" with the grey
+silhouette and a heart; on the guest P1 "Player 1 / GUEST" with the silhouette, P2 "Stabb" with its picture and a heart (both players
+named Stabb). The user: "I don't want the heart icon shown" (on any plate: the waiting lobby, the room, anywhere in the friends' room
+flow, both PCs, 2 - 4 players), and each plate should show its player's real name and picture.
+
+### 38.2 As read (cross_f v288, be400445 and the lgfix chain's exe: the same 64 words in the three; no hook at a relocation)
+
+- The plate loop 0x028EA908 (plate i = 0..3): the slot 0x029098C4(i) (the D slot whose MENUSAVE +0x490 number is i: each console its
+  own player first), the plate 0x02909BB4(slot), the station 0x02909AE8(slot) -> 0x029EE94C (R +0xE867 + slot, the room's slot ->
+  station map).
+- **The heart** 0x028EA244(this, plate, station): plate 0 never; else r31 = 0x029EE9BC(NETROOM, station), the friend list's answer
+  (0x03386074) for the station table's principal id (NETROOM +0x60 + station x 0x14 + 4), and the pane "status" / "icon_frd" gets it at
+  **0x028EA2AC `mr r4, r31`** -> 0x03268704 (its visibility). The waiting stage's init hides the pane (0x028E8D6C - 0x028E8D7C). So the
+  base game's rule: a heart on every other player's plate whose principal id is a friend of this console's, which with the made-up ids
+  of the friends service (0216) is every mutual friend: both PCs, every pair, with 2 - 4 players.
+- **The text** 0x028EA3FC(this, plate, station, slot): line 1 = 0x029EF3FC(NETROOM, slot) (the slot's local player's name: kind 7 of
+  its station, 0x029EA93C; set by the select at 0x028B737C), else "Player <plate + 1>" (MmelChara_47; MmelChara_45 for a CPU); line 2
+  = 0x029EF3A8(NETROOM, station) (the station's name: kind 0, the station's NETROOM +0xB0 copied by its own setup 0x029E79DC ->
+  0x029E6B24), written only when not 0 (else the pane keeps its own text).
+- **The picture** 0x028EA390 -> 0x0290BB6C(slot, "res_waiting_mii_<plate + 1>", 256, 256): the station's kind 1 (the 0xE4 player block,
+  its Mii at +0x5C, 0x029EF350), else FFL's own Mii for this console's own station; no Mii: "no_mii_icon" (the silhouette). With one the
+  creator 0x0309EC68 makes it (slot 0x77 - station) and 0197's C1 answers it with the player's profile picture.
+- **The cause** (inferred: no log reached the waiting stage): the guest's station has none of kinds 7 / 0 / 1 on either PC (the host's
+  has all three), so its plate falls to "Player N", the pane's own line 2 ("GUEST"), and the silhouette. The `[wp]` probe lines log
+  each plate's slot, station, whose, the kinds held and the slot map, to confirm it.
+- **Other hearts**: the online character select's plates (0x028BCAA8, 0199's F1: hidden since 0199, `CEMU_SMASH4_ROOM_FRIEND_HEART`);
+  the matching scene's icon_friend (0x029DFD90 returns 0: never shown). The With Friends list's rows and its "Join a Friend's Room"
+  header (icon_frd_%d 0x02293B5A, icon_frd_1 / _2 0x02292462: WifiViewFriendListScene's own code) are a different path and flag: left
+  as the base game draws them. A battle HUD cursor texture `inf_plycursor_heart` (the table 0x1033B120, index 9) is chosen at 0x028E3144
+  from a per-player byte 0x028FA5E4 reads (set from PLAYERINFO +0x28 bit 0x100 with +2 == 1 in some modes, 0x02E48CB4): what it means
+  isn't known; not hooked.
+- **A per-slot swap** (0197's H1 numbering, 0198's places: PSEL +0x98 / PLAYERINFO) changes none of the inputs above (MENUSAVE +0x490,
+  the slot map, the stations' kinds), so it moves no name, picture or "GUEST" between the plates.
+
+### 38.3 What 0225 does (`Smash4WaitingPlates.inl`)
+
+- **W1** 0x028EA2AC: r4 = 0 (`CEMU_SMASH4_ROOM_FRIEND_HEART=hide`, the default, 0199's setting) or the friend list's answer (show:
+  W1 not placed). The pane stays hidden as the init left it; the friend list and the room's data are untouched.
+- **T1** 0x028EA42C / **T2** 0x028EA44C: a 0 name is given the plate's player's when its station is this PC's (NETROOM +0xB0, 0183's
+  name) or the other PC's (the station's own kind 0 when held, else its 0183 hello name written into the station's kind 0 storage,
+  not marked held: nothing sent, the game's own replaces it when it comes). A third PC's station: the game's.
+- **P1** 0x0290BBD4 (from the waiting plate only): no player block for this PC's / the other PC's station: that player's Mii (this PC's
+  account Mii, the other PC's hello Mii, both CRC-checked) written at +0x5C of the station's kind 1 storage (not marked held), so the
+  creator makes res_waiting_mii and 0197's C1 gives the profile picture.
+- Only inside the bridge's room (pass 7 on, the session block written). `CEMU_SMASH4_ROOM_PLATES=game`: T1 / T2 / P1 not placed.
+- **What else reads those bytes** (as read: nothing). T1 / T2 / P1 never set a kind's held byte (+0x3319) or dirty byte (+0x3318).
+  Every getter of a kind's data goes through 0x029E341C, which returns 0 unless held (0x029E1424): kind 1's 0x029EA630 / 0x029EF350,
+  the battle's copy of the player block 0x029EA638, kind 0's name 0x029E8A8C. The raw pointer getters 0x029E13E4 / 0x029E15B8 are
+  called for the kinds 3, 4, 6 and 9 only (0x029E909C, 0x030151FC, 0x0290C048, 0x029EAB5C). The send 0x029E15D8 runs for this
+  console's own station's dirty kinds (0x029E5F10 / 0x029E5F28) or right after a receive overwrote the storage (0x029E8554 ->
+  0x029E8594); the receive 0x029E169C (the whole 0xE4 / 0x16 bytes) and the clear 0x029E1434 overwrite it; records are only cleared
+  whole (0x029E2938), never copied. So the battle's set-up, the fighter entries E1 compares, PLAYERINFO, the results, the next select
+  and the Mii fighter path see exactly what they saw before 0225; the bytes reach the waiting plate's picture and text only.
+
+### 38.4 Proven vs inferred
+
+**Proven** (TestFriendRowPictures0225, on the code as read): W1 hides the heart for a friend's plate from either side with 2 - 4
+players (show: the base game's); T1 / T2 / P1 give each PC's name and Mii on the host's and the guest's PC, keep the game's own, leave a
+third PC's station to the game, do nothing outside the bridge's room; a changed word places nothing.
+
+**Unconfirmed until the run:** that the guest's station is mapped (a station 0xFF gets nothing: the name and picture need it); that
+"GUEST" is the pane's own text (if it is the station's kind 0 name, T2 leaves it); how the two lines look with both names (line 1 and
+line 2 may show the same name, as the host's own plate may).
+
+### 38.5 The field run
+
+1. Both PCs: the 0225 build, Friends on. Host a room, join it, and on the waiting stage note each plate's two lines, picture and heart.
+2. Check: no heart on any plate; each player's name and picture on both PCs. `[wp] 0225 ...` lines in smash4_probe.log (each plate's
+   station, whose, the kinds held, what was given).
+3. Send both Save logs zips.

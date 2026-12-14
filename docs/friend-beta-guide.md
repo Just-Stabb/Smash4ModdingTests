@@ -209,8 +209,10 @@ the host's way). Back in the room's character select each of you is the first pl
 A name tag with its own controls works for both of you: each PC sends its player's controls to the other, so your layout is the
 same on both screens. If the battle says "This match isn't synced", send both logs.
 
-In the room's character select the game marks a friend's name plate with a red heart; these builds leave it off (on every plate),
-since every room player is your friend anyway. `CEMU_SMASH4_ROOM_FRIEND_HEART=show` in the bat gives it back. The first battle of a
+In the room's character select and on the waiting stage the game marks a friend's name plate with a heart; these builds leave it
+off (on every plate; the waiting stage's since 0225), since every room player is your friend anyway.
+`CEMU_SMASH4_ROOM_FRIEND_HEART=show` in the bat gives it back. Since 0225 the waiting stage's plates show both players' names and
+pictures (`CEMU_SMASH4_ROOM_PLATES=game`: the game's own), and a friend's room on the With Friends list shows that friend's picture. The first battle of a
 room has to start on both PCs: if the two games set up a player's battle record slightly differently, the builds now settle it right
 at the battle's start (each log names the words it set). If they can't, the match is refused: within about 2 seconds both PCs show
 the game's own communication error and leave the room (the message on top names the words that differ). Make the room again and

@@ -1,0 +1,867 @@
+diff --git a/src/Cafe/Smash4/Smash4Friends.cpp b/src/Cafe/Smash4/Smash4Friends.cpp
+index af423c3b..051f0a50 100644
+--- a/src/Cafe/Smash4/Smash4Friends.cpp
++++ b/src/Cafe/Smash4/Smash4Friends.cpp
+@@ -12,6 +12,7 @@
+ 
+ #ifdef SMASH4_IROH
+ #include "smash4_iroh.h"
++static_assert(Smash4Friends::MAX_PICTURE == S4F_MAX_PICTURE, "0225: the picture limit is the library's");
+ #endif
+ 
+ namespace fs = std::filesystem;
+@@ -609,6 +610,7 @@ namespace Smash4Friends
+ 		if (it == m_list.end())
+ 			return false;
+ 		m_list.erase(it);
++		m_pictures.erase(norm);   // 0225
+ 		SaveList();
+ #ifdef SMASH4_IROH
+ 		if (m_net)
+@@ -638,6 +640,24 @@ namespace Smash4Friends
+ #endif
+ 	}
+ 
++	void Service::SetOwnPicture(const std::vector<uint8_t>& png)
++	{
++		std::unique_lock _l(m_mu);
++		if (m_pictureSet && png == m_picture)
++			return;
++		if (png.size() > MAX_PICTURE)
++		{
++			Log("this player's picture is too large to send friends (" + std::to_string(png.size()) + " bytes): none sent");
++			return;
++		}
++		m_picture = png;
++		m_pictureSet = true;
++#ifdef SMASH4_IROH
++		if (m_net)
++			s4f_set_picture((S4fNet*)m_net, m_picture.data(), (int)m_picture.size());
++#endif
++	}
++
+ 	void Service::StartLocked()
+ 	{
+ #ifdef SMASH4_IROH
+@@ -664,6 +684,8 @@ namespace Smash4Friends
+ 			s4f_set_profile(n, m_profile.data(), (int)m_profile.size());
+ 		if (m_presenceSet)
+ 			s4f_set_presence(n, m_presence.data(), (int)m_presence.size());
++		if (m_pictureSet)
++			s4f_set_picture(n, m_picture.data(), (int)m_picture.size());   // 0225
+ 		m_net = n;
+ 		m_why.clear();
+ 		Log("the friends service started (" + std::to_string(m_list.size()) + " friend" + (m_list.size() == 1 ? "" : "s") + ", " +
+@@ -766,6 +788,24 @@ namespace Smash4Friends
+ 							memcpy(f.mii, p.mii, MII_SIZE);
+ 						}
+ 					}
++					// 0225: the friend's picture, fetched again only when its count changed (a length first, then the bytes)
++					uint32_t pu = 0;
++					const int plen = s4f_friend_picture(n, i, nullptr, 0, &pu);
++					Picture& pic = m_pictures[e.code];
++					if (plen >= 0 && pu != pic.updates)
++					{
++						auto d = std::make_shared<std::vector<uint8_t>>((size_t)plen);
++						uint32_t pu2 = 0;
++						const int got = plen ? s4f_friend_picture(n, i, d->data(), plen, &pu2) : 0;
++						if (got == plen && (!plen || pu2 == pu))
++						{
++							pic.updates = pu;
++							pic.data = plen ? std::shared_ptr<const std::vector<uint8_t>>(std::move(d)) : nullptr;
++							Log(f.tag + ": " + (plen ? "their picture (" + std::to_string(plen) + " bytes)" : std::string("no picture from them")));
++						}
++					}
++					f.picture = pic.data;
++					f.pictureUpdates = pic.updates;
+ 					Presence pr;
+ 					if (f.state == FRIEND_ONLINE && info->presence_len > 0 && DecodePresence(info->presence, (size_t)info->presence_len, pr))
+ 					{
+diff --git a/src/Cafe/Smash4/Smash4Friends.h b/src/Cafe/Smash4/Smash4Friends.h
+index d260e811..864113be 100644
+--- a/src/Cafe/Smash4/Smash4Friends.h
++++ b/src/Cafe/Smash4/Smash4Friends.h
+@@ -16,6 +16,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
++#include <map>
+ #include <memory>
+ #include <mutex>
+ #include <string>
+@@ -53,6 +54,7 @@ namespace Smash4Friends
+ 		PRESENCE_ROOM = 3,   // in a With Friends room (the game's presence says it is joinable)
+ 	};
+ 	constexpr size_t INVITE_MAX = 100;         // a room invite code (smash4_iroh's S4I_CODE_BUFFER)
++	constexpr size_t MAX_PICTURE = 65536;      // 0225: the profile picture sent to friends (smash4_iroh's S4F_MAX_PICTURE)
+ 	struct Presence
+ 	{
+ 		uint8_t state = PRESENCE_CEMU;
+@@ -104,6 +106,10 @@ namespace Smash4Friends
+ 		bool profOk = false;
+ 		uint8_t profByte = 0;
+ 		uint32_t profWord = 0;
++		// 0225: the friend's profile picture (Cemu's 64 x 64 PNG, sent on its own stream: docs/friend-codes.md; null: none taken) and the
++		// count of pictures taken from them (it changes when the picture does). Kept while the friend is offline; shown while online
++		std::shared_ptr<const std::vector<uint8_t>> picture;
++		uint32_t pictureUpdates = 0;
+ 		std::string Status() const;   // "Online: in a room", "Waiting for them to add your code", ...
+ 	};
+ 
+@@ -147,6 +153,8 @@ namespace Smash4Friends
+ 		bool Remove(const std::string& code);
+ 		// this player's profile and presence (Cemu's poll; the tests)
+ 		void SetOwn(const Profile& p, const Presence& pr);
++		// 0225: this player's profile picture (the 64 x 64 PNG 0196 sends the room's other PC; empty: none), sent to each friend online
++		void SetOwnPicture(const std::vector<uint8_t>& png);
+ 		// starts the service when due (a key, not off: with no friend too), keeps the names cached in the file
+ 		void Poll();
+ 		ServiceView View();
+@@ -175,6 +183,10 @@ namespace Smash4Friends
+ 		void* m_net = nullptr;     // S4fNet*
+ 		std::vector<uint8_t> m_profile, m_presence;
+ 		bool m_profileSet = false, m_presenceSet = false;
++		std::vector<uint8_t> m_picture;                 // 0225
++		bool m_pictureSet = false;
++		struct Picture { uint32_t updates = 0; std::shared_ptr<const std::vector<uint8_t>> data; };
++		std::map<std::string, Picture> m_pictures;      // 0225: by code (fetched again only when the friend's count changes)
+ 		uint32_t m_viewUpdates = 0, m_lastSvcUpdates = 0;
+ 		std::vector<int> m_lastStates;
+ 		std::vector<FriendView> m_online;   // 0216
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 9c5a0c95..3b18e574 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -381,7 +381,7 @@ namespace Smash4Net
+ 		const char c = v.size() > 8 ? v[8] : 0;
+ 		return c == 'g' ? "graphic pack" : c == 'm' ? "graphic pack + update" : "update";
+ 	}
+-	static std::string PartsWords(const std::string& mine, const std::string& theirs)
++	static std::string PartsWords(const std::string& mine, const std::string& theirs, size_t max)
+ 	{
+ 		auto parse = [](const std::string& t) {
+ 			std::map<std::string, std::string> m;
+@@ -415,12 +415,12 @@ namespace Smash4Net
+ 		for (auto& [k, v] : b)
+ 			if (!a.count(k))
+ 				onlyThere.push_back(k + " [" + PartsSource(v) + "]");
+-		auto list = [](const std::vector<std::string>& v) {
++		auto list = [max](const std::vector<std::string>& v) {
+ 			std::string o;
+-			for (size_t i = 0; i < v.size() && i < 12; i++)
++			for (size_t i = 0; i < v.size() && (!max || i < max); i++)
+ 				o += (i ? ", " : "") + v[i];
+-			if (v.size() > 12)
+-				o += Fmt(" and %u more", (unsigned)(v.size() - 12));
++			if (max && v.size() > max)
++				o += Fmt(" and %u more", (unsigned)(v.size() - max));   // 0225: the probe log has every one (max 0)
+ 			return o;
+ 		};
+ 		std::string out;
+@@ -433,6 +433,8 @@ namespace Smash4Net
+ 		return out;
+ 	}
+ 
++	std::string PartsDiffText(const std::string& mine, const std::string& theirs, size_t max) { return PartsWords(mine, theirs, max); }
++
+ 	// 0147: CEMU_SMASH4_NET_PADS=remap: each side's own pad plays its own port and its stand-in the other's, so the stand-in has to be
+ 	// the same kind of controller as the other side's own (the records are that kind's reads)
+ 	static std::string RemapWords(const std::map<std::string, std::string>& a, const std::map<std::string, std::string>& b)
+@@ -1974,9 +1976,9 @@ namespace Smash4Net
+ 	}
+ 
+ 	void Link::SetParts(const std::string& parts) { m->parts = parts; }
+-	std::string Link::PartsDetail() const
++	std::string Link::PartsDetail(size_t max) const
+ 	{
+-		return m->parts.empty() || m->peerParts.empty() ? std::string() : PartsWords(m->parts, m->peerParts);
++		return m->parts.empty() || m->peerParts.empty() ? std::string() : PartsWords(m->parts, m->peerParts, max);
+ 	}
+ 
+ 	void Link::SetTexts(const std::string& hello, const std::string& descriptor)
+@@ -3264,6 +3266,9 @@ namespace Smash4Net
+ 						m_link->Pump();
+ 					}
+ 				}
++				if (!detail.empty())
++					m_game->Log("[net] 0225: every folder that differs, each with its tag (the refusal below names the first " +
++						std::to_string(PARTS_SHOWN) + " of each list): " + m_link->PartsDetail(0));
+ 				End(why + (detail.empty() ? std::string() : "; the folders that differ: " + detail));
+ 				return Result::Ended;
+ 			}
+@@ -3382,6 +3387,9 @@ namespace Smash4Net
+ 							l->Pump();
+ 						}
+ 					}
++					if (!detail.empty())
++						m_game->Log(Fmt("[net] 0225: player %d: every folder that differs, each with its tag (the refusal below names the first %u of "
++							"each list): ", i + 1, (unsigned)PARTS_SHOWN) + l->PartsDetail(0));
+ 					End(why + (detail.empty() ? std::string() : "; the folders that differ: " + detail));
+ 					return Result::Ended;
+ 				}
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index c09d064c..b611af59 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -1059,6 +1059,11 @@ namespace Smash4Net
+ 		virtual float LastPing() { return 0.f; }    // 0143: GekkoNet's last round trip (0: none)
+ 		virtual void MarkGone(int slot) { (void)slot; }   // 0173: a remote player left mid-match (left out of the pings)
+ 	};
++	// 0225: the mod folders that differ between two "name:hash,..." lists (each with its tag: update / graphic pack / both): different in,
++	// only here, only there; at most max per list, then "and N more" (0: every one: the probe log's line at a refusal, while the
++	// refusal's popup and net_result keep the short list); "" when nothing differs
++	constexpr size_t PARTS_SHOWN = 12;
++	std::string PartsDiffText(const std::string& mine, const std::string& theirs, size_t max = PARTS_SHOWN);
+ 	class Link;
+ 	// a GekkoNet session of the config's kind (nullptr and `error` when it can't be made); Host / Join send through `link`;
+ 	// a Replay's recording is cfg.replay (`userData` then holds the recording's application data)
+@@ -1103,7 +1108,8 @@ namespace Smash4Net
+ 		// 0147: this side's mod folders ("name:hash,..."): sent in chunks with a refusal; PartsDetail: the folders that differ, only
+ 		// here, only there, once the other side's came (empty before)
+ 		void SetParts(const std::string& parts);
+-		std::string PartsDetail() const;
++		// 0225: max folders named per list (then "and N more"); 0 every one (the probe log's full list)
++		std::string PartsDetail(size_t max = PARTS_SHOWN) const;
+ 		void Pump();
+ 		bool Agreed() const;
+ 		std::string Refused() const;                // why this side refused (empty: it didn't)
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index fe8924ea..7cd3e8ae 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -38147,12 +38147,28 @@ namespace Smash4Probe
+ 		if (c.kind == Kind::None)
+ 			return std::string();
+ 		bool mine = c.kind == Kind::Own, theirs = false;
++		const Smash4Friends::FriendView* friendOf = nullptr;
++		std::vector<Smash4Friends::FriendView> friends;
+ 		if (c.kind == Kind::Pid)
+ 		{
+ 			const uint32 peer = s_piPeerPid.load();
+ 			mine = s_fp6Pid && c.pid == s_fp6Pid;
+ 			theirs = peer && c.pid == peer;
+ 			why += mine ? ": this PC's id" : theirs ? ": the other PC's id" : ": neither PC's id";
++			// 0225: a friend's id (the With Friends list's res_pid_<pid>: the row and its Players' slots, a friend's room seen before any
++			// room link): the picture that friend sent on the friends service, else the placeholder (a friend with none, or a build before
++			// 0225). The other PC's own picture (0196's, over the room link) first when the friend is the other PC and it has one
++			if (!mine && c.pid && c.pid <= 0xFFFFFFFFu)
++			{
++				friends = RbFrServiceList();
++				for (const Smash4Friends::FriendView& v : friends)
++					if (v.state == Smash4Friends::FRIEND_ONLINE && v.pid && v.pid == (uint32)c.pid)
++					{
++						friendOf = &v;
++						why += theirs ? " (a friend too)" : ": a friend's (" + v.tag + ")";
++						break;
++					}
++			}
+ 		}
+ 		else if (c.kind == Kind::Slot || c.kind == Kind::Station)
+ 		{
+@@ -38191,8 +38207,21 @@ namespace Smash4Probe
+ 			uint64_t h = 0;
+ 			if (GetPeer(im, h))
+ 				return "the other PC's picture " + HashText(h);
++			if (!friendOf)
++			{
++				im = Placeholder(OWN_SIZE);
++				return "the placeholder (the other PC's player has no picture, or it isn't here yet: 0197)";
++			}
++		}
++		if (friendOf)
++		{
++			uint64_t h = 0;
++			std::string pw;
++			if (friendOf->picture && FriendPicture(*friendOf->picture, im, h, pw))
++				return "the friend's picture " + HashText(h) + " (0225: from the friends service)";
+ 			im = Placeholder(OWN_SIZE);
+-			return "the placeholder (the other PC's player has no picture, or it isn't here yet: 0197)";
++			return friendOf->picture ? "the placeholder (0225: the friend's picture isn't one: " + pw + ")" :
++				"the placeholder (0225: the friend sent no picture: none chosen, or a build before 0225)";
+ 		}
+ 		return std::string();
+ 	}
+@@ -38647,6 +38676,7 @@ namespace Smash4Probe
+ 		}
+ 	}
+ 
++	static void WpInstall();                       // patch 0225 (Smash4WaitingPlates.inl, below)
+ 	static void PiInstall()
+ 	{
+ 		using namespace Smash4ProfileIcon;
+@@ -38654,6 +38684,7 @@ namespace Smash4Probe
+ 		s_piBoxOn = false;
+ 		s_piProf = RbPiTex();
+ 		FhInstall();                                // 0199 F1: the name plates' friend heart (Smash4RoomMatch.inl)
++		WpInstall();                                // 0225 W1 / T1 / T2 / P1: the waiting stage's plates (Smash4WaitingPlates.inl)
+ 		if (s_piSpare.handle)
+ 			s_piSpare = RbPiTex();                  // (an install: the game's textures are new; the spare isn't freed)
+ 		s_piSpareMade = s_piSpareUsed = s_piSpareBad = s_piFull = 0;
+@@ -38918,11 +38949,13 @@ namespace Smash4Probe
+ 
+ #include "Cafe/Smash4/Smash4AddFriend.inl"         // patch 0214: the Online menu's Add Friend button
+ #include "Cafe/Smash4/Smash4AddFriendAuto.inl"     // patch 0221: its data made on the files the game loads
++#include "Cafe/Smash4/Smash4WaitingPlates.inl"     // patch 0225: the waiting stage's plates: no heart, the players' names and pictures
+ 
+ 	static void RegisterDeterminismHLE()
+ 	{
+ 		AfRegisterHLE();                                          // 0214: the Online menu's Add Friend button
+ 		AfaRegisterHLE();                                         // 0221: its data made on the files the game loads
++		WpRegisterHLE();                                          // 0225: the waiting stage's plates
+ 		RmqRegisterHLE();                                         // 0187: the room's Quit, the waiting stage's probe
+ 		RmmRegisterHLE();                                         // 0189: the room's match on the rollback session
+ 		RmrRegisterHLE();                                         // 0190: the waiting stage's hold (D1)
+diff --git a/src/Cafe/Smash4/Smash4ProfileIcon.cpp b/src/Cafe/Smash4/Smash4ProfileIcon.cpp
+index cbc56bc7..bc1e1ed0 100644
+--- a/src/Cafe/Smash4/Smash4ProfileIcon.cpp
++++ b/src/Cafe/Smash4/Smash4ProfileIcon.cpp
+@@ -622,6 +622,43 @@ namespace Smash4ProfileIcon
+ 		return true;
+ 	}
+ 
++	// 0225: the friends' pictures decoded (the newest FRIEND_KEEP, by hash)
++	static std::mutex s_friendMu;
++	static std::vector<std::pair<uint64_t, Image>> s_friendPics;
++
++	bool FriendPicture(const std::vector<uint8_t>& png, Image& out, uint64_t& hash, std::string& why)
++	{
++		hash = Hash(png.data(), png.size());
++		{
++			std::unique_lock _l(s_friendMu);
++			for (size_t i = 0; i < s_friendPics.size(); i++)
++				if (s_friendPics[i].first == hash)
++				{
++					out = s_friendPics[i].second;
++					if (i + 1 != s_friendPics.size())
++						std::rotate(s_friendPics.begin() + i, s_friendPics.begin() + i + 1, s_friendPics.end());   // (the newest last)
++					return true;
++				}
++		}
++		Image im;
++		if (png.empty())
++		{
++			why = "no picture";
++			return false;
++		}
++		if (!PngDecode(png.data(), png.size(), im, why, OWN_SIZE))
++			return false;
++		if (im.w != WIRE_SIZE || im.h != WIRE_SIZE)
++			im = SquareScale(im.rgba.data(), im.w, im.h, WIRE_SIZE);
++		FlattenOnWhite(im);
++		std::unique_lock _l(s_friendMu);
++		if (s_friendPics.size() >= FRIEND_KEEP)
++			s_friendPics.erase(s_friendPics.begin());
++		s_friendPics.emplace_back(hash, im);
++		out = std::move(im);
++		return true;
++	}
++
+ 	bool LoadPeerCache(uint64_t hash)
+ 	{
+ 		if (!hash)
+diff --git a/src/Cafe/Smash4/Smash4ProfileIcon.h b/src/Cafe/Smash4/Smash4ProfileIcon.h
+index 5d0fa84a..36914546 100644
+--- a/src/Cafe/Smash4/Smash4ProfileIcon.h
++++ b/src/Cafe/Smash4/Smash4ProfileIcon.h
+@@ -97,6 +97,12 @@ namespace Smash4ProfileIcon
+ 	std::filesystem::path PeerCachePath(uint64_t hash);
+ 	constexpr size_t PEER_CACHE_KEEP = 8;              // the newest cache files kept
+ 
++	// ---- 0225: a friend's picture (the friends service's stream: Smash4Friends::FriendView::picture) ----
++	// the PNG decoded (256 x 256 at most), scaled to 64 x 64 and flattened; kept in memory by its hash (FRIEND_KEEP, the newest), so a
++	// row's picture asked again and again decodes once. False (why): not a picture
++	constexpr size_t FRIEND_KEEP = 16;
++	bool FriendPicture(const std::vector<uint8_t>& png, Image& out, uint64_t& hash, std::string& why);
++
+ 	// ---- the room link's messages (unreliable datagrams, 0189's RoomLink::SendDatagram; 'I' and 'i' are free on the room channel) ----
+ 	// 'I' a chunk: the version, the picture's hash, its size, the chunk's index and count, at most CHUNK_DATA bytes of the PNG
+ 	// 'i' the acknowledgement: the version, the hash of the picture the receiver now holds (whole and checked)
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 9d52da5a..c74adba4 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -843,6 +843,7 @@ static void HLE_PeEnd(PPCInterpreter_t* hCPU);       // 0206 E1 / E2 / W2 (below
+ static void PeInstall();
+ static void PeRulesFrame(uint32 phase);
+ static void PeSummary(std::ofstream& f);
++static void WpSummary(std::ofstream& f);           // 0225 (Smash4WaitingPlates.inl)
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
+ static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
+ static void HLE_RcPlace(PPCInterpreter_t* hCPU);
+@@ -3524,9 +3525,9 @@ static void RcInstall()
+ //    principal id (0x029EE94C / 0x029EEA1C) is a friend (0x0338D130's object, 0x03386074: r30) and shows the pane with that (0x028BCAA8
+ //    "mr r4, r30", 0x028BCAB0 "bl 0x3268704"). F1 at 0x028BCAA8: r4 = 0 (CEMU_SMASH4_ROOM_FRIEND_HEART=hide, the default) or r30 (show);
+ //    only this display: the friend list, the room's records and the station's data are untouched. The plate's own init hides it too
+-//    (0x028BC69C). The waiting stage's plates (res_waiting_mii_%d, ui/info/waiting), the results' panels (prof_mii_icon_%d) and the
+-//    matching scene have no friend pane of their own (their layouts' names have none; the matching scene's "icon_friend" is shown with
+-//    0x029DFD90, which returns 0); the friend list is the friend list.
++//    (0x028BC69C). The results' panels (prof_mii_icon_%d) and the matching scene have no friend pane of their own (the matching scene's
++//    "icon_friend" is shown with 0x029DFD90, which returns 0); the friend list is the friend list. (Wrong for the waiting stage's plates:
++//    they have one, "icon_frd" under "status", shown at 0x028EA2AC; patch 0225's W1 hides it, Smash4WaitingPlates.inl.)
+ //  - the picture's spare (the host's white square in kit 0198's run: C1 "res_chara_sel_mii_2" refused, "the texture 0x03301BB0(2, 256,
+ //    256) gave 0xffffffff"): 0x0333F094 returns -1 when its handle table (the manager [0x10423B18], 0x7FF entries from +0x34020, -1 free)
+ //    has no free entry; the game's own creator would have drawn nothing too. C1 keeps one spare 256 x 256 texture, made after an answer
+@@ -3803,6 +3804,7 @@ static void RcEtSummary(std::ofstream& f)
+ 	InSummary(f);                                  // 0204
+ 	RoSummary(f);                                  // 0205
+ 	PeSummary(f);                                  // 0206
++	WpSummary(f);                                  // 0225
+ }
+ 
+ // ============================================================================================================================================
+diff --git a/src/Cafe/Smash4/Smash4WaitingPlates.inl b/src/Cafe/Smash4/Smash4WaitingPlates.inl
+new file mode 100644
+index 00000000..a1646d67
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4WaitingPlates.inl
+@@ -0,0 +1,416 @@
++// ============================================================================================================================================
++// patch 0225: the friend heart off the waiting stage's name plates; their names and pictures (docs/with-friends-piggyback.md 38).
++// Included by Smash4Probe.cpp (inside its namespace), after 0196's picture code. Kit 0223's run, the waiting stage (phase 7): on the host
++// P1 "Stabb" with its picture, P2 "Player 2 / GUEST" with the grey silhouette and a heart; on the guest P1 "Player 1 / GUEST" with the
++// silhouette, P2 "Stabb" with its picture and a heart. The user: "I don't want the heart icon shown"; the plates should show each player's
++// name and picture.
++//
++// The plates (ui/info/waiting; the loop 0x028EA908, its plate i = 0..3): the slot 0x029098C4(i) (the D slot whose MENUSAVE +0x490 number
++// is i: each console its own player first, 0197 / 0198 change PSEL +0x98 and PLAYERINFO only), the plate 0x02909BB4(slot) and the station
++// 0x02909AE8(slot) (R +0xE867 + slot: the room's slot -> station map, 0x029E7D94). Per plate:
++//  - the heart 0x028EA244(this, plate, station): plate 0 (this console's own player) never; else r31 = 0x029EE9BC(NETROOM, station): the
++//    friend list's answer (0x03386074) for the station table's principal id (NETROOM +0x60 + station x 0x14 + 4; a station >= 4: NETROOM
++//    +0x50's), and the plate's "status" / "icon_frd" pane (0x100B0C6C / 0x100B0C74) gets it at 0x028EA2AC "mr r4, r31" -> 0x03268704 (its
++//    visibility). So the base game's rule: a heart on every other player's plate whose principal id is a friend of this console's. The
++//    waiting stage's init hides the pane (0x028E8D6C - 0x028E8D7C); nothing else shows it. W1 at 0x028EA2AC: r4 = 0
++//    (CEMU_SMASH4_ROOM_FRIEND_HEART=hide, the default, 0199's setting) or r31 (show). Only this pane: the friend list, the With Friends
++//    list's rows and its "Join a Friend's Room" header (icon_friend / icon_frd_%d, WifiViewFriendListScene, its own code) are untouched.
++//  - the text 0x028EA3FC(this, plate, station, slot): line 1 r28 = 0x029EF3FC(NETROOM, slot) (the slot's local player's name: kind 7 of
++//    its station, the name at local index x 0x16 when its flag +0x2C + index is set, 0x029EA93C; 0 when not held), else "Player <plate +
++//    1>" (MmelChara_47; MmelChara_45 for a CPU); line 2 r29 = 0x029EF3A8(NETROOM, station) (the station's name: kind 0, 0x029E8A8C; 0 when
++//    not held). T1 0x028EA42C "mr r28, r3" / T2 0x028EA44C "mr r29, r3": a 0 is given the plate's player's name when it is this PC's
++//    (NETROOM +0xB0, 0183's name) or the other PC's (the station's kind 0 when held, else its hello's name written into the station's
++//    own kind 0 storage, not marked held: nothing sent, the game's own data replaces it when it comes).
++//  - the picture 0x028EA2E4 -> 0x0290BB6C(slot, "res_waiting_mii_<plate + 1>", 256, 256): the station's kind 1 (the 0xE4 player block, its
++//    Mii at +0x5C, 0x029EF350), else this console's own Mii from FFL's database when the station is its own (0x029EE8B0, 0x033F7F6C); no
++//    Mii: "no_mii_icon" (the grey silhouette). With a Mii the creator 0x0309EC68 makes it with the slot 0x77 - station, which 0197's C1
++//    answers with the player's profile picture (the placeholder when none). P1 0x0290BBD4 "or. r12, r3, r3" (called from 0x028EA390 only):
++//    a 0 for this PC's or the other PC's station is given the station's kind 1 storage with that player's Mii (this PC's account Mii, the
++//    other PC's hello Mii; both CRC-checked) at +0x5C, not marked held.
++//    Nothing else reads a kind's storage while it isn't held (as read): every getter of a kind goes through 0x029E341C, which returns 0
++//    unless the held byte (+0x3319, 0x029E1424) is set (kind 1's 0x029EA630 / 0x029EF350, the battle's copy 0x029EA638, kind 0's
++//    0x029E8A8C); the raw pointer getters 0x029E13E4 / 0x029E15B8 are called for the kinds 3, 4, 6 and 9 only (0x029E909C, 0x030151FC,
++//    0x0290C048, 0x029EAB5C); the send 0x029E15D8 runs for this console's own station's dirty kinds (0x029E5F10 / 0x029E5F28: T1 / T2 /
++//    P1 never set +0x3318) or right after a receive overwrote the storage (0x029E8554 -> 0x029E8594); the receive 0x029E169C and the
++//    clear 0x029E1434 overwrite it; the records are only cleared whole (0x029E2938), never copied. So these bytes reach the plate only.
++// A per-slot swap (0197's H1 numbering, 0198's places) changes PSEL +0x98 / PLAYERINFO, not MENUSAVE +0x490, the slot map or the
++// stations' kinds: none of the plates' inputs above, so it moves no name, picture or "GUEST" between the plates.
++// The probe ("[wp] 0225" lines): each plate's slot, station (this PC's / the other PC's / neither), its kinds held, the slot map, what
++// the game gave and what 0225 gave, when they change. Every word below read in cross_f v288, be400445 and the lgfix chain (the same in
++// all three; no hook at a relocation). CEMU_SMASH4_ROOM_PLATES=game: T1 / T2 / P1 not placed.
++
++constexpr uint32 RB_WP_HEART = 0x028EA2AC, RB_WP_HEART_WORD = 0x7FE4FB78;   // W1 "mr r4, r31": the heart's visibility
++constexpr uint32 RB_WP_NAME = 0x028EA42C, RB_WP_NAME_WORD = 0x7C7C1B78;     // T1 "mr r28, r3": the local player's name (kind 7)
++constexpr uint32 RB_WP_SNAME = 0x028EA44C, RB_WP_SNAME_WORD = 0x7C7D1B78;   // T2 "mr r29, r3": the station's name (kind 0)
++constexpr uint32 RB_WP_MII = 0x0290BBD4, RB_WP_MII_WORD = 0x7C6C1B79;       // P1 "or. r12, r3, r3": the station's player block (kind 1)
++constexpr uint32 RB_WP_MII_CALLER = 0x028EA390;                             // the waiting plate's call of 0x0290BB6C
++constexpr uint32 RB_WP_KINDS = 0x664 + 0x3310;                              // a record's kind entries (+0 the pointer, +4 the size, +9 held)
++constexpr uint32 RB_WP_OWN_NAME = 0xB0;                                     // NETROOM +0xB0: this PC's name (0x16 bytes; 0183)
++
++static const RbF2Word s_wpWords[] = {
++	{ 0x028EA244, 0x7C0802A6, "the plate's heart 0x028EA244: mflr r0" },
++	{ 0x028EA254, 0x7C9F2379, "or. r31, r4, r4 (the plate)" },
++	{ 0x028EA260, 0x4182006C, "beq 0x28ea2cc (plate 0: none)" },
++	{ 0x028EA26C, 0x7CA42B78, "mr r4, r5 (the station)" },
++	{ 0x028EA270, 0x4810474D, "bl 0x29ee9bc (a friend?)" },
++	{ 0x028EA27C, 0x7C7F1B78, "mr r31, r3" },
++	{ 0x028EA288, 0x38A50C6C, "addi r5, r5, 0xc6c (\"status\")" },
++	{ 0x028EA290, 0x4897EF4D, "bl 0x32691dc (the pane)" },
++	{ 0x028EA29C, 0x38A50C74, "addi r5, r5, 0xc74 (\"icon_frd\")" },
++	{ 0x028EA2A4, 0x4897EF39, "bl 0x32691dc (its child)" },
++	{ 0x028EA2A8, 0x38610008, "addi r3, r1, 8" },
++	{ RB_WP_HEART, RB_WP_HEART_WORD, "mr r4, r31: shown when a friend (HOOK W1)" },
++	{ 0x028EA2B0, 0x4897E455, "bl 0x3268704 (its visibility)" },
++	{ 0x028EAA40, 0x4BFFF805, "the plate loop's call: bl 0x28ea244" },
++	{ 0x028E8D6C, 0x38A50B98, "the waiting stage's init: addi r5, r5, 0xb98 (\"icon_frd\")" },
++	{ 0x028E8D78, 0x38800000, "li r4, 0" },
++	{ 0x028E8D7C, 0x4897F989, "bl 0x3268704 (hidden)" },
++	{ 0x100B0C74, 0x69636F6E, "\"icon\" (\"icon_frd\")" },
++	{ 0x100B0C78, 0x5F667264, "\"_frd\"" },
++	{ 0x100B0B98, 0x69636F6E, "\"icon\" (the init's \"icon_frd\")" },
++	{ 0x029EE9BC, 0x7C0802A6, "0x029EE9BC: mflr r0" },
++	{ 0x029EE9E4, 0x1C1F0014, "mulli r0, r31, 0x14 (the station table)" },
++	{ 0x029EE9F4, 0x48997681, "bl 0x3386074 (the friend list)" },
++	{ 0x028EA3FC, 0x9421FFD0, "the plate's text 0x028EA3FC: stwu r1, -0x30(r1)" },
++	{ 0x028EA410, 0x7CB82B78, "mr r24, r5 (the station)" },
++	{ 0x028EA414, 0x7CD93378, "mr r25, r6 (the slot)" },
++	{ 0x028EA424, 0x5724063E, "clrlwi r4, r25, 0x18" },
++	{ 0x028EA428, 0x48104FD5, "bl 0x29ef3fc (the local player's name)" },
++	{ RB_WP_NAME, RB_WP_NAME_WORD, "mr r28, r3 (HOOK T1)" },
++	{ 0x028EA438, 0x5704063E, "clrlwi r4, r24, 0x18" },
++	{ 0x028EA43C, 0x48104F6D, "bl 0x29ef3a8 (the station's name)" },
++	{ 0x028EA448, 0x2C0A0000, "cmpwi r10, 0" },
++	{ RB_WP_SNAME, RB_WP_SNAME_WORD, "mr r29, r3 (HOOK T2)" },
++	{ 0x028EA450, 0x40820018, "bne 0x28ea468" },
++	{ 0x028EA55C, 0x2C1C0000, "cmpwi r28, 0 (no name: \"Player N\")" },
++	{ 0x028EA5A4, 0x2C1D0000, "cmpwi r29, 0 (line 2)" },
++	{ 0x029EF3FC, 0x38632E00, "0x029EF3FC: addi r3, r3, 0x2e00" },
++	{ 0x029EF400, 0x4BFFB6B4, "b 0x29eaab4 (the slot map, kind 7)" },
++	{ 0x029EF3A8, 0x38632E00, "0x029EF3A8: addi r3, r3, 0x2e00" },
++	{ 0x029EF3AC, 0x4BFF96E0, "b 0x29e8a8c (kind 0)" },
++	{ 0x029EA93C, 0x9421FFC0, "0x029EA93C: stwu r1, -0x40(r1)" },
++	{ 0x029EA974, 0x896A002C, "lbz r11, 0x2c(r10) (the index's flag)" },
++	{ 0x029EA980, 0x1F9D0016, "mulli r28, r29, 0x16 (its name)" },
++	{ 0x029E3148, 0x28040004, "0x029E3148: cmplwi r4, 4" },
++	{ 0x029E3158, 0x398CE863, "addi r12, r12, -0x179d (R +0xE867)" },
++	{ 0x0290BB6C, 0x9421FF78, "the name plate's picture 0x0290BB6C: stwu r1, -0x88(r1)" },
++	{ 0x0290BB84, 0x9001008C, "stw r0, 0x8c(r1) (its return)" },
++	{ 0x0290BBC0, 0x480E2D8D, "bl 0x29ee94c (the station)" },
++	{ 0x0290BBC4, 0x7C7B1B78, "mr r27, r3" },
++	{ 0x0290BBD0, 0x480E3781, "bl 0x29ef350 (kind 1)" },
++	{ RB_WP_MII, RB_WP_MII_WORD, "or. r12, r3, r3 (HOOK P1)" },
++	{ 0x0290BBDC, 0x41820018, "beq 0x290bbf4" },
++	{ 0x0290BBE8, 0x38AC005C, "addi r5, r12, 0x5c (its Mii)" },
++	{ 0x0290BC40, 0x23BB0077, "subfic r29, r27, 0x77 (the creator's slot)" },
++	{ 0x0290BC74, 0x48792FF5, "bl 0x309ec68 (the creator)" },
++	{ 0x028EA390, 0x480217DD, "the waiting plate: bl 0x290bb6c" },
++	{ 0x028EA394, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x029EF350, 0x38632E00, "0x029EF350: addi r3, r3, 0x2e00" },
++	{ 0x029EF354, 0x4BFFB2DC, "b 0x29ea630" },
++	{ 0x029EA630, 0x38A00001, "li r5, 1 (kind 1)" },
++	{ 0x029E13F4, 0x806C3310, "a kind's pointer: lwz r3, 0x3310(r12)" },
++	{ 0x029E142C, 0x886C3319, "held: lbz r3, 0x3319(r12)" },
++	{ 0x029E2C14, 0x1D643A18, "the records: mulli r11, r4, 0x3a18" },
++	{ 0x029E323C, 0x38630664, "addi r3, r3, 0x664 (the data)" },
++};
++static bool s_wpHeartOn = false, s_wpPlatesOn = false, s_wpGame = false;
++static uint32 s_wpHeartCalls = 0, s_wpHearts = 0, s_wpNames = 0, s_wpSNames = 0, s_wpMiis = 0, s_wpLines = 0, s_wpNoName = 0, s_wpNoMii = 0;
++static std::string s_wpLast[4];                    // each plate's last probe line (logged when it changes)
++
++enum class WpWho { None, Own, Peer };
++static const char* WpWhoText(WpWho w) { return w == WpWho::Own ? "this PC's" : w == WpWho::Peer ? "the other PC's" : "neither PC's"; }
++// a record's kind entry (R +4 + station x 0x3A18 +0x664 +0x3310 + kind x 16)
++static uint32 WpKind(uint32 nr, uint32 station, uint32 kind) { return nr + RB_FP_REC + 4 + station * RB_FP_REC_SIZE + RB_WP_KINDS + kind * 16; }
++static uint8 WpHeld(uint32 nr, uint32 station)
++{
++	uint8 m = 0;
++	for (uint32 k = 0; k < 8; k++)
++		if (memory_readU8(WpKind(nr, station, k) + 9))
++			m |= (uint8)(1u << k);
++	return m;
++}
++// whose a station is: NETROOM +0x49 (this PC's), the station table's id / principal id the other PC's (its 0183 hello)
++static WpWho WpWhoOf(uint32 nr, uint32 station, uint32 peer)
++{
++	if (station >= 4)
++		return WpWho::None;
++	const uint32 e = nr + 0x60 + station * 0x14;
++	if (!memory_readU32(e + 0xC))
++		return WpWho::None;
++	if (station == memory_readU8(nr + 0x49))
++		return WpWho::Own;
++	if (peer && (memory_readU32(e) == peer || memory_readU32(e + 4) == peer))
++		return WpWho::Peer;
++	return WpWho::None;
++}
++static std::string WpName16(uint32 p)
++{
++	std::string s;
++	for (uint32 i = 0; i < 11 && RbFp4Mapped(p + i * 2, 2); i++)
++	{
++		const uint16 c = memory_readU16(p + i * 2);
++		if (!c)
++			break;
++		s += c < 0x80 && c >= 0x20 ? (char)c : '?';
++	}
++	return s;
++}
++// the room is ours (the bridge's block on) and the With Friends sequence in the waiting stage
++static bool WpActive(uint32& nr)
++{
++	nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (!RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++		return false;
++	std::unique_lock _l(s_fpMutex);
++	return s_fp7On && s_fp6Room;
++}
++
++// W1 0x028EA2AC "mr r4, r31": the plate's friend pane (r31: the friend list's answer for its station)
++static void HLE_WpHeart(PPCInterpreter_t* hCPU)
++{
++	const uint32 friendly = hCPU->gpr[31];
++	s_wpHeartCalls++;
++	hCPU->gpr[4] = s_fhHide ? 0 : friendly;
++	hCPU->instructionPointer = RB_WP_HEART + 4;
++	if (s_fhHide && (friendly & 0xFF))
++	{
++		s_wpHearts++;
++		if (s_wpLines < 200 && s_wpHearts <= 8)
++		{
++			s_wpLines++;
++			Log("[wp] 0225 +{:.1f}: W1 (0x028EA2AC): a waiting stage's name plate's friend heart (icon_frd) kept hidden: the friend list says "
++				"its station's player is a friend (CEMU_SMASH4_ROOM_FRIEND_HEART=hide; the {} time)", RbFpSecs(), s_wpHearts);
++		}
++	}
++}
++
++// the name the plate's player has (UTF-16 in guest memory): the station's kind 0 when held; this PC's NETROOM +0xB0; the other PC's
++// hello name written into the station's kind 0 storage (not marked held)
++static uint32 WpNameFor(uint32 nr, uint32 station, WpWho who, std::string& how)
++{
++	uint32 store = 0;
++	if (station < 4)
++	{
++		const uint32 e = WpKind(nr, station, 0), p = memory_readU32(e), n = memory_readU32(e + 4);
++		if (RbFp4Mapped(p, 0x16) && n >= 0x16)
++		{
++			if (memory_readU8(e + 9) && memory_readU16(p))
++			{
++				how = "the station's own name (kind 0)";
++				return p;
++			}
++			store = p;
++		}
++	}
++	if (who == WpWho::Own && memory_readU16(nr + RB_WP_OWN_NAME))
++	{
++		how = "this PC's name (NETROOM +0xB0)";
++		return nr + RB_WP_OWN_NAME;
++	}
++	if (who == WpWho::Peer && store)
++	{
++		std::string name;
++		{
++			std::unique_lock _l7(s_fp7Mu);
++			if (s_fp7Peer.hello)
++				name = s_fp7Peer.name;
++		}
++		const std::u16string n16 = Smash4Friends::FromUtf8(name);
++		if (!n16.empty())
++		{
++			for (uint32 i = 0; i < 11; i++)
++				memory_writeU16(store + i * 2, i < 10 && i < n16.size() ? (uint16)n16[i] : 0);
++			how = "the other PC's hello name (into the station's kind 0 storage)";
++			return store;
++		}
++	}
++	how = "no name known";
++	return 0;
++}
++
++static void WpProbe(uint32 nr, uint32 plate, uint32 station, uint32 slot, WpWho who, bool gameName, bool gameSName, const std::string& gave)
++{
++	if (plate >= 4)
++		return;
++	uint8 map[0x10];
++	memcpy(map, memory_base + nr + RB_FP_REC + 0xE867, sizeof(map));
++	const std::string t = fmt::format("slot {}, station {} ({}), the kinds held 0x{:02x}; the game: line 1 {}, line 2 {}; the slot map R +0xE867 {}",
++		slot, (sint32)(station < 4 ? station : -1), WpWhoText(who), station < 4 ? WpHeld(nr, station) : 0, gameName ? "its name" : "none",
++		gameSName ? "the station's name" : "none", RbFpBytes(map, 0x10));
++	if (t + gave == s_wpLast[plate] || s_wpLines >= 200)
++		return;
++	s_wpLast[plate] = t + gave;
++	s_wpLines++;
++	Log("[wp] 0225 +{:.1f}: the waiting stage's plate P{}: {}{}", RbFpSecs(), plate + 1, t, gave);
++}
++
++// T1 0x028EA42C "mr r28, r3": line 1's name (r3: the slot's local player's, 0 none); r30 the scene, r31 the plate, r24 the station, r25
++// the slot
++static void HLE_WpName(PPCInterpreter_t* hCPU)
++{
++	hCPU->instructionPointer = RB_WP_NAME + 4;
++	uint32 v = hCPU->gpr[3], nr = 0;
++	const uint32 plate = hCPU->gpr[31], station = hCPU->gpr[24] & 0xFF, slot = hCPU->gpr[25] & 0xFF;
++	std::string gave;
++	if (WpActive(nr))
++	{
++		uint32 peer;
++		{
++			std::unique_lock _l7(s_fp7Mu);
++			peer = s_fp7Peer.pid;
++		}
++		const WpWho who = WpWhoOf(nr, station, peer);
++		const uint32 sname = station < 4 ? memory_readU8(WpKind(nr, station, 0) + 9) : 0;
++		if (!v && s_wpPlatesOn)
++		{
++			std::string how;
++			v = who != WpWho::None ? WpNameFor(nr, station, who, how) : 0;
++			if (v)
++			{
++				s_wpNames++;
++				gave = fmt::format("; 0225 T1: line 1 \"{}\" ({})", WpName16(v), how);
++			}
++			else
++			{
++				s_wpNoName++;
++				gave = fmt::format("; 0225 T1: no name for line 1 ({})", who == WpWho::None ? "the station is neither PC's" : how);
++			}
++		}
++		WpProbe(nr, plate, station, slot, who, hCPU->gpr[3] != 0, sname != 0, gave);
++	}
++	hCPU->gpr[28] = v;                             // the displaced mr r28, r3
++}
++
++// T2 0x028EA44C "mr r29, r3": line 2's name (r3: the station's, 0 none); the cr0 of 0x028EA448's cmpwi r10, 0 kept
++static void HLE_WpSName(PPCInterpreter_t* hCPU)
++{
++	hCPU->instructionPointer = RB_WP_SNAME + 4;
++	uint32 v = hCPU->gpr[3], nr = 0;
++	const uint32 station = hCPU->gpr[24] & 0xFF;
++	if (!v && s_wpPlatesOn && WpActive(nr))
++	{
++		uint32 peer;
++		{
++			std::unique_lock _l7(s_fp7Mu);
++			peer = s_fp7Peer.pid;
++		}
++		const WpWho who = WpWhoOf(nr, station, peer);
++		std::string how;
++		v = who != WpWho::None ? WpNameFor(nr, station, who, how) : 0;
++		if (v)
++			s_wpSNames++;
++	}
++	hCPU->gpr[29] = v;                             // the displaced mr r29, r3
++}
++
++// P1 0x0290BBD4 "or. r12, r3, r3": the station's player block (r3: kind 1, 0 none; r27 the station; the return at r1 +0x8C)
++static void HLE_WpMii(PPCInterpreter_t* hCPU)
++{
++	hCPU->instructionPointer = RB_WP_MII + 4;
++	uint32 v = hCPU->gpr[3], nr = 0;
++	const uint32 station = hCPU->gpr[27] & 0xFF;
++	if (!v && s_wpPlatesOn && station < 4 && RbFpRead32(hCPU->gpr[1] + 0x8C) - 4 == RB_WP_MII_CALLER && WpActive(nr))
++	{
++		uint8 mii[0x60];
++		bool ok = false;
++		WpWho who;
++		{
++			std::unique_lock _l7(s_fp7Mu);
++			who = WpWhoOf(nr, station, s_fp7Peer.pid);
++			if (who == WpWho::Own && s_fp7OwnMiiOk)
++				memcpy(mii, s_fp7OwnMii, 0x60), ok = true;
++			else if (who == WpWho::Peer && s_fp7Peer.hello && s_fp7Peer.miiOk)
++				memcpy(mii, s_fp7Peer.mii, 0x60), ok = true;
++		}
++		const uint32 e = WpKind(nr, station, 1), p = memory_readU32(e), n = memory_readU32(e + 4);
++		if (ok && RbFp4Mapped(p, 0xE4) && n >= 0x5C + 0x60 && !memory_readU8(e + 9))
++		{
++			memcpy(memory_base + p + 0x5C, mii, 0x60);
++			v = p;
++			s_wpMiis++;
++			if (s_wpLines < 200)
++			{
++				s_wpLines++;
++				Log("[wp] 0225 +{:.1f}: P1 (0x0290BBD4): the waiting stage's plate of station {} ({}) had no player block (kind 1): its Mii "
++					"given ({}), so the creator makes res_waiting_mii (0197's C1: the player's picture)", RbFpSecs(), station, WpWhoText(who),
++					who == WpWho::Own ? "this PC's account Mii" : "the other PC's hello Mii");
++			}
++		}
++		else
++		{
++			s_wpNoMii++;
++			if (s_wpLines < 200 && s_wpNoMii <= 4)
++			{
++				s_wpLines++;
++				Log("[wp] 0225 +{:.1f}: P1 (0x0290BBD4): the waiting stage's plate of station {} ({}) has no player block and none given ({}): "
++					"the silhouette", RbFpSecs(), station, WpWhoText(who), who == WpWho::None ? "neither PC's station" : !ok ? "no Mii with a good "
++					"CRC known" : !RbFp4Mapped(p, 0xE4) ? "no kind 1 storage" : "kind 1 held");
++			}
++		}
++	}
++	hCPU->gpr[12] = v;                             // the displaced or. r12, r3, r3
++	hCPU->gpr[3] = v;
++	const sint32 s = (sint32)v;
++	hCPU->cr[0] = s < 0;
++	hCPU->cr[1] = s > 0;
++	hCPU->cr[2] = s == 0;
++	hCPU->cr[3] = hCPU->xer_so;
++}
++
++static void WpInstall()
++{
++	s_wpHeartOn = s_wpPlatesOn = false;
++	s_wpHeartCalls = s_wpHearts = s_wpNames = s_wpSNames = s_wpMiis = s_wpLines = s_wpNoName = s_wpNoMii = 0;
++	for (auto& l : s_wpLast)
++		l.clear();
++	const char* v = Setting("CEMU_SMASH4_ROOM_PLATES");
++	s_wpGame = v && IEq(v, "game");
++	if (v && *v && !s_wpGame && !IEq(v, "names"))
++		Log("[wp] 0225: CEMU_SMASH4_ROOM_PLATES={}: not names or game: names", v);
++	// every word as read (a hook site placed already by an earlier install: its HLE word)
++	auto hookOf = [](uint32 a) -> const char* {
++		return a == RB_WP_HEART ? "wpHeart" : a == RB_WP_NAME ? "wpName" : a == RB_WP_SNAME ? "wpSName" : a == RB_WP_MII ? "wpMii" : nullptr;
++	};
++	std::string bad;
++	for (const RbF2Word& w : s_wpWords)
++	{
++		const char* h = hookOf(w.a);
++		if (!(h && RbNgHookedWith(w.a, h)) && !RbWordAsLoaded(memory_readU32(w.a), w.w))
++			bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", bad.empty() ? "" : "; ", w.a, memory_readU32(w.a), w.w, w.what);
++	}
++	if (!bad.empty())
++	{
++		Log("[wp] 0225: W1 / T1 / T2 / P1 NOT placed ({}): the waiting stage's plates as the base game draws them", bad);
++		return;
++	}
++	auto place = [](uint32 site, uint32 word, const char* hle, const char* what) {
++		return RbNgHookedWith(site, hle) || HookExact(site, word, hle, what);
++	};
++	if (s_fhHide)
++		s_wpHeartOn = place(RB_WP_HEART, RB_WP_HEART_WORD, "wpHeart", "the waiting stage's name plate: its friend heart (0225 W1)");
++	if (!s_wpGame)
++		s_wpPlatesOn = place(RB_WP_NAME, RB_WP_NAME_WORD, "wpName", "the waiting stage's name plate: line 1 (0225 T1)") &&
++			place(RB_WP_SNAME, RB_WP_SNAME_WORD, "wpSName", "the waiting stage's name plate: line 2 (0225 T2)") &&
++			place(RB_WP_MII, RB_WP_MII_WORD, "wpMii", "the name plate's player block (0225 P1)");
++	Log("[wp] 0225: W1 {} (CEMU_SMASH4_ROOM_FRIEND_HEART={}): the waiting stage's name plates {}; T1 / T2 / P1 {} "
++		"(CEMU_SMASH4_ROOM_PLATES={}): {} ({} words as read, the same in the three exes)", s_wpHeartOn ? "placed" : "NOT placed",
++		s_fhHide ? "hide" : "show", s_wpHeartOn ? "never show the friend heart" : "show the base game's friend heart", s_wpPlatesOn ? "placed" :
++		"NOT placed", s_wpGame ? "game" : "names", s_wpPlatesOn ? "a plate without its player's name or Mii gets this PC's / the other PC's "
++		"(the picture then 0197's)" : "the base game's names and pictures", std::size(s_wpWords));
++}
++
++static void WpRegisterHLE()
++{
++	osLib_addFunction("smash4probe", "wpHeart", HLE_WpHeart);   // 0225 W1
++	osLib_addFunction("smash4probe", "wpName", HLE_WpName);     // 0225 T1
++	osLib_addFunction("smash4probe", "wpSName", HLE_WpSName);   // 0225 T2
++	osLib_addFunction("smash4probe", "wpMii", HLE_WpMii);       // 0225 P1
++}
++
++static void WpSummary(std::ofstream& f)
++{
++	f << fmt::format("0225 (the waiting stage's plates): W1 {} (CEMU_SMASH4_ROOM_FRIEND_HEART={}): the plates' hearts {}, a friend's kept hidden "
++		"{}; T1 / T2 / P1 {} (CEMU_SMASH4_ROOM_PLATES={}): line 1's names given {} (none known {}), line 2's {}, Miis given {} (none {})\n",
++		s_wpHeartOn ? "placed" : "NOT placed", s_fhHide ? "hide" : "show", s_wpHeartCalls, s_wpHearts, s_wpPlatesOn ? "placed" : "NOT placed",
++		s_wpGame ? "game" : "names", s_wpNames, s_wpNoName, s_wpSNames, s_wpMiis, s_wpNoMii);
++}
+diff --git a/src/gui/wxgui/Smash4FriendsWindow.cpp b/src/gui/wxgui/Smash4FriendsWindow.cpp
+index d08704da..8e52554e 100644
+--- a/src/gui/wxgui/Smash4FriendsWindow.cpp
++++ b/src/gui/wxgui/Smash4FriendsWindow.cpp
+@@ -6,6 +6,7 @@
+ #include "Cafe/Smash4/Smash4Logs.h"
+ #include "Cafe/Smash4/Smash4NetName.h"
+ #include "Cafe/Smash4/Smash4Probe.h"
++#include "Cafe/Smash4/Smash4ProfileIcon.h"   // patch 0225: this player's picture to friends
+ #include "config/ActiveSettings.h"
+ 
+ #include <wx/clipbrd.h>
+@@ -97,6 +98,21 @@ namespace
+ 		const bool roomFull = smash && invite.empty() && Smash4Probe::FriendsRoomFull();
+ 		const Smash4Friends::Presence pr = Smash4Friends::MakeOwnPresence(smash, gm, invite, profOk, profByte, profWord, roomFull);
+ 		s->SetOwn(p, pr);
++		// patch 0225: this player's picture (0196's 64 x 64 PNG, the one the room's other PC gets; none: CEMU_SMASH4_PROFILE_ICON=off, none
++		// chosen) to every friend online, so the With Friends list shows it on this player's room before anyone joins. Taken again
++		// when 0196's picture changes (a pick, a removal, the game's start reading the file)
++		static uint32 s_picGen = 0;
++		static const Smash4Friends::Service* s_picSvc = nullptr;
++		const uint32 gen = Smash4ProfileIcon::Generation();
++		if (s_picSvc != s || gen != s_picGen)
++		{
++			std::vector<uint8> png;
++			uint64 hash = 0;
++			Smash4ProfileIcon::GetOwnWire(png, hash);
++			s->SetOwnPicture(png);
++			s_picGen = gen;
++			s_picSvc = s;
++		}
+ 	}
+ 
+ 	std::string ToStd(const wxString& s)
