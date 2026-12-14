@@ -2,7 +2,8 @@
 
 Status: **stage 1 built (patch 0213)**: the codes, the friends file, the mutual check, presence and profiles between PCs, Cemu's
 Friends window (Add Friend, the list, Remove, Save logs) and the logs of normal play (kept per session, capped, zipped on request).
-Stage 1b (the game's Online menu's **Add Friend** button) needs three of the user's data files (section 7). Stage 2 (the friends in
+Stage 1b (the game's Online menu's **Add Friend** button) is **built (patch 0214 + the data package from
+`tools/add_friend_button.py`, section 7)**, not yet seen in game. Stage 2 (the friends in
 the game's With Friends list, joining a friend's room from it, the bats' settings as defaults) is designed below (section 8), not built.
 
 The user's goal: one way to start (Cemu started normally, or from Steam: no bat), friends added once by a code, a friend's room shown
@@ -11,7 +12,7 @@ in the game's With Friends list and joined from there, as close to the base game
 Hard rules kept throughout: no Nintendo / Pretendo server is ever contacted; nobody dumps online files (otp, seeprom, certs, keys:
 the friend key is Cemu's own, made locally); names and profiles are each player's own made-up ones; nothing adds input delay (the
 friends service runs on its own threads and never touches a battle); the host keeps the rules; deterministic gameplay is untouched
-(0213 adds no game hook: `check_gameplay_sites.py` and `check_loaded_words.py` unchanged).
+(0213 adds no game hook; 0214's two hooks are on the Online menu only: `check_gameplay_sites.py`'s 0214 sites).
 
 ## 1. The design in one page
 
@@ -128,21 +129,48 @@ How the game builds that menu (read in cross_f v288):
   4, 6, variant 3 or 4), so the user's mod hid With Anyone, Spectate and Conquest/event: in its `wifi.lm` (the buttons' movie clips)
   and/or `ui_button_sequence.bin` / `menu.msbt`. These files are not in this repository.
 
-The plan (the same method as the Games & More menu's added button, docs/games-and-more-menu.md and `tools/smashrun_menu.py`):
+What was built (0214; every address above checked again in cross_f v288, be400445 and e809477c: the same words, none at a
+relocation):
 
-1. **Data** (a package for the user, made from the user's own files): in `ui_button_sequence.bin` a new group-1 entry, id **115**
-   (unused), msbt `MmenWifi_8`, lm button 7, no filter, result **10** (unused by page 2), and id 115 added to group 3's page-2 list
-   (count +1); in `wifi.lm` a 4th visible button `btn_07` / `hit_07` copied from Internet Options' (`btn_06`), placed one row below it,
-   with a friend / Mii icon frame from the same sprite sheet as the With Friends button; in `menu.msbt` the label `MmenWifi_8` "Add
-   Friend". Reusing a hidden button's slot (With Anyone's, btn 2) is cleaner if the user's `wifi.lm` keeps it: only its position and
-   label change, no new clip.
-2. **Cemu** (a hook, rollback-neutral: menus only): at the builder's end (after 0x02C8CE40) the entry is added if the data didn't do it,
-   and at 0x0218AEB0 a result of 10 on page 2 calls `Smash4Friends::RequestWindow()` and returns as "no change" (the menu stays; the
-   next MainWindow timer tick opens the window). The words checked as for every hook; none at an import relocation; no writable cave.
+1. **Data** (`tools/add_friend_button.py WIFI_LM MENU_MSBT BUTTON_SEQ OUT`, on the user's own three files, each checked by its sha1;
+   `tools/add_friend_button_test.py` checks a build; the package goes to the user, never into this repository):
+   - `ui_button_sequence.bin`: the user's table already has ids 0 - 115 (**115 is Smash Run's**, tools/smashrun_menu.py), so the entry
+     is **id 116** `[116, 8, 1, 1, 0, 0, 7, -1, 0 x 6]` (msbt `MmenWifi_8`, lm button 7, not leaving the scene, no filter) after the
+     last, and page 2's list (group 3, `MmenWifi_`) gets it 9th (count 9).
+   - `wifi.lm` (the user's is a UI mod: With Friends `btn_01` (562, 196), Share `btn_04` (562, 396), Internet Options `btn_06` (562, 596)
+     in a left column; `btn_02 / 03 / 05 / 07` parked off screen at x > 5000): **btn_07** becomes a copy of Internet Options' button
+     (sprite 151) at **(562, 796)** on every frame and keyframe the root places it. Only the sprites on the paths to its icon and
+     title are copied (8: anim, base, bg, icon, txt_mc, txt_sel_mc, btn_text_n and the button); the plate, frame and selection pieces
+     stay shared, so it highlights as the others do. No texture is touched (the user's wifi `.nut` files aren't needed):
+     - the **title** is a text field, a copy of the movie's text character 56 (its font, white stroke, stroke width 2), named
+       `MmenWifi_8$3` (the game binds a text field to the msbt label of its instance name), size 60, its origin at the top left of the
+       baked titles' left edge (the movie's own text fields sit at the top left of their plates' text bands);
+     - the **icon** is a **"+"**: a new shape of two quads (90 x 90, arms 26 thick, centred on the icon spot (-226, 0) of the
+       button) whose every vertex samples one texel, the centre of the button plate's own region in atlas 0 (shape 134, opaque), so it
+       is drawn solid in the icon's colour (mult 0, add 29: the other icons' dark grey).
+   - `menu.msbt`: `MmenWifi_8` "Add Friend", `MmenWifi_8h` "Add a friend with their Friend Code! (Opens Cemu's Smash 4 friends
+     window.)" (the help line, "%s%dh").
+2. **Cemu** (patch 0214, `Smash4AddFriend.inl`; menus only: no battle code, no cave, the page's own arrays in the game's heap):
+   - **B1 0x02C8CE44** (`li r3, 0x34`, after the builder's last `bl 0x029ABC98`): on page 2 (vtable 0x1010F20C, r30) holding the 8
+     vanilla entries (ids 13 - 20), when the button param (D = `[[0x102F7188] + 0x24]`; its id map D +0x60 and group map D +0x6C read
+     as 0x0218D0DC does) has id 116 with an lm button 1 - 16 that no other entry uses and page 2's group lists 116 9th: the 9th entry
+     written directly (0x029ABC68's arrays: button, enabled 1, result **10**, shown 1, id 116; count 9). 0x029ABC98 isn't called: its
+     enabled flag (0x02946220) is 0 for an id the game doesn't know. Without the package's bin: nothing added.
+   - **P1 0x0218AEB0** (`cmplwi r5, 9`): result 10 with that entry on the page shown: the page **restarted in place** (0x029AB9B8:
+     +0x138 = 0, vt +0xDC(1): a new controller, the buttons back in, the cursor on the stored index; the menu BGM request is the one
+     already playing), the screen fade back in if the press faded (0x03023ACC), then 0x0218AAA0's epilogue 0x0218CBB0 (no key, no
+     page change), and `Smash4Friends::RequestWindow()`: MainWindow's 500 ms timer opens the "Smash 4 friends" window. The press itself
+     is the game's (its sound, the buttons' out animation, at once replaced by their in animation). Any other result: the displaced
+     `cmplwi` (cr0, unsigned) and on to the `bgt`.
+   - **`CEMU_SMASH4_FRIENDS=off`**: the button stays and its press does nothing (the same menu restart, no window) but a note on
+     screen ("Smash 4 friends are off"). `CEMU_SMASH4_ADD_FRIEND=off` places neither hook (the button's art stays, inert: result 10 is
+     the switch's default).
+   - The words: 67 (`s_afWords`, check_gameplay_sites.py's 0214 sites), all or none; another game or another exe: no hook.
 
-**Needed from the user**: their `ui/lumen/wifi/wifi.lm` (and the textures next to it), `ui/message/menu.msbt` (their language's), and
-`param/ui/ui_button_sequence.bin`; which icon (the With Friends one, a Mii head, or a "+"); a screenshot of the menu after the change.
-Until then the window opens from Cemu's Tools menu.
+**In game, unconfirmed** (only the user can see it): the text field's exact place and size (the movie's text fields carry no box: the
+origin is taken as the text's top left, as the vanilla fields' placements suggest), the "+"'s look (the plate's centre texel assumed
+opaque), the cursor reaching btn_07 from Internet Options (the cursor casts rays between the buttons' rects; btn_07 is directly below),
+the restart's look (the in animation replayed) and the window opening.
 
 ## 8. Replacing the bats (stage 2), and what is left of F2 - F6
 
@@ -217,12 +245,18 @@ Stage 2 (not built in 0213):
   `Smash4Logs.cpp` (sessions moved and pruned by count and size, scrubbing). `RB_TEST_ASAN=1` for ASan/UBSan.
 - `rollback_store_test` builds `Smash4Probe.cpp` with the log cap included (unchanged results).
 
+0214: `tools/add_friend_button_test.py WIFI_LM MENU_MSBT BUTTON_SEQ` (the user's files: the movie parses and rebuilds, the root last,
+F00D's counts, every placement's character, btn_07 the copy at (562, 796), the text field and the "+", every other tag as before; the
+msbt's old labels kept; the bin's only changes the entry and page 2's list; two builds identical; a wrong sha1 refused) and
+`rollback_store_test`'s TestAddFriend0214 (B1 / P1 on a modelled Online page, param and press; the friends window's request through
+`Smash4Friends.cpp`; FRIENDS=off; the other results; the setting; a changed word).
+
 What needs two PCs: real n0 relays and discovery between two homes; the window's states; the Mii and greeting read from a real save;
 the room presence from the game's `UpdateGameMode` when one creates a room; Save logs on Windows (paths, the zip, the folder opening).
 
 ## 12. Open questions for the user
 
-1. The Add Friend button: send `wifi.lm` (+ textures), `menu.msbt`, `ui_button_sequence.bin`; which icon.
+1. The Add Friend button (0214, the "+" icon): a screenshot of the Online menu with it, and of it selected.
 2. Friends on by default (stage 2's preset), or opt-in at first?
 3. Incoming requests: show "someone added your code" with their name? (Today: only a count, since a non-friend's profile isn't
    accepted.) Showing a name means accepting a stranger's profile blob.
