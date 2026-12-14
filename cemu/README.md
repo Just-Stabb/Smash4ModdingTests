@@ -11320,6 +11320,24 @@ Checked here (0221):
   above it, a title text field are assumed; otherwise the movie is kept with its line and the button has no art), the edit in the
   running game (the hook's timing, the allocator's room for `menu.msbt`'s new 1 MB block), the button's look on the game's own menu.
 
+### Build record: 0220 - 0221 (3 - 4 players on the F7 test bats; the Add Friend button with nothing installed)
+
+- 0220: online matches of 3 - 4 players on the F7 test bats (the iroh mesh; each PC its own delay; a desync ends the match for
+  everyone; a leaver's fighter stands still) and stage 0's measuring run `M4_cost.bat`; the `mesh_of_three` test fixed. 0221: Cemu
+  makes the Add Friend button's data on the menu files the game loads (hooks L 0x032DD2FC, S 0x032D9010; 68 words in
+  `check_gameplay_sites.py`, no relocation at either hook in the three exes); the old package is left as it is. The hello stays
+  `0101-0206`.
+- Merged as fa0b5f6 (0220 regenerated on 0101 - 0216 as ca073df, merged b2d4b66; 0221 90f1b5d, merged bd730b8). Fresh tree: 117
+  patches applied, 0 of 3476 sites differ on all three exes, 0 ERROR, 305 bats 0 ERROR, the store test all passed, the net mapping
+  test all passed, the friends test 0 failures, `run_add_friend_data_test.sh` 136 checks 0 failed (the user's three files: the same
+  bytes as `add_friend_button.py`'s; the old package's left as it is); the crate's tests passed 3 runs of 3 (0220's flake fix).
+- Actions run 49276587513 (fa0b5f6): success. Kit artifact 16748231721 (sha256 bbc5f77e...); main artifact 16747862841 (sha256
+  134705487...). Cemu.exe sha1 aa0e6eda... in both. 0220 alone also built (run 49269635025, success; iroh run 49269635020, success).
+- built-from-commit fa0b5f6; patches-applied ends with 0221 (117 patches); the kit's 280 files are 0216's list plus F7_host.bat,
+  F7_join.bat and M4_cost.bat; the bats match the repo; the guide is the repo's (6h updated, 6i added). Not yet run in the game: the
+  button made on an unmodded game's files (the game's own wifi.lm / menu.msbt not seen here), the heap room for menu.msbt's new
+  block, 3 - 4 players on real PCs.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
