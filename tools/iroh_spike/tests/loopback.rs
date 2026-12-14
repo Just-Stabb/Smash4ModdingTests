@@ -265,6 +265,10 @@ fn mesh_of_three() {
     // each pair on its own connection: a tag naming the sender, counted per receiver
     let nets = [&host, &g1, &g2];
     let mut buf = [0u8; 2048];
+    // which endpoint each connection reaches (by the tag): the host takes the two guests in the order their handshakes finish, which
+    // the concurrent dials above don't fix (0220: the test assumed g1 was the host's connection 0, so it timed out on "g1's close"
+    // whenever g2's handshake finished first, about 1 run in 3; the close itself was always seen within milliseconds)
+    let mut reach = [[u8::MAX; 2]; 3];
     for round in 0..100u8 {
         for (k, n) in nets.iter().enumerate() {
             for i in 0..n.peer_count() {
@@ -286,6 +290,7 @@ fn mesh_of_three() {
                 *from.entry(buf[0]).or_default() += 1;
             }
             assert_eq!(senders.len(), 1, "endpoint {k}'s connection {i}: one sender");
+            reach[k][i as usize] = *senders.iter().next().unwrap();
         }
         assert_eq!(from.len(), 2, "endpoint {k} heard both others");
         assert!(from.values().all(|&c| c >= 95), "endpoint {k}: {from:?}");
@@ -299,11 +304,15 @@ fn mesh_of_three() {
     wait_for("the fourth refused", 40, || g3.peer_status(0).map(|s| s.state == State::Failed as i32 || s.state == State::Closed as i32).unwrap_or(false));
     assert_eq!(host.status().state, State::Waiting as i32);
     // a guest leaves: the others see its connection closed, theirs stay up
+    let conn_to = |k: usize, other: u8| reach[k].iter().position(|&t| t == other).expect("a connection to that endpoint") as i32;
+    let (h_g1, h_g2, g2_g1, g2_h) = (conn_to(0, 1), conn_to(0, 2), conn_to(2, 1), conn_to(2, 0));
+    assert_eq!((g2_h, g2_g1), (0, 1), "g2's dials keep their reserved indices");
     g1.close();
-    wait_for("g1's close", 15, || host.peer_status(0).unwrap().state == State::Closed as i32 && g2.peer_status(1).unwrap().state == State::Closed as i32);
-    assert!(peer_connected(&host, 1) && peer_connected(&g2, 0));
-    assert_eq!(host.send_to(0, b"x"), err::NOT_CONNECTED);
-    assert_eq!(host.send_to(1, b"x"), err::OK);
+    wait_for("g1's close", 15, || host.peer_status(h_g1).unwrap().state == State::Closed as i32 && g2.peer_status(g2_g1).unwrap().state == State::Closed as i32);
+    assert_eq!(host.peer_status(h_g1).unwrap().error, err::PEER_CLOSED);
+    assert!(peer_connected(&host, h_g2) && peer_connected(&g2, g2_h));
+    assert_eq!(host.send_to(h_g1, b"x"), err::NOT_CONNECTED);
+    assert_eq!(host.send_to(h_g2, b"x"), err::OK);
     g3.close();
     g2.close();
     host.close();

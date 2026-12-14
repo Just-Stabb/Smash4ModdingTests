@@ -295,6 +295,52 @@ Smash 4 or in a room. Never your address: the friends connection always goes thr
 `smash4_logs` in Cemu's folder (your Windows user name and home folder are taken out) and opens the folder: send that zip. Cemu keeps
 the logs of your last 5 game starts there by itself, so this works without a bat; the bats still zip their own as in section 8.
 
+## 6h. Test bat: F7, 3 - 4 players (patch 0220)
+
+A test of matches with **3 or 4 players**, each on their own PC (a free-for-all: every player for themselves). It works like the F4
+bats (section 6c: an invite code, no VPN, one controller per PC), with every PC connected to every other one. It is a test: one
+player, the host, sets the whole match up, and the With Friends room is still for 2 players.
+
+**What you need:** the build with patch 0220 on every PC; Controller 1 a "Wii U Pro Controller" on your own controller; **Controllers
+2 - 4 not set** in Cemu's input settings (Cemu makes them itself for the other players; nobody plays them). Every player uses an F7
+bat: one **`F7_host.bat`**, the others **`F7_join.bat`**. Each bat first asks **how many players** (3 or 4): press the same number on
+every PC.
+
+1. **The host** starts `F7_host.bat`, starts Smash 4 and presses **Online** on the main menu. The "Netplay room (host)" window shows the
+   invite code, already copied: send it to **every** other player.
+2. **Each guest** starts `F7_join.bat`, starts Smash 4, presses **Online**, pastes the code into the "Netplay room (join)" window and
+   presses **Connect**.
+3. The game waits at the Online button until **all** the players are in and every PC is connected to every other one; then every PC
+   goes to the character select (the Smash one, with 4 places). The bottom of the Cemu window says which player you are: the host is
+   player 1, the guests players 2, 3 and 4 in the order they joined. You are **P1 / P2 / P3 / P4** in the match by that number.
+4. **The host** presses A on their controller and picks their own fighter in **P1**. P2 is a CPU panel already; the host turns P3 (and
+   P4 for 4 players) into CPU panels too and **picks every other player's fighter and colour** there (P2 = player 2, and so on; ask
+   them what they want). The rules are the host's. Start, pick the stage (not Random).
+5. **Each guest** presses A on their own controller, picks any fighter (the host's pick replaces it), starts and picks any stage. The
+   picture stops at "Netplay: waiting for the host's match" until the host is done (2 minutes at most).
+6. Play. Each of you moves your own player (your number) with your own controller. After the results (press A for your own player
+   only) go back to the character select for another match.
+
+What happens when:
+- **A player leaves mid-match** (closes Cemu, loses the connection): their fighter **stands still** to the end of the match on every
+  PC; the others play on. A note at the top says "player N left: their fighter stands still for the rest of the match".
+- **A desync** (the PCs' games differ): the match **ends for everybody**, and the message names the two players whose games differed.
+- **The host leaves**: the room closes for everybody (start again with a new code).
+
+**Logs**: when Cemu closes, the bat zips them: **`F7H_logs.zip`** (the host) / **`F7J_logs.zip`** (a guest). Every guest's zip has the
+same name: before sending, rename yours with your player number (e.g. `F7J_logs_player3.zip`). Write down your player number, what
+you saw and when (the match timer).
+
+**On one PC** (a test of the room's flow, not of its speed): put Cemu in 3 or 4 folders, each with a `portable` folder next to its
+Cemu.exe (section 2); `F7_host.bat` in one, `F7_join.bat` in the others; paste the host's code into each guest's window. Each Cemu
+needs a few GB of memory.
+
+**Stage 0's measuring run, `M4_cost.bat`** (one PC, no network, no other player): it plays a battle of CPUs twice under Cemu's own
+rollback test, so we can see what 4 fighters cost against 2. Run it twice on the same PC with nothing else running: press **2** the
+first time (Smash, Time 2 minutes, items off, Battlefield, a level 9 CPU Donkey Kong vs a level 9 CPU Mario, no human player), **4**
+the second time (level 9 CPUs Donkey Kong, Mario, Link and Pikachu). Don't touch the controller while it plays; after the results
+close Cemu. Send both zips (`M4_2F_logs.zip`, `M4_4F_logs.zip`).
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

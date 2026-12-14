@@ -23,11 +23,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <unistd.h>
+#include <fstream>
 #include <mutex>
 #include <random>
 #include <regex>
@@ -1030,6 +1033,19 @@ static std::vector<uint8_t> AllOf(int f, uint32_t delay, int n)
 	return b;
 }
 
+// 0220: each player's own input delay (its records before it fillers)
+static std::vector<uint8_t> AllOfD(int f, const std::vector<uint32_t>& delays, int n)
+{
+	std::vector<uint8_t> b((size_t)n * PAD_RECORD_SIZE, 0);
+	for (int p = 0; p < n; p++)
+		if (f >= (int)delays[p])
+		{
+			const auto r = RecordOf(p, f);
+			memcpy(b.data() + p * PAD_RECORD_SIZE, r.data(), PAD_RECORD_SIZE);
+		}
+	return b;
+}
+
 static uint64_t StepAll(uint64_t st, const std::vector<uint8_t>& all)
 {
 	for (uint8_t b : all)
@@ -1053,6 +1069,13 @@ struct MeshGame : Game
 	uint64_t corrections = 0, rerunFrames = 0, tokensBad = 0, inputsOk = 0, inputsBad = 0, predicted = 0;
 	std::map<int, std::pair<uint64_t, bool>> runs;
 	int desyncFrame = -99, desyncSlot = -1, leftSlot = -1, corruptFrom = -1;
+	// 0220: each player's own delay (empty: `delay` for all), the delay this PC's hold picks (0: the configured one), the PC whose 'Z'
+	// ended the match here, every frame's inputs as they last ran
+	std::vector<uint32_t> delays;
+	uint32_t holdDelay = 0;
+	int endedBy = -1;
+	std::map<int, std::vector<uint8_t>> ins;
+	std::vector<uint32_t> Delays() const { return delays.empty() ? std::vector<uint32_t>((size_t)players, delay) : delays; }
 	std::vector<std::string> hellos;
 	std::mutex logMu;
 	std::vector<std::string> logs;
@@ -1094,14 +1117,16 @@ struct MeshGame : Game
 	}
 	void Ran(const FrameInput& in)
 	{
+		const std::vector<uint32_t> d = Delays();
 		bool pred = in.bytes.size() != (size_t)players * PAD_RECORD_SIZE;
 		for (int p = 0; p < players && !pred; p++)
 			if (p != leftSlot)
-				pred = InputPredicted(in.bytes.data() + p * PAD_RECORD_SIZE, in.frame, 2);
+				pred = InputPredicted(in.bytes.data() + p * PAD_RECORD_SIZE, in.frame, d[p]);
 		if (pred)
 			predicted++;
 		else if (leftSlot < 0)
-			(in.bytes == AllOf(in.frame, delay, players) ? inputsOk : inputsBad)++;
+			(in.bytes == AllOfD(in.frame, d, players) ? inputsOk : inputsBad)++;
+		ins[in.frame] = in.bytes;
 		state = StepAll(state, in.bytes);
 		if (corruptFrom >= 0 && in.frame >= corruptFrom)
 			state ^= 0x10000;                          // (a deliberate desync)
@@ -1110,9 +1135,10 @@ struct MeshGame : Game
 	bool Final(int last)
 	{
 		uint64_t st = 0x5EED;
+		const std::vector<uint32_t> d = Delays();
 		for (int f = 0; f <= last; f++)
 		{
-			st = StepAll(st, AllOf(f, delay, players));
+			st = StepAll(st, AllOfD(f, d, players));
 			auto it = runs.find(f);
 			if (it == runs.end() || !it->second.second || it->second.first != st)
 			{
@@ -1134,6 +1160,8 @@ struct MeshGame : Game
 		desyncSlot = slot;
 	}
 	void PlayerLeft(int slot, const std::string&) override { leftSlot = slot; }
+	void MatchEnded(int slot, const std::string&) override { endedBy = slot; }
+	uint32_t HoldDelay(float) override { return holdDelay; }
 	void AgreedAll(const std::vector<std::string>& h) override { hellos = h; }
 	void Log(const std::string& line) override
 	{
@@ -1160,7 +1188,7 @@ struct MeshGame : Game
 				s->End("this player leaves the match");
 				return k + 1;
 			}
-			const std::vector<uint8_t> in = RecordOf(port, k + 1 + (int)delay);
+			const std::vector<uint8_t> in = RecordOf(port, k + 1 + (int)(delays.empty() ? delay : delays[port]));
 			haveLive = false;
 			Session::Result r = s->AtBoundary(k, in.data());
 			// a correction without a live frame (one player's inputs came while another's are still awaited): its frames re-ran in Correct;
@@ -1326,7 +1354,7 @@ struct MeshResult
 
 // a battle of `frames` frames on every PC of the room (each its own thread); leaveSlot leaves at leaveAt; corruptSlot desyncs from corruptFrom
 static MeshResult RunMesh(MeshRoom& room, int frames, const SimLink& sim, std::vector<MeshGame>& g, std::vector<Session>& s, int leaveSlot = -1,
-	int leaveAt = -1, int corruptSlot = -1, int corruptFrom = -1, LeaveMode leave = LeaveMode::Play)
+	int leaveAt = -1, int corruptSlot = -1, int corruptFrom = -1, LeaveMode leave = LeaveMode::Play, const std::function<void(int, Config&)>& tweak = nullptr)
 {
 	const int n = (int)room.meshes.size();
 	MeshResult r;
@@ -1343,6 +1371,8 @@ static MeshResult RunMesh(MeshRoom& room, int frames, const SimLink& sim, std::v
 			std::this_thread::sleep_for(std::chrono::milliseconds(150 * p));
 			Config c = MeshConfig(p, room.meshes[p]->Muxes(), sim);
 			c.leave = leave;
+			if (tweak)
+				tweak(p, c);
 			const bool started = s[p].Start(c, &g[p]);
 			CHECK(started);
 			if (started)
@@ -1377,6 +1407,17 @@ static void CheckMeshBattle(MeshRoom& room, std::vector<MeshGame>& g, std::vecto
 		pred += g[p].predicted;
 		if (p > 0)
 			CHECK(g[p].runs.size() >= (size_t)frames - 10 && g[p].runs.at(frames - 10).first == g[0].runs.at(frames - 10).first);
+		// 0220: every frame's state (its checksum) the same on every PC; the frame advantage measured over every other player
+		int same = 0;
+		for (int f = 0; f <= frames - 10; f++)
+			same += g[p].runs.count(f) && g[0].runs.count(f) && g[p].runs.at(f).first == g[0].runs.at(f).first;
+		CHECK(same == frames - 9);
+		float least = 0;
+		int who = -1;
+		const Stats& st = s[p].GetStats();
+		CHECK(st.advSent > 0 && st.meshAheadSlot >= 0 && s[p].GetAdvantage().MinAhead(1u << p, least, &who) && who != p && std::fabs(least) < 8.f);
+		for (int q = 0; q < n; q++)
+			CHECK(q == p || s[p].GetAdvantage().r[q].samples > 0);
 	}
 	if (sim.On())
 		CHECK(loads > 0 && pred > 0);
@@ -1546,6 +1587,188 @@ static void TestMeshDesync()
 		g[0].desyncFrame, g[2].desyncFrame, s[0].EndReason().c_str());
 }
 
+// 0220 (the user: "a player who leaves mid-match: their fighter stands still for the rest of the match"): one player of 3 - 4 (the probe's
+// port layout: port p is slot p, N records of PAD_RECORD_SIZE a frame) leaves; on every PC that stays its port's record is its real one up
+// to one frame, the same frame on every PC, and neutral (the filler: the probe plays its pad at rest, the fighter stands still) from there
+// to the end; every frame's state the same on those PCs, no desync
+static void TestMeshLeaveStill(int n, int leaver, int leaveAt, int frames, const SimLink& sim)
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < n; i++)
+		nets.push_back(net.Add(3));
+	MeshRoom room;
+	room.Open(nets, (uint32_t)n, [&](int i) { MemJoin(net, i); });
+	CHECK(room.Ready(20000));
+	std::vector<MeshGame> g((size_t)n);
+	std::vector<Session> s((size_t)n);
+	const MeshResult r = RunMesh(room, frames, sim, g, s, leaver, leaveAt);
+	int still = -1;
+	bool agree = true, real = true, neutral = true;
+	for (int p = 0; p < n; p++)
+	{
+		if (p == leaver)
+		{
+			CHECK(r.ran[p] == leaveAt);
+			continue;
+		}
+		CHECK(r.ran[p] == frames && s[p].EndReason() == "the test's match end" && g[p].leftSlot == leaver && s[p].LeftMask() == (1u << leaver));
+		CHECK(g[p].desyncFrame == -99 && g[p].tokensBad == 0 && g[p].inputsBad == 0 && g[p].endedBy == -1);
+		if (s[p].EndReason() != "the test's match end")
+			printf("  player %d's session ended: %s\n", p + 1, s[p].EndReason().c_str());
+		// the first frame from which the leaver's record is the filler to the end
+		const int last = frames - 10;
+		int from = last + 1;
+		for (int f = last; f >= 0; f--)
+		{
+			auto it = g[p].ins.find(f);
+			if (it == g[p].ins.end() || it->second.size() != (size_t)n * PAD_RECORD_SIZE)
+				break;
+			const uint8_t* rec = it->second.data() + leaver * PAD_RECORD_SIZE;
+			bool zero = true;
+			for (uint32_t b = 0; b < PAD_RECORD_SIZE; b++)
+				zero = zero && rec[b] == 0;
+			if (!zero)
+				break;
+			from = f;
+		}
+		neutral = neutral && from <= last && from > (int)g[p].delay;
+		for (int f = (int)g[p].delay; f < from && f <= last; f++)
+		{
+			auto it = g[p].ins.find(f);
+			real = real && it != g[p].ins.end() && memcmp(it->second.data() + leaver * PAD_RECORD_SIZE, RecordOf(leaver, f).data(), PAD_RECORD_SIZE) == 0;
+		}
+		if (still < 0)
+			still = from;
+		agree = agree && from == still;
+		for (int f = 0; f <= last; f++)
+			agree = agree && g[p].runs.count(f) && g[(leaver == 0 ? 1 : 0)].runs.count(f) && g[p].runs.at(f).first == g[leaver == 0 ? 1 : 0].runs.at(f).first;
+	}
+	CHECK(neutral && real && agree && still >= leaveAt - 30 && still <= leaveAt + 30);
+	printf("0220: %d players%s, player %d left at frame %d: on the %d PCs that stayed its records real to frame %d and neutral from %d to the end "
+		"(its fighter stands still), the same frame and the same states on every PC, no desync\n", n, sim.On() ? " (the simulated link)" : "", leaver + 1,
+		leaveAt, n - 1, still - 1, still);
+}
+
+// 0220: a desync found on one PC alone (Config::testDesyncAt: the others' checksums agree): its 'Z' ends the match on every PC (after the
+// grace in which each could find it itself), each naming who found it, none taking that PC's leave for a player leaving (none plays on)
+static void TestMeshDesyncAll(int n)
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < n; i++)
+		nets.push_back(net.Add(3));
+	MeshRoom room;
+	room.Open(nets, (uint32_t)n, [&](int i) { MemJoin(net, i); });
+	CHECK(room.Ready(20000));
+	std::vector<MeshGame> g((size_t)n);
+	std::vector<Session> s((size_t)n);
+	const SimLink none;
+	const int at = 250, frames = 1500;
+	const MeshResult r = RunMesh(room, frames, none, g, s, -1, -1, -1, -1, LeaveMode::Play, [&](int p, Config& c) { if (p == 1) c.testDesyncAt = at; });
+	const std::string why = MeshFmt("player 2's PC found a desync with player 3 at frame %d: the match ends for everyone", at);
+	int lo = frames, hi = 0;
+	for (int p = 0; p < n; p++)
+	{
+		lo = (std::min)(lo, r.ran[p]);
+		hi = (std::max)(hi, r.ran[p]);
+		CHECK(r.ran[p] < frames && g[p].leftSlot == -1 && s[p].LeftMask() == 0);
+		if (p == 1)
+			CHECK(g[p].desyncSlot == 2 && s[p].EndReason().find("desync with player 3 at frame 250") != std::string::npos &&
+				s[p].EndReason().find("the match ends for everyone") != std::string::npos);
+		else
+			CHECK(g[p].endedBy == 1 && s[p].EndReason() == why && s[p].EndedBy() == MeshFmt("1 %d 2", at) && g[p].desyncFrame == -99);
+		if (p != 1 && s[p].EndReason() != why)
+			printf("  player %d's session ended: %s\n", p + 1, s[p].EndReason().c_str());
+	}
+	CHECK(hi - lo < 400);                              // (500 ms of grace: the test's frames run at 2 ms and more)
+	printf("0220: %d players, a desync found by player 2's PC alone at frame %d: the match ended on every PC (frames %d - %d), the others "
+		"saying \"%s\"\n", n, at, lo, hi, why.c_str());
+}
+
+// 0220 (the user: "input delay is one per PC, the lowest for each"): the hold of 3 - 4 players, each PC's own delay (its HoldDelay: 2, 3,
+// 4 ...): every PC plays with its own, every PC knows every PC's ('K' / 'A'), the same states on every PC
+static void TestMeshDelays(int n)
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < n; i++)
+		nets.push_back(net.Add(3));
+	MeshRoom room;
+	room.Open(nets, (uint32_t)n, [&](int i) { MemJoin(net, i); });
+	CHECK(room.Ready(20000));
+	std::vector<MeshGame> g((size_t)n);
+	std::vector<Session> s((size_t)n);
+	std::vector<uint32_t> want;
+	for (int p = 0; p < n; p++)
+		want.push_back(2 + (uint32_t)p);
+	for (int p = 0; p < n; p++)
+	{
+		g[p].holdDelay = want[p];
+		g[p].delays = want;
+	}
+	SimLink sim;
+	sim.latencyMs = 15;
+	sim.jitterMs = 4;
+	sim.lossPct = 1;
+	const int frames = 400;
+	const MeshResult r = RunMesh(room, frames, sim, g, s, -1, -1, -1, -1, LeaveMode::Play, [](int, Config& c) { c.holdMs = 150; c.holdPings = 8; });
+	CheckMeshBattle(room, g, s, r, frames, sim, MeshFmt("0220: each PC its own input delay (2 - %d) from the hold", n + 1).c_str());
+	for (int p = 0; p < n; p++)
+	{
+		CHECK(s[p].Held() && s[p].GekkoLocalDelay() == want[p] && s[p].PeerDelays() == want && s[p].GetHold().delay == want[p]);
+		if (s[p].PeerDelays() != want)
+			printf("  player %d knows the delays %s\n", p + 1, s[p].StatsText().substr(s[p].StatsText().find("0220:")).substr(0, 300).c_str());
+	}
+}
+
+// 0220: the replay carries N ports: a battle of 3 recorded by the host, played back (every port's hello, every frame checked against the
+// recording's checksums to its end)
+static void TestMeshReplay()
+{
+	MemNet net;
+	std::vector<PeerNet*> nets;
+	for (int i = 0; i < 3; i++)
+		nets.push_back(net.Add(3));
+	MeshRoom room;
+	room.Open(nets, 3, [&](int i) { MemJoin(net, i); });
+	CHECK(room.Ready(20000));
+	std::vector<MeshGame> g(3);
+	std::vector<Session> s(3);
+	const SimLink none;
+	char tmpl[] = "/tmp/s4meshrecXXXXXX";
+	const int fd = mkstemp(tmpl);
+	CHECK(fd >= 0);
+	if (fd >= 0)
+		close(fd);
+	const std::string path = tmpl;
+	const MeshResult r = RunMesh(room, 300, none, g, s, -1, -1, -1, -1, LeaveMode::Play, [&](int p, Config& c) { if (p == 0) c.recordPath = path; });
+	CHECK(r.ran[0] == 300 && s[0].RecordingPath() == path);
+	std::ifstream f(path, std::ios::binary);
+	std::vector<uint8_t> rec((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	remove(path.c_str());
+	CHECK(!rec.empty());
+	MeshGame rg;
+	Session rs;
+	Config c = MeshConfig(0, room.meshes[0]->Muxes(), none);
+	c.kind = Kind::Replay;
+	c.peerMuxes.clear();
+	c.localSlot = -1;
+	c.replay = rec;
+	rg.s = &rs;
+	rg.port = 0;
+	rg.players = 3;
+	const bool started = rs.Start(c, &rg);
+	CHECK(started && rs.Players() == 3 && rg.hellos.size() == 3);
+	for (int q = 0; q < 3 && rg.hellos.size() == 3; q++)
+		CHECK(rg.hellos[q].find("\nslot=" + std::to_string(q) + "\n") != std::string::npos);
+	int ran = 0;
+	if (started)
+		ran = rg.Run(1000);
+	CHECK(rs.EndReason().find("the replay finished") != std::string::npos && ran >= 290 && rg.Final(280) && rg.desyncFrame == -99);
+	printf("0220: a battle of 3 recorded and played back: every port's hello, %d frames, every one the recording's state (%s)\n", ran, rs.EndReason().c_str());
+}
+
 static void CheckMeshLog(const std::vector<std::string>& codes)
 {
 	std::lock_guard<std::mutex> l(s_meshLogMu);
@@ -1647,6 +1870,20 @@ int main()
 	TestMeshMemory(4);
 	TestMeshLeave();
 	TestMeshDesync();
+	{
+		SimLink sim;                                   // 0220
+		sim.latencyMs = 20;
+		sim.jitterMs = 6;
+		sim.lossPct = 2;
+		TestMeshLeaveStill(4, 3, 200, 600, SimLink());
+		TestMeshLeaveStill(4, 1, 250, 650, sim);
+		TestMeshLeaveStill(3, 0, 220, 600, sim);
+	}
+	TestMeshDesyncAll(3);
+	TestMeshDesyncAll(4);
+	TestMeshDelays(3);
+	TestMeshDelays(4);
+	TestMeshReplay();
 	const char* relay = getenv("S4I_RELAY_URL");
 	if (relay && *relay)
 	{

@@ -59,6 +59,9 @@ Every PC opens its own mesh room; the guests dial the host's code, and the host 
 `Mesh`). `cargo test`'s `mesh_of_three` (three endpoints through the local relay: two dial the host, one dials the other, every
 connection up and carrying datagrams one way at a time, a fourth refused with every connection taken, one closing seen as closed by
 the others while they keep theirs) passes; so does 0173's iroh link test (three Cemu-side rooms and a battle of three).
+0220 fixed the test's flake (about 1 run in 3 timed out waiting for g1's close): g1 and g2 dial the host at once and the host numbers
+the connections it accepts in the order their handshakes finish, so "host connection 0 is g1" was wrong whenever g2 finished first.
+The test now tells the connections apart by their tagged datagrams.
 
 The host accepts one guest per room and refuses later ones. A guest whose code has the right key but an old nonce fails the
 handshake (the nonce is part of the QUIC ALPN, so the host's TLS refuses it: `S4I_ERR_ROOM_GONE`); a code for a room
