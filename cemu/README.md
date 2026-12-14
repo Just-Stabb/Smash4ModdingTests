@@ -11714,6 +11714,24 @@ Checked here (0227):
 - Needs the game: the box on the real select at 720p and 4K; ZR / ZL changing it on the GamePad and a Pro Controller; nothing else
   on the screen reacting to them; the value at the next match (the log line), on both PCs.
 
+### Build record: 0224 - 0227 (the Add Friend title's colours; friends' pictures and the waiting stage's plates; the debug text off in normal play; the friend lobby's input delay)
+
+- 0224: the Add Friend title's text field black (data only), so the game's text colouring gives it the other titles' 29 / 255.
+  0225: friends' pictures on the With Friends list (a picture stream on the friends service, "S4FI" v1, at most 64 KiB; the
+  hello unchanged), the waiting stage's plates without the heart (W1) and with the players' names and pictures (T1 / T2 / P1;
+  nothing after the waiting stage reads what they write), every differing folder in the log. 0226: the on-screen debug text off
+  in normal play (`CEMU_SMASH4_OVERLAY`; the bats' marker turns it on), logs unchanged. 0227: the friend lobby's input delay box
+  between the back arrow and the rules (ZR / ZL: Auto, 1 - 8; per PC, saved, from the next match; hook D1 0x0203F824, read only).
+- Merged: 0224 2a2ea9d / 8cf4c4a (d4a00f0), 0226 4dc50ae / 14fd5bd (efb0375), 0227 a74f978 / d550c5a (049c40d), 0225 06b73f7 /
+  ddeaa70 (8c81f69); 0227 regenerated after 0225 and the merged store test repaired as f8276a6. Fresh tree: 123 patches applied,
+  0 of 3597 sites differ, 0 ERROR, 305 bats 0 ERROR, the store test all passed, the net mapping test all passed, the friends test 0
+  failures, `run_add_friend_data_test.sh` 188 checks 0 failed (2 skipped), the crate's tests passed.
+- Actions run 49398213354 (f8276a6): success; iroh run 49398213389: success. Kit artifact 16814020313 (sha256 46808a00...); main
+  artifact 16813830474 (sha256 522fbfc6...). Cemu.exe sha1 77db9482... in both.
+- built-from-commit f8276a6; patches-applied ends with 0227 (123 patches); the kit's 280 files as 0223's; the bats match the repo;
+  the guide is the repo's. Kit `cemu-smash4-0227-friend-kit-F6.zip` sent. Not yet run in the game: the title's colours, the
+  list's pictures, the waiting plates, the delay box's look and its buttons, the corner without debug text.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
