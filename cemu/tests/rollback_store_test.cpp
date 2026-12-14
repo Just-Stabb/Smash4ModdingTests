@@ -141,7 +141,10 @@
 // 0206: a room match's end from the pause menu on both PCs (TestRoomEnd0206: E1's install and its cases, the end in the records and
 // 0136's compares, two PCs with the delay and a rollback ending at the same frame (0205's behaviour: the other PC's match goes on), E2's
 // cases, W2's lines).
-// Build and run against a Cemu tree with patches 0101-0206 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0207: every setting the F6 bats set read from smash4_rollback.ini (TestSettings0207: each F6 bat's settings written as F6_*_steam.bat
+// writes them, read the same as from the environment before and at the install; the With Friends level at the account's load, the GPU
+// settings and the write-watch from the file as Cemu started, kept when it changes; the environment wins; CEMU_SMASH4_INI a missing file).
+// Build and run against a Cemu tree with patches 0101-0207 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -7011,7 +7014,7 @@ static void TestGame0130()
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
 	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0206 here, "
-		"0101-0127 there; this build: patches 0101-0206, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+		"0101-0127 there; this build: patches 0101-0207 (protocol 0101-0206), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -15612,7 +15615,7 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0206, commit local (the protocol "
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0207 (protocol 0101-0206), commit local (the protocol "
 		"both PCs need: patches 0101-0206") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
@@ -15625,10 +15628,10 @@ static void TestRules0177()
 	RbNetReadSettings();
 	// 2. the hello: the protocol 0101-0206 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0206 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0207 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -21311,7 +21314,7 @@ static void TestFriendsProbe0185()
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
 		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0206)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -22188,7 +22191,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -27265,7 +27268,7 @@ static void TestRoomPlayers0197()
 		has(fmt::format("the name tags' controls: 0150's hook at 0x030b97a0 placed ({} code words checked)", std::size(s_f2CtlWords))));
 	CHECK(has(fmt::format("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): "
 		"CEMU_SMASH4_ROOM_PLAYERS=host", std::size(s_rc8Words))) && has("CEMU_SMASH4_ROOM_PLAYERS_LATE=fix"));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0207 local");
 	auto bridge = [&](bool inRoom, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -30836,6 +30839,250 @@ static void TestCopy0202()
 	Setup();
 }
 
+// 0207: every setting the F6 bats set read from smash4_rollback.ini next to Cemu.exe (F6_host_steam.bat / F6_join_steam.bat: Cemu.exe
+// started by Steam, so Steam Input reaches it, with no bat's environment), the formerly environment-only ones too (the With Friends level
+// at the account's load, the GPU settings, the write-watch) from the file as Cemu started; the environment still wins; the normal bats'
+// rule (CEMU_SMASH4_INI a missing file: no file read) kept
+static void TestSettings0207()
+{
+	const auto cfg0 = s_netCfg;
+	const uint32 rbMode0 = s_rbMode;
+	const int gd0 = s_gdMode.load(), fpEnv0 = s_fpEnvLevel.load();
+	const bool read0 = s_settingsRead.load();
+	const auto settings0 = s_settings;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0207_settings.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto resetStart = [] {
+		std::unique_lock _l(s_startSetMu);
+		s_startSetTaken = false;
+		s_startSettings.clear();
+		s_startSettingsFile.clear();
+	};
+	auto str = [](const char* v) { return v ? std::string(v) : std::string("(null)"); };
+	std::error_code ec;
+	const fs::path ini = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0207_smash4_rollback.ini"));
+	const fs::path missing = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0207_no_settings_file.ini"));
+	fs::remove(missing, ec);
+	unsetenv("CEMU_SMASH4_INI");
+
+	// 1. Cemu's paths not set yet (the tests' empty executable path, no CEMU_SMASH4_INI): nothing taken, taken at a later read
+	resetStart();
+	CHECK(StartSetting("CEMU_SMASH4_NET_FRIENDS_PROBE") == nullptr && !s_startSetTaken);
+
+	for (const char* batName : { "F6_host.bat", "F6_join.bat" })
+	{
+		// the bat's settings: every "set CEMU_SMASH4_...=value" line (CEMU_SMASH4_INI: the normal run's missing file, not a setting)
+		const fs::path bat = fs::path(__FILE__).parent_path().parent_path() / "phase3" / batName;
+		std::ifstream bf(bat);
+		CHECK(bf.is_open());
+		std::map<std::string, std::string> sets;   // as cmd keeps them: "set X=" removes X (so does an empty line in the file)
+		std::string line;
+		while (std::getline(bf, line))
+		{
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (line.rfind("set CEMU_SMASH4_", 0) != 0 && line.rfind("set \"CEMU_SMASH4_", 0) != 0)
+				continue;
+			std::string kv = line.substr(4);
+			if (kv[0] == '"')
+				kv = kv.substr(1, kv.rfind('"') - 1);
+			const size_t eq = kv.find('=');
+			const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+			if (k == "CEMU_SMASH4_INI")
+				continue;
+			sets[k] = v;
+		}
+		CHECK(sets.size() >= 60 && sets["CEMU_SMASH4_NET_FRIENDS_PROBE"] == "7" && sets.count("CEMU_SMASH4_NET") && sets["CEMU_SMASH4_NET"].empty());
+		const std::string role = std::string(batName) == "F6_host.bat" ? "host" : "join";
+		CHECK(sets["CEMU_SMASH4_NET_FRIENDS_ROLE"] == role && sets["CEMU_SMASH4_ROOM_MATCH"] == "rollback");
+		std::map<std::string, std::string> envBefore;
+		for (const auto& [k, v] : sets)
+		{
+			if (const char* e = std::getenv(k.c_str()))
+				envBefore[k] = e;
+			unsetenv(k.c_str());
+		}
+
+		// 2. the bat's own run: the environment (CEMU_SMASH4_INI a missing file): what each setting reads, what the net settings make
+		setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+		resetStart();
+		s_settings.clear();
+		s_settingsRead = false;
+		for (const auto& [k, v] : sets)
+			if (!v.empty())
+				setenv(k.c_str(), v.c_str(), 1);
+		s_fpEnvLevel.store(-1);
+		CHECK(FriendsProbeLevel() == 7);
+		LoadSettingsFile();
+		CHECK(s_settingsFile.empty() && s_settings.empty() && s_settingsRead);
+		std::map<std::string, std::string> envRead;
+		for (const auto& [k, v] : sets)
+			envRead[k] = str(Setting(k.c_str()));
+		size_t at = logText().size();
+		RbNetReadSettings();
+		const std::string envLog = logText().substr(at);
+		const bool envProbe = s_fpLevel == 7 && !s_fpIniOnly;
+		const Smash4Net::Kind envKind = s_netCfg.kind;
+		CHECK(envProbe && !envLog.empty());
+		for (const auto& [k, v] : sets)
+			unsetenv(k.c_str());
+
+		// 3. the Steam run: no environment, the file the _steam bat writes next to Cemu.exe ("set CEMU_SMASH4_" as cmd prints it: the
+		// non-empty ones, sorted; a comment line first)
+		{
+			std::ofstream fo(ini, std::ios::trunc);
+			fo << "# F6 Steam: written by " << batName << " steam (F6_" << role << "_steam.bat); deleted when Cemu closes\r\n";
+			for (const auto& [k, v] : sets)
+				if (!v.empty())
+					fo << k << "=" << v << "\r\n";
+		}
+		setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+		resetStart();
+		s_settings.clear();
+		s_settingsRead = false;
+		s_fpEnvLevel.store(-1);
+		// the account's load (ActiveSettings::IsOnlineEnabled), before the game's install: the level from the file, Cemu offline
+		CHECK(FriendsProbeLevel() == 7 && s_startSetTaken && s_startSettingsFile == ini.string());
+		// any setting read before the install: the file as Cemu started (what the environment gave in 2)
+		bool same = true;
+		for (const auto& [k, v] : sets)
+			if (str(Setting(k.c_str())) != envRead[k])
+			{
+				same = false;
+				printf("  0207 before the install: %s: %s (the bat's run: %s)\n", k.c_str(), str(Setting(k.c_str())).c_str(), envRead[k].c_str());
+			}
+		CHECK(same);
+		// the install's read: the same file
+		LoadSettingsFile();
+		CHECK(s_settingsRead && s_settingsFile == ini.string() && s_settings == s_startSettings);
+		for (const auto& [k, v] : sets)
+			if (str(Setting(k.c_str())) != envRead[k])
+			{
+				same = false;
+				printf("  0207 at the install: %s: %s (the bat's run: %s)\n", k.c_str(), str(Setting(k.c_str())).c_str(), envRead[k].c_str());
+			}
+		CHECK(same);
+		at = logText().size();
+		RbNetReadSettings();
+		const std::string iniLog = logText().substr(at);
+		CHECK(s_fpLevel == 7 && !s_fpIniOnly && s_netCfg.kind == envKind);
+		CHECK(iniLog == envLog);
+		printf("0207: %s's %zu settings (%zu set, %zu empty) read from smash4_rollback.ini as from the environment, before and at the install; "
+			"the net settings' %zu log lines the same\n", batName, sets.size(),
+			(size_t)std::count_if(sets.begin(), sets.end(), [](const auto& e) { return !e.second.empty(); }),
+			(size_t)std::count_if(sets.begin(), sets.end(), [](const auto& e) { return e.second.empty(); }),
+			(size_t)std::count(envLog.begin(), envLog.end(), '\n'));
+		if (iniLog != envLog)
+			printf("  0207: the net settings' lines differ:\n--- the bat's run\n%s--- the Steam run\n%s", envLog.c_str(), iniLog.c_str());
+
+		// 4. the environment still wins (over the file at the install and over the file as Cemu started)
+		setenv("CEMU_SMASH4_NET_FRIENDS_ROLE", role == "host" ? "join" : "host", 1);
+		CHECK(str(Setting("CEMU_SMASH4_NET_FRIENDS_ROLE")) != role && str(StartSetting("CEMU_SMASH4_NET_FRIENDS_ROLE")) != role);
+		unsetenv("CEMU_SMASH4_NET_FRIENDS_ROLE");
+		CHECK(str(Setting("CEMU_SMASH4_NET_FRIENDS_ROLE")) == role);
+		setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "0", 1);
+		s_fpEnvLevel.store(-1);
+		CHECK(FriendsProbeLevel() == 0);
+		RbNetReadSettings();
+		CHECK(s_fpLevel == 0 && !s_fpIniOnly);
+		unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+
+		// 5. the file changed after Cemu started (the account loaded with level 7): the install's file says 1: not taken, logged
+		{
+			std::ofstream fo(ini, std::ios::trunc);
+			fo << "CEMU_SMASH4_NET_FRIENDS_PROBE=1\r\nCEMU_SMASH4_NET_FRIENDS_ROLE=" << role << "\r\n";
+		}
+		LoadSettingsFile();
+		at = logText().size();
+		RbNetReadSettings();
+		RbFpIniNote();                                // (the install's line)
+		CHECK(s_fpLevel == 7 && s_fpIniOnly && FriendsProbeLevel() == 7);
+		CHECK(logText().find("[fp] 0207: CEMU_SMASH4_NET_FRIENDS_PROBE in the settings file (" + ini.string() + ") changed since Cemu started: "
+			"not taken (Cemu's online mode was decided at its start): the level is still 7 (7); restart Cemu to change it", at) != std::string::npos);
+		// and removed after Cemu started (the bat's window closed early, say): still 7 for this run
+		fs::remove(ini, ec);
+		LoadSettingsFile();
+		RbNetReadSettings();
+		CHECK(s_fpLevel == 7 && s_fpIniOnly && s_settingsFile.empty());
+		for (const auto& [k, v] : envBefore)
+			setenv(k.c_str(), v.c_str(), 1);
+	}
+
+	// 6. the GPU settings (0129) and the write-watch (0007): the file as Cemu started (the Vulkan device and memory_init read them before
+	// any install); the environment wins
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "; the GPU settings\nCEMU_SMASH4_GPU_GUARD=log\nset CEMU_SMASH4_GPU_CHECKPOINTS=draw\nCEMU_SMASH4_GPU_DIAG = off\nCEMU_SMASH4_WRITEWATCH=0\n";
+	}
+	for (const char* n : { "CEMU_SMASH4_GPU_GUARD", "CEMU_SMASH4_GPU_CHECKPOINTS", "CEMU_SMASH4_GPU_DIAG", "CEMU_SMASH4_GPU_ROBUST", "CEMU_SMASH4_WRITEWATCH" })
+		unsetenv(n);
+	setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+	resetStart();
+	s_settings.clear();
+	s_settingsRead = false;
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(s_gdMode == 2);
+	CHECK(RbEnvChoice("CEMU_SMASH4_GPU_CHECKPOINTS", { "off", "submit", "sequence", "draw" }, 1) == 3);
+	CHECK(RbEnvChoice("CEMU_SMASH4_GPU_DIAG", { "0", "1", "off", "on" }, 1) == 2);
+	CHECK(RbEnvChoice("CEMU_SMASH4_GPU_ROBUST", { "0", "1", "off", "on" }, 1) == 1);   // not in the file: the default
+	CHECK(str(StartSettingValue("CEMU_SMASH4_WRITEWATCH")) == "0");
+	// the file changed after Cemu started: these keep the start's values (the device and the memory are made once)
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "CEMU_SMASH4_GPU_GUARD=0\nCEMU_SMASH4_WRITEWATCH=1\n";
+	}
+	LoadSettingsFile();
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(s_gdMode == 2 && str(StartSettingValue("CEMU_SMASH4_WRITEWATCH")) == "0" && str(Setting("CEMU_SMASH4_WRITEWATCH")) == "1");
+	setenv("CEMU_SMASH4_GPU_GUARD", "0", 1);
+	setenv("CEMU_SMASH4_GPU_CHECKPOINTS", "off", 1);
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(s_gdMode == 0 && RbEnvChoice("CEMU_SMASH4_GPU_CHECKPOINTS", { "off", "submit", "sequence", "draw" }, 1) == 0);
+	unsetenv("CEMU_SMASH4_GPU_GUARD");
+	unsetenv("CEMU_SMASH4_GPU_CHECKPOINTS");
+
+	// 7. the normal bats' rule: CEMU_SMASH4_INI a missing file: no file read at Cemu's start or at the install, whatever is next to Cemu.exe
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "CEMU_SMASH4_NET_FRIENDS_PROBE=7\nCEMU_SMASH4_GPU_GUARD=log\n";
+	}
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	resetStart();
+	s_settings.clear();
+	s_settingsRead = false;
+	s_fpEnvLevel.store(-1);
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(FriendsProbeLevel() == 0 && s_gdMode == 1 && s_startSetTaken && s_startSettingsFile.empty() && s_startSettings.empty());
+	CHECK(Setting("CEMU_SMASH4_GPU_GUARD") == nullptr);
+	LoadSettingsFile();
+	RbNetReadSettings();
+	CHECK(s_settingsFile.empty() && s_settings.empty() && s_fpLevel == 0 && !s_fpIniOnly);
+
+	// back as the tests before found it
+	fs::remove(ini, ec);
+	unsetenv("CEMU_SMASH4_INI");
+	resetStart();
+	s_settings = settings0;
+	s_settingsRead = read0;
+	s_gdMode = gd0;
+	RbNetReadSettings();
+	s_fpEnvLevel.store(fpEnv0);
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_log.close();
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -31436,6 +31683,7 @@ int main()
 	TestRoomInput0204();                                 // 0204
 	TestRoomRules0205();                                 // 0205
 	TestRoomEnd0206();                                   // 0206
+	TestSettings0207();                                  // 0207
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

@@ -3941,6 +3941,27 @@ battle?" / OK went back to the select alone, the other PC's match went on, and G
   6 don't matter; whether the result 5 path happens in a room at all; what the guest saw in bug 2.
 - The netplay hello 0101-0206. Details: docs/with-friends-piggyback.md 37; cemu/README.md "0206".
 
+**0207** (no run yet): the F6 room with Cemu started by Steam, so a controller that only works through Steam Input works. A bat added
+to Steam starts Cemu through cmd, and Steam Input doesn't reach that Cemu. A Cemu that Steam starts gets none of the bat's environment,
+and some F6 settings were environment-only: the room's level 7 (`CEMU_SMASH4_NET_FRIENDS_PROBE`) is read when Cemu's account loads,
+before the game's install reads `smash4_rollback.ini`.
+- **Cemu:** those settings (the level, 0129's GPU settings, 0007's write-watch) read the environment, else the settings file as it was
+  when Cemu started: read once, at the first setting read after Cemu's paths are set, never re-read. A setting read before the install
+  takes that file too. The level stays the start's for the run: a later change is logged and not taken. The environment wins. The
+  normal bats still point `CEMU_SMASH4_INI` at a missing file. Nothing changes in a battle or on the wire; the hello stays
+  0101-0206 (a 0206 PC plays with a 0207 one).
+- **The bats:** `F6_host_steam.bat` / `F6_join_steam.bat` run F6_host / F6_join with `steam`: the same name prompt and settings, then
+  the settings go to `smash4_rollback.ini` next to Cemu.exe (a file of the player's set aside and put back). "NOW START CEMU FROM
+  STEAM": a `tasklist` poll every 2 s (Q gives up). Cemu already running or started from another folder (its path, read with
+  PowerShell, must have this run's file next to it) is said, with the fix. The file is removed when Cemu closes, then the usual
+  F6H_ / F6J_ logs and zip. Every F6 bat removes an F6 Steam file left behind. friend-beta-guide 6f: adding Cemu.exe to Steam, Steam
+  Input on, the XInput mapping once.
+- **Checked here:** TestSettings0207 (each F6 bat's 65 settings read the same from the file as from the environment, before and at
+  the install; level 7 at the account's load; the environment wins; the GPU settings / write-watch; the missing file). The bat check
+  now covers labels and the _steam bats.
+- **Unconfirmed until a run:** Steam Input in Cemu started from Steam, and the bats' cmd flow on Windows. Neither can run here.
+  Details: cemu/README.md "0207".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent. 0201 in Actions run 49149035021 (Cemu.exe sha1 b4a0ff53...), kit `cemu-smash4-0201-friend-kit-F6.zip` sent. 0202 - 0203 in Actions run 49161670816 (Cemu.exe sha1 306f2ec3...), kit `cemu-smash4-0203-friend-kit-F6.zip` sent. 0204 in Actions run 49170679953 (Cemu.exe sha1 75d38dcb...), kit `cemu-smash4-0204-friend-kit-F6.zip` sent. 0205 in Actions run 49179420369 (Cemu.exe sha1 09d25860...), kit `cemu-smash4-0205-friend-kit-F6.zip` sent. 0206 in Actions run 49192007101 (Cemu.exe sha1 38706dbc...), kit `cemu-smash4-0206-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)

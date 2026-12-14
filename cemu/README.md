@@ -330,7 +330,8 @@ Phase 1 of the rollback plan (`docs/rollback-netplay.md`, "Phase 1"). The user's
 `smash4_rollback.ini` next to `Cemu.exe` (or the file `CEMU_SMASH4_INI` names): one `NAME=value` per line,
 `#` or `;` for comments, a leading `set ` is ignored (so lines copied from a command prompt work). The log's
 `settings file ...` line says which file was read. Example: `cemu/smash4_rollback.ini.example` (it's in the
-build's artifact too).
+build's artifact too). 0207: the settings read before the game starts (the With Friends level, the GPU settings, the write-watch) come
+from the file as it was when Cemu started, and a setting read before the game's install takes that file too (section "0207").
 
 | setting | what |
 |---|---|
@@ -7013,7 +7014,8 @@ while the probe is on; no rpx change.
 
 - **The setting.** `CEMU_SMASH4_NET_FRIENDS_PROBE` = `1` (`on`, `log`; any other value is read as 1 and logged) / `2` (`login`) / unset
   or `0` / `off` (the default). It is read **from the environment only** (F5_probe.bat): Cemu's online mode is decided when an account
-  loads, before the probe's settings file is read, and a value in `smash4_rollback.ini` is logged and ignored. Netplay isn't started
+  loads, before the probe's settings file is read, and a value in `smash4_rollback.ini` is logged and ignored. (0207: also from
+  `smash4_rollback.ini` as it was when Cemu started; a change after that is logged and not taken. See "0207".) Netplay isn't started
   with it: a `CEMU_SMASH4_NET` is logged (`CEMU_SMASH4_NET=... ignored: the With Friends probe ... runs without netplay`) and treated as
   off, so 0157 / 0164's Online redirect isn't placed and the Online press is the game's own (key 9, the root's state 0x2A,
   `WifiViewTopScene`). `CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT` (seconds, default 45, 5 to 600): the watchdog.
@@ -10231,6 +10233,87 @@ the field; that ending this way shows nothing odd on the other PC (both now take
 game's receiver doesn't set +0x36); that the pausing PC's own +0x196 / +0x195 and its popup's 0x030BA1C8 call after the state 6 (local,
 as in the base game) don't matter after the end; whether the result 5 path (and its extra 0x02818EC8 call at 0x02858F24, left as is)
 can happen in a room at all.
+
+### 0207: every F6 setting from `smash4_rollback.ini` (Cemu started by Steam for Steam Input; F6_host_steam.bat, F6_join_steam.bat)
+
+A tester's controller only works through Steam Input. Steam Input reaches a program Steam starts itself: with F6_host.bat added to
+Steam, Steam starts cmd, and the bat's `start "" /wait Cemu.exe` gets no Steam Input. A Cemu.exe that Steam starts directly gets
+none of the bat's environment, and the F6 bats pass every setting that way. Most settings were already read from the environment,
+then `smash4_rollback.ini` (0105's `Setting()`). A few were environment-only, because they are read before the game's install, where
+`LoadSettingsFile` runs: `CEMU_SMASH4_NET_FRIENDS_PROBE` (the F6 room's level 7) is read when Cemu's account loads
+(`ActiveSettings::IsOnlineEnabled` -> `FriendsProbeLevel`: Cemu offline for the room), 0129's GPU settings when the Vulkan device is
+made, and 0007's write-watch at `memory_init`.
+
+**What 0207 does (Cemu).** Nothing in a battle, on the wire or in the game's memory changes; no input delay or buffering is added.
+- **The file as Cemu started** (`StartSetting`): the environment, else `smash4_rollback.ini` next to Cemu.exe (or `CEMU_SMASH4_INI`'s
+  file) read once, at the first setting read after Cemu's paths are set (`ActiveSettings::SetPaths`; before that nothing is taken and
+  a later read takes it), under a mutex, never re-read in the run. It is read by `FriendsProbeLevel`'s first call (the account's load)
+  and by `RbFpReadSettings` (the level kept for the whole run: Cemu's online mode was decided at its start). `GpuGuardOn`
+  (`CEMU_SMASH4_GPU_GUARD`) and `RbEnvChoice` (`CEMU_SMASH4_GPU_CHECKPOINTS`, `_GPU_DIAG`, `_GPU_ROBUST`) also read it. So does
+  `memory_init`, through `Smash4Probe::StartSettingValue` (`CEMU_SMASH4_WRITEWATCH`). The environment still wins.
+- **`Setting()` before the install**: a setting read before `LoadSettingsFile` has run (the game's install) takes the file as Cemu
+  started. Before 0207 such a read saw no file at all. From the install on, it is the install's file, as before.
+- **The file changed after Cemu started:** the level stays the start's. The install logs `[fp] 0207: CEMU_SMASH4_NET_FRIENDS_PROBE in
+  the settings file (...) changed since Cemu started: not taken ...` (it replaces 0168's "isn't taken: the environment only" line).
+  The install also logs `0207: the settings file as Cemu started (...): N entries ...; the same as now` (or `changed since`).
+- **The normal bats' rule is kept:** they set `CEMU_SMASH4_INI` to a file that doesn't exist (`F6_no_settings_file.ini`), so neither
+  read finds a file and only their environment counts.
+- From 0207 no `CEMU_SMASH4_` setting is environment-only. `CEMU_SMASH4_INI` itself, the file's name, is still read from the
+  environment only.
+- The netplay hello stays 0101-0206: nothing is sent or played differently, so a 0206 PC plays with a 0207 one. The hello's build
+  shows `patches 0101-0207 (protocol 0101-0206)` (0177's words).
+
+**Every setting the F6 bats set, now readable from the file** (both bats, 65 names; the 19 set empty are unset either way):
+`CEMU_SMASH4_PROBE2_OFF`, `_HASH_EVERY`, `_NET_FRIENDS_PROBE` (7; formerly environment-only), `_NET_FRIENDS_ROLE`,
+`_NET_FRIENDS_PROBE_TIMEOUT`, `_NET_FRIENDS_PROBE_TASKS`, `_NET_FRIENDS_PROBE_IDLE`, `_NET_IROH_PATH`, `_NET_IROH_DISCOVERY`,
+`_NET_IROH_PORTMAP`, `_ROOM_MATCH`, `_CHECKSUM`, `_REGIONS`, `_CHECKSUM_BLOCKS`, `_DUMP_GAMEPLAY`, `_GAMEPLAY_VALUES`,
+`_RB_ATTRIB_AT`, `_RB_EFFECTS`, `_NET_PADS`, `_NET_LOCAL_PAD`, `_NET_OTHER_PAD`, `_NET_VIRTUAL_PAD`, `_NET_RESULTS`,
+`_NET_SUDDEN_DEATH`, `_NET_SD_FROM`, `_NET_TAG`, `_NET_COUNTDOWN`, `_NET_HOLD_MS`, `_NET_DELAY`, `_NET_WINDOW`, `_NET_LATE`,
+`_RB_BONEBUF_GUARD`, `_RB_BONEBUF_SCAN`, `_RB_BONE_REDO`, `_RB_FACE_WAIT`, `_RB_TEARDOWN_GUARD`, `_RB_QUARANTINE`,
+`_RB_QUARANTINE_MB`, `_RB_FACE_GPU`, `_RB_CM_KEEP`, `_RB_CM_GUARD`, `_RB_CM_RETIRE_FIX`, `_RB_MARKER`, `_GPU_IB_GUARD`,
+`_RB_GPU_STALL_MS`, `_RB_LAST_RENDER`; set empty (unset): `_NET_NAME`, `_NET_CODE`, `_NET_RELAY`, `_SEED`, `_CLOCKSEED`,
+`_NET_RECORD`, `_NET`, `_NET_TRANSPORT`, `_NET_MATCH`, `_NET_STAGE`, `_NET_OTHER_PANEL`, `_NET_CSS`, `_NET_ENTRY`, `_NET_ROOM`,
+`_NET_SIM`, `_NET_REPLAY`, `_TAPE`, `_TAPE_FILE`, `_CHECKSUM_REF`. Besides those, the GPU settings `CEMU_SMASH4_GPU_GUARD`,
+`_GPU_CHECKPOINTS`, `_GPU_DIAG`, `_GPU_ROBUST` and `CEMU_SMASH4_WRITEWATCH` were environment-only too and now read the start's file.
+
+**The bats.** `F6_host_steam.bat` / `F6_join_steam.bat` run `F6_host.bat` / `F6_join.bat` with the argument `steam` (one copy of the
+prompts and settings). In that mode the bat does everything it did, then, in place of `start "" /wait Cemu.exe`:
+1. A Cemu.exe running (`tasklist`): "Cemu is running already", R when closed / Q to stop.
+2. Its own `smash4_rollback.ini` next to Cemu.exe (no `# F6 Steam` first line) is moved to `smash4_rollback.ini.before_steam`. If both
+   files are there already, it stops and says to keep one.
+3. The file is written: a `# F6 Steam run <token>` comment, then `set CEMU_SMASH4_` (cmd's list of the bat's settings: NAME=value,
+   the empty ones absent as unset; redirected first, so no space reaches the prefix) without `CEMU_SMASH4_INI`. It is checked for
+   `CEMU_SMASH4_NET_FRIENDS_PROBE=7`; else "couldn't write".
+4. "NOW START CEMU FROM STEAM", with the Cemu.exe Steam has to start. It polls `tasklist` every 2 s (`choice /t 2`: Q gives up, the
+   file removed). A Cemu setting in Windows' own environment is named, since it reaches a Steam-started Cemu over the file.
+5. Cemu started: its path (PowerShell `Get-Process`, as the bats' zip uses PowerShell) must have this run's file next to it (the token).
+   Else "the Cemu that started is NOT the one next to this window", started and expected paths, how to fix Steam's Target / Start In;
+   it waits for that Cemu to close and goes back to 4. No path read: said, not checked.
+6. It polls until no Cemu.exe runs (2 s), removes the file (only one whose first line is `# F6 Steam`), puts a set-aside file back, and
+   goes on to the usual F6H_ / F6J_ renames and zip.
+Every F6 bat (Steam or not) first removes an F6 Steam file left by a window closed before its Cemu, when no Cemu runs. The workflow
+ships both _steam bats in the friend kit. `tools/bat_paren_check.py` (the workflow's and the fresh test's bat check) now also checks every
+goto / call label and the _steam bats (the base bat next to them, run with `steam`, its Steam labels; F6_host's and F6_join's Steam
+runs the same but for the role).
+
+Checked here (0207):
+- `rollback_store_test.cpp` `TestSettings0207`:
+  - Cemu's paths not set: nothing taken.
+  - For each F6 bat, its `set CEMU_SMASH4_...` lines run as the bat's environment (CEMU_SMASH4_INI missing) and as the file the _steam
+    bat writes, with no environment: level 7 at the account's load. Each of the 65 settings reads the same before the install (the
+    start's file) and at it (`LoadSettingsFile`). `RbNetReadSettings` logs the same lines.
+  - The environment wins (a role, the level 0).
+  - The file changed or removed after Cemu started: still 7, logged.
+  - The GPU settings and the write-watch from the start's file; kept when the file changes; the environment wins.
+  - The normal bats' missing file: nothing read, level 0.
+- `bat_paren_check.py`: 302 bats, 0 ERROR; a missing label, a _steam bat without its base and host / join Steam runs that differ each
+  give an ERROR.
+- MMU.cpp syntax-checked with g++ (its new include); the whole patch builds with the store test.
+
+**Unconfirmed until a run (nothing here runs Windows or Steam):** that Steam Input reaches Cemu started from Steam's non-Steam
+shortcut (the user's report says it does); the bats' cmd flow on Windows (`choice`, `tasklist`, `findstr`, the PowerShell path, the
+`set CEMU_SMASH4_` list; read, not run); that the Steam virtual controller shows in Cemu's XInput list; the Steam menu names in the
+guide.
 
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
