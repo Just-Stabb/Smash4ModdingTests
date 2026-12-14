@@ -11496,6 +11496,11 @@ Checked here (0225):
   test all passed, the friends test 0 failures. The store test's first run there died with a segmentation fault somewhere after 0157's
   line (before 0225's test; output buffered, so where isn't known); the same binary then passed 6 runs in a row (5 under gdb), as did
   the scratch tree's run: a one-off not reproduced, not traced to 0225.
+  Built with AddressSanitizer and UBSan (`RB_TEST_ASAN=1`) in that fresh tree: 4 runs, all passed, no ASAN or UBSan report.
+- P1's / T1's / T2's bytes in a station's kind 0 / 1 storage while not held are read by nothing else (with-friends-piggyback.md 38.3:
+  every getter goes through 0x029E341C's held test; the raw getters are called for the kinds 3, 4, 6, 9 only; the send needs the dirty
+  byte, which 0225 never sets), so the battle's set-up, E1's fighter entries, PLAYERINFO, the results and the next select see what they
+  saw before.
 - Unconfirmed until two PCs: the guest's station mapped on the waiting stage (the probe says), "GUEST" the pane's own text, both
   lines' look; the list's pictures in the real game (the stream over n0's relays).
 

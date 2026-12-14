@@ -34024,7 +34024,10 @@ static void TestFriendRowPictures0225()
 			const uint32 bo = block(own, 0, RB_WP_MII_CALLER), bp = block(peer, 0, RB_WP_MII_CALLER);
 			CHECK(bo == memory_readU32(WpKind(WNR, own, 1)) && memcmp(memory_base + bo + 0x5C, ownMii, 0x60) == 0);
 			CHECK(bp == memory_readU32(WpKind(WNR, peer, 1)) && memcmp(memory_base + bp + 0x5C, peerMii, 0x60) == 0);
+			// (neither held nor dirty: the game's getters (0x029E341C) still see no block, and nothing is sent: 0x029E5F10)
 			CHECK(memory_readU8(WpKind(WNR, own, 1) + 9) == 0 && memory_readU8(WpKind(WNR, peer, 1) + 9) == 0);
+			CHECK(memory_readU8(WpKind(WNR, own, 1) + 8) == 0 && memory_readU8(WpKind(WNR, peer, 1) + 8) == 0 &&
+				memory_readU8(WpKind(WNR, peer, 0) + 8) == 0 && memory_readU8(WpKind(WNR, peer, 0) + 9) == 0);
 			if (players >= 3)
 				CHECK(block(2, 0, RB_WP_MII_CALLER) == 0);
 			CHECK(block(peer, 0, 0x028B0000) == 0);       // (another screen's call: the game's)

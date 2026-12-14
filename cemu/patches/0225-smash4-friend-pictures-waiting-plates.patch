@@ -411,10 +411,10 @@ index 9d52da5a..c74adba4 100644
  // ============================================================================================================================================
 diff --git a/src/Cafe/Smash4/Smash4WaitingPlates.inl b/src/Cafe/Smash4/Smash4WaitingPlates.inl
 new file mode 100644
-index 00000000..141aaede
+index 00000000..a1646d67
 --- /dev/null
 +++ b/src/Cafe/Smash4/Smash4WaitingPlates.inl
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,416 @@
 +// ============================================================================================================================================
 +// patch 0225: the friend heart off the waiting stage's name plates; their names and pictures (docs/with-friends-piggyback.md 38).
 +// Included by Smash4Probe.cpp (inside its namespace), after 0196's picture code. Kit 0223's run, the waiting stage (phase 7): on the host
@@ -444,6 +444,12 @@ index 00000000..141aaede
 +//    answers with the player's profile picture (the placeholder when none). P1 0x0290BBD4 "or. r12, r3, r3" (called from 0x028EA390 only):
 +//    a 0 for this PC's or the other PC's station is given the station's kind 1 storage with that player's Mii (this PC's account Mii, the
 +//    other PC's hello Mii; both CRC-checked) at +0x5C, not marked held.
++//    Nothing else reads a kind's storage while it isn't held (as read): every getter of a kind goes through 0x029E341C, which returns 0
++//    unless the held byte (+0x3319, 0x029E1424) is set (kind 1's 0x029EA630 / 0x029EF350, the battle's copy 0x029EA638, kind 0's
++//    0x029E8A8C); the raw pointer getters 0x029E13E4 / 0x029E15B8 are called for the kinds 3, 4, 6 and 9 only (0x029E909C, 0x030151FC,
++//    0x0290C048, 0x029EAB5C); the send 0x029E15D8 runs for this console's own station's dirty kinds (0x029E5F10 / 0x029E5F28: T1 / T2 /
++//    P1 never set +0x3318) or right after a receive overwrote the storage (0x029E8554 -> 0x029E8594); the receive 0x029E169C and the
++//    clear 0x029E1434 overwrite it; the records are only cleared whole (0x029E2938), never copied. So these bytes reach the plate only.
 +// A per-slot swap (0197's H1 numbering, 0198's places) changes PSEL +0x98 / PLAYERINFO, not MENUSAVE +0x490, the slot map or the
 +// stations' kinds: none of the plates' inputs above, so it moves no name, picture or "GUEST" between the plates.
 +// The probe ("[wp] 0225" lines): each plate's slot, station (this PC's / the other PC's / neither), its kinds held, the slot map, what

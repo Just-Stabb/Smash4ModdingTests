@@ -3090,6 +3090,14 @@ flow, both PCs, 2 - 4 players), and each plate should show its player's real nam
   account Mii, the other PC's hello Mii, both CRC-checked) written at +0x5C of the station's kind 1 storage (not marked held), so the
   creator makes res_waiting_mii and 0197's C1 gives the profile picture.
 - Only inside the bridge's room (pass 7 on, the session block written). `CEMU_SMASH4_ROOM_PLATES=game`: T1 / T2 / P1 not placed.
+- **What else reads those bytes** (as read: nothing). T1 / T2 / P1 never set a kind's held byte (+0x3319) or dirty byte (+0x3318).
+  Every getter of a kind's data goes through 0x029E341C, which returns 0 unless held (0x029E1424): kind 1's 0x029EA630 / 0x029EF350,
+  the battle's copy of the player block 0x029EA638, kind 0's name 0x029E8A8C. The raw pointer getters 0x029E13E4 / 0x029E15B8 are
+  called for the kinds 3, 4, 6 and 9 only (0x029E909C, 0x030151FC, 0x0290C048, 0x029EAB5C). The send 0x029E15D8 runs for this
+  console's own station's dirty kinds (0x029E5F10 / 0x029E5F28) or right after a receive overwrote the storage (0x029E8554 ->
+  0x029E8594); the receive 0x029E169C (the whole 0xE4 / 0x16 bytes) and the clear 0x029E1434 overwrite it; records are only cleared
+  whole (0x029E2938), never copied. So the battle's set-up, the fighter entries E1 compares, PLAYERINFO, the results, the next select
+  and the Mii fighter path see exactly what they saw before 0225; the bytes reach the waiting plate's picture and text only.
 
 ### 38.4 Proven vs inferred
 
