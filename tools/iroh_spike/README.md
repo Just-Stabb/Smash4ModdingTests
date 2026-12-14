@@ -39,3 +39,10 @@ Full documentation: `docs/iroh-spike.md` in the repository.
 Options: `--seconds N` (default 30), `--force-relay` (relay only, to compare), `--rate HZ`,
 `--size BYTES`, `--relay URL` (a different relay; both must use the same), `--no-discovery`,
 `--no-portmap`. `smash4_iroh_spike.exe check CODE` checks a code for typos offline.
+
+## Friend Codes (patch 0213)
+
+The library also holds the friends service Cemu's Friends window uses (`src/friends.rs`, C API `s4f_*` in
+`include/smash4_iroh.h`): a permanent Friend Code (`code.rs` version 2: the endpoint id of a key kept by Cemu),
+a relay-only endpoint that accepts only listed friends, and the profile / presence each pair of mutual friends
+exchanges. Its tests: `cargo test --release --locked --test friends`. Design: `docs/friend-codes.md`.

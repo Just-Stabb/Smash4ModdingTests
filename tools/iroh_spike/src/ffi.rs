@@ -177,6 +177,160 @@ pub unsafe extern "C" fn s4i_recv_from(net: *mut S4iNet, peer: c_int, buf: *mut 
     })
 }
 
+// ---- 0213: the Friend Code service (friends.rs; docs/friend-codes.md) ----
+
+/// Opaque handle of the friends service.
+pub struct S4fNet(crate::friends::Friends);
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_new_secret(out: *mut u8) -> c_int {
+    if out.is_null() {
+        return err::INVALID_ARG;
+    }
+    guard(err::RUNTIME, || {
+        let s = crate::friends::new_secret();
+        std::ptr::copy_nonoverlapping(s.as_ptr(), out, 32);
+        err::OK
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_code_for_secret(secret: *const u8, custom_relay: c_int, buf: *mut c_char, cap: c_int) -> c_int {
+    if secret.is_null() {
+        return err::INVALID_ARG;
+    }
+    let mut k = [0u8; 32];
+    std::ptr::copy_nonoverlapping(secret, k.as_mut_ptr(), 32);
+    guard(err::RUNTIME, || write_str(&crate::friends::code_for_secret(&k, custom_relay != 0), buf, cap))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_check_code(code: *const c_char) -> c_int {
+    let Some(code) = opt_str(code) else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || crate::friends::check_friend_code(code))
+}
+
+/// The code in its printed form (12 groups of 5, upper case), so two spellings of one code compare equal.
+#[no_mangle]
+pub unsafe extern "C" fn s4f_normalize_code(code: *const c_char, buf: *mut c_char, cap: c_int) -> c_int {
+    let Some(code) = opt_str(code) else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || match crate::code::decode_friend(code) {
+        Ok((hint, id)) => write_str(&crate::code::encode_friend(hint, &id), buf, cap),
+        Err(e) => crate::code_error(e),
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_create(secret: *const u8, relay_url: *const c_char, flags: u32) -> *mut S4fNet {
+    if secret.is_null() {
+        return std::ptr::null_mut();
+    }
+    let mut k = [0u8; 32];
+    std::ptr::copy_nonoverlapping(secret, k.as_mut_ptr(), 32);
+    guard(std::ptr::null_mut(), || {
+        let relay = if relay_url.is_null() {
+            None
+        } else {
+            match opt_str(relay_url) {
+                Some(s) => Some(s),
+                None => return std::ptr::null_mut(),
+            }
+        };
+        match crate::friends::Friends::new(&k, relay, flags) {
+            Ok(f) => Box::into_raw(Box::new(S4fNet(f))),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_my_code(net: *mut S4fNet, buf: *mut c_char, cap: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || write_str(&n.0.my_code(), buf, cap))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_add(net: *mut S4fNet, code: *const c_char) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    let Some(code) = opt_str(code) else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.add(code))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_remove(net: *mut S4fNet, code: *const c_char) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    let Some(code) = opt_str(code) else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.remove(code))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_set_profile(net: *mut S4fNet, data: *const c_void, len: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if len < 0 || (data.is_null() && len > 0) {
+        return err::INVALID_ARG;
+    }
+    let slice = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len as usize) };
+    guard(err::RUNTIME, || n.0.set_profile(slice))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_set_presence(net: *mut S4fNet, data: *const c_void, len: c_int) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if len < 0 || (data.is_null() && len > 0) {
+        return err::INVALID_ARG;
+    }
+    let slice = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data as *const u8, len as usize) };
+    guard(err::RUNTIME, || n.0.set_presence(slice))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_set_retry(net: *mut S4fNet, min_ms: u32, max_ms: u32, pending_ms: u32) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.set_retry(min_ms, max_ms, pending_ms))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_status(net: *mut S4fNet, out: *mut crate::friends::ServiceStatus) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if out.is_null() {
+        return err::INVALID_ARG;
+    }
+    guard(err::RUNTIME, || {
+        *out = n.0.status();
+        err::OK
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_friend_count(net: *mut S4fNet) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    guard(err::RUNTIME, || n.0.friend_count())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_friend(net: *mut S4fNet, i: c_int, out: *mut crate::friends::FriendInfo) -> c_int {
+    let Some(n) = net.as_ref() else { return err::INVALID_ARG };
+    if out.is_null() {
+        return err::INVALID_ARG;
+    }
+    guard(err::RUNTIME, || match n.0.friend_info(i) {
+        Ok(f) => {
+            *out = f;
+            err::OK
+        }
+        Err(e) => e,
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn s4f_close(net: *mut S4fNet) {
+    if net.is_null() {
+        return;
+    }
+    let b = Box::from_raw(net);
+    let _ = catch_unwind(AssertUnwindSafe(move || b.0.close()));
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn s4i_close(net: *mut S4iNet) {
     if net.is_null() {
@@ -191,7 +345,7 @@ pub unsafe extern "C" fn s4i_close(net: *mut S4iNet) {
 pub extern "C" fn s4i_error_text(code: c_int) -> *const c_char {
     use std::{ffi::CString, sync::OnceLock};
     static TEXTS: OnceLock<Vec<(i32, CString)>> = OnceLock::new();
-    let t = TEXTS.get_or_init(|| (-17..=1).map(|c| (c, CString::new(err::text(c)).unwrap())).collect());
+    let t = TEXTS.get_or_init(|| (-20..=1).map(|c| (c, CString::new(err::text(c)).unwrap())).collect());
     t.iter().find(|(k, _)| *k == code).map(|(_, s)| s.as_ptr()).unwrap_or(c"unknown error".as_ptr())
 }
 

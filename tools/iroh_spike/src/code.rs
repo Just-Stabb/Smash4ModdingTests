@@ -15,8 +15,14 @@
 //! code has no fixed-looking characters. Characters are Crockford base32 (`0-9 A-Z` without
 //! `I L O U`), printed in 12 groups of 5 joined by dashes (71 characters with the dashes). Decoding
 //! ignores dashes, spaces and case and reads `I`/`L` as `1` and `O` as `0`.
+//!
+//! Friend Codes (patch 0213, docs/friend-codes.md) use the same layout with version 2: a player's permanent code, the
+//! endpoint id of their persistent friends key, the 20 nonce bits reserved (0). A room invite code (version 1) and a
+//! Friend Code (version 2) can't be taken for each other.
 
 pub const CODE_VERSION: u8 = 1;
+/// 0213: a Friend Code's version (the same 60 characters; the nonce bits are 0).
+pub const FRIEND_VERSION: u8 = 2;
 pub const CODE_CHARS: usize = 60;
 pub const GROUP: usize = 5;
 /// Printed length with the dashes.
@@ -45,6 +51,8 @@ pub enum CodeError {
     Checksum,
     /// Made by a newer / different version of the program.
     Version,
+    /// 0213: a room invite code given where a Friend Code is wanted (or the other way round is `Version`).
+    NotFriendCode,
 }
 
 fn crc32(data: &[u8], init: u32) -> u32 {
@@ -99,15 +107,24 @@ impl BitReader<'_> {
 
 /// Encodes an invite as the printed code (with dashes).
 pub fn encode(inv: &Invite) -> String {
-    assert!(inv.relay_hint < 8 && inv.nonce <= NONCE_MASK);
-    let head = ((CODE_VERSION as u32) << 23) | ((inv.relay_hint as u32) << 20) | inv.nonce;
+    encode_version(CODE_VERSION, inv)
+}
+
+/// 0213: encodes a Friend Code (version 2) for an endpoint id and relay hint.
+pub fn encode_friend(relay_hint: u8, endpoint_id: &[u8; 32]) -> String {
+    encode_version(FRIEND_VERSION, &Invite { relay_hint, nonce: 0, endpoint_id: *endpoint_id })
+}
+
+fn encode_version(version: u8, inv: &Invite) -> String {
+    assert!(version < 4 && inv.relay_hint < 8 && inv.nonce <= NONCE_MASK);
+    let head = ((version as u32) << 23) | ((inv.relay_hint as u32) << 20) | inv.nonce;
     let head = head ^ whitening(&inv.endpoint_id);
     let mut w = BitWriter { bits: Vec::with_capacity(TOTAL_BITS) };
     w.put(head as u64, 25);
     for &b in &inv.endpoint_id {
         w.put(b as u64, 8);
     }
-    w.put(checksum(CODE_VERSION, inv.relay_hint, inv.nonce, &inv.endpoint_id) as u64, CHECK_BITS);
+    w.put(checksum(version, inv.relay_hint, inv.nonce, &inv.endpoint_id) as u64, CHECK_BITS);
     debug_assert_eq!(w.bits.len(), TOTAL_BITS);
     let mut out = String::with_capacity(CODE_PRINTED_LEN);
     for (i, chunk) in w.bits.chunks(5).enumerate() {
@@ -131,6 +148,27 @@ fn char_value(c: char) -> Option<u8> {
 
 /// Decodes a code as typed or pasted.
 pub fn decode(text: &str) -> Result<Invite, CodeError> {
+    let (version, inv) = decode_any(text)?;
+    if version != CODE_VERSION {
+        return Err(CodeError::Version);
+    }
+    Ok(inv)
+}
+
+/// 0213: decodes a Friend Code: (relay hint, endpoint id). A room invite code gives `NotFriendCode`.
+pub fn decode_friend(text: &str) -> Result<(u8, [u8; 32]), CodeError> {
+    let (version, inv) = decode_any(text)?;
+    if version == CODE_VERSION {
+        return Err(CodeError::NotFriendCode);
+    }
+    if version != FRIEND_VERSION || inv.nonce != 0 {
+        return Err(CodeError::Version);
+    }
+    Ok((inv.relay_hint, inv.endpoint_id))
+}
+
+/// The checksum checked, the version given back (not checked).
+fn decode_any(text: &str) -> Result<(u8, Invite), CodeError> {
     let chars: Vec<char> = text
         .chars()
         .filter(|c| !matches!(c, '-' | ' ' | '\t' | '\r' | '\n' | '_' | '.'))
@@ -159,10 +197,7 @@ pub fn decode(text: &str) -> Result<Invite, CodeError> {
     if checksum(version, hint, nonce, &id) != check {
         return Err(CodeError::Checksum);
     }
-    if version != CODE_VERSION {
-        return Err(CodeError::Version);
-    }
-    Ok(Invite { relay_hint: hint, nonce, endpoint_id: id })
+    Ok((version, Invite { relay_hint: hint, nonce, endpoint_id: id }))
 }
 
 #[cfg(test)]
@@ -277,6 +312,38 @@ mod tests {
         assert_ne!(ca, cb);
         // Whitening: the nonce change shows up in the first group, and the id part is unchanged.
         assert_ne!(&ca[..5], &cb[..5]);
+    }
+
+    #[test]
+    fn friend_codes_roundtrip_and_stay_apart() {
+        for seed in 0..=63u8 {
+            let inv = sample(seed);
+            let fc = encode_friend(inv.relay_hint, &inv.endpoint_id);
+            assert_eq!(fc.len(), CODE_PRINTED_LEN);
+            assert_eq!(decode_friend(&fc), Ok((inv.relay_hint, inv.endpoint_id)));
+            assert_eq!(decode_friend(&fc.to_lowercase().replace('-', " ")), Ok((inv.relay_hint, inv.endpoint_id)));
+            // a Friend Code is never a room code, and a room code is never a Friend Code
+            assert_eq!(decode(&fc), Err(CodeError::Version));
+            assert_eq!(decode_friend(&encode(&inv)), Err(CodeError::NotFriendCode));
+            assert_ne!(fc, encode(&Invite { nonce: 0, ..inv }));
+        }
+    }
+
+    #[test]
+    fn friend_code_typos_are_caught() {
+        let inv = sample(17);
+        let code: Vec<char> = encode_friend(0, &inv.endpoint_id).chars().filter(|&c| c != '-').collect();
+        for pos in 0..code.len() {
+            for &a in ALPHABET.iter() {
+                if a as char == code[pos] {
+                    continue;
+                }
+                let mut t = code.clone();
+                t[pos] = a as char;
+                let s: String = t.into_iter().collect();
+                assert!(decode_friend(&s).is_err(), "typo at {pos} not caught");
+            }
+        }
     }
 
     #[test]

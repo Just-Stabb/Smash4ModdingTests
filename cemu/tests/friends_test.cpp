@@ -1,0 +1,327 @@
+// Patch 0213: Friend Codes, stage 1 (docs/friend-codes.md): two players' Smash4Friends::Service (the core Cemu's Friends
+// window drives) in two folders, over the iroh library and a local relay (run_friends_test.sh starts it: no internet).
+// Checked: the key file and the code (the same code after a restart), codes checked before any network (a typo, a room
+// invite code, one's own), one-sided adding (pending, nothing of the other's profile), both added (online: the name,
+// greeting, Mii and presence each way), a presence change, the friends file (codes and the names last seen), removal
+// (the other sees pending), and the profile / presence blobs' own round trips and refusals. Also the logs of normal play
+// (Smash4Logs): a session's files moved at the next start, old sessions pruned by count and size, Save logs' scrubbing.
+#include "Cafe/Smash4/Smash4Friends.h"
+#include "Cafe/Smash4/Smash4Logs.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <thread>
+
+#include "smash4_iroh.h"
+
+namespace fs = std::filesystem;
+using namespace Smash4Friends;
+
+static int s_fail = 0;
+#define CHECK(c)                                                                 \
+	do                                                                           \
+	{                                                                            \
+		if (!(c))                                                                \
+		{                                                                        \
+			std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);             \
+			s_fail++;                                                            \
+		}                                                                        \
+	} while (0)
+
+static bool WaitFor(const char* what, int secs, const std::function<bool()>& f)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+	while (!f())
+	{
+		if (std::chrono::steady_clock::now() - t0 > std::chrono::seconds(secs))
+		{
+			std::printf("FAIL: timed out waiting for %s\n", what);
+			s_fail++;
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+	return true;
+}
+
+static const FriendView* Find(const ServiceView& v, const std::string& code)
+{
+	for (auto& f : v.friends)
+		if (f.code == code)
+			return &f;
+	return nullptr;
+}
+
+static Options Opts(const char* relay)
+{
+	Options o;
+	o.relay = relay;
+	o.flags = S4I_FLAG_NO_DISCOVERY;
+	o.retryMinMs = 300;
+	o.retryMaxMs = 1500;
+	o.pendingMs = 700;
+	return o;
+}
+
+static Profile Prof(const char* name, const char* greeting, uint8_t miiByte)
+{
+	Profile p;
+	p.name = FromUtf8(name);
+	p.greeting = FromUtf8(greeting);
+	p.miiOk = true;
+	memset(p.mii, miiByte, MII_SIZE);
+	const uint16_t crc = MiiCrc(p.mii);
+	p.mii[0x5E] = (uint8_t)(crc >> 8);
+	p.mii[0x5F] = (uint8_t)crc;
+	return p;
+}
+
+static Presence Pres(uint8_t state)
+{
+	Presence p;
+	p.state = state;
+	if (state == PRESENCE_ROOM)
+		p.gameMode.assign(0x2C, 0x5A);
+	return p;
+}
+
+static void Blobs()
+{
+	Profile p = Prof("Zoë", "Hi, let's play!", 7), q;
+	auto d = EncodeProfile(p);
+	CHECK(DecodeProfile(d.data(), d.size(), q));
+	CHECK(q.name == p.name && q.greeting == p.greeting && q.miiOk && q.mii[0] == 7 && q.mii[0x5C] == 7);
+	// the Mii renamed as the profile ("Zoë"), the creator's name blanked, its CRC good again
+	CHECK(q.mii[0x1A] == 'Z' && q.mii[0x1B] == 0 && q.mii[0x1E] == 0xEB && q.mii[0x20] == 0 && q.mii[0x2D] == 0 && q.mii[0x48] == 0 && q.mii[0x5B] == 0);
+	CHECK(MiiCrc(q.mii) == (uint16_t)((q.mii[0x5E] << 8) | q.mii[0x5F]));
+	{
+		Profile bad = p;
+		bad.mii[0x5F] ^= 1;   // a Mii whose CRC is wrong isn't sent
+		auto bd = EncodeProfile(bad);
+		CHECK(DecodeProfile(bd.data(), bd.size(), q) && !q.miiOk && q.name == p.name);
+	}
+	CHECK(ToUtf8(q.name) == "Zoë");
+	CHECK(!DecodeProfile(d.data(), d.size() - 1, q));
+	d[0] = 'X';
+	CHECK(!DecodeProfile(d.data(), d.size(), q));
+	Profile noMii;
+	noMii.name = FromUtf8("A");
+	d = EncodeProfile(noMii);
+	CHECK(DecodeProfile(d.data(), d.size(), q) && !q.miiOk && q.greeting.empty());
+	Profile longOne;
+	longOne.name = std::u16string(50, u'x');
+	longOne.greeting = std::u16string(90, u'y');
+	d = EncodeProfile(longOne);
+	CHECK(DecodeProfile(d.data(), d.size(), q) && q.name.size() == NAME_MAX_UNITS && q.greeting.size() == GREETING_MAX_UNITS);
+	CHECK(d.size() <= S4F_MAX_PROFILE);
+	Presence r = Pres(PRESENCE_ROOM), s;
+	auto e = EncodePresence(r);
+	CHECK(DecodePresence(e.data(), e.size(), s) && s.state == PRESENCE_ROOM && s.gameMode == r.gameMode);
+	CHECK(e.size() <= S4F_MAX_PRESENCE);
+	e[4] = 9;
+	CHECK(!DecodePresence(e.data(), e.size(), s));
+	CHECK(FromUtf8(ToUtf8(u"\U0001F600 ok")) == u"\U0001F600 ok");
+}
+
+static void Touch(const fs::path& p, size_t bytes, int ageSeconds)
+{
+	std::ofstream(p, std::ios::binary) << std::string(bytes, 'x');
+	fs::last_write_time(p, fs::file_time_type::clock::now() - std::chrono::seconds(ageSeconds));
+}
+
+static void Logs(const fs::path& root)
+{
+	const fs::path d = root / "logs";
+	fs::create_directories(d);
+	std::string report;
+	// nothing there: nothing made
+	CHECK(Smash4Logs::Rotate(d, {}, report).empty() && report.empty());
+	// six sessions, one a "day" apart: each start moves the last one's files; 5 kept (the newest)
+	for (int k = 0; k < 6; k++)
+	{
+		const int age = (6 - k) * 86400;
+		Touch(d / "smash4_probe.log", 100, age);
+		Touch(d / "smash4_checksums.log", 1000, age);
+		Touch(d / "smash4_net_result.txt", 10, age);
+		Touch(d / ("smash4_rbdiff_" + std::to_string(k) + ".bin"), 10, age);
+		Touch(d / "settings.xml", 10, age);          // not a session file
+		Touch(d / "smash4_friends.txt", 10, age);    // the friends list: never moved
+		const fs::path made = Smash4Logs::Rotate(d, {}, report);
+		CHECK(!made.empty() && fs::exists(made / "smash4_checksums.log") && fs::exists(made / ("smash4_rbdiff_" + std::to_string(k) + ".bin")));
+		CHECK(!fs::exists(d / "smash4_probe.log") && fs::exists(d / "settings.xml") && fs::exists(d / "smash4_friends.txt"));
+	}
+	auto s = Smash4Logs::Sessions(d);
+	CHECK(s.size() == 5);
+	CHECK(s.size() == 5 && fs::exists(s[0] / "smash4_rbdiff_5.bin") && fs::exists(s[4] / "smash4_rbdiff_1.bin"));
+	// the size cap: 2500 bytes keeps the newest two (1120 each)
+	Smash4Logs::Limits lim;
+	lim.keepBytes = 2500;
+	Smash4Logs::Rotate(d, lim, report);
+	s = Smash4Logs::Sessions(d);
+	CHECK(s.size() == 2 && report.find("3 older sessions deleted") != std::string::npos);
+	// one session bigger than the cap is kept all the same (the newest always is)
+	lim.keepBytes = 10;
+	Smash4Logs::Rotate(d, lim, report);
+	CHECK(Smash4Logs::Sessions(d).size() == 1);
+	// 0 sessions: nothing moved
+	Touch(d / "smash4_probe.log", 5, 0);
+	lim.sessions = 0;
+	CHECK(Smash4Logs::Rotate(d, lim, report).empty() && fs::exists(d / "smash4_probe.log"));
+	CHECK(Smash4Logs::SessionFiles(d).size() == 1);
+
+	// Save logs' scrubbing: the home folder (either slash, any case) and the user name (paths, whole words)
+	const std::string t = "C:\\Users\\Jane.Doe\\AppData\\Roaming\\Cemu\\log.txt c:/users/jane.doe/x /home/jane.doe/y account Jane.Doe; janedoe2 Jane.Doex";
+	const std::string u = Smash4Logs::Scrub(t, "C:\\Users\\Jane.Doe", "Jane.Doe");
+	CHECK(u.find("Jane") == std::string::npos || u.find("Jane.Doex") != std::string::npos);
+	CHECK(u.find("<home>\\AppData\\Roaming\\Cemu\\log.txt") != std::string::npos && u.find("<home>/x") != std::string::npos);
+	CHECK(u.find("/home/<user>/y") != std::string::npos && u.find("account <user>;") != std::string::npos);
+	CHECK(u.find("janedoe2") != std::string::npos && u.find("Jane.Doex") != std::string::npos);   // other words left alone
+	CHECK(Smash4Logs::Scrub("x", "", "") == "x");
+}
+
+int main()
+{
+	Blobs();
+	const char* relay = std::getenv("S4I_RELAY_URL");
+	if (!relay || !*relay)
+	{
+		std::printf("S4I_RELAY_URL isn't set (run_friends_test.sh starts the local relay)\n");
+		return 1;
+	}
+	const fs::path root = fs::temp_directory_path() / ("s4f_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	const fs::path da = root / "a", db = root / "b";
+	fs::create_directories(da);
+	fs::create_directories(db);
+	std::string ca, cb;
+	{
+		Service a(da), b(db);
+		a.Configure(Opts(relay));
+		b.Configure(Opts(relay));
+		// nothing runs without a key
+		a.Poll();
+		CHECK(!a.View().running && !a.View().hasKey);
+		std::string why;
+		ca = a.EnsureCode(why);
+		cb = b.EnsureCode(why);
+		CHECK(ca.size() == 71 && cb.size() == 71 && ca != cb);
+		CHECK(fs::file_size(a.KeyPath()) == 40);
+		a.Poll();
+		b.Poll();
+		CHECK(a.View().running && b.View().running);   // a key: online (no friend yet), so a friend who adds this code sees "waiting"
+
+		// the codes, checked without network
+		CHECK(!a.CheckCode(ca).empty());        // one's own
+		CHECK(a.CheckCode(cb).empty());
+		std::string typo = cb;
+		typo[7] = typo[7] == 'A' ? 'B' : 'A';
+		CHECK(!a.CheckCode(typo).empty());
+		CHECK(!a.CheckCode(cb.substr(0, 30)).empty());
+		char room[80];
+		{
+			S4iNet* h = s4i_create(relay, S4I_FLAG_NO_DISCOVERY);
+			s4i_host(h);
+			WaitFor("a room code", 20, [&] { return s4i_get_code(h, room, sizeof(room)) == S4I_OK; });
+			s4i_close(h);
+		}
+		CHECK(a.CheckCode(room) == "that's a room invite code, not a Friend Code");
+		CHECK(!a.Add(room, why));
+
+		a.SetOwn(Prof("Alice", "Ready when you are", 0x11), Pres(PRESENCE_GAME));
+		b.SetOwn(Prof("Bob", "Good luck!", 0x22), Pres(PRESENCE_CEMU));
+
+		// one side: A adds B (spelled in lower case, no dashes); B hasn't: A sees B waiting, nothing of B's
+		std::string lower = cb;
+		for (auto& ch : lower)
+			ch = (char)std::tolower((unsigned char)ch);
+		CHECK(a.Add(lower, why));
+		CHECK(!a.Add(cb, why) && why == "already in your list");
+		a.Poll();
+		CHECK(a.View().running);
+		WaitFor("A sees B pending", 30, [&] { auto v = a.View(); auto f = Find(v, cb); return f && f->state == FRIEND_PENDING; });
+		{
+			auto v = a.View();
+			auto f = Find(v, cb);
+			CHECK(f && f->name.empty() && f->greeting.empty() && f->Status() == "Waiting for them to add your code");
+		}
+
+		// both: online, each with the other's name, greeting, Mii and presence
+		CHECK(b.Add(ca, why));
+		b.Poll();
+		WaitFor("both online", 30, [&] {
+			auto va = a.View(), vb = b.View();
+			auto fa = Find(va, cb), fb = Find(vb, ca);
+			return fa && fb && fa->state == FRIEND_ONLINE && fb->state == FRIEND_ONLINE && fa->name == "Bob" && fb->name == "Alice";
+		});
+		{
+			auto va = a.View(), vb = b.View();
+			auto fa = Find(va, cb), fb = Find(vb, ca);
+			CHECK(fa && fa->greeting == "Good luck!" && fa->miiOk && fa->mii[5] == 0x22 && fa->presence == PRESENCE_CEMU);
+			CHECK(fb && fb->greeting == "Ready when you are" && fb->mii[5] == 0x11 && fb->presence == PRESENCE_GAME);
+			CHECK(fa && fa->Status() == "Online (Cemu)");
+			CHECK(va.StatusLine() == "Friends: online - 1 of 1 friend online");
+		}
+
+		// B creates a room: A sees it (the game's presence along)
+		b.SetOwn(Prof("Bob", "Good luck!", 0x22), Pres(PRESENCE_ROOM));
+		WaitFor("B in a room", 10, [&] { auto v = a.View(); auto f = Find(v, cb); return f && f->presence == PRESENCE_ROOM && f->gameMode.size() == 0x2C; });
+
+		// the file: the code and the name last seen
+		{
+			std::ifstream f(a.ListPath());
+			std::stringstream ss;
+			ss << f.rdbuf();
+			CHECK(ss.str().find(cb + "\tBob\n") != std::string::npos);
+		}
+
+		// B removes A: A sees B waiting again; B's file no longer has A
+		CHECK(b.Remove(ca));
+		CHECK(!b.Remove(ca));
+		WaitFor("A sees B pending again", 30, [&] { auto v = a.View(); auto f = Find(v, cb); return f && f->state == FRIEND_PENDING; });
+		{
+			auto v = a.View();
+			auto f = Find(v, cb);
+			CHECK(f && f->name == "Bob" && f->greeting.empty());   // the name stays (cached), nothing current
+		}
+		{
+			std::ifstream f(b.ListPath());
+			std::stringstream ss;
+			ss << f.rdbuf();
+			CHECK(ss.str().find(ca) == std::string::npos);
+		}
+		a.Stop();
+		b.Stop();
+	}
+	// a restart: the same code from the same key file, the list read back
+	{
+		Service a(da);
+		a.Configure(Opts(relay));
+		std::string why;
+		CHECK(a.EnsureCode(why) == ca);
+		auto v = a.View();
+		CHECK(v.friends.size() == 1 && v.friends[0].code == cb && v.friends[0].name == "Bob");
+	}
+	// a key file that isn't one is never replaced
+	{
+		const fs::path dc = root / "c";
+		fs::create_directories(dc);
+		std::ofstream(dc / "smash4_friend_key.bin") << "something else";
+		Service c(dc);
+		c.Configure(Opts(relay));
+		std::string why;
+		CHECK(c.EnsureCode(why).empty() && !why.empty());
+		std::ifstream f(dc / "smash4_friend_key.bin");
+		std::string s;
+		std::getline(f, s);
+		CHECK(s == "something else");
+	}
+	Logs(root);
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	std::printf("%s (%d failure%s)\n", s_fail ? "FRIENDS TEST FAILED" : "friends test passed", s_fail, s_fail == 1 ? "" : "s");
+	return s_fail ? 1 : 0;
+}

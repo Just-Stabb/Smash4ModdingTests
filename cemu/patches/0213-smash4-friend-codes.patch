@@ -1,0 +1,1948 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index db937aa6..fe41189e 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -36,6 +36,11 @@ add_library(CemuCafe
+   Smash4/Smash4NetName.h
+   Smash4/Smash4ProfileIcon.cpp
+   Smash4/Smash4ProfileIcon.h
++  Smash4/Smash4Friends.cpp
++  Smash4/Smash4Friends.h
++  Smash4/Smash4Logs.cpp
++  Smash4/Smash4Logs.h
++  Smash4/Smash4Logs.inl
+   GameProfile/GameProfile.cpp
+   GameProfile/GameProfile.h
+   GraphicPack/GraphicPack2.cpp
+diff --git a/src/Cafe/GamePatch.cpp b/src/Cafe/GamePatch.cpp
+index 6fe03f22..f037523b 100644
+--- a/src/Cafe/GamePatch.cpp
++++ b/src/Cafe/GamePatch.cpp
+@@ -4,6 +4,7 @@
+ #include "CafeSystem.h"
+ #include "config/ActiveSettings.h" // Selectively add some patches based on network settings.
+ #include "Cafe/Smash4/Smash4Probe.h"
++#include "Cafe/Smash4/Smash4Logs.h"                 // patch 0213: the last session's logs kept
+ 
+ void hleExport_breathOfTheWild_busyLoop(PPCInterpreter_t* hCPU)
+ {
+@@ -519,6 +520,19 @@ void GamePatch_scan()
+ 		memory_writeU32(hleAddr + 0x40, 0x38600001);
+ 	}
+ 
++	// patch 0213: the last session's Smash 4 logs moved to smash4_logs/sessions/ (kept: the newest 5, 1 GiB in all) before the probe opens
++	// new ones; CEMU_SMASH4_LOG_SESSIONS=0 overwrites them as before (Smash4Logs.h)
++	{
++		Smash4Logs::Limits lim;
++		if (const char* v = Smash4Probe::StartSettingValue("CEMU_SMASH4_LOG_SESSIONS"))
++			lim.sessions = (uint32)strtoul(v, nullptr, 10);
++		if (const char* v = Smash4Probe::StartSettingValue("CEMU_SMASH4_LOG_KEEP_MB"))
++			lim.keepBytes = (uint64)strtoull(v, nullptr, 10) << 20;
++		std::string report;
++		Smash4Logs::Rotate(ActiveSettings::GetUserDataPath(), lim, report);
++		if (!report.empty())
++			cemuLog_log(LogType::Force, "Smash 4 logs (patch 0213): {}", report);
++	}
+ 	Smash4Probe::Install();
+ 
+ 	uint32 hleInstallEnd = GetTickCount();
+diff --git a/src/Cafe/IOSU/legacy/iosu_act.cpp b/src/Cafe/IOSU/legacy/iosu_act.cpp
+index 828ce60b..e3e69f48 100644
+--- a/src/Cafe/IOSU/legacy/iosu_act.cpp
++++ b/src/Cafe/IOSU/legacy/iosu_act.cpp
+@@ -18,6 +18,7 @@
+ #include "Cafe/IOSU/kernel/iosu_kernel.h"
+ #include "Cafe/IOSU/nn/iosu_nn_service.h"
+ #include "Cafe/Smash4/Smash4Probe.h"            // patch 0172: the With Friends probe's made-up profile (pass 3)
++#include "Cafe/Smash4/Smash4Friends.h"          // patch 0213: the running account's Mii for the Friend Code profile
+ 
+ using namespace iosu::kernel;
+ 
+@@ -128,6 +129,9 @@ void FillAccountData(const Account& account, const bool online_enabled, int inde
+ 		Smash4Probe::FriendsProbeFaked("nn_act (iosu_act) account", fmt::format("slot {}: principal id 0x{:08x}, account id {}, screen name {}", index,
+ 			data.principalId, accountId, name.empty() ? std::string("the account's own Mii name (not logged)") : "\"" + name + "\""));
+ 	}
++	// patch 0213: the running account's Mii, the Friend Code profile's (shown to mutual friends only, as the room's hello sends it)
++	if (account.GetPersistentId() == ActiveSettings::GetPersistentId() && sizeof(data.miiData) == Smash4Friends::MII_SIZE)
++		Smash4Friends::NoteOwnMii((const uint8*)&data.miiData, sizeof(data.miiData));
+ }
+ 
+ void iosuAct_loadAccounts()
+diff --git a/src/Cafe/IOSU/legacy/iosu_fpd.cpp b/src/Cafe/IOSU/legacy/iosu_fpd.cpp
+index 0f10d5f2..9516578f 100644
+--- a/src/Cafe/IOSU/legacy/iosu_fpd.cpp
++++ b/src/Cafe/IOSU/legacy/iosu_fpd.cpp
+@@ -13,6 +13,7 @@
+ #include "Common/socket.h"
+ #include "Common/CafeString.h"
+ #include "Cafe/Smash4/Smash4Probe.h"            // patch 0172: the With Friends probe's made-up friend (pass 3)
++#include "Cafe/Smash4/Smash4Friends.h"          // patch 0213: the game's own presence for the Friend Code service
+ 
+ std::mutex g_friend_notification_mutex;
+ std::vector< std::pair<std::string, int> > g_friend_notifications;
+@@ -1583,6 +1584,9 @@ namespace iosu
+ 					return FPResult_InvalidIPCParam;
+ 				if (!g_fpd.nexFriendSession)
+ 				{
++					// patch 0213: the game's own presence noted for the Friend Code service (whether this player is in a room: friends see it)
++					if (vecIn[0].size == sizeof(iosu::fpd::GameMode))
++						Smash4Friends::NoteGameMode((const uint8*)vecIn[0].basePhys.GetPtr(), sizeof(iosu::fpd::GameMode));
+ 					// patch 0172: pass 3: the game's own presence (what Create Room / the room says to friends) logged, kept nowhere, sent nowhere
+ 					if (Smash4Probe::FriendsProbeLevel() < 3)
+ 						return FPResult_RequestFailed;
+diff --git a/src/Cafe/Smash4/Smash4Friends.cpp b/src/Cafe/Smash4/Smash4Friends.cpp
+new file mode 100644
+index 00000000..2ffb9fac
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Friends.cpp
+@@ -0,0 +1,765 @@
++// Smash 4: Friend Codes, stage 1 (patch 0213): the core (see Smash4Friends.h)
++#include "Cafe/Smash4/Smash4Friends.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstring>
++#include <ctime>
++#include <fstream>
++#include <sstream>
++
++#ifdef SMASH4_IROH
++#include "smash4_iroh.h"
++#endif
++
++namespace fs = std::filesystem;
++
++namespace Smash4Friends
++{
++	// ---- UTF-8 <-> UTF-16 ----
++	std::u16string FromUtf8(const std::string& s)
++	{
++		std::u16string out;
++		for (size_t i = 0; i < s.size();)
++		{
++			const uint8_t c = (uint8_t)s[i];
++			uint32_t cp = 0;
++			size_t n = 0;
++			if (c < 0x80) { cp = c; n = 1; }
++			else if ((c >> 5) == 6) { cp = c & 0x1F; n = 2; }
++			else if ((c >> 4) == 14) { cp = c & 0x0F; n = 3; }
++			else if ((c >> 3) == 30) { cp = c & 0x07; n = 4; }
++			else { i++; continue; }
++			if (i + n > s.size())
++				break;
++			bool ok = true;
++			for (size_t k = 1; k < n; k++)
++			{
++				const uint8_t cc = (uint8_t)s[i + k];
++				if ((cc >> 6) != 2) { ok = false; break; }
++				cp = (cp << 6) | (cc & 0x3F);
++			}
++			i += ok ? n : 1;
++			if (!ok)
++				continue;
++			if (cp >= 0x10000)
++			{
++				cp -= 0x10000;
++				out.push_back((char16_t)(0xD800 + (cp >> 10)));
++				out.push_back((char16_t)(0xDC00 + (cp & 0x3FF)));
++			}
++			else
++				out.push_back((char16_t)cp);
++		}
++		return out;
++	}
++
++	std::string ToUtf8(const std::u16string& s)
++	{
++		std::string out;
++		for (size_t i = 0; i < s.size(); i++)
++		{
++			uint32_t cp = s[i];
++			if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < s.size() && s[i + 1] >= 0xDC00 && s[i + 1] < 0xE000)
++			{
++				cp = 0x10000 + ((cp - 0xD800) << 10) + (s[i + 1] - 0xDC00);
++				i++;
++			}
++			if (cp < 0x80)
++				out.push_back((char)cp);
++			else if (cp < 0x800)
++			{
++				out.push_back((char)(0xC0 | (cp >> 6)));
++				out.push_back((char)(0x80 | (cp & 0x3F)));
++			}
++			else if (cp < 0x10000)
++			{
++				out.push_back((char)(0xE0 | (cp >> 12)));
++				out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
++				out.push_back((char)(0x80 | (cp & 0x3F)));
++			}
++			else
++			{
++				out.push_back((char)(0xF0 | (cp >> 18)));
++				out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
++				out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
++				out.push_back((char)(0x80 | (cp & 0x3F)));
++			}
++		}
++		return out;
++	}
++
++	// ---- the blobs ----
++	static void PutUnits(std::vector<uint8_t>& d, const std::u16string& s, size_t maxUnits)
++	{
++		const size_t n = (std::min)(s.size(), maxUnits);
++		d.push_back((uint8_t)n);
++		for (size_t i = 0; i < n; i++)
++		{
++			d.push_back((uint8_t)(s[i] & 0xFF));
++			d.push_back((uint8_t)(s[i] >> 8));
++		}
++	}
++
++	static bool GetUnits(const uint8_t* d, size_t n, size_t& o, size_t maxUnits, std::u16string& out)
++	{
++		if (o >= n)
++			return false;
++		const size_t k = d[o++];
++		if (k > maxUnits || o + k * 2 > n)
++			return false;
++		out.clear();
++		for (size_t i = 0; i < k; i++)
++			out.push_back((char16_t)(d[o + i * 2] | (d[o + i * 2 + 1] << 8)));
++		o += k * 2;
++		return true;
++	}
++
++	uint16_t MiiCrc(const uint8_t* d)
++	{
++		uint16_t crc = 0;
++		for (size_t i = 0; i < MII_SIZE - 2; i++)
++		{
++			crc ^= (uint16_t)(d[i] << 8);
++			for (int b = 0; b < 8; b++)
++				crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
++		}
++		return crc;
++	}
++
++	bool PrepareMii(uint8_t mii[MII_SIZE], const std::u16string& name)
++	{
++		if (MiiCrc(mii) != (uint16_t)((mii[0x5E] << 8) | mii[0x5F]))
++			return false;
++		for (size_t i = 0; i < 10; i++)
++		{
++			const char16_t c = i < name.size() ? name[i] : u'\0';
++			mii[0x1A + i * 2] = (uint8_t)(c & 0xFF);
++			mii[0x1A + i * 2 + 1] = (uint8_t)(c >> 8);
++			mii[0x48 + i * 2] = mii[0x48 + i * 2 + 1] = 0;   // the creator's name
++		}
++		const uint16_t crc = MiiCrc(mii);
++		mii[0x5E] = (uint8_t)(crc >> 8);
++		mii[0x5F] = (uint8_t)crc;
++		return true;
++	}
++
++	std::vector<uint8_t> EncodeProfile(const Profile& p)
++	{
++		std::vector<uint8_t> d = { 'S', '4', 'P', 1 };
++		PutUnits(d, p.name, NAME_MAX_UNITS);
++		PutUnits(d, p.greeting, GREETING_MAX_UNITS);
++		// the Mii goes out named as the profile, its creator's name blanked (the account's own names never leave the PC); one whose
++		// checksum is wrong doesn't go at all
++		uint8_t mii[MII_SIZE];
++		memcpy(mii, p.mii, MII_SIZE);
++		const bool miiOk = p.miiOk && PrepareMii(mii, p.name);
++		d.push_back(miiOk ? 1 : 0);
++		if (miiOk)
++			d.insert(d.end(), mii, mii + MII_SIZE);
++		return d;
++	}
++
++	bool DecodeProfile(const uint8_t* d, size_t n, Profile& out)
++	{
++		out = Profile();
++		if (n < 7 || memcmp(d, "S4P", 3) != 0 || d[3] != 1)
++			return false;
++		size_t o = 4;
++		if (!GetUnits(d, n, o, NAME_MAX_UNITS, out.name) || !GetUnits(d, n, o, GREETING_MAX_UNITS, out.greeting) || o >= n)
++			return false;
++		out.miiOk = d[o++] != 0;
++		if (out.miiOk)
++		{
++			if (o + MII_SIZE > n)
++				return false;
++			memcpy(out.mii, d + o, MII_SIZE);
++			o += MII_SIZE;
++		}
++		return o == n;
++	}
++
++	std::vector<uint8_t> EncodePresence(const Presence& p)
++	{
++		std::vector<uint8_t> d = { 'S', '4', 'R', 1, p.state };
++		const size_t n = (std::min)(p.gameMode.size(), GAME_MODE_MAX);
++		d.push_back((uint8_t)n);
++		d.insert(d.end(), p.gameMode.begin(), p.gameMode.begin() + n);
++		return d;
++	}
++
++	bool DecodePresence(const uint8_t* d, size_t n, Presence& out)
++	{
++		out = Presence();
++		if (n < 6 || memcmp(d, "S4R", 3) != 0 || d[3] != 1)
++			return false;
++		out.state = d[4];
++		const size_t k = d[5];
++		if (k > GAME_MODE_MAX || n != 6 + k)
++			return false;
++		out.gameMode.assign(d + 6, d + 6 + k);
++		return out.state >= PRESENCE_CEMU && out.state <= PRESENCE_ROOM;
++	}
++
++	// ---- the views' words ----
++	std::string FriendView::Status() const
++	{
++		switch (state)
++		{
++		case FRIEND_ONLINE:
++			return presence == PRESENCE_ROOM ? "Online: in a room" : presence == PRESENCE_GAME ? "Online: playing Smash 4" : "Online (Cemu)";
++		case FRIEND_CONNECTING:
++			return "Connecting ...";
++		case FRIEND_PENDING:
++			return reason == 3 ? "Removed you (or not added yet)" : "Waiting for them to add your code";
++		default:
++			return "Offline";
++		}
++	}
++
++	std::string ServiceView::StatusLine() const
++	{
++		if (!built)
++			return "This Cemu was built without the iroh library: friends can't be reached.";
++		if (!hasKey)
++			return "No Friend Code yet.";
++		if (!running)
++			return why.empty() ? "Friends: not started." : why;
++		int online = 0;
++		for (auto& f : friends)
++			online += f.state == FRIEND_ONLINE ? 1 : 0;
++		std::string s;
++		switch (svcState)
++		{
++		case 1: s = "Friends: starting ..."; break;
++		case 2: s = "Friends: online"; break;
++		case 3: s = "Friends: no relay reached yet (offline, or blocked by a firewall); trying"; break;
++		case 6: s = "Friends: couldn't start (" + why + ")"; break;
++		default: s = "Friends: closed"; break;
++		}
++		if (svcState == 2 && friends.empty())
++			s += " - no friends added yet";
++		else if (svcState == 2)
++			s += " - " + std::to_string(online) + " of " + std::to_string(friends.size()) + " friend" + (friends.size() == 1 ? "" : "s") + " online";
++		return s;
++	}
++
++	// ---- Service ----
++	static std::string Trim(const std::string& s)
++	{
++		const size_t a = s.find_first_not_of(" \t\r\n");
++		if (a == std::string::npos)
++			return {};
++		const size_t b = s.find_last_not_of(" \t\r\n");
++		return s.substr(a, b - a + 1);
++	}
++
++	static std::string Tag(const std::string& code)
++	{
++		return code.substr(0, (std::min)(code.find('-'), code.size()));
++	}
++
++	static std::string CodeErrorText(int e)
++	{
++#ifdef SMASH4_IROH
++		switch (e)
++		{
++		case S4I_ERR_CODE_LENGTH: return "not the whole code yet (60 letters and numbers)";
++		case S4I_ERR_CODE_CHAR: return "a character that can't be in a code";
++		case S4I_ERR_CODE_CHECKSUM: return "a typo somewhere (the code doesn't check out)";
++		case S4I_ERR_CODE_VERSION: return "not a Friend Code (made by another version?)";
++		case S4I_ERR_NOT_FRIEND_CODE: return "that's a room invite code, not a Friend Code";
++		case S4I_ERR_OWN_CODE: return "that's your own Friend Code";
++		case S4I_ERR_LIST_FULL: return "your friend list is full";
++		case S4I_ERR_RELAY_MISMATCH: return "this code needs the same relay setting as your friend's (CEMU_SMASH4_FRIENDS_RELAY)";
++		default: return s4i_error_text(e);
++		}
++#else
++		(void)e;
++		return "this Cemu was built without the iroh library";
++#endif
++	}
++
++	static std::string Normalize(const std::string& code)
++	{
++#ifdef SMASH4_IROH
++		char buf[96];
++		if (s4f_normalize_code(code.c_str(), buf, sizeof(buf)) == S4I_OK)
++			return buf;
++#else
++		(void)code;
++#endif
++		return {};
++	}
++
++	Service::Service(fs::path folder) : m_folder(std::move(folder)) {}
++
++	Service::~Service()
++	{
++		Stop();
++	}
++
++	void Service::Configure(const Options& o)
++	{
++		std::unique_lock _l(m_mu);
++		m_opt = o;
++	}
++
++	void Service::Log(const std::string& line)
++	{
++		std::error_code ec;
++		// the log is kept small: past 1 MiB it starts again (it holds the service's state changes, no codes past their first group)
++		if (fs::exists(LogPath(), ec) && fs::file_size(LogPath(), ec) > (1u << 20))
++			fs::remove(LogPath(), ec);
++		std::ofstream f(LogPath(), std::ios::app);
++		if (!f.is_open())
++			return;
++		const std::time_t t = std::time(nullptr);
++		char ts[32] = {};
++		std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", std::localtime(&t));
++		f << ts << ' ' << line << '\n';
++	}
++
++	bool Service::LoadKey(uint8_t out[32]) const
++	{
++		std::ifstream f(KeyPath(), std::ios::binary);
++		if (!f.is_open())
++			return false;
++		char head[8] = {};
++		f.read(head, 8);
++		f.read((char*)out, 32);
++		return f.gcount() == 32 && memcmp(head, "S4FKEY1\n", 8) == 0;
++	}
++
++	std::string Service::EnsureCode(std::string& why)
++	{
++		std::unique_lock _l(m_mu);
++		if (!m_code.empty())
++			return m_code;
++#ifdef SMASH4_IROH
++		uint8_t key[32];
++		if (!LoadKey(key))
++		{
++			std::error_code ec;
++			if (fs::exists(KeyPath(), ec))
++			{
++				why = "smash4_friend_key.bin isn't a Friend Code key (left as it is: move it away to get a new code)";
++				return {};
++			}
++			if (s4f_new_secret(key) != S4I_OK)
++			{
++				why = "couldn't make a key";
++				return {};
++			}
++			// written whole or not at all (a temporary file renamed): the code must never change under the player's friends
++			fs::create_directories(m_folder, ec);
++			const fs::path tmp = KeyPath().string() + ".tmp";
++			{
++				std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
++				f.write("S4FKEY1\n", 8);
++				f.write((const char*)key, 32);
++				f.flush();
++				if (!f.good())
++				{
++					why = "couldn't write " + KeyPath().filename().string();
++					return {};
++				}
++			}
++			fs::rename(tmp, KeyPath(), ec);
++			if (ec)
++			{
++				why = "couldn't write " + KeyPath().filename().string();
++				return {};
++			}
++			Log("a new Friend Code key made (smash4_friend_key.bin)");
++		}
++		char buf[96];
++		if (s4f_code_for_secret(key, m_opt.relay.empty() ? 0 : 1, buf, sizeof(buf)) != S4I_OK)
++		{
++			why = "couldn't make the code";
++			return {};
++		}
++		memset(key, 0, sizeof(key));
++		m_code = buf;
++		return m_code;
++#else
++		why = "this Cemu was built without the iroh library";
++		return {};
++#endif
++	}
++
++	void Service::LoadList()
++	{
++		if (m_listLoaded)
++			return;
++		m_listLoaded = true;
++		m_list.clear();
++		std::ifstream f(ListPath());
++		std::string line;
++		while (std::getline(f, line))
++		{
++			line = Trim(line);
++			if (line.empty() || line[0] == '#')
++				continue;
++			const size_t tab = line.find('\t');
++			Entry e;
++			e.code = Normalize(Trim(line.substr(0, tab)));
++			if (e.code.empty())
++			{
++				Log("smash4_friends.txt: a line that isn't a Friend Code left out");
++				continue;
++			}
++			if (tab != std::string::npos)
++				e.name = Trim(line.substr(tab + 1));
++			if (std::none_of(m_list.begin(), m_list.end(), [&](const Entry& x) { return x.code == e.code; }))
++				m_list.push_back(e);
++		}
++	}
++
++	bool Service::SaveList()
++	{
++		std::error_code ec;
++		fs::create_directories(m_folder, ec);
++		const fs::path tmp = ListPath().string() + ".tmp";
++		{
++			std::ofstream f(tmp, std::ios::trunc);
++			f << "# Smash 4 Friend Codes (Cemu patch 0213): one friend a line, the code, a tab, the name last seen.\n";
++			f << "# Edit it with Cemu's Friends window (Tools > Smash 4 friends, or the game's Add Friend button).\n";
++			for (auto& e : m_list)
++				f << e.code << '\t' << e.name << '\n';
++			f.flush();
++			if (!f.good())
++				return false;
++		}
++		fs::rename(tmp, ListPath(), ec);
++		return !ec;
++	}
++
++	std::string Service::CheckCode(const std::string& code) const
++	{
++#ifdef SMASH4_IROH
++		const int r = s4f_check_code(code.c_str());
++		if (r != S4I_OK)
++			return CodeErrorText(r);
++		if (!m_code.empty() && Normalize(code) == m_code)
++			return CodeErrorText(S4I_ERR_OWN_CODE);
++		return {};
++#else
++		(void)code;
++		return CodeErrorText(0);
++#endif
++	}
++
++	bool Service::Add(const std::string& code, std::string& why)
++	{
++		std::unique_lock _l(m_mu);
++		LoadList();
++		why = CheckCode(code);
++		if (!why.empty())
++			return false;
++		const std::string norm = Normalize(code);
++		if (std::any_of(m_list.begin(), m_list.end(), [&](const Entry& e) { return e.code == norm; }))
++		{
++			why = "already in your list";
++			return false;
++		}
++#ifdef SMASH4_IROH
++		if (m_list.size() >= S4F_MAX_FRIENDS)
++		{
++			why = CodeErrorText(S4I_ERR_LIST_FULL);
++			return false;
++		}
++		if (m_net)
++		{
++			const int r = s4f_add((S4fNet*)m_net, norm.c_str());
++			if (r != S4I_OK)
++			{
++				why = CodeErrorText(r);
++				return false;
++			}
++		}
++#endif
++		m_list.push_back({ norm, std::string() });
++		if (!SaveList())
++		{
++			why = "couldn't write smash4_friends.txt";
++			return false;
++		}
++		Log("added " + Tag(norm));
++		m_viewUpdates++;
++		return true;
++	}
++
++	bool Service::Remove(const std::string& code)
++	{
++		std::unique_lock _l(m_mu);
++		LoadList();
++		const std::string norm = Normalize(code);
++		auto it = std::find_if(m_list.begin(), m_list.end(), [&](const Entry& e) { return e.code == norm; });
++		if (it == m_list.end())
++			return false;
++		m_list.erase(it);
++		SaveList();
++#ifdef SMASH4_IROH
++		if (m_net)
++			s4f_remove((S4fNet*)m_net, norm.c_str());
++#endif
++		Log("removed " + Tag(norm));
++		m_viewUpdates++;
++		return true;
++	}
++
++	void Service::SetOwn(const Profile& p, const Presence& pr)
++	{
++		std::unique_lock _l(m_mu);
++		const std::vector<uint8_t> a = EncodeProfile(p), b = EncodePresence(pr);
++		const bool changed = a != m_profile || b != m_presence;
++		m_profile = a;
++		m_presence = b;
++		m_profileSet = m_presenceSet = true;
++#ifdef SMASH4_IROH
++		if (m_net && changed)
++		{
++			s4f_set_profile((S4fNet*)m_net, m_profile.data(), (int)m_profile.size());
++			s4f_set_presence((S4fNet*)m_net, m_presence.data(), (int)m_presence.size());
++		}
++#else
++		(void)changed;
++#endif
++	}
++
++	void Service::StartLocked()
++	{
++#ifdef SMASH4_IROH
++		uint8_t key[32];
++		if (!LoadKey(key))
++		{
++			m_why = "no Friend Code key";
++			return;
++		}
++		S4fNet* n = s4f_create(key, m_opt.relay.empty() ? nullptr : m_opt.relay.c_str(), m_opt.flags);
++		memset(key, 0, sizeof(key));
++		if (!n)
++		{
++			m_why = m_opt.relay.empty() ? "couldn't start the friends service" : "couldn't start the friends service (the relay URL " + m_opt.relay + ")";
++			Log(m_why);
++			return;
++		}
++		if (m_opt.retryMinMs)
++			s4f_set_retry(n, m_opt.retryMinMs, m_opt.retryMaxMs, m_opt.pendingMs);
++		for (auto& e : m_list)
++			if (s4f_add(n, e.code.c_str()) != S4I_OK)
++				Log("couldn't add " + Tag(e.code) + " to the service");
++		if (m_profileSet)
++			s4f_set_profile(n, m_profile.data(), (int)m_profile.size());
++		if (m_presenceSet)
++			s4f_set_presence(n, m_presence.data(), (int)m_presence.size());
++		m_net = n;
++		m_why.clear();
++		Log("the friends service started (" + std::to_string(m_list.size()) + " friend" + (m_list.size() == 1 ? "" : "s") + ", " +
++			(m_opt.relay.empty() ? std::string("n0's relays") : "the relay " + m_opt.relay) + ")");
++#endif
++	}
++
++	void Service::Poll()
++	{
++		std::unique_lock _l(m_mu);
++		LoadList();
++		if (m_net)
++			return;
++		if (m_opt.off)
++		{
++			m_why = "Friends are off (CEMU_SMASH4_FRIENDS=off).";
++			return;
++		}
++		std::error_code ec;
++		if (!fs::exists(KeyPath(), ec))
++		{
++			m_why = "No Friend Code yet: open the Friends window to get yours.";
++			return;
++		}
++		// started with no friend too: a friend who added this player's code sees "waiting for them to add your code" (not offline), and
++		// the window can say someone added it (refused)
++		StartLocked();
++	}
++
++	ServiceView Service::View()
++	{
++		std::unique_lock _l(m_mu);
++		LoadList();
++		ServiceView v;
++#ifdef SMASH4_IROH
++		v.built = true;
++#endif
++		std::error_code ec;
++		v.hasKey = !m_code.empty() || fs::exists(KeyPath(), ec);
++		if (v.hasKey && m_code.empty())
++		{
++			std::string why;
++			EnsureCode(why);
++		}
++		v.myCode = m_code;
++		v.running = m_net != nullptr;
++		v.why = m_why;
++		bool namesChanged = false;
++		std::vector<int> states;
++		for (auto& e : m_list)
++		{
++			FriendView f;
++			f.code = e.code;
++			f.tag = Tag(e.code);
++			f.name = e.name;
++#ifdef SMASH4_IROH
++			if (m_net)
++			{
++				S4fNet* n = (S4fNet*)m_net;
++				const int count = s4f_friend_count(n);
++				for (int i = 0; i < count; i++)
++				{
++					auto info = std::make_unique<S4fFriend>();
++					if (s4f_friend(n, i, info.get()) != S4I_OK || e.code != info->code)
++						continue;
++					f.state = info->state;
++					f.rttMs = info->rtt_ms;
++					f.reason = info->reason;
++					f.seconds = info->seconds;
++					Profile p;
++					if (info->profile_len > 0 && DecodeProfile(info->profile, (size_t)info->profile_len, p))
++					{
++						const std::string name = ToUtf8(p.name);
++						if (!name.empty() && name.find_first_of("\t\r\n") == std::string::npos && name != e.name)
++						{
++							e.name = name;
++							f.name = name;
++							namesChanged = true;
++						}
++						if (f.state == FRIEND_ONLINE)
++						{
++							f.greeting = ToUtf8(p.greeting);
++							f.miiOk = p.miiOk;
++							memcpy(f.mii, p.mii, MII_SIZE);
++						}
++					}
++					Presence pr;
++					if (f.state == FRIEND_ONLINE && info->presence_len > 0 && DecodePresence(info->presence, (size_t)info->presence_len, pr))
++					{
++						f.presence = pr.state;
++						f.gameMode = pr.gameMode;
++					}
++					break;
++				}
++				S4fStatus st;
++				if (s4f_status(n, &st) == S4I_OK)
++				{
++					v.svcState = st.state;
++					v.refused = st.refused;
++					if (st.updates != m_lastSvcUpdates)
++					{
++						m_lastSvcUpdates = st.updates;
++						m_viewUpdates++;
++					}
++					if (st.state == S4F_SVC_FAILED)
++						v.why = s4i_error_text(st.error);
++				}
++			}
++#endif
++			states.push_back(f.state * 16 + f.presence);
++			v.friends.push_back(std::move(f));
++		}
++		// what the log keeps: each friend's state changes (the code's first group and the name the friend gave)
++		if (states != m_lastStates)
++		{
++			for (size_t i = 0; i < v.friends.size(); i++)
++				if (i >= m_lastStates.size() || m_lastStates[i] != states[i])
++					Log(v.friends[i].tag + " (" + (v.friends[i].name.empty() ? std::string("no name yet") : v.friends[i].name) + "): " +
++						v.friends[i].Status() + (v.friends[i].reason ? " (reason " + std::to_string(v.friends[i].reason) + ")" : std::string()));
++			m_lastStates = states;
++			m_viewUpdates++;
++		}
++		if (namesChanged)
++		{
++			SaveList();
++			m_viewUpdates++;
++		}
++		v.updates = m_viewUpdates;
++		return v;
++	}
++
++	void Service::Stop()
++	{
++		std::unique_lock _l(m_mu);
++#ifdef SMASH4_IROH
++		if (m_net)
++		{
++			s4f_close((S4fNet*)m_net);
++			m_net = nullptr;
++			Log("the friends service stopped");
++		}
++#endif
++	}
++
++	// ---- Cemu's instance and the notes ----
++	static std::mutex s_globalMu;
++	static std::unique_ptr<Service> s_global;
++	static std::mutex s_noteMu;
++	static uint8_t s_ownMii[MII_SIZE] = {};
++	static bool s_ownMiiOk = false;
++	static std::vector<uint8_t> s_gameMode;
++	static std::atomic<bool> s_windowAsked{ false };
++
++	Service* Global()
++	{
++		std::unique_lock _l(s_globalMu);
++		return s_global.get();
++	}
++
++	void SetGlobal(std::unique_ptr<Service> s)
++	{
++		std::unique_ptr<Service> old;
++		{
++			std::unique_lock _l(s_globalMu);
++			old = std::move(s_global);
++			s_global = std::move(s);
++		}
++	}
++
++	void NoteOwnMii(const uint8_t* ffl, size_t n)
++	{
++		if (!ffl || n != MII_SIZE)
++			return;
++		std::unique_lock _l(s_noteMu);
++		memcpy(s_ownMii, ffl, MII_SIZE);
++		s_ownMiiOk = std::any_of(ffl, ffl + MII_SIZE, [](uint8_t b) { return b != 0; });
++	}
++
++	void NoteGameMode(const uint8_t* gameMode, size_t n)
++	{
++		std::unique_lock _l(s_noteMu);
++		s_gameMode.assign(gameMode, gameMode + (std::min)(n, GAME_MODE_MAX));
++	}
++
++	bool OwnMii(uint8_t out[MII_SIZE])
++	{
++		std::unique_lock _l(s_noteMu);
++		memcpy(out, s_ownMii, MII_SIZE);
++		return s_ownMiiOk;
++	}
++
++	std::vector<uint8_t> LastGameMode()
++	{
++		std::unique_lock _l(s_noteMu);
++		return s_gameMode;
++	}
++
++	void RequestWindow()
++	{
++		s_windowAsked.store(true);
++	}
++
++	bool TakeWindowRequest()
++	{
++		return s_windowAsked.exchange(false);
++	}
++}
+diff --git a/src/Cafe/Smash4/Smash4Friends.h b/src/Cafe/Smash4/Smash4Friends.h
+new file mode 100644
+index 00000000..0d45bb66
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Friends.h
+@@ -0,0 +1,164 @@
++#pragma once
++
++// Smash 4: Friend Codes, stage 1 (patch 0213; docs/friend-codes.md in the Smash4ModdingTests repository).
++//
++// Each player has a permanent Friend Code: the public half of a secret key kept next to Cemu's settings
++// (smash4_friend_key.bin, made the first time the Friends window opens). Friends are added by pasting each other's codes
++// into Cemu's Friends window (smash4_friends.txt keeps the list). While Cemu runs, the friends service (tools/iroh_spike's
++// friends.rs, through smash4_iroh.h) reaches each friend through the iroh relay: two players are connected only when both
++// added each other (the mutual check), and each sees the other's name, greeting and Mii and whether they are in Cemu, in
++// Smash 4 or in a With Friends room. Nothing else goes over the wire: no account, no file, no address.
++//
++// This file is the core (the files, the blobs, the service's life): it needs only the standard library and the iroh library
++// (SMASH4_IROH; without it the window says the build has no iroh). Cemu's side (the paths, the settings, the game's state,
++// the window) is Smash4FriendsWindow.cpp; cemu/tests/friends_test.cpp runs two of these against a local relay.
++
++#include <cstddef>
++#include <cstdint>
++#include <filesystem>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++
++namespace Smash4Friends
++{
++	constexpr size_t MII_SIZE = 0x60;          // FFLStoreData
++	constexpr size_t NAME_MAX_UNITS = 20;      // the profile's name (Smash4NetName's 10, with room)
++	constexpr size_t GREETING_MAX_UNITS = 40;  // the save's greeting (the game's own limit)
++	constexpr size_t GAME_MODE_MAX = 200;      // the game's own presence (nn_fp's GameMode), as UpdateGameMode gave it
++
++	// what this player shows to friends (the profile blob: "S4P", 1, the name, the greeting, the Mii)
++	struct Profile
++	{
++		std::u16string name;
++		std::u16string greeting;
++		bool miiOk = false;
++		uint8_t mii[MII_SIZE] = {};
++	};
++	// the Mii sent is named as the profile (the room's 0183 renames it the same way on the other PC) with its creator's name blanked:
++	// FFLStoreData's name at +0x1A, the creator's at +0x48 (10 UTF-16LE units each), the CRC-16 (CCITT, 0) of +0..0x5D at +0x5E (big-endian)
++	uint16_t MiiCrc(const uint8_t* mii);
++	bool PrepareMii(uint8_t mii[MII_SIZE], const std::u16string& name);   // false: its CRC was wrong (then it isn't sent)
++	std::vector<uint8_t> EncodeProfile(const Profile& p);
++	bool DecodeProfile(const uint8_t* d, size_t n, Profile& out);
++
++	// where this player is (the presence blob: "S4R", 1, the state, the game's own presence)
++	enum PresenceState : uint8_t
++	{
++		PRESENCE_CEMU = 1,   // Cemu runs (no Smash 4)
++		PRESENCE_GAME = 2,   // Smash 4 runs
++		PRESENCE_ROOM = 3,   // in a With Friends room (the game's presence says it is joinable)
++	};
++	struct Presence
++	{
++		uint8_t state = PRESENCE_CEMU;
++		std::vector<uint8_t> gameMode;          // stage 2 feeds it to the friend's nn_fp (the With Friends list)
++	};
++	std::vector<uint8_t> EncodePresence(const Presence& p);
++	bool DecodePresence(const uint8_t* d, size_t n, Presence& out);
++
++	// the friend states (smash4_iroh.h's S4F_*)
++	enum FriendState { FRIEND_OFFLINE = 0, FRIEND_CONNECTING = 1, FRIEND_PENDING = 2, FRIEND_ONLINE = 3 };
++
++	struct FriendView
++	{
++		std::string code;          // printed form
++		std::string tag;           // the code's first group (what the logs name)
++		std::string name;          // UTF-8: the profile's, else the cached one, else ""
++		std::string greeting;      // UTF-8 (online only)
++		int state = FRIEND_OFFLINE;
++		int presence = 0;          // PresenceState while online, else 0
++		int rttMs = -1;
++		int reason = 0;
++		int seconds = 0;
++		bool miiOk = false;
++		uint8_t mii[MII_SIZE] = {};
++		std::vector<uint8_t> gameMode;
++		std::string Status() const;   // "Online: in a room", "Waiting for them to add your code", ...
++	};
++
++	struct ServiceView
++	{
++		bool built = false;        // the iroh library is in this build
++		bool hasKey = false;
++		bool running = false;
++		int svcState = 0;          // S4F_SVC_*
++		std::string myCode;        // "" until the key exists
++		std::string why;           // why it isn't running ("" when it is)
++		uint32_t refused = 0;
++		uint32_t updates = 0;      // changes when anything below changed
++		std::vector<FriendView> friends;
++		std::string StatusLine() const;
++	};
++
++	struct Options
++	{
++		std::string relay;         // "" n0's relays (and discovery); a URL: a relay of one's own (every friend the same)
++		bool off = false;          // CEMU_SMASH4_FRIENDS=off: never started
++		uint32_t flags = 0;        // smash4_iroh's S4I_FLAG_NO_DISCOVERY (the tests)
++		uint32_t retryMinMs = 0, retryMaxMs = 0, pendingMs = 0;   // 0: the library's (5 s / 60 s / 60 s)
++	};
++
++	// one player's friends: the files in `folder` and the service
++	class Service
++	{
++	public:
++		explicit Service(std::filesystem::path folder);
++		~Service();
++		void Configure(const Options& o);
++		// the key made when there is none (the window's first open): this player's code; "" and why when it can't be
++		std::string EnsureCode(std::string& why);
++		// a code pasted into the window: checked without network ("" when it looks right, else what's wrong)
++		std::string CheckCode(const std::string& code) const;
++		bool Add(const std::string& code, std::string& why);
++		bool Remove(const std::string& code);
++		// this player's profile and presence (Cemu's poll; the tests)
++		void SetOwn(const Profile& p, const Presence& pr);
++		// starts the service when due (a key, not off: with no friend too), keeps the names cached in the file
++		void Poll();
++		ServiceView View();
++		void Stop();
++		// the files
++		std::filesystem::path KeyPath() const { return m_folder / "smash4_friend_key.bin"; }
++		std::filesystem::path ListPath() const { return m_folder / "smash4_friends.txt"; }
++		std::filesystem::path LogPath() const { return m_folder / "smash4_friends.log"; }
++
++	private:
++		struct Entry { std::string code; std::string name; };
++		bool LoadKey(uint8_t out[32]) const;
++		void LoadList();
++		bool SaveList();
++		void Log(const std::string& line);
++		void StartLocked();
++		std::filesystem::path m_folder;
++		Options m_opt;
++		std::recursive_mutex m_mu;
++		std::vector<Entry> m_list;
++		bool m_listLoaded = false;
++		std::string m_code;
++		std::string m_why;
++		void* m_net = nullptr;     // S4fNet*
++		std::vector<uint8_t> m_profile, m_presence;
++		bool m_profileSet = false, m_presenceSet = false;
++		uint32_t m_viewUpdates = 0, m_lastSvcUpdates = 0;
++		std::vector<int> m_lastStates;
++	};
++
++	// Cemu's instance (Smash4FriendsWindow.cpp makes it with Cemu's settings folder)
++	Service* Global();
++	void SetGlobal(std::unique_ptr<Service> s);
++
++	// what Cemu's other parts note for the profile / presence (any thread)
++	void NoteOwnMii(const uint8_t* ffl, size_t n);           // iosu_act: the running account's Mii
++	void NoteGameMode(const uint8_t* gameMode, size_t n);    // iosu_fpd: the game's UpdateGameMode (its own presence)
++	bool OwnMii(uint8_t out[MII_SIZE]);
++	std::vector<uint8_t> LastGameMode();
++	// patch 0213: the Online menu's Add Friend button (stage 1b, docs/friend-codes.md 7) asks for the window (any thread)
++	void RequestWindow();
++	bool TakeWindowRequest();
++
++	// UTF-8 <-> UTF-16 (the names)
++	std::u16string FromUtf8(const std::string& s);
++	std::string ToUtf8(const std::u16string& s);
++}
+diff --git a/src/Cafe/Smash4/Smash4Logs.cpp b/src/Cafe/Smash4/Smash4Logs.cpp
+new file mode 100644
+index 00000000..a588f42f
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Logs.cpp
+@@ -0,0 +1,183 @@
++// Smash 4 netplay (patch 0213): the logs of normal play (see Smash4Logs.h)
++#include "Cafe/Smash4/Smash4Logs.h"
++
++#include <algorithm>
++#include <cctype>
++#include <chrono>
++#include <ctime>
++
++namespace fs = std::filesystem;
++
++namespace Smash4Logs
++{
++	static bool IsSessionFile(const std::string& n)
++	{
++		static const char* const fixed[] = { "smash4_probe.log", "smash4_probe.1.log", "smash4_checksums.log", "smash4_checksums.1.log",
++			"smash4_net_result.txt", "smash4_net_replay.bin", "smash4_friends_probe.txt" };
++		for (const char* f : fixed)
++			if (n == f)
++				return true;
++		auto pre = [&](const char* p, const char* ext) {
++			const std::string ps(p), es(ext);
++			return n.size() > ps.size() + es.size() && n.compare(0, ps.size(), ps) == 0 && n.compare(n.size() - es.size(), es.size(), es) == 0;
++		};
++		return pre("smash4_dump_", ".bin") || pre("smash4_rbdiff_", ".bin") || pre("smash4_gpuseq_", ".txt") || pre("smash4_crash_", ".dmp");
++	}
++
++	std::vector<fs::path> SessionFiles(const fs::path& folder)
++	{
++		std::vector<fs::path> out;
++		std::error_code ec;
++		for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
++		{
++			if (!it->is_regular_file(ec))
++				continue;
++			if (IsSessionFile(it->path().filename().string()))
++				out.push_back(it->path());
++		}
++		std::sort(out.begin(), out.end());
++		return out;
++	}
++
++	static fs::path SessionsRoot(const fs::path& folder)
++	{
++		return folder / "smash4_logs" / "sessions";
++	}
++
++	std::vector<fs::path> Sessions(const fs::path& folder)
++	{
++		std::vector<fs::path> out;
++		std::error_code ec;
++		for (fs::directory_iterator it(SessionsRoot(folder), ec), end; !ec && it != end; it.increment(ec))
++			if (it->is_directory(ec))
++				out.push_back(it->path());
++		std::sort(out.begin(), out.end(), [](const fs::path& a, const fs::path& b) { return a.filename() > b.filename(); });
++		return out;
++	}
++
++	static uint64_t FolderBytes(const fs::path& p)
++	{
++		uint64_t n = 0;
++		std::error_code ec;
++		for (fs::recursive_directory_iterator it(p, ec), end; !ec && it != end; it.increment(ec))
++			if (it->is_regular_file(ec))
++				n += it->file_size(ec);
++		return n;
++	}
++
++	fs::path Rotate(const fs::path& folder, const Limits& limits, std::string& report)
++	{
++		report.clear();
++		if (limits.sessions == 0)
++			return {};
++		const std::vector<fs::path> files = SessionFiles(folder);
++		fs::path made;
++		std::error_code ec;
++		if (!files.empty())
++		{
++			// the session's name: its newest file's time (local), so the folders sort by when they were played
++			fs::file_time_type newest = (fs::file_time_type::min)();
++			for (auto& f : files)
++			{
++				std::error_code e2;
++				const auto t = fs::last_write_time(f, e2);
++				if (!e2)
++					newest = (std::max)(newest, t);
++			}
++			if (newest == (fs::file_time_type::min)())
++				newest = fs::file_time_type::clock::now();
++			const auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(newest - fs::file_time_type::clock::now() +
++				std::chrono::system_clock::now());
++			const std::time_t t = std::chrono::system_clock::to_time_t(sys);
++			char name[32] = {};
++			std::strftime(name, sizeof(name), "%Y%m%d-%H%M%S", std::localtime(&t));
++			made = SessionsRoot(folder) / name;
++			for (int k = 2; fs::exists(made, ec); k++)
++				made = SessionsRoot(folder) / (std::string(name) + "-" + std::to_string(k));
++			fs::create_directories(made, ec);
++			size_t moved = 0;
++			for (auto& f : files)
++			{
++				std::error_code e2;
++				fs::rename(f, made / f.filename(), e2);
++				moved += e2 ? 0 : 1;
++			}
++			report = std::to_string(moved) + " file" + (moved == 1 ? "" : "s") + " of the last session moved to smash4_logs/sessions/" + made.filename().string();
++		}
++		// prune: the newest sessions kept, up to the count and the size
++		const std::vector<fs::path> all = Sessions(folder);
++		uint64_t total = 0;
++		size_t removed = 0;
++		for (size_t i = 0; i < all.size(); i++)
++		{
++			const uint64_t bytes = FolderBytes(all[i]);
++			const bool keep = i == 0 || (i < limits.sessions && total + bytes <= limits.keepBytes);
++			if (keep)
++			{
++				total += bytes;
++				continue;
++			}
++			fs::remove_all(all[i], ec);
++			removed++;
++		}
++		if (removed)
++			report += (report.empty() ? "" : "; ") + std::to_string(removed) + " older session" + (removed == 1 ? "" : "s") + " deleted";
++		return made;
++	}
++
++	static std::string Lower(std::string s)
++	{
++		for (auto& c : s)
++			c = (char)std::tolower((unsigned char)c);
++		return s;
++	}
++
++	static std::string ReplaceAllCi(const std::string& text, const std::string& what, const std::string& with)
++	{
++		if (what.empty())
++			return text;
++		const std::string lt = Lower(text), lw = Lower(what);
++		std::string out;
++		size_t i = 0;
++		for (size_t p; (p = lt.find(lw, i)) != std::string::npos; i = p + what.size())
++			out.append(text, i, p - i).append(with);
++		out.append(text, i, std::string::npos);
++		return out;
++	}
++
++	std::string Scrub(const std::string& text, const std::string& home, const std::string& user)
++	{
++		std::string s = text;
++		if (home.size() > 3)
++		{
++			std::string fwd = home, back = home;
++			std::replace(fwd.begin(), fwd.end(), '\\', '/');
++			std::replace(back.begin(), back.end(), '/', '\\');
++			s = ReplaceAllCi(s, back, "<home>");
++			s = ReplaceAllCi(s, fwd, "<home>");
++		}
++		if (user.size() >= 2)
++		{
++			for (const char* dir : { "\\Users\\", "/Users/", "/home/" })
++			{
++				const char sep = dir[0];
++				s = ReplaceAllCi(s, std::string(dir) + user + sep, std::string(dir) + "<user>" + sep);
++			}
++			// the name on its own (a log line that names the account's folder): whole words only
++			std::string out;
++			const std::string ls = Lower(s), lu = Lower(user);
++			size_t i = 0;
++			for (size_t p; (p = ls.find(lu, i)) != std::string::npos;)
++			{
++				const bool startOk = p == 0 || !std::isalnum((unsigned char)s[p - 1]);
++				const bool endOk = p + lu.size() >= s.size() || !std::isalnum((unsigned char)s[p + lu.size()]);
++				out.append(s, i, p - i);
++				out.append(startOk && endOk && user.size() >= 3 ? std::string("<user>") : s.substr(p, lu.size()));
++				i = p + lu.size();
++			}
++			out.append(s, i, std::string::npos);
++			s = out;
++		}
++		return s;
++	}
++}
+diff --git a/src/Cafe/Smash4/Smash4Logs.h b/src/Cafe/Smash4/Smash4Logs.h
+new file mode 100644
+index 00000000..45ce7281
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Logs.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++// Smash 4 netplay (patch 0213; docs/friend-codes.md 9 in the Smash4ModdingTests repository): the logs of normal play, without a bat.
++// - At each game start (GamePatch_scan, before the probe opens its log) the previous session's files (the probe log, the checksums, the
++//   net result and replay, the friends probe's summary, the dumps and crash reports) move to smash4_logs/sessions/<time>/ next to
++//   Cemu's settings, and the oldest sessions are deleted past CEMU_SMASH4_LOG_SESSIONS (5) or CEMU_SMASH4_LOG_KEEP_MB (1024 MiB in all).
++//   CEMU_SMASH4_LOG_SESSIONS=0: nothing moved (each game start overwrites them, as before 0213; the F bats move them themselves).
++// - Within a session the probe log and the checksums roll at a battle's start once past CEMU_SMASH4_LOG_CAP_MB (256 MiB) into
++//   smash4_probe.1.log / smash4_checksums.1.log (one older file each), so one long evening can't fill a disk (Smash4Logs.inl).
++// - The Friends window's Save logs zips this session's files and the newest earlier session (Smash4FriendsWindow.cpp), user names and
++//   home paths in the text files replaced by <user> / <home>.
++#include <cstdint>
++#include <filesystem>
++#include <string>
++#include <vector>
++
++namespace Smash4Logs
++{
++	struct Limits
++	{
++		uint32_t sessions = 5;        // 0: no rotation
++		uint64_t keepBytes = 1024ull << 20;
++	};
++	// the session files in `folder` (the settings folder; not Cemu's own log.txt)
++	std::vector<std::filesystem::path> SessionFiles(const std::filesystem::path& folder);
++	// moves them to smash4_logs/sessions/<time>/ and prunes; returns the folder made ("" when nothing moved)
++	std::filesystem::path Rotate(const std::filesystem::path& folder, const Limits& limits, std::string& report);
++	// the session folders, newest first
++	std::vector<std::filesystem::path> Sessions(const std::filesystem::path& folder);
++	// the text a log zip carries: the user's home folder and name replaced (any case, either slash)
++	std::string Scrub(const std::string& text, const std::string& home, const std::string& user);
++}
+diff --git a/src/Cafe/Smash4/Smash4Logs.inl b/src/Cafe/Smash4/Smash4Logs.inl
+new file mode 100644
+index 00000000..f6850275
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4Logs.inl
+@@ -0,0 +1,53 @@
++// Smash 4 netplay (patch 0213; Smash4Logs.h): within one session (one game start) the probe log and the checksums roll at a battle's start
++// once past CEMU_SMASH4_LOG_CAP_MB (256 MiB; 0: never): the file so far becomes smash4_probe.1.log / smash4_checksums.1.log (the older .1
++// deleted) and a new one starts with its header. A battle's lines stay in one file (tools/rollback/compare_checksums.py reads each whole).
++// Run 0213's estimate: ~4.5 MB of checksums a battle (130 MB for 29), so a file holds ~55 battles and the two ~110.
++// (Included in Smash4Probe.cpp after CsOpen; called where a session starts, before CsSessionStart.)
++
++static uint64 s_lgCapBytes = 0;
++static bool s_lgCapRead = false;
++
++static uint64 LgCapBytes()
++{
++	if (!s_lgCapRead)
++	{
++		s_lgCapRead = true;
++		s_lgCapBytes = 256ull << 20;
++		if (const char* v = Setting("CEMU_SMASH4_LOG_CAP_MB"))
++			s_lgCapBytes = std::strtoull(v, nullptr, 10) << 20;
++	}
++	return s_lgCapBytes;
++}
++
++static void LgRollAtSession()
++{
++	const uint64 cap = LgCapBytes();
++	if (!cap)
++		return;
++	if (s_csLog.is_open() && (uint64)(std::streamoff)s_csLog.tellp() > cap)
++	{
++		s_csLog.close();
++		const fs::path p = ActiveSettings::GetUserDataPath("smash4_checksums.log"), old = ActiveSettings::GetUserDataPath("smash4_checksums.1.log");
++		std::error_code ec;
++		fs::remove(old, ec);
++		fs::rename(p, old, ec);
++		CsOpen();
++		Log("[log] 0213: smash4_checksums.log passed {} MiB: the battles so far are in smash4_checksums.1.log, a new file from session {}",
++			cap >> 20, s_sessionIndex);
++	}
++	std::unique_lock _l(LogMutex());
++	if (s_log.is_open() && (uint64)(std::streamoff)s_log.tellp() > cap)
++	{
++		s_log.close();
++		const fs::path p = ActiveSettings::GetUserDataPath("smash4_probe.log"), old = ActiveSettings::GetUserDataPath("smash4_probe.1.log");
++		std::error_code ec;
++		fs::remove(old, ec);
++		fs::rename(p, old, ec);
++		s_log.open(p, std::ios::out | std::ios::trunc);
++		if (s_log.is_open())
++		{
++			s_log << fmt::format("[log] 0213: continued from smash4_probe.1.log (it passed {} MiB) at session {}", cap >> 20, s_sessionIndex) << '\n';
++			s_log.flush();
++		}
++	}
++}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index eefa6151..fadc810f 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -2907,6 +2907,8 @@ namespace Smash4Probe
+ 		Log("[det] checksum: every {} frames into {}", s_csEvery, p.string());
+ 	}
+ 
++#include "Cafe/Smash4/Smash4Logs.inl"              // patch 0213: the probe log and the checksums capped (rolled at a battle's start)
++
+ 	static void CsSessionStart()
+ 	{
+ 		CsPlaceRegions();
+@@ -33974,6 +33976,13 @@ namespace Smash4Probe
+ 		s_fp7HelloDue = s_fp7Link != nullptr;        // (sent with the next pump)
+ 	}
+ 
++	// patch 0213 (Smash4Friends: the Friend Code profile): the greeting 0185 read from the save (RbFp185OwnProfileLocked, under s_fp7Mu)
++	std::u16string FriendsOwnGreeting()
++	{
++		std::unique_lock _l(s_fp7Mu);
++		return s_fp185OwnProfOk ? s_fp185OwnGreeting : std::u16string();
++	}
++
+ 	// ---- 0185: nn_fp's side (iosu_fpd.cpp) ----
+ 	void FriendsProbeNotificationMask(uint32 mask)
+ 	{
+@@ -35472,6 +35481,7 @@ namespace Smash4Probe
+ 			s_sessionIndex, s_battleSeed, self, s_vclock ? "on" : "OFF", s_oneStepOn ? "on" : "OFF",
+ 			s_tapeMode == 1 ? "record" : s_tapeMode == 2 ? (s_replayOn ? "replay" : "replay (stopped)") : "off",
+ 			s_csEvery ? fmt::format("every {} frames", s_csEvery) : std::string("off"));
++		LgRollAtSession();                            // 0213: the probe log / checksums past their cap roll here (checksums on or off)
+ 		if (s_csEvery)
+ 		{
+ 			CsSessionStart();
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index d8ca5f87..a916d2a0 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -93,6 +93,8 @@ namespace Smash4Probe
+ 	// made-up principal id, its name, in a joinable room while it hosts one; false until its hello came) and FriendsProbeFriendMii its
+ 	// own account's Mii (renamed to its name). FriendsProbeOwnMii: the running account's Mii (iosu_act, at its load), sent to the other PC
+ 	void FriendsProbeOwnMii(const uint8* ffl, size_t size);
++	// patch 0213: this player's greeting as 0185 last read it from the save (the Friend Code profile's; empty until read: level 7 reads it)
++	std::u16string FriendsOwnGreeting();
+ 	// patch 0185 (run 128: the guest's list showed the host's room as stale; docs/with-friends-piggyback.md 18.9), level 7 only, while there
+ 	// is no friend server session: FriendsProbeNotificationMask: the mask the game gave nn_fp's SetNotificationHandler (its handler is
+ 	// 0x033855C8). FriendsProbeTakeNotifications: the notifications for the game's handler since the last call (the other PC's player
+diff --git a/src/gui/wxgui/CMakeLists.txt b/src/gui/wxgui/CMakeLists.txt
+index 7291affb..3baf3e6e 100644
+--- a/src/gui/wxgui/CMakeLists.txt
++++ b/src/gui/wxgui/CMakeLists.txt
+@@ -96,6 +96,8 @@ add_library(CemuWxGui STATIC
+   Smash4RoomWindow.h
+   Smash4ProfileIconPicker.cpp
+   Smash4ProfileIconPicker.h
++  Smash4FriendsWindow.cpp
++  Smash4FriendsWindow.h
+   MemorySearcherTool.cpp
+   MemorySearcherTool.h
+   PadViewFrame.cpp
+diff --git a/src/gui/wxgui/MainWindow.cpp b/src/gui/wxgui/MainWindow.cpp
+index 0630ad50..e4b304db 100644
+--- a/src/gui/wxgui/MainWindow.cpp
++++ b/src/gui/wxgui/MainWindow.cpp
+@@ -23,6 +23,7 @@
+ #include "PadViewFrame.h"
+ #include "Smash4RoomWindow.h"                       // patch 0162: the netplay room window
+ #include "Smash4ProfileIconPicker.h"                // patch 0196: the profile picture's picker
++#include "Smash4FriendsWindow.h"                    // patch 0213: the Friends window (Friend Codes)
+ 
+ #if BOOST_OS_LINUX || BOOST_OS_MACOS || BOOST_OS_BSD
+ #include "resource/embedded/resources.h"
+@@ -116,6 +117,7 @@ enum
+ 	MAINFRAME_MENU_ID_TOOLS_TITLE_MANAGER,
+ 	MAINFRAME_MENU_ID_TOOLS_DOWNLOAD_MANAGER,
+ 	MAINFRAME_MENU_ID_TOOLS_EMULATED_USB_DEVICES,
++	MAINFRAME_MENU_ID_TOOLS_SMASH4_FRIENDS,         // patch 0213
+ 	// cpu
+ 	// cpu->timer speed
+ 	MAINFRAME_MENU_ID_TIMER_SPEED_1X = 20700,
+@@ -202,6 +204,7 @@ EVT_MENU(MAINFRAME_MENU_ID_TOOLS_MEMORY_SEARCHER, MainWindow::OnToolsInput)
+ EVT_MENU(MAINFRAME_MENU_ID_TOOLS_TITLE_MANAGER, MainWindow::OnToolsInput)
+ EVT_MENU(MAINFRAME_MENU_ID_TOOLS_DOWNLOAD_MANAGER, MainWindow::OnToolsInput)
+ EVT_MENU(MAINFRAME_MENU_ID_TOOLS_EMULATED_USB_DEVICES, MainWindow::OnToolsInput)
++EVT_MENU(MAINFRAME_MENU_ID_TOOLS_SMASH4_FRIENDS, MainWindow::OnToolsInput)
+ // cpu menu
+ EVT_MENU(MAINFRAME_MENU_ID_TIMER_SPEED_8X, MainWindow::OnDebugSetting)
+ EVT_MENU(MAINFRAME_MENU_ID_TIMER_SPEED_4X, MainWindow::OnDebugSetting)
+@@ -394,6 +397,7 @@ MainWindow::~MainWindow()
+ 	}
+ 
+ 	m_timer->Stop();
++	Smash4FriendsWindow::Shutdown();                // patch 0213: friends see this player offline at once
+ 
+ 	std::unique_lock lock(g_mutex);
+ 	g_mainFrame = nullptr;
+@@ -1561,6 +1565,9 @@ void MainWindow::OnToolsInput(wxCommandEvent& event)
+ 		}
+ 		break;
+ 	}
++	case MAINFRAME_MENU_ID_TOOLS_SMASH4_FRIENDS:   // patch 0213: the Friends window
++		Smash4FriendsWindow::Open(this);
++		break;
+ 	break;
+ 	}
+ }
+@@ -1858,6 +1865,7 @@ void MainWindow::OnTimer(wxTimerEvent& event)
+ {
+ 	Smash4RoomWindow::Poll(this);                   // patch 0162: the netplay room (CEMU_SMASH4_NET_TRANSPORT=iroh)
+ 	Smash4ProfileIconPicker::Poll(this);            // patch 0196: the profile picture's picker (the Profile screen's Mii box)
++	Smash4FriendsWindow::Poll(this);                // patch 0213: Friend Codes (the friends service, this player's presence, the window)
+ 
+ 	if(m_update_available.valid() && future_is_ready(m_update_available))
+ 	{
+@@ -2282,6 +2290,7 @@ void MainWindow::RecreateMenu()
+ 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_TITLE_MANAGER, _("&Title Manager"));
+ 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_DOWNLOAD_MANAGER, _("&Download Manager"));
+ 	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_EMULATED_USB_DEVICES, _("&Emulated USB Devices"));
++	toolsMenu->Append(MAINFRAME_MENU_ID_TOOLS_SMASH4_FRIENDS, _("Smash 4 &friends (Friend Codes)"));   // patch 0213
+ 
+ 	m_menuBar->Append(toolsMenu, _("&Tools"));
+ 
+diff --git a/src/gui/wxgui/Smash4FriendsWindow.cpp b/src/gui/wxgui/Smash4FriendsWindow.cpp
+new file mode 100644
+index 00000000..58ea7ea1
+--- /dev/null
++++ b/src/gui/wxgui/Smash4FriendsWindow.cpp
+@@ -0,0 +1,439 @@
++// Smash 4: Friend Codes, stage 1 (patch 0213): Cemu's Friends window and the friends service's poll (see Smash4FriendsWindow.h)
++#include "wxgui/Smash4FriendsWindow.h"
++#include "wxgui/wxgui.h"
++#include "Cafe/CafeSystem.h"
++#include "Cafe/Smash4/Smash4Friends.h"
++#include "Cafe/Smash4/Smash4Logs.h"
++#include "Cafe/Smash4/Smash4NetName.h"
++#include "Cafe/Smash4/Smash4Probe.h"
++#include "config/ActiveSettings.h"
++
++#include <wx/clipbrd.h>
++#include <wx/dataobj.h>
++#include <wx/font.h>
++#include <wx/sizer.h>
++#include <wx/stattext.h>
++#include <wx/textctrl.h>
++#include <wx/button.h>
++#include <wx/listctrl.h>
++#include <wx/msgdlg.h>
++#include <wx/utils.h>
++#include <wx/filefn.h>
++
++#include <zip.h>
++
++#include <cctype>
++#include <chrono>
++#include <ctime>
++#include <fstream>
++#include <sstream>
++
++Smash4FriendsWindow* Smash4FriendsWindow::s_open = nullptr;
++
++namespace
++{
++	uint64 NowMs()
++	{
++		return (uint64)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++	}
++
++	bool SettingIsOff(const char* v)
++	{
++		if (!v)
++			return false;
++		std::string s(v);
++		for (char& c : s)
++			c = (char)std::tolower((unsigned char)c);
++		return s == "off" || s == "0" || s == "no" || s == "false";
++	}
++
++	// Smash 4 (Wii U): the EUR / USA / JPN title ids
++	bool IsSmash4(uint64 titleId)
++	{
++		const uint32 lo = (uint32)titleId;
++		return (titleId >> 32) == 0x00050000 && (lo == 0x10144F00 || lo == 0x10145000 || lo == 0x10110E00);
++	}
++
++	Smash4Friends::Service* Service()
++	{
++		if (Smash4Friends::Service* s = Smash4Friends::Global())
++			return s;
++		auto s = std::make_unique<Smash4Friends::Service>(ActiveSettings::GetUserDataPath());
++		Smash4Friends::Options o;
++		// CEMU_SMASH4_FRIENDS=off: never started (the window still opens and says so); the relay: CEMU_SMASH4_FRIENDS_RELAY, else the room
++		// link's CEMU_SMASH4_NET_RELAY, else n0's public relays (the environment, else smash4_rollback.ini as Cemu started)
++		o.off = SettingIsOff(Smash4Probe::StartSettingValue("CEMU_SMASH4_FRIENDS"));
++		const char* relay = Smash4Probe::StartSettingValue("CEMU_SMASH4_FRIENDS_RELAY");
++		if (!relay)
++			relay = Smash4Probe::StartSettingValue("CEMU_SMASH4_NET_RELAY");
++		if (relay)
++			o.relay = relay;
++		s->Configure(o);
++		Smash4Friends::SetGlobal(std::move(s));
++		return Smash4Friends::Global();
++	}
++
++	// this player's profile (the room's own name, the save's greeting, the account's Mii) and presence (Cemu / Smash 4 / a room)
++	void UpdateOwn(Smash4Friends::Service* s)
++	{
++		Smash4Friends::Profile p;
++		p.name = Smash4NetName::Get16();
++		p.greeting = Smash4Probe::FriendsOwnGreeting();
++		p.miiOk = Smash4Friends::OwnMii(p.mii);
++		Smash4Friends::Presence pr;
++		const bool smash = CafeSystem::IsTitleRunning() && IsSmash4(CafeSystem::GetForegroundTitleId());
++		if (!smash)
++			Smash4Friends::NoteGameMode(nullptr, 0);   // (a game started later says its own)
++		const std::vector<uint8_t> gm = smash ? Smash4Friends::LastGameMode() : std::vector<uint8_t>();
++		// in a room: the game's presence has join flags (GameMode +0 joinFlagMask, big-endian; 0 when it isn't joinable)
++		const bool room = gm.size() >= 4 && (gm[0] | gm[1] | gm[2] | gm[3]) != 0;
++		pr.state = room ? Smash4Friends::PRESENCE_ROOM : smash ? Smash4Friends::PRESENCE_GAME : Smash4Friends::PRESENCE_CEMU;
++		if (room)
++			pr.gameMode = gm;
++		s->SetOwn(p, pr);
++	}
++
++	std::string ToStd(const wxString& s)
++	{
++		return std::string(s.utf8_str());
++	}
++}
++
++void Smash4FriendsWindow::Poll(wxWindow* parent)
++{
++	static uint64 s_lastOwn = 0;
++	Smash4Friends::Service* s = Service();
++	const uint64 now = NowMs();
++	if (now - s_lastOwn >= 1000)
++	{
++		s_lastOwn = now;
++		UpdateOwn(s);
++		s->Poll();
++	}
++	if (Smash4Friends::TakeWindowRequest())
++		Open(parent);
++	if (s_open)
++		s_open->Reload(false);
++}
++
++void Smash4FriendsWindow::Open(wxWindow* parent)
++{
++	Service();
++	if (!s_open)
++		s_open = new Smash4FriendsWindow(parent);
++	s_open->Reload(true);
++	s_open->Show();
++	s_open->Raise();
++}
++
++void Smash4FriendsWindow::Shutdown()
++{
++	if (Smash4Friends::Service* s = Smash4Friends::Global())
++		s->Stop();
++	s_open = nullptr;   // (the window goes with MainWindow)
++}
++
++Smash4FriendsWindow::Smash4FriendsWindow(wxWindow* parent)
++	: wxDialog(parent, wxID_ANY, _("Smash 4 friends"), wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER)
++{
++	const wxFont mono(wxFontInfo(11).Family(wxFONTFAMILY_TELETYPE));
++	auto* sizer = new wxBoxSizer(wxVERTICAL);
++
++	sizer->Add(new wxStaticText(this, wxID_ANY, _("Your Friend Code (it never changes: give it to a friend once; they add it here, you add theirs):")),
++		0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++	auto* mine = new wxBoxSizer(wxHORIZONTAL);
++	m_myCode = new wxTextCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_READONLY);
++	m_myCode->SetFont(mono);
++	m_myCode->SetMinSize(wxSize(m_myCode->GetTextExtent(wxString('W', 74)).GetWidth(), -1));
++	mine->Add(m_myCode, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
++	m_copy = new wxButton(this, wxID_ANY, _("Copy"));
++	m_copy->Bind(wxEVT_BUTTON, &Smash4FriendsWindow::OnCopy, this);
++	mine->Add(m_copy, 0, wxALIGN_CENTER_VERTICAL);
++	sizer->Add(mine, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++
++	sizer->Add(new wxStaticText(this, wxID_ANY, _("Add Friend: paste your friend's Friend Code:")), 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++	auto* add = new wxBoxSizer(wxHORIZONTAL);
++	m_add = new wxTextCtrl(this, wxID_ANY, wxEmptyString);
++	m_add->SetFont(mono);
++	m_add->Bind(wxEVT_TEXT, &Smash4FriendsWindow::OnCodeText, this);
++	add->Add(m_add, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
++	m_paste = new wxButton(this, wxID_ANY, _("Paste"));
++	m_paste->Bind(wxEVT_BUTTON, &Smash4FriendsWindow::OnPaste, this);
++	add->Add(m_paste, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
++	m_addBtn = new wxButton(this, wxID_ANY, _("Add Friend"));
++	m_addBtn->Bind(wxEVT_BUTTON, &Smash4FriendsWindow::OnAdd, this);
++	m_addBtn->Disable();
++	add->Add(m_addBtn, 0, wxALIGN_CENTER_VERTICAL);
++	sizer->Add(add, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++	m_check = new wxStaticText(this, wxID_ANY, wxEmptyString);
++	sizer->Add(m_check, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++
++	sizer->Add(new wxStaticText(this, wxID_ANY, _("Your friends (you see each other once both of you added the other's code):")), 0,
++		wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++	m_list = new wxListCtrl(this, wxID_ANY, wxDefaultPosition, wxSize(-1, 200), wxLC_REPORT | wxLC_SINGLE_SEL);
++	m_list->AppendColumn(_("Name"), wxLIST_FORMAT_LEFT, 140);
++	m_list->AppendColumn(_("Status"), wxLIST_FORMAT_LEFT, 230);
++	m_list->AppendColumn(_("Greeting"), wxLIST_FORMAT_LEFT, 260);
++	m_list->AppendColumn(_("Code"), wxLIST_FORMAT_LEFT, 80);
++	m_list->Bind(wxEVT_LIST_ITEM_SELECTED, &Smash4FriendsWindow::OnSelect, this);
++	m_list->Bind(wxEVT_LIST_ITEM_DESELECTED, &Smash4FriendsWindow::OnSelect, this);
++	sizer->Add(m_list, 1, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++
++	m_status = new wxStaticText(this, wxID_ANY, wxEmptyString);
++	m_status->SetFont(m_status->GetFont().Bold());
++	sizer->Add(m_status, 0, wxLEFT | wxRIGHT | wxTOP | wxEXPAND, 10);
++
++	auto* buttons = new wxBoxSizer(wxHORIZONTAL);
++	m_remove = new wxButton(this, wxID_ANY, _("Remove"));
++	m_remove->Bind(wxEVT_BUTTON, &Smash4FriendsWindow::OnRemove, this);
++	m_remove->Disable();
++	buttons->Add(m_remove, 0, wxRIGHT, 6);
++	buttons->AddStretchSpacer();
++	m_saveLogs = new wxButton(this, wxID_ANY, _("Save logs"));
++	m_saveLogs->SetToolTip(_("Zips this session's netplay logs (and the one before) into smash4_logs in Cemu's settings folder, to send when "
++		"something went wrong. Your user name and home folder are left out."));
++	m_saveLogs->Bind(wxEVT_BUTTON, &Smash4FriendsWindow::OnSaveLogs, this);
++	buttons->Add(m_saveLogs, 0, wxRIGHT, 6);
++	auto* closeBtn = new wxButton(this, wxID_CLOSE, _("Close"));
++	closeBtn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Hide(); });
++	buttons->Add(closeBtn, 0);
++	sizer->Add(buttons, 0, wxALL | wxEXPAND, 10);
++
++	SetSizerAndFit(sizer);
++	CentreOnParent();
++	Bind(wxEVT_CLOSE_WINDOW, &Smash4FriendsWindow::OnClose, this);
++}
++
++void Smash4FriendsWindow::Reload(bool force)
++{
++	Smash4Friends::Service* s = Service();
++	if (force)
++	{
++		std::string why;
++		const std::string code = s->EnsureCode(why);   // the window's first open makes the key
++		m_myCode->ChangeValue(code.empty() ? wxString::FromUTF8(why) : wxString::FromUTF8(code));
++		m_copy->Enable(!code.empty());
++		s->Poll();
++	}
++	const Smash4Friends::ServiceView v = s->View();
++	if (!force && v.updates == m_shownUpdates)
++		return;
++	m_shownUpdates = v.updates;
++	if (!v.myCode.empty() && ToStd(m_myCode->GetValue()) != v.myCode)
++		m_myCode->ChangeValue(wxString::FromUTF8(v.myCode));
++	const std::string selected = [&] {
++		const long i = m_list->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
++		return i >= 0 && (size_t)i < m_rowCodes.size() ? m_rowCodes[i] : std::string();
++	}();
++	m_list->Freeze();
++	m_list->DeleteAllItems();
++	m_rowCodes.clear();
++	for (const auto& f : v.friends)
++	{
++		const long row = m_list->InsertItem(m_list->GetItemCount(), f.name.empty() ? _("(no name yet)") : wxString::FromUTF8(f.name));
++		std::string status = f.Status();
++		if (f.state == Smash4Friends::FRIEND_ONLINE && f.rttMs >= 0)
++			status += " (" + std::to_string(f.rttMs) + " ms)";
++		m_list->SetItem(row, 1, wxString::FromUTF8(status));
++		m_list->SetItem(row, 2, wxString::FromUTF8(f.greeting));
++		m_list->SetItem(row, 3, wxString::FromUTF8(f.tag));
++		m_rowCodes.push_back(f.code);
++		if (f.code == selected)
++			m_list->SetItemState(row, wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED);
++	}
++	m_list->Thaw();
++	std::string line = v.StatusLine();
++	if (v.refused)
++		line += "\n" + std::to_string(v.refused) + " connection" + (v.refused == 1 ? "" : "s") + " from a code not in your list refused (someone added your "
++			"code; add theirs to see each other)";
++	m_status->SetLabel(wxString::FromUTF8(line));
++	m_remove->Enable(m_list->GetSelectedItemCount() > 0);
++	CheckTyped();
++	Layout();
++}
++
++void Smash4FriendsWindow::CheckTyped()
++{
++	const std::string typed = ToStd(m_add->GetValue());
++	if (typed.find_first_not_of(" \t\r\n") == std::string::npos)
++	{
++		m_check->SetLabel(wxEmptyString);
++		m_addBtn->Disable();
++		return;
++	}
++	const std::string why = Service()->CheckCode(typed);
++	m_check->SetLabel(why.empty() ? _("The code looks right: press Add Friend.") : wxString::FromUTF8("Not a good code yet: " + why));
++	m_addBtn->Enable(why.empty());
++}
++
++void Smash4FriendsWindow::OnCodeText(wxCommandEvent&)
++{
++	CheckTyped();
++}
++
++void Smash4FriendsWindow::OnCopy(wxCommandEvent&)
++{
++	if (wxTheClipboard->Open())
++	{
++		wxTheClipboard->SetData(new wxTextDataObject(m_myCode->GetValue()));
++		wxTheClipboard->Close();
++		m_check->SetLabel(_("Your code is copied: paste it to your friend (Discord, a message: Ctrl+V)."));
++	}
++}
++
++void Smash4FriendsWindow::OnPaste(wxCommandEvent&)
++{
++	if (wxTheClipboard->Open())
++	{
++		wxTextDataObject data;
++		if (wxTheClipboard->GetData(data))
++			m_add->SetValue(data.GetText().Strip(wxString::both));
++		wxTheClipboard->Close();
++	}
++}
++
++void Smash4FriendsWindow::OnAdd(wxCommandEvent&)
++{
++	std::string why;
++	if (Service()->Add(ToStd(m_add->GetValue()), why))
++	{
++		m_add->ChangeValue(wxEmptyString);
++		Service()->Poll();
++		Reload(true);
++		m_check->SetLabel(_("Added. They show here as online once they have added your code too (and Cemu runs on their PC)."));
++	}
++	else
++		m_check->SetLabel(wxString::FromUTF8("Not added: " + why));
++}
++
++void Smash4FriendsWindow::OnRemove(wxCommandEvent&)
++{
++	const long i = m_list->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
++	if (i < 0 || (size_t)i >= m_rowCodes.size())
++		return;
++	const wxString name = m_list->GetItemText(i, 0);
++	if (wxMessageBox(wxString::Format(_("Remove %s from your friends? They won't see you any more (until you add their code again)."), name),
++		_("Remove friend"), wxYES_NO | wxICON_QUESTION, this) != wxYES)
++		return;
++	Service()->Remove(m_rowCodes[i]);
++	Reload(true);
++}
++
++void Smash4FriendsWindow::OnSelect(wxListEvent&)
++{
++	m_remove->Enable(m_list->GetSelectedItemCount() > 0);
++}
++
++// Save logs: this session's files and the newest earlier session's, plus Cemu's log.txt and the friends log, into smash4_logs/; the text
++// files' user name and home folder scrubbed (binary files as they are; crash dumps left out: large, and they hold the process's memory)
++void Smash4FriendsWindow::OnSaveLogs(wxCommandEvent&)
++{
++	const fs::path folder = ActiveSettings::GetUserDataPath();
++	std::vector<std::pair<fs::path, std::string>> files;   // (file, name in the zip)
++	for (auto& f : Smash4Logs::SessionFiles(folder))
++		files.emplace_back(f, "this_session/" + f.filename().string());
++	const auto sessions = Smash4Logs::Sessions(folder);
++	if (!sessions.empty())
++	{
++		std::error_code ec;
++		for (fs::directory_iterator it(sessions[0], ec), end; !ec && it != end; it.increment(ec))
++			if (it->is_regular_file(ec))
++				files.emplace_back(it->path(), "earlier_session_" + sessions[0].filename().string() + "/" + it->path().filename().string());
++	}
++	for (const char* n : { "log.txt", "smash4_friends.log" })
++	{
++		std::error_code ec;
++		if (fs::exists(folder / n, ec))
++			files.emplace_back(folder / n, n);
++	}
++	const std::string home = ToStd(wxGetHomeDir()), user = ToStd(wxGetUserId());
++	const std::time_t t = std::time(nullptr);
++	char stamp[32] = {};
++	std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&t));
++	std::error_code ec;
++	fs::create_directories(folder / "smash4_logs", ec);
++	const fs::path zipPath = folder / "smash4_logs" / (std::string("smash4_logs_") + stamp + ".zip");
++	const fs::path partPath = zipPath.string() + ".partial";
++	wxBusyCursor busy;   // (a long evening's checksums take a few seconds; the game runs on)
++	fs::remove(partPath, ec);
++	// one file at a time: each read whole first (a snapshot: the probe log and the checksums may still be written to), the archive
++	// closed after each, so at most one file is held in memory
++	size_t added = 0, skipped = 0;
++	for (auto& [path, name] : files)
++	{
++		std::error_code e2;
++		const uint64 size = fs::file_size(path, e2);
++		if (path.extension() == ".dmp" || e2 || size > (600ull << 20))
++		{
++			skipped++;
++			continue;
++		}
++		auto data = std::make_unique<std::string>();
++		{
++			std::ifstream f(path, std::ios::binary);
++			if (!f)
++			{
++				skipped++;
++				continue;
++			}
++			std::stringstream ss;
++			ss << f.rdbuf();
++			*data = ss.str();
++		}
++		// the text files' paths and user name scrubbed (the checksums past 64 MiB hold none: hashes and frame numbers)
++		const bool text = path.extension() == ".txt" || path.extension() == ".log";
++		if (text && data->size() <= (64u << 20))
++			*data = Smash4Logs::Scrub(*data, home, user);
++		int ze = 0;
++		zip_t* za = zip_open(_pathToUtf8(partPath).c_str(), ZIP_CREATE, &ze);
++		if (!za)
++		{
++			skipped++;
++			continue;
++		}
++		zip_source_t* src = zip_source_buffer(za, data->data(), data->size(), 0);
++		if (!src || zip_file_add(za, name.c_str(), src, ZIP_FL_OVERWRITE | ZIP_FL_ENC_UTF_8) < 0)
++		{
++			if (src)
++				zip_source_free(src);
++			zip_discard(za);
++			skipped++;
++			continue;
++		}
++		if (zip_close(za) < 0)
++		{
++			zip_discard(za);
++			skipped++;
++			continue;
++		}
++		added++;
++	}
++	if (added == 0)
++	{
++		fs::remove(partPath, ec);
++		wxMessageBox(_("There are no logs to save yet (or they couldn't be read)."), _("Save logs"), wxOK | wxICON_INFORMATION, this);
++		return;
++	}
++	fs::rename(partPath, zipPath, ec);
++	if (ec)
++	{
++		fs::remove(partPath, ec);
++		wxMessageBox(_("Couldn't write the zip in smash4_logs."), _("Save logs"), wxOK | wxICON_ERROR, this);
++		return;
++	}
++	wxMessageBox(wxString::FromUTF8("Saved " + std::to_string(added) + " file" + (added == 1 ? "" : "s") + (skipped ? " (" + std::to_string(skipped) +
++		" left out)" : std::string()) + ":\n" + _pathToUtf8(zipPath) + "\n\nSend this file. The folder opens now."), _("Save logs"), wxOK | wxICON_INFORMATION, this);
++	wxLaunchDefaultApplication(wxString::FromUTF8(_pathToUtf8(zipPath.parent_path())));
++}
++
++void Smash4FriendsWindow::OnClose(wxCloseEvent& event)
++{
++	if (event.CanVeto())
++	{
++		Hide();
++		event.Veto();
++		return;
++	}
++	s_open = nullptr;
++	event.Skip();
++}
+diff --git a/src/gui/wxgui/Smash4FriendsWindow.h b/src/gui/wxgui/Smash4FriendsWindow.h
+new file mode 100644
+index 00000000..eb5aaa5f
+--- /dev/null
++++ b/src/gui/wxgui/Smash4FriendsWindow.h
+@@ -0,0 +1,55 @@
++#pragma once
++
++// Smash 4: Friend Codes, stage 1 (patch 0213; docs/friend-codes.md in the Smash4ModdingTests repository): Cemu's Friends window.
++// It shows this player's Friend Code (Copy), takes a friend's code (Paste / Add, checked as it is typed), lists the friends with their
++// name, greeting and state (online in Cemu / playing Smash 4 / in a room, offline, waiting for them to add your code) with Remove, and
++// Save logs (this session's logs and the newest earlier one zipped, user names and home paths scrubbed). It opens from Cemu's menu
++// (Tools > Smash 4 friends) and, once the data package is in (stage 1b), from the game's Online menu's Add Friend button.
++// MainWindow's timer calls Poll: it also runs the friends service (Smash4Friends::Global: started once there is a key),
++// keeps this player's profile (Smash4NetName's name, the save's greeting, the account's Mii) and presence current, all without a bat.
++#include <wx/dialog.h>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++class wxStaticText;
++class wxTextCtrl;
++class wxButton;
++class wxListCtrl;
++class wxListEvent;
++
++class Smash4FriendsWindow : public wxDialog
++{
++public:
++	static void Poll(wxWindow* parent);
++	static void Open(wxWindow* parent);
++	static void Shutdown();          // Cemu closes: friends see this player offline at once
++
++private:
++	explicit Smash4FriendsWindow(wxWindow* parent);
++	void Reload(bool force);   // (not Refresh: that is wxWindow's)
++	void CheckTyped();
++	void OnCopy(wxCommandEvent& event);
++	void OnPaste(wxCommandEvent& event);
++	void OnAdd(wxCommandEvent& event);
++	void OnRemove(wxCommandEvent& event);
++	void OnSaveLogs(wxCommandEvent& event);
++	void OnCodeText(wxCommandEvent& event);
++	void OnSelect(wxListEvent& event);
++	void OnClose(wxCloseEvent& event);
++
++	wxTextCtrl* m_myCode = nullptr;
++	wxButton* m_copy = nullptr;
++	wxTextCtrl* m_add = nullptr;
++	wxButton* m_paste = nullptr;
++	wxButton* m_addBtn = nullptr;
++	wxStaticText* m_check = nullptr;
++	wxListCtrl* m_list = nullptr;
++	wxButton* m_remove = nullptr;
++	wxButton* m_saveLogs = nullptr;
++	wxStaticText* m_status = nullptr;
++	uint32_t m_shownUpdates = 0xFFFFFFFF;
++	std::vector<std::string> m_rowCodes;
++
++	static Smash4FriendsWindow* s_open;
++};
