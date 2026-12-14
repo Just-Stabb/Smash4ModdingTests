@@ -11702,6 +11702,15 @@ Checked here (0227):
   it). The box's contents fit (178 of 188 px at 720p, 532 of 564 at 4K), with no overlap.
 - Fresh tree from a74f978 (archived, Cemu 29f2f1f): 120 patches applied, 0 of 3533 sites differ and 0 ERROR (vanilla, be400445),
   305 bats 0 ERROR, the store test all passed, the net mapping test all passed, `run_friends_test.sh` 0 failures.
+- Regenerated after 0224 - 0226 (on 8c81f69): `Smash4RoomMatch.inl`'s forward declarations now follow 0225's `WpSummary`. The chain
+  0101 - 0227 applies in `LC_ALL=C` order (123 patches). No 0227 word is at or near 0225's hooks (W1 0x028EA2AC, T1 0x028EA42C,
+  T2 0x028EA44C, P1 0x0290BBD4), and no other patch's table names any of 0227's 13 addresses. `check_gameplay_sites.py`: 0 of 3597
+  differ in the three exes (0225's 64 entries and 0227's 13 both in); `check_loaded_words.py` 0 ERROR.
+  - **The merge's test file, repaired**: `rollback_store_test.cpp` from the merges didn't compile, because 0225 / 0226 / 0227's test
+    functions were interleaved. The three were taken whole from their own commits (ddeaa70, 4dc50ae, a74f978), with nothing else
+    added or lost.
+  - **0224's place in `main()`**: TestAddFriendColour0224 is back before TestFriendRoomShown0223, as 0224 had it. 0223's test
+    leaves `s_log` open, so after it 0224's log lines went to 0223's file and three of its checks failed.
 - Needs the game: the box on the real select at 720p and 4K; ZR / ZL changing it on the GamePad and a Pro Controller; nothing else
   on the screen reacting to them; the value at the next match (the log line), on both PCs.
 

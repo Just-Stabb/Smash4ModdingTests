@@ -516,10 +516,10 @@ index 00000000..ff7c74eb
 +	return true;
 +}
 diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
-index fe8924ea..284d02ae 100644
+index e8611e88..7c116f23 100644
 --- a/src/Cafe/Smash4/Smash4Probe.cpp
 +++ b/src/Cafe/Smash4/Smash4Probe.cpp
-@@ -20734,6 +20734,7 @@ namespace Smash4Probe
+@@ -20801,6 +20801,7 @@ namespace Smash4Probe
  
  	static std::string s_netLastLog;                  // GekkoNet's / the session's last log line (a failed start's reason)
  
@@ -527,7 +527,7 @@ index fe8924ea..284d02ae 100644
  	// a battle session starts (Det_StartSession): the virtual reads' state anew
  	static void RbNetBattleStart()
  	{
-@@ -20760,6 +20761,7 @@ namespace Smash4Probe
+@@ -20827,6 +20828,7 @@ namespace Smash4Probe
  		s_netLateReadFrame = ~0ull;
  		if (s_netDelayBase)
  			s_netCfg.delay = s_netDelayBase - 1;      // 0137: an earlier battle's raised delay back to the setting's
@@ -535,7 +535,7 @@ index fe8924ea..284d02ae 100644
  		s_padCall[0] = RbPadCall();
  		s_padCall[1] = RbPadCall();
  		s_netSeenFrame = ~0ull;
-@@ -32220,6 +32222,7 @@ namespace Smash4Probe
+@@ -32321,6 +32323,7 @@ namespace Smash4Probe
  	static void BmSummary(std::ofstream& f);           // 0209 (Smash4Music.inl, below): a netplay battle's music pick
  	static void BmInstall();
  	static void BmRegisterHLE();
@@ -543,7 +543,7 @@ index fe8924ea..284d02ae 100644
  	static void ScFrame();                             // 0195 (Smash4Stages.inl, below): the room's stage choice
  	static void ScOnPlanMsg(const std::vector<uint8>& d);   // 0195: the room link's 'P' (s_fp7Mu held)
  	static void ScOnPeerGoneLocked();
-@@ -32310,6 +32313,8 @@ namespace Smash4Probe
+@@ -32411,6 +32414,8 @@ namespace Smash4Probe
  		if (s_fpLevel >= 6)
  			StSummary(f);                             // 0188
  		BmSummary(f);                                 // 0209
@@ -552,7 +552,7 @@ index fe8924ea..284d02ae 100644
  	}
  
  	// the ladder of how far the run got (the summary's "got as far as")
-@@ -37090,6 +37095,7 @@ namespace Smash4Probe
+@@ -37191,6 +37196,7 @@ namespace Smash4Probe
  #include "Cafe/Smash4/Smash4RoomMatch.inl"         // patch 0187: the room's Quit back to the select, the waiting stage's probe
  #include "Cafe/Smash4/Smash4Stages.inl"            // patch 0188: Miiverse in the room, Minecraft World's biome, the per-match seeds
  #include "Cafe/Smash4/Smash4Music.inl"             // patch 0209: a netplay battle's music pick the same on both PCs
@@ -585,20 +585,20 @@ index 50e748b4..34ca3d2a 100644
  	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
  	// buffers (the status, the error word; 0: none), whether Cemu has a controller there (netplay's virtual reads)
 diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
-index 9d52da5a..e13b360e 100644
+index bf19eb58..c0b7f698 100644
 --- a/src/Cafe/Smash4/Smash4RoomMatch.inl
 +++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
-@@ -843,6 +843,9 @@ static void HLE_PeEnd(PPCInterpreter_t* hCPU);       // 0206 E1 / E2 / W2 (below
- static void PeInstall();
+@@ -844,6 +844,9 @@ static void PeInstall();
  static void PeRulesFrame(uint32 phase);
  static void PeSummary(std::ofstream& f);
+ static void WpSummary(std::ofstream& f);           // 0225 (Smash4WaitingPlates.inl)
 +static void DsInstall();                            // 0227 (Smash4LobbyDelay.inl, below): the friend lobby's input delay
 +static void HLE_DsFrame(PPCInterpreter_t* hCPU);
 +static uint8 RmmStartDelay(float mine, float theirs);
  static void HLE_RcBuild(PPCInterpreter_t* hCPU);
  static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
  static void HLE_RcPlace(PPCInterpreter_t* hCPU);
-@@ -1091,8 +1094,7 @@ static void RmmSendStartLocked(const char* when)
+@@ -1092,8 +1095,7 @@ static void RmmSendStartLocked(const char* when)
  	if (st.rttMinUs >= 1000000000u)
  		st.rttMinUs = 0;
  	st.stable = s_rmmRtt.Stable() && s_rmmPeerStable ? 1 : 0;
@@ -608,7 +608,7 @@ index 9d52da5a..e13b360e 100644
  	const std::vector<uint8_t> d = StartMake(st);
  	if (!s_fp7Link->Send(d.data(), d.size()))
  	{
-@@ -1110,7 +1112,8 @@ static void RmmSendStartLocked(const char* when)
+@@ -1111,7 +1113,8 @@ static void RmmSendStartLocked(const char* when)
  		"stage choice {}; their hash 0x{:016x}); the delay {} ({}: the room's round trip {} here ({} samples, {}), {} on the other PC ({} samples, "
  		"{}): the larger {}); {}", RbFpSecs(), when, st.k, st.serial, st.seed, from, st.epoch, st.k, st.clockSeed, st.port1, st.port2,
  		s_rmrLastRules, rulesFrom, st.stageChoice <= 2 ? StageModeName((StageMode)st.stageChoice) : "none", st.rulesHash,
@@ -618,7 +618,7 @@ index 9d52da5a..e13b360e 100644
  		s_rmmRtt.Stable() ? "stable" : "NOT stable", RmmMs(st.guestRttUs), st.guestSamples, s_rmmPeerStable ? "stable" : "NOT stable", RmmMs(st.rttUs),
  		st.stable ? "both stable: the session starts without 0145's hold" : "not both stable: the session holds as 0145's (its own pings)");
  }
-@@ -1671,7 +1674,8 @@ static void RmmSessionCfg(Smash4Net::Config& cfg)
+@@ -1672,7 +1675,8 @@ static void RmmSessionCfg(Smash4Net::Config& cfg)
  		"other PC's)", RbFpSecs(), s_rmmAg.k, cfg.presetRttMs > 0.f ? fmt::format("NO hold (0145's {} ms skipped): the room's round trip {} "
  		"(least {}) is the hold's, the start agreed in one round trip", s_cdHoldMs, RmmMs(s_rmmAg.rttUs), RmmMs(s_rmmAg.rttMinUs)) :
  		fmt::format("0145's hold ({} ms; the room's round trip {})", cfg.holdMs, s_rmmAg.stable ? "stable but no hold configured" : "not stable"),
@@ -628,7 +628,7 @@ index 9d52da5a..e13b360e 100644
  		s_rmmFirstCs);
  }
  static bool RmmHoldDelay(uint32_t& d)
-@@ -1821,6 +1825,7 @@ static void RmmInstall()
+@@ -1822,6 +1826,7 @@ static void RmmInstall()
  	InInstall();                                   // 0204: the battle observer's start keeps the input manager local
  	RoInstall();                                   // 0205: the host keeps the Rules after a room match; the places' pads
  	PeInstall();                                   // 0206: a room match's end from the pause menu on both PCs
@@ -636,7 +636,7 @@ index 9d52da5a..e13b360e 100644
  }
  
  static void RmmRegisterHLE()
-@@ -1842,6 +1847,7 @@ static void RmmRegisterHLE()
+@@ -1843,6 +1848,7 @@ static void RmmRegisterHLE()
  	osLib_addFunction("smash4probe", "roOwner", HLE_RoOwner);   // 0205 R1
  	osLib_addFunction("smash4probe", "roPlace", HLE_RoPlace);   // 0205 R2
  	osLib_addFunction("smash4probe", "peEnd", HLE_PeEnd);       // 0206 E1
