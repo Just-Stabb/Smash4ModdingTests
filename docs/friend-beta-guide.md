@@ -239,6 +239,39 @@ the character select together (with the 0205 build only the player who paused we
 send both zips. (`CEMU_SMASH4_ROOM_END=game` in the bat brings the one-sided end back, for testing only.) If the rules look wrong when a
 match starts, note what the character select's top bar showed on each PC and send both zips.
 
+## 6f. Using Steam Input (a controller that only works through Steam): the F6 _steam bats
+
+Steam Input only reaches a program that Steam starts itself. A bat added to Steam doesn't work: the bat starts Cemu through a
+command window, and Steam doesn't pass the controller on to it. So for the With Friends room there are two more bats,
+**F6_host_steam.bat** and **F6_join_steam.bat**: they do everything F6_host.bat / F6_join.bat do (your name, the room's settings,
+the logs renamed and zipped at the end), but **you start Cemu from Steam** when the bat says so. The other player can use the
+normal F6 bat or their own _steam bat: it is the same room.
+
+Once:
+
+1. In Steam: **Add a Game > Add a Non-Steam Game...** (bottom left of the Library; or the menu Games > Add a Non-Steam Game to My
+   Library). Browse to the kit's folder and pick its **Cemu.exe** (the one next to the F6 bats, not your normal Cemu), then Add
+   Selected Programs. Don't add the bat.
+2. In the Library, right-click Cemu > **Properties > Controller**: set the override to **Enable Steam Input**.
+3. Start Cemu from Steam (without a bat), Options > Input settings, **Controller 1**: emulated controller **Wii U Pro Controller**,
+   API **XInput**, and pick the controller Steam makes (it shows as an Xbox controller). Map the buttons, save, close Cemu.
+
+Each time:
+
+1. Double-click **F6_host_steam.bat** (the host) or **F6_join_steam.bat** (the guest) in the kit's folder, as usual (not from Steam).
+   Type your name or press Enter, as with the F6 bats.
+2. When the window says **NOW START CEMU FROM STEAM**, start Cemu from your Steam Library. The window sees it start (and checks it is
+   the kit's Cemu.exe). Then play as with the F6 bats: the steps the window showed above.
+3. **Leave the bat's window open.** When you close Cemu it removes the settings file and zips the logs (F6H_logs.zip or
+   F6J_logs.zip), as the F6 bats do. Send that zip.
+
+If the window says **Cemu is running already**, close Cemu and press R. To give up while it waits, press **Q**. If it says **the Cemu
+that started is NOT the one next to this window**, your Steam shortcut points at another Cemu: in Steam, Properties, set Target to
+the Cemu.exe the window names (and Start In to its folder). The bat writes the room's settings to `smash4_rollback.ini` next to
+Cemu.exe while it runs (a Cemu started by Steam gets nothing else from the bat). If you closed the bat's window before Cemu, that file
+stays and a Cemu started on its own would open in the room mode, offline: run any F6 bat once (it removes it) or delete the file. If
+you keep your own `smash4_rollback.ini` there, the bat sets it aside as `smash4_rollback.ini.before_steam` and puts it back.
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

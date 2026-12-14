@@ -330,7 +330,8 @@ Phase 1 of the rollback plan (`docs/rollback-netplay.md`, "Phase 1"). The user's
 `smash4_rollback.ini` next to `Cemu.exe` (or the file `CEMU_SMASH4_INI` names): one `NAME=value` per line,
 `#` or `;` for comments, a leading `set ` is ignored (so lines copied from a command prompt work). The log's
 `settings file ...` line says which file was read. Example: `cemu/smash4_rollback.ini.example` (it's in the
-build's artifact too).
+build's artifact too). 0207: the settings read before the game starts (the With Friends level, the GPU settings, the write-watch) come
+from the file as it was when Cemu started, and a setting read before the game's install takes that file too (section "0207").
 
 | setting | what |
 |---|---|
@@ -3829,6 +3830,8 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_RB_TEARDOWN_GUARD` | on (default), `0` / `off` | 0142: the model teardown's and destructors' vtable loads (15 sites) checked in a session: a member whose object isn't readable, whose vtable isn't in the game's read-only data or whose release isn't code is left, not released (leaked; counted, the first 16 logged) |
 | `CEMU_SMASH4_RB_QUARANTINE` | `on` (default; 0144: `keep` for host / join when unset), `keep`, `0` / `off` | 0142: NU's graphics allocator's frees of rendering-area blocks by the logic thread while rollbacks run, or in the probe's calls, held until out of reach and 4 saves past the last batch that went back past them, then made; `on`: the held bytes poisoned (0xDEADB10C) and compared at the release; `keep`: left as they are, a copy compared; a second free not made (a double free); a taken-back free the re-run doesn't make given back to the game; `0`: the frees are the game's |
 | `CEMU_SMASH4_RB_QUARANTINE_MB` | 1 - 256, default 16 | 0142: the most bytes the quarantine holds; past it the oldest are freed early (logged) |
+| `CEMU_SMASH4_RB_ITEM_PIN` | on (default), `0` / `off` | 0208: during a rollback session an item kind (an Assist Trophy's character, a Poke Ball's Pokemon, any item) stays loaded after its last instance goes, to the battle's end: no file resource heap frees (0122's barrier) mid-match, no load again; `0`: the game's 5-frame unload |
+| `CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB` | 0 - 1024, default 32 | 0208: below this much free in the file resource heap an unload goes as the game's |
 | `CEMU_SMASH4_RB_FACE_GPU` | on (default), `0` / `off` | 0142: the bone-bound parts' matrix blocks and the palettes' elements recorded and looked up in Latte's draws: which palette epoch the GPU drew each actor's parts with against its body (measured only) |
 | `CEMU_SMASH4_RB_CM_KEEP`, `CEMU_SMASH4_RB_LAST_RENDER`, `CEMU_SMASH4_RB_CM_GUARD` | host / join, when unset (0144): `0`, `0` (on only with the keep set on), `1`; elsewhere 0131's / 0133's defaults (on, on, on) | 0144: run 72's draw path (run 86's N10B) by default in a game session: NU's command buffer not kept with the save points, the batch's last re-run render not made, the node / item guards on. Any of the three set: the bat's settings (the rest 0144's); `CEMU_SMASH4_RB_CM_KEEP=1` is the old path for an A / B. The startup line `[rb] 0144: the draw path: ...` says which and why |
 | `CEMU_SMASH4_RB_CM_RETIRE_FIX` | on (default), `0` / `off` | 0144: with `CEMU_SMASH4_RB_CM_KEEP=1`, 0131's put-back retires the live list's nodes it drops first (their vt +0x24, as the hand-over would; no guest thread: counted as leaked) and puts the save point's retire list back with only its nodes not retired since (relinked, the CommandInitialState head kept); `off`: 0131's put-back as it was (its update nodes retired twice). The retire counter runs on every path either way |
@@ -7013,7 +7016,8 @@ while the probe is on; no rpx change.
 
 - **The setting.** `CEMU_SMASH4_NET_FRIENDS_PROBE` = `1` (`on`, `log`; any other value is read as 1 and logged) / `2` (`login`) / unset
   or `0` / `off` (the default). It is read **from the environment only** (F5_probe.bat): Cemu's online mode is decided when an account
-  loads, before the probe's settings file is read, and a value in `smash4_rollback.ini` is logged and ignored. Netplay isn't started
+  loads, before the probe's settings file is read, and a value in `smash4_rollback.ini` is logged and ignored. (0207: also from
+  `smash4_rollback.ini` as it was when Cemu started; a change after that is logged and not taken. See "0207".) Netplay isn't started
   with it: a `CEMU_SMASH4_NET` is logged (`CEMU_SMASH4_NET=... ignored: the With Friends probe ... runs without netplay`) and treated as
   off, so 0157 / 0164's Online redirect isn't placed and the Online press is the game's own (key 9, the root's state 0x2A,
   `WifiViewTopScene`). `CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT` (seconds, default 45, 5 to 600): the watchdog.
@@ -10232,6 +10236,199 @@ game's receiver doesn't set +0x36); that the pausing PC's own +0x196 / +0x195 an
 as in the base game) don't matter after the end; whether the result 5 path (and its extra 0x02818EC8 call at 0x02858F24, left as is)
 can happen in a room at all.
 
+### 0207: every F6 setting from `smash4_rollback.ini` (Cemu started by Steam for Steam Input; F6_host_steam.bat, F6_join_steam.bat)
+
+A tester's controller only works through Steam Input. Steam Input reaches a program Steam starts itself: with F6_host.bat added to
+Steam, Steam starts cmd, and the bat's `start "" /wait Cemu.exe` gets no Steam Input. A Cemu.exe that Steam starts directly gets
+none of the bat's environment, and the F6 bats pass every setting that way. Most settings were already read from the environment,
+then `smash4_rollback.ini` (0105's `Setting()`). A few were environment-only, because they are read before the game's install, where
+`LoadSettingsFile` runs: `CEMU_SMASH4_NET_FRIENDS_PROBE` (the F6 room's level 7) is read when Cemu's account loads
+(`ActiveSettings::IsOnlineEnabled` -> `FriendsProbeLevel`: Cemu offline for the room), 0129's GPU settings when the Vulkan device is
+made, and 0007's write-watch at `memory_init`.
+
+**What 0207 does (Cemu).** Nothing in a battle, on the wire or in the game's memory changes; no input delay or buffering is added.
+- **The file as Cemu started** (`StartSetting`): the environment, else `smash4_rollback.ini` next to Cemu.exe (or `CEMU_SMASH4_INI`'s
+  file) read once, at the first setting read after Cemu's paths are set (`ActiveSettings::SetPaths`; before that nothing is taken and
+  a later read takes it), under a mutex, never re-read in the run. It is read by `FriendsProbeLevel`'s first call (the account's load)
+  and by `RbFpReadSettings` (the level kept for the whole run: Cemu's online mode was decided at its start). `GpuGuardOn`
+  (`CEMU_SMASH4_GPU_GUARD`) and `RbEnvChoice` (`CEMU_SMASH4_GPU_CHECKPOINTS`, `_GPU_DIAG`, `_GPU_ROBUST`) also read it. So does
+  `memory_init`, through `Smash4Probe::StartSettingValue` (`CEMU_SMASH4_WRITEWATCH`). The environment still wins.
+- **`Setting()` before the install**: a setting read before `LoadSettingsFile` has run (the game's install) takes the file as Cemu
+  started. Before 0207 such a read saw no file at all. From the install on, it is the install's file, as before.
+- **The file changed after Cemu started:** the level stays the start's. The install logs `[fp] 0207: CEMU_SMASH4_NET_FRIENDS_PROBE in
+  the settings file (...) changed since Cemu started: not taken ...` (it replaces 0168's "isn't taken: the environment only" line).
+  The install also logs `0207: the settings file as Cemu started (...): N entries ...; the same as now` (or `changed since`).
+- **The normal bats' rule is kept:** they set `CEMU_SMASH4_INI` to a file that doesn't exist (`F6_no_settings_file.ini`), so neither
+  read finds a file and only their environment counts.
+- From 0207 no `CEMU_SMASH4_` setting is environment-only. `CEMU_SMASH4_INI` itself, the file's name, is still read from the
+  environment only.
+- The netplay hello stays 0101-0206: nothing is sent or played differently, so a 0206 PC plays with a 0207 one. The hello's build
+  shows `patches 0101-0207 (protocol 0101-0206)` (0177's words).
+
+**Every setting the F6 bats set, now readable from the file** (both bats, 65 names; the 19 set empty are unset either way):
+`CEMU_SMASH4_PROBE2_OFF`, `_HASH_EVERY`, `_NET_FRIENDS_PROBE` (7; formerly environment-only), `_NET_FRIENDS_ROLE`,
+`_NET_FRIENDS_PROBE_TIMEOUT`, `_NET_FRIENDS_PROBE_TASKS`, `_NET_FRIENDS_PROBE_IDLE`, `_NET_IROH_PATH`, `_NET_IROH_DISCOVERY`,
+`_NET_IROH_PORTMAP`, `_ROOM_MATCH`, `_CHECKSUM`, `_REGIONS`, `_CHECKSUM_BLOCKS`, `_DUMP_GAMEPLAY`, `_GAMEPLAY_VALUES`,
+`_RB_ATTRIB_AT`, `_RB_EFFECTS`, `_NET_PADS`, `_NET_LOCAL_PAD`, `_NET_OTHER_PAD`, `_NET_VIRTUAL_PAD`, `_NET_RESULTS`,
+`_NET_SUDDEN_DEATH`, `_NET_SD_FROM`, `_NET_TAG`, `_NET_COUNTDOWN`, `_NET_HOLD_MS`, `_NET_DELAY`, `_NET_WINDOW`, `_NET_LATE`,
+`_RB_BONEBUF_GUARD`, `_RB_BONEBUF_SCAN`, `_RB_BONE_REDO`, `_RB_FACE_WAIT`, `_RB_TEARDOWN_GUARD`, `_RB_QUARANTINE`,
+`_RB_QUARANTINE_MB`, `_RB_FACE_GPU`, `_RB_CM_KEEP`, `_RB_CM_GUARD`, `_RB_CM_RETIRE_FIX`, `_RB_MARKER`, `_GPU_IB_GUARD`,
+`_RB_GPU_STALL_MS`, `_RB_LAST_RENDER`; set empty (unset): `_NET_NAME`, `_NET_CODE`, `_NET_RELAY`, `_SEED`, `_CLOCKSEED`,
+`_NET_RECORD`, `_NET`, `_NET_TRANSPORT`, `_NET_MATCH`, `_NET_STAGE`, `_NET_OTHER_PANEL`, `_NET_CSS`, `_NET_ENTRY`, `_NET_ROOM`,
+`_NET_SIM`, `_NET_REPLAY`, `_TAPE`, `_TAPE_FILE`, `_CHECKSUM_REF`. Besides those, the GPU settings `CEMU_SMASH4_GPU_GUARD`,
+`_GPU_CHECKPOINTS`, `_GPU_DIAG`, `_GPU_ROBUST` and `CEMU_SMASH4_WRITEWATCH` were environment-only too and now read the start's file.
+
+**The bats.** `F6_host_steam.bat` / `F6_join_steam.bat` run `F6_host.bat` / `F6_join.bat` with the argument `steam` (one copy of the
+prompts and settings). In that mode the bat does everything it did, then, in place of `start "" /wait Cemu.exe`:
+1. A Cemu.exe running (`tasklist`): "Cemu is running already", R when closed / Q to stop.
+2. Its own `smash4_rollback.ini` next to Cemu.exe (no `# F6 Steam` first line) is moved to `smash4_rollback.ini.before_steam`. If both
+   files are there already, it stops and says to keep one.
+3. The file is written: a `# F6 Steam run <token>` comment, then `set CEMU_SMASH4_` (cmd's list of the bat's settings: NAME=value,
+   the empty ones absent as unset; redirected first, so no space reaches the prefix) without `CEMU_SMASH4_INI`. It is checked for
+   `CEMU_SMASH4_NET_FRIENDS_PROBE=7`; else "couldn't write".
+4. "NOW START CEMU FROM STEAM", with the Cemu.exe Steam has to start. It polls `tasklist` every 2 s (`choice /t 2`: Q gives up, the
+   file removed). A Cemu setting in Windows' own environment is named, since it reaches a Steam-started Cemu over the file.
+5. Cemu started: its path (PowerShell `Get-Process`, as the bats' zip uses PowerShell) must have this run's file next to it (the token).
+   Else "the Cemu that started is NOT the one next to this window", started and expected paths, how to fix Steam's Target / Start In;
+   it waits for that Cemu to close and goes back to 4. No path read: said, not checked.
+6. It polls until no Cemu.exe runs (2 s), removes the file (only one whose first line is `# F6 Steam`), puts a set-aside file back, and
+   goes on to the usual F6H_ / F6J_ renames and zip.
+Every F6 bat (Steam or not) first removes an F6 Steam file left by a window closed before its Cemu, when no Cemu runs. The workflow
+ships both _steam bats in the friend kit. `tools/bat_paren_check.py` (the workflow's and the fresh test's bat check) now also checks every
+goto / call label and the _steam bats (the base bat next to them, run with `steam`, its Steam labels; F6_host's and F6_join's Steam
+runs the same but for the role).
+
+Checked here (0207):
+- `rollback_store_test.cpp` `TestSettings0207`:
+  - Cemu's paths not set: nothing taken.
+  - For each F6 bat, its `set CEMU_SMASH4_...` lines run as the bat's environment (CEMU_SMASH4_INI missing) and as the file the _steam
+    bat writes, with no environment: level 7 at the account's load. Each of the 65 settings reads the same before the install (the
+    start's file) and at it (`LoadSettingsFile`). `RbNetReadSettings` logs the same lines.
+  - The environment wins (a role, the level 0).
+  - The file changed or removed after Cemu started: still 7, logged.
+  - The GPU settings and the write-watch from the start's file; kept when the file changes; the environment wins.
+  - The normal bats' missing file: nothing read, level 0.
+- `bat_paren_check.py`: 302 bats, 0 ERROR; a missing label, a _steam bat without its base and host / join Steam runs that differ each
+  give an ERROR.
+- MMU.cpp syntax-checked with g++ (its new include); the whole patch builds with the store test.
+
+**Unconfirmed until a run (nothing here runs Windows or Steam):** that Steam Input reaches Cemu started from Steam's non-Steam
+shortcut (the user's report says it does); the bats' cmd flow on Windows (`choice`, `tasklist`, `findstr`, the PowerShell path, the
+`set CEMU_SMASH4_` list; read, not run); that the Steam virtual controller shows in Cemu's XInput list; the Steam menu names in the
+guide.
+
+### 0208: the item resources' unloads held for a rollback session (a Poke Ball's Pokemon / an Assist Trophy mid-match)
+
+The report: a desync "after Link shot an arrow" in a group of matches on kit 0205, with items on (frequency 2). The logs show:
+- **Host:** `[rb] rollback at frame 4107 skipped: the file resource heap (control block 0x10577064, ...) allocated or freed since
+  save point 4106 ... (0122)`. The correction brought other inputs and was declined. GekkoNet's desync came at session frame 4105
+  (battle 4107), checksums abe0d4e1 / 0608fad3. The host had also skipped a correction at 841, with no desync after it.
+- **Both sides:** the same heap-change frames. Session 2: 278, 286 (the start), 841, 2614, 2621, 2902, 4107, 4114. Session 4: 278,
+  286, 288, then 2230, 5449, 5456, 5816, 7023, 7030, 7707, 8188, 8195.
+- **The G lines' items:** an item comes out at 841 / 2902 (session 2) and 2230 / 5816 / 7707 (session 4). Its last instance goes at
+  2609 / 4102 and 5444 / 7018 / 8183. Each change is at an item's first spawn (a load) or 5 and 12 frames after its last instance goes.
+- **The dump at 4115:** the item slots hold kind `+4 = 0x10B`, `gogoat` (a Poke Ball's Pokemon), ridden by player 1's Jigglypuff.
+- **Link:** in his bow status (338) around 4080. His arrow (a weapon, 4022 - 4055) changed nothing in the heap; no weapon spawn did.
+
+**The cause.** The game's item resource manager X (`[0x103391D4]`; its impl `[X]`, the entries from `+4` to `+8`, 0x28 bytes per
+item kind, indexed like the item kind table `0x104157A0`) counts holders per kind:
+- **Holders:** `+0`. The effect resource is `+0xC` / `+0x15`, the loader `+0x10`.
+- **Request** `0x0307C03C` (create_item `0x0305542C` at `0x0305559C`, then a wait in the same frame at `0x030555A8` - `0x030555CC`
+  while `0x0307AA6C` says 1, loading): the holders go up. On 0 -> 1 the kind's files are registered (`0x030C242C`: the heap's
+  allocations and file commands). A request finding the kind in the unloader's list takes it out (`0x0307A4E4`) and gives back
+  that holder.
+- **Release** `0x0307C244` (from an item's end `0x030282C8`, and `0x03053D28`; the variants `0x0307B004` / `0x0307B288`, the
+  Assist Trophy / Poke Ball content requests `0x0307ACE0`): above 1 holder, one fewer. At 1 the kind goes to the unloader U
+  (`[0x104183F8]`, made with X at the battle's set-up `0x03058CE0`) through `0x0307A468(U, entry)`: `{5, entry}` added to U's
+  list, 1 returned (0 when it is there already). The holders stay at 1.
+- **U's tick** (`0x0307CCFC` -> `0x0307CBBC`, from the item manager's update `0x03055C14`) counts each entry down from 5. At 0 it
+  unloads: the models (`0x0330592C`, `0x032FF61C`), the effect resource (`0x0334C6E4`, `0x0334CB98`) and the loader (`0x030C25D8`).
+  Then the holders are 0 and the entry is erased. These are the heap's frees at the last instance + 5. The one at + 12 is assumed to
+  be the resource system finishing the loader's release.
+
+The battle's preload (`0x03054650`; the lot loop `0x030547B4` -> `0x0307B4AC`) holds these for the whole battle:
+- every kind in the lot except those flagged 2 (fighters' and stages' items), 0x100 (Smash Run's) and 0x200 (containers: Poke Ball,
+  Assist Trophy, ... unless mode 1 / 3);
+- the always list `0x101512D0`: curry, curryshot, usagihat, badge, superleaf, superleaftail, rocketbelt, screw, backshield,
+  ripstickflower;
+- each player's fighter items, from `0x030542F8` / `0x0305429C` and the table `0x101513A0`:
+
+  | Fighters | Items |
+  |---|---|
+  | rockman | metalblade |
+  | wiifit | wiifitball |
+  | diddy | banana, diddypeanuts |
+  | link / toonlink | linkbomb / toonlinkbomb |
+  | peach | peachdaikon, finalpeach, bombhei, doseisan, beamsword |
+  | robot | robotgyro |
+  | wario | wariobike, wariobikea - e |
+  | murabito | wood, murabitofruit |
+  | reflet | book, thundersword |
+  | pacman | 8 fruits, poweresa |
+  | sheik | explosionbomb |
+  | gekkouga | log, doll, pokeball |
+  | koopajr | mechakoopa |
+  | pikachu, purin, lucario, lizardon | pokeball |
+  | gamewatch | tabemono |
+
+- the stage's lists (`0x03054554`: stages 0xC, 0xF, 0x25).
+
+Not preloaded, so loaded when one comes out and freed 5 frames after it goes:
+- the Assist Trophies' characters (flags 0xA, 71 kinds);
+- the Poke Balls' Pokemon (flags 0x12, 51 kinds, Gogoat among them).
+
+Any other kind left out of a lot goes the same way. Each such load and unload is a heap change mid-match. 0122 declines a correction
+across it, and the net window is 0 for the reach. 0033 does the same for the file commands. A misprediction there means a desync.
+Fighters' weapons and articles (Link's arrows, Hero's spells, every port's) are in the fighter's pack: no item load.
+
+**What 0208 does (Cemu).** It covers every X entry (every item kind, so every fighter's and every Assist Trophy / Pokemon), with no
+input delay or buffering added:
+- **The hook:** `0x0307A468`'s first word `mflr r0` (`0x7C0802A6`), checked with the release's call `0x0307C404` (`bl 0x307a468`,
+  `0x4BFFE065`). It acts only while a rollback session is active (`RbActive()`), on the logic thread, with r3 = `[0x104183F8]` (U) and
+  r4 = one of X's entries (inside `[[0x103391D4]] + 4` - `+ 8`, on a 0x28 boundary). Then it returns 1 to the caller without adding
+  the entry to U's list.
+- **What follows:** the kind stays loaded with its one holder, as during U's 5 frames. The next request makes it 2 holders, so
+  nothing is loaded and no file command runs. The next release makes it 1 again, with no schedule. The holders balance as the game's do.
+- **The battle's end:** X's end (`0x0307A5D0`, from the item manager's teardown at `0x03059320`) unloads every entry with holders
+  directly (`0x0307A8B0` - `0x0307A998`, not through U). The kinds kept are freed when the battle ends, as before.
+- **Everything else passes through** (the displaced `mflr r0` run, on at `+4`): no session, another thread, another object, the
+  setting off.
+- **The heap's reserve:** while the file resource heap (`0x10577064`: size `+0xB4`, used `+0xB8`) has less than
+  `CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB` free (default 32, up to 1024), an unload goes as the game's. The first such unload is logged.
+  The heap is 0x1CC00000 bytes (704 MiB with the extended memory).
+- **The log:** `[rb] 0208: the item resources' unloader (0x0307a468) hooked: ...` at the install. During a session, `[rb] 0208: frame
+  F: gogoat (0x10b) kept loaded (its last holder released, from 0x0307c404) ...` once per kind (16 at most). At the session's end,
+  `[rb] 0208: end of session: N unloads held (K kinds kept loaded: ...)`. Re-run passes do the same and aren't counted.
+- **The setting:** `CEMU_SMASH4_RB_ITEM_PIN=0` (or `off`) leaves the game's unloads.
+- **The hello stays 0101-0206.** A battle is the same with or without 0208, because a request waits in its frame for its load
+  (`0x030555A8`), so a 0207 PC plays with a 0208 one. The build shows `patches 0101-0208 (protocol 0101-0206)`.
+
+**What is left.** A kind's first load in a battle (the Assist Trophy's or Pokemon's first appearance) is still an allocation with
+file commands: 0122 / 0033 still decline a correction across it, for up to the reach's frames. Loading those kinds at the battle's
+start would remove that too, but costs heap and loading time for 122 kinds. With 0208, the report's session 2 would have had 1
+mid-match heap change (841) in place of 6, and session 4 1 (2230) in place of 9. The desync at 4107 came at an unload, which is gone.
+
+Checked here (0208):
+- `rollback_store_test.cpp` `TestItemPin0208` (X's request / release, U's schedule / cancel / 5-frame tick and X's end modelled as
+  read, the schedule through the hook):
+  - Alone: a Gogoat out twice (two holders the first time) and a Bob-omb are loaded 3 times, freed at 205 / 325 / 455 (5 frames after
+    each release).
+  - In a session: each is loaded once, no free mid-match, one holder each after the match, and X's end frees both. The kind lines and
+    the session's line are logged.
+  - A re-run: kept the same, not counted.
+  - Left to the game: off the logic thread; r3 not U; r4 past / before / between X's entries; no X; stopped; `CEMU_SMASH4_RB_ITEM_PIN`
+    `off` / `0`.
+  - The reserve: 16 MiB free is unloaded as the game does, logged; room again is kept; a used count above the size is ignored.
+  - The install: the hook word in place; another word at the call or the site means no hook, the site left as it was; the setting off.
+- `check_gameplay_sites.py`: 44 code sites (the schedule, cancel, request, release, U's tick and its caller, X's end and its caller,
+  an item's end's release, create_item's request) and 2 data words (the kind table's 0x10B entry, its name). 0 differ in cross_f v288,
+  be400445 and the newest chain exe (77d11bc6). `rpx_reloc_at.py`: no relocation at `0x0307A468` or `0x0307C404` in the three.
+
+**Unconfirmed until a run:**
+- the pin in game, and that no other code expects an entry of 1 holder to be in U's list;
+- that the + 12 free is U's unload chain (the resource system's release), so it goes with it;
+- how much heap a long match's kinds take, kept to its end (the reserve stops the pin if it runs low).
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256
@@ -10452,6 +10649,114 @@ can happen in a room at all.
 - built-from-commit 77199d5; patches-applied ends with 0206 (106 patches); the F* bats are the same as kit 0205's and
   the guide is docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0206`; the exe holds
   `CEMU_SMASH4_ROOM_END`. Kit `cemu-smash4-0206-friend-kit-F6.zip` (sha1 177d282c...).
+
+### Build record: 0207 (the F6 room with Cemu started by Steam: Steam Input)
+
+- A tester needs Steam Input, which Steam gives only to the program it starts itself (a .bat shortcut gives it to cmd,
+  not to Cemu). 0207 reads every setting the F6 bats use from `smash4_rollback.ini` at Cemu's start too (the
+  environment-only ones included); `F6_host_steam.bat` / `F6_join_steam.bat` write it, wait for Cemu started from
+  Steam, then zip the logs as usual and remove the file. Nothing on the wire changes (the hello stays `0101-0206`).
+- Actions run 49202087661 (282f40e): success. Kit artifact 16713272976 (sha256 131c5ed7...); main artifact 16713965835
+  (sha256 c6a3e34d...). Cemu.exe sha1 497854dc... in both.
+- built-from-commit 282f40e; patches-applied ends with 0207 (107 patches); the 12 F* bats match the repo (the two
+  Steam wrappers new) and the guide is docs/friend-beta-guide.md with CRLF line ends (section "Using Steam Input").
+  The cmd flow of the Steam bats is unrun on Windows.
+
+### 0209: a netplay battle's music picked from the mod files' rates on both PCs (kit 0205's Minecraft World match refused at battle frame 1; `CEMU_SMASH4_NET_MUSIC`)
+
+The user: "There was a desync on Minecraft World this session. We both saw Birch Forest but desynced." Kit 0205 (d9de236, both
+PCs on exe edbe403f, Cemu's hash fabccc19), eight room matches: 0 - 6 played; match 7 (session 8: Minecraft World, the shared
+biome 1 "birch forest" on both, P1 the host's Giga Mac, P2 the guest's Greninja) was refused at battle frame 1 by 0147's compare:
+`g`, `g.e1` and `g.rng` differ.
+
+What the logs show:
+- **`g.rng`**: 0161's load draws (the checksum logs' `RP 8` lines): the host 28, the guest 27. The host's has `03119290:03119144:3`
+  (one draw of RNG instance 3 at 0x03119290) that the guest's lacks; the rest is the same sequence, the biome cave's
+  `024f6c20:04b7f560:1` included. In sessions 1 - 7 both PCs made the 0x03119290 draw.
+- **`g.e1`** (+0xA4, +0xB0, +0x13C, +0x9E4) is not a second cause: these are the per-PC set-up words of the room's FighterEntries
+  that differ in every room match (the G lines' `e0` / `e1` differ at frame 0 in all eight sessions) and that 0199's E1 take writes
+  at the agreement (the guest's log: "5 words written: e1 +0xa4 ..., e1 +0x9e4 ..." in match 0, 7 in matches 2 - 6, the same four
+  words among them). Smash4Net's `TakeableDiff` lets the take run only when nothing else differs; with `g.rng` differing it doesn't,
+  and the refusal names every differing key.
+- **The PLAYERINFO "also" part** (the pad index / local-player words) is information (`~pi.` keys, never compared), as in every room
+  match.
+- 0206 / 0207 (main 70bce5c) touch none of this: no music, BGM or RNG code.
+
+What was read (cross_f v288, be400445 and edbe403f: 0x03118EF8 - 0x03119594 the same in all three; none of the words at a
+relocation):
+- **0x03119290 is the battle's music pick's draw.** SoundBGM's request (0x0311A8D4 `bl 0x03118FB0`; r3 SoundBGM, r4 the My Music
+  group's name, the stage's) finds the group (0x0311D418: bgm_mymusic.mmb's 0x30-byte groups of 0x40-byte songs) and walks its songs
+  twice. Walk 1 (0x031190A4 - 0x03119230) sums the eligible songs' weights in r25; **0x03119234 `cmpwi r25, 0` / 0x0311923C `beq`: a
+  sum of 0 makes no draw**; otherwise one draw of instance 3 (the xorshift 0x03119240 - 0x03119290), r24 = draw % sum + 1. Walk 2
+  (0x031192BC - 0x031194B4) sums again until r24 <= the sum: that song (r24 = 0: the first eligible one).
+- **A song's weight comes from this PC's save**: 0 when 0x03118F2C says it isn't available (0x03119104 / 0x0311931C; the song's index
+  in the sound db 0x02947D34, -1: available; else 0x0301BAD4 -> 0x0293EAEC(4) / 0x0293FD40, the save's collection bit: the song
+  unlocked); else its +0x3C, **the save's My Music rate** (0x0311915C / 0x03119374; copied in by 0x0311D420, reset to -1 by
+  0x0311D53C), or +8, bgm_mymusic.mmb's own rate, when that is -1; then times the multiplier SoundBGM +0x2EC's list gives it
+  (0x03119170 / 0x03119388; {count +4, {id, float} at +8}; only the ctor's 0 was found in SoundBGM's code). The other tests (+6 against
+  SoundBGM +0x2F0, +0xC / +0xE through 0x02A635B8: the region, the stage, the battle mode; the "MainField" name) are the same on both
+  PCs.
+- So each PC's save decided whether the battle's load drew from instance 3. Minecraft World's songs are the mod's (`tools/minecraft_music.py`:
+  sound ids 600 and up, past the base game's 0 - 599, its own My Music group): on the guest every song's weight was 0 (no draw), on
+  the host not. 0181 had taken the song itself out of the compare (SETTINGS' music words; its store-test case "the music
+  differs (here 0x684, there 0x680)" is that: each PC's own song, the rules the same); the draw count behind the pick it didn't cover
+  (the RNG is compared, and here it was the draw, not the song, that differed: +0xB0 was 0x0001 on both PCs). Whether the
+  guest's 0 came from the collection bits (songs past the base game's 600) or from My Music rates of 0 isn't in the logs (no save was
+  sent); both are this PC's save, and 0209 takes both out.
+
+What 0209 does (Cemu; the exes unchanged; nothing sent, nothing written to the game's memory, no input delay or buffering):
+
+| Hook | Site (word) | In a netplay battle (armed or its session) |
+|---|---|---|
+| B1 x2 | 0x03119108 / 0x03119320 (`2C030000` cmpwi r3, 0, after the availability call) | r3 = 1: every song available |
+| B2 x2 | 0x0311915C / 0x03119374 (`801F003C` lwz r0, 0x3c(r31)) | r0 = -1: no My Music rate, the mod files' +8 |
+| B3 x2 | 0x03119170 / 0x03119388 (`819D02EC` lwz r12, 0x2ec(r29)) | r12 = 0: no multiplier |
+| B4 | 0x03119234 (`2C190000` cmpwi r25, 0, walk 1's sum) | logged: the save's sum next to the defaults' |
+
+- **The gate**: a netplay battle armed (its seed: `s_detArmed`, the battle's load) or its session running (`s_session`), with netplay
+  on (`StNet()`: host, join or a replay; the room's matches are host / join). Both PCs arm at the same point, before the load's pick.
+  Out of it (the menus, the results, a local battle, the waiting stage's practice) each PC's own save picks, as before.
+- **Both PCs then weigh every song of the group by the mod files' own rates** (bgm_mymusic.mmb; the files the hello compares), make
+  the same number of draws (one, or none on both) from the same RNG state, and pick **the same song** from the shared seed. In a
+  netplay battle a player's My Music sliders and locked songs don't apply (any song of the stage can play). Every stage and its
+  group is covered, not only Minecraft World.
+- **51 code words checked** (`Smash4Music.inl` `s_bmWords`: the pick's two walks, the availability call and the save's bit it reads,
+  the rates' copy / reset, the draw), all or none, the same in both exes and the kit's (`check_gameplay_sites.py`: 51 0209 sites);
+  none at an import relocation (`rpx_reloc_at.py`: no relocation at any of them).
+- **The log**: `[bgm] 0209: the battle's music pick: placed (B1 - B4, 7 hooks; 51 code words as read ...)` at the install; per pick in
+  a netplay battle (64 lines, then only the ones below) `[bgm] 0209: a netplay battle's music pick (SoundBGM .., the My Music group
+  "..", the battle's load): N songs; this PC's save: L locked, R with a My Music rate, M with a multiplier: its weights' sum S;
+  the mod files' rates ... sum T, used: one draw of RNG instance 3 (0x03119290), the same on both PCs`; when the save alone would have
+  drawn a different number of times, `-- the cause 0209 removes: this PC's save alone would have made NO draw here (its sum 0), ...
+  (kit 0205's Minecraft World room match refused: g.rng)`. The summary file: `0209 (a netplay battle's music pick): placed; picks in
+  netplay battles N (...)`.
+- **`CEMU_SMASH4_NET_MUSIC`**: unset or `defaults` (the above), `save` each PC's own save as before 0209 (for comparing; a stage
+  whose weights sum to 0 on one PC only is refused at battle frame 1 again).
+- **The hello stays 0101-0206**: nothing on the wire changes. A 0209 PC can pair with an older one; their battle's music then comes
+  from different rules (the older PC's save), so a stage whose save-weights sum to 0 on the older PC only is still refused at battle
+  frame 1 as in kit 0205. Both PCs need 0209 for the fix. The build shows `patches 0101-0209 (protocol 0101-0206)` (`SMASH4_PATCH_LAST` 0209, on top of 0208).
+
+Checked here (0209):
+- `rollback_store_test.cpp` `TestMusic0209`: a model of 0x03118FB0's two walks and its draw run through B1 - B4 at their sites, three
+  saves (the host's: every song there, no rate; the guest's: every song locked, kit 0205's case; another with its own rates, one at 0,
+  and a x0 multiplier): in a netplay battle's load and in its session, one draw on all three, the same RNG state and the same song;
+  out of one (nothing armed, no session; netplay off) each save's own (the guest no draw); the install (no netplay: nothing; a word not
+  as read: nothing, the site named; the hook sites among the checked words); the log lines; the multiplier's rounding; the summary.
+  **Without the fix** (`CEMU_SMASH4_NET_MUSIC=save`, each PC's save as before): 2 expectations fail (the host drew once, the guest
+  none: the RNGs differ; the songs differ).
+- `check_gameplay_sites.py`: the 51 0209 sites (0 differ on cross_f v288, be400445 and the kit's edbe403f).
+
+### Build record: 0208 - 0209 (item kinds kept loaded in a session; the netplay battle's music pick the same on both PCs)
+
+- 0208: a Poke Ball's Pokemon / an Assist Trophy's character is no longer unloaded mid-match during a rollback session (the
+  file resource heap change behind the declined correction and the desync of kit 0205's report "with Link after he shot an
+  arrow"; the arrow changed nothing). 0209: a netplay battle's song is picked from the mod files' rates on both PCs (the
+  guest's save gave Minecraft World's songs no weight, so it made one RNG draw fewer and the match was refused at battle
+  frame 1). Nothing on the wire changes (the hello stays `0101-0206`), but both PCs need 0209 for the music fix.
+- Actions run 49218480878 (0749289): success. Kit artifact 16720593254 (sha256 7a684a57...); main artifact 16720347902
+  (sha256 4e18418b...). Cemu.exe sha1 7d54559c... in both.
+- built-from-commit 0749289; patches-applied ends with 0209 (109 patches); the kit's 277 files are 0207's list, the 12 F*
+  bats match the repo and 0207's, the guide is unchanged. Not yet played on two PCs.
 
 ## Updating the base
 

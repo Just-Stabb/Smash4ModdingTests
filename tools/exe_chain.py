@@ -24,6 +24,11 @@ The chain (docs/kind-expansion.md "The series symbol"):
   skips that trail's frame instead of writing through 0; live trails capped at the manager's create, 12 per object
   and 48 in all; region trail_guard 0x04C28000 - 0x04C29000; test tools/motion_trail_test.py OUT IN --guard; reads
   and asserts its hooked words on its input)
+- line_guard: tools/line_guard_cave.py (line_guard v1: lt_core's ray call goes on only for a GroundModule of a class
+  with the game's own ray check (the 0x10-byte placeholder of Mario's pump and the like: r3 0, nothing met), and
+  acmd_ext's accessor cache loses a dead object's entry when a new object with its WorkModule address is set up
+  (WM_RESET 0x02BF5864 -> trampoline 0x037EE50C); the session 29 crash at 0x02C39FEC; region line_guard 0x04C29000 -
+  0x04C2A000; test tools/line_guard_test.py OUT IN; reads and asserts its hooked words on its input)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -43,6 +48,7 @@ STEPS = [
      ['gaogaen_rope_cave.py', 'test', '{out}', '{rpx}']),
     ('acmd_vars', ['acmd_vars_cave.py', '--rpx', '{rpx}'], ['acmd_vars_test.py', '{out}', '{rpx}']),
     ('trail_guard', ['trail_guard_cave.py', '--rpx', '{rpx}'], ['motion_trail_test.py', '{out}', '{rpx}', '--guard']),
+    ('line_guard', ['line_guard_cave.py', '--rpx', '{rpx}'], ['line_guard_test.py', '{out}', '{rpx}']),
 ]
 
 

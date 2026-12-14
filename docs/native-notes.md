@@ -2752,6 +2752,20 @@ temporary diag caves' `0x04BCC000`); variables `0x0F0003D0`-`0x0F0003DA`; comman
   +0x1C distance, +0x20 / +0x24 the point, +0x28 kind, +0x2C / +0x30 the normal. The accessor from acmd_ext's cache
   (`acc_of`, filled by its per-frame hook).
 - **Diag on top:** tools/diag_godfist_cave.py chains on `hvv_zero` too (its stub then goes on to `lt_var`).
+- **line_guard v1** (`tools/line_guard_cave.py`, exe_chain.py step `line_guard` after trail_guard, region
+  `0x04C29000`-`0x04C2A000`; test `tools/line_guard_test.py OUT IN`): the netplay crash of 2026-12-14 (host, session 29
+  frame 8566, Donkey Kong vs Cementoss; the minidump pins the guest instruction `0x02C39FEC` `lwz r5, 0x244(r9)` with r9 =
+  [GM + 0x18] = 0). `lt_core` calls the full ray check `0x02C39FB4` directly, not through the GroundModule's vtable, and
+  was given the 0x10-byte placeholder GroundModule (vtable `0x100F87C4`, ctor `0x02BCC788`: the weapon kinds whose
+  module row slot 5 is `0x02BCC788`, Mario's pump among them; its own ray slot is `li r3, 0`), reading past its end. How:
+  `acc_of`'s cache (`0x04B97000`, 64 {WorkModule, accessor}, filled by the per-frame hook, never cleared) still held a dead
+  weapon's accessor under the WorkModule address a new cement block now had, and the block's first status (before its
+  first per-frame hook) wrote LINE_TEST. Now: lt_core's `bctrl` -> `bl lg_ray`, which goes on only for a GroundModule in
+  MEM2 whose vtable (in the data) has `0x02C39FB4` at `+0x474` and whose `+0x18` is in MEM2 (r3 0, nothing met,
+  otherwise); and WM_RESET `0x02BF5864` -> trampoline `0x037EE50C` -> `lg_wmr` clears every cache entry keyed by the
+  new object's WorkModule before the chain it had (so a fresh object reads LINE_* 0 until its first per-frame hook, as
+  it always did when the cache had no stale entry). No writable data; not rollback-related (the cache is in the
+  snapshot's cave range).
 
 ## Variable resets (exe_v46w_vars: New_Var's Reset, Var_Reset_Set)
 

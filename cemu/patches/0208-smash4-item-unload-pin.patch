@@ -1,0 +1,188 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 32ed3f02..c30b715b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -5918,6 +5918,124 @@ namespace Smash4Probe
+ 	{
+ 		return s_rbResHeapOn ? HashBytes(memory_base + RB_RESHEAP, RB_RESHEAP_SIZE, 0x0122) : 0;
+ 	}
++	// 0208: the item resources' unloads held for the session. A report's desync with items on ("after Link shot an arrow"; the
++	// host's log: the rollback at frame 4107 skipped by 0122, the correction declined, GekkoNet's desync at 4105). The arrow
++	// changed nothing in the file resource heap; the change at 4107 (and 4114) was a Poke Ball's Gogoat (item kind 0x10B) unloaded
++	// 5 frames after its last instance went at 4102. The item resource manager X ([0x103391D4]; its impl [X]: the entries
++	// +4 - +8, 0x28 bytes per item kind: +0 the holders, +0xC / +0x15 the effect resource, +0x10 the loader) has its requests
++	// (0x0307C03C: 0 -> 1 registers the kind's files, 0x030C242C) and releases (0x0307C244 from an item's end 0x030282C8, and
++	// 0x0307B004 / 0x0307B288 / the content requests 0x0307ACE0); a release at 1 holder doesn't free: it hands the entry to the
++	// unloader U ([0x104183F8], made with X at the battle's set-up 0x03058CE0) through 0x0307A468 (U, entry: {5, entry} added
++	// to U's list, 1 returned; 0 when it is there already), the holders left at 1. U's tick (0x0307CCFC, from the item manager's
++	// update 0x03055C14) counts the 5 frames down and unloads: the models, the effect resource (0x0334C6E4 / 0x0334CB98), the
++	// loader (0x030C25D8): the heap's frees, 0122's barrier (and 0033's file commands). A request in the 5 frames takes the
++	// entry back (0x0307A4E4). The battle's preload (0x03054650: every lot kind not flagged 2 / 0x100 / 0x200, the always list
++	// 0x101512D0, each fighter's items from 0x101513A0, the stage's) holds the common items for the whole battle; the Assist
++	// Trophies' characters (flags 0xA, 71 kinds) and the Poke Balls' Pokemon (0x12, 51 kinds) are loaded when one comes out and
++	// unloaded 5 frames after it goes: in a match with items, a heap change (a declined correction, the window 0) each time.
++	// Every other unload of an X entry goes the same way. 0208 keeps the entry: during a session, on the logic thread, the hook
++	// at 0x0307A468's mflr (r3 U, r4 one of X's entries) returns 1 without adding it - the entry stays loaded with its one
++	// holder, as in U's 5 frames; the next request makes it 2 and nothing is loaded again, the releases balance as before. X's
++	// end at the battle's end (0x0307A5D0 from 0x03059320) unloads every entry with holders left, so the battle's end frees them as
++	// it would have. Only a kind's first load in a battle is left (an allocation and file commands: 0122 / 0033 still decline a
++	// rollback across it). The heap (0x1CC00000 bytes, more with the extended memory) is left at least
++	// CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB (default 32) free: below it an unload goes as the game's. CEMU_SMASH4_RB_ITEM_PIN=0 turns it off.
++	constexpr uint32 RB_IP_SITE = 0x0307A468, RB_IP_WORD = 0x7C0802A6;   // mflr r0: the unloader's schedule (U, entry)
++	constexpr uint32 RB_IP_CALL = 0x0307C404, RB_IP_CALL_WORD = 0x4BFFE065;   // bl 0x307a468: the release's (0x0307C244) call
++	constexpr uint32 RB_IP_U = 0x104183F8, RB_IP_X = 0x103391D4, RB_IP_ENTRY = 0x28;
++	constexpr uint32 RB_IP_KINDS = 0x104157A0, RB_IP_KIND_SIZE = 0x24, RB_IP_KIND_NAME = 0x18, RB_IP_KIND_N = 0x138;
++	static bool s_rbIpOn = true, s_rbIpHooked = false;
++	static uint32 s_rbIpReserveMb = 32;
++	static uint64 s_rbIpPins = 0, s_rbIpLow = 0, s_rbIpLogged = 0;
++	static std::set<uint32> s_rbIpKinds;              // the kinds kept this session
++	static std::string RbIpKindName(uint32 kind)
++	{
++		std::string s;
++		const uint32 p = kind < RB_IP_KIND_N ? GU32(RB_IP_KINDS + kind * RB_IP_KIND_SIZE + RB_IP_KIND_NAME) : 0;
++		if (p >= 0x10000000 && p < 0x10D00000)
++			for (uint32 i = 0; i < 24; i++)
++			{
++				const uint8 c = memory_readU8(p + i);
++				if (c < 0x21 || c > 0x7E)
++					break;
++				s += (char)c;
++			}
++		return s.empty() ? fmt::format("0x{:x}", kind) : fmt::format("{} (0x{:x})", s, kind);
++	}
++	// the kind of X's entry p, or -1 (not one of X's entries)
++	static sint32 RbIpKindOf(uint32 p)
++	{
++		const uint32 impl = GU32(GU32(RB_IP_X));
++		if (!impl)
++			return -1;
++		const uint32 b = GU32(impl + 4), e = GU32(impl + 8);
++		if (!b || p < b || p >= e || (p - b) % RB_IP_ENTRY)
++			return -1;
++		return (sint32)((p - b) / RB_IP_ENTRY);
++	}
++	static void HLE_RbItemPin(PPCInterpreter_t* h)
++	{
++		const uint32 u = h->gpr[3], p = h->gpr[4];
++		const sint32 kind = (s_rbIpOn && RbActive() && CurThreadDet() == s_logicThread && u && u == GU32(RB_IP_U)) ? RbIpKindOf(p) : -1;
++		bool keep = kind >= 0;
++		if (keep && s_rbResHeapOn)
++		{
++			const uint32 size = memory_readU32(RB_RESHEAP + 0xB4), used = memory_readU32(RB_RESHEAP + 0xB8);
++			if (size && used <= size && size - used < ((uint64)s_rbIpReserveMb << 20))
++			{
++				keep = false;
++				if (!s_rbRerun && s_rbIpLow++ == 0)
++					Log("[rb] 0208: frame {}: {} unloaded as the game does: the file resource heap has {:.1f} MiB free, under "
++						"CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB={}", s_frame, RbIpKindName((uint32)kind), (size - used) / 1048576.0, s_rbIpReserveMb);
++			}
++		}
++		if (!keep)
++		{
++			h->gpr[0] = h->spr.LR;                    // the displaced mflr r0
++			h->instructionPointer = RB_IP_SITE + 4;
++			return;
++		}
++		if (!s_rbRerun)
++		{
++			s_rbIpPins++;
++			const bool first = s_rbIpKinds.insert((uint32)kind).second;
++			if (first && s_rbIpLogged < 16)
++			{
++				s_rbIpLogged++;
++				Log("[rb] 0208: frame {}: {} kept loaded (its last holder released, from 0x{:08x}): no unload in 5 frames, no load again "
++					"at its next request", s_frame, RbIpKindName((uint32)kind), h->spr.LR - 4);
++			}
++		}
++		h->gpr[3] = 1;                                // as U's add: the entry is U's now (it stays at 1 holder)
++		h->instructionPointer = h->spr.LR;
++	}
++	static bool RbIpInstall()
++	{
++		s_rbIpHooked = false;
++		if (!s_rbIpOn)
++			return false;
++		if (memory_readU32(RB_IP_CALL) != RB_IP_CALL_WORD)
++		{
++			Log("[rb] 0208: no hook: 0x{:08x} holds 0x{:08x}, expected 0x{:08x} (the release's call to the unloader)", RB_IP_CALL,
++				memory_readU32(RB_IP_CALL), RB_IP_CALL_WORD);
++			return false;
++		}
++		s_rbIpHooked = HookExact(RB_IP_SITE, RB_IP_WORD, "rbItemPin", "rollback: the item resources' unloader (0208)");
++		return s_rbIpHooked;
++	}
++	static void RbIpLog(const char* when)
++	{
++		if (s_rbIpPins || s_rbIpLow)
++		{
++			std::string names;
++			for (uint32 k : s_rbIpKinds)
++				names += (names.empty() ? "" : ", ") + RbIpKindName(k);
++			Log("[rb] 0208: {} session: {} unloads held ({} kinds kept loaded: {}){}", when, s_rbIpPins, s_rbIpKinds.size(), names,
++				s_rbIpLow ? fmt::format("; {} unloaded as the game does (the heap under its reserve)", s_rbIpLow) : std::string());
++		}
++		s_rbIpPins = s_rbIpLow = s_rbIpLogged = 0;
++		s_rbIpKinds.clear();
++	}
+ 	static int RbNuCmHalf();                          // 0123: the half of NU's command buffer in use (-1: not known); with 0051's look below
+ 	static void RbCmKeepAtSave(RbFrame& r);           // 0131: the half's step part kept with the save point (below, with 0123)
+ 	static std::string RbCgCrashNote(const PPCInterpreter_t* h); // 0131: a crash report's note on a call into data (below); 0133: the item walk
+@@ -19868,6 +19986,9 @@ namespace Smash4Probe
+ 	                                                     // 0207: the settings file read at Cemu's start too
+ 	                                                     // (nothing sent or played differently: a 0206 PC
+ 	                                                     // plays with a 0207 one): still 0101-0206
++	                                                     // 0208: the item resources' unloads held for a
++	                                                     // session (each PC's own: the same battle either
++	                                                     // way, a 0207 PC plays with a 0208 one): still 0101-0206
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19877,7 +19998,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0207"
++#define SMASH4_PATCH_LAST "0208"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -28282,6 +28403,7 @@ namespace Smash4Probe
+ 		RbAbLog("end of");                            // 0140
+ 		RbFcLog("end of");                            // 0141
+ 		Rb142Log("end of");                           // 0142
++		RbIpLog("end of");                            // 0208
+ 		if (s_rbResHeapSkips)                         // 0122
+ 			Log("[rb] 0122: {} rollbacks skipped (corrections declined) for the file resource heap's allocations or frees, the first at "
+ 				"frame {}", s_rbResHeapSkips, s_rbResHeapFirst);
+@@ -28945,6 +29067,11 @@ namespace Smash4Probe
+ 		s_rbQzMode = RB_QZ_ON;                        // 0142
+ 		if (const char* qz = Setting("CEMU_SMASH4_RB_QUARANTINE"))
+ 			s_rbQzMode = (!strcmp(qz, "0") || IEq(qz, "off")) ? RB_QZ_OFF : IEq(qz, "keep") ? RB_QZ_KEEP : RB_QZ_ON;
++		s_rbIpOn = !(Setting("CEMU_SMASH4_RB_ITEM_PIN") && (!strcmp(Setting("CEMU_SMASH4_RB_ITEM_PIN"), "0") ||
++			IEq(Setting("CEMU_SMASH4_RB_ITEM_PIN"), "off")));      // 0208
++		s_rbIpReserveMb = 32;
++		if (ParseEnv("CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB", v))
++			s_rbIpReserveMb = (std::min)(v, 1024u);
+ 		s_rbQzCapBytes = 16ull << 20;
+ 		if (ParseEnv("CEMU_SMASH4_RB_QUARANTINE_MB", v))
+ 			s_rbQzCapBytes = (uint64)std::clamp<uint32>(v, 1, 256) << 20;
+@@ -34680,6 +34807,11 @@ namespace Smash4Probe
+ 		RbFcInstall();                                // 0141: the bone-bound parts' palettes: their writer and their reads; the wait after a batch
+ 		RbTgInstall();                                // 0142: the model destructors' vtable loads checked
+ 		RbQzInstall();                                // 0142: the rendering heap's frees quarantined
++		RbIpInstall();                                // 0208: the item resources' unloads held for the session
++		Log("[rb] 0208: the item resources' unloader (0x{:08x}) {}", RB_IP_SITE, !s_rbIpOn ? "not hooked (CEMU_SMASH4_RB_ITEM_PIN=0)" :
++			s_rbIpHooked ? fmt::format("hooked: during a session an item kind (an Assist Trophy's character, a Poke Ball's Pokemon, any item) "
++				"stays loaded after its last instance goes, to the battle's end (no file resource heap frees mid-match, no load again); the "
++				"heap kept {} MiB free (CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB)", s_rbIpReserveMb) : std::string("NOT hooked (the code isn't the expected code)"));
+ 		RbFgInstall();                                // 0142: the faces on the GPU measured
+ 		s_rbFgActive.store(s_rbFgHooked);
+ 		Rb142InstallLog();
+@@ -37646,6 +37778,7 @@ namespace Smash4Probe
+ 		osLib_addFunction("smash4probe", "rbFcSetBones", HLE_RbFcSetBones);   // 0141
+ 		RbTgRegister(std::make_index_sequence<RB_TG_N>{});        // 0142
+ 		osLib_addFunction("smash4probe", "rbQzFree", HLE_RbQzFree);           // 0142
++		osLib_addFunction("smash4probe", "rbItemPin", HLE_RbItemPin);         // 0208
+ 		osLib_addFunction("smash4probe", "rbQzAllocRet", HLE_RbQzAllocRet);   // 0142
+ 		osLib_addFunction("smash4probe", "rbFgFace", HLE_RbFgFace);           // 0142
+ 		osLib_addFunction("smash4probe", "rbFgPalette", HLE_RbFgPalette);     // 0142

@@ -113,6 +113,11 @@ REGIONS = [
      'draws\' bctrl -> b a check that goes to the draw\'s epilogue on 0) and a cap on live trails at the manager\'s '
      'create 0x032F9128 (12 per object, 48 in all; the oldest killed, motion_trail\'s last): code only (no writable '
      'data); the text grows to here'),
+    ('line_guard', 0x04C29000, 0x04C2A000, 'tools/line_guard_cave.py',
+     'line_guard v1 (exe_chain.py step line_guard, after trail_guard 0x04C28000 - 0x04C29000): line_test\'s ray call only on '
+     'a GroundModule with the game\'s full ray check (lt_core\'s bctrl -> bl lg_ray), and acmd_ext\'s accessor cache '
+     'cleared of a dead object\'s WorkModule at a new object\'s set-up (WM_RESET -> trampoline 0x037EE50C -> lg_wmr): '
+     'code only (no writable data); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)

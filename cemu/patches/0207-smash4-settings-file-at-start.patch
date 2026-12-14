@@ -1,0 +1,323 @@
+diff --git a/src/Cafe/HW/MMU/MMU.cpp b/src/Cafe/HW/MMU/MMU.cpp
+index 6b43f98e..4449019e 100644
+--- a/src/Cafe/HW/MMU/MMU.cpp
++++ b/src/Cafe/HW/MMU/MMU.cpp
+@@ -4,6 +4,7 @@
+ #include "WindowSystem.h"
+ #include "util/MemMapper/MemMapper.h"
+ #include "config/ActiveSettings.h"
++#include "Cafe/Smash4/Smash4Probe.h"            // patch 0207: CEMU_SMASH4_WRITEWATCH from the settings file too
+ 
+ uint8* memory_base = NULL; // base address of the reserved 4GB space
+ uint8* memory_elfCodeArena = NULL;
+@@ -131,8 +132,8 @@ void memory_init()
+ 	if(!memory_base)
+ 	{
+ 		// Smash 4 patch 0007: the guest's pages are write-watched (Windows), so rollback snapshots copy only what a frame wrote;
+-		// CEMU_SMASH4_WRITEWATCH=0 (environment) reserves them as before
+-		const char* ww = getenv("CEMU_SMASH4_WRITEWATCH");
++		// CEMU_SMASH4_WRITEWATCH=0 (environment, or patch 0207: smash4_rollback.ini as Cemu started) reserves them as before
++		const char* ww = Smash4Probe::StartSettingValue("CEMU_SMASH4_WRITEWATCH");
+ 		if (ww && strcmp(ww, "0") == 0)
+ 			memory_base = (uint8*)MemMapper::ReserveMemory(nullptr, (size_t)0x100000000, MemMapper::PAGE_PERMISSION::P_RW);
+ 		else
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index ee214f80..32ed3f02 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -1483,19 +1483,26 @@ namespace Smash4Probe
+ 		return v.substr(a, b - a + 1);
+ 	}
+ 
+-	static void LoadSettingsFile()
++	// patch 0207: the settings file's path (CEMU_SMASH4_INI, the environment only, else smash4_rollback.ini next to Cemu.exe; empty: not known
++	// yet, Cemu's paths not set) and its NAME=value lines
++	static fs::path SettingsFilePath()
+ 	{
+-		s_settings.clear();
+-		s_settingsFile.clear();
+-		fs::path path;
+ 		if (const char* p = std::getenv("CEMU_SMASH4_INI"); p && *p)
+-			path = fs::path(p);
+-		else
+-			path = ActiveSettings::GetExecutablePath().parent_path() / "smash4_rollback.ini";
++			return fs::path(p);
++		const fs::path exe = ActiveSettings::GetExecutablePath();
++		if (exe.empty())
++			return {};
++		return exe.parent_path() / "smash4_rollback.ini";
++	}
++
++	static bool ReadSettingsFile(const fs::path& path, std::map<std::string, std::string>& out)
++	{
++		out.clear();
++		if (path.empty())
++			return false;
+ 		std::ifstream f(path);
+ 		if (!f.is_open())
+-			return;
+-		s_settingsFile = path.string();
++			return false;
+ 		std::string line;
+ 		while (std::getline(f, line))
+ 		{
+@@ -1509,8 +1516,57 @@ namespace Smash4Probe
+ 			if (key.rfind("set ", 0) == 0)     // tolerate lines copied from a command prompt: "set NAME=value"
+ 				key = Trim(key.substr(4));
+ 			if (!key.empty())
+-				s_settings[key] = val;
++				out[key] = val;
+ 		}
++		return true;
++	}
++
++	// patch 0207: the settings file as it was when Cemu started (F6_host_steam.bat / F6_join_steam.bat: Cemu.exe started by Steam, so
++	// Steam Input reaches it, with no bat's environment). Taken once, at the first setting read after Cemu's paths are set (the account's
++	// load: ActiveSettings::IsOnlineEnabled -> FriendsProbeLevel; the Vulkan device's GPU settings; memory_init's write-watch), and never
++	// changed after (the tests reset it): what is decided before the game's install (Cemu offline for the With Friends room, the device)
++	// reads it, and the level stays the one Cemu started with. The environment still wins over it
++	static std::mutex s_startSetMu;
++	static bool s_startSetTaken = false;
++	static std::map<std::string, std::string> s_startSettings;
++	static std::string s_startSettingsFile;            // the file read (empty: none)
++	static std::atomic<bool> s_settingsRead{ false };  // LoadSettingsFile ran (the game's install): Setting takes s_settings from then on
++
++	static const char* StartFileSetting(const char* name)
++	{
++		std::unique_lock _l(s_startSetMu);
++		if (!s_startSetTaken)
++		{
++			const fs::path path = SettingsFilePath();
++			if (path.empty())
++				return nullptr;                    // Cemu's paths aren't set yet: taken at a later read
++			s_startSetTaken = true;
++			if (ReadSettingsFile(path, s_startSettings))
++				s_startSettingsFile = path.string();
++		}
++		auto it = s_startSettings.find(name);
++		if (it == s_startSettings.end() || it->second.empty())
++			return nullptr;
++		return it->second.c_str();                 // (the map isn't changed once taken: the pointer stays good)
++	}
++
++	// patch 0207: a setting read before the game's install or fixed for the whole Cemu run: the environment, else the settings file as it
++	// was when Cemu started (what 0105 - 0206 read from the environment only)
++	static const char* StartSetting(const char* name)
++	{
++		const char* v = std::getenv(name);
++		if (v && *v)
++			return v;
++		return StartFileSetting(name);
++	}
++
++	static void LoadSettingsFile()
++	{
++		s_settingsFile.clear();
++		const fs::path path = SettingsFilePath();
++		if (ReadSettingsFile(path, s_settings))
++			s_settingsFile = path.string();
++		s_settingsRead.store(true, std::memory_order_relaxed);
+ 	}
+ 
+ 	static const char* Setting(const char* name)
+@@ -1519,9 +1575,17 @@ namespace Smash4Probe
+ 		if (v && *v)
+ 			return v;
+ 		auto it = s_settings.find(name);
+-		if (it == s_settings.end() || it->second.empty())
+-			return nullptr;
+-		return it->second.c_str();
++		if (it != s_settings.end())
++			return it->second.empty() ? nullptr : it->second.c_str();
++		if (!s_settingsRead.load(std::memory_order_relaxed))
++			return StartFileSetting(name);         // 0207: read before the game's install: the file as Cemu started with it
++		return nullptr;
++	}
++
++	// patch 0207 (Smash4Probe.h): for Cemu's own code outside the probe (memory_init's CEMU_SMASH4_WRITEWATCH)
++	const char* StartSettingValue(const char* name)
++	{
++		return StartSetting(name);
+ 	}
+ 
+ 	static bool IEq(const char* a, const char* b)
+@@ -17432,7 +17496,7 @@ namespace Smash4Probe
+ 		int m = s_gdMode.load(std::memory_order_relaxed);
+ 		if (m < 0)
+ 		{
+-			const char* e = std::getenv("CEMU_SMASH4_GPU_GUARD");
++			const char* e = StartSetting("CEMU_SMASH4_GPU_GUARD");   // 0207: or the settings file as Cemu started
+ 			m = (e && (strcmp(e, "0") == 0 || IEq(e, "off"))) ? 0 : (e && IEq(e, "log")) ? 2 : 1;
+ 			s_gdMode.store(m, std::memory_order_relaxed);
+ 		}
+@@ -17441,7 +17505,7 @@ namespace Smash4Probe
+ 
+ 	static uint32 RbEnvChoice(const char* name, std::initializer_list<const char*> names, uint32 dflt)
+ 	{
+-		const char* e = std::getenv(name);
++		const char* e = StartSetting(name);           // 0207: the environment, else the settings file as Cemu started (the device's)
+ 		if (!e || !*e)
+ 			return dflt;
+ 		uint32 i = 0;
+@@ -19801,6 +19865,9 @@ namespace Smash4Probe
+ 	                                                     // to the loser): 0101-0205
+ 	                                                     // 0206: a room match's end from the pause menu carried
+ 	                                                     // in the records (a 0205 PC ends it alone): 0101-0206
++	                                                     // 0207: the settings file read at Cemu's start too
++	                                                     // (nothing sent or played differently: a 0206 PC
++	                                                     // plays with a 0207 one): still 0101-0206
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19810,7 +19877,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0206"
++#define SMASH4_PATCH_LAST "0207"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -29644,9 +29711,10 @@ namespace Smash4Probe
+ 	// and NEX's logins skipped) and, so that no NEX / Pia object that was never made is used, every other task started while NEX isn't
+ 	// logged in doesn't run: the teardown ones (Logout, TaskCleanup, TerminateStart) end with 1 (nothing to tear down), the others with 2
+ 	// (the game's error path; logged and shown: "stopped at TaskMatching"). CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS=run lets them run (the
+-	// watchdog only: a riskier second pass). The offline guard (Cemu's side, from Cemu's start: the level is read from the environment only)
+-	// keeps every request away from any server: ActiveSettings::IsOnlineEnabled false, and nsysnet's connect / send / sendto / sendto_multi /
+-	// getaddrinfo / gethostbyname and nlibcurl's curl_easy_perform refused (FriendsProbeDeny)
++	// watchdog only: a riskier second pass). The offline guard (Cemu's side, from Cemu's start: the level is read from the environment or,
++	// 0207, the settings file as Cemu started) keeps every request away from any server: ActiveSettings::IsOnlineEnabled false, and
++	// nsysnet's connect / send / sendto / sendto_multi / getaddrinfo / gethostbyname and nlibcurl's curl_easy_perform refused
++	// (FriendsProbeDeny)
+ 	// 0172: level 3 (pass 3, "3" / "tasks" / "fake"; docs/with-friends-piggyback.md 11) is level 2 that goes past where pass 2 stopped.
+ 	// Pass 2 hung at WifiViewTopScene's step 0x022BE278: a task the probe ended had its result only in r3, but the game's handler gets it
+ 	// from the task's result getter (the delegate caller 0x033A8DFC, called each frame from 0x0339C29C, passes r5 = vtable +0x34's result,
+@@ -29672,7 +29740,7 @@ namespace Smash4Probe
+ 	static uint32 s_fpTimeoutMs = 45000;              // CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT (s)
+ 	static std::string s_fpNetIgnored;                // the CEMU_SMASH4_NET the probe turned off
+ 	static std::string s_fpValue;                     // the setting's value as given
+-	static bool s_fpIniOnly = false;                  // set in the settings file only (not taken: the environment only)
++	static bool s_fpIniOnly = false;                  // 0207: the settings file's value changed since Cemu started (not taken)
+ 	static bool s_fpOn = false;                       // the hooks placed
+ 	static bool s_fpT1 = false;                       // T1 written
+ 	static uint32 s_fpHooked = 0;                     // hooks placed
+@@ -30826,7 +30894,7 @@ namespace Smash4Probe
+ 		int v = s_fpEnvLevel.load(std::memory_order_relaxed);
+ 		if (v < 0)
+ 		{
+-			v = RbFpParse(std::getenv("CEMU_SMASH4_NET_FRIENDS_PROBE"));
++			v = RbFpParse(StartSetting("CEMU_SMASH4_NET_FRIENDS_PROBE"));   // 0207: or the settings file as Cemu started
+ 			s_fpEnvLevel.store(v, std::memory_order_relaxed);
+ 		}
+ 		return v;
+@@ -34080,14 +34148,16 @@ namespace Smash4Probe
+ 		c.lastResult = res;
+ 	}
+ 
+-	// the settings (from RbNetReadSettings, before CEMU_SMASH4_NET): the level from the environment only
++	// the settings (from RbNetReadSettings, before CEMU_SMASH4_NET): the level from the environment, else (0207) the settings file as it was
++	// when Cemu started (Cemu's online mode was decided then, at the account's load); the file changed since: logged, not taken
+ 	static void RbFpReadSettings()
+ 	{
+-		const char* v = std::getenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
++		const char* v = StartSetting("CEMU_SMASH4_NET_FRIENDS_PROBE");
+ 		s_fpValue = v ? v : "";
+ 		s_fpLevel = RbFpParse(v);
+ 		s_fpEnvLevel.store(s_fpLevel, std::memory_order_relaxed);
+-		s_fpIniOnly = !s_fpLevel && Setting("CEMU_SMASH4_NET_FRIENDS_PROBE") != nullptr;
++		const char* now = Setting("CEMU_SMASH4_NET_FRIENDS_PROBE");
++		s_fpIniOnly = (now ? std::string(now) : std::string()) != s_fpValue;
+ 		s_fpTasksRun = false;
+ 		if (const char* t = Setting("CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS"); t && *t)
+ 		{
+@@ -34108,6 +34178,15 @@ namespace Smash4Probe
+ 		Smash4NetName::SetOverride(s_fpLevel >= 7 ? Setting("CEMU_SMASH4_NET_NAME") : nullptr);
+ 	}
+ 
++	// 0207: the settings file's level changed since Cemu started (the install's line)
++	static void RbFpIniNote()
++	{
++		if (s_fpIniOnly)
++			Log("[fp] 0207: CEMU_SMASH4_NET_FRIENDS_PROBE in the settings file ({}) changed since Cemu started: not taken (Cemu's online mode "
++				"was decided at its start): the level is still {} ({}); restart Cemu to change it", s_settingsFile.empty() ? "none read" :
++				s_settingsFile, s_fpLevel, s_fpValue.empty() ? "unset" : s_fpValue);
++	}
++
+ 	// at the install (after 0164's): the hooks, T1 at level 2, the call trace
+ 	static void RbFpInstall()
+ 	{
+@@ -34194,9 +34273,7 @@ namespace Smash4Probe
+ 		s_fp7NotDeliveredWhy.clear();
+ 		s_fp7SentTypes.clear();
+ 		s_fp7RecvTypes.clear();
+-		if (s_fpIniOnly)
+-			Log("[fp] 0168: CEMU_SMASH4_NET_FRIENDS_PROBE in the settings file isn't taken: the environment only (F5_probe.bat), so Cemu is "
+-				"offline from its start");
++		RbFpIniNote();
+ 		if (!s_fpLevel)
+ 		{
+ 			PPCInterpreter_hleTraceSet(nullptr, {});
+@@ -37976,6 +38053,24 @@ namespace Smash4Probe
+ 		s_battleSeedRead = 0;
+ 		if (!s_settingsFile.empty())
+ 			Log("settings file {}: {} entries (the environment overrides it)", s_settingsFile, s_settings.size());
++		{
++			std::string startFile;                        // 0207: the file as Cemu started (what was read before this install)
++			size_t startCount = 0;
++			bool startSame = false;
++			{
++				std::unique_lock _l(s_startSetMu);
++				if (s_startSetTaken)
++				{
++					startFile = s_startSettingsFile;
++					startCount = s_startSettings.size();
++					startSame = s_startSettingsFile == s_settingsFile && s_startSettings == s_settings;
++				}
++			}
++			if (!startFile.empty())
++				Log("0207: the settings file as Cemu started ({}): {} entries, read before the game's install (Cemu's online mode for the "
++					"With Friends probe, the GPU device's settings){}", startFile, startCount, startSame ? "; the same as now" :
++					"; changed since: those keep Cemu's start's values");
++		}
+ 		if (probeOff)
+ 		{
+ 			// patch 0003: the probe's own logging is off, but the determinism features need the seed hooks and this log
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 162efb3f..d8ca5f87 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -54,12 +54,16 @@ namespace Smash4Probe
+ 	bool NetRoomPanel(NetRoomPanelView& out);
+ 	void NetRoomChoose(bool host);
+ 	void NetRoomCancel(const char* why);
+-	// patch 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE=1 / 2, read from the environment only, so it holds from Cemu's start:
+-	// docs/with-friends-piggyback.md 10). FriendsProbeLevel: 0 off, 1 the game's own Online menu logged, 2 the same with the login trick T1.
++	// patch 0168: the With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE=1 / 2, read from the environment or (0207) the settings file as it was
++	// when Cemu started, so it holds from Cemu's start: docs/with-friends-piggyback.md 10). FriendsProbeLevel: 0 off, 1 the game's own Online menu logged, 2 the same with the login trick T1.
+ 	// While it is on Cemu is offline (ActiveSettings::IsOnlineEnabled false) and FriendsProbeDeny refuses every outgoing network call the
+ 	// game makes (nsysnet's connect / send / sendto / sendto_multi / name lookups, nlibcurl's requests): true = refused (counted, logged
+ 	// with what: the call, detail: a port, a host name or a size, never an address)
+ 	int FriendsProbeLevel();
++	// patch 0207: a setting as Cemu started: the environment, else smash4_rollback.ini next to Cemu.exe (or CEMU_SMASH4_INI's file) as it was
++	// at the first read after Cemu's paths are set, never re-read in the run (nullptr: unset or empty). For Cemu's code that reads a setting
++	// before the game's install (memory_init's CEMU_SMASH4_WRITEWATCH)
++	const char* StartSettingValue(const char* name);
+ 	bool FriendsProbeDeny(const char* what, const std::string& detail);
+ 	// patch 0172: pass 3 (CEMU_SMASH4_NET_FRIENDS_PROBE=3): made-up profiles, nothing from a real account and nothing online.
+ 	// This player: FriendsProbeMyPid (a principal id made from a random value kept in smash4_net_fake_id.txt next to Cemu's settings;
+diff --git a/src/config/ActiveSettings.cpp b/src/config/ActiveSettings.cpp
+index 9e8a93eb..81705ec5 100644
+--- a/src/config/ActiveSettings.cpp
++++ b/src/config/ActiveSettings.cpp
+@@ -162,8 +162,9 @@ uint32 ActiveSettings::GetPersistentId()
+ 
+ bool ActiveSettings::IsOnlineEnabled()
+ {
+-	// patch 0168: the Smash 4 With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE, the environment) runs offline whatever online files and
+-	// account Cemu has: no account token, no friend server, no BOSS / Miiverse request is made
++	// patch 0168: the Smash 4 With Friends probe (CEMU_SMASH4_NET_FRIENDS_PROBE, the environment or, 0207, smash4_rollback.ini as Cemu
++	// started) runs offline whatever online files and account Cemu has: no account token, no friend server, no BOSS / Miiverse request
++	// is made
+ 	if (Smash4Probe::FriendsProbeLevel() > 0)
+ 		return false;
+ 	if(!Account::GetAccount(GetPersistentId()).IsValidOnlineAccount())

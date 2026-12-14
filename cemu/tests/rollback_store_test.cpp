@@ -141,7 +141,16 @@
 // 0206: a room match's end from the pause menu on both PCs (TestRoomEnd0206: E1's install and its cases, the end in the records and
 // 0136's compares, two PCs with the delay and a rollback ending at the same frame (0205's behaviour: the other PC's match goes on), E2's
 // cases, W2's lines).
-// Build and run against a Cemu tree with patches 0101-0206 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0207: every setting the F6 bats set read from smash4_rollback.ini (TestSettings0207: each F6 bat's settings written as F6_*_steam.bat
+// writes them, read the same as from the environment before and at the install; the With Friends level at the account's load, the GPU
+// settings and the write-watch from the file as Cemu started, kept when it changes; the environment wins; CEMU_SMASH4_INI a missing file).
+// 0208: the item resources' unloads held for a session (TestItemPin0208: the item resource manager's requests / releases and its
+// unloader modelled, the schedule through the hook; the game's unloads and loads again alone, none mid-match in a session, the holders
+// balanced, the battle's end; re-runs, the cases left to the game, the setting, the heap's reserve, the install's words).
+// 0209: a netplay battle's music pick the same on both PCs (TestMusic0209: the pick 0x03118FB0's two walks and its draw modelled,
+// B1 - B4 at their sites; three saves (the songs there, every song locked as kit 0205's guest, own rates and a x0 multiplier): one draw
+// and the same song in a netplay battle's load and session, each save's own out of one; the install's words, the log lines).
+// Build and run against a Cemu tree with patches 0101-0209 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -7011,7 +7020,7 @@ static void TestGame0130()
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
 	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0206 here, "
-		"0101-0127 there; this build: patches 0101-0206, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+		"0101-0127 there; this build: patches 0101-0209 (protocol 0101-0206), commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -15612,7 +15621,7 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0206, commit local (the protocol "
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0209 (protocol 0101-0206), commit local (the protocol "
 		"both PCs need: patches 0101-0206") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
@@ -15625,10 +15634,10 @@ static void TestRules0177()
 	RbNetReadSettings();
 	// 2. the hello: the protocol 0101-0206 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0206 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0209 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -21311,7 +21320,7 @@ static void TestFriendsProbe0185()
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
 		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0206)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -22188,7 +22197,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -27265,7 +27274,7 @@ static void TestRoomPlayers0197()
 		has(fmt::format("the name tags' controls: 0150's hook at 0x030b97a0 placed ({} code words checked)", std::size(s_f2CtlWords))));
 	CHECK(has(fmt::format("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): "
 		"CEMU_SMASH4_ROOM_PLAYERS=host", std::size(s_rc8Words))) && has("CEMU_SMASH4_ROOM_PLAYERS_LATE=fix"));
-	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0209 local");
 	auto bridge = [&](bool inRoom, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -30836,6 +30845,849 @@ static void TestCopy0202()
 	Setup();
 }
 
+// 0207: every setting the F6 bats set read from smash4_rollback.ini next to Cemu.exe (F6_host_steam.bat / F6_join_steam.bat: Cemu.exe
+// started by Steam, so Steam Input reaches it, with no bat's environment), the formerly environment-only ones too (the With Friends level
+// at the account's load, the GPU settings, the write-watch) from the file as Cemu started; the environment still wins; the normal bats'
+// rule (CEMU_SMASH4_INI a missing file: no file read) kept
+static void TestSettings0207()
+{
+	const auto cfg0 = s_netCfg;
+	const uint32 rbMode0 = s_rbMode;
+	const int gd0 = s_gdMode.load(), fpEnv0 = s_fpEnvLevel.load();
+	const bool read0 = s_settingsRead.load();
+	const auto settings0 = s_settings;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0207_settings.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto resetStart = [] {
+		std::unique_lock _l(s_startSetMu);
+		s_startSetTaken = false;
+		s_startSettings.clear();
+		s_startSettingsFile.clear();
+	};
+	auto str = [](const char* v) { return v ? std::string(v) : std::string("(null)"); };
+	std::error_code ec;
+	const fs::path ini = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0207_smash4_rollback.ini"));
+	const fs::path missing = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0207_no_settings_file.ini"));
+	fs::remove(missing, ec);
+	unsetenv("CEMU_SMASH4_INI");
+
+	// 1. Cemu's paths not set yet (the tests' empty executable path, no CEMU_SMASH4_INI): nothing taken, taken at a later read
+	resetStart();
+	CHECK(StartSetting("CEMU_SMASH4_NET_FRIENDS_PROBE") == nullptr && !s_startSetTaken);
+
+	for (const char* batName : { "F6_host.bat", "F6_join.bat" })
+	{
+		// the bat's settings: every "set CEMU_SMASH4_...=value" line (CEMU_SMASH4_INI: the normal run's missing file, not a setting)
+		const fs::path bat = fs::path(__FILE__).parent_path().parent_path() / "phase3" / batName;
+		std::ifstream bf(bat);
+		CHECK(bf.is_open());
+		std::map<std::string, std::string> sets;   // as cmd keeps them: "set X=" removes X (so does an empty line in the file)
+		std::string line;
+		while (std::getline(bf, line))
+		{
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (line.rfind("set CEMU_SMASH4_", 0) != 0 && line.rfind("set \"CEMU_SMASH4_", 0) != 0)
+				continue;
+			std::string kv = line.substr(4);
+			if (kv[0] == '"')
+				kv = kv.substr(1, kv.rfind('"') - 1);
+			const size_t eq = kv.find('=');
+			const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+			if (k == "CEMU_SMASH4_INI")
+				continue;
+			sets[k] = v;
+		}
+		CHECK(sets.size() >= 60 && sets["CEMU_SMASH4_NET_FRIENDS_PROBE"] == "7" && sets.count("CEMU_SMASH4_NET") && sets["CEMU_SMASH4_NET"].empty());
+		const std::string role = std::string(batName) == "F6_host.bat" ? "host" : "join";
+		CHECK(sets["CEMU_SMASH4_NET_FRIENDS_ROLE"] == role && sets["CEMU_SMASH4_ROOM_MATCH"] == "rollback");
+		std::map<std::string, std::string> envBefore;
+		for (const auto& [k, v] : sets)
+		{
+			if (const char* e = std::getenv(k.c_str()))
+				envBefore[k] = e;
+			unsetenv(k.c_str());
+		}
+
+		// 2. the bat's own run: the environment (CEMU_SMASH4_INI a missing file): what each setting reads, what the net settings make
+		setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+		resetStart();
+		s_settings.clear();
+		s_settingsRead = false;
+		for (const auto& [k, v] : sets)
+			if (!v.empty())
+				setenv(k.c_str(), v.c_str(), 1);
+		s_fpEnvLevel.store(-1);
+		CHECK(FriendsProbeLevel() == 7);
+		LoadSettingsFile();
+		CHECK(s_settingsFile.empty() && s_settings.empty() && s_settingsRead);
+		std::map<std::string, std::string> envRead;
+		for (const auto& [k, v] : sets)
+			envRead[k] = str(Setting(k.c_str()));
+		size_t at = logText().size();
+		RbNetReadSettings();
+		const std::string envLog = logText().substr(at);
+		const bool envProbe = s_fpLevel == 7 && !s_fpIniOnly;
+		const Smash4Net::Kind envKind = s_netCfg.kind;
+		CHECK(envProbe && !envLog.empty());
+		for (const auto& [k, v] : sets)
+			unsetenv(k.c_str());
+
+		// 3. the Steam run: no environment, the file the _steam bat writes next to Cemu.exe ("set CEMU_SMASH4_" as cmd prints it: the
+		// non-empty ones, sorted; a comment line first)
+		{
+			std::ofstream fo(ini, std::ios::trunc);
+			fo << "# F6 Steam: written by " << batName << " steam (F6_" << role << "_steam.bat); deleted when Cemu closes\r\n";
+			for (const auto& [k, v] : sets)
+				if (!v.empty())
+					fo << k << "=" << v << "\r\n";
+		}
+		setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+		resetStart();
+		s_settings.clear();
+		s_settingsRead = false;
+		s_fpEnvLevel.store(-1);
+		// the account's load (ActiveSettings::IsOnlineEnabled), before the game's install: the level from the file, Cemu offline
+		CHECK(FriendsProbeLevel() == 7 && s_startSetTaken && s_startSettingsFile == ini.string());
+		// any setting read before the install: the file as Cemu started (what the environment gave in 2)
+		bool same = true;
+		for (const auto& [k, v] : sets)
+			if (str(Setting(k.c_str())) != envRead[k])
+			{
+				same = false;
+				printf("  0207 before the install: %s: %s (the bat's run: %s)\n", k.c_str(), str(Setting(k.c_str())).c_str(), envRead[k].c_str());
+			}
+		CHECK(same);
+		// the install's read: the same file
+		LoadSettingsFile();
+		CHECK(s_settingsRead && s_settingsFile == ini.string() && s_settings == s_startSettings);
+		for (const auto& [k, v] : sets)
+			if (str(Setting(k.c_str())) != envRead[k])
+			{
+				same = false;
+				printf("  0207 at the install: %s: %s (the bat's run: %s)\n", k.c_str(), str(Setting(k.c_str())).c_str(), envRead[k].c_str());
+			}
+		CHECK(same);
+		at = logText().size();
+		RbNetReadSettings();
+		const std::string iniLog = logText().substr(at);
+		CHECK(s_fpLevel == 7 && !s_fpIniOnly && s_netCfg.kind == envKind);
+		CHECK(iniLog == envLog);
+		printf("0207: %s's %zu settings (%zu set, %zu empty) read from smash4_rollback.ini as from the environment, before and at the install; "
+			"the net settings' %zu log lines the same\n", batName, sets.size(),
+			(size_t)std::count_if(sets.begin(), sets.end(), [](const auto& e) { return !e.second.empty(); }),
+			(size_t)std::count_if(sets.begin(), sets.end(), [](const auto& e) { return e.second.empty(); }),
+			(size_t)std::count(envLog.begin(), envLog.end(), '\n'));
+		if (iniLog != envLog)
+			printf("  0207: the net settings' lines differ:\n--- the bat's run\n%s--- the Steam run\n%s", envLog.c_str(), iniLog.c_str());
+
+		// 4. the environment still wins (over the file at the install and over the file as Cemu started)
+		setenv("CEMU_SMASH4_NET_FRIENDS_ROLE", role == "host" ? "join" : "host", 1);
+		CHECK(str(Setting("CEMU_SMASH4_NET_FRIENDS_ROLE")) != role && str(StartSetting("CEMU_SMASH4_NET_FRIENDS_ROLE")) != role);
+		unsetenv("CEMU_SMASH4_NET_FRIENDS_ROLE");
+		CHECK(str(Setting("CEMU_SMASH4_NET_FRIENDS_ROLE")) == role);
+		setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "0", 1);
+		s_fpEnvLevel.store(-1);
+		CHECK(FriendsProbeLevel() == 0);
+		RbNetReadSettings();
+		CHECK(s_fpLevel == 0 && !s_fpIniOnly);
+		unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+
+		// 5. the file changed after Cemu started (the account loaded with level 7): the install's file says 1: not taken, logged
+		{
+			std::ofstream fo(ini, std::ios::trunc);
+			fo << "CEMU_SMASH4_NET_FRIENDS_PROBE=1\r\nCEMU_SMASH4_NET_FRIENDS_ROLE=" << role << "\r\n";
+		}
+		LoadSettingsFile();
+		at = logText().size();
+		RbNetReadSettings();
+		RbFpIniNote();                                // (the install's line)
+		CHECK(s_fpLevel == 7 && s_fpIniOnly && FriendsProbeLevel() == 7);
+		CHECK(logText().find("[fp] 0207: CEMU_SMASH4_NET_FRIENDS_PROBE in the settings file (" + ini.string() + ") changed since Cemu started: "
+			"not taken (Cemu's online mode was decided at its start): the level is still 7 (7); restart Cemu to change it", at) != std::string::npos);
+		// and removed after Cemu started (the bat's window closed early, say): still 7 for this run
+		fs::remove(ini, ec);
+		LoadSettingsFile();
+		RbNetReadSettings();
+		CHECK(s_fpLevel == 7 && s_fpIniOnly && s_settingsFile.empty());
+		for (const auto& [k, v] : envBefore)
+			setenv(k.c_str(), v.c_str(), 1);
+	}
+
+	// 6. the GPU settings (0129) and the write-watch (0007): the file as Cemu started (the Vulkan device and memory_init read them before
+	// any install); the environment wins
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "; the GPU settings\nCEMU_SMASH4_GPU_GUARD=log\nset CEMU_SMASH4_GPU_CHECKPOINTS=draw\nCEMU_SMASH4_GPU_DIAG = off\nCEMU_SMASH4_WRITEWATCH=0\n";
+	}
+	for (const char* n : { "CEMU_SMASH4_GPU_GUARD", "CEMU_SMASH4_GPU_CHECKPOINTS", "CEMU_SMASH4_GPU_DIAG", "CEMU_SMASH4_GPU_ROBUST", "CEMU_SMASH4_WRITEWATCH" })
+		unsetenv(n);
+	setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+	resetStart();
+	s_settings.clear();
+	s_settingsRead = false;
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(s_gdMode == 2);
+	CHECK(RbEnvChoice("CEMU_SMASH4_GPU_CHECKPOINTS", { "off", "submit", "sequence", "draw" }, 1) == 3);
+	CHECK(RbEnvChoice("CEMU_SMASH4_GPU_DIAG", { "0", "1", "off", "on" }, 1) == 2);
+	CHECK(RbEnvChoice("CEMU_SMASH4_GPU_ROBUST", { "0", "1", "off", "on" }, 1) == 1);   // not in the file: the default
+	CHECK(str(StartSettingValue("CEMU_SMASH4_WRITEWATCH")) == "0");
+	// the file changed after Cemu started: these keep the start's values (the device and the memory are made once)
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "CEMU_SMASH4_GPU_GUARD=0\nCEMU_SMASH4_WRITEWATCH=1\n";
+	}
+	LoadSettingsFile();
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(s_gdMode == 2 && str(StartSettingValue("CEMU_SMASH4_WRITEWATCH")) == "0" && str(Setting("CEMU_SMASH4_WRITEWATCH")) == "1");
+	setenv("CEMU_SMASH4_GPU_GUARD", "0", 1);
+	setenv("CEMU_SMASH4_GPU_CHECKPOINTS", "off", 1);
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(s_gdMode == 0 && RbEnvChoice("CEMU_SMASH4_GPU_CHECKPOINTS", { "off", "submit", "sequence", "draw" }, 1) == 0);
+	unsetenv("CEMU_SMASH4_GPU_GUARD");
+	unsetenv("CEMU_SMASH4_GPU_CHECKPOINTS");
+
+	// 7. the normal bats' rule: CEMU_SMASH4_INI a missing file: no file read at Cemu's start or at the install, whatever is next to Cemu.exe
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "CEMU_SMASH4_NET_FRIENDS_PROBE=7\nCEMU_SMASH4_GPU_GUARD=log\n";
+	}
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	resetStart();
+	s_settings.clear();
+	s_settingsRead = false;
+	s_fpEnvLevel.store(-1);
+	s_gdMode = -1;
+	GpuGuardOn();
+	CHECK(FriendsProbeLevel() == 0 && s_gdMode == 1 && s_startSetTaken && s_startSettingsFile.empty() && s_startSettings.empty());
+	CHECK(Setting("CEMU_SMASH4_GPU_GUARD") == nullptr);
+	LoadSettingsFile();
+	RbNetReadSettings();
+	CHECK(s_settingsFile.empty() && s_settings.empty() && s_fpLevel == 0 && !s_fpIniOnly);
+
+	// back as the tests before found it
+	fs::remove(ini, ec);
+	unsetenv("CEMU_SMASH4_INI");
+	resetStart();
+	s_settings = settings0;
+	s_settingsRead = read0;
+	s_gdMode = gd0;
+	RbNetReadSettings();
+	s_fpEnvLevel.store(fpEnv0);
+	s_netCfg = cfg0;
+	s_rbMode = rbMode0;
+	s_log.close();
+}
+
+// 0208 (kit 0205's desync "after Link shot an arrow": a Poke Ball's Gogoat unloaded 5 frames after it went, the file resource heap's
+// frees at 4107 / 4114, 0122 declining the correction across them): the item resource manager X's requests / releases and the
+// unloader U modelled as the code reads (0x0307C03C, 0x0307C244, 0x0307A468, 0x0307A4E4, U's 5-frame countdown, X's end 0x0307A5D0),
+// the schedule through the hook
+namespace ItemPinModel
+{
+	constexpr uint32 XOBJ = 0x41600000, IMPL = 0x41600100, ENT = 0x41601000, UOBJ = 0x41680000, NAME = 0x10C00000;
+	constexpr uint32 GOGOAT = 0x10B, BOMBHEI = 0x56;
+	struct IpModel
+	{
+		std::vector<std::pair<uint32, uint32>> pending;   // U's list: {frames left, entry}
+		uint32 loads = 0, frees = 0, hooked = 0, passed = 0;
+		std::vector<uint64> freeFrames;
+	};
+	static IpModel g_ipm;
+	static uint32 IpEntry(uint32 kind) { return ENT + kind * RB_IP_ENTRY; }
+	static uint32 IpHolders(uint32 kind) { return memory_readU32(IpEntry(kind)); }
+	static void IpSetup()
+	{
+		g_ipm = IpModel();
+		memset(memory_base + ENT, 0, RB_IP_KIND_N * RB_IP_ENTRY);
+		memory_writeU32(RB_IP_X, XOBJ);
+		memory_writeU32(XOBJ, IMPL);
+		memory_writeU32(IMPL + 4, ENT);
+		memory_writeU32(IMPL + 8, ENT + RB_IP_KIND_N * RB_IP_ENTRY);
+		memory_writeU32(RB_IP_U, UOBJ);
+		memcpy(memory_base + NAME, "gogoat\0bombhei\0", 15);
+		memory_writeU32(RB_IP_KINDS + GOGOAT * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, NAME);
+		memory_writeU32(RB_IP_KINDS + BOMBHEI * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, NAME + 7);
+	}
+	// 0x0307A468 through the hook: the hook's return (r3 1 at the caller's LR), or the game's own add (pass-through to +4)
+	static uint32 IpSchedule(uint32 u, uint32 entry, uint32 lr = 0x0307C408)
+	{
+		PPCInterpreter_t cpu{};
+		cpu.gpr[3] = u;
+		cpu.gpr[4] = entry;
+		cpu.spr.LR = lr;
+		HLE_RbItemPin(&cpu);
+		if (cpu.instructionPointer == lr)
+		{
+			g_ipm.hooked++;
+			return cpu.gpr[3];
+		}
+		CHECK(cpu.instructionPointer == RB_IP_SITE + 4 && cpu.gpr[0] == lr);  // the displaced mflr r0
+		g_ipm.passed++;
+		for (auto& p : g_ipm.pending)
+			if (p.second == entry)
+				return 0;
+		g_ipm.pending.push_back({ 5, entry });
+		return 1;
+	}
+	static bool IpCancel(uint32 entry)                      // 0x0307A4E4
+	{
+		for (size_t i = 0; i < g_ipm.pending.size(); i++)
+			if (g_ipm.pending[i].second == entry)
+			{
+				g_ipm.pending.erase(g_ipm.pending.begin() + i);
+				return true;
+			}
+		return false;
+	}
+	static void IpRequest(uint32 kind)                      // 0x0307C03C
+	{
+		const uint32 e = IpEntry(kind);
+		const uint32 n = memory_readU32(e) + 1;
+		memory_writeU32(e, n);
+		if (n == 1)
+			g_ipm.loads++;                                // 0x030C242C: the kind's files registered (the heap's allocation)
+		if (IpCancel(e) && memory_readU32(e) > 1)
+			memory_writeU32(e, memory_readU32(e) - 1);    // the unload's own holder given back
+	}
+	static void IpRelease(uint32 kind)                      // 0x0307C244
+	{
+		const uint32 e = IpEntry(kind), n = memory_readU32(e);
+		if (n > 1)
+			memory_writeU32(e, n - 1);
+		else if (n == 1)
+			IpSchedule(memory_readU32(RB_IP_U), e);
+	}
+	static void IpTick()                                    // U's tick 0x0307CCFC -> 0x0307CBBC: > 0 counted down, else unloaded
+	{
+		for (size_t i = 0; i < g_ipm.pending.size();)
+			if (g_ipm.pending[i].first > 0)
+				g_ipm.pending[i].first--, i++;
+			else
+			{
+				memory_writeU32(g_ipm.pending[i].second, 0);
+				g_ipm.frees++;                            // the models, the effect, the loader: the heap's frees
+				g_ipm.freeFrames.push_back(s_frame);
+				g_ipm.pending.erase(g_ipm.pending.begin() + i);
+			}
+	}
+	static void IpEnd()                                     // X's end 0x0307A5D0: every entry with holders unloaded
+	{
+		for (uint32 k = 0; k < RB_IP_KIND_N; k++)
+			if (IpHolders(k))
+			{
+				IpCancel(IpEntry(k));
+				memory_writeU32(IpEntry(k), 0);
+				g_ipm.frees++;
+			}
+		g_ipm.pending.clear();
+	}
+	// a match: a Gogoat out at 100 - 200 (two holders: the ball's content and the ride) and again at 400 - 450, a Bob-omb at 300 - 320
+	static void IpMatch(uint64 from = 0, uint64 to = 600)
+	{
+		for (uint64 f = from; f < to; f++)
+		{
+			s_frame = f;
+			if (f == 100)
+			{
+				IpRequest(GOGOAT);
+				IpRequest(GOGOAT);
+			}
+			if (f == 150)
+				IpRelease(GOGOAT);
+			if (f == 200)
+				IpRelease(GOGOAT);
+			if (f == 300)
+				IpRequest(BOMBHEI);
+			if (f == 320)
+				IpRelease(BOMBHEI);
+			if (f == 400)
+				IpRequest(GOGOAT);
+			if (f == 450)
+				IpRelease(GOGOAT);
+			IpTick();
+		}
+	}
+}
+
+static void TestItemPin0208()
+{
+	using namespace ItemPinModel;
+	const uint32 mode0 = s_rbMode, logic0 = s_logicThread;
+	const bool session0 = s_rbSession, stopped0 = s_rbStopped, rerun0 = s_rbRerun, on0 = s_rbIpOn, resOn0 = s_rbResHeapOn;
+	const uint64 frame0 = s_frame;
+	const uint32 reserve0 = s_rbIpReserveMb;
+	std::vector<uint8> resHeap0(memory_base + RB_RESHEAP, memory_base + RB_RESHEAP + RB_RESHEAP_SIZE);
+	const uint32 u0 = memory_readU32(RB_IP_U), x0 = memory_readU32(RB_IP_X);
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0208_pin.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	s_logicThread = 0;                                    // CurThreadDet() is 0 here: the logic thread
+	s_rbStopped = false;
+	s_rbRerun = false;
+	s_rbResHeapOn = false;
+	auto session = [&](bool on) {
+		s_rbMode = on ? RB_NET : RB_OFF;
+		s_rbSession = on;
+		RbIpLog("test:");
+	};
+
+	// 1. the game alone (no session): each kind unloaded 5 frames after its last holder went (the report's 4102 -> 4107), and
+	// loaded again at its next request
+	IpSetup();
+	session(false);
+	IpMatch();
+	CHECK(g_ipm.loads == 3 && g_ipm.frees == 3 && g_ipm.hooked == 0 && g_ipm.passed == 3);
+	CHECK(g_ipm.freeFrames == std::vector<uint64>({ 205, 325, 455 }));  // 5 frames after the release (the report's 4102 -> 4107)
+	CHECK(IpHolders(GOGOAT) == 0 && IpHolders(BOMBHEI) == 0);
+	IpEnd();
+	CHECK(g_ipm.frees == 3);
+
+	// 2. a session: no unload mid-match, no second load; the holders balance (one kept for the unload that didn't come); X's end
+	// unloads them at the battle's end
+	IpSetup();
+	session(true);
+	IpMatch();
+	// (the second Gogoat's request finds the kept holder: 1 -> 2, its release 2 -> 1, no schedule at all)
+	CHECK(g_ipm.loads == 2 && g_ipm.frees == 0 && g_ipm.hooked == 2 && g_ipm.passed == 0 && g_ipm.pending.empty());
+	CHECK(IpHolders(GOGOAT) == 1 && IpHolders(BOMBHEI) == 1);
+	CHECK(s_rbIpPins == 2 && s_rbIpKinds.size() == 2);
+	CHECK(has("[rb] 0208: frame 200: gogoat (0x10b) kept loaded (its last holder released, from 0x0307c404): no unload in 5 frames"));
+	CHECK(has("[rb] 0208: frame 320: bombhei (0x56) kept loaded"));
+	CHECK(!has("[rb] 0208: frame 450:"));               // a kind logged once
+	RbIpLog("end of");
+	CHECK(has("[rb] 0208: end of session: 2 unloads held (2 kinds kept loaded: bombhei (0x56), gogoat (0x10b))"));
+	CHECK(s_rbIpPins == 0 && s_rbIpKinds.empty());
+	IpEnd();
+	CHECK(g_ipm.frees == 2 && IpHolders(GOGOAT) == 0);   // the battle's end frees what the match kept
+
+	// 3. a re-run pass: kept the same (the restored entry at 1 holder), not counted again
+	IpSetup();
+	session(true);
+	s_rbRerun = true;
+	IpMatch(0, 260);
+	CHECK(g_ipm.frees == 0 && g_ipm.hooked == 1 && IpHolders(GOGOAT) == 1 && s_rbIpPins == 0 && s_rbIpKinds.empty());
+	s_rbRerun = false;
+
+	// 4. the cases left to the game: off the logic thread; not U; not one of X's entries (outside, between two); stopped; the setting off
+	IpSetup();
+	session(true);
+	s_logicThread = 0x1234;
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0);
+	s_logicThread = 0;
+	IpSetup();
+	auto passes = [&](uint32 u, uint32 e) {               // the game's add made (U's list emptied first)
+		g_ipm.pending.clear();
+		const uint32 n = g_ipm.passed;
+		return IpSchedule(u, e) == 1 && g_ipm.passed == n + 1 && g_ipm.hooked == 0;
+	};
+	CHECK(!passes(UOBJ, IpEntry(GOGOAT)));                // (the entry itself: kept)
+	g_ipm.hooked = 0;
+	CHECK(passes(UOBJ + 0x10, IpEntry(GOGOAT)));          // not U
+	CHECK(passes(0, IpEntry(GOGOAT)));
+	CHECK(passes(UOBJ, ENT + RB_IP_KIND_N * RB_IP_ENTRY)); // past the entries
+	CHECK(passes(UOBJ, IpEntry(GOGOAT) + 4));             // between two
+	CHECK(passes(UOBJ, ENT - RB_IP_ENTRY));               // before them
+	memory_writeU32(XOBJ, 0);                             // X's impl gone
+	CHECK(passes(UOBJ, IpEntry(GOGOAT)));
+	memory_writeU32(RB_IP_X, 0);                          // X gone
+	CHECK(passes(UOBJ, IpEntry(GOGOAT)));
+	IpSetup();
+	s_rbStopped = true;
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0);
+	s_rbStopped = false;
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN");
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB");
+	Rb_ReadSettings();
+	CHECK(s_rbIpOn && s_rbIpReserveMb == 32);
+	setenv("CEMU_SMASH4_RB_ITEM_PIN", "off", 1);
+	setenv("CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB", "100", 1);
+	Rb_ReadSettings();
+	CHECK(!s_rbIpOn && s_rbIpReserveMb == 100);
+	IpSetup();
+	session(true);
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0);
+	setenv("CEMU_SMASH4_RB_ITEM_PIN", "0", 1);
+	Rb_ReadSettings();
+	CHECK(!s_rbIpOn);
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN");
+	unsetenv("CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB");
+	Rb_ReadSettings();
+	CHECK(s_rbIpOn && s_rbIpReserveMb == 32);
+
+	// 5. the heap's reserve: under 32 MiB free an unload goes as the game's (logged once); with room again kept
+	memset(memory_base + RB_RESHEAP, 0, RB_RESHEAP_SIZE);
+	for (uint32 i = 1; i <= 8; i++)
+		memory_writeU32(RB_RESHEAP + i * 4, RB_RESHEAP_FILL);
+	CHECK(RbResHeapArm());
+	memory_writeU32(RB_RESHEAP + 0xB4, 0x1CC00000);
+	memory_writeU32(RB_RESHEAP + 0xB8, 0x1CC00000 - (16u << 20));
+	IpSetup();
+	session(true);
+	IpMatch();
+	CHECK(g_ipm.frees == 3 && g_ipm.hooked == 0 && s_rbIpLow == 3);
+	CHECK(has("[rb] 0208: frame 200: gogoat (0x10b) unloaded as the game does: the file resource heap has 16.0 MiB free, under "
+		"CEMU_SMASH4_RB_ITEM_PIN_RESERVE_MB=32"));
+	RbIpLog("end of");
+	CHECK(has("[rb] 0208: end of session: 0 unloads held (0 kinds kept loaded: ); 3 unloaded as the game does (the heap under its reserve)"));
+	memory_writeU32(RB_RESHEAP + 0xB8, 0x10000000);
+	IpSetup();
+	session(true);
+	IpMatch();
+	CHECK(g_ipm.frees == 0 && g_ipm.hooked == 2 && s_rbIpLow == 0);
+	memory_writeU32(RB_RESHEAP + 0xB8, 0x1CC00000 + 0x100);   // used above the size: not a reading to trust, kept
+	IpSetup();
+	IpMatch();
+	CHECK(g_ipm.frees == 0 && g_ipm.hooked == 2);
+	session(false);
+
+	// 6. the install: the site and the release's call as read: the site hooked; another word at either: no hook, the site left
+	memory_writeU32(RB_IP_SITE, RB_IP_WORD);
+	memory_writeU32(RB_IP_CALL, RB_IP_CALL_WORD);
+	CHECK(RbIpInstall() && s_rbIpHooked);
+	CHECK(memory_readU32(RB_IP_SITE) == ((1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "rbItemPin")));
+	memory_writeU32(RB_IP_SITE, RB_IP_WORD);
+	memory_writeU32(RB_IP_CALL, 0x4BFFE061);              // a bl elsewhere: another exe
+	CHECK(!RbIpInstall() && !s_rbIpHooked && memory_readU32(RB_IP_SITE) == RB_IP_WORD);
+	CHECK(has("[rb] 0208: no hook: 0x0307c404 holds 0x4bffe061, expected 0x4bffe065"));
+	memory_writeU32(RB_IP_CALL, RB_IP_CALL_WORD);
+	memory_writeU32(RB_IP_SITE, 0x9421FFF0);              // stwu: not the mflr
+	CHECK(!RbIpInstall() && !s_rbIpHooked && memory_readU32(RB_IP_SITE) == 0x9421FFF0);
+	memory_writeU32(RB_IP_SITE, RB_IP_WORD);
+	s_rbIpOn = false;
+	CHECK(!RbIpInstall() && memory_readU32(RB_IP_SITE) == RB_IP_WORD);
+	memory_writeU32(RB_IP_SITE, 0);
+	memory_writeU32(RB_IP_CALL, 0);
+
+	memset(memory_base + ENT, 0, RB_IP_KIND_N * RB_IP_ENTRY);
+	memset(memory_base + NAME, 0, 16);
+	memory_writeU32(RB_IP_KINDS + GOGOAT * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, 0);
+	memory_writeU32(RB_IP_KINDS + BOMBHEI * RB_IP_KIND_SIZE + RB_IP_KIND_NAME, 0);
+	memory_writeU32(RB_IP_U, u0);
+	memory_writeU32(RB_IP_X, x0);
+	memcpy(memory_base + RB_RESHEAP, resHeap0.data(), RB_RESHEAP_SIZE);
+	RbIpLog("test:");
+	s_rbIpLow = 0;
+	s_rbIpOn = on0;
+	s_rbIpReserveMb = reserve0;
+	s_rbResHeapOn = resOn0;
+	s_rbMode = mode0;
+	s_rbSession = session0;
+	s_rbStopped = stopped0;
+	s_rbRerun = rerun0;
+	s_logicThread = logic0;
+	s_frame = frame0;
+	s_log.close();
+	std::error_code ec;
+	fs::remove(lp, ec);
+	printf("0208: the item resources' unloads (X / U modelled): alone a Gogoat out twice and a Bob-omb load 3 times and free in frames "
+		"205 / 325 / 455; in a session loaded once each, no free mid-match, the holders balanced, X's end frees them; re-runs the same; "
+		"off the logic thread, not U, not an entry, stopped, the setting off: the game's; the heap's reserve; the install's words\n");
+}
+
+// ---- 0209: a netplay battle's music pick from the mod files' rates on both PCs (kit 0205's Minecraft World match refused: g.rng) ----
+// A model of the pick 0x03118FB0 as read (walk 1's sum, the one draw of RNG instance 3 when it isn't 0, walk 2's song), run through the
+// probe's B1 - B4 handlers at their sites, for two PCs whose saves differ: the host's has the group's songs (rates -1: the mod files'),
+// the guest's has them locked (kit 0205's room match 7: the guest's sum 0, no draw).
+struct BmSave
+{
+	bool available[4];
+	uint32 rate[4];                                      // +0x3C: -1 none
+	uint32 list;                                         // SoundBGM +0x2EC
+};
+struct BmResult
+{
+	uint32 draws = 0, song = 0xFFFFFFFF, rng[4] = {}, sum = 0;
+};
+constexpr uint32 BM_BGM = 0x10E50000, BM_SONGS = 0x10E51000, BM_NAME = 0x10E52000, BM_LIST = 0x10E53000, BM_PAIRS = 0x10E53100;
+static BmResult BmModelPick(const BmSave& save, const uint32 rng0[4])
+{
+	BmResult r;
+	memcpy(r.rng, rng0, sizeof(r.rng));
+	PPCInterpreter_t cpu{};
+	memory_writeU32(BM_BGM + RB_BM_LIST, save.list);
+	for (uint32 i = 0; i < 4; i++)
+		memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_RATE, save.rate[i]);
+	cpu.gpr[29] = BM_BGM;
+	cpu.gpr[27] = BM_NAME;
+	// the weight of song i as walk k makes it (B1 at the availability's cmpwi, B2 the rate's lwz, B3 the list's lwz)
+	auto weight = [&](uint32 i, int k) {
+		const uint32 e = BM_SONGS + 0x40 * i;
+		cpu.gpr[31] = e;
+		cpu.gpr[3] = save.available[i] ? 1 : 0;
+		cpu.instructionPointer = RB_BM_B1[k];
+		HLE_BmLock(&cpu);
+		CHECK(cpu.instructionPointer == RB_BM_B1[k] + 4);
+		const bool locked = cpu.cr[2] != 0;              // cmpwi r3, 0: EQ -> li r24, 1
+		cpu.instructionPointer = RB_BM_B2[k];
+		HLE_BmRate(&cpu);
+		CHECK(cpu.instructionPointer == RB_BM_B2[k] + 4);
+		uint32 w = cpu.gpr[0] == 0xFFFFFFFF ? memory_readU32(e + RB_BM_DEFAULT) : cpu.gpr[0];
+		cpu.gpr[0] = w;
+		cpu.instructionPointer = RB_BM_B3[k];
+		HLE_BmMult(&cpu);
+		CHECK(cpu.instructionPointer == RB_BM_B3[k] + 4);
+		if (locked)
+			w = 0;
+		const uint32 list = cpu.gpr[12];
+		if (list && memory_readU32(list + 4))
+			for (uint32 p = 0; p < memory_readU32(list + 4); p++)
+				if (memory_readU32(memory_readU32(list + 8) + 8 * p) == memory_readU32(e))
+				{
+					const uint32 mb = memory_readU32(memory_readU32(list + 8) + 8 * p + 4);
+					float m;
+					memcpy(&m, &mb, 4);
+					w = (uint32)(sint32)((float)w * m);
+				}
+		return w;
+	};
+	uint32 sum = 0;
+	for (uint32 i = 0; i < 4; i++)
+		sum += weight(i, 0);
+	cpu.gpr[25] = sum;
+	cpu.instructionPointer = RB_BM_B4;
+	HLE_BmSum(&cpu);
+	CHECK(cpu.instructionPointer == RB_BM_B4 + 4 && (cpu.cr[2] != 0) == (sum == 0));
+	r.sum = sum;
+	uint32 pick = 0;
+	if (sum)
+	{
+		// 0x03119240 - 0x03119290: instance 3's xorshift (+0x30 - +0x3C), then % the sum + 1
+		const uint32 x = r.rng[0], t = x ^ (x << 11), w3 = r.rng[3];
+		const uint32 n = (w3 ^ (w3 >> 19)) ^ (t ^ (t >> 8));
+		r.rng[0] = r.rng[1];
+		r.rng[1] = r.rng[2];
+		r.rng[2] = w3;
+		r.rng[3] = n;
+		r.draws++;
+		pick = n % sum + 1;
+	}
+	uint32 run = 0;
+	for (uint32 i = 0; i < 4; i++)
+	{
+		run += weight(i, 1);
+		if (pick <= run)
+		{
+			r.song = memory_readU32(BM_SONGS + 0x40 * i);
+			break;
+		}
+	}
+	return r;
+}
+
+static void TestMusic0209()
+{
+	using Smash4Net::Kind;
+	const auto cfg0 = s_netCfg;
+	const uint32 mode0 = s_rbMode;
+	const bool armed0 = s_detArmed, session0 = s_session;
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0209_music.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	std::string failText;
+	uint32 fails = 0;
+	auto without = [&](const char* what, bool failsWithout) {
+		if (!failsWithout)
+			return;
+		fails++;
+		failText += failText.empty() ? what : std::string("; ") + what;
+	};
+	unsetenv("CEMU_SMASH4_NET_MUSIC");
+	const uint32 sites[7] = { RB_BM_B1[0], RB_BM_B1[1], RB_BM_B2[0], RB_BM_B2[1], RB_BM_B3[0], RB_BM_B3[1], RB_BM_B4 };
+	const uint32 hk = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "bmLock");
+	auto code = [&] {
+		for (const RbF2Word& w : s_bmWords)
+			memory_writeU32(w.a, w.w);
+	};
+	auto placed = [&] {
+		for (uint32 a : sites)
+			if (memory_readU32(a) != hk)
+				return false;
+		return true;
+	};
+	auto asRead = [&] {
+		for (const RbF2Word& w : s_bmWords)
+			if (memory_readU32(w.a) != w.w)
+				return false;
+		return true;
+	};
+	code();
+	// the hook words are among the ones checked (the sites' own words, as read)
+	for (uint32 a : sites)
+	{
+		bool in = false;
+		for (const RbF2Word& w : s_bmWords)
+			in = in || w.a == a;
+		CHECK(in);
+	}
+
+	// A. the install: no netplay: nothing placed; netplay (host): the 7 hooks; a word not as read: none (all or none)
+	s_netCfg = Smash4Net::Config();
+	s_rbMode = RB_OFF;
+	BmInstall();
+	CHECK(!s_bmOn && asRead());
+	s_rbMode = RB_NET;
+	s_netCfg.kind = Kind::Host;
+	memory_writeU32(0x03119160, 0x2C000000);           // walk 1's cmpwi r0, -1 not as read
+	BmInstall();
+	CHECK(!s_bmOn && memory_readU32(RB_BM_B1[0]) == RB_BM_W_B1 && has("[bgm] 0209: the battle's music pick: NOT placed (0x03119160 is 0x2c000000"));
+	code();
+	BmInstall();
+	CHECK(s_bmOn && placed() && has("[bgm] 0209: the battle's music pick: placed (B1 - B4, 7 hooks; 51 code words as read"));
+	CHECK(std::size(s_bmWords) == 51);
+	// a hook site's own word not as read (another exe, or a hook already there): nothing placed, the site named
+	code();
+	memory_writeU32(RB_BM_B4, 0x2C190001);
+	BmInstall();
+	CHECK(!s_bmOn && asRead() == false && memory_readU32(RB_BM_B1[0]) == RB_BM_W_B1 && has("0x03119234 is 0x2c190001, expected 0x2c190000"));
+	code();
+	BmInstall();
+	CHECK(s_bmOn && placed());
+
+	// the group: four songs (+0 the id, +8 bgm_mymusic.mmb's rate), the name
+	const uint32 ids[4] = { 0x2001, 0x2002, 0x2003, 0x2004 }, defaults[4] = { 100, 50, 25, 100 };
+	for (uint32 i = 0; i < 4; i++)
+	{
+		memset(memory_base + BM_SONGS + 0x40 * i, 0, 0x40);
+		memory_writeU32(BM_SONGS + 0x40 * i, ids[i]);
+		memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_DEFAULT, defaults[i]);
+	}
+	memcpy(memory_base + BM_NAME, "NewStage01", 11);
+	const uint32 rng0[4] = { 0x2545F491, 0x9E3779B9, 0x6A09E667, 0xBB67AEF0 };   // the draw % 275 + 1 = 2: the first song
+	const BmSave host = { { true, true, true, true }, { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF }, 0 };
+	const BmSave guest = { { false, false, false, false }, { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF }, 0 };
+	// another save: every song there, its own My Music rates (one at 0) and a multiplier list (song 0x2004 x 0)
+	memory_writeU32(BM_LIST + 4, 1);
+	memory_writeU32(BM_LIST + 8, BM_PAIRS);
+	memory_writeU32(BM_PAIRS, 0x2004);
+	memory_writeU32(BM_PAIRS + 4, 0x00000000);           // 0.0f
+	const BmSave tuned = { { true, true, true, true }, { 0, 0, 100, 0xFFFFFFFF }, BM_LIST };
+
+	// B. out of a netplay battle (no battle armed, no session: the menus): each PC's own save, as the game (nothing logged)
+	s_detArmed = s_session = false;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0), t = BmModelPick(tuned, rng0);
+		CHECK(h.draws == 1 && h.sum == 275 && g.draws == 0 && g.sum == 0 && t.sum == 100 && t.song == 0x2003);
+		CHECK(s_bmPicks == 0 && s_bmPicksOut == 3 && !has("[bgm] 0209: a netplay battle's music pick"));
+	}
+	// C. CEMU_SMASH4_NET_MUSIC=save (before 0209's behaviour) in an armed netplay battle: kit 0205's refusal: the host draws, the guest doesn't
+	setenv("CEMU_SMASH4_NET_MUSIC", "save", 1);
+	code();
+	BmInstall();
+	CHECK(s_bmOn && !s_bmWanted && has("CEMU_SMASH4_NET_MUSIC=save: NOT applied"));
+	s_detArmed = true;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0);
+		CHECK(h.draws == 1 && g.draws == 0 && memcmp(h.rng, g.rng, sizeof(h.rng)) != 0);
+		without("the two PCs' RNG instance 3 the same after the battle's load (the host's save drew once, the guest's none: g.rng refused)",
+			memcmp(h.rng, g.rng, sizeof(h.rng)) != 0);
+		const BmResult t = BmModelPick(tuned, rng0);
+		without("the same song on both PCs (0181: each PC's My Music picked its own)", t.song != h.song);
+	}
+	unsetenv("CEMU_SMASH4_NET_MUSIC");
+	code();
+	BmInstall();
+	CHECK(s_bmOn && s_bmWanted);
+
+	// D. 0209 in the battle's load (armed): the three saves give one draw each, the same RNG state and the same song
+	s_detArmed = true;
+	s_session = false;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0), t = BmModelPick(tuned, rng0);
+		CHECK(h.draws == 1 && g.draws == 1 && t.draws == 1 && h.sum == 275 && g.sum == 275 && t.sum == 275);
+		CHECK(memcmp(h.rng, g.rng, sizeof(h.rng)) == 0 && memcmp(h.rng, t.rng, sizeof(h.rng)) == 0);
+		CHECK(h.song == g.song && h.song == t.song && h.song == ids[0]);
+		CHECK(s_bmPicks == 3 && s_bmDraws == 3 && s_bmSaveNoDraw == 1 && s_bmSaveDiffers == 2);
+		CHECK(has("[bgm] 0209: a netplay battle's music pick (SoundBGM 0x10e50000, the My Music group \"NewStage01\", the battle's load): 4 songs; "
+			"this PC's save: 0 locked, 0 with a My Music rate, 0 with a multiplier: its weights' sum 275; the mod files' rates (every song "
+			"available, the same on both PCs) sum 275, used: one draw of RNG instance 3 (0x03119290), the same on both PCs"));
+		CHECK(has("this PC's save: 4 locked, 0 with a My Music rate, 0 with a multiplier: its weights' sum 0; the mod files' rates (every song "
+			"available, the same on both PCs) sum 275, used: one draw of RNG instance 3 (0x03119290), the same on both PCs -- the cause 0209 "
+			"removes: this PC's save alone would have made NO draw here (its sum 0), the mod files' rates one"));
+		CHECK(has("this PC's save: 0 locked, 3 with a My Music rate, 1 with a multiplier: its weights' sum 100;"));
+	}
+	// in the session (a pick there, e.g. Sudden Death's): the same; a group whose mod-file rates are all 0: no draw on either PC
+	s_detArmed = false;
+	s_session = true;
+	{
+		const BmResult h = BmModelPick(host, rng0), g = BmModelPick(guest, rng0);
+		CHECK(h.draws == 1 && g.draws == 1 && h.song == g.song && has("the My Music group \"NewStage01\", session "));
+		for (uint32 i = 0; i < 4; i++)
+			memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_DEFAULT, 0);
+		const BmResult h0 = BmModelPick(host, rng0), t0 = BmModelPick(tuned, rng0);
+		CHECK(h0.draws == 0 && t0.draws == 0 && h0.song == ids[0] && t0.song == ids[0] && memcmp(h0.rng, rng0, sizeof(h0.rng)) == 0);
+		CHECK(has("the cause 0209 removes: this PC's save alone would have made a draw here (its sum 100), the mod files' rates none"));
+		for (uint32 i = 0; i < 4; i++)
+			memory_writeU32(BM_SONGS + 0x40 * i + RB_BM_DEFAULT, defaults[i]);
+	}
+	// netplay off (a local battle with determinism on: armed, no netplay): the save's
+	s_netCfg.kind = Kind::Off;
+	{
+		const BmResult g = BmModelPick(guest, rng0);
+		CHECK(g.draws == 0);
+	}
+	s_netCfg.kind = Kind::Host;
+	// the multiplier as the game rounds it (fctiwz; past 2^31 the top bit)
+	{
+		bool found = false;
+		memory_writeU32(BM_PAIRS + 4, 0x40000000);       // 2.0f
+		CHECK(BmTimes(BM_LIST, 0x2004, 30, &found) == 60 && found);
+		CHECK(BmTimes(BM_LIST, 0x2003, 30, &found) == 30 && !found);
+		CHECK(BmTimes(BM_LIST, 0x2004, 0x60000000, &found) == 0xC0000000u && found);
+		CHECK(BmTimes(0, 0x2004, 30, &found) == 30 && !found);
+	}
+	{
+		std::ofstream f(ActiveSettings::GetUserDataPath("rbtest_0209_summary.txt").string(), std::ios::trunc);
+		BmSummary(f);
+		f.close();
+		std::ifstream in(ActiveSettings::GetUserDataPath("rbtest_0209_summary.txt").string());
+		const std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		CHECK(t.find("0209 (a netplay battle's music pick): placed; picks in netplay battles 7") == 0);
+		std::remove(ActiveSettings::GetUserDataPath("rbtest_0209_summary.txt").string().c_str());
+	}
+
+	code();
+	s_bmOn = false;
+	s_netCfg = cfg0;
+	s_rbMode = mode0;
+	s_detArmed = armed0;
+	s_session = session0;
+	CHECK(fails == 2);
+	s_log.close();
+	std::remove(lp.c_str());
+	printf("0209: a netplay battle's music pick (B1 - B4 at the pick 0x03118FB0's availability / rate / multiplier reads and walk 1's sum: "
+		"the mod files' rates in a netplay battle's load and session, each PC's save otherwise; a host whose save has the songs and a guest "
+		"whose save has them locked: one draw on both, the same RNG and song): with each PC's own save (before 0209) %u expectation fails: %s\n", fails,
+		failText.c_str());
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -31436,6 +32288,9 @@ int main()
 	TestRoomInput0204();                                 // 0204
 	TestRoomRules0205();                                 // 0205
 	TestRoomEnd0206();                                   // 0206
+	TestSettings0207();                                  // 0207
+	TestItemPin0208();                                   // 0208
+	TestMusic0209();                                     // 0209
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
