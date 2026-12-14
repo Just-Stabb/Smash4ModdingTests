@@ -17,13 +17,19 @@ read back and converted:
     xfbin_info;
   - a made-up PRM (9tst01prm.bin: a motion chunk with three entries, speed changes out of frame order, at Start /
     End and twice on one frame, a hitbox with its damage block, a 2-byte opcode; and a chunk that is not a motion
-    PRM) read back by asbr_prm.py, and its rate sets in the converted animation's sidecar and CSV.
+    PRM) read back by asbr_prm.py, and its rate sets in the converted animation's sidecar and CSV;
+  - a made-up two-layer eye (9eye01: an eye white on UV set 0 from col0 / col1, an ARGB8 iris with its pupil at the
+    corners on UV set 1, and an opaque NU_blendParam 0 layer that must not be baked): the baked PNG, the UV layers,
+    each vertex's colour = the game's two layers there, fbx_preview reads it, and an animated material curve in the
+    sidecar's material_anims.
 
 Real (--real DIR, or $ASBR_XFBIN_DIR; nothing from it is kept): each CODE with CODEbod1.xfbin in DIR (4fgm01, 4hws01
 ...) converted into a temporary folder: every anm converts, every FBX's bone count is its clump's, its frame count
 the anm header's, no NaN key anywhere; with every CODEprm*.xfbin in DIR given to --prm: every motion PRM chunk
-parses to its end, Yuya's 5L / 5M / 5H / 2L / 2M / 2H rates are the known ones, and they reach the sidecars. The
-files are only read (python3 -I recommended).
+parses to its end, Yuya's 5L / 5M / 5H / 2L / 2M / 2H rates are the known ones, and they reach the sidecars; no
+animation changes an eye material; every model's second colour layer is baked (or a 0 blend, or its textures are
+not in the files), and Yuya's eyes show, at every vertex, the iris-over-white colour the game draws, the pupil at
+the front. The files are only read (python3 -I recommended).
 
   python3 -I tools/xfbin_to_fbx_test.py [--real DIR] [--code CODE ...]
 """
@@ -422,6 +428,211 @@ def prm_unit(tmp, src, model_out):
 
 
 # ---------------------------------------------------------------- reading FBX back
+# ---------------------------------------------------------------- a made-up two-layer eye (ASBR's eye shader)
+ECODE = '9eye01'
+EPATH = 'c\\9eye01\\max\\9eye01bod1.max'
+EBONES = [('TransN', -1, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+          ('9eye01t0 head', 0, (0.0, 0.0, 150.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))]
+W_, R_, G_, B_, K_, T_ = (255, 255, 255, 255), (200, 30, 30, 255), (90, 90, 90, 255), (30, 60, 200, 255), \
+    (0, 0, 0, 255), (0, 0, 0, 0)
+EBASE = [[W_, W_, R_, R_]] * 4                           # col0: the eye white on the left half (u < 0.5)
+EBASE1 = [[G_, G_, R_, R_]] * 4                          # col1: a grey one
+EIRIS = [[K_, T_, T_, B_], [T_, T_, T_, T_], [T_, T_, T_, T_], [B_, T_, T_, B_]]   # pupil + iris at the corners
+EOPAQUE = [[G_] * 4] * 4                                 # an opaque second colour texture (a blend layer)
+# 4 vertices: UV set 0 in the white patch, UV set 1 around (0, 0) (the iris centre, repeating)
+EYE_UV0 = [(0.1, 0.1), (0.3, 0.1), (0.1, 0.4), (0.3, 0.4)]
+EYE_UV1 = [(0.0, 0.0), (0.75, 0.0), (0.25, 0.25), (0.5, 0.5)]
+EYE_POS = [(-1, -5, 150), (1, -5, 150), (-1, -5, 152), (1, -5, 152)]
+
+
+def make_ntp3_px(rows, fmt=17):
+    """an NTP3 of RGBA rows (ARGB8, or XRGB8 for fmt 14): B, G, R, A bytes a texel, as decode_ntp3 reads"""
+    h, w = len(rows), len(rows[0])
+    data = bytes(c for row in rows for (r, g, b, a) in row for c in (b, g, r, a))
+    hd = bytearray(0x50)
+    struct.pack_into('>IIIH', hd, 0, 0x50 + len(data), 0, len(data), 0x50)
+    hd[0x11], hd[0x13] = 1, fmt
+    struct.pack_into('>HH', hd, 0x14, w, h)
+    return b'NTP3' + struct.pack('>HH', 0x0200, 1) + bytes(8) + bytes(hd) + data
+
+
+def make_nud2(group, pos, uv0, uv1, ntex, blend=None):
+    """a rigid NDP3 mesh with two UV sets and vertex colours (uvsize 0x22), its material ntex textures, and an
+    NU_blendParam prop when blend is given"""
+    verts = bytearray()
+    for p, a, b in zip(pos, uv0, uv1):
+        verts += struct.pack('>4f', *p, 1.0) + struct.pack('>4f', 0.0, -1.0, 0.0, 1.0) + bytes((255, 255, 255, 255))
+        verts += _half2(*a) + _half2(*b)
+    strip = list(range(len(pos)))
+    polys = struct.pack('>%dh' % len(strip), *strip)
+    polys += bytes(-len(polys) % 16)
+    names = group.encode() + b'\0' + b'NU_blendParam\0'
+    mat = struct.pack('>II3H2B2H2fi', 0x0001F130, 0, 2, ntex, 0, 0, 0, 0, 0, 0, 0, 0)
+    for _ in range(ntex):
+        mat += struct.pack('>iIHH6BIH', 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0)
+    if blend is None:
+        mat += struct.pack('>II3BBI', 0, 0, 0, 0, 0, 0, 0)
+    else:
+        mat += struct.pack('>II3BBI', 0, len(group) + 1, 0, 0, 0, 1, 0) + struct.pack('>f', blend)
+    head_len = 0x30 + 48 + 48
+    poly0 = head_len + len(mat)
+    vert0 = poly0 + len(polys)
+    total = vert0 + len(verts) + len(names)
+    d = b'NDP3' + struct.pack('>IHHHH', total, 0x0200, 1, 0, len(EBONES) - 1)
+    d += struct.pack('>IIII', poly0 - 0x30, len(polys), len(verts), 0) + struct.pack('>4f', 0, 0, 0, 50)
+    d += struct.pack('>8f', *([0.0] * 8)) + struct.pack('>I', 0) + struct.pack('>HHhH', 0, 0, -1, 1)
+    d += struct.pack('>I', 0)
+    d += struct.pack('>III', 0, 0, 0) + struct.pack('>HBB', len(pos), 0x01, 0x22)
+    d += struct.pack('>4I', head_len, 0, 0, 0) + struct.pack('>HBB', len(strip), 0x04, 0) + bytes(12)
+    assert len(d) == head_len
+    return d + mat + polys + bytes(verts) + names
+
+
+def build_eye_bod():
+    b = Builder()
+    pg = b.page()
+    coords = [pg.add('nuccChunkCoord', EPATH, n, struct.pack('>10f', *pos, *rot, *sc, 1.0) + struct.pack('>H', 0))
+              for n, _p, pos, rot, sc in EBONES]
+    base = pg.idx('nuccChunkTexture', 'c/9eye01/tex/t_9eye01_body_d.nut', 't_9eye01_body_d_#0')   # in col0
+    tex = {}
+    for name, rows in (('t_9eye01_iris', EIRIS), ('t_9eye01_body02_d', EOPAQUE)):
+        nut = make_ntp3_px(rows)
+        tex[name] = pg.add('nuccChunkTexture', 'c/9eye01/tex/%s.nut' % name, name,
+                           struct.pack('>HHHHI', 0, 4, 4, 0, len(nut)) + nut)
+    mats = {}
+    for name, second in (('9eye01bod1_eye', 't_9eye01_iris'), ('9eye01bod1_skin', 't_9eye01_body02_d')):
+        mats[name] = pg.add('nuccChunkMaterial', EPATH, name, struct.pack('>HBBf3BB', 1, 205, 0, 0.0, 0, 0, 0, 0) +
+                            struct.pack('>hHi2I', 2, 0, 0, base, tex[second]))
+    clump_li = pg.idx('nuccChunkClump', EPATH, ECODE + 'bod1')
+    models = []
+    for name, mat, blend in (('9eye01t0 eye_r', '9eye01bod1_eye', None), ('9eye01t0 face', '9eye01bod1_skin', 0.0)):
+        nud = make_nud2(name, EYE_POS, EYE_UV0, EYE_UV1, 2, blend)
+        models.append(pg.add('nuccChunkModel', EPATH, name, struct.pack(
+            '>HHHBBIIIII', 0, 1, 0, 0, 0, 0, clump_li, 0, 1, len(nud)) + nud + struct.pack('>HI', 1, mats[mat]),
+            ver=0x7A))
+    cd = struct.pack('>IHBB', 0, len(EBONES), 0, 0) + struct.pack('>%dh' % len(EBONES), *[x[1] for x in EBONES])
+    cd += struct.pack('>%dI' % len(EBONES), *coords) + struct.pack('>HBBI', len(models), 0, 0, 0)
+    cd += struct.pack('>%dI' % len(models), *models) + struct.pack('>h', -1)
+    pg.add('nuccChunkClump', EPATH, ECODE + 'bod1', cd)
+    return b.build()
+
+
+def build_eye_col(k, rows):
+    b = Builder()
+    pg = b.page()
+    nut = make_ntp3_px(rows)
+    name = 't_9eye01_body_d_#%d' % k
+    pg.add('nuccChunkTexture', 'c/9eye01/tex/%s.nut' % name, name, struct.pack('>HHHHI', 0, 4, 4, 0, len(nut)) + nut)
+    return b.build()
+
+
+def build_eye_mot():
+    """one animation: the head still, the eye material's curve 0 animated (0, 0.1 .. 0.4), curve 1 constant"""
+    b = Builder()
+    anm, apath = ECODE + '_look', 'c\\9eye01\\anm\\9eye01_look.max'
+    pg = b.page()
+    pg.idx('nuccChunkAnm', apath, anm)
+    r_clump = pg.ref('9eye01t0 body', 'nuccChunkClump', EPATH, ECODE + 'bod1')
+    r_bones = [pg.ref(n, 'nuccChunkCoord', EPATH, n) for n, *_ in EBONES]
+    r_mat = pg.ref('9eye01bod1_eye', 'nuccChunkMaterial', EPATH, '9eye01bod1_eye')
+    n = 4
+    entries = [
+        (0, 1, 1, [_curve(0, 0x05, [(0.0, 0.0, 150.0)], '3f'), _curve(1, 0x0A, [(0, 0.0, 0.0, 0.0, 1.0)], 'i4f'),
+                   _curve(2, 0x05, [(1.0, 1.0, 1.0)], '3f'), _curve(3, 0x0B, [(1.0,)], 'f')]),
+        (0, 2, 4, [_curve(0, 0x0B, [(0.1 * k,) for k in range(n + 1)], 'f'), _curve(1, 0x0B, [(205.0,)], 'f')]),
+    ]
+    d = bytearray(struct.pack('>II6H', n * 100, 100, len(entries), 0, 1, 0, 0, 0))
+    d += struct.pack('>IHH', r_clump, 3, 0) + struct.pack('>3I', *r_bones, r_mat)
+    for clump, idx, fmt, curves in entries:
+        d += struct.pack('>hHHH', clump, idx, fmt, len(curves))
+        for ci, cf, rows, _kf in curves:
+            d += struct.pack('>HHHh', ci, cf, len(rows), 0)
+        for _ci, _cf, rows, kf in curves:
+            for row in rows:
+                d += struct.pack('>' + kf, *row)
+            d += bytes(-len(d) % 4)
+    pg.chunks.append((0, 0x79, bytes(d)))
+    return b.build()
+
+
+def _texel(img, u, v):
+    """nearest texel (repeat) at game UV (u, v); rounded first, so a UV read back through 1 - (1 - v) lands alike"""
+    h, w = img.shape[:2]
+    return img[int(math.floor(round(v * h, 6))) % h, int(math.floor(round(u * w, 6))) % w]
+
+
+def eye_unit(tmp):
+    """the eye shader's two layers baked into one texture on the first UV layer (bake_layers)"""
+    from PIL import Image
+    import fbx_preview as FP
+    src, out = os.path.join(tmp, 'src'), os.path.join(tmp, 'out')
+    os.makedirs(src)
+    for fn, data in ((ECODE + 'bod1.xfbin', build_eye_bod()), (ECODE + 'col0.xfbin', build_eye_col(0, EBASE)),
+                     (ECODE + 'col1.xfbin', build_eye_col(1, EBASE1)), (ECODE + 'mot1.xfbin', build_eye_mot())):
+        with open(os.path.join(src, fn), 'wb') as f:
+            f.write(data)
+    logs = []
+    XF.convert(src, ECODE, out, log=logs.append)
+    info = json.load(open(os.path.join(out, ECODE + '_model.json')))
+    lay = info['materials']['9eye01bod1_eye'].get('layer', {})
+    ok(lay.get('kind') == 'overlay' and lay.get('layer') == 't_9eye01_iris' and lay.get('base_colour') == [255] * 3
+       and lay.get('baked') == 't_9eye01_iris_on_ffffff' and lay.get('base_spread') == 0,
+       'eye: the iris layer is baked over the eye white its UV set 0 shows (%s)' % lay.get('baked'))
+    ok(info['materials']['9eye01bod1_eye']['slots'] == {'DiffuseColor': 't_9eye01_iris_on_ffffff'},
+       'eye: the baked texture is the material\'s diffuse')
+    sl = info['materials']['9eye01bod1_skin']
+    ok(sl.get('layer', {}).get('kind') == 'blend' and sl['layer'].get('weight') == 0.0 and
+       sl['slots'].get('DiffuseColor') == 't_9eye01_body_d_#0',
+       'eye: an opaque second colour layer (NU_blendParam 0) is not baked; the first texture stays the diffuse')
+    want = np.array(EIRIS, np.float64)
+    a = want[..., 3:4] / 255
+    comp = np.dstack([np.round(want[..., :3] * a + 255 * (1 - a)), np.full((4, 4), 255)])
+    baked = np.asarray(Image.open(os.path.join(out, 'tex', 't_9eye01_iris_on_ffffff.png')))
+    ok(baked.tolist() == np.roll(comp, (2, 2), (0, 1)).astype(np.uint8).tolist(),
+       'eye: baked PNG = the iris over white, rolled by half (pupil at the centre)')
+    comp1 = np.dstack([np.round(want[..., :3] * a + 90 * (1 - a)), np.full((4, 4), 255)])
+    baked1 = np.asarray(Image.open(os.path.join(out, 'tex', 'col1', 't_9eye01_iris_on_ffffff.png')))
+    ok(baked1.tolist() == np.roll(comp1, (2, 2), (0, 1)).astype(np.uint8).tolist(),
+       'eye: tex/col1/ gets the same file over its colour set\'s base (grey)')
+    # the FBX: UV layers, and every vertex shows what the game's two layers show there
+    _n, objs, byid, conns = fbx_scene(os.path.join(out, ECODE + '_model.fbx'))
+    geo = [n for n in objs if n[0] == 'Geometry' and nm(n).startswith('9eye01t0 eye_r')][0]
+    uvl = sorted((k[1][0], kid(k, 'Name').split(b'\x00')[0].decode() if isinstance(kid(k, 'Name'), bytes)
+                  else kid(k, 'Name'), np.array(kid(k, 'UV')).reshape(-1, 2), np.array(kid(k, 'UVIndex')))
+                 for k in geo[2] if k[0] == 'LayerElementUV')
+    ok([x[1] for x in uvl] == ['UV_baked', 'UV_0', 'UV_1'], 'eye: UV layers UV_baked, UV_0, UV_1')
+    pvi = np.array(kid(geo, 'PolygonVertexIndex'))
+    corner_v = np.where(pvi < 0, -pvi - 1, pvi)
+    per = {}
+    for k, _name, uvs, idx in uvl:
+        g = np.zeros((len(EYE_POS), 2))
+        g[corner_v] = uvs[idx]
+        g[:, 1] = 1 - g[:, 1]
+        per[k] = g
+    ok(np.allclose(per[0], np.array(EYE_UV1) + 0.5) and np.allclose(per[1], EYE_UV0, atol=2e-4)
+       and np.allclose(per[2], EYE_UV1),
+       'eye: UV_baked = UV set 1 + 0.5 (V flipped in the file); UV set 0 and 1 kept after it')
+    iris, base = np.array(EIRIS, np.uint8), np.array(EBASE, np.uint8)
+    game = []
+    for (u0, v0), (u1, v1) in zip(EYE_UV0, EYE_UV1):
+        t, bc = _texel(iris, u1, v1).astype(float), _texel(base, u0, v0).astype(float)
+        game.append(np.round(t[:3] * t[3] / 255 + bc[:3] * (1 - t[3] / 255)).tolist())
+    got = [_texel(baked, u, v)[:3].tolist() for u, v in per[0]]
+    ok(got == game and got[0] == [0, 0, 0] and got[1] == [30, 60, 200],
+       'eye: each vertex shows the game\'s colour there (pupil at UV (0, 0), iris at the corners): %s' % got)
+    items = {it['name']: it for it in FP.meshes(FP.Scene(os.path.join(out, ECODE + '_model.fbx')))}
+    it = [v for k, v in items.items() if k.startswith('9eye01t0 eye_r')][0]
+    ok(it['img'].tolist() == baked.tolist(), 'eye: fbx_preview (the Mapper\'s reading) draws the baked texture')
+    # the sidecar: material curves that change during the animation
+    side = json.load(open(os.path.join(out, 'anims', ECODE + '_look.json')))
+    ma = side.get('material_anims')
+    ok(ma == [dict(material='9eye01bod1_eye', clump=ECODE + 'bod1',
+                   curves={'0': [[float(k), round(0.1 * k, 6)] for k in range(5)]})],
+       'eye: sidecar material_anims = the animated material curve only (%s)' % ma)
+    row = list(csv.DictReader(open(os.path.join(out, ECODE + '_anims.csv'))))[0]
+    ok(row.get('material_anims') == '1', 'eye: CSV material_anims column')
+
+
 def fbx_scene(path):
     _v, nodes = FB.load(path)
     objs = FB.find(nodes, 'Objects')[0][2]
@@ -723,6 +934,58 @@ def real(src, codes, tmp):
         ok(not bad_bones, '%s: %d FBX, each with its clump\'s bone count' % (code, nfbx))
         ok(not bad_frames and not mism, '%s: frame counts = the anm headers (stack length, sidecar, csv)' % code)
         ok(not nan, '%s: no NaN / inf key in any curve' % code)
+        eye_mats = [(r['name'], m['material']) for r in rows
+                    for m in json.load(open(os.path.join(out, 'anims', r['name'] + '.json')))['material_anims']
+                    if 'eye' in m['material']]
+        ok(not eye_mats, '%s: no animation changes an eye material (%d anims change any material); the eyes move by '
+           'bone' % (code, sum(int(r['material_anims']) for r in rows)))
+        real_eyes(src, code, os.path.join(tmp, code + '_models'))
+
+
+def real_eyes(src, code, out):
+    """the models: every two-UV-set colour layer handled; Yuya's irises baked and drawn where the game draws them"""
+    from PIL import Image
+    import fbx_preview as FP
+    XF.convert(src, code, out, anims=False, log=lambda *_: None)
+    for js in sorted(f for f in os.listdir(out) if f.endswith('.json') and not f.endswith('_summary.json')):
+        info = json.load(open(os.path.join(out, js)))
+        layers = {k: v['layer'] for k, v in info['materials'].items() if 'layer' in v}
+        two = sorted({m['material'] for m in info['meshes'] if m['uv_sets'] >= 2})
+        lost = [m for m in two if m not in layers and XF.texture_layer(info['materials'][m]['textures'][:2])]
+        ok(not lost, '%s: every material with a second colour layer on UV set 1 is baked or a 0 blend (%s)%s' % (
+            js, ', '.join('%s: %s' % (k, v['kind']) for k, v in sorted(layers.items())) or 'none',
+            ' LOST: %s' % lost if lost else ''))
+        ok(all(v['kind'] == 'overlay' or (v['kind'] == 'blend' and not v['weight']) or
+               (v['kind'] == 'not baked' and 'missing' in v['note']) for v in layers.values()),
+           '%s: no layer left unbaked unless its textures are not in the files (shared effect textures)' % js)
+    if code != '4fgm01':
+        return
+    info = json.load(open(os.path.join(out, '4fgm01_model.json')))
+    eyes = {k: v['layer'] for k, v in info['materials'].items() if 'layer' in v}
+    ok(sorted(eyes) == ['4fgm01bod1_eye_l', '4fgm01bod1_eye_r'] and
+       all(v['kind'] == 'overlay' and v['layer'] == 't_4fgm01_iris' and v['base_colour'] == [255, 255, 255]
+           and v['base_spread'] == 0 for v in eyes.values()),
+       '4fgm01: both eyes bake t_4fgm01_iris over a flat white eye white')
+    img = {n: np.asarray(Image.open(os.path.join(out, info['textures'][n])).convert('RGBA'))
+           for n in ('t_4fgm01_iris', 't_4fgm01_body01_d_#0', 't_4fgm01_iris_on_ffffff')}
+    cl = X.load(os.path.join(src, '4fgm01bod1.xfbin')).clumps()[0]
+    game = {m['name']: m['uvs'] for m in XF.model_meshes(XF.Skeleton(cl), X.all_models(cl))}
+    items = {it['name']: it for it in FP.meshes(FP.Scene(os.path.join(out, '4fgm01_model.fbx')))}
+    for side in ('eye_r', 'eye_l'):
+        name = [n for n in game if '4fgm01t0 %s ' % side in n][0]
+        uv0, uv1 = game[name]
+        fuv = items[name]['uv']
+        bad = 0
+        for (a0, b0), (a1, b1), (u, v) in zip(uv0, uv1, fuv):
+            t = _texel(img['t_4fgm01_iris'], a1, b1).astype(float)
+            bc = _texel(img['t_4fgm01_body01_d_#0'], a0, b0).astype(float)
+            want = np.round(t[:3] * t[3] / 255 + bc[:3] * (1 - t[3] / 255))
+            bad += np.abs(_texel(img['t_4fgm01_iris_on_ffffff'], u, v)[:3] - want).max() > 1
+        front = int(np.argmin(np.abs(uv1).max(1)))
+        pupil = _texel(img['t_4fgm01_iris_on_ffffff'], *fuv[front])[:3]
+        ok(bad == 0 and pupil.max() < 60,
+           '4fgm01 %s: all %d vertices show the game\'s iris-over-white colour (%d differ); the front vertex '
+           '(UV set 1 %s) the pupil %s' % (side, len(uv0), bad, np.round(uv1[front], 3).tolist(), pupil.tolist()))
 
 
 def main():
@@ -732,6 +995,7 @@ def main():
     a = ap.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         unit(os.path.join(tmp, 'unit'))
+        eye_unit(os.path.join(tmp, 'eye'))
         if a.real:
             real(a.real, a.code, os.path.join(tmp, 'real'))
         else:

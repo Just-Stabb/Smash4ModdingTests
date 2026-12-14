@@ -7,10 +7,12 @@
 SRC_DIR holds the character's files (CODEbod1.xfbin, CODEcol0-3, CODEmot1 ...). Writes into OUT_DIR:
   CODE_model.fbx        the main model (CODEbod1's clump): skeleton, meshes (positions, normals, UVs, vertex colours,
                         skin weights), materials with their textures; CODE_model.json lists the same (bones, meshes,
-                        materials, every texture and the NUD shader flags);
+                        materials, every texture and the NUD shader flags); a two-layer eye (base texture on UV set
+                        0, an alpha iris on UV set 1) is baked into one texture on the first UV layer (bake_layers);
   CODE_model_f.fbx      CODEbod1_f (an extra copy of the model, own file); CODE_accN_<clump>.fbx: each clump
                         of CODEaccN.xfbin (Highway Star's alternate body, legs, disks ...), one file a skeleton;
-  tex/NAME.png          every texture (col0's colours as the default; tex/colN/ the other colour sets);
+  tex/NAME.png          every texture (col0's colours as the default; tex/colN/ the other colour sets); the baked
+                        eyes as tex/LAYER_on_RRGGBB.png;
   anims/ANM.fbx         one FBX a nuccChunkAnm of CODEmot* / CODEghh* that moves a converted skeleton: the skeleton
                         and every animated bone's keys (Lcl Translation / Rotation (Euler XYZ, degrees) / Scaling,
                         linear, one key a frame at 30 fps); anims/ANM@CLUMP.fbx for another character's skeleton
@@ -20,7 +22,8 @@ SRC_DIR holds the character's files (CODEbod1.xfbin, CODEcol0-3, CODEmot1 ...). 
                         chunks of the same name with the bones and effects they reference; with --prm, rate_sets:
                         each PRM entry that plays the animation, its playback rate changes (anm frames, Mapper
                         rates), hitboxes (bone, offset, half sizes, live frames) and cancel frames
-                        (tools/asbr_prm.py; docs/xfbin-conversion.md, "Rate sets and hitboxes");
+                        (tools/asbr_prm.py; docs/xfbin-conversion.md, "Rate sets and hitboxes"); material_anims:
+                        the material curves that change (none on the eyes: they turn by bone);
   CODE_anims.csv        every animation: name, file, frames, keys, the clumps, rate sets, converted or why not.
 
 Conventions (docs/xfbin-conversion.md): the file is Y up (GlobalSettings UpAxis Y, FrontAxis +Z, CoordAxis +X, as
@@ -290,6 +293,7 @@ def model_meshes(sk, models):
                                 faces=me['faces'], bone_ids=ids_, weights=w, mesh_bone=sk.names[mb], rigid=rigid,
                                 shader='%04X' % (nud_mat.get('flags', 0) & 0xFFFF) if nud_mat else None,
                                 nud_flags=nud_mat.get('flags'), cull=nud_mat.get('cull'),
+                                nud_props={p['name']: p['values'] for p in nud_mat.get('props', []) if p['name']},
                                 wrap=[(t['wrap_s'], t['wrap_t']) for t in nud_mat.get('textures', [])]))
     return out
 
@@ -308,6 +312,107 @@ def material_slots(names):
         for suf, slot in TEX_SLOTS:
             if base.endswith(suf) and slot not in out:
                 out[slot] = n
+    return out
+
+
+LAYER_MAPS = ('_n', '_s', '_m')
+BAKE_OFFSET = 0.5                  # the baked layer's UVs: + 0.5 (its texture rolled by half, art centred)
+
+
+def _tex_stem(name):
+    return re.sub(r'_#\d+$', '', name)
+
+
+def texture_layer(names):
+    """the group's second texture when it is a colour layer, not a map (_n / _s / _m, the shared haching*): ASBR's
+    two-UV-set shaders draw it with the mesh's second UV set (Yuya's eyes: t_4fgm01_iris over the eye white of
+    t_4fgm01_body01_d_#0; Highway Star's skin: t_4hws01_body02_d_#0, mixed in by NU_blendParam)"""
+    if len(names) < 2:
+        return None
+    st = _tex_stem(names[1])
+    return None if st.endswith(LAYER_MAPS) or st.startswith('haching') else names[1]
+
+
+def _sample(img, uv):
+    """nearest texels (repeat wrap) of img [h, w, 4] at uv [n, 2] (v down the rows, as the game's)"""
+    h, w = img.shape[:2]
+    x = np.floor(uv[:, 0] * w).astype(np.int64) % w
+    y = np.floor(uv[:, 1] * h).astype(np.int64) % h
+    return img[y, x]
+
+
+def bake_layers(meshes, out_dir, tex_rel, col_rel=None, log=print):
+    """FBX materials carry one diffuse texture and one UV set; ASBR's eyes draw two: the base texture on UV set 0
+    (the eye white, a flat patch of the body texture) and an alpha layer on UV set 1 (the iris and pupil, repeating,
+    centred on UV (0, 0)). For each mesh with such a layer (texture_layer() with transparent texels, and two UV
+    sets): the layer composited over the base colour under UV set 0 (the median of its texels at the vertices) into
+    tex/LAYER_on_RRGGBB.png, rolled by half (the art centred; repeat or clamp sampling both show it), made the
+    mesh's diffuse texture, with UV set 1 + 0.5 as its first UV layer ('UV_baked'; then the original UV_0, UV_1).
+    tex/colN/ get the same file over their colour set's base. An opaque layer (Highway Star's body02, a blend at
+    NU_blendParam, 0 on every material) is left out. Changes the meshes in place; {material: what was done}."""
+    from PIL import Image
+    out, cache = {}, {}
+    col_rel = col_rel or {}
+
+    def img(rel):
+        if rel not in cache:
+            cache[rel] = np.asarray(Image.open(os.path.join(out_dir, rel)).convert('RGBA'))
+        return cache[rel]
+    for me in meshes:
+        mc = me['mat_chunk']
+        mp = mc.parsed() if mc is not None else None
+        names = [t.name for t in mp['textures'][0]] if mp and mp['textures'] else []
+        layer = texture_layer(names)
+        if layer is None or len(me['uvs']) < 2:
+            continue
+        mat = me['material']
+        if layer not in tex_rel or names[0] not in tex_rel:
+            out.setdefault(mat, dict(layer=layer, uv_set=1, kind='not baked', baked=None,
+                                     note='a texture is missing: %s' % ', '.join(
+                                         n for n in names[:2] if n not in tex_rel)))
+            continue
+        ov = img(tex_rel[layer])
+        if ov[..., 3].min() == 255:
+            w = (me['nud_props'].get('NU_blendParam') or [None])[0]
+            out.setdefault(mat, dict(layer=layer, uv_set=1, kind='blend', weight=w, baked=None,
+                                     note='an opaque second colour texture the shader mixes in by NU_blendParam; '
+                                     'at 0 the first texture alone shows, so the FBX keeps it' if not w else
+                                     'an opaque second colour texture mixed in by NU_blendParam %g: not baked, the '
+                                     'FBX shows the first texture alone' % w))
+            continue
+
+        def base_colour(base):
+            c = _sample(base, me['uvs'][0])[:, :3].astype(np.float64)
+            return np.round(np.median(c, 0)).astype(int), int((c.max(0) - c.min(0)).max())
+
+        def composite(colour):
+            a = ov[..., 3:4].astype(np.float64) / 255
+            rgb = np.round(ov[..., :3] * a + colour * (1 - a)).astype(np.uint8)
+            px = np.dstack([rgb, np.full(rgb.shape[:2], 255, np.uint8)])
+            return np.roll(px, (px.shape[0] // 2, px.shape[1] // 2), (0, 1))
+        colour, spread = base_colour(img(tex_rel[names[0]]))
+        name = '%s_on_%02x%02x%02x' % ((_tex_stem(layer),) + tuple(int(v) for v in colour))
+        if name not in tex_rel:
+            rel = 'tex/' + re.sub(r'[^\w.#-]', '_', name) + '.png'
+            Image.fromarray(composite(colour), 'RGBA').save(os.path.join(out_dir, rel))
+            tex_rel[name] = rel
+            for sub, rels in sorted(col_rel.items()):
+                var = [n for n in rels if _tex_stem(n) == _tex_stem(names[0])]
+                if var:
+                    cc, _ = base_colour(img(rels[var[0]]))
+                    Image.fromarray(composite(cc), 'RGBA').save(os.path.join(out_dir, 'tex', sub,
+                                                                             os.path.basename(rel)))
+            log('  %s: %s baked over %s (#%02x%02x%02x) -> %s' % (mat, layer, names[0], *colour, tex_rel[name]))
+        me['uvs'] = [me['uvs'][1] + BAKE_OFFSET, me['uvs'][0], me['uvs'][1]]
+        me['uv_names'] = ['UV_baked', 'UV_0', 'UV_1']
+        me['slots'] = {'DiffuseColor': name}
+        out.setdefault(mat, dict(
+            layer=layer, uv_set=1, kind='overlay', base_texture=names[0], base_colour=[int(v) for v in colour],
+            base_spread=spread, baked=name, path=tex_rel[name], uv_offset=[BAKE_OFFSET, BAKE_OFFSET],
+            uv_layers=me['uv_names'],
+            note='the layer alpha-composited over the base colour its UV set 0 shows (base_spread: the largest '
+                 'channel range of those texels; 0 = flat), rolled by half; the FBX\'s first UV layer is UV set 1 '
+                 '+ uv_offset' + ('' if spread <= 16 else '; THE BASE IS NOT FLAT: its median colour is used')))
     return out
 
 
@@ -342,10 +447,11 @@ def write_model(path, sk, meshes, tex_rel, info_extra=None):
                 W.node('ReferenceInformationType', [W.S('IndexToDirect')]),
                 W.node('Colors', [W.ad(np.clip(me['color'], 0, None))]), W.node('ColorIndex', [W.ai(tri.ravel())])]))
             layer_elems.append(('LayerElementColor', 0))
+        uv_names = me.get('uv_names') or ['UV_%d' % k for k in range(len(me['uvs']))]
         for k, uv in enumerate(me['uvs']):
             fuv = np.c_[uv[:, 0], 1.0 - uv[:, 1]]
             kids.append(W.node('LayerElementUV', [W.I(k)], [
-                W.node('Version', [W.I(101)]), W.node('Name', [W.S('UV_%d' % k)]),
+                W.node('Version', [W.I(101)]), W.node('Name', [W.S(uv_names[k])]),
                 W.node('MappingInformationType', [W.S('ByPolygonVertex')]),
                 W.node('ReferenceInformationType', [W.S('IndexToDirect')]),
                 W.node('UV', [W.ad(fuv)]), W.node('UVIndex', [W.ai(tri.ravel())])]))
@@ -391,7 +497,7 @@ def write_model(path, sk, meshes, tex_rel, info_extra=None):
                           W.P('ShininessExponent', 'Number', '', 'A', 20.0))]))
             names = [t.name for t in (me['mat_chunk'].parsed()['textures'][0] if me['mat_chunk'] and
                                       me['mat_chunk'].parsed()['textures'] else [])]
-            for slot, tn in material_slots(names).items():
+            for slot, tn in (me.get('slots') or material_slots(names)).items():
                 if tn not in tex_rel:
                     continue
                 if tn not in texs:
@@ -607,6 +713,26 @@ def _ranges(flags):
     return out
 
 
+def material_anims(a):
+    """[{material, clump, curves: {index: [[frame, value], ..]}}]: the material entries' curves (18 FLOAT1 each on
+    ASBR, meaning unknown: UV offsets / scales, colour, alpha 205, glare among them) whose value changes during the
+    animation. None on Yuya's or Highway Star's eyes: their iris moves with the eye bones, not by UV."""
+    out = []
+    for e in a['entries']:
+        if e['kind'] != 'material':
+            continue
+        cv = {}
+        for c in e['curves']:
+            if c['count'] > 1:
+                fr, v = X.curve_keys(c, a['frame_size'])
+                if np.ptp(v[:, 0]) > 0:
+                    cv[str(c['index'])] = [[round(float(f), 3), round(float(x), 6)] for f, x in zip(fr, v[:, 0])]
+        if cv:
+            out.append(dict(material=e['name'], clump=a['clumps'][e['clump']]['name'] if e['clump'] >= 0 else None,
+                            curves=cv))
+    return out
+
+
 def anim_sidecar(a, chunk, skels, conv, at, main_ci):
     """effect clumps (locators, effect models) with their visible frames, parent and nearest character bone;
     cameras / lights; the Particle / Trail / Billboard chunks of the same name (see the module docs)"""
@@ -619,7 +745,8 @@ def anim_sidecar(a, chunk, skels, conv, at, main_ci):
                       if (main_ci, bi) in worlds and cl['bones'][bi] in skels[cl['name']].index]
     out = dict(name=a['name'], source=os.path.basename(chunk.xf.path), path=a['path'],
                frames=a['frame_count'] / X.TICKS,
-               frame_size_ticks=fs, keys=len(at), fps=FPS, loop=a['loop'], clumps=[], effects=[], others=[], chunks=[])
+               frame_size_ticks=fs, keys=len(at), fps=FPS, loop=a['loop'], clumps=[], effects=[], others=[], chunks=[],
+               material_anims=material_anims(a))
     for ci, cl in enumerate(a['clumps']):
         ents = {e['index']: e for e in a['entries'] if e['clump'] == ci and e['kind'] == 'bone'}
         root = min(ents, key=lambda b: (par.get((ci, b), (None,))[0] == ci, b)) if ents else None
@@ -699,21 +826,24 @@ def export_textures(xfs, out_dir, sub=''):
 
 
 # ---------------------------------------------------------------- driver
-def _model_info(sk, meshes, tex_rel, src):
+def _model_info(sk, meshes, tex_rel, src, layers=None):
     mats = {}
     for me in meshes:
         if me['mat_chunk'] is not None and me['material'] not in mats:
             mp = me['mat_chunk'].parsed()
             names = [t.name for g in mp['textures'] for t in g]
             first = [t.name for t in mp['textures'][0]] if mp['textures'] else []
-            mats[me['material']] = dict(textures=names, slots=material_slots(first),
+            mats[me['material']] = dict(textures=names, slots=me.get('slots') or material_slots(first),
                                         missing=[n for n in names if n not in tex_rel], floats=mp['floats'],
                                         glare=mp['glare'])
+            if layers and me['material'] in layers:
+                mats[me['material']]['layer'] = layers[me['material']]
     return dict(source=src, clump=sk.name, bones=[dict(name=n, parent=sk.names[p] if p >= 0 else None)
                                                   for n, p in zip(sk.names, sk.parents)],
                 meshes=[dict(name=m['name'], model=m['model'], material=m['material'], vertices=len(m['pos']),
                              triangles=len(m['faces']), rigid=m['rigid'],
                              mesh_bone=m['mesh_bone'], nud_shader=m['shader'], cull=m['cull'], uv_sets=len(m['uvs']),
+                             uv_layers=m.get('uv_names') or ['UV_%d' % k for k in range(len(m['uvs']))],
                              vertex_colours=m['color'] is not None) for m in meshes],
                 materials=mats, textures=tex_rel)
 
@@ -744,8 +874,9 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
         cols = sorted(f for f in files if re.match(r'^%scol\d+\.xfbin$' % code, f))
         own = [get(f) for f in files if f.startswith(code) and re.search(r'(bod\d+(_f)?|acc\d+)\.xfbin$', f)]
         tex_rel, errs = export_textures(own + ([get(cols[0])] if cols else []), out)
+        col_rel = {}
         for cf in cols[1:]:
-            export_textures([get(cf)], out, cf[len(code):-6])
+            col_rel[cf[len(code):-6]] = export_textures([get(cf)], out, cf[len(code):-6])[0]
         for n, e in errs:
             log('  texture %s: %s' % (n, e))
         jobs = [(bod, main, '%s_model' % code)]
@@ -759,8 +890,9 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
             cl = [c for c in get(f).clumps() if c['name'] == cname][0]
             sk = Skeleton(cl)
             meshes = model_meshes(sk, X.all_models(cl))
+            layers = bake_layers(meshes, out, tex_rel, col_rel, log)
             write_model(os.path.join(out, stem + '.fbx'), sk, meshes, tex_rel)
-            info = _model_info(sk, meshes, tex_rel, f)
+            info = _model_info(sk, meshes, tex_rel, f, layers)
             with open(os.path.join(out, stem + '.json'), 'w') as fh:
                 json.dump(info, fh, indent=1)
             summary['models'].append(dict(file=stem + '.fbx', clump=cname, bones=len(sk.names), meshes=len(meshes),
@@ -828,6 +960,7 @@ def convert(src, code, out, only=None, anims=True, models=True, anim_files=None,
                              rate_changes=sum(len(r['rates']) > 1 or r['rates'][0]['rate'] != 1
                                               for r in side['rate_sets']),
                              hitboxes=sum(len(r['hitboxes']) for r in side['rate_sets']),
+                             material_anims=len(side['material_anims']),
                              key_formats=' '.join(fmts),
                              status='converted' if main_ci is not None else
                              ('converted (other skeleton only)' if written else 'skipped: no converted skeleton')))

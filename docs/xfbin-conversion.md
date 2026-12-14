@@ -6,7 +6,7 @@ python3 -I tools/xfbin_to_fbx.py SRC_DIR CODE OUT_DIR [--only ANM ...] [--no-ani
 python3 -I tools/xfbin_info.py FILE.xfbin ... [--json] [--chunks] [--bones] [--anim NAME ...]
 python3 -I tools/asbr_prm.py CODEprm.bin.xfbin ... [--json] [--commands] [--anm NAME ...] [--all]
 python3 -I tools/fbx_preview.py MODEL.fbx OUT.png [--anim ANIM.fbx --frames 0,6,12] [--yaw 0,90] [--size 360]
-                                [--hitboxes ANIM.json [--rate-set N]]
+                                [--hitboxes ANIM.json [--rate-set N]] [--focus eye_,face --zoom F]
 python3 -I tools/xfbin_to_fbx_test.py [--real SRC_DIR] [--code CODE ...]
 ```
 
@@ -30,7 +30,8 @@ commit them, or anything converted from them, to this repository.
   animations with their frame counts and key formats.
 - `tools/fbx_preview.py` renders any skinned FBX that these tools wrote, at rest or posed by an animation FBX. It uses
   `nud_preview`'s rasteriser and draws a contact sheet. With `--hitboxes ANM.json` it draws the sidecar's live hitboxes
-  as red wire boxes, with a green cross at the bone each follows.
+  as red wire boxes, with a green cross at the bone each follows. `--focus NAME,..` frames only the meshes whose names
+  contain one of those (every mesh is still drawn), and `--zoom F` moves the view F times closer (below 1: farther).
 - `tools/asbr_prm.py` reads the move parameter files (`CODEprm.bin.xfbin`, `CODEprm_gha.bin.xfbin`): each `PL_ANM_*`
   entry's anm, playback speed changes, hitboxes and cancel frames (see "Rate sets and hitboxes").
 
@@ -38,10 +39,10 @@ commit them, or anything converted from them, to this repository.
 
 | File | What |
 |---|---|
-| `CODE_model.fbx` | The main model, CODEbod1's clump: skeleton, every NUD mesh (positions, normals, UV sets, vertex colours, skin weights), materials and textures. `CODE_model.json` lists bones, meshes (vertex / triangle counts, rigid or skinned, NUD shader flags, cull), materials (every texture, which are missing) |
+| `CODE_model.fbx` | The main model, CODEbod1's clump: skeleton, every NUD mesh (positions, normals, UV sets, vertex colours, skin weights), materials and textures. `CODE_model.json` lists bones, meshes (vertex / triangle counts, rigid or skinned, NUD shader flags, cull), materials (every texture, which are missing, and a second colour `layer`: see "Eyes: two-layer materials") |
 | `CODE_model_f.fbx` | `CODEbod1_f` (Yuya's second copy of the body), as its own file |
 | `CODE_accN_<clump>.fbx` | Each clump of `CODEaccN.xfbin`, as its own file (one skeleton per file). For Highway Star these are `bod2` (the alternate body), `disk1` / `disk3`, `leg1_l` / `leg1_r` (the flying feet), `leg2` and `line1` |
-| `tex/NAME.png` | Every texture with data: the own bod / acc files plus `col0`. `tex/colN/` holds the other colour sets |
+| `tex/NAME.png` | Every texture with data: the own bod / acc files plus `col0`. `tex/colN/` holds the other colour sets. `tex/LAYER_on_RRGGBB.png`: a baked eye (iris over eye white), also in each `tex/colN/` |
 | `anims/ANM.fbx` | One FBX per `nuccChunkAnm` (from `CODEmot*` and `CODEghh*`) that moves the main skeleton |
 | `anims/ANM@CLUMP.fbx` | The same animation for another skeleton whose file is in SRC_DIR: Highway Star's body, his disks, every instance of his feet (`leg1_l001` ...) |
 | `anims/ANM.json` | The sidecar (see below) |
@@ -79,6 +80,8 @@ animation was chosen over one file with many takes because `fbx_anim.py` reads o
   lists the bones and effects named by its page's references (for example a trail on `r foot` and `r calf`). The chunk
   bodies themselves are not decoded (`decoded: false`).
 - `rate_sets`: written when `--prm` is given, and empty when no PRM entry plays the anm. See "Rate sets and hitboxes".
+- `material_anims`: the material entries' curves whose value changes during the animation, as
+  `[{material, clump, curves: {index: [[frame, value], ...]}}]` (empty for most). See "Eyes: two-layer materials".
 
 ### Rate sets and hitboxes (`--prm`)
 
@@ -248,7 +251,68 @@ Each anm keeps its own character's entry, which is what the game plays, so nothi
 - One FBX Material per xfbin material.
 - Its first texture group's first texture is DiffuseColor (`t_..._d_#0` on the body). A `_n` texture is the
   NormalMap and a `_s` texture is the SpecularColor.
+- A two-layer eye material gets its baked texture as DiffuseColor instead, on the mesh's first UV layer `UV_baked`
+  (see "Eyes: two-layer materials").
 - The Video / Texture nodes point at `tex/NAME.png` by relative path.
+
+### Eyes: two-layer materials
+
+**The bug.** Yuya's eyes came out plain white in the Mapper (only a dark speck at the edge). Cause, from the files:
+- His eye meshes (`4fgm01t0 eye_r` / `eye_l`, NUD shader `F130`) have **two UV sets**, and their materials
+  (`4fgm01bod1_eye_r` / `_l`) two textures: `t_4fgm01_body01_d_#0` and `t_4fgm01_iris`.
+- UV set 0 maps the whole eyeball into a small patch of the body texture, u 0.277 - 0.316, v 0.072 - 0.153. Every texel
+  there is (255, 255, 255): the eye white.
+- UV set 1 maps the iris texture: the front pole of the eyeball is at UV (0, 0), the rim at about +-0.38. The 256 x 256
+  `t_4fgm01_iris` is transparent except a quarter iris in each corner (alpha 0 over 95% of it). With repeat wrap
+  (wrap 1 / 1 on both NUD textures) the four corners join into one iris and pupil centred on UV (0, 0). The front
+  vertex's UV is (0, -0.001), the pupil's black.
+- The shader draws the iris over the eye white. The converter wrote only the first texture as DiffuseColor with UV
+  set 0, the one the Mapper and Blender read, so only the white patch showed.
+- Not a wrong texture, decode, colour set or skipped mesh. The iris is in `bod1` (and again in `bod1_f`), not in the
+  col sets; it decodes as ARGB8 with real alpha.
+
+**The fix (`bake_layers`).** An FBX material has one diffuse and the Mapper reads one UV layer, so the two layers are
+baked into one texture:
+- A material's second texture is a colour layer when it is not a map (`_n` / `_s` / `_m`, `haching*`) and the mesh
+  has a second UV set.
+- When the layer has transparent texels (Yuya's iris), it is composited over the base colour that UV set 0 shows. That
+  colour is the median of the base texture's texels at the vertices; `base_spread` is the largest channel range of
+  those texels (0 for Yuya).
+- The result is rolled by half, so the iris sits in the middle of `tex/t_4fgm01_iris_on_ffffff.png`. It is saved
+  again over each colour set's base into `tex/colN/` (all white on Yuya).
+- It becomes the material's DiffuseColor. The mesh's first UV layer, `UV_baked`, is UV set 1 + 0.5 (the roll). Both
+  repeat and clamp sampling show the iris. The original sets follow as `UV_0` and `UV_1`.
+- In the game's repeat wrap, the back hemisphere's UV set 1 (values up to 12.8) also repeats irises. They are inside
+  the head, as in the game.
+- `CODE_model.json` notes it per material as `layer` (`kind`, `layer`, `base_texture`, `base_colour`,
+  `base_spread`, `baked`, `uv_offset`, `uv_layers`).
+
+**No UV animation; the eyes look around by bone.** The anms carry a material entry for each eye material: 18 FLOAT1
+curves, one key each. Yuya's mot1 has 183 of them, mot1_4fgm01 2, and Highway Star's mot1 64. On the eyes they are all
+(0 x8, 1 x4, 0 x4, 205, 0 or 1), so no UV offset ever changes. The one exception is curve 16, 136 instead of 205, in
+`4fgm01_spa_03`. The eye direction is in the bones: `eye_r` / `eye_l` are keyed in 14 anms, and
+`eyebone01/02_l/r` in about 140. These rotations are already in the animation FBX. The default
+UV offset to write is therefore 0 (+ the bake's 0.5).
+
+The sidecar's `material_anims` lists the material curves that do change:
+- curve 15 of `4hws01_eff_aura03` (0.2 - 0.6);
+- curve 0 of `4hws01line1_line`;
+- curve 12 of `4hws01bod1_skin`, 0 -> 1 in `4hws01_hha_01`, `4hws01_spa_09_hit` and Yuya's `ghh1_atk` / `ghh1_cut`.
+
+Curve 12 is probably the blend weight toward `t_4hws01_body02_d` (see below): Highway Star turning flesh-red. It is
+not applied in the FBX. Material animation is not converted; these curves are only recorded.
+
+**The other faces.**
+- **Highway Star's** eyes (`4hws01bod1_eye`, shader `F802`, one UV set) are painted in `t_4hws01_body01_d`: gold
+  slits, which render right. So do his teeth, tongue and mouth, and Yuya's (`bod1_skin`, one UV set; the mouth
+  is closed at rest).
+- **Highway Star's skin** (`4hws01bod1_skin`, `F808`) also has a second colour texture on UV set 1,
+  `t_4hws01_body02_d_#0`. It is an opaque, flesh-red variant of body01, and UV set 1 equals UV set 0. The NUD gives it
+  `NU_blendParam` 0, so the first texture alone shows at rest. It is recorded as a `blend` layer of weight 0, and the
+  FBX keeps body01.
+- `bod2` (acc1) has no second layer.
+- `4hws01_eff_aura03` and `4hws01_eff_legline00` (effect meshes in `disk3` / `leg2`) have one too, but their
+  textures are not in the files (shared effect textures). They are listed as `not baked`.
 
 **Mapping back with `fbx_anim.py`.** `fbx_anim.game_locals()` returns G for every bone. For the root it returns G
 relative to the root's rest. The test checks this on known keys.
@@ -428,6 +492,8 @@ Key formats seen in 4fgm01 / 4hws01:
   anm header's, and no key is NaN.
 - Previews look right:
   - the models at rest, textured, front and side;
+  - the faces close up (`fbx_preview.py --focus eye_ --zoom 0.35`): Yuya's blue irises and pupils, Highway Star's
+    gold eyes;
   - `atk_5l`, `atk_5h` and `atk_6nage_hit` (with Highway Star's feet);
   - Highway Star's `atk_s_5h`;
   - `dem_end_02` with Highway Star.
@@ -445,12 +511,17 @@ Key formats seen in 4fgm01 / 4hws01:
   Near gimbal lock (Y about +-90 degrees) this differs from the game's slerp: 1596 curves step more than 45 degrees
   between frames, mostly at Y about +-90 degrees or in genuinely fast turns. The largest step is 180.
 - **No visibility in the FBX.** The visibility curves (toggled / SHORT1) are only in the sidecar (`visible_frames`).
-- **Material animations are ignored.** Entries of format 4 (18 FLOAT1 curves each) are not converted.
+- **Material animations are not converted.** Entries of format 4 (18 FLOAT1 curves each) are not in the FBX. Curves
+  that change are listed in the sidecar's `material_anims`; their meaning is unknown except as inferred above. None
+  is on an eye.
+- **Two-layer materials are baked** (the eyes): the base is taken as one flat colour (exact for Yuya, whose eye white
+  is flat). An opaque blend layer (Highway Star's body02) is not mixed in; its weight is 0 at rest.
 - **Scale** is taken as the local value, with no segment-scale compensation.
 - **Particle / Trail / Billboard bodies** are not decoded. Only the bones and effects their pages reference are
   listed, and their frames are unknown.
 - **`nearest_bone` is inferred** from distances. Where the animation names the parent itself, it is given as `parent`.
-- **Material slots are a heuristic:** first texture = diffuse, `_n` = normal map, `_s` = specular. The NUD shader
+- **Material slots are a heuristic:** first texture = diffuse (or the baked eye), `_n` = normal map,
+  `_s` = specular. The NUD shader
   flags and the other textures are listed in `CODE_model.json`.
 - **Missing textures.** Textures from other files are missing: the `0cmn` hatching textures and the effect / aura
   textures. Their materials have no image, and the JSON lists them as `missing`.
