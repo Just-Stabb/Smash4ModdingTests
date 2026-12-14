@@ -35,6 +35,18 @@ namespace MovesetMapper.Gui
         /// <summary>The base fighter's hit frames (its game script's hitboxes), at the same point of the slot: (first, last)
         /// in the timeline's frames, and a label; blue bars under the clip's.</summary>
         public readonly List<Tuple<double, double, string>> BaseHits = new List<Tuple<double, double, string>>();
+        /// <summary>(v0.4.0) The base fighter's effects (its effect calls and sword trails), as its hit frames are: (first, last)
+        /// in the timeline's frames and a label; violet bars under the base's hit bars.</summary>
+        public readonly List<Tuple<double, double, string>> Effects = new List<Tuple<double, double, string>>();
+        /// <summary>(v0.4.0) The real frames (1-based: the in-game frame) on the timeline: (timeline frame, real frame), one a
+        /// game frame; every few of them numbered under the ticks.</summary>
+        public readonly List<Tuple<double, int>> RealLabels = new List<Tuple<double, int>>();
+        /// <summary>(v0.4.0) What a hovered frame is (the tooltip's first lines): timeline frame -> text; null: none.</summary>
+        public Func<int, string> Describe;
+        /// <summary>The tooltip's last lines (what the timeline shows).</summary>
+        public string Hint = "";
+        readonly ToolTip hover = new ToolTip { AutoPopDelay = 20000, InitialDelay = 300, ReshowDelay = 100 };
+        int hovered = -2;
         /// <summary>Cancel frames: clip frame and the op (set / add / sub), small green ticks.</summary>
         public readonly List<Tuple<double, string>> Cancels = new List<Tuple<double, string>>();
         /// <summary>The readout (bottom right): the game frame and the source frame; null: "frame N / M".</summary>
@@ -44,7 +56,7 @@ namespace MovesetMapper.Gui
         {
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-            Height = 100;
+            Height = 124;
             BackColor = SystemColors.Window;
         }
 
@@ -116,29 +128,71 @@ namespace MovesetMapper.Gui
                     using (var b = new SolidBrush(RateColor(sg[2])))
                         g.FillRectangle(b, x0, ry, x1 - x0, 10);
                     string t = "x" + sg[2].ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-                    if (x1 - x0 > g.MeasureString(t, f).Width + 2) g.DrawString(t, f, Brushes.Black, x0 + 1, ry - 1);
+                    string t2 = sg.Length > 3 && sg[3] > 0 ? t + " from f" + sg[3].ToString("0", System.Globalization.CultureInfo.InvariantCulture) : t;
+                    if (x1 - x0 > g.MeasureString(t2, f).Width + 2) g.DrawString(t2, f, Brushes.Black, x0 + 1, ry - 1);
+                    else if (x1 - x0 > g.MeasureString(t, f).Width + 2) g.DrawString(t, f, Brushes.Black, x0 + 1, ry - 1);
                 }
             foreach (var c in Changes)
                 g.FillPolygon(Brushes.DarkOrange, new[] { new PointF(X(c), ry - 1), new PointF(X(c) - 4, ry - 6), new PointF(X(c) + 4, ry - 6) });
             using (var p = new Pen(Color.FromArgb(120, 60, 60, 60)))
                 foreach (var t in GameTicks) g.DrawLine(p, X(t), ry + 11, X(t), ry + 15);
+            // the real frames: every few numbered (purple), as the frame boxes count them (1 = the first)
+            if (RealLabels.Count > 0)
+                using (var f = new Font(Font.FontFamily, 6.5f))
+                using (var p = new Pen(Color.FromArgb(150, 120, 60, 160)))
+                using (var b = new SolidBrush(Color.FromArgb(120, 60, 160)))
+                {
+                    float wmax = g.MeasureString(RealLabels[RealLabels.Count - 1].Item2.ToString(), f).Width + 4;
+                    int every = 1;
+                    foreach (var k in new[] { 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000 })
+                    {
+                        every = k;
+                        int n = RealLabels.Count(r => r.Item2 % k == 0 || r.Item2 == 1);
+                        if (n * wmax < Width - 2 * Pad) break;
+                    }
+                    float lastX = -1000;
+                    foreach (var r in RealLabels)
+                    {
+                        if (r.Item2 % every != 0 && r.Item2 != 1) continue;
+                        float x = X(r.Item1);
+                        if (x - lastX < wmax) continue;
+                        g.DrawLine(p, x, ry + 11, x, ry + 17);
+                        g.DrawString(r.Item2.ToString(), f, b, x - 3, ry + 16);
+                        lastX = x;
+                    }
+                }
             // the hit frames
             using (var b = new SolidBrush(Color.FromArgb(200, 220, 30, 30)))
             using (var f = new Font(Font.FontFamily, 6.5f))
                 foreach (var h in Hits)
                 {
                     float x0 = X(h.Item1), x1 = Math.Max(x0 + 3, X(h.Item2));
-                    g.FillRectangle(b, x0, ry + 17, x1 - x0, 5);
-                    if (!string.IsNullOrEmpty(h.Item3)) g.DrawString(h.Item3, f, Brushes.Firebrick, x0, ry + 22);
+                    g.FillRectangle(b, x0, ry + 27, x1 - x0, 5);
+                    if (!string.IsNullOrEmpty(h.Item3)) g.DrawString(h.Item3, f, Brushes.Firebrick, x0, ry + 32);
                 }
             using (var b = new SolidBrush(Color.FromArgb(200, 40, 90, 220)))
             using (var f = new Font(Font.FontFamily, 6.5f))
                 foreach (var h in BaseHits)
                 {
                     float x0 = X(h.Item1), x1 = Math.Max(x0 + 3, X(h.Item2));
-                    g.FillRectangle(b, x0, ry + 33, x1 - x0, 5);
-                    if (!string.IsNullOrEmpty(h.Item3)) g.DrawString(h.Item3, f, Brushes.RoyalBlue, x0, ry + 38);
+                    g.FillRectangle(b, x0, ry + 43, x1 - x0, 5);
+                    if (!string.IsNullOrEmpty(h.Item3)) g.DrawString(h.Item3, f, Brushes.RoyalBlue, x0, ry + 48);
                 }
+            using (var b = new SolidBrush(Color.FromArgb(200, 150, 70, 200)))
+            using (var tb = new SolidBrush(Color.FromArgb(120, 50, 150)))
+            using (var f = new Font(Font.FontFamily, 6.5f))
+            {
+                // the bars on one line, each label where the one before has ended (else left out: the tooltip names them)
+                float end = -1000;
+                foreach (var h in Effects.OrderBy(x => x.Item1))
+                {
+                    float x0 = X(h.Item1), x1 = Math.Max(x0 + 3, X(h.Item2));
+                    g.FillRectangle(b, x0, ry + 58, x1 - x0, 4);
+                    string t = h.Item3 ?? "";
+                    float tw = t.Length == 0 ? 0 : g.MeasureString(t, f).Width;
+                    if (tw > 0 && x0 >= end) { g.DrawString(t, f, tb, x0, ry + 61); end = x0 + tw + 2; }
+                }
+            }
             using (var p = new Pen(Color.ForestGreen, 2))
             using (var f = new Font(Font.FontFamily, 6.5f))
                 foreach (var c in Cancels)
@@ -154,7 +208,9 @@ namespace MovesetMapper.Gui
             {
                 string r = Readout ?? "frame " + current + " / " + (frames - 1);
                 float w = g.MeasureString(r, f).Width;
-                g.DrawString(r, f, Brushes.OrangeRed, Width - w - 4, Height - 14);
+                using (var bg = new SolidBrush(Color.FromArgb(230, BackColor)))
+                    g.FillRectangle(bg, Width - w - 6, Height - 14, w + 6, 14);
+                g.DrawString(r, f, Brushes.OrangeRed, Width - w - 4, Height - 13);
             }
         }
 
@@ -167,7 +223,24 @@ namespace MovesetMapper.Gui
             DragTo(e.X, true);
         }
 
-        protected override void OnMouseMove(MouseEventArgs e) { if (drag >= 0) DragTo(e.X, false); }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (drag >= 0) { DragTo(e.X, false); return; }
+            int f = Math.Max(0, Math.Min(frames - 1, FrameAt(e.X)));
+            if (f == hovered) return;
+            hovered = f;
+            hover.SetToolTip(this, TipAt(f));
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { hovered = -2; base.OnMouseLeave(e); }
+
+        /// <summary>The hover tip at a timeline frame: what it is (Describe) and the timeline's hint.</summary>
+        public string TipAt(int f)
+        {
+            string d = null;
+            try { d = Describe != null ? Describe(f) : null; } catch (Exception) { }
+            return string.IsNullOrEmpty(d) ? Hint : d + (string.IsNullOrEmpty(Hint) ? "" : "\n\n" + Hint);
+        }
         protected override void OnMouseUp(MouseEventArgs e) { drag = -1; }
 
         void DragTo(int x, bool click)

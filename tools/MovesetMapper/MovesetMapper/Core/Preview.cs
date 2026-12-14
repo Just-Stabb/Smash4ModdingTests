@@ -61,6 +61,12 @@ namespace MovesetMapper.Core
         public int FillAlpha = 90;
         public Color? Outline;
         public float OutlineWidth = 1.5f;
+        /// <summary>(v0.4.0) The knockback angle's arrow as the Hitbox Viewer draws it (degrees in the fighter's facing plane:
+        /// forward +Z, up +Y; 361: an "S"); null: none (a grab box, the clip's data).</summary>
+        public int? Angle;
+        /// <summary>(v0.4.0) The hitbox picked in the Hitboxes tab: drawn stronger, as the viewer draws its selected one.</summary>
+        public bool Selected;
+        public int Id = -1;
 
         /// <summary>Sm4shCommand's Hitbox Viewer colours, by id (Viewport.HitboxColors: red, orange, yellow, green, cyan,
         /// blue, purple, pink, cycling).</summary>
@@ -80,6 +86,31 @@ namespace MovesetMapper.Core
         }
     }
 
+    /// <summary>(v0.4.0) An effect call's marker, as Sm4shCommand's Hitbox Viewer draws one (Viewport.DrawEffects): a disc at
+    /// the effect's place (its bone + offset) sized by its size, its three axes (X red, Y green, Z blue: its turn), its
+    /// colour (the call's / LAST_EFFECT_SET_COLOR's), dashed for a one-shot effect (it stays where it was started), and its
+    /// label (its id and name).</summary>
+    public class REffect
+    {
+        public Vec3 O;
+        public Vec3[] Axes = new Vec3[0];       // the ends of its X, Y, Z axes (world)
+        public double Size = 1;                 // the call's size (x its scale)
+        public Color Color = Color.FromArgb(70, 110, 200);
+        public float Alpha = 1;
+        public bool OneShot, Selected;
+        public string Label = "";
+        public int Index = -1;
+    }
+
+    /// <summary>(v0.4.0) A sword trail as the Hitbox Viewer's Level 1 band: the blade's points newest first (Sm4shCommand's
+    /// TrailSim), t (0 at the blade .. 1 at the tail) per point, and its fade.</summary>
+    public class RTrail
+    {
+        public readonly List<Vec3[]> Rows = new List<Vec3[]>();
+        public readonly List<float> T = new List<float>();
+        public float Fade = 1;
+    }
+
     /// <summary>What one 3D view shows at a frame.</summary>
     public class RScene
     {
@@ -87,6 +118,8 @@ namespace MovesetMapper.Core
         public readonly List<RMesh> Meshes = new List<RMesh>();
         public readonly List<RSkeleton> Skeletons = new List<RSkeleton>();
         public readonly List<RHitbox> Hitboxes = new List<RHitbox>();
+        public readonly List<REffect> Effects = new List<REffect>();
+        public readonly List<RTrail> Trails = new List<RTrail>();
         public readonly List<string> Notes = new List<string>();
         /// <summary>Changes when what is shown changes (another model / clip / motion): the view refits its camera.</summary>
         public string FitKey = "";

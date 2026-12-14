@@ -17,6 +17,15 @@ namespace MovesetMapper.Core
     {
         public static RScene Mapped(Project p, string sourceId, string clipName, double frame, IEnumerable<HitboxData> boxes = null)
         {
+            Mat4[] pose;
+            return Mapped(p, sourceId, clipName, frame, boxes, out pose);
+        }
+
+        /// <summary>The same, with the mapped base bones' world matrices (pose: null when nothing is mapped), so the base's
+        /// effects can be put on the mapped skeleton.</summary>
+        public static RScene Mapped(Project p, string sourceId, string clipName, double frame, IEnumerable<HitboxData> boxes, out Mat4[] pose)
+        {
+            pose = null;
             var r = new RScene { FitKey = "mapped|" + sourceId + "|" + clipName };
             FbxScene sc;
             if (p.Base == null || sourceId == null || !p.Scenes.TryGetValue(sourceId, out sc)) { r.Notes.Add("no clip or base"); return r; }
@@ -65,6 +74,8 @@ namespace MovesetMapper.Core
                 rot[0, 3] = pos.X; rot[1, 3] = pos.Y; rot[2, 3] = pos.Z;
                 w[i] = rot;
             }
+            pose = new Mat4[n];
+            for (int i = 0; i < n; i++) { pose[i] = new Mat4(); for (int k = 0; k < 16; k++) pose[i].M[k] = (float)w[i].M[k]; }
             var sk = new RSkeleton { Color = System.Drawing.Color.DarkOrange };
             sk.Pos = new float[n * 3];
             for (int i = 0; i < n; i++) { sk.Pos[3 * i] = (float)w[i][0, 3]; sk.Pos[3 * i + 1] = (float)w[i][1, 3]; sk.Pos[3 * i + 2] = (float)w[i][2, 3]; }

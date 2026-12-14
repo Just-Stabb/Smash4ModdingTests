@@ -293,19 +293,29 @@ def test_mappings(fx):
     broken('a rate row without a whole frame', setp(rp, [{'from': 1.5, 'rate': 2}]), 'an object with a whole "from" frame')
     broken('rates not a list', setp(rp, {'0': 2}), 'rates {')
     broken('rates_from not text', setp(['slots', 'body', 'C00Attack11', 'rates_from'], 3), 'rates_from 3')
-    r4 = broken('rates in the summary: 30 frames at 60 fps, {0: 2, 10: 0.5} = 10 x 0.5 + 20 x 2 = 45 game frames',
+    r4 = broken('rates in the summary: 30 frames at 60 fps, {0: 2, 10: 0.5}: frame 10 on real frame 6, 19 / 0.5 = 38 more = 44 real frames',
                 setp(rp, [{'from': 0, 'rate': 2.0, 'origin': 'a_prm.xfbin'}, {'from': 10, 'rate': 0.5}]),
-                'body/C00Attack11: 45 game frames (30 source frames, 60 fps, rates 0: 2, 10: 0.5 = 45 game frames)', where='summary')
+                'body/C00Attack11: 44 real frames (30 source frames, 60 fps, rates 0: 2, 10: 0.5 = 44 real frames)', where='summary')
     check('  ... with no errors', r4.errors, [])
-    has('summary: a fixed length and the hold (16 frames at 30 fps = 32, fitted to 45, +3 held)', r.summary,
-        'body/C03AttackS4S: 48 game frames (16 source frames, 30 fps = 32 game frames, fitted to 45 (every rate x0.71), +3 held)')
-    # the worked example by hand: 10 frames at 30 fps, {0: 2, 3: 1, 5: 1.5} = 3 + 4 + 20/3 = 13.67 -> 14
+    has('summary: a fixed length and the hold (16 frames at 30 fps = 31 real frames, fitted to 45, +3 held)', r.summary,
+        'body/C03AttackS4S: 48 real frames (16 source frames, 30 fps = 31 real frames, fitted to 45 (every rate x0.68), +3 held)')
+    # the worked example as Sm4shCommand's Hitbox Viewer counts it: 10 frames at 30 fps, {0: 2, 3: 1, 5: 1.5}: the frame
+    # shown steps 1 (x2 at 30 fps), 0.5 from frame 3, 0.75 from 5; the run ends on the frame that reaches frame 9
     t = mm.slot_timing([{'first': 0, 'last': 9}], [{'from': 0, 'rate': 2}, {'from': 3, 'rate': 1}, {'from': 5, 'rate': 1.5}],
                        'source', None, 0, lambda p: 30.0)
-    check('slot_timing: the worked example (D, natural, total)', (round(t['d'], 4), t['natural'], t['total']), (13.6667, 14, 14))
+    check('slot_timing: the worked example (natural, total)', (t['natural'], t['total']), (14, 14))
+    check('slot_timing: the worked example, the frame each real frame shows', t['anim'],
+          [0, 1, 2, 3, 3.5, 4, 4.5, 5, 5.75, 6.5, 7.25, 8, 8.75, 9])
+    check('slot_timing: the worked example, the real frame each source frame is first shown on', [t['real_frame'](j) for j in range(10)],
+          [1, 2, 3, 4, 6, 8, 10, 11, 12, 14])
+    check('slot_timing: no rates: 10 frames at 30 fps = 19 real frames (frame 9 reached on the 19th)',
+          mm.slot_timing([{'first': 0, 'last': 9}], [], 'source', None, 0, lambda p: 30.0)['total'], 19)
     t = mm.slot_timing([{'first': 2, 'last': 5, 'fps': 30}, {'first': 10, 'last': 12, 'fps': 60}],
                        [{'from': 2, 'rate': 1}, {'from': 6, 'rate': 2}], 'source', None, 0, lambda p: p['fps'])
-    check('slot_timing: two clips joined (frames 2 - 8; 4 x 2 + 3 x 0.5 = 9.5 -> 10)', (t['d'], t['total']), (9.5, 10))
+    check('slot_timing: two clips joined (frames 2 - 8: 0.5 a frame to frame 6, then 2: 10 real frames)', (t['anim'][-2:], t['total']), ([4.0, 6.0], 10))
+    t = mm.slot_timing([{'first': 0, 'last': 15}], [], 45, None, 3, lambda p: 30.0)
+    check('slot_timing: a fixed length: the least factor whose run fits (31 -> 45 real frames, +3 held)',
+          (t['natural'], t['length'], t['total'], round(t['scale'], 4), len(t['anim']), t['anim'][-1] >= 15 - 1e-9, t['anim'][-2] < 15), (31, 45, 48, 0.6818, 45, True, True))
     broken('the bone map: an unknown base bone', lambda d: None, "bonemap hand_l -> LHandX: no such bone in the base's model.vbn",
            bmchange=setp(['bones', 'hand_l', 'to'], 'LHandX'))
     broken('the bone map: a bad action', lambda d: None, "bonemap hand_l: action 'keep'", bmchange=setp(['bones', 'hand_l', 'action'], 'keep'))

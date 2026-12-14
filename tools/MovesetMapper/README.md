@@ -5,12 +5,14 @@ animations (FBX), map the source rig's bones to the base's, and say which clip (
 slot. It saves a mapping file that Claude builds the port from. The design, the stages and the mapping file's fields are in
 `docs/moveset-mapper.md`.
 
-**Version:** 0.3.1 (stage 1: the FBX reader, the project, the skeleton map, the slot list with trimming, save / load; a 3D
+**Version:** 0.4.0 (stage 1: the FBX reader, the project, the skeleton map, the slot list with trimming, save / load; a 3D
 preview of the source model and the base fighter's model, skinned and textured; 0.3.0: playback in Smash game frames at
 1/8x - 2x, motion rate changes partway through a slot, filled from a clip's rate data, and that data's hitboxes in the
 preview; 0.3.1: the base fighter's own hitboxes from its game script, the clip and the base fighter on their own speeds,
-a streamlined moveset page, and play that loops for good). The retargeted model (stage 2) and the specials / stats /
-effects pickers (stage 3) aren't in yet.
+a streamlined moveset page, and play that loops for good; 0.4.0: real frames counted as Sm4shCommand counts them (frame
+boxes to type either number), the base fighter's effects, and Sm4shCommand's pieces: its script list, the Hitbox
+Viewer's lists and the base's scripts, read only). The retargeted model (stage 2) and the specials / stats / effects
+pickers (stage 3) aren't in yet. It stays a planning tool: it never writes a script; the mapping file is what it saves.
 
 It is its own app with its own package. It is built on Sm4shCommand's code (`tools/Sm4shCommand`: SALT and SM4SHCommand, by
 project reference): the base fighter's model.vbn, motion packs, `.omo` animations and script names are read the way Sm4shCommand
@@ -60,12 +62,22 @@ pass it on the command line or drag it onto the exe. Windows may warn that the e
      weights) and its bone marked; "skeleton" draws the bones over the models.
 3. **Moveset.** The page has the slot list on the left and, for the selected slot, its name and "Use:" (undecided, the base's
    animation, source clips) over the preview, which takes most of the page; the timeline and the result line under it;
-   and the editors in tabs: **Clip**, **Motion rate**, **Base fighter**, **Output** and **Notes**. Hover over a control
-   for what it does.
-   - Every motion slot of the base is listed. The groups are ground attacks, smashes, aerials, specials, throws, movement,
-     damage, taunts / entry / wins, and other. Each slot shows its script name, a plain name and its frame count; undecided
-     slots are red. "Find" and "undecided only" filter the list. **Slots** (under the list): "New slot..." adds a move the
-     base doesn't have (`D00SpecialNHold`), "Remove this new slot", and "Keep the base for every undecided slot".
+   and the editors in tabs: **Clip**, **Motion rate**, **Base fighter**, **Output** and **Notes**, then Sm4shCommand's
+   **Hitboxes**, **Effects**, **Game**, **Effect**, **Sound** and **Expression**. Hover over a control for what it does.
+   - **Real frames.** Every frame number is shown as Sm4shCommand shows it: the *real frame* is the in-game frame at 60 a
+     second, counted from 1 (FRAME(n) and the Hitbox Viewer's "frame" count it so); the *animation frame* is the clip's own
+     frame ("clip", First / Last's numbering) or the base's motion frame + 1 ("anim", the Hitbox Viewer's). Both come from
+     Sm4shCommand's arithmetic (its `HitboxRunner`): the frame shown starts at 0 and steps each real frame by the frame
+     speed (the clip's fps / 60 x its rate row; the base's `Set_Frame_Duration` / `Set_Frame_Speed`), a rate change taking
+     effect on the step after the frame reaches its row, even in mid-frame; the run ends on the real frame that reaches
+     the last frame (docs/moveset-mapper.md "Timing").
+   - Every motion slot of the base is listed, as Sm4shCommand's script tree lists them ("List: Sm4shCommand", the default):
+     **ACMD** with the body scripts by animation ID (`motion.mtable`'s order: "0xB - AttackS3S"), the ones it doesn't list
+     after them ("[unlisted] ..."), each other motion folder after it, and the new slots. "List: groups" groups them by move
+     kind instead (ground attacks, smashes, aerials, specials, throws, movement, damage, taunts / entry / wins, other).
+     Each slot shows its script name, a plain name and its frame count; undecided slots are red. "Find" (it finds the
+     animation ID too) and "undecided only" filter the list. **Slots** (under the list): "New slot..." adds a move the base
+     doesn't have (`D00SpecialNHold`), "Remove this new slot", and "Keep the base for every undecided slot".
    - **Clip** tab: pick a clip and "Add" it; several are joined in order ("Up", "Down", "Remove"). Trim the selected one on
      the timeline (drag the blue handles) or with First / Last (the last frame is included).
    - **Motion rate** tab (like ASBR's `ME_ANM_SPEED_SET`; the clip's, saved in the mapping): rows "from source frame F:
@@ -75,18 +87,32 @@ pass it on the command line or drag it onto the exe. Windows may warn that the e
      rates' shape and scales every rate by one factor to fit it. **Rate data:** when a clip's sidecar `ANIM.json` has
      `rate_sets` (`tools/xfbin_to_fbx.py --prm`), adding the clip to a slot with no rates fills them ("from FILE" in the
      list), trimmed to the piece. "Rates from:" picks another entry that plays the clip, or "none / manual". Edited rows are
-     yours and never overwritten; "Fill from the clip's data" applies the data again on purpose.
-   - **Base fighter** tab: the slot's base motion, its game script's run (its game frames) and the game frames its
-     hitboxes are live on. The base's own motion rate is its script's (`Set_Frame_Duration` and the like): read, not edited.
+     yours and never overwritten; "Fill from the clip's data" applies the data again on purpose. "Real frame" is the real
+     frame each row starts on.
+   - **Base fighter** tab: the slot's base motion, its game script's run (its real frames), the real frames its hitboxes
+     are live on and its effects. The base's own motion rate is its script's (`Set_Frame_Duration` and the like): read, not
+     edited.
+   - **Hitboxes** tab: the base's hitboxes on the frame shown, as the Hitbox Viewer lists them (ID, Damage, Angle, KBG,
+     WBKB, BKB, Size, Bone, Hitlag, SDI, Shield, Effect, Extras, Command, Outcome; each row tinted with its colour); the
+     picked one is drawn picked (more solid, a thicker outline) and its every property is listed on the right, as the
+     viewer's details give them (the command's parameters with their notes).
+   - **Effects** tab: the base's effects on the frame shown (id, name, bone, offset, rotation, size, colour, kind, the real
+     frames it is on and how long it lasts, the command); the picked one is drawn picked. Sword trails are listed too.
+   - **Game**, **Effect**, **Sound**, **Expression** tabs: the base slot's scripts in Sm4shCommand's own text and colours,
+     read only, the commands the frame shown has reached marked (the block from the last FRAME / WAIT that has fired).
+     Click a line to go to its frame. On Windows this is Sm4shCommand's own editor (its tooltips too); where that editor
+     can't be made (Mono) the same text is drawn in its colours.
    - **Output** tab: the length (the source's own, matched to the base motion, or a number of game frames), how many extra
      game frames the last frame is held, the facing turn and the hip height. The result line (under the timeline) gives
      the slot's game frames and how they come about.
    - **Notes** tab: anything that isn't an animation (charging, holding, command grabs, multi-part specials).
-   - **The timeline** shows the selected clip's frames: the rate segments shaded (orange faster, blue slower) with a marker
-     at each change, a tick for every game frame (dense where the motion is slow), the clip's hit frames from its data (red
-     bars, with the slot's game frames), the base fighter's hit frames at the same point of the slot (blue bars, "base
-     g..."), cancel frames (green ticks), the playhead at the source frame shown, and "game frame g / n | source frame x |
-     rate". With no clip it runs over the base's game frames.
+   - **The timeline** shows the selected clip's frames: the rate segments shaded (orange faster, blue slower), each labelled
+     with its rate and the real frame it starts on ("x1.5 from f8"), a marker at each change, a tick for every real frame
+     (dense where the motion is slow) with every few numbered (purple), the clip's hit frames from its data (red bars,
+     "f4-10": real frames), the base fighter's hit frames (blue, "base f5-7") and its effects (violet, the effect's name and
+     real frames) at the same point of the slot, cancel frames (green ticks), the playhead at the clip frame shown, and
+     "frame r / n | clip frame x | rate". Hover over it for a clip frame's real frames. With no clip it runs over the base's
+     real frames.
    - **The preview**: the clip ("clip") beside the base fighter ("base fighter"), each with its own **speed** (1/8x, 1/4x,
      1/2x, 1x, 2x: viewing only, never saved in the mapping) and its own **hitboxes** box above its view. The clip side plays
      the slot in game frames (60 a second): every clip, with its rates, the source model posed at the source frame the game
@@ -100,6 +126,20 @@ pass it on the command line or drag it onto the exe. Windows may warn that the e
      (the game's view) and Reset set every view. "skeleton" draws the bones over the models. Play runs both sides,
      looping ("loop") or stopping at the end; `|<` `<` `>` `>|` (and Home, Left, Right, End on the timeline) step each side
      one game frame. Clicking the timeline shows the first game frame of that source frame.
+   - **The frame bars** (under each view, as the Hitbox Viewer's): "<", the slider, ">" (Left / Right on the slider: one
+     frame), the real frame "of n", and the animation frame it shows ("clip" on the clip's side, "anim" on the base's).
+     Type either number (Enter) to go there: a typed clip frame or anim goes to the first real frame that reaches it (one
+     passed in mid-step shows the frame just past it, as in the game).
+   - **Effects:** the base fighter's "effects" (on by default) marks its effects as the Hitbox Viewer does: each effect call
+     of its scripts (`EFFECT`, `EFFECT_FOLLOW`, `LANDING_EFFECT` and the rest, with `LAST_EFFECT_SET_COLOR` / `_ALPHA` /
+     `_SCALE`, `EFFECT_OFF_KIND`, `EFFECT_DETACH_KIND`...) at its bone + offset, turned as the call says (its axes drawn),
+     sized by its size, labelled with its id and name (the fighter's `.ptcl` names, Sm4shCommand's common effect names),
+     in its colour; a one-shot is dashed and stays where it started. Sword trails (`Sword_Glow`, `AFTER_IMAGE...`) are an
+     amber band. How long they last is the viewer's rule: a following effect until it is turned off; a one-shot for its
+     particles' life read from its `.ptcl`, on until turned off when the bank is found but the set has no end, else 20
+     frames (the Effects tab says which). The mapped view's "effects" puts the base's effects on the mapped skeleton at
+     the same point of the slot. The clip's "effects" box stays greyed: ASBR's motion PRM has no effect calls (its effects
+     are particle / trail chunks of the animation files, not read). Markers only, no particles.
    - **Hitboxes:** the clip's "hitboxes" (on by default) draws its rate data's hitboxes, live on their frames, as
      translucent boxes in the clip view and on the mapped skeleton; their tooltip lists what the data isn't sure of. The base
      fighter's "hitboxes" (on by default) draws its own hitboxes: its game script (with the effect, sound and expression
@@ -118,7 +158,10 @@ pass it on the command line or drag it onto the exe. Windows may warn that the e
 Every folder button (the fighter folder, the motion and scripts folders, "Add a folder...") opens Windows' Explorer-style
 folder dialog, with an address bar a path can be pasted into, starting in the folder the box holds. Where that dialog can't be
 made (Mono, Linux), it falls back to the folder tree. **The Explorer dialog is unconfirmed until it runs on Windows:** it is
-built and its fallback is tested, but it has only run under Mono here.
+built and its fallback is tested, but it has only run under Mono here. **Also unconfirmed on Windows (v0.4.0):** the script
+tabs' Sm4shCommand editor (FastColoredTextBox can't be made under Mono, so only its stand-in has run here; on Windows the
+editor itself is used, read only, its link tooltips replaced so they don't need Sm4shCommand's window), the frame bars'
+slider and boxes under Windows' own controls and DPI scaling, and the grids' fonts.
 
 ## Build
 
@@ -151,11 +194,13 @@ scripts); the licences; and this README. It doesn't include Sm4shCommand's other
     prop model it drives; two rate sets in that sidecar (rates, hits, a sphere, a capsule and a box hitbox);
   - a small base fighter (model.vbn, a two-quad model.nud and model.nut, motion packs with one animated motion, game.bin
     with hitboxes: AttackS3S a sphere on the hand and a capsule along the turning arm on frames 5-7, a grab box on 12-13;
-    AttackS4S at half speed (`Set_Frame_Duration 2`) with a hitbox on TransN);
+    AttackS4S at half speed (`Set_Frame_Duration 2`) with a hitbox on TransN; AttackAirN at `Set_Frame_Speed` 2 then 1;
+    effect.bin with AttackS3S's effects: a following effect coloured by `LAST_EFFECT_SET_COLOR` and turned off by
+    `EFFECT_OFF_KIND`, a one-shot, a sword trail; motion.mtable, the animation IDs, with one script left out);
   - `expected.json`, which holds the generator's own values.
 - `mapper_test.cs` holds the C# tests. Build it next to the exe:
 
-      csc -out:MapperTest.exe -r:MovesetMapper.exe -r:SM4SHCommand.exe -r:SALT.dll
+      csc -out:MapperTest.exe -r:MovesetMapper.exe -r:SM4SHCommand.exe -r:SALT.dll -r:FastColoredTextBox.dll
           -r:<mono 4.5>/{mscorlib,System,System.Core,System.Drawing,System.Windows.Forms}.dll -nostdlib mapper_test.cs
 
   Then run `mono MapperTest.exe FX`. Add `gui=PICTURES` to also drive the window under
@@ -166,7 +211,10 @@ scripts); the licences; and this README. It doesn't include Sm4shCommand's other
   - malformed files;
   - the base fighter's slots and groups; its hitboxes: the live set on every game frame and the hit frames against the
     generator's, every game frame against Sm4shCommand's `HitboxRunner` run directly as its Hitbox Viewer runs it, the world
-    ends on two frames of the turning arm, the viewer's colours, the half-speed script's frames;
+    ends on two frames of the turning arm, the viewer's colours, the half-speed script's frames; its effects (their real
+    frames, the following one's place on the turning arm against the generator's, its colour and turn, the one-shot's
+    default life, the trail), the FSM 2 then 1 script's anim frame on every real frame and typed anims, the script lines'
+    frames, the animation IDs, the hitbox details;
   - the bone suggestions;
   - the mapping file: save, open, save again gives the same text; relative paths; unknown fields kept;
   - the bone map;
@@ -175,8 +223,10 @@ scripts); the licences; and this README. It doesn't include Sm4shCommand's other
     skeleton-only clip, the companion file and its visible frames, the model fields saved and read back, the base model
     skinned by its motion, the mapped view, a drawn frame;
   - the folder dialog's choice (Explorer on Windows Vista or later under .NET, the tree elsewhere);
-  - timing: the worked examples of docs/moveset-mapper.md "Timing" (14 and 12 game frames, every sampled frame, a fixed
-    length, the hold, the base's length, two clips at different fps joined), bad rate rows; the rate data (read, auto-fill,
+  - timing: the worked examples of docs/moveset-mapper.md "Timing" (14 and 12 real frames, every sampled frame, each source
+    frame's real frame; the same run by Sm4shCommand's `HitboxRunner` with the rates as `Set_Frame_Speed`, frame for frame;
+    a rate change in mid-frame; typed frames and back; a fixed length, the hold, the base's length, two clips at different
+    fps joined), bad rate rows; the rate data (read, auto-fill,
     trim shift, the joined offset, the other set, a user's edit kept, a removed row, Fill, none / manual, a clip without
     data); hitboxes where the generator puts them on three frames; rates saved and read back, an older file as rate 1;
   - the play clock: four loops of a slot of two trimmed clips with rates and a hold, at every speed, a tick a game frame
@@ -190,7 +240,12 @@ scripts); the licences; and this README. It doesn't include Sm4shCommand's other
   viewer's colours, the grab box, the timeline's base row, the Base fighter tab); the clip and the base on their own
   clocks (the clip's rates and speed changed while playing leave the base's frames as its clock says, the base's speed
   leaves the clip's, three loops and more each), "link base to clip"; the layout (every control on the page, the tabs,
-  the Slots menu, the preview most of the page at 1600x1000 and 1280x720, nothing cut off).
+  the Slots menu, the preview most of the page at 1600x1000 and 1280x720, nothing cut off); (v0.4.0) the list in
+  Sm4shCommand's order (the roots, motion.mtable's order, unlisted, Find by ID, groups), the frame bars (a typed real
+  frame, a typed clip frame and anim, the slider and "<"), the real frames on the timeline (segment starts, numbers, the
+  hover tip) and the rate list, the base's effects (its view, its box, the mapped view, the timeline's row), the Hitboxes
+  tab (the viewer's columns, a picked row drawn picked, its details), the Effects tab (rows, lifetimes, the pick), the
+  scripts (the text, the marked block, a clicked line, a missing file).
 
   `mono MapperTest.exe dump FILE.fbx` prints the reader's view of a file; `skin MODEL.fbx [ANIM.fbx FRAME]` the skinned
   points; `render OUT.png MODEL.fbx [ANIM.fbx] [frames=..] [yaw=..] [extra=..]` a contact sheet drawn by the preview's code;
@@ -203,7 +258,8 @@ scripts); the licences; and this README. It doesn't include Sm4shCommand's other
   checks the C# skinning against `tools/fbx_preview.py` (`MOVESET_MAPPER_SKIN_CHECK=MODEL.fbx:ANIM.fbx:FRAME[,...]` adds
   files of your own), the hitboxes against `fbx_preview.hitbox_world` (`MOVESET_MAPPER_HITBOX_CHECK=ANIM.fbx:F[:F...][,...]`
   adds files of your own), and the mapping files that the C# tests write. Without the bin it checks the rate rows'
-  validation and the summary's game-frame lengths (`slot_timing`, the same model as the C#).
+  validation and the summary's real-frame lengths (`slot_timing`, the same arithmetic as the C#: the worked example frame by
+  frame).
 
 ## Code
 
@@ -216,7 +272,7 @@ scripts); the licences; and this README. It doesn't include Sm4shCommand's other
 | `Core/Timing.cs` | game frames: a slot's timing from its clips' fps, the rate rows, the length and the hold (`SlotTiming`); the sidecar's rate sets, hits, cancels and hitboxes (`RateSet`, `HitboxData`); the play clock (`PlayClock`: the frame from the time alone, wrapped into the loop) |
 | `Core/Retarget.cs` | the mapped view: a clip's bone rotations on the base skeleton through the bone map |
 | `Core/` (others) | the mapping and bone map files (`Mapping.cs`, `Json.cs`), the base fighter (`BaseFighter.cs`, through Sm4shCommand's `Viewer.Skeleton` / `Pac` / `Omo` / `FighterAssets` parts and `ScriptFileSet`; its hitboxes through `ViewerScripts` / `HitboxRunner` and `Viewport`'s colours), the slot groups, the bone matcher, the project (models, companion files, sidecars) |
-| `Gui/` | the window and its three pages; `PreviewPanel.cs` / `ModelView.cs` the 3D preview; `FolderPicker.cs` the Explorer folder dialog; `Controls.cs` the timeline and the 2D pose preview |
+| `Gui/` | the window and its three pages; `PreviewPanel.cs` / `ModelView.cs` the 3D preview; `FolderPicker.cs` the Explorer folder dialog; `Controls.cs` the timeline and the 2D pose preview; `SmashControls.cs` (v0.4.0) the frame bar and the read-only script view (Sm4shCommand's `ITS_EDITOR`, or its stand-in) |
 
 Stage 2 hooks:
 - `FbxScene.BoneWorlds(clip, frame)`, `BaseFighter.World(slot, frame)` and `Retarget.Mapped` give the poses a retargeted preview needs;
