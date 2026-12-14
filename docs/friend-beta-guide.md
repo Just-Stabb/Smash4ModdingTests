@@ -321,6 +321,14 @@ Friends but not the preset. While the preset is on, this Cemu never goes online 
 Tools > Smash 4 friends and press **Save logs**: send the zip it makes (section 6g). The bats still work exactly as before (they keep
 their own settings and their own zips) and stay as test tools.
 
+**The debug text at the top left (patch 0226)**: the test bats show the probes' debug lines in the top-left corner (`Friends probe:
+...`, `Netplay: connected to ...`, the rules, the scenes); normal play (Cemu.exe started on its own, or from Steam without a bat)
+doesn't. The logs are written the same either way (each hidden line is in `smash4_probe.log` as `[osd] 0226: not drawn ...`), so
+Save logs has everything. The messages you need still show in normal play: a match refused and why, a desync, the connection lost,
+a join that failed, who is choosing the stage, a Quit that kept the room, a name not saved. To see the debug text for a bug report,
+put the line `CEMU_SMASH4_OVERLAY=on` in `smash4_rollback.ini` next to `Cemu.exe` (make the file if it isn't there) and restart
+Cemu; delete the line (or write `CEMU_SMASH4_OVERLAY=off`) to hide it again. It changes only what is drawn, nothing in the game.
+
 ## 6i. Test bat: F7, 3 - 4 players (patch 0220)
 
 A test of matches with **3 or 4 players**, each on their own PC (a free-for-all: every player for themselves). It works like the F4
@@ -369,10 +377,15 @@ close Cemu. Send both zips (`M4_2F_logs.zip`, `M4_4F_logs.zip`).
 
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
+Rows marked *(debug)* are status lines: since patch 0226 they show only on a test bat's run or with `CEMU_SMASH4_OVERLAY=on`
+(section 6h); every other message shows always. A room's own messages start with `Room:` (they started with `Friends probe:`
+before 0226: `Room: couldn't join ...`, `Room: the connection to the other player dropped`, `Room: Stage choice: ...`,
+`Room: Quit: ...`); every `Friends probe: ...` line is debug text.
+
 | message | what it means |
 |---|---|
-| `connected to ...` | the match started on both PCs |
-| `ended ... with no desync` | it went fine |
+| `connected to ...` *(debug)* | the match started on both PCs |
+| `ended ... with no desync` *(debug)* | it went fine |
 | `refused: ... the game's exe differs` | not the same modpack exe on both PCs |
 | `refused: ... the Extended Memory pack is on for the host's PC, off for the guest's PC` (or the other way round) | tick the Extended Memory graphic pack on the PC named "off" (section 1), restart Cemu |
 | `refused: ... the graphic packs that change the game's memory or code differ (only on the host's PC: ...; only on the guest's PC: ...)` | the packs named are on one PC only: the same packs on both |
@@ -384,7 +397,7 @@ close Cemu. Send both zips (`M4_2F_logs.zip`, `M4_4F_logs.zip`).
 | `This match isn't synced: ... Leave the match (pause, then press L + R + A + Start together) and start again from the character select.` | the match was refused at its start (the reason in the message and the `refused: ...` line): each PC is playing on alone. Leave it as it says (the results then go on without waiting for the other player) and pick again; send the logs if it happens twice |
 | `This match isn't synced: ... The room closes (the game's communication error): make the room again.` | a room battle (F6 bats) was refused at its start: the game shows its communication error and both PCs leave the room. Make the room again; send both logs (the message names what differed) |
 | `refused: ... the match's rules differ ... (SETTINGS +0x.. here .., there ..)` | the two games built different rules even after the guest took the host's (0177): start again from the character select, send both PCs' logs (the bytes named are what to look at) |
-| `the other player's build: ...; different from this one ..., the protocol the same, so you can play` | the two PCs run different kits that still play together; the same kit on both is best |
+| `the other player's build: ...; different from this one ..., the protocol the same, so you can play` *(debug)* | the two PCs run different kits that still play together; the same kit on both is best |
 | `refused: ... two players have the same player number` | the match set-up is broken (an old or mixed copy): back to the character select, start again; send the logs |
 | `refused: ... the players' numbers / colours differ` | the two PCs built the players differently: start both again; send the logs |
 | `the match can't be copied: ... CEMU_SMASH4_NET_STAGE: here each, there host` | one PC runs an older F2 bat: use the same F2 bats on both |
@@ -392,24 +405,24 @@ close Cemu. Send both zips (`M4_2F_logs.zip`, `M4_4F_logs.zip`).
 | `waiting for the other player's pick` | the host: the guest hasn't picked his fighter and stage yet; it goes on by itself |
 | `the host's match didn't come in 120 s` / `the other player's pick didn't come in 120 s` | nothing came from the other PC; check the address, Radmin and the firewall, start both again |
 | `P2 is the other player's place (a CPU panel until the match starts) ...` | the CPU in P2 stands for the other player: leave it, join with your own controller |
-| `the other player hasn't joined the character select` / `... is choosing: P1 fighter 4 costume 1, "NAME"` / `... is ready` | what the other player is doing on their PC (the fighter as the game's number) |
+| `the other player hasn't joined the character select` / `... is choosing: P1 fighter 4 costume 1, "NAME"` / `... is ready` *(debug)* | what the other player is doing on their PC (the fighter as the game's number) |
 | `your own controller (Controller 1) didn't join` | press A on your own controller (Controller 1) in the character select |
 | `Cemu couldn't make the other player's controller ...` | set Controller 2 in Cemu's input settings (a Wii U Pro Controller on the keyboard), restart the bat |
 | `the match can't be copied: ...` | the two PCs don't run the same build or bats (use F2 on both) |
 | `no agreement with the other side in ... s` | nothing came from the other PC: Radmin, the address, the firewall |
 | `the other side left` | the other PC stopped answering (closed, crashed or lost the connection) |
-| `Online: the netplay match's select (back out of it to return to the main menu)` | F3: you pressed Online; this select is the netplay one |
+| `Online: the netplay match's select (back out of it to return to the main menu)` *(debug)* | F3: you pressed Online; this select is the netplay one |
 | `A Smash-mode battle is played locally (netplay matches start from the Online button)` | F3: a match started from the Smash button: your own, local |
 | `the Online button can't be used for netplay with this game (see the log): use the Smash button` | F3: this game's exe isn't the one the build knows; Smash is the netplay one, as with F2 |
 | `refused: ... CEMU_SMASH4_NET_ENTRY: here online, there smash` (or the other way round) | one PC runs the F3 bats, the other the F2 bats: the same bats on both |
 | `Online: pick Host or Join in the netplay room window (the game waits here; Cancel goes back)` | F4.bat: you pressed Online; the room window is open (it may be behind the game window: Alt+Tab) |
 | `Online: send the invite code ...` / `Online: paste the host's invite code ...` | F4: the game waits at the Online button until the other player is connected |
-| `connected to the other player (direct, 45 ms): on to the select` | F4: Online pressed again with the connection still up: no new code |
+| `connected to the other player (direct, 45 ms): on to the select` *(debug)* | F4: Online pressed again with the connection still up: no new code |
 | `Online cancelled: the netplay room is closed` | F4: Cancel (or the window closed): back on the main menu; Online opens a new room |
 | (the window keeps saying `waiting for the other player`) | F4: the other player hasn't joined with your code; if both of you picked Host, one Cancels, presses Online again and picks Join |
-| `the host's rules for the match: Stock: 3 stocks, no time limit; items on (frequency 2)` | the guest: the rules the host set (Rules button in its select); the match uses them |
+| `the host's rules for the match: Stock: 3 stocks, no time limit; items on (frequency 2)` *(debug)* | the guest: the rules the host set (Rules button in its select); the match uses them |
 | `the other player is setting the match's rules` / `waiting for the host: it is setting the match's rules` | the host is in its Rules screen: wait for it to come back to the select |
-| `this match's rules (yours, the host's): ...` / `this match's rules (the host's): ...` | the match is set up with the host's rules, on both PCs |
+| `this match's rules (yours, the host's): ...` / `this match's rules (the host's): ...` *(debug)* | the match is set up with the host's rules, on both PCs |
 | `the host sets the match's rules (this PC plays them)` | the guest pressed Rules: only the host sets them |
 | `the Online select has no Rules button with this game (see the log): ...` | set the rules in Smash -> Rules before pressing Online (send the logs) |
 | `refused: ... the match's rules differ between the two games (...)` | the two PCs built different rules (an older build on one side?): the same kit on both, start again; send the logs |

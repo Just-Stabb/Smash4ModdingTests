@@ -339,6 +339,7 @@ environment nor the file gives takes the preset's value; a file line with no val
 |---|---|
 | `CEMU_SMASH4_FRIENDS` | 0213 / 0215: `off` turns Friend Codes off (no friends service, no key made) **and** the preset (every setting then the environment's and the file's alone, as before 0215). On by default. |
 | `CEMU_SMASH4_PRESET` | 0215: `off` keeps Friends on but leaves the preset out (the settings as before 0215). The preset is also off for a bat's run: `CEMU_SMASH4_PROBE2_OFF` set in the environment or the file (every F bat sets it). Decided once at Cemu's start (`[0215]` in the probe log). |
+| `CEMU_SMASH4_OVERLAY` | 0226: the on-screen debug text (the probes' lines in Cemu's notification corner: `Friends probe: ...`, the netplay status lines). `on` draws it, `off` hides it; unset: drawn on a test bat's run (`CEMU_SMASH4_PROBE2_OFF` set in the environment or the file, the preset's own value not counted), hidden in normal play, each hidden line logged as `[osd] 0226: not drawn ...`. A player's messages (a refusal, a desync, the connection lost, a join that failed, whose stage choice it is) are always drawn. Changes only what is drawn: the preset and every other setting stay as they are. Decided once at Cemu's start (`0226:` in the probe log). |
 | the preset (0215) | the 45 values, by default when Friends are on: `PROBE2_OFF=1`, `HASH_EVERY=0`, `NET_FRIENDS_PROBE=7` (`_TIMEOUT=45`, `_TASKS=stop`, `_IDLE=30`), `NET_IROH_PATH=auto`, `NET_IROH_DISCOVERY=on`, `NET_IROH_PORTMAP=on`, `ROOM_MATCH=rollback`, `CHECKSUM=1`, `REGIONS=rng:0x105759C0:0x40`, `CHECKSUM_BLOCKS=0`, `DUMP_GAMEPLAY=1`, `GAMEPLAY_VALUES=60`, `RB_ATTRIB_AT=120`, `RB_EFFECTS=rewind`, `NET_PADS=remap`, `NET_LOCAL_PAD` / `NET_OTHER_PAD` / `NET_VIRTUAL_PAD` / `NET_RESULTS=auto`, `NET_SUDDEN_DEATH=session`, `NET_SD_FROM=60`, `NET_TAG=input`, `NET_COUNTDOWN=free`, `NET_HOLD_MS=750`, `NET_DELAY=auto`, `NET_WINDOW=6`, `NET_LATE=on`, the RB guards (`RB_BONEBUF_GUARD` / `_SCAN=on`, `RB_BONE_REDO` / `RB_FACE_WAIT=count`, `RB_TEARDOWN_GUARD` / `RB_QUARANTINE=on`, `RB_QUARANTINE_MB=16`, `RB_FACE_GPU=on`, `RB_CM_KEEP=0`, `RB_LAST_RENDER=0`, `RB_CM_GUARD=1`, `RB_CM_RETIRE_FIX=on`, `RB_MARKER=on`), `GPU_IB_GUARD=on`, `RB_GPU_STALL_MS=10000` (each `CEMU_SMASH4_...`) |
 | `CEMU_SMASH4_SEED`, `CEMU_SMASH4_CLOCKSEED` | the battle seed (RNG instance 0) and the clock seed (RNG instance 1, our biome / monster picks), as 0001 |
 | `CEMU_SMASH4_DET` | `1` turns the determinism features on without a tape or checksums; `0` keeps them off even with them |
@@ -11495,6 +11496,60 @@ Checked here (0224):
   190 checks, 0 failed (1 skipped: no vanilla bin).
 - Not seen here: the title in the running game (the baked glyphs' colour is read as black from the icons' dark grey and the user's
   report; the user's atlas 3 isn't here).
+
+### 0226: the on-screen debug text off in normal play (`CEMU_SMASH4_OVERLAY`)
+
+The user: "Can you also disable the debug messages in the top left corner when on the Cemu executable?" (seen in a friends' room:
+"Friends probe: the game's popup 0 (after the scene PracticeScene)"), with the standing rule: test bats are fine, but not for normal
+play, and logs must still come from normal play.
+
+- **Where the text came from**: every line the patches put on screen goes through Cemu's notification queue
+  (`LatteOverlay_pushNotification`, drawn in the top-left corner); no patch draws text another way (0184's Profile frame is a
+  rectangle around the name field, kept). Each line is now one of two kinds (`RbOsd(text, ms, debug)` in `Smash4Probe.cpp`):
+  - **debug / probe text** (drawn only when the setting is on, else one `[osd] 0226: not drawn (normal play; ...): TEXT` line in
+    `smash4_probe.log`): every `Friends probe: ...` line (`RbFpNotify`: level 7's "on (level 7) ...", the scenes, the popups, the
+    phases, "stopped at", the offline guard's refusal, the game's error codes, pass 4's guard, the room's first message, "connected to
+    the friend's Cemu", each "pass N / 0185 / 0191 / 0197 / 0198 not placed"); the netplay status lines (`RbF2Debug`: the rules
+    taken / sent / shown, the builds compared, the other player's lobby state, "Online: the netplay match's select", "connected to the
+    other player (...): on to the select"; `RbNetResult`'s "connected to ...", "replaying ..." and a session that ended as matches
+    end, "ended at battle frame N with no desync: the match ended"); the iroh room's "the room is open", "connecting to the host",
+    "connected (...)", "the connection is now ..."; "the Profile name editor / the profile picture isn't placed".
+  - **a player's message** (always drawn): F2 - F7's `RbF2Notify` (a match that can't be copied, the waits for the other PC, a
+    controller to join, a refusal's reason, a link or room that didn't open, a bad invite code, "player N left", the Online press's
+    room steps and cancels, a preload that may crash), the refused match's notice (0177 / 0200, "This match isn't synced: ..."), a
+    desync, a session that never started or ended any other way (the other side left, a guard), the GPU's end, the iroh room's
+    "the connection ended" / "couldn't connect", the Profile name's result, the Add Friend button with Friends off, and the room's
+    messages, now `RbRoomTell`'s **"Room: "** instead of "Friends probe: " (a Join that failed, the room's connection that didn't
+    open or start, "the connection to the other player dropped" (was "the link to the other PC dropped"), the stage choice, a Quit
+    that kept the room, "this battle isn't on the rollback netplay (...)" (was "the room's battle isn't on the rollback session")).
+- **The setting**: `CEMU_SMASH4_OVERLAY=on|off` (the environment, else `smash4_rollback.ini` as Cemu started). Unset: **on for a test
+  bat's run**, keyed off the marker every test bat already sets, `CEMU_SMASH4_PROBE2_OFF` (in the environment, or in the file the F6
+  Steam bats write; the preset's own `PROBE2_OFF=1` not counted: 0215's rule), so the 305 bats draw exactly what they drew before
+  with no bat changed (`RUN58.bat` and the two Steam bats through the bats they call); **off in normal play** (Cemu.exe on its own,
+  or from Steam with no bat). `CEMU_SMASH4_OVERLAY=on` in `smash4_rollback.ini` shows the debug text in normal play for a bug report
+  and changes nothing else (the preset and every other setting stay); `=off` hides it on a bat's run too. Decided once at Cemu's
+  start, as the preset; the install logs `0226: the on-screen debug text: drawn / not drawn (why)`.
+- **Logs**: every line logged before is logged the same (the sinks never logged their text; their callers' lines are unchanged), plus
+  the `[osd] 0226` line for each line not drawn. `smash4_net_result.txt` is unchanged.
+- **No gameplay or timing effect**: no hook, no exe change, no guest memory, no input or rollback path: only which notifications are
+  pushed to Cemu's overlay (and a log line in their place). The hello stays `0101-0206`.
+
+Checked here (0226):
+- `rollback_store_test` (TestOverlayQuiet0226, the earlier tests run as a bat's run, `s_overlayForce = 1`): normal play (no bat, no
+  file; the preset on, level 7): the debug lines (the user's popup line, a rules line, the room's "connected") not drawn and each logged
+  once as `[osd] 0226`, level 7's offline guard (`FriendsProbeDeny`) its usual `[fp] 0168` line and its screen line logged, not drawn;
+  the player's messages (a match not copied, a Join that failed, the connection dropped, the room's connection ended, the refused
+  match's notice) drawn and not logged as hidden; the session end's classes (a match's own end a status line; the other side left, a
+  guard, never started, a desync: a player's message); the iroh room's lines; decided once. A bat's run (the environment, and a Steam
+  bat's file): all drawn, no `[osd]` line. `CEMU_SMASH4_OVERLAY=on` in the file (normal play): drawn with the preset still on and
+  level 7; in the environment the same; `=off` with a bat's marker: hidden, the player's messages drawn; an empty file line: as unset.
+  Every one of the 305 bats in phase1 - phase3 sets `CEMU_SMASH4_PROBE2_OFF=1` (302) or calls a bat that does (3). The stage choice's
+  notes in TestStageChoice0195 now read "Room: Stage choice: ...". All passed.
+- `bat_paren_check.py`: 305 bats, 0 ERROR (no bat changed). `check_gameplay_sites.py` / `check_loaded_words.py`: unchanged (no site).
+- Fresh tree (0101 - 0226, 120 patches applied): 0 of 3520 sites differ and 0 ERROR on both exes; 305 bats 0 ERROR; the store test all
+  passed; the net mapping test all passed; `run_friends_test.sh` 0 failures. (A first local store run under load failed only 0158's
+  Sudden Death start and 0186's clock, timing; run again: all passed.)
+- Not seen here: the corner in the running game (which lines a real friends' room still shows).
 
 ## Updating the base
 
