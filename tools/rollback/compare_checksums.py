@@ -60,6 +60,8 @@ class Session:
         self.rp = None             # 0161's RP line: (the draws in the battle's load, [site:caller:instance, ...] (the first 1024))
         self.tf = []               # 0165's TF lines: (frame, player, field, old, new, kind_from, kind_to): a re-make's steps
         self.tw = []               # 0165's TW lines: (frame, player, machine, state, polls, ms, done): a poll waited for
+        self.ht = {}               # 0211's HT lines: frame -> [the hit's words "event | slot"] (index 0 starts the frame's: re-runs retake it)
+        self.hg = {}               # 0211's HG lines: frame -> [the slot geometry's words "four floats | [+0xA4], +0xC4, +0xC8, +0x24"]
 
 
 def parse_log(path):
@@ -134,6 +136,14 @@ def parse_log(path):
                 elif kind == "RN":
                     s = sess(int(parts[1]))
                     s.rn[int(parts[2])] = parts[3:]
+                elif kind in ("HT", "HG"):
+                    # 0211: "HT session frame i words | words"; i 0 starts the frame's list (a re-run of the frame writes it again)
+                    s = sess(int(parts[1]))
+                    d = s.ht if kind == "HT" else s.hg
+                    f, i = int(parts[2]), int(parts[3])
+                    if i == 0 or f not in d:
+                        d[f] = []
+                    d[f].append(" ".join(parts[4:]))
                 elif kind == "RP":
                     s = sess(int(parts[1]))
                     s.rp = (int(parts[2]), parts[3:])
@@ -361,7 +371,62 @@ def compare_gameplay(sa, sb, out):
     else:
         print("    (no V lines in both logs at or before frame %d)" % first, file=out)
     report_rng_draws(sa, sb, first, names, out)
+    report_hits(sa, sb, first, out)
     return True
+
+
+HG_TAIL = ("[+0xA4]", "+0xC4", "+0xC8", "+0x24")
+
+
+def hit_word_diffs(a, b, kind):
+    """The words of one HT / HG line that differ between the logs: [(where, a, b)]"""
+    pa, pb = [p.strip().split(",") for p in a.split("|")], [p.strip().split(",") for p in b.split("|")]
+    out = []
+    for part in range(max(len(pa), len(pb))):
+        wa = pa[part] if part < len(pa) else []
+        wb = pb[part] if part < len(pb) else []
+        for k in range(max(len(wa), len(wb))):
+            x = wa[k] if k < len(wa) else "-"
+            y = wb[k] if k < len(wb) else "-"
+            if x == y:
+                continue
+            if kind == "HT":
+                where = "%s+0x%02X" % ("event" if part == 0 else "slot", 4 * k)
+            else:
+                where = "in[%d]" % k if part == 0 else "slot%s" % (HG_TAIL[k] if k < len(HG_TAIL) else "[%d]" % k)
+            out.append((where, x, y))
+    return out
+
+
+def report_hits(sa, sb, first, out):
+    """0211's HT / HG lines in the frames up to the first G difference (the hits' damage events and collision slots, the slots'
+    geometry): per frame equal, or each line's words that differ"""
+    if not (sa.ht or sb.ht or sa.hg or sb.hg):
+        return
+    frames = sorted(f for f in set(sa.ht) | set(sb.ht) | set(sa.hg) | set(sb.hg) if first - 8 <= f <= first)
+    print("    the hits (0211's HT lines: the damage event | the collision slot; HG: the slot geometry's four floats | its [+0xA4], +0xC4, "
+          "+0xC8, +0x24) up to frame %d:" % first, file=out)
+    if not frames:
+        print("      no hit in frames %d-%d on either side" % (first - 8, first), file=out)
+    for f in frames:
+        for kind, da, db in (("HT", sa.ht.get(f, []), sb.ht.get(f, [])), ("HG", sa.hg.get(f, []), sb.hg.get(f, []))):
+            if not da and not db:
+                continue
+            if da == db:
+                print("      %d %s both: %d line(s), equal" % (f, kind, len(da)), file=out)
+                continue
+            print("      %d %s: A %d line(s), B %d%s" % (f, kind, len(da), len(db), " (a hit only one side had)" if len(da) != len(db) and
+                  kind == "HT" else ""), file=out)
+            for i in range(max(len(da), len(db))):
+                if i >= len(da) or i >= len(db):
+                    print("        %d only %s: %s" % (i, "B" if i >= len(da) else "A", (db if i >= len(da) else da)[i][:160]), file=out)
+                    continue
+                d = hit_word_diffs(da[i], db[i], kind)
+                if not d:
+                    print("        %d equal" % i, file=out)
+                    continue
+                print("        %d *%d word(s) differ: %s" % (i, len(d), "; ".join("%s A %s B %s" % w for w in d[:24])) +
+                      (" ..." if len(d) > 24 else ""), file=out)
 
 
 def report_rng_draws(sa, sb, first, names, out):

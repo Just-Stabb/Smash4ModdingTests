@@ -10758,6 +10758,66 @@ Checked here (0209):
 - built-from-commit 0749289; patches-applied ends with 0209 (109 patches); the kit's 277 files are 0207's list, the 12 F*
   bats match the repo and 0207's, the guide is unchanged. Not yet played on two PCs.
 
+### 0211: the hits' inputs noted (kit 0205's session 23, Super Mario vs Hero: f0's knockback differed at battle frame 2267; `CEMU_SMASH4_HIT_LOG`)
+
+Kit 0205's F6 logs (d9de236, both PCs on exe edbe403f): GekkoNet flagged desyncs in sessions 4, 9 and 23, and session 27 skipped a
+rollback.
+
+- **Sessions 4 and 9 (Incineroar vs Corrin) aren't desyncs**: the guest's checksum log ends the match at battle frame 6804 / 7842
+  (`E 4 6804 match_end game_set`, `E 9 7842 match_end game_set`, both fighters alive), the host's goes on to 6971 / 8012. One player
+  ended the match from the pause menu on 0205, before 0206's synced end; the G lines first differ in `fm`, `rng` and `timer` at that
+  frame. The guest's session ended there, so only the host's GekkoNet saw the other side's checksums stop matching.
+- **Session 27's skipped rollback at frame 11224** (0122: the file resource heap changed) is an item kind's reload: the item fighter
+  0 spawned during its special (the G lines' `it` field: one item 5527 - 7438, one more from 11224, the same status / motion
+  timeline) was loaded at 5527, unloaded at 7443 / 7450 - 7452 (5 and 12 frames after its last holder, the heap changes both PCs
+  logged) and loaded again at 11224. 0208 keeps a kind loaded for the session, so that heap change no longer happens (provided it
+  is the same kind: the logs don't name it). No desync followed (both PCs ended the match at 11427).
+- **Session 23 is a real desync, its cause not pinned.** The G lines first differ at battle frame 2267 in `f0` only (Super Mario,
+  the host's P1), `f1` (Hero) from 2276; `wp`, `rng`, `timer` and every other field the same, the RN lines the same. V 2267:
+  Super Mario in Damage air (status 0x46, motion 0xce, frame 0), the same position and the same damage (19.95 -> 23.1) on both; his
+  speed (-0.9206, 1.0358) on the host, (-0.9126, 1.0291) on the guest: 0.75 % longer, 0.06 degrees apart. Hero was in his up
+  special (status 340, motion 0x26f Kaswoosh, frame 8), the frame its whirlwind (weapon 39, id 0x10270000, kind 0x192) was made;
+  Super Mario's last attacker is that weapon. The host had rolled back just before (2257 -> 2255, 2265 -> 2263, 2266 -> 2264; every
+  re-run's G line matched the guest's); 2267 was a live frame. Rage, staleness and Hero's Oomph / Psyche Up (x1.1 / x1.2, physical
+  only) don't make 0.75 %. So the hit's knockback was made from something the G line doesn't hold: the whirlwind's hitbox geometry
+  on its first frame (its position comes from Hero's slot through `pl_place` / PostureModule), which of its two near-identical
+  hitboxes (Tornado1 / Tornado2) hit, or a value in the collision slot. The dumps (the host's at 2276, the guest's at 2275) are
+  of different frames, so they can't tell. 0206 - 0209 don't touch any of this.
+
+What 0211 notes, so the next such desync names its word (the code read in cross_f v288, be400445 and edbe403f, the same in all
+three, none of the words at a relocation):
+- **The victim hit handler 0x02C25318** builds the hit's damage event in r30 from the hit's collision slot in r28 (0xE4 bytes:
+  0x02C160C4's `mulli r0, r5, 0xe4`): +0 the reaction, +0xC / +0x10 the vector (0x02C25BF4, where hitbox_hold's cave sits), +0x14 -
+  +0x24 the slot's +0xB0 - +0xC0, +0x28 the angle (the victim's vt+0x1ac from the slot's +0x64, +0xBC, +0xB0), +0x2C the facing,
+  +0x30 the hitstun (0x02C25C88, acmd_ext's HIT_STUN cave in the chain exes, back at 0x02C25C8C). At **0x02C25C94** (`stw r0,
+  0x54(r30)`) the event is complete: the hook `htHit` (run as displaced; 0x02C25C8C `lfs f9, 4(r28)` and 0x02C25C98 `stw r6,
+  0x40(r30)` checked) takes the event's 25 words and the slot's 57.
+- **The slot geometry's method 0x02C17AD4** (`stwu r1, -0x30(r1)`, the b at 0x02C160D4) sets the slot's +0xB4 - +0xC0 from the 4
+  floats r4 points at, the owner's position (vt+0x44), scale (vt+0xdc) and facing (vt+0x74), the slot's +0xC4 / +0xC8 and
+  [+0xA4]: the hook `htGeo` (run as displaced; 0x02C17BC0 `stfs f11, 0xbc(r29)` checked) takes the 4 floats, [+0xA4]'s word, +0xC4,
+  +0xC8 and +0x24.
+- Both note only on the logic thread in a session (other threads counted). After a frame's G and RN lines, a frame with a hit gets
+  `HT session frame i <event words> | <slot words>` and `HG session frame i <4 floats> | <[+0xA4]>,<+0xC4>,<+0xC8>,<+0x24>` (hex;
+  at most 32 hits and 64 geometry calls a frame, the rest counted; nothing on a frame without a hit). A re-run writes its frame's
+  lines again (index 0 starts them). The last 16 frames with a hit go into the probe log at a desync (after 0159's RN lines); the
+  session's end logs the counts. Nothing in the game changes (each displaced word run as the game's), no delay.
+- `compare_checksums.py` reads the HT / HG lines (a re-run's retake the frame's) and, at the first G difference, shows the frames
+  first-8 to first: equal, or each line's differing words named (`event+0x0C A ... B ...`, `slot+0xBC`, `in[2]`, `slot+0xC4`).
+- `CEMU_SMASH4_HIT_LOG=off`: no hooks, no lines.
+
+What's still missing for session 23: the hit's own words on both PCs. With 0211, the next one shows whether the slot's geometry
+(+0xB0 - +0xC8, the 4 floats, the owner's position the method read) differs, which says the whirlwind's first-frame placement
+differs between a live and a re-run frame, or whether the slot's own data (+0x44 - +0x64: the hitbox's copy, its angle) differs, or
+whether a hit only one side has (the HT counts) says which of the two hitboxes went first.
+
+Tests: `TestHitLog0211` (the store test): both hooks driven as the game reaches them, the displaced stw / stwu, the HT / HG lines
+after a frame's G line (none without a hit), other threads, no session, the caps, unreadable pointers, the recent frames at a
+desync, the session's count, the install's words (another word at the site or at a guard: no hook; the geometry's guard: only the
+hit hooked), the setting off. `compare_checksums_test.py`'s `test_hits_compared`. `check_gameplay_sites.py`: the 11 0211 sites (0 differ
+on cross_f v288, be400445 and edbe403f); `check_loaded_words.py`: 0 ERROR. The hello is unchanged (`0101-0206`); one PC with 0211
+plays with one without (the lines are only that PC's). `SMASH4_PATCH_LAST` is left as 0209's (the workflow sets it from
+patches-applied.txt); the next build record bumps it.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

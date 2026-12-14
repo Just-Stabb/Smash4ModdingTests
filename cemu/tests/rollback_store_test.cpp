@@ -150,7 +150,10 @@
 // 0209: a netplay battle's music pick the same on both PCs (TestMusic0209: the pick 0x03118FB0's two walks and its draw modelled,
 // B1 - B4 at their sites; three saves (the songs there, every song locked as kit 0205's guest, own rates and a x0 multiplier): one draw
 // and the same song in a netplay battle's load and session, each save's own out of one; the install's words, the log lines).
-// Build and run against a Cemu tree with patches 0101-0209 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0211: the hits' inputs noted (TestHitLog0211: the hooks htHit / htGeo driven as the game reaches them: the displaced stw / stwu,
+// the HT / HG lines after a frame's G line, other threads, no session, the caps, unreadable pointers, the recent frames at a desync, the
+// session's count, the install's words, the setting off).
+// Build and run against a Cemu tree with patches 0101-0211 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -31688,6 +31691,213 @@ static void TestMusic0209()
 		failText.c_str());
 }
 
+// ---- 0211: the hits' inputs noted (kit 0205's session 23: f0's knockback differed at battle frame 2267, Hero's whirlwind's hit) ----
+// The hooks htHit (0x02C25C94, the damage event complete: r30 the event, r28 the collision slot) and htGeo (0x02C17AD4, the slot's
+// geometry: r3 the slot, r4 four floats) driven as the game reaches them: the displaced stw / stwu, the HT / HG lines after a frame's
+// G line (none on a frame without a hit), other threads, no session, the caps, the setting off, the install's words, the recent lines.
+static void TestHitLog0211()
+{
+	const bool session0 = s_session;
+	const uint32 logic0 = s_logicThread, idx0 = s_sessionIndex;
+	const uint64 frame0 = s_frame;
+	constexpr uint32 EV = 0x10F80000, SLOT = 0x10F81000, IN = 0x10F82000, A4 = 0x10F83000, SP = 0x10F84100;
+	const uint32 hookWord = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "htHit");
+	auto words = [](uint32 a, uint32 n, uint32 seed) {
+		for (uint32 i = 0; i < n; i++)
+			memory_writeU32(a + 4 * i, seed + i);
+	};
+	auto hex = [](uint32 a, uint32 n) {
+		std::string s;
+		for (uint32 i = 0; i < n; i++)
+			s += fmt::format("{}{:08x}", i ? "," : "", memory_readU32(a + 4 * i));
+		return s;
+	};
+	auto install = [&](bool siteWords) {
+		memory_writeU32(HT_PREV, HT_PREV_WORD);
+		memory_writeU32(HT_NEXT, HT_NEXT_WORD);
+		memory_writeU32(HG_NEXT, HG_NEXT_WORD);
+		memory_writeU32(HT_SITE, siteWords ? HT_WORD : 0x901E0058);
+		memory_writeU32(HG_SITE, HG_WORD);
+		s_htInstalled = false;
+		s_htHooked = 0;
+		HtInstall();
+	};
+	const std::string cp = ActiveSettings::GetUserDataPath("rbtest_0211_ht.cs").string();
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0211_ht.log").string();
+	if (s_csLog.is_open())
+		s_csLog.close();
+	if (s_log.is_open())
+		s_log.close();
+	s_csLog.open(cp, std::ios::trunc);
+	s_log.open(lp, std::ios::trunc);
+	auto text = [](const std::string& p, std::ofstream& f) {
+		f.flush();
+		std::ifstream i(p);
+		return std::string((std::istreambuf_iterator<char>(i)), std::istreambuf_iterator<char>());
+	};
+
+	// 1. the install: both hooked
+	unsetenv("CEMU_SMASH4_HIT_LOG");
+	install(true);
+	CHECK(s_htHooked == 2 && memory_readU32(HT_SITE) == hookWord && memory_readU32(HG_SITE) == hookWord);
+	CHECK(text(lp, s_log).find("0211: the hits noted: the damage event at 0x02c25c94 and the slot geometry at 0x02c17ad4 hooked") !=
+		std::string::npos);
+
+	// 2. a session's frames: 2266 no hit (no line); 2267 a geometry call and a hit
+	s_session = true;
+	s_logicThread = 0;                                    // (the tests' current thread)
+	s_sessionIndex = 23;
+	s_frame = 2266;
+	HtFrameStart();
+	PPCInterpreter_t cpu{};
+	HtFrameEnd();
+	CHECK(text(cp, s_csLog).empty());
+	s_frame = 2267;
+	HtFrameStart();
+	words(EV, HT_EVENT_WORDS, 0xE0000000);
+	words(SLOT, HT_SLOT_WORDS, 0x51000000);
+	words(IN, 4, 0x3F800000);
+	memory_writeU32(SLOT + 0xA4, A4);
+	memory_writeU32(A4, 0x40A00000);
+	memory_writeU32(SP, 0);
+	cpu.gpr[1] = SP;
+	cpu.gpr[3] = SLOT;
+	cpu.gpr[4] = IN;
+	cpu.instructionPointer = HG_SITE;
+	HLE_HtGeo(&cpu);
+	CHECK(cpu.instructionPointer == HG_SITE + 4 && cpu.gpr[1] == SP - 0x30 && memory_readU32(SP - 0x30) == SP);   // the stwu
+	const std::string geo = fmt::format("HG 23 2267 0 {} | 40a00000,{:08x},{:08x},{:08x}\n", hex(IN, 4), memory_readU32(SLOT + 0xC4),
+		memory_readU32(SLOT + 0xC8), memory_readU32(SLOT + 0x24));
+	cpu.gpr[30] = EV;
+	cpu.gpr[28] = SLOT;
+	cpu.gpr[0] = 0xABCD0123;
+	cpu.instructionPointer = HT_SITE;
+	memory_writeU32(EV + 0x54, 0xABCD0123);              // (the words noted are the event's after the stw: +0x54 as r0)
+	const std::string hit = "HT 23 2267 0 " + hex(EV, HT_EVENT_WORDS) + " | " + hex(SLOT, HT_SLOT_WORDS) + "\n";
+	memory_writeU32(EV + 0x54, 0);
+	HLE_HtHit(&cpu);
+	CHECK(cpu.instructionPointer == HT_SITE + 4 && memory_readU32(EV + 0x54) == 0xABCD0123);              // the stw r0, 0x54(r30)
+	HtFrameEnd();
+	CHECK(text(cp, s_csLog) == hit + geo);
+
+	// 3. not noted: another thread (counted), no session; the displaced word still run
+	s_frame = 2268;
+	HtFrameStart();
+	s_logicThread = 0x20100000;
+	cpu.instructionPointer = HT_SITE;
+	cpu.gpr[0] = 0x11;
+	HLE_HtHit(&cpu);
+	CHECK(cpu.instructionPointer == HT_SITE + 4 && memory_readU32(EV + 0x54) == 0x11 && s_htOther == 1);
+	s_logicThread = 0;
+	s_session = false;
+	cpu.gpr[1] = SP;
+	cpu.instructionPointer = HG_SITE;
+	HLE_HtGeo(&cpu);
+	CHECK(cpu.instructionPointer == HG_SITE + 4 && cpu.gpr[1] == SP - 0x30 && s_htOther == 1);
+	s_session = true;
+	HtFrameEnd();
+	CHECK(text(cp, s_csLog) == hit + geo);              // nothing for 2268
+
+	// 4. the caps (32 hits, 64 geometry calls a frame; the rest counted), an unreadable slot pointer
+	s_frame = 2269;
+	HtFrameStart();
+	g_unmappedLo = 0x39800000;
+	g_unmappedHi = 0x39900000;
+	memory_writeU32(SLOT + 0xA4, 0x39800010);
+	for (uint32 i = 0; i < HG_PER_FRAME + 2; i++)
+	{
+		cpu.gpr[1] = SP;
+		cpu.instructionPointer = HG_SITE;
+		HLE_HtGeo(&cpu);
+	}
+	cpu.gpr[28] = 0x39800000;                            // (not the game's: shown as unreadable)
+	for (uint32 i = 0; i < HT_PER_FRAME + 3; i++)
+	{
+		cpu.instructionPointer = HT_SITE;
+		HLE_HtHit(&cpu);
+	}
+	CHECK(s_htDropped == 5);
+	HtFrameEnd();
+	g_unmappedLo = g_unmappedHi = 0;
+	const std::string cs = text(cp, s_csLog);
+	CHECK(cs.find("HT 23 2269 31 ") != std::string::npos && cs.find("HT 23 2269 32 ") == std::string::npos);
+	CHECK(cs.find("HG 23 2269 63 ") != std::string::npos && cs.find("HG 23 2269 64 ") == std::string::npos);
+	CHECK(cs.find(" | unreadable@39800000\n") != std::string::npos && cs.find(" | ffffffff,") != std::string::npos);
+	CHECK(s_htHitN == 1 + HT_PER_FRAME && s_htGeoN == 1 + HG_PER_FRAME);
+
+	// 5. at a desync: the recent frames' lines in the probe log; the session's end counts them and drops them
+	HtLogRecent("the test's desync");
+	std::string lg = text(lp, s_log);
+	CHECK(lg.find("0211: the hits of the last frames with one before the test's desync") != std::string::npos);
+	CHECK(lg.find("\n  " + hit.substr(0, hit.size() - 1) + "\n  " + geo.substr(0, geo.size() - 1) + "\n  HT 23 2269 0 ") != std::string::npos);
+	for (uint64 f = 3000; f < 3000 + HT_RECENT + 4; f++)
+	{
+		s_frame = f;
+		HtFrameStart();
+		cpu.gpr[28] = SLOT;
+		cpu.instructionPointer = HT_SITE;
+		HLE_HtHit(&cpu);
+		HtFrameEnd();
+	}
+	CHECK(s_htRecent.size() == HT_RECENT && s_htRecent.front().rfind("HT 23 3004 0 ", 0) == 0);
+	HtSessionEnd();
+	lg = text(lp, s_log);
+	CHECK(lg.find("0211: session 23: 53 hits noted (HT lines), 65 slot geometry calls in their frames (HG lines), 1 on other threads (not "
+		"noted), 5 past a frame's cap (32 hits, 64 geometry calls) not noted") != std::string::npos);
+	CHECK(s_htRecent.empty() && s_htHitN == 0 && s_htOther == 0 && s_htDropped == 0 && s_htHits.empty() && s_htGeo.empty());
+
+	// 6. the install's words: another word at the site or a guard: no hook, the words left; the geometry's guard: only the hit hooked
+	install(false);
+	CHECK(s_htHooked == 0 && memory_readU32(HT_SITE) == 0x901E0058 && memory_readU32(HG_SITE) == HG_WORD);
+	memory_writeU32(HT_NEXT, 0);
+	memory_writeU32(HT_SITE, HT_WORD);
+	s_htInstalled = false;
+	HtInstall();
+	CHECK(s_htHooked == 0 && memory_readU32(HT_SITE) == HT_WORD);
+	CHECK(text(lp, s_log).find("0211: no hit hook: 0x02c25c8c / 0x02c25c98 hold 0xc13c0004 / 0x00000000") != std::string::npos);
+	memory_writeU32(HT_NEXT, HT_NEXT_WORD);
+	memory_writeU32(HG_NEXT, 0);
+	s_htInstalled = false;
+	HtInstall();
+	CHECK(s_htHooked == 1 && memory_readU32(HT_SITE) == hookWord && memory_readU32(HG_SITE) == HG_WORD);
+	HtInstall();                                          // once
+	CHECK(s_htHooked == 1);
+	// CEMU_SMASH4_HIT_LOG=off: none; no lines then
+	setenv("CEMU_SMASH4_HIT_LOG", "off", 1);
+	install(true);
+	unsetenv("CEMU_SMASH4_HIT_LOG");
+	CHECK(s_htHooked == 0 && memory_readU32(HT_SITE) == HT_WORD && memory_readU32(HG_SITE) == HG_WORD);
+	CHECK(text(lp, s_log).find("0211: the hits aren't noted (CEMU_SMASH4_HIT_LOG=off)") != std::string::npos);
+	const size_t n0 = text(cp, s_csLog).size();
+	s_frame = 4000;
+	HtFrameStart();
+	cpu.instructionPointer = HT_SITE;
+	HLE_HtHit(&cpu);
+	HtFrameEnd();
+	HtLogRecent("x");
+	CHECK(text(cp, s_csLog).size() == n0 && text(lp, s_log).find("before x") == std::string::npos);
+
+	HtSessionEnd();
+	for (uint32 a : { HT_PREV, HT_SITE, HT_NEXT, HG_SITE, HG_NEXT })
+		memory_writeU32(a, 0);
+	memset(memory_base + EV, 0, 0x5000);
+	s_htInstalled = false;
+	s_htHooked = 0;
+	s_htOn = true;
+	s_csLog.close();
+	s_log.close();
+	std::error_code ec;
+	fs::remove(cp, ec);
+	fs::remove(lp, ec);
+	s_session = session0;
+	s_logicThread = logic0;
+	s_sessionIndex = idx0;
+	s_frame = frame0;
+	printf("0211: the hits noted: the damage event's and the slot's words, the slot geometry's inputs, as HT / HG lines after a frame's "
+		"G line (none without a hit); the displaced stw / stwu; other threads, no session, the caps, unreadable pointers; the recent "
+		"frames at a desync, the session's count; the install's words, the setting off\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -32291,6 +32501,7 @@ int main()
 	TestSettings0207();                                  // 0207
 	TestItemPin0208();                                   // 0208
 	TestMusic0209();                                     // 0209
+	TestHitLog0211();                                    // 0211
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

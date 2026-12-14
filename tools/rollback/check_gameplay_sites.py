@@ -3523,6 +3523,26 @@ SITES += [
     (0x0311D560, "stw r10, 0x3c(r9)", "0209: stw r10, 0x3c(r9): 0x0311D53C resets them to -1"),
 ]
 
+# 0211 (kit 0205's session 23: f0's knockback differed at battle frame 2267, Hero's whirlwind's first hit): the hits noted. The victim
+# hit handler 0x02C25318's damage event (r30) is complete at 0x02C25C94 (the angle +0x28, the facing +0x2C, the hitstun +0x30 stored
+# just before; 0x02C25C88 is acmd_ext's HIT_STUN cave in the chain exes, back at 0x02C25C8C, so not checked here) with the hit's
+# collision slot in r28; the slot geometry's method 0x02C17AD4 (stwu, reached by the b at 0x02C160D4) stores the slot's +0xBC at
+# 0x02C17BC0. The hooks htHit (0x02C25C94, stw) and htGeo (0x02C17AD4, stwu) are run as displaced; the probe checks 0x02C25C8C,
+# 0x02C25C98 and 0x02C17BC0 too. The same in cross_f v288, be400445 and edbe403f, none at a relocation
+SITES += [
+    (0x02C25C80, "stfs f25, 0x28(r30)", "0211: stfs f25, 0x28(r30): the damage event's angle"),
+    (0x02C25C84, "stfs f30, 0x2c(r30)", "0211: stfs f30, 0x2c(r30): its facing"),
+    (0x02C25C8C, "lfs f9, 4(r28)", "0211: lfs f9, 4(r28): the collision slot's +4 (where the HIT_STUN cave comes back; checked)"),
+    (0x02C25C90, "extsb r6, r6", "0211: extsb r6, r6"),
+    (0x02C25C94, "stw r0, 0x54(r30)", "0211: stw r0, 0x54(r30): the event complete (HOOK: htHit, r30 the event, r28 the slot)"),
+    (0x02C25C98, "stw r6, 0x40(r30)", "0211: stw r6, 0x40(r30) (checked)"),
+    (0x02C25C9C, "stfs f9, 0x3c(r30)", "0211: stfs f9, 0x3c(r30)"),
+    (0x02C160D4, "b 0x2c17ad4", "0211: b 0x2c17ad4: the slot's geometry set"),
+    (0x02C17AD4, "stwu r1, -0x30(r1)", "0211: stwu r1, -0x30(r1): the slot geometry's method (HOOK: htGeo, r3 the slot, r4 4 floats)"),
+    (0x02C17AD8, "mflr r0", "0211: mflr r0"),
+    (0x02C17BC0, "stfs f11, 0xbc(r29)", "0211: stfs f11, 0xbc(r29): the slot's +0xBC (checked)"),
+]
+
 
 DATA_SITES = [
     (0x10020C5C, 0x02176380, "0192: the friend sequence's vt+0xCC: 0x02176380 (phase 7's: the waiting stage's practice)"),

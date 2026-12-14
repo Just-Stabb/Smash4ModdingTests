@@ -323,6 +323,40 @@ class GameplayTests(unittest.TestCase):
         self.assertNotIn("f1 A:", out)
         self.assertIn("IDENTICAL: every frame both logs have matches", out)   # the memory side agrees here
 
+    def test_hits_compared(self):
+        # 0211: the HT / HG lines at the first G difference (kit 0205's session 23: f0's knockback, the hit's words); a re-run's lines
+        # retake the frame's (index 0 starts it again)
+        gb = list(self.g)
+        gb[2] = (2, "gX", "rng=r2 f0=aX f1=b2 ground=c0")
+        gb[3] = (3, "gY", "rng=r3 f0=aY f1=b3 ground=c0")
+        ht = ("HT 1 2 0 00000000,bf6bae93,3f8496b3 | 51000000,42000000\nHG 1 2 0 3f800000,0,0,0 | 40a00000,0,0,0\n"
+              "HG 1 2 1 3f800000,1,0,0 | 40a00000,0,0,0\n")
+        ht_b = ("HT 1 2 0 00000000,11111111,22222222 | 51000000,42000000\nHG 1 2 0 3f800000,0,0,0 | 40a00000,0,0,0\n"
+                "HG 1 2 1 3f800000,1,0,0 | 40a00000,0,0,0\n")
+        rerun = "HT 1 2 0 deadbeef | 0\nHT 1 2 1 deadbeef | 1\nHG 1 2 0 0 | 0\n"
+        a = self.t.write("a.log", with_gameplay(make_log(self.frames, self.blocks), self.g, self.v) + "HT 1 1 0 7 | 7\n" + rerun + ht)
+        b = self.t.write("b.log", with_gameplay(make_log(self.frames, self.blocks), gb, self.v) + "HT 1 1 0 7 | 7\n" + ht_b +
+                         "HT 1 2 1 00000000 | 51000001\n")
+        sa, sb = cc.parse_log(a)[1], cc.parse_log(b)[1]
+        self.assertEqual(sa.ht[2], ["00000000,bf6bae93,3f8496b3 | 51000000,42000000"])     # the re-run's lines replaced
+        self.assertEqual(len(sa.hg[2]), 2)
+        self.assertEqual(len(sb.ht[2]), 2)
+        rc, out = run_logs(a, b)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the hits (0211's HT lines: the damage event | the collision slot; HG: the slot geometry's four floats", out)
+        self.assertIn("1 HT both: 1 line(s), equal", out)
+        self.assertIn("2 HT: A 1 line(s), B 2 (a hit only one side had)", out)
+        self.assertIn("0 *2 word(s) differ: event+0x04 A bf6bae93 B 11111111; event+0x08 A 3f8496b3 B 22222222", out)
+        self.assertIn("1 only B: 00000000 | 51000001", out)
+        self.assertIn("2 HG both: 2 line(s), equal", out)
+        self.assertEqual(cc.hit_word_diffs("1,2 | 5,6,7,8", "1,2 | 5,9,7,8", "HG"), [("slot+0xC4", "6", "9")])
+        self.assertEqual(cc.hit_word_diffs("1,2 | 5", "1,3 | 5,4", "HT"), [("event+0x04", "2", "3"), ("slot+0x04", "-", "4")])
+        # no HT / HG lines (before 0211, or CEMU_SMASH4_HIT_LOG=off): nothing said
+        b2 = self.t.write("b2.log", with_gameplay(make_log(self.frames, self.blocks), gb, self.v))
+        a2 = self.t.write("a2.log", with_gameplay(make_log(self.frames, self.blocks), self.g, self.v))
+        rc, out = run_logs(a2, b2)
+        self.assertNotIn("the hits (0211", out)
+
     def test_rng_draws_named(self):
         # 0159: the RN lines at the first rng difference (run 98: an item roll on one side only); 0105's hunt H lines read, not 0006's
         gb = list(self.g)
