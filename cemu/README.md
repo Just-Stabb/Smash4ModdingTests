@@ -11372,6 +11372,11 @@ Checked here (0222):
 - `rollback_store_test` (TestAddFriendLabel0222): through 0221's L on the modelled resource context: the synthetic movie edited with
   the title's own box, the 0214 / 0221 movie repaired into the same bytes in a new block with its size, 0222's output kept; the lines.
 - Rendered: the user's movie, frame `in_end`: v1 no title, v2 "Add Friend" left-aligned in the plate.
+- Fresh tree (0101 - 0222, 118 patches): `check_gameplay_sites` 0 of 3476 differ and `check_loaded_words` 0 ERROR on both exes (no exe
+  change); `bat_paren_check` 0 ERROR; `rollback_store_test` all passed (a first run under a second build's load failed 0158's
+  Sudden Death start and 0186's clock, timing only; run again alone: all passed); the net mapping test, `run_friends_test.sh` and
+  `run_add_friend_data_test.sh` (the user's files, `AF_OLD_LM`: 150 checks, 0 failed) passed. The exe words 0222's reading rests on
+  (0x0325A3E0, 0x0325AF08, 0x0326E670, 0x0325CF7C, 0x02891A80, 0x0289C488) are the same in the three exes.
 - Not seen here: the title in the running game (where the font draws its glyphs in the line, its outline, the style `$3` selects).
 
 ## Updating the base
