@@ -11447,6 +11447,51 @@ Checked here (0223):
   repo; the guide is the repo's. Kit `cemu-smash4-0223-friend-kit-F6.zip` sent. Not yet run in the game: the title in the
   real font, the guest's Join on two PCs, the join itself, "full" on a third friend's list.
 
+### 0224: the Add Friend button's title in the other titles' colours (its text field black; docs/friend-codes.md 7, item 5)
+
+The user (kit 0223, built from 502c5df): the Add Friend title now shows, but its colours are the reverse of every other button's
+(light where they are dark when the button isn't selected). The other titles are baked shapes coloured by txt_mc's initTxtClr and
+txt_sel_mc's rvsTxtClr; the new one is a text field under the same two.
+
+- **Not the placement.** The copy's tree is btn_06's (anim -> txt_mc / txt_sel_mc -> btn_text_n -> the title), the text placed where
+  the baked title was with the same neutral colour rows (2 / 3), txt_mc shown at anim's `on` (frame 2) and txt_sel_mc at `select`
+  (frame 6, settled at 11) by their placements' alpha; the copies run the same frame actions (7: `this.btn_text_n` +
+  `_root.initTxtClr`, x 0.886 + 29; 8: `_root.rvsTxtClr`, x -0.886 + 255).
+- **The cause: a text takes the colour transform differently from a shape.** A shape is drawn by the shader as texel x mult + add;
+  the baked titles' glyphs are black, so they are 29 (the icons' dark grey: mult 0, add 29) not selected and 255 selected. A text goes
+  through the host's text drawer 0x02891680: its colour row (red, green, blue; alpha 0x100: the text ctor's 0x0325A660 / 0x0325A6B0)
+  x mult (8.8, `>> 8`) clamped to 0 - 255 (+0x6C - +0x6F), the add clamped apart (+0x70 - +0x73), summed and clamped at 0x028918A8.
+  rvsTxtClr's negative mult clamps any colour to 0, so a text is 255 when selected; initTxtClr gives 0.886 c + 29. The title copied
+  text 56's white (row 82): 255 in both states.
+- **The fix (data only, no exe change).** The title's colour row is black: the movie's first row whose red, green and blue are 0
+  (row 0 in the user's movie), else a new (0, 0, 0, 255): 29 and 255, the baked titles' colours. `tools/add_friend_button.py` and
+  `Smash4AddFriendData.h` the same bytes. A movie with the button's text field whose text character (placed under no other name)
+  isn't black is made black as it loads (`[af] 0221: ui/lumen/wifi/wifi.lm: the text field MmenWifi_8$3 made black (text N: colour
+  row R -> row B)`; with 0222's box repair before it on a 0214 / 0221 movie): the v1 and v2 packages' `wifi.lm` become the new
+  output byte for byte. The renamed-title path (a text field title shared with btn_06) keeps its colour.
+- `tools/lm_render.py`: runs the colour actions (`[this.]CHILD` + `_root.FN` where FN sets `transform.colorTransform`), nests colour
+  transforms as Flash does, colours texts as the text drawer does; `--goto anim=on` / `anim=select+8` for the two states,
+  `--atlas-colour N=RRGGBB` for an atlas that isn't here, `--colours` to print each drawn piece's colour.
+- **Rollback**: no hook, no word, no exe change (0221's hooks call the edit); deterministic. The hello stays 0101-0206.
+
+Checked here (0224):
+- The words read (the text drawer 0x02891680 - 0x02891938, the text ctor's colour 0x0325A640 - 0x0325A6C0) are the same in the three
+  exes.
+- `add_friend_button_test.py` on the user's three files: all passed: the title's colour row 0 (0, 0, 0, 256), F002 unchanged; in
+  lm_render's model btn_07's title is btn_06's baked title's colour in both states (atlas 3 as black glyphs: 29, then 255; 0222's
+  output: 255, then 255).
+- `run_add_friend_data_test.sh` (also `RB_TEST_ASAN=1`) with the user's files and `AF_OLD_LM` = the v1 and v2 packages' `wifi.lm`:
+  the edits' output is the script's byte for byte (wifi.lm 206876 -> 214712); 0214 / 0221's movie (box and colour) and 0222's (colour)
+  repaired into it, and the two packages' own files the same; synthetic: the black row reused, a new one on a movie without one, both
+  repairs with and without it; 190 checks, 0 failed.
+- `rollback_store_test` (TestAddFriendColour0224, TestAddFriendLabel0222's line updated): through 0221's L on the modelled resource
+  context: the synthetic movie edited with the title black, 0222's movie and one with no black row made black into the same bytes in
+  a new block with its size, 0224's output kept; the lines.
+- Rendered (the user's movie, `--atlas-colour 3=000000`): not selected and selected, before (the title white in both) and after (dark
+  grey, then white, as the other titles).
+- Not seen here: the title in the running game (the baked glyphs' colour is read as black from the icons' dark grey and the user's
+  report; the user's atlas 3 isn't here).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

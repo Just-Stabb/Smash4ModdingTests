@@ -170,7 +170,10 @@
 // presence offline with join flags 0 while it hosts a Create Room room; its presence a room with the code, full with its guest in, no room
 // out of it; the guest's list: the host's row "in a room to join" (the status 0, Join on) after notification 6, the join fields, a
 // gathering per friend; the list's own Join (0x029DAF4C's record) finds the friend among two in rooms; its words changed: 0216's look-up).
-// Build and run against a Cemu tree with patches 0101-0223 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0224: the Add Friend button's title text field is black (TestAddFriendColour0224: through 0221's L on the modelled context: the new title
+// on the movie's first black colour row, or a new one; 0222's movie (its title white) and a movie with no black row made black as they
+// load, into the same bytes as the edit's (a new block, its size); 0224's own output kept; the lines).
+// Build and run against a Cemu tree with patches 0101-0224 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -32774,7 +32777,8 @@ static void TestAddFriendLabel0222()
 	CHECK(all.find(fmt::format("[af] 0221: ui/lumen/wifi/wifi.lm: btn_07 made a copy of btn_06 (sprite 12, 6 sprites copied, icon 2 -> \"+\", "
 		"title shape 4 -> text field MmenWifi_8$3) at (100, 700) ({} -> {} bytes", lmIn.size(), lmOut.size())) != std::string::npos);
 	CHECK(all.find(fmt::format("[af] 0221: ui/lumen/wifi/wifi.lm: the text field MmenWifi_8$3's box repaired (text 21: bounds row 96, past the "
-		"table's 2 rows -> row 2 (0, 0, 480, 75), left-aligned) ({} -> {} bytes, block 0x{:08x} -> 0x", old.size(), lmOut.size(), pkgOld)) !=
+		"table's 2 rows -> row 2 (0, 0, 480, 75), left-aligned); made black (text 21: colour row 2 -> row 1) ({} -> {} bytes, block 0x{:08x} -> 0x",
+		old.size(), lmOut.size(), pkgOld)) !=
 		std::string::npos);
 	CHECK(all.find("[af] 0221: ui/lumen/wifi/wifi.lm: kept as it is: wifi.lm: the text field MmenWifi_8$3 is already there") != std::string::npos);
 	if (s_fail)
@@ -32790,6 +32794,118 @@ static void TestAddFriendLabel0222()
 	printf("0222: the Add Friend button's title text field: its own text box (the bounds row after the \"+\"'s, left-aligned) as wifi.lm loads; "
 		"the movie 0214 / 0221 made (the title on a box past the table) repaired into the same bytes, a new block and its size; 0222's own "
 		"output kept\n");
+}
+
+// 0224: the Add Friend button's title text field is black (TestAddFriendColour0224: through 0221's load hook L on a modelled resource
+// context, as TestAddFriendLabel0222): the new title's colour row is the movie's first black one (a new (0, 0, 0, 255) when it has none);
+// 0222's movie (its title white, the colour row its source's) and the same with no black row are made black as they load, into the edit's
+// bytes (a new block, its size); 0224's own output loaded again is kept; the lines
+static void TestAddFriendColour0224()
+{
+	using namespace T221;
+	namespace L = Smash4AddFriendData::lm;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("smash4_test_0224.log").string();
+	s_log.open(lp, std::ios::out | std::ios::trunc);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_afaWords)
+		memory_writeU32(w.a, w.w);
+	AfInstall();
+	AfaInstall();
+	CHECK(s_afOn && s_afaOn);
+	s_afaCall = Fake;
+	memory_writeU32(NT + 0x408, CHUNKS);
+	memory_writeU32(CHUNKS, CHUNK0);
+	memory_writeU32(NT + 4 * 5, Str(".lm"));
+	const uint32 root = Node(0, Str(""), 0x10);
+	const uint32 ui = Node(root, Str("ui/"), 0x10), lumen = Node(ui, Str("lumen/"), 0x10), wifi = Node(lumen, Str("wifi/"), 0x10);
+	const uint32 name = (5u << 24) | Str("wifi");
+	const uint32 fresh = Node(wifi, name, 0), white = Node(wifi, name, 0), noBlack = Node(wifi, name, 0), again = Node(wifi, name, 0);
+	auto loaded = [&](uint32 node) {
+		cpu.gpr[28] = CTX;
+		cpu.gpr[29] = node;
+		cpu.gpr[30] = 0x10ABCD00;
+		cpu.gpr[3] = 0;
+		cpu.instructionPointer = AFA_LOADED;
+		HLE_AfaLoaded(&cpu);
+		return cpu.gpr[3] == 0x10ABCD00 && cpu.instructionPointer == 0x032DD300;
+	};
+	auto size = [&](uint32 node) {
+		cpu.gpr[31] = node;
+		cpu.gpr[30] = 0x30000030;
+		cpu.gpr[3] = memory_readU32(node + 0x28);
+		cpu.instructionPointer = AFA_SIZE;
+		HLE_AfaSize(&cpu);
+		return cpu.gpr[3];
+	};
+	auto block = [](uint32 node, uint32 n) {
+		const uint8_t* p = (const uint8_t*)memory_getPointerFromVirtualOffset(memory_readU32(node + 0x14));
+		return std::vector<uint8_t>(p, p + n);
+	};
+	auto colourOf = [](const std::vector<uint8_t>& d, uint32_t& rows) {
+		L::Movie m;
+		if (!m.Parse(d.data(), d.size()).empty() || !m.IsText(21))
+			return 0xFFFFFFFFu;
+		const auto& c = m.T[(size_t)m.First(L::T_COLOURS)].b;
+		rows = (uint32_t)c[0] << 24 | (uint32_t)c[1] << 16 | (uint32_t)c[2] << 8 | c[3];
+		const uint32_t r = L::Words(m.T[m.textAt.at(21)].b)[4];
+		return L::Black(m, r) ? r : 0xFFFFFFFEu;
+	};
+	// 1. the synthetic baked-title movie: the title's text character (21) on the movie's black colour row 1 (its source on white row 2)
+	const auto lmIn = AfSynth::SynthMovie();
+	const auto lmOut = Smash4AddFriendData::Movie(lmIn.data(), lmIn.size()).data;
+	Load(fresh, lmIn);
+	calls.clear();
+	CHECK(loaded(fresh) && calls.size() == 5 && size(fresh) == lmOut.size() && block(fresh, (uint32)lmOut.size()) == lmOut);
+	uint32_t rows = 0;
+	CHECK(colourOf(lmOut, rows) == 1 && rows == 3);
+	// 2. 0222's movie (the title white): made black as it loads, into the edit's bytes, a new block, its size
+	const auto w222 = AfSynth::Unrepair(lmOut, AfSynth::UNDO_COLOUR);
+	CHECK(w222.size() == lmOut.size() && w222 != lmOut && colourOf(w222, rows) == 0xFFFFFFFEu);
+	Load(white, w222);
+	const uint32 whiteOld = memory_readU32(white + 0x14);
+	calls.clear();
+	CHECK(loaded(white) && calls.size() == 5 && memory_readU32(white + 0x14) != whiteOld && size(white) == lmOut.size() &&
+		block(white, (uint32)lmOut.size()) == lmOut);
+	// 3. a movie with no black colour row: the edit adds one (0, 0, 0, 255), row 3; its 0222 form made black into the same bytes (8 more)
+	AfSynth::MovieOpts nb;
+	nb.noBlack = true;
+	const auto nbIn = AfSynth::SynthMovie(nb);
+	const auto nbOut = Smash4AddFriendData::Movie(nbIn.data(), nbIn.size()).data;
+	CHECK(colourOf(nbOut, rows) == 3 && rows == 4);
+	const auto nb222 = AfSynth::Unrepair(nbOut, AfSynth::UNDO_COLOUR);
+	CHECK(nb222.size() + 8 == nbOut.size());
+	Load(noBlack, nb222);
+	calls.clear();
+	CHECK(loaded(noBlack) && calls.size() == 5 && size(noBlack) == nbOut.size() && block(noBlack, (uint32)nbOut.size()) == nbOut &&
+		memory_readU32(noBlack + 0x28) == nb222.size());
+	// 4. 0224's own output loaded: kept, no call
+	Load(again, lmOut);
+	const uint32 againData = memory_readU32(again + 0x14);
+	calls.clear();
+	CHECK(loaded(again) && calls.empty() && memory_readU32(again + 0x14) == againData && size(again) == lmOut.size());
+
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find(fmt::format("[af] 0221: ui/lumen/wifi/wifi.lm: the text field MmenWifi_8$3 made black (text 21: colour row 2 -> row 1) "
+		"({} -> {} bytes, block 0x{:08x} -> 0x", w222.size(), lmOut.size(), whiteOld)) != std::string::npos);
+	CHECK(all.find(fmt::format("[af] 0221: ui/lumen/wifi/wifi.lm: the text field MmenWifi_8$3 made black (text 21: colour row 2 -> row 3) "
+		"({} -> {} bytes", nb222.size(), nbOut.size())) != std::string::npos);
+	CHECK(all.find("[af] 0221: ui/lumen/wifi/wifi.lm: kept as it is: wifi.lm: the text field MmenWifi_8$3 is already there") != std::string::npos);
+	if (s_fail)
+		printf("%s\n", all.c_str());
+	s_afaCall = AfaCallGuest;
+	s_afaOn = false;
+	s_afOn = false;
+	memory_writeU32(AFA_LOADED, AFA_LOADED_WORD);
+	memory_writeU32(AFA_SIZE, AFA_SIZE_WORD);
+	memory_writeU32(AF_LIST_END, AF_LIST_END_WORD);
+	memory_writeU32(AF_CASE, AF_CASE_WORD);
+	std::remove(lp.c_str());
+	printf("0224: the Add Friend button's title text field black as wifi.lm loads (the movie's black colour row, or a new one); 0222's movie "
+		"(the title white) and one with no black row made black into the same bytes, a new block and its size; 0224's own output kept\n");
 }
 
 // 0215: the settings preset (normal play needs no bat): F6's values but the role and the invite code, under the environment and
@@ -34365,6 +34481,7 @@ int main()
 	TestMesh0220();                                      // 0220
 	TestAddFriendAuto0221();                             // 0221
 	TestAddFriendLabel0222();                            // 0222
+	TestAddFriendColour0224();                           // 0224
 	TestFriendRoomShown0223();                           // 0223
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;

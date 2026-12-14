@@ -10,11 +10,14 @@
   sprites it places (as in the input); btn_07 is the copy of btn_06 (a sprite with 'in' / 'out') at (562, 796)
   wherever the root gives it a matrix, directly below btn_06 (562, 596); the copy's title is a text field named
   MmenWifi_8$3 (placeholder "Add Friend", size 60, its own box: bounds row TEXT_BOX after the "+"'s, the last, left-
-  aligned (0222), one line at that size with bold stand-in fonts; a copy of text 56 otherwise) and its icon the "+"
+  aligned (0222), one line at that size with bold stand-in fonts; black: F002's first black row (0224); a copy of
+  text 56 otherwise) and its icon the "+"
   shape (two quads, every vertex on the plate's centre texel); btn_06 still places its own title / icon; nothing else
   changed: with the
   new characters taken out, every tag is the input's but the symbol / bounds / positions tables (the input's rows
   first), F00C / F00D, the root sprite's id and btn_07's placements (character and matrix only).
+- 0224: in tools/lm_render.py's model of the button's two states (anim 'on', 'select' + 8: txt_mc's initTxtClr, txt_sel_mc's
+  rvsTxtClr), btn_07's title has btn_06's baked title's colour (its atlas taken as black glyphs: 29, then 255).
 - menu.msbt: parses and rebuilds; MmenWifi_8 / 8h added, every old label's text kept.
 - ui_button_sequence.bin: group 1 has entry 116 [116, 8, 1, 1, 0, 0, 7, -1, 0 x 6] after the input's 116 entries
   (types as entry 115's), unchanged; group 2 unchanged; group 3 unchanged but page 2 (MmenWifi_): count 9, ids
@@ -118,11 +121,20 @@ def movie_checks(old_b, new_b):
     sw = cl.words(next(b for t, b in T if t == 0x25 and cl.words(b)[0] == A.TEXT_SRC))
     size = struct.unpack('>f', struct.pack('>I', tw[11]))[0]
     check(sy[tw[2]] == A.TITLE and size == A.TEXT_SIZE and
-          [x for k, x in enumerate(tw) if k not in (0, 2, 5, 8, 11)] == [x for k, x in enumerate(sw) if k not in (0, 2, 5, 8, 11)]
+          [x for k, x in enumerate(tw) if k not in (0, 2, 4, 5, 8, 11)] == [x for k, x in enumerate(sw) if k not in (0, 2, 4, 5, 8, 11)]
           and tw[8] & 0xFFFF == sw[8] & 0xFFFF,
           'text %d: placeholder %r, size %g, the rest text %d\'s' % (texts[0], sy[tw[2]], size, A.TEXT_SRC))
     rows = cl.table(T[new.ti[0xF004]][1], 4)
     old_rows = cl.table(old.tags[old.ti[0xF004]][1], 4)
+    cb, ob = T[new.ti[0xF002]][1], old.tags[old.ti[0xF002]][1]
+    cols = [struct.unpack_from('>4H', cb, 4 + 8 * r) for r in range(struct.unpack('>I', cb[:4])[0])]
+    ocols = [struct.unpack_from('>4H', ob, 4 + 8 * r) for r in range(struct.unpack('>I', ob[:4])[0])]
+    blacks = [r for r, c in enumerate(ocols) if c[:3] == (0, 0, 0)]
+    check(cols[tw[4]][:3] == (0, 0, 0) and (cols == ocols and tw[4] == blacks[0] if blacks else
+                                             cols == ocols + [(0, 0, 0, 255)] and tw[4] == len(ocols)),
+          'text %d: colour row %d %s, black (0224; text %d\'s: row %d %s): %s' % (
+              texts[0], tw[4], cols[tw[4]], A.TEXT_SRC, sw[4], ocols[sw[4]],
+              'the first black row, F002 unchanged' if blacks else 'a new row'))
     check(tw[5] == len(rows) - 1 == len(old_rows) + 1 and rows[tw[5]] == A.TEXT_BOX and tw[8] >> 16 == A.TEXT_ALIGN and
           sw[5] >= len(old_rows),
           'text %d: its own box, bounds row %d %s (the last, after the "+"\'s), aligned %d (text %d\'s: row %d, past the '
@@ -207,6 +219,24 @@ def movie_checks(old_b, new_b):
           'symbols: the input\'s, then %s' % new.sy[len(old_sy):])
 
 
+def state_checks(lm_path):
+    """0224: btn_07's title coloured as btn_06's baked one, not selected (anim 'on') and selected ('select' + 8, settled),
+    in lm_render's model (txt_mc's initTxtClr / txt_sel_mc's rvsTxtClr run, shapes texel x mult + add, texts as the host's
+    text drawer: clamp(clamp(colour x mult) + clamp(add))), the baked title's atlas taken as black glyphs"""
+    import lm_render
+    atlas = A.shape_quads(cl.Lm(open(lm_path, 'rb').read()), A.TEXT_SHAPE)[0][0]
+    for state in ('on', 'select+8'):
+        mv = lm_render.Movie(lm_path)
+        mv.goto = {'anim': state}
+        mv.atlas_colour = {atlas: (0.0, 0.0, 0.0, 1.0)}
+        mv.render('in_end')
+        seen = {(p[0], c, k): tuple(int(x) for x in rgba) for p, c, k, rgba in mv.drawn if p and rgba[3] > 0}
+        baked = [v for (b, c, k), v in seen.items() if b == 'btn_06' and c == A.TEXT_SHAPE]
+        ours = [v for (b, c, k), v in seen.items() if b == A.BTN_NAME and k == 'text']
+        check(len(baked) == 1 and ours == baked,
+              'anim %s: btn_07\'s title %s, btn_06\'s baked one %s (atlas %d as black glyphs)' % (state, ours, baked, atlas))
+
+
 def msbt_checks(old_b, new_b):
     old, new = msbt.Msbt(old_b), msbt.Msbt(new_b)
     check(new.build() == new_b, 'menu.msbt rebuilds byte for byte')
@@ -274,6 +304,7 @@ def main():
         def out(rel):
             return open(os.path.join(a, rel), 'rb').read()
         movie_checks(open(wifi, 'rb').read(), out(os.path.join('ui', 'lumen', 'wifi', 'wifi.lm')))
+        state_checks(os.path.join(a, 'ui', 'lumen', 'wifi', 'wifi.lm'))
         msbt_checks(open(menu, 'rb').read(), out(os.path.join('ui', 'message', 'menu.msbt')))
         bseq_checks(open(bseq, 'rb').read(), out(os.path.join('param', 'ui', 'ui_button_sequence.bin')))
     finally:

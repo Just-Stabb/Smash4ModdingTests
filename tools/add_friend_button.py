@@ -16,7 +16,7 @@ wifi .nut files are not needed): the title is a text field and the "+" icon is g
   root places btn_07. Only the sprites on the paths to its icon (shape 140) and title (shape 145) are copied
   (anim, base, bg, icon, txt_mc, txt_sel_mc, btn_text_n); the plate, frame, colour and selection pieces stay
   shared, so it highlights like the others.
-  - Title: a text field (a copy of the movie's text character 56: its font and its white colour, word 4) named
+  - Title: a text field (a copy of the movie's text character 56: its font; its colour black, patch 0224) named
     `MmenWifi_8$3` in place of the baked title shape: the game binds a text field to the msbt label of its
     instance name (the text drawer 0x02891A80 cuts the name at '$', looks an 'M...' label up in the message table
     [0x102F7878] and reads the number after the '$'), so the field shows menu.msbt's MmenWifi_8. Placed with its
@@ -30,6 +30,14 @@ wifi .nut files are not needed): the title is a text field and the "+" icon is g
     the box: with the "+"'s row added those made a box 2.7e32 wide and about 0 high, and the centred title was
     drawn ~1.3e32 to the right: the button showed no text (0214 / 0221). The title now gets TEXT_BOX as the next
     row after the "+"'s and is left-aligned.
+    Its colour (word 4, a colour row) is black (patch 0224): the baked titles are drawn by the shader as
+    texel x mult + add, so initTxtClr (x 0.886 + 29) and rvsTxtClr (x -0.886 + 255) give their black glyphs 29
+    (the icons' dark grey) when not selected and 255 when selected; a text's colour goes through the host's text
+    drawer 0x02891680 as clamp(clamp(colour x mult) + clamp(add)) per channel (each part clamped to 0 - 255 first,
+    summed at 0x028918A8), so white text gave 255 in both states (the unselected title white where the others
+    are dark: 0222's look), and black text gives 29 and 255: the baked titles' colours. The text ctor reads only
+    the row's red, green and blue (0x0325A660; alpha 0x100, 0x0325A6B0): the first row with all three 0 is used
+    (row 0 in the user's movie), else one (0, 0, 0, 255) is added.
   - Icon: a new shape "+" (two quads, PLUS_* in the icon sprite's space) in place of the Internet Options
     picture (shape 140), centred on the plate's icon spot (-226, 0 in the button). Every vertex samples one
     texel: the centre of the button plate's own region in atlas 0 (shape 134, the opaque plate), so the shape is
@@ -182,6 +190,19 @@ def plus_graphic(atlas, fill, u, v):
     return graphic(atlas, fill, verts, idx)
 
 
+def black_row(lm):
+    """(row, added): the first colour row (F002: a count, then r g b a u16 each) whose red, green and blue are 0, else
+    a new last row (0, 0, 0, 255)"""
+    tag = lm.tags[lm.ti[0xF002]]
+    n = struct.unpack('>I', tag[1][:4])[0]
+    for r in range(n):
+        if struct.unpack_from('>3H', tag[1], 4 + 8 * r) == (0, 0, 0):
+            return r, False
+    tag[1] += struct.pack('>4H', 0, 0, 0, 255)
+    struct.pack_into('>I', tag[1], 0, n + 1)
+    return n, True
+
+
 def add_symbol(lm, s):
     tag = lm.tags[0]
     assert tag[0] == cl.T_SYMBOLS
@@ -295,6 +316,7 @@ def edit_movie(lm):
     tw[0], tw[2], tw[11] = text_id, text_sym, f2w(TEXT_SIZE)
     tw[5] = text_bounds
     tw[8] = TEXT_ALIGN << 16 | (tw[8] & 0xFFFF)
+    tw[4] = black_row(lm)[0]                    # 0224: black, as the baked titles' glyphs
     T.insert(k + 1, [0x25, cl.pack(tw)])
     # definitions before the root's
     T[ra:ra] = new_tags

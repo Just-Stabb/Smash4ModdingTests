@@ -6,8 +6,10 @@
 //  - SynthMsbt: a big-endian MSBT (LBL1 / ATR1 / TXT2) of `n` labels.
 //  - SynthMovie: a lumen movie whose root places btn_04 (100, 300), btn_06 (100, 500) and btn_07 (off screen); btn_06's sprite holds an
 //    anim -> base (plate, icon) and txt_mc -> btn_text_n (the title: a baked shape, or with textTitle a text field MmenWifi_6$3); btn_04
-//    holds a btn_text_n with the text field MmenMain_4$3 (the font to copy).
-//  - Unrepair (0222's tests): Smash4AddFriendData.h's movie made as 0214 / 0221 made it (the title on its source's text box).
+//    holds a btn_text_n with the text field MmenMain_4$3 (the font to copy). Its colour table (F002): row 0 (256, 256, 256, 256), row 1
+//    black (with noBlack (29, 29, 29, 0): no black row), row 2 white, the text characters' colour.
+//  - Unrepair (0222's and 0224's tests): Smash4AddFriendData.h's movie made as an earlier patch made it: UNDO_BOX the title back on its
+//    source's text box (0214 / 0221), UNDO_COLOUR its source's colour (0214 / 0221 / 0222).
 #pragma once
 #include "Cafe/Smash4/Smash4AddFriendData.h"
 #include <cstdint>
@@ -157,6 +159,7 @@ namespace AfSynth
 		bool textTitle = false;           // btn_06's title a text field (MmenWifi_6$3), not a baked shape
 		bool noBtn07 = false;             // the root doesn't place btn_07
 		bool installed = false;           // a symbol MmenWifi_8$3 (the old package's)
+		bool noBlack = false;             // 0224: no colour row whose red, green and blue are 0
 	};
 	inline std::vector<uint8_t> SynthMovie(const MovieOpts& op = {})
 	{
@@ -180,6 +183,17 @@ namespace AfSynth
 				b.insert(b.end(), ((s.size() + 4) & ~(size_t)3) - s.size(), 0);
 			}
 			T.push_back({ 0xF001, b });
+		}
+		{
+			std::vector<uint8_t> b;
+			P32(b, 3);
+			for (uint32_t v : { 256u, 256u, 256u, 256u })
+				P16(b, v);
+			for (uint32_t v : { op.noBlack ? 29u : 0u, op.noBlack ? 29u : 0u, op.noBlack ? 29u : 0u, op.noBlack ? 0u : 256u })
+				P16(b, v);
+			for (uint32_t v : { 255u, 255u, 255u, 255u })
+				P16(b, v);
+			T.push_back({ 0xF002, b });
 		}
 		T.push_back({ 0xF103, words({ 4, F(0), F(0), F(100), F(300), F(100), F(500), F(5000), F(900) }) });
 		T.push_back({ 0xF004, words({ 1, F(-1), F(-1), F(1), F(1) }) });
@@ -229,7 +243,7 @@ namespace AfSynth
 		}
 		// the text characters after the root, as the game's movies keep them
 		auto text = [&](uint32_t id, uint32_t sym) {
-			T.push_back({ 0x25, words({ id, 0, sym, 0, 82, 96, 0, 0, 196607, 16842753, 1, F(30), 0, 0, 0, 0x40000000 }) });
+			T.push_back({ 0x25, words({ id, 0, sym, 0, 2, 96, 0, 0, 196607, 16842753, 1, F(30), 0, 0, 0, 0x40000000 }) });
 		};
 		text(5, S("Hello"));
 		if (op.textTitle)
@@ -249,10 +263,13 @@ namespace AfSynth
 		o[0x1F] = (uint8_t)o.size();
 		return o;
 	}
-	// 0222: the movie as 0214's package / 0221's edit made it, from Smash4AddFriendData::Movie's output (or add_friend_button.py's): the new
-	// title's text character (the text character after the one it was copied from, its placeholder the title) back on its source's box
-	// and alignment, the last bounds row (its own) dropped. Empty when out isn't such a movie.
-	inline std::vector<uint8_t> Unrepair(const std::vector<uint8_t>& out)
+	// 0222 / 0224: the movie as an earlier patch made it, from Smash4AddFriendData::Movie's output (or add_friend_button.py's): the new
+	// title's text character (the text character after the one it was copied from, its placeholder the title) with UNDO_BOX back on its
+	// source's box and alignment, the last bounds row (its own) dropped (0214's package, 0221's edit), with UNDO_COLOUR back on its source's
+	// colour row, the last colour row dropped when it was added for it (the only black one: 0214, 0221, 0222). Empty when out isn't such a
+	// movie.
+	constexpr int UNDO_BOX = 1, UNDO_COLOUR = 2;
+	inline std::vector<uint8_t> Unrepair(const std::vector<uint8_t>& out, int what = UNDO_BOX | UNDO_COLOUR)
 	{
 		namespace L = Smash4AddFriendData::lm;
 		L::Movie m;
@@ -268,14 +285,36 @@ namespace AfSynth
 			const auto sw = L::Words(m.T[k - 1].b);
 			if (rows == 0 || tw[5] != rows - 1 || b.size() != 4 + 16 * (size_t)rows)
 				return {};
-			tw[5] = sw[5];
-			tw[8] = sw[8];
+			if (what & UNDO_COLOUR)
+			{
+				auto& c = m.T[(size_t)m.First(L::T_COLOURS)].b;
+				const uint32_t n = (uint32_t)c[0] << 24 | (uint32_t)c[1] << 16 | (uint32_t)c[2] << 8 | c[3];
+				uint32_t blacks = 0;
+				for (uint32_t r = 0; r < n; r++)
+					blacks += L::Black(m, r) ? 1 : 0;
+				if (n == 0 || !L::Black(m, tw[4]) || c.size() != 4 + 8 * (size_t)n)
+					return {};
+				if (tw[4] == n - 1 && blacks == 1)
+				{
+					c.resize(c.size() - 8);
+					c[0] = (uint8_t)((n - 1) >> 24);
+					c[1] = (uint8_t)((n - 1) >> 16);
+					c[2] = (uint8_t)((n - 1) >> 8);
+					c[3] = (uint8_t)(n - 1);
+				}
+				tw[4] = sw[4];
+			}
+			if (what & UNDO_BOX)
+			{
+				tw[5] = sw[5];
+				tw[8] = sw[8];
+				b.resize(b.size() - 16);
+				b[0] = (uint8_t)((rows - 1) >> 24);
+				b[1] = (uint8_t)((rows - 1) >> 16);
+				b[2] = (uint8_t)((rows - 1) >> 8);
+				b[3] = (uint8_t)(rows - 1);
+			}
 			m.T[k].b = L::Pack(tw);
-			b.resize(b.size() - 16);
-			b[0] = (uint8_t)((rows - 1) >> 24);
-			b[1] = (uint8_t)((rows - 1) >> 16);
-			b[2] = (uint8_t)((rows - 1) >> 8);
-			b[3] = (uint8_t)(rows - 1);
 			return m.Write();
 		}
 		return {};
