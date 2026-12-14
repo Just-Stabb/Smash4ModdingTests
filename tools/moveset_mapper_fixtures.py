@@ -610,16 +610,92 @@ def pac_bytes(entries):
     return out + b'\0' * (pos - len(out)) + body
 
 
-def acmd_bytes(names):
-    """a big-endian ACMD file: each script one "script end" command (0x5766F889)"""
-    hs = sorted(crc32(n) for n in names)
+def acmd_bytes(names, commands=None):
+    """a big-endian ACMD file: each script its commands (BASE_ACMD: (id, [params]), an int param a word, a float one
+    an IEEE float) then "script end" (0x5766F889); a script with none just the end"""
+    commands = commands or {}
+    hs = sorted((crc32(n), n) for n in names)
     head = 0x10 + 8 * len(hs)
-    out = b'ACMD' + struct.pack('>HHII', 0, 0, len(hs), 0)
+    out = b'ACMD' + struct.pack('>HHII', 0, 0, len(hs), sum(len(commands.get(n, [])) + 1 for n in names))
     body = b''
-    for k, h in enumerate(hs):
-        out += struct.pack('>II', h, head + 4 * k)
+    for h, n in hs:
+        out += struct.pack('>II', h, head + len(body))
+        for ident, params in commands.get(n, []):
+            body += struct.pack('>I', ident)
+            for v in params:
+                body += struct.pack('>f', v) if isinstance(v, float) else struct.pack('>i', v)
         body += struct.pack('>I', 0x5766F889)
     return out + body
+
+
+# the base fighter's game script hitboxes (Sm4shCommand's built-in command ids and parameter lists, SALT CMD_INFO.cs)
+FRAME, WAIT, SET_FRAME_DURATION = 0x42ACFE7D, 0x4B7B6E51, 0x7172A764
+HITBOX, EXT_HITBOX, GRAB, CLEAR, GRAB_CLEAR = 0xB738EABD, 0x2988D50F, 0x548F2D4C, 0x9245E1A8, 0xF3A464AC
+
+
+def hitbox(i, bone, size, x, y, z, damage=9.0, angle=361, end=None):
+    """Hitbox (24 params) or, with end, Extended_Hitbox (27: + X2, Y2, Z2)"""
+    p = [i, 0, bone, damage, angle, 100, 0, 30, size, x, y, z, 0, 0.0, 1.0, 1.0, 1, 1, 0, 1, 1, 3, 1, 0]
+    return (EXT_HITBOX, p + list(end)) if end else (HITBOX, p)
+
+
+def bone_index(name):
+    return [b[0] for b in BASE_BONES].index(name)
+
+
+# AttackS3S (28 frames, LShoulderJ turning 0 -> 90 about Z): FRAME 5 a sphere on LHandN (id 0) and a capsule along
+# the arm from LShoulderJ (id 1); WAIT 3; clear (live on game frames 5-7, 0-based 4-6); FRAME 12 a grab box on LHandN,
+# WAIT 2, grab boxes cleared (0-based 11-12). AttackS4S (45 frames, no track): Set_Frame_Duration 2 (half speed from
+# the next frame), FRAME 10 a hitbox on TransN (id 2, bone 0), WAIT 2, clear.
+BASE_ACMD = {
+    'AttackS3S': [(FRAME, [5.0]), hitbox(0, bone_index('LHandN'), 3.5, 1.0, 0.0, 0.0),
+                  hitbox(1, bone_index('LShoulderJ'), 2.0, 0.0, 0.0, 0.0, damage=7.0, end=(1.6, 0.0, 0.0)),
+                  (WAIT, [3.0]), (CLEAR, []), (FRAME, [12.0]), (GRAB, [0, bone_index('LHandN'), 4.0, 0.0, 1.0, 0.0, 0, 0]),
+                  (WAIT, [2.0]), (GRAB_CLEAR, [])],
+    'AttackS4S': [(SET_FRAME_DURATION, [2.0]), (FRAME, [10.0]), hitbox(2, 0, 5.0, 0.0, 6.0, 4.0, damage=15.0),
+                  (WAIT, [2.0]), (CLEAR, [])],
+}
+
+
+def base_hitbox_world(bone, offset, frame):
+    """a hitbox offset from a bone (the fixture's bones have no rest rotation) in AttackS3S at anim frame `frame`:
+    LShoulderJ and its children turned 90 x frame / 27 degrees about Z around LShoulderJ"""
+    names = [b[0] for b in BASE_BONES]
+    under = set()
+    n = bone
+    while n:
+        under.add(n)
+        n = BASE_BONES[names.index(n)][1]
+    p = [base_world(bone)[i] + offset[i] for i in range(3)]
+    if BASE_ANIMATED[1] not in under:
+        return [round(c, 5) for c in p]
+    c = base_world(BASE_ANIMATED[1])
+    a = math.radians(BASE_ANIMATED[2] * frame / 27.0)
+    # the offset turns with the bone (it's in the bone's space), so the whole point turns about LShoulderJ
+    d = (p[0] - c[0], p[1] - c[1])
+    return [round(c[0] + d[0] * math.cos(a) - d[1] * math.sin(a), 5), round(c[1] + d[0] * math.sin(a) + d[1] * math.cos(a), 5),
+            round(p[2], 5)]
+
+
+def base_hitboxes_expected():
+    """per script: the live hitboxes on each 0-based game frame (id, kind, bone, size), and their world ends on
+    AttackS3S's game frames 4 and 6 (anim frames 4 and 6)"""
+    s3 = {}
+    for g in range(28):
+        live = []
+        if 4 <= g <= 6:
+            live = ['0 hit LHandN 3.5', '1 capsule LShoulderJ 2']
+        if 11 <= g <= 12:
+            live = ['0 grab LHandN 4']
+        s3[str(g)] = live
+    ends = {}
+    for g in (4, 6):
+        ends[str(g)] = {'0': [base_hitbox_world('LHandN', (1, 0, 0), g)] * 2,
+                        '1': [base_hitbox_world('LShoulderJ', (0, 0, 0), g), base_hitbox_world('LShoulderJ', (1.6, 0, 0), g)]}
+    return {'AttackS3S': {'frames': 28, 'live': s3, 'ends': ends,
+                          'hit_frames': [[4, 6], [11, 12]]},
+            'AttackS4S': {'note': 'Set_Frame_Duration 2: the motion at half speed, so FRAME 10 comes about game frame 19 '
+                                  'and the 45-frame motion lasts about 89 game frames (the runner\'s exact frames are checked)'}}
 
 
 BASE_ANIMATED = ('C01AttackS3S', 'LShoulderJ', 90.0)     # the one motion with a track: the bone turns 0 -> 90 about Z
@@ -719,7 +795,7 @@ def write_base(root):
     s = os.path.join(f, 'script', 'animcmd', 'body')
     os.makedirs(s, exist_ok=True)
     with open(os.path.join(s, 'game.bin'), 'wb') as fh:
-        fh.write(acmd_bytes(BASE_SCRIPTS))
+        fh.write(acmd_bytes(BASE_SCRIPTS, BASE_ACMD))
 
 
 # ---------------------------------------------------------------- a skinned model (the 3D preview)
@@ -1099,6 +1175,7 @@ def main():
     exp['base'] = {'fighter': 'base/testbase', 'bones': [b[0] for b in BASE_BONES],
                    'motions': {k: [[m, n] for m, n in v] for k, v in BASE_MOTIONS.items()},
                    'scripts': BASE_SCRIPTS,
+                   'hitboxes': base_hitboxes_expected(),
                    'model': {'meshes': [n for n, _p in base_quads()], 'animated': list(BASE_ANIMATED),
                              'arm_tip_rest': [round(c, 5) for c in base_quads()[1][1][2][0]],
                              'arm_tip_end': arm_tip_end()}}

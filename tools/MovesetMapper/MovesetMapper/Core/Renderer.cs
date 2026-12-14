@@ -288,8 +288,8 @@ namespace MovesetMapper.Core
         {
             float r = (float)(hb.Radius * cam.Zoom);
             var a = cam.Project(hb.A, w, h);
-            using (var fill = new SolidBrush(Color.FromArgb(90, hb.Color)))
-            using (var pen = new Pen(Color.FromArgb(220, hb.Color), 1.5f))
+            using (var fill = new SolidBrush(Color.FromArgb(hb.FillAlpha, hb.Color)))
+            using (var pen = new Pen(hb.Outline ?? Color.FromArgb(220, hb.Color), hb.OutlineWidth))
             using (var path = new GraphicsPath())
             {
                 if (hb.Shape == "box" && hb.Axes != null)

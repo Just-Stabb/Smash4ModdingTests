@@ -6,10 +6,13 @@ using MovesetMapper.Core;
 
 namespace MovesetMapper.Gui
 {
-    /// <summary>The preview: the source and the base side by side in 3D (or one of them, or with the mapped skeleton
-    /// beside them), with camera presets, the skeleton overlay, and playback in game frames (60 a second) at a viewing
-    /// speed (1/8x .. 2x), frame steps, Home / End and the loop. The old 2D skeleton view stays as "2D skeletons" and is
-    /// what shows if the 3D view fails.</summary>
+    /// <summary>The preview: the clip (source) and the base fighter side by side in 3D (or one of them, or with the
+    /// mapped skeleton beside them), with camera presets, the skeleton overlay, and playback in game frames (60 a second):
+    /// Play, frame steps, Home / End and the loop for both sides, and each side's own viewing speed (1/8x .. 2x) and
+    /// hitboxes above its view. The clip and the base play on their own clocks (the clip over the slot's game frames, the
+    /// base over its motion's), so one side's speed or length never changes the other's; "link" puts the base back on
+    /// the clip's clock (the base at the same point of the slot, at the clip's speed). The old 2D skeleton view stays as
+    /// "2D skeletons" and is what shows if the 3D view fails.</summary>
     public class PreviewPanel : UserControl
     {
         public readonly ModelView SourceView = new ModelView { Dock = DockStyle.Fill };
@@ -18,24 +21,42 @@ namespace MovesetMapper.Gui
         public readonly PosePreview Flat = new PosePreview { Dock = DockStyle.Fill };
         public readonly ComboBox ShowBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150 };
         public readonly CheckBox Bones = new CheckBox { Text = "skeleton", AutoSize = true };
+        /// <summary>The clip's hitboxes (its rate data), on the clip and mapped views.</summary>
         public readonly CheckBox HitboxBox = new CheckBox { Text = "hitboxes", AutoSize = true, Checked = true };
+        /// <summary>The base fighter's own hitboxes (its game script), on the base view.</summary>
+        public readonly CheckBox BaseHitboxBox = new CheckBox { Text = "hitboxes", AutoSize = true, Checked = true };
         public readonly CheckBox LoopBox = new CheckBox { Text = "loop", AutoSize = true, Checked = true };
+        /// <summary>Off (the default): the base plays on its own clock at its own speed. On: at the clip's point and speed.</summary>
+        public readonly CheckBox LinkBox = new CheckBox { Text = "link base to clip", AutoSize = true };
+        /// <summary>The clip's viewing speed (and the mapped view's), and the base's.</summary>
         public readonly ComboBox SpeedBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 58 };
+        public readonly ComboBox BaseSpeedBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 58 };
         public readonly Button HomeButton = new Button { Text = "|<", Width = 30 }, BackButton = new Button { Text = "<", Width = 30 },
                                ForwardButton = new Button { Text = ">", Width = 30 }, EndButton = new Button { Text = ">|", Width = 30 };
         public readonly Button FrontButton = new Button { Text = "Front", Width = 52 };
         public readonly Button SideButton = new Button { Text = "Side", Width = 52 };
         public readonly Button ResetButton = new Button { Text = "Reset", Width = 52 };
         public readonly Button PlayButton = new Button { Text = "Play", Width = 60 };
+        /// <summary>Each view's strip: its title and (with play controls) its speed and hitboxes.</summary>
+        public readonly Label SourceCaption = new Label { Text = "clip", AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold), Padding = new Padding(0, 5, 0, 0) },
+                              BaseCaption = new Label { Text = "base fighter", AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold), Padding = new Padding(0, 5, 0, 0) },
+                              MappedCaption = new Label { Text = "mapped (the clip's speed)", AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold), Padding = new Padding(0, 5, 0, 0) };
         public readonly Label Message = new Label { Dock = DockStyle.Top, AutoSize = false, Height = 0, ForeColor = Color.Firebrick };
         readonly TableLayoutPanel grid = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1 };
         readonly Panel body = new Panel { Dock = DockStyle.Fill };
+        readonly Panel sourceCol = new Panel { Dock = DockStyle.Fill }, baseCol = new Panel { Dock = DockStyle.Fill }, mappedCol = new Panel { Dock = DockStyle.Fill };
         readonly Timer timer = new Timer { Interval = 10 };
-        readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
-        double played;
-        /// <summary>Play: this many game frames are due (the clock's time x 60 x the speed, so a slow frame or a coarse
-        /// timer skips frames instead of slowing the motion down).</summary>
-        public event Action<int> Advance;
+        static readonly System.Diagnostics.Stopwatch wall = System.Diagnostics.Stopwatch.StartNew();
+        /// <summary>The play clocks (Core.PlayClock): the clip's and the base's game frame worked out from the time on every tick.</summary>
+        public readonly PlayClock Clock = new PlayClock(), BaseClock = new PlayClock();
+        /// <summary>The time in seconds (a monotonic clock; the tests set their own).</summary>
+        public Func<double> Now = () => wall.Elapsed.TotalSeconds;
+        /// <summary>The clip side's game frames (the loop's length) and the frame it shows (where play starts); the base's.</summary>
+        public Func<int> PlayTotal = () => 1, PlayFrame = () => 0, BaseTotal = () => 1, BaseFrame = () => 0;
+        bool ticking;
+        /// <summary>Play: show these game frames (each clock's frame at the tick's time): the clip's, and the base's (not
+        /// raised while linked: the page puts the base at the clip's point).</summary>
+        public event Action<int> Play, BasePlay;
         /// <summary>The frame buttons: "home", "back", "forward", "end".</summary>
         public event Action<string> Seek;
         public event EventHandler Changed;
@@ -43,29 +64,56 @@ namespace MovesetMapper.Gui
         static readonly double[] SpeedValues = { 0.125, 0.25, 0.5, 1, 2 };
         public bool Side { get; private set; }
         public bool HasMapped { get; private set; }
+        readonly bool controls;
 
         public const string ShowBoth = "source | base", ShowSource = "source", ShowBase = "base", ShowAll = "source | base | mapped", Show2D = "2D skeletons";
 
         public PreviewPanel(bool playControls, bool mapped)
         {
             HasMapped = mapped;
+            controls = playControls;
             ShowBox.Items.AddRange(mapped ? new object[] { ShowBoth, ShowSource, ShowBase, ShowAll, Show2D } : new object[] { ShowBoth, ShowSource, ShowBase, Show2D });
             ShowBox.SelectedIndex = 0;
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = playControls ? 60 : 32, WrapContents = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 32, WrapContents = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
             bar.Controls.AddRange(new Control[] { ShowBox, FrontButton, SideButton, ResetButton, Bones });
-            SpeedBox.Items.AddRange(Speeds);
-            SpeedBox.SelectedIndex = 3;
+            foreach (var sb in new[] { SpeedBox, BaseSpeedBox }) { sb.Items.AddRange(Speeds); sb.SelectedIndex = 3; }
+            var tip = new ToolTip { AutoPopDelay = 20000 };
+            tip.SetToolTip(this, "Drag: turn, right-drag: move, wheel: zoom, double-click: fit");
+            foreach (var v in Views) tip.SetToolTip(v, "Drag: turn, right-drag: move, wheel: zoom, double-click: fit");
+            sourceCol.Controls.Add(SourceView);
+            baseCol.Controls.Add(BaseView);
+            mappedCol.Controls.Add(MappedView);
+            var strips = new[] { Tuple.Create(sourceCol, SourceCaption), Tuple.Create(baseCol, BaseCaption), Tuple.Create(mappedCol, MappedCaption) };
+            foreach (var st in strips)
+            {
+                var strip = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 28, WrapContents = false, Padding = new Padding(2, 0, 0, 0) };
+                strip.Controls.Add(st.Item2);
+                if (playControls && st.Item1 == sourceCol) strip.Controls.AddRange(new Control[] { Spacer(), Small("speed"), SpeedBox, HitboxBox });
+                if (playControls && st.Item1 == baseCol) strip.Controls.AddRange(new Control[] { Spacer(), Small("speed"), BaseSpeedBox, BaseHitboxBox });
+                st.Item1.Controls.Add(strip);
+            }
             if (playControls)
             {
-                bar.Controls.AddRange(new Control[] { HitboxBox, PlayButton, HomeButton, BackButton, ForwardButton, EndButton, SpeedBox, LoopBox });
-                var tip = new ToolTip();
-                tip.SetToolTip(SpeedBox, "Playback speed (viewing only: the mapping isn't changed). 1x: 60 game frames a second.");
+                bar.Controls.AddRange(new Control[] { Spacer(), PlayButton, HomeButton, BackButton, ForwardButton, EndButton, LoopBox, LinkBox });
+                tip.SetToolTip(SpeedBox, "The clip's playback speed (viewing only: the mapping isn't changed; the clip's motion rates are the slot's). 1x: 60 game frames a second.");
+                tip.SetToolTip(BaseSpeedBox, "The base fighter's playback speed (viewing only, the clip's isn't changed). 1x: 60 game frames a second.");
+                tip.SetToolTip(LinkBox, "Off: the base plays on its own clock at its own speed. On: the base shows the same point of the slot as the clip, at the clip's speed.");
                 tip.SetToolTip(BackButton, "One game frame back (Left on the timeline)");
                 tip.SetToolTip(ForwardButton, "One game frame on (Right on the timeline)");
                 tip.SetToolTip(HomeButton, "The first frame (Home)");
                 tip.SetToolTip(EndButton, "The last frame (End)");
+                tip.SetToolTip(BaseHitboxBox, "The base fighter's own hitboxes: its game script (and its effect / sound / expression scripts) run as Sm4shCommand's Hitbox Viewer runs them, in the viewer's colours.");
             }
-            SpeedBox.SelectedIndexChanged += (s, e) => { clock.Reset(); played = 0; if (Playing) clock.Start(); };
+            SpeedBox.SelectedIndexChanged += (s, e) => { if (LinkBox.Checked && BaseSpeedBox.SelectedIndex != SpeedBox.SelectedIndex) BaseSpeedBox.SelectedIndex = SpeedBox.SelectedIndex; Rebase(); };
+            BaseSpeedBox.SelectedIndexChanged += (s, e) => RebaseBase();
+            LoopBox.CheckedChanged += (s, e) => { Rebase(); RebaseBase(); };
+            LinkBox.CheckedChanged += (s, e) =>
+            {
+                if (LinkBox.Checked) BaseSpeedBox.SelectedIndex = SpeedBox.SelectedIndex;
+                BaseSpeedBox.Enabled = !LinkBox.Checked;
+                RebaseBase();
+                if (Changed != null) Changed(this, EventArgs.Empty);
+            };
             HomeButton.Click += (s, e) => RaiseSeek("home");
             BackButton.Click += (s, e) => RaiseSeek("back");
             ForwardButton.Click += (s, e) => RaiseSeek("forward");
@@ -78,19 +126,14 @@ namespace MovesetMapper.Gui
             }
             ShowBox.SelectedIndexChanged += (s, e) => { Layout3D(); if (Changed != null) Changed(this, EventArgs.Empty); };
             hitboxTip.SetToolTip(HitboxBox, "The hitboxes of the clip's rate data (its sidecar .json), live on their frames.");
-            HitboxBox.CheckedChanged += (s, e) => { foreach (var v in Views) { v.Options.Hitboxes = HitboxBox.Checked; v.Invalidate(); } };
+            HitboxBox.CheckedChanged += (s, e) => { foreach (var v in new[] { SourceView, MappedView }) { v.Options.Hitboxes = HitboxBox.Checked; v.Invalidate(); } };
+            BaseHitboxBox.CheckedChanged += (s, e) => { BaseView.Options.Hitboxes = BaseHitboxBox.Checked; BaseView.Invalidate(); };
             Bones.CheckedChanged += (s, e) => { foreach (var v in Views) { v.Options.Skeleton = Bones.Checked; v.Invalidate(); } };
             FrontButton.Click += (s, e) => Preset(Camera.FrontYaw);
             SideButton.Click += (s, e) => Preset(Camera.SideYaw);
             ResetButton.Click += (s, e) => Preset(Side ? Camera.SideYaw : Camera.FrontYaw);
             PlayButton.Click += (s, e) => Playing = !Playing;
-            timer.Tick += (s, e) =>
-            {
-                int n = (int)Math.Floor(clock.Elapsed.TotalSeconds * SlotTiming.GameFps * Speed - played + 1e-9);
-                if (n <= 0) return;
-                played += n;
-                if (Advance != null) Advance(n);
-            };
+            timer.Tick += (s, e) => PlayTick();
             body.Controls.Add(grid);
             body.Controls.Add(Flat);
             Controls.Add(body);
@@ -100,10 +143,14 @@ namespace MovesetMapper.Gui
             if (!Renderer3DWorks()) Fallback("The 3D view isn't available here (" + selfTestError + "): showing the skeletons in 2D.");
         }
 
+        static Label Small(string t) { return new Label { Text = t, AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 6, 0, 0) }; }
+        static Control Spacer() { return new Label { Width = 10, AutoSize = false }; }
+
         public ModelView[] Views { get { return new[] { SourceView, BaseView, MappedView }; } }
 
         public string Mode { get { return ShowBox.SelectedItem as string ?? ShowBoth; } set { ShowBox.SelectedItem = value; } }
         public bool Use3D { get { return Mode != Show2D; } }
+        public bool Linked { get { return LinkBox.Checked; } set { LinkBox.Checked = value; } }
 
         void Layout3D()
         {
@@ -113,8 +160,9 @@ namespace MovesetMapper.Gui
             grid.SuspendLayout();
             grid.Controls.Clear();
             grid.ColumnStyles.Clear();
-            var show = Mode == ShowSource ? new[] { SourceView } : Mode == ShowBase ? new[] { BaseView } :
-                       Mode == ShowAll ? new[] { SourceView, BaseView, MappedView } : new[] { SourceView, BaseView };
+            var show = Mode == ShowSource ? new[] { sourceCol } : Mode == ShowBase ? new[] { baseCol } :
+                       Mode == ShowAll ? new[] { sourceCol, baseCol, mappedCol } : new[] { sourceCol, baseCol };
+            foreach (var c in new[] { sourceCol, baseCol, mappedCol }) c.Visible = show.Contains(c);
             grid.ColumnCount = show.Length;
             for (int i = 0; i < show.Length; i++)
             {
@@ -141,24 +189,96 @@ namespace MovesetMapper.Gui
             Layout3D();
         }
 
+        bool playing;
         public bool Playing
         {
-            get { return timer.Enabled; }
+            get { return playing; }
             set
             {
-                if (value && !timer.Enabled) { clock.Reset(); played = 0; clock.Start(); }
-                if (!value) clock.Stop();
+                if (value && !playing)
+                {
+                    playing = true;
+                    // each side from the frame it shows; from the start again when play without loop ended on its last frame
+                    double now = Now();
+                    int f = StartOf(PlayTotal(), PlayFrame());
+                    Clock.Restart(f, now, Speed);
+                    if (f != PlayFrame() && Play != null) Play(f);
+                    int b = StartOf(BaseTotal(), BaseFrame());
+                    BaseClock.Restart(b, now, BaseSpeed);
+                    if (!Linked && b != BaseFrame() && BasePlay != null) BasePlay(b);
+                }
+                playing = value;
                 timer.Enabled = value;
                 PlayButton.Text = value ? "Pause" : "Play";
             }
         }
 
-        /// <summary>The viewing speed: 1 plays 60 game frames a second.</summary>
+        int StartOf(int total, int frame)
+        {
+            total = Math.Max(1, total);
+            int f = Math.Max(0, Math.Min(total - 1, frame));
+            return !LoopBox.Checked && f >= total - 1 ? 0 : f;
+        }
+
+        /// <summary>A timer tick: each clock's game frame now, shown (the page's Play / BasePlay handlers); without loop, a
+        /// side holds its last frame and play stops once both have ended. A tick never runs inside another (a frame that
+        /// pumps messages), and a failure stops play before it's reported, so it can't repeat on every tick.</summary>
+        public void PlayTick()
+        {
+            if (!playing || ticking) return;
+            ticking = true;
+            try
+            {
+                double now = Now();
+                Clock.Total = Math.Max(1, PlayTotal());
+                Clock.Loop = LoopBox.Checked;
+                int f = Clock.FrameAt(now);
+                bool ended = Clock.Ended;
+                int b = -1;
+                if (!Linked)
+                {
+                    BaseClock.Total = Math.Max(1, BaseTotal());
+                    BaseClock.Loop = LoopBox.Checked;
+                    b = BaseClock.FrameAt(now);
+                    ended = ended && BaseClock.Ended;
+                }
+                if (ended) Playing = false;
+                if (Play != null) Play(f);
+                if (b >= 0 && BasePlay != null) BasePlay(b);
+            }
+            catch (Exception) { Playing = false; throw; }
+            finally { ticking = false; }
+        }
+
+        /// <summary>The user moved the clip's frame (a click, a key, a button, another piece or slot, an edit) or changed
+        /// its speed or the loop while playing: the clip plays on from the frame shown. Ignored inside a tick, so nothing
+        /// the page does while showing a frame can move the clock.</summary>
+        public void Rebase()
+        {
+            if (!playing || ticking) return;
+            int total = Math.Max(1, PlayTotal());
+            Clock.Restart(Math.Max(0, Math.Min(total - 1, PlayFrame())), Now(), Speed);
+        }
+
+        /// <summary>The same for the base's clock (its frame moved, its speed changed).</summary>
+        public void RebaseBase()
+        {
+            if (!playing || ticking) return;
+            int total = Math.Max(1, BaseTotal());
+            BaseClock.Restart(Math.Max(0, Math.Min(total - 1, BaseFrame())), Now(), BaseSpeed);
+        }
+
+        /// <summary>The viewing speeds: 1 plays 60 game frames a second. The base's is the clip's while linked.</summary>
         public double Speed { get { return SpeedValues[Math.Max(0, SpeedBox.SelectedIndex)]; } }
+        public double BaseSpeed { get { return Linked ? Speed : SpeedValues[Math.Max(0, BaseSpeedBox.SelectedIndex)]; } }
 
         readonly ToolTip hitboxTip = new ToolTip { AutoPopDelay = 30000 };
         /// <summary>The hitbox checkbox's tooltip: what the data says it isn't sure of.</summary>
-        public string HitboxNote { get { return hitboxTip.GetToolTip(HitboxBox); } set { hitboxTip.SetToolTip(HitboxBox, value ?? ""); } }
+        public string HitboxNote
+        {
+            get { return hitboxTip.GetToolTip(HitboxBox); }
+            set { if ((value ?? "") != HitboxNote) hitboxTip.SetToolTip(HitboxBox, value ?? ""); }     // not on every frame played
+        }
 
         public void RaiseSeek(string what) { if (Seek != null) Seek(what); }
 

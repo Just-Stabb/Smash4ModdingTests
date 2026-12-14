@@ -10,8 +10,11 @@ using MovesetMapper.Fbx;
 namespace MovesetMapper.Gui
 {
     /// <summary>Tab 3: the slot list (the base's motions grouped, named as Sm4shCommand names their scripts; undecided ones
-    /// highlighted) and the selected slot's editor: keep the base's animation, or source clip pieces (each trimmed on a
-    /// timeline), the length, facing turn, body height, last-frame hold and notes.</summary>
+    /// highlighted; slot actions under "Slots") and the selected slot's editor: what the slot uses (undecided, the base's
+    /// animation, source clips) over the preview, which takes most of the page (the clip and the base fighter side by
+    /// side, each with its own speed and hitboxes), the timeline and the result under it, and the editors grouped in tabs:
+    /// Clip (the pieces, each trimmed), Motion rate (the clip's rates), Base fighter (its motion, script and hit frames),
+    /// Output (length, hold, facing turn, body height) and Notes.</summary>
     public class MovesetPage : UserControl
     {
         readonly MainForm main;
@@ -19,6 +22,13 @@ namespace MovesetMapper.Gui
         public readonly TextBox Filter = new TextBox { Width = 150 };
         public readonly CheckBox UndecidedOnly = new CheckBox { Text = "undecided only", AutoSize = true };
         public readonly Label Header = new Label { AutoSize = true, Font = new Font(SystemFonts.DefaultFont.FontFamily, 11f, FontStyle.Bold) };
+        public readonly Button SlotsButton = new Button { Text = "Slots \u25BE", AutoSize = true };
+        public readonly ContextMenuStrip SlotsMenu = new ContextMenuStrip();
+        public readonly TabControl EditorTabs = new TabControl { Dock = DockStyle.Fill };
+        public readonly TabPage ClipTab = new TabPage("Clip"), RateTab = new TabPage("Motion rate"), BaseTab = new TabPage("Base fighter"),
+                               OutputTab = new TabPage("Output"), NotesTab = new TabPage("Notes");
+        public readonly Label BaseInfo = new Label { Dock = DockStyle.Fill, Padding = new Padding(4) };
+        readonly SplitContainer previewSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, FixedPanel = FixedPanel.Panel2 };
         public readonly Label SubHeader = new Label { AutoSize = true, ForeColor = Color.DimGray };
         public readonly RadioButton UseNone = new RadioButton { Text = "Undecided", AutoSize = true };
         public readonly RadioButton UseBase = new RadioButton { Text = "Keep the base animation", AutoSize = true };
@@ -34,7 +44,7 @@ namespace MovesetMapper.Gui
         public readonly NumericUpDown YawBox = new NumericUpDown { Width = 70, Minimum = -180, Maximum = 180, DecimalPlaces = 1 };
         public readonly CheckBox HeightOn = new CheckBox { Text = "hold the hips at", AutoSize = true };
         public readonly NumericUpDown HeightBox = new NumericUpDown { Width = 70, Minimum = -1000, Maximum = 1000, DecimalPlaces = 2, Increment = 0.1m };
-        public readonly Label Result = new Label { AutoSize = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold) };
+        public readonly Label Result = new Label { Dock = DockStyle.Top, Height = 20, AutoEllipsis = true, Font = new Font(SystemFonts.DefaultFont, FontStyle.Bold), Padding = new Padding(2, 3, 0, 0) };
         public readonly TextBox Notes = new TextBox { Multiline = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, AcceptsReturn = true };
         public readonly PreviewPanel Preview = new PreviewPanel(true, true) { Dock = DockStyle.Fill };
         // the motion rates
@@ -47,12 +57,25 @@ namespace MovesetMapper.Gui
         public readonly ComboBox RatesFromBox = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 330 };
         public const string RatesNone = "none / manual";
         readonly Panel editor = new Panel { Dock = DockStyle.Fill };
-        readonly Panel sourcePanel = new Panel { Dock = DockStyle.Top, Height = 610 };
+        Control[] sourceOnly = new Control[0];
+        readonly ToolTip tips = new ToolTip { AutoPopDelay = 30000 };
         public SlotInfo Current { get; private set; }
         /// <summary>The game frame shown (60 a second; 0 .. the slot's Total - 1).</summary>
         public int GameFrame { get; private set; }
         /// <summary>The slot's timing (null: not a source slot with clips).</summary>
         public SlotTiming Timing { get; private set; }
+        int baseGame;
+        /// <summary>The base fighter's game frame shown (its own clock's; linked: the clip's point of the slot).</summary>
+        public int BaseGame { get { return Preview.Linked ? BaseGameOf(GameFrame) : Math.Max(0, Math.Min(BaseGameFrames - 1, baseGame)); } }
+        /// <summary>The game frames the base's move lasts (its script's run, else its motion's frames).</summary>
+        public int BaseGameFrames
+        {
+            get
+            {
+                if (Current == null || !Current.Frames.HasValue) return 1;
+                return main.Project.Base != null ? main.Project.Base.GameFrames(Current) : Math.Max(1, Current.Frames.Value);
+            }
+        }
         bool following;
         bool loading;
 
@@ -61,87 +84,108 @@ namespace MovesetMapper.Gui
         public MovesetPage(MainForm main)
         {
             this.main = main;
-            Padding = new Padding(6);
+            Padding = new Padding(4);
             var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
 
-            // ---- the slot list
-            var filterRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
+            // ---- the slot list (its actions under "Slots")
+            var filterRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
             filterRow.Controls.Add(new Label { Text = "Find:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
+            Filter.Width = 110;
             filterRow.Controls.Add(Filter);
             filterRow.Controls.Add(UndecidedOnly);
             Filter.TextChanged += (s, e) => Rebuild();
             UndecidedOnly.CheckedChanged += (s, e) => Rebuild();
-            var listButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 66 };
-            var newSlot = new Button { Text = "New slot...", AutoSize = true };
-            var delSlot = new Button { Text = "Remove new slot", AutoSize = true };
-            var keepRest = new Button { Text = "Keep base for undecided", AutoSize = true };
-            newSlot.Click += (s, e) => NewSlotDialog();
-            delSlot.Click += (s, e) =>
-            {
-                if (Current != null && Current.IsNew) { main.Project.RemoveNewSlot(Current); Current = null; main.MarkDirty(); Rebuild(); }
-            };
-            keepRest.Click += (s, e) => KeepBaseForUndecided();
-            listButtons.Controls.AddRange(new Control[] { newSlot, delSlot, keepRest });
+            var listButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 34 };
+            SlotsMenu.Items.Add("New slot...", null, (s, e) => NewSlotDialog());
+            SlotsMenu.Items.Add("Remove this new slot", null, (s, e) => RemoveNewSlot());
+            SlotsMenu.Items.Add("Keep the base for every undecided slot", null, (s, e) => KeepBaseForUndecided());
+            SlotsButton.Click += (s, e) => SlotsMenu.Show(SlotsButton, new Point(0, SlotsButton.Height));
+            listButtons.Controls.Add(SlotsButton);
             Slots.AfterSelect += (s, e) => { var si = e.Node.Tag as SlotInfo; if (si != null) Select(si); };
             split.Panel1.Controls.Add(Slots);
             split.Panel1.Controls.Add(filterRow);
             split.Panel1.Controls.Add(listButtons);
 
-            // ---- the editor
-            var head = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 46, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-            head.Controls.Add(Header);
-            head.Controls.Add(SubHeader);
-            var useRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 28 };
+            // ---- the slot's header: its name, its base motion, what it uses
+            var head = new Panel { Dock = DockStyle.Top, Height = 46 };
+            var names = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+            names.Controls.Add(Header);
+            names.Controls.Add(SubHeader);
+            var useRow = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Padding = new Padding(0, 4, 0, 0) };
+            useRow.Controls.Add(new Label { Text = "Use:", AutoSize = true, Padding = new Padding(0, 5, 0, 0) });
+            UseBase.Text = "the base's animation";
+            UseSource.Text = "source clips";
             useRow.Controls.AddRange(new Control[] { UseNone, UseBase, UseSource });
             foreach (var r in new[] { UseNone, UseBase, UseSource }) r.CheckedChanged += (s, e) => { if (((RadioButton)s).Checked) UseChanged(); };
+            head.Controls.Add(names);
+            head.Controls.Add(useRow);
 
-            var clipsBox = new GroupBox { Text = "Clips (joined in order; frames 0 = the clip's first frame, last included)", Dock = DockStyle.Top, Height = 230 };
+            // ---- Clip: the pieces (joined in order), the picker, the trim
             foreach (var c in new[] { "#", "Source", "Clip", "First", "Last", "Frames" })
-                Pieces.Columns.Add(c, c == "Clip" ? 170 : c == "Source" ? 90 : c == "#" ? 28 : 50);
+                Pieces.Columns.Add(c, c == "Clip" ? 200 : c == "Source" ? 110 : c == "#" ? 28 : 56);
+            Pieces.Dock = DockStyle.Fill;
             Pieces.SelectedIndexChanged += (s, e) => ShowPiece();
-            var addRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
-            var add = new Button { Text = "Add", Width = 64 };
+            var clipRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
+            var add = new Button { Text = "Add", Width = 60 };
             var remove = new Button { Text = "Remove", Width = 64 };
-            var up = new Button { Text = "Up", Width = 64 };
-            var down = new Button { Text = "Down", Width = 64 };
+            var up = new Button { Text = "Up", Width = 44 };
+            var down = new Button { Text = "Down", Width = 50 };
             add.Click += (s, e) => AddPiece();
             remove.Click += (s, e) => RemovePiece();
             up.Click += (s, e) => MovePiece(-1);
             down.Click += (s, e) => MovePiece(1);
-            addRow.Controls.AddRange(new Control[] { ClipPicker, add, remove, up, down });
-            var trimRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
-            trimRow.Controls.Add(new Label { Text = "First:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            trimRow.Controls.Add(FirstBox);
-            trimRow.Controls.Add(new Label { Text = "Last:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            trimRow.Controls.Add(LastBox);
-            trimRow.Controls.Add(new Label { Text = "(drag the blue handles; click to show a frame)", AutoSize = true, ForeColor = Color.Gray, Padding = new Padding(0, 6, 0, 0) });
+            clipRow.Controls.AddRange(new Control[] { ClipPicker, add, remove, up, down, Gap(), Caption("First:"), FirstBox, Caption("Last:"), LastBox });
+            tips.SetToolTip(Pieces, "The clips, joined in order. Frames: the clip's own numbers (0 = its first frame), the last included.");
+            tips.SetToolTip(FirstBox, "The first frame used (or drag the timeline's left handle)");
+            tips.SetToolTip(LastBox, "The last frame used (or drag the timeline's right handle)");
             FirstBox.ValueChanged += (s, e) => TrimChanged((int)FirstBox.Value, -1);
             LastBox.ValueChanged += (s, e) => TrimChanged(-1, (int)LastBox.Value);
             Timeline.RangeChanged += (s, e) => TrimChanged(Timeline.First, Timeline.Last);
             Timeline.CurrentChanged += (s, e) => TimelineClicked();
             Timeline.Seek += SeekTo;
-            clipsBox.Controls.Add(trimRow);
-            clipsBox.Controls.Add(Timeline);
-            clipsBox.Controls.Add(Pieces);
-            clipsBox.Controls.Add(addRow);
+            tips.SetToolTip(Timeline, "The selected clip: drag the blue handles to trim, click to show a frame. The rates (band), the game frames (ticks), " +
+                                      "the clip's hit frames (red) and the base fighter's (blue, at the same point of the slot).");
+            ClipTab.Controls.Add(Pieces);
+            ClipTab.Controls.Add(clipRow);
 
-            var timing = new GroupBox { Text = "Length, facing and height", Dock = DockStyle.Top, Height = 98 };
-            var t1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
+            // ---- Motion rate: the clip's rates (the slot's: ME_ANM_SPEED_SET-like)
+            foreach (var c in new[] { "From frame", "Rate", "Origin" }) RateList.Columns.Add(c, c == "Origin" ? 190 : 66);
+            RateList.Dock = DockStyle.Left;   // the list beside the boxes, so a short window still shows its rows
+            RateList.Width = 340;
+            RateList.SelectedIndexChanged += (s, e) => RateSelected();
+            var r0 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
+            r0.Controls.AddRange(new Control[] { Caption("Rates from:"), RatesFromBox, RateFill });
+            RatesFromBox.SelectedIndexChanged += (s, e) => RatesFromChanged();
+            var r1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
+            r1.Controls.AddRange(new Control[] { Caption("From:"), RateFromBox, Caption("rate:"), RateValueBox, RateAdd, RateChange, RateRemove, RateAddAtPlayhead });
+            RateFill.Text = "Fill from the clip's data";
+            tips.SetToolTip(RateList, "Like ME_ANM_SPEED_SET: from a source frame on, the clips play this many times as fast. Frames count as First / Last do " +
+                "(the clip's own numbers); with several clips they go on across the joined clips. The first row starts at the first frame; before " +
+                "any row the rate is 1. A fixed length keeps the rates' shape and scales every rate by one factor to fit it. These are the " +
+                "clip's (the slot's) rates: the base fighter's own rate is its script's (Set_Frame_Duration), read only.");
+            RateAdd.Click += (s, e) => AddRate((int)RateFromBox.Value, (double)RateValueBox.Value);
+            RateAddAtPlayhead.Click += (s, e) => AddRateAtPlayhead();
+            RateChange.Click += (s, e) => ChangeRate();
+            RateRemove.Click += (s, e) => RemoveRate();
+            RateFill.Click += (s, e) => FillRatesFromData();
+            var rateSide = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 0, 0) };
+            rateSide.Controls.Add(r1);
+            rateSide.Controls.Add(r0);
+            RateTab.Controls.Add(RateList);
+            RateTab.Controls.Add(rateSide);
+            rateSide.BringToFront();
+
+            // ---- Base fighter: its motion, script, game frames and hit frames (its speed and hitboxes: over its view)
+            BaseTab.Controls.Add(BaseInfo);
+
+            // ---- Output: length, hold, facing, height
+            var t1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
             LengthMode.Items.AddRange(new object[] { "the source's length", "match the base motion", "a number of frames:" });
-            t1.Controls.Add(new Label { Text = "Length:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            t1.Controls.Add(LengthMode);
-            t1.Controls.Add(LengthFrames);
-            t1.Controls.Add(new Label { Text = " Hold the last frame:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            t1.Controls.Add(HoldBox);
-            var t2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
-            t2.Controls.Add(new Label { Text = "Facing turn (yaw):", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            t2.Controls.Add(YawDefault);
-            t2.Controls.Add(YawBox);
-            t2.Controls.Add(new Label { Text = "  Body height:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            t2.Controls.Add(HeightOn);
-            t2.Controls.Add(HeightBox);
-            timing.Controls.Add(t2);
-            timing.Controls.Add(t1);
+            t1.Controls.AddRange(new Control[] { Caption("Length:"), LengthMode, LengthFrames, Gap(), Caption("Hold the last frame:"), HoldBox });
+            var t2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
+            t2.Controls.AddRange(new Control[] { Caption("Facing turn (yaw):"), YawDefault, YawBox, Gap(), Caption("Body height:"), HeightOn, HeightBox });
+            OutputTab.Controls.Add(t2);
+            OutputTab.Controls.Add(t1);
             LengthMode.SelectedIndexChanged += (s, e) => Edit(en =>
             {
                 en.Length = LengthMode.SelectedIndex == 1 ? "base" : LengthMode.SelectedIndex == 2 ? "frames" : "source";
@@ -154,74 +198,68 @@ namespace MovesetMapper.Gui
             HeightOn.CheckedChanged += (s, e) => Edit(en => en.Height = HeightOn.Checked ? (double?)HeightBox.Value : null);
             HeightBox.ValueChanged += (s, e) => { if (!loading && !HeightOn.Checked) { loading = true; HeightOn.Checked = true; loading = false; } Edit(en => en.Height = (double)HeightBox.Value); };
 
-            var resultRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40 };
-            Result.MaximumSize = new Size(540, 0);
-            resultRow.Controls.Add(Result);
-
-            // ---- the motion rates
-            var ratesBox = new GroupBox { Text = "Motion rate (like ME_ANM_SPEED_SET: from a source frame on, the clips play this many times as fast)", Dock = DockStyle.Top, Height = 240 };
-            foreach (var c in new[] { "From frame", "Rate", "Origin" }) RateList.Columns.Add(c, c == "Origin" ? 250 : 80);
-            RateList.SelectedIndexChanged += (s, e) => RateSelected();
-            var r0 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
-            r0.Controls.Add(new Label { Text = "Rates from:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            r0.Controls.Add(RatesFromBox);
-            RatesFromBox.SelectedIndexChanged += (s, e) => RatesFromChanged();
-            var r1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
-            r1.Controls.Add(new Label { Text = "From:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            r1.Controls.Add(RateFromBox);
-            r1.Controls.Add(new Label { Text = "rate:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });
-            r1.Controls.Add(RateValueBox);
-            r1.Controls.AddRange(new Control[] { RateAdd, RateChange, RateRemove });
-            var r2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30 };
-            r2.Controls.AddRange(new Control[] { RateAddAtPlayhead, RateFill });
-            var rateHelp = new Label { Dock = DockStyle.Top, Height = 60, ForeColor = Color.DimGray, Text =
-                "Frames count as First / Last do (the clip's own numbers); with several clips they go on across the joined clips. " +
-                "The first row starts at the first frame; before any row the rate is 1. A fixed length keeps the rates' shape and " +
-                "scales every rate by one factor to fit it." };
-            RateAdd.Click += (s, e) => AddRate((int)RateFromBox.Value, (double)RateValueBox.Value);
-            RateAddAtPlayhead.Click += (s, e) => AddRateAtPlayhead();
-            RateChange.Click += (s, e) => ChangeRate();
-            RateRemove.Click += (s, e) => RemoveRate();
-            RateFill.Click += (s, e) => FillRatesFromData();
-            ratesBox.Controls.Add(rateHelp);
-            ratesBox.Controls.Add(r2);
-            ratesBox.Controls.Add(r1);
-            ratesBox.Controls.Add(RateList);
-            ratesBox.Controls.Add(r0);
-
-            sourcePanel.Controls.Add(resultRow);
-            sourcePanel.Controls.Add(ratesBox);
-            sourcePanel.Controls.Add(timing);
-            sourcePanel.Controls.Add(clipsBox);
-
-            var notesBox = new GroupBox { Text = "Notes (anything that isn't an animation: charging, holding, stances, command grabs, multi-part specials ...)", Dock = DockStyle.Top, Height = 170 };
-            notesBox.Controls.Add(Notes);
+            // ---- Notes
+            NotesTab.Controls.Add(Notes);
             Notes.Dock = DockStyle.Fill;
-            Notes.MinimumSize = new Size(100, 120);       // (Mono keeps a multiline box one line high otherwise)
+            Notes.MinimumSize = new Size(100, 60);        // (Mono keeps a multiline box one line high otherwise)
+            tips.SetToolTip(Notes, "Anything that isn't an animation: charging, holding, stances, command grabs, multi-part specials ...");
             Notes.TextChanged += (s, e) => Edit(en => en.Notes = Notes.Text, false);
+            EditorTabs.TabPages.AddRange(new[] { ClipTab, RateTab, BaseTab, OutputTab, NotesTab });
+            sourceOnly = new Control[] { clipRow, Pieces, RateList, r0, r1, t1, t2 };
 
-            var left = new Panel { Dock = DockStyle.Left, Width = 560, AutoScroll = true };
-            left.Controls.Add(notesBox);
-            left.Controls.Add(sourcePanel);
-            left.Controls.Add(useRow);
-            left.Controls.Add(head);
-            var right = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 0, 0) };
-            var prevRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 26 };
-            prevRow.Controls.Add(new Label { Text = "Preview in game frames (60 a second): the clips as the slot plays them, the base at the same point (drag: turn, right-drag: move, wheel: zoom)", AutoSize = true, ForeColor = Color.DimGray, Padding = new Padding(0, 4, 0, 0) });
-            Preview.Advance += n => Advance(n);
+            // ---- the preview over the timeline, the result and the tabs
+            Preview.PlayTotal = () => TotalFrames;
+            Preview.PlayFrame = () => GameFrame;
+            Preview.BaseTotal = () => BaseGameFrames;
+            Preview.BaseFrame = () => BaseGame;
+            Preview.Play += ShowGameFrame;
+            Preview.BasePlay += ShowBaseGameFrame;
             Preview.Seek += SeekTo;
             Preview.Changed += (s, e) => UpdatePreview();
-            right.Controls.Add(Preview);
-            right.Controls.Add(prevRow);
-            editor.Controls.Add(right);
-            editor.Controls.Add(left);
+            previewSplit.Panel1.Controls.Add(Preview);
+            var bottom = previewSplit.Panel2;
+            bottom.Controls.Add(EditorTabs);
+            bottom.Controls.Add(Result);
+            bottom.Controls.Add(Timeline);
+            previewSplit.Panel1MinSize = 200;
+            previewSplit.Panel2MinSize = 150;
+            editor.Controls.Add(previewSplit);
+            editor.Controls.Add(head);
             split.Panel2.Controls.Add(editor);
             Controls.Add(split);
-            split.Panel1MinSize = 200;
-            // the list's width once the page has its size (set earlier, it is clamped to the size the split had then)
+            split.Panel1MinSize = 180;
+            // the list's width and the editor's height once the page has its size (set earlier, they are clamped to the size
+            // the splits had then): the preview gets the rest
             bool placed = false;
-            split.SizeChanged += (s, e) => { if (!placed && split.Width > 700) { placed = true; split.SplitterDistance = 300; } };
+            split.SizeChanged += (s, e) => { if (!placed && split.Width > 700) { placed = true; split.SplitterDistance = split.Width >= 1400 ? 300 : 250; } };
+            previewSplit.SizeChanged += (s, e) => PlaceEditor();
             ShowSlot();
+        }
+
+        int editorHeight = -1;
+
+        /// <summary>The editor under the preview: 270 pixels (less in a small window), the preview the rest.</summary>
+        void PlaceEditor()
+        {
+            int h = previewSplit.Height;
+            if (h < previewSplit.Panel1MinSize + previewSplit.Panel2MinSize + 10) return;
+            int want = editorHeight > 0 ? editorHeight : Math.Max(previewSplit.Panel2MinSize, Math.Min(270, h * 2 / 5));
+            int d = Math.Max(previewSplit.Panel1MinSize, h - want - previewSplit.SplitterWidth);
+            if (Math.Abs(previewSplit.SplitterDistance - d) > 1) previewSplit.SplitterDistance = d;
+        }
+
+        static Label Caption(string t) { return new Label { Text = t, AutoSize = true, Padding = new Padding(0, 6, 0, 0) }; }
+        static Control Gap() { return new Label { Width = 14, AutoSize = false }; }
+
+        /// <summary>Shows an editor tab: "clip", "rate", "base", "output", "notes".</summary>
+        public void ShowTab(string which)
+        {
+            EditorTabs.SelectedTab = which == "rate" ? RateTab : which == "base" ? BaseTab : which == "output" ? OutputTab : which == "notes" ? NotesTab : ClipTab;
+        }
+
+        void RemoveNewSlot()
+        {
+            if (Current != null && Current.IsNew) { main.Project.RemoveNewSlot(Current); Current = null; main.MarkDirty(); Rebuild(); }
         }
 
         // ------------------------------------------------------------ the list
@@ -365,6 +403,8 @@ namespace MovesetMapper.Gui
             FillPieces(0);
             loading = false;
             GameFrame = 0;
+            baseGame = 0;
+            Preview.RebaseBase();
             UpdateEnabled();
             UpdateResult();
             FillRates(-1);
@@ -390,7 +430,7 @@ namespace MovesetMapper.Gui
 
         void UpdateEnabled()
         {
-            sourcePanel.Enabled = UseSource.Checked;
+            foreach (var c in sourceOnly) c.Enabled = UseSource.Checked;
             LengthFrames.Enabled = LengthMode.SelectedIndex == 2;
         }
 
@@ -422,8 +462,31 @@ namespace MovesetMapper.Gui
 
         static string Num(double d) { return d.ToString("0.##", CultureInfo.InvariantCulture); }
 
+        /// <summary>The Base fighter tab: the slot's base motion, its script's run and hit frames.</summary>
+        void UpdateBaseInfo()
+        {
+            var b = main.Project.Base;
+            if (Current == null || b == null) { BaseInfo.Text = b == null ? "No base fighter loaded (1. Project)." : ""; return; }
+            if (!Current.Frames.HasValue) { BaseInfo.Text = "A new slot: the base fighter has no motion for it."; return; }
+            var lines = new List<string> { string.Format("Motion: {0}/{1}, {2} frames.", Current.Folder, Current.Key, Current.Frames) };
+            var run = b.ScriptFrames(Current);
+            if (b.ScriptPath == null) lines.Add("No script folder (script/animcmd/body): no hitboxes.");
+            else if (run == null) lines.Add("Game script " + Current.Script + ": " + (Current.HasScript ? "can't be run (" + b.ScriptProblem + ")" : "none in game.bin") + ".");
+            else
+            {
+                var hits = b.HitFrames(Current);
+                lines.Add(string.Format("Game script {0}: {1} game frames as Sm4shCommand's Hitbox Viewer runs it (to the motion's last frame).", Current.Script, run.Count));
+                lines.Add(hits.Count == 0 ? "No hitboxes." : "Hitboxes on game frames " + string.Join(", ", hits.Select(h => h[0] == h[1] ? h[0].ToString() : h[0] + "-" + h[1])) +
+                    " (0-based; the blue bars on the timeline; drawn on the base view, \"hitboxes\" above it).");
+            }
+            if (BaseFighter.EventsProblem != null) lines.Add(BaseFighter.EventsProblem);
+            lines.Add("Its playback speed is over its view; \"link base to clip\" puts it on the clip's clock.");
+            BaseInfo.Text = string.Join("\n", lines);
+        }
+
         void UpdateResult()
         {
+            UpdateBaseInfo();
             var e = Entry(false);
             Timing = e != null && e.Use == "source" && e.Pieces.Any(p => p.Count > 0) ? main.Project.Timing(e, Current.Frames) : null;
             if (Timing != null) GameFrame = Math.Max(0, Math.Min(GameFrame, Math.Max(0, Timing.Total - 1)));
@@ -467,7 +530,7 @@ namespace MovesetMapper.Gui
             ShowPiece();
         }
 
-        void RemovePiece()
+        public void RemovePiece()
         {
             var e = Entry(false);
             if (e == null || Pieces.SelectedIndices.Count == 0) return;
@@ -513,7 +576,7 @@ namespace MovesetMapper.Gui
             var p = SelectedPiece;
             var clip = p == null ? null : main.Project.Clip(p.Source, p.Clip);
             // no clip: the timeline runs over the base motion (its preview plays it)
-            Timeline.Frames = clip != null ? clip.Frames : Current != null && Current.Frames.HasValue ? Math.Max(1, Current.Frames.Value) : 1;
+            Timeline.Frames = clip != null ? clip.Frames : BaseGameFrames;
             Timeline.First = p != null ? p.First : 0;
             Timeline.Last = p != null ? p.Last : 0;
             Timeline.Current = p != null ? p.First : 0;
@@ -538,7 +601,7 @@ namespace MovesetMapper.Gui
         /// <summary>The game frames the slot plays (the base motion's when there is no clip).</summary>
         public int TotalFrames
         {
-            get { return Timing != null ? Math.Max(1, Timing.Total) : Current != null && Current.Frames.HasValue ? Math.Max(1, Current.Frames.Value) : 1; }
+            get { return Timing != null ? Math.Max(1, Timing.Total) : BaseGameFrames; }
         }
 
         /// <summary>A click on the timeline: the first game frame that shows that clip frame.</summary>
@@ -583,11 +646,26 @@ namespace MovesetMapper.Gui
             UpdatePreview();
         }
 
-        /// <summary>The frame buttons and keys: "home", "back", "forward", "end" (a game frame each).</summary>
+        /// <summary>Shows a game frame of the base fighter (its own clock; ignored while linked).</summary>
+        public void ShowBaseGameFrame(int b)
+        {
+            if (Preview.Linked) return;
+            baseGame = Math.Max(0, Math.Min(BaseGameFrames - 1, b));
+            Preview.RebaseBase();
+            UpdatePreview();
+        }
+
+        /// <summary>The frame buttons and keys: "home", "back", "forward", "end" (a game frame each, the clip's and the
+        /// base's: each on its own game frames).</summary>
         public void SeekTo(string what)
         {
-            int g = what == "home" ? 0 : what == "end" ? TotalFrames - 1 : what == "back" ? GameFrame - 1 : what == "forward" ? GameFrame + 1 : GameFrame;
-            ShowGameFrame(g);
+            Func<int, int, int> to = (cur, total) => what == "home" ? 0 : what == "end" ? total - 1 : what == "back" ? cur - 1 : what == "forward" ? cur + 1 : cur;
+            if (!Preview.Linked)
+            {
+                baseGame = Math.Max(0, Math.Min(BaseGameFrames - 1, to(BaseGame, BaseGameFrames)));
+                Preview.RebaseBase();
+            }
+            ShowGameFrame(to(GameFrame, TotalFrames));
         }
 
         void TrimChanged(int first, int last)
@@ -728,16 +806,38 @@ namespace MovesetMapper.Gui
         }
 
         // ------------------------------------------------------------ the preview
-        /// <summary>The base motion's frame shown with the game frame: the same game frame when the length is the base's
-        /// (or there is no clip), else the same point of the slot (proportional).</summary>
+        /// <summary>The base's game frame at the same point of the slot as the clip's game frame g (linked play, the
+        /// timeline's base row): the same game frame when the length is the base's (or there is no clip), else the same
+        /// point of the slot (proportional).</summary>
+        public int BaseGameOf(int g)
+        {
+            if (Current == null || !Current.Frames.HasValue || Current.Frames <= 0) return 0;
+            int n = BaseGameFrames;
+            var e = Entry(false);
+            if (Timing == null || (e != null && e.Length == "base")) return Math.Max(0, Math.Min(g, n - 1));
+            double u = TotalFrames > 1 ? g / (double)(TotalFrames - 1) : 0;
+            return (int)Math.Round(Math.Max(0, Math.Min(1, u)) * (n - 1));
+        }
+
+        /// <summary>The other way: the slot's game frame at the same point as the base's game frame b (-1: past the slot's
+        /// end): the same game frame when the length is the base's (or there is no clip), else proportional (a short
+        /// window of the base's always lands on at least one game frame of the slot).</summary>
+        public int SlotGameOf(int b)
+        {
+            int n = BaseGameFrames, total = TotalFrames;
+            var e = Entry(false);
+            if (Timing == null || (e != null && e.Length == "base")) return b <= total - 1 ? Math.Max(0, b) : -1;
+            double u = n > 1 ? b / (double)(n - 1) : 0;
+            return (int)Math.Round(Math.Max(0, Math.Min(1, u)) * (total - 1));
+        }
+
+        /// <summary>The base motion's frame shown: its script's anim frame on the base's game frame (Set_Frame_Duration
+        /// and the like count), else that game frame.</summary>
         public float BaseFrame()
         {
             if (Current == null || !Current.Frames.HasValue || Current.Frames <= 0) return 0;
-            int b = Current.Frames.Value;
-            var e = Entry(false);
-            if (Timing == null || (e != null && e.Length == "base")) return Math.Min(GameFrame, b - 1);
-            double u = TotalFrames > 1 ? GameFrame / (double)(TotalFrames - 1) : 0;
-            return (float)Math.Round(Math.Max(0, Math.Min(1, u)) * (b - 1));
+            if (main.Project.Base == null) return Math.Min(BaseGame, Current.Frames.Value - 1);
+            return main.Project.Base.AnimFrame(Current, BaseGame);
         }
 
         /// <summary>The timeline's rate band, change markers, game-frame ticks, hit bars, playhead and readout.</summary>
@@ -748,10 +848,32 @@ namespace MovesetMapper.Gui
             Timeline.GameTicks.Clear();
             Timeline.Hits.Clear();
             Timeline.Cancels.Clear();
+            Timeline.BaseHits.Clear();
             Timeline.Playhead = double.NaN;
             var p = SelectedPiece;
             int ti = TimingPiece(p);
             var e = Entry(false);
+            var baseHits = main.Project.Base != null && Current != null && Current.Frames.HasValue ? main.Project.Base.HitFrames(Current) : new List<int[]>();
+            if (Timing == null)
+            {
+                // no clip: the timeline is the base's game frames
+                foreach (var h in baseHits) Timeline.BaseHits.Add(Tuple.Create((double)h[0], (double)h[1], "base " + (h[0] == h[1] ? "g" + h[0] : "g" + h[0] + "-" + h[1])));
+            }
+            else if (ti >= 0)
+            {
+                // the base's hit frames at the same point of the slot as the clip (SlotGameOf), on this piece's clip frames
+                var t0 = Timing;
+                foreach (var h in baseHits)
+                {
+                    int ga = SlotGameOf(h[0]), gb = Math.Max(ga, SlotGameOf(h[1]));
+                    if (ga < 0) continue;
+                    var on = Enumerable.Range(ga, Math.Min(gb, t0.Total - 1) - ga + 1).ToList();
+                    var mine = on.Where(g => t0.At(g).Piece == ti).ToList();
+                    if (mine.Count == 0) continue;
+                    double a = t0.At(mine.First()).ClipFrame, b2 = t0.At(mine.Last()).ClipFrame;
+                    Timeline.BaseHits.Add(Tuple.Create(a, b2, "base " + (on.First() == on.Last() ? "g" + on.First() : "g" + on.First() + "-" + on.Last())));
+                }
+            }
             if (Timing == null || ti < 0)
             {
                 Timeline.Readout = string.Format("game frame {0} / {1}", GameFrame, TotalFrames - 1);
@@ -801,6 +923,7 @@ namespace MovesetMapper.Gui
 
         public void UpdatePreview()
         {
+            Preview.Rebase();          // a frame shown other than by play's tick: play goes on from it
             var proj = main.Project;
             var e = Entry(false);
             var sample = Timing != null ? Timing.At(GameFrame) : new TimingSample { Piece = -1, Rate = 1 };
@@ -814,8 +937,9 @@ namespace MovesetMapper.Gui
             if (p != null && proj.Scenes.TryGetValue(p.Source, out sc)) clip = sc.Clip(p.Clip);
             var dropped = new HashSet<string>(proj.BoneMap.Bones.Where(kv => kv.Value.Action == "drop").Select(kv => kv.Key));
             float at = BaseFrame();
+            bool baseMotion = Current != null && Current.Frames.HasValue;
             string baseTitle = proj.Base == null ? "base (not loaded)" :
-                "base: " + proj.Base.Name + (Current != null && Current.Frames.HasValue ? " " + Current.Script + ", frame " + at : " (rest)");
+                "base: " + proj.Base.Name + (baseMotion ? " " + Current.Script + ", frame " + Num(at) + " (game frame " + BaseGame + " / " + (BaseGameFrames - 1) + ")" : " (rest)");
             string srcTitle = sc != null && clip != null ? string.Format("{0}: {1}, frame {2}", p.Source, p.Clip, Num(frame)) : Current == null ? "" : "no source clip";
 
             // the 2D skeletons
@@ -865,7 +989,18 @@ namespace MovesetMapper.Gui
             RScene bs = new RScene { Title = baseTitle };
             if (proj.Base != null)
             {
-                try { bs = proj.Base.Scene(Current != null && Current.Frames.HasValue ? Current : null, at); bs.Title = baseTitle; }
+                try
+                {
+                    bs = proj.Base.Scene(baseMotion ? Current : null, at);
+                    bs.Title = baseTitle;
+                    if (baseMotion)
+                    {
+                        // its own hitboxes: its scripts run by the Hitbox Viewer's engine, drawn where and as the viewer draws them
+                        bs.Hitboxes.AddRange(proj.Base.Hitboxes(Current, BaseGame));
+                        var state = proj.Base.BodyState(Current, BaseGame);
+                        if (state.Count > 0) bs.Notes.Add(string.Join(", ", state));
+                    }
+                }
                 catch (Exception ex) { bs.Notes.Add("can't pose the base: " + ex.Message); }
             }
             RScene mp = new RScene { Title = "mapped" };
@@ -878,16 +1013,14 @@ namespace MovesetMapper.Gui
             Preview.SetScenes(src, bs, mp);
         }
 
-        /// <summary>Play: n game frames on (the whole slot, every piece, with its rates; no clip: the base motion); at the
-        /// end, back to game frame 0 with "loop", else stop on the last frame.</summary>
+        /// <summary>n game frames on, as play moves (the whole slot, every piece, with its rates; no clip: the base
+        /// motion): at the end, back to game frame 0 with "loop", else stop on the last frame (PlayClock.Wrap).</summary>
         public void Advance(int n = 1)
         {
-            int total = TotalFrames, g = GameFrame + Math.Max(1, n);
-            if (g > total - 1)
-            {
-                if (Preview.LoopBox.Checked) g = total <= 1 ? 0 : g % total;
-                else { Preview.Playing = false; g = total - 1; }
-            }
+            bool ended;
+            long loops;
+            int g = PlayClock.Wrap(GameFrame + (long)Math.Max(1, n), TotalFrames, Preview.LoopBox.Checked, out ended, out loops);
+            if (ended) Preview.Playing = false;
             ShowGameFrame(g);
         }
 

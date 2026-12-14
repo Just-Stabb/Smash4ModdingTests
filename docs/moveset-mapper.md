@@ -1,11 +1,13 @@
 # Moveset Mapper: a GUI for describing a fighter port from any game (design)
 
-**Status:** stage 1 built: `tools/MovesetMapper/` (v0.3.0; build, use and tests in its README), the mapping file below, and
+**Status:** stage 1 built: `tools/MovesetMapper/` (v0.3.1; build, use and tests in its README), the mapping file below, and
 `tools/moveset_mapper.py` (reads and checks a mapping file). v0.2.0 adds a 3D preview: the source model (from the FBX,
 skinned and textured, with extra models such as a stand) posed by the clip, beside the base fighter's model playing its own
 motion, and the clip on the base skeleton through the bone map. v0.3.0 plays everything in Smash game frames (60 a second)
 at a viewing speed, adds motion rate changes partway through a slot ("Timing" below), fills them from a clip's rate data
-and draws that data's hitboxes. Stages 2 and 3 are still the design below.
+and draws that data's hitboxes. v0.3.1 draws the base fighter's own hitboxes (its game script run as Sm4shCommand's Hitbox
+Viewer runs it), plays the clip and the base fighter on their own clocks and speeds, and streamlines the moveset page.
+Stages 2 and 3 are still the design below.
 
 ## Purpose
 
@@ -97,6 +99,9 @@ the same Mono `xbuild` + Roslyn build and the same headless tests work here.
   - (v0.3.0) game frames: the preview, the timeline and Play in 60 fps game frames, speeds 1/8x - 2x, frame steps; motion
     rate rows per slot (`rates`), filled from a converter's sidecar `rate_sets`; that data's hit frames, cancel frames
     and hitboxes on the timeline and in the source and mapped views.
+  - (v0.3.1) the base fighter's hitboxes in the base view and on the timeline; the clip and the base on separate play
+    clocks and speeds (an optional link); a play clock that works the frame out from the time alone; the moveset page in
+    tabs under a larger preview.
 - **Stage 2:**
   - the retargeted preview in the viewer;
   - the timeline with hit marks;
@@ -244,7 +249,24 @@ and hitboxes"). Each set: `entry`, `source`, `rates` [{from, rate}] (the clip's 
 - **The mapped view** puts each hitbox at its source bone's mapped base bone (the nearest mapped bone up the source's
   chain; none, as for the root: the base's root), turned by the same R taken from the mapped root (the top mapped base
   bone's turn from its bind pose), offset and size scaled by the two hip heights' ratio (base / source).
-- **The base view** doesn't draw the base fighter's own ACMD hitboxes yet.
+- **The base view** (v0.3.1) draws the base fighter's own hitboxes, from its game script (with the effect, sound and
+  expression scripts of the same name) run by Sm4shCommand's Hitbox Viewer engine (`ViewerScripts`, `HitboxRunner` with
+  If conditions true and frame speed on, the command definitions from Sm4shCommand's `Events.cfg`), cut where the viewer
+  cuts it (the first game frame on the motion's last frame). Each box is at its script bone (through `model.jtb`) in the
+  base's posed skeleton, scale removed, as `Viewport.HitboxEnds` places it; a capsule for `Extended_Hitbox`; in
+  `Viewport.HitboxColors` by id (grab boxes purple, windboxes white). The timeline adds the base's hit frames as a second
+  (blue) row, at the clip frames that show the same point of the slot. The base's own motion rate is its script's
+  (`Set_Frame_Duration` and the like): the preview reads it and doesn't change it.
+- **Two clocks** (v0.3.1): the clip side plays the slot's game frames, the base side its own script's game frames, each at
+  its own viewing speed. Changing the clip's rates, length or speed never moves the base's frames, and the other way round.
+  "link base to clip" (off by default) puts the base at the clip's point of the slot (proportionally; the base's own
+  frames when the length is "the base's") at the clip's speed. The two speeds and the link are viewing settings: they are
+  not saved in the mapping file, which keeps only the clip's `rates`, `length` and `hold`, the things that change the
+  output.
+- **The play clock** (v0.3.1): each side's frame is worked out from the time since play started (`start +
+  floor(seconds x 60 x speed)`, wrapped into the slot), not counted up a tick at a time, so a late, dropped or merged
+  timer tick (WinForms' timer ticks at about 15.6 ms on Windows and drops ticks while the window is busy) can't slow it or
+  leave it stuck after a wrap. Only the user's own actions (speed, loop, a seek, a slot change, an edit) restart it.
 
 ### NAME.bonemap.json
 

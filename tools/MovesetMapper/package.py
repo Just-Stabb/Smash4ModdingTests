@@ -5,8 +5,9 @@
 
 Only what the app needs: MovesetMapper.exe (+ .config), the Sm4shCommand code it uses (SM4SHCommand.exe, SALT.dll,
 FastColoredTextBox.dll, which SM4SHCommand.exe references), the slot names (AnimNames.txt, ModAnimNames.txt), the
-licences (Sm4shCommand's LICENSE.txt, COPYING.txt for FastColoredTextBox's LGPL) and README.md, under MovesetMapper/.
-Sm4shCommand's editor files (Events.cfg, Tooltips, Aliases, the Viewer folder) and the .pdb files stay out. The zip
+licences (Sm4shCommand's LICENSE.txt, COPYING.txt for FastColoredTextBox's LGPL), Sm4shCommand's command definitions
+(Events.cfg: the base fighter's scripts are read with them, as Sm4shCommand reads them) and README.md, under
+MovesetMapper/. Sm4shCommand's other editor files (Tooltips, Aliases, the Viewer folder) and the .pdb files stay out. The zip
 is deterministic (sorted entries, fixed dates), so the same build gives the same file.
 """
 import hashlib
@@ -15,7 +16,7 @@ import sys
 import zipfile
 
 FILES = ['MovesetMapper.exe', 'MovesetMapper.exe.config', 'SM4SHCommand.exe', 'SALT.dll', 'FastColoredTextBox.dll',
-         'AnimNames.txt', 'ModAnimNames.txt', 'LICENSE.txt', 'COPYING.txt']
+         'AnimNames.txt', 'ModAnimNames.txt', 'LICENSE.txt', 'COPYING.txt', 'Events.cfg']
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 

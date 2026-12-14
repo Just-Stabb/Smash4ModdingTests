@@ -57,12 +57,16 @@ namespace MovesetMapper.Core
         public Vec3[] Axes;
         public Vec3 Half;
         public Color Color = Color.Red;
+        /// <summary>The fill's alpha, and the outline (null: the colour at 220) and its width.</summary>
+        public int FillAlpha = 90;
+        public Color? Outline;
+        public float OutlineWidth = 1.5f;
 
-        /// <summary>Smash's hitbox viewer colours, by id (red, orange-ish ... as the Hitbox Viewer cycles them).</summary>
+        /// <summary>Sm4shCommand's Hitbox Viewer colours, by id (Viewport.HitboxColors: red, orange, yellow, green, cyan,
+        /// blue, purple, pink, cycling).</summary>
         public static Color ColorFor(int id)
         {
-            var c = new[] { Color.FromArgb(255, 0, 0), Color.FromArgb(255, 140, 0), Color.FromArgb(255, 0, 255), Color.FromArgb(0, 255, 255),
-                            Color.FromArgb(255, 255, 0), Color.FromArgb(0, 255, 0), Color.FromArgb(0, 0, 255), Color.FromArgb(128, 0, 255) };
+            var c = Sm4shCommand.Viewer.Viewport.HitboxColors;
             return c[((id % c.Length) + c.Length) % c.Length];
         }
 
