@@ -10103,6 +10103,70 @@ Checked here (0204):
 error (mode 0 again).
 **Inferred until the run:** I2's lines in the field: mode 0 from frame 61 on both PCs, no WARNING.
 
+### 0205: the host keeps the Rules after a room match, the guest keeps its controller (`CEMU_SMASH4_ROOM_RULES_OWNER`, `CEMU_SMASH4_ROOM_PLACE_PADS`)
+
+Kit 0204 played a whole room match in sync (battle frames 1 - 3854 identical, the results fine). Back in the room's select the
+guest's rule bar was lit and the host's dimmed, and the guest's cursor never moved. Every word below was read in cross_f v288 and
+be400445: the same in both, none at an import relocation.
+
+**The Rules after a match (proven: the base game's rule).**
+- The chooser is 0x0290967C: online, this PC when its station (NETROOM +0x49) equals the host's record (0x029E409C: NETROOM +0x48's
+  station's record) **+0x14F**. The rule bar (0x028AC8D0 / 0x028ACA30), the empty places' control (0x0289FD90) and the rules' save
+  (0x02867FF0) follow it.
+- At a room battle's end, 0x029E9924 (0195's G, 0x02FBC420) finds the loser (the highest result byte, NETROOM +0x11684 + slot; the host
+  when none) and, in With Friends (0x029E9A08), stores it: **0x029E9A14 `stb r31, 0x143(r24)`, the host's record +0x14F = the
+  loser**, on each PC. Nothing puts the host back. So With Friends hands the Rules to the last match's loser.
+- Kit 0204's logs show it on both PCs: 0195's G "the game's ... 1: AGREES" (the guest lost), and the 0x92s' "+0x14b: 00 -> 01" at the
+  battle's end. The rules watcher 0x02A5C474 then saw the guest become the chooser on the guest (its notice, MODE +0xB1C, the sound).
+
+**The guest's dead cursor (the cause proven from the code; that it is the whole cause, inferred).**
+- A battle's install sets each slot's pad (0x030B951C / 0x030B98D0 -> 0x02A486D4 -> 0x02A484AC): PLAYERINFO +9 (0x02A48594) and, for a
+  human, **MENUSAVE +0x4AC [PLAYERINFO +3] = the pad (0x02A48650 `stbx r31, r12, r7`, written back 0x02A48674)**: the places' pads a
+  select binds its local panels to (0x0204F070 -> 0x0289E98C; 0166).
+- With 0198's host numbering the guest's P1 is the host's player, number 0, on the stand-in pad 3 (kit 0204's results line "panel 0 is
+  slot P1: pad index 3"). So the guest's place 0, its own player's, became pad 3: its one local panel bound to the stand-in nobody
+  moves. 0198's H3 covered only the results' writer 0x0222E638, which the room never runs ("the places' pads 0" on both PCs).
+
+**What 0205 does.** Nothing here runs in a battle's frame except the install (menu memory, the same value in a re-run), nothing waits
+on a message, and nothing adds input delay.
+- **R1 (0x029E9A14)**, with `CEMU_SMASH4_ROOM_RULES_OWNER` = host (default) or game:
+  - In a room the host's record +0x14F gets the room host's station (NETROOM +0x48) instead of the loser, on both PCs at the same fixed
+    point. The guest's copy carries the host's value either way.
+  - 0177 / 0190 / 0194 assume the host's rules, so the host keeps them. `game` keeps the base game's loser rule.
+  - 0195 keeps its own loser for Loser's Pick. Its G line says "the room's host kept as the Rules chooser (0205 R1 ...)" where it said
+    DIFFERS. 0195's word check leaves 0x029E9A14 to R1's when R1 is placed first.
+- **R2 (0x02A48650)**, with `CEMU_SMASH4_ROOM_PLACE_PADS` = own (default) or game:
+  - In phases 7 - 9 an entry with the host's number, on a console whose own numbering differs, has its pad stored at this console's own
+    place, as 0198's H3 does. On the guest place 0 keeps pad 2, place 1 gets the stand-in; the host's places are unchanged.
+- **W** (logs only): 1.5 s and 6 s into the room's select after each room match, the places' pads, the chooser and the select's panels.
+- **0139:** a press is any button newly down (not only from no button), a press past its 8 frames is dropped before a match, and the
+  left stick's moves off the centre are counted (not timed). Kit 0204's guest moved with the stick only until frame 3477 (the game's
+  counters show no button press before it), and the host held a button through most of the match. The port read is right (host 1,
+  guest 2); 0137, the press-to-use timing and 0143 don't read it beyond the stats.
+- **compare_checksums' e1** differs only at frame 0 (the per-console marks +0xA4 / +0xB0 / +0x13C that 0203 described, settled at frame
+  1) and after the battle (5329 - 5341): harmless.
+- The netplay hello is 0101-0205.
+
+Checked here (0205):
+- R1 / R2's 47 words were read in both exes: the battle's end's loser rule and its store, the host's record getter, the chooser and
+  0x029E409C, the watcher's own-chooser test, a slot's pad at a battle's install and its places' store, write-back and callers.
+- `rpx_reloc_at.py` flags neither hook site (0x029E9A14, 0x02A48650). `check_gameplay_sites.py`: 0 of 3177 sites differ on both exes.
+- `rollback_store_test.cpp` `TestRoomRules0205`:
+  - the install (all or none, a bad word, again, the settings);
+  - R1 at the battle's end on both PCs (the host kept over the loser, the host's own loss, a re-run, not in a room, game, no host
+    station) with the chooser 0x0290967C modelled;
+  - R2 at the install (the guest's own place, the select, the waiting stage's practice, game, the host's PC) with the room select's
+    binding of its one panel;
+  - 0139's presses and stick moves; W's lines; the summary.
+  - With 0204's behaviour, 3 expectations fail: the host keeps the Rules after the guest lost; the guest's select panel keeps its own
+    controller; a button pressed while another is held is counted.
+  - TestGame0139 / 0143's press counts now include the second and third buttons the guest's model presses while the one before is
+    held.
+
+**Proven:** the chooser rule and the base game's loser rule (the code and both PCs' logs), and the install's writer of the places'
+pads. **Inferred until the run:** that place 0 = pad 3 is the whole of the dead cursor (W's lines show the places and the panels), and
+that a rematch plays the same way.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256
@@ -10272,6 +10336,42 @@ error (mode 0 again).
   TestCopy0202 and TestStartSync0203) and the net mapping test passed; 0 of 3111 sites differ and check_loaded_words 0 ERROR on
   both exes; 300 bats, 0 ERROR.
 - Sent as `cemu-smash4-0203-friend-kit-F6.zip` (sha1 53857d3f...).
+
+### Build record: 0204 (a room battle's fighters read the local pads)
+
+- Kit 0203's field run: the room battle started at session frame 60 on both PCs with no wait and no desync (the checksum logs
+  identical over 1711 frames), the match clock ran, but both fighters stood in their wait state all match: 0139 counted the
+  presses and the game took none. The battle observer's start (0x02FCA744) set the input manager [0x102F7038] back to Pia's
+  lockstep input (mode 1, `li r4,1` at 0x02FCA76C) after 0189's L1 set it local; 0203's local start registers no station, so
+  every pad read 0. 0204's I1 keeps it local in a marked room battle (`CEMU_SMASH4_ROOM_START_INPUT`); I2 logs the manager.
+- Actions run 49170679953 (ef37fff): success. Kit artifact 16699324850 (sha256 57e28a94...); main artifact 16699394621 (sha256
+  c1509aa0...). Cemu.exe sha1 75d38dcb... in both.
+- built-from-commit ef37fff; patches-applied ends with 0204 (104 patches); the F* bats match the repo and the guide is
+  docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0204`; the exe holds `CEMU_SMASH4_ROOM_START_INPUT`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): I1 0x02FCA76C (0x38800001), the call
+  0x02FCA770 (bl 0x030BA1C8), the ready path's 0x02FF298C (0x38800001), 0x030BA1E8 (the mode store).
+- Fresh tree before the push (ef37fff): 104 patches applied; the store test (with TestRoomInput0204) and the net mapping test
+  passed; 0 of 3145 sites differ and check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
+- Sent as `cemu-smash4-0204-friend-kit-F6.zip` (sha1 90b48499...).
+
+### Build record: 0205 (the host keeps the Rules after a room match; the guest keeps its controller)
+
+- Kit 0204's field run: a full room match with no desync (battle frames 1 - 3854 identical; I1 / I2 mode 0 on both PCs).
+  Back at the select, the guest's screen had the Rules and its cursor didn't move. The base game's With Friends hands the
+  Rules to the last match's loser (0x029E9924, `stb r31,0x143(r24)` at 0x029E9A14 into the host's record +0x14F); the
+  user chose to keep them with the host. The battle's install wrote the host-numbered P1's pad (the stand-in 3) to the
+  guest's own place 0 (MENUSAVE +0x4AC, 0x02A48650). 0205's R1 stores the room host's station, R2 the place at this
+  console's own number, W logs the select after the match; 0139 now counts any newly pressed button and stick moves.
+- Actions run 49179420369 (d9de236): success. Kit artifact 16703279116 (sha256 509fb257...); main artifact 16703692963 (sha256
+  075ab917...). Cemu.exe sha1 09d25860... in both.
+- built-from-commit d9de236; patches-applied ends with 0205 (105 patches); the F* bats match the repo and the guide is
+  docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0205`; the exe holds `CEMU_SMASH4_ROOM_RULES_OWNER` and
+  `CEMU_SMASH4_ROOM_PLACE_PADS`.
+- Checked in cross_f v288 and be400445 (the same words, no import relocation): R1 0x029E9A14 (0x9BF80143), R2 0x02A48650
+  (0x7FEC39AE; r7 < 8 by the cmplwi / bge at 0x02A4863C). The CSS fix v2 executable (101a3866) also gives 0 of 3177 sites.
+- Fresh tree before the push (d9de236): 105 patches applied; the store test (with TestRoomRules0205) and the net mapping test
+  passed; 0 of 3177 sites differ and check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
+- Sent as `cemu-smash4-0205-friend-kit-F6.zip` (sha1 9287935f...).
 
 ## Updating the base
 

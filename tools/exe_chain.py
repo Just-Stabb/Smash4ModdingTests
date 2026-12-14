@@ -16,6 +16,10 @@ The chain (docs/kind-expansion.md "The series symbol"):
 - gaogaen_rope: tools/gaogaen_rope_cave.py (Incineroar v8: his rope article, weapon kind 0x1AA, a copy of Mario's
   fireball with his own article list, through tools/weapon_expand_append.py; region gaogaen_rope 0x04C22000 -
   0x04C24000; test tools/gaogaen_rope_cave.py test OUT IN)
+- acmd_vars: tools/acmd_vars_cave.py (acmd_vars v1: variables in the number fields of the effect, speed, motion-rate,
+  position / rotation and the mod's own ACMD commands; region acmd_vars 0x04C25000 - 0x04C28000, the text grown to it,
+  trampolines 0x037EE500 / 0x037EE504 / 0x037EE508; test tools/acmd_vars_test.py OUT IN; order-free with the other
+  steps: it reads the hooks' targets from its input)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -33,6 +37,7 @@ STEPS = [
      ['series_test.py', '{out}', '{rpx}'] + SERIES_ADD),
     ('gaogaen_rope', ['gaogaen_rope_cave.py', '--rpx', '{rpx}'],
      ['gaogaen_rope_cave.py', 'test', '{out}', '{rpx}']),
+    ('acmd_vars', ['acmd_vars_cave.py', '--rpx', '{rpx}'], ['acmd_vars_test.py', '{out}', '{rpx}']),
 ]
 
 

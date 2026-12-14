@@ -750,3 +750,16 @@ APPROXIMATED:
 - `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4_final, kirby_copies_v1, v5, v6, the user's files,
   v7, CSS fix v2, then v8 (`--rpx` the v8 exe): **0 errors**, 89 warnings (v7's 53 plus CSS fix v2's U1
   portrait-replaced ones), 15 notes.
+
+## CSS portraits probe (`$S/css_portraits_probe_v1.zip`, a test executable, not a fix)
+
+User (after v2): "The DLC portraits showed fine"; a blank portrait "would appear after being selected, leaving that
+screen and returning". No 400-file bound exists in the preload path (no 0x18F - 0x192 compare in it or in the resource
+code; that code is the same in be400445 and 101a3866), and the cut is inside chr_13's span 58, at about vanilla's
+whole preload (docs/kind-expansion.md, "The panel portrait"); the cause is still not proven, so this is a probe:
+`tools/diag_resalloc_cave.py` on 101a3866 (out 5fb0a572; cave `0x04C06000` - `0x04C07000`, unused, inside the
+rollback snapshot's cave region) logs `S4DIAG res-folder / res-miss / res-heap / res-fail` lines (Cemu Coreinit
+Logging). `diag_resalloc_test.py` 0 failed; `check_gameplay_sites.py` 0 of 3111 differ; `check_loaded_words.py` 0
+ERROR. No data files; the user goes back to the v2 executable after the test. port_check over the same install + v2 +
+the probe: 0 errors, 90 warnings (U6 css-preload now a WARN: the packages add 3.21 MB / 26 files to the preloaded
+folders).

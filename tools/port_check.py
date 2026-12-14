@@ -5326,23 +5326,27 @@ def check_series(inst, name, kind, src, rep, rpx=None):
 # portraits, [scene + 0x338] = 0xD) and chr_12. Their vanilla sizes (decompressed, the user's unmodified ui of
 # 2026-12: chr_13 replace 454 files 107.0 MB + append 60 files 14.0 MB; all six ~209.2 MB)
 CSS_PRELOAD_SETS = ('chr/chr_10', 'chr/chrn_11', 'mark/mark_30', 'chr/chr_00', 'chr/chr_13', 'chr/chr_12')
-CSS_PRELOAD_VANILLA = 209200000
+CSS_PRELOAD_VANILLA = 209410816     # vanilla's six folders, replace + append, the game's sizes (1739 files)
+CSS_PRELOAD_USER = 237498112        # the user's install, Dec 2026 (1967 files)
+CSS_PRELOAD_LOADED = 208778496      # what of it loads: all but chr_13's files from Samus_01 on (122 files)
 
 
 def check_css_preload(inst, pkgs, rep, rpx=None):
-    """U6 css-preload, INFO only (the user, Dec 2026: "The character portraits that are gone are Yoshi, Wario, Zelda,
-    Sheik, Toon Link, Samus, Zero Suit Samus, Wii Fit Trainer, Shulk, Sonic, Supamario, Sephiroth, Steve and
-    Squirtle": every UI name from Samus on, chr_13's order). The select screen requests whole portrait folders
-    (CSS_PRELOAD_SETS) into the file resource heap (the heap [[0x102F9140] + 0x9C] if set, else the resource system's
-    own, 0x03096280); a folder load that can't get its memory loads the files one at a time and one that still
-    doesn't fit stays unloaded, silently (0x032DDB48; 0x032D48C8 returns 0 and, its purge throttle [ctx + 0x133A7C]
-    past 60, keeps failing), and the panel shows nothing for it (0x3096830). css_portraits_fix_v1 took the heap's size
-    for the cause (444 MiB in the user's executable) and shipped the Extended Memory pack; the user's own log (kit
-    0204's probe, Dec 2026) shows the pack was on all along: the exe's flag set, the heap 704 MiB (0x2F000000 -
-    0x5B000000), and the heap's allocator (tools/resource_heap_emu.py) gives 680 MiB of 237 KB blocks from it.
-    The preload is 237 MB, the portraits stop at ~155 MB of it: the heap's size is not the cause (the real one is
-    not found). So this check only reports what the packages add to these folders, the number for a probe of the
-    load (docs/kind-expansion.md "The panel portrait")."""
+    """U6 css-preload, WARN for every byte a package adds to the select screen's preloaded portrait folders (the
+    user, Dec 2026: "The character portraits that are gone are Yoshi, Wario, Zelda, Sheik, Toon Link, Samus, Zero
+    Suit Samus, Wii Fit Trainer, Shulk, Sonic, Supamario, Sephiroth, Steve and Squirtle": every UI name from Samus on,
+    chr_13's order; "The DLC portraits showed fine"; a blank one shows only after it was picked, the screen left and
+    entered again). The select screen requests whole folders (CSS_PRELOAD_SETS, replace then append) into the file
+    resource heap (0x0204D790, 0x0204E4E8; 0x03096758 -> 0x030961F4 -> 0x032D9894); the folder load (0x032DDB48)
+    allocates a ~512 KB-compressed span at a time (0x032DCA88) and, when that fails, one file at a time; a file it
+    can't get memory for stays unloaded without a word (0x032D48C8 returns 0, its throttle [ctx + 0x133A7C]).
+    In the user's install every span before chr_13's span 58 (Rosetta_08 - Samus_07) loads; in span 58 Rosetta_08
+    shows and Samus_01 on don't: the one-at-a-time fallback after the span's allocation failed (inferred, not seen). Measured with the game's sizes (each file 0x80-aligned + 0x80):
+    what loaded is 208.78 MB of the user's 237.50 MB preload; vanilla's whole preload is 209.41 MB (CSS_PRELOAD_
+    VANILLA) and loads. Not the heap's size (704 MiB with the Extended Memory pack, the user's log;
+    tools/resource_heap_emu.py), not a 400-entry bound (none in the preload path), the cause not proven yet:
+    tools/diag_resalloc_cave.py logs the failing allocations (docs/kind-expansion.md "The panel portrait"). Until
+    it is, a package that adds to these folders adds past what is known to load: WARN with the bytes."""
     import add_fighter
     vanilla_names = set(add_fighter.UI_NAMES)
     added = 0
@@ -5353,10 +5357,17 @@ def check_css_preload(inst, pkgs, rep, rpx=None):
                 if rel.startswith(pre + st + '/'):
                     m = re.match(r'(?:chrn?_\d\d|mark_\d\d)_([A-Za-z]+)', os.path.basename(rel))
                     if m and m.group(1) not in vanilla_names and st != 'mark/mark_30':
-                        added += len(inst.get(rel))
+                        n = len(inst.get(rel))
+                        added += ((n + 0x7F) & ~0x7F) + 0x80
                         files += 1
-    rep.add('INFO', 'U6 css-preload', 'the packages add %.1f MB (%d files) to the select screen\'s preloaded portrait '
-            'folders (vanilla ~%.0f MB)' % (added / 1e6, files, CSS_PRELOAD_VANILLA / 1e6))
+    if files:
+        rep.add('WARN', 'U6 css-preload', 'the packages add %.2f MB (%d files, the game\'s sizes) to the select screen\'s '
+                'preloaded portrait folders; the user\'s install loads only %.2f MB of its %.2f MB preload (vanilla\'s '
+                'whole one: %.2f MB) and the panel portraits past that are blank (docs/kind-expansion.md "The panel '
+                'portrait")' % (added / 1e6, files, CSS_PRELOAD_LOADED / 1e6, CSS_PRELOAD_USER / 1e6,
+                                  CSS_PRELOAD_VANILLA / 1e6))
+    else:
+        rep.add('INFO', 'U6 css-preload', 'the packages add nothing to the select screen\'s preloaded portrait folders')
 
 
 def check_kirby_copy(inst, name, kind, rep, rpx=None):

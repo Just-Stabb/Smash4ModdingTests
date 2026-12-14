@@ -229,6 +229,11 @@ start back, for testing only.)
 In the room battle both fighters now move: with the 0203 build the match ran but neither fighter took any input. If a fighter
 still doesn't move, send both zips. (`CEMU_SMASH4_ROOM_START_INPUT=game` in the bat brings the frozen controls back, for testing only.)
 
+After a room match, the room's host keeps the Rules (with the 0204 build the player who lost got them, as in the base game's With
+Friends), and the guest's cursor on the character select moves with its own controller again. If either still happens, send both
+zips. (`CEMU_SMASH4_ROOM_RULES_OWNER=game` in the bat gives the Rules to the loser, as the base game does; `CEMU_SMASH4_ROOM_PLACE_PADS=game`
+brings the stuck cursor back, for testing only.)
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |
