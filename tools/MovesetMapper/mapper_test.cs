@@ -9,7 +9,7 @@
 //                                                (cross-checked with tools/fbx_preview.py's hitbox_world)
 //   mono MapperTest.exe render OUT.png MODEL.fbx [ANIM.fbx] [frames=0,6] [yaw=0,-90] [size=360] [extra=A.fbx,B.fbx] [bones=1]
 //                                                a contact sheet through the preview's own code (real files: look at it)
-//   mono MapperTest.exe shot OUTDIR FIGHTER SOURCE.fbx [extra=A.fbx,B.fbx] [slot=body/C01AttackS3S] [frames=0,10] [mode=source | base]
+//   mono MapperTest.exe shot OUTDIR FIGHTER SOURCE.fbx [extra=A.fbx,B.fbx] [slot=body/C01AttackS3S] [frames=0,10] [mode=source | base] [base=same | N]
 //                                                (Xvfb) the Mapper's window and preview with a real fighter and clip: pictures to look at
 using System;
 using System.Collections.Generic;
@@ -72,6 +72,7 @@ class MapperTest
         BoneChecks(fx);
         MappingChecks(fx);
         RateChecks(fx);
+        PlayClockChecks();
         PreviewChecks(fx);
         FolderPickerChecks(fx, false);
         if (gui != null) { FolderPickerChecks(fx, true); GuiChecks(fx, gui); Gui3DChecks(fx, gui); }
@@ -222,6 +223,75 @@ class MapperTest
               new[] { "down air", "up special (air) - End", "jab 1", "victory 2 (held)", "" });
         var rest = b.RestPositions();
         Check("base: HeadN's rest position (Y up)", rest[b.Skeleton.Bones.FindIndex(x => x.Name == "HeadN")].ToString(), "(0, 10.1, 0.1)");
+        BaseHitboxChecks(fx, b);
+    }
+
+    /// <summary>The base fighter's own hitboxes (v0.3.1): its game script run by Sm4shCommand's Hitbox Viewer engine
+    /// (ViewerScripts + HitboxRunner), against the generator's values and against the engine run here directly.</summary>
+    static void BaseHitboxChecks(string fx, BaseFighter b)
+    {
+        var exp = Json.Obj(Json.Obj(Json.Obj(Json.Parse(File.ReadAllText(Path.Combine(fx, "expected.json"))))["base"])["hitboxes"]);
+        var s3 = b.Slot("body", "C01AttackS3S");
+        var e3 = Json.Obj(exp["AttackS3S"]);
+        Check("base hitboxes: Events.cfg read (next to the exe)", BaseFighter.EventsProblem ?? "", "");
+        var run = b.ScriptFrames(s3);
+        Check("base hitboxes: AttackS3S runs as the viewer cuts it: 28 game frames (the motion's), anim frame = game frame",
+              (run == null ? "null" : run.Count + " " + string.Join(",", Enumerable.Range(0, 28).Where(g => b.AnimFrame(s3, g) != g))), "28 ");
+        Func<SlotInfo, int, string> live = (slot, g) => string.Join(" | ", b.ScriptFrame(slot, g).Hitboxes.OrderBy(h => h.Grab).ThenBy(h => h.Id).Select(h =>
+            h.Id + " " + (h.Grab ? "grab" : h.Extended ? "capsule" : "hit") + " " + b.Skeleton.Bones[b.Skeleton.ScriptBone(h.Bone)].Name + " " + F(h.Size)));
+        var want = Json.Obj(e3["live"]);
+        Check("base hitboxes: AttackS3S's live hitboxes each game frame (FRAME 5 .. WAIT 3, clear; FRAME 12 grab, WAIT 2, grab clear)",
+              Enumerable.Range(0, 28).Select(g => g + ": " + live(s3, g)),
+              Enumerable.Range(0, 28).Select(g => g + ": " + string.Join(" | ", Json.List(want[g.ToString()]).Cast<string>())));
+        Check("base hitboxes: the hit frames (0-based game frames, run together)", string.Join(" ", b.HitFrames(s3).Select(h => h[0] + "-" + h[1])),
+              string.Join(" ", Json.List(e3["hit_frames"]).Select(h => Json.List(h).Select(x => Convert.ToInt32(x, IC))).Select(h => h.First() + "-" + h.Last())));
+        // the world ends where the Hitbox Viewer puts them: the bone's world matrix (scale cleared) x the offset
+        double worst = 0;
+        foreach (var gk in Json.Obj(e3["ends"]))
+        {
+            var boxes = b.Hitboxes(s3, int.Parse(gk.Key, IC));
+            foreach (var ik in Json.Obj(gk.Value))
+            {
+                var hb = boxes.FirstOrDefault(x => x.Label == ik.Key);
+                var ends = Json.List(ik.Value).Select(x => Json.List(x).Select(c => Convert.ToDouble(c, IC)).ToArray()).ToList();
+                if (hb == null) { worst = 1e9; continue; }
+                foreach (var pair in new[] { Tuple.Create(hb.A, ends[0]), Tuple.Create(hb.B, ends[1]) })
+                    worst = Math.Max(worst, Math.Max(Math.Abs(pair.Item1.X - pair.Item2[0]), Math.Max(Math.Abs(pair.Item1.Y - pair.Item2[1]), Math.Abs(pair.Item1.Z - pair.Item2[2]))));
+            }
+        }
+        True("base hitboxes: world ends on game frames 4 and 6 (the arm turning) as the generator works them out, within 1e-4", worst < 1e-4, "worst " + worst);
+        var b4 = b.Hitboxes(s3, 4);
+        Check("base hitboxes: shapes, radii, the viewer's colours (id 0 red, 1 orange) and translucency",
+              string.Join(" | ", b4.Select(h => h.Label + " " + h.Shape + " " + F(h.Radius) + " " + h.Color.ToArgb().ToString("X8") + " " + h.FillAlpha)),
+              "0 sphere 3.5 FFFF2828 95 | 1 capsule 2 FFFF9614 95");
+        Check("base hitboxes: a grab box is the viewer's purple", string.Join(" ", b.Hitboxes(s3, 11).Select(h => h.Label + " " + h.Color.ToArgb().ToString("X8"))), "grab 0 FF963CC8");
+        // the same script run by the engine here directly (as the Hitbox Viewer's Rerun does): the same frames, boxes, anim frames
+        var file = new SALT.Moveset.AnimCMD.ACMDFile(Path.Combine(b.ScriptPath, "game.bin"));
+        Func<uint, IList<SALT.Moveset.ICommand>> get = crc => file.Scripts.ContainsKey(crc) ? ((SALT.Moveset.AnimCMD.ACMDScript)file.Scripts[crc]).Commands : null;
+        foreach (var key in new[] { "C01AttackS3S", "C03AttackS4S" })
+        {
+            var slot = b.Slot("body", key);
+            var probe = new Sm4shCommand.Viewer.HitboxRunner { ConditionsTrue = true, UseFrameSpeed = true, GetScript = get }.Run(get(Sm4shCommand.ScriptFileSet.Hash(slot.Script)), 600);
+            int end = probe.FindIndex(x => x.AnimFrame >= slot.Frames.Value - 1);
+            var mine = b.ScriptFrames(slot);
+            Func<Sm4shCommand.Viewer.FrameState, string> sig = st => F(st.AnimFrame) + ":" + string.Join(",", st.Hitboxes.OrderBy(h => h.Grab).ThenBy(h => h.Id).Select(h => h.Id + "/" + h.Bone + "/" + F(h.Size) + "/" + F(h.X) + "/" + F(h.Y) + "/" + F(h.Z) + (h.Extended ? "/" + F(h.X2) : "")));
+            Check("base hitboxes: " + key + ": every game frame as the Hitbox Viewer's own run (" + (end + 1) + " frames)",
+                  mine.Select(sig), probe.Take(end + 1).Select(sig));
+        }
+        var s4 = b.Slot("body", "C03AttackS4S");
+        var r4 = b.ScriptFrames(s4);
+        var h4 = b.HitFrames(s4);
+        Check("base hitboxes: AttackS4S at half speed (Set_Frame_Duration 2): game frames, the hit (FRAME 10 + WAIT 2 in motion frames), anim frame there",
+              r4.Count + " | " + string.Join(" ", h4.Select(h => h[0] + "-" + h[1])) + " | " + F(b.AnimFrame(s4, h4[0][0])), "89 | 18-21 | 9");
+        True("base hitboxes: AttackS4S lasts about twice its 45 frames, the hit about game frame 19", r4.Count >= 86 && r4.Count <= 92 && h4.Count == 1 && h4[0][0] >= 17 && h4[0][0] <= 20,
+             r4.Count + " " + string.Join(" ", h4.Select(h => h[0] + "-" + h[1])));
+        Console.WriteLine("     AttackS4S: " + r4.Count + " game frames, hit " + string.Join(" ", h4.Select(h => h[0] + "-" + h[1])) + ", anim frames there " +
+                          string.Join(" ", h4.SelectMany(h => Enumerable.Range(h[0], h[1] - h[0] + 1)).Select(g => F(b.AnimFrame(s4, g)))));
+        Check("base hitboxes: TransN's hitbox (bone 0) at its offset", string.Join(" ", b.Hitboxes(s4, h4[0][0]).Select(h => h.Label + " " + h.A)), "2 (0, 6, 4)");
+        var w1 = b.Slot("body", "A00Wait1");
+        Check("base hitboxes: a script without hitboxes: none, its motion's game frames; a slot without a script: no run",
+              (w1 == null ? "?" : b.ScriptFrames(w1).Count(x => x.Hitboxes.Count > 0) + " " + b.GameFrames(w1) + "=" + w1.Frames) + " " + (b.ScriptFrames(b.Slot("body", "B00Guard")) == null),
+              w1 == null ? "?" : "0 " + w1.Frames + "=" + w1.Frames + " True");
     }
 
     // ------------------------------------------------------------ the bone map
@@ -435,6 +505,65 @@ class MapperTest
     }
 
     static void Rate(SlotEntry e, int from, double rate) { e.Rates.Add(new RateRow { From = from, Rate = rate }); }
+
+    /// <summary>The play clock through several loops (the user's "the preview stalls after 1 loop"): a slot of two
+    /// trimmed pieces with rates and a hold, at every playback speed, on ticks a game frame apart, on the Windows timer's
+    /// 15.6 ms ticks with late ones, and an hour into play.</summary>
+    static void PlayClockChecks()
+    {
+        // frames 2-5 of a 30 fps clip, then 10-12 of a 60 fps one, {2: 1, 6: 2} (10 game frames), + a hold of 3
+        var e = Slot(2, 5, 10, 12);
+        Rate(e, 2, 1); Rate(e, 6, 2);
+        e.Hold = 3;
+        var t = SlotTiming.Of(e, null, p => p.Source == "s0" ? 30 : 60);
+        int total = t.Total;
+        Check("play clock: the slot (10 game frames + a hold of 3)", total, 13);
+        bool ended;
+        long loops;
+        Check("play clock: Wrap: 12 -> 12, 13 -> 0, 27 -> 1 (2 loops), 13 without loop -> 12 (ended)",
+              PlayClock.Wrap(12, 13, true, out ended, out loops) + " " + PlayClock.Wrap(13, 13, true, out ended, out loops) + " " +
+              PlayClock.Wrap(27, 13, true, out ended, out loops) + ":" + loops + " " + PlayClock.Wrap(13, 13, false, out ended, out loops) + ":" + ended, "12 0 1:2 12:True");
+        Check("play clock: one-frame slot: always 0", PlayClock.Wrap(5, 1, true, out ended, out loops), 0);
+        var c = new PlayClock { Total = total, Loop = true };
+        foreach (var speed in new[] { 0.125, 0.25, 0.5, 1, 2 })
+        {
+            string sp = "x" + F(speed);
+            double t0 = 1234.5678;
+            c.Restart(0, t0, speed);
+            var seen = Enumerable.Range(1, 4 * total).Select(i => c.FrameAt(t0 + i / (60 * speed))).ToList();
+            Check("play clock " + sp + ": a tick a game frame: every frame, back to 0 at each loop's end, 4 loops", string.Join(" ", seen),
+                  string.Join(" ", Enumerable.Range(1, 4 * total).Select(i => i % total)));
+            Check("play clock " + sp + ": 4 loops counted", c.Loops, 4L);
+            // 15.6 ms ticks, a late one (100 ms) every 7th: the frame the time says, through 3+ loops
+            var bad = new List<string>();
+            int wraps = 0, prev = 0, changes = 0;
+            double now = t0;
+            for (int i = 1; now - t0 < 3.5 * total / (60 * speed); i++)
+            {
+                now += i % 7 == 0 ? 0.1 : 0.015625;
+                int f = c.FrameAt(now);
+                long due = (long)Math.Floor((now - t0) * 60 * speed + 1e-9);
+                if (f != due % total) bad.Add(F(now - t0) + ":" + f);
+                if (f < prev) wraps++;
+                if (f != prev) changes++;
+                prev = f;
+            }
+            Check("play clock " + sp + ": 15.6 ms ticks (late ones too): the frame the time says", string.Join(" ", bad), "");
+            True("play clock " + sp + ": 15.6 ms ticks: 3 wraps, the frame moving on", wraps >= 3 && changes > 3 * Math.Min(total, 2), wraps + " wraps, " + changes + " changes");
+            // started mid-slot: the first wrap after the rest of the loop
+            c.Restart(9, t0, speed);
+            Check("play clock " + sp + ": from game frame 9: 10, 11, 12, 0, 1", string.Join(" ", Enumerable.Range(1, 5).Select(i => c.FrameAt(t0 + i / (60 * speed)))), "10 11 12 0 1");
+        }
+        c.Restart(0, 0, 1);
+        Check("play clock: an hour in (216000 game frames = 16615 loops + 5)", c.FrameAt(3600) + " " + c.Loops, "5 16615");
+        c.Loop = false;
+        c.Restart(10, 0, 1);
+        Check("play clock: without loop: 11, 12, then 12 ended", c.FrameAt(1 / 60.0) + " " + c.FrameAt(2 / 60.0) + " " + c.Ended + " " + c.FrameAt(3 / 60.0) + " " + c.Ended,
+              "11 12 False 12 True");
+        c.Loop = true;
+        c.Restart(0, 10, 1);
+        Check("play clock: before its start (a clock set back): the start frame", c.FrameAt(9), 0);
+    }
 
     static void RateChecks(string fx)
     {
@@ -985,24 +1114,32 @@ class MapperTest
         Pump();
         var mv = form.MovesetPage;
         var slot = opt("slot", "body/C01AttackS3S").Split('/');
-        if (!mv.SelectSlot(slot[0], slot[1])) { Console.WriteLine("no slot " + string.Join("/", slot)); return 1; }
+        if (!mv.SelectSlot(slot[0], slot[1]))
+        {
+            Console.WriteLine("no slot " + string.Join("/", slot) + "; slots: " + string.Join(" ", form.Project.Base.Slots.Where(x => x.Folder == slot[0]).Select(x => x.Key)));
+            return 1;
+        }
         mv.ClipPicker.SelectedIndex = 0;
         mv.AddPiece();
         mv.Preview.Mode = opt("mode", PreviewPanel.ShowBoth);
         Console.WriteLine(mv.Result.Text);
         Console.WriteLine("rates: " + string.Join(", ", mv.RateList.Items.Cast<ListViewItem>().Select(i => i.SubItems[0].Text + ": " + i.SubItems[1].Text + " (" + i.SubItems[2].Text + ")")) +
                           "  [rates from: " + mv.RatesFromBox.SelectedItem + "]");
-        Console.WriteLine("timeline: " + mv.Timeline.Readout + "; hits " + string.Join(", ", mv.Timeline.Hits.Select(h => h.Item1 + "-" + h.Item2 + " " + h.Item3)));
+        Console.WriteLine("timeline: " + mv.Timeline.Readout + "; hits " + string.Join(", ", mv.Timeline.Hits.Select(h => h.Item1 + "-" + h.Item2 + " " + h.Item3)) +
+                          "; base row " + string.Join(", ", mv.Timeline.BaseHits.Select(h => F(h.Item1) + "-" + F(h.Item2) + " " + h.Item3)));
+        Console.WriteLine("base: " + mv.BaseInfo.Text.Replace("\n", " "));
         foreach (var f in opt("frames", "0").Split(',').Select(x => int.Parse(x, IC)))
         {
             mv.ShowGameFrame(f);
+            mv.ShowBaseGameFrame(opt("base", "same") == "same" ? f : int.Parse(opt("base", "0"), IC));     // the base at the same game frame
             Pump();
             var sw = System.Diagnostics.Stopwatch.StartNew();
             form.MovesetPage.UpdatePreview();
             foreach (var v in mv.Preview.Views.Where(v => v.Visible && v.Parent != null)) v.Render().Dispose();
-            Console.WriteLine("game frame {0} ({5}): posed and drawn in {1} ms (views {2}); hitboxes {3} / mapped {4}", f, sw.ElapsedMilliseconds,
+            Console.WriteLine("game frame {0} ({5}): posed and drawn in {1} ms (views {2}); hitboxes {3} / mapped {4} / base {6}", f, sw.ElapsedMilliseconds,
                               string.Join(", ", mv.Preview.Views.Where(v => v.Visible && v.Parent != null).Select(v => v.Width + "x" + v.Height)),
-                              mv.Preview.SourceView.Scene.Hitboxes.Count, mv.Preview.MappedView.Scene == null ? 0 : mv.Preview.MappedView.Scene.Hitboxes.Count, mv.Timeline.Readout);
+                              mv.Preview.SourceView.Scene.Hitboxes.Count, mv.Preview.MappedView.Scene == null ? 0 : mv.Preview.MappedView.Scene.Hitboxes.Count, mv.Timeline.Readout,
+                              string.Join(" ", mv.Preview.BaseView.Scene.Hitboxes.Select(h => h.Label + ":" + h.Shape + "@" + h.A + " r" + F(h.Radius))));
             foreach (var v in mv.Preview.Views.Where(v => v.Visible && v.Parent != null))
             {
                 Vec3 lo, hi;
@@ -1119,8 +1256,10 @@ class MapperTest
         int withBoxes = Drawn(mv.Preview.SourceView);
         mv.Preview.HitboxBox.Checked = false;
         int without = Drawn(mv.Preview.SourceView);
-        True("gui hitboxes: unticked, the views draw none", !mv.Preview.Views.Any(v => v.Options.Hitboxes) && without < withBoxes, withBoxes + " / " + without);
+        True("gui hitboxes: unticked, the clip and mapped views draw none (the base view keeps its own)",
+             !mv.Preview.SourceView.Options.Hitboxes && !mv.Preview.MappedView.Options.Hitboxes && mv.Preview.BaseView.Options.Hitboxes && without < withBoxes, withBoxes + " / " + without);
         mv.Preview.HitboxBox.Checked = true;
+        BaseViewChecks(mv, pics);
         Check("gui 3D: the three views shown", mv.Preview.Views.Count(v => v.Visible && v.Parent != null) + " " + mv.Preview.MappedView.Scene.Skeletons.Count, "3 1");
         int ds = Drawn(mv.Preview.SourceView), db = Drawn(mv.Preview.BaseView);
         True("gui 3D: the source and base views draw their models", ds > 300 && db > 100, ds + " / " + db);
@@ -1151,7 +1290,8 @@ class MapperTest
         Check("gui steps: > > < Right Left End > Home < End |< (game frame : source frame)", steps,
               new[] { "6:4.5", "7:5", "6:4.5", "7:5", "6:4.5", "26:19", "26:19", "0:0", "0:0", "26:19", "0:0" });
 
-        // the rate list: a row at the playhead, edits are the user's, the data set switch, Fill
+        // the rate list: a row at the playhead, edits are the user's, the data set switch, Fill (the Motion rate tab)
+        mv.ShowTab("rate");
         mv.ShowGameFrame(13);                         // t = 13: T9 = 3 + 4 + 4 x 4/3 = 12.33, so frame 9 + (13 - 12.33) / (4/3) = 9.5
         var sample = mv.Timing.At(13);
         mv.RateValueBox.Value = 0.5m;
@@ -1216,6 +1356,8 @@ class MapperTest
         Check("gui play: frames due at once (a slow frame skips, it doesn't slow down)", mv.GameFrame, 7);
         mv.Preview.LoopBox.Checked = false;
         mv.Preview.Playing = true;
+        Check("gui play: without loop, Play on the last game frame starts over", mv.GameFrame + " " + mv.Preview.Playing, "0 True");
+        mv.ShowGameFrame(7);
         mv.Advance();
         Check("gui play: without loop, play stops on the last game frame", mv.GameFrame + " " + mv.Preview.Playing, "7 False");
         mv.Preview.LoopBox.Checked = true;
@@ -1226,6 +1368,7 @@ class MapperTest
         while (clock.ElapsedMilliseconds < 400) { Application.DoEvents(); System.Threading.Thread.Sleep(5); if (mv.GameFrame != last) { moved++; last = mv.GameFrame; } }
         mv.Preview.Playing = false;
         True("gui play: the play clock moves the game frame (60 a second)", moved >= 3, moved + " changes in 0.4 s");
+        PlayLoopChecks(form, mv);
         mv.Timeline.ClickFrame(7);
         // the 2D view stays available, and is the fallback
         mv.Preview.Mode = PreviewPanel.Show2D;
@@ -1233,12 +1376,308 @@ class MapperTest
         True("gui 3D: '2D skeletons' shows the old view", mv.Preview.Flat.Visible && !mv.Preview.SourceView.Visible);
         Save(form, Path.Combine(pics, "9_moveset_2d.png"));
         mv.Preview.Mode = PreviewPanel.ShowBoth;
+        LayoutChecks(form, mv, pics);
         mv.Preview.Fallback("test: the 3D view isn't available");
         Pump();
         Check("gui 3D: the fallback: a message and the 2D view", mv.Preview.Message.Text + " | " + mv.Preview.Mode + " " + mv.Preview.Flat.Visible,
               "test: the 3D view isn't available | 2D skeletons True");
         form.Project.Dirty = false;
         form.Close();
+    }
+
+    /// <summary>Play through several loops (the user's "the preview stalls after 1 loop"): two pieces, the rates, a trim
+    /// and a hold, at every speed, through the page's own tick (PreviewPanel.PlayTick) on a clock the test sets, then on the
+    /// real timer.</summary>
+    static void PlayLoopChecks(MainForm form, MovesetPage mv)
+    {
+        var en = form.Project.Mapping.Slot("body", "C01AttackS3S");
+        mv.AddPiece(en.Pieces[0].Source, "Armature|Wave", 10, 15);
+        mv.HoldBox.Value = 3;
+        int total = mv.TotalFrames;
+        var t = mv.Timing;
+        Check("gui play loops: the slot: two pieces (4-8, 10-15), the rates, a hold of 3", en.Pieces.Count + " pieces, " + string.Join(", ", en.Rates.Select(r => r.From + ":" + F(r.Rate))) + ", hold " + t.Hold + ", " + total + " game frames",
+              "2 pieces, 4:1, 5:1.5, 9:1.5, hold 3, " + total + " game frames");
+        True("gui play loops: the hold and the second piece are in the loop", t.Hold == 3 && t.At(total - 1).Held && t.At(t.Length - 1).Piece == 1, total + " " + t.Length);
+        var realNow = mv.Preview.Now;
+        double now = 1000.25;
+        mv.Preview.Now = () => now;
+        mv.Preview.LoopBox.Checked = true;
+        try
+        {
+            for (int k = 0; k < PreviewPanel.Speeds.Length; k++)
+            {
+                string sp = PreviewPanel.Speeds[k];
+                mv.Preview.SpeedBox.SelectedIndex = k;
+                double speed = mv.Preview.Speed;
+                mv.ShowGameFrame(0);
+                mv.Preview.Playing = true;
+                // a tick a game frame: every frame in turn, back to 0 at each loop's end, 4 loops
+                var seen = new List<int>();
+                var pieces = new List<string>();
+                var titles = new List<string>();
+                int wraps = 0, prev = mv.GameFrame;
+                for (int i = 1; i <= 4 * total; i++)
+                {
+                    now += 1 / (SlotTiming.GameFps * speed);
+                    mv.Preview.PlayTick();
+                    seen.Add(mv.GameFrame);
+                    if (mv.GameFrame < prev) wraps++;
+                    prev = mv.GameFrame;
+                    int sel = mv.Pieces.SelectedIndices.Count > 0 ? mv.Pieces.SelectedIndices[0] : -1;
+                    pieces.Add(sel == t.At(mv.GameFrame).Piece ? "" : mv.GameFrame + ":" + sel);
+                    titles.Add(mv.Preview.SourceView.Scene.Title);
+                }
+                Check("gui play loops " + sp + ": a tick a game frame plays every frame and wraps to 0, 4 loops", string.Join(" ", seen),
+                      string.Join(" ", Enumerable.Range(1, 4 * total).Select(i => i % total)));
+                Check("gui play loops " + sp + ": wraps, still playing", wraps + " " + mv.Preview.Playing + " " + mv.Preview.Clock.Loops, "4 True 4");
+                Check("gui play loops " + sp + ": the piece list follows every frame of every loop", string.Join("", pieces), "");
+                // after each wrap the views move on: frames 0, 1, 2 of every loop show different source frames
+                var after = Enumerable.Range(1, 3).Select(l => l * total - 1).Select(w => titles[w] != titles[w + 1] && titles[w + 1] != titles[w + 2]).ToList();
+                True("gui play loops " + sp + ": the source view changes after each wrap", after.All(x => x), string.Join(",", after));
+                // ticks of the Windows timer's 15.6 ms (with a late one now and then): the frame the time says
+                mv.ShowGameFrame(0);
+                double t0 = now;
+                var bad = new List<string>();
+                wraps = 0; prev = 0;
+                for (int i = 1; now - t0 < 3.5 * total / (SlotTiming.GameFps * speed); i++)
+                {
+                    now += 0.015625 + (i % 13 == 0 ? 0.09 : 0);
+                    mv.Preview.PlayTick();
+                    long due = (long)Math.Floor((now - t0) * SlotTiming.GameFps * speed + 1e-9);
+                    if (mv.GameFrame != (int)(due % total)) bad.Add(F(now - t0) + ":" + mv.GameFrame + "!=" + due % total);
+                    if (mv.GameFrame < prev) wraps++;
+                    prev = mv.GameFrame;
+                }
+                Check("gui play loops " + sp + ": 15.6 ms ticks show the frame the time says through 3 loops", string.Join(" ", bad), "");
+                True("gui play loops " + sp + ": 15.6 ms ticks wrap 3 times", wraps >= 3 && mv.Preview.Playing, wraps + " wraps");
+                mv.Preview.Playing = false;
+            }
+            // without loop: play ends on the last frame and stops; a click while playing moves play there
+            mv.Preview.SpeedBox.SelectedIndex = 3;
+            mv.Preview.LoopBox.Checked = false;
+            mv.ShowGameFrame(total - 3);
+            mv.Preview.Playing = true;
+            now += 5 / 60.0;
+            mv.Preview.PlayTick();
+            Check("gui play loops: without loop, play stops on the last frame", mv.GameFrame + " " + mv.Preview.Playing, (total - 1) + " False");
+            mv.Preview.LoopBox.Checked = true;
+            mv.Preview.Playing = true;
+            Check("gui play loops: Play again starts from the frame shown (loop on)", mv.GameFrame + " " + mv.Preview.Clock.StartFrame, (total - 1) + " " + (total - 1));
+            now += 1 / 60.0;
+            mv.Preview.PlayTick();
+            Check("gui play loops: ... and wraps", mv.GameFrame, 0);
+            mv.Timeline.ClickFrame(6);
+            int clicked = mv.GameFrame;
+            now += 2 / 60.0;
+            mv.Preview.PlayTick();
+            Check("gui play loops: a click while playing: play goes on from there", mv.GameFrame, clicked + 2);
+            mv.Preview.Playing = false;
+            SeparateClockChecks(mv, en, () => now, x => now = x);
+        }
+        finally { mv.Preview.Now = realNow; }
+
+        // the real timer (WinForms' Timer; Mono's here): 4 loops at 2x and at 1x, the frame changing after every wrap
+        foreach (int k in new[] { 4, 3 })
+        {
+            mv.Preview.SpeedBox.SelectedIndex = k;
+            mv.ShowGameFrame(0);
+            mv.Preview.Playing = true;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var frames = new List<int> { mv.GameFrame };
+            double secs = 4.2 * total / (SlotTiming.GameFps * mv.Preview.Speed);
+            while (clock.Elapsed.TotalSeconds < secs) { Application.DoEvents(); System.Threading.Thread.Sleep(3); if (mv.GameFrame != frames[frames.Count - 1]) frames.Add(mv.GameFrame); }
+            mv.Preview.Playing = false;
+            var wrapAt = Enumerable.Range(1, frames.Count - 1).Where(i => frames[i] < frames[i - 1]).ToList();
+            bool movesOn = wrapAt.All(i => i + 1 >= frames.Count || frames[i + 1] > frames[i]);     // (the last change may be a wrap)
+            True("gui play loops (real timer, " + PreviewPanel.Speeds[k] + "): 3+ wraps in " + F(secs) + " s, the frame moving on after each",
+                 wrapAt.Count >= 3 && movesOn, wrapAt.Count + " wraps: " + string.Join(" ", frames));
+        }
+        mv.HoldBox.Value = 0;
+        mv.Pieces.Items[1].Selected = true;
+        mv.RemovePiece();
+    }
+
+    /// <summary>The streamlined moveset page (v0.3.1): every control still on the page (in its group: the header, the
+    /// preview's bar and views, the timeline, the tabs, the Slots menu), the preview most of the editor at 1600x1000 and
+    /// 1280x720.</summary>
+    static void LayoutChecks(MainForm form, MovesetPage mv, string pics)
+    {
+        var pv = mv.Preview;
+        mv.Preview.Mode = PreviewPanel.ShowBoth;
+        var controls = new Dictionary<string, Control>
+        {
+            { "use: undecided / base / source", mv.UseNone }, { "", mv.UseBase }, { " ", mv.UseSource },
+            { "clip: picker", mv.ClipPicker }, { "clip: pieces", mv.Pieces }, { "clip: first", mv.FirstBox }, { "clip: last", mv.LastBox },
+            { "clip: speed", pv.SpeedBox }, { "clip: hitboxes", pv.HitboxBox },
+            { "rate: list", mv.RateList }, { "rate: from", mv.RateFromBox }, { "rate: value", mv.RateValueBox }, { "rate: add", mv.RateAdd },
+            { "rate: change", mv.RateChange }, { "rate: remove", mv.RateRemove }, { "rate: at playhead", mv.RateAddAtPlayhead },
+            { "rate: fill", mv.RateFill }, { "rate: rates from", mv.RatesFromBox },
+            { "base: speed", pv.BaseSpeedBox }, { "base: hitboxes", pv.BaseHitboxBox }, { "base: info", mv.BaseInfo }, { "link", pv.LinkBox },
+            { "output: length", mv.LengthMode }, { "output: frames", mv.LengthFrames }, { "output: hold", mv.HoldBox }, { "output: yaw", mv.YawBox },
+            { "output: yaw default", mv.YawDefault }, { "output: height", mv.HeightBox }, { "output: height on", mv.HeightOn }, { "notes", mv.Notes },
+            { "play", pv.PlayButton }, { "home", pv.HomeButton }, { "back", pv.BackButton }, { "forward", pv.ForwardButton }, { "end", pv.EndButton },
+            { "loop", pv.LoopBox }, { "show", pv.ShowBox }, { "front", pv.FrontButton }, { "side", pv.SideButton }, { "reset", pv.ResetButton },
+            { "skeleton", pv.Bones }, { "timeline", mv.Timeline }, { "result", mv.Result }, { "find", mv.Filter }, { "undecided only", mv.UndecidedOnly },
+            { "slots", mv.SlotsButton },
+        };
+        Check("gui layout: every control is on the page", string.Join(", ", controls.Where(kv => kv.Value.FindForm() != form).Select(kv => kv.Key)), "");
+        Check("gui layout: the tabs (clip | motion rate | base fighter | output | notes)", string.Join(" | ", mv.EditorTabs.TabPages.Cast<TabPage>().Select(t => t.Text)),
+              "Clip | Motion rate | Base fighter | Output | Notes");
+        Check("gui layout: the Slots menu", string.Join(" | ", mv.SlotsMenu.Items.Cast<ToolStripItem>().Select(i => i.Text)),
+              "New slot... | Remove this new slot | Keep the base for every undecided slot");
+        Func<Control, int> group = c => mv.ClipTab.Contains(c) ? 1 : mv.RateTab.Contains(c) ? 2 : mv.BaseTab.Contains(c) ? 3 : mv.OutputTab.Contains(c) ? 4 : mv.NotesTab.Contains(c) ? 5 : 0;
+        Check("gui layout: the editors in their tabs (clip 1, rate 2, base 3, output 4, notes 5)",
+              string.Join(" ", new Control[] { mv.ClipPicker, mv.Pieces, mv.FirstBox, mv.RateList, mv.RateAdd, mv.RatesFromBox, mv.BaseInfo, mv.LengthMode, mv.HoldBox, mv.YawBox, mv.HeightBox, mv.Notes }.Select(group)),
+              "1 1 1 2 2 2 3 4 4 4 4 5");
+        foreach (var size in new[] { new Size(1600, 1000), new Size(1280, 720) })
+        {
+            form.Location = Point.Empty;
+            form.Size = size;
+            Pump();
+            mv.UpdatePreview();
+            Pump();
+            int editorH = mv.EditorTabs.Height + mv.Timeline.Height + mv.Result.Height, previewH = pv.Height;
+            var vs = pv.SourceView;
+            True("gui layout " + size.Width + "x" + size.Height + ": the preview gets most of the editor's height, each view a usable size",
+                 previewH > editorH && vs.Width >= 300 && vs.Height >= 200 && pv.BaseView.Width >= 300, "preview " + pv.Width + "x" + previewH + ", the rest " + editorH +
+                 ", views " + vs.Width + "x" + vs.Height + " / " + pv.BaseView.Width + "x" + pv.BaseView.Height);
+            True("gui layout " + size.Width + "x" + size.Height + ": the tab rows fit (no control cut off on the right)",
+                 new Control[] { mv.LastBox, mv.RateFill, mv.RateAddAtPlayhead, mv.HoldBox, mv.HeightBox, pv.LinkBox, pv.BaseHitboxBox }.All(c => c.Parent.RectangleToScreen(c.Bounds).Right <= form.RectangleToScreen(form.ClientRectangle).Right),
+                 string.Join(", ", new Control[] { mv.LastBox, mv.RateFill, mv.RateAddAtPlayhead, mv.HoldBox, mv.HeightBox, pv.LinkBox, pv.BaseHitboxBox }.Select(c => c.Name + c.Parent.RectangleToScreen(c.Bounds).Right)));
+            foreach (var tab in new[] { "clip", "rate", "base", "output" })
+            {
+                mv.ShowTab(tab);
+                Pump();
+                Save(form, Path.Combine(pics, "10_layout_" + size.Width + "x" + size.Height + "_" + tab + ".png"));
+                if (tab == "rate")
+                    True("gui layout " + size.Width + "x" + size.Height + ": the rate list shows at least 3 rows, beside the boxes",
+                         mv.RateList.Height >= 60 && mv.RateList.Right <= mv.RateFromBox.Parent.Parent.Left + 1, "list " + mv.RateList.Bounds + ", boxes " + mv.RateFromBox.Parent.Parent.Bounds);
+            }
+            mv.ShowTab("clip");
+        }
+        form.Size = new Size(1600, 1000);
+        Pump();
+    }
+
+    /// <summary>The clip and the base fighter on their own clocks (v0.3.1, "make the playback speed / motion rate selection
+    /// for the clips separate from the one from the base fighter"): the clip's motion rate and speed changed while playing
+    /// leave the base's frames as its own clock says, and the base's speed leaves the clip's, each through 3+ loops.</summary>
+    static void SeparateClockChecks(MovesetPage mv, SlotEntry en, Func<double> now, Action<double> setNow)
+    {
+        var pv = mv.Preview;
+        pv.Linked = false;
+        pv.SpeedBox.SelectedIndex = 3;           // the clip 1x
+        pv.BaseSpeedBox.SelectedIndex = 2;       // the base 1/2x
+        mv.ShowGameFrame(0);
+        mv.ShowBaseGameFrame(0);
+        int baseTotal = mv.BaseGameFrames;
+        pv.Playing = true;
+        // expected: each side from where its clock was (re)started, at its speed, wrapped into its own game frames
+        double clipT0 = now(), baseT0 = now();
+        int clipF0 = 0, baseF0 = 0;
+        double clipSpeed = 1, baseSpeed = 0.5;
+        Func<int> clipTotal = () => mv.TotalFrames;
+        Func<int> clipWant = () => (int)((clipF0 + (long)Math.Floor((now() - clipT0) * 60 * clipSpeed + 1e-9)) % clipTotal());
+        Func<int> baseWant = () => (int)((baseF0 + (long)Math.Floor((now() - baseT0) * 60 * baseSpeed + 1e-9)) % baseTotal);
+        Func<double, string> run = secs =>
+        {
+            var bad = new List<string>();
+            int clipWraps = 0, baseWraps = 0, pc = mv.GameFrame, pb = mv.BaseGame;
+            double end = now() + secs;
+            while (now() < end)
+            {
+                setNow(now() + 1 / 240.0);
+                pv.PlayTick();
+                if (mv.GameFrame != clipWant()) bad.Add("clip " + mv.GameFrame + "!=" + clipWant());
+                if (mv.BaseGame != baseWant()) bad.Add("base " + mv.BaseGame + "!=" + baseWant());
+                if (mv.GameFrame < pc) clipWraps++;
+                if (mv.BaseGame < pb) baseWraps++;
+                pc = mv.GameFrame; pb = mv.BaseGame;
+            }
+            return clipWraps + " clip / " + baseWraps + " base loops" + (bad.Count > 0 ? ": " + string.Join(", ", bad.Take(6)) : "");
+        };
+        // 3+ loops of the base at 1/2x (28 game frames: 0.93 s each)
+        string r1 = run(3.3);
+        Check("gui separate: the clip at 1x, the base at 1/2x, each on its own game frames, every tick where its own clock says (3.3 s)", r1, "10 clip / 3 base loops");
+        // the clip's motion rate changed while playing: the clip's length changes, the base's frames go on as before
+        int oldTotal = mv.TotalFrames;
+        mv.ShowTab("rate");
+        mv.RateFromBox.Value = 10;
+        mv.RateValueBox.Value = 0.5m;
+        mv.RateAdd.PerformClick();
+        mv.ShowTab("clip");
+        clipT0 = now(); clipF0 = mv.GameFrame;           // the clip plays on from the frame shown, on its new length
+        Check("gui separate: a clip rate row added while playing changes the clip's length only", (mv.TotalFrames != oldTotal) + " " + baseTotal + " " + mv.BaseGameFrames, "True 28 28");
+        string r2 = run(3.3);
+        Check("gui separate: after the clip's rate change the base's frames are its clock's, unchanged; the clip loops on its new length (3.3 s)", r2, "6 clip / 4 base loops");
+        // the clip's speed changed: the base goes on unchanged
+        pv.SpeedBox.SelectedIndex = 4;                   // the clip 2x
+        clipT0 = now(); clipF0 = mv.GameFrame; clipSpeed = 2;
+        string r3 = run(3.3);
+        Check("gui separate: the clip's speed changed to 2x: the base's frames unchanged (3.3 s)", r3, "12 clip / 3 base loops");
+        // the base's speed changed: the clip's frames go on exactly as before (its clock isn't restarted)
+        pv.BaseSpeedBox.SelectedIndex = 4;               // the base 2x
+        baseT0 = now(); baseF0 = mv.BaseGame; baseSpeed = 2;
+        string r4 = run(1.6);
+        Check("gui separate: the base's speed changed to 2x: the clip's frames unchanged (its clock not restarted), the base at 2x (1.6 s)", r4, "6 clip / 7 base loops");
+        Check("gui separate: the speeds are viewing settings, not mapping data (the slot's rates: the clip's)", pv.SpeedBox.SelectedItem + " " + pv.BaseSpeedBox.SelectedItem + " | " +
+              string.Join(", ", en.Rates.Select(r => r.From + ":" + F(r.Rate))), "2x 2x | 4:1, 5:1.5, 9:1.5, 10:0.5");
+        pv.Playing = false;
+        // link: the base speed box follows the clip's and is greyed; the base at the clip's point
+        pv.Linked = true;
+        pv.SpeedBox.SelectedIndex = 1;
+        Check("gui link: linked: the base's speed is the clip's, its box greyed", pv.BaseSpeedBox.SelectedIndex + " " + pv.BaseSpeedBox.Enabled + " " + F(pv.BaseSpeed), "1 False 0.25");
+        pv.Linked = false;
+        Check("gui link: unlinked again: the base's own speed box", pv.BaseSpeedBox.Enabled + " " + F(pv.BaseSpeed), "True 0.25");
+        pv.SpeedBox.SelectedIndex = 3;
+        pv.BaseSpeedBox.SelectedIndex = 3;
+        mv.ShowTab("rate");
+        mv.RateList.Items[mv.RateList.Items.Count - 1].Selected = true;
+        mv.RateRemove.PerformClick();
+        mv.ShowTab("clip");
+    }
+
+    /// <summary>The base view's own hitboxes (v0.3.1): the base fighter's game script, its "hitboxes" box (on by default,
+    /// apart from the clip's), its hit frames on the timeline's second row, its own game frame and speed.</summary>
+    static void BaseViewChecks(MovesetPage mv, string pics)
+    {
+        var pv = mv.Preview;
+        Check("gui base hitboxes: the base view's box, on by default, apart from the clip's", pv.BaseHitboxBox.Checked + " " + pv.BaseView.Options.Hitboxes + " " + pv.Linked, "True True False");
+        // the base on its own clock: its game frame 5 (FRAME 5 .. WAIT 3: 0-based 4-6) whatever the clip shows
+        int clipFrame = mv.GameFrame;
+        mv.ShowBaseGameFrame(5);
+        var bs = pv.BaseView.Scene;
+        Check("gui base hitboxes: base game frame 5: the sphere and the capsule, the viewer's colours; the clip's frame unchanged",
+              string.Join(" | ", bs.Hitboxes.Select(h => h.Label + " " + h.Shape + " " + h.Color.ToArgb().ToString("X8"))) + " | clip " + (mv.GameFrame == clipFrame),
+              "0 sphere FFFF2828 | 1 capsule FFFF9614 | clip True");
+        Check("gui base hitboxes: the base view's title (anim frame, game frame)", bs.Title, "base: testbase AttackS3S, frame 5 (game frame 5 / 27)");
+        Pump();
+        int on = Drawn(pv.BaseView);
+        pv.BaseHitboxBox.Checked = false;
+        int off = Drawn(pv.BaseView);
+        True("gui base hitboxes: unticked, the base view draws none; the clip's box unchanged", off < on && !pv.BaseView.Options.Hitboxes && pv.HitboxBox.Checked && pv.SourceView.Options.Hitboxes, on + " / " + off);
+        pv.BaseHitboxBox.Checked = true;
+        Pump();
+        SaveView(pv, Path.Combine(pics, "7_base_hitboxes.png"));
+        mv.ShowBaseGameFrame(11);
+        Check("gui base hitboxes: game frame 11: the grab box (purple)", string.Join(" ", pv.BaseView.Scene.Hitboxes.Select(h => h.Label + " " + h.Color.ToArgb().ToString("X8"))), "grab 0 FF963CC8");
+        mv.ShowBaseGameFrame(8);
+        Check("gui base hitboxes: game frame 8: none live", pv.BaseView.Scene.Hitboxes.Count, 0);
+        // the timeline's second row: the base's hit frames at the same point of the slot, labelled with the slot's game frames
+        // (the slot's game frames 4-6 and 11-12 are the base's at the same point: 4 x 27/26 = 4.15 -> 4 ... 12.46 -> 12)
+        Check("gui base hitboxes: the timeline's base row (clip frames, the slot's game frames)", string.Join(" ", mv.Timeline.BaseHits.Select(h => F(h.Item1) + "-" + F(h.Item2) + " " + h.Item3)),
+              "3.5-4.5 base g4-6 8-8.75 base g11-12");
+        Console.WriteLine("     base row: " + string.Join(" ", mv.Timeline.BaseHits.Select(h => F(h.Item1) + "-" + F(h.Item2) + " " + h.Item3)) + " (slot " + mv.TotalFrames + " game frames, base " + mv.BaseGameFrames + ")");
+        mv.ShowTab("base");
+        True("gui base hitboxes: the Base fighter tab lists the run and the hit frames", mv.BaseInfo.Text.Contains("28 game frames") && mv.BaseInfo.Text.Contains("4-6, 11-12"), mv.BaseInfo.Text);
+        mv.ShowTab("clip");
+        // linked: the base at the clip's point (the slot's 27 game frames on the base's 28: proportional)
+        pv.Linked = true;
+        mv.ShowGameFrame(13);
+        Check("gui link: linked, the base shows the clip's point of the slot (13 / 26 -> 14 / 27)", mv.BaseGame, 14);
+        pv.Linked = false;
+        mv.ShowBaseGameFrame(0);
+        mv.ShowGameFrame(clipFrame);
     }
 
     class Moveset_check

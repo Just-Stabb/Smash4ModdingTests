@@ -152,6 +152,63 @@ namespace MovesetMapper.Core
         }
     }
 
+    /// <summary>Play: the game frame shown is worked out from the time alone, as the frame play started (or was moved) at
+    /// plus the game frames due since (60 a second x the speed), wrapped into the slot's game frames (0 .. Total - 1: the
+    /// trimmed pieces with their rates, then the hold) with "loop". Nothing kept from one tick to the next but that start,
+    /// so a tick that comes late (a slow frame, a coarse timer) skips frames instead of slowing the motion down, and no
+    /// state the page changes while showing a frame can hold play back: every loop wraps to game frame 0 and runs on.</summary>
+    public class PlayClock
+    {
+        int start;
+        double t0, speed = 1;
+        public int Total = 1;
+        public bool Loop = true;
+        /// <summary>True once play without "loop" reached the last game frame.</summary>
+        public bool Ended { get; private set; }
+        /// <summary>How many times play wrapped to game frame 0 since the start.</summary>
+        public long Loops { get; private set; }
+        public int StartFrame { get { return start; } }
+        public double Speed { get { return speed; } }
+
+        /// <summary>(Re)starts the clock: game frame `frame` is the one shown at time `now` (seconds), at `speed`.</summary>
+        public void Restart(int frame, double now, double speed)
+        {
+            start = Math.Max(0, frame);
+            t0 = now;
+            this.speed = speed > 0 ? speed : 1;
+            Ended = false;
+            Loops = 0;
+        }
+
+        /// <summary>The game frames due at `now` since the start (never negative).</summary>
+        public long Due(double now) { return Math.Max(0L, (long)Math.Floor((now - t0) * SlotTiming.GameFps * speed + 1e-9)); }
+
+        /// <summary>The game frame to show at `now`.</summary>
+        public int FrameAt(double now)
+        {
+            bool ended;
+            long loops;
+            int f = Wrap(start + Due(now), Total, Loop, out ended, out loops);
+            Ended = ended;
+            Loops = loops;
+            return f;
+        }
+
+        /// <summary>Game frame g (any count on from 0) in a slot of `total` game frames: with loop, g mod total (and how
+        /// many wraps), else the last frame once past it (ended).</summary>
+        public static int Wrap(long g, int total, bool loop, out bool ended, out long loops)
+        {
+            ended = false;
+            loops = 0;
+            if (total <= 1) { ended = !loop && g > 0; return 0; }
+            if (g < 0) return 0;
+            if (g <= total - 1) return (int)g;
+            if (!loop) { ended = true; return total - 1; }
+            loops = g / total;
+            return (int)(g % total);
+        }
+    }
+
     /// <summary>One set of rate rows (and hit frames) a converter wrote in a clip's sidecar ANIM.json "rate_sets": the
     /// move (entry) that plays the clip, where it was read (source), rows in the clip's own frames.</summary>
     public class RateSet

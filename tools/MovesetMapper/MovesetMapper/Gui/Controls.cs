@@ -32,6 +32,9 @@ namespace MovesetMapper.Gui
         public readonly List<double> GameTicks = new List<double>();
         /// <summary>Hit frames: (first, last) clip frames, and a label (the game frames).</summary>
         public readonly List<Tuple<double, double, string>> Hits = new List<Tuple<double, double, string>>();
+        /// <summary>The base fighter's hit frames (its game script's hitboxes), at the same point of the slot: (first, last)
+        /// in the timeline's frames, and a label; blue bars under the clip's.</summary>
+        public readonly List<Tuple<double, double, string>> BaseHits = new List<Tuple<double, double, string>>();
         /// <summary>Cancel frames: clip frame and the op (set / add / sub), small green ticks.</summary>
         public readonly List<Tuple<double, string>> Cancels = new List<Tuple<double, string>>();
         /// <summary>The readout (bottom right): the game frame and the source frame; null: "frame N / M".</summary>
@@ -41,7 +44,7 @@ namespace MovesetMapper.Gui
         {
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
-            Height = 84;
+            Height = 100;
             BackColor = SystemColors.Window;
         }
 
@@ -127,6 +130,14 @@ namespace MovesetMapper.Gui
                     float x0 = X(h.Item1), x1 = Math.Max(x0 + 3, X(h.Item2));
                     g.FillRectangle(b, x0, ry + 17, x1 - x0, 5);
                     if (!string.IsNullOrEmpty(h.Item3)) g.DrawString(h.Item3, f, Brushes.Firebrick, x0, ry + 22);
+                }
+            using (var b = new SolidBrush(Color.FromArgb(200, 40, 90, 220)))
+            using (var f = new Font(Font.FontFamily, 6.5f))
+                foreach (var h in BaseHits)
+                {
+                    float x0 = X(h.Item1), x1 = Math.Max(x0 + 3, X(h.Item2));
+                    g.FillRectangle(b, x0, ry + 33, x1 - x0, 5);
+                    if (!string.IsNullOrEmpty(h.Item3)) g.DrawString(h.Item3, f, Brushes.RoyalBlue, x0, ry + 38);
                 }
             using (var p = new Pen(Color.ForestGreen, 2))
             using (var f = new Font(Font.FontFamily, 6.5f))
