@@ -2,9 +2,11 @@
 """Tests acmd_vars (tools/acmd_vars_cave.py: variables in the number fields of the effect, speed, motion-rate,
 position / rotation and the mod's own ACMD commands) in unicorn, on the executables themselves.
 
-  python3 tools/acmd_vars_test.py PATCHED.rpx BASE.rpx [--only NAME ...] [-v]
+  python3 tools/acmd_vars_test.py PATCHED.rpx BASE.rpx [--only NAME ...] [--later ARGS.txt ...] [-v]
 
-PATCHED is BASE with acmd_vars_cave.py's words (exe_chain.py's acmd_vars step: OUT IN). Checked:
+PATCHED is BASE with acmd_vars_cave.py's words (exe_chain.py's acmd_vars step: OUT IN). --later: PATCHED is a later
+step's output (the chain's out.rpx); each file holds a later step's rpx_patch.py arguments (its tool's --out), whose
+words are not counted as changes and whose region the text may grow to. Checked:
 - the words: PATCHED holds every word the cave builds from BASE, and no other word of BASE's text changed; the
   hooked words held what the cave expects; PATCHED resolves every covered command to the same index and handler;
 - the descriptors: every vanilla field covered is read by its handler as what the descriptor says (lfs a float, lwz
@@ -719,7 +721,7 @@ def test_follow(m, base, cmds, res):
     w32(m.mu, em + 0x14, 0)
 
 
-def word_diff(pimg, bimg, words):
+def word_diff(pimg, bimg, words, later=None, later_end=None):
     import numpy as np
     for at in (V.FETCH_AT, V.FRAME_AT, V.WM_RESET, V.TRAMP_B, V.TRAMP_F, V.TRAMP_W):
         want = (bimg.w(at) == V.FETCH_WORD if at == V.FETCH_AT else
@@ -734,10 +736,12 @@ def word_diff(pimg, bimg, words):
             continue
         a = np.frombuffer(data[:len(data) & ~3], dtype='>u4')
         b = np.frombuffer(pd[:len(data) & ~3], dtype='>u4')
-        other = [base + 4 * int(i) for i in np.nonzero(a != b)[0] if base + 4 * int(i) not in words]
+        other = [base + 4 * int(i) for i in np.nonzero(a != b)[0] if base + 4 * int(i) not in words and
+                 base + 4 * int(i) not in (later or {})]
         check('no other word of BASE\'s text 0x%08X changed' % base, not other,
               ', '.join('0x%08X' % x for x in other[:20]))
-    check('the text grows to the region\'s end', pimg.text_end() == V.LIMIT, '0x%08X' % pimg.text_end())
+    check('the text grows to the region\'s end%s' % (' (or a later step\'s: 0x%08X)' % later_end if later else ''),
+          pimg.text_end() == (later_end or V.LIMIT), '0x%08X' % pimg.text_end())
 
 
 def main():
@@ -746,12 +750,23 @@ def main():
     ap.add_argument('patched')
     ap.add_argument('base')
     ap.add_argument('--only', nargs='*')
+    ap.add_argument('--later', nargs='*', default=[])
     ap.add_argument('-v', action='store_true')
     a = ap.parse_args()
     VERBOSE = a.v
     bimg, pimg = K.Image(a.base), K.Image(a.patched)
     words, L, cmds, res = V.build(bimg, a.base)
-    word_diff(pimg, bimg, words)
+    later, later_end = {}, None
+    for fn in a.later:
+        for tok in open(fn).read().split():
+            if '=' in tok and ':' not in tok:
+                at, v = tok.split('=')
+                later[int(at, 0)] = int(v, 0)
+        later_end = max([later_end or 0] + [int(t[5:], 0) for t in open(fn).read().split() if t.startswith('grow:')])
+    for at, v in later.items():
+        if at in words and words[at] != v:
+            words[at] = v                   # (a word of acmd_vars' a later step rewrote: checked as the later one)
+    word_diff(pimg, bimg, words, later, later_end if a.later else None)
     check('PATCHED resolves the same indices and handlers', V.resolve(a.patched, cmds) == res)
     handler_reads(bimg, cmds, res)
     m, base = Machine(a.patched, L), Machine(a.base, L)

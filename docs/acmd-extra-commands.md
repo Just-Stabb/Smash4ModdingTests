@@ -2244,6 +2244,59 @@ motion.mtable, 1 the drawn frame, 2 the rate; scripts and threads); other target
 | 0x04BD4A0C | 0x4803C675 | 0x4804B361 | status_trail's `bl sh_tick` -> `bl mt_tick` (on to sh_tick) |
 | 0x04C1F000 - 0x04C20FFF | (grown) | 932 words | 'MTR1', the code, the data, the table |
 
+## trail_guard v1: the trail crash fix (`tools/trail_guard_cave.py`, Sm4shCommand v1.7.46)
+
+An executable fix, no new command. Step `trail_guard` of `tools/exe_chain.py` (after acmd_vars; the chain from
+c5f30431 gives e795ad2434001a8fd2d4dc174a92499d06c2612a, Cemu's "RPX hash" 675f1492). Region `trail_guard` in
+`tools/exe_layout.py` (0x04C28000 - 0x04C29000, the text grown to it): 'TGD1', the five old words, the code
+(0x04C28020 - 0x04C282B8); no writable data (nothing to snapshot under rollback).
+
+**The crash** (2026-12, Giga Mac vs a Corrin mod, three times, both netplay PCs at the same frame): `stfsu f0, 0x20(r22)`
+at 0x032F8430 with r22 = 0xFFFFFFE0, lr 0x032F8280. The sword-trail draw 0x032F804C locks its geometry's vertices
+(`[trail+0xAC]` vt +0xCC = 0x036E2A08) and writes them without checking; the lock returns 0 when the transient vertex
+allocator (`[geom+0xC]` vt +0x1C) has no room. The same unchecked lock is at three more places (the +0xB4 lock before a
+memcpy, and the tube draw 0x032F7608's two). The game's own code; vanilla does it too, it only shows when there are far
+more trails than the game ever makes.
+
+**The leak** (the Corrin mod's effect.bin AttackHi3): a `Thread_Start(ID=9, Flags=1)` with `Set_Loop(-1)` giving four
+`Sword_Glow`s every frame while the overdrive flag 0x200000B6 is on, and no Thread_Stop. A thread outlives its move, so
+from the first up tilt on the fighter made 4 new trails a frame whenever overdrive was on; Terminate=1 trails end only at
+an action end, so a long status (a wall-stuck side special, a counter) piled up hundreds of them until the allocator ran
+out. The trail manager (`[0x10423DC8]`, live list +0x10, dying list +0x14) has no limit of its own. The mod's fix: remove
+the thread (Trail_Start in attack100 / CatchAttack already gives the overdrive glow, Trail_Stop ends it). The executable
+guards against any script doing the same:
+
+- **The four locks**: each `bctrl` becomes `b` a stub that does the call and, on 0, goes to the draw's own epilogue
+  (sword 0x032F86FC, tube 0x032F7FBC: they restore from the frame only) after hiding the geometries that would draw the
+  stale buffer (vt +0x34(0)); when the lock works the tube's stubs show them again (the sword draw already hides / shows
+  both itself). The trail is simply missing for that frame.
+- **The cap**: the manager's create 0x032F9128 (`mflr r0` -> `b tg_mk`, replayed) first walks the live list: the new
+  trail's owner is its key & 0x01003FFF (an EffectModule trail's key has 0x10000; other keys have no owner). If the
+  owner already has 12 live trails, its oldest one not held by motion_trail's table goes (else its oldest); else, if
+  48 are live, the oldest of all goes (one not in the table first). It goes through the game's kill 0x032F8F08 (to the
+  dying list: freed by the draw loop 5 frames later, as every killed trail). The same ID of Trail_Start still replaces.
+
+| Address | Before (acmd_vars' chain) | trail_guard v1 | What |
+|---|---|---|---|
+| 0x032F81B8 | 0x4E800421 | 0x4992FE68 | sword draw's +0xAC lock `bctrl` -> `b tg_sa` |
+| 0x032F86D8 | 0x4E800421 | 0x4992F95C | sword draw's +0xB4 lock `bctrl` -> `b tg_sb` |
+| 0x032F7780 | 0x4E800421 | 0x499308D4 | tube draw's +0xAC lock `bctrl` -> `b tg_ta` |
+| 0x032F7EA8 | 0x4E800421 | 0x499301F4 | tube draw's +0xB0 lock `bctrl` -> `b tg_tb` |
+| 0x032F9128 | 0x7C0802A6 | 0x4992EFE4 | the manager's create `mflr r0` -> `b tg_mk` (replayed: `mflr r0; b 0x032F912C`) |
+| 0x04C28000 - 0x04C282B7 | (grown) | 172 words | 'TGD1', the old words, the code |
+
+Tests: `python3 tools/motion_trail_test.py OUT.rpx BEFORE.rpx --guard` (unicorn on the game's draws, create, kill and
+draw loop: each lock failing faults BEFORE at the crash's own instruction and skips cleanly on OUT; 400 trails from the
+leaking pattern: 400 live BEFORE, 12 on OUT; persistent trails kept last; 48 in all; the replace; a dropped record);
+`acmd_vars_test.py OUT ... --later trail_guard's args` and `gaogaen_rope_cave.py test` pass on the chain; rollback:
+`check_gameplay_sites` 0 of 3226 differ, `check_loaded_words` 0 ERROR, no hook on a relocation.
+
+Not confirmed: seen in game only as the crash (the fix not yet tried in game; the up tilt being used before each crash
+is not visible in the logs); which allocator the lock uses (not the graphics heap the 0142 log counts, by its numbers);
+the exact bits of the EffectModule's key word [EM+0x10] (the owner test assumes the low 14 bits and 0x01000000 name the
+object, as the game's own terminate-by-key mask does); Effect_Loop Mode 2's held trail is not protected from the
+48-trail cap.
+
 ## Power multipliers: POWER_MUL, POWER_MUL_STATUS, POWER_MUL_5TH, REACTION_MUL, REACTION_MUL_3RD (power_mul v1: `tools/power_mul_cave.py`, Sm4shCommand v1.7.44)
 
 Five new user variables multiply what the hitboxes of the object that writes them do: a fighter's own hitboxes, or an

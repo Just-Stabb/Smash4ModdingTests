@@ -30,6 +30,24 @@
    with no persistent trail up ends the same trails as BASE; a weapon set up again leaves no trail; an article removed
    mid-trail; the table full (no trail made); no trail made (the manager full); rollback-style: a trail gone, a handle
    back on another trail, a new manager (dropped, never killed); the handlers keep r14 - r31 (callee-saved).
+5. trail_guard (tools/trail_guard_cave.py), with --guard:
+
+     python3 tools/motion_trail_test.py GUARDED.rpx BEFORE.rpx --guard     (BEFORE: the chain step before trail_guard)
+
+   The executable: trail_guard's words over BEFORE and nothing else changed, the five hooked words' old values.
+   The draws (the game's sword draw 0x032F804C and tube draw 0x032F7608 on a trail object, the vertex lock 0x036E2A08
+   stubbed to return a buffer or 0, the memcpy import stubbed, writes to page 0 trapped): each of the four locks
+   failing - BEFORE faults (the sword draw writes through 0 at 0x032F8430: the in-game crash; the tube at
+   0x032F7AC4; the second locks memcpy to 0), GUARDED skips to the function's own epilogue with no write to page 0,
+   keeps r14 - r31, hides the geometry whose buffer it lost and shows it again the next frame the lock works; every
+   lock working - the same vertices as BEFORE. The create cap (the manager's own create 0x032F9128, kill 0x032F8F08,
+   draw loop 0x032F9048 and free path): the leak (four Terminate=1 Sword_Glows a frame for 100 frames from one
+   fighter, no status change, as the user's up tilt thread) - BEFORE keeps 400 live, GUARDED the newest 12 (the rest
+   killed by the create to the dying list, freed after 5 draws), another fighter's kept; motion_trail's persistent
+   trails kept over the move's own (and the oldest of them goes when only they are up); 4 fighters, then a create
+   with no owner - 48 in all, the oldest overall goes; Trail_Start of the same ID 50 times - one live, recorded once;
+   a record dropped without a call (the battle object changed) - its trail kept forever by BEFORE, the first to go
+   in GUARDED.
 Exit 1 on a failure.
 """
 import os
@@ -82,15 +100,17 @@ def bitsd(q):
 
 
 class World(Emu):
-    def __init__(self, path):
+    def __init__(self, path, create_at=0x0334CC10, code_at=None):
         super().__init__(path)
+        self.create_at = create_at           # the create stub: 0x0334CC10 (r3 the request) or 0x032F912C (r4)
         self.mu.reg_write(UC_PPC_REG_MSR, self.mu.reg_read(UC_PPC_REG_MSR) | 0x2000)
         for lo, hi in PSQ_RANGES:            # Gekko psq_st / psq_l: unicorn can't run them (the values are kept)
             for at in range(lo, hi, 4):
                 if self.w(at) >> 26 in (4, 56, 57, 60, 61):
                     self.setw(at, 0x60000000)
         self.sets = []                       # set_float calls: (WorkModule, ID, value)
-        self.code_at = MT.LIMIT + 0x1000
+        self.code_at = code_at or MT.LIMIT + 0x1000
+        self.code_lim = (code_at or MT.LIMIT) + 0x3000
         self.wm_vt = self.alloc(0x100, b'\0')
         setf, getf = self.alloc(8), self.alloc(8)
         self.stub(setf, lambda e: e.sets.append((e.r(3), e.r(4), round(bitsd(e.mu.reg_read(UC_PPC_REG_FPR1)), 4))))
@@ -120,7 +140,7 @@ class World(Emu):
         self.setw(MT.BATTLE, self.battle)
         self.made, self.freed, self.calls = [], [], []
         self.create_fail = False
-        self.stub(0x0334CC10, self.create)
+        self.stub(create_at, self.create)
         self.stub(0x032F5E7C, lambda e: e.freed.append(e.r(3)))
         for fn, name in ((MT.TERM_FN, 'term'), (MT.KILL_FN, 'kill')):
             self.mu.hook_add(UC_HOOK_CODE, lambda mu, a, s, ud, name=name: self.calls.append(
@@ -132,14 +152,14 @@ class World(Emu):
         """a stub function's address in the text (past the cave: machine() maps the grown text + 0x4000)"""
         a = self.code_at
         self.code_at += 8
-        assert a < MT.LIMIT + 0x4000
+        assert a < self.code_lim
         return a
 
     # ---- the trail manager's create (stub): a trail object (0xD0) at the list's head, as 0x032F9128 links it
     def create(self, e):
         if e.create_fail:
             return 0
-        req = e.r(3)
+        req = e.r(3) if e.create_at == 0x0334CC10 else e.r(4)
         t = e.alloc(0xD0, b'\0')
         h = e.w(e.tmgr + 0xC) + 1
         e.setw(e.tmgr + 0xC, h)
@@ -267,10 +287,10 @@ class World(Emu):
         return self.r(3), (self.w(state + 4) - blk) // 4
 
 
-def same_words(img, bimg, words):
+def same_words(img, bimg, words, ranges=((0x02000020, 0x04C1F000), (0x10000000, 0x10800000))):
     """[address] where PATCHED differs from BASE + the builder's words, over BASE's sections"""
     bad = []
-    for lo, hi in ((0x02000020, 0x04C1F000), (0x10000000, 0x10800000)):
+    for lo, hi in ranges:
         for a in range(lo, hi, 0x10000):
             n = min(0x10000, hi - a)
             try:
@@ -819,8 +839,309 @@ def trail_tests(e, b, we):
           'return', (e.r(3), e.kept(), e.mu.reg_read(UC_PPC_REG_LR)), (0x1234, True, MT.TICK_AT + 4))
 
 
+# ==== 5. trail_guard (--guard: PATCHED is tools/exe_chain.py's trail_guard step over BASE, its input) ==============
+MEMCPY = 0x04B811C0                # the import stub the draws' memcpy calls (bl, REL24 -> coreinit::memcpy)
+SWORD_DRAW, TUBE_DRAW = 0x032F804C, 0x032F7608
+
+
+def guard_exe_tests(path, base):
+    import trail_guard_cave as TG
+    img, bimg = K.Image(path), K.Image(base)
+    words, L = TG.build(bimg.w)
+    check('trail_guard: the patched file holds the builder\'s words over BASE (%d words)' % len(words),
+          [hex(a) for a, w in sorted(words.items()) if img.w(a) != w], [])
+    check('... nothing else differs from BASE (text to 0x%08X, data 0x10000000 - 0x10800000); the rest of the region '
+          '0' % TG.CAVE,
+          (same_words(img, bimg, words, ((0x02000020, TG.CAVE), (0x10000000, 0x10800000))),
+           [hex(a) for a in range(TG.CAVE, TG.LIMIT, 4) if a not in words and img.w(a)]), ([], []))
+    check('BASE\'s words at the hooks: the four locks\' bctrl, the create\'s mflr r0',
+          [hex(bimg.w(a)) for a in TG.HOOKS], [hex(TG.BCTRL)] * 4 + [hex(TG.MFLR_R0)])
+    check('the old words kept in the region (\'TGD1\', then the five hooked words)',
+          [hex(img.w(TG.CAVE + 4 * i)) for i in range(6)], [hex(TG.MAGIC)] + [hex(bimg.w(a)) for a in TG.HOOKS])
+    check('present() patched / BASE', (TG.present(img.w), TG.present(bimg.w)), (True, False))
+    try:
+        TG.build(img.w)
+        check('building over the patched file refused', False, True)
+    except AssertionError:
+        check('building over the patched file refused', True, True)
+    rel = bimg.relocs()
+    check('relocations: none on a hooked word', [hex(a) for a in TG.HOOKS if any(a + i in rel for i in range(4))], [])
+    check('no writable data: every word the builder writes is code, the magic or the old words (the region is not '
+          'written at run time)', TG.CODE_AT + 4 * (len(words) - 6 - len(TG.HOOKS)) <= TG.LIMIT, True)
+    return TG, L
+
+
+def tg_labels(m):
+    """motion_trail's handlers, tick and status_trail's sh_tick from the executable (its region as v1.1 left it)"""
+    hands = None
+    for a in range(MT.CAVE, MT.TABLE_AT - 12, 4):
+        if m.w(a) == 28 and m.w(a + 4) == 3 and all(MT.CAVE < m.w(a + k) < MT.TABLE_AT for k in (8, 12)):
+            hands = (m.w(a + 8), m.w(a + 12))
+            break
+    tick = LT.bdecode(MT.TICK_AT, m.w(MT.TICK_AT) & ~1)
+    a = tick
+    while True:
+        w = m.w(a)
+        if w >> 26 == 18 and not w & 3 and not MT.CAVE <= LT.bdecode(a, w) < MT.LIMIT:
+            break
+        a += 4
+    return dict(h_tst=hands[0], h_tsp=hands[1], mt_tick=tick), dict(sh_tick=LT.bdecode(a, m.w(a)))
+
+
+def draw_world(TG, path):
+    from unicorn import UC_HOOK_MEM_WRITE
+    m = World(path, code_at=TG.LIMIT + 0x100)
+    m.stub(0x033730A0, lambda e: None)   # (the tube draw's psq matrix helper: it only feeds the vertices)
+    m.memcpy, m.low = [], []
+    m.stub(MEMCPY, lambda e: e.memcpy.append(e.r(3)))
+    m.mu.hook_add(UC_HOOK_MEM_WRITE, lambda mu, acc, a, sz, v, ud: m.low.append(a), None, 0, 0xFFFF)
+    return m
+
+
+def draw_trail(m, tube):
+    """a live trail for the sword (0x032F804C: +0xAC / +0xB4) or tube (0x032F7608: +0xAC / +0xB0) draw: two nodes of
+    4 points; each geometry a vtable of logs (+0x34 visible, +0xCC lock: a fresh buffer or 0, +0x12C / +0x15C)"""
+    t = m.alloc(0x100, b'\0')
+    geoms = {}
+    for off in ((0xAC, 0xB0) if tube else (0xAC, 0xB4)):
+        g, vt = m.alloc(0x200, b'\0'), m.alloc(0x200, b'\0')
+        m.setw(g, vt)
+        st = dict(log=[], fail=False, bufs=[])
+
+        def vis(e, st=st):
+            st['log'].append(('vis', e.r(4)))
+
+        def lock(e, st=st):
+            st['log'].append('lock')
+            if st['fail']:
+                return 0
+            b = e.alloc(0x2000, b'\0')
+            st['bufs'].append(b)
+            return b
+        for o, f in ((0x34, vis), (0xCC, lock), (0x12C, lambda e, st=st: st['log'].append('12c')),
+                     (0x15C, lambda e, st=st: st['log'].append('15c'))):
+            a = m.alloc(8)
+            m.stub(a, f)
+            m.setw(vt + o, a)
+        m.setw(t + off, g)
+        geoms[off] = st
+    if tube:
+        m.setw(t + 0x14, 1)
+        m.mu.mem_write(t + 0xCE, b'\1')
+    m.setw(t + 0x10, 2)
+    nodes = m.alloc(0x60, b'\0')
+    m.setw(t + 0xB8, nodes)
+    m.setw(nodes + 0x2C, nodes + 0x30)
+    for n in (nodes, nodes + 0x30):
+        m.setw(n + 0x24, 4)
+        m.setw(n + 0x28, fbits(1.0))
+    return t, geoms
+
+
+def draw(m, fn, t, geoms):
+    """one frame of the draw: -> (fault pc or None, writes to page 0, memcpy destinations, saved regs kept)"""
+    from unicorn import UcError
+    from unicorn.ppc_const import UC_PPC_REG_PC
+    m.low[:], m.memcpy[:] = [], []
+    for st in geoms.values():
+        st['log'][:] = []
+    try:
+        m.go(fn, {3: t})
+        return None, list(m.low), list(m.memcpy), m.kept()
+    except UcError:
+        return hex(m.mu.reg_read(UC_PPC_REG_PC)), list(m.low), list(m.memcpy), False
+
+
+def guard_draw_tests(TG, path, base):
+    for fn, tube, name in ((SWORD_DRAW, False, 'sword draw 0x032F804C'), (TUBE_DRAW, True, 'tube draw 0x032F7608')):
+        second = 0xB0 if tube else 0xB4
+        res = {}
+        for which, pth in (('base', base), ('patched', path)):
+            for mode in ('ok', 'first', 'second'):
+                m = draw_world(TG, pth)
+                t, g = draw_trail(m, tube)
+                if mode == 'first':
+                    g[0xAC]['fail'] = True
+                if mode == 'second':
+                    g[second]['fail'] = True
+                r = draw(m, fn, t, g)
+                bufs = [bytes(m.mu.mem_read(b, 0x400)) for off in sorted(g) for b in g[off]['bufs']]
+                res[which, mode] = (r, {o: list(g[o]['log']) for o in g}, bufs)
+                if which == 'patched' and mode == 'first':
+                    g[0xAC]['fail'] = False         # the next frame: room again
+                    res['again'] = (draw(m, fn, t, g), {o: list(g[o]['log']) for o in g})
+        b_ok, p_ok = res['base', 'ok'], res['patched', 'ok']
+        want_logs = b_ok[1] if not tube else {o: [x for y in b_ok[1][o] for x in ([y, ('vis', 1)] if y == 'lock' else
+                                                                                  [y])] for o in b_ok[1]}
+        check('%s, the locks succeed: patched draws as BASE (the same vertices; the same calls%s), returns, r14 - r31 '
+              'and the stack kept' % (name, ', + each tube lock\'s show' if tube else ''),
+              (p_ok[0], p_ok[1], p_ok[2] == b_ok[2], len(p_ok[2])), (b_ok[0], want_logs, True, 2))
+        bf = res['base', 'first'][0]
+        check('%s, the first lock (+0xAC) returns 0: BASE writes through it (faults writing page 0 at %s, the game\'s '
+              'crash)' % (name, bf[0]), (bf[0] is not None, bf[1][:1]), (True, [0]))
+        pf, logs, _b = res['patched', 'first']
+        hidden = {0xAC: ['lock', ('vis', 0)], second: [('vis', 0)]} if tube else \
+            {0xAC: [('vis', 0), 'lock'], second: [('vis', 0)]}
+        check('... patched: no write to page 0, no memcpy, back from its epilogue (r14 - r31, stack kept); both '
+              'geometries hidden for the frame', (pf, logs if not tube else {o: [x for x in logs[o] if x != '12c']
+                                                                             for o in logs}),
+              ((None, [], [], True), hidden))
+        if tube:
+            ag, alogs = res['again']
+            check('... the next frame the lock has room: both drawn and shown again (each lock, then its show)',
+                  (ag, [alogs[o][alogs[o].index('lock') + 1] for o in (0xAC, 0xB0)]),
+                  ((None, [], ag[2], True), [('vis', 1), ('vis', 1)]))
+        bs = res['base', 'second'][0]
+        check('%s, the second lock (+0x%X) returns 0: BASE copies the vertices to it (memcpy to 0)' % (name, second),
+              bs[2], [0])
+        ps, logs, _b = res['patched', 'second']
+        check('... patched: no memcpy, no write to page 0; +0x%X hidden, +0xAC drawn as BASE draws it; registers kept'
+              % second, (ps, logs[second][-1:], logs[0xAC] == res['base', 'second'][1][0xAC] +
+                         ([('vis', 1)] if tube else [])), ((None, [], [], True), [('vis', 0)], True))
+
+
+def guard_cap_tests(TG, path, base):
+    def world(pth):
+        m = World(pth, create_at=0x032F912C, code_at=TG.LIMIT + 0x100)
+        m.L, m.s = tg_labels(m)
+        em = trail_world(m)
+        for x in m.fighters:
+            x['em'] = em(x['acc'])
+        m.destroyed = []
+        m.stub(0x032F50C0, lambda e: e.destroyed.append(e.r(3)))
+        return m
+    p, b = world(path), world(base)
+
+    def glows(m, x, n, terminate=1):
+        g = list(GLOW)
+        g[MT.GLOW_TERM] = terminate
+        out = []
+        for _k in range(n):
+            m.made = []
+            m.handler(MT.SWORD_GLOW, x['acc'], g)
+            out += m.made
+        return out
+
+    def start(m, x, ident):
+        m.made = []
+        m.handler(m.L['h_tst'], x['acc'], [ident] + list(GLOW))
+        return m.made[0] if m.made else None
+
+    def chain(m, at):
+        out, t = [], m.w(at)
+        while t and len(out) < 2000:
+            out.append(t)
+            t = m.w(t + 0xA8)
+        return out
+
+    def live(m, x=None):
+        return [t for t in chain(m, m.tmgr + 0x10) if x is None or m.w(t + 0x38) & 0x3FFF == m.w(x['em'] + 0x10)]
+
+    def dying(m):
+        return chain(m, m.tmgr + 0x14)
+
+    def tick(m):
+        m.calls = []
+        m.go(MT.TICK_AT, {3: 0x1234}, until=m.s['sh_tick'])
+        return m.calls
+
+    def recorded(m):
+        return sorted((m.w(MT.TABLE_AT + k * MT.TENT + MT.E_ID), m.w(MT.TABLE_AT + k * MT.TENT + MT.E_T))
+                      for k in range(MT.N_TR) if m.w(MT.TABLE_AT + k * MT.TENT))
+
+    def clear(m):
+        for t in list(m.trails()):
+            m.go(MT.KILL_FN, {3: m.tmgr, 4: t})
+        tick(m)
+    P = [x for x in p.fighters]
+    B = [x for x in b.fighters]
+    # the leak: a thread making four Terminate=1 Sword_Glows a frame, no status change
+    other = glows(p, P[1], 3), glows(b, B[1], 3)
+    made_p = glows(p, P[0], 400)
+    made_b = glows(b, B[0], 400)
+    check('the leak (the user\'s up tilt thread: four Terminate=1 Sword_Glows a frame for 100 frames, no status '
+          'change): BASE keeps all 400 of the fighter\'s trails live', len(live(b, B[0])), 400)
+    check('... patched: %d live (the newest), the rest killed by the create (to the dying list), another fighter\'s '
+          '3 kept' % TG.OCAP, (live(p, P[0]) == made_p[::-1][:TG.OCAP], len(dying(p)), [t in live(p) for t in other[0]]),
+          (True, 400 - TG.OCAP, [True] * 3))
+    check('... BASE kept the other fighter\'s too', [t in live(b) for t in other[1]], [True] * 3)
+    # the dying list: freed by the draw loop's countdown (5 frames: 0x032F9084 on, the game's own code)
+    frame = SP0 - 0x100
+    p.setw(frame + 0x1C, RET)
+    for _f in range(5):
+        p.go(0x032F9084, {29: p.tmgr}, sp=frame)
+    check('... the killed ones freed by the draw loop after 5 frames (0x032F88F0 -> the destroy 0x032F50C0), the dying '
+          'list empty', (len(p.destroyed), dying(p)), (400 - TG.OCAP, []))
+    clear(p)
+    # motion_trail's persistent trails are the last to go
+    held = [start(p, P[2], k) for k in (1, 2, 3, 4)]
+    g = glows(p, P[2], 40)
+    check('Trail_Start(1 - 4) then 40 Sword_Glows on one fighter: the four persistent trails kept (and recorded), '
+          'the newest 8 glows with them', (all(t in p.trails() for t in held), [i for i, _t in recorded(p)],
+                                          sorted(live(p, P[2])) == sorted(held + g[-(TG.OCAP - 4):])),
+          (True, [1, 2, 3, 4], True))
+    held4 = [start(p, P[3], k) for k in range(1, TG.OCAP + 1)]
+    check('%d persistent trails on another (the table: 16 in all)' % TG.OCAP, len(recorded(p)), 4 + TG.OCAP)
+    g4 = glows(p, P[3], 1)
+    c = tick(p)
+    check('... a Sword_Glow there with only persistent ones up: the oldest of them goes (ID 1), its entry dropped by '
+          'the tick (no call)', (held4[0] in p.trails(), g4[0] in p.trails(), len(live(p, P[3])),
+                                 sorted(i for i, t in recorded(p) if t in held4), c),
+          (False, True, TG.OCAP, list(range(2, TG.OCAP + 1)), []))
+    clear(p)
+    for x in p.fighters:
+        p.handler(p.L['h_tsp'], x['acc'], [-1, 0])
+    tick(p)
+    # the overall cap
+    for x in P:
+        glows(p, x, TG.OCAP)
+    first = live(p, P[0])[-1]
+    check('4 fighters x %d: %d live' % (TG.OCAP, 4 * TG.OCAP), len(p.trails()), 4 * TG.OCAP)
+    req = p.alloc(0x40, b'\0')
+    p.setw(req + 0x20, 0)                                        # (a key without the EffectModule's 0x10000)
+    p.made = []
+    p.go(0x0334CC10, {3: req})
+    check('... one more from elsewhere (the create with a key of 0): the oldest overall goes, %d live, the new one up; '
+          'r14 - r31 and the stack kept, r3 its handle' % TG.GCAP,
+          (first in p.trails(), len(p.trails()), p.made[0] in p.trails(), p.kept(), p.r(3) == p.w(p.made[0])),
+          (False, TG.GCAP, True, True, True))
+    clear(p)
+    # the replace: the same ID again (a script looping Trail_Start) never piles up
+    d0 = len(dying(p))
+    ts = [start(p, P[0], 1) for _k in range(50)]
+    check('Trail_Start(1) 50 times: one live (the last), recorded once; 49 more on the dying list', (
+        p.trails(), [i for i, _t in recorded(p)], len(dying(p)) - d0), ([ts[-1]], [1], 49))
+    p.handler(p.L['h_tsp'], P[0]['acc'], [-1, 0])
+    tick(p)
+    # a record dropped without a call (a new battle object / a restore): its trail is an ordinary Terminate 0 one
+    for m, x in ((p, P[1]), (b, B[1])):
+        clear(m) if m is p else None
+        x['orphan'] = start(m, x, 5)
+        save = m.w(MT.BATTLE)
+        m.setw(MT.BATTLE, m.alloc(0x40, b'\0'))
+        tick(m)
+        m.setw(MT.BATTLE, save)
+        for _k in range(5):                                    # five moves: their trails end at each action end
+            glows(m, x, 3)
+            m.go(0x02C2C0A4, {3: x['em'], 4: 0x4000, 5: 0})
+    check('a record dropped without a call (the battle object changed): the trail left live, the action ends never '
+          'end it (no 0x4000 in its key): BASE and patched alike',
+          (B[1]['orphan'] in b.trails(), P[1]['orphan'] in p.trails(), recorded(p)), (True, True, []))
+    glows(b, B[1], 40, terminate=0)
+    glows(p, P[1], TG.OCAP, terminate=0)
+    check('... BASE: it stays up for good (40 more trails, still there); patched: %d more trails on that object and '
+          'it is the first to go' % TG.OCAP, (B[1]['orphan'] in b.trails(), P[1]['orphan'] in p.trails(),
+                                             len(live(p, P[1]))), (True, False, TG.OCAP))
+
+
 def main():
     path, base = sys.argv[1], sys.argv[2]
+    if '--guard' in sys.argv[3:]:
+        TG, _L = guard_exe_tests(path, base)
+        guard_draw_tests(TG, path, base)
+        guard_cap_tests(TG, path, base)
+        print('%d failure(s)' % len(FAILS))
+        sys.exit(1 if FAILS else 0)
     words, L, s = exe_tests(path, base)
     e, b = World(path), World(base)
     e.L, e.s = L, s

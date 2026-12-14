@@ -5309,6 +5309,82 @@ EXAMPLES['Trail_Stop'] = [
     '}',
 ]
 
+# --- trail_guard v1 (tools/trail_guard_cave.py, exe_chain.py step trail_guard): trails capped, a failed draw skipped ----
+# No new command: Trail_Start / Trail_Stop and the vanilla Sword_Glow / Sword_Glow2 behave differently on that executable.
+_TG = [
+    '## Changed in trail_guard v1 (Sm4shCommand v1.7.46; the trail_guard executable, tools/trail_guard_cave.py)',
+    '- At most 12 trails per object (a fighter, an article) at once: Trail_Start\'s, Sword_Glow\'s and Sword_Glow2\'s '
+    'together, and 48 in the whole match. A trail over the cap first ends that object\'s oldest one (at once, no '
+    'fade; over 48: the oldest of all); a persistent trail (Trail_Start) only goes when the object has no other trail '
+    'to end. Before, nothing limited them: a script making a new trail every frame piled them up until the game '
+    'crashed.',
+    '- A trail the game has no room to draw on a frame is left out of that frame (hidden) and drawn again on the next. '
+    'Before, the game wrote the trail through the missing buffer and crashed (Cemu: "writing guest 0", lr 0x032F8280 or '
+    'near it; both netplay PCs at the same frame).',
+    '- Unchanged: the same ID again replaces (one trail; the old one is freed 5 frames later), Trail_Stop, the 16 '
+    'persistent trails in all.',
+    '- Don\'t make trails in a loop: each Sword_Glow (and each Trail_Start with a new ID) starts a new trail, and a '
+    'Thread_Start block keeps running after the move, until Thread_Stop or the fighter\'s set-up. A thread with '
+    'Set_Loop(Iterations=-1) giving four Sword_Glows a frame (a Corrin mod\'s up tilt) made 240 trails a second '
+    'from the first up tilt on, whenever its flag was on. For a glow that stays up across moves, give Trail_Start once '
+    '(Example 4); for one that lasts one move, Sword_Glow once with Terminate=1.',
+    'Needs the executable with trail_guard (tools/exe_chain.py\'s chain, step trail_guard); on an older one the cap '
+    'and the skip are not there.',
+    '',
+]
+HELP['Trail_Start'][HELP['Trail_Start'].index('## Gotchas'):HELP['Trail_Start'].index('## Gotchas')] = _TG
+HELP['Trail_Stop'][HELP['Trail_Stop'].index(_MT_UNTESTED):HELP['Trail_Stop'].index(_MT_UNTESTED)] = [
+    '## Changed in trail_guard v1 (Sm4shCommand v1.7.46)',
+    '- Trail_Stop itself is unchanged. A persistent trail can now also end by itself when its object has 12 trails up '
+    'and every other one is persistent too (Trail_Start\'s help); Trail_Stop on it then does nothing. Example 4: the '
+    'overdrive\'s four trails turned off together wherever the overdrive ends.',
+    '',
+]
+_OD = [(1, 6), (2, 0xA), (3, 0x19), (4, 0x18)]
+EXAMPLES['Trail_Start'] += [
+    '',
+    '// Example 4 (trail_guard v1): Corrin\'s overdrive glow on four bones, given once where the overdrive starts',
+    '// (the pummel\'s game script), not from a thread that makes Sword_Glows every frame: the four trails stay up',
+    '// through every move until the Trail_Stops (Trail_Stop\'s Example 4). The loop it replaces (effect.bin AttackHi3:',
+    '// Thread_Start(ID=9) { Set_Loop(Iterations=-1) { IS_FLAG(0x200000B6) { 4 x Sword_Glow(Terminate=1) } WAIT(1) } })',
+    '// made four new trails a frame for as long as the flag was on and crashed the game; trail_guard caps it at 12',
+    'ON_FLAG(Variable=0x200000B6)',
+] + [
+    'Trail_Start(ID=%d, Texture1=272, Texture2=273, BlurLength=20, Bone1=0x%X, X1=0, Y1=0.1, Z1=0, Bone2=0x%X, X2=0, '
+    'Y2=1, Z2=0, Terminate=0, Graphic=0x10000C7, Bone3=0x%X, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=0.25, '
+    'TrailMode=0, Axis=0, Unused=0, BlendMode=0xB, Shader=1)' % (i, b, b, b) for i, b in _OD
+]
+EXAMPLES['Trail_Stop'] += [
+    '',
+    '// Example 4 (trail_guard v1): the overdrive ends (Dragon Lunge\'s kick, the down special, the landing): its flag',
+    '// off and its four trails (Trail_Start\'s Example 4) faded out over 8 frames, together',
+    'OFF_FLAG(Variable=0x200000B6)',
+] + ['Trail_Stop(ID=%d, FadeTime=8)' % i for i, _b in _OD]
+VANILLA_HELP['Sword_Glow'] = VANILLA_HELP['Sword_Glow'] + [
+    '',
+    '## Changed in trail_guard v1 (Sm4shCommand v1.7.46; the trail_guard executable)',
+    'Every Sword_Glow starts a new trail (one with Terminate=1 lasts until the move\'s effects end, at the next status '
+    'change that ends them, or Terminate_Sword_Glow). trail_guard caps them: 12 per object (with Trail_Start\'s and '
+    'Sword_Glow2\'s), 48 in all; a new one over the cap ends the object\'s oldest at once. A trail with no room to '
+    'draw on a frame is skipped for that frame (before: the game crashed). Give a trail once per move, not every frame '
+    'from a looping thread (the thread outlives the move): the last example.',
+]
+VANILLA_HELP['Sword_Glow2'] = VANILLA_HELP['Sword_Glow2'] + [
+    '',
+    '## Changed in trail_guard v1 (Sm4shCommand v1.7.46)',
+    'As Sword_Glow (its help): 12 trails per object, 48 in all, the oldest ended first; a trail with no room to draw '
+    'is skipped for the frame.',
+]
+VANILLA_EXAMPLES['Sword_Glow'] = VANILLA_EXAMPLES['Sword_Glow'] + [
+    '',
+    '// trail_guard v1: a glow for the whole move, given once (Terminate=1: it ends with the move). Not a thread',
+    '// with Set_Loop(Iterations=-1) giving it every frame: that starts a new trail each frame and keeps going after',
+    '// the move (the trail_guard executable keeps only the newest 12; an older one crashed)',
+    'Sword_Glow(Texture1=272, Texture2=273, BlurLength=20, Bone1=0x6, X1=0, Y1=0.1, Z1=0, Bone2=0x6, X2=0, Y2=1, Z2=0, '
+    'Terminate=1, Graphic=0x10000C7, Bone3=0x6, X=0, Y=0, Z=0, RotX=0, RotY=0, RotZ=0, Size=0.25, TrailMode=0, Axis=0, '
+    'Unused=0, BlendMode=0xB, Shader=1)',
+]
+
 # --- power_mul v1 (tools/power_mul_cave.py, built on Incineroar v2's bb57c70e): the attack-power multipliers ----------
 # No command changed: SET_FLOAT / Float_Var_Compare (and MSC's WorkModule) take the new IDs 0x0F0003F8 - 0x0F0003FC.
 _ov = GROUP_HELP[NEW_GROUP]

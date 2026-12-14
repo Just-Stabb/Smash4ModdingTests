@@ -12,7 +12,7 @@ namespace Sm4shCommand
 {
     static class Program
     {
-        public static readonly string Version = "v1.7.45";
+        public static readonly string Version = "v1.7.46";
         public static readonly string Title;
         public static readonly string Description;
         public static readonly string Copyright;

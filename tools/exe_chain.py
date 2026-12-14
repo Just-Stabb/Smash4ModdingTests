@@ -20,6 +20,10 @@ The chain (docs/kind-expansion.md "The series symbol"):
   position / rotation and the mod's own ACMD commands; region acmd_vars 0x04C25000 - 0x04C28000, the text grown to it,
   trampolines 0x037EE500 / 0x037EE504 / 0x037EE508; test tools/acmd_vars_test.py OUT IN; order-free with the other
   steps: it reads the hooks' targets from its input)
+- trail_guard: tools/trail_guard_cave.py (trail_guard v1: the trail draws' four vertex locks checked, a failed one
+  skips that trail's frame instead of writing through 0; live trails capped at the manager's create, 12 per object
+  and 48 in all; region trail_guard 0x04C28000 - 0x04C29000; test tools/motion_trail_test.py OUT IN --guard; reads
+  and asserts its hooked words on its input)
 - (next steps go here, each in its own region: tools/exe_layout.py)
 """
 import argparse
@@ -38,6 +42,7 @@ STEPS = [
     ('gaogaen_rope', ['gaogaen_rope_cave.py', '--rpx', '{rpx}'],
      ['gaogaen_rope_cave.py', 'test', '{out}', '{rpx}']),
     ('acmd_vars', ['acmd_vars_cave.py', '--rpx', '{rpx}'], ['acmd_vars_test.py', '{out}', '{rpx}']),
+    ('trail_guard', ['trail_guard_cave.py', '--rpx', '{rpx}'], ['motion_trail_test.py', '{out}', '{rpx}', '--guard']),
 ]
 
 

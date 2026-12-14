@@ -108,6 +108,11 @@ REGIONS = [
      'trampoline 0x037EE504, back by 0x037EE500), the motion step\'s FRAME_HOOK and WM_RESET chains (trampoline 0x037EE508): code, the '
      'command descriptors, the FOLLOW table at the end (writable: the snapshot\'s cave range runs to the text end); '
      'the text grows to here'),
+    ('trail_guard', 0x04C28000, 0x04C29000, 'tools/trail_guard_cave.py',
+     'trail_guard v1 (exe_chain.py step trail_guard): the trail manager\'s four vertex locks checked (the sword / tube '
+     'draws\' bctrl -> b a check that goes to the draw\'s epilogue on 0) and a cap on live trails at the manager\'s '
+     'create 0x032F9128 (12 per object, 48 in all; the oldest killed, motion_trail\'s last): code only (no writable '
+     'data); the text grows to here'),
 ]
 # regions a cave held in an executable already shipped, before it moved (name, lo, hi): its builder looks for its old
 # copy there too, and zeroes it (none has moved yet)
