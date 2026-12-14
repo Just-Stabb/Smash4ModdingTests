@@ -163,7 +163,10 @@
 // nodes modelled, files from add_friend_synth.h; L 0x032DD2FC edits ui_button_sequence.bin, menu.msbt (two languages) and wifi.lm into new
 // blocks, S 0x032D9010 their sizes; other files, a reload, the old package's files, no room, 0214 off, a changed word). The edits
 // themselves on real files: cemu/tests/run_add_friend_data_test.sh.
-// Build and run against a Cemu tree with patches 0101-0221 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0222: the Add Friend button's title text field gets its own text box (TestAddFriendLabel0222: through 0221's L on the modelled context: the
+// new title on the bounds row after the "+"'s, left-aligned; the movie 0214 / 0221 made, its title on a box past the bounds table,
+// repaired into the same bytes as it loads (a new block, its size); 0222's own output kept; the lines).
+// Build and run against a Cemu tree with patches 0101-0222 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -32672,6 +32675,116 @@ static void TestAddFriendAuto0221()
 		"and unknown files kept, no room, 0214 off, a changed word\n");
 }
 
+// 0222: the Add Friend button's title text field (TestAddFriendLabel0222: through 0221's load hook L on a modelled resource context, as
+// TestAddFriendAuto0221): the new title text field gets its own box (the bounds row after the "+"'s, TEXT_BOX, left-aligned); a wifi.lm with
+// the button's text field on a box past the bounds table (the movie 0214's package / 0221's edit made) is repaired into 0222's bytes (a new
+// block, its size); 0222's own output loaded again is kept; the lines
+static void TestAddFriendLabel0222()
+{
+	using namespace T221;
+	namespace L = Smash4AddFriendData::lm;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("smash4_test_0222.log").string();
+	s_log.open(lp, std::ios::out | std::ios::trunc);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_afaWords)
+		memory_writeU32(w.a, w.w);
+	AfInstall();
+	AfaInstall();
+	CHECK(s_afOn && s_afaOn);
+	s_afaCall = Fake;
+	// the name table (chunk 0's strings, ".lm" extension 5) and the tree ui/lumen/wifi/wifi.lm, three times (three loads)
+	memory_writeU32(NT + 0x408, CHUNKS);
+	memory_writeU32(CHUNKS, CHUNK0);
+	memory_writeU32(NT + 4 * 5, Str(".lm"));
+	const uint32 root = Node(0, Str(""), 0x10);
+	const uint32 ui = Node(root, Str("ui/"), 0x10), lumen = Node(ui, Str("lumen/"), 0x10), wifi = Node(lumen, Str("wifi/"), 0x10);
+	const uint32 name = (5u << 24) | Str("wifi");
+	const uint32 fresh = Node(wifi, name, 0), pkg = Node(wifi, name, 0), again = Node(wifi, name, 0);
+	auto loaded = [&](uint32 node) {
+		cpu.gpr[28] = CTX;
+		cpu.gpr[29] = node;
+		cpu.gpr[30] = 0x10ABCD00;
+		cpu.gpr[3] = 0;
+		cpu.instructionPointer = AFA_LOADED;
+		HLE_AfaLoaded(&cpu);
+		return cpu.gpr[3] == 0x10ABCD00 && cpu.instructionPointer == 0x032DD300;
+	};
+	auto size = [&](uint32 node) {
+		cpu.gpr[31] = node;
+		cpu.gpr[30] = 0x30000030;
+		cpu.gpr[3] = memory_readU32(node + 0x28);
+		cpu.instructionPointer = AFA_SIZE;
+		HLE_AfaSize(&cpu);
+		return cpu.gpr[3];
+	};
+	auto block = [](uint32 node, uint32 n) {
+		const uint8_t* p = (const uint8_t*)memory_getPointerFromVirtualOffset(memory_readU32(node + 0x14));
+		return std::vector<uint8_t>(p, p + n);
+	};
+	// 1. the synthetic baked-title movie: the title's text character (21) on bounds row 2 (the movie's 1, the "+"'s 1), TEXT_BOX, left-aligned
+	const auto lmIn = AfSynth::SynthMovie();
+	const auto lmOut = Smash4AddFriendData::Movie(lmIn.data(), lmIn.size()).data;
+	Load(fresh, lmIn);
+	calls.clear();
+	CHECK(loaded(fresh) && calls.size() == 5 && memory_readU32(fresh + 0x14) >= ALLOC0 && size(fresh) == lmOut.size());
+	const auto got = block(fresh, (uint32)lmOut.size());
+	CHECK(got == lmOut);
+	L::Movie m;
+	CHECK(m.Parse(got.data(), got.size()).empty() && m.IsText(21));
+	if (m.IsText(21))
+	{
+		const auto tw = L::Words(m.T[m.textAt.at(21)].b);
+		const auto& bb = m.T[(size_t)m.First(L::T_BOUNDS)].b;
+		float box[4];
+		for (int k = 0; k < 4; k++)
+		{
+			const uint32 w = (uint32)bb[4 + 32 + 4 * k] << 24 | (uint32)bb[5 + 32 + 4 * k] << 16 | (uint32)bb[6 + 32 + 4 * k] << 8 | bb[7 + 32 + 4 * k];
+			memcpy(&box[k], &w, 4);
+		}
+		CHECK(bb.size() == 4 + 16 * 3 && tw[5] == 2 && (tw[8] >> 16) == 0 && box[0] == 0 && box[1] == 0 && box[2] == 480 && box[3] == 75);
+		CHECK(m.Name(m.Places(15)[0].second[3]) == "MmenWifi_8$3" && m.Places(15)[0].second[0] == 21);
+	}
+	// 2. the movie 0214's package / 0221's edit made (the title on its source's box, row 96 past the table; centred): repaired into
+	// 0222's bytes as it loads, a new block, its size 0222's
+	const auto old = AfSynth::Unrepair(lmOut);
+	CHECK(old.size() + 16 == lmOut.size());
+	Load(pkg, old);
+	const uint32 pkgOld = memory_readU32(pkg + 0x14);
+	calls.clear();
+	CHECK(loaded(pkg) && calls.size() == 5 && memory_readU32(pkg + 0x14) != pkgOld && size(pkg) == lmOut.size() &&
+		block(pkg, (uint32)lmOut.size()) == lmOut && memory_readU32(pkg + 0x28) == old.size());
+	// 3. 0222's own output loaded: kept, no call
+	Load(again, lmOut);
+	const uint32 againData = memory_readU32(again + 0x14);
+	calls.clear();
+	CHECK(loaded(again) && calls.empty() && memory_readU32(again + 0x14) == againData && size(again) == lmOut.size());
+
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find(fmt::format("[af] 0221: ui/lumen/wifi/wifi.lm: btn_07 made a copy of btn_06 (sprite 12, 6 sprites copied, icon 2 -> \"+\", "
+		"title shape 4 -> text field MmenWifi_8$3) at (100, 700) ({} -> {} bytes", lmIn.size(), lmOut.size())) != std::string::npos);
+	CHECK(all.find(fmt::format("[af] 0221: ui/lumen/wifi/wifi.lm: the text field MmenWifi_8$3's box repaired (text 21: bounds row 96, past the "
+		"table's 2 rows -> row 2 (0, 0, 480, 75), left-aligned) ({} -> {} bytes, block 0x{:08x} -> 0x", old.size(), lmOut.size(), pkgOld)) !=
+		std::string::npos);
+	CHECK(all.find("[af] 0221: ui/lumen/wifi/wifi.lm: kept as it is: wifi.lm: the text field MmenWifi_8$3 is already there") != std::string::npos);
+	if (s_fail)
+		printf("%s\n", all.c_str());
+	s_afaCall = AfaCallGuest;
+	s_afaOn = false;
+	s_afOn = false;
+	memory_writeU32(AFA_LOADED, AFA_LOADED_WORD);
+	memory_writeU32(AFA_SIZE, AFA_SIZE_WORD);
+	memory_writeU32(AF_LIST_END, AF_LIST_END_WORD);
+	memory_writeU32(AF_CASE, AF_CASE_WORD);
+	std::remove(lp.c_str());
+	printf("0222: the Add Friend button's title text field: its own text box (the bounds row after the \"+\"'s, left-aligned) as wifi.lm loads; "
+		"the movie 0214 / 0221 made (the title on a box past the table) repaired into the same bytes, a new block and its size; 0222's own "
+		"output kept\n");
+}
+
 // 0215: the settings preset (normal play needs no bat): F6's values but the role and the invite code, under the environment and
 // smash4_rollback.ini (an empty "NAME=" line: unset, not the preset's); off for a bat's run (CEMU_SMASH4_PROBE2_OFF in the environment or
 // the file), CEMU_SMASH4_PRESET=off and CEMU_SMASH4_FRIENDS=off (Friends off: no level 7, the Add Friend press does nothing)
@@ -33947,6 +34060,7 @@ int main()
 	TestFriendRooms0216();                               // 0216
 	TestMesh0220();                                      // 0220
 	TestAddFriendAuto0221();                             // 0221
+	TestAddFriendLabel0222();                            // 0222
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

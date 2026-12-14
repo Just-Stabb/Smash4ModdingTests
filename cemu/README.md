@@ -11338,6 +11338,42 @@ Checked here (0221):
   button made on an unmodded game's files (the game's own wifi.lm / menu.msbt not seen here), the heap room for menu.msbt's new
   block, 3 - 4 players on real PCs.
 
+### 0222: the Add Friend button's title shows (its text field gets its own text box; docs/friend-codes.md 7, item 4)
+
+The user: with 0214 + 0221 the Online menu's Add Friend button showed its plate and "+" but no text, though the log had all three
+edits made (`menu.msbt` checked: MmenWifi_8 "Add Friend" in its hash bucket). The name binding was right (the text drawer
+0x02891A80 cuts the placement's name at '$' and looks the `M...` part up in the message table [0x102F7878]); the **text box** was not.
+
+- **The cause.** A lumen text character's word 5 is a row of the bounds table F004 (its box from the placement's origin; the text
+  ctor 0x0325A3E0 reads it through 0x0326E6A0: first row + 16 x row, no bound) and word 8's high half its alignment (lines laid out
+  at 0x0325B0BC: left / right / centre in the box). The user's `wifi.lm` has 51 bounds rows and all 5 of its text characters name
+  row 96, past the table (its UI mod bakes the titles as shapes), so the runtime reads the bytes after the table (the actions tag) as
+  the box. The new title copied text character 56 with its row 96 and centre alignment; with the "+"'s row added those bytes were
+  (7.8e-40, -1.1e-25, 2.7e32, -1.1e-22): a box 2.7e32 wide, the centred text drawn ~1.3e32 to the right, off the screen.
+- **The fix (data only, no exe change).** The new title gets its own bounds row `TEXT_BOX` (0, 0, 480, 75: from its origin to the
+  baked title's right edge, 1.25 lines), the row after the "+"'s, and left alignment: `tools/add_friend_button.py` and
+  `Smash4AddFriendData.h` the same bytes. A movie that already has the button's text field whose own text character's box is past
+  the table or not a box (0214's package, 0221's edit) is repaired the same way as it loads (`[af] 0221: ui/lumen/wifi/wifi.lm: the
+  text field MmenWifi_8$3's box repaired (...)`): on the user's file, the old package's `wifi.lm` repaired is the new output byte for
+  byte. A broken box other fields share is kept (its line). The renamed-title path (the game's own movie, a text field title) keeps
+  that field's own box.
+- `tools/lm_render.py --msbt` lays text out as the runtime does (the box read with no bound, the alignment, the text's colour row):
+  the old movie renders no title, the new one "Add Friend" on the plate.
+- **Rollback**: no hook, no word, no exe change (0221's hooks call the edit); deterministic. The hello stays 0101-0206.
+
+Checked here (0222):
+- `add_friend_button_test.py` on the user's three files: all passed (the title's text character: row 52 = TEXT_BOX, the last, after
+  the "+"'s 51, left-aligned; text 56's row 96 past the table's 51).
+- `run_add_friend_data_test.sh` (also `RB_TEST_ASAN=1`): the user's files: the edits' output is the script's byte for byte (wifi.lm
+  206876 -> 214712); the script's output given back is AlreadyThere; that output made the 0214 / 0221 way (`AfSynth::Unrepair`) and
+  the old package's own `wifi.lm` (`AF_OLD_LM`, 214696 bytes: the same as Unrepair's) are repaired into it byte for byte; synthetic:
+  the new title's row and alignment, the repair (a row past the table, a row that isn't a box), a shared broken box kept, a renamed
+  title's shared box kept.
+- `rollback_store_test` (TestAddFriendLabel0222): through 0221's L on the modelled resource context: the synthetic movie edited with
+  the title's own box, the 0214 / 0221 movie repaired into the same bytes in a new block with its size, 0222's output kept; the lines.
+- Rendered: the user's movie, frame `in_end`: v1 no title, v2 "Add Friend" left-aligned in the plate.
+- Not seen here: the title in the running game (where the font draws its glyphs in the line, its outline, the style `$3` selects).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

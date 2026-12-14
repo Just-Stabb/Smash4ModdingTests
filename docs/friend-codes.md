@@ -143,9 +143,10 @@ relocation):
      (sprite 151) at **(562, 796)** on every frame and keyframe the root places it. Only the sprites on the paths to its icon and
      title are copied (8: anim, base, bg, icon, txt_mc, txt_sel_mc, btn_text_n and the button); the plate, frame and selection pieces
      stay shared, so it highlights as the others do. No texture is touched (the user's wifi `.nut` files aren't needed):
-     - the **title** is a text field, a copy of the movie's text character 56 (its font, white stroke, stroke width 2), named
-       `MmenWifi_8$3` (the game binds a text field to the msbt label of its instance name), size 60, its origin at the top left of the
-       baked titles' left edge (the movie's own text fields sit at the top left of their plates' text bands);
+     - the **title** is a text field, a copy of the movie's text character 56 (its font, its white colour), named `MmenWifi_8$3`
+       (the game binds a text field to the msbt label of its instance name), size 60, its origin at the top left of the baked
+       titles' left edge (the movie's own text fields sit at the top left of their plates' text bands), with **its own text box**
+       (0222: below);
      - the **icon** is a **"+"**: a new shape of two quads (90 x 90, arms 26 thick, centred on the icon spot (-226, 0) of the
        button) whose every vertex samples one texel, the centre of the button plate's own region in atlas 0 (shape 134, opaque), so it
        is drawn solid in the icon's colour (mult 0, add 29: the other icons' dark grey).
@@ -194,8 +195,36 @@ relocation):
      with a button above it in its column, and its title being a `Mmen...` text field are assumptions; if any is wrong the movie is kept
      (its line says which) and the vanilla menu shows no Add Friend art.
 
-**In game, unconfirmed** (only the user can see it; with 0221 also the edit at load time and the button on the game's own menu): the text field's exact place and size (the movie's text fields carry no box: the
-origin is taken as the text's top left, as the vanilla fields' placements suggest), the "+"'s look (the plate's centre texel assumed
+4. **The title's text box (patch 0222).** With 0214's package or 0221's edit the button showed its plate and "+" but no text (the
+   user's game; the log showed all three edits made). The cause is the copied text character's box:
+   - **A lumen text character (tag 0x25) has a box.** Its words (tag body): 0 id, 2 placeholder text (symbol), 3 font, 4 colour (a
+     colour row: the text's own colour, white here; txt_mc's initTxtClr keeps white, txt_sel_mc's rvsTxtClr makes it dark), **5 a row
+     of the bounds table F004** (x0 y0 x1 y1 from the placement's origin), 6 a variable name (symbol 0: none), **8's high half the
+     alignment** (0 left, 1 right, 2 centre), 10's low byte wrapping, 11 the size (its integer's low byte is used), 12 / 14 and 13 the
+     left and right margins, 15 the space between lines. Read by the runtime's text ctor 0x0325A3E0 (the definition from 0x0326E79C;
+     the box through 0x0326E6A0: the table's first row + 16 x row, **no bound**); the lines are laid out at 0x0325B0BC from the box's
+     top, each at x0 + margin (left), x1 - margin - width (right) or centred between them; 0x0325AF08 resizes the box for autoSize.
+   - **The binding**: the text drawer 0x02891A80 copies the text instance's name (the placement's name, kept at +0x28 by 0x0325D074),
+     cuts it at each '$', reads the number after the first one as a text style (0x02570BD4, a library call; 0x0289C488: the text
+     manager's n-th 0x50-byte style, else its default), and a name starting with 'M' is looked up as a label in the message table
+     [0x102F7878] (0x0337A100 -> 0x0289C7F8). So `MmenWifi_8$3` shows menu.msbt's
+     `MmenWifi_8`, as the movie's own fields do.
+   - **The user's movie** has 51 bounds rows and all 5 of its text characters name **row 96** (0x60), past the table (its UI mod's tool
+     rebuilt F004; it bakes its titles as shapes). The runtime then reads the bytes after the table (the actions tag F005) as the box.
+     On the user's own file that is about (0, 0, 0, 0); with the "+"'s row added (one row more, so the same row is 16 bytes further on)
+     it was **(7.8e-40, -1.1e-25, 2.7e32, -1.1e-22)**: a box 2.7e32 wide and about 0 high, so the centred title was drawn ~1.3e32 to
+     the right, off the screen.
+   - **The fix**: the new title gets **its own row**, `TEXT_BOX` (0, 0, 480, 75: from its origin to the baked title's right edge, 1.25
+     lines), the next row after the "+"'s, and is **left-aligned** (`add_friend_button.py`, `Smash4AddFriendData.h`, the same bytes).
+     A movie that already has the button's text field whose own text character's box is past the table or not a box (0214's package,
+     0221's edit on any file) is **repaired** the same way as it loads (one row, the alignment): on the user's file the result is the
+     new output byte for byte. A broken box that other text fields share is left as it is (its line says so).
+   - `tools/lm_render.py --msbt` now lays texts out as the runtime does (the box read as 0x0326E6A0 reads it, the alignment, the
+     colour): the old movie renders no title, the new one "Add Friend" in the plate.
+
+**In game, unconfirmed** (only the user can see it; with 0221 also the edit at load time and the button on the game's own menu): the
+title on its new box (the line's top at the box's top is the runtime's layout; where the font draws its glyphs in the line, and the
+font's own look, aren't modelled), the "+"'s look (the plate's centre texel assumed
 opaque), the cursor reaching btn_07 from Internet Options (the cursor casts rays between the buttons' rects; btn_07 is directly below),
 the restart's look (the in animation replayed) and the window opening.
 

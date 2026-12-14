@@ -6,7 +6,11 @@
 //    script's output on them): byte for byte the same; the script's output given back: AlreadyThere. --vanilla-bin FILE (the game's own
 //    ui_button_sequence.bin): entry 116 added after id 114, the Online page's 9th. --msbt IN REF (any language's menu.msbt and
 //    tools/msbt.py's result of the same two labels on it): the same bytes.
-// Build and run: cemu/tests/run_add_friend_data_test.sh CEMU_TREE (a tree with patches 0101-0221 applied)
+//  - 0222: the new title text field's own box (TEXT_BOX, the row after the "+"'s, left-aligned); a movie with the button's text field
+//    on a box past the bounds table (0214's package, 0221's edit; AfSynth::Unrepair makes it from this edit's output) repaired into
+//    this edit's bytes; a broken box other fields share kept. --old-lm FILE (the wifi.lm 0214 / 0221 made on the user's files):
+//    AfSynth::Unrepair of the script's output is that file, and that file repaired is the script's output.
+// Build and run: cemu/tests/run_add_friend_data_test.sh CEMU_TREE (a tree with patches 0101-0222 applied)
 #include "Cafe/Smash4/Smash4AddFriendData.h"
 #include "add_friend_synth.h"
 #include <cstdio>
@@ -26,6 +30,15 @@ static bool ReadFile(const std::string& p, std::vector<uint8_t>& out)
 	return true;
 }
 static uint32_t R32(const std::vector<uint8_t>& d, size_t o) { return (uint32_t)d[o] << 24 | (uint32_t)d[o + 1] << 16 | (uint32_t)d[o + 2] << 8 | d[o + 3]; }
+
+static float BoundsF(const lm::Movie& m, uint32_t row, int k)
+{
+	const auto& b = m.T[(size_t)m.First(lm::T_BOUNDS)].b;
+	const uint32_t w = R32(b, 4 + 16 * (size_t)row + 4 * (size_t)k);
+	float f;
+	memcpy(&f, &w, 4);
+	return f;
+}
 
 // a parsed button table: (type, offset) per value
 struct Vals
@@ -225,8 +238,62 @@ static void Synthetic()
 		CHECK(m.Graphics(20, g) && g.size() == 1 && g[0].v.size() == 32 && g[0].v[2] == 0.5f && g[0].v[3] == 0.5625f && g[0].atlas == 0);
 		// the old pieces as they were: btn_06's own sprites, its title
 		CHECK(m.Name(m.Places(8)[0].second[3]) == (textTitle ? "MmenWifi_6$3" : "") && m.Places(8)[0].second[0] == 4);
+		// 0222: the new title's own box: the row after the "+"'s (the movie's one row, the "+" 1, the title 2), TEXT_BOX, left-aligned; a
+		// renamed title field keeps its own text character
+		const auto& bb = m.T[(size_t)m.First(lm::T_BOUNDS)].b;
+		CHECK(R32(bb, 0) == (textTitle ? 2u : 3u));
+		if (!textTitle)
+		{
+			const auto tw = lm::Words(m.T[m.textAt.at(21)].b);
+			const auto sw = lm::Words(m.T[m.textAt.at(5)].b);
+			CHECK(tw[5] == 2 && tw[8] == 0x0000FFFF && sw[5] == 96 && sw[8] == 0x0002FFFF);
+			CHECK(BoundsF(m, 2, 0) == 0 && BoundsF(m, 2, 1) == 0 && BoundsF(m, 2, 2) == 480 && BoundsF(m, 2, 3) == 75);
+			CHECK(BoundsF(m, 1, 0) == -42 && BoundsF(m, 1, 1) == -35 && BoundsF(m, 1, 2) == 42 && BoundsF(m, 1, 3) == 49);
+		}
 		const Outcome again = Movie(o.data.data(), o.data.size());
-		CHECK(again.result == Result::AlreadyThere && again.why == "wifi.lm: the text field MmenWifi_8$3 is already there");
+		// a renamed title field's text character, still btn_06's, on a box past the table (the synthetic movie's texts name row 96): kept
+		CHECK(again.result == Result::AlreadyThere && again.why == (textTitle ? "wifi.lm: the text field MmenWifi_8$3 is already there (text 4's "
+			"box, bounds row 96, is not one, but other fields use it: kept)" : "wifi.lm: the text field MmenWifi_8$3 is already there"));
+		if (again.why.find("already there") == std::string::npos)
+			printf("  again (text title %d): %s\n", textTitle, again.why.c_str());
+		if (!textTitle)
+		{
+			// 0214 / 0221's movie (the title on its source's box, past the table; centred): repaired into this edit's bytes
+			const auto old = AfSynth::Unrepair(o.data);
+			CHECK(!old.empty() && old.size() == o.data.size() - 16);
+			const Outcome rep = Movie(old.data(), old.size());
+			CHECK(rep.result == Result::Changed && rep.data == o.data);
+			CHECK(rep.why == "the text field MmenWifi_8$3's box repaired (text 21: bounds row 96, past the table's 2 rows -> row 2 (0, 0, 480, 75), "
+				"left-aligned)");
+			if (rep.result != Result::Changed || rep.data != o.data)
+				printf("  repair: %s\n", rep.why.c_str());
+			// an in-table row that isn't a box (x1 < x0): repaired too
+			lm::Movie mo;
+			CHECK(mo.Parse(old.data(), old.size()).empty());
+			auto tw = lm::Words(mo.T[mo.textAt.at(21)].b);
+			tw[5] = 0;
+			mo.T[mo.textAt.at(21)].b = lm::Pack(tw);
+			auto& b0 = mo.T[(size_t)mo.First(lm::T_BOUNDS)].b;
+			std::swap_ranges(b0.begin() + 4, b0.begin() + 12, b0.begin() + 12);   // row 0: (1, 1, -1, -1)
+			const auto bad = mo.Write();
+			const Outcome rep2 = Movie(bad.data(), bad.size());
+			CHECK(rep2.result == Result::Changed && rep2.why == "the text field MmenWifi_8$3's box repaired (text 21: bounds row 0, not a box -> row 2 "
+				"(0, 0, 480, 75), left-aligned)");
+			// a broken box other fields share (the title's text character also placed as MmenMain_4$3): kept
+			lm::Movie ms;
+			CHECK(ms.Parse(old.data(), old.size()).empty());
+			for (auto& t : ms.T)
+				if (t.type == lm::T_PLACE && t.b.size() >= 32 && lm::Words(t.b)[0] == 5)
+				{
+					auto w = lm::Words(t.b);
+					w[0] = 21;
+					t.b = lm::Pack(w);
+				}
+			const auto shared = ms.Write();
+			const Outcome keep = Movie(shared.data(), shared.size());
+			CHECK(keep.result == Result::AlreadyThere && keep.why == "wifi.lm: the text field MmenWifi_8$3 is already there (text 21's box, bounds "
+				"row 96, is not one, but other fields use it: kept)");
+		}
 	}
 	{
 		MovieOpts mo;
@@ -245,11 +312,13 @@ static void Synthetic()
 	}
 	printf("0221 data: synthetic ui_button_sequence.bin / menu.msbt / wifi.lm (baked and text titles): edited, read back, AlreadyThere on their "
 		"own output, the unknown layouts kept\n");
+	printf("0222 data: the new title's own text box (the row after the \"+\"'s, left-aligned); 0214 / 0221's movie repaired into the same bytes, "
+		"a row that isn't a box too; a shared broken box kept\n");
 }
 
 int main(int argc, char** argv)
 {
-	std::string user, py, vanillaBin;
+	std::string user, py, vanillaBin, oldLm;
 	std::vector<std::pair<std::string, std::string>> msbts;
 	for (int i = 1; i < argc; i++)
 	{
@@ -260,6 +329,8 @@ int main(int argc, char** argv)
 			py = argv[++i];
 		else if (a == "--vanilla-bin" && i + 1 < argc)
 			vanillaBin = argv[++i];
+		else if (a == "--old-lm" && i + 1 < argc)
+			oldLm = argv[++i];
 		else if (a == "--msbt" && i + 2 < argc)
 		{
 			msbts.emplace_back(argv[i + 1], argv[i + 2]);
@@ -292,7 +363,29 @@ int main(int argc, char** argv)
 			ref.size(), o.data == ref ? "" : (", first difference at " + std::to_string(at)).c_str(), o.why.c_str());
 		const Outcome again = run(f.kind, ref);
 		CHECK(again.result == Result::AlreadyThere);
-		printf("  add_friend_button.py's own %s (the old package's): %s\n", f.in, again.why.c_str());
+		printf("  add_friend_button.py's own %s (the package's): %s\n", f.in, again.why.c_str());
+		if (f.kind == 0)
+		{
+			// 0222: 0214 / 0221's movie (Unrepair of the script's output; with --old-lm the file they made): repaired into the script's
+			const auto old = AfSynth::Unrepair(ref);
+			const Outcome rep = Movie(old.data(), old.size());
+			CHECK(!old.empty() && rep.result == Result::Changed && rep.data == ref);
+			printf("%s 0214 / 0221's wifi.lm (%zu bytes) repaired: %zu bytes, add_friend_button.py's %zu (%s)\n", rep.data == ref ? "SAME" : "DIFFERENT",
+				old.size(), rep.data.size(), ref.size(), rep.why.c_str());
+			std::vector<uint8_t> given;
+			if (!oldLm.empty() && ReadFile(oldLm, given))
+			{
+				const Outcome rg = Movie(given.data(), given.size());
+				CHECK(given == old && rg.result == Result::Changed && rg.data == ref);
+				printf("%s the old package's wifi.lm (%s, %zu bytes): %s Unrepair's; repaired %s add_friend_button.py's\n", given == old && rg.data == ref ?
+					"SAME" : "DIFFERENT", oldLm.c_str(), given.size(), given == old ? "the same as" : "NOT", rg.data == ref ? "the same as" : "NOT");
+			}
+			else
+			{
+				printf("SKIP the old package's wifi.lm (not given)\n");
+				s_skipped++;
+			}
+		}
 	}
 	if (std::vector<uint8_t> in; !vanillaBin.empty() && ReadFile(vanillaBin, in))
 	{
