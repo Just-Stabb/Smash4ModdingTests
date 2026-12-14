@@ -11140,6 +11140,22 @@ Checked here (0215 - 0216):
   friend record at +0x404 as modelled; the list's N friends with Miis and greetings on screen; a lost room's restart; the guest's room
   closing after leaving; Friends on by default from a plain start (no bat, no ini) and from Steam.
 
+### Build record: 0214 - 0216 (the Online menu's Add Friend button; Friend Codes stage 2: the preset, the friends' rooms)
+
+- 0214: the Online menu's Add Friend button (a 9th entry from the user's data package, opening Cemu's Smash 4 friends window).
+  0215: the settings preset (F6's values as Cemu's defaults; normal play needs no bat; any bat's run turns it off). 0216: the
+  friends' rooms (Create Room hosts, Join from the list joins; nn_fp's list of N friends with names, Miis, greetings and presence;
+  the incoming count). No new hooks; five read-only words added to `check_gameplay_sites.py`. The hello stays `0101-0206`.
+- Merged as 88e7c03 (0214 915ab38, 0215 - 0216 4e063fe on b11df2d). Fresh tree: 115 patches applied, 0 of 3408 sites differ,
+  0 ERROR, 302 bats 0 ERROR, the store test all passed, the net mapping test all passed, the friends test 0 failures; the crate's
+  `cargo test --release --locked` 13 / 2 / 7 passed here.
+- Actions run 49260569756 (88e7c03): success. Kit artifact 16739111665 (sha256 68b8bba1...); main artifact 16739101743 (sha256
+  ce5db265...). Cemu.exe sha1 ffb5cb29... in both. The iroh spike run 49260569782 failed on the `mesh_of_three` flake ("timed out
+  waiting for g1's close", the test's own assumption; fixed with 0220's loopback.rs); its other tests passed.
+- built-from-commit 88e7c03; patches-applied ends with 0216 (115 patches); the kit's 277 files are 0213's list, the bats match the
+  repo, the guide is the repo's (section 6h added). Sent with the button's data package (`add_friend_button.zip`, sha1
+  7c38b2e3...). Not yet played on two PCs: the button's look and press in the game, Create Room / Join between two homes.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
