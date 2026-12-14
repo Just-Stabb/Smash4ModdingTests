@@ -88,8 +88,9 @@ files.
       csc -out:MapperTest.exe -r:MovesetMapper.exe -r:SM4SHCommand.exe -r:SALT.dll
           -r:<mono 4.5>/{mscorlib,System,System.Core,System.Drawing,System.Windows.Forms}.dll -nostdlib mapper_test.cs
 
-  Then run `mono MapperTest.exe FX`. Add `gui=PICTURES` to also drive the window under `xvfb-run -a` and take a
-  screenshot of each tab. Without `gui=` the run checks:
+  Then run `mono MapperTest.exe FX`. Add `gui=PICTURES` to also drive the window under
+  `xvfb-run -a -s "-screen 0 1600x1000x24"` and take a screenshot of each tab (Xvfb's default 8-bit screen makes the
+  screenshot fail with BadMatch). Without `gui=` the run checks:
   - the FBX reader against `expected.json`;
   - malformed files;
   - the base fighter's slots and groups;
