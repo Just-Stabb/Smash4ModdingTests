@@ -494,3 +494,74 @@ shipped. The user's installed `data/sound/config/commonsoundtable.csb` (sent aft
 - `port_check gaogaen` over v2, v3, Persistent trails crash fix, v4, kirby_copies_v1, v5, v6 and the user's
   result_param.bin / soundlabeltable.bin / commonsoundtable.csb (`--rpx` v5's executable): 0 errors, 53 warnings
   (A4: no victory fanfare record in bgm_fighter.fbb, a warning; noted in the package README).
+
+## CSS fix (`$S/css_portraits_fix_v1.zip`, installed over v6): portrait framing, series
+
+User: "Incineroar's CSS icon is too zoomed in and his character portrait is also too zoomed in and not positioned
+similarly to other characters"; the pre-battle hexagon icon "too zoomed in by comparison too"; the series emblem
+the Mushroom (Bowser's) instead of the Poke Ball.
+
+**Why v4's art was zoomed**: v4 placed Ultimate's chara_0 (the face frame) through Bowser's cross framing (port.json
+`cross`). Ultimate frames every fighter's face differently: chara_0 -> chara_3 is 1 / 5.70 for Bowser and 1 / 3.98 for
+Incineroar (his head and mane fill the face frame edge to edge; chara_1 -> 3: 2.94 / 2.50, chara_7: 3.10 / 2.31), so
+with Bowser's numbers Incineroar came out ~1.4 - 1.6x the size of a vanilla fighter.
+
+**The refit** (`tools/ultimate_portraits.py --reframe`, port.json `portraits.reframes`, run by the pipeline's
+`portraits` step): K scales about the face frame's centre, DX / DY in chr_90 pixels.
+- `*` 0.66, -225, -137 (chr_11 / 12 / 13 / 70 / 90, crops of one render): head (ears to chin) ~ 100 px of chr_13's
+  448 (v4 ~ 170), the mane's tips 4 px from the top, fist to raised claw across, shown to the thighs. Measured on
+  vanilla chr_13 (Koopa, Donkey, Lizardon, Lucario, Ike, Marth): heads 96 - 140 px, their top 0 - 16 px from the frame
+  top, Bowser / Charizard whole, the standing ones to the thighs.
+- `chr_00` / `chr_10` 0.75 down 25 / 23 px: his head and the base of his mane inside the hexagon as Bowser's head and
+  hair are.
+- `hexes.chr_00` 56.25, 60.5, 49.25, 55: chr_00's inner hexagon measured on its ring (the same alpha in every vanilla
+  chr_00: inside x 7 - 105.5, y 5.5 - 115.5). Found automatically it was x -8 - 106 and a sliver of Bowser's horn
+  stayed above the hexagon.
+- The hexagon background behind the reframed art: the base's neutral dark ring only (`frame_hex` now ignores coloured
+  pixels and clamps to the 2 - 98 percentiles), so no tan patch from Bowser's colours.
+- `ultimate_portraits.py` prints FRAMING WARNING when the fighter's face frame differs from the base's by more than
+  0.85 - 1.18 and no `--reframe` is given.
+- APPROXIMATED: K was chosen by eye against the measurements above, not computed: Ultimate's chara_3 is a different
+  pose from chara_0, so there is no single matching scale. The pre-battle icon was taken to be chr_00 (the hexagon
+  next to the name and series symbol); it is not traced in code, so chr_10 was refitted as well.
+- Contact sheet (vanilla Bowser, DK, Charizard, Lucario | v4 | the fix): `$S/css_portraits_contact.png`.
+
+**Series**: `ui_character_db` value [4] 9 -> 7 (pokemon); tools/extra_kinds.json `ui.series` "pokemon" (a name now,
+`tools/series_ids.py`); port_check U5 checks it.
+
+**The package** also carries the user's ui_character_db.bin with Sephiroth, Steve and Squirtle's series, the
+Extended Memory pack for the missing panel portraits and a stand-in results emblem for Minecraft. The pack was a
+mistake: the user's log shows it was already on (see v2 below).
+
+**Checks**: port_check over v2, v3, Persistent trails, v4, kirby_copies_v1, v5, v6, the user's layer and this
+package (`--rpx` the user's executable): 0 errors; U1 warns for the 36 replaced portraits (expected), U5 gaogaen
+pokemon, U6 Extended Memory 704 MiB.
+
+## CSS fix v2 (`$S/css_portraits_fix_v2.zip`, replaces v1)
+
+- The same reframed portraits and series as v1; Hero (Dragon Quest) and Cementoss (My Hero Academia) get their series
+  through a new executable (user: "Yes, build the new executable for both series"): 101a3866 (Cemu c4ed81a3),
+  `tools/exe_chain.py` = Incineroar v5's c5f30431 (the newest of the chain: every executable fix up to v5) + the
+  series step. `check_gameplay_sites.py` 0 of 3111 sites differ, `check_loaded_words.py` 0 ERROR, no Cemu patch site
+  in or near the cave. Both netplay PCs need it (the user's netplay hello still reports be400445).
+- No Extended Memory pack: the missing panel portraits are not the heap's size (the user's log: 704 MiB, the pack on;
+  `tools/resource_heap_emu.py`). The cause is open (docs/kind-expansion.md, "The panel portrait").
+- `Mmen_MarkN_minecraft` / `_dragonquest` / `_myheroacademia` in the user's en / fr / sp menu.msbt (minecraft's was
+  missing); stand-in results emblems for all three (`add_series.py --result-model`).
+- **Checks**: port_check over v2, v3, Persistent trails, v4, kirby_copies_v1, v5, v6, the user's layer and v2
+  (`--rpx` 101a3866): 0 errors, 89 warnings (U1: the 36 replaced portraits). `--results` for brave, cementoss,
+  pickel, edge, pzenigame: U5 right for each (43, 44, 42, 40, 7); their R3 / R5 errors are the check's view (the
+  fighters' own packages not given), the files are in the user's install.
+
+## CSS portraits probe (`$S/css_portraits_probe_v1.zip`, a test executable, not a fix)
+
+User (after v2): "The DLC portraits showed fine"; a blank portrait "would appear after being selected, leaving that
+screen and returning". No 400-file bound exists in the preload path (no 0x18F - 0x192 compare in it or in the resource
+code; that code is the same in be400445 and 101a3866), and the cut is inside chr_13's span 58, at about vanilla's
+whole preload (docs/kind-expansion.md, "The panel portrait"); the cause is still not proven, so this is a probe:
+`tools/diag_resalloc_cave.py` on 101a3866 (out 5fb0a572; cave `0x04C06000` - `0x04C07000`, unused, inside the
+rollback snapshot's cave region) logs `S4DIAG res-folder / res-miss / res-heap / res-fail` lines (Cemu Coreinit
+Logging). `diag_resalloc_test.py` 0 failed; `check_gameplay_sites.py` 0 of 3111 differ; `check_loaded_words.py` 0
+ERROR. No data files; the user goes back to the v2 executable after the test. port_check over the same install + v2 +
+the probe: 0 errors, 90 warnings (U6 css-preload now a WARN: the packages add 3.21 MB / 26 files to the preloaded
+folders).

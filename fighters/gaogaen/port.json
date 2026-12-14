@@ -132,12 +132,20 @@
    "chr_10": "3.815,972.0,154.2"
   },
   "hexes": {
+   "chr_00": "56.25,60.5,49.25,55",
    "chr_10": "95.75,64,49.75,57"
+  },
+  "reframes": {
+   "*": "0.66,-225,-137",
+   "chr_00": "0.75,0,25",
+   "chr_10": "0.75,0,23"
   },
   "stock_icon": true,
   "_cross": "v4 (by hand, landmarks): Ultimate Bowser's chara_0 c00 pupil (73.6, 42.6) / nostril (95.6, 65) -> Smash 4 chr_90_Koopa_01 (1310, 377.5) / (1440, 472.5); matched it scored 0.435 at 5.80 (his fist in front in Ultimate's art), the eye 100 px off",
   "_set_fits": "v4: Bowser's chr_10 isn't a crop of chr_90's render (matched: 1.31 at 0.977 on a patch of snout); its face is 1.12 x chr_00's (eye / nostril / head width), placed through chr_00's fit (0.99)",
   "_hexes": "v4: chr_10's inner hexagon measured on its dark ring (x 46 - 145.5, y 7 - 121); found from the rough fit it was 42 / 48.5 and Bowser's teeth stayed in the ring",
+  "_hexes_chr_00": "css_portraits_fix_v1: chr_00's inner hexagon measured on its ring (the same alpha in every vanilla chr_00: outer x 4 - 115, the ring 3 px on the left / top, the drop shadow right / below; inside x 7 - 105.5, y 5.5 - 115.5); found it was x -8 - 106, y 0.7 - 119.7 (half-width 57) and Bowser's horn tip stayed at the top (a yellow sliver above the hexagon)",
+  "_reframes": "css_portraits_fix_v1 (user: \"Incineroar's CSS icon is too zoomed in and his character portrait is also too zoomed in and not positioned similarly to other characters\", \"his character emblem is too zoomed in\"): Ultimate's chara_0 of Incineroar is 1 / 4.0 of his chara_3, Bowser's 1 / 5.7 (Incineroar's face frame is his head and mane edge to edge), so through Bowser's framing (v1 - v4) Incineroar came out ~1.6x the vanilla fighters. Measured on vanilla chr_13 (448 px; Koopa, Donkey, Lizardon, Lucario, Ike, Marth): head (hair / ears to chin) 96 - 140 px, its top 0 - 16 px from the frame's top, the body across the frame (Bowser / Charizard whole, the tall ones to the thighs). 0.66: his head (ears to chin) ~ 100 px (v4 ~ 170), the mane's tips 4 px from the top, fist to raised claw across, shown to the thighs (his standing pose is taller than Bowser's crouch: the whole of him would make the head ~ 60 px); -225, -137 chr_90 px = 90 px left, 55 px up in chr_13 (body centred, head at the top). The same for chr_11 / 12 / 70 / 90 (crops of the one render). Hex icons (chr_00 / chr_10): 0.75, down 6 px (his head and the mane's base inside the hexagon as Bowser's head and hair are; v4 cut the mask at the edges)",
   "_templates": "the user's ui/replace/chr: add_fighter.py's *_Incineroar_* (Bowser's art with his ids) are the templates; v1 - v3 shipped none of his own, so the game showed those (user, v3: \"the CSS still shows Bowser\")"
  },
  "base_scripts_kept": {

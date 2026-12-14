@@ -419,6 +419,10 @@ def plan(name, out):
                   + (['--cross', p['cross']] if p.get('cross') else [])
                   + [x for k, v in sorted((p.get('set_fits') or {}).items()) for x in ('--set-fit', '%s=%s' % (k, v))]
                   + [x for k, v in sorted((p.get('hexes') or {}).items()) for x in ('--hex', '%s=%s' % (k, v))]
+                  # "reframes": {"*": "K,DX,DY", SET: ...}: the port's art K x its face-frame size, DX, DY chr_90 px
+                  # across, where Ultimate frames the port's chara_0 tighter / looser than the base's (Incineroar)
+                  + [x for k, v in sorted((p.get('reframes') or {}).items())
+                     for x in ('--reframe', v if k == '*' else '%s=%s' % (k, v))]
                   + (['--sets', ','.join(p['sets'])] if p.get('sets') else [])))
     steps.append(('check', 'the package against every bug class so far', [py, t('port_check.py'), name, pkg]))
     return steps

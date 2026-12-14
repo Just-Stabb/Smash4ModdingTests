@@ -6,6 +6,7 @@ Smash 4 frames the base fighter's.
           --ult brave --ult-base reflet --ui-name Hero --s4-base Reflet --out OUT
           [--extra-out DIR] [--contact PNG] [--sets chr_00,chr_13,...] [--costumes 1-8] [--fits FITS.json]
           [--cross SCALE,X,Y] [--set-fit SET=SCALE,X,Y ...] [--hex SET=CX,CY,A,B ...] [--stock-whole] [--stock-icon]
+          [--reframe [SET=]K,DX,DY ...]
           [--name-text TEXT]
 
 ULT_UI     Ultimate's ui folder, or a zip holding it (ui/replace[_patch]/chara/chara_N/chara_N_<name>_CC.bntx)
@@ -52,6 +53,14 @@ Per kind of set (the parts measured on the base's own pictures):
          spacing from the same pair on a plate where there is one, outline / shadow refitted on the
          base's plate. A name needs every letter on some plate (big and small-cap forms for chrn_12 /
          chrn_40).
+Reframing (--reframe): the face frame is Ultimate's framing of each fighter, and it isn't the same for every
+fighter: Incineroar's chara_0 is his face and mane edge to edge, Bowser's shows his head with room around it
+(chara_0 is 1 / 4.0 of Incineroar's chara_3, 1 / 5.7 of Bowser's), so through Bowser's framing Incineroar
+came out ~1.6x the size of the vanilla fighters (v1-v4). K < 1 draws the port's art K times that size about
+the face frame's centre, then DX, DY chr_90 pixels across (so one value moves every plain set alike: they are
+crops of the one render); per set, or for every plain / hex set without SET=. Measured against the vanilla
+pictures of the set (head height, where the head sits, how much body shows).
+
 Alpha: Ultimate's chara_0-4 / 6 / 7 are premultiplied, chara_5 straight (detected per picture); Smash
 4's portraits are straight alpha, black where clear. Costumes: Ultimate cCC = Smash 4 _(CC+1). A
 chara_5 shared by costumes (Hero: one per hero, c00-c03) is recoloured for the others (c04-c07) with
@@ -728,6 +737,9 @@ def frame_hex(ref, log):
     inner, hull = convex_mask(hull, ref.w, ref.h)
     inside = inner > 0.999
     known = inside & V & (P[..., 3] < 0.02)
+    # and neutral grey (chr_10's backdrop: grey ~45 at alpha ~0.8; chr_00's: clear): where the base's picture
+    # isn't a crop of its render (Bowser's chr_10, --set-fit) the base's own colours got in (a tan top: Incineroar)
+    known &= (np.ptp(O[..., :3], axis=2) < 0.03) & (O[..., :3].max(2) < 0.35)
     ys, xs = np.mgrid[0:ref.h, 0:ref.w].astype(np.float64)
     xs, ys = xs / ref.w - 0.5, ys / ref.h - 0.5
     basis = np.stack([np.ones_like(xs), xs, ys, xs * xs, xs * ys, ys * ys, xs ** 3, xs * xs * ys, xs * ys * ys, ys ** 3], -1)
@@ -737,7 +749,10 @@ def frame_hex(ref, log):
         for c in range(4):
             coef = np.linalg.lstsq(A, O[..., c][known].astype(np.float64), rcond=None)[0]
             bg[..., c] = basis @ coef
-        bg = np.clip(bg, 0, 1)
+        # within what the base shows: the cubic, fitted on a thin band (Bowser's chr_10 is mostly Bowser), ran to
+        # white where the port's art leaves the frame's top showing (Incineroar reframed)
+        lo_, hi_ = np.percentile(O[known], 2, axis=0), np.percentile(O[known], 98, axis=0)
+        bg = np.clip(bg, lo_, hi_)
         bg[..., :3] = np.minimum(bg[..., :3], bg[..., 3:4])
         rms = float(np.sqrt(((bg - O)[known] ** 2).mean()))
         log.append('%s: frame inside %d px (hexagon %s), background fitted on %d px: rms %.3f, alpha %.2f-%.2f' % (
@@ -1212,6 +1227,11 @@ def main():
                          "<set> pixels, inside its dark ring) set by hand instead of found from where the base's "
                          "picture matches its render: for a set placed with --set-fit, which matches only roughly "
                          "(Bowser's chr_10: 95.75,64,49.75,57); repeatable")
+    ap.add_argument('--reframe', action='append', default=[], metavar='[SET=]K,DX,DY',
+                    help="the port's art K times its face-frame size, about the face frame's centre, then DX, DY "
+                         "chr_90 pixels across (plain and hex sets; without SET= every one, a SET= one over that): "
+                         "where the port's Ultimate face frame is tighter or looser than the base's (Incineroar's "
+                         "is tighter than Bowser's: 0.66,-225,-137 and chr_00=0.75,0,25); repeatable")
     ap.add_argument('--no-tone', action='store_true', help="Ultimate's art as it is (not brightened as Smash 4's "
                     'renders: TONE_*)')
     a = ap.parse_args()
@@ -1226,6 +1246,10 @@ def main():
         st, v = sf.split('=')
         sc, bx, by = (float(x) for x in v.split(','))
         cache['s4/%s_in_%s' % (st, REF_SET)] = [0.0, sc, bx, sc, by]
+    reframe = {}
+    for rf in a.reframe:
+        st, v = rf.split('=') if '=' in rf else ('*', rf)
+        reframe[st] = tuple(float(x) for x in v.split(','))
     ult = UltUI(a.ult_ui)
     tpl = Templates(a.templates)
     sets = [x for x in a.sets.split(',') if x] if a.sets else list(SETS)
@@ -1252,6 +1276,20 @@ def main():
         if c not in fighters:
             fighters[c] = Fighter(ult, a.ult, c, cache, log)
         return fighters[c]
+
+    # Ultimate frames each fighter's chara_0 around his face, not at one scale: a port whose face frame is a
+    # bigger / smaller share of his chara_3 than the base's comes out zoomed in / out through the base's framing
+    # (Incineroar on Bowser: 3.98 / 5.70 = 0.70, ~1.4-1.6x the vanilla fighters' size, v1-v4)
+    ratio = fighter(0).f0.ax / base.f0.ax
+    log.append('framing: %s chara_0 is 1 / %.2f of chara_3, %s 1 / %.2f: ratio %.2f%s' % (
+        a.ult, fighter(0).f0.ax, a.ult_base, base.f0.ax, ratio, ', --reframe %s' % ' '.join(a.reframe) if a.reframe else ''))
+    if not a.reframe and not 0.85 <= ratio <= 1.18:
+        msg = ('FRAMING WARNING: %s\'s face frame is %.2f x %s\'s share of the render: through the base\'s framing '
+               'the portraits come out %.2f x the size (zoomed %s). Compare the contact sheet with the vanilla '
+               'pictures and give --reframe (port.json portraits "reframes"; ~K %.2f to start)' % (
+                   a.ult, ratio, a.ult_base, 1 / ratio, 'in' if ratio < 1 else 'out', ratio))
+        log.append(msg)
+        sys.stderr.write(msg + '\n')
 
     ids = {'next': None, 'used': None}
 
@@ -1305,6 +1343,13 @@ def main():
             """the set's picture of costume f (premultiplied)"""
             # set pixel -> base chr_90 -> base face frame = this fighter's face frame (chara_0) -> chara_3
             to3 = ref.F.then(C.inv()).then(f.f0)
+            rf = reframe.get(st, reframe.get('*'))
+            if rf and kind in ('plain', 'hex') and key.startswith(a.ult + '_'):
+                k, dx, dy = rf
+                dx, dy = dx / ref.F.ax, dy / ref.F.ay     # chr_90 px -> this set's
+                fc = ref.F.then(C.inv())                  # set px -> face frame px; its centre's set pixel:
+                cx, cy = (63.5 - fc.bx) / fc.ax, (63.5 - fc.by) / fc.ay
+                to3 = Fit(to3.score, 1 / k, cx - (cx + dx) / k, 1 / k, cy - (cy + dy) / k).then(to3)
             if kind == 'plain':
                 return f.render(to3, ref.w, ref.h) * ref.window_mask()
             if kind == 'hex':

@@ -11,6 +11,11 @@ Greninja's cave (tools/gekkouga_clone_cave.py: exe_v46z_gkbN) -> kind 0x48, his 
 -> Lucario's (tools/lucario_cave.py, over GigaMac v24's executable). Each builder takes its addresses from REGIONS
 (an import fails when two regions overlap, so a region that grows has to move the next one here, not in its tool).
 
+The executable shipped since css_portraits_fix_v2 is rebuilt by tools/exe_chain.py: a fixed base (Incineroar v5's
+c5f30431) then ordered steps, each its own builder and test. The series step rewrites the series cave
+(tools/series_cave.py, 0x04B8B000 - 0x04B8C000, inside the base's old caves, so not in REGIONS); a new step takes a
+region here.
+
 The damage panel's update (InfoGadgetDmg's vtable 0x100871D8 + 0x3C, a data word with no relocation) is a chain: each
 cave's hook calls the update it found there, then draws its own HUD. Mewtwo's hook is always the outermost one: every
 builder that hooks the word (Greninja's, Cementoss's) reads it as tools/mewtwo_cave.py's `without()` shows it (Mewtwo's

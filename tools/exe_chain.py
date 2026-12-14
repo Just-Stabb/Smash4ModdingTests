@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Rebuild the modpack's executable from its base through an ordered list of re-appliable steps.
+
+  python3 tools/exe_chain.py BASE.rpx OUT.rpx [--upto NAME] [--work DIR]
+
+BASE must be the executable named in BASE_SHA1 (refused otherwise). Each step runs a tool that prints rpx_patch.py
+arguments for the executable as the steps before it left it, and rpx_patch.py writes the next one; every step's
+SHA-1 is printed, and OUT is the last step's executable (or the one --upto names). A step is appended to STEPS, in
+order; each step's own test is named with it (run it against the step's input and output).
+
+The chain (docs/kind-expansion.md "The series symbol"):
+- base: c5f30431 (Incineroar v5's executable: be400445 got_hit -> 6aedc74c motion_trail v1.1 -> bb57c70e Incineroar v2
+  -> 4edb0479 v3 -> 192d299e Kirby builder -> 34572ef7 v4 -> c5f30431 v5)
+- series: tools/series_cave.py --add 0x2B:dragonquest --add 0x2C:myheroacademia (the cave 0x04B8B000 - 0x04B8C000
+  rebuilt with 0x2A minecraft kept; test tools/series_test.py OUT IN --add ...)
+- (next steps go here, each in its own region: tools/exe_layout.py)
+"""
+import argparse
+import hashlib
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BASE_SHA1 = 'c5f304317bcaaaa4136402279048eab0b6aeb9ad'
+SERIES_ADD = ['--add', '0x2B:dragonquest', '--add', '0x2C:myheroacademia']
+# (name, the command printing rpx_patch arguments ({rpx}: this step's input), its test ({out} / {rpx}))
+STEPS = [
+    ('series', ['series_cave.py', '--rpx', '{rpx}'] + SERIES_ADD,
+     ['series_test.py', '{out}', '{rpx}'] + SERIES_ADD),
+]
+
+
+def sha1(path):
+    return hashlib.sha1(open(path, 'rb').read()).hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('base')
+    ap.add_argument('out')
+    ap.add_argument('--upto')
+    ap.add_argument('--work', help='where the intermediate executables go (default: next to OUT)')
+    a = ap.parse_args()
+    got = sha1(a.base)
+    if got != BASE_SHA1:
+        sys.exit('exe_chain: the base is %s, not %s' % (got, BASE_SHA1))
+    work = a.work or os.path.dirname(os.path.abspath(a.out))
+    cur = a.base
+    print('base   %s  %s' % (got, a.base))
+    for name, cmd, test in STEPS:
+        nxt = os.path.join(work, 'chain_%s.rpx' % name)
+        argv = [sys.executable, '-I', os.path.join(HERE, cmd[0])] + [x.format(rpx=cur) for x in cmd[1:]]
+        args = subprocess.run(argv, check=True, capture_output=True, text=True).stdout.split()
+        subprocess.run([sys.executable, '-I', os.path.join(HERE, 'rpx_patch.py'), cur, nxt] + args, check=True,
+                       capture_output=True)
+        print('%-6s %s  %s  (test: %s)' % (name, sha1(nxt), nxt, ' '.join([test[0]] + [x.format(rpx=cur, out=nxt)
+                                                                                   for x in test[1:]])))
+        cur = nxt
+        if name == a.upto:
+            break
+    with open(cur, 'rb') as f, open(a.out, 'wb') as g:
+        g.write(f.read())
+    print('out    %s  %s' % (sha1(a.out), a.out))
+
+
+if __name__ == '__main__':
+    main()
