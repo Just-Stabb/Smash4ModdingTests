@@ -1,0 +1,152 @@
+diff --git a/src/Cafe/Smash4/Smash4AddFriendData.h b/src/Cafe/Smash4/Smash4AddFriendData.h
+index 7afbe918..87d711b2 100644
+--- a/src/Cafe/Smash4/Smash4AddFriendData.h
++++ b/src/Cafe/Smash4/Smash4AddFriendData.h
+@@ -19,6 +19,13 @@
+ // text. Now the title gets TEXT_BOX as the row after the "+"'s and is left-aligned (tools/add_friend_button.py's TEXT_BOX / TEXT_ALIGN);
+ // a movie that already has a MmenWifi_8 text field whose own text character's box is past the table or not a box (0214's package, 0221's
+ // edit) is repaired the same way: the result is the bytes this edit makes on the original.
++// Patch 0224: the new title text field is black (its word 4, a colour row: the first one whose red, green and blue are 0, else a new
++// (0, 0, 0, 255)). The baked titles it stands beside are black glyphs drawn by the shader as texel x mult + add: txt_mc's initTxtClr
++// (x 0.886 + 29) makes them 29, the icons' dark grey, and txt_sel_mc's rvsTxtClr (x -0.886 + 255) 255 when the button is selected. A
++// text goes through the host's text drawer instead: 0x02891680 clamps colour x mult and add to 0 - 255 apart and 0x028918A8 adds them,
++// so a white title came out 255 in both states (white beside the others' dark grey when not selected: 0222's look) and a black one
++// 29 / 255, as the baked titles. The text ctor reads the row's red, green and blue only (0x0325A660; alpha 0x100 at 0x0325A6B0). A movie
++// whose MmenWifi_8 text characters (placed under no other names: the baked titles' copy) aren't black is repaired the same way.
+ #pragma once
+ #include <algorithm>
+ #include <cstdint>
+@@ -408,6 +415,7 @@ namespace Smash4AddFriendData
+ 	namespace lm
+ 	{
+ 		constexpr uint32_t T_SYMBOLS = 0xF001, T_POSITIONS = 0xF103, T_BOUNDS = 0xF004, T_PROPS = 0xF00C, T_COUNTS = 0xF00D;
++		constexpr uint32_t T_COLOURS = 0xF002;
+ 		constexpr uint32_t T_SPRITE = 0x27, T_PLACE = 0x4, T_END = 0xFF00, T_SHAPE = 0xF022, T_GRAPHIC = 0xF024, T_TEXT = 0x25;
+ 		constexpr uint32_t NONE = 0xFFFFFFFF, POS_FLAG = 0x80000000;
+ 		constexpr double PLUS_CX = 0.0, PLUS_CY = 7.0, PLUS_HALF = 42.0, PLUS_ARM = 12.0;   // the "+" in the icon sprite's space
+@@ -678,9 +686,42 @@ namespace Smash4AddFriendData
+ 			return v[2] > v[0] && v[3] > v[1];
+ 		}
+ 
++		// 0224: a colour row (F002: a count, then r g b a u16 each) whose red, green and blue are 0: the first one, else a new last row
++		// (0, 0, 0, 255); -1 without a colour table
++		inline long BlackRow(Movie& m)
++		{
++			const long ti = m.First(T_COLOURS);
++			if (ti < 0 || m.T[(size_t)ti].b.size() < 4)
++				return -1;
++			auto& b = m.T[(size_t)ti].b;
++			const uint32_t rows = detail::Rd32(b.data());
++			if (4 + 8 * (size_t)rows > b.size())
++				return -1;
++			for (uint32_t r = 0; r < rows; r++)
++				if (detail::Rd16(b.data() + 4 + 8 * (size_t)r) == 0 && detail::Rd16(b.data() + 6 + 8 * (size_t)r) == 0 &&
++					detail::Rd16(b.data() + 8 + 8 * (size_t)r) == 0)
++					return (long)r;
++			for (uint32_t v : { 0u, 0u, 0u, 255u })
++				detail::Put16(b, v);
++			detail::Wr32(b.data(), rows + 1);
++			return (long)rows;
++		}
++		inline bool Black(const Movie& m, uint32_t r)
++		{
++			const long ti = m.First(T_COLOURS);
++			if (ti < 0)
++				return false;
++			const auto& b = m.T[(size_t)ti].b;
++			if (b.size() < 4 || r >= detail::Rd32(b.data()) || 12 + 8 * (size_t)r > b.size())
++				return false;
++			return detail::Rd16(b.data() + 4 + 8 * (size_t)r) == 0 && detail::Rd16(b.data() + 6 + 8 * (size_t)r) == 0 &&
++				detail::Rd16(b.data() + 8 + 8 * (size_t)r) == 0;
++		}
++
+ 		// 0222: a movie that has the button's text field already (0214's package, 0221's edit, this edit's own output): the text
+ 		// characters placed only under MmenWifi_8 names whose box isn't one get TEXT_BOX as a new last bounds row, left-aligned: the
+ 		// bytes the edit makes on the original movie (one new row after the "+"'s). Their boxes all boxes: AlreadyThere.
++		// 0224: those characters (placed under no other names) also get a black colour row (BlackRow) when theirs isn't black.
+ 		inline Outcome RepairTitle(Movie& m, const std::string& name)
+ 		{
+ 			using namespace detail;
+@@ -695,8 +736,8 @@ namespace Smash4AddFriendData
+ 			if (bb.size() < 4)
+ 				return Bad("wifi.lm: F004 is short");
+ 			const uint32_t rows = Rd32(bb.data());
+-			std::vector<uint32_t> fix;
+-			std::string was;
++			std::vector<uint32_t> fix, paint;
++			std::string was, wasColour;
+ 			for (const auto& cn : names)
+ 			{
+ 				bool any = false, only = true;
+@@ -710,6 +751,12 @@ namespace Smash4AddFriendData
+ 				const auto tw = Words(T[m.textAt.at(cn.first)].b);
+ 				if (tw.size() < 12)
+ 					return Bad("wifi.lm: the text field " + name + "'s text character is short");
++				if (only && !Black(m, tw[4]))
++				{
++					paint.push_back(cn.first);
++					wasColour += (wasColour.empty() ? "" : ", ") + std::string("text ") + std::to_string(cn.first) + ": colour row " +
++						std::to_string(tw[4]);
++				}
+ 				if (BoundsBox(m, tw[5]))
+ 					continue;
+ 				if (!only)
+@@ -719,20 +766,39 @@ namespace Smash4AddFriendData
+ 				was += (was.empty() ? "" : ", ") + std::string("text ") + std::to_string(cn.first) + ": bounds row " + std::to_string(tw[5]) +
+ 					(tw[5] >= rows ? ", past the table's " + std::to_string(rows) + " rows" : ", not a box");
+ 			}
+-			if (fix.empty())
++			if (fix.empty() && paint.empty())
+ 				return There("wifi.lm: the text field " + name + " is already there");
+-			const uint32_t row = m.AppendRows(m.First(T_BOUNDS), { { TEXT_BOX[0], TEXT_BOX[1], TEXT_BOX[2], TEXT_BOX[3] } });
+-			for (uint32_t c : fix)
++			std::string why;
++			if (!fix.empty())
+ 			{
+-				auto tw = Words(T[m.textAt.at(c)].b);
+-				tw[5] = row;
+-				tw[8] = TEXT_ALIGN << 16 | (tw[8] & 0xFFFF);
+-				T[m.textAt.at(c)].b = Pack(tw);
++				const uint32_t row = m.AppendRows(m.First(T_BOUNDS), { { TEXT_BOX[0], TEXT_BOX[1], TEXT_BOX[2], TEXT_BOX[3] } });
++				for (uint32_t c : fix)
++				{
++					auto tw = Words(T[m.textAt.at(c)].b);
++					tw[5] = row;
++					tw[8] = TEXT_ALIGN << 16 | (tw[8] & 0xFFFF);
++					T[m.textAt.at(c)].b = Pack(tw);
++				}
++				why = "the text field " + name + "'s box repaired (" + was + " -> row " + std::to_string(row) + " (0, 0, 480, 75), left-aligned)";
++			}
++			if (!paint.empty())
++			{
++				const long black = BlackRow(m);
++				if (black < 0)
++					return Bad("wifi.lm: no colour table (F002)");
++				for (uint32_t c : paint)
++				{
++					auto tw = Words(T[m.textAt.at(c)].b);
++					tw[4] = (uint32_t)black;
++					T[m.textAt.at(c)].b = Pack(tw);
++				}
++				why += (why.empty() ? "the text field " + name + " made black (" : "; made black (") + wasColour + " -> row " +
++					std::to_string(black) + ")";
+ 			}
+ 			Outcome o;
+ 			o.data = m.Write();
+ 			o.result = Result::Changed;
+-			o.why = "the text field " + name + "'s box repaired (" + was + " -> row " + std::to_string(row) + " (0, 0, 480, 75), left-aligned)";
++			o.why = why;
+ 			return o;
+ 		}
+ 	}
+@@ -1169,6 +1235,10 @@ namespace Smash4AddFriendData
+ 			tw[11] = F2W((float)TEXT_SIZE);
+ 			tw[5] = textBounds;                                        // 0222: its own box, left-aligned
+ 			tw[8] = TEXT_ALIGN << 16 | (tw[8] & 0xFFFF);
++			const long black = BlackRow(m);                            // 0224: black, as the baked titles' glyphs
++			if (black < 0)
++				return Bad("wifi.lm: no colour table (F002)");
++			tw[4] = (uint32_t)black;
+ 			T.insert(T.begin() + (ptrdiff_t)k + 1, Tag{ T_TEXT, Pack(tw) });
+ 		}
+ 		// the new definitions before the root's (at its index before the text's insertion, as add_friend_button.py does)

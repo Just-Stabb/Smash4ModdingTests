@@ -143,7 +143,7 @@ relocation):
      (sprite 151) at **(562, 796)** on every frame and keyframe the root places it. Only the sprites on the paths to its icon and
      title are copied (8: anim, base, bg, icon, txt_mc, txt_sel_mc, btn_text_n and the button); the plate, frame and selection pieces
      stay shared, so it highlights as the others do. No texture is touched (the user's wifi `.nut` files aren't needed):
-     - the **title** is a text field, a copy of the movie's text character 56 (its font, its white colour), named `MmenWifi_8$3`
+     - the **title** is a text field, a copy of the movie's text character 56 (its font; black: 0224, below), named `MmenWifi_8$3`
        (the game binds a text field to the msbt label of its instance name), size 60, its origin at the top left of the baked
        titles' left edge (the movie's own text fields sit at the top left of their plates' text bands), with **its own text box**
        (0222: below);
@@ -198,7 +198,7 @@ relocation):
 4. **The title's text box (patch 0222).** With 0214's package or 0221's edit the button showed its plate and "+" but no text (the
    user's game; the log showed all three edits made). The cause is the copied text character's box:
    - **A lumen text character (tag 0x25) has a box.** Its words (tag body): 0 id, 2 placeholder text (symbol), 3 font, 4 colour (a
-     colour row: the text's own colour, white here; txt_mc's initTxtClr keeps white, txt_sel_mc's rvsTxtClr makes it dark), **5 a row
+     colour row: the text's own colour, white in the user's movie; how the colour transforms colour it: 0224, below), **5 a row
      of the bounds table F004** (x0 y0 x1 y1 from the placement's origin), 6 a variable name (symbol 0: none), **8's high half the
      alignment** (0 left, 1 right, 2 centre), 10's low byte **HTML** (+0x140: 0x0325AD28 then takes '<' as a tag's start), 11 the
      size (fctiwz, the integer's low byte: 0x0325A684 - 0x0325A6C0, +0x118), 12 / 14 and 13 the left and right margins (+0x134,
@@ -236,8 +236,34 @@ relocation):
      glyph-by-glyph line breaks against width - margins, the colour): the old movie renders no title, the new one "Add Friend" in
      the plate, on one line.
 
+5. **The title's colour (patch 0224).** With 0222 the title showed, but in the reverse of the other titles' colours (the user's game, kit
+   0223): light where they are dark when the button isn't selected. Each button's anim (sprite 150 for btn_06) shows txt_mc at its
+   label `on` (frame 2, not selected) and txt_sel_mc at `select` (frame 6, settled at 11, stopped at 14), by their placements' alpha
+   (colour rows 2 and 0x53); txt_mc's frame action 7 runs `this.btn_text_n` + `_root.initTxtClr` and txt_sel_mc's action 8
+   `_root.rvsTxtClr` (the root's functions: `target.transform.colorTransform = new flash.geom.ColorTransform(...)`, initTxtClr
+   x 0.886 + 29, rvsTxtClr x -0.886 + 255). The copy keeps all of that (its txt_mc / txt_sel_mc are copies with the same actions, its
+   text placed where the baked title was, with the same neutral colour rows 2 / 3); what differs is how a shape and a text take the
+   transform:
+   - **A shape** (the baked titles: shape 145, atlas 3) is drawn by the shader as texel x mult + add, negative mult and all. The
+     titles' glyphs are black: initTxtClr makes them 29, the dark grey the icons are drawn in (mult 0, add 29), and rvsTxtClr 255.
+   - **A text** goes through the host's text drawer 0x02891680: its colour row (red, green, blue as 0 - 255; alpha 0x100, the ctor's
+     0x0325A660 / 0x0325A6B0) times the transform's mult (8.8, `>> 8`) **clamped to 0 - 255** (+0x6C - +0x6F) and the add clamped
+     apart (+0x70 - +0x73), summed and clamped again at 0x028918A8. rvsTxtClr's -0.886 x any colour clamps to 0, so a text is 255 when
+     selected whatever its colour; initTxtClr makes colour c 0.886 c + 29. The white title was 255 in both states, white beside the
+     others' dark grey when not selected.
+   - **The fix**: the title's colour row is black (the movie's first row whose red, green and blue are 0, row 0 in the user's movie,
+     else a new (0, 0, 0, 255)): 29 when not selected, 255 selected, the baked titles' colours (`add_friend_button.py`,
+     `Smash4AddFriendData.h`, the same bytes). A movie with the button's text field whose text character (placed under no other name:
+     the baked titles' copy) isn't black (0214's / 0221's, 0222's) is made black as it loads, into the new output byte for byte (with
+     0222's box repair when it needs it); a renamed vanilla title field (shared with btn_06) keeps its colour.
+   - `tools/lm_render.py` now runs those colour actions (a frame's `[this.]CHILD` + `_root.FN` CallMethod of a colorTransform
+     function), nests colour transforms as Flash does, colours texts as the text drawer does, and takes `--goto anim=on` /
+     `--goto anim=select+8` and `--atlas-colour N=RRGGBB` (the user's atlases aren't here): with atlas 3 as black glyphs, btn_06's
+     title and the new one are 29 / 255 in both states (0222's: 255 / 255).
+
 **In game, unconfirmed** (only the user can see it; with 0221 also the edit at load time and the button on the game's own menu): the
-title on its new box (the line's top at the box's top is the runtime's layout; where the font draws its glyphs in the line, and the
+title's colours (the baked titles' glyphs read as black from the icons' dark grey and the user's report: their atlas 3 isn't here),
+the title on its new box (the line's top at the box's top is the runtime's layout; where the font draws its glyphs in the line, and the
 font's own look, aren't modelled), the "+"'s look (the plate's centre texel assumed
 opaque), the cursor reaching btn_07 from Internet Options (the cursor casts rays between the buttons' rects; btn_07 is directly below),
 the restart's look (the in animation replayed) and the window opening.

@@ -10,7 +10,11 @@
 //    on a box past the bounds table (0214's package, 0221's edit; AfSynth::Unrepair makes it from this edit's output) repaired into
 //    this edit's bytes; a broken box other fields share kept. --old-lm FILE (the wifi.lm 0214 / 0221 made on the user's files):
 //    AfSynth::Unrepair of the script's output is that file, and that file repaired is the script's output.
-// Build and run: cemu/tests/run_add_friend_data_test.sh CEMU_TREE (a tree with patches 0101-0222 applied)
+//  - 0224: the new title text field black (word 4: the first colour row whose red, green and blue are 0, else a new (0, 0, 0, 255)); a
+//    movie whose title isn't black (0214 / 0221 / 0222's: AfSynth::Unrepair) made black into this edit's bytes, with a black row or
+//    without one; --old-lm FILE (any number: 0214 / 0221's and 0222's wifi.lm on the user's files): the file is one of the Unrepairs of
+//    the script's output and repairs into it.
+// Build and run: cemu/tests/run_add_friend_data_test.sh CEMU_TREE (a tree with patches 0101-0224 applied)
 #include "Cafe/Smash4/Smash4AddFriendData.h"
 #include "add_friend_synth.h"
 #include <cstdio>
@@ -31,6 +35,7 @@ static bool ReadFile(const std::string& p, std::vector<uint8_t>& out)
 }
 static uint32_t R32(const std::vector<uint8_t>& d, size_t o) { return (uint32_t)d[o] << 24 | (uint32_t)d[o + 1] << 16 | (uint32_t)d[o + 2] << 8 | d[o + 3]; }
 
+static uint32_t Colours(const lm::Movie& m) { return R32(m.T[(size_t)m.First(lm::T_COLOURS)].b, 0); }
 static float BoundsF(const lm::Movie& m, uint32_t row, int k)
 {
 	const auto& b = m.T[(size_t)m.First(lm::T_BOUNDS)].b;
@@ -184,10 +189,13 @@ static void Synthetic()
 		CHECK(Msbt(inD.data(), inD.size()).why == "menu.msbt: label MmenWifi_3 twice");
 	}
 	// ---- wifi.lm, the title baked (the user's UI mod's way) and a text field (the game's own way)
-	for (int textTitle = 0; textTitle < 2; textTitle++)
+	for (int variant = 0; variant < 3; variant++)
 	{
+		const int textTitle = variant == 1;
+		const bool noBlack = variant == 2;          // 0224: the baked title on a movie with no black colour row
 		MovieOpts mo;
 		mo.textTitle = textTitle != 0;
+		mo.noBlack = noBlack;
 		const auto in = SynthMovie(mo);
 		const Outcome o = Movie(in.data(), in.size());
 		CHECK(o.result == Result::Changed);
@@ -247,6 +255,10 @@ static void Synthetic()
 			const auto tw = lm::Words(m.T[m.textAt.at(21)].b);
 			const auto sw = lm::Words(m.T[m.textAt.at(5)].b);
 			CHECK(tw[5] == 2 && tw[8] == 0x0000FFFF && sw[5] == 96 && sw[8] == 0x0002FFFF);
+			// 0224: black: the movie's row 1, or (no black row) a new row 3 (0, 0, 0, 255); its source white (row 2)
+			CHECK(tw[4] == (noBlack ? 3u : 1u) && sw[4] == 2 && Colours(m) == (noBlack ? 4u : 3u) && lm::Black(m, tw[4]));
+			if (noBlack)
+				CHECK(R32(m.T[(size_t)m.First(lm::T_COLOURS)].b, 4 + 24) == 0 && R32(m.T[(size_t)m.First(lm::T_COLOURS)].b, 8 + 24) == 255);
 			CHECK(BoundsF(m, 2, 0) == 0 && BoundsF(m, 2, 1) == 0 && BoundsF(m, 2, 2) == 480 && BoundsF(m, 2, 3) == 75);
 			CHECK(BoundsF(m, 1, 0) == -42 && BoundsF(m, 1, 1) == -35 && BoundsF(m, 1, 2) == 42 && BoundsF(m, 1, 3) == 49);
 		}
@@ -256,17 +268,27 @@ static void Synthetic()
 			"box, bounds row 96, is not one, but other fields use it: kept)" : "wifi.lm: the text field MmenWifi_8$3 is already there"));
 		if (again.why.find("already there") == std::string::npos)
 			printf("  again (text title %d): %s\n", textTitle, again.why.c_str());
+		const std::string black = noBlack ? "made black (text 21: colour row 2 -> row 3)" : "made black (text 21: colour row 2 -> row 1)";
 		if (!textTitle)
 		{
-			// 0214 / 0221's movie (the title on its source's box, past the table; centred): repaired into this edit's bytes
+			// 0214 / 0221's movie (the title on its source's box, past the table; centred; white): repaired into this edit's bytes
 			const auto old = AfSynth::Unrepair(o.data);
-			CHECK(!old.empty() && old.size() == o.data.size() - 16);
+			CHECK(!old.empty() && old.size() == o.data.size() - 16 - (noBlack ? 8 : 0));
 			const Outcome rep = Movie(old.data(), old.size());
 			CHECK(rep.result == Result::Changed && rep.data == o.data);
 			CHECK(rep.why == "the text field MmenWifi_8$3's box repaired (text 21: bounds row 96, past the table's 2 rows -> row 2 (0, 0, 480, 75), "
-				"left-aligned)");
+				"left-aligned); " + black);
 			if (rep.result != Result::Changed || rep.data != o.data)
 				printf("  repair: %s\n", rep.why.c_str());
+			// 0224: 0222's movie (its own box, white): made black into this edit's bytes
+			const auto white = AfSynth::Unrepair(o.data, AfSynth::UNDO_COLOUR);
+			CHECK(!white.empty() && white.size() == o.data.size() - (noBlack ? 8 : 0));
+			const Outcome repW = Movie(white.data(), white.size());
+			CHECK(repW.result == Result::Changed && repW.data == o.data && repW.why == "the text field MmenWifi_8$3 " + black);
+			if (repW.result != Result::Changed || repW.data != o.data)
+				printf("  repair (0222's): %s\n", repW.why.c_str());
+			if (noBlack)
+				continue;
 			// an in-table row that isn't a box (x1 < x0): repaired too
 			lm::Movie mo;
 			CHECK(mo.Parse(old.data(), old.size()).empty());
@@ -278,7 +300,7 @@ static void Synthetic()
 			const auto bad = mo.Write();
 			const Outcome rep2 = Movie(bad.data(), bad.size());
 			CHECK(rep2.result == Result::Changed && rep2.why == "the text field MmenWifi_8$3's box repaired (text 21: bounds row 0, not a box -> row 2 "
-				"(0, 0, 480, 75), left-aligned)");
+				"(0, 0, 480, 75), left-aligned); " + black);
 			// a broken box other fields share (the title's text character also placed as MmenMain_4$3): kept
 			lm::Movie ms;
 			CHECK(ms.Parse(old.data(), old.size()).empty());
@@ -314,11 +336,14 @@ static void Synthetic()
 		"own output, the unknown layouts kept\n");
 	printf("0222 data: the new title's own text box (the row after the \"+\"'s, left-aligned); 0214 / 0221's movie repaired into the same bytes, "
 		"a row that isn't a box too; a shared broken box kept\n");
+	printf("0224 data: the new title black (the movie's first black colour row, or a new one); 0214 / 0221's and 0222's movies made black "
+		"into the same bytes, with and without a black row\n");
 }
 
 int main(int argc, char** argv)
 {
-	std::string user, py, vanillaBin, oldLm;
+	std::string user, py, vanillaBin;
+	std::vector<std::string> oldLms;
 	std::vector<std::pair<std::string, std::string>> msbts;
 	for (int i = 1; i < argc; i++)
 	{
@@ -330,7 +355,7 @@ int main(int argc, char** argv)
 		else if (a == "--vanilla-bin" && i + 1 < argc)
 			vanillaBin = argv[++i];
 		else if (a == "--old-lm" && i + 1 < argc)
-			oldLm = argv[++i];
+			oldLms.push_back(argv[++i]);
 		else if (a == "--msbt" && i + 2 < argc)
 		{
 			msbts.emplace_back(argv[i + 1], argv[i + 2]);
@@ -372,17 +397,30 @@ int main(int argc, char** argv)
 			CHECK(!old.empty() && rep.result == Result::Changed && rep.data == ref);
 			printf("%s 0214 / 0221's wifi.lm (%zu bytes) repaired: %zu bytes, add_friend_button.py's %zu (%s)\n", rep.data == ref ? "SAME" : "DIFFERENT",
 				old.size(), rep.data.size(), ref.size(), rep.why.c_str());
-			std::vector<uint8_t> given;
-			if (!oldLm.empty() && ReadFile(oldLm, given))
+			// 0224: 0222's movie (Unrepair's colour only): made black into the script's
+			const auto white = AfSynth::Unrepair(ref, AfSynth::UNDO_COLOUR);
+			const Outcome repW = Movie(white.data(), white.size());
+			CHECK(!white.empty() && repW.result == Result::Changed && repW.data == ref);
+			printf("%s 0222's wifi.lm (%zu bytes) repaired: %zu bytes, add_friend_button.py's %zu (%s)\n", repW.data == ref ? "SAME" : "DIFFERENT",
+				white.size(), repW.data.size(), ref.size(), repW.why.c_str());
+			for (const auto& oldLm : oldLms)
 			{
+				std::vector<uint8_t> given;
+				if (!ReadFile(oldLm, given))
+				{
+					CHECK(!"an --old-lm file reads");
+					continue;
+				}
 				const Outcome rg = Movie(given.data(), given.size());
-				CHECK(given == old && rg.result == Result::Changed && rg.data == ref);
-				printf("%s the old package's wifi.lm (%s, %zu bytes): %s Unrepair's; repaired %s add_friend_button.py's\n", given == old && rg.data == ref ?
-					"SAME" : "DIFFERENT", oldLm.c_str(), given.size(), given == old ? "the same as" : "NOT", rg.data == ref ? "the same as" : "NOT");
+				const char* was = given == old ? "0214 / 0221's (Unrepair's)" : given == white ? "0222's (Unrepair's colour only)" : nullptr;
+				CHECK(was && rg.result == Result::Changed && rg.data == ref);
+				printf("%s the old package's wifi.lm (%s, %zu bytes): %s; repaired %s add_friend_button.py's\n", was && rg.data == ref ? "SAME" :
+					"DIFFERENT", oldLm.c_str(), given.size(), was ? was : "NOT an Unrepair of the script's output",
+					rg.data == ref ? "the same as" : "NOT");
 			}
-			else
+			if (oldLms.empty())
 			{
-				printf("SKIP the old package's wifi.lm (not given)\n");
+				printf("SKIP the old packages' wifi.lm (not given)\n");
 				s_skipped++;
 			}
 		}
