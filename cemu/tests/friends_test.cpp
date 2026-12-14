@@ -8,6 +8,8 @@
 // Patch 0216 (stage 2): the presence's room invite code (v2 blobs; v1 still read), reaching a mutual friend and never a player who
 // only added the code (a third service); the made-up id of a code (PidOfCode); the incoming count (a count only); the key made by the
 // poll with Friends on (makeKey) and nothing with Friends off.
+// Patch 0223: the room this player hosts is a room in its presence whatever the game's join flags (offline they stay 0): its code while it
+// waits, full once its guest is in, no room out of it (MakeOwnPresence, and a mutual friend seeing each over the relay).
 #include "Cafe/Smash4/Smash4Friends.h"
 #include "Cafe/Smash4/Smash4Logs.h"
 
@@ -224,9 +226,16 @@ static void Blobs2()
 	Presence p = MakeOwnPresence(true, gm, "CODE-1", true, 2, 5);
 	CHECK(p.state == PRESENCE_ROOM && p.invite == "CODE-1" && p.gameMode == gm && p.profOk && p.profWord == 5);
 	gm[3] = 0;
+	// 0223: offline the game's join flags stay 0 while it hosts (the user's host: Create Room, its code made, the presence "in Smash 4"):
+	// the room this PC hosts is a room whatever they say: with its code while it waits, full (no code) once its guest is in
+	gm[0x18 + 4] = 1;                                    // (the app data's [4]: the room's players, as the user's host's game set it)
 	p = MakeOwnPresence(true, gm, "CODE-1", true, 2, 5);
+	CHECK(p.state == PRESENCE_ROOM && p.invite == "CODE-1" && p.gameMode == gm && p.profOk);
+	p = MakeOwnPresence(true, gm, "", true, 2, 5, true);
+	CHECK(p.state == PRESENCE_ROOM && p.invite.empty() && p.gameMode == gm && p.profOk);
+	p = MakeOwnPresence(true, gm, "", true, 2, 5);
 	CHECK(p.state == PRESENCE_GAME && p.invite.empty() && p.gameMode.empty() && p.profOk);
-	p = MakeOwnPresence(false, gm, "CODE-1", true, 2, 5);
+	p = MakeOwnPresence(false, gm, "CODE-1", true, 2, 5, true);
 	CHECK(p.state == PRESENCE_CEMU && p.invite.empty() && !p.profOk);
 	// the ids: 0x7E + 24 bits, the same for the same code, not 0x7E000000
 	const uint32_t a = PidOfCode("AAAAA-BBBBB"), b = PidOfCode("AAAAA-BBBBC");
@@ -327,6 +336,43 @@ static void Stage2(const char* relay, const fs::path& root)
 		auto v = b.View();
 		auto f = Find(v, ca);
 		return f && f->presence == PRESENCE_ROOM && f->invite.empty();
+	});
+	// 0223: the user's case: A hosts a Create Room room while its game's presence has join flags 0 (offline, the game never sets them):
+	// B sees a room with A's code (0216 sent "in Smash 4" and no code: B's list showed no Join); A's guest in: full; A out of it: no room
+	std::vector<uint8_t> gm0(0x2C, 0);
+	gm0[0x18 + 4] = 1;
+	const std::string invite2 = "R00MC-0DE23-ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567-89ABC-DEFGH-JKMNP-QRSTV";
+	a.SetOwn(Prof("Alice", "Host here", 0x11), MakeOwnPresence(true, gm0, "", true, 4, 0x0A0B0C0D));
+	WaitFor("B sees A in Smash 4 (no room)", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && f->presence == PRESENCE_GAME && f->invite.empty();
+	});
+	a.SetOwn(Prof("Alice", "Host here", 0x11), MakeOwnPresence(true, gm0, invite2, true, 4, 0x0A0B0C0D));
+	WaitFor("B sees A's room (join flags 0) with its code", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && f->state == FRIEND_ONLINE && f->presence == PRESENCE_ROOM && f->invite == invite2 && f->gameMode == gm0;
+	});
+	{
+		auto online = b.OnlineFriends();
+		CHECK(online.size() == 1 && online[0].presence == PRESENCE_ROOM && online[0].invite == invite2 && online[0].pid == PidOfCode(ca));
+	}
+	a.SetOwn(Prof("Alice", "Host here", 0x11), MakeOwnPresence(true, gm0, "", true, 4, 0x0A0B0C0D, true));
+	WaitFor("B sees A's room full (join flags 0, no code)", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && f->presence == PRESENCE_ROOM && f->invite.empty();
+	});
+	a.SetOwn(Prof("Alice", "Host here", 0x11), MakeOwnPresence(true, gm0, "", true, 4, 0x0A0B0C0D));
+	WaitFor("B sees A out of its room", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && f->presence == PRESENCE_GAME && f->invite.empty();
 	});
 	a.Stop();
 	b.Stop();

@@ -163,7 +163,11 @@
 // nodes modelled, files from add_friend_synth.h; L 0x032DD2FC edits ui_button_sequence.bin, menu.msbt (two languages) and wifi.lm into new
 // blocks, S 0x032D9010 their sizes; other files, a reload, the old package's files, no room, 0214 off, a changed word). The edits
 // themselves on real files: cemu/tests/run_add_friend_data_test.sh.
-// Build and run against a Cemu tree with patches 0101-0221 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0223: a friend's room shown on the With Friends list (TestFriendRoomShown0223: the user's two Cemus, the 0221 kit: the host's game
+// presence offline with join flags 0 while it hosts a Create Room room; its presence a room with the code, full with its guest in, no room
+// out of it; the guest's list: the host's row "in a room to join" (the status 0, Join on) after notification 6, the join fields, a
+// gathering per friend; the list's own Join (0x029DAF4C's record) finds the friend among two in rooms; its words changed: 0216's look-up).
+// Build and run against a Cemu tree with patches 0101-0223 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -19641,7 +19645,8 @@ static void Fp7CopyFrame(PPCInterpreter_t& cpu)
 }
 // the press and the friend list up to the matching request (0180's steps 3 and 4's start), the kind's request site given; 0216: joinPid
 // the friend record's id the Join press (0x0217F114 -> 0x029DAEB8) copies to the controller's +0x404 (0: none)
-static void Fp7ToMatching(PPCInterpreter_t& cpu, uint32 site, uint32 joinPid = 0)
+// (0223: listRec: the controller's +0x404 - +0x42B as the With Friends list's own Join 0x029DAF4C writes them, instead of joinPid's)
+static void Fp7ToMatching(PPCInterpreter_t& cpu, uint32 site, uint32 joinPid = 0, const std::vector<uint8>* listRec = nullptr)
 {
 	Fp4Objects(false);
 	Fp4Room();
@@ -19678,6 +19683,8 @@ static void Fp7ToMatching(PPCInterpreter_t& cpu, uint32 site, uint32 joinPid = 0
 		memory_writeU32(ctl + 0x404, joinPid);
 		memory_writeU32(ctl + 0x408, 0);
 	}
+	if (listRec)
+		memcpy(memory_base + ctl + 0x404, listRec->data(), listRec->size());
 	FpStart(cpu, FP5_TASK2);
 }
 static void Fp7Entry(uint32 nr, uint32 i, uint32 id, bool host)
@@ -33336,6 +33343,303 @@ static void TestMesh0220()
 		"(the host's own on its pad, the others on KPAD 1 - 3, each its PC's delay; a replay's the recording host's layout)\n");
 }
 
+// 0223: a friend's room shown on the With Friends list. The user's two Cemus (the 0221 kit, Friends on, no bats): the host pressed Create
+// Room and sat on the room's character select; the guest's list kept the host as "Playing Local Battle" with no Join. The host's log: its
+// room opened (the code for its presence), but the game's own presence (UpdateGameMode) offline had join flags 0 (and every NEX field 0,
+// the app data's [4] 1), and 0216's MakeOwnPresence made a room only from those flags: the presence stayed "in Smash 4" and the guest's
+// nn_fp gave the game no gathering (the list's status 0xB). 0223: the room this PC hosts is a room whatever the game's flags; the guest's
+// row is "in a room to join" (the status 0, Join on) once notification 6 makes the friend manager read it again; the list's own Join
+// (0x029DAF4C: +0x404 0, +0x408 the row friend's gathering, +0x40C on its presence) finds that friend among two in rooms
+static void TestFriendRoomShown0223()
+{
+	const auto cfg0 = s_netCfg;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0223_shown.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	for (const char* v : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS", "CEMU_SMASH4_NET_FRIENDS_ROLE", "CEMU_SMASH4_ROOM_MATCH",
+		"CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_NAME" })
+		unsetenv(v);
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "rooms", 1);
+	const int fpEnv0 = s_fpEnvLevel.load();
+	s_fpEnvLevel.store(-1);
+	const std::string ownCode = "0223A-0WNCD-TESTA-AAAAA";
+	const uint32 pid = Smash4Friends::PidOfCode(ownCode);
+	s_frWantedTest = 1;
+	s_frOwnCodeTest = ownCode;
+	s_fp3ProfDone = false;
+	CHECK(FriendsProbeMyPid() == pid);
+	// the room stand-in (0216's)
+	struct Opened { bool host; std::string code; };
+	std::vector<Opened> opened;
+	Smash4Net::RoomState roomState = Smash4Net::RoomState::Off;
+	int roomSerial = 0;
+	RbFrRoomTest rt;
+	rt.open = [&](bool host, const std::string& code, std::string& why) {
+		opened.push_back({ host, code });
+		roomSerial++;
+		roomState = host ? Smash4Net::RoomState::Waiting : Smash4Net::RoomState::Connecting;
+		return true;
+	};
+	rt.state = [&] { return roomState; };
+	rt.code = [&] { return roomState == Smash4Net::RoomState::Waiting || roomState == Smash4Net::RoomState::Connected ?
+		fmt::format("R00M-{}", roomSerial) : std::string(); };
+	rt.restart = [&](std::string& why) {
+		roomSerial++;
+		roomState = Smash4Net::RoomState::Waiting;
+		return true;
+	};
+	rt.close = [&] { roomState = Smash4Net::RoomState::Off; };
+	s_frRoomTest = &rt;
+	{
+		std::unique_lock _f(s_frMu);
+		s_frHaveRoom = s_frRoomHost = false;
+		s_frGuestOutAt = s_frRestartAt = 0;
+	}
+	s_frJoinPid = 0;
+	{
+		std::unique_lock _l7(s_fp7Mu);                   // (the notifications' state as a new run has it)
+		s_frSigs.clear();
+		s_frListed.clear();
+		s_frGiven.clear();
+	}
+	s_frListTest.clear();
+	s_frListTestOn = true;
+	const std::string guestCode = "0223G-GUEST-TESTG-GGGGG";
+	auto other = std::make_unique<Fp7Other>(Smash4Friends::PidOfCode(guestCode), "GUEST", 0xE1E1);
+	s_fp7MuxTest.reset();
+	s_fp7Call = Fp7Call;
+	s_fp7NoThread = true;
+	s_fp7OnCall = nullptr;
+	s_fp7Calls.clear();
+	s_fp7MuxTest = other->mine;
+	RbNetReadSettings();
+	CHECK(s_fpLevel == 7 && s_frOn && s_rmmNetOn);
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(s_fp7On && s_fp185On && s_fp6Pid == pid);
+	const uint32 net = 0x2F3A0000, gameId = 0x10110E00;
+	memory_writeU32(RB_FP3_LIBNET_PTR, net);
+	memory_writeU32(net + 0x24, gameId);
+
+	// A. the host: Create Room; the game's own presence as the user's host made it ("join flags 0x0, matchmake type 0, game 0x00000000,
+	// mode 0x0, host 0x00000000, gathering 0x00000000, app data 00000000010000..."); the friends window's presence from it
+	CHECK(FriendsRoomInvite().empty() && !FriendsRoomFull());
+	Fp7ToMatching(cpu, 0x029DA090);
+	CHECK(opened.size() == 1 && opened[0].host && s_fp7MyState == 1 && s_fpTasks[FP5_TASK2].forced == 1);
+	FpUpdate(cpu, FP5_TASK2);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	uint8 gmb[0x2C];
+	Fp185HostGm(gmb, 1, 0);
+	const std::vector<uint8_t> gm(gmb, gmb + 0x2C);
+	CHECK((gm[0] | gm[1] | gm[2] | gm[3]) == 0 && gm[0x18 + 4] == 1);
+	auto ownPresence = [&] {                             // (Smash4FriendsWindow.cpp's UpdateOwn)
+		const std::string invite = FriendsRoomInvite();
+		return Smash4Friends::MakeOwnPresence(true, gm, invite, true, 0x6D, 0, invite.empty() && FriendsRoomFull());
+	};
+	const std::string code = FriendsRoomInvite();
+	CHECK(!code.empty() && !FriendsRoomFull());
+	// 0216's rule (the join flags alone): "in Smash 4", the code dropped: the bug
+	CHECK(Smash4Friends::MakeOwnPresence(true, gm, code, true, 0x6D, 0).state == Smash4Friends::PRESENCE_ROOM);   // (0223: the code makes it one)
+	CHECK(Smash4Friends::MakeOwnPresence(true, gm, "", true, 0x6D, 0).state == Smash4Friends::PRESENCE_GAME);
+	Smash4Friends::Presence waiting, full, out;
+	{
+		const Smash4Friends::Presence pr = ownPresence();
+		CHECK(pr.state == Smash4Friends::PRESENCE_ROOM && pr.invite == code && pr.gameMode == gm && pr.profOk && pr.profByte == 0x6D);
+		const auto blob = Smash4Friends::EncodePresence(pr);
+		CHECK(Smash4Friends::DecodePresence(blob.data(), blob.size(), waiting) && waiting.state == Smash4Friends::PRESENCE_ROOM &&
+			waiting.invite == code && waiting.gameMode == gm);
+	}
+	// its guest in: a room without a code (full)
+	roomState = Smash4Net::RoomState::Connected;
+	CHECK(FriendsRoomInvite().empty() && FriendsRoomFull());
+	{
+		const Smash4Friends::Presence pr = ownPresence();
+		CHECK(pr.state == Smash4Friends::PRESENCE_ROOM && pr.invite.empty() && pr.gameMode == gm);
+		const auto blob = Smash4Friends::EncodePresence(pr);
+		CHECK(Smash4Friends::DecodePresence(blob.data(), blob.size(), full) && full.state == Smash4Friends::PRESENCE_ROOM && full.invite.empty());
+	}
+	// the room lost: no guest, no code until the new one: no room meanwhile (never "full")
+	roomState = Smash4Net::RoomState::Lost;
+	CHECK(FriendsRoomInvite().empty() && !FriendsRoomFull() && ownPresence().state == Smash4Friends::PRESENCE_GAME);
+	roomState = Smash4Net::RoomState::Waiting;
+	CHECK(ownPresence().state == Smash4Friends::PRESENCE_ROOM && !ownPresence().invite.empty());
+	// out of its room (TaskCleanup): no room
+	Fp5Task(FP5_TASK2, "TaskCleanup", 0x1019BA84);
+	Fp5Queue(cpu, FP5_TASK2, 0x0338C2A0, 0x029D9E00, 0x029DA700);
+	FpStart(cpu, FP5_TASK2);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	CHECK(s_fp7MyState == 0 && FriendsRoomInvite().empty() && !FriendsRoomFull());
+	{
+		const Smash4Friends::Presence pr = ownPresence();
+		CHECK(pr.state == Smash4Friends::PRESENCE_GAME && pr.invite.empty() && pr.gameMode.empty());
+		const auto blob = Smash4Friends::EncodePresence(pr);
+		CHECK(Smash4Friends::DecodePresence(blob.data(), blob.size(), out) && out.state == Smash4Friends::PRESENCE_GAME);
+	}
+	CHECK(logText().find(code) == std::string::npos);     // (an invite code is never logged)
+
+	// B. the guest: the host's presence as its friends service hands it over; the list's row "in Smash 4" first, then (notification 6:
+	// the friend manager reads it again) "in a room to join" with Join on
+	auto viewOf = [&](const std::string& c, const char* name, const Smash4Friends::Presence& pr) {
+		Smash4Friends::FriendView v;
+		v.code = c;
+		v.tag = c.substr(0, 5);
+		v.name = name;
+		v.state = Smash4Friends::FRIEND_ONLINE;
+		v.pid = Smash4Friends::PidOfCode(c);
+		v.presence = pr.state;
+		v.gameMode = pr.gameMode;
+		v.invite = pr.invite;
+		v.profOk = pr.profOk;
+		v.profByte = pr.profByte;
+		v.profWord = pr.profWord;
+		v.greeting16 = Smash4Friends::FromUtf8(std::string("I'm ") + name);
+		v.greeting = std::string("I'm ") + name;
+		return v;
+	};
+	const std::string hostCode = "0223H-H0STC-TESTH-HHHHH", zedCode = "0223Z-ZEDCD-TESTZ-ZZZZZ";
+	const uint32 host = Smash4Friends::PidOfCode(hostCode), zed = Smash4Friends::PidOfCode(zedCode);
+	Smash4Friends::Presence zedRoom;
+	zedRoom.state = Smash4Friends::PRESENCE_ROOM;
+	zedRoom.gameMode = gm;
+	zedRoom.invite = "ZED-ROOM-CODE";
+	s_frListTest = { viewOf(hostCode, "Host", out), viewOf(zedCode, "Zed", zedRoom) };   // the host in Smash 4, Zed in a room of its own
+	FriendsProbeNotificationMask((1u << 6) | (1u << 9));
+	FriendsProbeListedPids({ host, zed }, true);
+	auto notes = FriendsProbeTakeNotifications();
+	auto noteOf = [&](uint32 id) {
+		for (const auto& n : notes)
+			if (n.pid == id)
+				return (int)n.type;
+		return -1;
+	};
+	CHECK(notes.size() == 2 && noteOf(host) == 6 && noteOf(zed) == 6);
+	std::vector<Smash4Probe::FriendsProbeFakeFriend> fl;
+	auto find = [&](uint32 id) -> const Smash4Probe::FriendsProbeFakeFriend* {
+		for (const auto& f : fl)
+			if (f.pid == id)
+				return &f;
+		return nullptr;
+	};
+	CHECK(FriendsProbeFriends(fl) && fl.size() == 2 && find(host) && RbFp185ListStatus(*find(host), true, gameId) == 0xB);
+	CHECK(FriendsProbeTakeNotifications().empty());
+	// the host presses Create Room: its presence a room with its code
+	s_frListTest[0] = viewOf(hostCode, "Host", waiting);
+	notes = FriendsProbeTakeNotifications();
+	CHECK(notes.size() == 1 && noteOf(host) == 6);
+	CHECK(has(fmt::format("nn_fp's notification 6 (its presence changed) for friend 0x{:08x} (\"Host\"): in a room to join", host)));
+	CHECK(FriendsProbeFriends(fl) && fl.size() == 2);
+	const Smash4Probe::FriendsProbeFakeFriend* fh = find(host);
+	const Smash4Probe::FriendsProbeFakeFriend* fz = find(zed);
+	CHECK(fh && fz);
+	if (fh && fz)
+	{
+		// what 0x029CED14 reads: a friend, online, this game, a gathering, mode 1, its host a friend in the list, app data [0] / [4] under 4
+		CHECK(RbFp185ListStatus(*fh, true, gameId) == 0 && fh->joinFlagMask == 1 && fh->matchmakeType == 1 && fh->joinGameMode == 1 &&
+			fh->joinGameId == gameId && fh->hostPid == host && fh->groupId == RbFrGatheringOf(host) && fh->groupId != 0 &&
+			fh->appSpecificData[0] == 0 && fh->appSpecificData[4] == 1 && fh->relationship == 3);
+		CHECK(RbFp185ListStatus(*fz, true, gameId) == 0 && fz->groupId == RbFrGatheringOf(zed) && fz->groupId != fh->groupId);
+		FriendsProbePresenceGiven(*fh, true);
+		CHECK(has(fmt::format("GetFriendPresence gave the game friend 0x{:08x} (\"Host\"): online: the list's status 0 (in a room to join: "
+			"Join on)", host)));
+	}
+
+	// C. Join on the host's row: the list's own Join (0x029DAF4C) as the game does it: the controller's +0x404 0, +0x408 the gathering,
+	// +0x40C on the friend's data (0x34 bytes from the friend manager: +0 in use / online / a friend, +4 the pid, +8 the flags, ...)
+	for (const RbF2Word& w : s_fr223Words)
+		memory_writeU32(w.a, w.w);
+	auto listRec = [&](const Smash4Probe::FriendsProbeFakeFriend& f) {
+		std::vector<uint8> r(0x28, 0);
+		auto be = [&](uint32 o, uint32 v) {
+			for (int i = 0; i < 4; i++)
+				r[o + i] = (uint8)(v >> (24 - 8 * i));
+		};
+		be(0, 0);
+		be(4, f.groupId);
+		r[8] = 1;                                        // (+0x40C: the data's in use, online, a friend)
+		r[9] = 1;
+		r[10] = 1;
+		be(0xC, f.pid);
+		be(0x10, f.joinFlagMask);
+		be(0x14, f.matchmakeType);
+		be(0x18, f.joinGameId);
+		be(0x1C, f.joinGameMode);
+		be(0x20, f.hostPid);
+		be(0x24, f.groupId);
+		return r;
+	};
+	if (fh)
+	{
+		const std::vector<uint8> rec = listRec(*fh);
+		Fp7ToMatching(cpu, 0x029DA0C4, 0, &rec);
+		CHECK(opened.size() == 2 && !opened[1].host && opened[1].code == code && s_netCfg.kind == Smash4Net::Kind::Join);
+		CHECK(s_fpTasks[FP5_TASK2].pending && s_frJoinPid == host);
+		CHECK(has(fmt::format("this PC is the GUEST of 0x{:08x} (\"Host\", found by the list's Join (0223: the controller's +0x408, the "
+			"gathering 0x{:08x}; +0x410, the id 0x{:08x})", host, RbFrGatheringOf(host), host)));
+		CHECK(logText().find(code) == std::string::npos);
+		s_fpTasks[FP5_TASK2].pendingT0 -= 31000;         // (no host answers here: the game's "couldn't join" after 30 s)
+		FpUpdate(cpu, FP5_TASK2);
+		CHECK(!s_fpTasks[FP5_TASK2].pending && s_fpTasks[FP5_TASK2].forced == 2);
+		FpEnd(cpu, FP5_TASK2, RB_FP_TERR);
+		// Zed's row: Zed's room (the gathering says which)
+		const std::vector<uint8> recZ = listRec(*fz);
+		Fp7ToMatching(cpu, 0x029DA0C4, 0, &recZ);
+		CHECK(opened.size() == 3 && opened[2].code == "ZED-ROOM-CODE" && s_frJoinPid == zed);
+		s_fpTasks[FP5_TASK2].pendingT0 -= 31000;
+		FpUpdate(cpu, FP5_TASK2);
+		FpEnd(cpu, FP5_TASK2, RB_FP_TERR);
+		// a word not as read: 0216's look-up (an id at +0x404 / +0x408, else the one friend in a room): two rooms, none found
+		memory_writeU32(0x029DAF74, 0x60000000);
+		Fp7ToMatching(cpu, 0x029DA0C4, 0, &rec);
+		CHECK(opened.size() == 3 && s_fpTasks[FP5_TASK2].forced == 2 && !s_fpTasks[FP5_TASK2].pending);
+		CHECK(has("isn't one of the 2 online friends; 0223's list Join words not as read: 0x029daf74"));
+		FpEnd(cpu, FP5_TASK2, RB_FP_TERR);
+		memory_writeU32(0x029DAF74, 0x801F001C);
+	}
+
+	// D. the host's guest in: its row full (notification 6, the status 2: Join off); out of its room: "in Smash 4" again
+	s_frListTest[0] = viewOf(hostCode, "Host", full);
+	notes = FriendsProbeTakeNotifications();
+	CHECK(notes.size() == 1 && noteOf(host) == 6 && FriendsProbeFriends(fl) && find(host) && RbFp185ListStatus(*find(host), true, gameId) == 2);
+	s_frListTest[0] = viewOf(hostCode, "Host", out);
+	notes = FriendsProbeTakeNotifications();
+	CHECK(notes.size() == 1 && noteOf(host) == 6 && FriendsProbeFriends(fl) && find(host) && RbFp185ListStatus(*find(host), true, gameId) == 0xB);
+
+	for (const RbF2Word& w : s_fr223Words)
+		memory_writeU32(w.a, 0);
+	s_frRoomTest = nullptr;
+	s_frListTestOn = false;
+	s_frListTest.clear();
+	s_frOwnCodeTest.clear();
+	s_frWantedTest = -1;
+	{
+		std::unique_lock _f(s_frMu);
+		s_frHaveRoom = s_frRoomHost = false;
+	}
+	s_frJoinPid = 0;
+	s_fp3ProfDone = false;
+	s_fp7MuxTest.reset();
+	other.reset();
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	s_fpEnvLevel.store(fpEnv0);
+	RbNetReadSettings();
+	s_netCfg = cfg0;
+	if (s_fail)
+		printf("%s\n", logText().c_str());
+	std::remove(lp.c_str());
+	printf("0223: a friend's room shown: the host's Create Room room a room in its presence with the game's join flags 0 (its code while "
+		"waiting, full with its guest in, none out of it), the guest's row in a room to join (the status 0, Join on) after notification 6, "
+		"a gathering per friend; the list's own Join finds its friend among two rooms; a changed word: 0216's look-up\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -33947,6 +34251,7 @@ int main()
 	TestFriendRooms0216();                               // 0216
 	TestMesh0220();                                      // 0220
 	TestAddFriendAuto0221();                             // 0221
+	TestFriendRoomShown0223();                           // 0223
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
