@@ -7,7 +7,9 @@
 //  - SynthMovie: a lumen movie whose root places btn_04 (100, 300), btn_06 (100, 500) and btn_07 (off screen); btn_06's sprite holds an
 //    anim -> base (plate, icon) and txt_mc -> btn_text_n (the title: a baked shape, or with textTitle a text field MmenWifi_6$3); btn_04
 //    holds a btn_text_n with the text field MmenMain_4$3 (the font to copy).
+//  - Unrepair (0222's tests): Smash4AddFriendData.h's movie made as 0214 / 0221 made it (the title on its source's text box).
 #pragma once
+#include "Cafe/Smash4/Smash4AddFriendData.h"
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -246,5 +248,36 @@ namespace AfSynth
 		o[0x1E] = (uint8_t)(o.size() >> 8);
 		o[0x1F] = (uint8_t)o.size();
 		return o;
+	}
+	// 0222: the movie as 0214's package / 0221's edit made it, from Smash4AddFriendData::Movie's output (or add_friend_button.py's): the new
+	// title's text character (the text character after the one it was copied from, its placeholder the title) back on its source's box
+	// and alignment, the last bounds row (its own) dropped. Empty when out isn't such a movie.
+	inline std::vector<uint8_t> Unrepair(const std::vector<uint8_t>& out)
+	{
+		namespace L = Smash4AddFriendData::lm;
+		L::Movie m;
+		if (!m.Parse(out.data(), out.size()).empty())
+			return {};
+		auto& b = m.T[(size_t)m.First(L::T_BOUNDS)].b;
+		const uint32_t rows = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+		for (size_t k = 1; k < m.T.size(); k++)
+		{
+			if (m.T[k].type != L::T_TEXT || m.T[k - 1].type != L::T_TEXT || m.Name(L::Words(m.T[k].b)[2]) != Smash4AddFriendData::TITLE)
+				continue;
+			auto tw = L::Words(m.T[k].b);
+			const auto sw = L::Words(m.T[k - 1].b);
+			if (rows == 0 || tw[5] != rows - 1 || b.size() != 4 + 16 * (size_t)rows)
+				return {};
+			tw[5] = sw[5];
+			tw[8] = sw[8];
+			m.T[k].b = L::Pack(tw);
+			b.resize(b.size() - 16);
+			b[0] = (uint8_t)((rows - 1) >> 24);
+			b[1] = (uint8_t)((rows - 1) >> 16);
+			b[2] = (uint8_t)((rows - 1) >> 8);
+			b[3] = (uint8_t)(rows - 1);
+			return m.Write();
+		}
+		return {};
 	}
 }

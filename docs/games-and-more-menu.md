@@ -15,7 +15,9 @@ other.lm, so the new button has to be laid out on the user's file.
   characters 19 (highlight), 32 (frame), 58 (picture), 72 (selected picture), 92 (text) need a btn_08 frame with
   content; 93, 95, 97, 99, 101, 104 (selected-text clips) only the label. Texts btn_01-05 are baked images
   (img-00003.nut); btn_06's is a text field `MmenOther_6$3$1` (character 89): `LABEL$a$b` binds a text field to
-  an msbt label, so btn_08 can use a copy named `MmenOther_8$3$1`.
+  an msbt label, so btn_08 can use a copy named `MmenOther_8$3$1`. A text character's box is its own F004 row (word 5) and
+  its alignment word 8's high half (docs/friend-codes.md 7, item 4: the Online menu's Add Friend title had no text because its
+  text character named a row past the user's bounds table); a copy that keeps character 89 shows as btn_06's own text does.
 - Keyframes: new placements go in the root's frame 0 and every F105 keyframe (frames 0, 1, 12, 13, 24).
 
 ## Native

@@ -16,18 +16,26 @@ wifi .nut files are not needed): the title is a text field and the "+" icon is g
   root places btn_07. Only the sprites on the paths to its icon (shape 140) and title (shape 145) are copied
   (anim, base, bg, icon, txt_mc, txt_sel_mc, btn_text_n); the plate, frame, colour and selection pieces stay
   shared, so it highlights like the others.
-  - Title: a text field (a copy of the movie's text character 56: its font, white stroke and stroke width) named
+  - Title: a text field (a copy of the movie's text character 56: its font and its white colour, word 4) named
     `MmenWifi_8$3` in place of the baked title shape: the game binds a text field to the msbt label of its
-    instance name (docs/games-and-more-menu.md), so the label shows menu.msbt's MmenWifi_8. Placed with its
+    instance name (the text drawer 0x02891A80 cuts the name at '$', looks an 'M...' label up in the message table
+    [0x102F7878] and reads the number after the '$'), so the field shows menu.msbt's MmenWifi_8. Placed with its
     origin at the top left of the text, as the movie's own text fields are (btn_03 / btn_05's sit at the left /
     top of their plates' text bands), at the baked title's left edge; txt_mc's initTxtClr / txt_sel_mc's
     rvsTxtClr colour it as they do the titles.
+    Its box is its own bounds row (patch 0222). A text character's word 5 is an F004 row (the box from the
+    placement's origin; the runtime's text ctor 0x0325A3E0 reads it through 0x0326E6A0) and word 8's high half its
+    alignment (0 left, 1 right, 2 centre; lines laid out at 0x0325B0BC). The user's movie has 51 bounds rows and
+    its text characters name row 96, past the table, so the runtime reads the bytes after it (the actions tag) as
+    the box: with the "+"'s row added those made a box 2.7e32 wide and about 0 high, and the centred title was
+    drawn ~1.3e32 to the right: the button showed no text (0214 / 0221). The title now gets TEXT_BOX as the next
+    row after the "+"'s and is left-aligned.
   - Icon: a new shape "+" (two quads, PLUS_* in the icon sprite's space) in place of the Internet Options
     picture (shape 140), centred on the plate's icon spot (-226, 0 in the button). Every vertex samples one
     texel: the centre of the button plate's own region in atlas 0 (shape 134, the opaque plate), so the shape is
     drawn solid in the icon placement's colour (mult 0, add 29: the dark grey of the other icons).
   New characters get ids after the old ones; the root sprite moves to the new last id (F00C words 3 / 5 keep
-  naming it); F00D's shape / sprite / text counts follow.
+  naming it); F00D's shape / sprite / text counts follow; F004 gets the "+"'s row, then the title's.
 - ui_button_sequence.bin: entry id 116 [116, 8, 1, 1, 0, 0, 7, -1, 0 x 6] (msbt MmenWifi_8, page category 1, lm
   button 7, not leaving the scene, no filter) after the last entry (the user's table already holds 0-115; 115 is
   Smash Run's), and page 2 (MmenWifi_) lists 9 ids (13-20, 116).
@@ -65,6 +73,11 @@ LABEL = 'MmenWifi_8'
 TEXT_NAME = LABEL + '$3'        # this movie's suffix (MmenMain_6$3, MmenInfo_13$3)
 TEXT_SIZE = 60.0
 TEXT_X = 20.0                   # from the baked title's left edge (shape 145's quad), in btn_text_n's space
+# the title's box (its F004 row) from its origin: to the baked title's right edge (shape 145's quad: x -241 .. 259, so
+# 500 - TEXT_X wide), 1.25 lines high. Fixed numbers, so Smash4AddFriendData.h (0222) also repairs the 0214 / 0221 movie
+# (its title on the row past the table) into this script's output byte for byte.
+TEXT_BOX = (0.0, 0.0, 480.0, 75.0)
+TEXT_ALIGN = 0                  # word 8's high half: 0 left, 1 right, 2 centre
 BUTTON_ID, MSBT_N, LM_BUTTON = 116, 8, 7
 PAGE = 2                        # MmenWifi_ (wifi)
 PAGE_IDS = [13, 14, 15, 16, 17, 18, 19, 20]
@@ -220,6 +233,8 @@ def edit_movie(lm):
     sw[0], sw[2], sw[4] = plus_id, bounds_i, 1
     atlas, fill, u, v = plate_texel(lm)
     new_tags = [[0xF022, cl.pack(sw)], [0xF024, plus_graphic(atlas, fill, u, v)]]
+    # the title's box: the next bounds row (after the "+"'s)
+    text_bounds = cl.append_rows(bt, [TEXT_BOX], 4)[0]
     # the title's place: its text origin at the baked title's left edge, top at its centre - size / 2
     (_a, _f, tv), = shape_quads(lm, TEXT_SHAPE)
     tx0 = min(p[0] for p in tv)
@@ -278,12 +293,14 @@ def edit_movie(lm):
     k = next(n for n, (t, b) in enumerate(T) if t == 0x25 and cl.words(b)[0] == TEXT_SRC)
     tw = cl.words(T[k][1])
     tw[0], tw[2], tw[11] = text_id, text_sym, f2w(TEXT_SIZE)
+    tw[5] = text_bounds
+    tw[8] = TEXT_ALIGN << 16 | (tw[8] & 0xFFFF)
     T.insert(k + 1, [0x25, cl.pack(tw)])
     # definitions before the root's
     T[ra:ra] = new_tags
     lm.ti = {t: i for i, (t, _) in reversed(list(enumerate(T)))}
     return {'copy': copy, 'remap': remap, 'root': new_root, 'plus': plus_id, 'text': text_id,
-            'btn_places': n_btn, 'texel': (atlas, u, v)}
+            'btn_places': n_btn, 'texel': (atlas, u, v), 'text_bounds': text_bounds}
 
 
 # ---------------------------------------------------------------- button table

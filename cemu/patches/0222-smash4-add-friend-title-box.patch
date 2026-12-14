@@ -1,0 +1,139 @@
+diff --git a/src/Cafe/Smash4/Smash4AddFriendData.h b/src/Cafe/Smash4/Smash4AddFriendData.h
+index 40ccd920..7afbe918 100644
+--- a/src/Cafe/Smash4/Smash4AddFriendData.h
++++ b/src/Cafe/Smash4/Smash4AddFriendData.h
+@@ -11,6 +11,14 @@
+ //    text field renamed when it is one).
+ // Each returns Changed (the new bytes), AlreadyThere (the button's data is in the file: the old Add Friend package, or this run's own output
+ // loaded again) or Unexpected (a layout these rules don't know: the caller keeps the file as it is) with the reason.
++// Patch 0222: the new title text field gets its own text box. A lumen text character's word 5 is a row of the bounds table F004 (its box
++// from the placement's origin: the runtime's text ctor 0x0325A3E0 reads it through 0x0326E6A0, with no bound) and word 8's high half its
++// alignment (0 left, 1 right, 2 centre: the lines laid out at 0x0325B0BC). The user's movie has 51 bounds rows and its text characters
++// name row 96, past the table, so the runtime takes the bytes after it as the box; the copied title kept that row, and with the "+"'s row
++// added those bytes made a box 2.7e32 wide and about 0 high: the centred title was drawn ~1.3e32 to the right and the button showed no
++// text. Now the title gets TEXT_BOX as the row after the "+"'s and is left-aligned (tools/add_friend_button.py's TEXT_BOX / TEXT_ALIGN);
++// a movie that already has a MmenWifi_8 text field whose own text character's box is past the table or not a box (0214's package, 0221's
++// edit) is repaired the same way: the result is the bytes this edit makes on the original.
+ #pragma once
+ #include <algorithm>
+ #include <cstdint>
+@@ -404,6 +412,8 @@ namespace Smash4AddFriendData
+ 		constexpr uint32_t NONE = 0xFFFFFFFF, POS_FLAG = 0x80000000;
+ 		constexpr double PLUS_CX = 0.0, PLUS_CY = 7.0, PLUS_HALF = 42.0, PLUS_ARM = 12.0;   // the "+" in the icon sprite's space
+ 		constexpr double TEXT_SIZE = 60.0, TEXT_X = 20.0;
++		constexpr double TEXT_BOX[4] = { 0.0, 0.0, 480.0, 75.0 };   // 0222: the title's box from its origin (F004 row), left-aligned
++		constexpr uint32_t TEXT_ALIGN = 0;                           // 0222: text word 8's high half (0 left, 1 right, 2 centre)
+ 		constexpr size_t HEADER = 0x40;
+ 
+ 		struct Tag { uint32_t type; std::vector<uint8_t> b; };
+@@ -650,6 +660,83 @@ namespace Smash4AddFriendData
+ 		};
+ 	}
+ 
++	namespace lm
++	{
++		// 0222: whether bounds row r is a box: in the table (F004: a count, then x0 y0 x1 y1 per row), finite, x1 > x0 and y1 > y0
++		inline bool BoundsBox(const Movie& m, uint32_t r)
++		{
++			const auto& b = m.T[(size_t)m.First(T_BOUNDS)].b;
++			const uint32_t rows = detail::Rd32(b.data());
++			if (r >= rows || 4 + 16 * ((size_t)r + 1) > b.size())
++				return false;
++			float v[4];
++			for (int k = 0; k < 4; k++)
++				v[k] = detail::W2F(detail::Rd32(b.data() + 4 + 16 * (size_t)r + 4 * k));
++			for (float x : v)
++				if (!(x == x) || x > 1e6f || x < -1e6f)
++					return false;
++			return v[2] > v[0] && v[3] > v[1];
++		}
++
++		// 0222: a movie that has the button's text field already (0214's package, 0221's edit, this edit's own output): the text
++		// characters placed only under MmenWifi_8 names whose box isn't one get TEXT_BOX as a new last bounds row, left-aligned: the
++		// bytes the edit makes on the original movie (one new row after the "+"'s). Their boxes all boxes: AlreadyThere.
++		inline Outcome RepairTitle(Movie& m, const std::string& name)
++		{
++			using namespace detail;
++			auto& T = m.T;
++			auto ours = [](const std::string& s) { return s == LABEL || StartsWith(s, "MmenWifi_8$"); };
++			std::map<uint32_t, std::set<std::string>> names;   // a text character -> the names it is placed with
++			for (const auto& sp : m.spriteAt)
++				for (const auto& p : m.Places(sp.first))
++					if (m.IsText(p.second[0]))
++						names[p.second[0]].insert(m.Name(p.second[3]));
++			const auto& bb = T[(size_t)m.First(T_BOUNDS)].b;
++			if (bb.size() < 4)
++				return Bad("wifi.lm: F004 is short");
++			const uint32_t rows = Rd32(bb.data());
++			std::vector<uint32_t> fix;
++			std::string was;
++			for (const auto& cn : names)
++			{
++				bool any = false, only = true;
++				for (const auto& s : cn.second)
++				{
++					any = any || ours(s);
++					only = only && ours(s);
++				}
++				if (!any)
++					continue;
++				const auto tw = Words(T[m.textAt.at(cn.first)].b);
++				if (tw.size() < 12)
++					return Bad("wifi.lm: the text field " + name + "'s text character is short");
++				if (BoundsBox(m, tw[5]))
++					continue;
++				if (!only)
++					return There("wifi.lm: the text field " + name + " is already there (text " + std::to_string(cn.first) + "'s box, bounds row " +
++						std::to_string(tw[5]) + ", is not one, but other fields use it: kept)");
++				fix.push_back(cn.first);
++				was += (was.empty() ? "" : ", ") + std::string("text ") + std::to_string(cn.first) + ": bounds row " + std::to_string(tw[5]) +
++					(tw[5] >= rows ? ", past the table's " + std::to_string(rows) + " rows" : ", not a box");
++			}
++			if (fix.empty())
++				return There("wifi.lm: the text field " + name + " is already there");
++			const uint32_t row = m.AppendRows(m.First(T_BOUNDS), { { TEXT_BOX[0], TEXT_BOX[1], TEXT_BOX[2], TEXT_BOX[3] } });
++			for (uint32_t c : fix)
++			{
++				auto tw = Words(T[m.textAt.at(c)].b);
++				tw[5] = row;
++				tw[8] = TEXT_ALIGN << 16 | (tw[8] & 0xFFFF);
++				T[m.textAt.at(c)].b = Pack(tw);
++			}
++			Outcome o;
++			o.data = m.Write();
++			o.result = Result::Changed;
++			o.why = "the text field " + name + "'s box repaired (" + was + " -> row " + std::to_string(row) + " (0, 0, 480, 75), left-aligned)";
++			return o;
++		}
++	}
++
+ 	inline Outcome Movie(const uint8_t* d, size_t n)
+ 	{
+ 		using namespace detail;
+@@ -660,7 +747,7 @@ namespace Smash4AddFriendData
+ 		auto& T = m.T;
+ 		for (const auto& s : m.sy)
+ 			if (s == LABEL || StartsWith(s, "MmenWifi_8$"))
+-				return There("wifi.lm: the text field " + s + " is already there");
++				return RepairTitle(m, s);
+ 		const long sym6 = m.Sym("btn_06"), sym7 = m.Sym("btn_07");
+ 		if (sym6 < 0 || sym7 < 0)
+ 			return Bad("wifi.lm: no btn_06 / btn_07 names");
+@@ -933,6 +1020,8 @@ namespace Smash4AddFriendData
+ 		// the "+" shape: a bounds row, the icon's shape tag renumbered, one graphic sampling the plate's centre texel
+ 		const long bt = m.First(T_BOUNDS);
+ 		const uint32_t boundsI = m.AppendRows(bt, { { PLUS_CX - PLUS_HALF, PLUS_CY - PLUS_HALF, PLUS_CX + PLUS_HALF, PLUS_CY + PLUS_HALF } });
++		// 0222: the new title's own box, the next row (baked mode; a renamed title field keeps its own)
++		const uint32_t textBounds = titleText ? 0 : m.AppendRows(bt, { { TEXT_BOX[0], TEXT_BOX[1], TEXT_BOX[2], TEXT_BOX[3] } });
+ 		size_t si, sj;
+ 		m.ShapeRange(iconShape, si, sj);
+ 		std::vector<uint32_t> sw = Words(T[si].b);
+@@ -1078,6 +1167,8 @@ namespace Smash4AddFriendData
+ 			tw[0] = textId;
+ 			tw[2] = textSym;
+ 			tw[11] = F2W((float)TEXT_SIZE);
++			tw[5] = textBounds;                                        // 0222: its own box, left-aligned
++			tw[8] = TEXT_ALIGN << 16 | (tw[8] & 0xFFFF);
+ 			T.insert(T.begin() + (ptrdiff_t)k + 1, Tag{ T_TEXT, Pack(tw) });
+ 		}
+ 		// the new definitions before the root's (at its index before the text's insertion, as add_friend_button.py does)

@@ -11,9 +11,15 @@ A sprite's display list is played from frame 0 to the frame shown (place mode 1 
 depth; remove takes the depth away). A child sprite shows the frame labelled with the nearest ancestor instance
 name it has a label for (the menus' buttons do gotoAndStop(_parent._name)), else its first frame. Scripts are not
 run. --boxes outlines every named instance with its name. --msbt: a text field whose instance name is an msbt
-label of M (`LABEL$...`, the game's binding) is drawn with that text instead (a stand-in font, at the field's size,
-origin at its top left, the place's colour transform on black, the field's stroke colour (word 4) and width (word
-15)). Shapes whose atlas is missing (no .nut next to the movie) are drawn untextured: white times their colour;
+label of M (`LABEL$...`, the game's binding: the text drawer 0x02891A80) is drawn with that text instead, laid out as
+the runtime does (text ctor 0x0325A3E0, lines 0x0325B0BC): a stand-in font at the field's size (word 11, its low
+byte as an integer), its colour (word 4, a colour row) times the place's colour transform; its box is F004 row word
+5 (x0 y0 x1 y1 from the place's origin), read as 0x0326E6A0 does with no bound (a row past the table reads the bytes
+after it in the file); lines from the box's top (word 15 between them), each line at the box's left + margin (word
+8's high half 0), its right - margin - width (1) or centred between them (2) (margins: words 12 + 14, word 13),
+broken glyph by glyph as the line breaker 0x0325ABE0 does (autoSize off, as at load: a line that isn't empty gets
+no glyph that would make it wider than the box's width - the margins, 0x0325ADE8; word 10's low byte is the HTML
+flag, not wrapping). A box that isn't finite isn't drawn, nor is a line that lands off the screen (as in the game). Shapes whose atlas is missing (no .nut next to the movie) are drawn untextured: white times their colour;
 with --outline only their quads' outlines (in that colour, opaque) are drawn, except shapes whose vertices all
 sample one texel (solid geometry), which are filled.
 """
@@ -44,7 +50,8 @@ class Movie:
     def __init__(self, path):
         d = path if os.path.isdir(path) else os.path.dirname(path)
         lm_path = path if not os.path.isdir(path) else next(os.path.join(d, f) for f in os.listdir(d) if f.endswith('.lm'))
-        self.lm = cl.Lm(open(lm_path, 'rb').read())
+        self.data = open(lm_path, 'rb').read()
+        self.lm = cl.Lm(self.data)
         T = self.lm.tags
         self.pos = cl.table(T[self.lm.ti[cl.T_POSITIONS]][1], 2)
         self.xf = cl.table(T[self.lm.ti[cl.T_TRANSFORMS]][1], 6)
@@ -219,26 +226,71 @@ class Movie:
         reg[..., :3] = reg[..., :3] * (1 - a) + col[..., :3] * a
         reg[..., 3:4] = reg[..., 3:4] * (1 - a) + a
 
+    def text_box(self, w):
+        """a text character's box (x0, y0, x1, y1) from its place's origin: F004 row w[5], read as the runtime's 0x0326E6A0
+        does (the table's first row + 16 * row, no bound), so a row past the table is the bytes after it; None past the file"""
+        o = cl.HEADER
+        for t, b in self.lm.tags:
+            if t == 0xF004:
+                break
+            o += 8 + len(b)
+        at = o + 12 + 16 * w[5]
+        if at + 16 > len(self.data):
+            return None
+        return struct.unpack('>4f', self.data[at:at + 16])
+
     def draw_text(self, out, text, m, mulc, addc, w):
         from PIL import ImageFont
-        size = struct.unpack('>f', struct.pack('>I', w[11]))[0] * abs(m[0])
-        stroke = struct.unpack('>f', struct.pack('>I', w[15]))[0]
+        f32 = [struct.unpack('>f', struct.pack('>I', x))[0] for x in w]
+        size = float(int(f32[11]) & 0xFF) if np.isfinite(f32[11]) else 0.0
+        box = self.text_box(w)
+        if not size or box is None or not all(np.isfinite(box)):
+            return
+        x0, y0, x1, y1 = box
+        align = w[8] >> 16
+        left = f32[12] + f32[14]
+        left = left if left >= 0 else 0.0
+        right, leading = f32[13], f32[15]
+        scale = abs(m[0]) or 1.0
         font = None
         for f in FONTS:
             if os.path.exists(f):
-                font = ImageFont.truetype(f, max(int(round(size * 0.8)), 1))
+                font = ImageFont.truetype(f, max(int(round(size * scale * 0.8)), 1))
                 break
         if font is None:
             font = ImageFont.load_default()
-        fill = np.clip(np.array([0, 0, 0, 1.0]) * mulc + addc, 0, 1)
-        sc = self.colors[w[4]] if w[4] < len(self.colors) else np.ones(4)
-        sc = np.clip(sc * mulc + addc, 0, 1)
+        col = self.colors[w[4]] if w[4] < len(self.colors) else np.ones(4)
+        fill = np.clip(np.r_[col[:3], 1.0] * mulc + addc, 0, 1)
         dr = ImageDraw.Draw(out)
-        y = m[5]
-        for line in text.split('\n'):
-            dr.text((m[4], y), line, font=font, fill=tuple(int(c * 255) for c in fill),
-                    stroke_width=int(round(stroke)), stroke_fill=tuple(int(c * 255) for c in sc))
-            y += size
+
+        def width(s):
+            return dr.textlength(s, font=font) / scale
+        # 0x0325ABE0: a line that isn't empty takes no glyph that would make it wider than width - margins
+        # (0x0325ADE8 - 0x0325AE04, autoSize +0x13E off); 0x0A / 0x0D end a line
+        room = np.float32(np.float32(np.float32(x1) - np.float32(x0)) - np.float32(left)) - np.float32(right)
+        lines = []
+        for para in text.replace('\r\n', '\n').replace('\r', '\n').split('\n'):
+            cur = ''
+            for ch in para:
+                if cur and width(cur + ch) > room:
+                    lines.append(cur)
+                    cur = ch
+                else:
+                    cur += ch
+            lines.append(cur)
+        y = y0
+        for line in lines:
+            lw = width(line)
+            if align == 2:
+                x = x0 + left + (x1 - right - (x0 + left)) * 0.5 - lw * 0.5
+            elif align == 1:
+                x = x1 - right - lw
+            else:
+                x = x0 + left
+            sx, sy = x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]
+            if -4096 < sx < 8192 and -4096 < sy < 8192:
+                dr.text((sx, sy), line, font=font, fill=tuple(int(c * 255) for c in fill))
+            y += size + leading
 
     def render(self, frame=0, scale=1.0, bg=(0, 0, 0, 0), show_boxes=False):
         w, h = self.size
