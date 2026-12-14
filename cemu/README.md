@@ -11497,6 +11497,9 @@ Checked here (0226):
   Every one of the 305 bats in phase1 - phase3 sets `CEMU_SMASH4_PROBE2_OFF=1` (302) or calls a bat that does (3). The stage choice's
   notes in TestStageChoice0195 now read "Room: Stage choice: ...". All passed.
 - `bat_paren_check.py`: 305 bats, 0 ERROR (no bat changed). `check_gameplay_sites.py` / `check_loaded_words.py`: unchanged (no site).
+- Fresh tree (0101 - 0226, 120 patches applied): 0 of 3520 sites differ and 0 ERROR on both exes; 305 bats 0 ERROR; the store test all
+  passed; the net mapping test all passed; `run_friends_test.sh` 0 failures. (A first local store run under load failed only 0158's
+  Sudden Death start and 0186's clock, timing; run again: all passed.)
 - Not seen here: the corner in the running game (which lines a real friends' room still shows).
 
 ## Updating the base
