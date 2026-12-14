@@ -10994,6 +10994,50 @@ Checked here (0213):
 - Not built here: the wx window (no wx on this machine; CI's Windows build compiles it). Needs two PCs: n0's relays between two homes,
   the window's states, the Mii / greeting from a real save, the room presence when a room is created, Save logs on Windows.
 
+### 0214: the Online menu's Add Friend button (opens Cemu's Smash 4 friends window; docs/friend-codes.md 7)
+
+The user: a fourth button, "Add Friend", directly below Internet Options in the Online menu (which shows With Friends, Share,
+Internet Options), with a "+" icon; pressing it opens Cemu's "Smash 4 friends" window (0213) and the game stays on the menu.
+
+The button is two parts:
+- **Data**, made from the user's own files by `tools/add_friend_button.py WIFI_LM MENU_MSBT BUTTON_SEQ OUT` (each input checked by its
+  sha1; the package goes to the user, never into this repository): `wifi.lm`'s btn_07 becomes a copy of Internet Options' button one row
+  below it (562, 796), its title the text field `MmenWifi_8$3` and its icon a "+" made of two quads that sample the button plate's own
+  opaque texel (no texture changed); `menu.msbt` gets `MmenWifi_8` "Add Friend" and its help line `MmenWifi_8h`;
+  `ui_button_sequence.bin` gets entry **116** (115 is the user's Smash Run) `[116, 8, 1, 1, 0, 0, 7, -1, 0 x 6]` and page 2's list
+  gets it 9th.
+- **Cemu** (`Smash4AddFriend.inl`, included by `Smash4Probe.cpp`; installed in all three of `Install`'s branches):
+  - **B1 0x02C8CE44** (`li r3, 0x34`, after the Online page builder 0x02C8CD40's last entry): on page 2 (vtable 0x1010F20C) with the 8
+    vanilla entries, when the button param (`[[0x102F7188] + 0x24]`) has id 116 (an lm button 1 - 16 no other entry uses) and page 2's
+    group lists it 9th, the 9th entry is written into the page's arrays (button, enabled 1, result 10, shown 1, id 116; count 9).
+    0x029ABC98 isn't called for it: its enabled flag (0x02946220) is 0 for an id the game doesn't know.
+  - **P1 0x0218AEB0** (`cmplwi r5, 9`, page 2's switch in 0x0218AAA0): result 10 with that entry restarts the page in place
+    (0x029AB9B8: a new button controller, the buttons back in, the cursor on the pressed button, the same menu BGM), undoes a fade to
+    black if the press made one (0x03023ACC), resumes at the epilogue 0x0218CBB0 (no key, no page change: 0170's undo of a cancelled
+    Online press does the same) and calls `Smash4Friends::RequestWindow()` (MainWindow's 500 ms timer opens the window). Other results:
+    the displaced `cmplwi` and on.
+  - `CEMU_SMASH4_FRIENDS=off`: the button stays and does nothing (the same restart, no window) but a note on screen, "Smash 4 friends
+    are off (CEMU_SMASH4_FRIENDS=off)". `CEMU_SMASH4_ADD_FRIEND=off`: no hook (the art then stays as an inert button).
+  - The words (`s_afWords`, 69: the builder's end, 0x029ABC68's stores, the param's path and its maps' walk, the press's path, the
+    dispatcher's page 2 and switch, the epilogue, the page getter / start, the fade in) are the same in cross_f v288, be400445 and
+    e809477c, none at a relocation (`rpx_reloc_at.py`: two ADDR16 halves of 0x102F7188 to $DATA, no import); all or none are placed, so
+    another game or another exe gets no hook. Menus only: no battle code, no cave, no new writable data (the page's own arrays in the
+    game's heap). The hello stays 0101-0206.
+
+Checked here (0214):
+- `tools/add_friend_button_test.py` on the user's three files (all passed): the movie parses and rebuilds byte for byte, the root
+  stays the last character and F00D's counts follow, btn_07 is the copy at (562, 796) with the text field and the "+", every other tag
+  as before; the msbt's 9883 old labels kept and 2 added; the bin changes only by entry 116 and page 2's count / 9th id; two builds are
+  byte-identical; a file with another sha1 is refused. `tools/lm_render.py` (new `--msbt` / `--outline`: bound text fields drawn with
+  their msbt text, shapes without their atlas outlined) renders the Online page.
+- `rollback_store_test` (TestAddFriend0214, `Smash4Friends.cpp` now included): B1 on a modelled Online page and param (the 9th entry;
+  none with no id 116, a missing 9th group id, a used or bad lm button, another page, other entries, an unreadable param, a second
+  build); P1 (the restart, the fade undone, the window's request taken by `Smash4Friends::TakeWindowRequest`, FRIENDS=off's note, the
+  cmplwi for other results, no entry, no page); the setting and a changed word place no hook. All passed.
+- `check_gameplay_sites.py`: 0 of 3403 sites differ in the three exes; `check_loaded_words.py`: 0 ERROR.
+- Not seen here (the user's game): the text field's exact place and size, the "+"'s look, the cursor reaching btn_07, the restart's look
+  and the window opening.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

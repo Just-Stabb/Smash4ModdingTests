@@ -2,7 +2,7 @@
 """Render a frame of a Lumen menu movie (.lm, with its texlist.lst / img-NNNNN.nut) to PNG, for checking edits
 by eye (as tools/flx_render.py does for the HUD movies).
 
-  python3 tools/lm_render.py DIR_OR_LM OUT.png [ROOT_FRAME|LABEL] [--scale S] [--bg RRGGBB] [--boxes]
+  python3 tools/lm_render.py DIR_OR_LM OUT.png [ROOT_FRAME|LABEL] [--scale S] [--bg RRGGBB] [--boxes] [--msbt M] [--outline]
 
 Read with tools/chara_layout.py: shapes (F022 + F024 graphics: atlas, fill, x y u v vertices, u16 indices; atlas
 N = img-0000N.nut), sprites (0x27: frames 0x01 of place 0x04 / remove 0x05, labels 0x2B), texts (0x25: drawn as
@@ -10,7 +10,12 @@ grey boxes with their name), transforms F003 (a b c d x y) / positions F103, col
 A sprite's display list is played from frame 0 to the frame shown (place mode 1 adds, 2 changes the object at that
 depth; remove takes the depth away). A child sprite shows the frame labelled with the nearest ancestor instance
 name it has a label for (the menus' buttons do gotoAndStop(_parent._name)), else its first frame. Scripts are not
-run. --boxes outlines every named instance with its name.
+run. --boxes outlines every named instance with its name. --msbt: a text field whose instance name is an msbt
+label of M (`LABEL$...`, the game's binding) is drawn with that text instead (a stand-in font, at the field's size,
+origin at its top left, the place's colour transform on black, the field's stroke colour (word 4) and width (word
+15)). Shapes whose atlas is missing (no .nut next to the movie) are drawn untextured: white times their colour;
+with --outline only their quads' outlines (in that colour, opaque) are drawn, except shapes whose vertices all
+sample one texel (solid geometry), which are filled.
 """
 import os
 import struct
@@ -24,6 +29,8 @@ import chara_layout as cl  # noqa: E402
 import nut  # noqa: E402
 
 IDENT = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+FONTS = ['/usr/share/fonts/opentype/inter/Inter-Bold.otf', '/usr/share/fonts/opentype/inter/Inter-Black.otf',
+         '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf']
 
 
 def mul(m, n):
@@ -45,6 +52,8 @@ class Movie:
         n = struct.unpack('>I', b[:4])[0]
         self.colors = [np.array(struct.unpack('>4H', b[4 + 8 * i:12 + 8 * i]), float) / 256.0 for i in range(n)]
         self.tex = {}
+        self.msbt = None
+        self.outline = False
         for f in os.listdir(d):
             if f.startswith('img-') and f.endswith('.nut'):
                 dn, ts = nut.load(os.path.join(d, f))
@@ -139,13 +148,25 @@ class Movie:
         if cid in self.shapes:
             for atlas, fill, v, idx in self.shapes[cid]:
                 xy = np.c_[v[:, 0] * m[0] + v[:, 1] * m[2] + m[4], v[:, 0] * m[1] + v[:, 1] * m[3] + m[5]]
+                tex = self.tex.get(atlas)
+                if tex is None and self.outline and np.ptp(v[:, 2:4], axis=0).max() > 1e-6:
+                    col = np.clip(np.ones(4) * mulc + addc, 0, 1)
+                    if col[3] > 0:
+                        col[3] = 1.0
+                        boxes.append(('outline', xy if len(v) == 4 else xy[idx.reshape(-1)], col))
+                    continue
                 for tri in idx:
-                    self.raster(img, xy[tri], v[tri, 2:4], self.tex.get(atlas), fill, mulc, addc)
+                    self.raster(img, xy[tri], v[tri, 2:4], tex, fill, mulc, addc)
             return
         if cid in self.texts:
-            name, _w = self.texts[cid]
+            name, w = self.texts[cid]
             p = [(m[4], m[5])]
-            boxes.append(('text', name, p))
+            inst = path[-1] if path else ''
+            label = inst.split('$')[0]
+            if self.msbt is not None and label in self.msbt.labels:
+                boxes.append(('msbt', self.msbt.text(label), (m, mulc, addc, w)))
+            else:
+                boxes.append(('text', name, p))
             return
         if cid not in self.sprites:
             return
@@ -198,6 +219,27 @@ class Movie:
         reg[..., :3] = reg[..., :3] * (1 - a) + col[..., :3] * a
         reg[..., 3:4] = reg[..., 3:4] * (1 - a) + a
 
+    def draw_text(self, out, text, m, mulc, addc, w):
+        from PIL import ImageFont
+        size = struct.unpack('>f', struct.pack('>I', w[11]))[0] * abs(m[0])
+        stroke = struct.unpack('>f', struct.pack('>I', w[15]))[0]
+        font = None
+        for f in FONTS:
+            if os.path.exists(f):
+                font = ImageFont.truetype(f, max(int(round(size * 0.8)), 1))
+                break
+        if font is None:
+            font = ImageFont.load_default()
+        fill = np.clip(np.array([0, 0, 0, 1.0]) * mulc + addc, 0, 1)
+        sc = self.colors[w[4]] if w[4] < len(self.colors) else np.ones(4)
+        sc = np.clip(sc * mulc + addc, 0, 1)
+        dr = ImageDraw.Draw(out)
+        y = m[5]
+        for line in text.split('\n'):
+            dr.text((m[4], y), line, font=font, fill=tuple(int(c * 255) for c in fill),
+                    stroke_width=int(round(stroke)), stroke_fill=tuple(int(c * 255) for c in sc))
+            y += size
+
     def render(self, frame=0, scale=1.0, bg=(0, 0, 0, 0), show_boxes=False):
         w, h = self.size
         img = np.zeros((h, w, 4), np.float32)
@@ -209,7 +251,13 @@ class Movie:
         out = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8), 'RGBA')
         dr = ImageDraw.Draw(out)
         for kind, name, p in boxes:
-            if kind == 'text':
+            if kind == 'outline':
+                xy, col = name, p
+                pts = [tuple(q) for q in xy]
+                dr.line(pts + pts[:1], fill=tuple(int(c * 255) for c in col), width=2)
+            elif kind == 'msbt':
+                self.draw_text(out, name, *p)
+            elif kind == 'text':
                 x, y = p[0]
                 dr.rectangle([x - 4, y - 4, x + 4, y + 4], outline=(255, 255, 0, 255))
                 dr.text((x + 6, y - 6), name, fill=(255, 255, 0, 255))
@@ -236,11 +284,24 @@ def main():
     if '--boxes' in args:
         args.remove('--boxes')
         boxes = True
+    outline = '--outline' in args
+    if outline:
+        args.remove('--outline')
+    msbt_path = None
+    if '--msbt' in args:
+        i = args.index('--msbt')
+        msbt_path = args[i + 1]
+        del args[i:i + 2]
     if len(args) < 2:
         raise SystemExit(__doc__)
     frame = args[2] if len(args) > 2 else 0
     frame = int(frame) if str(frame).isdigit() else frame
-    Movie(args[0]).render(frame, scale, bg, boxes).save(args[1])
+    mv = Movie(args[0])
+    mv.outline = outline
+    if msbt_path:
+        import msbt
+        mv.msbt = msbt.Msbt(open(msbt_path, 'rb').read())
+    mv.render(frame, scale, bg, boxes).save(args[1])
 
 
 if __name__ == '__main__':
