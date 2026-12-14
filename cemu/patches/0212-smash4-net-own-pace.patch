@@ -1,0 +1,848 @@
+diff --git a/src/Cafe/HW/Latte/Core/LatteTiming.cpp b/src/Cafe/HW/Latte/Core/LatteTiming.cpp
+index c3a7fd6e..9490586a 100644
+--- a/src/Cafe/HW/Latte/Core/LatteTiming.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteTiming.cpp
+@@ -82,6 +82,8 @@ void LatteTiming_signalVsync()
+ 
+ 	if (!LatteGPUState.gx2InitCalled)
+ 		return;
++	static std::mutex s_signalMutex; // patch 0212: one signal at a time (netplay's catch-up vsync comes from a thread of its own, beside the display's / Cemu's timer)
++	std::unique_lock<std::mutex> signalLock(s_signalMutex);
+ 	Smash4Probe::OnEmuVsync(); // patch 0186: every emulated vsync timed, whatever its source
+ 	s_vsyncIntervalCounter++;
+ 	uint32 swapInterval = 1;
+diff --git a/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp b/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp
+index 677e2e8c..1b4a2ec3 100644
+--- a/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp
++++ b/src/Cafe/HW/Latte/Renderer/Vulkan/SwapchainInfoVk.cpp
+@@ -172,7 +172,8 @@ void SwapchainInfoVk::Create()
+ 		};
+ 		const std::string line = fmt::format("Cemu's VSync setting {} ({}); CEMU_SMASH4_VSYNC {}; present mode {}; {} swapchain images; present wait {}; "
+ 			"frames queued at most {} ({}); {}; the emulated vsync from {}", vs, vs == 0 ? "off" : vs == 1 ? "double buffering" : vs == 2 ? "triple buffering" :
+-			vs == 3 ? "match emulated display" : "?", ov == -1 ? "unset" : ov == -2 ? "not a choice (unset)" : ov == 0 ? "immediate" : ov == 1 ? "fifo" : "mailbox",
++			vs == 3 ? "match emulated display" : "?", ov == -1 ? "unset" : ov == -2 ? "not a choice (unset)" : ov == 0 ? "immediate" : ov == 1 ? "fifo" :
++			ov == 3 ? "unset, netplay's mailbox / immediate (patch 0212, CEMU_SMASH4_NET_VSYNC)" : "mailbox",
+ 			modeName(create_info.presentMode), image_count, VulkanRenderer::GetInstance()->HasPresentWait() ? "supported" : "not supported", m_maxQueued,
+ 			m_maxQueued == 0 ? "no limit" : "a present waits for the one before it to be shown", WindowSystem::IsFullScreen() ? "fullscreen" : "windowed",
+ 			LatteTiming_IsUsingHostDrivenVSync() ? "the host's vsync (Cemu's \"match emulated display\")" : "Cemu's own timer");
+@@ -366,7 +367,21 @@ VkPresentModeKHR SwapchainInfoVk::ChoosePresentMode(const std::vector<VkPresentM
+ 	// patch 0143: CEMU_SMASH4_VSYNC=immediate / fifo / mailbox: this present mode instead of Cemu's VSync setting's (fifo: Cemu's double
+ 	// buffering, a present waiting for the one before it; the others no limit), Cemu's own when the surface doesn't offer it (logged).
+ 	// Only the present mode: the game's pacing stays the setting's (Cemu's timer; "match emulated display": the display's vblank)
+-	if (const int ov = Smash4Probe::VsyncOverride(); ov >= 0 || ov == -2)
++	// patch 0212: 3 (a netplay run, CEMU_SMASH4_VSYNC unset, CEMU_SMASH4_NET_VSYNC=auto): mailbox, else immediate, else Cemu's VSync setting
++	if (Smash4Probe::VsyncOverride() == 3)
++	{
++		for (const VkPresentModeKHR want : { VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR })
++			if (std::find(modes.cbegin(), modes.cend(), want) != modes.cend())
++			{
++				if (vsyncState == VSync::SYNC_AND_LIMIT)
++					LatteTiming_EnableHostDrivenVSync();      // (the pacing unchanged: the emulated vsync as before)
++				cemuLog_log(LogType::Force, "Smash 4 (0212): netplay: present mode {} (CEMU_SMASH4_NET_VSYNC=auto; Cemu's VSync setting {} not used "
++					"for the present mode)", want == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "immediate (no mailbox offered)", (sint32)vsyncState);
++				return want;
++			}
++		cemuLog_log(LogType::Force, "Smash 4 (0212): netplay: neither mailbox nor immediate offered: Cemu's VSync setting {}", (sint32)vsyncState);
++	}
++	else if (const int ov = Smash4Probe::VsyncOverride(); ov >= 0 || ov == -2)
+ 	{
+ 		const VkPresentModeKHR want = ov == 0 ? VK_PRESENT_MODE_IMMEDIATE_KHR : ov == 2 ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
+ 		if (ov == -2)
+diff --git a/src/Cafe/Smash4/Smash4Net.cpp b/src/Cafe/Smash4/Smash4Net.cpp
+index 36ea0096..a1fea2d1 100644
+--- a/src/Cafe/Smash4/Smash4Net.cpp
++++ b/src/Cafe/Smash4/Smash4Net.cpp
+@@ -3896,13 +3896,18 @@ namespace Smash4Net
+ 
+ 	// 0125: frame-advantage pacing (GekkoNet's examples): the side ahead stretches its frame by 1.6 %; 60 frames in a row a frame
+ 	// and a half ahead or more (a frame limiter's vsync may swallow the stretch): one frame held whole
+-	void Session::Pace()
++	void Session::Pace(double waitedMs)
+ 	{
+-		if (!IsPeer(m_cfg.kind) || !m_cfg.pace || !m_started)
++		if (!IsPeer(m_cfg.kind) || !m_cfg.pace || m_cfg.paceMode == PaceMode::Off || !m_started)
+ 			return;
+ 		const float ahead = m_src->FramesAhead();
+ 		m_st.aheadMax = std::max(m_st.aheadMax, ahead);
+ 		m_st.aheadLast = ahead;
++		if (m_cfg.paceMode == PaceMode::Own)
++		{
++			PaceOwn(ahead, waitedMs);                  // 0212
++			return;
++		}
+ 		// 0186: on the even clock the side ahead runs its clock 1.5 % slower until it is back near level: every frame stays even (16.67 or
+ 		// 16.92 ms), no sleep for the vsync wait to swallow, nothing held but the safety's whole frame (2.5 ahead for 120 frames)
+ 		{
+@@ -3958,6 +3963,58 @@ namespace Smash4Net
+ 		}
+ 	}
+ 
++	// 0212 (PaceMode::Own): no PC slows for the other. This PC's own lag (its frames behind its own clock) or GekkoNet's frames behind:
++	// one extra emulated vsync (Game::ClockCatchUp); a wait at the window: the clock a little slower (PaceClock's stretch; without the even
++	// clock, 0125's sleep in the step)
++	void Session::PaceOwn(float ahead, double waitedMs)
++	{
++		if (m_own.frame == 0 || waitedMs > 0)
++			m_game->ClockRebase();                     // the meter's base: the first paced frame's, again after a wait (the frames were held on purpose)
++		double lag = 0;
++		const bool haveLag = m_game->ClockLag(lag);
++		float avg = 0, jit = 0;
++		const float rttFrames = m_src->Ping(avg, jit) && m_cfg.frameMs > 0 ? (float)(avg / m_cfg.frameMs) : 0.f;
++		const OwnPacer::Out o = m_own.Step(ahead, haveLag, lag, waitedMs, rttFrames);
++		bool made = false;
++		if (o.catchUp)
++		{
++			made = m_game->ClockCatchUp(o.local);
++			m_own.Took(o, made);
++		}
++		m_game->OwnPaced(ahead, haveLag, lag, o.stretch, waitedMs, o.catchUp ? (o.local ? 1 : 2) : 0, made);
++		m_st.ownFrames++;
++		const bool onClock = m_game->PaceClock(o.stretch);
++		if (onClock)
++		{
++			m_st.clockFrames++;
++			if (o.stretch > 0)
++				m_st.clockSlowFrames++;
++		}
++		if (o.stretch > 0)
++		{
++			m_st.paced++;
++			m_st.paceUs += (uint64_t)(m_cfg.frameMs * 1000.0 * o.stretch);
++			if (!onClock)
++			{
++				const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds((int64_t)(m_cfg.frameMs * 1000.0 * o.stretch));
++				while (std::chrono::steady_clock::now() < end)
++					std::this_thread::sleep_for(std::chrono::microseconds(250));
++			}
++		}
++		m_st.ownCatchLocal = m_own.catchLocal;
++		m_st.ownCatchNet = m_own.catchNet;
++		m_st.ownRefused = m_own.catchRefused;
++		m_st.ownMissed = m_own.localMissed;
++		m_st.ownWaits = m_own.waits;
++		m_st.ownWaitMs = m_own.waitMs;
++		m_st.ownWaitMaxMs = m_own.waitMaxMs;
++		m_st.ownWallFrames = m_own.wallFrames;
++		m_st.ownLagMax = m_own.lagMax;
++		m_st.ownAheadMin = m_own.aheadMin;
++		m_st.ownAheadMax = m_own.aheadMaxSeen;
++		m_st.ownWall = m_own.wall;
++	}
++
+ 	Session::Result Session::AtBoundary(int k, const uint8_t* localInput)
+ 	{
+ 		if (!m_active)
+@@ -4035,9 +4092,14 @@ namespace Smash4Net
+ 				m_st.liveFrames++;
+ 				m_liveFrame = p.liveIn.frame;              // 0143: the late add's frame (in its step)
+ 				m_game->Live(p.liveIn);
++				double waitedMs = 0;                   // 0212: this boundary's wait for the other PC's input (the window)
+ 				if (stalled)
+-					m_st.stallMs += (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+-				Pace();
++				{
++					const auto waited = std::chrono::steady_clock::now() - t0;
++					m_st.stallMs += (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(waited).count();
++					waitedMs = std::chrono::duration_cast<std::chrono::microseconds>(waited).count() / 1000.0;
++				}
++				Pace(waitedMs);
+ 				return Result::Live;
+ 			}
+ 			// a stall: no input for the next frame yet (before GekkoNet's start: the frame-0 barrier)
+@@ -4457,7 +4519,14 @@ namespace Smash4Net
+ 		if (IsPeer(m_cfg.kind))
+ 			s += Fmt("; pacing: %llu frames stretched (%.1f ms in all), %llu held whole, frames ahead %.2f at most", (unsigned long long)m_st.paced,
+ 				m_st.paceUs / 1000.0, (unsigned long long)m_st.paceHolds, m_st.aheadMax);
+-		if (IsPeer(m_cfg.kind) && m_st.clockFrames)     // 0186
++		if (IsPeer(m_cfg.kind) && m_cfg.pace && m_cfg.paceMode == PaceMode::Own)   // 0212
++			s += Fmt(" (0212: own pacing on %llu frames: catch-ups %llu for this PC's own lag, %llu for GekkoNet's frames behind, %llu not made, "
++				"%llu local ones that didn't take; waits at the window %llu (%.1f ms, the longest %.1f), the clock lengthened there on %llu frames "
++				"(%.1f %% now); frames behind its own clock %.2f at most; GekkoNet's frames ahead %.2f - %.2f)", (unsigned long long)m_st.ownFrames,
++				(unsigned long long)m_st.ownCatchLocal, (unsigned long long)m_st.ownCatchNet, (unsigned long long)m_st.ownRefused,
++				(unsigned long long)m_st.ownMissed, (unsigned long long)m_st.ownWaits, m_st.ownWaitMs, m_st.ownWaitMaxMs,
++				(unsigned long long)m_st.ownWallFrames, m_st.ownWall * 100.0, m_st.ownLagMax, m_st.ownAheadMin, m_st.ownAheadMax);
++		else if (IsPeer(m_cfg.kind) && m_st.clockFrames)     // 0186
+ 				s += Fmt(" (0186: on the even clock %llu frames, its period lengthened on %llu, slowing started / stopped %llu times, held "
+ 					"whole there %llu; frames ahead now %.2f)", (unsigned long long)m_st.clockFrames, (unsigned long long)m_st.clockSlowFrames,
+ 					(unsigned long long)m_st.clockSwitches, (unsigned long long)m_st.clockHolds, m_st.aheadLast);
+diff --git a/src/Cafe/Smash4/Smash4Net.h b/src/Cafe/Smash4/Smash4Net.h
+index 5468c50b..369d5590 100644
+--- a/src/Cafe/Smash4/Smash4Net.h
++++ b/src/Cafe/Smash4/Smash4Net.h
+@@ -235,6 +235,26 @@ namespace Smash4Net
+ 	// 0173: one of 3 - 4 players leaves mid-match: Play (the others play on: GekkoNet gives that player neutral input from the frame its peers
+ 	// agree on), End (every session ends, as with 2 players)
+ 	enum class LeaveMode { Play, End };
++	// 0212: the frame pacing (CEMU_SMASH4_NET_PACE; OwnPacer, below, says what Own does)
++	enum class PaceMode { Off, Even, Own };
++	inline const char* PaceModeName(PaceMode m)
++	{
++		return m == PaceMode::Off ? "off" : m == PaceMode::Even ? "even (0186: the side ahead slows)" : "own (0212: each PC its own 60)";
++	}
++	// CEMU_SMASH4_NET_PACE: own / on / 1 (the default), even / symmetric (0186's), off / 0 (none: 0125's off)
++	inline bool ParsePaceMode(const char* v, PaceMode& out)
++	{
++		if (!v)
++			return false;
++		std::string l;
++		for (const char* c = v; *c; c++)
++			l += (char)((*c >= 'A' && *c <= 'Z') ? *c - 'A' + 'a' : *c);
++		if (l == "own" || l == "on" || l == "1") out = PaceMode::Own;
++		else if (l == "even" || l == "symmetric") out = PaceMode::Even;
++		else if (l == "off" || l == "0") out = PaceMode::Off;
++		else return false;
++		return true;
++	}
+ 	constexpr uint32_t MAX_PLAYERS = 4;
+ 	struct Config
+ 	{
+@@ -254,6 +274,7 @@ namespace Smash4Net
+ 		uint32_t simSeed = 1;
+ 		uint32_t barrierTimeoutMs = 600000; // the frame-0 barrier: the agreement and GekkoNet's start (CEMU_SMASH4_NET_WAIT)
+ 		bool pace = true;               // frame-advantage pacing (CEMU_SMASH4_NET_PACE)
++		PaceMode paceMode = PaceMode::Own;   // 0212: how (pace on): each PC its own 60 (own), the side ahead slows (even: 0186's)
+ 		double frameMs = 1000.0 / 60.0; // a frame's time (the pacing's unit)
+ 		std::string hello;              // this side's hello: "key=value" lines (Compare's rules)
+ 		std::string descriptor;         // the match at the first simulation frame: "key=value" lines
+@@ -547,6 +568,207 @@ namespace Smash4Net
+ 		}
+ 	};
+ 
++	// ---- 0212: each PC keeps its own 60 Hz (the user: "The frame rate should stay at 60fps for the host, even if the guest can't keep
++	// 60fps"; "The guest should also be able to stay at 60fps, even if the host can't") ----
++	// Before (0125 / 0186, CEMU_SMASH4_NET_PACE=even): the side GekkoNet calls ahead slowed its own clock (ClockPacer: 1.5 % longer frames
++	// from 0.6 frames ahead) until the other was level, so a PC that lost frames (logs0209: the guest's 2-frame rollback batches, 12 - 16 ms
++	// each, a dropped present each) dragged the other one under 60 (the host's clock lengthened on 323 of 599 frames, 59 - 59.9 fps).
++	// Own (the default): no PC slows for the other. A PC that falls behind runs the frames back on its own side: one extra emulated vsync
++	// (half a period after a regular one, between two of them) lets its whole main loop run one more pass in that period: a frame more
++	// than its display shows (the same pass, the same simulation; only when it runs changes). Two signals ask for one:
++	//  - local: the PC's own frames behind its own clock (ClockLagMeter: the clock's regular ticks against the live frames, at each live
++	//    pass's start); a pass that missed its vsync shows at once, so the frame comes back within a few frames, before the other PC's
++	//    rollbacks grow with it;
++	//  - net: GekkoNet's frames ahead at or below -netOn (the slow drift: the two PCs' clocks, the start's phase), less what the earlier
++	//    catch-ups haven't shown yet in GekkoNet's 26-frame average.
++	// The PC ahead runs on at its even 60 and predicts (rolls back) as before. Only the window can hold it: at the limit (GekkoNet won't
++	// predict past its window) its boundary waits for the other PC's input; each such wait lengthens its clock 2 % more (50 % at most:
++	// 40 frames a second), given back 0.2 % a frame (2 % a frame once GekkoNet no longer has it ahead), so beside a PC that can't keep
++	// 60 the other runs evenly at about its rate instead of in bursts between waits; while GekkoNet still has it 1.5 frames ahead or
++	// more the stretch is kept (not given back) while the last wait is under 5 s old, so it settles near the slow one's rate with a short
++	// wait now and then. A wait in the session's first 26 paced frames (its start) doesn't stretch.
++	// Nothing here holds an input back or adds a frame of delay; the delay, the window and the records are as before.
++	// (PaceMode: with Config, above)
++	// when the extra vsync goes: half a period after the last regular one (lastNs), or, past three quarters of the period already, half a
++	// period after the next one (so not within about a quarter period of a regular one; the thread gives up a wake past 0.8 of it)
++	inline double ExtraVsyncAt(double lastNs, double periodNs, double nowNs)
++	{
++		const double mid = lastNs + 0.5 * periodNs;
++		return nowNs <= lastNs + 0.75 * periodNs ? (std::max)(mid, nowNs) : mid + periodNs;
++	}
++	// this PC's live frames against its own clock: at each live pass's start, the clock's regular ticks so far (plus the share of the period
++	// since the last one) less the pass's frame. Steady: a constant (the pass's phase after its vsync); a pass that missed its vsync: one
++	// more, until a catch-up. The base is the mean of the first baseFrames samples (after a Rebase: the session's first paced frame, a wait
++	// at the window, a net catch-up, which move this PC against its clock on purpose); the lag is the least of the last 3 samples less the
++	// base (one late pass alone is no lag)
++	struct ClockLagMeter
++	{
++		uint32_t baseFrames = 8;
++		bool based = false;
++		double base = 0, sum = 0;
++		uint32_t n = 0, seen = 0;
++		double last[3] = {};
++		uint64_t rebases = 0, samples = 0;
++		void Sample(double ticks, double frame)
++		{
++			const double v = ticks - frame;
++			last[seen % 3] = v;
++			seen++;
++			samples++;
++			if (!based)
++			{
++				sum += v;
++				if (++n >= baseFrames)
++				{
++					base = sum / n;
++					based = true;
++				}
++			}
++		}
++		bool Lag(double& out) const
++		{
++			if (!based || seen < 3)
++				return false;
++			out = (std::min)((std::min)(last[0], last[1]), last[2]) - base;
++			return true;
++		}
++		void Rebase()
++		{
++			based = false;
++			sum = 0;
++			n = seen = 0;
++			rebases++;
++		}
++	};
++	// the Own policy's choice for one live frame (Session::Pace): a catch-up (local or net), and the window's stretch
++	struct OwnPacer
++	{
++		float netOn = 0.75f;            // GekkoNet's frames ahead at or below -netOn (with what's unseen): a net catch-up
++		float localOn = 0.75f;          // frames behind the own clock at or above: a local catch-up
++		uint32_t settle = 26;           // GekkoNet's advantage history (frames): a catch-up's effect shows over it (and the round trip)
++		uint32_t minGap = 2;            // live frames from one catch-up to the next at least (one extra frame per 2 display frames)
++		uint32_t cooldown = 5;          // live frames after a catch-up before a local one (the meter's samples come round)
++		uint32_t backoffMax = 240;      // a local catch-up that didn't take: no local one for 30, 60, ... frames, this at most
++		float wallStep = 0.02f, wallMax = 0.5f, wallDecay = 0.002f;   // the window's stretch: up a step a wait, down wallDecay a frame
++		float wallFreeAt = 0.25f;       // GekkoNet's frames ahead at or below: not ahead any more, the stretch down a step a frame
++		float wallHoldAt = 1.5f;        // at or above (after a wait): still well ahead, the stretch kept (the window's edge kept away)
++		uint32_t wallHoldFor = 300;     // ... while the last wait is this many frames old at most (then given back as below)
++		uint64_t frame = 0, lastCatch = 0, lastWait = 0;
++		bool haveCatch = false, localPending = false;
++		double lagAtCatch = 0;
++		uint64_t localAllowedFrom = 0;
++		uint32_t backoff = 0;
++		float wall = 0;
++		std::vector<uint64_t> netAt;    // the net catch-ups' frames, until their effect is in GekkoNet's average
++		// the session's counts
++		uint64_t catchLocal = 0, catchNet = 0, catchRefused = 0, localMissed = 0, wallFrames = 0, waits = 0;
++		double waitMs = 0, waitMaxMs = 0, lagMax = 0;
++		float aheadMin = 0, aheadMaxSeen = 0;
++		struct Out
++		{
++			float stretch = 0;          // the clock's period lengthened by this (the window's stretch; 0: the even 60)
++			bool catchUp = false, local = false;
++			double lag = 0;
++			bool haveLag = false;
++			float effective = 0;        // GekkoNet's frames ahead with the unseen catch-ups
++		};
++		// the net catch-ups not in GekkoNet's average yet: half each over `settle` frames from the catch-up (this side's own advantage),
++		// half over `settle` frames from a round trip later (the other side's, which comes back with its acknowledgements)
++		double Unseen(float rttFrames) const
++		{
++			double u = 0;
++			for (uint64_t at : netAt)
++			{
++				const double age = (double)(frame - at);
++				const double a = (std::min)(1.0, age / settle), b = (std::min)(1.0, (std::max)(0.0, (age - rttFrames) / settle));
++				u += 0.5 * (1.0 - a) + 0.5 * (1.0 - b);
++			}
++			return u;
++		}
++		// ahead: GekkoNet's frames ahead; haveLag / lag: the frames behind the own clock (false: no clock to measure); waitedMs: this
++		// boundary waited that long for the other PC's input (the window); rttFrames: the round trip in frames
++		Out Step(float ahead, bool haveLag, double lag, double waitedMs, float rttFrames)
++		{
++			frame++;
++			Out o;
++			o.haveLag = haveLag;
++			o.lag = lag;
++			for (size_t i = 0; i < netAt.size();)
++				if ((double)(frame - netAt[i]) > settle + rttFrames + 2)
++					netAt.erase(netAt.begin() + (long)i);
++				else
++					i++;
++			aheadMin = frame == 1 ? ahead : (std::min)(aheadMin, ahead);
++			aheadMaxSeen = frame == 1 ? ahead : (std::max)(aheadMaxSeen, ahead);
++			if (haveLag)
++				lagMax = (std::max)(lagMax, lag);
++			if (waitedMs > 0)
++			{
++				waits++;
++				waitMs += waitedMs;
++				waitMaxMs = (std::max)(waitMaxMs, waitedMs);
++				if (frame > settle)
++				{
++					lastWait = frame;        // (a wait in the session's first frames is its start, not the window)
++					wall = (std::min)(wallMax, wall + wallStep);
++				}
++			}
++			else if (ahead < wallHoldAt || frame - lastWait > wallHoldFor)
++				wall = (std::max)(0.f, wall - (ahead <= wallFreeAt ? wallStep : wallDecay));
++			o.stretch = wall;
++			if (wall > 0)
++				wallFrames++;
++			o.effective = ahead + (float)Unseen(rttFrames);
++			// a local catch-up that didn't bring the frame back (this PC can't run faster now): local ones paused, longer each time
++			if (localPending && haveCatch && frame - lastCatch >= cooldown)
++			{
++				localPending = false;
++				if (haveLag && lag > lagAtCatch - 0.5)
++				{
++					localMissed++;
++					backoff = backoff ? (std::min)(backoffMax, backoff * 2) : 30;
++					localAllowedFrom = frame + backoff;
++				}
++				else
++					backoff = 0;
++			}
++			if (waitedMs > 0 || wall > 0)
++				return o;                // at the window: this PC is the one ahead
++			if (haveCatch && frame - lastCatch < minGap)
++				return o;
++			if (haveLag && lag >= localOn && (!haveCatch || frame - lastCatch >= cooldown) && frame >= localAllowedFrom)
++			{
++				o.catchUp = o.local = true;
++				return o;
++			}
++			if (o.effective <= -netOn)
++				o.catchUp = true;
++			return o;
++		}
++		// the game made the catch-up asked for (false: it couldn't, no clock to insert into)
++		void Took(const Out& o, bool made)
++		{
++			if (!made)
++			{
++				catchRefused++;
++				return;
++			}
++			haveCatch = true;
++			lastCatch = frame;
++			if (o.local)
++			{
++				catchLocal++;
++				localPending = true;
++				lagAtCatch = o.lag;
++			}
++			else
++			{
++				catchNet++;
++				netAt.push_back(frame);
++			}
++		}
++	};
++
+ 	// an interval / duration histogram (ms) for the 600-frame lines: the bins' upper bounds, the count, the sum, the longest
+ 	struct MsHisto
+ 	{
+@@ -665,6 +887,18 @@ namespace Smash4Net
+ 		// 0186: the frame-advantage pacing's choice for this live frame: lengthen the emulated vsync's even clock by `stretch` (0: its even
+ 		// period). True when the even clock is in force and took it (Pace then doesn't sleep); false: 0125's sleep in the step, as before
+ 		virtual bool PaceClock(float stretch) { (void)stretch; return false; }
++		// 0212 (PaceMode::Own): this PC's live frames behind its own clock (ClockLagMeter; false: nothing to measure); one extra emulated
++		// vsync asked for (a catch-up: `local` for the own lag, else for GekkoNet's frames behind; true: it will come); the meter's base
++		// taken again (the session's first paced frame, a wait at the window)
++		virtual bool ClockLag(double& framesBehind) { (void)framesBehind; return false; }
++		virtual bool ClockCatchUp(bool local) { (void)local; return false; }
++		virtual void ClockRebase() {}
++		// 0212: each live frame Own paced: GekkoNet's frames ahead, the own lag (haveLag false: none), the window's stretch, the boundary's
++		// wait at the window (ms; 0: none), the catch-up asked for (none / local / net) and whether it was made
++		virtual void OwnPaced(float ahead, bool haveLag, double lag, float stretch, double waitedMs, int catchUp, bool made)
++		{
++			(void)ahead; (void)haveLag; (void)lag; (void)stretch; (void)waitedMs; (void)catchUp; (void)made;
++		}
+ 	};
+ 
+ 	// one game event, as the mapping reads it (GekkoNet's, or a test's)
+@@ -818,6 +1052,12 @@ namespace Smash4Net
+ 		// stopped), whole frames held there (the safety; 0 expected), frames ahead at the last live frame
+ 		uint64_t clockFrames = 0, clockSlowFrames = 0, clockSwitches = 0, clockHolds = 0;
+ 		float aheadLast = 0;
++		// 0212 (PaceMode::Own): live frames paced so, catch-ups made (local / net), asked for and not made, local ones that didn't take;
++		// boundaries that waited at the window and their time; frames whose clock the window lengthened; frames behind the own clock (the
++		// most), GekkoNet's frames ahead (the least, the most)
++		uint64_t ownFrames = 0, ownCatchLocal = 0, ownCatchNet = 0, ownRefused = 0, ownMissed = 0, ownWaits = 0, ownWallFrames = 0;
++		double ownWaitMs = 0, ownWaitMaxMs = 0, ownLagMax = 0;
++		float ownAheadMin = 0, ownAheadMax = 0, ownWall = 0;
+ 		// 0145: GekkoNet's loads re-running a frame before Config::realFrom (0 expected: every record there is the filler)
+ 		uint64_t freeLoads = 0;
+ 	};
+@@ -898,6 +1138,7 @@ namespace Smash4Net
+ 		uint32_t LeftMask() const { return m_leftMask; }
+ 		uint32_t Window() const { return m_window; }
+ 		const Stats& GetStats() const { return m_st; }
++		const OwnPacer& GetOwnPacer() const { return m_own; }   // 0212
+ 		const Config& GetConfig() const { return m_cfg; }
+ 		size_t Pending() const { return m_pending.size(); }
+ 		std::string StatsText() const;
+@@ -935,7 +1176,8 @@ namespace Smash4Net
+ 		template<typename F> void ForLinks(F f) { if (m_link) f(*m_link); for (auto& l : m_links) if (l) f(*l); }
+ 		void SetDelayBeforeStart(uint32_t d);                          // 0145: before the first add
+ 		bool SessionEvents(int k, std::chrono::steady_clock::time_point t0);
+-		void Pace();
++		void Pace(double waitedMs = 0);
++		void PaceOwn(float ahead, double waitedMs);                    // 0212
+ 		void SaveRecording();
+ 		Config m_cfg;
+ 		std::unique_ptr<Link> m_link;
+@@ -949,6 +1191,7 @@ namespace Smash4Net
+ 		std::string m_letThrough;                       // 0130
+ 		uint32_t m_aheadFrames = 0;                     // frames in a row 1.5 or more ahead (a whole frame held after 60)
+ 		ClockPacer m_clockPacer;                        // 0186: the pacing on the even clock
++		OwnPacer m_own;                                 // 0212: each PC its own 60
+ 		Game* m_game = nullptr;
+ 		std::unique_ptr<Source> m_src;
+ 		std::vector<PendingSave> m_pending;
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index eefa6151..61b3a3f3 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -12557,9 +12557,11 @@ namespace Smash4Probe
+ 		return s_ncOwns.load(std::memory_order_relaxed);
+ 	}
+ 	// LatteTiming_signalVsync: every emulated vsync, whatever its source
++	static void NcTick(sint64 now);                   // 0212 (below)
+ 	void OnEmuVsync()
+ 	{
+ 		const sint64 now = NowNs();
++		NcTick(now);                                  // 0212: a regular vsync counted (the catch-up's extra ones aside)
+ 		std::unique_lock _l(s_ncMu);
+ 		if (s_ncLastVsync && now > s_ncLastVsync && s_rbSession.load(std::memory_order_relaxed))
+ 			s_ncVsyncs.Add((now - s_ncLastVsync) / 1e6);
+@@ -12581,6 +12583,250 @@ namespace Smash4Probe
+ 		s_ncStretch.store(stretch, std::memory_order_relaxed);
+ 		return true;
+ 	}
++
++	// ---- 0212: each PC keeps its own 60 (Smash4Net.h, "0212"; CEMU_SMASH4_NET_PACE=own, the default) ----
++	// The catch-up's extra emulated vsync: one thread of its own (started at the first catch-up) signals it half a period after a regular
++	// one (Smash4Net::ExtraVsyncAt), whatever signals the regular ones (the even clock, the display's vblanks, Cemu's own timer): the
++	// main loop's next pass then runs in that period instead of the next one, and its pass after that on the regular vsync: one frame
++	// more than the display shows, through the game's own pass (the step, the draw side, the save, the boundary), so the same simulation.
++	// Its present is made as every pass's; the display shows the newer of the two (0212's netplay present mode, mailbox: no queue, no tear).
++	// The lag the local catch-up reads (Smash4Net::ClockLagMeter): the regular vsyncs (every OnEmuVsync not from this thread) and the share
++	// of their period since the last, at each live pass's start (NcStep), less the frame. CEMU_SMASH4_NET_CATCHUP=off: no extra vsync
++	// (the policy then only never slows; a PC behind stays behind until GekkoNet's window holds the other)
++	static std::atomic<uint64> s_ncRegTicks{ 0 }, s_ncExtraFired{ 0 }, s_ncExtraAsked{ 0 }, s_ncExtraLate{ 0 };
++	static std::atomic<sint64> s_ncLastRegNs{ 0 }, s_ncPeriodNs{ 16666667 };
++	static std::atomic<int> s_ncExtraWanted{ 0 };
++	static thread_local bool s_ncFiringExtra = false;
++	static Smash4Net::ClockLagMeter s_ncLag;           // (under s_ncMu)
++	static std::mutex s_ncExtraMu;
++	static std::condition_variable s_ncExtraCv;
++	static std::atomic<bool> s_ncExtraThreadOn{ false };
++	static int s_ncCatchSetting = -1;                  // CEMU_SMASH4_NET_CATCHUP: -1 not read, 0 off, 1 on
++	// the 600-frame window's numbers (the logic thread's)
++	struct NcOwnWindow
++	{
++		uint64 frames = 0, catchLocal = 0, catchNet = 0, refused = 0, waits = 0, wallFrames = 0;
++		double waitMs = 0, waitMaxMs = 0, lagMax = 0, lagNow = 0;
++		float aheadMin = 0, aheadMax = 0, aheadNow = 0, stretchNow = 0;
++		bool haveLag = false;
++		uint64 stretchedAt = 0, extrasAt = 0;          // the session's stretched frames / extra vsyncs at the window's start
++		uint32 waitLines = 0;                          // the session's wait lines logged (the first 20, then every 50th)
++		uint64 waitsAll = 0;
++	};
++	static NcOwnWindow s_ncOwn;
++
++	// every emulated vsync (OnEmuVsync): a regular one counted, its interval in the period's average
++	static void NcTick(sint64 now)
++	{
++		if (s_ncFiringExtra)
++			return;
++		const sint64 last = s_ncLastRegNs.exchange(now, std::memory_order_relaxed);
++		s_ncRegTicks.fetch_add(1, std::memory_order_relaxed);
++		const sint64 dt = now - last;
++		if (last && dt > 10000000 && dt < 25000000)
++		{
++			const sint64 p = s_ncPeriodNs.load(std::memory_order_relaxed);
++			s_ncPeriodNs.store(p + (dt - p) / 16, std::memory_order_relaxed);
++		}
++	}
++	// a live pass's start (NcStep): the meter's sample
++	static void NcLagSample(sint64 now)
++	{
++		const uint64 ticks = s_ncRegTicks.load(std::memory_order_relaxed);
++		if (!ticks)
++			return;
++		const sint64 last = s_ncLastRegNs.load(std::memory_order_relaxed), p = s_ncPeriodNs.load(std::memory_order_relaxed);
++		const double share = p > 0 ? std::clamp((double)(now - last) / (double)p, 0.0, 1.0) : 0.0;
++		std::unique_lock _l(s_ncMu);
++		s_ncLag.Sample((double)ticks + share, (double)s_frame);
++	}
++#if BOOST_OS_WINDOWS
++	static void NcSleepNs(HANDLE tm, double ns)
++	{
++		if (tm)
++		{
++			LARGE_INTEGER due;
++			due.QuadPart = -(LONGLONG)(ns / 100.0);
++			if (SetWaitableTimer(tm, &due, 0, nullptr, nullptr, FALSE))
++			{
++				WaitForSingleObject(tm, 20);
++				return;
++			}
++		}
++		std::this_thread::yield();
++	}
++#endif
++	static void NcExtraThreadMain()
++	{
++#if BOOST_OS_WINDOWS
++		HANDLE tm = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++#endif
++		double firedAfter = -1;                       // the regular vsync the last extra one followed: one extra per period
++		while (!s_ncStop.load(std::memory_order_relaxed))
++		{
++			if (s_ncExtraWanted.load() <= 0)
++			{
++				std::unique_lock _l(s_ncExtraMu);
++				s_ncExtraCv.wait_for(_l, std::chrono::milliseconds(50), [] { return s_ncExtraWanted.load() > 0 || s_ncStop.load(); });
++				continue;
++			}
++			const double now = (double)NowNs(), last = (double)s_ncLastRegNs.load(std::memory_order_relaxed);
++			const double p = (double)s_ncPeriodNs.load(std::memory_order_relaxed);
++			if (last <= 0 || now - last > 4 * p)
++			{
++				// no regular vsync for 4 periods (the title paused or gone): nothing to put one between
++				std::this_thread::sleep_for(std::chrono::milliseconds(2));
++				continue;
++			}
++			if (last == firedAfter)
++			{
++				std::this_thread::sleep_for(std::chrono::milliseconds(1));   // this period had its extra one: the next period's
++				continue;
++			}
++			const double at = Smash4Net::ExtraVsyncAt(last, p, now), until = at - now;
++			if (until > 2.0e6)
++			{
++#if BOOST_OS_WINDOWS
++				NcSleepNs(tm, (std::min)(until - 1.0e6, 8.0e6));
++#else
++				std::this_thread::sleep_for(std::chrono::nanoseconds((sint64)(std::min)(until - 1.0e6, 8.0e6)));
++#endif
++				continue;
++			}
++			if (until > 0)
++			{
++				std::this_thread::yield();
++				continue;
++			}
++			if ((double)s_ncLastRegNs.load(std::memory_order_relaxed) != last)
++				continue;                             // a regular one came meanwhile: planned again from it
++			if (now - last > 0.8 * p)
++			{
++				s_ncExtraLate.fetch_add(1, std::memory_order_relaxed);   // woke too late for this period: the next one's half
++				continue;
++			}
++			s_ncExtraWanted.fetch_sub(1);
++			firedAfter = last;
++			s_ncFiringExtra = true;
++			NcFire();
++			s_ncFiringExtra = false;
++			s_ncExtraFired.fetch_add(1, std::memory_order_relaxed);
++		}
++#if BOOST_OS_WINDOWS
++		if (tm)
++			CloseHandle(tm);
++#endif
++		s_ncExtraWanted.store(0);
++		s_ncExtraThreadOn.store(false);
++	}
++	static bool NcCatchOn()
++	{
++		if (s_ncCatchSetting < 0)
++		{
++			const char* v = Setting("CEMU_SMASH4_NET_CATCHUP");
++			s_ncCatchSetting = v && (IEq(v, "off") || IEq(v, "0")) ? 0 : 1;
++			if (v && *v && !IEq(v, "off") && !IEq(v, "0") && !IEq(v, "on") && !IEq(v, "1"))
++				Log("[net] 0212: CEMU_SMASH4_NET_CATCHUP={}: not on or off; on", v);
++		}
++		return s_ncCatchSetting == 1;
++	}
++	// RbNetGame::ClockCatchUp: one extra vsync (false: off, no session, no vsync seen, or two already waiting)
++	static bool NcCatchUp(bool local)
++	{
++		if (!NcCatchOn() || !s_rbSession.load(std::memory_order_relaxed) || !s_ncRegTicks.load(std::memory_order_relaxed))
++			return false;
++		if (s_ncExtraWanted.load() >= 2)
++			return false;
++		if (!s_ncExtraThreadOn.exchange(true))
++		{
++			s_ncStop.store(false);
++			std::thread(NcExtraThreadMain).detach();  // (it runs until Cemu exits, as 0186's clock)
++		}
++		s_ncExtraWanted.fetch_add(1);
++		s_ncExtraAsked.fetch_add(1, std::memory_order_relaxed);
++		s_ncExtraCv.notify_all();
++		if (!local)
++		{
++			std::unique_lock _l(s_ncMu);
++			s_ncLag.Rebase();                         // a net catch-up moves this PC a frame on against its own clock: the base again
++		}
++		return true;
++	}
++	static bool NcClockLag(double& lag)
++	{
++		std::unique_lock _l(s_ncMu);
++		return s_ncLag.Lag(lag);
++	}
++	static void NcClockRebase()
++	{
++		std::unique_lock _l(s_ncMu);
++		s_ncLag.Rebase();
++	}
++	// RbNetGame::OwnPaced: the window's numbers; a wait at the window logged (the first 20 of a session, then every 50th)
++	static void NcOwnPaced(float ahead, bool haveLag, double lag, float stretch, double waitedMs, int catchUp, bool made)
++	{
++		NcOwnWindow& w = s_ncOwn;
++		w.aheadMin = w.frames ? (std::min)(w.aheadMin, ahead) : ahead;
++		w.aheadMax = w.frames ? (std::max)(w.aheadMax, ahead) : ahead;
++		w.frames++;
++		w.aheadNow = ahead;
++		w.stretchNow = stretch;
++		w.haveLag = haveLag;
++		if (haveLag)
++		{
++			w.lagNow = lag;
++			w.lagMax = (std::max)(w.lagMax, lag);
++		}
++		if (catchUp && !made)
++			w.refused++;
++		else if (catchUp == 1)
++			w.catchLocal++;
++		else if (catchUp == 2)
++			w.catchNet++;
++		if (stretch > 0)
++			w.wallFrames++;
++		if (waitedMs > 0)
++		{
++			w.waits++;
++			w.waitsAll++;
++			w.waitMs += waitedMs;
++			w.waitMaxMs = (std::max)(w.waitMaxMs, waitedMs);
++			if (w.waitLines < 20 || w.waitsAll % 50 == 0)
++			{
++				w.waitLines++;
++				Log("[net] 0212: session {} frame {}: the window: waited {:.1f} ms for the other PC's input (GekkoNet won't predict further; "
++					"this PC {:.2f} frames ahead); its clock now {:.1f} % longer until the waits stop (wait {} of the session{})", s_sessionIndex,
++					s_frame, waitedMs, ahead, stretch * 100.0, w.waitsAll, w.waitLines == 20 ? "; from here every 50th logged" : "");
++			}
++		}
++	}
++	static void NcOwnSessionStart()
++	{
++		s_ncOwn = NcOwnWindow();
++		s_ncOwn.extrasAt = s_ncExtraFired.load();
++		std::unique_lock _l(s_ncMu);
++		s_ncLag.Rebase();
++	}
++	static void NcOwnLog(const char* when, const Smash4Net::Stats* st, const char* mode)
++	{
++		NcOwnWindow& w = s_ncOwn;
++		const uint64 extras = s_ncExtraFired.load(), stretched = st ? st->paced : 0;
++		Log("[net] {} session {} frame {}: 0212: pacing {}: frames stretched {} (this PC slowed: only at the window), catch-up frames {} (this PC's "
++			"own frames behind its clock {}, GekkoNet's frames behind {}; asked for and not made {}), extra vsyncs fired {} (asked for in the "
++			"session {}, woke late {}); frames behind its own clock {} (at most {:.2f}); GekkoNet's frames ahead now {:.2f} (least {:.2f}, most "
++			"{:.2f}); waits at the window {} ({:.1f} ms, the longest {:.1f} ms; the clock lengthened on {} frames, {:.1f} % now); paced frames {}",
++			when, s_sessionIndex, s_frame, mode, stretched - w.stretchedAt, w.catchLocal + w.catchNet, w.catchLocal, w.catchNet, w.refused,
++			extras - w.extrasAt, s_ncExtraAsked.load(), s_ncExtraLate.load(), w.haveLag ? fmt::format("now {:.2f}", w.lagNow) :
++			std::string("not measured"), w.lagMax, w.aheadNow, w.aheadMin, w.aheadMax, w.waits, w.waitMs, w.waitMaxMs, w.wallFrames,
++			w.stretchNow * 100.0, w.frames);
++		const uint32 lines = w.waitLines;
++		const uint64 all = w.waitsAll;
++		w = NcOwnWindow();
++		w.waitLines = lines;
++		w.waitsAll = all;
++		w.extrasAt = extras;
++		w.stretchedAt = stretched;
++	}
+ 	static void NcPresent(uint64 dtNs)
+ 	{
+ 		std::unique_lock _l(s_ncMu);
+@@ -12604,6 +12850,7 @@ namespace Smash4Probe
+ 		if (start)
+ 		{
+ 			s_ncStepStart = now;
++			NcLagSample(now);                         // 0212: this live pass against the clock
+ 			return;
+ 		}
+ 		if (!s_ncStepStart || now <= s_ncStepStart)
+@@ -12653,9 +12900,35 @@ namespace Smash4Probe
+ 		s_ncStepsAll.Reset();
+ 	}
+ 
++	// 0212: the present mode in a netplay run (CEMU_SMASH4_NET host / join / online, or the With Friends room's rollback matches) when
++	// CEMU_SMASH4_VSYNC (0143) isn't set: CEMU_SMASH4_NET_VSYNC=auto (the default) mailbox, else immediate (3); cemu: Cemu's VSync setting;
++	// immediate / fifo / mailbox: that one. Why mailbox: a present never waits for the display (fifo's present waits for a vblank, and
++	// presents faster than the display queue up behind each other: a frame of added display latency each, and the waits throttle the
++	// game's pass chain, which undoes a catch-up), the newest finished frame is shown at each vblank (a catch-up's extra frame is
++	// simply not shown), and no tearing (immediate's, the fallback where the surface has no mailbox). The emulated vsync (0186's clock,
++	// the host's 60) doesn't depend on it; logs0209's host had fifo (Cemu's "match emulated display"), its guest immediate (VSync off)
++	static bool NetplayRunForVsync()
++	{
++		const char* m = Setting("CEMU_SMASH4_NET");
++		if (m && (IEq(m, "host") || IEq(m, "join") || IEq(m, "online")))
++			return true;
++		const char* role = Setting("CEMU_SMASH4_NET_FRIENDS_ROLE");
++		const char* fp = Setting("CEMU_SMASH4_NET_FRIENDS_PROBE");
++		const char* rm = Setting("CEMU_SMASH4_ROOM_MATCH");
++		return role && *role && fp && std::atoi(fp) >= 7 && !(rm && IEq(rm, "pia"));
++	}
+ 	int VsyncOverride()
+ 	{
+-		return ParseVsync(Setting("CEMU_SMASH4_VSYNC"));
++		const int v = ParseVsync(Setting("CEMU_SMASH4_VSYNC"));
++		if (v != -1 || !NetplayRunForVsync())
++			return v;
++		const char* n = Setting("CEMU_SMASH4_NET_VSYNC");
++		if (!n || !*n || IEq(n, "auto"))
++			return 3;
++		if (IEq(n, "cemu"))
++			return -1;
++		const int e = ParseVsync(n);
++		return e >= 0 ? e : 3;                        // (not a choice: auto's)
+ 	}
+ 	bool DisplayProbeOn()
+ 	{
+@@ -21476,6 +21749,13 @@ namespace Smash4Probe
+ 		{
+ 			return NcPace(stretch);
+ 		}
++		bool ClockLag(double& framesBehind) override { return NcClockLag(framesBehind); }   // 0212
++		bool ClockCatchUp(bool local) override { return NcCatchUp(local); }
++		void ClockRebase() override { NcClockRebase(); }
++		void OwnPaced(float ahead, bool haveLag, double lag, float stretch, double waitedMs, int catchUp, bool made) override
++		{
++			NcOwnPaced(ahead, haveLag, lag, stretch, waitedMs, catchUp, made);
++		}
+ 		bool HeldSave(int f, Smash4Net::Token& token, uint32_t& checksum) override
+ 		{
+ 			const uint64 sp = (uint64)(s_netF0 + f + 1);
+@@ -21815,6 +22095,8 @@ namespace Smash4Probe
+ 			DpLog(when);                              // 0143
+ 			RbCdLog(when);                            // 0145
+ 		}
++		if (Smash4Net::IsPeer(s_netCfg.kind))
++			NcOwnLog(when, s_net.Active() ? &s_net.GetStats() : nullptr, s_netCfg.pace ? Smash4Net::PaceModeName(s_netCfg.paceMode) : "off");   // 0212
+ 	}
+ 
+ 	// 0137: CEMU_SMASH4_NET_DELAY=auto: the input delay raised to the one-way trip's frames; 0138: at the session's first boundary with a
+@@ -27159,6 +27441,7 @@ namespace Smash4Probe
+ 		s_netResHeapAt = 0;
+ 		s_netSt = RbNetStats();
+ 		s_netHist.clear();                            // 0127
++		NcOwnSessionStart();                          // 0212
+ 	}
+ 
+ 	// CEMU_SMASH4_NET (=stress, host, join or replay), CEMU_SMASH4_NET_CHECK (stress: 1 - 12, 4), CEMU_SMASH4_NET_WINDOW (0 - 8; stress 4,
+@@ -27343,8 +27626,17 @@ namespace Smash4Probe
+ 			if (const char* sm = Setting("CEMU_SMASH4_NET_SIM"); sm && *sm && !Smash4Net::SimLink::Parse(sm, s_netCfg.sim))
+ 				Log("[net] CEMU_SMASH4_NET_SIM={}: not latency_ms,jitter_ms,loss_percent; no simulated link", sm);
+ 			s_netCfg.simSeed = k == Kind::Join ? 2 : 1;
+-			if (const char* pa = Setting("CEMU_SMASH4_NET_PACE"); pa && (IEq(pa, "0") || IEq(pa, "off")))
+-				s_netCfg.pace = false;
++			// 0212: CEMU_SMASH4_NET_PACE=own (the default: each PC its own 60, the one behind catches up), even (0186's: the side ahead
++			// slows), off
++			if (const char* pa = Setting("CEMU_SMASH4_NET_PACE"); pa && *pa)
++			{
++				Smash4Net::PaceMode pm = Smash4Net::PaceMode::Own;
++				if (!Smash4Net::ParsePaceMode(pa, pm))
++					Log("[net] CEMU_SMASH4_NET_PACE={}: not own, even or off; own", pa);
++				s_netCfg.paceMode = pm;
++				s_netCfg.pace = pm != Smash4Net::PaceMode::Off;
++			}
++			s_ncCatchSetting = -1;                    // 0212: CEMU_SMASH4_NET_CATCHUP read again
+ 			if (ParseEnv("CEMU_SMASH4_NET_WAIT", v) && v)
+ 				s_netCfg.barrierTimeoutMs = std::min<uint32>(v, 3600) * 1000;
+ 			s_netLocalAuto = true;
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index d8ca5f87..7136dd20 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -263,7 +263,7 @@ namespace Smash4Probe
+ 	// OnSwapchain: the main window's swapchain was made (a line saying what it is: the probe log has it at its start, or when it comes).
+ 	// DisplayProbeOn: the probe is active (the measures below are wanted). OnLatteSwap: Latte's HLE swap (LatteRenderTarget_itHLESwapScanBuffer)
+ 	// starts. OnHostPresent: the TV's present done (VulkanRenderer::SwapBuffer's parts; OpenGL: GLCanvas_SwapBuffers only)
+-	int VsyncOverride();
++	int VsyncOverride();               // patch 0212: also 3, a netplay run's default: mailbox, else immediate (CEMU_SMASH4_NET_VSYNC)
+ 	int ParseVsync(const char* value);
+ 	// patch 0186 (run 129): netplay's even frame clock (CEMU_SMASH4_NET_CLOCK). NetClockHostVblank: the display's vblank
+ 	// (LatteTiming_NotifyHostVSync), measured; true while the even clock signals the emulated vsync (the vblank then signals nothing).

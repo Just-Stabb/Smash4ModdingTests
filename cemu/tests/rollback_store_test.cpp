@@ -153,7 +153,9 @@
 // 0211: the hits' inputs noted (TestHitLog0211: the hooks htHit / htGeo driven as the game reaches them: the displaced stw / stwu,
 // the HT / HG lines after a frame's G line, other threads, no session, the caps, unreadable pointers, the recent frames at a desync, the
 // session's count, the install's words, the setting off).
-// Build and run against a Cemu tree with patches 0101-0211 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0212: each PC its own 60 (TestOwnClock0212: CEMU_SMASH4_NET_PACE, the netplay present mode, the catch-up's extra vsync between two regular
+// ones, the lag meter, the window's wait line and the 600-frame line).
+// Build and run against a Cemu tree with patches 0101-0213 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -5269,6 +5271,7 @@ static void GameSetup(Smash4Net::Kind kind, uint64 frames, const Smash4Net::SimL
 	s_netCfg.simSeed = kind == Kind::Join ? 2 : 1;
 	s_netCfg.barrierTimeoutMs = 8000;
 	s_netCfg.stallTimeoutMs = 3000;
+	s_netCfg.paceMode = Smash4Net::PaceMode::Even;    // 0212: the game sides have no vsync for own pacing's catch-ups: 0186's, as before
 	s_netCfg.recordPath = kind == Kind::Host ? rec : "";
 	s_netReplayPath = rec;
 	s_netReach = 6;
@@ -9553,7 +9556,9 @@ static void TestNetSettings()
 		setenv("CEMU_SMASH4_VSYNC", "mailbox", 1);
 		CHECK(Smash4Probe::VsyncOverride() == 2);
 		unsetenv("CEMU_SMASH4_VSYNC");
+		setenv("CEMU_SMASH4_NET_VSYNC", "cemu", 1);   // 0212: (netplay is on here: its default present mode is TestOwnClock0212's)
 		CHECK(Smash4Probe::VsyncOverride() == -1);
+		unsetenv("CEMU_SMASH4_NET_VSYNC");
 	}
 	// 0139: Orca's table (ORCA.md: RTT 30 -> 1, 60 -> 1, 100 -> 2, 120 -> 2, 166 -> 4, 200 -> 5, 300 -> 6), floor 1, cap 6, margin 1.75; run 82's
 	// round trips (161 - 204 ms) give 4 - 5 (run 82: 5 - 7); margin 0 is 0137's rule
@@ -31898,6 +31903,178 @@ static void TestHitLog0211()
 		"frames at a desync, the session's count; the install's words, the setting off\n");
 }
 
+// 0212 (logs0209: the host under 60 for the guest's lost frames): each PC its own 60 in the probe: CEMU_SMASH4_NET_PACE (own the default,
+// even, off), the netplay present mode (CEMU_SMASH4_NET_VSYNC: auto's mailbox / immediate, cemu, a present mode; CEMU_SMASH4_VSYNC first;
+// none outside netplay), the catch-up's extra emulated vsync (regular vsyncs from the test as Cemu's timer would signal them: one extra
+// between two of them, one per period, the regular ones counted apart; two waiting at most; CEMU_SMASH4_NET_CATCHUP=off), the lag meter
+// (a vsync lost: a frame behind; the base again), the window's wait line and the 600-frame line
+static void TestOwnClock0212()
+{
+	const std::string lp = "net_own_0212.log";
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	const char* names[] = { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_PACE", "CEMU_SMASH4_NET_VSYNC", "CEMU_SMASH4_VSYNC", "CEMU_SMASH4_NET_CATCHUP",
+		"CEMU_SMASH4_NET_FRIENDS_ROLE", "CEMU_SMASH4_NET_FRIENDS_PROBE", "CEMU_SMASH4_ROOM_MATCH" };
+	std::vector<std::pair<std::string, std::string>> saved;
+	for (const char* n : names)
+		if (const char* v = getenv(n))
+			saved.push_back({ n, v });
+	for (const char* n : names)
+		unsetenv(n);
+	// the setting
+	setenv("CEMU_SMASH4_NET", "host", 1);
+	const char* paces[] = { nullptr, "own", "Even", "symmetric", "off", "0", "fast" };
+	const Smash4Net::PaceMode want[] = { Smash4Net::PaceMode::Own, Smash4Net::PaceMode::Own, Smash4Net::PaceMode::Even, Smash4Net::PaceMode::Even,
+		Smash4Net::PaceMode::Off, Smash4Net::PaceMode::Off, Smash4Net::PaceMode::Own };
+	for (int i = 0; i < 7; i++)
+	{
+		if (paces[i])
+			setenv("CEMU_SMASH4_NET_PACE", paces[i], 1);
+		else
+			unsetenv("CEMU_SMASH4_NET_PACE");
+		Rb_ReadSettings();
+		RbNetReadSettings();
+		CHECK(s_netCfg.paceMode == want[i] && s_netCfg.pace == (want[i] != Smash4Net::PaceMode::Off));
+	}
+	unsetenv("CEMU_SMASH4_NET_PACE");
+	// the present mode
+	CHECK(Smash4Probe::VsyncOverride() == 3);
+	setenv("CEMU_SMASH4_NET_VSYNC", "cemu", 1);
+	CHECK(Smash4Probe::VsyncOverride() == -1);
+	setenv("CEMU_SMASH4_NET_VSYNC", "fifo", 1);
+	CHECK(Smash4Probe::VsyncOverride() == 1);
+	setenv("CEMU_SMASH4_NET_VSYNC", "Immediate", 1);
+	CHECK(Smash4Probe::VsyncOverride() == 0);
+	setenv("CEMU_SMASH4_NET_VSYNC", "sometimes", 1);
+	CHECK(Smash4Probe::VsyncOverride() == 3);
+	setenv("CEMU_SMASH4_VSYNC", "fifo", 1);           // 0143's setting first
+	CHECK(Smash4Probe::VsyncOverride() == 1);
+	unsetenv("CEMU_SMASH4_VSYNC");
+	unsetenv("CEMU_SMASH4_NET_VSYNC");
+	unsetenv("CEMU_SMASH4_NET");
+	CHECK(Smash4Probe::VsyncOverride() == -1);       // not netplay: Cemu's own
+	setenv("CEMU_SMASH4_NET_FRIENDS_ROLE", "guest", 1);
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "9", 1);
+	CHECK(Smash4Probe::VsyncOverride() == 3);        // the With Friends room's rollback match
+	setenv("CEMU_SMASH4_ROOM_MATCH", "pia", 1);
+	CHECK(Smash4Probe::VsyncOverride() == -1);       // its own P2P match: not ours
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "6", 1);
+	unsetenv("CEMU_SMASH4_ROOM_MATCH");
+	CHECK(Smash4Probe::VsyncOverride() == -1);
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_ROLE");
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+
+	// the extra vsync
+	s_rbSession = true;
+	s_titleGone = false;
+	s_ncCatchSetting = -1;
+	s_ncRegTicks = 0;
+	s_ncLastRegNs = 0;
+	s_ncExtraWanted = 0;
+	CHECK(!NcCatchUp(true));                          // no vsync seen yet: nothing to put one between
+	const double P = 1000.0 / 60.0;
+	auto regular = [&](int n) {
+		const auto t0 = std::chrono::steady_clock::now();
+		for (int i = 1; i <= n; i++)
+		{
+			std::this_thread::sleep_until(t0 + std::chrono::microseconds((sint64)(P * 1000 * i)));
+			LatteTiming_signalVsync();
+		}
+	};
+	regular(30);
+	const uint64 ticks0 = s_ncRegTicks, fired0 = s_ncExtraFired, sig0 = g_ncSignals;
+	CHECK(ticks0 == 30 && s_ncPeriodNs.load() > 15000000 && s_ncPeriodNs.load() < 18500000);
+	{
+		std::unique_lock _l(s_ncMu);
+		s_ncVsyncs.Reset();
+	}
+	std::thread feeder([&] { regular(40); });
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(NcCatchUp(true));
+	std::this_thread::sleep_for(std::chrono::milliseconds(150));
+	CHECK(NcCatchUp(false) && NcCatchUp(false));     // two at once: one each period
+	feeder.join();
+	const uint64 ticks1 = s_ncRegTicks, fired1 = s_ncExtraFired, sig1 = g_ncSignals;
+	uint64 shortOnes = 0, vsCount = 0, under4 = 0;
+	{
+		std::unique_lock _l(s_ncMu);
+		vsCount = s_ncVsyncs.count;
+		shortOnes = (uint64)std::llround(s_ncVsyncs.Share(0, 12.0) * vsCount);
+		under4 = s_ncVsyncs.max > 0 ? (uint64)std::llround(s_ncVsyncs.Share(0, 8.0) * vsCount) : 0;
+	}
+	printf("0212: the catch-up's vsyncs: %llu regular, %llu extra (asked %llu, late %llu); intervals under 12 ms %llu of %llu\n",
+		(unsigned long long)(ticks1 - ticks0), (unsigned long long)(fired1 - fired0), (unsigned long long)s_ncExtraAsked.load(),
+		(unsigned long long)s_ncExtraLate.load(), (unsigned long long)shortOnes, (unsigned long long)vsCount);
+	CHECK(ticks1 - ticks0 == 40);                     // the regular ones counted apart
+	CHECK(fired1 - fired0 == 3 && sig1 - sig0 == 43 && s_ncExtraWanted == 0);
+	CHECK(shortOnes == 6 && under4 == 0);             // each extra half a period after a regular one (8.33 ms each side), one a period
+	// two waiting: no third
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));   // (no regular vsync for 4 periods: the thread fires none)
+	s_ncExtraWanted = 2;
+	CHECK(!NcCatchUp(true));
+	s_ncExtraWanted = 0;
+	// off
+	setenv("CEMU_SMASH4_NET_CATCHUP", "off", 1);
+	s_ncCatchSetting = -1;
+	CHECK(!NcCatchUp(true));
+	unsetenv("CEMU_SMASH4_NET_CATCHUP");
+	s_ncCatchSetting = -1;
+
+	// the lag meter: steady (the pass 2 ms after its vsync), then a vsync lost (a tick more for each frame): a frame behind; the base again
+	{
+		const sint64 now = NowNs();
+		s_ncPeriodNs = 16666667;
+		NcClockRebase();
+		double lag = -1;
+		for (int f = 0; f < 12; f++)
+		{
+			s_ncRegTicks = 500 + f + (f >= 9 ? 1 : 0);
+			s_ncLastRegNs = now - 2000000;
+			s_frame = 1000 + f;
+			NcLagSample(now);
+			if (f == 8)
+				CHECK(NcClockLag(lag) && std::fabs(lag) < 0.01);
+		}
+		CHECK(NcClockLag(lag) && std::fabs(lag - 1.0) < 0.01);
+		NcClockRebase();
+		CHECK(!NcClockLag(lag));
+	}
+
+	// the lines
+	s_sessionIndex = 7;
+	s_frame = 1200;
+	NcOwnSessionStart();
+	NcOwnPaced(-0.9f, true, 1.0, 0.f, 0, 1, true);
+	NcOwnPaced(-0.9f, true, 0.0, 0.f, 0, 2, true);
+	NcOwnPaced(-0.9f, true, 0.0, 0.f, 0, 2, false);
+	NcOwnPaced(6.4f, true, 0.0, 0.02f, 4.3, 0, false);
+	NcOwnPaced(3.1f, true, 0.0, 0.018f, 0, 0, false);
+	Smash4Net::Stats st;
+	st.paced = 2;
+	NcOwnLog("every 600 frames:", &st, Smash4Net::PaceModeName(Smash4Net::PaceMode::Own));
+	s_rbSession = false;
+	s_ncStop = true;                                  // (the extra vsync's thread ends)
+	std::this_thread::sleep_for(std::chrono::milliseconds(80));
+	CHECK(!s_ncExtraThreadOn);
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find("[net] CEMU_SMASH4_NET_PACE=fast: not own, even or off; own") != std::string::npos);
+	CHECK(all.find("[net] 0212: session 7 frame 1200: the window: waited 4.3 ms for the other PC's input (GekkoNet won't predict further; "
+		"this PC 6.40 frames ahead); its clock now 2.0 % longer until the waits stop (wait 1 of the session)") != std::string::npos);
+	CHECK(all.find("[net] every 600 frames: session 7 frame 1200: 0212: pacing own (0212: each PC its own 60): frames stretched 2 (this PC slowed: "
+		"only at the window), catch-up frames 2 (this PC's own frames behind its clock 1, GekkoNet's frames behind 1; asked for and not made 1)") !=
+		std::string::npos);
+	CHECK(all.find("frames behind its own clock now 0.00 (at most 1.00); GekkoNet's frames ahead now 3.10 (least -0.90, most 6.40); waits at the "
+		"window 1 (4.3 ms, the longest 4.3 ms; the clock lengthened on 2 frames, 1.8 % now); paced frames 5") != std::string::npos);
+	if (s_fail)
+		printf("%s\n", all.c_str());
+	for (auto& kv : saved)
+		setenv(kv.first.c_str(), kv.second.c_str(), 1);
+	std::remove(lp.c_str());
+	printf("0212: the pacing setting, the netplay present mode, the extra vsync (one a period between two regular ones), the lag meter, the lines\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -32502,6 +32679,7 @@ int main()
 	TestItemPin0208();                                   // 0208
 	TestMusic0209();                                     // 0209
 	TestHitLog0211();                                    // 0211
+	TestOwnClock0212();                                  // 0212
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

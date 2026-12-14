@@ -3842,7 +3842,9 @@ simulation frame) are agreed at the barrier. A desync writes both checksums, the
 | `CEMU_SMASH4_VSYNC` | `immediate` / `off` / `0`, `fifo` / `on` / `1`, `mailbox` / `2`; unset: Cemu's VSync setting | 0143: the Vulkan present mode of the swapchains (`fifo` with Cemu's queue limit of 1, the others none) instead of the one Cemu's VSync setting picks; one the surface doesn't offer: Cemu's own (logged). The game's pacing stays the setting's (Cemu's timer, or the display's vblank with "match emulated display"). Other values: logged, Cemu's own. Not read by OpenGL |
 | `CEMU_SMASH4_NET_WINDOW` | 0 - 8, default 6 for a game session | GekkoNet's prediction window; the save ring follows it (0 before `RB_FROM`, during the attribution and near a busy save point: GekkoNet waits instead) |
 | `CEMU_SMASH4_NET_SIM` | `latency_ms,jitter_ms,loss_percent`, unset | the simulated link for what this side sends (set on both for each way) |
-| `CEMU_SMASH4_NET_PACE` | on (default), `off` / `0` | frame-advantage pacing |
+| `CEMU_SMASH4_NET_PACE` | `own` / `on` / `1` (default), `even` / `symmetric`, `off` / `0` | the frame pacing; 0212: `own`: each PC keeps its own 60 (the one behind catches up with an extra vsync, the one ahead is never slowed; only GekkoNet's window makes it wait, its clock stretched there); `even`: 0186's (the side ahead slows); `off`: none |
+| `CEMU_SMASH4_NET_CATCHUP` | `on` (default), `off` / `0` | 0212, with `own`: the extra emulated vsync that lets a PC behind catch up |
+| `CEMU_SMASH4_NET_VSYNC` | `auto` (default), `cemu`, `immediate`, `fifo`, `mailbox` | 0212, netplay with `CEMU_SMASH4_VSYNC` unset: the present mode; auto: mailbox, else immediate; cemu: Cemu's VSync setting |
 | `CEMU_SMASH4_NET_LOCAL_PAD` | `auto` (default), `none`, `vpad0`, `kpad0` - `kpad6` | this side's pad; auto: the replayed tape's most pressed pad, else the first pad Cemu has a controller on |
 | `CEMU_SMASH4_NET_PADS` | `same` (default), `remap` | 0147: `same`: both sides' players on their own pads as before (the two sides on one pad refused); `remap`: each side's own pad plays its own port and the stand-in plays the other side's (two PCs, both on Controller 1); both hellos must say it; a replay plays on its host's layout |
 | `CEMU_SMASH4_NET_OTHER_PAD` | `auto` (default), `vpad0`, `kpad0` - `kpad6` | 0147, with `remap`: the stand-in pad for the other side's player; auto: the first pad Cemu has a controller on that isn't this side's own. Its controller type must be the other side's own controller's ("Wii U Pro Controller" on both) |
@@ -10817,6 +10819,137 @@ hit hooked), the setting off. `compare_checksums_test.py`'s `test_hits_compared`
 on cross_f v288, be400445 and edbe403f); `check_loaded_words.py`: 0 ERROR. The hello is unchanged (`0101-0206`); one PC with 0211
 plays with one without (the lines are only that PC's). `SMASH4_PATCH_LAST` is left as 0209's (the workflow sets it from
 patches-applied.txt); the next build record bumps it.
+
+### 0212: each PC keeps its own 60 fps in netplay (the host held under 60 by the guest's lost frames; `CEMU_SMASH4_NET_PACE`)
+
+The user: "The frame rate should stay at 60fps for the host, even if the guest can't keep 60fps", then "The guest should also be
+able to stay at 60fps, even if the host can't". So the rule is the same for both PCs: neither one slows its own frames because the
+other is behind. Each PC keeps its even 60 Hz while it can. A PC that falls behind, host or guest, catches up on its own side. A PC
+that is ahead keeps running at 60 and predicts (and rolls back) within GekkoNet's window, as before. Only the window can make the
+faster PC wait. That is made rare and smooth, and it is logged.
+
+**How pacing worked before 0212 (0125, 0186).** `Session::Pace` (`Smash4Net.cpp`, called at the end of every live boundary in
+`Session::AtBoundary`) reads GekkoNet's frames ahead (`GameSession::FramesAhead`: the average over the last 26 frames of
+(local advantage - remote advantage) / 2; local advantage = the current frame - the last frame received from the other PC + the
+delay). With 0186's even clock in force, `Smash4Net::ClockPacer` (`Smash4Net.h`) made the PC that was 0.6 or more frames ahead run its
+clock 1.5 % slower until it was 0.2 or less ahead, and held a whole frame at 2.5 ahead for 120 frames. `Game::PaceClock` ->
+`RbNetGame::PaceClock` -> `NcPace` (`Smash4Probe.cpp`) set `s_ncStretch`, and the clock thread (`NcThreadMain`, `FrameClock`) took it.
+Off the clock, 0125's sleep in the step was used. The rule was symmetric, so whichever PC was ahead slowed down. In logs0209 the guest
+lost frames: its 1 - 2 frame rollback batches took 12 - 16.7 ms, each cost a late present, and it lost about 3 - 4 vsyncs per 600
+frames (603 - 604 emulated vsyncs per 600 frames). So the host was always "ahead", and its clock was lengthened on 323 of 599 frames
+(about 59 - 59.9 fps).
+
+**What 0212 does (`CEMU_SMASH4_NET_PACE=own`, the default; `Smash4Net::OwnPacer`, `Session::PaceOwn`):**
+- **The PC ahead is never slowed.** No stretch and no hold for frame advantage, at any size within the window.
+- **The PC behind catches up on its own.** One extra emulated vsync goes in half a period after a regular one
+  (`Smash4Net::ExtraVsyncAt`; its own thread, `NcExtraThreadMain`; at most one per period, at most two waiting). Signals go through
+  `LatteTiming_signalVsync` like every other vsync, which now takes one signal at a time (a mutex). The game's main loop then runs
+  one more whole pass in that period: the step, the draw side, the save and the boundary. That is the same code and the same
+  simulation; only the timing of the frame changes. Nothing is skipped in the pass. Its present is made as usual, and the display shows
+  the newer frame (see VSync below). Two signals ask for a catch-up:
+  - *local*: the PC's own frames behind its own clock (`ClockLagMeter`). At each live pass's start the probe compares the regular
+    vsyncs counted so far (plus the share of the period since the last one) with the frame number. The base is the mean of 8 samples,
+    and the lag is the lowest of the last 3 minus the base, so a single late pass is not counted. A pass that lost its vsync shows as
+    1.0 within 3 frames, and the frame comes back about 5 frames after it was lost, before the other PC's rollbacks grow. A local
+    catch-up that doesn't bring the frame back (the PC can't run faster just then) pauses local ones for 30, 60, ... up to 240 frames.
+  - *net*: GekkoNet's frames ahead at -0.75 or lower (slow drift: the two clocks' rates, the start's phase). The catch-ups already
+    made but not yet in GekkoNet's 26-frame average (half over 26 frames, half over 26 frames a round trip later) are counted against
+    it, so one drift of a frame gets one catch-up, not several.
+  - Catch-ups are at least 2 frames apart (at most one extra frame per two display frames), and none happen while at the window.
+- **The window (the only wait).** GekkoNet won't predict more than its window (6 frames). When the faster PC reaches that, its
+  boundary waits for the other PC's input (`waitedMs`, measured in `AtBoundary`). Each such wait makes its clock 2 % longer (at most
+  50 %, 40 frames a second). The stretch stays while GekkoNet still has this PC 1.5 or more frames ahead, is reduced by 0.2 % a frame
+  below that, and by 2 % a frame once the PC is 0.25 or less ahead. So beside a PC that really can't keep 60, the other runs evenly at
+  about its rate instead of in bursts between whole-frame waits. The stretch is kept only while the last wait is under 300 frames
+  old, and a wait in the session's first 26 paced frames (its start) doesn't stretch. In the model below (the guest at 48 fps), the
+  host has about 100 waits in 60 s (0.7 s in all, the longest 25 ms), against 2778 waits (25 s) without the stretch. Each wait is logged: the first 20 of a
+  session, then every 50th.
+- **Nothing on the input path changes.** No input is held back and no frame of delay or buffering is added. The delay, the window,
+  0143's late input and the auto delay's rule are as before. No host time reaches the game's logic: an extra vsync only starts a
+  pass earlier, and the pass reads its inputs and runs exactly as a regular one.
+
+**The window: kept at 6.** It is in the hello, so changing it would stop pairing. The cost of a rollback at the window decides it.
+Measured from logs0209, session 1, frame 1800 (0065's / 0060's lines), re-running one frame costs draw side + step + save: on the host
+1.37 + 1.22 + 0.58 = about 3.2 ms (restore about 1.3 ms); on the guest 2.78 + 2.30 + 1.16 = about 6.2 ms (restore about 2.5 ms).
+A live pass's logic is busy about 3.0 ms on the host and 5.0 ms on the guest, with the rest of the frame spent waiting for the draw. In the logs a
+batch fits without a late present up to about 10 - 11 ms: up to 3 frames on the host, only 1-frame batches on the guest. A batch at
+the window's edge (6 frames) takes about 20 ms on the host and 40 ms on the guest, so each would lose one or two vsyncs. A bigger
+window would only allow longer batches that lose more frames, so it stays 6. With own pacing a PC that is level predicts 0 - 2
+frames (one-way time + frames ahead - delay), so most batches stay at 1 - 2 frames.
+
+**VSync for netplay (`CEMU_SMASH4_NET_VSYNC`).** In a netplay run (`CEMU_SMASH4_NET` host / join / online, or the With Friends
+room's rollback match) with `CEMU_SMASH4_VSYNC` unset, the default (`auto`) is the **mailbox** present mode, or **immediate** if the
+surface doesn't offer mailbox. Mailbox never blocks the render thread and keeps no queue: each vblank shows the newest finished frame,
+with no tearing. A catch-up's extra frame (two presents in one display period) then costs nothing, while fifo would queue it and
+block the render thread on the next present (a lost vsync, the thing being fixed). logs0209's host ran fifo ("match emulated display",
+2 images, a 160 Hz display) and its guest immediate (Cemu's VSync off). Only the present mode changes. The game's pacing is still the
+emulated vsync: 0186's even clock, or a 60 Hz display's vblanks with "match emulated display". `cemu`: Cemu's VSync setting as
+before; `immediate` / `fifo` / `mailbox`: that one. `CEMU_SMASH4_VSYNC` (0143) still wins when set. The swapchain line says which mode
+was used ("Smash 4 (0212): netplay: present mode mailbox").
+
+**The guest's worst saves (item 5: reported, not changed).** In logs0209 the guest's longest live saves (15 - 25 ms, the host's about
+10) come once per match, in the first 600-frame window of all 29 sessions: the countdown, around 0186's attribution sample (frames
+120 - 122, `CEMU_SMASH4_RB_ATTRIB_AT=120` in the F6 bats). That is before corrections open (frame 288), so no rollback depends on
+them. Taking the attribution out of netplay bats (or moving it after the countdown) would remove them. Nothing in play needs it.
+
+**Settings.**
+- `CEMU_SMASH4_NET_PACE`: `own` / `on` / `1` (the default: each PC its own 60), `even` / `symmetric` (0186's: the side ahead slows,
+  as before 0212), `off` / `0` (no pacing). Other values: logged, own.
+- `CEMU_SMASH4_NET_CATCHUP`: `on` (default) / `off` (no extra vsyncs: own pacing then only never slows, and a PC behind stays behind
+  until the window holds the other).
+- `CEMU_SMASH4_NET_VSYNC`: `auto` (default: mailbox, else immediate) / `cemu` / `immediate` / `fifo` / `mailbox` (netplay only).
+
+**The logs** (`smash4_probe.log`, both PCs):
+- Every 600 frames and at the session's end: `[net] every 600 frames: session S frame F: 0212: pacing own (0212: each PC its own 60):
+  frames stretched N (this PC slowed: only at the window), catch-up frames N (this PC's own frames behind its clock L, GekkoNet's
+  frames behind G; asked for and not made R), extra vsyncs fired N (asked for in the session A, woke late W); frames behind its own
+  clock now X (at most Y); GekkoNet's frames ahead now A (least B, most C); waits at the window N (T ms, the longest M ms; the clock
+  lengthened on N frames, P % now); paced frames N`.
+- Each wait at the window: `[net] 0212: session S frame F: the window: waited X ms for the other PC's input (...)`.
+- The `[net]` session line's pacing part: `(0212: own pacing on N frames: catch-ups L for this PC's own lag, G for GekkoNet's frames
+  behind, R not made, M local ones that didn't take; waits at the window ...; frames behind its own clock ... at most; GekkoNet's
+  frames ahead A - B)`.
+- 0186's `[rb] ... 0186:` lines are unchanged. Their emulated vsyncs count every vsync, extra ones included, so a PC that caught up
+  shows a few 8.3 ms intervals there.
+
+**Compatibility.** Pacing is local, so nothing on the wire changes and the hello is not bumped. A 0212 PC pairs with a 0209 one. The
+0209 PC still slows when it is ahead (0186's rule) and the 0212 PC catches up when it is behind; both still play the same match.
+`SMASH4_PATCH_LAST` is left at 0209 here (0210 / 0211 are built in parallel; the build that folds them sets it).
+
+**What changes in Cemu:** `LatteTiming_signalVsync` takes one signal at a time (a function-local mutex: the extra vsync comes from
+its own thread beside the clock / display / timer thread). `SwapchainInfoVk::ChoosePresentMode` uses the netplay present mode.
+
+Checked here (0212):
+- `net_mapping_test.cpp`:
+  - `TestOwnPacer0212`: the setting, where the extra vsync goes, the lag meter (one late pass is no lag, a lost vsync is 1, the base
+    again), OwnPacer's choices (never slower ahead, a local catch-up at once and the backoff, one net catch-up per drift with what's
+    unseen, catch-ups not made are counted and asked again, the window's stretch up / kept / down).
+  - `TestOwnModel0212`: two PCs' main loops in 0.05 ms steps (vsyncs, passes that lose their vsync, GekkoNet's window and advantage
+    history, rollback batches at logs0209's costs). With either PC losing a frame in 40 (20 / 60 ms round trips, +-50 ppm, started
+    1.3 / 2.4 frames apart): the other PC is never stretched, never waits, and every frame is 16.67 ms; the one losing frames gets
+    them back (90 - 102 extra vsyncs for 90 - 102 lost) and the two stay 0.1 - 0.5 frames apart. With `even` the PC at 60 is
+    stretched on every frame (17.08 ms avg) and still loses 18 - 36 vsyncs or holds. With `off` both end up at 17.08 ms, the faster
+    one through 5-frame rollbacks. With a guest that can't keep 60 (48 fps): the host runs at the guest's rate, mostly 19 - 21 ms
+    frames, with the waits above.
+  - `TestPeersOwn0212`: two real GekkoNet game sessions paced `own` (every live frame through `PaceOwn` and the clock, a lag asked
+    back locally, stretched only at the window, the same states) and `off` (nothing paced). The older peer tests, and the store test's two-process
+    game sides (`GameSetup`), run `even` (their fake games have no vsync to catch up on).
+- `rollback_store_test.cpp` `TestOwnClock0212`: the setting (`own` default, `even`, `off`, a bad value), the netplay present mode
+  (auto 3 / cemu / an explicit mode / `CEMU_SMASH4_VSYNC` first / not netplay / the room's rollback match / its pia match), the extra
+  vsync (regular vsyncs from the test through `LatteTiming_signalVsync`: 3 extra among 40 regular ones, the regular ones counted
+  apart, 6 intervals under 12 ms and none under 8; two waiting at most; `CEMU_SMASH4_NET_CATCHUP=off`), the lag meter, the wait line
+  and the 600-frame line.
+
+What only a two-PC session can confirm (look in both PCs' `smash4_probe.log`):
+- The PC that doesn't lose frames: `0212: pacing own: frames stretched 0` in every 600-frame line, and 0186's emulated vsyncs `count
+  600` at 16.67 avg (logs0209's host: lengthened on 323 of 599).
+- The PC that loses frames: `catch-up frames` close to its lost vsyncs (0186's line: about 600 + the catch-ups per 600 frames), `frames
+  behind its own clock now` 0 - 1 (not growing), `extra vsyncs fired` = catch-ups made, `woke late` near 0; the presents (0186's
+  line) mostly within 16.17 - 17.17 ms. That the game's main loop runs one more pass on an extra vsync, without a catch-up step
+  suppressed (`[det]`) or a late present, is inferred from the pass's reading (0186) and modelled here, not yet seen.
+- `GekkoNet's frames ahead` within about -1 .. +2 on both PCs, no `the window: waited` lines in normal play, and rollbacks per 600
+  frames no higher than 0209's (host about 61, 1 - 3 frames).
+- The swapchain line: `present mode mailbox` (or immediate) on both PCs, no tearing.
 
 ## Updating the base
 

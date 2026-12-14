@@ -33,6 +33,11 @@
 // "match emulated display" ladder copied, on 60 / 120 / 144 / 165 / 240 Hz displays, against the even clock), a pass that runs late
 // against its vsync (the repeats), auto's choice, the pacing on the clock (Smash4Net::ClockPacer with GekkoNet's advantage history: level,
 // no hold, every frame even; 0125's holds); two real sessions paced through Game::PaceClock
+// 0212 (TestOwnPacer0212, TestOwnModel0212, TestPeersOwn0212; logs0209: the host under 60 for the guest's lost frames): each PC its own
+// 60 (CEMU_SMASH4_NET_PACE=own): OwnPacer's choices, the extra vsync's place, the lag meter; two PCs' main loops modelled (vsyncs, passes,
+// lost vsyncs, GekkoNet's window and advantage, rollback batches at logs0209's costs): the PC at 60 never slowed whichever loses frames,
+// the other catching up, 0186's even pacing slowing it, a PC that can't keep 60 (the window's waits spread by the stretch); two real
+// sessions paced own and off
 // Build and run: cemu/tests/run_net_mapping_test.sh CEMU_TREE GEKKONET_DIR (RB_TEST_ASAN=1: AddressSanitizer and UBSan)
 #include "Cafe/Smash4/Smash4Net.h"
 #include "gekkonet.h"
@@ -615,6 +620,32 @@ struct PeerGame : Game
 			clockStretched++;
 		return true;
 	}
+	// 0212: PaceMode::Own's hooks (own0212 on): a meter that shows a frame behind for 8 paced frames from lagFrom (counted in ClockLag
+	// calls), every catch-up made, each paced frame counted
+	bool own0212 = false;
+	uint64_t lagCalls = 0, lagFrom = 1000000, catchLocal = 0, catchNet = 0, rebases = 0, ownPaced = 0, ownStretched = 0;
+	bool ClockLag(double& lag) override
+	{
+		if (!own0212)
+			return false;
+		lagCalls++;
+		lag = lagCalls >= lagFrom && lagCalls < lagFrom + 8 ? 1.0 : 0.0;
+		return true;
+	}
+	bool ClockCatchUp(bool local) override
+	{
+		if (!own0212)
+			return false;
+		(local ? catchLocal : catchNet)++;
+		return true;
+	}
+	void ClockRebase() override { rebases++; }
+	void OwnPaced(float, bool, double, float stretch, double, int, bool) override
+	{
+		ownPaced++;
+		if (stretch > 0)
+			ownStretched++;
+	}
 
 	void SaveNow(int f)
 	{
@@ -784,6 +815,7 @@ static Config PeerConfig(Kind kind, const std::string& hello, const std::string&
 	c.barrierTimeoutMs = 5000;
 	c.stallTimeoutMs = 3000;
 	c.pace = true;
+	c.paceMode = PaceMode::Even;                     // 0212: the fake games have no clock to catch up on: 0186's pacing (TestPeersOwn0212: own)
 	c.hello = hello;
 	c.descriptor = desc;
 	c.recordPath = rec;
@@ -2933,6 +2965,500 @@ static void TestRoomPreset0189()
 		b.readyAfterStartMs[0]);
 }
 
+// ---- 0212 (logs0209: the host under 60 because the guest lost frames; the user: "The frame rate should stay at 60fps for the host, even
+// if the guest can't keep 60fps", "The guest should also be able to stay at 60fps, even if the host can't") ----
+// the policy's pieces: the setting, where the extra vsync goes, the lag meter, OwnPacer's choices (never slower for being ahead, a
+// local catch-up for a missed vsync, a net one for GekkoNet's frames behind with what's unseen, the window's stretch, the backoff)
+static void TestOwnPacer0212()
+{
+	PaceMode pm;
+	CHECK(ParsePaceMode("own", pm) && pm == PaceMode::Own && ParsePaceMode("ON", pm) && pm == PaceMode::Own && ParsePaceMode("1", pm) && pm == PaceMode::Own);
+	CHECK(ParsePaceMode("even", pm) && pm == PaceMode::Even && ParsePaceMode("Symmetric", pm) && pm == PaceMode::Even);
+	CHECK(ParsePaceMode("off", pm) && pm == PaceMode::Off && ParsePaceMode("0", pm) && pm == PaceMode::Off && !ParsePaceMode("fast", pm) && !ParsePaceMode(nullptr, pm));
+	CHECK(Config().pace && Config().paceMode == PaceMode::Own);
+	// the extra vsync: half a period after the last regular one; past three quarters, half a period after the next one
+	const double P = 1e9 / 60.0;
+	CHECK(std::fabs(ExtraVsyncAt(0, P, 1e6) - P / 2) < 1 && std::fabs(ExtraVsyncAt(0, P, 0.6 * P) - 0.6 * P) < 1);
+	CHECK(std::fabs(ExtraVsyncAt(0, P, 0.76 * P) - 1.5 * P) < 1);
+	// the meter: the base from 8 samples, the lag the least of the last 3 less it; one late pass alone is none; a lost vsync is one
+	{
+		ClockLagMeter m;
+		double lag = 0;
+		for (int f = 0; f < 8; f++)
+			m.Sample(100 + f + 0.1, f);
+		CHECK(m.Lag(lag) && std::fabs(lag) < 1e-9);
+		m.Sample(108 + 0.9, 8);                      // a late pass
+		CHECK(m.Lag(lag) && std::fabs(lag) < 1e-9);
+		for (int f = 9; f < 12; f++)
+			m.Sample(100 + f + 1 + 0.1, f);          // a vsync lost: a tick more for every frame from here
+		CHECK(m.Lag(lag) && std::fabs(lag - 1.0) < 1e-9);
+		m.Rebase();
+		CHECK(!m.Lag(lag) && m.rebases == 1);
+	}
+	// level: nothing; ahead (this PC the faster one): never slower, nothing
+	{
+		OwnPacer o;
+		for (int i = 0; i < 1000; i++)
+		{
+			const OwnPacer::Out a = o.Step(i < 500 ? 0.3f : 4.0f, true, 0.1, 0, 4);
+			CHECK(!a.catchUp && a.stretch == 0);
+		}
+		CHECK(o.catchLocal == 0 && o.catchNet == 0 && o.wallFrames == 0);
+	}
+	// a lost vsync (the own lag 1): a local catch-up at once, none again while the lag comes back; then none
+	{
+		OwnPacer o;
+		OwnPacer::Out a = o.Step(0, true, 1.0, 0, 4);
+		CHECK(a.catchUp && a.local);
+		o.Took(a, true);
+		for (int i = 0; i < 4; i++)
+			CHECK(!o.Step(0, true, i < 2 ? 1.0 : 0.0, 0, 4).catchUp);   // (the meter still shows it for a pass or two)
+		for (int i = 0; i < 100; i++)
+			CHECK(!o.Step(-0.2f, true, 0.0, 0, 4).catchUp);
+		CHECK(o.catchLocal == 1 && o.localMissed == 0 && o.backoff == 0);
+	}
+	// a lag that doesn't come back (this PC can't run faster): local catch-ups paused 30, then 60 frames
+	{
+		OwnPacer o;
+		uint64_t asked = 0;
+		for (int i = 0; i < 200; i++)
+		{
+			const OwnPacer::Out a = o.Step(0, true, 1.5, 0, 4);
+			if (a.catchUp && a.local)
+			{
+				asked++;
+				o.Took(a, true);
+			}
+		}
+		CHECK(o.localMissed >= 2 && asked <= 6 && o.backoff >= 60);
+	}
+	// GekkoNet's frames behind (the slow drift): one net catch-up, no second while its effect isn't in GekkoNet's average yet
+	{
+		OwnPacer o;
+		const float rtt = 4;
+		uint64_t asked = 0;
+		int catchAt = -1;
+		for (int i = 0; i < 120; i++)
+		{
+			// GekkoNet's average, modelled: -1.2, back by the catch-up's effect (half over 26 frames, half over 26 frames a round trip later)
+			float ahead = -1.2f;
+			if (catchAt >= 0)
+			{
+				const double age = i - catchAt;
+				ahead += (float)(0.5 * (std::min)(1.0, age / 26) + 0.5 * (std::min)(1.0, (std::max)(0.0, (age - rtt) / 26)));
+			}
+			const OwnPacer::Out a = o.Step(ahead, false, 0, 0, rtt);
+			if (a.catchUp)
+			{
+				CHECK(!a.local);
+				asked++;
+				o.Took(a, true);
+				if (catchAt < 0)
+					catchAt = i;
+			}
+		}
+		CHECK(asked == 1 && o.catchNet == 1 && catchAt == 0);
+		// not made (no clock): counted, asked again later
+		OwnPacer n;
+		const OwnPacer::Out a = n.Step(-2.0f, false, 0, 0, 4);
+		n.Took(a, false);
+		CHECK(a.catchUp && n.catchRefused == 1 && n.Step(-2.0f, false, 0, 0, 4).catchUp);
+	}
+	// the window: each wait 2 % more (50 % at most), kept while 1.5 frames ahead or more and the last wait under 300 frames old, given
+	// back 0.2 % a frame otherwise, 2 % once not ahead (0.25 or less); no catch-up while there; a wait in the first 26 frames: the start
+	{
+		OwnPacer o;
+		OwnPacer::Out a = o.Step(2.0f, true, 0, 120.0, 4);
+		CHECK(a.stretch == 0 && o.waits == 1);                          // the session's start
+		for (int i = 0; i < 29; i++)
+			o.Step(0, true, 0, 0, 4);
+		for (int i = 0; i < 3; i++)
+			a = o.Step(5.0f, true, 2.0, 3.0, 4);
+		CHECK(std::fabs(a.stretch - 0.06f) < 1e-6 && !a.catchUp && o.waits == 4 && std::fabs(o.waitMs - 129.0) < 1e-9);
+		for (int i = 0; i < 30; i++)
+			a = o.Step(5.0f, true, 0, 3.0, 4);
+		CHECK(std::fabs(a.stretch - 0.5f) < 1e-6);
+		for (int i = 0; i < 300; i++)
+			a = o.Step(2.0f, true, 0, 0, 4);
+		CHECK(std::fabs(a.stretch - 0.5f) < 1e-6 && !a.catchUp);        // still well ahead, a wait 300 frames ago: kept
+		a = o.Step(2.0f, true, 0, 0, 4);
+		CHECK(std::fabs(a.stretch - 0.498f) < 1e-6 && !a.catchUp);      // no wait for longer: given back
+		a = o.Step(1.0f, true, 0, 0, 4);
+		CHECK(std::fabs(a.stretch - 0.496f) < 1e-6 && !a.catchUp);
+		a = o.Step(0.1f, true, 0, 0, 4);
+		CHECK(std::fabs(a.stretch - 0.476f) < 1e-6 && !a.catchUp);
+		for (int i = 0; i < 100; i++)
+			a = o.Step(0, true, 0, 0, 4);
+		CHECK(a.stretch == 0 && o.wallFrames >= 33 + 303 + 22 && o.wallFrames <= 33 + 303 + 25);
+	}
+	printf("0212: the setting, the extra vsync's place, the lag meter, OwnPacer (never slower ahead, local / net catch-ups, the backoff, the window's stretch)\n");
+}
+
+// two PCs' main loops in 0.05 ms steps (OwnSim), each:
+//  - its emulated vsyncs: regular ones every period (its clock's rate, lengthened by the pacing's stretch: the window's with Own, the side
+//    ahead's with Even, which may also hold a whole one); with Own the extra one a catch-up asks for (Smash4Net::ExtraVsyncAt from the
+//    last regular one, one per period, as the probe's thread);
+//  - its passes: a pass starts at a vsync that finds the main loop waiting; one still busy loses that vsync (Cemu's: the frame a period
+//    late for good). The pass runs liveMs (dropMs every dropEvery-th: a long pass), then its boundary: GekkoNet's window (the next frame
+//    waits while the other PC's input for next - window hasn't come: sent at its pass's start, delay frames ahead, rttMs / 2 on the way),
+//    the pacing (GekkoNet's advantage history as PaceModel: the last 26 frames' local (frame - last received + delay) and remote
+//    advantages, the remote one as it came, rttMs / 2 old), then on one boundary in batchEvery a rollback batch: logs0209's cost, restore
+//    + the frames predicted x the re-run's (the host 1.3 + 3.17 ms a frame, the guest 2.5 + 6.24), the loop busy meanwhile;
+//  - its lag meter (ClockLagMeter) at each pass's start: the regular ticks and the period's share since the last, less the frame
+struct OwnSimSide
+{
+	// the PC
+	double liveMs = 4.0, restoreMs = 1.3, rerunMs = 3.17;
+	uint32_t batchEvery = 10, dropEvery = 0;
+	double dropMs = 22.0, rate = 1.0;               // rate: its clock's speed (1 + ppm)
+	bool catchUpOn = true;
+	uint32_t seed = 1;
+	// its state
+	double nextReg = 0, lastReg = -1, stretch = 0, extraAt = -1, firedAfter = -2;
+	bool holdNext = false;
+	int extraWanted = 0;
+	uint64_t regTicks = 0;
+	enum St { Idle, Pass, Window, Batch } st = Idle;
+	double busyEnd = 0, windowFrom = 0;
+	int frame = -1;
+	std::vector<double> starts;                     // each frame's pass start
+	std::vector<std::pair<double, double>> advs;    // (when, its local advantage): the other's remote one
+	double adv[26] = {}, radv[26] = {};
+	OwnPacer own;
+	ClockPacer even;
+	ClockLagMeter meter;
+	// what it did (from frame `from` on)
+	MsHisto iv{ IntervalBins() };                   // pass start to pass start (ms)
+	uint64_t extras = 0, lost = 0, waits = 0, batches = 0, stretched = 0, holds = 0, depthMax = 0;
+	double waitMs = 0, waitMaxMs = 0, batchMaxMs = 0;
+};
+struct OwnSimResult
+{
+	OwnSimSide s[2];
+	double gapAvg = 0, gapMax = 0, endTime = 0;
+};
+static OwnSimResult OwnSim(PaceMode mode, const OwnSimSide& a, const OwnSimSide& b, double rttMs, int frames, double bLateMs = 0,
+	int window = 6, int delay = 2, int from = 600)
+{
+	OwnSimResult r;
+	r.s[0] = a;
+	r.s[1] = b;
+	const double dt = 0.05, P = 1000.0 / 60.0, o = rttMs / 2;
+	for (int i = 0; i < 2; i++)
+		r.s[i].nextReg = P + (i == 1 ? bLateMs : 0);
+	double gapSum = 0;
+	uint64_t gapN = 0;
+	for (double t = 0;; t += dt)
+	{
+		if (r.s[0].frame >= frames && r.s[1].frame >= frames)
+		{
+			r.endTime = t;
+			break;
+		}
+		if (t > frames * P * 3)
+		{
+			CHECK(false);                           // (stuck)
+			break;
+		}
+		for (int i = 0; i < 2; i++)
+		{
+			OwnSimSide& me = r.s[i];
+			OwnSimSide& other = r.s[1 - i];
+			const bool counting = me.frame >= from && me.frame < frames;
+			bool vsync = false;
+			if (t >= me.nextReg)
+			{
+				me.lastReg = me.nextReg;
+				me.nextReg += P / me.rate * (1.0 + me.stretch);
+				if (me.holdNext)
+					me.holdNext = false;            // (Even's whole frame held: this vsync passes)
+				else
+				{
+					vsync = true;
+					me.regTicks++;
+				}
+			}
+			if (me.extraWanted > 0 && me.lastReg >= 0)
+			{
+				if (me.extraAt < 0 && me.lastReg != me.firedAfter)
+					me.extraAt = ExtraVsyncAt(me.lastReg, P, t);
+				if (me.extraAt >= 0 && t >= me.extraAt && t - me.lastReg >= 0.25 * P && t - me.lastReg <= 0.8 * P && me.lastReg != me.firedAfter)
+				{
+					vsync = true;
+					me.extraWanted--;
+					me.extraAt = -1;
+					me.firedAfter = me.lastReg;
+					if (counting)
+						me.extras++;
+				}
+				else if (me.extraAt >= 0 && t - me.lastReg > 0.8 * P)
+					me.extraAt = -1;            // (missed this period's: planned from the next regular one)
+			}
+			if (vsync && me.st != OwnSimSide::Idle && counting)
+				me.lost++;
+			if (vsync && me.st == OwnSimSide::Idle && me.frame < frames)
+			{
+				me.frame++;
+				if (me.frame > from && me.frame <= frames)
+					me.iv.Add(t - me.starts.back());
+				me.starts.push_back(t);
+				me.meter.Sample((double)me.regTicks + (std::min)(1.0, (t - me.lastReg) / (P / me.rate)), me.frame);
+				me.seed = me.seed * 1664525u + 1013904223u;
+				me.busyEnd = t + (me.dropEvery && me.frame % me.dropEvery == 0 ? me.dropMs : me.liveMs);
+				me.st = OwnSimSide::Pass;
+			}
+			if (me.st == OwnSimSide::Batch && t >= me.busyEnd)
+				me.st = OwnSimSide::Idle;
+			if ((me.st == OwnSimSide::Pass && t >= me.busyEnd) || me.st == OwnSimSide::Window)
+			{
+				if (me.st == OwnSimSide::Pass)
+					me.windowFrom = t;
+				const int next = me.frame + 1;
+				// the other PC's frames started by t - o, their inputs `delay` frames ahead: the last remote frame known
+				const int otherStarted = (int)(std::upper_bound(other.starts.begin(), other.starts.end(), t - o) - other.starts.begin()) - 1;
+				const int recv = otherStarted + delay;
+				if (next - recv > window && other.frame < frames)
+				{
+					me.st = OwnSimSide::Window;
+					continue;
+				}
+				const double waited = t - me.windowFrom;
+				const int predicted = (std::max)(0, next - recv);
+				if (counting)
+					me.depthMax = (std::max)(me.depthMax, (uint64_t)predicted);
+				const double local = next - recv + delay;
+				me.advs.push_back({ t, local });
+				double remote = 0;
+				for (size_t k = other.advs.size(); k-- > 0;)
+					if (other.advs[k].first <= t - o)
+					{
+						remote = other.advs[k].second;
+						break;
+					}
+				me.adv[next % 26] = local;
+				me.radv[next % 26] = remote;
+				double sl = 0, sr = 0;
+				for (int k = 0; k < 26; k++)
+					sl += me.adv[k], sr += me.radv[k];
+				const float ahead = (float)((sl - sr) / 26 / 2);
+				if (waited > 0 && counting)
+				{
+					me.waits++;
+					me.waitMs += waited;
+					me.waitMaxMs = (std::max)(me.waitMaxMs, waited);
+				}
+				me.stretch = 0;
+				if (mode == PaceMode::Own && me.frame >= 60)
+				{
+					if (me.own.frame == 0 || waited > 0)
+						me.meter.Rebase();
+					double lag = 0;
+					const bool haveLag = me.meter.Lag(lag);
+					const OwnPacer::Out po = me.own.Step(ahead, haveLag, lag, waited, (float)(rttMs / P));
+					if (po.catchUp)
+					{
+						const bool made = me.catchUpOn && me.extraWanted < 2;
+						if (made)
+						{
+							me.extraWanted++;
+							if (!po.local)
+								me.meter.Rebase();
+						}
+						me.own.Took(po, made);
+					}
+					me.stretch = po.stretch;
+				}
+				else if (mode == PaceMode::Even && me.frame >= 60)
+				{
+					const ClockPacer::Out po = me.even.Step(ahead);
+					me.stretch = po.stretch;
+					if (po.hold)
+					{
+						me.holdNext = true;
+						if (counting)
+							me.holds++;
+					}
+				}
+				if (me.stretch > 0 && counting)
+					me.stretched++;
+				// a rollback batch: the frames predicted re-run
+				me.seed = me.seed * 1664525u + 1013904223u;
+				if (me.batchEvery && me.frame > 30 && (me.seed >> 8) % me.batchEvery == 0 && predicted > 0)
+				{
+					const double batch = me.restoreMs + predicted * me.rerunMs;
+					me.busyEnd = t + batch;
+					me.st = OwnSimSide::Batch;
+					if (counting)
+					{
+						me.batches++;
+						me.batchMaxMs = (std::max)(me.batchMaxMs, batch);
+					}
+				}
+				else
+					me.st = OwnSimSide::Idle;
+			}
+		}
+		if (r.s[0].frame >= from && r.s[1].frame >= from && r.s[0].frame < frames && r.s[1].frame < frames)
+		{
+			const double g = std::fabs((double)r.s[0].frame - (double)r.s[1].frame);
+			gapSum += g;
+			gapN++;
+			r.gapMax = (std::max)(r.gapMax, g);
+		}
+	}
+	r.gapAvg = gapN ? gapSum / gapN : 0;
+	return r;
+}
+static const char* PaceWord(PaceMode m)
+{
+	return m == PaceMode::Own ? "own" : m == PaceMode::Even ? "even" : "off";
+}
+static void PrintSim(const char* what, PaceMode m, const OwnSimResult& r)
+{
+	for (int i = 0; i < 2; i++)
+	{
+		const OwnSimSide& s = r.s[i];
+		printf("0212 model: %s, pacing %s: PC %c: frames %s; stretched %llu, held %llu, extra vsyncs %llu, vsyncs lost %llu, waits at the window %llu "
+			"(%.1f ms, longest %.1f), batches %llu (longest %.1f ms), predicted at most %llu\n", what, PaceWord(m), i ? 'B' : 'A', s.iv.Text().c_str(),
+			(unsigned long long)s.stretched, (unsigned long long)s.holds, (unsigned long long)s.extras, (unsigned long long)s.lost,
+			(unsigned long long)s.waits, s.waitMs, s.waitMaxMs, (unsigned long long)s.batches, s.batchMaxMs, (unsigned long long)s.depthMax);
+	}
+	printf("0212 model: %s, pacing %s: frames apart avg %.2f, most %.0f\n", what, PaceWord(m), r.gapAvg, r.gapMax);
+}
+// A PC that loses frames, the other at its even 60: with Own the other is never slowed and the one losing them catches up; with Even (0186)
+// the other is slowed (logs0209's host); either PC (host or guest) the one losing them; then a PC that can't keep 60 at all: the other
+// waits at the window, its clock's stretch spreading the waits
+static void TestOwnModel0212()
+{
+	const double P = 1000.0 / 60.0;
+	const int N = 4200;                             // 70 s
+	OwnSimSide host, guest;
+	host.seed = 7;
+	guest.restoreMs = 2.5;
+	guest.rerunMs = 6.24;
+	guest.liveMs = 5.0;
+	guest.seed = 11;
+	struct Case
+	{
+		const char* what;
+		bool guestLoses;
+		double rtt, ppm, lateMs;
+	} cases[] = {
+		{ "the guest loses a frame in 40 (logs0209's batches), 20 ms round trip", true, 20, 0, 0 },
+		{ "the guest loses a frame in 40, 60 ms round trip, its clock 50 ppm slow, started 2.4 frames late", true, 60, -50, 2.4 * P },
+		{ "the host loses a frame in 40, 20 ms round trip", false, 20, 0, 0 },
+		{ "the host loses a frame in 40, 60 ms round trip, started 1.3 frames late", false, 60, 0, 1.3 * P },
+	};
+	for (const Case& c : cases)
+	{
+		OwnSimSide fast = host, slow = guest;
+		if (!c.guestLoses)
+			std::swap(fast.seed, slow.seed), slow.restoreMs = host.restoreMs, slow.rerunMs = host.rerunMs, slow.liveMs = host.liveMs;
+		slow.dropEvery = 40;
+		slow.dropMs = 22.0;
+		slow.rate = 1.0 + c.ppm * 1e-6;
+		const OwnSimSide& A = c.guestLoses ? fast : slow;   // A: the host (side 0)
+		const OwnSimSide& B = c.guestLoses ? slow : fast;
+		const int ia = c.guestLoses ? 0 : 1, ib = 1 - ia;   // the PC at 60, the one losing frames
+		const OwnSimResult own = OwnSim(PaceMode::Own, A, B, c.rtt, N, c.lateMs);
+		const OwnSimResult even = OwnSim(PaceMode::Even, A, B, c.rtt, N, c.lateMs);
+		const OwnSimResult off = OwnSim(PaceMode::Off, A, B, c.rtt, N, c.lateMs);
+		PrintSim(c.what, PaceMode::Own, own);
+		PrintSim(c.what, PaceMode::Even, even);
+		PrintSim(c.what, PaceMode::Off, off);
+		const OwnSimSide &keep = own.s[ia], &lose = own.s[ib];
+		// the PC at 60: never slowed, no wait, every frame on its vsync (16.67 ms), no frame lost
+		CHECK(keep.stretched == 0 && keep.holds == 0 && keep.waits == 0 && keep.lost == 0);
+		CHECK(keep.iv.Share(16.17, 17.17) == 1.0 && keep.iv.max < 16.8 && std::fabs(keep.iv.sum / keep.iv.count - P) < 0.01);
+		// the one losing frames: each lost vsync caught up (its frames as many as the other's over the time), a frame or two apart at most
+		CHECK(lose.lost >= (N - 600) / 40 - 2 && lose.extras + 2 >= lose.lost - lose.lost / 10);
+		CHECK(std::fabs(lose.iv.sum / lose.iv.count - P) < 0.15);
+		CHECK(own.gapAvg < 2.0 && own.gapMax <= 4);
+		CHECK(keep.depthMax <= 6 && lose.depthMax <= 6);
+		// Even (0186): the PC at 60 slowed (logs0209's host: its frames longer)
+		CHECK(even.s[ia].stretched > 300 && even.s[ia].iv.sum / even.s[ia].iv.count > P + 0.1);
+		// none: the PC losing frames falls behind, the other's rollbacks grow (5 frames predicted, its batches longer than a frame) until
+		// it loses frames too
+		CHECK(off.s[ia].lost > 20 && off.s[ia].depthMax >= 4 && off.gapAvg > own.gapAvg + 1);
+		CHECK(even.s[ia].lost + even.s[ia].holds > 10 && own.s[ia].depthMax < off.s[ia].depthMax);
+	}
+	// a PC that can't keep 60 (a long pass every 4th frame, its catch-ups not made: 48 frames a second): the other waits at the window;
+	// each wait lengthens its clock 2 % (50 % at most), so it runs evenly at about the slow one's rate, with a wait now and then of a few
+	// ms, not in bursts between whole frames waited (the stretch off: CEMU_SMASH4_NET_PACE=off's waits)
+	{
+		OwnSimSide slow = guest;
+		slow.dropEvery = 4;
+		slow.dropMs = 30;
+		slow.catchUpOn = false;
+		const OwnSimResult own = OwnSim(PaceMode::Own, host, slow, 20, N);
+		const OwnSimResult off = OwnSim(PaceMode::Off, host, slow, 20, N);
+		PrintSim("the guest at 48 frames a second", PaceMode::Own, own);
+		PrintSim("the guest at 48 frames a second", PaceMode::Off, off);
+		const OwnSimSide& h = own.s[0];
+		CHECK(h.stretched > (N - 600) * 9 / 10 && h.waits > 0 && h.waits < (N - 600) / 20 && h.waitMaxMs < 2 * P);
+		CHECK(h.depthMax <= 6 && own.gapMax <= 8);   // (the window and the delay)
+		CHECK(std::fabs(h.iv.sum / h.iv.count - own.s[1].iv.sum / own.s[1].iv.count) < 0.2);   // the slow one's rate
+		CHECK(h.iv.Share(17.67, 25.0) > 0.8);       // most frames at the stretched clock's even length (off: 16.67 and 33.33)
+		CHECK(h.waitMs * 10 < off.s[0].waitMs && h.lost * 4 < off.s[0].lost);
+	}
+	printf("0212: the two PCs modelled: the PC at 60 never slowed (host or guest), the one losing frames caught up; Even (0186) slows the "
+		"other; a PC that can't keep 60: the other's waits at the window spread by its clock's stretch\n");
+}
+
+// 0212: two game sessions paced Own (the fake game's clock hooks: PeerGame's own0212): every live frame through Session::PaceOwn (the
+// fake's PaceClock, nothing slept); a lag the fake's meter shows asked back locally; stretched only at the window; the same states. Then
+// the same two with CEMU_SMASH4_NET_PACE=off (nothing paced) and even (0186's: TestPeersClock0186)
+static void TestPeersOwn0212()
+{
+	for (int pass = 0; pass < 2; pass++)
+	{
+		const bool on = pass == 0;
+		PeerRun r;
+		const std::string desc = "g=00112233\nf0=aa\nf1=bb\n~v0=f0 kind=1\n";
+		const int n = 300;
+		Config c[2] = { PeerConfig(Kind::Host, Hello("host", "vpad0"), desc, SimLink(), ""), PeerConfig(Kind::Join, Hello("join", "kpad0"), desc,
+			SimLink(), "") };
+		for (int p = 0; p < 2; p++)
+		{
+			PaceMode m = PaceMode::Even;
+			CHECK(ParsePaceMode(on ? "own" : "off", m));
+			c[p].paceMode = m;
+			c[p].pace = m != PaceMode::Off;
+			r.g[p].clockPaced = true;
+			r.g[p].own0212 = true;
+			r.g[p].msPerFrame = 16;
+			r.g[p].lagFrom = p == 1 ? 120 : 1000000;   // the guest's meter: a frame behind its clock from its 120th paced frame, for 8
+		}
+		RunPeers(r, n, c[0], c[1], 300);
+		for (int p = 0; p < 2; p++)
+		{
+			PeerGame& g = r.g[p];
+			CHECK(r.started[p] && r.ran[p] == n);
+			CHECK(g.Final(n - 10));
+			CHECK(g.inputsBad == 0 && g.tokensBad == 0 && g.desyncFrame == -99);
+			const Stats& st = r.s[p].GetStats();
+			if (!on)
+			{
+				CHECK(g.clockCalls == 0 && g.ownPaced == 0 && st.ownFrames == 0 && st.paced == 0);
+				CHECK(r.s[p].StatsText().find("0212") == std::string::npos);
+				continue;
+			}
+			printf("0212: two sessions paced own: side %d: %llu live frames, %llu paced (%llu on the clock), catch-ups %llu local / %llu net, "
+				"stretched %llu (waits at the window %llu, %.1f ms)\n", p, (unsigned long long)st.liveFrames, (unsigned long long)st.ownFrames,
+				(unsigned long long)g.clockCalls, (unsigned long long)st.ownCatchLocal, (unsigned long long)st.ownCatchNet,
+				(unsigned long long)g.ownStretched, (unsigned long long)st.ownWaits, st.ownWaitMs);
+			CHECK(g.ownPaced == st.ownFrames && g.clockCalls == st.ownFrames && st.clockFrames == st.ownFrames && st.ownFrames + 2 >= st.liveFrames);
+			CHECK(g.catchLocal == st.ownCatchLocal && g.catchNet == st.ownCatchNet && st.ownRefused == 0);
+			CHECK(g.ownStretched == st.ownWallFrames && (st.ownWaits > 0 || g.ownStretched == 0) && g.clockStretched == g.ownStretched);
+			CHECK(st.paceHolds == 0 && g.rebases >= 1);
+			if (p == 1)
+				CHECK(st.ownCatchLocal >= 1);           // the lag asked back
+			CHECK(r.s[p].StatsText().find("0212: own pacing on") != std::string::npos);
+		}
+	}
+	printf("0212: two sessions paced own (each frame through it, the lag asked back, stretched only at the window, the same states) and off\n");
+}
+
 int main()
 {
 	TestClock0186();                                     // 0186
@@ -2949,6 +3475,9 @@ int main()
 	TestCodec();
 	TestPeers(SimLink(), 300, "no simulated link");
 	TestPeersClock0186();                                // 0186
+	TestOwnPacer0212();                                  // 0212
+	TestOwnModel0212();                                  // 0212
+	TestPeersOwn0212();                                  // 0212
 	TestRoomPreset0189();                                // 0189
 	SimLink sim;
 	sim.latencyMs = 20;
