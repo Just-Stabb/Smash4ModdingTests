@@ -155,10 +155,15 @@
 // session's count, the install's words, the setting off).
 // 0212: each PC its own 60 (TestOwnClock0212: CEMU_SMASH4_NET_PACE, the netplay present mode, the catch-up's extra vsync between two regular
 // ones, the lag meter, the window's wait line and the 600-frame line).
-// Build and run against a Cemu tree with patches 0101-0213 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0214: the Online menu's Add Friend button (TestAddFriend0214: the Online page, the button param's maps and records and the press's guest
+// calls modelled; B1 adds the 9th entry from the package's data and nothing without it or with it wrong; P1 on result 10 restarts the
+// page in place, undoes a fade, asks for the friends window (Smash4Friends.cpp linked: its request taken), CEMU_SMASH4_FRIENDS=off's
+// note; the other results' cmplwi; CEMU_SMASH4_ADD_FRIEND=off and a changed word place no hook).
+// Build and run against a Cemu tree with patches 0101-0214 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
+#include "Cafe/Smash4/Smash4Friends.cpp"            // 0214: the friends window's request (Smash4Friends::RequestWindow)
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
 #include <random>
@@ -32075,6 +32080,317 @@ static void TestOwnClock0212()
 	printf("0212: the pacing setting, the netplay present mode, the extra vsync (one a period between two regular ones), the lag meter, the lines\n");
 }
 
+// 0214: the Online menu's Add Friend button. A model of the Online page (MenuButtonSequenceScene's page 2: its vtable, the arrays its
+// builder fills, its controller), of the button param (D = [[0x102F7188] + 0x24]: the id map and the groups' map as Dinkumware trees, the
+// records, page 2's group) and of the guest calls the press makes (the page getter, the page's start with its vt +0xDC(1), the fade in).
+namespace T214
+{
+	constexpr uint32 SEQ = 0x10681000, PAGES = 0x10682000, PG = 0x10683000, CTRL = 0x10684000, CTRL2 = 0x10685000, FADE = 0x10686000,
+		P0 = 0x10687000, D = 0x10688000, RECS = 0x10689000, GROUPS = 0x1068B000, NODES = 0x1068D000, VT_DC = 0x029ABF58;
+	static std::vector<std::pair<uint32, uint32>> calls;  // (function, its first argument)
+	static uint32 made = 0, nodeNext = 0, requests = 0;
+	static uint32 Call(uint32 fn, uint32 a, uint32 b)
+	{
+		calls.emplace_back(fn, a);
+		if (fn == 0x029ACC74)
+			return b == 0xFFFFFFFF ? 0 : memory_readU32(memory_readU32(memory_readU32(a + 0xA8) + 8) + 0x10 * b + 0xC);
+		if (fn == 0x03023ACC && memory_readU32(a + 8) != 0)
+			memory_writeU32(a + 8, 0);
+		if (fn == 0x029AB9B8)
+		{
+			memory_writeU32(a + 0x138, 0);                // its vt +0xDC(1): a new controller, the buttons in
+			calls.emplace_back(VT_DC, a);
+			const uint32 c = CTRL2 + 0x100 * (made++ % 4);
+			memory_writeU32(c + 0x20, 0);
+			memory_writeU8(c + 0x48, 0);
+			memory_writeU32(a + 0x228, c);
+		}
+		return 0;
+	}
+	static bool Called(size_t i, uint32 fn) { return i < calls.size() && calls[i].first == fn; }
+	// a Dinkumware map (0x0218D08C's walk) at map: keys -> values, balanced; the head nil
+	static uint32 Build(const std::vector<std::pair<sint32, uint32>>& kv, size_t lo, size_t hi, uint32 head)
+	{
+		if (lo >= hi)
+			return head;
+		const size_t mid = (lo + hi) / 2;
+		const uint32 n = NODES + 0x20 * nodeNext++;
+		memory_writeU32(n + 0xC, (uint32)kv[mid].first);
+		memory_writeU32(n + 0x10, kv[mid].second);
+		memory_writeU8(n + 0x15, 0);
+		memory_writeU32(n + 0, Build(kv, lo, mid, head));
+		memory_writeU32(n + 8, Build(kv, mid + 1, hi, head));
+		return n;
+	}
+	static void Map(uint32 map, const std::vector<std::pair<sint32, uint32>>& kv)
+	{
+		const uint32 head = NODES + 0x20 * nodeNext++;
+		memory_writeU8(head + 0x15, 1);
+		memory_writeU32(map + 4, head);
+		memory_writeU32(head + 4, Build(kv, 0, kv.size(), head));
+	}
+	// the user's data: ids 0 - 115 (+ 116 with the package), page 2's group listing 13 - 20 (+ 116)
+	static void Param(bool withEntry, sint32 button = 7, uint32 slot9 = 116)
+	{
+		nodeNext = 0;
+		memory_writeU32(0x102F7188, P0);
+		memory_writeU32(P0 + 0x24, D);
+		memory_writeU32(D + 0xC, RECS);
+		memory_writeU32(D + 0x34, GROUPS);
+		std::vector<std::pair<sint32, uint32>> ids;
+		const uint32 n = withEntry ? 117 : 116;
+		for (uint32 i = 0; i < n; i++)
+		{
+			const uint32 r = RECS + 0x24 * i;
+			memory_writeU32(r, i);
+			memory_writeU32(r + 0x10, i == 18 || i == 19 ? 1 : 0);
+			memory_writeU8(r + 0x15, (uint8)(i == 116 ? button : i % 8 + 1));
+			ids.emplace_back((sint32)i, i);
+		}
+		Map(D + 0x60, ids);
+		std::vector<std::pair<sint32, uint32>> groups;
+		for (uint32 g = 0; g < 4; g++)
+		{
+			const uint32 gr = GROUPS + 0x8C * g;
+			for (uint32 k = 0; k < 11; k++)
+				memory_writeU32(gr + 0x60 + 4 * k, 0xFFFFFFFF);
+			groups.emplace_back((sint32)g, g);
+		}
+		for (uint32 k = 0; k < 8; k++)
+			memory_writeU32(GROUPS + 0x8C * 2 + 0x60 + 4 * k, 13 + k);
+		memory_writeU32(GROUPS + 0x8C * 2 + 0x60 + 4 * 8, withEntry ? slot9 : 0xFFFFFFFF);
+		Map(D + 0x6C, groups);
+	}
+	// the Online page as its builder left it at 0x02C8CE44 (the 8 vanilla entries), shown by the sequence
+	static void Page()
+	{
+		static const uint32 buttons[8] = { 1, 2, 5, 5, 3, 6, 6, 4 }, results[8] = { 3, 4, 5, 6, 7, 8, 8, 9 };
+		for (uint32 i = 0; i < 16; i++)
+		{
+			memory_writeU32(PG + 0x188 + 4 * i, 0);
+			memory_writeU8(PG + 0x1C8 + i, 0);
+			memory_writeU32(PG + 0x148 + 4 * i, 0);
+			memory_writeU8(PG + 0x1D8 + i, 0);
+			memory_writeU32(PG + 0x1E8 + 4 * i, 0);
+		}
+		for (uint32 i = 0; i < 8; i++)
+		{
+			memory_writeU32(PG + 0x188 + 4 * i, buttons[i]);
+			memory_writeU8(PG + 0x1C8 + i, 1);
+			memory_writeU32(PG + 0x148 + 4 * i, results[i]);
+			memory_writeU8(PG + 0x1D8 + i, i == 2 || i == 3 ? 0 : 1);
+			memory_writeU32(PG + 0x1E8 + 4 * i, 13 + i);
+		}
+		memory_writeU32(PG + 0x144, 8);
+		memory_writeU32(PG + 0x54, 0x1010F20C);
+		memory_writeU32(SEQ + 0x90, 5);                  // (the sequence's index of the page: not its id 2)
+		memory_writeU32(SEQ + 0xA8, PAGES);
+		memory_writeU32(PAGES + 8, PAGES + 0x100);
+		memory_writeU32(PAGES + 0x100 + 0x10 * 5 + 0xC, PG);
+	}
+	// the press: the page's buttons sent out (or the fade to black), +0x138 = 10
+	static void Pressed(bool fadeWay)
+	{
+		memory_writeU32(PG + 0x138, 10);
+		memory_writeU32(PG + 0x228, CTRL);
+		memory_writeU32(CTRL + 0x20, fadeWay ? 3 : 4);
+		memory_writeU8(CTRL + 0x48, 1);
+		memory_writeU32(0x102F704C, FADE);
+		memory_writeU32(FADE + 8, fadeWay ? 1 : 0);
+		calls.clear();
+	}
+	static void Request() { requests++; }
+}
+static void TestAddFriend0214()
+{
+	using namespace T214;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("smash4_test_0214.log").string();
+	s_log.open(lp, std::ios::out | std::ios::trunc);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	unsetenv("CEMU_SMASH4_FRIENDS");
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	const uint32 hle = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "afList");
+
+	// the install: both hooks, the words as read
+	AfInstall();
+	CHECK(s_afOn && memory_readU32(AF_LIST_END) == hle && memory_readU32(AF_CASE) == hle);
+	s_afCall = Call;
+	s_afRequest = Request;
+	auto list = [&] {
+		cpu.gpr[3] = 0x10690000;                         // (0x029ABC98's return)
+		cpu.gpr[30] = PG;
+		cpu.instructionPointer = AF_LIST_END;
+		HLE_AfList(&cpu);
+		return cpu.gpr[3] == 0x34 && cpu.instructionPointer == 0x02C8CE48;   // the displaced li r3, 0x34, on to the bl
+	};
+	auto press = [&](uint32 result) {
+		cpu.gpr[5] = result;
+		cpu.gpr[31] = SEQ;
+		cpu.instructionPointer = AF_CASE;
+		for (int k = 0; k < 4; k++)
+			cpu.cr[k] = 7;
+		HLE_AfCase(&cpu);
+	};
+	auto vanilla = [&] {
+		return memory_readU32(PG + 0x144) == 8 && memory_readU32(PG + 0x1E8 + 4 * 8) == 0 && memory_readU32(PG + 0x188 + 4 * 8) == 0;
+	};
+
+	// 1. the builder's end with the package's data: the 9th entry (lm button 7, enabled, result 10, shown, id 116), the 8 kept
+	Param(true);
+	Page();
+	CHECK(list());
+	CHECK(memory_readU32(PG + 0x144) == 9 && memory_readU32(PG + 0x188 + 32) == 7 && memory_readU8(PG + 0x1C8 + 8) == 1 &&
+		memory_readU32(PG + 0x148 + 32) == 10 && memory_readU8(PG + 0x1D8 + 8) == 1 && memory_readU32(PG + 0x1E8 + 32) == 116);
+	CHECK(memory_readU32(PG + 0x1E8 + 28) == 20 && memory_readU32(PG + 0x148 + 28) == 9 && memory_readU8(PG + 0x1D8 + 2) == 0);
+	// built again without the count reset: nothing more
+	CHECK(list() && memory_readU32(PG + 0x144) == 9 && memory_readU32(PG + 0x1E8 + 36) == 0);
+
+	// 2. nothing added: no id 116 (the package not installed), page 2's group without it, its button another entry's or out of range,
+	// another page, other entries
+	Param(false);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 7, 0xFFFFFFFF);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 6);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 0);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 17);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true);
+	Page();
+	memory_writeU32(PG + 0x54, 0x1010ECF8);              // (Games & More's vtable)
+	CHECK(list() && vanilla());
+	Page();
+	memory_writeU32(PG + 0x1E8 + 4 * 3, 99);
+	CHECK(list() && memory_readU32(PG + 0x144) == 8);
+	memory_writeU32(0x102F7188, 0);                       // the param unreadable
+	Page();
+	CHECK(list() && vanilla());
+
+	// 3. the press (result 10, the buttons sent out): the page restarted in place (a new controller), no fade to undo, the window asked for,
+	// 0x0218AAA0's epilogue
+	Param(true);
+	Page();
+	CHECK(list());
+	Pressed(false);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218CBB0 && requests == 1 && calls.size() == 3 && Called(0, 0x029ACC74) && Called(1, 0x029AB9B8) &&
+		Called(2, VT_DC) && calls[1].second == PG);
+	CHECK(memory_readU32(PG + 0x138) == 0 && memory_readU32(PG + 0x228) != CTRL && memory_readU32(FADE + 8) == 0 &&
+		memory_readU32(PG + 0x144) == 9);
+	// the fade way (a page whose controller fades): the fade back in too
+	Pressed(true);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218CBB0 && requests == 2 && calls.size() == 4 && Called(3, 0x03023ACC) && memory_readU32(FADE + 8) == 0);
+	// Cemu's own request (Smash4Friends: MainWindow's timer takes it)
+	s_afRequest = Smash4Friends::RequestWindow;
+	Smash4Friends::TakeWindowRequest();
+	Pressed(false);
+	press(10);
+	CHECK(Smash4Friends::TakeWindowRequest() && !Smash4Friends::TakeWindowRequest());
+	s_afRequest = Request;
+
+	// 4. CEMU_SMASH4_FRIENDS=off: the same press (the menu as it was), no window, a note on screen
+	setenv("CEMU_SMASH4_FRIENDS", "off", 1);
+	g_notes.clear();
+	Pressed(false);
+	const uint32 req0 = requests;
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218CBB0 && requests == req0 && calls.size() == 3 && memory_readU32(PG + 0x138) == 0 &&
+		g_notes.size() == 1 && g_notes[0] == "Smash 4 friends are off (CEMU_SMASH4_FRIENDS=off)");
+	unsetenv("CEMU_SMASH4_FRIENDS");
+
+	// 5. the other results: the displaced cmplwi r5, 9 (unsigned) and on to the bgt; no call
+	struct { uint32 r; bool lt, gt, eq; } cmp[] = { { 3, true, false, false }, { 9, false, false, true }, { 12, false, true, false },
+		{ 0xFFFFFFFF, false, true, false } };
+	for (const auto& c : cmp)
+	{
+		Pressed(false);
+		press(c.r);
+		CHECK(cpu.instructionPointer == 0x0218AEB4 && calls.empty() && cpu.cr[0] == c.lt && cpu.cr[1] == c.gt && cpu.cr[2] == c.eq &&
+			cpu.cr[3] == cpu.xer_so);
+	}
+	// result 10 without our entry (the package's bin missing): the game's own (the switch's default)
+	Param(false);
+	Page();
+	CHECK(list());
+	Pressed(false);
+	const uint32 req1 = requests;
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218AEB4 && cpu.cr[1] == 1 && requests == req1 && calls.size() == 1 && Called(0, 0x029ACC74));
+	// no page shown
+	Param(true);
+	Page();
+	CHECK(list());
+	memory_writeU32(SEQ + 0x90, 0xFFFFFFFF);
+	Pressed(false);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218AEB4 && calls.empty());
+
+	// 6. off: CEMU_SMASH4_ADD_FRIEND=off, or a word not as read: no hook
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	setenv("CEMU_SMASH4_ADD_FRIEND", "off", 1);
+	AfInstall();
+	CHECK(!s_afOn && memory_readU32(AF_LIST_END) == AF_LIST_END_WORD && memory_readU32(AF_CASE) == AF_CASE_WORD);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	memory_writeU32(0x029ABC80, 0x90CB014C);
+	AfInstall();
+	CHECK(!s_afOn && memory_readU32(AF_LIST_END) == AF_LIST_END_WORD && memory_readU32(AF_CASE) == AF_CASE_WORD);
+	memory_writeU32(0x029ABC80, 0x90CB0148);
+	// hooks off: the displaced instructions only
+	Param(true);
+	Page();
+	CHECK(list() && vanilla());
+	Pressed(false);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218AEB4 && calls.empty() && requests == req1);
+
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find(fmt::format("[af] 0214: install: the Online menu's Add Friend button (B1 0x02C8CE44: the 9th entry when ui_button_sequence.bin "
+		"has id 116; P1 0x0218AEB0: its result 10 opens the Smash 4 friends window, the menu stays; {} words as read, the same in the three exes)",
+		std::size(s_afWords))) != std::string::npos);
+	CHECK(all.find("[af] 0214: the Online menu's buttons (page 0x10683000): Add Friend added 9th (lm button 7, result 10, id 116; the friends "
+		"window on its press)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: 9 entries, not the vanilla 8") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: ui_button_sequence.bin has no id 116 (the Add Friend package isn't installed)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: page 2's group lists -1 9th, not 116") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: id 116's lm button 6 is entry 5's (id 18)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: id 116's lm button 0 (not 1 - 16)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: id 116's lm button 17 (not 1 - 16)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: not the Online page (vtable 0x1010ecf8)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: entry 3's id 99, not 16") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: the button param unreadable") != std::string::npos);
+	CHECK(all.find("[af] 0214: Add Friend pressed: page 2 restarted in place (0x029AB9B8); the Smash 4 friends window asked for; resumed at "
+		"0x0218cbb0 (no key, no page change)") != std::string::npos);
+	CHECK(all.find("[af] 0214: Add Friend pressed: page 2 restarted in place (0x029AB9B8), the fade back in (0x03023ACC); the Smash 4 friends "
+		"window asked for") != std::string::npos);
+	CHECK(all.find("[af] 0214: Add Friend pressed: page 2 restarted in place (0x029AB9B8); no window (CEMU_SMASH4_FRIENDS=off: a note on screen)")
+		!= std::string::npos);
+	CHECK(all.find("[af] 0214: result 10 on page 2 without the Add Friend entry (the page shown 5, its object 0x10683000): the game's own (nothing)")
+		!= std::string::npos);
+	CHECK(all.find("[af] 0214: the Online menu's Add Friend button off (CEMU_SMASH4_ADD_FRIEND=off): no hook") != std::string::npos);
+	CHECK(all.find("[af] 0214: the Online menu's Add Friend button NOT placed (this exe's code isn't the one read: 0x029abc80 is 0x90cb014c, "
+		"expected 0x90cb0148 (stw r6, 0x148(r11): the result))") != std::string::npos);
+	if (s_fail)
+		printf("%s\n", all.c_str());
+	s_afCall = AfCallGuest;
+	s_afRequest = Smash4Friends::RequestWindow;
+	s_afOn = false;
+	std::remove(lp.c_str());
+	printf("0214: the Online menu's Add Friend button: the 9th entry from the package's data (none without it, or with it wrong), its press "
+		"(the page restarted in place, the fade back in, the window asked for; FRIENDS=off: a note), the other results, the setting, the words\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -32680,6 +32996,7 @@ int main()
 	TestMusic0209();                                     // 0209
 	TestHitLog0211();                                    // 0211
 	TestOwnClock0212();                                  // 0212
+	TestAddFriend0214();                                 // 0214
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }
