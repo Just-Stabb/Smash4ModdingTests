@@ -1,0 +1,1590 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index b6c7822f..1a363b2d 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -31,6 +31,8 @@ add_library(CemuCafe
+   Smash4/Smash4Stages.inl
+   Smash4/Smash4Music.inl
+   Smash4/Smash4AddFriend.inl
++  Smash4/Smash4AddFriendAuto.inl
++  Smash4/Smash4AddFriendData.h
+   Smash4/Smash4FriendRooms.inl
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+diff --git a/src/Cafe/Smash4/Smash4AddFriendAuto.inl b/src/Cafe/Smash4/Smash4AddFriendAuto.inl
+new file mode 100644
+index 00000000..49551dfe
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4AddFriendAuto.inl
+@@ -0,0 +1,423 @@
++// patch 0221: the Online menu's Add Friend button with nothing installed (docs/friend-codes.md 7). Included by Smash4Probe.cpp inside
++// namespace Smash4Probe, after 0214's Smash4AddFriend.inl (s_afOn, AfFriendsOff, RbNgWordsOk, HookExact, RbFp4Mapped, RbPcScope).
++//
++// 0214 adds the button's entry and its press in code; the button's data (wifi.lm's btn_07, menu.msbt's MmenWifi_8 / 8h,
++// ui_button_sequence.bin's entry 116) came from a package made from the user's own files (tools/add_friend_button.py). Here Cemu makes
++// the same three edits on the files the game loads, whatever they are: the game's own (packed in dt / ls) or a UI mod's loose files
++// (content / patch). Smash4AddFriendData.h holds the edits (the python script's, with the movie's pieces found in the file); its result on
++// the files the package was made on is the package's, byte for byte. A file that already has the button's data (the old package installed)
++// is left as it is; a layout the edits don't know is left as it is with one [af] line saying why.
++//
++// Where a file's bytes are (read in cross_f v288, be400445 and e809477c: the resource module 0x032D0000 - 0x032EE000 the same in all three,
++// every word below as read, none at a relocation; tools/rollback/check_gameplay_sites.py's 0221 sites):
++//  - The resource context is [0x10423B14]; one ResourceNode (0x2C bytes) per table entry: +0 the original (a clone's), +4 the parent,
++//    +0x10 u16 flags (8 loaded, 0x10 folder), +0x14 the data block, +0x18 the name, +0x1E u16 lock count (0x8000 pinned), +0x28 the size.
++//  - Every file's data, packed or loose, compressed or not, is made by 0x032DCE14 (ctx r3 -> r28, node r7 -> r29, under the context's
++//    mutex ctx +0x30): its four stores (`stw r31, 0x14(r29)` then flag 8, the block's owner the node: 0x032D3578(heap, block, node)) all
++//    end at 0x032DD2FC `mr r3, r30` before its epilogue; so does its early exit (r6 = 0). The paths that leave the node without new data
++//    (the data already there, a failure) branch past it to 0x032DD300.
++//  - A file's size is the node's decSize (+0x28, of the original for a clone: 0x032D3E78), read through Resource::size 0x032D9060 ->
++//    0x032D8FD0 (the handle's node in r31, the mutex held) -> 0x032D8EE8. The param reader (0x033B4974: ui_button_sequence.bin) parses that
++//    many bytes; lumen and the msbt reader go by their headers' sizes.
++//  - A node's name (0x032EAE5C, the name table nt = ctx + 0x133A88, its chunks [nt + 0x408]): w = +0x18; the string at
++//    chunk[(w >> 13) & 0x3FF] + 4 + (w & 0x1FFF); with bit 0x800000 its first two bytes are a back reference (length (b0 & 0x3F) + 4 at
++//    (w & 0x7FFFFF) - ((b0 >> 6) << 8 | b1)) and the rest follows; w >> 24 names an extension (e = [nt + 4 * ext], its string as above).
++//    A path is the parents' names (folders end in '/') down to the root (its own parent), as 0x032D4EB0 builds it.
++//
++// So two hooks:
++//  - L 0x032DD2FC (the displaced mr r3, r30): a node just loaded (flag 8, a block) named .../ui/lumen/wifi/wifi.lm, .../ui/message/menu.msbt
++//    or .../param/ui/ui_button_sequence.bin (any prefix: a language's data(xx_yy)/ folder) has its bytes edited. A file that grows can't be
++//    edited in place: a new block of the new size + 16 is allocated as the game allocates its own (0x032D48C8(ctx, size, the node's
++//    alignment 0x032D4C18, node, 1, 1), the node pinned meanwhile so its own block can't be taken to make room), the new bytes copied in,
++//    then a 16-byte trailer ("AF21", the new size, the old size, ~the new size); the old block released (0x032D403C) and the new one made
++//    the node's (the owner 0x032D3578, +0x14) as 0x032DCE14 does. No room: the file stays the game's (a line).
++//  - S 0x032D9010 (the displaced cmpwi r30, 0, after 0x032D8EE8 returned the size): a node of ours (r31, or its original) whose block is
++//    still ours (the trailer, and one word the edit changed still the edited one: a reload into a block at the same address can leave the
++//    trailer behind, not that word): the size returned is the new one. L skips a node whose block is still ours (0x032DCE14's early exit
++//    reaches it with the data already there) and forgets one whose block isn't. The node's decSize stays the table's: 0x032DCE14 reads it again for a reload (the read's
++//    and the decompression's size, cmpSize == decSize meaning uncompressed) and clones copy it.
++// The other files' loads cost the leaf name's compare (a few reads); a menu file is edited when it loads (menus; also a battle's results
++// screen if it loads menu.msbt: the same bytes on every PC, the game's own heap and node). Deterministic: the same files give the same
++// bytes and the same allocation calls. CEMU_SMASH4_ADD_FRIEND=off (0214 off): neither hook.
++constexpr uint32 AFA_LOADED = 0x032DD2FC, AFA_LOADED_WORD = 0x7FC3F378;     // mr r3, r30
++constexpr uint32 AFA_SIZE = 0x032D9010, AFA_SIZE_WORD = 0x2C1E0000;         // cmpwi r30, 0
++constexpr uint32 AFA_ALIGN = 0x032D4C18, AFA_ALLOC = 0x032D48C8, AFA_FREE_DATA = 0x032D403C, AFA_HEAP = 0x032D3FE8, AFA_OWNER = 0x032D3578;
++constexpr uint32 AFA_FREE = 0x032D4488, AFA_NAMES = 0x133A88, AFA_MAGIC = 0x41463231;   // "AF21"
++static const RbF2Word s_afaWords[] = {
++	{ 0x032DCE20, 0x7C7C1B78, "mr r28, r3: 0x032DCE14's resource context" },
++	{ 0x032DCE38, 0x7CFD3B78, "mr r29, r7: its node" },
++	{ 0x032DCE3C, 0x418204C0, "beq 0x32dd2fc: nothing to read: to the hook too" },
++	{ 0x032DCF38, 0x813D0014, "lwz r9, 0x14(r29): data already there: the new block freed, past the hook" },
++	{ 0x032DCF60, 0x4BFF7089, "bl 0x32d3fe8: the node's heap" },
++	{ 0x032DCF68, 0x4BFF6611, "bl 0x32d3578: the block's owner the node" },
++	{ 0x032DCF84, 0x93FD0014, "stw r31, 0x14(r29): the node's block (1)" },
++	{ 0x032DCF98, 0xB01D0010, "sth r0, 0x10(r29): loaded (flag 8)" },
++	{ 0x032DD0B0, 0x93FD0014, "stw r31, 0x14(r29): the node's block (2)" },
++	{ 0x032DD0C4, 0xB01D0010, "sth r0, 0x10(r29)" },
++	{ 0x032DD194, 0x93FD0014, "stw r31, 0x14(r29): the node's block (3)" },
++	{ 0x032DD1A8, 0xB01D0010, "sth r0, 0x10(r29)" },
++	{ 0x032DD29C, 0x93FD0014, "stw r31, 0x14(r29): the node's block (4)" },
++	{ 0x032DD2B0, 0xB01D0010, "sth r0, 0x10(r29)" },
++	{ 0x032DD2C0, 0x4BFF6DF5, "bl 0x32d40b4: still wanted" },
++	{ 0x032DD2D4, 0x4BFF7109, "bl 0x32d43dc: else released (flag 8 cleared)" },
++	{ 0x032DD2F8, 0x4BFF92D5, "bl 0x32d65cc" },
++	{ 0x032DD2FC, 0x7FC3F378, "mr r3, r30: every load's end (HOOK L, AFA_LOADED)" },
++	{ 0x032DD300, 0xBB21011C, "lmw r25, 0x11c(r1): the epilogue (r3 not read again)" },
++	{ 0x032DD30C, 0x38210138, "addi r1, r1, 0x138" },
++	{ 0x032DD310, 0x4E800020, "blr" },
++	{ 0x032D4C18, 0x7C0802A6, "mflr r0: a node's alignment (AFA_ALIGN)" },
++	{ 0x032D48C8, 0x7C0802A6, "mflr r0: the allocator (AFA_ALLOC)" },
++	{ 0x032D48F0, 0x4BFFF719, "bl 0x32d4008: its first try" },
++	{ 0x032D4AAC, 0xA184001E, "lhz r12, 0x1e(r4): its third pass skips a node pinned (0x8000) ..." },
++	{ 0x032D4AB0, 0x55808FFF, "rlwinm. r0, r12, 0x11, 0x1f, 0x1f" },
++	{ 0x032D4B68, 0xA004001E, "lhz r0, 0x1e(r4): ... its fourth one locked" },
++	{ 0x032D4B6C, 0x5408047F, "clrlwi. r8, r0, 0x11" },
++	{ 0x032D403C, 0x7C0802A6, "mflr r0: a node's block released (AFA_FREE_DATA)" },
++	{ 0x032D4058, 0x83BF0014, "lwz r29, 0x14(r31)" },
++	{ 0x032D4080, 0x4BFFF4F9, "bl 0x32d3578: its owner none" },
++	{ 0x032D4090, 0x901F0014, "stw r0, 0x14(r31): +0x14 = 0" },
++	{ 0x032D4094, 0x4BFFEA4D, "bl 0x32d2ae0: freed" },
++	{ 0x032D3FE8, 0x7C0802A6, "mflr r0: a node's heap (AFA_HEAP)" },
++	{ 0x032D3578, 0x7C0802A6, "mflr r0: a block's owner (AFA_OWNER)" },
++	{ 0x032D4488, 0x7C0802A6, "mflr r0: a block freed (AFA_FREE)" },
++	{ 0x032D44B0, 0x4BFFE631, "bl 0x32d2ae0" },
++	{ 0x032D4F00, 0x809E0004, "lwz r4, 4(r30): a path: the parent" },
++	{ 0x032D4F0C, 0x7C04F040, "cmplw r4, r30: the root its own parent" },
++	{ 0x032D4F28, 0x38BE0018, "addi r5, r30, 0x18: the node's name" },
++	{ 0x032D4F2C, 0x38633A88, "addi r3, r3, 0x3a88: the name table ctx + 0x133A88" },
++	{ 0x032D4F30, 0x48015F2D, "bl 0x32eae5c: a name" },
++	{ 0x032EAE84, 0x819D0408, "lwz r12, 0x408(r29): the name chunks" },
++	{ 0x032EAE88, 0x54C7AD3A, "rlwinm r7, r6, 0x15, 0x14, 0x1d: chunk (w >> 13) & 0x3FF" },
++	{ 0x032EAE90, 0x54CA04FE, "clrlwi r10, r6, 0x13: w & 0x1FFF" },
++	{ 0x032EAE94, 0x54C04FFF, "rlwinm. r0, r6, 9, 0x1f, 0x1f: bit 0x800000 a back reference" },
++	{ 0x032EAE98, 0x54C9027E, "clrlwi r9, r6, 9: w & 0x7FFFFF" },
++	{ 0x032EAE9C, 0x390B0004, "addi r8, r11, 4: a chunk's text at +4" },
++	{ 0x032EAEA0, 0x54DC463E, "srwi r28, r6, 0x18: the extension" },
++	{ 0x032EAEC8, 0x7D463670, "srawi r6, r10, 6: back (b0 >> 6) << 8 | b1" },
++	{ 0x032EAED8, 0x7C084850, "subf r0, r8, r9" },
++	{ 0x032EAEDC, 0x540BAAFA, "rlwinm r11, r0, 0x15, 0xb, 0x1d" },
++	{ 0x032EAEE8, 0x554806BE, "clrlwi r8, r10, 0x1a: its length b0 & 0x3F ..." },
++	{ 0x032EAEF4, 0x38A80004, "addi r5, r8, 4: ... + 4" },
++	{ 0x032EAF00, 0x389F0002, "addi r4, r31, 2: the rest after the two bytes" },
++	{ 0x032EAF18, 0x7CA6E82E, "lwzx r5, r6, r29: the extension's word [nt + 4 * ext]" },
++	{ 0x032EAF20, 0x54A8AAFA, "rlwinm r8, r5, 0x15, 0xb, 0x1d" },
++	{ 0x032D3E78, 0x80030000, "lwz r0, 0(r3): a node's original (a clone's +0)" },
++	{ 0x032D3E80, 0x4D820020, "beqlr" },
++	{ 0x032D8F18, 0x80630028, "lwz r3, 0x28(r3): the size" },
++	{ 0x032D8F58, 0x80630028, "lwz r3, 0x28(r3): the size" },
++	{ 0x032D8FE0, 0x7C9F2378, "mr r31, r4: Resource::size's node" },
++	{ 0x032D8FF0, 0x83DD0030, "lwz r30, 0x30(r29): the context's mutex" },
++	{ 0x032D900C, 0x4BFFFEDD, "bl 0x32d8ee8: the size" },
++	{ 0x032D9010, 0x2C1E0000, "cmpwi r30, 0: (HOOK S, AFA_SIZE)" },
++	{ 0x032D9014, 0x7C7F1B78, "mr r31, r3: the size kept" },
++	{ 0x032D9018, 0x4182000C, "beq 0x32d9024: (cr0 from the cmpwi)" },
++	{ 0x032D9044, 0x80830000, "lwz r4, 0(r3): a handle's node" },
++};
++
++struct AfaRecord { uint32 node, n, orig, probe, probeWord; };
++static std::mutex s_afaMu;
++static std::vector<AfaRecord> s_afaRecs;           // the nodes whose block is ours (under s_afaMu)
++static std::atomic<uint32> s_afaRecCount{ 0 };
++static std::atomic<bool> s_afaOn{ false };
++static std::atomic<uint32> s_afaEdited{ 0 }, s_afaKept{ 0 }, s_afaSized{ 0 }, s_afaLines{ 0 };
++static uint32 AfaCallGuest(uint32 fn, uint32 a, uint32 b, uint32 c, uint32 d, uint32 e, uint32 f)
++{
++	if (!PPCInterpreter_getCurrentInstance())
++		return 0;
++	RbPcScope sc("0221's Add Friend data (a menu file's new block)", b, fn, 0, s_frame);
++	return PPCCoreCallback(fn, a, b, c, d, e, f);
++}
++static uint32 (*s_afaCall)(uint32 fn, uint32 a, uint32 b, uint32 c, uint32 d, uint32 e, uint32 f) = AfaCallGuest;   // the tests replace it
++
++template<typename... T>
++static void AfaLog(fmt::format_string<T...> f, T&&... args)
++{
++	if (s_afaLines++ < 40)
++		Log(f, std::forward<T>(args)...);
++}
++
++// a C string in guest memory appended (at most max bytes; false when unmapped)
++static bool AfaStr(uint32 a, uint32 max, std::string& out)
++{
++	for (uint32 k = 0; k < max; k++)
++	{
++		if (!RbFp4Mapped(a + k, 1))
++			return false;
++		const char c = (char)memory_readU8(a + k);
++		if (!c)
++			return true;
++		out += c;
++	}
++	return true;
++}
++
++// a name table string's address: chunk idx, offset (0 when unmapped)
++static uint32 AfaChunk(uint32 nt, uint32 idx, uint32 off)
++{
++	const uint32 chunks = memory_readU32(nt + 0x408);
++	if (!RbFp4Mapped(chunks + 4 * idx))
++		return 0;
++	const uint32 c = memory_readU32(chunks + 4 * idx);
++	return RbFp4Mapped(c + 4 + off) ? c + 4 + off : 0;
++}
++
++// a node's own name, as 0x032EAE5C makes it (false when unreadable)
++static bool AfaName(uint32 ctx, uint32 node, std::string& out)
++{
++	const uint32 nt = ctx + AFA_NAMES;
++	if (!RbFp4Mapped(nt, 0x40C) || !RbFp4Mapped(node, 0x2C))
++		return false;
++	const uint32 w = memory_readU32(node + 0x18);
++	const uint32 p = AfaChunk(nt, (w >> 13) & 0x3FF, w & 0x1FFF);
++	if (!p)
++		return false;
++	if (w & 0x800000)
++	{
++		if (!RbFp4Mapped(p, 2))
++			return false;
++		const uint32 b0 = memory_readU8(p), b1 = memory_readU8(p + 1);
++		const uint32 ref = (w & 0x7FFFFF) - (((b0 >> 6) << 8) | b1);
++		const uint32 q = AfaChunk(nt, (ref >> 13) & 0x7FFFF, ref & 0x1FFF);
++		if (!q || !AfaStr(q, (b0 & 0x3F) + 4, out) || !AfaStr(p + 2, 256, out))
++			return false;
++	}
++	else if (!AfaStr(p, 256, out))
++		return false;
++	if (const uint32 ext = w >> 24)
++	{
++		const uint32 e = memory_readU32(nt + 4 * ext);
++		const uint32 q = AfaChunk(nt, (e >> 13) & 0x7FFFF, e & 0x1FFF);
++		if (!q || !AfaStr(q, 256, out))
++			return false;
++	}
++	return true;
++}
++
++enum class AfaKind { Other, Movie, Msbt, ButtonSeq };
++// the file a node is: its leaf name first (every load: a few reads), then its folders
++static AfaKind AfaWhich(uint32 ctx, uint32 node, std::string& path)
++{
++	std::string leaf;
++	if (!AfaName(ctx, node, leaf))
++		return AfaKind::Other;
++	AfaKind k;
++	const char* want;
++	if (leaf == "wifi.lm")
++		k = AfaKind::Movie, want = "ui/lumen/wifi/wifi.lm";
++	else if (leaf == "menu.msbt")
++		k = AfaKind::Msbt, want = "ui/message/menu.msbt";
++	else if (leaf == "ui_button_sequence.bin")
++		k = AfaKind::ButtonSeq, want = "param/ui/ui_button_sequence.bin";
++	else
++		return AfaKind::Other;
++	path = leaf;
++	uint32 n = node;
++	for (int depth = 0; depth < 16; depth++)
++	{
++		const uint32 parent = memory_readU32(n + 4);
++		if (!parent || parent == n)
++			break;
++		std::string name;
++		if (!RbFp4Mapped(parent, 0x2C) || !AfaName(ctx, parent, name))
++			return AfaKind::Other;
++		path = name + path;
++		n = parent;
++	}
++	const size_t wl = strlen(want);
++	if (path.size() < wl || path.compare(path.size() - wl, wl, want) != 0 || (path.size() > wl && path[path.size() - wl - 1] != '/'))
++		return AfaKind::Other;
++	return k;
++}
++
++// the node's block is still ours: our trailer after the new bytes, and the probe word (one the edit changed: a reload of the game's file
++// into a block at the same address writes the old word there, the trailer past its end can be left over)
++static bool AfaOurs(uint32 node, const AfaRecord& r)
++{
++	const uint32 data = memory_readU32(node + 0x14);
++	if (!data || !RbFp4Mapped(data, r.n + 16))
++		return false;
++	return memory_readU32(data + r.n) == AFA_MAGIC && memory_readU32(data + r.n + 4) == r.n && memory_readU32(data + r.n + 8) == r.orig &&
++		memory_readU32(data + r.n + 12) == ~r.n && memory_readU32(data + r.probe) == r.probeWord;
++}
++
++// the record of a node whose block is ours (s_afaMu held): its index, else -1
++static int AfaFind(uint32 node)
++{
++	for (size_t k = 0; k < s_afaRecs.size(); k++)
++		if (s_afaRecs[k].node == node)
++			return (int)k;
++	return -1;
++}
++
++static void AfaEdit(uint32 ctx, uint32 node, AfaKind kind, const std::string& path)
++{
++	const uint32 data = memory_readU32(node + 0x14);
++	const uint32 eff = memory_readU32(node) ? memory_readU32(node) : node;
++	const uint32 orig = RbFp4Mapped(eff + 0x28) ? memory_readU32(eff + 0x28) : 0;
++	if (!orig || orig > 0x4000000 || !RbFp4Mapped(data, orig))
++	{
++		AfaLog("[af] 0221: {}: its block 0x{:08x} ({} bytes) unreadable: kept", path, data, orig);
++		return;
++	}
++	const uint8* src = (const uint8*)memory_getPointerFromVirtualOffset(data);
++	const Smash4AddFriendData::Outcome o = kind == AfaKind::Movie ? Smash4AddFriendData::Movie(src, orig) :
++		kind == AfaKind::Msbt ? Smash4AddFriendData::Msbt(src, orig) : Smash4AddFriendData::ButtonSeq(src, orig);
++	if (o.result != Smash4AddFriendData::Result::Changed)
++	{
++		s_afaKept++;
++		AfaLog("[af] 0221: {}: kept as it is: {}", path, o.why);
++		return;
++	}
++	const uint32 n = (uint32)o.data.size();
++	uint32 probe = 0;                                 // the first word the edit changed
++	while (probe + 4 <= (std::min)(n, orig) && !memcmp(src + probe, o.data.data() + probe, 4))
++		probe += 4;
++	if (probe + 4 > (std::min)(n, orig))
++	{
++		s_afaKept++;
++		AfaLog("[af] 0221: {}: the edit changed no word of the old bytes: kept as it is", path);
++		return;
++	}
++	const uint8* pw = o.data.data() + probe;
++	const uint32 probeWord = (uint32)pw[0] << 24 | (uint32)pw[1] << 16 | (uint32)pw[2] << 8 | pw[3];
++	// a new block as the game makes its own, the node pinned meanwhile (the allocator's last passes take a loaded node's block)
++	const uint16 lock = memory_readU16(node + 0x1E);
++	memory_writeU16(node + 0x1E, (uint16)(0x8000 | (std::max)(lock & 0x7FFF, 1)));
++	const uint32 align = s_afaCall(AFA_ALIGN, ctx, node, 0, 0, 0, 0);
++	const uint32 buf = s_afaCall(AFA_ALLOC, ctx, n + 16, align, node, 1, 1);
++	memory_writeU16(node + 0x1E, lock);
++	if (!buf || !RbFp4Mapped(buf, n + 16))
++	{
++		s_afaKept++;
++		AfaLog("[af] 0221: {}: no room for its {} bytes (0x032D48C8 returned 0x{:08x}): kept as it is", path, n + 16, buf);
++		return;
++	}
++	if (memory_readU32(node + 0x14) != data || !(memory_readU16(node + 0x10) & 8))
++	{
++		s_afaCall(AFA_FREE, ctx, buf, node, 0, 0, 0);
++		s_afaKept++;
++		AfaLog("[af] 0221: {}: its block changed while the new one was made: kept as it is", path);
++		return;
++	}
++	uint8* dst = (uint8*)memory_getPointerFromVirtualOffset(buf);
++	memcpy(dst, o.data.data(), n);
++	memory_writeU32(buf + n, AFA_MAGIC);
++	memory_writeU32(buf + n + 4, n);
++	memory_writeU32(buf + n + 8, orig);
++	memory_writeU32(buf + n + 12, ~n);
++	s_afaCall(AFA_FREE_DATA, ctx, node, 0, 0, 0, 0);        // the old block: no owner, +0x14 = 0, freed
++	const uint32 heap = s_afaCall(AFA_HEAP, ctx, node, 0, 0, 0, 0);
++	s_afaCall(AFA_OWNER, heap, buf, node, 0, 0, 0);
++	memory_writeU32(node + 0x14, buf);
++	{
++		std::unique_lock _l(s_afaMu);
++		const int k = AfaFind(node);
++		if (k >= 0)
++			s_afaRecs[(size_t)k] = { node, n, orig, probe, probeWord };
++		else
++			s_afaRecs.push_back({ node, n, orig, probe, probeWord });
++		s_afaRecCount = (uint32)s_afaRecs.size();
++	}
++	s_afaEdited++;
++	AfaLog("[af] 0221: {}: {} ({} -> {} bytes, block 0x{:08x} -> 0x{:08x})", path, o.why, orig, n, data, buf);
++}
++
++// L 0x032DD2FC: 0x032DCE14's end (r28 the context, r29 the node)
++static void HLE_AfaLoaded(PPCInterpreter_t* hCPU)
++{
++	const uint32 ctx = hCPU->gpr[28], node = hCPU->gpr[29];
++	if (s_afaOn && RbFp4Mapped(node, 0x2C))
++	{
++		const uint16 fl = memory_readU16(node + 0x10);
++		const bool loaded = (fl & 8) && !(fl & 0x10) && memory_readU32(node + 0x14) != 0;
++		bool ours = false;
++		if (s_afaRecCount.load(std::memory_order_relaxed))
++		{
++			std::unique_lock _l(s_afaMu);
++			const int k = AfaFind(node);
++			if (k >= 0)
++			{
++				ours = loaded && AfaOurs(node, s_afaRecs[(size_t)k]);   // already ours (a load that found the data there)
++				if (!ours)
++				{
++					s_afaRecs.erase(s_afaRecs.begin() + k);
++					s_afaRecCount = (uint32)s_afaRecs.size();
++				}
++			}
++		}
++		std::string path;
++		const AfaKind kind = loaded && !ours ? AfaWhich(ctx, node, path) : AfaKind::Other;
++		if (kind != AfaKind::Other)
++			AfaEdit(ctx, node, kind, path);
++	}
++	hCPU->gpr[3] = hCPU->gpr[30];                     // the displaced mr r3, r30
++	hCPU->instructionPointer = AFA_LOADED + 4;
++}
++
++// S 0x032D9010: Resource::size's value (r3) for its node (r31)
++static void HLE_AfaSize(PPCInterpreter_t* hCPU)
++{
++	if (s_afaOn && s_afaRecCount.load(std::memory_order_relaxed))
++	{
++		const uint32 node = hCPU->gpr[31];
++		std::unique_lock _l(s_afaMu);
++		for (uint32 cand : { node, RbFp4Mapped(node, 4) ? memory_readU32(node) : 0u })
++		{
++			const int k = cand ? AfaFind(cand) : -1;
++			if (k >= 0 && AfaOurs(cand, s_afaRecs[(size_t)k]))
++			{
++				if (hCPU->gpr[3] != s_afaRecs[(size_t)k].n && s_afaSized++ < 8)
++					Log("[af] 0221: the size of node 0x{:08x}: {} (ours), not {}", cand, s_afaRecs[(size_t)k].n, hCPU->gpr[3]);
++				hCPU->gpr[3] = s_afaRecs[(size_t)k].n;
++				break;
++			}
++		}
++	}
++	// the displaced cmpwi r30, 0 (cr0, signed)
++	const sint32 v = (sint32)hCPU->gpr[30];
++	hCPU->cr[0] = v < 0;
++	hCPU->cr[1] = v > 0;
++	hCPU->cr[2] = v == 0;
++	hCPU->cr[3] = hCPU->xer_so;
++	hCPU->instructionPointer = AFA_SIZE + 4;
++}
++
++// after 0214's AfInstall: only with its hooks (the button's entry and press need them)
++static void AfaInstall()
++{
++	s_afaOn = false;
++	s_afaEdited = s_afaKept = s_afaSized = s_afaLines = 0;
++	{
++		std::unique_lock _l(s_afaMu);
++		s_afaRecs.clear();
++		s_afaRecCount = 0;
++	}
++	if (!s_afOn)
++	{
++		Log("[af] 0221: the Add Friend data not made (0214's button off or not placed)");
++		return;
++	}
++	std::string bad;
++	if (!RbNgWordsOk(s_afaWords, std::size(s_afaWords), bad))
++	{
++		Log("[af] 0221: the Add Friend data NOT made (this exe's resource code isn't the one read: {}); the old package still works", bad);
++		return;
++	}
++	if (!HookExact(AFA_LOADED, AFA_LOADED_WORD, "afaLoaded", "a resource's load end (0221 L)"))
++		return;
++	if (!HookExact(AFA_SIZE, AFA_SIZE_WORD, "afaSize", "a resource's size (0221 S)"))
++	{
++		memory_writeU32(AFA_LOADED, AFA_LOADED_WORD);   // all or none
++		return;
++	}
++	s_afaOn = true;
++	Log("[af] 0221: install: the Add Friend button's data made on the files the game loads (L 0x032DD2FC: wifi.lm, menu.msbt, "
++		"ui_button_sequence.bin edited as they load, the old package's left as they are; S 0x032D9010: their new sizes; {} words as read, "
++		"the same in the three exes)", std::size(s_afaWords));
++}
++
++static void AfaRegisterHLE()
++{
++	osLib_addFunction("smash4probe", "afaLoaded", HLE_AfaLoaded);
++	osLib_addFunction("smash4probe", "afaSize", HLE_AfaSize);
++}
+diff --git a/src/Cafe/Smash4/Smash4AddFriendData.h b/src/Cafe/Smash4/Smash4AddFriendData.h
+new file mode 100644
+index 00000000..40ccd920
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4AddFriendData.h
+@@ -0,0 +1,1093 @@
++// patch 0221: the Online menu's Add Friend button made from the menu files the game loads (docs/friend-codes.md 7). The C++ form of
++// tools/add_friend_button.py's three edits, with the movie's pieces found in the file instead of the numbers that script was laid out on:
++// on the files that script was made on the output is byte for byte its own (cemu/tests/add_friend_data_test.cpp checks it).
++// Standard library only: Smash4AddFriendAuto.inl uses it on the game's loaded files, the test on files from disk.
++//
++//  - ButtonSeq (param/ui/ui_button_sequence.bin): group 1's entry 116 [116, 8, 1, 1, 0, 0, 7, -1, 0 x 6] (msbt MmenWifi_8, lm button 7,
++//    not leaving the scene, no filter) after its last entry, its types the last entry's; the MmenWifi_ page (group 3) lists 116 9th.
++//  - Msbt (ui/message/menu.msbt, any language's): MmenWifi_8 "Add Friend", MmenWifi_8h its help line (English in every language).
++//  - Movie (ui/lumen/wifi/wifi.lm): btn_07 placed by the root becomes a copy of btn_06 (Internet Options) one row below it, with a "+" in
++//    place of its icon picture and its title the text field MmenWifi_8 (a new text field when the title is a baked shape, the title's own
++//    text field renamed when it is one).
++// Each returns Changed (the new bytes), AlreadyThere (the button's data is in the file: the old Add Friend package, or this run's own output
++// loaded again) or Unexpected (a layout these rules don't know: the caller keeps the file as it is) with the reason.
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <cstring>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++
++namespace Smash4AddFriendData
++{
++	enum class Result { Changed, AlreadyThere, Unexpected };
++	struct Outcome
++	{
++		Result result = Result::Unexpected;
++		std::vector<uint8_t> data;   // Changed: the new file
++		std::string why;             // AlreadyThere / Unexpected: why the file stays as it is; Changed: what was done
++	};
++
++	constexpr uint32_t BUTTON_ID = 116, MSBT_N = 8, LM_BUTTON = 7;
++	constexpr const char* LABEL = "MmenWifi_8";
++	constexpr const char* TITLE = "Add Friend";
++	constexpr const char* HELP = "Add a friend with their Friend Code! (Opens Cemu's Smash 4 friends window.)";
++
++	namespace detail
++	{
++		inline uint32_t Rd32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
++		inline uint16_t Rd16(const uint8_t* p) { return (uint16_t)(p[0] << 8 | p[1]); }
++		inline void Wr32(uint8_t* p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
++		inline void Put32(std::vector<uint8_t>& o, uint32_t v) { o.push_back((uint8_t)(v >> 24)); o.push_back((uint8_t)(v >> 16)); o.push_back((uint8_t)(v >> 8)); o.push_back((uint8_t)v); }
++		inline void Put16(std::vector<uint8_t>& o, uint32_t v) { o.push_back((uint8_t)(v >> 8)); o.push_back((uint8_t)v); }
++		inline uint32_t F2W(float f) { uint32_t w; std::memcpy(&w, &f, 4); return w; }
++		inline float W2F(uint32_t w) { float f; std::memcpy(&f, &w, 4); return f; }
++		inline bool StartsWith(const std::string& s, const char* p) { return s.compare(0, std::strlen(p), p) == 0; }
++		inline Outcome Bad(std::string why) { Outcome o; o.result = Result::Unexpected; o.why = std::move(why); return o; }
++		inline Outcome There(std::string why) { Outcome o; o.result = Result::AlreadyThere; o.why = std::move(why); return o; }
++		inline std::vector<uint8_t> Utf16(const char* s)
++		{
++			std::vector<uint8_t> o;
++			for (; *s; s++)
++				Put16(o, (uint8_t)*s);
++			return o;
++		}
++	}
++
++	// ------------------------------------------------------------------ ui_button_sequence.bin
++	inline Outcome ButtonSeq(const uint8_t* d, size_t n)
++	{
++		using namespace detail;
++		struct Val { size_t off; uint8_t type; size_t size; };   // size: with the type byte
++		if (n < 8 || d[0] != 0xFF || d[1] != 0xFF || d[2] != 0 || d[3] != 0)
++			return Bad("ui_button_sequence.bin: not a param file (ff ff 00 00)");
++		std::vector<Val> v;
++		size_t i = 8;
++		while (i < n)
++		{
++			const uint8_t t = d[i];
++			size_t sz;
++			if (t == 0x20)
++				sz = 5;
++			else if (t == 8)
++			{
++				if (i + 5 > n)
++					return Bad("ui_button_sequence.bin: a string past the end");
++				sz = 5 + (size_t)Rd32(d + i + 1);
++			}
++			else if (t == 1 || t == 2)
++				sz = 2;
++			else if (t == 3 || t == 4)
++				sz = 3;
++			else if (t >= 5 && t <= 7)
++				sz = 5;
++			else
++				return Bad("ui_button_sequence.bin: value type " + std::to_string(t) + " at " + std::to_string(i));
++			if (sz > n - i)
++				return Bad("ui_button_sequence.bin: a value past the end");
++			v.push_back({ i, t, sz });
++			i += sz;
++		}
++		auto isInt = [&](size_t k) { return v[k].type >= 1 && v[k].type <= 7; };
++		auto intOf = [&](size_t k) -> int64_t {
++			const uint8_t* p = d + v[k].off + 1;
++			const size_t b = v[k].size - 1;
++			uint64_t x = 0;
++			for (size_t j = 0; j < b; j++)
++				x = x << 8 | p[j];
++			const bool sign = v[k].type == 1 || v[k].type == 3 || v[k].type == 5;
++			if (sign && b < 8 && (x >> (8 * b - 1)) & 1)
++				return (int64_t)x - ((int64_t)1 << (8 * b));
++			return (int64_t)x;
++		};
++		std::vector<size_t> groups;
++		for (size_t k = 0; k < v.size(); k++)
++			if (v[k].type == 0x20)
++				groups.push_back(k);
++		if (groups.size() != 3)
++			return Bad("ui_button_sequence.bin: " + std::to_string(groups.size()) + " groups, not 3");
++		const size_t g1 = groups[0], g2 = groups[1], g3 = groups[2];
++		const uint32_t n1 = Rd32(d + v[g1].off + 1), n3 = Rd32(d + v[g3].off + 1);
++		if (g2 - g1 - 1 != (size_t)n1 * 14 || n1 == 0)
++			return Bad("ui_button_sequence.bin: group 1 is not 14 values an entry");
++		std::map<int64_t, size_t> entry;            // id -> its first value
++		for (uint32_t e = 0; e < n1; e++)
++		{
++			const size_t k = g1 + 1 + 14 * (size_t)e;
++			for (size_t j = 0; j < 14; j++)
++				if (!isInt(k + j))
++					return Bad("ui_button_sequence.bin: entry " + std::to_string(e) + " holds a value that isn't a number");
++			entry.emplace(intOf(k), k);
++		}
++		if (n3 == 0 || (v.size() - g3 - 1) % n3 != 0 || (v.size() - g3 - 1) / n3 < 24)
++			return Bad("ui_button_sequence.bin: group 3 is not 24 values a page");
++		const size_t per = (v.size() - g3 - 1) / n3;
++		size_t pg = 0;
++		int found = 0;
++		for (uint32_t p = 0; p < n3; p++)
++		{
++			const size_t k = g3 + 1 + per * p + 1;
++			if (v[k].type != 8)
++				continue;
++			std::string s((const char*)d + v[k].off + 5, v[k].size - 5);
++			s = s.substr(0, s.find_last_not_of('\0') + 1);
++			if (s == "MmenWifi_")
++			{
++				pg = g3 + 1 + per * p;
++				found++;
++			}
++		}
++		if (found != 1)
++			return Bad("ui_button_sequence.bin: " + std::to_string(found) + " MmenWifi_ (Online menu) pages, not 1");
++		const size_t cntK = pg + 12;
++		if (v[cntK].type != 1 && v[cntK].type != 2)
++			return Bad("ui_button_sequence.bin: the Online page's count is not a byte");
++		const uint32_t cnt = d[v[cntK].off + 1];
++		if (cnt > 11)
++			return Bad("ui_button_sequence.bin: the Online page lists " + std::to_string(cnt) + " ids");
++		std::vector<int64_t> ids;
++		for (uint32_t k = 0; k < cnt; k++)
++		{
++			if (!isInt(cntK + 1 + k))
++				return Bad("ui_button_sequence.bin: the Online page's ids aren't numbers");
++			ids.push_back(intOf(cntK + 1 + k));
++		}
++		auto it = entry.find(BUTTON_ID);
++		const bool listed = std::find(ids.begin(), ids.end(), (int64_t)BUTTON_ID) != ids.end();
++		if (it != entry.end())
++		{
++			if (intOf(it->second + 1) == MSBT_N && intOf(it->second + 6) == LM_BUTTON && listed)
++				return There("ui_button_sequence.bin: id 116 (msbt 8, lm button 7) is already on the Online page");
++			return Bad("ui_button_sequence.bin: id 116 is another entry (msbt " + std::to_string(intOf(it->second + 1)) + ", lm button " +
++				std::to_string(intOf(it->second + 6)) + (listed ? ", on the Online page" : ", not on the Online page") + ")");
++		}
++		if (listed)
++			return Bad("ui_button_sequence.bin: the Online page lists id 116 without its entry");
++		if (cnt != 8)
++			return Bad("ui_button_sequence.bin: the Online page lists " + std::to_string(cnt) + " ids, not the game's 8");
++		for (uint32_t k = 0; k < 8; k++)
++			if (ids[k] != 13 + (int64_t)k)
++				return Bad("ui_button_sequence.bin: the Online page's ids aren't the game's 13 - 20");
++		for (int64_t id : ids)
++		{
++			auto e = entry.find(id);
++			if (e == entry.end())
++				return Bad("ui_button_sequence.bin: the Online page's id " + std::to_string(id) + " has no entry");
++			if (intOf(e->second + 6) == LM_BUTTON)
++				return Bad("ui_button_sequence.bin: the Online page's id " + std::to_string(id) + " already uses lm button 7");
++		}
++		const size_t slot = cntK + 1 + cnt;
++		if ((v[slot].type != 5 && v[slot].type != 6) || Rd32(d + v[slot].off + 1) != 0xFFFFFFFF)
++			return Bad("ui_button_sequence.bin: the Online page's 9th slot isn't a free (-1) id");
++		// the new entry, typed as the last one
++		const int64_t vals[14] = { BUTTON_ID, MSBT_N, 1, 1, 0, 0, LM_BUTTON, 0xFFFFFFFF, 0, 0, 0, 0, 0, 0 };
++		std::vector<uint8_t> ent;
++		for (size_t j = 0; j < 14; j++)
++		{
++			const Val& last = v[g2 - 14 + j];
++			const size_t b = last.size - 1;
++			ent.push_back(last.type);
++			const uint64_t x = (uint64_t)vals[j] & (b >= 8 ? ~0ull : ((1ull << (8 * b)) - 1));
++			for (size_t q = 0; q < b; q++)
++				ent.push_back((uint8_t)(x >> (8 * (b - 1 - q))));
++		}
++		Outcome o;
++		o.data.assign(d, d + n);
++		o.data[v[cntK].off + 1] = (uint8_t)(cnt + 1);
++		Wr32(o.data.data() + v[slot].off + 1, BUTTON_ID);
++		Wr32(o.data.data() + v[g1].off + 1, n1 + 1);
++		o.data.insert(o.data.begin() + (ptrdiff_t)v[g2].off, ent.begin(), ent.end());
++		o.result = Result::Changed;
++		o.why = "entry 116 added (" + std::to_string(n1 + 1) + " entries), the Online page lists 9";
++		return o;
++	}
++
++	// ------------------------------------------------------------------ menu.msbt
++	struct MsbtFile
++	{
++		std::vector<uint8_t> header;                         // 0x20 bytes
++		uint32_t groups = 0;
++		std::vector<std::pair<std::string, uint32_t>> labels;   // in the file's order
++		std::vector<std::vector<uint8_t>> texts;            // UTF-16BE, without the terminator
++		std::string Parse(const uint8_t* d, size_t n)
++		{
++			using namespace detail;
++			if (n < 0x20 || std::memcmp(d, "MsgStdBn", 8) != 0)
++				return "not an MSBT";
++			if (d[8] != 0xFE || d[9] != 0xFF)
++				return "not big-endian";
++			header.assign(d, d + 0x20);
++			static const char* order[] = { "LBL1", "ATR1", "TXT2" };
++			size_t o = 0x20, sec = 0;
++			std::set<std::string> seen;
++			while (o < n)
++			{
++				if (o + 16 > n)
++					return "a section header past the end";
++				const uint32_t size = Rd32(d + o + 4);
++				if (size > n - o - 16)
++					return "a section past the end";
++				if (sec >= 3 || std::memcmp(d + o, order[sec], 4) != 0)
++					return "sections other than LBL1, ATR1, TXT2";
++				const uint8_t* b = d + o + 16;
++				if (sec == 0)
++				{
++					if (size < 4)
++						return "LBL1 too short";
++					groups = Rd32(b);
++					if (groups == 0 || groups > (size - 4) / 8)
++						return "LBL1's group count";
++					for (uint32_t g = 0; g < groups; g++)
++					{
++						uint32_t cnt = Rd32(b + 4 + 8 * g), off = Rd32(b + 8 + 8 * g);
++						for (uint32_t k = 0; k < cnt; k++)
++						{
++							if (off >= size || off + 1 + (size_t)b[off] + 4 > size)
++								return "a label past LBL1's end";
++							const uint32_t ln = b[off];
++							std::string name((const char*)b + off + 1, ln);
++							for (unsigned char c : name)
++								if (c >= 0x80)
++									return "a label that isn't ASCII";
++							if (!seen.insert(name).second)
++								return "label " + name + " twice";
++							labels.emplace_back(name, Rd32(b + off + 1 + ln));
++							off += 5 + ln;
++						}
++					}
++				}
++				else if (sec == 1)
++				{
++					if (size < 8 || Rd32(b + 4) != 0)
++						return "ATR1 has attributes";
++				}
++				else
++				{
++					if (size < 4)
++						return "TXT2 too short";
++					const uint32_t cnt = Rd32(b);
++					if (cnt > (size - 4) / 4)
++						return "TXT2's count";
++					std::vector<uint32_t> offs;
++					for (uint32_t k = 0; k < cnt; k++)
++						offs.push_back(Rd32(b + 4 + 4 * k));
++					offs.push_back(size);
++					for (uint32_t k = 0; k < cnt; k++)
++					{
++						if (offs[k] > offs[k + 1] || offs[k + 1] > size)
++							return "TXT2's offsets";
++						std::vector<uint8_t> t(b + offs[k], b + offs[k + 1]);
++						if (t.size() >= 2 && t[t.size() - 1] == 0 && t[t.size() - 2] == 0)
++							t.resize(t.size() - 2);
++						texts.push_back(std::move(t));
++					}
++				}
++				sec++;
++				o = (o + 16 + size + 15) & ~(size_t)15;
++			}
++			if (sec != 3)
++				return "sections other than LBL1, ATR1, TXT2";
++			return "";
++		}
++		static uint32_t Hash(const std::string& s, uint32_t groups)
++		{
++			uint32_t h = 0;
++			for (unsigned char c : s)
++				h = h * 0x492 + c;
++			return h % groups;
++		}
++		std::vector<uint8_t> Build() const
++		{
++			using namespace detail;
++			auto section = [](std::vector<uint8_t>& out, const char* mag, const std::vector<uint8_t>& body) {
++				const size_t st = out.size();
++				out.insert(out.end(), mag, mag + 4);
++				Put32(out, (uint32_t)body.size());
++				out.insert(out.end(), 8, 0);
++				out.insert(out.end(), body.begin(), body.end());
++				while ((out.size() - st) % 16)
++					out.push_back(0xAB);
++			};
++			std::vector<std::vector<size_t>> buckets(groups);
++			for (size_t k = 0; k < labels.size(); k++)
++				buckets[Hash(labels[k].first, groups)].push_back(k);
++			std::vector<uint8_t> lbl, entries;
++			Put32(lbl, groups);
++			const uint32_t base = 4 + 8 * groups;
++			for (const auto& bk : buckets)
++			{
++				Put32(lbl, (uint32_t)bk.size());
++				Put32(lbl, base + (uint32_t)entries.size());
++				for (size_t k : bk)
++				{
++					entries.push_back((uint8_t)labels[k].first.size());
++					entries.insert(entries.end(), labels[k].first.begin(), labels[k].first.end());
++					Put32(entries, labels[k].second);
++				}
++			}
++			lbl.insert(lbl.end(), entries.begin(), entries.end());
++			std::vector<uint8_t> atr;
++			Put32(atr, (uint32_t)texts.size());
++			Put32(atr, 0);
++			std::vector<uint8_t> txt, body;
++			Put32(txt, (uint32_t)texts.size());
++			const uint32_t pos = 4 + 4 * (uint32_t)texts.size();
++			for (const auto& t : texts)
++			{
++				Put32(txt, pos + (uint32_t)body.size());
++				body.insert(body.end(), t.begin(), t.end());
++				body.push_back(0);
++				body.push_back(0);
++			}
++			txt.insert(txt.end(), body.begin(), body.end());
++			std::vector<uint8_t> out = header;
++			section(out, "LBL1", lbl);
++			section(out, "ATR1", atr);
++			section(out, "TXT2", txt);
++			Wr32(out.data() + 0x12, (uint32_t)out.size());
++			return out;
++		}
++		const std::vector<uint8_t>* Text(const std::string& label) const
++		{
++			for (const auto& l : labels)
++				if (l.first == label)
++					return l.second < texts.size() ? &texts[l.second] : nullptr;
++			return nullptr;
++		}
++	};
++
++	inline Outcome Msbt(const uint8_t* d, size_t n)
++	{
++		using namespace detail;
++		MsbtFile m;
++		if (std::string e = m.Parse(d, n); !e.empty())
++			return Bad("menu.msbt: " + e);
++		const std::string help = std::string(LABEL) + "h";
++		for (const std::string& name : { std::string(LABEL), help })
++			for (const auto& l : m.labels)
++				if (l.first == name)
++					return There("menu.msbt: " + name + " is already there");
++		const size_t nOld = m.labels.size();
++		m.labels.emplace_back(LABEL, (uint32_t)m.texts.size());
++		m.texts.push_back(Utf16(TITLE));
++		m.labels.emplace_back(help, (uint32_t)m.texts.size());
++		m.texts.push_back(Utf16(HELP));
++		Outcome o;
++		o.data = m.Build();
++		// read back: every old label's text kept, the two new ones there
++		MsbtFile back, orig;
++		orig.Parse(d, n);
++		if (!back.Parse(o.data.data(), o.data.size()).empty() || back.labels.size() != nOld + 2)
++			return Bad("menu.msbt: the rebuilt file doesn't read back");
++		for (const auto& l : orig.labels)
++		{
++			const auto* a = orig.Text(l.first);
++			const auto* b = back.Text(l.first);
++			if (!a || !b || *a != *b)
++				return Bad("menu.msbt: label " + l.first + "'s text not kept in the rebuilt file");
++		}
++		const auto* t = back.Text(LABEL);
++		if (!t || *t != Utf16(TITLE))
++			return Bad("menu.msbt: the rebuilt file lacks MmenWifi_8");
++		o.result = Result::Changed;
++		o.why = "MmenWifi_8 / MmenWifi_8h added (" + std::to_string(nOld + 2) + " labels)";
++		return o;
++	}
++
++	// ------------------------------------------------------------------ wifi.lm
++	namespace lm
++	{
++		constexpr uint32_t T_SYMBOLS = 0xF001, T_POSITIONS = 0xF103, T_BOUNDS = 0xF004, T_PROPS = 0xF00C, T_COUNTS = 0xF00D;
++		constexpr uint32_t T_SPRITE = 0x27, T_PLACE = 0x4, T_END = 0xFF00, T_SHAPE = 0xF022, T_GRAPHIC = 0xF024, T_TEXT = 0x25;
++		constexpr uint32_t NONE = 0xFFFFFFFF, POS_FLAG = 0x80000000;
++		constexpr double PLUS_CX = 0.0, PLUS_CY = 7.0, PLUS_HALF = 42.0, PLUS_ARM = 12.0;   // the "+" in the icon sprite's space
++		constexpr double TEXT_SIZE = 60.0, TEXT_X = 20.0;
++		constexpr size_t HEADER = 0x40;
++
++		struct Tag { uint32_t type; std::vector<uint8_t> b; };
++		inline std::vector<uint32_t> Words(const std::vector<uint8_t>& b)
++		{
++			std::vector<uint32_t> w(b.size() / 4);
++			for (size_t k = 0; k < w.size(); k++)
++				w[k] = detail::Rd32(b.data() + 4 * k);
++			return w;
++		}
++		inline std::vector<uint8_t> Pack(const std::vector<uint32_t>& w)
++		{
++			std::vector<uint8_t> b;
++			for (uint32_t x : w)
++				detail::Put32(b, x);
++			return b;
++		}
++
++		struct Movie
++		{
++			std::vector<uint8_t> head;
++			std::vector<Tag> T;
++			std::vector<std::string> sy;
++			std::map<uint32_t, size_t> spriteAt;    // id -> its first sprite tag
++			std::map<uint32_t, size_t> shapeAt;     // id -> its first shape tag
++			std::map<uint32_t, size_t> textAt;      // id -> its first text tag
++
++			std::string Parse(const uint8_t* d, size_t n)
++			{
++				using namespace detail;
++				if (n < HEADER + 8 || std::memcmp(d, "LMB", 3) != 0)
++					return "not a lumen movie";
++				head.assign(d, d + HEADER);
++				size_t o = HEADER;
++				bool end = false;
++				while (o < n)
++				{
++					if (o + 8 > n)
++						return "a tag past the end";
++					const uint32_t t = Rd32(d + o), nw = Rd32(d + o + 4);
++					if (nw > (n - o - 8) / 4)
++						return "a tag past the end";
++					T.push_back({ t, std::vector<uint8_t>(d + o + 8, d + o + 8 + 4 * (size_t)nw) });
++					o += 8 + 4 * (size_t)nw;
++					if (t == T_END)
++					{
++						end = true;
++						break;
++					}
++				}
++				if (!end || o != n)
++					return "the end tag isn't the file's end";
++				if (T.empty() || T[0].type != T_SYMBOLS || T[0].b.size() < 4)
++					return "no symbol table first";
++				const auto& sb = T[0].b;
++				const uint32_t cnt = Rd32(sb.data());
++				size_t p = 4;
++				for (uint32_t k = 0; k < cnt; k++)
++				{
++					if (p + 4 > sb.size())
++						return "the symbol table";
++					const uint32_t ln = Rd32(sb.data() + p);
++					p += 4;
++					if (ln > sb.size() - p)
++						return "the symbol table";
++					sy.emplace_back((const char*)sb.data() + p, ln);
++					p += (ln + 4) & ~(size_t)3;
++				}
++				for (size_t k = 0; k < T.size(); k++)
++				{
++					if (T[k].b.size() % 4)
++						return "a tag of a size not a word multiple";
++					if (T[k].b.size() < 4)
++						continue;
++					const uint32_t id = Rd32(T[k].b.data());
++					if (T[k].type == T_SPRITE)
++						spriteAt.emplace(id, k);
++					else if (T[k].type == T_SHAPE)
++						shapeAt.emplace(id, k);
++					else if (T[k].type == T_TEXT)
++						textAt.emplace(id, k);
++				}
++				for (uint32_t t : { T_POSITIONS, T_BOUNDS, T_PROPS, T_COUNTS })
++					if (First(t) < 0)
++						return "no tag 0x" + Hex(t);
++				return "";
++			}
++			static std::string Hex(uint32_t v)
++			{
++				static const char* x = "0123456789abcdef";
++				std::string s;
++				for (int k = 28; k >= 0; k -= 4)
++					if (!s.empty() || (v >> k) & 15 || k == 0)
++						s += x[(v >> k) & 15];
++				return s;
++			}
++			long First(uint32_t type) const
++			{
++				for (size_t k = 0; k < T.size(); k++)
++					if (T[k].type == type)
++						return (long)k;
++				return -1;
++			}
++			long Sym(const char* s) const
++			{
++				for (size_t k = 0; k < sy.size(); k++)
++					if (sy[k] == s)
++						return (long)k;
++				return -1;
++			}
++			std::string Name(uint32_t k) const { return k < sy.size() ? sy[k] : std::string(); }
++			bool IsSprite(uint32_t c) const { return spriteAt.count(c) != 0; }
++			bool IsShape(uint32_t c) const { return shapeAt.count(c) != 0; }
++			bool IsText(uint32_t c) const { return textAt.count(c) != 0; }
++			// add_friend_button.py's sprite_range / shape_range
++			void SpriteRange(uint32_t c, size_t& i, size_t& j) const
++			{
++				i = spriteAt.at(c);
++				j = i + 1;
++				while (j < T.size() && T[j].type != T_SPRITE && T[j].type != T_END && T[j].type != T_SHAPE && T[j].type != T_TEXT)
++					j++;
++			}
++			void ShapeRange(uint32_t c, size_t& i, size_t& j) const
++			{
++				i = shapeAt.at(c);
++				j = i + 1;
++				while (j < T.size() && T[j].type == T_GRAPHIC)
++					j++;
++			}
++			// the placements in sprite c's range: (tag index, words)
++			std::vector<std::pair<size_t, std::vector<uint32_t>>> Places(uint32_t c) const
++			{
++				std::vector<std::pair<size_t, std::vector<uint32_t>>> out;
++				size_t i, j;
++				SpriteRange(c, i, j);
++				for (size_t k = i + 1; k < j; k++)
++					if (T[k].type == T_PLACE && T[k].b.size() >= 32)
++						out.emplace_back(k, Words(T[k].b));
++				return out;
++			}
++			std::vector<uint32_t> Children(uint32_t c) const
++			{
++				std::vector<uint32_t> out;
++				for (const auto& p : Places(c))
++					if (p.second[0] != NONE && std::find(out.begin(), out.end(), p.second[0]) == out.end())
++						out.push_back(p.second[0]);
++				return out;
++			}
++			// add_friend_button.py's paths_to: the sprites under root that hold (transitively) one of targets
++			std::set<uint32_t> PathsTo(uint32_t root, const std::set<uint32_t>& targets) const
++			{
++				std::map<uint32_t, bool> memo;
++				struct Has
++				{
++					const Movie& m; const std::set<uint32_t>& tg; std::map<uint32_t, bool>& memo;
++					bool operator()(uint32_t c)
++					{
++						auto f = memo.find(c);
++						if (f != memo.end())
++							return f->second;
++						memo[c] = false;
++						if (!m.IsSprite(c))
++							return false;
++						bool any = false;
++						for (uint32_t k : m.Children(c))
++							if (tg.count(k) || (*this)(k))
++							{
++								any = true;
++								break;
++							}
++						memo[c] = any;
++						return any;
++					}
++				} has{ *this, targets, memo };
++				std::set<uint32_t> out;
++				std::vector<uint32_t> todo{ root };
++				while (!todo.empty())
++				{
++					const uint32_t c = todo.back();
++					todo.pop_back();
++					if (!out.count(c) && has(c))
++					{
++						out.insert(c);
++						for (uint32_t k : Children(c))
++							if (!targets.count(k))
++								todo.push_back(k);
++					}
++				}
++				return out;
++			}
++			// a shape's graphics: (atlas, fill, vertices x y u v)
++			struct Graphic { uint32_t atlas; uint16_t fill; std::vector<float> v; };
++			bool Graphics(uint32_t sid, std::vector<Graphic>& out) const
++			{
++				size_t i, j;
++				ShapeRange(sid, i, j);
++				for (size_t k = i + 1; k < j; k++)
++				{
++					const auto& b = T[k].b;
++					if (b.size() < 12)
++						return false;
++					Graphic g{ detail::Rd32(b.data()), detail::Rd16(b.data() + 4), {} };
++					const uint16_t nv = detail::Rd16(b.data() + 6);
++					if (12 + 16 * (size_t)nv > b.size())
++						return false;
++					for (size_t q = 0; q < 4 * (size_t)nv; q++)
++						g.v.push_back(detail::W2F(detail::Rd32(b.data() + 12 + 4 * q)));
++					out.push_back(std::move(g));
++				}
++				return true;
++			}
++			void AddSymbol(const std::string& s)
++			{
++				auto& b = T[0].b;
++				const uint32_t cnt = detail::Rd32(b.data());
++				detail::Put32(b, (uint32_t)s.size());
++				b.insert(b.end(), s.begin(), s.end());
++				b.insert(b.end(), ((s.size() + 4) & ~(size_t)3) - s.size(), 0);
++				detail::Wr32(b.data(), cnt + 1);
++				sy.push_back(s);
++			}
++			uint32_t AppendRows(long ti, const std::vector<std::vector<double>>& rows)
++			{
++				auto& b = T[(size_t)ti].b;
++				const uint32_t cnt = detail::Rd32(b.data());
++				for (const auto& r : rows)
++					for (double x : r)
++						detail::Put32(b, detail::F2W((float)x));
++				detail::Wr32(b.data(), cnt + (uint32_t)rows.size());
++				return cnt;
++			}
++			std::vector<uint8_t> Write() const
++			{
++				std::vector<uint8_t> out = head;
++				for (const auto& t : T)
++				{
++					detail::Put32(out, t.type);
++					detail::Put32(out, (uint32_t)(t.b.size() / 4));
++					out.insert(out.end(), t.b.begin(), t.b.end());
++				}
++				detail::Wr32(out.data() + 0x1C, (uint32_t)out.size());
++				return out;
++			}
++		};
++	}
++
++	inline Outcome Movie(const uint8_t* d, size_t n)
++	{
++		using namespace detail;
++		using namespace lm;
++		lm::Movie m;
++		if (std::string e = m.Parse(d, n); !e.empty())
++			return Bad("wifi.lm: " + e);
++		auto& T = m.T;
++		for (const auto& s : m.sy)
++			if (s == LABEL || StartsWith(s, "MmenWifi_8$"))
++				return There("wifi.lm: the text field " + s + " is already there");
++		const long sym6 = m.Sym("btn_06"), sym7 = m.Sym("btn_07");
++		if (sym6 < 0 || sym7 < 0)
++			return Bad("wifi.lm: no btn_06 / btn_07 names");
++		// the root (s3ds_ui.lm_root): F00C names it; the last character
++		const size_t ci = (size_t)m.First(T_PROPS);
++		std::vector<uint32_t> cw = Words(T[ci].b);
++		if (cw.size() < 6 || cw[3] != cw[5] || !m.IsSprite(cw[3]))
++			return Bad("wifi.lm: F00C doesn't name the root sprite");
++		const uint32_t root = cw[3];
++		const size_t ra = m.spriteAt.at(root);
++		size_t rb = ra + 1;
++		while (rb < T.size() && T[rb].type != T_SPRITE && T[rb].type != T_END && T[rb].type != T_TEXT && T[rb].type != T_SHAPE && T[rb].type != 7)
++			rb++;
++		uint32_t maxId = 0;
++		for (const auto* mp : { &m.spriteAt, &m.shapeAt, &m.textAt })
++			if (!mp->empty())
++				maxId = (std::max)(maxId, mp->rbegin()->first);
++		if (maxId != root)
++			return Bad("wifi.lm: the root sprite isn't the last character");
++		// btn_06 (Internet Options): its sprite and its place, the rows above it
++		const std::vector<float> pos = [&] {
++			std::vector<float> p;
++			const auto& b = T[(size_t)m.First(T_POSITIONS)].b;
++			for (size_t q = 4; q + 4 <= b.size(); q += 4)
++				p.push_back(W2F(Rd32(b.data() + q)));
++			return p;
++		}();
++		const uint32_t nPos = Rd32(T[(size_t)m.First(T_POSITIONS)].b.data());
++		if ((size_t)nPos * 2 > pos.size())
++			return Bad("wifi.lm: the positions table");
++		std::set<uint32_t> srcs;
++		std::set<std::pair<float, float>> at6;
++		std::vector<std::pair<float, float>> others;
++		size_t nBtn7 = 0;
++		for (size_t k = ra + 1; k < rb; k++)
++		{
++			if (T[k].type != T_PLACE || T[k].b.size() < 32)
++				continue;
++			const auto w = Words(T[k].b);
++			const std::string name = m.Name(w[3]);
++			if (w[3] == (uint32_t)sym7)
++				nBtn7++;
++			if (!StartsWith(name, "btn_"))
++				continue;
++			const bool hasPos = w[7] != NONE && (w[7] & POS_FLAG) && (w[7] & 0xFFFF) < nPos;
++			if (w[3] == (uint32_t)sym6)
++			{
++				if (w[0] != 0 && w[0] != NONE)
++					srcs.insert(w[0]);
++				if (w[7] != NONE)
++				{
++					if (!hasPos)
++						return Bad("wifi.lm: btn_06 is placed with a matrix, not a position");
++					at6.insert({ pos[2 * (w[7] & 0xFFFF)], pos[2 * (w[7] & 0xFFFF) + 1] });
++				}
++			}
++			else if (w[3] != (uint32_t)sym7 && hasPos)
++				others.push_back({ pos[2 * (w[7] & 0xFFFF)], pos[2 * (w[7] & 0xFFFF) + 1] });
++		}
++		if (srcs.size() != 1 || !m.IsSprite(*srcs.begin()))
++			return Bad("wifi.lm: btn_06 isn't one sprite placed by the root");
++		if (!nBtn7)
++			return Bad("wifi.lm: btn_07 is not placed by the root");
++		if (at6.size() != 1)
++			return Bad("wifi.lm: btn_06 has " + std::to_string(at6.size()) + " places, not 1");
++		const uint32_t src = *srcs.begin();
++		const float x6 = at6.begin()->first, y6 = at6.begin()->second;
++		bool above = false;
++		float yAbove = 0;
++		for (const auto& p : others)
++			if (p.first == x6 && p.second < y6 && (!above || p.second > yAbove))
++			{
++				above = true;
++				yAbove = p.second;
++			}
++		if (!above)
++			return Bad("wifi.lm: no button above btn_06 in its column (the row height unknown)");
++		const double posX = x6, posY = (double)y6 + ((double)y6 - (double)yAbove);
++		// the button's sprites (everything under btn_06), their placements by name
++		std::set<uint32_t> sub;
++		{
++			std::vector<uint32_t> todo{ src };
++			while (!todo.empty())
++			{
++				const uint32_t c = todo.back();
++				todo.pop_back();
++				if (!m.IsSprite(c) || !sub.insert(c).second)
++					continue;
++				for (uint32_t k : m.Children(c))
++					todo.push_back(k);
++			}
++		}
++		std::set<uint32_t> iconSprites, textSprites, iconBases;
++		std::map<uint32_t, std::string> titleTexts;      // text mode: the title's text characters -> their names' suffix
++		bool titleText = false;
++		for (uint32_t c : sub)
++			for (const auto& p : m.Places(c))
++			{
++				const uint32_t ch = p.second[0];
++				const std::string name = m.Name(p.second[3]);
++				if (name == "icon" && m.IsSprite(ch))
++				{
++					iconSprites.insert(ch);
++					iconBases.insert(c);
++				}
++				if (name == "btn_text_n" && m.IsSprite(ch))
++					textSprites.insert(ch);
++				if (m.IsText(ch) && StartsWith(name, "Mmen"))
++				{
++					const size_t dollar = name.find('$');
++					const std::string suffix = dollar == std::string::npos ? std::string() : name.substr(dollar);
++					auto f = titleTexts.find(ch);
++					if (f != titleTexts.end() && f->second != suffix)
++						return Bad("wifi.lm: btn_06's title text field is named with two suffixes");
++					titleTexts[ch] = suffix;
++					titleText = true;
++				}
++			}
++		// the icon: the icon sprite's one picture (a shape with area)
++		auto degenerate = [&](uint32_t s) {
++			std::vector<lm::Movie::Graphic> g;
++			if (!m.Graphics(s, g))
++				return true;
++			for (const auto& q : g)
++				for (size_t k = 0; k + 3 < q.v.size(); k += 4)
++					if (q.v[k] != 0 || q.v[k + 1] != 0)
++						return false;
++			return true;
++		};
++		if (iconSprites.size() != 1)
++			return Bad("wifi.lm: btn_06 has " + std::to_string(iconSprites.size()) + " icon sprites, not 1");
++		uint32_t iconShape = NONE;
++		for (uint32_t k : m.Children(*iconSprites.begin()))
++			if (m.IsShape(k) && !degenerate(k))
++			{
++				if (iconShape != NONE)
++					return Bad("wifi.lm: btn_06's icon has more than one picture");
++				iconShape = k;
++			}
++		if (iconShape == NONE)
++			return Bad("wifi.lm: btn_06's icon has no picture");
++		// the plate: the largest shape the icon's bases place, placed by no sprite that has no icon (its centre texel is opaque)
++		std::map<uint32_t, std::set<uint32_t>> placers;
++		std::set<uint32_t> withIcon;
++		for (const auto& sp : m.spriteAt)
++			for (const auto& p : m.Places(sp.first))
++			{
++				placers[p.second[0]].insert(sp.first);
++				if (m.Name(p.second[3]) == "icon")
++					withIcon.insert(sp.first);
++			}
++		uint32_t plate = NONE;
++		double plateArea = -1;
++		bool plateTie = false;
++		std::set<uint32_t> cands;
++		for (uint32_t b : iconBases)
++			for (uint32_t k : m.Children(b))
++				if (m.IsShape(k))
++					cands.insert(k);
++		for (uint32_t k : cands)
++		{
++			bool ok = true;
++			for (uint32_t s : placers[k])
++				ok = ok && withIcon.count(s);
++			std::vector<lm::Movie::Graphic> g;
++			if (!ok || !m.Graphics(k, g) || g.size() != 1 || g[0].v.empty())
++				continue;
++			float x0 = g[0].v[0], x1 = x0, y0 = g[0].v[1], y1 = y0;
++			for (size_t q = 0; q + 3 < g[0].v.size(); q += 4)
++			{
++				x0 = (std::min)(x0, g[0].v[q]);
++				x1 = (std::max)(x1, g[0].v[q]);
++				y0 = (std::min)(y0, g[0].v[q + 1]);
++				y1 = (std::max)(y1, g[0].v[q + 1]);
++			}
++			const double a = ((double)x1 - x0) * ((double)y1 - y0);
++			if (a > plateArea)
++			{
++				plate = k;
++				plateArea = a;
++				plateTie = false;
++			}
++			else if (a == plateArea)
++				plateTie = true;
++		}
++		if (plate == NONE || plateTie || plateArea <= 0)
++			return Bad("wifi.lm: btn_06's plate not found (one largest shape under its icon's bases)");
++		// the title: its text field(s) (renamed), else the baked shape btn_text_n places (a new text field, from the movie's own)
++		uint32_t titleShape = NONE, textSrc = NONE;
++		std::string textSuffix;
++		if (!titleText)
++		{
++			if (textSprites.size() != 1)
++				return Bad("wifi.lm: btn_06 has " + std::to_string(textSprites.size()) + " btn_text_n sprites and no title text field");
++			const auto kids = m.Children(*textSprites.begin());
++			if (kids.size() != 1 || !m.IsShape(kids[0]))
++				return Bad("wifi.lm: btn_06's btn_text_n doesn't place one shape");
++			titleShape = kids[0];
++			std::vector<lm::Movie::Graphic> g;
++			if (!m.Graphics(titleShape, g) || g.size() != 1 || g[0].v.size() < 4)
++				return Bad("wifi.lm: btn_06's title shape isn't one graphic");
++			// the movie's text fields in a btn_text_n: the first (lowest id) named Mmen...$N gives the font and the suffix
++			std::set<uint32_t> allTextSprites;
++			for (const auto& sp : m.spriteAt)
++				for (const auto& p : m.Places(sp.first))
++					if (m.Name(p.second[3]) == "btn_text_n" && m.IsSprite(p.second[0]))
++						allTextSprites.insert(p.second[0]);
++			for (uint32_t s : allTextSprites)
++				for (const auto& p : m.Places(s))
++				{
++					const std::string name = m.Name(p.second[3]);
++					const size_t dollar = name.find('$');
++					if (m.IsText(p.second[0]) && StartsWith(name, "Mmen") && dollar != std::string::npos && p.second[0] < textSrc)
++					{
++						textSrc = p.second[0];
++						textSuffix = name.substr(dollar);
++					}
++				}
++			if (textSrc == NONE)
++				return Bad("wifi.lm: no text field (Mmen...$N in a btn_text_n) to make the title from");
++			if (T[m.textAt.at(textSrc)].b.size() < 48)
++				return Bad("wifi.lm: the text field to copy is short");
++		}
++		std::set<uint32_t> targets{ iconShape };
++		if (titleText)
++			for (const auto& t : titleTexts)
++				targets.insert(t.first);
++		else
++			targets.insert(titleShape);
++		const std::set<uint32_t> copy = m.PathsTo(src, targets);
++		if (!copy.count(src))
++			return Bad("wifi.lm: btn_06 doesn't hold its icon and title");
++		std::vector<uint32_t> order(copy.begin(), copy.end());
++		std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return m.spriteAt.at(a) < m.spriteAt.at(b); });
++		for (uint32_t c : order)
++			for (uint32_t k : m.Children(c))
++				if (copy.count(k) && m.spriteAt.at(k) >= m.spriteAt.at(c))
++					return Bad("wifi.lm: a sprite defined before what it places");
++		// ids: the copies take the root's and on; the "+" and the text next; the root the last
++		std::map<uint32_t, uint32_t> remap;
++		uint32_t nxt = root;
++		for (uint32_t c : order)
++			remap[c] = nxt++;
++		const uint32_t plusId = nxt, textId = nxt + 1;
++		remap[iconShape] = plusId;
++		if (!titleText)
++			remap[titleShape] = textId;
++		const uint32_t newRoot = titleText ? nxt + 1 : nxt + 2;
++		// symbols
++		std::map<std::string, uint32_t> nameSym;     // suffix -> the new name's symbol
++		uint32_t textSym = 0;
++		if (titleText)
++		{
++			for (uint32_t c : order)
++				for (const auto& p : m.Places(c))
++					if (titleTexts.count(p.second[0]) && !nameSym.count(titleTexts[p.second[0]]))
++					{
++						const std::string& suf = titleTexts[p.second[0]];
++						nameSym[suf] = (uint32_t)m.sy.size();
++						m.AddSymbol(LABEL + suf);
++					}
++		}
++		else
++		{
++			nameSym[textSuffix] = (uint32_t)m.sy.size();
++			m.AddSymbol(LABEL + textSuffix);
++			textSym = (uint32_t)m.sy.size();
++			m.AddSymbol(TITLE);
++		}
++		// the "+" shape: a bounds row, the icon's shape tag renumbered, one graphic sampling the plate's centre texel
++		const long bt = m.First(T_BOUNDS);
++		const uint32_t boundsI = m.AppendRows(bt, { { PLUS_CX - PLUS_HALF, PLUS_CY - PLUS_HALF, PLUS_CX + PLUS_HALF, PLUS_CY + PLUS_HALF } });
++		size_t si, sj;
++		m.ShapeRange(iconShape, si, sj);
++		std::vector<uint32_t> sw = Words(T[si].b);
++		if (sw.size() < 5)
++			return Bad("wifi.lm: the icon's shape tag is short");
++		sw[0] = plusId;
++		sw[2] = boundsI;
++		sw[4] = 1;
++		std::vector<lm::Movie::Graphic> pg;
++		m.Graphics(plate, pg);
++		float u0 = pg[0].v[2], u1 = u0, v0 = pg[0].v[3], v1 = v0;
++		for (size_t q = 0; q + 3 < pg[0].v.size(); q += 4)
++		{
++			u0 = (std::min)(u0, pg[0].v[q + 2]);
++			u1 = (std::max)(u1, pg[0].v[q + 2]);
++			v0 = (std::min)(v0, pg[0].v[q + 3]);
++			v1 = (std::max)(v1, pg[0].v[q + 3]);
++		}
++		const double tu = ((double)u0 + u1) / 2, tv = ((double)v0 + v1) / 2;
++		std::vector<uint8_t> gr;
++		Put32(gr, pg[0].atlas);
++		Put16(gr, pg[0].fill);
++		Put16(gr, 8);
++		Put32(gr, 12);
++		{
++			const double h = PLUS_HALF, a = PLUS_ARM, cx = PLUS_CX, cy = PLUS_CY;
++			const double quads[2][4] = { { cx - h, cy - a, cx + h, cy + a }, { cx - a, cy - h, cx + a, cy + h } };
++			for (const auto& q : quads)
++			{
++				const double vx[4][2] = { { q[0], q[3] }, { q[0], q[1] }, { q[2], q[1] }, { q[2], q[3] } };
++				for (const auto& p : vx)
++				{
++					Put32(gr, F2W((float)p[0]));
++					Put32(gr, F2W((float)p[1]));
++					Put32(gr, F2W((float)tu));
++					Put32(gr, F2W((float)tv));
++				}
++			}
++			for (uint32_t b : { 0u, 4u })
++				for (uint32_t k : { 0u, 1u, 2u, 0u, 2u, 3u })
++					Put16(gr, b + k);
++			while (gr.size() % 4)
++				gr.push_back(0);
++		}
++		std::vector<Tag> newTags{ { T_SHAPE, Pack(sw) }, { T_GRAPHIC, gr } };
++		// positions: the new title's (baked mode), btn_07's
++		const long pt = m.First(T_POSITIONS);
++		uint32_t textPos = 0, btnPos;
++		if (!titleText)
++		{
++			std::vector<lm::Movie::Graphic> tg;
++			m.Graphics(titleShape, tg);
++			float x0 = tg[0].v[0], y0 = tg[0].v[1], y1 = y0;
++			for (size_t q = 0; q + 3 < tg[0].v.size(); q += 4)
++			{
++				x0 = (std::min)(x0, tg[0].v[q]);
++				y0 = (std::min)(y0, tg[0].v[q + 1]);
++				y1 = (std::max)(y1, tg[0].v[q + 1]);
++			}
++			const double tcy = ((double)y0 + y1) / 2;
++			textPos = m.AppendRows(pt, { { (double)x0 + TEXT_X, tcy - TEXT_SIZE / 2 }, { posX, posY } });
++			btnPos = textPos + 1;
++		}
++		else
++			btnPos = m.AppendRows(pt, { { posX, posY } });
++		// the copied sprites, their placements renumbered
++		size_t nTitle = 0;
++		for (uint32_t c : order)
++		{
++			size_t i, j;
++			m.SpriteRange(c, i, j);
++			for (size_t k = i; k < j; k++)
++			{
++				Tag t = T[k];
++				if (k == i)
++				{
++					auto w = Words(t.b);
++					w[0] = remap.at(c);
++					t.b = Pack(w);
++				}
++				else if (t.type == T_PLACE && t.b.size() >= 32)
++				{
++					auto w = Words(t.b);
++					if (!titleText && w[0] == titleShape)
++					{
++						w[0] = textId;
++						w[3] = nameSym[textSuffix];
++						w[7] = POS_FLAG | textPos;
++						t.b = Pack(w);
++						nTitle++;
++					}
++					else if (titleText && titleTexts.count(w[0]))
++					{
++						w[3] = nameSym[titleTexts[w[0]]];
++						t.b = Pack(w);
++						nTitle++;
++					}
++					else if (remap.count(w[0]))
++					{
++						w[0] = remap.at(w[0]);
++						t.b = Pack(w);
++					}
++				}
++				newTags.push_back(std::move(t));
++			}
++		}
++		if (!nTitle)
++			return Bad("wifi.lm: no title placement copied");
++		// btn_07: the copy, below Internet Options, wherever the root places it (with a matrix: the new position)
++		for (size_t k = ra + 1; k < rb; k++)
++		{
++			if (T[k].type != T_PLACE || T[k].b.size() < 32)
++				continue;
++			auto w = Words(T[k].b);
++			if (w[3] != (uint32_t)sym7)
++				continue;
++			w[0] = remap.at(src);
++			if (w[7] != NONE)
++				w[7] = POS_FLAG | btnPos;
++			T[k].b = Pack(w);
++		}
++		// the root stays the last character; F00D's counts
++		{
++			auto rw = Words(T[ra].b);
++			rw[0] = newRoot;
++			T[ra].b = Pack(rw);
++			cw[3] = cw[5] = newRoot;
++			T[ci].b = Pack(cw);
++			const size_t di = (size_t)m.First(T_COUNTS);
++			auto dw = Words(T[di].b);
++			if (dw.size() < 5)
++				return Bad("wifi.lm: F00D is short");
++			dw[0] += 1;
++			dw[2] += (uint32_t)copy.size();
++			dw[4] += titleText ? 0 : 1;
++			T[di].b = Pack(dw);
++		}
++		// the new text field after the one it copies (baked mode)
++		if (!titleText)
++		{
++			const size_t k = m.textAt.at(textSrc);
++			auto tw = Words(T[k].b);
++			tw[0] = textId;
++			tw[2] = textSym;
++			tw[11] = F2W((float)TEXT_SIZE);
++			T.insert(T.begin() + (ptrdiff_t)k + 1, Tag{ T_TEXT, Pack(tw) });
++		}
++		// the new definitions before the root's (at its index before the text's insertion, as add_friend_button.py does)
++		T.insert(T.begin() + (ptrdiff_t)ra, newTags.begin(), newTags.end());
++		Outcome o;
++		o.data = m.Write();
++		o.result = Result::Changed;
++		o.why = "btn_07 made a copy of btn_06 (sprite " + std::to_string(src) + ", " + std::to_string(copy.size()) + " sprites copied, icon " +
++			std::to_string(iconShape) + " -> \"+\", title " + (titleText ? "text field renamed MmenWifi_8" : "shape " + std::to_string(titleShape) +
++			" -> text field MmenWifi_8" + textSuffix) + ") at (" + std::to_string((int)posX) + ", " + std::to_string((int)posY) + ")";
++		return o;
++	}
++}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 0d403f72..ab7da711 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -11,6 +11,7 @@
+ #include "Cafe/Smash4/Smash4NetName.h"             // patch 0183: this PC's player name
+ #include "Cafe/Smash4/Smash4ProfileIcon.h"         // patch 0196: the profile picture
+ #include "Cafe/Smash4/Smash4Friends.h"             // patch 0214: the Online menu's Add Friend button opens the friends window
++#include "Cafe/Smash4/Smash4AddFriendData.h"       // patch 0221: the Add Friend button's data made on the menu files the game loads
+ #include "Cafe/Smash4/Smash4RoomMatch.h"            // patch 0189: the room match's seed, round trip and messages
+ #include "Cafe/Filesystem/fsc.h"                     // patch 0127: the hello's file hashes
+ #include "Cafe/HW/Latte/Core/LatteOverlay.h"         // patch 0127: netplay's messages on screen
+@@ -38482,10 +38483,12 @@ namespace Smash4Probe
+ 	}
+ 
+ #include "Cafe/Smash4/Smash4AddFriend.inl"         // patch 0214: the Online menu's Add Friend button
++#include "Cafe/Smash4/Smash4AddFriendAuto.inl"     // patch 0221: its data made on the files the game loads
+ 
+ 	static void RegisterDeterminismHLE()
+ 	{
+ 		AfRegisterHLE();                                          // 0214: the Online menu's Add Friend button
++		AfaRegisterHLE();                                         // 0221: its data made on the files the game loads
+ 		RmqRegisterHLE();                                         // 0187: the room's Quit, the waiting stage's probe
+ 		RmmRegisterHLE();                                         // 0189: the room's match on the rollback session
+ 		RmrRegisterHLE();                                         // 0190: the waiting stage's hold (D1)
+@@ -38937,6 +38940,7 @@ namespace Smash4Probe
+ 			RbKbInstall();                            // 0193: the keyboard's word filter that can't check (on by default)
+ 			PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
+ 			AfInstall();                              // 0214: the Online menu's Add Friend button
++			AfaInstall();                             // 0221: its data made on the files the game loads (after 0214's)
+ 			return;
+ 		}
+ 		s_log.open(ActiveSettings::GetUserDataPath("smash4_probe.log"), std::ios::out | std::ios::trunc);
+@@ -38987,6 +38991,7 @@ namespace Smash4Probe
+ 			RbKbInstall();                            // 0193
+ 			PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
+ 			AfInstall();                              // 0214: the Online menu's Add Friend button
++			AfaInstall();                             // 0221: its data made on the files the game loads (after 0214's)
+ 			return;
+ 		}
+ 		s_active = true;
+@@ -39001,6 +39006,7 @@ namespace Smash4Probe
+ 		RbKbInstall();                                // 0193: the keyboard's word filter that can't check keeps the text
+ 		PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
+ 		AfInstall();                              // 0214: the Online menu's Add Friend button
++		AfaInstall();                             // 0221: its data made on the files the game loads (after 0214's)
+ 	}
+ }
+ 
