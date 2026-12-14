@@ -11489,6 +11489,10 @@ Checked here (0224):
   a new block with its size, 0224's output kept; the lines.
 - Rendered (the user's movie, `--atlas-colour 3=000000`): not selected and selected, before (the title white in both) and after (dark
   grey, then white, as the other titles).
+- Fresh tree (0101 - 0224, 120 patches, 2a2ea9d): `check_gameplay_sites` 0 of 3520 differ and `check_loaded_words` 0 ERROR on both
+  exes (no exe change); `bat_paren_check` 0 ERROR; `rollback_store_test` all passed; the net mapping test all passed;
+  `run_friends_test.sh` 0 failures; `run_add_friend_data_test.sh` (the user's files, `AF_OLD_LM` the v1 and v2 packages' `wifi.lm`)
+  190 checks, 0 failed (1 skipped: no vanilla bin).
 - Not seen here: the title in the running game (the baked glyphs' colour is read as black from the icons' dark grey and the user's
   report; the user's atlas 3 isn't here).
 
