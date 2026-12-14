@@ -33,9 +33,11 @@ The words (all read from the input and asserted):
   whole length, as a ray that meets no line). The game's own callers reach the ray check through that vtable slot.
 - WM_RESET 0x02BF5864 (the object's set-up, every class: r31 the accessor, r0 r10 ctr free; a `b` to the reset chain)
   -> `b TRAMP` 0x037EE50C (zero in the chain: the Havok cave's zero run, a `b` from 0x02BF5864 can't reach the cave) ->
-  lg_wmr: every cache entry keyed by the object's WorkModule ([r31 + 0x28]) is cleared (both words), then the chain
-  the hook had. A new object's WorkModule is then never answered with a dead object's accessor: until its first
-  per-frame hook it isn't in the cache (acc_of 0: LINE_* read 0, as a fresh object's always did), then it is its own.
+  lg_wmr: every cache entry keyed by the object's WorkModule ([r31 + 0x28]) whose accessor isn't r31 is cleared (both
+  words), then the chain the hook had. A new object's WorkModule is then never answered with a dead object's
+  accessor: until its first per-frame hook it isn't in the cache (acc_of 0: LINE_* read 0, as a fresh object's always
+  did), then it is its own. An entry with r31 itself (an object set up again, a pooled accessor reused with its own
+  WorkModule) is kept: that mapping is right, and a live object's LINE_* go on as before.
 
 No writable data (the cache is acmd_ext's, in the snapshot's cave range). Region line_guard in tools/exe_layout.py
 (0x04C29000 - 0x04C2A000; the text grows to it): 'LGD1', the hooked words' old values, the code.
@@ -132,7 +134,8 @@ lgr_no:
         blr
 
 # --- WM_RESET -> TRAMP -> here (the object's set-up: r31 the accessor; r0 r10 ctr free): acmd_ext's cache entries
-#     keyed by its WorkModule cleared (a dead object's, whose WorkModule address it has now), then the chain
+#     keyed by its WorkModule with another accessor cleared (a dead object's, whose WorkModule address it has now;
+#     an entry with its own accessor is kept), then the chain
 lg_wmr:
         stwu r1, -0x10(r1)
         stw r11, 8(r1)
@@ -145,6 +148,9 @@ lgw_loop:
         lwz r0, 0(r11)
         cmplw r0, r10
         bne lgw_next
+        lwz r0, 4(r11)
+        cmplw r0, r31                   # its own (the same object set up again): kept
+        beq lgw_next
         li r0, 0
         stw r0, 0(r11)
         stw r0, 4(r11)

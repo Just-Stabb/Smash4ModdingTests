@@ -2763,9 +2763,12 @@ temporary diag caves' `0x04BCC000`); variables `0x0F0003D0`-`0x0F0003DA`; comman
   first per-frame hook) wrote LINE_TEST. Now: lt_core's `bctrl` -> `bl lg_ray`, which goes on only for a GroundModule in
   MEM2 whose vtable (in the data) has `0x02C39FB4` at `+0x474` and whose `+0x18` is in MEM2 (r3 0, nothing met,
   otherwise); and WM_RESET `0x02BF5864` -> trampoline `0x037EE50C` -> `lg_wmr` clears every cache entry keyed by the
-  new object's WorkModule before the chain it had (so a fresh object reads LINE_* 0 until its first per-frame hook, as
-  it always did when the cache had no stale entry). No writable data; not rollback-related (the cache is in the
-  snapshot's cave range).
+  new object's WorkModule with another accessor before the chain it had (so a fresh object reads LINE_* 0 until its
+  first per-frame hook, as it always did when the cache had no stale entry; an entry with the object's own accessor,
+  an object set up again, is kept). No writable data; not rollback-related (the cache is in the snapshot's cave
+  range). `tools/acmd_vars_test.py` gives its fake fighter a real-class GroundModule (vtable `0x10106D74`) for
+  Line_Test: its stub vtable isn't one, so line_guard skipped the ray check there that BASE ran (the 42 Line_Test
+  "numbers as before" differences with `--later` line_guard).
 
 ## Variable resets (exe_v46w_vars: New_Var's Reset, Var_Reset_Set)
 

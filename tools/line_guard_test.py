@@ -9,7 +9,8 @@
    placeholder GroundModule (vtable 0x100F87C4, its +0x18 past its end 0) still in acmd_ext's cache under a WorkModule
    address a new block now has; the block's LINE_TEST write (world space, every line: mode 1) before its first
    per-frame hook. IN faults reading 0x244 at 0x02C39FEC (the game's ray check, as in the minidump); OUT doesn't.
-3. OUT's set-up hook: WM_RESET on the new block clears the dead object's entry (only that one; the chain it hooked
+3. OUT's set-up hook: WM_RESET on the new block clears the dead object's entry (only that one: an entry with the
+   object's own accessor, an object set up again, is kept and its LINE_TEST works at once; the chain it hooked
    still runs to the set-up's next word, with the replayed lwz r3, 0x28(r31) and r11 / r31 / r1 kept); LINE_TEST then
    reads 0 (no accessor yet, as for any new object) and, after the block's own per-frame hook, tests its own
    GroundModule. IN's set-up leaves the entry (the fault again).
@@ -202,6 +203,16 @@ def crash_tests(out, inp):
           {(World.OTHER_WM, World.OTHER_ACC), (World.WM, World.ACC_NEW)})
     fault, res = a.line_test(pts=(0.0, 10.0, 0.0, -100.0))
     check('... then LINE_TEST tests its own GroundModule (the stub: the floor at y -20 met)',
+          (fault, res, a.ray_called()), (None, [1.0, 30.0, 0.0, -20.0, 1.0], True))
+    a = World(out, ray_stub=True)
+    w32(a.mu, C.ACC_CACHE + 8 * 30, World.WM)             # the object's own entry too (set up again, alive)
+    w32(a.mu, C.ACC_CACHE + 8 * 30 + 4, World.ACC_NEW)
+    fault, regs = a.wm_reset(World.ACC_NEW)
+    check('OUT: the set-up of an object with its own entry: the stale one cleared, its own kept',
+          (fault, regs and regs['pc'], a.entries()),
+          (None, '0x2bf5868', {(World.OTHER_WM, World.OTHER_ACC), (World.WM, World.ACC_NEW)}))
+    fault, res = a.line_test(pts=(0.0, 10.0, 0.0, -100.0))
+    check('... its LINE_TEST at once (no per-frame hook between): its own GroundModule tested',
           (fault, res, a.ray_called()), (None, [1.0, 30.0, 0.0, -20.0, 1.0], True))
     a = World(out, ray_stub=True)
     a.wm_reset(World.OTHER_ACC)

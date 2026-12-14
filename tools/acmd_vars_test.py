@@ -59,6 +59,9 @@ GLOBALS = (0x102F7020, 0x102F6C30, 0x1035184C)   # managers the handlers read (0
                                                   # Set_Frame_Duration's, the variable getter 0x02BF205C's)
 MOD_CAVES = 0x04B77E20
 WM_SLOT, EM_SLOT = 0x28, 0xA0
+GM_SLOT, GM_REAL_VT = 0x2C, 0x10106D74   # Line_Test's GroundModule: a real class (the weapons' base, +0x474 the game's
+                                          # full ray check 0x02C39FB4), as every real object's; line_guard (a later
+                                          # step) tests no other, and the stub vtable isn't one
 MSC_LR = {0x030B2B14, 0x030B2A6C}  # the MSC wrappers' vtable calls (PostureModuleF, MotionModule): who called them
 VAR = lambda k: 0x0F000300 + k   # noqa: E731
 KINDS = [('VAR_5', VAR(5)), ('a float New_Var', 0x0F000383), ('an int New_Var', 0x1F000384),
@@ -126,6 +129,7 @@ class Machine:
         self.facing, self.mkind = 1.0, 0x30
         self.hook = self.hooked = self.ret = self.sp = None
         self.nwords, self.given = 0, None
+        self.real_gm = None             # the command index whose run gets a real-class GroundModule (Line_Test)
         blr = struct.pack('>I', 0x4E800020)
         mu.mem_write(STUBZ, blr * 0x800)
         mu.mem_write(STUBW, blr * 0x800)
@@ -303,6 +307,8 @@ class Machine:
         w32(mu, STATE + 0xC, 0)
         mu.mem_write(EXEC, b'\0' * 0x40)
         mu.mem_write(EXEC + 8, bytes([exe]))
+        gm = MODS + 0x40 * (GM_SLOT // 4) if acc == ACC else MODS2 + 0x40 * (GM_SLOT // 4)
+        w32(mu, gm, GM_REAL_VT if idx == self.real_gm else VT_GEN)
         self.writes, self.undo = [], []
         fault = self.run(0x02BEE84C, 0x02BEE874, {P.UC_PPC_REG_7: idx, P.UC_PPC_REG_8: SCRIPT,
                                                    P.UC_PPC_REG_29: V.CMD_HANDLERS, P.UC_PPC_REG_24: acc,
@@ -770,6 +776,8 @@ def main():
     check('PATCHED resolves the same indices and handlers', V.resolve(a.patched, cmds) == res)
     handler_reads(bimg, cmds, res)
     m, base = Machine(a.patched, L), Machine(a.base, L)
+    if 'Line_Test' in res:
+        m.real_gm = base.real_gm = res['Line_Test'][0]
     stats = {'calls': [], 'nocall': [], 'fault': [], 'seen': [], 'unseen': []}
     n = 0
     for c in cmds:
