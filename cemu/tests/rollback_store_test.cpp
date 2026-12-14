@@ -177,7 +177,12 @@
 // each as an "[osd] 0226" line, the user's "Friends probe: the game's popup 0 (after the scene PracticeScene)" and level 7's offline guard
 // among them; a bat's run (CEMU_SMASH4_PROBE2_OFF in the environment or a Steam bat's file) and CEMU_SMASH4_OVERLAY=on draw them, =off
 // hides them; a player's messages drawn either way; a session's end a status line only when it ended as matches do; every bat marked).
-// Build and run against a Cemu tree with patches 0101-0226 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0227: the friend lobby's input delay (TestDelaySetting0227: D1 on the Friend select's per-frame, not placed when a word differs (the hook's
+// word as it was) or with CEMU_SMASH4_LOBBY_DELAY=off; ZR / ZL cycling Auto, 1 - 8 (held once, a button held as the select shows no press,
+// a pad not read for long ignored); each change saved to smash4_net_delay.txt and loaded at the next start (bad contents: Auto); applied
+// at a select frame with no match under way, the match start's line; Auto the settings' own exactly (HoldDelay unchanged); the host's 'S'
+// the room's auto delay whatever this PC plays; CEMU_SMASH4_NET_DELAY from a bat / the settings file wins; the box's rectangle).
+// Build and run against a Cemu tree with patches 0101-0227 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -33883,6 +33888,11 @@ static void TestOverlayQuiet0226()
 	const auto denyCounts0 = s_fpDenyCounts;
 	const uint64 desyncs0 = s_netSt.desyncs;
 	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0226_overlay.log").string();
+// 0227: the friend lobby's input delay (Smash4LobbyDelay.inl)
+static uint64 g_ds0227Now = 0;
+static void TestDelaySetting0227()
+{
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0227_delay.log").string();
 	if (s_log.is_open())
 		s_log.close();
 	s_log.open(lp, std::ios::trunc);
@@ -34109,6 +34119,375 @@ static void TestOverlayQuiet0226()
 	g_notes.clear();
 	s_log.close();
 	fs::remove(lp, ec);
+		for (size_t p = t.find(what); p != std::string::npos; p = t.find(what, p + 1))
+			n++;
+		return n;
+	};
+	const auto cfg0 = s_netCfg;
+	const bool auto0 = s_netDelayAuto, rmmOn0 = s_rmmOn, mark0 = s_rmmMark.load();
+	const uint32 base0 = s_netDelayBase, min0 = s_netDelayMin, max0 = s_netDelayMax;
+	const float margin0 = s_netRbMargin;
+	const auto settings0 = s_settings;
+	const auto clock0 = s_dsClock;
+	s_settings.erase("CEMU_SMASH4_NET_DELAY");
+	for (const char* v : { "CEMU_SMASH4_NET_DELAY", "CEMU_SMASH4_LOBBY_DELAY", "CEMU_SMASH4_LOBBY_DELAY_BOX" })
+		unsetenv(v);
+	const fs::path file = DsFilePath();
+	std::error_code ec;
+	fs::remove(file, ec);
+	auto fileText = [&] {
+		std::ifstream f(file, std::ios::binary);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto writeFile = [&](const std::string& t) {
+		std::ofstream o(file, std::ios::binary | std::ios::trunc);
+		o << t;
+	};
+	g_ds0227Now = 1000000;
+	s_dsClock = [] { return g_ds0227Now; };
+	// this PC's settings as the preset gives them (auto: 0145's floor 2 to 6, margin 2.4)
+	auto settingsAuto = [&] {
+		s_netDelayAuto = true;
+		s_netCfg.delay = 2;
+		s_netDelayBase = 3;
+		s_netDelayMin = 2;
+		s_netDelayMax = 6;
+		s_netRbMargin = 2.4f;
+	};
+	settingsAuto();
+	s_netCfg.kind = Smash4Net::Kind::Host;
+	s_rmmMark = false;
+	s_rmmOn = true;
+	CHECK(!s_net.Active());
+	auto code = [] {
+		for (const RbF2Word& w : s_dsWords)
+			memory_writeU32(w.a, w.w);
+	};
+	const uint32 hk = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "dsFrame");
+	const uint32 scene = 0x2F610000, other = 0x2F620000;
+	memory_writeU32(scene + 0x54, RB_DS_VT);
+	memory_writeU32(other + 0x54, 0x10007000);           // (another scene's vtable)
+
+	// 1. the install: a word not as read (the voice chat's call; the vtable's +0xDC): nothing placed, the hook's word as it was;
+	// CEMU_SMASH4_LOBBY_DELAY=off: nothing; as read: D1
+	CHECK(std::size(s_dsWords) == 13);
+	code();
+	memory_writeU32(0x0203F84C, 0x48985C81);
+	DsInstall();
+	CHECK(!s_dsOn && memory_readU32(RB_DS_SITE) == RB_DS_WORD);
+	CHECK(has("[ds] 0227: the friend lobby's delay box NOT placed (0x0203f84c is 0x48985c81, expected 0x48985c85 (bl 0x29c54d0: its per-frame "
+		"(left as it is))): the room's select as before; the delay Auto (0145's rule: 2 - 6 frames"));
+	code();
+	memory_writeU32(0x1000742C, 0x0203F830);
+	DsInstall();
+	CHECK(!s_dsOn && memory_readU32(RB_DS_SITE) == RB_DS_WORD && has("expected 0x0203f824 (the vtable's +0xDC: the per-frame)"));
+	code();
+	setenv("CEMU_SMASH4_LOBBY_DELAY", "off", 1);
+	DsInstall();
+	CHECK(!s_dsOn && s_dsOff && memory_readU32(RB_DS_SITE) == RB_DS_WORD &&
+		has("[ds] 0227: the friend lobby's delay box off (CEMU_SMASH4_LOBBY_DELAY=off): the room's select as before"));
+	{
+		LobbyDelayView v;
+		CHECK(!LobbyDelayBox(v));
+	}
+	unsetenv("CEMU_SMASH4_LOBBY_DELAY");
+	DsInstall();
+	CHECK(s_dsOn && !s_dsOff && !s_dsLocked && memory_readU32(RB_DS_SITE) == hk && s_dsChoice.load() == 0);
+	CHECK(s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayBase == 3);   // (Auto: the settings untouched)
+	CHECK(has("[ds] 0227: install: D1 placed (13 words as read, the same in the three exes): the friend lobby's delay box (x 0.0867 - 0.2336, "
+		"y 0.0417 - 0.0972 of the picture, between the back arrow and the rules bar) on the room's character select; ZR one step forward, ZL one "
+		"back (Auto, 1 - 8); the setting Auto (none saved); this PC's delay Auto (0145's rule: 2 - 6 frames from the room's round trip"));
+	DsInstall();                                          // (again: the hook already there)
+	CHECK(s_dsOn && memory_readU32(RB_DS_SITE) == hk);
+
+	// 2. the hook: the displaced mflr r0; the Friend select's scene only; the box while it runs
+	PPCInterpreter_t cpu{};
+	cpu.spr.LR = 0x0204A1B0;
+	cpu.instructionPointer = RB_DS_SITE;
+	cpu.gpr[3] = scene;
+	HLE_DsFrame(&cpu);
+	CHECK(cpu.gpr[0] == 0x0204A1B0 && cpu.instructionPointer == RB_DS_SITE + 4 && cpu.gpr[3] == scene && s_dsFrames == 1);
+	CHECK(has("[ds] 0227: the room's character select: the delay box shows Auto"));
+	{
+		LobbyDelayView v;
+		CHECK(LobbyDelayBox(v) && v.label == "Delay" && v.value == "Auto" && v.button == "ZR" && !v.locked && v.flash == 0.0f);
+		CHECK(std::fabs(v.x0 - 0.0867f) < 1e-6f && std::fabs(v.y0 - 0.0417f) < 1e-6f && std::fabs(v.x1 - 0.2336f) < 1e-6f &&
+			std::fabs(v.y1 - 0.0972f) < 1e-6f);
+		// clear of the back arrow (x 40 - 100 of 1280, y 25 - 75 of 720) and of the rules bar (from x 310): at 16:9 720p and 4K
+		for (const float w : { 1280.f, 1920.f, 3840.f })
+		{
+			const float k = w / 1280.f;
+			CHECK(v.x0 * w > 100.f * k + 10.f * k && v.x1 * w < 310.f * k - 10.f * k);
+			CHECK(v.y0 * w * 9.f / 16.f >= 25.f * k && v.y1 * w * 9.f / 16.f <= 75.f * k);   // (the arrow's height: the bar's row)
+		}
+		g_ds0227Now += 100;
+		CHECK(LobbyDelayBox(v));
+		g_ds0227Now += 30;                                // (the select gone 130 ms: no box)
+		CHECK(!LobbyDelayBox(v));
+	}
+	cpu.gpr[3] = other;
+	cpu.instructionPointer = RB_DS_SITE;
+	HLE_DsFrame(&cpu);
+	CHECK(cpu.gpr[0] == 0x0204A1B0 && cpu.instructionPointer == RB_DS_SITE + 4 && s_dsFrames == 1);   // (another scene: nothing)
+
+	// 3. the buttons: ZR forward, ZL back; a held button once; one held as the select shows isn't a press; each change saved and applied
+	auto frame = [&](int pad, bool zr, bool zl) {
+		g_ds0227Now += 16;
+		LobbyDelayPad(pad, zr, zl);
+		DsFrame(scene);
+	};
+	g_ds0227Now += 2000;                                 // (the select back after a while: ZR already held)
+	frame(0, true, false);
+	frame(0, true, false);
+	CHECK(s_dsChoice.load() == 0 && s_dsPresses == 0 && !fs::exists(file));
+	frame(0, false, false);
+	frame(0, true, false);
+	CHECK(s_dsChoice.load() == 1 && s_dsPresses == 1 && fileText() == "1\n");
+	CHECK(!s_netDelayAuto && s_netCfg.delay == 1 && s_netDelayBase == 2);
+	CHECK(has("[ds] 0227: ZR: the input delay Auto -> 1 (saved to smash4_net_delay.txt)"));
+	CHECK(has("[ds] 0227: this PC's input delay Auto -> 1 (the friend lobby): from the next match: 1 frames (fixed: the friend lobby's setting, "
+		"smash4_net_delay.txt)"));
+	{
+		LobbyDelayView v;
+		CHECK(LobbyDelayBox(v) && v.value == "1" && v.flash > 0.9f);
+		g_ds0227Now += 400;
+		CHECK(!LobbyDelayBox(v));
+		g_ds0227Now -= 400;
+	}
+	frame(0, true, false);                               // (held: no repeat)
+	frame(0, true, false);
+	CHECK(s_dsChoice.load() == 1);
+	for (int n = 2; n <= 8; n++)
+	{
+		frame(0, false, false);
+		frame(0, true, false);
+		CHECK(s_dsChoice.load() == n && fileText() == fmt::format("{}\n", n) && !s_netDelayAuto && s_netCfg.delay == (uint32)n &&
+			s_netDelayBase == (uint32)n + 1);
+	}
+	frame(0, false, false);
+	frame(0, true, false);                               // 8 -> Auto: the settings' own, exactly
+	CHECK(s_dsChoice.load() == 0 && fileText() == "auto\n" && s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayBase == 3 &&
+		s_netDelayMin == 2 && s_netDelayMax == 6 && s_netRbMargin == 2.4f);
+	CHECK(has("[ds] 0227: ZR: the input delay 8 -> Auto (saved to smash4_net_delay.txt)"));
+	frame(0, false, false);
+	frame(0, false, true);                               // ZL: Auto -> 8
+	CHECK(s_dsChoice.load() == 8 && fileText() == "8\n" && s_netCfg.delay == 8 && has("[ds] 0227: ZL: the input delay Auto -> 8"));
+	frame(0, false, false);
+	frame(0, false, true);
+	CHECK(s_dsChoice.load() == 7 && s_netCfg.delay == 7);
+	frame(0, false, false);
+	// a Pro Controller (KPAD channel 1: pad 3)
+	frame(3, false, true);
+	CHECK(s_dsChoice.load() == 6 && s_netCfg.delay == 6);
+	frame(3, false, false);
+	// a pad not read for long doesn't count (its last read held ZR)
+	LobbyDelayPad(4, true, false);
+	g_ds0227Now += 600;
+	for (int i = 0; i < 3; i++)
+		frame(0, false, false);
+	CHECK(s_dsChoice.load() == 6);
+	// the select away and back with ZL held: no press
+	frame(0, false, false);
+	g_ds0227Now += 1000;
+	frame(0, false, true);
+	CHECK(s_dsChoice.load() == 6);
+	frame(0, false, false);
+	const uint32 changes = s_dsChanges, saves = s_dsSaves;
+	CHECK(changes == 12 && saves == 12);
+
+	// 4. the saved setting at the next start (Cemu's settings: smash4_net_delay.txt)
+	settingsAuto();
+	writeFile("5\n");
+	DsInstall();
+	CHECK(s_dsOn && s_dsChoice.load() == 5 && !s_netDelayAuto && s_netCfg.delay == 5 && s_netDelayBase == 6 && has("the setting 5 (smash4_net_delay.txt)"));
+	settingsAuto();
+	writeFile("\xEF\xBB\xBF 3 \r\n");
+	DsInstall();
+	CHECK(s_dsChoice.load() == 3 && s_netCfg.delay == 3);
+	settingsAuto();
+	writeFile("AUTO\n");
+	DsInstall();
+	CHECK(s_dsChoice.load() == 0 && s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayBase == 3);
+	for (const char* bad : { "9\n", "0\n", "x9\n", "\n", "3 frames\n" })
+	{
+		settingsAuto();
+		writeFile(bad);
+		DsInstall();
+		CHECK(s_dsChoice.load() == 0 && s_netDelayAuto && s_netCfg.delay == 2);
+	}
+	CHECK(has("[ds] 0227: smash4_net_delay.txt holds \"9\": not auto or 1 - 8: Auto") && has("holds \"3 frames\": not auto or 1 - 8: Auto"));
+
+	// 5. never inside a match: a change while one is under way waits; the match start's line; applied from the next
+	writeFile("3\n");
+	settingsAuto();
+	DsInstall();
+	CHECK(s_netCfg.delay == 3);
+	g_ds0227Now += 1000;
+	frame(0, false, false);
+	s_rmmMark = true;
+	frame(0, true, false);
+	CHECK(s_dsChoice.load() == 4 && fileText() == "4\n" && s_netCfg.delay == 3 && s_netDelayBase == 4);
+	CHECK(has("[ds] 0227: ZR: the input delay 3 -> 4 (saved to smash4_net_delay.txt); a match is under way: from the next one"));
+	CHECK(has("[ds] 0227: the input delay 4 waits: a match is under way (it applies from the next match; this one keeps 3)"));
+	frame(0, false, false);
+	frame(0, false, false);
+	CHECK(count("the input delay 4 waits") == 1);
+	g_notes.clear();
+	RbNetBattleStart();
+	CHECK(s_netCfg.delay == 3);
+	CHECK(has("[ds] 0227: this match's input delay on this PC: 3 frames (fixed: the friend lobby's setting, smash4_net_delay.txt) (the lobby's 4 "
+		"waits for the next match)"));
+	s_rmmMark = false;                                    // (phase 0xA: back to the select)
+	frame(0, false, false);
+	CHECK(s_netCfg.delay == 4 && s_netDelayBase == 5 && has("[ds] 0227: this PC's input delay 3 -> 4 (the friend lobby): from the next match"));
+	s_rmmMark = true;
+	RbNetBattleStart();
+	CHECK(s_netCfg.delay == 4 && has("[ds] 0227: this match's input delay on this PC: 4 frames (fixed: the friend lobby's setting, smash4_net_delay.txt)\n"));
+	{
+		uint32 d = 0;
+		CHECK(!RmmHoldDelay(d) && s_netGame.HoldDelay(40.f) == 4 && s_netGame.HoldDelay(250.f) == 4);   // (fixed: this PC's own, whatever the room)
+	}
+	s_rmmMark = false;
+	s_rmmOn = false;                                      // (not the room's match: no line)
+	const size_t lines = count("this match's input delay");
+	RbNetBattleStart();
+	CHECK(count("this match's input delay") == lines);
+	s_rmmOn = true;
+
+	// 6. "Auto": exactly as before 0227 (the settings' own delay, 0145's rule in the hold, the room's from 'S')
+	settingsAuto();
+	fs::remove(file, ec);
+	DsInstall();
+	uint32 before[4];
+	const float rtts[4] = { 5.f, 40.f, 90.f, 200.f };
+	for (int i = 0; i < 4; i++)
+		before[i] = s_netGame.HoldDelay(rtts[i]);
+	CHECK(before[0] == Smash4Net::AutoDelay(5.f, 2, 6, 2.4f) && before[3] == Smash4Net::AutoDelay(200.f, 2, 6, 2.4f));
+	g_ds0227Now += 1000;
+	frame(0, false, false);
+	frame(0, true, false);
+	frame(0, false, false);
+	frame(0, true, false);
+	CHECK(s_netCfg.delay == 2 && !s_netDelayAuto);
+	frame(0, false, false);
+	frame(0, false, true);
+	frame(0, false, false);
+	frame(0, false, true);
+	CHECK(s_dsChoice.load() == 0 && s_netDelayAuto && s_netCfg.delay == 2 && s_netDelayBase == 3 && s_netDelayMin == 2 && s_netDelayMax == 6);
+	for (int i = 0; i < 4; i++)
+		CHECK(s_netGame.HoldDelay(rtts[i]) == before[i]);
+	// a different settings file's auto (floor 1, up to 8, margin 2.5): Auto puts that back
+	s_netDelayAuto = true;
+	s_netCfg.delay = 1;
+	s_netDelayBase = 2;
+	s_netDelayMin = 1;
+	s_netDelayMax = 8;
+	s_netRbMargin = 2.5f;
+	DsInstall();
+	frame(0, false, false);
+	frame(0, true, false);
+	CHECK(s_netCfg.delay == 1 && !s_netDelayAuto);
+	frame(0, false, false);
+	frame(0, false, true);
+	CHECK(s_netDelayAuto && s_netCfg.delay == 1 && s_netDelayBase == 2 && s_netDelayMin == 1 && s_netDelayMax == 8 && s_netRbMargin == 2.5f);
+	settingsAuto();
+	// the host's 'S': the room's auto delay whatever this PC plays (the other PC's Auto never takes this PC's fixed number)
+	const uint8 roomAuto = RmmStartDelay(30.f, 70.f);
+	CHECK(roomAuto == Smash4RoomMatch::RoomDelay(30.f, 70.f, 2, 6, 2.4f));
+	s_netDelayAuto = false;
+	s_netCfg.delay = 7;
+	CHECK(RmmStartDelay(30.f, 70.f) == roomAuto);
+	settingsAuto();
+
+	// 7. CEMU_SMASH4_NET_DELAY set by a bat or smash4_rollback.ini: that delay; the lobby shows it and doesn't change it
+	writeFile("2\n");
+	setenv("CEMU_SMASH4_NET_DELAY", "6", 1);
+	s_netDelayAuto = false;                               // (RbNetReadSettings' of it)
+	s_netCfg.delay = 6;
+	s_netDelayBase = 7;
+	DsInstall();
+	CHECK(s_dsOn && s_dsLocked && s_dsChoice.load() == 2 && s_netCfg.delay == 6 && s_netDelayBase == 7);
+	CHECK(has("the setting 2 (NOT used: CEMU_SMASH4_NET_DELAY=6 in the environment (a bat) wins); this PC's delay 6 frames (fixed: "
+		"CEMU_SMASH4_NET_DELAY=6 in the environment (a bat))"));
+	g_ds0227Now += 1000;
+	frame(0, false, false);
+	g_notes.clear();
+	frame(0, true, false);
+	CHECK(s_dsChoice.load() == 2 && fileText() == "2\n" && s_netCfg.delay == 6);
+	CHECK(!g_notes.empty() && g_notes.back() == "Netplay: Input delay: set by CEMU_SMASH4_NET_DELAY=6 in the environment (a bat); remove it there "
+		"to choose it in the lobby");
+	{
+		LobbyDelayView v;
+		CHECK(LobbyDelayBox(v) && v.value == "6" && v.locked);
+	}
+	unsetenv("CEMU_SMASH4_NET_DELAY");
+	s_settings["CEMU_SMASH4_NET_DELAY"] = "auto";
+	settingsAuto();
+	DsInstall();
+	CHECK(s_dsLocked && s_netDelayAuto && s_netCfg.delay == 2 && has("CEMU_SMASH4_NET_DELAY=auto in smash4_rollback.ini wins"));
+	{
+		LobbyDelayView v;
+		frame(0, false, false);
+		CHECK(LobbyDelayBox(v) && v.value == "Auto" && v.locked);
+	}
+	s_settings.erase("CEMU_SMASH4_NET_DELAY");
+
+	// 8. the box's rectangle: CEMU_SMASH4_LOBBY_DELAY_BOX
+	fs::remove(file, ec);
+	setenv("CEMU_SMASH4_LOBBY_DELAY_BOX", "0.1,0.05,0.25,0.1", 1);
+	DsInstall();
+	frame(0, false, false);
+	{
+		LobbyDelayView v;
+		CHECK(LobbyDelayBox(v) && v.x0 == 0.1f && v.y0 == 0.05f && v.x1 == 0.25f && v.y1 == 0.1f &&
+			has("[ds] 0227: CEMU_SMASH4_LOBBY_DELAY_BOX=0.1,0.05,0.25,0.1: taken"));
+	}
+	setenv("CEMU_SMASH4_LOBBY_DELAY_BOX", "0.3,0.1,0.2,0.2", 1);
+	DsInstall();
+	frame(0, false, false);
+	{
+		LobbyDelayView v;
+		CHECK(LobbyDelayBox(v) && std::fabs(v.x0 - 0.0867f) < 1e-6f && has("CEMU_SMASH4_LOBBY_DELAY_BOX=0.3,0.1,0.2,0.2: not x0,y0,x1,y1 in 0 - 1"));
+	}
+	unsetenv("CEMU_SMASH4_LOBBY_DELAY_BOX");
+
+	// 9. the game's memory: the hook only (the scene read, nothing written); the summary
+	{
+		const uint32 w54 = memory_readU32(scene + 0x54);
+		cpu.gpr[3] = scene;
+		cpu.instructionPointer = RB_DS_SITE;
+		HLE_DsFrame(&cpu);
+		CHECK(memory_readU32(scene + 0x54) == w54 && memory_readU32(RB_DS_SITE) == hk && memory_readU32(RB_DS_SITE + 4) == 0x9421FFE8);
+		const fs::path sp = ActiveSettings::GetUserDataPath("rbtest_0227_summary.txt");
+		{
+			std::ofstream f(sp);
+			DsSummary(f);
+		}
+		std::ifstream f(sp);
+		const std::string t((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		CHECK(t.find("0227 (the friend lobby's input delay): D1 placed; the setting Auto; this PC's delay Auto") == 0);
+	}
+
+	// restored
+	fs::remove(file, ec);
+	memory_writeU32(RB_DS_SITE, RB_DS_WORD);
+	s_dsOn = false;
+	s_dsClock = clock0;
+	s_settings = settings0;
+	s_netCfg = cfg0;
+	s_netDelayAuto = auto0;
+	s_netDelayBase = base0;
+	s_netDelayMin = min0;
+	s_netDelayMax = max0;
+	s_netRbMargin = margin0;
+	s_rmmOn = rmmOn0;
+	s_rmmMark = mark0;
+	g_notes.clear();
+	printf("0227: the friend lobby's input delay: D1 on the Friend select's per-frame (not placed when a word differs: the hook's word as it was; "
+		"CEMU_SMASH4_LOBBY_DELAY=off), ZR / ZL cycling Auto, 1 - 8 (held once, held as the select shows: no press, a pad not read for long: "
+		"none), each saved and loaded again (bad contents: Auto), applied only with no match under way and the match start's line, Auto the "
+		"settings' own exactly, the host's 'S' the room's auto delay, CEMU_SMASH4_NET_DELAY from a bat / the settings file wins, the box's "
+		"rectangle clear of the arrow and the rules bar at 720p / 1080p / 4K\n");
 }
 
 int main()
@@ -34119,6 +34498,10 @@ int main()
 	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);          // 0186: the tests before TestNetClock0186 as they were made (no clock thread)
 	s_presetForce = 0;                                   // 0215: the tests before TestPreset0215 as they were made (no settings preset)
 	s_overlayForce = 1;                                  // 0226: the tests before TestOverlayQuiet0226 as they were made (a bat's run: all drawn)
+	{
+		std::error_code ec;                              // 0227: no lobby delay saved by an earlier run (the tests before TestDelaySetting0227: Auto)
+		fs::remove(ActiveSettings::GetConfigPath("smash4_net_delay.txt"), ec);
+	}
 	TestSpans();
 	TestStore();                                         // 0110: the delta store only (the full store removed)
 	TestTags();
@@ -34727,6 +35110,7 @@ int main()
 	TestFriendRoomShown0223();                           // 0223
 	TestAddFriendColour0224();                           // 0224
 	TestOverlayQuiet0226();                              // 0226
+	TestDelaySetting0227();                              // 0227
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

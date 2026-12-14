@@ -1,0 +1,646 @@
+diff --git a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+index c7dee47e..3c7e1284 100644
+--- a/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
++++ b/src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp
+@@ -19,6 +19,7 @@
+ #include "input/InputManager.h"
+ #include "Cafe/OS/libs/swkbd/swkbd.h"
+ #include <imgui.h> // patch 0184: the Profile screen's name frame
++#include "imgui/imgui_extension.h" // patch 0227: ImGui_GetFont (the lobby's delay box)
+ 
+ uint32 prevScissorX = 0;
+ uint32 prevScissorY = 0;
+@@ -895,6 +896,66 @@ static void Smash4_ProfileNameFrame(sint32 imageX, sint32 imageY, sint32 imageWi
+ 		std::max(1.0f, th * 0.18f));
+ }
+ 
++// patch 0227: the friend lobby's input delay box (Smash4Probe::LobbyDelayBox): on the room's character select, in the gap between the back
++// arrow and the rules bar (the TV picture only), in the game's own box style (the Training speed box: a flat, square-cornered grey box,
++// rgb(90,90,92) at 85 %, white text): "Delay", the value ("Auto" or the frames) and the ZL / ZR buttons that change it (white pills, dark
++// letters; dimmed when a bat or smash4_rollback.ini fixes the delay). A change lights the box's edge for a moment. The sizes follow the
++// picture (720p to 4K alike); the font is Cemu's own (requested in 4 px steps, drawn at the exact size: the first frame of a new size
++// draws nothing while ImGui builds it)
++static void Smash4_LobbyDelayBox(sint32 imageX, sint32 imageY, sint32 imageWidth, sint32 imageHeight)
++{
++	Smash4Probe::LobbyDelayView v;
++	if (imageWidth <= 0 || imageHeight <= 0 || !Smash4Probe::LobbyDelayBox(v))
++		return;
++	const float bx0 = imageX + v.x0 * imageWidth, by0 = imageY + v.y0 * imageHeight;
++	const float bx1 = imageX + v.x1 * imageWidth, by1 = imageY + v.y1 * imageHeight;
++	const float bw = bx1 - bx0, bh = by1 - by0;
++	if (bw < 8.0f || bh < 6.0f)
++		return;
++	float size = bh * 0.50f;
++	ImFont* font = ImGui_GetFont((float)(std::max)(8, ((int)(size + 2.0f) / 4) * 4));
++	if (!font)
++		return;
++	const float pad = bh * 0.22f, gap = bh * 0.16f;
++	auto measure = [&](float sz) {
++		const float lw = font->CalcTextSizeA(sz, FLT_MAX, 0.0f, v.label.c_str()).x;
++		const float vw = font->CalcTextSizeA(sz, FLT_MAX, 0.0f, "Auto").x;   // (the widest value: the box doesn't move as it changes)
++		const float pw = font->CalcTextSizeA(sz * 0.72f, FLT_MAX, 0.0f, "ZR").x + sz * 0.45f;
++		return pad + lw + gap * 1.4f + vw + gap * 1.6f + pw + gap * 0.5f + pw + pad;
++	};
++	for (int i = 0; i < 12 && measure(size) > bw; i++)
++		size *= 0.92f;
++	ImDrawList* dl = ImGui::GetForegroundDrawList();
++	dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(90, 90, 92, 217));
++	if (v.flash > 0.0f)
++		dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(255, 255, 255, (int)(v.flash * 255.0f)), 0.0f, 0, (std::max)(1.5f, bh * 0.06f));
++	const float bold = (std::max)(0.6f, size * 0.035f);
++	auto text = [&](float x, float sz, ImU32 col, const char* t) {
++		const float y = by0 + (bh - sz) * 0.5f;
++		dl->AddText(font, sz, ImVec2(x, y), col, t);
++		dl->AddText(font, sz, ImVec2(x + bold, y), col, t);   // (the game's bold)
++		return font->CalcTextSizeA(sz, FLT_MAX, 0.0f, t).x;
++	};
++	float x = bx0 + pad;
++	x += text(x, size, IM_COL32(205, 205, 210, 255), v.label.c_str()) + gap * 1.4f;
++	const float vw = font->CalcTextSizeA(size, FLT_MAX, 0.0f, "Auto").x;
++	const float vcur = font->CalcTextSizeA(size, FLT_MAX, 0.0f, v.value.c_str()).x;
++	text(x + (vw - vcur) * 0.5f, size, IM_COL32(255, 255, 255, 255), v.value.c_str());
++	x += vw + gap * 1.6f;
++	const int a = v.locked ? 90 : 255;
++	auto pill = [&](const char* t) {
++		const float ts = size * 0.72f, tw = font->CalcTextSizeA(ts, FLT_MAX, 0.0f, t).x, ph = size * 0.95f, pw = tw + size * 0.45f;
++		const float py = by0 + (bh - ph) * 0.5f;
++		dl->AddRectFilled(ImVec2(x, py), ImVec2(x + pw, py + ph), IM_COL32(255, 255, 255, a), ph * 0.5f);
++		const float ty = by0 + (bh - ts) * 0.5f;
++		dl->AddText(font, ts, ImVec2(x + (pw - tw) * 0.5f, ty), IM_COL32(40, 40, 44, a), t);
++		dl->AddText(font, ts, ImVec2(x + (pw - tw) * 0.5f + bold * 0.7f, ty), IM_COL32(40, 40, 44, a), t);
++		x += pw + gap * 0.5f;
++	};
++	pill("ZL");
++	pill(v.button.c_str());
++}
++
+ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPadView)
+ {
+ 	// make sure texture is updated to latest data in cache
+@@ -999,6 +1060,8 @@ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPa
+ 	if (!g_renderer->ImguiBegin(!isPadView))
+ 		return;
+ 	Smash4_ProfileNameFrame(imageX, imageY, imageWidth, imageHeight); // patch 0184
++	if (!isPadView)
++		Smash4_LobbyDelayBox(imageX, imageY, imageWidth, imageHeight); // patch 0227
+ 	swkbd_render(!isPadView);
+ 	nn::erreula::render(!isPadView);
+ 	LatteOverlay_render(isPadView);
+diff --git a/src/Cafe/OS/libs/padscore/padscore.cpp b/src/Cafe/OS/libs/padscore/padscore.cpp
+index 6d83118d..f8af2842 100644
+--- a/src/Cafe/OS/libs/padscore/padscore.cpp
++++ b/src/Cafe/OS/libs/padscore/padscore.cpp
+@@ -475,6 +475,11 @@ sint32 _KPADRead(uint32 channel, KPADStatus_t* samplingBufs, uint32 length, bety
+ 	{
+ 		const auto btn_repeat = padscore::g_padscore.controller_data[channel].btn_repeat;
+ 		controller->KPADRead(*samplingBufs, btn_repeat);
++		// 0227: a Pro / Classic Controller's ZR / ZL (kProButton_ZR / kCLButton_ZR 0x4, ..._ZL 0x80) for the friend lobby's delay box
++		const uint8 dev = samplingBufs->devType;
++		const uint32 exHold = dev == kWAPDevURCC ? (uint32)samplingBufs->ex_status.uc.hold : dev == kWAPDevClassic || dev == kWAPDevMPLSClassic ?
++			(uint32)samplingBufs->ex_status.cl.hold : 0;
++		Smash4Probe::LobbyDelayPad(2 + (int)channel, (exHold & 0x4) != 0, (exHold & 0x80) != 0);
+ 	}
+ 
+ 	if (errResult)
+diff --git a/src/Cafe/OS/libs/vpad/vpad.cpp b/src/Cafe/OS/libs/vpad/vpad.cpp
+index 33408c20..7dfc8923 100644
+--- a/src/Cafe/OS/libs/vpad/vpad.cpp
++++ b/src/Cafe/OS/libs/vpad/vpad.cpp
+@@ -290,6 +290,7 @@ namespace vpad
+ 				}
+ 			}
+ 			controller->VPADRead(*status, vpad::g_vpad.controller_data[channel].btn_repeat);
++			Smash4Probe::LobbyDelayPad((int)channel, (status->hold & 0x40) != 0, (status->hold & 0x80) != 0);   // 0227: ZR / ZL (VPAD_ZR / VPAD_ZL)
+ 			if (error)
+ 				*error = VPAD_READ_ERR_NONE;
+ 			return 1;
+diff --git a/src/Cafe/Smash4/Smash4LobbyDelay.inl b/src/Cafe/Smash4/Smash4LobbyDelay.inl
+new file mode 100644
+index 00000000..ff7c74eb
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4LobbyDelay.inl
+@@ -0,0 +1,395 @@
++// patch 0227 (included in Smash4Probe.cpp, namespace Smash4Probe): the friend lobby's input delay setting.
++//
++// The user: "add input delay settings in the friend lobby", then "use the spot between the back arrow and the rules". The With Friends
++// room's character select (CharacterSelectFriendScene: With Friends, Create Room, the joined room) gets a small box in the gap between its
++// back arrow and its rules bar: "Delay", this PC's input delay for its next room match ("Auto" or 1 - 8 frames) and the button that changes
++// it. ZR goes one step forward (Auto -> 1 -> 2 ... -> 8 -> Auto), ZL one step back. The voice chat box is left as it is.
++//  - The box is Cemu's (ImGui, LatteRenderTarget.cpp, drawn over the game's picture like 0184's name frame): the select's layout (lumen
++//    chara / chara_base) isn't in the user's files, so nothing of the game's movie or text is changed.
++//  - Where it shows: the Friend select's own per-frame 0x0203F824 (its vtable 0x10007350's +0xDC, the scene's +0x54; only that scene, every
++//    frame it runs) is hooked (D1, its first word "mflr r0", displaced): the box is drawn while it ran within the last RB_DS_SHOW_MS, and
++//    the buttons are taken there. Placed only with the room's matches on the rollback session (0189's s_rmmOn).
++//  - The buttons: what Cemu's VPADRead / KPADRead(Ex) give the game (LobbyDelayPad: the GamePad's and a Pro / Classic Controller's ZR /
++//    ZL bits), each pad's last read. The select's own input (the menu input 0x03098A50's tests and its per-player wrappers 0x02903B10 /
++//    0x02903B74 / 0x02903BE0, reached from the Friend scene's methods and the vtables they name, 6 calls deep) asks only for the menu's
++//    decide (1), back (2) and the directions (4 - 0x200): none of the other menu bits (0x400 - 0x80000), so ZR / ZL do nothing there.
++//  - Saved: smash4_net_delay.txt next to Cemu's settings (ActiveSettings::GetConfigPath), one line "auto" or 1 - 8, written atomically.
++//  - Applied: to this PC's own delay (s_netDelayAuto, s_netCfg.delay, s_netDelayBase) at a select frame with no match under way (0189's
++//    mark, the GekkoNet session), so from the next match, never inside one. "Auto" puts back the settings' own (0145's rule: exactly as
++//    before 0227). The other PC never takes this PC's number (0220: each PC its own): the host's 'S' carries the room's auto delay whatever
++//    the host chose (RmmStartDelay).
++//  - CEMU_SMASH4_NET_DELAY set in the environment (a bat) or smash4_rollback.ini wins: the box shows that value and the buttons say so.
++//    CEMU_SMASH4_LOBBY_DELAY=off: no box, no hook (the select as before). CEMU_SMASH4_LOBBY_DELAY_BOX=x0,y0,x1,y1: the box's rectangle
++//    (0 - 1 of the game's picture).
++// Nothing here runs in a battle frame: no input delay or buffering added, no game memory written (the hook only reads r3's +0x54).
++
++constexpr uint32 RB_DS_SITE = 0x0203F824;           // D1: CharacterSelectFriendScene's per-frame (vt +0xDC) "mflr r0"
++constexpr uint32 RB_DS_WORD = 0x7C0802A6;
++constexpr uint32 RB_DS_VT = 0x10007350;             // CharacterSelectFriendScene's vtable (the scene +0x54)
++constexpr uint32 RB_DS_MAX = 8;                     // the most frames a delay can be (CEMU_SMASH4_NET_DELAY's 8, 0220's 'K', 0189's 1 - 8)
++constexpr uint64 RB_DS_SHOW_MS = 120;               // the box shown while the select's per-frame ran within this
++constexpr uint64 RB_DS_BACK_MS = 250;               // the per-frame not run for longer: the select came back (a held button isn't a press)
++constexpr uint64 RB_DS_PAD_MS = 500;                // a pad not read for longer doesn't count (unplugged)
++constexpr uint64 RB_DS_FLASH_MS = 350;              // the box lights up this long after a change
++constexpr int RB_DS_PADS = 2 + 7;                   // VPAD 0 - 1, KPAD 0 - 6
++static const float RB_DS_BOX_DEFAULT[4] = { 0.0867f, 0.0417f, 0.2336f, 0.0972f };   // x 111 - 299, y 30 - 70 of 1280 x 720 (11 px clear of each)
++
++static const RbF2Word s_dsWords[] = {
++	{ 0x0203F824, 0x7C0802A6, "CharacterSelectFriendScene's per-frame (vt +0xDC): mflr r0 (HOOK D1)" },
++	{ 0x0203F828, 0x9421FFE8, "stwu r1, -0x18(r1)" },
++	{ 0x0203F834, 0x7C7F1B78, "mr r31, r3: the scene" },
++	{ 0x0203F840, 0x807F03C8, "lwz r3, 0x3c8(r31): the station icons" },
++	{ 0x0203F844, 0x4886E68D, "bl 0x28aded0: their per-frame" },
++	{ 0x0203F848, 0x807F03CC, "lwz r3, 0x3cc(r31): the voice chat box" },
++	{ 0x0203F84C, 0x48985C85, "bl 0x29c54d0: its per-frame (left as it is)" },
++	{ 0x0203F850, 0x7FE3FB78, "mr r3, r31" },
++	{ 0x0203F854, 0x48013A51, "bl 0x20532a4: the selects' shared update" },
++	{ 0x0203F4E8, 0x3D401000, "the scene's ctor 0x0203F4B8: lis r10, 0x1000" },
++	{ 0x0203F4F0, 0x394A7350, "addi r10, r10, 0x7350: its vtable" },
++	{ 0x0203F4FC, 0x915F0054, "stw r10, 0x54(r31): the scene +0x54" },
++	{ 0x1000742C, 0x0203F824, "the vtable's +0xDC: the per-frame" },
++};
++
++static bool s_dsOn = false;                         // D1 placed
++static bool s_dsOff = false;                        // CEMU_SMASH4_LOBBY_DELAY=off
++static bool s_dsLocked = false;                     // CEMU_SMASH4_NET_DELAY set by a bat / the settings file: that value, the buttons off
++static std::string s_dsLockedFrom;
++static std::atomic<int> s_dsChoice{ 0 };            // the lobby's value: 0 Auto, 1 - 8 frames
++static int s_dsApplied = 0;                         // the value this PC's netplay settings hold now
++static bool s_dsBaseAuto = true;                    // the settings' own (Auto puts them back)
++static uint32 s_dsBaseDelay = 2;
++static bool s_dsPendingSaid = false;
++static uint64 s_dsLastFrame = 0;                    // the game thread's last per-frame (ms)
++static std::atomic<uint64> s_dsShownAt{ 0 };        // (the render thread reads it)
++static std::atomic<uint64> s_dsFlashAt{ 0 };
++static uint32 s_dsPrevHeld = 0;                     // bit 0 ZR, bit 1 ZL (the game thread's, at the last per-frame)
++static std::atomic<uint32> s_dsPadHeld[RB_DS_PADS];
++static std::atomic<uint64> s_dsPadAt[RB_DS_PADS];
++static float s_dsBox[4] = { RB_DS_BOX_DEFAULT[0], RB_DS_BOX_DEFAULT[1], RB_DS_BOX_DEFAULT[2], RB_DS_BOX_DEFAULT[3] };
++static uint32 s_dsFrames = 0, s_dsPresses = 0, s_dsChanges = 0, s_dsSaves = 0, s_dsApplies = 0, s_dsLines = 0;
++static uint64 (*s_dsClock)() = [] {
++	return (uint64)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++};
++
++static fs::path DsFilePath() { return ActiveSettings::GetConfigPath("smash4_net_delay.txt"); }
++
++static std::string DsText(int v) { return v == 0 ? std::string("Auto") : std::to_string(v); }
++
++// what the file holds: "auto" or 1 - 8 (a BOM, spaces, CR / LF dropped); none / unreadable: Auto (why)
++static int DsRead(std::string& why)
++{
++	why.clear();
++	std::ifstream f(DsFilePath(), std::ios::binary);
++	if (!f)
++	{
++		why = "no smash4_net_delay.txt";
++		return 0;
++	}
++	std::string line;
++	std::getline(f, line);
++	if (line.size() >= 3 && (uint8)line[0] == 0xEF && (uint8)line[1] == 0xBB && (uint8)line[2] == 0xBF)
++		line.erase(0, 3);
++	while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
++		line.pop_back();
++	while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
++		line.erase(0, 1);
++	if (IEq(line.c_str(), "auto"))
++		return 0;
++	char* end = nullptr;
++	const unsigned long n = std::strtoul(line.c_str(), &end, 10);
++	if (!line.empty() && end && !*end && n >= 1 && n <= RB_DS_MAX)
++		return (int)n;
++	why = fmt::format("smash4_net_delay.txt holds \"{}\": not auto or 1 - {}", line.substr(0, 16), RB_DS_MAX);
++	return 0;
++}
++
++// the atomic write (a temporary file, then a rename), as Smash4NetName::Set
++static bool DsWrite(int v, std::string& why)
++{
++	const fs::path p = DsFilePath(), tmp = p.string() + ".tmp";
++	{
++		std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
++		o << (v == 0 ? std::string("auto") : std::to_string(v)) << "\n";
++		if (!o)
++		{
++			why = "the file couldn't be written";
++			return false;
++		}
++	}
++	std::error_code ec;
++	fs::rename(tmp, p, ec);
++	if (ec)
++	{
++		fs::remove(tmp, ec);
++		why = "the file couldn't be put in place";
++		return false;
++	}
++	return true;
++}
++
++// CEMU_SMASH4_NET_DELAY given by a bat (the environment) or smash4_rollback.ini (not the preset)
++static bool DsExplicit(std::string& from)
++{
++	const char* v = std::getenv("CEMU_SMASH4_NET_DELAY");
++	if (v && *v)
++	{
++		from = fmt::format("CEMU_SMASH4_NET_DELAY={} in the environment (a bat)", v);
++		return true;
++	}
++	auto it = s_settings.find("CEMU_SMASH4_NET_DELAY");
++	if (it != s_settings.end() && !it->second.empty())
++	{
++		from = fmt::format("CEMU_SMASH4_NET_DELAY={} in smash4_rollback.ini", it->second);
++		return true;
++	}
++	return false;
++}
++
++static bool DsMatchRunning()
++{
++	return s_rmmMark.load() || s_net.Active();
++}
++
++// this PC's delay as the settings now give it (the log line at a match's start; the box when locked)
++static std::string DsInUseText()
++{
++	if (s_netDelayAuto)
++		return fmt::format("Auto (0145's rule: {} - {} frames from the room's round trip, decided at the match's start)", s_netDelayMin,
++			(std::max)(s_netDelayMin, s_netDelayMax));
++	return fmt::format("{} frames (fixed: {})", s_netCfg.delay, s_dsLocked ? s_dsLockedFrom : std::string("the friend lobby's setting, ") +
++		DsFilePath().filename().string());
++}
++
++// the lobby's value into this PC's netplay settings, when no match is under way
++static void DsApply(const char* when)
++{
++	if (s_dsLocked)
++		return;
++	const int c = s_dsChoice.load();
++	if (c == s_dsApplied)
++		return;
++	if (DsMatchRunning())
++	{
++		if (!s_dsPendingSaid)
++			Log("[ds] 0227: the input delay {} waits: a match is under way (it applies from the next match; this one keeps {})", DsText(c),
++				DsText(s_dsApplied));
++		s_dsPendingSaid = true;
++		return;
++	}
++	{
++		std::unique_lock _l7(s_fp7Mu);                // (the room link's thread reads s_netDelayAuto for its 'S')
++		if (c == 0)
++		{
++			s_netDelayAuto = s_dsBaseAuto;
++			s_netCfg.delay = s_dsBaseDelay;
++		}
++		else
++		{
++			s_netDelayAuto = false;
++			s_netCfg.delay = (uint32)c;
++		}
++		s_netDelayBase = s_netCfg.delay + 1;
++	}
++	Log("[ds] 0227: this PC's input delay {} -> {} ({}): from the next match: {}", DsText(s_dsApplied), DsText(c), when, DsInUseText());
++	s_dsApplied = c;
++	s_dsApplies++;
++	s_dsPendingSaid = false;
++}
++
++static void DsRect(const char* name, float* r)
++{
++	const char* v = Setting(name);
++	if (!v)
++		return;
++	float t[4];
++	if (sscanf(v, "%f,%f,%f,%f", &t[0], &t[1], &t[2], &t[3]) == 4 && t[0] >= 0 && t[2] <= 1 && t[1] >= 0 && t[3] <= 1 && t[0] < t[2] && t[1] < t[3])
++	{
++		memcpy(r, t, sizeof(t));
++		Log("[ds] 0227: {}={}: taken", name, v);
++	}
++	else
++		Log("[ds] 0227: {}={}: not x0,y0,x1,y1 in 0 - 1: the default ({:.4f},{:.4f},{:.4f},{:.4f})", name, v, r[0], r[1], r[2], r[3]);
++}
++
++// RmmInstall (0189), after the room's match hooks: D1, the saved value
++static void DsInstall()
++{
++	s_dsOn = s_dsOff = s_dsLocked = false;
++	s_dsLockedFrom.clear();
++	s_dsPendingSaid = false;
++	s_dsLastFrame = 0;
++	s_dsShownAt.store(0);
++	s_dsFlashAt.store(0);
++	s_dsPrevHeld = 0;
++	for (int i = 0; i < RB_DS_PADS; i++)
++	{
++		s_dsPadHeld[i].store(0);
++		s_dsPadAt[i].store(0);
++	}
++	memcpy(s_dsBox, RB_DS_BOX_DEFAULT, sizeof(s_dsBox));
++	s_dsFrames = s_dsPresses = s_dsChanges = s_dsSaves = s_dsApplies = s_dsLines = 0;
++	// the settings' own delay (RbNetReadSettingsBase): what Auto puts back
++	s_dsBaseAuto = s_netDelayAuto;
++	s_dsBaseDelay = s_netCfg.delay;
++	s_dsApplied = 0;
++	if (const char* v = Setting("CEMU_SMASH4_LOBBY_DELAY"); v && !SettingOn("CEMU_SMASH4_LOBBY_DELAY"))
++	{
++		s_dsOff = true;
++		Log("[ds] 0227: the friend lobby's delay box off (CEMU_SMASH4_LOBBY_DELAY={}): the room's select as before; the delay {}", v,
++			DsInUseText());
++		return;
++	}
++	DsRect("CEMU_SMASH4_LOBBY_DELAY_BOX", s_dsBox);
++	std::string why;
++	const int saved = DsRead(why);
++	if (!why.empty() && why != "no smash4_net_delay.txt")
++		Log("[ds] 0227: {}: Auto", why);
++	s_dsChoice.store(saved);
++	s_dsLocked = DsExplicit(s_dsLockedFrom);
++	const uint32 h = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "dsFrame");
++	const bool had = memory_readU32(RB_DS_SITE) == h;
++	std::string bad;
++	for (const RbF2Word& w : s_dsWords)
++		if (!(w.a == RB_DS_SITE && had) && !RbWordAsLoaded(memory_readU32(w.a), w.w))
++			bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", bad.empty() ? "" : "; ", w.a, memory_readU32(w.a), w.w, w.what);
++	if (!bad.empty())
++	{
++		Log("[ds] 0227: the friend lobby's delay box NOT placed ({}): the room's select as before; the delay {}", bad, DsInUseText());
++		return;
++	}
++	if (!had && !HookExact(RB_DS_SITE, RB_DS_WORD, "dsFrame", "the Friend select's per-frame (0227 D1)"))
++	{
++		Log("[ds] 0227: the friend lobby's delay box NOT placed (the hook at 0x{:08x}): the room's select as before", RB_DS_SITE);
++		return;
++	}
++	s_dsOn = true;
++	if (!s_dsLocked)
++		DsApply("the saved setting");
++	Log("[ds] 0227: install: D1 placed ({} words as read, the same in the three exes): the friend lobby's delay box (x {:.4f} - {:.4f}, y "
++		"{:.4f} - {:.4f} of the picture, between the back arrow and the rules bar) on the room's character select; ZR one step forward, ZL "
++		"one back (Auto, 1 - {}); the setting {} ({}); this PC's delay {}", std::size(s_dsWords), s_dsBox[0], s_dsBox[2], s_dsBox[1], s_dsBox[3],
++		RB_DS_MAX, DsText(saved), s_dsLocked ? "NOT used: " + s_dsLockedFrom + " wins" : why.empty() ? DsFilePath().filename().string() :
++		std::string("none saved"), DsInUseText());
++}
++
++// D1's work on the game thread: the box's clock, the buttons' presses, a waiting value applied
++static void DsFrame(uint32 scene)
++{
++	if (!s_dsOn || RbFpRead32(scene + 0x54) != RB_DS_VT)
++		return;
++	const uint64 now = s_dsClock();
++	s_dsFrames++;
++	uint32 held = 0;
++	for (int i = 0; i < RB_DS_PADS; i++)
++		if (now - s_dsPadAt[i].load() <= RB_DS_PAD_MS)
++			held |= s_dsPadHeld[i].load();
++	const bool back = !s_dsLastFrame || now - s_dsLastFrame > RB_DS_BACK_MS;
++	const uint32 pressed = back ? 0 : held & ~s_dsPrevHeld;   // (a button already held when the select shows isn't a press)
++	s_dsPrevHeld = held;
++	s_dsLastFrame = now;
++	s_dsShownAt.store(now);
++	if (back && s_dsLines < 200)
++	{
++		s_dsLines++;
++		Log("[ds] 0227: the room's character select: the delay box shows {}{}", s_dsLocked ? DsInUseText() : DsText(s_dsChoice.load()),
++			s_dsLocked ? " (set by " + s_dsLockedFrom + ")" : std::string());
++	}
++	if (pressed & 3)
++	{
++		s_dsPresses++;
++		const char* btn = pressed & 1 ? "ZR" : "ZL";
++		if (s_dsLocked)
++		{
++			if (s_dsLines < 200)
++			{
++				s_dsLines++;
++				Log("[ds] 0227: {} pressed: the delay is {} ({}): not changed here", btn, DsInUseText(), s_dsLockedFrom);
++			}
++			RbF2Notify(fmt::format("Input delay: set by {}; remove it there to choose it in the lobby", s_dsLockedFrom), 6000);
++		}
++		else
++		{
++			const int was = s_dsChoice.load();
++			const int c = pressed & 1 ? (was + 1) % (int)(RB_DS_MAX + 1) : (was + (int)RB_DS_MAX) % (int)(RB_DS_MAX + 1);
++			s_dsChoice.store(c);
++			s_dsChanges++;
++			s_dsFlashAt.store(now);
++			std::string why;
++			const bool saved = DsWrite(c, why);
++			s_dsSaves += saved;
++			if (s_dsLines < 200)
++			{
++				s_dsLines++;
++				Log("[ds] 0227: {}: the input delay {} -> {} ({}){}", btn, DsText(was), DsText(c), saved ? "saved to " +
++					DsFilePath().filename().string() : "NOT saved: " + why, DsMatchRunning() ? "; a match is under way: from the next one" : "");
++			}
++			if (!saved)
++				RbF2Notify("Input delay: the setting couldn't be saved (" + why + "); it is used until Cemu closes", 6000);
++		}
++	}
++	DsApply("the friend lobby");
++}
++
++static void HLE_DsFrame(PPCInterpreter_t* hCPU)
++{
++	hCPU->gpr[0] = hCPU->spr.LR;                  // the displaced mflr r0
++	hCPU->instructionPointer += 4;
++	DsFrame(hCPU->gpr[3]);
++}
++
++// RbNetBattleStart: the value in use, once a match (the room's only)
++static void DsMatchStartLog()
++{
++	if (!s_rmmOn)
++		return;
++	DsApply("at the match's start");                // (only when none is under way: never inside a match)
++	uint32 room = 0;
++	const bool fromRoom = RmmHoldDelay(room);     // (0189: Auto takes the room's agreed delay from the host's 'S' when both were stable)
++	Log("[ds] 0227: this match's input delay on this PC: {}{}{}", DsInUseText(), fromRoom ? fmt::format(": the room's {} from 'S'", room) :
++		std::string(), s_dsOff ? " (the lobby's box off)" : !s_dsOn ?
++		" (the lobby's box not placed)" : s_dsChoice.load() != s_dsApplied ? fmt::format(" (the lobby's {} waits for the next match)",
++		DsText(s_dsChoice.load())) : std::string());
++}
++
++// 0227: the delay the host's 'S' carries: the room's own auto delay (0145's rule on the larger of the two medians), whatever this PC
++// plays (a fixed number is this PC's alone: the other PC, if Auto, takes the room's from 'S')
++static uint8 RmmStartDelay(float mine, float theirs)
++{
++	const uint32 hi = (std::max)(s_netDelayMin, s_netDelayMax);
++	return (uint8)Smash4RoomMatch::RoomDelay(mine, theirs, s_netDelayMin, hi, s_netRbMargin);
++}
++
++static void DsSummary(std::ofstream& f)
++{
++	f << fmt::format("0227 (the friend lobby's input delay): D1 {}{}; the setting {}; this PC's delay {}; select frames {}, presses {}, changes {}, "
++		"saved {}, applied {}\n", s_dsOn ? "placed" : "NOT placed", s_dsOff ? " (CEMU_SMASH4_LOBBY_DELAY=off)" : "", DsText(s_dsChoice.load()),
++		DsInUseText(), s_dsFrames, s_dsPresses, s_dsChanges, s_dsSaves, s_dsApplies);
++}
++
++void LobbyDelayPad(int pad, bool zr, bool zl)
++{
++	if (pad < 0 || pad >= RB_DS_PADS)
++		return;
++	s_dsPadHeld[pad].store((zr ? 1u : 0u) | (zl ? 2u : 0u));
++	s_dsPadAt[pad].store(s_dsClock());
++}
++
++bool LobbyDelayBox(LobbyDelayView& v)
++{
++	if (!s_dsOn)
++		return false;
++	const uint64 now = s_dsClock(), at = s_dsShownAt.load();
++	if (!at || now - at > RB_DS_SHOW_MS)
++		return false;
++	v.x0 = s_dsBox[0];
++	v.y0 = s_dsBox[1];
++	v.x1 = s_dsBox[2];
++	v.y1 = s_dsBox[3];
++	v.label = "Delay";
++	v.value = s_dsLocked ? (s_netDelayAuto ? std::string("Auto") : std::to_string(s_netCfg.delay)) : DsText(s_dsChoice.load());
++	v.button = "ZR";
++	v.locked = s_dsLocked;
++	const uint64 fl = s_dsFlashAt.load();
++	v.flash = fl && now - fl < RB_DS_FLASH_MS ? 1.0f - (float)(now - fl) / (float)RB_DS_FLASH_MS : 0.0f;
++	return true;
++}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index fe8924ea..284d02ae 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -20734,6 +20734,7 @@ namespace Smash4Probe
+ 
+ 	static std::string s_netLastLog;                  // GekkoNet's / the session's last log line (a failed start's reason)
+ 
++	static void DsMatchStartLog();                    // 0227 (Smash4LobbyDelay.inl, below): the delay in use, at a room match's start
+ 	// a battle session starts (Det_StartSession): the virtual reads' state anew
+ 	static void RbNetBattleStart()
+ 	{
+@@ -20760,6 +20761,7 @@ namespace Smash4Probe
+ 		s_netLateReadFrame = ~0ull;
+ 		if (s_netDelayBase)
+ 			s_netCfg.delay = s_netDelayBase - 1;      // 0137: an earlier battle's raised delay back to the setting's
++		DsMatchStartLog();                            // 0227: the delay this PC plays this match with (the room's)
+ 		s_padCall[0] = RbPadCall();
+ 		s_padCall[1] = RbPadCall();
+ 		s_netSeenFrame = ~0ull;
+@@ -32220,6 +32222,7 @@ namespace Smash4Probe
+ 	static void BmSummary(std::ofstream& f);           // 0209 (Smash4Music.inl, below): a netplay battle's music pick
+ 	static void BmInstall();
+ 	static void BmRegisterHLE();
++	static void DsSummary(std::ofstream& f);           // 0227 (Smash4LobbyDelay.inl, below): the friend lobby's input delay
+ 	static void ScFrame();                             // 0195 (Smash4Stages.inl, below): the room's stage choice
+ 	static void ScOnPlanMsg(const std::vector<uint8>& d);   // 0195: the room link's 'P' (s_fp7Mu held)
+ 	static void ScOnPeerGoneLocked();
+@@ -32310,6 +32313,8 @@ namespace Smash4Probe
+ 		if (s_fpLevel >= 6)
+ 			StSummary(f);                             // 0188
+ 		BmSummary(f);                                 // 0209
++		if (s_fpLevel >= 7)
++			DsSummary(f);                             // 0227
+ 	}
+ 
+ 	// the ladder of how far the run got (the summary's "got as far as")
+@@ -37090,6 +37095,7 @@ namespace Smash4Probe
+ #include "Cafe/Smash4/Smash4RoomMatch.inl"         // patch 0187: the room's Quit back to the select, the waiting stage's probe
+ #include "Cafe/Smash4/Smash4Stages.inl"            // patch 0188: Miiverse in the room, Minecraft World's biome, the per-match seeds
+ #include "Cafe/Smash4/Smash4Music.inl"             // patch 0209: a netplay battle's music pick the same on both PCs
++#include "Cafe/Smash4/Smash4LobbyDelay.inl"        // patch 0227: the friend lobby's input delay setting
+ 
+ 	// ---- 0184: the Profile screen's name editor (Online > Internet Options > Profile; docs/with-friends-piggyback.md 19) ----
+ 	// OptionViewProfileScene (its vtable 0x10029568 at +0x54, stored by the ctor at 0x021BEA4C) shows the own Mii's name in its purple oval:
+diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
+index 50e748b4..34ca3d2a 100644
+--- a/src/Cafe/Smash4/Smash4Probe.h
++++ b/src/Cafe/Smash4/Smash4Probe.h
+@@ -148,6 +148,19 @@ namespace Smash4Probe
+ 	// patch 0196: the Mii box's frame while the cursor is on it (the position 8: the profile picture's picker), as ProfileNameFrame's
+ 	bool ProfileIconFrame(float& x0, float& y0, float& x1, float& y1, float& alpha);
+ 	void NoteActGetMii(const uint8* ffl, size_t size, uint32 result);
++	// patch 0227: the friend lobby's input delay (the room's character select: a box between the back arrow and the rules bar).
++	// LobbyDelayPad: what VPADRead (pad 0 - 1: the GamePad channel) / KPADRead(Ex) (pad 2 + channel: a Pro or Classic Controller) gave the
++	// game: ZR / ZL held. LobbyDelayBox: while the room's select shows, the box (its rectangle in the game image, 0 - 1, its texts, whether
++	// a setting outside the lobby fixes the delay, the change's flash 1 -> 0); false: nothing to draw (LatteRenderTarget.cpp draws it)
++	void LobbyDelayPad(int pad, bool zr, bool zl);
++	struct LobbyDelayView
++	{
++		float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
++		std::string label, value, button;
++		bool locked = false;
++		float flash = 0;
++	};
++	bool LobbyDelayBox(LobbyDelayView& v);
+ 	void OnPadRead(uint32 channel);   // VPADRead entry: the game's per-frame input read
+ 	// patch 0126: VPADRead after its controller lookup (kind 0) and KPADRead(Ex) before the read (kind 1): the channel, the guest
+ 	// buffers (the status, the error word; 0: none), whether Cemu has a controller there (netplay's virtual reads)
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 9d52da5a..e13b360e 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -843,6 +843,9 @@ static void HLE_PeEnd(PPCInterpreter_t* hCPU);       // 0206 E1 / E2 / W2 (below
+ static void PeInstall();
+ static void PeRulesFrame(uint32 phase);
+ static void PeSummary(std::ofstream& f);
++static void DsInstall();                            // 0227 (Smash4LobbyDelay.inl, below): the friend lobby's input delay
++static void HLE_DsFrame(PPCInterpreter_t* hCPU);
++static uint8 RmmStartDelay(float mine, float theirs);
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
+ static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
+ static void HLE_RcPlace(PPCInterpreter_t* hCPU);
+@@ -1091,8 +1094,7 @@ static void RmmSendStartLocked(const char* when)
+ 	if (st.rttMinUs >= 1000000000u)
+ 		st.rttMinUs = 0;
+ 	st.stable = s_rmmRtt.Stable() && s_rmmPeerStable ? 1 : 0;
+-	const uint32 hi = (std::max)(s_netDelayMin, s_netDelayMax);
+-	st.delay = (uint8)(s_netDelayAuto ? RoomDelay(mine, theirs, s_netDelayMin, hi, s_netRbMargin) : (std::max<uint32>)(s_netCfg.delay, 1));
++	st.delay = RmmStartDelay(mine, theirs);        // 0227: the room's auto delay always (a fixed delay is this PC's own: the other PC's Auto isn't it)
+ 	const std::vector<uint8_t> d = StartMake(st);
+ 	if (!s_fp7Link->Send(d.data(), d.size()))
+ 	{
+@@ -1110,7 +1112,8 @@ static void RmmSendStartLocked(const char* when)
+ 		"stage choice {}; their hash 0x{:016x}); the delay {} ({}: the room's round trip {} here ({} samples, {}), {} on the other PC ({} samples, "
+ 		"{}): the larger {}); {}", RbFpSecs(), when, st.k, st.serial, st.seed, from, st.epoch, st.k, st.clockSeed, st.port1, st.port2,
+ 		s_rmrLastRules, rulesFrom, st.stageChoice <= 2 ? StageModeName((StageMode)st.stageChoice) : "none", st.rulesHash,
+-		st.delay, s_netDelayAuto ? "0145's rule" : "fixed, CEMU_SMASH4_NET_DELAY", RmmMs(st.hostRttUs), st.samples,
++		st.delay, s_netDelayAuto ? "0145's rule" : fmt::format("0145's rule, for the other PC if it plays Auto; this PC plays its fixed {}",
++		s_netCfg.delay), RmmMs(st.hostRttUs), st.samples,
+ 		s_rmmRtt.Stable() ? "stable" : "NOT stable", RmmMs(st.guestRttUs), st.guestSamples, s_rmmPeerStable ? "stable" : "NOT stable", RmmMs(st.rttUs),
+ 		st.stable ? "both stable: the session starts without 0145's hold" : "not both stable: the session holds as 0145's (its own pings)");
+ }
+@@ -1671,7 +1674,8 @@ static void RmmSessionCfg(Smash4Net::Config& cfg)
+ 		"other PC's)", RbFpSecs(), s_rmmAg.k, cfg.presetRttMs > 0.f ? fmt::format("NO hold (0145's {} ms skipped): the room's round trip {} "
+ 		"(least {}) is the hold's, the start agreed in one round trip", s_cdHoldMs, RmmMs(s_rmmAg.rttUs), RmmMs(s_rmmAg.rttMinUs)) :
+ 		fmt::format("0145's hold ({} ms; the room's round trip {})", cfg.holdMs, s_rmmAg.stable ? "stable but no hold configured" : "not stable"),
+-		s_rmmAg.delay, cfg.presetRttMs > 0.f && s_netDelayAuto ? "the room's, from 'S'" : s_netDelayAuto ? "0145's rule in the hold" : "fixed",
++		s_netDelayAuto ? (uint32)s_rmmAg.delay : s_netCfg.delay, cfg.presetRttMs > 0.f && s_netDelayAuto ? "the room's, from 'S'" : s_netDelayAuto ?
++		"0145's rule in the hold" : "this PC's fixed (0227: the lobby's setting or CEMU_SMASH4_NET_DELAY)",
+ 		s_rmmFirstCs);
+ }
+ static bool RmmHoldDelay(uint32_t& d)
+@@ -1821,6 +1825,7 @@ static void RmmInstall()
+ 	InInstall();                                   // 0204: the battle observer's start keeps the input manager local
+ 	RoInstall();                                   // 0205: the host keeps the Rules after a room match; the places' pads
+ 	PeInstall();                                   // 0206: a room match's end from the pause menu on both PCs
++	DsInstall();                                   // 0227: the friend lobby's input delay box
+ }
+ 
+ static void RmmRegisterHLE()
+@@ -1842,6 +1847,7 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "roOwner", HLE_RoOwner);   // 0205 R1
+ 	osLib_addFunction("smash4probe", "roPlace", HLE_RoPlace);   // 0205 R2
+ 	osLib_addFunction("smash4probe", "peEnd", HLE_PeEnd);       // 0206 E1
++	osLib_addFunction("smash4probe", "dsFrame", HLE_DsFrame);   // 0227 D1
+ }
+ 
+ // ============================================================================================================================================
