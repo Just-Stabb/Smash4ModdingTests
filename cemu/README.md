@@ -10536,6 +10536,18 @@ guide.
   the guide is docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0206`; the exe holds
   `CEMU_SMASH4_ROOM_END`. Kit `cemu-smash4-0206-friend-kit-F6.zip` (sha1 177d282c...).
 
+### Build record: 0207 (the F6 room with Cemu started by Steam: Steam Input)
+
+- A tester needs Steam Input, which Steam gives only to the program it starts itself (a .bat shortcut gives it to cmd,
+  not to Cemu). 0207 reads every setting the F6 bats use from `smash4_rollback.ini` at Cemu's start too (the
+  environment-only ones included); `F6_host_steam.bat` / `F6_join_steam.bat` write it, wait for Cemu started from
+  Steam, then zip the logs as usual and remove the file. Nothing on the wire changes (the hello stays `0101-0206`).
+- Actions run 49202087661 (282f40e): success. Kit artifact 16713272976 (sha256 131c5ed7...); main artifact 16713965835
+  (sha256 c6a3e34d...). Cemu.exe sha1 497854dc... in both.
+- built-from-commit 282f40e; patches-applied ends with 0207 (107 patches); the 12 F* bats match the repo (the two
+  Steam wrappers new) and the guide is docs/friend-beta-guide.md with CRLF line ends (section "Using Steam Input").
+  The cmd flow of the Steam bats is unrun on Windows.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
