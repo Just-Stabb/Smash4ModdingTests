@@ -11430,6 +11430,23 @@ Checked here (0223):
 - Needs two PCs: the guest's row with Join on screen while it sits on the list (the 10 s rebuild) and after re-entering; the Join
   press handing 0x029DAF4C's record as read; then the join itself (the iroh room by the code, the host's hello, 0183's Join given 1).
 
+### Build record: 0222 - 0223 (the Add Friend button's title; a friend's Create Room room shown as joinable)
+
+- 0222: the Add Friend button's title text field gets its own text box (its copied box row was past the movie's bounds table,
+  so the title was drawn ~1.3e32 off-screen); data only, no hook; the 0214 / 0221 movie repaired as it loads into the same
+  bytes as `add_friend_button.py`'s. 0223: the host's presence is a room while it hosts a Create Room room (offline the game's
+  join flags stay 0), "full" with its guest in; the guest's row gets Join after notification 6 (a gathering per friend); the
+  list's own Join (0x029DAF4C's record) finds its friend; 44 read words, none on a relocation in the three exes; no hook, no
+  exe change. The hello stays `0101-0206`.
+- Merged as 502c5df (0223 fa3f08e, merged 6627887; 0222 4ce6b25 / 45dd0b7 / 447ed9a, merged fd8f93c). Fresh tree: 119 patches
+  applied, 0 of 3520 sites differ, 0 ERROR, 305 bats 0 ERROR, the store test all passed, the net mapping test all passed, the
+  friends test 0 failures, `run_add_friend_data_test.sh` 149 checks 0 failed (2 skipped: no vanilla bin).
+- Actions run 49370926170 (502c5df): success. Kit artifact 16800752416 (sha256 0ab48360...); main artifact 16799893730 (sha256
+  2071c1ad...). Cemu.exe sha1 c9dda4da... in both.
+- built-from-commit 502c5df; patches-applied ends with 0223 (119 patches); the kit's 280 files as 0221's; the bats match the
+  repo; the guide is the repo's. Kit `cemu-smash4-0223-friend-kit-F6.zip` sent. Not yet run in the game: the title in the
+  real font, the guest's Join on two PCs, the join itself, "full" on a third friend's list.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
