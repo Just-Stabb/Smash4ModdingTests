@@ -644,10 +644,10 @@ index 369d5590..c09d064c 100644
  
  	// ---- 0148 (F2): the match link, open from the game's start (before any battle) ----
 diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
-index 290b4217..44959bf9 100644
+index 0d403f72..0d925e25 100644
 --- a/src/Cafe/Smash4/Smash4Probe.cpp
 +++ b/src/Cafe/Smash4/Smash4Probe.cpp
-@@ -3975,12 +3975,13 @@ namespace Smash4Probe
+@@ -4138,12 +4138,13 @@ namespace Smash4Probe
  		uint32 netGen = 0, netCs = 0, netCs0 = 0;
  		bool netCsOk = false, netFed = false;
  		std::vector<std::string> netV, netV0;
@@ -664,7 +664,7 @@ index 290b4217..44959bf9 100644
  		bool netRanOk = false;
  		// 0136 (CEMU_SMASH4_NET_TAG=input): re-run in a correction with other records than its last run had, or after a frame that had
  		// them (its G line taken again);
-@@ -4201,6 +4202,10 @@ namespace Smash4Probe
+@@ -4364,6 +4365,10 @@ namespace Smash4Probe
  		memcpy(&f, &v, 4);
  		return f;
  	}
@@ -675,7 +675,7 @@ index 290b4217..44959bf9 100644
  	static bool RbNtSameInputs(const uint8* a, const uint8* b);
  	// what a frame's records changed (both ports): 0 buttons (or the kind / flags), 1 - 4 the stick only, by its largest change; -1 nothing
  	// (0138: as 0136's RbNtSameInputs: the same records but for the frame tag)
-@@ -4210,7 +4215,7 @@ namespace Smash4Probe
+@@ -4373,7 +4378,7 @@ namespace Smash4Probe
  			return -1;
  		bool btn = false;
  		float d = 0.f;
@@ -684,7 +684,7 @@ index 290b4217..44959bf9 100644
  		{
  			const uint8* x = a + p * 32;
  			const uint8* y = b + p * 32;
-@@ -4231,7 +4236,7 @@ namespace Smash4Probe
+@@ -4394,7 +4399,7 @@ namespace Smash4Probe
  	}
  	static bool RbNtSameInputs(const uint8* a, const uint8* b)
  	{
@@ -693,7 +693,7 @@ index 290b4217..44959bf9 100644
  		{
  			const uint8* x = a + p * 32;
  			const uint8* y = b + p * 32;
-@@ -20351,9 +20356,9 @@ namespace Smash4Probe
+@@ -20518,9 +20523,9 @@ namespace Smash4Probe
  
  	static bool RbNetGameKind() { return Smash4Net::IsGame(s_netCfg.kind); }
  	static bool s_netGameOver = false;                // this battle session's game session ended (or never came): live pads from here
@@ -706,7 +706,7 @@ index 290b4217..44959bf9 100644
  	static bool s_netPortsSet = false;
  	static Smash4Net::PadId s_netLocal;               // this side's pad (CEMU_SMASH4_NET_LOCAL_PAD, else chosen at the barrier)
  	static bool s_netLocalAuto = true, s_netLocalTape = false;
-@@ -20460,6 +20465,21 @@ namespace Smash4Probe
+@@ -20627,6 +20632,21 @@ namespace Smash4Probe
  	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
  	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
  	static uint32_t s_netPlayersWanted = 2;
@@ -728,7 +728,7 @@ index 290b4217..44959bf9 100644
  	static std::string s_netHelloBuild = std::string(__DATE__) + " " + __TIME__;
  	// 0177 (the user: "let each player see which build the other runs"): the hellos' "~build" (info: not compared, builds of one protocol
  	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
-@@ -20696,7 +20716,7 @@ namespace Smash4Probe
+@@ -20863,7 +20883,7 @@ namespace Smash4Probe
  			return;
  		}
  		const bool haveIn = RbHave(s_frame) && RbRec(s_frame).netInOk;
@@ -737,7 +737,7 @@ index 290b4217..44959bf9 100644
  			if (s_netPort[p].kind && s_netPort[p] == id)
  			{
  				port = p;
-@@ -21301,6 +21321,25 @@ namespace Smash4Probe
+@@ -21468,6 +21488,25 @@ namespace Smash4Probe
  	// side's own pad (its role) or the stand-in (the other's); '?' a pad that is neither (not refused: the pad mapping is medium)
  	static std::string RbNetSlotsText()
  	{
@@ -763,7 +763,7 @@ index 290b4217..44959bf9 100644
  		const bool host = s_netCfg.kind != Smash4Net::Kind::Join;
  		const int mi = RbPadIndex(s_netLocal), si = RbPadIndex(s_netStandin);
  		std::string out;
-@@ -21777,13 +21816,66 @@ namespace Smash4Probe
+@@ -21944,13 +21983,66 @@ namespace Smash4Probe
  			s_netPortDelay[1], s_netCfg.kind == Smash4Net::Kind::Host ? "1" : s_netCfg.kind == Smash4Net::Kind::Join ? "2" : "- (a replay)");
  	}
  
@@ -832,7 +832,7 @@ index 290b4217..44959bf9 100644
  		r.netInOk = true;
  		// 0145: a filler before the free countdown's control frame is every side's record there, not a prediction
  		const bool cdFiller = s_cdFillerUntil && F < s_cdFillerUntil;
-@@ -21794,7 +21886,10 @@ namespace Smash4Probe
+@@ -21961,7 +22053,10 @@ namespace Smash4Probe
  				return Smash4Net::InputPredicted(rec, in.frame, sideDelay);
  			return rec[0] == Smash4Net::PAD_FILLER && in.frame >= (int)sideDelay;   // 0136: an untagged record can't say; a filler past its side's delay still does
  		};
@@ -844,7 +844,7 @@ index 290b4217..44959bf9 100644
  		if (r.netPredicted)
  			s_netGs.predicted++;
  		if (r.netPredicted && cdFiller)
-@@ -21817,9 +21912,23 @@ namespace Smash4Probe
+@@ -21984,9 +22079,23 @@ namespace Smash4Probe
  		s_netCfg.delay = h.delay;                     // the session's from frame 0
  		s_netDelayDecided = true;                     // (0137 - 0143's decision at frames 180 - 200 not made)
  		s_netDelayOpenAt = (uint64)s_netF0;
@@ -871,7 +871,7 @@ index 290b4217..44959bf9 100644
  		const uint64 F0 = (uint64)s_netF0, C = s_cdOn ? std::max(s_cdControlAt, F0) : F0;
  		const float ow = h.rttUsed / 2.f / (1000.f / 60.f);
  		Log("[net] 0145: the start: held {} ms (GekkoNet started after {} ms, the round trip ready after {} ms{}), round trip {:.1f} ms (the larger "
-@@ -21976,12 +22085,13 @@ namespace Smash4Probe
+@@ -22143,12 +22252,13 @@ namespace Smash4Probe
  				const uint64 F = (uint64)(s_netF0 + in.frame);
  				if (RbNetGameKind())
  				{
@@ -888,7 +888,7 @@ index 290b4217..44959bf9 100644
  					if (!RbNetGameInput(in, F))
  					{
  						s_net.End(fmt::format("re-run frame {} isn't held", F));
-@@ -22107,8 +22217,48 @@ namespace Smash4Probe
+@@ -22274,8 +22384,48 @@ namespace Smash4Probe
  			Smash4Probe::Log("{}", line);
  		}
  
@@ -937,7 +937,7 @@ index 290b4217..44959bf9 100644
  			RbNetSetPorts(port1Hello, port2Hello);     // 0127
  			if (s_netCfg.kind != Smash4Net::Kind::Replay)
  			{
-@@ -22156,7 +22306,7 @@ namespace Smash4Probe
+@@ -22323,7 +22473,7 @@ namespace Smash4Probe
  			for (const auto& in : rolling)
  			{
  				const uint64 F = (uint64)(s_netF0 + in.frame);
@@ -946,7 +946,7 @@ index 290b4217..44959bf9 100644
  					return false;
  			}
  			return true;
-@@ -22168,7 +22318,7 @@ namespace Smash4Probe
+@@ -22335,7 +22485,7 @@ namespace Smash4Probe
  			for (const auto& in : rolling)
  			{
  				RbFrame& r = RbRec((uint64)(s_netF0 + in.frame));
@@ -955,7 +955,7 @@ index 290b4217..44959bf9 100644
  				r.netInOk = true;
  			}
  			s_ltSt.lnLines++;
-@@ -22657,8 +22807,10 @@ namespace Smash4Probe
+@@ -22824,8 +22974,10 @@ namespace Smash4Probe
  				RbPsMark(RBPS_LATE);                  // 0065
  				if (caught)
  				{
@@ -968,7 +968,7 @@ index 290b4217..44959bf9 100644
  					s_ltSt.lcLines++;
  					if (s_csLog.is_open())
  					{
-@@ -22768,9 +22920,10 @@ namespace Smash4Probe
+@@ -22935,9 +23087,10 @@ namespace Smash4Probe
  		s_rresEndNs = NowNs();
  		if (s_rresMode == RB_RRES_OFF || s_netCfg.kind == Smash4Net::Kind::Replay)
  			return;
@@ -981,7 +981,7 @@ index 290b4217..44959bf9 100644
  		const int ri = RbPadIndex(s_rresRemote), mi = RbPadIndex(mine);
  		uint8 found = 0, others = 0;
  		int ownSeen = 0;
-@@ -22934,6 +23087,101 @@ namespace Smash4Probe
+@@ -23101,6 +23254,101 @@ namespace Smash4Probe
  	static uint32 s_f2StageKinds = 0;                 // the stage kinds' limit (0x03014720's cmplwi: 0x80 vanilla, 0x96 the modpack's)
  	static Smash4Net::MatchLink* s_f2Link = nullptr;
  	static std::string s_f2Hello, s_f2Refused;
@@ -1083,7 +1083,7 @@ index 290b4217..44959bf9 100644
  	static bool s_f2PeerLogged = false;
  	static uint32 s_f2Seq = 0;                        // the host: its set-ups sent; the guest: the set-up copied in this menu flow
  	static uint32 s_f2StageSeq = 0;                   // the host: the set-up its last stage went with; the guest: the last set-up taken to a battle
-@@ -24004,6 +24252,13 @@ namespace Smash4Probe
+@@ -24171,6 +24419,13 @@ namespace Smash4Probe
  		const uint8* pads = p + 0x444;                // the host's 8 pad entries
  		const int hOwn = (sint8)p[0x4A4], hStand = (sint8)p[0x4A5];
  		const int gOwn = RbF2OwnIndex(), gStand = RbF2StandinIndex();
@@ -1097,7 +1097,7 @@ index 290b4217..44959bf9 100644
  		std::string changes, keyNote;
  		uint32 bytes = 0;
  		RbF2SnapBefore();                             // 0152
-@@ -24067,10 +24322,18 @@ namespace Smash4Probe
+@@ -24234,10 +24489,18 @@ namespace Smash4Probe
  			if (slots[s * 0x80 + 0x1E] != 2)
  				continue;                             // not a human (SEL +6: 2 human)
  			const int hp = (sint8)pads[s * RB_F2_PAD_STRIDE];
@@ -1117,7 +1117,7 @@ index 290b4217..44959bf9 100644
  	}
  
  	// 0149: this side's own player: the human slot (D slot +0x1E == 2) whose pad entry is this side's own pad
-@@ -26347,12 +26610,65 @@ namespace Smash4Probe
+@@ -26514,12 +26777,65 @@ namespace Smash4Probe
  	// the host sets them there)
  	static bool RbItemsOff() { return s_rulesItems == RB_ITEMS_OFF; }
  
@@ -1183,7 +1183,7 @@ index 290b4217..44959bf9 100644
  		RbF2NoNameIds();                              // 0149 (0148 set the host's name indexes only)
  		if (s_netCfg.kind == Smash4Net::Kind::Host)
  		{
-@@ -26399,7 +26715,8 @@ namespace Smash4Probe
+@@ -26566,7 +26882,8 @@ namespace Smash4Probe
  			memcpy(m.data() + 0x444, memory_base + RB_F2_PADS, 8 * RB_F2_PAD_STRIDE);
  			m[0x4A4] = (uint8)(sint8)RbF2OwnIndex();
  			m[0x4A5] = (uint8)(sint8)RbF2StandinIndex();
@@ -1193,7 +1193,7 @@ index 290b4217..44959bf9 100644
  			if (xch)
  				for (uint32 k = 0; k < 2; k++)
  					for (uint32 i = 0; i < 4; i++)
-@@ -26409,10 +26726,10 @@ namespace Smash4Probe
+@@ -26576,10 +26893,10 @@ namespace Smash4Probe
  			s_f2Seq++;
  			RbCalHostTake();                          // 0161: the calendar's time for the match, sent with SETTINGS
  			RbCalPut(t);
@@ -1207,7 +1207,7 @@ index 290b4217..44959bf9 100644
  			std::string slots;
  			for (uint32 s = 0; s < 8; s++)
  			{
-@@ -26644,7 +26961,7 @@ namespace Smash4Probe
+@@ -26811,7 +27128,7 @@ namespace Smash4Probe
  			std::vector<uint8> sp(pick, pick + 12);
  			sp.resize(RB_F2_S_HOST_SIZE, 0);
  			StF2HostPack(pick, 0, StF2Seed(), sp.data() + 12);   // 0188: the host's biome request, this match's seed
@@ -1216,7 +1216,7 @@ index 290b4217..44959bf9 100644
  			Log("[net] 0148: the stage (D +0x470: {}{}) sent with set-up {}", RbF2Hex(pick, 12), StKindText(pick), s_f2Seq);
  			return;
  		}
-@@ -27001,9 +27318,22 @@ namespace Smash4Probe
+@@ -27168,9 +27485,22 @@ namespace Smash4Probe
  		if (!known && !force)
  			return;
  		s_f2HelloSent = true;
@@ -1239,7 +1239,7 @@ index 290b4217..44959bf9 100644
  	static void RbF2Install()
  	{
  		s_f2Hooked = false;
-@@ -27102,6 +27432,15 @@ namespace Smash4Probe
+@@ -27269,6 +27599,15 @@ namespace Smash4Probe
  			"host", s_olEntry == RB_OL_ONLINE ? "online" : "smash");   // 0157: entry (both sides the same)   // 0152: stage (both sides the same)  // 0151: + gpacks= once Cemu activated the packs (RbF2HelloSend)
  		if (!s_f2Hooked)
  			return;
@@ -1255,7 +1255,7 @@ index 290b4217..44959bf9 100644
  		// the match link: the battle's port + 2; the guest's peer the host's address at its port + 2
  		s_f2Port = (uint16)(s_netCfg.localPort + 2);
  		std::string peer = "any";
-@@ -27176,7 +27515,20 @@ namespace Smash4Probe
+@@ -27343,7 +27682,20 @@ namespace Smash4Probe
  			return -1;
  		}
  		int ch = 1;                                   // OTHER_PAD auto: kpad1, pad index 3 (RbF2StandinIndex)
@@ -1277,7 +1277,7 @@ index 290b4217..44959bf9 100644
  		{
  			if (s_netStandin.kind != Smash4Net::PAD_KPAD)
  			{
-@@ -27218,9 +27570,18 @@ namespace Smash4Probe
+@@ -27385,9 +27737,18 @@ namespace Smash4Probe
  		return ch;
  	}
  
@@ -1297,7 +1297,7 @@ index 290b4217..44959bf9 100644
  		if (channel < 0)
  		{
  			if (!why.empty())
-@@ -27500,6 +27861,37 @@ namespace Smash4Probe
+@@ -27667,6 +28028,37 @@ namespace Smash4Probe
  				if (cfg.kind != Smash4Net::Kind::Replay)
  					RbNetResult(fmt::format("waiting for the other side ({}) at battle frame {}", cfg.peer, K + 1), false);
  			}
@@ -1335,7 +1335,7 @@ index 290b4217..44959bf9 100644
  			if (!s_net.Start(cfg, &s_netGame))
  			{
  				if (game)
-@@ -27678,6 +28070,8 @@ namespace Smash4Probe
+@@ -27845,6 +28237,8 @@ namespace Smash4Probe
  		s_f2Mode = RB_F2_OFF;                         // 0148
  		s_olEntry = RB_OL_SMASH;                      // 0157
  		s_netTransport = Smash4Net::Transport::Udp;   // 0162
@@ -1344,7 +1344,7 @@ index 290b4217..44959bf9 100644
  		s_rmWhen = RB_RM_START;                       // 0164
  		s_rmRoleOpen = false;
  		s_rmCancelTo = RB_RM_CANCEL_MENU;
-@@ -27977,8 +28371,10 @@ namespace Smash4Probe
+@@ -28144,8 +28538,10 @@ namespace Smash4Probe
  				else if (!IEq(cs, "1on1"))
  					Log("[net] CEMU_SMASH4_NET_CSS={}: not 1on1, internet or normal; 1on1", cs);
  			}
@@ -1356,7 +1356,7 @@ index 290b4217..44959bf9 100644
  			if (const char* np = Setting("CEMU_SMASH4_NET_PLAYERS"); np && *np)
  			{
  				const int v = atoi(np);
-@@ -27987,8 +28383,28 @@ namespace Smash4Probe
+@@ -28154,8 +28550,28 @@ namespace Smash4Probe
  				else
  					Log("[net] 0173: CEMU_SMASH4_NET_PLAYERS={}: not 2 - {}; 2", np, Smash4Net::MAX_PLAYERS);
  				if (s_netPlayersWanted > 2)
@@ -1387,16 +1387,16 @@ index 290b4217..44959bf9 100644
  			}
  			s_netCfg.leave = Smash4Net::LeaveMode::Play;
  			if (const char* lv = Setting("CEMU_SMASH4_NET_LEAVE"); lv && *lv)
-@@ -29750,7 +30166,7 @@ namespace Smash4Probe
+@@ -29917,7 +30333,7 @@ namespace Smash4Probe
  				s_irohMux = std::make_shared<Smash4Net::Mux>(std::make_shared<RbRoomSlot>());
  			mux = s_irohMux;
  		}
 -		s_netCfg.mux = mux;
 +		s_netCfg.mux = s_netMesh ? nullptr : mux;     // 0220: a room of 3 - 4: the mesh's muxes (the battle's peerMuxes, its match links)
- 		if (s_rmWhen == RB_RM_ONLINE)
+ 		if (s_frOn)
  		{
- 			// 0164: nothing opens now: the Online press opens the room (the role: the bat's, or the player's pick). A room of an earlier game
-@@ -30138,11 +30554,20 @@ namespace Smash4Probe
+ 			// 0216: the friends' rooms: no room now; Create Room opens this PC's own, Join a friend's (Smash4FriendRooms.inl)
+@@ -30314,11 +30730,20 @@ namespace Smash4Probe
  			return true;
  		s_rmPresses++;
  		auto room = RbIrohRoom();
@@ -1418,7 +1418,7 @@ index 290b4217..44959bf9 100644
  				s_rmReused++;
  				Log("[net] 0164: the main menu's Online press {}: the room's connection is up ({}, {}): straight on to the select (no new code)",
  					s_rmPresses, room->IsHost() ? "the host's" : "the guest's", room->PathText());
-@@ -30206,14 +30631,17 @@ namespace Smash4Probe
+@@ -30382,14 +30807,17 @@ namespace Smash4Probe
  						"Join picked in the room window");
  			}
  			room = RbIrohRoom();
@@ -1440,7 +1440,7 @@ index 290b4217..44959bf9 100644
  			}
  			std::this_thread::sleep_for(std::chrono::milliseconds(20));
  		}
-@@ -30221,6 +30649,8 @@ namespace Smash4Probe
+@@ -30397,6 +30825,8 @@ namespace Smash4Probe
  		const double secs = (NowNs() - t0) / 1e9;
  		if (!cancelled && !stopped)
  		{
@@ -1450,7 +1450,7 @@ index 290b4217..44959bf9 100644
  				"this side joins", room->PathText());
  			return true;
 diff --git a/src/Cafe/Smash4/Smash4Probe.h b/src/Cafe/Smash4/Smash4Probe.h
-index b7287015..f8cfa05b 100644
+index dbb5c6d9..c74aeeef 100644
 --- a/src/Cafe/Smash4/Smash4Probe.h
 +++ b/src/Cafe/Smash4/Smash4Probe.h
 @@ -30,6 +30,7 @@ namespace Smash4Probe
@@ -1462,10 +1462,10 @@ index b7287015..f8cfa05b 100644
  	// patch 0162: the netplay room over iroh (CEMU_SMASH4_NET_TRANSPORT=iroh, the F4 bats). The room window
  	// (src/gui/wxgui/Smash4RoomWindow.cpp) polls NetRoomGet (false: no room: udp, or not a host / join); the guest's pasted code goes to
 diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
-index 7c57464e..2aeb854b 100644
+index e964472e..9d52da5a 100644
 --- a/src/Cafe/Smash4/Smash4RoomMatch.inl
 +++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
-@@ -5518,7 +5518,7 @@ static void PeFrame(const uint8* recs)
+@@ -5531,7 +5531,7 @@ static void PeFrame(const uint8* recs)
  		return;
  	uint8 fl = 0;
  	uint32 port = 0;

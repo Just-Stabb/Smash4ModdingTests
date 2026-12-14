@@ -192,7 +192,7 @@ typedef struct S4fStatus {
     int32_t pending;
     uint32_t refused;  /* connections refused: their code isn't in this list */
     uint32_t updates;  /* counts up when anything s4f_friend gives changed */
-    uint32_t reserved;
+    uint32_t incoming; /* 0216: players who added this code and aren't in this list (distinct; the window shows the count only) */
 } S4fStatus;
 
 typedef struct S4fFriend {

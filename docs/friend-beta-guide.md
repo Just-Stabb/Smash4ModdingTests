@@ -274,9 +274,8 @@ you keep your own `smash4_rollback.ini` there, the bat sets it aside as `smash4_
 
 ## 6g. Friend Codes: Cemu's Friends window (patch 0213, stage 1)
 
-This is the start of the Friend system that will replace the bats for normal play. For now it lets you and your friends add each
-other and see each other online; playing still goes through the F6 bats (the next stage puts your friends' rooms into the game's
-With Friends list).
+This is the Friend system that replaces the bats for normal play: you and your friends add each other once here, then play from the
+game's With Friends list (section 6h, patch 0216).
 
 1. Start Cemu (no bat needed) and open **Tools > Smash 4 friends (Friend Codes)**.
 2. **Your Friend Code** is at the top: press **Copy** and send it to your friend (Discord, a message). It never changes, so you only
@@ -295,7 +294,32 @@ Smash 4 or in a room. Never your address: the friends connection always goes thr
 `smash4_logs` in Cemu's folder (your Windows user name and home folder are taken out) and opens the folder: send that zip. Cemu keeps
 the logs of your last 5 game starts there by itself, so this works without a bat; the bats still zip their own as in section 8.
 
-## 6h. Test bat: F7, 3 - 4 players (patch 0220)
+## 6h. Playing without a bat (patches 0215 - 0216)
+
+With this build you don't need any bat for normal play: start `Cemu.exe` (or start it from Steam, for Steam Input) and play from the
+game's own With Friends.
+
+1. **Once per friend**: add each other's Friend Code (section 6g). The game's Online menu has an **Add Friend** button (the "+") that
+   opens the same window. A player who added your code but whom you haven't added yet shows only as a count ("1 player added your
+   Friend Code: add theirs to see each other"): ask them for their code.
+2. **To host**: Online > With Friends > **Create Room**. You are the host: you choose the rules, and your guest plays by them every
+   match. Your friends' game shows you "in a room" in their With Friends list.
+3. **To join**: Online > With Friends, pick the friend who is in a room, **Join**. Nothing to type: the room's code comes with your
+   friend's status (only friends who added each other get it). If the game says it couldn't join, your friend's room already has a
+   guest, or it didn't answer in 30 seconds: try again, or ask them to make a new room.
+4. Your friends in the list have their own names, Miis and greetings (the greeting from their save's profile). Only friends who are
+   online show there.
+
+The settings the F6 bats used to set (the rollback netplay, the checksums, the controllers, the guards) are now Cemu's defaults
+(the "preset"). To change one, put it in `smash4_rollback.ini` next to `Cemu.exe` as before; `NAME=` with nothing after it switches
+that one off. `CEMU_SMASH4_FRIENDS=off` (in that file) turns Friend Codes and the whole preset off; `CEMU_SMASH4_PRESET=off` keeps
+Friends but not the preset. While the preset is on, this Cemu never goes online to Nintendo (or Pretendo) for any game.
+
+**Logs without a bat**: Cemu keeps every session's logs by itself (`smash4_logs\sessions` in Cemu's folder). After a problem, open
+Tools > Smash 4 friends and press **Save logs**: send the zip it makes (section 6g). The bats still work exactly as before (they keep
+their own settings and their own zips) and stay as test tools.
+
+## 6i. Test bat: F7, 3 - 4 players (patch 0220)
 
 A test of matches with **3 or 4 players**, each on their own PC (a free-for-all: every player for themselves). It works like the F4
 bats (section 6c: an invite code, no VPN, one controller per PC), with every PC connected to every other one. It is a test: one
@@ -304,7 +328,7 @@ player, the host, sets the whole match up, and the With Friends room is still fo
 **What you need:** the build with patch 0220 on every PC; Controller 1 a "Wii U Pro Controller" on your own controller; **Controllers
 2 - 4 not set** in Cemu's input settings (Cemu makes them itself for the other players; nobody plays them). Every player uses an F7
 bat: one **`F7_host.bat`**, the others **`F7_join.bat`**. Each bat first asks **how many players** (3 or 4): press the same number on
-every PC.
+every PC. Rooms of 3 - 4 need the F7 bats: a start without a bat (section 6h) plays the With Friends room, 2 players.
 
 1. **The host** starts `F7_host.bat`, starts Smash 4 and presses **Online** on the main menu. The "Netplay room (host)" window shows the
    invite code, already copied: send it to **every** other player.

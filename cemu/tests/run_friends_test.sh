@@ -3,6 +3,8 @@
 # players' Smash4Friends::Service (the core of Cemu's Friends window) in two folders, through the friends service of the iroh library
 # and a local relay in this machine (no internet, no second PC): the key and code, the mutual check, presence, the friends file, removal;
 # and the logs of normal play (Smash4Logs.cpp: a session's files moved at the next start, pruned by count / size, Save logs' scrubbing).
+# Patch 0216 (stage 2): the presence's room invite code reaching a mutual friend and never a player who only added the code (three
+# players), the made-up ids of codes, the incoming count (a count only), the key made by the poll (Friends on) and nothing with Friends off.
 # RB_TEST_ASAN=1: the C++ side built with AddressSanitizer and UBSan
 #   run_friends_test.sh CEMU_TREE [IROH_CRATE_DIR]
 # CEMU_TREE: a Cemu checkout with cemu/patches/0*.patch applied; IROH_CRATE_DIR: the crate (default: this repo's tools/iroh_spike).
