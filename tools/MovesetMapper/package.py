@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Zips a built Moveset Mapper (build.sh's bin/Release) into its own package, apart from Sm4shCommand's.
+
+  python3 tools/MovesetMapper/package.py BIN_DIR OUT.zip
+
+Only what the app needs: MovesetMapper.exe (+ .config), the Sm4shCommand code it uses (SM4SHCommand.exe, SALT.dll,
+FastColoredTextBox.dll, which SM4SHCommand.exe references), the slot names (AnimNames.txt, ModAnimNames.txt), the
+licences (Sm4shCommand's LICENSE.txt, COPYING.txt for FastColoredTextBox's LGPL) and README.md, under MovesetMapper/.
+Sm4shCommand's editor files (Events.cfg, Tooltips, Aliases, the Viewer folder) and the .pdb files stay out. The zip
+is deterministic (sorted entries, fixed dates), so the same build gives the same file.
+"""
+import hashlib
+import os
+import sys
+import zipfile
+
+FILES = ['MovesetMapper.exe', 'MovesetMapper.exe.config', 'SM4SHCommand.exe', 'SALT.dll', 'FastColoredTextBox.dll',
+         'AnimNames.txt', 'ModAnimNames.txt', 'LICENSE.txt', 'COPYING.txt']
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def main(argv):
+    if len(argv) != 2:
+        sys.exit(__doc__)
+    bin_dir, out = argv
+    items = [(os.path.join(bin_dir, f), f) for f in FILES] + [(os.path.join(HERE, 'README.md'), 'README.md')]
+    missing = [src for src, _ in items if not os.path.isfile(src)]
+    if missing:
+        sys.exit('missing: ' + ', '.join(missing))
+    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+        for src, name in sorted(items, key=lambda x: x[1].lower()):
+            zi = zipfile.ZipInfo('MovesetMapper/' + name, date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = 0o644 << 16
+            with open(src, 'rb') as f:
+                z.writestr(zi, f.read())
+    with open(out, 'rb') as f:
+        sha = hashlib.sha1(f.read()).hexdigest()
+    print('%s: %d files, %d bytes, sha1 %s' % (out, len(items), os.path.getsize(out), sha))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
