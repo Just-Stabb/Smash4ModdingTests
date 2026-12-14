@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Test fixtures for the Moveset Mapper (tools/MovesetMapper, tools/moveset_mapper.py): made-up FBX rigs and animations
-and a made-up Smash 4 base fighter. Deterministic, no game data.
+and a made-up Smash 4 base fighter. Deterministic, no game data. The base fighter's model needs numpy (tools/nud.py, tools/nut.py).
 
   python3 tools/moveset_mapper_fixtures.py OUTDIR
 
@@ -17,13 +17,24 @@ Writes into OUTDIR:
   clips/             a folder of rig A files with one take each at 30 fps: walk.fbx ("Armature|Walk", 24 frames),
                      jump.fbx ("Armature|Jump", 16: the pelvis's Z curve has 5 keys, linear), taunt.fbx
                      ("Armature|Taunt", 20: constant keys on the head, cubic keys on the spine)
-  base/testbase/     a Smash 4 fighter folder: model/body/c00/model.vbn (34 Smash-named bones), motion/body/main.pac
-                     (19 motions, FitTestbaseBodyMain*.omo), motion/bodyentry, bodyresult, bodyroutemap, and
+  skinned/           the 3D preview's model: model.fbx (Blender-style: a textured mesh "Skin" skinned to 5 bones with
+                     blended weights, Transform = inv(TransformLink) x the mesh's world, a BindPose; quads and a
+                     concave pentagon; normals by polygon vertex, UVs index-to-direct; materials skin_mat (tex/skin.png,
+                     a 2x2 PNG) and missing_mat (tex/missing.png, not there: drawn in its DiffuseColor); a rigid mesh
+                     "Knuckle" on the hand with a GeometricTranslation), anims/wave.fbx (the skeleton only, one take),
+                     anims/wave@prop_rig.fbx + anims/wave.json (a companion skeleton's animation, visible frames 0-9,
+                     as tools/xfbin_to_fbx.py writes them) and prop_model.fbx (the model that skeleton drives: triangles
+                     only, every point clustered)
+  base/testbase/     a Smash 4 fighter folder: model/body/c00/model.vbn (34 Smash-named bones), model.nud (two rigged
+                     quads) + model.nut (one RGBA8 texture), motion/body/main.pac (19 motions, FitTestbaseBodyMain*.omo;
+                     C01AttackS3S turns LShoulderJ 90 degrees), motion/bodyentry, bodyresult, bodyroutemap, and
                      script/animcmd/body/game.bin (an ACMD file holding scripts for some of them)
   expected.json      what a reader must find: per FBX file its version, kind, fps, bones (name, parent), meshes,
                      clips (name, first frame, frame count, fps), the bones' rest world positions; per clip the
                      channel values (translation, rotation in degrees, scaling) of every bone at sampled frames, from
-                     the curves written (the generator's own values)
+                     the curves written (the generator's own values); "skinned": every skinned point at rest and
+                     at frame 7 of wave (sum of w x bone world x Transform x p / sum of w), the pentagon, the textures;
+                     "base"."model": the base model's meshes and its arm's tip at rest and at the motion's end
 """
 import json
 import math
@@ -611,20 +622,390 @@ def acmd_bytes(names):
     return out + body
 
 
+BASE_ANIMATED = ('C01AttackS3S', 'LShoulderJ', 90.0)     # the one motion with a track: the bone turns 0 -> 90 about Z
+
+
+def base_world(name):
+    for n, parent, pos in BASE_BONES:
+        if n == name:
+            w = base_world(parent) if parent else (0.0, 0.0, 0.0)
+            return tuple(w[i] + pos[i] for i in range(3))
+    raise KeyError(name)
+
+
+def base_quads():
+    """the base model's two quads: (name, [(position, bone)] x 4); a torso from HipN up to BustN, an arm along the
+    left arm (the shoulder end on LShoulderJ, the hand end on LArmJ)"""
+    hy, by = base_world('HipN')[1], base_world('BustN')[1]
+    sx, ay = base_world('LShoulderJ')[0], base_world('LArmJ')[1]
+    hx = base_world('LHandN')[0]
+    return [('Torso', [((-1, hy, 0), 'HipN'), ((1, hy, 0), 'HipN'), ((1, by, 0), 'BustN'), ((-1, by, 0), 'BustN')]),
+            ('Arm', [((sx, ay - 0.2, 0), 'LShoulderJ'), ((hx, ay - 0.2, 0), 'LArmJ'), ((hx, ay + 0.2, 0), 'LArmJ'),
+                     ((sx, ay + 0.2, 0), 'LShoulderJ')])]
+
+
+def base_model_bytes():
+    """(model.nud, model.nut): the quads rigged to the vbn's bones, one 4x4 RGBA8 texture (0x40000001) on the
+    torso, the arm untextured (tools/nud.py, tools/nut.py: these need numpy)"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import numpy as np
+    import nud
+    import nut
+    idx = {b[0]: i for i, b in enumerate(BASE_BONES)}
+    meshes = []
+    for name, pts in base_quads():
+        p = nud.Polygon()
+        p.pos = np.array([q for q, _b in pts], np.float32)
+        p.nrm = np.tile([0, 0, 1], (4, 1))
+        p.bit = p.tan = np.tile([1, 0, 0], (4, 1))
+        p.col = np.full((4, 4), 127)
+        p.uvs = [np.array([(0, 1), (1, 1), (1, 0), (0, 0)], np.float32)]
+        p.idx = np.array([0, 1, 2, 0, 2, 3])
+        p.bones = np.array([[idx[b], 0, 0, 0] for _q, b in pts])
+        p.weights = np.array([[255, 0, 0, 0]] * 4)
+        m = nud.Material(flags=0x94010161, cull=0x405)
+        if name == 'Torso':
+            m.textures = [dict(hash=0x40000001, map_mode=0, wrap_s=1, wrap_t=1, min_f=1, mag_f=1, mip=6, unk=0, unk2=0)]
+        m.props = [('NU_colorSamplerUV', [1, 1, 0, 0]), ('NU_materialHash', [0])]
+        p.materials = [m]
+        meshes.append(nud.Mesh(name, [p], bind=4))
+    img = np.zeros((4, 4, 4), np.uint8)
+    img[..., 3] = 255
+    img[:2, :, 0] = 230                     # the top half red, the bottom half green
+    img[2:, :, 1] = 200
+    return nud.write(meshes), nut.write_ntp3([(0x40000001, 14, [img])])
+
+
+def animated_omo(frames):
+    """BASE_ANIMATED's OMO: the bone's rotation track (tools/omo.py)"""
+    import omo                              # (base_model_bytes put tools/ on the path)
+    o = omo.Omo(omo_bytes(frames))
+    deg = BASE_ANIMATED[2]
+    q = [(0.0, 0.0, math.sin(math.radians(deg * f / (frames - 1)) / 2), math.cos(math.radians(deg * f / (frames - 1)) / 2))
+         for f in range(frames)]
+    omo.set_node(o, crc32(BASE_ANIMATED[1]), rot=q)
+    return o.encode()
+
+
+def arm_tip_end():
+    """the arm quad's top hand-end point at the animated motion's last frame: turned 90 degrees about Z around
+    LShoulderJ"""
+    p = base_quads()[1][1][2][0]
+    c = base_world(BASE_ANIMATED[1])
+    a = math.radians(BASE_ANIMATED[2])
+    d = (p[0] - c[0], p[1] - c[1])
+    return [round(c[0] + d[0] * math.cos(a) - d[1] * math.sin(a), 5), round(c[1] + d[0] * math.sin(a) + d[1] * math.cos(a), 5),
+            round(p[2], 5)]
+
+
 def write_base(root):
     f = os.path.join(root, 'testbase')
     os.makedirs(os.path.join(f, 'model', 'body', 'c00'), exist_ok=True)
     with open(os.path.join(f, 'model', 'body', 'c00', 'model.vbn'), 'wb') as fh:
         fh.write(vbn_bytes(BASE_BONES))
+    nud_b, nut_b = base_model_bytes()
+    with open(os.path.join(f, 'model', 'body', 'c00', 'model.nud'), 'wb') as fh:
+        fh.write(nud_b)
+    with open(os.path.join(f, 'model', 'body', 'c00', 'model.nut'), 'wb') as fh:
+        fh.write(nut_b)
     for folder, motions in BASE_MOTIONS.items():
         d = os.path.join(f, 'motion', folder)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, 'main.pac'), 'wb') as fh:
-            fh.write(pac_bytes([('FitTestbaseBodyMain%s.omo' % k, omo_bytes(n)) for k, n in motions]))
+            fh.write(pac_bytes([('FitTestbaseBodyMain%s.omo' % k, animated_omo(n) if (folder, k) == ('body', BASE_ANIMATED[0])
+                                 else omo_bytes(n)) for k, n in motions]))
     s = os.path.join(f, 'script', 'animcmd', 'body')
     os.makedirs(s, exist_ok=True)
     with open(os.path.join(s, 'game.bin'), 'wb') as fh:
         fh.write(acmd_bytes(BASE_SCRIPTS))
+
+
+# ---------------------------------------------------------------- a skinned model (the 3D preview)
+# bones in Blender's Z-up armature space (the file's: (x, z, -y) under the "Armature" Null turned -90 about X)
+SKIN_BONES = [('root', None, (0, 0, 0)), ('hip', 'root', (0, 0, 10)), ('chest', 'hip', (0, 0, 20)),
+              ('head', 'chest', (0, 0, 24)), ('arm', 'chest', (4, 0, 18)), ('hand', 'arm', (10, 0, 18))]
+# the mesh "Skin" (its model turned -90 about X too, so the points are Z-up): two quads up the body, a quad on the
+# arm, a concave pentagon (a notch at (0, 0, 25)) on the head; per point (position, [(bone, weight)])
+SKIN_POINTS = [
+    ((-2, 0, 0), [('hip', 1.0)]), ((2, 0, 0), [('hip', 1.0)]),
+    ((2, 0, 10), [('hip', 0.5), ('chest', 0.5)]), ((-2, 0, 10), [('hip', 0.5), ('chest', 0.5)]),
+    ((2, 0, 20), [('chest', 1.0)]), ((-2, 0, 20), [('chest', 1.0)]),
+    ((2, 0, 17), [('arm', 1.0)]), ((6, 0, 17), [('arm', 0.25), ('hand', 0.75)]),
+    ((6, 0, 19), [('arm', 0.3), ('hand', 0.9)]), ((2, 0, 19), [('chest', 0.2), ('arm', 0.8)]),
+    ((-3, 0, 22), [('head', 1.0)]), ((3, 0, 22), [('head', 1.0)]), ((3, 0, 28), [('head', 1.0)]),
+    ((0, 0, 25), [('head', 1.0)]), ((-3, 0, 28), [('head', 1.0)]),
+]
+SKIN_POLYS = [[0, 1, 2, 3], [3, 2, 4, 5], [6, 7, 8, 9], [10, 11, 12, 13, 14]]
+SKIN_POLY_MATS = [0, 0, 1, 0]
+SKIN_TEX = [[(255, 0, 0, 255), (0, 255, 0, 255)], [(0, 0, 255, 255), (255, 255, 255, 255)]]   # tex/skin.png, rows top down
+MISSING_DIFFUSE = (0.2, 0.4, 0.8)
+# the companion prop: its own skeleton (Y-up, no armature), a triangle-only mesh every point of which has a cluster
+PROP_BONES = [('prop_root', None, (0, 5, 3)), ('prop_tip', 'prop_root', (0, 9, 3))]
+PROP_POINTS = [((-0.5, 5, 3), 'prop_root'), ((0.5, 5, 3), 'prop_root'), ((0.5, 9, 3), 'prop_tip'),
+               ((-0.5, 9, 3), 'prop_tip')]
+PROP_TRIS = [[0, 1, 2], [0, 2, 3]]
+SKIN_FRAME = 7          # the posed frame expected.json gives the skinned points at
+
+
+def png_bytes(rows):
+    """an RGBA PNG (stdlib)"""
+    raw = b''.join(b'\0' + bytes(c for px in row for c in px) for row in rows)
+
+    def chunk(t, d):
+        return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', len(rows[0]), len(rows), 8, 6, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b''))
+
+
+def flat16(m):
+    """a 4x4 (row-major lists) as FBX stores it: column-major"""
+    return [float(m[r][c]) for c in range(4) for r in range(4)]
+
+
+def inv_rigid(m):
+    r = transpose3([row[:3] for row in m[:3]])
+    t = [-sum(r[i][k] * m[k][3] for k in range(3)) for i in range(3)]
+    return affine(r, t)
+
+
+def apply4(m, p):
+    return [sum(m[i][k] * p[k] for k in range(3)) + m[i][3] for i in range(3)]
+
+
+def skin_scene():
+    sc = Scene()
+    sc.add(Bone('Armature', None, (0, 0, 0), typ='Null', rot=(-90, 0, 0)))
+    for name, parent, (x, y, z) in SKIN_BONES:
+        sc.add(Bone(name, parent or 'Armature', (x, z, -y)))
+    return sc
+
+
+def prop_scene():
+    sc = Scene()
+    for name, parent, pos in PROP_BONES:
+        sc.add(Bone(name, parent, pos))
+    return sc
+
+
+def wave_take():
+    t = Take('Armature|Wave', 20, 30.0)
+    n = t.frames
+    t.set('hip', 'Lcl Translation', 2, [10 + 2 * math.sin(f / (n - 1) * math.pi) for f in range(n)])
+    t.set('chest', 'Lcl Rotation', 0, [30.0 * f / (n - 1) for f in range(n)])
+    t.set('arm', 'Lcl Rotation', 1, [-60.0 * f / (n - 1) for f in range(n)])
+    t.set('hand', 'Lcl Rotation', 2, [45.0 * math.sin(f / (n - 1) * 2 * math.pi) for f in range(n)])
+    return t
+
+
+def prop_take():
+    t = Take('Take 001', 20, 30.0)
+    n = t.frames
+    t.set('prop_root', 'Lcl Translation', 0, [10.0 * f / (n - 1) for f in range(n)])
+    t.set('prop_tip', 'Lcl Rotation', 2, [-90.0 * f / (n - 1) for f in range(n)])
+    return t
+
+
+def posed_world(sc, take, name, f):
+    """a bone's world at integer frame f: its Lcl channels from the take (Euler XYZ, linear keys a frame), else rest"""
+    b = sc.by[name]
+    t = list(sc.lcl_t(b))
+    r = list(b.rot)
+    ch = take.ch.get(name, {}) if take else {}
+    for ax in range(3):
+        if ch.get('Lcl Translation') and ch['Lcl Translation'][ax] is not None:
+            t[ax] = ch['Lcl Translation'][ax][f]
+        if ch.get('Lcl Rotation') and ch['Lcl Rotation'][ax] is not None:
+            r[ax] = ch['Lcl Rotation'][ax][f]
+    local = affine(euler_m(r, 'XYZ'), t)
+    return local if b.parent is None else mm4(posed_world(sc, take, b.parent, f), local)
+
+
+def mesh_model_node(mid, name, rot=(0, 0, 0), geo_t=None):
+    props = [P('Lcl Rotation', 'vec', *rot)]
+    if geo_t:
+        props.append(P('GeometricTranslation', 'vec3', *geo_t))
+    return N('Model', [('L', mid), ('NAME', ('Model', name)), ('S', 'Mesh')],
+             [N('Version', [('I', 232)]), N('Properties70', [], props)])
+
+
+def geometry_node(gid, name, points, polys, normals=None, uvs=None, uv_index=None, poly_mats=None):
+    pvi = []
+    for poly in polys:
+        pvi += poly[:-1] + [-poly[-1] - 1]
+    kids = [N('Vertices', [('d', [float(c) for p in points for c in p])]), N('PolygonVertexIndex', [('i', pvi)])]
+    layer = []
+    if normals is not None:
+        kids.append(N('LayerElementNormal', [('I', 0)], [
+            N('Version', [('I', 101)]), N('Name', [('S', '')]), N('MappingInformationType', [('S', 'ByPolygonVertex')]),
+            N('ReferenceInformationType', [('S', 'Direct')]), N('Normals', [('d', [float(c) for n in normals for c in n])])]))
+        layer.append('LayerElementNormal')
+    if uvs is not None:
+        kids.append(N('LayerElementUV', [('I', 0)], [
+            N('Version', [('I', 101)]), N('Name', [('S', 'UVMap')]), N('MappingInformationType', [('S', 'ByPolygonVertex')]),
+            N('ReferenceInformationType', [('S', 'IndexToDirect')]), N('UV', [('d', [float(c) for u in uvs for c in u])]),
+            N('UVIndex', [('i', uv_index)])]))
+        layer.append('LayerElementUV')
+    if poly_mats is not None:
+        kids.append(N('LayerElementMaterial', [('I', 0)], [
+            N('Version', [('I', 101)]), N('Name', [('S', '')]), N('MappingInformationType', [('S', 'ByPolygon')]),
+            N('ReferenceInformationType', [('S', 'IndexToDirect')]), N('Materials', [('i', poly_mats)])]))
+        layer.append('LayerElementMaterial')
+    kids.append(N('Layer', [('I', 0)], [N('Version', [('I', 100)])] +
+                  [N('LayerElement', [], [N('Type', [('S', t)]), N('TypedIndex', [('I', 0)])]) for t in layer]))
+    return N('Geometry', [('L', gid), ('NAME', ('Geometry', name)), ('S', 'Mesh')], kids)
+
+
+def material_node(mid, name, diffuse):
+    return N('Material', [('L', mid), ('NAME', ('Material', name)), ('S', '')], [
+        N('Version', [('I', 102)]), N('ShadingModel', [('S', 'phong')]),
+        N('Properties70', [], [N('P', [('S', 'DiffuseColor'), ('S', 'Color'), ('S', ''), ('S', 'A')] +
+                                 [('D', float(c)) for c in diffuse])])])
+
+
+def texture_node(tid, name, rel):
+    return N('Texture', [('L', tid), ('NAME', ('Texture', name)), ('S', '')], [
+        N('Type', [('S', 'TextureVideoClip')]), N('Version', [('I', 202)]), N('TextureName', [('NAME', ('Texture', name))]),
+        N('FileName', [('S', 'C:/nowhere/' + rel)]), N('RelativeFilename', [('S', rel)])])
+
+
+def skin_objects(sc, gid, mesh_mid, mesh_world, clusters, objs, conns):
+    """a Skin deformer on the geometry, a Blender-style cluster a bone (Transform = inv(link) x the mesh's world,
+    TransformLink = the bone's rest world) and a BindPose"""
+    skid = sc.nid()
+    objs.append(N('Deformer', [('L', skid), ('NAME', ('Deformer', 'Armature')), ('S', 'Skin')],
+                  [N('Version', [('I', 101)]), N('Link_DeformAcuracy', [('D', 50.0)])]))
+    conns.append(('OO', skid, gid))
+    nodes = [(mesh_mid, mesh_world)]
+    for bone, idx, wts in clusters:
+        clid = sc.nid()
+        link = sc.rest_world(bone)
+        objs.append(N('Deformer', [('L', clid), ('NAME', ('SubDeformer', bone)), ('S', 'Cluster')], [
+            N('Version', [('I', 100)]), N('UserData', [('S', ''), ('S', '')]), N('Indexes', [('i', idx)]),
+            N('Weights', [('d', wts)]), N('Transform', [('d', flat16(mm4(inv_rigid(link), mesh_world)))]),
+            N('TransformLink', [('d', flat16(link))])]))
+        conns.append(('OO', clid, skid))
+        conns.append(('OO', sc.ids[bone], clid))
+        nodes.append((sc.ids[bone], link))
+    pid = sc.nid()
+    objs.append(N('Pose', [('L', pid), ('NAME', ('Pose', 'BindPose')), ('S', 'BindPose')], [
+        N('Type', [('S', 'BindPose')]), N('Version', [('I', 100)]), N('NbPoseNodes', [('I', len(nodes))])] +
+        [N('PoseNode', [], [N('Node', [('L', i)]), N('Matrix', [('d', flat16(m))])]) for i, m in nodes]))
+
+
+def skin_clusters(points):
+    by = {}
+    for i, (_p, ws) in enumerate(points):
+        for bone, w in ws:
+            by.setdefault(bone, ([], []))
+            by[bone][0].append(i)
+            by[bone][1].append(w)
+    return [(b, by[b][0], by[b][1]) for b, _p, _x in SKIN_BONES if b in by]
+
+
+def write_skinned(root):
+    """skinned/model.fbx (the textured, skinned model), skinned/tex/skin.png, skinned/anims/wave.fbx (its skeleton
+    only, one take), skinned/anims/wave@prop_rig.fbx + wave.json (a companion skeleton's animation, visible 0-9),
+    skinned/prop_model.fbx (the model that skeleton drives); returns expected.json's "skinned" entry"""
+    d = os.path.join(root, 'skinned')
+    os.makedirs(os.path.join(d, 'tex'), exist_ok=True)
+    os.makedirs(os.path.join(d, 'anims'), exist_ok=True)
+    with open(os.path.join(d, 'tex', 'skin.png'), 'wb') as f:
+        f.write(png_bytes(SKIN_TEX))
+
+    # the model
+    sc = skin_scene()
+    top = scene_tree(sc, [], 6)
+    objs, conns = top[3].kids, []
+    gid, mid, pgid, pmid = sc.nid(), sc.nid(), sc.nid(), sc.nid()
+    mesh_world = affine(euler_m((-90, 0, 0)), (0, 0, 0))
+    corners = [i for poly in SKIN_POLYS for i in poly]
+    uv_tab = [(0, 0), (1, 0), (1, 1), (0, 1), (0.75, 0.75)]
+    uv_index = [k % 4 if len(poly) == 4 else 4 for poly in SKIN_POLYS for k in range(len(poly))]
+    objs.append(geometry_node(gid, 'Skin', [p for p, _w in SKIN_POINTS], SKIN_POLYS, normals=[(0, -1, 0)] * len(corners),
+                              uvs=uv_tab, uv_index=uv_index, poly_mats=SKIN_POLY_MATS))
+    objs.append(mesh_model_node(mid, 'Skin', rot=(-90, 0, 0)))
+    conns += [('OO', gid, mid), ('OO', mid, 0)]
+    for k, (mname, diffuse, rel) in enumerate((('skin_mat', (0.9, 0.9, 0.9), 'tex/skin.png'),
+                                                ('missing_mat', MISSING_DIFFUSE, 'tex/missing.png'))):
+        matid, tid = sc.nid(), sc.nid()
+        objs.append(material_node(matid, mname, diffuse))
+        objs.append(texture_node(tid, mname + '_tex', rel))
+        conns += [('OO', matid, mid), ('OP', tid, matid, 'DiffuseColor')]
+    skin_objects(sc, gid, mid, mesh_world, skin_clusters(SKIN_POINTS), objs, conns)
+    # a rigid mesh on the hand (no clusters): one triangle, its points offset by GeometricTranslation (1, 0, 0)
+    objs.append(geometry_node(pgid, 'Knuckle', [(0, 0, 0), (1, 0, 0), (0, 0, 1)], [[0, 1, 2]]))
+    objs.append(mesh_model_node(pmid, 'Knuckle', geo_t=(1, 0, 0)))
+    conns += [('OO', pgid, pmid), ('OO', pmid, sc.ids['hand'])]
+    _add_conns(top, conns)
+    write_binary(os.path.join(d, 'model.fbx'), top)
+
+    # its animation (skeleton only)
+    take = wave_take()
+    write_binary(os.path.join(d, 'anims', 'wave.fbx'), scene_tree(sc, [take], 6))
+
+    # the prop: a model with its own skeleton, an animation of that skeleton next to wave.fbx
+    ps = prop_scene()
+    top = scene_tree(ps, [], 6)
+    objs, conns = top[3].kids, []
+    gid, mid = ps.nid(), ps.nid()
+    eye = affine(euler_m((0, 0, 0)), (0, 0, 0))
+    objs.append(geometry_node(gid, 'PropMesh', [p for p, _b in PROP_POINTS], PROP_TRIS))
+    objs.append(mesh_model_node(mid, 'PropMesh'))
+    conns += [('OO', gid, mid), ('OO', mid, 0)]
+    cl = [(b, [i for i, (_p, bb) in enumerate(PROP_POINTS) if bb == b], [1.0, 1.0]) for b, _x, _y in PROP_BONES]
+    skin_objects(ps, gid, mid, eye, cl, objs, conns)
+    _add_conns(top, conns)
+    write_binary(os.path.join(d, 'prop_model.fbx'), top)
+    ptake = prop_take()
+    write_binary(os.path.join(d, 'anims', 'wave@prop_rig.fbx'), scene_tree(ps, [ptake], 6))
+    with open(os.path.join(d, 'anims', 'wave.json'), 'w') as f:
+        json.dump({'name': 'wave', 'clumps': [{'name': 'prop_rig', 'fbx': 'wave@prop_rig.fbx',
+                                               'visible_frames': [[0, 9]]}]}, f, indent=1)
+
+    # what the reader must find: the skinned points (the file's axes) at rest and at SKIN_FRAME, Σ w · bone world
+    # (posed) · Transform · p / Σ w (the converter's and tools/fbx_preview.py's skinning)
+    def skinned(f, tk):
+        out = []
+        for p, ws in SKIN_POINTS:
+            acc, tot = [0.0, 0.0, 0.0], 0.0
+            for bone, w in ws:
+                m = mm4(posed_world(sc, tk, bone, f), mm4(inv_rigid(sc.rest_world(bone)), mesh_world))
+                q = apply4(m, p)
+                acc = [acc[i] + w * q[i] for i in range(3)]
+                tot += w
+            out.append([round(c / tot, 5) for c in acc])
+        return out
+
+    def rigid(f, tk):
+        m = posed_world(sc, tk, 'hand', f)
+        return [[round(c, 5) for c in apply4(m, (p[0] + 1, p[1], p[2]))] for p in ((0, 0, 0), (1, 0, 0), (0, 0, 1))]
+
+    def prop(f, tk):
+        return [[round(c, 5) for c in apply4(mm4(posed_world(ps, tk, b, f), inv_rigid(ps.rest_world(b))), p)]
+                for p, b in PROP_POINTS]
+    return {'model': 'skinned/model.fbx', 'anim': 'skinned/anims/wave.fbx', 'clip': take.name, 'frame': SKIN_FRAME,
+            'prop_model': 'skinned/prop_model.fbx', 'prop_anim': 'skinned/anims/wave@prop_rig.fbx',
+            'prop_visible': [[0, 9]],
+            'meshes': {'Skin': {'points': len(SKIN_POINTS), 'polygons': len(SKIN_POLYS), 'ngons': 1,
+                                'triangles': sum(len(p) - 2 for p in SKIN_POLYS), 'clusters': len(skin_clusters(SKIN_POINTS)),
+                                'materials': ['skin_mat', 'missing_mat'], 'poly_materials': SKIN_POLY_MATS,
+                                'rest': skinned(0, None), 'posed': skinned(SKIN_FRAME, take)},
+                       'Knuckle': {'points': 3, 'rest': rigid(0, None), 'posed': rigid(SKIN_FRAME, take)},
+                       'PropMesh': {'points': 4, 'rest': prop(0, None), 'posed': prop(SKIN_FRAME, ptake)}},
+            'ngon': {'points': [list(SKIN_POINTS[i][0]) for i in SKIN_POLYS[3]], 'triangles': 3, 'area': 27.0,
+                     'notch': [0, 0, 27]},
+            'texture': {'file': 'skinned/tex/skin.png', 'size': [2, 2],
+                        'missing_material': 'missing_mat', 'missing_color': [int(round(c * 255)) for c in MISSING_DIFFUSE]}}
+
+
+def _add_conns(top, conns):
+    for c in conns:
+        props = [('S', c[0]), ('L', c[1]), ('L', c[2])]
+        if len(c) > 3:
+            props.append(('S', c[3]))
+        top[4].kids.append(N('C', props))
 
 
 # ---------------------------------------------------------------- expected values
@@ -676,10 +1057,14 @@ def main():
         write_binary(os.path.join(out, 'clips', fname), scene_tree(a, [take], 6, meshes=meshes, cluster_on='weapon_r'))
         exp['files']['clips/' + fname] = expected_for(a, [take], 7400, 'binary', 30.0, meshes, cluster_on='weapon_r')
 
+    exp['skinned'] = write_skinned(out)
     write_base(os.path.join(out, 'base'))
     exp['base'] = {'fighter': 'base/testbase', 'bones': [b[0] for b in BASE_BONES],
                    'motions': {k: [[m, n] for m, n in v] for k, v in BASE_MOTIONS.items()},
-                   'scripts': BASE_SCRIPTS}
+                   'scripts': BASE_SCRIPTS,
+                   'model': {'meshes': [n for n, _p in base_quads()], 'animated': list(BASE_ANIMATED),
+                             'arm_tip_rest': [round(c, 5) for c in base_quads()[1][1][2][0]],
+                             'arm_tip_end': arm_tip_end()}}
     with open(os.path.join(out, 'expected.json'), 'w') as f:
         json.dump(exp, f, indent=1, sort_keys=True)
     print('fixtures in %s: %d FBX files, the base fighter testbase' % (out, len(exp['files'])))

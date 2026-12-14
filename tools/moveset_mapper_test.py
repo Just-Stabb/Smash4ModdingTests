@@ -9,7 +9,8 @@ fbx_info against the generator's values; the repo's other FBX readers (sm4shclon
 same files; slot groups; the base fighter; check() on a good mapping and on broken ones. With MOVESET_MAPPER_BIN (the
 folder holding MovesetMapper.exe and MapperTest.exe, built from tools/MovesetMapper/mapper_test.cs; mono on PATH):
 the C# reader's skeleton, clips, rig signature and every model's local matrix at sampled frames against anim_import's,
-and check() on the mapping files the C# tests write.
+the C# skinning against tools/fbx_preview.py's (MOVESET_MAPPER_SKIN_CHECK=MODEL.fbx:ANIM.fbx:FRAME[,...] adds files of
+your own, e.g. converted ones: they stay local), and check() on the mapping files the C# tests write.
 """
 import copy
 import json
@@ -238,6 +239,17 @@ def test_mappings(fx):
         return f
 
     broken('a version from a newer Mapper', setp(['version'], 2), 'written by a newer Mapper')
+    r2 = broken('a source\'s preview model missing', setp(['sources', 0, 'model'], 'gone_model.fbx'),
+                'source rig_a: no model file gone_model.fbx (the preview shows its skeleton only)', where='warnings')
+    check('... only a warning', r2.errors, [])
+    broken('an extra model missing', setp(['models'], ['../skinned/prop_model.fbx', 'gone_extra.fbx']),
+           'models: no file gone_extra.fbx (the preview leaves that model out)', where='warnings')
+    m2 = copy.deepcopy(m)
+    m2['models'] = ['../skinned/prop_model.fbx']
+    m2['sources'][0]['model'] = '../skinned/model.fbx'
+    r2 = run_check(out, m2, bm, 'models')
+    check('a source\'s model and extra models that are there: no errors, no warnings', (r2.errors, r2.warnings), ([], []))
+    broken('models not a list', setp(['models'], 'x.fbx'), 'models: a list of model FBX files is needed')
     broken('not a mapping file', setp(['format'], 'other'), 'not a Moveset Mapper file')
     broken('no base fighter folder', setp(['base', 'fighter'], 'nowhere'), 'base.fighter: no folder')
     broken('a source file gone', setp(['sources', 1, 'file'], 'gone.fbx'), 'source walk: no file')
@@ -331,6 +343,20 @@ def test_csharp(fx, exp, anim_import):
         worst = max(float(np.abs(np.array(d['rest_world'][n.names[0]]).reshape(4, 4) - rest[n.id]).max())
                     for n in sc.nodes.values())
         near('C# %s: rest world matrices as anim_import' % name, worst, 0, 1e-4)
+    # the C# skinning against tools/fbx_preview.py's (the converter's reference) on a triangle model posed by another
+    # file's skeleton; MOVESET_MAPPER_SKIN_CHECK=MODEL.fbx:ANIM.fbx:FRAME[,...] adds real files (local only)
+    pairs = [(os.path.join(fx, 'skinned', 'prop_model.fbx'), os.path.join(fx, 'skinned', 'anims', 'wave@prop_rig.fbx'), 7)]
+    for item in filter(None, os.environ.get('MOVESET_MAPPER_SKIN_CHECK', '').split(',')):
+        mp, ap, fr = item.rsplit(':', 2)
+        pairs.append((mp, ap, float(fr)))
+    import fbx_preview as fp
+    for mp, ap, fr in pairs:
+        d = json.loads(subprocess.run(['mono', exe, 'skin', mp, ap, repr(fr)], capture_output=True, text=True, check=True).stdout)
+        sc, an = fp.Scene(mp), fp.Scene(ap)
+        theirs = {it['name']: it['pos'] for it in fp.pose(sc, fp.meshes(sc), an, fr)}
+        worst = max(float(np.abs(np.array(d[n]).reshape(-1, 3) - theirs[n]).max()) for n in theirs)
+        near('C# skin of %s posed by %s at frame %g as tools/fbx_preview.py (%d meshes)' % (
+            os.path.basename(mp), os.path.basename(ap), fr, len(theirs)), worst, 0, 1e-3)
     # the mapping files the C# tests write (mapper_test.cs: FX/out/)
     rc = subprocess.run(['mono', exe, fx], capture_output=True, text=True)
     check('C# tests: exit 0', rc.returncode, 0)
@@ -343,6 +369,12 @@ def test_csharp(fx, exp, anim_import):
         cm = json.load(f)
     check('the C# mapping: key order', list(cm)[:9],
           ['format', 'version', '_comment', 'name', 'base', 'bonemap', 'defaults', 'sources', 'slots'])
+    r = mm.check(os.path.join(fx, 'out', 'skinned.mapping.json'))
+    check('the C# mapping with a model and an extra model: no errors, no warnings', (r.errors, r.warnings), ([], []))
+    with open(os.path.join(fx, 'out', 'skinned.mapping.json')) as f:
+        sm = json.load(f)
+    check('the C# mapping: the source\'s model and the extra models', (sm['sources'][0].get('model'), sm.get('models')),
+          ('../skinned/model.fbx', ['../skinned/prop_model.fbx']))
     check('the C# mapping: the Python checker\'s mapping keys are what the Mapper writes',
           sorted(cm['slots']['body']['C03AttackS4S']), sorted(['name', 'use', 'pieces', 'length', 'yaw', 'height', 'hold', 'notes']))
 

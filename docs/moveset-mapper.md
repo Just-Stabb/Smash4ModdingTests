@@ -1,7 +1,9 @@
 # Moveset Mapper: a GUI for describing a fighter port from any game (design)
 
-**Status:** stage 1 built: `tools/MovesetMapper/` (v0.1.0; build, use and tests in its README), the mapping file below, and
-`tools/moveset_mapper.py` (reads and checks a mapping file). Stages 2 and 3 are still the design below.
+**Status:** stage 1 built: `tools/MovesetMapper/` (v0.2.0; build, use and tests in its README), the mapping file below, and
+`tools/moveset_mapper.py` (reads and checks a mapping file). v0.2.0 adds a 3D preview: the source model (from the FBX,
+skinned and textured, with extra models such as a stand) posed by the clip, beside the base fighter's model playing its own
+motion, and the clip on the base skeleton through the bone map. Stages 2 and 3 are still the design below.
 
 ## Purpose
 
@@ -86,7 +88,10 @@ the same Mono `xbuild` + Roslyn build and the same headless tests work here.
   - the skeleton map;
   - the slot list, clip assignment and trimming;
   - save / load of the mapping file;
-  - a Python reader for the mapping file plus its test.
+  - a Python reader for the mapping file plus its test;
+  - (v0.2.0) the 3D preview: the source model skinned by the clip (meshes, n-gons, textures, skin clusters read from the FBX;
+    animation-only files drive a model FBX by bone name; `ANIM@SKELETON.fbx` files pose the extra models), the base model
+    through Sm4shCommand's viewer code, the mapped skeleton; a software renderer, so no OpenGL.
 - **Stage 2:**
   - the retargeted preview in the viewer;
   - the timeline with hit marks;
@@ -128,8 +133,9 @@ Frames are the clip's own (its fps); retiming to Smash 4's 60 fps happens in the
   "bonemap": "yuya.bonemap.json",
   "defaults": {"yaw": 0},
   "sources": [
-    {"id": "yuya", "file": "fbx/yuya.fbx", "clips": [{"name": "Armature|Idle", "frames": 61, "fps": 30}]}
+    {"id": "yuya", "file": "fbx/anims/idle.fbx", "model": "fbx/model.fbx", "clips": [{"name": "Armature|Idle", "frames": 61, "fps": 30}]}
   ],
+  "models": ["fbx/stand.fbx"],
   "slots": {
     "body": {
       "A00Wait1": {"name": "Wait1", "use": "source", "pieces": [{"source": "yuya", "clip": "Armature|Idle", "first": 0, "last": 60}],
@@ -151,6 +157,8 @@ Frames are the clip's own (its fps); retiming to Smash 4's 60 fps happens in the
 | `bonemap` | the bone map file. |
 | `defaults.yaw` | the facing turn (degrees about Y) of every slot whose `yaw` is null. |
 | `sources[]` | the FBX files: `id` (unique; the file name by default), `file`, and `clips`: every take in the file when it was mapped (`name`, `frames`, `fps`), so a later check sees a re-exported file whose takes changed. |
+| `sources[].model` | (v0.2.0, optional) the model FBX the source's clips move in the preview: written when the source's own file has no meshes (picked automatically, or chosen); absent: the file is its own model. The preview only: the build takes the model from the files sent. The checker warns when the file is gone. |
+| `models` | (v0.2.0, optional) extra model FBX files drawn in the source view (a stand, a weapon, props), posed by the clip or by its `ANIM@SKELETON.fbx` companion files. Written only when there are some. The checker warns about a missing file. |
 | `slots.FOLDER.KEY` | one entry per motion slot that has a decision, notes or marks (untouched slots aren't written). FOLDER is the motion folder (`body`, `bodyentry`, `bodyresult`, ...); KEY the motion's key in the pac (`C00Attack11` from `FitMarioBodyMainC00Attack11.omo`). |
 | `.name` | the script name Sm4shCommand shows (the key without its first 3 characters: `Attack11`). |
 | `.use` | `"source"` (clips from the FBX files), `"base"` (keep the base fighter's animation) or `null` (undecided: the checker lists it as a question). |
