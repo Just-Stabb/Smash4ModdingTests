@@ -654,6 +654,8 @@ The factor is **about 1.45 - 1.55**, inside the 1.3 - 1.8 guess. This PC is host
 logs0209's host's or faster). On it, a 4-fighter rollback costs about 1.5 + 3.1 ms a frame: with the live pass (2.9 ms) a batch of
 up to 3 frames fits in one 16.67 ms frame (about 13.7 ms), 4 frames doesn't (about 16.8 ms); 2 fighters fit about 5. A guest-class
 PC (logs0209's guest, about twice as slow) would fit about 1 frame with 4 fighters: still to be measured there.
+`M4_4F_logs.zip` (the same PC, its own log: one 4-fighter battle, match clock 7200, 0 mismatches) gives the same: save 0.631 ms
+(713 pages), restore 1.47, re-run 1.23 ms a frame, live step 1.18, re-run pass 2.61, a 2-frame rollback 7.5 ms, a live pass 2.9 ms.
 
 ### 10.3 What A1 built (0220)
 
