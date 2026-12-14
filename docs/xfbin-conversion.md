@@ -1,0 +1,267 @@
+# ASBR .xfbin -> FBX (models and animations for the Moveset Mapper)
+
+```
+python3 -I tools/xfbin_to_fbx.py SRC_DIR CODE OUT_DIR [--only ANM ...] [--no-anims] [--no-models] [--anim-file F ...]
+python3 -I tools/xfbin_info.py FILE.xfbin ... [--json] [--chunks] [--bones] [--anim NAME ...]
+python3 -I tools/fbx_preview.py MODEL.fbx OUT.png [--anim ANIM.fbx --frames 0,6,12] [--yaw 0,90] [--size 360]
+python3 -I tools/xfbin_to_fbx_test.py [--real SRC_DIR] [--code CODE ...]
+```
+
+These tools convert CyberConnect2 .xfbin files (JoJo's Bizarre Adventure: All-Star Battle R, PC; the unpacked
+`data/spc/` files that start with `NUCC`) into binary FBX 7.4 files. The Moveset Mapper and `tools/fbx_anim.py` read
+the result. Blender is not used anywhere.
+
+The xfbin files are untrusted game data. They are only parsed (with `python3 -I`); nothing in them is executed. Never
+commit them, or anything converted from them, to this repository.
+
+- `tools/xfbin.py` reads the files. It is written for this repository. Two MIT-licensed projects by
+  SutandoTsukai181 / mosamadeeb served as a reference for the layouts, but no code was taken from them:
+  - xfbin_lib, also in maxcabd's `cc2_xfbin_blender_anm` fork;
+  - `cc2_xfbin_blender`.
+
+  Nothing is vendored.
+- `tools/fbx_write.py` is a minimal binary FBX writer. It uses the node layout that `tools/fbx_bin.py` reads, with
+  Blender's footer.
+- `tools/xfbin_to_fbx.py` is the converter.
+- `tools/xfbin_info.py` dumps a file: its chunks, clump bones, models and meshes, materials and textures, and its
+  animations with their frame counts and key formats.
+- `tools/fbx_preview.py` renders any skinned FBX that these tools wrote, at rest or posed by an animation FBX. It uses
+  `nud_preview`'s rasteriser and draws a contact sheet.
+
+## Output (OUT_DIR)
+
+| File | What |
+|---|---|
+| `CODE_model.fbx` | The main model, CODEbod1's clump: skeleton, every NUD mesh (positions, normals, UV sets, vertex colours, skin weights), materials and textures. `CODE_model.json` lists bones, meshes (vertex / triangle counts, rigid or skinned, NUD shader flags, cull), materials (every texture, which are missing) |
+| `CODE_model_f.fbx` | `CODEbod1_f` (Yuya's second copy of the body), as its own file |
+| `CODE_accN_<clump>.fbx` | Each clump of `CODEaccN.xfbin`, as its own file (one skeleton per file). For Highway Star these are `bod2` (the alternate body), `disk1` / `disk3`, `leg1_l` / `leg1_r` (the flying feet), `leg2` and `line1` |
+| `tex/NAME.png` | Every texture with data: the own bod / acc files plus `col0`. `tex/colN/` holds the other colour sets |
+| `anims/ANM.fbx` | One FBX per `nuccChunkAnm` (from `CODEmot*` and `CODEghh*`) that moves the main skeleton |
+| `anims/ANM@CLUMP.fbx` | The same animation for another skeleton whose file is in SRC_DIR: Highway Star's body, his disks, every instance of his feet (`leg1_l001` ...) |
+| `anims/ANM.json` | The sidecar (see below) |
+| `CODE_anims.csv` | Every animation: name, source file, frames, keys, ticks per key, fps, the clumps it moves, the FBX written, effect / camera / Particle-Trail counts, key formats, status |
+| `CODE_summary.json` | Models with bone / mesh / vertex counts; animations written and skipped |
+
+To convert another character's animations against Yuya (in `<other>mot1_4fgm01`), put that file in SRC_DIR and name it
+with `--anim-file`. Each extra character's skeleton is used as long as its bod file is also in SRC_DIR.
+
+Each animation FBX holds the skeleton at rest plus one AnimationStack named after the anm, with a BaseLayer. Every bone
+that moves gets Lcl Translation, Lcl Rotation (Euler XYZ, degrees) and Lcl Scaling curves:
+- one linear key per frame, at frames 0 .. `floor(frames)`;
+- the stack's LocalStop is the anm header's length.
+
+Bones that stay at rest for the whole animation (within 1e-5) get no curves; their rest Lcl values hold. One file per
+animation was chosen over one file with many takes because `fbx_anim.py` reads only the first stack.
+
+### The sidecar (`anims/ANM.json`)
+
+- `frames`, `frame_size_ticks`, `keys`, `fps`, `loop`.
+- `clumps`: every clump the animation names. For each:
+  - name and instance (reference) name, and its bone count;
+  - its models: for effect models, the billboard / effect model names;
+  - the FBX written for it, or null;
+  - `visible_frames`: the frame ranges in which its root bone's visibility curve is on.
+- `effects`: the clumps that are not character skeletons (effect locators and effect models: `ecmn_dmy001`,
+  `4hws01_eff_aura03`, `ecmn_concentline_bg`...). For each:
+  - its bones and root bone;
+  - `visible_frames`;
+  - `parent`: the parent bone in another clump, when the animation's coord parents give one;
+  - `nearest_bone`: the character bone closest to the locator, on average, over its visible frames;
+  - `first_visible_position`, in the source rig's space.
+- `others`: camera and light entries. Each has its curves with their formats, key counts and first / last key frame.
+- `chunks`: the `nuccChunkParticle` / `nuccChunkTrail` / `nuccChunkBillboard` chunks with the animation's name. Each
+  lists the bones and effects named by its page's references (for example a trail on `r foot` and `r calf`). The chunk
+  bodies themselves are not decoded (`decoded: false`).
+
+## Conventions
+
+**Source rig.**
+- ASBR rigs are 3ds Max rigs: Z up, units in centimetres, the character facing -Y, the left side at +X.
+- A coord's local transform is `T(pos) Rx Ry Rz S`, with Euler angles in degrees and column vectors.
+- An animation's local rotation is the conjugate of its stored quaternion `(x, y, z, w)`. Checked on
+  `4fgm01_bas_nut` frame 0: the median error against the clump's rest rotations was 2.5e-6.
+- Translations and scales in an animation are the local values (they replace the rest values, they are not offsets).
+
+**FBX file.**
+- Y up (GlobalSettings: UpAxis 1, FrontAxis 2 / +1, CoordAxis 0 / +1, as Blender's exporter writes it).
+- UnitScaleFactor 1, so the file is in centimetres, ASBR's own unit.
+- TimeMode 6 (30 fps), with CustomFrameRate 30.
+- `A = Rx(-90)` turns the rig Z up into Y up. After that the character faces +Z.
+
+**Bones.**
+- Bones carry Blender's bone-axis correction, the one `tools/fbx_anim.py` already undoes. With
+  `C = Rz(90)` (game `(x, y, z)` = FBX `(y, -x, z)`):
+  - a bone's FBX local is `C G C^-1`, where G is the xfbin local;
+  - a root's FBX local is `A G C^-1`.
+- Euler angles are XYZ (FBX eEulerXYZ, `M = Rz Ry Rx`). There is no Pre/PostRotation and the RotationOrder is 0.
+- Euler values are unrolled from key to key: each key takes, of its two equivalent solutions plus multiples of 360,
+  the one nearest the previous key, so nothing flips.
+
+**Meshes.**
+- Each NUD mesh is its own top-level Mesh model, named `group (k) [material]`, with Lcl Rotation (-90, 0, 0). Its
+  vertices are in the source's rest space: the world of the model's mesh bone times the NUD vertex. Skinned meshes
+  have an identity mesh bone; rigid ones, such as the teeth, are placed by it and get weight 1 on it.
+- Clusters are written as Blender writes them, plus a BindPose:
+  - Transform = bone bind world^-1 x mesh world;
+  - TransformLink = bone bind world = `A W C^-1`.
+- Normals are ByPolygonVertex. UVs are IndexToDirect with V flipped (1 - v). Vertex colours are written when the NUD
+  has them.
+
+**Materials.**
+- One FBX Material per xfbin material.
+- Its first texture group's first texture is DiffuseColor (`t_..._d_#0` on the body). A `_n` texture is the
+  NormalMap and a `_s` texture is the SpecularColor.
+- The Video / Texture nodes point at `tex/NAME.png` by relative path.
+
+**Mapping back with `fbx_anim.py`.** `fbx_anim.game_locals()` returns G for every bone. For the root it returns G
+relative to the root's rest. The test checks this on known keys.
+
+**Frame rate.** `fbx_anim.py` assumes 60 fps, so it reads these 30 fps files at twice the frame count: key k lands
+on its frame 2k and the frames between are interpolated. The animation keeps its real-time length (10 ASBR frames =
+1/3 s = 20 Smash frames). Retime in the Mapper if the move needs another speed.
+
+## The xfbin format (as read)
+
+All values are big-endian.
+
+**File layout.**
+- A 0x1C-byte `NUCC` header.
+- The chunk table:
+  - 10 u32: the counts and sizes;
+  - the type, path and name strings (cp932), aligned to 4;
+  - the chunk maps (type, path, name indices);
+  - the references (name, map);
+  - the page indices.
+- The pages.
+
+**Chunks and pages.**
+- Each chunk is `size u32, page-local map index u32, version u16, unk u16, data`.
+- A page ends at its `nuccChunkPage`, which gives the page size (how many page indices it uses) and its reference
+  count.
+- A chunk names other chunks by page-local index.
+
+**nuccChunkClump.**
+- `u32 field00`, `u16 bone count`, 2 x u8, then 14 x u16 if field00 == 2.
+- The `i16` parents, then the `u32` coord indices.
+- `u16 model count`, 2 x u8, `u32`, then the model indices.
+- Model groups `(i16 n, u8, u8, i32, n x i32)`, ending with `-1`.
+
+**nuccChunkCoord.** 10 floats (pos, rot in degrees, scale, unk), then a u16.
+
+**nuccChunkModel (version 0x7A).**
+- Header: `u16 x3, u8 x2, u32`, then the clump, hit, mesh bone and NUD size (`u32` each).
+- A bounding box (6 floats) if the attributes have bit 4.
+- The NDP3 NUD, then `u16 material count` and the material indices.
+
+**NUD.**
+- Triangle strips with -1 restarts; 0x40 means a triangle list.
+- Vertex types 0 / 1 / 2 / 3 / 6 / 7 use 16 / 32 / 64 / 64 / 20 / 36 bytes.
+- Bone types 0x10 / 0x20 / 0x40 use 32 / 16 / 8 bytes. With bones, colours and UVs are in the vertex stream, and
+  positions, normals and bones in the "add" stream.
+- UV type 2 is 4 colour bytes; type 4 is 4 half-float colours.
+- Bone ids index the clump's coords.
+
+**nuccChunkMaterial.**
+- `u16 group count, u8 alpha, u8, f32 glare, 3 x u8, u8 format`, then the format's floats.
+- Texture groups `(i16 n, u16, i32, n x u32)`.
+
+**nuccChunkTexture.**
+- `u16 x4, u32 size`, then an NTP3 in which each texture's data follows its header (`0x10 + header size`).
+- Formats: 0 / 1 / 2 are DXT1 / 3 / 5; 6 / 7 / 8 are 16-bit; 14 is XRGB8; 17 is ARGB8 (little-endian words, BGRA bytes).
+
+**nuccChunkAnm.**
+- Header: `u32 frame count` (ticks, 100 per frame), `u32 frame size` (ticks per key), then `u16` counts: entries,
+  loop, clumps, others, other coords, coord parents.
+- Clumps `(u32 reference, u16 bones, u16 models, indices)`. They name the page's references:
+  - the clump name is its map's name;
+  - the reference name is the instance (`4fgm01t0 lower teeth`, `4hws01leg1_l001`);
+  - bones are reference names.
+
+  A clump's "bone" list also holds its materials: 178 + 7 on Yuya, 152 + 3 on Highway Star. Second instances of a
+  clump have renamed bones, so they are matched by position.
+- The other-entry indices; the coord parents `(i16 clump, u16 bone, i16 clump, u16 bone)`, which may cross clumps.
+- The entries `(i16 clump, u16 index, u16 format, u16 curve count)`, then the curve headers `(u16 index, u16 format,
+  u16 keys, i16 flags)`.
+- Each curve's data, padded to 4 from the chunk start.
+- A bone entry's curves 0-3 are location, rotation, scale and visibility.
+
+Key formats seen in 4fgm01 / 4hws01:
+
+| Format | Key layout | Notes |
+|---|---|---|
+| FLOAT3 | 3 floats | |
+| INT1_FLOAT3 | i32 tick + 3 floats | keyed |
+| INT1_FLOAT4 | i32 tick + 4 floats | keyed quaternion |
+| SHORT4 | 4 x i16 / 0x8000 | quaternion, not unit length: normalised |
+| SHORT3 | 3 x i16 / 0x1000 | |
+| SHORT1 | u16 / 0x8000 | read unsigned; 1 = visible |
+| BYTE3 | 3 x u8 / 255 | |
+| FLOAT1, INT1_FLOAT1, FLOAT1ALT | | |
+
+- Keyed formats carry their tick. The other formats put one key every `frame size` ticks.
+- A last key at tick -1 is dropped.
+- 0x1A and 0x1B are held, with no interpolation.
+
+## Results (this session's run, on the patch220 files)
+
+**4fgm01 (Yuya).**
+- `bod1`: 178 bones, root `4fgm01t0 trall`; 11 meshes, 9467 vertices, 15110 triangles.
+- `bod1_f`: the same body again.
+- 193 animations, all converted:
+
+  | Source | Animations |
+  |---|---|
+  | mot1 | 183 |
+  | ghh1 | 8 |
+  | mot1_4fgm01 | 2 |
+
+  - Four of the ghh1 animations (`hws_foot*`) move only Highway Star's feet.
+  - 259 animation FBX in all.
+  - Lengths run from 1 to 415 frames. 191 anms have 100 ticks per key; 2 have 50.
+- The sidecars hold 31 cameras, 19 Particle / Trail chunks, and effect locators in 14 animations.
+
+**4hws01 (Highway Star).**
+- `bod1`: 152 bones, 9 meshes, 8778 vertices.
+- `acc1`, one FBX each:
+
+  | Clump | Bones |
+  |---|---|
+  | bod2 | 152 |
+  | disk1 | 44 |
+  | disk3 | 288 |
+  | leg1_l | 10 |
+  | leg1_r | 10 |
+  | leg2 | 124 |
+  | line1 | 148 |
+
+- 65 animations, all converted: mot1 64, ghh1 1. This gives 72 FBX.
+
+**Checks.**
+- `xfbin_to_fbx_test.py --real`: every anm converts. Every FBX's bone count is its clump's, its frame count is the
+  anm header's, and no key is NaN.
+- Previews look right:
+  - the models at rest, textured, front and side;
+  - `atk_5l`, `atk_5h` and `atk_6nage_hit` (with Highway Star's feet);
+  - Highway Star's `atk_s_5h`;
+  - `dem_end_02` with Highway Star.
+
+## Approximations and gaps
+
+- **30 fps** is assumed. The Blender addon imports at 30, and idle and walk lengths look right at 30.
+- **Integer frames only.** Keys are sampled at integer frames, so anms with 50 ticks per key lose their half-frame keys
+  (the motion between integer frames is interpolated).
+- **Euler interpolation.** Every key is exact at its frame, but in between the FBX interpolates Euler values linearly.
+  Near gimbal lock (Y about +-90 degrees) this differs from the game's slerp: 1596 curves step more than 45 degrees
+  between frames, mostly at Y about +-90 degrees or in genuinely fast turns. The largest step is 180.
+- **No visibility in the FBX.** The visibility curves (toggled / SHORT1) are only in the sidecar (`visible_frames`).
+- **Material animations are ignored.** Entries of format 4 (18 FLOAT1 curves each) are not converted.
+- **Scale** is taken as the local value, with no segment-scale compensation.
+- **Particle / Trail / Billboard bodies** are not decoded. Only the bones and effects their pages reference are
+  listed, and their frames are unknown.
+- **`nearest_bone` is inferred** from distances. Where the animation names the parent itself, it is given as `parent`.
+- **Material slots are a heuristic:** first texture = diffuse, `_n` = normal map, `_s` = specular. The NUD shader
+  flags and the other textures are listed in `CODE_model.json`.
+- **Missing textures.** Textures from other files are missing: the `0cmn` hatching textures and the effect / aura
+  textures. Their materials have no image, and the JSON lists them as `missing`.
+- **Unused chunks.** `Dynamics` (Yuya's physics bones), `eff1`, `prm*`, `anmofs` and `skill` are not read by the
+  converter. `xfbin_info.py` lists their chunks.

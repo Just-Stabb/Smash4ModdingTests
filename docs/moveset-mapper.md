@@ -126,6 +126,8 @@ The user's next port, mapped in the Mapper once it is ready (the user: Mapper fi
   `nuccbin-asbr.exe`.
 - **Reading the files:** the XFBIN Blender addon (maxcabd's `cc2_xfbin_blender_anm`, Blender 3.6 - 3.9) imports them, and FBX is
   exported from Blender. Its library (xfbin_lib, MIT) can also be read here directly.
+- **Converting without Blender:** `tools/xfbin_to_fbx.py` turns his files (and Highway Star's) into FBX for the Mapper: the
+  model, one FBX per animation, and sidecar JSON for cameras, effects and trails (docs/xfbin-conversion.md).
 
 ## Later: the stage editor on ASBR's Rocky Mountain (Part 7)
 
