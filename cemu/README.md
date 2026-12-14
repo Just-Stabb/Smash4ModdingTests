@@ -10994,6 +10994,24 @@ Checked here (0213):
 - Not built here: the wx window (no wx on this machine; CI's Windows build compiles it). Needs two PCs: n0's relays between two homes,
   the window's states, the Mii / greeting from a real save, the room presence when a room is created, Save logs on Windows.
 
+### Build record: 0211 - 0213 (the hits noted; each PC its own 60 fps; Friend Codes stage 1)
+
+- 0211: the hits' inputs go in the checksum log (HT / HG lines), for kit 0205's session 23 knockback desync. 0212: each PC keeps its
+  own 60 fps in netplay (`CEMU_SMASH4_NET_PACE=own`, the default: the PC behind catches up with an extra vsync, the PC ahead is never
+  slowed); netplay's default present mode is mailbox. 0213: Friend Codes stage 1 (Tools > Smash 4 friends: the code, adding,
+  presence, removal, Save logs; the logs of normal play kept without a bat). The hello stays `0101-0206`; both PCs need 0212 for the
+  pacing to help both sides.
+- Merged as c37d22d (0211 9d05ea9, 0212 e47b3db, 0213 d6784d5). Fresh tree: 112 patches applied, 0 of 3334 sites differ, 0 ERROR,
+  302 bats 0 ERROR, the store test all passed (its two-Cemu Sudden Death test failed once on 0213's tree, timing; passed twice on
+  rerun and on the merge), the net mapping test all passed, the friends test 0 failures. The crate's `mesh_of_three` loopback test
+  times out on g1's close in about 1 of 3 runs here, on 5703995 as on 0213 (a flake 0213 didn't add); the iroh spike Windows run
+  passed.
+- Actions run 49243248496 (c37d22d): success; iroh spike run 49243248416: success. Kit artifact 16731376619 (sha256 c4cc72fc...);
+  main artifact 16732156204 (sha256 fda95918...). Cemu.exe sha1 e1784ceb... in both.
+- built-from-commit c37d22d; patches-applied ends with 0213 (112 patches); the kit's 277 files are 0209's list, the bats match the
+  repo and 0209's, the guide is the repo's (section 6g added). Not yet played on two PCs; the Friends window's first compile was
+  this CI build.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
