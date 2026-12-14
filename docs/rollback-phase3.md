@@ -3920,6 +3920,27 @@ match in sync (battle frames 1 - 3854 identical), but back in the select the gue
 - compare_checksums' e1 differs only at frame 0 (0203's per-console marks) and after the battle: harmless.
 - The netplay hello 0101-0205. Details: docs/with-friends-piggyback.md 36; cemu/README.md "0205".
 
+**0206** (no run yet): a room match ended from the pause menu ends on both PCs at the same frame. In kit 0205 whoever chose "End the
+battle?" / OK went back to the select alone, the other PC's match went on, and GekkoNet reported a desync 30 frames later.
+- **The cause.** OK calls 0x029F07F0(start sync, 2) at 0x02858E94 (the result 5: 0x029F075C at 0x02858F08). That arms the start sync's
+  30-frame countdown to the state 6, the battle's end, and sends the 0x82 type 7 that ends the other station. 0189 drops that message,
+  so only the pausing PC ended. The host's W1 lines show code 2, then the state 6 30 frames later at GekkoNet's desync frame, in each of
+  sessions 3 - 6. Opening the pause menu itself didn't change the battle: the G lines stayed the same on both PCs while it was open.
+- **E1** (both sites; `CEMU_SMASH4_ROOM_END` = synced / game): in a marked room battle on the session (input mode) the call isn't made;
+  the end is latched and every record this PC sends from then on carries it in the flags byte's free bits 2 - 7. **E2** (the scene
+  step, every pass): a frame whose records carry the end does the function's own writes (no message). Both PCs arm at the same frame
+  (the OK's + the input delay) and end together. The end is input, so nothing waits and no delay is added; the other PC re-runs from
+  that frame as for any button. 0136's compares now take the whole flags byte in input mode. With `CEMU_SMASH4_NET_TAG=frame` the
+  base game's call is kept (no free bits).
+- **The late guest's rules** (the second report): not reproduced. Both PCs played the host's Stock 3 in sessions 5 - 6 (0177's lines,
+  the same SETTINGS hash); a stock match there has a 7-minute limit, so its clock starts at 7:00, which may have read as a timed match.
+  That reading is inferred: nothing logged what the guest's screens showed. **W2** now logs this PC's rules (D +0x458) and the host's
+  record's in the room's phases 4 - 7, with AGREES / DIFFERS.
+- **Unconfirmed until a run:** the synced end in the field; that the other PC shows nothing odd ending through the pausing side's path
+  (+0x36 = 1, which the base game's receiver doesn't set); that the pausing PC's own +0x196 / +0x195 and its popup's call after the state
+  6 don't matter; whether the result 5 path happens in a room at all; what the guest saw in bug 2.
+- The netplay hello 0101-0206. Details: docs/with-friends-piggyback.md 37; cemu/README.md "0206".
+
 Built: 0183 in Actions run 48952392471 (Cemu.exe sha1 b1d17f4a...), kit `cemu-smash4-0183-friend-kit-F6.zip` sent (run 128); 0184 - 0187 in Actions run 48965391535 (Cemu.exe sha1 c38bff63...; 0186's first build failed on MSVC, fixed in d89357f), kit `cemu-smash4-0187-friend-kit-F6.zip` sent. 0188 - 0189 in Actions run 48973344270 (Cemu.exe sha1 e556aeeb...), kit `cemu-smash4-0189-friend-kit-F6.zip` sent. 0190 - 0191 in Actions run 48999973643 (Cemu.exe sha1 df8829cc...), kit `cemu-smash4-0191-friend-kit-F6.zip` sent. 0192 - 0193 in Actions run 49011863983 (Cemu.exe sha1 7aafcd0f...), kit `cemu-smash4-0193-friend-kit-F6.zip` sent. 0194 - 0196 in Actions run 49050992807 (Cemu.exe sha1 3dfb0ab2...), kit `cemu-smash4-0196-friend-kit-F6.zip` sent. 0197 in Actions run 49071122529 (Cemu.exe sha1 62e8cda2...), kit `cemu-smash4-0197-friend-kit-F6.zip` sent. 0198 in Actions run 49077051281 (Cemu.exe sha1 ef86b529...), kit `cemu-smash4-0198-friend-kit-F6.zip` sent; 0199 in Actions run 49085424598 (Cemu.exe sha1 5c09c99d...), kit `cemu-smash4-0199-friend-kit-F6.zip` sent; 0200 in Actions run 49137909588 (Cemu.exe sha1 1df27884...), kit `cemu-smash4-0200-friend-kit-F6.zip` sent. 0201 in Actions run 49149035021 (Cemu.exe sha1 b4a0ff53...), kit `cemu-smash4-0201-friend-kit-F6.zip` sent. 0202 - 0203 in Actions run 49161670816 (Cemu.exe sha1 306f2ec3...), kit `cemu-smash4-0203-friend-kit-F6.zip` sent. 0204 in Actions run 49170679953 (Cemu.exe sha1 75d38dcb...), kit `cemu-smash4-0204-friend-kit-F6.zip` sent. 0205 in Actions run 49179420369 (Cemu.exe sha1 09d25860...), kit `cemu-smash4-0205-friend-kit-F6.zip` sent.
 
 ## The friends beta (the target, 2026-12-09)

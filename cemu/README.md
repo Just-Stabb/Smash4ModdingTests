@@ -10167,6 +10167,71 @@ Checked here (0205):
 pads. **Inferred until the run:** that place 0 = pad 3 is the whole of the dead cursor (W's lines show the places and the panels), and
 that a rematch plays the same way.
 
+### 0206: a room match ended from the pause menu ends on both PCs (`CEMU_SMASH4_ROOM_END`); the rules a late guest sees, logged
+
+Kit 0205's field test (sessions 3 - 6): whoever chose "End the battle?" / OK in a room match went back to the room's select alone.
+The other PC's match went on, GekkoNet reported a desync, and that PC could then end its own match the same way. Every word below
+was read in cross_f v288 and be400445: the same in both, neither hook site at a relocation.
+
+**The cause (proven from the code and both PCs' logs).**
+- The pause popup's state 0x02858C08 polls its result (0x028FB684 at 0x02858D64). OK (3 / 4 / 6) goes to 0x02858E44: the next state
+  0x028590F4, the in-game object's +0x196 = 1 and, with a start sync [0x10338E10], **0x02858E94 `bl 0x29f07f0`** with r4 = 2. The
+  result 5 goes to 0x02858EB8: +0x195 = 1 and **0x02858F08 `bl 0x29f075c`** with r4 = 1. The state 0x028590F4 then waits for the start
+  sync's state 6 (0x029F3688 at 0x02859118).
+- 0x029F07F0(obj, 2): +0x36 = 1; if +0x4C is 0, +0x50 = 2, +0x52 = 30, +0x4C = 2 and the 0x82 type 7 to the other stations (whose
+  base game ends at once, 0x029F124C(obj, 2)). 0x029F3020 counts +0x52 down each frame, then 0x029F124C: the callback and the state 6,
+  the battle's end. A natural end is the same call with code 0 on both PCs (0x02FB83B8), which is why kit 0205's sessions 1 - 2 ended
+  together.
+- 0189 drops 0x80 - 0x8C (the rollback session replaces Pia's lockstep), so the type 7 never reached the other PC. The host's logs:
+  0203's W1 saw code 2 at frames 735 / 817 / 591 / 1706 (sessions 3 - 6) and the state 6 exactly 30 frames later, where GekkoNet's
+  desync came (session 6: battle frame 1736, session frame 1734; session 3: 765 / 763). The guest's own ends later came the same way.
+- Opening the pause menu doesn't change the battle: the popup is this PC's UI, and in session 6 the match clock and every G line stayed
+  the same on both PCs from the popup's start (1682) to 1735.
+
+**What 0206 does** (`CEMU_SMASH4_ROOM_END` = synced, the default, or game). The end is input: it rides the records both PCs already
+exchange, so there is no wait and nothing is added to the input delay.
+- **E1 (0x02858E94, 0x02858F08; both or none):** in a marked room battle on the rollback session (input mode, the session running, r3
+  the start sync) the call isn't made. This PC's end is latched for the session, and every record this PC sends from then on carries
+  it in the flags byte's bits 2 - 7 (free in input mode since 0136): 0x80 the end, 0x40 the 0x029F075C variant, bits 2 - 5 the code.
+  Otherwise the base game's call is made and logged with the reason (game; `CEMU_SMASH4_NET_TAG=frame`, whose tag uses those bits; not
+  a room battle; the session not running; another object).
+- **E2 (the scene step, every pass, live or re-run):** a frame whose records (either port) carry the end does 0x029F07F0's or
+  0x029F075C's own writes (no message) when +0x4C is 0. Both PCs run each frame with the same records, so both arm the start sync at
+  the same frame (the first record with the end: the OK's frame + the input delay) and reach the state 6 together 30 frames later. The
+  other PC first runs that frame on GekkoNet's prediction and re-runs it when the record comes, as for any button.
+- 0136's compares (RbNtSameInputs, RbNdKind) take the whole flags byte in input mode, so a frame that differs by the end alone is
+  different input; with the frame tag, only the two low bits, as before. The decoders read only bits 0 - 1.
+- **W2** (logs only): in a room's phases 4 - 7, each change of this PC's rules (D +0x458, what its select's top bar shows) or of the
+  host's record's (+0x154 - +0x16B; +0x157 / +0x15F the type / value), with AGREES / DIFFERS (60 lines at most).
+- The netplay hello is 0101-0206: a 0205 PC would end alone.
+
+**The late guest's "7-minute" rules (not reproduced in the logs).** Sessions 1 - 3 were Stock 3, session 4 Time 7 (ended early). The
+host closed the room, made a new one and set Stock 3 before the guest joined; the guest's own record took Stock 3 at its join. In
+sessions 5 and 6 both PCs' 0177 first-frame lines read "Stock: 3 stocks, 7-minute limit", with the same SETTINGS bytes (hash
+0x16e0c93c5697c6ed) and the battle sequence's copy unchanged. So both PCs played the host's Stock 3. A stock match here carries the
+stock rule's 7-minute limit (SETTINGS +0x15 = 7 in every stock match), so its clock starts at 7:00, which may have read as a timed
+match: inferred, since nothing logged what the guest's top bar or battle showed. W2's lines show it next time.
+
+Checked here (0206):
+- E1's 49 words read in both exes: the popup's state, its result cases, both calls and the code around them, the next state's wait, the
+  two end functions' writes and the countdown 0x029F3020. `rpx_reloc_at.py`: no relocation at 0x02858E94 or 0x02858F08 (both exes).
+  `check_gameplay_sites.py`: 0 of 3226 sites differ on both exes.
+- `rollback_store_test.cpp` `TestRoomEnd0206`:
+  - the install (both or none, a bad word, again, the settings);
+  - E1's latch in a synced room battle (once a session, a re-run, the result 5) and the base game's call in each other case;
+  - PeMark (not before the latch, not a filler, not another session's, not with the frame tag), the decoders unchanged, 0136's compares;
+  - two PCs with the input delay 2 and the guest's rollback: the first record with the end at the OK's frame + 2, both PCs at the state
+    6 on the same frame (the guest's arm in a re-run, logged once);
+  - E2's cases (the battle's own end first, the result 5's in port 2, a filler, the frame tag, game); W2's lines; the summary.
+  - With 0205's behaviour, 2 expectations fail: both PCs end at the same frame (the guest's match went on); a frame that differs by the
+    end alone is different input.
+
+**Proven:** the cause (the code, the host's W1 lines and GekkoNet's desync frames). **Unconfirmed until the run:** the synced end in
+the field; that ending this way shows nothing odd on the other PC (both now take the pausing side's path: +0x36 = 1, code 2; the base
+game's receiver doesn't set +0x36); that the pausing PC's own +0x196 / +0x195 and its popup's 0x030BA1C8 call after the state 6 (local,
+as in the base game) don't matter after the end; whether the result 5 path (and its extra 0x02818EC8 call at 0x02858F24, left as is)
+can happen in a room at all.
+
 ### Build record: 0188 - 0189 (the room's stages and seeds, the room's match on rollback)
 
 - Actions run 48973344270 (d1e18f7): success. Kit artifact 16616539053 (sha256 60dc0e1f...); main artifact 16617086634 (sha256

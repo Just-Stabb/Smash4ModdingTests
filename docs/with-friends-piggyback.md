@@ -2966,3 +2966,77 @@ Cross_f v288 and be400445: every word below the same in both, none at an import 
    - W's lines: the places' pads `2 3 ...` on the guest, the chooser 0, the panel's pad 2;
    - the host's rule bar is lit, the guest's dimmed, and the guest's cursor moves.
 3. Send both F6 zips.
+
+## 37. A room match ended from the pause menu ends on both PCs (patch 0206)
+
+### 37.1 What was asked
+
+Kit 0205's field test: "If one player ends the match it causes a desync and the other player is left in their current match. They can
+do the same to return to the CSS." Ending from the pause menu should end the match for both players on the same frame and send both
+back to the character select together, as the base game's With Friends does, with no desync and nothing added to the input delay.
+Also: "If a player joins the lobby after the host is ready in a lobby by themself, the rules seem to stick with the guest" (a 7-minute
+timed match seen after the host had set 3 stock; the select showed 3 stock afterwards). The rules must be the host's in every match.
+
+### 37.2 As read (cross_f v288 and be400445, the same in both; neither hook at a relocation)
+
+- The pause popup's state 0x02858C08 polls its result (0x028FB684 at 0x02858D64). 3 / 4 / 6 (OK) -> 0x02858E44: the next state
+  0x028590F4, the in-game object's +0x196 = 1, and with a start sync [0x10338E10] **0x02858E94 `bl 0x29f07f0`** (r4 = 2). 5 ->
+  0x02858EB8: +0x195 = 1 and **0x02858F08 `bl 0x29f075c`** (r4 = 1), then 0x02818EC8(obj, 4, 1) if [0x10338E0C] is set. 0x028590F4
+  waits for the start sync's state 6 (0x02859118), then calls 0x030BA1C8(the input manager, 0).
+- 0x029F07F0(obj, code): code 2 sets +0x36 = 1; with +0x4C 0 it sets +0x50 = code, +0x52 = 30, +0x4C = 2 and sends the 0x82 type 7
+  (the other stations' base game ends at once: 0x029F124C(obj, 2)). 0x029F075C is the same with +0x4C = 1 and the type 6. 0x029F3020
+  counts +0x52 down each frame, then 0x029F124C: the callback, the state 6, the battle's end. The natural end is 0x029F07F0(obj, 0) on
+  both PCs (0x02FB83B8).
+- 0189 drops 0x80 - 0x8C, so the type 7 never arrives: the pausing PC ends 30 frames after its OK, the other never does.
+
+### 37.3 The logs
+
+- The host (sessions 3 - 6): 0203's W1 "error +4C 2 code 2 countdown 30 (+36 1)" at frames 735, 817, 591 and 1706, the state 6 30 frames
+  later each time, and GekkoNet's desync at that frame (session 3: battle frame 765, session frame 763; session 6: 1736 / 1734). The
+  guest's own ends came later in the same way. Sessions 1 - 2 ended naturally, together.
+- The pause menu itself: in session 6 the START press came at 1682; from there to 1735 the match clock and every G line were the same on
+  both PCs. Opening the pause menu doesn't change the battle.
+- The rules: sessions 1 - 3 Stock 3, session 4 Time 7 (ended early). The host then closed the room, made a new one and set Stock 3 (its
+  0x92's +0x3B / +0x43, the record's +0x3F / +0x47, back to 01 / 03); the guest joined after that, and its own record took Stock 3 at its join. In sessions 5 and 6
+  both PCs' 0177 first-frame lines read "Stock: 3 stocks, 7-minute limit", the SETTINGS bytes the same (hash 0x16e0c93c5697c6ed), the
+  battle sequence's copy unchanged. Both played the host's Stock 3. A stock match there carries the 7-minute limit (SETTINGS +0x15 = 7),
+  so its clock starts at 7:00.
+
+### 37.4 What 0206 does
+
+- **E1** (0x02858E94, 0x02858F08, both or none; `CEMU_SMASH4_ROOM_END` = synced, the default, or game): in a marked room battle on the
+  rollback session (input mode, running, r3 the start sync) the call isn't made. The end is latched for the session, and every record
+  this PC sends from then on carries it in the flags byte (0x80 the end, 0x40 the 0x029F075C variant, bits 2 - 5 the code; bits 2 - 7
+  are free in input mode). In every other case the base game's call is made and logged.
+- **E2** (the scene step, every pass): a frame whose records carry the end (either port) does the function's own writes, without the
+  message, when +0x4C is 0. Both PCs run every frame with the same records, so both arm at the same frame (the OK's frame + the input
+  delay) and end together 30 frames later. The other PC predicts that frame first and re-runs it when the record comes, as for any
+  button: no wait, no added delay.
+- 0136's compares take the whole flags byte in input mode. With `CEMU_SMASH4_NET_TAG=frame` (no free bits) the base game's call is kept.
+- **W2** (logs only): this PC's rules (D +0x458, its select's top bar) and the host's record's (+0x154 - +0x16B) in phases 4 - 7 at
+  each change, with AGREES / DIFFERS.
+- The netplay hello is 0101-0206.
+
+### 37.5 Proven vs inferred
+
+**Proven:** the one-sided end's cause (the code; the host's W1 lines and GekkoNet's desync frames); E1 / E2 on the code read in
+TestRoomEnd0206, where with 0205's behaviour 2 expectations fail (both PCs end at the same frame; a frame that differs by the end alone
+is different input). That both PCs played the host's Stock 3 in sessions 5 - 6.
+
+**Unconfirmed until the run:**
+- the synced end in the field;
+- that the other PC shows nothing odd ending through the pausing side's path (+0x36 = 1, which the base game's receiver doesn't set);
+- that the pausing PC's own +0x196 / +0x195 and its popup's 0x030BA1C8 call after the state 6 (local, as in the base game) don't matter;
+- whether the result 5 path happens in a room (its 0x02818EC8 call is left as is);
+- what the guest's screens showed in the rules report: the 7:00 clock of a stock match is the likely reading, not a proven one.
+
+### 37.6 The field run
+
+1. Both PCs: F6 bats, the 0206 build. Make the room, start a match, and end it from the pause menu on one PC ("End the battle?" / OK).
+   Then a second match, ended from the pause menu on the other PC.
+2. Check: both PCs leave the match together and both are back on the character select; no desync. On both PCs
+   `[rm] 0206 +..: E2, the room match ..'s end from the pause menu at session .. frame N` with the same N (the pausing PC also has
+   E1's line).
+3. For the rules: close the room, make a new one with other rules, have the guest join after the host is ready, and note what each
+   PC's top bar shows. W2's lines log both.
+4. Send both F6 zips.

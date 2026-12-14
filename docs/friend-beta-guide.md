@@ -234,6 +234,11 @@ Friends), and the guest's cursor on the character select moves with its own cont
 zips. (`CEMU_SMASH4_ROOM_RULES_OWNER=game` in the bat gives the Rules to the loser, as the base game does; `CEMU_SMASH4_ROOM_PLACE_PADS=game`
 brings the stuck cursor back, for testing only.)
 
+Ending a room match from the pause menu ("End the battle?" / OK) now ends it for both players at the same moment, and both go back to
+the character select together (with the 0205 build only the player who paused went back). If one player is still left in the match,
+send both zips. (`CEMU_SMASH4_ROOM_END=game` in the bat brings the one-sided end back, for testing only.) If the rules look wrong when a
+match starts, note what the character select's top bar showed on each PC and send both zips.
+
 ## 7. The messages (top of the Cemu window, "Netplay: ...")
 
 | message | what it means |

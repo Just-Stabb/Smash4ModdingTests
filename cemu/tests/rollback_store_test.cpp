@@ -138,7 +138,10 @@
 // 0203: the room battle's start sync the base game's local one (TestStartSync0203: B1's mode test on a marked room battle's init from
 // the ready path, the masks' warning, the cases it leaves alone, the setting; the two PCs' worlds from the init's frame with no network
 // error (a model of the code read: 0202's behaviour waits 1230 frames and raises the error 2); W1's lines; S1's record words named).
-// Build and run against a Cemu tree with patches 0101-0205 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0206: a room match's end from the pause menu on both PCs (TestRoomEnd0206: E1's install and its cases, the end in the records and
+// 0136's compares, two PCs with the delay and a rollback ending at the same frame (0205's behaviour: the other PC's match goes on), E2's
+// cases, W2's lines).
+// Build and run against a Cemu tree with patches 0101-0206 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
@@ -6985,7 +6988,7 @@ static void TestGame0130()
 	std::error_code ec;
 	fs::remove(rec, ec);
 	const std::string build = s_netHelloBuild, patches = s_netHelloPatches;
-	CHECK(patches == "0101-0205" && build.size() >= 20);
+	CHECK(patches == "0101-0206" && build.size() >= 20);
 	// 1. run 71's build plays the match (both sides) and records it
 	Smash4Net::SimLink sim;
 	CHECK(Smash4Net::SimLink::Parse("20,6,3", sim));
@@ -7000,15 +7003,15 @@ static void TestGame0130()
 	}, g);
 	CHECK(g[0].k["started"] == 1 && g[1].k["started"] == 1 && g[0].k["desyncs"] == 0 && fs::exists(rec));
 	CHECK(SameFrames(g[0], g[1], 3, M) == M - 2);
-	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0205, there 0101-0127";
+	const std::string let = "build: here " + build + ", there Dec  5 2026 23:10:41; patches: here 0101-0206, there 0101-0127";
 	// 2. this build, the default: refused, the build named as the only difference (with the setting that plays it)
 	GameSetup(Kind::Replay, N, Smash4Net::SimLink(), rec);
 	GameRun(cpu, 1, 30);
 	GameSide r0 = ParseGameSide(GameSideText());
 	CHECK(r0.k["started"] == 0 && r0.k["over"] == 1 && !RbNetVirtualOn());
 	// (0177: the refusal names both builds: this one's "~build", the recording's none)
-	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0205 here, "
-		"0101-0127 there; this build: patches 0101-0205, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
+	const std::string refusedLet = "build: here " + build + ", there Dec  5 2026 23:10:41; the builds' protocols differ (patches 0101-0206 here, "
+		"0101-0127 there; this build: patches 0101-0206, commit local, the other's: patches 0101-0127, commit (not sent: a build before 0177)): both "
 		"PCs need the same build";
 	CHECK(s_netResult.find("not started: [net] the replay isn't played: the recording's build or setup differs: " + refusedLet) == 0);
 	CHECK(s_netResult.find("only the build differs: CEMU_SMASH4_NET_REPLAY_BUILD=any") != std::string::npos);
@@ -9491,7 +9494,7 @@ static void TestNetSettings()
 		const std::string hFrame = RbNetHello();
 		unsetenv("CEMU_SMASH4_NET_TAG");
 		unsetenv("CEMU_SMASH4_NET_LATE");
-		CHECK(hOn.find("patches=0101-0205\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
+		CHECK(hOn.find("patches=0101-0206\n") != std::string::npos && hOn.find("\nlate=on\n") != std::string::npos);
 		CHECK(hOn.find("\ncountdown=free:221\n") != std::string::npos);   // 0145: a mix refused (a replay skips it)
 		CHECK(hCount.find("\nlate=count\n") != std::string::npos && hFrame.find("late=") == std::string::npos);
 		const std::string diff = Smash4Net::Compare(hOn, hCount);
@@ -12664,7 +12667,7 @@ static void TestF2Each0152()
 	F2Code(true);
 	RbF2Install();
 	CHECK(s_f2Hooked && s_f2CtlHooked && s_f2GoHooked && s_f2CssHooked && s_f2Hello.find("stage=each\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0205\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0206\n") != std::string::npos);
 	CHECK(memory_readU32(RB_F2_GO) != RB_F2_GO_WORD && memory_readU32(RB_F2_CSS) != RB_F2_CSS_WORD);
 	CHECK(s_f2PreHooked && memory_readU32(RB_F2_PRE) != RB_F2_PRE_WORD);   // 0154
 	// 0154: 0152's game (no hook at 0x03014E04, run 93): the confirm's pass sets the fighters' preload from this side's own picks (DK, the
@@ -13421,7 +13424,7 @@ static void TestOnePad0155()
 	s_f2WaitMs = 5000;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0205\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2GoHooked && s_f2PreHooked && s_f2Hello.find("patches=0101-0206\n") != std::string::npos);
 	F2PreInit();
 	Smash4Net::MatchLink fake;
 	std::string err;
@@ -13756,7 +13759,7 @@ static void TestCpuPanel0156()
 	s_f2PanelMode = RB_F2_PANEL_CPU;
 	F2Code(true);
 	RbF2Install();
-	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0205\n") != std::string::npos);
+	CHECK(s_f2Hooked && s_f2CssHooked && s_f2PanelCodeOk && s_f2Hello.find("patches=0101-0206\n") != std::string::npos);
 	const uint8* D = memory_base + RB_F2_D;
 
 	// 1. run 96: the Smash menu (mode 0x1), nobody joined; state 1's entry, then the scene made and running: P2 shows a CPU
@@ -13970,7 +13973,7 @@ static void TestOnline0157()
 	s_olCss = RB_OL_CSS_1ON1;
 	OlInstall();
 	CHECK(s_olOn && s_olBarHooked && !s_olFrom && s_f2Hello.find("\nentry=online\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0205\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0206\n") != std::string::npos);
 	for (uint32 a : { RB_OL_PRESS, RB_OL_BACK, RB_OL_SCENE, RB_OL_MENU, RB_OL_BAR, RB_RS_BAR_1ON1, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));       // HLE calls (the test's function index 0; 0163's Rules button too)
 	CHECK(s_rsOn);
@@ -14166,8 +14169,8 @@ static void TestOnline0157()
 
 	// 9. the hellos: a side with the F2 bats and one with the F3 bats refused, named
 	{
-		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0205\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
-		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0205\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		const std::string h = "f2=1\nrole=host\nmatch=pick\npatches=0101-0206\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
+		std::string g = "f2=1\nrole=join\nmatch=pick\npatches=0101-0206\nstagekinds=0x96\nhooks=on\ncontrols=on\nstage=each\nentry=online\n";
 		CHECK(Smash4Net::MatchHelloCompare(h, g).empty());
 		g.replace(g.find("entry=online"), 12, "entry=smash");
 		CHECK(Smash4Net::MatchHelloCompare(h, g).find("CEMU_SMASH4_NET_ENTRY: here online, there smash") != std::string::npos);
@@ -15315,7 +15318,7 @@ static void TestRulesHost0163()
 	s_rulesItems = RB_ITEMS_AUTO;
 	s_rsCall = RsCallRec;
 	OlInstall();
-	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0205");
+	CHECK(s_olOn && s_rsOn && s_netHelloPatches == "0101-0206");
 	for (uint32 a : { RB_RS_BAR_1ON1, RB_RS_BAR_INET1, RB_RS_BAR_INET2, RB_RS_OPEN })
 		CHECK(memory_readU32(a) == (1u << 26));
 	CHECK(memory_readU32(RB_RS_UPDATE) == 0x7C7F1B78);   // (first only)
@@ -15609,8 +15612,8 @@ static void TestRules0177()
 	setenv("CEMU_SMASH4_NET", "join", 1);
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	RbNetReadSettings();
-	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0205, commit local (the protocol "
-		"both PCs need: patches 0101-0205") != std::string::npos);
+	CHECK(s_rfMode == RB_RF_FIRST && logText().find("[net] this build: patches 0101-0206, commit local (the protocol "
+		"both PCs need: patches 0101-0206") != std::string::npos);
 	setenv("CEMU_SMASH4_NET_RULES_TAKE", "off", 1);
 	RbNetReadSettings();
 	CHECK(s_rfMode == RB_RF_OFF);
@@ -15620,12 +15623,12 @@ static void TestRules0177()
 	unsetenv("CEMU_SMASH4_NET_RULES_TAKE");
 	unsetenv("CEMU_SMASH4_NET");
 	RbNetReadSettings();
-	// 2. the hello: the protocol 0101-0205 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
+	// 2. the hello: the protocol 0101-0206 (compared; 0181: the music out of the rules; 0183: the room channel; 0185: the room link's
 	// hello's tail) and the build (not; 0184 / 0186: the build only)
-	CHECK(s_netHelloPatches == "0101-0205" && s_netBuildId == "0205 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
 	{
 		const std::string h = RbNetHello();
-		CHECK(h.find("\npatches=0101-0205\n") != std::string::npos && h.find("\n~build=0205 local\n") != std::string::npos);
+		CHECK(h.find("\npatches=0101-0206\n") != std::string::npos && h.find("\n~build=0206 local\n") != std::string::npos);
 		std::string other = Smash4Net::DescSetKey(Smash4Net::DescSetKey(h, "~build", "0178 abcdef1"), "role", "host");
 		other = Smash4Net::DescSetKey(other, "pad", "kpad3");
 		CHECK(other.find("~build=0178 abcdef1\n") != std::string::npos && Smash4Net::Compare(h, other).empty());
@@ -16294,7 +16297,7 @@ static void TestRoom0164()
 	OlInstall();
 	RbRoomInstall();
 	CHECK(s_olOn && s_rmBackOk && s_f2Link && s_f2Link->IsOpen() && s_f2Hello.find("\nrole=host\n") != std::string::npos &&
-		s_f2Hello.find("patches=0101-0205\n") != std::string::npos);
+		s_f2Hello.find("patches=0101-0206\n") != std::string::npos);
 	CHECK(logText().find("[net] 0164: the room at the Online press: the player picks Host or Join in the room window (CEMU_SMASH4_NET=online); a "
 		"cancelled press goes back to the main menu (0x0218BA8C) (18 code words the same)") != std::string::npos);
 	auto pressWith = [&](const std::function<void()>& gui) {
@@ -16590,7 +16593,7 @@ static void TestRoom0170()
 	RbRoomInstall();
 	s_rmCall = Call;
 	s_rmRunning = [] { return true; };
-	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0205\n") != std::string::npos);
+	CHECK(s_olOn && s_rmBackOk && s_rmUndoOk && s_f2Hello.find("patches=0101-0206\n") != std::string::npos);
 	CHECK(logText().find(fmt::format("[net] 0170: a cancelled Online press undoes the press: the press's fade to black undone (0x03023ACC) and "
 		"page 0 restarted in place (0x029AB9B8), no page change ({} code words the same)", std::size(s_rmUndoWords))) != std::string::npos);
 	auto press = [&](const std::function<void()>& gui) {
@@ -19737,7 +19740,7 @@ static void TestFriendsProbe0183()
 	RbFpInstall();
 	CHECK(s_fp7On && s_fpHooked == hooked6 + 1 && memory_readU32(RB_FP7_NAME) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (1 hook; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0205): this PC's player (the station 0x7e123456, the name "
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0206): this PC's player (the station 0x7e123456, the name "
 		"\"\xC3\x85nne-Marie\" from smash4_net_name.txt)", std::size(s_fp7Words))));
 	CHECK(summary().find("level 7 (pass 7 (0183): pass 6 on two PCs") != std::string::npos);
 	// 2. the link up: the hellos both ways; nn_fp's friend the other PC's player, its Mii and name; not joinable until it hosts
@@ -21307,8 +21310,8 @@ static void TestFriendsProbe0185()
 	CHECK(s_fp7On && s_fp185On && s_fpHooked == hooked7 + 1 && memory_readU32(RB_FP185_GREETING) == (1u << 26));
 	CHECK(has(fmt::format("[fp] 0185: the With Friends list (1 hook; {} more code words checked, the same in both exes)", std::size(s_fp185Words))));
 	CHECK(has(fmt::format("[fp] 0183: pass 7 (2 hooks; {} more code words checked, the same in both exes): the room bridge's stage 2, two PCs "
-		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0205)", std::size(s_fp7Words) + std::size(s_fp185Words))));
-	CHECK(s_netHelloPatches == "0101-0205" && s_netBuildId == "0205 local");
+		"over the iroh room's room channel 4 (the netplay hello's protocol 0101-0206)", std::size(s_fp7Words) + std::size(s_fp185Words))));
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
 	// the name's clear (iosu_fpd's GetFriendScreenName): the count's at level 7
 	CHECK(FriendsProbeScreenNameClear(1) == 1 && FriendsProbeScreenNameClear(3) == 3);
 
@@ -21720,7 +21723,7 @@ static void TestRoomQuit0187()
 	CHECK(s_fp7On && s_rmqOn && s_rmqCss && !s_rmuAlone && hooked() && s_fpHooked == hooked7 + 6 && s_fp6Pid == pid);
 	CHECK(has(fmt::format("[rm] 0187: placed (6 hooks, {} code words as read, the same in both exes): Quit in the waiting stage goes back to "
 		"the room's character select", std::size(s_rmqWords))));
-	CHECK(s_netHelloPatches == "0101-0205");
+	CHECK(s_netHelloPatches == "0101-0206");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22185,7 +22188,7 @@ static void TestRoomMatch0189()
 		"session as the room link's host (port 1), on its iroh connection's CH_BATTLE (no new connect)", std::size(s_rmmWords))));
 	// the session on the room link: the battle's config takes the room link's own mux (CH_BATTLE beside its CH_ROOM)
 	CHECK(s_netCfg.mux == other->mine && s_fp7Mux == other->mine);
-	CHECK(s_netHelloPatches == "0101-0205" && s_netBuildId == "0205 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -22783,7 +22786,7 @@ static void TestRoomRematch0190()
 	CHECK(has(fmt::format("[rm] 0190: placed (1 hook, {} code words as read, the same in both exes): the waiting stage's start machine held at "
 		"its dispatch 0x02FDC2A0", std::size(s_rmrWords))) && has("CEMU_SMASH4_ROOM_GUEST_QUIT=css, CEMU_SMASH4_ROOM_LEAVE=fast, "
 		"CEMU_SMASH4_ROOM_RULES_HOLD=5000 ms"));
-	CHECK(s_netHelloPatches == "0101-0205");
+	CHECK(s_netHelloPatches == "0101-0206");
 	auto bridge = [&](bool room, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -23463,7 +23466,7 @@ static void TestJoin0191()
 	CHECK(s_fp191On && s_fp191Direct);
 	CHECK(has(fmt::format("[fp] 0191: the receive with lib::net's drain off ({} code words checked, the same in both exes; no hook): "
 		"CEMU_SMASH4_ROOM_DRAIN=direct", std::size(s_fp191Words))));
-	CHECK(has("the netplay hello's protocol 0101-0205") && s_netHelloPatches == "0101-0205");
+	CHECK(has("the netplay hello's protocol 0101-0206") && s_netHelloPatches == "0101-0206");
 
 	// B. this PC hosts, lib::net's byte 0: the room's messages kept until the guest is in; the 0x8D tried while the listener isn't the hub
 	// (kept first, taken at the third frame); delivered with the byte 0 (nothing written in lib::net); the 0x8E to all reaches the guest,
@@ -24075,7 +24078,7 @@ static void TestRoomPerPlayer0194()
 	CHECK(has(fmt::format("[rm] 0194: placed (1 hook, {} code words as read, the same in both exes): CEMU_SMASH4_ROOM_QUIT=css (per player): a "
 		"player who goes back to the select goes ALONE", std::size(s_rmuWords))) && has("that player ALONE (0194: 'Q' on the room link, the other "
 		"PC waits in its waiting stage)"));
-	CHECK(s_netHelloPatches == "0101-0205");
+	CHECK(s_netHelloPatches == "0101-0206");
 	setenv("CEMU_SMASH4_ROOM_QUIT", "both", 1);
 	install();
 	CHECK(s_rmqCss && !s_rmuAlone && s_rmuOn && has("CEMU_SMASH4_ROOM_QUIT=both (0187 / 0190's: the quit takes the other PC back too)"));
@@ -26866,7 +26869,7 @@ static void TestProfileIcon0196()
 		d = RbFp7HelloMake(h);
 		d.resize(d.size() - 3);                          // (a cut tail: not taken)
 		CHECK(RbFp7HelloRead(d, r) && !r.iconTail);
-		CHECK(s_netHelloPatches == std::string("0101-0205"));
+		CHECK(s_netHelloPatches == std::string("0101-0206"));
 	}
 
 	// L. the link: the other PC's hello with the tail: this PC's picture sent ('I', paced), acknowledged ('i'); held in a battle; the
@@ -27262,7 +27265,7 @@ static void TestRoomPlayers0197()
 		has(fmt::format("the name tags' controls: 0150's hook at 0x030b97a0 placed ({} code words checked)", std::size(s_f2CtlWords))));
 	CHECK(has(fmt::format("[rm] 0198: placed (H2 0x03012E0C, H3 0x0222E638; {} code words as read, the same in both exes): "
 		"CEMU_SMASH4_ROOM_PLAYERS=host", std::size(s_rc8Words))) && has("CEMU_SMASH4_ROOM_PLAYERS_LATE=fix"));
-	CHECK(s_netHelloPatches == "0101-0205" && s_netBuildId == "0205 local");
+	CHECK(s_netHelloPatches == "0101-0206" && s_netBuildId == "0206 local");
 	auto bridge = [&](bool inRoom, uint32 phase, uint32 state, uint32 host) {
 		{
 			std::unique_lock _l(s_fpMutex);
@@ -29828,6 +29831,456 @@ static void TestRoomRules0205()
 		failText.c_str());
 }
 
+// 0206: a room match's end from the pause menu on both PCs (E1 at the popup's two calls, E2 the records' end armed at the scene step) and
+// W2 (the rules this PC's select shows and the host's record's)
+static void TestRoomEnd0206()
+{
+	using namespace Smash4RoomMatch;
+	const bool rmmOn0 = s_rmmOn, mark0 = s_rmmMark.load(), session0 = s_session, rerun0 = s_rbRerun, tag0 = s_netTagFrame;
+	const uint32 mode0 = s_rbMode, sessionIndex0 = s_sessionIndex, bsObj0 = memory_readU32(RB_BS_OBJ);
+	const sint64 f00 = s_netF0;
+	const uint64 frame0 = s_frame;
+	const Smash4Net::Config cfg0 = s_netCfg;
+	bool on0, room0;
+	uint32 phase0;
+	{
+		std::unique_lock _l(s_fpMutex);
+		on0 = s_fp6On;
+		room0 = s_fp6Room;
+		phase0 = s_fp6Phase;
+	}
+	const uint32 nrPtr0 = memory_readU32(RB_FP_NETROOM_PTR);
+	std::vector<uint8> d0(memory_base + RB_F2_D + 0x458, memory_base + RB_F2_D + 0x458 + 0x18);
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0206_end.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	auto count = [&](const std::string& what) {
+		const std::string t = logText();
+		uint32 n = 0;
+		for (size_t at = t.find(what); at != std::string::npos; at = t.find(what, at + 1))
+			n++;
+		return n;
+	};
+	std::string failText;
+	uint32 fails = 0;
+	auto without = [&](const char* what, bool failsWithout) {
+		if (!failsWithout)
+			return;
+		fails++;
+		failText += failText.empty() ? what : std::string("; ") + what;
+	};
+	unsetenv("CEMU_SMASH4_ROOM_END");
+	const uint32 hk = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "peEnd");
+	auto code = [&] {
+		for (const RbF2Word& w : s_peWords)
+			memory_writeU32(w.a, w.w);
+	};
+
+	// A. the install: every word as read: both sites placed; again (placed already); a word not as read: neither; the setting
+	code();
+	CHECK(std::size(s_peWords) == 49);
+	PeInstall();
+	CHECK(s_peOn && s_peSynced && memory_readU32(RB_PE_SITE) == hk && memory_readU32(RB_PE_QSITE) == hk);
+	CHECK(has("[rm] 0206: E1 placed (49 words as read, the same in both exes): a room match's end from the pause menu carried in the records: "
+		"both PCs end it at the same frame (CEMU_SMASH4_ROOM_END=synced)"));
+	PeInstall();
+	CHECK(s_peOn && memory_readU32(RB_PE_SITE) == hk && memory_readU32(RB_PE_QSITE) == hk);
+	code();
+	memory_writeU32(0x02859118, 0x4819A575);             // (another exe: not the state 6's wait)
+	PeInstall();
+	CHECK(!s_peOn && memory_readU32(RB_PE_SITE) == RB_PE_WORD && memory_readU32(RB_PE_QSITE) == RB_PE_QWORD &&
+		has("[rm] 0206: E1 NOT placed (0x02859118 is 0x4819a575, expected 0x4819a571"));
+	code();
+	setenv("CEMU_SMASH4_ROOM_END", "x", 1);
+	PeInstall();
+	CHECK(s_peOn && s_peSynced && has("[rm] 0206: CEMU_SMASH4_ROOM_END=x: not synced or game: synced"));
+	setenv("CEMU_SMASH4_ROOM_END", "game", 1);
+	PeInstall();
+	CHECK(s_peOn && !s_peSynced && has("the pause menu is the base game's: this PC alone (CEMU_SMASH4_ROOM_END=game"));
+	unsetenv("CEMU_SMASH4_ROOM_END");
+	PeInstall();
+	CHECK(s_peOn && s_peSynced);
+
+	// a marked room battle on the rollback session (input mode), the start sync in its state 4
+	constexpr uint32 OBJ = 0x41340000;
+	auto mkObj = [&] {
+		memset(memory_base + OBJ, 0, 0x100);
+		memory_writeU32(OBJ, 1);                         // 0203's local mode
+		memory_writeU32(OBJ + 0x48, 4);
+		memory_writeU8(OBJ + 0x34, 1);
+	};
+	memory_writeU32(RB_BS_OBJ, OBJ);
+	bool (*live0)() = s_peNetLive;
+	s_peNetLive = [] { return true; };
+	s_rbMode = RB_NET;
+	s_netCfg.kind = Smash4Net::Kind::Host;
+	s_netCfg.delay = 2;
+	s_netTagFrame = false;
+	s_netF0 = 2;
+	s_rmmOn = true;
+	s_rmmMark = true;
+	s_session = true;
+	s_rbRerun = false;
+	s_sessionIndex = 20601;
+	s_peLatch = 0;
+	s_peLatchSession = 0;
+	// the base game's 0x029F07F0 / 0x029F075C (their writes; the message dropped by 0189) and 0x029F3020's countdown, the state 6
+	auto gameEnd = [&](bool quit, uint32 c) {
+		if (!quit && c == 2)
+			memory_writeU8(OBJ + 0x36, 1);
+		if (memory_readU32(OBJ + 0x4C))
+			return;
+		memory_writeU16(OBJ + 0x50, (uint16)c);
+		memory_writeU16(OBJ + 0x52, 30);
+		memory_writeU32(OBJ + 0x4C, quit ? 1 : 2);
+	};
+	auto tick = [&](uint64 f, uint64& endAt) {
+		if (memory_readU32(OBJ + 0x48) == 6 || !memory_readU32(OBJ + 0x4C))
+			return;
+		const uint16 c = (uint16)(memory_readU16(OBJ + 0x52) - 1);
+		memory_writeU16(OBJ + 0x52, c);
+		if (!c)
+		{
+			memory_writeU32(OBJ + 0x48, 6);
+			endAt = f;
+		}
+	};
+	// the popup's call at a site (r3 the start sync, r4 the code): true when the call is made (the base game's)
+	auto popup = [&](uint32 site, uint32 c, uint32 obj = 0x41340000) {
+		cpu.gpr[3] = obj;
+		cpu.gpr[4] = c;
+		cpu.spr.LR = 0;
+		cpu.instructionPointer = site;
+		HLE_PeEnd(&cpu);
+		if (cpu.instructionPointer == site + 4)
+			return false;
+		CHECK(cpu.spr.LR == site + 4 && cpu.instructionPointer == (site == RB_PE_QSITE ? RB_PE_QCALL : RB_PE_CALL));
+		gameEnd(site == RB_PE_QSITE, c);
+		return true;
+	};
+
+	// B. E1: OK in a synced room battle: no call, the end latched (0x80 | the code 2 << 2); once a session; the result 5's
+	mkObj();
+	s_frame = 1703;
+	CHECK(!popup(RB_PE_SITE, 2) && s_peLatch == 0x88 && s_peLatchSession == 20601 && s_peLatchFrame == 1703 && !memory_readU32(OBJ + 0x4C));
+	CHECK(has("E1 (0x02858e94, the pause menu's \"End the battle?\" OK) at session 20601 frame 1703: the call to 0x029f07f0 not made; the end "
+		"(flags 0x88) carried in this PC's records from now (the first: frame 1703 + the delay 2)"));
+	s_rbRerun = true;                                    // a re-run of the frame: the same, nothing counted
+	const uint32 c0 = s_peCalls;
+	s_frame = 1703;
+	CHECK(!popup(RB_PE_SITE, 2) && s_peLatch == 0x88 && s_peCalls == c0);
+	s_rbRerun = false;
+	s_sessionIndex = 20602;
+	CHECK(!popup(RB_PE_QSITE, 1) && s_peLatch == 0xC4 && s_peLatchSession == 20602);
+	// the base game's call: the setting, the frame tag, not a room battle, no session, another object, the session not running
+	auto through = [&](const char* why) {
+		mkObj();
+		const uint32 t0 = s_peThrough;
+		const bool made = popup(RB_PE_SITE, 2);
+		CHECK(made && s_peThrough == t0 + 1 && memory_readU32(OBJ + 0x4C) == 2 && memory_readU8(OBJ + 0x36) == 1 && has(why));
+	};
+	s_sessionIndex = 20603;
+	s_peSynced = false;
+	through("the base game's call (CEMU_SMASH4_ROOM_END=game): in a room battle the other PC's match goes on");
+	s_peSynced = true;
+	s_netTagFrame = true;
+	through("the base game's call (CEMU_SMASH4_NET_TAG=frame: no free bits in the records)");
+	s_netTagFrame = false;
+	s_rmmMark = false;
+	through("the base game's call (not a marked room battle on the rollback session)");
+	s_rmmMark = true;
+	s_netF0 = -1;
+	through("the base game's call (the rollback session isn't running)");
+	s_netF0 = 2;
+	s_peNetLive = [] { return false; };
+	through("the base game's call (the rollback session isn't running)");
+	s_peNetLive = [] { return true; };
+	memory_writeU32(RB_BS_OBJ, OBJ + 0x200);
+	through("isn't the start sync [0x10338E10] 0x41340200");
+	memory_writeU32(RB_BS_OBJ, OBJ);
+	CHECK(s_peLatchSession == 20602);                    // (none of them latched)
+
+	// C. PeMark: nothing before the latch; from it every input-mode record but a filler; not another session's, not the frame tag's
+	uint8 base[Smash4Net::PAD_RECORD_SIZE] = {};
+	base[0] = Smash4Net::PAD_KPAD;
+	base[1] = Smash4Net::PADF_SAMPLE;
+	base[6] = 0x10;
+	{
+		uint8 r[Smash4Net::PAD_RECORD_SIZE];
+		s_sessionIndex = 20604;
+		memcpy(r, base, sizeof(r));
+		PeMark(r);
+		CHECK(memcmp(r, base, sizeof(r)) == 0);          // (the latch is 20602's)
+		s_peLatch = 0x88;
+		s_peLatchSession = 20604;
+		PeMark(r);
+		CHECK(r[1] == (Smash4Net::PADF_SAMPLE | 0x88) && memcmp(r + 2, base + 2, sizeof(r) - 2) == 0);
+		uint8 fl[Smash4Net::PAD_RECORD_SIZE] = {};
+		PeMark(fl);
+		CHECK(fl[1] == 0);
+		memcpy(r, base, sizeof(r));
+		s_netTagFrame = true;
+		PeMark(r);
+		CHECK(r[1] == Smash4Net::PADF_SAMPLE);
+		s_netTagFrame = false;
+		// the decoders read the sample / no controller bits only: the same buffer with the end
+		memcpy(r, base, sizeof(r));
+		uint8 kb0[Smash4Net::KPAD_SIZE] = {}, kb1[Smash4Net::KPAD_SIZE] = {};
+		bool s0 = false, s1 = false;
+		CHECK(Smash4Net::DecodeKpad(r, kb0, s0));
+		PeMark(r);
+		CHECK(Smash4Net::DecodeKpad(r, kb1, s1) && s0 == s1 && memcmp(kb0, kb1, sizeof(kb0)) == 0);
+		// 0136's compares: the end is input (a frame that differs by it alone isn't the same frame); with the frame tag, the tag isn't
+		uint8 a[64], b[64];
+		memcpy(a, base, 32);
+		memcpy(a + 32, base, 32);
+		memcpy(b, a, 64);
+		b[1] |= 0x88;
+		CHECK(!RbNtSameInputs(a, b) && RbNdKind(a, b) == 0);
+		s_netTagFrame = true;
+		CHECK(RbNtSameInputs(a, b) && RbNdKind(a, b) == -1);
+		s_netTagFrame = false;
+		const bool same0205 = (a[1] & 3) == (b[1] & 3) && memcmp(a + 2, b + 2, 62) == 0;   // 0205's compare: the flags' low 2 bits
+		without("a frame that differs by the end alone isn't the same input (0205's compares took the flags' low 2 bits only)", same0205);
+	}
+
+	// D. the two PCs (the host pauses at frame 1703, OK; the input delay 2: its record for frame f made in frame f - 2's step, after the
+	// popup's; it reaches the guest 4 frames after it's made: the guest runs frames f and f + 1 on GekkoNet's prediction, the last
+	// record it has, and re-runs them when the record comes (a rollback: the start sync's bytes from its save at the frame))
+	constexpr uint64 F = 1703, A = 1690, Z = 1760;
+	std::map<uint64, std::vector<uint8>> hostRec;
+	std::vector<uint8> guestRec(base, base + 32);
+	auto recs = [&](const std::vector<uint8>& h) {
+		std::vector<uint8> x(h);
+		x.insert(x.end(), guestRec.begin(), guestRec.end());
+		return x;
+	};
+	auto runHost = [&](uint32 session, uint64& endAt) {
+		s_netCfg.kind = Smash4Net::Kind::Host;
+		s_sessionIndex = session;
+		s_peLatch = 0;
+		mkObj();
+		endAt = 0;
+		hostRec.clear();
+		hostRec[A] = hostRec[A + 1] = std::vector<uint8>(base, base + 32);
+		for (uint64 f = A; f <= Z; f++)
+		{
+			s_frame = f;
+			const std::vector<uint8> x = recs(hostRec[f]);
+			PeFrame(x.data());                           // E2 at the scene step
+			if (f == F)
+				popup(RB_PE_SITE, 2);                    // E1 in the step
+			uint8 r[32];
+			memcpy(r, base, 32);
+			r[1] &= Smash4Net::PADF_SAMPLE | Smash4Net::PADF_NOCTRL;
+			PeMark(r);                                   // RbNetLateRead: the record for f + 2
+			hostRec[f + 2] = std::vector<uint8>(r, r + 32);
+			tick(f, endAt);                              // 0x029F3020
+		}
+	};
+	auto runGuest = [&](uint32 session, uint64& endAt, uint32& rollbacks) {
+		s_netCfg.kind = Smash4Net::Kind::Join;
+		s_sessionIndex = session;
+		s_peLatch = 0;                                   // (the guest never pauses)
+		mkObj();
+		endAt = 0;
+		rollbacks = 0;
+		std::map<uint64, std::vector<uint8>> snap, ran;
+		std::map<uint64, uint64> endSnap;
+		auto step = [&](uint64 j, uint64 L) {
+			snap[j] = std::vector<uint8>(memory_base + OBJ, memory_base + OBJ + 0x100);
+			endSnap[j] = endAt;
+			const std::vector<uint8>& h = j + 2 <= L ? hostRec[j] : hostRec[L - 2];   // GekkoNet's prediction: the last record
+			s_frame = j;
+			const std::vector<uint8> x = recs(h);
+			PeFrame(x.data());
+			ran[j] = h;
+			tick(j, endAt);
+		};
+		for (uint64 L = A + 2; L <= Z; L++)
+		{
+			uint64 bad = 0;
+			for (uint64 j = A + 2; j + 2 <= L && j < L; j++)
+				if (ran.count(j) && ran[j] != hostRec[j])
+				{
+					bad = j;
+					break;
+				}
+			if (bad)
+			{
+				rollbacks++;
+				memcpy(memory_base + OBJ, snap[bad].data(), 0x100);
+				endAt = endSnap[bad];
+				s_rbRerun = true;
+				for (uint64 j = bad; j < L; j++)
+					step(j, L);
+				s_rbRerun = false;
+			}
+			step(L, L);
+		}
+	};
+	uint64 hostEnd = 0, guestEnd = 0, hostEnd0 = 0, guestEnd0 = 0;
+	uint32 rb = 0, rb0 = 0;
+	const uint32 arms0 = s_peArms, armsR0 = s_peArmsRerun;
+	runHost(20610, hostEnd);
+	uint64 E = 0;
+	for (auto& [f, r] : hostRec)
+		if (!E && (r[1] & 0x80))
+			E = f;
+	CHECK(E == F + 2 && s_peLatch == 0x88 && hostRec[E][1] == (Smash4Net::PADF_SAMPLE | 0x88));   // the end rides the delay's frame: no wait added
+	CHECK(hostEnd == E + 29 && memory_readU16(OBJ + 0x50) == 2 && memory_readU8(OBJ + 0x36) == 1 && s_peArms == arms0 + 1);
+	CHECK(has("E2, the room match ") && has("'s end from the pause menu at session 20610 frame 1705: port 1's record (flags 0x89, this PC's end "
+		"from frame 1703) -> the start sync armed as 0x029f07f0 arms it (no message): mode 1 state 4 error +4C 2 code 2 countdown 30 (+36 1)"));
+	runGuest(20611, guestEnd, rb);
+	CHECK(guestEnd == hostEnd && rb >= 1 && memory_readU32(OBJ + 0x48) == 6 && memory_readU16(OBJ + 0x50) == 2 && memory_readU8(OBJ + 0x36) == 1);
+	CHECK(s_peArmsRerun > armsR0 && has("'s end from the pause menu at session 20611 frame 1705 (a re-run: the record came after the live "
+		"frame): port 1's record (flags 0x89, the other PC's end)"));
+	CHECK(count("'s end from the pause menu at session 20611 ") == 1);   // (once a session: every re-run arms it again, unlogged)
+	// 0205's behaviour: the host's own call (its message dropped): the host ends 30 frames after the OK, the guest's match goes on
+	s_peSynced = false;
+	runHost(20612, hostEnd0);
+	runGuest(20613, guestEnd0, rb0);
+	s_peSynced = true;
+	CHECK(hostEnd0 == F + 29 && guestEnd0 == 0 && rb0 == 0);
+	without("both PCs end the room match at the same frame after one ends it from the pause menu (kit 0205: the other PC's match went on)",
+		guestEnd0 != hostEnd0);
+
+	// E. E2's cases: the battle's own end armed first (nothing changes, logged once); the result 5's (+0x4C 1, no +0x36); a filler
+	s_netCfg.kind = Smash4Net::Kind::Host;
+	{
+		s_sessionIndex = 20620;
+		s_peLatch = 0;
+		mkObj();
+		gameEnd(false, 0);                               // the natural end (0x02FB83B8: code 0)
+		memory_writeU16(OBJ + 0x52, 12);
+		std::vector<uint8> h(base, base + 32);
+		h[1] |= 0x88;
+		const std::vector<uint8> x = recs(h);
+		const uint32 al0 = s_peAlready;
+		s_frame = 900;
+		PeFrame(x.data());
+		s_frame = 901;
+		PeFrame(x.data());
+		CHECK(memory_readU16(OBJ + 0x50) == 0 && memory_readU16(OBJ + 0x52) == 12 && !memory_readU8(OBJ + 0x36) && s_peAlready == al0 + 1 &&
+			has("E2 at session 20620 frame 900: port 1's record carries the end, the start sync already ending"));
+		s_sessionIndex = 20621;
+		mkObj();
+		h[1] = Smash4Net::PADF_SAMPLE | 0xC4;            // the result 5's (code 1)
+		std::vector<uint8> y = recs(std::vector<uint8>(base, base + 32));
+		memcpy(y.data() + 32, h.data(), 32);             // in port 2's record (the guest's end)
+		s_frame = 950;
+		PeFrame(y.data());
+		CHECK(memory_readU32(OBJ + 0x4C) == 1 && memory_readU16(OBJ + 0x50) == 1 && memory_readU16(OBJ + 0x52) == 30 &&
+			!memory_readU8(OBJ + 0x36) && has("port 2's record (flags 0xc5, the other PC's end) -> the start sync armed as 0x029f075c arms it"));
+		s_sessionIndex = 20622;
+		mkObj();
+		std::vector<uint8> z(64, 0);
+		z[1] = 0x88;                                     // (a filler: no end)
+		z[33] = 0x88;
+		PeFrame(z.data());
+		CHECK(!memory_readU32(OBJ + 0x4C));
+		s_netTagFrame = true;                            // the frame tag's bits aren't the end
+		PeFrame(x.data());
+		CHECK(!memory_readU32(OBJ + 0x4C));
+		s_netTagFrame = false;
+		s_peSynced = false;
+		PeFrame(x.data());
+		CHECK(!memory_readU32(OBJ + 0x4C));
+		s_peSynced = true;
+	}
+
+	// F. W2: this PC's rules and the host's record's in phases 4 - 7, at each change
+	{
+		Fp4Room();
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_HOST, 0);
+		memory_writeU8(FP4_NETROOM + RB_RC_NR_SELF, 1);
+		auto inRoom = [&](uint32 phase) {
+			std::unique_lock _l(s_fpMutex);
+			s_fp6On = true;
+			s_fp6Room = true;
+			s_fp6Phase = phase;
+		};
+		const uint32 hrec = FP4_NETROOM + RB_FP_REC + 4, grec = hrec + RB_FP_REC_SIZE;
+		memset(memory_base + RB_F2_D + 0x458, 0, 0x18);
+		memory_writeU8(RB_F2_D + 0x45B, 1);              // Stock, 3
+		memory_writeU32(RB_F2_D + 0x460, 3);
+		memory_writeU8(hrec + 0x157, 1);
+		memory_writeU8(hrec + 0x15F, 3);
+		const uint32 l0 = s_peRulesLines, d0n = s_peRulesDiffer;
+		inRoom(4);
+		PeRulesFrame(4);
+		PeRulesFrame(4);
+		CHECK(s_peRulesLines == l0 + 1 && s_peRulesDiffer == d0n && has("W2 (phase 4): this PC's rules (D +0x458, its select's top bar) ") &&
+			has("the type / value (D +0x45B / +0x463, the host's +0x157 / +0x15F) 1 / 3 here, 1 / 3 the host's: AGREES"));
+		memory_writeU8(hrec + 0x157, 0);                 // the host's record: Time, 7 (this PC's top bar still Stock 3)
+		memory_writeU8(hrec + 0x15F, 7);
+		PeRulesFrame(4);
+		CHECK(s_peRulesLines == l0 + 2 && s_peRulesDiffer == d0n + 1 && has("1 / 3 here, 0 / 7 the host's: DIFFERS"));
+		memory_writeU8(grec + 0x157, 0);                 // this PC's own record changes too
+		PeRulesFrame(7);
+		CHECK(s_peRulesLines == l0 + 3 && has("W2 (phase 7)"));
+		PeRulesFrame(9);                                 // the battle: not logged
+		PeRulesFrame(1);
+		CHECK(s_peRulesLines == l0 + 3);
+		memset(memory_base + FP4_NETROOM, 0, RB_FP_NETROOM_SIZE);
+	}
+
+	// G. the summary
+	{
+		std::ofstream sf(ActiveSettings::GetUserDataPath("rbtest_0206_summary.txt"), std::ios::trunc);
+		PeSummary(sf);
+		sf.close();
+		std::ifstream rf(ActiveSettings::GetUserDataPath("rbtest_0206_summary.txt"));
+		const std::string t((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+		CHECK(t.find("0206 (a room match's end from the pause menu, the rules shown): E1 placed (CEMU_SMASH4_ROOM_END=synced): the popup's ends ") == 0 &&
+			t.find("; E2's arms ") != std::string::npos && t.find("W2's lines ") != std::string::npos);
+		std::remove(ActiveSettings::GetUserDataPath("rbtest_0206_summary.txt").string().c_str());
+	}
+
+	// put back
+	for (const RbF2Word& w : s_peWords)
+		memory_writeU32(w.a, 0);
+	s_peOn = false;
+	s_peLatch = 0;
+	s_peLatchSession = 0;
+	s_peRulesKey.clear();
+	s_peNetLive = live0;
+	memset(memory_base + OBJ, 0, 0x100);
+	memory_writeU32(RB_BS_OBJ, bsObj0);
+	memcpy(memory_base + RB_F2_D + 0x458, d0.data(), d0.size());
+	memory_writeU32(RB_FP_NETROOM_PTR, nrPtr0);
+	{
+		std::unique_lock _l(s_fpMutex);
+		s_fp6On = on0;
+		s_fp6Room = room0;
+		s_fp6Phase = phase0;
+	}
+	s_netCfg = cfg0;
+	s_rbMode = mode0;
+	s_netF0 = f00;
+	s_frame = frame0;
+	s_sessionIndex = sessionIndex0;
+	s_rmmOn = rmmOn0;
+	s_rmmMark = mark0;
+	s_session = session0;
+	s_rbRerun = rerun0;
+	s_netTagFrame = tag0;
+	CHECK(fails == 2);
+	s_log.close();
+	std::remove(lp.c_str());
+	printf("0206: a room match's end from the pause menu (E1 at the popup's calls: latched in a synced room battle, the base game's call "
+		"otherwise; the end in the records, the decoders and 0136's compares; two PCs with the input delay and the guest's rollback: the same "
+		"end frame; E2's cases; W2's lines): with 0205's behaviour %u expectation fails: %s\n", fails, failText.c_str());
+}
+
 
 // ---- 0202: the save and the restore made cheaper (the write watch's runs, the copy pool, the page counts, the walks' prefetch) ----
 // the regions for 0202's tests: "big" (512 pages), "next" touching it (16 pages), "far" apart (8 pages), "far2" touching far (8)
@@ -30982,6 +31435,7 @@ int main()
 	TestStartSync0203();                                 // 0203
 	TestRoomInput0204();                                 // 0204
 	TestRoomRules0205();                                 // 0205
+	TestRoomEnd0206();                                   // 0206
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

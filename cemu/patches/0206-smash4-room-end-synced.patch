@@ -1,0 +1,458 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index f02abdce..ee214f80 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -150,6 +150,9 @@ namespace Smash4Probe
+ 	static void SgSessionRestore();               // patch 0201 (Smash4RoomMatch.inl): G1's countdown move put back
+ 	static void SgSessionShift();                 // patch 0201: a room battle's countdown moved with G1's start
+ 	static void RfrFrame(PPCInterpreter_t* h);    // 0200: its end, the game's own network error (RbFp7Frame)
++	static void PeMark(uint8* rec);               // patch 0206 (Smash4RoomMatch.inl): the pause menu's end in this side's records
++	static void PeFrame(const uint8* recs);       // 0206: a frame's records' end applied to the start sync (each pass, the same on both PCs)
++	static uint8 PeInputMask();                   // 0206: the bits of a record's flags byte that are input (the end's with them)
+ 	static bool RfrWillError();                   // 0200: the refusal's notice says the room closes
+ 	static std::string s_settingsFile;
+ 	static std::map<std::string, std::string> s_settings;
+@@ -3956,8 +3959,8 @@ namespace Smash4Probe
+ 		{
+ 			const uint8* x = a + p * 32;
+ 			const uint8* y = b + p * 32;
+-			if (x[0] != y[0] || (x[1] & 3) != (y[1] & 3) || memcmp(x + 2, y + 2, 14) != 0)
+-				btn = true;
++			if (x[0] != y[0] || (x[1] & PeInputMask()) != (y[1] & PeInputMask()) || memcmp(x + 2, y + 2, 14) != 0)
++				btn = true;                           // (0206: the pause menu's end counts as a button)
+ 			for (uint32 i = 0; i < 4; i++)
+ 			{
+ 				const float u = RbNdBeF32(x + 16 + 4 * i), w = RbNdBeF32(y + 16 + 4 * i);
+@@ -3979,8 +3982,8 @@ namespace Smash4Probe
+ 			const uint8* y = b + p * 32;
+ 			if (x[0] != y[0] || memcmp(x + 2, y + 2, 30) != 0)
+ 				return false;
+-			if ((x[0] ? (x[1] & 3) != (y[1] & 3) : x[1] != y[1]))
+-				return false;
++			if ((x[0] ? (x[1] & PeInputMask()) != (y[1] & PeInputMask()) : x[1] != y[1]))
++				return false;                         // (0206: the pause menu's end is input, not a tag)
+ 		}
+ 		return true;
+ 	}
+@@ -19741,7 +19744,7 @@ namespace Smash4Probe
+ 	static fs::path s_netReplaySchedPath;             // 0129: CEMU_SMASH4_NET_REPLAY_SCHEDULE (a checksum log whose corrections the replay makes)
+ 	// 0130: the hello's build keys (Smash4Net::ReplayBuildKeys: what CEMU_SMASH4_NET_REPLAY_BUILD=any lets a replay through); the
+ 	// patch list this build has (0101 - 0127 until 0130), the compile time. Variables so the tests can make "another build's" recording
+-	static std::string s_netHelloPatches = "0101-0205";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
++	static std::string s_netHelloPatches = "0101-0206";   // 0177: the descriptor's rules take (a new agreement step): 0101-0177; 0181:
+ 	                                                     // the music (SETTINGS +0xB0) out of the "rules" hash: an older build's differs
+ 	                                                     // in every match, so the protocol 0101-0181; 0183: a new mux channel (4, the
+ 	                                                     // With Friends room link): 0101-0183; 0185: the room link's hello grows (the
+@@ -19796,6 +19799,8 @@ namespace Smash4Probe
+ 	                                                     // a match, the battle's places' pads at this
+ 	                                                     // console's own places (a 0204 PC hands the Rules
+ 	                                                     // to the loser): 0101-0205
++	                                                     // 0206: a room match's end from the pause menu carried
++	                                                     // in the records (a 0205 PC ends it alone): 0101-0206
+ 	// 0173 (docs/rollback-4p.md): CEMU_SMASH4_NET_PLAYERS=2 (the default) - 4: the PCs of an online room. Stage 1 (this patch) builds the
+ 	// net core for 3 - 4 (Smash4Net's mesh, a GekkoNet session of N players, the host's match links to every guest); the probe still plays
+ 	// two (the select's stand-ins, the set-up and the room window for more come with stages 2 and 3): more than 2 is logged and played as 2
+@@ -19805,7 +19810,7 @@ namespace Smash4Probe
+ 	// play together): the last patch applied and the commit built from (the workflow's -DSMASH4_PATCH_LAST / -DSMASH4_BUILD_COMMIT, from
+ 	// patches-applied.txt and built-from-commit.txt's commit; "local" without them)
+ #ifndef SMASH4_PATCH_LAST
+-#define SMASH4_PATCH_LAST "0205"
++#define SMASH4_PATCH_LAST "0206"
+ #endif
+ #ifndef SMASH4_BUILD_COMMIT
+ #define SMASH4_BUILD_COMMIT "local"
+@@ -20170,7 +20175,10 @@ namespace Smash4Probe
+ 		if (s_netTagFrame)
+ 			TagRecord(rec, f);
+ 		else if (rec[0] != PAD_FILLER)
++		{
+ 			rec[1] &= PADF_SAMPLE | PADF_NOCTRL;      // 0136: no frame tag: GekkoNet's compare sees the input alone
++			PeMark(rec);                              // 0206: this PC's end from the pause menu, from its OK on
++		}
+ 	}
+ 
+ 	// this side's pad, chosen at the barrier: CEMU_SMASH4_NET_LOCAL_PAD; else, replaying a tape, the pad its reads press the most
+@@ -21931,7 +21939,10 @@ namespace Smash4Probe
+ 		uint8 rec[Smash4Net::PAD_RECORD_SIZE];
+ 		memcpy(rec, s_netLiveRec, sizeof(rec));
+ 		if (rec[0] != Smash4Net::PAD_FILLER)
++		{
+ 			rec[1] &= Smash4Net::PADF_SAMPLE | Smash4Net::PADF_NOCTRL;   // as RbNetLocalRecord (no frame tag with the late input)
++			PeMark(rec);                              // 0206
++		}
+ 		const int f = s_net.AddLocalLate(rec);
+ 		if (f < 0)
+ 		{
+@@ -22012,7 +22023,10 @@ namespace Smash4Probe
+ 		}
+ 		r.netRanOk = r.netInOk;
+ 		if (r.netInOk)
++		{
+ 			memcpy(r.netRan, r.netIn, sizeof(r.netRan));
++			PeFrame(r.netRan);                        // 0206: an end from the pause menu in the records the frame runs with
++		}
+ 	}
+ 
+ 	static void RbLtLog(const char* when)
+diff --git a/src/Cafe/Smash4/Smash4RoomMatch.inl b/src/Cafe/Smash4/Smash4RoomMatch.inl
+index 149e0f59..7c57464e 100644
+--- a/src/Cafe/Smash4/Smash4RoomMatch.inl
++++ b/src/Cafe/Smash4/Smash4RoomMatch.inl
+@@ -839,6 +839,10 @@ static void HLE_RoPlace(PPCInterpreter_t* hCPU);
+ static void RoInstall();
+ static void RoFrame(uint32 phase);
+ static void RoSummary(std::ofstream& f);
++static void HLE_PeEnd(PPCInterpreter_t* hCPU);       // 0206 E1 / E2 / W2 (below)
++static void PeInstall();
++static void PeRulesFrame(uint32 phase);
++static void PeSummary(std::ofstream& f);
+ static void HLE_RcBuild(PPCInterpreter_t* hCPU);
+ static void HLE_RcNumber(PPCInterpreter_t* hCPU);    // 0198 H2 / H3, the watch, the line before battle frame 1
+ static void HLE_RcPlace(PPCInterpreter_t* hCPU);
+@@ -1385,6 +1389,7 @@ static void RmmFrame()
+ 	s_rmmPhase = phase;
+ 	RcWatchFrame();                                // 0198: PLAYERINFO's numbers / colours changing in phases 7 - 9, their writers
+ 	RoFrame(phase);                                // 0205 W: the room's select after a room match
++	PeRulesFrame(phase);                           // 0206 W2: the rules this PC's select shows, the host's record's
+ 	if (!s_rmmMark.load())
+ 		return;
+ 	if (s_rmmLinkLost.exchange(false))
+@@ -1802,6 +1807,7 @@ static void RmmInstall()
+ 	BsInstall();                                   // 0203: the battle's start sync the base game's local one
+ 	InInstall();                                   // 0204: the battle observer's start keeps the input manager local
+ 	RoInstall();                                   // 0205: the host keeps the Rules after a room match; the places' pads
++	PeInstall();                                   // 0206: a room match's end from the pause menu on both PCs
+ }
+ 
+ static void RmmRegisterHLE()
+@@ -1822,6 +1828,7 @@ static void RmmRegisterHLE()
+ 	osLib_addFunction("smash4probe", "inObsStart", HLE_InObsStart);   // 0204 I1
+ 	osLib_addFunction("smash4probe", "roOwner", HLE_RoOwner);   // 0205 R1
+ 	osLib_addFunction("smash4probe", "roPlace", HLE_RoPlace);   // 0205 R2
++	osLib_addFunction("smash4probe", "peEnd", HLE_PeEnd);       // 0206 E1
+ }
+ 
+ // ============================================================================================================================================
+@@ -3782,6 +3789,7 @@ static void RcEtSummary(std::ofstream& f)
+ 	BsSummary(f);                                  // 0203
+ 	InSummary(f);                                  // 0204
+ 	RoSummary(f);                                  // 0205
++	PeSummary(f);                                  // 0206
+ }
+ 
+ // ============================================================================================================================================
+@@ -5329,3 +5337,314 @@ static void RoSummary(std::ofstream& f)
+ 		"game", s_roOwn ? "own" : "game", s_roCalls, s_roKept, s_roSame, s_roGame, s_roOut, s_roLast.empty() ? std::string() : "; the last: " +
+ 		s_roLast, s_roPlaces, s_roMoved, s_roSelLines);
+ }
++
++// ============================================================================================================================================
++// patch 0206: a room match ended from the pause menu ends on both PCs at the same frame (and W2: what this PC's select shows of the rules)
++// Kit 0205's field test: whoever chose "End the battle?" / OK in a room match went back to the room's select alone (the other PC's match
++// went on; GekkoNet's desync at the end's frame, e.g. the host's session 6: the start sync's code 2 seen by 0203's W1 at frame 1706, its
++// state 6 and GekkoNet's desync at battle frame 1736 (session frame 1734); the other PC could then end its own match the same way; its
++// sessions 3 - 5 the same, 30 frames each). Read in cross_f v288 and be400445 (every word
++// below the same in both, neither hook at a relocation):
++//  - the pause popup's state 0x02858C08 (r30 the in-game object, r31 the popup): its result 0x028FB684 (0x02858D64); 3 / 4 / 6
++//    (0x02858E44): the next state 0x028590F4, the in-game object's +0x196 = 1 and, with a start sync [0x10338E10],
++//    **0x02858E94 bl 0x29f07f0** (r4 = 2: the end's code); 5 (0x02858EB8): +0x195 = 1, **0x02858F08 bl 0x29f075c** (r4 = 1). The state
++//    0x028590F4 then waits for the start sync's state 6 (0x029F3688) and calls 0x030BA1C8(the input manager, 0)
++//  - 0x029F07F0(obj, code): code 2: +0x36 = 1; with +0x4C 0: +0x50 = code, +0x52 = 30, +0x4C = 2 and the 0x82 type 7 (the end, to the
++//    other stations: the base game's receiver ends at once, 0x029F124C(obj, 2)); 0x029F075C(obj, code): with +0x4C 0: +0x50 = code,
++//    +0x52 = 30, +0x4C = 1 and the type 6. 0x029F3020 (each frame) counts +0x52 down, then 0x029F124C: the callback and the state 6, the
++//    battle's end (the natural end is the same call with code 0 on both PCs, 0x02FB83B8)
++//  - 0189 drops 0x80 - 0x8C (the rollback session replaces Pia's lockstep): the type 7 never reaches the other PC. It never ends; the
++//    pausing PC ends 30 frames after its OK. The popup is this PC's UI only; while it is open the match clock and every G line stayed the
++//    same on both PCs (kit 0205's logs, session 6 frames 1682 - 1735): opening the pause menu doesn't change the battle
++// E1 (0x02858E94 / 0x02858F08, the popup's two calls; CEMU_SMASH4_ROOM_END=synced, the default / game): in a marked room battle on the
++// rollback session (input mode, the session running) the call isn't made; this PC's end is latched for the session and every record
++// this PC sends from then on carries it in the flags byte (bits 2 - 7, free in input mode: 0x80 the end, 0x40 the 0x029F075C variant,
++// bits 2 - 5 the code). E2 (the scene step, every pass, live or re-run): a frame whose records (either port) carry the end runs
++// 0x029F07F0's / 0x029F075C's own writes (no message) when +0x4C is 0. Both PCs run every frame with the same records, so both arm the
++// start sync at the same frame (the first record with the end: the OK's frame + the input delay) and reach the state 6 30 frames
++// later, together: the end is input, no wait, nothing added to the input delay (the other PC's prediction is corrected by GekkoNet's
++// rollback as for any button). game: the base game's call (the end on this PC only, as kit 0205); the frame tag mode (no free bits):
++// the base game's, logged
++// W2 (logs only, for the rules a late guest saw): in a room's phases 4 - 7, each change of this PC's own rules (D +0x458, what its
++// select's top bar shows) or the host's record's rules (+0x154 - +0x16B; +0x157 / +0x15F the type / the value) logged with AGREES /
++// DIFFERS
++// ============================================================================================================================================
++constexpr uint32 RB_PE_SITE = 0x02858E94, RB_PE_WORD = 0x4819795D, RB_PE_CALL = 0x029F07F0;           // E1: OK (3 / 4 / 6)
++constexpr uint32 RB_PE_QSITE = 0x02858F08, RB_PE_QWORD = 0x48197855, RB_PE_QCALL = 0x029F075C;        // E1: the result 5
++constexpr uint8 PE_END = 0x80, PE_QUIT = 0x40, PE_CODE_SHIFT = 2, PE_CODE_MASK = 0x0F;
++static const RbF2Word s_peWords[] = {
++	{ 0x02858C08, 0x7C0802A6, "the pause popup's state 0x02858C08: mflr r0" },
++	{ 0x02858D64, 0x480A2921, "bl 0x28fb684: the popup's result" },
++	{ 0x02858D68, 0x28030003, "cmplwi r3, 3" },
++	{ 0x02858DA8, 0x28030005, "cmplwi r3, 5" },
++	{ 0x02858DAC, 0x41800098, "blt 0x2858e44: 3 / 4: the end" },
++	{ 0x02858DB0, 0x41820108, "beq 0x2858eb8: 5" },
++	{ 0x02858DB4, 0x28030006, "cmplwi r3, 6" },
++	{ 0x02858DB8, 0x4182008C, "beq 0x2858e44: 6: the end" },
++	{ 0x02858E68, 0x807C8E10, "lwz r3, -0x71f0(r28): [0x10338E10], the start sync" },
++	{ 0x02858E84, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x02858E88, 0x997E0196, "stb r11, 0x196(r30): the in-game object's +0x196" },
++	{ 0x02858E8C, 0x4182009C, "beq: no start sync" },
++	{ 0x02858E90, 0x38800002, "li r4, 2: the end's code" },
++	{ RB_PE_SITE, RB_PE_WORD, "bl 0x29f07f0: the end (HOOK E1: carried in the records)" },
++	{ 0x02858E98, 0x83810038, "lwz r28, 0x38(r1)" },
++	{ 0x02858EDC, 0x807C8E10, "lwz r3, -0x71f0(r28): [0x10338E10]" },
++	{ 0x02858EF8, 0x2C030000, "cmpwi r3, 0" },
++	{ 0x02858EFC, 0x98BE0195, "stb r5, 0x195(r30): +0x195" },
++	{ 0x02858F00, 0x4182000C, "beq: no start sync" },
++	{ 0x02858F04, 0x38800001, "li r4, 1" },
++	{ RB_PE_QSITE, RB_PE_QWORD, "bl 0x29f075c: the result 5's end (HOOK E1)" },
++	{ 0x02858F0C, 0x3C601034, "lis r3, 0x1034" },
++	{ 0x028590F4, 0x7C0802A6, "the popup's next state 0x028590F4: mflr r0" },
++	{ 0x02859118, 0x4819A571, "bl 0x29f3688: the start sync's state 6 waited for" },
++	{ 0x029F07F0, 0x7C0802A6, "0x029F07F0 (the end, kind 2): mflr r0" },
++	{ 0x029F0804, 0x2C1F0002, "cmpwi r31, 2: the code 2" },
++	{ 0x029F0808, 0x8163004C, "lwz r11, 0x4c(r3)" },
++	{ 0x029F080C, 0x4082000C, "bne: not 2" },
++	{ 0x029F0814, 0x99430036, "stb r10, 0x36(r3): +0x36 = 1" },
++	{ 0x029F0818, 0x2C0B0000, "cmpwi r11, 0: +0x4C" },
++	{ 0x029F081C, 0x40820070, "bne: already ending" },
++	{ 0x029F0824, 0x3800001E, "li r0, 0x1e: 30 frames" },
++	{ 0x029F0828, 0xB3E30050, "sth r31, 0x50(r3): the code" },
++	{ 0x029F082C, 0x39200002, "li r9, 2" },
++	{ 0x029F0830, 0xB0030052, "sth r0, 0x52(r3): the countdown" },
++	{ 0x029F0838, 0x9123004C, "stw r9, 0x4c(r3): +0x4C = 2" },
++	{ 0x029F075C, 0x7C0802A6, "0x029F075C (the end, kind 1): mflr r0" },
++	{ 0x029F0770, 0x8163004C, "lwz r11, 0x4c(r3)" },
++	{ 0x029F0774, 0x2C0B0000, "cmpwi r11, 0" },
++	{ 0x029F0778, 0x40820064, "bne: already ending" },
++	{ 0x029F0780, 0x3800001E, "li r0, 0x1e" },
++	{ 0x029F0784, 0xB3E30050, "sth r31, 0x50(r3)" },
++	{ 0x029F0788, 0x39200001, "li r9, 1" },
++	{ 0x029F078C, 0xB0030052, "sth r0, 0x52(r3)" },
++	{ 0x029F0794, 0x9123004C, "stw r9, 0x4c(r3): +0x4C = 1" },
++	{ 0x029F3020, 0x8083004C, "0x029F3020 (each frame): lwz r4, 0x4c(r3)" },
++	{ 0x029F302C, 0xA1830052, "lhz r12, 0x52(r3): the countdown" },
++	{ 0x029F3040, 0xB1830052, "sth r12, 0x52(r3)" },
++	{ 0x029F3048, 0x4BFFE204, "b 0x29f124c: its end (the state 6)" },
++};
++static bool s_peOn = false;                          // E1 placed (both sites)
++static bool s_peSynced = true;                       // CEMU_SMASH4_ROOM_END=synced (the default) / game
++static uint8 s_peLatch = 0;                          // this PC's end (PE_END | ...), for the session s_peLatchSession
++static uint32 s_peLatchSession = 0;
++static uint64 s_peLatchFrame = 0;
++static uint32 s_peArmSession = 0;                    // the session E2's first arm was logged for
++static uint32 s_peAlreadySession = 0;
++static uint32 s_peCalls = 0, s_peLatched = 0, s_peThrough = 0, s_peMarked = 0, s_peArms = 0, s_peArmsRerun = 0, s_peAlready = 0;
++static std::string s_peLast;
++static bool (*s_peNetLive)() = [] { return s_net.Active(); };   // the rollback session running (the tests replace it)
++// W2
++static std::vector<uint8> s_peRulesKey;
++static uint32 s_peRulesLines = 0, s_peRulesDiffer = 0;
++constexpr uint32 PE_RULES_LINES_MAX = 60;
++
++// the bits of a record's flags byte that are its input (0136's compares): input mode, all of them (the end is input); the frame tag's,
++// the sample / no controller bits only
++static uint8 PeInputMask()
++{
++	return s_netTagFrame ? (uint8)(Smash4Net::PADF_SAMPLE | Smash4Net::PADF_NOCTRL) : (uint8)0xFF;
++}
++
++static bool PeSessionOn()
++{
++	return s_peOn && s_peSynced && !s_netTagFrame && SgRoomBattle() && s_session && RbNetOn() && RbNetGameKind() && s_netF0 >= 0;
++}
++
++// E1 0x02858E94 "bl 0x29f07f0" / 0x02858F08 "bl 0x29f075c" (r3 the start sync, r4 the code)
++static void HLE_PeEnd(PPCInterpreter_t* hCPU)
++{
++	const uint32 site = hCPU->instructionPointer;
++	const bool quit = site == RB_PE_QSITE;
++	const uint32 obj = hCPU->gpr[3], code = hCPU->gpr[4] & 0xFFFF;
++	std::string why;
++	if (!s_peSynced)
++		why = "CEMU_SMASH4_ROOM_END=game";
++	else if (s_netTagFrame)
++		why = "CEMU_SMASH4_NET_TAG=frame: no free bits in the records";
++	else if (!SgRoomBattle())
++		why = "not a marked room battle on the rollback session";
++	else if (!s_session || !RbNetOn() || !RbNetGameKind() || s_netF0 < 0 || !s_peNetLive())
++		why = "the rollback session isn't running";
++	else if (!obj || obj != memory_readU32(RB_BS_OBJ))
++		why = fmt::format("r3 0x{:08x} isn't the start sync [0x10338E10] 0x{:08x}", obj, memory_readU32(RB_BS_OBJ));
++	else if (code > PE_CODE_MASK)
++		why = fmt::format("the code {} doesn't fit the record's bits", code);
++	if (why.empty())
++	{
++		hCPU->instructionPointer = site + 4;         // the call not made: the end goes in this PC's records (E2 runs its writes)
++		const uint8 latch = (uint8)(PE_END | (quit ? PE_QUIT : 0) | (code << PE_CODE_SHIFT));
++		if (s_peLatchSession == s_sessionIndex && s_peLatch)
++			return;                                  // (a re-run, or the popup again: the first end stays)
++		s_peLatch = latch;
++		s_peLatchSession = s_sessionIndex;
++		s_peLatchFrame = s_frame;
++		if (!s_rbRerun)
++		{
++			s_peCalls++;
++			s_peLatched++;
++		}
++		s_peLast = fmt::format("session {}: this PC's end (0x{:08x}, code {}) at frame {}", s_sessionIndex, site, code, s_frame);
++		Log("[rm] 0206 +{:.1f}: E1 (0x{:08x}, the pause menu's {}) at session {} frame {}{}: the call to 0x{:08x} not made; the end (flags "
++			"0x{:02x}) carried in this PC's records from now (the first: frame {} + the delay {}): both PCs arm the start sync at that record's "
++			"frame and end together 30 frames on; {}", RbFpSecs(), site, quit ? "result 5" : "\"End the battle?\" OK", s_sessionIndex, s_frame,
++			s_rbRerun ? " (a re-run)" : "", quit ? RB_PE_QCALL : RB_PE_CALL, latch, s_frame, s_netCfg.delay, BsObjText(obj));
++		return;
++	}
++	hCPU->spr.LR = site + 4;                         // the displaced bl: the base game's end on this PC
++	hCPU->instructionPointer = quit ? RB_PE_QCALL : RB_PE_CALL;
++	if (s_rbRerun)
++		return;
++	s_peCalls++;
++	s_peThrough++;
++	s_peLast = fmt::format("the base game's call at frame {} ({})", s_frame, why);
++	Log("[rm] 0206 +{:.1f}: E1 (0x{:08x}, the pause menu's end, code {}): the base game's call ({}){}", RbFpSecs(), site, code, why,
++		SgRoomBattle() ? ": in a room battle the other PC's match goes on (its type 7 message is dropped)" : "");
++}
++
++// RbNetLocalRecord / RbNetLateRead (input mode, not a filler): this PC's end, once latched, in every record it sends this session
++static void PeMark(uint8* rec)
++{
++	if (!s_peLatch || s_peLatchSession != s_sessionIndex || s_netTagFrame || rec[0] == Smash4Net::PAD_FILLER)
++		return;
++	if (!(rec[1] & PE_END) && !s_rbRerun)
++		s_peMarked++;
++	rec[1] |= s_peLatch;
++}
++
++// E2 (RbNetSceneStep, every pass: the records frame s_frame runs with, both ports): an end in them armed as 0x029F07F0 / 0x029F075C arm it
++static void PeFrame(const uint8* recs)
++{
++	if (!PeSessionOn())
++		return;
++	uint8 fl = 0;
++	uint32 port = 0;
++	for (uint32 p = 0; p < 2 && !fl; p++)
++	{
++		const uint8* x = recs + p * Smash4Net::PAD_RECORD_SIZE;
++		if (x[0] != Smash4Net::PAD_FILLER && (x[1] & PE_END))
++		{
++			fl = x[1];
++			port = p;
++		}
++	}
++	if (!fl)
++		return;
++	const uint32 obj = memory_readU32(RB_BS_OBJ);
++	if (!RbFp4Mapped(obj, 0x60))
++		return;
++	if (memory_readU32(obj + 0x4C) != 0)
++	{
++		if (!s_rbRerun && s_peArmSession != s_sessionIndex && s_peAlreadySession != s_sessionIndex)
++		{
++			s_peAlreadySession = s_sessionIndex;     // the battle's own end (or an error) armed it first
++			s_peAlready++;
++			Log("[rm] 0206 +{:.1f}: E2 at session {} frame {}: port {}'s record carries the end, the start sync already ending ({}): nothing "
++				"armed (as the game's +0x4C test)", RbFpSecs(), s_sessionIndex, s_frame, port + 1, BsObjText(obj));
++		}
++		return;                                      // armed: the countdown runs (0x029F3020); a later end changes nothing (as the game)
++	}
++	const bool quit = (fl & PE_QUIT) != 0;
++	const uint16 code = (uint16)((fl >> PE_CODE_SHIFT) & PE_CODE_MASK);
++	if (!quit && code == 2)
++		memory_writeU8(obj + 0x36, 1);               // 0x029F0814
++	memory_writeU16(obj + 0x50, code);               // 0x029F0828 / 0x029F0784
++	memory_writeU16(obj + 0x52, 30);                 // 0x029F0830 / 0x029F078C
++	memory_writeU32(obj + 0x4C, quit ? 1u : 2u);     // 0x029F0838 / 0x029F0794
++	(s_rbRerun ? s_peArmsRerun : s_peArms)++;
++	if (s_peArmSession == s_sessionIndex)
++		return;                                      // (logged once a session: a re-run arms it again at the same frame)
++	s_peArmSession = s_sessionIndex;
++	const bool mine = s_peLatch && s_peLatchSession == s_sessionIndex;
++	s_peLast = fmt::format("session {}: the start sync armed at frame {} from port {}'s record{}", s_sessionIndex, s_frame, port + 1,
++		mine ? " (this PC's end)" : " (the other PC's end)");
++	Log("[rm] 0206 +{:.1f}: E2, the room match {}'s end from the pause menu at session {} frame {}{}: port {}'s record (flags 0x{:02x}, {}) -> "
++		"the start sync armed as 0x{:08x} arms it (no message): {}; both PCs reach the state 6 at frame {} together", RbFpSecs(), s_rmmAg.k,
++		s_sessionIndex, s_frame, s_rbRerun ? " (a re-run: the record came after the live frame)" : "", port + 1, fl, mine ?
++		fmt::format("this PC's end from frame {}", s_peLatchFrame) : std::string("the other PC's end"), quit ? RB_PE_QCALL : RB_PE_CALL,
++		BsObjText(obj), s_frame + 30);
++}
++
++// W2 (RmmFrame, each frame): the rules this PC's select shows and the host's record carries, in a room's phases 4 - 7, at each change
++static void PeRulesFrame(uint32 phase)
++{
++	if (phase < 4 || phase > 7 || s_peRulesLines >= PE_RULES_LINES_MAX || !RoRoom())
++		return;
++	const uint32 nr = RbFpRead32(RB_FP_NETROOM_PTR);
++	if (!RbFp4Mapped(nr, RB_FP_NETROOM_SIZE))
++		return;
++	const uint8 host = RbFpRead8(nr + RB_RC_NR_HOST), self = RbFpRead8(nr + RB_RC_NR_SELF);
++	std::vector<uint8> key;
++	key.reserve(0x18 * 3 + 4);
++	key.push_back((uint8)phase);
++	key.push_back(host);
++	key.push_back(self);
++	key.push_back(memory_base[RB_F2_MODE + 0xE4]);
++	for (uint32 i = 0; i < 0x18; i++)
++		key.push_back(memory_base[RB_F2_D + 0x458 + i]);
++	auto recBytes = [&](uint8 st) {
++		for (uint32 i = 0; i < 0x18; i++)
++			key.push_back(st < 4 ? RbFpRead8(nr + RB_FP_REC + 4 + st * RB_FP_REC_SIZE + 0x154 + i) : 0);
++	};
++	recBytes(host);
++	recBytes(self);
++	if (key == s_peRulesKey)
++		return;
++	s_peRulesKey = key;
++	s_peRulesLines++;
++	auto hex = [&](size_t from) {
++		std::string t;
++		for (size_t i = 0; i < 0x18; i++)
++			t += fmt::format("{}{:02x}", i ? " " : "", key[from + i]);
++		return t;
++	};
++	const uint8 dType = memory_base[RB_F2_D + 0x45B], dValue = memory_base[RB_F2_D + 0x463];
++	const uint8 hType = key[4 + 0x18 + 3], hValue = key[4 + 0x18 + 0xB];
++	const bool agree = host < 4 && dType == hType && dValue == hValue;
++	if (!agree)
++		s_peRulesDiffer++;
++	Log("[rm] 0206 +{:.1f}: W2 ({}): this PC's rules (D +0x458, its select's top bar) {} [{}]; the host's record (station {}) +0x154 - +0x16B "
++		"[{}]; this PC's (station {}{}) [{}]: the type / value (D +0x45B / +0x463, the host's +0x157 / +0x15F) {} / {} here, {} / {} the host's: "
++		"{}", RbFpSecs(), RcPhaseText(phase), RbRsHereText(), hex(4), host, hex(4 + 0x18), self, self == host ? ": the host" : "", hex(4 + 0x30),
++		dType, dValue, hType, hValue, host >= 4 ? "no host station" : agree ? "AGREES" : "DIFFERS");
++}
++
++static void PeInstall()
++{
++	s_peOn = false;
++	const char* v = Setting("CEMU_SMASH4_ROOM_END");
++	s_peSynced = !(v && IEq(v, "game"));
++	if (v && *v && !IEq(v, "game") && !IEq(v, "synced"))
++		Log("[rm] 0206: CEMU_SMASH4_ROOM_END={}: not synced or game: synced", v);
++	const uint32 h = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "peEnd");
++	const bool had1 = memory_readU32(RB_PE_SITE) == h, had2 = memory_readU32(RB_PE_QSITE) == h;
++	std::string bad;
++	for (const RbF2Word& w : s_peWords)
++		if (!(w.a == RB_PE_SITE && had1) && !(w.a == RB_PE_QSITE && had2) && !RbWordAsLoaded(memory_readU32(w.a), w.w))
++			bad += fmt::format("{}0x{:08x} is 0x{:08x}, expected 0x{:08x} ({})", bad.empty() ? "" : "; ", w.a, memory_readU32(w.a), w.w, w.what);
++	if (!bad.empty())
++	{
++		Log("[rm] 0206: E1 NOT placed ({}): a room match's end from the pause menu is the base game's (this PC alone)", bad);
++		return;
++	}
++	const bool on1 = had1 || HookExact(RB_PE_SITE, RB_PE_WORD, "peEnd", "the pause menu's end in a room match (0206 E1)");
++	const bool on2 = had2 || HookExact(RB_PE_QSITE, RB_PE_QWORD, "peEnd", "the pause menu's result 5 end (0206 E1)");
++	if (on1 != on2)
++	{
++		memory_writeU32(RB_PE_SITE, RB_PE_WORD);     // both or none
++		memory_writeU32(RB_PE_QSITE, RB_PE_QWORD);
++	}
++	s_peOn = on1 && on2;
++	Log("[rm] 0206: E1 {} ({} words as read, the same in both exes): {}; W2: this PC's rules and the host's record's in a room's phases 4 - 7 "
++		"logged at each change", s_peOn ? "placed" : "NOT placed", std::size(s_peWords), s_peOn && s_peSynced ? "a room match's end from the "
++		"pause menu carried in the records: both PCs end it at the same frame (CEMU_SMASH4_ROOM_END=synced)" : "a room match's end from the "
++		"pause menu is the base game's: this PC alone (CEMU_SMASH4_ROOM_END=game, or E1 not placed)");
++}
++
++static void PeSummary(std::ofstream& f)
++{
++	f << fmt::format("0206 (a room match's end from the pause menu, the rules shown): E1 {} (CEMU_SMASH4_ROOM_END={}): the popup's ends {} "
++		"(carried in the records {}, the base game's call {}), records marked {}; E2's arms {} (in re-runs {}), ends already under way {}{}; "
++		"W2's lines {} (DIFFERS {})\n", s_peOn ? "placed" : "NOT placed", s_peSynced ? "synced" : "game", s_peCalls, s_peLatched, s_peThrough,
++		s_peMarked, s_peArms, s_peArmsRerun, s_peAlready, s_peLast.empty() ? std::string() : "; the last: " + s_peLast, s_peRulesLines,
++		s_peRulesDiffer);
++}
