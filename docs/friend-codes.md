@@ -167,8 +167,34 @@ relocation):
      screen ("Smash 4 friends are off"). `CEMU_SMASH4_ADD_FRIEND=off` places neither hook (the button's art stays, inert: result 10 is
      the switch's default).
    - The words: 67 (`s_afWords`, check_gameplay_sites.py's 0214 sites), all or none; another game or another exe: no hook.
+3. **Nothing to install (patch 0221, `Smash4AddFriendAuto.inl` / `Smash4AddFriendData.h`)**: Cemu makes item 1's data itself, on
+   the files the game loads, so a player with an unmodded game (the files packed in `dt` / `ls`) or any UI mod (loose files in
+   `content` / `patch`, the user's own pack included) gets the button with no package. The data package of item 1 is **still
+   accepted**: its files already hold the button's data, so Cemu leaves them as they are (`[af] 0221: ...: kept as it is: ... already
+   there`).
+   - **The edits** are `add_friend_button.py`'s in C++, with the movie's pieces found in the file instead of the user's numbers: on the
+     user's three files the result is that script's output byte for byte (`cemu/tests/run_add_friend_data_test.sh`). The button's
+     entry is always **id 116** (0214's B1 looks for it); it is added only when the `MmenWifi_` page lists the game's ids 13 - 20 and
+     id 116 and lm button 7 are free. The movie's title is a new text field when btn_06's title is a baked shape (the user's UI mod)
+     and btn_06's own text field renamed `MmenWifi_8...` when it is a text field (the game's own movie is expected to be so). A file
+     whose layout doesn't fit is left as it is, with one `[af] 0221` line saying why (the button then lacks that part: no art, no
+     text, or no entry).
+   - **The text is English in every language for now** ("Add Friend" and its help line go into whichever language's `menu.msbt` is
+     loaded).
+   - **How**: every file's data, packed or loose, is made by the resource module's 0x032DCE14; its stores of the node's block all end
+     at **0x032DD2FC** (hooked L), where a node whose path ends in `ui/lumen/wifi/wifi.lm`, `ui/message/menu.msbt` or
+     `param/ui/ui_button_sequence.bin` is edited. The edited file is longer, so it goes into a new block allocated as the game
+     allocates its own (the node pinned meanwhile), with a 16-byte trailer after it; the old block is released. The node's size field
+     stays the table's (a reload and clones read it); **0x032D9010** (hooked S, after Resource::size's read) returns the new size for a
+     node whose block is still ours (the param reader parses exactly the size it is given). Other files cost a name compare. No cave,
+     no new guest data, deterministic: rollback is unaffected. `CEMU_SMASH4_ADD_FRIEND=off` turns 0214 and 0221 off; 0221 needs
+     0214's hooks placed.
+   - **Not confirmed without the game's own files**: the vanilla `ui/lumen/wifi/wifi.lm` and `ui/message/menu.msbt` aren't here (the
+     game's `ui_button_sequence.bin` is, and gets its entry). The vanilla movie's btn_07 being placed by the root, btn_06 at a position
+     with a button above it in its column, and its title being a `Mmen...` text field are assumptions; if any is wrong the movie is kept
+     (its line says which) and the vanilla menu shows no Add Friend art.
 
-**In game, unconfirmed** (only the user can see it): the text field's exact place and size (the movie's text fields carry no box: the
+**In game, unconfirmed** (only the user can see it; with 0221 also the edit at load time and the button on the game's own menu): the text field's exact place and size (the movie's text fields carry no box: the
 origin is taken as the text's top left, as the vanilla fields' placements suggest), the "+"'s look (the plate's centre texel assumed
 opaque), the cursor reaching btn_07 from Internet Options (the cursor casts rays between the buttons' rects; btn_07 is directly below),
 the restart's look (the in animation replayed) and the window opening.

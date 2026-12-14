@@ -11156,6 +11156,71 @@ Checked here (0215 - 0216):
   repo, the guide is the repo's (section 6h added). Sent with the button's data package (`add_friend_button.zip`, sha1
   7c38b2e3...). Not yet played on two PCs: the button's look and press in the game, Create Room / Join between two homes.
 
+### 0221: the Add Friend button with nothing installed (Cemu makes its data on the files the game loads; docs/friend-codes.md 7)
+
+The user: some players have an unmodded game; Cemu should add the button itself. 0214's data package (`tools/add_friend_button.py`,
+made from the user's own files) is no longer needed: Cemu makes the same three edits on the files as the game loads them, whatever
+they are: the game's own (packed in `dt` / `ls`) or a UI mod's loose files (`content` / `patch`), including the user's own pack (whose
+`ui_button_sequence.bin` already holds Smash Run's entry 115). A file that already has the button's data (the old package installed)
+is left as it is; a layout the edits don't know is left as it is with one `[af] 0221: ...: kept as it is: WHY` line.
+
+- **The edits** (`Smash4AddFriendData.h`, standard library only, the C++ form of `add_friend_button.py` with the movie's pieces found
+  in the file): `ui_button_sequence.bin`: entry 116 `[116, 8, 1, 1, 0, 0, 7, -1, 0 x 6]` after the last entry (typed as the last), the
+  `MmenWifi_` page lists it 9th (only when that page lists the game's ids 13 - 20, none of them on lm button 7, its 9th slot -1, and id
+  116 is free). `menu.msbt` (whichever language's is loaded: the path's prefix may be a language folder): `MmenWifi_8` "Add Friend" and
+  `MmenWifi_8h` its help line, **in English for every language for now**; big-endian LBL1 / ATR1 / TXT2 only, every old label's text
+  read back. `wifi.lm`: btn_07 (placed by the root) becomes a copy of btn_06 (Internet Options) one row below it (the row height: the
+  nearest button above btn_06 in its column), its icon picture (the `icon` sprite's one non-empty shape) a "+" sampling the plate's
+  centre texel (the largest shape the icon's bases place that no sprite without an icon places), its title the text field
+  `MmenWifi_8` + the suffix: a baked title shape (btn_text_n's one shape, the user's UI mod) gets a new text field copied from the
+  movie's first `Mmen...$N` text field in a btn_text_n, as `add_friend_button.py` does; a title that is a text field (`Mmen...`, as the
+  game's own movie is expected to have) is renamed.
+- **Where a file's bytes are** (cross_f v288, be400445 and e809477c: the resource module the same, 68 words checked, none at a
+  relocation): every file's data, packed or loose, compressed or not, is made by 0x032DCE14 (ctx r28, node r29, under the context's
+  mutex); its four stores of the node's block and flag 8 all reach **0x032DD2FC** `mr r3, r30` before the epilogue, as does its early
+  exit; the paths that keep the node as it was branch past it to 0x032DD300. The node's name and path are decoded as 0x032EAE5C /
+  0x032D4EB0 do (the name table ctx + 0x133A88: chunks, back references, extensions). A file's size is the node's decSize (+0x28, of
+  the original for a clone), read only through Resource::size 0x032D9060 -> 0x032D8FD0 -> 0x032D8EE8; the param reader 0x033B4974
+  (ui_button_sequence.bin) parses exactly that many bytes, lumen and the msbt reader go by their headers.
+- **L 0x032DD2FC** (`mr r3, r30`, displaced): a node just loaded named `.../ui/lumen/wifi/wifi.lm`, `.../ui/message/menu.msbt` or
+  `.../param/ui/ui_button_sequence.bin` is edited. Every other load costs the leaf name's compare (a few reads).
+- **The size**: an edited file is longer, so it can't be edited in place. A new block of the new size + 16 is allocated as 0x032DCE14
+  allocates its own (0x032D48C8(ctx, size, the node's alignment 0x032D4C18, node, 1, 1); the node pinned (lock word 0x8000 | 1) while
+  it runs, so the allocator's last passes can't take the node's own block to make room), the new bytes and a 16-byte trailer ("AF21",
+  the new size, the old size, ~the new size) written, the old block released (0x032D403C) and the new one made the node's (0x032D3578
+  owner, +0x14), as the game's stores do. No room, or the node's block changed meanwhile: the file stays the game's (a line). The
+  node's decSize is **not** changed: 0x032DCE14 reads it again for a reload (the read's and the decompression's size; cmpSize ==
+  decSize means uncompressed) and clones copy it. Instead **S 0x032D9010** (`cmpwi r30, 0` after 0x032D8EE8, displaced; r31 the
+  handle's node) returns the new size for a node of ours (or a clone of one) whose block is still ours: the trailer, and the first word
+  the edit changed still the edited one (a reload of the game's bytes into a block at the same address can leave the trailer past them,
+  not that word). L skips a node whose block is still ours (the early exit reaches it with the data there) and forgets one whose block
+  isn't.
+- **Rollback**: no exe change but the two hooks; no cave, no new writable guest data (the new block is the game's heap, the records
+  host-side and re-checked against guest memory each time); deterministic (the same files give the same bytes and calls). A menu file
+  is edited when it loads (menus; a battle's results screen too if it loads `menu.msbt`: the same on every PC); no gameplay memory and
+  no input path touched. The hello stays 0101-0206.
+- **Settings**: 0214's. `CEMU_SMASH4_ADD_FRIEND=off`: neither 0214's nor 0221's hooks; `CEMU_SMASH4_FRIENDS=off`: the button stays and
+  shows the note. 0221 installs only after 0214's hooks are placed (`AfaInstall` after each `AfInstall`); its words not as read: no
+  hook (the old package still works with 0214 alone).
+
+Checked here (0221):
+- `run_add_friend_data_test.sh` (also `RB_TEST_ASAN=1`): on the user's three files the edits' output is `add_friend_button.py`'s byte
+  for byte (wifi.lm 206876 -> 214696, menu.msbt 1056464 -> 1056672, ui_button_sequence.bin 9368 -> 9408); that output given back
+  (the old package) is AlreadyThere; the game's own `ui_button_sequence.bin` (9328 bytes, ids 0 - 114) gets entry 116 and the page's 9th;
+  five other `menu.msbt` (the user's us_en / us_fr / us_sp, a us_fr pack's, a series pack's) give `tools/msbt.py`'s bytes; files made in
+  the test (`add_friend_synth.h`): a baked-title and a text-field-title movie edited and read back, the unknown layouts kept. Game files
+  are passed by environment (`AF_USER_DIR`, `AF_VANILLA_BIN`, `AF_MSBTS`), never in the repository; without them those cases say SKIP.
+- `rollback_store_test` (TestAddFriendAuto0221): L and S on a modelled resource context (the name table with a back reference and an
+  extension, the nodes' tree, a clone; the guest calls modelled): the three files (msbt in two languages) edited into new blocks with
+  the pin, release and owner calls, their sizes, nothing for other files / folders / a folder / a node not loaded, the early exit, a
+  reload into the same address edited again, the old package's files and junk kept, no room, the block changed, 0214 off, a changed
+  word. All passed.
+- `check_gameplay_sites.py`: 0 of 3476 sites differ in the three exes; `check_loaded_words.py`: 0 ERROR; `rpx_reloc_at.py` on the 68
+  words: no relocation.
+- Not seen here: the game's own `wifi.lm` (its layout is unknown here: btn_07 placed by the root, btn_06 at a position with a button
+  above it, a title text field are assumed; otherwise the movie is kept with its line and the button has no art), the edit in the
+  running game (the hook's timing, the allocator's room for `menu.msbt`'s new 1 MB block), the button's look on the game's own menu.
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

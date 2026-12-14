@@ -159,11 +159,16 @@
 // calls modelled; B1 adds the 9th entry from the package's data and nothing without it or with it wrong; P1 on result 10 restarts the
 // page in place, undoes a fade, asks for the friends window (Smash4Friends.cpp linked: its request taken), CEMU_SMASH4_FRIENDS=off's
 // note; the other results' cmplwi; CEMU_SMASH4_ADD_FRIEND=off and a changed word place no hook).
-// Build and run against a Cemu tree with patches 0101-0214 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0221: the Add Friend button's data made on the menu files the game loads (TestAddFriendAuto0221: the resource context's name table and
+// nodes modelled, files from add_friend_synth.h; L 0x032DD2FC edits ui_button_sequence.bin, menu.msbt (two languages) and wifi.lm into new
+// blocks, S 0x032D9010 their sizes; other files, a reload, the old package's files, no room, 0214 off, a changed word). The edits
+// themselves on real files: cemu/tests/run_add_friend_data_test.sh.
+// Build and run against a Cemu tree with patches 0101-0221 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
 #include "Cafe/Smash4/Smash4Friends.cpp"            // 0214: the friends window's request (Smash4Friends::RequestWindow)
+#include "add_friend_synth.h"                        // 0221: menu files made in the test
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
 #include <random>
@@ -32397,6 +32402,276 @@ static void TestAddFriend0214()
 		"(the page restarted in place, the fade back in, the window asked for; FRIENDS=off: a note), the other results, the setting, the words\n");
 }
 
+// 0221: the Add Friend button's data made on the menu files the game loads (TestAddFriendAuto0221: the resource context's name table and
+// nodes modelled, the files made by add_friend_synth.h; L edits ui_button_sequence.bin / menu.msbt (two languages) / wifi.lm into a new
+// block (the node pinned while it's allocated, the old block released, the new one owned) as Smash4AddFriendData.h edits them, S gives
+// their new sizes (a clone's too); a load finding our block there, other files, other folders, a folder, a node not loaded: nothing; a
+// reload of the game's bytes into the same address: edited again; the old package's files and an unknown layout kept with their lines;
+// no room, the block changed meanwhile: kept; 0214 off and a changed word place no hook)
+namespace T221
+{
+	constexpr uint32 CTX = 0x30000000, NT = CTX + 0x133A88, CHUNKS = 0x30200000, CHUNK0 = 0x30210000, NODES = 0x30300000,
+		FILES = 0x31000000, HEAP = 0x30F00000, ALLOC0 = 0x32000000;
+	static uint32 nameOff = 0, fileNext = FILES, allocNext = ALLOC0, nodeCount = 0;
+	struct Call { uint32 fn, a, b, c, d, e, f; };
+	static std::vector<Call> calls;
+	static bool failAlloc = false, moveDuring = false, pinnedSeen = false;
+	static uint32 Fake(uint32 fn, uint32 a, uint32 b, uint32 c, uint32 d, uint32 e, uint32 f)
+	{
+		calls.push_back({ fn, a, b, c, d, e, f });
+		if (fn == AFA_ALIGN)
+			return 0x80;
+		if (fn == AFA_ALLOC)
+		{
+			pinnedSeen = (memory_readU16(d + 0x1E) & 0x8000) && (memory_readU16(d + 0x1E) & 0x7FFF);
+			if (failAlloc)
+				return 0;
+			if (moveDuring)
+				memory_writeU32(d + 0x14, memory_readU32(d + 0x14) + 0x100);
+			const uint32 r = allocNext;
+			allocNext += (b + 0xFF) & ~0x7Fu;
+			return r;
+		}
+		if (fn == AFA_FREE_DATA)
+			memory_writeU32(b + 0x14, 0);
+		if (fn == AFA_HEAP)
+			return HEAP;
+		return 0;
+	}
+	// a name in chunk 0: its word (ext: the extension's index, its string written too)
+	static uint32 Str(const std::string& s)
+	{
+		const uint32 at = nameOff;
+		for (size_t k = 0; k <= s.size(); k++)
+			memory_writeU8(CHUNK0 + 4 + nameOff++, k < s.size() ? (uint8)s[k] : 0);
+		return at;
+	}
+	static uint32 Node(uint32 parent, uint32 nameWord, uint16 flags)
+	{
+		const uint32 n = NODES + 0x40 * nodeCount++;
+		for (uint32 k = 0; k < 0x2C; k += 4)
+			memory_writeU32(n + k, 0);
+		memory_writeU32(n + 4, parent ? parent : n);
+		memory_writeU16(n + 0x10, flags);
+		memory_writeU32(n + 0x18, nameWord);
+		return n;
+	}
+	// the node's file: loaded (flag 8, its block, its size)
+	static void Load(uint32 node, const std::vector<uint8_t>& d)
+	{
+		const uint32 a = fileNext;
+		fileNext += ((uint32)d.size() + 0x2000) & ~0xFFFu;
+		memcpy(memory_getPointerFromVirtualOffset(a), d.data(), d.size());
+		memory_writeU32(node + 0x14, a);
+		memory_writeU32(node + 0x24, (uint32)d.size());
+		memory_writeU32(node + 0x28, (uint32)d.size());
+		memory_writeU16(node + 0x10, memory_readU16(node + 0x10) | 8);
+		memory_writeU16(node + 0x1E, 3);
+	}
+	static bool Bytes(uint32 a, const std::vector<uint8_t>& d) { return !memcmp(memory_getPointerFromVirtualOffset(a), d.data(), d.size()); }
+}
+static void TestAddFriendAuto0221()
+{
+	using namespace T221;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("smash4_test_0221.log").string();
+	s_log.open(lp, std::ios::out | std::ios::trunc);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_afaWords)
+		memory_writeU32(w.a, w.w);
+	const uint32 hleL = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "afaLoaded");
+	const uint32 hleS = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "afaSize");
+
+	// the install (after 0214's): both hooks, the words as read
+	AfInstall();
+	AfaInstall();
+	CHECK(s_afOn && s_afaOn && memory_readU32(AFA_LOADED) == hleL && memory_readU32(AFA_SIZE) == hleS);
+	s_afaCall = Fake;
+
+	// the name table: chunk 0's strings; ".lm" an extension (index 5); "ui_button_sequence.bin" a back reference to "ui_button_" + the rest
+	memory_writeU32(NT + 0x408, CHUNKS);
+	memory_writeU32(CHUNKS, CHUNK0);
+	auto plain = [](const char* s) { return Str(s); };
+	const uint32 ext = Str(".lm");
+	memory_writeU32(NT + 4 * 5, ext);
+	const uint32 uib = Str("ui_button_");
+	const uint32 seqAt = nameOff;
+	const uint32 back = seqAt - uib;
+	memory_writeU8(CHUNK0 + 4 + nameOff++, (uint8)(((back >> 8) << 6) | (10 - 4)));
+	memory_writeU8(CHUNK0 + 4 + nameOff++, (uint8)(back & 0xFF));
+	Str("sequence.bin");
+	const uint32 seqWord = 0x800000 | seqAt;
+	// the tree: ui/lumen/wifi/wifi.lm, ui/message/menu.msbt, data(us_fr)/ui/message/menu.msbt, param/ui/ui_button_sequence.bin,
+	// xparam/ui/ui_button_sequence.bin, ui/lumen/wifi/wifi.nut
+	const uint32 root = Node(0, plain(""), 0x10);
+	const uint32 ui = Node(root, plain("ui/"), 0x10), lumen = Node(ui, plain("lumen/"), 0x10), wifi = Node(lumen, plain("wifi/"), 0x10);
+	const uint32 lmNode = Node(wifi, (5u << 24) | plain("wifi"), 0);
+	const uint32 nut = Node(wifi, plain("wifi.nut"), 0);
+	const uint32 msg = Node(ui, plain("message/"), 0x10), msbtEn = Node(msg, plain("menu.msbt"), 0x400);
+	const uint32 fr = Node(root, plain("data(us_fr)/"), 0x10), frUi = Node(fr, plain("ui/"), 0x10), frMsg = Node(frUi, plain("message/"), 0x10);
+	const uint32 msbtFr = Node(frMsg, plain("menu.msbt"), 0x400);
+	const uint32 param = Node(root, plain("param/"), 0x10), pUi = Node(param, plain("ui/"), 0x10), bseq = Node(pUi, seqWord, 0);
+	const uint32 xparam = Node(root, plain("xparam/"), 0x10), xUi = Node(xparam, plain("ui/"), 0x10), xbseq = Node(xUi, seqWord, 0);
+	const uint32 clone = Node(pUi, seqWord, 0);
+	memory_writeU32(clone, bseq);                        // a clone: +0 the original
+
+	auto loaded = [&](uint32 node) {
+		cpu.gpr[28] = CTX;
+		cpu.gpr[29] = node;
+		cpu.gpr[30] = 0x10ABCD00;
+		cpu.gpr[3] = 0;
+		cpu.instructionPointer = AFA_LOADED;
+		HLE_AfaLoaded(&cpu);
+		return cpu.gpr[3] == 0x10ABCD00 && cpu.instructionPointer == 0x032DD300;   // the displaced mr r3, r30, on to the epilogue
+	};
+	auto size = [&](uint32 node, sint32 r30 = 0x30000030) {
+		const uint32 eff = memory_readU32(node) ? memory_readU32(node) : node;
+		cpu.gpr[31] = node;
+		cpu.gpr[30] = (uint32)r30;
+		cpu.gpr[3] = memory_readU32(eff + 0x28);
+		cpu.instructionPointer = AFA_SIZE;
+		for (int k = 0; k < 4; k++)
+			cpu.cr[k] = 7;
+		HLE_AfaSize(&cpu);
+		CHECK(cpu.instructionPointer == 0x032D9014 && cpu.cr[0] == (r30 < 0) && cpu.cr[1] == (r30 > 0) && cpu.cr[2] == (r30 == 0) &&
+			cpu.cr[3] == cpu.xer_so);
+		return cpu.gpr[3];
+	};
+	auto edited = [&](uint32 node, const std::vector<uint8_t>& want, uint32 orig) {
+		const uint32 buf = memory_readU32(node + 0x14), n = (uint32)want.size();
+		return buf >= ALLOC0 && Bytes(buf, want) && memory_readU32(buf + n) == 0x41463231 && memory_readU32(buf + n + 4) == n &&
+			memory_readU32(buf + n + 8) == orig && memory_readU32(buf + n + 12) == ~n && memory_readU32(node + 0x28) == orig &&
+			memory_readU16(node + 0x1E) == 3;
+	};
+
+	// 1. ui_button_sequence.bin (the game's own layout: ids 0 - 114): a new block of its new size + 16, pinned while allocated, the old
+	// released, the new one the node's; the size its new one (the clone's too); the node's decSize kept
+	const auto binIn = AfSynth::SynthButtonSeq();
+	const auto binOut = Smash4AddFriendData::ButtonSeq(binIn.data(), binIn.size()).data;
+	Load(bseq, binIn);
+	const uint32 binOld = memory_readU32(bseq + 0x14);
+	calls.clear();
+	CHECK(loaded(bseq) && edited(bseq, binOut, (uint32)binIn.size()) && pinnedSeen);
+	CHECK(calls.size() == 5 && calls[0].fn == AFA_ALIGN && calls[0].a == CTX && calls[0].b == bseq &&
+		calls[1].fn == AFA_ALLOC && calls[1].a == CTX && calls[1].b == binOut.size() + 16 && calls[1].c == 0x80 && calls[1].d == bseq &&
+		calls[1].e == 1 && calls[1].f == 1 && calls[2].fn == AFA_FREE_DATA && calls[2].b == bseq && calls[3].fn == AFA_HEAP &&
+		calls[4].fn == AFA_OWNER && calls[4].a == HEAP && calls[4].b == memory_readU32(bseq + 0x14) && calls[4].c == bseq);
+	CHECK(size(bseq) == binOut.size() && size(clone) == binOut.size() && size(bseq, 0) == binOut.size() && size(bseq, -5) == binOut.size());
+	memory_writeU32(lmNode + 0x28, 1234);
+	CHECK(size(lmNode) == 1234 && size(xbseq) == 0);     // not ours
+	// the load's end reached with our block there (0x032DCE14's early exit): nothing
+	calls.clear();
+	CHECK(loaded(bseq) && calls.empty() && edited(bseq, binOut, (uint32)binIn.size()));
+	// the game's bytes loaded again into the same address (the trailer past them left over): not ours (the size the game's), edited again
+	const uint32 binBuf = memory_readU32(bseq + 0x14);
+	memcpy(memory_getPointerFromVirtualOffset(binBuf), binIn.data(), binIn.size());
+	CHECK(size(bseq) == binIn.size());
+	CHECK(loaded(bseq) && calls.size() == 5 && edited(bseq, binOut, (uint32)binIn.size()) && memory_readU32(bseq + 0x14) != binBuf);
+	CHECK(binOld != 0);
+
+	// 2. menu.msbt in two languages (ui/message, data(us_fr)/ui/message); wifi.lm (an extension name)
+	const auto msIn = AfSynth::SynthMsbt(AfSynth::MenuLabels());
+	const auto msOut = Smash4AddFriendData::Msbt(msIn.data(), msIn.size()).data;
+	Load(msbtEn, msIn);
+	Load(msbtFr, msIn);
+	CHECK(loaded(msbtEn) && edited(msbtEn, msOut, (uint32)msIn.size()) && size(msbtEn) == msOut.size());
+	CHECK(loaded(msbtFr) && edited(msbtFr, msOut, (uint32)msIn.size()) && size(msbtFr) == msOut.size());
+	const auto lmIn = AfSynth::SynthMovie();
+	const auto lmOut = Smash4AddFriendData::Movie(lmIn.data(), lmIn.size()).data;
+	CHECK(!lmOut.empty());
+	Load(lmNode, lmIn);
+	CHECK(loaded(lmNode) && edited(lmNode, lmOut, (uint32)lmIn.size()) && size(lmNode) == lmOut.size());
+
+	// 3. nothing: another file (wifi.nut), another folder (xparam/ui/...), a folder, a node not loaded
+	calls.clear();
+	Load(nut, lmIn);
+	Load(xbseq, binIn);
+	CHECK(loaded(nut) && loaded(xbseq) && loaded(wifi) && calls.empty() && Bytes(memory_readU32(nut + 0x14), lmIn) &&
+		Bytes(memory_readU32(xbseq + 0x14), binIn));
+	const uint32 lone = Node(pUi, seqWord, 0);
+	CHECK(loaded(lone) && calls.empty());
+
+	// 4. kept: the old package's files (the button's data already there), a layout the edits don't know, no room, the block changed
+	const uint32 pkg = Node(pUi, seqWord, 0);
+	Load(pkg, binOut);
+	const uint32 pkgData = memory_readU32(pkg + 0x14);
+	calls.clear();
+	CHECK(loaded(pkg) && calls.empty() && memory_readU32(pkg + 0x14) == pkgData && size(pkg) == binOut.size());
+	const uint32 junk = Node(wifi, (5u << 24) | plain("wifi"), 0);
+	Load(junk, std::vector<uint8_t>(300, 0x41));
+	CHECK(loaded(junk) && calls.empty());
+	const uint32 tight = Node(pUi, seqWord, 0);
+	Load(tight, binIn);
+	failAlloc = true;
+	const uint32 tightData = memory_readU32(tight + 0x14);
+	CHECK(loaded(tight) && calls.size() == 2 && memory_readU32(tight + 0x14) == tightData && memory_readU16(tight + 0x1E) == 3 &&
+		size(tight) == binIn.size());
+	failAlloc = false;
+	moveDuring = true;
+	calls.clear();
+	CHECK(loaded(tight) && calls.size() == 3 && calls[2].fn == AFA_FREE && calls[2].a == CTX && calls[2].c == tight &&
+		size(tight) == binIn.size());
+	moveDuring = false;
+
+	// 5. off: 0214 off (CEMU_SMASH4_ADD_FRIEND=off), or a word not as read: no hook; with the hooks off, the displaced instructions only
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	for (const RbF2Word& w : s_afaWords)
+		memory_writeU32(w.a, w.w);
+	setenv("CEMU_SMASH4_ADD_FRIEND", "off", 1);
+	AfInstall();
+	AfaInstall();
+	CHECK(!s_afaOn && memory_readU32(AFA_LOADED) == AFA_LOADED_WORD && memory_readU32(AFA_SIZE) == AFA_SIZE_WORD);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	memory_writeU32(0x032EAE84, 0x819D040C);
+	AfInstall();
+	AfaInstall();
+	CHECK(s_afOn && !s_afaOn && memory_readU32(AFA_LOADED) == AFA_LOADED_WORD && memory_readU32(AFA_SIZE) == AFA_SIZE_WORD);
+	memory_writeU32(0x032EAE84, 0x819D0408);
+	const uint32 later = Node(pUi, seqWord, 0);
+	Load(later, binIn);
+	calls.clear();
+	CHECK(loaded(later) && calls.empty() && size(later) == binIn.size());
+
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find(fmt::format("[af] 0221: install: the Add Friend button's data made on the files the game loads (L 0x032DD2FC: wifi.lm, "
+		"menu.msbt, ui_button_sequence.bin edited as they load, the old package's left as they are; S 0x032D9010: their new sizes; {} words as "
+		"read, the same in the three exes)", std::size(s_afaWords))) != std::string::npos);
+	CHECK(all.find(fmt::format("[af] 0221: param/ui/ui_button_sequence.bin: entry 116 added (116 entries), the Online page lists 9 ({} -> {} bytes, "
+		"block 0x{:08x} -> 0x", binIn.size(), binOut.size(), binOld)) != std::string::npos);
+	CHECK(all.find(fmt::format("[af] 0221: the size of node 0x{:08x}: {} (ours), not {}", bseq, binOut.size(), binIn.size())) != std::string::npos);
+	CHECK(all.find("[af] 0221: ui/message/menu.msbt: MmenWifi_8 / MmenWifi_8h added (42 labels)") != std::string::npos);
+	CHECK(all.find("[af] 0221: data(us_fr)/ui/message/menu.msbt: MmenWifi_8 / MmenWifi_8h added (42 labels)") != std::string::npos);
+	CHECK(all.find("[af] 0221: ui/lumen/wifi/wifi.lm: btn_07 made a copy of btn_06 (sprite 12, 6 sprites copied, icon 2 -> \"+\", title shape 4 "
+		"-> text field MmenWifi_8$3) at (100, 700)") != std::string::npos);
+	CHECK(all.find("[af] 0221: param/ui/ui_button_sequence.bin: kept as it is: ui_button_sequence.bin: id 116 (msbt 8, lm button 7) is already on "
+		"the Online page") != std::string::npos);
+	CHECK(all.find("[af] 0221: ui/lumen/wifi/wifi.lm: kept as it is: wifi.lm: not a lumen movie") != std::string::npos);
+	CHECK(all.find(fmt::format("[af] 0221: param/ui/ui_button_sequence.bin: no room for its {} bytes (0x032D48C8 returned 0x00000000): kept as it "
+		"is", binOut.size() + 16)) != std::string::npos);
+	CHECK(all.find("[af] 0221: param/ui/ui_button_sequence.bin: its block changed while the new one was made: kept as it is") != std::string::npos);
+	CHECK(all.find("[af] 0221: the Add Friend data not made (0214's button off or not placed)") != std::string::npos);
+	CHECK(all.find("[af] 0221: the Add Friend data NOT made (this exe's resource code isn't the one read: 0x032eae84 is 0x819d040c, expected "
+		"0x819d0408 (lwz r12, 0x408(r29): the name chunks)); the old package still works") != std::string::npos);
+	CHECK(all.find("xparam") == std::string::npos && all.find("wifi.nut") == std::string::npos);
+	if (s_fail)
+		printf("%s\n", all.c_str());
+	s_afaCall = AfaCallGuest;
+	s_afaOn = false;
+	s_afOn = false;
+	memory_writeU32(AFA_LOADED, AFA_LOADED_WORD);
+	memory_writeU32(AFA_SIZE, AFA_SIZE_WORD);
+	memory_writeU32(AF_LIST_END, AF_LIST_END_WORD);
+	memory_writeU32(AF_CASE, AF_CASE_WORD);
+	std::remove(lp.c_str());
+	printf("0221: the Add Friend data made on the files the game loads: ui_button_sequence.bin, menu.msbt (two languages), wifi.lm edited into "
+		"new blocks as they load, their new sizes (a clone's too), other files and folders untouched, a reload edited again, the old package's "
+		"and unknown files kept, no room, 0214 off, a changed word\n");
+}
+
 // 0215: the settings preset (normal play needs no bat): F6's values but the role and the invite code, under the environment and
 // smash4_rollback.ini (an empty "NAME=" line: unset, not the preset's); off for a bat's run (CEMU_SMASH4_PROBE2_OFF in the environment or
 // the file), CEMU_SMASH4_PRESET=off and CEMU_SMASH4_FRIENDS=off (Friends off: no level 7, the Add Friend press does nothing)
@@ -33500,6 +33775,7 @@ int main()
 	TestHitLog0211();                                    // 0211
 	TestOwnClock0212();                                  // 0212
 	TestAddFriend0214();                                 // 0214
+	TestAddFriendAuto0221();                             // 0221
 	TestPreset0215();                                    // 0215
 	TestFriendRooms0216();                               // 0216
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);

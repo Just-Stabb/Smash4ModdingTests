@@ -300,7 +300,9 @@ With this build you don't need any bat for normal play: start `Cemu.exe` (or sta
 game's own With Friends.
 
 1. **Once per friend**: add each other's Friend Code (section 6g). The game's Online menu has an **Add Friend** button (the "+") that
-   opens the same window. A player who added your code but whom you haven't added yet shows only as a count ("1 player added your
+   opens the same window. Cemu adds that button by itself (patch 0221), with your mods or without any: there is nothing to install. If
+   you installed the earlier Add Friend package, keep it or remove it, either works. The button's text is in English in every
+   language for now. A player who added your code but whom you haven't added yet shows only as a count ("1 player added your
    Friend Code: add theirs to see each other"): ask them for their code.
 2. **To host**: Online > With Friends > **Create Room**. You are the host: you choose the rules, and your guest plays by them every
    match. Your friends' game shows you "in a room" in their With Friends list.
