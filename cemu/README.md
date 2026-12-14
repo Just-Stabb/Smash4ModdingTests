@@ -10438,6 +10438,21 @@ can happen in a room at all.
   passed; 0 of 3177 sites differ and check_loaded_words 0 ERROR on both exes; 300 bats, 0 ERROR.
 - Sent as `cemu-smash4-0205-friend-kit-F6.zip` (sha1 9287935f...).
 
+### Build record: 0206 (a room match ended from the pause menu ends on both PCs)
+
+- Kit 0205's field run: rematches and the select worked. Ending a room match from the pause menu ("End the battle?"
+  OK) ended it on that PC only: 0x029F07F0(obj, 2) at 0x02858E94 arms the start sync's 30-frame end and sends the 0x82
+  type 7 message, which 0189 drops; the other PC's match went on (GekkoNet desync at the end frame, sessions 3 - 6).
+  0206's E1 latches the end into this PC's input records (flags bits 2 - 7), E2 arms the start sync from the records
+  on both PCs on the same frame; no added delay. The reported late-join rules issue did not reproduce in the logs
+  (both PCs logged the host's "3 stocks, 7-minute limit" every match after the room was remade); 0206 W2 logs the
+  room's rules changes.
+- Actions run 49192007101 (77199d5): success. Kit artifact 16709337098 (sha256 ae59f3af...); main artifact 16708848515
+  (sha256 e34e9fa7...). Cemu.exe sha1 38706dbc... in both.
+- built-from-commit 77199d5; patches-applied ends with 0206 (106 patches); the F* bats are the same as kit 0205's and
+  the guide is docs/friend-beta-guide.md with CRLF line ends; the hello is `0101-0206`; the exe holds
+  `CEMU_SMASH4_ROOM_END`. Kit `cemu-smash4-0206-friend-kit-F6.zip` (sha1 177d282c...).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,
