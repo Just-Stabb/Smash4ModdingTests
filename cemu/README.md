@@ -11338,6 +11338,57 @@ Checked here (0221):
   button made on an unmodded game's files (the game's own wifi.lm / menu.msbt not seen here), the heap room for menu.msbt's new
   block, 3 - 4 players on real PCs.
 
+### 0223: a friend's Create Room room shown as joinable on the With Friends list (docs/friend-codes.md 8)
+
+The user (two Cemus, the 0221 kit built from fa0b5f6, Friends on, no bats; host station 0x7e247fd9, guest 0x7e712024, each added
+the other): the host pressed Create Room and sat on the room's character select; the guest's With Friends list kept the host as
+"Playing Local Battle" with no Join for over a minute, also after re-entering the screen.
+
+- **The cause (the user's logs)**: the host's room opened (`[fp] 0216 +24.2: Create Room: this PC HOSTS ...`, the iroh room after
+  200 ms, its hello "hosting a room"), but every presence the game made offline (`UpdateGameMode`, logged by 0172 / 0185) had **join
+  flags 0x0**, matchmake type 0, game / host / gathering 0 (only the app data's [4], the room's players, 1). 0216's
+  `MakeOwnPresence` made a room only from those flags, so the host's presence stayed "in Smash 4" and its invite code never left
+  the PC; the guest's log only ever has "in Smash 4, no room" and the list's status 0xB, and no notification 6 at the host's
+  Create Room (its presence didn't change). Offline the game posts no joinable presence (it does that only once a real NEX gathering
+  exists).
+- **Host**: `MakeOwnPresence(..., roomFull)`: the room this PC hosts is a room whatever the game's flags: its invite code
+  (`FriendsRoomInvite`: its own room waiting for its guest) makes `PRESENCE_ROOM` with the code; `Smash4Probe::FriendsRoomFull()`
+  (new: its own room, the guest connecting or connected) `PRESENCE_ROOM` without one (full); out of its room (or the room lost and
+  not made again yet) "in Smash 4". The game's own GameMode goes with it (its fields where it set them; the friend's nn_fp keeps
+  its own where they are 0). The game's own join flags still make a room as before.
+- **Guest**: nn_fp's presence for a friend in a room (0216's `RbFrFriendOfView`, unchanged otherwise: join flags 1, matchmake type
+  1, this game's id, mode 1, the host the friend itself, app data [0] / [4] under 4: the classifier 0x029CED14's status 0, Join on at
+  0x022959B8) now has a gathering of the friend's own (`RbFrGatheringOf`: 0x47 and the id's 24 bits; 0216 gave every friend 0183's
+  0x7FF0A001); the room link's other PC's entry gets the same id.
+- **The list's Join, read in the game** (`s_fr223Words`, 44 words, the same in the three exes, none at an import relocation):
+  WifiViewFriendListScene's state 0xC copies the friend manager's data of the row's friend (0x03386170: the entry whose +0 is the pid,
+  its +4: 0x34 bytes, 0185's layout) to the scene's +0x988; its yes (state 0xE) calls 0x029DAF4C(the controller, +0x988): +0x404 = 0,
+  +0x408 = the data's groupId, +0x40C - +0x43F its first 13 words (+0x410 the pid, +0x424 the host), +0x441 = 1. 0216 had read
+  0x0217F114 -> 0x029DAEB8 (+0x404 / +0x408 = a 0x350-byte record's +0 / +4) as the list's Join: that is another path, so 0216's
+  `RbFrJoin` found its friend only as "the one friend in a room". `RbFrJoin` now takes the friend whose gathering is +0x408 and
+  whose id is +0x410 (or +0x424) when the words are as read (checked at each Join; said at the install: `[fp] 0223: ...`), else
+  0216's look-up.
+- **The refresh**: the host's presence changing to a room changes the friend's signature, so the guest's nn_fp sends notification 6
+  (the friend manager reads the presence again: 0x03384E88, then the event 0xD); the list rebuilds its rows from that cache at its
+  start and every 600 frames with no input for 120 (0185's reading; the guest's log shows the rows rebuilt every 10 s), so a guest
+  sitting on the screen sees Join within about 10 s, and re-entering the screen shows it at once. Full (the guest in) and back out
+  each send 6 again.
+- **Unchanged**: no hook, no exe change, no writable data; the hello (0101-0206); the F6 bats' rooms (one friend: the link's other
+  PC, 0183's gathering); the presence blob (v2). `check_gameplay_sites.py` gains the 44 words (no hook).
+
+Checked here (0223):
+- `rollback_store_test` (TestFriendRoomShown0223): the host's Create Room with the game's presence as the user's (flags 0, app [4]
+  1): a room with its code (0216's rule: "in Smash 4"), full with its guest in, "in Smash 4" when the room is lost or it left, the
+  code never logged; the guest: the host "in Smash 4" (status 0xB), then notification 6 (`in a room to join`) and the status 0 with
+  the join fields and its own gathering (Zed, a second friend in a room, a different one); Join through the list's own record (0x029DAF4C's
+  +0x404 0, +0x408, +0x40C on) with two friends in rooms joins the right one's code (each of the two); a changed word: 0216's look-up
+  (refused: two rooms); full: the status 2; out: 0xB. TestFriendRooms0216 unchanged and passing. All passed.
+- `run_friends_test.sh`: `MakeOwnPresence` with flags 0 (a code: a room; full; neither: in Smash 4; not Smash 4: Cemu); over the local
+  relay, A's game presence flags 0: B sees A in Smash 4, then A's room with its code, then full, then no room. 0 failures.
+- `check_gameplay_sites.py`: 0 of 3520 sites differ in the three exes; `check_loaded_words.py`: 0 ERROR.
+- Needs two PCs: the guest's row with Join on screen while it sits on the list (the 10 s rebuild) and after re-entering; the Join
+  press handing 0x029DAF4C's record as read; then the join itself (the iroh room by the code, the host's hello, 0183's Join given 1).
+
 ## Updating the base
 
 When moving to a newer Cemu: check out the new commit, `git apply --3way` each top-level patch (0101 - 0187), fix conflicts,

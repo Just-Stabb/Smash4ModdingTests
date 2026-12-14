@@ -258,7 +258,8 @@ in the game`):
   while the room waits for a guest; it leaves the presence when the guest is in, or this PC leaves its room. A room lost before a
   guest is in is made again (a new code).
 - **Join** from the With Friends list (kind 5): the friend the game asks for (the controller's +0x404, the friend record the list
-  gave) is looked up in the friends list; its presence's invite code is joined (`s4i_join` through `IrohRoom::Join`). The game's
+  gave; 0223: the list's own Join leaves the friend's gathering at +0x408 and its presence from +0x40C, below) is looked up in the
+  friends list; its presence's invite code is joined (`s4i_join` through `IrohRoom::Join`). The game's
   task is held at "still running" (the TaskMatching result 0) while the room connects, then given 1 (joined) as F6's join is,
   or 2 ("couldn't join") when the room failed, was lost or didn't answer in 30 s. A friend in a room without a code (full) gets 2 at
   once. The guest's room closes 2 s after it is out of the game's room.
@@ -280,6 +281,25 @@ in the game`):
 
 Lock order (0216): the friends' rooms' `s_frMu` is taken under `s_fpMutex` (the HLE answers), never the other way; under `s_frMu`
 `s_fp7Mu` or `s_irohMutex` is taken, one at a time; the pump keeps its own order (`s_fp7Mu` then `s_irohMutex`).
+
+**0223: a host's room shown on the list.** The user's first two-Cemu try of 0216 (the 0221 kit): the host's Create Room opened its
+room, but the guest's list kept the host as "Playing Local Battle" with no Join. Offline the game's own presence (`UpdateGameMode`)
+never has join flags (the host's log: join flags 0x0, matchmake type 0, game / host / gathering 0, only the app data's [4], the room's
+players, 1: the game posts a joinable presence only once a real NEX gathering exists), and 0216 made a room presence only from those
+flags, so the invite code never left the host. Now:
+- the room this PC hosts is a room in its presence whatever the game's flags: with its code while it waits for its guest
+  (`FriendsRoomInvite`), full (`FriendsRoomFull`: the guest connecting or connected) without one, no room once it left (or while a lost
+  room is made again); the game's own GameMode fields go with it where it set them;
+- each friend's room has a gathering of its own in nn_fp's presence (`RbFrGatheringOf`: 0x47 and the id's 24 bits), with 0216's other
+  join fields (flags 1, matchmake type 1, this game, mode 1, the host the friend, app data [0] / [4] under 4): the list's status 0, Join
+  on. The presence's change sends notification 6, so the friend manager reads it again; the list rebuilds its rows from that cache at
+  its start and every 600 frames with no input for 120 (about 10 s);
+- **the list's own Join** (read in the game): WifiViewFriendListScene's state 0xC copies the friend manager's data of the row's friend
+  (0x34 bytes, +4 the pid, +0x18 the host, +0x1C the gathering) to its +0x988; the popup's yes (state 0xE) calls 0x029DAF4C, which
+  writes the controller's +0x404 = 0, +0x408 = the gathering, +0x40C on the data's first 13 words (+0x410 the pid, +0x424 the host).
+  0216's 0x0217F114 -> 0x029DAEB8 is another Join path (a 0x350-byte record's +0 / +4), so 0216 found the friend only as "the one
+  friend in a room". The Join now takes the friend whose gathering is +0x408 and whose id is +0x410 (the 44 words checked at each Join;
+  not as read: 0216's look-up).
 
 ## 9. The logs of normal play (0213, built)
 
@@ -353,6 +373,12 @@ the room presence from the game's `UpdateGameMode` when one creates a room; Save
 What only two PCs show (stage 2): the room opened by Create Room and joined from the list over n0's relays between two homes; that the
 game's Join really hands the friend record at the controller's +0x404 (modelled from 0x029DAEB8); the list showing N friends with their
 Miis and greetings; the restart of a lost room; the guest's room closed after leaving.
+
+0223 (`rollback_store_test`'s TestFriendRoomShown0223, `run_friends_test.sh`'s presence cases): the host's presence with the game's
+flags 0 (a room with its code, full, no room), the friend seeing each over the local relay; the guest's row "in a room to join" (the
+status 0, Join on) after notification 6, a gathering per friend; the list's own Join record (0x029DAF4C's) finding the right friend
+among two in rooms; a changed word falling back to 0216's look-up. Still for two PCs: the row's Join on screen (while sitting on the list
+and after re-entering it), the Join press handing 0x029DAF4C's record as read, and the join itself.
 
 ## 12. Questions for the user, and the answers
 
