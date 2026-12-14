@@ -155,10 +155,15 @@
 // session's count, the install's words, the setting off).
 // 0212: each PC its own 60 (TestOwnClock0212: CEMU_SMASH4_NET_PACE, the netplay present mode, the catch-up's extra vsync between two regular
 // ones, the lag meter, the window's wait line and the 600-frame line).
-// Build and run against a Cemu tree with patches 0101-0213 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
+// 0214: the Online menu's Add Friend button (TestAddFriend0214: the Online page, the button param's maps and records and the press's guest
+// calls modelled; B1 adds the 9th entry from the package's data and nothing without it or with it wrong; P1 on result 10 restarts the
+// page in place, undoes a fade, asks for the friends window (Smash4Friends.cpp linked: its request taken), CEMU_SMASH4_FRIENDS=off's
+// note; the other results' cmplwi; CEMU_SMASH4_ADD_FRIEND=off and a changed word place no hook).
+// Build and run against a Cemu tree with patches 0101-0214 applied (cemu/patches/0*.patch): cemu/tests/run_rollback_store_test.sh CEMU_TREE FMT_INCLUDE
 #include "Cafe/Smash4/Smash4Probe.cpp"
 #include "Cafe/Smash4/Smash4NetName.cpp"             // 0183: the player name setting
 #include "Cafe/Smash4/Smash4ProfileIcon.cpp"         // 0196: the profile picture (its PNG, its chunks)
+#include "Cafe/Smash4/Smash4Friends.cpp"            // 0214: the friends window's request (Smash4Friends::RequestWindow)
 namespace coreinit { uint8 lcCacheMask[PPC_CORE_COUNT][(0x4000 + 0x200 - 1) / 0x200]; } // 0042: coreinit_LockedCache.cpp's
 #include <sys/mman.h>
 #include <random>
@@ -19629,8 +19634,9 @@ static void Fp7CopyFrame(PPCInterpreter_t& cpu)
 	Fp6CopyFrame(cpu);
 	CHECK(cpu.gpr[1] == 0x0E210000 && cpu.gpr[7] == 0x77 && cpu.spr.CTR == 0x1234 && cpu.gpr[3] == 0x2F335800);   // the registers put back
 }
-// the press and the friend list up to the matching request (0180's steps 3 and 4's start), the kind's request site given
-static void Fp7ToMatching(PPCInterpreter_t& cpu, uint32 site)
+// the press and the friend list up to the matching request (0180's steps 3 and 4's start), the kind's request site given; 0216: joinPid
+// the friend record's id the Join press (0x0217F114 -> 0x029DAEB8) copies to the controller's +0x404 (0: none)
+static void Fp7ToMatching(PPCInterpreter_t& cpu, uint32 site, uint32 joinPid = 0)
 {
 	Fp4Objects(false);
 	Fp4Room();
@@ -19662,6 +19668,11 @@ static void Fp7ToMatching(PPCInterpreter_t& cpu, uint32 site)
 	FriendsProbeFrame();
 	Fp5Task(FP5_TASK2, "TaskMatching", 0x1019BBE8);
 	Fp5Queue(cpu, FP5_TASK2, 0x0338C1E0, 0x029D9D54, site);
+	if (joinPid)
+	{
+		memory_writeU32(ctl + 0x404, joinPid);
+		memory_writeU32(ctl + 0x408, 0);
+	}
 	FpStart(cpu, FP5_TASK2);
 }
 static void Fp7Entry(uint32 nr, uint32 i, uint32 id, bool host)
@@ -32075,12 +32086,820 @@ static void TestOwnClock0212()
 	printf("0212: the pacing setting, the netplay present mode, the extra vsync (one a period between two regular ones), the lag meter, the lines\n");
 }
 
+// 0214: the Online menu's Add Friend button. A model of the Online page (MenuButtonSequenceScene's page 2: its vtable, the arrays its
+// builder fills, its controller), of the button param (D = [[0x102F7188] + 0x24]: the id map and the groups' map as Dinkumware trees, the
+// records, page 2's group) and of the guest calls the press makes (the page getter, the page's start with its vt +0xDC(1), the fade in).
+namespace T214
+{
+	constexpr uint32 SEQ = 0x10681000, PAGES = 0x10682000, PG = 0x10683000, CTRL = 0x10684000, CTRL2 = 0x10685000, FADE = 0x10686000,
+		P0 = 0x10687000, D = 0x10688000, RECS = 0x10689000, GROUPS = 0x1068B000, NODES = 0x1068D000, VT_DC = 0x029ABF58;
+	static std::vector<std::pair<uint32, uint32>> calls;  // (function, its first argument)
+	static uint32 made = 0, nodeNext = 0, requests = 0;
+	static uint32 Call(uint32 fn, uint32 a, uint32 b)
+	{
+		calls.emplace_back(fn, a);
+		if (fn == 0x029ACC74)
+			return b == 0xFFFFFFFF ? 0 : memory_readU32(memory_readU32(memory_readU32(a + 0xA8) + 8) + 0x10 * b + 0xC);
+		if (fn == 0x03023ACC && memory_readU32(a + 8) != 0)
+			memory_writeU32(a + 8, 0);
+		if (fn == 0x029AB9B8)
+		{
+			memory_writeU32(a + 0x138, 0);                // its vt +0xDC(1): a new controller, the buttons in
+			calls.emplace_back(VT_DC, a);
+			const uint32 c = CTRL2 + 0x100 * (made++ % 4);
+			memory_writeU32(c + 0x20, 0);
+			memory_writeU8(c + 0x48, 0);
+			memory_writeU32(a + 0x228, c);
+		}
+		return 0;
+	}
+	static bool Called(size_t i, uint32 fn) { return i < calls.size() && calls[i].first == fn; }
+	// a Dinkumware map (0x0218D08C's walk) at map: keys -> values, balanced; the head nil
+	static uint32 Build(const std::vector<std::pair<sint32, uint32>>& kv, size_t lo, size_t hi, uint32 head)
+	{
+		if (lo >= hi)
+			return head;
+		const size_t mid = (lo + hi) / 2;
+		const uint32 n = NODES + 0x20 * nodeNext++;
+		memory_writeU32(n + 0xC, (uint32)kv[mid].first);
+		memory_writeU32(n + 0x10, kv[mid].second);
+		memory_writeU8(n + 0x15, 0);
+		memory_writeU32(n + 0, Build(kv, lo, mid, head));
+		memory_writeU32(n + 8, Build(kv, mid + 1, hi, head));
+		return n;
+	}
+	static void Map(uint32 map, const std::vector<std::pair<sint32, uint32>>& kv)
+	{
+		const uint32 head = NODES + 0x20 * nodeNext++;
+		memory_writeU8(head + 0x15, 1);
+		memory_writeU32(map + 4, head);
+		memory_writeU32(head + 4, Build(kv, 0, kv.size(), head));
+	}
+	// the user's data: ids 0 - 115 (+ 116 with the package), page 2's group listing 13 - 20 (+ 116)
+	static void Param(bool withEntry, sint32 button = 7, uint32 slot9 = 116)
+	{
+		nodeNext = 0;
+		memory_writeU32(0x102F7188, P0);
+		memory_writeU32(P0 + 0x24, D);
+		memory_writeU32(D + 0xC, RECS);
+		memory_writeU32(D + 0x34, GROUPS);
+		std::vector<std::pair<sint32, uint32>> ids;
+		const uint32 n = withEntry ? 117 : 116;
+		for (uint32 i = 0; i < n; i++)
+		{
+			const uint32 r = RECS + 0x24 * i;
+			memory_writeU32(r, i);
+			memory_writeU32(r + 0x10, i == 18 || i == 19 ? 1 : 0);
+			memory_writeU8(r + 0x15, (uint8)(i == 116 ? button : i % 8 + 1));
+			ids.emplace_back((sint32)i, i);
+		}
+		Map(D + 0x60, ids);
+		std::vector<std::pair<sint32, uint32>> groups;
+		for (uint32 g = 0; g < 4; g++)
+		{
+			const uint32 gr = GROUPS + 0x8C * g;
+			for (uint32 k = 0; k < 11; k++)
+				memory_writeU32(gr + 0x60 + 4 * k, 0xFFFFFFFF);
+			groups.emplace_back((sint32)g, g);
+		}
+		for (uint32 k = 0; k < 8; k++)
+			memory_writeU32(GROUPS + 0x8C * 2 + 0x60 + 4 * k, 13 + k);
+		memory_writeU32(GROUPS + 0x8C * 2 + 0x60 + 4 * 8, withEntry ? slot9 : 0xFFFFFFFF);
+		Map(D + 0x6C, groups);
+	}
+	// the Online page as its builder left it at 0x02C8CE44 (the 8 vanilla entries), shown by the sequence
+	static void Page()
+	{
+		static const uint32 buttons[8] = { 1, 2, 5, 5, 3, 6, 6, 4 }, results[8] = { 3, 4, 5, 6, 7, 8, 8, 9 };
+		for (uint32 i = 0; i < 16; i++)
+		{
+			memory_writeU32(PG + 0x188 + 4 * i, 0);
+			memory_writeU8(PG + 0x1C8 + i, 0);
+			memory_writeU32(PG + 0x148 + 4 * i, 0);
+			memory_writeU8(PG + 0x1D8 + i, 0);
+			memory_writeU32(PG + 0x1E8 + 4 * i, 0);
+		}
+		for (uint32 i = 0; i < 8; i++)
+		{
+			memory_writeU32(PG + 0x188 + 4 * i, buttons[i]);
+			memory_writeU8(PG + 0x1C8 + i, 1);
+			memory_writeU32(PG + 0x148 + 4 * i, results[i]);
+			memory_writeU8(PG + 0x1D8 + i, i == 2 || i == 3 ? 0 : 1);
+			memory_writeU32(PG + 0x1E8 + 4 * i, 13 + i);
+		}
+		memory_writeU32(PG + 0x144, 8);
+		memory_writeU32(PG + 0x54, 0x1010F20C);
+		memory_writeU32(SEQ + 0x90, 5);                  // (the sequence's index of the page: not its id 2)
+		memory_writeU32(SEQ + 0xA8, PAGES);
+		memory_writeU32(PAGES + 8, PAGES + 0x100);
+		memory_writeU32(PAGES + 0x100 + 0x10 * 5 + 0xC, PG);
+	}
+	// the press: the page's buttons sent out (or the fade to black), +0x138 = 10
+	static void Pressed(bool fadeWay)
+	{
+		memory_writeU32(PG + 0x138, 10);
+		memory_writeU32(PG + 0x228, CTRL);
+		memory_writeU32(CTRL + 0x20, fadeWay ? 3 : 4);
+		memory_writeU8(CTRL + 0x48, 1);
+		memory_writeU32(0x102F704C, FADE);
+		memory_writeU32(FADE + 8, fadeWay ? 1 : 0);
+		calls.clear();
+	}
+	static void Request() { requests++; }
+}
+static void TestAddFriend0214()
+{
+	using namespace T214;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("smash4_test_0214.log").string();
+	s_log.open(lp, std::ios::out | std::ios::trunc);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	unsetenv("CEMU_SMASH4_FRIENDS");
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	const uint32 hle = (1u << 26) | (uint32)osLib_getFunctionIndex("smash4probe", "afList");
+
+	// the install: both hooks, the words as read
+	AfInstall();
+	CHECK(s_afOn && memory_readU32(AF_LIST_END) == hle && memory_readU32(AF_CASE) == hle);
+	s_afCall = Call;
+	s_afRequest = Request;
+	auto list = [&] {
+		cpu.gpr[3] = 0x10690000;                         // (0x029ABC98's return)
+		cpu.gpr[30] = PG;
+		cpu.instructionPointer = AF_LIST_END;
+		HLE_AfList(&cpu);
+		return cpu.gpr[3] == 0x34 && cpu.instructionPointer == 0x02C8CE48;   // the displaced li r3, 0x34, on to the bl
+	};
+	auto press = [&](uint32 result) {
+		cpu.gpr[5] = result;
+		cpu.gpr[31] = SEQ;
+		cpu.instructionPointer = AF_CASE;
+		for (int k = 0; k < 4; k++)
+			cpu.cr[k] = 7;
+		HLE_AfCase(&cpu);
+	};
+	auto vanilla = [&] {
+		return memory_readU32(PG + 0x144) == 8 && memory_readU32(PG + 0x1E8 + 4 * 8) == 0 && memory_readU32(PG + 0x188 + 4 * 8) == 0;
+	};
+
+	// 1. the builder's end with the package's data: the 9th entry (lm button 7, enabled, result 10, shown, id 116), the 8 kept
+	Param(true);
+	Page();
+	CHECK(list());
+	CHECK(memory_readU32(PG + 0x144) == 9 && memory_readU32(PG + 0x188 + 32) == 7 && memory_readU8(PG + 0x1C8 + 8) == 1 &&
+		memory_readU32(PG + 0x148 + 32) == 10 && memory_readU8(PG + 0x1D8 + 8) == 1 && memory_readU32(PG + 0x1E8 + 32) == 116);
+	CHECK(memory_readU32(PG + 0x1E8 + 28) == 20 && memory_readU32(PG + 0x148 + 28) == 9 && memory_readU8(PG + 0x1D8 + 2) == 0);
+	// built again without the count reset: nothing more
+	CHECK(list() && memory_readU32(PG + 0x144) == 9 && memory_readU32(PG + 0x1E8 + 36) == 0);
+
+	// 2. nothing added: no id 116 (the package not installed), page 2's group without it, its button another entry's or out of range,
+	// another page, other entries
+	Param(false);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 7, 0xFFFFFFFF);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 6);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 0);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true, 17);
+	Page();
+	CHECK(list() && vanilla());
+	Param(true);
+	Page();
+	memory_writeU32(PG + 0x54, 0x1010ECF8);              // (Games & More's vtable)
+	CHECK(list() && vanilla());
+	Page();
+	memory_writeU32(PG + 0x1E8 + 4 * 3, 99);
+	CHECK(list() && memory_readU32(PG + 0x144) == 8);
+	memory_writeU32(0x102F7188, 0);                       // the param unreadable
+	Page();
+	CHECK(list() && vanilla());
+
+	// 3. the press (result 10, the buttons sent out): the page restarted in place (a new controller), no fade to undo, the window asked for,
+	// 0x0218AAA0's epilogue
+	Param(true);
+	Page();
+	CHECK(list());
+	Pressed(false);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218CBB0 && requests == 1 && calls.size() == 3 && Called(0, 0x029ACC74) && Called(1, 0x029AB9B8) &&
+		Called(2, VT_DC) && calls[1].second == PG);
+	CHECK(memory_readU32(PG + 0x138) == 0 && memory_readU32(PG + 0x228) != CTRL && memory_readU32(FADE + 8) == 0 &&
+		memory_readU32(PG + 0x144) == 9);
+	// the fade way (a page whose controller fades): the fade back in too
+	Pressed(true);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218CBB0 && requests == 2 && calls.size() == 4 && Called(3, 0x03023ACC) && memory_readU32(FADE + 8) == 0);
+	// Cemu's own request (Smash4Friends: MainWindow's timer takes it)
+	s_afRequest = Smash4Friends::RequestWindow;
+	Smash4Friends::TakeWindowRequest();
+	Pressed(false);
+	press(10);
+	CHECK(Smash4Friends::TakeWindowRequest() && !Smash4Friends::TakeWindowRequest());
+	s_afRequest = Request;
+
+	// 4. CEMU_SMASH4_FRIENDS=off: the same press (the menu as it was), no window, a note on screen
+	setenv("CEMU_SMASH4_FRIENDS", "off", 1);
+	g_notes.clear();
+	Pressed(false);
+	const uint32 req0 = requests;
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218CBB0 && requests == req0 && calls.size() == 3 && memory_readU32(PG + 0x138) == 0 &&
+		g_notes.size() == 1 && g_notes[0] == "Smash 4 friends are off (CEMU_SMASH4_FRIENDS=off)");
+	unsetenv("CEMU_SMASH4_FRIENDS");
+
+	// 5. the other results: the displaced cmplwi r5, 9 (unsigned) and on to the bgt; no call
+	struct { uint32 r; bool lt, gt, eq; } cmp[] = { { 3, true, false, false }, { 9, false, false, true }, { 12, false, true, false },
+		{ 0xFFFFFFFF, false, true, false } };
+	for (const auto& c : cmp)
+	{
+		Pressed(false);
+		press(c.r);
+		CHECK(cpu.instructionPointer == 0x0218AEB4 && calls.empty() && cpu.cr[0] == c.lt && cpu.cr[1] == c.gt && cpu.cr[2] == c.eq &&
+			cpu.cr[3] == cpu.xer_so);
+	}
+	// result 10 without our entry (the package's bin missing): the game's own (the switch's default)
+	Param(false);
+	Page();
+	CHECK(list());
+	Pressed(false);
+	const uint32 req1 = requests;
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218AEB4 && cpu.cr[1] == 1 && requests == req1 && calls.size() == 1 && Called(0, 0x029ACC74));
+	// no page shown
+	Param(true);
+	Page();
+	CHECK(list());
+	memory_writeU32(SEQ + 0x90, 0xFFFFFFFF);
+	Pressed(false);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218AEB4 && calls.empty());
+
+	// 6. off: CEMU_SMASH4_ADD_FRIEND=off, or a word not as read: no hook
+	for (const RbF2Word& w : s_afWords)
+		memory_writeU32(w.a, w.w);
+	setenv("CEMU_SMASH4_ADD_FRIEND", "off", 1);
+	AfInstall();
+	CHECK(!s_afOn && memory_readU32(AF_LIST_END) == AF_LIST_END_WORD && memory_readU32(AF_CASE) == AF_CASE_WORD);
+	unsetenv("CEMU_SMASH4_ADD_FRIEND");
+	memory_writeU32(0x029ABC80, 0x90CB014C);
+	AfInstall();
+	CHECK(!s_afOn && memory_readU32(AF_LIST_END) == AF_LIST_END_WORD && memory_readU32(AF_CASE) == AF_CASE_WORD);
+	memory_writeU32(0x029ABC80, 0x90CB0148);
+	// hooks off: the displaced instructions only
+	Param(true);
+	Page();
+	CHECK(list() && vanilla());
+	Pressed(false);
+	press(10);
+	CHECK(cpu.instructionPointer == 0x0218AEB4 && calls.empty() && requests == req1);
+
+	s_log.close();
+	const std::string all = ReadLogFile(lp);
+	CHECK(all.find(fmt::format("[af] 0214: install: the Online menu's Add Friend button (B1 0x02C8CE44: the 9th entry when ui_button_sequence.bin "
+		"has id 116; P1 0x0218AEB0: its result 10 opens the Smash 4 friends window, the menu stays; {} words as read, the same in the three exes)",
+		std::size(s_afWords))) != std::string::npos);
+	CHECK(all.find("[af] 0214: the Online menu's buttons (page 0x10683000): Add Friend added 9th (lm button 7, result 10, id 116; the friends "
+		"window on its press)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: 9 entries, not the vanilla 8") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: ui_button_sequence.bin has no id 116 (the Add Friend package isn't installed)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: page 2's group lists -1 9th, not 116") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: id 116's lm button 6 is entry 5's (id 18)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: id 116's lm button 0 (not 1 - 16)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: id 116's lm button 17 (not 1 - 16)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: not the Online page (vtable 0x1010ecf8)") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: entry 3's id 99, not 16") != std::string::npos);
+	CHECK(all.find("no Add Friend entry: the button param unreadable") != std::string::npos);
+	CHECK(all.find("[af] 0214: Add Friend pressed: page 2 restarted in place (0x029AB9B8); the Smash 4 friends window asked for; resumed at "
+		"0x0218cbb0 (no key, no page change)") != std::string::npos);
+	CHECK(all.find("[af] 0214: Add Friend pressed: page 2 restarted in place (0x029AB9B8), the fade back in (0x03023ACC); the Smash 4 friends "
+		"window asked for") != std::string::npos);
+	CHECK(all.find("[af] 0214: Add Friend pressed: page 2 restarted in place (0x029AB9B8); no window (CEMU_SMASH4_FRIENDS=off: a note on screen)")
+		!= std::string::npos);
+	CHECK(all.find("[af] 0214: result 10 on page 2 without the Add Friend entry (the page shown 5, its object 0x10683000): the game's own (nothing)")
+		!= std::string::npos);
+	CHECK(all.find("[af] 0214: the Online menu's Add Friend button off (CEMU_SMASH4_ADD_FRIEND=off): no hook") != std::string::npos);
+	CHECK(all.find("[af] 0214: the Online menu's Add Friend button NOT placed (this exe's code isn't the one read: 0x029abc80 is 0x90cb014c, "
+		"expected 0x90cb0148 (stw r6, 0x148(r11): the result))") != std::string::npos);
+	if (s_fail)
+		printf("%s\n", all.c_str());
+	s_afCall = AfCallGuest;
+	s_afRequest = Smash4Friends::RequestWindow;
+	s_afOn = false;
+	std::remove(lp.c_str());
+	printf("0214: the Online menu's Add Friend button: the 9th entry from the package's data (none without it, or with it wrong), its press "
+		"(the page restarted in place, the fade back in, the window asked for; FRIENDS=off: a note), the other results, the setting, the words\n");
+}
+
+// 0215: the settings preset (normal play needs no bat): F6's values but the role and the invite code, under the environment and
+// smash4_rollback.ini (an empty "NAME=" line: unset, not the preset's); off for a bat's run (CEMU_SMASH4_PROBE2_OFF in the environment or
+// the file), CEMU_SMASH4_PRESET=off and CEMU_SMASH4_FRIENDS=off (Friends off: no level 7, the Add Friend press does nothing)
+static void TestPreset0215()
+{
+	const int gd0 = s_gdMode.load(), fpEnv0 = s_fpEnvLevel.load();
+	const bool read0 = s_settingsRead.load();
+	const auto settings0 = s_settings;
+	auto resetStart = [] {
+		std::unique_lock _l(s_startSetMu);
+		s_startSetTaken = false;
+		s_startSettings.clear();
+		s_startSettingsFile.clear();
+	};
+	auto newRun = [&] {                                  // (a new Cemu run: the file as it starts, the decision again)
+		resetStart();
+		PresetResetForTests();
+		s_settings.clear();
+		s_settingsRead = false;
+		s_fpEnvLevel.store(-1);
+	};
+	auto str = [](const char* v) { return v ? std::string(v) : std::string("(null)"); };
+	std::error_code ec;
+	const fs::path ini = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0215_smash4_rollback.ini"));
+	const fs::path missing = fs::absolute(ActiveSettings::GetUserDataPath("rbtest_0215_no_settings_file.ini"));
+	fs::remove(missing, ec);
+	// the F6 bat's settings (as 0207's test reads them) and the environment cleared of them for this test
+	std::map<std::string, std::string> sets;
+	{
+		std::ifstream bf(fs::path(__FILE__).parent_path().parent_path() / "phase3" / "F6_host.bat");
+		CHECK(bf.is_open());
+		std::string line;
+		while (std::getline(bf, line))
+		{
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (line.rfind("set CEMU_SMASH4_", 0) != 0)
+				continue;
+			const std::string kv = line.substr(4);
+			const size_t eq = kv.find('=');
+			if (kv.substr(0, eq) != "CEMU_SMASH4_INI")
+				sets[kv.substr(0, eq)] = kv.substr(eq + 1);
+		}
+	}
+	std::map<std::string, std::string> envBefore;
+	std::vector<std::string> names;
+	for (const auto& [k, v] : sets)
+		names.push_back(k);
+	for (const char* n : { "CEMU_SMASH4_PRESET", "CEMU_SMASH4_FRIENDS", "CEMU_SMASH4_PROBE2_OFF" })
+		names.push_back(n);
+	for (const std::string& k : names)
+	{
+		if (const char* e = std::getenv(k.c_str()))
+			envBefore[k] = e;
+		unsetenv(k.c_str());
+	}
+	s_presetForce = -1;
+
+	// 1. normal play: no bat, no file: the preset; every non-empty F6 value but the role, nothing for the empty ones; the role unset
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	newRun();
+	size_t same = 0, empties = 0, presetCount = 0;
+	for (const auto& [k, v] : sets)
+	{
+		if (k == "CEMU_SMASH4_NET_FRIENDS_ROLE")
+		{
+			CHECK(Setting(k.c_str()) == nullptr && StartSetting(k.c_str()) == nullptr);
+			continue;
+		}
+		if (v.empty())
+		{
+			empties++;
+			if (Setting(k.c_str()) != nullptr)
+				printf("  0215: %s: %s (F6: empty)\n", k.c_str(), Setting(k.c_str()));
+			CHECK(Setting(k.c_str()) == nullptr);
+			continue;
+		}
+		if (str(Setting(k.c_str())) == v && str(StartSetting(k.c_str())) == v)
+			same++;
+		else
+			printf("  0215: %s: %s (F6: %s)\n", k.c_str(), str(Setting(k.c_str())).c_str(), v.c_str());
+	}
+	for (const auto& e : s_preset)
+		presetCount += sets.count(e.name) && sets[e.name] == e.value;
+	CHECK(PresetOn() && same == std::size(s_preset) && presetCount == std::size(s_preset) && std::size(s_preset) == 45 && empties >= 15);
+	CHECK(FriendsProbeLevel() == 7 && str(StartSettingValue("CEMU_SMASH4_RB_GPU_STALL_MS")) == "10000");
+	CHECK(Setting("CEMU_SMASH4_NET") == nullptr && Setting("CEMU_SMASH4_NET_FRIENDS_ROLE") == nullptr);
+	CHECK(!AfFriendsOff());
+	LoadSettingsFile();                                  // (the game's install: no file; the preset still)
+	CHECK(str(Setting("CEMU_SMASH4_CHECKSUM")) == "1" && str(Setting("CEMU_SMASH4_GAMEPLAY_VALUES")) == "60");
+	// 2. the file overrides (before the install: the file as Cemu started; at the install: the file again); an empty line: unset
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "# mine\nCEMU_SMASH4_NET_DELAY=3\nCEMU_SMASH4_CHECKSUM=\nset CEMU_SMASH4_NET_WINDOW=8\n";
+	}
+	setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+	newRun();
+	CHECK(PresetOn() && str(Setting("CEMU_SMASH4_NET_DELAY")) == "3" && Setting("CEMU_SMASH4_CHECKSUM") == nullptr &&
+		str(Setting("CEMU_SMASH4_NET_WINDOW")) == "8" && str(Setting("CEMU_SMASH4_ROOM_MATCH")) == "rollback");
+	CHECK(StartSetting("CEMU_SMASH4_CHECKSUM") == nullptr && str(StartSetting("CEMU_SMASH4_NET_DELAY")) == "3");
+	LoadSettingsFile();
+	CHECK(str(Setting("CEMU_SMASH4_NET_DELAY")) == "3" && Setting("CEMU_SMASH4_CHECKSUM") == nullptr && str(Setting("CEMU_SMASH4_NET_LATE")) == "on");
+	// 3. the environment over both
+	setenv("CEMU_SMASH4_NET_DELAY", "5", 1);
+	setenv("CEMU_SMASH4_RB_MARKER", "off", 1);
+	CHECK(str(Setting("CEMU_SMASH4_NET_DELAY")) == "5" && str(Setting("CEMU_SMASH4_RB_MARKER")) == "off");
+	unsetenv("CEMU_SMASH4_NET_DELAY");
+	unsetenv("CEMU_SMASH4_RB_MARKER");
+	// 4. a bat's run (the environment: every test bat sets CEMU_SMASH4_PROBE2_OFF): the bat's settings alone, as before 0215
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	setenv("CEMU_SMASH4_PROBE2_OFF", "1", 1);
+	newRun();
+	CHECK(!PresetOn() && Setting("CEMU_SMASH4_NET_FRIENDS_PROBE") == nullptr && FriendsProbeLevel() == 0 && Setting("CEMU_SMASH4_CHECKSUM") == nullptr);
+	CHECK(s_presetWhy.find("a bat's run") == 0);
+	unsetenv("CEMU_SMASH4_PROBE2_OFF");
+	// and the F6 Steam bats' run (their settings in the file, PROBE2_OFF among them): the file's alone
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "# F6 Steam run 1\nCEMU_SMASH4_PROBE2_OFF=1\nCEMU_SMASH4_NET_FRIENDS_PROBE=7\nCEMU_SMASH4_NET_FRIENDS_ROLE=join\n";
+	}
+	setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+	newRun();
+	CHECK(!PresetOn() && FriendsProbeLevel() == 7 && str(Setting("CEMU_SMASH4_NET_FRIENDS_ROLE")) == "join" && Setting("CEMU_SMASH4_CHECKSUM") == nullptr);
+	// 5. Friends off (the environment or the file): no preset: no level 7 (Cemu's own online mode), the Add Friend press does nothing
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	setenv("CEMU_SMASH4_FRIENDS", "off", 1);
+	newRun();
+	CHECK(!PresetOn() && FriendsProbeLevel() == 0 && Setting("CEMU_SMASH4_ROOM_MATCH") == nullptr && AfFriendsOff());
+	CHECK(s_presetWhy.find("CEMU_SMASH4_FRIENDS=off") == 0);
+	unsetenv("CEMU_SMASH4_FRIENDS");
+	{
+		std::ofstream fo(ini, std::ios::trunc);
+		fo << "CEMU_SMASH4_FRIENDS=0\n";
+	}
+	setenv("CEMU_SMASH4_INI", ini.string().c_str(), 1);
+	newRun();
+	CHECK(!PresetOn() && FriendsProbeLevel() == 0 && AfFriendsOff());
+	// 6. CEMU_SMASH4_PRESET=off: no preset, Friends as the rest says
+	setenv("CEMU_SMASH4_INI", missing.string().c_str(), 1);
+	setenv("CEMU_SMASH4_PRESET", "off", 1);
+	newRun();
+	CHECK(!PresetOn() && FriendsProbeLevel() == 0 && !AfFriendsOff());
+	unsetenv("CEMU_SMASH4_PRESET");
+	// 7. decided once per run: a later environment change doesn't flip it (Cemu's online mode was decided at its start)
+	newRun();
+	CHECK(PresetOn());
+	setenv("CEMU_SMASH4_PROBE2_OFF", "1", 1);
+	CHECK(PresetOn());
+	unsetenv("CEMU_SMASH4_PROBE2_OFF");
+
+	// back as the tests before found it
+	fs::remove(ini, ec);
+	unsetenv("CEMU_SMASH4_INI");
+	for (const auto& [k, v] : envBefore)
+		setenv(k.c_str(), v.c_str(), 1);
+	s_presetForce = 0;
+	PresetResetForTests();
+	resetStart();
+	s_settings = settings0;
+	s_settingsRead = read0;
+	s_gdMode = gd0;
+	s_fpEnvLevel.store(fpEnv0);
+	printf("0215: the settings preset: %zu of F6's values (not the role or the code; %zu empty ones none), under the environment and the "
+		"file (an empty line unset), off for a bat's run (environment or file), CEMU_SMASH4_PRESET=off and Friends off; decided once\n",
+		std::size(s_preset), empties);
+}
+
+// 0216: the friends' rooms (Friend Codes stage 2): N online friends in nn_fp's list (each its code's id, name, Mii, greeting, presence:
+// in a room to join with an invite code, full without one), the notifications per friend, the guest's Join from the list (its room joined
+// with the friend's code, the task waiting until the friend's hello, then 0183's given 1), the host's Create Room (its own room, its code
+// for the presence while it waits, a new one after its guest left), the guest's room closed once out of the friend's room; an F6 role
+// keeps 0183's room
+static void TestFriendRooms0216()
+{
+	const auto cfg0 = s_netCfg;
+	PPCInterpreter_t cpu{};
+	const std::string lp = ActiveSettings::GetUserDataPath("rbtest_0216_rooms.log").string();
+	if (s_log.is_open())
+		s_log.close();
+	s_log.open(lp, std::ios::trunc);
+	auto logText = [&] {
+		s_log.flush();
+		std::ifstream f(lp);
+		return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	};
+	auto has = [&](const std::string& what) { return logText().find(what) != std::string::npos; };
+	for (const char* v : { "CEMU_SMASH4_NET", "CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS", "CEMU_SMASH4_NET_FRIENDS_ROLE", "CEMU_SMASH4_ROOM_MATCH",
+		"CEMU_SMASH4_NET_TRANSPORT", "CEMU_SMASH4_NET_NAME" })
+		unsetenv(v);
+	setenv("CEMU_SMASH4_NET_FRIENDS_PROBE", "rooms", 1);
+	const int fpEnv0 = s_fpEnvLevel.load();
+	s_fpEnvLevel.store(-1);                              // (the level read again: rooms, 7)
+	const std::string ownCode = "0216A-0WNCD-TESTA-AAAAA";
+	const uint32 pid = Smash4Friends::PidOfCode(ownCode);
+	s_frWantedTest = 1;                                  // (a build without iroh: the mode forced, the rooms the test's)
+	s_frOwnCodeTest = ownCode;
+	s_fp3ProfDone = false;
+	CHECK(FriendsProbeMyPid() == pid && (pid >> 24) == 0x7E && s_fp3ProfNote.find("0216: from this player's Friend Code") == 0);
+	// the room stand-in: what was opened, its state, its code
+	struct Opened { bool host; std::string code; };
+	std::vector<Opened> opened;
+	Smash4Net::RoomState roomState = Smash4Net::RoomState::Off;
+	int roomSerial = 0, restarts = 0, closes = 0;
+	RbFrRoomTest rt;
+	rt.open = [&](bool host, const std::string& code, std::string& why) {
+		opened.push_back({ host, code });
+		roomSerial++;
+		roomState = host ? Smash4Net::RoomState::Waiting : Smash4Net::RoomState::Connecting;
+		return true;
+	};
+	rt.state = [&] { return roomState; };
+	rt.code = [&] { return roomState == Smash4Net::RoomState::Waiting || roomState == Smash4Net::RoomState::Connected ?
+		fmt::format("R00M-{}", roomSerial) : std::string(); };
+	rt.restart = [&](std::string& why) {
+		restarts++;
+		roomSerial++;
+		roomState = Smash4Net::RoomState::Waiting;
+		return true;
+	};
+	rt.close = [&] {
+		closes++;
+		roomState = Smash4Net::RoomState::Off;
+	};
+	s_frRoomTest = &rt;
+	{
+		std::unique_lock _f(s_frMu);
+		s_frHaveRoom = s_frRoomHost = false;
+		s_frGuestOutAt = s_frRestartAt = 0;
+	}
+	s_frJoinPid = 0;
+	// the friends service's list: Bob hosts (an invite code), Cara in Smash 4, Dan's room has its guest (no code), Eve offline
+	auto view = [&](const std::string& code, const char* name, int presence, const std::string& invite, bool online = true) {
+		Smash4Friends::FriendView v;
+		v.code = code;
+		v.tag = code.substr(0, 5);
+		v.name = name;
+		v.state = online ? Smash4Friends::FRIEND_ONLINE : Smash4Friends::FRIEND_OFFLINE;
+		v.presence = online ? presence : 0;
+		v.pid = online ? Smash4Friends::PidOfCode(code) : 0;
+		v.greeting16 = Smash4Friends::FromUtf8(std::string("Hello from ") + name);
+		v.greeting = std::string("Hello from ") + name;
+		v.profOk = true;
+		v.profByte = 2;
+		v.profWord = 0x0A0B0C0D;
+		v.miiOk = true;
+		for (int i = 0; i < 0x60; i++)
+			v.mii[i] = (uint8)(name[0] + i);
+		const uint16 crc = Smash4Friends::MiiCrc(v.mii);   // (a valid Mii, then named as the profile does)
+		v.mii[0x5E] = (uint8)(crc >> 8);
+		v.mii[0x5F] = (uint8)crc;
+		CHECK(Smash4Friends::PrepareMii(v.mii, Smash4Friends::FromUtf8(name)));
+		if (presence == Smash4Friends::PRESENCE_ROOM)
+		{
+			v.gameMode.assign(0x2C, 0);
+			v.gameMode[3] = 1;                           // (the join flags: in a room)
+			v.gameMode[0x18 + 4] = 1;                    // (the room's players)
+			v.invite = invite;
+		}
+		return v;
+	};
+	const std::string bobCode = "0216B-BOBCD-TESTB-BBBBB", caraCode = "0216C-CARAC-TESTC-CCCCC", danCode = "0216D-DANCD-TESTD-DDDDD";
+	const uint32 bob = Smash4Friends::PidOfCode(bobCode), cara = Smash4Friends::PidOfCode(caraCode), dan = Smash4Friends::PidOfCode(danCode);
+	CHECK(bob != cara && cara != dan && bob != dan && bob != pid);
+	s_frListTest = { view(bobCode, "Bob", Smash4Friends::PRESENCE_ROOM, "BOB-ROOM-CODE"), view(caraCode, "Cara", Smash4Friends::PRESENCE_GAME, ""),
+		view(danCode, "Dan", Smash4Friends::PRESENCE_ROOM, ""), view("0216E-EVECD-TESTE-EEEEE", "Eve", 0, "", false) };
+	s_frListTestOn = true;
+
+	// A. the settings: no role, Friends on: the friends' rooms; the room's matches on the rollback session, read as a host's until the game
+	// decides; the install: the link on the mux, no room; no room window
+	s_fp7MuxTest.reset();
+	s_fp7Call = Fp7Call;
+	s_fp7NoThread = true;
+	s_fp7OnCall = nullptr;
+	s_fp7Calls.clear();
+	auto other = std::make_unique<Fp7Other>(bob, "Bob", 0xD1D1);
+	s_fp7MuxTest = other->mine;
+	RbNetReadSettings();
+	CHECK(s_fpLevel == 7 && s_frOn && s_rmmNetOn && s_netCfg.kind == Smash4Net::Kind::Host && RbIroh());
+	CHECK(has("[rm] 0216: the room's matches on the rollback session with the role decided in the game"));
+	CHECK(NetplayRunForVsync());
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(s_fp7On && s_fp185On && s_fp6Pid == pid && opened.empty());
+	Smash4Probe::NetRoomPanelView pv;
+	CHECK(!NetRoomPanel(pv) && FriendsRoomsOn());
+	const uint32 net = 0x2F3A0000, gameId = 0x10110E00;
+	memory_writeU32(RB_FP3_LIBNET_PTR, net);
+	memory_writeU32(net + 0x24, gameId);
+
+	// B. N friends in nn_fp's list: the online ones (Eve not), each its code's id, its name, Mii, greeting; Bob in a room to join, Cara in
+	// Smash 4 (no room), Dan full
+	std::vector<Smash4Probe::FriendsProbeFakeFriend> fl;
+	CHECK(FriendsProbeFriends(fl) && fl.size() == 3);
+	auto find = [&](uint32 id) -> const Smash4Probe::FriendsProbeFakeFriend* {
+		for (const auto& f : fl)
+			if (f.pid == id)
+				return &f;
+		return nullptr;
+	};
+	const auto* fb = find(bob);
+	const auto* fc = find(cara);
+	const auto* fd = find(dan);
+	CHECK(fb && fc && fd && fl[0].pid == bob && fl[1].pid == cara && fl[2].pid == dan);
+	if (fb && fc && fd)
+	{
+		CHECK(fb->name == "Bob" && fb->accountId == fmt::format("np{:06x}", bob & 0xFFFFFF) && fb->relationship == 3 && fb->miiOk && fb->profOk &&
+			fb->greeting == u"Hello from Bob" && fb->profWord == 0x0A0B0C0D);
+		CHECK(RbFp185ListStatus(*fb, true, gameId) <= 1 && fb->hostPid == bob && fb->joinGameId == gameId);
+		CHECK(RbFp185ListStatus(*fc, true, gameId) == 0xB && fc->joinGameId == gameId);
+		CHECK(RbFp185ListStatus(*fd, true, gameId) == 2);
+		uint8 mii[0x60] = {};
+		CHECK(FriendsProbeFriendMiiOf(*fb, mii, 0x60) && mii[0x1A] == 'B' && mii[0x1C] == 'o' && mii[0x1E] == 'b' && mii[0] == 'B' &&
+			RbFp3MiiCrc(mii, 0x5E) == (uint16)((mii[0x5E] << 8) | mii[0x5F]));
+	}
+	// the row's greeting balloon: any friend's own
+	{
+		const uint32 row = 0x2F3C0000, rec = 0x2F3C0100;
+		memory_writeU32(row, cara);
+		memset(memory_base + rec, 0, 0x28);
+		cpu.gpr[30] = row;
+		cpu.gpr[31] = rec;
+		cpu.spr.LR = 0x02293FC4;
+		cpu.instructionPointer = RB_FP185_GREETING;
+		HLE_Fp185Greeting(&cpu);
+		std::u16string g;
+		for (uint32 i = 0; i < 0x11 && memory_readU16(rec + i * 2); i++)
+			g.push_back((char16_t)memory_readU16(rec + i * 2));
+		CHECK(cpu.gpr[3] == 1 && g == u"Hello from Cara" && memory_readU16(rec + 0x22) == 2 && memory_readU32(rec + 0x24) == 0x0A0B0C0D);
+	}
+	// the notifications: GetFriendList gave Bob and Cara: each told 6 (its presence), Dan 9 (added); then nothing until a change
+	FriendsProbeNotificationMask((1u << 6) | (1u << 9));
+	FriendsProbeListedPids({ bob, cara }, true);
+	auto notes = FriendsProbeTakeNotifications();
+	auto noteOf = [&](uint32 id) {
+		for (const auto& n : notes)
+			if (n.pid == id)
+				return (int)n.type;
+		return -1;
+	};
+	CHECK(notes.size() == 3 && noteOf(bob) == 6 && noteOf(cara) == 6 && noteOf(dan) == 9);
+	notes = FriendsProbeTakeNotifications();
+	CHECK(notes.empty());
+	s_frListTest[1] = view(caraCode, "Cara", Smash4Friends::PRESENCE_ROOM, "CARA-ROOM-CODE");   // Cara opens a room
+	s_frListTest.erase(s_frListTest.begin() + 2);                                                // Dan goes offline
+	notes = FriendsProbeTakeNotifications();
+	CHECK(notes.size() == 2 && noteOf(cara) == 6 && noteOf(dan) == 6 && noteOf(bob) == -1);
+	CHECK(FriendsProbeFriends(fl) && fl.size() == 2);
+
+	// C. the guest: Join on Bob's row: its room joined with the code from its presence (the room's matches: this PC the guest); the task
+	// waits ("running") until Bob's hello over the new link says it hosts; then 0183's Join given 1
+	Fp7ToMatching(cpu, 0x029DA0C4, bob);
+	CHECK(opened.size() == 1 && !opened[0].host && opened[0].code == "BOB-ROOM-CODE" && s_netCfg.kind == Smash4Net::Kind::Join);
+	CHECK(s_fpTasks[FP5_TASK2].pending && s_fpTasks[FP5_TASK2].forced == 0 && cpu.instructionPointer == RB_FP_TSTARTED && s_frJoinPid == bob);
+	CHECK(has(fmt::format("Join's TaskMatching (0x2f210000, the kind 5): this PC is the GUEST of 0x{:08x} (\"Bob\", found by the controller's "
+		"+0x404 / +0x408)", bob)));
+	CHECK(logText().find("BOB-ROOM-CODE") == std::string::npos);   // (an invite code is never logged)
+	FpUpdate(cpu, FP5_TASK2);
+	CHECK(cpu.gpr[3] == 0 && cpu.instructionPointer == RB_FP_TRESULT && s_fpTasks[FP5_TASK2].pending);
+	RbFrTick(s_fp7TestNow);
+	s_fp7TestNow += 5000;
+	RbFrTick(s_fp7TestNow);
+	CHECK(closes == 0);                                  // (a Join waiting: the guest's room kept)
+	roomState = Smash4Net::RoomState::Connected;
+	other->Hello(1, bob);
+	Fp7Pump(*other);
+	CHECK(s_fp7Alive && s_fp7Peer.hello && s_fp7Peer.pid == bob);
+	FpUpdate(cpu, FP5_TASK2);
+	CHECK(!s_fpTasks[FP5_TASK2].pending && s_fpTasks[FP5_TASK2].forced == 1 && cpu.gpr[3] == 1 && cpu.instructionPointer == RB_FP_TRESULT);
+	CHECK(s_fp6Room && s_fp7MyState == 2 && s_fp7RoomHost == bob && s_frJoinPid == 0 && memory_readU32(FP5_TASK2 + 0x74) == 1);
+	CHECK(has(fmt::format("the Join of 0x{:08x} given 1 after", bob)) && has("Join's TaskMatching (0x2f210000, the kind 5) given 1"));
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	Fp7Pump(*other);
+	CHECK(other->hellos.back().state == 2 && other->hellos.back().roomHost == bob && other->hellos.back().pid == pid);
+	// in the room: kept; out of it (TaskCleanup): the guest's room closed 2 s later (the host takes its next guest)
+	RbFrTick(s_fp7TestNow += 3000);
+	CHECK(closes == 0);
+	Fp5Task(FP5_TASK2, "TaskCleanup", 0x1019BA84);
+	Fp5Queue(cpu, FP5_TASK2, 0x0338C2A0, 0x029D9E00, 0x029DA700);
+	CHECK(!s_fp6Room && s_fp7MyState == 0);
+	FpStart(cpu, FP5_TASK2);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	RbFrTick(s_fp7TestNow += 100);
+	RbFrTick(s_fp7TestNow += 1000);
+	CHECK(closes == 0);
+	RbFrTick(s_fp7TestNow += 1500);
+	CHECK(closes == 1 && !s_frHaveRoom && has("this PC's connection to the friend's room closed (this PC is out of the friend's room)"));
+	// a Join whose room doesn't answer: 2 after 30 s (the game's "couldn't join"), its room closed
+	Fp7ToMatching(cpu, 0x029DA0C4, bob);
+	CHECK(opened.size() == 2 && s_fpTasks[FP5_TASK2].pending);
+	FpUpdate(cpu, FP5_TASK2);
+	CHECK(cpu.gpr[3] == 0);
+	s_fpTasks[FP5_TASK2].pendingT0 -= 31000;
+	FpUpdate(cpu, FP5_TASK2);
+	CHECK(!s_fpTasks[FP5_TASK2].pending && s_fpTasks[FP5_TASK2].forced == 2 && cpu.gpr[3] == 2 && closes == 2 && !s_fp6Room && s_frJoinPid == 0);
+	CHECK(has(fmt::format("the Join of 0x{:08x} ended with 2 (the game's \"couldn't join\"): its room didn't answer in 30 s", bob)));
+	FpEnd(cpu, FP5_TASK2, RB_FP_TERR);
+	// Join on Cara's row with no code in her presence (a full room): kept stopped with 2, no room opened
+	s_frListTest[1] = view(caraCode, "Cara", Smash4Friends::PRESENCE_ROOM, "");
+	Fp7ToMatching(cpu, 0x029DA0C4, cara);
+	CHECK(opened.size() == 2 && s_fpTasks[FP5_TASK2].forced == 2 && !s_fpTasks[FP5_TASK2].pending);
+	CHECK(has("kept stopped with 2: its room has a guest already"));
+	FpEnd(cpu, FP5_TASK2, RB_FP_TERR);
+
+	// D. the host: Create Room: a room of this PC's own (the role: the host), its code for the presence while it waits for a guest (none
+	// with a guest in it, none out of the game's room); the guest gone: a new room (a new code)
+	other = std::make_unique<Fp7Other>(cara, "Cara", 0xD2D2);
+	s_fp7MuxTest = other->mine;
+	Fp7Code();
+	Fp185Code();
+	RbFpInstall();
+	CHECK(FriendsRoomInvite().empty());
+	Fp7ToMatching(cpu, 0x029DA090);
+	CHECK(opened.size() == 3 && opened[2].host && s_netCfg.kind == Smash4Net::Kind::Host && s_fpTasks[FP5_TASK2].forced == 1 && s_fp7MyState == 1);
+	CHECK(has("Create Room: this PC HOSTS: a room link of its own opened"));
+	const std::string code1 = FriendsRoomInvite();
+	CHECK(code1 == fmt::format("R00M-{}", roomSerial) && logText().find(code1) == std::string::npos);
+	{
+		// the presence the friends window makes from it: in a room, the code (to mutual friends: friends_test.cpp)
+		std::vector<uint8_t> gm(0x2C, 0);
+		gm[3] = 1;
+		const Smash4Friends::Presence pr = Smash4Friends::MakeOwnPresence(true, gm, code1, true, 2, 7);
+		Smash4Friends::Presence back;
+		const auto blob = Smash4Friends::EncodePresence(pr);
+		CHECK(Smash4Friends::DecodePresence(blob.data(), blob.size(), back) && back.state == Smash4Friends::PRESENCE_ROOM && back.invite == code1 &&
+			back.profOk && back.profWord == 7);
+	}
+	FpUpdate(cpu, FP5_TASK2);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	// Create Room again with the room waiting: kept
+	Fp7ToMatching(cpu, 0x029DA090);
+	CHECK(opened.size() == 3 && has("Create Room: this PC's own room is kept (waiting"));
+	FpUpdate(cpu, FP5_TASK2);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	// the guest connects: no code given out
+	roomState = Smash4Net::RoomState::Connected;
+	CHECK(FriendsRoomInvite().empty());
+	other->Hello(2, pid);
+	Fp7Pump(*other);
+	CHECK(RbFp7Together());
+	// the guest's connection lost: a new room (a new code) after the restart pause; the link made again
+	roomState = Smash4Net::RoomState::Lost;
+	s_fp7TestNow += 4000;
+	RbFrTick(s_fp7TestNow);
+	CHECK(restarts == 1 && roomState == Smash4Net::RoomState::Waiting && FriendsRoomInvite() == fmt::format("R00M-{}", roomSerial) &&
+		FriendsRoomInvite() != code1 && !s_fp7Peer.hello);
+	CHECK(has("this PC's room was lost: a new one (the 1 time): a new invite code"));
+	RbFrTick(s_fp7TestNow + 100);
+	CHECK(restarts == 1);
+	// out of its own room (TaskCleanup): no code given out
+	Fp5Task(FP5_TASK2, "TaskCleanup", 0x1019BA84);
+	Fp5Queue(cpu, FP5_TASK2, 0x0338C2A0, 0x029D9E00, 0x029DA700);
+	FpStart(cpu, FP5_TASK2);
+	FpEnd(cpu, FP5_TASK2, RB_FP_TOK);
+	CHECK(s_fp7MyState == 0 && FriendsRoomInvite().empty());
+
+	// E. an F6 bat's role: 0183's room (no friends' rooms), as before
+	s_frWantedTest = -1;
+	setenv("CEMU_SMASH4_NET_FRIENDS_ROLE", "host", 1);
+	RbNetReadSettings();
+	CHECK(!s_frOn && s_rmmNetOn && s_netCfg.kind == Smash4Net::Kind::Host);
+	other->link.reset();                                 // (the other PC's link anew: its hello on this PC's link)
+	other->link = std::make_unique<Smash4Net::RoomLink>(other->theirs, Smash4Net::Mux::CH_ROOM, 0xD3D3);
+	other->Hello(0, 0);
+	Fp7Pump(*other, 8);
+	CHECK(FriendsProbeFriends(fl) && fl.size() == 1 && fl[0].pid == cara);   // (the one friend: the link's other PC, 0183's)
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_ROLE");
+	// and without iroh in the build (the tests'): no friends' rooms either (0183's "the role isn't host or join")
+	RbNetReadSettings();
+	CHECK(!s_frOn && !s_rmmNetOn);
+
+	s_frRoomTest = nullptr;
+	s_frListTestOn = false;
+	s_frListTest.clear();
+	s_frOwnCodeTest.clear();
+	s_frWantedTest = -1;
+	{
+		std::unique_lock _f(s_frMu);
+		s_frHaveRoom = s_frRoomHost = false;
+	}
+	s_fp3ProfDone = false;
+	s_fp7MuxTest.reset();
+	other.reset();
+	unsetenv("CEMU_SMASH4_NET_FRIENDS_PROBE");
+	s_fpEnvLevel.store(fpEnv0);
+	RbNetReadSettings();
+	s_netCfg = cfg0;
+	if (s_fail)
+		printf("%s\n", logText().c_str());
+	std::remove(lp.c_str());
+	printf("0216: the friends' rooms: 3 of 4 friends in nn_fp's list (ids from their codes, names, Miis, greetings; in a room to join / in Smash "
+		"4 / full), the notifications per friend, Join from the list (the friend's room with its code, waiting, then given 1; 2 after 30 s; "
+		"none for a full room), Create Room (its own room, its code while waiting, a new one after its guest left), the guest's room closed "
+		"out of the room; an F6 role as before\n");
+}
+
 int main()
 {
 	memory_base = (uint8*)mmap(nullptr, 0x100000000ull, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	if (memory_base == MAP_FAILED)
 		return 2;
 	setenv("CEMU_SMASH4_NET_CLOCK", "off", 1);          // 0186: the tests before TestNetClock0186 as they were made (no clock thread)
+	s_presetForce = 0;                                   // 0215: the tests before TestPreset0215 as they were made (no settings preset)
 	TestSpans();
 	TestStore();                                         // 0110: the delta store only (the full store removed)
 	TestTags();
@@ -32680,6 +33499,9 @@ int main()
 	TestMusic0209();                                     // 0209
 	TestHitLog0211();                                    // 0211
 	TestOwnClock0212();                                  // 0212
+	TestAddFriend0214();                                 // 0214
+	TestPreset0215();                                    // 0215
+	TestFriendRooms0216();                               // 0216
 	printf(s_fail ? "%d FAILED\n" : "all passed\n", s_fail);
 	return s_fail ? 1 : 0;
 }

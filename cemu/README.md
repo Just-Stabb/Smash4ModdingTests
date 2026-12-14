@@ -332,9 +332,14 @@ Phase 1 of the rollback plan (`docs/rollback-netplay.md`, "Phase 1"). The user's
 `settings file ...` line says which file was read. Example: `cemu/smash4_rollback.ini.example` (it's in the
 build's artifact too). 0207: the settings read before the game starts (the With Friends level, the GPU settings, the write-watch) come
 from the file as it was when Cemu started, and a setting read before the game's install takes that file too (section "0207").
+0215: under both, **the preset** (the F6 bats' values without the role and the invite code; section "0215"): a setting neither the
+environment nor the file gives takes the preset's value; a file line with no value (`NAME=`) unsets it (no preset value).
 
 | setting | what |
 |---|---|
+| `CEMU_SMASH4_FRIENDS` | 0213 / 0215: `off` turns Friend Codes off (no friends service, no key made) **and** the preset (every setting then the environment's and the file's alone, as before 0215). On by default. |
+| `CEMU_SMASH4_PRESET` | 0215: `off` keeps Friends on but leaves the preset out (the settings as before 0215). The preset is also off for a bat's run: `CEMU_SMASH4_PROBE2_OFF` set in the environment or the file (every F bat sets it). Decided once at Cemu's start (`[0215]` in the probe log). |
+| the preset (0215) | the 45 values, by default when Friends are on: `PROBE2_OFF=1`, `HASH_EVERY=0`, `NET_FRIENDS_PROBE=7` (`_TIMEOUT=45`, `_TASKS=stop`, `_IDLE=30`), `NET_IROH_PATH=auto`, `NET_IROH_DISCOVERY=on`, `NET_IROH_PORTMAP=on`, `ROOM_MATCH=rollback`, `CHECKSUM=1`, `REGIONS=rng:0x105759C0:0x40`, `CHECKSUM_BLOCKS=0`, `DUMP_GAMEPLAY=1`, `GAMEPLAY_VALUES=60`, `RB_ATTRIB_AT=120`, `RB_EFFECTS=rewind`, `NET_PADS=remap`, `NET_LOCAL_PAD` / `NET_OTHER_PAD` / `NET_VIRTUAL_PAD` / `NET_RESULTS=auto`, `NET_SUDDEN_DEATH=session`, `NET_SD_FROM=60`, `NET_TAG=input`, `NET_COUNTDOWN=free`, `NET_HOLD_MS=750`, `NET_DELAY=auto`, `NET_WINDOW=6`, `NET_LATE=on`, the RB guards (`RB_BONEBUF_GUARD` / `_SCAN=on`, `RB_BONE_REDO` / `RB_FACE_WAIT=count`, `RB_TEARDOWN_GUARD` / `RB_QUARANTINE=on`, `RB_QUARANTINE_MB=16`, `RB_FACE_GPU=on`, `RB_CM_KEEP=0`, `RB_LAST_RENDER=0`, `RB_CM_GUARD=1`, `RB_CM_RETIRE_FIX=on`, `RB_MARKER=on`), `GPU_IB_GUARD=on`, `RB_GPU_STALL_MS=10000` (each `CEMU_SMASH4_...`) |
 | `CEMU_SMASH4_SEED`, `CEMU_SMASH4_CLOCKSEED` | the battle seed (RNG instance 0) and the clock seed (RNG instance 1, our biome / monster picks), as 0001 |
 | `CEMU_SMASH4_DET` | `1` turns the determinism features on without a tape or checksums; `0` keeps them off even with them |
 | `CEMU_SMASH4_TAPE` | `record` or `replay` |
@@ -11011,6 +11016,129 @@ Checked here (0213):
 - built-from-commit c37d22d; patches-applied ends with 0213 (112 patches); the kit's 277 files are 0209's list, the bats match the
   repo and 0209's, the guide is the repo's (section 6g added). Not yet played on two PCs; the Friends window's first compile was
   this CI build.
+
+### 0214: the Online menu's Add Friend button (opens Cemu's Smash 4 friends window; docs/friend-codes.md 7)
+
+The user: a fourth button, "Add Friend", directly below Internet Options in the Online menu (which shows With Friends, Share,
+Internet Options), with a "+" icon; pressing it opens Cemu's "Smash 4 friends" window (0213) and the game stays on the menu.
+
+The button is two parts:
+- **Data**, made from the user's own files by `tools/add_friend_button.py WIFI_LM MENU_MSBT BUTTON_SEQ OUT` (each input checked by its
+  sha1; the package goes to the user, never into this repository): `wifi.lm`'s btn_07 becomes a copy of Internet Options' button one row
+  below it (562, 796), its title the text field `MmenWifi_8$3` and its icon a "+" made of two quads that sample the button plate's own
+  opaque texel (no texture changed); `menu.msbt` gets `MmenWifi_8` "Add Friend" and its help line `MmenWifi_8h`;
+  `ui_button_sequence.bin` gets entry **116** (115 is the user's Smash Run) `[116, 8, 1, 1, 0, 0, 7, -1, 0 x 6]` and page 2's list
+  gets it 9th.
+- **Cemu** (`Smash4AddFriend.inl`, included by `Smash4Probe.cpp`; installed in all three of `Install`'s branches):
+  - **B1 0x02C8CE44** (`li r3, 0x34`, after the Online page builder 0x02C8CD40's last entry): on page 2 (vtable 0x1010F20C) with the 8
+    vanilla entries, when the button param (`[[0x102F7188] + 0x24]`) has id 116 (an lm button 1 - 16 no other entry uses) and page 2's
+    group lists it 9th, the 9th entry is written into the page's arrays (button, enabled 1, result 10, shown 1, id 116; count 9).
+    0x029ABC98 isn't called for it: its enabled flag (0x02946220) is 0 for an id the game doesn't know.
+  - **P1 0x0218AEB0** (`cmplwi r5, 9`, page 2's switch in 0x0218AAA0): result 10 with that entry restarts the page in place
+    (0x029AB9B8: a new button controller, the buttons back in, the cursor on the pressed button, the same menu BGM), undoes a fade to
+    black if the press made one (0x03023ACC), resumes at the epilogue 0x0218CBB0 (no key, no page change: 0170's undo of a cancelled
+    Online press does the same) and calls `Smash4Friends::RequestWindow()` (MainWindow's 500 ms timer opens the window). Other results:
+    the displaced `cmplwi` and on.
+  - `CEMU_SMASH4_FRIENDS=off`: the button stays and does nothing (the same restart, no window) but a note on screen, "Smash 4 friends
+    are off (CEMU_SMASH4_FRIENDS=off)". `CEMU_SMASH4_ADD_FRIEND=off`: no hook (the art then stays as an inert button).
+  - The words (`s_afWords`, 69: the builder's end, 0x029ABC68's stores, the param's path and its maps' walk, the press's path, the
+    dispatcher's page 2 and switch, the epilogue, the page getter / start, the fade in) are the same in cross_f v288, be400445 and
+    e809477c, none at a relocation (`rpx_reloc_at.py`: two ADDR16 halves of 0x102F7188 to $DATA, no import); all or none are placed, so
+    another game or another exe gets no hook. Menus only: no battle code, no cave, no new writable data (the page's own arrays in the
+    game's heap). The hello stays 0101-0206.
+
+Checked here (0214):
+- `tools/add_friend_button_test.py` on the user's three files (all passed): the movie parses and rebuilds byte for byte, the root
+  stays the last character and F00D's counts follow, btn_07 is the copy at (562, 796) with the text field and the "+", every other tag
+  as before; the msbt's 9883 old labels kept and 2 added; the bin changes only by entry 116 and page 2's count / 9th id; two builds are
+  byte-identical; a file with another sha1 is refused. `tools/lm_render.py` (new `--msbt` / `--outline`: bound text fields drawn with
+  their msbt text, shapes without their atlas outlined) renders the Online page.
+- `rollback_store_test` (TestAddFriend0214, `Smash4Friends.cpp` now included): B1 on a modelled Online page and param (the 9th entry;
+  none with no id 116, a missing 9th group id, a used or bad lm button, another page, other entries, an unreadable param, a second
+  build); P1 (the restart, the fade undone, the window's request taken by `Smash4Friends::TakeWindowRequest`, FRIENDS=off's note, the
+  cmplwi for other results, no entry, no page); the setting and a changed word place no hook. All passed.
+- `check_gameplay_sites.py`: 0 of 3403 sites differ in the three exes; `check_loaded_words.py`: 0 ERROR.
+- Not seen here (the user's game): the text field's exact place and size, the "+"'s look, the cursor reaching btn_07, the restart's look
+  and the window opening.
+
+### 0215: the settings preset (the F6 bats' values as Cemu's defaults; docs/friend-codes.md 8)
+
+The user: "The point of the Friend system is to eliminate the need of multiple bats" and "I'm fine with having test bats, but not
+for normal play. Logs should still be able to be gotten from normal play in case something comes up."
+
+- **A third layer** under the environment and `smash4_rollback.ini`: `Setting` (0105) and `StartSetting` (0207) take the preset's value
+  when neither gives one. The preset is F6_host.bat's / F6_join.bat's 45 set values without the role (`NET_FRIENDS_ROLE`) and the
+  invite code (the list: the settings table, "the preset (0215)"); the 19 settings F6 empties (`set X=`) are none in the preset.
+- **A bat or the file still wins**: a value in the environment or the file is taken as before; a file line with no value (`NAME=`)
+  now unsets that setting (no preset value under it), as `set NAME=` does in a bat.
+- **Off** (the settings exactly as before 0215) when `CEMU_SMASH4_FRIENDS=off`, `CEMU_SMASH4_PRESET=off`, or `CEMU_SMASH4_PROBE2_OFF`
+  is set in the environment or the file: every F bat sets it (the Steam F6 bats write it into the file), so every test bat keeps
+  working unchanged. Decided once, when Cemu's paths are known; the install logs `0215: the settings preset: on (45 values ...)` or
+  `off (why)`.
+- **Level 7 by default**: the preset's `NET_FRIENDS_PROBE=7` makes Cemu offline for every game (as F6 does), so nothing ever reaches
+  Nintendo or Pretendo; nobody needs online files.
+- **The logging cost, measured** (the user's F6 logs, about one million battle frames, the probe's per-600-frame timing lines): the
+  checksums cost 0.057 ms a frame on average (0.34 % of 16.67 ms; the G checksum about 0.037 ms, GekkoNet's about 0.048 ms); the
+  600-frame windows' worst frame: median 0.16 ms, 95th percentile 0.4 ms; 5 of 1728 windows had a frame over 1 ms (the worst 7.55 ms,
+  with that frame's other work). Negligible: the preset keeps F6's rate, `CHECKSUM=1` (every frame) and `GAMEPLAY_VALUES=60`, so a
+  desync in normal play is caught at its frame and its logs are kept (0213's sessions, Save logs).
+- No hook, no exe change, no input delay (the values are F6's, `NET_DELAY=auto` included).
+
+### 0216: Friend Codes stage 2 (the friends in the game's With Friends list, the roles decided in game; docs/friend-codes.md 8)
+
+The user: no Host / Join window and no typed code; whoever presses Create Room hosts, whoever joins a friend's room from the list is
+the guest; the rules stay with the host (0177 / 0205, unchanged); no added input delay; two-player F6 rooms as before.
+
+- **Friends' rooms mode** (`RbFrWanted`): level 7, iroh in the build, no `CEMU_SMASH4_NET_FRIENDS_ROLE`, Friends not off.
+  `RmmRoomNetRole` then sets up the rollback session with the role still open (`[rm] 0216: ...`) and the run's mux opens with no
+  room (`[fp] 0216: the room link on the run's mux with no room yet`); F6's room window (`NetRoomPanel`) isn't shown.
+- **Create Room** (TaskMatching kind 3 at 0172's hooks): this PC hosts: its own iroh room (`IrohRoom::Start`), a fresh room link on
+  the mux, `Create Room: this PC HOSTS ...` in the log. `FriendsRoomInvite()` gives the room's one-time invite code while this PC is in
+  its own room and the room waits for a guest; the Friends window's presence (`MakeOwnPresence`) carries it to mutual friends only. A
+  room lost or failed before a guest is in is made again (`RbFrTick`: a new code).
+- **Join** (kind 5): the friend record the game hands (the controller's +0x404 / +0x408, copied by 0x029DAEB8 from the Join at
+  0x0217F114) names the friend; its presence's code is joined (`IrohRoom::Join`). The task is held (the result hook 0x033A8F44 given
+  r3 = 0: still running, no state change) until the room connects, then given 1 exactly as F6's join (`RbFp7JoinGive`, moved out of
+  `RbFp6Matching` unchanged), or 2 ("couldn't join") when it failed, was lost or 30 s passed; a friend in a room without a code (its
+  guest is in) gets 2 at once. The guest's room closes 2 s after this PC is out of the game's room.
+- **The list holds N friends** (`iosu_fpd`'s nn_fp answers): every online mutual friend (`Smash4Friends::GlobalOnlineFriends`) plus,
+  while it is up, the room link's other PC (which keeps the service's Mii / greeting / code): the id `PidOfCode(code)` (0x7E + 24 bits
+  of FNV-1a; this player's own id is its code's, so the host's station id is the guest's list's friend), the name, the Mii (renamed,
+  CRC fixed), the greeting from the friend's save as the comment (`ProbeFriendComment`) and 0185's balloon (`HLE_Fp185Greeting` finds
+  any listed friend), and the presence: in Smash 4, in a room with a code (joinable: 0183 / 0185's GameMode), in a room without one
+  (full). `GetFriendList` answers from `startIndex` up to `maxCount`. Notifications per friend (6 online / 9 presence / 6 offline).
+- **Pending adds, a count only**: the friends service counts the codes that connected while not in the list (`S4fStatus.incoming`,
+  was `reserved`; at most 1000 remembered); the window's status line and `smash4_friends.log` say "N players added your Friend
+  Code: add theirs to see each other". The service's status is now read once per view, so a player with no friend yet sees it.
+- **Presence v2** (`"S4R", 2`): the invite code (Crockford base32 and dashes, at most 100) and the save profile's balloon extras after
+  v1's fields; v1 blobs still decode. **The key** is made at Cemu's start (`Options.makeKey`, Friends on by default), and the game's
+  start reads the same code (`CodeOfKey`, one lock for both).
+- **Unchanged**: an F6 bat's role (0183's room, one friend: the link's other PC), builds without iroh, F2 - F5, the hello
+  (0101-0206), the room's matches and rules (0177 / 0205), the gameplay code. **No new hook and no exe change**: every word used is
+  0172 - 0207's. `check_gameplay_sites.py` gains five words (no hook): the list's Join 0x0217F114 and 0x029DAEB8's loads / stores of
+  the friend record into the controller's +0x404 / +0x408 (the same in the three exes).
+
+Checked here (0215 - 0216):
+- `rollback_store_test`: TestPreset0215 (F6_host.bat's own lines parsed: the 45 values match the preset, its 19 empty ones none; the
+  file over the preset, an empty line unsetting, the environment over both, `PROBE2_OFF` in the environment or a Steam bat's file,
+  `CEMU_SMASH4_FRIENDS=off` in either, `CEMU_SMASH4_PRESET=off`, decided once) and TestFriendRooms0216 (four friends: in a room with
+  a code, in Smash 4, in a full room, offline: three in nn_fp's list with their ids, names, Miis, greetings, statuses and join
+  fields, the notifications per friend; Join: the friend's code joined, the task held then given 1, 2 after 30 s, 2 at once for a
+  full room, the guest's room closed 2 s out of the game's room; Create Room: the host's room, its code while waiting (through the
+  presence blob), none with a guest, a new room and code after a loss, none out of the room; an F6 role as before; no iroh as
+  before). The earlier tests run with the preset off (`s_presetForce = 0`), as a bat's run. All passed.
+- `run_friends_test.sh` (also `RB_TEST_ASAN=1`): presence v2 (the code, the extras, a bad character refused, a v1 blob read, a code
+  kept only in a room), `MakeOwnPresence`, `PidOfCode`, `IncomingLine`; three players over the local relay: A hosts with its code in
+  its presence; B (mutual) gets the code with A's id, greeting and extras, and `OnlineFriends`; C (added A, not added back) gets
+  nothing of A's while A, with no friend yet and then with B, counts one pending add; A adds C: C gets the code, the count 0; the
+  code dropped once the guest is in; the key made by the poll with Friends on, none with Friends off. 0 failures.
+- `cargo test --release --locked` (tools/iroh_spike): `tests/friends.rs` checks the incoming count (one per player however often it
+  dials, a friend out of it).
+- `check_gameplay_sites.py`: 0 of 3408 sites differ in the three exes; `check_loaded_words.py`: 0 ERROR. `iosu_fpd.cpp` and the
+  probe syntax-checked with `-Wall` (no new warning); the wx window's change read for MSVC (not built here).
+- Needs two PCs: Create Room's room and the Join from the list over n0's relays between two homes; the game's Join handing the
+  friend record at +0x404 as modelled; the list's N friends with Miis and greetings on screen; a lost room's restart; the guest's room
+  closing after leaving; Friends on by default from a plain start (no bat, no ini) and from Steam.
 
 ## Updating the base
 

@@ -84,11 +84,13 @@ fn mutual_presence_removal_and_restart() {
     wait_for("A sees B pending", 20, || state(&a, &cb) == Some(FriendState::Pending));
     assert_eq!(info(&a, &cb).unwrap().reason, close::NOT_ADDED as i32);
     assert!(b.status().refused >= 1);
+    assert_eq!(b.status().incoming, 1, "0216: one player added B's code (however often A asked)");
     assert_eq!(b.friend_count(), 0);
     assert_eq!(info(&a, &cb).unwrap().profile_len, 0, "nothing of B's reaches A before B adds A");
 
-    // B adds A: both online, each with the other's profile and presence
+    // B adds A: both online, each with the other's profile and presence; A leaves B's incoming count
     assert_eq!(b.add(&ca), err::OK);
+    assert_eq!(b.status().incoming, 0);
     wait_for("both online", 20, || state(&a, &cb) == Some(FriendState::Online) && state(&b, &ca) == Some(FriendState::Online));
     wait_for("the blobs", 10, || {
         blob(&info(&a, &cb).unwrap()) == (b"B online".to_vec(), b"B's profile".to_vec())
@@ -108,6 +110,7 @@ fn mutual_presence_removal_and_restart() {
     assert_eq!(c.add(&ca), err::OK);
     wait_for("C sees A pending", 20, || state(&c, &ca) == Some(FriendState::Pending));
     assert!(a.status().refused > refused_before);
+    assert_eq!(a.status().incoming, 1, "0216: C counted once, B (a friend now) not");
     assert_eq!(a.friend_count(), 1);
     assert_eq!(info(&c, &ca).unwrap().profile_len, 0);
     assert_eq!(info(&c, &ca).unwrap().presence_len, 0);

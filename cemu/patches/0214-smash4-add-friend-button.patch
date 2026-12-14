@@ -1,0 +1,410 @@
+diff --git a/src/Cafe/CMakeLists.txt b/src/Cafe/CMakeLists.txt
+index fe41189e..4fee736a 100644
+--- a/src/Cafe/CMakeLists.txt
++++ b/src/Cafe/CMakeLists.txt
+@@ -30,6 +30,7 @@ add_library(CemuCafe
+   Smash4/Smash4RoomMatch.h
+   Smash4/Smash4Stages.inl
+   Smash4/Smash4Music.inl
++  Smash4/Smash4AddFriend.inl
+   Smash4/Smash4Net.cpp
+   Smash4/Smash4Net.h
+   Smash4/Smash4NetName.cpp
+diff --git a/src/Cafe/Smash4/Smash4AddFriend.inl b/src/Cafe/Smash4/Smash4AddFriend.inl
+new file mode 100644
+index 00000000..b1153833
+--- /dev/null
++++ b/src/Cafe/Smash4/Smash4AddFriend.inl
+@@ -0,0 +1,344 @@
++// patch 0214: the Online menu's Add Friend button (docs/friend-codes.md 7, stage 1b). Included by Smash4Probe.cpp inside namespace
++// Smash4Probe, after 0193's keyboard filter (HookExact, RbNgWordsOk, RbFp4Mapped, RbPcScope).
++//
++// The button itself is data (tools/add_friend_button.py, made from the user's own files): wifi.lm's btn_07 (a copy of Internet Options'
++// button, one row below it, a "+" icon and the text field MmenWifi_8$3), menu.msbt's MmenWifi_8 / 8h, and ui_button_sequence.bin's
++// group-1 entry 116 [116, 8, 1, 1, 0, 0, 7, -1, 0 x 6] (msbt 8, lm button 7, not leaving the scene, no filter) listed 9th in page 2's
++// (MmenWifi_) ids. The game builds each page's buttons in code, so the entry also needs adding there, and its press needs a meaning:
++//
++// What the code does (read in cross_f v288, be400445 and e809477c: every word below the same in all three, none at a relocation;
++// tools/rollback/check_gameplay_sites.py's 0214 sites):
++//  - The Online menu is MenuButtonSequenceScene's page 2 (vtable 0x1010F20C, its vt +0xCC 0x02C8D884 returns 2). Its builder 0x02C8CD40
++//    (vt +0x2C; r30 the page throughout) calls 0x029ABC98(page, id, result, variant) for ids 13 - 20 (results 3 - 9) and then, at
++//    0x02C8CE44, allocates something else (li r3, 0x34). 0x029ABC98 looks the id up in the param (D = [[0x102F7188] + 0x24]: the id map
++//    D +0x60 (a Dinkumware tree: [map +4] the head, [head +4] the root; a node's +0 left, +8 right, +0xC key, +0x10 the record index,
++//    +0x15 nil), the records [D +0xC], 0x24 each: +0x15 the lm button (s8)) and appends with 0x029ABC68's stores: +0x188 the button,
++//    +0x1C8 enabled (u8), +0x148 the result, +0x1D8 shown (u8), +0x1E8 the id (16 slots), the count at +0x144. Its enabled flag comes from
++//    0x02946220, a table of the ids the game knows (0 for an id past it): written as 1 here.
++//  - A press: the page update (0x029ABDF0, through vt +0x5C 0x02C8CFF4) asks 0x0299F51C whether the button leaves the scene (page 2's
++//    group record: the group map D +0x6C (key [controller +0x70] = vt +0xCC = 2), the records [D +0x34], 0x8C each, the ids at +0x60 by
++//    the cursor's index -> the id's record +0x10 == 1); entry 116 doesn't, so the page's buttons go out (vt +0xDC(0), as any page
++//    change's) and +0x138 = the result. 0x029AD320 then calls MenuButtonSequenceScene's dispatcher 0x0218AAA0 (its vt +0xCC; r31 the
++//    sequence) for the page shown ([sequence +0x90]) with that page's vt +0xCC (2) and its +0x138; the page jump table 0x0218AAE8 goes to
++//    page 2's case 0x0218AEB0 `cmplwi r5, 9` (jump table 0x0218AED0; above 9 -> 0x0218CBB0, the epilogue: nothing happens and the
++//    buttons would stay out).
++//
++// So two hooks:
++//  - B1 0x02C8CE44 (the displaced li r3, 0x34): on page 2 (its vtable) with the 8 vanilla entries (ids 13 - 20), when the param has id 116
++//    (its record's id 116, its lm button 1 - 16 and used by no other entry) and page 2's group lists it 9th: the 9th entry (that button,
++//    enabled, result 10 (page 2's switch has none), shown, id 116). Without the data (an unmodded ui_button_sequence.bin): nothing added.
++//  - P1 0x0218AEB0 (the displaced cmplwi r5, 9): result 10 on page 2 with our entry: the page restarted in place (0x029AB9B8: +0x138 = 0,
++//    vt +0xDC(1): a new controller, the buttons in, its cursor the page's vt +0xD4: the index 0x029ABBE8 stored at the press; then the
++//    menu BGM's request, the one already playing: 0170's undo uses the same start), the screen fade back in if it was out (0x03023ACC:
++//    only when the press took the fade way), then 0x0218AAA0's epilogue 0x0218CBB0 (no key, no page change); then the friends window
++//    asked for (Smash4Friends::RequestWindow: MainWindow's timer opens Cemu's "Smash 4 friends" window within half a second; the game
++//    stays on the menu). CEMU_SMASH4_FRIENDS=off: the same press, no window, a note on screen (the button stays: it does nothing else).
++// Menus only: no battle code, no cave, the page's own arrays in the game's heap; CEMU_SMASH4_ADD_FRIEND=off places neither hook.
++constexpr uint32 AF_LIST_END = 0x02C8CE44, AF_LIST_END_WORD = 0x38600034;   // li r3, 0x34
++constexpr uint32 AF_CASE = 0x0218AEB0, AF_CASE_WORD = 0x28050009;           // cmplwi r5, 9
++constexpr uint32 AF_CASE_END = 0x0218CBB0;                                  // 0x0218AAA0's epilogue
++constexpr uint32 AF_PAGE_VT = 0x1010F20C, AF_PARAM_PTR = 0x102F7188, AF_FADE_PTR = 0x102F704C;
++constexpr uint32 AF_PAGE_GET = 0x029ACC74, AF_PAGE_START = 0x029AB9B8, AF_FADE_IN = 0x03023ACC;
++constexpr uint32 AF_ID = 116, AF_RESULT = 10, AF_PAGE = 2, AF_SLOT = 8, AF_FIRST_ID = 13;
++constexpr uint32 AF_N_COUNT = 0x144, AF_N_BUTTON = 0x188, AF_N_ENABLED = 0x1C8, AF_N_RESULT = 0x148, AF_N_SHOWN = 0x1D8, AF_N_ID = 0x1E8;
++static const RbF2Word s_afWords[] = {
++	{ 0x02C8CD4C, 0x7C7E1B78, "mr r30, r3: the builder's page (page 2's vt +0x2C 0x02C8CD40)" },
++	{ 0x02C8CE30, 0x38A00009, "li r5, 9: the last entry's result" },
++	{ 0x02C8CE34, 0x38800014, "li r4, 0x14: the last entry's id (20)" },
++	{ 0x02C8CE3C, 0x7FC3F378, "mr r3, r30" },
++	{ 0x02C8CE40, 0x4BD1EE59, "bl 0x29abc98: the last entry appended" },
++	{ 0x02C8CE44, 0x38600034, "li r3, 0x34: after the entries (HOOK B1, AF_LIST_END)" },
++	{ 0x02C8CE48, 0x486E7731, "bl 0x3374578: the builder goes on" },
++	{ 0x02C8D884, 0x38600002, "li r3, 2: page 2's vt +0xCC (its index, its group's key)" },
++	{ 0x029ABC68, 0x81430144, "lwz r10, 0x144(r3): 0x029ABC68's count" },
++	{ 0x029ABC78, 0x908B0188, "stw r4, 0x188(r11): the button" },
++	{ 0x029ABC7C, 0x98AC01C8, "stb r5, 0x1c8(r12): enabled" },
++	{ 0x029ABC80, 0x90CB0148, "stw r6, 0x148(r11): the result" },
++	{ 0x029ABC84, 0x98EC01D8, "stb r7, 0x1d8(r12): shown" },
++	{ 0x029ABC8C, 0x910B01E8, "stw r8, 0x1e8(r11): the id" },
++	{ 0x029ABC90, 0x91830144, "stw r12, 0x144(r3): the count + 1" },
++	{ 0x029ABCB8, 0x3C60102F, "lis r3, 0x102f: the param [0x102F7188]" },
++	{ 0x029ABCBC, 0x80637188, "lwz r3, 0x7188(r3)" },
++	{ 0x030A0F64, 0x38630024, "addi r3, r3, 0x24: its button data" },
++	{ 0x0293AFC8, 0x83E30000, "lwz r31, 0(r3): D" },
++	{ 0x0293AFD8, 0x387F0060, "addi r3, r31, 0x60: the id map" },
++	{ 0x0293AFE4, 0x819F0064, "lwz r12, 0x64(r31): its head (not found)" },
++	{ 0x0293B000, 0x39830010, "addi r12, r3, 0x10: a node's record index" },
++	{ 0x0293B008, 0x1D6C0024, "mulli r11, r12, 0x24: 0x24 a record" },
++	{ 0x0293B00C, 0x819F000C, "lwz r12, 0xc(r31): the records" },
++	{ 0x0293B014, 0x886C0015, "lbz r3, 0x15(r12): the lm button" },
++	{ 0x0218D08C, 0x80630004, "lwz r3, 4(r3): the map's head" },
++	{ 0x0218D090, 0x81430004, "lwz r10, 4(r3): its root" },
++	{ 0x0218D094, 0x892A0015, "lbz r9, 0x15(r10): nil" },
++	{ 0x0218D0A4, 0x816A000C, "lwz r11, 0xc(r10): a node's key" },
++	{ 0x0218D0A8, 0x7C0B0000, "cmpw r11, r0: signed" },
++	{ 0x0218D0B0, 0x814A0008, "lwz r10, 8(r10): right" },
++	{ 0x0218D0C8, 0x814A0000, "lwz r10, 0(r10): left" },
++	{ 0x0218D10C, 0x8183000C, "lwz r12, 0xc(r3): found when not less" },
++	{ 0x0293B8D4, 0x387D006C, "addi r3, r29, 0x6c: the group map" },
++	{ 0x0293B8E0, 0x819D0070, "lwz r12, 0x70(r29): its head" },
++	{ 0x0293B8FC, 0x1D6C008C, "mulli r11, r12, 0x8c: 0x8C a group" },
++	{ 0x0293B900, 0x819D0034, "lwz r12, 0x34(r29): the groups" },
++	{ 0x0293B910, 0x818C0060, "lwz r12, 0x60(r12): the group's id at the cursor's index" },
++	{ 0x0299F544, 0x809F0070, "lwz r4, 0x70(r31): the controller's group key" },
++	{ 0x0299F2DC, 0x915C0070, "stw r10, 0x70(r28): set from the page's vt +0xCC" },
++	{ 0x029ABE5C, 0x4BFF36C1, "bl 0x299f51c: the press: does the button leave the scene" },
++	{ 0x029ABE98, 0x4E800421, "bctrl: else the buttons out (vt +0xDC(0))" },
++	{ 0x029ABEBC, 0x917F0138, "stw r11, 0x138(r31): the page's result" },
++	{ 0x029ABEC0, 0x4BFFFD29, "bl 0x29abbe8: the pressed button's index stored for the page (vt +0xD4 reads it)" },
++	{ 0x029AD3B4, 0x809F0090, "lwz r4, 0x90(r31): the sequence's page shown (0x029AD320)" },
++	{ 0x029AD3BC, 0x4BFFF8A5, "bl 0x29acc60: its object" },
++	{ 0x029AD4F4, 0x7C641B78, "mr r4, r3: its vt +0xCC (2: the Online menu)" },
++	{ 0x029AD4FC, 0x80BE0138, "lwz r5, 0x138(r30): its result" },
++	{ 0x029AD500, 0x4E800421, "bctrl: the sequence's vt +0xCC 0x0218AAA0" },
++	{ 0x0218AAF0, 0x480003C0, "b 0x218aeb0: the dispatcher's page 2" },
++	{ 0x0218AEB0, 0x28050009, "cmplwi r5, 9: page 2's switch (HOOK P1, AF_CASE)" },
++	{ 0x0218AEB4, 0x41811CFC, "bgt 0x218cbb0: above 9: the epilogue" },
++	{ 0x0218CBB0, 0x83A1000C, "lwz r29, 0xc(r1): 0x0218AAA0's epilogue" },
++	{ 0x0218CBB4, 0x8001001C, "lwz r0, 0x1c(r1)" },
++	{ 0x0218CBB8, 0x83C10010, "lwz r30, 0x10(r1)" },
++	{ 0x0218CBBC, 0x7C0803A6, "mtlr r0" },
++	{ 0x0218CBC0, 0x83E10014, "lwz r31, 0x14(r1)" },
++	{ 0x0218CBC4, 0x38210018, "addi r1, r1, 0x18" },
++	{ 0x0218CBC8, 0x4E800020, "blr" },
++	{ 0x029ACC74, 0x7C6C1B78, "mr r12, r3: the sequence's page getter" },
++	{ 0x029ACC84, 0x806C00A8, "lwz r3, 0xa8(r12): its pages" },
++	{ 0x029AB9B8, 0x7C0802A6, "mflr r0: a page's start" },
++	{ 0x029AB9C8, 0x91830138, "stw r12, 0x138(r3): its result 0" },
++	{ 0x029AB9D8, 0x38800001, "li r4, 1: (vt +0xDC(1): a new controller, the buttons in)" },
++	{ 0x029AB9DC, 0x4E800421, "bctrl" },
++	{ 0x029ABFF8, 0x819D00D4, "lwz r12, 0xd4(r29): the new controller's cursor: the page's vt +0xD4 (the index stored at the press)" },
++	{ 0x029AC008, 0x819D00CC, "lwz r12, 0xcc(r29): its group key: the page's vt +0xCC" },
++	{ 0x03023ACC, 0x81830008, "lwz r12, 8(r3): the fade in" },
++	{ 0x03023AD4, 0x4D820020, "beqlr: (already in: nothing)" },
++};
++static std::atomic<bool> s_afOn{ false };
++static uint32 s_afAdded = 0, s_afPressed = 0, s_afSkipped = 0, s_afLines = 0;
++static uint32 AfCallGuest(uint32 fn, uint32 a, uint32 b)
++{
++	if (!PPCInterpreter_getCurrentInstance())
++		return 0;
++	RbPcScope sc("0214's Add Friend press (the Online menu's page and fade)", a, fn, 0, s_frame);
++	return PPCCoreCallback(fn, a, b);
++}
++static uint32 (*s_afCall)(uint32 fn, uint32 a, uint32 b) = AfCallGuest;   // the tests replace it
++static void (*s_afRequest)() = Smash4Friends::RequestWindow;              // the tests replace it
++
++static bool AfFriendsOff()
++{
++	const char* v = StartSettingValue("CEMU_SMASH4_FRIENDS");   // as the window reads it (Smash4FriendsWindow.cpp)
++	return v && (IEq(v, "off") || IEq(v, "0") || IEq(v, "no") || IEq(v, "false"));
++}
++
++// the record index of key in one of the param's maps (0x0218D0DC: lower_bound, then not less): -1 not found / unreadable
++static sint64 AfMapFind(uint32 map, sint32 key)
++{
++	if (!RbFp4Mapped(map, 8))
++		return -1;
++	const uint32 head = memory_readU32(map + 4);
++	if (!RbFp4Mapped(head, 0x18))
++		return -1;
++	uint32 node = memory_readU32(head + 4), res = head;
++	for (int guard = 0; guard < 4096; guard++)
++	{
++		if (!RbFp4Mapped(node, 0x18))
++			return -1;
++		if (memory_readU8(node + 0x15))
++			break;
++		if ((sint32)memory_readU32(node + 0xC) < key)
++			node = memory_readU32(node + 8);
++		else
++		{
++			res = node;
++			node = memory_readU32(node + 0);
++		}
++	}
++	if (res == head || key < (sint32)memory_readU32(res + 0xC))
++		return -1;
++	return memory_readU32(res + 0x10);
++}
++
++// the param's button data D (0x029ABC98's), 0 when unreadable
++static uint32 AfParam()
++{
++	const uint32 p = memory_readU32(AF_PARAM_PTR);
++	if (!RbFp4Mapped(p, 0x28))
++		return 0;
++	const uint32 d = memory_readU32(p + 0x24);
++	return RbFp4Mapped(d, 0x74) ? d : 0;
++}
++
++// what page 2's entries are: "" when the 8 vanilla ones (ids 13 - 20), else why not
++static std::string AfVanillaEntries(uint32 page)
++{
++	if (!RbFp4Mapped(page, 0x230))
++		return "no page object";
++	if (memory_readU32(page + 0x54) != AF_PAGE_VT)
++		return fmt::format("not the Online page (vtable 0x{:08x})", memory_readU32(page + 0x54));
++	const uint32 n = memory_readU32(page + AF_N_COUNT);
++	if (n != AF_SLOT)
++		return fmt::format("{} entries, not the vanilla 8", n);
++	for (uint32 i = 0; i < AF_SLOT; i++)
++		if (memory_readU32(page + AF_N_ID + 4 * i) != AF_FIRST_ID + i)
++			return fmt::format("entry {}'s id {}, not {}", i, memory_readU32(page + AF_N_ID + 4 * i), AF_FIRST_ID + i);
++	return "";
++}
++
++// our entry in the param: its lm button (1 - 16), else 0 and why
++static uint32 AfDataButton(uint32 page, std::string& why)
++{
++	const uint32 d = AfParam();
++	if (!d)
++	{
++		why = "the button param unreadable ([[0x102F7188] + 0x24])";
++		return 0;
++	}
++	const sint64 r = AfMapFind(d + 0x60, (sint32)AF_ID);
++	if (r < 0)
++	{
++		why = "ui_button_sequence.bin has no id 116 (the Add Friend package isn't installed)";
++		return 0;
++	}
++	const uint32 rec = memory_readU32(d + 0xC) + 0x24 * (uint32)r;
++	if (!RbFp4Mapped(rec, 0x24) || memory_readU32(rec) != AF_ID)
++	{
++		why = fmt::format("id 116's record {} unreadable or not id 116", r);
++		return 0;
++	}
++	const sint32 button = (sint8)memory_readU8(rec + 0x15);
++	if (button < 1 || button > 16)
++	{
++		why = fmt::format("id 116's lm button {} (not 1 - 16)", button);
++		return 0;
++	}
++	for (uint32 i = 0; i < AF_SLOT; i++)
++		if (memory_readU32(page + AF_N_BUTTON + 4 * i) == (uint32)button)
++		{
++			why = fmt::format("id 116's lm button {} is entry {}'s (id {})", button, i, memory_readU32(page + AF_N_ID + 4 * i));
++			return 0;
++		}
++	const sint64 g = AfMapFind(d + 0x6C, (sint32)AF_PAGE);
++	const uint32 grp = g < 0 ? 0 : memory_readU32(d + 0x34) + 0x8C * (uint32)g;
++	if (g < 0 || !RbFp4Mapped(grp + 0x60, 4 * (AF_SLOT + 1)))
++	{
++		why = "page 2's group unreadable in the param";
++		return 0;
++	}
++	if (memory_readU32(grp + 0x60 + 4 * AF_SLOT) != AF_ID)
++	{
++		why = fmt::format("page 2's group lists {} 9th, not 116", (sint32)memory_readU32(grp + 0x60 + 4 * AF_SLOT));
++		return 0;
++	}
++	return (uint32)button;
++}
++
++// B1 0x02C8CE44: after the builder's 8 entries (r30 the page)
++static void HLE_AfList(PPCInterpreter_t* hCPU)
++{
++	hCPU->gpr[3] = 0x34;                          // the displaced li r3, 0x34
++	hCPU->instructionPointer = AF_LIST_END + 4;
++	if (!s_afOn)
++		return;
++	const uint32 page = hCPU->gpr[30];
++	std::string why = AfVanillaEntries(page);
++	const uint32 button = why.empty() ? AfDataButton(page, why) : 0;
++	if (!button)
++	{
++		s_afSkipped++;
++		if (s_afLines++ < 20)
++			Log("[af] 0214: the Online menu's buttons (page 0x{:08x}): no Add Friend entry: {}", page, why);
++		return;
++	}
++	memory_writeU32(page + AF_N_BUTTON + 4 * AF_SLOT, button);
++	memory_writeU8(page + AF_N_ENABLED + AF_SLOT, 1);
++	memory_writeU32(page + AF_N_RESULT + 4 * AF_SLOT, AF_RESULT);
++	memory_writeU8(page + AF_N_SHOWN + AF_SLOT, 1);
++	memory_writeU32(page + AF_N_ID + 4 * AF_SLOT, AF_ID);
++	memory_writeU32(page + AF_N_COUNT, AF_SLOT + 1);
++	s_afAdded++;
++	if (s_afLines++ < 20)
++		Log("[af] 0214: the Online menu's buttons (page 0x{:08x}): Add Friend added 9th (lm button {}, result {}, id {}; the friends window {})",
++			page, button, AF_RESULT, AF_ID, AfFriendsOff() ? "off: CEMU_SMASH4_FRIENDS=off, the press does nothing" : "on its press");
++}
++
++// our entry is the page's 9th
++static bool AfOurs(uint32 page)
++{
++	return RbFp4Mapped(page, 0x230) && memory_readU32(page + 0x54) == AF_PAGE_VT && memory_readU32(page + AF_N_COUNT) == AF_SLOT + 1 &&
++		memory_readU32(page + AF_N_ID + 4 * AF_SLOT) == AF_ID && memory_readU32(page + AF_N_RESULT + 4 * AF_SLOT) == AF_RESULT;
++}
++
++// P1 0x0218AEB0: page 2's switch (r5 the result, r31 the sequence)
++static void HLE_AfCase(PPCInterpreter_t* hCPU)
++{
++	const uint32 result = hCPU->gpr[5];
++	if (s_afOn && result == AF_RESULT)
++	{
++		const uint32 seq = hCPU->gpr[31];
++		const uint32 shown = RbFp4Mapped(seq + 0x90) ? memory_readU32(seq + 0x90) : 0xFFFFFFFF;
++		const uint32 page = shown != 0xFFFFFFFF ? s_afCall(AF_PAGE_GET, seq, shown) : 0;   // the page whose result this is
++		if (AfOurs(page))
++		{
++			const uint32 fade = memory_readU32(AF_FADE_PTR);
++			const bool fadeOut = RbFp4Mapped(fade, 0xC) && memory_readU32(fade + 8) == 1;
++			s_afCall(AF_PAGE_START, page, 0);       // the page restarted in place: a new controller, the buttons back in
++			if (fadeOut)
++				s_afCall(AF_FADE_IN, fade, 0);
++			const bool off = AfFriendsOff();
++			if (off)
++				LatteOverlay_pushNotification("Smash 4 friends are off (CEMU_SMASH4_FRIENDS=off)", 5000);
++			else
++				s_afRequest();
++			s_afPressed++;
++			if (s_afLines++ < 40)
++				Log("[af] 0214: Add Friend pressed: page 2 restarted in place (0x029AB9B8){}; {}; resumed at 0x0218cbb0 (no key, no page change)",
++					fadeOut ? ", the fade back in (0x03023ACC)" : "", off ? "no window (CEMU_SMASH4_FRIENDS=off: a note on screen)" :
++					"the Smash 4 friends window asked for");
++			hCPU->instructionPointer = AF_CASE_END;
++			return;
++		}
++		if (s_afLines++ < 40)
++			Log("[af] 0214: result 10 on page 2 without the Add Friend entry (the page shown {}, its object 0x{:08x}): the game's own (nothing)",
++				(sint32)shown, page);
++	}
++	// the displaced cmplwi r5, 9 (cr0, unsigned)
++	hCPU->cr[0] = result < 9;
++	hCPU->cr[1] = result > 9;
++	hCPU->cr[2] = result == 9;
++	hCPU->cr[3] = hCPU->xer_so;
++	hCPU->instructionPointer = AF_CASE + 4;
++}
++
++static void AfInstall()
++{
++	s_afOn = false;
++	s_afAdded = s_afPressed = s_afSkipped = s_afLines = 0;
++	if (const char* v = Setting("CEMU_SMASH4_ADD_FRIEND"); v && (IEq(v, "off") || IEq(v, "0") || IEq(v, "no") || IEq(v, "false")))
++	{
++		Log("[af] 0214: the Online menu's Add Friend button off (CEMU_SMASH4_ADD_FRIEND={}): no hook", v);
++		return;
++	}
++	std::string bad;
++	if (!RbNgWordsOk(s_afWords, std::size(s_afWords), bad))
++	{
++		Log("[af] 0214: the Online menu's Add Friend button NOT placed (this exe's code isn't the one read: {})", bad);
++		return;
++	}
++	if (!HookExact(AF_LIST_END, AF_LIST_END_WORD, "afList", "the Online menu's buttons' end (0214 B1)"))
++		return;
++	if (!HookExact(AF_CASE, AF_CASE_WORD, "afCase", "the Online menu's results (0214 P1)"))
++	{
++		memory_writeU32(AF_LIST_END, AF_LIST_END_WORD);   // all or none
++		return;
++	}
++	s_afOn = true;
++	Log("[af] 0214: install: the Online menu's Add Friend button (B1 0x02C8CE44: the 9th entry when ui_button_sequence.bin has id 116; P1 "
++		"0x0218AEB0: its result 10 opens the Smash 4 friends window, the menu stays; {} words as read, the same in the three exes){}",
++		std::size(s_afWords), AfFriendsOff() ? " (CEMU_SMASH4_FRIENDS=off: the press does nothing)" : "");
++}
++
++static void AfRegisterHLE()
++{
++	osLib_addFunction("smash4probe", "afList", HLE_AfList);
++	osLib_addFunction("smash4probe", "afCase", HLE_AfCase);
++}
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 0a67a9bb..290b4217 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -10,6 +10,7 @@
+ #include "Cafe/Smash4/Smash4Net.h"                 // patch 0120: GekkoNet (phase 3)
+ #include "Cafe/Smash4/Smash4NetName.h"             // patch 0183: this PC's player name
+ #include "Cafe/Smash4/Smash4ProfileIcon.h"         // patch 0196: the profile picture
++#include "Cafe/Smash4/Smash4Friends.h"             // patch 0214: the Online menu's Add Friend button opens the friends window
+ #include "Cafe/Smash4/Smash4RoomMatch.h"            // patch 0189: the room match's seed, round trip and messages
+ #include "Cafe/Filesystem/fsc.h"                     // patch 0127: the hello's file hashes
+ #include "Cafe/HW/Latte/Core/LatteOverlay.h"         // patch 0127: netplay's messages on screen
+@@ -38229,8 +38230,11 @@ namespace Smash4Probe
+ 			"Profile screen's name and greeting, the taunts, fighter names)");
+ 	}
+ 
++#include "Cafe/Smash4/Smash4AddFriend.inl"         // patch 0214: the Online menu's Add Friend button
++
+ 	static void RegisterDeterminismHLE()
+ 	{
++		AfRegisterHLE();                                          // 0214: the Online menu's Add Friend button
+ 		RmqRegisterHLE();                                         // 0187: the room's Quit, the waiting stage's probe
+ 		RmmRegisterHLE();                                         // 0189: the room's match on the rollback session
+ 		RmrRegisterHLE();                                         // 0190: the waiting stage's hold (D1)
+@@ -38679,6 +38683,7 @@ namespace Smash4Probe
+ 			RbPnInstall();                            // 0184: the Profile screen's name editor (on by default; its log lines need the probe's log)
+ 			RbKbInstall();                            // 0193: the keyboard's word filter that can't check (on by default)
+ 			PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
++			AfInstall();                              // 0214: the Online menu's Add Friend button
+ 			return;
+ 		}
+ 		s_log.open(ActiveSettings::GetUserDataPath("smash4_probe.log"), std::ios::out | std::ios::trunc);
+@@ -38723,6 +38728,7 @@ namespace Smash4Probe
+ 			RbPnInstall();                            // 0184
+ 			RbKbInstall();                            // 0193
+ 			PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
++			AfInstall();                              // 0214: the Online menu's Add Friend button
+ 			return;
+ 		}
+ 		s_active = true;
+@@ -38736,6 +38742,7 @@ namespace Smash4Probe
+ 		RbPnInstall();                                // 0184: the Profile screen's name editor (after the probe's settings: its name override)
+ 		RbKbInstall();                                // 0193: the keyboard's word filter that can't check keeps the text
+ 		PiInstall();                              // 0196: the profile picture (after 0184's: its position 8)
++		AfInstall();                              // 0214: the Online menu's Add Friend button
+ 	}
+ }
+ 

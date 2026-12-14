@@ -5,6 +5,9 @@
 // greeting, Mii and presence each way), a presence change, the friends file (codes and the names last seen), removal
 // (the other sees pending), and the profile / presence blobs' own round trips and refusals. Also the logs of normal play
 // (Smash4Logs): a session's files moved at the next start, old sessions pruned by count and size, Save logs' scrubbing.
+// Patch 0216 (stage 2): the presence's room invite code (v2 blobs; v1 still read), reaching a mutual friend and never a player who
+// only added the code (a third service); the made-up id of a code (PidOfCode); the incoming count (a count only); the key made by the
+// poll with Friends on (makeKey) and nothing with Friends off.
 #include "Cafe/Smash4/Smash4Friends.h"
 #include "Cafe/Smash4/Smash4Logs.h"
 
@@ -184,9 +187,156 @@ static void Logs(const fs::path& root)
 	CHECK(Smash4Logs::Scrub("x", "", "") == "x");
 }
 
+
+// 0216: the presence's v2 blob (the invite code, the profile extras), a v1 blob still read, the own presence made from Cemu's state, the
+// ids of codes, the incoming line
+static void Blobs2()
+{
+	Presence r = Pres(PRESENCE_ROOM), s;
+	r.invite = "ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567-89ABC-DEFGH-JKMNP-QRSTV-WXYZ0-12345";
+	r.profOk = true;
+	r.profByte = 3;
+	r.profWord = 0x01020304;
+	auto e = EncodePresence(r);
+	CHECK(e.size() <= S4F_MAX_PRESENCE && e[3] == 2);
+	CHECK(DecodePresence(e.data(), e.size(), s) && s.state == PRESENCE_ROOM && s.invite == r.invite && s.profOk && s.profByte == 3 &&
+		s.profWord == 0x01020304 && s.gameMode == r.gameMode);
+	CHECK(!DecodePresence(e.data(), e.size() - 1, s));
+	// an invite code with a character no code has: refused; a game presence's code: dropped (only a room has one)
+	{
+		Presence bad = r;
+		bad.invite = "ABC<script>";
+		auto be = EncodePresence(bad);
+		CHECK(!DecodePresence(be.data(), be.size(), s));
+		Presence game = Pres(PRESENCE_GAME);
+		game.invite = "ABCDE";
+		auto ge = EncodePresence(game);
+		CHECK(DecodePresence(ge.data(), ge.size(), s) && s.state == PRESENCE_GAME && s.invite.empty());
+	}
+	// a v1 blob (a 0213 - 0215 build): "S4R", 1, the state, the game mode's length and bytes
+	{
+		std::vector<uint8_t> v1 = { 'S', '4', 'R', 1, PRESENCE_ROOM, 3, 9, 8, 7 };
+		CHECK(DecodePresence(v1.data(), v1.size(), s) && s.state == PRESENCE_ROOM && s.gameMode.size() == 3 && s.invite.empty() && !s.profOk);
+	}
+	// the own presence: in a room (the join flags) with the code; in Smash 4 without one; Cemu only (no extras)
+	std::vector<uint8_t> gm(0x2C, 0);
+	gm[3] = 1;
+	Presence p = MakeOwnPresence(true, gm, "CODE-1", true, 2, 5);
+	CHECK(p.state == PRESENCE_ROOM && p.invite == "CODE-1" && p.gameMode == gm && p.profOk && p.profWord == 5);
+	gm[3] = 0;
+	p = MakeOwnPresence(true, gm, "CODE-1", true, 2, 5);
+	CHECK(p.state == PRESENCE_GAME && p.invite.empty() && p.gameMode.empty() && p.profOk);
+	p = MakeOwnPresence(false, gm, "CODE-1", true, 2, 5);
+	CHECK(p.state == PRESENCE_CEMU && p.invite.empty() && !p.profOk);
+	// the ids: 0x7E + 24 bits, the same for the same code, not 0x7E000000
+	const uint32_t a = PidOfCode("AAAAA-BBBBB"), b = PidOfCode("AAAAA-BBBBC");
+	CHECK((a >> 24) == 0x7E && (b >> 24) == 0x7E && a != b && a == PidOfCode("AAAAA-BBBBB") && (a & 0xFFFFFF) != 0);
+	ServiceView v;
+	CHECK(v.IncomingLine().empty());
+	v.incoming = 1;
+	CHECK(v.IncomingLine() == "1 player added your Friend Code: add theirs to see each other");
+	v.incoming = 3;
+	CHECK(v.IncomingLine() == "3 players added your Friend Code: add theirs to see each other");
+}
+
+// 0216: three players: A hosts a room (its presence carries the invite code), B and A added each other, C added A (A didn't add C).
+// B gets the code (and A's id, greeting, extras); C never does (nothing of A's reaches it); A counts one incoming add (C), and none
+// once A adds C back. The key made by the poll (Friends on: no window first), none with Friends off
+static void Stage2(const char* relay, const fs::path& root)
+{
+	const fs::path da = root / "s2a", db = root / "s2b", dc = root / "s2c", dd = root / "s2d";
+	for (const auto& d : { da, db, dc, dd })
+		fs::create_directories(d);
+	// Friends off: the poll makes nothing, starts nothing
+	{
+		Service d(dd);
+		Options o = Opts(relay);
+		o.off = true;
+		o.makeKey = false;
+		d.Configure(o);
+		d.Poll();
+		CHECK(!fs::exists(d.KeyPath()) && !d.View().running);
+	}
+	Service a(da), b(db), c(dc);
+	for (Service* x : { &a, &b, &c })
+	{
+		Options o = Opts(relay);
+		o.makeKey = true;                                // (Friends on by default)
+		x->Configure(o);
+		x->Poll();
+	}
+	CHECK(fs::exists(a.KeyPath()) && fs::exists(b.KeyPath()) && fs::exists(c.KeyPath()));
+	const ServiceView va0 = a.View(), vb0 = b.View(), vc0 = c.View();
+	const std::string ca = va0.myCode, cb = vb0.myCode, cc = vc0.myCode;
+	CHECK(va0.running && vb0.running && vc0.running && ca.size() == 71 && cb.size() == 71 && cc.size() == 71);
+	std::string why;
+	CHECK(CodeOfKey(da, true, false, why) == ca);       // (the game's start reads the same code from the key)
+	const std::string invite = "R00MC-0DE16-ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567-89ABC-DEFGH-JKMNP-QRSTV";
+	std::vector<uint8_t> gm(0x2C, 0);
+	gm[3] = 1;
+	a.SetOwn(Prof("Alice", "Host here", 0x11), MakeOwnPresence(true, gm, invite, true, 4, 0x0A0B0C0D));
+	b.SetOwn(Prof("Bob", "Guest", 0x22), MakeOwnPresence(true, std::vector<uint8_t>(0x2C, 0), "", true, 1, 1));
+	c.SetOwn(Prof("Carl", "Stranger", 0x33), MakeOwnPresence(true, std::vector<uint8_t>(0x2C, 0), "", true, 1, 1));
+	// C adds A while A's list is still empty: A counts it (a count only, with no friend in the list)
+	CHECK(c.Add(ca, why));
+	c.Poll();
+	WaitFor("A (no friend yet) counts C's add", 30, [&] { a.Poll(); return a.View().incoming == 1; });
+	CHECK(a.View().friends.empty());
+	CHECK(a.Add(cb, why) && b.Add(ca, why));
+	a.Poll();
+	b.Poll();
+	WaitFor("B sees A's room and its code", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && f->state == FRIEND_ONLINE && f->presence == PRESENCE_ROOM && f->invite == invite;
+	});
+	{
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		CHECK(f && f->pid == PidOfCode(ca) && f->greeting16 == u"Host here" && f->profOk && f->profByte == 4 && f->profWord == 0x0A0B0C0D &&
+			f->gameMode == gm);
+		auto online = b.OnlineFriends();
+		CHECK(online.size() == 1 && online[0].code == ca && online[0].invite == invite && online[0].pid == PidOfCode(ca));
+	}
+	WaitFor("A counts C's add", 30, [&] { a.Poll(); return a.View().incoming == 1; });
+	{
+		// C added A, A didn't add C: C sees A waiting, never online, nothing of A's (no name, no presence, no code)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		c.Poll();
+		auto v = c.View();
+		auto f = Find(v, ca);
+		CHECK(f && f->state != FRIEND_ONLINE && f->invite.empty() && f->presence == 0 && f->name.empty() && c.OnlineFriends().empty());
+		auto va = a.View();
+		CHECK(va.incoming == 1 && va.IncomingLine() == "1 player added your Friend Code: add theirs to see each other" && !Find(va, cc));
+	}
+	// A adds C back: C online with A's room and code; A's incoming count 0
+	CHECK(a.Add(cc, why));
+	WaitFor("C sees A's room", 30, [&] {
+		c.Poll();
+		auto v = c.View();
+		auto f = Find(v, ca);
+		return f && f->state == FRIEND_ONLINE && f->invite == invite;
+	});
+	WaitFor("A's incoming count back to 0", 30, [&] { a.Poll(); return a.View().incoming == 0; });
+	// A's guest in: its presence without the code (the room full to friends)
+	a.SetOwn(Prof("Alice", "Host here", 0x11), MakeOwnPresence(true, gm, "", true, 4, 0x0A0B0C0D));
+	WaitFor("B sees A's room without a code", 30, [&] {
+		b.Poll();
+		auto v = b.View();
+		auto f = Find(v, ca);
+		return f && f->presence == PRESENCE_ROOM && f->invite.empty();
+	});
+	a.Stop();
+	b.Stop();
+	c.Stop();
+}
+
 int main()
 {
 	Blobs();
+	Blobs2();
 	const char* relay = std::getenv("S4I_RELAY_URL");
 	if (!relay || !*relay)
 	{
@@ -319,6 +469,7 @@ int main()
 		std::getline(f, s);
 		CHECK(s == "something else");
 	}
+	Stage2(relay, root);
 	Logs(root);
 	std::error_code ec;
 	fs::remove_all(root, ec);

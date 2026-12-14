@@ -1,0 +1,218 @@
+diff --git a/src/Cafe/Smash4/Smash4Probe.cpp b/src/Cafe/Smash4/Smash4Probe.cpp
+index 290b4217..4dcc567b 100644
+--- a/src/Cafe/Smash4/Smash4Probe.cpp
++++ b/src/Cafe/Smash4/Smash4Probe.cpp
+@@ -1533,8 +1533,11 @@ namespace Smash4Probe
+ 	static std::string s_startSettingsFile;            // the file read (empty: none)
+ 	static std::atomic<bool> s_settingsRead{ false };  // LoadSettingsFile ran (the game's install): Setting takes s_settings from then on
+ 
+-	static const char* StartFileSetting(const char* name)
++	// 0215: present: the file has a line for name (an empty value too: "NAME=" is a setting left unset, the preset's value not taken)
++	static const char* StartFileFind(const char* name, bool* present)
+ 	{
++		if (present)
++			*present = false;
+ 		std::unique_lock _l(s_startSetMu);
+ 		if (!s_startSetTaken)
+ 		{
+@@ -1546,11 +1549,158 @@ namespace Smash4Probe
+ 				s_startSettingsFile = path.string();
+ 		}
+ 		auto it = s_startSettings.find(name);
+-		if (it == s_startSettings.end() || it->second.empty())
++		if (it == s_startSettings.end())
++			return nullptr;
++		if (present)
++			*present = true;
++		if (it->second.empty())
+ 			return nullptr;
+ 		return it->second.c_str();                 // (the map isn't changed once taken: the pointer stays good)
+ 	}
+ 
++	// ---- patch 0215: the settings preset (docs/friend-codes.md 8): normal play needs no bat ----
++	// A third layer under the environment and smash4_rollback.ini: the values F6_host.bat / F6_join.bat set (the With Friends room's
++	// level 7, the iroh link, the room's rollback matches, the checksums and dumps the logs carry, F4's netplay settings and guards), but
++	// the role and the invite code (the game decides the role: Create Room hosts, Join from the list joins; patch 0216). A setting the
++	// environment or the file has (an empty "NAME=" line in the file too: left unset) wins over the preset's value. The preset is on
++	// unless one of these says otherwise (each read from the environment, else the file as Cemu started, never from the preset itself):
++	//  - CEMU_SMASH4_FRIENDS=off: Friends off: no preset, Cemu as without these patches' friends (its own online mode, no room level);
++	//  - CEMU_SMASH4_PRESET=off: no preset (Friends left as the other settings say);
++	//  - CEMU_SMASH4_PROBE2_OFF set (any value): a bat's run (every test bat sets it; the F6 Steam bats write it to the file): the bat's
++	//    settings alone, as before 0215 (a setting the bat leaves out keeps the code's own default, not the preset's).
++	// The measured cost of the logging the preset keeps on (the checksum every frame, the gameplay values every 60th): cemu/README.md 0215
++	struct RbPresetEntry
++	{
++		const char* name;
++		const char* value;
++	};
++	static const RbPresetEntry s_preset[] = {
++		// the probe's start (F6's lines)
++		{ "CEMU_SMASH4_PROBE2_OFF", "1" },
++		{ "CEMU_SMASH4_HASH_EVERY", "0" },
++		// the With Friends room (level 7: Cemu offline, nothing sent to Nintendo or Pretendo)
++		{ "CEMU_SMASH4_NET_FRIENDS_PROBE", "7" },
++		{ "CEMU_SMASH4_NET_FRIENDS_PROBE_TIMEOUT", "45" },
++		{ "CEMU_SMASH4_NET_FRIENDS_PROBE_TASKS", "stop" },
++		{ "CEMU_SMASH4_NET_FRIENDS_PROBE_IDLE", "30" },
++		// the link: iroh (n0's public relays when no direct path)
++		{ "CEMU_SMASH4_NET_IROH_PATH", "auto" },
++		{ "CEMU_SMASH4_NET_IROH_DISCOVERY", "on" },
++		{ "CEMU_SMASH4_NET_IROH_PORTMAP", "on" },
++		// the room's matches on the rollback netplay
++		{ "CEMU_SMASH4_ROOM_MATCH", "rollback" },
++		// the checksums (GekkoNet's desync check) and the dumps the logs carry
++		{ "CEMU_SMASH4_CHECKSUM", "1" },
++		{ "CEMU_SMASH4_REGIONS", "rng:0x105759C0:0x40" },
++		{ "CEMU_SMASH4_CHECKSUM_BLOCKS", "0" },
++		{ "CEMU_SMASH4_DUMP_GAMEPLAY", "1" },
++		{ "CEMU_SMASH4_GAMEPLAY_VALUES", "60" },
++		{ "CEMU_SMASH4_RB_ATTRIB_AT", "120" },
++		{ "CEMU_SMASH4_RB_EFFECTS", "rewind" },
++		// each PC's own controller plays its own player
++		{ "CEMU_SMASH4_NET_PADS", "remap" },
++		{ "CEMU_SMASH4_NET_LOCAL_PAD", "auto" },
++		{ "CEMU_SMASH4_NET_OTHER_PAD", "auto" },
++		{ "CEMU_SMASH4_NET_VIRTUAL_PAD", "auto" },
++		{ "CEMU_SMASH4_NET_RESULTS", "auto" },
++		{ "CEMU_SMASH4_NET_SUDDEN_DEATH", "session" },
++		{ "CEMU_SMASH4_NET_SD_FROM", "60" },
++		// F4's netplay settings (the delay auto from the room's round trip: no delay added beyond F6's)
++		{ "CEMU_SMASH4_NET_TAG", "input" },
++		{ "CEMU_SMASH4_NET_COUNTDOWN", "free" },
++		{ "CEMU_SMASH4_NET_HOLD_MS", "750" },
++		{ "CEMU_SMASH4_NET_DELAY", "auto" },
++		{ "CEMU_SMASH4_NET_WINDOW", "6" },
++		{ "CEMU_SMASH4_NET_LATE", "on" },
++		// F4's guards and fixes
++		{ "CEMU_SMASH4_RB_BONEBUF_GUARD", "on" },
++		{ "CEMU_SMASH4_RB_BONEBUF_SCAN", "on" },
++		{ "CEMU_SMASH4_RB_BONE_REDO", "count" },
++		{ "CEMU_SMASH4_RB_FACE_WAIT", "count" },
++		{ "CEMU_SMASH4_RB_TEARDOWN_GUARD", "on" },
++		{ "CEMU_SMASH4_RB_QUARANTINE", "on" },
++		{ "CEMU_SMASH4_RB_QUARANTINE_MB", "16" },
++		{ "CEMU_SMASH4_RB_FACE_GPU", "on" },
++		{ "CEMU_SMASH4_RB_CM_KEEP", "0" },
++		{ "CEMU_SMASH4_RB_LAST_RENDER", "0" },
++		{ "CEMU_SMASH4_RB_CM_GUARD", "1" },
++		{ "CEMU_SMASH4_RB_CM_RETIRE_FIX", "on" },
++		{ "CEMU_SMASH4_RB_MARKER", "on" },
++		{ "CEMU_SMASH4_GPU_IB_GUARD", "on" },
++		{ "CEMU_SMASH4_RB_GPU_STALL_MS", "10000" },
++	};
++	static int s_presetForce = -1;                     // -1: decided from the settings; 0 / 1 forced (the tests)
++	static std::atomic<int> s_presetState{ -1 };       // -1: not decided yet (Cemu's paths not set); 0 / 1 (then fixed for the run)
++	static std::string s_presetWhy;                    // why it is off (logged at the install)
++
++	static bool RbSettingIsOff(const char* v)
++	{
++		return v && (boost::iequals(std::string_view(v), "off") || strcmp(v, "0") == 0 || boost::iequals(std::string_view(v), "no") ||
++			boost::iequals(std::string_view(v), "false"));
++	}
++
++	// the environment, else the file as Cemu started (never the preset): set: a line for it (or a non-empty environment value)
++	static const char* RbRawStartSetting(const char* name, bool* set)
++	{
++		const char* v = std::getenv(name);
++		if (v && *v)
++		{
++			*set = true;
++			return v;
++		}
++		return StartFileFind(name, set);
++	}
++
++	static bool PresetOn()
++	{
++		if (s_presetForce >= 0)
++			return s_presetForce == 1;
++		int st = s_presetState.load(std::memory_order_relaxed);
++		if (st >= 0)
++			return st == 1;
++		bool fset = false, pset = false, bset = false;
++		const char* fv = RbRawStartSetting("CEMU_SMASH4_FRIENDS", &fset);
++		const char* pv = RbRawStartSetting("CEMU_SMASH4_PRESET", &pset);
++		RbRawStartSetting("CEMU_SMASH4_PROBE2_OFF", &bset);
++		std::string why;
++		if (RbSettingIsOff(fv))
++			why = "CEMU_SMASH4_FRIENDS=off (Friends off)";
++		else if (RbSettingIsOff(pv))
++			why = "CEMU_SMASH4_PRESET=off";
++		else if (bset)
++			why = "a bat's run (CEMU_SMASH4_PROBE2_OFF set): the bat's settings alone";
++		st = why.empty() ? 1 : 0;
++		{
++			std::unique_lock _l(s_startSetMu);
++			// the file as Cemu started read (or none there): fixed for the run from now
++			if (s_startSetTaken && s_presetState.load(std::memory_order_relaxed) < 0)
++			{
++				s_presetWhy = why;
++				s_presetState.store(st, std::memory_order_relaxed);
++			}
++		}
++		return st == 1;
++	}
++
++	// the preset's value for name (nullptr: none, or the preset off)
++	static const char* PresetValue(const char* name)
++	{
++		if (strncmp(name, "CEMU_SMASH4_", 12) != 0 || !PresetOn())
++			return nullptr;
++		for (const auto& e : s_preset)
++			if (strcmp(e.name, name) == 0)
++				return e.value;
++		return nullptr;
++	}
++
++	// (the tests: a new Cemu run's decision)
++	static void PresetResetForTests()
++	{
++		std::unique_lock _l(s_startSetMu);
++		s_presetState.store(-1, std::memory_order_relaxed);
++		s_presetWhy.clear();
++	}
++
+ 	// patch 0207: a setting read before the game's install or fixed for the whole Cemu run: the environment, else the settings file as it
+ 	// was when Cemu started (what 0105 - 0206 read from the environment only)
+ 	static const char* StartSetting(const char* name)
+@@ -1558,7 +1708,11 @@ namespace Smash4Probe
+ 		const char* v = std::getenv(name);
+ 		if (v && *v)
+ 			return v;
+-		return StartFileSetting(name);
++		bool present = false;
++		v = StartFileFind(name, &present);
++		if (present)
++			return v;
++		return PresetValue(name);                  // 0215: the preset (none: nullptr)
+ 	}
+ 
+ 	static void LoadSettingsFile()
+@@ -1579,8 +1733,13 @@ namespace Smash4Probe
+ 		if (it != s_settings.end())
+ 			return it->second.empty() ? nullptr : it->second.c_str();
+ 		if (!s_settingsRead.load(std::memory_order_relaxed))
+-			return StartFileSetting(name);         // 0207: read before the game's install: the file as Cemu started with it
+-		return nullptr;
++		{
++			bool present = false;
++			v = StartFileFind(name, &present); // 0207: read before the game's install: the file as Cemu started with it
++			if (present)
++				return v;
++		}
++		return PresetValue(name);                  // 0215: the preset (none: nullptr)
+ 	}
+ 
+ 	// patch 0207 (Smash4Probe.h): for Cemu's own code outside the probe (memory_init's CEMU_SMASH4_WRITEWATCH)
+@@ -38698,6 +38857,11 @@ namespace Smash4Probe
+ 		s_battleSeedRead = 0;
+ 		if (!s_settingsFile.empty())
+ 			Log("settings file {}: {} entries (the environment overrides it)", s_settingsFile, s_settings.size());
++		if (PresetOn())
++			Log("0215: the settings preset: on ({} values, F6's but the role and the invite code: under the environment and the settings "
++				"file; CEMU_SMASH4_PRESET=off or CEMU_SMASH4_FRIENDS=off turns it off)", std::size(s_preset));
++		else
++			Log("0215: the settings preset: off ({})", s_presetWhy.empty() ? std::string("forced") : s_presetWhy);
+ 		{
+ 			std::string startFile;                        // 0207: the file as Cemu started (what was read before this install)
+ 			size_t startCount = 0;
