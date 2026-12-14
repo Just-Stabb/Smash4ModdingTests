@@ -28,6 +28,32 @@ namespace MovesetMapper.Gui
         public readonly TabPage ClipTab = new TabPage("Clip"), RateTab = new TabPage("Motion rate"), BaseTab = new TabPage("Base fighter"),
                                OutputTab = new TabPage("Output"), NotesTab = new TabPage("Notes");
         public readonly Label BaseInfo = new Label { Dock = DockStyle.Fill, Padding = new Padding(4) };
+        // (v0.4.0) Sm4shCommand's pieces: the list in its order, the Hitbox Viewer's hitbox and effect lists, the scripts
+        public readonly ComboBox ListMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130 };
+        public const string ListAcmd = "Sm4shCommand", ListGroups = "groups";
+        public readonly TabPage HitTab = new TabPage("Hitboxes"), EffectTab = new TabPage("Effects"), GameTab = new TabPage("Game"),
+                               EffectScriptTab = new TabPage("Effect"), SoundTab = new TabPage("Sound"), ExpressionTab = new TabPage("Expression");
+        public readonly DataGridView HitGrid = Grid(), EffectGrid = Grid();
+        public readonly TextBox HitDetails = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Right, Width = 330,
+                                                           Font = new Font(FontFamily.GenericMonospace, 8.25f) };
+        public readonly Label EffectNote = new Label { Dock = DockStyle.Bottom, Height = 30, ForeColor = Color.DimGray };
+        /// <summary>The read-only ACMD views by kind ("game", "effect", "sound", "expression"), built when their tab is shown.</summary>
+        public readonly Dictionary<string, ScriptView> ScriptViews = new Dictionary<string, ScriptView>();
+        readonly Dictionary<string, string> scriptFor = new Dictionary<string, string>();
+        /// <summary>The hitbox (its id; a grab box 100000 + id) and the effect (its index) picked in the lists: drawn picked.</summary>
+        public int SelectedHitbox = -1, SelectedEffect = -1;
+        readonly Dictionary<string, string> listPrefix = new Dictionary<string, string>();
+        bool gridFilling, keepGrid;
+
+        static DataGridView Grid()
+        {
+            return new DataGridView
+            {
+                Dock = DockStyle.Fill, ReadOnly = true, AllowUserToAddRows = false, AllowUserToDeleteRows = false, AllowUserToResizeRows = false,
+                RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, MultiSelect = false,
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells, BackgroundColor = SystemColors.Window,
+            };
+        }
         readonly SplitContainer previewSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, FixedPanel = FixedPanel.Panel2 };
         public readonly Label SubHeader = new Label { AutoSize = true, ForeColor = Color.DimGray };
         public readonly RadioButton UseNone = new RadioButton { Text = "Undecided", AutoSize = true };
@@ -95,12 +121,19 @@ namespace MovesetMapper.Gui
             filterRow.Controls.Add(UndecidedOnly);
             Filter.TextChanged += (s, e) => Rebuild();
             UndecidedOnly.CheckedChanged += (s, e) => Rebuild();
-            var listButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 34 };
+            var listButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 34, WrapContents = false };
             SlotsMenu.Items.Add("New slot...", null, (s, e) => NewSlotDialog());
             SlotsMenu.Items.Add("Remove this new slot", null, (s, e) => RemoveNewSlot());
             SlotsMenu.Items.Add("Keep the base for every undecided slot", null, (s, e) => KeepBaseForUndecided());
             SlotsButton.Click += (s, e) => SlotsMenu.Show(SlotsButton, new Point(0, SlotsButton.Height));
             listButtons.Controls.Add(SlotsButton);
+            ListMode.Items.AddRange(new object[] { ListAcmd, ListGroups });
+            ListMode.SelectedIndex = 0;
+            ListMode.SelectedIndexChanged += (s, e) => Rebuild();
+            listButtons.Controls.Add(new Label { Text = "List:", AutoSize = true, Padding = new Padding(4, 7, 0, 0) });
+            listButtons.Controls.Add(ListMode);
+            tips.SetToolTip(ListMode, "Sm4shCommand: the scripts as Sm4shCommand's tree lists them (ACMD, by animation ID: motion.mtable's " +
+                "order, \"0x2A - Attack11\"; the ones it doesn't list after them), other motion folders and new slots after. Groups: by move kind.");
             Slots.AfterSelect += (s, e) => { var si = e.Node.Tag as SlotInfo; if (si != null) Select(si); };
             split.Panel1.Controls.Add(Slots);
             split.Panel1.Controls.Add(filterRow);
@@ -143,15 +176,17 @@ namespace MovesetMapper.Gui
             Timeline.RangeChanged += (s, e) => TrimChanged(Timeline.First, Timeline.Last);
             Timeline.CurrentChanged += (s, e) => TimelineClicked();
             Timeline.Seek += SeekTo;
-            tips.SetToolTip(Timeline, "The selected clip: drag the blue handles to trim, click to show a frame. The rates (band), the game frames (ticks), " +
-                                      "the clip's hit frames (red) and the base fighter's (blue, at the same point of the slot).");
+            Timeline.Hint = "The selected clip: drag the blue handles to trim, click to show a frame. The rates (band, each from the real frame it " +
+                "starts on), the real frames (ticks: one a game frame, the purple numbers: frame 1 = the first, as FRAME() counts), the clip's hit " +
+                "frames (red), the base fighter's (blue) and its effects (violet), at the same point of the slot.";
+            Timeline.Describe = TimelineTip;
             ClipTab.Controls.Add(Pieces);
             ClipTab.Controls.Add(clipRow);
 
             // ---- Motion rate: the clip's rates (the slot's: ME_ANM_SPEED_SET-like)
-            foreach (var c in new[] { "From frame", "Rate", "Origin" }) RateList.Columns.Add(c, c == "Origin" ? 190 : 66);
+            foreach (var c in new[] { "From frame", "Rate", "Origin", "Real frame" }) RateList.Columns.Add(c, c == "Origin" ? 150 : c == "Real frame" ? 70 : 66);
             RateList.Dock = DockStyle.Left;   // the list beside the boxes, so a short window still shows its rows
-            RateList.Width = 340;
+            RateList.Width = 360;
             RateList.SelectedIndexChanged += (s, e) => RateSelected();
             var r0 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
             r0.Controls.AddRange(new Control[] { Caption("Rates from:"), RatesFromBox, RateFill });
@@ -204,7 +239,9 @@ namespace MovesetMapper.Gui
             Notes.MinimumSize = new Size(100, 60);        // (Mono keeps a multiline box one line high otherwise)
             tips.SetToolTip(Notes, "Anything that isn't an animation: charging, holding, stances, command grabs, multi-part specials ...");
             Notes.TextChanged += (s, e) => Edit(en => en.Notes = Notes.Text, false);
-            EditorTabs.TabPages.AddRange(new[] { ClipTab, RateTab, BaseTab, OutputTab, NotesTab });
+            BuildViewerTabs();
+            EditorTabs.TabPages.AddRange(new[] { ClipTab, RateTab, BaseTab, OutputTab, NotesTab, HitTab, EffectTab, GameTab, EffectScriptTab, SoundTab, ExpressionTab });
+            EditorTabs.SelectedIndexChanged += (s, e) => FillViewerTab();
             sourceOnly = new Control[] { clipRow, Pieces, RateList, r0, r1, t1, t2 };
 
             // ---- the preview over the timeline, the result and the tabs
@@ -216,6 +253,10 @@ namespace MovesetMapper.Gui
             Preview.BasePlay += ShowBaseGameFrame;
             Preview.Seek += SeekTo;
             Preview.Changed += (s, e) => UpdatePreview();
+            Preview.SourceBar.FrameChosen += r => ShowGameFrame(r - 1);
+            Preview.SourceBar.AnimChosen += ClipFrameChosen;
+            Preview.BaseBar.FrameChosen += r => GoBase(r - 1);
+            Preview.BaseBar.AnimChosen += a => { if (main.Project.Base != null && Current != null && Current.Frames.HasValue) GoBase(main.Project.Base.GameOfAnim(Current, a)); };
             previewSplit.Panel1.Controls.Add(Preview);
             var bottom = previewSplit.Panel2;
             bottom.Controls.Add(EditorTabs);
@@ -238,12 +279,12 @@ namespace MovesetMapper.Gui
 
         int editorHeight = -1;
 
-        /// <summary>The editor under the preview: 270 pixels (less in a small window), the preview the rest.</summary>
+        /// <summary>The editor under the preview: 300 pixels (less in a small window: 45%), the preview the rest.</summary>
         void PlaceEditor()
         {
             int h = previewSplit.Height;
             if (h < previewSplit.Panel1MinSize + previewSplit.Panel2MinSize + 10) return;
-            int want = editorHeight > 0 ? editorHeight : Math.Max(previewSplit.Panel2MinSize, Math.Min(270, h * 2 / 5));
+            int want = editorHeight > 0 ? editorHeight : Math.Max(previewSplit.Panel2MinSize, Math.Min(300, h * 9 / 20));
             int d = Math.Max(previewSplit.Panel1MinSize, h - want - previewSplit.SplitterWidth);
             if (Math.Abs(previewSplit.SplitterDistance - d) > 1) previewSplit.SplitterDistance = d;
         }
@@ -251,10 +292,184 @@ namespace MovesetMapper.Gui
         static Label Caption(string t) { return new Label { Text = t, AutoSize = true, Padding = new Padding(0, 6, 0, 0) }; }
         static Control Gap() { return new Label { Width = 14, AutoSize = false }; }
 
-        /// <summary>Shows an editor tab: "clip", "rate", "base", "output", "notes".</summary>
+        /// <summary>Shows an editor tab: "clip", "rate", "base", "output", "notes", "hitboxes", "effects", and the scripts
+        /// "game", "effect", "sound", "expression".</summary>
         public void ShowTab(string which)
         {
-            EditorTabs.SelectedTab = which == "rate" ? RateTab : which == "base" ? BaseTab : which == "output" ? OutputTab : which == "notes" ? NotesTab : ClipTab;
+            EditorTabs.SelectedTab = which == "rate" ? RateTab : which == "base" ? BaseTab : which == "output" ? OutputTab : which == "notes" ? NotesTab :
+                which == "hitboxes" ? HitTab : which == "effects" ? EffectTab : which == "game" ? GameTab : which == "effect" ? EffectScriptTab :
+                which == "sound" ? SoundTab : which == "expression" ? ExpressionTab : ClipTab;
+        }
+
+        // ------------------------------------------------------------ v0.4.0: the Hitbox Viewer's lists, the scripts
+        void BuildViewerTabs()
+        {
+            foreach (var c in new[] { "ID", "Damage", "Angle", "KBG", "WBKB", "BKB", "Size", "Bone", "Hitlag", "SDI", "Shield", "Effect", "Extras", "Command", "Outcome" })
+                HitGrid.Columns.Add(c, c);
+            HitTab.Controls.Add(HitGrid);
+            HitTab.Controls.Add(HitDetails);
+            HitGrid.SelectionChanged += (s, e) =>
+            {
+                if (gridFilling) return;
+                var h = HitGrid.SelectedRows.Count > 0 ? HitGrid.SelectedRows[0].Tag as Sm4shCommand.Viewer.HitboxData : null;
+                SelectedHitbox = h == null ? -1 : h.Grab ? 100000 + h.Id : h.Id;
+                HitDetails.Text = BaseFighter.HitboxDetails(h);
+                keepGrid = true;
+                try { UpdatePreview(); } finally { keepGrid = false; }
+            };
+            tips.SetToolTip(HitGrid, "The base fighter's hitboxes on the frame shown, as Sm4shCommand's Hitbox Viewer lists them (pick one: drawn " +
+                "picked, its every property on the right).");
+            foreach (var c in new[] { "#", "ID", "Name", "Bone", "Offset", "Rotation", "Size", "Colour / alpha", "Kind", "Real frames", "Command" })
+                EffectGrid.Columns.Add(c, c);
+            EffectTab.Controls.Add(EffectGrid);
+            EffectTab.Controls.Add(EffectNote);
+            EffectNote.Text = "The base fighter's effects on the frame shown, as Sm4shCommand's Hitbox Viewer lists them. A following effect lasts until " +
+                "it is turned off; a one-shot for its particles' life (its .ptcl), else 20 frames (not known).";
+            EffectGrid.SelectionChanged += (s, e) =>
+            {
+                if (gridFilling) return;
+                var fx = EffectGrid.SelectedRows.Count > 0 ? EffectGrid.SelectedRows[0].Tag as Sm4shCommand.Viewer.EffectData : null;
+                SelectedEffect = fx == null ? -1 : fx.Index;
+                keepGrid = true;
+                try { UpdatePreview(); } finally { keepGrid = false; }
+            };
+            foreach (var t in new[] { GameTab, EffectScriptTab, SoundTab, ExpressionTab }) t.Padding = new Padding(0);
+        }
+
+        static string Kind(TabPage t)
+        {
+            return t == null ? null : t.Text == "Game" ? "game" : t.Text == "Effect" ? "effect" : t.Text == "Sound" ? "sound" : t.Text == "Expression" ? "expression" : null;
+        }
+
+        /// <summary>A script tab's view for the slot (built the first time the tab is shown for it): the base's script, read
+        /// only, each line timed on the run, the frame shown marked.</summary>
+        public ScriptView ScriptTab(string kind)
+        {
+            var tab = kind == "game" ? GameTab : kind == "effect" ? EffectScriptTab : kind == "sound" ? SoundTab : ExpressionTab;
+            string id = Current == null ? "" : Current.Id;
+            ScriptView v;
+            string was;
+            if (ScriptViews.TryGetValue(kind, out v) && scriptFor.TryGetValue(kind, out was) && was == id) return v;
+            if (v != null) { tab.Controls.Remove(v); v.Dispose(); }
+            var b = main.Project.Base;
+            var script = b != null && Current != null && !Current.IsNew ? b.Script(Current, kind) : null;
+            string none = b == null ? "no base fighter loaded" : b.ScriptPath == null ? "no script folder (script/animcmd/body)" :
+                          Current == null ? "no slot" : "no " + kind + " script " + Current.Script + " in " + kind + ".bin";
+            v = new ScriptView(script, none) { Dock = DockStyle.Fill };
+            if (script != null && Current.Frames.HasValue)
+            {
+                v.LineFrames = b.LineFrames(Current, v.Lines);
+                v.RunLength = BaseGameFrames;
+            }
+            v.LineClicked += GoBase;
+            tab.Controls.Add(v);
+            ScriptViews[kind] = v;
+            scriptFor[kind] = id;
+            v.ShowFrame(BaseGame);
+            return v;
+        }
+
+        /// <summary>Fills the tab shown, if it is one of the viewer's (its lists, its script's marked line).</summary>
+        void FillViewerTab()
+        {
+            var t = EditorTabs.SelectedTab;
+            if (keepGrid && (t == HitTab || t == EffectTab)) return;
+            if (t == HitTab) FillHitGrid();
+            else if (t == EffectTab) FillEffectGrid();
+            else { var k = Kind(t); if (k != null) ScriptTab(k).ShowFrame(BaseGame); }
+        }
+
+        /// <summary>The base's game frame b (0-based): its own clock, or linked, the slot's frame at that point.</summary>
+        public void GoBase(int b)
+        {
+            if (Preview.Linked) { int g = SlotGameOf(b); ShowGameFrame(g < 0 ? TotalFrames - 1 : g); }
+            else ShowBaseGameFrame(b);
+        }
+
+        /// <summary>A clip frame typed in the clip's bar: the first game frame showing it (in the piece shown).</summary>
+        void ClipFrameChosen(double cf)
+        {
+            if (Timing == null) { ShowGameFrame((int)Math.Round(cf)); return; }
+            var s = Timing.At(GameFrame);
+            int ti = s.Piece >= 0 ? s.Piece : TimingPiece(SelectedPiece);
+            if (ti < 0) return;
+            var p = Timing.Pieces[ti];
+            ShowGameFrame(Timing.GameFrameOf(Timing.JoinedOf(ti, Math.Max(p.First, Math.Min(p.Last, cf)))));
+        }
+
+        void FillHitGrid()
+        {
+            var b = main.Project.Base;
+            var st = b != null && Current != null && Current.Frames.HasValue ? b.ScriptFrame(Current, BaseGame) : null;
+            gridFilling = true;
+            HitGrid.SuspendLayout();
+            HitGrid.Rows.Clear();
+            Sm4shCommand.Viewer.HitboxData pick = null;
+            if (st != null)
+                foreach (var h in st.Hitboxes)
+                {
+                    int r = HitGrid.Rows.Add(h.Id, h.Damage, h.Angle, h.KBG, h.WBKB, h.BKB, h.Size, "0x" + h.Bone.ToString("X"), h.Hitlag, h.SDI, h.ShieldDamage, h.Effect,
+                                             h.ExtrasText, (h.Grab ? "grab box: " : "") + (h.Script != "game" ? h.Command + " (" + h.Script + " script)" : h.Command), h.Outcome);
+                    HitGrid.Rows[r].Tag = h;
+                    var hc = BaseFighter.ViewerColor(h);
+                    HitGrid.Rows[r].DefaultCellStyle.BackColor = Color.FromArgb(255 - (255 - hc.R) * 3 / 10, 255 - (255 - hc.G) * 3 / 10, 255 - (255 - hc.B) * 3 / 10);
+                    if ((h.Grab ? 100000 + h.Id : h.Id) == SelectedHitbox) pick = h;
+                }
+            HitGrid.ClearSelection();
+            foreach (DataGridViewRow r in HitGrid.Rows) if (r.Tag == pick && pick != null) r.Selected = true;
+            // none picked: the first, as the Hitbox Viewer does
+            if (pick == null && SelectedHitbox < 0 && HitGrid.Rows.Count > 0)
+            {
+                pick = (Sm4shCommand.Viewer.HitboxData)HitGrid.Rows[0].Tag;
+                HitGrid.Rows[0].Selected = true;
+                SelectedHitbox = pick.Grab ? 100000 + pick.Id : pick.Id;
+            }
+            HitGrid.ResumeLayout();
+            gridFilling = false;
+            HitDetails.Text = st == null ? "No script run for this slot (the base fighter's game script: the Base fighter tab)." : BaseFighter.HitboxDetails(pick);
+        }
+
+        void FillEffectGrid()
+        {
+            var b = main.Project.Base;
+            var st = b != null && Current != null && Current.Frames.HasValue ? b.ScriptFrame(Current, BaseGame) : null;
+            var ic = CultureInfo.InvariantCulture;
+            gridFilling = true;
+            EffectGrid.SuspendLayout();
+            EffectGrid.Rows.Clear();
+            if (st != null)
+            {
+                var spans = b.EffectSpans(Current);
+                var tspans = b.TrailSpans(Current);
+                foreach (var e in st.Effects)
+                {
+                    string kind = e.Follow ? (e.DetachFrame >= 0 ? "follow, detached " + e.DetachFrame : "follow") : "one-shot";
+                    if (e.World) kind += ", world";
+                    var span = spans.FirstOrDefault(x => x.Item1.Index == e.Index);
+                    string frames = (span != null ? (span.Item2 + 1) + "-" + (span.Item3 + 1) : e.StartFrame + "-") +
+                                    " (" + BaseFighter.LifeText(e.Follow && e.DetachFrame < 0 ? 0 : b.LifeOf(e.Id), e.Follow && e.DetachFrame < 0) + ")";
+                    string col = (e.HasColor ? string.Format(ic, "{0:0.###} {1:0.###} {2:0.###}", e.R, e.G, e.B) : "-") +
+                                 (e.HasAlpha ? string.Format(ic, " a {0:0.###}", e.A) : "") + (e.HasScale ? string.Format(ic, " scale {0:0.##} {1:0.##} {2:0.##}", e.SX, e.SY, e.SZ) : "");
+                    string label = b.EffectLabel(e);
+                    int sp = label.IndexOf(' ');
+                    int row = EffectGrid.Rows.Add(e.Index, e.Id != 0 ? "0x" + e.Id.ToString("X") : "?", sp > 0 ? label.Substring(sp + 1) : "",
+                        e.World ? "-" : e.Bone < 0 ? "(by name)" : "0x" + e.Bone.ToString("X"),
+                        string.Format(ic, "{0:0.##}, {1:0.##}, {2:0.##}", e.X, e.Y, e.Z), string.Format(ic, "{0:0.##}, {1:0.##}, {2:0.##}", e.RX, e.RY, e.RZ),
+                        e.Size.ToString("0.###", ic), col, kind, frames, e.Script != "effect" ? e.Command + " (" + e.Script + " script)" : e.Command);
+                    EffectGrid.Rows[row].Tag = e;
+                    var c0 = Sm4shCommand.Viewer.Viewport.EffectColor(e);
+                    EffectGrid.Rows[row].DefaultCellStyle.BackColor = Color.FromArgb(255 - (255 - c0.R) * 2 / 10, 255 - (255 - c0.G) * 2 / 10, 255 - (255 - c0.B) * 2 / 10);
+                }
+                foreach (var t in st.Trails)
+                    EffectGrid.Rows.Add("trail " + t.Index, t.Graphic != 0 ? "0x" + t.Graphic.ToString("X") : "", "sword trail", "0x" + t.Bone1.ToString("X") + " / 0x" + t.Bone2.ToString("X"),
+                        string.Format(ic, "{0:0.##}, {1:0.##}, {2:0.##} / {3:0.##}, {4:0.##}, {5:0.##}", t.X1, t.Y1, t.Z1, t.X2, t.Y2, t.Z2), "", "", "", "trail (blur " + t.Blur + ")",
+                        tspans.Where(x => x.Item1.Index == t.Index).Select(x => (x.Item2 + 1) + "-" + (x.Item3 + 1)).FirstOrDefault() ?? t.StartFrame + "-",
+                        t.Script != "effect" ? t.Command + " (" + t.Script + " script)" : t.Command);
+            }
+            EffectGrid.ClearSelection();
+            foreach (DataGridViewRow r in EffectGrid.Rows) { var e = r.Tag as Sm4shCommand.Viewer.EffectData; if (e != null && e.Index == SelectedEffect) r.Selected = true; }
+            EffectGrid.ResumeLayout();
+            gridFilling = false;
         }
 
         void RemoveNewSlot()
@@ -272,6 +487,50 @@ namespace MovesetMapper.Gui
             return p.Clip + " " + p.First + "-" + p.Last + (e.Pieces.Count > 1 ? " +" + (e.Pieces.Count - 1) : "");
         }
 
+        /// <summary>A root of the list: its label and every slot under it (the filter aside: its count).</summary>
+        public class SlotRoot
+        {
+            public string Id, Label;
+            public List<SlotInfo> Items = new List<SlotInfo>();
+            public override string ToString() { return Label; }
+        }
+
+        /// <summary>The list's roots: Sm4shCommand's order (ACMD: the body scripts by animation ID, motion.mtable's order,
+        /// "0x2A - Attack11", then the ones it doesn't list, "[unlisted] ..."; each other motion folder; the new slots), or
+        /// the move-kind groups.</summary>
+        List<SlotRoot> Roots(List<SlotInfo> all)
+        {
+            var o = new List<SlotRoot>();
+            listPrefix.Clear();
+            var b = main.Project.Base;
+            if (ListMode.SelectedItem as string == ListGroups || b == null)
+            {
+                foreach (var g in SlotGroups.All)
+                {
+                    var items = all.Where(s => s.Group == g[0]).ToList();
+                    if (items.Count > 0) o.Add(new SlotRoot { Id = g[0], Label = g[1], Items = items });
+                }
+                return o;
+            }
+            var acmd = new SlotRoot { Id = "*acmd", Label = "ACMD" };
+            var listed = new List<Tuple<int, SlotInfo>>();
+            var unlisted = new List<SlotInfo>();
+            foreach (var s in all.Where(x => !x.IsNew && x.Folder == "body"))
+            {
+                int i = b.MotionIndex(s);
+                if (i >= 0) { listed.Add(Tuple.Create(i, s)); listPrefix[s.Id] = "0x" + i.ToString("X") + " - "; }
+                else { unlisted.Add(s); listPrefix[s.Id] = "[unlisted] "; }
+            }
+            acmd.Items.AddRange(listed.OrderBy(x => x.Item1).Select(x => x.Item2));
+            acmd.Items.AddRange(unlisted);
+            if (acmd.Items.Count > 0) o.Add(acmd);
+            foreach (var folder in all.Where(x => !x.IsNew && x.Folder != "body").Select(x => x.Folder).Distinct())
+                o.Add(new SlotRoot { Id = "*folder:" + folder, Label = "ACMD (" + folder + ")", Items = all.Where(x => !x.IsNew && x.Folder == folder).ToList() });
+            var fresh = all.Where(x => x.IsNew).ToList();
+            if (fresh.Count > 0) o.Add(new SlotRoot { Id = "*new", Label = "New slots", Items = fresh });
+            return o;
+        }
+
         public void Rebuild()
         {
             var p = main.Project;
@@ -281,17 +540,15 @@ namespace MovesetMapper.Gui
             var all = p.AllSlots();
             string f = Filter.Text.Trim().ToLowerInvariant();
             TreeNode select = null;
-            foreach (var g in SlotGroups.All)
+            foreach (var root in Roots(all))
             {
-                var items = all.Where(s => s.Group == g[0]).ToList();
-                if (items.Count == 0) continue;
-                var gn = new TreeNode(GroupText(g, items)) { NodeFont = new Font(Slots.Font, FontStyle.Bold), Tag = g };
-                foreach (var s in items)
+                var gn = new TreeNode(GroupText(root.Label, root.Items)) { NodeFont = new Font(Slots.Font, FontStyle.Bold), Tag = root };
+                foreach (var s in root.Items)
                 {
                     var e = p.Mapping.Slot(s.Folder, s.Key);
                     bool und = e == null || e.Use == null;
                     if (UndecidedOnly.Checked && !und) continue;
-                    if (f.Length > 0 && !(s.Key + " " + s.Script + " " + s.Friendly + " " + s.Folder).ToLowerInvariant().Contains(f)) continue;
+                    if (f.Length > 0 && !(s.Key + " " + s.Script + " " + s.Friendly + " " + s.Folder + " " + Prefix(s)).ToLowerInvariant().Contains(f)) continue;
                     var n = new TreeNode(NodeText(s, e)) { Tag = s };
                     Tint(n, e);
                     gn.Nodes.Add(n);
@@ -308,10 +565,12 @@ namespace MovesetMapper.Gui
             RefreshClipPicker();
         }
 
+        string Prefix(SlotInfo s) { string x; return listPrefix.TryGetValue(s.Id, out x) ? x : ""; }
+
         string NodeText(SlotInfo s, SlotEntry e)
         {
             string fr = s.Frames.HasValue ? s.Frames + "f" : "new";
-            return string.Format("{0}{1}{2}  [{3}]  - {4}", s.Folder == "body" ? "" : s.Folder + "/", s.Script,
+            return string.Format("{0}{1}{2}{3}  [{4}]  - {5}", Prefix(s), s.Folder == "body" ? "" : s.Folder + "/", s.Script,
                                  s.Friendly.Length > 0 ? " (" + s.Friendly + ")" : "", fr, StatusText(s, e));
         }
 
@@ -322,10 +581,10 @@ namespace MovesetMapper.Gui
             else { n.BackColor = System.Drawing.Color.Empty; n.ForeColor = System.Drawing.Color.DarkGreen; }
         }
 
-        string GroupText(string[] g, List<SlotInfo> items)
+        string GroupText(string label, List<SlotInfo> items)
         {
             int decided = items.Count(s => { var e = main.Project.Mapping.Slot(s.Folder, s.Key); return e != null && e.Use != null; });
-            return string.Format("{0}  ({1} / {2} decided)", g[1], decided, items.Count);
+            return string.Format("{0}  ({1} / {2} decided)", label, decided, items.Count);
         }
 
         void RefreshNode()
@@ -334,8 +593,8 @@ namespace MovesetMapper.Gui
             var all = main.Project.AllSlots();
             foreach (TreeNode g in Slots.Nodes)
             {
-                var gid = g.Tag as string[];
-                if (gid != null && gid[0] == Current.Group) g.Text = GroupText(gid, all.Where(s => s.Group == gid[0]).ToList());
+                var root = g.Tag as SlotRoot;
+                if (root != null && root.Items.Any(s => s.Id == Current.Id)) g.Text = GroupText(root.Label, root.Items);
                 foreach (TreeNode n in g.Nodes)
                     if (((SlotInfo)n.Tag).Id == Current.Id)
                     {
@@ -404,6 +663,7 @@ namespace MovesetMapper.Gui
             loading = false;
             GameFrame = 0;
             baseGame = 0;
+            SelectedHitbox = SelectedEffect = -1;
             Preview.RebaseBase();
             UpdateEnabled();
             UpdateResult();
@@ -475,9 +735,15 @@ namespace MovesetMapper.Gui
             else
             {
                 var hits = b.HitFrames(Current);
-                lines.Add(string.Format("Game script {0}: {1} game frames as Sm4shCommand's Hitbox Viewer runs it (to the motion's last frame).", Current.Script, run.Count));
-                lines.Add(hits.Count == 0 ? "No hitboxes." : "Hitboxes on game frames " + string.Join(", ", hits.Select(h => h[0] == h[1] ? h[0].ToString() : h[0] + "-" + h[1])) +
-                    " (0-based; the blue bars on the timeline; drawn on the base view, \"hitboxes\" above it).");
+                lines.Add(string.Format("Game script {0}: {1} real frames as Sm4shCommand's Hitbox Viewer runs it (to the motion's last frame; " +
+                    "Set_Frame_Duration / FSM count).", Current.Script, run.Count));
+                lines.Add(hits.Count == 0 ? "No hitboxes." : "Hitboxes on real frames " + string.Join(", ", hits.Select(h => h[0] == h[1] ? (h[0] + 1).ToString() : (h[0] + 1) + "-" + (h[1] + 1))) +
+                    " (frame 1 = the first, as FRAME() counts; the blue bars on the timeline; the Hitboxes tab lists them).");
+                var fx = b.EffectSpans(Current);
+                var tr = b.TrailSpans(Current);
+                lines.Add(fx.Count + tr.Count == 0 ? "No effects." : string.Format("Effects: {0} ({1}); the violet bars on the timeline, the Effects tab lists them.",
+                    fx.Count + tr.Count, string.Join(", ", fx.Select(x => b.EffectLabel(x.Item1).Split(' ')[0] + " " + (x.Item2 + 1) + "-" + (x.Item3 + 1))
+                        .Concat(tr.Select(x => "trail " + (x.Item2 + 1) + "-" + (x.Item3 + 1))).Take(8)) + (fx.Count + tr.Count > 8 ? " ..." : "")));
             }
             if (BaseFighter.EventsProblem != null) lines.Add(BaseFighter.EventsProblem);
             lines.Add("Its playback speed is over its view; \"link base to clip\" puts it on the clip's clock.");
@@ -485,6 +751,16 @@ namespace MovesetMapper.Gui
         }
 
         void UpdateResult()
+        {
+            UpdateResultText();
+            // the rate rows' real frames follow the timing
+            var e = Entry(false);
+            if (e != null && RateList.Items.Count == e.Rates.Count)
+                for (int i = 0; i < e.Rates.Count; i++)
+                    if (RateList.Items[i].SubItems.Count > 3) RateList.Items[i].SubItems[3].Text = RealStart(e.Rates[i].From);
+        }
+
+        void UpdateResultText()
         {
             UpdateBaseInfo();
             var e = Entry(false);
@@ -496,10 +772,10 @@ namespace MovesetMapper.Gui
             var t = Timing;
             bool rated = t.Rate.Any(r => Math.Abs(r - 1) > 1e-9);
             string fps = string.Join(" / ", t.Fps.Distinct().Select(f => Num(f)));
-            string how = string.Format("{0} source frames at {1} fps{2} = {3} game frames", t.N, fps, rated ? " with the rates" : "", Num(t.D));
-            string fit = e.Length == "base" ? ", fitted to the base's " + t.Length + " (every rate x" + Num(t.D / Math.Max(1, t.Length)) + ")" :
-                         e.Length == "frames" ? ", fitted to " + t.Length + " (every rate x" + Num(t.D / Math.Max(1, t.Length)) + ")" : "";
-            Result.Text = string.Format("Result: {0} game frames at 60 fps ({1}{2}{3}){4}", t.Total, how, fit, t.Hold > 0 ? ", +" + t.Hold + " held" : "",
+            string how = string.Format("{0} source frames at {1} fps{2} = {3} real frames", t.N, fps, rated ? " with the rates" : "", t.Natural);
+            string fit = e.Length == "base" ? ", fitted to the base's " + t.Length + " (every rate x" + Num(t.Scale) + ")" :
+                         e.Length == "frames" ? ", fitted to " + t.Length + " (every rate x" + Num(t.Scale) + ")" : "";
+            Result.Text = string.Format("Result: {0} real frames at 60 fps ({1}{2}{3}){4}", t.Total, how, fit, t.Hold > 0 ? ", +" + t.Hold + " held" : "",
                 Current.Frames.HasValue ? "; the base motion has " + Current.Frames : "");
         }
 
@@ -593,6 +869,24 @@ namespace MovesetMapper.Gui
                 GameFrame = ti >= 0 ? Timing.GameFrameOf(Timing.JoinedOf(ti, p.First)) : 0;
             }
             UpdatePreview();
+        }
+
+        /// <summary>The timeline's hover tip: a clip frame and the real frames that show it (no clip: the base's frame).</summary>
+        string TimelineTip(int f)
+        {
+            var p = SelectedPiece;
+            int ti = TimingPiece(p);
+            if (Timing == null || ti < 0)
+            {
+                if (Current == null || !Current.Frames.HasValue) return null;
+                return string.Format("frame {0} / {1}{2}", f + 1, TotalFrames, main.Project.Base != null ? ", anim " + Num(main.Project.Base.AnimFrame(Current, f) + 1) : "");
+            }
+            if (f < p.First || f > p.Last) return string.Format("clip frame {0}: not used (this piece is {1}-{2})", f, p.First, p.Last);
+            var t = Timing;
+            double j = t.JoinedOf(ti, f);
+            int a = t.GameFrameOf(j), b = f >= p.Last && ti == t.Pieces.Count - 1 ? t.Length - 1 : Math.Max(a, t.GameFrameOf(j + 1) - 1);
+            return string.Format("clip frame {0}: real frame{1} {2} of {3}, at x{4}", f, a == b ? "" : "s", a == b ? (a + 1).ToString() : (a + 1) + "-" + (b + 1),
+                                 TotalFrames, Num(t.At(a).Rate * (Entry(false) != null && Entry(false).Length == "source" ? 1 : t.Scale)));
         }
 
         /// <summary>A piece's index in the timing (-1: none).</summary>
@@ -708,7 +1002,7 @@ namespace MovesetMapper.Gui
             RateList.Items.Clear();
             if (e != null)
                 foreach (var r in e.Rates)
-                    RateList.Items.Add(new ListViewItem(new[] { r.From.ToString(), Num(r.Rate), r.Origin == null ? "yours" : "from " + r.Origin }));
+                    RateList.Items.Add(new ListViewItem(new[] { r.From.ToString(), Num(r.Rate), r.Origin == null ? "yours" : "from " + r.Origin, RealStart(r.From) }));
             RateList.EndUpdate();
             if (select >= 0 && select < RateList.Items.Count) RateList.Items[select].Selected = true;
             RatesFromBox.Items.Clear();
@@ -721,6 +1015,14 @@ namespace MovesetMapper.Gui
             RatesFromBox.Enabled = sets.Count > 0;
             RateFill.Enabled = sets.Count > 0;
             loading = was;
+        }
+
+        /// <summary>The real frame (1-based, the in-game frame) a rate row starts on: the first game frame showing its source frame.</summary>
+        string RealStart(int from)
+        {
+            var t = Timing;
+            if (t == null || from < t.J0 || from > t.J0 + t.N - 1) return "-";
+            return t.RealFrameOf(from).ToString();
         }
 
         void RateSelected()
@@ -849,15 +1151,34 @@ namespace MovesetMapper.Gui
             Timeline.Hits.Clear();
             Timeline.Cancels.Clear();
             Timeline.BaseHits.Clear();
+            Timeline.Effects.Clear();
+            Timeline.RealLabels.Clear();
             Timeline.Playhead = double.NaN;
             var p = SelectedPiece;
             int ti = TimingPiece(p);
             var e = Entry(false);
-            var baseHits = main.Project.Base != null && Current != null && Current.Frames.HasValue ? main.Project.Base.HitFrames(Current) : new List<int[]>();
+            var bf = main.Project.Base;
+            bool motion = bf != null && Current != null && Current.Frames.HasValue;
+            var baseHits = motion ? bf.HitFrames(Current) : new List<int[]>();
+            // the base's effects (and trails): their game frames and a short label (the effect's name, else its id)
+            var fxSpans = new List<Tuple<int, int, string>>();
+            if (motion)
+            {
+                foreach (var x in bf.EffectSpans(Current))
+                {
+                    var l = bf.EffectLabel(x.Item1);
+                    int sp = l.IndexOf(' ');
+                    fxSpans.Add(Tuple.Create(x.Item2, x.Item3, sp > 0 ? l.Substring(sp + 1) : l));
+                }
+                foreach (var x in bf.TrailSpans(Current)) fxSpans.Add(Tuple.Create(x.Item2, x.Item3, "trail"));
+            }
+            Func<int, int, string> real = (a, b) => a == b ? "f" + (a + 1) : "f" + (a + 1) + "-" + (b + 1);
             if (Timing == null)
             {
                 // no clip: the timeline is the base's game frames
-                foreach (var h in baseHits) Timeline.BaseHits.Add(Tuple.Create((double)h[0], (double)h[1], "base " + (h[0] == h[1] ? "g" + h[0] : "g" + h[0] + "-" + h[1])));
+                foreach (var h in baseHits) Timeline.BaseHits.Add(Tuple.Create((double)h[0], (double)h[1], "base " + real(h[0], h[1])));
+                foreach (var x in fxSpans) Timeline.Effects.Add(Tuple.Create((double)x.Item1, (double)x.Item2, x.Item3 + " " + real(x.Item1, x.Item2)));
+                for (int g = 0; g < Timeline.Frames; g++) Timeline.RealLabels.Add(Tuple.Create((double)g, g + 1));
             }
             else if (ti >= 0)
             {
@@ -871,12 +1192,21 @@ namespace MovesetMapper.Gui
                     var mine = on.Where(g => t0.At(g).Piece == ti).ToList();
                     if (mine.Count == 0) continue;
                     double a = t0.At(mine.First()).ClipFrame, b2 = t0.At(mine.Last()).ClipFrame;
-                    Timeline.BaseHits.Add(Tuple.Create(a, b2, "base " + (on.First() == on.Last() ? "g" + on.First() : "g" + on.First() + "-" + on.Last())));
+                    Timeline.BaseHits.Add(Tuple.Create(a, b2, "base " + real(on.First(), on.Last())));
+                }
+                // the base's effects the same way
+                foreach (var x in fxSpans)
+                {
+                    int ga = SlotGameOf(x.Item1), gb = Math.Max(ga, SlotGameOf(x.Item2));
+                    if (ga < 0) continue;
+                    var mine = Enumerable.Range(ga, Math.Min(gb, t0.Total - 1) - ga + 1).Where(g => t0.At(g).Piece == ti).ToList();
+                    if (mine.Count == 0) continue;
+                    Timeline.Effects.Add(Tuple.Create(t0.At(mine.First()).ClipFrame, t0.At(mine.Last()).ClipFrame, x.Item3 + " " + real(ga, Math.Min(gb, t0.Total - 1))));
                 }
             }
             if (Timing == null || ti < 0)
             {
-                Timeline.Readout = string.Format("game frame {0} / {1}", GameFrame, TotalFrames - 1);
+                Timeline.Readout = string.Format("frame {0} / {1}", GameFrame + 1, TotalFrames);
                 Timeline.Invalidate();
                 return;
             }
@@ -886,7 +1216,7 @@ namespace MovesetMapper.Gui
             {
                 int k = j;
                 while (k + 1 < off + p.Count && Math.Abs(t.Rate[k + 1] - t.Rate[j]) < 1e-12) k++;
-                Timeline.Segments.Add(new[] { p.First + (j - off), p.First + (k - off) + 1.0, t.Rate[j] });
+                Timeline.Segments.Add(new[] { p.First + (j - off), p.First + (k - off) + 1.0, t.Rate[j], t.RealFrameOf(t.J0 + j) });
                 j = k + 1;
             }
             foreach (var r in e.Rates)
@@ -897,7 +1227,7 @@ namespace MovesetMapper.Gui
             for (int g = 0; g < t.Length && g < 4000; g++)
             {
                 var gs = t.At(g);
-                if (gs.Piece == ti) Timeline.GameTicks.Add(gs.ClipFrame);
+                if (gs.Piece == ti) { Timeline.GameTicks.Add(gs.ClipFrame); Timeline.RealLabels.Add(Tuple.Create(gs.ClipFrame, g + 1)); }
             }
             var clip = main.Project.Clip(p.Source, p.Clip);
             double end = clip != null ? clip.Frames - 1 : p.Last;
@@ -911,12 +1241,12 @@ namespace MovesetMapper.Gui
                 // from the first game frame showing frame a to the last one showing (part of) frame b
                 double jb = t.JoinedOf(ti, Math.Floor(b)) + 1;
                 int ga = t.GameFrameOf(t.JoinedOf(ti, a)), gb = jb > t.J0 + t.N - 1 ? t.Length - 1 : Math.Max(ga, t.GameFrameOf(jb) - 1);
-                Timeline.Hits.Add(Tuple.Create(a, b, ga == gb ? "g" + ga : "g" + ga + "-" + gb));
+                Timeline.Hits.Add(Tuple.Create(a, b, real(ga, gb)));
             }
             foreach (var c in main.Project.CancelsFor(e, p))
                 if (c.Item1 >= p.First && c.Item1 <= p.Last) Timeline.Cancels.Add(Tuple.Create(c.Item1, c.Item2));
             if (s.Piece == ti) Timeline.Playhead = s.ClipFrame;
-            Timeline.Readout = string.Format("game frame {0} / {1}  |  source frame {2}{3}  |  x{4}", GameFrame, TotalFrames - 1, Num(s.ClipFrame),
+            Timeline.Readout = string.Format("frame {0} / {1}  |  clip frame {2}{3}  |  x{4}", GameFrame + 1, TotalFrames, Num(s.ClipFrame),
                 s.Held ? " (held)" : "", Num(s.Rate * (e.Length == "source" ? 1 : t.Scale)));
             Timeline.Invalidate();
         }
@@ -939,8 +1269,14 @@ namespace MovesetMapper.Gui
             float at = BaseFrame();
             bool baseMotion = Current != null && Current.Frames.HasValue;
             string baseTitle = proj.Base == null ? "base (not loaded)" :
-                "base: " + proj.Base.Name + (baseMotion ? " " + Current.Script + ", frame " + Num(at) + " (game frame " + BaseGame + " / " + (BaseGameFrames - 1) + ")" : " (rest)");
-            string srcTitle = sc != null && clip != null ? string.Format("{0}: {1}, frame {2}", p.Source, p.Clip, Num(frame)) : Current == null ? "" : "no source clip";
+                "base: " + proj.Base.Name + (baseMotion ? " " + Current.Script + ", frame " + (BaseGame + 1) + " / " + BaseGameFrames + ", anim " + Num(at + 1) : " (rest)");
+            string srcTitle = sc != null && clip != null ? string.Format("{0}: {1}, frame {2} / {3}, clip frame {4}", p.Source, p.Clip, GameFrame + 1, TotalFrames, Num(frame)) :
+                              Current == null ? "" : "no source clip";
+            // the frame bars: the real frame and the animation frame it shows
+            Preview.SourceBar.Show(GameFrame + 1, TotalFrames, sc != null && clip != null ? frame : GameFrame, clip != null ? Math.Max(1, clip.Frames - 1) : Math.Max(1, TotalFrames - 1));
+            int motionFrames = baseMotion ? Math.Max(1, Current.Frames.Value) : 1;
+            Preview.BaseBar.Show(BaseGame + 1, BaseGameFrames, at + 1, motionFrames);
+            FillViewerTab();
 
             // the 2D skeletons
             var flat = Preview.Flat;
@@ -997,6 +1333,11 @@ namespace MovesetMapper.Gui
                     {
                         // its own hitboxes: its scripts run by the Hitbox Viewer's engine, drawn where and as the viewer draws them
                         bs.Hitboxes.AddRange(proj.Base.Hitboxes(Current, BaseGame));
+                        foreach (var h in bs.Hitboxes) h.Selected = h.Id == SelectedHitbox;
+                        // its effects as the viewer marks them (and its sword trails)
+                        bs.Effects.AddRange(proj.Base.Effects(Current, BaseGame));
+                        foreach (var fx in bs.Effects) fx.Selected = fx.Index == SelectedEffect;
+                        bs.Trails.AddRange(proj.Base.Trails(Current, BaseGame));
                         var state = proj.Base.BodyState(Current, BaseGame);
                         if (state.Count > 0) bs.Notes.Add(string.Join(", ", state));
                     }
@@ -1006,7 +1347,14 @@ namespace MovesetMapper.Gui
             RScene mp = new RScene { Title = "mapped" };
             if (Preview.Mode == PreviewPanel.ShowAll && sc != null && clip != null)
             {
-                try { mp = Retarget.Mapped(proj, p.Source, p.Clip, frame, boxes); }
+                try
+                {
+                    Sm4shCommand.Viewer.Mat4[] pose;
+                    mp = Retarget.Mapped(proj, p.Source, p.Clip, frame, boxes, out pose);
+                    // the base's effects at the same point of the slot, on the mapped bones
+                    if (Preview.MappedEffectBox.Checked && pose != null && baseMotion && proj.Base != null)
+                        mp.Effects.AddRange(proj.Base.Effects(Current, BaseGameOf(GameFrame), pose));
+                }
                 catch (Exception ex) { mp.Notes.Add("can't map: " + ex.Message); }
                 mp.Title = "mapped: " + p.Clip + " on " + (proj.Base == null ? "?" : proj.Base.Name) + " (skeleton)";
             }

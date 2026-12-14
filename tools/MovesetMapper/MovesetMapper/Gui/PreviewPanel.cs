@@ -25,6 +25,14 @@ namespace MovesetMapper.Gui
         public readonly CheckBox HitboxBox = new CheckBox { Text = "hitboxes", AutoSize = true, Checked = true };
         /// <summary>The base fighter's own hitboxes (its game script), on the base view.</summary>
         public readonly CheckBox BaseHitboxBox = new CheckBox { Text = "hitboxes", AutoSize = true, Checked = true };
+        /// <summary>(v0.4.0) Effects: the base fighter's (its effect script's calls and sword trails) on the base view and,
+        /// at the same point of the slot, on the mapped skeleton; the clip's (its data has none: off).</summary>
+        public readonly CheckBox EffectBox = new CheckBox { Text = "effects", AutoSize = true, Checked = false, Enabled = false },
+                                 BaseEffectBox = new CheckBox { Text = "effects", AutoSize = true, Checked = true },
+                                 MappedEffectBox = new CheckBox { Text = "effects", AutoSize = true, Checked = true };
+        /// <summary>(v0.4.0) Each side's frame controls under its view, as the Hitbox Viewer's: the slider, the steps and the
+        /// frame counter (the real frame and the animation frame, both boxes to type into).</summary>
+        public readonly FrameBar SourceBar = new FrameBar { Dock = DockStyle.Bottom }, BaseBar = new FrameBar { Dock = DockStyle.Bottom };
         public readonly CheckBox LoopBox = new CheckBox { Text = "loop", AutoSize = true, Checked = true };
         /// <summary>Off (the default): the base plays on its own clock at its own speed. On: at the clip's point and speed.</summary>
         public readonly CheckBox LinkBox = new CheckBox { Text = "link base to clip", AutoSize = true };
@@ -88,9 +96,12 @@ namespace MovesetMapper.Gui
             {
                 var strip = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 28, WrapContents = false, Padding = new Padding(2, 0, 0, 0) };
                 strip.Controls.Add(st.Item2);
-                if (playControls && st.Item1 == sourceCol) strip.Controls.AddRange(new Control[] { Spacer(), Small("speed"), SpeedBox, HitboxBox });
-                if (playControls && st.Item1 == baseCol) strip.Controls.AddRange(new Control[] { Spacer(), Small("speed"), BaseSpeedBox, BaseHitboxBox });
+                if (playControls && st.Item1 == sourceCol) strip.Controls.AddRange(new Control[] { Spacer(), Small("speed"), SpeedBox, HitboxBox, EffectBox });
+                if (playControls && st.Item1 == baseCol) strip.Controls.AddRange(new Control[] { Spacer(), Small("speed"), BaseSpeedBox, BaseHitboxBox, BaseEffectBox });
+                if (playControls && st.Item1 == mappedCol) strip.Controls.AddRange(new Control[] { Spacer(), MappedEffectBox });
                 st.Item1.Controls.Add(strip);
+                if (playControls && st.Item1 == sourceCol) { st.Item1.Controls.Add(SourceBar); SourceBar.AnimLabel.Text = "clip"; SourceBar.AnimLabel.Tag = "clip frame"; }
+                if (playControls && st.Item1 == baseCol) st.Item1.Controls.Add(BaseBar);
             }
             if (playControls)
             {
@@ -102,6 +113,14 @@ namespace MovesetMapper.Gui
                 tip.SetToolTip(ForwardButton, "One game frame on (Right on the timeline)");
                 tip.SetToolTip(HomeButton, "The first frame (Home)");
                 tip.SetToolTip(EndButton, "The last frame (End)");
+                tip.SetToolTip(EffectBox, "The clip's effects: its data has none (ASBR's motion PRM holds no effect calls: its effects are particle " +
+                    "and trail chunks of the animation files, not read). The base fighter's are on its view.");
+                tip.SetToolTip(BaseEffectBox, "The base fighter's effects, as Sm4shCommand's Hitbox Viewer marks them: each effect call of its scripts " +
+                    "(EFFECT, EFFECT_FOLLOW, LANDING_EFFECT ...) at its bone + offset, turned and sized as the call says, in its colour " +
+                    "(LAST_EFFECT_SET_COLOR ...), labelled with its id and name, dashed while it stays where it was started (a one-shot); " +
+                    "the sword trails as a band.");
+                tip.SetToolTip(MappedEffectBox, "The base fighter's effects on the mapped skeleton, at the same point of the slot: where its effect " +
+                    "calls would land on the new animation.");
                 tip.SetToolTip(BaseHitboxBox, "The base fighter's own hitboxes: its game script (and its effect / sound / expression scripts) run as Sm4shCommand's Hitbox Viewer runs them, in the viewer's colours.");
             }
             SpeedBox.SelectedIndexChanged += (s, e) => { if (LinkBox.Checked && BaseSpeedBox.SelectedIndex != SpeedBox.SelectedIndex) BaseSpeedBox.SelectedIndex = SpeedBox.SelectedIndex; Rebase(); };
@@ -128,6 +147,9 @@ namespace MovesetMapper.Gui
             hitboxTip.SetToolTip(HitboxBox, "The hitboxes of the clip's rate data (its sidecar .json), live on their frames.");
             HitboxBox.CheckedChanged += (s, e) => { foreach (var v in new[] { SourceView, MappedView }) { v.Options.Hitboxes = HitboxBox.Checked; v.Invalidate(); } };
             BaseHitboxBox.CheckedChanged += (s, e) => { BaseView.Options.Hitboxes = BaseHitboxBox.Checked; BaseView.Invalidate(); };
+            BaseEffectBox.CheckedChanged += (s, e) => { BaseView.Options.Effects = BaseEffectBox.Checked; BaseView.Invalidate(); };
+            MappedEffectBox.CheckedChanged += (s, e) => { if (Changed != null) Changed(this, EventArgs.Empty); };
+            SourceView.Options.Effects = false;
             Bones.CheckedChanged += (s, e) => { foreach (var v in Views) { v.Options.Skeleton = Bones.Checked; v.Invalidate(); } };
             FrontButton.Click += (s, e) => Preset(Camera.FrontYaw);
             SideButton.Click += (s, e) => Preset(Camera.SideYaw);

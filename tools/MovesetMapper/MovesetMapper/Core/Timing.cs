@@ -26,32 +26,42 @@ namespace MovesetMapper.Core
     }
 
     /// <summary>A slot's timing in Smash game frames (60 a second) from its pieces, their clips' frame rates, the rate
-    /// rows, the length mode and the hold. docs/moveset-mapper.md "Timing":
+    /// rows, the length mode and the hold, worked out as Sm4shCommand's Hitbox Viewer runs a motion (HitboxRunner.Run, its
+    /// FRAME timers and Set_Frame_Speed / Set_Frame_Duration; docs/moveset-mapper.md "Timing"):
     ///   joined source frames: the pieces end to end, numbered from the first piece's `first` (J0) on, so with one piece
-    ///   they are the clip's own frame numbers; joined frame j (0-based: J0 + j) lasts
-    ///     d_j = 60 / (fps_j x r_j) game frames
-    ///   (fps_j: its clip's frame rate; r_j: the rate of the last row with from &lt;= J0 + j, 1 before the first row);
-    ///   D = sum of d_j; the source's own length G = ceil(D) (D within 1e-9 of a whole number counts as it);
-    ///   the length L = G ("source"), the base motion's frames ("base") or N ("frames"); s = D / L (1 for "source");
-    ///   game frame g &lt; L samples time t = g x s: the joined frame j with T_j &lt;= t &lt; T_j + d_j (T_j = d_0 + ... + d_(j-1)),
-    ///   at (t - T_j) / d_j past it (0 on a piece's last frame: nothing after it to blend toward);
-    ///   game frames L .. L + hold - 1 show the last frame. So a fixed length keeps the rates' shape and scales every rate
-    ///   by one factor, D / L.</summary>
+    ///   they are the clip's own frame numbers;
+    ///   the motion moves on a step every game frame: game frame 1 (real frame 1) shows a_1 = 0 (the first frame), and
+    ///     a_(g+1) = a_g + s(a_g) x k,   s(a) = fps(a) / 60 x r(a)
+    ///   (fps(a): the frame rate of the clip joined frame J0 + floor(a) is in; r(a): the rate of the last row with
+    ///   from &lt;= J0 + a, 1 before the first row; k: 1, or the length's factor). A row is a Set_Frame_Speed at
+    ///   FRAME(from + 1): it fires on the first game frame whose frame has reached `from` and the new step counts from the
+    ///   next game frame on, so a change that falls inside a step (a frame passed mid-step) takes effect on the step after
+    ///   it, as in the game. Frames are compared as HitboxRunner compares them (within 0.001);
+    ///   the source's own length (Natural) is the first real frame with a_g &gt;= N - 1 (the last joined frame), as the
+    ///   Hitbox Viewer cuts a run at the first game frame on the motion's last frame; a fixed length L ("base", "frames")
+    ///   takes the least k (every rate times one factor) whose run reaches the last frame by real frame L;
+    ///   game frames L .. L + hold - 1 show the last frame.
+    /// Game frames here are 0-based (g = real frame - 1); the GUI shows real frames (1-based) as Sm4shCommand does.</summary>
     public class SlotTiming
     {
         public List<Piece> Pieces = new List<Piece>();
         public int[] Offset = new int[0];        // each piece's first joined frame (0-based)
         public double[] Fps = new double[0];     // each piece's clip frame rate
         public int J0, N;                        // the joined frames: J0 .. J0 + N - 1
-        public double[] Dur = new double[0], Start = new double[0], Rate = new double[0];
-        public double D;                         // the joined frames' game time with the rates (game frames)
-        public int Natural;                      // ceil(D): the source's own length in game frames
+        public double[] Rate = new double[0];    // the rate of each joined frame's row (1 before the first row)
+        /// <summary>The run: the joined frame (0-based from J0, fractional) each game frame shows, game frame 0 .. Length - 1
+        /// (clamped to the last frame: the run's last step can pass it).</summary>
+        public double[] Anim = new double[0];
+        /// <summary>The step each game frame of the run moved on by (joined frames; Speed in Sm4shCommand's FrameState).</summary>
+        public double[] Step = new double[0];
+        public int Natural;                      // the source's own length in game frames (k = 1)
         public int Length;                       // before the hold
         public int Hold;
-        public double Scale = 1;                 // game frame -> time (D / Length for a fixed length)
+        public double Scale = 1;                 // k: every rate's factor (1 for "source")
         public int Total { get { return Length + Hold; } }
 
         public const double GameFps = 60;
+        const double Tol = 0.001;                // HitboxRunner's timer tolerance
 
         public static int Ceil(double d) { double r = Math.Round(d); return Math.Abs(d - r) < 1e-9 ? (int)r : (int)Math.Ceiling(d); }
 
@@ -71,26 +81,76 @@ namespace MovesetMapper.Core
                 t.Fps[i] = f > 0 ? f : GameFps;
             }
             t.J0 = k > 0 ? t.Pieces[0].First : 0;
-            t.Dur = new double[t.N];
-            t.Start = new double[t.N];
             t.Rate = new double[t.N];
-            var rows = e.Rates.Where(r => r.Rate > 0).OrderBy(r => r.From).ToList();
-            int pi = 0;
-            for (int j = 0; j < t.N; j++)
+            t.rows = e.Rates.Where(r => r.Rate > 0).OrderBy(r => r.From).ToList();
+            for (int j = 0; j < t.N; j++) t.Rate[j] = t.RowRate(j);
+            if (t.N == 0) { t.Length = Math.Max(0, e.Length == "base" ? (baseFrames ?? 0) : e.Length == "frames" ? e.LengthFrames : 0); return t; }
+            double[] steps;
+            t.Natural = t.Count(1, out steps);
+            int L = e.Length == "base" ? (baseFrames ?? 0) : e.Length == "frames" ? e.LengthFrames : t.Natural;
+            t.Length = Math.Max(0, L);
+            t.Scale = 1;
+            if (e.Length != "source" && t.Length > 1 && t.N > 1 && t.Length != t.Natural)
             {
-                while (pi + 1 < k && j >= t.Offset[pi + 1]) pi++;
-                double r = 1;
-                foreach (var row in rows) if (row.From <= t.J0 + j) r = row.Rate; else break;
-                t.Rate[j] = r;
-                t.Dur[j] = GameFps / (t.Fps[pi] * r);
-                t.Start[j] = t.D;
-                t.D += t.Dur[j];
+                // the least factor whose run reaches the last frame by game frame Length (the count only falls as k grows):
+                // Count(lo) > Length >= Count(hi), halved 60 times
+                int L2 = t.Length;
+                double lo, hi;
+                if (t.Natural > L2) { hi = 1; while (t.Count(hi, out steps) > L2 && hi < 1e6) hi *= 2; lo = hi / 2; }
+                else { lo = 1; while (t.Count(lo, out steps) <= L2 && lo > 1e-6) lo /= 2; hi = lo * 2; }
+                for (int it = 0; it < 60; it++)
+                {
+                    double mid = (lo + hi) / 2;
+                    if (t.Count(mid, out steps) <= L2) hi = mid; else lo = mid;
+                }
+                t.Scale = hi;
             }
-            t.Natural = t.N == 0 ? 0 : Math.Max(1, Ceil(t.D));
-            t.Length = e.Length == "base" ? (baseFrames ?? 0) : e.Length == "frames" ? e.LengthFrames : t.Natural;
-            t.Length = Math.Max(0, t.Length);
-            t.Scale = e.Length == "source" || t.Length <= 0 ? 1 : t.D / t.Length;
+            t.Run(t.Scale, Math.Max(1, t.Length));
             return t;
+        }
+
+        List<RateRow> rows = new List<RateRow>();
+
+        double RowRate(double a)
+        {
+            double r = 1;
+            foreach (var row in rows) if (row.From <= J0 + a + Tol) r = row.Rate; else break;
+            return r;
+        }
+
+        /// <summary>The step from joined frame a (0-based from J0): its clip's frame rate / 60 x its row's rate x k.</summary>
+        public double StepAt(double a, double k)
+        {
+            int j = Math.Max(0, Math.Min(N - 1, (int)Math.Floor(a + 1e-9)));
+            return Fps[PieceOf(j)] / GameFps * RowRate(a) * k;
+        }
+
+        /// <summary>How many game frames the run with factor k takes to reach the last frame (at most 100000).</summary>
+        int Count(double k, out double[] steps)
+        {
+            steps = null;
+            if (N <= 1) return 1;
+            double a = 0;
+            for (int g = 1; g <= 100000; g++)
+            {
+                if (a >= N - 1 - 1e-9) return g;
+                a += StepAt(a, k);
+            }
+            return 100000;
+        }
+
+        void Run(double k, int frames)
+        {
+            Anim = new double[frames];
+            Step = new double[frames];
+            double a = 0, step = 1;
+            for (int g = 0; g < frames; g++)
+            {
+                Anim[g] = Math.Min(a, N - 1);
+                Step[g] = step;
+                step = StepAt(a, k);
+                a += step;
+            }
         }
 
         int PieceOf(int j)
@@ -100,42 +160,39 @@ namespace MovesetMapper.Core
             return pi;
         }
 
-        /// <summary>The source frame game frame g shows.</summary>
+        /// <summary>The source frame game frame g (0-based) shows.</summary>
         public TimingSample At(int g)
         {
             var s = new TimingSample { Piece = -1, Rate = 1 };
             if (N == 0) return s;
-            int j;
-            double frac;
-            if (g >= Length || Length <= 0) { j = N - 1; frac = 0; s.Held = g >= Length; }
-            else
-            {
-                double t = Math.Max(0, g) * Scale;
-                int lo = 0, hi = N - 1;
-                while (lo < hi) { int m = (lo + hi + 1) / 2; if (Start[m] <= t + 1e-9) lo = m; else hi = m - 1; }
-                j = lo;
-                frac = Math.Max(0, Math.Min(1, (t - Start[j]) / Dur[j]));
-                if (frac > 1 - 1e-9) frac = 0;
-            }
+            double a;
+            if (g >= Length || Length <= 0) { a = N - 1; s.Held = g >= Length; }
+            else a = Anim[Math.Max(0, g)];
+            int j = Math.Max(0, Math.Min(N - 1, (int)Math.Floor(a + 1e-9)));
+            double frac = Math.Max(0, a - j);
+            if (frac < 1e-9) frac = 0;
             int pi = PieceOf(j);
             if (j == Offset[pi] + Pieces[pi].Count - 1) frac = 0;
             s.Piece = pi;
             s.ClipFrame = Pieces[pi].First + (j - Offset[pi]) + frac;
             s.Joined = J0 + j + frac;
-            s.Rate = Rate[j];
+            s.Rate = RowRate(a);
             return s;
         }
 
-        /// <summary>The first game frame that shows joined frame `joined` or later (Length - 1 past the end).</summary>
+        /// <summary>The first game frame (0-based) whose frame has reached joined frame `joined` (Length - 1 past the end).</summary>
         public int GameFrameOf(double joined)
         {
             if (N == 0 || Length <= 0) return 0;
-            double j = Math.Max(0, Math.Min(N - 1, joined - J0));
-            int ji = (int)Math.Floor(j);
-            double t = Start[ji] + (j - ji) * Dur[ji];
-            int g = Ceil(t / Scale - 1e-9);
-            return Math.Max(0, Math.Min(Length - 1, g));
+            double want = Math.Max(0, Math.Min(N - 1, joined - J0));
+            for (int g = 0; g < Anim.Length; g++)
+                if (Anim[g] >= want - Tol) return Math.Min(Length - 1, g);
+            return Length - 1;
         }
+
+        /// <summary>The real frame (1-based, as Sm4shCommand counts: FRAME(n), the Hitbox Viewer's "frame") a joined frame
+        /// first shows on.</summary>
+        public int RealFrameOf(double joined) { return GameFrameOf(joined) + 1; }
 
         /// <summary>A piece's clip frame -> joined frame.</summary>
         public double JoinedOf(int piece, double clipFrame) { return J0 + Offset[piece] + (clipFrame - Pieces[piece].First); }

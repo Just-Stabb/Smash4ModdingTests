@@ -6,9 +6,10 @@
 Only what the app needs: MovesetMapper.exe (+ .config), the Sm4shCommand code it uses (SM4SHCommand.exe, SALT.dll,
 FastColoredTextBox.dll, which SM4SHCommand.exe references), the slot names (AnimNames.txt, ModAnimNames.txt), the
 licences (Sm4shCommand's LICENSE.txt, COPYING.txt for FastColoredTextBox's LGPL), Sm4shCommand's command definitions
-(Events.cfg: the base fighter's scripts are read with them, as Sm4shCommand reads them) and README.md, under
-MovesetMapper/. Sm4shCommand's other editor files (Tooltips, Aliases, the Viewer folder) and the .pdb files stay out. The zip
-is deterministic (sorted entries, fixed dates), so the same build gives the same file.
+(Events.cfg: the base fighter's scripts are read with them, as Sm4shCommand reads them), its Tooltips folder (v0.4.0: the
+effects' names, as the Hitbox Viewer names them, and the hitbox details' parameter notes) and README.md, under
+MovesetMapper/. Sm4shCommand's other editor files (Aliases, the Viewer folder) and the .pdb files stay out. The zip is
+deterministic (sorted entries, fixed dates), so the same build gives the same file.
 """
 import hashlib
 import os
@@ -25,6 +26,13 @@ def main(argv):
         sys.exit(__doc__)
     bin_dir, out = argv
     items = [(os.path.join(bin_dir, f), f) for f in FILES] + [(os.path.join(HERE, 'README.md'), 'README.md')]
+    tips = os.path.join(bin_dir, 'Tooltips')
+    if not os.path.isdir(tips):
+        sys.exit('missing: ' + tips)
+    for root, _dirs, files in os.walk(tips):
+        for f in files:
+            src = os.path.join(root, f)
+            items.append((src, os.path.relpath(src, bin_dir).replace(os.sep, '/')))
     missing = [src for src, _ in items if not os.path.isfile(src)]
     if missing:
         sys.exit('missing: ' + ', '.join(missing))

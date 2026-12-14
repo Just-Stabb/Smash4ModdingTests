@@ -1,12 +1,15 @@
 # Moveset Mapper: a GUI for describing a fighter port from any game (design)
 
-**Status:** stage 1 built: `tools/MovesetMapper/` (v0.3.1; build, use and tests in its README), the mapping file below, and
+**Status:** stage 1 built: `tools/MovesetMapper/` (v0.4.0; build, use and tests in its README), the mapping file below, and
 `tools/moveset_mapper.py` (reads and checks a mapping file). v0.2.0 adds a 3D preview: the source model (from the FBX,
 skinned and textured, with extra models such as a stand) posed by the clip, beside the base fighter's model playing its own
 motion, and the clip on the base skeleton through the bone map. v0.3.0 plays everything in Smash game frames (60 a second)
 at a viewing speed, adds motion rate changes partway through a slot ("Timing" below), fills them from a clip's rate data
 and draws that data's hitboxes. v0.3.1 draws the base fighter's own hitboxes (its game script run as Sm4shCommand's Hitbox
 Viewer runs it), plays the clip and the base fighter on their own clocks and speeds, and streamlines the moveset page.
+v0.4.0 counts real frames with Sm4shCommand's own arithmetic ("Timing"), shows the base's effects, and looks like
+Sm4shCommand: its motion list order, Game / Effect / Sound / Expression tabs, the Hitbox Viewer's frame bar and grids
+("Sm4shCommand-like view (v0.4.0)" below).
 Stages 2 and 3 are still the design below.
 
 ## Purpose
@@ -130,7 +133,7 @@ and writes them back after its own, so a later version's fields survive an older
 **Frames:** frame 0 of a clip is its take's (animation stack's) first frame: `LocalStart` (else `ReferenceStart`, else the first
 key). A clip has `round((stop - start) x fps) + 1` frames, and `last` is included, so a whole 30-frame clip is `first 0, last 29`.
 Frames are the clip's own (its fps); `first`, `last` and the rate rows' `from` count in them. The slot's result is in Smash 4's
-60 fps game frames, from the clips' fps, the rates, `length` and `hold` ("Timing" below).
+60 fps game frames (real frames, as Sm4shCommand counts them), from the clips' fps, the rates, `length` and `hold` ("Timing" below).
 
 ### NAME.mapping.json
 
@@ -185,40 +188,49 @@ Frames are the clip's own (its fps); `first`, `last` and the rate rows' `from` c
 | `.marks` | **stage 2, reserved** (the Mapper keeps it as read; the checker already checks it): `hits[]` (`id`, `first`, `last`, `bone` (a base bone or an extra source bone), `size`, `offset` [x, y, z], `strength` {`damage`, `angle`, `kbg`, `bkb`, ...} or `like` {`fighter`, `script`, `scale`}), `projectiles[]` (`frame`, `bone`, `what`), `cancel` (the IASA frame), `effects[]` / `sounds[]` (`frame`, `bone`, `name`), `invincible[]` (`first`, `last`, `bones`). Frames count in the slot's result (game frames, after the rates, `length` and `hold`). |
 | other top-level keys | reserved for stage 3 (`states`: special sketches, `stats`: numbers or "like fighter X", `trait`); kept as read. |
 
-### Timing (v0.3.0): game frames and motion rates
+### Timing (v0.4.0): real frames and motion rates
 
-The Mapper shows and plays a slot in Smash's game frames (60 a second); `Core/Timing.cs` (`SlotTiming`) and
-`tools/moveset_mapper.py`'s `slot_timing` compute it the same way:
+The Mapper shows and plays a slot in real frames: Smash's game frames, 60 a second, numbered from 1 as Sm4shCommand's Hitbox
+Viewer numbers them. `Core/Timing.cs` (`SlotTiming`) and `tools/moveset_mapper.py`'s `slot_timing` work them out with the
+Hitbox Viewer's own arithmetic (Sm4shCommand's `HitboxRunner`), so a slot's real frames are the ones the game's
+`Set_Frame_Speed` / `Set_Frame_Duration` would give:
 
 - **Joined frames.** The pieces end to end, numbered from the first piece's `first` (J0) on: with one piece they are the
-  clip's own frame numbers. Joined frame j (0-based, J0 + j) is frame `first + k` of its piece.
-- **Each frame's length:** `d_j = 60 / (fps_j x r_j)` game frames. `fps_j` is its clip's frame rate (60 when unknown);
-  `r_j` is the rate of the last row with `from <= J0 + j` (1 before the first row). A 30 fps clip at rate 1 takes two
-  game frames a source frame.
-- **The natural length:** `D = sum of d_j`; `G = ceil(D)` (a D within 1e-9 of a whole number counts as it).
-- **The length** L is G (`"source"`), the base motion's frame count (`"base"`) or N (a number); the hold adds `hold` game
-  frames: the slot's total is `L + hold`.
-- **A fixed length and the rates:** the rates shape the timing, then one uniform scale fits it to L: `s = D / L`, i.e.
-  every rate multiplied by `D / L` (1 for `"source"`). The rates' proportions stay.
-- **Sampling:** game frame g < L shows time `t = g x s`: the joined frame j with `T_j <= t < T_j + d_j`
-  (`T_j = d_0 + ... + d_(j-1)`), interpolated `(t - T_j) / d_j` of the way to the next frame (0 on a piece's last frame:
-  nothing to blend toward). Game frames L .. L + hold - 1 show the last frame.
-- **A source frame's first game frame** (a click on the timeline): `ceil(T_j / s)`.
+  clip's own frame numbers. Joined frame j (0-based, J0 + j) is frame `first + k` of its piece. N is their count.
+- **The animation frame** a starts at 0. Each real frame it moves on by `fps / 60 x r(a) x k`: `fps` is the clip's frame
+  rate (60 when unknown), `r(a)` the rate of the last row with `from <= J0 + a` (1 before the first row; a row counts as
+  reached when a is within 0.001 of it, as HitboxRunner's `FRAME` test is), `k` the fitting factor (1 for `"source"`).
+- **A rate change in mid-frame** applies from the step after a reaches it, as a `Set_Frame_Speed` does: a row at 4 when a
+  goes 3.75 -> 4.5 plays that step at the old rate and the next at the new one.
+- **The natural length** G is the number of real frames until a reaches N - 1 (the last frame shows once, and the run
+  ends there, as the viewer ends a script on the motion's last frame).
+- **The length** L is G (`"source"`), the base motion's real frames (`"base"`) or a number; the hold adds `hold` real
+  frames (the last frame again): the slot's total is `L + hold`.
+- **A fixed length and the rates:** the rates shape the timing, then one factor k fits it: the least k (found by
+  bisection) for which the run takes L real frames. The rates' proportions stay.
+- **Sampling:** real frame R (1-based) shows animation frame a at step R - 1, blended between the two joined frames
+  around it (not across the end of a piece).
+- **A source frame's real frame** (the timeline, the hit bars, the rate list, the frame boxes): the first real frame
+  whose a is at or past it (within 0.001), so a source frame a step jumps over gets the real frame that passes it. Typing a real
+  frame or an animation frame in a frame box goes there and back to the same frame.
 
-Worked example (the C# and Python tests use it): a 10-frame clip at 30 fps, rates {0: 2.0, 3: 1.0, 5: 1.5}. Frames 0-2
-last `60 / (30 x 2) = 1` each (3), frames 3-4 last 2 each (4), frames 5-9 last `4/3` each (20/3). D = 41/3 = 13.67, so
-14 game frames. Game frames 0 .. 13 show source frames 0, 1, 2, 3, 3.5, 4, 4.5, 5, 5.75, 6.5, 7.25, 8, 8.75, 9. Fitted to 7
-frames, every rate is x1.95 and game frame 6 shows 8.54. With rates {0: 2, 3: 1, 5: 2} it is exactly 3 + 4 + 5 = 12.
+Worked example (the C# and Python tests use it): a 10-frame clip at 30 fps, rates {0: 2.0, 3: 1.0, 5: 1.5}. The steps are
+1 (x3), 0.5 (x4), 0.75 (x6): real frames 1 .. 14 show animation frames 0, 1, 2, 3, 3.5, 4, 4.5, 5, 5.75, 6.5, 7.25, 8,
+8.75, 9. 14 real frames; source frames 0 .. 9 are on real frames 1, 2, 3, 4, 6, 8, 10, 11, 12, 14 (frame 6 is jumped
+over: 5.75 -> 6.5 on real frame 10). With no rates the same clip takes 19 (10
+frames at a half step each, ending on the step that reaches 9). Checked frame for frame against HitboxRunner running
+`Set_Frame_Speed` / `FRAME` scripts with the same numbers, including a change in mid-frame (1.5, then 3 from frame 4).
 
-The source clip's frame 0 .. N - 1 each take their full length, so a clip whose keys run 0 .. 10 (an anm 10 frames long,
-as tools/xfbin_to_fbx.py writes them) has 11 frames; trim `last` to 9 to play the anm's 10 frame-intervals.
+v0.3.0 summed per-frame durations (`60 / (fps x r)`) and rounded the total up; that gave one more real frame than the
+game in most cases (24 frames at 30 fps: 48 then, 47 now) and could disagree by one on where a rate change lands.
 
-**The base view** shows, for the game frame g: frame g of the base motion when the length is `"base"`, else the same
-point of it (`round(g / (total - 1) x (base frames - 1))`). Without a clip, the timeline is the base motion's frames.
+**The base view** shows the base fighter's own script as the Hitbox Viewer runs it (its real frames, with its own
+`Set_Frame_Speed` / `Set_Frame_Duration`), on its own clock; "link base to clip" puts it at the clip's point of the slot
+(its own real frames when the length is "the base's"). Without a clip, the timeline is the base's real frames.
 
-**Playback** is for viewing only (the mapping doesn't change): a clock plays 60 game frames a second times the speed
+**Playback** is for viewing only (the mapping doesn't change): a clock plays 60 real frames a second times the speed
 (1/8x, 1/4x, 1/2x, 1x, 2x); when frames come due late (a slow draw, a coarse timer) they are skipped rather than slowing
-the motion down. The frame buttons and the timeline's keys (Left / Right, Home / End) step one game frame.
+the motion down. The frame bars' buttons and the timeline's keys (Left / Right, Home / End) step one real frame.
 
 ### Rate data and hitboxes from a clip's sidecar (v0.3.0)
 
@@ -291,6 +303,55 @@ first 16 hex digits of the SHA-1 of the rig's bone names, sorted and one a line 
 `bones`: every source bone (an FBX LimbNode / Limb / Root model, or a model a skin cluster links): `action` `map` (to the base bone
 `to`), `extra` (kept as an extra bone under its mapped parent) or `drop`; `by` is how it was decided: `name`, `position` (the
 Mapper's suggestions) or `user`, or `auto` for the leftover extra / drop. A base bone no source bone maps to keeps the base's pose.
+
+## Sm4shCommand-like view (v0.4.0)
+
+The Mapper stays a planning and preview tool: it shows the base fighter's scripts and never writes or saves ACMD. The
+mapping file is unchanged by v0.4.0 (no new keys).
+
+- **The slot list** ("List:" next to "Slots"): "Sm4shCommand" (the default) lists the body slots in Sm4shCommand's order,
+  the order of the base's `motion.mtable` (`0x2 - WalkSlow (walk (slow))`, the index in hex as Sm4shCommand writes it), then
+  the slots the mtable doesn't list (`[unlisted] ...`), then the other motion folders (`ACMD (bodyentry)`, ...) and the new
+  slots; "groups" is v0.3.1's grouped list. Find matches the hex index too.
+- **Game / Effect / Sound / Expression tabs:** the slot's base scripts as Sm4shCommand shows them (its own `ScriptComments`
+  text), read only. The lines that run on the base's current real frame are marked (from the `FRAME` / `WAIT` before them
+  to the next one); a click on a line goes to its frame. On Windows the text is Sm4shCommand's own editor (ITS_EDITOR,
+  FastColoredTextBox); where that can't start (Mono: its static constructor calls kernel32) an owner-drawn stand-in with
+  the editor's colour rules is used. Copy / Select all on the right-click menu in both.
+- **Frame bars** under the base and source views, as the Hitbox Viewer's: previous / next, a slider, a real-frame box and
+  an animation-frame box (base: "anim", source: "clip frame"). Typing either number goes there. The views' titles give both
+  ("frame 6 / 28, anim 6").
+- **Hitboxes tab:** the base's live hitboxes on its current frame in the Hitbox Viewer's columns (id, damage, angle, KBG,
+  WKB, BKB, size, bone, hitlag, SDI, shield damage, effect, ...), tinted as its rows; the picked one is drawn highlighted with its angle arrow
+  and described below as the viewer's details panel does (ported from Sm4shCommand's `HitboxDetails`). The first row is
+  picked when none is, as in the viewer.
+- **Effects:** the base's effect script runs with the game script in Sm4shCommand's `HitboxRunner` (the argument meanings
+  are Events.cfg's: `External_Graphic` / `EFFECT_FOLLOW`, `Graphic_Effect`, `LAST_EFFECT_SET_COLOR`, `Sword_Glow`,
+  `Terminate_Graphic_Effect`, `Terminate_Sword_Glow`, ...). Each effect is a marker at its bone plus its offset and
+  rotation (`Viewport`'s placement), sized by its scale, coloured by `LAST_EFFECT_SET_COLOR` / the call's colour (else
+  Sm4shCommand's `EffectColor` for its id), labelled with its id and name (the .ptcl set's, or Sm4shCommand's Tooltips
+  names for the common effects, `gfx.txt`). Sword trails are drawn as the viewer's `TrailSim` draws them.
+  - **How long:** a following effect lasts until it is turned off (`Terminate_Graphic_Effect`, the script's end). A
+    one-shot lasts as the Hitbox Viewer takes it (`LifeOf`): its .ptcl set's lifetime when the fighter's effect files are
+    found; on until turned off when its bank is found but the set never ends; else HitboxRunner's `DefaultLife`, 20 real
+    frames, ending on frame start + life - 1. The Effects tab says which for each ("life not known: 20 frames").
+  - **Where:** "effects" checkboxes on the base view (on) and the mapped view (off: the base's effects on the mapped
+    skeleton's pose, to see whether they still fit the new motion); the source view's box is disabled (see the PRM below).
+  - **The timeline** has an effects row (violet bars, labelled), at the clip frames that show the same point of the slot.
+  - **Effects tab:** a grid of the effects live on the current frame (#, id, name, bone, offset, rotation, size, colour /
+    alpha, kind, real frames, the command); a picked row is highlighted in the views.
+  - Markers only, no particles: drawing the particles would reuse Sm4shCommand's `Viewport.DrawFx` (`EffectSim`,
+    `FxRaster`, private to its viewport), by hosting that viewport or making its item builder public and feeding the
+    Mapper's renderer; about one to two days, mostly the shared state it expects.
+- **The timeline** labels real frames (purple numbers), names each rate segment with its real start ("x1.5 from f8"),
+  gives hit bars in real frames ("f4-10", "base f5-7") and has a hover tip per frame ("clip frame 6: real frame 10 of
+  27, at x1.5"). The motion-rate list has a "Real frame" column.
+
+**ASBR's PRM has no effects.** The rate data's source, `CODEprm.bin.xfbin`, holds the move entries' rates, hit frames,
+hitboxes and cancels, plus sound-like names, look / turn commands, stand slots, face (`FACE_*`) and damage (`DMG_*`)
+entries, the model and animation names. No entry names or places an effect. The effects are their own chunks in the
+anm xfbins (`nuccChunkParticle`, `nuccChunkTrail`, `nuccChunkBillboard`; the `_load` chunk names a `CODEeff1` file),
+which the converter doesn't decode: the source view has no effects to show, and its checkbox says so.
 
 ## The first fighter: Yuya Fungami (JoJo's Bizarre Adventure: All-Star Battle R)
 

@@ -529,10 +529,10 @@ def check(path):
                         _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), n + (hold or 0))
                     if rates is not None and (ln != 'base' or base_frames is not None):
                         t = slot_timing(s['pieces'], rates, ln, base_frames, hold or 0, lambda p: _fps(infos, p))
-                        timing_lines.append('%s: %d game frames (%d source frames, %s fps%s = %s game frames%s%s)' % (
+                        timing_lines.append('%s: %d real frames (%d source frames, %s fps%s = %d real frames%s%s)' % (
                             where, t['total'], t['n'], '/'.join('%g' % f for f in sorted(set(t['fps']))),
                             ', rates ' + ', '.join('%d: %g' % (x['from'], x['rate']) for x in rates) if rates else '',
-                            _g(t['d']), '' if ln == 'source' else ', fitted to %d (every rate x%s)' % (t['length'], _g(t['d'] / max(1, t['length']))),
+                            t['natural'], '' if ln == 'source' else ', fitted to %d (every rate x%s)' % (t['length'], _g(t['scale'])),
                             ', +%d held' % t['hold'] if t['hold'] else ''))
             elif s.get('marks'):
                 _check_marks(r, where, s.get('marks'), base_bones, entries_bm(bm), base_frames)
@@ -627,29 +627,87 @@ def _check_rates(r, where, rates, pieces):
 
 
 def slot_timing(pieces, rates, length, base_frames, hold, fps):
-    """a slot's timing in 60 fps game frames, as the Mapper's Core/Timing.cs (docs/moveset-mapper.md "Timing"): joined
-    frame j lasts d_j = 60 / (fps_j x r_j); D = sum d_j; natural = ceil(D); length = natural ("source"), base_frames
-    ("base") or N; total = length + hold"""
-    durs, fpss = [], []
+    """a slot's timing in 60 fps game frames, as the Mapper's Core/Timing.cs (docs/moveset-mapper.md "Timing"), with
+    Sm4shCommand's Hitbox Viewer arithmetic: the animation frame a (joined frames, 0 = the first piece's first) starts at 0
+    and each game frame steps by fps / 60 x the rate of the last row whose "from" a has reached (0.001 tolerance) x k;
+    the run ends on the first game frame with a >= N - 1 (natural, k = 1). length: natural ("source"), base_frames
+    ("base") or N, reached with the least k whose run fits; total = length + hold. "anim": the joined frame (offset from
+    the first) each game frame shows; "real_frame(j)": the real frame (1-based) joined frame j is first shown on."""
+    fpss, offs = [], []
     j0 = pieces[0]['first']
     rows = sorted((x for x in rates if x['rate'] > 0), key=lambda x: x['from'])
-    j = 0
+    n = 0
     for p in pieces:
+        offs.append(n)
         f = fps(p)
-        fpss.append(f)
-        for _k in range(p['last'] - p['first'] + 1):
-            rr = 1.0
-            for x in rows:
-                if x['from'] <= j0 + j:
-                    rr = x['rate']
-                else:
-                    break
-            durs.append(60.0 / (f * rr))
-            j += 1
-    d = sum(durs)
-    nat = (max(1, int(round(d)) if abs(d - round(d)) < 1e-9 else math.ceil(d))) if durs else 0
+        fpss.append(f if f and f > 0 else 60.0)
+        n += p['last'] - p['first'] + 1
+    tol = 0.001
+
+    def row_rate(a):
+        rr = 1.0
+        for x in rows:
+            if x['from'] <= j0 + a + tol:
+                rr = x['rate']
+            else:
+                break
+        return rr
+
+    def piece_of(j):
+        pi = 0
+        while pi + 1 < len(offs) and j >= offs[pi + 1]:
+            pi += 1
+        return pi
+
+    def step(a, k):
+        j = max(0, min(n - 1, int(math.floor(a + 1e-9))))
+        return fpss[piece_of(j)] / 60.0 * row_rate(a) * k
+
+    def count(k):
+        if n <= 1:
+            return 1
+        a = 0.0
+        for g in range(1, 100001):
+            if a >= n - 1 - 1e-9:
+                return g
+            a += step(a, k)
+        return 100000
+
+    nat = count(1.0) if n else 0
     ln = base_frames if length == 'base' else length if _is_int(length) else nat
-    return {'n': len(durs), 'd': d, 'natural': nat, 'length': ln, 'hold': hold, 'total': ln + hold, 'fps': fpss}
+    k = 1.0
+    if length != 'source' and ln and ln > 1 and n > 1 and ln != nat:
+        if nat > ln:
+            hi = 1.0
+            while count(hi) > ln and hi < 1e6:
+                hi *= 2
+            lo = hi / 2
+        else:
+            lo = 1.0
+            while count(lo) <= ln and lo > 1e-6:
+                lo /= 2
+            hi = lo * 2
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            if count(mid) <= ln:
+                hi = mid
+            else:
+                lo = mid
+        k = hi
+    anim, a = [], 0.0
+    for _g in range(max(1, ln or 0)):
+        anim.append(min(a, n - 1) if n else 0.0)
+        a += step(a, k) if n else 0
+
+    def real_frame(joined):
+        want = max(0, min(n - 1, joined - j0))
+        for g, x in enumerate(anim):
+            if x >= want - tol:
+                return min(max(1, ln or 1), g + 1)
+        return max(1, ln or 1)
+
+    return {'n': n, 'natural': nat, 'length': ln, 'hold': hold, 'total': ln + hold, 'fps': fpss, 'scale': k,
+            'anim': anim, 'real_frame': real_frame}
 
 
 def entries_bm(bm):

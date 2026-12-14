@@ -68,7 +68,7 @@ namespace MovesetMapper.Core
     {
         public class Options
         {
-            public bool Model = true, Skeleton, Grid = true, Labels = true, Hitboxes = true;
+            public bool Model = true, Skeleton, Grid = true, Labels = true, Hitboxes = true, Effects = true;
             public int Background = unchecked((int)0xFFE8ECF2);
             public int Highlight = unchecked((int)0xFFFF5A1E);
         }
@@ -92,7 +92,13 @@ namespace MovesetMapper.Core
                     foreach (var s in scene.Skeletons) Bones(g, w, h, cam, s);
                 else
                     foreach (var s in scene.Skeletons) Highlights(g, w, h, cam, s);
+                if (opt.Effects) foreach (var t in scene.Trails) Trail(g, w, h, cam, t);
                 if (opt.Hitboxes) foreach (var hb in scene.Hitboxes) Hitbox(g, w, h, cam, hb, opt.Labels);
+                if (opt.Effects)
+                {
+                    var placed = new List<RectangleF>();
+                    foreach (var e in scene.Effects) Effect(g, w, h, cam, e, opt.Labels, placed);
+                }
                 if (opt.Labels)
                     using (var f = new Font(FontFamily.GenericSansSerif, 8f, FontStyle.Bold))
                     using (var f2 = new Font(FontFamily.GenericSansSerif, 7.5f))
@@ -288,8 +294,10 @@ namespace MovesetMapper.Core
         {
             float r = (float)(hb.Radius * cam.Zoom);
             var a = cam.Project(hb.A, w, h);
-            using (var fill = new SolidBrush(Color.FromArgb(hb.FillAlpha, hb.Color)))
-            using (var pen = new Pen(hb.Outline ?? Color.FromArgb(220, hb.Color), hb.OutlineWidth))
+            int fa = hb.Selected ? Math.Max(hb.FillAlpha, 150) : hb.FillAlpha;
+            var oc = hb.Outline ?? Color.FromArgb(220, hb.Color);
+            using (var fill = new SolidBrush(Color.FromArgb(fa, hb.Color)))
+            using (var pen = new Pen(hb.Selected ? Color.FromArgb(255, oc) : oc, hb.Selected ? 2.5f : hb.OutlineWidth))
             using (var path = new GraphicsPath())
             {
                 if (hb.Shape == "box" && hb.Axes != null)
@@ -313,9 +321,75 @@ namespace MovesetMapper.Core
                 g.FillPath(fill, path);
                 g.DrawPath(pen, path);
             }
+            if (hb.Angle.HasValue)
+            {
+                // the Hitbox Viewer's angle arrow (Viewport.DrawHitboxes): in the facing plane (forward +Z, up +Y), the
+                // radius + 10 pixels long; 361 (the Sakurai angle) an "S"
+                if (hb.Angle.Value == 361)
+                    using (var f = new Font(FontFamily.GenericSansSerif, 7.5f, FontStyle.Bold))
+                        g.DrawString("S", f, Brushes.Black, a.X + r * 0.5f, a.Y - 6);
+                else
+                {
+                    double len = (r + 10) / Math.Max(1e-6, cam.Zoom), ang = hb.Angle.Value * Math.PI / 180;
+                    var tip = cam.Project(new Vec3(hb.A.X, hb.A.Y + Math.Sin(ang) * len, hb.A.Z + Math.Cos(ang) * len), w, h);
+                    using (var pen = new Pen(Color.Black, 1.5f) { EndCap = LineCap.ArrowAnchor })
+                        g.DrawLine(pen, a, tip);
+                }
+            }
             if (label && !string.IsNullOrEmpty(hb.Label))
                 using (var f = new Font(FontFamily.GenericSansSerif, 7f, FontStyle.Bold))
                     g.DrawString(hb.Label, f, Brushes.Black, a.X - 4, a.Y - 6);
+        }
+
+        static Color Darker(Color c) { return Color.FromArgb(c.R * 6 / 10, c.G * 6 / 10, c.B * 6 / 10); }
+
+        /// <summary>(v0.4.0) An effect marker as Sm4shCommand's Viewport.DrawEffects draws it: a disc 2 x size wide (3 pixels at
+        /// least) at its alpha (x 70, x 120 when picked), its outline darker (dashed for a one-shot), its axes as arrows
+        /// (X red, Y green, Z blue), its label beside it (moved down past the labels already placed).</summary>
+        public static void Effect(Graphics g, int w, int h, Camera cam, REffect e, bool label, List<RectangleF> placed)
+        {
+            var o = cam.Project(e.O, w, h);
+            float rad = (float)Math.Max(3, 2 * e.Size * cam.Zoom);
+            int a = (int)(Math.Max(0.15f, Math.Min(1, e.Alpha)) * (e.Selected ? 120 : 70));
+            using (var br = new SolidBrush(Color.FromArgb(a, e.Color)))
+                g.FillEllipse(br, o.X - rad, o.Y - rad, rad * 2, rad * 2);
+            using (var pen = new Pen(Color.FromArgb(e.Selected ? 255 : 200, Darker(e.Color)), e.Selected ? 2.5f : 1.2f))
+            {
+                if (e.OneShot) pen.DashStyle = DashStyle.Dash;
+                g.DrawEllipse(pen, o.X - rad, o.Y - rad, rad * 2, rad * 2);
+            }
+            var axisColours = new[] { Color.FromArgb(220, 40, 40), Color.FromArgb(30, 170, 30), Color.FromArgb(40, 70, 230) };
+            for (int i = 0; i < e.Axes.Length && i < 3; i++)
+                using (var pen = new Pen(axisColours[i], 1.5f) { EndCap = LineCap.ArrowAnchor })
+                    g.DrawLine(pen, o, cam.Project(e.Axes[i], w, h));
+            if (!label || string.IsNullOrEmpty(e.Label)) return;
+            using (var f = new Font(FontFamily.GenericSansSerif, 7.5f))
+            {
+                var sz = g.MeasureString(e.Label, f);
+                var at = new RectangleF(o.X + rad * 0.7f + 2, o.Y - rad * 0.7f - 12, sz.Width, sz.Height);
+                for (int k = 0; k < 40 && placed != null && placed.Any(x => x.IntersectsWith(at)); k++) at.Y += sz.Height;
+                if (placed != null) placed.Add(at);
+                using (var br = new SolidBrush(Color.FromArgb(230, Darker(Darker(e.Color)))))
+                    g.DrawString(e.Label, f, br, at.X, at.Y);
+            }
+        }
+
+        /// <summary>(v0.4.0) A sword trail's band (the Hitbox Viewer's Level 1 trail: Viewport.DrawTrails): each two points
+        /// filled at alpha 150 x (1 - t) x fade in amber, the blade drawn on the newest point while it isn't fading.</summary>
+        public static void Trail(Graphics g, int w, int h, Camera cam, RTrail t)
+        {
+            var pts = t.Rows.Select(r => new[] { cam.Project(r[0], w, h), cam.Project(r[1], w, h) }).ToList();
+            for (int k = 0; k + 1 < pts.Count; k++)
+            {
+                float va = (1 - (t.T[k] + t.T[k + 1]) / 2) * t.Fade;
+                int alpha = Math.Max(0, Math.Min(255, (int)(150 * va)));
+                if (alpha == 0) continue;
+                using (var br = new SolidBrush(Color.FromArgb(alpha, 255, 200, 60)))
+                    g.FillPolygon(br, new[] { pts[k][0], pts[k][1], pts[k + 1][1], pts[k + 1][0] });
+            }
+            if (pts.Count > 0 && t.Fade >= 1)
+                using (var pen = new Pen(Color.FromArgb(230, 200, 120, 0), 2.5f))
+                    g.DrawLine(pen, pts[0][0], pts[0][1]);
         }
 
         /// <summary>The convex hull (monotone chain).</summary>

@@ -28,7 +28,10 @@ Writes into OUTDIR:
   base/testbase/     a Smash 4 fighter folder: model/body/c00/model.vbn (34 Smash-named bones), model.nud (two rigged
                      quads) + model.nut (one RGBA8 texture), motion/body/main.pac (19 motions, FitTestbaseBodyMain*.omo;
                      C01AttackS3S turns LShoulderJ 90 degrees), motion/bodyentry, bodyresult, bodyroutemap, and
-                     script/animcmd/body/game.bin (an ACMD file holding scripts for some of them)
+                     script/animcmd/body/game.bin (an ACMD file holding scripts for some of them: AttackAirN's frame speed
+                     2 then 1 (Set_Frame_Speed)), effect.bin (AttackS3S's effects: a following effect coloured by
+                     LAST_EFFECT_SET_COLOR and turned off, a one-shot, a sword trail) and motion.mtable (the animation
+                     IDs: Sm4shCommand's order; H00LightGet's script left out, so it is "unlisted")
   expected.json      what a reader must find: per FBX file its version, kind, fps, bones (name, parent), meshes,
                      clips (name, first frame, frame count, fps), the bones' rest world positions; per clip the
                      channel values (translation, rotation in degrees, scaling) of every bone at sampled frames, from
@@ -657,6 +660,49 @@ BASE_ACMD = {
 }
 
 
+# (v0.4.0) the frame speed: AttackAirN (40 frames) at FSM 2 from the start (Set_Frame_Speed: from the next frame), 1 from
+# FRAME 10 (its script frame: the animation frame + 1)
+SET_FRAME_SPEED = 0xA546845C
+BASE_ACMD['AttackAirN'] = [(SET_FRAME_SPEED, [2.0]), (FRAME, [10.0]), (SET_FRAME_SPEED, [1.0])]
+
+# (v0.4.0) effect.bin: AttackS3S's effects, with Events.cfg's command ids and parameters (Sm4shCommand's names):
+# FRAME 2 External_Graphic (EFFECT_FOLLOW) 0x1000009 on LHandN, offset (0, 1, 0), turned 90 about Z, size 1.5, then
+# LAST_EFFECT_SET_COLOR (1, 0.2, 0.2); FRAME 5 Graphic_Effect (a one-shot EFFECT) 0x1000013 on TransN (bone 0) at
+# (0, 0, 3), size 2 (no effect files: the viewer's default life, 20 frames); FRAME 6 Sword_Glow from LShoulderJ to LHandN
+# (blur 4); FRAME 10 Terminate_Graphic_Effect (EFFECT_OFF_KIND) 0x1000009; FRAME 12 Terminate_Sword_Glow (fade 3)
+EXTERNAL_GRAPHIC, GRAPHIC_EFFECT, LAST_EFFECT_SET_COLOR = 0xFC061097, 0xC84B610E, 0x09C4CC49
+SWORD_GLOW, TERMINATE_GRAPHIC_EFFECT, TERMINATE_SWORD_GLOW = 0xD7F6CBCD, 0xE8F38CA3, 0x6539137D
+FX_FOLLOW, FX_ONESHOT = 0x1000009, 0x1000013
+BASE_EFFECT_ACMD = {
+    'AttackS3S': [(FRAME, [2.0]), (EXTERNAL_GRAPHIC, [FX_FOLLOW, bone_index('LHandN'), 0.0, 1.0, 0.0, 0.0, 0.0, 90.0, 1.5, 1]),
+                  (LAST_EFFECT_SET_COLOR, [1.0, 0.2, 0.2]),
+                  (FRAME, [5.0]), (GRAPHIC_EFFECT, [FX_ONESHOT, 0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0]),
+                  (FRAME, [6.0]), (SWORD_GLOW, [4, 143, 4, bone_index('LShoulderJ'), 0.0, 0.0, 0.0, bone_index('LHandN'), 0.0, 0.0, 0.0, 1,
+                                               0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0, 0, 0, 0, 0]),
+                  (FRAME, [10.0]), (TERMINATE_GRAPHIC_EFFECT, [FX_FOLLOW, 0, 0]),
+                  (FRAME, [12.0]), (TERMINATE_SWORD_GLOW, [3])],
+}
+# the animation IDs (motion.mtable: script hashes, big-endian, in this order); LightGet is not listed
+MTABLE = ['Wait1', 'Wait2', 'WalkSlow', 'Dash', 'Run', 'JumpSquat', 'JumpF', 'Fall', 'Guard', 'EscapeF', 'Attack11',
+          'AttackS3S', 'AttackS4S', 'AttackAirN', 'SpecialN', 'ThrowF', 'DamageHi1', 'CliffCatch']
+
+
+def base_effects_expected():
+    """AttackS3S's effects as the Hitbox Viewer runs them, in real frames (1-based; the effect's first and last live frame)"""
+    return {'AttackS3S': {
+        'follow': {'id': '0x%X' % FX_FOLLOW, 'bone': 'LHandN', 'offset': [0, 1, 0], 'rotation': [0, 0, 90], 'size': 1.5,
+                   'color': [1, 0.2, 0.2], 'first': 2, 'last': 9, 'kind': 'follow (until EFFECT_OFF_KIND on frame 10)'},
+        'oneshot': {'id': '0x%X' % FX_ONESHOT, 'bone': 'TransN', 'offset': [0, 0, 3], 'size': 2.0, 'first': 5, 'last': 23,
+                    'kind': 'one-shot: no effect files, the viewer\'s default life (20 frames; it ends as the Hitbox '
+                            'Viewer ends it, on frame start + life - 1, so real frames 5-23 show it)'},
+        'trail': {'bones': ['LShoulderJ', 'LHandN'], 'first': 6, 'last': 14, 'blur': 4, 'fade': 3},
+        # the following effect's origin (LHandN + its offset in the bone's axes, the arm turning) on 0-based game frames
+        'follow_origin': {str(g): base_hitbox_world('LHandN', (0, 1, 0), g) for g in (1, 6, 8)}},
+        'AttackAirN': {'fsm': [2, 1], 'note': 'Set_Frame_Speed 2 (from the next frame), FRAME 10 Set_Frame_Speed 1: '
+                       'anim 0, 2, 4, 6, 8, 10 (FRAME 10 reached on real frame 6), then 11, 12 ... 39: 35 real frames'},
+        'mtable': MTABLE}
+
+
 def base_hitbox_world(bone, offset, frame):
     """a hitbox offset from a bone (the fixture's bones have no rest rotation) in AttackS3S at anim frame `frame`:
     LShoulderJ and its children turned 90 x frame / 27 degrees about Z around LShoulderJ"""
@@ -796,6 +842,10 @@ def write_base(root):
     os.makedirs(s, exist_ok=True)
     with open(os.path.join(s, 'game.bin'), 'wb') as fh:
         fh.write(acmd_bytes(BASE_SCRIPTS, BASE_ACMD))
+    with open(os.path.join(s, 'effect.bin'), 'wb') as fh:
+        fh.write(acmd_bytes(BASE_SCRIPTS, BASE_EFFECT_ACMD))
+    with open(os.path.join(s, 'motion.mtable'), 'wb') as fh:
+        fh.write(b''.join(struct.pack('>I', crc32(n)) for n in MTABLE))
 
 
 # ---------------------------------------------------------------- a skinned model (the 3D preview)
@@ -1176,6 +1226,7 @@ def main():
                    'motions': {k: [[m, n] for m, n in v] for k, v in BASE_MOTIONS.items()},
                    'scripts': BASE_SCRIPTS,
                    'hitboxes': base_hitboxes_expected(),
+                   'effects': base_effects_expected(),
                    'model': {'meshes': [n for n, _p in base_quads()], 'animated': list(BASE_ANIMATED),
                              'arm_tip_rest': [round(c, 5) for c in base_quads()[1][1][2][0]],
                              'arm_tip_end': arm_tip_end()}}
