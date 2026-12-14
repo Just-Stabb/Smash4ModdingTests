@@ -11539,7 +11539,8 @@ Checked here (0227):
 - The render (`render0227.py`): before / after at 1280 x 720 and 3840 x 2160, drawn on a schematic of the select's top row (the arrow
   and the rules bar outlined at the measured places; the select's lumen isn't in the user's files, so `tools/lm_render.py` can't draw
   it). The box's contents fit (178 of 188 px at 720p, 532 of 564 at 4K), with no overlap.
-- Fresh tree (the commit archived, Cemu 29f2f1f, every patch applied): pending.
+- Fresh tree from a74f978 (archived, Cemu 29f2f1f): 120 patches applied, 0 of 3533 sites differ and 0 ERROR (vanilla, be400445),
+  305 bats 0 ERROR, the store test all passed, the net mapping test all passed, `run_friends_test.sh` 0 failures.
 - Needs the game: the box on the real select at 720p and 4K; ZR / ZL changing it on the GamePad and a Pro Controller; nothing else
   on the screen reacting to them; the value at the next match (the log line), on both PCs.
 
