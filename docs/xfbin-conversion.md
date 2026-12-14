@@ -32,6 +32,7 @@ commit them, or anything converted from them, to this repository.
   `nud_preview`'s rasteriser and draws a contact sheet. With `--hitboxes ANM.json` it draws the sidecar's live hitboxes
   as red wire boxes, with a green cross at the bone each follows. `--focus NAME,..` frames only the meshes whose names
   contain one of those (every mesh is still drawn), and `--zoom F` moves the view F times closer (below 1: farther).
+  Textures with alpha are alpha-tested as the Mapper does; `--no-alpha-test` draws every texel.
 - `tools/asbr_prm.py` reads the move parameter files (`CODEprm.bin.xfbin`, `CODEprm_gha.bin.xfbin`): each `PL_ANM_*`
   entry's anm, playback speed changes, hitboxes and cancel frames (see "Rate sets and hitboxes").
 
@@ -314,6 +315,34 @@ not applied in the FBX. Material animation is not converted; these curves are on
 - `4hws01_eff_aura03` and `4hws01_eff_legline00` (effect meshes in `disk3` / `leg2`) have one too, but their
   textures are not in the files (shared effect textures). They are listed as `not baked`.
 
+### Eyelashes: alpha cut-out cards
+
+**The report.** In `fbx_preview`'s close-up, thick black patches surrounded both of Yuya's eyes, well past the lids.
+The cause was the preview, not the FBX or the eye bake:
+- `4fgm01t0 face (1)` (material `4fgm01bod1_skin`) includes 144 triangles of eyelash cards along the lids of the two
+  eyes. The centres of the 120 cut-out ones are within 2.2 units of an eyeball's centre; the eyeball radius is 2.6.
+- Their UVs lie in the body texture's lower left (u 0.129 - 0.187, v 0.513 - 0.779), on arcs whose RGB is solid black
+  (100% of 13899 texels). The lash shapes are only in the alpha: 75% of those texels have alpha 0, 83% under 128,
+  and the rest are opaque spikes. The rest of the face samples no texel under 128.
+- The face's NUD material has no alpha test or blend (`F801`, src 2 / dst 0, alpha test 0, cull 1029). The xfbin
+  material's alpha byte is 205 on every material. So the game must cut the cards by the texture's alpha in its
+  shader. That is inferred from the art: drawn whole they are black patches; cut at 128 (or 205, nearly the same
+  texels) they are thin lid lines with lashes, as ASBR shows Yuya.
+- `fbx_preview` (`nud_preview.draw`) ignored alpha, so it drew the cards whole. The v2 conversion, from before the
+  eye bake, drew the same patches, so the bake did not cause them.
+- The Moveset Mapper already alpha-tests any texture with alpha (a texel under 250 anywhere: texels under 128 are
+  not drawn, `Preview.cs`). There the lashes were already thin.
+
+**Fix.**
+- `fbx_preview` now alpha-tests by the Mapper's rule (`alpha_test` items in `nud_preview.draw`). `--no-alpha-test`
+  draws the old way.
+- `CODE_model.json` lists, per material, `alpha_cutout`: the triangles whose diffuse texel at the centre has alpha
+  under 128. That is 120 of Yuya's 5862 skin triangles, all eyelash cards; the others' centres fall on a lash.
+  Highway Star's only one is the `line1` effect model.
+- The FBX carries no alpha-test flag. In Blender, set those materials to Alpha Clip. A
+  TransparencyFactor link was not added: the body texture's alpha is 224 - 255 elsewhere, so an alpha-blending
+  importer would make the whole body slightly see-through.
+
 **Mapping back with `fbx_anim.py`.** `fbx_anim.game_locals()` returns G for every bone. For the root it returns G
 relative to the root's rest. The test checks this on known keys.
 
@@ -492,8 +521,8 @@ Key formats seen in 4fgm01 / 4hws01:
   anm header's, and no key is NaN.
 - Previews look right:
   - the models at rest, textured, front and side;
-  - the faces close up (`fbx_preview.py --focus eye_ --zoom 0.35`): Yuya's blue irises and pupils, Highway Star's
-    gold eyes;
+  - the faces close up (`fbx_preview.py --focus eye_ --zoom 0.4`): Yuya's blue irises and pupils with thin lid
+    lines and lashes (the alpha-tested cards), Highway Star's gold eyes;
   - `atk_5l`, `atk_5h` and `atk_6nage_hit` (with Highway Star's feet);
   - Highway Star's `atk_s_5h`;
   - `dem_end_02` with Highway Star.
@@ -514,6 +543,8 @@ Key formats seen in 4fgm01 / 4hws01:
 - **Material animations are not converted.** Entries of format 4 (18 FLOAT1 curves each) are not in the FBX. Curves
   that change are listed in the sidecar's `material_anims`; their meaning is unknown except as inferred above. None
   is on an eye.
+- **Alpha cut-outs are not flagged in the FBX.** The eyelash cards need the diffuse alpha as a cut-out (the Mapper
+  and `fbx_preview` do this; other viewers may need Alpha Clip). `alpha_cutout` in the model JSON lists them.
 - **Two-layer materials are baked** (the eyes): the base is taken as one flat colour (exact for Yuya, whose eye white
   is flat). An opaque blend layer (Highway Star's body02) is not mixed in; its weight is 0 at rest.
 - **Scale** is taken as the local value, with no segment-scale compensation.

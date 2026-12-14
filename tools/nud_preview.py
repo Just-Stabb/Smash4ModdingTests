@@ -111,7 +111,8 @@ def _wrap(x, mode):
 
 
 def draw(posed, size, view, yaw=0.0, floor=None):
-    """view: (centre x, centre y, span) in units; floor: a y to draw a line at (the platform)"""
+    """view: (centre x, centre y, span) in units; floor: a y to draw a line at (the platform). An item with
+    alpha_test true drops texels whose alpha is under 128 (the Moveset Mapper's alpha test)"""
     can = np.zeros((size, size, 3)) + np.array(BG, float)
     zb = np.full((size, size), -1e9)
     th = math.radians(yaw)
@@ -155,6 +156,8 @@ def draw(posed, size, view, yaw=0.0, floor=None):
             tx = np.clip((_wrap(u, it['wrap'][0]) * w).astype(int), 0, w - 1)
             ty = np.clip((_wrap(v, it['wrap'][1]) * h).astype(int), 0, h - 1)
             texel = img[ty, tx].astype(np.float64)
+            if it.get('alpha_test') and img.shape[2] > 3:
+                sel &= texel[..., 3] >= 128
             zb[yi[sel], xi[sel]] = z[sel]
             can[yi[sel], xi[sel]] = texel[sel][:, :3] * sh[sel][:, None]
     if floor is not None:
