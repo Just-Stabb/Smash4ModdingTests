@@ -120,6 +120,56 @@ relative to the root's rest. The test checks this on known keys.
 on its frame 2k and the frames between are interpolated. The animation keeps its real-time length (10 ASBR frames =
 1/3 s = 20 Smash frames). Retime in the Mapper if the move needs another speed.
 
+### Why 30 fps: an anm frame is 1/30 s, although ASBR runs at 60
+
+ASBR runs at 60 fps; the original ASB ran at 30. The game's frame rate alone does not settle the anm frame length,
+because animations carried over from ASB could still be keyed at 30. The evidence below comes from the data. It was
+checked on 4fgm01's patch220 files.
+
+**1. The PRM's frame numbers are anm frames, and the PRM sets the playback speed.**
+- Each move's `PL_ANM_*` entry in `CODEprm.bin` (chunk `CODEprm_mot`; little-endian) starts with a 0x9C header. The
+  header holds the event id, the anm name at +0x20 and the command count at +0x6C.
+- The commands follow: 0xC8 bytes each, or 0x1F0 for a `DAMAGE_ID_*` block.
+  - The command's frame is the u16 at +0x30 (0x270E = Start, 0x270F = End).
+  - Its opcode is the bytes at +0x34 / +0x35, named as in the Love Deluxe toolbox's PRM analyser.
+- `ME_ANM_SPEED_SET` holds its speed as a float at +0x4C.
+- The command frames are all within the anm's length. For example, `atk_5l` (10 anm frames) turns its hitbox on at
+  frame 4 and has its last cancel change at frame 8. So the PRM counts in anm frames, and the question becomes how
+  many anm frames one 60 fps game frame advances at speed 1.
+
+**2. With half an anm frame per game frame at speed 1, the moves' startups match the community's frame data.**
+
+The table plays each move's speed changes frame by frame. Startup is the game frame on which the anm reaches its
+`ME_ATKHIT_ON` frame. The wiki column is the community's 60 fps frame data (the Japanese ASBR wiki, wikiwiki.jp
+jojoasbr, Yuya's page, as quoted in search results).
+
+| Move (PRM offset in `4fgm01prm_mot`) | Anm frames | Speeds (anm frame: speed) | Hit on anm frame | Startup if 1/60 s | Startup if 1/30 s | Wiki startup |
+|---|---|---|---|---|---|---|
+| `atk_5l` (0x00D868) | 10 | 0: 2.0, 3: 1.0, 5: 1.5 | 4 | 2 | 5 | 5F (one quote says 7F) |
+| `atk_5m` (0x00ECEC) | 20 | 0: 2.0, 6: 1.0, 8: 2.0 | 5 | 3 | 5 | 7F |
+| `atk_5h` (0x010238) | 25 | 0: 1.5, 7: 1.0, 12: 4.0, 20: 0.8 | 8 | 6 | 11 | 11F |
+| `atk_2l` (0x011DC4) | 10 | 0: 1.0, 4: 1.5 | 3 | 3 | 6 | 7F |
+| `atk_2m` (0x013248) | 20 | 0: 2.0, 5: 1.5, 7: 2.0 | 5 | 3 | 5 | — |
+| `atk_2h` (0x014B7C) | 25 | 0: 1.5, 8: 1.0, 10: 1.5 | 8 | 6 | 11 | — |
+
+- At 1/60 s, Yuya's heavies would start in 6 frames and his lights in 2 or 3, far from the wiki's numbers.
+- At 1/30 s, `atk_5h` matches exactly (11F) and the others fall within 0-2 frames.
+
+**3. Moves with no speed changes.** The throw `atk_6nage_hit` (48 anm frames) and the GHA `4fgm01ghh1_atk` (415
+frames; `4fgm01prm_gha` 0x003018) have no `ME_ANM_SPEED_SET`. They last 1.6 s and 13.8 s at 1/30 s, against 0.8 s
+and 6.9 s at 1/60 s. The 1/30 s lengths are the plausible ones for a throw and a cinematic GHA.
+
+**4. The 50-tick anms.** Three anms put a key every 50 ticks: `4fgm01_bas_jojo_02_ed`, `4fgm01_fce_weak_01` and
+`4hws01_bas_s_jump`. At 1/30 s, those are 60 Hz keys, ASBR's own frame rate. At 1/60 s they would be 120 Hz keys,
+which a 60 fps game never shows.
+
+**What this means for the FBX.**
+- The FBX play each anm at speed 1, 30 fps.
+- In the game, the PRM's `ME_ANM_SPEED_SET` changes that speed within a move (Yuya's 5L runs its first 3 frames at
+  2x). The FBX do not carry those speed changes; they are in `CODEprm.bin`.
+- The FBX are a move's raw motion. A move's game timing (60 fps frames) is the anm frames divided by 0.5 x the PRM
+  speed.
+
 ## The xfbin format (as read)
 
 All values are big-endian.
@@ -247,7 +297,9 @@ Key formats seen in 4fgm01 / 4hws01:
 
 ## Approximations and gaps
 
-- **30 fps** is assumed. The Blender addon imports at 30, and idle and walk lengths look right at 30.
+- **30 fps** comes from the PRM and the community frame data, not from the Blender addon (see "Why 30 fps").
+- **PRM playback speeds are not applied.** `ME_ANM_SPEED_SET` changes within a move are not in the FBX. To match the
+  game's timing, retime from `CODEprm.bin`.
 - **Integer frames only.** Keys are sampled at integer frames, so anms with 50 ticks per key lose their half-frame keys
   (the motion between integer frames is interpolated).
 - **Euler interpolation.** Every key is exact at its frame, but in between the FBX interpolates Euler values linearly.
